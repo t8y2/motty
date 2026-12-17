@@ -1,0 +1,1010 @@
+package x11
+
+import (
+	"unicode/utf8"
+)
+
+const (
+	focusNone        = 0
+	focusPointerRoot = 1
+)
+
+// Key modifier bits carried in the state field of events.
+const (
+	shiftMask   = 1 << 0
+	lockMask    = 1 << 1
+	controlMask = 1 << 2
+	mod1Mask    = 1 << 3
+	mod2Mask    = 1 << 4
+	mod4Mask    = 1 << 6
+)
+
+// Keysyms used by the built-in keymap and input injection.
+const (
+	ksBackSpace = 0xff08
+	ksTab       = 0xff09
+	ksReturn    = 0xff0d
+	ksEscape    = 0xff1b
+	ksDelete    = 0xffff
+	ksInsert    = 0xff63
+	ksHome      = 0xff50
+	ksEnd       = 0xff57
+	ksPageUp    = 0xff55
+	ksPageDown  = 0xff56
+	ksLeft      = 0xff51
+	ksUp        = 0xff52
+	ksRight     = 0xff53
+	ksDown      = 0xff54
+	ksShiftL    = 0xffe1
+	ksShiftR    = 0xffe2
+	ksControlL  = 0xffe3
+	ksControlR  = 0xffe4
+	ksCapsLock  = 0xffe5
+	ksAltL      = 0xffe9
+	ksAltR      = 0xffea
+	ksMetaL     = 0xffe7
+	ksMetaR     = 0xffe8
+	ksSuperL    = 0xffeb
+	ksSuperR    = 0xffec
+	ksNumLock   = 0xff7f
+	ksF1        = 0xffbe
+	ksMenu      = 0xff67
+)
+
+func (s *Server) initKeymap() {
+	set := func(code byte, syms ...uint32) {
+		for i := 0; i < 2 && i < len(syms); i++ {
+			s.keymap[code][i] = syms[i]
+		}
+	}
+	set(9, ksEscape)
+	set(10, '1', '!')
+	set(11, '2', '@')
+	set(12, '3', '#')
+	set(13, '4', '$')
+	set(14, '5', '%')
+	set(15, '6', '^')
+	set(16, '7', '&')
+	set(17, '8', '*')
+	set(18, '9', '(')
+	set(19, '0', ')')
+	set(20, '-', '_')
+	set(21, '=', '+')
+	set(22, ksBackSpace)
+	set(23, ksTab)
+	for i := 0; i < 10; i++ {
+		lower := uint32('q' + i)
+		set(byte(24+i), lower, lower-'a'+'A')
+	}
+	set(34, '[', '{')
+	set(35, ']', '}')
+	set(36, ksReturn)
+	set(37, ksControlL)
+	for i := 0; i < 9; i++ {
+		lower := uint32('a' + i)
+		set(byte(38+i), lower, lower-'a'+'A')
+	}
+	set(47, ';', ':')
+	set(48, '\'', '"')
+	set(49, '`', '~')
+	set(50, ksShiftL)
+	set(51, '\\', '|')
+	for i := 0; i < 7; i++ {
+		lower := uint32('z' + i)
+		set(byte(52+i), lower, lower-'a'+'A')
+	}
+	set(59, ',', '<')
+	set(60, '.', '>')
+	set(61, '/', '?')
+	set(62, ksShiftR)
+	set(63, 0xffaa)
+	set(64, ksAltL)
+	set(65, ' ')
+	set(66, ksCapsLock)
+	for i := 0; i < 10; i++ {
+		set(byte(67+i), ksF1+uint32(i))
+	}
+	set(77, ksNumLock)
+	set(78, 0xff14) // Scroll_Lock
+	for i := 0; i < 9; i++ {
+		set(byte(79+i), 0xffb1+uint32(i)) // KP_1 .. KP_9
+	}
+	set(88, 0xffb0)  // KP_0
+	set(89, 0xffae)  // KP_Decimal
+	set(90, 0xff9e)  // KP_Insert
+	set(91, 0xff9f)  // KP_Delete
+	set(92, 0xff8d)  // KP_Enter
+	set(95, ksF1+10) // F11
+	set(96, ksF1+11) // F12
+	set(105, ksControlR)
+	set(106, 0xffaf)
+	set(107, 0xff61)
+	set(108, ksAltR)
+	set(110, ksHome)
+	set(111, ksUp)
+	set(112, ksPageUp)
+	set(113, ksLeft)
+	set(115, ksRight)
+	set(116, ksEnd)
+	set(117, ksDown)
+	set(118, ksPageDown)
+	set(119, ksInsert)
+	set(120, ksDelete)
+	set(127, 0xff13) // Pause
+	set(133, ksSuperL)
+	set(134, ksSuperR)
+	set(135, ksMenu)
+	s.modMap[0] = []byte{50, 62}
+	s.modMap[1] = []byte{66}
+	s.modMap[2] = []byte{37, 105}
+	s.modMap[3] = []byte{64, 108}
+	s.modMap[4] = []byte{77}
+	s.modMap[6] = []byte{133, 134}
+}
+
+func (s *Server) keySymLocked(keysym uint32) (byte, bool) {
+	for code := 8; code <= 254; code++ {
+		if s.keymap[code][0] == keysym {
+			return byte(code), false
+		}
+	}
+	for code := 8; code <= 254; code++ {
+		if s.keymap[code][1] == keysym {
+			return byte(code), true
+		}
+	}
+	// Assign the keysym to a scratch keycode and tell clients about the change.
+	code := byte(255)
+	s.keymap[code] = [2]uint32{keysym, 0}
+	s.broadcastMappingNotifyLocked(1, code, 1)
+	return code, false
+}
+
+func (s *Server) broadcastMappingNotifyLocked(request, first, count byte) {
+	for c := range s.clients {
+		ev := eventPacket(c.order, evMappingNotify, s.currentSeq)
+		ev[4] = request
+		ev[5] = first
+		ev[6] = count
+		c.send(ev)
+	}
+}
+
+func (s *Server) getKeyboardMapping(c *client, seq uint16, r *requestReader) {
+	first := r.u8()
+	count := int(r.u8())
+	const per = 2
+	extra := count * per * 4
+	rep := newReply(c.order, extra)
+	rep.setType(1)
+	rep.setData(per)
+	rep.setU32(4, uint32(extra/4))
+	data := rep.extra()
+	for i := 0; i < count; i++ {
+		code := int(first) + i
+		for col := 0; col < per; col++ {
+			var sym uint32
+			if code >= 0 && code < 256 {
+				sym = s.keymap[code][col]
+			}
+			c.order.PutUint32(data[(i*per+col)*4:], sym)
+		}
+	}
+	s.reply(c, seq, rep)
+}
+
+func (s *Server) changeKeyboardMapping(c *client, seq uint16, r *requestReader) {
+	count := int(c.dataByte)
+	first := r.u8()
+	per := int(r.u8())
+	r.u16()
+	if per < 1 {
+		s.sendErrorLocked(c, seq, errBadValue, uint32(per), 0, 0)
+		return
+	}
+	if int(first)+count > 256 {
+		s.sendErrorLocked(c, seq, errBadValue, uint32(first), 0, 0)
+		return
+	}
+	for i := 0; i < count; i++ {
+		code := int(first) + i
+		s.keymap[code] = [2]uint32{}
+		for col := 0; col < per; col++ {
+			sym := r.u32()
+			if col < 2 {
+				s.keymap[code][col] = sym
+			}
+		}
+	}
+	s.broadcastMappingNotifyLocked(1, byte(first), byte(count))
+	_ = seq
+}
+
+func (s *Server) getModifierMapping(c *client, seq uint16, r *requestReader) {
+	const per = 4
+	extra := 8 * per
+	rep := newReply(c.order, extra)
+	rep.setType(1)
+	rep.setData(byte(per))
+	rep.setU32(4, uint32(extra/4))
+	data := rep.extra()
+	for mod := 0; mod < 8; mod++ {
+		keys := s.modMap[mod]
+		for i := 0; i < per; i++ {
+			var code byte
+			if i < len(keys) {
+				code = keys[i]
+			}
+			data[mod*per+i] = code
+		}
+	}
+	s.reply(c, seq, rep)
+}
+
+func (s *Server) setModifierMapping(c *client, seq uint16, r *requestReader) {
+	per := int(c.dataByte)
+	if per == 0 || per > 8 {
+		s.sendErrorLocked(c, seq, errBadValue, uint32(per), 0, 0)
+		return
+	}
+	raw := r.take(8 * per)
+	for mod := 0; mod < 8; mod++ {
+		var keys []byte
+		for i := 0; i < per; i++ {
+			if code := raw[mod*per+i]; code != 0 {
+				keys = append(keys, code)
+			}
+		}
+		s.modMap[mod] = keys
+	}
+	rep := newReply(c.order, 0)
+	rep.setType(1)
+	rep.setData(0) // MappingSuccess
+	s.reply(c, seq, rep)
+}
+
+func (s *Server) queryKeymap(c *client, seq uint16, r *requestReader) {
+	rep := newReply(c.order, 8)
+	rep.setType(1)
+	rep.setU32(4, 2)
+	for code := 0; code < 256; code++ {
+		if s.keyDown[code] {
+			rep.extra()[code/8] |= 1 << uint(code%8)
+		}
+	}
+	s.reply(c, seq, rep)
+}
+
+func (s *Server) changeKeyboardControl(c *client, seq uint16, r *requestReader) {
+	// Ignore keyboard control changes; clients send them during startup.
+}
+
+func (s *Server) getKeyboardControl(c *client, seq uint16, r *requestReader) {
+	rep := newReply(c.order, 20)
+	rep.setType(1)
+	rep.setData(1) // globalAutoRepeat
+	rep.setU32(4, 5)
+	rep.setU32(8, 0) // led mask
+	rep.setU8(12, 50)
+	rep.setU8(13, 50)
+	rep.setU16(14, 0) // bell pitch
+	rep.setU16(16, 0) // bell duration
+	for i := 0; i < 32; i++ {
+		rep.buf[20+i] = 0xff // all keys auto-repeat
+	}
+	s.reply(c, seq, rep)
+}
+
+// setKeyStateLocked adjusts modifier state for a modifier keysym.
+func (s *Server) setKeyStateLocked(keysym uint32, down bool) {
+	bit := uint16(0)
+	switch keysym {
+	case ksShiftL, ksShiftR:
+		bit = shiftMask
+	case ksControlL, ksControlR:
+		bit = controlMask
+	case ksAltL, ksAltR:
+		bit = mod1Mask
+	case ksSuperL, ksSuperR:
+		bit = mod4Mask
+	case ksCapsLock:
+		if down {
+			s.lockKeys ^= lockMask
+		}
+		return
+	case ksNumLock:
+		if down {
+			s.lockKeys ^= mod2Mask
+		}
+		return
+	}
+	if bit == 0 {
+		return
+	}
+	if down {
+		s.modHeld[bit]++
+	} else if s.modHeld[bit] > 0 {
+		s.modHeld[bit]--
+	}
+	s.keyState &^= bit
+	if s.modHeld[bit] > 0 {
+		s.keyState |= bit
+	}
+}
+
+// SendKey injects a key press or release with an X keysym into the focused
+// window of topID. repeat marks an auto-repeat press.
+func (s *Server) SendKey(topID uint32, keysym uint32, down, repeat bool) {
+	if keysym == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	code, shift := s.keySymLocked(keysym)
+	state := s.pointerState | s.keyState | s.lockKeys
+	if shift {
+		state |= shiftMask
+	}
+	if down {
+		s.setKeyStateLocked(keysym, true)
+		if repeat && s.keyDown[code] {
+			// The key is already down; X clients see repeated KeyPress events.
+		}
+		s.keyDown[code] = true
+	} else {
+		s.keyDown[code] = false
+	}
+	s.deliverKeyLocked(topID, code, down, state)
+	if !down {
+		s.setKeyStateLocked(keysym, false)
+	}
+}
+
+func (s *Server) modifierBitForEvent(keysym uint32) uint16 {
+	switch keysym {
+	case ksShiftL, ksShiftR:
+		return shiftMask
+	case ksControlL, ksControlR:
+		return controlMask
+	case ksAltL, ksAltR:
+		return mod1Mask
+	case ksSuperL, ksSuperR:
+		return mod4Mask
+	}
+	return 0
+}
+
+func modifierBit(keysym uint32) (uint16, bool) {
+	switch keysym {
+	case ksShiftL, ksShiftR:
+		return shiftMask, true
+	case ksControlL, ksControlR:
+		return controlMask, true
+	case ksAltL, ksAltR:
+		return mod1Mask, true
+	case ksSuperL, ksSuperR:
+		return mod4Mask, true
+	case ksCapsLock, ksNumLock:
+		return lockMask, true
+	}
+	return 0, false
+}
+
+func (s *Server) deliverKeyLocked(topID uint32, code byte, down bool, state uint16) {
+	win := s.focusTargetLocked(topID)
+	if win == nil {
+		return
+	}
+	mask := uint32(maskKeyPress)
+	evType := byte(evKeyPress)
+	if !down {
+		mask = maskKeyRelease
+		evType = evKeyRelease
+	}
+	target := win
+	for cur := win; cur != nil; cur = cur.parent {
+		if cur.eventMaskAny(mask) {
+			target = cur
+			break
+		}
+		if cur.doNotPropagate&mask != 0 {
+			return
+		}
+		if cur.parent == s.root || cur.parent.isFrame {
+			target = nil
+			break
+		}
+	}
+	if target == nil {
+		return
+	}
+	top := s.topLevelLocked(target)
+	if top == nil {
+		return
+	}
+	dx, dy := s.contentOffsetLocked(target, top)
+	topRootX, topRootY := s.topLevelOriginLocked(top)
+	rootX, rootY := topRootX+s.pointerTopX, topRootY+s.pointerTopY
+	if s.pointerTop != top.id {
+		rootX, rootY = topRootX+s.pointerTopX, topRootY+s.pointerTopY
+	}
+	eventX, eventY := s.pointerTopX-dx, s.pointerTopY-dy
+	child := s.childAtLocked(target, eventX, eventY)
+	s.sendToSelectedLocked(target, mask, func(cl *client) []byte {
+		ev := eventPacket(cl.order, evType, cl.seq)
+		ev[1] = code
+		cl.order.PutUint32(ev[4:], s.nowLocked())
+		cl.order.PutUint32(ev[8:], rootWindowID)
+		cl.order.PutUint32(ev[12:], target.id)
+		cl.order.PutUint32(ev[16:], child)
+		cl.order.PutUint16(ev[20:], uint16(int16(rootX)))
+		cl.order.PutUint16(ev[22:], uint16(int16(rootY)))
+		cl.order.PutUint16(ev[24:], uint16(int16(eventX)))
+		cl.order.PutUint16(ev[26:], uint16(int16(eventY)))
+		cl.order.PutUint16(ev[28:], state)
+		ev[30] = 1 // same-screen
+		return ev
+	})
+}
+
+// focusTargetLocked finds the window that receives key events for topID.
+func (s *Server) focusTargetLocked(topID uint32) *window {
+	if s.focus == focusNone {
+		return nil
+	}
+	if s.focus != focusPointerRoot && s.focus != rootWindowID {
+		if w, ok := s.windows[s.focus]; ok {
+			if topID == 0 || s.topLevelLocked(w).id == topID {
+				return w
+			}
+		}
+	}
+	if top, ok := s.windows[topID]; ok && s.topLevelLocked(top) == top {
+		// Without an explicit focus, the deepest window under the pointer in
+		// this top-level takes the keyboard.
+		if s.pointerTop == topID {
+			if w := s.windowAtLocked(top, s.pointerTopX, s.pointerTopY); w != nil {
+				return w
+			}
+		}
+		return top
+	}
+	return nil
+}
+
+func (s *Server) windowAtLocked(root *window, x, y int) *window {
+	if root == nil || root.class != 1 {
+		return nil
+	}
+	// Find topmost child containing the point (children are bottom-to-top).
+	for i := len(root.children) - 1; i >= 0; i-- {
+		child := root.children[i]
+		if !child.mapped || !s.viewableLocked(child) {
+			continue
+		}
+		if child.class != 1 {
+			// InputOnly windows still receive events over their rectangle.
+		}
+		cx := x - child.x - child.borderWidth
+		cy := y - child.y - child.borderWidth
+		if cx >= 0 && cy >= 0 && cx < child.width && cy < child.height {
+			if deeper := s.windowAtLocked(child, cx, cy); deeper != nil {
+				return deeper
+			}
+			return child
+		}
+	}
+	return root
+}
+
+// childAtLocked returns the child of parent containing the point (x, y)
+// expressed in parent's content coordinates, or 0 when none does.
+func (s *Server) childAtLocked(parent *window, x, y int) uint32 {
+	if parent == nil {
+		return 0
+	}
+	for i := len(parent.children) - 1; i >= 0; i-- {
+		child := parent.children[i]
+		if !child.mapped || !s.viewableLocked(child) {
+			continue
+		}
+		cx := x - child.x - child.borderWidth
+		cy := y - child.y - child.borderWidth
+		if cx >= 0 && cy >= 0 && cx < child.width && cy < child.height {
+			return child.id
+		}
+	}
+	return 0
+}
+
+// SendText types text as key presses, using the scratch keycode for characters
+// outside the built-in layout.
+func (s *Server) SendText(topID uint32, text string) {
+	for len(text) > 0 {
+		r, size := utf8.DecodeRuneInString(text)
+		text = text[size:]
+		if r == utf8.RuneError && size == 0 {
+			break
+		}
+		var keysym uint32
+		switch r {
+		case '\n', '\r':
+			keysym = ksReturn
+		case '\t':
+			keysym = ksTab
+		case '\b':
+			keysym = ksBackSpace
+		default:
+			if r < 0x20 || r == 0x7f {
+				continue
+			}
+			if r < 0x100 {
+				keysym = uint32(r)
+			} else {
+				keysym = 0x01000000 + uint32(r)
+			}
+		}
+		s.SendKey(topID, keysym, true, false)
+		s.SendKey(topID, keysym, false, false)
+	}
+}
+
+// SendPointer moves the pointer into topID at (x, y) in window coordinates
+// with the given buttons held (ButtonLeft=1, ButtonMiddle=2, ButtonRight=4,
+// ButtonBack=8, ButtonForward=16) and sends the resulting motion and button
+// events.
+func (s *Server) SendPointer(topID uint32, x, y int, buttons uint8) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	top, ok := s.windows[topID]
+	if !ok || s.topLevelLocked(top) != top {
+		return
+	}
+	if top.width <= 0 || top.height <= 0 {
+		return
+	}
+	if x < 0 {
+		x = 0
+	}
+	if y < 0 {
+		y = 0
+	}
+	if x >= top.width {
+		x = top.width - 1
+	}
+	if y >= top.height {
+		y = top.height - 1
+	}
+	oldX, oldY := s.pointerTopX, s.pointerTopY
+	oldButtons := s.pointerButtons
+	moved := topID != s.pointerTop || x != oldX || y != oldY
+	s.pointerTop = topID
+	s.pointerTopX, s.pointerTopY = x, y
+	ox, oy := s.topLevelOriginLocked(top)
+	s.pointerX, s.pointerY = ox+x, oy+y
+	win := s.windowAtLocked(top, x, y)
+	if win == nil {
+		win = top
+	}
+	// Motion is reported with the pointer state from before this update;
+	// button transitions that follow carry that same pre-event state.
+	if moved {
+		s.sendMotionLocked(top, win, x, y)
+	}
+	oldMask := buttonsToXButtons(oldButtons)
+	newMask := buttonsToXButtons(buttons)
+	stateBefore := oldMask | s.keyState | s.lockKeys
+	for btn := uint(1); btn <= 3; btn++ {
+		bit := uint16(1 << (btn + 7))
+		was := oldMask&bit != 0
+		is := newMask&bit != 0
+		if was == is {
+			continue
+		}
+		s.sendButtonLocked(top, win, byte(btn), is, x, y, stateBefore)
+	}
+	for _, extra := range []struct {
+		bit    uint8
+		button byte
+	}{{8, 8}, {16, 9}} {
+		if oldButtons&extra.bit != buttons&extra.bit {
+			state := oldMask | s.keyState | s.lockKeys
+			s.sendButtonLocked(top, win, extra.button, buttons&extra.bit != 0, x, y, state)
+		}
+	}
+	s.pointerButtons = buttons
+	s.pointerState = newMask
+}
+
+func buttonsToXButtons(b uint8) uint16 {
+	var mask uint16
+	for i := uint(0); i < 3; i++ {
+		if b&(1<<i) != 0 {
+			mask |= 1 << (8 + i)
+		}
+	}
+	return mask
+}
+
+func (s *Server) motionMaskLocked() uint32 {
+	mask := uint32(maskPointerMotion)
+	for i := uint(0); i < 3; i++ {
+		if s.pointerButtons&(1<<i) != 0 {
+			mask |= maskButton1Motion << i
+		}
+	}
+	return mask
+}
+
+func (s *Server) sendMotionLocked(top *window, win *window, x, y int) {
+	mask := s.motionMaskLocked()
+	target := s.pointerTargetLocked(win, mask)
+	if target == nil {
+		return
+	}
+	dx, dy := s.contentOffsetLocked(target, top)
+	evX, evY := x-dx, y-dy
+	state := buttonsToXButtons(s.pointerButtons) | s.keyState | s.lockKeys
+	s.deliverPointerEventLocked(target, evMotionNotify, 0, top, x, y, evX, evY, mask, state)
+}
+
+// pointerTargetLocked finds the nearest window on the ancestor chain that has
+// selected any event in mask.
+func (s *Server) pointerTargetLocked(win *window, mask uint32) *window {
+	for cur := win; cur != nil; cur = cur.parent {
+		if cur.eventMaskAny(mask) {
+			return cur
+		}
+		if cur.doNotPropagate&mask != 0 {
+			return nil
+		}
+		if cur.parent == s.root || cur.parent.isFrame {
+			break
+		}
+	}
+	return nil
+}
+
+func (s *Server) sendButtonLocked(top, win *window, button byte, down bool, x, y int, state uint16) {
+	mask := uint32(maskButtonPress)
+	evType := byte(evButtonPress)
+	if !down {
+		mask = maskButtonRelease
+		evType = evButtonRelease
+	}
+	target := s.pointerTargetLocked(win, mask)
+	if target == nil {
+		return
+	}
+	dx, dy := s.contentOffsetLocked(target, top)
+	evX, evY := x-dx, y-dy
+	s.deliverPointerEventLocked(target, evType, button, top, x, y, evX, evY, mask, state)
+}
+
+func (s *Server) deliverPointerEventLocked(target *window, evType byte, detail byte, top *window, topX, topY, evX, evY int, mask uint32, state uint16) {
+	if target == nil {
+		return
+	}
+	ox, oy := s.topLevelOriginLocked(top)
+	rootX, rootY := ox+topX, oy+topY
+	child := s.childAtLocked(target, evX, evY)
+	s.sendToSelectedLocked(target, mask, func(cl *client) []byte {
+		ev := eventPacket(cl.order, evType, cl.seq)
+		ev[1] = detail
+		cl.order.PutUint32(ev[4:], s.nowLocked())
+		cl.order.PutUint32(ev[8:], rootWindowID)
+		cl.order.PutUint32(ev[12:], target.id)
+		cl.order.PutUint32(ev[16:], child)
+		cl.order.PutUint16(ev[20:], uint16(int16(rootX)))
+		cl.order.PutUint16(ev[22:], uint16(int16(rootY)))
+		cl.order.PutUint16(ev[24:], uint16(int16(evX)))
+		cl.order.PutUint16(ev[26:], uint16(int16(evY)))
+		cl.order.PutUint16(ev[28:], state)
+		ev[30] = 1
+		return ev
+	})
+}
+
+// SendWheel emits wheel button press/release pairs at (x, y).
+func (s *Server) SendWheel(topID uint32, x, y, stepsX, stepsY int, buttons uint8) {
+	press := func(button byte) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		top, ok := s.windows[topID]
+		if !ok || s.topLevelLocked(top) != top {
+			return
+		}
+		if top.width <= 0 || top.height <= 0 {
+			return
+		}
+		x = min(max(x, 0), top.width-1)
+		y = min(max(y, 0), top.height-1)
+		s.pointerTop, s.pointerTopX, s.pointerTopY = topID, x, y
+		ox, oy := s.topLevelOriginLocked(top)
+		s.pointerX, s.pointerY = ox+x, oy+y
+		s.pointerButtons = buttons
+		s.pointerState = buttonsToXButtons(buttons)
+		win := s.windowAtLocked(top, x, y)
+		if win == nil {
+			win = top
+		}
+		state := s.pointerState | s.keyState | s.lockKeys
+		s.sendButtonLocked(top, win, button, true, x, y, state)
+		s.sendButtonLocked(top, win, button, false, x, y, state)
+	}
+	for i := 0; i < stepsY; i++ {
+		press(5)
+	}
+	for i := 0; i < -stepsY; i++ {
+		press(4)
+	}
+	for i := 0; i < stepsX; i++ {
+		press(7)
+	}
+	for i := 0; i < -stepsX; i++ {
+		press(6)
+	}
+}
+
+func (s *Server) queryPointer(c *client, seq uint16, r *requestReader) {
+	wid := r.u32()
+	w, ok := s.windows[wid]
+	if !ok {
+		s.sendErrorLocked(c, seq, errBadWindow, wid, 0, 0)
+		return
+	}
+	top := s.topLevelLocked(w)
+	rootX, rootY, winX, winY := 0, 0, 0, 0
+	inside := false
+	if top != nil && s.pointerTop == top.id {
+		inside = true
+		ox, oy := s.topLevelOriginLocked(top)
+		rootX = ox + s.pointerTopX
+		rootY = oy + s.pointerTopY
+		dx, dy := s.contentOffsetLocked(w, top)
+		winX = s.pointerTopX - dx
+		winY = s.pointerTopY - dy
+	}
+	child := uint32(0)
+	if inside {
+		child = s.childAtLocked(w, winX, winY)
+	}
+	rep := newReply(c.order, 0)
+	rep.setType(1)
+	if inside {
+		rep.setData(1)
+	}
+	rep.setU32(8, child)
+	rep.setU16(12, uint16(int16(rootX)))
+	rep.setU16(14, uint16(int16(rootY)))
+	rep.setU16(16, uint16(int16(winX)))
+	rep.setU16(18, uint16(int16(winY)))
+	rep.setU16(20, s.pointerState|s.keyState|s.lockKeys)
+	s.reply(c, seq, rep)
+}
+
+func (s *Server) getMotionEvents(c *client, seq uint16, r *requestReader) {
+	rep := newReply(c.order, 0)
+	rep.setType(1)
+	s.reply(c, seq, rep)
+}
+
+func (s *Server) translateCoordinates(c *client, seq uint16, r *requestReader) {
+	srcID := r.u32()
+	dstID := r.u32()
+	srcX, srcY := int(r.i16()), int(r.i16())
+	src, ok := s.windows[srcID]
+	if !ok {
+		s.sendErrorLocked(c, seq, errBadWindow, srcID, 0, 0)
+		return
+	}
+	dst, ok := s.windows[dstID]
+	if !ok {
+		s.sendErrorLocked(c, seq, errBadWindow, dstID, 0, 0)
+		return
+	}
+	// Absolute coordinates via the top-level windows' root positions.
+	absX, absY := s.windowRootOriginLocked(src)
+	absX += srcX
+	absY += srcY
+	dstX, dstY := s.windowRootOriginLocked(dst)
+	dx, dy := absX-dstX, absY-dstY
+	child := s.childAtLocked(dst, dx, dy)
+	rep := newReply(c.order, 0)
+	rep.setType(1)
+	rep.setData(1)
+	rep.setU32(8, child)
+	rep.setU16(12, uint16(int16(dx)))
+	rep.setU16(14, uint16(int16(dy)))
+	s.reply(c, seq, rep)
+}
+
+func (s *Server) windowRootOriginLocked(w *window) (int, int) {
+	return s.topLevelOriginLocked(w)
+}
+
+func (s *Server) warpPointer(c *client, seq uint16, r *requestReader) {
+	r.u32() // src
+	dstID := r.u32()
+	srcX, srcY := int(r.i16()), int(r.i16())
+	_ = r.u16()
+	_ = r.u16()
+	dstX, dstY := int(r.i16()), int(r.i16())
+	if _, ok := s.windows[dstID]; !ok && dstID != 0 {
+		s.sendErrorLocked(c, seq, errBadWindow, dstID, 0, 0)
+		return
+	}
+	if dstID == 0 {
+		return
+	}
+	// Rootless windows do not track a shared root pointer position across
+	// windows; moving into a window is done by the workbench itself.
+	_, _ = srcX, srcY
+	_, _ = dstX, dstY
+}
+
+func (s *Server) setInputFocus(c *client, seq uint16, r *requestReader) {
+	revert := c.dataByte
+	wid := r.u32()
+	_ = r.u32() // time
+	if wid != 0 && wid != 1 && wid != rootWindowID {
+		w, ok := s.windows[wid]
+		if !ok {
+			s.sendErrorLocked(c, seq, errBadWindow, wid, 0, 0)
+			return
+		}
+		if !s.viewableLocked(w) {
+			s.sendErrorLocked(c, seq, errBadMatch, 0, 0, 0)
+			return
+		}
+	}
+	old := s.focus
+	if old == wid {
+		return
+	}
+	s.focus = wid
+	if oldWindow, ok := s.windows[old]; ok {
+		s.sendFocusChangeLocked(oldWindow, evFocusOut, 3, 0)
+	}
+	if newWindow, ok := s.windows[wid]; ok {
+		s.sendFocusChangeLocked(newWindow, evFocusIn, 3, 0)
+	}
+	_ = revert
+}
+
+func (s *Server) sendFocusChangeLocked(w *window, evType, detail, mode byte) {
+	if w == nil || w.client == nil {
+		return
+	}
+	s.sendToSelectedLocked(w, maskFocusChange, func(cl *client) []byte {
+		ev := eventPacket(cl.order, evType, cl.seq)
+		ev[1] = detail
+		cl.order.PutUint32(ev[4:], w.id)
+		ev[8] = mode
+		return ev
+	})
+}
+
+func (s *Server) getInputFocus(c *client, seq uint16, r *requestReader) {
+	rep := newReply(c.order, 0)
+	rep.setType(1)
+	rep.setData(1) // revert to PointerRoot
+	rep.setU32(8, s.focus)
+	s.reply(c, seq, rep)
+}
+
+func (s *Server) grabPointer(c *client, seq uint16, r *requestReader) {
+	r.u32()
+	r.u16()
+	r.u8()
+	r.u8()
+	r.u32()
+	r.u32()
+	r.u32()
+	rep := newReply(c.order, 0)
+	rep.setType(1)
+	rep.setData(0)
+	s.reply(c, seq, rep)
+}
+
+func (s *Server) ungrabPointer(c *client, seq uint16, r *requestReader) {
+	r.u32()
+}
+
+func (s *Server) grabKeyboard(c *client, seq uint16, r *requestReader) {
+	r.u32()
+	r.u32()
+	r.u32()
+	rep := newReply(c.order, 0)
+	rep.setType(1)
+	rep.setData(0)
+	s.reply(c, seq, rep)
+}
+
+func (s *Server) ungrabKeyboard(c *client, seq uint16, r *requestReader) {
+	r.u32()
+}
+
+func (s *Server) sendEventRequest(c *client, seq uint16, r *requestReader) {
+	propagate := c.dataByte != 0
+	destID := r.u32()
+	eventMask := r.u32()
+	event := r.take(32)
+	if len(event) < 32 {
+		return
+	}
+	dest, ok := s.windows[destID]
+	if !ok {
+		return
+	}
+	evType := event[0] & 0x7f
+	if evType == evSelectionNotify && destID == rootWindowID {
+		if s.handleInternalSelectionNotifyLocked(c, event) {
+			return
+		}
+	}
+	if evType == evClientMessage && destID == rootWindowID {
+		if s.handleWMClientMessageLocked(c, event) {
+			return
+		}
+	}
+	send := func(target *client) {
+		ev := make([]byte, 32)
+		copy(ev, event)
+		ev[0] = evType | 0x80 // send_event
+		target.send(ev)
+	}
+	if eventMask == 0 {
+		if dest.client != nil {
+			send(dest.client)
+		}
+		return
+	}
+	delivered := false
+	for cur := dest; cur != nil; cur = cur.parent {
+		for cl := range s.clients {
+			if cur.eventMaskFor(cl)&eventMask != 0 {
+				send(cl)
+				delivered = true
+			}
+		}
+		if delivered || !propagate || cur.doNotPropagate&eventMask != 0 || cur == s.root {
+			break
+		}
+	}
+	_ = seq
+}
+
+// SendFocus tells the server that topID is the active Motty window. It sends
+// FocusIn/FocusOut to the top-level windows when that changes; the client's own
+// input focus request still decides which subwindow receives keys.
+func (s *Server) SendFocus(topID uint32) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if topID == 0 {
+		if old, ok := s.windows[s.activeTop]; ok {
+			s.sendFocusChangeLocked(old, evFocusOut, 3, 0)
+		}
+		s.activeTop = 0
+		return
+	}
+	top, ok := s.windows[topID]
+	if !ok || s.topLevelLocked(top) != top {
+		return
+	}
+	if s.activeTop == topID {
+		return
+	}
+	if old, ok := s.windows[s.activeTop]; ok {
+		s.sendFocusChangeLocked(old, evFocusOut, 3, 0)
+	}
+	s.activeTop = topID
+	s.sendFocusChangeLocked(top, evFocusIn, 3, 0)
+}
+
+// resetPointer initialises pointer tracking.
+func (s *Server) resetPointer() {
+	s.pointerTop = 0
+	s.pointerTopX, s.pointerTopY = 0, 0
+	s.pointerX, s.pointerY = 0, 0
+}

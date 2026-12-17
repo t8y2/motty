@@ -338,27 +338,32 @@ func (state *State) hostWorkbookExportFile() hostExportFile {
 func (state *State) importHostCatalogExcel() {
 	m := state.messages
 	title := m.HostCatalogExcelPickerTitle
-	paths, err := state.options.OpenFiles(app.OpenFileOptions{
+	state.pickFileContentLimited(app.OpenFileOptions{
 		Title:           title,
 		ShowHiddenFiles: true,
 		Filters:         []app.FileFilter{{Name: "Excel workbook", Pattern: "*.xlsx"}},
-	})
-	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
-		return
-	}
-	if err != nil {
-		state.showActionFailure(title, err, m.ActionFeedback.FilePickerFailed)
-		return
-	}
-	data, err := readCatalogBytes(paths[0])
-	if err != nil {
-		detail := m.HostCatalogExcelImportFailed
-		if errors.Is(err, backup.ErrTooLarge) {
-			detail = m.ActionFeedback.BackupTooLarge
+	}, backup.MaxSize+1<<16, func(_ string, data []byte, tooLarge bool, err error) {
+		switch {
+		case errors.Is(err, app.ErrCanceled):
+			return
+		case tooLarge:
+			state.showFileReadFailure(title, backup.ErrTooLarge, m.ActionFeedback.BackupTooLarge)
+			return
+		case isPickedFileReadError(err):
+			state.showFileReadFailure(title, err, m.HostCatalogExcelImportFailed)
+			return
+		case err != nil:
+			state.showActionFailure(title, err, m.ActionFeedback.FilePickerFailed)
+			return
 		}
-		state.showFileReadFailure(title, err, detail)
-		return
-	}
+		state.importHostCatalogExcelData(data)
+	})
+}
+
+// importHostCatalogExcelData imports a sheet whose bytes are already at hand.
+func (state *State) importHostCatalogExcelData(data []byte) {
+	m := state.messages
+	title := m.HostCatalogExcelPickerTitle
 	imported, err := state.readHostCatalogWorkbook(data)
 	if err != nil {
 		if errors.Is(err, errHostCatalogExcelNoHeader) {

@@ -14,6 +14,7 @@ func (state *State) declareMenus() {
 	state.declareToolbarDockMenu()
 	state.declareAppNavigationMenu()
 	state.declarePanelDockMenu()
+	state.declarePinnedSFTPMenu()
 	state.declareSnippetMenu()
 	state.declareLocalShellPicker()
 	state.declareBroadcastMenu()

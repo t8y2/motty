@@ -8,8 +8,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-
-	_ "modernc.org/sqlite"
 )
 
 // ParseCCSwitchSQLite reads cc-switch's providers table with a read-only

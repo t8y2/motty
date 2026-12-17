@@ -34,8 +34,9 @@ const shortcutSchemaVersion = 1
 // workspace metadata to restore tabs without reconnecting. Run-local numeric
 // IDs are not saved; stable host catalog IDs are.
 type savedState struct {
-	RecentConnectSort bool                 `json:"recent_connect_sort,omitempty"`
-	RecentConnections map[string]time.Time `json:"recent_connections,omitempty"`
+	RecentConnectSort   bool                        `json:"recent_connect_sort,omitempty"`
+	RecentConnections   map[string]time.Time        `json:"recent_connections,omitempty"`
+	SFTPLastDirectories map[string]savedSFTPLastDir `json:"sftp_last_directories,omitempty"`
 	// LocalShellsExpanded keeps the new-tab picker listing the shells under the
 	// Local Terminal row once the user has opened it there.
 	LocalShellsExpanded bool `json:"local_shells_expanded,omitempty"`
@@ -171,6 +172,7 @@ type savedState struct {
 	TerminalBottomRows        int          `json:"linux_ssh_bottom_rows,omitempty"` // Keep the original settings key for existing profiles.
 	TerminalGutter            string       `json:"terminal_gutter,omitempty"`
 	TerminalWordWrapOff       bool         `json:"terminal_word_wrap_off,omitempty"`
+	OutputSaveTime            bool         `json:"output_save_time,omitempty"`
 	OutputLogTimestamp        string       `json:"output_log_timestamp,omitempty"`
 	TerminalIntense           string       `json:"terminal_intense,omitempty"`
 	TerminalLineHeight        string       `json:"terminal_line_height,omitempty"` // read only: written before the slider
@@ -206,6 +208,7 @@ type savedState struct {
 	// presence, even empty, marks a file written by a build whose panels have
 	// edges of their own; a file without it is migrated once (migratePanelDocks).
 	PanelDocks            *savedPanelDocks    `json:"panel_docks,omitempty"`
+	ModuleWindows         *savedModuleWindows `json:"module_windows,omitempty"`
 	SFTPPanelWidth        float32             `json:"sftp_panel_width,omitempty"`
 	SFTPDefaultSort       int                 `json:"sftp_default_sort,omitempty"`
 	SFTPWindowOrder       string              `json:"sftp_window_order,omitempty"` // legacy: ignored
@@ -712,6 +715,7 @@ func (state *State) snapshot() savedState {
 		RecentConnectSort:          state.recentConnectSort,
 		LocalShellsExpanded:        state.localShellsExpanded,
 		RecentConnections:          maps.Clone(state.recentConnections),
+		SFTPLastDirectories:        cloneSFTPLastDirectories(state.sftpLastDirs),
 		SSHAgent:                   savedAgent,
 		SSHAgentPath:               savedAgentPath,
 		TerminalFontSize:           int(state.terminalFontSize),
@@ -777,6 +781,7 @@ func (state *State) snapshot() savedState {
 		TerminalBottomRows:         state.terminalBottomRows,
 		TerminalGutter:             state.terminalGutter.String(),
 		TerminalWordWrapOff:        state.terminalWordWrapOff,
+		OutputSaveTime:             state.outputSaveTime,
 		OutputLogTimestamp:         string(state.outputLogTimestamp),
 		TerminalIntense:            state.terminalIntense.String(),
 		TerminalLineHeightPercent:  int(state.terminalLineHeight.Value),
@@ -1003,6 +1008,7 @@ func (state *State) snapshot() savedState {
 	saved.HostsPanelWidth = state.hostsPanel.width
 	saved.HostsPanelDetailed = state.hostsPanel.detailed
 	saved.PanelDocks = state.savedPanelDocks()
+	saved.ModuleWindows = state.savedModuleWindows()
 	saved.MuxPanelOpen, saved.MuxPanelWidth, saved.MuxKind = state.mux.open, state.mux.width, uint8(state.mux.kind)
 	saved.HiddenHostTags = state.hiddenHostTags
 	saved.CustomHostTags = state.customHostTags
@@ -1215,11 +1221,6 @@ func (state *State) persistSnapshot(flushSync, notify bool, expected ...configst
 // too, tells them to read it. A save that only moved this window's own tabs
 // leaves them alone, and so does one that found the store already holding it.
 func (state *State) configurationSaved(changes []savedFieldChange, shared, flushSync bool) {
-	if hub := state.ai.desktopMCPHub; hub != nil && slices.ContainsFunc(changes, func(change savedFieldChange) bool {
-		return change.name == "hosts" || change.name == "agent_hosts" || change.name == "agent_host_mode"
-	}) {
-		hub.revokeDesktopSFTPHostGrants(state)
-	}
 	if shared && flushSync {
 		state.scheduleSync()
 	}
@@ -1231,6 +1232,8 @@ func (state *State) configurationSaved(changes []savedFieldChange, shared, flush
 // restore applies a loaded state at start: its settings and catalog, then the
 // sessions and the layout it left open.
 func (state *State) restore(saved savedState) {
+	state.restoring = true
+	defer func() { state.restoring = false }()
 	state.restoreSettings(saved)
 	// A build that changed a default chord migrates the bindings still holding
 	// the old one, once. It runs here rather than in restoreSettings because only
@@ -1361,6 +1364,7 @@ func (state *State) restoreLocal(saved savedState) {
 	state.recentConnectSort = saved.RecentConnectSort
 	state.localShellsExpanded = saved.LocalShellsExpanded
 	state.recentConnections = maps.Clone(saved.RecentConnections)
+	state.sftpLastDirs = cleanSFTPLastDirectories(saved.SFTPLastDirectories)
 	state.sessionLogsOff = saved.SessionLogsOff
 	state.restoreSessionLogsView(saved.SessionLogsView)
 	state.localProxyPort = defaultLocalProxyPort
@@ -1426,6 +1430,7 @@ func (state *State) restoreLocal(saved savedState) {
 		state.hostsPanel.width = saved.HostsPanelWidth
 	}
 	state.restorePanelDocks(saved.PanelDocks)
+	state.restoreModuleWindows(saved.ModuleWindows)
 	state.mux.open = saved.MuxPanelOpen
 	if saved.MuxPanelWidth >= muxPanelMinWidth && saved.MuxPanelWidth <= muxPanelMaxWidth {
 		state.mux.width = saved.MuxPanelWidth
@@ -1581,6 +1586,7 @@ func (state *State) restoreShared(saved savedState) {
 	}
 	state.terminalGutter = terminalGutterFromString(saved.TerminalGutter)
 	state.setTerminalWordWrap(saved.TerminalWordWrapOff)
+	state.outputSaveTime = saved.OutputSaveTime
 	state.outputLogTimestamp = outputLogTimeFormat(saved.OutputLogTimestamp)
 	if state.outputLogTimestamp.layout() == "" {
 		state.outputLogTimestamp = outputLogTimeOff
@@ -1706,9 +1712,6 @@ func (state *State) restoreShared(saved savedState) {
 	}
 	if toolbarChanged {
 		state.refitToolbarDock()
-	}
-	if hub := state.ai.desktopMCPHub; hub != nil {
-		hub.revokeDesktopSFTPHostGrants(state)
 	}
 	// The cell follows the font and the line-spacing choice together; the next paint
 	// measures it, and refits open terminals when a synced setting changed it.

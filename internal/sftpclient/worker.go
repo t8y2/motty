@@ -1,6 +1,7 @@
 package sftpclient
 
 import (
+	"archive/zip"
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
@@ -216,6 +217,7 @@ type Entry struct {
 	LinkTarget string
 	LinkDir    bool
 	LinkBroken bool
+	LinkMode   os.FileMode
 }
 
 // IsDir reports a folder, or a link that points at one.
@@ -333,6 +335,7 @@ type request struct {
 	recursive      bool
 	policy         ExistingPolicy
 	isolatedUpload bool
+	contentParents bool
 	// limit is how many bytes a document read may return; the caller sizes it
 	// from the preview setting.
 	limit int
@@ -355,6 +358,19 @@ type request struct {
 	copyRoot    string
 	// direct is the server-run job of an OperationDirectCopy request.
 	direct DirectJob
+	// contentOpen, contentInfo and contentIdentity carry an upload whose bytes
+	// come from the page rather than a local path: a browser grants a picked
+	// file's contents, not a path the worker could reopen.
+	contentOpen     func() (io.ReadCloser, error)
+	contentInfo     os.FileInfo
+	contentIdentity string
+	// sink is a download's destination when the page owns it, as a browser's
+	// save dialog does. sinkDone runs once when the transfer ends, so the page
+	// can commit or abandon what it wrote.
+	sink     io.Writer
+	sinkDone func(error)
+	// zip packs a folder selected for a page's download into one archive.
+	zip bool
 	// removalEpoch is the worker's removal epoch when a removal was asked
 	// for; CancelRemovals moves the epoch on and so stops it.
 	removalEpoch uint64
@@ -623,6 +639,78 @@ func (worker *Worker) QueueIsolatedUpload(localPath, remotePath string, policy E
 	})
 }
 
+// contentInfo is the os.FileInfo of a file the page holds. A browser tells the
+// page a picked file's name, size and modification time; it grants the
+// contents, never a path or the permission bits a desktop file has.
+type contentInfo struct {
+	name    string
+	size    int64
+	modTime time.Time
+}
+
+func (info contentInfo) Name() string       { return info.name }
+func (info contentInfo) Size() int64        { return info.size }
+func (info contentInfo) Mode() os.FileMode  { return 0o644 }
+func (info contentInfo) ModTime() time.Time { return info.modTime }
+func (info contentInfo) IsDir() bool        { return false }
+func (info contentInfo) Sys() any           { return nil }
+
+// QueueUploadContent queues one file whose bytes come from open, not from a
+// local path. openSource runs once the destination rules are settled, so a
+// conflict costs no read. The transfer otherwise runs as an ordinary upload:
+// conflict policy, staged partial, progress, pause and cancel all apply. A
+// caller that cannot reproduce the bytes after the pick (a browser cannot
+// reopen a chosen file) still retries from the same request while it lives.
+func (worker *Worker) QueueUploadContent(name, remotePath string, size int64, modTime time.Time, open func() (io.ReadCloser, error), policy ExistingPolicy) (uint64, bool) {
+	if name == "" || remotePath == "" || size < 0 || open == nil {
+		return 0, false
+	}
+	return worker.enqueueTransfer(request{
+		operation: OperationUpload, remote: remotePath, policy: policy,
+		contentOpen: open, contentInfo: contentInfo{name: name, size: size, modTime: modTime},
+		contentIdentity: name,
+	})
+}
+
+// QueueDownloadTo queues one remote file whose bytes go to sink, a destination
+// the page owns (a browser's save dialog), instead of a local path. Only a
+// single file is supported: a folder has no counterpart in a browser save
+// dialog. sinkDone runs once when the transfer ends, with its error.
+// QueueUploadContentTree queues one file of a folder tree whose bytes come
+// from open. The folder parts of remotePath are created before the upload, so
+// a page can send a picked folder's files without paths of its own.
+func (worker *Worker) QueueUploadContentTree(name, remotePath string, size int64, modTime time.Time, open func() (io.ReadCloser, error), policy ExistingPolicy) (uint64, bool) {
+	if name == "" || remotePath == "" || size < 0 || open == nil {
+		return 0, false
+	}
+	return worker.enqueueTransfer(request{
+		operation: OperationUpload, remote: remotePath, policy: policy,
+		contentOpen: open, contentInfo: contentInfo{name: name, size: size, modTime: modTime},
+		contentIdentity: name, contentParents: true,
+	})
+}
+
+func (worker *Worker) QueueDownloadTo(remotePath string, sink io.Writer, sinkDone func(error)) (uint64, bool) {
+	if remotePath == "" || sink == nil {
+		return 0, false
+	}
+	return worker.enqueueTransfer(request{
+		operation: OperationDownload, remote: remotePath, sink: sink, sinkDone: sinkDone,
+	})
+}
+
+// QueueZipDownload packs one remote folder, with its own name as the archive's
+// top directory, into sink. A browser cannot save a folder tree; the save
+// dialog writes one zip file instead.
+func (worker *Worker) QueueZipDownload(remotePath string, sink io.Writer, sinkDone func(error)) (uint64, bool) {
+	if remotePath == "" || sink == nil {
+		return 0, false
+	}
+	return worker.enqueueTransfer(request{
+		operation: OperationDownload, remote: remotePath, sink: sink, sinkDone: sinkDone, zip: true, recursive: true,
+	})
+}
+
 // QueueUploadResume continues an upload over the partial file an interrupted
 // attempt left. trusted is the length of the prefix that attempt wrote and had
 // acknowledged on the server; those bytes are already on the server and are not
@@ -645,6 +733,21 @@ func (worker *Worker) QueueUploadResume(localPath, remotePath string, trusted, t
 
 // ContinueUpload requeues a disconnected upload, preserving the chosen conflict action.
 func (worker *Worker) ContinueUpload(snapshot TransferSnapshot) (uint64, bool) {
+	worker.mu.Lock()
+	if index := worker.transferIndexLocked(snapshot.ID); index >= 0 {
+		if record := &worker.transfers[index]; record.request.contentOpen != nil {
+			// The page's file has no path to ask for again; its request still
+			// holds the opener that reads it.
+			next := record.request
+			next.policy = ExistingResume
+			next.trusted = 0
+			next.trustedTotal = 0
+			next.trustedModTime = time.Time{}
+			worker.mu.Unlock()
+			return worker.enqueueTransfer(next)
+		}
+	}
+	worker.mu.Unlock()
 	if snapshot.keepBothBase != "" {
 		return worker.QueueUpload(snapshot.Source, snapshot.keepBothBase, false, ExistingKeepBoth)
 	}
@@ -883,8 +986,14 @@ func (worker *Worker) enqueueTransfer(next request) (uint64, bool) {
 	switch next.operation {
 	case OperationUpload:
 		source, destination = next.local, next.remote
+		if next.contentOpen != nil {
+			source = next.contentInfo.Name()
+		}
 	case OperationRemoteCopy, OperationDirectCopy:
 		source, destination = next.copyRoot, next.destination
+	}
+	if next.sink != nil {
+		destination = path.Base(next.remote)
 	}
 	worker.transfers = append(worker.transfers, transferRecord{
 		request: next,
@@ -2251,6 +2360,7 @@ func (worker *Worker) describeLinks(client Remote, directory string, entries []E
 		}
 		if info, err := links.Stat(linkPath); err == nil {
 			entry.LinkDir = info.IsDir()
+			entry.LinkMode = info.Mode()
 		} else if errors.Is(err, os.ErrNotExist) {
 			entry.LinkBroken = true
 		}
@@ -2324,6 +2434,32 @@ func SortEntries(entries []Entry) {
 }
 
 func (worker *Worker) upload(client Remote, next request, generation uint64, skipped *UploadSkips) (files int, bytes, resumed int64, err error) {
+	if next.contentOpen != nil {
+		if next.remote == "" {
+			return 0, 0, 0, fmt.Errorf("sftp: upload requires a remote path")
+		}
+		if _, isSCP := client.(*scpRemote); isSCP {
+			return 0, 0, 0, fmt.Errorf("sftp: a picked file cannot be uploaded over SCP")
+		}
+		advanced, ok := client.(transferRemote)
+		if !ok {
+			return 0, 0, 0, fmt.Errorf("sftp: safe upload is not supported by the remote")
+		}
+		if next.contentParents {
+			if err := createDirectories(advanced, path.Dir(next.remote)); err != nil {
+				return 0, 0, 0, err
+			}
+		}
+		info := next.contentInfo
+		worker.setTotals(next.id, 1, info.Size())
+		worker.setSourceModTime(next.id, info.ModTime())
+		sink := newFileSink(worker, next.id, 0, 0)
+		bytes, resumed, err = worker.uploadStreamWithOptions(advanced, next.contentOpen, info, next.contentIdentity, next.remote, next.policy, generation, next.id, 0, sink, uploadStreamOptions{skipped: skipped})
+		if err == nil {
+			files = 1
+		}
+		return files, bytes, resumed, err
+	}
 	if next.local == "" || next.remote == "" {
 		return 0, 0, 0, fmt.Errorf("sftp: upload requires local and remote paths")
 	}
@@ -4430,6 +4566,40 @@ func (worker *Worker) confirmRemoteCommit(client transferRemote, partial, final 
 }
 
 func (worker *Worker) download(client Remote, next request, generation uint64) (files int, bytes, resumed int64, err error) {
+	if next.sink != nil {
+		defer func() {
+			if next.sinkDone != nil {
+				next.sinkDone(err)
+			}
+		}()
+		if next.remote == "" {
+			return 0, 0, 0, fmt.Errorf("sftp: download requires a remote path")
+		}
+		if next.zip {
+			return worker.downloadZip(client, next, generation)
+		}
+		if next.recursive {
+			return 0, 0, 0, fmt.Errorf("sftp: a folder has no save destination in the page")
+		}
+		info, statErr := statRemote(client, next.remote)
+		if statErr != nil {
+			return 0, 0, 0, statErr
+		}
+		if info.IsDir() {
+			return 0, 0, 0, fmt.Errorf("sftp: %s is a folder", next.remote)
+		}
+		worker.setTotals(next.id, 1, info.Size())
+		source, openErr := client.Open(next.remote)
+		if openErr != nil {
+			return 0, 0, 0, openErr
+		}
+		defer source.Close()
+		written, copyErr := worker.copy(next.sink, source, generation, next.id, 0, 0, 0)
+		if copyErr != nil {
+			return 0, written, 0, copyErr
+		}
+		return 1, written, 0, nil
+	}
 	if next.remote == "" || next.local == "" {
 		return 0, 0, 0, fmt.Errorf("sftp: download requires remote and local paths")
 	}
@@ -5939,6 +6109,27 @@ func (worker *Worker) removeRemotePartial(client transferRemote, generation uint
 	_ = client.Remove(partial)
 }
 
+// statRemote describes a remote file, following a symbolic link to what it
+// points at: a page's save dialog writes the target, not the link.
+func statRemote(client Remote, remotePath string) (os.FileInfo, error) {
+	if statter, ok := client.(interface {
+		Stat(string) (os.FileInfo, error)
+	}); ok {
+		return statter.Stat(remotePath)
+	}
+	if lstat, ok := client.(transferRemote); ok {
+		info, exists, err := remoteLstat(lstat, remotePath)
+		if err != nil {
+			return nil, err
+		}
+		if !exists {
+			return nil, os.ErrNotExist
+		}
+		return info, nil
+	}
+	return nil, fmt.Errorf("sftp: the remote cannot describe %s", remotePath)
+}
+
 func remoteLstat(client transferRemote, remotePath string) (os.FileInfo, bool, error) {
 	info, err := client.Lstat(remotePath)
 	if err == nil {
@@ -6713,3 +6904,139 @@ var (
 	_ remoteLinker = remote{}
 	_ remoteLinker = (*scpRemote)(nil)
 )
+
+// zipEntry is one folder or file packed by downloadZip.
+type zipEntry struct {
+	path string
+	name string
+	info os.FileInfo
+}
+
+// downloadZip writes a remote folder into next.sink as a zip archive. The
+// archive keeps the folder's own name at its root, mirrors its subfolders and
+// stores empty folders too. The archive is committed only after every entry
+// copied; a stopped or failed copy returns an error and the page discards the
+// partial sink.
+func (worker *Worker) downloadZip(client Remote, next request, generation uint64) (files int, bytes int64, resumed int64, err error) {
+	rootInfo, err := statRemote(client, next.remote)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	if !rootInfo.IsDir() {
+		return 0, 0, 0, fmt.Errorf("sftp: %s is not a folder", next.remote)
+	}
+	rootName := path.Base(strings.TrimSuffix(next.remote, "/"))
+	if rootName == "" || rootName == "." || rootName == "/" {
+		rootName = "download"
+	}
+	var entries []zipEntry
+	root := zipEntry{path: next.remote, name: rootName + "/", info: rootInfo}
+	entries = append(entries, root)
+	var walk func(directory, relative string, depth int) error
+	walk = func(directory, relative string, depth int) error {
+		if depth > maxTransferDepth {
+			return fmt.Errorf("sftp: folder is nested deeper than %d levels", maxTransferDepth)
+		}
+		list, readErr := client.ReadDir(directory)
+		if readErr != nil {
+			return readErr
+		}
+		for _, info := range list {
+			name := info.Name()
+			if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") {
+				continue
+			}
+			childPath := path.Join(directory, name)
+			childName := relative + "/" + name
+			if info.IsDir() {
+				entries = append(entries, zipEntry{path: childPath, name: childName + "/", info: info})
+				if err := walk(childPath, childName, depth+1); err != nil {
+					return err
+				}
+				continue
+			}
+			entries = append(entries, zipEntry{path: childPath, name: childName, info: info})
+		}
+		return nil
+	}
+	if err := walk(next.remote, rootName, 1); err != nil {
+		return 0, 0, 0, err
+	}
+	var totalSize int64
+	fileCount := 0
+	for _, entry := range entries {
+		if !entry.info.IsDir() {
+			totalSize += entry.info.Size()
+			fileCount++
+		}
+	}
+	worker.setTotals(next.id, fileCount, totalSize)
+	archive := zip.NewWriter(next.sink)
+	for _, entry := range entries {
+		if worker.stopped(generation, next.id) {
+			return files, bytes, 0, ErrCanceled
+		}
+		header, headerErr := zip.FileInfoHeader(entry.info)
+		if headerErr != nil {
+			return files, bytes, 0, headerErr
+		}
+		header.Name = entry.name
+		if entry.info.IsDir() {
+			header.Method = zip.Store
+			if _, err := archive.CreateHeader(header); err != nil {
+				return files, bytes, 0, err
+			}
+			continue
+		}
+		header.Method = zip.Deflate
+		writer, createErr := archive.CreateHeader(header)
+		if createErr != nil {
+			return files, bytes, 0, createErr
+		}
+		source, openErr := client.Open(entry.path)
+		if openErr != nil {
+			return files, bytes, 0, openErr
+		}
+		written, copyErr := copyStoppable(worker, generation, next.id, writer, source)
+		source.Close()
+		bytes += written
+		if copyErr != nil {
+			return files, bytes, 0, copyErr
+		}
+		files++
+		worker.setProgress(next.id, files, bytes, 0)
+	}
+	if err := archive.Close(); err != nil {
+		return files, bytes, 0, err
+	}
+	return files, bytes, 0, nil
+}
+
+// copyStoppable copies a remote file into the archive until EOF, a read or
+// write error, or a canceled transfer.
+func copyStoppable(worker *Worker, generation, id uint64, destination io.Writer, source io.Reader) (int64, error) {
+	buffer := make([]byte, 32*1024)
+	var total int64
+	for {
+		if worker.stopped(generation, id) {
+			return total, ErrCanceled
+		}
+		n, readErr := source.Read(buffer)
+		if n > 0 {
+			written, writeErr := destination.Write(buffer[:n])
+			total += int64(written)
+			if writeErr != nil {
+				return total, writeErr
+			}
+			if written != n {
+				return total, io.ErrShortWrite
+			}
+		}
+		if readErr == io.EOF {
+			return total, nil
+		}
+		if readErr != nil {
+			return total, readErr
+		}
+	}
+}

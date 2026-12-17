@@ -139,6 +139,16 @@ type Host struct {
 	// that one connection and is cleared when it is used; it has no saved
 	// field, so it never reaches the state file.
 	linkPassword string
+	// quickConnect marks a temporary host made from a typed target. It is never
+	// saved with the host catalog; saving its password also remembers the
+	// account under the address and protocol.
+	quickConnect bool
+	// linkOrigin marks the link open that gave this host its one-time password.
+	// Copies made for a split keep it, another link open gets its own, and
+	// zero is an ordinary host. Transports are shared only within one origin,
+	// so a link neither borrows another connection nor lends its own after
+	// linkPassword is cleared. Runtime-only, never saved.
+	linkOrigin uint64
 	// Transfer is the file protocol of the host's file panel.
 	Transfer                        transferMode
 	SFTPLocalStart, SFTPRemoteStart string
@@ -439,6 +449,10 @@ type Session struct {
 	shared        bool // conn is a tab on another tab's connection
 	// An interactive remote command for this tab only; it is not persisted as a host setting.
 	containerCommand string
+	// pendingExecute holds a one-shot SFTP Execute command queued for a newly
+	// opened terminal session. It runs once on the first idle prompt and is
+	// cleared immediately so reconnects never replay it.
+	pendingExecute pendingSFTPExecute
 	// containerSudo starts containerCommand under sudo, with containerSudoPassword
 	// as the answer, when the tools' sudo switch authorized it. Both last only
 	// until the shell starts.

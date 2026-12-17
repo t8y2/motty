@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"sync"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -195,15 +197,17 @@ type IORequest struct {
 
 // Handler manages the RDPDR static virtual channel.
 type Handler struct {
-	sendFn          func([]byte) error
-	log             *slog.Logger
-	clientID        uint32
-	versionMajor    uint16
-	versionMinor    uint16
-	computerName    string
-	userLoggedOn    bool   // true after Server User Logged On received
-	gotServerCap    bool   // true after Server Core Capability Request received
-	gotIDConfirm    bool   // true after Server Client ID Confirm received
+	sendFn       func([]byte) error
+	log          *slog.Logger
+	clientID     uint32
+	versionMajor uint16
+	versionMinor uint16
+	computerName string
+	userLoggedOn bool // true after Server User Logged On received
+	gotServerCap bool // true after Server Core Capability Request received
+	gotIDConfirm bool // true after Server Client ID Confirm received
+	// drivesAnnounced: the drives went out in this handshake. Motty.
+	drivesAnnounced bool
 	serverCapGenVer uint32 // server's general capability version (1 or 2)
 	serverIOCode1   uint32 // server's ioCode1 from general capability
 	mu              sync.Mutex
@@ -367,6 +371,10 @@ func (h *Handler) handleServerAnnounce(body []byte) {
 	h.versionMajor = binary.LittleEndian.Uint16(body[0:2])
 	h.versionMinor = binary.LittleEndian.Uint16(body[2:4])
 	h.clientID = binary.LittleEndian.Uint32(body[4:8])
+	// Motty: a Server Announce starts a handshake, also when the server
+	// runs it again in a session: its capability response and device list
+	// go out once more, and only once. Whether the user is logged on stays.
+	h.gotServerCap, h.gotIDConfirm, h.drivesAnnounced = false, false, false
 
 	h.log.LogAttrs(context.Background(), slog.LevelDebug, "Server Announce",
 		slog.Int("versionMajor", int(h.versionMajor)),
@@ -539,13 +547,23 @@ func (h *Handler) trySendCapAndDeviceList() {
 	// Motty: unless the user is logged on already (the handshake run again
 	// in a session) or the server speaks RDP 5.1 (minor 0x0005), which sends
 	// no User Logged On; both get the drives now, as FreeRDP does.
-	h.sendDeviceListFiltered(h.userLoggedOn || h.versionMinor == 0x0005)
+	announce := (h.userLoggedOn || h.versionMinor == 0x0005) && !h.drivesAnnounced
+	if announce {
+		h.drivesAnnounced = true
+	}
+	h.sendDeviceListFiltered(announce)
 }
 
 // handleUserLoggedOn processes Server User Logged On and announces disk devices.
 func (h *Handler) handleUserLoggedOn() {
 	h.log.LogAttrs(context.Background(), slog.LevelDebug, "user logged on, announcing drives")
 	h.userLoggedOn = true
+	// Before this handshake's capability response the drives wait for it;
+	// trySendCapAndDeviceList announces them then. Motty.
+	if !h.gotServerCap || !h.gotIDConfirm || h.drivesAnnounced {
+		return
+	}
+	h.drivesAnnounced = true
 	h.sendDeviceListFiltered(true)
 }
 
@@ -565,7 +583,9 @@ func (h *Handler) sendDeviceListFiltered(includeDevices bool) {
 	}
 
 	var entries []devEntry
-	for _, dev := range h.devices {
+	// Motty: in order of device ID, not of map iteration.
+	for _, id := range slices.Sorted(maps.Keys(h.devices)) {
+		dev := h.devices[id]
 		if !includeDevices {
 			continue
 		}

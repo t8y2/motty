@@ -5,7 +5,7 @@ import (
 	"motty/internal/sshconn"
 )
 
-var sftpWindowActionIDs = [...]gfx.ID{hitSFTPOpenEntry, hitSFTPDownload, hitSFTPDownloadHere, hitSFTPSend, hitSFTPEditExternal, hitSFTPReveal, hitSFTPOpenFolder, hitSFTPGoToLink, hitSFTPRename, hitSFTPMove, hitSFTPChmod, hitSFTPChown, hitSFTPExtract, hitSFTPCompress, hitSFTPDelete, hitSFTPNewFile, hitSFTPNewDirectory, hitSFTPUpload, hitSFTPUploadDirectory, hitSFTPNewLink, hitSFTPProperties, hitSFTPCalculateDirectorySize, hitSFTPSaveLinkAs}
+var sftpWindowActionIDs = [...]gfx.ID{hitSFTPOpenEntry, hitSFTPExecute, hitSFTPDownload, hitSFTPDownloadHere, hitSFTPSend, hitSFTPEditExternal, hitSFTPReveal, hitSFTPOpenFolder, hitSFTPGoToLink, hitSFTPRename, hitSFTPMove, hitSFTPChmod, hitSFTPChown, hitSFTPExtract, hitSFTPCompress, hitSFTPDelete, hitSFTPNewFile, hitSFTPNewDirectory, hitSFTPUpload, hitSFTPUploadDirectory, hitSFTPNewLink, hitSFTPProperties, hitSFTPCalculateDirectorySize, hitSFTPSaveLinkAs}
 
 func sftpWindowActionIndex(id gfx.ID) int {
 	for i, action := range sftpWindowActionIDs {
@@ -75,7 +75,7 @@ func (w *sftpWindow) selectionActions(side int) []sftpWindowAction {
 			add(hitSFTPSend, iconCopy, w.transferButtonLabel(side))
 		}
 	}
-	if count > 0 && !selection.hasDirectory {
+	if !browserPlatform() && count > 0 && !selection.hasDirectory {
 		add(hitSFTPEditExternal, iconExternal, m.Tools.ExtEditButton)
 	}
 	if count == 1 {
@@ -141,6 +141,10 @@ func (w *sftpWindow) fileAction(side int, id gfx.ID) {
 				w.openEntry(side, i)
 				break
 			}
+		}
+	case hitSFTPExecute:
+		if !local {
+			w.owner.executeRemoteSFTP(&tab.session, view)
 		}
 	case hitSFTPSend, hitSFTPDownloadHere:
 		w.queueSelectionFromSide(side)

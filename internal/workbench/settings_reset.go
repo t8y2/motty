@@ -27,7 +27,7 @@ var (
 		fields: []string{
 			"language", "terminal_only", "tab_double_click", "tab_hover_delay_ms", "tab_numbers", "number_duplicate_tabs", "hidden_nav", "nav_order", "sftp_rename_on_click",
 			"background_output_alerts", "d3d11_low_memory_uploads", "tray_icon_off", "jms_handler_previous", "close_action", "keep_windows_on_exit", "relaunch_action",
-			"workspace_max_panes", "hide_app_navigation", "rdp_floating_hosts",
+			"workspace_max_panes", "hide_app_navigation", "rdp_floating_hosts", "module_windows",
 		},
 		extra: func(saved, pristine *savedState) {
 			// The tools' layout and docking go back; where the terminal's tools sit
@@ -60,7 +60,7 @@ var (
 		"terminal_font_main_weight", "terminal_font_bold_weight", "terminal_font_fallbacks", "terminal_ligatures_off",
 		"terminal_word_wrap_off",
 		"terminal_line_height", "terminal_line_height_percent", "terminal_padding", "terminal_gutter", "terminal_intense", "terminal_scrollback",
-		"output_log_timestamp", "linux_ssh_bottom_rows",
+		"output_save_time", "output_log_timestamp", "linux_ssh_bottom_rows",
 		"terminal_scrollbar_size", "terminal_cursor", "terminal_cursor_program", "terminal_cursor_steady",
 		"terminal_cursor_thickness", "terminal_clipboard", "terminal_copy_on_select", "terminal_word_separators",
 		"terminal_right_click_paste", "terminal_ctrl_v_paste_off", "terminal_input_click_off", "terminal_link_plain_click", "terminal_bell_off",

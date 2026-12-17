@@ -39,6 +39,12 @@ var (
 	// hitBroadcastMenuPanes names one row of the picker, by the session in the
 	// pane the row is for.
 	hitBroadcastMenuPanes = tree.Sub(broadcastHits, tree.Name("broadcast-menu-pane"))
+	// hitBroadcastPause toggles the pause of a single-pane terminal's broadcast
+	// from its toolbar, where no pane bar carries the mark.
+	hitBroadcastPause = tree.ID(broadcastHits, "broadcast-pause")
+	// hitPaneBroadcastPauseList names the broadcast mark on a pane's bar, by the
+	// session in the pane, so a connection can pause or resume its own broadcast.
+	hitPaneBroadcastPauseList = tree.Sub(broadcastHits, tree.Name("pane-broadcast-pause"))
 )
 
 // broadcastMenu is the popover under the toolbar's broadcast button, where the
@@ -111,7 +117,10 @@ func (state *State) setTabBroadcast(workspaceID layoutcore.WorkspaceID, on bool)
 		return
 	}
 	if !on {
-		delete(state.broadcastTabs, workspaceID)
+		if _, broadcasting := state.broadcastTabs[workspaceID]; broadcasting {
+			delete(state.broadcastTabs, workspaceID)
+			state.clearBroadcastPausedForWorkspace(workspaceID)
+		}
 		return
 	}
 	if state.broadcastTabs == nil {
@@ -141,9 +150,12 @@ func (state *State) forEachBroadcastPeer(source uint32, send func(*Session)) {
 		if !state.broadcastReaches(source) {
 			return
 		}
+		if state.broadcastPausedSession(source) {
+			return
+		}
 		for index := range state.sessions {
 			peer := &state.sessions[index]
-			if peer.ID == source || !state.broadcastReaches(peer.ID) || workspaceSessionState(peer) != workspacePaneConnected {
+			if peer.ID == source || !state.broadcastReaches(peer.ID) || state.broadcastPausedSession(peer.ID) || workspaceSessionState(peer) != workspacePaneConnected {
 				continue
 			}
 			if !peer.term.transferHoldsInput {
@@ -152,7 +164,7 @@ func (state *State) forEachBroadcastPeer(source uint32, send func(*Session)) {
 		}
 		return
 	}
-	if !state.tabBroadcasting(workspaceID) {
+	if !state.tabBroadcasting(workspaceID) || state.broadcastPausedSession(source) {
 		return
 	}
 	var scratch [broadcastPaneLimit]layoutcore.Pane
@@ -161,7 +173,7 @@ func (state *State) forEachBroadcastPeer(source uint32, send func(*Session)) {
 			continue
 		}
 		if peer, ok := state.sessionByIDPointer(uint32(pane.SessionID)); ok && workspaceSessionState(peer) == workspacePaneConnected {
-			if !peer.term.transferHoldsInput {
+			if !peer.term.transferHoldsInput && !state.broadcastPausedSession(peer.ID) {
 				send(peer)
 			}
 		}
@@ -171,16 +183,18 @@ func (state *State) forEachBroadcastPeer(source uint32, send func(*Session)) {
 // broadcastScope is what a broadcast reaches, kept to put it back when an
 // operation that cleared it is rolled back.
 type broadcastScope struct {
-	tabs  map[layoutcore.WorkspaceID]struct{}
-	all   bool
-	panes []uint32
+	tabs   map[layoutcore.WorkspaceID]struct{}
+	all    bool
+	panes  []uint32
+	paused map[uint32]struct{}
 }
 
 func (state *State) broadcastScope() broadcastScope {
 	return broadcastScope{
-		tabs:  maps.Clone(state.broadcastTabs),
-		all:   state.broadcastAll,
-		panes: slices.Clone(state.broadcastPanes),
+		tabs:   maps.Clone(state.broadcastTabs),
+		all:    state.broadcastAll,
+		panes:  slices.Clone(state.broadcastPanes),
+		paused: maps.Clone(state.broadcastPaused),
 	}
 }
 
@@ -188,6 +202,7 @@ func (state *State) restoreBroadcast(scope broadcastScope) {
 	state.broadcastTabs = maps.Clone(scope.tabs)
 	state.broadcastAll = scope.all
 	state.broadcastPanes = slices.Clone(scope.panes)
+	state.broadcastPaused = maps.Clone(scope.paused)
 }
 
 // clearBroadcast stops input from reaching other panes, in every tab or in the
@@ -197,19 +212,35 @@ func (state *State) clearBroadcast() {
 	clear(state.broadcastTabs)
 	state.broadcastAll = false
 	state.broadcastPanes = nil
+	clear(state.broadcastPaused)
 }
 
 // clearWorkspaceBroadcast closes broadcast when workspaceID is its target, or
 // when the broadcast reaches panes of the window and so reaches this tab.
 func (state *State) clearWorkspaceBroadcast(workspaceID layoutcore.WorkspaceID) {
+	wasAll := state.broadcastAll
 	delete(state.broadcastTabs, workspaceID)
 	state.broadcastAll = false
 	state.broadcastPanes = nil
+	if wasAll {
+		clear(state.broadcastPaused)
+	} else {
+		state.clearBroadcastPausedForWorkspace(workspaceID)
+	}
 }
 
-// broadcasting reports whether typing into the session's pane is copied to
-// other panes.
-func (state *State) broadcasting(sessionID uint32) bool {
+// clearBroadcastPausedForWorkspace drops pause state belonging to one tab's
+// panes without disturbing another tab's active broadcast.
+func (state *State) clearBroadcastPausedForWorkspace(workspaceID layoutcore.WorkspaceID) {
+	var scratch [broadcastPaneLimit]layoutcore.Pane
+	for _, pane := range state.deck.Panes(workspaceID, scratch[:0]) {
+		delete(state.broadcastPaused, uint32(pane.SessionID))
+	}
+}
+
+// broadcastParticipates reports whether the session's pane is in the active
+// broadcast scope, whether or not its own broadcast is paused.
+func (state *State) broadcastParticipates(sessionID uint32) bool {
 	if state.broadcastAll {
 		return state.broadcastReaches(sessionID)
 	}
@@ -218,6 +249,36 @@ func (state *State) broadcasting(sessionID uint32) bool {
 	}
 	workspaceID, _, ok := state.deck.PaneForSession(layoutcore.SessionID(sessionID))
 	return ok && state.tabBroadcasting(workspaceID)
+}
+
+// broadcastPausedSession reports whether the session's connection is paused
+// from the active broadcast.
+func (state *State) broadcastPausedSession(sessionID uint32) bool {
+	_, paused := state.broadcastPaused[sessionID]
+	return paused
+}
+
+// toggleBroadcastPause pauses or resumes one connection's part in the active
+// broadcast without stopping the other panes.
+func (state *State) toggleBroadcastPause(sessionID uint32) bool {
+	if !state.broadcastParticipates(sessionID) {
+		return false
+	}
+	if state.broadcastPausedSession(sessionID) {
+		delete(state.broadcastPaused, sessionID)
+		return true
+	}
+	if state.broadcastPaused == nil {
+		state.broadcastPaused = make(map[uint32]struct{})
+	}
+	state.broadcastPaused[sessionID] = struct{}{}
+	return true
+}
+
+// broadcasting reports whether typing into the session's pane is copied to
+// other panes, and reaches it from them.
+func (state *State) broadcasting(sessionID uint32) bool {
+	return state.broadcastParticipates(sessionID) && !state.broadcastPausedSession(sessionID)
 }
 
 // broadcastReaches reports whether a broadcast over picked panes reaches the
@@ -346,6 +407,7 @@ func (state *State) toggleBroadcast() {
 		state.showActionWarning(m.BroadcastStart, m.StatusBroadcastNeedsTwo)
 		return
 	}
+	state.clearBroadcastPausedForWorkspace(workspaceID)
 	state.setTabBroadcast(workspaceID, true)
 	state.status = fmt.Sprintf(m.StatusBroadcastOnFmt, status.Connected)
 }
@@ -371,6 +433,7 @@ func (state *State) toggleBroadcastAll() {
 		state.showActionWarning(m.BroadcastAllStart, m.StatusBroadcastNeedsTwo)
 	default:
 		clear(state.broadcastTabs)
+		clear(state.broadcastPaused)
 		state.broadcastAll = true
 		state.status = fmt.Sprintf(m.StatusBroadcastAllOnFmt, connected)
 	}
@@ -527,6 +590,7 @@ func (state *State) clickBroadcastMenu(id gfx.ID) bool {
 	// list down to this tab when other tabs exist) starts a tab-scoped broadcast
 	// so it stays attached to this tab without overwriting other tabs' broadcasts.
 	if state.pickedIsTab(menu.picked, active) && (menu.scopeTab || len(menu.picked) < len(allSessions)) {
+		state.clearBroadcastPausedForWorkspace(active)
 		state.setTabBroadcast(active, true)
 		state.status = fmt.Sprintf(m.StatusBroadcastOnFmt, connected)
 		return true
@@ -535,6 +599,7 @@ func (state *State) clickBroadcastMenu(id gfx.ID) bool {
 	// reaching panes opened after it started; a smaller set is the panes as they
 	// are now.
 	clear(state.broadcastTabs)
+	clear(state.broadcastPaused)
 	state.broadcastPanes = nil
 	if len(menu.picked) < len(allSessions) {
 		state.broadcastPanes = slices.Clone(menu.picked)
@@ -556,6 +621,8 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 		state.toggleBroadcast()
 	case id == hitBroadcastAll:
 		state.toggleBroadcastAll()
+	case id == hitBroadcastPause:
+		state.toggleBroadcastPause(state.activeSessionID)
 	case state.clickBroadcastMenu(id):
 	case state.clickTerminalEncoding(id):
 	case id.Scope() == hitSettingsSchemeList || id.Scope() == hitSchemeDrawerList:
@@ -572,6 +639,9 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 		if state.setHighlighting(state.highlighting.off) {
 			state.save()
 		}
+	case id == hitSettingsOutputSaveTime:
+		state.outputSaveTime = !state.outputSaveTime
+		state.save()
 	case id == hitSettingsCursorToggle:
 		state.terminalCursorSteady = !state.terminalCursorSteady
 		state.save()

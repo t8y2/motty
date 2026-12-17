@@ -33,7 +33,7 @@ permissions:
 # Motty tree against exactly one framework tree. Move the pin in the same commit
 # that needs a newer Viva API; do not check out the default branch here.
 env:
-  VIVA_REF: de9496f1052a37a5cbc75e6eda4b5e30e0efe67a
+  VIVA_REF: 8081c6bf934a24030a5b52ae158602063f435df8
 
 # A superseded pull-request run is cancelled; main runs always finish so a
 # release tag can rely on every one of them.
@@ -87,19 +87,48 @@ jobs:
           repository: vivaui/viva
           ref: ${{ env.VIVA_REF }}
           path: viva
+      # setup-go's cache key is the go.sum hash alone, so the first job to save
+      # claims it and later runs can only restore that frozen snapshot. The test
+      # jobs keep their own build cache below instead, restored to the previous
+      # run of the same job on this OS and saved under a key unique to this run.
       - uses: actions/setup-go@v7
         with:
           go-version-file: motty/go.mod
-          cache-dependency-path: motty/go.sum
+          cache: false
+      - name: Locate the Go caches
+        id: go-cache
+        shell: bash
+        run: |
+          gomodcache=$(go env GOMODCACHE)
+          gocache=$(go env GOCACHE)
+          echo "gomodcache=${gomodcache//\\//}" >> "$GITHUB_OUTPUT"
+          echo "gocache=${gocache//\\//}" >> "$GITHUB_OUTPUT"
+      - name: Restore the Go module cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.go-cache.outputs.gomodcache }}
+          # Modules for a given go.sum never change, so this key never does.
+          key: go-mod-${{ runner.os }}-${{ hashFiles('motty/go.sum') }}
+      - name: Restore the Go build cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.go-cache.outputs.gocache }}
+          # Test results live in the build cache, so a key per run keeps new
+          # results savable while restore keys fall back to this job's previous
+          # run on this OS.
+          key: go-build-${{ runner.os }}-${{ github.job }}-${{ hashFiles('motty/go.sum') }}-${{ github.run_id }}
+          restore-keys: |
+            go-build-${{ runner.os }}-${{ github.job }}-${{ hashFiles('motty/go.sum') }}-
+            go-build-${{ runner.os }}-${{ github.job }}-
       - name: Install mosh for the interop test
         run: sudo apt-get update && sudo apt-get install -y mosh
       - name: Test release build
         working-directory: motty
-        run: go test ./... -count=1 -timeout 15m
+        run: go test ./... -timeout 15m
       # The patched x/crypto is a module of its own, so ./... above skips it.
       - name: Test the patched x/crypto
         working-directory: motty/third_party/golang.org/x/crypto
-        run: go test ./ssh -count=1
+        run: go test ./ssh
 
   windows:
     name: Go tests (Windows)
@@ -116,25 +145,54 @@ jobs:
           repository: vivaui/viva
           ref: ${{ env.VIVA_REF }}
           path: viva
+      # setup-go's cache key is the go.sum hash alone, so the first job to save
+      # claims it and later runs can only restore that frozen snapshot. The test
+      # jobs keep their own build cache below instead, restored to the previous
+      # run of the same job on this OS and saved under a key unique to this run.
       - uses: actions/setup-go@v7
         with:
           go-version-file: motty/go.mod
-          cache-dependency-path: motty/go.sum
+          cache: false
+      - name: Locate the Go caches
+        id: go-cache
+        shell: bash
+        run: |
+          gomodcache=$(go env GOMODCACHE)
+          gocache=$(go env GOCACHE)
+          echo "gomodcache=${gomodcache//\\//}" >> "$GITHUB_OUTPUT"
+          echo "gocache=${gocache//\\//}" >> "$GITHUB_OUTPUT"
+      - name: Restore the Go module cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.go-cache.outputs.gomodcache }}
+          # Modules for a given go.sum never change, so this key never does.
+          key: go-mod-${{ runner.os }}-${{ hashFiles('motty/go.sum') }}
+      - name: Restore the Go build cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.go-cache.outputs.gocache }}
+          # Test results live in the build cache, so a key per run keeps new
+          # results savable while restore keys fall back to this job's previous
+          # run on this OS.
+          key: go-build-${{ runner.os }}-${{ github.job }}-${{ hashFiles('motty/go.sum') }}-${{ github.run_id }}
+          restore-keys: |
+            go-build-${{ runner.os }}-${{ github.job }}-${{ hashFiles('motty/go.sum') }}-
+            go-build-${{ runner.os }}-${{ github.job }}-
       - name: Test Windows desktop icon resources and owned shortcuts
         working-directory: motty
-        run: go test ./cmd/motty -run '^TestDesktop' -count=1 -timeout 2m
+        run: go test ./cmd/motty -run '^TestDesktop' -timeout 2m
       - name: Test remote tools platform handling
         working-directory: motty
-        run: go test -short -run 'Test(Windows|Darwin|Docker)' ./internal/remotetools -count=1
+        run: go test -short -run 'Test(Windows|Darwin|Docker)' ./internal/remotetools
       - name: Test the packages that read checked-out data
         working-directory: motty
-        run: go test ./internal/completion ./internal/sshconfig -count=1
+        run: go test ./internal/completion ./internal/sshconfig
       - name: Test the Windows Pi launcher resolution
         working-directory: motty
-        run: go test ./internal/ai/cli -run 'Test(Pi|ClaudeNPMShim)' -count=1
+        run: go test ./internal/ai/cli -run 'Test(Pi|ClaudeNPMShim)'
       - name: Test the Windows local terminal's ConPTY and portable update
         shell: bash
         working-directory: motty
         run: |
-          go test ./internal/localshell -run 'TestBundledConPTY' -count=1 -timeout 5m
-          go test ./internal/selfupdate -run 'TestSignedPortableUpgrade|TestPortableUpgradeRejects|TestWindowsPortable' -count=1 -timeout 5m
+          go test ./internal/localshell -run 'TestBundledConPTY' -timeout 5m
+          go test ./internal/selfupdate -run 'TestSignedPortableUpgrade|TestPortableUpgradeRejects|TestWindowsPortable' -timeout 5m

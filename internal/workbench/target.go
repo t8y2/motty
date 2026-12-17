@@ -238,6 +238,9 @@ func validHost(host string) bool {
 type connection struct {
 	target
 	protocol hostProtocol
+	// terminal carries an SSH target over mosh or Eternal Terminal when the
+	// host page's connection type selected one.
+	terminal hostTerminal
 	// password is a link's userinfo password. It answers that link's
 	// connection once and is never written to a saved host or a record.
 	password string
@@ -258,6 +261,11 @@ type connection struct {
 	// JumpServer jms:// terminal link) to its interactive shell without sending
 	// background exec channels.
 	interactiveOnly bool
+	// quickConnect marks a target started from the host search box or the
+	// new-tab picker. When it names no account, a temporary session uses the
+	// saved quick-connect account or the protocol's default login (see
+	// State.quickConnectAccount).
+	quickConnect bool
 }
 
 // targetNamesHost reports whether a typed target names this saved host: the same

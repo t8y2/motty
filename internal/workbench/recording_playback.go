@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strconv"
@@ -105,18 +106,34 @@ func (state *State) chooseRecording() {
 	if state.modal != modalNone {
 		return
 	}
-	paths, err := state.options.OpenFiles(app.OpenFileOptions{
-		Title:   state.messages.RecordingOpen,
+	title := state.messages.RecordingOpen
+	state.pickFileContentLimited(app.OpenFileOptions{
+		Title:   title,
 		Filters: []app.FileFilter{{Name: "Terminal recording", Pattern: "*.cast;*.mottyrec"}},
+	}, recordingFileMaxBytes, func(name string, data []byte, tooLarge bool, err error) {
+		switch {
+		case errors.Is(err, app.ErrCanceled):
+			return
+		case tooLarge:
+			state.showFileReadFailure(title, fmt.Errorf("recording exceeds %d bytes", recordingFileMaxBytes), state.messages.RecordingInvalid)
+			return
+		case isPickedFileReadError(err):
+			state.showFileReadFailure(title, err, state.messages.RecordingInvalid)
+			return
+		case err != nil:
+			state.showActionFailure(title, err, state.messages.ActionFeedback.FilePickerFailed)
+			return
+		}
+		if state.modal != modalNone {
+			return
+		}
+		file, err := decodeRecordingFile(data)
+		if err != nil {
+			state.showFileReadFailure(title, err, state.messages.RecordingInvalid)
+			return
+		}
+		state.startPlayback(file, recordingTitle(file, name))
 	})
-	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
-		return
-	}
-	if err != nil {
-		state.showActionFailure(state.messages.RecordingOpen, err, state.messages.ActionFeedback.FilePickerFailed)
-		return
-	}
-	state.openRecording(paths[0])
 }
 
 // recordingDropArea reports whether a file dragged here, over no terminal or
@@ -124,7 +141,13 @@ func (state *State) chooseRecording() {
 // are dragged when they are dropped, so the hover accepts on the place alone;
 // the file's content then decides, and a file that is not a recording says so.
 func (state *State) recordingDropArea(x, y float32) bool {
-	return state.modal == modalNone && !state.pointInContext(x, y)
+	if state.modal != modalNone || state.pointInContext(x, y) {
+		return false
+	}
+	if _, onPane := state.paneBoundsAt(x, y); onPane {
+		return false
+	}
+	return true
 }
 
 func readRecordingFile(path string) (*recordingFile, error) {

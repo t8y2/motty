@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -83,6 +84,63 @@ const (
 )
 
 func hostSecretName(catalogID, part string) string { return "host:" + catalogID + ":" + part }
+
+// quickConnectCredentialName indexes the account of a temporary connection by
+// the address and protocol the user typed beside it. Its value is the account
+// and port, encoded by encodeQuickConnectCredential; the password itself stays
+// under the host secret name derived from the temporary host's catalog ID.
+func quickConnectCredentialName(protocol hostProtocol, address string) string {
+	kind := "ssh"
+	switch protocol {
+	case protocolTelnet:
+		kind = "telnet"
+	case protocolVNC:
+		kind = "vnc"
+	case protocolRDP:
+		kind = "rdp"
+	case protocolSPICE:
+		kind = "spice"
+	}
+	return "quick-connect:" + kind + ":" + strings.ToLower(strings.TrimSpace(address))
+}
+
+func encodeQuickConnectCredential(user string, port uint16) string {
+	return strconv.FormatUint(uint64(port), 10) + "\x00" + user
+}
+
+func decodeQuickConnectCredential(value string) (user string, port uint16, ok bool) {
+	portText, user, found := strings.Cut(value, "\x00")
+	if !found || user == "" {
+		return "", 0, false
+	}
+	parsed, err := strconv.ParseUint(portText, 10, 16)
+	if err != nil || parsed == 0 {
+		return "", 0, false
+	}
+	return user, uint16(parsed), true
+}
+
+// rememberedQuickConnectAccount returns the account and port saved for the
+// typed address and protocol. A query that names another port does not borrow
+// the saved account; the key is read only when the vault is already unlocked.
+func (state *State) rememberedQuickConnectAccount(protocol hostProtocol, address string, port uint16, explicitPort bool) (string, uint16, bool) {
+	vaultFile := state.secrets.vault
+	if vaultFile == nil || vaultFile.Len() == 0 || vaultFile.NeedsConversion() {
+		return "", 0, false
+	}
+	if !vaultFile.KeyLoaded() && vaultFile.PrepareIfUnlocked() != nil {
+		return "", 0, false
+	}
+	raw, found, err := vaultFile.GetIfKeyLoaded(quickConnectCredentialName(protocol, address))
+	if err != nil || !found {
+		return "", 0, false
+	}
+	user, savedPort, ok := decodeQuickConnectCredential(raw)
+	if !ok || (explicitPort && port != savedPort) {
+		return "", 0, false
+	}
+	return user, savedPort, true
+}
 
 // passwordName and otpSecretName are the secrets of the host the prompt of a
 // session is about (see hostCatalog.secretOwner).
@@ -405,6 +463,14 @@ func (state *State) rememberSecret(session *Session) {
 		// for must be answered where they can see it.
 		state.showActionFailure(state.messages.PasswordSave, err, fmt.Sprintf(state.messages.VaultSaveFailedFmt, state.vaultErrorText(err)))
 		return
+	}
+	if session.host.quickConnect && session.host.User != "" && session.host.Port != 0 && name == state.passwordName(session) {
+		indexName := quickConnectCredentialName(session.host.Protocol, session.host.Address)
+		indexValue := encodeQuickConnectCredential(session.host.User, session.host.Port)
+		if err := state.secrets.vault.Set(indexName, indexValue); err != nil {
+			state.showActionFailure(state.messages.PasswordSave, err, fmt.Sprintf(state.messages.VaultSaveFailedFmt, state.vaultErrorText(err)))
+			return
+		}
 	}
 	state.showActionInfo(state.messages.PasswordSave, fmt.Sprintf(state.messages.VaultSavedFmt, session.endpoint.User+"@"+session.endpoint.Host))
 }

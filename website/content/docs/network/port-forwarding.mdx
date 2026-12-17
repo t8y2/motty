@@ -47,26 +47,28 @@ proxy command is a host's own setting, never the global proxy.
 ## X11 forwarding
 
 X11 forwarding shows a remote graphical program in a window on your computer.
-Motty forwards the connection; the window itself is drawn by an **X server that
-runs on your computer**, and Motty does not include one. Install it once:
+Motty includes a built-in X server, so XQuartz, VcXsrv, or X410 is not needed:
+each top-level X window opens in its own Motty window with mouse, keyboard,
+wheel, and text clipboard support.
 
-| System | X server | Setup |
-| --- | --- | --- |
-| macOS | [XQuartz](https://www.xquartz.org) | Install and start it. Motty finds it by itself, even if it was started after Motty. |
-| Windows | [VcXsrv](https://sourceforge.net/projects/vcxsrv/) or X410 | Install and start it. Motty uses display `:0` on `127.0.0.1` when `DISPLAY` is not set. |
-| Linux | Xorg or Xwayland | Already part of a graphical session. |
-
-Then turn on **Forward X11** under *Advanced* in the host's settings and open a
-new tab. Servers need `X11Forwarding yes` in `sshd_config` and `xauth` installed.
+Turn on **Forward X11** under *Advanced* in the host's settings and open a new
+tab. Servers need `X11Forwarding yes` in `sshd_config` and `xauth` installed.
 Run a program such as `xclock` to check.
 
 If forwarding cannot start, the terminal opens anyway and prints why, for
-example that no X server was found or that the server refused the request. Fix
-that and open a new tab; the setting is read when a tab connects.
+example that the server refused the request. Fix that and open a new tab; the
+setting is read when a tab connects.
 
-To use another X server, such as one on a different machine, start Motty with
-`DISPLAY` set to it (`host:0`). `DISPLAY` always wins over the automatic
-choice above.
+The built-in server targets common X11 clients and implements the core protocol,
+the SHAPE and RENDER extensions, and the EWMH state needed for maximize. Programs
+that depend on other extensions such as XKB, XInput2, or GLX may not display
+completely.
+
+Without an explicit `DISPLAY`, Motty uses the usual X server on this computer
+(VcXsrv on Windows, XQuartz on macOS, Xorg on Linux) when it is reachable, and
+falls back to the built-in server otherwise. Setting `DISPLAY` (for example
+`host:0`) when starting Motty selects that server instead and reports an error
+when it is unreachable.
 
 The remote program never sees your real X authorization. Motty gives each
 session a random cookie and checks it on every connection before replacing it

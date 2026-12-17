@@ -32,6 +32,32 @@ uses the same authorized hosts and access settings as the current window.
   service. Keep it out of shared configuration.
 </Callout>
 
+### Separate HTTP client tokens
+
+Enable the desktop HTTP service, then run each command locally with the same Motty profile.
+Each command prints a new token once and exits. Use the address shown in **Settings > MCP**
+and set the client's bearer token to its own value. For `mcp-bridge` use `MOTTY_MCP_TOKEN`.
+
+```sh
+motty mcp-serve --http-client monitor --host staging \
+  --allow-tool list_hosts --allow-tool host_resources
+motty mcp-serve --http-client ops --host staging --access allow-all \
+  --allow-shell --sudo-nopasswd
+```
+
+- Each client requires `--host`. Motty resolves the selection to stable IDs of authorized SSH hosts.
+  Use `list_hosts` for these IDs. Named clients use private SSH connections. The main token in
+  Settings works with the window sessions.
+- Named clients default to read-only. The lower of `--access` and the HTTP level applies.
+  In `ask` mode calls that require an approval are refused. File transfers use the desktop HTTP
+  directory. Independent stdio clients can run concurrently with separate access and directories.
+- Under full access, `--allow-shell` enables private terminals. Choose `--sudo-nopasswd` for passwordless
+  sudo or `--allow-sudo` to let Motty answer the prompt with the saved login password.
+  See [Limit each client](#limit-each-client) for tool usage.
+- Reissuing a name replaces its token. Revoke one with `motty mcp-serve --revoke-http-client ops`.
+  Resetting the main HTTP token revokes all client tokens. Locking the app or closing the last
+  window ends their private shells.
+
 ### Access level
 
 | Level | What a client can do |
@@ -116,9 +142,11 @@ offered. Removing or changing the folder revokes the old transfer scope and
 cancels its unfinished transfers. Use a dedicated folder and keep its
 contents and parents under your control; this is not an OS filesystem sandbox.
 
-Use **Ask** (desktop approval) or **Allow all**. Pass an already connected,
-agent-authorized desktop SSH session ID in `session`, plus absolute
-`local_path` and `remote_path` file paths. Local paths must stay inside the
+Use **Ask** (desktop approval) or **Allow all**. Pass a connected desktop SSH
+session ID in `session`, plus absolute `local_path` and `remote_path` file
+paths. Reusing an open session does not require the host's **Allow MCP agents
+to connect to this host** setting. Agents still need host authorization to
+establish a new connection. Local paths must stay inside the
 configured folder and must not contain symlink components. Each call
 transfers one regular file; there is no recursive mode, SCP, or ZMODEM
 fallback. A manually nested SSH shell does not change the SFTP target.
@@ -131,8 +159,9 @@ a sibling name during replacement.
 
 The response contains a `transfer_id`; call `transfer_status` with that ID
 from the same MCP client session. Only `completed` means the copy succeeded.
-Keep the terminal open while it runs. Revoking the host or local directory
-authorization, or lowering the HTTP access level, cancels active transfers
+Keep the terminal open while it runs. Revoking permission to open new SSH
+connections leaves active transfers running. Clearing or changing the local
+transfer folder or lowering the HTTP access level cancels active transfers
 without disconnecting the terminal. The text tools and standalone transfer
 configuration are unchanged.
 
@@ -261,6 +290,42 @@ The independent service also keeps a full-access warning visible. Both services
 follow a changed access level while they run: no client has to restart or
 reconnect.
 
+### Limit each client
+
+Start one `mcp-serve` process for each client. Clients sharing a process share its launch policy.
+Set a ceiling with `--access observe`, `--access ask` or `--access allow-all`. Motty applies the lower
+of this ceiling and its current setting. Repeat `--allow-tool` to list the only tools this client may call.
+At startup, each listed tool must be available under the effective access level. Transfers use
+directories granted in Motty or through `--transfer-root`. The server names an unavailable tool and exits.
+A server scoped by `--host` hides global host management, forwards and notes.
+
+A read-only client can use these arguments.
+
+```json
+["mcp-serve", "--host", "staging", "--access", "observe", "--allow-tool", "list_hosts", "--allow-tool", "host_resources"]
+```
+
+An operations client can opt into either feature below under full access.
+
+```json
+["mcp-serve", "--host", "staging", "--allow-shell", "--allow-sudo"]
+```
+
+- Both sudo modes require an explicit `--host`. Choose one mode per process.
+  With `--sudo-nopasswd` a password prompt ends the call.
+- Enable `--allow-sudo` only for trusted hosts. Motty can answer sudo prompts with the target's saved
+  SSH login password. A locked store or legacy master password requires unlocking in Motty.
+  Pass the command to `terminal_sudo_exec` without a sudo prefix. Keep credentials out of tool arguments.
+- `--allow-shell` enables a persistent SSH terminal. Use the `job_id` from `terminal_shell_open` with
+  `terminal_shell_send` (`data` and `enter: true` to submit), `terminal_poll` (continue from `next_offset`)
+  and `terminal_stop`. Include all four tools in an explicit tool list. Shell state lasts within the MCP session.
+
+A `terminal_shell_send` call can contain a partial command or a response to a password prompt.
+Its audit summary records only the job ID, input byte count and whether Enter was appended.
+The audit log cannot replay the input.
+
+A tool list limits the MCP interfaces. Commands and shells retain the remote account's system privileges.
+
 ### The note library
 
 `mcp-serve` reads `config.db` under `--data-dir` directly and writes edits through
@@ -382,6 +447,5 @@ interrupted SCP uploads can leave partial targets and SFTP partials may remain f
 retry. Queueing and completion are audited without file contents; if the initial
 audit cannot be written the transfer is not started.
 
-This implements the file/task and single-command portions of issue #133. Separate
-sudo authorization, host/group edits and snippets are not yet
-offered; the authorized-host boundary is unchanged.
+These file, task and single-command tools implement part of issue #133.
+For sudo authorization, see [Limit each client](#limit-each-client).

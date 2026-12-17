@@ -24,11 +24,12 @@ type x11Request struct {
 // requestX11 asks the server to forward X11 for session, with a fake cookie
 // that only this session knows. Without a local display or with a server that
 // refuses, it returns the reason and the session carries on without X11.
-func (conn *Conn) requestX11(session *ssh.Session, env x11fwd.Environ) (*x11fwd.Grant, error) {
+func (conn *Conn) requestX11(session *ssh.Session, env x11fwd.Environ, builtin x11fwd.Builtin) (*x11fwd.Grant, error) {
 	hub, err := conn.x11Hub()
 	if err != nil {
 		return nil, err
 	}
+	hub.SetBuiltin(builtin)
 	grant, err := hub.Register(env)
 	if err != nil {
 		return nil, err

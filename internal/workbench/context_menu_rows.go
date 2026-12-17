@@ -204,8 +204,10 @@ func (rows *menuRows) paint(menu *components.ContextMenu, slot func(item compone
 
 // declare declares the rows as the items of a page menu. A row that is chosen runs
 // choose with its identity once the paint that delivered the choice is over: the
-// application's handlers are keyed by the identities the rows were given.
-func (rows *menuRows) declare(menu *ui.MenuItems, choose func(gfx.ID)) {
+// application's handlers are keyed by the identities the rows were given. The
+// choice runs inside after, which keeps a detached panel window's context when
+// the menu was declared there.
+func (rows *menuRows) declare(after func(func()), menu *ui.MenuItems, choose func(gfx.ID)) {
 	menu.RowHeight(contextMenuRow)
 	for i := range rows.count {
 		entry := *rows.entry(i)
@@ -260,7 +262,7 @@ func (rows *menuRows) declare(menu *ui.MenuItems, choose func(gfx.ID)) {
 		}
 		if chosen {
 			id := row.ID
-			ui.After(func() { choose(id) })
+			after(func() { choose(id) })
 		}
 	}
 }
@@ -271,7 +273,7 @@ func (rows *menuRows) declare(menu *ui.MenuItems, choose func(gfx.ID)) {
 func (state *State) declareRowsMenu(open *bool, at gfx.Point, target gfx.ID, rows *menuRows, choose func(gfx.ID)) {
 	ui.PopupLayer(dialogLayer)
 	anchor := ui.Slot().Absolute().Left(at.X).Top(at.Y).Size(0, 0).HitWith(target, "", gfx.HitOptions{SkipFocus: true, SkipTab: true})
-	ui.ContextMenuAt(anchor, open, at, func(menu *ui.MenuItems) { rows.declare(menu, choose) })
+	ui.ContextMenuAt(anchor, open, at, func(menu *ui.MenuItems) { rows.declare(state.after, menu, choose) })
 }
 
 // declareAnchoredMenu declares an open menu over (or under) a rectangle of the window,
@@ -289,7 +291,7 @@ func (state *State) declareMenuAt(open *bool, anchor gfx.Rect, above bool, rows 
 		if above {
 			menu.Above()
 		}
-		rows.declare(menu, choose)
+		rows.declare(state.after, menu, choose)
 	})
 }
 
@@ -301,6 +303,6 @@ func (state *State) declareMenuAt(open *bool, anchor gfx.Rect, above bool, rows 
 func (state *State) declareMenuOn(open *bool, anchor ui.Box, rows *menuRows, choose func(gfx.ID)) {
 	ui.PopupLayer(dialogLayer)
 	ui.Menu(anchor, open, func(menu *ui.MenuItems) {
-		rows.declare(menu, choose)
+		rows.declare(state.after, menu, choose)
 	})
 }

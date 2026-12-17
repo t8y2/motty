@@ -403,7 +403,16 @@ func (state *State) applyLocalListing(view *sftpView, listing localListing, seq 
 	view.errorText = ""
 	if view.detached != nil {
 		view.setItemCountStatus(state.messages.SFTPItemsFmt, len(folder.rows))
+		if view.paneTab != nil {
+			if side, ok := view.detached.sideOfTab(view.paneTab); ok {
+				if other := view.detached.visibleTabOn(1 - side); other != nil && !other.isLocal() {
+					state.rememberSFTPLastLocal(other.session.host, other.session.Address, listing.dir)
+				}
+			}
+		}
 		view.detached.browseListingCommittedForView(view, listing.dir)
+	} else if session, ok := state.sftpSession(view); ok && session.hasServer() {
+		state.rememberSFTPLastLocal(session.host, session.Address, listing.dir)
 	}
 }
 

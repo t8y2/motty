@@ -7,6 +7,7 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
 	"motty/internal/i18n"
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
@@ -16,36 +17,50 @@ import (
 // the pinned top SFTP tab. Each side (0 = left, 1 = right) manages its own
 // independent list of local and remote tabs.
 type sftpWindow struct {
-	owner        *State
-	panes        [2]sftpWorkspacePane
-	retired      []*sftpPaneTab // closed tabs awaiting document or outgoing-copy settlement before releasing their SSH connection
-	activeSide   int
-	nextTabID    uint64
-	closed       bool
-	closeConfirm bool
-	closedSignal atomic.Bool
-	closingTab   *sftpPaneTab
-	allowClose   func()
-	afterClosed  func()
+	owner              *State
+	panes              [2]sftpWorkspacePane
+	retired            []*sftpPaneTab // closed tabs awaiting document or outgoing-copy settlement before releasing their SSH connection
+	activeSide         int
+	nextTabID          uint64
+	closed             bool
+	closeConfirm       bool
+	closeConfirmTitle  string
+	closeConfirmDesc   string
+	closeConfirmAction string
+	closedSignal       atomic.Bool
+	closingTab         *sftpPaneTab
+	allowClose         func()
+	afterClosed        func()
 	// pendingFocus is the control the next paint hands the keyboard to, for a
 	// focus change the model makes outside an input event.
-	pendingFocus     gfx.ID
-	language         i18n.Language
-	pal              *palette
-	input            app.TextInput
-	notices          fileNotices
-	ui               sftpWindowUI
-	drag             sftpWindowDrag
-	subtabDrag       sftpSubtabDrag
-	marquee          sftpMarquee
-	deferredListings [2]func()
-	externalConflict uint32
-	browse           sftpBrowseSync
-	fileProperties   sftpFileProperties
-	sudoSFTP         sudoSFTPDialog
-	sudoSFTPOpen     bool
+	pendingFocus      gfx.ID
+	language          i18n.Language
+	pal               *palette
+	input             app.TextInput
+	notices           fileNotices
+	ui                sftpWindowUI
+	drag              sftpWindowDrag
+	subtabDrag        sftpSubtabDrag
+	subtabInline      sftpSubtabInline
+	subtabContextMenu sftpSubtabContextMenu
+	marquee           sftpMarquee
+	deferredListings  [2]func()
+	externalConflict  uint32
+	browse            sftpBrowseSync
+	fileProperties    sftpFileProperties
+	sudoSFTP          sudoSFTPDialog
+	sudoSFTPOpen      bool
 	// foreign is kept for cross-window drag highlight compatibility.
 	foreign sftpForeignDrag
+	// Detached system window host state (sftp_detached_window.go).
+	detached         bool
+	detachedWindow   *app.ContentWindow
+	detachedPage     *ui.Page
+	detachedRoot     string
+	detachedSubLeft  string
+	detachedSubRight string
+	detachedSubText  string
+	chipDrag         detachedChipDrag
 }
 
 // sftpForeignDrag is a file drag from another window that would land in this
@@ -60,18 +75,19 @@ type sftpForeignDrag struct {
 }
 
 // openSFTPWindow routes a terminal's "File transfer" action into the single
-// pinned top SFTP workspace tab, reusing the live terminal SSH connection.
+// pinned top SFTP workspace tab (or its standalone window if detached or
+// configured to open in a separate window), reusing the live SSH connection.
 func (state *State) openSFTPWindow(source *Session) {
 	if source == nil || source.conn == nil || !source.hasServer() || source.phase != sshconn.PhaseConnected || state.terminalOnly {
 		return
 	}
-	if !state.sftpPinnedTab {
-		state.sftpPinnedTabRevealed = true
-		state.chrome.geometry.valid = false
-	}
+	state.revealPinnedSFTPTab()
 	w := state.ensureSFTPWorkspaceInitialized()
 	state.clearBroadcast()
-	state.setActiveSection(sectionSFTP)
+	useWindow := state.sftpWorkspaceDetached() || state.moduleDefaultDetached(moduleSFTPWorkspace)
+	if !useWindow {
+		state.setActiveSection(sectionSFTP)
+	}
 	if existing, side := w.findOpenTabForSession(source); existing != nil {
 		w.selectPaneTab(side, existing.id)
 		if existing.pendingConnect {
@@ -82,17 +98,19 @@ func (state *State) openSFTPWindow(source *Session) {
 		if directory, ok := state.followedTerminalDirectory(source); ok && existing.ready() && existing.folder().path != directory {
 			w.navigateTab(existing, directory)
 		}
-		state.save()
-		if state.options.Invalidate != nil {
-			state.options.Invalidate()
+		if useWindow {
+			state.detachSFTPWorkspaceAt(nil)
 		}
+		state.save()
+		w.invalidate()
 		return
 	}
 	side := w.targetSideForRemoteEntry()
 	w.openRemoteTabFromSession(side, source, true)
-	if state.options.Invalidate != nil {
-		state.options.Invalidate()
+	if useWindow {
+		state.detachSFTPWorkspaceAt(nil)
 	}
+	w.invalidate()
 }
 
 // wakeEmbedded pumps every open tab in the workspace (both foreground and
@@ -168,9 +186,9 @@ func (w *sftpWindow) onClosed() {
 	w.closed = true
 	w.fileProperties.close()
 	w.clearPendingSudoSFTP()
+	w.clearTransientUI()
 	w.browse.pending, w.browse.enabled = nil, false
 	w.deferredListings = [2]func(){}
-	w.cancelDrag()
 	for _, tab := range w.allTabs() {
 		tab.onClosed()
 	}
@@ -200,20 +218,22 @@ func (state *State) confirmSFTPWindows(allow func()) bool {
 			if tab == nil || tab.closed || !tab.hasWork() {
 				continue
 			}
+			w.clearTransientUI()
 			w.panes[side].activeTabID = tab.id
 			w.panes[side].mode = sftpPaneTabs
 			w.activeSide = side
 			w.closingTab = tab
 			w.closeConfirm = true
+			w.closeConfirmTitle = ""
+			w.closeConfirmDesc = ""
+			w.closeConfirmAction = ""
 			w.allowClose = func() {
-				w.closeConfirm = false
-				w.closingTab = nil
+				w.clearCloseConfirm()
 				w.removePaneTab(tab, false)
 				if !state.confirmSFTPWindows(allow) {
 					allow()
 				}
 			}
-			w.cancelDrag()
 			state.setActiveSection(sectionSFTP)
 			w.invalidate()
 			return true
@@ -232,21 +252,57 @@ func (state *State) invalidateSFTPWindows() {
 }
 
 func (w *sftpWindow) invalidate() {
-	if w == nil || w.closedSignal.Load() || w.owner == nil || w.owner.options.Invalidate == nil {
+	if w == nil || w.closedSignal.Load() || w.owner == nil {
 		return
 	}
-	w.owner.options.Invalidate()
+	if w.detached && w.detachedWindow != nil && !w.detachedWindow.Closed() {
+		w.detachedWindow.Invalidate()
+	}
+	if w.owner.options.Invalidate != nil {
+		w.owner.options.Invalidate()
+	}
 }
 
 func (w *sftpWindow) reveal() {
 	if w == nil || w.closed || w.owner == nil {
 		return
 	}
+	if w.detached && w.detachedWindow != nil && !w.detachedWindow.Closed() {
+		w.detachedWindow.Show()
+		w.detachedWindow.Invalidate()
+		return
+	}
 	w.owner.openPinnedSFTPTab()
 }
 
+func (w *sftpWindow) clearCloseConfirm() {
+	w.closeConfirm = false
+	w.closeConfirmTitle = ""
+	w.closeConfirmDesc = ""
+	w.closeConfirmAction = ""
+	w.closingTab = nil
+	w.allowClose = nil
+}
+
+func (w *sftpWindow) closeConfirmTitleText() string {
+	if w.closeConfirmTitle != "" {
+		return w.closeConfirmTitle
+	}
+	return w.owner.messages.SFTPWindow.CloseTitle
+}
+
 func (w *sftpWindow) closeDescription() string {
+	if w.closeConfirmDesc != "" {
+		return w.closeConfirmDesc
+	}
 	return w.owner.messages.SFTPWindow.CloseTabDescription
+}
+
+func (w *sftpWindow) closeConfirmButtonText() string {
+	if w.closeConfirmAction != "" {
+		return w.closeConfirmAction
+	}
+	return w.owner.messages.SFTPWindow.CloseTransfers
 }
 
 func (w *sftpWindow) hasWork() bool {

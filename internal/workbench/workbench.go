@@ -261,6 +261,7 @@ var (
 	hitSettingsScrollbackValue          = tree.ID(settingsHits, "settings-scrollback-value")
 	hitSettingsSSHDefaultPort           = tree.ID(settingsHits, "ssh-default-port")
 	hitSettingsScrollbackPlus           = tree.ID(settingsHits, "settings-scrollback-plus")
+	hitSettingsOutputSaveTime           = tree.ID(settingsHits, "settings-output-save-time")
 	hitSettingsCursorToggle             = tree.ID(settingsHits, "settings-cursor-blink")
 	hitSettingsAppearanceFollowTerminal = tree.ID(settingsHits, "appearance-follow-terminal")
 	hitSettingsAnimationsOff            = tree.ID(settingsHits, "animations-off")
@@ -358,6 +359,7 @@ var (
 	hitSFTPNewFile         = tree.ID(sftpHits, "sftp-new-file")
 	hitSFTPNewDirectory    = tree.ID(sftpHits, "sftp-new-directory")
 	hitSFTPOpenEntry       = tree.ID(sftpHits, "sftp-open-entry")
+	hitSFTPExecute         = tree.ID(sftpHits, "sftp-execute")
 	hitSFTPRename          = tree.ID(sftpHits, "sftp-rename")
 	hitSFTPMove            = tree.ID(sftpHits, "sftp-move")
 	hitSFTPDelete          = tree.ID(sftpHits, "sftp-delete")
@@ -550,6 +552,7 @@ type State struct {
 	fileManagerRect   gfx.Rect
 	remoteWindows     []*remoteToolsWindow
 	remoteWindow      *remoteToolsWindow // set only on a native tool window's isolated presenter
+	x11               *x11Windows        // built-in X11 display server, created on first use
 	closed            bool
 	// saveBlocked is set when the state file came from a newer build: nothing is
 	// ever written over it. stateNotice is the dialog that tells the user why a
@@ -645,6 +648,7 @@ type State struct {
 	activeSessionID    uint32
 	nextSessionID      uint32
 	nextHostID         uint32
+	nextLinkOrigin     uint64
 	nextIdentityID     uint32
 	nextForwardID      uint32
 	nextForwardStartID uint64
@@ -692,6 +696,7 @@ type State struct {
 	bastionAllCountText    string
 	proxyBatch             proxyBatchAssociateDialog
 	activeSection          uint8
+	activeSectionEpoch     uint64
 	hostFilterOn           bool   // only the group named hostFilter is listed
 	hostFilter             string // a group name; empty is the unnamed bucket
 	hostFilterMenu         bool   // the chips that did not fit, as a menu
@@ -725,11 +730,13 @@ type State struct {
 	adbMirroring  map[string]bool
 	// panelDocks is the edge each side panel is docked to (dock_plan.go), and
 	// dockDragPanel is 1 plus the panel whose divider the pointer holds.
-	panelDocks    [sidePanelCount]panelDock
-	dockDragPanel uint8
-	panelDockMenu panelDockMenu
-	panelDockDrag panelDockDrag
-	panelDockDraw func(*ui.DrawContext)
+	panelDocks     [sidePanelCount]panelDock
+	moduleWindows  moduleWindowsState
+	dockDragPanel  uint8
+	panelDockMenu  panelDockMenu
+	pinnedSFTPMenu pinnedSFTPMenu
+	panelDockDrag  panelDockDrag
+	panelDockDraw  func(*ui.DrawContext)
 	// dockDragFrom and dockDragStart are the pointer's position along the drag
 	// and the panel's size across its edge when the press began.
 	dockDragFrom, dockDragStart float32
@@ -740,6 +747,7 @@ type State struct {
 	hostSideRows      []hostSideRow
 	hostTreeRows      []hostTreeRow
 	hostList          hostCatalogList
+	hostDetail        hostDetailState
 	hostGridDrag      hostGridDrag
 	hostsScroll       float32
 	tabDrag           tabDrag
@@ -926,7 +934,12 @@ type State struct {
 	// left it.
 	localShellsExpanded bool
 	recentConnections   map[string]time.Time
-	localShell          string // executable on this computer; empty uses the platform default
+	sftpLastDirs        map[string]savedSFTPLastDir
+	// restoring is set while restore applies a loaded profile. Listings it
+	// starts (a restored workspace may open a local folder immediately) must
+	// not record last directories or save a half-restored state.
+	restoring  bool
+	localShell string // executable on this computer; empty uses the platform default
 	// localStartupCommands is the line each local shell types once it starts, by
 	// the choice path it was started with (an executable or a WSL distribution).
 	// It is this computer's own: another computer runs other shells, and the
@@ -1050,9 +1063,12 @@ type State struct {
 	// sftpPinnedTab shows the top-bar File transfer tab even while no transfer
 	// sub-tab is open. Off by default: entering the workspace from a session,
 	// host or the command palette reveals the tab until all sub-tabs close.
-	sftpPinnedTab         bool
-	sftpPinnedTabRevealed bool
-	sftpDirectoryTree     bool
+	// sftpPinnedTabDismissed hides a tab closed in this window, including one
+	// shown by default, until the workspace is entered again or the app restarts.
+	sftpPinnedTab          bool
+	sftpPinnedTabRevealed  bool
+	sftpPinnedTabDismissed bool
+	sftpDirectoryTree      bool
 	// sftpShowHidden and sftpLocalShowHidden are the last visibility choices of
 	// the server and this computer's file panes: the next pane of each side
 	// opens the way the last one was left. A server lists its dotfiles by
@@ -1239,6 +1255,7 @@ type State struct {
 	// time source it stamps lines with.
 	terminalGutter     terminalGutter
 	wallClock          func() int64
+	outputSaveTime     bool
 	outputLogTimestamp outputLogTimeFormat
 	notifyOff          bool
 	// pasteImageOff keeps a pasted clipboard image from being sent to a server.
@@ -1332,6 +1349,9 @@ type State struct {
 	// broadcastPanes narrows broadcastAll to those panes, as session IDs; nil is
 	// every pane of the window.
 	broadcastPanes []uint32
+	// broadcastPaused are the panes whose broadcast is paused: they neither
+	// receive broadcast input nor send it to the other panes until resumed.
+	broadcastPaused map[uint32]struct{}
 	// broadcastRows is the picker's pane order: every pane's session, tab by
 	// tab. It is rebuilt while the picker is open and reused between paints.
 	broadcastRows []uint32
@@ -1500,7 +1520,11 @@ func (state *State) Close() {
 	state.closeFontPickerPage()
 	state.flushTerminalDirectories()
 	state.closeRemoteToolsWindows()
+	state.closeDetachedModules()
 	state.closeFileWindows()
+	if state.x11 != nil {
+		state.x11.closeAll()
+	}
 	state.closeSFTPWindows()
 	if state.update.install.cancel != nil {
 		state.update.install.cancel()
@@ -1863,7 +1887,11 @@ func (state *State) setAppearance(appearance appearance) {
 // otherwise stay unseen in them until something else repainted them.
 func (state *State) invalidateContentWindows() {
 	state.invalidateRemoteToolsWindows()
+	state.invalidateDetachedModules()
 	state.fileWindows.invalidate()
+	if state.x11 != nil {
+		state.x11.invalidate()
+	}
 }
 
 // systemLogin is the account name SSH uses for a host that names none.
@@ -2309,7 +2337,13 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	if state.clickLocalShellPickerSetup(id) || state.clickLocalShellPickerElevated(id) {
 		return
 	}
-	switch state.modal {
+	// A detached panel window's action belongs to its own window: the main
+	// window's modal must not capture the hits it dispatches.
+	modal := state.modal
+	if state.moduleWindows.detachedInput {
+		modal = modalNone
+	}
+	switch modal {
 	case modalPasteReview:
 		state.clickPasteReview(id)
 		return
@@ -2447,6 +2481,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		return
 	case modalSidebarSettings:
 		state.clickSidebarSettings(id)
+		return
+	case modalModuleWindows:
+		state.clickModuleWindowsDialog(id)
 		return
 	case modalSFTPColumns:
 		state.clickSFTPColumnSettings(id)
@@ -2595,9 +2632,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		}
 		state.openPinnedSFTPTab()
 	case id == hitPinnedSFTPClose:
-		if state.pinnedSFTPClosable() {
-			state.confirmCloseAllSFTPTabs()
-		}
+		state.closePinnedSFTPTab()
 	case id == hitCommandPaletteSFTP:
 		state.openSFTPFromCommandPalette()
 	case id == hitWorkspaces:
@@ -2745,6 +2780,8 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		// it first, so closing the pane the user is not in leaves the keyboard
 		// where it was.
 		state.requestCloseSession(uint32(item(id)))
+	case id.Scope() == hitPaneBroadcastPauseList:
+		state.toggleBroadcastPause(uint32(item(id)))
 	case id.Scope() == hitEmptyPaneBarCloseList:
 		state.closeEmptyPane(layoutcore.PaneID(item(id)))
 	case id.Scope() == hitPaneActivateList:
@@ -2851,6 +2888,7 @@ func (state *State) closeSession(id uint32) {
 		return
 	}
 	defer state.syncRemoteToolsWindows()
+	delete(state.broadcastPaused, id)
 	index := -1
 	for at := range state.sessions {
 		if state.sessions[at].ID == id {
@@ -3006,6 +3044,9 @@ func (state *State) closeActivePaneOrTab() {
 	}
 	if state.activeSection == sectionSFTP {
 		if w := state.activeSFTPWindow(); w != nil {
+			if w.anyModalOpen() || w.subtabInlineActive() {
+				return
+			}
 			if tab := w.activeSideTab(); tab != nil {
 				if side, ok := w.sideOfTab(tab); ok {
 					w.requestClosePaneTab(side, tab.id)
@@ -3088,6 +3129,7 @@ func (state *State) reconnect(session *Session) {
 	if !session.redialable() {
 		return
 	}
+	session.pendingExecute = pendingSFTPExecute{}
 	if session.muxName != "" {
 		state.reattachMux(session)
 		return
@@ -3236,9 +3278,20 @@ func (state *State) connectTyped() {
 		return
 	}
 	if state.hostSearchType != connectionAll && !parsed.explicitProtocol {
+		parsed.quickConnect = false
+		if protocol, terminal, ok := state.hostSearchType.quickConnectTarget(); ok {
+			parsed.protocol = protocol
+			parsed.terminal = terminal
+			parsed.explicitProtocol = true
+			if !parsed.explicitPort {
+				parsed.port = Host{Protocol: protocol}.defaultPort()
+			}
+			parsed.quickConnect = true
+		}
 		state.connectParsedInScope(parsed, state.matchesSearchScope, false)
 		return
 	}
+	parsed.quickConnect = true
 	state.connectParsed(parsed)
 }
 
@@ -3251,6 +3304,18 @@ func (state *State) matchesSearchScope(host Host) bool {
 // copy for this connection only.
 func (state *State) connectParsed(parsed connection) {
 	state.connectParsedInScope(parsed, nil, false)
+}
+
+// setLinkPassword gives host the one-time password a link carried and starts a
+// new link origin for it. The origin outlives the password, which is cleared
+// once answered, so the connection still knows it is a ticket's own.
+func (state *State) setLinkPassword(host *Host, password string) {
+	host.linkPassword = password
+	if password == "" {
+		return
+	}
+	state.nextLinkOrigin++
+	host.linkOrigin = state.nextLinkOrigin
 }
 
 // connectParsedInNewTab is connectParsed for the new-tab picker, where choosing
@@ -3267,7 +3332,7 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 			return false
 		}
 		chosen := host
-		chosen.linkPassword = parsed.password
+		state.setLinkPassword(&chosen, parsed.password)
 		if parsed.interactiveOnly {
 			chosen.InteractiveOnly = true
 		}
@@ -3297,17 +3362,22 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 		state.showActionWarning(state.messages.Connect, state.messages.NoMatches)
 		return
 	}
-	if parsed.protocol == protocolRDP && parsed.user == "" {
+	user, port := parsed.user, parsed.port
+	if parsed.quickConnect && user == "" {
+		user, port = state.quickConnectAccount(parsed.protocol, parsed.host, parsed.port, parsed.explicitPort)
+	}
+	if parsed.protocol == protocolRDP && user == "" {
 		// A saved RDP host carries its own account, but a typed target has to
 		// name it: the server never asks for the Windows login itself.
 		state.showActionWarning(state.messages.Connect, state.messages.Desktop.ErrRDPUser)
 		return
 	}
 	adhoc := Host{
-		Label: parsed.host, Address: parsed.host, User: parsed.user, Port: parsed.port,
-		Protocol: parsed.protocol, ViaSSH: parsed.viaSSH, linkPassword: parsed.password,
-		InteractiveOnly: parsed.interactiveOnly,
+		Label: parsed.host, Address: parsed.host, User: user, Port: port,
+		Protocol: parsed.protocol, Terminal: parsed.terminal, ViaSSH: parsed.viaSSH,
+		InteractiveOnly: parsed.interactiveOnly, quickConnect: parsed.quickConnect,
 	}
+	state.setLinkPassword(&adhoc, parsed.password)
 	adhoc.applyNewHostDefaults()
 	adhoc.finish()
 	adhoc.Label = adhoc.target
@@ -3315,6 +3385,34 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 		adhoc.Label = parsed.label
 	}
 	state.openParsedHost(adhoc, parsed.files, newTab)
+}
+
+// quickConnectAccount is the account and port a temporary connection uses when
+// the typed target named no account: the saved quick-connect credential for
+// that address and protocol when there is one, otherwise the protocol's
+// default login.
+func (state *State) quickConnectAccount(protocol hostProtocol, address string, port uint16, explicitPort bool) (string, uint16) {
+	if user, savedPort, ok := state.rememberedQuickConnectAccount(protocol, address, port, explicitPort); ok {
+		return user, savedPort
+	}
+	return state.quickConnectDefaultUser(protocol), port
+}
+
+// quickConnectDefaultUser is the account a temporary connection uses when the
+// typed target named none: the configured new-SSH-host username, or root for
+// SSH; Windows' built-in Administrator for RDP, which has no server-side login
+// prompt. Other protocols leave the account empty.
+func (state *State) quickConnectDefaultUser(protocol hostProtocol) string {
+	switch protocol {
+	case protocolSSH:
+		if username := strings.TrimSpace(state.defaultSSHUsername); username != "" {
+			return username
+		}
+		return "root"
+	case protocolRDP:
+		return "administrator"
+	}
+	return ""
 }
 
 // openParsedHost opens the terminal a target asked for, or the file window when
@@ -3430,6 +3528,13 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 	if event.Kind == gfx.PointerDown && state.tabInlineActive() && event.Target != hitTabInline {
 		if !state.commitTabInline() {
 			return gfx.EventResult{Handled: true, Focus: hitTabInline, Repaint: true}
+		}
+	}
+	if event.Kind == gfx.PointerDown && state.modal == modalNone && event.Target != hitSFTPSubtabInline {
+		if w := state.activeSFTPWindow(); w != nil && w.subtabInlineActive() && !w.anyModalOpen() {
+			if !w.commitSubtabInline() {
+				return gfx.EventResult{Handled: true, Focus: hitSFTPSubtabInline, Repaint: true}
+			}
 		}
 	}
 	if result := state.remoteLogResize(event); result.Handled {
@@ -3735,6 +3840,11 @@ func (state *State) pointer(event gfx.PointerEvent) gfx.EventResult {
 			return state.desktopPointer(session, event)
 		}
 	}
+	return state.sftpPanelPointer(event)
+}
+
+func (state *State) sftpPanelPointer(event gfx.PointerEvent) gfx.EventResult {
+	state.terminalMenu.pointer = gfx.Point{X: event.X, Y: event.Y}
 	if result, handled := state.sftpMarqueePointer(event); handled {
 		return result
 	}
@@ -3829,6 +3939,13 @@ func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
 		return state.noteExitKey(event)
 	}
 	defer state.afterEvent(&outcome)
+	// A form is dismissed by Escape. Viva's escape target reaches the page's
+	// pointer handler on native windows, but a browser build paints hits without
+	// consuming them there, so handle it here for every surface.
+	if state.modal == modalForm && event.Key == gfx.KeyEscape && !event.Release && !event.Repeat {
+		state.clickForm(hitFormClose)
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
 	// The resource monitor's process details are layered over the terminal page
 	// without a modal behind them: take the keys the dialog owns, and nothing
 	// else, so the shell underneath does not read them.
@@ -4018,6 +4135,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if result := state.sidebarSettingsKey(event); result.Handled {
+		return result
+	}
+	if result := state.moduleWindowsDialogKey(event); result.Handled {
 		return result
 	}
 	if result := state.sftpColumnSettingsKey(event); result.Handled {
@@ -4288,7 +4408,8 @@ func (state *State) openHostSession(host Host) *Session {
 		session := &state.sessions[index]
 		// Match the catalog entry and the dialed address. An edit can leave
 		// the old connection running, and different entries can share an address.
-		if session.containerCommand != "" || session.HostID != host.ID {
+		// A link-originated transport is reused only within its own origin.
+		if session.containerCommand != "" || session.HostID != host.ID || session.host.linkOrigin != host.linkOrigin {
 			continue
 		}
 		if !session.restored && (session.dialedProtocol != host.Protocol || session.dialedTerminal != host.Terminal) {

@@ -140,6 +140,25 @@ func (kind hostConnectionType) terminal() hostTerminal {
 	return terminalSSH
 }
 
+// quickConnectTarget maps the host toolbar's selected type to the protocol and
+// terminal transport for a temporary connection typed beside it. Types that
+// cannot be reached from an address alone report false.
+func (kind hostConnectionType) quickConnectTarget() (hostProtocol, hostTerminal, bool) {
+	switch kind {
+	case connectionSSH, connectionMosh, connectionET:
+		return protocolSSH, kind.terminal(), true
+	case connectionTelnet:
+		return protocolTelnet, terminalSSH, true
+	case connectionVNC:
+		return protocolVNC, terminalSSH, true
+	case connectionRDP:
+		return protocolRDP, terminalSSH, true
+	case connectionSPICE:
+		return protocolSPICE, terminalSSH, true
+	}
+	return protocolSSH, terminalSSH, false
+}
+
 // connectionType is the form's current connection type.
 func (editor *hostEditor) connectionType() hostConnectionType {
 	if editor.protocol == protocolSSH {
@@ -600,7 +619,7 @@ func (state *State) declareHostBaudSelect(parent ui.Box, rowHeight float32) {
 					return tools.FieldCustomBaudRate
 				}
 				return choice
-			}).Label(tools.FieldBaudRates).Placeholder("…")
+			}).Label(tools.FieldBaudRates).Placeholder("—")
 			if form.baudBox.Changed() {
 				if form.baudChoice == customSerialBaud {
 					line := editor.port.String()
@@ -641,7 +660,7 @@ func (state *State) declareHostPortsSelect(parent ui.Box, rowHeight float32) {
 	parent.Children(func() {
 		ui.FormField(&form.portsField, label).FillWidth().Height(rowHeight).Children(func() {
 			form.portsBox = ui.Select(&form.portChoice, form.portChoices, editor.portLabel).
-				Label(label).Placeholder("…").Small()
+				Label(label).Placeholder("—").Small()
 			if form.portsBox.Changed() {
 				editor.address = text.Editor{}
 				editor.address.Insert(form.portChoice)
@@ -677,7 +696,7 @@ func (state *State) declareHostADBDevicesSelect(parent ui.Box, rowHeight float32
 		}
 	}
 	label := state.messages.Tools.ADBDevices
-	placeholder := "…"
+	placeholder := "—"
 	if editor.adbScanning {
 		placeholder = state.messages.Tools.ADBDetecting
 	}
@@ -1130,12 +1149,13 @@ func (state *State) declareHostSectionHeader(id gfx.ID, label string, open bool)
 // paintAdvancedSection draws the row that opens or closes an SSH host's
 // less-used settings and, while open, the settings under it.
 func (state *State) paintAdvancedSection(canvas *gfx.Canvas) {
-	open := state.editor.advancedOpen
-	b := &state.editor.form.body
+	form := &state.editor.form
+	open := form.layoutAdvancedOpen
+	b := &form.body
 	state.paintHostSectionHeader(canvas, hitDialogAdvanced, b.advancedHeader, b.advancedHeaderIcon, open)
-	if open && state.editor.form.layoutProtocol == protocolSSH {
+	if open && form.layoutProtocol == protocolSSH {
 		state.paintAlgorithmRows(canvas)
-		if !state.hasPasswordTOTPControl() || !state.editor.appendTOTP {
+		if form.algoShowsOTPRows {
 			state.paintOTPRows()
 		}
 	}
@@ -1175,16 +1195,17 @@ type hostOTPRowsBody struct {
 
 func (state *State) paintAlgorithmRows(canvas *gfx.Canvas) {
 	m, editor := state.messages.Tools, &state.editor
-	b := &editor.form.algoBody
-	if editor.form.algoLayout == algoCustom {
-		for i, header := range editor.form.algoPicker.headers {
+	form := &editor.form
+	b := &form.algoBody
+	if form.algoLayout == algoCustom {
+		for i, header := range form.algoPicker.headers {
 			state.rememberHostControl(hitAlgorithmGroup.At(i), header.Rect())
 		}
 	}
-	if !editor.bootTerminal() {
+	if !form.algoBootTerminal {
 		state.paintHelpIcon(canvas, hitDialogShareTabsHelp, m.ShareTabsNote, b.shareTabsHelp.Rect())
 	}
-	if editor.auth == authAutomatic {
+	if form.algoAuthAutomatic {
 		state.paintHelpIcon(canvas, hitDialogIdentitiesOnlyHelp, m.IdentitiesOnlyNote, b.identitiesOnlyHelp.Rect())
 	}
 	// After the checkbox, whose words reach to the end of the row, so that this is
@@ -1199,6 +1220,9 @@ func (state *State) declareHostAlgoRows() {
 	form := &editor.form
 	b := &editor.form.algoBody
 	*b = hostAlgoRowsBody{}
+	form.algoBootTerminal = editor.bootTerminal()
+	form.algoAuthAutomatic = editor.auth == authAutomatic
+	form.algoShowsOTPRows = !state.hasPasswordTOTPControl() || !editor.appendTOTP
 	customMode := editor.form.algoLayout == algoCustom
 	rowHeight := float32(hostFormRowHeight)
 	ui.Column().FillWidth().Children(func() {
@@ -1222,7 +1246,7 @@ func (state *State) declareHostAlgoRows() {
 			b.loginPassword = ui.Slot().Height(rowHeight)
 			state.declareHostTextField(b.loginPassword, &form.fieldLoginPassword, hitDialogLoginPassword, &editor.loginPassword, m.LoginPasswordField, m.LoginPasswordPlaceholder, true, rowHeight)
 		}
-		if !state.hasPasswordTOTPControl() || !editor.appendTOTP {
+		if form.algoShowsOTPRows {
 			state.declareHostOTPRows()
 		}
 		heading := func(title string) {
@@ -1248,7 +1272,7 @@ func (state *State) declareHostAlgoRows() {
 		}
 		state.declareDialogCheck(hitDialogForwardX11, m.X11Forward, editor.forwardX11, 4, 0)
 		state.declareDialogCheck(hitDialogAgentForward, m.AgentForward, editor.agentForward, 12, 0)
-		if !editor.bootTerminal() {
+		if !form.algoBootTerminal {
 			_, b.shareTabsHelp = state.declareDialogCheckHelp(hitDialogShareTabs, m.ShareTabs, editor.shareTabs, 12, 0)
 		}
 		state.declareDialogCheck(hitDialogNoHistory, state.messages.History.HostNoRecord, editor.noHistory, 12, 0)
@@ -1261,7 +1285,7 @@ func (state *State) declareHostAlgoRows() {
 			state.declareDialogCheck(hitDialogInteractiveOnly, m.InteractiveOnly, editor.interactiveOnly, 12, 0)
 		}
 		state.declareDialogCheck(hitDialogDeviceConsole, m.DeviceConsole, editor.deviceConsole, 12, 0)
-		if editor.auth == authAutomatic {
+		if form.algoAuthAutomatic {
 			_, b.identitiesOnlyHelp = state.declareDialogCheckHelp(hitDialogIdentitiesOnly, m.IdentitiesOnly, editor.identitiesOnly, 12, 0)
 		}
 		heading(m.AdvancedAgents)

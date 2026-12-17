@@ -39,24 +39,24 @@ description: 本地、远程、SOCKS5 和 HTTP CONNECT 规则，跳板路由、�
 
 ## X11 转发
 
-X11 转发可以把远端的图形程序显示在本机窗口里。Motty 负责转发连接，窗口本身由
-**运行在你电脑上的 X 服务端**绘制，Motty 不自带 X 服务端，需要先装一次：
+X11 转发可以把远端的图形程序显示在本机窗口里。Motty 内置了一个 X 服务端，
+不需要另外安装 XQuartz、VcXsrv 或 X410：每个顶层 X 窗口会在自己的 Motty 窗口中
+打开，支持鼠标、键盘、滚轮和文本剪贴板。
 
-| 系统 | X 服务端 | 设置 |
-| --- | --- | --- |
-| macOS | [XQuartz](https://www.xquartz.org) | 安装并启动即可。Motty 会自动找到它，即使它在 Motty 之后才启动。 |
-| Windows | [VcXsrv](https://sourceforge.net/projects/vcxsrv/) 或 X410 | 安装并启动。未设置 `DISPLAY` 时，Motty 使用 `127.0.0.1` 上的显示 `:0`。 |
-| Linux | Xorg 或 Xwayland | 图形会话自带，无需安装。 |
-
-然后在主机设置的「高级」里打开「转发 X11」，新开一个标签页。服务器需要在
+在主机设置的「高级」里打开「转发 X11」，新开一个标签页即可。服务器需要在
 `sshd_config` 里设置 `X11Forwarding yes`，并安装 `xauth`。可以运行 `xclock`
 之类的程序验证。
 
-转发无法启动时，终端仍会正常打开，并打印原因，例如没有找到 X 服务端，或服务器
-拒绝了请求。处理后新开一个标签页即可，这项设置在标签页连接时读取。
+转发无法启动时，终端仍会正常打开，并打印原因，例如服务器拒绝了请求。处理后
+新开一个标签页即可，这项设置在标签页连接时读取。
 
-要使用其他 X 服务端（比如另一台机器上的），启动 Motty 时把 `DISPLAY` 设为它
-（`host:0`）。`DISPLAY` 始终优先于上面的自动选择。
+内置服务端面向常见 X11 客户端，实现了核心协议、SHAPE、RENDER 扩展，以及窗口
+最大化所需的 EWMH 状态；依赖 XKB、XInput2、GLX 等其他扩展的程序可能显示不完整。
+
+没有显式设置 `DISPLAY` 时，Motty 优先使用本机的默认 X 服务端（Windows 上的
+VcXsrv、macOS 上的 XQuartz、Linux 上的 Xorg）；默认显示不可达时才回退到内置
+服务端。启动 Motty 时把 `DISPLAY` 设为指定地址（`host:0`）会优先使用该地址，
+不可达时直接报错。
 
 远端程序拿不到你真实的 X 授权。Motty 为每个会话生成随机 cookie，对每个连接先校验，
 再替换成本地 Xauthority 文件里的 cookie。

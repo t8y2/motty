@@ -18,12 +18,176 @@ import (
 	"motty/internal/sshconn"
 )
 
+func TestSFTPlinkWithPasswordDoesNotBorrowConnectedSession(t *testing.T) {
+	world, options := newSharingWorld(t)
+	options.Invalidate = func() {}
+	state := newTestState(t, options)
+	t.Cleanup(state.Close)
+	conn := world.connectFirst(t, state)
+	conn.shell(t).say("\x1b[0m")
+	state.Wake()
+	state.shareConnections = shareConnectionsOn
+	host := state.sessions[0].host
+	if host.ID == 0 {
+		t.Fatal("connected terminal session has no saved host id")
+	}
+
+	parsed, err := parseConnection("sftp://deploy:ticket@prod.example.com:22")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialsBefore := len(world.conns)
+	state.connectParsed(parsed)
+
+	if len(world.conns) != dialsBefore+1 || len(world.shared) != 0 {
+		t.Fatalf("sftp link with password dialed %d connections and borrowed %d, want %d dialed and none borrowed",
+			len(world.conns)-dialsBefore, len(world.shared), 1)
+	}
+	w := state.sftpWorkspace
+	if w == nil {
+		t.Fatal("sftp workspace not initialized")
+	}
+	var tab *sftpPaneTab
+	for _, candidate := range w.allTabs() {
+		if candidate != nil && !candidate.isLocal() && candidate.hostID == host.ID && candidate.session.host.linkOrigin != 0 {
+			tab = candidate
+			break
+		}
+	}
+	if tab == nil {
+		t.Fatal("sftp link did not open a remote tab")
+	}
+	if !tab.ownsConnection || tab.session.host.linkPassword != "ticket" {
+		t.Fatalf("sftp tab ownsConnection=%v linkPassword=%q, want its own ticket connection", tab.ownsConnection, tab.session.host.linkPassword)
+	}
+	firstOrigin := tab.session.host.linkOrigin
+
+	second, err := parseConnection("sftp://deploy:ticket2@prod.example.com:22")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.connectParsed(second)
+	if len(world.conns) != dialsBefore+2 || len(world.shared) != 0 {
+		t.Fatalf("second sftp link dialed %d connections and borrowed %d, want %d dialed and none borrowed",
+			len(world.conns)-dialsBefore-1, len(world.shared), 1)
+	}
+	for _, candidate := range state.sftpWorkspace.allTabs() {
+		if candidate.session.host.linkPassword == "ticket2" && candidate.session.host.linkOrigin == firstOrigin {
+			t.Fatal("second sftp link reused the first link's credential origin")
+		}
+	}
+}
+
+func TestSFTPlinkReconnectDoesNotBorrowAfterPasswordUsed(t *testing.T) {
+	world, options := newSharingWorld(t)
+	options.Invalidate = func() {}
+	state := newTestState(t, options)
+	t.Cleanup(state.Close)
+	world.connectFirst(t, state)
+	state.Wake()
+	state.shareConnections = shareConnectionsOn
+
+	parsed, err := parseConnection("sftp://deploy:ticket@prod.example.com:22")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.connectParsed(parsed)
+	w := state.sftpWorkspace
+	if w == nil {
+		t.Fatal("sftp workspace not initialized")
+	}
+	var tab *sftpPaneTab
+	for _, candidate := range w.allTabs() {
+		if candidate != nil && !candidate.isLocal() && candidate.session.host.linkOrigin != 0 {
+			tab = candidate
+			break
+		}
+	}
+	if tab == nil {
+		t.Fatal("sftp link did not open a remote tab")
+	}
+	// Answering the password prompt consumes the one-time password; the
+	// origin stays, so a reconnect still authenticates on its own.
+	tab.session.host.linkPassword = ""
+	dialsBefore := len(world.conns)
+	tab.dialOwned(false)
+	if len(world.shared) != 0 {
+		t.Fatalf("reconnect borrowed %d connections, want its own", len(world.shared))
+	}
+	if len(world.conns) != dialsBefore+1 {
+		t.Fatalf("reconnect dialed %d connections, want %d", len(world.conns)-dialsBefore, 1)
+	}
+}
+
+func TestLinkOpenDoesNotReuseAcrossStartupReuse(t *testing.T) {
+	t.Run("link does not reuse the saved host's session", func(t *testing.T) {
+		world, options := newSharingWorld(t)
+		state := newTestState(t, options)
+		t.Cleanup(state.Close)
+		state.startupReuse = true
+		world.connectFirst(t, state)
+
+		parsed, err := parseConnection("ssh://deploy:ticket@prod.example.com:22")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dialsBefore := len(world.conns)
+		state.connectParsed(parsed)
+		if len(world.conns) != dialsBefore+1 {
+			t.Fatalf("ssh link with password dialed %d connections, want %d", len(world.conns)-dialsBefore, 1)
+		}
+		found := false
+		for i := range state.sessions {
+			if state.sessions[i].host.linkOrigin != 0 {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("ssh link opened no session with a link origin")
+		}
+	})
+	t.Run("saved host does not reuse the link's session", func(t *testing.T) {
+		world, options := newSharingWorld(t)
+		state := newTestState(t, options)
+		t.Cleanup(state.Close)
+		state.startupReuse = true
+
+		parsed, err := parseConnection("ssh://deploy:ticket@prod.example.com:22")
+		if err != nil {
+			t.Fatal(err)
+		}
+		state.connectParsed(parsed)
+		if len(world.conns) != 1 {
+			t.Fatalf("ssh link dialed %d connections, want 1", len(world.conns))
+		}
+		var linkID uint32
+		for i := range state.sessions {
+			if state.sessions[i].host.linkOrigin != 0 {
+				linkID = state.sessions[i].ID
+			}
+		}
+		if linkID == 0 {
+			t.Fatal("ssh link opened no session with a link origin")
+		}
+		opened := state.openHostSession(state.hosts[0])
+		if opened == nil || opened.ID == linkID {
+			t.Fatal("saved host reused the link's session")
+		}
+		if len(world.conns) != 2 {
+			t.Fatalf("saved host dialed %d connections, want 1 more", len(world.conns)-1)
+		}
+	})
+}
+
 func TestPinnedSFTPTabFirstOpenCloseAllAndMemoryPersistence(t *testing.T) {
 	options := freshOptions(t)
 	state := newTestState(t, options)
 	hostA := Host{ID: 101, CatalogID: "h-a", Label: "prod-a", Protocol: protocolSSH, Address: "10.0.0.1", Port: 22, User: "root", Group: "prod"}
 	hostB := Host{ID: 102, CatalogID: "h-b", Label: "prod-b", Protocol: protocolSSH, Address: "10.0.0.2", Port: 22, User: "root", Group: "prod"}
 	state.hosts = append(state.hosts, hostA, hostB)
+	// The pinned tab is hidden by default until the setting asks for it.
+	state.sftpPinnedTab = true
+	state.chrome.geometry.valid = false
 
 	// 1. Pinned SFTP tab appears next to Home in top bar and opens first-open default:
 	// Left = Local (with sub-tab strip visible), Right = Empty.
@@ -1241,6 +1405,24 @@ func TestSFTPWorkspaceCrossWindowDragDrop(t *testing.T) {
 	stateA.SetWindow(func() (gfx.Rect, bool) { return frameA, true }, func() bool { return true })
 	stateB.SetWindow(func() (gfx.Rect, bool) { return frameB, true }, func() bool { return true })
 
+	// Both windows point at the same server, so a remote-to-remote drop runs
+	// the direct cp on B's connection instead of relaying through this computer.
+	fakeB, ok := tabB.session.conn.(*fakeConn)
+	if !ok {
+		t.Fatalf("B's file connection = %T, want *fakeConn", tabB.session.conn)
+	}
+	fakeB.mu.Lock()
+	fakeB.exec = func(_ context.Context, command string, _ int) (sshconn.ExecResult, error) {
+		if strings.Contains(command, "cp -pPR --") {
+			remoteB.mu.Lock()
+			remoteB.entries["/srv/drop"] = append(remoteB.entries["/srv/drop"], workbenchFileInfo{name: "notes.txt", size: 11, mode: 0o644, when: time.Unix(1_700_000_300, 0)})
+			remoteB.files["/srv/drop/notes.txt"] = []byte("hello world")
+			remoteB.mu.Unlock()
+		}
+		return sshconn.ExecResult{ExitCode: 0}, nil
+	}
+	fakeB.mu.Unlock()
+
 	remoteB.mu.Lock()
 	remoteB.entries["/srv/drop"] = []os.FileInfo{}
 	remoteB.mu.Unlock()
@@ -1257,8 +1439,9 @@ func TestSFTPWorkspaceCrossWindowDragDrop(t *testing.T) {
 	}
 	remotePoint := gfx.Point{X: frameB.X + remoteList.X + remoteList.Width/2, Y: frameB.Y + remoteList.Y + remoteList.Height/2}
 
-	// Remote -> remote across windows: dragging notes.txt from A's remote tab
-	// onto B's visible remote list queues the copy in B's workspace.
+	// Remote -> remote across windows on one server: dragging notes.txt from
+	// A's remote tab onto B's visible remote list queues the direct copy in
+	// B's workspace.
 	notesIdx := rowIndexOnSide(t, wA, 1, "notes.txt")
 	notesEntry := tabA.folder().rows[notesIdx].entry
 	wA.drag = sftpWindowDrag{
@@ -1280,8 +1463,14 @@ func TestSFTPWorkspaceCrossWindowDragDrop(t *testing.T) {
 		t.Fatal("foreign highlight remained active after drag ended")
 	}
 	waitSFTPWorkspace(t, stateB, func() bool {
-		return workspaceTransferCompleted(tabB.view, sftpclient.OperationRemoteCopy, "/srv/drop")
+		return workspaceTransferCompleted(tabB.view, sftpclient.OperationDirectCopy, "/srv/drop")
 	})
+	fakeB.mu.Lock()
+	execCalls := strings.Join(fakeB.commandCalls, "\n")
+	fakeB.mu.Unlock()
+	if !strings.Contains(execCalls, "cp -pPR --") {
+		t.Fatalf("cross-window same-server copy did not run the remote cp: %q", execCalls)
+	}
 	if got := string(remoteB.files["/srv/drop/notes.txt"]); got != "hello world" {
 		t.Fatalf("cross-window remote copy = %q, want hello world", got)
 	}
@@ -1575,12 +1764,12 @@ func TestSFTPPinnedTabDefaultVisibilitySetting(t *testing.T) {
 	}
 }
 
-// TestSFTPPinnedTabHoverCloseAllConfirmation verifies that when default
-// visibility is off, hovering the top-bar File transfer tab replaces its count
-// badge with a close button (in both active and inactive states), and clicking
-// it opens a danger confirmation dialog that closes all sub-tabs and hides the
-// top-bar tab once confirmed.
-func TestSFTPPinnedTabHoverCloseAllConfirmation(t *testing.T) {
+// TestSFTPPinnedTabCloseButtonAndConfirmation verifies that hovering the
+// top-bar File transfer tab replaces its count badge with a close button,
+// whether the tab is active or not and whether default visibility is on or off.
+// Clicking it asks for confirmation before closing all sub-tabs and hiding the
+// tab.
+func TestSFTPPinnedTabCloseButtonAndConfirmation(t *testing.T) {
 	state, source, _, _ := openTestSFTP(t)
 	viewport := gfx.Size{Width: 1280, Height: 800}
 
@@ -1597,42 +1786,48 @@ func TestSFTPPinnedTabHoverCloseAllConfirmation(t *testing.T) {
 		t.Fatalf("pinnedSFTPCount = %d, want >= 2", state.pinnedSFTPCount())
 	}
 
-	// The tab was revealed by entering the workspace, so hovering it offers close-all.
+	// Active tab: the close button appears only on hover, for the tab and for
+	// the close icon itself.
+	if _, ok := paintWithHover(gfx.ID{}).HitBounds(hitPinnedSFTPClose); ok {
+		t.Fatal("hitPinnedSFTPClose appeared without hover")
+	}
 	if _, ok := paintWithHover(hitPinnedSFTP).HitBounds(hitPinnedSFTPClose); !ok {
-		t.Fatal("hitPinnedSFTPClose missing while revealed by entry")
+		t.Fatal("hitPinnedSFTPClose missing when hovering the active tab")
+	}
+	if _, ok := paintWithHover(hitPinnedSFTPClose).HitBounds(hitPinnedSFTPClose); !ok {
+		t.Fatal("hitPinnedSFTPClose disappeared when hovering the close icon itself")
+	}
+	// Hover must not change the tab's layout.
+	rest, _ := paintWithHover(gfx.ID{}).HitBounds(hitPinnedSFTP)
+	hovered, _ := paintWithHover(hitPinnedSFTP).HitBounds(hitPinnedSFTP)
+	if rest != hovered {
+		t.Fatalf("hovering the tab changed its bounds from %v to %v", rest, hovered)
 	}
 
-	// When default visibility is ON, hovering the tab must NOT show a close button.
+	// Default visibility ON: hovering still offers the close button.
 	state.sftpPinnedTab = true
 	state.chrome.geometry.valid = false
-	if _, ok := paintWithHover(hitPinnedSFTP).HitBounds(hitPinnedSFTPClose); ok {
-		t.Fatal("hitPinnedSFTPClose appeared while default visibility was ON")
+	if _, ok := paintWithHover(gfx.ID{}).HitBounds(hitPinnedSFTPClose); ok {
+		t.Fatal("hitPinnedSFTPClose appeared without hover while default visibility is ON")
+	}
+	if _, ok := paintWithHover(hitPinnedSFTP).HitBounds(hitPinnedSFTPClose); !ok {
+		t.Fatal("hitPinnedSFTPClose missing on hover while default visibility is ON")
 	}
 
 	// Turn default visibility back off; the tab stays revealed by entry.
 	state.sftpPinnedTab = false
 	state.chrome.geometry.valid = false
 
-	// Not hovered: count badge shown, close button absent.
-	if _, ok := paintWithHover(gfx.ID{}).HitBounds(hitPinnedSFTPClose); ok {
-		t.Fatal("hitPinnedSFTPClose appeared without hover")
-	}
-
-	// Hovered while active (sectionSFTP): close button appears.
-	if _, ok := paintWithHover(hitPinnedSFTP).HitBounds(hitPinnedSFTPClose); !ok {
-		t.Fatal("hitPinnedSFTPClose missing on hover while SFTP tab is active")
-	}
-	if _, ok := paintWithHover(hitPinnedSFTPClose).HitBounds(hitPinnedSFTPClose); !ok {
-		t.Fatal("hitPinnedSFTPClose disappeared when hovering the close icon itself (active)")
-	}
-
-	// Hovered while inactive (sectionTerminal): close button also appears.
+	// Inactive tab (sectionTerminal): hover still offers the close button.
 	state.setActiveSection(sectionTerminal)
+	if _, ok := paintWithHover(gfx.ID{}).HitBounds(hitPinnedSFTPClose); ok {
+		t.Fatal("hitPinnedSFTPClose appeared on the inactive tab without hover")
+	}
 	if _, ok := paintWithHover(hitPinnedSFTP).HitBounds(hitPinnedSFTPClose); !ok {
-		t.Fatal("hitPinnedSFTPClose missing on hover while SFTP tab is inactive")
+		t.Fatal("hitPinnedSFTPClose missing when hovering the inactive tab")
 	}
 	if _, ok := paintWithHover(hitPinnedSFTPClose).HitBounds(hitPinnedSFTPClose); !ok {
-		t.Fatal("hitPinnedSFTPClose disappeared when hovering the close icon itself (inactive)")
+		t.Fatal("hitPinnedSFTPClose disappeared when hovering the close icon on the inactive tab")
 	}
 
 	// Switch back to SFTP and click the close icon: opens danger confirmation
@@ -1673,5 +1868,101 @@ func TestSFTPPinnedTabHoverCloseAllConfirmation(t *testing.T) {
 	}
 	if _, ok := paintWithHover(gfx.ID{}).HitBounds(hitPinnedSFTP); ok {
 		t.Fatal("hitPinnedSFTP still painted after closing all tabs")
+	}
+}
+
+// TestSFTPPinnedTabCloseWhenShownByDefault verifies closing the tab while
+// "Show file transfer tab by default" is on: an empty tab hides without a
+// dialog, a tab with sub-tabs confirms first, entering the workspace reveals
+// it again, toggling the setting reveals it again, and a restart restores the
+// default visibility.
+func TestSFTPPinnedTabCloseWhenShownByDefault(t *testing.T) {
+	state, source, _, _ := openTestSFTP(t)
+	viewport := gfx.Size{Width: 1280, Height: 800}
+
+	paint := func() *gfx.Canvas {
+		var canvas gfx.Canvas
+		state.Paint(&canvas, viewport)
+		return &canvas
+	}
+
+	state.sftpPinnedTab = true
+	state.setActiveSection(sectionHosts)
+	state.chrome.geometry.valid = false
+	if !state.pinnedSFTPTabVisible() || state.pinnedSFTPCount() != 0 {
+		t.Fatalf("default-shown empty tab: visible=%v count=%d, want true/0", state.pinnedSFTPTabVisible(), state.pinnedSFTPCount())
+	}
+	// The close button appears on hover even with no sub-tabs.
+	var hoverCanvas gfx.Canvas
+	hoverCanvas.SetInteraction(hitPinnedSFTP, gfx.ID{}, gfx.ID{}, false)
+	state.Paint(&hoverCanvas, viewport)
+	if _, ok := hoverCanvas.HitBounds(hitPinnedSFTPClose); !ok {
+		t.Fatal("hitPinnedSFTPClose missing on hover over the default-shown empty tab")
+	}
+
+	// Closing an empty tab hides it without a confirmation dialog.
+	state.Click(hitPinnedSFTPClose)
+	if state.modal != modalNone {
+		t.Fatalf("modal after closing empty tab = %v, want modalNone", state.modal)
+	}
+	if state.pinnedSFTPTabVisible() {
+		t.Fatal("empty default-shown tab stayed visible after clicking close")
+	}
+	if _, ok := paint().HitBounds(hitPinnedSFTP); ok {
+		t.Fatal("hitPinnedSFTP still painted after closing the empty default-shown tab")
+	}
+
+	// Entering the workspace again reveals the dismissed tab.
+	state.openSFTPWindow(source)
+	if state.activeSection != sectionSFTP || !state.pinnedSFTPTabVisible() {
+		t.Fatalf("after re-entry: section=%v visible=%v, want sectionSFTP/true", state.activeSection, state.pinnedSFTPTabVisible())
+	}
+	if state.pinnedSFTPCount() == 0 {
+		t.Fatal("openSFTPWindow did not create any SFTP sub-tabs")
+	}
+	hoverCanvas = gfx.Canvas{}
+	hoverCanvas.SetInteraction(hitPinnedSFTP, gfx.ID{}, gfx.ID{}, false)
+	state.Paint(&hoverCanvas, viewport)
+	if _, ok := hoverCanvas.HitBounds(hitPinnedSFTPClose); !ok {
+		t.Fatal("hitPinnedSFTPClose missing on hover after re-entry")
+	}
+
+	// Closing with sub-tabs asks first, then hides the tab while the setting
+	// stays on.
+	state.Click(hitPinnedSFTPClose)
+	if state.modal != modalForm || !state.form.danger {
+		t.Fatalf("modal=%v danger=%v, want modalForm with danger=true", state.modal, state.form.danger)
+	}
+	state.Click(hitFormSubmit)
+	if state.modal != modalNone || state.pinnedSFTPCount() != 0 {
+		t.Fatalf("after confirm: modal=%v count=%d, want modalNone/0", state.modal, state.pinnedSFTPCount())
+	}
+	if state.pinnedSFTPTabVisible() {
+		t.Fatal("default-shown tab stayed visible after confirming close")
+	}
+	if !state.sftpPinnedTab {
+		t.Fatal("closing the tab changed the Show file transfer tab by default setting")
+	}
+
+	// A fresh launch restores the default-shown tab.
+	restored := newTestState(t, freshOptions(t))
+	restored.restoreSFTPSettings(state.snapshot())
+	if !restored.sftpPinnedTab || !restored.pinnedSFTPTabVisible() {
+		t.Fatalf("restored sftpPinnedTab=%v visible=%v, want true/true", restored.sftpPinnedTab, restored.pinnedSFTPTabVisible())
+	}
+
+	// Toggling the setting off then on also brings the dismissed tab back.
+	state.openSFTPWindow(source)
+	state.Click(hitPinnedSFTPClose)
+	state.Click(hitFormSubmit)
+	state.openSettings()
+	state.settingsCategory = settingsFiles
+	if _, ok := paint().HitBounds(hitSettingsPinnedSFTPTab); !ok {
+		t.Fatal("hitSettingsPinnedSFTPTab missing from Files settings page")
+	}
+	state.Click(hitSettingsPinnedSFTPTab)
+	state.Click(hitSettingsPinnedSFTPTab)
+	if !state.sftpPinnedTab || !state.pinnedSFTPTabVisible() {
+		t.Fatalf("after toggling back on: setting=%v visible=%v, want true/true", state.sftpPinnedTab, state.pinnedSFTPTabVisible())
 	}
 }

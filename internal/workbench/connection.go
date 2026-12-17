@@ -15,7 +15,6 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
-	"golang.org/x/crypto/ssh"
 	"motty/internal/adb"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/store"
@@ -26,6 +25,7 @@ import (
 	"motty/internal/localshell"
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
+	"motty/internal/sshfiles"
 	"motty/internal/update"
 	"motty/internal/vault"
 	layoutcore "motty/internal/workspace"
@@ -82,6 +82,10 @@ type debugTracer interface {
 // type, to Connection.
 type realConn struct{ *sshconn.Conn }
 
+// NewConnection adapts an SSH connection for a host that dials it itself, such
+// as one whose TCP stream comes from a WebSocket instead of the local stack.
+func NewConnection(conn *sshconn.Conn) Connection { return realConn{conn} }
+
 func (conn realConn) OpenShell(config sshconn.ShellConfig) (Shell, error) {
 	shell, err := conn.Conn.OpenShell(config)
 	if err != nil {
@@ -130,133 +134,18 @@ func submitReusablePassword(conn Connection, password string) {
 	conn.SubmitPassword(password)
 }
 
-// The file backends use FileClient so bulk transfers run on a dedicated
-// auxiliary SSH transport instead of competing with the interactive shell's TCP
-// send buffer, while still waiting for the primary shell's login message first
-// and falling back cleanly to SessionClient when a separate transport is not
-// possible (see sshconn.FileClient).
+// The file backends use sshfiles, shared with the server-side session service.
 func (conn realConn) OpenSFTP() (sftpclient.Remote, error) {
-	return conn.openFileRemote(context.Background(), sftpclient.OpenWithin)
+	return sshfiles.OpenSFTP(conn.Conn)
 }
 
 func (conn realConn) OpenSudoSFTP(password string) (sftpclient.Remote, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-	defer cancel()
-	return conn.openFileRemote(ctx, func(ctx context.Context, client *ssh.Client) (sftpclient.Remote, error) {
-		return sftpclient.OpenSudo(ctx, client, password)
-	})
+	return sshfiles.OpenSudoSFTP(conn.Conn, password)
 }
 
 // OpenSCP is the file backend for a server that has no SFTP subsystem.
 func (conn realConn) OpenSCP() (sftpclient.Remote, error) {
-	// SCP runs commands rather than a subsystem, and its opener has no context to
-	// honor; the endpoint comparison below still ends on its own deadline.
-	return conn.openFileRemote(context.Background(), func(_ context.Context, client *ssh.Client) (sftpclient.Remote, error) {
-		return sftpclient.OpenSCP(client)
-	})
-}
-
-// fileOpener opens a file backend on an SSH connection. ctx bounds the open
-// where the backend can honor it.
-type fileOpener func(context.Context, *ssh.Client) (sftpclient.Remote, error)
-
-// fileEndpointProbeTimeout bounds how long the file panel waits for the primary
-// connection to answer a file-subsystem probe. The probe costs one round trip on
-// a connection that is already open; a gateway that accepts the extra session
-// and then never answers it must not hold the panel at "Loading remote files"
-// (issue #3092).
-const fileEndpointProbeTimeout = 3 * time.Second
-
-// openFileRemote opens a file backend over FileClient, retrying once on the
-// primary connection when the auxiliary transport's subsystem request is
-// refused or noisy. When FileClient hands back a dedicated transport, it also
-// confirms that transport reaches the same endpoint as the interactive shell
-// before using it: a bastion or access gateway that binds each SSH connection to
-// the asset chosen on it serves its own file system on a fresh connection, so
-// the shell would sit on the selected asset while the file panel listed the
-// gateway's own directories (issues #2759 and #2857). The check opens the same
-// backend on the primary connection and compares the working directory; when it
-// cannot open there — a server that permits only one session per connection, or
-// refuses that backend — the dedicated transport is kept, since it is then the
-// only way to the files.
-func (conn realConn) openFileRemote(ctx context.Context, open fileOpener) (sftpclient.Remote, error) {
-	client, err := conn.Conn.FileClient(ctx)
-	if err != nil {
-		return nil, err
-	}
-	remote, err := open(ctx, client)
-	if err != nil && !sftpclient.IsSubsystemRefused(err) && !sftpclient.IsChannelNoise(err) && conn.Conn.InvalidateFileClient(client) {
-		if fresh, ferr := conn.Conn.FileClient(ctx); ferr == nil {
-			client = fresh
-			remote, err = open(ctx, fresh)
-		}
-	}
-	if err != nil {
-		return nil, err
-	}
-	if primary, perr := conn.Conn.SessionClient(ctx); perr == nil && primary != client && !sameFileEndpoint(ctx, open, primary, remote) {
-		// The dedicated transport answered on a different endpoint than the
-		// shell (a gateway that reopened its menu): read the files over the
-		// primary connection, which the shell already proved is the asset the
-		// user selected.
-		remote.Close()
-		conn.Conn.InvalidateFileClient(client)
-		primaryRemote, oerr := open(ctx, primary)
-		if oerr != nil {
-			return nil, oerr
-		}
-		client, remote = primary, primaryRemote
-	}
-	return sftpclient.WithLiveness(remote, func() bool { return conn.Conn.FileClientAlive(client) }), nil
-}
-
-// sameFileEndpoint reports whether the file backend opened on the primary
-// connection reaches the same place as the one on the dedicated transport, by
-// comparing their working directory. It answers true when the primary backend
-// cannot be opened, does not answer within fileEndpointProbeTimeout, or reports
-// no directory: the dedicated transport is then kept, as there is nothing to
-// compare against and it is the only transport the server exposed for files.
-func sameFileEndpoint(ctx context.Context, open fileOpener, primary *ssh.Client, dedicated sftpclient.Remote) bool {
-	probeCtx, cancel := context.WithTimeout(ctx, fileEndpointProbeTimeout)
-	defer cancel()
-	// The probe runs apart from the panel so that a primary connection which
-	// accepts the session and then says nothing ends at the deadline instead of
-	// keeping the file panel loading forever. The result channel is buffered: a
-	// probe that finishes after the deadline closes what it opened and returns.
-	type probeResult struct {
-		cwd string
-		err error
-	}
-	answered := make(chan probeResult, 1)
-	go func() {
-		probe, err := open(probeCtx, primary)
-		if err != nil {
-			answered <- probeResult{err: err}
-			return
-		}
-		defer probe.Close()
-		// Closing the probe is what ends a directory request the server never
-		// answers, so the deadline can end it too.
-		stop := context.AfterFunc(probeCtx, func() { _ = probe.Close() })
-		defer stop()
-		cwd, err := probe.Getwd()
-		answered <- probeResult{cwd: cwd, err: err}
-	}()
-	var want string
-	select {
-	case probe := <-answered:
-		if probe.err != nil {
-			return true
-		}
-		want = probe.cwd
-	case <-probeCtx.Done():
-		return true
-	}
-	got, err := dedicated.Getwd()
-	if err != nil {
-		return true
-	}
-	return want == got
+	return sshfiles.OpenSCP(conn.Conn)
 }
 
 // Exec runs one bounded, non-PTY SSH command and preserves its exit status.
@@ -362,6 +251,15 @@ type Options struct {
 	Keystore vault.Keystore
 	// Dial starts a connection. Nil dials for real.
 	Dial func(sshconn.Config) Connection
+	// DialDirect opens a direct byte stream to address as this client reaches
+	// the network: a remote desktop's server, or the destination of a remote
+	// forward. Nil dials with this computer's network stack. A page, which has
+	// no stack of its own, relays through the machine that serves it.
+	DialDirect func(context.Context, string, string) (net.Conn, error)
+	// ListenLocal opens a forward's local listener, the one a user's programs
+	// connect to. Nil binds with this computer's network stack. A page cannot
+	// listen for itself and supplies the listener of the machine serving it.
+	ListenLocal func(network, address string) (net.Listener, error)
 	// ADBDevices discovers local ADB devices, connecting the wireless selector
 	// it is given first. Nil uses the installed adb.
 	ADBDevices func(context.Context, string) ([]adb.Device, error)
@@ -388,6 +286,19 @@ type Options struct {
 	OpenDirectory func(app.OpenDirectoryOptions) (string, error)
 	// OpenDirectories chooses local folders for a single batch upload.
 	OpenDirectories func(app.OpenDirectoryOptions) ([]string, error)
+	// PickFiles chooses files through a picker that answers asynchronously, as
+	// a browser's does. done runs once with the chosen files or the refusal.
+	// Nil uses OpenFiles.
+	PickFiles func(app.OpenFileOptions, func([]app.FileRef, error)) error
+	// SaveTo chooses a download destination through a picker that answers
+	// asynchronously and hands back the sink to write. done runs once with the
+	// sink or the refusal. Nil uses SaveFile.
+	SaveTo func(app.SaveFileOptions, func(*app.FileSink, error)) error
+	// PickDirectoryFiles chooses one folder and streams every regular file in
+	// it, each carrying its relative path. A browser grants only the chosen
+	// files, so folder uploads use this instead of a directory path. Nil keeps
+	// the desktop's OpenDirectories path.
+	PickDirectoryFiles func(app.OpenDirectoryOptions, func([]app.FileRef, error)) error
 	// Raise brings this window to the front, for a request from outside (a link,
 	// or a second launch). Nil leaves the window where it is.
 	Raise func()
@@ -634,7 +545,7 @@ func (options Options) withDefaults() Options {
 		options.StatePath = filepath.Join(filepath.Dir(options.KnownHostsPath), "config.db")
 	}
 	if options.Dial == nil {
-		options.Dial = func(config sshconn.Config) Connection { return realConn{sshconn.Dial(config)} }
+		options.Dial = defaultDial
 	}
 	if options.ADBDevices == nil {
 		client := adb.Client{}
@@ -842,6 +753,7 @@ const (
 	modalDashboardAdd
 	modalToolbarSettings
 	modalSidebarSettings
+	modalModuleWindows
 	modalSFTPColumns
 	modalSudoSFTP
 	modalTerminalInput
@@ -1229,7 +1141,7 @@ func (state *State) shareFrom(session *Session, host Host, only uint32) (Connect
 		// The saved host may have been edited since this transport was opened.
 		// Compare its dialed account/address, not the next connection's settings.
 		if other.ID == session.ID || other.conn == nil || other.host.CatalogID != host.CatalogID || other.Address != address ||
-			!session.sameSSHPolicy(other) {
+			other.host.linkOrigin != host.linkOrigin || !session.sameSSHPolicy(other) {
 			continue
 		}
 		lender, ok := other.conn.(sharer)
@@ -1321,6 +1233,7 @@ func (state *State) Wake() {
 	defer state.syncDesktopSleep()
 	defer state.flushTerminalDirectories()
 	defer state.syncLocalProxySessions()
+	defer state.syncDetachedModules()
 	state.adoptHistoryClear()
 	state.adoptCompletion()
 	state.pumpNoteLinks()
@@ -1368,6 +1281,7 @@ func (state *State) Wake() {
 		state.advanceInjection(session, findNow)
 		state.advancePasteQueue(session, findNow)
 		state.runLoginCommand(session)
+		state.runPendingSFTPExecute(session)
 		state.runIdleKeepAlive(session, findNow)
 		// A session-local charset notice or auto-sized line-number gutter can
 		// change the available character grid. Resize after parsing output,
@@ -1403,7 +1317,7 @@ func (state *State) Wake() {
 	defer state.syncShortcutCapture()
 	state.offerClipboard()
 	state.runLaunches()
-	if state.updateAtStart && !state.updateStarted {
+	if state.updateAtStart && !state.updateStarted && !updatesManagedByServer() {
 		state.updateStarted = true
 		state.scheduleUpdateCheck(state.update.firstDelay)
 	}
@@ -2073,6 +1987,9 @@ func (state *State) closeModal() {
 	}
 	if state.modal == modalSidebarSettings {
 		state.sidebarEditor = sidebarSettingsUI{}
+	}
+	if state.modal == modalModuleWindows {
+		state.closeModuleWindowsDialog()
 	}
 	if state.modal == modalSFTPColumns {
 		state.sftpColumnEditor = sftpColumnSettingsUI{}

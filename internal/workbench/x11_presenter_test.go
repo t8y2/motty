@@ -1,0 +1,315 @@
+package workbench
+
+import (
+	"encoding/binary"
+	"io"
+	"net"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
+)
+
+type x11TestClient struct {
+	t      *testing.T
+	conn   net.Conn
+	base   uint32
+	mask   uint32
+	nextID uint32
+}
+
+func startX11PresenterClient(t *testing.T, display *x11Windows) *x11TestClient {
+	t.Helper()
+	clientSide, serverSide := net.Pipe()
+	setup := []byte{'l', 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+	go display.Serve(setup, serverSide)
+	c := &x11TestClient{t: t, conn: clientSide}
+	prefix := make([]byte, 8)
+	if _, err := io.ReadFull(clientSide, prefix); err != nil {
+		t.Fatal(err)
+	}
+	if prefix[0] != 1 {
+		t.Fatalf("setup status = %d", prefix[0])
+	}
+	length := int(binary.LittleEndian.Uint16(prefix[6:])) * 4
+	body := make([]byte, length)
+	if _, err := io.ReadFull(clientSide, body); err != nil {
+		t.Fatal(err)
+	}
+	c.base = binary.LittleEndian.Uint32(body[4:])
+	c.mask = binary.LittleEndian.Uint32(body[8:])
+	t.Cleanup(func() { clientSide.Close() })
+	return c
+}
+
+func (c *x11TestClient) alloc() uint32 {
+	c.nextID++
+	return c.base | c.nextID
+}
+
+func (c *x11TestClient) send(opcode, data byte, payload []byte) {
+	c.t.Helper()
+	buf := make([]byte, (4+len(payload)+3)&^3)
+	buf[0] = opcode
+	buf[1] = data
+	binary.LittleEndian.PutUint16(buf[2:], uint16(len(buf)/4))
+	copy(buf[4:], payload)
+	if _, err := c.conn.Write(buf); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+func x11u16(b *[]byte, v uint16) { *b = binary.LittleEndian.AppendUint16(*b, v) }
+func x11u32(b *[]byte, v uint32) { *b = binary.LittleEndian.AppendUint32(*b, v) }
+
+func (c *x11TestClient) createWindow(id uint32, wrapper uint32, x, y, w, h int, mask uint32) {
+	var p []byte
+	x11u32(&p, id)
+	x11u32(&p, wrapper)
+	x11u16(&p, uint16(x))
+	x11u16(&p, uint16(y))
+	x11u16(&p, uint16(w))
+	x11u16(&p, uint16(h))
+	x11u16(&p, 0)
+	x11u16(&p, 1)
+	x11u32(&p, 0)
+	if mask != 0 {
+		x11u32(&p, cwEventMaskTest)
+		x11u32(&p, mask)
+	} else {
+		x11u32(&p, 0)
+	}
+	c.send(1, 0, p)
+}
+
+const (
+	cwEventMaskTest    = 1 << 11
+	opMapWindowTest    = 8
+	opPolyFillRectTest = 70
+	opCreateGCTest     = 55
+	opChangeGCTest     = 56
+	opConfigureTest    = 12
+	opInternAtomTest   = 16
+	opChangePropTest   = 18
+)
+
+func (c *x11TestClient) mapWindow(id uint32) {
+	var p []byte
+	x11u32(&p, id)
+	c.send(opMapWindowTest, 0, p)
+}
+
+func (c *x11TestClient) fill(id, gc uint32, r gfx.Rect) {
+	var p []byte
+	x11u32(&p, id)
+	x11u32(&p, gc)
+	x11u16(&p, uint16(int16(r.X)))
+	x11u16(&p, uint16(int16(r.Y)))
+	x11u16(&p, uint16(r.Width))
+	x11u16(&p, uint16(r.Height))
+	c.send(opPolyFillRectTest, 0, p)
+}
+
+func (c *x11TestClient) configureSize(id uint32, w, h int) {
+	var p []byte
+	x11u32(&p, id)
+	x11u16(&p, 4|8) // width | height
+	x11u16(&p, 0)
+	x11u32(&p, uint32(w))
+	x11u32(&p, uint32(h))
+	c.send(opConfigureTest, 0, p)
+}
+
+func x11SetupTestState(t *testing.T, application *app.Application) (*State, *remoteWindowHost) {
+	t.Helper()
+	dir := testProfileDir(t)
+	state := newTestState(t, Options{
+		StatePath:         filepath.Join(dir, "state.json"),
+		KnownHostsPath:    filepath.Join(dir, "known_hosts"),
+		OpenContentWindow: application.OpenContentWindow,
+		Post:              func(fn func()) { application.Delivery().Post(fn) },
+	})
+	state.viewport = gfx.Size{Width: 1400, Height: 900}
+	state.SetWindow(
+		func() (gfx.Rect, bool) { return gfx.Rect{X: 100, Y: 100, Width: 1400, Height: 900}, true },
+		func() bool { return true },
+	)
+	t.Cleanup(func() { state.Close() })
+	return state, nil
+}
+
+func TestX11PresenterShowsRoutesInputAndCloses(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+		state, _ := x11SetupTestState(t, application)
+		builtin := state.x11Builtin()
+		display := builtin.(*x11Windows)
+		c := startX11PresenterClient(t, display)
+
+		root := uint32(0x100)
+		win := c.alloc()
+		const inputMask = 1<<0 | 1<<1 | 1<<2 | 1<<3 | 1<<6 // Key/Button press+release, PointerMotion
+		c.createWindow(win, root, 0, 0, 120, 80, inputMask)
+		c.mapWindow(win)
+		gc := c.alloc()
+		var p []byte
+		x11u32(&p, gc)
+		x11u32(&p, win)
+		x11u32(&p, 0)
+		c.send(opCreateGCTest, 0, p)
+		p = nil
+		x11u32(&p, gc)
+		x11u32(&p, 1<<2) // gcForeground
+		x11u32(&p, 0x00ff00)
+		c.send(opChangeGCTest, 0, p)
+		c.fill(win, gc, gfx.Rect{X: 4, Y: 6, Width: 20, Height: 10})
+
+		host.until(t, func() bool { return len(host.windows) == 1 })
+		w := host.windows[0]
+		if w.config.Title != "X11" {
+			t.Fatalf("title = %q", w.config.Title)
+		}
+		var canvas gfx.Canvas
+		size := gfx.Size{Width: float32(w.config.Width), Height: float32(w.config.Height)}
+		w.config.Paint(&canvas, size)
+		hits := canvas.Hits()
+		found := false
+		for _, hit := range hits {
+			if hit.Role == gfx.RoleTerminal && hit.Label == "X11" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("canvas has no X11 window hit: %+v", hits)
+		}
+		pix, width, height, ok := display.server.Snapshot(win)
+		if !ok || width != 120 || height != 80 {
+			t.Fatalf("snapshot %dx%d ok=%v", width, height, ok)
+		}
+		off := (6*width + 4) * 4
+		if pix[off+1] != 255 || pix[off] != 0 || pix[off+2] != 0 {
+			t.Fatalf("filled pixel BGRA = %v", pix[off:off+4])
+		}
+
+		// Presenter input reaches the X client, in window coordinates.
+		w.config.OnPointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, X: 30, Y: 40})
+		ev := c.readEvent(t, 4) // ButtonPress
+		if ev[1] != 1 || int16(binary.LittleEndian.Uint16(ev[24:])) != 30 || int16(binary.LittleEndian.Uint16(ev[26:])) != 40 {
+			t.Fatalf("button event detail=%d coords=%d,%d", ev[1], int16(binary.LittleEndian.Uint16(ev[24:])), int16(binary.LittleEndian.Uint16(ev[26:])))
+		}
+		w.config.OnPointer(gfx.PointerEvent{Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary, X: 30, Y: 40})
+		c.readEvent(t, 5)
+
+		w.config.OnKey(gfx.KeyEvent{Key: gfx.KeyUnknown, Text: "a"})
+		ev = c.readEvent(t, 2) // KeyPress
+		if ev[1] != 38 {
+			t.Fatalf("keycode = %d", ev[1])
+		}
+		w.config.OnKey(gfx.KeyEvent{Key: gfx.KeyUnknown, Text: "a", Release: true})
+		c.readEvent(t, 3)
+
+		// Renaming the X window updates the presenter metadata; resizing too.
+		titleAtom := c.internAtom("WM_NAME")
+		stringAtom := c.internAtom("STRING")
+		p = nil
+		x11u32(&p, win)
+		x11u32(&p, titleAtom)
+		x11u32(&p, stringAtom)
+		p = append(p, 8, 0, 0, 0)
+		x11u32(&p, 5)
+		p = append(p, "Hello"...)
+		c.send(opChangePropTest, 0, p)
+		c.configureSize(win, 160, 100)
+		host.until(t, func() bool {
+			info, ok := display.server.WindowInfo(win)
+			return ok && info.Title == "Hello" && info.Width == 160 && info.Height == 100
+		})
+		// Resizing the Motty content window resizes the X window as a window
+		// manager does.
+		w.config.OnResize(gfx.Size{Width: 200, Height: 150})
+		host.until(t, func() bool {
+			info, ok := display.server.WindowInfo(win)
+			return ok && info.Width == 200 && info.Height == 150
+		})
+
+		// Closing from the presenter destroys a window without delete protocol.
+		w.config.OnCloseRequest(func() {})
+		host.until(t, func() bool {
+			_, ok := display.server.WindowInfo(win)
+			return !ok
+		})
+	})
+}
+
+func (c *x11TestClient) internAtom(name string) uint32 {
+	var p []byte
+	x11u16(&p, uint16(len(name)))
+	x11u16(&p, 0)
+	p = append(p, name...)
+	c.send(opInternAtomTest, 0, p)
+	head := c.readEventRaw(c.t)
+	if head[0] != 1 {
+		c.t.Fatalf("intern atom reply type=%d", head[0])
+	}
+	length := int(binary.LittleEndian.Uint32(head[4:])) * 4
+	if length > 0 {
+		io.ReadFull(c.conn, make([]byte, length))
+	}
+	return binary.LittleEndian.Uint32(head[8:])
+}
+
+func (c *x11TestClient) readEventRaw(t *testing.T) []byte {
+	t.Helper()
+	buf := make([]byte, 32)
+	_ = c.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.ReadFull(c.conn, buf); err != nil {
+		t.Fatal(err)
+	}
+	return buf
+}
+
+func (c *x11TestClient) readEvent(t *testing.T, want byte) []byte {
+	t.Helper()
+	for {
+		ev := c.readEventRaw(t)
+		if ev[0] == want {
+			return ev
+		}
+	}
+}
+
+func TestX11PresenterOpensInitialMaximizedWindow(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+		state, _ := x11SetupTestState(t, application)
+		display := state.x11Builtin().(*x11Windows)
+		c := startX11PresenterClient(t, display)
+		win := c.alloc()
+		c.createWindow(win, 0x100, 0, 0, 120, 80, 0)
+		stateAtom := c.internAtom("_NET_WM_STATE")
+		horzAtom := c.internAtom("_NET_WM_STATE_MAXIMIZED_HORZ")
+		vertAtom := c.internAtom("_NET_WM_STATE_MAXIMIZED_VERT")
+		var p []byte
+		x11u32(&p, win)
+		x11u32(&p, stateAtom)
+		x11u32(&p, 4) // XA_ATOM
+		p = append(p, 32, 0, 0, 0)
+		x11u32(&p, 2)
+		x11u32(&p, horzAtom)
+		x11u32(&p, vertAtom)
+		c.send(opChangePropTest, 0, p)
+		c.mapWindow(win)
+		host.until(t, func() bool { return len(host.windows) == 1 })
+		w := host.windows[0]
+		info, ok := display.server.WindowInfo(win)
+		if !ok || !info.Maximized || info.Width <= 120 || info.Height <= 80 {
+			t.Fatalf("window info = %+v ok=%v", info, ok)
+		}
+		if !w.config.Maximized {
+			t.Fatal("presenter did not open the maximized X window maximized")
+		}
+		if w.config.Width != info.Width || w.config.Height != info.Height {
+			t.Fatalf("presenter size = %dx%d, X window = %dx%d", w.config.Width, w.config.Height, info.Width, info.Height)
+		}
+	})
+}

@@ -51,11 +51,17 @@ type ConsoleOpener interface {
 const (
 	devicePromptTimeout  = 10 * time.Second
 	deviceCommandTimeout = 8 * time.Second
-	deviceOutputLimit    = 512 << 10
-	deviceOpenAttempts   = 3
-	// deviceInterfaceLimit bounds the ports one reading lists: a 96-port
-	// chassis with uplinks fits, an endless logical-interface list does not.
-	deviceInterfaceLimit = 128
+	// deviceInterfaceTimeout and deviceInterfaceOutputLimit are larger than
+	// the other probes': a multi-slot chassis prints a long detailed block per
+	// physical port, which can take longer and run past a small byte cap while
+	// still being one legitimate reading.
+	deviceInterfaceTimeout     = 20 * time.Second
+	deviceOutputLimit          = 512 << 10
+	deviceInterfaceOutputLimit = 4 << 20
+	deviceOpenAttempts         = 3
+	// deviceInterfaceLimit bounds the ports one reading lists: a full chassis
+	// with several line cards fits, an endless logical-interface list does not.
+	deviceInterfaceLimit = 512
 )
 
 // deviceCommands is one vendor's three probes, in the order they run.
@@ -138,6 +144,18 @@ func (worker *Worker) runDevice(interval time.Duration) {
 			console = nil
 			if worker.ctx.Err() != nil {
 				return
+			}
+			if parsed > 0 {
+				// The console can no longer be trusted after a probe failed,
+				// but the metrics read before it are still real: publish them
+				// with the failed probe shown unavailable instead of blanking
+				// the whole panel.
+				failures = 0
+				worker.publish(Result{Sample: sample, Details: &details})
+				if !waitDeviceInterval(worker.ctx, interval) {
+					return
+				}
+				continue
 			}
 			failures++
 			if failures >= deviceOpenAttempts {
@@ -226,7 +244,7 @@ func readDevice(ctx context.Context, console *consoleSession, vendor DeviceVendo
 		}
 	}
 	if metrics&NetworkIO != 0 {
-		output, err := console.command(ctx, commands.interfaces, deviceCommandTimeout, deviceOutputLimit)
+		output, err := console.command(ctx, commands.interfaces, deviceInterfaceTimeout, deviceInterfaceOutputLimit)
 		if err != nil {
 			return sample, details, parsed, err
 		}
@@ -652,7 +670,7 @@ var (
 	// Comware exposes full and abbreviated physical port names. Link aggregation
 	// and VLAN interfaces are deliberately absent: their traffic duplicates the
 	// member ports' counters.
-	comwarePortPrefixes = []string{"gigabitethernet", "ten-gigabitethernet", "twentyfivegige", "fortygige", "hundredgige", "m-gigabitethernet", "m-ge", "ge", "xge", "fge", "hge"}
+	comwarePortPrefixes = []string{"gigabitethernet", "ten-gigabitethernet", "twenty-fivegige", "twentyfivegige", "fortygige", "hundredgige", "m-gigabitethernet", "m-ge", "ge", "xge", "fge", "hge"}
 )
 
 func isDevicePort(name string, prefixes []string) bool {
@@ -692,11 +710,14 @@ var (
 	iosInputBytes      = regexp.MustCompile(`(?im)^[ \t]*[0-9]+[ \t]+packets[ \t]+input,[ \t]*([0-9]+)[ \t]+bytes`)
 	iosOutputBytes     = regexp.MustCompile(`(?im)^[ \t]*[0-9]+[ \t]+packets[ \t]+output,[ \t]*([0-9]+)[ \t]+bytes`)
 
-	comwareInterfaceHeader = regexp.MustCompile(`(?im)^[ \t]*([A-Za-z0-9][A-Za-z0-9/.-]*)[ \t]+current[ \t]+state[ \t]*:[ \t]*(?:UP|[A-Za-z]+[ \t]+UP|DOWN|[A-Za-z]+[ \t]+DOWN)`)
-	comwareInputRate       = regexp.MustCompile(`(?im)^[ \t]*Last[ \t]+[0-9]+[ \t]+seconds?[ \t]+input(?:[ \t]+rate)?[ \t]*:[^\r\n]*?([0-9]+)[ \t]+bytes/sec`)
-	comwareOutputRate      = regexp.MustCompile(`(?im)^[ \t]*Last[ \t]+[0-9]+[ \t]+seconds?[ \t]+output(?:[ \t]+rate)?[ \t]*:[^\r\n]*?([0-9]+)[ \t]+bytes/sec`)
-	comwareInputBytes      = regexp.MustCompile(`(?im)^[ \t]*(?:Input[ \t]*:[ \t]*[0-9]+[ \t]+packets|[0-9]+[ \t]+packets[ \t]+input)[ \t]*,[ \t]*([0-9]+)[ \t]+bytes`)
-	comwareOutputBytes     = regexp.MustCompile(`(?im)^[ \t]*(?:Output[ \t]*:[ \t]*[0-9]+[ \t]+packets|[0-9]+[ \t]+packets[ \t]+output)[ \t]*,[ \t]*([0-9]+)[ \t]+bytes`)
+	// Comware V5 prints the name and current state on one line; Comware V7
+	// prints the name on its own line and "Current state:" below it. Earlier
+	// V7 releases put the state in the V5 layout too, so both forms are read.
+	comwareInterfaceHeader = regexp.MustCompile(`(?im)^[ \t]*([A-Za-z][A-Za-z0-9/.-]*)(?:[ \t]*\r?\n[ \t]*Current|[ \t]+current)[ \t]+state[ \t]*:[^\r\n]*`)
+	comwareInputRate       = regexp.MustCompile(`(?im)^[ \t]*Last[ \t]+[0-9]+[ \t]+seconds?[ \t]+input(?:[ \t]+rate)?[ \t]*:?[ \t]*[^\r\n]*?([0-9]+)[ \t]+bytes/sec`)
+	comwareOutputRate      = regexp.MustCompile(`(?im)^[ \t]*Last[ \t]+[0-9]+[ \t]+seconds?[ \t]+output(?:[ \t]+rate)?[ \t]*:?[ \t]*[^\r\n]*?([0-9]+)[ \t]+bytes/sec`)
+	comwareInputBytes      = regexp.MustCompile(`(?im)^[ \t]*(?:Input(?:[ \t]*\(total\))?[ \t]*:[ \t]*[0-9]+[ \t]+packets|[0-9]+[ \t]+packets[ \t]+input)[ \t]*,[ \t]*([0-9]+)[ \t]+bytes`)
+	comwareOutputBytes     = regexp.MustCompile(`(?im)^[ \t]*(?:Output(?:[ \t]*\(total\))?[ \t]*:[ \t]*[0-9]+[ \t]+packets|[0-9]+[ \t]+packets[ \t]+output)[ \t]*,[ \t]*([0-9]+)[ \t]+bytes`)
 )
 
 type deviceInterfaceBlock struct {
