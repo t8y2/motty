@@ -89,14 +89,17 @@ func (t *Terminal) itermImage(payload []byte) bool {
 			t.markCellPlacement()
 			// Stop on the last image row. imgcat supplies the final newline.
 			placements := t.images.placements
-			p := placements[len(placements)-1]
+			p := &placements[len(placements)-1]
 			if height.value == 0 && t.cellPixelsH > 0 {
 				// Read only the header here. The full decode stays asynchronous.
 				header, _ := decodeBase64Image(encoded[:min(len(encoded), 64<<10)])
 				p.SourceWidth, p.SourceHeight = encodedImageSize(header)
 			}
-			for range min(t.imageSpanRows(p), maxRows) - 1 {
-				t.control('\n')
+			// Move the cursor down like the Sixel and Kitty paths do, without
+			// feeding a control character into the parser.
+			t.pend = false
+			for range min(t.imageSpanRows(*p), maxRows) - 1 {
+				t.index()
 			}
 		}
 	}
