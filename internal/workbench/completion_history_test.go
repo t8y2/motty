@@ -2,12 +2,82 @@ package workbench
 
 import (
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"motty/internal/cmdhistory"
 	"motty/internal/pathcomp"
+
+	"github.com/vivaui/viva/gfx"
 )
+
+func TestHistoryCompletionShowsCommandBeforeEnter(t *testing.T) {
+	state, shell, advance := shellSuggestionSession(t)
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	state.history.on = true
+	const command = "motty-test status"
+	state.history.ghost = map[string][]cmdhistory.Entry{
+		historyKey(session): {{Command: command}},
+		"":                  nil,
+	}
+	echoShellWithSuggestion(shell, "", "")
+	advance(100 * time.Millisecond)
+	before := len(shell.typed())
+	typeTerminalText(state, "motty-test")
+	state.Wake()
+	key(state, 0, gfx.KeyEvent{Key: gfx.KeyUp})
+	state.Wake()
+	if got := shell.typed()[before:]; got != command {
+		t.Fatalf("Up sent %q, want %q without Enter", got, command)
+	}
+	if !strings.Contains(screenText(state, 0), command) {
+		t.Fatal("selected history command missing from the terminal")
+	}
+	key(state, 0, gfx.KeyEvent{Key: gfx.KeyEnter})
+	if got := shell.typed()[before:]; got != command+"\r" {
+		t.Fatalf("after Enter sent %q, want the command submitted once", got)
+	}
+}
+
+func TestHistoryCompletionArrowSelectionRunsOnEnter(t *testing.T) {
+	state, shell, advance := shellSuggestionSession(t)
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	state.history.on = true
+	state.history.tabCycle = false
+	const prefix = "motty-test "
+	state.history.ghost = map[string][]cmdhistory.Entry{
+		historyKey(session): {{Command: prefix + "alpha"}, {Command: prefix + "beta"}},
+		"":                  nil,
+	}
+	echoShellWithSuggestion(shell, "", "")
+	advance(100 * time.Millisecond)
+	typeTerminalText(state, prefix)
+	state.Wake()
+
+	rows := state.completion.list.candidates
+	if len(rows) < 2 || !rows[0].FromHistory || !rows[1].FromHistory {
+		t.Fatalf("expected two history rows, got %+v", rows)
+	}
+	first, second := rows[0].Insert, rows[1].Insert
+	// Keep the first edit in flight while the user moves to the second row.
+	shell.onWrite = nil
+	before := len(shell.typed())
+	key(state, 0, gfx.KeyEvent{Key: gfx.KeyDown})
+	if got := shell.typed()[before:]; got != first {
+		t.Fatalf("first Down sent %q, want %q", got, first)
+	}
+	key(state, 0, gfx.KeyEvent{Key: gfx.KeyDown})
+	if got := shell.typed()[before:]; got != first {
+		t.Fatalf("second Down sent %q before echo, want %q", got, first)
+	}
+	backspace := session.term.backspace.byte()
+	key(state, 0, gfx.KeyEvent{Key: gfx.KeyEnter})
+	want := first + strings.Repeat(string(backspace), len(first)) + second + "\r"
+	if got := shell.typed()[before:]; got != want {
+		t.Fatalf("after Enter sent %q, want %q", got, want)
+	}
+}
 
 func TestCommandHistoryBeforePathArgument(t *testing.T) {
 	for _, command := range []string{"cd", "cat", "less"} {
