@@ -15,9 +15,25 @@ type itermDimension struct {
 // took ownership of payload's bytes: the parser detaches them for the decoder
 // instead of copying a picture that can be megabytes.
 func (t *Terminal) itermImage(payload []byte) bool {
+	// Reassemble imgcat's multipart output as a single File=metadata:data.
+	if part, ok := bytes.CutPrefix(payload, []byte("FilePart=")); ok {
+		if len(t.itermFile)+len(part) > maxImageSequence {
+			t.itermFile = nil
+		} else if t.itermFile != nil {
+			t.itermFile = append(t.itermFile, part...)
+		}
+		return false
+	}
+	multipart := bytes.HasPrefix(payload, []byte("MultipartFile="))
+	if multipart {
+		payload = append(payload[len("Multipart"):], ':')
+	} else if bytes.Equal(payload, []byte("FileEnd")) {
+		payload = t.itermFile
+	}
 	if !bytes.HasPrefix(payload, []byte("File=")) {
 		return false
 	}
+	t.itermFile = nil
 	separator := bytes.IndexByte(payload, ':')
 	if separator < 0 {
 		return false
@@ -57,6 +73,10 @@ func (t *Terminal) itermImage(payload []byte) bool {
 	}
 	if !inline {
 		return false
+	}
+	if multipart {
+		t.itermFile = payload
+		return true
 	}
 	lineID, column, placed := t.imageAnchor()
 	var placement uint64
