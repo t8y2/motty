@@ -22,6 +22,7 @@ const (
 	batchForwardX11
 	batchIdleKeepAlive
 	batchIdleInput
+	batchShellProfiles
 )
 
 var hostBatchEditHits = tree.Feature("host-batch-edit")
@@ -50,9 +51,11 @@ type hostBatchEditState struct {
 	tags       base.MultiSelectState
 	tagPicker  *multiselect.Picker
 
-	forwardX11    bool
-	idleKeepAlive idleKeepAlivePreset
-	idleInput     idleInputMode
+	forwardX11         bool
+	idleKeepAlive      idleKeepAlivePreset
+	idleInput          idleInputMode
+	shellProfiles      base.MultiSelectState
+	shellProfilePicker *multiselect.Picker
 }
 
 func batchEditFieldHeight(theme *base.Theme) float32 {
@@ -81,6 +84,13 @@ func (state *State) openHostsPanelBatchEdit(ids []uint32) {
 	if batch.tagPicker == nil {
 		batch.tagPicker = multiselect.New(&batch.tags)
 	}
+	batch.shellProfiles.Query, batch.shellProfiles.Open, batch.shellProfiles.Active = text.Editor{}, false, 0
+	batch.shellProfiles.SetValues(nil)
+	batch.shellProfiles.AllowCreate, batch.shellProfiles.MatchCaseInsensitive, batch.shellProfiles.Limit = false, true, maxHostShellProfiles
+	batch.shellProfiles.SetOptions(state.shellProfileSelectOptions())
+	if batch.shellProfilePicker == nil {
+		batch.shellProfilePicker = multiselect.New(&batch.shellProfiles)
+	}
 	state.openForm(formDialog{
 		title: m.HostsPanel.EditSelected, description: fmt.Sprintf(m.HostSelectionFmt, len(ids)),
 		submit: m.SaveHost, batchEdit: true, batch: batch,
@@ -93,7 +103,8 @@ func (state *State) openHostsPanelBatchEdit(ids []uint32) {
 		formField{label: m.Tools.LoginCommandField, placeholder: m.Tools.LoginCommandPlaceholder},
 		formField{label: m.Tools.X11Forward},
 		formField{label: m.Tools.IdleKeepAliveField},
-		formField{label: m.Tools.IdleKeepAliveInputField})
+		formField{label: m.Tools.IdleKeepAliveInputField},
+		formField{label: m.ShellProfiles.HostFieldLabel})
 }
 
 func (state *State) declareHostBatchEditFields() {
@@ -139,6 +150,18 @@ func (state *State) declareHostBatchEditFields() {
 					case batchIdleInput:
 						ui.Select(&batch.idleInput, batchIdleInputChoices[:], state.batchIdleInputLabel).
 							Label(field.label).FillWidth().Disabled(!selected)
+						return
+					case batchShellProfiles:
+						sm := m.ShellProfiles
+						placeholder := sm.HostFieldPlaceholder
+						if len(state.shellProfiles) == 0 {
+							placeholder = sm.HostFieldEmpty
+						}
+						batch.shellProfilePicker.View(multiselect.Spec{
+							Label: field.label, Placeholder: placeholder,
+							EmptyLabel: sm.HostFieldEmpty, CreatePrefix: sm.HostFieldCreate,
+							Options: hitBatchShellProfileOptions, Removes: hitBatchShellProfileRemoves,
+						}).FillWidth().Disabled(!selected)
 						return
 					}
 					if !field.pageBound {
@@ -313,6 +336,9 @@ func (state *State) applyHostsPanelBatchEdit(ids []uint32, form *formDialog) str
 		if form.selectedFields[batchIdleInput] {
 			updated.IdleInput, updated.IdleInputCustom = batch.idleInput, ""
 		}
+		if form.selectedFields[batchShellProfiles] {
+			updated.ShellProfiles = normalizeHostShellProfiles(batch.shellProfiles.Values())
+		}
 		updated.finish()
 		var editor hostEditor
 		editor.load(updated)
@@ -348,6 +374,8 @@ func incompatibleBatchHostField(host Host, form *formDialog) int {
 		return batchIdleKeepAlive
 	case form.selectedFields[batchIdleInput] && !idleKeepAliveProtocol(host.Protocol):
 		return batchIdleInput
+	case form.selectedFields[batchShellProfiles] && (!host.isSSH() || host.bootTerminal() || host.interactiveOnly()):
+		return batchShellProfiles
 	default:
 		return -1
 	}

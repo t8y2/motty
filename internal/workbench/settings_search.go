@@ -706,6 +706,8 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		row(settingsConnection, state.messages.SSHSync.NowRow, "")
 	}
 	row(settingsConnection, m.SettingsShellIntegration, m.SettingsShellIntegrationDescription)
+	rowSearch(settingsConnection, state.messages.ShellProfiles.Group, state.messages.ShellProfiles.RowDescription,
+		state.messages.SettingsManage+" "+state.messages.ShellProfiles.Add)
 	// The section and its one row share the name; the row's entry finds both.
 	rowSearch(settingsConnection, m.HostTags.Group, "", state.messages.SettingsManage+" "+m.HostTags.Add)
 	group(settingsConnection, m.SettingsSecX11, m.SettingsSecX11, "")

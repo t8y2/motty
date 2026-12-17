@@ -231,9 +231,23 @@ func (conn *webConn) ProbeUserShell(ctx context.Context, user string) string {
 	return result.Path
 }
 
-func (conn *webConn) UploadIntegration(ctx context.Context, shellPath, token, directory string) (string, error) {
+func (conn *webConn) UploadIntegration(ctx context.Context, shellPath, token, directory string, userScripts [][]byte) (string, error) {
 	raw, err := conn.call(ctx, "upload_integration", websession.UploadIntegrationArgs{
-		ShellPath: shellPath, Token: token, Directory: directory,
+		ShellPath: shellPath, Token: token, Directory: directory, UserScripts: userScripts,
+	})
+	if err != nil {
+		return "", err
+	}
+	var result websession.IntegrationLineResult
+	if err := websession.DecodeResult(raw, &result); err != nil {
+		return "", err
+	}
+	return result.Line, nil
+}
+
+func (conn *webConn) UploadUserRC(ctx context.Context, shellPath, token string, userScripts [][]byte) (string, error) {
+	raw, err := conn.call(ctx, "upload_user_rc", websession.UploadUserRCArgs{
+		ShellPath: shellPath, Token: token, UserScripts: userScripts,
 	})
 	if err != nil {
 		return "", err

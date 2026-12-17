@@ -95,6 +95,11 @@ func TestWireErrorKeepsSentinels(t *testing.T) {
 		sshconn.ErrDisconnected,
 		sshconn.ErrCanceled,
 		sshconn.ErrCommandOutputTooLarge,
+		sshconn.ErrCommandRefused,
+		sshconn.ErrIntegrationUnavailable,
+		sshconn.ErrIntegrationUnsupported,
+		sshconn.ErrUserRCTooLarge,
+		sshconn.ErrUserRCInvalid,
 		io.EOF,
 		os.ErrNotExist,
 	} {

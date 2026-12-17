@@ -306,6 +306,12 @@ func (state *State) rebuildCommandPalette() {
 		palette.add(messages.Completion.Title, hitCompletionOpen)
 		palette.add(messages.ConnRetry, hitConnRetry)
 		palette.add(messages.ConnExportLog, hitConnExport)
+		if session, _ := state.sessionByIDPointer(state.activeSessionID); session != nil && state.canReloadShellEnv(session) {
+			palette.add(messages.ShellProfiles.ReloadCurrent, hitReloadShellEnv)
+		}
+		if state.hasAnyReloadableShellEnvSession() {
+			palette.add(messages.ShellProfiles.ReloadAll, hitReloadAllShellEnv)
+		}
 		if state.broadcastOn() {
 			palette.add(messages.Tools.BroadcastStop, hitBroadcastTab)
 		} else {

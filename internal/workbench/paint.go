@@ -3973,6 +3973,8 @@ func (state *State) declareDialogs() {
 		state.declareUpdateProgress()
 	case modalProxyProfile:
 		state.declareProxyProfileDialog()
+	case modalShellProfile:
+		state.declareShellProfileDialog()
 	case modalNewHost:
 		state.declareHostDialog()
 	case modalTerminalInput:

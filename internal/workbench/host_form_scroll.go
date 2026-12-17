@@ -264,7 +264,7 @@ func (state *State) rememberHostChoice(canvas *gfx.Canvas, bounds gfx.Rect, chos
 func (state *State) hostFormPopupOpen() bool {
 	e := &state.editor
 	return e.identityOpen || e.credentialOpen ||
-		e.groupPicker.control.Open || e.tagPicker.control.Open
+		e.groupPicker.control.Open || e.tagPicker.control.Open || e.shellProfiles.Open
 }
 
 // scrollHostForm gives the wheel to the body's page scroll area, whose offset the
@@ -355,6 +355,9 @@ func (state *State) hostFormPageListOpen() bool {
 		if combo := f.encodingBox.ComboState(); combo != nil && combo.GetList().Open {
 			return true
 		}
+	}
+	if state.editor.shellProfiles.Open {
+		return true
 	}
 	return false
 }

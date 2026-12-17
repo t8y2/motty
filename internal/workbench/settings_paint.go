@@ -1095,6 +1095,7 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 			state.paintSSHBrowserSetting(page)
 			state.paintSSHSyncSettings(page)
 			page.toggleRow(messages.SettingsShellIntegration, messages.SettingsShellIntegrationDescription, !state.shellIntegrationOff, hitSettingsShellIntegration)
+			state.paintShellProfileSettings(page)
 		})
 		page.group(state.messages.HostTags.Group, func() {
 			state.paintHostTagSettings(page)

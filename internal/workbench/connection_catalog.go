@@ -64,6 +64,8 @@ type hostCatalog struct {
 	// proxyProfiles are the saved outbound proxy routes hosts can share; their
 	// passwords are in the vault.
 	proxyProfiles []proxyProfile
+	// shellProfiles are the saved shell environment profiles hosts can layer.
+	shellProfiles []shellProfile
 	// proxy is the outbound proxy every host inherits unless it names its own.
 	proxy             outboundProxy
 	connectionTimeout time.Duration
@@ -949,6 +951,7 @@ func catalogFromSavedKeeping(saved savedState, systemUser string, messages keyMe
 		credentials:   decodeCredentials(saved.Credentials),
 		proxy:         decodeOutboundProxy(saved.OutboundProxy),
 		proxyProfiles: decodeProxyProfiles(saved.ProxyProfiles),
+		shellProfiles: decodeShellProfiles(saved.ShellProfiles),
 		systemUser:    systemUser,
 		agentHosts:    agentHostSet(saved.AgentHosts),
 		agentHostMode: agentHostModeFromSaved(saved.AgentHostMode),
