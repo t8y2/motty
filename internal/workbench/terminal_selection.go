@@ -1034,7 +1034,7 @@ func (terminal *terminal) sendMouse(event term.MouseEvent) bool {
 	if !ok {
 		return false
 	}
-	repaint := terminal.selection.selected || terminal.screen.ViewOffset() > 0
+	repaint := terminal.selection.selected || terminal.scrolledBack()
 	terminal.send(report)
 	return repaint
 }

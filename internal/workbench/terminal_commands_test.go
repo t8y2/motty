@@ -547,6 +547,36 @@ func TestTerminalSelectionAutoScrollUsesProjectedEdges(t *testing.T) {
 	}
 }
 
+func TestCommandBlockScrollBacksOffPromptGuards(t *testing.T) {
+	terminal := commandTestTerminal(t, 30, 5)
+	for line := 0; line < 12; line++ {
+		terminal.screen.Write([]byte("history\r\n"))
+	}
+	feedCommandBlock(t, terminal, "show", "one\r\ntwo\r\n")
+	terminal.screen.Write([]byte("Password:"))
+	if terminal.scrolledBack() {
+		t.Fatal("bottom-followed view reported scrolled back")
+	}
+	if !terminal.commandScrollBy(2, 5) {
+		t.Fatal("projected view did not scroll into history")
+	}
+	if !terminal.scrolledBack() || terminal.presentedViewOffset() == 0 {
+		t.Fatal("scrolled projected view did not report scrolled back")
+	}
+	if got := terminal.screen.ViewOffset(); got != 0 {
+		t.Fatalf("projected scroll moved raw view offset to %d", got)
+	}
+	if predictionContextSafe(terminal) {
+		t.Fatal("prediction accepted a scrolled-back projected view as at the bottom")
+	}
+	if !idleSeesSecretPrompt(terminal) {
+		t.Fatal("secret prompt guard treated a scrolled-back projected view as at the bottom")
+	}
+	if prompt := terminal.passwordPromptAtCursor(); prompt.line != "" {
+		t.Fatalf("password prompt found while projected view is scrolled back: %q", prompt.line)
+	}
+}
+
 func termRowText(row term.Row) string {
 	var text strings.Builder
 	for _, cell := range row.Cells {

@@ -539,6 +539,14 @@ func (t *terminal) presentedViewOffset() int {
 	return t.screen.ViewOffset()
 }
 
+// scrolledBack reports whether the presented frame is above the bottom. The
+// command-block projection keeps its own view while the raw screen stays at
+// the bottom, so guards that ask whether the user is reading history must use
+// this rather than the raw screen offset.
+func (t *terminal) scrolledBack() bool {
+	return t.presentedViewOffset() > 0
+}
+
 func (t *terminal) presentedRow(row int) term.Row {
 	if t.commandBlocksActive() {
 		_, rows := t.presentedSize()
@@ -2782,7 +2790,7 @@ func (state *State) terminalText(sessionID uint32, event app.TextEvent) app.Text
 			// The typed text is drawn at once, ahead of the server's echo; the
 			// event asks for that frame, which committed terminal text otherwise
 			// never gets.
-			redraw = t.prediction.input(t.screen, input, state.now(), t.inputLine && !session.isLocal(), t.lastInputID)
+			redraw = t.prediction.input(t, input, state.now(), t.inputLine && !session.isLocal(), t.lastInputID)
 		}
 	case app.TextPaste:
 		if state.modal != modalNone {
@@ -3039,7 +3047,7 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 		if win32Key {
 			logical = term.Win32LogicalKey(event)
 		}
-		scrolled := t.screen.ViewOffset() > 0
+		scrolled := t.scrolledBack()
 		proof := t.inputLine && !session.isLocal()
 		var accepted bool
 		if win32Key {
@@ -3060,7 +3068,7 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 // accepted by the shell: editing/cursor keys are predicted locally, Tab/Enter
 // seal an existing guess, and all other keys reset it.
 func (t *terminal) applyTypedKeyPrediction(logical []byte, now time.Duration, proof bool) bool {
-	if handled, redraw := t.prediction.key(t.screen, logical, now, proof, t.lastInputID); handled {
+	if handled, redraw := t.prediction.key(t, logical, now, proof, t.lastInputID); handled {
 		return redraw
 	}
 	return t.prepareTypedKey(logical)
@@ -3068,7 +3076,7 @@ func (t *terminal) applyTypedKeyPrediction(logical []byte, now time.Duration, pr
 
 // prepareTypedKey reports whether typing will change the view or its prediction.
 func (t *terminal) prepareTypedKey(logical []byte) bool {
-	scrolled := t.screen.ViewOffset() > 0
+	scrolled := t.scrolledBack()
 	if len(logical) == 1 && (logical[0] == '\t' || logical[0] == '\r' || logical[0] == '\n') {
 		return t.prediction.seal() || scrolled
 	}
