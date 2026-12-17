@@ -64,8 +64,10 @@ docker run --rm -e MOTTY_RELAY_PASSWORD=change-me \
 ```
 
 Release tags also publish multi-architecture images to
-`ghcr.io/t8y2/motty:<version>` and `ghcr.io/t8y2/motty:latest` from the
-release workflow; ordinary `main` pushes do not publish an image.
+`ghcr.io/t8y2/motty:<version>` and `:latest`, and to Docker Hub as
+`t8y2/motty-web:<version>` and `:latest` when the repository has
+`DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` secrets, from the release workflow;
+ordinary `main` pushes do not publish an image.
 
 Open `http://127.0.0.1:8090/`, sign in, and use the page. Everything the
 container saves lives in the `/data` volume (`config.db`, `known_hosts`,
