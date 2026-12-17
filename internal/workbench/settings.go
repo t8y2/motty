@@ -722,7 +722,7 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	if state.modal != modalNone || state.activeSection != sectionSettings {
 		return false
 	}
-	if state.clickLocalShell(id) || state.clickStartupHosts(id) {
+	if state.clickLocalShell(id) || state.clickStartupHosts(id) || state.clickSSHHostDefaults(id) {
 		return true
 	}
 	for group, hit := range hitToolbarSettingsOpen {

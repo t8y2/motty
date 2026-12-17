@@ -24,6 +24,10 @@ import (
 // hostEditor holds the New Host dialog state: one text editor per field.
 // Keyboard focus belongs to the runtime; the dialog never tracks it.
 type hostEditor struct {
+	// sshDefaults are the Connection settings' defaults for the new SSH host
+	// being added: in the form while it is on SSH, out of it on another
+	// protocol. Nil when the form edits or copies a saved host.
+	sshDefaults *newSSHHostDefaults
 	// A new SSH host starts with the port from Connection settings.
 	// Loading an existing or copied host clears this override.
 	newSSHPort int
@@ -509,6 +513,7 @@ func (editor *hostEditor) supportsPasswordTOTP() bool {
 }
 
 func (editor *hostEditor) load(host Host) {
+	editor.sshDefaults = nil
 	editor.newSSHPort = 0
 	editor.defaultSSHUsername = ""
 	editor.cancelADBScan()
@@ -798,6 +803,7 @@ func (editor *hostEditor) host(id uint32) Host {
 func (editor *hostEditor) reset() {
 	editor.cancelADBScan()
 	editor.loadWSL(Host{})
+	editor.sshDefaults = nil
 	editor.defaultSSHUsername = ""
 	editor.form = hostFormScroll{}
 	editor.notes = text.Editor{}
@@ -933,6 +939,9 @@ func (editor *hostEditor) applyConnection(previous hostConnectionType) {
 		// An Eternal Terminal session carries no X11 or agent forwarding.
 		editor.forwardX11, editor.agentForward = false, false
 	}
+	if protocol == protocolSSH && terminal == terminalSSH && previous.protocol() == protocolSSH && previous.terminal() != terminalSSH {
+		editor.restoreSSHForwardingDefaults()
+	}
 }
 
 func (editor *hostEditor) switchPort(previous hostProtocol) {
@@ -997,6 +1006,9 @@ func (editor *hostEditor) applyProtocol(previous hostProtocol) {
 	editor.protocol = protocol
 	if protocol != protocolSSH {
 		editor.terminal = terminalSSH
+	}
+	if (protocol == protocolSSH) != (previous == protocolSSH) {
+		editor.applySSHDefaults(protocol == protocolSSH)
 	}
 	if !editor.iconChosen {
 		switch {

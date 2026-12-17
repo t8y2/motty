@@ -541,6 +541,8 @@ var ChineseMessages = Messages{
 	SettingsDefaultSSHPortDescription:         "新建 SSH 主机时预填的端口（1–65535）。",
 	SettingsDefaultSSHUsername:                "默认 SSH 用户名",
 	SettingsDefaultSSHUsernameDescription:     "新建 SSH 主机时使用。留空时使用本机用户名。",
+	SettingsSSHNewHostDefaults:                "新建 SSH 主机的默认选项",
+	SettingsSSHNewHostDefaultsDescription:     "新建 SSH 主机以这些选项开始，在 Motty 中输入后直接连接的临时连接也会使用。已保存的主机保持各自的设置；从外部打开的链接不会使用这些选项。",
 	SettingsConnectionTimeoutDescription:      "认证前每次 TCP 连接的等待上限。",
 	SettingsConnectionKeepAlive:               "SSH 存活探测",
 	SettingsConnectionKeepAliveOff:            "关闭",

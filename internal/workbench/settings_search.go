@@ -401,6 +401,13 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsConnection, m.SettingsNetworkProxy, m.SettingsNetworkProxyDescription)
 	row(settingsConnection, tools.ProxyRow, tools.ProxyDescriptionNone)
 	row(settingsConnection, m.SettingsDefaultSSHUsername, m.SettingsDefaultSSHUsernameDescription)
+	group(settingsConnection, m.SettingsSSHNewHostDefaults, m.SettingsSSHNewHostDefaults, m.SettingsSSHNewHostDefaultsDescription)
+	row(settingsConnection, tools.X11Forward, "")
+	row(settingsConnection, tools.AgentForward, "")
+	row(settingsConnection, tools.ShareTabs, "")
+	row(settingsConnection, m.History.HostNoRecord, "")
+	row(settingsConnection, tools.AutoRecord, "")
+	row(settingsConnection, tools.IdleKeepAliveField, "")
 	group(settingsConnection, state.messages.ProxyProfiles.Group, state.messages.ProxyProfiles.Group, state.messages.ProxyProfiles.RowDescription)
 	if !browserPlatform() {
 		row(settingsConnection, state.messages.SSHSync.ToggleRow, state.messages.SSHSync.ToggleDescription)

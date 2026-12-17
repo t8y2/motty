@@ -894,6 +894,7 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 					FillWidth().Height(32)
 			})
 		})
+		state.paintSSHHostDefaultsSettings(page)
 		state.paintProxyProfileSettings(page)
 		state.paintSSHSyncSettings(page)
 		state.paintHostTagSettings(page)
