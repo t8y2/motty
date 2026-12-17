@@ -20,6 +20,11 @@ type Frame struct {
 	sized         bool   // dst must be resized before the next update
 	dirty         []Rect
 	notify        func()
+	// view, when set, is the part of the picture the frame shows (a display of
+	// a multi-screen desktop, or a region of one); nil shows all of it. Updates
+	// are still drawn over the whole picture, and only what falls inside the
+	// view is presented and copied out.
+	view *Rect
 }
 
 const maxDirty = 16
@@ -28,28 +33,80 @@ const maxDirty = 16
 // something in it changed. notify may be nil.
 func NewFrame(notify func()) *Frame { return &Frame{notify: notify} }
 
-// Size is the current size of the picture.
+// Size is the current size of the picture: the view's, when one is set.
 func (frame *Frame) Size() (width, height int) {
 	frame.mu.Lock()
 	defer frame.mu.Unlock()
-	return frame.width, frame.height
+	view := frame.viewLocked()
+	return view.Width, view.Height
 }
 
-// Snapshot implements Session.Snapshot.
+// viewLocked is the part of the picture shown, in picture pixels. frame.mu is
+// held.
+func (frame *Frame) viewLocked() Rect {
+	if frame.view != nil {
+		return *frame.view
+	}
+	return Rect{0, 0, frame.width, frame.height}
+}
+
+// View is the part of the picture the frame shows, in picture pixels: all of
+// it unless SetView chose a region.
+func (frame *Frame) View() Rect {
+	frame.mu.Lock()
+	defer frame.mu.Unlock()
+	return frame.viewLocked()
+}
+
+// SetView makes the frame show only rect of its picture, in picture pixels; the
+// zero Rect shows all of it again. The view is forgotten when a resize leaves
+// it outside the new picture.
+func (frame *Frame) SetView(rect Rect) {
+	frame.mu.Lock()
+	picture := Rect{0, 0, frame.width, frame.height}
+	if rect.Empty() || rect == picture || !picture.Contains(rect) {
+		frame.view = nil
+	} else {
+		frame.view = &rect
+	}
+	frame.sized = true
+	frame.dirty = append(frame.dirty[:0], frame.viewLocked())
+	frame.mu.Unlock()
+	frame.wake()
+}
+
+// Snapshot implements Session.Snapshot: the view's pixels, rows view.Width*4
+// bytes apart.
 func (frame *Frame) Snapshot(dst []byte) ([]byte, int, int) {
 	frame.mu.Lock()
 	defer frame.mu.Unlock()
-	dst = append(dst[:0], frame.pix...)
-	return dst, frame.width, frame.height
+	view := frame.viewLocked()
+	need := view.Width * view.Height * 4
+	if need <= 0 {
+		return dst[:0], 0, 0
+	}
+	if cap(dst) < need {
+		dst = make([]byte, need)
+	} else {
+		dst = dst[:need]
+	}
+	for row := 0; row < view.Height; row++ {
+		copy(dst[row*view.Width*4:], frame.pix[((view.Y+row)*frame.width+view.X)*4:][:view.Width*4])
+	}
+	return dst, view.Width, view.Height
 }
 
 // Resize makes the picture width x height, black, and marks all of it changed.
+// A view outside the new picture is forgotten.
 func (frame *Frame) Resize(width, height int) {
 	frame.mu.Lock()
 	frame.width, frame.height = width, height
 	frame.pix = make([]byte, width*height*4)
 	frame.sized = true
-	frame.dirty = append(frame.dirty[:0], Rect{0, 0, width, height})
+	if frame.view != nil && !(Rect{0, 0, width, height}.Contains(*frame.view)) {
+		frame.view = nil
+	}
+	frame.dirty = append(frame.dirty[:0], frame.viewLocked())
 	frame.mu.Unlock()
 	frame.wake()
 }
@@ -152,19 +209,25 @@ func (frame *Frame) Copy(x, y, width, height, fromX, fromY int) {
 	}
 }
 
-// Present implements Session.Present.
+// Present implements Session.Present: the view's pixels, at the view's origin.
 func (frame *Frame) Present(dst Presenter) bool {
 	frame.mu.Lock()
 	defer frame.mu.Unlock()
 	if !frame.sized && len(frame.dirty) == 0 {
 		return false
 	}
+	view := frame.viewLocked()
 	if frame.sized {
-		dst.Resize(frame.width, frame.height)
+		dst.Resize(view.Width, view.Height)
 		frame.sized = false
 	}
 	for _, rect := range frame.dirty {
-		dst.Update(rect.X, rect.Y, rect.Width, rect.Height, frame.pix[(rect.Y*frame.width+rect.X)*4:], frame.width*4)
+		left, top := max(rect.X, view.X), max(rect.Y, view.Y)
+		right, bottom := min(rect.X+rect.Width, view.X+view.Width), min(rect.Y+rect.Height, view.Y+view.Height)
+		if right <= left || bottom <= top {
+			continue
+		}
+		dst.Update(left-view.X, top-view.Y, right-left, bottom-top, frame.pix[(top*frame.width+left)*4:], frame.width*4)
 	}
 	frame.dirty = frame.dirty[:0]
 	return true

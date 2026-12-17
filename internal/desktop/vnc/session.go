@@ -4,7 +4,9 @@ package vnc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
+	"slices"
 	"sync"
 
 	"motty/internal/desktop"
@@ -40,6 +42,14 @@ type Session struct {
 	// desktop.AccountSource). Both empty when no account was authenticated.
 	accountUsername string
 	accountPassword string
+	// screens is the layout the server last described (see desktop.ScreenSource);
+	// screensVersion changes whenever it does.
+	screens        []desktop.Screen
+	screensVersion uint64
+	// view is the region of the remote desktop the picture shows, in its
+	// pixels; the zero Rect shows all of it. The frame shows the same region,
+	// which is set again whenever the desktop is resized. Guarded by mu.
+	view desktop.Rect
 }
 
 var _ desktop.Session = (*Session)(nil)
@@ -47,6 +57,57 @@ var _ desktop.QualityAdjuster = (*Session)(nil)
 var _ desktop.PointerSource = (*Session)(nil)
 var _ desktop.AccountSource = (*Session)(nil)
 var _ desktop.ClipboardSharer = (*Session)(nil)
+var _ desktop.ScreenSource = (*Session)(nil)
+var _ desktop.RegionViewer = (*Session)(nil)
+
+// Screens implements desktop.ScreenSource: the screens the server described,
+// empty for a server that draws its desktop as one picture and describes none.
+// The slice is the session's own and is replaced, never changed, when the list
+// changes.
+func (session *Session) Screens() ([]desktop.Screen, uint64) {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return session.screens, session.screensVersion
+}
+
+// ViewRegion implements desktop.RegionViewer.
+func (session *Session) ViewRegion() desktop.Rect {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return session.view
+}
+
+// SetViewRegion implements desktop.RegionViewer: the session shows rect of the
+// remote desktop, asks the server for updates of only that part, and takes
+// pointer and wheel positions relative to it.
+func (session *Session) SetViewRegion(rect desktop.Rect) error {
+	width, height := session.client.Size()
+	if rect == (desktop.Rect{X: 0, Y: 0, Width: width, Height: height}) {
+		rect = desktop.Rect{}
+	}
+	if !rect.Empty() && (rect.X < 0 || rect.Y < 0 || rect.Width > width || rect.Height > height ||
+		rect.X+rect.Width > width || rect.Y+rect.Height > height) {
+		return fmt.Errorf("vnc: a %dx%d region at %d,%d outside the %dx%d desktop", rect.Width, rect.Height, rect.X, rect.Y, width, height)
+	}
+	session.mu.Lock()
+	session.view = rect
+	session.mu.Unlock()
+	session.frame.SetView(rect)
+	if rect.Empty() {
+		session.client.SetRequestRegion(0, 0, 0, 0)
+	} else {
+		session.client.SetRequestRegion(rect.X, rect.Y, rect.Width, rect.Height)
+	}
+	return nil
+}
+
+// framebufferPoint is a point of the picture the session shows (a region of
+// the remote desktop) at its place in the remote desktop, which is what the
+// server's pointer messages name.
+func (session *Session) framebufferPoint(x, y int) (int, int) {
+	view := session.frame.View()
+	return x + view.X, y + view.Y
+}
 
 // SetQuality changes the colour depth and the preferred encoding of the
 // running connection.
@@ -145,8 +206,37 @@ type sink struct {
 }
 
 func (s sink) Resize(width, height int) {
+	// The chosen region outlives the picture being made again when the new
+	// desktop still holds it; a desktop that no longer does shows all of it.
+	s.session.mu.Lock()
+	view := s.session.view
+	if !view.Empty() && !(desktop.Rect{Width: width, Height: height}.Contains(view)) {
+		view = desktop.Rect{}
+		s.session.view = view
+	}
+	s.session.mu.Unlock()
 	s.Frame.Resize(width, height)
+	s.Frame.SetView(view)
 	s.session.wake()
+}
+
+// Screens keeps the layout the server described. A list the same as the one
+// held changes nothing, so the version stays and nothing is woken.
+func (s sink) Screens(screens []rfb.Screen) {
+	converted := make([]desktop.Screen, len(screens))
+	for index, screen := range screens {
+		converted[index] = desktop.Screen{ID: screen.ID, Rect: desktop.Rect{
+			X: screen.X, Y: screen.Y, Width: screen.Width, Height: screen.Height,
+		}}
+	}
+	s.session.mu.Lock()
+	if !slices.Equal(s.session.screens, converted) {
+		s.session.screens, s.session.screensVersion = converted, s.session.screensVersion+1
+		s.session.mu.Unlock()
+		s.session.wake()
+		return
+	}
+	s.session.mu.Unlock()
 }
 
 func (s sink) Flush() {
@@ -329,6 +419,7 @@ func rfbButtons(buttons desktop.Buttons) uint8 {
 }
 
 func (session *Session) SendPointer(x, y int, buttons desktop.Buttons) error {
+	x, y = session.framebufferPoint(x, y)
 	session.mu.Lock()
 	if session.hasPointer && session.lastX == x && session.lastY == y && session.lastButtons == buttons {
 		session.mu.Unlock()
@@ -344,6 +435,7 @@ func (session *Session) SendPointer(x, y int, buttons desktop.Buttons) error {
 const maxNotches = 10
 
 func (session *Session) SendWheel(x, y int, wheel desktop.Wheel, buttons desktop.Buttons) error {
+	x, y = session.framebufferPoint(x, y)
 	base := rfbButtons(buttons)
 	notch := func(count int, negative, positive uint8) error {
 		button := positive

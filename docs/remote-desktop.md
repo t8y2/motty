@@ -181,7 +181,24 @@ Spoken: RFB 3.3/3.7/3.8, including negotiating RealVNC's 5.0 banner down to 3.8;
 security None, VNC Authentication, and RealVNC RA2 (type 5); a 32-bit true
 colour pixel format asked from the server, so no pixel is converted; encodings
 Raw, CopyRect, RRE, Hextile and ZRLE (one zlib stream for the connection);
-DesktopSize; pointer, key and cut-text messages.
+DesktopSize and ExtendedDesktopSize; pointer, key and cut-text messages.
+
+* **Displays**: the bar's **Displays** menu chooses which part of the remote
+  desktop the picture shows. A server that describes its screens (the
+  ExtendedDesktopSize pseudo-encoding, -308) is listed screen by screen, and the
+  chosen one is shown alone: the picture becomes that screen's size, the client
+  requests updates of only its rectangle, and pointer and wheel positions are
+  offset by the screen's place in the desktop, so the remote pointer lands where
+  the user points. A server that describes none, such as macOS Screen Sharing,
+  which draws every display into one picture, gets **Select area…**: the picture
+  returns to the whole desktop with a hint, and the user drags the rectangle that
+  is one display on it (the rest dims, Esc cancels and shows what was shown
+  before). A server answering a non-incremental request with the layout alone
+  (as the specification requires of -308 servers) is answered with an
+  incremental request, never another non-incremental one, which would loop.
+  The choice is saved with the host: a server screen by the id the server keeps
+  for it (shown whole if the server stops naming it), a drawn region by its
+  rectangle in remote pixels.
 
 * **RealVNC RA2** authenticates the server's RSA public key before asking
   for credentials and keeps authentication, framebuffer, input, and clipboard
@@ -247,7 +264,9 @@ DesktopSize; pointer, key and cut-text messages.
   connection is up. A server that offers neither is sent nothing it might refuse.
 * Not supported: RA256, RA2ne/RA256ne, VeNCrypt/TLS, Tight/JPEG, the other
   extended clipboard formats (RTF, HTML, images), audio, file transfer, changing
-  the remote resolution, multiple screens.
+  the remote resolution. macOS's own display-list extension, which its Screen
+  Sharing app uses to name displays, is not spoken; its server draws all
+  displays into one picture, which the drawn region covers.
 * macOS Screen Sharing: Apple Remote Desktop authentication (security type 30)
   signs in with the Mac's own account and password, so the server needs no
   legacy VNC password. That exchange encrypts the credentials only; the desktop
