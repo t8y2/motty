@@ -19,14 +19,17 @@ func gbkBytes(t *testing.T, text string) []byte {
 
 func TestFileEncodingForHost(t *testing.T) {
 	for name, want := range map[string]string{
-		"GBK":       "GBK",
-		"GB18030":   "GB18030",
-		"Big5":      "Big5",
-		"Shift_JIS": "Shift_JIS",
-		"GB2312":    "GBK",
-		"UTF-8":     "",
-		"":          "",
-		"EUC-KR":    "",
+		"GBK":         "GBK",
+		"GB18030":     "GB18030",
+		"Big5":        "Big5",
+		"Shift_JIS":   "Shift_JIS",
+		"EUC-JP":      "EUC-JP",
+		"EUC-KR":      "EUC-KR",
+		"KOI8-R":      "KOI8-R",
+		"ISO-8859-15": "ISO-8859-15",
+		"GB2312":      "GBK",
+		"UTF-8":       "",
+		"":            "",
 	} {
 		if got := fileEncodingForHost(name); got != want {
 			t.Errorf("fileEncodingForHost(%q) = %q, want %q", name, got, want)
