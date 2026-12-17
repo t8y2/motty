@@ -256,6 +256,7 @@ type Terminal struct {
 	inputStartSet            bool
 	inputSawText             bool   // printable non-space text was written at/after inputStart
 	multilineInputBottom     uint64 // furthest row reached while editing a multiline input, or zero
+	editRowDepth             uint64 // deepest row below the input the line editor wrote in this edit, or zero
 	editReset                bool   // the shell left bracketed paste mode for this prompt edit
 
 	// promptLine is the buffer line the shell's prompt began on (OSC 133 A), and
@@ -274,10 +275,15 @@ type Terminal struct {
 	promptSaved   []*line
 	promptCol     int
 
-	inputEnvironmentFn  func(InputEnvironment)
-	homeDirectoryFn     func(string)
-	commandStartFn      func()
-	commandFinishedFn   func(int)
+	inputEnvironmentFn func(InputEnvironment)
+	homeDirectoryFn    func(string)
+	commandStartFn     func()
+	commandFinishedFn  func(int)
+	// commands records completed shell command blocks for presentation. It is
+	// deliberately independent of the callbacks above, which describe whether
+	// the shell is ready for input and predate command decorations.
+	commands            commandBlockRecorder
+	commandRunning      bool // the owning shell reported a command start (OSC 133 C) that has not finished yet
 	screenClearedFn     func()
 	scrollbackClearedFn func()
 	syncFn              func(bool)
@@ -445,6 +451,7 @@ func (t *Terminal) ClearScreen() bool {
 	t.promptStale = false
 	t.EndMultilineInput()
 	t.dropPromptRows()
+	t.commands.reset()
 	lines := t.main.lines
 	lines[t.cy], lines[0] = lines[0], lines[t.cy]
 	for i := 1; i < len(lines); i++ {
@@ -719,8 +726,10 @@ func (t *Terminal) Reset() {
 // resetState sets modes, cursor, margins and tabs to their defaults.
 func (t *Terminal) resetState() {
 	t.inputStartSet = false
+	t.commandRunning = false
 	t.promptActive, t.promptDrawing, t.promptWrote, t.promptStale = false, false, false, false
 	t.dropPromptRows()
+	t.commands.reset()
 	t.setSync(false)
 	t.cx, t.cy, t.pend = 0, 0, false
 	t.top, t.bot = 0, t.rows-1

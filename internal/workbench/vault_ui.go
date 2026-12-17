@@ -770,14 +770,11 @@ func (state *State) secretFieldBody(problem string) float32 {
 func (state *State) declareSaveBox(id gfx.ID, label, hint string, hintID gfx.ID) {
 	s := &state.secrets
 	s.saveBoxHint, s.saveBoxHintID = hint, hintID
-	row := ui.Row().Fill().PadX(0).Gap(2).Items(ui.Center)
+	row := ui.Row().Fill().PadX(0).Gap(6).Items(ui.Center)
 	row.Children(func() {
-		// The checkbox is its hit extent; the square is centered in it. Pull it
-		// left so the box starts where the password field border does.
-		ui.Checkbox(state.pageFlag(s.save), "").Hit(id, label).MarginSides(0, 0, 0, -8)
-		ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.text).LineHeight(20).MarginSides(0, 0, 0, -6)
+		ui.Checkbox(state.pageFlag(s.save), label).Hit(id, label).Color(state.pal.text).Shrink(0)
 		if hint != "" {
-			s.saveBoxHelp = ui.Slot().Size(16, 16).MarginSides(0, 6, 0, 0).Shrink(0)
+			s.saveBoxHelp = ui.Slot().Size(16, 16).Shrink(0)
 		}
 		// Keep the help icon beside the label; the rest of the row stays empty
 		// instead of pushing it to the far edge.

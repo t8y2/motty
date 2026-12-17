@@ -1,0 +1,382 @@
+package workbench
+
+import (
+	"testing"
+	"time"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/headless"
+	"motty/internal/i18n"
+)
+
+func demoPaint(state *State, canvas *gfx.Canvas, size gfx.Size) {
+	canvas.Reset()
+	state.Paint(canvas, size)
+}
+
+func demoTexts(canvas *gfx.Canvas) []string {
+	var out []string
+	for _, text := range canvas.Texts() {
+		out = append(out, text.Value)
+	}
+	return out
+}
+
+// Every row with a demo has its ▶ where its description was, on the page the
+// row is on.
+func TestSettingsDemoRowsShowTheirButtonInsteadOfADescription(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.Click(hitSettings)
+	m := state.messages
+	size := gfx.Size{Width: 1400, Height: 5000}
+	pages := []struct {
+		category settingsCategory
+		tab      settingsTab
+		rows     map[string]string
+	}{
+		{settingsGeneral, settingsTabNone, map[string]string{m.SettingsOutputAlerts: m.SettingsOutputAlertsDescription}},
+		{settingsTerminal, settingsTabTerminalDisplay, map[string]string{m.SettingsTerminalLigatures: m.SettingsTerminalLigaturesDescription}},
+		{settingsTerminal, settingsTabTerminalInput, map[string]string{
+			m.Tools.InputClickRow: m.Tools.InputClickDescription, m.Tools.RightClickPasteRow: m.Tools.RightClickPasteDescription,
+			m.Tools.LinkPlainClickRow: m.Tools.LinkPlainClickDescription, m.Tools.CopyOnSelectRow: "",
+			m.SettingsTerminalClipboard: m.SettingsTerminalClipboardDescription, m.Tools.PasteConfirmRow: m.Tools.PasteConfirmDescription,
+			m.Tools.PasteImageRow: m.Tools.PasteImageDescription,
+		}},
+		{settingsTerminal, settingsTabTerminalAssist, map[string]string{
+			m.History.SuggestRow: m.History.SuggestDescription, m.Completion.TabCycleRow: m.Completion.TabCycleDescription,
+			m.Tools.PasswordHintRow: m.Tools.PasswordHintDescription,
+		}},
+		{settingsConnection, settingsTabNone, map[string]string{
+			m.SettingsShare: m.SettingsShareDescription, m.SettingsCloseOnEnd: "",
+			m.SettingsRestore: m.SettingsRestoreDescription, m.SettingsConnectionReconnect: m.SettingsConnectionReconnectDescription,
+		}},
+		{settingsFiles, settingsTabNone, map[string]string{
+			m.Tools.FilesFollow: m.Tools.FilesFollowDescription, m.Tools.FilesTerminalFollow: m.Tools.FilesTerminalFollowDescription,
+		}},
+	}
+	seen := 0
+	for _, page := range pages {
+		state.selectSettingsCategory(page.category)
+		if page.tab != settingsTabNone {
+			state.selectSettingsTab(page.tab)
+		}
+		var canvas gfx.Canvas
+		demoPaint(state, &canvas, size)
+		texts := demoTexts(&canvas)
+		for row, description := range page.rows {
+			demo := state.settingsDemoFor(row)
+			if demo == settingsDemoNone {
+				t.Fatalf("%q has no demo", row)
+			}
+			if _, ok := canvas.HitBounds(hitSettingsDemos.At(int(demo))); !ok {
+				t.Errorf("%q has no demo button on its page", row)
+			}
+			if description != "" && contains(texts, description) {
+				t.Errorf("%q still shows its description beside the demo", row)
+			}
+			seen++
+		}
+	}
+	if seen != 18 {
+		t.Fatalf("checked %d demo rows, want 18", seen)
+	}
+}
+
+// demoWindow is the settings page in a headless window, driven by presses
+// and keys as a reader drives it.
+func demoWindow(t *testing.T, state *State) *headless.Session {
+	t.Helper()
+	view, err := headless.Open(state.WindowConfig(app.Config{
+		Title: "Settings", Width: 1280, Height: 900, Tree: Tree(),
+		Paint: state.Paint, OnKey: state.Key, OnPointer: state.Pointer, OnScroll: state.Scroll, OnResize: state.Resize,
+	}), nil, headless.Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(view.Close)
+	return view
+}
+
+// demoPress presses the control itself, not the words that label it.
+func demoPress(t *testing.T, view *headless.Session, id gfx.ID) {
+	t.Helper()
+	var hit gfx.Hit
+	ok := false
+	for _, candidate := range view.Snapshot().Hits {
+		if candidate.ID == id && !candidate.IsLabel && !candidate.Offscreen {
+			hit, ok = candidate, true
+		}
+	}
+	if !ok {
+		t.Fatalf("%v is not on the page", id)
+	}
+	if err := view.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func demoKey(t *testing.T, view *headless.Session, key gfx.Key) {
+	t.Helper()
+	if err := view.Driver().Key(key, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// One demo is open at a time; it plays the value now, stays open when the
+// row's switch is pressed, and closes with Escape, a press elsewhere, its own
+// ▶ or another sub-page.
+func TestSettingsDemoOpensOneAtATimeAndFollowsTheValue(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	state.selectSettingsTab(settingsTabTerminalInput)
+	state.terminalRightClickPaste = false
+	view := demoWindow(t, state)
+	rightPaste := hitSettingsDemos.At(int(settingsDemoRightPaste))
+
+	demoPress(t, view, rightPaste)
+	if state.settings.demo.open != settingsDemoRightPaste {
+		t.Fatalf("pressing ▶ opened %v", state.settings.demo.open)
+	}
+	demoPress(t, view, hitSettingsRightClickPaste)
+	if !state.terminalRightClickPaste {
+		t.Fatal("the row's switch did not flip under its open demo")
+	}
+	if state.settings.demo.open != settingsDemoRightPaste {
+		t.Fatalf("the demo closed on its own switch: %v", state.settings.demo.open)
+	}
+	if !view.HasText(state.messages.SettingsDemos.RightPasteOn) {
+		t.Fatal("the demo does not play the new value")
+	}
+	// Escape closes it, and the ▶ opens it again at once.
+	demoKey(t, view, gfx.KeyEscape)
+	if state.settings.demo.open != settingsDemoNone {
+		t.Fatal("Escape left the demo open")
+	}
+	demoPress(t, view, rightPaste)
+	if state.settings.demo.open != settingsDemoRightPaste {
+		t.Fatal("the ▶ did not open the demo again after Escape")
+	}
+	// Its own ▶ closes it.
+	demoPress(t, view, rightPaste)
+	if state.settings.demo.open != settingsDemoNone {
+		t.Fatal("its own ▶ left the demo open")
+	}
+	// Another ▶ replaces it, and a press on another row closes it.
+	demoPress(t, view, rightPaste)
+	demoPress(t, view, hitSettingsDemos.At(int(settingsDemoClickMove)))
+	if state.settings.demo.open != settingsDemoClickMove {
+		t.Fatalf("the second ▶ opened %v", state.settings.demo.open)
+	}
+	demoPress(t, view, hitSettingsPasteConfirmToggle)
+	if state.settings.demo.open != settingsDemoNone {
+		t.Fatalf("a press on another row left %v open", state.settings.demo.open)
+	}
+	// Tab moves from the ▶ to the row's own switch, then on, which closes it.
+	demoPress(t, view, rightPaste)
+	demoKey(t, view, gfx.KeyTab)
+	if got := view.Snapshot().Focused; got != hitSettingsRightClickPaste {
+		t.Fatalf("Tab from the ▶ went to %v, want the row's switch", got)
+	}
+	if state.settings.demo.open != settingsDemoRightPaste {
+		t.Fatal("Tab to the row's own switch closed the demo")
+	}
+	demoKey(t, view, gfx.KeyTab)
+	if state.settings.demo.open != settingsDemoNone {
+		t.Fatal("Tab out of the row left the demo over the next one")
+	}
+	// Another sub-page closes it.
+	demoPress(t, view, rightPaste)
+	state.selectSettingsTab(settingsTabTerminalAssist)
+	if state.settings.demo.open != settingsDemoNone {
+		t.Fatal("another sub-page left the demo open")
+	}
+}
+
+// The demos are the settings' own: each page has the ▶s of its demo rows and
+// no more.
+func TestSettingsDemoFollowsTheSettingNotItsName(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsConnection)
+	var canvas gfx.Canvas
+	demoPaint(state, &canvas, gfx.Size{Width: 1400, Height: 5000})
+	count := 0
+	for _, hit := range canvas.Hits() {
+		if _, ok := hit.ID.In(hitSettingsDemos); ok {
+			count++
+		}
+	}
+	if count != 4 {
+		t.Fatalf("Connection has %d demo buttons, want 4", count)
+	}
+}
+
+// The scene plays on a clock, holds still under the pointer and in a
+// background window without asking for frames, and picks up where it was.
+func TestSettingsDemoPausedAsksForNoFrames(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.openSettingsDemo(settingsDemoReconnect)
+	var canvas gfx.Canvas
+	now := time.Second
+	canvas.SetClock(func() time.Duration { return now })
+	frame := func() (time.Duration, bool) {
+		canvas.BeginFrame()
+		state.settingsDemoTime(&canvas)
+		canvas.EndFrame()
+		return canvas.NextFrame()
+	}
+	frame()
+	now += 100 * time.Millisecond
+	if _, more := frame(); !more {
+		t.Fatal("a playing scene asked for no next frame")
+	}
+	if state.settings.demo.elapsed != 100*time.Millisecond {
+		t.Fatalf("the scene played %v in 100ms", state.settings.demo.elapsed)
+	}
+	canvas.SetInteraction(hitSettingsDemoScene, gfx.ID{}, gfx.ID{}, false)
+	now += time.Second
+	if _, more := frame(); more {
+		t.Fatal("the scene under the pointer asked for frames")
+	}
+	canvas.SetInteraction(gfx.ID{}, gfx.ID{}, gfx.ID{}, false)
+	canvas.SetWindowActive(false)
+	now += time.Second
+	if _, more := frame(); more {
+		t.Fatal("the scene in a background window asked for frames")
+	}
+	canvas.SetWindowActive(true)
+	now += time.Second
+	frame()
+	if state.settings.demo.elapsed != 100*time.Millisecond {
+		t.Fatalf("the held time counted: %v", state.settings.demo.elapsed)
+	}
+}
+
+// Opening a search result for a row with a demo shows the demo, and it stays
+// open once the page has scrolled there with the keyboard still in the box.
+func TestSettingsSearchOpensTheDemoOfItsRow(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.Click(hitSettings)
+	view := demoWindow(t, state)
+	// The keyboard reaches the box, as it does for one who never takes the
+	// mouse: its focus is then a visible one.
+	for range 40 {
+		if view.Snapshot().Focused == hitSettingsSearch {
+			break
+		}
+		demoKey(t, view, gfx.KeyTab)
+	}
+	if view.Snapshot().Focused != hitSettingsSearch {
+		t.Fatal("Tab never reached the search box")
+	}
+	if err := view.Driver().Type(state.messages.SettingsConnectionReconnect); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	demoKey(t, view, gfx.KeyEnter)
+	for range 4 {
+		if err := view.Frame(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if state.settings.demo.open != settingsDemoReconnect {
+		t.Fatalf("opening the result showed demo %v", state.settings.demo.open)
+	}
+}
+
+// A press just past the panel's edge closes it; one inside it does not.
+func TestSettingsDemoClosesOnAPressPastItsEdge(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	state.selectSettingsTab(settingsTabTerminalInput)
+	view := demoWindow(t, state)
+	demoPress(t, view, hitSettingsDemos.At(int(settingsDemoRightPaste)))
+	scene, ok := hitByIDSnapshot(view.Snapshot().Hits, hitSettingsDemoScene)
+	if !ok {
+		t.Fatal("the panel has no scene")
+	}
+	press := func(x, y float32) {
+		if err := view.Click(x, y); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Under the scene the panel holds a one-line caption and its padding:
+	// 33 px with the default font.
+	bottom := scene.Bounds.Y + scene.Bounds.Height + 33
+	press(scene.Bounds.X+4, bottom-4)
+	if state.settings.demo.open != settingsDemoRightPaste {
+		t.Fatal("a press inside the panel closed it")
+	}
+	press(scene.Bounds.X+4, bottom+6)
+	if state.settings.demo.open != settingsDemoNone {
+		t.Fatal("a press just past the panel left it open")
+	}
+}
+
+// The keyboard alone opens a demo and Escape closes it.
+func TestSettingsDemoEscapeClosesAKeyboardOpenedDemo(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	state.selectSettingsTab(settingsTabTerminalInput)
+	view := demoWindow(t, state)
+	id := hitSettingsDemos.At(int(settingsDemoRightPaste))
+	for range 40 {
+		if view.Snapshot().Focused == id {
+			break
+		}
+		demoKey(t, view, gfx.KeyTab)
+	}
+	if view.Snapshot().Focused != id {
+		t.Fatal("Tab never reached the ▶")
+	}
+	demoKey(t, view, gfx.KeyEnter)
+	if state.settings.demo.open != settingsDemoRightPaste {
+		t.Fatal("Enter on the ▶ did not open its demo")
+	}
+	demoKey(t, view, gfx.KeyEscape)
+	if state.settings.demo.open != settingsDemoNone {
+		t.Fatal("Escape left a keyboard-opened demo open")
+	}
+}
+
+// With animations off a demo stands at its last frame and asks for none.
+func TestSettingsDemoStandsStillWithAnimationsOff(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.animationsOff = true
+	state.openSettingsDemo(settingsDemoReconnect)
+	var canvas gfx.Canvas
+	canvas.SetClock(func() time.Duration { return time.Second })
+	canvas.BeginFrame()
+	got := state.settingsDemoTime(&canvas)
+	canvas.EndFrame()
+	if got != settingsDemoStill {
+		t.Fatalf("time = %v, want %v", got, settingsDemoStill)
+	}
+	if _, more := canvas.NextFrame(); more {
+		t.Fatal("a still demo asked for frames")
+	}
+}

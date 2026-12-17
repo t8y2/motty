@@ -26,11 +26,13 @@ key enter
 waitfor "tester@e2e" 8000
 settle 800
 
-# 打开时间栏（设置 > 终端 > 行号栏 > 时间）。
+# 打开时间栏（设置 > 终端 > 显示 > 行号栏 > 时间）。
 click "设置"
 settle 600
 click "终端"
 settle 700
+scroll 800 500 0 600
+settle 400
 click "时间"
 settle 400
 click "127.0.0.1:2271"

@@ -62,23 +62,29 @@ func (state *State) activateSettingsTab() bool {
 }
 
 // closeSettingsTab takes the settings tab off the bar. When it was in front, the
-// tab before it takes over, the way a file tab hands over when it closes.
+// tab that filled its place takes over, the way any other tab hands over when
+// it closes.
 func (state *State) closeSettingsTab() {
 	if !state.settingsTab {
 		return
 	}
 	wasActive := state.activeSection == sectionSettings
+	state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
+	shown := state.settingsTabShown()
+	place := state.settingsTabPlace()
 	state.settingsTab = false
 	state.schemeBrowserOpen = false
 	if wasActive {
-		switch {
-		case len(state.documentTabs) > 0:
-			state.activeDocumentTab = state.documentTabs[len(state.documentTabs)-1].tabID
-			state.setActiveSection(sectionDocument)
-		case state.deck.ActiveWorkspace() != 0:
-			state.setActiveSection(sectionTerminal)
-		default:
-			state.setActiveSection(sectionHosts)
+		if !shown || !state.activateTabAfterClose(place) {
+			switch {
+			case len(state.documentTabs) > 0:
+				state.activeDocumentTab = state.documentTabs[len(state.documentTabs)-1].tabID
+				state.setActiveSection(sectionDocument)
+			case state.deck.ActiveWorkspace() != 0:
+				state.setActiveSection(sectionTerminal)
+			default:
+				state.setActiveSection(sectionHosts)
+			}
 		}
 	}
 	// Settings opened from an empty terminal-only window leave a terminal.

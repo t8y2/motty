@@ -295,7 +295,7 @@ func (state *State) sftpClipboardShortcut(event gfx.KeyEvent, action shortcutAct
 	if !action.clipboard() {
 		return gfx.EventResult{}, false
 	}
-	if state.activeSection != sectionTerminal || state.modal != modalNone || !state.filesPanelShown() {
+	if state.activeSection != sectionTerminal || state.modalBlocksPanel() || !state.filesPanelShown() {
 		return gfx.EventResult{}, false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)

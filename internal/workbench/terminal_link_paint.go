@@ -11,6 +11,9 @@ func (state *State) paintTerminalLink(canvas *gfx.Canvas, terminal *terminal, ge
 		return
 	}
 	line := terminal.screen.ViewLine(0) + row
+	if terminal.commandBlocksActive() {
+		line = terminal.presentedRetainedIndex(row)
+	}
 	from, to, ok := terminalLinkRowSpan(link, line, geometry.cols)
 	if !ok {
 		return

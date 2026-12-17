@@ -54,7 +54,7 @@ func (state *State) searchSelection(session *Session) {
 	if !selection.selected {
 		return
 	}
-	query := strings.Join(strings.Fields(selection.text(session.term.screen)), " ")
+	query := strings.Join(strings.Fields(selection.visibleText(session.term)), " ")
 	if len(query) > maxSearchQuery {
 		query = strings.ToValidUTF8(query[:maxSearchQuery], "")
 	}

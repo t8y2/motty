@@ -1,0 +1,210 @@
+# Builds and publishes the browser image (the relay plus the WebAssembly
+# bundle). Release.yml calls this after publish with the release's tag and
+# Viva commit; the same workflow can be dispatched by hand to rebuild an image
+# for an already published tag without moving the tag itself.
+name: Web image
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag the image is built from"
+        required: true
+        type: string
+      viva:
+        description: "vivaui/viva commit the release was built against"
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag the image is built from"
+        required: true
+        type: string
+      viva:
+        description: "vivaui/viva commit (the release notes' Built against commit)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  docker-web:
+    name: Web image (${{ matrix.platform }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux/amd64, linux/arm64]
+    steps:
+      # The WebAssembly build needs the Viva checkout beside Motty.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+          path: motty
+      - uses: actions/checkout@v7
+        with:
+          repository: vivaui/viva
+          ref: ${{ inputs.viva }}
+          path: viva
+          token: ${{ secrets.REED_REPO_TOKEN || github.token }}
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: motty/go.mod
+          cache-dependency-path: motty/go.sum
+
+      - name: Build the web bundle and relay
+        working-directory: motty
+        run: |
+          ./tools/build-web.sh
+          case "${{ matrix.platform }}" in
+            linux/amd64) arch=amd64 ;;
+            linux/arm64) arch=arm64 ;;
+          esac
+          mkdir -p build/docker
+          CGO_ENABLED=0 GOOS=linux GOARCH="$arch" \
+            go build -ldflags="-s -w" -o build/docker/motty-relay ./cmd/motty-relay
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Check Docker Hub is configured
+        id: dockerhub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then
+            echo "value=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::DOCKERHUB_USERNAME/DOCKERHUB_TOKEN are not set; this release is not pushed to Docker Hub"
+          fi
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Login to Docker Hub
+        if: steps.dockerhub.outputs.value == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push GHCR by digest
+        id: build-ghcr
+        uses: docker/build-push-action@v6
+        with:
+          context: motty/build
+          file: motty/docker/Dockerfile
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=ghcr.io/${{ github.repository }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=web-${{ matrix.platform }}
+          cache-to: type=gha,scope=web-${{ matrix.platform }},mode=max
+      - name: Build and push Docker Hub by digest
+        id: build-dockerhub
+        if: steps.dockerhub.outputs.value == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: motty/build
+          file: motty/docker/Dockerfile
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ secrets.DOCKERHUB_USERNAME }}/motty-web,push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=web-${{ matrix.platform }}
+
+      - name: Export digests
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests/ghcr"
+          ghcr="${{ steps.build-ghcr.outputs.digest }}"
+          touch "$RUNNER_TEMP/digests/ghcr/${ghcr#sha256:}"
+          if [ -n "${{ steps.build-dockerhub.outputs.digest }}" ]; then
+            mkdir -p "$RUNNER_TEMP/digests/dockerhub"
+            dockerhub="${{ steps.build-dockerhub.outputs.digest }}"
+            touch "$RUNNER_TEMP/digests/dockerhub/${dockerhub#sha256:}"
+          fi
+      - name: Upload GHCR digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-digest-ghcr-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}
+          path: ${{ runner.temp }}/digests/ghcr/*
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload Docker Hub digest
+        if: steps.dockerhub.outputs.value == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-digest-dockerhub-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}
+          path: ${{ runner.temp }}/digests/dockerhub/*
+          if-no-files-found: error
+          retention-days: 1
+
+  docker-web-manifest:
+    name: Web image manifest
+    needs: docker-web
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Docker Hub is configured
+        id: dockerhub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then
+            echo "value=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::DOCKERHUB_USERNAME/DOCKERHUB_TOKEN are not set; no Docker Hub manifest is published"
+          fi
+      - name: Download GHCR digests
+        uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/digests/ghcr
+          pattern: web-digest-ghcr-*
+          merge-multiple: true
+      - name: Download Docker Hub digests
+        if: steps.dockerhub.outputs.value == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/digests/dockerhub
+          pattern: web-digest-dockerhub-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Login to Docker Hub
+        if: steps.dockerhub.outputs.value == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Create GHCR manifest list and push
+        run: |
+          version="${{ inputs.tag }}"
+          version="${version#v}"
+          digests=$(for f in "$RUNNER_TEMP/digests/ghcr"/*; do printf 'ghcr.io/%s@sha256:%s\n' "$GITHUB_REPOSITORY" "$(basename "$f")"; done)
+          docker buildx imagetools create \
+            -t "ghcr.io/${GITHUB_REPOSITORY}:${version}" \
+            -t "ghcr.io/${GITHUB_REPOSITORY}:latest" \
+            $digests
+      - name: Create Docker Hub manifest list and push
+        if: steps.dockerhub.outputs.value == 'true'
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          version="${{ inputs.tag }}"
+          version="${version#v}"
+          digests=$(for f in "$RUNNER_TEMP/digests/dockerhub"/*; do printf '%s/motty-web@sha256:%s\n' "$DOCKERHUB_USERNAME" "$(basename "$f")"; done)
+          docker buildx imagetools create \
+            -t "${DOCKERHUB_USERNAME}/motty-web:${version}" \
+            -t "${DOCKERHUB_USERNAME}/motty-web:latest" \
+            $digests

@@ -5,6 +5,7 @@ import (
 	"math"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -514,6 +515,9 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 		return result
 	}
 	handled := gfx.EventResult{Handled: true, Repaint: true}
+	if w.closeConfirm {
+		return gfx.EventResult{}
+	}
 	if w.fileProperties.open {
 		if event.Target == hitFilePropertiesClose || event.Target == hitFilePropertiesDismiss {
 			return gfx.EventResult{}
@@ -716,12 +720,6 @@ func (w *sftpWindow) click(id gfx.ID) {
 		}
 	}
 	defer w.invalidate()
-	if w.clickFileProperties(id) {
-		return
-	}
-	if w.notices.click(id) {
-		return
-	}
 	if w.closeConfirm {
 		if id == hitSFTPWindowCloseCancel {
 			w.clearCloseConfirm()
@@ -734,6 +732,12 @@ func (w *sftpWindow) click(id gfx.ID) {
 				allow()
 			}
 		}
+		return
+	}
+	if w.clickFileProperties(id) {
+		return
+	}
+	if w.notices.click(id) {
 		return
 	}
 	if w.sudoSFTPOpen {
@@ -1100,6 +1104,9 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 	if result, ok := w.filePropertiesKey(event); ok {
 		return result
 	}
+	if w.closeConfirm {
+		return gfx.EventResult{}
+	}
 	if w.fileProperties.open {
 		return gfx.EventResult{}
 	}
@@ -1262,6 +1269,23 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 	if !inList {
 		side, inList = w.listTarget(event.Target)
 	}
+	if sftpParentChord(event) {
+		// The pinned ".." row is outside the List. Keep keyboard focus in
+		// this pane even if the row disappears when we reach the root.
+		if !inList {
+			side = slices.Index(sftpWindowParentRow[:], event.Target)
+			inList = side >= 0
+		}
+		if !inList || w.localListBlocked() || w.upDisabled(side) || w.sideFolder(side).searching() {
+			return gfx.EventResult{}
+		}
+		if event.Repeat {
+			return handled
+		}
+		w.navigateParent(side)
+		handled.Focus = sftpWindowList[side]
+		return handled
+	}
 	if !inList {
 		return gfx.EventResult{}
 	}
@@ -1296,9 +1320,6 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 			tab.view.local = local
 			w.owner.openSFTPDialog(tab.view, sftpDialogDelete)
 		}
-		return handled
-	case gfx.KeyBackspace:
-		w.navigateParent(side)
 		return handled
 	case gfx.KeyUp, gfx.KeyDown, gfx.KeyHome, gfx.KeyEnd, gfx.KeyPageUp, gfx.KeyPageDown:
 		if len(folder.rows) == 0 {
