@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"motty/internal/sftpclient"
 )
@@ -268,6 +269,9 @@ func parseSFTPFilterTypes(query *sftpFilterQuery, value string) sftpFilterErrorK
 
 func normalizeSFTPFilterExtension(value string) (string, bool) {
 	value = strings.ToLower(value)
+	if strings.IndexFunc(value, func(r rune) bool { return unicode.IsSpace(r) || r == '/' || r == '\\' }) >= 0 {
+		return "", false
+	}
 	value = strings.TrimPrefix(value, ".")
 	if value == "" || strings.HasSuffix(value, ".") {
 		return "", false
