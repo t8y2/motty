@@ -33,7 +33,10 @@ const (
 )
 
 type forwardRecord struct {
-	ID          uint32
+	ID uint32
+	// UID is the record's identity in the saved store; a record saved before the
+	// field existed has none and is identified by its connection settings.
+	UID         string
 	Label       string
 	Mode        portforward.Mode
 	HostLabel   string
@@ -85,87 +88,73 @@ type forwardStartResult struct {
 }
 
 // initForwardList names the forward list's rows by their forward numbers, so a
-// row keeps its keyboard place as forwards are added above it or removed.
+// row keeps its place, and its scroll, as rules open above it or are removed.
+// The list is a tree: a rule is a branch, and its ports are the children it
+// shows while it is expanded.
 func (state *State) initForwardList() {
-	state.forwardRowDecl = state.declareForwardRow
-	state.forwardList.Key = func(row int) int {
-		if row >= 0 && row < len(state.forwards) {
-			return int(state.forwards[row].ID)
+	state.forwardTree.Node = state.forwardRowNode
+	// The indent is the room the tree gives a branch's chevron, so a port's
+	// columns start under its rule's instead of after it.
+	state.forwardTree.Indent = forwardTreeIndent
+	// A rule and the first of its ports carry the same record number, so the
+	// tree tells them apart by an even key for the rule and an odd one for the
+	// port: siblings must not share a key.
+	state.forwardTree.Key = func(row int) int {
+		if row >= 0 && row < len(state.forwardRows) {
+			view := state.forwardRows[row]
+			switch view.Kind {
+			case forwardRowPort:
+				return 2*int(view.Port.ID) + 1
+			case forwardRowPortHeading:
+				return forwardPortHeadingKeyBase + int(view.Rule.primaryID())
+			}
+			return 2 * int(view.Rule.primaryID())
 		}
 		return row
 	}
-	state.forwardList.Label = func(row int) string {
-		if row >= 0 && row < len(state.forwards) {
-			return state.forwards[row].Label
-		}
-		return ""
-	}
+	state.forwardClosed = make(map[string]bool)
+	state.forwardTreeLabel = state.forwardRowLabel
+	state.forwardTreeContent = state.declareForwardRowContent
 }
 
-// syncForwardList makes the list show the forward the application selected.
+// forwardRowLabel names a row of the forwards tree for assistive technology.
+func (state *State) forwardRowLabel(row int) string {
+	if row < 0 || row >= len(state.forwardRows) {
+		return ""
+	}
+	return state.forwardRows[row].label(state.messages)
+}
+
+// syncForwardList makes the tree show the forward the application selected,
+// opening the rule that holds it when it is one of several ports.
 func (state *State) syncForwardList() {
 	row := -1
-	for index := range state.forwards {
-		if state.forwards[index].ID == state.selectedForwardID {
+	for index := range state.forwardRows {
+		if state.forwardRows[index].id() == state.selectedForwardID {
 			row = index
 			break
 		}
 	}
-	state.forwardList.Select(row)
+	if row < 0 {
+		for index := range state.forwardRows {
+			view := state.forwardRows[index]
+			if view.Kind == forwardRowPort && view.Rule.primaryID() == state.selectedForwardID {
+				row = index
+				break
+			}
+		}
+	}
+	state.forwardTree.Select(row)
 }
 
-// takeForwardListSelection adopts the row a click or a key moved the list to.
+// takeForwardListSelection adopts the row a click or a key moved the tree to.
 func (state *State) takeForwardListSelection() {
-	row := state.forwardList.Selected()
-	if row >= 0 && row < len(state.forwards) {
-		state.selectForward(state.forwards[row].ID)
+	if row, ok := state.forwardTree.Chosen(); ok && row >= 0 && row < len(state.forwardRows) {
+		state.selectForward(state.forwardRows[row].id())
 	}
-}
-
-// forwardListKey moves the forward list's keyboard row: the arrows, Home and End
-// and Page Up and Down, from a row that has the keyboard, as the canvas table
-// did.
-func (state *State) forwardListKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
-	if state.activeSection != sectionForwards || state.modal != modalNone {
-		return gfx.EventResult{}, false
+	if row, ok := state.forwardTree.Toggled(); ok && row >= 0 && row < len(state.forwardRows) {
+		state.toggleForwardRow(row)
 	}
-	if event.Modifiers&(gfx.ModifierControl|gfx.ModifierMeta|gfx.ModifierAlt) != 0 {
-		return gfx.EventResult{}, false
-	}
-	row, ok := event.Target.In(hitForwardRowList)
-	if !ok {
-		return gfx.EventResult{}, false
-	}
-	last := len(state.forwards) - 1
-	if last < 0 {
-		return gfx.EventResult{}, false
-	}
-	first, lastVisible := state.forwardList.Visible()
-	page := max(lastVisible-first, 1)
-	switch event.Key {
-	case gfx.KeyUp:
-		row--
-	case gfx.KeyDown:
-		row++
-	case gfx.KeyPageUp:
-		row -= page
-	case gfx.KeyPageDown:
-		row += page
-	case gfx.KeyHome:
-		row = 0
-	case gfx.KeyEnd:
-		row = last
-	default:
-		return gfx.EventResult{}, false
-	}
-	row = min(max(row, 0), last)
-	state.forwardList.Select(row)
-	state.forwardList.ScrollIntoView(row)
-	state.takeForwardListSelection()
-	return gfx.EventResult{
-		Handled: true, Repaint: true,
-		Focus: hitForwardRowList.At(row), FocusVisible: true,
-	}, true
 }
 
 // listenHost is the address the listener binds to, with older records that
@@ -362,34 +351,37 @@ func (forward *forwardRecord) hold() {
 }
 
 type forwardEditor struct {
-	label           text.Editor
-	bindAddress     text.Editor
-	localPort       text.Editor
-	destinationHost text.Editor
-	destinationPort text.Editor
-	hostID          uint32
-	// hostChoice is the page host combobox's value: when the user picks a host
-	// it changes, and the dialog adopts it.
-	hostChoice uint32
-	// hostChoices are the hosts the combobox offers, rebuilt when the dialog is
-	// declared.
+	label       text.Editor
+	bindAddress text.Editor
+	relay       text.Editor
+	// ports are the rule's port rows: what differs between the listeners one
+	// rule opens. The host, the type and the switches below apply to every row.
+	// Rows are pointers because a declared field keeps a pointer to its editor:
+	// growing or shrinking the slice must not move the editor under it.
+	ports       []*forwardPortEditor
+	hostID      uint32
+	hostChoice  uint32
 	hostChoices []uint32
-	// hostRow is the labelled row the host combobox sits in.
-	hostRow   ui.FormFieldState
-	mode      portforward.Mode
-	resume    bool
-	autoStart bool
-	viaShell  bool
-	relay     text.Editor
-	editing   bool
+	hostRow     ui.FormFieldState
+	mode        portforward.Mode
+	resume      bool
+	autoStart   bool
+	viaShell    bool
+	editing     bool
+	// ruleLabel is the label the edited rule is saved under; empty for a new
+	// rule. Renaming renames every one of its ports.
+	ruleLabel string
+	// forwardID is the record the dialog was opened on, so the page selects a
+	// port of this rule after saving.
 	forwardID uint32
+	// modeHelpOpen is the type's explanation: a press on the help icon opens it,
+	// a press anywhere else closes it.
+	modeHelpOpen bool
 	// dialogBody is where the dialog body laid out the controls painted by hand.
 	dialogBody forwardDialogBody
-	// The dialog's text fields are page fields, indexed by forwardField: a labelled row and a
-	// text bound to the editor above, which the dialog binds when it is first declared.
-	rows  [forwardFieldCount]ui.FormFieldState
-	texts [forwardFieldCount]ui.Field
-	bound bool
+	rows       [3]ui.FormFieldState
+	texts      [3]ui.Field
+	bound      [3]bool
 }
 
 // forwardDialogBody is where the forward editor's body put each control it
@@ -400,51 +392,117 @@ type forwardDialogBody struct {
 	autoStart, autoStartHelp ui.Box
 }
 
-type forwardField uint8
-
+// The editor's shared fields, in the fixed rows of forwardEditor.rows and
+// forwardEditor.texts: the name, the listener address and the relay command.
 const (
-	forwardFieldLabel forwardField = iota
-	forwardFieldBindAddress
-	forwardFieldLocalPort
-	forwardFieldDestinationHost
-	forwardFieldDestinationPort
-	forwardFieldRelay
-	forwardFieldCount
+	forwardSharedLabel = iota
+	forwardSharedBind
+	forwardSharedRelay
 )
 
-func (editor *forwardEditor) field(field forwardField) *text.Editor {
-	switch field {
-	case forwardFieldLabel:
-		return &editor.label
-	case forwardFieldBindAddress:
-		return &editor.bindAddress
-	case forwardFieldLocalPort:
-		return &editor.localPort
-	case forwardFieldDestinationHost:
-		return &editor.destinationHost
-	case forwardFieldRelay:
-		return &editor.relay
-	default:
-		return &editor.destinationPort
-	}
+// forwardPortField names the text fields of one port row.
+type forwardPortField uint8
+
+const (
+	forwardPortFieldLocal forwardPortField = iota
+	forwardPortFieldDestination
+	forwardPortFieldDestinationPort
+	forwardPortFieldCount
+)
+
+// forwardPortEditor is one port row of the dialog: the listener port, and for a
+// forward that ends somewhere, the destination its traffic reaches.
+type forwardPortEditor struct {
+	values [forwardPortFieldCount]text.Editor
+	rows   [forwardPortFieldCount]ui.FormFieldState
+	texts  [forwardPortFieldCount]ui.Field
+	bound  bool
 }
 
-func (editor *forwardEditor) value(field forwardField) string {
-	return strings.TrimSpace(editor.field(field).String())
+const (
+	// forwardPortRowVisible is how many port rows the dialog shows before they
+	// scroll, so its switches and actions stay on screen for a rule with many
+	// ports.
+	forwardPortRowVisible  = 5
+	forwardPortRowHeight   = float32(34)
+	forwardPortCaptionLine = float32(18)
+	forwardPortAddLine     = float32(34)
+	// forwardPortActionsWidth is the room a port row's duplicate and remove
+	// buttons take at its end.
+	forwardPortActionsWidth = float32(54)
+)
+
+func (row *forwardPortEditor) field(field forwardPortField) *text.Editor {
+	return &row.values[field]
+}
+
+func (row *forwardPortEditor) value(field forwardPortField) string {
+	return strings.TrimSpace(row.values[field].String())
+}
+
+func (row *forwardPortEditor) port(field forwardPortField) (uint16, bool) {
+	value, err := strconv.Atoi(row.value(field))
+	if err != nil || value < 1 || value > 65535 {
+		return 0, false
+	}
+	return uint16(value), true
+}
+
+// newPortRow makes one row of a rule: a listener port, and the destination its
+// traffic reaches unless the client chooses one.
+func (editor *forwardEditor) newPortRow(localPort, destination string, destinationPort uint16) *forwardPortEditor {
+	row := &forwardPortEditor{}
+	row.values[forwardPortFieldLocal].Insert(localPort)
+	if destination != "" {
+		row.values[forwardPortFieldDestination].Insert(destination)
+	}
+	if destinationPort != 0 {
+		row.values[forwardPortFieldDestinationPort].Insert(strconv.Itoa(int(destinationPort)))
+	}
+	// A field takes the list and range syntax as it is typed: "8080,8081" and
+	// "8090-8095" become the rows the rule saves.
+	portText := func(value rune) bool {
+		return value >= '0' && value <= '9' || value == ',' || value == '-' || value == ' '
+	}
+	row.values[forwardPortFieldLocal].Restrict(portText, 64)
+	row.values[forwardPortFieldDestinationPort].Restrict(portText, 64)
+	return row
+}
+
+// addPortRow appends a row with nothing filled in.
+func (editor *forwardEditor) addPortRow() {
+	editor.ports = append(editor.ports, editor.newPortRow("", "", 0))
+}
+
+// duplicatePortRow inserts a copy of a row under it. The copy keeps the local
+// port it copies, so the dialog's validation says which row must change before
+// the rule can be saved.
+func (editor *forwardEditor) duplicatePortRow(index int) {
+	if index < 0 || index >= len(editor.ports) {
+		return
+	}
+	source := editor.ports[index]
+	destinationPort, _ := source.port(forwardPortFieldDestinationPort)
+	row := editor.newPortRow(source.value(forwardPortFieldLocal), source.value(forwardPortFieldDestination), destinationPort)
+	editor.ports = slices.Insert(editor.ports, index+1, row)
+}
+
+// removePortRow drops a row; a rule keeps at least one.
+func (editor *forwardEditor) removePortRow(index int) {
+	if len(editor.ports) <= 1 || index < 0 || index >= len(editor.ports) {
+		return
+	}
+	editor.ports = slices.Delete(editor.ports, index, index+1)
 }
 
 func (editor *forwardEditor) reset(hostID uint32) {
 	*editor = forwardEditor{hostID: hostID, hostChoice: hostID}
-	digits := func(value rune) bool { return value >= '0' && value <= '9' }
-	editor.localPort.Restrict(digits, 5)
-	editor.destinationPort.Restrict(digits, 5)
 	editor.bindAddress.Insert(defaultForwardBindAddress)
-	editor.localPort.Insert("8080")
-	editor.destinationPort.Insert("80")
 	editor.relay.Insert(defaultRelayCommand)
+	editor.ports = append(editor.ports, editor.newPortRow("8080", "", 80))
 }
 
-func (editor *forwardEditor) load(forward forwardRecord, hostID uint32) {
+func (editor *forwardEditor) load(forward forwardRecord, entries []*forwardRecord, hostID uint32) {
 	*editor = forwardEditor{
 		hostID:     hostID,
 		hostChoice: hostID,
@@ -454,20 +512,18 @@ func (editor *forwardEditor) load(forward forwardRecord, hostID uint32) {
 		viaShell:   forward.ViaShell,
 		editing:    true,
 		forwardID:  forward.ID,
+		ruleLabel:  forward.Label,
 	}
-	digits := func(value rune) bool { return value >= '0' && value <= '9' }
-	editor.localPort.Restrict(digits, 5)
-	editor.destinationPort.Restrict(digits, 5)
 	editor.label.Insert(forward.Label)
 	editor.bindAddress.Insert(forward.listenHost())
-	editor.localPort.Insert(strconv.Itoa(int(forward.LocalPort)))
-	if forward.DestinationHost != "" {
-		editor.destinationHost.Insert(forward.DestinationHost)
-	}
-	if forward.DestinationPort != 0 {
-		editor.destinationPort.Insert(strconv.Itoa(int(forward.DestinationPort)))
-	}
 	editor.relay.Insert(forward.relayCommand())
+	editor.ports = make([]*forwardPortEditor, 0, len(entries))
+	for _, entry := range entries {
+		editor.ports = append(editor.ports, editor.newPortRow(strconv.Itoa(int(entry.LocalPort)), entry.DestinationHost, entry.DestinationPort))
+	}
+	if len(editor.ports) == 0 {
+		editor.ports = append(editor.ports, editor.newPortRow("8080", "", 80))
+	}
 }
 
 func (editor *forwardEditor) usesClientDestination() bool {
@@ -488,6 +544,13 @@ func modeUsesClientDestination(mode portforward.Mode) bool {
 	return mode == portforward.ModeSOCKS5 || mode == portforward.ModeHTTPConnect
 }
 
+// modeListensOnServer reports whether a forward of this kind opens its listener
+// on the server, which is what a remote forward does: its port field and its
+// listen address are the server's, not this computer's.
+func modeListensOnServer(mode portforward.Mode) bool {
+	return mode == portforward.ModeRemote
+}
+
 // modeUsesServerDestination reports whether a forward of this kind dials its
 // destination through the SSH server, which is when relaying through the host's
 // shell can stand in for a forwarded channel. A remote forward listens on the
@@ -496,18 +559,10 @@ func modeUsesServerDestination(mode portforward.Mode) bool {
 	return mode != portforward.ModeRemote
 }
 
-func (editor *forwardEditor) port(field forwardField) (uint16, bool) {
-	value, err := strconv.Atoi(editor.value(field))
-	if err != nil || value < 1 || value > 65535 {
-		return 0, false
-	}
-	return uint16(value), true
-}
-
 // bindHost is the address the editor will bind to, with an empty field falling
 // back to the private default.
 func (editor *forwardEditor) bindHost() string {
-	if value := editor.value(forwardFieldBindAddress); value != "" {
+	if value := strings.TrimSpace(editor.bindAddress.String()); value != "" {
 		return value
 	}
 	return defaultForwardBindAddress
@@ -521,65 +576,100 @@ func (editor *forwardEditor) bindExposed() bool {
 	return ip != nil && !ip.IsLoopback()
 }
 
+// share is what every port of the edited rule has in common.
+func (editor *forwardEditor) share(host Host) forwardShare {
+	share := forwardShare{
+		Mode: editor.mode, HostLabel: host.Label, HostAddress: host.Address,
+		HostUser: host.User, HostPort: host.Port, BindAddress: bindAddressForSave(editor.bindHost()),
+		Resume: editor.resume, AutoStart: editor.autoStart,
+	}
+	if editor.viaShell && modeUsesServerDestination(editor.mode) {
+		share.ViaShell, share.Relay = true, editor.relayCommand()
+	}
+	return share
+}
+
+// label is the rule's name as typed.
+func (editor *forwardEditor) labelText() string {
+	return strings.TrimSpace(editor.label.String())
+}
+
 func (editor *forwardEditor) validate(state *State) string {
-	if editor.value(forwardFieldLabel) == "" {
-		return state.messages.ErrForwardNameRequired
+	messages := state.messages
+	if editor.labelText() == "" {
+		return messages.ErrForwardNameRequired
 	}
 	if _, ok := state.hostByID(editor.hostID); !ok {
 		if editor.editing {
-			return state.messages.ErrForwardHostMissing
+			return messages.ErrForwardHostMissing
 		}
-		return state.messages.ErrForwardHostRequired
+		return messages.ErrForwardHostRequired
 	}
-	if !validForwardBindAddress(editor.value(forwardFieldBindAddress)) {
-		return state.messages.ErrForwardBindInvalid
+	if !validForwardBindAddress(strings.TrimSpace(editor.bindAddress.String())) {
+		return messages.ErrForwardBindInvalid
 	}
-	if _, ok := editor.port(forwardFieldLocalPort); !ok {
-		return state.messages.ErrForwardPortInvalid
+	if len(editor.ports) == 0 {
+		return messages.ErrForwardPortsRequired
 	}
-	if !editor.usesClientDestination() {
-		if _, ok := editor.port(forwardFieldDestinationPort); !ok {
-			return state.messages.ErrForwardPortInvalid
-		}
-		destination := editor.value(forwardFieldDestinationHost)
-		if !portforward.ValidDestinationHost(destination) {
-			return state.messages.ErrForwardDestinationRequired
-		}
+	if !editor.destinationHostValid() {
+		return messages.ErrForwardDestinationRequired
+	}
+	if _, problem := editor.entries(messages); problem != "" {
+		return problem
 	}
 	if editor.viaShell && modeUsesServerDestination(editor.mode) {
 		if err := sshconn.CheckRelay(sshconn.Relay{Command: editor.relayCommand()}); err != nil {
-			return fmt.Sprintf(state.messages.ErrForwardRelayFmt, err.Error())
+			return fmt.Sprintf(messages.ErrForwardRelayFmt, err.Error())
 		}
 	}
-	// A port may sit on several forwards: the catalog keeps only names unique,
-	// and which of them gets to listen is decided when a forward starts.
-	for _, forward := range state.forwards {
-		if editor.editing && forward.ID == editor.forwardID {
-			continue
-		}
-		if strings.EqualFold(forward.Label, editor.value(forwardFieldLabel)) {
-			return state.messages.ErrForwardNameTaken
+	// A rule's name is unique: the ports saved under it share it. Renaming keeps
+	// every port of the rule, so only a name used by another rule is a clash.
+	if !editor.editing || !strings.EqualFold(editor.labelText(), editor.ruleLabel) {
+		for _, forward := range state.forwards {
+			if strings.EqualFold(forward.Label, editor.labelText()) {
+				return messages.ErrForwardNameTaken
+			}
 		}
 	}
 	return ""
 }
 
-func (editor *forwardEditor) record(id uint32, host Host) forwardRecord {
-	localPort, _ := editor.port(forwardFieldLocalPort)
+// record builds the saved record of one listener the rule opens.
+func (editor *forwardEditor) record(id uint32, host Host, entry forwardEntry) forwardRecord {
+	share := editor.share(host)
 	forward := forwardRecord{
-		ID: id, Label: editor.value(forwardFieldLabel), Mode: editor.mode,
-		HostLabel: host.Label, HostAddress: host.Address, HostUser: host.User, HostPort: host.Port,
-		BindAddress: bindAddressForSave(editor.bindHost()),
-		LocalPort:   localPort, Resume: editor.resume, AutoStart: editor.autoStart,
-	}
-	if editor.viaShell && modeUsesServerDestination(editor.mode) {
-		forward.ViaShell, forward.Relay = true, editor.relayCommand()
+		ID: id, UID: newForwardUID(), Label: editor.labelText(), Mode: share.Mode,
+		HostLabel: share.HostLabel, HostAddress: share.HostAddress, HostUser: share.HostUser, HostPort: share.HostPort,
+		BindAddress: share.BindAddress, Resume: share.Resume, AutoStart: share.AutoStart,
+		ViaShell: share.ViaShell, Relay: share.Relay,
+		LocalPort: entry.LocalPort,
 	}
 	if !editor.usesClientDestination() {
-		forward.DestinationHost = editor.value(forwardFieldDestinationHost)
-		forward.DestinationPort, _ = editor.port(forwardFieldDestinationPort)
+		forward.DestinationHost = entry.DestinationHost
+		forward.DestinationPort = entry.DestinationPort
 	}
 	return forward
+}
+
+// applyShare writes the rule's shared settings onto a port record it keeps.
+func (editor *forwardEditor) applyShare(forward *forwardRecord, share forwardShare) {
+	forward.Label = editor.labelText()
+	forward.Mode = share.Mode
+	forward.HostLabel, forward.HostAddress = share.HostLabel, share.HostAddress
+	forward.HostUser, forward.HostPort = share.HostUser, share.HostPort
+	forward.BindAddress = share.BindAddress
+	forward.Resume, forward.AutoStart = share.Resume, share.AutoStart
+	forward.ViaShell, forward.Relay = share.ViaShell, share.Relay
+}
+
+// forwardEntryKey names a port row by what it listens on and where it goes, the
+// values the dialog keeps a saved record by when a rule is saved again.
+func forwardEntryKey(localPort uint16, destinationHost string, destinationPort uint16) string {
+	return joinKey(strconv.Itoa(int(localPort)), strings.ToLower(destinationHost), strconv.Itoa(int(destinationPort)))
+}
+
+func forwardRecordEntryKey(forward forwardRecord) string {
+	return forwardEntryKey(forward.LocalPort, forward.DestinationHost, forward.DestinationPort)
 }
 
 // forwardHostChoices are the hosts a forward can travel through: the SSH hosts
@@ -641,12 +731,33 @@ func (state *State) openEditForwardID(id uint32) {
 	if host, ok := state.forwardHost(forward); ok {
 		hostID = host.ID
 	}
-	state.forwardEditor.load(forward, hostID)
+	state.forwardEditor.load(forward, state.forwardRuleEntries(forward), hostID)
 	state.forwardDialogError = ""
 	state.modal = modalNewForward
 }
 
 func (state *State) clickForwardDialog(id gfx.ID) {
+	switch {
+	case id == hitForwardDialogModeHelp:
+		state.forwardEditor.modeHelpOpen = !state.forwardEditor.modeHelpOpen
+		return
+	case id == hitForwardPortAdd:
+		state.forwardEditor.addPortRow()
+		state.forwardDialogError = ""
+		return
+	case id.Scope() == hitForwardPortDuplicate:
+		if index, ok := id.In(hitForwardPortDuplicate); ok {
+			state.forwardEditor.duplicatePortRow(index)
+			state.forwardDialogError = ""
+		}
+		return
+	case id.Scope() == hitForwardPortRemove:
+		if index, ok := id.In(hitForwardPortRemove); ok {
+			state.forwardEditor.removePortRow(index)
+			state.forwardDialogError = ""
+		}
+		return
+	}
 	switch id {
 	case hitForwardDialogClose, hitForwardDialogCancel:
 		state.closeForwardDialog()
@@ -663,61 +774,127 @@ func (state *State) clickForwardDialog(id gfx.ID) {
 }
 
 func (state *State) submitForwardDialog() {
-	if state.forwardDialogError = state.forwardEditor.validate(state); state.forwardDialogError != "" {
+	editor := &state.forwardEditor
+	if state.forwardDialogError = editor.validate(state); state.forwardDialogError != "" {
 		return
 	}
-	host, _ := state.hostByID(state.forwardEditor.hostID)
-	if state.forwardEditor.editing {
-		for index := range state.forwards {
-			if state.forwards[index].ID != state.forwardEditor.forwardID {
-				continue
-			}
-			f := &state.forwards[index]
-			tunnelID := f.sessionID
-			f.stop()
-			localPort, _ := state.forwardEditor.port(forwardFieldLocalPort)
-			f.Label = state.forwardEditor.value(forwardFieldLabel)
-			f.Mode = state.forwardEditor.mode
-			f.HostLabel = host.Label
-			f.HostAddress = host.Address
-			f.HostUser = host.User
-			f.HostPort = host.Port
-			f.BindAddress = bindAddressForSave(state.forwardEditor.bindHost())
-			f.LocalPort = localPort
-			f.Resume = state.forwardEditor.resume
-			f.AutoStart = state.forwardEditor.autoStart
-			f.ViaShell, f.Relay = false, ""
-			if state.forwardEditor.viaShell && modeUsesServerDestination(state.forwardEditor.mode) {
-				f.ViaShell, f.Relay = true, state.forwardEditor.relayCommand()
-			}
-			f.lastError = ""
-			if !state.forwardEditor.usesClientDestination() {
-				f.DestinationHost = state.forwardEditor.value(forwardFieldDestinationHost)
-				f.DestinationPort, _ = state.forwardEditor.port(forwardFieldDestinationPort)
-			} else {
-				f.DestinationHost = ""
-				f.DestinationPort = 0
-			}
-			f.refresh(state.messages, state.forwardHostAvailable(*f))
-			state.releaseForwardTunnel(tunnelID)
-			state.syncLinkWatch()
-			state.status = state.messages.ForwardUpdated + f.Label
-			state.closeForwardDialog()
-			state.save()
-			return
+	host, _ := state.hostByID(editor.hostID)
+	if editor.editing {
+		state.submitEditedForwardRule(host)
+		return
+	}
+	entries, problem := editor.entries(state.messages)
+	if problem != "" {
+		state.forwardDialogError = problem
+		return
+	}
+	firstID := uint32(0)
+	for _, entry := range entries {
+		forward := editor.record(state.nextForwardID, host, entry)
+		state.nextForwardID++
+		if firstID == 0 {
+			firstID = forward.ID
 		}
-		// The forward this dialog was opened on is gone: saving must not quietly
-		// become a second copy of it under a new number.
+		forward.refresh(state.messages, state.forwardHostAvailable(forward))
+		state.forwards = append(state.forwards, forward)
+	}
+	state.selectedForwardID = firstID
+	state.refreshForwardCount()
+	state.status = state.messages.ForwardAdded + editor.labelText()
+	state.closeForwardDialog()
+	state.save()
+}
+
+// submitEditedForwardRule saves a rule's port rows back onto the records the
+// dialog was opened on: a row whose port and destination are unchanged keeps its
+// record and its listener, a removed row stops and goes, a new row is added, and
+// the shared settings rewrite every port. A change to what the ports connect
+// through (host, type, listener address, shell relay) stops the rule's listeners,
+// as editing one forward always did.
+func (state *State) submitEditedForwardRule(host Host) {
+	editor := &state.forwardEditor
+	original, ok := state.forwardByID(editor.forwardID)
+	if !ok {
 		state.forwardDialogError = state.messages.ErrForwardEditMissing
 		return
 	}
-	forward := state.forwardEditor.record(state.nextForwardID, host)
-	forward.refresh(state.messages, true)
-	state.forwards = append(state.forwards, forward)
-	state.selectedForwardID = forward.ID
-	state.nextForwardID++
+	ruleKey := forwardRuleKey(original)
+	share := editor.share(host)
+	connectionChanged := false
+	found := false
+	for position := range state.forwards {
+		forward := &state.forwards[position]
+		if forwardRuleKey(*forward) != ruleKey {
+			continue
+		}
+		found = true
+		if forwardShareOf(*forward).connectionKey() != share.connectionKey() {
+			connectionChanged = true
+			break
+		}
+	}
+	if !found {
+		// The rule this dialog was opened on is gone: saving must not quietly
+		// become a second copy of it under new numbers.
+		state.forwardDialogError = state.messages.ErrForwardEditMissing
+		return
+	}
+	entries, problem := editor.entries(state.messages)
+	if problem != "" {
+		state.forwardDialogError = problem
+		return
+	}
+	used := make([]bool, len(entries))
+	updated := make([]forwardRecord, 0, len(state.forwards)+len(entries))
+	firstID := uint32(0)
+	for position := range state.forwards {
+		forward := state.forwards[position]
+		if forwardRuleKey(forward) != ruleKey {
+			updated = append(updated, forward)
+			continue
+		}
+		row, key := -1, forwardRecordEntryKey(forward)
+		for index := range entries {
+			if !used[index] && entries[index].key() == key {
+				row = index
+				break
+			}
+		}
+		if row < 0 {
+			state.stopForwardRecord(&forward)
+			continue
+		}
+		used[row] = true
+		if connectionChanged {
+			state.stopForwardRecord(&forward)
+		}
+		editor.applyShare(&forward, share)
+		if editor.usesClientDestination() {
+			forward.DestinationHost, forward.DestinationPort = "", 0
+		}
+		forward.refresh(state.messages, state.forwardHostAvailable(forward))
+		updated = append(updated, forward)
+		if firstID == 0 {
+			firstID = forward.ID
+		}
+	}
+	for index, entry := range entries {
+		if used[index] {
+			continue
+		}
+		forward := editor.record(state.nextForwardID, host, entry)
+		state.nextForwardID++
+		forward.refresh(state.messages, state.forwardHostAvailable(forward))
+		updated = append(updated, forward)
+		if firstID == 0 {
+			firstID = forward.ID
+		}
+	}
+	state.forwards = updated
+	state.selectedForwardID = firstID
 	state.refreshForwardCount()
-	state.status = state.messages.ForwardAdded + forward.Label
+	state.syncLinkWatch()
+	state.status = state.messages.ForwardUpdated + editor.labelText()
 	state.closeForwardDialog()
 	state.save()
 }
@@ -735,10 +912,6 @@ func (state *State) clickForwards(id gfx.ID) {
 	switch {
 	case id == hitForwardAdd:
 		state.openForwardDialog()
-	case id.Scope() == hitForwardRowList:
-		if row, ok := id.In(hitForwardRowList); ok && row >= 0 && row < len(state.forwards) {
-			state.selectForward(state.forwards[row].ID)
-		}
 	case id.Scope() == hitForwardListenerLinks:
 		if forwardID, ok := id.In(hitForwardListenerLinks); ok {
 			if forward, found := state.forwardByIDPointer(uint32(forwardID)); found {
@@ -753,11 +926,15 @@ func (state *State) clickForwards(id gfx.ID) {
 		}
 	case id.Scope() == hitForwardRowToggleList:
 		if forwardID, ok := id.In(hitForwardRowToggleList); ok {
-			state.toggleForwardByID(uint32(forwardID))
+			state.toggleForwardRuleByID(uint32(forwardID))
+		}
+	case id.Scope() == hitForwardPortToggle:
+		if forwardID, ok := id.In(hitForwardPortToggle); ok {
+			state.toggleForwardEntryByID(uint32(forwardID))
 		}
 	case id.Scope() == hitForwardRowRemoveList:
 		if forwardID, ok := id.In(hitForwardRowRemoveList); ok {
-			state.removeForwardByID(uint32(forwardID))
+			state.removeForwardRuleByID(uint32(forwardID))
 		}
 	}
 }
@@ -768,48 +945,6 @@ func (state *State) selectForward(id uint32) {
 	if _, ok := state.forwardByID(id); ok {
 		state.selectedForwardID = id
 		state.status = state.messages.ForwardSelected + state.forwardLabel(id)
-	}
-}
-
-// removeForwardByID removes a forward from the list. A forward that is not the
-// selected one leaves the selection where it is.
-func (state *State) removeForwardByID(id uint32) {
-	for index := range state.forwards {
-		if state.forwards[index].ID != id {
-			continue
-		}
-		removed := state.forwards[index]
-		state.forwards[index].stop()
-		state.forwards = slices.Delete(state.forwards, index, index+1)
-		state.releaseForwardTunnel(removed.sessionID)
-		state.syncLinkWatch()
-		if state.selectedForwardID == removed.ID {
-			state.selectedForwardID = 0
-			if len(state.forwards) > 0 {
-				state.selectedForwardID = state.forwards[min(index, len(state.forwards)-1)].ID
-			}
-		}
-		state.refreshForwardCount()
-		state.status = state.messages.ForwardRemoved + removed.Label
-		state.save()
-		return
-	}
-}
-
-// toggleForwardByID starts the forward if it is stopped, and stops it if it
-// runs, waits or starts.
-func (state *State) toggleForwardByID(id uint32) {
-	forward, ok := state.forwardByIDPointer(id)
-	if !ok {
-		return
-	}
-	if forwardRunnerActive(forward) {
-		state.stopForwardRecord(forward)
-		state.status = state.messages.ForwardStoppedStatus + forward.Label
-		return
-	}
-	if state.beginForwardStart(forward) {
-		state.save()
 	}
 }
 
@@ -1239,6 +1374,9 @@ func (state *State) restoreForwardsWithBindAddresses(saved []savedForward, addre
 		if entry.ID != 0 {
 			match = slices.IndexFunc(previous, func(kept forwardRecord) bool { return kept.ID == forward.ID })
 		}
+		if match < 0 && entry.UID != "" {
+			match = slices.IndexFunc(previous, func(kept forwardRecord) bool { return kept.UID == forward.UID })
+		}
 		if match < 0 {
 			match = slices.IndexFunc(previous, forward.sameAs)
 		}
@@ -1246,7 +1384,7 @@ func (state *State) restoreForwardsWithBindAddresses(saved []savedForward, addre
 			kept := previous[match]
 			previous = slices.Delete(previous, match, match+1)
 			if kept.sameAs(forward) {
-				kept.ID = forward.ID
+				kept.ID, kept.UID = forward.ID, forward.UID
 				kept.Label, kept.HostLabel, kept.Resume, kept.AutoStart = forward.Label, forward.HostLabel, forward.Resume, forward.AutoStart
 				forward = kept
 			} else {
@@ -1311,7 +1449,11 @@ func (state *State) refreshForwards() {
 }
 
 func (state *State) refreshForwardCount() {
-	state.forwardCountText = fmt.Sprintf(state.messages.ForwardCountFmt, len(state.forwards))
+	if len(state.forwards) == 0 {
+		state.forwardCountText = fmt.Sprintf(state.messages.ForwardCountFmt, 0)
+		return
+	}
+	state.forwardCountText = fmt.Sprintf(state.messages.ForwardRuleCountFmt, len(state.forwardRules()), len(state.forwards))
 }
 
 func (state *State) forwardHost(forward forwardRecord) (Host, bool) {
@@ -1359,21 +1501,4 @@ func (state *State) forwardByIDPointer(id uint32) (*forwardRecord, bool) {
 func (state *State) forwardLabel(id uint32) string {
 	forward, _ := state.forwardByID(id)
 	return forward.Label
-}
-
-func forwardDialogField(id gfx.ID) forwardField {
-	switch id {
-	case hitForwardDialogBindAddress:
-		return forwardFieldBindAddress
-	case hitForwardDialogLocalPort:
-		return forwardFieldLocalPort
-	case hitForwardDialogDestination:
-		return forwardFieldDestinationHost
-	case hitForwardDialogDestinationPort:
-		return forwardFieldDestinationPort
-	case hitForwardDialogRelay:
-		return forwardFieldRelay
-	default:
-		return forwardFieldLabel
-	}
 }
