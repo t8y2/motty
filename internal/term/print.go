@@ -283,6 +283,22 @@ func (t *Terminal) wrap() {
 	t.scr.lines[t.cy].logical = logical
 }
 
+// finishCommandLine begins the next shell prompt on a row of its own when the
+// command the owning shell just reported finished (OSC 133 D) left the cursor
+// in the middle of a row. Programs such as curl print a response body byte for
+// byte, and one without a final newline leaves the cursor after its last
+// character, where the shell then puts its next prompt. Only a command the
+// shell announced as started is ended this way, and a row already begun at
+// column zero is left alone. A full row waiting to wrap becomes a hard break,
+// so the prompt is not recorded as a soft continuation of the command's output.
+func (t *Terminal) finishCommandLine() {
+	if t.onAlt || t.cx == 0 && !t.pend {
+		return
+	}
+	t.cx, t.pend = 0, false
+	t.index()
+}
+
 // startHardLine makes the row the cursor writes from column zero begin a line of
 // its own, when it was a soft wrap from the row above. A program that returns
 // the cursor to column zero writes a line from its start; a resize can leave it
