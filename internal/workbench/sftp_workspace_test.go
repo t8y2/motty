@@ -225,8 +225,9 @@ func TestPinnedSFTPTabFirstOpenCloseAllAndMemoryPersistence(t *testing.T) {
 		t.Fatal("right empty pane should show Select host button")
 	}
 
-	// 2. Closing the only local tab leaves both panes empty, and restarting restores
-	// the remembered all-empty state instead of forcing Local back.
+	// 2. Closing the only local tab leaves both panes empty immediately, while
+	// re-entering an empty workspace (including after restart) automatically
+	// opens Local in the left pane again so transfers start ready.
 	w.requestClosePaneTab(0, w.panes[0].tabs[0].id)
 	if w.panes[0].mode != sftpPaneEmpty || w.panes[1].mode != sftpPaneEmpty {
 		t.Fatalf("after closing all tabs: left=%d right=%d, want both empty", w.panes[0].mode, w.panes[1].mode)
@@ -235,10 +236,17 @@ func TestPinnedSFTPTabFirstOpenCloseAllAndMemoryPersistence(t *testing.T) {
 
 	restartedEmpty := newTestState(t, options)
 	restartedEmpty.hosts = append(restartedEmpty.hosts, hostA, hostB)
+	if restartedEmpty.sftpWorkspace == nil || restartedEmpty.sftpWorkspace.panes[0].mode != sftpPaneEmpty || restartedEmpty.sftpWorkspace.panes[1].mode != sftpPaneEmpty {
+		t.Fatal("restored empty workspace should stay empty until entered")
+	}
 	restartedEmpty.openPinnedSFTPTab()
-	if restartedEmpty.sftpWorkspace.panes[0].mode != sftpPaneEmpty || restartedEmpty.sftpWorkspace.panes[1].mode != sftpPaneEmpty {
-		t.Fatalf("remembered all-empty state was not preserved: left=%d right=%d",
-			restartedEmpty.sftpWorkspace.panes[0].mode, restartedEmpty.sftpWorkspace.panes[1].mode)
+	if restartedEmpty.sftpWorkspace.panes[0].mode != sftpPaneTabs || len(restartedEmpty.sftpWorkspace.panes[0].tabs) != 1 || !restartedEmpty.sftpWorkspace.panes[0].tabs[0].isLocal() {
+		t.Fatalf("re-entering empty workspace did not open Local on left: mode=%d tabs=%d",
+			restartedEmpty.sftpWorkspace.panes[0].mode, len(restartedEmpty.sftpWorkspace.panes[0].tabs))
+	}
+	if restartedEmpty.sftpWorkspace.panes[1].mode != sftpPaneEmpty || len(restartedEmpty.sftpWorkspace.panes[1].tabs) != 0 {
+		t.Fatalf("re-entering empty workspace right pane = mode %d tabs %d, want empty",
+			restartedEmpty.sftpWorkspace.panes[1].mode, len(restartedEmpty.sftpWorkspace.panes[1].tabs))
 	}
 
 	// 3. Multi-tab layout memory: Local dir + remote hosts persist and restore with
@@ -1719,15 +1727,21 @@ func TestSFTPPinnedTabDefaultVisibilitySetting(t *testing.T) {
 	state.closeCommandPalette()
 
 	// Entering via a host card right-click (even with no open terminal tabs)
-	// reveals the tab, and closing its last sub-tab returns to Hosts.
+	// opens Local on the left alongside the remote host on the right and reveals
+	// the tab; closing all sub-tabs returns to Hosts and hides the tab again.
 	hostOnly := newTestState(t, freshOptions(t))
 	hostOnly.sftpWorkspaceInitialized = true
 	hostOnly.options.Dial = func(sshconn.Config) Connection { return &fakeConn{} }
 	host := Host{ID: 777, CatalogID: "h-777", Label: "web-01", Protocol: protocolSSH, Address: "10.0.0.77", Port: 22, User: "root"}
 	hostOnly.hosts = append(hostOnly.hosts, host)
 	hostOnly.openHostSFTPWindow(host)
-	if hostOnly.activeSection != sectionSFTP || hostOnly.pinnedSFTPCount() != 1 || !hostOnly.pinnedSFTPTabVisible() {
+	if hostOnly.activeSection != sectionSFTP || hostOnly.pinnedSFTPCount() != 2 || !hostOnly.pinnedSFTPTabVisible() {
 		t.Fatalf("after openHostSFTPWindow: section=%v count=%d visible=%v", hostOnly.activeSection, hostOnly.pinnedSFTPCount(), hostOnly.pinnedSFTPTabVisible())
+	}
+	if len(hostOnly.sftpWorkspace.panes[0].tabs) != 1 || !hostOnly.sftpWorkspace.panes[0].tabs[0].isLocal() ||
+		len(hostOnly.sftpWorkspace.panes[1].tabs) != 1 || hostOnly.sftpWorkspace.panes[1].tabs[0].hostID != host.ID {
+		t.Fatalf("expected Local on left + host %d on right, got left=%d right=%d",
+			host.ID, len(hostOnly.sftpWorkspace.panes[0].tabs), len(hostOnly.sftpWorkspace.panes[1].tabs))
 	}
 	for _, tab := range hostOnly.sftpWorkspace.allTabs() {
 		hostOnly.sftpWorkspace.removePaneTab(tab, true)
