@@ -6,36 +6,35 @@ import (
 	"motty/internal/sshconn"
 )
 
-// openHostSFTPWindow routes a Hosts-page "Files" action into the single pinned
-// top SFTP workspace tab. If the host is already open in either pane it focuses
-// that tab; otherwise it opens a new tab (reusing any live terminal connection
-// to that host when present, or dialing an owned SSH connection).
+// openHostSFTPWindow routes a Hosts-page "Files" action (or sftp:// link) into
+// the single SFTP workspace (in its detached window when already popped out or
+// configured for window mode, otherwise in the main window's pinned tab). If
+// the host is already open in either pane it focuses that tab; otherwise it
+// opens a new tab (reusing any live terminal connection to that host when
+// present, or dialing an owned SSH connection).
 func (state *State) openHostSFTPWindow(host Host) {
 	if !host.isSSH() || host.bootTerminal() || host.ID == localHostID || state.terminalOnly {
 		return
 	}
-	state.revealPinnedSFTPTab()
-	w := state.ensureSFTPWorkspaceInitialized()
+	useWindow := state.sftpWorkspaceDetached() || state.moduleDefaultDetached(moduleSFTPWorkspace)
+	w := state.ensureSFTPWorkspaceOnEntry(false)
 	state.clearBroadcast()
-	state.setActiveSection(sectionSFTP)
 	if host.ID != 0 {
 		if existing, side := w.findOpenTabForHost(host.ID, host.linkOrigin); existing != nil {
 			w.selectPaneTab(side, existing.id)
 			if existing.pendingConnect {
 				w.connectPendingTab(existing, false)
 			}
+			state.presentSFTPWorkspace(useWindow)
 			state.save()
-			if state.options.Invalidate != nil {
-				state.options.Invalidate()
-			}
+			w.invalidate()
 			return
 		}
 	}
 	side := w.targetSideForRemoteEntry()
 	w.openRemoteTabFromHost(side, host, "", true)
-	if state.options.Invalidate != nil {
-		state.options.Invalidate()
-	}
+	state.presentSFTPWorkspace(useWindow)
+	w.invalidate()
 }
 
 func (tab *sftpPaneTab) connect() {
