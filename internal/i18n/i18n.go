@@ -192,6 +192,7 @@ type Messages struct {
 	WorkspaceDraftEmptyPane               string
 	WorkspaceDraftMissingSession          string
 	WorkspaceDraftMissingHost             string
+	WorkspaceDraftDuplicateHost           string
 	WorkspaceLocalTerminalHint            string
 	WorkspaceDraftNameRequired            string
 	WorkspaceDraftLaunch                  string

@@ -326,6 +326,7 @@ var TraditionalMessages = Messages{
 	WorkspaceDraftEmptyPane:               "請先填入或關閉所有空窗格，再儲存工作區。",
 	WorkspaceDraftMissingSession:          "有窗格沒有執行中的工作階段，請重新開啟後再儲存工作區。",
 	WorkspaceDraftMissingHost:             "有窗格不是已儲存主機或本機終端機，無法寫入範本。",
+	WorkspaceDraftDuplicateHost:           "只有本機終端機和 SSH 主機可以重複新增至工作區。",
 	WorkspaceLocalTerminalHint:            "本機終端機 · 使用預設 Shell",
 	WorkspaceDraftNameRequired:            "請輸入範本名稱",
 	WorkspaceDraftLaunch:                  "開啟工作區",

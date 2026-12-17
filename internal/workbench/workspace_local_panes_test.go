@@ -3,6 +3,7 @@ package workbench
 import (
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	layoutcore "motty/internal/workspace"
@@ -62,7 +63,9 @@ func TestWorkspaceSaveOrdinaryTab(t *testing.T) {
 			t.Fatal("bind session")
 		}
 	}
-	if err := state.deck.SetLayout(tab, panes, layoutcore.LayoutSpec{Kind: layoutcore.LayoutMainBottom}); err != nil {
+	order := []layoutcore.PaneID{panes[0], panes[2], panes[1]}
+	spec := layoutcore.LayoutSpec{Kind: layoutcore.LayoutMainBottom}
+	if err := state.deck.SetLayout(tab, order, spec); err != nil {
 		t.Fatal(err)
 	}
 	state.newHostSession(state.hosts[0])
@@ -82,8 +85,12 @@ func TestWorkspaceSaveOrdinaryTab(t *testing.T) {
 		t.Fatalf("save failed: %q", state.workspaceSave.error)
 	}
 	saved := state.templates[0]
-	want := []string{workspaceLocalTerminalRef, state.hosts[1].CatalogID, workspaceLocalTerminalRef}
-	if !slices.Equal(saved.HostIDs, want) || !saved.Layout.Equal(state.workspaceLayoutSpec(tab)) {
+	want := []string{workspaceLocalTerminalRef, workspaceLocalTerminalRef, state.hosts[1].CatalogID}
+	expected, err := layoutcore.NewLayout([]layoutcore.SessionID{1, 2, 3}, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(saved.HostIDs, want) || !saved.Layout.Equal(expected.Spec()) {
 		t.Fatalf("saved wrong tab or layout: %+v", saved)
 	}
 	if state.deck.ActiveWorkspace() != active || state.workspaceManaged(tab) || state.activeSection != sectionTerminal || !state.tabBroadcasting(tab) {
@@ -120,13 +127,58 @@ func TestWorkspaceSaveRequiresReusableTab(t *testing.T) {
 		t.Fatal("offered to save a container shell as its host")
 	}
 	session.containerCommand = ""
+	state.applyTabRename(tab, strings.Repeat("测", maxWorkspaceTemplateNameRunes+1))
 	state.openWorkspaceSave(tab)
 	if state.modal != modalWorkspaceSave {
 		t.Fatal("cannot save a single SSH tab")
+	}
+	if state.workspaceSave.name.RuneCount() != maxWorkspaceTemplateNameRunes {
+		t.Fatal("the suggested template name must fit the name field")
 	}
 	state.hosts = nil
 	state.submitWorkspaceSave()
 	if len(state.templates) != 0 || state.workspaceSave.error != state.messages.WorkspaceDraftMissingHost {
 		t.Fatal("did not recheck the host before saving")
+	}
+}
+
+func TestWorkspaceSaveRejectsTypedTargetMatchingCatalogID(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	// A saved host keeps its original ID when its address changes.
+	state.hosts, state.nextHostID = decodeHosts(sampleHosts, nil, 1)
+	original := state.hosts[0]
+	changed := original
+	changed.Address = "moved.example.com"
+	changed.finish()
+	state.replaceHost(0, original, changed)
+	state.indexHosts()
+	state.connectParsedInNewTab(connection{target: target{host: original.Address, port: original.Port, user: original.User}})
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || session.HostID != 0 || session.host.CatalogID != changed.CatalogID {
+		t.Fatal("expected a typed target sharing the saved host's ID")
+	}
+	if state.canSaveWorkspace(state.deck.ActiveWorkspace()) {
+		t.Fatal("template would reopen the moved host instead of the typed target")
+	}
+}
+
+func TestWorkspaceSaveTemporaryWithTelnet(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.hosts[1].Protocol = protocolTelnet
+	tab, panes := createEmptyWorkspace(t, state, 2)
+	state.temporaryWorkspaceLayouts[tab] = DefaultWorkspaceLayout(2)
+	for i, pane := range panes {
+		if state.bindWorkspaceSession(tab, pane, state.hosts[i], "") == nil {
+			t.Fatal("bind session")
+		}
+	}
+	ids, _, err := state.workspaceSaveComposition(tab)
+	if err != nil || !slices.Equal(ids, hostCatalogIDs(state.hosts[:2])) {
+		t.Fatalf("temporary workspace: %v, %v", ids, err)
+	}
+	state.sessions[0].host = state.hosts[1]
+	state.sessions[0].HostID = state.hosts[1].ID
+	if _, _, err := state.workspaceSaveComposition(tab); err != ErrWorkspaceTemplateDupID {
+		t.Fatalf("duplicate Telnet host: %v", err)
 	}
 }

@@ -326,6 +326,7 @@ var ChineseMessages = Messages{
 	WorkspaceDraftEmptyPane:               "请先填充或关闭所有空窗格，再保存工作区。",
 	WorkspaceDraftMissingSession:          "有窗格没有运行中的会话，请重新打开后再保存工作区。",
 	WorkspaceDraftMissingHost:             "有窗格不是已保存主机或本机终端，无法写入模板。",
+	WorkspaceDraftDuplicateHost:           "只有本机终端和 SSH 主机可以重复添加到工作区。",
 	WorkspaceLocalTerminalHint:            "本地终端 · 使用默认 Shell",
 	WorkspaceDraftNameRequired:            "请输入模板名称",
 	WorkspaceDraftLaunch:                  "打开工作区",

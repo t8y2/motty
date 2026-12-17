@@ -3,6 +3,7 @@ package workbench
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	layoutcore "motty/internal/workspace"
@@ -54,7 +55,8 @@ func (state *State) openWorkspaceSave(workspace layoutcore.WorkspaceID) {
 	}
 	state.workspaceSave = workspaceSave{workspace: workspace, layout: state.workspaceLayoutSpec(workspace)}
 	state.workspaceSave.nameField.Bind(&state.workspaceSave.name)
-	state.workspaceSave.name.Insert(state.tabBaseLabel(state.workspaceTabs[index]))
+	name := state.tabBaseLabel(state.workspaceTabs[index])
+	state.workspaceSave.name.Insert(truncateRunes(name, maxWorkspaceTemplateNameRunes))
 	state.workspaceSave.name.SetSelection(text.Range{End: state.workspaceSave.name.RuneCount()})
 	state.modal = modalWorkspaceSave
 }
@@ -132,6 +134,8 @@ func (state *State) workspaceSaveCompositionError(err error) string {
 		return state.messages.WorkspaceDraftMissingSession
 	case errors.Is(err, ErrWorkspaceSaveMissingHost):
 		return state.messages.WorkspaceDraftMissingHost
+	case errors.Is(err, ErrWorkspaceTemplateDupID):
+		return state.messages.WorkspaceDraftDuplicateHost
 	default:
 		return state.messages.WorkspaceSaveFailed
 	}
@@ -153,6 +157,7 @@ func (state *State) workspaceSaveComposition(workspace layoutcore.WorkspaceID) (
 	if len(panes) == 0 || len(panes) > state.workspacePanes() {
 		return nil, nil, ErrWorkspaceTemplateHosts
 	}
+	_, temporary := state.temporaryWorkspaceLayouts[workspace]
 	hostIDs := make([]string, 0, len(panes))
 	commands := make([]WorkspaceCommand, 0, len(panes))
 	for _, pane := range panes {
@@ -163,13 +168,19 @@ func (state *State) workspaceSaveComposition(workspace layoutcore.WorkspaceID) (
 		if !ok {
 			return nil, nil, ErrWorkspaceSaveMissingSession
 		}
-		hostID := workspaceHostReference(session.host)
-		if session.containerCommand != "" || !workspaceHostRepeatable(session.host) {
+		if session.containerCommand != "" {
 			return nil, nil, ErrWorkspaceSaveMissingHost
 		}
-		if session.host.ID != localHostID {
-			if host, found := state.hostByCatalogID(hostID); !found || !workspaceHostEligible(host) {
+		hostID := session.savedCatalogID()
+		if session.host.ID == localHostID {
+			hostID = workspaceHostReference(session.host)
+		} else {
+			host, found := state.hostByCatalogID(hostID)
+			if !found || (!temporary && (!session.host.isSSH() || !workspaceHostEligible(host))) {
 				return nil, nil, ErrWorkspaceSaveMissingHost
+			}
+			if !workspaceHostRepeatable(host) && slices.Contains(hostIDs, hostID) {
+				return nil, nil, ErrWorkspaceTemplateDupID
 			}
 		}
 		hostIDs = append(hostIDs, hostID)
