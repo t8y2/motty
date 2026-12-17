@@ -587,7 +587,7 @@ func (state *State) previewSettingsResult(index int) {
 	previous := state.settingsScroll
 	if state.settingsCategory != entry.category || state.settingsSubTab() != entry.tab {
 		state.selectSettingsCategory(entry.category)
-		state.showSettingsTab(entry.tab)
+		state.previewSettingsTab(entry.tab)
 		state.settingsScroll = previous
 	}
 	view.jump = entry.anchor
@@ -612,7 +612,7 @@ func (state *State) openSettingsResult() {
 	entry := view.results[index]
 	state.clearSettingsSearch()
 	state.selectSettingsCategory(entry.category)
-	state.showSettingsTab(entry.tab)
+	state.selectSettingsTab(entry.tab)
 	// A setting with a demo opens with it playing: what the search found is
 	// shown, not only named. Any other result closes the demo that was open.
 	state.closeSettingsDemo()

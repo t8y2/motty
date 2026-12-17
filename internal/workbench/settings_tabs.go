@@ -181,9 +181,11 @@ func (state *State) settingsSubTab() settingsTab {
 	return state.settingsTabFor(state.settingsCategory)
 }
 
-// selectSettingsTab shows a sub-page of the shown category at its top and
-// remembers it for the next visit. It reports whether the sub-page changed.
-func (state *State) selectSettingsTab(tab settingsTab) bool {
+// previewSettingsTab shows a sub-page of the shown category without moving the
+// page (the search result places it) and without remembering it: browsing
+// search results must not change the saved choice. It reports whether the
+// shown sub-page changed.
+func (state *State) previewSettingsTab(tab settingsTab) bool {
 	category, ok := settingsTabCategory(tab)
 	if !ok || category != state.settingsCategory || state.settingsSubTab() == tab {
 		return false
@@ -191,30 +193,35 @@ func (state *State) selectSettingsTab(tab settingsTab) bool {
 	if state.settingsSubTabs == nil {
 		state.settingsSubTabs = map[settingsCategory]settingsTab{}
 	}
-	if state.settingsSubTabsSaved == nil {
-		state.settingsSubTabsSaved = map[settingsCategory]settingsTab{}
-	}
 	state.settingsSubTabs[category] = tab
-	state.settingsSubTabsSaved[category] = tab
 	state.settings.tabChoice = tab
 	state.settingsScroll = 0
 	state.closeSettingsDemo()
 	state.settings.pageMotion = gfx.Motion{}
 	state.schemeBrowserOpen = false
-	state.save()
 	return true
 }
 
-// showSettingsTab shows a sub-page of the shown category for a search result,
-// without moving the page: the result places it.
-func (state *State) showSettingsTab(tab settingsTab) {
-	if tab == settingsTabNone || state.settingsSubTab() == tab {
-		return
+// selectSettingsTab shows a sub-page of the shown category at its top and
+// remembers it for the next visit. It reports whether the shown sub-page
+// changed.
+func (state *State) selectSettingsTab(tab settingsTab) bool {
+	category, ok := settingsTabCategory(tab)
+	if !ok || category != state.settingsCategory {
+		return false
 	}
-	previous := state.settingsScroll
-	if state.selectSettingsTab(tab) {
-		state.settingsScroll = previous
+	changed := state.previewSettingsTab(tab)
+	tabs := settingsTabsOf(category)
+	saved, hasSaved := state.settingsSubTabsSaved[category]
+	upToDate := (hasSaved && saved == tab) || (!hasSaved && len(tabs) > 0 && tabs[0] == tab)
+	if !upToDate {
+		if state.settingsSubTabsSaved == nil {
+			state.settingsSubTabsSaved = map[settingsCategory]settingsTab{}
+		}
+		state.settingsSubTabsSaved[category] = tab
+		state.save()
 	}
+	return changed
 }
 
 // savedSettingsTabs is the sub-pages last chosen, by category, for the saved
