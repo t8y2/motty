@@ -13,26 +13,32 @@ import (
 	"motty/internal/vault"
 )
 
+const maxTriggerImportBytes = 2 << 20
+
 func (state *State) importTriggers() {
 	m := state.messages.Triggers
-	paths, err := state.options.OpenFiles(app.OpenFileOptions{Title: m.Import,
-		Filters: []app.FileFilter{{Name: "iTerm2 triggers", Pattern: "*.it2triggers"}, {Name: "JSON", Pattern: "*.json"}}})
-	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
-		return
-	}
-	if err != nil {
-		state.showActionFailure(m.Import, err, state.messages.ActionFeedback.FilePickerFailed)
-		return
-	}
-	data, tooLarge, err := readHighlightRules(paths[0])
-	if err != nil {
-		state.showFileReadFailure(m.Import, err, state.messages.ActionFeedback.ReadFailed)
-		return
-	}
-	if tooLarge {
-		state.showActionWarning(m.Import, state.messages.Tools.HighlightImportTooLarge)
-		return
-	}
+	state.pickFileContentLimited(app.OpenFileOptions{Title: m.Import,
+		Filters: []app.FileFilter{{Name: "iTerm2 triggers", Pattern: "*.it2triggers"}, {Name: "JSON", Pattern: "*.json"}}},
+		maxTriggerImportBytes, func(_ string, data []byte, tooLarge bool, err error) {
+			switch {
+			case errors.Is(err, app.ErrCanceled):
+				return
+			case isPickedFileReadError(err):
+				state.showFileReadFailure(m.Import, err, state.messages.ActionFeedback.ReadFailed)
+				return
+			case err != nil:
+				state.showActionFailure(m.Import, err, state.messages.ActionFeedback.FilePickerFailed)
+				return
+			case tooLarge:
+				state.showActionWarning(m.Import, state.messages.Tools.HighlightImportTooLarge)
+				return
+			}
+			state.importTriggerContent(data)
+		})
+}
+
+func (state *State) importTriggerContent(data []byte) {
+	m := state.messages.Triggers
 	entries, skipped, err := trigger.ParseFile(data)
 	if err != nil {
 		state.showActionWarning(m.Import, m.ImportInvalid)
@@ -99,18 +105,15 @@ func (state *State) exportTriggers() {
 		state.showFileSaveFailure(m.Export, err)
 		return
 	}
-	path, err := state.options.SaveFile(app.SaveFileOptions{Title: m.Export, SuggestedName: "motty.it2triggers", DefaultExtension: "it2triggers",
-		Filters: []app.FileFilter{{Name: "iTerm2 triggers", Pattern: "*.it2triggers"}}})
-	if errors.Is(err, app.ErrCanceled) || err == nil && path == "" {
-		return
-	}
-	if err != nil {
-		state.showActionFailure(m.Export, err, state.messages.ActionFeedback.FilePickerFailed)
-		return
-	}
-	if err := writePrivateAtomic(path, append(data, '\n')); err != nil {
-		state.showFileSaveFailure(m.Export, err)
-		return
-	}
-	state.showActionInfo(m.Export, fmt.Sprintf(m.ExportResultFmt, len(entries)))
+	state.saveFileContent(app.SaveFileOptions{Title: m.Export, SuggestedName: "motty.it2triggers", DefaultExtension: "it2triggers",
+		Filters: []app.FileFilter{{Name: "iTerm2 triggers", Pattern: "*.it2triggers"}}}, append(data, '\n'), func(name string, err error) {
+		if err != nil {
+			state.showFileSaveFailure(m.Export, err)
+			return
+		}
+		if name == "" {
+			return
+		}
+		state.showActionInfo(m.Export, fmt.Sprintf(m.ExportResultFmt, len(entries)))
+	})
 }
