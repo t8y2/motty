@@ -2771,8 +2771,12 @@ func (state *State) terminalText(sessionID uint32, event app.TextEvent) app.Text
 			(event.Kind == app.TextSetMarked && event.Text != "")) {
 		state.closeAutofillPick()
 	}
+	waitingPaste := t.pasteQueue.waitForPrompt
 	if event.Kind == app.TextInsert || event.Kind == app.TextPaste || (event.Kind == app.TextSetMarked && event.Text != "") {
 		t.pauseInitialization()
+		if waitingPaste {
+			state.cancelPasteQueue(t)
+		}
 	}
 	redraw := false
 	switch event.Kind {
@@ -2834,7 +2838,8 @@ func (state *State) terminalText(sessionID uint32, event app.TextEvent) app.Text
 		t.preedit = app.TextState{}
 	}
 	result := t.preedit
-	result.Redraw = redraw
+	// A program can read without echoing. Hide the stop button immediately.
+	result.Redraw = redraw || waitingPaste && !t.pasteQueue.active
 	return result
 }
 
