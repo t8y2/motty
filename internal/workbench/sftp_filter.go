@@ -62,7 +62,6 @@ func (folder *sftpFolder) filterInputEditor() *text.Editor {
 func (folder *sftpFolder) clearFilter() {
 	folder.setFilter("")
 	folder.filterPanelOpen = false
-	folder.filterExtCancel = false
 	folder.filterNotice = ""
 }
 
@@ -80,7 +79,6 @@ func (folder *sftpFolder) setFilter(query string) {
 // the query (#1827). The field stays where it was, empty.
 func (folder *sftpFolder) leaveFilter() {
 	folder.filterPanelOpen = false
-	folder.filterExtCancel = false
 	folder.filterNotice = ""
 	if folder.filterInputEditor().String() != "" {
 		folder.clearFilter()

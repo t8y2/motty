@@ -306,8 +306,8 @@ func (state *State) declareSFTPPanel() {
 		})
 		if folder.filterOpen {
 			// The filter, its quick conditions, and the switch into subfolders.
-			var optionsAnchor ui.Box
-			ui.Row().Height(32).Shrink(0).Gap(4).Items(ui.Center).MarginSides(5, 0, 4, 0).Children(func() {
+			var filterRow ui.Box
+			filterRow = ui.Row().Height(32).Shrink(0).Gap(4).Items(ui.Center).MarginSides(5, 0, 4, 0).Children(func() {
 				filter := state.declareSFTPFilterField(folder, hitSFTPFilter, func() {
 					state.clickSFTPFilter(view, hitSFTPFilterClear)
 				})
@@ -322,7 +322,7 @@ func (state *State) declareSFTPPanel() {
 					optionsHint = fmt.Sprintf("%s (%d)", optionsHint, count)
 					optionsStyle = iconButtonActive
 				}
-				optionsAnchor = icon(sftpButton, hitSFTPFilterOptions, iconSliders, optionsHint, false, optionsStyle)
+				icon(sftpButton, hitSFTPFilterOptions, iconSliders, optionsHint, false, optionsStyle)
 				if sftpSearchAvailable(view, local) {
 					style := iconButtonQuiet
 					if folder.deep {
@@ -331,8 +331,8 @@ func (state *State) declareSFTPPanel() {
 					icon(sftpButton, hitSFTPSearchToggle, iconFolderOpen, messages.Tools.FilesSearchSubfolders, false, style)
 				}
 			})
-			width := min(float32(360), max(float32(260), s.bounds.Width))
-			state.declareSFTPFilterPanel(view, folder, optionsAnchor, dockedSFTPFilterPanelIDs, width)
+			width := sftpFilterPanelWidth(s.bounds.Width)
+			state.declareSFTPFilterPanel(view, folder, filterRow, dockedSFTPFilterPanelIDs, width)
 		}
 		ui.Divider().Background(pal.line).MarginSides(2, 0, 3, 0)
 

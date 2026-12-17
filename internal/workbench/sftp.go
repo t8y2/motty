@@ -132,7 +132,6 @@ type sftpFolder struct {
 	filterQuery      sftpFilterQuery
 	filterNotice     string
 	filterPanelOpen  bool
-	filterExtCancel  bool
 	filterExtEditor  text.Editor
 	filterExtInput   app.TextInput
 	filterExtUI      ui.Field
@@ -4135,11 +4134,6 @@ func (state *State) sftpKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		}
 		return gfx.EventResult{}, false
 	}
-	if event.Key == gfx.KeyEscape && event.Target == hitSFTPFilterExt {
-		if active := view.active(); active.filterPanelOpen {
-			active.filterExtCancel = true
-		}
-	}
 	// A terminal keeps its own keys: an open editor or panel is no reason to take
 	// Escape away from the shell the user is typing into.
 	if state.terminalSession(event.Target) != nil || state.terminalPageSession(event.Target) != nil {
@@ -4151,6 +4145,12 @@ func (state *State) sftpKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 			return gfx.EventResult{Handled: true, Repaint: true}, true
 		}
 		return gfx.EventResult{}, false
+	}
+	if event.Key == gfx.KeyEscape {
+		if folder := view.active(); folder.filterPanelOpen {
+			state.dismissSFTPFilterPanel(view, folder, true)
+			return gfx.EventResult{Handled: true, Repaint: true, Focus: hitSFTPFilterOptions, FocusVisible: true}, true
+		}
 	}
 	switch event.Key {
 	case gfx.KeyEscape:

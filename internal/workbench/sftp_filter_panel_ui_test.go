@@ -252,6 +252,7 @@ func TestSFTPFilterOptionsUI(t *testing.T) {
 		t.Fatal("sliders button did not open quick panel")
 	}
 	canvas = paintFilterTestCanvas(state, 1400, 900)
+	panelBounds := state.chrome.sftpPanel.bounds
 	m := state.messages.Tools
 	checks := []struct {
 		id    gfx.ID
@@ -280,6 +281,9 @@ func TestSFTPFilterOptionsUI(t *testing.T) {
 		}
 		if hit.Bounds.X < 0 || hit.Bounds.Y < 0 || hit.Bounds.X+hit.Bounds.Width > 1400 || hit.Bounds.Y+hit.Bounds.Height > 900 {
 			t.Errorf("panel control %q outside window: %+v", check.label, hit.Bounds)
+		}
+		if panelBounds.Width > 0 && (hit.Bounds.X < panelBounds.X-1 || hit.Bounds.X+hit.Bounds.Width > panelBounds.X+panelBounds.Width+1) {
+			t.Errorf("panel control %q outside docked file panel %+v: %+v", check.label, panelBounds, hit.Bounds)
 		}
 	}
 	extHit, ok := hitByID(canvas, hitSFTPFilterExt)
@@ -410,5 +414,170 @@ func TestSFTPFilterDetachedWindowPanel(t *testing.T) {
 	}
 	if input := w.textInput(app.TextInputContext{ID: sftpWindowFilterExt[0]}); input == nil || input.Editor != &local.filterExtEditor {
 		t.Fatalf("local extension input = %+v", input)
+	}
+}
+
+func TestSFTPFilterPopoverOverlongDraftKeepsPanelAndAbortsAction(t *testing.T) {
+	for _, action := range []string{"blur", "size", "kind", "type", "age", "today"} {
+		state, view, folder := newFilterTestState(t, panelTestEntries(), true)
+		base := strings.Repeat("a", 230) + " size:>=1MB"
+		setPanelTestFilter(state, view, folder, base)
+		state.toggleSFTPFilterPanel(view, folder)
+		if got := folder.filterInputEditor().String(); got != base {
+			t.Fatalf("%s: fixture query = %q", action, got)
+		}
+		setExtDraft(folder, "abcdefghijklmnop")
+		beforeRows := sftpRowLabels(folder.rows)
+		switch action {
+		case "blur":
+			state.dismissSFTPFilterPanel(view, folder, false)
+		case "size":
+			state.clickSFTPFilter(view, hitSFTPFilterSizePreset.At(sizePresetIndex(sftpSizeGE, 1<<20)))
+		case "kind":
+			state.clickSFTPFilter(view, hitSFTPFilterKind.At(0))
+		case "type":
+			state.clickSFTPFilter(view, hitSFTPFilterType.At(0))
+		case "age":
+			state.clickSFTPFilter(view, hitSFTPFilterAgePreset.At(0))
+		case "today":
+			state.clickSFTPFilter(view, hitSFTPFilterTodayPreset)
+		}
+		if !folder.filterPanelOpen || folder.filterNotice != state.messages.Tools.FilesFilterTooLong {
+			t.Fatalf("%s: overlong draft was not kept open with notice: open=%v notice=%q", action, folder.filterPanelOpen, folder.filterNotice)
+		}
+		if got := folder.filterExtEditor.String(); got != "abcdefghijklmnop" {
+			t.Fatalf("%s: overlong draft changed to %q", action, got)
+		}
+		if got := folder.filterInputEditor().String(); got != base {
+			t.Fatalf("%s: overlong draft action changed query to %q", action, got)
+		}
+		if got := sftpRowLabels(folder.rows); strings.Join(got, "|") != strings.Join(beforeRows, "|") {
+			t.Fatalf("%s: overlong draft action changed rows from %v to %v", action, beforeRows, got)
+		}
+	}
+}
+
+func TestSFTPFilterPopoverWidthShrinksWithPane(t *testing.T) {
+	for _, test := range []struct{ bounds, wantMax float32 }{{1400, 360}, {420, 360}, {240, 228}, {200, 188}, {160, 148}} {
+		got := sftpFilterPanelWidth(test.bounds)
+		if got <= 0 || got > test.bounds || got > test.wantMax || got > 360 {
+			t.Errorf("sftpFilterPanelWidth(%v) = %v, want positive, <= bounds and <= %v", test.bounds, got, test.wantMax)
+		}
+	}
+}
+
+func TestSFTPFilterPopoverEscapeDockedOnly(t *testing.T) {
+	for _, target := range []string{"ext", "kind"} {
+		t.Run(target, func(t *testing.T) {
+			state, session, _, _ := openTestSFTP(t)
+			view := session.files
+			folder := &view.sftpFolder
+			state.Click(hitSFTPFilterToggle)
+			state.Click(hitSFTPFilterOptions)
+			if !folder.filterPanelOpen || !folder.filterOpen {
+				t.Fatal("fixture did not open filter and popover")
+			}
+			setExtDraft(folder, "log")
+			eventTarget := hitSFTPFilterExt
+			if target == "kind" {
+				eventTarget = hitSFTPFilterKind.At(0)
+			}
+			result, handled := state.sftpKey(gfx.KeyEvent{Target: eventTarget, Key: gfx.KeyEscape})
+			if !handled || !result.Handled || !result.Repaint {
+				t.Fatalf("Escape was not handled by the popover: result=%+v handled=%v", result, handled)
+			}
+			if folder.filterPanelOpen {
+				t.Fatal("Escape left the quick popover open")
+			}
+			if !folder.filterOpen || session.files != view {
+				t.Fatalf("Escape also closed the files filter/panel: filterOpen=%v viewAlive=%v", folder.filterOpen, session.files == view)
+			}
+			if got := folder.filterExtEditor.String(); got != "" {
+				t.Fatalf("Escape did not discard the extension draft: %q", got)
+			}
+			if got := folder.filterInputEditor().String(); got != "" {
+				t.Fatalf("Escape changed the effective query: %q", got)
+			}
+		})
+	}
+}
+
+func newDetachedFilterTest(t *testing.T) (*State, *sftpWindow, *sftpView) {
+	t.Helper()
+	state, session, _, _ := openTestSFTP(t)
+	view := session.files
+	w := newTestSFTPWindowStub(state, *session, view)
+	state.sftpWorkspace = w
+	state.sftpWorkspaceInitialized = true
+	localView := w.testLocalView()
+	if localView == nil {
+		t.Fatal("stub has no local view")
+	}
+	localView.local = true
+	localView.lfolder.allRows = prepareSFTPRows(nil, []sftpclient.Entry{
+		{Name: "local.txt", Size: 10, Mode: 0o644, ModTime: time.Now()},
+		{Name: "local.zip", Size: 2 << 20, Mode: 0o644, ModTime: time.Now()},
+	})
+	localView.lfolder.rows = append([]sftpRow(nil), localView.lfolder.allRows...)
+	view.local = false
+	view.sftpFolder.allRows = prepareSFTPRows(nil, []sftpclient.Entry{
+		{Name: "remote.txt", Size: 10, Mode: 0o644, ModTime: time.Now()},
+		{Name: "remote.zip", Size: 2 << 20, Mode: 0o644, ModTime: time.Now()},
+	})
+	view.sftpFolder.rows = append([]sftpRow(nil), view.sftpFolder.allRows...)
+	view.sftpFolder.filterOpen = true
+	w.activeSide = 1
+	return state, w, view
+}
+
+func TestSFTPFilterPopoverEscapeWindowOnly(t *testing.T) {
+	_, w, view := newDetachedFilterTest(t)
+	folder := &view.sftpFolder
+	w.click(sftpWindowFilterOptions[1])
+	if !folder.filterPanelOpen {
+		t.Fatal("fixture did not open detached popover")
+	}
+	setExtDraft(folder, "log")
+	result := w.key(gfx.KeyEvent{Target: sftpWindowFilterExt[1], Key: gfx.KeyEscape})
+	if !result.Handled || !result.Repaint {
+		t.Fatalf("Escape was not handled by detached popover: %+v", result)
+	}
+	if folder.filterPanelOpen {
+		t.Fatal("Escape left detached popover open")
+	}
+	if !folder.filterOpen {
+		t.Fatal("Escape closed the detached filter row")
+	}
+	if got := folder.filterExtEditor.String(); got != "" {
+		t.Fatalf("Escape did not discard detached draft: %q", got)
+	}
+	if got := folder.filterInputEditor().String(); got != "" {
+		t.Fatalf("Escape changed detached query: %q", got)
+	}
+}
+
+func TestSFTPFilterPopoverNarrowDetachedPaint(t *testing.T) {
+	_, w, view := newDetachedFilterTest(t)
+	w.click(sftpWindowFilterOptions[1])
+	if !view.sftpFolder.filterPanelOpen {
+		t.Fatal("fixture did not open detached popover")
+	}
+	var canvas gfx.Canvas
+	w.paint(&canvas, gfx.Size{Width: 460, Height: 900})
+	for index := range sftpFilterTypePresets {
+		hit, ok := hitByID(&canvas, sftpWindowFilterType[1].At(index))
+		if !ok {
+			t.Fatalf("narrow popover missing type %d", index)
+		}
+		b := hit.Bounds
+		if b.X < 0 || b.Y < 0 || b.X+b.Width > 460 || b.Y+b.Height > 900 {
+			t.Fatalf("narrow popover type %d outside window: %+v", index, b)
+		}
+		// The right pane starts at the split; controls of its popover must not
+		// intrude into the left pane.
+		paneLeft := float32(230)
+		if b.X < paneLeft-3 {
+			t.Fatalf("right pane popover type %d crosses into left pane: %+v", index, b)
+		}
 	}
 }

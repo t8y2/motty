@@ -17,12 +17,12 @@ func (state *State) declareSFTPFilterPanel(view *sftpView, folder *sftpFolder, a
 	open := true
 	dismissed := ui.Popover(anchor, &open, ui.PopoverSpec{
 		Scope: ids.dismiss, DismissID: ids.dismiss, ConsumeOutsidePress: true,
-		Align: ui.End, Offset: 6, Width: width, Title: state.messages.Tools.FilesFilterTitle,
+		Align: ui.Start, Offset: 6, Width: width, Title: state.messages.Tools.FilesFilterTitle,
 	}, func() {
 		state.declareSFTPFilterPanelBody(view, folder, ids)
 	})
 	if dismissed || !open {
-		state.dismissSFTPFilterPanel(view, folder, folder.filterExtCancel)
+		state.dismissSFTPFilterPanel(view, folder, false)
 	}
 }
 

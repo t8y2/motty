@@ -228,7 +228,6 @@ func (state *State) toggleSFTPFilterPanel(view *sftpView, folder *sftpFolder) {
 	}
 	folder.filterPanelOpen = true
 	folder.filterNotice = ""
-	folder.filterExtCancel = false
 	state.resetSFTPFilterExtDraft(folder)
 }
 
@@ -244,13 +243,16 @@ func (state *State) dismissSFTPFilterPanel(view *sftpView, folder *sftpFolder, c
 	} else if folder.filterErr == nil && folder.filterExtEditor.String() != filterCommittedExtDisplay(folder) {
 		draft := folder.filterExtEditor.String()
 		if _, err := parseSFTPFilterExtDraft(draft); err == nil {
-			state.commitSFTPFilterExtDraft(view, folder)
+			if !state.commitSFTPFilterExtDraft(view, folder) {
+				// A valid draft that would exceed the query limit keeps the
+				// popover, draft and notice on screen so it can be shortened.
+				return
+			}
 		} else {
 			state.discardSFTPFilterExtDraft(folder)
 		}
 	}
 	folder.filterPanelOpen = false
-	folder.filterExtCancel = false
 }
 
 func (state *State) applySFTPFilterQuery(view *sftpView, folder *sftpFolder, query sftpFilterQuery) bool {
@@ -290,16 +292,16 @@ func (state *State) commitSFTPFilterExtDraft(view *sftpView, folder *sftpFolder)
 
 // settleSFTPFilterExtDraft applies a changed valid draft before another quick
 // control acts, and drops an invalid one. An unchanged draft is left alone.
-func (state *State) settleSFTPFilterExtDraft(view *sftpView, folder *sftpFolder) {
+func (state *State) settleSFTPFilterExtDraft(view *sftpView, folder *sftpFolder) bool {
 	if folder.filterErr != nil || folder.filterExtEditor.String() == filterCommittedExtDisplay(folder) {
-		return
+		return true
 	}
 	draft := folder.filterExtEditor.String()
 	if _, err := parseSFTPFilterExtDraft(draft); err == nil {
-		state.commitSFTPFilterExtDraft(view, folder)
-	} else {
-		state.discardSFTPFilterExtDraft(folder)
+		return state.commitSFTPFilterExtDraft(view, folder)
 	}
+	state.discardSFTPFilterExtDraft(folder)
+	return true
 }
 
 func resetSFTPFilterQuery(raw string) sftpFilterQuery {
@@ -345,7 +347,9 @@ func (state *State) clickSFTPFilterPanel(view *sftpView, folder *sftpFolder, id 
 	if folder.filterErr != nil {
 		return true
 	}
-	state.settleSFTPFilterExtDraft(view, folder)
+	if !state.settleSFTPFilterExtDraft(view, folder) {
+		return true
+	}
 	for index, kind := range sftpFilterKindPresets {
 		if id == ids.kinds.At(index) {
 			return state.applySFTPFilterQuery(view, folder, folder.filterQuery.toggleKind(kind))
@@ -370,4 +374,11 @@ func (state *State) clickSFTPFilterPanel(view *sftpView, folder *sftpFolder, id 
 		return state.applySFTPFilterQuery(view, folder, folder.filterQuery.toggleTodayPreset(time.Now().Format("2006-01-02")))
 	}
 	return false
+}
+
+// sftpFilterPanelWidth keeps the popover inside its file panel or split pane.
+// Wide panels get a comfortable fixed width; narrow ones give up the margin so
+// the chips wrap instead of spilling over the terminal or neighbouring pane.
+func sftpFilterPanelWidth(bounds float32) float32 {
+	return min(float32(360), max(bounds-12, float32(1)))
 }

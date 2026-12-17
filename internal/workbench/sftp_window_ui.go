@@ -703,22 +703,25 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 				icon(sftpPanePlacesStar[side], star, hint, starDisabled, iconButtonQuiet)
 			})
 			if folder.filterOpen {
-				filter := w.owner.declareSFTPFilterField(folder, sftpWindowFilter[side], func() {
-					w.clickFilterControl(sftpWindowFilterClear[side])
+				var filterRow ui.Box
+				filterRow = ui.Row().Height(32).Gap(2).Items(ui.Center).Children(func() {
+					filter := w.owner.declareSFTPFilterField(folder, sftpWindowFilter[side], func() {
+						w.clickFilterControl(sftpWindowFilterClear[side])
+					})
+					s.filter = filter.Height(32).Shrink(0)
+					if filter.Changed() {
+						w.applyFolderFilter(side)
+					}
+					optionsHint := m.Tools.FilesFilterOptions
+					optionsStyle := iconButtonQuiet
+					if count := folder.filterQuery.advancedGroupCount(); count > 0 && folder.filterErr == nil {
+						optionsHint = fmt.Sprintf("%s (%d)", optionsHint, count)
+						optionsStyle = iconButtonActive
+					}
+					icon(sftpWindowFilterOptions[side], iconSliders, optionsHint, false, optionsStyle)
 				})
-				s.filter = filter.Height(32).Shrink(0)
-				if filter.Changed() {
-					w.applyFolderFilter(side)
-				}
-				optionsHint := m.Tools.FilesFilterOptions
-				optionsStyle := iconButtonQuiet
-				if count := folder.filterQuery.advancedGroupCount(); count > 0 && folder.filterErr == nil {
-					optionsHint = fmt.Sprintf("%s (%d)", optionsHint, count)
-					optionsStyle = iconButtonActive
-				}
-				optionsAnchor := icon(sftpWindowFilterOptions[side], iconSliders, optionsHint, false, optionsStyle)
-				width := min(float32(360), max(float32(260), bounds.Width))
-				w.owner.declareSFTPFilterPanel(tab.view, folder, optionsAnchor, sftpWindowFilterPanelIDsFor(side), width)
+				width := sftpFilterPanelWidth(bounds.Width)
+				w.owner.declareSFTPFilterPanel(tab.view, folder, filterRow, sftpWindowFilterPanelIDsFor(side), width)
 			}
 			if local {
 				w.owner.declareLocalCoverage(folder, sftpWindowCoverage[side])

@@ -1188,11 +1188,15 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 		}
 	}
 	if event.Key == gfx.KeyEscape {
-		for side, id := range sftpWindowFilterExt {
-			if event.Target == id {
-				if tab := w.visibleTabOn(side); tab != nil && tab.view != nil {
-					tab.folder().filterExtCancel = true
-				}
+		for _, side := range []int{w.activeSide, 1 - w.activeSide} {
+			tab := w.visibleTabOn(side)
+			if tab == nil || tab.view == nil {
+				continue
+			}
+			folder := tab.folder()
+			if folder.filterPanelOpen {
+				w.owner.dismissSFTPFilterPanel(tab.view, folder, true)
+				return gfx.EventResult{Handled: true, Repaint: true, Focus: sftpWindowFilterOptions[side], FocusVisible: true}
 			}
 		}
 		if w.headerMenuOpen() {
