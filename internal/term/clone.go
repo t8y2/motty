@@ -54,6 +54,7 @@ func (t *Terminal) Clone() *Terminal {
 	clone.scrollbackClearedFn = nil
 	clone.clock = nil
 	clone.images = nil
+	clone.itermFile = nil
 	clone.kitty = nil
 	clone.imageOps = nil
 	clone.imageBytes = 0
