@@ -1048,9 +1048,16 @@ var tearOffCorners = func() [4]gfx.Path {
 // own ground. Only the bar starts a drag; the terminal below it keeps selecting
 // text.
 func (state *State) paneBarAt(event gfx.PointerEvent) (layoutcore.PaneID, *Session, bool) {
-	if (state.deck.PaneMaximized(state.deck.ActiveWorkspace()) && event.ClickCount != 2) || state.modal != modalNone || state.activeSection != sectionTerminal ||
-		(event.Button != gfx.PointerButtonPrimary && event.Button != gfx.PointerButtonNone) ||
-		event.Target.Scope() != hitPaneActivateList {
+	if (state.deck.PaneMaximized(state.deck.ActiveWorkspace()) && event.ClickCount != 2) ||
+		(event.Button != gfx.PointerButtonPrimary && event.Button != gfx.PointerButtonNone) {
+		return 0, nil, false
+	}
+	return state.paneBarUnder(event)
+}
+
+// paneBarUnder finds the pane whose bar event is over, whatever the button.
+func (state *State) paneBarUnder(event gfx.PointerEvent) (layoutcore.PaneID, *Session, bool) {
+	if state.modal != modalNone || state.activeSection != sectionTerminal || event.Target.Scope() != hitPaneActivateList {
 		return 0, nil, false
 	}
 	state.refreshWorkspaceViews()
