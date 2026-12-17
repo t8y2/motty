@@ -12,8 +12,6 @@ const (
 	pasteLineGap            = defaultPasteLineDelayMS * time.Millisecond
 )
 
-// Timed pastes request a frame for the next deadline. Waiting for a prompt
-// needs no timer: shell output already wakes the workbench.
 type pasteOptions struct {
 	// submitLast says whether the last line is submitted too; a paste always
 	// submits it, a snippet leaves that to its Run setting.
@@ -23,11 +21,12 @@ type pasteOptions struct {
 }
 
 type terminalPasteQueue struct {
+	active  bool
+	writing bool // the queue itself is writing; user input cancellation must not stop it
+	token   string
+	lines   []string
+
 	pasteOptions
-	active   bool
-	writing  bool // the queue itself is writing; user input cancellation must not stop it
-	token    string
-	lines    []string
 	next     int
 	due      time.Duration
 	inputSeq uint64 // other input, including assistant input, invalidates a prompt wait
@@ -59,9 +58,11 @@ func (state *State) startPasteQueue(session *Session, lines []string, options pa
 	return state.sendPasteLine(session, 0)
 }
 
-func (q *terminalPasteQueue) input() []byte {
-	line := q.lines[q.next]
-	if q.next < len(q.lines)-1 || q.submitLast {
+// input is what line index sends: the line, and its Enter unless it is the last
+// line of a queue that does not submit it.
+func (q *terminalPasteQueue) input(index int) []byte {
+	line := q.lines[index]
+	if index < len(q.lines)-1 || q.submitLast {
 		return []byte(line + "\r")
 	}
 	return []byte(line)
@@ -74,11 +75,11 @@ func (state *State) advancePasteQueue(session *Session, now time.Duration) {
 	if t == nil || !t.pasteQueue.active {
 		return
 	}
-	q := &t.pasteQueue
-	if t.shell == nil || t.ended || t.folderToken != q.token {
+	if t.shell == nil || t.ended || t.folderToken != t.pasteQueue.token || t.pasteQueue.next >= len(t.pasteQueue.lines) {
 		state.cancelPasteQueue(t)
 		return
 	}
+	q := &t.pasteQueue
 	if q.waitForPrompt {
 		if !state.canWaitForPastePrompt(session) || t.execInputSeq != q.inputSeq {
 			state.failPasteQueue(t)
@@ -96,7 +97,7 @@ func (state *State) advancePasteQueue(session *Session, now time.Duration) {
 func (state *State) sendPasteLine(session *Session, now time.Duration) bool {
 	t := session.term
 	q := &t.pasteQueue
-	input := q.input()
+	input := q.input(q.next)
 	q.writing = true
 	var accepted bool
 	if q.waitForPrompt {
@@ -160,7 +161,8 @@ func (state *State) cancelAllPasteQueues() {
 	}
 }
 
-// requestPasteFrames asks for one frame per timed queue.
+// requestPasteFrames asks for one frame per waiting queue. An empty queue asks
+// for nothing, so an idle window still schedules no frames.
 func (state *State) requestPasteFrames(canvas *gfx.Canvas) {
 	now := state.now()
 	for index := range state.sessions {

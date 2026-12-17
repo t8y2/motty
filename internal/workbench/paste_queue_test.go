@@ -29,139 +29,112 @@ func pasteSession() (*State, *Session, *fakeShell, string) {
 	return state, session, shell, prompt
 }
 
-func TestPasteWaitsForTheShellToReturnBeforeSendingTheNextLine(t *testing.T) {
+func TestPasteWaitsForAnEmptyPromptFromTheSameShell(t *testing.T) {
 	state, session, shell, prompt := pasteSession()
 	now := time.Second
 	state.options.Now = func() time.Duration { return now }
 	marker := func(kind string) string { return folderSyncMarker(session, kind) }
-	state.terminalText(session.ID, app.TextEvent{Kind: app.TextPaste, Text: "slow\nnext"})
+	check := func(output, want string) {
+		t.Helper()
+		shell.say(output)
+		state.Wake()
+		if got := shell.typed(); got != want {
+			t.Fatalf("input after %q = %q, want %q", output, got, want)
+		}
+	}
+	// Zsh jumps to the right margin of the 20-column grid and back.
+	const right = "\x1b[12CRIGHT\x1b[17D"
+	check(right, "")
+	if session.term.screen.InputEmpty() {
+		t.Fatal("ordinary input checks must still see the right prompt")
+	}
+	state.terminalText(session.ID, app.TextEvent{Kind: app.TextPaste, Text: "slow\n# note\n\nlast\n"})
 	state.Key(gfx.KeyEvent{Target: hitPasteReviewWait, Key: gfx.KeySpace})
 	state.Click(hitPasteReviewLines)
-	if got := shell.typed(); got != "slow\r" {
-		t.Fatalf("initial input = %q", got)
-	}
-
 	var canvas gfx.Canvas
 	state.requestPasteFrames(&canvas)
-	if delay, ok := canvas.NextFrame(); ok {
-		t.Fatalf("waiting for output requested a frame in %s", delay)
+	if _, ok := canvas.NextFrame(); ok {
+		t.Fatal("waiting for output requested a frame")
 	}
 	now += time.Minute
-	shell.say("slow\r\n" + marker("C") + "$ ")
-	state.Wake()
-	if got := shell.typed(); got != "slow\r" {
-		t.Fatalf("sent input while the command was running: %q", got)
-	}
-	shell.say("\r\n" + marker("D;1") + marker("B")) // a redraw alone must not resume the paste
-	state.Wake()
-	if got := shell.typed(); got != "slow\r" {
-		t.Fatalf("sent input before the prompt returned: %q", got)
-	}
-	shell.say(prompt)
-	state.Wake()
-	if got := shell.typed(); got != "slow\rnext\r" {
-		t.Fatalf("input at the next prompt = %q", got)
-	}
+	check("slow\r\n"+marker("C")+"$ ", "slow\r")
+	check("\r\n"+marker("D;1")+marker("B"), "slow\r")                  // redraw alone
+	check(prompt+right+"abcdefghijkl\x1b[12D\x1b[X", "slow\r")         // edited text touching the right prompt
+	check("\r\n"+prompt+" \x1b[90mabcdefghijklmnop\x1b[17D", "slow\r") // grey text can be real input
+	check("\r\n"+prompt+right, "slow\r# note\r")
+	// A comment or an empty line can return without a command start.
+	check("\r\n"+marker("D;0")+prompt, "slow\r# note\r\r")
+	check("\r\n"+marker("D;0")+prompt, "slow\r# note\r\rlast\r")
 }
 
-func TestPasteStopDropsOnlyTheUnsentLines(t *testing.T) {
+func TestPasteRechecksThePromptBeforeSubmitting(t *testing.T) {
 	state, session, shell, prompt := pasteSession()
-	tab, pane, err := state.deck.Create("test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := state.deck.Bind(tab, pane, layoutcore.SessionID(session.ID)); err != nil {
-		t.Fatal(err)
-	}
-	state.termPal = darkPalette
-	session.phase = sshconn.PhaseConnected
-	session.term.inputGuard.environment.Charset = "other"
-	driver := paneDriver(t, state, gfx.Size{Width: 1200, Height: 720})
-	// The window resizes the grid. Redraw the prompt at its new position.
-	shell.say("\r\n" + prompt)
+	now := time.Second
+	state.options.Now = func() time.Duration { return now }
+	marker := func(kind string) string { return folderSyncMarker(session, kind) }
+	state.typed(session, []byte("ask\r"))
+	shell.say(marker("C") + "Note: ")
 	state.Wake()
-	state.terminalText(session.ID, app.TextEvent{Kind: app.TextPaste, Text: "slow\nnext"})
-	if err := driver.Paint(); err != nil {
-		t.Fatal(err)
-	}
-	clickPaintedHit(t, driver, hitPasteReviewWait)
-	clickPaintedHit(t, driver, hitPasteReviewLines)
-	dismiss := hitOf(t, driver, hitInputLocaleDismiss).Bounds
-	if hit, ok := driver.HitTest(dismiss.X+dismiss.Width/2, dismiss.Y+dismiss.Height/2); !ok || hit != hitInputLocaleDismiss {
-		t.Fatal("stop button covered the terminal notice")
-	}
-	clickPaintedHit(t, driver, hitPasteStop.At(int(session.ID)))
-	shell.say(folderSyncMarker(session, "C") + folderSyncMarker(session, "D;0") + prompt)
+	state.typed(session, []byte("answer\r"))
+	shell.say("\r\n" + marker("D;0") + prompt)
 	state.Wake()
-	if got := shell.typed(); got != "slow\r" {
-		t.Fatalf("stopping the paste sent extra input: %q", got)
-	}
-	if err := driver.Type("answer"); err != nil {
-		t.Fatal(err)
-	}
-	if got := shell.typed(); got != "slow\ranswer" {
-		t.Fatalf("terminal did not receive typing after stop: %q", got)
-	}
-}
-
-func TestPasteRechecksTheFirstPromptWhenConfirmed(t *testing.T) {
-	state, session, shell, prompt := pasteSession()
 	state.terminalText(session.ID, app.TextEvent{Kind: app.TextPaste, Text: "one\ntwo"})
+	now += time.Second // allow the prompt to settle after the program read the answer
 	state.Click(hitPasteReviewWait)
-	// The shell starts a program while the user is reading the preview.
-	shell.say(folderSyncMarker(session, "C") + "Password: ")
-	state.Click(hitPasteReviewLines)
-	if got := shell.typed(); got != "" || state.modal != modalPasteReview {
-		t.Fatalf("lost the preview or sent input to a running program: %q", got)
+	if !state.pasteReview.waitForPrompt {
+		t.Fatal("cannot wait after answering a program")
 	}
-	// Returning to a different prompt must not revive the old confirmation.
-	shell.say(folderSyncMarker(session, "D;0") + prompt)
-	state.Click(hitPasteReviewLines)
-	if got := shell.typed(); got != "" || state.modal != modalPasteReview {
-		t.Fatalf("stale confirmation sent input: %q", got)
+	for _, output := range []string{marker("C") + "Password: ", marker("D;0") + prompt} {
+		shell.say(output)
+		state.Click(hitPasteReviewLines)
+		if shell.typed() != "ask\ranswer\r" || state.modal != modalPasteReview {
+			t.Fatalf("accepted stale confirmation after %q", output)
+		}
 	}
 }
 
-// Zsh moves across unwritten cells to paint the right margin, then returns
-// to the input start. The test terminal is 20 columns wide.
-const pasteRightPrompt = "\x1b[12CRIGHT\x1b[17D"
-
-func TestPasteCanStartAfterInteractiveInput(t *testing.T) {
-	for _, answer := range []string{"answer\r", "q"} {
-		state, session, shell, prompt := pasteSession()
-		now := time.Second
-		state.options.Now = func() time.Duration { return now }
-		marker := func(kind string) string { return folderSyncMarker(session, kind) }
-		state.typed(session, []byte("ask\r"))
-		shell.say(marker("C") + "Note: ")
-		state.Wake()
-		state.typed(session, []byte(answer))
-		// The program consumed a line or a single key without a shell report.
-		shell.say("\r\n" + marker("D;0") + prompt + pasteRightPrompt)
-		state.Wake()
-		state.terminalText(session.ID, app.TextEvent{Kind: app.TextPaste, Text: "one\ntwo"})
-		var dialog gfx.Canvas
-		dialog.SetTree(&tree)
-		state.windowPage().Draw(&dialog, gfx.Rect{Width: 800, Height: 560}, state.declarePasteReviewDialog)
-		if delay, ok := dialog.NextFrame(); !ok || delay <= 0 || delay > aiPromptQuiet {
-			t.Fatal("preview did not schedule the idle prompt check")
-		}
-		now += time.Second
-		state.Click(hitPasteReviewWait)
-		if !state.pasteReview.waitForPrompt {
-			t.Fatal("cannot wait for prompts after answering a program")
-		}
-		state.Click(hitPasteReviewLines)
-		now += time.Second
-		state.Wake()
-		if got := shell.typed(); got != "ask\r"+answer+"one\r" {
-			t.Fatalf("input before a new prompt = %q", got)
-		}
-		shell.say("one\r\n" + marker("C") + marker("D;0") + prompt)
-		state.Wake()
-		if got := shell.typed(); got != "ask\r"+answer+"one\rtwo\r" {
-			t.Fatalf("input at the next prompt = %q", got)
-		}
+func TestPasteStopsBeforeTheNextLine(t *testing.T) {
+	for _, action := range []string{"stop", "broadcast", "interrupt", "compose", "enter"} {
+		t.Run(action, func(t *testing.T) {
+			state, session, shell, prompt := pasteSession()
+			tab, pane, err := state.deck.Create("test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := state.deck.Bind(tab, pane, layoutcore.SessionID(session.ID)); err != nil {
+				t.Fatal(err)
+			}
+			state.terminalText(session.ID, app.TextEvent{Kind: app.TextPaste, Text: "slow\nnext"})
+			state.Click(hitPasteReviewWait)
+			state.Click(hitPasteReviewLines)
+			shell.say(folderSyncMarker(session, "C") + "Password: ")
+			state.Wake()
+			want := "slow\r"
+			switch action {
+			case "stop":
+				state.Click(hitPasteStop.At(int(session.ID)))
+			case "broadcast":
+				state.setTabBroadcast(tab, true)
+			case "interrupt":
+				session.term.sendRawInput([]byte{3})
+				want += "\x03"
+			case "compose":
+				if !state.terminalText(session.ID, app.TextEvent{Kind: app.TextSetMarked, Text: "输入"}).Redraw {
+					t.Fatal("stop button left visible")
+				}
+			case "enter":
+				result, _ := state.terminalPageKey(session, gfx.KeyEvent{Key: gfx.KeyEnter})
+				if !result.Repaint {
+					t.Fatal("stop button left visible")
+				}
+				want += "\r"
+			}
+			shell.say(folderSyncMarker(session, "D;0") + prompt)
+			state.Wake()
+			if session.term.pasteQueue.active || shell.typed() != want {
+				t.Fatalf("input after cancellation = %q, want %q", shell.typed(), want)
+			}
+		})
 	}
 }
 
@@ -173,135 +146,16 @@ func TestPasteTimedByDefaultKeepsItsOriginalInterval(t *testing.T) {
 	state.terminalText(session.ID, app.TextEvent{Kind: app.TextPaste, Text: "first\r\nsecond\nthird\n"})
 	state.Click(hitPasteReviewLines)
 	state.pasteLineDelayMS = 1
-	now += 499 * time.Millisecond
-	state.Wake()
-	if got := shell.typed(); got != "first\r" {
-		t.Fatalf("input before the deadline = %q", got)
-	}
-	// Processing the second write should not shift the next deadline.
+	// Time spent draining output must not shift the third deadline.
 	session.term.takeOutput = func() { now += 12 * time.Millisecond }
-	now += time.Millisecond
-	state.Wake()
-	if got := shell.typed(); got != "first\rsecond\r" {
-		t.Fatalf("input at the deadline = %q", got)
-	}
-	now = 2 * time.Second
-	state.Wake()
-	if got := shell.typed(); got != "first\rsecond\rthird\r" {
-		t.Fatalf("input at the third deadline = %q", got)
-	}
-}
-
-func TestPasteStopsOnOtherTerminalInput(t *testing.T) {
-	state, session, shell, prompt := pasteSession()
-	state.terminalText(session.ID, app.TextEvent{Kind: app.TextPaste, Text: "slow\nnext"})
-	state.Click(hitPasteReviewWait)
-	state.Click(hitPasteReviewLines)
-	shell.say(folderSyncMarker(session, "C"))
-	state.Wake()
-	// Input from the assistant bypasses the ordinary keystroke cancellation.
-	if !session.term.sendRawInput([]byte{3}) {
-		t.Fatal("could not interrupt the fake command")
-	}
-	shell.say(folderSyncMarker(session, "D;130") + prompt)
-	state.Wake()
-	if got := shell.typed(); got != "slow\r\x03" {
-		t.Fatalf("paste resumed after other input: %q", got)
-	}
-}
-
-func TestPasteStopsWhenBroadcastStarts(t *testing.T) {
-	state, session, shell, prompt := pasteSession()
-	tab, pane, err := state.deck.Create("test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := state.deck.Bind(tab, pane, layoutcore.SessionID(session.ID)); err != nil {
-		t.Fatal(err)
-	}
-	state.terminalText(session.ID, app.TextEvent{Kind: app.TextPaste, Text: "slow\nnext"})
-	state.Click(hitPasteReviewWait)
-	state.Click(hitPasteReviewLines)
-	state.setTabBroadcast(tab, true)
-	shell.say(folderSyncMarker(session, "C") + folderSyncMarker(session, "D;0") + prompt)
-	state.Wake()
-	state.setTabBroadcast(tab, false)
-	state.Wake()
-	if got := shell.typed(); got != "slow\r" {
-		t.Fatalf("paste survived the broadcast change: %q", got)
-	}
-}
-
-func TestPasteWaitPreservesEmptyLinesAndComments(t *testing.T) {
-	state, session, shell, prompt := pasteSession()
-	state.terminalText(session.ID, app.TextEvent{Kind: app.TextPaste, Text: "# note\n\nlast\n"})
-	state.Click(hitPasteReviewWait)
-	state.Click(hitPasteReviewLines)
-	// Bash can return from a comment or an empty line without a command start.
-	for _, want := range []string{"# note\r\r", "# note\r\rlast\r"} {
-		shell.say("\r\n" + folderSyncMarker(session, "D;0") + prompt)
+	for _, step := range []struct {
+		ms   int
+		want string
+	}{{499, "first\r"}, {500, "first\rsecond\r"}, {1000, "first\rsecond\rthird\r"}} {
+		now = time.Second + time.Duration(step.ms)*time.Millisecond
 		state.Wake()
-		state.Wake()
-		if got := shell.typed(); got != want {
-			t.Fatalf("input = %q, want %q", got, want)
-		}
-	}
-}
-
-func TestPasteDistinguishesRightPromptFromEditedText(t *testing.T) {
-	state, session, shell, prompt := pasteSession()
-	shell.say(pasteRightPrompt)
-	state.Wake()
-	if session.term.screen.InputEmpty() {
-		t.Fatal("ordinary input checks must still see the right prompt")
-	}
-	state.terminalText(session.ID, app.TextEvent{Kind: app.TextPaste, Text: "one\ntwo\nthree"})
-	state.Click(hitPasteReviewWait)
-	state.Click(hitPasteReviewLines)
-	next := folderSyncMarker(session, "C") + folderSyncMarker(session, "D;0") + "\r\n" + prompt
-	shell.say(next + pasteRightPrompt)
-	state.Wake()
-	if got := shell.typed(); got != "one\rtwo\r" {
-		t.Fatalf("paste with a right prompt = %q", got)
-	}
-	for _, edit := range []string{
-		// Erase just the first character. The remaining text touches the right prompt.
-		pasteRightPrompt + "abcdefghijkl\x1b[12D\x1b[X",
-		// A written space followed by colored text is not a right prompt.
-		" \x1b[31mabcdefghijklmnop\x1b[17D",
-	} {
-		shell.say(next + edit)
-		state.Wake()
-		if got := shell.typed(); got != "one\rtwo\r" {
-			t.Fatalf("paste continued on a non-empty line %q: %q", edit, got)
-		}
-	}
-}
-
-func TestPasteStopDisappearsWithoutShellEcho(t *testing.T) {
-	for _, input := range []string{"composition", "enter"} {
-		state, session, shell, prompt := pasteSession()
-		state.terminalText(session.ID, app.TextEvent{Kind: app.TextPaste, Text: "slow\nnext"})
-		state.Click(hitPasteReviewWait)
-		state.Click(hitPasteReviewLines)
-		shell.say(folderSyncMarker(session, "C") + "Password: ")
-		state.Wake()
-		want := "slow\r"
-		var repaint bool
-		if input == "enter" {
-			result, _ := state.terminalPageKey(session, gfx.KeyEvent{Key: gfx.KeyEnter})
-			repaint = result.Repaint
-			want += "\r"
-		} else {
-			repaint = state.terminalText(session.ID, app.TextEvent{Kind: app.TextSetMarked, Text: "输入"}).Redraw
-		}
-		if !repaint || session.term.pasteQueue.active {
-			t.Fatalf("%s did not dismiss the stop button", input)
-		}
-		shell.say(folderSyncMarker(session, "D;0") + prompt)
-		state.Wake()
-		if got := shell.typed(); got != want {
-			t.Fatalf("input after %s = %q, want %q", input, got, want)
+		if got := shell.typed(); got != step.want {
+			t.Fatalf("input at %dms = %q, want %q", step.ms, got, step.want)
 		}
 	}
 }

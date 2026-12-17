@@ -68,18 +68,19 @@ func (state *State) commitPasteLineDelayEdit() {
 // pasteReviewUI is the open review. It snapshots the session so a reconnect or
 // a closed tab invalidates the actions instead of sending to a replaced shell.
 type pasteReviewUI struct {
-	sessionID     uint32
-	owner         *terminal
-	token         string // folderToken when the dialog opened
-	normalized    string // the full text, line endings normalized to \n
-	readOnly      bool
+	sessionID  uint32
+	owner      *terminal
+	token      string // folderToken when the dialog opened
+	normalized string // the full text, line endings normalized to \n
+	readOnly   bool
+	preview    string // the truncated text shown when readOnly
+	editor     text.Editor
+	code       components.CodeEditor
+	box        ui.Box
+	bounds     gfx.Rect
+
 	waitForPrompt bool
 	promptVersion uint64 // prompt at which the user selected the wait option
-	preview       string // the truncated text shown when readOnly
-	editor        text.Editor
-	code          components.CodeEditor
-	box           ui.Box
-	bounds        gfx.Rect
 }
 
 // reviewTerminalPaste holds a multi-line paste for review and reports whether it
@@ -360,6 +361,11 @@ func (state *State) confirmPasteWhole() {
 
 func (state *State) confirmPasteLines() {
 	session := state.pasteReviewSession()
+	if session != nil && state.pasteReview.waitForPrompt && session.term.takeOutput != nil {
+		// The shell may have changed while the preview was open.
+		session.term.takeOutput()
+		session = state.pasteReviewSession()
+	}
 	if session == nil {
 		state.finishStalePasteReview()
 		return
@@ -370,16 +376,6 @@ func (state *State) confirmPasteLines() {
 	}
 	options := pasteOptions{submitLast: true, waitForPrompt: state.pasteReview.waitForPrompt}
 	if options.waitForPrompt {
-		// The shell may have changed while the preview was open. Leave the
-		// text in the dialog if the first line cannot be sent safely now.
-		if session.term.takeOutput != nil {
-			session.term.takeOutput()
-		}
-		session = state.pasteReviewSession()
-		if session == nil {
-			state.finishStalePasteReview()
-			return
-		}
 		if ready, _ := state.pasteReviewPrompt(session); !ready {
 			return
 		}
