@@ -121,7 +121,7 @@ func (state *State) syncSFTPSearch(view *sftpView, folder *sftpFolder) {
 		stopSFTPSearch(folder)
 	}
 	search := folder.search
-	if search == nil && query != "" {
+	if search == nil && query != "" && folder.filterErr == nil {
 		search = state.startSFTPSearch(view, folder)
 	}
 	if search != nil && search.query != query {

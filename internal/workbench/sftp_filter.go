@@ -3,6 +3,7 @@ package workbench
 import (
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/vivaui/viva/app"
@@ -255,8 +256,20 @@ func (state *State) declareSFTPFilterField(folder *sftpFolder, id gfx.ID, onClea
 	return field
 }
 
+// sftpFilterErrorMessage is the user-facing explanation of a rejected query.
+func (state *State) sftpFilterErrorMessage(err *sftpFilterError) string {
+	if err == nil {
+		return ""
+	}
+	return fmt.Sprintf("Invalid filter: %s", err.Token)
+}
+
 func (state *State) applySFTPFilter(view *sftpView, folder *sftpFolder, clearSelection bool) {
 	query := folder.filterInputEditor().String()
+	now := time.Now()
+	parsed, filterErr := parseSFTPFilterQuery(query)
+	folder.filterErr = filterErr
+	highlight := parsed.nameHighlight()
 	// While the list shows search results its place is a place among them, not
 	// among the folder's rows below; it comes back after the rows are rebuilt.
 	shownFirst, shownOffset := folder.first, folder.scrollOffset
@@ -291,12 +304,16 @@ func (state *State) applySFTPFilter(view *sftpView, folder *sftpFolder, clearSel
 	for index := range folder.allRows {
 		row := folder.allRows[index]
 		row.matchStart, row.matchEnd = 0, 0
+		if filterErr != nil {
+			continue
+		}
 		if query == "" {
 			if row.hidden && !folder.showHidden {
 				continue
 			}
 		} else {
-			start, end, ok := sftpFilterMatch(row.filenameLabel(), query)
+			label := row.filenameLabel()
+			ok := parsed.match(row.entry, label, now)
 			if row.hidden && !folder.showHidden {
 				folder.hiddenMatch = folder.hiddenMatch || ok
 				continue
@@ -304,7 +321,11 @@ func (state *State) applySFTPFilter(view *sftpView, folder *sftpFolder, clearSel
 			if !ok {
 				continue
 			}
-			row.matchStart, row.matchEnd = start, end
+			if highlight != "" {
+				if start, end, found := sftpFilterMatch(label, highlight); found {
+					row.matchStart, row.matchEnd = start, end
+				}
+			}
 		}
 		shown[index] = true
 		rows = append(rows, row)
@@ -403,6 +424,10 @@ func sftpRowNameIndex(rows []sftpRow, name string) int {
 }
 
 func (state *State) refreshSFTPFilterStatus(view *sftpView, folder *sftpFolder) {
+	if folder.filterErr != nil {
+		view.status = state.sftpFilterErrorMessage(folder.filterErr)
+		return
+	}
 	if view.detached != nil {
 		if folder == &view.sftpFolder && view.approximate {
 			view.setItemCountStatus(state.messages.SCPItemsFmt, len(folder.rows))

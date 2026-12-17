@@ -128,6 +128,7 @@ type sftpFolder struct {
 	filterUIBound    bool
 	filterReady      bool
 	filterOpen       bool
+	filterErr        *sftpFilterError
 	showHidden       bool
 	pathEditing      bool
 	headerMenuOpen   bool
