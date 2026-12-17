@@ -47,6 +47,7 @@ var (
 	hitSearch                  = tree.ID(shellHits, "search")
 	hitConnect                 = tree.ID(shellHits, "connect")
 	hitAddHost                 = tree.ID(shellHits, "add-host")
+	hitAddHostGroup            = tree.ID(shellHits, "add-host-group")
 	hitNewHostGroup            = tree.ID(shellHits, "new-host-group")
 	hitHostsLocalTerminal      = tree.ID(shellHits, "hosts-local-terminal")
 	hitAddHostEmpty            = tree.ID(shellHits, "add-host-empty")
@@ -2736,7 +2737,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.connectTyped()
 	case id == hitAddHost || id == hitAddHostEmpty:
 		state.openHostDialog()
-	case id == hitNewHostGroup || id == hitHostsPanelNewGroup:
+	case id == hitAddHostGroup || id == hitNewHostGroup || id == hitHostsPanelNewGroup:
 		state.openNewHostGroup()
 	case id == hitImportSSHConfig:
 		state.importSSHConfig()
