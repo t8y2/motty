@@ -28,6 +28,8 @@ type hostEditor struct {
 	// being added: in the form while it is on SSH, out of it on another
 	// protocol. Nil when the form edits or copies a saved host.
 	sshDefaults *newSSHHostDefaults
+	// sshOverrides are the defaulted options the user changed on this form.
+	sshOverrides sshOverrides
 	// A new SSH host starts with the port from Connection settings.
 	// Loading an existing or copied host clears this override.
 	newSSHPort int
@@ -513,7 +515,7 @@ func (editor *hostEditor) supportsPasswordTOTP() bool {
 }
 
 func (editor *hostEditor) load(host Host) {
-	editor.sshDefaults = nil
+	editor.sshDefaults, editor.sshOverrides = nil, sshOverrides{}
 	editor.newSSHPort = 0
 	editor.defaultSSHUsername = ""
 	editor.cancelADBScan()
@@ -803,7 +805,7 @@ func (editor *hostEditor) host(id uint32) Host {
 func (editor *hostEditor) reset() {
 	editor.cancelADBScan()
 	editor.loadWSL(Host{})
-	editor.sshDefaults = nil
+	editor.sshDefaults, editor.sshOverrides = nil, sshOverrides{}
 	editor.defaultSSHUsername = ""
 	editor.form = hostFormScroll{}
 	editor.notes = text.Editor{}

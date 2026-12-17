@@ -1,6 +1,11 @@
 package workbench
 
-import "github.com/vivaui/viva/gfx"
+import (
+	"strings"
+	"time"
+
+	"github.com/vivaui/viva/gfx"
+)
 
 // The switches of Connection settings' "New SSH host defaults" group.
 var (
@@ -23,13 +28,23 @@ type newSSHHostDefaults struct {
 	idleKeepAlive                                              idleKeepAlivePreset
 }
 
-// normalized keeps a preset this build offers; anything else, such as a value
-// a damaged or newer state file carries, is off.
-func (defaults newSSHHostDefaults) normalized() newSSHHostDefaults {
-	if defaults.idleKeepAlive >= idleKeepAliveCustom {
-		defaults.idleKeepAlive = idleKeepAliveOff
+// sshOverrides records which of the options the new-SSH-host defaults set the
+// user has changed on the form. A changed option is the user's: a protocol
+// change neither takes it out nor puts the default back.
+type sshOverrides struct {
+	forwardX11, agentForward, shareTabs, noHistory, autoRecord, idleKeepAlive bool
+}
+
+// sshDefaultIdleKeepAlive is the preset a saved default interval names. The
+// state file keeps seconds, so reordering the presets cannot change what a
+// saved value means; an interval no preset offers is off.
+func sshDefaultIdleKeepAlive(seconds int) idleKeepAlivePreset {
+	for _, preset := range sshDefaultIdleKeepAliveChoices {
+		if preset.duration() == time.Duration(seconds)*time.Second {
+			return preset
+		}
 	}
-	return defaults
+	return idleKeepAliveOff
 }
 
 // applyTo gives a temporary SSH host the defaults, as saving the New Host form
@@ -45,45 +60,59 @@ func (defaults newSSHHostDefaults) applyTo(host *Host) {
 
 // applySSHDefaults puts the new-SSH-host defaults into the New Host form while
 // it is on SSH (on), or takes them out again when it moves to another protocol.
-// Only what a default set is touched: a box the user ticked that no default
-// sets stays as it is, and so does an interval the user picked instead of the
-// default one.
+// Only what a default set and the user has not changed is touched: a box the
+// user ticked or cleared, and an interval the user picked, stay as they are.
 func (editor *hostEditor) applySSHDefaults(on bool) {
-	defaults := editor.sshDefaults
+	defaults, touched := editor.sshDefaults, editor.sshOverrides
 	if defaults == nil {
 		return
 	}
 	for _, option := range []struct {
-		field *bool
-		set   bool
+		field        *bool
+		set, touched bool
 	}{
-		{&editor.forwardX11, defaults.forwardX11},
-		{&editor.agentForward, defaults.agentForward},
-		{&editor.shareTabs, defaults.shareTabs},
-		{&editor.noHistory, defaults.noHistory},
-		{&editor.autoRecord, defaults.autoRecord},
+		{&editor.forwardX11, defaults.forwardX11, touched.forwardX11},
+		{&editor.agentForward, defaults.agentForward, touched.agentForward},
+		{&editor.shareTabs, defaults.shareTabs, touched.shareTabs},
+		{&editor.noHistory, defaults.noHistory, touched.noHistory},
+		{&editor.autoRecord, defaults.autoRecord, touched.autoRecord},
 	} {
-		if option.set {
+		if option.set && !option.touched {
 			*option.field = on
 		}
 	}
-	if defaults.idleKeepAlive != idleKeepAliveOff {
-		switch {
-		case on && editor.idleKeepAlive == idleKeepAliveOff:
+	if defaults.idleKeepAlive != idleKeepAliveOff && !touched.idleKeepAlive {
+		editor.idleKeepAlive = idleKeepAliveOff
+		if on {
 			editor.idleKeepAlive = defaults.idleKeepAlive
-		case !on && editor.idleKeepAlive == defaults.idleKeepAlive:
-			editor.idleKeepAlive = idleKeepAliveOff
 		}
 	}
 }
 
 // restoreSSHForwardingDefaults puts back the X11 and agent forwarding defaults
 // that choosing mosh or Eternal Terminal cleared, when the form returns to a
-// plain SSH terminal.
+// plain SSH terminal. An option the user changed is left as it is.
 func (editor *hostEditor) restoreSSHForwardingDefaults() {
-	if defaults := editor.sshDefaults; defaults != nil {
-		editor.forwardX11 = editor.forwardX11 || defaults.forwardX11
-		editor.agentForward = editor.agentForward || defaults.agentForward
+	defaults, touched := editor.sshDefaults, editor.sshOverrides
+	if defaults == nil {
+		return
+	}
+	if defaults.forwardX11 && !touched.forwardX11 {
+		editor.forwardX11 = true
+	}
+	if defaults.agentForward && !touched.agentForward {
+		editor.agentForward = true
+	}
+}
+
+// chooseIdleKeepAlive takes the interval preset the form's select chose. A
+// custom interval starts at one minute when nothing is typed yet.
+func (editor *hostEditor) chooseIdleKeepAlive(preset idleKeepAlivePreset) {
+	editor.idleKeepAlive = preset
+	editor.sshOverrides.idleKeepAlive = true
+	if preset == idleKeepAliveCustom && strings.TrimSpace(editor.idleInterval.String()) == "" {
+		editor.idleInterval.Insert("1")
+		editor.idleUnit = idleIntervalMinutes
 	}
 }
 

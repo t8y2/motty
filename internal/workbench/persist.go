@@ -108,7 +108,7 @@ type savedState struct {
 	DefaultSSHShareTabs        bool                    `json:"default_ssh_share_tabs,omitempty"`
 	DefaultSSHNoHistory        bool                    `json:"default_ssh_no_history,omitempty"`
 	DefaultSSHAutoRecord       bool                    `json:"default_ssh_auto_record,omitempty"`
-	DefaultSSHIdleKeepAlive    idleKeepAlivePreset     `json:"default_ssh_idle_keepalive,omitempty"`
+	DefaultSSHIdleSeconds      int                     `json:"default_ssh_idle_seconds,omitempty"`
 	ConnectionKeepAliveSeconds int                     `json:"connection_keepalive_seconds,omitempty"`
 	// ConnectionKeepAliveOff records the user's "off" choice. The interval
 	// above cannot: zero is dropped from the file, so it would be
@@ -748,7 +748,7 @@ func (state *State) snapshot() savedState {
 		DefaultSSHShareTabs:        state.sshHostDefaults.shareTabs,
 		DefaultSSHNoHistory:        state.sshHostDefaults.noHistory,
 		DefaultSSHAutoRecord:       state.sshHostDefaults.autoRecord,
-		DefaultSSHIdleKeepAlive:    state.sshHostDefaults.idleKeepAlive,
+		DefaultSSHIdleSeconds:      int(state.sshHostDefaults.idleKeepAlive.duration() / time.Second),
 		ConnectionKeepAliveSeconds: int(state.connectionKeepAlive / time.Second),
 		ConnectionKeepAliveOff:     state.connectionKeepAlive == 0,
 		ConnectionReconnect:        state.connectionReconnect.String(),
@@ -1536,8 +1536,8 @@ func (state *State) restoreShared(saved savedState) {
 	}
 	state.sshHostDefaults = newSSHHostDefaults{
 		forwardX11: saved.DefaultSSHForwardX11, agentForward: saved.DefaultSSHAgentForward, shareTabs: saved.DefaultSSHShareTabs,
-		noHistory: saved.DefaultSSHNoHistory, autoRecord: saved.DefaultSSHAutoRecord, idleKeepAlive: saved.DefaultSSHIdleKeepAlive,
-	}.normalized()
+		noHistory: saved.DefaultSSHNoHistory, autoRecord: saved.DefaultSSHAutoRecord, idleKeepAlive: sshDefaultIdleKeepAlive(saved.DefaultSSHIdleSeconds),
+	}
 	state.connectionReconnect = reconnectPolicyFromString(saved.ConnectionReconnect)
 	state.setSSHDebugLog(saved.ConnectionDebugLog)
 	state.monitorPanelAutoOpen = saved.MonitorPanelAutoOpen

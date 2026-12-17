@@ -298,7 +298,7 @@ var syncedSettings = map[string]bool{
 	"default_ssh_share_tabs":       true,
 	"default_ssh_no_history":       true,
 	"default_ssh_auto_record":      true,
-	"default_ssh_idle_keepalive":   true,
+	"default_ssh_idle_seconds":     true,
 	"connection_keepalive_seconds": true,
 	"connection_keepalive_off":     true,
 	"connection_reconnect":         true,

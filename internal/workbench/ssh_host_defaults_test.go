@@ -35,8 +35,7 @@ func TestNewSSHHostDefaultsSeedOnlyNewHosts(t *testing.T) {
 		}
 		state.Click(id)
 	}
-	state.sshHostDefaults.idleKeepAlive = idleKeepAliveFiveMinutes
-	state.save()
+	clickSettingsChoiceInRow(t, state, state.messages.Tools.IdleKeepAliveField, state.idleKeepAlivePresetLabel(idleKeepAliveFiveMinutes))
 	if state.sshHostDefaults != everySSHHostDefault() {
 		t.Fatalf("defaults after the clicks = %+v", state.sshHostDefaults)
 	}
@@ -105,7 +104,7 @@ func TestNewSSHHostDefaultsStayWithSSH(t *testing.T) {
 	}
 
 	// An interval the user picked instead of the default is theirs to keep.
-	editor.idleKeepAlive = idleKeepAliveTenMinutes
+	editor.chooseIdleKeepAlive(idleKeepAliveTenMinutes)
 	editor.setProtocol(protocolTelnet)
 	if editor.idleKeepAlive != idleKeepAliveTenMinutes {
 		t.Fatalf("Telnet form dropped the interval the user picked: %v", editor.idleKeepAlive)
@@ -180,5 +179,65 @@ func TestNewSSHHostDefaultsReachTypedTargetsOnly(t *testing.T) {
 	if host := state.sessions[len(state.sessions)-1].host; host.ForwardX11 || host.AgentForward || host.ShareTabs ||
 		host.NoHistory || host.AutoRecord || host.IdleKeepAlive != 0 {
 		t.Fatalf("link host took the new-host defaults: %+v", host)
+	}
+}
+
+// A defaulted option the user changed on the form is theirs: a protocol round
+// trip neither undoes a cleared box nor a chosen interval, while the options
+// left alone still follow the defaults.
+func TestNewSSHHostDefaultsKeepUserOverrides(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.sshHostDefaults = newSSHHostDefaults{forwardX11: true, agentForward: true, noHistory: true, idleKeepAlive: idleKeepAliveFiveMinutes}
+	state.openHostDialog()
+	editor := &state.editor
+	state.Click(hitDialogForwardX11)
+	editor.chooseIdleKeepAlive(idleKeepAliveOff)
+	if editor.forwardX11 || editor.idleKeepAlive != idleKeepAliveOff {
+		t.Fatalf("form after the changes: x11=%v idle=%v", editor.forwardX11, editor.idleKeepAlive)
+	}
+
+	editor.setProtocol(protocolTelnet)
+	editor.setProtocol(protocolSSH)
+	if editor.forwardX11 || editor.idleKeepAlive != idleKeepAliveOff {
+		t.Fatalf("Telnet round trip undid the user's choices: x11=%v idle=%v", editor.forwardX11, editor.idleKeepAlive)
+	}
+	if !editor.noHistory || !editor.agentForward {
+		t.Fatalf("untouched defaults did not come back: noHistory=%v agent=%v", editor.noHistory, editor.agentForward)
+	}
+
+	editor.connection = connectionMosh
+	editor.applyConnection(connectionSSH)
+	editor.connection = connectionSSH
+	editor.applyConnection(connectionMosh)
+	if editor.forwardX11 || !editor.agentForward {
+		t.Fatalf("Mosh round trip: x11=%v (cleared by the user), agent=%v (untouched)", editor.forwardX11, editor.agentForward)
+	}
+
+	// Turned off and on again is still the user's choice, and it is on.
+	state.Click(hitDialogForwardX11)
+	editor.setProtocol(protocolTelnet)
+	editor.setProtocol(protocolSSH)
+	if !editor.forwardX11 {
+		t.Fatal("Telnet round trip cleared X11 the user turned back on")
+	}
+}
+
+// The default interval is saved as seconds, which a reload maps back to its
+// preset; a number of seconds no preset offers is off.
+func TestNewSSHHostDefaultIdleKeepAliveSavesSeconds(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	state.sshHostDefaults.idleKeepAlive = idleKeepAliveTenMinutes
+	state.save()
+	if got := state.snapshot().DefaultSSHIdleSeconds; got != 600 {
+		t.Fatalf("saved interval = %d seconds, want 600", got)
+	}
+	if again := newTestState(t, options); again.sshHostDefaults.idleKeepAlive != idleKeepAliveTenMinutes {
+		t.Fatalf("reloaded interval = %v", again.sshHostDefaults.idleKeepAlive)
+	}
+	for seconds, want := range map[int]idleKeepAlivePreset{0: idleKeepAliveOff, 60: idleKeepAliveOneMinute, 300: idleKeepAliveFiveMinutes, 90: idleKeepAliveOff} {
+		if got := sshDefaultIdleKeepAlive(seconds); got != want {
+			t.Fatalf("%d seconds = %v, want %v", seconds, got, want)
+		}
 	}
 }
