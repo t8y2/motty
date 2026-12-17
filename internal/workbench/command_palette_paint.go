@@ -91,6 +91,9 @@ func (state *State) commandPaletteTexts() (title, placeholder, empty string) {
 	switch {
 	case state.commandPalette.connect:
 		title, placeholder, empty = m.LabelNewTab, m.NewTabPickerPlaceholder, m.NewTabPickerEmpty
+		if state.commandPalette.switching() {
+			title = m.SwitchConnection
+		}
 		if state.commandPalette.workspaces {
 			placeholder, empty = m.NewTabWorkspacePlaceholder, m.WorkspaceLibraryEmpty
 		} else if strings.ContainsAny(strings.TrimSpace(state.commandPalette.rawQuery), ".:@") {
@@ -119,7 +122,7 @@ func (state *State) declareCommandPaletteBody() {
 		column = column.DrawOver(palette.chromeOver)
 	}
 	column.Children(func() {
-		if palette.connect {
+		if palette.connect && !palette.switching() {
 			state.declareConnectSort()
 		}
 		// The sort switch's change rebuilds the list as it is declared, so the
@@ -367,7 +370,7 @@ func (state *State) declareCommandPaletteRow(entry commandPaletteEntry, visible 
 		// A shell can be started with administrator rights from its own row: the
 		// shield shows on the row the pointer or the selection is on, and keeps
 		// its room otherwise so the row does not shift.
-		if shield := connectPickElevated(entry.target); !shield.IsZero() && state.canStartElevated() {
+		if shield := connectPickElevated(entry.target); !shield.IsZero() && !palette.switching() && state.canStartElevated() {
 			canvas := ui.Canvas()
 			slot := ui.Stack().Size(24, 24).Shrink(0)
 			if selected || canvas != nil && (canvas.Hovered() == id || canvas.Hovered() == shield) {

@@ -602,9 +602,7 @@ type State struct {
 	// Each entry is the index of the first pane of a tab in panes.
 	workspacePaneTabActive  int
 	workspacePaneTabIndices []int
-	// workspacePaneTabChoice is the page Tabs' chosen pane, which a click or
-	// the arrows move; the paint that finds it changed makes that pane active.
-	workspacePaneTabChoice int
+	// How the window's own tab strip lays out, scrolls and labels its tabs.
 	tabStrip               tabStrip
 	windowBarScroll        windowBarScroll
 	tabOrientation         tabOrientation
@@ -2769,6 +2767,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.togglePaneMaximized(layoutcore.PaneID(item(id)))
 	case id == hitPaneClose:
 		state.closeActivePane()
+	case state.clickSwitchConnection(id):
 	case id == hitPaneRename:
 		state.renameActiveTerminal()
 	case state.clickNewTabPage(id), state.clickConnectPick(id):
@@ -2879,10 +2878,17 @@ func (state *State) openNewWindow() {
 // closeSession ends a tab: its connection and shell are released and the
 // neighbouring tab, or the host list when it was the last, takes over.
 func (state *State) closeSession(id uint32) {
+	state.endSession(id, false)
+}
+
+// endSession releases a session's connection and shell. keepPane leaves its
+// pane in the split, empty, for the session that switches in (see
+// switchConnection); otherwise the pane closes with it, as closeSession says.
+func (state *State) endSession(id uint32, keepPane bool) {
 	// The tab may be the last live one: after it is gone the watcher has
 	// nothing left to report on.
 	defer state.syncLinkWatch()
-	if workspace, _, ok := state.deck.PaneForSession(layoutcore.SessionID(id)); ok &&
+	if workspace, _, ok := state.deck.PaneForSession(layoutcore.SessionID(id)); ok && !keepPane &&
 		state.deck.Locked(workspace) && len(state.deck.Panes(workspace, nil)) == 1 {
 		state.askCloseLockedTab(workspace)
 		return
@@ -2937,7 +2943,9 @@ func (state *State) closeSession(id uint32) {
 	if state.modalSession == id {
 		state.closeModal()
 	}
-	if workspaceID, paneID, ok := state.deck.PaneForSession(layoutcore.SessionID(id)); ok {
+	if workspaceID, paneID, ok := state.deck.PaneForSession(layoutcore.SessionID(id)); ok && keepPane {
+		_, _ = state.deck.Unbind(workspaceID, paneID)
+	} else if ok {
 		_, _ = state.deck.ClosePane(workspaceID, paneID)
 		// The last pane of a tab takes the tab with it.
 		remaining := len(state.deck.Panes(workspaceID, nil))
@@ -2961,7 +2969,7 @@ func (state *State) closeSession(id uint32) {
 	state.fitTerminals()
 	state.fitSFTP(state.viewport)
 	state.rebuildTabOptions()
-	if state.activeSessionID != 0 && state.activeSessionID != id {
+	if keepPane || state.activeSessionID != 0 && state.activeSessionID != id {
 		return
 	}
 	if len(state.sessions) == 0 {
@@ -3983,6 +3991,9 @@ func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
 		return result
 	}
 	if result := state.workspaceFocusTabsKey(event); result.Handled {
+		return result
+	}
+	if result := state.workspacePaneTabsKey(event); result.Handled {
 		return result
 	}
 	if result, handled := state.hostsPanelKeyPress(event); handled {

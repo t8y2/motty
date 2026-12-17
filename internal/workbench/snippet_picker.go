@@ -16,7 +16,7 @@ func (state *State) openSnippetPicker() {
 		return
 	}
 	palette := &state.commandPalette
-	palette.connect, palette.snippets = false, true
+	palette.connect, palette.snippets, palette.switchSession = false, true, 0
 	state.modal = modalCommandPalette
 	palette.search = text.Editor{}
 	palette.filtered = false

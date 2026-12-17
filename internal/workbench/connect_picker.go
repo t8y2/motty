@@ -40,7 +40,7 @@ func (state *State) openConnectPicker() {
 		state.refreshLocalShells()
 	}
 	state.commandPalette.connect, state.commandPalette.snippets = true, false
-	state.commandPalette.workspaces = false
+	state.commandPalette.workspaces, state.commandPalette.switchSession = false, 0
 	// The shells list opens the way the user left it: expanding it is a choice
 	// that outlives one opening of the picker.
 	state.commandPalette.localShells = state.localShellsExpanded
@@ -128,6 +128,9 @@ func (state *State) eachConnectPickerCandidate(add func(connectPickerCandidate))
 		}
 	}
 	addHost := func(host Host, group *hostGroup) {
+		if _, ok := state.switchConnectionChoice(hitConnectPickList.At(int(host.ID))); state.commandPalette.switching() && !ok {
+			return
+		}
 		add(connectPickerCandidate{
 			label: host.Label, detail: state.sessionAddress(host), target: hitConnectPickList.At(int(host.ID)),
 			group: group, key: host.CatalogID,
@@ -218,7 +221,7 @@ func (state *State) connectPickShell(id gfx.ID) (path string, ok bool) {
 // choosing a row closes it and opens the tab.
 func (state *State) startElevatedFromPicker(id gfx.ID) bool {
 	shell, ok := state.connectPickShell(id)
-	if !ok || !state.canStartElevated() {
+	if !ok || !state.canStartElevated() || state.commandPalette.switching() {
 		return false
 	}
 	state.closeCommandPalette()
