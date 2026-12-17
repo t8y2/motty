@@ -150,6 +150,26 @@ cask は公証済みのディスクイメージをインストールし、自己
 `motty-data` フォルダーはバージョンをまたいで保持され、更新には `scoop update motty` を
 使います。
 
+### Docker
+
+ブラウザー版はコンテナーで実行でき、ポート 8090 でページを配信します。
+`linux/amd64` と `linux/arm64` のイメージを Docker Hub の `t8y2/motty-web`
+と GitHub Container Registry の `ghcr.io/t8y2/motty` で公開しています。
+
+```sh
+docker run -d --name motty \
+  -p 8090:8090 \
+  -e MOTTY_PASSWORD='change-me' \
+  -v motty-data:/data \
+  t8y2/motty-web:latest
+```
+
+`http://localhost:8090` を開いてログインすると、ブラウザーでワークベンチを
+使えます。コンテナーが保存するデータはすべて `/data` ボリュームにあります。
+外部に公開する前に TLS を前段に置き、`MOTTY_SECURE_COOKIES=1` を設定
+してください。オプションと制限は
+[Docker](https://motty.page/en/docs/guides/docker) を参照してください。
+
 ## クイックスタート
 
 1. **Hosts** を開き、**New host** を選びます。
@@ -184,6 +204,9 @@ PowerShell に `wsl` と入力するのではなく、ここでディストリ�
 `motty --reuse-window --dir "プロジェクト A"` のように `--reuse-window` を付けると、
 最後に開いた Motty ウィンドウに新しいタブを追加し、そのウィンドウを前面に表示します。
 Motty が起動していない場合は通常どおりウィンドウを開きます。
+`--command "adb devices"` を付けると、シェルの準備ができたときにユーザーが入力した
+ようにその 1 行を実行します。実行後も対話シェルは開いたままで、そのコマンドは
+このターミナルだけでシェルに保存された起動コマンドを置き換えます。
 
 | 操作 | macOS | Windows / Linux |
 | --- | --- | --- |

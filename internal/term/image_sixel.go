@@ -203,6 +203,12 @@ func (decoder *sixelDecoder) grow(width, height int) bool {
 	if width <= decoder.width && height <= decoder.height {
 		return true
 	}
+	// Existing pixels stay in the buffer, so the new one must cover the union
+	// of the current and requested extents, not just the request.
+	needWidth, needHeight := max(decoder.width, width), max(decoder.height, height)
+	if needWidth > maxImagePixels/needHeight {
+		return false
+	}
 	nextWidth, nextHeight := max(decoder.width, 64), max(decoder.height, 6)
 	for nextWidth < width {
 		nextWidth = min(nextWidth*2, maxImageWidth)
@@ -211,11 +217,7 @@ func (decoder *sixelDecoder) grow(width, height int) bool {
 		nextHeight = min(nextHeight*2, maxImageHeight)
 	}
 	if nextWidth > maxImagePixels/nextHeight {
-		nextWidth = width
-		nextHeight = height
-		if nextWidth > maxImagePixels/nextHeight {
-			return false
-		}
+		nextWidth, nextHeight = needWidth, needHeight
 	}
 	next := make([]byte, nextWidth*nextHeight*4)
 	for row := 0; row < decoder.height; row++ {

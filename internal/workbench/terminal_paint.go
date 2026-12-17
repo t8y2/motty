@@ -507,6 +507,12 @@ func (state *State) paintGridWithID(canvas *gfx.Canvas, session *Session, geomet
 
 func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry terminalGeometry, id gfx.ID, sensitive, focused, declareHit bool) {
 	t := session.term
+	if t != nil && t.find.open {
+		// Find continues to index the complete retained buffer. Revealing every
+		// folded block while its results are visible keeps result counts and
+		// navigation independent of which blocks happened to be closed.
+		state.expandTerminalCommands(t)
+	}
 	look := state.termPal
 	// 仅背景图实际显示时隐藏应用底色，反显、光标及选区仍独立绘制。
 	look.hideApplicationBackground = !sensitive && state.showsBackground() && state.bg.visibility.Value > 0 && state.bg.hideApplicationBackground
@@ -577,7 +583,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	t.cache.ligaturesOff = state.terminalLigaturesOff
 	t.cache.begin()
 	t.prepareLogicalLines()
-	if gutterShown && t.sync == nil {
+	if gutterShown && t.sync == nil && !t.commandBlocksActive() {
 		// The strip numbers logical lines, so it survives a resize's rewrap;
 		// see paintGutter. Synchronized updates reuse the snapshot taken in holdSync.
 		t.gutterNumbers, t.gutterHeads = t.screen.LogicalLineNumbers(
@@ -641,6 +647,14 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			entry = t.cache.rowWithLogical(line, cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.presentedLogicalLine(row))
 		}
 		y := geometry.top + float32(row)*cellHeight
+		commandRow := t.presentedCommandRow(row)
+		if commandRow.block != 0 {
+			alpha := float32(0.025)
+			if commandRow.block%2 == 0 {
+				alpha = 0.055
+			}
+			canvas.Fill(gfx.Rect{X: geometry.left, Y: y, Width: float32(cols) * cellWidth, Height: cellHeight}, withAlpha(pal.termFG, alpha))
+		}
 		for _, span := range entry.spans {
 			// Viva snaps each rectangle to the device pixel grid (Fill), the
 			// same edge the cell glyphs and runs are placed on. Rounding to a
@@ -650,10 +664,18 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			canvas.Fill(gfx.Rect{X: from, Y: y, Width: to - from, Height: cellHeight}, span.color)
 		}
 		if finding {
-			firstMatch = state.paintTerminalMatches(canvas, t.find.matches, t.find.active, geometry, row, baseLine+row, firstMatch, findInk, findBackground, cellSpan{})
+			lineIndex := baseLine + row
+			if t.commandBlocksActive() {
+				lineIndex = commandRow.retained
+			}
+			firstMatch = state.paintTerminalMatches(canvas, t.find.matches, t.find.active, geometry, row, lineIndex, firstMatch, findInk, findBackground, cellSpan{})
 		} else if len(selectionMatches) > 0 {
-			from, to, _ := t.selection.span(t.screen.LineNumber(row), line, cols)
-			firstMatch = state.paintTerminalMatches(canvas, selectionMatches, -1, geometry, row, baseLine+row, firstMatch, gfx.Color{}, selectionBackground, cellSpan{from: from, to: to})
+			from, to, _ := t.selection.span(t.presentedLineNumber(row), line, cols)
+			lineIndex := baseLine + row
+			if t.commandBlocksActive() {
+				lineIndex = commandRow.retained
+			}
+			firstMatch = state.paintTerminalMatches(canvas, selectionMatches, -1, geometry, row, lineIndex, firstMatch, gfx.Color{}, selectionBackground, cellSpan{from: from, to: to})
 		}
 	}
 	if t.sync == nil {
@@ -715,14 +737,18 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			}
 			runs := entry.runs
 			if finding {
-				t.find.paintRuns, firstMatch = terminalFindRuns(t.find.paintRuns, entry, &t.find, baseLine+row, cols, firstMatch, findInk)
+				lineIndex := baseLine + row
+				if t.commandBlocksActive() {
+					lineIndex = t.presentedRetainedIndex(row)
+				}
+				t.find.paintRuns, firstMatch = terminalFindRuns(t.find.paintRuns, entry, &t.find, lineIndex, cols, firstMatch, findInk)
 				if len(t.find.paintRuns) != 0 {
 					runs = t.find.paintRuns
 				}
 			}
 			canvas.LabelRunsWithIdentity(identity, entry.text, gfx.Rect{X: geometry.left, Y: y, Width: rowWidth, Height: cellHeight}, style, cellWidth, runs)
 			if pal.customSelection {
-				if from, to, selected := t.selection.span(t.screen.LineNumber(row), t.presentedRow(row), cols); selected {
+				if from, to, selected := t.selection.span(t.presentedLineNumber(row), t.presentedRow(row), cols); selected {
 					paintThemeSelectionText(canvas, entry, gfx.Rect{X: geometry.left, Y: y, Width: rowWidth, Height: cellHeight}, style, cellWidth, from, to, pal.selectionText)
 				}
 			}
@@ -734,6 +760,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			canvas.Unclip()
 		}
 	}
+	state.paintTerminalCommandRail(canvas, t, geometry, rows)
 	if gutterShown {
 		canvas.Fill(gfx.Rect{X: geometry.left - gutterRuleGap/2, Y: geometry.top, Width: 1, Height: float32(rows) * cellHeight}, withAlpha(pal.termFG, 0.08))
 	}

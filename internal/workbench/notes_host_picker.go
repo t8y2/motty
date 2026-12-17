@@ -372,7 +372,8 @@ func (s *State) declareNoteHostPickerRow(row ui.ListRow, picker *noteHostPicker,
 				cardColor = s.pal.surfaceSoft
 			}
 			ui.Row().Width(entry.cardWidth).Height(noteHostCardHeight).Shrink(0).Items(ui.Center).
-				Radius(gfx.RadiusOutset(theme.Metrics.RadiusSurface, 4)).Background(cardColor).Children(func() {
+				Radius(gfx.RadiusOutset(theme.Metrics.RadiusSurface, 4)).Background(cardColor).
+				LabelFor(id).Children(func() {
 				ui.Slot().Size(20, 20).Shrink(0).Draw(func(d *ui.DrawContext) {
 					s.paintNoteHostIcon(d.Canvas, card.key, d.Rect, cardColor)
 				})

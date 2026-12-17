@@ -1,6 +1,7 @@
 package dvc
 
 import (
+	"bytes"
 	"encoding/binary"
 	"log/slog"
 	"testing"
@@ -258,7 +259,11 @@ func TestHandleDataFirst(t *testing.T) {
 }
 
 func TestHandleClose(t *testing.T) {
-	h := NewHandler(func(data []byte) error { return nil }, slog.New(slog.DiscardHandler), 1600)
+	var sent [][]byte
+	h := NewHandler(func(data []byte) error {
+		sent = append(sent, append([]byte(nil), data...))
+		return nil
+	}, slog.New(slog.DiscardHandler), 1600)
 	h.channels[7] = &DynChannel{ID: 7, Name: "test"}
 
 	pdu := []byte{(CmdClose << 4) | 0, 7}
@@ -266,6 +271,32 @@ func TestHandleClose(t *testing.T) {
 
 	if _, ok := h.channels[7]; ok {
 		t.Error("channel should have been removed")
+	}
+	// The close is answered with a close for the same channel.
+	if len(sent) != 1 || !bytes.Equal(sent[0], pdu) {
+		t.Errorf("sent %x, want one close response %x", sent, pdu)
+	}
+	// A second close for a channel already gone is not answered again.
+	h.ProcessPDU(pdu)
+	if len(sent) != 1 {
+		t.Errorf("a close for an unknown channel was answered: %x", sent)
+	}
+}
+
+func TestAClientCloseIsNotAnsweredTwice(t *testing.T) {
+	var sent [][]byte
+	h := NewHandler(func(data []byte) error {
+		sent = append(sent, append([]byte(nil), data...))
+		return nil
+	}, slog.New(slog.DiscardHandler), 1600)
+	h.channels[0x1234] = &DynChannel{ID: 0x1234, Name: "test"}
+	if err := h.CloseChannel(0x1234); err != nil {
+		t.Fatal(err)
+	}
+	// The server's reply to the client's close.
+	h.ProcessPDU(sent[0])
+	if len(sent) != 1 {
+		t.Errorf("the server's reply to a client close was answered: %x", sent)
 	}
 }
 
@@ -356,7 +387,8 @@ func TestCapsVersionClamp(t *testing.T) {
 		return nil
 	}, slog.New(slog.DiscardHandler), 1600)
 
-	// Server sends version 10 — we should clamp to 3
+	// Server sends version 10 — we should clamp to 2, the highest without
+	// compressed data PDUs
 	pdu := []byte{CmdCaps << 4, 0x00, 0x0A, 0x00}
 	h.ProcessPDU(pdu)
 
@@ -364,7 +396,7 @@ func TestCapsVersionClamp(t *testing.T) {
 		t.Errorf("stored version = %d, want 10", h.version)
 	}
 	respVer := binary.LittleEndian.Uint16(sent[2:4])
-	if respVer != 3 {
-		t.Errorf("response version = %d, want 3 (clamped)", respVer)
+	if respVer != 2 {
+		t.Errorf("response version = %d, want 2 (clamped)", respVer)
 	}
 }

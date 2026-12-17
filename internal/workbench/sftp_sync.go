@@ -169,7 +169,7 @@ func (state *State) terminalLocateReady(session *Session) bool {
 	if !session.hasServer() || session.containerCommand != "" || session.phase != sshconn.PhaseConnected ||
 		t == nil || t.shell == nil || t.ended || t.folderIntegrationSeen || t.commandReporting || t.promptDirty ||
 		t.exec != nil || t.transferHoldsInput || session.transferBusy() || t.injection.holding() || len(t.rx) != 0 ||
-		t.screen.Modes().AltScreen || t.screen.ViewOffset() != 0 || t.screen.KeyboardFlags() != 0 || t.screen.Modes().Win32Input ||
+		t.screen.Modes().AltScreen || t.scrolledBack() || t.screen.KeyboardFlags() != 0 || t.screen.Modes().Win32Input ||
 		session.host.System == sshconn.SystemWindows {
 		return false
 	}
@@ -184,6 +184,86 @@ func (state *State) terminalLocateReady(session *Session) bool {
 	prompt, ok := t.screen.AppendCellText(nil, cursor.Y, 0, cursor.X)
 	return ok && strings.TrimSpace(t.screen.RowText(cursor.Y)) == strings.TrimSpace(string(prompt)) &&
 		familiarShellPrompt.Match(prompt)
+}
+
+// terminalDirectoryForLocate returns the live directory reported by the
+// terminal paired with view, independent of whether automatic following is on.
+func (state *State) terminalDirectoryForLocate(session *Session, view *sftpView) (string, bool) {
+	if session == nil || session.term == nil || session.containerCommand != "" || view == nil || view.detached != nil {
+		return "", false
+	}
+	if view.localOnly {
+		if !session.isLocal() {
+			return "", false
+		}
+		if cwd := session.term.reportedDirectory; cwd.Path != "" && localDirectoryHost(cwd.Host) && validLocalDirectory(cwd.Path) {
+			return filepath.Clean(cwd.Path), true
+		}
+		if cwd, ok := session.term.screen.WorkingDirectory(); ok && localDirectoryHost(cwd.Host) && validLocalDirectory(cwd.Path) {
+			return filepath.Clean(cwd.Path), true
+		}
+		return "", false
+	}
+	if !session.hasServer() || session.phase != sshconn.PhaseConnected {
+		return "", false
+	}
+	if dir := session.term.reportedDirectory.Path; validSyncDirectory(dir) {
+		return path.Clean(dir), true
+	}
+	if !session.term.folderIntegrationSeen || session.term.promptStarted {
+		if cwd, ok := session.term.screen.WorkingDirectory(); ok && validSyncDirectory(cwd.Path) {
+			return path.Clean(cwd.Path), true
+		}
+	}
+	return "", false
+}
+
+// canLocateSFTPFromTerminal reports whether the docked file panel can jump to
+// the paired terminal's current working directory right now.
+func (state *State) canLocateSFTPFromTerminal(view *sftpView) bool {
+	if view == nil || view.detached != nil || view.dialog != sftpDialogNone || view.editPath != "" || view.dropping {
+		return false
+	}
+	if view.localOnly {
+		if view.localBusy {
+			return false
+		}
+	} else if view.local || view.worker == nil || view.busy {
+		return false
+	}
+	session, ok := state.sftpSession(view)
+	if !ok {
+		return false
+	}
+	_, ok = state.terminalDirectoryForLocate(session, view)
+	return ok
+}
+
+// locateSFTPFromTerminal moves the docked file panel to the paired terminal's
+// current directory on demand, even when automatic following is turned off.
+func (state *State) locateSFTPFromTerminal(view *sftpView) {
+	if !state.canLocateSFTPFromTerminal(view) {
+		return
+	}
+	session, ok := state.sftpSession(view)
+	if !ok {
+		return
+	}
+	dir, ok := state.terminalDirectoryForLocate(session, view)
+	if !ok {
+		return
+	}
+	if view.localOnly {
+		_ = state.navigateLocalDirectory(view, dir)
+		return
+	}
+	if path.Clean(view.path) == dir {
+		view.forgetListings()
+		state.refreshSFTPDirectory(view, dir)
+		return
+	}
+	nav := state.beginSFTPNavigation(view, false, dir, sftpNavigationManual, 0)
+	state.openSFTPDirectoryNavigation(view, dir, nav)
 }
 
 // The toolbar targets the displayed remote folder, not a selected child or an

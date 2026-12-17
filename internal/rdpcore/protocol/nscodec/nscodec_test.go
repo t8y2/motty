@@ -144,40 +144,32 @@ func TestDecompress_NoSubsampling(t *testing.T) {
 	}
 }
 
-func TestDecompress_WithSubsampling(t *testing.T) {
-	// 4x4 image, chromaSub=1 → chroma is 2x2
-	width, height := 4, 4
-	pixelCount := width * height
-	chromaW := (width + 1) / 2
-	chromaH := (height + 1) / 2
-	chromaSize := chromaW * chromaH // 4
-
-	luma := make([]byte, pixelCount)
-	for i := range luma {
-		luma[i] = 128
-	}
-	co := make([]byte, chromaSize) // all zeros
-	cg := make([]byte, chromaSize) // all zeros
-	alpha := make([]byte, pixelCount)
-	for i := range alpha {
-		alpha[i] = 200
-	}
-
-	var src []byte
+// nscPlanes assembles an NSCodec bitmap from raw planes.
+func nscPlanes(colorLoss, chromaSub byte, luma, co, cg, alpha []byte) []byte {
 	hdr := make([]byte, headerSize)
 	binary.LittleEndian.PutUint32(hdr[0:], uint32(len(luma)))
 	binary.LittleEndian.PutUint32(hdr[4:], uint32(len(co)))
 	binary.LittleEndian.PutUint32(hdr[8:], uint32(len(cg)))
 	binary.LittleEndian.PutUint32(hdr[12:], uint32(len(alpha)))
-	hdr[16] = 1 // colorLossLevel
-	hdr[17] = 1 // chromaSubLevel
-	src = append(src, hdr...)
-	src = append(src, luma...)
+	hdr[16] = colorLoss
+	hdr[17] = chromaSub
+	src := append(hdr, luma...)
 	src = append(src, co...)
 	src = append(src, cg...)
-	src = append(src, alpha...)
+	return append(src, alpha...)
+}
 
-	dst, _, err := Decompress(nil, nil, width, height, src, nil)
+func TestDecompress_WithSubsampling(t *testing.T) {
+	// 4x4 image, chromaSub=1: luma rows padded to 8, chroma 4x2
+	width, height := 4, 4
+	pixelCount := width * height
+
+	luma := bytes.Repeat([]byte{128}, 8*height)
+	co := make([]byte, 4*2) // all zeros
+	cg := make([]byte, 4*2) // all zeros
+	alpha := bytes.Repeat([]byte{200}, pixelCount)
+
+	dst, _, err := Decompress(nil, nil, width, height, nscPlanes(1, 1, luma, co, cg, alpha), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,6 +181,46 @@ func TestDecompress_WithSubsampling(t *testing.T) {
 		}
 		if dst[off+3] != 200 {
 			t.Errorf("pixel %d: A=%d, want 200", i, dst[off+3])
+		}
+	}
+}
+
+// With chroma subsampling a width that is not a multiple of 8 still has its
+// luma rows padded to one, and its chroma rows to half of that (MS-RDPNSC,
+// as FreeRDP decodes it): read unpadded, every row after the first shifts.
+func TestSubsampledPlanesArePaddedToEightPixels(t *testing.T) {
+	width, height := 5, 3
+	const stride, chromaW, chromaH = 8, 4, 2
+	luma := make([]byte, stride*height)
+	for row := range height {
+		for col := range stride {
+			luma[row*stride+col] = 0xEE // padding, never shown
+			if col < width {
+				luma[row*stride+col] = byte(10*row + col)
+			}
+		}
+	}
+	co := make([]byte, chromaW*chromaH)
+	cg := make([]byte, chromaW*chromaH)
+	alpha := make([]byte, width*height)
+	for i := range alpha {
+		alpha[i] = byte(100 + i)
+	}
+
+	dst, _, err := Decompress(nil, nil, width, height, nscPlanes(1, 1, luma, co, cg, alpha), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dst) != width*height*4 {
+		t.Fatalf("decoded %d bytes, want %d", len(dst), width*height*4)
+	}
+	for row := range height {
+		for col := range width {
+			i := row*width + col
+			want := byte(10*row + col)
+			if got := dst[i*4 : i*4+4]; got[0] != want || got[1] != want || got[2] != want || got[3] != byte(100+i) {
+				t.Errorf("pixel (%d,%d) = %v, want grey %d alpha %d", col, row, got, want, 100+i)
+			}
 		}
 	}
 }
@@ -455,15 +487,15 @@ func TestParallelConversionsMatchSequential(t *testing.T) {
 		t.Fatal("parallel direct conversion differs from sequential")
 	}
 
-	chromaW := (width + 1) / 2
+	chromaW := width / 2 // 1920 is already a multiple of 8
 	chroma := make([]byte, chromaW*((height+1)/2))
 	for i := range chroma {
 		chroma[i] = byte(i * 3)
 	}
 	clear(parallel)
 	clear(sequential)
-	convertSubsampled(parallel, luma, chroma, chroma, alpha, width, height, 2)
-	convertSubsampledRows(sequential, luma, chroma, chroma, alpha, width, 0, height, chromaW, 1)
+	convertSubsampled(parallel, luma, chroma, chroma, alpha, width, height, width, 2)
+	convertSubsampledRows(sequential, luma, chroma, chroma, alpha, width, 0, height, width, chromaW, 1)
 	if !bytes.Equal(parallel, sequential) {
 		t.Fatal("parallel subsampled conversion differs from sequential")
 	}

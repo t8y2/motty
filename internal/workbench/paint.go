@@ -128,6 +128,7 @@ const (
 	iconListTree
 	iconWrapText
 	iconFollowFolder
+	iconLocateFromTerminal
 	// iconArrowUpDown is the command bar's order button.
 	iconArrowUpDown
 	iconLocalProxy
@@ -2363,7 +2364,7 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 	// A section squeezed by the assistant panel has no room for the labels: the
 	// buttons keep only their icons, whose tooltips name them, and the search box
 	// keeps the least width it works at.
-	labeled := searchLeast + hostTypeSelectWidth + 2*buttonGap + toolbarButtonWidth(canvas, m.Connect, false) +
+	labeled := searchLeast + state.hostFiltersWidth() + 2*buttonGap + toolbarButtonWidth(canvas, m.Connect, false) +
 		buttonGap + toolbarButtonWidth(canvas, m.LocalTerminal, true) +
 		buttonGap + toolbarButtonWidth(canvas, m.ImportMenu, true) +
 		buttonGap + toolbarButtonWidth(canvas, m.NewHost, true)
@@ -2492,8 +2493,8 @@ func (state *State) declareHostsToolbar(width float32, plan hostsHeaderPlan) {
 				}
 			}
 		})
-		if width >= hostTypeSeparateRowWidth {
-			state.declareHostsTypeFilter()
+		if !state.hostFiltersBelow(width) {
+			state.declareHostsFilters()
 		}
 		b.connect = state.declareButtonSized(hitConnect, m.Connect, plan.connectIcon, false, false, state.typedQuery() != "", toolbarFont, plan.condensed).Size(plan.connectWidth, toolbarHeight).MarginSides(0, buttonGap, 0, 0)
 		ui.Spacer()
@@ -2503,9 +2504,9 @@ func (state *State) declareHostsToolbar(width float32, plan hostsHeaderPlan) {
 		state.declareImportMenu(b.importButton)
 		b.newHost = state.declareButtonSized(hitAddHost, m.NewHost, plan.newHostIcon, true, false, true, toolbarFont, plan.condensed).Size(plan.newHostWidth, toolbarHeight)
 	})
-	if width < hostTypeSeparateRowWidth {
+	if state.hostFiltersBelow(width) {
 		ui.Row().Absolute().Left(hostsBodyMargin).Right(hostsBodyMargin).Top(hostsToolbarTop + toolbarHeight + hostsBodyGap).Height(toolbarHeight).
-			Children(func() { state.declareHostsTypeFilter() })
+			Children(func() { state.declareHostsFilters() })
 	}
 }
 
@@ -3787,6 +3788,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconFileClock:           icons.FileClock,
 	iconClock:               icons.Clock3,
 	iconFollowFolder:        icons.LocateFixed,
+	iconLocateFromTerminal:  icons.FolderInput,
 	iconSFTPUp:              icons.SftpUp,
 	iconSFTPUpload:          icons.SftpUpload,
 	iconSFTPUploadDirectory: icons.SftpUploadFolder,

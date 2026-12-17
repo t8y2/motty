@@ -58,6 +58,7 @@ var toolbarCatalog = [3][]toolbarSpec{
 		{"new-file", hitSFTPNewFile, iconSFTPNewFile}, {"new-folder", hitSFTPNewDirectory, iconSFTPNewDirectory}, {"new-link", hitSFTPNewLink, iconLink},
 		{"local-remote", hitSFTPPaneToggle, iconHosts}, {"refresh", hitSFTPRefresh, iconRefresh},
 		{"follow-folder", hitSFTPFollowToggle, iconFollowFolder},
+		{"locate-from-terminal", hitSFTPLocateFromTerminal, iconLocateFromTerminal},
 		{"locate-terminal", hitSFTPLocateTerminal, iconTerminal},
 	},
 }
@@ -339,6 +340,8 @@ func (state *State) toolbarLabel(id gfx.ID) string {
 		return m.SFTPRefresh
 	case hitSFTPFollowToggle:
 		return m.Tools.FilesFollow
+	case hitSFTPLocateFromTerminal:
+		return m.Tools.FilesLocateFromTerminal
 	case hitSFTPLocateTerminal:
 		return m.Tools.FilesLocateTerminal
 	}

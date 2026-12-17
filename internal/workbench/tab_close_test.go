@@ -137,3 +137,131 @@ func TestALocalShellThatMayBeRunningStillAsks(t *testing.T) {
 		t.Fatal("a session without a shell counts as running")
 	}
 }
+
+// Closing the terminal tab of a terminal-only window while the settings tab is
+// open hands over to that tab instead of treating the window as empty and
+// closing it.
+func TestClosingTheLastTerminalTabHandsOverToTheSettingsTab(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	state.options.Invalidate = func() {}
+	windowClosed := false
+	state.options.CloseWindow = func() { windowClosed = true }
+	state.closeConfirmOff = true
+	state.setTerminalOnly(true)
+	state.openSettings()
+	workspace := state.deck.ActiveWorkspace()
+	if workspace == 0 || !state.settingsTab {
+		t.Fatalf("setup left workspace=%v settingsTab=%v", workspace, state.settingsTab)
+	}
+	if !state.activateWorkspace(workspace) {
+		t.Fatal("could not bring the terminal tab back to front")
+	}
+	state.rebuildTabOptions()
+	state.Click(hitTabCloseList.At(int(workspace)))
+	if windowClosed {
+		t.Fatal("closing the terminal tab closed the window while the settings tab was open")
+	}
+	if state.activeSection != sectionSettings || !state.settingsTab {
+		t.Fatalf("after close: section=%v settingsTab=%v, want settings in front", state.activeSection, state.settingsTab)
+	}
+	if len(state.sessions) != 0 || len(state.deck.Workspaces(nil)) != 0 {
+		t.Fatalf("after close: sessions=%d workspaces=%d, want the terminal tab gone", len(state.sessions), len(state.deck.Workspaces(nil)))
+	}
+}
+
+// Closing a background terminal tab while settings is in front must leave
+// settings in front rather than switching to the terminal page or closing.
+func TestClosingABackgroundTerminalTabKeepsSettingsInFront(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	state.options.Invalidate = func() {}
+	windowClosed := false
+	state.options.CloseWindow = func() { windowClosed = true }
+	state.closeConfirmOff = true
+	state.setTerminalOnly(true)
+	workspace := state.deck.ActiveWorkspace()
+	state.openSettings()
+	state.rebuildTabOptions()
+	state.Click(hitTabCloseList.At(int(workspace)))
+	if windowClosed {
+		t.Fatal("closing a background terminal tab closed the window")
+	}
+	if state.activeSection != sectionSettings || !state.settingsTab {
+		t.Fatalf("after close: section=%v settingsTab=%v, want settings still in front", state.activeSection, state.settingsTab)
+	}
+	if len(state.sessions) != 0 || len(state.deck.Workspaces(nil)) != 0 {
+		t.Fatal("the background terminal tab did not close")
+	}
+}
+
+// Closing the last pane session of a workspace takes the same path as a pane
+// close and must hand over to the open settings tab too.
+func TestClosingTheLastPaneSessionHandsOverToTheSettingsTab(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	state.options.Invalidate = func() {}
+	windowClosed := false
+	state.options.CloseWindow = func() { windowClosed = true }
+	state.closeConfirmOff = true
+	state.setTerminalOnly(true)
+	workspace := state.deck.ActiveWorkspace()
+	state.openSettings()
+	if !state.activateWorkspace(workspace) {
+		t.Fatal("could not bring the terminal tab back to front")
+	}
+	sessionID := state.activeSessionID
+	if sessionID == 0 {
+		t.Fatal("no active session in the terminal tab")
+	}
+	state.requestCloseSession(sessionID)
+	if windowClosed {
+		t.Fatal("closing the last pane session closed the window while the settings tab was open")
+	}
+	if state.activeSection != sectionSettings || !state.settingsTab {
+		t.Fatalf("after close: section=%v settingsTab=%v, want settings in front", state.activeSection, state.settingsTab)
+	}
+	if len(state.sessions) != 0 || len(state.deck.Workspaces(nil)) != 0 {
+		t.Fatal("the last pane session did not take its workspace with it")
+	}
+}
+
+// Closing a document tab with the settings tab to its right hands over to the
+// settings tab, following the bar order across tab kinds.
+func TestClosingADocumentTabHandsOverToTheSettingsTabOnItsRight(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.options.Invalidate = func() {}
+	doc := &fileDocument{owner: state, cacheKey: "doc-1", name: "notes.txt"}
+	state.openDocumentInMainTab(doc)
+	state.openSettings()
+	if !state.activateDocumentTab(doc.tabID) {
+		t.Fatal("could not bring the document tab to front")
+	}
+	state.requestCloseDocumentTab(doc)
+	if state.activeSection != sectionSettings || !state.settingsTab {
+		t.Fatalf("after close: section=%v settingsTab=%v, want settings in front", state.activeSection, state.settingsTab)
+	}
+	if !doc.closed {
+		t.Fatal("the document tab did not close")
+	}
+}
+
+// Closing the settings tab hands over to the tab on its right, not to the last
+// document tab wherever it stands.
+func TestClosingTheSettingsTabHandsOverToTheTabOnItsRight(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	state.options.Invalidate = func() {}
+	doc := &fileDocument{owner: state, cacheKey: "doc-1", name: "notes.txt"}
+	state.openDocumentInMainTab(doc)
+	state.openSettings()
+	state.placeSettingsTab(0)
+	if state.settingsTabPlace() != 0 {
+		t.Fatalf("settings place = %d, want 0", state.settingsTabPlace())
+	}
+	state.activateSettingsTab()
+	state.closeSettingsTab()
+	if state.activeSection != sectionTerminal {
+		t.Fatalf("after close: section=%v, want the workspace tab on the right", state.activeSection)
+	}
+	if doc.closed {
+		t.Fatal("closing settings closed the document tab")
+	}
+	state.removeDocumentTab(doc)
+}
