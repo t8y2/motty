@@ -1784,6 +1784,8 @@ func TestSFTPListKeepsEachTabScrollPosition(t *testing.T) {
 	checkReturn(secondView, secondOffset, 0)
 	state.activateWorkspace(first)
 	paint()
+	firstView.listScroll.ScrollTo(firstView.listScroll.Max())
+	paint()
 	state.showSFTPListing(secondView, "/another", entries[:1])
 	state.activateWorkspace(second)
 	checkReturn(secondView, 0, 0)
@@ -1791,11 +1793,49 @@ func TestSFTPListKeepsEachTabScrollPosition(t *testing.T) {
 	// The short list cannot scroll. A reread in the hidden long list still
 	// needs to reveal the same file after an earlier row disappears.
 	top := firstView.rows[firstView.first].entry.Name
+	wantOffset := float32(firstView.first-1) * sftpRowHeight
 	state.updateSFTPRows(firstView, entries[1:])
 	state.activateWorkspace(first)
-	checkReturn(firstView, 41*sftpRowHeight, 63)
+	checkReturn(firstView, wantOffset, 63)
 	if got := firstView.rows[firstView.first].entry.Name; got != top {
 		t.Errorf("returning from a short list: top file = %q, want %q", got, top)
+	}
+}
+
+func TestSFTPListRestorationDoesNotOverrideWheel(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	tab, session := addConnectedTestSession(t, state, 201, "one", "one.example.com")
+	view := &sftpView{}
+	session.files = view
+	state.showFilesPanel(session)
+	entries := make([]sftpclient.Entry, 50)
+	for i := range entries {
+		entries[i] = sftpclient.Entry{Name: fmt.Sprintf("file-%03d.txt", i), Mode: 0o644}
+	}
+	state.showSFTPListing(view, "/srv", entries)
+	var canvas gfx.Canvas
+	size := gfx.Size{Width: MinimumWindowWidth, Height: MinimumWindowHeight}
+	paint := func() { state.Paint(&canvas, size) }
+	paint()
+	state.setPanelEdge(sidePanelFiles, components.DockBottom)
+	state.setPanelExtent(sidePanelFiles, 320, size)
+	paint()
+	paint()
+	view.listScroll.ScrollTo(7)
+	paint()
+	state.openDocumentInMainTab(&fileDocument{owner: state, cacheKey: "file", name: "file.txt"})
+	paint()
+	state.activateWorkspace(tab)
+	paint()
+	if view.scrollOffset != 7 {
+		t.Fatalf("first frame offset = %v, want 7", view.scrollOffset)
+	}
+	rows := state.chrome.sftpPanel.listRows
+	state.Scroll(gfx.ScrollEvent{X: rows.X + 40, Y: rows.Y + 10, DeltaY: 120, Precise: true, Viewport: size})
+	paint()
+	paint()
+	if view.scrollOffset != 127 {
+		t.Fatalf("offset after immediate wheel = %v, want 127", view.scrollOffset)
 	}
 }
 

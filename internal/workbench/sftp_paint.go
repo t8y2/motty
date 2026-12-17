@@ -396,8 +396,9 @@ func (state *State) declareSFTPPanel() {
 		// the virtual rows before declaring them, even on the first frame.
 		_, last := folder.list.Visible()
 		returning := last < 0 && len(rows) > 0
-		restorePixels := returning && folder.listPendingFirst < 0
+		targetY := folder.scrollOffset
 		if folder.listPendingFirst >= 0 {
+			targetY = float32(folder.listPendingFirst) * sftpRowHeight
 			folder.list.ScrollTo(folder.listPendingFirst, ui.ListStart)
 			folder.listPendingFirst = -1
 		} else if returning {
@@ -415,13 +416,13 @@ func (state *State) declareSFTPPanel() {
 			ScrollbarLabels(messages.SFTPFiles, "")
 		if returning {
 			scroll := s.listSlot.ScrollState()
+			// The first layout estimates the viewport from the whole window.
+			// Apply the exact offset, including any partially visible row.
+			scroll.ScrollTo(targetY)
 			scroll.ScrollToX(folder.scrollX)
-			if restorePixels {
-				// Preserve a partially visible first row. Keep the next full row
-				// in view instead of snapping to the row boundary on later frames.
-				scroll.ScrollTo(folder.scrollOffset)
-				folder.list.ScrollIntoView(folder.first + 1)
-			}
+			// An out-of-range row cancels Viva's multi-frame alignment so
+			// the next paint cannot undo a wheel event or snap to a row.
+			folder.list.ScrollIntoView(-1)
 		}
 		folder.seedSFTPListCurrent()
 		if folder.list.Changed() {
