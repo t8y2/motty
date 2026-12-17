@@ -153,6 +153,12 @@ func (updater *Updater) Prepare(ctx context.Context, client *http.Client, releas
 	if release.Asset.FeedVerified {
 		if patch, ok := release.Asset.PatchFrom(update.Current); ok {
 			if staged, err := updater.preparePatch(ctx, client, release, patch, progress, phase); err == nil {
+				if want.Subject != "" {
+					if err := verifyWindows(ctx, filepath.Join(staged.Path, "motty.exe"), want); err != nil {
+						os.RemoveAll(staged.Path)
+						return Staged{}, err
+					}
+				}
 				return staged, nil
 			}
 		}
