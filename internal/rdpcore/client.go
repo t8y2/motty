@@ -883,6 +883,20 @@ func (c *Client) StandardSecurity() bool {
 	return c.standardSecurity.Load()
 }
 
+// clientEncryptionMethods are the encryption methods offered in the client
+// security data. Under TLS or NLA they are what mstsc offers, FIPS included: a
+// server whose encryption level is FIPS Compliant refuses a client without it,
+// though TLS then encrypts and none of them is used. Under Standard RDP
+// Security the method chosen encrypts the session, and FIPS (3DES with a
+// 16-byte security header) is not implemented, so it is not offered.
+func clientEncryptionMethods(selectedProtocol uint32) uint32 {
+	methods := sec.Method40Bit | sec.Method56Bit | sec.Method128Bit
+	if selectedProtocol != x224.ProtocolRDP {
+		methods |= sec.MethodFIPS
+	}
+	return methods
+}
+
 // verifyStandardSecurityKey hands the RSA key of a server reached by falling
 // back to Standard RDP Security to Options.VerifyCertificate, as PKIX DER, so
 // the caller can pin it as it pins a TLS certificate. A connection that asked
@@ -1251,7 +1265,7 @@ func (c *Client) mcsConnect() error {
 	// encryptionMethods contains the methods and extEncryptionMethods is 0.
 	secData := &mcs.ClientSecurityData{
 		EncryptionMethods:    0,
-		ExtEncryptionMethods: 0x0000001B, // 40/56/128-bit + FIPS
+		ExtEncryptionMethods: clientEncryptionMethods(c.selectedProtocol),
 	}
 	clusterFlags := mcs.RedirectionSupported | (mcs.RedirectionVersion5 << 2)
 	if c.opts.ConsoleSession {
