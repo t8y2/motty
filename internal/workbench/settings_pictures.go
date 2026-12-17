@@ -74,10 +74,22 @@ func settingsPictureRow[T comparable](page *settingsPage, scope gfx.Scope, label
 				if chosen {
 					border, ink = pal.text, pal.text
 				}
+				// The card has no identity of its own (its hit is the page's), so
+				// it takes its hover, press and focus looks from the canvas.
+				id := scope.At(index)
+				canvas := page.canvas()
+				background := pal.surface
+				switch {
+				case canvas != nil && canvas.Pressed() == id:
+					background = pal.surfaceHot
+				case canvas != nil && canvas.Hovered() == id:
+					background = pal.surfaceSoft
+				}
 				card := ui.Column().Width(cardWidth).Shrink(0).PadSides(5, 5, 4, 5).Gap(3).Items(ui.Center).
-					Background(pal.surface).Radius(radius.control).Border(1, border).
-					Hover(ui.Look{}.Background(pal.surfaceSoft)).Pressed(ui.Look{}.Background(pal.surfaceHot)).
-					Focus(ui.Look{}.Ring(2, pal.focus))
+					Background(background).Radius(radius.control).Border(1, border)
+				if canvas != nil && canvas.FocusVisible() == id {
+					card = card.Ring(2, pal.focus)
+				}
 				if chosen {
 					card.DrawOver(func(d *ui.DrawContext) {
 						d.Canvas.RoundedOutline(d.Rect, radius.control, 2, border)
@@ -90,11 +102,10 @@ func settingsPictureRow[T comparable](page *settingsPage, scope gfx.Scope, label
 				// The hit is the page's, painted once it is laid out, so a card
 				// scrolled out of view stays a stop of the keyboard, as the page's
 				// other controls do.
-				id := scope.At(index)
 				page.hitOn(card, id, words, gfx.HitOptions{
 					Role: gfx.RoleRadio, Value: words, Checked: chosen, Selected: chosen, SkipTab: !chosen, Cursor: gfx.PointerCursorHand,
 				})
-				if canvas := page.canvas(); canvas != nil && canvas.Clicked(id) {
+				if canvas != nil && canvas.Clicked(id) {
 					picked = index
 				}
 			}
