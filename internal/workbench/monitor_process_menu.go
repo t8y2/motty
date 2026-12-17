@@ -30,7 +30,7 @@ const monitorActionNotice = 12 * time.Second
 // is copied out now, so a reading that re-orders the list between the press
 // and the choice cannot point the menu at another process.
 func (state *State) openMonitorProcessMenu(target gfx.ID, at gfx.Point) bool {
-	if target.IsZero() || !state.monitorShown(state.deck.ActiveWorkspace()) {
+	if target.IsZero() || !state.monitorShown(state.activePanelWorkspace()) {
 		return false
 	}
 	session := state.contextSession()
@@ -273,9 +273,16 @@ func (state *State) openMonitorProcessDetails(session *Session, process remoteto
 }
 
 // monitorProcessDetailsOpen reports whether the process details dialog opened
-// from the resource monitor is currently open.
+// from the resource monitor is currently open in the active surface (either
+// docked in the main window, or inside the owning detached Monitor window).
 func (state *State) monitorProcessDetailsOpen() bool {
-	return state.remote.processDetails.open && state.remote.processDetails.fromMonitor
+	if !state.remote.processDetails.open || !state.remote.processDetails.fromMonitor {
+		return false
+	}
+	if w := state.moduleWindows.detachedOwner; w != nil {
+		return w.panel == sidePanelMonitor && w.sessionID == state.remote.session
+	}
+	return !state.sidePanelDetachedForSession(sidePanelMonitor, state.remote.session)
 }
 
 // declareMonitorProcessDetails declares that dialog while the monitor is the
@@ -287,7 +294,10 @@ func (state *State) declareMonitorProcessDetails() {
 		return
 	}
 	session := state.contextSession()
-	if session == nil || session.ID != state.remote.session || !state.monitorShown(state.deck.ActiveWorkspace()) {
+	if session == nil || session.ID != state.remote.session {
+		return
+	}
+	if !state.monitorShown(state.activePanelWorkspace()) {
 		state.closeRemoteProcessDetails()
 		return
 	}
