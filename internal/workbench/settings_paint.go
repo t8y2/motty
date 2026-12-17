@@ -205,6 +205,7 @@ func (state *State) declareSettingsWorkspace() {
 	title := state.settingsCategoryName(state.settingsCategory)
 
 	view.controls, view.actions, view.colors = view.controls[:0], view.actions[:0], view.colors[:0]
+	view.pictures = view.pictures[:0]
 	margin := settingsPageMargin(areaWidth)
 	page := settingsPage{state: state, width: min(settingsColumnMax, max(areaWidth-2*margin, 0)), rowHeight: settingsRowHeight}
 	// The wheel in settings.go owns the targets; each area starts at the value
@@ -648,11 +649,11 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 			settingsSelectRow(page, messages.SettingsToastPosition, "", &state.toastPlacement, settingsToastPlacementChoices[:], state.settingsToastPlacementLabel,
 				nil, func() { state.save() })
 			if !state.terminalOnly {
-				settingsChoiceRow(page, messages.SettingsToolbarPosition, messages.SettingsToolbarPositionDescription, &state.terminalToolbarPosition, settingsToolbarPositionChoices[:], state.settingsToolbarPositionLabel,
-					func() { state.applyTerminalToolbarPosition(); state.save() }, nil)
+				settingsPictureRow(page, hitSettingsPictureToolbar, messages.SettingsToolbarPosition, messages.SettingsToolbarPositionDescription, &state.terminalToolbarPosition, settingsToolbarPositionChoices[:], state.settingsToolbarPositionLabel,
+					settingsPictureCard, state.pictureToolbarPosition, func() { state.applyTerminalToolbarPosition(); state.save() })
 			}
-			settingsChoiceRow(page, messages.SettingsTabOrientation, "", &state.tabOrientation, settingsTabOrientationChoices[:], state.settingsTabOrientationLabel,
-				func() { state.applyTabOrientation(); state.save() }, nil)
+			settingsPictureRow(page, hitSettingsPictureTabs, messages.SettingsTabOrientation, "", &state.tabOrientation, settingsTabOrientationChoices[:], state.settingsTabOrientationLabel,
+				settingsPictureCard, state.pictureTabOrientation, func() { state.applyTabOrientation(); state.save() })
 			if state.tabOrientation == tabsHorizontal {
 				settingsChoiceRow(page, messages.SettingsHorizontalTabWidthMode, messages.SettingsHorizontalTabWidthModeDescription, &state.horizontalTabWidthMode, settingsHorizontalTabWidthModeChoices[:], state.settingsHorizontalTabWidthModeLabel,
 					func() { state.applyHorizontalTabWidthMode(); state.save() }, nil)
@@ -669,35 +670,10 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 }
 
 func (state *State) paintAppearanceMode(page *settingsPage) {
-	choices, label, name := settingsAppearanceChoices[:], state.messages.SettingsAppearance, state.settingsAppearanceLabel
 	mode := &state.applicationThemeUI.mode
 	*mode = state.appearanceMode
-	changed := func() { state.chooseAppearanceMode(*mode); state.save() }
-	labelWidth := page.canvas().TextWidthWeight(label, metrics.FontSizeM, gfx.WeightMedium)
-	if settingsChoiceWidth(page, choices, name)+labelWidth <= page.width-60 {
-		settingsChoiceRow(page, label, "", mode, choices, name, changed, nil)
-		return
-	}
-
-	page.separator()
-
-	row := ui.Column().PadSides(12, 18, 12, 18).Gap(6)
-	page.matchAnchor(label, row, 0)
-	row.Children(func() {
-		ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.text).LineHeight(21)
-		ui.RadioGroup().Gap(0).Children(func() {
-			for _, options := range [][]appearanceMode{choices[:3], choices[3:]} {
-				ui.Row().Gap(16).Children(func() {
-					for _, option := range options {
-						ui.Radio(mode, option, name(option))
-					}
-				})
-			}
-		})
-		if *mode != state.appearanceMode {
-			changed()
-		}
-	})
+	settingsPictureRow(page, hitSettingsPictureAppearance, state.messages.SettingsAppearance, "", mode, settingsAppearanceChoices[:], state.settingsAppearanceLabel,
+		settingsPictureCard, state.pictureAppearance, func() { state.chooseAppearanceMode(*mode); state.save() })
 }
 
 func (state *State) paintTerminalTransparencySetting(page *settingsPage) {
@@ -785,12 +761,12 @@ func (state *State) paintTerminalDisplayTab(page *settingsPage) {
 		page.actionRow(state.messages.Tools.FontFallbackRow, state.fallbackDescription(), false, state.fallbackActions()...)
 		page.demoToggleRow(settingsDemoLigatures, messages.SettingsTerminalLigatures, messages.SettingsTerminalLigaturesDescription, !state.terminalLigaturesOff, hitSettingsLigatures)
 		page.toggleRow(messages.SettingsTerminalCommandBlocks, messages.SettingsTerminalCommandBlocksDescription, state.terminalCommandBlocks, hitSettingsCommandBlocks)
-		settingsChoiceRow(page, state.messages.Tools.IntenseRow, state.messages.Tools.IntenseDescription, &state.terminalIntense, settingsIntenseChoices[:], state.settingsIntenseLabel,
-			func() { state.rebuildTerminalLook(); state.save() }, nil)
+		settingsPictureRow(page, hitSettingsPictureIntense, state.messages.Tools.IntenseRow, state.messages.Tools.IntenseDescription, &state.terminalIntense, settingsIntenseChoices[:], state.settingsIntenseLabel,
+			settingsPictureCard, state.pictureIntense, func() { state.rebuildTerminalLook(); state.save() })
 	})
 	page.group(messages.SettingsSecCursor, func() {
-		settingsChoiceRow(page, state.messages.Tools.CursorShapeRow, "", &state.terminalCursorStyle, settingsCursorStyleChoices[:], state.settingsCursorStyleLabel,
-			func() { state.applyTerminalCursorStyle(); state.save() }, nil)
+		settingsPictureRow(page, hitSettingsPictureCursor, state.messages.Tools.CursorShapeRow, "", &state.terminalCursorStyle, settingsCursorStyleChoices[:], state.settingsCursorStyleLabel,
+			settingsPictureCard, state.pictureCursorStyle, func() { state.applyTerminalCursorStyle(); state.save() })
 		settingsChoiceRow(page, state.messages.Tools.CursorThicknessRow, "", &state.terminalCursorThickness, settingsCursorThicknessChoices[:], state.settingsCursorThicknessLabel,
 			func() { state.save() }, nil)
 		page.toggleRow(state.messages.Tools.CursorRow, state.messages.Tools.CursorDescription, !state.terminalCursorSteady, hitSettingsCursorToggle)
@@ -799,8 +775,8 @@ func (state *State) paintTerminalDisplayTab(page *settingsPage) {
 	page.group(messages.SettingsSecLayout, func() {
 		settingsChoiceRow(page, state.messages.Tools.PaddingRow, "", &state.terminalPad, settingsPaddingChoices[:], state.settingsPaddingLabel,
 			func() { state.applyTerminalPadding(); state.save() }, nil)
-		settingsChoiceRow(page, state.messages.Tools.GutterRow, "", &state.terminalGutter, settingsGutterChoices[:], state.settingsGutterLabel,
-			func() { state.applyTerminalGutter(); state.save() }, nil)
+		settingsPictureRow(page, hitSettingsPictureGutter, state.messages.Tools.GutterRow, "", &state.terminalGutter, settingsGutterChoices[:], state.settingsGutterLabel,
+			settingsPictureCard, state.pictureGutter, func() { state.applyTerminalGutter(); state.save() })
 		state.paintScrollbackSetting(page)
 		settingsChoiceRow(page, messages.SettingsTerminalScrollbarSize, "", &state.terminalScrollbarSize, settingsScrollbarSizeChoices[:], state.settingsScrollbarSizeLabel,
 			func() { state.save() }, nil)
