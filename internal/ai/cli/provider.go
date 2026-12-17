@@ -240,6 +240,9 @@ func (p *provider) Models(ctx context.Context) ([]llm.ModelInfo, error) {
 func (p *provider) RunSession(parent context.Context, req llm.Request, call func(context.Context, llm.ToolCall) gate.Result, emit func(llm.Event)) error {
 	ctx, cancel := context.WithTimeout(parent, 30*time.Minute)
 	defer cancel()
+	if p.kind == store.KindCodexCLI {
+		return runCodexAppServer(ctx, p, req, call, emit)
+	}
 	c, err := resolve(p.kind, p.path)
 	if err != nil {
 		return err
