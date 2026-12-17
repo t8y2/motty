@@ -593,7 +593,7 @@ var EnglishMessages = Messages{
 	SettingsDefaultSSHPort:                    "Default SSH port",
 	SettingsDefaultSSHPortDescription:         "Port to fill in for new SSH hosts (1–65535).",
 	SettingsDefaultSSHUsername:                "Default SSH username",
-	SettingsDefaultSSHUsernameDescription:     "Used for new SSH hosts. Leave blank to use the system account.",
+	SettingsDefaultSSHUsernameDescription:     "Used for new SSH hosts. Leave blank to use root.",
 	SettingsConnectionTimeoutDescription:      "Bounds each TCP attempt before authentication.",
 	SettingsConnectionKeepAlive:               "SSH liveness probe",
 	SettingsConnectionKeepAliveOff:            "Off",
