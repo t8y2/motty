@@ -473,7 +473,7 @@ func (p *parser) singleValue(d directive) (string, bool) {
 }
 
 func (p *parser) rejectDynamic(d directive, value string) bool {
-	if !hasDynamicValue(value) {
+	if !hasDynamicDirectiveValue(d.name, value) {
 		return false
 	}
 	p.warn(WarningDynamicValue, d.path, d.line, d.name, "token or command expansion cannot be evaluated offline")
@@ -611,6 +611,56 @@ func canonicalPath(path string) string {
 
 func hasDynamicValue(value string) bool {
 	return strings.Contains(value, "%") || strings.Contains(value, "${") || strings.Contains(value, "$(") || strings.Contains(value, "`")
+}
+
+func hasDynamicDirectiveValue(name, value string) bool {
+	if strings.EqualFold(name, "proxyjump") {
+		return hasProxyJumpDynamicValue(value)
+	}
+	return hasDynamicValue(value)
+}
+
+func hasProxyJumpDynamicValue(value string) bool {
+	for _, hop := range strings.Split(value, ",") {
+		rest, ok := strings.CutPrefix(hop, "ssh://")
+		if !ok {
+			if hasDynamicValue(hop) {
+				return true
+			}
+			continue
+		}
+		if at := strings.LastIndexByte(rest, '@'); at > 0 {
+			if hasDynamicValue(maskPercentEscapes(rest[:at])) || hasDynamicValue(rest[at+1:]) {
+				return true
+			}
+			continue
+		}
+		if hasDynamicValue(rest) {
+			return true
+		}
+	}
+	return false
+}
+
+func maskPercentEscapes(value string) string {
+	if !strings.Contains(value, "%") {
+		return value
+	}
+	var out strings.Builder
+	out.Grow(len(value))
+	for i := 0; i < len(value); i++ {
+		if value[i] == '%' && i+2 < len(value) && isHexDigit(value[i+1]) && isHexDigit(value[i+2]) {
+			out.WriteByte('_')
+			i += 2
+			continue
+		}
+		out.WriteByte(value[i])
+	}
+	return out.String()
+}
+
+func isHexDigit(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
 }
 
 func isSupportedDirective(name string) bool {
