@@ -650,6 +650,7 @@ type State struct {
 	sidebarEditor      sidebarSettingsUI
 	verticalTabs       verticalTabs
 	tabMenu            tabMenu
+	tabPickerOpen      bool
 	hostMenu           hostMenu
 	hostPrivacy        hostPrivacyState
 	localShellPicker   localShellPicker
@@ -2724,6 +2725,8 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		}
 	case id == hitTerminalOnlyToggle:
 		state.chooseTerminalOnly(!state.terminalOnly)
+	case id == hitWindowBarTabsList:
+		state.tabPickerOpen = !state.tabPickerOpen
 	case id == hitWindowBarTabsPrevious:
 		state.scrollWindowBarTabs(-1)
 	case id == hitWindowBarTabsNext:

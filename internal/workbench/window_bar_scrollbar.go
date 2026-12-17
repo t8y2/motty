@@ -8,6 +8,7 @@ import (
 )
 
 var (
+	hitWindowBarTabsList     = tree.ID(shellHits, "window-bar-tabs-list")
 	hitWindowBarTabsBar      = tree.ID(shellHits, "window-bar-tabs-scrollbar")
 	hitWindowBarTabsPrevious = tree.ID(shellHits, "window-bar-tabs-previous")
 	hitWindowBarTabsNext     = tree.ID(shellHits, "window-bar-tabs-next")
@@ -44,6 +45,47 @@ func (state *State) windowBarStrip() *tabStrip {
 		return &state.fileTabStrip
 	}
 	return &state.tabStrip
+}
+
+// Use the same labels, order and click targets as the bar, including tabs
+// outside its clip and the settings tab wherever the user dragged it.
+func (state *State) declareWindowTabPicker() {
+	if !state.tabPickerOpen {
+		return
+	}
+	if state.modal != modalNone || !state.chrome.shellGeometry.showTabPicker {
+		state.tabPickerOpen = false
+		return
+	}
+	bar := &state.chrome.bar
+	active, _ := state.activeWindowTab()
+	ui.PopupLayer(dialogLayer)
+	ui.Menu(bar.tabPicker, &state.tabPickerOpen, func(menu *ui.MenuItems) {
+		menu.Align(ui.End)
+		menu.RowHeight(contextMenuRow)
+		menu.WidthRange(180, 420)
+		if state.pinnedSFTPTabVisible() && menu.Item(state.messages.SFTPWindow.TabTitle).Chosen(state.activeSection == sectionSFTP).Clicked() {
+			ui.After(func() { state.Click(hitPinnedSFTP) })
+		}
+		for index, entry := range bar.tabs {
+			id := entry.id
+			if menu.Item(entry.label).Chosen(windowTabFromHit(id) == active).Clicked() {
+				ui.After(func() {
+					state.tabStrip.revealPickedTab(index)
+					state.Click(id)
+				})
+			}
+		}
+	})
+}
+
+// The arrows cover the ends of the strip. Center a hidden choice clear of
+// both, even when it was the active tab scrolled away with the wheel.
+func (strip *tabStrip) revealPickedTab(index int) {
+	start, width := tabStripTabPosition(strip.widths, index, strip.pitch, strip.tabWidth)
+	if start < strip.offset+barButtonSize || start+width > strip.offset+strip.area.Width-barButtonSize {
+		strip.offset = strip.clamp(start + (width-strip.area.Width)/2)
+	}
 }
 
 // declareWindowBarTabArrows lays an arrow over each end of the title bar's tabs

@@ -545,6 +545,7 @@ var TraditionalMessages = Messages{
 	TabStripScrollbar:                         "工作階段分頁列捲軸",
 	TabStripScrollLeft:                        "向左捲動工作階段分頁",
 	TabStripScrollRight:                       "向右捲動工作階段分頁",
+	TabStripList:                              "檢視所有分頁",
 	SettingsNetworkProxy:                      "本機終端機代理",
 	SettingsNetworkProxyDescription:           "預設不設定，終端機沿用繼承的環境；跟隨系統時按系統代理設定 HTTP_PROXY 等變數。對新增和重新連線的終端機生效，WSL 除外。",
 	SettingsNetworkProxySystem:                "跟隨系統",

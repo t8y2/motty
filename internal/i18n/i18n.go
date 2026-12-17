@@ -428,6 +428,7 @@ type Messages struct {
 	TabStripScrollbar                        string
 	TabStripScrollLeft                       string
 	TabStripScrollRight                      string
+	TabStripList                             string
 	SettingsNetworkProxy                     string
 	SettingsNetworkProxyDescription          string
 	SettingsNetworkProxySystem               string

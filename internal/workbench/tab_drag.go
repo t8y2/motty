@@ -815,7 +815,7 @@ func (state *State) cancelTabDrag() {
 // tracked by workspaceCardDragHostOpen.
 func (state *State) popupMenuOpen() bool {
 	return !state.popups.owner.IsZero() ||
-		state.tabMenu.open || state.terminalMenu.open || state.hostMenu.open ||
+		state.tabMenu.open || state.tabPickerOpen || state.terminalMenu.open || state.hostMenu.open ||
 		state.snippetMenu.open || state.localShellPicker.open || state.chipMenu.open || state.panelDockMenu.open
 }
 
