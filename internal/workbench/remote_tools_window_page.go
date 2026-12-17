@@ -31,16 +31,25 @@ func (w *remoteToolsWindow) pageRoot() string {
 	return w.root
 }
 
+// ensurePresentationCallbacks binds the stable UI callbacks shared between
+// standalone window rendering and main-window tab rendering.
+func (w *remoteToolsWindow) ensurePresentationCallbacks() {
+	if w.refreshDraw != nil {
+		return
+	}
+	w.refreshHandlers = ui.Handlers{Role: gfx.RoleButton, Key: w.ui.remoteRefreshControlKey, Pointer: w.ui.remoteRefreshControlPointer}
+	w.autoHandlers = ui.Handlers{Role: gfx.RoleButton, Key: w.ui.remoteAutoControlKey, Pointer: w.ui.remoteAutoControlPointer}
+	w.ui.remote.processMenu = w.declareProcessMenu
+	w.ui.remote.containerMenu = w.declareContainerMenu
+	w.footerFlow.gap = remoteToolsActionGap
+	w.refreshDraw = w.ui.drawRemoteRefreshControl
+	w.autoDraw = w.ui.drawRemoteAutoControl
+}
+
 // windowPage is the page the tools window declares its chrome and dialogs in.
 func (w *remoteToolsWindow) windowPage() *ui.Page {
+	w.ensurePresentationCallbacks()
 	if w.page == nil {
-		w.refreshHandlers = ui.Handlers{Role: gfx.RoleButton, Key: w.ui.remoteRefreshControlKey, Pointer: w.ui.remoteRefreshControlPointer}
-		w.autoHandlers = ui.Handlers{Role: gfx.RoleButton, Key: w.ui.remoteAutoControlKey, Pointer: w.ui.remoteAutoControlPointer}
-		w.ui.remote.processMenu = w.declareProcessMenu
-		w.ui.remote.containerMenu = w.declareContainerMenu
-		w.footerFlow.gap = remoteToolsActionGap
-		w.refreshDraw = w.ui.drawRemoteRefreshControl
-		w.autoDraw = w.ui.drawRemoteAutoControl
 		w.page = ui.NewPage(ui.PageConfig{
 			Tree: &tree, Root: w.pageRoot(), Theme: &w.ui.theme, EditMenu: &w.owner.editMenu, View: w.declareWindow,
 		})
@@ -53,6 +62,7 @@ func (w *remoteToolsWindow) windowPage() *ui.Page {
 func (w *remoteToolsWindow) syncWindow() {
 	w.ui.language, w.ui.messages = w.owner.language, w.owner.messages
 	w.ui.appearance, w.ui.pal, w.ui.theme = w.owner.appearance, w.owner.pal, w.owner.theme
+	w.ui.shortcuts = w.owner.shortcuts
 }
 
 // paint draws the window through its page.
@@ -70,25 +80,33 @@ func (w *remoteToolsWindow) paint(canvas *gfx.Canvas, size gfx.Size) {
 // bar, secondary search/filter strip, rich table, context-aware footer/batch
 // bar, and modal overlays.
 func (w *remoteToolsWindow) declareWindow() {
-	m, pal := w.ui.messages.Tools, w.ui.pal
+	pal := w.ui.pal
 	bounds := ui.PageBounds()
-	size := gfx.Size{Width: bounds.Width, Height: bounds.Height}
-	w.ui.viewport = gfx.Size{Width: size.Width, Height: size.Height}
+	w.ui.viewport = gfx.Size{Width: bounds.Width, Height: bounds.Height}
 	ui.Column().Fill().Background(pal.workspace).Children(func() {
 		w.declarePrototypeTitlebar()
-		tab := w.declarePrototypePrimaryToolbar()
-		w.declarePrototypeSecondaryBar(tab)
-		w.declareTable(tab)
-		w.declarePrototypeFooterBar(tab)
-		// Dialogs are overlays of this page: they take no room in the column.
-		w.declareProcessDetails(m)
-		w.declareContainerDetails(m)
-		w.ui.declareRemoteDiskUsageDialog()
-		w.ui.declareRemoteComposeConfigDialog()
-		w.ui.declareRemoteImageHistoryDialog()
-		w.declareFormDialog()
-		w.declareSudoDialog()
+		w.declareBodyContent()
+		w.declareBodyOverlays()
 	})
+}
+
+func (w *remoteToolsWindow) declareBodyContent() {
+	tab := w.declarePrototypePrimaryToolbar()
+	w.declarePrototypeSecondaryBar(tab)
+	w.declareTable(tab)
+	w.declarePrototypeFooterBar(tab)
+}
+
+func (w *remoteToolsWindow) declareBodyOverlays() {
+	m := w.ui.messages.Tools
+	// Dialogs are overlays of the current page: they take no room in the column.
+	w.declareProcessDetails(m)
+	w.declareContainerDetails(m)
+	w.ui.declareRemoteDiskUsageDialog()
+	w.ui.declareRemoteComposeConfigDialog()
+	w.ui.declareRemoteImageHistoryDialog()
+	w.declareFormDialog()
+	w.declareSudoDialog()
 }
 
 func (w *remoteToolsWindow) declareTitlebar() {

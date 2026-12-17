@@ -103,8 +103,9 @@ func (state *State) clickModuleWindowsDialog(id gfx.ID) {
 	case hitModuleWindowsResetAll:
 		changed := false
 		for m := detachableModule(0); m < detachableModuleCount; m++ {
-			if state.moduleWindows.modes[m] != moduleModeMain {
-				state.moduleWindows.modes[m] = moduleModeMain
+			want := m.defaultMode()
+			if state.moduleWindows.modes[m] != want {
+				state.moduleWindows.modes[m] = want
 				changed = true
 			}
 		}
@@ -166,7 +167,7 @@ func (state *State) declareModuleWindowsDialogBody() {
 func (state *State) declareModuleWindowsDialogFooter() {
 	mw := state.messages.ModuleWindows
 	state.dialogActionFooter(
-		components.ButtonAction{ID: hitModuleWindowsResetAll, Label: mw.ResetAllMain, Variant: components.ButtonDefault},
+		components.ButtonAction{ID: hitModuleWindowsResetAll, Label: mw.ResetDefaults, Variant: components.ButtonDefault},
 		components.ButtonAction{ID: hitModuleWindowsSettingsClose, Label: state.messages.Toolbars.Close, Variant: components.ButtonSecondary},
 	)
 }

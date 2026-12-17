@@ -7,7 +7,7 @@ type ModuleWindowsMessages struct {
 	GroupDescription   string
 	SummaryAllMain     string
 	SummaryDetachedFmt string
-	ResetAllMain       string
+	ResetDefaults      string
 	ModeMain           string
 	ModeWindow         string
 	SFTPWorkspace      string
@@ -22,6 +22,10 @@ type ModuleWindowsMessages struct {
 	AssistantPanelDesc string
 	Documents          string
 	DocumentsDesc      string
+	Processes          string
+	ProcessesDesc      string
+	Containers         string
+	ContainersDesc     string
 	PopOut             string
 	DockBack           string
 	DragChipHint       string
