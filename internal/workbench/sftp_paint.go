@@ -235,6 +235,9 @@ func (state *State) declareSFTPPanel() {
 		s.buttons[s.buttonCount] = sftpIconButton{box: box.Size(sftpHeaderButton, sftpHeaderButton), id: id}
 		s.buttonCount++
 	}
+	// A short directory's scroll limit must not clamp another terminal's
+	// first request, or a switch between local and remote files.
+	ui.KeyInt(int(session.ID)*2 + sideIndex(local))
 	ui.Column().Fill().PadSides(0, sftpPad, 6, sftpPad).Background(pal.workspace).Children(func() {
 		// Keep the panel's title, docking and close buttons on their own row when
 		// docked in the main window. Detached windows hoist those controls into the
@@ -389,14 +392,16 @@ func (state *State) declareSFTPPanel() {
 		}
 		folder.prepareSFTPList()
 		folder.seedSFTPListChoice()
-		// A document tab drops the List's scroll area. Another terminal
-		// can reuse it for its own files. A pending navigation takes
-		// precedence over the pixels saved when the list was last shown.
+		// The page drops the scroll area while the panel is hidden. Position
+		// the virtual rows before declaring them, even on the first frame.
 		_, last := folder.list.Visible()
-		restore := last < 0 && folder.listPendingFirst < 0 && len(rows) > 0
+		returning := last < 0 && len(rows) > 0
+		restorePixels := returning && folder.listPendingFirst < 0
 		if folder.listPendingFirst >= 0 {
 			folder.list.ScrollTo(folder.listPendingFirst, ui.ListStart)
 			folder.listPendingFirst = -1
+		} else if returning {
+			folder.list.ScrollTo(folder.first, ui.ListStart)
 		}
 		// The List fills the panel edge to edge: the panel's padding beside the
 		// rows is the list's background too, so a drag can start anywhere beside
@@ -408,13 +413,14 @@ func (state *State) declareSFTPPanel() {
 			PadSides(s.listTopPad, sftpPad+rightPad, bottomPad+sftpMarqueeGutter, sftpPad).
 			HitWith(hitSFTPListBackground, messages.SFTPFiles, gfx.HitOptions{Role: gfx.RoleGroup}).AlwaysScrollbars().
 			ScrollbarLabels(messages.SFTPFiles, "")
-		if restore {
+		if returning {
 			scroll := s.listSlot.ScrollState()
-			if scroll.Offset != folder.scrollOffset || scroll.OffsetX != folder.scrollX {
+			scroll.ScrollToX(folder.scrollX)
+			if restorePixels {
+				// Preserve a partially visible first row. Keep the next full row
+				// in view instead of snapping to the row boundary on later frames.
 				scroll.ScrollTo(folder.scrollOffset)
-				scroll.ScrollToX(folder.scrollX)
-				// The virtual List chose its rows before we moved the viewport.
-				ui.Canvas().RequestFrame()
+				folder.list.ScrollIntoView(folder.first + 1)
 			}
 		}
 		folder.seedSFTPListCurrent()

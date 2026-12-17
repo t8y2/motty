@@ -1714,6 +1714,11 @@ func TestSFTPListScrollsDownWithPositiveDeltaOnlyOverThePanel(t *testing.T) {
 
 func TestSFTPListKeepsEachTabScrollPosition(t *testing.T) {
 	state := newTestState(t, testOptions(t))
+	for _, c := range state.sftpColumns.entries {
+		state.sftpColumns.setEnabled(c.Key, true)
+	}
+	state.sftpColumnWidthsChosen = true
+	state.sftpColumnDraggedWidths[sftpColumnModified] = 450
 	entries := make([]sftpclient.Entry, 100)
 	for i := range entries {
 		entries[i] = sftpclient.Entry{Name: fmt.Sprintf("file-%03d.txt", i), Mode: 0o644}
@@ -1724,10 +1729,21 @@ func TestSFTPListKeepsEachTabScrollPosition(t *testing.T) {
 		state.Paint(&canvas, size)
 		state.Paint(&canvas, size)
 	}
-	scroll := func(view *sftpView, offset float32) {
+	checkReturn := func(view *sftpView, offset, x float32) {
+		t.Helper()
+		for frame := 1; frame <= 2; frame++ {
+			state.Paint(&canvas, size)
+			start, end := view.list.Visible()
+			top := int(offset / sftpRowHeight)
+			if start > top || end < top || view.scrollOffset != offset || view.scrollX != x {
+				t.Errorf("frame %d: rows [%d, %d], offsets (%v, %v), want row %d at (%v, %v)", frame, start, end, view.scrollX, view.scrollOffset, top, x, offset)
+			}
+		}
+	}
+	scroll := func(view *sftpView, offset, x float32) {
 		t.Helper()
 		panel := state.contextRect
-		state.Scroll(gfx.ScrollEvent{X: panel.X + 40, Y: panel.Y + 100, DeltaY: offset, Precise: true, Viewport: size})
+		state.Scroll(gfx.ScrollEvent{X: panel.X + 40, Y: panel.Y + 100, DeltaY: offset, DeltaX: x, Precise: true, Viewport: size})
 		paint()
 		if view.scrollOffset != offset {
 			t.Fatalf("scrolled to %v, want %v", view.scrollOffset, offset)
@@ -1741,16 +1757,13 @@ func TestSFTPListKeepsEachTabScrollPosition(t *testing.T) {
 	state.showSFTPListing(firstView, "/srv", entries)
 	paint()
 	const firstOffset = 42*sftpRowHeight + 7
-	scroll(firstView, firstOffset)
+	scroll(firstView, firstOffset, 63)
 
 	// A document tab removes the files panel from the page altogether.
 	state.openDocumentInMainTab(&fileDocument{owner: state, cacheKey: "file", name: "file.txt"})
 	paint()
 	state.activateWorkspace(first)
-	paint()
-	if firstView.scrollOffset != firstOffset {
-		t.Errorf("returning from the editor: offset = %v, want %v", firstView.scrollOffset, firstOffset)
-	}
+	checkReturn(firstView, firstOffset, 63)
 
 	// Two terminals can have the same folder open at different positions.
 	second, b := addConnectedTestSession(t, state, 202, "two", "two.example.com")
@@ -1758,33 +1771,31 @@ func TestSFTPListKeepsEachTabScrollPosition(t *testing.T) {
 	b.files = secondView
 	state.showFilesPanel(b)
 	state.showSFTPListing(secondView, "/srv", entries)
-	paint()
-	if secondView.scrollOffset != 0 {
-		t.Fatalf("new terminal inherited offset %v", secondView.scrollOffset)
-	}
+	checkReturn(secondView, 0, 0)
 	secondOffset := secondView.listScroll.Max()
-	scroll(secondView, secondOffset)
+	scroll(secondView, secondOffset, 0)
 
 	// A background reread updates metadata without navigating to a new folder.
 	entries[0].Size++
 	state.updateSFTPRows(firstView, entries)
 	state.activateWorkspace(first)
-	paint()
-	if firstView.scrollOffset != firstOffset {
-		t.Errorf("first terminal: offset = %v, want %v", firstView.scrollOffset, firstOffset)
-	}
+	checkReturn(firstView, firstOffset, 63)
 	state.activateWorkspace(second)
-	paint()
-	if secondView.scrollOffset != secondOffset {
-		t.Errorf("second terminal: offset = %v, want %v", secondView.scrollOffset, secondOffset)
-	}
+	checkReturn(secondView, secondOffset, 0)
 	state.activateWorkspace(first)
 	paint()
-	state.showSFTPListing(secondView, "/another", entries)
+	state.showSFTPListing(secondView, "/another", entries[:1])
 	state.activateWorkspace(second)
-	paint()
-	if secondView.scrollOffset != 0 {
-		t.Errorf("a new directory inherited offset %v", secondView.scrollOffset)
+	checkReturn(secondView, 0, 0)
+
+	// The short list cannot scroll. A reread in the hidden long list still
+	// needs to reveal the same file after an earlier row disappears.
+	top := firstView.rows[firstView.first].entry.Name
+	state.updateSFTPRows(firstView, entries[1:])
+	state.activateWorkspace(first)
+	checkReturn(firstView, 41*sftpRowHeight, 63)
+	if got := firstView.rows[firstView.first].entry.Name; got != top {
+		t.Errorf("returning from a short list: top file = %q, want %q", got, top)
 	}
 }
 
