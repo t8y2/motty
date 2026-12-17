@@ -919,6 +919,7 @@ func (state *State) paintTerminalAssistTab(page *settingsPage) {
 	})
 	state.paintHighlightSettings(page)
 	state.paintAutofillSettings(page)
+	state.paintTriggerSettings(page)
 }
 
 func (state *State) paintContainerShellSetting(page *settingsPage) {

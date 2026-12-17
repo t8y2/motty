@@ -184,6 +184,11 @@ func (s *State) sealProfile() {
 	p.supportChecked = false
 	p.systemAuto = false
 	for _, w := range s.profileWindows() {
+		for index := range w.sessions {
+			if terminal := w.sessions[index].term; terminal != nil {
+				terminal.triggers.ClearPending()
+			}
+		}
 		if w.modal == modalAppLock {
 			w.closeModal()
 		}

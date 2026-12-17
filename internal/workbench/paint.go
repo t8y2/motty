@@ -426,6 +426,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.recordTransferDetailAnchors(canvas)
 	state.requestReconnectFrames(canvas)
 	state.requestAutofillFrames(canvas)
+	state.requestTriggerFrames(canvas)
 	state.requestLoginCommandFrames(canvas)
 	state.requestInjectionFrames(canvas)
 	state.requestIdleKeepAliveFrames(canvas)
@@ -3971,6 +3972,10 @@ func (state *State) declareDialogs() {
 		state.declareThemeEditor()
 	case modalOutboundProxy:
 		state.declareOutboundProxyDialog()
+	case modalTriggerAlert:
+		state.declareTriggerAlert()
+	case modalTriggerRule:
+		state.declareTriggerDialog()
 	case modalAutofillRule:
 		state.declareAutofillDialog()
 	case modalAutofillConfirm:

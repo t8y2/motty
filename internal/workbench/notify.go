@@ -32,25 +32,29 @@ func (state *State) setNotifications(on bool) bool {
 
 // terminalNotification is what a terminal's program asked to show.
 func (state *State) terminalNotification(sessionID uint32, note term.Notification) {
+	if err := state.deliverTerminalNotification(sessionID, note); err != nil {
+		state.status = err.Error()
+	}
+}
+
+func (state *State) deliverTerminalNotification(sessionID uint32, note term.Notification) error {
 	if state.notifyOff || state.appAccessBlocked() {
-		return
+		return nil
 	}
 	session, ok := state.sessionByIDPointer(sessionID)
 	if !ok {
-		return
+		return nil
 	}
 	now := state.now()
 	if session.didNotify && now-session.notified < notifyInterval {
-		return // a program that notifies in a loop is shown the first time only
+		return nil // a program that notifies in a loop is shown the first time only
 	}
 	session.notified, session.didNotify = now, true
 	title := session.Title
 	if note.Title != "" {
 		title += " · " + note.Title
 	}
-	if err := state.options.Notify(app.Notification{Title: title, Body: note.Body}); err != nil {
-		state.status = err.Error()
-	}
+	return state.options.Notify(app.Notification{Title: title, Body: note.Body})
 }
 
 func notifyString(off bool) string {
