@@ -758,24 +758,31 @@ func (state *State) clickHostCredential(id gfx.ID) bool {
 	return true
 }
 
+// defaultSSHHostUser is the account a new SSH host uses when the default SSH
+// username setting is left blank.
+const defaultSSHHostUser = "root"
+
 // newSSHHostDefaultUser supplies the fallback for a new SSH host's empty
 // username field. A username from its password credential takes precedence.
 func (state *State) newSSHHostDefaultUser() string {
-	if state.hostDialogMode != hostDialogAdd || state.editor.protocol != protocolSSH || state.defaultSSHUsername == "" {
+	if state.hostDialogMode != hostDialogAdd || state.editor.protocol != protocolSSH {
 		return ""
 	}
 	if state.hostCredentialUsername() != "" {
 		return ""
 	}
-	return state.defaultSSHUsername
+	if username := strings.TrimSpace(state.defaultSSHUsername); username != "" {
+		return username
+	}
+	return defaultSSHHostUser
 }
 
 func (state *State) hostSSHUserHint() string {
 	if username := state.hostCredentialUsername(); username != "" {
 		return username
 	}
-	if state.hostDialogMode == hostDialogAdd && state.defaultSSHUsername != "" {
-		return state.hostDefaultUserHint(state.defaultSSHUsername)
+	if username := state.newSSHHostDefaultUser(); username != "" {
+		return state.hostDefaultUserHint(username)
 	}
 	return state.hostSystemUserHint()
 }
