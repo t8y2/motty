@@ -511,3 +511,41 @@ func TestReadbackFailureAbandonsTextureLayerAndFallsBack(t *testing.T) {
 		t.Fatalf("CPU fallback: factory=%d bitmaps=%d, want 1 and 1", cpuCreated, bitmaps)
 	}
 }
+
+// A rectangle cut in the middle becomes up to four pieces. Writing those pieces
+// into the input slice overwrote the regions still to be read, so later regions
+// were lost and the pixel readback missed what their GPU texture still supplied.
+func TestCarveTextureRegionKeepsRegionsAfterASplit(t *testing.T) {
+	h := NewHandler(func([]byte) error { return nil }, slog.New(slog.DiscardHandler))
+	defer h.Close()
+	h.setTextureRegion(1, avcRect{0, 0, 40, 40})
+	h.setTextureRegion(1, avcRect{40, 0, 60, 20})
+	h.setTextureRegion(1, avcRect{40, 20, 60, 40})
+	cut := avcRect{10, 10, 20, 20}
+	h.carveTextureRegion(1, cut)
+	regions := h.textureRegionsOf(1)
+	covered := map[[2]int]int{}
+	for _, r := range regions {
+		for y := r.top; y < r.bottom; y++ {
+			for x := r.left; x < r.right; x++ {
+				covered[[2]int{x, y}]++
+				if covered[[2]int{x, y}] != 1 {
+					t.Fatalf("pixel (%d,%d) covered %d times by %+v", x, y, covered[[2]int{x, y}], regions)
+				}
+				if x >= cut.left && x < cut.right && y >= cut.top && y < cut.bottom {
+					t.Fatalf("pixel (%d,%d) of %+v overlaps cut %+v", x, y, regions, cut)
+				}
+			}
+		}
+	}
+	for y := 0; y < 40; y++ {
+		for x := 0; x < 60; x++ {
+			if x >= cut.left && x < cut.right && y >= cut.top && y < cut.bottom {
+				continue
+			}
+			if covered[[2]int{x, y}] != 1 {
+				t.Fatalf("pixel (%d,%d) is not covered once by %+v", x, y, regions)
+			}
+		}
+	}
+}
