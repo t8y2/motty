@@ -3164,6 +3164,7 @@ var traditionalTools = ToolsMessages{
 	UpdateFailedTitle:               "更新沒有完成",
 	UpdateFailedBodyFmt:             "%s\n\nMotty 仍是原來的版本。可以到釋出頁下載新版本。",
 	UpdateBlockedBySystem:           "系統拒絕執行新版本：它沒有附帶公證票據，而且現在查不到 Apple 的票據。請檢查網路或代理設定後重試，或到釋出頁下載 DMG 安裝。",
+	UpdateDownloadInterrupted:       "下載中斷了。重新更新會從已下載的部分繼續。",
 	UpdateOpenPage:                  "開啟發布頁",
 	UpdateNoReleaseText:             "還沒有找到已釋出的版本。",
 	ActionSSHFmt:                    "SSH 連線 %s",

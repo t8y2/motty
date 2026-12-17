@@ -890,6 +890,7 @@ type ToolsMessages struct {
 	UpdateFailedTitle               string
 	UpdateFailedBodyFmt             string
 	UpdateBlockedBySystem           string
+	UpdateDownloadInterrupted       string
 	UpdateOpenPage                  string
 	UpdateNoReleaseText             string
 	ActionSSHFmt                    string

@@ -1,16 +1,23 @@
 package update
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"regexp"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -62,7 +69,7 @@ func TestDebPackageSelection(t *testing.T) {
 		server := mirrorServer(t, `{"version":"1.2.3","tag":"v1.2.3","source":"https://github.com/t8y2/motty/releases/tag/v1.2.3","files":[{"name":"motty_`+architecture+`.deb","size":100,"sha256":"`+strings.Repeat("a", 64)+`","signature":"c2ln"}]}`)
 		release, err := latestMirrorPackage(context.Background(), server.Client(), server.URL, "linux", architecture, PackageDeb)
 		server.Close()
-		if err != nil || release.Asset.Name != "motty_1.2.3_"+architecture+".deb" || !strings.HasSuffix(release.Asset.URL, "/releases/v1.2.3/"+release.Asset.Name) {
+		if err != nil || release.Asset.Name != "motty_1.2.3_"+architecture+".deb" || release.Asset.Format != vivaupdate.FormatDeb || !strings.HasSuffix(release.Asset.URL, "/releases/v1.2.3/"+release.Asset.Name) {
 			t.Fatalf("DEB %s: %+v, %v", architecture, release.Asset, err)
 		}
 	}
@@ -80,12 +87,77 @@ func TestPortableWindowsUsesTheSignedZipInsteadOfTheInstaller(t *testing.T) {
 		server := mirrorServer(t, `{"version":"1.2.3","tag":"v1.2.3","source":"https://github.com/t8y2/motty/releases/tag/v1.2.3","files":[{"name":"`+stable+`","size":100,"sha256":"`+goodHash+`","signature":"c2ln"},{"name":"motty-windows-`+architecture+`-setup.exe","size":100,"sha256":"`+goodHash+`"}]}`)
 		release, err := latestMirrorPackage(context.Background(), server.Client(), server.URL, "windows", architecture, PackagePortable)
 		server.Close()
-		if err != nil || release.Asset.Name != "motty-1.2.3-windows-"+architecture+".zip" || release.Asset.Signature == "" {
+		if err != nil || release.Asset.Name != "motty-1.2.3-windows-"+architecture+".zip" || release.Asset.Signature == "" || release.Asset.Format != vivaupdate.FormatZIP {
 			t.Fatalf("%s: %+v, %v", architecture, release.Asset, err)
 		}
 	}
 	if StableNamePackage("windows", "386", PackagePortable) != "" || StableNamePackage("linux", "amd64", PackagePortable) != "" {
 		t.Fatal("off-platform portable package was offered")
+	}
+}
+
+func TestPackageFormatNamesEachInstallationPackage(t *testing.T) {
+	for _, test := range []struct {
+		goos string
+		pkg  Package
+		want string
+	}{
+		{"darwin", PackageArchive, vivaupdate.FormatZIP},
+		{"linux", PackageArchive, vivaupdate.FormatTarGz},
+		{"windows", PackageArchive, vivaupdate.FormatNSIS},
+		{"windows", PackagePortable, vivaupdate.FormatZIP},
+		{"linux", PackageDeb, vivaupdate.FormatDeb},
+	} {
+		if got := packageFormat(test.goos, test.pkg); got != test.want {
+			t.Errorf("packageFormat(%q, %v) = %q, want %q", test.goos, test.pkg, got, test.want)
+		}
+	}
+}
+
+func TestDownloadResumesAnInterruptedPackage(t *testing.T) {
+	content := bytes.Repeat([]byte("motty"), 8192)
+	half := len(content) / 2
+	var ranges []string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		ranges = append(ranges, request.Header.Get("Range"))
+		if len(ranges) == 1 {
+			writer.Header().Set("Content-Length", strconv.Itoa(len(content)))
+			writer.WriteHeader(http.StatusOK)
+			_, _ = writer.Write(content[:half])
+			writer.(http.Flusher).Flush()
+			panic(http.ErrAbortHandler)
+		}
+		http.ServeContent(writer, request, "motty-1.2.3-test.zip", time.Time{}, bytes.NewReader(content))
+	}))
+	t.Cleanup(server.Close)
+	sum := sha256.Sum256(content)
+	name := "motty-1.2.3-test.zip"
+	asset := Asset{
+		Name: name, URL: server.URL + "/" + name, Size: int64(len(content)),
+		SHA256: hex.EncodeToString(sum[:]), Format: packageFormat(runtime.GOOS, PackageArchive),
+	}
+	dir := t.TempDir()
+	if _, err := Download(context.Background(), server.Client(), asset, dir, nil); !errors.Is(err, ErrInterrupted) {
+		t.Fatalf("first Download: %v, want ErrInterrupted", err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Fatalf("interrupted download left %v, want the partial file", entries)
+	}
+	var lastDone, lastTotal int64
+	path, err := Download(context.Background(), server.Client(), asset, dir, func(done, total int64) {
+		lastDone, lastTotal = done, total
+	})
+	if err != nil {
+		t.Fatalf("second Download: %v", err)
+	}
+	if len(ranges) != 2 || ranges[0] != "" || ranges[1] != fmt.Sprintf("bytes=%d-", half) {
+		t.Fatalf("Range headers = %q, want none then bytes=%d-", ranges, half)
+	}
+	if filepath.Base(path) != name || lastDone != asset.Size || lastTotal != asset.Size {
+		t.Fatalf("download returned %q, progress %d/%d", path, lastDone, lastTotal)
+	}
+	if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, content) {
+		t.Fatalf("resumed file differs: %v", err)
 	}
 }
 
@@ -178,7 +250,8 @@ func TestTheMirrorNamesThePackageOfThePlatformAndWhereToGetIt(t *testing.T) {
 	}
 	want := server.URL + "/releases/v1.2.3/motty-1.2.3-darwin-arm64.zip"
 	if release.Version != "1.2.3" || release.Notes != "## Fixed" || !release.PlatformPackageChecked ||
-		release.Asset.URL != want || release.Asset.SHA256 != goodHash || release.Asset.Size != 100 {
+		release.Asset.URL != want || release.Asset.SHA256 != goodHash || release.Asset.Size != 100 ||
+		release.Asset.Format != vivaupdate.FormatZIP {
 		t.Fatalf("release %+v, want asset at %s", release, want)
 	}
 
