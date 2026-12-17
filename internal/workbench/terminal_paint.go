@@ -395,8 +395,9 @@ func (state *State) scrollTerminalToolbar(session *Session, event gfx.ScrollEven
 // the assistant. It sits in the terminal's left padding, outside the grid, so it
 // is not part of the copied command or the emulator's screen cells.
 func (state *State) paintAIMarking(canvas *gfx.Canvas, geometry terminalGeometry, y, cellHeight float32) {
-	x := geometry.area.X + 4
-	canvas.Fill(gfx.Rect{X: x, Y: y, Width: 3, Height: cellHeight}, withAlpha(state.pal.accent, 0.85))
+	strip := gfx.Rect{X: geometry.area.X + 4, Y: y, Width: 3, Height: cellHeight}
+	canvas.Fill(strip, withAlpha(state.pal.accent, 0.85))
+	canvas.HoverHint(Tree().Feature(shellPageRoot), strip, state.messages.Tools.AIGutterHint)
 }
 
 // declarePaneBar identifies a pane that shares its workspace. The active pane

@@ -113,3 +113,36 @@ func TestAIGutterPumpSlices(t *testing.T) {
 		}
 	}
 }
+
+// TestAIGutterHover checks that the tooltip follows the painted strip, not the terminal row.
+func TestAIGutterHover(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	shell.say("cmd\r\noutput\r\n$ ")
+	state.Wake()
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	term := session.term
+	term.aiRows = map[uint64]struct{}{term.screen.Row(1).ID: {}}
+	view := openWorkbenchHeadless(t, state)
+	grid := state.layoutForSession(session.ID)
+	x, y := grid.area.X+5, grid.top+1.5*state.cellHeight
+	for _, point := range []struct {
+		x, y float32
+		want bool
+	}{{x, y, true}, {grid.left + 1, y, false}, {x, y + state.cellHeight, false}} {
+		if err := view.Driver().Move(point.x, point.y); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Wait(time.Second); err != nil {
+			t.Fatal(err)
+		}
+		shown := false
+		for _, label := range view.Snapshot().Labels {
+			if label.Value == state.messages.Tools.AIGutterHint {
+				shown = true
+			}
+		}
+		if shown != point.want {
+			t.Errorf("at (%v, %v): AI tooltip shown = %t, want %t", point.x, point.y, shown, point.want)
+		}
+	}
+}

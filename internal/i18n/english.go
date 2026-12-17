@@ -2614,6 +2614,7 @@ var englishTools = ToolsMessages{
 	GutterNumbers:              "Numbers",
 	GutterTime:                 "Time",
 	GutterBoth:                 "Both",
+	AIGutterHint:               "Command run by AI and its output",
 	IntenseRow:                 "Bold text",
 	IntenseDescription:         "Bold text turns brighter, heavier, or both. Bright matches Windows Terminal.",
 	IntenseBoth:                "Bright + bold",

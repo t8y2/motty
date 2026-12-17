@@ -2614,6 +2614,7 @@ var traditionalTools = ToolsMessages{
 	GutterNumbers:              "行號",
 	GutterTime:                 "時間",
 	GutterBoth:                 "行號+時間",
+	AIGutterHint:               "AI 執行的命令及其輸出",
 	IntenseRow:                 "粗體文字",
 	IntenseDescription:         "粗體文字變亮、變粗，或兩者兼用。「亮色」與 Windows Terminal 一致。",
 	IntenseBoth:                "亮色+加粗",
