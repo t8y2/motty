@@ -520,6 +520,14 @@ type ToolsMessages struct {
 	TabbyVaultPreviewFmt   string
 	TabbyVaultSave         string
 
+	UnitermVaultTitle        string
+	UnitermVaultDescription  string
+	UnitermVaultSkip         string
+	UnitermVaultPassword     string
+	UnitermVaultUnlock       string
+	UnitermVaultReadFailed   string
+	UnitermVaultUnlockFailed string
+
 	// Broadcast input.
 	BroadcastStart            string
 	BroadcastStop             string

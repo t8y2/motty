@@ -2778,6 +2778,14 @@ var englishTools = ToolsMessages{
 	TabbyVaultPreviewFmt:   "Import %d new hosts. %d SSH passwords can be saved. Existing passwords will be kept.",
 	TabbyVaultSave:         "Import and save credentials",
 
+	UnitermVaultTitle:        "Unlock UniTerm export",
+	UnitermVaultDescription:  "This export is encrypted. Enter its export password to import saved login passwords, or skip this step.",
+	UnitermVaultSkip:         "Skip unlocking",
+	UnitermVaultPassword:     "Export password",
+	UnitermVaultUnlock:       "Unlock",
+	UnitermVaultReadFailed:   "Could not read the UniTerm export.",
+	UnitermVaultUnlockFailed: "Could not unlock the export. Check the export password and try again.",
+
 	BroadcastStart:            "Broadcast input to all connected terminals in this tab",
 	BroadcastStop:             "Stop broadcast input",
 	BroadcastScopeAll:         "All tabs",
