@@ -299,6 +299,13 @@ func (t *Terminal) finishCommandLine() {
 	t.index()
 }
 
+// ForgetRunningCommand drops the running-command state left by a shell that
+// has been replaced, such as a login command switching to a subshell or a
+// reconnect. The new shell's first OSC 133 D must not end a command the old
+// shell announced with OSC 133 C, or it would move the fresh prompt onto a row
+// of its own and leave the un-integrated prompt behind.
+func (t *Terminal) ForgetRunningCommand() { t.commandRunning = false }
+
 // startHardLine makes the row the cursor writes from column zero begin a line of
 // its own, when it was a soft wrap from the row above. A program that returns
 // the cursor to column zero writes a line from its start; a resize can leave it

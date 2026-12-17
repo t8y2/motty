@@ -100,3 +100,38 @@ func TestForeignPromptMarkersDoNotBreakTheRow(t *testing.T) {
 		t.Fatalf("foreign markers changed the rows:\n got %q\nwant %q", got, want)
 	}
 }
+
+// A login command that switches to a subshell reports its own command start
+// (OSC 133 C), but the subshell never reports its end. Its first prompt arrives
+// while that start is still open; when the subshell's integration is ready, the
+// replaced shell's start must no longer break the prompt onto a new row.
+func TestReplacedShellDoesNotBreakTheSubshellPrompt(t *testing.T) {
+	terminal := New(40, 12, 100)
+	terminal.SetPromptToken("t")
+	feed(terminal, promptMarkStart+"$ "+promptMarkInput)
+	feed(terminal, "sudo -s\r\n")
+	feed(terminal, promptMarkCmdRun+"root@host:~# ")
+	terminal.ForgetRunningCommand()
+	feed(terminal, promptMarkDone+"\x1b]133;A;motty=t\x07\r\x1b[2Kroot@host:~# \x1b]133;B;motty=t\x07")
+
+	const want = "$ sudo -s\nroot@host:~#"
+	if got := terminal.Text(); got != want {
+		t.Fatalf("rows after subshell integration:\n got %q\nwant %q", got, want)
+	}
+}
+
+// A new prompt token means a new shell owns the screen; a command start the
+// old shell left open must not move the new shell's prompt.
+func TestChangingPromptTokenForgetsARunningCommandStart(t *testing.T) {
+	terminal := New(40, 12, 100)
+	terminal.SetPromptToken("old")
+	feed(terminal, "\x1b]133;A;motty=old\x07$ \x1b]133;B;motty=old\x07")
+	feed(terminal, "sudo -s\r\n\x1b]133;C;motty=old\x07root@host:~# ")
+	terminal.SetPromptToken("new")
+	feed(terminal, "\x1b]133;D;0;motty=new\x07\x1b]133;A;motty=new\x07\r\x1b[2Kroot@host:~# \x1b]133;B;motty=new\x07")
+
+	const want = "$ sudo -s\nroot@host:~#"
+	if got := terminal.Text(); got != want {
+		t.Fatalf("rows after replacing the shell:\n got %q\nwant %q", got, want)
+	}
+}
