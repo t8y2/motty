@@ -17,10 +17,10 @@ type forwardBrowserRow struct {
 }
 
 // forwardBrowserKeyBase sets the browser rows' tree keys apart from the others:
-// a rule's and a port's keys are twice their record number (plus one), and the
-// headings' count from forwardPortHeadingKeyBase. forwardBrowserKeyMask keeps a
-// tab number inside the range left above them, under the largest key gfx.Index
-// names (2^31-1).
+// a rule's and a port's keys are twice their record number (plus one), the
+// headings' count from forwardPortHeadingKeyBase and the hosts' from
+// forwardHostKeyBase. forwardBrowserKeyMask keeps a tab number inside the range
+// left above them, under the largest key gfx.Index names (2^31-1).
 const (
 	forwardBrowserKeyBase = 7 << 28
 	forwardBrowserKeyMask = 1<<28 - 1

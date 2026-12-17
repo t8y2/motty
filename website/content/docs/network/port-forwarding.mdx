@@ -39,11 +39,22 @@ A port field also takes several ports: `8080,8081` or a range such as
 `8090-8095`. A row's destination port may be one value, applied to every local
 port, or as many values, paired in order.
 
-The list shows a rule of several ports as one row: its name, its host, how many
-ports it holds and its status across them. Opening the row lists each port with
-its own state and start/stop button, while the rule's buttons start or stop every
-port at once and remove the whole rule. Only the listener of a single-port rule
-opens in the browser.
+The list shows a rule of several ports as one row: its name, how many ports it
+holds and its status across them. Opening the row lists each port with its own
+state and start/stop button, while the rule's buttons start or stop every port at
+once and remove the whole rule. Only the listener of a single-port rule opens in
+the browser.
+
+## Rules grouped by host
+
+The list heads each host once: the row above a host's rules names it, the address
+it is reached at, and how many rules and ports hang under it, with a start/stop
+button that acts on all of them. Its rules are the rows underneath, sorted by
+name, so a host that carries several rules reads as one section instead of
+repeating the host on every line. Folding the host puts its rules away.
+
+A rule does not repeat its host on its own row: the row above says which host it
+travels through.
 
 ## Batch actions and search
 
