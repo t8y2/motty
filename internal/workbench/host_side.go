@@ -62,9 +62,9 @@ type hostSideRow struct {
 
 // hostsToolbarHeight is the room the toolbar row keeps: its top margin, the
 // row itself and the air before the panes below it.
-func hostsToolbarHeight(width float32) float32 {
+func (state *State) hostsToolbarHeight(width float32) float32 {
 	height := hostsToolbarTop + toolbarHeight + hostsBodyGap
-	if width < hostTypeSeparateRowWidth {
+	if state.hostFiltersBelow(width) {
 		height += toolbarHeight + hostsBodyGap
 	}
 	return height
@@ -91,7 +91,7 @@ type hostsLayout struct {
 
 func (state *State) hostsLayout(width, height float32) hostsLayout {
 	layout := hostsLayout{pageWidth: width}
-	top := hostsToolbarHeight(width)
+	top := state.hostsToolbarHeight(width)
 	bodyHeight := max(height-top-hostsBodyBottom, 0)
 	inner := max(width-2*hostsBodyMargin, 0)
 	if state.hostSide.open && state.hasHostFilter() && width >= hostsTwoPaneWidth {
