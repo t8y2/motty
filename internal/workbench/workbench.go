@@ -1112,8 +1112,9 @@ type State struct {
 	sftpClearCompleted      bool
 	sftpTransferAutoOpenOff bool
 	// directCopies are the queued server-run copies that can still fall back
-	// to a streamed one, by the destination view and worker transfer id.
-	directCopies map[directCopyKey]func()
+	// to a streamed one, by the destination view and worker transfer id. The
+	// callback reports whether the relayed copy was queued.
+	directCopies map[directCopyKey]func() bool
 	// filePreviewMB bounds what a document window loads, in megabytes. The Files
 	// settings choose it with a stepper that has no upper bound.
 	filePreviewMB   int
