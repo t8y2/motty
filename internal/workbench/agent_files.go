@@ -216,7 +216,7 @@ func (b *agentBackend) ExecCommand(ctx context.Context, args tools.HostExecArgs)
 }
 
 func (b *agentBackend) ExecSudoCommand(ctx context.Context, args tools.HostExecArgs) (gate.CommandResult, error) {
-	if !b.currentAccess().writes() || b.hostScope == nil || (!b.options.AllowSudo && !b.options.SudoNoPassword) {
+	if !b.currentAccess().allows(tools.NameTerminalSudoExec) {
 		return gate.CommandResult{}, errAgentNotOffered
 	}
 	return b.execCommand(ctx, args, true)

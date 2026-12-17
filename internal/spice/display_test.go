@@ -279,3 +279,47 @@ func TestDisplayAlphaBlend(t *testing.T) {
 		t.Fatalf("alpha blend did not mix: %#x", got)
 	}
 }
+
+func TestDisplayCopyBottomUpBitmap(t *testing.T) {
+	d := testDisplay()
+	if err := d.handle(msgDisplayMode, modeMsg(4, 4)); err != nil {
+		t.Fatal(err)
+	}
+	const imageOff = 57
+	var msg []byte
+	msg = append(msg, baseBytes(0, 0, 0, 2, 2)...)
+	msg = le32(msg, imageOff)
+	msg = append(msg, rectBytes(0, 0, 2, 2)...)
+	msg = le16(msg, ropdOpPut)
+	msg = append(msg, 0) // nearest
+	msg = append(msg, maskNone()...)
+
+	var img []byte
+	img = le64(img, 10)
+	img = append(img, imageTypeBitmap, 0)
+	img = le32(img, 2)
+	img = le32(img, 2)
+	img = append(img, bitmapFormat32Bit, 0) // bottom-up (bitmapFlagTopDown unset)
+	img = le32(img, 2)
+	img = le32(img, 2)
+	img = le32(img, 8)
+	img = le32(img, 0)
+	// Row 0 in wire order is the bottom row; row 1 is the top row.
+	img = append(img,
+		1, 2, 3, 4, 5, 6, 7, 8,
+		9, 10, 11, 12, 13, 14, 15, 16,
+	)
+	msg = append(msg, img...)
+	if len(msg) != imageOff+len(img) {
+		t.Fatalf("layout mismatch %d", len(msg))
+	}
+	if err := d.handle(msgDisplayDrawCopy, msg); err != nil {
+		t.Fatal(err)
+	}
+	if got := pixAt(d.pix, 4, 0, 0) & 0xffffff; got != 0x0b0a09 {
+		t.Fatalf("top-left pixel = %#x, want 0x0b0a09", got)
+	}
+	if got := pixAt(d.pix, 4, 1, 1) & 0xffffff; got != 0x070605 {
+		t.Fatalf("bottom-right pixel = %#x, want 0x070605", got)
+	}
+}

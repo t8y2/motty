@@ -46,6 +46,7 @@ func (t *Terminal) SetPromptToken(token string) {
 		t.cwd = Cwd{}
 		t.shellSuggestionColor = 0
 		t.commands.reset()
+		t.commandRunning = false
 	}
 	t.promptToken = token
 }

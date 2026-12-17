@@ -19,7 +19,7 @@ scroll 900 500 0 64
 settle 600
 key Tab
 settle 800
-expect state "10 s" focused reachable
+expect state id:settings/ssh-default-username focused reachable
 shot /tmp/settings-focus-choice.png
 scroll 900 500 0 64
 settle 600
@@ -28,7 +28,7 @@ settle 200
 key Tab
 settle 600
 expect state "恢复默认" focused
-expect text "默认 SSH 端口"
+expect text "连接超时"
 click "通用"
 settle 600
 access focus "恢复默认"
@@ -37,10 +37,10 @@ scroll 900 500 0 320
 settle 600
 key Tab
 settle 1200
-expect state "点击其他位置确认文件改名" focused reachable
+expect state "显示系统托盘图标" focused reachable
 access focus id:settings/viewport
 settle 1200
-expect state "点击其他位置确认文件改名" reachable
+expect state "显示系统托盘图标" reachable
 click "连接"
 settle 600
 access focus "恢复默认"
@@ -51,9 +51,9 @@ key Tab
 scroll 900 500 0 24
 settle 800
 # The wheel goes on from what was shown (64), not from the reveal's target
-# (0): the field ends up 88px further down the page, not back near the top.
-expect text "SSH 存活探测"
-expect no-text "连接超时"
+# (0): the page ends up 88px down, past the top of its first section.
+expect text "默认 SSH 端口"
+expect no-text "新建主机默认值"
 resize 1280 520
 settle 600
 click "通用"

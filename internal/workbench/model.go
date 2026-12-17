@@ -218,6 +218,13 @@ type Host struct {
 	DesktopWidth, DesktopHeight int
 	// DesktopScale is the interface scale an RDP host asks the server for.
 	DesktopScale desktopScale
+	// DesktopScreen and DesktopRegion are which part of a VNC host's remote
+	// desktop the tab shows when it is not all of it: DesktopScreen is a screen
+	// the server named (see desktop.ScreenSource), DesktopRegion a rectangle the
+	// user drew on the picture (x, y, width and height in remote pixels). Both
+	// zero shows the whole desktop.
+	DesktopScreen uint32
+	DesktopRegion desktop.Rect
 
 	// localShell is the shell a local terminal was opened with: a program path,
 	// or a WSL distribution as localshell.WSLShell names it. Empty starts the

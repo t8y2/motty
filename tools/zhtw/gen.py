@@ -31,6 +31,7 @@ SIDE_CATALOGS = [
     "settings_demos.go",
     "side_drawer.go",
     "ssh_sync.go",
+    "triggers.go",
 ]
 
 # Applied in order after OpenCC, so a longer phrase must come before its parts.

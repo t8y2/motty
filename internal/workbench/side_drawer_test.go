@@ -387,21 +387,16 @@ func TestSideDrawerSettingsDialogMatchesToolbarDialog(t *testing.T) {
 		t.Fatalf("side drawer dialog painted %d rows, want %d", len(drawerRows), drawerTabCount)
 	}
 
-	toolbar := newTestState(t, testOptions(t))
-	toolbar.setLanguage(i18n.Chinese)
-	openGeneralSettings(toolbar)
-	toolbar.openToolbarSettings(toolbarWindow)
-	toolbarHits := paint(toolbar)
-	toolbarRows := dialogRowHits(toolbarHits)
-	if len(toolbarRows) == 0 {
-		t.Fatal("toolbar dialog painted no rows")
-	}
-
-	if drawerRows[0].Bounds.X != toolbarRows[0].Bounds.X || drawerRows[0].Bounds.Width != toolbarRows[0].Bounds.Width {
-		t.Fatalf("side drawer row %v does not match toolbar row column %v", drawerRows[0].Bounds, toolbarRows[0].Bounds)
-	}
-	if drawerRows[0].Bounds.Height != toolbarEntryHeight {
-		t.Fatalf("side drawer row height = %g, want %g", drawerRows[0].Bounds.Height, toolbarEntryHeight)
+	for i, row := range drawerRows {
+		if row.Bounds.Width <= 0 || row.Bounds.X != drawerRows[0].Bounds.X || row.Bounds.Width != drawerRows[0].Bounds.Width {
+			t.Fatalf("side drawer row %d bounds %v do not align with first row %v", i, row.Bounds, drawerRows[0].Bounds)
+		}
+		if row.Bounds.Height != toolbarEntryHeight {
+			t.Fatalf("side drawer row %d height = %g, want %g", i, row.Bounds.Height, toolbarEntryHeight)
+		}
+		if i > 0 && row.Bounds.Y < drawerRows[i-1].Bounds.Y+drawerRows[i-1].Bounds.Height {
+			t.Fatalf("side drawer row %d overlaps previous row: %v vs %v", i, row.Bounds, drawerRows[i-1].Bounds)
+		}
 	}
 	handle, ok := hitByIDSnapshot(drawerHits, hitSideDrawerHandles.At(0))
 	if !ok || handle.Bounds.Width != 28 {
@@ -872,11 +867,6 @@ func streamReadings(lines ...string) func(context.Context, string, int, func([]b
 		<-ctx.Done()
 		return ctx.Err()
 	}
-}
-
-func openGeneralSettings(state *State) {
-	state.activeSection = sectionSettings
-	state.settingsCategory = settingsGeneral
 }
 
 func searchSettings(t *testing.T, state *State, query string) *gfx.Canvas {

@@ -76,7 +76,7 @@ func (g Gate) runJob(ctx context.Context, name string, raw []byte) Result {
 	case tools.NameTerminalShellOpen, tools.NameTerminalShellSend:
 		shells, ok := g.Backend.(ShellJobs)
 		if !ok || g.Mode != ModeAllowAll || g.Target != nil {
-			return Result{Text: "interactive shells require full access on an enabled stdio server", IsError: true, Denied: true}
+			return Result{Text: "interactive shells require full access to an authorized SSH host", IsError: true, Denied: true}
 		}
 		if name == tools.NameTerminalShellOpen {
 			session, err := tools.DecodeShellOpen(raw)

@@ -1620,15 +1620,20 @@ func TestLeavingSFTPSuspendsItsWorker(t *testing.T) {
 	})
 }
 
+func sftpTestEntries(count int) []sftpclient.Entry {
+	entries := make([]sftpclient.Entry, count)
+	for i := range entries {
+		entries[i] = sftpclient.Entry{Name: fmt.Sprintf("file-%03d.txt", i), Mode: 0o644}
+	}
+	return entries
+}
+
 // The list scrolls like everything in Viva: a positive delta reveals rows below.
 // A wheel over the terminal beside the panel is the terminal's, not the list's.
 func TestSFTPListScrollsDownWithPositiveDeltaOnlyOverThePanel(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	view := session.files
-	entries := make([]sftpclient.Entry, 100)
-	for index := range entries {
-		entries[index] = sftpclient.Entry{Name: fmt.Sprintf("file-%03d.txt", index), Mode: 0o644}
-	}
+	entries := sftpTestEntries(100)
 	view.rows = prepareSFTPRows(view.rows, entries)
 	view.first = 0
 	size := gfx.Size{Width: 1400, Height: 900}
@@ -1712,15 +1717,133 @@ func TestSFTPListScrollsDownWithPositiveDeltaOnlyOverThePanel(t *testing.T) {
 	}
 }
 
+func TestSFTPListKeepsEachTabScrollPosition(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	for _, c := range state.sftpColumns.entries {
+		state.sftpColumns.setEnabled(c.Key, true)
+	}
+	state.sftpColumnWidthsChosen = true
+	state.sftpColumnDraggedWidths[sftpColumnModified] = 450
+	entries := sftpTestEntries(100)
+	var canvas gfx.Canvas
+	size := gfx.Size{Width: 1400, Height: 900}
+	paint := func() {
+		state.Paint(&canvas, size)
+		state.Paint(&canvas, size)
+	}
+	checkReturn := func(view *sftpView, offset, x float32) {
+		t.Helper()
+		for frame := 1; frame <= 2; frame++ {
+			state.Paint(&canvas, size)
+			start, end := view.list.Visible()
+			top := int(offset / sftpRowHeight)
+			if start > top || end < top || view.scrollOffset != offset || view.scrollX != x {
+				t.Errorf("frame %d: rows [%d, %d], offsets (%v, %v), want row %d at (%v, %v)", frame, start, end, view.scrollX, view.scrollOffset, top, x, offset)
+			}
+		}
+	}
+	scroll := func(view *sftpView, offset, x float32) {
+		t.Helper()
+		panel := state.contextRect
+		state.Scroll(gfx.ScrollEvent{X: panel.X + 40, Y: panel.Y + 100, DeltaY: offset, DeltaX: x, Precise: true, Viewport: size})
+		paint()
+		if view.scrollOffset != offset {
+			t.Fatalf("scrolled to %v, want %v", view.scrollOffset, offset)
+		}
+	}
+
+	first, a := addConnectedTestSession(t, state, 201, "one", "one.example.com")
+	firstView := &sftpView{}
+	a.files = firstView
+	state.showFilesPanel(a)
+	state.showSFTPListing(firstView, "/srv", entries)
+	paint()
+	const firstOffset = 42*sftpRowHeight + 7
+	scroll(firstView, firstOffset, 63)
+
+	// A document tab removes the files panel from the page altogether.
+	state.openDocumentInMainTab(&fileDocument{owner: state, cacheKey: "file", name: "file.txt"})
+	paint()
+	state.activateWorkspace(first)
+	checkReturn(firstView, firstOffset, 63)
+
+	// Two terminals can have the same folder open at different positions.
+	second, b := addConnectedTestSession(t, state, 202, "two", "two.example.com")
+	secondView := &sftpView{}
+	b.files = secondView
+	state.showFilesPanel(b)
+	state.showSFTPListing(secondView, "/srv", entries)
+	checkReturn(secondView, 0, 0)
+	secondOffset := secondView.listScroll.Max()
+	scroll(secondView, secondOffset, 0)
+
+	// A background reread updates metadata without navigating to a new folder.
+	entries[0].Size++
+	state.updateSFTPRows(firstView, entries)
+	state.activateWorkspace(first)
+	checkReturn(firstView, firstOffset, 63)
+	state.activateWorkspace(second)
+	checkReturn(secondView, secondOffset, 0)
+	state.activateWorkspace(first)
+	paint()
+	firstView.listScroll.ScrollTo(firstView.listScroll.Max())
+	paint()
+	state.showSFTPListing(secondView, "/another", entries[:1])
+	state.activateWorkspace(second)
+	checkReturn(secondView, 0, 0)
+
+	// The short list cannot scroll. A reread in the hidden long list still
+	// needs to reveal the same file after an earlier row disappears.
+	top := firstView.rows[firstView.first].entry.Name
+	wantOffset := float32(firstView.first-1) * sftpRowHeight
+	state.updateSFTPRows(firstView, entries[1:])
+	state.activateWorkspace(first)
+	checkReturn(firstView, wantOffset, 63)
+	if got := firstView.rows[firstView.first].entry.Name; got != top {
+		t.Errorf("returning from a short list: top file = %q, want %q", got, top)
+	}
+}
+
+func TestSFTPListRestorationDoesNotOverrideWheel(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	tab, session := addConnectedTestSession(t, state, 201, "one", "one.example.com")
+	view := &sftpView{}
+	session.files = view
+	state.showFilesPanel(session)
+	entries := sftpTestEntries(50)
+	state.showSFTPListing(view, "/srv", entries)
+	var canvas gfx.Canvas
+	size := gfx.Size{Width: MinimumWindowWidth, Height: MinimumWindowHeight}
+	paint := func() { state.Paint(&canvas, size) }
+	paint()
+	state.setPanelEdge(sidePanelFiles, components.DockBottom)
+	state.setPanelExtent(sidePanelFiles, 320, size)
+	paint()
+	paint()
+	view.listScroll.ScrollTo(7)
+	paint()
+	state.openDocumentInMainTab(&fileDocument{owner: state, cacheKey: "file", name: "file.txt"})
+	paint()
+	state.activateWorkspace(tab)
+	paint()
+	if view.scrollOffset != 7 {
+		t.Fatalf("first frame offset = %v, want 7", view.scrollOffset)
+	}
+	rows := state.chrome.sftpPanel.listRows
+	state.Scroll(gfx.ScrollEvent{X: rows.X + 40, Y: rows.Y + 10, DeltaY: 120, Precise: true, Viewport: size})
+	paint()
+	paint()
+	if view.scrollOffset != 127 {
+		t.Fatalf("offset after immediate wheel = %v, want 127", view.scrollOffset)
+	}
+}
+
 // A drag released inside a row keeps the offset it left, and scrolling up from
 // there returns the list to its top instead of stalling on whole rows.
 func TestSFTPDragReleaseKeepsASubRowOffsetAndWheelUpReturnsToTheTop(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	view := session.files
-	entries := make([]sftpclient.Entry, 100)
-	for index := range entries {
-		entries[index] = sftpclient.Entry{Name: fmt.Sprintf("file-%03d.txt", index), Mode: 0o644}
-	}
+	entries := sftpTestEntries(100)
 	view.rows = prepareSFTPRows(view.rows, entries)
 	view.first = 0
 	size := gfx.Size{Width: 1400, Height: 900}

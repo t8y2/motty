@@ -30,9 +30,9 @@ func runMCPServe(args []string) int {
 		return nil
 	})
 	access := flags.String("access", "", "Access ceiling: observe, ask, or allow-all (default observe for HTTP clients, allow-all for stdio)")
-	allowSudo := flags.Bool("allow-sudo", false, "Enable sudo with the saved login password on explicitly selected --host entries under full access")
-	sudoNoPassword := flags.Bool("sudo-nopasswd", false, "Offer passwordless sudo on explicitly selected --host entries under full access")
-	allowShell := flags.Bool("allow-shell", false, "Enable persistent SSH shells under full access")
+	allowSudo := flags.Bool("allow-sudo", false, "Enable sudo with the saved login password on the selected --host entries under full access; full-access servers without --host include it")
+	sudoNoPassword := flags.Bool("sudo-nopasswd", false, "Offer passwordless sudo on the selected --host entries under full access")
+	allowShell := flags.Bool("allow-shell", false, "Enable persistent SSH shells on the selected --host entries under full access; full-access servers without --host include it")
 	var allowedTools []string
 	flags.Func("allow-tool", "Restrict this client to the named MCP tools (repeatable)", func(name string) error {
 		allowedTools = append(allowedTools, name)

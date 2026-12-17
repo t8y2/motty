@@ -247,10 +247,16 @@ func (state *State) terminalSessionWithoutTerm(target gfx.ID) *Session {
 // the page's control routing calls the same application chain, so a key acts
 // here once either way.
 func (state *State) terminalPageKey(session *Session, event gfx.KeyEvent) (gfx.EventResult, bool) {
-	if session.term == nil {
+	t := session.term
+	if t == nil {
 		return gfx.EventResult{}, false
 	}
-	return state.terminalKey(session, event), true
+	waitingPaste := t.pasteQueue.waitForPrompt
+	result := state.terminalKey(session, event)
+	if waitingPaste && !t.pasteQueue.active {
+		result.Repaint = true // The program may read the key without echoing it.
+	}
+	return result, true
 }
 
 // terminalPagePointer is terminalPageKey for the pointer.
@@ -361,6 +367,7 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 				state.declareContainerBar(session, chrome.bottom)
 			}
 		})
+		state.declarePasteStop(session, bounds.Width, chrome.top)
 	})
 	state.declareCompletionList(session, bounds, geometry)
 	state.declareAutofillPick(session, bounds, geometry)

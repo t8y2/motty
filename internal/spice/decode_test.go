@@ -182,6 +182,95 @@ func TestDecodeRawBitmap(t *testing.T) {
 	}
 }
 
+func TestDecodeRawBitmapBottomUp(t *testing.T) {
+	t.Run("8bit_alpha", func(t *testing.T) {
+		// 2x2 bottom-up 8-bit alpha: wire row 0 is bottom, wire row 1 is top.
+		img, err := decodeRawBitmap(bitmapFormat8BitA, 0, 2, 2, 2, []byte{
+			0x10, 0x20,
+			0x30, 0x40,
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []byte{
+			0, 0, 0, 0x30, 0, 0, 0, 0x40,
+			0, 0, 0, 0x10, 0, 0, 0, 0x20,
+		}
+		if !img.HasAlpha || !bytes.Equal(img.Pix, want) {
+			t.Fatalf("got %x (alpha=%v), want %x", img.Pix, img.HasAlpha, want)
+		}
+	})
+
+	t.Run("indexed_8bit", func(t *testing.T) {
+		pal := []uint32{0x112233, 0x445566, 0x778899, 0xaabbcc}
+		img, err := decodeRawBitmap(bitmapFormat8Bit, 0, 2, 2, 2, []byte{
+			0, 1,
+			2, 3,
+		}, pal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []byte{
+			0x99, 0x88, 0x77, 0xff, 0xcc, 0xbb, 0xaa, 0xff,
+			0x33, 0x22, 0x11, 0xff, 0x66, 0x55, 0x44, 0xff,
+		}
+		if !bytes.Equal(img.Pix, want) {
+			t.Fatalf("got %x, want %x", img.Pix, want)
+		}
+	})
+
+	t.Run("indexed_1bit_le", func(t *testing.T) {
+		pal := []uint32{0x000000, 0xffffff}
+		// Wire row 0 (bottom) sets x=0; wire row 1 (top) sets x=1.
+		img, err := decodeRawBitmap(bitmapFormat1BitLE, 0, 2, 2, 1, []byte{0x01, 0x02}, pal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []byte{
+			0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff,
+			0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0xff,
+		}
+		if !bytes.Equal(img.Pix, want) {
+			t.Fatalf("got %x, want %x", img.Pix, want)
+		}
+	})
+
+	t.Run("direct_32bit", func(t *testing.T) {
+		img, err := decodeRawBitmap(bitmapFormat32Bit, 0, 2, 2, 8, []byte{
+			1, 2, 3, 4, 5, 6, 7, 8,
+			9, 10, 11, 12, 13, 14, 15, 16,
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []byte{
+			9, 10, 11, 0xff, 13, 14, 15, 0xff,
+			1, 2, 3, 0xff, 5, 6, 7, 0xff,
+		}
+		if !bytes.Equal(img.Pix, want) {
+			t.Fatalf("got %v, want %v", img.Pix, want)
+		}
+	})
+
+	t.Run("direct_rgba_tight_last_row", func(t *testing.T) {
+		// Stride 8 for a 1px-wide RGBA image, with a tightly-packed 4-byte final wire row.
+		img, err := decodeRawBitmap(bitmapFormatRGBA, 0, 1, 2, 8, []byte{
+			1, 2, 3, 0x40, 0, 0, 0, 0,
+			5, 6, 7, 0x80,
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []byte{
+			5, 6, 7, 0x80,
+			1, 2, 3, 0x40,
+		}
+		if !img.HasAlpha || !bytes.Equal(img.Pix, want) {
+			t.Fatalf("got %v (alpha=%v), want %v", img.Pix, img.HasAlpha, want)
+		}
+	})
+}
+
 func TestDecodeLZ4(t *testing.T) {
 	// Format header top_down=1, 32BIT. One block with literal token: 2
 	// pixels of 4 bytes each.

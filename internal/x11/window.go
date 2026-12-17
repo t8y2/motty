@@ -96,6 +96,10 @@ type window struct {
 	visual           uint32
 	mapped           bool
 	overrideRedirect bool
+	// Visibility state delivered through VisibilityNotify: visSent records
+	// whether a state was reported for the current viewable period.
+	visState byte
+	visSent  bool
 
 	backgroundPixmap uint32
 	backgroundPixel  uint32
@@ -561,6 +565,10 @@ func (s *Server) destroyWindowLocked(c *client, w *window, notify bool) {
 	if parent != nil {
 		parent.children = removeWindow(parent.children, w)
 	}
+	if parent != nil && parent != s.root && s.viewableLocked(parent) {
+		// Destroying a window can uncover siblings below it.
+		s.updateVisibilityTreeLocked(parent)
+	}
 	if notify {
 		s.sendDestroyNotifyLocked(w)
 	}
@@ -675,6 +683,17 @@ func (s *Server) reparentWindow(c *client, seq uint16, r *requestReader) {
 		// The window stopped being a top-level window.
 		s.emitLocked(Event{Kind: EventUnmapped, Window: w.id})
 	}
+	if oldParent != nil && oldParent != s.root {
+		s.updateVisibilityTreeLocked(oldParent)
+	}
+	if newParent != s.root {
+		s.updateVisibilityTreeLocked(newParent)
+	}
+	if s.viewableLocked(w) {
+		s.updateVisibilityTreeLocked(w)
+	} else {
+		s.clearVisibilityLocked(w)
+	}
 	if s.viewableLocked(w) {
 		s.syncTopLevelPresentationLocked(w, oldParent)
 	}
@@ -759,6 +778,12 @@ func (s *Server) mapWindow(c *client, seq uint16, r *requestReader) {
 		s.sendMapNotifyLocked(w.frame)
 	}
 	s.sendMapNotifyLocked(w)
+	if s.viewableLocked(w) {
+		s.updateVisibilityTreeLocked(w)
+		if p := w.parent; p != nil && p != s.root && s.viewableLocked(p) {
+			s.updateVisibilityTreeLocked(p)
+		}
+	}
 	if s.topLevelLocked(w) == w {
 		s.applyInitialNetWMStateLocked(w)
 	}
@@ -796,6 +821,9 @@ func (s *Server) mapSubwindows(c *client, seq uint16, r *requestReader) {
 		if !child.mapped {
 			child.mapped = true
 			s.sendMapNotifyLocked(child)
+			if s.viewableLocked(child) {
+				s.updateVisibilityTreeLocked(child)
+			}
 			if s.topLevelLocked(child) == child {
 				s.applyInitialNetWMStateLocked(child)
 			}
@@ -810,6 +838,9 @@ func (s *Server) mapSubwindows(c *client, seq uint16, r *requestReader) {
 				s.sendExposeTreeLocked(child)
 			}
 		}
+	}
+	if s.viewableLocked(w) {
+		s.updateVisibilityTreeLocked(w)
 	}
 }
 
@@ -827,7 +858,11 @@ func (s *Server) unmapWindow(c *client, seq uint16, r *requestReader) {
 	if w.frame != nil {
 		w.frame.mapped = false
 	}
+	s.clearVisibilityLocked(w)
 	s.sendUnmapNotifyLocked(w)
+	if p := w.parent; p != nil && p != s.root {
+		s.updateVisibilityTreeLocked(p)
+	}
 	top := s.topLevelLocked(w)
 	if top == w {
 		if w.out != nil {
@@ -857,6 +892,7 @@ func (s *Server) unmapSubwindows(c *client, seq uint16, r *requestReader) {
 			if child.frame != nil {
 				child.frame.mapped = false
 			}
+			s.clearVisibilityLocked(child)
 			s.sendUnmapNotifyLocked(child)
 			top := s.topLevelLocked(child)
 			if top == child && child.out != nil {
@@ -866,6 +902,9 @@ func (s *Server) unmapSubwindows(c *client, seq uint16, r *requestReader) {
 				s.markWindowDirtyLocked(top, rect{0, 0, top.width, top.height})
 			}
 		}
+	}
+	if s.viewableLocked(w) {
+		s.updateVisibilityTreeLocked(w)
 	}
 }
 
@@ -1040,6 +1079,10 @@ func (s *Server) configureWindow(c *client, seq uint16, r *requestReader) {
 		if newW != oldW || newH != oldH {
 			s.sendExposeLocked(w, rect{0, 0, newW, newH})
 		}
+	}
+	if p := w.parent; p != nil && p != s.root && s.viewableLocked(p) {
+		// Restacking or resizing w can uncover or cover its siblings.
+		s.updateVisibilityTreeLocked(p)
 	}
 }
 

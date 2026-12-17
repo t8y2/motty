@@ -16,8 +16,8 @@ Removed: `client/`, `display/`, `util/ppm.go`, and the protocol packages
 `audin`, `rdpdr`, `rdpecam`, `rdpsnd`, `urbdrc` (audio input, drive, printer,
 serial, parallel, smartcard, USB and camera redirection), with the options and
 code in `client.go` that used them, and `Dump*` debugging functions that wrote
-files. Audio output came back as a new `protocol/rdpsnd` package (PCM only)
-and microphone input as a new `protocol/audin` package (PCM only) after the
+files. Audio output came back as a new `protocol/rdpsnd` package (PCM, and
+MP3 from xrdp) and microphone input as a new `protocol/audin` package (PCM only) after the
 copy was taken; see `docs/remote-desktop.md`. Drive redirection came back from
 upstream's `protocol/rdpdr` (the handshake and `disk.go`, without the printer,
 serial, parallel and smartcard devices), with the changes listed below.
@@ -30,7 +30,17 @@ Changed:
   timestamp. No synthetic input, graphics probes or client polling are added.
   Continuous bandwidth measurements count normal slow-path, fast-path and
   virtual-channel PDU data after the security header and before decompression;
-  connect-time measurements count only their explicit payloads.
+  connect-time measurements count only their explicit payloads. Bandwidth
+  results report a timeDelta of at least 1 ms (the server divides byteCount by
+  it, and a sub-millisecond window otherwise reports 0), a continuous Stop with
+  no open window is answered with an untimed zero-byte result instead of
+  ending the session, and unknown or malformed message-channel PDUs are
+  ignored rather than treated as fatal.
+* The Client Info PDU carries this computer's time zone (`sec.EncodeTimeZone`:
+  the bias, and the daylight saving rules as they fall this year) where
+  upstream sent zeros, which a server that redirects the client's time zone
+  took for UTC. `Options.TimeZone` gives the zone as it is at each connection
+  (Go's `time.Local` is the one the process started in).
 * `Options.Dial`, `Options.VerifyCertificate`: the connection comes from the
   caller (SSH tunnel, proxy) and the server's certificate is passed to the caller
   before any credential is sent, instead of `net.DialTimeout` and a blanket
@@ -176,11 +186,16 @@ Changed:
     4 GiB); a read at the end is an empty success; every failure carries its
     Length field; `FileAllocationInformation` is supported, and
     `FileBasicInformation` sets the times.
-  * The drives are announced at Client ID Confirm when no User Logged On will
-    follow (an RDP 5.1 server) or the user is logged on already (the
-    handshake run again); upstream then announced an empty list. A Server
-    Announce starts the handshake over, so one run again answers once, and a
-    User Logged On before its capability response waits for it.
+  * The handshake answers Server Core Capability Request with the Client Core
+    Capability Response at once, as FreeRDP does; upstream waited for Client
+    ID Confirm first, which Windows never sends until it has seen that
+    response, so the handshake deadlocked and the drive was never announced.
+    The client version is negotiated from the server's version (major up to 1,
+    minor up to 13). The drive capability is returned only when the server
+    announced one and drives are configured, the device list is sent once
+    after User Logged On (or after Client ID Confirm on an RDP 5.1 server, or
+    when User Logged On arrived first), and an empty device list is never sent.
+    A Server Announce starts the handshake over, so one run answers once.
   * A drive's full name is announced in `DeviceData` as UTF-8 (what Windows
     displays), with the characters Windows refuses in a drive name replaced
     by `_`; the 7-character `PreferredDosName` that xrdp and older Windows

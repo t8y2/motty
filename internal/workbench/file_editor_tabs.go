@@ -253,26 +253,22 @@ func (state *State) popOutDocumentTab(d *fileDocument) {
 }
 
 func (state *State) detachDocumentTabAt(index int, wasActive bool) {
+	state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
+	closedID := state.documentTabs[index].tabID
+	place := state.windowTabIndex(windowTab{kind: windowTabDocument, id: closedID})
 	copy(state.documentTabs[index:], state.documentTabs[index+1:])
 	state.documentTabs[len(state.documentTabs)-1] = nil
 	state.documentTabs = state.documentTabs[:len(state.documentTabs)-1]
 	if !wasActive {
 		return
 	}
-	switch {
-	case len(state.documentTabs) == 0:
+	if state.activeDocumentTab == closedID {
 		state.activeDocumentTab = 0
-		switch {
-		case state.deck.ActiveWorkspace() != 0:
-			state.setActiveSection(sectionTerminal)
-		default:
-			state.setActiveSection(sectionHosts)
-		}
-	case index < len(state.documentTabs):
-		state.activeDocumentTab = state.documentTabs[index].tabID
-	default:
-		state.activeDocumentTab = state.documentTabs[len(state.documentTabs)-1].tabID
 	}
+	if state.activateTabAfterClose(place) {
+		return
+	}
+	state.setActiveSection(sectionHosts)
 }
 
 func (state *State) requestCloseDocumentTab(d *fileDocument) {
