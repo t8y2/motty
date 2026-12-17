@@ -505,6 +505,14 @@ func TestSFTPWorkspaceSettingsHideRemovedOpenModeAndWindowOrder(t *testing.T) {
 	if state.sftpHostFilterMatch(host1, "", sftpPickerGroupConn) {
 		t.Fatal("unconnected host matched Connected group filter")
 	}
+	if display, detail := state.sftpPickerHostAddress(host1); display != "SSH root@123.56.130.12:22" || detail != display {
+		t.Fatalf("host picker address = %q / %q, want protocol-prefixed address", display, detail)
+	}
+	state.hostPrivacy.enabled = true
+	if display, detail := state.sftpPickerHostAddress(host1); display != "••••••" || detail != "" {
+		t.Fatalf("private host picker address = %q / %q", display, detail)
+	}
+	state.hostPrivacy.enabled = false
 	_ = strings.TrimSpace("")
 }
 

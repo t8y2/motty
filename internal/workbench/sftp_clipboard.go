@@ -239,6 +239,16 @@ func (state *State) sftpPasteReady(view *sftpView) bool {
 // the copied server files are downloaded. It reports whether there was anything
 // to paste.
 func (state *State) pasteSFTPClipboard(view *sftpView) bool {
+	if view.containerReadOnly() && !view.readOnlyGrant {
+		state.beginContainerWrite(view, func(allowOnce bool) {
+			state.pasteSFTPClipboardNow(view)
+		})
+		return false
+	}
+	return state.pasteSFTPClipboardNow(view)
+}
+
+func (state *State) pasteSFTPClipboardNow(view *sftpView) bool {
 	folder := view.active()
 	// A search result spans folders, and the paste would land in the folder the
 	// search started from, out of sight.

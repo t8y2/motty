@@ -88,7 +88,7 @@ func (w *sftpWindow) targetSide(id gfx.ID) (int, bool) {
 			sftpWindowPath, sftpWindowFilter, sftpWindowList, sftpWindowMore,
 			sftpWindowFilterClear, sftpWindowFilterToggle, sftpWindowHidden,
 			sftpWindowRefresh, sftpWindowUp, sftpWindowParentRow, sftpWindowNewFile, sftpWindowNewFolder,
-			sftpWindowTreeBar, sftpWindowTreeSplit, sftpPaneSudoMode, sftpPanePlacesList, sftpPanePlacesStar,
+			sftpWindowTreeBar, sftpWindowTreeSplit, sftpPaneContainer, sftpPaneSudoMode, sftpPanePlacesList, sftpPanePlacesStar,
 			sftpPaneTransferBtn, sftpPaneSubtabAdd, sftpPaneSubtabOverflow, sftpPaneSubtabMenuCard, sftpPaneSelectHostBtn, sftpPaneOpenLocalBtn,
 			sftpPanePickerBack, sftpPanePickerLocal, sftpPanePickerSearch,
 			sftpPaneConnectClose, sftpPaneConnectRetry, sftpPaneConnectAuth, sftpPaneConnectStart,
@@ -117,6 +117,9 @@ func (w *sftpWindow) applyFolderFilter(side int) {
 func (w *sftpWindow) clickFilterControl(id gfx.ID) bool {
 	if side, ok := w.targetSide(id); ok {
 		w.setActiveSide(side)
+	}
+	if w.containerMenu.open {
+		w.closeContainerMenu()
 	}
 	if id == hitSFTPWindowHeaderDismiss {
 		w.closeHeaderMenu()

@@ -308,6 +308,14 @@ func archiveLocation(local bool, directory, name string) string {
 }
 
 func (state *State) openSFTPCompressDialog(view *sftpView) {
+	view.readOnlyDialogAllowed = false
+	state.beginContainerWrite(view, func(allowOnce bool) {
+		view.readOnlyDialogAllowed = allowOnce
+		state.openSFTPCompressDialogNow(view)
+	})
+}
+
+func (state *State) openSFTPCompressDialogNow(view *sftpView) {
 	session, ok := state.sftpSession(view)
 	if !ok || view.extracting || view.local && view.localBusy || !state.canCompressSFTP(session, view) {
 		return

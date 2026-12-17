@@ -43,6 +43,7 @@ type sftpWindow struct {
 	subtabDrag        sftpSubtabDrag
 	subtabInline      sftpSubtabInline
 	subtabContextMenu sftpSubtabContextMenu
+	containerMenu     sftpContainerMenu
 	marquee           sftpMarquee
 	deferredListings  [2]func()
 	externalConflict  uint32
@@ -91,7 +92,20 @@ func (state *State) openSFTPWindow(source *Session) {
 		} else if existing.connected() && !existing.ownsConnection {
 			existing.syncBorrowedConnection()
 		}
-		if directory, ok := state.followedTerminalDirectory(source); ok && existing.ready() && existing.folder().path != directory {
+		if source.files != nil && source.files.container && source.filesContainer != nil {
+			if existing.ready() {
+				w.showSessionContainerOnTab(existing, side, source)
+			} else {
+				location := source.filesContainer
+				existing.pendingContainer = &sftpPendingContainer{
+					id:       location.id,
+					name:     location.name,
+					engine:   location.engine,
+					path:     sessionContainerDirectory(source.files),
+					readOnly: source.files.readOnly,
+				}
+			}
+		} else if directory, ok := state.followedTerminalDirectory(source); ok && existing.ready() && existing.folder().path != directory {
 			w.navigateTab(existing, directory)
 		}
 		state.presentSFTPWorkspace(useWindow)

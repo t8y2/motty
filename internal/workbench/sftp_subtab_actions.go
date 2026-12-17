@@ -76,6 +76,7 @@ func (w *sftpWindow) clearTransientUI() {
 	w.closeSubtabContextMenu()
 	w.closeSubtabMenus()
 	w.closeHeaderMenu()
+	w.closeContainerMenu()
 	w.ui.menuOpen = false
 }
 
@@ -394,6 +395,7 @@ func (w *sftpWindow) openSubtabContextMenu(side int, tabID uint64, at gfx.Point)
 	w.cancelSubtabDrag()
 	w.closeSubtabMenus()
 	w.closeHeaderMenu()
+	w.closeContainerMenu()
 	w.ui.menuOpen = false
 	if w.subtabInlineActive() {
 		w.commitSubtabInline()

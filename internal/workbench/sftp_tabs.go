@@ -446,6 +446,7 @@ func (state *State) declareSFTPWorkspaceIn(w *sftpWindow, bounds gfx.Rect) {
 	w.declareSubtabContextMenu()
 	w.declareWindowMenu()
 	w.declareHeaderMenus(&w.ui.headerAnchor)
+	w.declareContainerMenu()
 	state.declareSFTPFileProperties(bounds, &w.fileProperties)
 }
 
@@ -482,6 +483,40 @@ func (state *State) paintSFTPTab(canvas *gfx.Canvas, bounds gfx.Rect) {
 	w.paintTabDetails(canvas, bounds)
 }
 
+// sftpTooltipHitInside reports whether the hit whose tooltip the SFTP
+// workspace would paint lies inside the workspace bounds. The hover tooltip
+// reads every hit in the canvas, so without this check a titlebar or assistant
+// panel button would be clamped to the narrower SFTP viewport and its tooltip
+// would appear beside the icon instead of under it.
+func (state *State) sftpTooltipHitInside(canvas *gfx.Canvas, bounds gfx.Rect) bool {
+	id := canvas.Hovered()
+	if disabled := canvas.HoveredDisabled(); !disabled.IsZero() {
+		id = disabled
+	}
+	if id.IsZero() && state.sftpWorkspace != nil {
+		id = state.sftpWorkspace.ui.tooltip.Holding()
+	}
+	if id.IsZero() {
+		id = canvas.FocusVisible()
+	}
+	if id.IsZero() {
+		return false
+	}
+	hits := canvas.Hits()
+	for index := len(hits) - 1; index >= 0; index-- {
+		hit := hits[index]
+		if hit.ID != id || hit.Block {
+			continue
+		}
+		if hit.Hint == "" {
+			return false
+		}
+		center := gfx.Point{X: hit.Bounds.X + hit.Bounds.Width/2, Y: hit.Bounds.Y + hit.Bounds.Height/2}
+		return pointInRect(center.X, center.Y, bounds)
+	}
+	return false
+}
+
 func (w *sftpWindow) paintTabDetails(canvas *gfx.Canvas, bounds gfx.Rect) {
 	state := w.owner
 	for side := range 2 {
@@ -502,7 +537,9 @@ func (w *sftpWindow) paintTabDetails(canvas *gfx.Canvas, bounds gfx.Rect) {
 		w.paintForeignDrag(canvas)
 	}
 	w.notices.paintAt(canvas, state.Theme(), bounds, state.toastPlacement.position())
-	w.ui.tooltip.Paint(canvas, state.Theme(), bounds, components.TooltipOptions{Layer: tooltipLayer, SideOffset: tooltipGap}, components.HoverTooltipDelay)
+	if state.sftpTooltipHitInside(canvas, bounds) {
+		w.ui.tooltip.Paint(canvas, state.Theme(), bounds, components.TooltipOptions{Layer: tooltipLayer, SideOffset: tooltipGap}, components.HoverTooltipDelay)
+	}
 	if !w.pendingFocus.IsZero() {
 		canvas.RequestFocus(w.pendingFocus)
 		w.pendingFocus = gfx.ID{}
@@ -540,6 +577,12 @@ func (state *State) sftpTabKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	w := state.activeSFTPWindow()
 	if w == nil {
 		return gfx.EventResult{}, false
+	}
+	if event.Key == gfx.KeyF2 && !event.Release && !event.Repeat && event.Modifiers == 0 {
+		if w.containerMenu.open {
+			return gfx.EventResult{}, false
+		}
+		return w.key(event), true
 	}
 	if w.localListBlocked() || w.drag.active || w.drag.armed || w.subtabDrag.active || w.subtabDrag.armed {
 		return w.key(event), true

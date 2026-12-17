@@ -1307,6 +1307,9 @@ func (state *State) sftpEditorClipboardShortcut(event gfx.KeyEvent, action short
 	}
 	if editor := state.sftpEditor(target); editor != nil && !session.files.busy {
 		if action == shortcutPaste {
+			if target == hitSFTPEditor && session.files.containerReadOnly() {
+				return gfx.EventResult{Handled: true}, true
+			}
 			if state.options.ClipboardText != nil {
 				value, err := state.options.ClipboardText()
 				if err == nil && value != "" {

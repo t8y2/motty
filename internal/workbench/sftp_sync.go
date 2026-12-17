@@ -120,7 +120,7 @@ func (state *State) requestTerminalDirectory(view *sftpView, directory string) {
 func (state *State) prepareTerminalDirectory(view *sftpView, directory string, locate, shellStays bool) {
 	view.terminalPath, view.terminalSyncSkipped, view.terminalLocate = "", false, false
 	session, ok := state.sftpSession(view)
-	if !ok || view.local || view.detached != nil || session.term == nil || session.containerCommand != "" || !session.hasServer() {
+	if !ok || view.local || view.container || view.detached != nil || session.term == nil || session.containerCommand != "" || !session.hasServer() {
 		return
 	}
 	t := session.term
@@ -269,7 +269,7 @@ func (state *State) locateSFTPFromTerminal(view *sftpView) {
 // The toolbar targets the displayed remote folder, not a selected child or an
 // unfinished path draft. A fresh read validates even a previously cached path.
 func (state *State) canLocateSFTPTerminal(view *sftpView) bool {
-	if view == nil || view.local || view.localOnly || view.detached != nil || view.worker == nil || view.busy || !validSyncDirectory(view.path) {
+	if view == nil || view.local || view.container || view.localOnly || view.detached != nil || view.worker == nil || view.busy || !validSyncDirectory(view.path) {
 		return false
 	}
 	session, ok := state.sftpSession(view)
@@ -476,7 +476,7 @@ func (state *State) followSFTPViews(session *Session, directory string) bool {
 	}
 	followed := false
 	pending := false
-	if view := session.files; view != nil && view.detached == nil {
+	if view := session.files; view != nil && view.detached == nil && !view.container {
 		if state.followSFTPView(session, view, directory, seq) {
 			followed = true
 		} else {
@@ -503,7 +503,7 @@ func (state *State) followSFTPView(session *Session, view *sftpView, directory s
 	// A detached window keeps its local and remote panes in one view and
 	// view.local names the active one; it can still navigate its remote pane,
 	// so only the docked panel is held back while its local side is shown.
-	if view == nil || view.worker == nil || (view.detached == nil && view.local) {
+	if view == nil || view.container || view.worker == nil || (view.detached == nil && view.local) {
 		return false
 	}
 	// Remember where this panel stood when the report first reached it, so a

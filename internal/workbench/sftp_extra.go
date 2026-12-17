@@ -146,6 +146,14 @@ func (state *State) clickSFTPExtra(session *Session, view *sftpView, id gfx.ID) 
 // ---- symbolic links ----
 
 func (state *State) openSFTPLinkDialog(view *sftpView) {
+	view.readOnlyDialogAllowed = false
+	state.beginContainerWrite(view, func(allowOnce bool) {
+		view.readOnlyDialogAllowed = allowOnce
+		state.openSFTPLinkDialogNow(view)
+	})
+}
+
+func (state *State) openSFTPLinkDialogNow(view *sftpView) {
 	view.dialogEditor, view.dialogEditor2 = text.Editor{}, text.Editor{}
 	view.dialogEntry = sftpclient.Entry{}
 	view.linkSourcePath = ""
@@ -157,12 +165,22 @@ func (state *State) openSFTPLinkDialog(view *sftpView) {
 }
 
 func (state *State) openSFTPSaveLinkAs(view *sftpView) {
+	view.readOnlyDialogAllowed = false
+	state.beginContainerWrite(view, func(allowOnce bool) {
+		view.readOnlyDialogAllowed = allowOnce
+		state.openSFTPSaveLinkAsNow(view)
+	})
+}
+
+func (state *State) openSFTPSaveLinkAsNow(view *sftpView) {
 	entry, ok := state.selectedSFTPEntry(view)
 	if !ok || view.local || view.approximate || !entry.IsLink() || view.worker == nil {
+		view.readOnlyDialogAllowed = false
 		return
 	}
 	// A directory listing need not have resolved this link yet.
 	if !view.worker.ReadLink(path.Join(view.path, entry.Name)) {
+		view.readOnlyDialogAllowed = false
 		view.errorText = state.messages.SFTPUnavailable
 		return
 	}
@@ -337,6 +355,14 @@ func (state *State) selectedArchive(session *Session, view *sftpView) (sftpclien
 }
 
 func (state *State) openSFTPExtractDialog(view *sftpView) {
+	view.readOnlyDialogAllowed = false
+	state.beginContainerWrite(view, func(allowOnce bool) {
+		view.readOnlyDialogAllowed = allowOnce
+		state.openSFTPExtractDialogNow(view)
+	})
+}
+
+func (state *State) openSFTPExtractDialogNow(view *sftpView) {
 	session, ok := state.sftpSession(view)
 	if !ok || view.extracting {
 		return

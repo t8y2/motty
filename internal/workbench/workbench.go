@@ -352,42 +352,49 @@ var (
 
 // SFTP: its page and the lists on it.
 var (
-	hitSFTPOpen            = tree.ID(sftpHits, "sftp-open")
-	hitSFTPClose           = tree.ID(sftpHits, "sftp-close")
-	hitSFTPUp              = tree.ID(sftpHits, "sftp-up")
-	hitSFTPParentRow       = tree.ID(sftpHits, "parent-row")
-	hitSFTPRefresh         = tree.ID(sftpHits, "sftp-refresh")
-	hitSFTPFollowToggle    = tree.ID(sftpHits, "sftp-follow-toggle")
-	hitSFTPDownload        = tree.ID(sftpHits, "sftp-download")
-	hitSFTPUpload          = tree.ID(sftpHits, "sftp-upload")
-	hitSFTPUploadDirectory = tree.ID(sftpHits, "sftp-upload-directory")
-	hitSFTPNewFile         = tree.ID(sftpHits, "sftp-new-file")
-	hitSFTPNewDirectory    = tree.ID(sftpHits, "sftp-new-directory")
-	hitSFTPOpenEntry       = tree.ID(sftpHits, "sftp-open-entry")
-	hitSFTPExecute         = tree.ID(sftpHits, "sftp-execute")
-	hitSFTPRename          = tree.ID(sftpHits, "sftp-rename")
-	hitSFTPMove            = tree.ID(sftpHits, "sftp-move")
-	hitSFTPDelete          = tree.ID(sftpHits, "sftp-delete")
-	hitSFTPChmod           = tree.ID(sftpHits, "sftp-chmod")
-	hitSFTPChown           = tree.ID(sftpHits, "sftp-chown")
-	hitSFTPChownDismiss    = tree.ID(sftpHits, "sftp-chown-dismiss")
-	hitSFTPChownUserItem   = tree.Sub(sftpHits, tree.Name("sftp-chown-user"))  // + the match index
-	hitSFTPChownGroupItem  = tree.Sub(sftpHits, tree.Name("sftp-chown-group")) // + the match index
-	hitSFTPChmodBits       = tree.Sub(sftpHits, tree.Name("sftp-chmod-bit"))   // + the bit index
-	hitSFTPChmodRecursive  = tree.ID(sftpHits, "sftp-chmod-recursive")
-	hitSFTPDialogClose     = tree.ID(sftpHits, "sftp-dialog-close")
-	hitSFTPDialogCancel    = tree.ID(sftpHits, "sftp-dialog-cancel")
-	hitSFTPDialogSubmit    = tree.ID(sftpHits, "sftp-dialog-submit")
-	hitSFTPDialogReplace   = tree.ID(sftpHits, "sftp-dialog-replace")
-	hitSFTPDialogField     = tree.ID(sftpHits, "sftp-dialog-field")
-	hitSFTPFolderBrowse    = tree.ID(sftpHits, "sftp-folder-browse")
-	hitSFTPPickerUp        = tree.ID(sftpHits, "sftp-picker-up")
-	hitSFTPPickerCrumbs    = tree.Sub(sftpHits, tree.Name("sftp-picker-crumb")) // + the ancestor index
-	hitSFTPEditor          = tree.ID(sftpHits, "sftp-editor")
-	hitSFTPBreadcrumbList  = tree.Sub(sftpHits, tree.Name("sftp-breadcrumb"))
-	hitSFTPEntryList       = tree.Sub(sftpHits, tree.Name("sftp-entry"))
-	hitSFTPColumnList      = tree.Sub(sftpHits, tree.Name("sftp-column"))
-	hitSFTPListBackground  = tree.ID(sftpHits, "sftp-list-background")
+	hitSFTPOpen              = tree.ID(sftpHits, "sftp-open")
+	hitSFTPClose             = tree.ID(sftpHits, "sftp-close")
+	hitSFTPUp                = tree.ID(sftpHits, "sftp-up")
+	hitSFTPParentRow         = tree.ID(sftpHits, "parent-row")
+	hitSFTPRefresh           = tree.ID(sftpHits, "sftp-refresh")
+	hitSFTPContainerMenu     = tree.ID(sftpHits, "sftp-container-menu")
+	hitSFTPContainerMode     = tree.ID(sftpHits, "sftp-container-mode")
+	hitContainerWriteAllow   = tree.ID(sftpHits, "container-write-allow")
+	hitContainerWriteEdit    = tree.ID(sftpHits, "container-write-edit")
+	hitContainerWriteCancel  = tree.ID(sftpHits, "container-write-cancel")
+	hitContainerWriteDismiss = tree.ID(sftpHits, "container-write-dismiss")
+	hitContainerWriteClose   = tree.ID(sftpHits, "container-write-close")
+	hitSFTPFollowToggle      = tree.ID(sftpHits, "sftp-follow-toggle")
+	hitSFTPDownload          = tree.ID(sftpHits, "sftp-download")
+	hitSFTPUpload            = tree.ID(sftpHits, "sftp-upload")
+	hitSFTPUploadDirectory   = tree.ID(sftpHits, "sftp-upload-directory")
+	hitSFTPNewFile           = tree.ID(sftpHits, "sftp-new-file")
+	hitSFTPNewDirectory      = tree.ID(sftpHits, "sftp-new-directory")
+	hitSFTPOpenEntry         = tree.ID(sftpHits, "sftp-open-entry")
+	hitSFTPExecute           = tree.ID(sftpHits, "sftp-execute")
+	hitSFTPRename            = tree.ID(sftpHits, "sftp-rename")
+	hitSFTPMove              = tree.ID(sftpHits, "sftp-move")
+	hitSFTPDelete            = tree.ID(sftpHits, "sftp-delete")
+	hitSFTPChmod             = tree.ID(sftpHits, "sftp-chmod")
+	hitSFTPChown             = tree.ID(sftpHits, "sftp-chown")
+	hitSFTPChownDismiss      = tree.ID(sftpHits, "sftp-chown-dismiss")
+	hitSFTPChownUserItem     = tree.Sub(sftpHits, tree.Name("sftp-chown-user"))  // + the match index
+	hitSFTPChownGroupItem    = tree.Sub(sftpHits, tree.Name("sftp-chown-group")) // + the match index
+	hitSFTPChmodBits         = tree.Sub(sftpHits, tree.Name("sftp-chmod-bit"))   // + the bit index
+	hitSFTPChmodRecursive    = tree.ID(sftpHits, "sftp-chmod-recursive")
+	hitSFTPDialogClose       = tree.ID(sftpHits, "sftp-dialog-close")
+	hitSFTPDialogCancel      = tree.ID(sftpHits, "sftp-dialog-cancel")
+	hitSFTPDialogSubmit      = tree.ID(sftpHits, "sftp-dialog-submit")
+	hitSFTPDialogReplace     = tree.ID(sftpHits, "sftp-dialog-replace")
+	hitSFTPDialogField       = tree.ID(sftpHits, "sftp-dialog-field")
+	hitSFTPFolderBrowse      = tree.ID(sftpHits, "sftp-folder-browse")
+	hitSFTPPickerUp          = tree.ID(sftpHits, "sftp-picker-up")
+	hitSFTPPickerCrumbs      = tree.Sub(sftpHits, tree.Name("sftp-picker-crumb")) // + the ancestor index
+	hitSFTPEditor            = tree.ID(sftpHits, "sftp-editor")
+	hitSFTPBreadcrumbList    = tree.Sub(sftpHits, tree.Name("sftp-breadcrumb"))
+	hitSFTPEntryList         = tree.Sub(sftpHits, tree.Name("sftp-entry"))
+	hitSFTPColumnList        = tree.Sub(sftpHits, tree.Name("sftp-column"))
+	hitSFTPListBackground    = tree.ID(sftpHits, "sftp-list-background")
 
 	// hitSFTPDrawerClose is the close button of the drawer a narrow window shows
 	// the panel in. It is a hit of its own, apart from the backdrop that
@@ -653,6 +660,8 @@ type State struct {
 	localShellPicker   localShellPicker
 	snippetMenu        snippetMenu
 	sftpMenu           sftpMenu
+	panelContainerMenu sftpContainerMenu
+	containerPrompt    containerReadOnlyPrompt
 	sftpHeaderMenu     sftpHeaderMenuRequest
 	fileProperties     sftpFileProperties
 	popups             popupMenus
@@ -2422,6 +2431,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case modalCloseTabs:
 		state.clickCloseTabsDialog(id)
 		return
+	case modalContainerReadOnly:
+		state.clickContainerReadOnlyPrompt(id)
+		return
 	case modalQuitKeepWindows:
 		state.clickQuitKeepWindows(id)
 		return
@@ -2889,8 +2901,12 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		// same identities, and goes to the panel when no tab is in front.
 		if w := state.activeSFTPWindow(); w != nil && !w.closed {
 			w.click(id)
-		} else if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.files != nil && session.files.bookmark.open {
-			sftpPlaceBrowser{owner: state, session: session, view: session.files}.clickBookmarkEditor(id)
+		} else if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.files != nil {
+			if state.panelContainerMenu.open && state.panelContainerMenu.sessionID == session.ID {
+				state.clickSFTP(id)
+			} else if session.files.bookmark.open {
+				sftpPlaceBrowser{owner: state, session: session, view: session.files}.clickBookmarkEditor(id)
+			}
 		}
 	case id.Scope() == hitTabCloseList:
 		state.closeWorkspace(layoutcore.WorkspaceID(uint32(item(id))))
@@ -4332,6 +4348,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if result, handled := state.closeTabsKey(event); handled {
+		return result
+	}
+	if result, handled := state.containerReadOnlyPromptKey(event); handled {
 		return result
 	}
 	if result, handled := state.sessionLinkKey(event); handled {

@@ -771,6 +771,7 @@ const (
 	modalRecordingPlayback
 	modalCopyCredentialConfirm
 	modalX11Access
+	modalContainerReadOnly
 )
 
 // tone colors a session's headline.

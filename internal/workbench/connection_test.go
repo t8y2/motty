@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -56,6 +57,7 @@ type fakeConn struct {
 	runCommand     func(context.Context, string, int) ([]byte, error)
 	rzAvailable    bool
 	exec           func(context.Context, string, int) (sshconn.ExecResult, error)
+	pipeCommand    func(context.Context, string, io.Reader, io.Writer) error
 	streamCommand  func(context.Context, string, int, func([]byte) bool) error
 	commandCalls   []string
 	// commandReady, when set, is what CommandReady waits on: a host still
@@ -225,6 +227,17 @@ func (fake *fakeConn) Exec(ctx context.Context, command string, limit int) (sshc
 		return sshconn.ExecResult{}, errors.New("test command executor is not configured")
 	}
 	return exec(ctx, command, limit)
+}
+
+func (fake *fakeConn) PipeCommand(ctx context.Context, command string, stdin io.Reader, stdout io.Writer) error {
+	fake.mu.Lock()
+	fake.commandCalls = append(fake.commandCalls, command)
+	pipe := fake.pipeCommand
+	fake.mu.Unlock()
+	if pipe == nil {
+		return errors.New("test command pipe is not configured")
+	}
+	return pipe(ctx, command, stdin, stdout)
 }
 
 func (fake *fakeConn) StreamCommand(ctx context.Context, command string, limit int, line func([]byte) bool) error {

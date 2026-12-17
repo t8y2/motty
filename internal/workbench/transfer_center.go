@@ -381,6 +381,9 @@ func (state *State) suspendIdleSFTP(session *Session) {
 	if session == nil || session.files == nil {
 		return
 	}
+	if state.panelContainerMenu.open && state.panelContainerMenu.sessionID == session.ID {
+		state.closePanelContainerMenu()
+	}
 	view := session.files
 	if view.worker != nil {
 		state.refreshSFTPTransfers(view)

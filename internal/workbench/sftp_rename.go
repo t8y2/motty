@@ -38,6 +38,17 @@ type sftpInlineRename struct {
 }
 
 func (state *State) beginSFTPRename(view *sftpView) bool {
+	if view.containerReadOnly() && !view.readOnlyGrant && !view.readOnlyRenameAllowed {
+		state.beginContainerWrite(view, func(allowOnce bool) {
+			view.readOnlyRenameAllowed = allowOnce
+			state.beginSFTPRenameNow(view)
+		})
+		return false
+	}
+	return state.beginSFTPRenameNow(view)
+}
+
+func (state *State) beginSFTPRenameNow(view *sftpView) bool {
 	folder, busy := &view.sftpFolder, view.busy
 	if view.local {
 		folder, busy = &view.lfolder, view.localBusy
@@ -99,6 +110,7 @@ func (view *sftpView) reconcileSFTPRename(canvas *gfx.Canvas, blocked bool) {
 		(!edit.focus && canvas.Focused() != hitSFTPInlineRename) ||
 		sftpRowNameIndex(folder.rows, edit.original) < 0 {
 		view.rename = nil
+		view.readOnlyRenameAllowed = false
 	}
 }
 
@@ -210,6 +222,7 @@ func (state *State) sftpRenameClick(w *sftpWindow, event gfx.PointerEvent) gfx.E
 		return keepEditing
 	}
 	view.rename = nil
+	view.readOnlyRenameAllowed = false
 	if row || blank {
 		if w != nil && view.paneTab != nil {
 			w.markTabSelectionChanged(view.paneTab)
@@ -240,6 +253,7 @@ func (state *State) sftpRenameKey(view *sftpView, event gfx.KeyEvent) gfx.EventR
 		return result
 	}
 	view.rename = nil
+	view.readOnlyRenameAllowed = false
 	result.Focus, result.FocusVisible = edit.row, true
 	return result
 }
@@ -248,6 +262,27 @@ func (state *State) sftpRenameKey(view *sftpView, event gfx.KeyEvent) gfx.EventR
 // queue leave the draft available for correction. Only a server result can
 // announce a successful remote rename; a local one is done here and now.
 func (state *State) submitSFTPRename(view *sftpView, edit *sftpInlineRename) bool {
+	if !edit.local && view.containerReadOnly() && !view.readOnlyGrant {
+		if view.readOnlyRenameAllowed {
+			view.readOnlyRenameAllowed = false
+		} else {
+			state.beginContainerWrite(view, func(allowOnce bool) {
+				view.readOnlyRenameAllowed = false
+				if allowOnce {
+					view.readOnlyGrant = true
+				}
+				state.submitSFTPRenameNow(view, edit)
+				if allowOnce {
+					view.readOnlyGrant = false
+				}
+			})
+			return false
+		}
+	}
+	return state.submitSFTPRenameNow(view, edit)
+}
+
+func (state *State) submitSFTPRenameNow(view *sftpView, edit *sftpInlineRename) bool {
 	name := edit.editor.String()
 	var folder *sftpFolder
 	if edit.local {

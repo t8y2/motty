@@ -1,0 +1,438 @@
+package workbench
+
+import (
+	"context"
+	"errors"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
+	"motty/internal/remotetools"
+	"motty/internal/sftpclient"
+	"motty/internal/sshconn"
+)
+
+// sessionSFTPViews collects every view the docked file panel owns for a
+// session: the active view, the host view and visited containers.
+func sessionSFTPViews(session *Session) []*sftpView {
+	if session == nil {
+		return nil
+	}
+	views := make([]*sftpView, 0, 2+len(session.filesContainers))
+	seen := map[*sftpView]bool{}
+	add := func(view *sftpView) {
+		if view == nil || seen[view] {
+			return
+		}
+		seen[view] = true
+		views = append(views, view)
+	}
+	add(session.files)
+	add(session.filesHost)
+	if session.filesContainer != nil {
+		add(session.filesContainer.view)
+	}
+	for _, location := range session.filesContainers {
+		if location != nil {
+			add(location.view)
+		}
+	}
+	return views
+}
+
+func (state *State) sessionContainerSupported(session *Session) bool {
+	if session == nil || !session.hasServer() || session.conn == nil || session.phase != sshconn.PhaseConnected {
+		return false
+	}
+	return commandSystem(session) != sshconn.SystemWindows
+}
+
+func (state *State) newSessionContainerView(session *Session, location *sftpContainerLocation) *sftpView {
+	view := &sftpView{container: true, readOnly: true, local: false}
+	view.sftpFolder.showHidden = state.sftpShowHidden
+	view.lfolder.showHidden = state.sftpLocalShowHidden
+	view.selected, view.lfolder.selected = -1, -1
+	view.transferServer = location.name
+	view.transferAddress = session.Address
+	if host := session.filesHost; host != nil {
+		if host.transferAddress != "" {
+			view.transferAddress = host.transferAddress
+		}
+		if host.transferHost != nil {
+			view.transferHost = host.transferHost
+		}
+	}
+	if view.transferHost == nil {
+		view.transferHost = transferHostFor(session)
+	}
+	return view
+}
+
+func (state *State) startSessionContainerWorker(session *Session, location *sftpContainerLocation) {
+	if session == nil || location == nil || location.view == nil {
+		return
+	}
+	view := location.view
+	connection := session.conn
+	if connection == nil {
+		view.worker = nil
+		view.openFiles = nil
+		view.busy = false
+		view.errorText = state.messages.SFTPWindow.ContainerUnavailable
+		return
+	}
+	engine := location.engine
+	id := location.id
+	openFiles := func() (sftpclient.Remote, error) {
+		return sftpclient.OpenContainer(&sftpContainerRunner{conn: connection, engine: engine, id: id}), nil
+	}
+	view.openFiles = openFiles
+	view.worker = sftpclient.NewWorker(openFiles, state.notifyForView(session, view))
+	state.configureSFTPWorker(view)
+	view.container = true
+	view.local = false
+}
+
+func (state *State) resumeSessionContainer(session *Session, location *sftpContainerLocation) {
+	view := location.view
+	state.startSessionContainerWorker(session, location)
+	if view.worker == nil {
+		return
+	}
+	target := view.sftpFolder.path
+	if target == "" {
+		target = view.restorePath
+	}
+	if target == "" {
+		target = "/"
+	}
+	state.listSFTP(view, target)
+}
+
+func (state *State) suspendSessionView(view *sftpView) {
+	if view == nil {
+		return
+	}
+	state.abandonSFTPDelete(view, false)
+	if view.worker != nil {
+		view.worker.Interrupt()
+		view.worker.Close()
+		state.refreshSFTPTransfers(view)
+		state.archiveTransfers(view)
+		view.worker = nil
+	}
+	for id := range view.remoteCopies {
+		state.releaseRemoteCopySource(view, id)
+	}
+	view.remoteCopies = nil
+	view.openFiles = nil
+	view.busy = false
+	view.sudo = false
+	if view.dialog != sftpDialogNone {
+		state.closeSFTPDialog(view)
+	}
+	view.rename = nil
+	view.navigation = sftpNavigation{}
+	view.waitingNavigation = sftpNavigation{}
+	view.waiting = ""
+	view.preparingPath = ""
+	view.abandonedPath = ""
+	view.pathRequest = ""
+	view.errorText = ""
+	view.refreshStatus = ""
+	view.status = ""
+	view.listingStatus = ""
+	view.extracting = false
+	view.compression = nil
+	view.dialogError = ""
+	view.sftpFolder.stopSizeCalculation()
+	view.sftpFolder.cancelSize = nil
+	view.sftpFolder.pathEditing = false
+	view.sftpFolder.headerMenuOpen = false
+	view.sftpFolder.searchShown = false
+	view.sftpFolder.search = nil
+	view.sftpFolder.deep = false
+}
+
+func (state *State) sessionViewHasWork(session *Session) bool {
+	for _, view := range sessionSFTPViews(session) {
+		if view.extracting {
+			return true
+		}
+		if state.edits.opening.active && state.edits.opening.view == view {
+			return true
+		}
+		for i := range state.edits.list {
+			if state.edits.list[i].view == view {
+				return true
+			}
+		}
+		if len(view.outgoingCopies) > 0 {
+			return true
+		}
+		if view.worker != nil && sftpTransfersActive(view.worker.Transfers(nil)) {
+			return true
+		}
+	}
+	return false
+}
+
+// switchSessionContainer shows a container's filesystem in the docked file
+// panel, or returns it to the host's filesystem when target is nil.
+func (state *State) switchSessionContainer(session *Session, target *sftpContainerTarget) bool {
+	if state == nil || session == nil || session.files == nil {
+		return false
+	}
+	m := state.messages.SFTPWindow
+	if !state.sessionContainerSupported(session) {
+		state.showActionError(m.ContainerFiles, m.ContainerUnsupported)
+		return false
+	}
+	view := session.files
+	if state.sessionViewHasWork(session) {
+		state.showActionError(m.ContainerFiles, m.ContainerSwitchBusy)
+		return false
+	}
+	if view.dialog != sftpDialogNone || view.bookmark.open || view.rename != nil || view.bookmarksOpen {
+		state.showActionError(m.ContainerFiles, m.ContainerSwitchBusy)
+		return false
+	}
+	if target == nil {
+		if session.filesContainer == nil {
+			return true
+		}
+	} else {
+		if !remotetools.ValidContainerFileID(target.id) || target.engine.program == "" {
+			state.showActionError(m.ContainerFiles, m.ContainerUnavailable)
+			return false
+		}
+		if session.filesContainer != nil && session.filesContainer.id == target.id {
+			return true
+		}
+	}
+	state.closePanelContainerMenu()
+	if session.filesContainer == nil && !view.container {
+		session.filesHost = view
+	}
+	state.suspendSessionView(view)
+	if target == nil {
+		host := session.filesHost
+		session.filesContainer = nil
+		if host == nil {
+			session.files = nil
+			state.openSFTP(session)
+			state.invalidateWindow()
+			state.save()
+			return true
+		}
+		session.files = host
+		host.local = false
+		state.openSFTP(session)
+	} else {
+		if session.filesContainers == nil {
+			session.filesContainers = map[string]*sftpContainerLocation{}
+		}
+		location := session.filesContainers[target.id]
+		if location == nil {
+			location = &sftpContainerLocation{id: target.id, name: target.name, engine: target.engine}
+			session.filesContainers[target.id] = location
+		} else {
+			location.name, location.engine = target.name, target.engine
+		}
+		if location.view == nil {
+			location.view = state.newSessionContainerView(session, location)
+		}
+		session.filesContainer = location
+		session.files = location.view
+		state.resumeSessionContainer(session, location)
+	}
+	state.invalidateWindow()
+	state.save()
+	return true
+}
+
+func (state *State) togglePanelContainerMenu(session *Session) {
+	if state == nil || session == nil || session.files == nil {
+		return
+	}
+	mtext := state.messages.SFTPWindow
+	if !state.sessionContainerSupported(session) {
+		state.showActionError(mtext.ContainerFiles, mtext.ContainerUnsupported)
+		return
+	}
+	m := &state.panelContainerMenu
+	if m.open && m.sessionID == session.ID {
+		state.closePanelContainerMenu()
+		state.invalidateWindow()
+		return
+	}
+	state.closePanelContainerMenu()
+	*m = sftpContainerMenu{
+		open:      true,
+		sessionID: session.ID,
+		loading:   true,
+	}
+	m.searchEditor = *text.NewEditor("")
+	state.loadPanelContainerMenu(session)
+}
+
+func (state *State) closePanelContainerMenu() {
+	m := &state.panelContainerMenu
+	if m.open || m.loading {
+		m.open = false
+		m.loading = false
+		m.seq++
+	}
+	m.menuRect = gfx.Rect{}
+	m.detail.dismiss()
+}
+
+func (state *State) loadPanelContainerMenu(session *Session) {
+	if state == nil || session == nil {
+		return
+	}
+	m := &state.panelContainerMenu
+	m.seq++
+	seq := m.seq
+	m.sessionID = session.ID
+	m.loading, m.loaded, m.failed = true, false, false
+	m.errorText = ""
+	m.containers = nil
+	m.engine = sftpContainerEngine{}
+	if !state.sessionContainerSupported(session) || session.files == nil {
+		m.loading = false
+		m.failed = true
+		m.errorText = state.messages.SFTPWindow.ContainerUnsupported
+		state.invalidateWindow()
+		return
+	}
+	source := *session
+	system := commandSystem(session).String()
+	unsupported := state.messages.SFTPWindow.ContainerUnsupported
+	ctxBase := state.remoteToolsContext()
+	go func() {
+		ctx, cancel := context.WithTimeout(ctxBase, remoteTimeout)
+		defer cancel()
+		runner := remotetools.ForSystem(commandRunnerFor(&source), system)
+		resolved, runtime, err := remotetools.ResolveEngine(ctx, runner)
+		var (
+			containers []remotetools.Container
+			engine     sftpContainerEngine
+		)
+		if err == nil {
+			program, _, dockerContext, ok := remotetools.ResolvedEngine(resolved)
+			if !ok {
+				err = errors.New(unsupported)
+			} else {
+				engine = sftpContainerEngine{program: program, dockerContext: dockerContext, runtime: runtime}
+				containers, err = remotetools.Containers(ctx, resolved)
+			}
+		}
+		state.aiPost(func(state *State) {
+			m := &state.panelContainerMenu
+			if m.seq != seq {
+				return
+			}
+			m.loading = false
+			m.loaded = true
+			m.engine = engine
+			if err != nil {
+				m.failed = true
+				m.containers = nil
+				m.errorText = state.containerMenuErrorText(err)
+			} else {
+				m.failed = false
+				m.containers = containers
+				m.errorText = ""
+			}
+			state.invalidateWindow()
+		})
+	}()
+	state.invalidateWindow()
+}
+
+func (state *State) clickPanelContainerMenu(session *Session, id gfx.ID) bool {
+	m := &state.panelContainerMenu
+	if !m.open || session == nil || m.sessionID != session.ID {
+		return false
+	}
+	if id == hitSFTPContainerRefresh {
+		m.open = true
+		state.loadPanelContainerMenu(session)
+		return true
+	}
+	if id == hitSFTPContainerCard || id == hitSFTPContainerSearch || id == hitSFTPContainerDetailCard {
+		return true
+	}
+	if _, ok := id.In(sftpWindowContainerDetails); ok {
+		return true
+	}
+	if id == hitSFTPContainerHost {
+		state.closePanelContainerMenu()
+		state.switchSessionContainer(session, nil)
+		return true
+	}
+	if index, ok := id.In(sftpWindowContainerRows); ok {
+		if index < 0 || index >= len(m.containers) {
+			return true
+		}
+		container := m.containers[index]
+		if !container.Running() || !remotetools.ValidContainerFileID(container.ID) {
+			return true
+		}
+		engine := m.engine
+		state.closePanelContainerMenu()
+		state.switchSessionContainer(session, &sftpContainerTarget{id: container.ID, name: container.Name, engine: engine})
+		return true
+	}
+	return false
+}
+
+func (state *State) declarePanelContainerMenu() {
+	if state == nil {
+		return
+	}
+	m := &state.panelContainerMenu
+	if !m.open {
+		m.menuRect = gfx.Rect{}
+		m.detail.dismiss()
+		return
+	}
+	session, ok := state.sessionByIDPointer(m.sessionID)
+	if !ok || state.activeSection != sectionTerminal || session.files == nil {
+		state.closePanelContainerMenu()
+		return
+	}
+	anchor := state.chrome.sftpPanel.containerAnchor
+	if !anchor.Valid() {
+		state.closePanelContainerMenu()
+		return
+	}
+	currentID := ""
+	hostActive := session.filesContainer == nil
+	if session.filesContainer != nil {
+		currentID = session.filesContainer.id
+	}
+	declareContainerMenuPopup(state, m, anchor, currentID, hostActive)
+}
+
+// panelContainerInput serves the search field of the docked panel's container
+// menu.
+func (state *State) panelContainerInput(context app.TextInputContext) *app.TextInput {
+	if state == nil || !state.panelContainerMenu.open || context.ID != hitSFTPContainerSearch {
+		return nil
+	}
+	m := &state.panelContainerMenu
+	m.searchInput = app.TextInput{Editor: &m.searchEditor}
+	return &m.searchInput
+}
+
+// panelContainerClick intercepts presses inside the docked panel's container
+// menu popover before the page handles them.
+func (state *State) panelContainerClick(id gfx.ID) bool {
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok {
+		return false
+	}
+	return state.clickPanelContainerMenu(session, id)
+}

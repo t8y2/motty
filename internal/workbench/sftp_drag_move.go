@@ -161,6 +161,16 @@ func (state *State) moveSFTPEntries(view *sftpView, sourceDir string, entries []
 	if view == nil || view.worker == nil || view.busy {
 		return false
 	}
+	if view.containerReadOnly() && !view.readOnlyGrant {
+		state.beginContainerWrite(view, func(allowOnce bool) {
+			state.moveSFTPEntriesNow(view, sourceDir, entries, targetDir)
+		})
+		return false
+	}
+	return state.moveSFTPEntriesNow(view, sourceDir, entries, targetDir)
+}
+
+func (state *State) moveSFTPEntriesNow(view *sftpView, sourceDir string, entries []sftpclient.Entry, targetDir string) bool {
 	if view.compression.blocksMove(false, sourceDir, entries, targetDir) {
 		return false
 	}

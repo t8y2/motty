@@ -2289,7 +2289,12 @@ func (worker *Worker) describeOwners(client Remote, entries []Entry) {
 	ids := worker.idNames(client)
 	for index := range entries {
 		if entry := &entries[index]; entry.HasOwner {
-			entry.Owner, entry.Group = ids.Users[entry.UID], ids.Groups[entry.GID]
+			if entry.Owner == "" {
+				entry.Owner = ids.Users[entry.UID]
+			}
+			if entry.Group == "" {
+				entry.Group = ids.Groups[entry.GID]
+			}
 		}
 	}
 }
@@ -2384,8 +2389,15 @@ func entriesFrom(infos []os.FileInfo) []Entry {
 			continue
 		}
 		entry := Entry{Name: info.Name(), Size: info.Size(), Mode: info.Mode(), ModTime: info.ModTime()}
-		if stat, ok := info.Sys().(*sftp.FileStat); ok && stat != nil {
-			entry.UID, entry.GID, entry.HasOwner = stat.UID, stat.GID, true
+		switch stat := info.Sys().(type) {
+		case *sftp.FileStat:
+			if stat != nil {
+				entry.UID, entry.GID, entry.HasOwner = stat.UID, stat.GID, true
+			}
+		case deviceInfo:
+			if stat.hasOwner {
+				entry.Owner, entry.Group, entry.HasOwner = stat.owner, stat.group, true
+			}
 		}
 		entries = append(entries, entry)
 	}
