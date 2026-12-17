@@ -988,6 +988,13 @@ func (page *settingsPage) groups(children func()) {
 // rounded, bordered column; the box inside it takes back the border's room, so a
 // row spans the whole card and a hairline the card less its border.
 func (page *settingsPage) group(title string, rows func()) {
+	page.groupAt(title, title, rows)
+}
+
+// groupAt is group whose card a search result reaches by anchor, which need
+// not be its title: a group named as one of its own rows is, so the result
+// goes on to the row.
+func (page *settingsPage) groupAt(anchor, title string, rows func()) {
 	pal := page.state.pal
 	shift := float32(0)
 	if page.opened > 0 {
@@ -996,7 +1003,7 @@ func (page *settingsPage) group(title string, rows func()) {
 	page.opened++
 	page.rows = 0
 	wrapper := ui.Column()
-	page.matchAnchor(title, wrapper, shift)
+	page.matchAnchor(anchor, wrapper, shift)
 	wrapper.Children(func() {
 		if title != "" {
 			ui.Text(title).FontSize(metrics.FontSizeM).Bold().Color(pal.text).LineHeight(22).MarginSides(0, 4, 6, 4)

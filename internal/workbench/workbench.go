@@ -177,6 +177,7 @@ var (
 
 var (
 	hitShortcutRowList = tree.Sub(settingsHits, tree.Name("shortcut-row"))
+	hitShortcutFilter  = tree.ID(settingsHits, "shortcut-filter")
 )
 
 var hitCommandSessionList = tree.Sub(shellHits, tree.Name("command-session"))
@@ -1287,6 +1288,13 @@ type State struct {
 	containerShellMode    containerShellMode
 	containerShellCommand string
 	containerShellField   ui.Field
+	// shortcutFilter narrows the Keyboard shortcuts page to the actions whose
+	// name or keys hold it; the field shows and edits it, and filterKey is its
+	// key handler, made once.
+	shortcutFilter      text.Editor
+	shortcutFilterField ui.Field
+	shortcutFilterBound bool
+	shortcutFilterKey   func(gfx.KeyEvent) gfx.EventResult
 	// passwordHintOff disables the saved password picker at account prompts.
 	passwordHintOff bool
 	// closeConfirmOff skips the question before closing a session that still runs.
@@ -1988,6 +1996,9 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		}
 		if hit == hitSettingsSearch && state.activeSection == sectionSettings {
 			return &state.settings.search
+		}
+		if hit == hitShortcutFilter && state.activeSection == sectionSettings && state.settingsCategory == settingsShortcuts {
+			return &state.shortcutFilter
 		}
 		if hit == hitSettingsWordSeparators && state.activeSection == sectionSettings && state.settingsCategory == settingsTerminal {
 			return &state.terminalWordEditor
