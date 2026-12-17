@@ -205,6 +205,7 @@ func (state *State) declareSettingsWorkspace() {
 	title := state.settingsCategoryName(state.settingsCategory)
 
 	view.controls, view.actions, view.colors = view.controls[:0], view.actions[:0], view.colors[:0]
+	state.takeSettingsSheetFocus()
 	view.pictures = view.pictures[:0]
 	margin := settingsPageMargin(areaWidth)
 	page := settingsPage{state: state, width: min(settingsColumnMax, max(areaWidth-2*margin, 0)), rowHeight: settingsRowHeight}
@@ -220,6 +221,10 @@ func (state *State) declareSettingsWorkspace() {
 			// fixed title row is the viewport's as much as the scrolling room is.
 			ui.Column().Grow(1).Basis(0).FillHeight().
 				HitWith(hitSettingsViewport, title, gfx.HitOptions{Role: gfx.RoleGroup, SkipTab: true}).Children(func() {
+				if state.settingsSheetShown() {
+					state.declareSettingsSheet(margin)
+					return
+				}
 				// The title and the page-wide actions stay put while the groups
 				// scroll beneath them, so a quick wheel to either end does not
 				// carry them away and back.
@@ -262,6 +267,22 @@ func (state *State) declareSettingsWorkspace() {
 func (state *State) paintSettingsDetails(canvas *gfx.Canvas) {
 	view := &state.settings
 	page := &view.declared
+	if state.settingsSheetShown() {
+		// A sheet covers the page, which was not declared: it keeps the scroll
+		// it had, for Back. The category list beside it is laid out as ever.
+		view.navContent, view.navView = page.navList.Content(), page.navList.Rect().Height
+		view.navRect = page.navList.Rect()
+		state.followSettingsNavFocus(canvas)
+		if focused := canvas.Focused(); focused != view.pageFocus {
+			view.pageFocus = focused
+			if area, target, ok := state.settingsControlPlace(canvas, page, focused); ok && area == areaNav {
+				settingsRevealIn(page.navList, target, &view.navScroll)
+			}
+		}
+		state.adoptSettingsBarDrag(canvas, page.navList, &view.navScroll, &view.navMotion)
+		state.paintSettingsControls(canvas)
+		return
+	}
 	state.settingsContent = page.scroll.Content()
 	state.followSettingsFocus(canvas, page)
 	// The scroll's own height, once laid out, is the room the page shows.

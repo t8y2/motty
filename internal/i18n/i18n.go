@@ -388,6 +388,7 @@ type Messages struct {
 	SettingsInterfaceTerminalOnlyOn          string
 	SettingsInterfaceTerminalOnlyOff         string
 	SettingsSidebarHint                      string
+	SettingsSheetBack                        string
 	SettingsSidebarShownFmt                  string
 	SettingsSidebarShowAll                   string
 	VerticalTabGroupCountFmt                 string

@@ -65,6 +65,7 @@ func (state *State) activateSettingsTab() bool {
 // tab that filled its place takes over, the way any other tab hands over when
 // it closes.
 func (state *State) closeSettingsTab() {
+	state.closeSettingsSheet()
 	if !state.settingsTab {
 		return
 	}

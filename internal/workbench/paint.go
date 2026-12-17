@@ -3973,12 +3973,8 @@ func (state *State) declareDialogs() {
 		state.declareAutofillDialog()
 	case modalAutofillConfirm:
 		state.declareAutofillConfirm()
-	case modalToolbarSettings:
-		state.declareToolbarSettings()
 	case modalSFTPColumns:
 		state.declareSFTPColumnSettings()
-	case modalSidebarSettings:
-		state.declareSidebarSettings()
 	case modalModuleWindows:
 		state.declareModuleWindowsDialog()
 	case modalHighlightRule:

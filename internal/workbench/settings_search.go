@@ -140,6 +140,14 @@ type settingsUI struct {
 	// controls are the page's controls, recorded while it is declared and
 	// painted once it is laid out.
 	controls []settingsControl
+	// sheet is the editor that covers the page, if any, and sheetWidth the
+	// width its column was laid out at.
+	sheet      settingsSheet
+	sheetWidth float32
+	// sheetOpener is the control that had the focus as the sheet opened, and
+	// sheetFocus the focus the next paint gives: Back on the way in, the
+	// opener on the way out.
+	sheetOpener, sheetFocus gfx.ID
 	// pictures are the picture rows the page declared, for the arrow keys.
 	pictures []settingsPictureGroup
 	actions  []components.ButtonAction
@@ -589,7 +597,9 @@ func (state *State) previewSettingsResult(index int) {
 	// the setting after the layout, and starting from the current offset avoids
 	// showing the top of the category first.
 	previous := state.settingsScroll
-	// The page's own filter would hide the row the result names.
+	// A result is a row of the page, which a sheet would cover, and the
+	// page's own filter would hide the row the result names.
+	state.closeSettingsSheet()
 	state.clearShortcutFilter()
 	if state.settingsCategory != entry.category || state.settingsSubTab() != entry.tab {
 		state.selectSettingsCategory(entry.category)
@@ -617,6 +627,7 @@ func (state *State) openSettingsResult() {
 	}
 	entry := view.results[index]
 	state.clearSettingsSearch()
+	state.closeSettingsSheet()
 	state.clearShortcutFilter()
 	state.selectSettingsCategory(entry.category)
 	state.selectSettingsTab(entry.tab)
@@ -698,9 +709,15 @@ func (state *State) clickSettingsCategory(id gfx.ID) bool {
 		state.previewSettingsResult(item(id))
 		return true
 	case id.Scope() == hitSettingsCategoryList:
-		// Choosing a category leaves the search.
+		// Choosing a category leaves the search. The category a sheet covers
+		// shows its page again, where it was.
+		category := settingsCategory(uint32(item(id)))
+		if category == state.settingsCategory && state.settingsSheetShown() {
+			state.closeSettingsSheet()
+			return true
+		}
 		state.clearSettingsSearch()
-		state.selectSettingsCategory(settingsCategory(uint32(item(id))))
+		state.selectSettingsCategory(category)
 		state.settingsScroll = 0
 		state.settings.pageMotion = gfx.Motion{}
 		return true
