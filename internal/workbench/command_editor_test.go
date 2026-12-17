@@ -159,7 +159,8 @@ func TestCommandEditorHistoryFollowsKeyboardSelection(t *testing.T) {
 }
 
 func TestCommandEditorSendsOnlyToActivePane(t *testing.T) {
-	state, first, second, firstID, secondID := twoPanes(t)
+	state, first, second := twoLivePanes(t)
+	firstID, secondID := state.sessions[0].ID, state.activeSessionID
 	state.Click(hitBroadcastTab)
 	if !state.broadcasting(secondID) {
 		t.Fatal("broadcast must be active")
@@ -212,7 +213,8 @@ func TestCommandEditorBracketedSendWithoutReview(t *testing.T) {
 }
 
 func TestCommandEditorSendsLinesAtTheConfiguredInterval(t *testing.T) {
-	state, first, second, _, secondID := twoPanes(t)
+	state, first, second := twoLivePanes(t)
+	secondID := state.activeSessionID
 	state.Click(hitBroadcastTab)
 	state.toggleCommandEditor()
 	session, _ := state.sessionByIDPointer(secondID)
