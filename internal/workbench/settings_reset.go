@@ -74,7 +74,7 @@ var (
 	terminalBehaviorDefaults = settingsDefaults{fields: []string{
 		"tab_title_mode", "terminal_tab_title", "tab_double_click", "tab_numbers", "number_duplicate_tabs",
 		"terminal_bell_off", "terminal_notifications", "terminal_show_latency",
-		"terminal_close_confirm", "close_window_confirm",
+		"terminal_close_confirm", "close_window_confirm", "copy_credential_confirm",
 		"local_shell", "local_start", "container_prefer_bash",
 		"output_save_time", "output_log_timestamp", "terminal_find",
 	}}

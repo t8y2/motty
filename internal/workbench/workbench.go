@@ -1291,6 +1291,10 @@ type State struct {
 	// closeConfirmOff skips the question before closing a session that still runs.
 	closeConfirmOff bool
 
+	// copyCredentialConfirmOff skips the warning before a saved password is copied
+	// to the system clipboard.
+	copyCredentialConfirmOff bool
+
 	// closeWindowConfirmOff skips the question before closing a window that
 	// still has sessions open.
 	closeWindowConfirmOff bool
