@@ -673,7 +673,7 @@ func (state *State) openCompletionList(session *Session) {
 	if !ok || strings.TrimSpace(line) == "" {
 		return
 	}
-	candidates, loading := state.completionCandidates(session, line)
+	candidates, loading := state.completionCandidates(session, line, false)
 	if len(candidates) == 0 && !loading {
 		return
 	}
@@ -698,7 +698,7 @@ func (state *State) dismissCompletion(session *Session) {
 		if line, ok := session.term.recorder.LineAllowingSuggestion(cmdhistory.TermScreen{Term: session.term.screen}); ok {
 			if ctx, ok := pathcomp.Parse(line); ok {
 				key := ""
-				if ctx.Path {
+				if ctx.Path && !ctx.Separate {
 					if target, ok := state.completionPathTarget(session, ctx); ok {
 						key = target.key
 					}
@@ -734,15 +734,16 @@ func (state *State) completionRebuild(session *Session) {
 	var candidates []completion.Candidate
 	var loading bool
 	if list.auto {
-		// A path position keeps its own menu; every other position merges the
-		// catalog and history as the shortcut's list does.
-		if ctx, ok := pathcomp.Parse(line); ok && ctx.Path {
+		// Before the space in "cd ", the user is still typing a command.
+		// Keep history alongside paths until they start the argument.
+		ctx, ok := pathcomp.Parse(line)
+		if ok && ctx.Path && !ctx.Separate {
 			candidates, loading = state.completionPathCandidates(session, line)
 		} else {
-			candidates, loading = state.completionCandidates(session, line)
+			candidates, loading = state.completionCandidates(session, line, ctx.Separate)
 		}
 	} else {
-		candidates, loading = state.completionCandidates(session, line)
+		candidates, loading = state.completionCandidates(session, line, false)
 	}
 	if len(candidates) == 0 && !loading {
 		state.closeCompletionList()
@@ -859,7 +860,7 @@ func (state *State) completionMaybeAuto(session *Session) {
 	if !ok {
 		return
 	}
-	if ctx.Path {
+	if ctx.Path && !ctx.Separate {
 		target, ok := state.completionPathTarget(session, ctx)
 		if !ok {
 			return
@@ -887,8 +888,8 @@ func (state *State) completionMaybeAuto(session *Session) {
 	if state.completionDismissed(t, key) {
 		return
 	}
-	candidates, loading := state.completionCandidates(session, line)
-	if loading || len(candidates) == 0 {
+	candidates, loading := state.completionCandidates(session, line, ctx.Separate)
+	if loading && !ctx.Separate || len(candidates) == 0 {
 		return
 	}
 	state.completion.list = completionPopup{
@@ -919,7 +920,7 @@ func commandCompletionKey(ctx pathcomp.Context) string {
 // completionCandidates merges the paths of a path position with the host's
 // history, newest first, and the catalog's stable order. Duplicates are dropped
 // by what they would insert.
-func (state *State) completionCandidates(session *Session, line string) ([]completion.Candidate, bool) {
+func (state *State) completionCandidates(session *Session, line string, historyFirst bool) ([]completion.Candidate, bool) {
 	if cmdhistory.Secret(line) {
 		return nil, false
 	}
@@ -952,10 +953,12 @@ func (state *State) completionCandidates(session *Session, line string) ([]compl
 		seen[key] = struct{}{}
 		candidates = append(candidates, candidate)
 	}
-	// Paths come first: where the line names a file, the user is most likely
-	// choosing one, and the shell's own candidate is the shortest.
-	for _, candidate := range pathRows {
-		add(candidate)
+	// A directory can fill the entire list. Give history the first rows
+	// while completing the command word, and paths priority in arguments.
+	if !historyFirst {
+		for _, candidate := range pathRows {
+			add(candidate)
+		}
 	}
 	if state.historySuggestionsAvailable(session) {
 		// The host's own commands come first; the merged history of every host
@@ -1003,6 +1006,11 @@ func (state *State) completionCandidates(session *Session, line string) ([]compl
 		for _, entry := range fullEntries {
 			insertText := entry.Command[len(line):]
 			add(completion.Candidate{Text: entry.Command, Insert: insertText, Desc: humanRelativeTime(now, entry.Used, state.messages.Completion), Kind: completion.KindCommand})
+		}
+	}
+	if historyFirst {
+		for _, candidate := range pathRows {
+			add(candidate)
 		}
 	}
 	state.addSnippetCandidates(line, add)

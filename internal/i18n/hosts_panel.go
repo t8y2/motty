@@ -8,6 +8,7 @@ type HostsPanelMessages struct {
 	ShowDetails, ShowCompact                                                            string
 	OpenSelectedTabs, SelectDescendants, EditSelected, BatchResultFmt, UnsupportedField string
 	ChooseKey, ChooseOneAuthentication, ChooseFields                                    string
+	On, Off, IdleInputProtocolDefault                                                   string
 }
 
 var hostsPanelEnglish = HostsPanelMessages{
@@ -18,6 +19,7 @@ var hostsPanelEnglish = HostsPanelMessages{
 	OpenSelectedTabs: "Open selected hosts in tabs", SelectDescendants: "Select all hosts in this group",
 	EditSelected: "Edit selected hosts", BatchResultFmt: "%d succeeded, %d failed", UnsupportedField: "Field unavailable for this protocol",
 	ChooseKey: "Choose a key", ChooseOneAuthentication: "Choose a saved password or a key", ChooseFields: "Select at least one field to update",
+	On: "On", Off: "Off", IdleInputProtocolDefault: "Protocol default",
 }
 
 var chineseHostsPanel = HostsPanelMessages{
@@ -28,4 +30,5 @@ var chineseHostsPanel = HostsPanelMessages{
 	OpenSelectedTabs: "在标签页打开选中的主机", SelectDescendants: "选中此分组下的全部主机",
 	EditSelected: "编辑选中的主机", BatchResultFmt: "成功 %d 台，失败 %d 台", UnsupportedField: "该协议不支持这个设置",
 	ChooseKey: "请选择密钥", ChooseOneAuthentication: "请选择已保存的密码或密钥之一", ChooseFields: "至少选择一个要更新的字段",
+	On: "开启", Off: "关闭", IdleInputProtocolDefault: "协议默认",
 }

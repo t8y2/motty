@@ -1,0 +1,32 @@
+# lang: en
+# The row demos: the ▶ beside a setting's name opens its scene; a press on
+# the row's own switch keeps it open and plays the new value.
+click "Settings"
+settle 400
+click "Appearance"
+settle 300
+click "Turn off interface animations"
+settle 300
+click "Terminal"
+settle 400
+click "Input"
+settle 400
+click "Right-click to paste · Show a demo"
+settle 400
+expect text "A right click opens the menu"
+shot /tmp/demo-shot-rpaste-off.png
+# The switch, not the words that label it, is what the panel leaves in reach.
+click "switch:Right-click to paste"
+settle 400
+expect text "A right click pastes"
+shot /tmp/demo-shot-rpaste-on.png
+key escape
+settle 300
+expect no-text "A right click pastes"
+click "Connection"
+settle 400
+click "Automatic reconnect · Show a demo"
+settle 400
+expect text "After a drop, press Enter to reconnect"
+shot /tmp/demo-shot-reconnect.png
+layout

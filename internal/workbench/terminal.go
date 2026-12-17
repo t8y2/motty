@@ -82,8 +82,11 @@ const (
 // through Write, and neither blocks.
 type terminal struct {
 	screen *term.Terminal
-	shell  Shell
-	rx     []byte // scratch for draining output
+	// commandView owns only the optional presentation of shell command blocks.
+	// screen remains the source of every cell and every live-screen coordinate.
+	commandView terminalCommandView
+	shell       Shell
+	rx          []byte // scratch for draining output
 	// shellSize is the size the shell was last told, wantCols and wantRows the
 	// grid a prompt's redraw is waiting for; see resizeShell. The pixels are
 	// computed when the size is told, so a font or display-scale change is
@@ -490,6 +493,11 @@ func (t *terminal) presentedSize() (cols, rows int) {
 }
 
 func (t *terminal) presentedCursor() term.Cursor {
+	if t.commandBlocksActive() {
+		_, rows := t.presentedSize()
+		cursor := t.screen.Cursor()
+		return t.commandLayout(rows).cursor(rows, cursor, t.screen.ViewLine(cursor.Y))
+	}
 	if t.sync != nil {
 		return t.sync.cursor
 	}
@@ -506,6 +514,11 @@ func (t *terminal) presentedAltScreen() bool {
 // presentedScrollback reports the scrollback of the frame on screen,
 // which is the synchronized-update snapshot while one is held.
 func (t *terminal) presentedScrollback() int {
+	if t.commandBlocksActive() {
+		_, rows := t.presentedSize()
+		layout := t.commandLayout(rows)
+		return max(0, layout.total-rows)
+	}
 	if t.sync != nil {
 		return t.sync.scrollback
 	}
@@ -515,13 +528,30 @@ func (t *terminal) presentedScrollback() int {
 // presentedViewOffset reports how far the frame on screen is scrolled
 // back from the bottom, using the snapshot while one is held.
 func (t *terminal) presentedViewOffset() int {
+	if t.commandBlocksActive() {
+		_, rows := t.presentedSize()
+		layout := t.commandLayout(rows)
+		return max(0, layout.total-rows-layout.top)
+	}
 	if t.sync != nil {
 		return t.sync.viewOffset
 	}
 	return t.screen.ViewOffset()
 }
 
+// scrolledBack reports whether the presented frame is above the bottom. The
+// command-block projection keeps its own view while the raw screen stays at
+// the bottom, so guards that ask whether the user is reading history must use
+// this rather than the raw screen offset.
+func (t *terminal) scrolledBack() bool {
+	return t.presentedViewOffset() > 0
+}
+
 func (t *terminal) presentedRow(row int) term.Row {
+	if t.commandBlocksActive() {
+		_, rows := t.presentedSize()
+		return t.commandLayout(rows).rowAt(row).row
+	}
 	if t.sync != nil {
 		if row < -t.sync.visible || row+t.sync.visible >= len(t.sync.lines) {
 			return term.Row{}
@@ -532,6 +562,9 @@ func (t *terminal) presentedRow(row int) term.Row {
 }
 
 func (t *terminal) presentedLogicalLine(row int) []term.Row {
+	if t.commandBlocksActive() {
+		return []term.Row{t.presentedRow(row)}
+	}
 	if !t.logicalReady {
 		t.prepareLogicalLines()
 	}
@@ -922,7 +955,7 @@ func (t *terminal) clearScreen(messages i18n.Messages) {
 		return
 	}
 	t.selection.clear()
-	t.find.refreshIfChanged(t.screen, messages, 0)
+	t.find.refreshIfChanged(t, messages, 0)
 	kept := t.screen.Row(0).ID
 	for id := range t.aiRows {
 		if id != kept {
@@ -1127,7 +1160,7 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 	}
 	if typing {
 		t.selection.clear()
-		t.screen.ScrollToBottom()
+		t.scrollToBottom()
 	}
 	if t.injection.holding() {
 		// The shell has not received this key yet; queue the whole event so its
@@ -1210,7 +1243,7 @@ func (t *terminal) sendAssistant(p []byte) bool {
 		return true
 	}
 	t.selection.clear()
-	t.screen.ScrollToBottom()
+	t.scrollToBottom()
 	accepted := t.writeShellInput(p)
 	t.inputSent = t.inputSent || accepted
 	if accepted {
@@ -1235,7 +1268,7 @@ func (t *terminal) sendRawInput(p []byte) bool {
 	t.injection.subshell = subshellInjection{}
 	t.pauseInitialization()
 	t.selection.clear()
-	t.screen.ScrollToBottom()
+	t.scrollToBottom()
 	accepted := t.writeShellInput(p)
 	t.inputSent = t.inputSent || accepted
 	if accepted {
@@ -1716,6 +1749,8 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 	// integration and no prompt: a session that hands the terminal straight to a
 	// full-screen program is covered too.
 	t.screen.ReclaimApplicationModes()
+	t.screen.ForgetRunningCommand()
+	t.autofill.Reset()
 	clear(t.acceptedKeys)
 	state.submitSessionLogEvent(session, sessionlog.EventShellOpened, 0)
 	session.logStatus = sessionlog.StatusActive
@@ -2472,7 +2507,7 @@ func (state *State) fitTerminal(session *Session) {
 		t.aiFront = t.cursorLine()
 	}
 	t.selection.clear()
-	t.find.refreshIfChanged(t.screen, state.messages, 0)
+	t.find.refreshIfChanged(t, state.messages, 0)
 	if t.shell != nil {
 		state.resizeShell(session, geometry.cols, geometry.rows)
 	}
@@ -2757,7 +2792,7 @@ func (state *State) terminalText(sessionID uint32, event app.TextEvent) app.Text
 			// The typed text is drawn at once, ahead of the server's echo; the
 			// event asks for that frame, which committed terminal text otherwise
 			// never gets.
-			redraw = t.prediction.input(t.screen, input, state.now(), t.inputLine && !session.isLocal(), t.lastInputID)
+			redraw = t.prediction.input(t, input, state.now(), t.inputLine && !session.isLocal(), t.lastInputID)
 		}
 	case app.TextPaste:
 		if state.modal != modalNone {
@@ -3014,7 +3049,7 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 		if win32Key {
 			logical = term.Win32LogicalKey(event)
 		}
-		scrolled := t.screen.ViewOffset() > 0
+		scrolled := t.scrolledBack()
 		proof := t.inputLine && !session.isLocal()
 		var accepted bool
 		if win32Key {
@@ -3035,7 +3070,7 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 // accepted by the shell: editing/cursor keys are predicted locally, Tab/Enter
 // seal an existing guess, and all other keys reset it.
 func (t *terminal) applyTypedKeyPrediction(logical []byte, now time.Duration, proof bool) bool {
-	if handled, redraw := t.prediction.key(t.screen, logical, now, proof, t.lastInputID); handled {
+	if handled, redraw := t.prediction.key(t, logical, now, proof, t.lastInputID); handled {
 		return redraw
 	}
 	return t.prepareTypedKey(logical)
@@ -3043,7 +3078,7 @@ func (t *terminal) applyTypedKeyPrediction(logical []byte, now time.Duration, pr
 
 // prepareTypedKey reports whether typing will change the view or its prediction.
 func (t *terminal) prepareTypedKey(logical []byte) bool {
-	scrolled := t.screen.ViewOffset() > 0
+	scrolled := t.scrolledBack()
 	if len(logical) == 1 && (logical[0] == '\t' || logical[0] == '\r' || logical[0] == '\n') {
 		return t.prediction.seal() || scrolled
 	}
@@ -3169,7 +3204,7 @@ func (state *State) copySelection(session *Session) gfx.EventResult {
 	}
 	return gfx.EventResult{
 		Handled:       true,
-		ClipboardText: selection.text(session.term.screen),
+		ClipboardText: selection.visibleText(session.term),
 	}
 }
 
@@ -3233,12 +3268,6 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	if state.modal == modalNewHost && state.editor.groupPicker.control.Open {
 		p := &state.editor.groupPicker
 		return gfx.EventResult{Handled: true, Repaint: pointInRect(event.X, event.Y, p.popup) && p.control.Wheel(event)}
-	}
-	if state.modal == modalToolbarSettings {
-		return state.toolbarSettingsScroll(event)
-	}
-	if state.modal == modalSidebarSettings {
-		return state.sidebarSettingsScroll(event)
 	}
 	if state.modal == modalModuleWindows {
 		return state.moduleWindowsDialogScroll(event)
@@ -3307,6 +3336,9 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	}
 	if state.modal == modalSnippetGroups {
 		return state.scrollSnippetGroups(event)
+	}
+	if state.modal == modalSettingsManage {
+		return state.scrollSettingsManage(event)
 	}
 	// Dialogs own the wheel even over their backdrop. Menus and scrollable
 	// dialogs above have their own handlers; nothing behind them should move.
@@ -3408,6 +3440,9 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 
 func (state *State) scroll(event gfx.ScrollEvent) gfx.EventResult {
 	if state.activeSection == sectionSettings && state.modal == modalNone {
+		if state.settingsSheetShown() {
+			return state.scrollSettingsSheet(event)
+		}
 		return state.scrollSettings(event)
 	}
 	if state.activeSection == sectionHosts && state.modal == modalNone && (state.hostsContent > 0 || state.hostSide.visible) {

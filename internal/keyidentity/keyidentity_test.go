@@ -163,10 +163,11 @@ func writePPK(t testing.TB, private ed25519.PrivateKey, public ed25519.PublicKey
 		lines := chunk(base64.StdEncoding.EncodeToString(data))
 		return name + ": " + strconv.Itoa(strings.Count(lines, "\n")) + "\n" + lines
 	}
+	privBlob := testSSHString(private[:32])
 	body := "PuTTY-User-Key-File-2: ssh-ed25519\nEncryption: none\nComment: ppk\n" +
 		blobSection("Public-Lines", pubBlob) +
-		blobSection("Private-Lines", private[:32]) +
-		"Private-MAC: " + ppkMAC(pubBlob, private[:32]) + "\n"
+		blobSection("Private-Lines", privBlob) +
+		"Private-MAC: " + ppkMAC(pubBlob, privBlob) + "\n"
 	path := filepath.Join(t.TempDir(), "key.ppk")
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)

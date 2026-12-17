@@ -55,7 +55,7 @@ func TestMonitorAutoOpenSettingPersistsAndResetClearsIt(t *testing.T) {
 	if !restored.monitorPanelAutoOpen {
 		t.Fatal("monitor auto-open choice was not saved")
 	}
-	restored.restoreSettingsDefaults(settingsConnection)
+	restored.restoreSettingsDefaults(settingsConnection, settingsTabNone)
 	if restored.monitorPanelAutoOpen {
 		t.Fatal("restore defaults left monitor auto-open on")
 	}

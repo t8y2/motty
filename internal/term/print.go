@@ -8,6 +8,9 @@ func (t *Terminal) printASCII(run []byte) {
 		t.notePromptWrite()
 	}
 	t.clearStalePrompt()
+	if !t.pend {
+		t.noteEditedWrite()
+	}
 	l := t.scr.lines[t.cy]
 	t.stamp(l)
 	if t.fillASCII(l, run) {
@@ -20,6 +23,7 @@ func (t *Terminal) printASCII(run []byte) {
 			l = t.scr.lines[t.cy]
 			t.stamp(l)
 			wrapped = true
+			t.noteEditedWrite()
 		}
 		if !wrapped && t.cx == 0 {
 			t.startHardLine()
@@ -95,6 +99,7 @@ func (t *Terminal) fillASCII(l *line, run []byte) bool {
 // handles width, wrapping, marks and the character set.
 func (t *Terminal) printRunes(runes []rune) {
 	t.clearStalePrompt()
+	t.noteEditedWrite()
 	for len(runes) > 0 {
 		n := t.fillRun(runes)
 		if n == 0 {
@@ -237,6 +242,7 @@ func (t *Terminal) print(r rune) {
 		t.startHardLine()
 	}
 	t.notePromptWrite()
+	t.noteEditedWrite()
 	t.stamp(l)
 	x := t.cx
 	if t.modes.Insert {
@@ -282,6 +288,29 @@ func (t *Terminal) wrap() {
 	t.index()
 	t.scr.lines[t.cy].logical = logical
 }
+
+// finishCommandLine begins the next shell prompt on a row of its own when the
+// command the owning shell just reported finished (OSC 133 D) left the cursor
+// in the middle of a row. Programs such as curl print a response body byte for
+// byte, and one without a final newline leaves the cursor after its last
+// character, where the shell then puts its next prompt. Only a command the
+// shell announced as started is ended this way, and a row already begun at
+// column zero is left alone. A full row waiting to wrap becomes a hard break,
+// so the prompt is not recorded as a soft continuation of the command's output.
+func (t *Terminal) finishCommandLine() {
+	if t.onAlt || t.cx == 0 && !t.pend {
+		return
+	}
+	t.cx, t.pend = 0, false
+	t.index()
+}
+
+// ForgetRunningCommand drops the running-command state left by a shell that
+// has been replaced, such as a login command switching to a subshell or a
+// reconnect. The new shell's first OSC 133 D must not end a command the old
+// shell announced with OSC 133 C, or it would move the fresh prompt onto a row
+// of its own and leave the un-integrated prompt behind.
+func (t *Terminal) ForgetRunningCommand() { t.commandRunning = false }
 
 // startHardLine makes the row the cursor writes from column zero begin a line of
 // its own, when it was a soft wrap from the row above. A program that returns

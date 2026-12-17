@@ -10,14 +10,12 @@ import (
 
 var toolbarSettingsHits = tree.Feature("toolbar-settings")
 var (
-	hitToolbarSettingsOpen    = [3]gfx.ID{tree.ID(toolbarSettingsHits, "window"), tree.ID(toolbarSettingsHits, "terminal"), tree.ID(toolbarSettingsHits, "sftp")}
-	hitToolbarSettingsClose   = tree.ID(toolbarSettingsHits, "close")
-	hitToolbarSettingsDismiss = tree.ID(toolbarSettingsHits, "dismiss")
-	hitToolbarEnableAll       = tree.ID(toolbarSettingsHits, "enable-all")
-	hitToolbarDisableAll      = tree.ID(toolbarSettingsHits, "disable-all")
-	hitToolbarReset           = tree.ID(toolbarSettingsHits, "reset")
-	hitToolbarToggles         = tree.Sub(toolbarSettingsHits, tree.Name("toggle"))
-	hitToolbarHandles         = tree.Sub(toolbarSettingsHits, tree.Name("handle"))
+	hitToolbarSettingsOpen = [3]gfx.ID{tree.ID(toolbarSettingsHits, "window"), tree.ID(toolbarSettingsHits, "terminal"), tree.ID(toolbarSettingsHits, "sftp")}
+	hitToolbarEnableAll    = tree.ID(toolbarSettingsHits, "enable-all")
+	hitToolbarDisableAll   = tree.ID(toolbarSettingsHits, "disable-all")
+	hitToolbarReset        = tree.ID(toolbarSettingsHits, "reset")
+	hitToolbarToggles      = tree.Sub(toolbarSettingsHits, tree.Name("toggle"))
+	hitToolbarHandles      = tree.Sub(toolbarSettingsHits, tree.Name("handle"))
 )
 
 const (
@@ -31,11 +29,10 @@ type toolbarSettingsUI struct {
 	// rows is the entries' list: its rows are dragged, or moved with Alt and the
 	// arrows, to reorder them.
 	rows ui.ListState
-	// body and footer declare the dialog's parts, and current is the C they
-	// declare with. They are made once, when the editor opens, so a paint does
-	// not allocate them again; current is only read while the page declares.
-	body, footer func()
-	rowDecl      func(ui.ListRow)
+	// body declares the sheet's controls and list. It is made once, when the
+	// sheet opens, so a paint does not allocate it again.
+	body    func()
+	rowDecl func(ui.ListRow)
 	// zones holds each entry's dock zone for its Select to write, and zoneLabel
 	// names a zone. A Select keeps its open list by the address of its value, so
 	// every entry has a value of its own that outlives a paint, and the label
@@ -44,7 +41,6 @@ type toolbarSettingsUI struct {
 	zoneLabel      func(toolbarDockZone) string
 	bodyWidth      float32
 	controlsHeight float32
-	bodyHeight     float32
 	list           ui.Box
 }
 
@@ -119,7 +115,6 @@ func (state *State) openToolbarSettings(group toolbarGroup) {
 	editor := &state.toolbarEditor
 	*editor = toolbarSettingsUI{group: group}
 	editor.body = func() { state.declareToolbarSettingsBody() }
-	editor.footer = func() { state.declareToolbarSettingsFooter() }
 	editor.rowDecl = state.declareToolbarEntry
 	editor.zoneLabel = state.toolbarDockZoneLabel
 	editor.zones = make([]toolbarDockZone, len(toolbarCatalog[toolbarWindow])+len(toolbarCatalog[toolbarTerminal]))
@@ -131,15 +126,31 @@ func (state *State) openToolbarSettings(group toolbarGroup) {
 	editor.rows.NoTypeahead = true
 	editor.rows.Reorder = func(rows []int, to int) { state.moveToolbarEntry(rows[0], to) }
 	editor.rows.Handle = hitToolbarHandles
-	state.modal = modalToolbarSettings
+	// The terminal's size switch and the window's floating hosts sit over the list.
+	switch group {
+	case toolbarTerminal:
+		editor.controlsHeight = 48
+	case toolbarWindow:
+		editor.controlsHeight = 68
+	}
+	editor.bodyWidth = settingsColumnMax
+	if state.terminalOnly || state.elevated {
+		return // this window shows no toolbars to edit, or keeps no settings
+	}
+	// The editor is a sheet of the General page, where the toolbars' rows are:
+	// from a toolbar's own menu it opens there first.
+	if state.activeSection != sectionSettings || state.settingsCategory != settingsGeneral {
+		state.openSettingsCategory(settingsGeneral)
+	}
+	if state.activeSection != sectionSettings {
+		return
+	}
+	state.openSettingsSheet(settingsSheetToolbar, hitToolbarSettingsOpen[group])
 }
 
 func (state *State) clickToolbarSettings(id gfx.ID) {
 	editor := &state.toolbarEditor
 	switch {
-	case id == hitToolbarSettingsClose || id == hitToolbarSettingsDismiss:
-		state.closeModal()
-		return
 	case id == hitToolbarReset:
 		state.toolbars.layouts[editor.group] = nil
 		state.resetToolbarDockGroup(editor.group)
@@ -215,20 +226,6 @@ func (state *State) moveToolbarEntry(from, to int) {
 	state.toolbarDockChanged()
 }
 
-func (state *State) toolbarSettingsKey(event gfx.KeyEvent) gfx.EventResult {
-	if state.modal != modalToolbarSettings {
-		return gfx.EventResult{}
-	}
-	// The size switch is a page Choice and the entries a page List: the page
-	// routes their keys. The List owns the arrows rows and reorders with Alt and
-	// the arrows; it has no plain-key reorder or handle-only drag yet.
-	if event.Key == gfx.KeyEscape && !event.Release && !event.Repeat {
-		state.closeModal()
-		return gfx.EventResult{Handled: true, Repaint: true}
-	}
-	return gfx.EventResult{}
-}
-
 // toolbarSettingsScroll gives the wheel over the entries to the page's list and keeps
 // it from reaching what lies behind the dialog.
 func (state *State) toolbarSettingsScroll(event gfx.ScrollEvent) gfx.EventResult {
@@ -264,41 +261,11 @@ func (state *State) declareToolbarSize(bodyWidth float32) {
 	}
 }
 
-// declareToolbarSettings declares the toolbar editor as a dialog of the
-// workbench page: the size switch is a page Choice and the reorder list is
-// painted into the room the page leaves for it.
-func (state *State) declareToolbarSettings() {
-	if state.modal != modalToolbarSettings {
-		return
-	}
-	editor, m := &state.toolbarEditor, state.messages.Toolbars
-	entries := state.toolbars.entries(editor.group)
-	listHeight := float32(len(entries)) * toolbarEntryHeight
-	editor.controlsHeight = 0
-	if editor.group == toolbarTerminal {
-		editor.controlsHeight = 48
-	} else if editor.group == toolbarWindow {
-		editor.controlsHeight = 68
-	}
-	viewport := dialogViewport()
-	bodyHeight := min(listHeight+editor.controlsHeight, max(viewport.Height-250, 96))
-	editor.bodyHeight = bodyHeight
-	editor.bodyWidth = 560 - 2*ui.PageTheme().Metrics.PadSurface
-
-	dialog := ui.Dialog(ui.DialogSpec{
-		Title: state.toolbarGroupName(editor.group), Description: m.Hint,
-		Width: 560, Layer: dialogLayer, Scope: dialogScope,
-		DismissID: hitToolbarSettingsDismiss, CloseID: hitToolbarSettingsClose,
-	})
-	dialog.Body(editor.body)
-	dialog.Footer(editor.footer)
-}
-
 // declareToolbarSettingsBody declares the dialog's body: the terminal size
 // switch over the room the reorder list is painted into.
 func (state *State) declareToolbarSettingsBody() {
 	editor := &state.toolbarEditor
-	ui.Column().FillWidth().Height(editor.bodyHeight).Shrink(0).Children(func() {
+	ui.Column().Fill().Children(func() {
 		if editor.group == toolbarTerminal {
 			ui.Row().Height(editor.controlsHeight).Shrink(0).Gap(12).Items(ui.Center).Children(func() {
 				state.declareToolbarSize(editor.bodyWidth)
@@ -324,16 +291,6 @@ func (state *State) declareFloatingHostsSetting(height float32) {
 	})
 }
 
-// declareToolbarSettingsFooter declares the dialog's actions in its footer.
-func (state *State) declareToolbarSettingsFooter() {
-	m := state.messages.Toolbars
-	state.dialogActionFooter(components.ButtonAction{ID: hitToolbarEnableAll, Label: m.EnableAll, Variant: components.ButtonDefault},
-		components.ButtonAction{ID: hitToolbarDisableAll, Label: m.DisableAll, Variant: components.ButtonDefault},
-		components.ButtonAction{ID: hitToolbarReset, Label: m.Reset, Variant: components.ButtonDefault},
-		components.ButtonAction{ID: hitToolbarSettingsClose, Label: m.Close, Variant: components.ButtonSecondary},
-	)
-}
-
 // declareToolbarEntry declares one entry of the editor's list: its icon, name, dock
 // position and switch, in a row that is dragged to move it.
 func (state *State) declareToolbarEntry(row ui.ListRow) {
@@ -356,8 +313,10 @@ func (state *State) declareToolbarEntry(row ui.ListRow) {
 			reorderHandle(hitToolbarHandles.At(row.Index), label, false, toolbarEntryCardHeight)
 			ui.Row().Grow(1).Gap(10).Items(ui.Center).Children(func() {
 				ui.Icon(lucideIcons[spec.icon]).Size(18, 18).Color(color).Shrink(0)
-				ui.Text(label).FontSize(theme.Metrics.FontSizeM).Color(color).Ellipsis().Grow(1)
-				if editor.group <= toolbarTerminal {
+				ui.Text(label).FontSize(theme.Metrics.FontSizeM).Color(color).Ellipsis().Grow(1).MinWidth(40)
+				// A sheet too narrow for the zone's list beside the name leaves it
+				// out: the tool is placed from the toolbar's own menu then.
+				if editor.group <= toolbarTerminal && state.settings.sheetWidth >= toolbarZoneSheetMin {
 					state.declareToolbarEntryZone(spec, label, index)
 				}
 				checked := entry.Enabled
@@ -370,6 +329,10 @@ func (state *State) declareToolbarEntry(row ui.ListRow) {
 		})
 	})
 }
+
+// toolbarZoneSheetMin is the narrowest sheet whose rows hold the zone's list
+// beside the handle, the name and the switch.
+const toolbarZoneSheetMin = float32(420)
 
 // toolbarZoneChoices are the zones an entry's dropdown offers, grouped by the
 // edge they lie along.

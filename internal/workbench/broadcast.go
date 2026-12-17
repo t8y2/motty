@@ -670,6 +670,8 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 	case id == hitSettingsLigatures:
 		state.terminalLigaturesOff = !state.terminalLigaturesOff
 		state.save()
+	case id == hitSettingsCommandBlocks:
+		state.setTerminalCommandBlocks(!state.terminalCommandBlocks)
 	case id == hitSettingsBellToggle:
 		state.terminalBellOff = !state.terminalBellOff
 		state.save()
@@ -696,6 +698,9 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 	case id == hitSettingsCloseWindowConfirmToggle:
 		state.closeWindowConfirmOff = !state.closeWindowConfirmOff
 		state.save()
+	case id == hitSettingsCopyCredentialConfirmToggle:
+		state.copyCredentialConfirmOff = !state.copyCredentialConfirmOff
+		state.save()
 	case id == hitSettingsPasswordHintToggle:
 		if state.setPasswordHint(state.passwordHintOff) {
 			state.save()
@@ -714,6 +719,10 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 		state.modal = modalImportSessions
 	case id == hitImportAgent:
 		state.modal = modalImportAgent
+	case id == hitSettingsProxyProfilesManage:
+		state.openSettingsManage(settingsManageProxyProfiles)
+	case id == hitSettingsHostTagsManage:
+		state.openSettingsManage(settingsManageHostTags)
 	case state.clickProxyProfileSettings(id):
 	case state.clickHostTagSettings(id):
 	case id == hitSettingsHighlightManage:

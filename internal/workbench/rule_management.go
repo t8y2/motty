@@ -170,7 +170,10 @@ func (state *State) declareRuleManager() {
 						box.Disabled(true)
 					}
 				})
-				ui.Text(fmt.Sprintf(m.CountFmt, count)).FontSize(metrics.FontSizeM).Color(state.pal.text)
+				countText := ui.Text(fmt.Sprintf(m.CountFmt, count)).FontSize(metrics.FontSizeM).Color(state.pal.text)
+				if selectable > 0 {
+					countText.LabelFor(hitRuleManagerAll).Label(label)
+				}
 				ui.Spacer().Grow(1)
 				ui.Text(fmt.Sprintf(m.SelectedFmt, len(manager.selected))).FontSize(metrics.FontSizeS).Color(state.pal.muted)
 			})
@@ -283,7 +286,11 @@ func (state *State) declareRuleManagerRow(row ui.ListRow) {
 		if !on {
 			textColor = state.pal.muted
 		}
-		ui.Column().Grow(1).Basis(0).Gap(4).Children(func() {
+		info := ui.Column().Grow(1).Basis(0).Gap(4)
+		if state.ruleSelectable(index) {
+			info.LabelFor(hitRuleManagerSelect.At(index))
+		}
+		info.Children(func() {
 			ui.Text(name).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(textColor).MaxLines(1)
 			ui.Text(detail).FontSize(metrics.FontSizeS).Color(state.pal.muted).MaxLines(1)
 		})

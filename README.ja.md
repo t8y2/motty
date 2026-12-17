@@ -89,7 +89,7 @@ Motty はデスクトップの SSH クライアントです。ターミナル、
   <tr>
     <td width="50%" valign="top">
       <p><strong>ホストが散らからない。</strong>グループ、タグ、色、アイコンを付けられ、
-      OpenSSH config、PuTTY、MobaXterm など 11 種類の取り込み元から読み込めます。パスワードは
+      OpenSSH config、PuTTY、MobaXterm など 15 種類の取り込み元から読み込めます。パスワードは
       AES-256-GCM の保管庫へ、鍵はシステムのシークレットストアへ。</p>
     </td>
     <td width="50%" valign="top">
@@ -150,6 +150,26 @@ cask は公証済みのディスクイメージをインストールし、自己
 `motty-data` フォルダーはバージョンをまたいで保持され、更新には `scoop update motty` を
 使います。
 
+### Docker
+
+ブラウザー版はコンテナーで実行でき、ポート 8090 でページを配信します。
+`linux/amd64` と `linux/arm64` のイメージを Docker Hub の `t8y2/motty-web`
+と GitHub Container Registry の `ghcr.io/t8y2/motty` で公開しています。
+
+```sh
+docker run -d --name motty \
+  -p 8090:8090 \
+  -e MOTTY_PASSWORD='change-me' \
+  -v motty-data:/data \
+  t8y2/motty-web:latest
+```
+
+`http://localhost:8090` を開いてログインすると、ブラウザーでワークベンチを
+使えます。コンテナーが保存するデータはすべて `/data` ボリュームにあります。
+外部に公開する前に TLS を前段に置き、`MOTTY_SECURE_COOKIES=1` を設定
+してください。オプションと制限は
+[Docker](https://motty.page/en/docs/guides/docker) を参照してください。
+
 ## クイックスタート
 
 1. **Hosts** を開き、**New host** を選びます。
@@ -184,6 +204,9 @@ PowerShell に `wsl` と入力するのではなく、ここでディストリ�
 `motty --reuse-window --dir "プロジェクト A"` のように `--reuse-window` を付けると、
 最後に開いた Motty ウィンドウに新しいタブを追加し、そのウィンドウを前面に表示します。
 Motty が起動していない場合は通常どおりウィンドウを開きます。
+`--command "adb devices"` を付けると、シェルの準備ができたときにユーザーが入力した
+ようにその 1 行を実行します。実行後も対話シェルは開いたままで、そのコマンドは
+このターミナルだけでシェルに保存された起動コマンドを置き換えます。
 
 | 操作 | macOS | Windows / Linux |
 | --- | --- | --- |
@@ -252,7 +275,7 @@ Kitty/iTerm2/SIXEL の画像の表示、スニペットの送信、分割タブ�
 デフォルトではオフです）。
 
 ホストは、グループ化、タグ付け、検索ができ、OpenSSH の設定、PuTTY、
-Xshell、MobaXterm、WindTerm、Electerm、Netcatty、SecureCRT、FinalShell、Xterminal、XPipe からインポートできます。TOTP/HOTP のシードは
+Xshell、MobaXterm、WindTerm、Electerm、Netcatty、SecureCRT、FinalShell、Xterminal、XPipe、Tabby、WinSCP、Remote Desktop Manager、UniTerm からインポートできます。TOTP/HOTP のシードは
 保管庫に保存して、自動で入力できます。保存したパスワードと鍵のパスフレーズは、
 AES-256-GCM の保管庫に、対応するホストの下に保存されます。保管庫の鍵は
 システムのシークレットストアに保存され、それがない場合は保管庫の隣の鍵ファイルに保存されます
@@ -260,6 +283,7 @@ AES-256-GCM の保管庫に、対応するホストの下に保存されます�
 Electerm と Netcatty からのインポートでは、明示的な同意のもとで、読み取り可能な SSH のパスワードを保存できます。
 再インポート時には、不足しているパスワードだけが補われます。
 SecureCRT、FinalShell、Xterminal、XPipe の保存済みパスワードは暗号化されているため、インポートされるのは接続情報だけです。
+UniTerm の暗号化されたエクスポートは、エクスポートパスワードで保存済みのログインパスワードを解除できます。
 
 ### 別のアプリなしでファイルを扱う
 
