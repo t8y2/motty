@@ -303,7 +303,7 @@ func TestRenderRepeatAndGradient(t *testing.T) {
 	}
 }
 
-func TestRenderEmptyClipClearsAndCreateCursorAccepted(t *testing.T) {
+func TestRenderEmptyClipClipsOutAndClipMaskClears(t *testing.T) {
 	server, c := startTestServer(t)
 	id := c.base | 1
 	c.createTestWindow(id, 0, 0, 4, 4, 0, 0)
@@ -311,7 +311,9 @@ func TestRenderEmptyClipClearsAndCreateCursorAccepted(t *testing.T) {
 	c.sync()
 
 	dst := c.base | 2
-	src := c.base | 3
+	red := c.base | 3
+	blue := c.base | 5
+	green := c.base | 6
 	var payload []byte
 	put32(&payload, dst)
 	put32(&payload, id)
@@ -319,54 +321,276 @@ func TestRenderEmptyClipClearsAndCreateCursorAccepted(t *testing.T) {
 	put32(&payload, 0)
 	c.send(renderMajor, 4, payload)
 
-	payload = nil
-	put32(&payload, src)
-	put16(&payload, 0xffff)
-	put16(&payload, 0)
-	put16(&payload, 0)
-	put16(&payload, 0xffff)
-	c.send(renderMajor, 33, payload) // CreateSolidFill red
-
-	// Restrict to one pixel first, then clear the clip with an empty list.
-	payload = nil
-	put32(&payload, dst)
-	put16(&payload, 0)
-	put16(&payload, 0)
-	put16(&payload, 0)
-	put16(&payload, 0)
-	put16(&payload, 1)
-	put16(&payload, 1)
-	c.send(renderMajor, 6, payload)
-	payload = nil
-	put32(&payload, dst)
-	put16(&payload, 0)
-	put16(&payload, 0)
-	c.send(renderMajor, 6, payload)
-
-	payload = nil
-	payload = append(payload, pictOpSrc, 0, 0, 0)
-	put32(&payload, src)
-	put32(&payload, 0)
-	put32(&payload, dst)
-	for i := 0; i < 6; i++ {
-		put16(&payload, 0)
+	solid := func(id uint32, r, g, b uint16) {
+		payload = nil
+		put32(&payload, id)
+		put16(&payload, r)
+		put16(&payload, g)
+		put16(&payload, b)
+		put16(&payload, 0xffff)
+		c.send(renderMajor, 33, payload)
 	}
-	put16(&payload, 4)
-	put16(&payload, 4)
-	c.send(renderMajor, 8, payload)
+	solid(red, 0xffff, 0, 0)
+	solid(blue, 0, 0, 0xffff)
+	solid(green, 0, 0xffff, 0)
+
+	fill := func(src uint32) {
+		payload = nil
+		payload = append(payload, pictOpSrc, 0, 0, 0)
+		put32(&payload, src)
+		put32(&payload, 0)
+		put32(&payload, dst)
+		for i := 0; i < 6; i++ {
+			put16(&payload, 0)
+		}
+		put16(&payload, 4)
+		put16(&payload, 4)
+		c.send(renderMajor, 8, payload)
+	}
+	clip := func(rects ...uint16) {
+		payload = nil
+		put32(&payload, dst)
+		put16(&payload, 0)
+		put16(&payload, 0)
+		for _, v := range rects {
+			put16(&payload, v)
+		}
+		c.send(renderMajor, 6, payload)
+	}
+	fill(red)
+	c.sync()
+	if _, g, _ := testSnapshotPixel(t, server, id, 3, 3); g != 0 {
+		t.Fatal("background fill failed")
+	}
+
+	// A one-pixel clip restricts the fill to (0, 0).
+	clip(0, 0, 1, 1)
+	fill(blue)
+	c.sync()
+	if b, _, r := testSnapshotPixel(t, server, id, 0, 0); b != 0xff || r != 0 {
+		t.Fatalf("pixel (0,0) inside clip = b%d r%d, want blue", b, r)
+	}
+	if b, _, r := testSnapshotPixel(t, server, id, 3, 3); r != 0xff || b != 0 {
+		t.Fatalf("pixel (3,3) outside clip = b%d r%d, want red", b, r)
+	}
+
+	// An empty rectangle list is an empty clip: nothing is drawn.
+	clip()
+	fill(green)
+	c.sync()
+	if _, _, r := testSnapshotPixel(t, server, id, 3, 3); r != 0xff {
+		t.Fatal("empty clip list drew over the picture")
+	}
+
+	// Clearing the clip with CPClipMask=None (what cairo sends) restores
+	// full-surface drawing.
+	payload = nil
+	put32(&payload, dst)
+	put32(&payload, 1<<6) // CPClipMask
+	put32(&payload, 0)
+	c.send(renderMajor, 5, payload)
+	fill(green)
+	c.sync()
+	if _, g, r := testSnapshotPixel(t, server, id, 3, 3); g != 0xff || r != 0 {
+		t.Fatalf("pixel after CPClipMask=None = r%d g%d, want green", r, g)
+	}
 
 	// CreateCursor must be accepted, not rejected as BadRequest.
 	payload = nil
 	put32(&payload, c.base|4)
-	put32(&payload, src)
+	put32(&payload, red)
 	put16(&payload, 0)
 	put16(&payload, 0)
 	c.send(renderMajor, 27, payload)
 	c.sync()
+}
 
-	b, g, r := testSnapshotPixel(t, server, id, 3, 3)
-	if r != 0xff || g != 0 || b != 0 {
-		t.Fatalf("pixel after clearing clip = %d,%d,%d", r, g, b)
+func TestRenderClipRectanglesFollowClipOrigin(t *testing.T) {
+	server, c := startTestServer(t)
+	id := c.base | 1
+	c.createTestWindow(id, 0, 0, 8, 8, 0, 0)
+	c.mapTestWindow(id)
+	c.sync()
+
+	dst := c.base | 2
+	red := c.base | 3
+	blue := c.base | 4
+	var payload []byte
+	put32(&payload, dst)
+	put32(&payload, id)
+	put32(&payload, formatRGB24)
+	put32(&payload, 0)
+	c.send(renderMajor, 4, payload)
+	for _, solid := range []struct {
+		id      uint32
+		r, g, b uint16
+	}{
+		{red, 0xffff, 0, 0},
+		{blue, 0, 0, 0xffff},
+	} {
+		payload = nil
+		put32(&payload, solid.id)
+		put16(&payload, solid.r)
+		put16(&payload, solid.g)
+		put16(&payload, solid.b)
+		put16(&payload, 0xffff)
+		c.send(renderMajor, 33, payload)
+	}
+	fill := func(src uint32) {
+		payload = nil
+		payload = append(payload, pictOpSrc, 0, 0, 0)
+		put32(&payload, src)
+		put32(&payload, 0)
+		put32(&payload, dst)
+		for i := 0; i < 6; i++ {
+			put16(&payload, 0)
+		}
+		put16(&payload, 8)
+		put16(&payload, 8)
+		c.send(renderMajor, 8, payload)
+		c.sync()
+	}
+
+	// Rect (1,2,4,4) at origin (3,4) covers (4,6)-(7,9), clipped to the
+	// 8x8 drawable.
+	payload = nil
+	put32(&payload, dst)
+	put16(&payload, 3)
+	put16(&payload, 4)
+	put16(&payload, 1)
+	put16(&payload, 2)
+	put16(&payload, 4)
+	put16(&payload, 4)
+	c.send(renderMajor, 6, payload)
+	fill(red)
+	if _, _, r := testSnapshotPixel(t, server, id, 4, 6); r != 0xff {
+		t.Fatalf("pixel (4,6) should be inside the translated clip")
+	}
+	if _, _, r := testSnapshotPixel(t, server, id, 3, 6); r == 0xff {
+		t.Fatalf("pixel (3,6) should be outside the translated clip")
+	}
+
+	// Changing the clip origin moves the same rectangles to (1,2)-(4,5).
+	payload = nil
+	put32(&payload, dst)
+	put32(&payload, (1<<4)|(1<<5)) // CPClipXOrigin | CPClipYOrigin
+	put32(&payload, 0)
+	put32(&payload, 0)
+	c.send(renderMajor, 5, payload)
+	fill(blue)
+	if b, _, _ := testSnapshotPixel(t, server, id, 1, 2); b != 0xff {
+		t.Fatalf("pixel (1,2) should be inside the re-origined clip")
+	}
+	if b, _, _ := testSnapshotPixel(t, server, id, 5, 5); b == 0xff {
+		t.Fatalf("pixel (5,5) should be outside the re-origined clip")
+	}
+}
+
+func TestGCClipStateAndCopyAreaAfterReset(t *testing.T) {
+	server, c := startTestServer(t)
+	id := c.base | 1
+	c.createTestWindow(id, 0, 0, 20, 20, 0, 0)
+	c.mapTestWindow(id)
+	c.sync()
+
+	gc := c.base | 2
+	c.createGC(gc, id)
+	c.changeGC(gc, gcForeground, 0xff0000)
+	fill := func(x, y, w, h uint16) {
+		var p []byte
+		put32(&p, id)
+		put32(&p, gc)
+		put16(&p, x)
+		put16(&p, y)
+		put16(&p, w)
+		put16(&p, h)
+		c.send(opPolyFillRectangle, 0, p)
+		c.sync()
+	}
+	fill(0, 0, 20, 20)
+
+	setClip := func(xOrigin, yOrigin int16, rects ...int16) {
+		var p []byte
+		put32(&p, gc)
+		put16(&p, uint16(xOrigin))
+		put16(&p, uint16(yOrigin))
+		for _, v := range rects {
+			put16(&p, uint16(v))
+		}
+		c.send(opSetClipRectangles, 0, p)
+		c.sync()
+	}
+	setClip(3, 4, 1, 2, 4, 4)
+	c.changeGC(gc, gcForeground, 0x0000ff)
+	fill(0, 0, 20, 20)
+	if b, _, r := testSnapshotPixel(t, server, id, 4, 6); b != 0xff || r != 0 {
+		t.Fatalf("(4,6) inside clip = b%d r%d, want blue", b, r)
+	}
+	if b, _, r := testSnapshotPixel(t, server, id, 3, 6); r != 0xff || b != 0 {
+		t.Fatalf("(3,6) outside clip = b%d r%d, want red", b, r)
+	}
+
+	// ChangeGC clip origin moves the clip rectangles to (1,2)-(4,5).
+	c.changeGC(gc, gcClipXOrigin|gcClipYOrigin, 0, 0)
+	c.changeGC(gc, gcForeground, 0x00ff00)
+	fill(0, 0, 20, 20)
+	if _, g, _ := testSnapshotPixel(t, server, id, 1, 2); g != 0xff {
+		t.Fatal("(1,2) should be inside the re-origined clip")
+	}
+	if _, g, _ := testSnapshotPixel(t, server, id, 5, 5); g == 0xff {
+		t.Fatal("(5,5) should be outside the re-origined clip")
+	}
+
+	// An empty clip list clips everything out.
+	setClip(0, 0)
+	c.changeGC(gc, gcForeground, 0xffff00)
+	fill(0, 0, 20, 20)
+	if _, _, r := testSnapshotPixel(t, server, id, 1, 2); r == 0xff {
+		t.Fatal("empty clip list drew over the window")
+	}
+
+	// Clearing the clip with ClipMask=None (ChangeGC) drops the stale clip
+	// rectangles too: a following CopyArea must copy the whole rectangle.
+	pm := c.base | 3
+	var p []byte
+	put32(&p, pm)
+	put32(&p, id)
+	put16(&p, 20)
+	put16(&p, 20)
+	c.send(opCreatePixmap, 24, p)
+	pmGC := c.base | 4
+	c.createGC(pmGC, pm)
+	c.changeGC(pmGC, gcForeground, 0x00ffffff)
+	p = nil
+	put32(&p, pm)
+	put32(&p, pmGC)
+	put16(&p, 0)
+	put16(&p, 0)
+	put16(&p, 20)
+	put16(&p, 20)
+	c.send(opPolyFillRectangle, 0, p)
+	c.sync()
+
+	setClip(0, 0, 0, 0, 5, 5)
+	c.changeGC(gc, gcForeground, 0x0000ff)
+	c.changeGC(gc, gcClipMask, 0)
+	p = nil
+	put32(&p, pm)
+	put32(&p, id)
+	put32(&p, gc)
+	put16(&p, 0)
+	put16(&p, 0)
+	put16(&p, 0)
+	put16(&p, 0)
+	put16(&p, 20)
+	put16(&p, 20)
+	c.send(opCopyArea, 0, p)
+	c.sync()
+	for _, pt := range [][2]int{{0, 0}, {19, 19}, {10, 10}} {
+		b, g, r := testSnapshotPixel(t, server, id, pt[0], pt[1])
+		if r != 0xff || g != 0xff || b != 0xff {
+			t.Fatalf("pixel %v after CopyArea with clip reset = r%d g%d b%d, want white", pt, r, g, b)
+		}
 	}
 }
 

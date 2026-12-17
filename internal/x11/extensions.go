@@ -512,16 +512,17 @@ func (s *Server) renderRequest(c *client, seq uint16, r *requestReader) {
 			s.sendErrorLocked(c, seq, errBadIDChoice, pid, 0, 0)
 			return
 		}
+		// Rectangles are stored relative to the clip origin, which this
+		// request sets and CPClipXOrigin/CPClipYOrigin can move later. Like
+		// SetClipRectangles on a GC, an empty list clips everything out; a
+		// client clears the clip with CPClipMask=None.
 		pic.clipRects = pic.clipRects[:0]
 		for r.remaining() >= 8 {
-			rr := rect{int(r.i16()) + xOrigin, int(r.i16()) + yOrigin, int(r.u16()), int(r.u16())}
-			pic.clipRects = append(pic.clipRects, rr)
+			pic.clipRects = append(pic.clipRects, rect{int(r.i16()), int(r.i16()), int(r.u16()), int(r.u16())})
 		}
+		pic.clipX, pic.clipY = xOrigin, yOrigin
 		pic.clipMask = 0
-		// Xorg treats an empty rectangle list as clearing the client clip
-		// (the same as clip-mask None); Java's X11 pipeline relies on this
-		// before compositing into a window picture.
-		pic.useClipRects = len(pic.clipRects) > 0
+		pic.useClipRects = true
 	case 7: // FreePicture
 		pid := r.u32()
 		delete(s.pictures, pid)
@@ -967,7 +968,7 @@ func (s *Server) pictureClipsLocked(pic *picture, surf *surface, win *window) []
 		clips = intersectRectLists(clips, win.shape.rects)
 	}
 	if pic.useClipRects {
-		clips = intersectRectLists(clips, pic.clipRects)
+		clips = intersectTranslatedRectLists(clips, pic.clipRects, pic.clipX, pic.clipY)
 	}
 	if pic.clipMask != 0 {
 		if mask, ok := s.pictures[pic.clipMask]; ok {
