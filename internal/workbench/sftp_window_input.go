@@ -5,6 +5,7 @@ import (
 	"math"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -1262,6 +1263,23 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 	if !inList {
 		side, inList = w.listTarget(event.Target)
 	}
+	if sftpParentChord(event) {
+		// The pinned ".." row is outside the List. Keep keyboard focus in
+		// this pane even if the row disappears when we reach the root.
+		if !inList {
+			side = slices.Index(sftpWindowParentRow[:], event.Target)
+			inList = side >= 0
+		}
+		if !inList || w.localListBlocked() || w.upDisabled(side) || w.sideFolder(side).searching() {
+			return gfx.EventResult{}
+		}
+		if event.Repeat {
+			return handled
+		}
+		w.navigateParent(side)
+		handled.Focus = sftpWindowList[side]
+		return handled
+	}
 	if !inList {
 		return gfx.EventResult{}
 	}
@@ -1296,9 +1314,6 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 			tab.view.local = local
 			w.owner.openSFTPDialog(tab.view, sftpDialogDelete)
 		}
-		return handled
-	case gfx.KeyBackspace:
-		w.navigateParent(side)
 		return handled
 	case gfx.KeyUp, gfx.KeyDown, gfx.KeyHome, gfx.KeyEnd, gfx.KeyPageUp, gfx.KeyPageDown:
 		if len(folder.rows) == 0 {
