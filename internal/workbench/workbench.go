@@ -258,6 +258,7 @@ var (
 	hitForwardBatchStopAll        = tree.ID(forwardsHits, "forward-batch-stop")
 	hitForwardBatchSettings       = tree.ID(forwardsHits, "forward-batch-settings")
 	hitForwardBatchDelete         = tree.ID(forwardsHits, "forward-batch-delete")
+	hitForwardHostStartStop       = tree.Sub(forwardsHits, tree.Name("forward-host-start-stop"))
 	hitForwardBatchResume         = tree.ID(forwardsHits, "forward-batch-resume")
 	hitForwardBatchAutoStart      = tree.ID(forwardsHits, "forward-batch-auto-start")
 	hitForwardBatchApply          = tree.ID(forwardsHits, "forward-batch-apply")
@@ -715,10 +716,15 @@ type State struct {
 	// a row per port of the rules that are open. It is made again wherever the
 	// page is declared.
 	forwardRows []forwardRowView
+	// forwardHosts are the hosts the visible rules travel through, in the order
+	// the page lists them: a row per host heads the rules that share it.
+	forwardHosts []forwardHost
 	// forwardClosed holds the rules whose ports the page folds away; a rule of
-	// several ports shows them unless it is in here.
-	forwardClosed    map[string]bool
-	forwardTreeLabel func(int) string
+	// several ports shows them unless it is in here. forwardHostClosed holds the
+	// hosts whose rules the page folds away the same way.
+	forwardClosed     map[string]bool
+	forwardHostClosed map[string]bool
+	forwardTreeLabel  func(int) string
 	// forwardSearch, its field and whether the field is bound are the page's
 	// search box: it narrows the rules the tree shows to those naming what it
 	// holds, in their name, host, listener, destination or type.

@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -93,6 +94,23 @@ func forwardRuleKey(forward forwardRecord) string {
 	return joinKey(strings.ToLower(forward.Label), forwardShareOf(forward).key())
 }
 
+// forwardHost groups the rules that travel through one SSH host, so the page
+// lists that host once and its rules underneath instead of repeating it on
+// every row.
+type forwardHost struct {
+	// Key names the host the rules share: its address, user and port. The label
+	// is what the page shows, so a host renamed in the catalog reads as renamed.
+	Key   string
+	Label string
+	Share forwardShare
+	Rules []forwardRule
+}
+
+// hostKey names the host a share travels through.
+func (share forwardShare) hostKey() string {
+	return joinKey(share.HostAddress, share.HostUser, strconv.Itoa(int(share.HostPort)), share.HostLabel)
+}
+
 // forwardRule is one saved rule: a name and the ports saved under it.
 type forwardRule struct {
 	Label   string
@@ -137,7 +155,10 @@ func (state *State) forwardRuleEntries(forward forwardRecord) []*forwardRecord {
 type forwardRowKind uint8
 
 const (
-	forwardRowRule forwardRowKind = iota
+	// forwardRowHost heads the group of rules that travel through one host: the
+	// host is a branch, and its rules hang under it.
+	forwardRowHost forwardRowKind = iota
+	forwardRowRule
 	// forwardRowPortHeading heads the ports of an open rule: the ports are a
 	// table of their own under it, with their own columns.
 	forwardRowPortHeading
@@ -150,6 +171,7 @@ const (
 // declared, after any record may have moved.
 type forwardRowView struct {
 	Kind forwardRowKind
+	Host forwardHost
 	Rule forwardRule
 	Port *forwardRecord
 }
@@ -160,7 +182,7 @@ func (view forwardRowView) id() uint32 {
 	if view.Port != nil {
 		return view.Port.ID
 	}
-	if view.Kind == forwardRowPortHeading {
+	if view.Kind == forwardRowPortHeading || view.Kind == forwardRowHost {
 		return 0
 	}
 	return view.Rule.primaryID()
@@ -171,38 +193,80 @@ func (view forwardRowView) label(messages i18n.Messages) string {
 	if view.Port != nil {
 		return view.Port.displayListener(messages) + " → " + view.Port.displayDestination(messages)
 	}
-	if view.Kind == forwardRowPortHeading {
+	switch view.Kind {
+	case forwardRowPortHeading:
 		return ""
+	case forwardRowHost:
+		return view.Host.Label
 	}
 	return view.Rule.Label
 }
 
-// rebuildForwardRows is what the page shows: each rule, in the order the rules'
-// first ports appear, and the ports of the rules that are open. A rule of one
-// port is a leaf that shows the port's own cells, so one-forward rules read as
-// they always have.
+// rebuildForwardRows is what the page shows: a host that carries one or more
+// rules, those rules under it while the host is open, and the ports of the rules
+// that are open. A rule of one port is a leaf that shows the port's own cells, so
+// one-forward rules read as they always have.
+//
+// Hosts and the rules inside them are sorted by name, so a saved order that
+// followed the order the rules were added does not scatter one host's rules
+// through the list.
 func (state *State) rebuildForwardRows() {
 	state.syncForwardChecked()
 	query := state.forwardSearchQuery()
-	rules := state.forwardRules()
 	rows := state.forwardRows[:0]
-	for _, rule := range rules {
+	hosts := state.forwardHosts[:0]
+	for _, rule := range state.forwardRules() {
 		if !rule.matchesSearch(query) {
 			continue
 		}
-		rows = append(rows, forwardRowView{Kind: forwardRowRule, Rule: rule})
-		if len(rule.Entries) < 2 {
+		key := rule.Share.hostKey()
+		at := -1
+		for index := range hosts {
+			if hosts[index].Key == key {
+				at = index
+				break
+			}
+		}
+		if at < 0 {
+			hosts = append(hosts, forwardHost{Key: key, Label: rule.Share.HostLabel, Share: rule.Share})
+			at = len(hosts) - 1
+		}
+		hosts[at].Rules = append(hosts[at].Rules, rule)
+	}
+	slices.SortStableFunc(hosts, func(one, other forwardHost) int { return compareFolded(one.Label, other.Label) })
+	for index := range hosts {
+		slices.SortStableFunc(hosts[index].Rules, func(one, other forwardRule) int {
+			return compareFolded(one.Label, other.Label)
+		})
+	}
+	state.forwardHosts = hosts
+	for _, host := range hosts {
+		rows = append(rows, forwardRowView{Kind: forwardRowHost, Host: host})
+		if state.forwardHostClosed[host.Key] {
 			continue
 		}
-		if state.forwardClosed[forwardRuleKey(*rule.primary())] {
-			continue
-		}
-		rows = append(rows, forwardRowView{Kind: forwardRowPortHeading, Rule: rule})
-		for _, port := range rule.Entries {
-			rows = append(rows, forwardRowView{Kind: forwardRowPort, Rule: rule, Port: port})
+		for _, rule := range host.Rules {
+			rows = append(rows, forwardRowView{Kind: forwardRowRule, Rule: rule, Host: host})
+			if len(rule.Entries) < 2 || state.forwardClosed[forwardRuleKey(*rule.primary())] {
+				continue
+			}
+			rows = append(rows, forwardRowView{Kind: forwardRowPortHeading, Rule: rule, Host: host})
+			for _, port := range rule.Entries {
+				rows = append(rows, forwardRowView{Kind: forwardRowPort, Rule: rule, Port: port, Host: host})
+			}
 		}
 	}
 	state.forwardRows = rows
+}
+
+// compareFolded orders two names by letter, ignoring the case of ASCII letters,
+// and falls back to the exact text so names differing only in case keep a stable
+// order between rebuilds.
+func compareFolded(one, other string) int {
+	if order := strings.Compare(strings.ToLower(one), strings.ToLower(other)); order != 0 {
+		return order
+	}
+	return strings.Compare(one, other)
 }
 
 // forwardRowNode describes a visible row to the tree: a rule of several ports is
@@ -212,16 +276,21 @@ func (state *State) forwardRowNode(row int) ui.TreeNode {
 		return ui.TreeNode{}
 	}
 	view := state.forwardRows[row]
-	node := ui.TreeNode{Depth: 0, Selected: view.Kind != forwardRowPortHeading && view.id() == state.selectedForwardID}
+	node := ui.TreeNode{Selected: view.Kind != forwardRowPortHeading && view.Kind != forwardRowHost && view.id() == state.selectedForwardID}
 	switch view.Kind {
+	case forwardRowHost:
+		node.Branch = true
+		node.Expanded = !state.forwardHostClosed[view.Host.Key]
+		return node
 	case forwardRowPort:
-		node.Depth = 1
+		node.Depth = 2
 		return node
 	case forwardRowPortHeading:
 		// The heading is a caption, not a row: the keyboard and the pointer pass
 		// it by, and it is short so the table it heads stays compact.
-		return ui.TreeNode{Depth: 1, Height: forwardPortHeadingHeight, Disabled: true}
+		return ui.TreeNode{Depth: 2, Height: forwardPortHeadingHeight, Disabled: true}
 	}
+	node.Depth = 1
 	if len(view.Rule.Entries) > 1 {
 		node.Branch = true
 		node.Expanded = !state.forwardClosed[forwardRuleKey(*view.Rule.primary())]
@@ -229,12 +298,20 @@ func (state *State) forwardRowNode(row int) ui.TreeNode {
 	return node
 }
 
-// toggleForwardRow opens or closes a rule's ports.
+// toggleForwardRow opens or closes a host's rules, or a rule's ports.
 func (state *State) toggleForwardRow(row int) {
 	if row < 0 || row >= len(state.forwardRows) {
 		return
 	}
 	view := state.forwardRows[row]
+	if view.Kind == forwardRowHost {
+		if state.forwardHostClosed == nil {
+			state.forwardHostClosed = make(map[string]bool)
+		}
+		state.forwardHostClosed[view.Host.Key] = !state.forwardHostClosed[view.Host.Key]
+		state.rebuildForwardRows()
+		return
+	}
 	if view.Kind != forwardRowRule || len(view.Rule.Entries) < 2 {
 		return
 	}
@@ -244,6 +321,35 @@ func (state *State) toggleForwardRow(row int) {
 	}
 	state.forwardClosed[key] = !state.forwardClosed[key]
 	state.rebuildForwardRows()
+}
+
+// toggleForwardHost starts every port of every rule that travels through the
+// host, or stops them all when any of them runs: the host row's own switch.
+func (state *State) toggleForwardHost(index int) {
+	if index < 0 || index >= len(state.forwardHosts) {
+		return
+	}
+	host := state.forwardHosts[index]
+	if host.active() {
+		for _, rule := range host.Rules {
+			for _, forward := range rule.Entries {
+				state.stopForwardRecord(forward)
+			}
+		}
+		state.status = state.messages.ForwardStoppedStatus + host.Label
+		return
+	}
+	started := false
+	for _, rule := range host.Rules {
+		for _, forward := range rule.Entries {
+			if state.beginForwardStart(forward) {
+				started = true
+			}
+		}
+	}
+	if started {
+		state.save()
+	}
 }
 
 // primary is the port whose number names the rule's row.
@@ -292,33 +398,81 @@ func (rule forwardRule) cells(messages i18n.Messages) [4]string {
 // badge is the row's status: the error of a port that failed, the rule's own
 // count while its ports start and run, and Stopped when none of them does.
 func (rule forwardRule) badge(messages i18n.Messages, pal *palette) (string, gfx.Color) {
-	var failed, working *forwardRecord
-	running := 0
+	var tally forwardTally
 	for _, forward := range rule.Entries {
-		switch forward.status {
-		case forwardRunning:
-			running++
-		case forwardRunningError, forwardStoppedError, forwardHostUnavailable:
-			if failed == nil {
-				failed = forward
-			}
-		case forwardWaiting, forwardStarting:
-			if working == nil {
-				working = forward
-			}
+		tally.add(forward)
+	}
+	return tally.badge(messages, pal)
+}
+
+// badge is the host's status across every port of every rule under it: one
+// failed port is what the row reports, otherwise how much of the host runs.
+func (host forwardHost) badge(messages i18n.Messages, pal *palette) (string, gfx.Color) {
+	var tally forwardTally
+	for _, rule := range host.Rules {
+		for _, forward := range rule.Entries {
+			tally.add(forward)
 		}
 	}
-	if failed != nil {
-		return failed.status.badge(messages, pal)
+	return tally.badge(messages, pal)
+}
+
+// ports is how many listeners the host's rules carry together.
+func (host forwardHost) ports() int {
+	ports := 0
+	for _, rule := range host.Rules {
+		ports += len(rule.Entries)
 	}
-	if total := len(rule.Entries); running == total && total > 0 {
+	return ports
+}
+
+// active reports whether any port under the host runs, waits or starts.
+func (host forwardHost) active() bool {
+	for _, rule := range host.Rules {
+		if rule.active() {
+			return true
+		}
+	}
+	return false
+}
+
+// forwardTally counts a row's ports by the state their statuses are in, so a
+// rule's badge and a host's badging read one set of rules.
+type forwardTally struct {
+	total   int
+	running int
+	failed  *forwardRecord
+	working *forwardRecord
+}
+
+func (tally *forwardTally) add(forward *forwardRecord) {
+	tally.total++
+	switch forward.status {
+	case forwardRunning:
+		tally.running++
+	case forwardRunningError, forwardStoppedError, forwardHostUnavailable:
+		if tally.failed == nil {
+			tally.failed = forward
+		}
+	case forwardWaiting, forwardStarting:
+		if tally.working == nil {
+			tally.working = forward
+		}
+	}
+}
+
+func (tally forwardTally) badge(messages i18n.Messages, pal *palette) (string, gfx.Color) {
+	if tally.failed != nil {
+		return tally.failed.status.badge(messages, pal)
+	}
+	if tally.total > 0 && tally.running == tally.total {
 		return messages.ForwardRunning, pal.success
 	}
-	if running > 0 {
-		return fmt.Sprintf(messages.ForwardRuleProgressFmt, running, len(rule.Entries)), pal.warning
+	if tally.running > 0 {
+		return fmt.Sprintf(messages.ForwardRuleProgressFmt, tally.running, tally.total), pal.warning
 	}
-	if working != nil {
-		return working.status.badge(messages, pal)
+	if tally.working != nil {
+		return tally.working.status.badge(messages, pal)
 	}
 	return messages.ForwardStopped, pal.muted
 }

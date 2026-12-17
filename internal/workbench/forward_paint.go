@@ -2,6 +2,8 @@ package workbench
 
 import (
 	"fmt"
+	"net"
+	"strconv"
 
 	"motty/internal/i18n"
 	"motty/internal/portforward"
@@ -57,6 +59,9 @@ const (
 	// numbers, which the tree takes half of: keys are the numbers gfx.Index
 	// names, from zero to 2^31-1.
 	forwardPortHeadingKeyBase = 1 << 30
+	// forwardHostKeyBase keeps a host's row key clear of both: hosts carry no
+	// record number either, and sit below the headings' base.
+	forwardHostKeyBase = 3 << 29
 	// forwardModeHelpWidth, forwardModeHelpPad and forwardModeHelpArrow size the
 	// card that explains a forward type: the panel, its padding, and the SSH hop
 	// drawn between its two sides.
@@ -206,14 +211,16 @@ func (state *State) declareForwardList(bounds gfx.Rect) {
 	components.FitTableHeadings(canvas, state.Theme(), state.forwardColumns[:], state.forwardHeadings[:])
 	// The headings start where the tree puts a branch's content, and end where
 	// its rows do, so a leaf row, a rule row and its ports share their columns.
-	state.fitForwardColumns(bounds.Width - 2*forwardSidePad - forwardTreeIndent - forwardTreeGutter)
+	state.fitForwardColumns(bounds.Width - 2*forwardSidePad - 2*forwardTreeIndent - forwardTreeGutter)
 	theme := state.Theme()
 	headerHeight := components.TableHeaderHeight(theme)
 	headerPad := theme.Metrics.GapItem
 	listColumn := ui.Column().Grow(1).Shrink(1).MinHeight(0)
 	listColumn.Children(func() {
 		ui.Row().Height(headerHeight).Shrink(0).FillWidth().Gap(0).Items(ui.Center).Children(func() {
-			ui.Slot().Width(forwardTreeIndent).Height(headerHeight).Shrink(0)
+			// A host is a branch at the left and a rule is its branch, so the
+			// headings start where a rule's and a port's columns do.
+			ui.Slot().Width(2 * forwardTreeIndent).Height(headerHeight).Shrink(0)
 			for column := range 5 {
 				width := state.forwardColumns[column].Width
 				if width <= 0 {
@@ -308,6 +315,10 @@ func (state *State) declareForwardRowContent(row int) {
 	if view.Kind == forwardRowPortHeading {
 		height = forwardPortHeadingHeight
 	}
+	if view.Kind == forwardRowHost {
+		state.declareForwardHostCells(view, height, pad)
+		return
+	}
 	// One inner row keeps the tree's gap out of the columns: the tree spaces its
 	// children, and a row that is one child has nothing to space.
 	cells := ui.Row().Grow(1).Height(height).Gap(0).Items(ui.Center)
@@ -335,6 +346,59 @@ func (state *State) declareForwardRowContent(row int) {
 	})
 }
 
+// declareForwardHostCells declares a host's row: the host it is, the address it
+// reaches, how many rules and ports hang under it, the status across them, and
+// the switch that starts or stops them all. Its rules are the rows under it, so
+// it takes the host and summary columns and leaves the table's own cells empty.
+func (state *State) declareForwardHostCells(view forwardRowView, height, pad float32) {
+	host, messages := view.Host, state.messages
+	index := -1
+	for at := range state.forwardHosts {
+		if state.forwardHosts[at].Key == host.Key {
+			index = at
+		}
+	}
+	summary := fmt.Sprintf(messages.ForwardRuleCountFmt, len(host.Rules), host.ports())
+	address := host.Share.HostAddress
+	if port := host.Share.HostPort; port != 0 && port != 22 {
+		address = net.JoinHostPort(address, strconv.Itoa(int(port)))
+	}
+	ui.Row().Grow(1).Height(height).Gap(0).Items(ui.Center).Children(func() {
+		if width := state.forwardColumns[0].Width; width > 0 {
+			ui.Text(host.Label).Weight(gfx.WeightMedium).PadX(pad).Width(width).Shrink(0).Ellipsis()
+		}
+		if width := state.forwardColumns[1].Width; width > 0 {
+			ui.Text(address).FontSize(metrics.FontSizeS).Color(state.pal.muted).PadX(pad).Width(width).Shrink(0).Ellipsis()
+		}
+		summaryWidth := state.forwardColumns[2].Width + state.forwardColumns[3].Width
+		if summaryWidth > 0 {
+			ui.Text(summary).FontSize(metrics.FontSizeS).Color(state.pal.faint).PadX(pad).Width(summaryWidth).Shrink(0).Ellipsis()
+		}
+		if width := state.forwardColumns[4].Width; width > 0 {
+			label, color := host.badge(messages, state.pal)
+			state.declareForwardBadge(label, color, width, height, pad)
+		}
+		state.declareForwardHostActions(host, index, height)
+		ui.Slot().Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(state.Theme().Border)
+	})
+}
+
+// declareForwardHostActions declares a host row's single button: start every
+// port under the host, or stop the ones that run.
+func (state *State) declareForwardHostActions(host forwardHost, index int, height float32) {
+	if width := state.forwardColumns[5].Width; width <= 0 || index < 0 {
+		return
+	}
+	toggleIcon, toggleLabel := uint8(iconPlay), state.messages.ForwardStart
+	if host.active() {
+		toggleIcon, toggleLabel = iconStop, state.messages.ForwardStop
+	}
+	ui.Row().Width(state.forwardColumns[5].Width).Height(height).Shrink(0).
+		Justify(ui.End).Items(ui.Center).PadSides(0, 10, 0, 0).Gap(2).Children(func() {
+		state.declareIconButton(hitForwardHostStartStop.At(index), toggleIcon, toggleLabel, false, iconButtonQuiet).Size(24, 24)
+	})
+}
+
 // declareForwardPortHeadingCells heads the table an open rule's ports form: the
 // ports' columns are their own, so their names start at the left of it.
 func (state *State) declareForwardPortHeadingCells(pad float32) {
@@ -359,17 +423,19 @@ func (state *State) declareForwardRuleCells(view forwardRowView, height, pad flo
 	rule, messages := view.Rule, state.messages
 	id := int(rule.primaryID())
 	state.declareForwardNameCell(rule, rule.Label, height, pad)
-	labels := [4]string{rule.Label, rule.Share.HostLabel, fmt.Sprintf(messages.ForwardPortsFmt, len(rule.Entries)), ""}
+	// The host is the row above, and the ports are the table under this one, so
+	// the row names their count and keeps the host's column at its width.
+	labels := [4]string{rule.Label, "", fmt.Sprintf(messages.ForwardPortsFmt, len(rule.Entries)), ""}
 	for column := 1; column < len(labels); column++ {
-		label := labels[column]
-		if label == "" {
-			continue
-		}
 		width := state.forwardColumns[column].Width
 		if width <= 0 {
 			continue
 		}
-		ui.Text(label).PadX(pad).Width(width).Shrink(0).Ellipsis()
+		if label := labels[column]; label != "" {
+			ui.Text(label).PadX(pad).Width(width).Shrink(0).Ellipsis()
+			continue
+		}
+		ui.Slot().Width(width).Height(height).Shrink(0)
 	}
 	state.declareForwardStatus(rule, height, pad)
 	state.declareForwardActions(rule, id, height)
@@ -397,7 +463,9 @@ func (state *State) declareForwardSingleCells(view forwardRowView, height, pad f
 	rule := view.Rule
 	first := rule.primary()
 	id := int(rule.primaryID())
+	// The host is the row above: a rule names its own settings, not its host.
 	labels := rule.cells(state.messages)
+	labels[1] = ""
 	state.declareForwardNameCell(rule, labels[0], height, pad)
 	for column := 1; column < len(labels); column++ {
 		label := labels[column]

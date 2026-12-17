@@ -98,7 +98,8 @@ func (state *State) initForwardList() {
 	state.forwardTree.Indent = forwardTreeIndent
 	// A rule and the first of its ports carry the same record number, so the
 	// tree tells them apart by an even key for the rule and an odd one for the
-	// port: siblings must not share a key.
+	// port: siblings must not share a key. A host carries no record number, so
+	// its key counts from forwardHostKeyBase, where no record number reaches.
 	state.forwardTree.Key = func(row int) int {
 		if row >= 0 && row < len(state.forwardRows) {
 			view := state.forwardRows[row]
@@ -107,12 +108,20 @@ func (state *State) initForwardList() {
 				return 2*int(view.Port.ID) + 1
 			case forwardRowPortHeading:
 				return forwardPortHeadingKeyBase + int(view.Rule.primaryID())
+			case forwardRowHost:
+				for index := range state.forwardHosts {
+					if state.forwardHosts[index].Key == view.Host.Key {
+						return forwardHostKeyBase + index
+					}
+				}
+				return forwardHostKeyBase
 			}
 			return 2 * int(view.Rule.primaryID())
 		}
 		return row
 	}
 	state.forwardClosed = make(map[string]bool)
+	state.forwardHostClosed = make(map[string]bool)
 	state.forwardTreeLabel = state.forwardRowLabel
 	state.forwardTreeContent = state.declareForwardRowContent
 }
@@ -150,7 +159,11 @@ func (state *State) syncForwardList() {
 // takeForwardListSelection adopts the row a click or a key moved the tree to.
 func (state *State) takeForwardListSelection() {
 	if row, ok := state.forwardTree.Chosen(); ok && row >= 0 && row < len(state.forwardRows) {
-		state.selectForward(state.forwardRows[row].id())
+		if view := state.forwardRows[row]; view.Kind == forwardRowHost {
+			state.toggleForwardRow(row)
+		} else {
+			state.selectForward(view.id())
+		}
 	}
 	if row, ok := state.forwardTree.Toggled(); ok && row >= 0 && row < len(state.forwardRows) {
 		state.toggleForwardRow(row)
@@ -959,6 +972,10 @@ func (state *State) clickForwards(id gfx.ID) {
 	case id.Scope() == hitForwardPortToggle:
 		if forwardID, ok := id.In(hitForwardPortToggle); ok {
 			state.toggleForwardEntryByID(uint32(forwardID))
+		}
+	case id.Scope() == hitForwardHostStartStop:
+		if index, ok := id.In(hitForwardHostStartStop); ok {
+			state.toggleForwardHost(index)
 		}
 	case id.Scope() == hitForwardRowRemoveList:
 		if forwardID, ok := id.In(hitForwardRowRemoveList); ok {
