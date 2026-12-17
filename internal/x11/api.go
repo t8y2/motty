@@ -12,6 +12,9 @@ type WindowInfo struct {
 	CanDelete bool
 	// Maximized is true when the window asked to fill the virtual screen.
 	Maximized bool
+	// Undecorated is true when the client asked for no window frame with
+	// _MOTIF_WM_HINTS: it draws its own title bar and controls.
+	Undecorated bool
 }
 
 // WindowInfo returns the current state of a top-level window.
@@ -25,6 +28,7 @@ func (s *Server) WindowInfo(id uint32) (WindowInfo, bool) {
 	return WindowInfo{
 		ID: w.id, Title: w.title, Width: w.width, Height: w.height, Mapped: w.mapped,
 		CanDelete: w.deleteProtocol, Maximized: w.maximizedHorz && w.maximizedVert,
+		Undecorated: s.motifUndecoratedLocked(w),
 	}, true
 }
 

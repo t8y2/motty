@@ -22,6 +22,18 @@ type remoteNativeWindow struct {
 	closed func()
 	done   bool
 	shows  int
+	moves  int
+	edges  []app.WindowEdge
+}
+
+func (w *remoteNativeWindow) BeginMove() error {
+	w.moves++
+	return nil
+}
+
+func (w *remoteNativeWindow) BeginResize(edge app.WindowEdge) error {
+	w.edges = append(w.edges, edge)
+	return nil
 }
 
 func (w *remoteNativeWindow) Close() {
