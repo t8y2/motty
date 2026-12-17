@@ -102,7 +102,16 @@ func (state *State) foldMergedHosts(saved savedState, merges []hostMerge) (saved
 		}
 		for index := range state.sessions {
 			if session := &state.sessions[index]; session.HostID == merge.dropped.ID && merge.dropped.ID != 0 {
-				session.HostID, session.host = kept.ID, kept
+				host := kept
+				// A login the tab was asked for stays with it, as its
+				// secrets do (moveMergedSecrets).
+				if session.host.askedUser && state.storedLogin(kept) == "" {
+					host = hostWithAskedUser(kept, session.host.User)
+				}
+				session.HostID, session.host = kept.ID, host
+				if session.conn == nil {
+					session.Address = state.sessionAddress(host)
+				}
 			}
 		}
 	}
@@ -112,8 +121,8 @@ func (state *State) foldMergedHosts(saved savedState, merges []hostMerge) (saved
 // moveMergedSecrets carries passwords, VNC system accounts and one-time codes
 // to the surviving host without replacing its own secrets. VNC merges fail if
 // their accounts cannot be carried over. Other protocols keep merging while
-// the vault is unavailable, as they did before. The secrets of the logins the
-// SSH username prompt was answered with (askedUserSecretPart) move as well
+// the vault is unavailable, as they did before. The passwords of the logins
+// the SSH username prompt was answered with (askedUserPasswordPart) move as well
 // while the surviving host still names no login, and are removed from the
 // dropped host either way, so none is left behind.
 func (state *State) moveMergedSecrets(merges []hostMerge) error {
@@ -143,15 +152,13 @@ func (state *State) moveMergedSecrets(merges []hostMerge) error {
 			survivor = merge.kept
 		}
 		for _, name := range names {
-			for _, part := range []string{hostPasswordPart, hostOTPPart} {
-				if _, ok := strings.CutPrefix(name, hostSecretName(merge.dropped.CatalogID, part+":")); !ok {
-					continue
-				}
-				if state.storedLogin(survivor) == "" {
-					parts = append(parts, strings.TrimPrefix(name, hostSecretName(merge.dropped.CatalogID, "")))
-				}
-				dropped = append(dropped, vault.Change{Name: name, Delete: true})
+			if !strings.HasPrefix(name, hostSecretName(merge.dropped.CatalogID, hostPasswordPart+":")) {
+				continue
 			}
+			if state.storedLogin(survivor) == "" {
+				parts = append(parts, strings.TrimPrefix(name, hostSecretName(merge.dropped.CatalogID, "")))
+			}
+			dropped = append(dropped, vault.Change{Name: name, Delete: true})
 		}
 		if merge.dropped.Protocol == protocolVNC {
 			prefix := hostSecretName(merge.dropped.CatalogID, "vnc-system-password:")

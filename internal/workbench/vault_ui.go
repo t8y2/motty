@@ -160,7 +160,7 @@ func passwordPart(host Host, endpoint sshconn.Endpoint) string {
 }
 
 func (state *State) otpSecretName(session *Session) string {
-	return hostSecretName(state.secretOwner(session.host, session.endpoint, session.role), askedUserSecretPart(session.host, session.role, hostOTPPart))
+	return hostSecretName(state.secretOwner(session.host, session.endpoint, session.role), hostOTPPart)
 }
 
 // aiKeySecretName is where the API key of an AI provider is kept. The provider
@@ -349,7 +349,7 @@ func (state *State) canAutofill(session *Session, status sshconn.Status) bool {
 		if session.hasSentOTP(status.Endpoint, status.EndpointRole) {
 			return false
 		}
-		_, found, err := vaultFile.GetIfKeyLoaded(hostSecretName(owner, askedUserSecretPart(session.host, status.EndpointRole, hostOTPPart)))
+		_, found, err := vaultFile.GetIfKeyLoaded(hostSecretName(owner, hostOTPPart))
 		return err == nil && found
 	}
 	if vaultFile == nil || vaultFile.Len() == 0 || status.Attempt > 1 || status.Round > 1 {

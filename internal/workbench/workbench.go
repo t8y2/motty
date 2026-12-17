@@ -1422,6 +1422,9 @@ type State struct {
 	// split from the directory of the pane it came from, taken by the session
 	// that opens in the new pane.
 	pendingDirectory string
+	// pendingUsername is the login the next session's username prompt starts
+	// with, taken by that session (see openSessionLogHost).
+	pendingUsername string
 	// pendingContainerSudo is the sudo authorization the next command tab starts
 	// with: set by a container shell while the tools' switch holds one, taken by
 	// the session that opens. A tab clears it once its shell starts or fails.

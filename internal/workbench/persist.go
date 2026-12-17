@@ -510,6 +510,9 @@ type savedSession struct {
 	// with a target behind it each); a tab saved before it existed is found by its
 	// destination.
 	CatalogID string `json:"catalog_id,omitempty"`
+	// QuickConnect marks a target typed into the search box or the new-tab
+	// picker (Host.quickConnect); a link's or a launcher's target is not one.
+	QuickConnect bool `json:"quick_connect,omitempty"`
 	// Local marks a shell on this computer: it has no address to dial.
 	Local bool `json:"local,omitempty"`
 	// LocalDirectory is the local shell's last trusted directory.
@@ -986,7 +989,7 @@ func (state *State) snapshot() savedState {
 		}
 		saved.Sessions = append(saved.Sessions, savedSession{
 			CustomTitle: savedCustomSessionTitle(session.customTitle), Label: session.Title, Mention: session.Mention, Address: session.host.Address, User: session.host.User,
-			Port: session.host.Port, System: session.host.System.String(), SavedHost: session.HostID != 0,
+			Port: session.host.Port, System: session.host.System.String(), SavedHost: session.HostID != 0, QuickConnect: session.HostID == 0 && session.host.quickConnect,
 			CatalogID: session.savedCatalogID(), RemoteDirectory: session.startDirectory, LocalDirectory: session.localDirectory,
 			WorkspaceCommand: session.workspaceCommand,
 			savedTransport:   session.host.transport(),
@@ -1969,6 +1972,8 @@ func (state *State) restoreSessionHost(entry savedSession) (Host, bool) {
 		}
 		return Host{}, false
 	}
+	// A typed target that was still waiting for its login asks again.
+	host.quickConnect = entry.QuickConnect
 	host.finish()
 	return host, true
 }

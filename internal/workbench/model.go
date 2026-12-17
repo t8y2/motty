@@ -663,6 +663,8 @@ type Session struct {
 	// showNextPrompt).
 	usernameAsked  bool
 	usernameQueued bool
+	// usernameSuggested is what the username prompt starts with, used once.
+	usernameSuggested string
 
 	// logRecordID is the stable identifier of this tab's row in the session
 	// journal. It is a random value, not the integer session ID: a tab keeps it

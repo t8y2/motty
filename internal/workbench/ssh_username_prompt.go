@@ -67,12 +67,14 @@ func hostWithAskedUser(host Host, user string) Host {
 	return host
 }
 
-// askedUserSecretPart is the vault part of a secret of the host a prompt is
-// about. A saved host that names no login keeps the secrets of each login its
-// tabs were asked for apart, under part + ":" + login, so one account's
-// password is never offered to, or forgotten for, another. A temporary host
-// already has a catalog ID of its own for each account.
-func askedUserSecretPart(target Host, role sshconn.EndpointRole, part string) string {
+// askedUserPasswordPart is the vault part of the password of the host a
+// prompt is about. A saved host that names no login keeps the password of
+// each login its tabs were asked for apart, under part + ":" + login, so one
+// account's password is never offered to, or forgotten for, another. The
+// one-time code seed is a setting of the host, as AppendTOTP is, and stays one
+// per host. A temporary host already has a catalog ID of its own for each
+// account.
+func askedUserPasswordPart(target Host, role sshconn.EndpointRole, part string) string {
 	if role != sshconn.EndpointTarget || !target.askedUser || target.ID == 0 {
 		return part
 	}
@@ -93,6 +95,9 @@ func (state *State) waitForSSHUsername(session *Session, host Host) bool {
 	session.host = host
 	session.Address = state.sessionAddress(host)
 	session.usernameAsked = true
+	if state.pendingUsername != "" {
+		session.usernameSuggested, state.pendingUsername = state.pendingUsername, ""
+	}
 	if session.term == nil {
 		session.restored = true
 		session.phase = sshconn.PhaseClosed
@@ -120,6 +125,8 @@ func (state *State) showSSHUsernamePrompt() bool {
 			continue
 		}
 		state.sshUsernamePrompt.editor = text.Editor{}
+		state.sshUsernamePrompt.editor.Insert(session.usernameSuggested)
+		session.usernameSuggested = ""
 		state.sshUsernamePrompt.err = ""
 		state.modalSession = session.ID
 		state.modal = modalSSHUsername

@@ -961,10 +961,10 @@ func (state *State) confirmDeleteHosts() {
 				vault.Change{Name: hostSecretName(host.CatalogID, hostOTPPart), Delete: true},
 				vault.Change{Name: hostLoginPasswordName(host), Delete: true})
 			prefix := hostSecretName(host.CatalogID, "vnc-system-password:")
-			// The secrets of the logins its tabs were asked for (askedUserSecretPart).
-			asked := []string{hostSecretName(host.CatalogID, hostPasswordPart+":"), hostSecretName(host.CatalogID, hostOTPPart+":")}
+			// The passwords of the logins its tabs were asked for (askedUserPasswordPart).
+			asked := hostSecretName(host.CatalogID, hostPasswordPart+":")
 			for _, name := range names {
-				if strings.HasPrefix(name, prefix) || strings.HasPrefix(name, asked[0]) || strings.HasPrefix(name, asked[1]) {
+				if strings.HasPrefix(name, prefix) || strings.HasPrefix(name, asked) {
 					changes = append(changes, vault.Change{Name: name, Delete: true})
 				}
 			}
