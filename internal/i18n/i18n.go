@@ -347,6 +347,16 @@ type Messages struct {
 	SettingsInterfaceConfirmBody              string
 	SettingsInterfaceConfirm                  string
 	SettingsRestoreDefaults                   string
+	// Section titles of the General and Appearance pages (Tabs is shared).
+	SettingsSecLanguage  string
+	SettingsSecStartExit string
+	SettingsSecNotify    string
+	SettingsSecWorkspace string
+	SettingsSecTheme     string
+	SettingsSecShape     string
+	SettingsSecText      string
+	SettingsSecWindow    string
+	SettingsSecToolbars  string
 	// Section titles of the Connection and Files pages.
 	SettingsSecHostDefaults string
 	SettingsSecReliability  string
