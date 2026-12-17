@@ -116,7 +116,8 @@ func (state *State) aiAgentModeLabel(mode gate.Mode) string {
 	case gate.ModeAsk:
 		return state.messages.AISettings.AgentModeRun
 	case gate.ModeAllowAll:
-		return state.messages.AISettings.MCPModeAllowAll
+		// Its own words: the HTTP access level beside it offers "Allow all" too.
+		return state.messages.AISettings.AgentModeAllowAll
 	}
 	return state.messages.AISettings.AgentModeObserve
 }
@@ -1002,8 +1003,10 @@ func (state *State) paintAISafety(page *settingsPage) {
 	})
 }
 
+// paintAIMCP is the MCP page in the order a reader sets external access up:
+// whether it is on, how a client connects, what it may do, what it may reach
+// without Motty open, the HTTP service's details and the agents' activity.
 func (state *State) paintAIMCP(page *settingsPage) {
-
 	pal, m := state.pal, state.messages.AISettings
 	settings := &state.ai.settings
 
@@ -1014,35 +1017,90 @@ func (state *State) paintAIMCP(page *settingsPage) {
 			endpoint = url
 		}
 	}
-	ready := state.aiMCPReady()
-	description, color := m.MCPTokenDesc, pal.muted
-	if state.ai.cfg.tokenReset {
-		description, color = m.MCPResetDone, pal.success
+	endpointColor := pal.muted
+	if settings.mcpEnabled && state.ai.mcpError != "" {
+		endpoint = fmt.Sprintf(m.MCPListenFailedFmt, state.ai.mcpError)
+		endpointColor = pal.danger
 	}
+	ready := state.aiMCPReady()
+
+	// The switch is the HTTP service's, and says what it is doing now: off,
+	// running at its address, or why it could not start. The standalone server
+	// a client starts needs no switch here. The status takes the lines it needs.
 	page.group(m.MCPHTTPTitle, func() {
-		ui.Column().Pad(18).Children(func() {
-			ui.Wrap(m.MCPHTTPDescription).FontSize(metrics.FontSizeS).LineHeight(18).Color(pal.muted)
-		})
-		page.aiFrameFor(hitAISetMCPEnabled, settingsRowHeight, m.MCPEnable, m.MCPEnableDesc, pal.muted, func() {
+		status := m.MCPOff
+		if settings.mcpEnabled {
+			status = endpoint
+			if ready {
+				status = fmt.Sprintf(m.MCPRunningFmt, endpoint)
+			}
+		}
+		page.mcpFrame(m.MCPEnable, m.MCPEnableDesc+"\n"+status, endpointColor, func() {
 			page.switchSlot(hitAISetMCPEnabled, settings.mcpEnabled, false, m.MCPEnable)
 		})
-		page.mcpFrame(m.MCPPort, m.MCPPortDesc, pal.muted, func() {
-			state.declareAIMCPPortField()
-		})
+	})
+
+	// One client configuration at a time: through the running Motty's HTTP
+	// service, or a server the client starts itself.
+	page.group(m.MCPSecConnect, func() {
+		via := &state.ai.cfg.mcpVia
+		// The long names fit a wide page; a narrow one says only HTTP and stdio.
+		state.mcpViaShort = page.width < 640
+		// Which configuration is shown is a view of this page, not a setting.
+		settingsChoiceRow(page, m.MCPSecConnectVia, state.mcpViaDescription(*via), via, mcpViaChoices[:], state.mcpViaLabel, func() {}, nil)
+		if *via == mcpViaStdio {
+			state.paintMCPConfigBlock(page, aiMCPConfigView{
+				title: m.AgentConfig, description: m.AgentConfigDesc,
+				client: &state.ai.cfg.agentClient, agent: true,
+				copyID: hitAISetAgentCopy, ready: true,
+				preview: state.aiAgentPreview(),
+				lines:   &state.ai.cfg.agentPreviewLines,
+			})
+			return
+		}
+		state.paintAIMCPConfig(page, endpoint, ready)
+	})
+
+	// The two ways in have their own permissions, side by side so neither is
+	// taken for the other.
+	page.group(m.MCPSecPermissions, func() {
 		mode := settings.mcpMode
 		settingsChoiceRow(page, m.MCPMode, m.MCPModeDesc, &mode, aiMCPModeChoices[:], state.aiMCPModeLabel,
 			func() { state.applyAIMCPMode(mode) }, nil)
 		if settings.mcpMode == gate.ModeAllowAll {
 			page.mcpAccessWarning(m.MCPAllowAllWarning)
 		}
-		endpointColor := pal.muted
-		if settings.mcpEnabled && state.ai.mcpError != "" {
-			endpoint = fmt.Sprintf(m.MCPListenFailedFmt, state.ai.mcpError)
-			endpointColor = pal.danger
+		agentMode := settings.agentMode
+		settingsChoiceRow(page, m.AgentMode, m.AgentModeDesc, &agentMode, aiAgentModeChoices[:], state.aiAgentModeLabel,
+			func() { state.applyAIAgentMode(agentMode) }, nil)
+		if settings.agentMode == gate.ModeAllowAll {
+			page.mcpAccessWarning(m.AgentAllowAllWarning)
 		}
+	})
+
+	page.group(m.MCPSecScope, func() {
+		choices := agentHostModeChoices[:]
+		controlWidth := max(min(float32(300), max(float32(190), page.width*0.40)), settingsChoiceWidth(page, choices, state.agentHostModeLabel))
+		controlWidth = min(controlWidth, max(page.width-60, 0))
+		page.mcpAgentHostsFrame(controlWidth)
+		state.paintAgentTransferRoots(page)
+	})
+
+	page.group(m.MCPSecService, func() {
+		portDescription, portColor := m.MCPPortDesc, pal.muted
+		if state.ai.cfg.mcpPortError {
+			portDescription, portColor = m.MCPPortInvalidRow, pal.danger
+		}
+		page.mcpFrame(m.MCPPort, portDescription, portColor, func() {
+			state.declareAIMCPPortField()
+		})
 		page.mcpFrame(m.MCPEndpoint, endpoint, endpointColor, func() {
 			page.mcpCopyButton(hitAISetMCPCopyURL, m.MCPCopyURL, !ready)
 		})
+		description, color := m.MCPTokenDesc, pal.muted
+		if state.ai.cfg.tokenReset {
+			description, color = m.MCPResetDone, pal.success
+		}
 		page.mcpFrame(m.MCPToken, description, color, func() {
 			// The two token actions do not fit side by side in a narrow page.
 			if page.width < 500 {
@@ -1058,9 +1116,9 @@ func (state *State) paintAIMCP(page *settingsPage) {
 			})
 		})
 		state.paintDesktopMCPTransferRoot(page)
-		state.paintAIMCPConfig(page, endpoint, ready)
 	})
-	state.paintAIAgents(page)
+
+	state.paintAIAgentActivity(page)
 }
 
 func (page *settingsPage) mcpAccessWarning(message string) {

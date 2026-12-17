@@ -494,15 +494,21 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsAssistant, ai.Redact, ai.RedactDesc)
 	tab = settingsTabNone
 
+	group(settingsMCP, ai.MCPHTTPTitle, ai.MCPHTTPTitle, "")
 	row(settingsMCP, ai.MCPEnable, ai.MCPEnableDesc)
-	group(settingsMCP, ai.MCPHTTPTitle, ai.MCPHTTPTitle, ai.MCPHTTPDescription)
+	group(settingsMCP, ai.MCPSecConnect, ai.MCPSecConnect, "")
+	// The two ways a client connects are the choice's options, and what they
+	// were called as sections still finds it.
+	rowSearch(settingsMCP, ai.MCPSecConnectVia, ai.MCPHTTPDescription+" "+ai.AgentsDescription, ai.MCPHTTPTitle+" "+ai.AgentsTitle+" stdio http mcp-serve")
+	group(settingsMCP, ai.MCPSecPermissions, ai.MCPSecPermissions, "")
 	row(settingsMCP, ai.MCPMode, ai.MCPModeDesc)
+	row(settingsMCP, ai.AgentMode, ai.AgentModeDesc)
+	group(settingsMCP, ai.MCPSecScope, ai.MCPSecScope, "")
+	row(settingsMCP, ai.AgentHosts, ai.AgentHostsNoneDesc)
+	group(settingsMCP, ai.MCPSecService, ai.MCPSecService, "")
 	row(settingsMCP, ai.MCPEndpoint, "")
 	row(settingsMCP, ai.MCPToken, ai.MCPTokenDesc)
-	row(settingsMCP, ai.AgentMode, ai.AgentModeDesc)
-	group(settingsMCP, ai.AgentsTitle, ai.AgentsTitle, ai.AgentsDescription)
-	row(settingsMCP, ai.AgentHosts, ai.AgentHostsNoneDesc)
-	row(settingsMCP, ai.AgentConfig, "")
+	// The section and its one row share a name: one result, the row.
 	row(settingsMCP, ai.AgentActivity, ai.AgentActivityNone)
 
 	rowSearch(settingsSecurity, m.AppLock.Protection, m.AppLock.SettingsDescription, "master password lock unlock 锁屏 主密码")

@@ -57,6 +57,8 @@ def step(c):
 # The server, its address and its token, as a person reads them off the page.
 for c in ['click "Settings"', 'settle 500', 'click "MCP"', 'settle 500',
           'click id:ai-settings/ai-set-mcp-enabled', 'settle 800',
+          # The address and the token are the HTTP service's details, below the fold.
+          'scroll 900 500 0 1400', 'settle 600',
           'expect state id:ai-settings/ai-set-mcp-copy-url enabled',
           'click id:ai-settings/ai-set-mcp-copy-url', 'settle 300']:
     step(c)
@@ -126,6 +128,7 @@ status, text, failed = pump(1500)
 check("a call is answered on the session", status == 200 and not failed, f"{status} {text[:100]}")
 check("read only offers no note editing", "note_edit" not in tools(), sorted(tools()))
 
+# Both access levels offer an "Allow all": the HTTP one is named alone.
 set_level('click "Allow all"', 'settle 500', 'click "Allow all operations"', 'settle 800')
 status, text, failed = pump(1500)  # the issue's own step: list_sessions after the change
 check("the session survives raising the level to full access", status == 200 and not failed, f"{status} {text[:100]}")

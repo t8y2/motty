@@ -267,6 +267,8 @@ type aiSettingsUI struct {
 	copied             aiCopyState
 	copyTarget         gfx.ID
 	mcpClient          aiMCPClient
+	mcpVia             mcpVia // which client configuration the MCP page shows
+	mcpPortError       bool   // the port last typed was refused
 	mcpPreviewLines    []string
 	agentClient        aiMCPClient
 	agentPreviewLines  []string
@@ -510,9 +512,11 @@ func (state *State) aiCommitMCPPort() {
 	cfg.mcpPortInput = newMCPPortInput("")
 	port, err := parseMCPFixedPort(value)
 	if err != nil {
-		cfg.notice = state.messages.AISettings.MCPPortInvalid
+		// Said beside the port, where it was typed, not at the page's top.
+		cfg.mcpPortError = true
 		return
 	}
+	cfg.mcpPortError = false
 	if port == state.ai.settings.mcpPort && state.ai.mcpError == "" {
 		return
 	}
