@@ -33,6 +33,10 @@ type newSSHHostDefaults struct {
 // change neither takes it out nor puts the default back.
 type sshOverrides struct {
 	forwardX11, agentForward, shareTabs, noHistory, autoRecord, idleKeepAlive bool
+	// forwardX11Value and agentForwardValue are the choices the user made for
+	// the two switches mosh and Eternal Terminal clear; a plain SSH form
+	// restores them instead of the default.
+	forwardX11Value, agentForwardValue bool
 }
 
 // sshDefaultIdleKeepAlive is the preset a saved default interval names. The
@@ -97,10 +101,14 @@ func (editor *hostEditor) restoreSSHForwardingDefaults() {
 	if defaults == nil {
 		return
 	}
-	if defaults.forwardX11 && !touched.forwardX11 {
+	if touched.forwardX11 {
+		editor.forwardX11 = touched.forwardX11Value
+	} else if defaults.forwardX11 {
 		editor.forwardX11 = true
 	}
-	if defaults.agentForward && !touched.agentForward {
+	if touched.agentForward {
+		editor.agentForward = touched.agentForwardValue
+	} else if defaults.agentForward {
 		editor.agentForward = true
 	}
 }

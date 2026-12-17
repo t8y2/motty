@@ -849,10 +849,12 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 	case state.clickHostAlgorithmPicker(id):
 	case id == hitDialogForwardX11:
 		editor.forwardX11, editor.sshOverrides.forwardX11 = !editor.forwardX11, true
+		editor.sshOverrides.forwardX11Value = editor.forwardX11
 	case id == hitDialogShareTabs:
 		editor.shareTabs, editor.sshOverrides.shareTabs = !editor.shareTabs, true
 	case id == hitDialogAgentForward:
 		editor.agentForward, editor.sshOverrides.agentForward = !editor.agentForward, true
+		editor.sshOverrides.agentForwardValue = editor.agentForward
 	case id == hitDialogInteractiveOnly:
 		editor.interactiveOnly = !editor.interactiveOnly
 	case id == hitDialogDeviceConsole:

@@ -220,6 +220,23 @@ func TestNewSSHHostDefaultsKeepUserOverrides(t *testing.T) {
 	if !editor.forwardX11 {
 		t.Fatal("Telnet round trip cleared X11 the user turned back on")
 	}
+
+	// The terminals that carry no forwarding clear the switches; the user's own
+	// choice comes back when the form returns to plain SSH.
+	editor.connection = connectionMosh
+	editor.applyConnection(connectionSSH)
+	editor.connection = connectionSSH
+	editor.applyConnection(connectionMosh)
+	if !editor.forwardX11 || !editor.agentForward {
+		t.Fatalf("Mosh round trip cleared the user's choices: x11=%v agent=%v", editor.forwardX11, editor.agentForward)
+	}
+	editor.connection = connectionET
+	editor.applyConnection(connectionSSH)
+	editor.connection = connectionSSH
+	editor.applyConnection(connectionET)
+	if !editor.forwardX11 || !editor.agentForward {
+		t.Fatalf("Eternal Terminal round trip cleared the user's choices: x11=%v agent=%v", editor.forwardX11, editor.agentForward)
+	}
 }
 
 // The default interval is saved as seconds, which a reload maps back to its
