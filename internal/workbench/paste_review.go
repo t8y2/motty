@@ -76,6 +76,34 @@ type pasteReviewUI struct {
 	code       components.CodeEditor
 	box        ui.Box
 	bounds     gfx.Rect
+
+	submitCommand bool // submit the command editor's text in the reviewed pane
+}
+
+func (state *State) sendWholePaste(session *Session, value string, submitCommand bool) bool {
+	if state.guardTerminalText(session, app.TextEvent{Kind: app.TextPaste, Text: value}) {
+		if state.modal == modalTerminalInput {
+			state.inputConfirmation.submitCommand = submitCommand
+		}
+		return true
+	}
+	return state.typedWithBroadcast(session, encodeWholePaste(value, session, submitCommand), !submitCommand)
+}
+
+func encodeWholePaste(value string, session *Session, submitCommand bool) []byte {
+	input := encodeTerminalPaste(value, session.term)
+	if !submitCommand {
+		return input
+	}
+	// Bracketed paste ends with the closing marker, so Enter follows it.
+	// An unwrapped trailing CR already submits the last line.
+	if len(input) == 0 || input[len(input)-1] != '\r' {
+		input = append(input, '\r')
+	}
+	if session.host.EnterCRLF {
+		input = append(input, '\n')
+	}
+	return input
 }
 
 // reviewTerminalPaste holds a multi-line paste for review and reports whether it
@@ -290,17 +318,12 @@ func (state *State) confirmPasteWhole() {
 		state.finishStalePasteReview()
 		return
 	}
-	payload := state.pasteReviewText()
-	if payload == "" || state.pasteReviewComposing() {
+	if !state.pasteReviewCanSend() {
 		return
 	}
+	payload, submitCommand := state.pasteReviewText(), state.pasteReview.submitCommand
 	state.closeModal()
-	// The preview may have been edited down to one line with a smart character;
-	// the guard sees the text that is actually about to be sent.
-	if state.guardTerminalText(session, app.TextEvent{Kind: app.TextPaste, Text: payload}) {
-		return
-	}
-	if !state.typed(session, encodeTerminalPaste(payload, session.term)) {
+	if !state.sendWholePaste(session, payload, submitCommand) {
 		state.status = state.messages.PasteReview.Stopped
 	}
 }
@@ -311,12 +334,12 @@ func (state *State) confirmPasteLines() {
 		state.finishStalePasteReview()
 		return
 	}
-	value := state.pasteReviewText()
-	if value == "" || state.pasteReviewComposing() {
+	if !state.pasteReviewCanSend() {
 		return
 	}
+	value, submitCommand := state.pasteReviewText(), state.pasteReview.submitCommand
 	state.closeModal()
-	state.startPasteQueue(session, splitPasteLines(value), true, time.Duration(state.pasteLineDelayMS)*time.Millisecond)
+	state.startPasteQueue(session, splitPasteLines(value), true, time.Duration(state.pasteLineDelayMS)*time.Millisecond, submitCommand)
 }
 
 func (state *State) finishStalePasteReview() {

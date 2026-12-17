@@ -612,7 +612,7 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 			if runtime.GOOS == "linux" {
 				if state.options.PrimarySelection != nil {
 					if value, err := state.options.PrimarySelection(); err == nil {
-						state.pasteTerminalText(session, value)
+						state.pasteTerminalText(session, value, false)
 					}
 				}
 			} else {

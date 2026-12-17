@@ -70,6 +70,7 @@ type Messages struct {
 	Themes         ThemeMessages
 	AppLock        AppLockMessages
 	RemoteLogs     RemoteLogMessages
+	CommandEditor  CommandEditorMessages
 	Mux            MuxMessages
 	HostsPanel     HostsPanelMessages
 	ActionFeedback ActionFeedbackMessages

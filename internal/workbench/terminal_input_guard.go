@@ -37,17 +37,18 @@ type terminalInputGuard struct {
 }
 
 type terminalInputConfirmation struct {
-	sessionID  uint32
-	owner      *terminal
-	token      string
-	epoch      uint64
-	version    uint64
-	event      app.TextEvent
-	fixed      string
-	detail     string
-	smartQuote rune
-	locale     string
-	error      string
+	sessionID     uint32
+	owner         *terminal
+	token         string
+	epoch         uint64
+	version       uint64
+	event         app.TextEvent
+	submitCommand bool
+	fixed         string
+	detail        string
+	smartQuote    rune
+	locale        string
+	error         string
 }
 
 func (g *terminalInputGuard) start() {
@@ -323,7 +324,7 @@ func (state *State) clickTerminalInput(id gfx.ID) bool {
 	}
 	input := []byte(value)
 	if ask.event.Kind == app.TextPaste {
-		input = term.EncodePaste(value, t.screen.Modes().BracketedPaste)
+		input = encodeWholePaste(value, session, ask.submitCommand)
 	}
 	if !t.sendInput(input, false, true) {
 		state.retryInputChoice(ask)

@@ -41,6 +41,8 @@ type savedState struct {
 	// Local Terminal row once the user has opened it there.
 	LocalShellsExpanded bool `json:"local_shells_expanded,omitempty"`
 
+	CommandEditorHistory map[string][]commandEditorEntry `json:"command_editor_history_by_host,omitempty"`
+
 	MonitorPanels              []monitoring.Panel      `json:"monitor_panels,omitempty"`
 	MonitorActive              string                  `json:"monitor_active,omitempty"`
 	Version                    int                     `json:"version"`
@@ -730,6 +732,7 @@ func (state *State) snapshot() savedState {
 		TerminalFontFallbacks:      slices.Clone(state.fonts.fallbacks),
 		TerminalFind:               state.terminalFindPrefs,
 		TerminalFindHistory:        slices.Clone(state.terminalFindHistory),
+		CommandEditorHistory:       maps.Clone(state.commandEditorHistory),
 		TerminalScrollback:         state.terminalScrollback,
 		WorkspaceMaxPanes:          state.workspaceMaxPanes,
 		TerminalCursor:             state.terminalCursorStyle.String(),
@@ -1357,6 +1360,7 @@ func (state *State) restoreLocal(saved savedState) {
 	state.restoreSFTPLocalFavorites(saved.SFTPLocalBookmarks)
 	state.terminalFindPrefs = saved.TerminalFind.normalized()
 	state.terminalFindHistory = cleanFindHistory(saved.TerminalFindHistory)
+	state.commandEditorHistory = cleanCommandEditorHistory(saved.CommandEditorHistory)
 	state.localShell = saved.LocalShell
 	state.localStartupCommands = cleanLocalStartupCommands(saved.LocalStartupCommands)
 	state.localShellArgs = cleanLocalShellArgs(saved.LocalShellArgs)

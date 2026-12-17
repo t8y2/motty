@@ -112,6 +112,7 @@ var EnglishMessages = Messages{
 		Error:                "Verification failed. Try again.",
 	},
 	RemoteLogs:     remoteLogsEnglish,
+	CommandEditor:  englishCommandEditor,
 	Mux:            muxEnglish,
 	HostsPanel:     hostsPanelEnglish,
 	ActionFeedback: englishActionFeedback,
