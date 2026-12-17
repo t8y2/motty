@@ -3248,7 +3248,15 @@ func (state *State) typedQuery() string {
 // [user@]host[:port]. Text that is neither shows a warning and
 // connects nowhere.
 func (state *State) connectTyped() {
-	query := state.typedQuery()
+	state.connectQuery(state.typedQuery(), state.hostSearchType, state.matchesSearchScope)
+}
+
+// connectQuery connects to what a search box holds for a host list narrowed by
+// kind and scope: a saved host named exactly by its label or address, or else a
+// target the text spells out (see parseConnection). Text that is neither shows
+// a warning and connects nowhere. The hosts page and the session manager share
+// it so their search boxes open a typed target the same way.
+func (state *State) connectQuery(query string, kind hostConnectionType, scope func(Host) bool) {
 	if query == "" {
 		return
 	}
@@ -3256,7 +3264,7 @@ func (state *State) connectTyped() {
 	hiddenMatch := false
 	for _, host := range state.hosts {
 		if strings.EqualFold(host.Label, query) || strings.EqualFold(host.Address, query) {
-			if state.hostSearchType != connectionAll && !state.matchesSearchScope(host) {
+			if kind != connectionAll && !scope(host) {
 				hiddenMatch = true
 				continue
 			}
@@ -3283,9 +3291,9 @@ func (state *State) connectTyped() {
 		state.showActionWarning(state.messages.Connect, state.messages.ActionFeedback.InvalidConnection)
 		return
 	}
-	if state.hostSearchType != connectionAll && !parsed.explicitProtocol {
+	if kind != connectionAll && !parsed.explicitProtocol {
 		parsed.quickConnect = false
-		if protocol, terminal, ok := state.hostSearchType.quickConnectTarget(); ok {
+		if protocol, terminal, ok := kind.quickConnectTarget(); ok {
 			parsed.protocol = protocol
 			parsed.terminal = terminal
 			parsed.explicitProtocol = true
@@ -3294,7 +3302,7 @@ func (state *State) connectTyped() {
 			}
 			parsed.quickConnect = true
 		}
-		state.connectParsedInScope(parsed, state.matchesSearchScope, false)
+		state.connectParsedInScope(parsed, scope, false)
 		return
 	}
 	parsed.quickConnect = true
