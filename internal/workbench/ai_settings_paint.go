@@ -366,27 +366,40 @@ func (state *State) paintAIDefaultModelCard(page *settingsPage) {
 func (state *State) paintAISettings(page *settingsPage) {
 	state.paintAISettingsHead(page)
 	page.groups(func() {
-		state.paintAIDefaultModelCard(page)
-		state.paintAIProviders(page)
-		state.paintAICLIAuth(page)
-		state.paintAIModels(page)
-		state.paintAIBehaviour(page)
-		m, cfg := state.messages.AISettings, &state.ai.cfg
-		page.group(m.Instructions, func() {
-			ui.Column().Pad(18).Gap(10).Children(func() {
-				ui.Wrap(m.InstructionsDesc).FontSize(metrics.FontSizeS).LineHeight(18).Color(state.pal.muted)
-				ui.TextArea(&cfg.instructions, m.Instructions, m.InstructionsPH, ui.WithID(hitAIInstructions)).FillWidth().Height(144)
-				ui.Row().Children(func() {
-					count := utf8.RuneCountInString(cfg.instructions)
-					overLimit := count > agent.MaxInstructionRunes
-					color := state.pal.muted
-					if overLimit {
-						color = state.pal.danger
-					}
-					ui.Text(fmt.Sprintf("%d / %d", count, agent.MaxInstructionRunes)).FontSize(metrics.FontSizeS).Color(color)
-					ui.Spacer()
-					page.button(hitAISaveInstructions, m.FormSave, aiButtonPrimary, overLimit || cfg.instructions == state.ai.settings.instructions)
-				})
+		switch state.settingsSubTab() {
+		case settingsTabAIBehavior:
+			state.paintAIBehaviour(page)
+			state.paintAIInstructions(page)
+			state.paintAIHistory(page)
+		case settingsTabAISafety:
+			state.paintAISafety(page)
+		default:
+			state.paintAIDefaultModelCard(page)
+			state.paintAIProviders(page)
+			state.paintAICLIAuth(page)
+			state.paintAIModels(page)
+		}
+	})
+}
+
+// paintAIInstructions is the group of the user's own instructions to the
+// assistant.
+func (state *State) paintAIInstructions(page *settingsPage) {
+	m, cfg := state.messages.AISettings, &state.ai.cfg
+	page.group(m.Instructions, func() {
+		ui.Column().Pad(18).Gap(10).Children(func() {
+			ui.Wrap(m.InstructionsDesc).FontSize(metrics.FontSizeS).LineHeight(18).Color(state.pal.muted)
+			ui.TextArea(&cfg.instructions, m.Instructions, m.InstructionsPH, ui.WithID(hitAIInstructions)).FillWidth().Height(144)
+			ui.Row().Children(func() {
+				count := utf8.RuneCountInString(cfg.instructions)
+				overLimit := count > agent.MaxInstructionRunes
+				color := state.pal.muted
+				if overLimit {
+					color = state.pal.danger
+				}
+				ui.Text(fmt.Sprintf("%d / %d", count, agent.MaxInstructionRunes)).FontSize(metrics.FontSizeS).Color(color)
+				ui.Spacer()
+				page.button(hitAISaveInstructions, m.FormSave, aiButtonPrimary, overLimit || cfg.instructions == state.ai.settings.instructions)
 			})
 		})
 	})
@@ -929,9 +942,27 @@ func (state *State) declareAIMCPPortField() ui.Box {
 }
 
 func (state *State) paintAIBehaviour(page *settingsPage) {
+	m := state.messages.AISettings
+	settings := &state.ai.settings
+	page.group(state.messages.SettingsSecChat, func() {
+		lines := settings.contextLines
+		settingsChoiceRow(page, m.ContextLines, m.ContextLinesDesc, &lines, aiContextChoices[:], state.aiContextLabel,
+			func() { state.aiPut("ai.context_lines", strconv.Itoa(lines)) }, nil)
+		text := settings.maxTextBytes >> 20
+		settingsChoiceRow(page, m.AttachmentTextLimit, m.AttachmentTextLimitDesc, &text, aiTextLimitChoices[:], aiTextLimitLabel,
+			func() { state.aiPut("ai.attachment_text_mib", strconv.Itoa(text)) }, nil)
+		// The send key is a plain select over the two keys: it changes how the
+		// message box reads Enter, not what the assistant does.
+		sendKey := settings.sendKey
+		settingsSelectRow(page, m.SendKey, "", &sendKey, settingsAISendKeyChoices[:], state.settingsAISendKeyLabel, nil,
+			func() { state.aiPut("ai.send_key", sendKey.String()) })
+	})
+}
+
+// paintAIHistory is the group of the saved conversations.
+func (state *State) paintAIHistory(page *settingsPage) {
 	pal, m := state.pal, state.messages.AISettings
 	settings := &state.ai.settings
-
 	description, color := m.ClearHistoryDesc, pal.muted
 	switch {
 	case state.ai.run != nil:
@@ -939,7 +970,20 @@ func (state *State) paintAIBehaviour(page *settingsPage) {
 	case state.ai.cfg.clearedDone:
 		description, color = m.ClearHistoryDone, pal.success
 	}
-	page.group(m.BehaviourTitle, func() {
+	page.group(state.messages.SettingsSecHistory, func() {
+		page.aiFrameFor(hitAISetHistory, settingsRowHeight, m.History, m.HistoryDesc, pal.muted, func() { page.switchSlot(hitAISetHistory, settings.keepHistory, false, m.History) })
+		page.aiFrame(settingsRowHeight, m.ClearHistory, description, color, func() {
+			page.button(hitAISetClearHistory, m.ClearHistory, aiButtonDanger, state.ai.run != nil)
+		})
+	})
+}
+
+// paintAISafety is AI › Permissions & safety: what the assistant may run on
+// its own, and what it is not shown.
+func (state *State) paintAISafety(page *settingsPage) {
+	pal, m := state.pal, state.messages.AISettings
+	settings := &state.ai.settings
+	page.group(state.messages.SettingsSecRun, func() {
 		risk := settings.autoUpTo
 		settingsChoiceRow(page, m.AutoRun, m.AutoRunDesc, &risk, aiRiskChoices[:], state.aiRiskLabel,
 			func() { state.aiPut("ai.auto_up_to", aiRiskSetting(risk)) }, nil)
@@ -951,23 +995,10 @@ func (state *State) paintAIBehaviour(page *settingsPage) {
 				page.button(hitAISetStepsPlus, "+", aiButtonOutline, steps >= aiStepsMax)
 			})
 		})
-		lines := settings.contextLines
 		state.paintAITargetLimit(page)
-		settingsChoiceRow(page, m.ContextLines, m.ContextLinesDesc, &lines, aiContextChoices[:], state.aiContextLabel,
-			func() { state.aiPut("ai.context_lines", strconv.Itoa(lines)) }, nil)
-		text := settings.maxTextBytes >> 20
-		settingsChoiceRow(page, m.AttachmentTextLimit, m.AttachmentTextLimitDesc, &text, aiTextLimitChoices[:], aiTextLimitLabel,
-			func() { state.aiPut("ai.attachment_text_mib", strconv.Itoa(text)) }, nil)
-		// The send key is a plain select over the two keys: it changes how the
-		// message box reads Enter, not what the assistant does.
-		sendKey := settings.sendKey
-		settingsSelectRow(page, m.SendKey, "", &sendKey, settingsAISendKeyChoices[:], state.settingsAISendKeyLabel, nil,
-			func() { state.aiPut("ai.send_key", sendKey.String()) })
+	})
+	page.group(state.messages.SettingsSecPrivacy, func() {
 		page.aiFrameFor(hitAISetRedact, settingsRowHeight, m.Redact, m.RedactDesc, pal.muted, func() { page.switchSlot(hitAISetRedact, settings.redact, false, m.Redact) })
-		page.aiFrameFor(hitAISetHistory, settingsRowHeight, m.History, m.HistoryDesc, pal.muted, func() { page.switchSlot(hitAISetHistory, settings.keepHistory, false, m.History) })
-		page.aiFrame(settingsRowHeight, m.ClearHistory, description, color, func() {
-			page.button(hitAISetClearHistory, m.ClearHistory, aiButtonDanger, state.ai.run != nil)
-		})
 	})
 }
 

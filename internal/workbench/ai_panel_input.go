@@ -887,6 +887,7 @@ func (state *State) declareAIModelMenu(anchor ui.Box) {
 // closing the assistant first.
 func (state *State) openAIModelSettings() {
 	state.openSettingsCategory(settingsAssistant)
+	state.selectSettingsTab(settingsTabAIProviders)
 }
 
 // declareAIAutoScopeMenu declares the approval chip's menu, above it: the scopes

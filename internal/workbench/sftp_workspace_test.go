@@ -1769,7 +1769,7 @@ func TestSFTPPinnedTabDefaultVisibilitySetting(t *testing.T) {
 	// Restore defaults in Files settings returns the hidden-by-default state.
 	state.openSFTPWindow(source)
 	state.sftpPinnedTab = true
-	state.restoreSettingsDefaults(settingsFiles)
+	state.restoreSettingsDefaults(settingsFiles, settingsTabNone)
 	if state.sftpPinnedTab {
 		t.Fatal("restoreSettingsDefaults(settingsFiles) did not reset sftpPinnedTab")
 	}
