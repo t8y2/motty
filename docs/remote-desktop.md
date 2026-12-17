@@ -403,9 +403,11 @@ this computer, and files in both directions (CLIPRDR, see "Copying a picture to
 the server", "Copying files to the server" and "Copying files from the server"), per host, off
 by default. Audio output over rdpsnd — the static channel, or the
 AUDIO_PLAYBACK_DVC dynamic channel that Windows 11 opens: the server's 16-bit
-PCM, mono or stereo, played on this computer's default output device. The
-compressed formats Windows also offers (ADPCM and others) are declined, so the
-server sends PCM; the lossy dynamic channel is refused. Audio is on by default
+PCM, mono or stereo, played on this computer's default output device. An xrdp
+built with lame also offers MP3 at the rate of that PCM, which the client
+accepts in stereo and decodes, a tenth of the bandwidth for music. The
+compressed formats Windows offers (ADPCM and others) are declined, so Windows
+sends PCM; the lossy dynamic channel is refused. Audio is on by default
 for every RDP connection; the host's **Play remote audio** switch turns it off,
 in which case the client asks the server for no audio channel at all and this
 computer opens no output device. The system's own output volume and mute decide
@@ -415,7 +417,9 @@ channel data for at most the sound buffer, a fifth of a second. Microphone
 input is redirected over the `AUDIO_INPUT` dynamic virtual channel (MS-RDPEAI,
 16-bit PCM mono or stereo): it is off by default per host, and the host's
 **Forward local microphone** switch turns it on, opening the computer's default
-input device only when a remote application starts recording. Suppress Output while the tab is hidden. The initial desktop matches
+input device only when a remote application starts recording. The client reports this computer's time zone, which a server whose
+"Allow time zone redirection" policy is on uses for the session's clock; in the browser it is the browser's time zone, not the relay's.
+Suppress Output while the tab is hidden. The initial desktop matches
 the pane at the host's remote scaling (1600x900 only when the caller supplies
 no size). A server with the RDPEDISP display-control channel follows the pane
 in Fit mode, including fullscreen transitions; otherwise the picture is scaled.

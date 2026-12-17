@@ -3,10 +3,11 @@
 // "rdpsnd" static virtual channel or the AUDIO_PLAYBACK_DVC dynamic virtual
 // channel (Windows 11 opens the latter).
 //
-// Only uncompressed PCM is negotiated. The server is sent the one format the
-// caller can play, and a compressed format it offers is left unused; PCM keeps
-// the client free of codecs and of the per-format state they need. ADPCM and
-// the other compressed formats are not implemented.
+// The server is sent the one PCM format the caller can play, followed by MP3
+// (WAVE_FORMAT_MPEGLAYER3) when the server offers it at that format's rate in
+// stereo, as xrdp built with lame does; MP3 waves are decoded to that PCM
+// (mp3.go). ADPCM and the other compressed formats Windows offers are not
+// implemented and are left unused.
 //
 // ProcessPDU runs on the connection's receive goroutine and never waits for the
 // sound device: the output blocks while it holds enough sound to play, and a
