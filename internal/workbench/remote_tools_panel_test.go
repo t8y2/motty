@@ -63,6 +63,7 @@ func TestRemoteToolsDefaultSeparateWindowAndLegacyConfig(t *testing.T) {
 		}
 		state.setModuleWindowMode(moduleProcesses, moduleModeMain)
 		state.setPanelEdge(sidePanelProcesses, components.DockRight)
+		state.remotePanelWidth[remotePanelSlot(sidePanelProcesses)] = 640
 		state.save()
 
 		reloaded := newTestState(t, Options{
@@ -78,6 +79,9 @@ func TestRemoteToolsDefaultSeparateWindowAndLegacyConfig(t *testing.T) {
 		}
 		if reloaded.panelEdge(sidePanelProcesses) != components.DockRight {
 			t.Fatalf("reloaded processes panel edge = %v, want DockRight", reloaded.panelEdge(sidePanelProcesses))
+		}
+		if reloaded.remotePanelWidth[remotePanelSlot(sidePanelProcesses)] != 640 {
+			t.Fatalf("reloaded processes panel width = %v, want 640", reloaded.remotePanelWidth[remotePanelSlot(sidePanelProcesses)])
 		}
 		if reloaded.panelEdge(sidePanelContainers) != components.DockBottom {
 			t.Fatalf("default containers panel edge = %v, want DockBottom", reloaded.panelEdge(sidePanelContainers))
@@ -260,7 +264,8 @@ func TestRemoteToolsSidePanelBidirectionalDockDragAndToggle(t *testing.T) {
 			t.Fatalf("dropping chip on Left edge should dock Processes to Left (inMainPanel=%v edge=%v)", w.inMainPanel, state.panelEdge(sidePanelProcesses))
 		}
 
-		// 7. Right-click header menu -> Pop out works; then dock back and click toolbar icon again -> toggles closed (matching Monitor!).
+		// 7. Right-click header menu -> Pop out works; then dock back: explicit open keeps panel open,
+		// while clicking the toolbar button toggles docked panel closed (matching Monitor!).
 		state.panelDockMenu = panelDockMenu{open: true, panel: sidePanelProcesses}
 		state.choosePanelDockMenu(hitPanelDockPopOut)
 		if w.inMainPanel {
@@ -271,6 +276,10 @@ func TestRemoteToolsSidePanelBidirectionalDockDragAndToggle(t *testing.T) {
 			t.Fatal("expected Processes docked back")
 		}
 		state.openProcessToolsWindow(source)
+		if w.closed || !w.inMainPanel {
+			t.Fatal("explicit openProcessToolsWindow (context menu / command palette) must keep docked panel open")
+		}
+		state.click(hitProcessToolsOpen, true)
 		if !w.closed || len(state.remoteWindows) != 0 {
 			t.Fatal("re-clicking Processes toolbar button while docked must toggle panel closed (matching Monitor)")
 		}
@@ -610,11 +619,14 @@ func TestRemoteToolsSidePanelReviewRegressions(t *testing.T) {
 			t.Fatal("State.Scroll over docked panel header must be handled")
 		}
 
-		// P2-1: auto.open on Processes must not shadow modal on Containers.
+		// P2-1 & Pullfrog: auto.open on Processes must not shadow modal on Containers in either helper.
 		procWin.ui.remote.auto.open = true
 		contWin.ui.remote.diskUsage.open = true
 		if got := state.dockedRemoteToolWithModal(); got != contWin {
 			t.Fatalf("dockedRemoteToolWithModal = %v, want contWin (auto.open must not shadow sibling modal)", got)
+		}
+		if got := state.dockedRemoteToolWithOverlay(); got != contWin {
+			t.Fatalf("dockedRemoteToolWithOverlay = %v, want contWin (modal must take priority over sibling popup)", got)
 		}
 
 		// P1-1: Disk usage prune phrase field gets hitRemoteDiskPrunePhrase and lets Ctrl+V/Ctrl+A through to ui.Field.
@@ -627,17 +639,38 @@ func TestRemoteToolsSidePanelReviewRegressions(t *testing.T) {
 		contWin.ui.remote.diskUsage.open = false
 		procWin.ui.remote.auto.open = false
 
-		// P2-4: Clicking Containers toolbar button while on Images sub-tab toggles docked Containers closed immediately.
+		// P2-4 & Pullfrog: Explicit open keeps docked Containers open, while clicking Containers toolbar button
+		// even on non-default Images sub-tab toggles docked Containers closed immediately.
 		contWin.ui.remote.tab = remoteImages
-		state.openContainerToolsWindow(source)
+		state.click(hitContainerToolsOpenOnly, true)
+		if contWin.closed || !contWin.inMainPanel {
+			t.Fatal("explicit command-palette open must not close already-docked Containers panel")
+		}
+		state.click(hitContainerToolsOpen, true)
 		if !contWin.closed {
 			t.Fatal("re-clicking Containers toolbar button on non-default Images tab must toggle docked panel closed")
 		}
 
+		// Pullfrog P1: Ctrl/Cmd+W while focus is inside docked Processes panel closes ONLY that panel,
+		// leaving the underlying SSH session open and returning focus to the terminal.
+		closeChord := state.shortcuts.chords.Chord(shortcutCloseTab)
+		if res := state.Shortcut(gfx.KeyEvent{Text: string(closeChord.Char), Modifiers: closeChord.Modifiers, Target: hitRemoteSearch}); !res.Handled {
+			t.Fatal("Ctrl/Cmd+W on focused docked panel must be handled")
+		}
+		if !procWin.closed {
+			t.Fatal("Ctrl/Cmd+W on focused docked panel must close that panel")
+		}
+		if len(state.sessions) == 0 || state.sessions[0].ID != source.ID {
+			t.Fatal("Ctrl/Cmd+W on focused docked panel must NOT close the underlying SSH terminal session")
+		}
+
 		// P2-3: Disposing a docked panel cancels active panelDockDrag & panelDockMenu.
+		state.openProcessToolsWindow(source)
+		procWinDrag := state.remoteWindows[len(state.remoteWindows)-1]
+		state.dockRemoteToolToPanel(procWinDrag, nil)
 		state.panelDockDrag = panelDockDrag{pressed: true, active: true, panel: sidePanelProcesses}
 		state.panelDockMenu = panelDockMenu{open: true, panel: sidePanelProcesses}
-		procWin.dispose()
+		procWinDrag.dispose()
 		if state.panelDockDrag.pressed || state.panelDockMenu.open {
 			t.Fatal("disposing docked panel must cancel active panelDockDrag and close panelDockMenu")
 		}

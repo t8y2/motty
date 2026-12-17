@@ -428,6 +428,7 @@ func (state *State) windowDockPlan(size gfx.Size) dockPlan {
 type savedPanelDock struct {
 	Edge        string  `json:"edge,omitempty"`
 	Height      float32 `json:"height,omitempty"`
+	Width       float32 `json:"width,omitempty"`
 	Stack       string  `json:"stack,omitempty"`
 	StackTop    bool    `json:"stack_top,omitempty"`
 	StackShare  float32 `json:"stack_share,omitempty"`
@@ -489,6 +490,9 @@ func (state *State) savedPanelDocks() *savedPanelDocks {
 			out.StackShare = dock.share
 			out.StackAnchor = dock.anchor
 		}
+		if panel == sidePanelProcesses || panel == sidePanelContainers {
+			out.Width = state.remotePanelWidth[remotePanelSlot(panel)]
+		}
 	}
 	return &docks
 }
@@ -513,6 +517,9 @@ func (state *State) restorePanelDocks(saved *savedPanelDocks) {
 			}
 		}
 		state.panelDocks[panel] = dock
+		if panel == sidePanelProcesses || panel == sidePanelContainers {
+			state.remotePanelWidth[remotePanelSlot(panel)] = max(in.Width, 0)
+		}
 	}
 	for panel := sidePanel(0); panel < sidePanelCount; panel++ {
 		dock := &state.panelDocks[panel]

@@ -101,6 +101,17 @@ func (w *remoteToolsWindow) openStandaloneWindow(drop *gfx.Point) error {
 	return nil
 }
 
+func (state *State) toggleVisibleDockedRemoteTool(session *Session, mode remoteToolsMode) bool {
+	if state == nil || session == nil || session.conn == nil || state.activeSection != sectionTerminal {
+		return false
+	}
+	if w := state.activeDockedRemoteTool(mode); w != nil && w.connection == session.conn {
+		w.dispose()
+		return true
+	}
+	return false
+}
+
 func (state *State) openRemoteToolsWindowTab(session *Session, tab remoteTab, switchTab bool) {
 	mode := remoteModeForTab(tab)
 	owners := []*State{state}
@@ -114,14 +125,7 @@ func (state *State) openRemoteToolsWindowTab(session *Session, tab remoteTab, sw
 			if !window.closed && window.connection == session.conn && window.mode == mode {
 				window.bind(state, session)
 				if window.inMainPanel {
-					if state.activeSection == sectionTerminal && state.activeDockedRemoteTool(mode) == window {
-						// Match Monitor panel behavior: clicking the toolbar
-						// button again toggles the docked panel closed regardless
-						// of which sub-tab is currently shown.
-						window.dispose()
-						return
-					}
-					if switchTab && mode == remoteModeContainers {
+					if switchTab && mode == remoteModeContainers && window.ui.remote.tab != tab {
 						window.ui.remote.tab = tab
 						window.ui.remote.selected = ""
 						clear(window.ui.remote.checkedKeys)
