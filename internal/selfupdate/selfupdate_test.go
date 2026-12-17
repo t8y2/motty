@@ -357,12 +357,6 @@ func TestSignaturesAreReadFromTheSystemsOwnReports(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if status, identity := parseSignature("Valid\r\nCN=Someone, O=Motty\r\n"); status != "Valid" || identity.Subject != "CN=Someone, O=Motty" {
-		t.Errorf("powershell: %q %+v", status, identity)
-	}
-	if status, identity := parseSignature("NotSigned\r\n"); status != "NotSigned" || identity.Subject != "" {
-		t.Errorf("unsigned: %q %+v", status, identity)
-	}
 }
 
 func TestAJobSurvivesItsCommandLine(t *testing.T) {

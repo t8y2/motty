@@ -470,10 +470,15 @@ func TestRegisterFailsWhenNothingListensOnTheDisplay(t *testing.T) {
 
 type fakeBuiltin struct {
 	display Display
+	owns    func(Display) bool
 	served  chan Setup
 }
 
 func (b *fakeBuiltin) Display() Display { return b.display }
+
+func (b *fakeBuiltin) Owns(display Display) bool {
+	return b.owns != nil && b.owns(display)
+}
 
 func (b *fakeBuiltin) Serve(setup []byte, conn io.ReadWriteCloser) {
 	parsed, err := ReadSetup(bytes.NewReader(setup))
@@ -598,5 +603,41 @@ func TestReachableDefaultDisplayWinsOverBuiltin(t *testing.T) {
 	// An explicit DISPLAY is the user's choice and does not fall back.
 	if _, err := hub.Register(Environ{Display: missing, GOOS: "darwin", ExplicitDisplay: true}); err == nil {
 		t.Fatal("explicit unreachable display fell back to builtin")
+	}
+}
+
+func TestOwnedTCPDisplayKeepsTheInProcessPath(t *testing.T) {
+	p := sshPair(t)
+	hub := startHub(t, p)
+	builtin := &fakeBuiltin{
+		display: Display{Number: 0},
+		owns:    func(d Display) bool { return d.Network == "tcp" && d.Host == "127.0.0.1" && d.Number == 0 },
+		served:  make(chan Setup, 1),
+	}
+	hub.SetBuiltin(builtin)
+	// Even an explicit DISPLAY naming the built-in listener stays in process:
+	// connecting to the listener would only ask this same process for its
+	// own permission.
+	grant, err := hub.Register(Environ{Display: "127.0.0.1:0", GOOS: "windows", ExplicitDisplay: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !grant.internal {
+		t.Fatal("owned display did not take the in-process path")
+	}
+	channel, _, err := p.server.OpenChannel("x11", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer channel.Close()
+	fake, _ := hexDecode(grant.Cookie())
+	channel.Write(Setup{Order: 'l', Major: 11, AuthName: cookieProtocol, AuthData: fake}.Marshal())
+	select {
+	case got := <-builtin.served:
+		if got.AuthName != "" || len(got.AuthData) != 0 {
+			t.Fatalf("builtin received auth %q/%d bytes", got.AuthName, len(got.AuthData))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("builtin server did not receive the channel")
 	}
 }

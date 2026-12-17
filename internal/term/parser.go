@@ -365,6 +365,7 @@ func (t *Terminal) control(b byte) {
 		t.tabForward(1)
 		t.scr.lines[t.cy].recordTab(start, t.cx)
 	case 0x0A, 0x0B, 0x0C: // LF, VT, FF
+		t.emitOutputLine()
 		t.pend = false
 		t.index()
 		if t.modes.Newline {

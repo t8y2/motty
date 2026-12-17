@@ -93,50 +93,31 @@ func verifyMac(ctx context.Context, app string, want Identity) error {
 	return nil
 }
 
-// powershellSignature prints a program's Authenticode status and signer.
-const powershellSignature = `$s = Get-AuthenticodeSignature -LiteralPath $env:MOTTY_VERIFY; Write-Output $s.Status; if ($s.SignerCertificate) { Write-Output $s.SignerCertificate.Subject }`
+// Tests can exercise Windows update policy on any host.
+var windowsSignature = authenticodeSubject
 
-// parseSignature reads what powershellSignature printed.
-func parseSignature(output string) (status string, identity Identity) {
-	lines := strings.Split(strings.ReplaceAll(output, "\r", ""), "\n")
-	if len(lines) > 0 {
-		status = strings.TrimSpace(lines[0])
-	}
-	if len(lines) > 1 {
-		identity.Subject = strings.TrimSpace(lines[1])
-	}
-	return status, identity
-}
-
-func windowsSignature(ctx context.Context, path string) (string, Identity, error) {
-	output, err := run(ctx, []string{"MOTTY_VERIFY=" + path}, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", powershellSignature)
-	if err != nil {
-		return "", Identity{}, fmt.Errorf("selfupdate: reading a signature: %s", firstLine(output))
-	}
-	status, identity := parseSignature(output)
-	return status, identity, nil
-}
-
-// windowsIdentity is who signed the program at path, if its signature is valid.
 func windowsIdentity(ctx context.Context, path string) (Identity, error) {
-	status, identity, err := windowsSignature(ctx, path)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return Identity{}, err
 	}
-	if status != "Valid" || identity.Subject == "" {
-		return Identity{}, ErrUnsigned
+	subject, err := windowsSignature(path)
+	if err != nil {
+		return Identity{}, fmt.Errorf("selfupdate: checking Authenticode for %q: %w", path, err)
 	}
-	return identity, nil
+	if err := ctx.Err(); err != nil {
+		return Identity{}, err
+	}
+	if strings.TrimSpace(subject) == "" {
+		return Identity{}, errors.New("selfupdate: missing Authenticode signer subject")
+	}
+	return Identity{Subject: subject}, nil
 }
 
 // verifyWindows holds the replacement program or installer to the running signer.
 func verifyWindows(ctx context.Context, candidate string, want Identity) error {
-	status, got, err := windowsSignature(ctx, candidate)
+	got, err := windowsIdentity(ctx, candidate)
 	if err != nil {
-		return err
-	}
-	if status != "Valid" || got.Subject == "" {
-		return fmt.Errorf("selfupdate: the replacement's signature is not valid (%s)", status)
+		return fmt.Errorf("selfupdate: the replacement's signature is not valid: %w", err)
 	}
 	if got.Subject != want.Subject {
 		return fmt.Errorf("selfupdate: the replacement is signed by %q, not %q", got.Subject, want.Subject)

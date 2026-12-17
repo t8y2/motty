@@ -745,6 +745,8 @@ const (
 	modalQuitKeepWindows
 	modalSessionLink
 	modalAutofillRule
+	modalTriggerRule
+	modalTriggerAlert
 	modalAutofillConfirm
 	modalHistory
 	modalUpdate
@@ -770,6 +772,7 @@ const (
 	modalAppLock
 	modalRecordingPlayback
 	modalCopyCredentialConfirm
+	modalX11Access
 )
 
 // tone colors a session's headline.
@@ -1212,6 +1215,8 @@ func (state *State) Wake() {
 	defer func() { state.pumpOpen = false }()
 	defer state.syncTerminalFocus()
 	state.drainAppLockResults()
+	state.drainTriggerCommands()
+	state.showNextTriggerAlert()
 	if state.appAccessBlocked() {
 		// Keep connected programs moving while their screens are concealed. The
 		// regular pump bounds its backlog and suppresses interactive effects
@@ -1944,6 +1949,13 @@ func (state *State) showNextPrompt() {
 		state.update.notes.dragging = false
 		state.modal = modalUpdate
 	}
+	if state.modal == modalNone && state.x11Access.current == nil {
+		if ask := state.nextX11AccessAsk(); ask != nil {
+			state.x11Access.current = ask
+			state.x11Access.remember = true
+			state.modal = modalX11Access
+		}
+	}
 }
 
 func (state *State) closeModal() {
@@ -1957,7 +1969,7 @@ func (state *State) closeModal() {
 	}
 	returnToPicker := state.commandPalette.returnToPicker &&
 		(state.modal == modalSnippetDelete || state.modal == modalSnippetMoveGroup || state.modal == modalSnippetGroupRename || state.modal == modalSnippetGroupDelete)
-	returnToRules := state.ruleManager.returning && (state.modal == modalHighlightRule || state.modal == modalAutofillRule || state.modal == modalDeleteRule)
+	returnToRules := state.ruleManager.returning && (state.modal == modalHighlightRule || state.modal == modalAutofillRule || state.modal == modalTriggerRule || state.modal == modalDeleteRule)
 	returnToSnippetGroups := state.snippetGroups.returning && (state.modal == modalSnippetGroupRename || state.modal == modalSnippetGroupDelete)
 	// A dialog the manage list opened (a profile's, a tag's form or delete)
 	// shows the list again; the list itself closing does not.
@@ -2033,6 +2045,9 @@ func (state *State) closeModal() {
 	if state.modal == modalRecordingPlayback {
 		state.playback = nil
 	}
+	if state.modal == modalX11Access {
+		state.settleX11Access(false)
+	}
 	if state.modal == modalUpdate {
 		if state.update.checking {
 			state.update.checkSerial++
@@ -2080,6 +2095,7 @@ func (state *State) closeModal() {
 	state.secrets.dialogError = ""
 	state.form = formDialog{}
 	state.closeAsked = false
+	state.showNextTriggerAlert()
 }
 
 // promptSession returns the session the open prompt belongs to.

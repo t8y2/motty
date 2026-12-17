@@ -27,6 +27,7 @@ import (
 	"motty/internal/sshconn"
 	"motty/internal/term"
 	"motty/internal/termsize"
+	"motty/internal/trigger"
 	layoutcore "motty/internal/workspace"
 	"motty/internal/x11fwd"
 )
@@ -295,7 +296,9 @@ type terminal struct {
 	// inputLine cannot (it only changes for control keys and drives prediction).
 	keyedSincePrompt bool
 	// autofill is what the autofill rules need to know of this terminal.
-	autofill autofill.Watcher
+	autofill     autofill.Watcher
+	triggers     trigger.Watcher
+	triggerTitle string
 	// loginPassword is the window in which a login command line may be answered
 	// with the host's login command password (see login_password.go).
 	loginPassword loginPasswordWatch
@@ -353,6 +356,13 @@ type terminal struct {
 
 	// exec is the command the assistant is waiting on in this terminal.
 	exec *aiExec
+	// execUnsettled is set when an assistant command stopped being watched
+	// while it was interrupted (timeout, stop, or the user's Ctrl-C) and the
+	// shell has not since been proven back at a prompt. Until then the next
+	// assistant command waits for a proven prompt even on a shell without
+	// prompt markers, so it is never typed into a command that is still
+	// stopping or restoring its terminal.
+	execUnsettled bool
 	// promptWait is closed when the shell next shows a prompt, for a stop that
 	// reports whether the terminal came back.
 	promptWait chan struct{}
@@ -871,6 +881,7 @@ func (t *terminal) resetFolderSync() {
 	t.folderToken = rand.Text()
 	t.screen.SetPromptToken(t.folderToken)
 	t.promptReady, t.promptStarted, t.promptDirty = false, false, false
+	t.execUnsettled = false
 	t.execInputPending, t.execPendingText, t.execPendingLiteral, t.execInputSawText = false, false, false, false
 	t.execPendingCols = 0
 	t.execEditedAtPrompt, t.execRowEchoed, t.execSentCtrlL, t.execPromptReadyChunk = false, false, false, false
@@ -1779,6 +1790,8 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 		t.answerQuery(reply)
 	})
 	t.screen.SetCellPixels(state.cellPixelWidth, state.cellPixelHeight)
+	t.triggers = trigger.Watcher{}
+	t.triggerTitle = ""
 	t.armInitialization(state, session)
 	if session.tabShare != nil && !session.shared {
 		state.resumeRestoredTabs(session)
@@ -1852,6 +1865,9 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 	// A running transfer reads the shell itself. Draining here would take the
 	// bytes it is waiting for.
 	if session.transfer.ownsRead {
+		if session.term != nil {
+			session.term.triggers.ClearPending()
+		}
 		return
 	}
 	hidden := state.appAccessBlocked()
@@ -1919,6 +1935,11 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 	// loop, so a slow drive, network share or FUSE mount costs this pass one
 	// write instead of stalling frames.
 	state.flushTerminalOutputLog(t)
+	if finished {
+		t.triggers.ClearPending()
+	} else {
+		state.runTriggers(session)
+	}
 	if !hidden && (state.autofillRules.armed || state.passwordAssistOn() || t.loginPassword.open) {
 		state.scanAutofill(session)
 	}
@@ -2023,7 +2044,7 @@ func (state *State) applyOutput(session *Session, data []byte, wasExec bool) {
 	wasAlt := t.screen.Modes().AltScreen
 	beforeID, beforeVer := t.screen.LiveCursorStamp()
 	t.execPromptReadyChunk = false
-	t.writeRemote(data, state.now())
+	state.writeTriggerOutput(session, data, hidden)
 	if t.screen.Modes().AltScreen != wasAlt {
 		t.recorder.Reset()
 		if wasAlt && !t.screen.Modes().AltScreen {
@@ -2126,6 +2147,7 @@ func (state *State) shellEnded(session *Session) {
 		shellExit = exit.ExitStatus()
 	}
 	t.shell.Close()
+	t.triggers.ClearPending()
 	t.shell = nil
 	// A program that asked for mouse reports (tmux, a full-screen interface)
 	// never turns them off when the connection drops under it. Nothing reads
@@ -2763,8 +2785,12 @@ func (state *State) terminalText(sessionID uint32, event app.TextEvent) app.Text
 			(event.Kind == app.TextSetMarked && event.Text != "")) {
 		state.closeAutofillPick()
 	}
+	waitingPaste := t.pasteQueue.waitForPrompt
 	if event.Kind == app.TextInsert || event.Kind == app.TextPaste || (event.Kind == app.TextSetMarked && event.Text != "") {
 		t.pauseInitialization()
+		if waitingPaste {
+			state.cancelPasteQueue(t)
+		}
 	}
 	redraw := false
 	switch event.Kind {
@@ -2826,7 +2852,8 @@ func (state *State) terminalText(sessionID uint32, event app.TextEvent) app.Text
 		t.preedit = app.TextState{}
 	}
 	result := t.preedit
-	result.Redraw = redraw
+	// A program can read without echoing. Hide the stop button immediately.
+	result.Redraw = redraw || waitingPaste && !t.pasteQueue.active
 	return result
 }
 
@@ -3311,7 +3338,7 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 		result.Handled = true
 		return result
 	}
-	if state.modal == modalForm || state.modal == modalThemeEditor {
+	if state.modal == modalForm || state.modal == modalThemeEditor || state.modal == modalTriggerRule {
 		// The form's multiline fields are page text areas: the page scrolls them,
 		// and the dialog keeps the wheel from the window behind it.
 		result := state.windowPage().RouteWheel(event)

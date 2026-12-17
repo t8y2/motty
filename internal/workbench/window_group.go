@@ -36,10 +36,24 @@ type Group struct {
 	reportProgress   func(active int, fraction float32)
 	progressStep     int
 	progressReported bool
+	// x11Remote is the built-in X11 server's TCP listener, which belongs to the
+	// process rather than to one window: every window of the group shares it.
+	x11Remote *x11RemoteManager
 }
 
 // NewGroup returns an empty group.
-func NewGroup() *Group { return &Group{} }
+func NewGroup() *Group {
+	group := &Group{}
+	group.x11Remote = newX11RemoteManager(group, nil)
+	return group
+}
+
+// empty reports whether no window of the group is open.
+func (group *Group) empty() bool {
+	group.mu.Lock()
+	defer group.mu.Unlock()
+	return len(group.members) == 0
+}
 
 // remoteClipboard returns the server files the user copied last.
 func (group *Group) remoteClipboard() sftpClipboard {

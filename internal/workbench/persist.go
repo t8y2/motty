@@ -21,6 +21,7 @@ import (
 	"motty/internal/muxsession"
 	"motty/internal/sshbrowser"
 	"motty/internal/sshconn"
+	"motty/internal/trigger"
 	layoutcore "motty/internal/workspace"
 )
 
@@ -117,10 +118,19 @@ type savedState struct {
 	// MonitorPanelAutoOpen shows the resource monitor beside a workspace when
 	// its session connects. It is off by default, so no state written before
 	// the choice existed starts sampling on its own.
-	MonitorPanelAutoOpen bool   `json:"monitor_panel_auto_open,omitempty"`
-	CloseOnEnd           string `json:"close_on_end,omitempty"`
-	RestoreConnect       string `json:"restore_connect,omitempty"`
-	ShareConnections     string `json:"share_connections,omitempty"`
+	MonitorPanelAutoOpen bool `json:"monitor_panel_auto_open,omitempty"`
+	// X11RemoteAccess is how far the built-in X11 server's TCP port reaches:
+	// "off" (the default, no port), "local" (this computer only) or "lan"
+	// (every interface). X11Display is the display number of that port: TCP
+	// 6000+X11Display. Both belong to this computer and are not synced.
+	X11RemoteAccess string `json:"x11_remote_access,omitempty"`
+	X11Display      int    `json:"x11_display,omitempty"`
+	// X11AllowedHosts are the addresses of other computers the user allowed to
+	// connect to the built-in X server.
+	X11AllowedHosts  []string `json:"x11_allowed_hosts,omitempty"`
+	CloseOnEnd       string   `json:"close_on_end,omitempty"`
+	RestoreConnect   string   `json:"restore_connect,omitempty"`
+	ShareConnections string   `json:"share_connections,omitempty"`
 	// StartupLocal and StartupHosts are what a launch opens: a local terminal,
 	// and the saved hosts to connect, by their catalog ids.
 	StartupLocal bool     `json:"startup_local,omitempty"`
@@ -247,6 +257,7 @@ type savedState struct {
 	Snippets             []savedSnippet      `json:"snippets,omitempty"`
 	SnippetGroups        []savedSnippetGroup `json:"snippet_groups,omitempty"`
 	SnippetShortcuts     []savedSnippetKey   `json:"snippet_shortcuts,omitempty"` // read to move shortcuts kept before they were part of the snippet; no longer written
+	Triggers             []*trigger.Rule     `json:"output_triggers,omitempty"`
 	Autofill             []savedAutofill     `json:"autofill_rules,omitempty"`
 	Credentials          []savedCredential   `json:"credentials,omitempty"`
 	ProxyProfiles        []savedProxyProfile `json:"proxy_profiles,omitempty"`
@@ -746,6 +757,9 @@ func (state *State) snapshot() savedState {
 		ConnectionReconnect:        state.connectionReconnect.String(),
 		ConnectionDebugLog:         state.sshDebugLogEnabled(),
 		MonitorPanelAutoOpen:       state.monitorPanelAutoOpen,
+		X11RemoteAccess:            state.x11RemoteMode.String(),
+		X11Display:                 state.x11Display,
+		X11AllowedHosts:            slices.Clone(state.x11AllowedHosts),
 		CloseOnEnd:                 state.closeOnEnd.saved(),
 		RestoreConnect:             state.restoreConnect.String(),
 		ShareConnections:           state.shareConnections.String(),
@@ -867,6 +881,7 @@ func (state *State) snapshot() savedState {
 	saved.HighlightOff = state.highlighting.off
 	saved.Highlights = state.savedHighlightRules()
 	saved.Autofill = state.savedAutofillRules()
+	saved.Triggers = state.savedTriggers()
 	saved.Credentials = state.savedCredentials()
 	state.saveProxyProfiles(&saved)
 	saved.NoteView = state.savedNotesView()
@@ -1296,6 +1311,7 @@ func (state *State) restoreSettings(saved savedState) {
 	if previousBottomRows != state.terminalBottomRows {
 		state.fitTerminals()
 	}
+	state.applyX11RemoteAccess()
 }
 
 // reloadSettings makes this window show the configuration the store now holds,
@@ -1537,6 +1553,9 @@ func (state *State) restoreShared(saved savedState) {
 	state.connectionReconnect = reconnectPolicyFromString(saved.ConnectionReconnect)
 	state.setSSHDebugLog(saved.ConnectionDebugLog)
 	state.monitorPanelAutoOpen = saved.MonitorPanelAutoOpen
+	state.x11RemoteMode = x11RemoteAccessFromString(saved.X11RemoteAccess)
+	state.x11Display = normalizeX11Display(saved.X11Display)
+	state.x11AllowedHosts = cleanX11AllowedHosts(saved.X11AllowedHosts)
 	state.closeOnEnd = closeOnEndPolicyFromString(saved.CloseOnEnd)
 	state.terminalClipboard = terminalClipboardPolicyFromString(saved.TerminalClipboard)
 	state.terminalIntense = terminalIntenseFromString(saved.TerminalIntense)
@@ -1659,6 +1678,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.restoreTerminalTools(saved)
 	state.shortcuts.fillDefaultShortcuts(specified, state.snippets.list)
 	state.restoreAutofill(saved)
+	state.restoreTriggers(saved)
 	state.restoreCredentials(saved)
 	state.restoreProxyProfiles(saved)
 

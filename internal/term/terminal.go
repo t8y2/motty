@@ -163,6 +163,7 @@ type screen struct {
 
 // Terminal is the emulator. Create it with New.
 type Terminal struct {
+	outputLine     func(string, uint64)
 	cols, rows     int
 	wordSeparators string
 
@@ -254,6 +255,7 @@ type Terminal struct {
 	shellSuggestionColor     Color // custom zsh-autosuggestions foreground reported by the owning shell
 	inputStart               Point // where the shell's editable line begins; see InputMove
 	inputStartSet            bool
+	inputFirstWrite          int    // column of the first text run after OSC 133 B, or -1
 	inputSawText             bool   // printable non-space text was written at/after inputStart
 	multilineInputBottom     uint64 // furthest row reached while editing a multiline input, or zero
 	editRowDepth             uint64 // deepest row below the input the line editor wrote in this edit, or zero
@@ -367,6 +369,22 @@ func (t *Terminal) Modes() Modes { return t.modes }
 // with (device attributes, cursor position reports, color queries). The slice
 // is only valid during the call; the function must not block.
 func (t *Terminal) SetReply(reply func([]byte)) { t.replyFn = reply }
+
+// SetOutputLine installs a receiver for main-screen output lines when a hard
+// newline or cursor-moving escape sequence is received.
+// Soft wraps are joined and ANSI controls have already been interpreted. Lines
+// longer than 16 KiB are skipped. The receiver runs inside Write and must not
+// write to the terminal. Owners can install it only around remote writes to
+// exclude local messages and input prediction.
+func (t *Terminal) SetOutputLine(receive func(string, uint64)) { t.outputLine = receive }
+
+func (t *Terminal) emitOutputLine() {
+	if t.outputLine != nil && !t.onAlt {
+		if line, id, ok := t.LiveLineText(16 * 1024); ok {
+			t.outputLine(line, id)
+		}
+	}
+}
 
 // SetCellPixels records the size of one character cell in device pixels, as the
 // owner's font measured it. The terminal answers the size reports that name

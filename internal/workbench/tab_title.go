@@ -35,6 +35,9 @@ func (state *State) agentTabName(workspace layoutcore.WorkspaceInfo) string {
 		return ""
 	}
 	session := state.tabSession(workspace)
+	if session != nil && session.term != nil && session.term.triggerTitle != "" {
+		return ""
+	}
 	if session == nil || !session.isLocal() || session.agent == agentNone {
 		return ""
 	}
@@ -45,6 +48,11 @@ func (state *State) agentTabName(workspace layoutcore.WorkspaceInfo) string {
 // passing through it. Renaming and saving start from this, so a transient agent
 // never becomes the tab's own name.
 func (state *State) tabBaseLabel(workspace layoutcore.WorkspaceInfo) string {
+	if !workspace.Named {
+		if session := state.tabSession(workspace); session != nil && session.term != nil && session.term.triggerTitle != "" {
+			return session.term.triggerTitle
+		}
+	}
 	if state.tabTitleMode == tabTitleConnection || state.tabTitleMode == "" || workspace.Named {
 		return workspace.Title
 	}

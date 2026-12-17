@@ -262,6 +262,8 @@ var (
 	hitSettingsWorkspacePanesPlus       = tree.ID(settingsHits, "settings-workspace-panes-plus")
 	hitSettingsScrollbackValue          = tree.ID(settingsHits, "settings-scrollback-value")
 	hitSettingsSSHDefaultPort           = tree.ID(settingsHits, "ssh-default-port")
+	hitSettingsX11Display               = tree.ID(settingsHits, "x11-display")
+	hitSettingsX11ForgetAccess          = tree.ID(settingsHits, "x11-forget-devices")
 	hitSettingsScrollbackPlus           = tree.ID(settingsHits, "settings-scrollback-plus")
 	hitSettingsOutputSaveTime           = tree.ID(settingsHits, "settings-output-save-time")
 	hitSettingsCursorToggle             = tree.ID(settingsHits, "settings-cursor-blink")
@@ -554,8 +556,16 @@ type State struct {
 	fileTabStrip      tabStrip
 	fileManagerRect   gfx.Rect
 	remoteWindows     []*remoteToolsWindow
-	remoteWindow      *remoteToolsWindow // set only on a native tool window's isolated presenter
-	x11               *x11Windows        // built-in X11 display server, created on first use
+	remoteWindow      *remoteToolsWindow  // set only on a native tool window's isolated presenter
+	x11               *x11Windows         // built-in X11 display server, created on first use
+	x11Mu             sync.Mutex          // guards the lazy creation of x11, which TCP clients also start
+	x11RemoteMode     x11RemoteAccessMode // reach of the built-in X11 server's TCP port
+	x11Display        int                 // display number of that port: TCP 6000+x11Display
+	x11AllowedHosts   []string            // other computers the user allowed to connect
+	x11DisplayEdit    numberStepperEdit
+	x11RemoteErr      *x11RemoteError
+	x11Remote         *x11RemoteManager // own listener when the window has no Group
+	x11Access         x11AccessState    // pending "allow this device" questions
 	closed            bool
 	// saveBlocked is set when the state file came from a newer build: nothing is
 	// ever written over it. stateNotice is the dialog that tells the user why a
@@ -1493,6 +1503,7 @@ type State struct {
 	keyPassphraseInput          dialogField
 	clipboardRequest            remoteClipboardRequest
 	autofillRules               autofillUI
+	triggers                    triggerUI
 	credentialForm              credentialUI
 	proxyProfileForm            proxyProfileUI
 	// proxyProfileReturn is the modal the profile dialog returns to when the
@@ -1531,6 +1542,7 @@ func (state *State) Close() {
 	if state.cancelLockAction != nil {
 		state.cancelLockAction()
 	}
+	state.stopTriggerCommands()
 	state.resumeSuspendedGlobalShortcut()
 	state.cancelProfileSync()
 	state.keepAwakeForDesktop(false)
@@ -1555,8 +1567,9 @@ func (state *State) Close() {
 	state.closeRemoteToolsWindows()
 	state.closeDetachedModules()
 	state.closeFileWindows()
-	if state.x11 != nil {
-		state.x11.closeAll()
+	state.closeX11Access()
+	if x11 := state.currentX11(); x11 != nil {
+		x11.closeAll()
 	}
 	state.closeSFTPWindows()
 	if state.update.install.cancel != nil {
@@ -1570,6 +1583,7 @@ func (state *State) Close() {
 	if state.options.Group != nil {
 		state.options.Group.leave(state)
 	}
+	state.shutdownX11RemoteOnClose()
 	if state.stopAppearanceWatch != nil {
 		state.stopAppearanceWatch()
 	}
@@ -1922,8 +1936,8 @@ func (state *State) invalidateContentWindows() {
 	state.invalidateRemoteToolsWindows()
 	state.invalidateDetachedModules()
 	state.fileWindows.invalidate()
-	if state.x11 != nil {
-		state.x11.invalidate()
+	if x11 := state.currentX11(); x11 != nil {
+		x11.invalidate()
 	}
 }
 
@@ -2171,6 +2185,19 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		case hitProxyProfileTarget:
 			return &state.proxyProfileForm.testTarget
 		}
+	case modalTriggerRule:
+		switch hit {
+		case hitTriggerName:
+			return &state.triggers.name
+		case hitTriggerPattern:
+			return &state.triggers.pattern
+		case hitTriggerText:
+			return &state.triggers.send
+		case hitTriggerScope:
+			return &state.triggers.scope
+		case hitTriggerDelay:
+			return &state.triggers.delay
+		}
 	case modalAutofillRule:
 		switch hit {
 		case hitAutofillName:
@@ -2313,6 +2340,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	}
 	if state.sshPortEdit.editing && id != hitSettingsSSHDefaultPort {
 		state.commitSSHPortEdit()
+	}
+	if state.x11DisplayEdit.editing && id != hitSettingsX11Display {
+		state.commitX11DisplayEdit()
 	}
 	if state.clickDashboard(id) {
 		return
@@ -2458,6 +2488,14 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case modalRuleManager:
 		state.clickRuleManager(id)
 		return
+	case modalTriggerAlert:
+		if id == hitTriggerAlertClose {
+			state.closeModal()
+		}
+		return
+	case modalTriggerRule:
+		state.clickTriggerDialog(id)
+		return
 	case modalSettingsManage:
 		state.clickSettingsManage(id)
 		return
@@ -2575,12 +2613,15 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case modalCopyCredentialConfirm:
 		state.clickCopyCredentialConfirmDialog(id)
 		return
+	case modalX11Access:
+		state.clickX11Access(id)
+		return
 	}
 	if state.clickHostOrder(id) || state.clickHostFields(id) || state.clickHostsPanel(id) || state.clickToolbarDockMenu(id) || state.clickWorkspaceTemplateManagement(id) ||
 		state.clickHostGroupActions(id) || state.clickTabMenu(id) {
 		return
 	}
-	if state.clickWorkspaceCommand(id) {
+	if state.clickPasteStop(id) || state.clickWorkspaceCommand(id) {
 		return
 	}
 	if state.clickCommandsDrawer(id) {
@@ -3759,6 +3800,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 	if result, handled := state.stepperPointer(event, settingsConnection, hitSettingsSSHDefaultPort, state.beginSSHPortEdit); handled {
 		return result
 	}
+	if result, handled := state.stepperPointer(event, settingsConnection, hitSettingsX11Display, state.beginX11DisplayEdit); handled {
+		return result
+	}
 	if state.modal == modalNone {
 		if result, handled := state.sftpTabPointer(event); handled {
 			return result
@@ -4319,6 +4363,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 	if result, handled := state.copyCredentialConfirmKey(event); handled {
 		return result
 	}
+	if result, handled := state.x11AccessKey(event); handled {
+		return result
+	}
 	if result, handled := state.terminalFindKey(event); handled {
 		return result
 	}
@@ -4381,6 +4428,11 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 	}
 	if state.modal == modalForm && event.Key == gfx.KeyEnter && !event.Repeat && state.formEditor(event.Target) != nil && state.multilineField(event.Target) == nil {
 		state.submitForm()
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
+	if state.modal == modalTriggerRule && event.Key == gfx.KeyEnter && !event.Repeat &&
+		(event.Target == hitTriggerName || event.Target == hitTriggerPattern || event.Target == hitTriggerScope || event.Target == hitTriggerDelay) {
+		state.submitTriggerRule()
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if state.modal == modalAutofillRule && event.Key == gfx.KeyEnter && !event.Repeat &&

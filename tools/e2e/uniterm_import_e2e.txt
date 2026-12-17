@@ -1,0 +1,43 @@
+# End to end: import an encrypted UniTerm .utm export through
+# Import/Export > Import from, reject a wrong export password, unlock it with
+# the right one, save its login passwords, and check its SSH, RDP, serial and
+# Telnet sessions become hosts with their folder and notes.
+#
+#   make head
+#   XDG_CONFIG_HOME= MOTTY_LANG=en python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/uniterm_import_e2e.txt
+
+click "Import/Export"
+settle 300
+click "Import from"
+settle 400
+waitfor "Import sessions" 2000
+openfiles tools/e2e/fixtures/uniterm_export.utm
+click "UniTerm"
+settle 800
+waitfor "Unlock UniTerm export" 3000
+texts
+type wrong-pass
+click "Unlock"
+settle 300
+waitfor "Could not unlock the export" 2000
+texts
+click "textfield:Export password"
+key cmd+a
+type export-pass
+click "Unlock"
+settle 800
+waitfor "Import saved passwords?" 3000
+texts
+click "Save passwords"
+settle 1000
+waitfor "Imported" 3000
+expect text "Imported 4 hosts" within 2000
+expect text "2 passwords saved" within 2000
+texts
+click "Done"
+settle 500
+expect text "utm-ssh" within 2000
+expect text "utm-rdp" within 2000
+expect text "utm-serial" within 2000
+expect text "utm-telnet" within 2000
+texts

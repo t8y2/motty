@@ -137,7 +137,11 @@ func (s *Server) applyGCValuesLocked(c *client, seq uint16, g *gc, mask uint32, 
 		case gcClipYOrigin:
 			g.clipY = int(int16(value))
 		case gcClipMask:
+			// A GC has a single client clip: setting the mask (including
+			// None) replaces any clip rectangles.
 			g.clipMask = value
+			g.useClipRects = false
+			g.clipRects = g.clipRects[:0]
 		case gcDashOffset:
 			g.dashOffset = int(value)
 		case gcDashList:
@@ -178,6 +182,8 @@ func (s *Server) copyGC(c *client, seq uint16, r *requestReader) {
 	}
 	copy := *src
 	copy.id, copy.client = dstID, c
+	copy.clipRects = append([]rect(nil), src.clipRects...)
+	copy.dashes = append([]byte(nil), src.dashes...)
 	// Apply mask values passed in this request to the copy.
 	s.applyGCValuesLocked(c, seq, &copy, mask, r)
 	s.gcs[dstID] = &copy
@@ -206,13 +212,15 @@ func (s *Server) setClipRectangles(c *client, seq uint16, r *requestReader) {
 		s.sendErrorLocked(c, seq, errBadGContext, gcid, 0, 0)
 		return
 	}
+	// The rectangles are stored relative to the clip origin, which the
+	// request sets and a later ChangeGC can move. An empty list is an empty
+	// clip (nothing is drawn), not an absent one.
 	g.clipRects = g.clipRects[:0]
 	for r.remaining() >= 8 {
-		rr := rect{int(r.i16()), int(r.i16()), int(r.u16()), int(r.u16())}
-		rr.X += x
-		rr.Y += y
-		g.clipRects = append(g.clipRects, rr)
+		g.clipRects = append(g.clipRects, rect{int(r.i16()), int(r.i16()), int(r.u16()), int(r.u16())})
 	}
+	g.clipX, g.clipY = x, y
+	g.clipMask = 0
 	g.useClipRects = true
 }
 
@@ -309,12 +317,10 @@ func (s *Server) beginDrawLocked(id uint32, g *gc) (*drawTarget, bool) {
 		if g.clipMask != 0 {
 			if mask, ok := s.pixmaps[g.clipMask]; ok {
 				target.clips = s.intersectBitmapClip(target.clips, mask, g.clipX, g.clipY)
-			} else if g.clipMask == 1 {
-				// None means no clip mask.
 			}
 		}
 		if g.useClipRects {
-			target.clips = intersectRectLists(target.clips, g.clipRects)
+			target.clips = intersectTranslatedRectLists(target.clips, g.clipRects, g.clipX, g.clipY)
 		}
 	}
 	return &target, true
@@ -353,10 +359,17 @@ func (s *Server) intersectBitmapClip(clips []rect, mask *pixmap, xoff, yoff int)
 }
 
 func intersectRectLists(a, b []rect) []rect {
+	return intersectTranslatedRectLists(a, b, 0, 0)
+}
+
+// intersectTranslatedRectLists intersects a with b after translating every
+// rectangle of b by (ox, oy), as clip rectangles are stored relative to the
+// clip origin.
+func intersectTranslatedRectLists(a, b []rect, ox, oy int) []rect {
 	var out []rect
 	for _, ra := range a {
 		for _, rb := range b {
-			if r := ra.intersect(rb); !r.empty() {
+			if r := ra.intersect(rect{rb.X + ox, rb.Y + oy, rb.W, rb.H}); !r.empty() {
 				out = append(out, r)
 			}
 		}

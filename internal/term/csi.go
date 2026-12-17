@@ -8,17 +8,21 @@ func (t *Terminal) escDispatch(b byte) {
 	case '7':
 		t.saveCursor()
 	case '8':
+		t.emitOutputLine()
 		t.restoreCursor()
 	case 'D':
+		t.emitOutputLine()
 		t.pend = false
 		t.index()
 	case 'E':
+		t.emitOutputLine()
 		t.pend = false
 		t.cx = 0
 		t.index()
 	case 'H':
 		t.tabs[t.cx] = true
 	case 'M':
+		t.emitOutputLine()
 		t.pend = false
 		t.reverseIndex()
 	case 'c':
@@ -120,6 +124,12 @@ func (t *Terminal) csiDispatch(final byte) {
 }
 
 func (t *Terminal) csiStandard(final byte) {
+	switch final {
+	// Horizontal moves (C, D, G, I, Z, `, a) stay in the current logical
+	// line; only moves that can leave it end the line.
+	case 'A', 'B', 'E', 'F', 'H', 'd', 'e', 'f', 'u':
+		t.emitOutputLine()
+	}
 	n := t.num(0)
 	l := t.scr.lines[t.cy]
 	switch final {

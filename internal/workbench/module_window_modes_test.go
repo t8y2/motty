@@ -198,8 +198,7 @@ func TestModuleWindowsSettingsHeadlessRenderAndLayout(t *testing.T) {
 	defer session.Close()
 
 	// Scroll to bring the compact Module window behavior row into view (single row, not 6 expanded rows).
-	state.settingsScroll = 420
-	session.Frame()
+	scrollSettingsToRow(t, state, session, state.messages.ModuleWindows.Group)
 	if err := session.Expect("text", state.messages.ModuleWindows.Group); err != nil {
 		t.Fatalf("settings page missing compact row %q: %v", state.messages.ModuleWindows.Group, err)
 	}
@@ -806,8 +805,7 @@ func TestDetachedModuleWindowsHeadlessLayoutAndVisualAudit(t *testing.T) {
 			t.Fatalf("headless.Open main: %v", err)
 		}
 		defer mainView.Close()
-		state.settingsScroll = 480
-		mainView.Frame()
+		scrollSettingsToRow(t, state, mainView, state.messages.ModuleWindows.Group)
 		if err := mainView.Expect("text", state.messages.ModuleWindows.Group); err != nil {
 			t.Fatalf("settings missing compact module row: %v", err)
 		}
@@ -1208,6 +1206,24 @@ func TestDetachedPanelsKeepInputAndDeferredActionsScoped(t *testing.T) {
 		state.modal = modalNone
 		_ = host
 	})
+}
+
+// scrollSettingsToRow scrolls the settings page until a row of that name is in
+// its view, wherever the page's sections put it.
+func scrollSettingsToRow(t *testing.T, state *State, view *headless.Session, label string) {
+	t.Helper()
+	for offset := float32(0); offset < 6000; offset += 200 {
+		state.settingsScroll = offset
+		state.settings.pageMotion = gfx.Motion{}
+		view.Frame()
+		page := state.settings.declared.scroll.Rect()
+		for _, text := range view.Snapshot().Texts {
+			if text.Value == label && text.Bounds.Y >= page.Y && text.Bounds.Y+text.Bounds.Height <= page.Y+page.Height {
+				return
+			}
+		}
+	}
+	t.Fatalf("the page paints no %q", label)
 }
 
 func TestSFTPDetachedHidesTopTabAndOpensLocalOnEmptyEntry(t *testing.T) {
