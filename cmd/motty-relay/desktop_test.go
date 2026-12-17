@@ -244,3 +244,22 @@ func TestDesktopServiceRunsProtocolOnRelay(t *testing.T) {
 		t.Fatal("closing the page did not close the relay-side session")
 	}
 }
+
+func TestTheRelayReportsTheBrowsersTimeZone(t *testing.T) {
+	at := time.Date(2026, time.June, 1, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name   string
+		offset int
+	}{
+		{"Asia/Shanghai", 8 * 3600},
+		{"America/New_York", -4 * 3600},
+		// Not said, or not known: UTC, never the relay's own zone.
+		{"", 0},
+		{"Nowhere/Atlantis", 0},
+	} {
+		_, offset := at.In(relayTimeZone(c.name)()).Zone()
+		if offset != c.offset {
+			t.Errorf("%q: offset %d, want %d", c.name, offset, c.offset)
+		}
+	}
+}

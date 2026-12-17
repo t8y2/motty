@@ -10,6 +10,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	// The browser's zone is loaded by name, and the relay's image has no
+	// zoneinfo of its own.
+	_ "time/tzdata"
 
 	"github.com/gorilla/websocket"
 
@@ -73,6 +76,7 @@ func openRelayDesktop(ctx context.Context, request desktopremote.Request, ask de
 		TLS: request.SpiceTLS, LockKeys: request.LockKeys,
 	}
 	if request.Protocol == "rdp" {
+		options.TimeZone = relayTimeZone(request.TimeZone)
 		effects := desktop.DefaultEffects()
 		if request.Effects != nil {
 			effects = *request.Effects
@@ -405,4 +409,17 @@ func (state *desktopConnState) handleInput(session desktop.Session, message desk
 	if err != nil {
 		state.send(desktopremote.Message{Op: "error", Error: err.Error()})
 	}
+}
+
+// relayTimeZone is the zone an RDP session reports: the browser's, not the
+// relay's. When the browser did not say, or named a zone the relay does not
+// know, it is UTC, as it was before the client reported a zone at all.
+func relayTimeZone(name string) func() *time.Location {
+	location := time.UTC
+	if name != "" {
+		if loaded, err := time.LoadLocation(name); err == nil {
+			location = loaded
+		}
+	}
+	return func() *time.Location { return location }
 }

@@ -74,6 +74,7 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 		SpiceTLS:              host.SpiceTLS,
 		Effects:               &effects,
 		LockKeys:              request.LockKeys,
+		TimeZone:              browserTimeZone(),
 	}
 	base := js.Global().Get("mottyDesktopURL").String()
 	token := js.Global().Get("mottyRelayToken").String()
@@ -392,4 +393,19 @@ func (session *webDesktopSession) Close() error {
 		session.finish(nil)
 	})
 	return nil
+}
+
+// browserTimeZone is the IANA name of the browser's time zone, or "" when Intl
+// does not say.
+func browserTimeZone() (name string) {
+	defer func() {
+		if recover() != nil {
+			name = ""
+		}
+	}()
+	zone := js.Global().Get("Intl").Call("DateTimeFormat").Call("resolvedOptions").Get("timeZone")
+	if zone.Type() != js.TypeString {
+		return ""
+	}
+	return zone.String()
 }
