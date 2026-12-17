@@ -191,7 +191,6 @@ func (state *State) settingsSheetKey(event gfx.KeyEvent) (gfx.EventResult, bool)
 	}
 	state.backFromSettingsSheet()
 	return gfx.EventResult{Handled: true, Repaint: true}, true
-	return gfx.EventResult{}, false
 }
 
 // scrollSettingsSheet gives the wheel over the editor's list to the list.
