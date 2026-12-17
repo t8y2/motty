@@ -79,24 +79,23 @@ func (state *State) renameSession(session *Session, title string) {
 	}
 }
 
-// nameCollapsedWorkspace gives a split tab that is down to one terminal that
-// terminal's name, as a one-terminal tab has. Closing panes does not rename a
-// tab otherwise, and the stored title is what renaming and saving start from.
-// A name the user or a template gave the tab stays, and so does the title of a
-// tab whose remaining pane is empty.
+// nameCollapsedWorkspace gives a temporary workspace that closing or undocking
+// left with one terminal that terminal's name, as a temporary workspace of one
+// host is named at launch. syncWorkspaceAutoTitle names an ordinary tab the
+// same way but leaves temporary workspaces alone, and otherwise one would keep
+// its default name, or the name of a connection it no longer has, in the stored
+// title that renaming and saving start from. A name the user gave stays, and so
+// does the title of a workspace whose remaining pane is empty.
 func (state *State) nameCollapsedWorkspace(workspaceID layoutcore.WorkspaceID) {
+	if _, temporary := state.temporaryWorkspaceLayouts[workspaceID]; !temporary || state.deck.Named(workspaceID) {
+		return
+	}
 	panes := state.deck.Panes(workspaceID, nil)
 	if len(panes) != 1 || panes[0].SessionID == 0 {
 		return
 	}
-	for _, workspace := range state.deck.Workspaces(nil) {
-		if workspace.ID != workspaceID {
-			continue
-		}
-		if session, ok := state.sessionByIDPointer(uint32(panes[0].SessionID)); ok && state.workspaceTitleAutomatic(workspace) {
-			_ = state.deck.Rename(workspaceID, session.Title)
-		}
-		return
+	if session, ok := state.sessionByIDPointer(uint32(panes[0].SessionID)); ok {
+		_ = state.deck.Rename(workspaceID, session.Title)
 	}
 }
 

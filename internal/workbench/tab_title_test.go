@@ -752,3 +752,88 @@ func TestSplitTabShowsAnUnsavedConnectionOnce(t *testing.T) {
 		t.Fatalf("after renaming a pane, tab = %q, want %q once", got, want)
 	}
 }
+
+// undockFirstPane drags the first pane of the active tab out to a tab of its
+// own and returns the tab it left and the new one.
+func undockFirstPane(t *testing.T, state *State) (left, undocked layoutcore.WorkspaceID) {
+	t.Helper()
+	left = state.deck.ActiveWorkspace()
+	pane := state.deck.Panes(left, nil)[0]
+	if !state.undockPane(left, pane.ID, len(state.workspaceTabs)) {
+		t.Fatal("undocking the first pane failed")
+	}
+	undocked, _, ok := state.deck.PaneForSession(pane.SessionID)
+	if !ok || undocked == left {
+		t.Fatal("the undocked pane has no tab of its own")
+	}
+	state.activateWorkspace(left)
+	return left, undocked
+}
+
+// tabByID is the tab with id.
+func tabByID(state *State, id layoutcore.WorkspaceID) layoutcore.WorkspaceInfo {
+	for _, tab := range state.deck.Workspaces(nil) {
+		if tab.ID == id {
+			return tab
+		}
+	}
+	return layoutcore.WorkspaceInfo{}
+}
+
+// Undocking the first pane of a mixed split leaves a tab named after the
+// remaining connection, and the undocked pane's tab is named after its own.
+func TestUndockedSplitTabTakesTheRemainingConnectionsName(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	openHost(state)
+	openHostInSplit(t, state, 2, layoutcore.Horizontal)
+	moved, remaining := state.sessions[0].Title, state.sessions[1].Title
+	left, undocked := undockFirstPane(t, state)
+	if tab := tabByID(state, left); tab.PaneCount != 1 || tab.Title != remaining || state.tabLabel(tab) != remaining {
+		t.Fatalf("tab left behind = %+v, label %q, want %q", tab, state.tabLabel(tab), remaining)
+	}
+	if got, want := state.WindowTitle("Motty"), remaining+" - Motty"; got != want {
+		t.Fatalf("window title = %q, want %q", got, want)
+	}
+	if tab := tabByID(state, undocked); tab.Title != moved || tab.Named || state.tabLabel(tab) != moved {
+		t.Fatalf("undocked tab = %+v, want %q, not named", tab, moved)
+	}
+}
+
+// A temporary workspace undocked down to one terminal takes that terminal's
+// name in place of its default one; one the user named keeps its name.
+func TestUndockedTemporaryWorkspaceTakesTheRemainingConnectionsName(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	launchTemporaryWorkspace(t, state, 0, 1)
+	remaining := splitTabTitles(t, state)[1]
+	left, _ := undockFirstPane(t, state)
+	if tab := tabByID(state, left); tab.Title != remaining || state.tabLabel(tab) != remaining {
+		t.Fatalf("undocked temporary workspace = %+v, want %q", tab, remaining)
+	}
+	if got, want := state.WindowTitle("Motty"), remaining+" - Motty"; got != want {
+		t.Fatalf("window title = %q, want %q", got, want)
+	}
+
+	named := newTestState(t, testOptions(t))
+	id := launchTemporaryWorkspace(t, named, 0, 1)
+	named.applyTabRename(id, "巡检")
+	left, _ = undockFirstPane(t, named)
+	if tab := tabByID(named, left); tab.Title != "巡检" {
+		t.Fatalf("undocked named temporary workspace = %+v, want 巡检", tab)
+	}
+}
+
+// Undocking keeps a template's name.
+func TestUndockedTemplateWorkspaceKeepsItsName(t *testing.T) {
+	library := newTestState(t, testOptions(t))
+	template, err := NewWorkspaceTemplate("DB cluster", workspaceCatalogIDs(library, 0, 1), layoutcore.GridSpec(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	library.templates = append(library.templates, template)
+	library.selectedWorkspaceTemplateID = template.ID
+	library.applySelectedWorkspaceTemplate()
+	left, _ := undockFirstPane(t, library)
+	if tab := tabByID(library, left); tab.PaneCount != 1 || tab.Title != "DB cluster" {
+		t.Fatalf("undocked template tab = %+v, want DB cluster", tab)
+	}
+}

@@ -1151,6 +1151,7 @@ func (state *State) undockPane(workspace layoutcore.WorkspaceID, paneID layoutco
 		_ = state.deck.SetNamed(id, true)
 	}
 	state.syncWorkspaceAutoTitle(workspace)
+	state.nameCollapsedWorkspace(workspace)
 	state.syncActiveSession()
 	state.setActiveSection(sectionTerminal)
 	state.rebuildTabOptions()
