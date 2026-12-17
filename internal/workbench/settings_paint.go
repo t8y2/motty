@@ -777,6 +777,7 @@ func (state *State) paintTerminalDisplayTab(page *settingsPage) {
 			components.ButtonAction{ID: hitSettingsFontPick, Label: state.messages.Tools.FontChoose, Variant: components.ButtonDefault})
 		page.actionRow(state.messages.Tools.FontFallbackRow, state.fallbackDescription(), false, state.fallbackActions()...)
 		page.toggleRow(messages.SettingsTerminalLigatures, messages.SettingsTerminalLigaturesDescription, !state.terminalLigaturesOff, hitSettingsLigatures)
+		page.toggleRow(messages.SettingsTerminalCommandBlocks, messages.SettingsTerminalCommandBlocksDescription, state.terminalCommandBlocks, hitSettingsCommandBlocks)
 		settingsChoiceRow(page, state.messages.Tools.IntenseRow, state.messages.Tools.IntenseDescription, &state.terminalIntense, settingsIntenseChoices[:], state.settingsIntenseLabel,
 			func() { state.rebuildTerminalLook(); state.save() }, nil)
 	})

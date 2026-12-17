@@ -164,7 +164,7 @@ func (state *State) beginExec(args tools.TerminalExecArgs) (*aiExec, error) {
 	if kind == shellkind.Console {
 		// Read the prompt from the live screen. This is what a person types at,
 		// and it is also the only completion signal a device gives.
-		t.screen.ScrollToBottom()
+		t.scrollToBottom()
 		consolePrompt = t.consolePrompt()
 		if consolePrompt == "" {
 			return nil, errNoConsolePrompt

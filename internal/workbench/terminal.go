@@ -82,8 +82,11 @@ const (
 // through Write, and neither blocks.
 type terminal struct {
 	screen *term.Terminal
-	shell  Shell
-	rx     []byte // scratch for draining output
+	// commandView owns only the optional presentation of shell command blocks.
+	// screen remains the source of every cell and every live-screen coordinate.
+	commandView terminalCommandView
+	shell       Shell
+	rx          []byte // scratch for draining output
 	// shellSize is the size the shell was last told, wantCols and wantRows the
 	// grid a prompt's redraw is waiting for; see resizeShell. The pixels are
 	// computed when the size is told, so a font or display-scale change is
@@ -490,6 +493,11 @@ func (t *terminal) presentedSize() (cols, rows int) {
 }
 
 func (t *terminal) presentedCursor() term.Cursor {
+	if t.commandBlocksActive() {
+		_, rows := t.presentedSize()
+		cursor := t.screen.Cursor()
+		return t.commandLayout(rows).cursor(rows, cursor, t.screen.ViewLine(cursor.Y))
+	}
 	if t.sync != nil {
 		return t.sync.cursor
 	}
@@ -506,6 +514,11 @@ func (t *terminal) presentedAltScreen() bool {
 // presentedScrollback reports the scrollback of the frame on screen,
 // which is the synchronized-update snapshot while one is held.
 func (t *terminal) presentedScrollback() int {
+	if t.commandBlocksActive() {
+		_, rows := t.presentedSize()
+		layout := t.commandLayout(rows)
+		return max(0, layout.total-rows)
+	}
 	if t.sync != nil {
 		return t.sync.scrollback
 	}
@@ -515,6 +528,11 @@ func (t *terminal) presentedScrollback() int {
 // presentedViewOffset reports how far the frame on screen is scrolled
 // back from the bottom, using the snapshot while one is held.
 func (t *terminal) presentedViewOffset() int {
+	if t.commandBlocksActive() {
+		_, rows := t.presentedSize()
+		layout := t.commandLayout(rows)
+		return max(0, layout.total-rows-layout.top)
+	}
 	if t.sync != nil {
 		return t.sync.viewOffset
 	}
@@ -522,6 +540,10 @@ func (t *terminal) presentedViewOffset() int {
 }
 
 func (t *terminal) presentedRow(row int) term.Row {
+	if t.commandBlocksActive() {
+		_, rows := t.presentedSize()
+		return t.commandLayout(rows).rowAt(row).row
+	}
 	if t.sync != nil {
 		if row < -t.sync.visible || row+t.sync.visible >= len(t.sync.lines) {
 			return term.Row{}
@@ -532,6 +554,9 @@ func (t *terminal) presentedRow(row int) term.Row {
 }
 
 func (t *terminal) presentedLogicalLine(row int) []term.Row {
+	if t.commandBlocksActive() {
+		return []term.Row{t.presentedRow(row)}
+	}
 	if !t.logicalReady {
 		t.prepareLogicalLines()
 	}
@@ -922,7 +947,7 @@ func (t *terminal) clearScreen(messages i18n.Messages) {
 		return
 	}
 	t.selection.clear()
-	t.find.refreshIfChanged(t.screen, messages, 0)
+	t.find.refreshIfChanged(t, messages, 0)
 	kept := t.screen.Row(0).ID
 	for id := range t.aiRows {
 		if id != kept {
@@ -1127,7 +1152,7 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 	}
 	if typing {
 		t.selection.clear()
-		t.screen.ScrollToBottom()
+		t.scrollToBottom()
 	}
 	if t.injection.holding() {
 		// The shell has not received this key yet; queue the whole event so its
@@ -1210,7 +1235,7 @@ func (t *terminal) sendAssistant(p []byte) bool {
 		return true
 	}
 	t.selection.clear()
-	t.screen.ScrollToBottom()
+	t.scrollToBottom()
 	accepted := t.writeShellInput(p)
 	t.inputSent = t.inputSent || accepted
 	if accepted {
@@ -1235,7 +1260,7 @@ func (t *terminal) sendRawInput(p []byte) bool {
 	t.injection.subshell = subshellInjection{}
 	t.pauseInitialization()
 	t.selection.clear()
-	t.screen.ScrollToBottom()
+	t.scrollToBottom()
 	accepted := t.writeShellInput(p)
 	t.inputSent = t.inputSent || accepted
 	if accepted {
@@ -2472,7 +2497,7 @@ func (state *State) fitTerminal(session *Session) {
 		t.aiFront = t.cursorLine()
 	}
 	t.selection.clear()
-	t.find.refreshIfChanged(t.screen, state.messages, 0)
+	t.find.refreshIfChanged(t, state.messages, 0)
 	if t.shell != nil {
 		state.resizeShell(session, geometry.cols, geometry.rows)
 	}
@@ -3169,7 +3194,7 @@ func (state *State) copySelection(session *Session) gfx.EventResult {
 	}
 	return gfx.EventResult{
 		Handled:       true,
-		ClipboardText: selection.text(session.term.screen),
+		ClipboardText: selection.visibleText(session.term),
 	}
 }
 
