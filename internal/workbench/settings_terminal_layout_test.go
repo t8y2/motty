@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 	"motty/internal/i18n"
 )
 
@@ -71,6 +72,20 @@ func TestSettingsTerminalHoldsTheTabAndPromptRows(t *testing.T) {
 	state.restoreSettingsDefaults(settingsTerminal, settingsTabTerminalBehavior)
 	if got := state.tabNumberModifierID(); got != hitSettingsTabNumbersPrimary {
 		t.Fatalf("after Restore defaults the number keys are %v", got)
+	}
+	// A digit another action now holds keeps the number keys where they are,
+	// and that action its chord.
+	state.setTabNumberModifier(hitSettingsTabNumbersAlt)
+	taken := keymap.Chord{Modifiers: primaryModifier, Char: '2'}
+	if _, ok := state.shortcuts.bind(shortcutZoomIn, taken); !ok {
+		t.Fatal("could not bind the zoom to a digit")
+	}
+	state.restoreSettingsDefaults(settingsTerminal, settingsTabTerminalBehavior)
+	if got := state.shortcuts.chords.Chord(shortcutZoomIn); got != taken {
+		t.Fatalf("Restore defaults took the zoom's chord: %+v", got)
+	}
+	if got := state.tabNumberModifierID(); got != hitSettingsTabNumbersAlt {
+		t.Fatalf("the number keys moved onto a taken digit: %v", got)
 	}
 	// Restore defaults follows the rows: Behavior resets them, General does not.
 	general2, _ := settingsDefaultsFor(settingsGeneral, settingsTabNone)
