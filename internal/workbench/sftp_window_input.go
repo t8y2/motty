@@ -1195,6 +1195,9 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 			}
 			folder := tab.folder()
 			if folder.filterPanelOpen {
+				if _, composing := folder.filterExtEditor.Composition(); composing {
+					return gfx.EventResult{Handled: true, Repaint: true, Focus: sftpWindowFilterExt[side], FocusVisible: true}
+				}
 				w.owner.dismissSFTPFilterPanel(tab.view, folder, true)
 				return gfx.EventResult{Handled: true, Repaint: true, Focus: sftpWindowFilterOptions[side], FocusVisible: true}
 			}

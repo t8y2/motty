@@ -581,3 +581,144 @@ func TestSFTPFilterPopoverNarrowDetachedPaint(t *testing.T) {
 		}
 	}
 }
+
+func openDockedExtFilterForReviewTest(t *testing.T) (*State, *sftpView, *sftpFolder) {
+	t.Helper()
+	state, session, _, _ := openTestSFTP(t)
+	view := session.files
+	folder := &view.sftpFolder
+	state.Click(hitSFTPFilterToggle)
+	state.Click(hitSFTPFilterOptions)
+	if !folder.filterOpen || !folder.filterPanelOpen {
+		t.Fatal("fixture did not open docked filter popover")
+	}
+	return state, view, folder
+}
+
+func beginExtComposition(t *testing.T, folder *sftpFolder) {
+	t.Helper()
+	editor := &folder.filterExtEditor
+	event := app.TextEvent{Kind: app.TextSetMarked, Text: "ni", CompositionPhase: text.CompositionUpdate}
+	if !event.Apply(editor) {
+		t.Fatal("could not apply marked text to extension editor")
+	}
+	if _, composing := editor.Composition(); !composing {
+		t.Fatal("extension editor is not composing")
+	}
+}
+
+func TestSFTPFilterDockedExtensionFieldIsATextTarget(t *testing.T) {
+	state, view, folder := openDockedExtFilterForReviewTest(t)
+	editor := state.sftpEditor(hitSFTPFilterExt)
+	if editor != &folder.filterExtEditor {
+		t.Fatal("EditorFor/sftpEditor does not resolve the extension draft editor")
+	}
+	result, handled := state.sftpHistoryKey(gfx.KeyEvent{Target: hitSFTPFilterExt, Key: gfx.KeyLeft, Modifiers: gfx.ModifierAlt})
+	if handled || result.Handled {
+		t.Fatalf("Alt+Left over extension field was handled as folder history: %+v", result)
+	}
+	if !folder.filterPanelOpen || !folder.filterOpen || sessionView(sessionOfState(state)) != view {
+		t.Fatal("Alt+Left over extension field closed or cleared the filter")
+	}
+
+	result, handled = state.sftpFilterShortcut(hitSFTPFilterExt)
+	if !handled || !result.Handled || result.Focus != hitSFTPFilter {
+		t.Fatalf("Find shortcut over extension field = %+v handled=%v, want handled focus on primary filter", result, handled)
+	}
+	result, handled = state.sftpPathShortcut(hitSFTPFilterExt)
+	if !handled || !result.Handled || result.Focus != hitSFTPPath || !folder.pathEditing {
+		t.Fatalf("directory shortcut over extension field = %+v handled=%v editing=%v", result, handled, folder.pathEditing)
+	}
+}
+
+func sessionOfState(state *State) *Session {
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	return session
+}
+
+func sessionView(session *Session) *sftpView {
+	if session == nil {
+		return nil
+	}
+	return session.files
+}
+
+func TestSFTPFilterDetachedExtensionCommitSyncsScrollOffset(t *testing.T) {
+	state, w, view := newDetachedFilterTest(t)
+	folder := &view.sftpFolder
+	w.click(sftpWindowFilterOptions[1])
+	if !folder.filterPanelOpen {
+		t.Fatal("fixture did not open detached popover")
+	}
+	tab := w.visibleTabOn(1)
+	folder.first = 5
+	tab.offset = 5 * sftpRowHeight
+	w.ui.offset[1] = tab.offset
+	setExtDraft(folder, "txt")
+	if !w.commitFilterExtDraft(tab.view, folder, 1) {
+		t.Fatalf("extension commit failed: notice=%q", folder.filterNotice)
+	}
+	if got := folder.filterInputEditor().String(); got != "ext:txt" {
+		t.Fatalf("query = %q", got)
+	}
+	if folder.first != 0 || tab.offset != 0 || w.ui.offset[1] != 0 {
+		t.Fatalf("detached scroll offset not synced after extension commit: first=%d tab.offset=%v ui.offset=%v", folder.first, tab.offset, w.ui.offset[1])
+	}
+	w.syncFilterOffset(1)
+	_ = state
+}
+
+func TestSFTPFilterDetachedTargetSideIncludesPopoverControls(t *testing.T) {
+	_, w, _ := newDetachedFilterTest(t)
+	for side := 0; side < 2; side++ {
+		ids := []gfx.ID{
+			sftpWindowFilterOptions[side], sftpWindowFilterReset[side], sftpWindowFilterExt[side], sftpWindowFilterToday[side],
+			sftpWindowFilterKind[side].At(0), sftpWindowFilterType[side].At(0), sftpWindowFilterSize[side].At(0), sftpWindowFilterAge[side].At(0),
+		}
+		for _, id := range ids {
+			got, ok := w.targetSide(id)
+			if !ok || got != side {
+				t.Errorf("targetSide(%v) = %d,%v want %d,true", id, got, ok, side)
+			}
+		}
+	}
+}
+
+func TestSFTPFilterEscapeDuringIMECompositionKeepsDraft(t *testing.T) {
+	t.Run("docked", func(t *testing.T) {
+		state, _, folder := openDockedExtFilterForReviewTest(t)
+		beginExtComposition(t, folder)
+		result, handled := state.sftpKey(gfx.KeyEvent{Target: hitSFTPFilterExt, Key: gfx.KeyEscape})
+		if !handled || !result.Handled {
+			t.Fatalf("composing Escape not handled: %+v handled=%v", result, handled)
+		}
+		if !folder.filterPanelOpen || !folder.filterOpen {
+			t.Fatal("Escape during IME composition closed the docked popover or filter")
+		}
+		if got := folder.filterExtEditor.String(); got != "ni" {
+			t.Fatalf("Escape during composition discarded the preedit: %q", got)
+		}
+		if _, composing := folder.filterExtEditor.Composition(); !composing {
+			t.Fatal("Escape during composition ended the IME composition")
+		}
+	})
+	t.Run("detached", func(t *testing.T) {
+		_, w, view := newDetachedFilterTest(t)
+		folder := &view.sftpFolder
+		w.click(sftpWindowFilterOptions[1])
+		beginExtComposition(t, folder)
+		result := w.key(gfx.KeyEvent{Target: sftpWindowFilterExt[1], Key: gfx.KeyEscape})
+		if !result.Handled {
+			t.Fatalf("detached composing Escape not handled: %+v", result)
+		}
+		if !folder.filterPanelOpen || !folder.filterOpen {
+			t.Fatal("Escape during IME composition closed the detached popover or filter")
+		}
+		if got := folder.filterExtEditor.String(); got != "ni" {
+			t.Fatalf("detached Escape during composition discarded preedit: %q", got)
+		}
+		if _, composing := folder.filterExtEditor.Composition(); !composing {
+			t.Fatal("detached Escape during composition ended IME composition")
+		}
+	})
+}

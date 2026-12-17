@@ -10,23 +10,29 @@ import (
 // declareSFTPFilterPanel hangs the quick condition controls off the sliders
 // button in the filter row. The popover edits the query string; it keeps no
 // second set of active conditions.
-func (state *State) declareSFTPFilterPanel(view *sftpView, folder *sftpFolder, anchor ui.Box, ids sftpFilterPanelIDs, width float32) {
+func (state *State) declareSFTPFilterPanel(view *sftpView, folder *sftpFolder, anchor ui.Box, ids sftpFilterPanelIDs, width float32, commitExt func() bool, afterChange func()) {
 	if !folder.filterPanelOpen || !anchor.Valid() {
 		return
+	}
+	if commitExt == nil {
+		commitExt = func() bool { return state.commitSFTPFilterExtDraft(view, folder) }
 	}
 	open := true
 	dismissed := ui.Popover(anchor, &open, ui.PopoverSpec{
 		Scope: ids.dismiss, DismissID: ids.dismiss, ConsumeOutsidePress: true,
 		Align: ui.Start, Offset: 6, Width: width, Title: state.messages.Tools.FilesFilterTitle,
 	}, func() {
-		state.declareSFTPFilterPanelBody(view, folder, ids)
+		state.declareSFTPFilterPanelBody(view, folder, ids, commitExt, afterChange)
 	})
 	if dismissed || !open {
 		state.dismissSFTPFilterPanel(view, folder, false)
+		if afterChange != nil {
+			afterChange()
+		}
 	}
 }
 
-func (state *State) declareSFTPFilterPanelBody(view *sftpView, folder *sftpFolder, ids sftpFilterPanelIDs) {
+func (state *State) declareSFTPFilterPanelBody(view *sftpView, folder *sftpFolder, ids sftpFilterPanelIDs, commitExt func() bool, afterChange func()) {
 	pal, metrics := state.pal, state.Theme().Metrics
 	m := state.messages.Tools
 	query := folder.filterQuery
@@ -71,7 +77,11 @@ func (state *State) declareSFTPFilterPanelBody(view *sftpView, folder *sftpFolde
 				state.sftpFilterExtDraftEdited(folder)
 			}
 			if field.Submitted() {
-				state.after(func() { state.commitSFTPFilterExtDraft(view, folder) })
+				state.after(func() {
+					if commitExt() && afterChange != nil {
+						afterChange()
+					}
+				})
 			}
 		})
 

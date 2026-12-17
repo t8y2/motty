@@ -407,7 +407,7 @@ func (state *State) sftpHistoryKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return gfx.EventResult{}, false
 	}
 	target := event.Target
-	if target == hitSFTPPath || target == hitSFTPFilter || target == hitSFTPEditor {
+	if target == hitSFTPPath || target == hitSFTPEditor || isSFTPFilterTextTarget(target) {
 		return gfx.EventResult{}, false
 	}
 	if !state.contextPanelHit(target) && !state.onSFTPListRow(target) && target.Scope() != hitSFTPEntryList {

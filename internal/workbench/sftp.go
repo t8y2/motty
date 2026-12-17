@@ -921,6 +921,12 @@ func (state *State) sftpEditor(hit gfx.ID) *text.Editor {
 	if hit == hitSFTPFilter && !session.files.dialogOpen() && session.files.editPath == "" && session.files.active().filterOpen {
 		return session.files.active().filterInputEditor()
 	}
+	if hit == hitSFTPFilterExt && !session.files.dialogOpen() && session.files.editPath == "" {
+		folder := session.files.active()
+		if folder.filterOpen && folder.filterPanelOpen && folder.filterErr == nil {
+			return &folder.filterExtEditor
+		}
+	}
 	if hit == hitSFTPPath && state.sftpPathVisible(session.files.active()) && !session.files.dialogOpen() && session.files.editPath == "" && (session.files.local || !session.files.busy) {
 		return session.files.active().pathInput()
 	}
@@ -4148,6 +4154,9 @@ func (state *State) sftpKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	}
 	if event.Key == gfx.KeyEscape {
 		if folder := view.active(); folder.filterPanelOpen {
+			if _, composing := folder.filterExtEditor.Composition(); composing {
+				return gfx.EventResult{Handled: true, Repaint: true, Focus: hitSFTPFilterExt, FocusVisible: true}, true
+			}
 			state.dismissSFTPFilterPanel(view, folder, true)
 			return gfx.EventResult{Handled: true, Repaint: true, Focus: hitSFTPFilterOptions, FocusVisible: true}, true
 		}

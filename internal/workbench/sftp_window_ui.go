@@ -721,7 +721,9 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 					icon(sftpWindowFilterOptions[side], iconSliders, optionsHint, false, optionsStyle)
 				})
 				width := sftpFilterPanelWidth(bounds.Width)
-				w.owner.declareSFTPFilterPanel(tab.view, folder, filterRow, sftpWindowFilterPanelIDsFor(side), width)
+				w.owner.declareSFTPFilterPanel(tab.view, folder, filterRow, sftpWindowFilterPanelIDsFor(side), width,
+					func() bool { return w.commitFilterExtDraft(tab.view, folder, side) },
+					func() { w.syncFilterOffset(side) })
 			}
 			if local {
 				w.owner.declareLocalCoverage(folder, sftpWindowCoverage[side])

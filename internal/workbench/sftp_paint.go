@@ -332,7 +332,7 @@ func (state *State) declareSFTPPanel() {
 				}
 			})
 			width := sftpFilterPanelWidth(s.bounds.Width)
-			state.declareSFTPFilterPanel(view, folder, filterRow, dockedSFTPFilterPanelIDs, width)
+			state.declareSFTPFilterPanel(view, folder, filterRow, dockedSFTPFilterPanelIDs, width, nil, nil)
 		}
 		ui.Divider().Background(pal.line).MarginSides(2, 0, 3, 0)
 

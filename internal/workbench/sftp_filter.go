@@ -47,6 +47,21 @@ var dockedSFTPFilterPanelIDs = sftpFilterPanelIDs{
 	kinds: hitSFTPFilterKind, types: hitSFTPFilterType, sizes: hitSFTPFilterSizePreset, ages: hitSFTPFilterAgePreset,
 }
 
+// isSFTPFilterTextTarget reports whether a focus target is the main filter or
+// its extension draft in either file presentation. Shortcut and history
+// routing must leave these targets to text editing.
+func isSFTPFilterTextTarget(target gfx.ID) bool {
+	if target == hitSFTPFilter || target == hitSFTPFilterExt {
+		return true
+	}
+	for side := range 2 {
+		if target == sftpWindowFilter[side] || target == sftpWindowFilterExt[side] {
+			return true
+		}
+	}
+	return false
+}
+
 const sftpFilterMaxRunes = 256
 
 func sftpFilterRune(value rune) bool { return value != '\r' && value != '\n' }
@@ -263,7 +278,7 @@ func (state *State) sftpFilterShortcut(target gfx.ID) (gfx.EventResult, bool) {
 	if !ok || session.files == nil || state.activeSection != sectionTerminal || state.modalBlocksPanel() || session.files.editPath != "" || session.files.dialogOpen() {
 		return gfx.EventResult{}, false
 	}
-	if local != hitSFTPFilter && !session.files.active().onListSurface(local) {
+	if !isSFTPFilterTextTarget(local) && !session.files.active().onListSurface(local) {
 		return gfx.EventResult{}, false
 	}
 	active := session.files.active()
