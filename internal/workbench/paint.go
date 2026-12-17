@@ -128,6 +128,7 @@ const (
 	iconListTree
 	iconWrapText
 	iconFollowFolder
+	iconLocateFromTerminal
 	// iconArrowUpDown is the command bar's order button.
 	iconArrowUpDown
 	iconLocalProxy
@@ -3787,6 +3788,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconFileClock:           icons.FileClock,
 	iconClock:               icons.Clock3,
 	iconFollowFolder:        icons.LocateFixed,
+	iconLocateFromTerminal:  icons.FolderInput,
 	iconSFTPUp:              icons.SftpUp,
 	iconSFTPUpload:          icons.SftpUpload,
 	iconSFTPUploadDirectory: icons.SftpUploadFolder,

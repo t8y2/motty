@@ -2906,6 +2906,7 @@ var englishTools = ToolsMessages{
 	FilesKeepTimes:                  "Keep modification times",
 	FilesKeepTimesDescription:       "A copied file gets the time of the original. Permissions are always kept.",
 	FilesFollow:                     "Follow the terminal's folder",
+	FilesLocateFromTerminal:         "Go to the terminal's folder",
 	FilesLocateTerminal:             "Go to this folder in the terminal",
 	FilesLocateTerminalSkipped:      "Terminal folder unchanged. Return to an empty shell prompt, then click the button again.",
 	FilesLocateTerminalMissing:      "That remote folder no longer exists, so the terminal was not moved. The file panel is still showing the server.",
