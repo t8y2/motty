@@ -326,7 +326,6 @@ var EnglishMessages = Messages{
 	WorkspaceDraftEmptyPane:               "Fill every pane or close it before saving this workspace.",
 	WorkspaceDraftMissingSession:          "A pane has no running session. Reopen it before saving this workspace.",
 	WorkspaceDraftMissingHost:             "A pane is not a saved host or this computer's terminal, so it cannot be saved in a template.",
-	WorkspaceDraftDuplicateHost:           "Only SSH hosts can be added to a workspace more than once.",
 	WorkspaceLocalTerminalHint:            "Local terminal · Uses the default shell",
 	WorkspaceDraftNameRequired:            "Enter a template name",
 	WorkspaceDraftLaunch:                  "Open workspace",
