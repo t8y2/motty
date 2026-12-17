@@ -80,15 +80,25 @@ func (hub *Hub) Register(env Environ) (*Grant, error) {
 			// not DISPLAY was chosen explicitly.
 			return hub.registerInternal(builtin)
 		}
-		if !env.ExplicitDisplay {
-			// A session without an explicit DISPLAY keeps using the X server the
-			// platform already has running (VcXsrv, XQuartz, Xorg); the built-in
-			// server only stands in when none is reachable.
-			if resolveErr == nil && local.Display.Probe() == nil {
-				return hub.registerLocal(local)
-			}
+		switch env.Server {
+		case ServerBuiltin:
 			return hub.registerInternal(builtin)
+		case ServerExternal:
+			// Only the computer's own X server; never fall back to the
+			// built-in one.
+		default:
+			if !env.ExplicitDisplay {
+				// A session without an explicit DISPLAY keeps using the X server the
+				// platform already has running (VcXsrv, XQuartz, Xorg); the built-in
+				// server only stands in when none is reachable.
+				if resolveErr == nil && local.Display.Probe() == nil {
+					return hub.registerLocal(local)
+				}
+				return hub.registerInternal(builtin)
+			}
 		}
+	} else if env.Server == ServerBuiltin {
+		return nil, ErrNoBuiltin
 	}
 	local, err := Resolve(env)
 	if err != nil {

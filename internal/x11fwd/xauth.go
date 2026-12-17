@@ -159,9 +159,11 @@ type Environ struct {
 	GOOS       string
 	ReadFile   func(string) ([]byte, error)
 	// ExplicitDisplay says Display came from the process environment rather
-	// than from the platform's default guess. An explicit DISPLAY wins over
-	// the built-in display.
+	// than from the platform's default guess. In ServerAuto an explicit
+	// DISPLAY wins over the built-in display.
 	ExplicitDisplay bool
+	// Server chooses which local X server to forward to; zero is ServerAuto.
+	Server ServerMode
 }
 
 // Local describes the display forwarded to and the real authorization for it.

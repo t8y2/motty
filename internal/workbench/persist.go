@@ -124,7 +124,11 @@ type savedState struct {
 	// (every interface). X11Display is the display number of that port: TCP
 	// 6000+X11Display. Both belong to this computer and are not synced.
 	X11RemoteAccess string `json:"x11_remote_access,omitempty"`
-	X11Display      int    `json:"x11_display,omitempty"`
+	// X11Server chooses the local X server for forwarded X11: "auto" (the
+	// default, including unknown values), "builtin" or "external". It belongs
+	// to this computer and is not synced, like X11RemoteAccess.
+	X11Server  string `json:"x11_server,omitempty"`
+	X11Display int    `json:"x11_display,omitempty"`
 	// X11AllowedHosts are the addresses of other computers the user allowed to
 	// connect to the built-in X server.
 	X11AllowedHosts  []string `json:"x11_allowed_hosts,omitempty"`
@@ -758,6 +762,7 @@ func (state *State) snapshot() savedState {
 		ConnectionDebugLog:         state.sshDebugLogEnabled(),
 		MonitorPanelAutoOpen:       state.monitorPanelAutoOpen,
 		X11RemoteAccess:            state.x11RemoteMode.String(),
+		X11Server:                  state.x11Server.String(),
 		X11Display:                 state.x11Display,
 		X11AllowedHosts:            slices.Clone(state.x11AllowedHosts),
 		CloseOnEnd:                 state.closeOnEnd.saved(),
@@ -1554,6 +1559,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.setSSHDebugLog(saved.ConnectionDebugLog)
 	state.monitorPanelAutoOpen = saved.MonitorPanelAutoOpen
 	state.x11RemoteMode = x11RemoteAccessFromString(saved.X11RemoteAccess)
+	state.x11Server = x11ServerModeFromString(saved.X11Server)
 	state.x11Display = normalizeX11Display(saved.X11Display)
 	state.x11AllowedHosts = cleanX11AllowedHosts(saved.X11AllowedHosts)
 	state.closeOnEnd = closeOnEndPolicyFromString(saved.CloseOnEnd)

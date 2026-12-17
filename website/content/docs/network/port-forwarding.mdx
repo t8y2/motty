@@ -64,11 +64,19 @@ the SHAPE and RENDER extensions, and the EWMH state needed for maximize. Program
 that depend on other extensions such as XKB, XInput2, or GLX may not display
 completely.
 
-Without an explicit `DISPLAY`, Motty uses the usual X server on this computer
-(VcXsrv on Windows, XQuartz on macOS, Xorg on Linux) when it is reachable, and
-falls back to the built-in server otherwise. Setting `DISPLAY` (for example
-`host:0`) when starting Motty selects that server instead and reports an error
-when it is unreachable.
+Choose the local X server under **Settings > Connection > X11 > X11 server**; the
+choice applies to newly opened tabs:
+
+- **Automatic** (default): uses the usual X server on this computer (VcXsrv on
+  Windows, XQuartz on macOS, Xorg on Linux) when it is reachable, and falls back
+  to the built-in server otherwise. Setting `DISPLAY` (for example `host:0`)
+  when starting Motty selects that server first and reports an error when it is
+  unreachable.
+- **Built-in only**: always uses the built-in server and ignores the system X
+  server and `DISPLAY` (a `DISPLAY` naming the built-in TCP listener still uses
+  the built-in server).
+- **External only**: connects only to the system X server and reports an error
+  when none is found or reachable; never falls back to the built-in server.
 
 The remote program never sees your real X authorization. Motty gives each
 session a random cookie and checks it on every connection before replacing it

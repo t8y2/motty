@@ -502,6 +502,11 @@ type Messages struct {
 	SettingsSSHDebugLog                      string
 	SettingsSSHDebugLogDescription           string
 	SettingsMonitorAutoOpen                  string
+	X11Server                                string
+	X11ServerDescription                     string
+	X11ServerAuto                            string
+	X11ServerBuiltin                         string
+	X11ServerExternal                        string
 	X11RemoteAccess                          string
 	X11RemoteDescription                     string
 	X11RemoteModeOff                         string
