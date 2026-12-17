@@ -3524,6 +3524,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 		return gfx.EventResult{Handled: true}
 	}
 	defer state.afterEvent(&outcome)
+	if state.activeSection == sectionSettings {
+		state.settingsDemoPointer(event)
+	}
 	// A middle click that dismissed the files drawer must not also paste
 	// into the terminal underneath on the next press of the same sequence.
 	if state.sftpDrawerMiddleClick && event.Kind == gfx.PointerDown {
