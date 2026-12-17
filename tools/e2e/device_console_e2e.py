@@ -124,6 +124,8 @@ run("""
     settle 300
     click "确认全部允许"
     settle 300
+    scroll 900 500 0 -3000
+    settle 300
     click "复制配置"
     settle 300
 """)
