@@ -40,22 +40,20 @@ func (state *State) declareSwitchConnectionButton(id gfx.ID) ui.Box {
 }
 
 // openSwitchConnectionPicker opens the new-tab picker to choose what replaces the
-// session. Only a terminal in a pane of the tab in front can be switched.
+// session. Any session in a pane of the tab in front can be switched: a live
+// terminal, one still connecting or failed, a restored one or a desktop.
 func (state *State) openSwitchConnectionPicker(sessionID uint32) {
 	if !state.terminalPage() {
 		return
 	}
-	session, ok := state.sessionByIDPointer(sessionID)
-	if !ok || session.term == nil {
+	if _, ok := state.sessionByIDPointer(sessionID); !ok {
 		return
 	}
 	workspaceID, _, ok := state.deck.PaneForSession(layoutcore.SessionID(sessionID))
 	if !ok || workspaceID != state.deck.ActiveWorkspace() {
 		return
 	}
-	state.openConnectPicker()
-	state.commandPalette.switchSession = sessionID
-	state.rebuildCommandPalette()
+	state.openConnectPickerFor(sessionID)
 }
 
 // connectionChoice is what replaces a session: a saved host by ID, or a local
@@ -80,6 +78,11 @@ func (state *State) switchConnectionChoice(target gfx.ID) (connectionChoice, boo
 			return connectionChoice{local: true, shell: state.localShellMenu.choices[index]}, true
 		}
 	case target.Scope() == hitConnectPickList:
+		// A terminal-only window, an elevated one among them, reaches no saved
+		// host: only this computer's shells replace a session there.
+		if state.terminalOnly {
+			break
+		}
 		if host, ok := state.hostByID(uint32(item(target))); ok && !host.isWeb() {
 			return connectionChoice{host: host.ID}, true
 		}
@@ -116,6 +119,9 @@ func (state *State) chooseSwitchConnection(sessionID uint32, target gfx.ID) {
 func (state *State) switchConnection(sessionID uint32, choice connectionChoice) {
 	var host Host
 	if !choice.local {
+		if state.terminalOnly {
+			return
+		}
 		var ok bool
 		if host, ok = state.hostByID(choice.host); !ok || host.isWeb() {
 			return

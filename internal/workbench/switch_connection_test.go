@@ -370,3 +370,118 @@ func TestSwitchConnectionKeepsALockedTab(t *testing.T) {
 		t.Fatal("the locked tab did not keep its place with the new session")
 	}
 }
+
+// pickerTargets reports whether the open picker lists any saved host and
+// whether it lists the Local Terminal row.
+func pickerTargets(state *State) (hosts, local bool) {
+	for _, entry := range state.commandPalette.entries {
+		hosts = hosts || entry.target.Scope() == hitConnectPickList
+		local = local || entry.target == hitConnectPickLocal
+	}
+	return hosts, local
+}
+
+func TestSwitchConnectionReachesNoHostInATerminalOnlyWindow(t *testing.T) {
+	for _, elevated := range []bool{false, true} {
+		state, world, _, _ := liveSession(t)
+		state.elevated = elevated
+		state.setTerminalOnly(true)
+		state.activeSection = sectionTerminal
+		oldID := state.activeSessionID
+		state.openSwitchConnectionPicker(oldID)
+		if hosts, local := pickerTargets(state); hosts || !local {
+			t.Fatalf("elevated=%v: picker lists hosts=%v, local terminal=%v; want only local", elevated, hosts, local)
+		}
+		state.closeCommandPalette()
+		state.closeConfirmOff = true
+		host := state.hosts[1]
+		before := len(world.conns)
+		state.chooseSwitchConnection(oldID, hitConnectPickList.At(int(host.ID)))
+		state.switchConnection(oldID, connectionChoice{host: host.ID})
+		if _, ok := state.sessionByIDPointer(oldID); !ok || len(world.conns) != before {
+			t.Fatalf("elevated=%v: a host replaced the terminal (dials %d)", elevated, len(world.conns)-before)
+		}
+	}
+}
+
+func TestSwitchConnectionListsHostsInANormalWindow(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	state.openSwitchConnectionPicker(state.activeSessionID)
+	if hosts, local := pickerTargets(state); !hosts || !local {
+		t.Fatalf("picker lists hosts=%v, local terminal=%v; want both", hosts, local)
+	}
+}
+
+func TestSwitchConnectionPickerShowsNoGroupCount(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	state.recentConnectSort = false
+	addStreamHost(state, Host{Label: "Box", Group: "Mixed", Address: "box.example.com", Protocol: protocolSSH})
+	addStreamHost(state, Host{Label: "Panel", Group: "Mixed", Address: "https://panel.example.com", Protocol: protocolWeb})
+	header := func() (commandPaletteEntry, bool) {
+		for _, entry := range state.commandPalette.entries {
+			if entry.header && entry.label == "Mixed" {
+				return entry, true
+			}
+		}
+		return commandPaletteEntry{}, false
+	}
+	state.openConnectPicker()
+	if entry, ok := header(); !ok || entry.detail != "(2)" {
+		t.Fatalf("new-tab picker header = %+v, want the count (2)", entry)
+	}
+	state.closeCommandPalette()
+	state.openSwitchConnectionPicker(state.activeSessionID)
+	if entry, ok := header(); !ok || entry.detail != "" {
+		t.Fatalf("switch picker header = %+v, want no count", entry)
+	}
+}
+
+func TestSwitchConnectionReachesPanesWithoutALiveTerminal(t *testing.T) {
+	state := threeVisiblePaneState(t)
+	restored, connecting := &state.sessions[0], &state.sessions[1]
+	restored.restored, restored.term = true, nil
+	connecting.term.live, connecting.term.shell = false, nil
+	restoredID, connectingID := restored.ID, connecting.ID
+	state.ActivatePane(state.sessions[2].ID)
+	state.openSwitchConnectionPicker(restoredID)
+	if state.modal != modalCommandPalette || state.commandPalette.switchSession != restoredID {
+		t.Fatal("a restored pane cannot be switched")
+	}
+	state.closeCommandPalette()
+	for _, id := range []uint32{restoredID, connectingID} {
+		canvas, _ := paintAt(state, gfx.Size{Width: 1400, Height: 900})
+		pressPainted(t, state, canvas, hitPaneSwitchConnectionList.At(int(id)))
+		if state.commandPalette.switchSession != id {
+			t.Fatalf("the bar of pane %d opened the picker for %d", id, state.commandPalette.switchSession)
+		}
+		state.closeCommandPalette()
+	}
+	state.closeConfirmOff = true
+	state.chooseSwitchConnection(restoredID, hitConnectPickList.At(int(state.hosts[1].ID)))
+	if _, ok := state.sessionByIDPointer(restoredID); ok || len(state.deck.Panes(state.deck.ActiveWorkspace(), nil)) != 3 {
+		t.Fatal("the restored pane was not replaced in place")
+	}
+}
+
+func TestSwitchConnectionPickerHasNoEditPencil(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	pencils := func() int {
+		canvas, _ := paintAt(state, gfx.Size{Width: 1400, Height: 900})
+		count := 0
+		for _, hit := range canvas.Hits() {
+			if hit.ID.Scope() == hitConnectPickEdit {
+				count++
+			}
+		}
+		return count
+	}
+	state.openConnectPicker()
+	if pencils() == 0 {
+		t.Fatal("the new-tab picker lost its edit pencils")
+	}
+	state.closeCommandPalette()
+	state.openSwitchConnectionPicker(state.activeSessionID)
+	if n := pencils(); n != 0 {
+		t.Fatalf("the switch picker shows %d edit pencils", n)
+	}
+}

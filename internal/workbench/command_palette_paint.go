@@ -395,7 +395,7 @@ func (state *State) declareCommandPaletteRow(entry commandPaletteEntry, visible 
 		}
 		// A saved host can be opened for editing from its own row: the pencil
 		// opens the host's dialog instead of connecting.
-		if edit := connectPickEdit(entry.target); palette.connect && !edit.IsZero() {
+		if edit := connectPickEdit(entry.target); palette.connect && !palette.switching() && !edit.IsZero() {
 			var editWash gfx.Color
 			if canvas := ui.Canvas(); canvas != nil && canvas.Hovered() == edit {
 				editWash = state.pal.line

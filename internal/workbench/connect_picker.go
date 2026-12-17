@@ -36,11 +36,18 @@ var (
 )
 
 func (state *State) openConnectPicker() {
+	state.openConnectPickerFor(0)
+}
+
+// openConnectPickerFor opens the picker; a non-zero switchSession makes it
+// choose what replaces that session (see switch_connection.go) instead of
+// what a new tab connects to.
+func (state *State) openConnectPickerFor(switchSession uint32) {
 	if localShellSettingVisible() {
 		state.refreshLocalShells()
 	}
 	state.commandPalette.connect, state.commandPalette.snippets = true, false
-	state.commandPalette.workspaces, state.commandPalette.switchSession = false, 0
+	state.commandPalette.workspaces, state.commandPalette.switchSession = false, switchSession
 	// The shells list opens the way the user left it: expanding it is a choice
 	// that outlives one opening of the picker.
 	state.commandPalette.localShells = state.localShellsExpanded
@@ -83,7 +90,13 @@ func (state *State) rebuildConnectPicker() {
 			entry.hostGroup = state.hostGroupLabel(*item.group)
 		}
 		if item.group != nil && item.group != previousGroup {
-			palette.addHeader(entry.hostGroup, item.group.Count)
+			// A group's count is every host filed in it; the switch picker
+			// leaves some out, so it shows none, as the recent list does.
+			count := item.group.Count
+			if palette.switching() {
+				count = ""
+			}
+			palette.addHeader(entry.hostGroup, count)
 		}
 		previousGroup = item.group
 		palette.entries = append(palette.entries, entry)

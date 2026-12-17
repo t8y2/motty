@@ -406,6 +406,7 @@ func (state *State) declareSessionPane(session *Session, bounds gfx.Rect) {
 	state.declareSessionPaneBody(session, bounds)
 	if state.paneInSplit(session.ID) && (session.restored || state.showsProgress(session) || session.desk != nil && session.desk.chromeless && !session.desk.fullscreen) {
 		ui.Row().Absolute().Top(0).Right(termPadX).Height(infoBarHeight).Items(ui.Center).Children(func() {
+			state.declareSwitchConnectionButton(hitPaneSwitchConnectionList.At(int(session.ID))).MarginSides(0, 0, 0, 6)
 			state.declareSessionMaximizeButton(session)
 			state.declarePaneBarClose(session)
 		})
