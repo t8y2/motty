@@ -128,7 +128,7 @@ func classifyOTPPrompt(wording string) otpPromptKind {
 	// Only an explicit password-first pair specifies how to join the answers.
 	// A reversed pair, an alternative or an instruction stays with the user.
 	label = strings.TrimRight(strings.TrimSpace(label), ":：")
-	for _, separator := range []string{"+", "＋", " and "} {
+	for _, separator := range []string{"+", "＋", "&", "＆", " and "} {
 		password, code, found := strings.Cut(label, separator)
 		if !found || !slices.Contains(passwordPromptWords, strings.TrimSpace(password)) {
 			continue

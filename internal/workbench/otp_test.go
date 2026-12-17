@@ -45,3 +45,69 @@ func askForCode(state *State, fake *fakeConn, attempt int, question string) {
 	})
 	state.Wake()
 }
+
+func TestPasswordAndCodePromptWording(t *testing.T) {
+	for _, tc := range []struct {
+		wording                          string
+		secret, password, combined, code bool
+	}{
+		{wording: "Password:", secret: true, password: true, combined: true},
+		{wording: "One-time password:", secret: true, code: true},
+		{wording: "Verification code:", code: true},
+		{wording: "Password + OTP:", secret: true, combined: true},
+		{wording: "PASSWORD and one-time password:", secret: true, combined: true},
+		{wording: "密码＋验证码：", secret: true, combined: true},
+		{wording: "Password & verification code: ", secret: true, combined: true},
+		{wording: "Password ＆ OTP:", secret: true, combined: true},
+		{wording: "OTP + Password:", secret: true},
+		{wording: "Verification code & Password:", secret: true},
+		{wording: "Password or OTP:", secret: true},
+	} {
+		t.Run(tc.wording, func(t *testing.T) {
+			questions := []sshconn.Question{{Text: tc.wording, Secret: tc.secret}}
+			if isPasswordQuestion(questions, false) != tc.password ||
+				isPasswordQuestion(questions, true) != tc.combined ||
+				isOTPQuestion(questions) != tc.code {
+				t.Fatal("incorrect credential selection for this challenge")
+			}
+		})
+	}
+}
+
+func TestSavedPasswordAndTOTPAnswerAmpersandPrompt(t *testing.T) {
+	state, world := otpState(t)
+	editProduction(t, state)
+	state.Click(hitDialogAppendTOTP)
+	typeInto(state, hitDialogOTP, testOTPSeed)
+	state.Click(hitDialogSubmit)
+	if state.modal != modalNone {
+		t.Fatalf("could not save the host: %s", state.dialogError)
+	}
+	conn := connect(t, state, world)
+	askForCode(state, conn, 1, "Password & verification code: ")
+	if state.passwordTitle() != state.messages.VerificationTitle {
+		t.Fatal("a combined challenge should keep its verification title")
+	}
+	state.Click(hitPasswordSave)
+	typeInto(state, hitPasswordField, "original")
+	state.Click(hitPasswordSubmit)
+	if len(conn.passwords) != 1 || conn.passwords[0] != "original"+testOTPCode {
+		t.Fatalf("the combined answer was not submitted: %q", conn.passwords)
+	}
+	conn.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseConnected })
+	state.Wake()
+
+	state.Click(hitHosts)
+	state.startupReuse = false
+	conn = connect(t, state, world)
+	state.options.WallNow = func() time.Time { return time.Unix(60, 0) }
+	askForCode(state, conn, 1, "Password & verification code: ")
+	secret, ok := state.savedPasswordTOTP(prodOTPName)
+	if !ok {
+		t.Fatal("the saved TOTP seed was not found")
+	}
+	want := "original" + secret.Code(time.Unix(60, 0))
+	if state.modal != modalNone || len(conn.passwords) != 1 || conn.passwords[0] != want {
+		t.Fatalf("saved password and TOTP were not autofilled: modal=%d passwords=%q want %q", state.modal, conn.passwords, want)
+	}
+}
