@@ -612,6 +612,8 @@ var EnglishMessages = Messages{
 	SettingsDefaultSSHPortDescription:         "Port to fill in for new SSH hosts (1–65535).",
 	SettingsDefaultSSHUsername:                "Default SSH username",
 	SettingsDefaultSSHUsernameDescription:     "Used for new SSH hosts. Leave blank to use root.",
+	SettingsSSHNewHostDefaults:                "Advanced options for new SSH hosts",
+	SettingsSSHNewHostDefaultsDescription:     "Options a new SSH host starts with, as does a connection typed into Motty without saving it. Saved hosts keep their own; links opened from outside never take these.",
 	SettingsConnectionTimeoutDescription:      "Bounds each TCP attempt before authentication.",
 	SettingsConnectionKeepAlive:               "SSH liveness probe",
 	SettingsConnectionKeepAliveOff:            "Off",

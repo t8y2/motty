@@ -495,6 +495,8 @@ type Messages struct {
 	SettingsDefaultSSHPortDescription        string
 	SettingsDefaultSSHUsername               string
 	SettingsDefaultSSHUsernameDescription    string
+	SettingsSSHNewHostDefaults               string
+	SettingsSSHNewHostDefaultsDescription    string
 	SettingsConnectionTimeoutDescription     string
 	SettingsConnectionKeepAlive              string
 	SettingsConnectionKeepAliveOff           string

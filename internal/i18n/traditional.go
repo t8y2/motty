@@ -612,6 +612,8 @@ var TraditionalMessages = Messages{
 	SettingsDefaultSSHPortDescription:         "新增 SSH 主機時預填的連接埠（1–65535）。",
 	SettingsDefaultSSHUsername:                "預設 SSH 使用者名稱",
 	SettingsDefaultSSHUsernameDescription:     "新增 SSH 主機時使用。留空時使用 root。",
+	SettingsSSHNewHostDefaults:                "新增 SSH 主機的進階選項",
+	SettingsSSHNewHostDefaultsDescription:     "新增 SSH 主機以這些選項開始，在 Motty 中輸入後直接連線的臨時連線也會使用。已儲存的主機保持各自的設定；從外部開啟的連結不會使用這些選項。",
 	SettingsConnectionTimeoutDescription:      "認證前每次 TCP 連線的等待上限。",
 	SettingsConnectionKeepAlive:               "SSH 存活探測",
 	SettingsConnectionKeepAliveOff:            "關閉",

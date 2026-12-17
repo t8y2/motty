@@ -495,6 +495,13 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	if len(state.x11AllowedHosts) > 0 {
 		row(settingsConnection, m.X11RemoteAllowedDevices, strings.Join(state.x11AllowedHosts, ", "))
 	}
+	group(settingsConnection, m.SettingsSSHNewHostDefaults, m.SettingsSSHNewHostDefaults, m.SettingsSSHNewHostDefaultsDescription)
+	row(settingsConnection, tools.X11Forward, "")
+	row(settingsConnection, tools.AgentForward, "")
+	row(settingsConnection, tools.ShareTabs, "")
+	row(settingsConnection, m.History.HostNoRecord, "")
+	row(settingsConnection, tools.AutoRecord, "")
+	row(settingsConnection, tools.IdleKeepAliveField, "")
 
 	for _, title := range []string{m.SettingsSecSFTPPanel, m.SettingsSecDualPane, m.SettingsSecFileList, m.SettingsSecEditor, m.SettingsSecTransfer, m.SettingsSecDownload} {
 		group(settingsFiles, title, title, "")
