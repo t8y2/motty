@@ -288,7 +288,8 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsAppearance, m.SettingsSecShape, m.SettingsSecShape, "")
 	group(settingsAppearance, m.SettingsSecText, m.SettingsSecText, "")
 	if state.appearanceMode == appearanceCustom {
-		group(settingsAppearance, m.Themes.InterfaceColors, m.Themes.InterfaceColors, "")
+		group(settingsAppearance, m.Themes.CustomThemeSection, m.Themes.CustomThemeSection, "")
+		rowSearch(settingsAppearance, m.Themes.InterfaceColors, m.Themes.InterfaceColorsDescription, "palette color colour hex accent border advanced dark light")
 		row(settingsAppearance, m.Themes.InterfaceBackgroundOpacity, m.Themes.InterfaceOpacityDescription)
 	}
 	if state.appearanceMode == appearanceCustom || state.terminalTransparent() || state.options.WindowControls {
