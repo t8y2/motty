@@ -48,3 +48,9 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## X11 color database
+
+`internal/x11/data/rgb.txt` is the X11 color name database (`rgb.txt`) from
+[X.Org](https://gitlab.freedesktop.org/xorg), distributed under the MIT/X11
+License, Copyright (c) 2005, X.Org Foundation.

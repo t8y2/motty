@@ -478,6 +478,11 @@ func (s *Server) renderRequest(c *client, seq uint16, r *requestReader) {
 		s.reply(c, seq, rep)
 	case 1: // QueryPictFormats
 		s.renderQueryPictFormats(c, seq)
+	case 2: // QueryPictIndexValues
+		// Every format this server offers is direct, not indexed. Xorg
+		// answers BadMatch for a format without index values.
+		format := r.u32()
+		s.sendErrorLocked(c, seq, errBadMatch, format, 0, 0)
 	case 4: // CreatePicture
 		pid := r.u32()
 		drawable := r.u32()
@@ -609,6 +614,38 @@ func (s *Server) renderRequest(c *client, seq uint16, r *requestReader) {
 		if pic, ok := s.pictures[pid]; ok {
 			pic.filter = name
 		}
+	case 31: // CreateAnimCursor
+		cid := r.u32()
+		if cid == 0 || !c.owns(cid) {
+			s.sendErrorLocked(c, seq, errBadIDChoice, cid, 0, 0)
+			return
+		}
+		// The body is n (CURSOR, delay) pairs.
+		if r.remaining()%8 != 0 {
+			s.sendErrorLocked(c, seq, errBadLength, 0, 0, 0)
+			return
+		}
+		for r.remaining() >= 8 {
+			cur := r.u32()
+			r.u32() // delay
+			if _, ok := s.cursors[cur]; !ok {
+				s.sendErrorLocked(c, seq, errBadCursor, cur, 0, 0)
+				return
+			}
+		}
+		s.cursors[cid] = &cursor{id: cid, client: c}
+	case 32: // AddTraps
+		pid := r.u32()
+		r.i16() // x offset
+		r.i16() // y offset
+		if _, ok := s.pictures[pid]; !ok {
+			s.sendErrorLocked(c, seq, errBadIDChoice, pid, 0, 0)
+			return
+		}
+		// Traps add antialiased coverage on top of a picture's mask. This
+		// server draws glyphs and trapezoids without antialiasing, so
+		// there is no coverage mask to add them to; accepting the request
+		// keeps clients that composite through traps running.
 	case 33: // CreateSolidFill
 		pid := r.u32()
 		red, green, blue, alpha := r.u16(), r.u16(), r.u16(), r.u16()
