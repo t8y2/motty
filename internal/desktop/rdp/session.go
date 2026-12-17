@@ -28,6 +28,10 @@ import (
 // password: the caller asks the user and opens again.
 var ErrAuthFailed = errors.New("rdp: the server refused the account or password")
 
+// RedirectedAccountError is the refusal of the password AskAccountPassword
+// gave, naming the account: it is ErrAuthFailed as well.
+type RedirectedAccountError = rdpcore.RedirectedAccountError
+
 // ErrAuthRequired is returned by Open when there is no password and no way to
 // ask for one.
 var ErrAuthRequired = errors.New("rdp: a password is required")
@@ -264,6 +268,15 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 			config.Password = password
 			return err
 		})
+	}
+	if opts.AskAccountPassword != nil {
+		config.AskRedirectPassword = func(domain, username string) (password string, err error) {
+			err = asking(func() error {
+				password, err = opts.AskAccountPassword(domain, username)
+				return err
+			})
+			return password, err
+		}
 	}
 	// A server reached by falling back to Standard RDP Security presents its
 	// RSA key where a TLS server presents its certificate: VerifyCertificate
@@ -543,6 +556,9 @@ func (session *Session) ResizeMonitors(monitors []desktop.Monitor) error {
 
 // translate turns the library's authentication failure into this package's.
 func translate(err error) error {
+	if refused, ok := errors.AsType[*rdpcore.RedirectedAccountError](err); ok {
+		return fmt.Errorf("%w: %w", ErrAuthFailed, refused)
+	}
 	if errors.Is(err, rdpcore.ErrAuthFailed) {
 		return fmt.Errorf("%w: %v", ErrAuthFailed, err)
 	}

@@ -1,6 +1,9 @@
 package rdp
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // Client errors
 var (
@@ -22,6 +25,10 @@ var (
 	ErrMonitorPrimaryPosition = errors.New("primary monitor must be at position (0,0)")
 	ErrCertificateRejected    = errors.New("server certificate not accepted")
 	ErrServerRedirect         = errors.New("server redirection")
+	// ErrRedirectedAccountRefused is wrapped, with ErrAuthFailed, around the
+	// refusal of a password Options.AskRedirectPassword gave: it was that
+	// account, not the user's own, that the server refused (Motty addition).
+	ErrRedirectedAccountRefused = errors.New("the server refused the account it redirected to")
 	// ErrStandardSecurityOnly is the negotiation failure of a server that
 	// offers only Standard RDP Security while the client refuses it. It is
 	// wrapped with ErrNegotiationFailed.
@@ -29,3 +36,19 @@ var (
 	// ErrClosed ends a reconnection the owner closed the client during.
 	ErrClosed = errors.New("client closed")
 )
+
+// RedirectedAccountError is the refusal of a password Options.AskRedirectPassword
+// gave, naming the account; it is ErrAuthFailed and ErrRedirectedAccountRefused
+// (Motty addition).
+type RedirectedAccountError struct {
+	Domain, Username string
+	Err              error
+}
+
+func (e *RedirectedAccountError) Error() string {
+	return fmt.Sprintf("%v: %v: %s\\%s: %v", ErrAuthFailed, ErrRedirectedAccountRefused, e.Domain, e.Username, e.Err)
+}
+
+func (e *RedirectedAccountError) Unwrap() []error {
+	return []error{ErrAuthFailed, ErrRedirectedAccountRefused, e.Err}
+}

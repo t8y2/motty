@@ -94,6 +94,8 @@ func (catalog *hostCatalog) passwordTOTPSecret(target Host, endpoint sshconn.End
 	host := target
 	if role != sshconn.EndpointTarget {
 		host, _ = catalog.hostByConnection(endpoint.Host, endpoint.User, endpoint.Port)
+	} else if _, redirected := rdpRedirectAccount(target, endpoint); redirected {
+		return "" // the host's code is its own account's, not one a redirection named
 	}
 	if !host.AppendTOTP || !host.supportsPasswordTOTP() {
 		return ""
