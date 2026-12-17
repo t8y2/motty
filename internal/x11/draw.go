@@ -2,7 +2,6 @@ package x11
 
 import (
 	"math"
-	"strings"
 
 	"golang.org/x/image/font/basicfont"
 	"golang.org/x/image/math/fixed"
@@ -910,7 +909,7 @@ func (s *Server) copyArea(c *client, seq uint16, r *requestReader) {
 	srcX, srcY := int(r.i16()), int(r.i16())
 	dstX, dstY := int(r.i16()), int(r.i16())
 	width, height := int(r.u16()), int(r.u16())
-	s.copyAreaCommon(c, seq, srcID, dstID, gcid, srcX, srcY, dstX, dstY, width, height, 0xffffffff)
+	s.copyAreaCommon(c, seq, srcID, dstID, gcid, srcX, srcY, dstX, dstY, width, height, 0, false)
 }
 
 func (s *Server) copyPlane(c *client, seq uint16, r *requestReader) {
@@ -921,10 +920,16 @@ func (s *Server) copyPlane(c *client, seq uint16, r *requestReader) {
 	dstX, dstY := int(r.i16()), int(r.i16())
 	width, height := int(r.u16()), int(r.u16())
 	plane := r.u32()
-	s.copyAreaCommon(c, seq, srcID, dstID, gcid, srcX, srcY, dstX, dstY, width, height, plane)
+	// CopyPlane selects exactly one bit plane of the source, whatever its
+	// depth; a plane that is not a single bit is BadValue.
+	if plane == 0 || plane&(plane-1) != 0 {
+		s.sendErrorLocked(c, seq, errBadValue, plane, 0, 0)
+		return
+	}
+	s.copyAreaCommon(c, seq, srcID, dstID, gcid, srcX, srcY, dstX, dstY, width, height, plane, true)
 }
 
-func (s *Server) copyAreaCommon(c *client, seq uint16, srcID, dstID, gcid uint32, srcX, srcY, dstX, dstY, width, height int, plane uint32) {
+func (s *Server) copyAreaCommon(c *client, seq uint16, srcID, dstID, gcid uint32, srcX, srcY, dstX, dstY, width, height int, plane uint32, planeCopy bool) {
 	g, ok := s.gcs[gcid]
 	if !ok {
 		s.sendErrorLocked(c, seq, errBadGContext, gcid, 0, 0)
@@ -940,7 +945,9 @@ func (s *Server) copyAreaCommon(c *client, seq uint16, srcID, dstID, gcid uint32
 		s.sendErrorLocked(c, seq, errBadDrawable, dstID, 0, 0)
 		return
 	}
-	if srcT.depth != dstT.depth {
+	// CopyArea requires matching depths; CopyPlane converts the selected
+	// plane to the GC's foreground and background colors at any depth.
+	if !planeCopy && srcT.depth != dstT.depth {
 		s.sendErrorLocked(c, seq, errBadMatch, 0, 0, 0)
 		return
 	}
@@ -962,7 +969,7 @@ func (s *Server) copyAreaCommon(c *client, seq uint16, srcID, dstID, gcid uint32
 		for x := 0; x < width; x++ {
 			sx, sy := dstX+x, dstY+y
 			var srcPixel uint32
-			if plane == 0xffffffff {
+			if !planeCopy {
 				srcPixel = tmp.pix[y*width+x]
 			} else {
 				bit := (tmp.pix[y*width+x] & plane) != 0
@@ -1583,40 +1590,6 @@ func (s *Server) allocColor(c *client, seq uint16, r *requestReader) {
 	rep.setU16(12, blue)
 	rep.setU32(16, pixel)
 	s.reply(c, seq, rep)
-}
-
-var namedColors = map[string]uint32{
-	"black": 0x000000, "white": 0xffffff, "red": 0xff0000, "green": 0x00ff00, "blue": 0x0000ff,
-	"yellow": 0xffff00, "cyan": 0x00ffff, "magenta": 0xff00ff, "gray": 0xbebebe, "grey": 0xbebebe,
-	"darkgray": 0xa9a9a9, "lightgray": 0xd3d3d3, "orange": 0xffa500, "purple": 0xa020f0, "brown": 0xa52a2a,
-	"navy": 0x000080, "teal": 0x008080, "olive": 0x808000, "maroon": 0x800000, "silver": 0xc0c0c0,
-	"lime": 0x00ff00, "aqua": 0x00ffff, "fuchsia": 0xff00ff,
-}
-
-func parseColorName(name string) (uint32, bool) {
-	name = strings.ToLower(strings.TrimSpace(name))
-	if c, ok := namedColors[name]; ok {
-		return c, true
-	}
-	if strings.HasPrefix(name, "#") {
-		hex := name[1:]
-		if len(hex) == 6 {
-			var v uint32
-			for _, ch := range hex {
-				v <<= 4
-				switch {
-				case ch >= '0' && ch <= '9':
-					v |= uint32(ch - '0')
-				case ch >= 'a' && ch <= 'f':
-					v |= uint32(ch-'a') + 10
-				default:
-					return 0, false
-				}
-			}
-			return v, true
-		}
-	}
-	return 0, false
 }
 
 func (s *Server) allocNamedColor(c *client, seq uint16, r *requestReader) {

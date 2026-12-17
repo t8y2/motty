@@ -755,3 +755,288 @@ func TestCompositeGlyphs32BitCount(t *testing.T) {
 		}
 	}
 }
+
+func TestLookupColorResolvesRGBDatabaseAndHexForms(t *testing.T) {
+	_, c := startTestServer(t)
+	lookup := func(name string) (exact [3]uint16, screen [3]uint16, errCode byte) {
+		var payload []byte
+		put32(&payload, 0) // colormap
+		put16(&payload, uint16(len(name)))
+		put16(&payload, 0)
+		payload = append(payload, name...)
+		c.send(opLookupColor, 0, payload)
+		head := c.read(32)
+		if head[0] == 0 {
+			return exact, screen, head[1]
+		}
+		read16 := func(off int) uint16 { return binary.LittleEndian.Uint16(head[off:]) }
+		exact = [3]uint16{read16(8), read16(10), read16(12)}
+		screen = [3]uint16{read16(14), read16(16), read16(18)}
+		return exact, screen, 0
+	}
+	cases := []struct {
+		name string
+		rgb  [3]uint16
+	}{
+		{"grey85", [3]uint16{217 * 257, 217 * 257, 217 * 257}},
+		{"Gray85", [3]uint16{217 * 257, 217 * 257, 217 * 257}},
+		{"ghost white", [3]uint16{248 * 257, 248 * 257, 255 * 257}},
+		{"GhostWhite", [3]uint16{248 * 257, 248 * 257, 255 * 257}},
+		{"black", [3]uint16{0, 0, 0}},
+		{"#f00", [3]uint16{0xffff, 0, 0}},
+		{"#123456", [3]uint16{0x1212, 0x3434, 0x5656}},
+		{"rgb:ff/80/00", [3]uint16{0xffff, 0x8080, 0}},
+	}
+	for _, tc := range cases {
+		exact, screen, errCode := lookup(tc.name)
+		if errCode != 0 {
+			t.Fatalf("LookupColor(%q) failed with error %d", tc.name, errCode)
+		}
+		if exact != tc.rgb || screen != tc.rgb {
+			t.Errorf("LookupColor(%q) = exact %v screen %v; want %v", tc.name, exact, screen, tc.rgb)
+		}
+	}
+	if _, _, errCode := lookup("notacolorname"); errCode != errBadName {
+		t.Errorf("LookupColor(unknown) error = %d; want BadName", errCode)
+	}
+
+	var payload []byte
+	put32(&payload, 0) // colormap
+	put16(&payload, uint16(len("grey85")))
+	put16(&payload, 0)
+	payload = append(payload, "grey85"...)
+	c.send(opAllocNamedColor, 0, payload)
+	rep, _ := c.replySkipEvents()
+	if got := binary.LittleEndian.Uint32(rep[8:]); got != 0xd9d9d9 {
+		t.Errorf("AllocNamedColor(grey85) pixel = %#x; want 0xd9d9d9", got)
+	}
+	if got := binary.LittleEndian.Uint16(rep[12:]); got != 217*257 {
+		t.Errorf("AllocNamedColor(grey85) exact red = %d; want %d", got, 217*257)
+	}
+}
+
+func TestRenderAcceptsAnimCursorTrapsAndIndexedQuery(t *testing.T) {
+	_, c := startTestServer(t)
+	id := c.base | 1
+	c.createTestWindow(id, 0, 0, 4, 4, 0, 0)
+	c.mapTestWindow(id)
+
+	// A core cursor to animate.
+	cur := c.base | 2
+	var payload []byte
+	put32(&payload, cur)
+	put32(&payload, 0) // source
+	put32(&payload, 0) // mask
+	for i := 0; i < 6; i++ {
+		put16(&payload, 0)
+	}
+	c.send(opCreateCursor, 0, payload)
+
+	anim := c.base | 3
+	payload = nil
+	put32(&payload, anim)
+	put32(&payload, cur)
+	put32(&payload, 50)
+	put32(&payload, cur)
+	put32(&payload, 100)
+	c.send(renderMajor, 31, payload) // CreateAnimCursor
+	c.sync()
+
+	dst := c.base | 4
+	payload = nil
+	put32(&payload, dst)
+	put32(&payload, id)
+	put32(&payload, formatRGB24)
+	put32(&payload, 0)
+	c.send(renderMajor, 4, payload) // CreatePicture
+
+	payload = nil
+	put32(&payload, dst)
+	put16(&payload, 0) // x offset
+	put16(&payload, 0) // y offset
+	// One trap: y1, y2, x1, x2.
+	put16(&payload, 0)
+	put16(&payload, 4)
+	put32(&payload, 0)
+	put32(&payload, 4<<16)
+	c.send(renderMajor, 32, payload) // AddTraps
+	c.sync()
+
+	// Only direct formats exist, so index values are a BadMatch as on Xorg.
+	payload = nil
+	put32(&payload, formatRGB24)
+	c.send(renderMajor, 2, payload) // QueryPictIndexValues
+	head := c.read(32)
+	if head[0] != 0 || head[1] != errBadMatch {
+		t.Fatalf("QueryPictIndexValues = type %d code %d; want BadMatch", head[0], head[1])
+	}
+
+	// An animated cursor naming a cursor that does not exist is BadCursor.
+	payload = nil
+	put32(&payload, c.base|5)
+	put32(&payload, c.base|0x7fff)
+	put32(&payload, 10)
+	c.send(renderMajor, 31, payload)
+	payload = nil
+	put16(&payload, uint16(len("PRIMARY")))
+	put16(&payload, 0)
+	payload = append(payload, "PRIMARY"...)
+	c.send(opInternAtom, 1, payload)
+	head = c.read(32)
+	if head[0] != 0 || head[1] != errBadCursor {
+		t.Fatalf("CreateAnimCursor with missing cursor = type %d code %d; want BadCursor", head[0], head[1])
+	}
+	if reply := c.read(32); reply[0] != 1 {
+		t.Fatalf("InternAtom sync reply type = %d; want 1", reply[0])
+	}
+}
+
+func TestCopyPlaneConvertsBitmapAndCopyAreaRequiresMatchingDepth(t *testing.T) {
+	server, c := startTestServer(t)
+	win := c.base | 1
+	c.createTestWindow(win, 0, 0, 8, 8, 0, 0)
+	c.mapTestWindow(win)
+
+	bitmap := c.base | 2
+	var payload []byte
+	put32(&payload, bitmap)
+	put32(&payload, win)
+	put16(&payload, 4)
+	put16(&payload, 2)
+	put16(&payload, 0)
+	c.send(opCreatePixmap, 1, payload) // depth 1
+
+	gc := c.base | 3
+	c.createGC(gc, win)
+	c.changeGC(gc, gcForeground|gcBackground, 0xff0000, 0x0000ff) // foreground red, background blue
+
+	// One Bitmap PutImage row: pixels 1 0 1 0 starting at x=0.
+	payload = nil
+	put32(&payload, bitmap)
+	put32(&payload, gc)
+	put16(&payload, 4)                    // width
+	put16(&payload, 1)                    // height
+	put16(&payload, 0)                    // x
+	put16(&payload, 0)                    // y
+	payload = append(payload, 0, 1, 0, 0) // left pad, depth, pad
+	payload = append(payload, 0b00000101, 0, 0, 0)
+	c.send(opPutImage, 0, payload) // XYBitmap
+
+	payload = nil
+	put32(&payload, bitmap)
+	put32(&payload, win)
+	put32(&payload, gc)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 2) // dst x
+	put16(&payload, 2) // dst y
+	put16(&payload, 4)
+	put16(&payload, 1)
+	put32(&payload, 1) // plane
+	c.send(opCopyPlane, 0, payload)
+	c.sync()
+
+	want := [][3]byte{
+		{0, 0, 0xff}, // pixel 0: background blue
+		{0xff, 0, 0}, // pixel 1: foreground red
+		{0, 0, 0xff},
+		{0xff, 0, 0},
+	}
+	for dx, w := range want {
+		b, g, r := testSnapshotPixel(t, server, win, 2+dx, 2)
+		if r != w[0] || g != w[1] || b != w[2] {
+			t.Errorf("CopyPlane pixel %d = %d,%d,%d; want %d,%d,%d", dx, r, g, b, w[0], w[1], w[2])
+		}
+	}
+
+	// A plane that is not a single bit is BadValue.
+	payload = nil
+	put32(&payload, bitmap)
+	put32(&payload, win)
+	put32(&payload, gc)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 4)
+	put16(&payload, 1)
+	put32(&payload, 3) // two bits
+	c.send(opCopyPlane, 0, payload)
+	head := c.read(32)
+	if head[0] != 0 || head[1] != errBadValue {
+		t.Fatalf("CopyPlane with two-bit plane = type %d code %d; want BadValue", head[0], head[1])
+	}
+
+	// CopyArea still rejects mismatched depths.
+	payload = nil
+	put32(&payload, bitmap)
+	put32(&payload, win)
+	put32(&payload, gc)
+	for i := 0; i < 4; i++ {
+		put16(&payload, 0)
+	}
+	put16(&payload, 4)
+	put16(&payload, 1)
+	c.send(opCopyArea, 0, payload)
+	head = c.read(32)
+	if head[0] != 0 || head[1] != errBadMatch {
+		t.Fatalf("CopyArea across depths = type %d code %d; want BadMatch", head[0], head[1])
+	}
+}
+
+func TestVisibilityNotifyReportsObscuringSiblings(t *testing.T) {
+	_, c := startTestServer(t)
+	top := c.base | 1
+	c.createTestWindow(top, 0, 0, 20, 20, maskVisibilityChange, 0)
+	c.mapTestWindow(top)
+
+	visEvents := func(events [][]byte, win uint32) []byte {
+		var states []byte
+		for _, ev := range events {
+			if ev[0] == evVisibilityNotify && binary.LittleEndian.Uint32(ev[4:]) == win {
+				states = append(states, ev[8])
+			}
+		}
+		return states
+	}
+
+	// The mapped top-level reports that it is unobscured (Tk waits for this).
+	if got := visEvents(c.syncSkippingEvents(), top); len(got) != 1 || got[0] != visibilityUnobscured {
+		t.Fatalf("top-level visibility after map = %v; want [%d]", got, visibilityUnobscured)
+	}
+
+	a := c.base | 2
+	c.createTestWindow(a, 0, 0, 10, 10, maskVisibilityChange, 0)
+	// CreateWindow parents to the root; reparent it under the top to make
+	// it a child window.
+	var payload []byte
+	put32(&payload, a)
+	put32(&payload, top)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	c.send(opReparentWindow, 0, payload)
+	c.mapTestWindow(a)
+	if got := visEvents(c.syncSkippingEvents(), a); len(got) != 1 || got[0] != visibilityUnobscured {
+		t.Fatalf("child visibility after map = %v; want [%d]", got, visibilityUnobscured)
+	}
+
+	b := c.base | 3
+	c.createTestWindow(b, 0, 0, 10, 10, 0, 0)
+	payload = nil
+	put32(&payload, b)
+	put32(&payload, top)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	c.send(opReparentWindow, 0, payload)
+	c.mapTestWindow(b)
+	if got := visEvents(c.syncSkippingEvents(), a); len(got) != 1 || got[0] != visibilityFullyObscured {
+		t.Fatalf("obscured child visibility = %v; want [%d]", got, visibilityFullyObscured)
+	}
+
+	payload = nil
+	put32(&payload, b)
+	c.send(opUnmapWindow, 0, payload)
+	if got := visEvents(c.syncSkippingEvents(), a); len(got) != 1 || got[0] != visibilityUnobscured {
+		t.Fatalf("uncovered child visibility = %v; want [%d]", got, visibilityUnobscured)
+	}
+}
