@@ -135,6 +135,19 @@ Changed:
   every tile a server sent uncompressed was drawn upside down. Servers do that
   for 64x64 tiles run-length coding cannot shrink, such as a remote desktop shown
   inside the session (issue #1932).
+* DRDYNVC answers at most version 2: version 3 lets the server send compressed
+  dynamic channel data, which `protocol/dvc` does not decompress, and upstream
+  answered 3 and dropped such data. A channel the server closes is answered
+  with a close of its own (MS-RDPEDYC 3.2.5.2), so it can be opened again.
+* FIPS is not offered in the client security data under Standard RDP Security:
+  `protocol/sec` has no 3DES and no 16-byte FIPS security header, so a server
+  that chose it could not be read. Under TLS and NLA it is still offered, as
+  mstsc does, for servers whose encryption level is FIPS Compliant.
+  `sec.NewRDPCrypto` refuses the FIPS method instead of deriving RC4.
+* NSCodec with chroma subsampling pads luma rows to a multiple of 8 and sizes the
+  chroma planes from that padded width (MS-RDPNSC 3.1.8.1.3, as FreeRDP does);
+  upstream used the unpadded width, which skewed any bitmap whose width was not
+  a multiple of 8.
 * `protocol/rdpdr` (drive redirection, restored from upstream; each change is
   marked "Motty" in the code):
   * Paths are opened through an `os.Root`, which confines them, symlinks

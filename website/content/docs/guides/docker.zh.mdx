@@ -13,12 +13,12 @@ Motty 的浏览器版把页面和 SSH、SFTP、端口转发、远程桌面与 AI
 ```sh
 docker run -d --name motty \
   -p 8090:8090 \
-  -e MOTTY_RELAY_PASSWORD='change-me' \
-  -v motty-web-data:/data \
+  -e MOTTY_PASSWORD='change-me' \
+  -v motty-data:/data \
   t8y2/motty-web:latest
 ```
 
-打开 `http://localhost:8090`，用 `MOTTY_RELAY_PASSWORD` 登录。容器监听非回环地址时必须设置密码或 token；只在本机访问时可改用 `-p 127.0.0.1:8090:8090` 并省略密码。
+打开 `http://localhost:8090`，用 `MOTTY_PASSWORD` 登录。容器监听非回环地址时必须设置密码或 token；只在本机访问时可改用 `-p 127.0.0.1:8090:8090` 并省略密码。
 
 ## 数据
 
@@ -26,9 +26,9 @@ docker run -d --name motty \
 
 ## TLS 与访问控制
 
-对外暴露前，在容器前放一个提供 TLS 的反向代理，并设置 `-e MOTTY_RELAY_SECURE_COOKIES=1`，让登录 Cookie 只经 HTTPS 发送。会话、保存的密码和本地 Shell 的安全性取决于这层传输。
+对外暴露前，在容器前放一个提供 TLS 的反向代理，并设置 `-e MOTTY_SECURE_COOKIES=1`，让登录 Cookie 只经 HTTPS 发送。会话、保存的密码和本地 Shell 的安全性取决于这层传输。
 
-也可以用 `-e MOTTY_RELAY_TOKEN=...` 使用固定 token 访问，或用 `-allow host:port,...` 限制 relay 代为拨号的目标（例如远程转发的目的端）。
+也可以用 `-e MOTTY_TOKEN=...` 使用固定 token 访问，或用 `-allow host:port,...` 限制 relay 代为拨号的目标（例如远程转发的目的端）。
 
 ## 限制
 

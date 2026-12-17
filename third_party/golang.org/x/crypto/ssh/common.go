@@ -351,9 +351,9 @@ var supportedCompressions = []string{compressionNone}
 func algorithmsForKeyFormat(keyFormat string) []string {
 	switch keyFormat {
 	case KeyAlgoRSA:
-		return []string{KeyAlgoRSASHA256, KeyAlgoRSASHA512, KeyAlgoRSA}
+		return []string{KeyAlgoRSASHA512, KeyAlgoRSASHA256, KeyAlgoRSA}
 	case CertAlgoRSAv01:
-		return []string{CertAlgoRSASHA256v01, CertAlgoRSASHA512v01, CertAlgoRSAv01}
+		return []string{CertAlgoRSASHA512v01, CertAlgoRSASHA256v01, CertAlgoRSAv01}
 	default:
 		return []string{keyFormat}
 	}

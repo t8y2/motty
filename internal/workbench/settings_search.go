@@ -619,6 +619,9 @@ func (state *State) openSettingsResult() {
 	state.closeSettingsDemo()
 	if demo := state.settingsDemoFor(entry.anchor); demo != settingsDemoNone {
 		state.openSettingsDemo(demo)
+		// The keyboard stays in the search box, which is not the row; only
+		// moving it from there closes the demo.
+		state.settings.demo.focus = hitSettingsSearch
 	}
 	view.jump = entry.anchor
 	view.locate = entry.anchor

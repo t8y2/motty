@@ -166,14 +166,14 @@ on Docker Hub and `ghcr.io/t8y2/motty` on GitHub Container Registry.
 ```sh
 docker run -d --name motty \
   -p 8090:8090 \
-  -e MOTTY_RELAY_PASSWORD='change-me' \
-  -v motty-web-data:/data \
+  -e MOTTY_PASSWORD='change-me' \
+  -v motty-data:/data \
   t8y2/motty-web:latest
 ```
 
 Open `http://localhost:8090`, sign in, and use the workbench in the browser.
 Everything the container saves lives in the `/data` volume. Put TLS in front of
-it and set `MOTTY_RELAY_SECURE_COOKIES=1` before exposing it. See
+it and set `MOTTY_SECURE_COOKIES=1` before exposing it. See
 [Docker](https://motty.page/en/docs/guides/docker) for options and limitations.
 
 ## Quick start

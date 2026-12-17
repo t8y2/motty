@@ -2929,6 +2929,7 @@ func (state *State) closeSession(id uint32) {
 		return
 	}
 	defer state.syncRemoteToolsWindows()
+	state.closeDetachedPanelsForSession(id)
 	delete(state.broadcastPaused, id)
 	index := -1
 	for at := range state.sessions {

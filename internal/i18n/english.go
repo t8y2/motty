@@ -3164,6 +3164,7 @@ var englishTools = ToolsMessages{
 	UpdateFailedTitle:               "The update did not finish",
 	UpdateFailedBodyFmt:             "%s\n\nMotty is still the version you had. You can download the new one from the release page.",
 	UpdateBlockedBySystem:           "The system refused to run the new version: it carries no notarization ticket, and Apple's ticket service cannot be reached right now. Check your network or proxy, or download the DMG from the release page.",
+	UpdateDownloadInterrupted:       "The download was interrupted. Try updating again to continue from what was already downloaded.",
 	UpdateOpenPage:                  "Open release page",
 	UpdateNoReleaseText:             "No published release was found yet.",
 	ActionSSHFmt:                    "SSH to %s",

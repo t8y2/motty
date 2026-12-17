@@ -706,7 +706,7 @@ func (state *State) workspaceDockPlanWith(workspace layoutcore.WorkspaceID, size
 		}
 		level.add(sidePanelAssistant, spec)
 	}
-	if hasContext && monitor && !state.sidePanelDetached(sidePanelMonitor) && fits(sidePanelMonitor, size.Width >= contextDrawerAt) {
+	if hasContext && monitor && !state.sidePanelDetachedForWorkspace(sidePanelMonitor, workspace) && fits(sidePanelMonitor, size.Width >= contextDrawerAt) {
 		spec := state.dockSpec(sidePanelMonitor, state.monitorPreferredWidth(context), bounds)
 		if spec.Edge != components.DockBottom {
 			spec.Min = layoutcore.MinMonitorWidth
@@ -714,7 +714,7 @@ func (state *State) workspaceDockPlanWith(workspace layoutcore.WorkspaceID, size
 		spec.Rank = 2
 		level.add(sidePanelMonitor, spec)
 	}
-	if hasContext && context.Open && !state.sidePanelDetached(sidePanelFiles) && fits(sidePanelFiles, size.Width >= contextDrawerAt) {
+	if hasContext && context.Open && !state.sidePanelDetachedForWorkspace(sidePanelFiles, workspace) && fits(sidePanelFiles, size.Width >= contextDrawerAt) {
 		level.add(sidePanelFiles, state.dockSpec(sidePanelFiles, state.contextPanelExtent(bounds, context.Width), bounds))
 	}
 	if state.notesPanelOpenFor(workspace) && !state.sidePanelDetached(sidePanelNotes) {
