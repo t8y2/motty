@@ -55,6 +55,20 @@ func TestStopProcessingAppliesToRepeatedPartialEvaluations(t *testing.T) {
 	}
 }
 
+func TestStopProcessingGatesPartialLinesWithoutInstant(t *testing.T) {
+	before, stop, after := compiled(t, "ready"), compiled(t, "skip"), compiled(t, "ready")
+	before.ID, stop.ID, after.ID = "before", "stop", "after"
+	stop.Action = StopProcessing
+	before.Instant, after.Instant = true, true
+	var w Watcher
+	w.Observe("ready skip", 1, false, 0, []*Rule{before, stop, after}, all)
+	var ids []string
+	w.Drain(0, func(m Match) { ids = append(ids, m.Rule.ID) })
+	if len(ids) != 1 || ids[0] != "before" {
+		t.Fatalf("stop order = %q", ids)
+	}
+}
+
 func TestAllActionsRoundTripITermClasses(t *testing.T) {
 	for _, action := range Actions() {
 		t.Run(string(action), func(t *testing.T) {

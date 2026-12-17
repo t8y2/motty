@@ -121,7 +121,10 @@ func (w *Watcher) Observe(line string, id uint64, complete bool, now time.Durati
 		}
 	}
 	for _, rule := range rules {
-		if !rule.Enabled || rule.re == nil || !complete && !rule.Instant || !usable(rule) {
+		if !rule.Enabled || rule.re == nil || !usable(rule) {
+			continue
+		}
+		if !complete && !rule.Instant && rule.Kind() != StopProcessing {
 			continue
 		}
 		previous := w.seen[rule.ID]

@@ -32,6 +32,22 @@ func TestOutputLineIgnoresAlternateScreenAndObservesCursorMoves(t *testing.T) {
 	}
 }
 
+func TestOutputLineStaysOpenAcrossHorizontalCursorMoves(t *testing.T) {
+	for _, move := range []string{"\x1b[1D", "\x1b[2C", "\x1b[1G", "\x1b[1`", "\x1b[2a", "\x1b[2I", "\x1b[2Z"} {
+		screen := New(80, 5, 100)
+		var lines []string
+		screen.SetOutputLine(func(line string, _ uint64) { lines = append(lines, line) })
+		screen.Write([]byte("ERROR app" + move))
+		if len(lines) != 0 {
+			t.Fatalf("%q ended the logical line early: %#v", move, lines)
+		}
+		screen.Write([]byte("\r\n"))
+		if len(lines) != 1 || lines[0] == "" {
+			t.Fatalf("%q emitted %#v after newline", move, lines)
+		}
+	}
+}
+
 func TestLiveLineTextIsIndependentOfScrollbackView(t *testing.T) {
 	screen := New(10, 3, 100)
 	screen.Write([]byte("old\r\nolder\r\nprevious\r\nPassword: "))

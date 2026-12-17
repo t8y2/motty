@@ -125,7 +125,9 @@ func (t *Terminal) csiDispatch(final byte) {
 
 func (t *Terminal) csiStandard(final byte) {
 	switch final {
-	case 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'Z', '`', 'a', 'd', 'e', 'f', 'u':
+	// Horizontal moves (C, D, G, I, Z, `, a) stay in the current logical
+	// line; only moves that can leave it end the line.
+	case 'A', 'B', 'E', 'F', 'H', 'd', 'e', 'f', 'u':
 		t.emitOutputLine()
 	}
 	n := t.num(0)
