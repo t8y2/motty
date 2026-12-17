@@ -489,6 +489,10 @@ func (state *State) openSettings() {
 	if state.elevated {
 		return // its changes would be kept nowhere: the user's window is where they are made
 	}
+	if state.activeSection != sectionSettings {
+		// A fresh visit shows every shortcut.
+		state.clearShortcutFilter()
+	}
 	if localShellSettingVisible() && state.settingsCategory == settingsTerminal && !state.localShellMenu.loaded {
 		state.refreshLocalShells()
 	}
@@ -595,7 +599,9 @@ func (state *State) settingsScrollKey(event gfx.KeyEvent) (gfx.EventResult, bool
 	relative := true
 	switch event.Key {
 	case gfx.KeyPageDown, gfx.KeyPageUp:
-		if state.EditorFor(event.Target) != nil {
+		// A text field keeps the page keys, except the shortcut filter: one
+		// line, with the page it narrows under it.
+		if state.EditorFor(event.Target) != nil && event.Target != hitShortcutFilter {
 			return gfx.EventResult{}, false
 		}
 		if event.Key == gfx.KeyPageDown {

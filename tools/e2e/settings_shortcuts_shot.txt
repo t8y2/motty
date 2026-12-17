@@ -13,11 +13,13 @@ shot /tmp/settings-shortcuts-top.png
 scroll 900 500 0 700
 settle 600
 shot /tmp/settings-shortcuts-groups.png
-click "键盘快捷键"
-settle 400
-scroll 900 500 0 400
+# Back up, then down to the filter: the macOS-only remote desktop card
+# above it is shorter than this step on the other platforms.
+scroll 900 500 0 -2000
 settle 500
-click id:settings/shortcut-filter
+scroll 900 500 0 300
+settle 500
+click "筛选动作或按键"
 settle 300
 type 分屏
 settle 600

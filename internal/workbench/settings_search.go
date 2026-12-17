@@ -551,6 +551,7 @@ func (state *State) openSettingsResult() {
 	}
 	entry := view.results[index]
 	state.clearSettingsSearch()
+	state.clearShortcutFilter()
 	state.selectSettingsCategory(entry.category)
 	view.jump = entry.anchor
 	view.locate = entry.anchor

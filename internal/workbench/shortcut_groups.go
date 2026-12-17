@@ -92,15 +92,9 @@ func (state *State) shortcutFilterKeyEvent(event gfx.KeyEvent) gfx.EventResult {
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 	case gfx.KeyPageUp, gfx.KeyPageDown:
-		view := &state.settings
-		step := max(view.pageView*0.9, settingsKeyStep)
-		if event.Key == gfx.KeyPageUp {
-			step = -step
-		}
-		before := state.settingsScroll
-		state.settingsScroll = min(max(before+step, 0), max(state.settingsContent-view.pageView, 0))
-		view.pageMotion = gfx.Motion{}
-		return gfx.EventResult{Handled: true, Repaint: state.settingsScroll != before}
+		// The page's own paging, with its reveal and its bounds.
+		result, _ := state.settingsScrollKey(event)
+		return result
 	}
 	return gfx.EventResult{}
 }
