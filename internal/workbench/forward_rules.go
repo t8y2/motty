@@ -182,9 +182,14 @@ func (view forwardRowView) label(messages i18n.Messages) string {
 // port is a leaf that shows the port's own cells, so one-forward rules read as
 // they always have.
 func (state *State) rebuildForwardRows() {
+	state.syncForwardChecked()
+	query := state.forwardSearchQuery()
 	rules := state.forwardRules()
 	rows := state.forwardRows[:0]
 	for _, rule := range rules {
+		if !rule.matchesSearch(query) {
+			continue
+		}
 		rows = append(rows, forwardRowView{Kind: forwardRowRule, Rule: rule})
 		if len(rule.Entries) < 2 {
 			continue

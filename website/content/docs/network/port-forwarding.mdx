@@ -45,6 +45,30 @@ its own state and start/stop button, while the rule's buttons start or stop ever
 port at once and remove the whole rule. Only the listener of a single-port rule
 opens in the browser.
 
+## Batch actions and search
+
+The search box above the list narrows the rules by name, host, listener,
+destination or port, and `Esc` clears it. A search that matches nothing says so;
+the rules themselves stay saved.
+
+The box at the start of a rule's row selects the whole rule, ports and all, and
+the one in the heading selects every rule the list shows. While rules are
+selected the header offers the batch buttons:
+
+- **Start** and **Stop** act on every port of the selected rules; ports already
+  running are left alone, and the outcome is one status line rather than a notice
+  per port.
+- **Reconnect settings** writes *Resume after reconnect* and *Start with the
+  server* onto every port of the selected rules. Neither switch is part of what a
+  port connects through, so a running listener keeps running.
+- **Delete** removes the selected rules after one confirmation.
+- **Clear selection** keeps the rules and empties the selection.
+
+The copy button at the end of a rule's row duplicates the rule: its ports,
+destinations, listener address and both reconnect switches, under the first free
+name (`Web 2`, `Web 3`, …). The copy is saved stopped, so either rule can be
+started on its own. Deleting a single rule asks for confirmation too.
+
 ## Jump routes
 
 A jump route verifies and authenticates every hop independently, each against its

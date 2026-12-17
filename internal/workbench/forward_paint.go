@@ -18,6 +18,12 @@ type forwardSectionUI struct {
 	addWidth   float32
 	addIcon    uint8
 	condensed  bool
+	// The header shows these instead of the add button while rules are checked.
+	batchClear, batchStart, batchStop, batchSettings, batchDelete ui.Box
+	batchClearWidth, batchStartWidth, batchStopWidth              float32
+	batchSettingsWidth, batchDeleteWidth                          float32
+	batchClearIcon, batchStartIcon, batchStopIcon                 uint8
+	batchSettingsIcon, batchDeleteIcon                            uint8
 	// listScroll is the page list's scroll area, so a long list can be moved
 	// from elsewhere.
 	listScroll *ui.ScrollState
@@ -32,8 +38,11 @@ type forwardSectionUI struct {
 // The forward list keeps the widths its rows read at: five data columns and the
 // one its row actions take at the end.
 const (
-	forwardActionsWidth = float32(92)
-	forwardStatusLeast  = float32(110)
+	// forwardActionsWidth is the room the one button of a port's row takes;
+	// forwardRuleActionsWidth is the room a rule's four buttons need.
+	forwardActionsWidth     = float32(92)
+	forwardRuleActionsWidth = float32(124)
+	forwardStatusLeast      = float32(110)
 	// forwardTreeIndent is one level of the forwards tree, which is the room
 	// a branch's chevron takes: a port's columns then start under its rule's
 	// instead of after them.
@@ -75,12 +84,37 @@ func (state *State) declareForwardsWorkspace() {
 	// The title keeps a readable column beside the button; a card too narrow for
 	// both shows the button as its icon, whose tooltip names it.
 	const (
-		titleLeast = float32(220)
-		gap        = float32(10)
+		titleLeast  = float32(220)
+		gap         = float32(10)
+		searchLeast = float32(120)
+		searchMost  = float32(260)
 	)
 	bounds := state.catalogSectionBounds()
-	condensed := toolbarButtonWidth(canvas, messages.ForwardAdd, true)+gap+titleLeast > bounds.Width-36
-	addWidth, addIcon := toolbarButtonLayout(canvas, messages.ForwardAdd, iconPlus, iconPlus, condensed)
+	checkedCount := state.forwardCheckedCount()
+	var (
+		addWidth, clearWidth, startWidth, stopWidth, settingsWidth, deleteWidth float32
+		addIcon, clearIcon, startIcon, stopIcon, settingsIcon, deleteIcon       uint8
+		condensed                                                               bool
+	)
+	deleteLabel := fmt.Sprintf("%s (%d)", messages.ForwardDeleteConfirm, checkedCount)
+	if checkedCount > 0 {
+		labeled := searchLeast + gap +
+			toolbarButtonWidth(canvas, messages.ForwardBatchClearSelection, false) + gap +
+			toolbarButtonWidth(canvas, messages.ForwardBatchStartAll, false) + gap +
+			toolbarButtonWidth(canvas, messages.ForwardBatchStopAll, false) + gap +
+			toolbarButtonWidth(canvas, messages.ForwardBatchSettings, false) + gap +
+			toolbarButtonWidth(canvas, deleteLabel, true) + gap + titleLeast
+		condensed = labeled > bounds.Width-36
+		clearWidth, clearIcon = toolbarButtonLayout(canvas, messages.ForwardBatchClearSelection, 0, 0, condensed)
+		startWidth, startIcon = toolbarButtonLayout(canvas, messages.ForwardBatchStartAll, 0, iconPlay, condensed)
+		stopWidth, stopIcon = toolbarButtonLayout(canvas, messages.ForwardBatchStopAll, 0, iconStop, condensed)
+		settingsWidth, settingsIcon = toolbarButtonLayout(canvas, messages.ForwardBatchSettings, 0, iconSliders, condensed)
+		deleteWidth, deleteIcon = toolbarButtonLayout(canvas, deleteLabel, iconTrash, iconTrash, condensed)
+	} else {
+		labeled := searchLeast + gap + toolbarButtonWidth(canvas, messages.ForwardAdd, true) + gap + titleLeast
+		condensed = labeled > bounds.Width-36
+		addWidth, addIcon = toolbarButtonLayout(canvas, messages.ForwardAdd, iconPlus, iconPlus, condensed)
+	}
 	detailColor := pal.muted
 	if selected.hasError() {
 		detailColor = pal.danger
@@ -88,7 +122,13 @@ func (state *State) declareForwardsWorkspace() {
 	canAdd := state.sshHostCount() > 0
 	view := &state.sectionBodies.forwards
 	draw := view.draw
-	*view = forwardSectionUI{addWidth: addWidth, addIcon: addIcon, condensed: condensed}
+	*view = forwardSectionUI{
+		addWidth: addWidth, addIcon: addIcon, condensed: condensed,
+		batchClearWidth: clearWidth, batchStartWidth: startWidth, batchStopWidth: stopWidth,
+		batchSettingsWidth: settingsWidth, batchDeleteWidth: deleteWidth,
+		batchClearIcon: clearIcon, batchStartIcon: startIcon, batchStopIcon: stopIcon,
+		batchSettingsIcon: settingsIcon, batchDeleteIcon: deleteIcon,
+	}
 	if draw == nil {
 		draw = func(d *ui.DrawContext) { state.paintForwardsWorkspace(d.Canvas) }
 	}
@@ -98,11 +138,33 @@ func (state *State) declareForwardsWorkspace() {
 		ui.Row().MinHeight(58).Gap(gap).MarginSides(0, 0, 12, 0).Items(ui.Start).Children(func() {
 			ui.Column().Grow(1).Gap(3).MarginSides(4, 0, 0, 0).Children(func() {
 				ui.Text(messages.ForwardTitle).FontSize(18).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis()
-				state.declareCatalogDescription(messages.ForwardDescription)
+				description := messages.ForwardDescription
+				if checkedCount > 0 {
+					description = fmt.Sprintf(messages.ForwardBatchSelectedFmt, checkedCount)
+				}
+				state.declareCatalogDescription(description)
 			})
-			view.add = state.declareButtonSized(hitForwardAdd, messages.ForwardAdd, addIcon, true, false, canAdd, toolbarFont, condensed).Size(addWidth, toolbarHeight)
+			// The search box narrows the list to the rules naming what it holds;
+			// it stays while rules are checked, so a batch can be picked from it.
+			if len(state.forwards) > 0 {
+				if !state.forwardSearchBound {
+					state.forwardSearchField.Bind(&state.forwardSearch)
+					state.forwardSearchBound = true
+				}
+				ui.TextField(&state.forwardSearchField, messages.NavSearch, messages.ForwardSearchPlaceholder, ui.WithID(hitForwardSearch)).
+					Icon(lucideIcons[iconSearch]).Width(searchMost).MinWidth(searchLeast).Height(toolbarHeight).Shrink(1)
+			}
+			if checkedCount > 0 {
+				view.batchClear = state.declareButtonSized(hitForwardBatchClearSelection, messages.ForwardBatchClearSelection, clearIcon, false, false, true, toolbarFont, condensed).Size(clearWidth, toolbarHeight)
+				view.batchStop = state.declareButtonSized(hitForwardBatchStopAll, messages.ForwardBatchStopAll, stopIcon, false, false, true, toolbarFont, condensed).Size(stopWidth, toolbarHeight)
+				view.batchStart = state.declareButtonSized(hitForwardBatchStartAll, messages.ForwardBatchStartAll, startIcon, false, false, true, toolbarFont, condensed).Size(startWidth, toolbarHeight)
+				view.batchSettings = state.declareButtonSized(hitForwardBatchSettings, messages.ForwardBatchSettings, settingsIcon, false, false, true, toolbarFont, condensed).Size(settingsWidth, toolbarHeight)
+				view.batchDelete = state.declareButtonSized(hitForwardBatchDelete, deleteLabel, deleteIcon, true, true, true, toolbarFont, condensed).Size(deleteWidth, toolbarHeight)
+			} else {
+				view.add = state.declareButtonSized(hitForwardAdd, messages.ForwardAdd, addIcon, true, false, canAdd, toolbarFont, condensed).Size(addWidth, toolbarHeight)
+			}
 		})
-		if len(state.forwardRows) == 0 {
+		if len(state.forwards) == 0 {
 			view.empty = state.reserveEmptyPage(bounds, messages.ForwardEmpty, messages.ForwardEmptySub, messages.ForwardAdd, hitForwardAdd, iconForward, canAdd)
 		} else {
 			state.declareForwardList(bounds)
@@ -125,8 +187,17 @@ func (state *State) declareForwardsWorkspace() {
 // declares the headings above them.
 func (state *State) declareForwardList(bounds gfx.Rect) {
 	canvas, messages := ui.Canvas(), state.messages
+	// A search that matched nothing leaves the page with its table, and says so
+	// where the rows would be: the rules themselves are still saved.
+	if len(state.forwardRows) == 0 {
+		ui.Column().Grow(1).Shrink(1).MinHeight(0).Items(ui.Center).Justify(ui.Center).Gap(6).Children(func() {
+			ui.Text(messages.ForwardNoMatches).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.text).Ellipsis()
+			ui.Text(messages.ForwardNoMatchesSub).FontSize(metrics.FontSizeS).Color(state.pal.muted).Ellipsis()
+		})
+		return
+	}
 	state.forwardColumns = [...]components.TableColumn{
-		{Width: 180}, {Width: 160}, {Width: 170}, {Width: 210}, {Width: 0}, {Width: forwardActionsWidth},
+		{Width: 180}, {Width: 160}, {Width: 170}, {Width: 210}, {Width: 0}, {Width: forwardRuleActionsWidth},
 	}
 	state.forwardHeadings = [...]string{
 		messages.ForwardColumnName, messages.ForwardColumnHost, messages.ForwardColumnListener,
@@ -146,6 +217,17 @@ func (state *State) declareForwardList(bounds gfx.Rect) {
 			for column := range 5 {
 				width := state.forwardColumns[column].Width
 				if width <= 0 {
+					continue
+				}
+				if column == 0 {
+					// The heading carries the list's select-all box, in the column
+					// the rows carry their own, so both line up.
+					shown, checked := state.forwardVisibleChecked()
+					ui.Row().Width(width).Height(headerHeight).Shrink(0).PadX(headerPad).Gap(6).Items(ui.Center).Children(func() {
+						ui.Checkbox(state.pageFlag(shown > 0 && shown == checked), "").Size(16, 16).Shrink(0).
+							Hit(hitForwardSelectAll, messages.ForwardSelectAll)
+						ui.Text(state.forwardHeadings[column]).Weight(gfx.WeightMedium).Grow(1).Basis(0).Ellipsis()
+					})
 					continue
 				}
 				ui.Text(state.forwardHeadings[column]).Weight(gfx.WeightMedium).PadX(headerPad).Width(width).Shrink(0).Ellipsis()
@@ -175,7 +257,7 @@ func (state *State) declareForwardList(bounds gfx.Rect) {
 // cells instead of cutting the status and the actions off the row.
 func (state *State) fitForwardColumns(width float32) {
 	width = max(width, 0)
-	actions := min(forwardActionsWidth, width)
+	actions := min(forwardRuleActionsWidth, width)
 	state.forwardColumns[5].Width = actions
 	content := width - actions
 	fixed := float32(0)
@@ -276,8 +358,10 @@ func (state *State) declareForwardPortHeadingCells(pad float32) {
 func (state *State) declareForwardRuleCells(view forwardRowView, height, pad float32) {
 	rule, messages := view.Rule, state.messages
 	id := int(rule.primaryID())
+	state.declareForwardNameCell(rule, rule.Label, height, pad)
 	labels := [4]string{rule.Label, rule.Share.HostLabel, fmt.Sprintf(messages.ForwardPortsFmt, len(rule.Entries)), ""}
-	for column, label := range labels {
+	for column := 1; column < len(labels); column++ {
+		label := labels[column]
 		if label == "" {
 			continue
 		}
@@ -291,6 +375,22 @@ func (state *State) declareForwardRuleCells(view forwardRowView, height, pad flo
 	state.declareForwardActions(rule, id, height)
 }
 
+// declareForwardNameCell declares the first column of a rule's row: the box that
+// checks the rule for the batch buttons, and its name. The heading above the
+// column carries the list's select-all box, so the two line up.
+func (state *State) declareForwardNameCell(rule forwardRule, label string, height, pad float32) {
+	width := state.forwardColumns[0].Width
+	if width <= 0 {
+		return
+	}
+	primaryID := int(rule.primaryID())
+	ui.Row().Width(width).Height(height).Shrink(0).PadX(pad).Gap(6).Items(ui.Center).Children(func() {
+		ui.Checkbox(state.pageFlag(state.forwardChecked[uint32(primaryID)]), "").Size(16, 16).Shrink(0).
+			Hit(hitForwardRowCheckList.At(primaryID), state.messages.ForwardRowSelect)
+		ui.Text(label).Grow(1).Basis(0).Ellipsis()
+	})
+}
+
 // declareForwardSingleCells declares a rule of one port as the table always
 // showed it: the port's listener and destination on the rule's own row.
 func (state *State) declareForwardSingleCells(view forwardRowView, height, pad float32) {
@@ -298,7 +398,9 @@ func (state *State) declareForwardSingleCells(view forwardRowView, height, pad f
 	first := rule.primary()
 	id := int(rule.primaryID())
 	labels := rule.cells(state.messages)
-	for column, label := range labels {
+	state.declareForwardNameCell(rule, labels[0], height, pad)
+	for column := 1; column < len(labels); column++ {
+		label := labels[column]
 		width := state.forwardColumns[column].Width
 		if width <= 0 {
 			continue
@@ -378,6 +480,7 @@ func (state *State) declareForwardActions(rule forwardRule, id int, height float
 	ui.Row().Width(state.forwardColumns[5].Width).Height(height).Shrink(0).
 		Justify(ui.End).Items(ui.Center).PadSides(0, 10, 0, 0).Gap(2).Children(func() {
 		state.declareIconButton(hitForwardRowEditList.At(id), iconPencil, messages.ForwardEdit, false, iconButtonQuiet).Size(24, 24)
+		state.declareIconButton(hitForwardCopyList.At(id), iconCopy, messages.ForwardCopyRule, false, iconButtonQuiet).Size(24, 24)
 		state.declareIconButton(hitForwardRowToggleList.At(id), toggleIcon, toggleLabel, false, iconButtonQuiet).Size(24, 24)
 		state.declareIconButton(hitForwardRowRemoveList.At(id), iconTrash, messages.ForwardRemove, false, iconButtonQuiet).Size(24, 24)
 	})

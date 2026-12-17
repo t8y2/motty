@@ -146,8 +146,12 @@ func TestForwardRuleRowShowsEveryPortAsOneRow(t *testing.T) {
 		t.Fatalf("toggle left ports pending: %+v", state.forwards)
 	}
 
-	// And one press removes the rule, ports and all.
+	// One press asks before the rule, ports and all, is removed.
 	state.Click(hitForwardRowRemoveList.At(1))
+	if len(state.forwards) != 2 {
+		t.Fatalf("forwards after asking = %d, want the rule still saved", len(state.forwards))
+	}
+	state.Click(hitForwardDeleteConfirm)
 	if len(state.forwards) != 0 {
 		t.Fatalf("forwards after remove = %d, want the whole rule gone", len(state.forwards))
 	}

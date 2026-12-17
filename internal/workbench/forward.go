@@ -906,12 +906,40 @@ func (state *State) closeForwardDialog() {
 }
 
 func (state *State) clickForwards(id gfx.ID) {
-	if state.activeSection != sectionForwards || state.modal != modalNone {
+	if state.activeSection != sectionForwards {
+		return
+	}
+	if state.clickForwardDialogs(id) {
+		return
+	}
+	if state.modal != modalNone {
 		return
 	}
 	switch {
 	case id == hitForwardAdd:
 		state.openForwardDialog()
+	case id == hitForwardSearch:
+		return
+	case id == hitForwardSelectAll:
+		state.toggleForwardCheckedAll()
+	case id == hitForwardBatchClearSelection:
+		state.clearForwardChecked()
+	case id == hitForwardBatchStartAll:
+		state.batchStartCheckedForwards()
+	case id == hitForwardBatchStopAll:
+		state.batchStopCheckedForwards()
+	case id == hitForwardBatchSettings:
+		state.openForwardBatchSettings()
+	case id == hitForwardBatchDelete:
+		state.askDeleteCheckedForwards()
+	case id.Scope() == hitForwardRowCheckList:
+		if forwardID, ok := id.In(hitForwardRowCheckList); ok {
+			state.toggleForwardChecked(uint32(forwardID))
+		}
+	case id.Scope() == hitForwardCopyList:
+		if forwardID, ok := id.In(hitForwardCopyList); ok {
+			state.duplicateForwardRuleByID(uint32(forwardID))
+		}
 	case id.Scope() == hitForwardListenerLinks:
 		if forwardID, ok := id.In(hitForwardListenerLinks); ok {
 			if forward, found := state.forwardByIDPointer(uint32(forwardID)); found {
@@ -934,7 +962,7 @@ func (state *State) clickForwards(id gfx.ID) {
 		}
 	case id.Scope() == hitForwardRowRemoveList:
 		if forwardID, ok := id.In(hitForwardRowRemoveList); ok {
-			state.removeForwardRuleByID(uint32(forwardID))
+			state.askDeleteForwardRuleByID(uint32(forwardID))
 		}
 	}
 }
