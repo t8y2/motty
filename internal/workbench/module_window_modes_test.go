@@ -1358,11 +1358,13 @@ func TestSFTPDetachedHidesTopTabAndOpensLocalOnEmptyEntry(t *testing.T) {
 		if w.closeConfirm || w.totalTabCount() != 2 {
 			t.Fatalf("canceling detached close should preserve tabs: confirm=%v count=%d", w.closeConfirm, w.totalTabCount())
 		}
+		w.fileProperties.open = true
+		w.sudoSFTPOpen = true
 		w.requestDetachedClose(func() { nonEmptyAllow = true })
 		w.click(hitSFTPWindowCloseConfirm)
-		if w.closeConfirm || !nonEmptyAllow || w.totalTabCount() != 0 {
-			t.Fatalf("confirming detached close should close all tabs and allow close: confirm=%v allow=%v count=%d",
-				w.closeConfirm, nonEmptyAllow, w.totalTabCount())
+		if w.closeConfirm || !nonEmptyAllow || w.totalTabCount() != 0 || w.fileProperties.open || w.sudoSFTPOpen {
+			t.Fatalf("confirming detached close should close all tabs and workspace dialogs: confirm=%v allow=%v count=%d props=%v sudo=%v",
+				w.closeConfirm, nonEmptyAllow, w.totalTabCount(), w.fileProperties.open, w.sudoSFTPOpen)
 		}
 	})
 }

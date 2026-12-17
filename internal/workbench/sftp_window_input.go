@@ -514,6 +514,9 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 		return result
 	}
 	handled := gfx.EventResult{Handled: true, Repaint: true}
+	if w.closeConfirm {
+		return gfx.EventResult{}
+	}
 	if w.fileProperties.open {
 		if event.Target == hitFilePropertiesClose || event.Target == hitFilePropertiesDismiss {
 			return gfx.EventResult{}
@@ -716,12 +719,6 @@ func (w *sftpWindow) click(id gfx.ID) {
 		}
 	}
 	defer w.invalidate()
-	if w.clickFileProperties(id) {
-		return
-	}
-	if w.notices.click(id) {
-		return
-	}
 	if w.closeConfirm {
 		if id == hitSFTPWindowCloseCancel {
 			w.clearCloseConfirm()
@@ -734,6 +731,12 @@ func (w *sftpWindow) click(id gfx.ID) {
 				allow()
 			}
 		}
+		return
+	}
+	if w.clickFileProperties(id) {
+		return
+	}
+	if w.notices.click(id) {
 		return
 	}
 	if w.sudoSFTPOpen {
@@ -1099,6 +1102,9 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 	}
 	if result, ok := w.filePropertiesKey(event); ok {
 		return result
+	}
+	if w.closeConfirm {
+		return gfx.EventResult{}
 	}
 	if w.fileProperties.open {
 		return gfx.EventResult{}
