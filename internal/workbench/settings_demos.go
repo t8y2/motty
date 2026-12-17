@@ -222,7 +222,8 @@ func (state *State) declareSettingsDemo(demo settingsDemo) {
 // pointer over the scene holds it where it is and asks for no frames until
 // it leaves; with animations off it is the still moment.
 func (state *State) settingsDemoTime(canvas *gfx.Canvas) float32 {
-	if state.animationsOff || canvas.ReduceMotion() {
+	// Without a clock there is no time to play; the still moment is shown.
+	if state.animationsOff || canvas.ReduceMotion() || !canvas.HasClock() {
 		return settingsDemoStill
 	}
 	view := &state.settings.demo
@@ -235,7 +236,10 @@ func (state *State) settingsDemoTime(canvas *gfx.Canvas) float32 {
 		fallthrough
 	default:
 		view.paused = false
-		canvas.RequestFrameIn(time.Second / 30)
+		// A window in the background holds the scene until it is in front.
+		if canvas.WindowActive() {
+			canvas.RequestFrameIn(time.Second / 30)
+		}
 	}
 	view.started, view.last = true, now
 	return float32(view.elapsed%settingsDemoLoop) / float32(settingsDemoLoop)

@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
@@ -219,12 +220,26 @@ func TestSettingsDemoPausedAsksForNoFrames(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.openSettingsDemo(settingsDemoReconnect)
 	var canvas gfx.Canvas
+	now := time.Second
+	canvas.SetClock(func() time.Duration { return now })
 	state.settingsDemoTime(&canvas)
+	now += 100 * time.Millisecond
+	state.settingsDemoTime(&canvas)
+	if state.settings.demo.elapsed != 100*time.Millisecond {
+		t.Fatalf("the scene played %v in 100ms", state.settings.demo.elapsed)
+	}
 	canvas.SetInteraction(hitSettingsDemoScene, gfx.ID{}, gfx.ID{}, false)
-	before := state.settings.demo.elapsed
+	now += time.Second
 	state.settingsDemoTime(&canvas)
-	if !state.settings.demo.paused || state.settings.demo.elapsed != before {
+	if !state.settings.demo.paused || state.settings.demo.elapsed != 100*time.Millisecond {
 		t.Fatal("the scene under the pointer kept playing")
+	}
+	// Leaving it picks up where it was, without the time it was held.
+	canvas.SetInteraction(gfx.ID{}, gfx.ID{}, gfx.ID{}, false)
+	now += time.Second
+	state.settingsDemoTime(&canvas)
+	if state.settings.demo.elapsed != 100*time.Millisecond {
+		t.Fatalf("the held time counted: %v", state.settings.demo.elapsed)
 	}
 }
 

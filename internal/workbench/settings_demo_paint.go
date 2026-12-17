@@ -611,14 +611,15 @@ func (state *State) demoReconnect(s *demoScene) {
 	s.text(0, s.prompt(0), "tail -f app.log", s.fg, 1)
 	s.text(1, 0, d.ReconnectLost, s.red, 1)
 	switch state.connectionReconnect {
+	// The retries count up, then give way to the line that it connected.
 	case reconnectThree:
-		attempt := 1 + int(s.ramp(0.45, 0.64)*1.99)
-		col := s.text(2, 0, fmt.Sprintf(d.ReconnectRetryFmt, attempt), s.yellow, s.fx())
-		s.text(2, col+1, d.Reconnected, s.green, s.fx2())
+		attempt := min(1+int(s.ramp(0.45, 0.64)*3), 3)
+		s.text(2, 0, fmt.Sprintf(d.ReconnectRetryFmt, attempt), s.yellow, s.fx()*(1-s.fx2()))
+		s.text(2, 0, d.Reconnected, s.green, s.fx2())
 	case reconnectForever:
-		attempt := 10 + int(s.ramp(0.45, 0.64)*2.99)
-		col := s.text(2, 0, fmt.Sprintf(d.ReconnectForeverFmt, attempt), s.yellow, s.fx())
-		s.text(2, col+1, d.Reconnected, s.green, s.fx2())
+		attempt := 10 + min(int(s.ramp(0.45, 0.64)*3), 2)
+		s.text(2, 0, fmt.Sprintf(d.ReconnectForeverFmt, attempt), s.yellow, s.fx()*(1-s.fx2()))
+		s.text(2, 0, d.Reconnected, s.green, s.fx2())
 	default:
 		s.text(2, 0, m.Desktop.ReconnectHint, s.dim, s.fx())
 	}
