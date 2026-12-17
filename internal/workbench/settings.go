@@ -825,6 +825,12 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		state.beginWorkspacePanesEdit()
 	case hitSettingsSSHDefaultPort:
 		state.beginSSHPortEdit()
+	case hitSettingsX11Display:
+		state.beginX11DisplayEdit()
+	case hitSettingsX11ForgetAccess:
+		state.x11AllowedHosts = nil
+		state.applyX11RemoteAccess()
+		changed = true
 	case hitSettingsShareToggle:
 		if state.shareConnections == shareConnectionsOff {
 			changed = state.setShareConnections(shareConnectionsOn)
@@ -1201,6 +1207,9 @@ func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	}
 	if state.settingsCategory == settingsConnection {
 		if result, handled := state.stepperKey(event, &state.sshPortEdit, hitSettingsSSHDefaultPort, state.commitSSHPortEdit); handled {
+			return result, true
+		}
+		if result, handled := state.stepperKey(event, &state.x11DisplayEdit, hitSettingsX11Display, state.commitX11DisplayEdit); handled {
 			return result, true
 		}
 	}

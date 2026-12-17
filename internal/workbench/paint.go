@@ -3919,6 +3919,8 @@ func (state *State) declareDialogs() {
 		state.declareSessionLinkDialog()
 	case modalCopyCredentialConfirm:
 		state.declareCopyCredentialConfirmDialog()
+	case modalX11Access:
+		state.declareX11AccessDialog()
 	case modalDeleteRule:
 		state.declareDeleteRuleDialog()
 	case modalUpdate:

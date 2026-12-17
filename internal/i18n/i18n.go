@@ -353,6 +353,7 @@ type Messages struct {
 	SettingsSecLifecycle    string
 	SettingsSecProxy        string
 	SettingsSecSSH          string
+	SettingsSecX11          string
 	SettingsSecSFTPPanel    string
 	SettingsSecDualPane     string
 	SettingsSecFileList     string
@@ -490,6 +491,27 @@ type Messages struct {
 	SettingsSSHDebugLog                      string
 	SettingsSSHDebugLogDescription           string
 	SettingsMonitorAutoOpen                  string
+	X11RemoteAccess                          string
+	X11RemoteDescription                     string
+	X11RemoteModeOff                         string
+	X11RemoteModeLocal                       string
+	X11RemoteModeLAN                         string
+	X11RemoteLocalDescription                string
+	X11RemoteLANDescription                  string
+	X11RemoteDisplay                         string
+	X11RemoteDisplayDescriptionFmt           string
+	X11RemoteWarningFmt                      string
+	X11RemoteCookieHintFmt                   string
+	X11RemoteBindErrorFmt                    string
+	X11RemoteCookieErrorFmt                  string
+	X11RemoteAllowedDevices                  string
+	X11RemoteForgetDevices                   string
+	ErrX11DisplayInvalid                     string
+	X11AccessTitle                           string
+	X11AccessDescriptionFmt                  string
+	X11AccessRemember                        string
+	X11AccessAllow                           string
+	X11AccessDeny                            string
 	SettingsCloseOnEnd                       string
 	SettingsCloseOnEndKeep                   string
 	SettingsCloseOnEndClean                  string
