@@ -124,7 +124,7 @@ func (state *State) paintAIMCPConfig(page *settingsPage, endpoint string, ready 
 	}
 	preview := endpoint // The off / not-running state, not a runnable example.
 	if ready {
-		preview = aiMCPConfig(cfg.mcpClient, state.aiMCPURL(), "********")
+		preview = aiMCPConfig(cfg.mcpClient, state.aiMCPURL(), "********", false)
 	}
 	page.separator()
 	state.paintMCPConfigBlock(page, aiMCPConfigView{
@@ -158,13 +158,23 @@ func (state *State) paintMCPConfigBlock(page *settingsPage, view aiMCPConfigView
 			ui.Wrap(view.hint).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18)
 		}
 		ui.Column().Background(pal.surfaceSoft).Border(1, pal.line).Radius(radius.control).Children(func() {
-			// The header names what the block holds, so the room the copy
-			// button takes says something instead of staying blank.
+			path := view.client.serverPath()
 			ui.Row().PadSides(10, 14, 10, 14).Items(ui.Center).Children(func() {
 				ui.Text(aiMCPPreviewFormat(*view.client, m)).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted)
-				ui.Spacer()
-				page.mcpCopyButton(view.copyID, m.MCPCopy, !view.ready)
+				ui.Flow().Grow(1).MinWidth(0).Gap(8).LineGap(8).Justify(ui.End).Children(func() {
+					page.mcpCopyButton(view.copyID, m.MCPCopy, !view.ready)
+					if path != "" {
+						entryID := hitAISetMCPCopyEntry
+						if view.agent {
+							entryID = hitAISetAgentCopyEntry
+						}
+						page.mcpCopyButton(entryID, m.MCPCopyEntry, !view.ready)
+					}
+				})
 			})
+			if path != "" && view.ready {
+				ui.Wrap(fmt.Sprintf(m.MCPEntryHintFmt, path)).MarginSides(0, 14, 10, 14).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18)
+			}
 			ui.Column().MarginSides(0, 14, 14, 14).Children(func() {
 				if !view.ready {
 					ui.Wrap(view.preview).FontSize(aiSizes.mono).LineHeight(aiSizes.monoLine).Color(pal.muted)
