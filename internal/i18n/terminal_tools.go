@@ -683,6 +683,7 @@ type ToolsMessages struct {
 	FilesKeepTimesDescription       string
 	FilesFollow                     string
 	FilesFollowDescription          string
+	FilesLocateFromTerminal         string
 	FilesLocateTerminal             string
 	FilesLocateTerminalSkipped      string
 	FilesLocateTerminalMissing      string

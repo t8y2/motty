@@ -2906,6 +2906,7 @@ var traditionalTools = ToolsMessages{
 	FilesKeepTimes:                  "保留修改時間",
 	FilesKeepTimesDescription:       "傳輸後的檔案沿用原檔案的修改時間。權限始終保留。",
 	FilesFollow:                     "跟隨終端機所在目錄",
+	FilesLocateFromTerminal:         "定位到目前終端機目錄",
 	FilesLocateTerminal:             "定位終端機到目前目錄",
 	FilesLocateTerminalSkipped:      "終端機目錄未切換。請回到 Shell 的空提示符後，重新點選定位按鈕。",
 	FilesLocateTerminalMissing:      "遠端目錄已不存在，無法定位終端機。檔案面板仍停留在伺服器。",

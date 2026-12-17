@@ -2906,6 +2906,7 @@ var chineseTools = ToolsMessages{
 	FilesKeepTimes:                  "保留修改时间",
 	FilesKeepTimesDescription:       "传输后的文件沿用原文件的修改时间。权限始终保留。",
 	FilesFollow:                     "跟随终端所在目录",
+	FilesLocateFromTerminal:         "定位到当前终端目录",
 	FilesLocateTerminal:             "定位终端到当前目录",
 	FilesLocateTerminalSkipped:      "终端目录未切换。请回到 Shell 的空提示符后，重新点击定位按钮。",
 	FilesLocateTerminalMissing:      "远程目录已不存在，无法定位终端。文件面板仍停留在服务器。",
