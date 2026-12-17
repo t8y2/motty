@@ -997,6 +997,7 @@ var ChineseMessages = Messages{
 	LabelThemeToLight:              "切换到浅色主题",
 	LabelThemeToDark:               "切换到深色主题",
 	LabelNewTab:                    "新标签页",
+	LabelCombinedTab:               "组合标签",
 	NewTabConnectTo:                "连接到",
 	NewTabQuickConnectFmt:          "连接到 %q",
 	MenuCloseOtherTabs:             "关闭其他标签页",

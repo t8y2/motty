@@ -31,6 +31,7 @@ func (state *State) duplicateTerminalSession(session *Session) gfx.EventResult {
 	balanced := state.duplicateTerminalUsesGrid(workspaceID)
 	previousPane := state.deck.ActivePane(workspaceID)
 	maximized := state.deck.PaneMaximized(workspaceID)
+	wasSingle := len(state.deck.Panes(workspaceID, nil)) == 1 && !state.workspacePreservesTitle(workspaceID)
 	created, err := state.deck.Split(workspaceID, paneID, layoutcore.Vertical)
 	if err != nil {
 		return gfx.EventResult{Handled: true}
@@ -62,7 +63,12 @@ func (state *State) duplicateTerminalSession(session *Session) gfx.EventResult {
 	if _, temporary := state.temporaryWorkspaceLayouts[workspaceID]; temporary {
 		state.temporaryWorkspaceLayouts[workspaceID] = spec
 	}
+	if wasSingle {
+		_ = state.deck.SetNamed(workspaceID, false)
+	}
+	state.syncWorkspaceAutoTitle(workspaceID)
 	state.syncActiveSession()
+	state.rebuildTabOptions()
 	state.refreshWorkspaceViews()
 	state.pendingWorkspace, state.pendingPane = workspaceID, created
 	state.pendingDirectory = directory

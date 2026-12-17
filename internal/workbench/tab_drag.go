@@ -760,12 +760,17 @@ func (state *State) dockWorkspace(src layoutcore.WorkspaceID, target layoutcore.
 		return false
 	}
 	sourceIdentity := state.workspaceIdentity(src)
+	wasSingle := len(state.deck.Panes(dst, nil)) == 1 && !state.workspacePreservesTitle(dst)
 	if _, err := state.deck.Dock(dst, src, target, edge.axis(), edge.placement()); err != nil {
 		state.status = err.Error()
 		return false
 	}
 	state.restoreWorkspaceIdentity(src, workspaceIdentity{})
 	state.restoreWorkspaceIdentity(dst, mergeWorkspaceIdentities(state.workspaceIdentity(dst), sourceIdentity))
+	if wasSingle && !state.workspacePreservesTitle(dst) {
+		_ = state.deck.SetNamed(dst, false)
+	}
+	state.syncWorkspaceAutoTitle(dst)
 	state.syncActiveSession()
 	state.setActiveSection(sectionTerminal)
 	state.rebuildTabOptions()
@@ -1132,14 +1137,20 @@ func (state *State) undockPane(workspace layoutcore.WorkspaceID, paneID layoutco
 		return false
 	}
 	title := ""
+	customTitle := false
 	if session, ok := state.sessionByIDPointer(uint32(pane.SessionID)); ok {
 		title = session.Title
+		customTitle = session.customTitle
 	}
 	id, err := state.deck.Undock(workspace, paneID, title, index)
 	if err != nil {
 		state.status = err.Error()
 		return false
 	}
+	if customTitle {
+		_ = state.deck.SetNamed(id, true)
+	}
+	state.syncWorkspaceAutoTitle(workspace)
 	state.syncActiveSession()
 	state.setActiveSection(sectionTerminal)
 	state.rebuildTabOptions()

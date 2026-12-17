@@ -997,6 +997,7 @@ var EnglishMessages = Messages{
 	LabelThemeToLight:              "Switch to light theme",
 	LabelThemeToDark:               "Switch to dark theme",
 	LabelNewTab:                    "New tab",
+	LabelCombinedTab:               "Combined tab",
 	NewTabConnectTo:                "Connect to",
 	NewTabQuickConnectFmt:          "Connect to %q",
 	MenuCloseOtherTabs:             "Close Other Tabs",
