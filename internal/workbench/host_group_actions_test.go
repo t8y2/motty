@@ -95,3 +95,23 @@ func TestHostGroupOpenAllInPanelUsesThePanelSearch(t *testing.T) {
 		t.Fatalf("panel select group hosts = %v, want %v", state.hostsPanel.batch.ids, ids)
 	}
 }
+
+func TestHostsHeaderCreatesAGroup(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	canvas, _ := paintedTexts(state)
+	if hit, ok := hitByID(canvas, hitAddHostGroup); !ok || hit.Disabled {
+		t.Fatalf("hosts toolbar new group = %+v, found=%v", hit, ok)
+	}
+	state.Click(hitAddHostGroup)
+	if state.modal != modalMoveHostGroup || state.groupActions.op != hostGroupCreateRoot {
+		t.Fatalf("new group opened modal=%d op=%d", state.modal, state.groupActions.op)
+	}
+	typeInto(state, hitMoveGroupField, "Lab")
+	state.Click(hitMoveGroupSubmit)
+	if state.modal != modalNone || state.dialogError != "" {
+		t.Fatalf("create group left modal=%d error=%q", state.modal, state.dialogError)
+	}
+	if state.hostGroupIndex("Lab") < 0 {
+		t.Fatalf("created group not in %+v", state.hostGroups)
+	}
+}
