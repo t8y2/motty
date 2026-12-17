@@ -719,6 +719,10 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 		state.modal = modalImportSessions
 	case id == hitImportAgent:
 		state.modal = modalImportAgent
+	case id == hitSettingsProxyProfilesManage:
+		state.openSettingsManage(settingsManageProxyProfiles)
+	case id == hitSettingsHostTagsManage:
+		state.openSettingsManage(settingsManageHostTags)
 	case state.clickProxyProfileSettings(id):
 	case state.clickHostTagSettings(id):
 	case id == hitSettingsHighlightManage:

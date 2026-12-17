@@ -3337,6 +3337,9 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	if state.modal == modalSnippetGroups {
 		return state.scrollSnippetGroups(event)
 	}
+	if state.modal == modalSettingsManage {
+		return state.scrollSettingsManage(event)
+	}
 	// Dialogs own the wheel even over their backdrop. Menus and scrollable
 	// dialogs above have their own handlers; nothing behind them should move.
 	if state.modal != modalNone || state.monitorProcessDetailsOpen() || state.knownHosts.action != knownHostsActionNone ||

@@ -721,6 +721,7 @@ const (
 	modalVaultForget
 	modalHighlightRule
 	modalRuleManager
+	modalSettingsManage
 	modalSnippetDelete
 	modalSnippetGroups
 	modalSnippetMoveGroup
@@ -1958,6 +1959,10 @@ func (state *State) closeModal() {
 		(state.modal == modalSnippetDelete || state.modal == modalSnippetMoveGroup || state.modal == modalSnippetGroupRename || state.modal == modalSnippetGroupDelete)
 	returnToRules := state.ruleManager.returning && (state.modal == modalHighlightRule || state.modal == modalAutofillRule || state.modal == modalDeleteRule)
 	returnToSnippetGroups := state.snippetGroups.returning && (state.modal == modalSnippetGroupRename || state.modal == modalSnippetGroupDelete)
+	// A dialog the manage list opened (a profile's, a tag's form or delete)
+	// shows the list again; the list itself closing does not.
+	returnToManage := state.settingsManage.returning && state.modal != modalSettingsManage &&
+		(state.modal == modalProxyProfile || state.modal == modalForm || state.modal == modalDeleteRule)
 	returnToHost := state.modal == modalCredential && state.credentialReturn != modalNone
 	returnToHostFromVault := state.modal == modalVaultForget && state.secrets.forgetReturn != modalNone
 	if state.modal == modalRuleManager {
@@ -2048,6 +2053,9 @@ func (state *State) closeModal() {
 	if returnToSnippetGroups {
 		state.modal = modalSnippetGroups
 		state.snippetGroups.returning = false
+	}
+	if returnToManage {
+		state.settingsManageReturn()
 	}
 	if returnToHost {
 		state.modal = state.credentialReturn

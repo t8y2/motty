@@ -3977,6 +3977,8 @@ func (state *State) declareDialogs() {
 		state.declareSFTPColumnSettings()
 	case modalModuleWindows:
 		state.declareModuleWindowsDialog()
+	case modalSettingsManage:
+		state.declareSettingsManage()
 	case modalHighlightRule:
 		state.declareHighlightDialog()
 	case modalRuleManager:
