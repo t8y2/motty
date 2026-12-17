@@ -38,7 +38,7 @@ func (state *State) paneTitleMenuPointer(event gfx.PointerEvent) (gfx.EventResul
 		sessionID = uint32(pane.SessionID)
 	}
 	session, ok := state.sessionByIDPointer(sessionID)
-	if !ok || session.term == nil {
+	if !ok || session.term == nil || session.desk != nil {
 		return gfx.EventResult{}, false
 	}
 	changed := state.activeSessionID != session.ID

@@ -230,3 +230,15 @@ func TestPaneBarButtonRightClickIsNotTheMenu(t *testing.T) {
 		t.Fatalf("a right click on a bar button opened the menu for %d", state.terminalMenu.session)
 	}
 }
+
+// A remote desktop session owns a hidden terminal for its pane; a right click
+// on its title must not offer the terminal menu that acts on that hidden screen.
+func TestPaneTitleRightClickIgnoresDesktopPanes(t *testing.T) {
+	state := threeVisiblePaneState(t)
+	desktop := &state.sessions[0]
+	desktop.desk = newDesktopView(&desktopNotesRecorder{followingDesktop: newFollowingDesktop(800, 600, false)}, false)
+	pressPaneBar(t, state, desktop.ID, gfx.PointerButtonSecondary, 1)
+	if state.terminalMenu.open {
+		t.Fatalf("a desktop pane's title opened the terminal menu for %d", state.terminalMenu.session)
+	}
+}
