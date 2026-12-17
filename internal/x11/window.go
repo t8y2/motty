@@ -127,6 +127,21 @@ type window struct {
 	title          string
 	className      string
 	deleteProtocol bool
+	maximizedHorz  bool
+	maximizedVert  bool
+	restoreX       int
+	restoreY       int
+	restoreW       int
+	restoreH       int
+	hasRestore     bool
+
+	// Window-manager frame state. A managed top-level client window is
+	// reparented into a server-owned frame under the root; the frame carries no
+	// decoration or surface, it only gives clients the reparenting lifecycle
+	// that EWMH toolkits (notably Java's XToolkit) expect.
+	isFrame     bool
+	frame       *window // frame of a managed top-level window
+	frameClient *window // client window hosted by a frame
 }
 
 // region is a set of disjoint rectangles.
@@ -216,6 +231,9 @@ func (s *Server) createWindow(c *client, seq uint16, r *requestReader) {
 	}
 	parent.children = append(parent.children, w) // on top
 	s.windows[wid] = w
+	if parent == s.root {
+		s.setFrameExtentsLocked(w, false)
+	}
 	s.sendCreateNotifyLocked(w)
 	s.markWindowDirtyLocked(w, rect{0, 0, width, height})
 }
@@ -385,17 +403,33 @@ func (s *Server) viewableLocked(w *window) bool {
 	return true
 }
 
-// topLevelLocked returns the top-level ancestor of w under the root, or nil.
+// topLevelLocked returns the top-level client ancestor of w, or nil. A
+// window-manager frame is transparent here: the managed client window is the
+// top-level window from the application's and presenter's point of view.
 func (s *Server) topLevelLocked(w *window) *window {
 	if w == nil || w == s.root {
 		return nil
 	}
 	for cur := w; cur != nil; cur = cur.parent {
 		if cur.parent == s.root {
+			if cur.isFrame {
+				return cur.frameClient
+			}
 			return cur
 		}
 	}
 	return nil
+}
+
+// topLevelOriginLocked returns the root-window coordinates of w's content
+// origin, accounting for any window-manager frames in the ancestor chain.
+func (s *Server) topLevelOriginLocked(w *window) (int, int) {
+	x, y := 0, 0
+	for cur := w; cur != nil && cur != s.root; cur = cur.parent {
+		x += cur.x + cur.borderWidth
+		y += cur.y + cur.borderWidth
+	}
+	return x, y
 }
 
 // contentOffsetLocked returns the offset of w's content origin relative to the
@@ -502,6 +536,19 @@ func (s *Server) destroyWindowLocked(c *client, w *window, notify bool) {
 	if w == nil || w == s.root {
 		return
 	}
+	// A frame has no client of its own: destroying it tears down the managed
+	// client window, which removes the frame with it.
+	if w.isFrame {
+		if w.frameClient != nil {
+			s.destroyWindowLocked(c, w.frameClient, notify)
+			return
+		}
+		if w.parent != nil {
+			w.parent.children = removeWindow(w.parent.children, w)
+		}
+		delete(s.windows, w.id)
+		return
+	}
 	for len(w.children) > 0 {
 		s.destroyWindowLocked(c, w.children[0], notify)
 	}
@@ -518,6 +565,16 @@ func (s *Server) destroyWindowLocked(c *client, w *window, notify bool) {
 		s.sendDestroyNotifyLocked(w)
 	}
 	delete(s.windows, w.id)
+	if w.frame != nil {
+		frame := w.frame
+		frame.frameClient = nil
+		w.frame = nil
+		if frame.parent != nil {
+			frame.parent.children = removeWindow(frame.parent.children, frame)
+		}
+		delete(s.windows, frame.id)
+		parent = nil
+	}
 	for atom, owner := range s.selectionOwner {
 		if owner.client == w.client && owner.window == w.id {
 			delete(s.selectionOwner, atom)
@@ -590,6 +647,17 @@ func (s *Server) reparentWindow(c *client, seq uint16, r *requestReader) {
 		s.sendErrorLocked(c, seq, errBadMatch, 0, 0, 0)
 		return
 	}
+	if w.frame != nil {
+		frame := w.frame
+		frame.frameClient = nil
+		w.frame = nil
+		frame.children = removeWindow(frame.children, w)
+		if frame.parent != nil {
+			frame.parent.children = removeWindow(frame.parent.children, frame)
+		}
+		delete(s.windows, frame.id)
+		w.parent = nil
+	}
 	oldParent := w.parent
 	oldTop := s.topLevelLocked(w)
 	if oldParent != nil {
@@ -615,18 +683,58 @@ func (s *Server) reparentWindow(c *client, seq uint16, r *requestReader) {
 // syncTopLevelPresentationLocked reconciles a window's top-level presentation
 // after it was reparented.
 func (s *Server) syncTopLevelPresentationLocked(w *window, oldParent *window) {
-	if oldParent != nil && oldParent.parent == s.root && oldParent.mapped {
+	if oldParent != nil && !oldParent.isFrame && oldParent.parent == s.root && oldParent.mapped {
 		oldParent.outDirty = append(oldParent.outDirty, rect{0, 0, oldParent.width, oldParent.height})
 	}
-	for cur := w; cur != nil; cur = cur.parent {
-		if cur.parent == s.root {
-			if cur.mapped {
-				s.ensureTopSurfaceLocked(cur)
-				s.emitLocked(Event{Kind: EventMapped, Window: cur.id})
-			}
-			return
+	if top := s.topLevelLocked(w); top != nil {
+		if top.mapped {
+			s.ensureTopSurfaceLocked(top)
+			s.emitLocked(Event{Kind: EventMapped, Window: top.id})
 		}
 	}
+}
+
+// shouldFrameLocked reports whether mapping w must go through a window-manager
+// frame. Override-redirect windows stay direct root children, like popups and
+// menus managed by the client itself.
+func (s *Server) shouldFrameLocked(w *window) bool {
+	return w != nil && w != s.root && w.parent == s.root && !w.isFrame &&
+		w.id != wmCheckWindowID && w.class == 1 && w.client != nil && !w.overrideRedirect
+}
+
+// frameTopLevelLocked reparents a client top-level window into a decorative
+// frame under the root. The frame has no borders or surface: the Motty content
+// window provides the title bar outside the X screen.
+func (s *Server) frameTopLevelLocked(w *window) {
+	if w.frame != nil || !s.shouldFrameLocked(w) {
+		return
+	}
+	id := s.nextFrameID
+	s.nextFrameID++
+	frame := &window{
+		id: id, parent: s.root, x: w.x, y: w.y,
+		width: w.width + 2*w.borderWidth, height: w.height + 2*w.borderWidth,
+		depth: w.depth, class: 1, visual: w.visual, colormap: w.colormap,
+		props: make(map[uint32]property), eventMasks: make(map[*client]uint32),
+		isFrame: true, frameClient: w,
+	}
+	replaced := false
+	for i, child := range s.root.children {
+		if child == w {
+			s.root.children[i] = frame
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		s.root.children = append(s.root.children, frame)
+	}
+	s.windows[id] = frame
+	w.parent = frame
+	w.x, w.y = 0, 0
+	w.frame = frame
+	frame.children = []*window{w}
+	s.sendReparentNotifyLocked(w, s.root, frame, 0, 0)
 }
 
 func (s *Server) mapWindow(c *client, seq uint16, r *requestReader) {
@@ -642,8 +750,18 @@ func (s *Server) mapWindow(c *client, seq uint16, r *requestReader) {
 	if w.mapped {
 		return
 	}
+	if s.shouldFrameLocked(w) {
+		s.frameTopLevelLocked(w)
+	}
 	w.mapped = true
+	if w.frame != nil {
+		w.frame.mapped = true
+		s.sendMapNotifyLocked(w.frame)
+	}
 	s.sendMapNotifyLocked(w)
+	if s.topLevelLocked(w) == w {
+		s.applyInitialNetWMStateLocked(w)
+	}
 	if s.viewableLocked(w) {
 		top := s.topLevelLocked(w)
 		if top == w {
@@ -678,6 +796,9 @@ func (s *Server) mapSubwindows(c *client, seq uint16, r *requestReader) {
 		if !child.mapped {
 			child.mapped = true
 			s.sendMapNotifyLocked(child)
+			if s.topLevelLocked(child) == child {
+				s.applyInitialNetWMStateLocked(child)
+			}
 			if s.viewableLocked(child) {
 				top := s.topLevelLocked(child)
 				if top == child {
@@ -703,6 +824,9 @@ func (s *Server) unmapWindow(c *client, seq uint16, r *requestReader) {
 		return
 	}
 	w.mapped = false
+	if w.frame != nil {
+		w.frame.mapped = false
+	}
 	s.sendUnmapNotifyLocked(w)
 	top := s.topLevelLocked(w)
 	if top == w {
@@ -713,7 +837,7 @@ func (s *Server) unmapWindow(c *client, seq uint16, r *requestReader) {
 	} else if top != nil {
 		s.markWindowDirtyLocked(top, rect{0, 0, top.width, top.height})
 	}
-	if w.parent != nil && w.parent.class == 1 && s.viewableLocked(w.parent) {
+	if w.parent != nil && !w.parent.isFrame && w.parent.class == 1 && s.viewableLocked(w.parent) {
 		wr := s.windowTopRectLocked(w)
 		pr := s.windowTopRectLocked(w.parent)
 		s.sendExposeLocked(w.parent, rect{wr.X - pr.X, wr.Y - pr.Y, wr.W, wr.H})
@@ -730,6 +854,9 @@ func (s *Server) unmapSubwindows(c *client, seq uint16, r *requestReader) {
 	for _, child := range append([]*window(nil), w.children...) {
 		if child.mapped {
 			child.mapped = false
+			if child.frame != nil {
+				child.frame.mapped = false
+			}
 			s.sendUnmapNotifyLocked(child)
 			top := s.topLevelLocked(child)
 			if top == child && child.out != nil {
@@ -749,13 +876,16 @@ func (s *Server) ResizeWindow(id uint32, width, height int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	w, ok := s.windows[id]
-	if !ok || w.parent != s.root || !surfaceSizeOK(width, height) {
+	if !ok || s.topLevelLocked(w) != w || !surfaceSizeOK(width, height) {
 		return
 	}
 	if w.width == width && w.height == height {
 		return
 	}
 	s.resizeWindowSurfaceLocked(w, width, height, false)
+	if w.frame != nil {
+		w.frame.width, w.frame.height = width+2*w.borderWidth, height+2*w.borderWidth
+	}
 	s.sendConfigureNotifyLocked(w, w.x, w.y, width, height, w.borderWidth)
 	if w.mapped {
 		if w.out == nil {
@@ -832,6 +962,10 @@ func (s *Server) configureWindow(c *client, seq uint16, r *requestReader) {
 		s.sendErrorLocked(c, seq, errBadValue, 0, 0, 0)
 		return
 	}
+	if w.frame != nil {
+		s.configureFramedWindowLocked(w, mask, newX, newY, newW, newH, newBorder, sibling, stackMode, hasStack)
+		return
+	}
 	oldRectInTop := s.windowTopRectLocked(w)
 	w.x, w.y = newX, newY
 	if newW != oldW || newH != oldH {
@@ -906,6 +1040,100 @@ func (s *Server) configureWindow(c *client, seq uint16, r *requestReader) {
 		if newW != oldW || newH != oldH {
 			s.sendExposeLocked(w, rect{0, 0, newW, newH})
 		}
+	}
+}
+
+// configureFramedWindowLocked applies a client configure request to a managed
+// top-level window. Position requests address the frame in root coordinates,
+// while the client window always sits at the frame origin (zero decorations).
+func (s *Server) configureFramedWindowLocked(w *window, mask uint16, newX, newY, newW, newH, newBorder int, sibling uint32, stackMode uint32, hasStack bool) {
+	f := w.frame
+	oldW, oldH := w.width, w.height
+	if mask&configX != 0 {
+		f.x = newX
+	}
+	if mask&configY != 0 {
+		f.y = newY
+	}
+	w.x, w.y = 0, 0
+	w.borderWidth = newBorder
+	f.width = newW + 2*newBorder
+	f.height = newH + 2*newBorder
+	if newW != oldW || newH != oldH {
+		s.resizeWindowSurfaceLocked(w, newW, newH, false)
+		if w.out != nil {
+			s.ensureTopSurfaceLocked(w)
+		}
+	}
+	if hasStack && f.parent != nil {
+		s.stackWindowLocked(f, sibling, stackMode)
+	}
+	s.sendConfigureNotifyLocked(w, 0, 0, newW, newH, newBorder)
+	if w.mapped && w.out != nil {
+		s.ensureTopSurfaceLocked(w)
+		s.markWindowDirtyLocked(w, rect{0, 0, w.width, w.height})
+		if newW != oldW || newH != oldH {
+			s.sendExposeLocked(w, rect{0, 0, newW, newH})
+		}
+	}
+}
+
+func (s *Server) stackWindowLocked(w *window, sibling uint32, stackMode uint32) {
+	parent := w.parent
+	if parent == nil {
+		return
+	}
+	if sibling != 0 {
+		if sw, ok := s.windows[sibling]; ok {
+			if sw.frame != nil {
+				sibling = sw.frame.id
+			} else if sw.isFrame {
+				sibling = sw.id
+			}
+		}
+	}
+	parent.children = removeWindow(parent.children, w)
+	insert := -1
+	if sibling != 0 && sibling != w.id {
+		for i, child := range parent.children {
+			if child.id == sibling {
+				insert = i
+				break
+			}
+		}
+	}
+	if insert < 0 {
+		if sibling == 0 {
+			insert = 0
+		} else {
+			insert = len(parent.children)
+		}
+	}
+	switch stackMode {
+	case 1: // Above
+		if sibling == 0 {
+			parent.children = append(parent.children, w)
+		} else {
+			insert++
+			if insert > len(parent.children) {
+				insert = len(parent.children)
+			}
+			parent.children = append(parent.children, nil)
+			copy(parent.children[insert+1:], parent.children[insert:])
+			parent.children[insert] = w
+		}
+	case 2: // Below
+		parent.children = append(parent.children, nil)
+		copy(parent.children[insert+1:], parent.children[insert:])
+		parent.children[insert] = w
+	case 3: // TopIf
+		parent.children = append(parent.children, w)
+	case 4: // BottomIf
+		parent.children = append([]*window{w}, parent.children...)
+	case 5: // Opposite
+		parent.children = append(parent.children, w)
+	default:
+		parent.children = append(parent.children, w)
 	}
 }
 
@@ -1145,7 +1373,7 @@ func (s *Server) propertyChangedLocked(w *window, atom uint32, deleted bool) {
 		state = 1
 	}
 	s.sendPropertyNotifyLocked(w, atom, state, now)
-	if w.parent == s.root {
+	if s.topLevelLocked(w) == w {
 		s.updateWindowTitleLocked(w)
 	}
 }
@@ -1304,7 +1532,7 @@ func (s *Server) updateWindowTitleLocked(w *window) {
 	}
 	changed := title != w.title || canDelete != w.deleteProtocol
 	w.title, w.deleteProtocol = title, canDelete
-	if changed && w.parent == s.root && w.out != nil {
+	if changed && s.topLevelLocked(w) == w && w.out != nil {
 		s.emitLocked(Event{Kind: EventUpdated, Window: w.id})
 	}
 }
