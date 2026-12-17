@@ -86,10 +86,10 @@ func TestSignedPortableUpgradePreservesTheDataAndReplacesTheProgramAndConpty(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	previousKey, previousRun := releaseKey, run
+	previousKey, previousSignature := releaseKey, windowsSignature
 	releaseKey = func() minisign.PublicKey { return public }
-	run = func(context.Context, []string, string, ...string) (string, error) { return "NotSigned\n", nil }
-	t.Cleanup(func() { releaseKey, run = previousKey, previousRun })
+	windowsSignature = func(string) (string, error) { return "", ErrUnsigned }
+	t.Cleanup(func() { releaseKey, windowsSignature = previousKey, previousSignature })
 	server := serve(t, archive)
 	asset := assetFor(server, archive)
 	asset.Name = "motty-1.2.3-windows-" + runtime.GOARCH + ".zip"
@@ -189,10 +189,10 @@ func TestUpdaterPrepareUsesExplicitClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	previousKey, previousRun := releaseKey, run
+	previousKey, previousSignature := releaseKey, windowsSignature
 	releaseKey = func() minisign.PublicKey { return public }
-	run = func(context.Context, []string, string, ...string) (string, error) { return "NotSigned\n", nil }
-	t.Cleanup(func() { releaseKey, run = previousKey, previousRun })
+	windowsSignature = func(string) (string, error) { return "", ErrUnsigned }
+	t.Cleanup(func() { releaseKey, windowsSignature = previousKey, previousSignature })
 
 	server := serve(t, archive)
 	asset := assetFor(server, archive)
