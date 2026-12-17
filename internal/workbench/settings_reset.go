@@ -26,7 +26,7 @@ type settingsDefaults struct {
 var (
 	generalDefaults = settingsDefaults{
 		fields: []string{
-			"language", "terminal_only", "tab_double_click", "tab_hover_delay_ms", "tab_numbers", "number_duplicate_tabs", "hidden_nav", "nav_order", "sftp_rename_on_click",
+			"language", "terminal_only", "tab_hover_delay_ms", "hidden_nav", "nav_order", "sftp_rename_on_click",
 			"background_output_alerts", "d3d11_low_memory_uploads", "tray_icon_off", "jms_handler_previous", "close_action", "keep_windows_on_exit", "relaunch_action",
 			"workspace_max_panes", "hide_app_navigation", "rdp_floating_hosts", "module_windows",
 		},
@@ -72,7 +72,7 @@ var (
 		"terminal_clipboard", "terminal_paste_confirm_off", "terminal_paste_line_delay_ms", "terminal_paste_image",
 	}}
 	terminalBehaviorDefaults = settingsDefaults{fields: []string{
-		"tab_title_mode", "terminal_tab_title",
+		"tab_title_mode", "terminal_tab_title", "tab_double_click", "tab_numbers", "number_duplicate_tabs",
 		"terminal_bell_off", "terminal_notifications", "terminal_show_latency",
 		"terminal_close_confirm", "close_window_confirm",
 		"local_shell", "local_start", "container_prefer_bash",
@@ -207,6 +207,12 @@ func (state *State) restoreSettingsDefaults(category settingsCategory, tab setti
 	case settingsTerminal:
 		state.applyTerminalPadding()
 		state.applyTerminalGutter()
+		if tab == settingsTabTerminalBehavior {
+			// The number keys are a shortcut, kept with the others; the row that
+			// chooses them is on this page, so its reset brings their default
+			// back too, unless another action now holds that chord.
+			state.setTabNumberModifier(hitSettingsTabNumbersPrimary)
+		}
 	case settingsConnection:
 		state.applyReconnectPolicy()
 	case settingsFiles:
