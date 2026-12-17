@@ -133,7 +133,7 @@ func (state *State) applyFindPreferences(p terminalFindPreferences) {
 		find := &session.term.find
 		find.start = p.Origin
 		find.active = -1
-		find.refresh(session.term.screen, state.messages, true)
+		find.refresh(session.term, state.messages, true)
 	}
 }
 

@@ -13,9 +13,8 @@
 # The same list must reopen with Cmd/Ctrl+Shift+J after Escape closes it.
 click "设置"
 click "终端"
-scroll 800 600 0 3000
-scroll 800 600 0 -700
-scroll 800 600 0 -2000
+settle 300
+click "补全与自动化"
 settle 300
 click "记住命令"
 click "自动列表"

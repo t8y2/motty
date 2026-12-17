@@ -9,6 +9,7 @@ package main
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
@@ -30,13 +31,62 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+// E2ESSHD_HOST_KEY names a file that keeps the server's host key across runs.
+// Without it every run makes a new identity, which is fine for a test that
+// trusts on first use but useless for a deployment that already remembers one:
+// the client would report a changed key on every restart. The file is created
+// when it does not exist.
+const hostKeyEnv = "E2ESSHD_HOST_KEY"
+
+// hostPrivateKey returns the server's ed25519 identity, from the file named by
+// hostKeyEnv when one is configured. A missing file is written, so the next run
+// has the same identity.
+func hostPrivateKey() (crypto.PrivateKey, error) {
+	path := os.Getenv(hostKeyEnv)
+	if path == "" {
+		_, private, err := ed25519.GenerateKey(rand.Reader)
+		return private, err
+	}
+	if data, err := os.ReadFile(path); err == nil {
+		block, _ := pem.Decode(data)
+		if block == nil {
+			return nil, fmt.Errorf("%s: no PEM block in %s", hostKeyEnv, path)
+		}
+		key, err := ssh.ParseRawPrivateKey(pem.EncodeToMemory(block))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", hostKeyEnv, err)
+		}
+		return key, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("%s: %w", hostKeyEnv, err)
+	}
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	block, err := ssh.MarshalPrivateKey(private, "motty e2e host")
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
+		return nil, fmt.Errorf("%s: %w", hostKeyEnv, err)
+	}
+	return private, nil
+}
+
 func main() {
 	port := "2222"
 	if len(os.Args) > 1 {
 		port = os.Args[1]
 	}
-	_, private, _ := ed25519.GenerateKey(rand.Reader)
-	signer, _ := ssh.NewSignerFromKey(private)
+	private, err := hostPrivateKey()
+	if err != nil {
+		log.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(private)
+	if err != nil {
+		log.Fatal(err)
+	}
 	fixture, err := prepareFixture()
 	if err != nil {
 		log.Fatal(err)

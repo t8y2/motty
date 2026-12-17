@@ -39,6 +39,9 @@ click "Settings"
 settle 600
 click "Terminal"
 settle 700
+# The page beside the hosts is narrow, so the strip shows the short names.
+click "Input"
+settle 500
 click "Ask"
 settle 500
 click "127.0.0.1:2248"

@@ -1,3 +1,5 @@
+//go:build !js
+
 package sessionlog
 
 import (
@@ -9,8 +11,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	_ "modernc.org/sqlite" // registers the "sqlite" driver
 )
 
 // schemaVersion is the schema this build writes. A file with a newer one is
@@ -718,13 +718,6 @@ func (s *Store) Clear(includeFavorites bool) error {
 
 // Stats is the journal's footprint, so the page can show what it occupies
 // without reading the whole database.
-type Stats struct {
-	Records   int
-	Favorites int
-	Events    int
-	Bytes     int64
-}
-
 // Stats summarizes the journal: records, how many are favorites, how many
 // timeline events they hold, and the size of the file on disk. Reading it is a
 // few counts and one stat, never a scan of the rows.
@@ -746,13 +739,6 @@ func (s *Store) Stats() (Stats, error) {
 		stats.Bytes = info.Size()
 	}
 	return stats, nil
-}
-
-func boolInt(flag bool) int {
-	if flag {
-		return 1
-	}
-	return 0
 }
 
 // PreviewClear captures identities, not a moving filter or time boundary.

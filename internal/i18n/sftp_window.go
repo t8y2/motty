@@ -37,6 +37,7 @@ type SFTPWindowMessages struct {
 	PropertiesItems, PropertiesTotalSize, PropertiesItemsFmt                                                             string
 	CloseTitle, CloseDescription, CloseTabDescription, CloseTransfers, Disconnected                                      string
 	CloseAllAction, CloseTabAction, CloseAllTitle, CloseAllDescriptionFmt, CloseAllActiveDescriptionFmt, CloseAllConfirm string
+	CloseWindowTitle, CloseWindowDescriptionFmt                                                                          string
 	TabTitle, EmptyTitle, EmptyDescription, SelectHost, OpenLocal, LocalFiles                                            string
 	SearchHosts, AllGroups, ConnectedGroup, ConnectedReuse, NoMatchingHosts                                              string
 	NewPaneTab, ClosePaneTab, PendingConnectTitle, PendingConnectHint, ConnectNow                                        string

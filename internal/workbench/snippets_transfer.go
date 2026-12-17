@@ -78,53 +78,51 @@ func (state *State) importSnippets() {
 	state.flushInlineSnippetSave()
 	m := state.messages.Tools
 	title := m.SnippetImportPickerTitle
-	paths, err := state.options.OpenFiles(app.OpenFileOptions{
+	state.pickFileContentLimited(app.OpenFileOptions{
 		Title: title,
 		Filters: []app.FileFilter{
 			{Name: m.SnippetJSONFilter, Pattern: "*.json"},
 			{Name: m.SnippetTextFilter, Pattern: "*.txt"},
 		},
-	})
-	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
-		return
-	}
-	if err != nil {
-		state.showActionFailure(title, err, state.messages.ActionFeedback.FilePickerFailed)
-		return
-	}
-	data, tooLarge, err := readSnippetImportFile(paths[0])
-	if err != nil {
-		state.showFileReadFailure(title, err, state.messages.ActionFeedback.ReadFailed)
-		return
-	}
-	if tooLarge {
-		state.showActionWarning(title, m.SnippetImportTooLarge)
-		return
-	}
-	parsed, err := parseSnippetImportFile(paths[0], data)
-	if err != nil {
-		state.showActionWarning(title, m.SnippetImportInvalid)
-		return
-	}
-	if len(parsed.Entries) == 0 {
-		if parsed.Skipped > 0 {
-			state.showActionWarning(title, fmt.Sprintf(m.SnippetImportAllSkipFmt, parsed.Skipped))
-		} else {
-			state.showActionWarning(title, m.SnippetImportEmpty)
+	}, maxSnippetImportBytes, func(name string, data []byte, tooLarge bool, err error) {
+		switch {
+		case errors.Is(err, app.ErrCanceled):
+			return
+		case isPickedFileReadError(err):
+			state.showFileReadFailure(title, err, state.messages.ActionFeedback.ReadFailed)
+			return
+		case err != nil:
+			state.showActionFailure(title, err, state.messages.ActionFeedback.FilePickerFailed)
+			return
+		case tooLarge:
+			state.showActionWarning(title, m.SnippetImportTooLarge)
+			return
 		}
-		return
-	}
-	imported, skipped := state.applySnippetImport(parsed)
-	if imported == 0 {
-		state.showActionWarning(title, fmt.Sprintf(m.SnippetImportAllSkipFmt, skipped))
-		return
-	}
-	result := fmt.Sprintf(m.SnippetImportResultFmt, imported, skipped)
-	if skipped > 0 {
-		state.showActionWarning(title, result)
-	} else {
-		state.showActionInfo(title, result)
-	}
+		parsed, err := parseSnippetImportFile(name, data)
+		if err != nil {
+			state.showActionWarning(title, m.SnippetImportInvalid)
+			return
+		}
+		if len(parsed.Entries) == 0 {
+			if parsed.Skipped > 0 {
+				state.showActionWarning(title, fmt.Sprintf(m.SnippetImportAllSkipFmt, parsed.Skipped))
+			} else {
+				state.showActionWarning(title, m.SnippetImportEmpty)
+			}
+			return
+		}
+		imported, skipped := state.applySnippetImport(parsed)
+		if imported == 0 {
+			state.showActionWarning(title, fmt.Sprintf(m.SnippetImportAllSkipFmt, skipped))
+			return
+		}
+		result := fmt.Sprintf(m.SnippetImportResultFmt, imported, skipped)
+		if skipped > 0 {
+			state.showActionWarning(title, result)
+		} else {
+			state.showActionInfo(title, result)
+		}
+	})
 }
 
 // parseSnippetImportFile chooses the reader by the file the user picked: a
@@ -283,20 +281,17 @@ func (state *State) exportSnippets() {
 		return
 	}
 	data = append(data, '\n')
-	path, err := state.options.SaveFile(app.SaveFileOptions{
+	state.saveFileContent(app.SaveFileOptions{
 		Title: title, SuggestedName: "motty-snippets.json", DefaultExtension: "json",
 		Filters: []app.FileFilter{{Name: m.SnippetJSONFilter, Pattern: "*.json"}},
+	}, data, func(name string, err error) {
+		if err != nil {
+			state.showFileSaveFailure(title, err)
+			return
+		}
+		if name == "" {
+			return
+		}
+		state.showActionInfo(title, fmt.Sprintf(m.SnippetExportResultFmt, len(form.list)))
 	})
-	if errors.Is(err, app.ErrCanceled) || err == nil && path == "" {
-		return
-	}
-	if err != nil {
-		state.showActionFailure(title, err, state.messages.ActionFeedback.FilePickerFailed)
-		return
-	}
-	if err := writePrivateAtomic(path, data); err != nil {
-		state.showFileSaveFailure(title, err)
-		return
-	}
-	state.showActionInfo(title, fmt.Sprintf(m.SnippetExportResultFmt, len(form.list)))
 }

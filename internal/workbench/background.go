@@ -476,6 +476,11 @@ func (state *State) paintBackground(canvas *gfx.Canvas, size gfx.Size) bool {
 }
 
 func (state *State) paintBackgroundSettings(page *settingsPage) {
+	if browserPlatform() {
+		// The picture is kept in the profile's folder, which a page does not
+		// have; the section is absent rather than broken.
+		return
+	}
 	m, bg := state.messages.Tools, &state.bg
 	if bg.text == "" || bg.textName != bg.name || bg.textW != bg.width || bg.textH != bg.height || bg.textLanguage != state.language || (bg.set && bg.pix == nil) != (bg.text == m.BgLoading) {
 		bg.textName, bg.textW, bg.textH, bg.textLanguage = bg.name, bg.width, bg.height, state.language

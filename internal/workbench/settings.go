@@ -510,6 +510,7 @@ func (state *State) openSettings() {
 		state.settings.navScroll = 0
 		state.settings.aboutCopied = false
 		state.schemeBrowserOpen = false
+		state.closeSettingsDemo()
 		state.revealSettingsCategory()
 	}
 	state.aiSettingsOpened()
@@ -690,6 +691,7 @@ func (state *State) applyLanguage() {
 	// The order is read in the new language, and an unchanged host set and
 	// query keep syncVisible from resorting it.
 	state.sortVisibleHosts()
+	state.sortHostTagChoices()
 	state.refreshHostGroups()
 	state.refreshIdentityCount()
 	state.refreshIdentityCells()
@@ -865,7 +867,7 @@ func (state *State) applyTerminalScrollback() {
 		if terminal := state.sessions[index].term; terminal != nil {
 			terminal.screen.SetScrollbackLimit(state.terminalScrollback)
 			terminal.selection.trim(terminal.screen)
-			terminal.find.refreshIfChanged(terminal.screen, state.messages, 0)
+			terminal.find.refreshIfChanged(terminal, state.messages, 0)
 		}
 	}
 }
@@ -1163,6 +1165,9 @@ func (state *State) settingsNetworkProxyLabel(mode networkProxyMode) string {
 func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	if state.modal != modalNone || state.activeSection != sectionSettings {
 		return gfx.EventResult{}, false
+	}
+	if result, handled := state.settingsDemoKey(event); handled {
+		return result, true
 	}
 	if state.settingsCategory == settingsFiles {
 		if result, handled := state.stepperKey(event, &state.filePreviewEdit, hitSettingsPreviewValue, state.commitFilePreviewEdit); handled {

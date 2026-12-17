@@ -125,7 +125,7 @@ type hostsPanelRowDrawer struct {
 	fn    func(*ui.DrawContext)
 	// A drawer can be reused for another host as the tree scrolls. Cache by
 	// displayed content so steady paints don't rebuild each row's hint.
-	tagLabel, tags, notes, hint string
+	tip hostTipCache
 }
 
 // hostsPanelWidth is the panel's width inside a content area of the given width.
@@ -237,7 +237,7 @@ func (state *State) hostsPanelFns() *hostsPanel {
 func (state *State) rebuildHostsPanelRows() {
 	panel := &state.hostsPanel
 	panel.stale = false
-	panel.groups.setQuery(panel.search.Text(), panel.kind)
+	panel.groups.setQuery(panel.search.Text(), panel.kind, "")
 	panel.hosts = panel.hosts[:0]
 	for index, host := range state.hosts {
 		if panel.groups.matches(host) {
@@ -468,7 +468,8 @@ func (state *State) hostsPanelDeclareRow(i int) {
 	// centered in the row however the fonts measure their own glyphs: the name
 	// stays at the padding in both modes, the connection fills what is left.
 	detail := min(max((panel.hostReveal-0.35)/0.65, 0), 1)
-	ui.Row().Fill().Gap(8).Items(ui.Start).PadSides(hostsPanelRowPad, 0, 0, lead).Draw(d.fn).Children(func() {
+	row := ui.Row().Fill().Gap(8).Items(ui.Start).PadSides(hostsPanelRowPad, 0, 0, lead).Draw(d.fn)
+	row.Children(func() {
 		ui.Slot().Size(hostsPanelBadge, hostsPanelBadge).Shrink(0)
 		ui.Column().Grow(1).MinWidth(0).Children(func() {
 			ui.Text(host.Label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).
@@ -480,6 +481,7 @@ func (state *State) hostsPanelDeclareRow(i int) {
 		})
 		ui.Slot().Size(hostsPanelLight, hostsPanelLight).Shrink(0)
 	})
+	state.noteHostRowHover(host, entry.HostIndex, row, panel.tree.RowID(i), panel.tree.DisclosureID(i))
 }
 
 func (panel *hostsPanel) drawer(state *State, index int) *hostsPanelRowDrawer {
@@ -495,21 +497,7 @@ func (panel *hostsPanel) drawer(state *State, index int) *hostsPanelRowDrawer {
 }
 
 func (d *hostsPanelRowDrawer) tooltip(host Host) string {
-	state := d.owner
-	if state.hostPrivacy.enabled || state.hostSort.enabled {
-		return ""
-	}
-	notes := state.hostNotesTooltip(host)
-	tags := strings.TrimSpace(host.Tags)
-	if tags == "" {
-		return notes
-	}
-	label := state.messages.FieldTags
-	if d.tagLabel != label || d.tags != tags || d.notes != notes {
-		d.tagLabel, d.tags, d.notes = label, tags, notes
-		d.hint = hostTagsAndNotesTooltip(label, tags, notes)
-	}
-	return d.hint
+	return d.tip.tooltip(d.owner, host)
 }
 
 // paint draws a host row's badge and light at the two ends of the
@@ -616,8 +604,8 @@ func (state *State) declareHostsPanelBodyAtDock(floating bool) {
 			if input.Changed() {
 				panel.stale = true
 			}
-			if input.Submitted() && len(panel.rows) > 0 {
-				ui.Canvas().RequestFocus(panel.tree.RowID(0))
+			if input.Submitted() {
+				state.submitHostsPanelSearch(ui.Canvas())
 			}
 		})
 		ui.Row().Height(hostsPanelSearch).Shrink(0).FillWidth().PadSides(0, hostsPanelSidePad, 6, hostsPanelSidePad).Gap(2).Items(ui.Center).Children(func() {
@@ -676,6 +664,7 @@ func (state *State) declareHostsPanelBody(panel *hostsPanel) {
 	panel.tree.RowHeight = panel.hostRow
 	panel.tree.CanDrop = panel.canDrop
 	ui.Tree(&panel.tree, len(panel.rows), panel.label, panel.content).Grow(1).FillWidth().Scrollbars().ScrollbarSize(hostListBarWidth)
+	state.declareHostDetailPreview()
 	state.hostsPanelChanges(panel)
 }
 
@@ -887,6 +876,43 @@ func (state *State) connectHostsPanelHost(host Host) gfx.EventResult {
 	state.pendingWorkspace, state.pendingPane = 0, 0
 	state.openHostSession(host)
 	return gfx.EventResult{Handled: true, Repaint: true, Focus: state.activeTerminalFocusHit()}
+}
+
+// hostsPanelQueryConnects reports whether the text in the session manager's
+// search box asks to connect rather than to filter: a saved host spelled out by
+// its exact label or address, or a network target the text spells out, such as
+// "ssh user@host" or "telnet host" (see looksLikeConnectionTarget). A plain
+// search word stays a filter.
+func (state *State) hostsPanelQueryConnects(query string) bool {
+	for _, host := range state.hosts {
+		if strings.EqualFold(host.Label, query) || strings.EqualFold(host.Address, query) {
+			return true
+		}
+	}
+	parsed, err := parseConnection(query)
+	return err == nil && looksLikeConnectionTarget(query, parsed)
+}
+
+// submitHostsPanelSearch acts on Enter in the session manager's search box. A
+// typed connection target opens a session the way the hosts page's search box
+// opens it; any other text, and an empty box, leaves the keyboard on the first
+// host row so Enter again connects the row. The panel's connection-type filter
+// bounds what a target may open; its search text narrows the tree, not the
+// scope, as the hosts page's protocol filter leaves its text search out.
+func (state *State) submitHostsPanelSearch(canvas *gfx.Canvas) {
+	panel := &state.hostsPanel
+	query := strings.TrimSpace(panel.search.Text())
+	if query != "" && state.hostsPanelQueryConnects(query) {
+		kind := panel.kind
+		ui.After(func() {
+			state.pendingWorkspace, state.pendingPane = 0, 0
+			state.connectQuery(query, kind, func(host Host) bool { return kind.matches(host) }, "")
+		})
+		return
+	}
+	if len(panel.rows) > 0 {
+		canvas.RequestFocus(panel.tree.RowID(0))
+	}
 }
 
 // hostsPanelPointer sizes the panel by its divider, connects a host on a double

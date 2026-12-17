@@ -1,0 +1,131 @@
+# End to end: a host with "Forward X11" connects to Motty's built-in X server
+# without an external X server. Needs the loopback fixture with X11 forwarding on:
+#
+#   go build -tags vivahead -o /tmp/motty-head ./cmd/motty
+#   go build -o /tmp/motty-e2esshd ./tools/e2esshd
+#   E2E_X11=1 /tmp/motty-e2esshd 2257 &
+#   MOTTY_LANG=en MOTTY_HEAD=/tmp/motty-head \
+#     python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/x11_builtin_e2e.txt
+#
+# The remote X client talks the X11 wire protocol with the forwarded cookie. Its
+# top-level window must appear as a separate Motty content window titled "Remote X11";
+# a click and a key in that window reach the client as button 1 at (30, 30) and
+# keycode 38. The fixture source is the base64 payload written below.
+
+# lang: en
+click "New Host"
+settle 500
+type x11-builtin
+click "Address"
+type 127.0.0.1
+click "Port"
+key cmd+a
+type 2257
+click "User"
+type tester
+click id:host-protocol-ui/dialog-advanced
+wait 400
+scroll 700 400 0 600
+wait 400
+settle 300
+click "Forward X11 (session-only cookie)"
+click "Add Host"
+settle 500
+dblclick 500 174
+waitfor "Trust" 3000
+click "Trust and Save"
+waitfor "Password" 5000
+type secret
+key enter
+waitfor "tester@e2e" 8000
+settle 800
+type rm -f /tmp/motty_x11_builtin.b64
+key enter
+settle 100
+type printf %s 'aW1wb3J0IG9zLCBzb2NrZXQsIHN0cnVjdCwgc3lzLCB0aW1lCmRpc3AgPSBvcy5lbnZpcm9uWyJESVNQTEFZIl0KaG9zdCwgcmVzdCA9IGRpc3AucnNwbGl0' >> /tmp/motty_x11_builtin.b64
+key enter
+settle 100
+type printf %s 'KCI6IiwgMSkKbnVtID0gaW50KHJlc3Quc3BsaXQoIi4iKVswXSkKY29va2llID0gYnl0ZXMuZnJvbWhleChvcy5lbnZpcm9uWyJFMkVfWDExX0NPT0tJRSJd' >> /tmp/motty_x11_builtin.b64
+key enter
+settle 100
+type printf %s 'KQpzID0gc29ja2V0LmNyZWF0ZV9jb25uZWN0aW9uKChob3N0LCA2MDAwICsgbnVtKSwgdGltZW91dD01KQpuYW1lID0gYiJNSVQtTUFHSUMtQ09PS0lFLTEi' >> /tmp/motty_x11_builtin.b64
+key enter
+settle 100
+type printf %s 'CnBrdCA9IGIibFwwIiArIHN0cnVjdC5wYWNrKCI8SEhISEgiLCAxMSwgMCwgbGVuKG5hbWUpLCBsZW4oY29va2llKSwgMCkgKyBuYW1lICsgYiJcMFwwIiAr' >> /tmp/motty_x11_builtin.b64
+key enter
+settle 100
+type printf %s 'IGNvb2tpZQpzLnNlbmRhbGwocGt0KQpoZHIgPSBzLnJlY3YoOCkKaWYgbGVuKGhkcikgPCA4IG9yIGhkclswXSAhPSAxOgogICAgcHJpbnQoIlNFVFVQRkFJ' >> /tmp/motty_x11_builtin.b64
+key enter
+settle 100
+type printf %s 'TCIsIGhkcikKICAgIHN5cy5leGl0KDEpCmV4dHJhID0gc3RydWN0LnVucGFjaygiPEgiLCBoZHJbNjo4XSlbMF0gKiA0CmJvZHkgPSBiIiIKd2hpbGUgbGVu' >> /tmp/motty_x11_builtin.b64
+key enter
+settle 100
+type printf %s 'KGJvZHkpIDwgZXh0cmE6CiAgICBib2R5ICs9IHMucmVjdihleHRyYSAtIGxlbihib2R5KSkKYmFzZSwgbWFzayA9IHN0cnVjdC51bnBhY2soIjxJSSIsIGJv' >> /tmp/motty_x11_builtin.b64
+key enter
+settle 100
+type printf %s 'ZHlbNDoxMl0pCnZsZW4gPSBzdHJ1Y3QudW5wYWNrKCI8SCIsIGJvZHlbMTY6MThdKVswXQpwcmludCgiU0VUVVAtT0sgYmFzZT0lI3ggdmVuZG9yPSVzIiAl' >> /tmp/motty_x11_builtin.b64
+key enter
+settle 100
+type printf %s 'IChiYXNlLCBib2R5WzMyOjMyK3ZsZW5dLmRlY29kZSgpKSkKd2luID0gYmFzZSB8IDEKZ2MgPSBiYXNlIHwgMgpkZWYgcmVxKG9wY29kZSwgZGF0YSwgcGF5' >> /tmp/motty_x11_builtin.b64
+key enter
+settle 100
+type printf %s 'bG9hZCk6CiAgICB0b3RhbCA9IDQgKyBsZW4ocGF5bG9hZCkKICAgIHRvdGFsICs9ICgtdG90YWwpICUgNAogICAgcy5zZW5kYWxsKHN0cnVjdC5wYWNrKCI8' >> /tmp/motty_x11_builtin.b64
+key enter
+settle 100
+type printf %s 'QkJIIiwgb3Bjb2RlLCBkYXRhLCB0b3RhbCAvLyA0KSArIHBheWxvYWQgKyBiIlwwIiAqICh0b3RhbCAtIDQgLSBsZW4ocGF5bG9hZCkpKQpyZXEoMSwgMCwg' >> /tmp/motty_x11_builtin.b64
+key enter
+settle 100
+type printf %s 'c3RydWN0LnBhY2soIjxJSWhoSEhISElJIiwgd2luLCAweDEwMCwgMCwgMCwgMTYwLCAxMjAsIDAsIDEsIDAsIDIgfCAoMSA8PCAxMSkpICsgc3RydWN0LnBh' >> /tmp/motty_x11_builtin.b64
+key enter
+settle 100
+type printf %s 'Y2soIjxJSSIsIDB4MDAwMGZmLCAoMSA8PCAxNSkgfCAoMSA8PCAxNykgfCAoMSA8PCAyKSB8ICgxIDw8IDMpIHwgKDEgPDwgMCkgfCAoMSA8PCAxKSkpCnRp' >> /tmp/motty_x11_builtin.b64
+key enter
+settle 100
+type printf %s 'dGxlID0gYiJSZW1vdGUgWDExIgpyZXEoMTgsIDAsIHN0cnVjdC5wYWNrKCI8SUlJQnh4eEkiLCB3aW4sIDM5LCAzMSwgOCwgbGVuKHRpdGxlKSkgKyB0aXRs' >> /tmp/motty_x11_builtin.b64
+key enter
+settle 100
+type printf %s 'ZSkKcmVxKDgsIDAsIHN0cnVjdC5wYWNrKCI8SSIsIHdpbikpCnJlcSg1NSwgMCwgc3RydWN0LnBhY2soIjxJSUkiLCBnYywgd2luLCAwKSkKcmVxKDU2LCAw' >> /tmp/motty_x11_builtin.b64
+key enter
+settle 100
+type printf %s 'LCBzdHJ1Y3QucGFjaygiPElJSSIsIGdjLCAxIDw8IDIsIDB4MDBmZjAwKSkKcmVxKDcwLCAwLCBzdHJ1Y3QucGFjaygiPElJaGhoaCIsIHdpbiwgZ2MsIDEw' >> /tmp/motty_x11_builtin.b64
+key enter
+settle 100
+type printf %s 'LCAxMCwgNDAsIDMwKSkKcHJpbnQoIldJTkRPVy1SRUFEWSIsIGZsdXNoPVRydWUpCnMuc2V0dGltZW91dCgxMikKZXZlbnRzID0gW10KdHJ5OgogICAgd2hp' >> /tmp/motty_x11_builtin.b64
+key enter
+settle 100
+type printf %s 'bGUgVHJ1ZToKICAgICAgICBoID0gcy5yZWN2KDMyKQogICAgICAgIGlmIG5vdCBoOgogICAgICAgICAgICBicmVhawogICAgICAgIHdoaWxlIGxlbihoKSA8' >> /tmp/motty_x11_builtin.b64
+key enter
+settle 100
+type printf %s 'IDMyOgogICAgICAgICAgICBoICs9IHMucmVjdigzMiAtIGxlbihoKSkKICAgICAgICBldmVudHMuYXBwZW5kKGgpCiAgICAgICAgdHlwZXMgPSBbZVswXSBm' >> /tmp/motty_x11_builtin.b64
+key enter
+settle 100
+type printf %s 'b3IgZSBpbiBldmVudHNdCiAgICAgICAgaWYgNCBpbiB0eXBlcyBhbmQgMiBpbiB0eXBlczoKICAgICAgICAgICAgYnAgPSBuZXh0KGUgZm9yIGUgaW4gZXZl' >> /tmp/motty_x11_builtin.b64
+key enter
+settle 100
+type printf %s 'bnRzIGlmIGVbMF0gPT0gNCkKICAgICAgICAgICAga3AgPSBuZXh0KGUgZm9yIGUgaW4gZXZlbnRzIGlmIGVbMF0gPT0gMikKICAgICAgICAgICAgcHJpbnQo' >> /tmp/motty_x11_builtin.b64
+key enter
+settle 100
+type printf %s 'IlhJTlBVVCBidXR0b249JWQgYng9JWQga2V5PSVkIiAlIChicFsxXSwgc3RydWN0LnVucGFjaygiPGgiLCBicFsyNDoyNl0pWzBdLCBrcFsxXSksIGZsdXNo' >> /tmp/motty_x11_builtin.b64
+key enter
+settle 100
+type printf %s 'PVRydWUpCiAgICAgICAgICAgIGV2ZW50cy5jbGVhcigpCmV4Y2VwdCBFeGNlcHRpb24gYXMgZXg6CiAgICBwcmludCgiWEVWRU5UUyIsIFtlWzBdIGZvciBl' >> /tmp/motty_x11_builtin.b64
+key enter
+settle 100
+type printf %s 'IGluIGV2ZW50c10sIGV4LCBmbHVzaD1UcnVlKQpwcmludCgiQ0xJRU5ULURPTkUiLCBmbHVzaD1UcnVlKQo=' >> /tmp/motty_x11_builtin.b64
+key enter
+settle 100
+type python3 -c "import base64;exec(base64.b64decode(open('/tmp/motty_x11_builtin.b64').read()))"
+key enter
+settle 800
+windows
+window 1
+waitfor "WINDOW-READY" 2000
+settle 300
+window 2
+click 30 30
+key a
+wait 500
+window 1
+waitfor "XINPUT button=1 bx=30 key=38" 10000
+texts XINPUT
+quit

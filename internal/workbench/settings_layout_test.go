@@ -70,12 +70,11 @@ func TestSettingsGeneralAndAppearanceAreInSections(t *testing.T) {
 		}
 	}
 	check(settingsGeneral, map[string][]string{
-		m.SettingsSecLanguage:    {m.SettingsLanguage, m.SettingsInterface},
-		m.SettingsSecTabBehavior: {m.SettingsTabDoubleClick, m.SettingsTabNumbers, m.SettingsTabNumberKeys},
-		m.SettingsSecStartExit:   {m.Tools.GeneralLogin, m.Tools.GeneralTrayIcon, m.Tools.GeneralKeepWindows},
-		m.SettingsSecNotify:      {m.SettingsOutputAlerts, m.SettingsToastPosition},
-		m.SettingsSecWorkspace:   {m.SettingsWorkspaceMaxPanes},
-		m.SettingsSecToolbars:    {m.Toolbars.Window, m.SettingsSidebar},
+		m.SettingsSecLanguage:  {m.SettingsLanguage, m.SettingsInterface},
+		m.SettingsSecStartExit: {m.Tools.GeneralLogin, m.Tools.GeneralTrayIcon, m.Tools.GeneralKeepWindows},
+		m.SettingsSecNotify:    {m.SettingsOutputAlerts, m.SettingsToastPosition},
+		m.SettingsSecWorkspace: {m.SettingsWorkspaceMaxPanes, m.SettingsFileRenameOnClick},
+		m.SettingsSecToolbars:  {m.Toolbars.Window, m.SettingsSidebar},
 	})
 	check(settingsAppearance, map[string][]string{
 		m.SettingsSecTheme:  {m.SettingsAppearanceFollowTerminal, m.SettingsAnimationsOff},
@@ -103,11 +102,11 @@ func TestSettingsRowsThatMovedPageAreResetByTheirNewPage(t *testing.T) {
 	if state.toastPlacement == pristineToast {
 		state.toastPlacement = settingsToastPlacementChoices[0]
 	}
-	state.restoreSettingsDefaults(settingsGeneral)
+	state.restoreSettingsDefaults(settingsGeneral, settingsTabNone)
 	if state.toastPlacement != pristineToast || state.tabHoverDelayMS != changedHover {
 		t.Fatalf("General's defaults: toast %v (want %v), hover %v (want kept)", state.toastPlacement, pristineToast, state.tabHoverDelayMS)
 	}
-	state.restoreSettingsDefaults(settingsAppearance)
+	state.restoreSettingsDefaults(settingsAppearance, settingsTabNone)
 	if state.tabHoverDelayMS != pristineHover {
 		t.Fatalf("Appearance's defaults left the hover delay at %v", state.tabHoverDelayMS)
 	}

@@ -128,6 +128,7 @@ const (
 	iconListTree
 	iconWrapText
 	iconFollowFolder
+	iconLocateFromTerminal
 	// iconArrowUpDown is the command bar's order button.
 	iconArrowUpDown
 	iconLocalProxy
@@ -305,6 +306,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.requestPasteFrames(canvas)
 	if session := state.fullscreenDesktop(); session != nil {
 		state.beginMenus()
+		state.hostDetail.beginPaint()
 		bounds := gfx.Rect{Width: size.Width, Height: size.Height}
 		state.windowPage().Draw(canvas, bounds, state.declareShell)
 		state.paintDesktopDetails(canvas, session, bounds)
@@ -312,7 +314,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 		state.transfers.recordHoverPointer(canvas)
 		// The transfer tooltip is replaced by its hover preview. Keep the hit's
 		// Hint for assistive technology, but never paint a second label over it.
-		if canvas.Hovered() != hitTransferCenter {
+		if canvas.Hovered() != hitTransferCenter && !state.hostDetail.suppressesTooltip() {
 			state.tooltip.Paint(canvas, state.Theme(), state.windowRect(), components.TooltipOptions{Layer: tooltipLayer, SideOffset: tooltipGap}, components.HoverTooltipDelay)
 		}
 		state.fileNotices.paintAt(canvas, state.Theme(), state.windowRect(), state.toastPlacement.position())
@@ -367,6 +369,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	// scroll/focus state.
 	state.beginMenus()
 	state.beginHostsPaint()
+	state.hostDetail.beginPaint()
 	state.windowPage().Draw(canvas, gfx.Rect{Width: size.Width, Height: size.Height}, state.declareShell)
 	if state.verticalTabs.slot != (ui.Box{}) {
 		state.verticalTabs.slotRect = state.verticalTabs.slot.Rect()
@@ -430,7 +433,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.transfers.recordHoverPointer(canvas)
 	// Last, so a tooltip is never covered by what it describes.
 	sftpTooltipActive := state.activeSection == sectionSFTP && state.sftpWorkspace != nil && !state.sftpWorkspace.ui.tooltip.Showing().IsZero()
-	if _, formatting := canvas.Hovered().In(hitNoteFormats); !formatting && canvas.Hovered() != hitTransferCenter && !sftpTooltipActive {
+	if _, formatting := canvas.Hovered().In(hitNoteFormats); !formatting && canvas.Hovered() != hitTransferCenter && !sftpTooltipActive && !state.hostDetail.suppressesTooltip() {
 		state.tooltip.Paint(canvas, state.Theme(), viewport, components.TooltipOptions{Layer: tooltipLayer, SideOffset: tooltipGap}, components.HoverTooltipDelay)
 	}
 	state.fileNotices.paintAt(canvas, state.Theme(), gfx.Rect{Y: windowBarHeight, Width: size.Width, Height: max(size.Height-windowBarHeight, 0)}, state.toastPlacement.position())
@@ -2361,7 +2364,7 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 	// A section squeezed by the assistant panel has no room for the labels: the
 	// buttons keep only their icons, whose tooltips name them, and the search box
 	// keeps the least width it works at.
-	labeled := searchLeast + hostTypeSelectWidth + 2*buttonGap + toolbarButtonWidth(canvas, m.Connect, false) +
+	labeled := searchLeast + state.hostFiltersWidth() + 2*buttonGap + toolbarButtonWidth(canvas, m.Connect, false) +
 		buttonGap + toolbarButtonWidth(canvas, m.LocalTerminal, true) +
 		buttonGap + toolbarButtonWidth(canvas, m.ImportMenu, true) +
 		buttonGap + toolbarButtonWidth(canvas, m.NewHost, true)
@@ -2490,8 +2493,8 @@ func (state *State) declareHostsToolbar(width float32, plan hostsHeaderPlan) {
 				}
 			}
 		})
-		if width >= hostTypeSeparateRowWidth {
-			state.declareHostsTypeFilter()
+		if !state.hostFiltersBelow(width) {
+			state.declareHostsFilters()
 		}
 		b.connect = state.declareButtonSized(hitConnect, m.Connect, plan.connectIcon, false, false, state.typedQuery() != "", toolbarFont, plan.condensed).Size(plan.connectWidth, toolbarHeight).MarginSides(0, buttonGap, 0, 0)
 		ui.Spacer()
@@ -2501,9 +2504,9 @@ func (state *State) declareHostsToolbar(width float32, plan hostsHeaderPlan) {
 		state.declareImportMenu(b.importButton)
 		b.newHost = state.declareButtonSized(hitAddHost, m.NewHost, plan.newHostIcon, true, false, true, toolbarFont, plan.condensed).Size(plan.newHostWidth, toolbarHeight)
 	})
-	if width < hostTypeSeparateRowWidth {
+	if state.hostFiltersBelow(width) {
 		ui.Row().Absolute().Left(hostsBodyMargin).Right(hostsBodyMargin).Top(hostsToolbarTop + toolbarHeight + hostsBodyGap).Height(toolbarHeight).
-			Children(func() { state.declareHostsTypeFilter() })
+			Children(func() { state.declareHostsFilters() })
 	}
 }
 
@@ -2749,16 +2752,22 @@ func (state *State) declareImportMenu(anchor ui.Box) {
 	ui.PopupLayer(dialogLayer)
 	ui.Menu(anchor, &state.importMenu, func(menu *ui.MenuItems) {
 		menu.WidthRange(200, 200)
-		for _, source := range [...]struct {
+		sources := []struct {
 			id    gfx.ID
 			label string
 		}{
-			{hitImportSessions, m.Tools.ImportSessions},
 			{hitImportHostCatalog, m.ImportCatalog},
 			{hitImportHostCatalogExcel, m.ImportCatalogExcel},
 			{hitImportSSHConfig, m.SSHConfigImport},
 			{hitImportAgent, m.Tools.ImportAgent},
-		} {
+		}
+		if !browserPlatform() {
+			sources = append([]struct {
+				id    gfx.ID
+				label string
+			}{{hitImportSessions, m.Tools.ImportSessions}}, sources...)
+		}
+		for _, source := range sources {
 			if menu.Item(source.label).Clicked() {
 				ui.After(func() { state.click(source.id, true) })
 			}
@@ -3400,7 +3409,7 @@ func (state *State) paintHostListRow(ctx *ui.DrawContext, d *hostRowDrawer) {
 	case hostTreeHost:
 		host := state.hosts[entry.HostIndex]
 		list := &state.hostList
-		if tip := state.hostNotesTooltip(host); tip != "" {
+		if tip := d.tip.tooltip(state, host); tip != "" {
 			canvas.HintSince(gfx.Mark{}, list.tree.RowID(i), tip)
 		}
 		hovered := canvas.Hovered() == list.tree.RowID(i) || canvas.Hovered() == list.tree.DisclosureID(i)
@@ -3779,6 +3788,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconFileClock:           icons.FileClock,
 	iconClock:               icons.Clock3,
 	iconFollowFolder:        icons.LocateFixed,
+	iconLocateFromTerminal:  icons.FolderInput,
 	iconSFTPUp:              icons.SftpUp,
 	iconSFTPUpload:          icons.SftpUpload,
 	iconSFTPUploadDirectory: icons.SftpUploadFolder,

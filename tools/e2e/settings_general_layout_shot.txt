@@ -7,11 +7,11 @@ settle 800
 click id:shell/window-settings
 settle 800
 expect text "语言与界面"
-expect text "标签页操作"
+expect text "界面"
 shot /tmp/settings-general-layout-general.png
 scroll 900 500 0 420
 settle 600
-expect text "启动与退出"
+expect text "通知"
 shot /tmp/settings-general-layout-general-2.png
 click "外观"
 settle 600

@@ -83,6 +83,7 @@ type hostRowDrawer struct {
 	subtitle   ui.Box
 	address    ui.Box
 	groupCheck ui.Box
+	tip        hostTipCache
 }
 
 func (d *hostRowDrawer) paint(ctx *ui.DrawContext) { d.owner.paintHostListRow(ctx, d) }

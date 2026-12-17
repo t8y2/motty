@@ -15,6 +15,7 @@ import (
 
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
+	"motty/internal/term"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
@@ -2404,5 +2405,126 @@ func TestSFTPChmodGridTransitionsThroughTheEventPass(t *testing.T) {
 	clickPaintedHit(t, driver, hitSFTPChmodBits.At(2))
 	if got := view.dialogEditor.String(); got != "600" {
 		t.Fatalf("after owner-exec click on 700 = %q, want 600", got)
+	}
+}
+
+func TestSFTPLocateFromTerminalToolbarAndBackgroundMenu(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	view := session.files
+
+	// 1. Toolbar catalog and label include the new action.
+	if spec, ok := toolbarSpecFor(toolbarSFTP, "locate-from-terminal"); !ok || spec.id != hitSFTPLocateFromTerminal {
+		t.Fatalf("toolbarSFTP missing locate-from-terminal spec: ok=%v spec=%+v", ok, spec)
+	}
+	if label := state.toolbarLabel(hitSFTPLocateFromTerminal); label == "" {
+		t.Fatal("toolbarLabel(hitSFTPLocateFromTerminal) is empty")
+	}
+
+	// 2. Before the terminal reports a directory, the action is present on blank
+	// background right-click but disabled; never shown on selected rows.
+	view.sftpFolder.clearSelection()
+	findMenuRow := func(rows menuRows, id gfx.ID) (components.ContextMenuItem, bool) {
+		for i := range rows.count {
+			entry := rows.entry(i)
+			if !entry.separator && entry.item.ID == id {
+				return entry.item, true
+			}
+		}
+		return components.ContextMenuItem{}, false
+	}
+	if item, ok := findMenuRow(state.sftpMenuRows(session, view), hitSFTPMenuLocateFromTerminal); !ok || !item.Disabled {
+		t.Fatalf("expected disabled locate-from-terminal menu item before CWD report: ok=%v item=%+v", ok, item)
+	}
+	clickSFTPRow(t, state, view, "notes.txt")
+	if _, ok := findMenuRow(state.sftpMenuRows(session, view), hitSFTPMenuLocateFromTerminal); ok {
+		t.Fatal("locate-from-terminal should not appear in selected-file context menu")
+	}
+	view.sftpFolder.clearSelection()
+
+	// 3. Even with automatic follow disabled, clicking the toolbar button jumps
+	// the remote file panel to the terminal's reported directory and records history.
+	state.sftpFollowOff = true
+	state.sftpTerminalFollow = true
+	state.recordTerminalDirectory(session.ID, term.Cwd{Path: "/home/test/docs"}, false)
+	if view.path != "/home/test" {
+		t.Fatalf("follow-off should keep view at /home/test, got %q", view.path)
+	}
+	if item, ok := findMenuRow(state.sftpMenuRows(session, view), hitSFTPMenuLocateFromTerminal); !ok || item.Disabled {
+		t.Fatalf("expected enabled locate-from-terminal menu item after CWD report: ok=%v item=%+v", ok, item)
+	}
+	state.Click(hitSFTPLocateFromTerminal)
+	waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy && v.path == "/home/test/docs" })
+	if view.terminalPath != "" {
+		t.Fatalf("locating files from terminal must not queue reverse terminal cd: %q", view.terminalPath)
+	}
+	if back, ok := view.sftpFolder.historyTarget(-1); !ok || view.sftpFolder.history.entries[back].path != "/home/test" {
+		t.Fatalf("expected previous folder in history, got index=%d (ok=%v)", back, ok)
+	}
+
+	// 4. After manually browsing away while follow is ON, the background context
+	// menu action jumps back to the terminal's current directory.
+	state.sftpFollowOff = false
+	state.navigateSFTPDirectory(view, "/home/test")
+	waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy && v.path == "/home/test" })
+	view.sftpFolder.clearSelection()
+	state.chooseSFTPMenu(hitSFTPMenuLocateFromTerminal)
+	waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy && v.path == "/home/test/docs" })
+
+	// 5. On an SSH session's local pane toggle, locate-from-terminal is hidden.
+	view.local = true
+	view.lfolder.clearSelection()
+	if _, ok := findMenuRow(state.sftpMenuRows(session, view), hitSFTPMenuLocateFromTerminal); ok {
+		t.Fatal("locate-from-terminal should not appear on an SSH session's local pane")
+	}
+	view.local = false
+
+	// 6. Dual-pane SFTP workspace must NOT show the background menu item.
+	state.openSFTPWindow(session)
+	w := state.sftpWorkspace
+	waitSFTPWorkspace(t, state, func() bool {
+		rt := w.testRemoteTab()
+		return rt != nil && rt.ready() && !rt.view.busy
+	})
+	rt := w.testRemoteTab()
+	rt.view.sftpFolder.clearSelection()
+	if _, ok := findMenuRow(state.sftpMenuRows(&rt.session, rt.view), hitSFTPMenuLocateFromTerminal); ok {
+		t.Fatal("dual-pane SFTP workspace should not show locate-from-terminal in context menu")
+	}
+}
+
+func TestSFTPLocateFromLocalTerminal(t *testing.T) {
+	firstDir := t.TempDir()
+	secondDir := t.TempDir()
+	t.Setenv("HOME", firstDir)
+	t.Setenv("USERPROFILE", firstDir)
+	state := newTestState(t, testOptions(t))
+	closeShells(t, state)
+	state.options.Invalidate = func() {}
+	state.Click(hitHostsLocalTerminal)
+	state.Wake()
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok {
+		t.Fatal("no local session opened")
+	}
+	state.Click(hitSFTPOpen)
+	view := session.files
+	if view == nil || !view.localOnly {
+		t.Fatalf("expected localOnly files view, got %+v", view)
+	}
+	if err := state.listLocal(view, firstDir); err != nil {
+		t.Fatal(err)
+	}
+	state.sftpFollowOff = true
+	state.recordTerminalDirectory(session.ID, term.Cwd{Path: secondDir}, false)
+	if !sameLocalFolder(view.lfolder.path, firstDir) {
+		t.Fatalf("follow-off moved local view unexpectedly: %q", view.lfolder.path)
+	}
+	view.lfolder.clearSelection()
+	if !sftpMenuRowIDs(state.sftpMenuRows(session, view))[hitSFTPMenuLocateFromTerminal] {
+		t.Fatal("local terminal files background menu missing locate-from-terminal")
+	}
+	state.Click(hitSFTPLocateFromTerminal)
+	if !sameLocalFolder(view.lfolder.path, secondDir) {
+		t.Fatalf("locate-from-terminal did not move local panel: got %q want %q", view.lfolder.path, secondDir)
 	}
 }
