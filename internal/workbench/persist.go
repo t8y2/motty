@@ -103,6 +103,7 @@ type savedState struct {
 	ConnectionTimeoutSeconds   int                     `json:"connection_timeout_seconds,omitempty"`
 	DefaultSSHPort             int                     `json:"default_ssh_port,omitempty"`
 	DefaultSSHUsername         string                  `json:"default_ssh_username,omitempty"`
+	DefaultSSHPromptUsername   bool                    `json:"default_ssh_prompt_username,omitempty"`
 	ConnectionKeepAliveSeconds int                     `json:"connection_keepalive_seconds,omitempty"`
 	// ConnectionKeepAliveOff records the user's "off" choice. The interval
 	// above cannot: zero is dropped from the file, so it would be
@@ -737,6 +738,7 @@ func (state *State) snapshot() savedState {
 		ConnectionTimeoutSeconds:   int(state.connectionTimeout / time.Second),
 		DefaultSSHPort:             state.defaultSSHPort,
 		DefaultSSHUsername:         state.defaultSSHUsername,
+		DefaultSSHPromptUsername:   state.sshPromptUsername,
 		ConnectionKeepAliveSeconds: int(state.connectionKeepAlive / time.Second),
 		ConnectionKeepAliveOff:     state.connectionKeepAlive == 0,
 		ConnectionReconnect:        state.connectionReconnect.String(),
@@ -1522,6 +1524,7 @@ func (state *State) restoreShared(saved savedState) {
 		state.defaultSSHUsername = username
 		state.sshUsernameField.SetText(username)
 	}
+	state.sshPromptUsername = saved.DefaultSSHPromptUsername
 	state.connectionReconnect = reconnectPolicyFromString(saved.ConnectionReconnect)
 	state.setSSHDebugLog(saved.ConnectionDebugLog)
 	state.monitorPanelAutoOpen = saved.MonitorPanelAutoOpen
@@ -1875,6 +1878,11 @@ func (state *State) restoreSessions(entries []savedSession, active int) []uint32
 		host, ok := state.restoreSessionHost(entry)
 		if !ok {
 			continue
+		}
+		if entry.SavedHost && entry.User != "" && state.asksSSHUsername(host) {
+			// The login this tab was asked for comes back with it, so
+			// reconnecting the restored tab does not ask again.
+			host = hostWithAskedUser(host, entry.User)
 		}
 		title := entry.Label
 		if title == "" {

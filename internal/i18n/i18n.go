@@ -421,6 +421,8 @@ type Messages struct {
 	SettingsDefaultSSHPortDescription         string
 	SettingsDefaultSSHUsername                string
 	SettingsDefaultSSHUsernameDescription     string
+	SettingsPromptSSHUsername                 string
+	SettingsPromptSSHUsernameDescription      string
 	SettingsConnectionTimeoutDescription      string
 	SettingsConnectionKeepAlive               string
 	SettingsConnectionKeepAliveOff            string
@@ -499,6 +501,10 @@ type Messages struct {
 	SettingsLocalStartRemember                string
 	SettingsLocalStartHome                    string
 	SessionRestoreNeedsYou                    string
+	SSHUsernameNeededTitle                    string
+	SSHUsernameNeededBody                     string
+	SSHUsernamePromptDescription              string
+	ErrSSHUsernameRequired                    string
 	TipSFTPClose                              string
 	TipFiles                                  string
 	TipFilesLocal                             string

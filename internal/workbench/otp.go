@@ -98,7 +98,7 @@ func (catalog *hostCatalog) passwordTOTPSecret(target Host, endpoint sshconn.End
 	if !host.AppendTOTP || !host.supportsPasswordTOTP() {
 		return ""
 	}
-	return hostSecretName(catalog.secretOwner(target, endpoint, role), hostOTPPart)
+	return hostSecretName(catalog.secretOwner(target, endpoint, role), askedUserSecretPart(target, role, hostOTPPart))
 }
 
 type otpPromptKind uint8

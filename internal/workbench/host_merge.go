@@ -112,7 +112,10 @@ func (state *State) foldMergedHosts(saved savedState, merges []hostMerge) (saved
 // moveMergedSecrets carries passwords, VNC system accounts and one-time codes
 // to the surviving host without replacing its own secrets. VNC merges fail if
 // their accounts cannot be carried over. Other protocols keep merging while
-// the vault is unavailable, as they did before.
+// the vault is unavailable, as they did before. The secrets of the logins the
+// SSH username prompt was answered with (askedUserSecretPart) move as well
+// while the surviving host still names no login, and are removed from the
+// dropped host either way, so none is left behind.
 func (state *State) moveMergedSecrets(merges []hostMerge) error {
 	hasVNC := false
 	for _, merge := range merges {
@@ -127,18 +130,29 @@ func (state *State) moveMergedSecrets(merges []hostMerge) error {
 		}
 		return nil
 	}
-	var changes []vault.Change
-	var names []string
-	if hasVNC {
-		var err error
-		names, err = state.secrets.vault.Names()
-		if err != nil {
-			return err
-		}
+	var changes, dropped []vault.Change
+	names, err := state.secrets.vault.Names()
+	if err != nil && hasVNC {
+		return err
 	}
 	for _, merge := range merges {
 		kept := state.resolveMerged(merge.dropped.CatalogID)
 		parts := []string{hostPasswordPart, hostOTPPart, hostLoginPasswordPart}
+		survivor, ok := state.hostByCatalogID(kept)
+		if !ok {
+			survivor = merge.kept
+		}
+		for _, name := range names {
+			for _, part := range []string{hostPasswordPart, hostOTPPart} {
+				if _, ok := strings.CutPrefix(name, hostSecretName(merge.dropped.CatalogID, part+":")); !ok {
+					continue
+				}
+				if state.storedLogin(survivor) == "" {
+					parts = append(parts, strings.TrimPrefix(name, hostSecretName(merge.dropped.CatalogID, "")))
+				}
+				dropped = append(dropped, vault.Change{Name: name, Delete: true})
+			}
+		}
 		if merge.dropped.Protocol == protocolVNC {
 			prefix := hostSecretName(merge.dropped.CatalogID, "vnc-system-password:")
 			for _, name := range names {
@@ -162,9 +176,16 @@ func (state *State) moveMergedSecrets(merges []hostMerge) error {
 		}
 	}
 	if len(changes) > 0 {
-		if _, err := state.secrets.vault.ApplyMissingWithCommit(changes, func(int) error { return nil }); err != nil && hasVNC {
-			return err
+		if _, err := state.secrets.vault.ApplyMissingWithCommit(changes, func(int) error { return nil }); err != nil {
+			if hasVNC {
+				return err
+			}
+			// What could not be carried over stays where it was.
+			return nil
 		}
+	}
+	if len(dropped) > 0 {
+		_ = state.secrets.vault.Apply(dropped)
 	}
 	return nil
 }

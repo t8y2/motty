@@ -849,7 +849,10 @@ func (state *State) paintContainerShellSetting(page *settingsPage) {
 	}
 }
 
-var hitSettingsSSHDefaultUsername = tree.ID(settingsHits, "ssh-default-username")
+var (
+	hitSettingsSSHDefaultUsername = tree.ID(settingsHits, "ssh-default-username")
+	hitSettingsSSHPromptUsername  = tree.ID(settingsHits, "ssh-prompt-username")
+)
 
 func (state *State) paintConnectionSettings(page *settingsPage) {
 	// The page's edit menu can change the field during a click pass without
@@ -893,6 +896,7 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 				ui.TextField(&state.sshUsernameField, messages.SettingsDefaultSSHUsername, "", ui.WithID(hitSettingsSSHDefaultUsername)).
 					FillWidth().Height(32)
 			})
+			page.toggleRow(messages.SettingsPromptSSHUsername, messages.SettingsPromptSSHUsernameDescription, state.sshPromptUsername, hitSettingsSSHPromptUsername)
 		})
 		state.paintProxyProfileSettings(page)
 		state.paintSSHSyncSettings(page)

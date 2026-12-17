@@ -15,6 +15,10 @@ func (state *State) sessionLogHost(record sessionlog.Record) (Host, bool) {
 	}
 	for _, host := range state.hosts {
 		if host.CatalogID == record.CatalogID && !host.tunnel {
+			if record.Account != "" && state.asksSSHUsername(host) {
+				// The tab was asked for its login: reopen it as that login.
+				host = hostWithAskedUser(host, record.Account)
+			}
 			return host, true
 		}
 	}

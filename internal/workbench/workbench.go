@@ -997,6 +997,7 @@ type State struct {
 	sshPortEdit        numberStepperEdit
 	defaultSSHUsername string
 	sshUsernameField   ui.Field
+	sshPromptUsername  bool
 	closeOnEnd         closeOnEndPolicy
 	restoreConnect     restoreConnectPolicy
 	// What a launch opens once, from the first Wake (see openStartupSessions):
@@ -1458,6 +1459,7 @@ type State struct {
 	keyPassphraseErrorSelection ui.TextSelectionState // what the user selected of keyPassphraseError, to copy it
 	keyPassphraseDescription    string
 	keyPassphraseInput          dialogField
+	sshUsernamePrompt           sshUsernamePrompt
 	clipboardRequest            remoteClipboardRequest
 	autofillRules               autofillUI
 	credentialForm              credentialUI
@@ -2088,6 +2090,10 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		if hit == hitKeyPassphraseField {
 			return &state.keyPassphrase
 		}
+	case modalSSHUsername:
+		if hit == hitSSHUsernameField {
+			return &state.sshUsernamePrompt.editor
+		}
 	case modalVaultUnlock:
 		if hit == hitVaultUnlockField {
 			return &state.secrets.unlock
@@ -2412,6 +2418,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		return
 	case modalKeyPassphrase:
 		state.clickKeyPassphrase(id)
+		return
+	case modalSSHUsername:
+		state.clickSSHUsername(id)
 		return
 	case modalVaultUnlock:
 		state.clickVaultUnlock(id)
@@ -3364,7 +3373,7 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 	}
 	user, port := parsed.user, parsed.port
 	if parsed.quickConnect && user == "" {
-		user, port = state.quickConnectAccount(parsed.protocol, parsed.host, parsed.port, parsed.explicitPort)
+		user, port = state.quickConnectAccount(parsed.protocol, parsed.host, parsed.port, parsed.explicitPort, !parsed.files)
 	}
 	if parsed.protocol == protocolRDP && user == "" {
 		// A saved RDP host carries its own account, but a typed target has to
@@ -3390,10 +3399,14 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 // quickConnectAccount is the account and port a temporary connection uses when
 // the typed target named no account: the saved quick-connect credential for
 // that address and protocol when there is one, otherwise the protocol's
-// default login.
-func (state *State) quickConnectAccount(protocol hostProtocol, address string, port uint16, explicitPort bool) (string, uint16) {
+// default login. An SSH terminal leaves the account empty when the user asked
+// to be prompted for it; the tab then asks before it dials.
+func (state *State) quickConnectAccount(protocol hostProtocol, address string, port uint16, explicitPort, terminal bool) (string, uint16) {
 	if user, savedPort, ok := state.rememberedQuickConnectAccount(protocol, address, port, explicitPort); ok {
 		return user, savedPort
+	}
+	if terminal && protocol == protocolSSH && state.sshPromptUsername {
+		return "", port
 	}
 	return state.quickConnectDefaultUser(protocol), port
 }
@@ -4340,6 +4353,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		state.submitKeyPassphrase()
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
+	if result, handled := state.sshUsernameKey(event); handled {
+		return result
+	}
 	if result, handled := state.verticalTabGroupKey(event); handled {
 		return result
 	}
@@ -4419,13 +4435,19 @@ func (state *State) openHostSession(host Host) *Session {
 		// below rewrites the address from the current host before dialing. Live
 		// sessions still require an exact endpoint match so distinct hosts cannot
 		// share a transport accidentally.
-		if session.Address != address && (host.ID == 0 || !state.canReconnect(session)) {
+		// A tab that was asked for its login dialed the host under that login.
+		dialed, dialedAddress := host, address
+		if session.host.askedUser {
+			dialed = state.withAskedUser(session.host, host)
+			dialedAddress = state.sessionAddress(dialed)
+		}
+		if session.Address != dialedAddress && (host.ID == 0 || !state.canReconnect(session)) {
 			continue
 		}
 		// Prefer an open connection (including one still dialing) over a retry,
 		// and keep the active matching session when several were opened explicitly.
 		if !state.canReconnect(session) {
-			if !routeValid || !session.reuseRouteValid || session.reusePolicy != reusePolicyFor(host) ||
+			if !routeValid || !session.reuseRouteValid || session.reusePolicy != reusePolicyFor(dialed) ||
 				session.reuseRoute.proxyKey != route.proxyKey || session.reuseRoute.jumpPath != route.jumpPath ||
 				!slices.EqualFunc(session.reuseRoute.jumpPolicies, route.jumpPolicies, jumpPolicy.equal) {
 				continue

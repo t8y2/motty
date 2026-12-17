@@ -3892,6 +3892,8 @@ func (state *State) declareDialogs() {
 		state.declareWorkspaceTemplateDeleteDialog()
 	case modalKeyPassphrase:
 		state.declareKeyPassphraseDialog()
+	case modalSSHUsername:
+		state.declareSSHUsernameDialog()
 	case modalRenameTab:
 		state.declareTabRenameDialog()
 	case modalLocalStartupCommand:
