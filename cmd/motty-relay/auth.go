@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -53,7 +52,7 @@ type captchaEntry struct {
 func newAuth(password string) *auth {
 	return &auth{
 		password: password,
-		secure:   os.Getenv("MOTTY_SECURE_COOKIES") == "1",
+		secure:   envOr("MOTTY_SECURE_COOKIES", "MOTTY_RELAY_SECURE_COOKIES") == "1",
 		sessions: map[string]time.Time{},
 		attempts: map[string]*loginAttempt{},
 		captchas: map[string]captchaEntry{},

@@ -40,6 +40,15 @@ var upgrader = websocket.Upgrader{
 	CheckOrigin: func(*http.Request) bool { return true },
 }
 
+// envOr returns the value of name, or of the longer name used before it was
+// shortened, so an existing container's environment keeps working.
+func envOr(name, legacy string) string {
+	if value := os.Getenv(name); value != "" {
+		return value
+	}
+	return os.Getenv(legacy)
+}
+
 func main() {
 	listen := flag.String("listen", "127.0.0.1:8090", "address to serve on")
 	static := flag.String("static", "build/web", "directory holding the WebAssembly build")
@@ -53,12 +62,12 @@ func main() {
 	if tokenValue == "" {
 		// A container passes its token through the environment; the flag stays
 		// for a local run.
-		tokenValue = os.Getenv("MOTTY_TOKEN")
+		tokenValue = envOr("MOTTY_TOKEN", "MOTTY_RELAY_TOKEN")
 	}
 	// The browser login: a deployment exposed on a network requires it, or the
 	// shared token of the development mode. The state holds the user's hosts and
 	// settings, and the shell is remote execution.
-	password := os.Getenv("MOTTY_PASSWORD")
+	password := envOr("MOTTY_PASSWORD", "MOTTY_RELAY_PASSWORD")
 	if password == "" && tokenValue == "" && !loopback(*listen) {
 		log.Fatal("refusing to serve without a login on a non-loopback listener; set MOTTY_PASSWORD (browser login) or -token/MOTTY_TOKEN, or bind to loopback")
 	}
