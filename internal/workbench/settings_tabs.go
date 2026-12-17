@@ -290,25 +290,22 @@ func (page *settingsPage) settingsTabStrip() {
 	selectSettingsTabFromChoice(state)
 	shown := state.settingsSubTab()
 	state.settings.tabChoice = shown
-	// The tabs share the strip evenly; it is as wide as its widest label
-	// needs, against the page's left edge, rather than the page's width. A
-	// page too narrow for the full names shows the short ones.
+	// The tabs are as wide as their own labels need, next to the page's left
+	// edge, rather than sharing the page's width evenly: short names keep the
+	// same padding as long ones. A page too narrow for the full names shows
+	// the short ones.
 	label := state.settingsTabLabel
-	share := page.width / float32(len(tabs)) // the most a tab can have
-	widest := settingsWidestTabLabel(page, tabs, label)
-	if widest+settingsTabPad > share {
+	if !settingsTabStripFits(page, tabs, label) {
 		label = state.settingsTabShortLabel
-		widest = settingsWidestTabLabel(page, tabs, label)
 	}
-	if widest+settingsTabPad > share {
+	if !settingsTabStripFits(page, tabs, label) {
 		// Not even the short names fit side by side, as beside a docked
 		// assistant in a small window: the sub-pages are a list to choose
 		// from, under their full names.
 		ui.Select(&state.settings.tabChoice, tabs, state.settingsTabLabel, ui.WithID(hitSettingsTabSelect)).
 			Label(state.settingsCategoryName(state.settingsCategory)).FillWidth().Height(32).MarginSides(2, 0, 2, 0)
 	} else {
-		width := min(float32(len(tabs))*(widest+settingsTabPad), page.width)
-		ui.Tabs(&state.settings.tabChoice, tabs, label).Line().Width(width).Height(settingsTabStripHeight)
+		ui.Tabs(&state.settings.tabChoice, tabs, label).Line().Fit().Height(settingsTabStripHeight)
 	}
 	if state.settings.tabChoice != shown {
 		selectSettingsTabFromChoice(state)
@@ -318,15 +315,18 @@ func (page *settingsPage) settingsTabStrip() {
 	}
 }
 
-// settingsWidestTabLabel is the width of the widest of the strip's labels.
-func settingsWidestTabLabel(page *settingsPage, tabs []settingsTab, label func(settingsTab) string) float32 {
-	var widest float32
-	if canvas := page.canvas(); canvas != nil {
-		for _, tab := range tabs {
-			widest = max(widest, canvas.TextWidthWeight(label(tab), metrics.FontSizeM, gfx.WeightMedium))
-		}
+// settingsTabStripFits reports whether the tabs fit side by side in the page:
+// each label keeps settingsTabPad beside it, as the fitted strip does.
+func settingsTabStripFits(page *settingsPage, tabs []settingsTab, label func(settingsTab) string) bool {
+	canvas := page.canvas()
+	if canvas == nil {
+		return true
 	}
-	return widest
+	var width float32
+	for _, tab := range tabs {
+		width += canvas.TextWidthWeight(label(tab), metrics.FontSizeM, gfx.WeightMedium) + settingsTabPad
+	}
+	return width <= page.width
 }
 
 // selectSettingsTabFromChoice shows the sub-page the strip or the list was
