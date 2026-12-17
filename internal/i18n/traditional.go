@@ -223,6 +223,10 @@ var TraditionalMessages = Messages{
 	PasteReview: PasteReviewMessages{
 		Title: "多行貼上", SummaryFmt: "%d 行 · %d 個字元", EditorLabel: "貼上內容預覽",
 		HintFmt:             "「貼上」按程式目前的方式整段傳送；「逐行傳送」會在每行送出 Enter，間隔 %d 毫秒。",
+		WaitForPrompt:       "逐行傳送時等待 shell 返回提示符",
+		WaitHint:            "每行輸入一條完整指令。「逐行傳送」會在每行按下 Enter，即使指令失敗也會繼續。",
+		WaitUnavailable:     "目前終端未參與廣播，且能透過指令狀態上報確認同一個 shell 已空閒時，才可等待提示符。",
+		StopFmt:             "停止貼上 · 已傳送 %d/%d 行",
 		Interval:            "逐行貼上間隔（毫秒）",
 		IntervalDescription: "選擇「逐行傳送」時，兩行之間的等待時間。可設為 1 至 60000 毫秒，預設 250 毫秒。",
 		TooLargeFmt:         "文字過大，無法在這裡編輯。預覽只顯示開頭部分，傳送的仍是全部 %d 行。",
