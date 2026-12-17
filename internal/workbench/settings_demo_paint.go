@@ -156,46 +156,49 @@ func (state *State) paintSettingsDemo(demo settingsDemo, s *demoScene) {
 	}
 }
 
-// demoTab draws a tab of Motty's strip at scene coordinates: its name, a dot
-// of the given color before it when the dot shows, and a ring when it is the
-// tab in front.
-func (s *demoScene) demoTab(x, y float32, name string, dot gfx.Color, dotAlpha, front float32) float32 {
+// demoTab draws a tab of Motty's strip at scene coordinates: its name in
+// the color an output alert gives it, and a ring when it is the tab in front.
+func (s *demoScene) demoTab(x, y float32, name string, ink gfx.Color, front float32) float32 {
 	pal := s.state.pal
-	width := s.canvas.TextWidth(name, metrics.FontSizeS) + 30
+	width := s.canvas.TextWidthWeight(name, metrics.FontSizeS, gfx.WeightMedium) + 20
 	box := gfx.Rect{X: s.rect.X + x, Y: s.rect.Y + y, Width: width, Height: 20}
 	s.canvas.Rounded(box, 6, pal.surface)
 	if front > 0 {
 		s.canvas.RoundedOutline(box, 6, 1.5, withAlpha(pal.text, front))
 	}
-	if dotAlpha > 0 {
-		s.canvas.Rounded(gfx.Rect{X: box.X + 9, Y: box.Y + 6.5, Width: 7, Height: 7}, 3.5, withAlpha(dot, dotAlpha))
-	}
-	s.canvas.Label(name, gfx.Rect{X: box.X + 20, Y: box.Y + 2, Width: width - 22, Height: 16}, gfx.TextStyle{Size: metrics.FontSizeS, Color: pal.text})
+	s.canvas.LabelCenter(name, box, gfx.TextStyle{Size: metrics.FontSizeS, Weight: gfx.WeightMedium, Color: ink})
 	return x + width + 5
 }
 
+// demoOutputAlerts is the tab strip with two tabs at work behind the one in
+// front: as the terminal's own alerts do, a tab's title turns blue while it
+// prints, green once it has gone quiet, and yellow when a command failed,
+// until the tab is looked at.
 func (state *State) demoOutputAlerts(s *demoScene) {
 	m := &state.messages.SettingsDemos
 	pal := state.pal
 	s.panel()
 	on := state.backgroundOutputAlerts
-	blue, green, yellow := gfx.RGB24(0x2e5bff), pal.success, pal.warning
-	// prod prints, then finishes; build fails; at the end the reader opens prod.
-	prodDot, prodColor := float32(0), blue
-	switch {
-	case s.t >= 0.14 && s.t < 0.44:
-		prodDot = 1
-	case s.t >= 0.44 && s.t < 0.80:
-		prodDot, prodColor = 1, green
+	blue := gfx.RGB24(0x75b8ff)
+	if !pal.dark {
+		blue = gfx.RGB24(0x2465a8)
 	}
-	buildDot := s.ramp(0.53, 0.56)
+	prodInk, buildInk := pal.text, pal.text
 	opened := s.ramp(0.79, 0.82)
-	if !on {
-		prodDot, buildDot = 0, 0
+	if on {
+		switch {
+		case s.t >= 0.14 && s.t < 0.44:
+			prodInk = blue
+		case s.t >= 0.44 && s.t < 0.80:
+			prodInk = pal.success
+		}
+		if s.t >= 0.54 {
+			buildInk = pal.warning
+		}
 	}
-	x := s.demoTab(8, 8, "prod", prodColor, prodDot, opened)
-	x = s.demoTab(x, 8, "build", yellow, buildDot, 0)
-	s.demoTab(x, 8, "logs", pal.text, 0, 1-opened)
+	x := s.demoTab(8, 8, "prod", prodInk, opened)
+	x = s.demoTab(x, 8, "build", buildInk, 0)
+	s.demoTab(x, 8, "logs", pal.text, 1-opened)
 	screen := gfx.Rect{X: s.rect.X + 8, Y: s.rect.Y + 34, Width: s.rect.Width - 16, Height: 52}
 	s.canvas.Rounded(screen, 6, s.bg)
 	style := gfx.TextStyle{Size: 10.5, Mono: true, MonoFace: s.font}
@@ -204,7 +207,11 @@ func (state *State) demoOutputAlerts(s *demoScene) {
 			return
 		}
 		style.Color = withAlpha(color, color.Alpha*alpha)
+		if demoProse(value) {
+			style = gfx.TextStyle{Size: 10.5, Color: style.Color}
+		}
 		s.canvas.Label(value, gfx.Rect{X: screen.X + 8, Y: screen.Y + 4 + float32(n)*15, Width: screen.Width - 16, Height: 15}, style)
+		style = gfx.TextStyle{Size: 10.5, Mono: true, MonoFace: s.font}
 	}
 	logs := 1 - opened
 	line(0, m.OutputWatching, s.dim, logs)
@@ -212,56 +219,37 @@ func (state *State) demoOutputAlerts(s *demoScene) {
 	line(2, "12:01 GET /api 200", s.fg, logs)
 	line(0, "$ ./deploy.sh", s.fg, opened)
 	line(1, m.OutputDeployed, s.green, opened)
-	step := ""
+	step, ink := "", pal.text
 	switch {
 	case !on && s.t >= 0.18:
 		step = m.OutputNot
 	case !on:
 	case s.t >= 0.14 && s.t < 0.44:
-		step = m.OutputRunning
+		step, ink = m.OutputRunning, blue
 	case s.t >= 0.44 && s.t < 0.54:
-		step = m.OutputDone
+		step, ink = m.OutputDone, pal.success
 	case s.t >= 0.54 && s.t < 0.80:
-		step = m.OutputFailed
+		step, ink = m.OutputFailed, pal.warning
 	}
-	s.words(8, 92, step, pal.text, 1, gfx.WeightMedium)
+	s.words(8, 92, step, ink, 1, gfx.WeightMedium)
 }
 
+// demoLigatures is code typed as it is, then shaped as the terminal shapes
+// it: with ligatures on, the font's own joined signs where it has them, as
+// in the terminal; with them off, one character a cell.
 func (state *State) demoLigatures(s *demoScene) {
 	m := &state.messages.SettingsDemos
 	s.terminal()
-	on := !state.terminalLigaturesOff
+	on := s.ligatures
 	col := s.prompt(0)
-	s.text(0, col, s.typed("a != b", false), s.fg, 1)
-	// Each pair is typed as two characters; with ligatures on it is drawn as
-	// one sign once the line is shown.
-	pairs := [][2]string{{"!=", "≠"}, {"=>", "⇒"}, {"->", "→"}, {"<=", "≤"}}
-	shown := s.fx()
-	// The pair as typed is drawn one character a cell, whatever the font can
-	// join, so the change to the joined sign is what the setting does.
-	ligatures := s.ligatures
-	draw := func(n int, col float32, pair [2]string) float32 {
-		s.ligatures = false
-		defer func() { s.ligatures = ligatures }()
-		if on {
-			s.text(n, col, pair[0], s.yellow, shown*(1-s.ramp(0.55, 0.62)))
-			s.text(n, col+0.5, pair[1], s.yellow, shown*s.ramp(0.55, 0.62))
-			return col + 2
-		}
-		return s.text(n, col, pair[0], s.yellow, shown)
-	}
+	// What is being typed is never joined: the change is what the setting does.
 	s.ligatures = false
-	defer func() { s.ligatures = ligatures }()
-	col = s.text(1, 0, "a ", s.fg, shown)
-	col = draw(1, col, pairs[0])
-	col = s.text(1, col, " b  ", s.fg, shown)
-	col = draw(1, col, pairs[1])
-	s.text(1, col, " ok", s.fg, shown)
-	col = s.text(2, 0, "x ", s.fg, shown)
-	col = draw(2, col, pairs[2])
-	col = s.text(2, col, " y  ", s.fg, shown)
-	col = draw(2, col, pairs[3])
-	s.text(2, col, " 10", s.fg, shown)
+	s.text(0, col, s.typed("a != b", false), s.fg, 1)
+	s.ligatures = on
+	shown := s.fx()
+	for n, line := range []string{"a != b  => ok", "x -> y  <= 10"} {
+		s.text(n+1, 0, line, s.yellow, shown)
+	}
 	note := m.LigaturesNoteOff
 	if on {
 		note = m.LigaturesNoteOn
@@ -397,8 +385,8 @@ func (state *State) demoPasteImage(s *demoScene) {
 		return
 	}
 	s.cursor(2, col, 1)
-	s.pill(key, pal.text, s.fx(), true)
-	s.text(4, 0, fmt.Sprintf(m.ImageNothingFmt, key), s.dim, s.fx2())
+	s.pill(key, pal.text, s.fx(), false)
+	s.words(demoPadX, s.rect.Height-24, fmt.Sprintf(m.ImageNothingFmt, key), s.dim, s.fx2(), gfx.WeightRegular)
 }
 
 func (state *State) demoCompletion(s *demoScene) {
