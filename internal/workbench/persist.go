@@ -54,6 +54,7 @@ type savedState struct {
 	TerminalBlur               int                     `json:"terminal_blur,omitempty"`
 	D3D11LowMemoryUploads      bool                    `json:"d3d11_low_memory_uploads,omitempty"`
 	Corners                    string                  `json:"corners,omitempty"`
+	WindowButtons              string                  `json:"window_buttons,omitempty"`
 	BackgroundOutputAlerts     bool                    `json:"background_output_alerts,omitempty"`
 	TabOrientation             string                  `json:"tab_orientation,omitempty"`
 	HorizontalTabWidth         int                     `json:"horizontal_tab_width,omitempty"`
@@ -699,6 +700,7 @@ func (state *State) snapshot() savedState {
 		CustomSchemes:              state.savedCustomSchemes(),
 		IconColor:                  state.iconColor.saved(),
 		Corners:                    state.cornerStyle.saved(),
+		WindowButtons:              state.windowButtons.saved(),
 		TerminalTransparency:       int(state.terminalTransparency.Value),
 		TerminalBlur:               int(state.terminalBlur.Value),
 		D3D11LowMemoryUploads:      state.d3d11LowMemoryUploads,
@@ -2053,6 +2055,7 @@ func (state *State) restoreWindowAppearance(saved savedState) {
 		}
 	}
 	state.cornerStyle = cornerStyleFromString(saved.Corners)
+	state.windowButtons = windowButtonStyleFromString(saved.WindowButtons)
 	applyMetrics(state.interfaceTextSize.factor(), state.cornerStyle)
 	state.setAppearance(state.resolveAppearance())
 	// Only the choice: what is in effect is decided once the window starts, when

@@ -302,6 +302,9 @@ type Messages struct {
 	SettingsD3D11Memory                       string
 	SettingsD3D11MemoryDescription            string
 	SettingsCorners                           string
+	SettingsWindowButtons                     string
+	SettingsWindowButtonsDesktop              string
+	SettingsWindowButtonsTrafficLights        string
 	SettingsCornersRounded                    string
 	SettingsCornersSquare                     string
 	SettingsIconColor                         string

@@ -922,6 +922,7 @@ type State struct {
 	applicationTheme     applicationTheme
 	applicationThemeUI   applicationThemeControls
 	cornerStyle          cornerStyle
+	windowButtons        windowButtonStyle
 	terminalTransparency ui.SliderState
 	// terminalBlur is the radius in points where the platform honors one, and
 	// an on/off value elsewhere: zero leaves the window unblurred.
@@ -2289,10 +2290,15 @@ func (state *State) Theme() gfx.Theme {
 // The window reads it at every paint, so a theme or language change shows.
 func (state *State) WindowControlsStyle() app.WindowControlsStyle {
 	pal, m := state.pal, state.messages
+	appearance := app.WindowControlsAppearanceDesktop
+	if state.windowButtons == windowButtonsTrafficLights {
+		appearance = app.WindowControlsAppearanceTrafficLights
+	}
 	return app.WindowControlsStyle{
 		Foreground: pal.text, Hover: pal.tabHover, Pressed: pal.tabActive,
 		Minimize: m.LabelWindowMinimize, Maximize: m.LabelWindowMaximize,
 		Restore: m.LabelWindowRestore, CloseName: m.LabelWindowClose,
+		Appearance: appearance,
 	}
 }
 

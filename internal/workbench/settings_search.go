@@ -289,8 +289,11 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		group(settingsAppearance, m.Themes.InterfaceColors, m.Themes.InterfaceColors, "")
 		row(settingsAppearance, m.Themes.InterfaceBackgroundOpacity, m.Themes.InterfaceOpacityDescription)
 	}
-	if state.appearanceMode == appearanceCustom || state.terminalTransparent() {
+	if state.appearanceMode == appearanceCustom || state.terminalTransparent() || state.options.WindowControls {
 		group(settingsAppearance, m.SettingsSecWindow, m.SettingsSecWindow, "")
+	}
+	if state.options.WindowControls {
+		rowSearch(settingsAppearance, m.SettingsWindowButtons, "", "window buttons traffic lights close minimize maximize titlebar")
 	}
 	group(settingsAppearance, settingsAppearanceTabsAnchor, m.SettingsSecTabs, "")
 	row(settingsAppearance, m.SettingsAppearance, "")

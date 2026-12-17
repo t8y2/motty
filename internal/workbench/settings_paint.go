@@ -674,10 +674,15 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 					components.ButtonAction{ID: hitInterfaceFontChoose, Label: state.messages.Tools.FontChoose, Variant: components.ButtonDefault})
 			}
 		})
-		// The interface's opacity is the custom look's, and the terminal's the
-		// transparent one's: with neither, the section has no row to show.
-		if state.appearanceMode == appearanceCustom || state.terminalTransparent() {
+		// The interface's opacity is the custom look's, the terminal's the
+		// transparent one's, and the window buttons are the platform's where
+		// Motty draws them: with none of them, the section has no row to show.
+		if state.appearanceMode == appearanceCustom || state.terminalTransparent() || state.options.WindowControls {
 			page.group(messages.SettingsSecWindow, func() {
+				if state.options.WindowControls {
+					settingsChoiceRow(page, messages.SettingsWindowButtons, "", &state.windowButtons, settingsWindowButtonChoices[:], state.settingsWindowButtonLabel,
+						func() { state.save() }, nil)
+				}
 				state.paintApplicationOpacity(page)
 				if state.terminalTransparent() {
 					state.paintTerminalTransparencySetting(page)
