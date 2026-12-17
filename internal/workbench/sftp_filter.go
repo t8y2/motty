@@ -260,6 +260,7 @@ func (state *State) applySFTPFilter(view *sftpView, folder *sftpFolder, clearSel
 	// While the list shows search results its place is a place among them, not
 	// among the folder's rows below; it comes back after the rows are rebuilt.
 	shownFirst, shownOffset := folder.first, folder.scrollOffset
+	pendingFirst := folder.listPendingFirst
 	if folder.searchShown {
 		folder.first, folder.anchor, folder.selected = 0, -1, -1
 	}
@@ -347,6 +348,11 @@ func (state *State) applySFTPFilter(view *sftpView, folder *sftpFolder, clearSel
 	}
 	folder.listNeedsSeed = true
 	folder.listPendingFirst = folder.first
+	// A reread that leaves the top row in place must not snap a partial
+	// row to its start or override a navigation still waiting for paint.
+	if !clearSelection && folder.first == shownFirst {
+		folder.listPendingFirst = pendingFirst
+	}
 	state.syncSFTPSearch(view, folder)
 }
 
