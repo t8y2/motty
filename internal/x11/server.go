@@ -357,11 +357,15 @@ type setup struct {
 }
 
 func writeFailedHandshake(w io.Writer, order binary.ByteOrder, reason string) {
+	if len(reason) > 255 {
+		reason = reason[:255]
+	}
 	data := make([]byte, 8+pad4(len(reason)))
 	data[0] = 0
+	data[1] = byte(len(reason))
 	order.PutUint16(data[2:], 11)
 	order.PutUint16(data[4:], 0)
-	order.PutUint16(data[6:], uint16(len(reason)))
+	order.PutUint16(data[6:], uint16(pad4(len(reason))/4))
 	copy(data[8:], reason)
 	_, _ = w.Write(data)
 }
