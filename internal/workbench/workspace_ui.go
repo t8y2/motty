@@ -266,6 +266,7 @@ func (state *State) paintWorkspacePanes(canvas *gfx.Canvas, size gfx.Size) {
 		state.workspaceHeaderFocusPending = gfx.ID{}
 	}
 	state.workspacePaneTools.count = 0
+	state.findWorkspacePaneTabsHits(canvas)
 	frame := state.workspacePixelBounds(size)
 	headerOpen := state.paintWorkspaceHeader(canvas, size)
 	if !headerOpen {

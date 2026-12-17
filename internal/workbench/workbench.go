@@ -605,6 +605,11 @@ type State struct {
 	// workspacePaneTabChoice is the page Tabs' chosen pane, which a click or
 	// the arrows move; the paint that finds it changed makes that pane active.
 	workspacePaneTabChoice int
+	// workspacePaneTabsBox is the page Tabs this paint declared, and
+	// workspacePaneTabsHits the scope its tabs' hits are items of, found
+	// once the page has painted them: what a right click on a tab names.
+	workspacePaneTabsBox   ui.Box
+	workspacePaneTabsHits  gfx.Scope
 	tabStrip               tabStrip
 	windowBarScroll        windowBarScroll
 	tabOrientation         tabOrientation
@@ -3622,6 +3627,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 		return result
 	}
 	if result, handled := state.menuPointer(event); handled {
+		return result
+	}
+	if result, handled := state.paneTitleMenuPointer(event); handled {
 		return result
 	}
 	if result, handled := state.tabMiddlePointer(event); handled {
