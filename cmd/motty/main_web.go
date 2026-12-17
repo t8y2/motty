@@ -30,28 +30,16 @@ var (
 func main() {
 	params := query()
 	relayToken = params.Get("token")
-	relayURL = params.Get("relay")
+	relayURL = strings.TrimSuffix(params.Get("relay"), "/relay")
 	if relayURL == "" {
 		scheme := "ws"
 		if js.Global().Get("location").Get("protocol").String() == "https:" {
 			scheme = "wss"
 		}
-		relayURL = scheme + "://" + js.Global().Get("location").Get("host").String() + "/relay"
+		relayURL = scheme + "://" + js.Global().Get("location").Get("host").String()
 	}
-	shellURL := relayURL
-	if index := strings.LastIndex(shellURL, "/relay"); index >= 0 {
-		shellURL = shellURL[:index] + "/shell"
-	} else {
-		shellURL += "/shell"
-	}
-	desktopURL := relayURL
-	if index := strings.LastIndex(desktopURL, "/relay"); index >= 0 {
-		desktopURL = desktopURL[:index] + "/desktop"
-	} else {
-		desktopURL += "/desktop"
-	}
-	js.Global().Set("mottyShellURL", shellURL)
-	js.Global().Set("mottyDesktopURL", desktopURL)
+	js.Global().Set("mottyShellURL", relayURL+"/shell")
+	js.Global().Set("mottyDesktopURL", relayURL+"/desktop")
 	js.Global().Set("mottyRelayToken", relayToken)
 
 	// The configuration and known hosts live on the relay; this seeds them
@@ -164,14 +152,9 @@ func webDial(config sshconn.Config) workbench.Connection {
 	return workbench.DialWeb(config, webSessionURL())
 }
 
-// webSessionURL is the relay's session endpoint beside /relay.
+// webSessionURL is the relay's session endpoint.
 func webSessionURL() string {
-	base := relayURL
-	if index := strings.LastIndex(base, "/relay"); index >= 0 {
-		base = base[:index] + "/session"
-	} else {
-		base += "/session"
-	}
+	base := relayURL + "/session"
 	values := url.Values{}
 	if relayToken != "" {
 		values.Set("token", relayToken)
@@ -184,14 +167,7 @@ func webSessionURL() string {
 
 func dialRelay(host string, port uint16) (net.Conn, error) {
 	target := net.JoinHostPort(host, strconv.Itoa(int(port)))
-	separator := "?"
-	if strings.Contains(relayURL, "?") {
-		separator = "&"
-	}
-	address := relayURL + separator +
-		"target=" + url.QueryEscape(target) +
-		"&token=" + url.QueryEscape(relayToken)
-	return wsconn.Dial(address, 10*time.Second)
+	return workbench.DialWebDirect(webSessionURL(), "tcp", target)
 }
 
 // webDialDirect routes a stream this client dials for itself — a remote
@@ -249,7 +225,7 @@ func postAfterPage(d time.Duration, f func()) func() {
 
 // forwardSocketURL is the relay's forwarding control endpoint.
 func forwardSocketURL() string {
-	base := strings.Replace(relayURL, "/relay", "/forward", 1)
+	base := relayURL + "/forward"
 	separator := "?"
 	if strings.Contains(base, "?") {
 		separator = "&"

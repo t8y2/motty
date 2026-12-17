@@ -21,6 +21,41 @@ import (
 	"motty/internal/websession"
 )
 
+// DialWebDirect opens a byte stream from the relay's network, for a feature
+// where the relay stands in for the browser's own client network (a remote
+// forward's destination). It uses the authenticated session protocol rather
+// than the retired raw TCP relay endpoint.
+func DialWebDirect(url, network, address string) (net.Conn, error) {
+	client, err := websession.Connect(url, 10*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := client.Call(context.Background(), "dial_direct", websession.DialArgs{Network: network, Address: address})
+	if err != nil {
+		_ = client.Close()
+		return nil, err
+	}
+	var result websession.StreamOpenResult
+	if err := websession.DecodeResult(raw, &result); err != nil {
+		_ = client.Close()
+		return nil, err
+	}
+	stream := newWebNetConn(nil, client, result.Stream, "tcp", address)
+	return &webDirectConn{webNetConn: stream, client: client}, nil
+}
+
+// webDirectConn closes its dedicated session client with the stream.
+type webDirectConn struct {
+	*webNetConn
+	client *websession.Client
+}
+
+func (conn *webDirectConn) Close() error {
+	err := conn.webNetConn.Close()
+	_ = conn.client.Close()
+	return err
+}
+
 // DialWeb opens a connection whose SSH core lives on the relay: the browser
 // keeps a Connection adapter over one typed session stream (ADR 0042).
 func DialWeb(config sshconn.Config, url string) Connection {

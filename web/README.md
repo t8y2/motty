@@ -29,8 +29,6 @@ orchestrators. The relay:
   writes `motty-full.wasm.br` and `.gz`, which the relay sends to browsers that
   accept Brotli (about 16 MB instead of 85 MB; gzip is about 20 MB) and
   revalidates with an ETag, so a reload does not fetch the module again;
-- accepts `GET /relay?target=host:port&token=...` as a WebSocket and copies the
-  frames to one TCP connection;
 - accepts `GET /forward?token=...` as a WebSocket that binds one listener on
   the relay for a page's forward. The page asks for the address, and every
   accepted connection is carried to the page in multiplexed frames; the relay
@@ -53,9 +51,9 @@ orchestrators. The relay:
   backups of it, not a host that is itself compromised;
 - keeps device-local values (window and workspace layout) in the browser's own
   storage, not on the relay;
-- refuses a wrong token (403) and, given `-allow host:port,...`, any target not
-  on the list. The token can also come from `MOTTY_RELAY_TOKEN`, which is how a
-  container passes it.
+- refuses a wrong token (403) and, given `-allow host:port,...`, any direct
+  forward-dial target not on the list. The token can also come from
+  `MOTTY_RELAY_TOKEN`, which is how a container passes it.
 
 ## Docker
 
@@ -93,7 +91,8 @@ saved passwords and the shell are only as private as the transport.
   publish the port from the container (`-p 8080:8080`) to reach it from
   outside. SOCKS5 and HTTP CONNECT forwards use the same listener. A remote
   forward listens on the SSH server as it does on the desktop, and its
-  destination is dialed by the relay, which is the page's client network.
+  destination is dialed from the relay's network through the session protocol
+  (`dial_direct`), which is the page's client network.
 - Remote desktops: the relay runs the VNC, RDP and SPICE clients and sends
   framebuffer rectangles to the page, which paints them and sends pointer,
   keyboard, text and clipboard input back. The server identities the user

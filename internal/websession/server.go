@@ -41,6 +41,10 @@ type Service struct {
 	// KnownHostsPath overrides the path in the browser request even when it is
 	// empty; it is where the relay keeps trusted host keys.
 	KnownHostsPath string
+	// AllowDial, when set, decides whether dial_direct may reach a target from
+	// the relay host. Nil allows every address, as a loopback or trusted
+	// deployment does.
+	AllowDial func(network, address string) bool
 
 	shareMu     sync.Mutex
 	shareOwners map[string]*serverSession
@@ -493,6 +497,9 @@ func (session *serverSession) dispatch(op string, raw json.RawMessage) (any, fun
 	}
 	if op == "attach_share" {
 		return session.attachShare(raw)
+	}
+	if op == "dial_direct" {
+		return session.dialDirect(raw)
 	}
 	if session.conn == nil {
 		return nil, nil, errors.New("websession: not connected")
@@ -1287,6 +1294,37 @@ func (session *serverSession) dial(raw json.RawMessage) (any, func(), error) {
 	} else {
 		conn, err = session.conn.DialContext(ctx, args.Network, args.Address)
 	}
+	if err != nil {
+		cancel()
+		return nil, nil, err
+	}
+	id := session.allocateID()
+	stream := newServerStream(session, id, conn, cancel)
+	session.mu.Lock()
+	session.streams[id] = stream
+	session.mu.Unlock()
+	after := func() { stream.start() }
+	return StreamOpenResult{Stream: id}, after, nil
+}
+
+// dialDirect opens a TCP stream directly from the relay host, not through the
+// SSH connection. It stands in for the browser's own network when a remote
+// forward's destination must be dialed from the client side.
+func (session *serverSession) dialDirect(raw json.RawMessage) (any, func(), error) {
+	var args DialArgs
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, nil, err
+	}
+	if args.Network == "" {
+		args.Network = "tcp"
+	}
+	ctx, cancel := context.WithCancel(session.ctx)
+	if session.service.AllowDial != nil && !session.service.AllowDial(args.Network, args.Address) {
+		cancel()
+		return nil, nil, errors.New("websession: target not allowed")
+	}
+	dialer := net.Dialer{Timeout: 10 * time.Second, KeepAlive: -1}
+	conn, err := dialer.DialContext(ctx, args.Network, args.Address)
 	if err != nil {
 		cancel()
 		return nil, nil, err

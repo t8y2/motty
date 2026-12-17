@@ -879,3 +879,59 @@ func TestServiceDialTunnelUsesLiveSession(t *testing.T) {
 		t.Fatal("DialTunnel accepted an unknown session")
 	}
 }
+
+func TestDialDirectStreamsFromRelayWithoutSSHAndHonorsAllowDial(t *testing.T) {
+	service := &Service{
+		Upgrader:       &websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }},
+		KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
+	}
+	httpServer := httptest.NewServer(service)
+	defer httpServer.Close()
+	client := newTestClient(t, "ws"+strings.TrimPrefix(httpServer.URL, "http")+"/session")
+
+	echo, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echo.Close()
+	go func() {
+		for {
+			conn, err := echo.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_, _ = io.Copy(conn, conn)
+			}(conn)
+		}
+	}()
+	raw, err := client.call("dial_direct", DialArgs{Network: "tcp", Address: echo.Addr().String()})
+	if err != nil {
+		t.Fatalf("dial_direct: %v", err)
+	}
+	var opened StreamOpenResult
+	if err := json.Unmarshal(raw, &opened); err != nil {
+		t.Fatal(err)
+	}
+	data, done := client.stream(opened.Stream)
+	if err := client.framer.WriteData(opened.Stream, []byte("direct")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case chunk := <-data:
+		if string(chunk) != "direct" {
+			t.Fatalf("direct echo = %q", chunk)
+		}
+	case err := <-done:
+		t.Fatalf("direct stream ended early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for direct echo")
+	}
+	client.send(OpStreamClose, ShellIDArgs{ID: opened.Stream})
+
+	service.AllowDial = func(_, address string) bool { return address == "allowed.example:80" }
+	if _, err := client.call("dial_direct", DialArgs{Network: "tcp", Address: echo.Addr().String()}); err == nil {
+		t.Fatal("dial_direct ignored AllowDial")
+	}
+}

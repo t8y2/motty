@@ -103,6 +103,9 @@ func main() {
 		Upgrader:       &upgrader,
 		KnownHostsPath: knownHosts,
 	}
+	if *allow != "" {
+		sessionService.AllowDial = func(_, address string) bool { return allowed(address, *allow) }
+	}
 	if vaultFile, vaultErr := vault.Open(filepath.Join(*data, "vault.json"), vault.FileKeystore{Path: filepath.Join(*data, "vault.key")}); vaultErr != nil {
 		log.Printf("vault: %v (stored keys are unavailable)", vaultErr)
 	} else {
@@ -147,39 +150,6 @@ func main() {
 			return
 		}
 		sessionService.ServeHTTP(w, r)
-	})
-
-	http.HandleFunc("/relay", func(w http.ResponseWriter, r *http.Request) {
-		if tokenValue != "" && r.URL.Query().Get("token") != tokenValue {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		target := r.URL.Query().Get("target")
-		if target == "" {
-			http.Error(w, "missing target", http.StatusBadRequest)
-			return
-		}
-		if !allowed(target, *allow) {
-			http.Error(w, "target not allowed", http.StatusForbidden)
-			return
-		}
-		tcp, err := net.DialTimeout("tcp", target, 10*time.Second)
-		if err != nil {
-			http.Error(w, "target unreachable", http.StatusBadGateway)
-			return
-		}
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			_ = tcp.Close()
-			return
-		}
-		log.Printf("relay %s for %s", target, r.RemoteAddr)
-		go func() {
-			copyWebSocketToTCP(conn, tcp)
-			_ = tcp.Close()
-		}()
-		copyTCPToWebSocket(conn, tcp)
-		_ = conn.Close()
 	})
 
 	http.HandleFunc("/shell", func(w http.ResponseWriter, r *http.Request) {
