@@ -188,24 +188,22 @@ func (state *State) exportTerminalRecording(session *Session) {
 	if session == nil || session.term == nil || len(session.term.recording.events) == 0 {
 		return
 	}
-	path, err := state.options.SaveFile(app.SaveFileOptions{
+	data := encodeAsciicast(&session.term.recording, session.Title)
+	state.saveFileContent(app.SaveFileOptions{
 		Title:            state.messages.RecordingExport,
 		SuggestedName:    recordingName(session.Title, time.Now()),
 		DefaultExtension: "cast",
 		Filters:          []app.FileFilter{{Name: "Terminal recording", Pattern: "*.cast"}},
+	}, data, func(name string, err error) {
+		if err != nil {
+			state.showFileSaveFailure(state.messages.RecordingExport, err)
+			return
+		}
+		if name == "" {
+			return
+		}
+		state.status = fmt.Sprintf(state.messages.RecordingExportedFmt, name)
 	})
-	if errors.Is(err, app.ErrCanceled) || err == nil && path == "" {
-		return
-	}
-	if err != nil {
-		state.showActionFailure(state.messages.RecordingExport, err, state.messages.ActionFeedback.FilePickerFailed)
-		return
-	}
-	if err = writePrivateAtomic(path, encodeAsciicast(&session.term.recording, session.Title)); err != nil {
-		state.showFileSaveFailure(state.messages.RecordingExport, err)
-		return
-	}
-	state.status = fmt.Sprintf(state.messages.RecordingExportedFmt, path)
 }
 
 func recordingName(title string, at time.Time) string {

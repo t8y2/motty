@@ -323,11 +323,13 @@ func (state *State) declareTerminalMenu() {
 	rows.chord(chord(shortcutClearScreen))
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuClear, Label: messages.MenuClearScrollback, Icon: icon(iconEraser), Disabled: session.term.screen.Scrollback() == 0})
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuSave, Label: messages.Tools.MenuSaveOutput, Icon: icon(iconSave)})
-	logLabel := messages.MenuOutputLogFile
-	if session.term.outputLog.active {
-		logLabel = messages.MenuOutputLogStop
+	if !browserPlatform() {
+		logLabel := messages.MenuOutputLogFile
+		if session.term.outputLog.active {
+			logLabel = messages.MenuOutputLogStop
+		}
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuLog, Label: logLabel, Icon: icon(iconFilePen), Disabled: !live})
 	}
-	rows.add(components.ContextMenuItem{ID: hitTerminalMenuLog, Label: logLabel, Icon: icon(iconFilePen), Disabled: !live})
 	rows.add(components.ContextMenuItem{
 		ID: hitTerminalMenuWordWrap, Label: messages.Tools.MenuWordWrap, Icon: icon(iconWrapText), Kind: components.ContextMenuCheckbox,
 		Checked: !session.term.unwrapped.enabled, Disabled: session.term.programOwnsGrid(),
@@ -377,7 +379,10 @@ func (state *State) declareTerminalMenu() {
 	if !state.terminalOnly {
 		rows.add(components.ContextMenuItem{ID: hitTerminalMenuFiles, Label: messages.SFTPFiles, Icon: icon(iconFolderOpen), Kind: components.ContextMenuCheckbox, Checked: state.filesPanelShown(), Disabled: !session.isLocal() && (session.conn == nil || !session.canBrowseFiles())})
 	}
-	rows.add(components.ContextMenuItem{ID: hitTerminalMenuTransfer, Label: messages.Tools.XYMenu, Icon: icon(iconTransfer), Disabled: !live || session.transferBusy()})
+	if !browserPlatform() {
+		// The packet-transfer protocols read and write local files a page does not have.
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuTransfer, Label: messages.Tools.XYMenu, Icon: icon(iconTransfer), Disabled: !live || session.transferBusy()})
+	}
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuAsk, Label: messages.AIPanel.MenuAskSelection, Icon: icon(iconBot), Disabled: !hasSelection})
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuExplain, Label: messages.AIPanel.MenuExplainOutput, Icon: icon(iconSparkles)})

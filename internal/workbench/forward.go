@@ -956,6 +956,7 @@ func (state *State) startForward(forward *forwardRecord, session *Session) {
 		Destination:      forward.destination(),
 		Mode:             forward.Mode,
 		AllowNonLoopback: true,
+		ListenLocal:      state.options.ListenLocal,
 		Dial:             dial,
 		Notify:           state.options.Invalidate,
 	})
@@ -982,6 +983,12 @@ func (state *State) startRemoteForward(forward *forwardRecord, session *Session)
 	listenAddress := forward.listenAddress()
 	destination := forward.destination()
 	listen := session.conn.Listen
+	// A remote forward listens on the server and dials the destination from the
+	// client. A page has no stack to dial with, so its client side is the relay.
+	dial := (&net.Dialer{}).DialContext
+	if state.options.DialDirect != nil {
+		dial = state.options.DialDirect
+	}
 	go func() {
 		runner, err := portforward.Start(portforward.Config{
 			ListenAddress:    listenAddress,
@@ -989,7 +996,7 @@ func (state *State) startRemoteForward(forward *forwardRecord, session *Session)
 			Mode:             portforward.ModeRemote,
 			AllowNonLoopback: true,
 			Listen:           listen,
-			Dial:             (&net.Dialer{}).DialContext,
+			Dial:             dial,
 			Notify:           state.options.Invalidate,
 		})
 		state.forwardStarts <- forwardStartResult{forwardID: forwardID, startID: startID, runner: runner, err: err}

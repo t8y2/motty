@@ -3,12 +3,12 @@ package pins
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -134,14 +134,7 @@ func (store *Store) write(entries []pin) error {
 	for _, entry := range entries {
 		fmt.Fprintf(&out, "%s %s\n", entry.endpoint, entry.fingerprint)
 	}
-	if err := os.MkdirAll(filepath.Dir(store.path), 0o700); err != nil {
-		return err
-	}
-	temporary := store.path + ".tmp"
-	if err := os.WriteFile(temporary, []byte(out.String()), 0o600); err != nil {
-		return err
-	}
-	return os.Rename(temporary, store.path)
+	return writePinFile(store.path, []byte(out.String()))
 }
 
 type pin struct {
@@ -151,16 +144,19 @@ type pin struct {
 
 // A missing file is empty. Legacy untyped RDP addresses are read as RDP pins.
 func (store *Store) read() ([]pin, error) {
-	file, err := os.Open(store.path)
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
+	data, err := readPinFile(store.path)
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	return parsePins(data), nil
+}
+
+// parsePins reads the pin file: one "protocol:host:port SHA256:base64" entry
+// per line. Anything else, including an old untyped address, is read the way
+// the file has always been read.
+func parsePins(data []byte) []pin {
 	var entries []pin
-	scanner := bufio.NewScanner(file)
+	scanner := bufio.NewScanner(bytes.NewReader(data))
 	scanner.Buffer(make([]byte, 0, 4096), 64<<10)
 	for scanner.Scan() {
 		fields := strings.Fields(scanner.Text())
@@ -179,5 +175,5 @@ func (store *Store) read() ([]pin, error) {
 			entries = append(entries, pin{endpoint, fields[1]})
 		}
 	}
-	return entries, scanner.Err()
+	return entries
 }

@@ -3942,6 +3942,13 @@ func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
 		return state.noteExitKey(event)
 	}
 	defer state.afterEvent(&outcome)
+	// A form is dismissed by Escape. Viva's escape target reaches the page's
+	// pointer handler on native windows, but a browser build paints hits without
+	// consuming them there, so handle it here for every surface.
+	if state.modal == modalForm && event.Key == gfx.KeyEscape && !event.Release && !event.Repeat {
+		state.clickForm(hitFormClose)
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
 	// The resource monitor's process details are layered over the terminal page
 	// without a modal behind them: take the keys the dialog owns, and nothing
 	// else, so the shell underneath does not read them.

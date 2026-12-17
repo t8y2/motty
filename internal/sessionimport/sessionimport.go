@@ -35,7 +35,6 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/text/encoding/simplifiedchinese"
-	_ "modernc.org/sqlite" // registers the "sqlite" driver
 )
 
 // Limits keep a damaged or hostile file from using the machine: a session file

@@ -84,20 +84,17 @@ func (state *State) exportHighlightRules() {
 		return
 	}
 	data = append(data, '\n')
-	path, err := state.options.SaveFile(app.SaveFileOptions{
+	state.saveFileContent(app.SaveFileOptions{
 		Title: title, SuggestedName: "motty-highlight-rules.json", DefaultExtension: "json",
 		Filters: []app.FileFilter{{Name: "Highlight rules (JSON)", Pattern: "*.json"}},
+	}, data, func(name string, err error) {
+		if err != nil {
+			state.showFileSaveFailure(title, err)
+			return
+		}
+		if name == "" {
+			return
+		}
+		state.showActionInfo(title, fmt.Sprintf(m.HighlightExportResultFmt, len(entries)))
 	})
-	if errors.Is(err, app.ErrCanceled) || err == nil && path == "" {
-		return
-	}
-	if err != nil {
-		state.showActionFailure(title, err, state.messages.ActionFeedback.FilePickerFailed)
-		return
-	}
-	if err := writePrivateAtomic(path, data); err != nil {
-		state.showFileSaveFailure(title, err)
-		return
-	}
-	state.showActionInfo(title, fmt.Sprintf(m.HighlightExportResultFmt, len(entries)))
 }

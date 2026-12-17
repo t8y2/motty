@@ -279,6 +279,9 @@ func newBase(cfg Config, endpoint string) base {
 }
 
 func defaultClient(cfg Config) *http.Client {
+	if c := platformClient(cfg); c != nil {
+		return c
+	}
 	d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
 	return &http.Client{Transport: &http.Transport{
 		Proxy:                 proxyFor(cfg.ProxyURL, cfg.ProxyPassword),

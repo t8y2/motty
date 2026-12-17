@@ -1096,7 +1096,7 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 				if backend.uploads == nil {
 					backend.uploads = make(map[string]aiUploadFile)
 				}
-				backend.uploads[strconv.Itoa(index+1)] = aiUploadFile{path: attachment.path, name: attachment.file.Name, size: attachment.size, modified: attachment.modified, info: attachment.info}
+				backend.uploads[strconv.Itoa(index+1)] = aiUploadFile{path: attachment.path, name: attachment.file.Name, size: attachment.size, modified: attachment.modified, info: attachment.info, picked: attachment.picked}
 			}
 		}
 		if len(backend.uploads) > 0 {
@@ -1150,7 +1150,7 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 	}
 	go func() {
 		defer backend.closeAll()
-		messages, err := agent.Run(ctx, config, history, sent, func(event agent.Event) {
+		messages, err := state.aiRunAgent(ctx, config, history, sent, provider, run, func(event agent.Event) {
 			state.aiPost(func(s *State) { s.aiEvent(run, event) })
 		})
 		state.aiPost(func(s *State) { s.aiFinished(run, messages, err) })
