@@ -67,7 +67,7 @@ func (j *aiJob) terminalState() string {
 		// A console reports no prompt markers. Its screen is the one thing
 		// that says whether the device is waiting again after a stop or a
 		// timeout, so report that rather than "unconfirmed" for every job.
-		if t.screen.ViewOffset() == 0 && t.consolePrompt() != "" {
+		if !t.scrolledBack() && t.consolePrompt() != "" {
 			return gate.TerminalReady
 		}
 		return gate.TerminalUnconfirmed

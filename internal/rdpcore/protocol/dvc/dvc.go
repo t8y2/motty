@@ -174,10 +174,12 @@ func (h *Handler) handleCaps(data []byte) {
 	h.version = serverVersion
 	h.log.LogAttrs(context.Background(), slog.LevelDebug, "server caps", slog.Int("version", int(serverVersion)))
 
-	// Respond with client caps (version 1 is always compatible)
+	// Respond with client caps (version 1 is always compatible). Version 3
+	// lets the server send DATA_FIRST_COMPRESSED and DATA_COMPRESSED, which
+	// this handler does not decompress, so 2 is the most it answers.
 	clientVersion := serverVersion
-	if clientVersion > 3 {
-		clientVersion = 3
+	if clientVersion > 2 {
+		clientVersion = 2
 	}
 	resp := make([]byte, 4)
 	resp[0] = (CmdCaps << 4) // Sp=0, cbId=0
@@ -341,6 +343,16 @@ func (h *Handler) handleClose(data []byte, cbId byte) {
 	if ch := h.channels[channelID]; ch != nil {
 		h.log.LogAttrs(context.Background(), slog.LevelInfo, "channel closed", slog.String("name", ch.Name), slog.Int("id", int(channelID)))
 		delete(h.channels, channelID)
+		// The server waits for the client's DYNVC_CLOSE in reply before it
+		// counts the channel closed (MS-RDPEDYC 3.2.5.2); without it a
+		// channel of the same name may not open again. A close the client
+		// started is not answered: its channel is already gone from the map.
+		resp := make([]byte, 1+channelIDLen(cbId))
+		resp[0] = CmdClose<<4 | cbId
+		putChannelID(resp[1:], cbId, channelID)
+		if err := h.sendFn(resp); err != nil {
+			h.log.LogAttrs(context.Background(), slog.LevelError, "failed to answer channel close", slog.Any("err", err))
+		}
 		if ch.onClose != nil {
 			ch.onClose()
 		}

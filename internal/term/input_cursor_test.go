@@ -455,6 +455,48 @@ func TestInputMoveMatchesTheEditBufferOfARecalledHistoryEntry(t *testing.T) {
 	}
 }
 
+func TestInputMoveMatchesTheEditBufferWhenRecallLeavesCursorOnFirstRow(t *testing.T) {
+	const prompt = 2
+	lines := []string{
+		"curl 'https://example.com/api/v1/test' \\",
+		"  -H 'Content-Type: application/json' \\",
+		"  -b 'sessionid=xxxxxx; path=/'",
+	}
+	// zsh's up-line-or-beginning-search, the default Up binding in Oh My Zsh,
+	// recalls a multiline entry and calls end-of-line on the first row, leaving
+	// the cursor there while the rows below still belong to the edit buffer.
+	end := prompt + len(lines[0])
+	screen := promptTerminal(60, "\x1b[?2004h")
+	screen.Write([]byte(zshEcho(lines) + "\x1b[1;" + itoa(end+1) + "H"))
+	cursor, _ := bufferOffset(lines, prompt, 0, end)
+	check := func(t *testing.T, screen *Terminal, cursor int) {
+		t.Helper()
+		for r := 0; r < len(lines)+1; r++ {
+			for c := 0; c < 30; c++ {
+				want, inside := bufferOffset(lines, prompt, r, c)
+				got, ok := screen.InputMove(Position{Row: r, Column: c})
+				if !inside {
+					if ok {
+						t.Errorf("click (%d,%d) outside the buffer moved %d", r, c, got)
+					}
+					continue
+				}
+				if !ok || got != want-cursor {
+					t.Errorf("click (%d,%d) = %d, %v; want %d", r, c, got, ok, want-cursor)
+				}
+			}
+		}
+	}
+	check(t, screen, cursor)
+
+	// Syntax highlighting repaints the input row first, then the rows below it
+	// again, and only then returns the cursor to the first row.
+	screen = promptTerminal(60, "\x1b[?2004h")
+	screen.Write([]byte(zshEcho(lines) + "\x1b[1;" + itoa(end+1) + "H"))
+	screen.Write([]byte("\x1b[1;3H" + lines[0] + "\x1b[2;1H" + lines[1] + "\x1b[3;1H" + lines[2] + "\x1b[1;" + itoa(end+1) + "H"))
+	check(t, screen, cursor)
+}
+
 func TestInputMoveIgnoresCompletionRowsBelowTheInput(t *testing.T) {
 	screen := promptTerminal(40, "\x1b[?2004hecho /tmp/alp")
 	// zsh prints the completion list below the input, then brings the cursor
@@ -462,6 +504,13 @@ func TestInputMoveIgnoresCompletionRowsBelowTheInput(t *testing.T) {
 	screen.Write([]byte("\r\r\n\x1b[Jalpha  alpine  alps\x1b[A\x1b[0m\r\x1b[2Cecho /tmp/alp\x1b[K"))
 	if _, ok := screen.InputMove(Position{Row: 1, Column: 2}); ok {
 		t.Error("moved onto a completion list row below the input")
+	}
+	// Readline prints the list without erasing below it, then repaints its
+	// prompt and input line over the list.
+	screen = promptTerminal(40, "\x1b[?2004hecho /tmp/alp")
+	screen.Write([]byte("\r\r\nalpha  alpine\r\n\r\x1b[2A\x1b[2Cecho /tmp/alp\x1b[K"))
+	if _, ok := screen.InputMove(Position{Row: 1, Column: 2}); ok {
+		t.Error("moved onto a readline completion list row below the input")
 	}
 }
 

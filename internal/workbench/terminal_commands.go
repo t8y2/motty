@@ -1,0 +1,670 @@
+package workbench
+
+import (
+	"slices"
+
+	"motty/internal/term"
+
+	"github.com/vivaui/viva/gfx"
+)
+
+// terminalCommandView is the per-terminal part of command decorations that is
+// not terminal content: which completed blocks the user folded and the row at
+// the top of a view scrolled away from the live output. Collapse never changes
+// the emulator, the PTY or the raw screen.
+type terminalCommandView struct {
+	enabled bool
+
+	collapsed  map[uint64]bool
+	follow     bool
+	anchor     uint64 // logical line at the top when !follow
+	generation uint64
+
+	layout terminalCommandLayout
+}
+
+type terminalCommandLayout struct {
+	valid      bool
+	rows       int
+	version    uint64
+	reflow     uint64
+	generation uint64
+	hidden     []commandHiddenRange
+	lines      []terminalCommandRow
+	total      int
+	top        int // display index
+}
+
+type commandHiddenRange struct {
+	block    uint64
+	from, to int // retained-buffer indexes, to exclusive
+}
+
+type terminalCommandRow struct {
+	row           term.Row
+	retained      int
+	line          uint64 // absolute retained line number
+	logicalNumber uint64
+	logicalHead   bool
+	block         uint64
+	blockStart    bool
+	foldable      bool
+	folded        bool
+}
+
+func (view *terminalCommandView) reset() {
+	view.collapsed = nil
+	view.follow = true
+	view.anchor = 0
+	view.layout.valid = false
+	view.generation++
+}
+
+func (t *terminal) setCommandBlocks(enabled bool) {
+	if t.commandView.enabled == enabled {
+		return
+	}
+	t.commandView.enabled = enabled
+	t.commandView.reset()
+	t.screen.SetCommandBlocks(enabled)
+}
+
+func (state *State) setTerminalCommandBlocks(enabled bool) {
+	if state.terminalCommandBlocks == enabled {
+		return
+	}
+	state.applyTerminalCommandBlocks(enabled)
+	state.save()
+}
+
+func (state *State) applyTerminalCommandBlocks(enabled bool) {
+	state.terminalCommandBlocks = enabled
+	for index := range state.sessions {
+		if t := state.sessions[index].term; t != nil {
+			t.setCommandBlocks(enabled)
+		}
+	}
+	if enabled {
+		for index := range state.sessions {
+			if t := state.sessions[index].term; t != nil {
+				t.screen.AdoptCommandPrompt()
+			}
+		}
+	}
+}
+
+// commandRail uses the terminal's existing left padding. It deliberately does
+// not participate in terminal geometry: toggling the feature must not resize
+// the screen or PTY, because that makes a shell at its prompt redraw the very
+// prompt the first recorded command needs as its anchor.
+func (state *State) commandRail(t *terminal, geometry terminalGeometry) (left, width float32) {
+	right := geometry.left - state.gutterWidthFor(t)
+	left = geometry.area.X
+	width = min(float32(14), max(0, right-left))
+	return left, width
+}
+
+func (view *terminalCommandView) invalidate() {
+	view.layout.valid = false
+	view.generation++
+}
+
+// commandBlocksActive is the single fast-path predicate used by readers and
+// tests. Held synchronized frames and the alternate screen retain their exact
+// existing coordinate systems.
+func (t *terminal) commandBlocksActive() bool {
+	return t != nil && t.commandView.enabled && t.sync == nil && !t.presentedAltScreen()
+}
+
+func (t *terminal) commandLayout(rows int) *terminalCommandLayout {
+	view := &t.commandView
+	layout := &view.layout
+	version := t.screen.BufferVersion()
+	reflow := t.screen.ReflowEpoch()
+	if layout.valid && layout.rows == rows && layout.version == version && layout.reflow == reflow && layout.generation == view.generation {
+		return layout
+	}
+	hidden := layout.hidden[:0]
+	lines := layout.lines[:0]
+	*layout = terminalCommandLayout{valid: true, rows: rows, version: version, reflow: reflow, generation: view.generation, hidden: hidden, lines: lines}
+	if rows <= 0 {
+		return layout
+	}
+
+	blocks := t.screen.CommandBlocks()
+	total := t.screen.RetainedLines()
+	hiddenCount := 0
+	for index := range blocks {
+		block := &blocks[index]
+		if !block.Foldable || !view.collapsed[block.ID] {
+			delete(view.collapsed, block.ID)
+			continue
+		}
+		if block.HiddenStart < block.Start || block.End <= block.HiddenStart {
+			continue
+		}
+		from, to := block.HiddenStart, min(block.End, total)
+		if from >= to {
+			continue
+		}
+		layout.hidden = append(layout.hidden, commandHiddenRange{block: block.ID, from: from, to: to})
+		hiddenCount += to - from
+	}
+	layout.total = max(0, total-hiddenCount)
+	layout.top = 0
+	if view.follow {
+		layout.top = max(0, layout.total-rows)
+	} else if at := t.retainedDisplayIndex(layout.hidden, view.anchorLogical(t)); at >= 0 {
+		layout.top = max(0, min(at, max(0, layout.total-rows)))
+	} else {
+		view.follow = true
+		layout.top = max(0, layout.total-rows)
+	}
+	if layout.top >= max(0, layout.total-rows) {
+		view.follow = true
+	}
+
+	source, hiddenAt := layout.top, 0
+	for hiddenAt < len(layout.hidden) && source >= layout.hidden[hiddenAt].from {
+		source += layout.hidden[hiddenAt].to - layout.hidden[hiddenAt].from
+		hiddenAt++
+	}
+	blockAt := 0
+	for display := layout.top; display < layout.total && len(layout.lines) < rows; display++ {
+		for hiddenAt < len(layout.hidden) && source >= layout.hidden[hiddenAt].from {
+			source += layout.hidden[hiddenAt].to - layout.hidden[hiddenAt].from
+			hiddenAt++
+		}
+		retained := source
+		if retained < 0 || retained >= total {
+			break
+		}
+		row, ok := t.screen.RetainedRow(retained)
+		if !ok {
+			source++
+			continue
+		}
+		item := terminalCommandRow{row: row, retained: retained, line: t.screen.RetainedLine(retained)}
+		item.logicalNumber, item.logicalHead, _ = t.screen.LogicalLineNumberAt(retained)
+		for blockAt < len(blocks) && retained >= blocks[blockAt].End {
+			blockAt++
+		}
+		if blockAt < len(blocks) && retained >= blocks[blockAt].Start && retained < blocks[blockAt].End {
+			block := &blocks[blockAt]
+			item.block = block.ID
+			item.blockStart = retained == block.Start
+			item.foldable = block.Foldable
+			item.folded = view.collapsed[block.ID]
+		}
+		layout.lines = append(layout.lines, item)
+		source++
+	}
+	return layout
+}
+
+// presentedLineNumber is the absolute retained line a displayed row names.
+// Selection and find highlights index their points by this number rather than
+// by the screen row, which differs as soon as an earlier block is folded.
+func (t *terminal) presentedLineNumber(row int) uint64 {
+	if t.commandBlocksActive() {
+		_, rows := t.presentedSize()
+		return t.commandLayout(rows).rowAt(row).line
+	}
+	return t.screen.LineNumber(row)
+}
+
+func (t *terminal) presentedRetainedIndex(row int) int {
+	if t.commandBlocksActive() {
+		return t.presentedCommandRow(row).retained
+	}
+	return t.screen.ViewLine(row)
+}
+
+// presentedRetainedRange returns the retained-buffer rows on the presented
+// frame. Command blocks omit folded rows, so the endpoints name the first and
+// last rows actually visible rather than rows merely between them in the
+// buffer.
+func (t *terminal) presentedRetainedRange() (first, last int, ok bool) {
+	if t == nil {
+		return 0, 0, false
+	}
+	if t.commandBlocksActive() {
+		_, rows := t.presentedSize()
+		lines := t.commandLayout(rows).lines
+		if len(lines) == 0 {
+			return 0, 0, false
+		}
+		return lines[0].retained, lines[len(lines)-1].retained, true
+	}
+	_, rows := t.screen.Size()
+	if rows <= 0 {
+		return 0, 0, false
+	}
+	first, last = t.screen.ViewLine(0), t.screen.ViewLine(rows-1)
+	if first < 0 || last < first || last >= t.screen.RetainedLines() {
+		return 0, 0, false
+	}
+	return first, last, true
+}
+
+// presentedContainsRetained reports whether a retained row is in the presented
+// viewport. It cannot use only the endpoints: folded ranges may lie between
+// them in the retained buffer.
+func (t *terminal) presentedContainsRetained(retained int) bool {
+	if retained < 0 || retained >= t.screen.RetainedLines() {
+		return false
+	}
+	if !t.commandBlocksActive() {
+		first, last, ok := t.presentedRetainedRange()
+		return ok && retained >= first && retained <= last
+	}
+	_, rows := t.presentedSize()
+	lines := t.commandLayout(rows).lines
+	at, found := slices.BinarySearchFunc(lines, retained, func(row terminalCommandRow, target int) int {
+		if row.retained < target {
+			return -1
+		}
+		if row.retained > target {
+			return 1
+		}
+		return 0
+	})
+	return found && at < len(lines)
+}
+
+// visibleRetainedAnchor resolves a previously displayed retained row after
+// folding changed the projection. A row that has become hidden moves to the
+// first exposed row in the requested direction.
+func (t *terminal) visibleRetainedAnchor(retained int, forward bool) int {
+	total := t.screen.RetainedLines()
+	if retained < 0 || retained >= total {
+		return -1
+	}
+	if !t.commandBlocksActive() {
+		return retained
+	}
+	_, rows := t.presentedSize()
+	layout := t.commandLayout(rows)
+	hidden := layout.hidden
+	for {
+		changed := false
+		for _, span := range hidden {
+			if retained < span.from || retained >= span.to {
+				continue
+			}
+			if forward {
+				retained = span.to
+			} else {
+				retained = span.from - 1
+			}
+			changed = true
+			break
+		}
+		if !changed {
+			break
+		}
+		if retained < 0 || retained >= total {
+			changed = true
+			break
+		}
+	}
+	if retained >= 0 && retained < total {
+		return retained
+	}
+	lines := layout.lines
+	if len(lines) == 0 {
+		return -1
+	}
+	if forward {
+		for _, row := range lines {
+			if row.retained >= retained {
+				return row.retained
+			}
+		}
+		return lines[len(lines)-1].retained
+	}
+	for index := len(lines) - 1; index >= 0; index-- {
+		if lines[index].retained <= retained {
+			return lines[index].retained
+		}
+	}
+	return lines[0].retained
+}
+
+// revealRetained brings a retained row onto the presented frame. A folded row
+// is expanded first, because scrolling cannot reveal output that the projection
+// currently omits.
+func (t *terminal) revealRetained(retained int) bool {
+	if t == nil || retained < 0 || retained >= t.screen.RetainedLines() {
+		return false
+	}
+	if !t.commandBlocksActive() {
+		return t.screen.RevealLine(retained)
+	}
+	_, rows := t.presentedSize()
+	view := &t.commandView
+	layout := t.commandLayout(rows)
+	expanded := false
+	for _, span := range layout.hidden {
+		if retained >= span.from && retained < span.to {
+			delete(view.collapsed, span.block)
+			view.invalidate()
+			layout = t.commandLayout(rows)
+			expanded = true
+			break
+		}
+	}
+	display := layout.displayIndex(retained)
+	maxTop := max(0, layout.total-rows)
+	top := min(max(display-rows/2, 0), maxTop)
+	moved := false
+	if top != layout.top {
+		moved = t.commandScrollBy(layout.top-top, rows)
+	}
+	return expanded || moved
+}
+
+func (t *terminal) presentedCommandRow(row int) terminalCommandRow {
+	if !t.commandBlocksActive() {
+		return terminalCommandRow{}
+	}
+	_, rows := t.presentedSize()
+	return t.commandLayout(rows).rowAt(row)
+}
+
+// pointAtPresented converts a painted grid position to its retained point.
+func (t *terminal) pointAtPresented(row, column int) term.Point {
+	if t.commandBlocksActive() {
+		return term.Point{Line: t.presentedLineNumber(row), Column: column}
+	}
+	return t.screen.PointAt(term.Position{Row: row, Column: column})
+}
+
+// bufferPositionAt maps a painted grid position back to the ordinary terminal
+// coordinate used by selection, links and reports to an application.
+func (t *terminal) bufferPositionAt(position term.Position) term.Position {
+	if !t.commandBlocksActive() {
+		return position
+	}
+	_, rows := t.presentedSize()
+	item := t.commandLayout(rows).rowAt(position.Row)
+	if item.retained == 0 && item.line == 0 {
+		return position
+	}
+	rawTop := t.screen.Scrollback() - t.screen.ViewOffset()
+	position.Row = item.retained - rawTop
+	return position
+}
+
+func (view *terminalCommandView) anchorLogical(t *terminal) uint64 {
+	if view.anchor != 0 {
+		return view.anchor
+	}
+	// Older scroll paths only recorded a raw offset. Resolve it once through
+	// the ordinary view so enabling the feature preserves that reading place.
+	top := t.screen.ViewLine(0)
+	if top >= 0 && top < t.screen.RetainedLines() {
+		view.anchor = t.screen.RetainedLogical(top)
+	}
+	return view.anchor
+}
+
+func (t *terminal) retainedDisplayIndex(hidden []commandHiddenRange, logical uint64) int {
+	if logical == 0 {
+		return -1
+	}
+	for index := 0; index < t.screen.RetainedLines(); index++ {
+		if t.screen.RetainedLogical(index) != logical {
+			continue
+		}
+		for _, span := range hidden {
+			if index < span.from {
+				break
+			}
+			if index < span.to {
+				index = span.to
+				break
+			}
+		}
+		layout := terminalCommandLayout{hidden: hidden}
+		return layout.displayIndex(index)
+	}
+	return -1
+}
+
+func retainedSourceIndex(total int, hidden []commandHiddenRange, display int) int {
+	if display < 0 {
+		return -1
+	}
+	source := display
+	for _, span := range hidden {
+		if source >= span.from {
+			source += span.to - span.from
+		} else {
+			break
+		}
+	}
+	if source >= total {
+		return -1
+	}
+	return source
+}
+
+func (layout *terminalCommandLayout) displayIndex(retained int) int {
+	removed := 0
+	for _, span := range layout.hidden {
+		if retained >= span.to {
+			removed += span.to - span.from
+			continue
+		}
+		if retained >= span.from {
+			retained = span.to
+		}
+		break
+	}
+	return retained - removed
+}
+
+func (layout *terminalCommandLayout) rowAt(row int) terminalCommandRow {
+	if row < 0 || row >= len(layout.lines) {
+		return terminalCommandRow{}
+	}
+	return layout.lines[row]
+}
+
+func (layout *terminalCommandLayout) cursor(rows int, cursor term.Cursor, retained int) term.Cursor {
+	if !cursor.Visible {
+		return cursor
+	}
+	if retained < 0 {
+		return cursor
+	}
+	display := layout.displayIndex(retained) - layout.top
+	cursor.Y = display
+	if display < 0 || display >= rows {
+		cursor.Visible = false
+	}
+	return cursor
+}
+
+func (t *terminal) commandScrollBy(lines int, rows int) bool {
+	if !t.commandBlocksActive() {
+		return t.screen.Scroll(lines)
+	}
+	view := &t.commandView
+	layout := t.commandLayout(rows)
+	maxTop := max(0, layout.total-rows)
+	top := max(0, min(layout.top-lines, maxTop))
+	if top == layout.top {
+		return false
+	}
+	layout.top = top
+	view.follow = top >= maxTop
+	if !view.follow {
+		if source := retainedSourceIndex(t.screen.RetainedLines(), layout.hidden, top); source >= 0 {
+			view.anchor = t.screen.RetainedLogical(source)
+		}
+	}
+	view.generation++
+	view.layout.valid = false
+	return true
+}
+
+func (t *terminal) commandScrollToBottom() {
+	view := &t.commandView
+	if view.follow && view.anchor == 0 {
+		return
+	}
+	view.follow = true
+	view.anchor = 0
+	view.generation++
+	view.layout.valid = false
+}
+
+func (t *terminal) scrollToBottom() bool {
+	if t.commandBlocksActive() {
+		changed := !t.commandView.follow || t.presentedViewOffset() != 0
+		if changed {
+			t.commandScrollToBottom()
+		}
+		return changed
+	}
+	return t.screen.ScrollToBottom()
+}
+
+func (t *terminal) commandFoldID(block uint64) gfx.ID {
+	return tree.Sub(t.parts, tree.Name("command-fold")).At(int(block))
+}
+
+func (t *terminal) commandFoldTarget(id gfx.ID) uint64 {
+	block, ok := id.In(tree.Sub(t.parts, tree.Name("command-fold")))
+	if !ok || block <= 0 {
+		return 0
+	}
+	return uint64(block)
+}
+
+func (state *State) commandFoldAt(session *Session, x, y float32) uint64 {
+	t := session.term
+	if !t.commandBlocksActive() {
+		return 0
+	}
+	geometry := state.terminalWindowLayout(session.ID)
+	left, width := state.commandRail(t, geometry)
+	if x < left || x >= left+width || y < geometry.top {
+		return 0
+	}
+	row := int((y - geometry.top) / state.cellHeight)
+	if row < 0 || row >= geometry.rows {
+		return 0
+	}
+	item := t.presentedCommandRow(row)
+	if item.block != 0 && item.blockStart && item.foldable {
+		return item.block
+	}
+	return 0
+}
+
+func (state *State) toggleCommandBlock(session *Session, block uint64) bool {
+	_, rows := session.term.presentedSize()
+	if !session.term.toggleCommandBlock(block, rows) {
+		return false
+	}
+	return true
+}
+
+func (state *State) expandTerminalCommands(t *terminal) {
+	if t == nil || len(t.commandView.collapsed) == 0 {
+		return
+	}
+	clear(t.commandView.collapsed)
+	t.commandView.follow = true
+	t.commandView.anchor = 0
+	t.commandView.invalidate()
+}
+
+func (state *State) collapseAllTerminalCommands(t *terminal) {
+	if t == nil || !t.commandBlocksActive() {
+		return
+	}
+	view := &t.commandView
+	if view.collapsed == nil {
+		view.collapsed = make(map[uint64]bool)
+	}
+	changed := false
+	for _, block := range t.screen.CommandBlocks() {
+		if block.Finished && block.Foldable && !view.collapsed[block.ID] {
+			view.collapsed[block.ID] = true
+			changed = true
+		}
+	}
+	if changed {
+		view.invalidate()
+	}
+}
+
+func (state *State) paintTerminalCommandRail(canvas *gfx.Canvas, t *terminal, geometry terminalGeometry, rows int) {
+	if !t.commandBlocksActive() || state.cellHeight <= 0 {
+		return
+	}
+	layout := t.commandLayout(rows)
+	left, width := state.commandRail(t, geometry)
+	if width < 2 {
+		return
+	}
+	ink := withAlpha(state.termPal.termFG, 0.38)
+	active := withAlpha(state.termPal.termFG, 0.78)
+	for row := 0; row < len(layout.lines); row++ {
+		item := layout.lines[row]
+		if item.block == 0 || !item.blockStart || !item.foldable {
+			continue
+		}
+		y := geometry.top + float32(row)*state.cellHeight
+		button := gfx.Rect{X: left + 1, Y: y, Width: width - 2, Height: state.cellHeight}
+		id := t.commandFoldID(item.block)
+		color := ink
+		if canvas.Hovered() == id || canvas.Pressed() == id {
+			color = active
+			canvas.Fill(button, withAlpha(state.termPal.termFG, 0.09))
+		}
+		midX, midY := button.X+button.Width/2, button.Y+button.Height/2
+		half := min(float32(4), button.Width/3)
+		canvas.Fill(gfx.Rect{X: midX - half, Y: midY - 0.5, Width: half * 2, Height: 1}, color)
+		if item.folded {
+			canvas.Fill(gfx.Rect{X: midX - 0.5, Y: midY - half, Width: 1, Height: half * 2}, color)
+		}
+		canvas.HitWithOptions(id, button, state.messages.SettingsTerminalCommandBlocks, gfx.HitOptions{
+			Role: gfx.RoleButton, Expandable: true, Expanded: !item.folded,
+		})
+	}
+}
+
+func (t *terminal) toggleCommandBlock(block uint64, rows int) bool {
+	if !t.commandBlocksActive() || block == 0 {
+		return false
+	}
+	view := &t.commandView
+	layout := t.commandLayout(rows)
+	found := false
+	for _, item := range t.screen.CommandBlocks() {
+		if item.ID == block && item.Foldable {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return false
+	}
+	if view.collapsed == nil {
+		view.collapsed = make(map[uint64]bool)
+	}
+	if !view.collapsed[block] && layout.top > 0 {
+		if source := retainedSourceIndex(t.screen.RetainedLines(), layout.hidden, layout.top); source >= 0 {
+			view.anchor = t.screen.RetainedLogical(source)
+			view.follow = false
+		}
+	}
+	view.collapsed[block] = !view.collapsed[block]
+	view.invalidate()
+	return true
+}

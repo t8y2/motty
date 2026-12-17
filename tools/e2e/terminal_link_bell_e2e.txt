@@ -62,6 +62,9 @@ click "Settings"
 settle 600
 click "Terminal"
 settle 700
+# The page beside the hosts is narrow, so the strip shows the short names.
+click "Input"
+settle 500
 layout
 shot /tmp/terminal-link-setting.png
 click "Open links with a plain click"

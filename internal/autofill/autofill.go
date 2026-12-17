@@ -181,6 +181,15 @@ func (w *Watcher) Pending(now time.Duration) (wait time.Duration, pending bool) 
 // Skip drops pending output without looking at it.
 func (w *Watcher) Skip() { w.dirty = false }
 
+// Reset forgets the prompt state of a shell that ended. A new shell is a new
+// byte stream: what was typed into the old one and the prompts it answered say
+// nothing about the new one. The user's confirmations stay for the session.
+func (w *Watcher) Reset() {
+	w.dirty, w.quiet = false, 0
+	w.typed, w.taint, w.enters = w.typed[:0], false, 0
+	w.fired = w.fired[:0]
+}
+
 // HasInput reports unsubmitted user input, including input the remote may have
 // chosen not to echo, such as a manually typed password.
 func (w *Watcher) HasInput() bool { return len(w.typed) > 0 || w.taint }
@@ -276,6 +285,18 @@ func (w *Watcher) Fired(id, line string) {
 		}
 	}
 	w.fired = append(w.fired, entry)
+}
+
+// Forget drops what a rule last answered, so its next prompt is a new one.
+// It is for a new command line of that rule, not for another look at the
+// prompt the rule already answered.
+func (w *Watcher) Forget(id string) {
+	for index := range w.fired {
+		if w.fired[index].rule == id {
+			w.fired = append(w.fired[:index], w.fired[index+1:]...)
+			return
+		}
+	}
 }
 
 // Allowed reports whether the user has confirmed the rule in this session.

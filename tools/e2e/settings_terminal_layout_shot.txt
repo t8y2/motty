@@ -1,0 +1,28 @@
+# lang: zh-CN
+# Terminal › Behavior holds what a tab does and how it is numbered beside its
+# name, and Completion & automation the password hint beside the autofill
+# rules. Run:
+#   python3 tools/headless_drive.py --build "$(mktemp -d)" tools/e2e/settings_terminal_layout_shot.txt
+resize 1280 800
+click "本地终端"
+settle 800
+click id:shell/window-settings
+settle 800
+click "终端"
+settle 600
+click "行为"
+settle 600
+expect text "双击标签页"
+expect text "编号快捷键"
+shot /tmp/settings-terminal-behavior.png
+click "补全与自动化"
+settle 600
+scroll 900 500 0 900
+settle 600
+expect text "密码提示辅助"
+shot /tmp/settings-terminal-assist.png
+click "通用"
+settle 600
+expect no-text "双击标签页"
+shot /tmp/settings-terminal-general.png
+layout
