@@ -2637,6 +2637,8 @@ var traditionalTools = ToolsMessages{
 
 	CloseWindowConfirmRow: "關閉應用程式視窗前確認",
 
+	CopyCredentialConfirmRow: "複製密碼前確認",
+
 	NotifyRow:         "桌面通知",
 	NotifyDescription: "終端機裡的程式請求通知時（OSC 9、777、99），顯示系統通知。",
 

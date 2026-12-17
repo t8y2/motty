@@ -2637,6 +2637,8 @@ var chineseTools = ToolsMessages{
 
 	CloseWindowConfirmRow: "关闭应用窗口前确认",
 
+	CopyCredentialConfirmRow: "复制密码前确认",
+
 	NotifyRow:         "桌面通知",
 	NotifyDescription: "终端里的程序请求通知时（OSC 9、777、99），显示系统通知。",
 

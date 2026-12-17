@@ -2640,6 +2640,8 @@ var englishTools = ToolsMessages{
 
 	CloseWindowConfirmRow: "Confirm before closing the app window",
 
+	CopyCredentialConfirmRow: "Confirm before copying a password",
+
 	ProxyRow:                    "Outbound proxy",
 	ProxyConfigure:              "Configure",
 	ProxyDescriptionNone:        "Connect directly. A SOCKS5 or HTTP proxy can carry the first connection of every session.",

@@ -360,6 +360,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsTerminal, m.SettingsSecConfirm, m.SettingsSecConfirm, "")
 	row(settingsTerminal, tools.CloseConfirmRow, "")
 	row(settingsTerminal, tools.CloseWindowConfirmRow, "")
+	row(settingsTerminal, tools.CopyCredentialConfirmRow, "")
 	group(settingsTerminal, m.SettingsSecLocal, m.SettingsSecLocal, "")
 	if localShellSettingVisible() {
 		row(settingsTerminal, m.SettingsLocalShell, m.SettingsLocalShellDescription)

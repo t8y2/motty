@@ -868,6 +868,7 @@ func (state *State) paintTerminalBehaviorTab(page *settingsPage) {
 	page.group(messages.SettingsSecConfirm, func() {
 		page.toggleRow(state.messages.Tools.CloseConfirmRow, "", !state.closeConfirmOff, hitSettingsCloseConfirmToggle)
 		page.toggleRow(state.messages.Tools.CloseWindowConfirmRow, "", !state.closeWindowConfirmOff, hitSettingsCloseWindowConfirmToggle)
+		page.toggleRow(state.messages.Tools.CopyCredentialConfirmRow, "", !state.copyCredentialConfirmOff, hitSettingsCopyCredentialConfirmToggle)
 	})
 	page.group(messages.SettingsSecLocal, func() {
 		state.paintLocalShellSetting(page)
