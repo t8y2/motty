@@ -37,9 +37,14 @@ func (t *Terminal) DecorateLogical(logical uint64, expected string, from, to int
 			return false
 		}
 	}
-	position, changed := 0, false
+	position, changed, histGrew := 0, false, false
 	for index := first; index < t.bufferLineCount(); index++ {
 		line := t.bufferLine(index)
+		inHistory := index < t.histCount
+		beforeBytes := 0
+		if inHistory {
+			beforeBytes = lineHistoryBytes(line)
+		}
 		end := min(line.used, len(line.cells), t.cols)
 		marked := 0
 		if len(line.marks) > 0 {
@@ -51,6 +56,18 @@ func (t *Terminal) DecorateLogical(logical uint64, expected string, from, to int
 		columns := end
 		if decoration.WholeLine {
 			columns = t.cols
+			if len(line.cells) < columns {
+				if cap(line.cells) >= columns {
+					old := len(line.cells)
+					line.cells = line.cells[:columns]
+					clear(line.cells[old:])
+				} else {
+					cells := make([]Cell, columns)
+					copy(cells, line.cells)
+					line.cells = cells
+				}
+				line.fitHyperlinks(columns)
+			}
 			line.span(0, columns)
 		}
 		mark := 0
@@ -99,9 +116,20 @@ func (t *Terminal) DecorateLogical(logical uint64, expected string, from, to int
 			line.version++
 			changed = true
 		}
+		if inHistory {
+			if delta := lineHistoryBytes(line) - beforeBytes; delta != 0 {
+				t.histBytes += delta
+				if delta > 0 {
+					histGrew = true
+				}
+			}
+		}
 		if !line.wrapped {
 			break
 		}
+	}
+	if histGrew {
+		t.trimHistory()
 	}
 	if changed {
 		t.version++
