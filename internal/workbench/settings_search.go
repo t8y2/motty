@@ -132,6 +132,8 @@ type settingsUI struct {
 	// aboutCopied says the About page's build facts have been put on the
 	// clipboard in this visit, so its button says so.
 	aboutCopied bool
+	// demo is the row demo that is open, if one is.
+	demo settingsDemoUI
 	// aboutSelection is what the user selected of the build's facts, to copy it.
 	aboutSelection ui.TextSelectionState
 
@@ -585,7 +587,7 @@ func (state *State) previewSettingsResult(index int) {
 	previous := state.settingsScroll
 	if state.settingsCategory != entry.category || state.settingsSubTab() != entry.tab {
 		state.selectSettingsCategory(entry.category)
-		state.showSettingsTab(entry.tab)
+		state.previewSettingsTab(entry.tab)
 		state.settingsScroll = previous
 	}
 	view.jump = entry.anchor
@@ -610,7 +612,13 @@ func (state *State) openSettingsResult() {
 	entry := view.results[index]
 	state.clearSettingsSearch()
 	state.selectSettingsCategory(entry.category)
-	state.showSettingsTab(entry.tab)
+	state.selectSettingsTab(entry.tab)
+	// A setting with a demo opens with it playing: what the search found is
+	// shown, not only named. Any other result closes the demo that was open.
+	state.closeSettingsDemo()
+	if demo := state.settingsDemoFor(entry.anchor); demo != settingsDemoNone {
+		state.openSettingsDemo(demo)
+	}
 	view.jump = entry.anchor
 	view.locate = entry.anchor
 	view.locateSticky = false

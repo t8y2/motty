@@ -475,6 +475,7 @@ func (state *State) paintSchemePicks(page *settingsPage) {
 // openSchemeBrowser resets the search and opens the complete collection.
 func (state *State) openSchemeBrowser() {
 	state.schemeBrowserOpen = true
+	state.closeSettingsDemo()
 	state.schemeFilter = *text.NewEditor("")
 	state.scheme.filter = ""
 	state.scheme.category = schemeFilterAll

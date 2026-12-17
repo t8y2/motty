@@ -219,6 +219,7 @@ var EnglishMessages = Messages{
 		SendFailed: "The terminal could not queue this input. Nothing was sent; you can retry your choice or cancel.", LocaleDismiss: "Hide this warning for this session", LocaleCanceled: "Session repair canceled; the shell environment is unchanged.",
 	},
 
+	SettingsDemos: englishSettingsDemos,
 	PasteReview: PasteReviewMessages{
 		Title: "Multi-line paste", SummaryFmt: "%d lines · %d characters", EditorLabel: "Paste preview",
 		HintFmt:             "Paste sends the text as the program expects it. Send line by line submits every line with Enter, %d ms apart.",

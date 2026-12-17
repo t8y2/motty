@@ -1105,6 +1105,9 @@ func (state *State) setActiveSection(section uint8) {
 	if state.activeSection == sectionSFTP && section != sectionSFTP {
 		state.leaveSFTPSection()
 	}
+	if state.activeSection == sectionSettings && section != sectionSettings {
+		state.closeSettingsDemo()
+	}
 	returning := section == sectionTerminal && state.activeSection != sectionTerminal
 	state.activeSection = section
 	state.activeSectionEpoch++

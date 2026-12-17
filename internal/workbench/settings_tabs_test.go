@@ -131,6 +131,47 @@ func TestSettingsSubPageIsChosenByItsTabAndRemembered(t *testing.T) {
 	}
 }
 
+// Walking search results across sub-pages previews them without saving the
+// previewed sub-page as the last choice; choosing a result saves it.
+func TestSettingsSearchPreviewKeepsTheSavedSubPage(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	state.setLanguage(i18n.English)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	state.selectSettingsTab(settingsTabTerminalDisplay)
+	size := gfx.Size{Width: 1280, Height: 800}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	typeInto(state, hitSettingsSearch, state.messages.Tools.TabTitleRow)
+	canvas.Reset()
+	state.Paint(&canvas, size)
+	index := -1
+	for i := 0; i < state.settings.count; i++ {
+		if state.settings.results[i].tab == settingsTabTerminalBehavior {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		t.Fatalf("search found no Terminal Behavior row among %d results", state.settings.count)
+	}
+	state.previewSettingsResult(index)
+	if got := state.settingsSubTab(); got != settingsTabTerminalBehavior {
+		t.Fatalf("preview shows sub-page %v, want Behavior", got)
+	}
+	if got := state.savedSettingsTabs()["terminal"]; got != "" {
+		t.Fatalf("preview saved Terminal sub-page %q, want the default", got)
+	}
+	if _, ok := state.settingsSubTabsSaved[settingsTerminal]; ok {
+		t.Fatal("preview wrote the saved sub-page map")
+	}
+	state.openSettingsResult()
+	if got := state.savedSettingsTabs()["terminal"]; got != "behavior" {
+		t.Fatalf("opening the result saved Terminal sub-page %q, want behavior", got)
+	}
+}
+
 // TestSettingsRestoreDefaultsResetsTheSubPageShown changes an option on two
 // Terminal sub-pages and restores the defaults on one: only its option goes
 // back.
