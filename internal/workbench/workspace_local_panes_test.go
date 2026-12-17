@@ -107,7 +107,7 @@ func TestWorkspaceSaveRequiresReusableTab(t *testing.T) {
 		t.Fatal("offered to save an empty pane")
 	}
 	session := state.bindWorkspaceSession(tab, panes[0], state.hosts[0], "")
-	for _, host := range []Host{{Address: "unsaved.example.com"}, {CatalogID: "gone"}, {Protocol: protocolRDP, CatalogID: state.hosts[0].CatalogID}} {
+	for _, host := range []Host{{Address: "unsaved.example.com"}, {ID: state.hosts[0].ID, CatalogID: "gone"}, {ID: state.hosts[0].ID, Protocol: protocolRDP, CatalogID: state.hosts[0].CatalogID}} {
 		session.host = host
 		state.openWorkspaceSave(tab)
 		if state.modal != modalNone {
@@ -159,6 +159,11 @@ func TestWorkspaceSaveRejectsTypedTargetMatchingCatalogID(t *testing.T) {
 	}
 	if state.canSaveWorkspace(state.deck.ActiveWorkspace()) {
 		t.Fatal("template would reopen the moved host instead of the typed target")
+	}
+	// Attaching the tab to another window remaps HostID by catalog ID.
+	session.HostID = changed.ID
+	if state.canSaveWorkspace(state.deck.ActiveWorkspace()) {
+		t.Fatal("moving a typed tab to another window made it reusable")
 	}
 }
 

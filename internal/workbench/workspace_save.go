@@ -168,7 +168,9 @@ func (state *State) workspaceSaveComposition(workspace layoutcore.WorkspaceID) (
 		if !ok {
 			return nil, nil, ErrWorkspaceSaveMissingSession
 		}
-		if session.containerCommand != "" {
+		// Moving a typed connection between windows can remap HostID
+		// by catalog ID. The original host still identifies a typed target.
+		if session.host.ID == 0 || session.containerCommand != "" {
 			return nil, nil, ErrWorkspaceSaveMissingHost
 		}
 		hostID := session.savedCatalogID()
