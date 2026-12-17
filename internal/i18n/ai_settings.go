@@ -368,6 +368,9 @@ type AISettingsMessages struct {
 	AgentHostsSearchHint     string
 	AgentConfig              string
 	AgentConfigDesc          string
+	AgentCommandPath         string
+	AgentCommandPathDesc     string
+	AgentCommandPathAuto     string
 	AgentActivity            string
 	AgentActivityNone        string
 	AgentActivityDesc        string
