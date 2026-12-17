@@ -67,6 +67,30 @@ func TestPaneTitleRightClickTargetsItsConnection(t *testing.T) {
 	}
 }
 
+// The keyboard follows the pane the title named: the bar is not focusable, so
+// the press has to hand the keys to that pane's terminal, where they stay once
+// the menu is dismissed.
+func TestPaneTitleRightClickMovesTheKeyboardToItsConnection(t *testing.T) {
+	state := threeVisiblePaneState(t)
+	background := &state.sessions[0]
+	previous, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || previous.ID == background.ID {
+		t.Fatal("the first pane should be in the background")
+	}
+	result := pressPaneBar(t, state, background.ID, gfx.PointerButtonSecondary, 1)
+	want := state.paneIdentity(background, state.paneGroundFocus(background))
+	if want.IsZero() || result.Focus != want {
+		t.Fatalf("right click focused %v, want the terminal of session %d (%v)", result.Focus, background.ID, want)
+	}
+	state.Key(gfx.KeyEvent{Key: gfx.KeyEscape, Target: result.Focus})
+	if state.terminalMenu.open {
+		t.Fatal("Escape did not close the menu")
+	}
+	if typed := state.terminalPageSession(result.Focus); typed == nil || typed.ID != background.ID || state.activeSessionID != background.ID {
+		t.Fatalf("keys after the menu reach session %v, active %d, want %d", typed, state.activeSessionID, background.ID)
+	}
+}
+
 func TestPaneTitleReconnectAsksForALiveConnection(t *testing.T) {
 	state := threeVisiblePaneState(t)
 	background := &state.sessions[0]
@@ -115,6 +139,9 @@ func TestWorkspacePaneTabRightClickTargetsItsConnection(t *testing.T) {
 	result := pressAt(t, state, canvas, tab.Bounds.X+tab.Bounds.Width/2, tab.Bounds.Y+tab.Bounds.Height/2, gfx.PointerButtonSecondary, 1)
 	if !result.Handled || !state.terminalMenu.open || state.terminalMenu.session != second.ID || state.activeSessionID != second.ID {
 		t.Fatalf("pane tab menu=%+v, active=%d, want %d", state.terminalMenu, state.activeSessionID, second.ID)
+	}
+	if typed := state.terminalPageSession(result.Focus); typed == nil || typed.ID != second.ID {
+		t.Fatalf("pane tab focused %v, want the terminal of session %d", result.Focus, second.ID)
 	}
 }
 
@@ -171,6 +198,9 @@ func TestMaximizedPaneTabRightClickTargetsItsConnection(t *testing.T) {
 	result := pressHit(t, state, hitWorkspaceFocusTab.At(int(pane.ID)), gfx.PointerButtonSecondary)
 	if !result.Handled || !state.terminalMenu.open || state.terminalMenu.session != background || state.activeSessionID != background {
 		t.Fatalf("maximized tab menu=%+v, active=%d, want %d", state.terminalMenu, state.activeSessionID, background)
+	}
+	if typed := state.terminalPageSession(result.Focus); typed == nil || typed.ID != background {
+		t.Fatalf("maximized tab focused %v, want the terminal of session %d", result.Focus, background)
 	}
 }
 

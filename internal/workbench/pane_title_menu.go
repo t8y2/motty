@@ -47,7 +47,16 @@ func (state *State) paneTitleMenuPointer(event gfx.PointerEvent) (gfx.EventResul
 		state.save()
 	}
 	state.openTerminalMenu(session)
-	return gfx.EventResult{Handled: true, Repaint: true}, true
+	// The keyboard goes with the pane, as a press on its ground takes it: the
+	// title is not focusable, so without this the keys would stay with the pane
+	// that had them, behind the menu and after it closes.
+	result := gfx.EventResult{Handled: true, Repaint: true}
+	if target := state.paneGroundFocus(session); target.IsZero() {
+		result.Blur = true
+	} else {
+		result.Focus = state.paneIdentity(session, target)
+	}
+	return result, true
 }
 
 // workspacePaneTabUnder finds the pane a tab of a tabbed workspace shows when
