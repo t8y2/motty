@@ -15,7 +15,11 @@ click "Settings"
 settle 300
 click "Terminal"
 settle 300
-scroll 800 500 0 2100
+# The strip shows the short names at this width.
+click "Completion"
+settle 400
+# The rules are edited in the rule manager the group opens.
+click "id:rule-manager/highlight-manage"
 settle 400
 
 # A rule with a color of its own: the picker sits beside the six named
@@ -40,9 +44,8 @@ settle 500
 expect layout clean
 shot /tmp/motty-highlight-custom-color-rule.png
 
-# The rule manager keeps the HEX color, and the terminal paints the word in it.
-click "Manage rules"
-settle 400
+# The rule manager the rule was added in keeps the HEX color, and the
+# terminal paints the word in it.
 waitfor "#50fa7b" 2000
 expect layout clean
 shot /tmp/motty-highlight-custom-color-manager.png

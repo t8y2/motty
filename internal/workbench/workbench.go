@@ -1190,11 +1190,16 @@ type State struct {
 	settingsScroll, settingsContent float32
 	// settingsCategory is the category of settings shown.
 	settingsCategory settingsCategory
-	settings         settingsUI
-	toolbars         toolbarPreferences
-	toolbarEditor    toolbarSettingsUI
-	toolbarDock      toolbarDockUI
-	sftpColumnEditor sftpColumnSettingsUI
+	// settingsSubTabs is the sub-page this window shows in each category that
+	// has them; settingsSubTabsSaved is what the store holds, with the other
+	// windows' choices read back, and what a save writes.
+	settingsSubTabs      map[settingsCategory]settingsTab
+	settingsSubTabsSaved map[settingsCategory]settingsTab
+	settings             settingsUI
+	toolbars             toolbarPreferences
+	toolbarEditor        toolbarSettingsUI
+	toolbarDock          toolbarDockUI
+	sftpColumnEditor     sftpColumnSettingsUI
 
 	// contextRect is where the last paint put the side panel (empty when there
 	// was none), so wheel events can tell which view they are over. The panel is

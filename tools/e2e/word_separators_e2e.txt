@@ -1,7 +1,8 @@
 # lang: zh-CN
 click "设置"
 click "终端"
-scroll 950 520 0 700
+settle 300
+click "输入与剪贴板"
 settle 300
 expect text "单词分隔符"
 click "单词分隔符"
