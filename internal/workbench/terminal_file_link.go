@@ -62,7 +62,11 @@ func fileLinkTarget(session *Session, target string) (string, bool) {
 // as one: an absolute path, or a file name, which is taken to be in the folder
 // the shell last reported.
 func underlinedFileTarget(session *Session, position term.Position) (string, bool) {
-	text := session.term.screen.UnderlinedTextAt(position)
+	return underlinedFileTargetAt(session, session.term.displayPoint(position))
+}
+
+func underlinedFileTargetAt(session *Session, point term.Point) (string, bool) {
+	text := session.term.screen.UnderlinedTextAtPoint(point)
 	if text == "" || strings.Contains(text, "://") || strings.ContainsAny(text, "\t\n") {
 		return "", false
 	}

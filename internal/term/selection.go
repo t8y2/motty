@@ -435,7 +435,12 @@ func selectedCellWidth(cells []Cell, column int) int {
 // blank cell. The run follows soft wraps, so a wrapped path is taken whole, and
 // it reaches into the scrollback where the first rows of that line went.
 func (t *Terminal) TokenAt(position Position) string {
-	point := t.PointAt(t.clampPosition(position))
+	return t.TokenAtPoint(t.PointAt(t.clampPosition(position)))
+}
+
+// TokenAtPoint is TokenAt for a point of the retained buffer, independent of
+// which raw view row happens to show it (for example a row exposed by a fold).
+func (t *Terminal) TokenAtPoint(point Point) string {
 	if t.tokenBlank(point) {
 		return ""
 	}
@@ -555,56 +560,63 @@ const maxUnderlinedRun = 1024
 // follows soft wraps onto the rows before and after. It is empty when the cell
 // is not underlined.
 func (t *Terminal) UnderlinedTextAt(position Position) string {
-	position = t.clampPosition(position)
-	rows := make(map[int][]Cell, 3)
-	cells := func(row int) []Cell {
-		found, ok := rows[row]
+	return t.UnderlinedTextAtPoint(t.PointAt(t.clampPosition(position)))
+}
+
+// UnderlinedTextAtPoint is UnderlinedTextAt for a retained-buffer point, so a
+// folded row resolves the text painted there rather than another raw view row.
+func (t *Terminal) UnderlinedTextAtPoint(point Point) string {
+	base, count := t.lineBase(), uint64(t.bufferLineCount())
+	if count == 0 {
+		return ""
+	}
+	point = t.clampPoint(point, base, count)
+	rows := make(map[uint64][]Cell, 3)
+	cells := func(line uint64) []Cell {
+		found, ok := rows[line]
 		if !ok {
-			found = t.Row(row).Cells
-			rows[row] = found
+			found = t.tokenRow(line).Cells
+			rows[line] = found
 		}
 		return found
 	}
-	start := cells(position.Row)
-	if position.Column >= len(start) {
+	start := cells(point.Line)
+	if point.Column >= len(start) {
 		return ""
 	}
-	mark := start[position.Column]
-	if mark.Attr&WideTail != 0 && position.Column > 0 {
-		mark = start[position.Column-1]
+	mark := start[point.Column]
+	if mark.Attr&WideTail != 0 && point.Column > 0 {
+		mark = start[point.Column-1]
 	}
 	if mark.Attr&Underline == 0 || mark.R == 0 {
 		return ""
 	}
-	// A wide character's tail holds no character of its own and goes with it.
-	same := func(at Position) bool {
-		row := cells(at.Row)
+	same := func(at Point) bool {
+		row := cells(at.Line)
 		if at.Column < 0 || at.Column >= len(row) {
 			return false
 		}
 		cell := row[at.Column]
 		return cell.Attr&WideTail != 0 || cell.R != 0 && cell.Attr&Underline != 0 && cell.FG == mark.FG
 	}
-	// A row that wraps early, before a wide character that did not fit, ends
-	// in blank cells; the run goes on after its last character.
-	lastCell := func(row int) int {
-		line := cells(row)
-		for column := min(len(line), t.cols) - 1; column >= 0; column-- {
-			if line[column].R != 0 || line[column].Attr&WideTail != 0 {
+	lastCell := func(line uint64) int {
+		row := cells(line)
+		for column := min(len(row), t.cols) - 1; column >= 0; column-- {
+			if row[column].R != 0 || row[column].Attr&WideTail != 0 {
 				return column
 			}
 		}
 		return -1
 	}
-	wraps := func(row int) bool { return t.Row(row).Wrapped }
-	first, last := position, position
+	wraps := func(line uint64) bool { return t.tokenRow(line).Wrapped }
+	first, last := point, point
 	for steps := 0; steps < maxUnderlinedRun; steps++ {
-		previous := Position{Row: first.Row, Column: first.Column - 1}
+		previous := Point{Line: first.Line, Column: first.Column - 1}
 		if previous.Column < 0 {
-			if previous.Row == 0 || !wraps(previous.Row-1) {
+			if previous.Line == base || !wraps(previous.Line-1) {
 				break
 			}
-			previous = Position{Row: previous.Row - 1, Column: lastCell(previous.Row - 1)}
+			previous = Point{Line: previous.Line - 1, Column: lastCell(previous.Line - 1)}
 		}
 		if !same(previous) {
 			break
@@ -612,36 +624,33 @@ func (t *Terminal) UnderlinedTextAt(position Position) string {
 		first = previous
 	}
 	for steps := 0; steps < maxUnderlinedRun; steps++ {
-		next := Position{Row: last.Row, Column: last.Column + 1}
-		if next.Column >= t.cols || next.Column > lastCell(last.Row) && wraps(last.Row) {
-			if next.Row+1 >= t.rows || !wraps(last.Row) {
+		next := Point{Line: last.Line, Column: last.Column + 1}
+		if next.Column >= t.cols || next.Column > lastCell(last.Line) && wraps(last.Line) {
+			if next.Line+1 >= base+count || !wraps(last.Line) {
 				break
 			}
-			next = Position{Row: next.Row + 1, Column: 0}
+			next = Point{Line: next.Line + 1, Column: 0}
 		}
 		if !same(next) {
 			break
 		}
 		last = next
 	}
-	// The text is read from the cells rather than as a selection would copy it,
-	// which drops the blanks at the end of a wrapped row: a space where the row
-	// wrapped is still part of a name.
 	var text strings.Builder
-	for row := first.Row; row <= last.Row; row++ {
-		from, to := 0, lastCell(row)
-		if row == first.Row {
+	for line := first.Line; line <= last.Line; line++ {
+		from, to := 0, lastCell(line)
+		if line == first.Line {
 			from = first.Column
 		}
-		if row == last.Row {
+		if line == last.Line {
 			to = last.Column
 		}
-		marks := t.Row(row).Marks
-		for column, line := from, cells(row); column <= to && column < len(line); column++ {
-			if cell := line[column]; cell.Attr&WideTail == 0 && cell.R != 0 {
+		row := t.tokenRow(line)
+		for column, cellLine := from, cells(line); column <= to && column < len(cellLine); column++ {
+			if cell := cellLine[column]; cell.Attr&WideTail == 0 && cell.R != 0 {
 				text.WriteRune(cell.R)
 			}
-			for _, mark := range marks {
+			for _, mark := range row.Marks {
 				if int(mark.Col) == column {
 					text.WriteRune(mark.R)
 				}

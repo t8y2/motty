@@ -993,27 +993,30 @@ func TestTheToolbarFollowsTheNextBlockWhenThePreviousOneIsFolded(t *testing.T) {
 	}
 }
 
-func TestASingleOutputLineWithoutANewlineCanFold(t *testing.T) {
+func TestASingleOutputLineWithoutANewlineKeepsPromptAndInput(t *testing.T) {
 	state, _, _, shell := liveSession(t)
 	session := &state.sessions[0]
 	startBlockPrompt(state, shell, session)
-	shell.say("printf data\r\n")
+	shell.say("printf xyzzy\r\n")
 	state.Wake()
 	sayMarkers(state, shell, session, blockMarker(session, "C"))
 	shell.say("xyzzy")
 	state.Wake()
 	sayMarkers(state, shell, session, blockMarker(session, "D;0"))
+	startBlockPrompt(state, shell, session)
+	shell.say("ls")
+	state.Wake()
+
 	block := &session.term.blocks[0]
-	if blockFoldLines(block) != 1 {
-		t.Fatalf("foldable lines = %d, want 1", blockFoldLines(block))
+	if got := blockFoldLines(block); got != 0 {
+		t.Fatalf("foldable lines = %d, want 0 for output sharing the prompt row", got)
 	}
-	setBlockCollapsedForTest(block, session.term, true)
+	if state.toggleBlock(session, block) || block.collapsed {
+		t.Fatal("the prompt-sharing output row was folded away")
+	}
 	_, texts := paintedTexts(state)
-	if contains(texts, "xyzzy") {
-		t.Fatalf("the single output line is still painted:\n%v", texts)
-	}
-	if !contains(texts, state.messages.Blocks.HiddenOneLine) {
-		t.Fatalf("the singular fold summary is missing:\n%v", texts)
+	if !contains(texts, "xyzzy") || !contains(texts, "ls") {
+		t.Fatalf("the output or prompt input was hidden:\n%v", texts)
 	}
 }
 

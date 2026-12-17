@@ -33,6 +33,11 @@ func blockFoldLines(block *commandBlock) uint64 {
 	if block.status == blockRunning || !block.exec.ok || !block.end.ok {
 		return 0
 	}
+	if block.end.column > 0 && block.end.line == block.exec.line {
+		// The only output row also carries the next prompt and any input typed
+		// there; replacing it with a fold summary would hide both.
+		return 0
+	}
 	lines := uint64(0)
 	if block.end.line >= block.exec.line {
 		lines = block.end.line - block.exec.line
@@ -50,6 +55,9 @@ func blockFoldLines(block *commandBlock) uint64 {
 // cannot remove the fold button while the block itself is still foldable.
 func (t *terminal) foldLinesAt(index int, block *commandBlock) uint64 {
 	if block == nil || block.status == blockRunning || !block.exec.ok {
+		return 0
+	}
+	if block.end.ok && block.end.column > 0 && block.end.line == block.exec.line {
 		return 0
 	}
 	_, stop, ok := t.blockRange(index, block)
@@ -139,6 +147,10 @@ func (t *terminal) ensureFolds() {
 		}
 		summary := t.blockFoldSummaryLine(block, base)
 		_, foldEnd, foldOK := t.blockRange(index, block)
+		if block.end.ok && block.end.column > 0 && foldEnd > block.end.line {
+			// The last output row carries the next prompt and the user's input.
+			foldEnd = block.end.line
+		}
 		if !foldOK || foldEnd <= summary {
 			continue
 		}

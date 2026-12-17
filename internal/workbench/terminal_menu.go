@@ -130,12 +130,13 @@ func (state *State) offerActionsAt(session *Session, position term.Position) {
 	if !session.isLocal() {
 		user = session.host.User
 	}
-	token := session.term.screen.TokenAt(position)
+	point := session.term.displayPoint(position)
+	token := session.term.screen.TokenAtPoint(point)
 	found := classifyToken(token, user)
 	if link, ok := session.term.screen.LinksAt(terminalLinkPosition(session.term, position)); ok {
 		// A link says what it points at; plain text is read for what it looks like.
 		found = state.linkActions(session, link.Target)
-	} else if name, ok := underlinedFileTarget(session, position); ok {
+	} else if name, ok := underlinedFileTargetAt(session, point); ok {
 		found = state.fileActions(name, true)
 	} else if session.isLocal() && session.wslDistro() == "" && !offersPlace(found) {
 		// A path in a local terminal is an entry of this computer, so the
@@ -379,20 +380,20 @@ func (state *State) declareTerminalMenu() {
 			sub.RowHeight(contextMenuRow)
 			sub.Item(state.blockStatusText(block)).Icon(icon(blockStatusIcon(block.status))).Disabled(true)
 			if sub.Item(messages.Blocks.CopyCommand).Icon(icon(iconTerminal)).Disabled(!session.term.blockTextAvailable(block, blockCopyCommand)).Clicked() {
-				c.After(func() { state.copyTerminalBlock(session, hitTerminalMenuBlockCommand) })
+				ui.After(func() { state.copyTerminalBlock(session, hitTerminalMenuBlockCommand) })
 			}
 			if sub.Item(messages.Blocks.CopyOutput).Icon(icon(iconCopy)).Disabled(!session.term.blockTextAvailable(block, blockCopyOutput)).Clicked() {
-				c.After(func() { state.copyTerminalBlock(session, hitTerminalMenuBlockOutput) })
+				ui.After(func() { state.copyTerminalBlock(session, hitTerminalMenuBlockOutput) })
 			}
 			if sub.Item(messages.Blocks.CopyBlock).Icon(icon(iconSelectAll)).Disabled(!session.term.blockTextAvailable(block, blockCopyAll)).Clicked() {
-				c.After(func() { state.copyTerminalBlock(session, hitTerminalMenuBlockAll) })
+				ui.After(func() { state.copyTerminalBlock(session, hitTerminalMenuBlockAll) })
 			}
 			foldLabel, foldIcon := messages.Blocks.Collapse, icon(iconChevronRight)
 			if block.collapsed {
 				foldLabel, foldIcon = messages.Blocks.Expand, icon(iconChevronDown)
 			}
 			if sub.Item(foldLabel).Icon(foldIcon).Disabled(session.term.foldLines(block) == 0).Clicked() {
-				c.After(func() { state.toggleTerminalMenuBlock(session) })
+				ui.After(func() { state.toggleTerminalMenuBlock(session) })
 			}
 		})
 	}
