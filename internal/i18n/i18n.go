@@ -853,6 +853,7 @@ type Messages struct {
 	LabelThemeToLight     string
 	LabelThemeToDark      string
 	LabelNewTab           string
+	LabelCombinedTab      string
 	NewTabConnectTo       string
 	NewTabQuickConnectFmt string
 	MenuCloseOtherTabs    string

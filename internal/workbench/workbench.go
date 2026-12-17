@@ -2949,6 +2949,9 @@ func (state *State) closeSession(id uint32) {
 		} else if remaining < 2 {
 			state.setTabBroadcast(workspaceID, false)
 		}
+		if remaining > 0 {
+			state.syncWorkspaceAutoTitle(workspaceID)
+		}
 	}
 	// Delete rather than truncating an append: the vacated slot must not keep
 	// the closed session's terminal and scrollback reachable.
@@ -3019,6 +3022,9 @@ func (state *State) closeEmptyPane(paneID layoutcore.PaneID) {
 	remaining := len(state.deck.Panes(workspaceID, nil))
 	if remaining < 2 {
 		state.setTabBroadcast(workspaceID, false)
+	}
+	if remaining > 0 {
+		state.syncWorkspaceAutoTitle(workspaceID)
 	}
 	state.syncActiveSession()
 	state.refreshWorkspaceViews()
@@ -4621,6 +4627,7 @@ func (state *State) bindSessionToPane(workspaceID layoutcore.WorkspaceID, paneID
 		return nil
 	}
 	state.nextSessionID++
+	state.syncWorkspaceAutoTitle(workspaceID)
 	state.initializeSFTPPanel(workspaceID, false)
 	return session
 }

@@ -163,3 +163,43 @@ func (state *State) tabSession(workspace layoutcore.WorkspaceInfo) *Session {
 	session, _ := state.sessionByIDPointer(uint32(pane.SessionID))
 	return session
 }
+
+// syncWorkspaceAutoTitle keeps an unmanaged tab's title and Named flag in sync
+// with its pane count:
+//   - managed workspace templates keep their template name;
+//   - multi-pane tabs without an explicit container name default to LabelCombinedTab;
+//   - single-pane tabs follow their remaining session's title and customTitle flag
+//     (or LabelNewTab when the pane is empty).
+func (state *State) syncWorkspaceAutoTitle(workspaceID layoutcore.WorkspaceID) {
+	if workspaceID == 0 || state.workspaceManaged(workspaceID) {
+		return
+	}
+	panes := state.deck.Panes(workspaceID, nil)
+	switch len(panes) {
+	case 0:
+		return
+	case 1:
+		title := state.messages.LabelNewTab
+		named := false
+		if panes[0].SessionID != 0 {
+			if session, ok := state.sessionByIDPointer(uint32(panes[0].SessionID)); ok && session.Title != "" {
+				title = session.Title
+				named = session.customTitle
+			}
+		}
+		_ = state.deck.Rename(workspaceID, title)
+		_ = state.deck.SetNamed(workspaceID, named)
+	default:
+		if state.deck.Named(workspaceID) {
+			return
+		}
+		_ = state.deck.Rename(workspaceID, state.messages.LabelCombinedTab)
+	}
+}
+
+// syncAllWorkspaceAutoTitles refreshes automatic titles for unmanaged tabs after a language change.
+func (state *State) syncAllWorkspaceAutoTitles() {
+	for _, workspace := range state.deck.Workspaces(nil) {
+		state.syncWorkspaceAutoTitle(workspace.ID)
+	}
+}

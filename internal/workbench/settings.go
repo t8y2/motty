@@ -713,6 +713,8 @@ func (state *State) applyLanguage() {
 		w.invalidate()
 	}
 	state.describeTerminalFinds()
+	state.syncAllWorkspaceAutoTitles()
+	state.rebuildTabOptions()
 	if state.modal == modalCommandPalette {
 		state.rebuildCommandPalette()
 	}
