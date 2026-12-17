@@ -17,6 +17,7 @@ var settingsManageHits = tree.Feature("settings-manage")
 
 var (
 	hitSettingsProxyProfilesManage = tree.ID(settingsHits, "proxy-profiles-manage")
+	hitSettingsShellProfilesManage = tree.ID(settingsHits, "shell-profiles-manage")
 	hitSettingsHostTagsManage      = tree.ID(settingsHits, "host-tags-manage")
 	hitSettingsManageClose         = tree.ID(settingsManageHits, "close")
 	hitSettingsManageDone          = tree.ID(settingsManageHits, "done")
@@ -28,6 +29,7 @@ type settingsManageList int
 const (
 	settingsManageNone settingsManageList = iota
 	settingsManageProxyProfiles
+	settingsManageShellProfiles
 	settingsManageHostTags
 )
 
@@ -80,6 +82,8 @@ func (state *State) clickSettingsManage(id gfx.ID) {
 	switch manage.list {
 	case settingsManageProxyProfiles:
 		handled = state.clickProxyProfileSettings(id)
+	case settingsManageShellProfiles:
+		handled = state.clickShellProfileSettings(id)
 	case settingsManageHostTags:
 		handled = state.clickHostTagSettings(id)
 	}
@@ -111,6 +115,8 @@ func (state *State) declareSettingsManage() {
 	switch manage.list {
 	case settingsManageProxyProfiles:
 		title, count = state.messages.ProxyProfiles.Group, len(state.proxyProfiles)
+	case settingsManageShellProfiles:
+		title, count = state.messages.ShellProfiles.Group, len(state.shellProfiles)
 	case settingsManageHostTags:
 		title, count = state.messages.HostTags.Group, len(state.hostTagInventory())
 	default:
@@ -143,6 +149,8 @@ func (state *State) declareSettingsManage() {
 					switch manage.list {
 					case settingsManageProxyProfiles:
 						state.declareProxyProfileRows(&page)
+					case settingsManageShellProfiles:
+						state.declareShellProfileRows(&page)
 					case settingsManageHostTags:
 						state.declareHostTagRows(&page)
 					}

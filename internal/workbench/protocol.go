@@ -268,6 +268,8 @@ type savedTransport struct {
 	NoHistory bool `json:"no_history,omitempty"`
 	// AutoRecord starts recording automatically when a new tab opens for this host.
 	AutoRecord bool `json:"auto_record,omitempty"`
+	// ShellProfiles lists ordered shell environment profile IDs applied on login.
+	ShellProfiles []string `json:"shell_profiles,omitempty"`
 	// LoginCommand is the command lines an SSH host types into its shell after login.
 	LoginCommand       string `json:"login_command,omitempty"`
 	SetEnv             string `json:"set_env,omitempty"`
@@ -446,6 +448,9 @@ func (host Host) transport() savedTransport {
 	transport.ForwardX11, transport.AgentForward, transport.NoHistory, transport.AutoRecord, transport.Transfer = host.ForwardX11, host.AgentForward, host.NoHistory, host.AutoRecord, host.savedTransfer()
 	transport.InteractiveOnly, transport.DeviceConsole = host.InteractiveOnly, host.DeviceConsole
 	transport.LoginCommand = host.LoginCommand
+	if !host.bootTerminal() {
+		transport.ShellProfiles = normalizeHostShellProfiles(host.ShellProfiles)
+	}
 	transport.SetEnv = host.SetEnv
 	transport.LoginCommandPolicy = host.savedLoginCommandPolicy()
 	transport.LoginPrompt = host.LoginPrompt
@@ -513,6 +518,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 			host.Terminal = terminalSSH
 			host.ShareTabs = transport.ShareTabs
 			host.SetEnv = transport.SetEnv
+			host.ShellProfiles = normalizeHostShellProfiles(transport.ShellProfiles)
 		case "mosh":
 			// mosh-server needs a UTF-8 locale and a command session to start;
 			// X11, agent forwarding, an interactive-only gateway and a device

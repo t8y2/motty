@@ -20,6 +20,7 @@ func TestSettingsManageListsTheRecordsAndComesBack(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.setLanguage(i18n.English)
 	state.proxyProfiles = append(state.proxyProfiles, proxyProfile{ID: "p1", Name: "office", Kind: sshconn.ProxyHTTPConnect, Address: "127.0.0.1:8080"})
+	state.shellProfiles = append(state.shellProfiles, shellProfile{ID: "s1", Name: "base", Source: shellProfileInline, Script: "alias a=1", confirmed: true})
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsConnection)
 	size := gfx.Size{Width: 1280, Height: 6000}
@@ -37,6 +38,7 @@ func TestSettingsManageListsTheRecordsAndComesBack(t *testing.T) {
 		row    gfx.ID
 	}{
 		{hitSettingsProxyProfilesManage, hitProxyProfileEditList.At(0)},
+		{hitSettingsShellProfilesManage, hitShellProfileEditList.At(0)},
 		{hitSettingsHostTagsManage, hitHostTagRenameList.At(0)},
 	} {
 		if _, ok := hitByID(canvas, step.manage); !ok {
@@ -116,7 +118,7 @@ func TestSettingsConnectionAndFilesAreInSections(t *testing.T) {
 		m.SettingsSecReliability:  {m.SettingsConnectionTimeout, m.SettingsConnectionReconnect, m.SettingsSSHDebugLog},
 		m.SettingsSecLifecycle:    {m.SettingsCloseOnEnd, m.SettingsRestore, m.SettingsMonitorAutoOpen},
 		m.SettingsSecProxy:        {m.SettingsNetworkProxy, tools.ProxyRow, m.ProxyProfiles.Group},
-		m.SettingsSecSSH:          {m.SettingsSSHAgent, m.SettingsSSHBrowser, m.SSHSync.ToggleRow},
+		m.SettingsSecSSH:          {m.SettingsSSHAgent, m.SettingsSSHBrowser, m.SSHSync.ToggleRow, m.ShellProfiles.Group},
 	})
 	check(settingsFiles, map[string][]string{
 		m.SettingsSecSFTPPanel: {tools.FilesPanelAutoOpen, tools.FilesFollow},
@@ -229,7 +231,7 @@ func TestSettingsManageButtonsSayWhatTheyManage(t *testing.T) {
 	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1280, Height: 6000})
 	names := map[string]bool{}
-	for _, id := range []gfx.ID{hitSettingsProxyProfilesManage, hitSettingsHostTagsManage} {
+	for _, id := range []gfx.ID{hitSettingsProxyProfilesManage, hitSettingsShellProfilesManage, hitSettingsHostTagsManage} {
 		hit, ok := hitByID(&canvas, id)
 		if !ok {
 			t.Fatalf("no %v button", id)

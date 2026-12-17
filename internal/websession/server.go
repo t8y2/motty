@@ -551,7 +551,14 @@ func (session *serverSession) dispatch(op string, raw json.RawMessage) (any, fun
 		if err := json.Unmarshal(raw, &args); err != nil {
 			return nil, nil, err
 		}
-		line, err := session.conn.UploadIntegration(session.ctx, args.ShellPath, args.Token, args.Directory)
+		line, err := session.conn.UploadIntegration(session.ctx, args.ShellPath, args.Token, args.Directory, args.UserScripts)
+		return IntegrationLineResult{Line: line}, nil, err
+	case "upload_user_rc":
+		var args UploadUserRCArgs
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return nil, nil, err
+		}
+		line, err := session.conn.UploadUserRC(session.ctx, args.ShellPath, args.Token, args.UserScripts)
 		return IntegrationLineResult{Line: line}, nil, err
 	case "pty_integration":
 		var args PtyIntegrationArgs

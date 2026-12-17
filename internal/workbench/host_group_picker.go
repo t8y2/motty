@@ -35,6 +35,7 @@ func validHostGroup(value string) bool {
 func (state *State) closeOtherHostPickers() {
 	state.editor.groupPicker.control.Open = false
 	state.editor.tagPicker.control.Open = false
+	state.editor.shellProfiles.Open = false
 }
 
 func (state *State) hostGroupPicker() *hostGroupPicker {

@@ -13,16 +13,21 @@ import (
 
 // Known sshconn errors carried across the wire so errors.Is keeps matching.
 var (
-	sshconnCanceled              = sshconn.ErrCanceled
-	sshconnHostKeyRejected       = sshconn.ErrHostKeyRejected
-	sshconnHostKeyChanged        = sshconn.ErrHostKeyChanged
-	sshconnAuthFailed            = sshconn.ErrAuthFailed
-	sshconnDisconnected          = sshconn.ErrDisconnected
-	sshconnKeepAliveTimeout      = sshconn.ErrKeepAliveTimeout
-	sshconnHandshakeTimeout      = sshconn.ErrHandshakeTimeout
-	sshconnTooManyAuthAttempts   = sshconn.ErrTooManyAuthAttempts
-	sshconnInteractiveOnly       = sshconn.ErrInteractiveOnly
-	sshconnCommandOutputTooLarge = sshconn.ErrCommandOutputTooLarge
+	sshconnCanceled               = sshconn.ErrCanceled
+	sshconnHostKeyRejected        = sshconn.ErrHostKeyRejected
+	sshconnHostKeyChanged         = sshconn.ErrHostKeyChanged
+	sshconnAuthFailed             = sshconn.ErrAuthFailed
+	sshconnDisconnected           = sshconn.ErrDisconnected
+	sshconnKeepAliveTimeout       = sshconn.ErrKeepAliveTimeout
+	sshconnHandshakeTimeout       = sshconn.ErrHandshakeTimeout
+	sshconnTooManyAuthAttempts    = sshconn.ErrTooManyAuthAttempts
+	sshconnInteractiveOnly        = sshconn.ErrInteractiveOnly
+	sshconnCommandOutputTooLarge  = sshconn.ErrCommandOutputTooLarge
+	sshconnCommandRefused         = sshconn.ErrCommandRefused
+	sshconnIntegrationUnavailable = sshconn.ErrIntegrationUnavailable
+	sshconnIntegrationUnsupported = sshconn.ErrIntegrationUnsupported
+	sshconnUserRCTooLarge         = sshconn.ErrUserRCTooLarge
+	sshconnUserRCInvalid          = sshconn.ErrUserRCInvalid
 )
 
 // EncodeError turns err into a wire error, naming a known sentinel when the
@@ -53,6 +58,16 @@ func EncodeError(err error) *WireError {
 		kind = errInteractiveOnly
 	case errors.Is(err, sshconnCommandOutputTooLarge):
 		kind = errCommandTooLarge
+	case errors.Is(err, sshconnCommandRefused):
+		kind = errCommandRefused
+	case errors.Is(err, sshconnIntegrationUnavailable):
+		kind = errIntegrationUnavailable
+	case errors.Is(err, sshconnIntegrationUnsupported):
+		kind = errIntegrationUnsupported
+	case errors.Is(err, sshconnUserRCTooLarge):
+		kind = errUserRCTooLarge
+	case errors.Is(err, sshconnUserRCInvalid):
+		kind = errUserRCInvalid
 	case errors.Is(err, io.EOF):
 		kind = errEOF
 	case errors.Is(err, os.ErrNotExist) || os.IsNotExist(err):
@@ -604,9 +619,16 @@ type ProbeShellResult struct {
 }
 
 type UploadIntegrationArgs struct {
-	ShellPath string `json:"shell_path"`
-	Token     string `json:"token"`
-	Directory string `json:"directory,omitempty"`
+	ShellPath   string   `json:"shell_path"`
+	Token       string   `json:"token"`
+	Directory   string   `json:"directory,omitempty"`
+	UserScripts [][]byte `json:"user_scripts,omitempty"`
+}
+
+type UploadUserRCArgs struct {
+	ShellPath   string   `json:"shell_path"`
+	Token       string   `json:"token"`
+	UserScripts [][]byte `json:"user_scripts,omitempty"`
 }
 
 type IntegrationLineResult struct {

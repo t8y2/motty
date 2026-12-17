@@ -621,6 +621,12 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 		state.toggleBroadcast()
 	case id == hitBroadcastAll:
 		state.toggleBroadcastAll()
+	case id == hitReloadShellEnv:
+		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {
+			state.reloadSessionShellEnv(session, true)
+		}
+	case id == hitReloadAllShellEnv:
+		state.reloadAllShellEnvs()
 	case id == hitBroadcastPause:
 		state.toggleBroadcastPause(state.activeSessionID)
 	case state.clickBroadcastMenu(id):
@@ -721,9 +727,12 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 		state.modal = modalImportAgent
 	case id == hitSettingsProxyProfilesManage:
 		state.openSettingsManage(settingsManageProxyProfiles)
+	case id == hitSettingsShellProfilesManage:
+		state.openSettingsManage(settingsManageShellProfiles)
 	case id == hitSettingsHostTagsManage:
 		state.openSettingsManage(settingsManageHostTags)
 	case state.clickProxyProfileSettings(id):
+	case state.clickShellProfileSettings(id):
 	case state.clickHostTagSettings(id):
 	case id == hitSettingsHighlightManage:
 		state.openRuleManager(ruleDeleteHighlight)

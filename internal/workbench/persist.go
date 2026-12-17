@@ -275,6 +275,7 @@ type savedState struct {
 	Autofill             []savedAutofill     `json:"autofill_rules,omitempty"`
 	Credentials          []savedCredential   `json:"credentials,omitempty"`
 	ProxyProfiles        []savedProxyProfile `json:"proxy_profiles,omitempty"`
+	ShellProfiles        []savedShellProfile `json:"shell_profiles,omitempty"`
 	CommandHistory       bool                `json:"command_history,omitempty"`
 	CommandSuggestOff    bool                `json:"command_suggest_off,omitempty"`
 	CommandAcceptHintOff bool                `json:"command_accept_hint_off,omitempty"`
@@ -283,6 +284,10 @@ type savedState struct {
 	ProxyCommandApprovals map[string]string `json:"proxy_command_approvals,omitempty"`
 	// Only the rules sync. Permission to answer automatically stays here.
 	AutofillApprovals map[string]string `json:"autofill_approvals,omitempty"`
+	// Shared shell profiles require local review on this device before running,
+	// and local-file paths stay on this computer only.
+	ShellProfileApprovals  map[string]string `json:"shell_profile_approvals,omitempty"`
+	ShellProfileLocalFiles map[string]string `json:"shell_profile_local_files,omitempty"`
 	// CommandCompletionMode is the completion mode as one value: "off", "list"
 	// (automatic) or "inline". It is absent in a file written before the modes
 	// were named; the two booleans are then read instead.
@@ -911,6 +916,7 @@ func (state *State) snapshot() savedState {
 	saved.Triggers = state.savedTriggers()
 	saved.Credentials = state.savedCredentials()
 	state.saveProxyProfiles(&saved)
+	state.saveShellProfiles(&saved)
 	saved.NoteView = state.savedNotesView()
 	saved.NoteSidebars = state.savedNoteSidebars()
 	saved.Notes = append([]savedNote(nil), state.notes.list...)
@@ -1719,6 +1725,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.restoreTriggers(saved)
 	state.restoreCredentials(saved)
 	state.restoreProxyProfiles(saved)
+	state.restoreShellProfiles(saved)
 
 	// A host keeps the number the sessions and the selection know it by.
 	known := make(map[string]uint32, len(state.hosts))

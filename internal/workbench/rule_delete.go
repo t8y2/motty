@@ -33,6 +33,7 @@ const (
 	ruleDeleteHighlight
 	ruleDeleteCredential
 	ruleDeleteProxyProfile
+	ruleDeleteShellProfile
 	ruleDeleteHostTag
 	ruleDeleteTrigger
 )
@@ -50,6 +51,7 @@ type ruleDelete struct {
 	// take their password from it when the question is asked.
 	credential         string
 	proxyProfile       string
+	shellProfile       string
 	uses               int
 	selectedAutofill   []*autofill.Rule
 	selectedTriggers   []*trigger.Rule
@@ -114,6 +116,15 @@ func (state *State) askDeleteProxyProfile(index int) {
 	state.modal = modalDeleteRule
 }
 
+func (state *State) askDeleteShellProfile(index int) {
+	if index < 0 || index >= len(state.shellProfiles) {
+		return
+	}
+	entry := state.shellProfiles[index]
+	state.ruleDelete = ruleDelete{kind: ruleDeleteShellProfile, shellProfile: entry.ID, name: entry.Name, uses: state.shellProfileUses(entry.ID)}
+	state.modal = modalDeleteRule
+}
+
 func (state *State) clickDeleteRuleDialog(id gfx.ID) {
 	ask := state.ruleDelete
 	switch id {
@@ -151,6 +162,8 @@ func (state *State) clickDeleteRuleDialog(id gfx.ID) {
 			state.deleteCredential(ask.credential)
 		case ruleDeleteProxyProfile:
 			state.deleteProxyProfile(ask.proxyProfile)
+		case ruleDeleteShellProfile:
+			state.deleteShellProfile(ask.shellProfile)
 		case ruleDeleteHostTag:
 			state.deleteHostTag(ask.name)
 		}
@@ -247,6 +260,13 @@ func (state *State) declareDeleteRuleDialog() {
 	}
 	if ask.kind == ruleDeleteProxyProfile {
 		p := state.messages.ProxyProfiles
+		title, description = p.DeleteTitle, fmt.Sprintf(p.DeleteFmt, ask.name)
+		if ask.uses > 0 {
+			description += " " + fmt.Sprintf(p.DeleteInUseFmt, ask.uses)
+		}
+	}
+	if ask.kind == ruleDeleteShellProfile {
+		p := state.messages.ShellProfiles
 		title, description = p.DeleteTitle, fmt.Sprintf(p.DeleteFmt, ask.name)
 		if ask.uses > 0 {
 			description += " " + fmt.Sprintf(p.DeleteInUseFmt, ask.uses)

@@ -13,6 +13,7 @@ import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
+	"github.com/vivaui/viva/ui/multiselect"
 	"motty/internal/charset"
 	"motty/internal/i18n"
 	"motty/internal/otp"
@@ -142,6 +143,9 @@ type hostEditor struct {
 	noHistory bool
 	// autoRecord is the host's "Auto-start recording" switch.
 	autoRecord         bool
+	shellProfiles      base.MultiSelectState
+	shellProfilePicker *multiselect.Picker
+	shellProfilesReady bool
 	loginFailurePolicy loginFailurePolicy
 	// proxy is nil to inherit the global proxy, ProxyNone to force a direct
 	// connection, or a dedicated proxy. proxyProfile names a saved proxy profile
@@ -567,6 +571,10 @@ func (editor *hostEditor) load(host Host) {
 	editor.deviceConsole = host.DeviceConsole
 	editor.noHistory = host.NoHistory
 	editor.autoRecord = host.AutoRecord
+	editor.shellProfiles = base.MultiSelectState{MatchCaseInsensitive: true, Limit: maxHostShellProfiles}
+	editor.shellProfiles.SetValues(normalizeHostShellProfiles(host.ShellProfiles))
+	editor.shellProfilePicker = multiselect.New(&editor.shellProfiles)
+	editor.shellProfilesReady = false
 	editor.proxy, editor.proxyProfile, editor.proxyBypass = cloneOutboundProxy(host.Proxy), host.ProxyProfile, host.ProxyBypass
 	editor.proxyPassword = ""
 	editor.transfer = host.Transfer
@@ -578,7 +586,7 @@ func (editor *hostEditor) load(host Host) {
 		editor.sharedFolder.Insert(host.SharedFolder)
 	}
 	editor.remoteStart.Insert(host.SFTPRemoteStart)
-	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.ShareTabs || host.interactiveOnly() || host.NoHistory || host.AutoRecord || host.IdentitiesOnly || host.LoginCommand != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
+	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.ShareTabs || host.interactiveOnly() || host.NoHistory || host.AutoRecord || len(host.ShellProfiles) > 0 || host.IdentitiesOnly || host.LoginCommand != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
 	if idleKeepAliveProtocol(host.Protocol) && (host.IdleKeepAlive > 0 || host.IdleInput != idleInputProtocolDefault) {
 		editor.advancedOpen = true
 	}
@@ -758,6 +766,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		}
 		if !editor.bootTerminal() {
 			host.SetEnv = strings.Trim(strings.ReplaceAll(editor.setEnv.String(), "\r\n", "\n"), "\n")
+			host.ShellProfiles = normalizeHostShellProfiles(editor.shellProfiles.Values())
 		}
 		host.RemoteLogPaths = editor.remoteLogPaths
 		host.Transfer = editor.transfer
@@ -842,6 +851,9 @@ func (editor *hostEditor) reset() {
 	editor.autoMirror = false
 	editor.shareTabs = false
 	editor.forwardX11, editor.agentForward, editor.noHistory, editor.autoRecord, editor.transfer = false, false, false, false, transferAuto
+	editor.shellProfiles = base.MultiSelectState{MatchCaseInsensitive: true, Limit: maxHostShellProfiles}
+	editor.shellProfilePicker = multiselect.New(&editor.shellProfiles)
+	editor.shellProfilesReady = false
 	editor.interactiveOnly, editor.deviceConsole = false, false
 	editor.agentAccess = false
 	editor.agentAccessChanged = false

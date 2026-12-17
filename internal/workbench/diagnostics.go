@@ -155,8 +155,8 @@ func (state *State) diagnosticReport() string {
 	}
 	report.Fact("sync", saved.Sync != nil)
 	report.Fact("background image", saved.Background != nil)
-	report.Fact("counts", fmt.Sprintf("hosts=%d groups=%d keys=%d forwards=%d routes=%d snippets=%d highlights=%d bookmarks=%d proxy-profiles=%d",
-		len(saved.Hosts), len(saved.HostGroups), len(saved.IdentityFiles), len(saved.Forwards), len(saved.Proxies), len(saved.Snippets), len(saved.Highlights), len(saved.SFTPBookmarks), len(state.proxyProfiles)))
+	report.Fact("counts", fmt.Sprintf("hosts=%d groups=%d keys=%d forwards=%d routes=%d snippets=%d highlights=%d bookmarks=%d proxy-profiles=%d shell-profiles=%d",
+		len(saved.Hosts), len(saved.HostGroups), len(saved.IdentityFiles), len(saved.Forwards), len(saved.Proxies), len(saved.Snippets), len(saved.Highlights), len(saved.SFTPBookmarks), len(state.proxyProfiles), len(state.shellProfiles)))
 
 	report.Section("Hosts")
 	for _, host := range state.hosts {

@@ -407,6 +407,16 @@ func (state *State) declareTerminalMenu() {
 		rows.add(components.ContextMenuItem{ID: hitTerminalMenuTools, Label: messages.Tools.RemoteContainersMenu, Icon: icon(iconDocker)})
 		rows.add(components.ContextMenuItem{ID: hitTerminalMenuProcesses, Label: messages.Tools.RemoteProcessesMenu, Icon: icon(iconProcess)})
 	}
+	// The same host the reload action reads, so an edit made while the tab is
+	// open is reflected here too.
+	if host := state.sessionEffectiveHost(session); !session.isLocal() && session.containerCommand == "" && session.mcpOwner == "" && host.isSSH() && !host.bootTerminal() && len(host.ShellProfiles) > 0 {
+		rows.add(components.ContextMenuItem{
+			ID:       hitTerminalMenuReloadShellEnv,
+			Label:    messages.ShellProfiles.ReloadCurrent,
+			Icon:     icon(iconRefresh),
+			Disabled: !state.canReloadShellEnv(session),
+		})
+	}
 	reconnect, restart, disconnect := state.canReconnect(session), state.canReconnectLive(session), state.canDisconnect(session)
 	if reconnect || restart || disconnect {
 		rows.separate()
@@ -522,6 +532,8 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 		state.openProcessToolsWindow(session)
 	case hitTerminalMenuStats:
 		state.Click(hitRemoteStats)
+	case hitTerminalMenuReloadShellEnv:
+		state.reloadSessionShellEnv(session, true)
 	case hitTerminalMenuReconnect:
 		state.reconnect(session)
 	case hitTerminalMenuRestart:
