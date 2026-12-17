@@ -122,7 +122,7 @@ func (state *State) scanAutofill(session *Session) {
 	screen := t.screen
 	cursor := screen.Cursor()
 	_, rows := screen.Size()
-	if screen.Modes().AltScreen || screen.ViewOffset() != 0 || t.shell == nil || t.ended || cursor.Y < 0 || cursor.Y >= rows {
+	if screen.Modes().AltScreen || t.scrolledBack() || t.shell == nil || t.ended || cursor.Y < 0 || cursor.Y >= rows {
 		t.autofill.Skip()
 		return
 	}
