@@ -1014,6 +1014,7 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 		page.group(messages.SettingsSecX11, func() {
 			state.paintX11RemoteSettings(page)
 		})
+		state.paintSSHHostDefaultsSettings(page)
 	})
 }
 

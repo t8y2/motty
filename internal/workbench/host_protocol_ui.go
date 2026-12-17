@@ -848,11 +848,13 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		editor.advancedOpen = !editor.advancedOpen
 	case state.clickHostAlgorithmPicker(id):
 	case id == hitDialogForwardX11:
-		editor.forwardX11 = !editor.forwardX11
+		editor.forwardX11, editor.sshOverrides.forwardX11 = !editor.forwardX11, true
+		editor.sshOverrides.forwardX11Value = editor.forwardX11
 	case id == hitDialogShareTabs:
-		editor.shareTabs = !editor.shareTabs
+		editor.shareTabs, editor.sshOverrides.shareTabs = !editor.shareTabs, true
 	case id == hitDialogAgentForward:
-		editor.agentForward = !editor.agentForward
+		editor.agentForward, editor.sshOverrides.agentForward = !editor.agentForward, true
+		editor.sshOverrides.agentForwardValue = editor.agentForward
 	case id == hitDialogInteractiveOnly:
 		editor.interactiveOnly = !editor.interactiveOnly
 	case id == hitDialogDeviceConsole:
@@ -860,9 +862,9 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 	case id == hitDialogIdentitiesOnly:
 		editor.identitiesOnly = !editor.identitiesOnly
 	case id == hitDialogNoHistory:
-		editor.noHistory = !editor.noHistory
+		editor.noHistory, editor.sshOverrides.noHistory = !editor.noHistory, true
 	case id == hitDialogAutoRecord:
-		editor.autoRecord = !editor.autoRecord
+		editor.autoRecord, editor.sshOverrides.autoRecord = !editor.autoRecord, true
 	case id == hitDialogLoginCommandPolicy:
 		if editor.loginFailurePolicy == loginFailureStop {
 			editor.loginFailurePolicy = loginFailureContinue

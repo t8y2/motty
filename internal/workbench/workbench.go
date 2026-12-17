@@ -1024,6 +1024,7 @@ type State struct {
 	sshPortEdit        numberStepperEdit
 	defaultSSHUsername string
 	sshUsernameField   ui.Field
+	sshHostDefaults    newSSHHostDefaults
 	closeOnEnd         closeOnEndPolicy
 	restoreConnect     restoreConnectPolicy
 	// What a launch opens once, from the first Wake (see openStartupSessions):
@@ -3295,6 +3296,9 @@ func (state *State) openHostDialog() {
 	state.cancelHostTest()
 	state.editor.newSSHPort = state.defaultSSHPort
 	state.editor.reset()
+	defaults := state.sshHostDefaults
+	state.editor.sshDefaults = &defaults
+	state.editor.applySSHDefaults(state.editor.protocol == protocolSSH)
 	state.editor.agentAccess = state.effectiveAgentHostMode() == agentHostModeAll
 	state.hostDialogMode = hostDialogAdd
 	state.hostDialogID = 0
@@ -3518,6 +3522,12 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 	}
 	state.setLinkPassword(&adhoc, parsed.password)
 	adhoc.applyNewHostDefaults()
+	// Only a target the user typed takes the new-SSH-host defaults: a link, a
+	// launch argument or an address picked from terminal output must not turn
+	// on agent or X11 forwarding.
+	if adhoc.quickConnect && adhoc.Protocol == protocolSSH {
+		state.sshHostDefaults.applyTo(&adhoc)
+	}
 	adhoc.finish()
 	adhoc.Label = adhoc.target
 	if parsed.label != "" {
