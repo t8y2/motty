@@ -309,22 +309,44 @@ func (state *State) cycleThemeButton() {
 }
 
 func (state *State) setApplicationColor(key string, color gfx.Color) {
-	look := state.resolveCustomAppearance()
-	variant := state.applicationTheme.ensureVariant(look)
-	variant.setColor(key, color)
+	state.setApplicationColorFor(state.resolveCustomAppearance(), key, color)
+}
+
+// setApplicationColorFor sets one color of the look's palette, which need not
+// be the one in use. A palette that was never used is seeded first, so the
+// edit starts from the colors the editor showed for it.
+func (state *State) setApplicationColorFor(look appearance, key string, color gfx.Color) {
+	if !state.applicationTheme.hasVariantColors(look) {
+		state.seedApplicationThemeVariant(look)
+	}
+	state.applicationTheme.ensureVariant(look).setColor(key, color)
 	state.refreshApplicationTheme()
 	state.save()
 }
 
 func (state *State) resetApplicationColors() {
-	look := state.resolveCustomAppearance()
+	state.resetApplicationColorsFor(state.resolveCustomAppearance())
+}
+
+// resetApplicationColorsFor drops the look's own edits, back to its template
+// or seed. The opacity slider follows when the look is the one in use.
+func (state *State) resetApplicationColorsFor(look appearance) {
 	if variant := state.applicationTheme.variant(look); variant != nil {
 		variant.Colors = nil
 		variant.Opacity = nil
 	}
-	state.applicationThemeUI.opacity.Value = 100
 	state.refreshApplicationTheme()
 	state.save()
+}
+
+// applicationEditPalette is the palette the color editor shows for look: what
+// the look paints with, or for a look never used, what it will be seeded with.
+func (state *State) applicationEditPalette(look appearance) *palette {
+	if !state.applicationTheme.hasVariantColors(look) {
+		pal := state.applicationSeedPalette(look)
+		return &pal
+	}
+	return state.applicationTheme.paletteFor(look)
 }
 
 func blendApplicationColor(from, to gfx.Color, fraction float32) gfx.Color {

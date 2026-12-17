@@ -190,7 +190,7 @@ type settingsUI struct {
 // plain read, so comparing it on every call costs next to nothing.
 type settingsIndexShape struct {
 	appearanceMode                     appearanceMode
-	advancedColors, terminalOnly       bool
+	terminalOnly                       bool
 	transparent, interfaceFont         bool
 	horizontalTabs, containerCustom    bool
 	customEditor, downloadDirectory    bool
@@ -221,7 +221,6 @@ type settingsIndexShape struct {
 func (state *State) settingsIndexShape() settingsIndexShape {
 	shape := settingsIndexShape{
 		appearanceMode:    state.appearanceMode,
-		advancedColors:    state.applicationThemeUI.advanced,
 		terminalOnly:      state.terminalOnly,
 		transparent:       state.canSetTerminalTransparency(),
 		interfaceFont:     state.interfaceFontRowVisible(),
@@ -460,16 +459,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		group(settingsAppearance, themes.CustomThemeSection, themes.CustomThemeSection, "")
 		rowSearch(settingsAppearance, themes.CustomMode, themes.CustomModeDescription, "custom dark light system theme mode")
 		rowSearch(settingsAppearance, themes.ThemeCode, themes.ThemeCodeDescription, "theme code template import download nord catppuccin")
-		group(settingsAppearance, themes.InterfaceColors, themes.InterfaceColors, "")
-		for index := range applicationPrimaryColors {
-			row(settingsAppearance, applicationColors[index].label(themes), "")
-		}
-		row(settingsAppearance, themes.ThemeActions, "")
-		if state.applicationThemeUI.advanced {
-			for index := applicationPrimaryColors; index < len(applicationColors); index++ {
-				row(settingsAppearance, applicationColors[index].label(themes), "")
-			}
-		}
+		rowSearch(settingsAppearance, themes.InterfaceColors, themes.InterfaceColorsDescription, "palette color colour hex accent border advanced dark light")
 	}
 	group(settingsAppearance, m.SettingsSecShape, m.SettingsSecShape, "")
 	rowSearch(settingsAppearance, m.SettingsCorners, "", "round square rounded corner radius")

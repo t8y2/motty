@@ -115,6 +115,70 @@ func TestThemeButtonThreeStateCycleCustom(t *testing.T) {
 	}
 }
 
+// TestColorEditorEditsThePaletteNotInUse edits the dark palette while the
+// custom light one is in use: the mode and the light palette stay, the dark
+// palette starts from its seed, the editor opens on the palette in use and
+// shows the one it edits, and its reset touches that palette alone.
+func TestColorEditorEditsThePaletteNotInUse(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.chooseAppearanceMode(appearancePinnedLight)
+	state.chooseAppearanceMode(appearanceCustom)
+	if state.applicationTheme.customMode() != customModeLight || state.applicationTheme.hasVariantColors(appearanceDark) {
+		t.Fatalf("start: customMode=%v, dark seeded=%v", state.applicationTheme.customMode(), state.applicationTheme.hasVariantColors(appearanceDark))
+	}
+	lightWorkspace := applicationColorHex(state.pal.workspace)
+	seedSurface := applicationColorHex(state.applicationEditPalette(appearanceDark).surface)
+
+	state.setApplicationColorFor(appearanceDark, "workspace", gfx.RGB(0x10, 0x20, 0x30))
+	if state.applicationTheme.customMode() != customModeLight || state.appearance != appearanceLight {
+		t.Fatalf("editing dark changed the mode: customMode=%v appearance=%v", state.applicationTheme.customMode(), state.appearance)
+	}
+	if got := applicationColorHex(state.pal.workspace); got != lightWorkspace {
+		t.Fatalf("light workspace = %s, want %s", got, lightWorkspace)
+	}
+	dark := state.applicationEditPalette(appearanceDark)
+	if got := applicationColorHex(dark.workspace); got != "#102030" {
+		t.Fatalf("dark workspace = %s, want #102030", got)
+	}
+	if got := applicationColorHex(dark.surface); got != seedSurface {
+		t.Fatalf("dark surface = %s, want the seed's %s", got, seedSurface)
+	}
+
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsAppearance)
+	size := gfx.Size{Width: 1280, Height: 2400}
+	paint := func() []string {
+		var canvas gfx.Canvas
+		state.Paint(&canvas, size)
+		var texts []string
+		for _, text := range canvas.Texts() {
+			texts = append(texts, text.Value)
+		}
+		return texts
+	}
+	paint()
+	clickInEventPass(t, state, size, hitApplicationThemeColors)
+	ctl := &state.applicationThemeUI
+	if !ctl.colorsOpen || ctl.colorsLook != appearanceLight {
+		t.Fatalf("expanded: open=%v look=%v, want open on the light palette in use", ctl.colorsOpen, ctl.colorsLook)
+	}
+	if texts := paint(); hasText(texts, "#102030") || !hasText(texts, lightWorkspace) {
+		t.Fatal("the editor does not open on the light palette in use")
+	}
+	ctl.colorsLook = appearanceDark
+	if texts := paint(); !hasText(texts, "#102030") {
+		t.Fatal("the editor does not show the dark palette it edits")
+	}
+
+	clickInEventPass(t, state, size, hitApplicationThemeReset)
+	if got := applicationColorHex(state.applicationEditPalette(appearanceDark).workspace); got == "#102030" {
+		t.Fatal("reset kept the dark edit")
+	}
+	if got := applicationColorHex(state.pal.workspace); got != lightWorkspace {
+		t.Fatalf("light workspace after resetting dark = %s, want %s", got, lightWorkspace)
+	}
+}
+
 func TestLegacyApplicationThemeMigratesToPairedVariant(t *testing.T) {
 	options := freshOptions(t)
 	options.StatePath = filepath.Join(filepath.Dir(options.KnownHostsPath), "config.db")

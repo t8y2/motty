@@ -10,8 +10,10 @@ type ThemeMessages struct {
 	SwitchToCustomLight         string
 	SwitchToCustomSystem        string
 	InterfaceColors             string
-	InterfaceColorsDark         string
-	InterfaceColorsLight        string
+	InterfaceColorsDescription  string
+	ExpandColors                string
+	CollapseColors              string
+	PrimaryColors               string
 	ThemeCode                   string
 	ThemeCodeDescription        string
 	ThemeCodeCurrentFmt         string
@@ -26,9 +28,7 @@ type ThemeMessages struct {
 	ThemeCodePayloadInvalid     string
 	ThemeCodeImportFailedFmt    string
 	ThemeCodeImportedFmt        string
-	ThemeActions                string
 	AdvancedColors              string
-	HideAdvancedColors          string
 	Reset                       string
 	LivePreview                 string
 	Expand                      string

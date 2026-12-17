@@ -16,6 +16,8 @@ var (
 	hitApplicationThemeImport      = tree.ID(applicationThemeHits, "import")
 	hitApplicationThemeBrowse      = tree.ID(applicationThemeHits, "browse")
 	hitApplicationThemeDirectRetry = tree.ID(applicationThemeHits, "direct-retry")
+	hitApplicationThemeColors      = tree.ID(applicationThemeHits, "colors")
+	hitApplicationThemeReset       = tree.ID(applicationThemeHits, "reset")
 )
 
 type applicationThemeControls struct {
@@ -24,7 +26,8 @@ type applicationThemeControls struct {
 	pickers      [len(applicationColors)]ui.ColorPickerState
 	values       [len(applicationColors)]gfx.Color
 	opacity      ui.SliderState
-	advanced     bool
+	colorsOpen   bool
+	colorsLook   appearance
 	codeField    ui.Field
 	importing    bool
 	fetchSerial  uint64
@@ -32,6 +35,8 @@ type applicationThemeControls struct {
 	importError  string
 	proxyFailed  bool
 }
+
+var settingsColorsLookChoices = [...]appearance{appearanceDark, appearanceLight}
 
 func (state *State) settingsCustomAppearanceLabel(mode customAppearanceMode) string {
 	switch mode {
@@ -41,6 +46,13 @@ func (state *State) settingsCustomAppearanceLabel(mode customAppearanceMode) str
 		return state.messages.SettingsAppearanceLight
 	}
 	return state.messages.SettingsAppearanceSystem
+}
+
+func (state *State) settingsColorsLookLabel(look appearance) string {
+	if look == appearanceLight {
+		return state.messages.SettingsAppearanceLight
+	}
+	return state.messages.SettingsAppearanceDark
 }
 
 func (state *State) paintApplicationThemeSettings(page *settingsPage) {
@@ -75,11 +87,11 @@ func (state *State) paintApplicationThemeSettings(page *settingsPage) {
 				if ctl.importing {
 					importLabel = m.ThemeCodeImporting
 				}
-				if ui.Button(importLabel).Hit(hitApplicationThemeImport, importLabel).Disabled(ctl.importing).Shrink(0).Clicked() {
+				if ui.Button(importLabel).Small().Variant(components.ButtonDefault).Hit(hitApplicationThemeImport, importLabel).Disabled(ctl.importing).Shrink(0).Clicked() {
 					code := ctl.codeField.Text()
 					ui.After(func() { state.importThemeByCode(code, false) })
 				}
-				if ui.Button(m.ThemeCodeBrowse).Secondary().Hit(hitApplicationThemeBrowse, m.ThemeCodeBrowse).Shrink(0).Clicked() {
+				if ui.Button(m.ThemeCodeBrowse).Small().Variant(components.ButtonDefault).Hit(hitApplicationThemeBrowse, m.ThemeCodeBrowse).Shrink(0).Clicked() {
 					ui.After(func() { state.openExternal(state.themeGalleryURL()) })
 				}
 			})
@@ -98,70 +110,114 @@ func (state *State) paintApplicationThemeSettings(page *settingsPage) {
 				}
 				ui.Text(message).FontSize(metrics.FontSizeS).Color(color).LineHeight(18).Grow(1)
 				if ctl.proxyFailed && !ctl.importing {
-					if ui.Button(m.ThemeCodeDirectRetry).Secondary().Hit(hitApplicationThemeDirectRetry, m.ThemeCodeDirectRetry).Shrink(0).Clicked() {
+					if ui.Button(m.ThemeCodeDirectRetry).Small().Variant(components.ButtonDefault).Hit(hitApplicationThemeDirectRetry, m.ThemeCodeDirectRetry).Shrink(0).Clicked() {
 						code := ctl.codeField.Text()
 						ui.After(func() { state.importThemeByCode(code, true) })
 					}
 				}
 			})
 		}
-	})
 
-	colorsTitle := m.InterfaceColorsDark
-	if state.resolveCustomAppearance() == appearanceLight {
-		colorsTitle = m.InterfaceColorsLight
-	}
-	page.group(colorsTitle, func() {
-		for index := range applicationPrimaryColors {
-			state.paintApplicationColor(page, index)
-		}
-		page.lineWith(m.ThemeActions, "", 260, func() {
-			ui.Row().Gap(8).Children(func() {
-				advanced := m.AdvancedColors
-				if ctl.advanced {
-					advanced = m.HideAdvancedColors
-				}
-				if ui.Button(advanced).Secondary().Shrink(0).Clicked() {
-					ctl.advanced = !ctl.advanced
-				}
-				if ui.Button(m.Reset).Secondary().Shrink(0).Clicked() {
-					ui.After(state.resetApplicationColors)
-				}
-			})
-		})
-		if ctl.advanced {
-			for index := applicationPrimaryColors; index < len(applicationColors); index++ {
-				state.paintApplicationColor(page, index)
-			}
+		state.paintApplicationColorsRow(page)
+		if ctl.colorsOpen {
+			state.paintApplicationColorGrid(page)
 		}
 	})
 }
 
-func (state *State) paintApplicationColor(page *settingsPage, index int) {
+// paintApplicationColorsRow is the colors' summary: the primary colors in use
+// as swatches while folded, and the toggle that unfolds the editor on the
+// palette in use.
+func (state *State) paintApplicationColorsRow(page *settingsPage) {
+	m, pal := state.messages.Themes, state.pal
+	ctl := &state.applicationThemeUI
+	toggle, glyph := m.ExpandColors, iconChevronDown
+	if ctl.colorsOpen {
+		toggle, glyph = m.CollapseColors, iconChevronUp
+	}
+	page.lineWith(m.InterfaceColors, m.InterfaceColorsDescription, 260, func() {
+		ui.Row().Gap(4).Items(ui.Center).Children(func() {
+			if !ctl.colorsOpen {
+				for index := range applicationPrimaryColors {
+					ui.Column().Size(16, 16).Shrink(0).Radius(4).Background(*applicationColors[index].color(pal)).Border(1, withAlpha(pal.line, 0.9))
+				}
+			}
+			if ui.Button(toggle).Small().Variant(components.ButtonDefault).Icon(lucideIcons[glyph]).
+				Hit(hitApplicationThemeColors, toggle).MarginSides(0, 0, 0, 8).Shrink(0).Clicked() {
+				ctl.colorsOpen = !ctl.colorsOpen
+				ctl.colorsLook = state.resolveCustomAppearance()
+			}
+		})
+	})
+}
+
+// paintApplicationColorGrid is the unfolded editor: a dark and light switch
+// for the palette it edits, apart from the mode in use, then every color of
+// that palette as compact tiles, two to a line where the card has room, with
+// the reset under them.
+func (state *State) paintApplicationColorGrid(page *settingsPage) {
+	m, pal := state.messages.Themes, state.pal
+	ctl := &state.applicationThemeUI
+	for index := range applicationColors {
+		if ctl.pickers[index].Applied() {
+			state.setApplicationColorFor(ctl.colorsLook, applicationColors[index].key, ctl.values[index])
+		}
+	}
+	heading := func(title string) {
+		ui.Text(title).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(16).MarginSides(2, 2, 0, 2)
+	}
+	tiles := func(from, to int, colors *palette) {
+		for index := from; index < to; index += 2 {
+			first, second := index, index+1
+			page.pair(func() { state.paintApplicationColor(page, first, colors) }, func() {
+				if second < to {
+					state.paintApplicationColor(page, second, colors)
+				}
+			})
+		}
+	}
+	page.tileBox(func() {
+		ui.Choice(&ctl.colorsLook, settingsColorsLookChoices[:], state.settingsColorsLookLabel).FillWidth()
+		look := ctl.colorsLook
+		colors := state.applicationEditPalette(look)
+		heading(m.PrimaryColors)
+		tiles(0, applicationPrimaryColors, colors)
+		heading(m.AdvancedColors)
+		tiles(applicationPrimaryColors, len(applicationColors), colors)
+		ui.Row().FillWidth().Justify(ui.End).MarginSides(2, 0, 0, 0).Children(func() {
+			if ui.Button(m.Reset).Small().Variant(components.ButtonDefault).Hit(hitApplicationThemeReset, m.Reset).Shrink(0).Clicked() {
+				ui.After(func() { state.resetApplicationColorsFor(look) })
+			}
+		})
+	})
+}
+
+// paintApplicationColor is one color's tile in colors, the palette being
+// edited: its picker, name and value. The name and value open the picker too.
+func (state *State) paintApplicationColor(page *settingsPage, index int, colors *palette) {
 	token := applicationColors[index]
-	label, m := token.label(state.messages.Themes), state.messages
+	label, m, pal := token.label(state.messages.Themes), state.messages, state.pal
 	id := tree.ID(applicationThemeHits, token.key)
 	picker, target := &state.applicationThemeUI.pickers[index], &state.applicationThemeUI.values[index]
-	if picker.Applied() {
-		state.setApplicationColor(token.key, *target)
-	}
 	if !picker.Open() {
-		*target = *token.color(state.pal)
+		*target = *token.color(colors)
 	}
 	shown := *target
 	if draft, ok := picker.Draft(); ok {
 		shown = draft
 	}
 	hex := applicationColorHex(shown)
-	page.lineFor(id, label, "", 132, func() {
-		ui.Row().Gap(8).Items(ui.Center).Children(func() {
-			ui.Text(hex).Mono().FontSize(metrics.FontSizeS).Color(state.pal.muted).Grow(1)
-			ui.ColorPicker(picker, target, label, ui.WithID(id)).
-				PanelLabels(components.ColorPickerLabels{
-					Color: label, Saturation: m.ColorPickerSV, Hue: m.ColorPickerHue, Hex: m.FieldColorCustom,
-					Clear: m.FindSettings.Reset, Cancel: m.Cancel, Apply: m.ColorPickerApply,
-				}).Size(34, 34).Shrink(0)
+	ui.Row().FillWidth().Height(48).PadSides(0, 12, 0, 9).Gap(10).Items(ui.Center).Background(pal.surfaceSoft).Radius(radius.item).Children(func() {
+		ui.ColorPicker(picker, target, label, ui.WithID(id)).
+			PanelLabels(components.ColorPickerLabels{
+				Color: label, Saturation: m.ColorPickerSV, Hue: m.ColorPickerHue, Hex: m.FieldColorCustom,
+				Clear: m.FindSettings.Reset, Cancel: m.Cancel, Apply: m.ColorPickerApply,
+			}).Size(30, 30).Shrink(0)
+		words := ui.Column().Grow(1).Shrink(1).Gap(1).Children(func() {
+			ui.Text(label).FontSize(metrics.FontSizeM).Color(pal.text).LineHeight(18).Ellipsis()
+			ui.Text(hex).Mono().FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(15)
 		})
+		page.labels(id, words, label, false)
 	})
 }
 
