@@ -726,6 +726,14 @@ var TraditionalMessages = Messages{
 	ShortcutsAcceptInvalid:                    "請使用命名鍵，或帶 Control、Command、Alt 的字母；普通字元會輸入到終端機，而不是接受建議。",
 	ShortcutsTabNumberInvalid:                 "請按 1 到 9 的數字，可搭配任意修飾鍵。",
 	ShortcutsGlobalGroup:                      "全域快速鍵",
+	ShortcutsGroupCommon:                      "常用",
+	ShortcutsGroupEdit:                        "編輯",
+	ShortcutsGroupTabs:                        "分頁",
+	ShortcutsGroupPanes:                       "分割",
+	ShortcutsGroupTerminal:                    "終端",
+	ShortcutsGroupFiles:                       "檔案",
+	ShortcutsFilter:                           "篩選動作或按鍵",
+	ShortcutsFilterNone:                       "沒有相符的快速鍵。",
 	ShortcutGlobalToggle:                      "喚出或隱藏視窗",
 	ShortcutGlobalToggleDescription:           "在任意應用程式下按一次立即喚出視窗並聚焦，視窗聚焦時再按一次隱藏。",
 	ShortcutsGlobalCaptureDescription:         "請搭配 Control、Command 或 Alt（可附加 Shift）按下字母、數字、空格、Enter、Tab、Esc 或 F1–F12。按 Esc 取消，點選「刪除快速鍵」移除繫結。",
@@ -998,6 +1006,7 @@ var TraditionalMessages = Messages{
 	LabelThemeToLight:              "切換到淺色主題",
 	LabelThemeToDark:               "切換到深色主題",
 	LabelNewTab:                    "新分頁",
+	LabelCombinedTab:               "組合分頁",
 	NewTabConnectTo:                "連線到",
 	NewTabQuickConnectFmt:          "連線到 %q",
 	MenuCloseOtherTabs:             "關閉其他分頁",
@@ -2638,6 +2647,8 @@ var traditionalTools = ToolsMessages{
 
 	CloseWindowConfirmRow: "關閉應用程式視窗前確認",
 
+	CopyCredentialConfirmRow: "複製密碼前確認",
+
 	NotifyRow:         "桌面通知",
 	NotifyDescription: "終端機裡的程式請求通知時（OSC 9、777、99），顯示系統通知。",
 
@@ -3165,6 +3176,7 @@ var traditionalTools = ToolsMessages{
 	UpdateFailedTitle:               "更新沒有完成",
 	UpdateFailedBodyFmt:             "%s\n\nMotty 仍是原來的版本。可以到釋出頁下載新版本。",
 	UpdateBlockedBySystem:           "系統拒絕執行新版本：它沒有附帶公證票據，而且現在查不到 Apple 的票據。請檢查網路或代理設定後重試，或到釋出頁下載 DMG 安裝。",
+	UpdateDownloadInterrupted:       "下載中斷了。重新更新會從已下載的部分繼續。",
 	UpdateOpenPage:                  "開啟發布頁",
 	UpdateNoReleaseText:             "還沒有找到已釋出的版本。",
 	ActionSSHFmt:                    "SSH 連線 %s",
@@ -4207,6 +4219,7 @@ var traditionalHostsPanel = HostsPanelMessages{
 	OpenSelectedTabs: "在分頁開啟選取的主機", SelectDescendants: "選取此群組下的所有主機",
 	EditSelected: "編輯選取的主機", BatchResultFmt: "成功 %d 台，失敗 %d 台", UnsupportedField: "此協定不支援這個設定",
 	ChooseKey: "請選擇金鑰", ChooseOneAuthentication: "請選取已儲存的密碼或金鑰之一", ChooseFields: "至少選取一個要更新的欄位",
+	On: "開啟", Off: "關閉", IdleInputProtocolDefault: "協定預設",
 }
 
 var traditionalLocalProxy = LocalProxyMessages{
@@ -4527,10 +4540,10 @@ var traditionalMux = MuxMessages{
 
 var traditionalSettingsDemos = SettingsDemoMessages{
 	Show:            "看演示",
-	NoKey:           "快速鍵（未設定）",
-	OutputAlertsOn:  "背景標籤用圓點提示輸出狀態",
+	NoKey:           "快速鍵（尚未設定）",
+	OutputAlertsOn:  "背景標籤的標題依輸出狀態變色",
 	OutputAlertsOff: "背景有輸出也不提示",
-	LigaturesOn:     "!= 顯示為 ≠",
+	LigaturesOn:     "支援連字的字型會把 != 、-> 畫成一個符號",
 	LigaturesOff:    "每個字元各佔一格",
 	ClickMoveOn:     "單擊命令列，游標跳過去",
 	ClickMoveOff:    "單擊不移動游標",
@@ -4545,8 +4558,8 @@ var traditionalSettingsDemos = SettingsDemoMessages{
 	ClipboardBlock:  "伺服器不能寫本機剪貼簿",
 	PasteConfirmOn:  "多行貼上先預覽",
 	PasteConfirmOff: "多行貼上直接送入，不先預覽",
-	PasteImageOn:    "貼上截圖：上傳並填入路徑",
-	PasteImageOff:   "貼上截圖沒有反應",
+	PasteImageOn:    "貼上截圖：本機儲存或經 SSH 上傳，並填入路徑",
+	PasteImageOff:   "Motty 不儲存截圖，交給前景程式處理",
 
 	CompletionInlineFmt:   "灰字建議，按 %s 接受",
 	CompletionList:        "邊打字邊彈出清單",
@@ -4572,15 +4585,15 @@ var traditionalSettingsDemos = SettingsDemoMessages{
 	ReconnectAll:          "一直重試直到連上",
 
 	OutputWatching: "你正在看 logs…", OutputDeployed: "✓ 部署完成",
-	OutputRunning: "藍：prod 正在輸出", OutputDone: "綠：prod 跑完了",
-	OutputFailed: "黃：build 指令失敗", OutputNot: "prod 跑完、build 失敗了，標籤上看不出來",
-	LigaturesNoteOn: "↑ 輸入的 != 被畫成一個 ≠", LigaturesNoteOff: "↑ 輸入什麼就顯示什麼",
+	OutputRunning: "藍：prod 正在輸出", OutputDone: "綠：prod 的輸出停了",
+	OutputFailed: "黃：build 指令失敗", OutputNot: "prod 停了、build 失敗了，標籤上看不出來",
+	LigaturesNoteOn: "↑ 字型支援時連成一個符號", LigaturesNoteOff: "↑ 輸入什麼就顯示什麼",
 	LinkDocs: "文件見", LinkOpened: "已在瀏覽器開啟", Copied: "已複製",
 	ClipboardVim: "在伺服器的 vim 裡執行 \"+y 複製", ClipboardRequest: "vim 請求寫入你電腦的剪貼簿…",
 	ClipboardUpdated: "本機剪貼簿已更新", ClipboardBlocked: "已阻止，剪貼簿不變",
 	ClipboardAskFmt: "%s 想取代你的剪貼簿", ClipboardDeny: "拒絕",
 	PasteLinesFmt:  "貼上 %d 行？",
-	ImageClipboard: "剪貼簿：一張截圖", ImageNothingFmt: "按了 %s，什麼都沒貼上",
+	ImageClipboard: "剪貼簿：一張截圖", ImageNothingFmt: "按了 %s，不會填入路徑",
 	CompletionQuiet: "輸入時不打擾", CompletionAccept: "接受建議",
 	PasswordNone: "沒有任何提示，要自己記住密碼再輸入", PasswordPrompt: "[sudo] deploy 的密碼：",
 	ShareSplitFmt: "分割畫面 %d", ShareReuse: "分割畫面 2 重複使用連線，秒開", ShareLogin: "分割畫面 2 重新登入一次…",

@@ -86,6 +86,25 @@ func TestSettingsCategoriesWithSubPagesShowOneAtATime(t *testing.T) {
 	}
 }
 
+// Each sub-page tab is only as wide as its own label needs, so short names
+// keep the same padding as long ones instead of sharing the page width.
+func TestSettingsSubPageStripFitsEachTabToItsLabel(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1280, Height: 800})
+	short := settingsSubTabHit(t, state, &canvas, settingsTabTerminalDisplay)
+	long := settingsSubTabHit(t, state, &canvas, settingsTabTerminalAssist)
+	if long.Bounds.Width <= short.Bounds.Width {
+		t.Fatalf("tab widths: Display %v, Assist %v; want the short label narrower", short.Bounds.Width, long.Bounds.Width)
+	}
+	if long.Bounds.X+long.Bounds.Width-short.Bounds.X > 600 {
+		t.Fatalf("Tab strip spans %v, want it to hug its labels", long.Bounds.X+long.Bounds.Width-short.Bounds.X)
+	}
+}
+
 // TestSettingsSubPageIsChosenByItsTabAndRemembered presses a tab of the strip,
 // leaves the category and comes back, then restarts: the sub-page chosen is
 // shown each time, at its top.
@@ -323,7 +342,7 @@ func TestSettingsSubPagesShortenOnANarrowPage(t *testing.T) {
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsTerminal)
 	var canvas gfx.Canvas
-	state.Paint(&canvas, gfx.Size{Width: 960, Height: 620})
+	state.Paint(&canvas, gfx.Size{Width: 760, Height: 620})
 	page := state.settings.declared
 	texts := settingsTexts(&canvas)
 	if texts[state.settingsTabLabel(settingsTabTerminalAssist)] || !texts[state.settingsTabShortLabel(settingsTabTerminalAssist)] {

@@ -158,7 +158,7 @@ func ed25519PPK(t *testing.T, version int, encryption string, passphrase []byte)
 	pubBlob := append(sshString([]byte("ssh-ed25519")), sshString(public)...)
 	return ppkWriter{
 		version: version, algorithm: "ssh-ed25519", encryption: encryption,
-		comment: "e2e@ppk", public: pubBlob, private: append([]byte(nil), private[:32]...), passphrase: passphrase,
+		comment: "e2e@ppk", public: pubBlob, private: sshString(private[:32]), passphrase: passphrase,
 	}
 }
 
@@ -188,6 +188,64 @@ func TestParseEd25519V3Plain(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 	signVerify(t, signer)
+}
+
+func TestParseEd25519WireStringPrivateBlob(t *testing.T) {
+	var seed [ed25519.SeedSize]byte
+	for i := range seed {
+		seed[i] = byte(i + 1)
+	}
+	seed[ed25519.SeedSize-1] = 0
+	key := ed25519.NewKeyFromSeed(seed[:])
+	public := key.Public().(ed25519.PublicKey)
+	pubBlob := append(sshString([]byte("ssh-ed25519")), sshString(public)...)
+
+	cases := []struct {
+		name       string
+		version    int
+		encryption string
+		passphrase []byte
+		private    []byte
+	}{
+		{
+			name:       "v2 plain 32-byte wire string",
+			version:    2,
+			encryption: "none",
+			private:    sshString(seed[:]),
+		},
+		{
+			name:       "v3 encrypted padded wire string",
+			version:    3,
+			encryption: "aes256-cbc",
+			passphrase: []byte("correct horse"),
+			private:    sshString(seed[:]),
+		},
+		{
+			name:       "v3 plain trimmed trailing zero byte",
+			version:    3,
+			encryption: "none",
+			private:    sshString(seed[:ed25519.SeedSize-1]),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			data := writePPK(ppkWriter{
+				version:    tc.version,
+				algorithm:  "ssh-ed25519",
+				encryption: tc.encryption,
+				comment:    "wire@ppk",
+				public:     pubBlob,
+				private:    tc.private,
+				passphrase: tc.passphrase,
+			})
+			signer, err := Parse(data, tc.passphrase)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			signVerify(t, signer)
+		})
+	}
 }
 
 func TestParseV3Encrypted(t *testing.T) {

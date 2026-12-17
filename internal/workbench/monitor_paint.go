@@ -223,8 +223,9 @@ func (state *State) declareMonitorInterval(p *monitorView, live bool) ui.Box {
 	hint := m.Interval
 	// The interval was a ghost button: the recipe owns its hover, press and
 	// focus ring, exactly as components.BeginButton drew it.
+	expanded := state.monitorMenu && state.monitorMenuSession == state.activeSessionID
 	button := ui.ButtonBase(hint).Height(26).PadX(4).Gap(4).Radius(radius.control).Ghost().
-		HitWith(hitMonitorInterval, hint, gfx.HitOptions{Role: gfx.RoleButton, Expandable: true, Expanded: state.monitorMenu, Value: p.intervalText}).
+		HitWith(hitMonitorInterval, hint, gfx.HitOptions{Role: gfx.RoleButton, Expandable: true, Expanded: expanded, Value: p.intervalText}).
 		Shrink(0)
 	button.Children(func() {
 		ui.Slot().Size(16, 16).Draw(func(d *ui.DrawContext) {
@@ -259,7 +260,7 @@ func (state *State) paintMonitorRefreshHands(c *gfx.Canvas, p *monitorView, b gf
 func monitorRefreshFrame(c *gfx.Canvas, p *monitorView, live bool) int {
 	running := live && !p.paused && p.count > 0
 	now := c.Now()
-	if p.refreshReset || running != p.refreshRunning || p.refreshVersion != p.version {
+	if p.refreshReset || running != p.refreshRunning || p.refreshVersion != p.version || now < p.refreshStarted {
 		p.refreshStarted, p.refreshVersion, p.refreshRunning, p.refreshReset = now, p.version, running, false
 	}
 	frame := 0
@@ -275,7 +276,7 @@ func monitorRefreshFrame(c *gfx.Canvas, p *monitorView, live bool) int {
 
 // declareMonitorMenu declares the interval popup from the interval control.
 func (state *State) declareMonitorMenu(anchor ui.Box) {
-	if !state.monitorMenu || !anchor.Valid() {
+	if !state.monitorMenu || state.monitorMenuSession != state.activeSessionID || !anchor.Valid() {
 		return
 	}
 	session := state.contextSession()

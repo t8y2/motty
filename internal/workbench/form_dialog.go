@@ -35,7 +35,7 @@ var (
 	formDialogScope = tree.ID(formDialogHits, "scope")
 )
 
-const maxFormFields = 8
+const maxFormFields = 10
 
 // formTextareaHeight is the height of a multiline field's slot, its title
 // included: about seven rows of text under the title.

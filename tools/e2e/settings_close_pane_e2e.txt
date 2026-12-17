@@ -35,6 +35,9 @@ click "设置"
 settle 800
 click "外观"
 settle 500
+# The tab orientation cards sit below the fold of the page.
+scroll 900 500 0 600
+settle 500
 click "垂直"
 settle 600
 expect text "界面文字大小"

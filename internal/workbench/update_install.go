@@ -218,6 +218,8 @@ func (state *State) finishInstall(serial int, err error) {
 		install.failure = strings.TrimPrefix(err.Error(), "selfupdate: ")
 		if errors.Is(err, selfupdate.ErrNotAccepted) {
 			install.failure = state.messages.Tools.UpdateBlockedBySystem
+		} else if errors.Is(err, update.ErrInterrupted) {
+			install.failure = state.messages.Tools.UpdateDownloadInterrupted
 		}
 		return
 	}

@@ -148,8 +148,10 @@ type settingsUI struct {
 	// sheetFocus the focus the next paint gives: Back on the way in, the
 	// opener on the way out.
 	sheetOpener, sheetFocus gfx.ID
-	actions                 []components.ButtonAction
-	colors                  []gfx.Color
+	// pictures are the picture rows the page declared, for the arrow keys.
+	pictures []settingsPictureGroup
+	actions  []components.ButtonAction
+	colors   []gfx.Color
 
 	// declared is what the last declaration laid out: its scrolling column, the
 	// navigation list and the search anchor, read once the page has ended.
@@ -325,6 +327,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.IntenseRow, tools.IntenseDescription)
 	group(settingsTerminal, m.SettingsSecCursor, m.SettingsSecCursor, "")
 	row(settingsTerminal, tools.CursorRow, tools.CursorDescription)
+	row(settingsTerminal, tools.CursorShapeRow, "")
 	row(settingsTerminal, tools.CursorProgramRow, tools.CursorProgramDescription)
 	group(settingsTerminal, m.SettingsSecLayout, m.SettingsSecLayout, "")
 	row(settingsTerminal, tools.PaddingRow, "")
@@ -368,6 +371,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsTerminal, m.SettingsSecConfirm, m.SettingsSecConfirm, "")
 	row(settingsTerminal, tools.CloseConfirmRow, "")
 	row(settingsTerminal, tools.CloseWindowConfirmRow, "")
+	row(settingsTerminal, tools.CopyCredentialConfirmRow, "")
 	group(settingsTerminal, m.SettingsSecLocal, m.SettingsSecLocal, "")
 	if localShellSettingVisible() {
 		row(settingsTerminal, m.SettingsLocalShell, m.SettingsLocalShellDescription)
@@ -593,8 +597,10 @@ func (state *State) previewSettingsResult(index int) {
 	// the setting after the layout, and starting from the current offset avoids
 	// showing the top of the category first.
 	previous := state.settingsScroll
-	// A result is a row of the page, which a sheet would cover.
+	// A result is a row of the page, which a sheet would cover, and the
+	// page's own filter would hide the row the result names.
 	state.closeSettingsSheet()
+	state.clearShortcutFilter()
 	if state.settingsCategory != entry.category || state.settingsSubTab() != entry.tab {
 		state.selectSettingsCategory(entry.category)
 		state.previewSettingsTab(entry.tab)
@@ -622,6 +628,7 @@ func (state *State) openSettingsResult() {
 	entry := view.results[index]
 	state.clearSettingsSearch()
 	state.closeSettingsSheet()
+	state.clearShortcutFilter()
 	state.selectSettingsCategory(entry.category)
 	state.selectSettingsTab(entry.tab)
 	// A setting with a demo opens with it playing: what the search found is
@@ -629,6 +636,9 @@ func (state *State) openSettingsResult() {
 	state.closeSettingsDemo()
 	if demo := state.settingsDemoFor(entry.anchor); demo != settingsDemoNone {
 		state.openSettingsDemo(demo)
+		// The keyboard stays in the search box, which is not the row; only
+		// moving it from there closes the demo.
+		state.settings.demo.focus = hitSettingsSearch
 	}
 	view.jump = entry.anchor
 	view.locate = entry.anchor
