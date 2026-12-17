@@ -2506,12 +2506,6 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case modalRemoteTools:
 		// Its controls are page elements and act during the page's paint.
 		return
-	case modalToolbarSettings:
-		state.clickToolbarSettings(id)
-		return
-	case modalSidebarSettings:
-		state.clickSidebarSettings(id)
-		return
 	case modalModuleWindows:
 		state.clickModuleWindowsDialog(id)
 		return
@@ -2839,6 +2833,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case state.clickCredentialPage(id):
 	case id == hitInterfaceFontChoose:
 		state.openInterfaceFontPicker()
+	case state.clickSettingsSheet(id):
 	case tree.Within(id.Scope(), settingsHits) || tree.Within(id.Scope(), toolbarSettingsHits):
 		state.clickSettings(id)
 	case tree.Within(id.Scope(), forwardsHits):
@@ -4208,10 +4203,7 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 	if result, handled := state.snippetGroupKey(event); handled {
 		return result
 	}
-	if result := state.toolbarSettingsKey(event); result.Handled {
-		return result
-	}
-	if result := state.sidebarSettingsKey(event); result.Handled {
+	if result, handled := state.settingsSheetKey(event); handled {
 		return result
 	}
 	if result := state.moduleWindowsDialogKey(event); result.Handled {

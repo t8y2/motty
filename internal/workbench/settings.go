@@ -586,7 +586,8 @@ const settingsKeyStep = float32(32)
 // a wheel notch glides. A text field keeps the page keys, as it does on the
 // dashboard.
 func (state *State) settingsScrollKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
-	if event.Release || event.Modifiers != 0 || state.schemeBrowserOpen {
+	// A sheet covers the page, which keeps its place for Back.
+	if event.Release || event.Modifiers != 0 || state.schemeBrowserOpen || state.settingsSheetShown() {
 		return gfx.EventResult{}, false
 	}
 	view := &state.settings

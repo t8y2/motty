@@ -505,6 +505,7 @@ var EnglishMessages = Messages{
 	SettingsInterfaceTerminalOnlyOn:           "Switch to Local Terminal Only",
 	SettingsInterfaceTerminalOnlyOff:          "Switch to Full Interface",
 	SettingsSidebarHint:                       "Choose the pages the sidebar shows. A hidden page stays reachable from keyboard shortcuts and the command palette.",
+	SettingsSheetBack:                         "Back",
 	SettingsSidebarShownFmt:                   "%d / %d shown",
 	SettingsSidebarShowAll:                    "Show all",
 	VerticalTabGroupCountFmt:                  "%s (%d connections)",

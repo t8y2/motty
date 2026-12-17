@@ -505,6 +505,7 @@ var ChineseMessages = Messages{
 	SettingsInterfaceTerminalOnlyOn:           "切换到纯本地终端",
 	SettingsInterfaceTerminalOnlyOff:          "切换到完整界面",
 	SettingsSidebarHint:                       "选择左侧栏要显示的页面。隐藏后仍可通过快捷键和命令面板打开。",
+	SettingsSheetBack:                         "返回",
 	SettingsSidebarShownFmt:                   "已显示 %d / %d 项",
 	SettingsSidebarShowAll:                    "全部显示",
 	VerticalTabGroupCountFmt:                  "%s（%d 个连接）",
