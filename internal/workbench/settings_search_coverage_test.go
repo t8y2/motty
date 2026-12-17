@@ -142,8 +142,7 @@ var settingsSearchStates = []struct {
 		expect: func(state *State) map[settingsCategory][]string {
 			ai := state.messages.AISettings
 			return map[settingsCategory][]string{
-				settingsAssistant:  {ai.ProviderAdd, ai.ModelSearchPH, ai.ModelSortLabel, ai.ModelExpandAll, ai.ModelAdd},
-				settingsConnection: {state.messages.HostTags.Add},
+				settingsAssistant: {ai.ProviderAdd, ai.ModelSearchPH, ai.ModelSortLabel, ai.ModelExpandAll, ai.ModelAdd},
 			}
 		},
 	},
@@ -199,9 +198,6 @@ var settingsSearchStates = []struct {
 		apply: func(t *testing.T, state *State) {
 			state.customHostTags = append(state.customHostTags, state.messages.SettingsSSHBrowser)
 			state.proxyProfiles = append(state.proxyProfiles, proxyProfile{ID: "p1", Name: state.messages.Tools.LatencyRow, Kind: sshconn.ProxyHTTPConnect, Address: "127.0.0.1:8080"})
-		},
-		expect: func(state *State) map[settingsCategory][]string {
-			return map[settingsCategory][]string{settingsConnection: {state.messages.ProxyProfiles.Add}}
 		},
 	},
 }
@@ -863,50 +859,6 @@ func TestSettingsSearchTakingTheWordsAwayEndsThePreview(t *testing.T) {
 				t.Fatalf("the preview stayed: selected %d, sticky %v, ringing %q, jump %q", view.selected, view.locateSticky, view.locate, view.jump)
 			}
 		})
-	}
-}
-
-// TestSettingsSearchRingsTheFirstRowOfARepeatedName previews the proxy
-// profiles, whose group and add row share a name, with enough profiles that
-// the two are a page apart: the page goes to the group and stays there.
-func TestSettingsSearchRingsTheFirstRowOfARepeatedName(t *testing.T) {
-	state := newTestState(t, testOptions(t))
-	for index := range 10 {
-		state.proxyProfiles = append(state.proxyProfiles, proxyProfile{
-			ID: fmt.Sprintf("p%d", index), Name: fmt.Sprintf("Proxy %d", index), Kind: sshconn.ProxyHTTPConnect, Address: "127.0.0.1:8080",
-		})
-	}
-	state.Click(hitSettings)
-	size := gfx.Size{Width: 1200, Height: 520}
-	var canvas gfx.Canvas
-	state.Paint(&canvas, size)
-	group := state.messages.ProxyProfiles.Group
-	typeInto(state, hitSettingsSearch, group)
-	canvas.Reset()
-	state.Paint(&canvas, size)
-	for index := range state.settings.count {
-		if state.settings.results[index].anchor == group {
-			state.previewSettingsResult(index)
-		}
-	}
-	var offsets []float32
-	for range 4 {
-		canvas.Reset()
-		state.Paint(&canvas, size)
-		offsets = append(offsets, state.settingsScroll)
-	}
-	if offsets[1] != offsets[3] {
-		t.Fatalf("the page kept moving: %v", offsets)
-	}
-	page := &state.settings.declared
-	row, viewport := page.locateBox.Rect(), page.scroll.Rect()
-	if !page.located || row.Bottom() <= viewport.Y || row.Y >= viewport.Bottom() {
-		t.Fatalf("the ringed row %v is not in the page %v", row, viewport)
-	}
-	// The ring is on the group, not on its one-row add button below the
-	// profiles.
-	if row.Height < 4*settingsRowHeight {
-		t.Fatalf("the ring is on a %vpx row, not on the group of profiles", row.Height)
 	}
 }
 

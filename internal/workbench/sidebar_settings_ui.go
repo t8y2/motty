@@ -19,8 +19,6 @@ var sidebarSettingsHits = tree.Feature("sidebar-settings")
 
 var (
 	hitSidebarSettingsOpen    = tree.ID(settingsHits, "sidebar-customize")
-	hitSidebarSettingsClose   = tree.ID(sidebarSettingsHits, "close")
-	hitSidebarSettingsDismiss = tree.ID(sidebarSettingsHits, "dismiss")
 	hitSidebarSettingsShowAll = tree.ID(sidebarSettingsHits, "show-all")
 	hitSidebarToggles         = tree.Sub(sidebarSettingsHits, tree.Name("toggle"))
 	hitSidebarHandles         = tree.Sub(sidebarSettingsHits, tree.Name("handle"))
@@ -41,13 +39,11 @@ type sidebarSettingsUI struct {
 	// rows is the entries' list, declared as a page List: it scrolls with the
 	// page's wheel and key routing, as the toolbar editor's does.
 	rows ui.ListState
-	// body and footer declare the dialog's parts, and current is the C they
-	// declare with. They are made once, when the dialog opens, so a paint does
-	// not allocate them again; current is only read while the page declares.
-	body, footer func()
-	rowDecl      func(ui.ListRow)
-	bodyHeight   float32
-	list         ui.Box
+	// body declares the sheet's list. It is made once, when the sheet opens,
+	// so a paint does not allocate it again.
+	body    func()
+	rowDecl func(ui.ListRow)
+	list    ui.Box
 	// summary is the switch count under the settings row; the counts and the
 	// format it was built from keep a paint from formatting it again.
 	summary       string
@@ -87,22 +83,18 @@ func (state *State) openSidebarSettings() {
 	editor := &state.sidebarEditor
 	*editor = sidebarSettingsUI{pages: state.navPages()}
 	editor.body = func() { state.declareSidebarSettingsBody() }
-	editor.footer = func() { state.declareSidebarSettingsFooter() }
 	editor.rowDecl = state.declareSidebarEntry
 	editor.rows.Key = func(i int) int { return int(editor.pages[i].page) }
 	editor.rows.Label = func(i int) string { return state.navPageLabel(editor.pages[i].page) }
 	editor.rows.NoTypeahead = true
 	editor.rows.Reorder = func(rows []int, to int) { state.moveSidebarPage(rows[0], to) }
 	editor.rows.Handle = hitSidebarHandles
-	state.modal = modalSidebarSettings
+	state.openSettingsSheet(settingsSheetSidebar, hitSidebarSettingsOpen)
 }
 
 // clickSidebarSettings handles the dialog's switches and buttons.
 func (state *State) clickSidebarSettings(id gfx.ID) {
 	switch {
-	case id == hitSidebarSettingsClose || id == hitSidebarSettingsDismiss:
-		state.closeModal()
-		return
 	case id == hitSidebarSettingsShowAll:
 		state.hiddenNav = 0
 	case id == hitSettingsHideAppNavigation:
@@ -121,19 +113,6 @@ func (state *State) clickSidebarSettings(id gfx.ID) {
 	state.save()
 }
 
-// sidebarSettingsKey closes the dialog on Escape, as the toolbar editor does:
-// the page's List owns the keys it routes, so the dialog keeps its own.
-func (state *State) sidebarSettingsKey(event gfx.KeyEvent) gfx.EventResult {
-	if state.modal != modalSidebarSettings {
-		return gfx.EventResult{}
-	}
-	if event.Key == gfx.KeyEscape && !event.Release && !event.Repeat {
-		state.closeModal()
-		return gfx.EventResult{Handled: true, Repaint: true}
-	}
-	return gfx.EventResult{}
-}
-
 // sidebarSettingsScroll gives the wheel over the pages to the page's list and
 // keeps it from reaching what lies behind the dialog.
 func (state *State) sidebarSettingsScroll(event gfx.ScrollEvent) gfx.EventResult {
@@ -147,31 +126,12 @@ func (state *State) sidebarSettingsScroll(event gfx.ScrollEvent) gfx.EventResult
 
 const sidebarVisibilityControlsHeight = 68
 
-// declareSidebarSettings declares the navigation controls and the page list.
-func (state *State) declareSidebarSettings() {
-	if state.modal != modalSidebarSettings {
-		return
-	}
-	editor, m := &state.sidebarEditor, state.messages
-	listHeight := float32(len(editor.pages)) * sidebarEntryHeight
-	viewport := dialogViewport()
-	editor.bodyHeight = min(listHeight+sidebarVisibilityControlsHeight, max(viewport.Height-250, 96))
-
-	dialog := ui.Dialog(ui.DialogSpec{
-		Title: m.SettingsSidebar, Description: m.SettingsSidebarHint,
-		Width: 560, Layer: dialogLayer, Scope: dialogScope,
-		DismissID: hitSidebarSettingsDismiss, CloseID: hitSidebarSettingsClose,
-	})
-	dialog.Body(editor.body)
-	dialog.Footer(editor.footer)
-}
-
 // declareSidebarSettingsBody declares the dialog's body: the pages' list in
 // the room the dialog leaves for it.
 func (state *State) declareSidebarSettingsBody() {
 	editor := &state.sidebarEditor
 	m, theme := state.messages, ui.PageTheme()
-	ui.Column().FillWidth().Height(editor.bodyHeight).Shrink(0).Children(func() {
+	ui.Column().Fill().Children(func() {
 		ui.Row().FillWidth().Height(sidebarVisibilityControlsHeight).Shrink(0).PadSides(0, 12, 6, 8).Gap(12).Items(ui.Center).Children(func() {
 			ui.Column().Grow(1).MinWidth(0).Gap(4).Children(func() {
 				ui.Text(m.HideAppNavigation).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).Ellipsis()
@@ -183,14 +143,6 @@ func (state *State) declareSidebarSettingsBody() {
 			PadSides(0, 14, 0, 0).AlwaysScrollbars().ScrollbarSize(14).
 			Label(state.messages.SettingsSidebar)
 	})
-}
-
-// declareSidebarSettingsFooter declares the dialog's actions in its footer.
-func (state *State) declareSidebarSettingsFooter() {
-	m := state.messages
-	state.dialogActionFooter(components.ButtonAction{ID: hitSidebarSettingsShowAll, Label: m.SettingsSidebarShowAll, Variant: components.ButtonDefault},
-		components.ButtonAction{ID: hitSidebarSettingsClose, Label: m.Toolbars.Close, Variant: components.ButtonSecondary},
-	)
 }
 
 // declareSidebarEntry declares one page of the dialog's list: its drag handle,
