@@ -466,6 +466,16 @@ func (t *terminal) blockPromptBoundary(index int, block *commandBlock) (uint64, 
 	return 0, false
 }
 
+// blockIndex finds a block pointer's current position in the terminal's history.
+func (t *terminal) blockIndex(block *commandBlock) int {
+	for index := range t.blocks {
+		if &t.blocks[index] == block {
+			return index
+		}
+	}
+	return -1
+}
+
 // blockRangeEntry is one block's owned physical rows, as blockRange reports.
 type blockRangeEntry struct {
 	start, stop uint64
@@ -611,6 +621,9 @@ func (t *terminal) blockOutputAvailable(block *commandBlock) bool {
 	if !ok {
 		return false
 	}
+	if block.end.ok && block.end.line < first && !block.endApprox {
+		return false
+	}
 	startLine, startColumn := block.exec.line, block.exec.column
 	if startLine < first {
 		startLine, startColumn = first, 0
@@ -618,6 +631,11 @@ func (t *terminal) blockOutputAvailable(block *commandBlock) bool {
 	if block.status == blockRunning {
 		point, ok := t.screen.CursorPoint()
 		return ok && (point.Line > startLine || point.Line == startLine && point.Column > startColumn)
+	}
+	if index := t.blockIndex(block); index >= 0 {
+		if _, stop, ok := t.blockRange(index, block); ok {
+			return stop > startLine
+		}
 	}
 	if !block.end.ok || block.end.line < startLine {
 		return false
@@ -678,23 +696,35 @@ func (t *terminal) blockOutputText(block *commandBlock) (string, bool) {
 	if !ok {
 		return "", false
 	}
+	if block.end.ok && block.end.line < first && !block.endApprox {
+		return "", false
+	}
 	start := term.Point{Line: block.exec.line, Column: block.exec.column}
 	if start.Line < first {
 		// Only the tail survived the scrollback limit; copy what is left.
 		start = term.Point{Line: first}
 	}
-	end, ok := block.end, block.end.ok
+	end := term.Point{Line: block.end.line, Column: block.end.column}
+	ok = block.end.ok
 	if block.status == blockRunning {
-		end = blockCapturePoint(t.screen)
-		ok = end.ok
+		captured := blockCapturePoint(t.screen)
+		end = term.Point{Line: captured.line, Column: captured.column}
+		ok = captured.ok
+	} else if index := t.blockIndex(block); index >= 0 {
+		if _, stop, rangeOK := t.blockRange(index, block); rangeOK {
+			if !ok || end.Line < start.Line || end.Line >= stop {
+				end = term.Point{Line: stop}
+				ok = stop > start.Line
+			}
+		}
 	}
-	if !ok || end.line < start.Line {
+	if !ok || end.Line < start.Line {
 		return "", false
 	}
-	if end.line == start.Line && end.column <= start.Column {
+	if end.Line == start.Line && end.Column <= start.Column {
 		return "", true
 	}
-	text := selectedRangeBefore(t.screen, start, term.Point{Line: end.line, Column: end.column})
+	text := selectedRangeBefore(t.screen, start, end)
 	return strings.TrimRight(text, " \t\r\n"), true
 }
 

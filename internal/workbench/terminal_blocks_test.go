@@ -3121,3 +3121,57 @@ func TestAFoldDoesNotGrowOverTheNextBlockAfterResize(t *testing.T) {
 		}
 	}
 }
+
+func TestASecondBlockKeepsCopyableOutputAfterLargeBlockReflow(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	session := &state.sessions[0]
+	terminal := session.term
+	terminal.screen.SetScrollbackLimit(5000)
+	state.Resize(gfx.Size{Width: 2000, Height: 700})
+
+	startBlockPrompt(state, shell, session)
+	shell.say("cat ~/.zsh_history | tail -4883\r\n")
+	state.Wake()
+	sayMarkers(state, shell, session, blockMarker(session, "C"))
+	shell.say(strings.Repeat(strings.Repeat("x", 100)+"\r\n", 4883))
+	for i := 0; i < 80; i++ {
+		state.Wake()
+	}
+	sayMarkers(state, shell, session, blockMarker(session, "D;0"))
+	for i := 0; i < 10; i++ {
+		state.Wake()
+	}
+
+	startBlockPrompt(state, shell, session)
+	shell.say("ls\r\n")
+	state.Wake()
+	sayMarkers(state, shell, session, blockMarker(session, "C"))
+	shell.say("file1 file2\r\n")
+	state.Wake()
+	sayMarkers(state, shell, session, blockMarker(session, "D;0"))
+	for i := 0; i < 10; i++ {
+		state.Wake()
+	}
+	startBlockPrompt(state, shell, session)
+	state.Resize(gfx.Size{Width: 700, Height: 600})
+	_, rows := terminal.screen.Size()
+	terminal.buildDisplayMap(rows)
+	if len(terminal.blocks) < 2 {
+		t.Fatalf("blocks = %d, want 2", len(terminal.blocks))
+	}
+	first := &terminal.blocks[len(terminal.blocks)-2]
+	second := &terminal.blocks[len(terminal.blocks)-1]
+	if got := blockFoldLines(first); got < 5000 {
+		t.Skipf("first block folds %d lines, want >5000", got)
+	}
+	if !terminal.blockOutputAvailable(second) {
+		base, _ := terminal.screen.RetainedFrom()
+		t.Fatalf("second block output unavailable: block=%+v base=%d", *second, base)
+	}
+	if !terminal.blockTextAvailable(second, blockCopyAll) {
+		t.Fatal("copy block is disabled for the second block")
+	}
+	if output, ok := terminal.blockText(second, blockCopyOutput); !ok || !strings.Contains(output, "file1") {
+		t.Fatalf("second block output = %q, %v; want file1", output, ok)
+	}
+}
