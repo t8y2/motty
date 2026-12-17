@@ -1779,7 +1779,7 @@ func (state *State) declareCompletionList(session *Session, bounds gfx.Rect, geo
 	anchorRect := gfx.Rect{X: x, Y: y, Width: max(cellWidth, 2), Height: max(cellHeight, 2)}
 
 	visible := min(len(list.candidates), completionRows)
-	width := state.completionWidth(ui.Canvas())
+	width := state.completionWidth(ui.Canvas(), area.Width)
 	// The page Popover reserves its border in the layout; the old card painted
 	// it inside. Shortening the slot by the two border pixels makes the surface
 	// and the body land where the old popover put them.
@@ -1940,7 +1940,7 @@ func (state *State) completionRowIcon(candidate *completion.Candidate) gfx.Icon 
 }
 
 // completionWidth measures the widest row, within the list's bounds.
-func (state *State) completionWidth(canvas *gfx.Canvas) float32 {
+func (state *State) completionWidth(canvas *gfx.Canvas, terminalWidth float32) float32 {
 	width := completionMinWidth
 	textStart := completionTextInset
 	if state.completionShowsIcons() {
@@ -1954,9 +1954,16 @@ func (state *State) completionWidth(canvas *gfx.Canvas) float32 {
 		if candidate.Desc != "" {
 			measured += 10 + canvas.TextWidth(candidate.Desc, metrics.FontSizeS)
 		}
-		width = max(width, measured)
+		// History rows often differ only in a flag or argument in the
+		// middle. Let them use the pane, keeping other rows compact.
+		limit := completionMaxWidth
+		if candidate.Kind == completion.KindCommand && !candidate.FromCatalog && !candidate.Snippet {
+			limit = terminalWidth
+		}
+		// The popover takes its padding out of the requested width.
+		width = max(width, min(measured+2*components.DropdownMenuPadding, limit))
 	}
-	return min(width, completionMaxWidth)
+	return min(width, max(completionMinWidth, terminalWidth))
 }
 
 // completionShowsIcons reserves the glyph column when any row has one: a path,
