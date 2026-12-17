@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"slices"
+
 	"github.com/vivaui/viva/base"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
@@ -47,13 +49,41 @@ func (state *State) windowBarStrip() *tabStrip {
 	return &state.tabStrip
 }
 
+// Menu items are keyed by row. If a session ends during a press, dismiss
+// the picker before its row can activate a different tab.
+func (state *State) toggleWindowTabPicker() {
+	state.tabPickerOpen = !state.tabPickerOpen
+	if !state.tabPickerOpen {
+		return
+	}
+	ids := state.tabPickerIDs[:0]
+	if state.pinnedSFTPTabVisible() {
+		ids = append(ids, hitPinnedSFTP)
+	}
+	for _, tab := range state.chrome.bar.tabs {
+		ids = append(ids, tab.id)
+	}
+	state.tabPickerIDs = ids
+}
+
+func (state *State) tabPickerMatchesBar() bool {
+	ids := state.tabPickerIDs
+	if state.pinnedSFTPTabVisible() {
+		if len(ids) == 0 || ids[0] != hitPinnedSFTP {
+			return false
+		}
+		ids = ids[1:]
+	}
+	return slices.EqualFunc(ids, state.chrome.bar.tabs, func(id gfx.ID, tab barTab) bool { return id == tab.id })
+}
+
 // Use the same labels, order and click targets as the bar, including tabs
 // outside its clip and the settings tab wherever the user dragged it.
 func (state *State) declareWindowTabPicker() {
 	if !state.tabPickerOpen {
 		return
 	}
-	if state.modal != modalNone || !state.chrome.shellGeometry.showTabPicker {
+	if state.modal != modalNone || !state.chrome.shellGeometry.showTabPicker || !state.tabPickerMatchesBar() {
 		state.tabPickerOpen = false
 		return
 	}
@@ -67,11 +97,11 @@ func (state *State) declareWindowTabPicker() {
 		if state.pinnedSFTPTabVisible() && menu.Item(state.messages.SFTPWindow.TabTitle).Chosen(state.activeSection == sectionSFTP).Clicked() {
 			ui.After(func() { state.Click(hitPinnedSFTP) })
 		}
-		for index, entry := range bar.tabs {
+		for _, entry := range bar.tabs {
 			id := entry.id
 			if menu.Item(entry.label).Chosen(windowTabFromHit(id) == active).Clicked() {
 				ui.After(func() {
-					state.tabStrip.revealPickedTab(index)
+					state.tabStrip.revealPicked = true
 					state.Click(id)
 				})
 			}

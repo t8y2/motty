@@ -651,6 +651,7 @@ type State struct {
 	verticalTabs       verticalTabs
 	tabMenu            tabMenu
 	tabPickerOpen      bool
+	tabPickerIDs       []gfx.ID
 	hostMenu           hostMenu
 	hostPrivacy        hostPrivacyState
 	localShellPicker   localShellPicker
@@ -2726,7 +2727,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case id == hitTerminalOnlyToggle:
 		state.chooseTerminalOnly(!state.terminalOnly)
 	case id == hitWindowBarTabsList:
-		state.tabPickerOpen = !state.tabPickerOpen
+		state.toggleWindowTabPicker()
 	case id == hitWindowBarTabsPrevious:
 		state.scrollWindowBarTabs(-1)
 	case id == hitWindowBarTabsNext:

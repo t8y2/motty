@@ -116,3 +116,71 @@ func TestWindowTabPickerClosesWhenTabsFit(t *testing.T) {
 		t.Fatal("picker left open after its button was removed")
 	}
 }
+
+func TestWindowTabPickerCancelsWhenSessionEnds(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	for i := 1; i <= 14; i++ {
+		openNamedTestTab(t, state, fmt.Sprintf("host-%02d", i))
+	}
+	state.activateTab(0)
+	original, ended := state.sessions[0].ID, state.sessions[1].ID
+	view := verticalTabsWindow(t, state, gfx.Size{Width: MinimumWindowWidth, Height: MinimumWindowHeight})
+	clickSnapshotHit(t, view, hitWindowBarTabsList)
+	bounds := dualLabelHit(t, view, "host-07", gfx.RoleMenuItem).Bounds
+	x, y := bounds.X+bounds.Width/2, bounds.Y+bounds.Height/2
+	if err := view.Press(x, y); err != nil {
+		t.Fatal(err)
+	}
+	state.closeEndedSession(ended)
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Release(x, y); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if got := state.activeSessionID; got != original || state.tabPickerOpen {
+		t.Fatalf("picker should have closed without switching from %d to %d", original, got)
+	}
+}
+
+func TestWindowTabPickerRevealsTabAfterToolbarResize(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	prod := state.deck.ActiveWorkspace()
+	for i := 1; i <= 14; i++ {
+		openNamedTestTab(t, state, fmt.Sprintf("host-%02d", i))
+	}
+	const index = 8
+	if err := state.deck.MoveWorkspace(prod, index); err != nil {
+		t.Fatal(err)
+	}
+	state.rebuildTabOptions()
+	state.Click(hitHome)
+	view := verticalTabsWindow(t, state, gfx.Size{Width: MinimumWindowWidth, Height: MinimumWindowHeight})
+	strip := &state.tabStrip
+	start, width := tabStripTabPosition(strip.widths, index, strip.pitch, strip.tabWidth)
+	initial := strip.area.Width
+	if state.activeSection != sectionHosts || state.chrome.bar.tabs[index].label != "Production" {
+		t.Fatalf("bad setup: section=%d, tab=%q", state.activeSection, state.chrome.bar.tabs[index].label)
+	}
+	// Put the right edge of the target five pixels to the left of the arrow.
+	strip.scrollBy(start + width + barButtonSize + 5 - initial - strip.offset)
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	clickSnapshotHit(t, view, hitWindowBarTabsList)
+	clickSnapshotHit(t, view, dualLabelHit(t, view, "Production", gfx.RoleMenuItem).ID)
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	active := dualLabelHit(t, view, "Production", gfx.RoleTab)
+	next := dualLabelHit(t, view, state.messages.TabStripScrollRight, gfx.RoleButton)
+	if !active.Selected || active.Bounds.X+active.Bounds.Width > next.Bounds.X {
+		t.Fatalf("selected tab covered by %v px", active.Bounds.X+active.Bounds.Width-next.Bounds.X)
+	}
+}
