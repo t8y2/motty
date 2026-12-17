@@ -37,12 +37,12 @@ func triggerTestSession(t *testing.T, pattern, send string, instant bool) (*Stat
 func TestTriggerSendsIssue2591LoginCommandsFromCompletedOutput(t *testing.T) {
 	command := "cd /data/logs/recsys/$(ls /data/logs/recsys | grep -E 202[0-9]{5}$ | tail -1)\nll -tr"
 	state, session, shell, _ := triggerTestSession(t, `^Last login:`, command, false)
-	state.applyOutput(session, []byte("\x1b[32mLast log"), false)
+	state.applyOutput(session, []byte("\x1b[32mLast log"))
 	state.runTriggers(session)
 	if shell.typed() != "" {
 		t.Fatal("sent before completed match")
 	}
-	state.applyOutput(session, []byte("in: today\x1b[0m\r\nWelcome\r\n[xxx@10 ~]$ "), false)
+	state.applyOutput(session, []byte("in: today\x1b[0m\r\nWelcome\r\n[xxx@10 ~]$ "))
 	state.runTriggers(session)
 	if got, want := shell.typed(), strings.ReplaceAll(command, "\n", "\r")+"\r"; got != want {
 		t.Fatalf("sent %q, want %q", got, want)
@@ -60,15 +60,15 @@ func TestTriggerInstantPromptCapturesAndLocalOutput(t *testing.T) {
 	if shell.typed() != "" {
 		t.Fatal("local message fired trigger")
 	}
-	state.applyOutput(session, []byte("Connect ap"), false)
+	state.applyOutput(session, []byte("Connect ap"))
 	state.runTriggers(session)
 	if shell.typed() != "" {
 		t.Fatal("incomplete pattern fired")
 	}
 	state.triggers.rules[0].Enter = false
-	state.applyOutput(session, []byte("p: "), false)
+	state.applyOutput(session, []byte("p: "))
 	state.runTriggers(session)
-	state.applyOutput(session, []byte("\x1b[0m"), false)
+	state.applyOutput(session, []byte("\x1b[0m"))
 	state.runTriggers(session)
 	if got := shell.typed(); got != "ssh app\r" {
 		t.Fatalf("sent %q", got)
@@ -80,7 +80,7 @@ func TestTriggerDelayRunsOnIdlePumpAndCancellation(t *testing.T) {
 		t.Run(cancel, func(t *testing.T) {
 			state, session, shell, now := triggerTestSession(t, "ready", "echo done", false)
 			state.triggers.rules[0].DelayMS = 1000
-			state.applyOutput(session, []byte("ready\r\n"), false)
+			state.applyOutput(session, []byte("ready\r\n"))
 			state.runTriggers(session)
 			if shell.typed() != "" {
 				t.Fatal("delay ignored")
@@ -114,18 +114,18 @@ func TestTriggerScopeOnceAndAlternateScreen(t *testing.T) {
 	state, session, shell, _ := triggerTestSession(t, "ready", "go", false)
 	rule := state.triggers.rules[0]
 	rule.Once, rule.Scope = true, []string{"other"}
-	state.applyOutput(session, []byte("ready\r\n"), false)
+	state.applyOutput(session, []byte("ready\r\n"))
 	state.runTriggers(session)
 	if shell.typed() != "" {
 		t.Fatal("out of scope fired")
 	}
 	rule.Scope = []string{"PRODUCTION"}
-	state.applyOutput(session, []byte("\x1b[?1049hready\r\n\x1b[?1049l"), false)
+	state.applyOutput(session, []byte("\x1b[?1049hready\r\n\x1b[?1049l"))
 	state.runTriggers(session)
 	if shell.typed() != "" {
 		t.Fatal("alternate screen fired")
 	}
-	state.applyOutput(session, []byte("ready\r\nready\r\n"), false)
+	state.applyOutput(session, []byte("ready\r\nready\r\n"))
 	state.runTriggers(session)
 	if got := shell.typed(); got != "go\r" {
 		t.Fatalf("once rule sent %q", got)
@@ -136,7 +136,7 @@ func TestTriggerSettingsReloadPreservesDelayAndOnceState(t *testing.T) {
 	state, session, shell, now := triggerTestSession(t, "ready", "go", false)
 	rule := state.triggers.rules[0]
 	rule.Once, rule.DelayMS = true, 1000
-	state.applyOutput(session, []byte("ready\r\n"), false)
+	state.applyOutput(session, []byte("ready\r\n"))
 	state.restoreTriggers(state.snapshot())
 	*now = time.Second
 	state.runTriggers(session)
@@ -144,7 +144,7 @@ func TestTriggerSettingsReloadPreservesDelayAndOnceState(t *testing.T) {
 		t.Fatalf("reload lost pending send: %q", shell.typed())
 	}
 	state.restoreTriggers(state.snapshot())
-	state.applyOutput(session, []byte("ready\r\n"), false)
+	state.applyOutput(session, []byte("ready\r\n"))
 	*now = 2 * time.Second
 	state.runTriggers(session)
 	if shell.typed() != "go\r" {
@@ -155,13 +155,13 @@ func TestTriggerSettingsReloadPreservesDelayAndOnceState(t *testing.T) {
 func TestTriggerBufferSwitchWithinOneChunkDiscardsEarlierMatches(t *testing.T) {
 	state, session, shell, now := triggerTestSession(t, "ready", "go", false)
 	state.triggers.rules[0].DelayMS = 1000
-	state.applyOutput(session, []byte("ready\r\n\x1b[?1049hfull screen\r\n\x1b[?1049l"), false)
+	state.applyOutput(session, []byte("ready\r\n\x1b[?1049hfull screen\r\n\x1b[?1049l"))
 	*now = 2 * time.Second
 	state.runTriggers(session)
 	if shell.typed() != "" {
 		t.Fatalf("old main-screen match survived buffer switch: %q", shell.typed())
 	}
-	state.applyOutput(session, []byte("ready\r\n"), false)
+	state.applyOutput(session, []byte("ready\r\n"))
 	*now = 3 * time.Second
 	state.runTriggers(session)
 	if shell.typed() != "go\r" {
@@ -172,10 +172,10 @@ func TestTriggerBufferSwitchWithinOneChunkDiscardsEarlierMatches(t *testing.T) {
 func TestTriggerApplicationLockDiscardsDelayedAndHiddenMatches(t *testing.T) {
 	state, session, shell, now := triggerTestSession(t, "ready", "go", false)
 	state.triggers.rules[0].DelayMS = 1000
-	state.applyOutput(session, []byte("ready\r\n"), false)
+	state.applyOutput(session, []byte("ready\r\n"))
 	state.appProtection.record.Version = 1
 	state.sealProfile()
-	state.applyOutput(session, []byte("ready\r\n"), false)
+	state.applyOutput(session, []byte("ready\r\n"))
 	state.appProtection.locked.Store(false)
 	*now = 2 * time.Second
 	state.runTriggers(session)

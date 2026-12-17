@@ -293,6 +293,7 @@ type ToolsMessages struct {
 	GutterNumbers              string
 	GutterTime                 string
 	GutterBoth                 string
+	AIGutterHint               string
 	IntenseRow                 string
 	IntenseDescription         string
 	IntenseBoth                string

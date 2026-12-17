@@ -376,6 +376,8 @@ type terminal struct {
 	// between two writes keeps its mark.
 	aiFront      uint64
 	aiGeneration uint64
+	aiWriting    bool // the current screen write belongs to the command, even if its marker arrived
+	aiAfterClear bool // wait for content after an erase and any cursor positioning
 
 	mouseReport        [64]byte
 	mouseButton        term.MouseEventButton
@@ -430,7 +432,31 @@ func newTerminal(cols, rows int) *terminal {
 }
 
 func newTerminalWithScrollback(cols, rows, scrollback int) *terminal {
-	return &terminal{screen: term.New(cols, rows, scrollback), find: newTerminalFind(), pumpBudget: pumpBudget}
+	t := &terminal{screen: term.New(cols, rows, scrollback), find: newTerminalFind(), pumpBudget: pumpBudget}
+	t.screen.SetScreenCleared(t.clearAIMarking)
+	t.screen.SetLineDropped(func(id uint64) { delete(t.aiRows, id) })
+	return t
+}
+
+// clearAIMarking runs at the erase, before the same write can reuse the rows.
+// CSI 2J may have moved some IDs into history; only the live grid was erased.
+func (t *terminal) clearAIMarking() {
+	if t.aiRows == nil {
+		return
+	}
+	first := t.screen.RetainedLine(t.screen.Scrollback())
+	if t.aiWriting && t.aiGeneration == t.screen.BufferGeneration() {
+		// Output from this same write may already have moved into history.
+		t.markAIThrough(first - 1)
+	}
+	end := t.screen.RetainedLine(t.screen.RetainedLines())
+	for line := first; line < end; line++ {
+		id, _ := t.screen.LineID(line)
+		delete(t.aiRows, id)
+	}
+	t.aiFront = first
+	t.aiAfterClear = true
+	t.aiGeneration = t.screen.BufferGeneration()
 }
 
 // holdSync takes or releases the presentation snapshot at a DECSET 2026
@@ -962,16 +988,17 @@ func (state *State) sayEndSummary(session *Session, style, line string) {
 // The assistant's marks go with the rows it ran in: a row that was erased is not
 // the assistant's command when it is written again.
 func (t *terminal) clearScreen(messages i18n.Messages) {
+	// Unlike a remote erase, the local clear keeps the cursor line intact.
+	kept, _ := t.screen.LiveCursorStamp()
+	_, marked := t.aiRows[kept]
 	if !t.screen.ClearScreen() {
 		return
 	}
 	t.selection.clear()
 	t.find.refreshIfChanged(t, messages, 0)
-	kept := t.screen.Row(0).ID
-	for id := range t.aiRows {
-		if id != kept {
-			delete(t.aiRows, id)
-		}
+	clear(t.aiRows)
+	if marked {
+		t.aiRows[kept] = struct{}{}
 	}
 	if t.shell != nil && !t.transferHoldsInput && t.powerShellLineEditorOwnsInput() {
 		t.writeShellInput([]byte{12})
@@ -1901,9 +1928,6 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 	default:
 	}
 	data := t.rx
-	// A command still waiting for a clean prompt has typed nothing: what the shell
-	// prints meanwhile is the user's own, not the command's output.
-	wasExec := t.exec != nil && t.exec.sent
 	sliced := !finished && state.options.Invalidate != nil
 	started := time.Now()
 	// The window every session of one Wake shares: the first to parse opens it
@@ -1927,7 +1951,7 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 			chunk = chunk[:pumpSlice:pumpSlice]
 		}
 		consumed += len(chunk)
-		state.applyOutput(session, chunk, wasExec)
+		state.applyOutput(session, chunk)
 		if !sliced || !time.Now().Before(limit) {
 			break
 		}
@@ -1980,8 +2004,11 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 
 // applyOutput feeds one slice of the shell's output to the transfer scanner,
 // the screen and whatever watches the output.
-func (state *State) applyOutput(session *Session, data []byte, wasExec bool) {
+func (state *State) applyOutput(session *Session, data []byte) {
 	t := session.term
+	// A previous slice may have finished the command. A command still waiting
+	// for a clean prompt has typed nothing yet, either.
+	wasExec := t.exec != nil && t.exec.sent
 	hidden := state.appAccessBlocked()
 	if hidden {
 		// An integration handshake may finish while locked. Preserve its
@@ -2014,9 +2041,19 @@ func (state *State) applyOutput(session *Session, data []byte, wasExec bool) {
 			return
 		}
 	}
+	var after []byte
 	if wasExec && len(data) > 0 {
-		data = append(data[:0], t.feedExec(data)...)
+		data, after = t.feedExec(data)
 	}
+	state.applyOutputPart(session, data, wasExec, hidden)
+	if len(after) > 0 {
+		state.applyOutputPart(session, after, false, hidden)
+	}
+}
+
+// applyOutputPart processes bytes on one side of the command completion marker.
+func (state *State) applyOutputPart(session *Session, data []byte, wasExec, hidden bool) {
+	t := session.term
 	if len(data) > 0 {
 		if !hidden {
 			data = state.scanTransfer(session, data)
@@ -2028,14 +2065,16 @@ func (state *State) applyOutput(session *Session, data []byte, wasExec bool) {
 			t.zmodemTail = t.zmodemTail[:0]
 		}
 	}
-	if len(data) == 0 {
-		return
-	}
 	// The transfer scanner needs the raw bytes (a zmodem stream is binary). Text
 	// consumers below — the background-output watchers, the recording and the
 	// screen — all want one UTF-8 view of the remote output.
 	data = t.decodeRemote(data)
 	if len(data) == 0 {
+		// The completion marker can arrive alone, leaving no bytes to paint
+		// but a provisional mark on the row the prompt will reuse.
+		if wasExec && t.exec == nil {
+			t.markAIBlock(true)
+		}
 		return
 	}
 	state.receiveBackgroundOutput(session)
@@ -2045,7 +2084,9 @@ func (state *State) applyOutput(session *Session, data []byte, wasExec bool) {
 	wasAlt := t.screen.Modes().AltScreen
 	beforeID, beforeVer := t.screen.LiveCursorStamp()
 	t.execPromptReadyChunk = false
+	t.aiWriting = wasExec
 	state.writeTriggerOutput(session, data, hidden)
+	t.aiWriting = false
 	if t.screen.Modes().AltScreen != wasAlt {
 		t.recorder.Reset()
 		if wasAlt && !t.screen.Modes().AltScreen {
