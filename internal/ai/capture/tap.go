@@ -176,17 +176,24 @@ func (t *Tap) SetDisplay(command string) {
 // The returned slice is valid only until the next call of Feed or Abort.
 // After completion or Abort everything passes through unchanged.
 func (t *Tap) Feed(p []byte) (display []byte, done bool) {
+	display, after, done := t.FeedCommand(p)
+	t.out = append(display, after...)
+	return t.out, done
+}
+
+// FeedCommand separates display bytes belonging to the command from the raw
+// suffix after its marker. The suffix may alias p and is not part of the capture.
+func (t *Tap) FeedCommand(p []byte) (display, after []byte, done bool) {
 	t.out = t.out[:0]
 	if t.plain {
 		if !t.done && !t.aborted {
 			t.rec.write(p)
 		}
 		t.out = append(t.out, p...)
-		return t.out, t.done
+		return t.out, nil, t.done
 	}
 	if t.done || t.aborted {
-		t.out = append(t.out, p...)
-		return t.out, t.done
+		return t.out, p, t.done
 	}
 	buf := p
 	if len(t.hold) > 0 {
@@ -202,7 +209,7 @@ func (t *Tap) Feed(p []byte) (display []byte, done bool) {
 			k := t.holdLen(rest)
 			t.emit(rest[:len(rest)-k])
 			t.hold = append(t.hold[:0], rest[len(rest)-k:]...)
-			return t.out, false
+			return t.out, nil, false
 		}
 		start := i
 		if i > 0 && rest[i-1] == '\r' {
@@ -214,7 +221,7 @@ func (t *Tap) Feed(p []byte) (display []byte, done bool) {
 		case tailMore:
 			t.emit(rest[:start])
 			t.hold = append(t.hold[:0], rest[start:]...)
-			return t.out, false
+			return t.out, nil, false
 		case tailNo:
 			t.emit(rest[:j])
 			pos += j
@@ -224,8 +231,7 @@ func (t *Tap) Feed(p []byte) (display []byte, done bool) {
 			t.rec.finish()
 			t.done = true
 			t.code = code
-			t.out = append(t.out, rest[end:]...)
-			return t.out, true
+			return t.out, rest[end:], true
 		}
 	}
 }

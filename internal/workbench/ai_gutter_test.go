@@ -24,6 +24,13 @@ func TestAIGutterClear(t *testing.T) {
 		{"saved history", "", "cmd\r\nout\r\n" + done, "$ clear\r\n" + erase + "$ manual", []int{0, 1}},
 		{"during output", erase + "old\r\nold\r\n", "cmd\r\n" + erase + "new\r\nresult\r\n" + done, "$ manual", []int{0, 1}},
 		{"marker alone", "", "cmd\r\nout\r\n\x1b[0m", done, []int{0, 1}},
+		{"manual in same slice", "", "cmd\r\nout\r\n" + done + "$ manual\r\nresult", "", []int{0, 1}},
+		{"clear after marker", erase, "cmd\r\nout\r\n" + done + erase + "$ manual\r\nresult", "", nil},
+		{"history in same slice", "", "cmd\r\nold\r\n" + erase + "new\r\n" + done, "$ manual", []int{0, 1, 2}},
+		{"erase then home", erase + "old\r\nold\r\n", "cmd\r\n\x1b[2J\x1b[Hnew\r\nresult\r\n" + done, "$ manual", []int{0, 1}},
+		{"home in next slice", erase + "old\r\nold\r\n", "cmd\r\n\x1b[2J", "\x1b[Hnew\r\nresult\r\n" + done, []int{0, 1}},
+		{"erase without home", erase + "old\r\n", "cmd\r\n\x1b[2Jnew\r\n" + done, "$ manual", []int{2}},
+		{"erase history", "", "cmd\r\nout\r\n" + done, erase + "\x1b[3J", nil},
 		{"alternate screen", "", "cmd\r\nout\r\n" + done, "\x1b[?1049h" + erase + "\x1b[?1049l", []int{0, 1}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -41,6 +48,9 @@ func TestAIGutterClear(t *testing.T) {
 			if term.exec != nil {
 				t.Fatal("command did not finish")
 			}
+			if len(term.aiRows) != len(test.want) {
+				t.Errorf("got %d marks including stale IDs, want %d", len(term.aiRows), len(test.want))
+			}
 			for i := range term.screen.RetainedLines() {
 				row, _ := term.screen.RetainedRow(i)
 				_, marked := term.aiRows[row.ID]
@@ -49,6 +59,21 @@ func TestAIGutterClear(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestAIGutterScrollback checks eviction without an explicit erase.
+func TestAIGutterScrollback(t *testing.T) {
+	term := newTerminalWithScrollback(40, 2, 1)
+	term.aiRows = map[uint64]struct{}{term.screen.Row(0).ID: {}, term.screen.Row(1).ID: {}}
+	term.writeScreen([]byte("cmd\r\nout\r\n$ manual\r\n"))
+	row, _ := term.screen.RetainedRow(0)
+	if _, ok := term.aiRows[row.ID]; !ok || len(term.aiRows) != 1 {
+		t.Fatalf("marks = %v, want only retained output %d", term.aiRows, row.ID)
+	}
+	term.screen.SetScrollbackLimit(0)
+	if len(term.aiRows) != 0 {
+		t.Fatalf("stale marks after shrinking history: %v", term.aiRows)
 	}
 }
 

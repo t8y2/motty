@@ -287,6 +287,7 @@ type Terminal struct {
 	commands            commandBlockRecorder
 	commandRunning      bool // the owning shell reported a command start (OSC 133 C) that has not finished yet
 	screenClearedFn     func()
+	lineDroppedFn       func(uint64)
 	scrollbackClearedFn func()
 	syncFn              func(bool)
 	cwd                 Cwd
@@ -385,6 +386,9 @@ func (t *Terminal) emitOutputLine() {
 		}
 	}
 }
+
+// SetLineDropped reports each line ID evicted from the oldest end of the buffer.
+func (t *Terminal) SetLineDropped(fn func(uint64)) { t.lineDroppedFn = fn }
 
 // SetCellPixels records the size of one character cell in device pixels, as the
 // owner's font measured it. The terminal answers the size reports that name
@@ -634,6 +638,9 @@ func (t *Terminal) historyBytes() int {
 // line numbers the gutter shows keep counting past it as if nothing had been
 // dropped. See LogicalLineNumbers.
 func (t *Terminal) noteDropped(l *line) {
+	if t.lineDroppedFn != nil {
+		t.lineDroppedFn(l.id)
+	}
 	if t.droppedWrapped {
 		t.droppedContinuations++
 	}
@@ -1541,6 +1548,12 @@ func (t *Terminal) SetClock(now func() int64) {
 // history drops its oldest lines, and is not meaningful on the alternate
 // screen.
 func (t *Terminal) LineNumber(i int) uint64 { return t.scrolled - uint64(t.view) + uint64(i) + 1 }
+
+// LineHasContent reports whether a retained line holds more than blank cells.
+func (t *Terminal) LineHasContent(line uint64) bool {
+	base := t.lineBase()
+	return line >= base && line-base < uint64(t.bufferLineCount()) && t.lineHasContent(t.bufferLine(int(line-base)))
+}
 
 // LineID returns the ID of the retained line numbered line, in the numbering
 // LineNumber and RetainedFrom use. Unlike Row it finds lines in the history as
