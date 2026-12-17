@@ -81,7 +81,8 @@ type Asset struct {
 	// signed Viva feed. The feed's Ed25519 signature is its authenticity, so
 	// there is no per-package minisign signature to check.
 	FeedVerified bool
-	// Format is the Viva feed's format for the asset: zip, nsis or tar.gz.
+	// Format is the package format, in the Viva update package's vocabulary:
+	// zip, nsis, tar.gz or deb.
 	Format string
 	// Patches are the deltas the feed offers from earlier versions to this
 	// one. Only a feed-verified package has them.
@@ -416,6 +417,33 @@ func mapVivaPatches(patches []vivaupdate.Patch) []Patch {
 // AppID is the application identifier the update feed names.
 const AppID = "dev.motty.app"
 
+// ErrInterrupted reports a package download that stopped before the file was
+// complete: the connection failed, nothing arrived for a minute, a temporary
+// status came back, or the caller cancelled it. The bytes that arrived stay in
+// the download directory, and calling Download again for the same asset and
+// directory continues from them.
+var ErrInterrupted = vivaupdate.ErrInterrupted
+
+// VivaAsset is the asset in the form the Viva update package's download and
+// install calls take. Format must be the release's own package format.
+func (asset Asset) VivaAsset() vivaupdate.Asset {
+	return vivaupdate.Asset{
+		OS: runtime.GOOS, Arch: runtime.GOARCH, Format: asset.Format,
+		URL: asset.URL, Size: asset.Size, SHA256: asset.SHA256,
+	}
+}
+
+// Download fetches the release's full package into dir and verifies its size
+// and digest. An interrupted transfer keeps what arrived in dir, so calling
+// Download again with the same directory asks the host only for the rest.
+func Download(ctx context.Context, client *http.Client, asset Asset, dir string, progress func(done, total int64)) (string, error) {
+	vivaClient, err := newVivaClient(client)
+	if err != nil {
+		return "", err
+	}
+	return vivaClient.Download(ctx, asset.VivaAsset(), dir, progress)
+}
+
 // DownloadPatch fetches a delta listed by the signed feed and verifies its size
 // and digest. The caller applies it with ApplyPatch.
 func DownloadPatch(ctx context.Context, client *http.Client, asset Asset, patch Patch, dir string, progress func(done, total int64)) (string, error) {
@@ -423,8 +451,7 @@ func DownloadPatch(ctx context.Context, client *http.Client, asset Asset, patch 
 	if err != nil {
 		return "", err
 	}
-	return vivaClient.DownloadPatch(ctx,
-		vivaupdate.Asset{OS: runtime.GOOS, Arch: runtime.GOARCH, Format: asset.Format, URL: asset.URL, Size: asset.Size, SHA256: asset.SHA256},
+	return vivaClient.DownloadPatch(ctx, asset.VivaAsset(),
 		vivaupdate.Patch{FromVersion: patch.FromVersion, URL: patch.URL, Size: patch.Size, SHA256: patch.SHA256},
 		dir, progress)
 }
@@ -675,10 +702,31 @@ func latestMirrorPackage(ctx context.Context, client *http.Client, feed, goos, g
 			name = "motty_" + body.Version + "_" + goarch + ".deb"
 		}
 		pinned := url.URL{Scheme: "https", Host: base.Host, Path: "/releases/" + body.Tag + "/" + name}
-		release.Asset = Asset{Name: name, URL: pinned.String(), SHA256: file.SHA256, Size: file.Size, Signature: validSignature(file.Signature)}
+		release.Asset = Asset{
+			Name: name, URL: pinned.String(), SHA256: file.SHA256, Size: file.Size,
+			Signature: validSignature(file.Signature), Format: packageFormat(goos, pkg),
+		}
 		break
 	}
 	return release, nil
+}
+
+// packageFormat is the package format the release publishes for an
+// installation kind, in the vocabulary of the Viva update package.
+func packageFormat(goos string, pkg Package) string {
+	switch {
+	case pkg == PackageDeb:
+		return vivaupdate.FormatDeb
+	case pkg == PackagePortable:
+		return vivaupdate.FormatZIP
+	case goos == "darwin":
+		return vivaupdate.FormatZIP
+	case goos == "linux":
+		return vivaupdate.FormatTarGz
+	case goos == "windows":
+		return vivaupdate.FormatNSIS
+	}
+	return ""
 }
 
 // validSignature keeps a signature the app can use and drops anything that is
