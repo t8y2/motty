@@ -236,11 +236,19 @@ func TestSettingsSearchFindsEveryRowThePagesPaint(t *testing.T) {
 				}
 
 				indexed := map[settingsCategory]map[string]bool{}
-				var stale []string
+				var stale, twice []string
+				// Several results may open one row (a row's own buttons do), but
+				// the same result twice shows the reader one row twice.
+				listed := map[settingsEntry]bool{}
 				state.eachSettingsEntry(func(entry settingsEntry) {
 					if indexed[entry.category] == nil {
 						indexed[entry.category] = map[string]bool{}
 					}
+					key := settingsEntry{category: entry.category, label: entry.label, anchor: entry.anchor, tab: entry.tab}
+					if listed[key] {
+						twice = append(twice, fmt.Sprintf("%s › %s", state.settingsCategoryName(entry.category), entry.label))
+					}
+					listed[key] = true
 					indexed[entry.category][entry.anchor] = true
 					if !painted[entry.category][entry.anchor] {
 						stale = append(stale, fmt.Sprintf("%s › %s", state.settingsCategoryName(entry.category), entry.anchor))
@@ -261,6 +269,9 @@ func TestSettingsSearchFindsEveryRowThePagesPaint(t *testing.T) {
 				}
 				if len(stale) > 0 {
 					t.Errorf("%d search entries with no row of that name on their page:\n  %s", len(stale), strings.Join(stale, "\n  "))
+				}
+				if len(twice) > 0 {
+					t.Errorf("%d search entries listed twice:\n  %s", len(twice), strings.Join(twice, "\n  "))
 				}
 			})
 		}

@@ -484,13 +484,14 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		rowSearch(settingsShortcuts, m.ShortcutsDesktopCommandCtrl, m.ShortcutsDesktopCommandCtrlDesc,
 			"remote desktop rdp command cmd ctrl windows copy cut paste select all undo redo find save open new control 远程桌面 复制 剪切 粘贴 全选 撤销 重做 查找 保存 打开 新建 遠端桌面 複製 剪下 貼上 全選 還原 尋找 儲存 開啟 新增")
 	}
-	// The shortcuts are listed in groups, each found by its title.
+	// The shortcuts in their groups, as the page lists them: each group's
+	// title, then its actions.
 	for _, shortcuts := range shortcutGroups {
 		title := shortcuts.title(state)
 		group(settingsShortcuts, "\x00shortcuts-"+title, title, "")
-	}
-	for action := shortcutAction(1); action < shortcutActionCount; action++ {
-		row(settingsShortcuts, state.shortcutActionLabel(action), state.shortcuts.labels[action])
+		for _, action := range shortcuts.actions {
+			row(settingsShortcuts, state.shortcutActionLabel(action), state.shortcuts.labels[action])
+		}
 	}
 	group(settingsShortcuts, m.Completion.KeysGroup, m.Completion.KeysGroup, "")
 	for _, help := range state.completionKeys() {
@@ -511,7 +512,6 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.CursorShapeRow, "")
 	row(settingsTerminal, tools.CursorThicknessRow, "")
 	row(settingsTerminal, tools.CursorRow, tools.CursorDescription)
-	row(settingsTerminal, tools.CursorShapeRow, "")
 	row(settingsTerminal, tools.CursorProgramRow, tools.CursorProgramDescription)
 	group(settingsTerminal, m.SettingsSecLayout, m.SettingsSecLayout, "")
 	row(settingsTerminal, tools.PaddingRow, "")
@@ -594,11 +594,13 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.PasswordHintRow, tools.PasswordHintDescription)
 	tab = settingsTabNone
 
-	for _, title := range []string{m.SettingsSecHostDefaults, m.SettingsSecReliability, m.SettingsSecLifecycle, m.SettingsSecProxy, m.SettingsSecSSH} {
-		group(settingsConnection, title, title, "")
-	}
-	row(settingsConnection, m.SettingsConnectionTimeout, m.SettingsConnectionTimeoutDescription)
+	// The pages with sections are listed section by section, in the order they
+	// are painted, so the results come in page order.
+	group(settingsConnection, m.SettingsSecHostDefaults, m.SettingsSecHostDefaults, "")
+	row(settingsConnection, m.SettingsDefaultSSHUsername, m.SettingsDefaultSSHUsernameDescription)
 	row(settingsConnection, m.SettingsDefaultSSHPort, m.SettingsDefaultSSHPortDescription)
+	group(settingsConnection, m.SettingsSecReliability, m.SettingsSecReliability, "")
+	row(settingsConnection, m.SettingsConnectionTimeout, m.SettingsConnectionTimeoutDescription)
 	// The setting is called "SSH liveness probe" now, but the wording users know
 	// it by still finds it. The alias follows the language, as the rest of the
 	// index does.
@@ -608,7 +610,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	rowSearch(settingsConnection, m.SettingsConnectionKeepAlive, "", keepAliveAlias)
 	row(settingsConnection, m.SettingsConnectionReconnect, m.SettingsConnectionReconnectDescription)
+	row(settingsConnection, m.SettingsShare, m.SettingsShareDescription)
 	row(settingsConnection, m.SettingsSSHDebugLog, m.SettingsSSHDebugLogDescription)
+	group(settingsConnection, m.SettingsSecLifecycle, m.SettingsSecLifecycle, "")
 	// The row is named for when the choice acts; users look for the tab it
 	// closes, so the words for that still find it.
 	closeOnEndAlias := "close tab exit"
@@ -619,8 +623,10 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		closeOnEndAlias = "關閉分頁 自動關閉 結束"
 	}
 	rowSearch(settingsConnection, m.SettingsCloseOnEnd, "", closeOnEndAlias)
-	row(settingsConnection, m.SettingsShare, m.SettingsShareDescription)
 	row(settingsConnection, m.SettingsRestore, m.SettingsRestoreDescription)
+	row(settingsConnection, m.SettingsStartupEnable, m.SettingsStartupEnableDescription)
+	row(settingsConnection, m.SettingsStartupRow, m.SettingsStartupDescription)
+	row(settingsConnection, m.SettingsStartupReuse, m.SettingsStartupReuseDescription)
 	monitorAutoAlias := "resource monitor auto open"
 	switch state.language {
 	case i18n.Chinese:
@@ -629,9 +635,14 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		monitorAutoAlias = "資源監控 自動開啟 隨連線"
 	}
 	rowSearch(settingsConnection, m.SettingsMonitorAutoOpen, "", monitorAutoAlias)
-	row(settingsConnection, m.SettingsStartupEnable, m.SettingsStartupEnableDescription)
-	row(settingsConnection, m.SettingsStartupRow, m.SettingsStartupDescription)
-	row(settingsConnection, m.SettingsStartupReuse, m.SettingsStartupReuseDescription)
+	group(settingsConnection, m.SettingsSecProxy, m.SettingsSecProxy, "")
+	row(settingsConnection, m.SettingsNetworkProxy, m.SettingsNetworkProxyDescription)
+	row(settingsConnection, tools.ProxyRow, tools.ProxyDescriptionNone)
+	// The profiles and the tags are each a row of their own that opens their
+	// list; the list's buttons are found by the row.
+	rowSearch(settingsConnection, state.messages.ProxyProfiles.Group, state.messages.ProxyProfiles.RowDescription,
+		state.messages.SettingsManage+" "+state.messages.ProxyProfiles.Add)
+	group(settingsConnection, m.SettingsSecSSH, m.SettingsSecSSH, "")
 	// The agent row is found by the password managers whose keys it offers,
 	// which its label never names.
 	agentAlias := "1Password Bitwarden ssh-agent SSH_AUTH_SOCK"
@@ -642,14 +653,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		agentAlias += " 金鑰 密碼管理器"
 	}
 	rowSearch(settingsConnection, m.SettingsSSHAgent, m.SettingsSSHAgentDescription, agentAlias)
-	row(settingsConnection, m.SettingsNetworkProxy, m.SettingsNetworkProxyDescription)
-	row(settingsConnection, tools.ProxyRow, tools.ProxyDescriptionNone)
 	row(settingsConnection, m.SettingsSSHBrowser, m.SettingsSSHBrowserDescription)
-	row(settingsConnection, m.SettingsDefaultSSHUsername, m.SettingsDefaultSSHUsernameDescription)
-	// The profiles and the tags are each a row of their own that opens their
-	// list; the list's buttons are found by the row.
-	rowSearch(settingsConnection, state.messages.ProxyProfiles.Group, state.messages.ProxyProfiles.RowDescription,
-		state.messages.SettingsManage+" "+state.messages.ProxyProfiles.Add)
 	if !browserPlatform() {
 		row(settingsConnection, state.messages.SSHSync.ToggleRow, state.messages.SSHSync.ToggleDescription)
 		row(settingsConnection, state.messages.SSHSync.FileRow, "")
@@ -658,35 +662,38 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	// The section and its one row share the name; the row's entry finds both.
 	rowSearch(settingsConnection, m.HostTags.Group, "", state.messages.SettingsManage+" "+m.HostTags.Add)
 
-	for _, title := range []string{m.SettingsSecSFTPPanel, m.SettingsSecDualPane, m.SettingsSecFileList, m.SettingsSecEditor, m.SettingsSecTransfer, m.SettingsSecDownload} {
-		group(settingsFiles, title, title, "")
-	}
+	group(settingsFiles, m.SettingsSecSFTPPanel, m.SettingsSecSFTPPanel, "")
 	row(settingsFiles, tools.FilesPanelAutoOpen, "")
-	row(settingsFiles, tools.FilesTransferAutoOpen, "")
-	row(settingsFiles, tools.FilesClearCompleted, tools.FilesClearCompletedDescription)
 	row(settingsFiles, tools.FilesFollow, tools.FilesFollowDescription)
 	row(settingsFiles, tools.FilesTerminalFollow, tools.FilesTerminalFollowDescription)
 	row(settingsFiles, tools.FilesFollowSetup, tools.FilesFollowSetupDescription)
-	row(settingsFiles, tools.FilesPinnedTab, tools.FilesPinnedTabDescription)
-	row(settingsFiles, tools.FilesDefaultSort, tools.FilesDefaultSortDescription)
+	group(settingsFiles, m.SettingsSecDualPane, m.SettingsSecDualPane, "")
 	row(settingsFiles, tools.FilesDirectoryTree, "")
+	row(settingsFiles, tools.FilesPinnedTab, tools.FilesPinnedTabDescription)
+	group(settingsFiles, m.SettingsSecFileList, m.SettingsSecFileList, "")
 	row(settingsFiles, tools.FilesPathStyle, tools.FilesPathDescription)
 	row(settingsFiles, tools.FilesColumns, tools.FilesColumnsDescription)
+	row(settingsFiles, tools.FilesDefaultSort, tools.FilesDefaultSortDescription)
+	row(settingsFiles, tools.FilesLocalDoubleClick, tools.FilesOpenInMotty+" "+tools.FilesOpenLocally+" "+tools.FilesDoubleClickUpload)
 	row(settingsFiles, tools.FilesPreviewLimit, tools.FilesPreviewLimitDescription)
+	group(settingsFiles, m.SettingsSecEditor, m.SettingsSecEditor, "")
 	row(settingsFiles, tools.FilesEditor, tools.FilesEditorDescription)
 	if state.customEditorSettingVisible() {
 		row(settingsFiles, tools.FilesCustomEditor, tools.FilesEditorCustomDescription)
 	}
+	group(settingsFiles, m.SettingsSecTransfer, m.SettingsSecTransfer, "")
+	row(settingsFiles, tools.FilesTransferAutoOpen, "")
+	row(settingsFiles, tools.FilesClearCompleted, tools.FilesClearCompletedDescription)
+	row(settingsFiles, tools.FilesParallel, "")
+	row(settingsFiles, tools.FilesKeepTimes, tools.FilesKeepTimesDescription)
+	row(settingsFiles, tools.FilesDropRZ, tools.FilesDropRZDescription)
+	group(settingsFiles, m.SettingsSecDownload, m.SettingsSecDownload, "")
 	row(settingsFiles, tools.FilesDownloadDirectory, tools.FilesDownloadAskDescription)
 	if state.sftpDownloadDirectory != "" {
 		row(settingsFiles, tools.FilesReceiveQuiet, tools.FilesReceiveQuietDescription)
 	}
 	row(settingsFiles, tools.FilesSZOverwrite, tools.FilesSZOverwriteDescription)
-	row(settingsFiles, tools.FilesDropRZ, tools.FilesDropRZDescription)
 	row(settingsFiles, tools.FilesDownloadByHostDate, tools.FilesDownloadByHostDateDescription)
-	row(settingsFiles, tools.FilesParallel, "")
-	row(settingsFiles, tools.FilesKeepTimes, tools.FilesKeepTimesDescription)
-	row(settingsFiles, tools.FilesLocalDoubleClick, tools.FilesOpenInMotty+" "+tools.FilesOpenLocally+" "+tools.FilesDoubleClickUpload)
 
 	tab = settingsTabAIProviders
 	group(settingsAssistant, ai.AIDefaultModelGroup, ai.AIDefaultModelGroup, "")
@@ -762,23 +769,22 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	// The two ways a client connects are the choice's options, and what they
 	// were called as sections still finds it.
 	rowSearch(settingsMCP, ai.MCPSecConnectVia, ai.MCPHTTPDescription+" "+ai.AgentsDescription, ai.MCPHTTPTitle+" "+ai.AgentsTitle+" stdio http mcp-serve")
+	row(settingsMCP, ai.MCPConfig, ai.MCPConfigDesc)
 	group(settingsMCP, ai.MCPSecPermissions, ai.MCPSecPermissions, "")
-	row(settingsMCP, ai.MCPPort, ai.MCPPortDesc)
 	row(settingsMCP, ai.MCPMode, ai.MCPModeDesc)
 	row(settingsMCP, ai.AgentMode, ai.AgentModeDesc)
 	group(settingsMCP, ai.MCPSecScope, ai.MCPSecScope, "")
 	row(settingsMCP, ai.AgentHosts, ai.AgentHostsNoneDesc)
+	row(settingsMCP, ai.AgentTransfer, ai.AgentTransferDesc)
 	group(settingsMCP, ai.MCPSecService, ai.MCPSecService, "")
+	row(settingsMCP, ai.MCPPort, ai.MCPPortDesc)
 	row(settingsMCP, ai.MCPEndpoint, "")
 	row(settingsMCP, ai.MCPToken, ai.MCPTokenDesc)
-	row(settingsMCP, ai.MCPConfig, ai.MCPConfigDesc)
-	row(settingsMCP, ai.AgentTransfer, ai.AgentTransferDesc)
-	row(settingsMCP, ai.AgentConfig, "")
-	group(settingsMCP, ai.MCPSecActivity, ai.MCPSecActivity, "")
-	row(settingsMCP, ai.AgentActivity, ai.AgentActivityNone)
 	// The folder serves the HTTP server's transfers; its name alone heads the
 	// page's row, and the server's name finds it too.
 	group(settingsMCP, ai.MCPTransferDirectory, ai.MCPTransferDirectory, ai.MCPTransferDirectoryDesc+" HTTP MCP")
+	group(settingsMCP, ai.MCPSecActivity, ai.MCPSecActivity, "")
+	row(settingsMCP, ai.AgentActivity, ai.AgentActivityNone)
 
 	group(settingsSecurity, m.AppLock.SettingsTitle, m.AppLock.SettingsTitle, "")
 	rowSearch(settingsSecurity, m.AppLock.Protection, m.AppLock.SettingsDescription, "master password lock unlock 锁屏 主密码")
