@@ -66,6 +66,8 @@ need only the libraries they load at run time: Vulkan, XCB and Cairo.
 | Windows | Windows Server 2022 | an NSIS installer and a portable zip for amd64 and arm64; the programs and the installers signed, then checked to carry the certificate's signature (`windows-package.yml`) |
 | Checksums | Ubuntu | signs every package of the release, writes `SIGNATURES` and `SHA256SUMS`, and verifies the whole release |
 | Publish | Ubuntu | copies the packages to the mirror, publishes the verified draft, then flips `latest.json` |
+| Web image | Ubuntu | for `linux/amd64` and `linux/arm64`: builds the browser bundle with the pinned Viva checkout, cross-builds `motty-relay`, and pushes the image by digest to GHCR |
+| Web image manifest | Ubuntu | joins the two digests into `ghcr.io/t8y2/motty:<version>` and `:latest` after the release is published |
 
 The *Publish* job runs in that order on purpose: the bytes go to the mirror while
 the release is still a draft, the release page goes public only once they are

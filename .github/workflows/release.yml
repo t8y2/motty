@@ -335,6 +335,116 @@ jobs:
             --ref "$GITHUB_REF_NAME" \
             -f tag="$GITHUB_REF_NAME"
 
+  # The browser image follows the same tag and the same Viva pin as the
+  # desktop packages. It is built only here, after publish, so a main push or a
+  # failed release never moves the image tags.
+  docker-web:
+    name: Web image (${{ matrix.platform }})
+    if: github.repository == 't8y2/motty'
+    needs: [publish, viva]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux/amd64, linux/arm64]
+    steps:
+      # The WebAssembly build needs the Viva checkout beside Motty.
+      - uses: actions/checkout@v7
+        with:
+          path: motty
+      - uses: actions/checkout@v7
+        with:
+          repository: vivaui/viva
+          ref: ${{ needs.viva.outputs.commit }}
+          path: viva
+          token: ${{ secrets.REED_REPO_TOKEN || github.token }}
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: motty/go.mod
+          cache-dependency-path: motty/go.sum
+
+      - name: Build the web bundle and relay
+        working-directory: motty
+        env:
+          GOARCH: ${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}
+        run: |
+          ./tools/build-web.sh
+          mkdir -p build/docker
+          CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" \
+            go build -ldflags="-s -w" -o build/docker/motty-relay ./cmd/motty-relay
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: motty/build
+          file: motty/docker/Dockerfile
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=ghcr.io/${{ github.repository }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=web-${{ matrix.platform }}
+          cache-to: type=gha,scope=web-${{ matrix.platform }},mode=max
+
+      - name: Export digest
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          digest="${{ steps.build.outputs.digest }}"
+          touch "$RUNNER_TEMP/digests/${digest#sha256:}"
+      - name: Upload digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-digest-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  docker-web-manifest:
+    name: Web image manifest
+    if: github.repository == 't8y2/motty'
+    needs: docker-web
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Download digests
+        uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: web-digest-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Create manifest list and push
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          digests=$(cd "$RUNNER_TEMP/digests" && printf 'ghcr.io/%s@sha256:%s ' "$GITHUB_REPOSITORY" *)
+          docker buildx imagetools create \
+            -t "ghcr.io/${GITHUB_REPOSITORY}:${version}" \
+            -t "ghcr.io/${GITHUB_REPOSITORY}:latest" \
+            $digests
+
   # The CNB copy follows publication, never leads it: the packages are verified
   # and public before anything reads them again. A repository without the token
   # says so and skips this job rather than failing a release over a mirror that
