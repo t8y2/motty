@@ -21,9 +21,11 @@ func TestMCPTransferDirectorySitsWithinHTTPSettings(t *testing.T) {
 	if !tokenFound || !chooseFound || !configFound {
 		t.Fatalf("expected token, transfer directory, and HTTP client configuration controls; found %t, %t, %t", tokenFound, chooseFound, configFound)
 	}
-	if choose.Bounds.Y <= token.Bounds.Y || choose.Bounds.Y >= config.Bounds.Y {
-		t.Fatalf("the local transfer directory must be between the HTTP token and client configuration (y: token=%v directory=%v config=%v)",
-			token.Bounds.Y, choose.Bounds.Y, config.Bounds.Y)
+	// The client's configuration comes first, as the way to connect one; the
+	// directory is one of the HTTP service's details, after its token.
+	if config.Bounds.Y >= token.Bounds.Y || choose.Bounds.Y <= token.Bounds.Y {
+		t.Fatalf("expected the client configuration, then the HTTP token, then the transfer directory (y: config=%v token=%v directory=%v)",
+			config.Bounds.Y, token.Bounds.Y, choose.Bounds.Y)
 	}
 }
 

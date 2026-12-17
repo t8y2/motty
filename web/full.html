@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Motty Web</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0d1117; overflow: hidden; }
+  #boot {
+    position: fixed;
+    inset: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #0d1117;
+  }
+  #boot img { width: 138px; height: 36px; animation: boot-pulse 1.4s ease-in-out infinite; }
+  @keyframes boot-pulse { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { #boot img { animation: none; opacity: 0.85; } }
+</style>
+</head>
+<body>
+<div id="boot"><img src="lockup-dark.png" alt="Motty"></div>
+<script src="wasm_exec.js"></script>
+<script>
+  // The mark stays up while the module downloads and compiles; the application
+  // takes it down once it is ready to paint.
+  window.mottyBooted = () => {
+    const boot = document.getElementById('boot');
+    if (boot) boot.remove();
+  };
+
+  // ?debug=1 keeps the renderer's diagnostics available to the page.
+  window.mottyDebug = new URLSearchParams(location.search).has('debug');
+
+  // Force one repaint after fonts arrive and when the page becomes visible
+  // again: a label painted before a font was ready can otherwise stay blank.
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(() => window.dispatchEvent(new Event('resize')));
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) window.dispatchEvent(new Event('resize'));
+  });
+  // Say which renderer the page got: Canvas2D is a software fallback and makes
+  // every keystroke and focus change visibly slower than WebGL2.
+  setTimeout(() => {
+    const renderer = document.documentElement.dataset.vivaRenderer;
+    if (renderer) {
+      console.log('motty renderer:', renderer);
+      if (renderer === 'canvas2d') {
+        console.warn('motty: software rendering (Canvas2D) is in use; enable hardware acceleration or reload for WebGL2.');
+      }
+    }
+  }, 2000);
+
+  const go = new Go();
+  WebAssembly.instantiateStreaming(fetch("motty-full.wasm"), go.importObject)
+    .then(result => go.run(result.instance))
+    .catch(error => {
+      document.body.textContent = "Failed to start: " + error;
+      document.body.style.color = "#f08a8a";
+    });
+</script>
+</body>
+</html>

@@ -252,6 +252,25 @@ func ParseFile(path string) ([]Candidate, error) {
 	return nil, ErrUnknownSource
 }
 
+// ParseContent identifies bytes the caller already holds, as a page does when
+// the browser hands over a picked file's contents. A SQLite database needs a
+// path and the local engine, so a page imports JSON sources only.
+func ParseContent(data []byte) ([]Candidate, error) {
+	if len(data) >= 16 && string(data[:16]) == "SQLite format 3\x00" {
+		return nil, fmt.Errorf("%w: a SQLite source needs a desktop import", ErrMalformed)
+	}
+	if int64(len(data)) > MaxJSONBytes {
+		return nil, fmt.Errorf("%w: %d bytes", ErrTooLarge, len(data))
+	}
+	switch identifyJSON(data) {
+	case ToolMagpie:
+		return ParseMagpieBytes(data)
+	case ToolCCSwitch:
+		return ParseCCSwitchLegacy(data)
+	}
+	return nil, ErrUnknownSource
+}
+
 func readFileBounded(path string, max int64) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {

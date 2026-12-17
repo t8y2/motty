@@ -10,6 +10,8 @@ type WindowInfo struct {
 	Height    int
 	Mapped    bool
 	CanDelete bool
+	// Maximized is true when the window asked to fill the virtual screen.
+	Maximized bool
 }
 
 // WindowInfo returns the current state of a top-level window.
@@ -17,10 +19,13 @@ func (s *Server) WindowInfo(id uint32) (WindowInfo, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	w, ok := s.windows[id]
-	if !ok || w.parent != s.root {
+	if !ok || s.topLevelLocked(w) != w {
 		return WindowInfo{}, false
 	}
-	return WindowInfo{ID: w.id, Title: w.title, Width: w.width, Height: w.height, Mapped: w.mapped, CanDelete: w.deleteProtocol}, true
+	return WindowInfo{
+		ID: w.id, Title: w.title, Width: w.width, Height: w.height, Mapped: w.mapped,
+		CanDelete: w.deleteProtocol, Maximized: w.maximizedHorz && w.maximizedVert,
+	}, true
 }
 
 // PresentWindow delivers changed pixels to dst and returns whether anything
@@ -36,7 +41,7 @@ func (s *Server) PresentWindow(id uint32, dst Presenter) bool {
 
 	s.mu.Lock()
 	top, ok := s.windows[id]
-	if !ok || top.parent != s.root || !top.mapped || top.out == nil {
+	if !ok || s.topLevelLocked(top) != top || !top.mapped || top.out == nil {
 		s.mu.Unlock()
 		return false
 	}
@@ -239,7 +244,7 @@ func (s *Server) CloseWindow(id uint32) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	w, ok := s.windows[id]
-	if !ok || w.parent != s.root {
+	if !ok || s.topLevelLocked(w) != w {
 		return
 	}
 	s.updateWindowTitleLocked(w)

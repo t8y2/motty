@@ -37,6 +37,7 @@ type x11WindowView struct {
 	pointerPos    gfx.Point
 	input         app.TextInput
 	title         string
+	maximized     bool
 	sentClip      string
 	closed        bool
 }
@@ -119,8 +120,9 @@ func (d *x11Windows) handle(event x11.Event) {
 		view = &x11WindowView{
 			display: d, id: event.Window, server: d.server,
 			width: info.Width, height: info.Height, windowW: info.Width, windowH: info.Height,
-			title: info.Title,
-			hit:   tree.ID(x11WindowHits, strconv.FormatUint(uint64(event.Window), 10)),
+			title:     info.Title,
+			maximized: info.Maximized,
+			hit:       tree.ID(x11WindowHits, strconv.FormatUint(uint64(event.Window), 10)),
 		}
 		view.input = app.TextInput{
 			KeyReleases: true, DisableIME: true,
@@ -202,6 +204,7 @@ func (view *x11WindowView) config() app.Config {
 		MinWidth:   80,
 		MinHeight:  60,
 		Tree:       &tree,
+		Maximized:  view.maximized,
 		ClearColor: app.Color{Red: 0, Green: 0, Blue: 0, Alpha: 1},
 		WindowBorderColor: func() app.Color {
 			return app.Color{Red: 0, Green: 0, Blue: 0, Alpha: 1}

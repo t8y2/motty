@@ -22,7 +22,8 @@ func TestAISettingsCatalogIsCompleteInBothLanguages(t *testing.T) {
 			t.Errorf("%s: format verbs differ between %q and %q", name, en, zh)
 		}
 		// Product and protocol names stay as the vendors write them.
-		keepsName := strings.HasPrefix(name, "FormBaseURL") || name == "ProviderKindClaude" || name == "FormFormatChat" || name == "FormFormatResponses"
+		keepsName := strings.HasPrefix(name, "FormBaseURL") || name == "ProviderKindClaude" || name == "FormFormatChat" || name == "FormFormatResponses" ||
+			name == "MCPViaHTTPShort" || name == "MCPViaStdioShort"
 		if !hasHan(zh) && !keepsName {
 			t.Errorf("%s: %q has no Chinese text", name, zh)
 		}

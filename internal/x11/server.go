@@ -66,6 +66,7 @@ type Server struct {
 	widthMM, heightMM int
 
 	clients      map[*client]bool
+	nextFrameID  uint32
 	nextClientID uint32
 	nextTime     uint32
 	startTime    time.Time
@@ -108,7 +109,16 @@ type Server struct {
 	scratchKey byte
 	dirtyKeys  []byte
 
-	selectionOwner map[uint32]selectionOwner
+	atomWMS0                   uint32
+	atomNetSupported           uint32
+	atomNetSupportingWMCheck   uint32
+	atomNetWMName              uint32
+	atomNetWMState             uint32
+	atomNetWMStateMaxHorz      uint32
+	atomNetWMStateMaxVert      uint32
+	atomNetFrameExtents        uint32
+	atomNetRequestFrameExtents uint32
+	selectionOwner             map[uint32]selectionOwner
 	// localClipboard is the text offered by this computer; when set it owns
 	// CLIPBOARD until an X client takes it. pendingSelections maps an
 	// in-flight transfer to its requestor's selection request.
@@ -174,8 +184,9 @@ func NewServer(opts Options) *Server {
 		extByMajor:     make(map[byte]int),
 		extByName:      make(map[string]byte),
 		nextExtMajor:   128, nextExtEvent: 100, nextExtError: 80,
-		notify: make(chan Event, 256),
-		closed: make(chan struct{}),
+		nextFrameID: 0x200,
+		notify:      make(chan Event, 256),
+		closed:      make(chan struct{}),
 	}
 	for index, name := range predefinedAtoms {
 		id := uint32(index + 1)
@@ -185,6 +196,7 @@ func NewServer(opts Options) *Server {
 	s.initKeymap()
 	s.registerExtensions()
 	s.root = s.newRootWindow()
+	s.initWindowManagerLocked()
 	s.resetPointer()
 	go s.notifyLoop()
 	return s

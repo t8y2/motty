@@ -835,7 +835,7 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 			state.setAIMode(agent.ModeAsk)
 		}
 	case id == hitAISetup:
-		state.openSettingsCategory(settingsAssistant)
+		state.openAIModelSettings()
 		if ai.needLogin != "" {
 			id := ai.needLogin
 			ai.needLogin = ""
@@ -1755,7 +1755,7 @@ func (state *State) aiAskAboutSelection(session *Session) {
 		return
 	}
 	selection := session.term.selection
-	quoted := strings.TrimSpace(selection.text(session.term.screen))
+	quoted := strings.TrimSpace(selection.visibleText(session.term))
 	if quoted == "" {
 		return
 	}

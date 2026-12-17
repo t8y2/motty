@@ -57,15 +57,14 @@ func (state *State) hostSideExpansionActions() (expand, collapse bool) {
 func (state *State) hostGroupsExpansionActions() (expand, collapse bool) {
 	// The group headers of the list and grid are the only place the controls
 	// act in those views, so a flat list or a leaf filter offers nothing. A
-	// protocol filter lists the groups it kept.
+	// tag or protocol filter lists the groups it kept.
 	if state.hostFilterOn || state.hostsFlat() {
 		return false, false
 	}
-	// A protocol filter lists its own folds: what the controls would open and
-	// close there is that view's state, not the catalog's. A text search keeps
-	// its matches visible however the catalog is folded, so it is left alone.
+	// A tag or protocol filter has its own folds. A text search keeps its
+	// matches visible however the catalog is folded.
 	search := &state.hostSearchGroups
-	byFilter := search.byProtocolFilter()
+	byFilter := search.filteredFolds()
 	count := func(open bool) {
 		if open {
 			collapse = true
@@ -94,19 +93,17 @@ func (state *State) hostGroupControlsOffered() bool {
 	return state.hasHostFilter() && !state.hostFilterOn
 }
 
-// setHostGroupFolds moves the expansion the list is showing: a protocol filter
-// lists its own folds, and the catalog's expansion otherwise. The tree's folds
-// move by setHostSideFolds alone. The hosts panel keeps its own path through
-// setHostsPanelGroupsExpanded, which is the catalog's expansion too.
+// setHostGroupFolds updates the folds in the current view. The side tree
+// has separate controls and the hosts panel shares the catalog's folds.
 func (state *State) setHostGroupFolds(expanded bool) {
-	if state.hostSearchGroups.byProtocolFilter() {
+	if state.hostSearchGroups.filteredFolds() {
 		state.setFilteredHostGroupsExpanded(expanded)
 		return
 	}
 	state.setHostGroupsExpanded(expanded)
 }
 
-// setFilteredHostGroupsExpanded moves the folds of the tree a protocol filter is
+// setFilteredHostGroupsExpanded moves the folds of the tree a filter is
 // showing. They are temporary, like the single disclosure next to a group there,
 // and are not saved with the catalog. A text search keeps its matches visible, so
 // the toolbar routes it to the catalog instead.

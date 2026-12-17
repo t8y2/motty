@@ -29,7 +29,9 @@ func (state *State) declareSharedFolderRow() {
 	ui.Row().Height(hostFormRowHeight).Gap(8).Children(func() {
 		field := ui.Slot().Grow(1)
 		state.declareHostTextField(field, &form.sharedFolderField, hitDialogSharedFolder, &editor.sharedFolder, m.SharedFolder, m.SharedFolderPlaceholder, false, hostFormRowHeight)
-		form.vncBody.sharedBrowse = ui.Button(state.messages.SFTPFolderBrowse).Secondary().MarginTop(20).Hit(hitSharedFolderBrowse, state.messages.SFTPFolderBrowse)
+		if !browserPlatform() {
+			form.vncBody.sharedBrowse = ui.Button(state.messages.SFTPFolderBrowse).Secondary().MarginTop(20).Hit(hitSharedFolderBrowse, state.messages.SFTPFolderBrowse)
+		}
 	})
 }
 

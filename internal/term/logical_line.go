@@ -231,6 +231,20 @@ func (t *Terminal) LogicalLineNumbers(numbers []uint64, heads []bool) ([]uint64,
 	return numbers, heads
 }
 
+// LogicalLineNumberAt returns the same number and head flag LogicalLineNumbers
+// reports for a retained buffer row. A projection that omits some rows uses
+// this to number the rows it does show without pretending the omitted rows do
+// not exist.
+func (t *Terminal) LogicalLineNumberAt(index int) (number uint64, head, ok bool) {
+	if t == nil || index < 0 || index >= t.bufferLineCount() {
+		return 0, false, false
+	}
+	if t.onAlt {
+		return t.LineNumber(index), true, true
+	}
+	return t.logicalLineNumber(index), t.lineHead(index), true
+}
+
 // RetainedRow returns a read-only row in the retained buffer.
 func (t *Terminal) RetainedRow(index int) (Row, bool) {
 	if t == nil || index < 0 || index >= t.bufferLineCount() {

@@ -164,7 +164,7 @@ func (state *State) beginExec(args tools.TerminalExecArgs) (*aiExec, error) {
 	if kind == shellkind.Console {
 		// Read the prompt from the live screen. This is what a person types at,
 		// and it is also the only completion signal a device gives.
-		t.screen.ScrollToBottom()
+		t.scrollToBottom()
 		consolePrompt = t.consolePrompt()
 		if consolePrompt == "" {
 			return nil, errNoConsolePrompt
@@ -1167,7 +1167,7 @@ func (t *terminal) consolePrompt() string {
 // that carry their time in brackets — are skipped: any other line could be a
 // program still writing, and a prompt above it would be stale.
 func (t *terminal) consoleWaitingPrompt() (string, int, bool) {
-	if t.screen.ViewOffset() != 0 || t.screen.Modes().AltScreen {
+	if t.scrolledBack() || t.screen.Modes().AltScreen {
 		// The view shows history, or a full-screen program owns the screen: the
 		// cursor's row and the rows read here are not the same screen, so
 		// neither a prompt nor its return can be read.
