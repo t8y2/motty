@@ -74,7 +74,7 @@ var (
 	terminalBehaviorDefaults = settingsDefaults{fields: []string{
 		"tab_title_mode", "terminal_tab_title", "tab_double_click", "tab_numbers", "number_duplicate_tabs",
 		"terminal_bell_off", "terminal_notifications", "terminal_show_latency",
-		"terminal_close_confirm", "close_window_confirm",
+		"terminal_close_confirm", "close_window_confirm", "copy_credential_confirm",
 		"local_shell", "local_start", "container_prefer_bash",
 		"output_save_time", "output_log_timestamp", "terminal_find",
 	}}
@@ -87,6 +87,7 @@ var (
 		"connection_reconnect", "close_on_end", "restore_connect", "share_connections", "startup_local", "startup_shell",
 		"startup_hosts", "startup_disabled", "startup_reuse", "ssh_agent", "ssh_agent_path", "network_proxy",
 		"ssh_browser", "connection_debug_log", "monitor_panel_auto_open",
+		"x11_remote_access", "x11_display", "x11_allowed_hosts",
 	}}
 	filesDefaults = settingsDefaults{fields: []string{
 		"sftp_parallel", "sftp_keep_times", "sftp_follow", "sftp_terminal_follow", "sftp_path_input",

@@ -395,6 +395,9 @@ type ToolsMessages struct {
 	// Closing a window that still has sessions.
 	CloseWindowConfirmRow string
 
+	// Copying a saved password from a host or tab menu.
+	CopyCredentialConfirmRow string
+
 	// The outbound proxy.
 	ProxyRow                    string
 	ProxyConfigure              string
@@ -516,6 +519,14 @@ type ToolsMessages struct {
 	TabbyVaultUnlockFailed string
 	TabbyVaultPreviewFmt   string
 	TabbyVaultSave         string
+
+	UnitermVaultTitle        string
+	UnitermVaultDescription  string
+	UnitermVaultSkip         string
+	UnitermVaultPassword     string
+	UnitermVaultUnlock       string
+	UnitermVaultReadFailed   string
+	UnitermVaultUnlockFailed string
 
 	// Broadcast input.
 	BroadcastStart            string

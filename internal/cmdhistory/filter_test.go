@@ -28,3 +28,30 @@ func TestAProgramsOwnPromptIsNotAShellPrompt(t *testing.T) {
 		}
 	}
 }
+
+// A variable whose name merely starts with "auth" is not a secret key: shell
+// scripts routinely compute an HTTP authority (#3396). Real auth key names keep
+// being dropped.
+func TestSecretKeepsAuthorityOutAndAuthKeysIn(t *testing.T) {
+	for _, command := range []string{
+		`authority="${url#*://}"`,
+		`author_name="Jane Doe"`,
+		`authentication=required`,
+	} {
+		if Secret(command) {
+			t.Errorf("Secret(%q) = true, want false", command)
+		}
+	}
+	for _, command := range []string{
+		`auth=hunter2`,
+		`AUTH_TOKEN=abc`,
+		`authToken=abc`,
+		`basic_auth=abc`,
+		`authorization=Basic abc`,
+		`passwd=hunter2`,
+	} {
+		if !Secret(command) {
+			t.Errorf("Secret(%q) = false, want true", command)
+		}
+	}
+}

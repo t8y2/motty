@@ -1,12 +1,15 @@
 package workbench
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"motty/internal/ai/gate"
 	"motty/internal/ai/llm"
+	"motty/internal/ai/tools"
 	"motty/internal/shellkind"
 )
 
@@ -150,4 +153,147 @@ func (w *integratedExecWorld) finishToPrompt() {
 	w.shell.say("\x1b]133;D;0;motty=" + w.term.folderToken + "\x07" +
 		folderSyncMarker(session, "A") + w.prompt + folderSyncMarker(session, "B"))
 	w.state.Wake()
+}
+
+// A timed-out command on a shell without prompt markers must not let the next
+// assistant command type into the program still stopping or restoring its
+// terminal. The next command waits for the screen to prove a clean prompt.
+func TestAssistantExecWaitsForPromptAfterTimeoutOnUnintegratedShell(t *testing.T) {
+	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	term := state.sessions[0].term
+	now := time.Second
+	state.options.Now = func() time.Duration { return now }
+	term.integrated = false
+	term.folderIntegrationSeen = false
+	term.promptStarted = false
+	term.promptReady = false
+	term.promptDirty = false
+	term.inputLine = false
+
+	first, err := state.beginExec(tools.TerminalExecArgs{Command: "sleep 60"})
+	if err != nil || first == nil || !first.sent {
+		t.Fatalf("first beginExec = %v, %v; want it sent", first, err)
+	}
+	result, err := awaitAIExec(t, state, first, time.Millisecond, nil)
+	if err != nil || !result.TimedOut {
+		t.Fatalf("first aiExecWait = %+v, %v; want a timeout", result, err)
+	}
+	if !term.execUnsettled {
+		t.Fatal("timeout did not mark the shell as unsettled")
+	}
+	if got := strings.Count(shell.typed(), "\x03"); got != 1 {
+		t.Fatalf("interrupt count = %d; want 1", got)
+	}
+	typedBefore := len(shell.typed())
+
+	second, err := state.beginExec(tools.TerminalExecArgs{Command: "echo after"})
+	if err != nil || second == nil {
+		t.Fatalf("second beginExec = %v, %v", second, err)
+	}
+	if second.sent || len(second.pending) == 0 {
+		t.Fatalf("second command was typed before a clean prompt was proven: sent=%v pending=%q", second.sent, second.pending)
+	}
+	if got := len(shell.typed()); got != typedBefore {
+		t.Fatalf("waiting command wrote %q into a stopping shell", shell.typed()[typedBefore:])
+	}
+	// Silence after an interrupt is not proof of a prompt: the program may
+	// still be running without printing anything.
+	now += aiPromptQuiet + 100*time.Millisecond
+	state.checkPendingExec(term)
+	if second.sent {
+		t.Fatal("quiet after an interrupt was mistaken for a clean prompt")
+	}
+
+	shell.say("^C\r\nroot@host:~# ")
+	state.Wake()
+	now += aiPromptQuiet + 100*time.Millisecond
+	state.checkPendingExec(term)
+	if !second.sent || len(second.pending) != 0 || second.startErr != nil {
+		t.Fatalf("second command did not send once the prompt returned: sent=%v pending=%q err=%v", second.sent, second.pending, second.startErr)
+	}
+	if typed := shell.typed()[typedBefore:]; !strings.Contains(typed, "echo after") {
+		t.Fatalf("typed %q; want the second command", typed)
+	}
+}
+
+// Raw input belongs to a device console. A shell refuses it so keys cannot
+// interleave with a command that is still stopping.
+func TestTerminalSendRefusesShellAndKeepsDeviceConsole(t *testing.T) {
+	state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+	term := state.sessions[0].term
+	send := func(args tools.TerminalSendArgs) (int, error) {
+		t.Helper()
+		type outcome struct {
+			sent int
+			err  error
+		}
+		done := make(chan outcome, 1)
+		go func() {
+			sent, err := state.ai.backend.Send(context.Background(), args)
+			done <- outcome{sent, err}
+		}()
+		var out outcome
+		pumpUntil(t, state, "terminal_send to return", func() bool {
+			select {
+			case out = <-done:
+				return true
+			default:
+				return false
+			}
+		})
+		return out.sent, out.err
+	}
+
+	term.shell = kindShell{shell, shellkind.POSIX}
+	if sent, err := send(tools.TerminalSendArgs{Data: "\x03", Enter: true}); !errors.Is(err, errTerminalSendShell) || sent != 0 {
+		t.Fatalf("Send in a shell = %d, %v; want errTerminalSendShell", sent, err)
+	}
+	if typed := shell.typed(); typed != "" {
+		t.Fatalf("refused raw input reached the shell: %q", typed)
+	}
+
+	term.shell = kindShell{shell, shellkind.Console}
+	if sent, err := send(tools.TerminalSendArgs{Data: "\x03", Enter: true}); err != nil || sent != 2 {
+		t.Fatalf("Send on a console = %d, %v; want two bytes", sent, err)
+	}
+	if typed := shell.typed(); typed != "\x03\r" {
+		t.Fatalf("console typed %q; want the raw Ctrl-C and Enter", typed)
+	}
+}
+
+// A timed-out command waits briefly for the shell prompt before the tool call
+// returns, like terminal_stop, so the next assistant action is less likely to
+// arrive while the shell is still stopping the command.
+func TestAssistantExecTimeoutWaitsForPromptBeforeReturning(t *testing.T) {
+	w := newIntegratedExecWorld(t, "root@host:~# ")
+	exec, err := w.state.beginExec(tools.TerminalExecArgs{Command: "sleep 60"})
+	if err != nil || exec == nil || !exec.sent {
+		t.Fatalf("beginExec = %v, %v; want it sent", exec, err)
+	}
+	done := make(chan aiExecOutcome, 1)
+	go func() {
+		result, err := w.state.aiExecWait(exec, time.Millisecond, nil)
+		done <- aiExecOutcome{result: result, err: err}
+	}()
+	pumpUntil(t, w.state, "the timeout to interrupt the command", func() bool {
+		return w.term.exec == nil && w.term.promptWait != nil
+	})
+	select {
+	case out := <-done:
+		t.Fatalf("aiExecWait returned before the prompt came back: %+v", out)
+	default:
+	}
+	w.finishToPrompt()
+	var out aiExecOutcome
+	pumpUntil(t, w.state, "the timeout result after the prompt returned", func() bool {
+		select {
+		case out = <-done:
+			return true
+		default:
+			return false
+		}
+	})
+	if out.err != nil || !out.result.TimedOut {
+		t.Fatalf("aiExecWait = %+v, %v; want a timeout after the prompt", out.result, out.err)
+	}
 }

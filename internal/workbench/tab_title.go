@@ -171,3 +171,57 @@ func (state *State) tabSession(workspace layoutcore.WorkspaceInfo) *Session {
 	session, _ := state.sessionByIDPointer(uint32(pane.SessionID))
 	return session
 }
+
+// workspacePreservesTitle reports whether a workspace owns a template or
+// temporary workspace title that automatic pane-count rules must not overwrite.
+func (state *State) workspacePreservesTitle(workspaceID layoutcore.WorkspaceID) bool {
+	if state.workspaceManaged(workspaceID) {
+		return true
+	}
+	_, temporary := state.temporaryWorkspaceLayouts[workspaceID]
+	return temporary
+}
+
+// syncWorkspaceAutoTitle keeps an unmanaged tab's title and Named flag in sync
+// with its pane count:
+//   - managed and temporary workspaces keep their own title;
+//   - multi-pane tabs without an explicit container name default to LabelCombinedTab;
+//   - single-pane tabs follow their remaining session's title and customTitle flag
+//     (or LabelNewTab when the pane is empty), except a user-named empty tab
+//     keeps its name until a session is bound to it.
+func (state *State) syncWorkspaceAutoTitle(workspaceID layoutcore.WorkspaceID) {
+	if workspaceID == 0 || state.workspacePreservesTitle(workspaceID) {
+		return
+	}
+	panes := state.deck.Panes(workspaceID, nil)
+	switch len(panes) {
+	case 0:
+		return
+	case 1:
+		if state.deck.Named(workspaceID) && panes[0].SessionID == 0 {
+			return
+		}
+		title := state.messages.LabelNewTab
+		named := false
+		if panes[0].SessionID != 0 {
+			if session, ok := state.sessionByIDPointer(uint32(panes[0].SessionID)); ok && session.Title != "" {
+				title = session.Title
+				named = session.customTitle
+			}
+		}
+		_ = state.deck.Rename(workspaceID, title)
+		_ = state.deck.SetNamed(workspaceID, named)
+	default:
+		if state.deck.Named(workspaceID) {
+			return
+		}
+		_ = state.deck.Rename(workspaceID, state.messages.LabelCombinedTab)
+	}
+}
+
+// syncAllWorkspaceAutoTitles refreshes automatic titles for unmanaged tabs after a language change.
+func (state *State) syncAllWorkspaceAutoTitles() {
+	for _, workspace := range state.deck.Workspaces(nil) {
+		state.syncWorkspaceAutoTitle(workspace.ID)
+	}
+}

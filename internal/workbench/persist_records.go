@@ -350,6 +350,7 @@ var syncedSettings = map[string]bool{
 	"terminal_password_hint":      true,
 	"terminal_close_confirm":      true,
 	"close_window_confirm":        true,
+	"copy_credential_confirm":     true,
 	"sftp_parallel":               true,
 	"file_preview_mb":             true,
 	"sftp_keep_times":             true,

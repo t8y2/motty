@@ -516,3 +516,57 @@ func TestHashInsideAValueIsNotAComment(t *testing.T) {
 		}
 	}
 }
+
+func TestParseFileProxyJumpSSHURIPercentEncodedUser(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config")
+	content := `
+Host corp
+    HostName app.internal
+    ProxyJump ssh://first.last%40corp@[2001:db8::1]:22,ssh://jane%20doe@bastion:2222
+Host dyn-host
+    HostName app.internal
+    ProxyJump ssh://first.last%40corp@bastion-%h
+Host dyn-user
+    HostName app.internal
+    ProxyJump ssh://%r@bastion
+Host plain-percent
+    HostName app.internal
+    ProxyJump first.last%40corp@bastion
+Host encoded-token
+    HostName app.internal
+    ProxyJump ssh://foo%25h@bastion
+Host encoded-cmd
+    HostName app.internal
+    ProxyJump ssh://%24%28id%29@bastion
+`
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := ParseFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantJumps := []JumpHost{
+		{Host: "2001:db8::1", User: "first.last@corp", Port: 22},
+		{Host: "bastion", User: "jane doe", Port: 2222},
+	}
+	if len(result.Hosts) != 6 {
+		t.Fatalf("got %d hosts, want 6", len(result.Hosts))
+	}
+	if !reflect.DeepEqual(result.Hosts[0].ProxyJump, wantJumps) {
+		t.Fatalf("corp ProxyJump = %+v, want %+v (warnings=%+v)", result.Hosts[0].ProxyJump, wantJumps, result.Warnings)
+	}
+	for _, host := range result.Hosts[1:] {
+		if len(host.ProxyJump) != 0 {
+			t.Errorf("%s unexpectedly parsed ProxyJump = %+v", host.Alias, host.ProxyJump)
+		}
+	}
+	if len(result.Warnings) != 5 {
+		t.Fatalf("got %d warnings %+v, want 5 dynamic-value warnings", len(result.Warnings), result.Warnings)
+	}
+	for _, w := range result.Warnings {
+		if w.Code != WarningDynamicValue {
+			t.Errorf("warning code = %q, want %q", w.Code, WarningDynamicValue)
+		}
+	}
+}

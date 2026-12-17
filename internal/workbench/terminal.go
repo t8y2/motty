@@ -356,6 +356,13 @@ type terminal struct {
 
 	// exec is the command the assistant is waiting on in this terminal.
 	exec *aiExec
+	// execUnsettled is set when an assistant command stopped being watched
+	// while it was interrupted (timeout, stop, or the user's Ctrl-C) and the
+	// shell has not since been proven back at a prompt. Until then the next
+	// assistant command waits for a proven prompt even on a shell without
+	// prompt markers, so it is never typed into a command that is still
+	// stopping or restoring its terminal.
+	execUnsettled bool
 	// promptWait is closed when the shell next shows a prompt, for a stop that
 	// reports whether the terminal came back.
 	promptWait chan struct{}
@@ -874,6 +881,7 @@ func (t *terminal) resetFolderSync() {
 	t.folderToken = rand.Text()
 	t.screen.SetPromptToken(t.folderToken)
 	t.promptReady, t.promptStarted, t.promptDirty = false, false, false
+	t.execUnsettled = false
 	t.execInputPending, t.execPendingText, t.execPendingLiteral, t.execInputSawText = false, false, false, false
 	t.execPendingCols = 0
 	t.execEditedAtPrompt, t.execRowEchoed, t.execSentCtrlL, t.execPromptReadyChunk = false, false, false, false
@@ -1752,6 +1760,8 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 	// integration and no prompt: a session that hands the terminal straight to a
 	// full-screen program is covered too.
 	t.screen.ReclaimApplicationModes()
+	t.screen.ForgetRunningCommand()
+	t.autofill.Reset()
 	clear(t.acceptedKeys)
 	state.submitSessionLogEvent(session, sessionlog.EventShellOpened, 0)
 	session.logStatus = sessionlog.StatusActive
@@ -3281,12 +3291,6 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 		p := &state.editor.groupPicker
 		return gfx.EventResult{Handled: true, Repaint: pointInRect(event.X, event.Y, p.popup) && p.control.Wheel(event)}
 	}
-	if state.modal == modalToolbarSettings {
-		return state.toolbarSettingsScroll(event)
-	}
-	if state.modal == modalSidebarSettings {
-		return state.sidebarSettingsScroll(event)
-	}
 	if state.modal == modalModuleWindows {
 		return state.moduleWindowsDialogScroll(event)
 	}
@@ -3354,6 +3358,9 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	}
 	if state.modal == modalSnippetGroups {
 		return state.scrollSnippetGroups(event)
+	}
+	if state.modal == modalSettingsManage {
+		return state.scrollSettingsManage(event)
 	}
 	// Dialogs own the wheel even over their backdrop. Menus and scrollable
 	// dialogs above have their own handlers; nothing behind them should move.
@@ -3455,6 +3462,9 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 
 func (state *State) scroll(event gfx.ScrollEvent) gfx.EventResult {
 	if state.activeSection == sectionSettings && state.modal == modalNone {
+		if state.settingsSheetShown() {
+			return state.scrollSettingsSheet(event)
+		}
 		return state.scrollSettings(event)
 	}
 	if state.activeSection == sectionHosts && state.modal == modalNone && (state.hostsContent > 0 || state.hostSide.visible) {

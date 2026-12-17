@@ -661,6 +661,9 @@ func (t *Terminal) endOSC() {
 			t.mainScreenCleared = false
 			t.promptActive, t.promptDrawing, t.promptWrote, t.promptStale = false, false, false, false
 			t.dropPromptRows()
+			if own {
+				t.commandRunning = true
+			}
 			if t.commandStartFn != nil {
 				t.commandStartFn()
 			}
@@ -678,7 +681,13 @@ func (t *Terminal) endOSC() {
 					t.commandFinishedFn(code)
 				}
 				if own {
+					// Record the block against the rows the command actually
+					// left behind, before the prompt break moves the cursor.
 					t.commandMarker(commandMarkerDone)
+					if t.commandRunning {
+						t.commandRunning = false
+						t.finishCommandLine()
+					}
 				}
 			}
 		}

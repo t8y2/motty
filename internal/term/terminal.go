@@ -284,6 +284,7 @@ type Terminal struct {
 	// deliberately independent of the callbacks above, which describe whether
 	// the shell is ready for input and predate command decorations.
 	commands            commandBlockRecorder
+	commandRunning      bool // the owning shell reported a command start (OSC 133 C) that has not finished yet
 	screenClearedFn     func()
 	scrollbackClearedFn func()
 	syncFn              func(bool)
@@ -742,6 +743,7 @@ func (t *Terminal) Reset() {
 // resetState sets modes, cursor, margins and tabs to their defaults.
 func (t *Terminal) resetState() {
 	t.inputStartSet = false
+	t.commandRunning = false
 	t.promptActive, t.promptDrawing, t.promptWrote, t.promptStale = false, false, false, false
 	t.dropPromptRows()
 	t.commands.reset()
