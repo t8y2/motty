@@ -25,6 +25,7 @@ type verticalTabKey struct {
 	port               uint16
 	jump, proxy, shell string
 	local              bool
+	catalog            string                 // saved host identity; empty for a typed target
 	workspace          layoutcore.WorkspaceID // nonzero: an empty or mixed-host tab
 }
 
@@ -50,7 +51,7 @@ func (group *verticalTabGroup) id() gfx.ID { return group.hit }
 // group does.
 func (key verticalTabKey) hash() int {
 	h := fnv.New32a()
-	fmt.Fprintf(h, "%d\x00%s\x00%s\x00%d\x00%s\x00%s\x00%s\x00%t", key.protocol, key.address, key.user, key.port, key.jump, key.proxy, key.shell, key.local)
+	fmt.Fprintf(h, "%d\x00%s\x00%s\x00%d\x00%s\x00%s\x00%s\x00%t\x00%s", key.protocol, key.address, key.user, key.port, key.jump, key.proxy, key.shell, key.local, key.catalog)
 	return int(h.Sum32() & 0x7fffffff)
 }
 
@@ -92,8 +93,17 @@ func (state *State) verticalSessionKey(session *Session) verticalTabKey {
 	if session.HostID == localHostID {
 		return verticalTabKey{local: true, shell: host.localShell}
 	}
+	// Two saved hosts may share an address under different names; they stay
+	// separate groups, while typed targets keep grouping by server.
+	catalog := ""
+	if session.HostID != 0 {
+		catalog = host.CatalogID
+		if catalog == "" {
+			catalog = "#" + strconv.FormatUint(uint64(session.HostID), 10)
+		}
+	}
 	if host.isWSL() {
-		return verticalTabKey{protocol: protocolWSL, address: state.sessionAddress(host), user: host.User}
+		return verticalTabKey{protocol: protocolWSL, address: state.sessionAddress(host), user: host.User, catalog: catalog}
 	}
 	address := strings.TrimSpace(host.Address)
 	user := strings.TrimSpace(host.User)
@@ -125,7 +135,7 @@ func (state *State) verticalSessionKey(session *Session) verticalTabKey {
 	}
 	return verticalTabKey{
 		protocol: host.Protocol, address: address, port: port, user: user,
-		jump: session.jumpPath, proxy: session.proxyRoute,
+		jump: session.jumpPath, proxy: session.proxyRoute, catalog: catalog,
 	}
 }
 
