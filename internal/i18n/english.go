@@ -765,6 +765,8 @@ var EnglishMessages = Messages{
 	ShortcutsReset:                            "Reset defaults",
 	ShortcutsTerminalPriority:                 "Send shortcuts to the focused terminal",
 	ShortcutsTerminalPriorityDescription:      "The command palette, app lock and copy/paste shortcuts stay available.",
+	ShortcutsCtrlWCloseTab:                    "Ctrl+W closes the tab in the terminal",
+	ShortcutsCtrlWCloseTabDescription:         "When off, Ctrl+W goes to the terminal (in a shell it deletes the word before the cursor).",
 	ShortcutsDesktopCommandCtrl:               "Use Mac shortcuts in remote desktops",
 	ShortcutsDesktopCommandCtrlDesc:           "Copy, cut, paste, select all, undo, redo, find, save, open and new work in the remote Windows desktop as on this Mac.",
 	ShortcutsDesktopGroup:                     "Remote desktop",

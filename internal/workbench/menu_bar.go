@@ -24,7 +24,7 @@ func (state *State) MenuBar() []app.Menu {
 		}
 		// AppKit runs a key equivalent when the window lets the chord through.
 		// Keep the menu action clickable while the terminal owns its keys.
-		if !state.menuBarTerminalInput || action.globalInTerminal() {
+		if !state.menuBarTerminalInput || state.shortcutStaysInTerminal(action) {
 			entry.Shortcut = state.shortcuts.chords.Chord(action)
 		}
 		return entry
@@ -78,7 +78,7 @@ func (state *State) syncMenuBar() {
 	if state.setMenuBar == nil || state.menuBarInactive {
 		return
 	}
-	signature := fmt.Sprintf("%t|%t|%t|%t|%d|%s|%d|%t", state.appAccessBlocked(), state.terminalOnly, state.menuBarHasSession(), state.menuBarHasTerminal(), state.activeSessionID, state.messages.MenuFile, state.shortcuts.revision, state.menuBarTerminalInput)
+	signature := fmt.Sprintf("%t|%t|%t|%t|%d|%s|%d|%t|%t", state.appAccessBlocked(), state.terminalOnly, state.menuBarHasSession(), state.menuBarHasTerminal(), state.activeSessionID, state.messages.MenuFile, state.shortcuts.revision, state.menuBarTerminalInput, state.terminalCtrlWCloseTab)
 	if signature == state.menuBarSig {
 		return
 	}
