@@ -420,6 +420,11 @@ func (state *State) declareTerminalMenu() {
 	if disconnect {
 		rows.add(components.ContextMenuItem{ID: hitTerminalMenuDisconnect, Label: messages.MenuDisconnect, Icon: icon(iconPlug)})
 	}
+	if state.appLockEnabled() {
+		rows.separate()
+		rows.add(components.ContextMenuItem{ID: hitAppLock, Label: messages.AppLock.Lock, Icon: icon(iconLock)})
+		rows.chord(chord(shortcutAppLock))
+	}
 
 	state.declareRowsMenu(&state.terminalMenu.open, state.terminalMenu.at, hitTerminalMenuDismiss, &rows, state.chooseTerminalMenu)
 }
@@ -523,6 +528,8 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 		state.askSessionLink(session, false)
 	case hitTerminalMenuDisconnect:
 		state.askSessionLink(session, true)
+	case hitAppLock:
+		state.lockApplication()
 	}
 }
 

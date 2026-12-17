@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"time"
 
 	"motty/internal/rdpcore/protocol/egfx"
 )
@@ -166,6 +167,10 @@ type Options struct {
 
 	// Session
 	ConsoleSession bool // Connect to the console (admin) session
+	// TimeZone returns the zone the Client Info PDU reports, asked at each
+	// connection; nil reports time.Local, which Go reads once at start.
+	// Motty: upstream reported UTC.
+	TimeZone func() *time.Location
 
 	// Auto-reconnect
 	AutoReconnect        bool // Reconnect automatically on connection loss

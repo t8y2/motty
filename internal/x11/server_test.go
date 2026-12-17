@@ -272,3 +272,57 @@ func TestWindowCloseSendsClientMessage(t *testing.T) {
 		t.Fatalf("first data = %d", binary.LittleEndian.Uint32(ev[12:]))
 	}
 }
+
+func TestFailedHandshakeEncodesReasonAndWordLength(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		mark  byte
+		order binary.ByteOrder
+	}{
+		{name: "little-endian", mark: 'l', order: binary.LittleEndian},
+		{name: "big-endian", mark: 'B', order: binary.BigEndian},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := NewServer(Options{})
+			defer server.Close()
+			clientSide, serverSide := net.Pipe()
+			defer clientSide.Close()
+
+			setup := make([]byte, 12)
+			setup[0] = tc.mark
+			tc.order.PutUint16(setup[2:], 10) // unsupported major version
+			done := make(chan struct{})
+			go func() {
+				_ = server.Serve(setup, serverSide)
+				close(done)
+			}()
+
+			_ = clientSide.SetReadDeadline(time.Now().Add(2 * time.Second))
+			var prefix [8]byte
+			if _, err := io.ReadFull(clientSide, prefix[:]); err != nil {
+				t.Fatalf("read prefix: %v", err)
+			}
+			if prefix[0] != 0 {
+				t.Fatalf("status = %d, want 0", prefix[0])
+			}
+			const wantReason = "unsupported protocol version"
+			if int(prefix[1]) != len(wantReason) {
+				t.Fatalf("reason length = %d, want %d", prefix[1], len(wantReason))
+			}
+			wantWords := pad4(len(wantReason)) / 4
+			gotWords := int(tc.order.Uint16(prefix[6:8]))
+			if gotWords != wantWords {
+				t.Fatalf("additional data length = %d words, want %d", gotWords, wantWords)
+			}
+			body := make([]byte, gotWords*4)
+			if _, err := io.ReadFull(clientSide, body); err != nil {
+				t.Fatalf("read reason body: %v", err)
+			}
+			if got := string(body[:prefix[1]]); got != wantReason {
+				t.Fatalf("reason = %q, want %q", got, wantReason)
+			}
+			clientSide.Close()
+			<-done
+		})
+	}
+}

@@ -434,6 +434,38 @@ func TestParseProxyJumpSSHURI(t *testing.T) {
 	}
 }
 
+func TestApplyProxyJumpSSHURIPercentEncodedUser(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config")
+	config, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jump := "ssh://first.last%40corp@bastion:2222"
+	if err := config.Apply(Edit{Alias: "corp", HostName: str("app.internal"), ProxyJump: str(jump)}); err != nil {
+		t.Fatalf("Apply create: %v", err)
+	}
+	updated := "ssh://jane%20doe@[2001:db8::1]:22"
+	if err := config.Apply(Edit{Alias: "corp", ProxyJump: str(updated)}); err != nil {
+		t.Fatalf("Apply update: %v", err)
+	}
+	hosts := config.Result().Hosts
+	want := []JumpHost{{Host: "2001:db8::1", User: "jane doe", Port: 22}}
+	if len(hosts) != 1 || !reflect.DeepEqual(hosts[0].ProxyJump, want) {
+		t.Fatalf("reloaded ProxyJump = %+v, want %+v", hosts, want)
+	}
+	for _, rejected := range []string{
+		"ssh://%r@bastion",
+		"ssh://first.last%40corp@bastion-%h",
+		"ssh://foo%25h@bastion",
+		"ssh://%24%28id%29@bastion",
+		"ssh://%60id%60@bastion",
+	} {
+		if err := config.Apply(Edit{Alias: "corp", ProxyJump: str(rejected)}); err == nil {
+			t.Errorf("Apply(%q) unexpectedly succeeded", rejected)
+		}
+	}
+}
+
 // Adding a host must never change what the others in the file evaluate to, whatever
 // the file looks like.
 func FuzzApplyLeavesOtherHostsAlone(f *testing.F) {

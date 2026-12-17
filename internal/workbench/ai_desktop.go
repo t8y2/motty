@@ -82,6 +82,14 @@ const (
 	desktopDragSteps  = 12
 	desktopDragPause  = 15 * time.Millisecond
 	desktopWheelPause = 12 * time.Millisecond
+	// A long type action is sent in chunks with a pause between them: a single
+	// 129-character burst came out garbled on Windows Server 2022 RDP, while
+	// the same text in 32-character chunks with 300 ms gaps arrived intact
+	// (PR #3140 review, issue #2582).
+	// shortcut: the chunk size and gap are tuned to that retest; recheck if
+	// longer text or a slower RDP link still loses characters.
+	desktopTypeChunk = 32
+	desktopTypePause = 300 * time.Millisecond
 )
 
 // Screenshot sizes and JPEG qualities, by detail. The standard picture reads a
@@ -329,16 +337,35 @@ func (run *desktopAIRun) step(ctx context.Context, input *desktopAIInput, action
 		// A line break is Enter, which the remote's own keyboard handling
 		// turns into a new line or a submitted field.
 		lines := strings.Split(strings.ReplaceAll(action.Text, "\r\n", "\n"), "\n")
+		typed := 0
+		pace := func() error {
+			if typed < desktopTypeChunk {
+				return nil
+			}
+			typed = 0
+			return wait(desktopTypePause)
+		}
 		for index, line := range lines {
 			if index > 0 {
+				if err := pace(); err != nil {
+					return err
+				}
 				if err := input.tap(tools.DesktopKey{Name: "Enter"}); err != nil {
 					return err
 				}
+				typed++
 			}
-			if line != "" {
-				if err := run.remote.SendText(line); err != nil {
+			runes := []rune(line)
+			for start := 0; start < len(runes); {
+				if err := pace(); err != nil {
 					return err
 				}
+				end := min(start+desktopTypeChunk-typed, len(runes))
+				if err := input.typeText(string(runes[start:end])); err != nil {
+					return err
+				}
+				typed += end - start
+				start = end
 			}
 		}
 	case tools.DesktopKeyPress:
@@ -421,6 +448,35 @@ func (input *desktopAIInput) modifiers(mods tools.DesktopMods, down bool) error 
 		}
 		if err := input.keyUp(); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// typeText types text as key presses, one character at a time, not as
+// character-style text (Session.SendText): the assistant types into the
+// remote's own console, where applications such as Windows PowerShell 5.1
+// with PSReadLine 2.0 ignore Unicode keyboard events but accept scancodes. The
+// backend's SendKey decides the encoding (on RDP a character with a US key
+// goes as its scancode; others stay Unicode).
+func (input *desktopAIInput) typeText(text string) error {
+	for _, r := range text {
+		switch r {
+		case '\r', '\n':
+			if err := input.tap(tools.DesktopKey{Name: "Enter"}); err != nil {
+				return err
+			}
+		case '\t':
+			if err := input.tap(tools.DesktopKey{Name: "Tab"}); err != nil {
+				return err
+			}
+		default:
+			if err := input.keyDown(desktop.KeyEvent{Rune: r}); err != nil {
+				return err
+			}
+			if err := input.keyUp(); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

@@ -40,6 +40,9 @@ type Request struct {
 	SpiceTLS              bool             `json:"spice_tls,omitempty"`
 	Effects               *desktop.Effects `json:"effects,omitempty"`
 	LockKeys              desktop.LockKeys `json:"lock_keys,omitempty"`
+	// TimeZone is the browser's IANA time zone, as Intl reports it, which an
+	// RDP session reports to the server in place of the relay's own.
+	TimeZone string `json:"time_zone,omitempty"`
 }
 
 // AskFuncs are the browser-side callbacks the relay calls when a desktop

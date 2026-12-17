@@ -564,6 +564,7 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 		TerminalTransparency: app.Supports(app.CapabilityTransparentWindow),
 		WindowBlur:           app.Supports(app.CapabilityWindowBlur),
 		WindowBlurRadius:     app.Supports(app.CapabilityWindowBlurRadius),
+		WindowControls:       app.Supports(app.CapabilityWindowControls),
 		D3D11Renderer:        runtime.GOOS == "windows",
 		Invalidate:           invalidate, Invalidator: &invalidator, NewWindow: newWindow,
 		Post:              deliver(application),

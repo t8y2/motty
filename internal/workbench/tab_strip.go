@@ -28,6 +28,7 @@ type tabStrip struct {
 	// workspace, file-manager and settings tabs.
 	revealedIndex    int
 	hasRevealedIndex bool
+	revealPicked     bool // wait for the new section's toolbar width before revealing a menu choice
 }
 
 // layout fits the offset to this paint's room and returns it. The active tab is
@@ -94,6 +95,12 @@ func (strip *tabStrip) layoutIndex(area gfx.Rect, content float32, count, active
 	strip.widths = append(strip.widths[:0], widths...)
 	strip.revealedIndex, strip.hasRevealedIndex = activeIndex, activeIndex >= 0
 	strip.offset = strip.clamp(strip.offset)
+	if strip.revealPicked {
+		strip.revealPicked = false
+		if activeIndex >= 0 && activeIndex < count && !strip.vertical {
+			strip.revealPickedTab(activeIndex)
+		}
+	}
 	return strip.offset
 }
 

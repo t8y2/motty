@@ -1,0 +1,24 @@
+# lang: zh-CN
+# General and Appearance list their rows in titled sections. Run:
+#   python3 tools/headless_drive.py --build "$(mktemp -d)" tools/e2e/settings_general_layout_shot.txt
+resize 1280 800
+click "本地终端"
+settle 800
+click id:shell/window-settings
+settle 800
+expect text "语言与界面"
+expect text "界面"
+shot /tmp/settings-general-layout-general.png
+scroll 900 500 0 420
+settle 600
+expect text "通知"
+shot /tmp/settings-general-layout-general-2.png
+click "外观"
+settle 600
+expect text "主题"
+shot /tmp/settings-general-layout-appearance.png
+scroll 900 500 0 420
+settle 600
+expect text "标签页"
+shot /tmp/settings-general-layout-appearance-2.png
+layout

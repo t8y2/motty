@@ -34,6 +34,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"math/big"
@@ -43,6 +44,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode/utf16"
 
@@ -979,6 +981,20 @@ func (c *Client) StandardSecurity() bool {
 	return c.standardSecurity.Load()
 }
 
+// clientEncryptionMethods are the encryption methods offered in the client
+// security data. Under TLS or NLA they are what mstsc offers, FIPS included: a
+// server whose encryption level is FIPS Compliant refuses a client without it,
+// though TLS then encrypts and none of them is used. Under Standard RDP
+// Security the method chosen encrypts the session, and FIPS (3DES with a
+// 16-byte security header) is not implemented, so it is not offered.
+func clientEncryptionMethods(selectedProtocol uint32) uint32 {
+	methods := sec.Method40Bit | sec.Method56Bit | sec.Method128Bit
+	if selectedProtocol != x224.ProtocolRDP {
+		methods |= sec.MethodFIPS
+	}
+	return methods
+}
+
 // verifyStandardSecurityKey hands the RSA key of a server reached by falling
 // back to Standard RDP Security to Options.VerifyCertificate, as PKIX DER, so
 // the caller can pin it as it pins a TLS certificate. A connection that asked
@@ -1014,6 +1030,14 @@ func standardSecurityKeyDER(key sec.RSAPublicKey) ([]byte, error) {
 	return x509.MarshalPKIXPublicKey(public)
 }
 
+// peerClosed reports whether err is the peer closing or resetting the
+// connection itself, as opposed to a timeout, a local close, or bad data.
+func peerClosed(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED) ||
+		errors.Is(err, syscall.EPIPE)
+}
+
 // negotiateX224 performs a single X.224 connection negotiation attempt with
 // the given requested protocols bitmask.
 func (c *Client) negotiateX224(requestedProtos uint32) error {
@@ -1046,11 +1070,22 @@ func (c *Client) negotiateX224(requestedProtos uint32) error {
 
 	crBytes := cr.Encode()
 	if err := c.tpktConn.Write(crBytes); err != nil {
+		if peerClosed(err) {
+			return fmt.Errorf("%w: failed to send X.224 CR: %w", ErrNegotiationFailed, err)
+		}
 		return fmt.Errorf("failed to send X.224 CR: %w", err)
 	}
 
 	resp, err := c.tpktConn.Read()
 	if err != nil {
+		if peerClosed(err) {
+			// Some old servers reset the connection when the request offers a
+			// protocol they cannot speak (NLA on a TLS-only server, for one)
+			// instead of answering with a negotiation failure. Reporting it as
+			// a negotiation failure lets the caller retry with the next
+			// protocol set, which is how it learns what the server accepts.
+			return fmt.Errorf("%w: failed to read X.224 CC: %w", ErrNegotiationFailed, err)
+		}
 		return fmt.Errorf("failed to read X.224 CC: %w", err)
 	}
 
@@ -1353,7 +1388,7 @@ func (c *Client) mcsConnect() error {
 	// encryptionMethods contains the methods and extEncryptionMethods is 0.
 	secData := &mcs.ClientSecurityData{
 		EncryptionMethods:    0,
-		ExtEncryptionMethods: 0x0000001B, // 40/56/128-bit + FIPS
+		ExtEncryptionMethods: clientEncryptionMethods(c.selectedProtocol),
 	}
 	clusterFlags := mcs.RedirectionSupported | (mcs.RedirectionVersion5 << 2)
 	if c.opts.ConsoleSession {
@@ -2112,6 +2147,15 @@ func (c *Client) sendClientInfo() error {
 	if err != nil {
 		return err
 	}
+	// The computer's time zone, which a server that redirects it
+	// shows the session's clock by (upstream said UTC).
+	zone := time.Local
+	if c.opts.TimeZone != nil {
+		if loc := c.opts.TimeZone(); loc != nil {
+			zone = loc
+		}
+	}
+	timeZone := sec.EncodeTimeZone(zone, time.Now())
 	info := &sec.ClientInfo{
 		Domain:              domain,
 		Username:            username,
@@ -2121,6 +2165,7 @@ func (c *Client) sendClientInfo() error {
 		RemoteAudio:         false,
 		NoAudioPlayback:     c.opts.Sound == nil,
 		AutoReconnectCookie: c.arcCookie,
+		TimeZone:            timeZone[:],
 	}
 	infoData := sec.EncodeClientInfo(info)
 

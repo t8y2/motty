@@ -43,6 +43,7 @@ var (
 	hitDesktopLatency    = tree.ID(desktopHits, "latency")
 	hitDesktopClipboard  = tree.ID(desktopHits, "clipboard")
 	hitDesktopQuality    = tree.ID(desktopHits, "quality")
+	hitDesktopDisplay    = tree.ID(desktopHits, "display")
 	hitDesktopResolution = tree.ID(desktopHits, "resolution")
 	hitDesktopAIStop     = tree.ID(desktopHits, "ai-stop")
 )
@@ -159,6 +160,24 @@ type desktopView struct {
 	settling          bool
 	// qualityMenu is whether the quality menu of the bar is open.
 	qualityMenu bool
+	// screenMenu is whether the displays menu of the bar is open.
+	screenMenu bool
+	// screens is the screen layout the server last named (see
+	// desktop.ScreenSource) and screensVersion the version it came with.
+	screens        []desktop.Screen
+	screensVersion uint64
+	// screenID is the screen the host chose to show, zero when the host shows
+	// the whole desktop or a region the user drew.
+	screenID uint32
+	// picking is whether the user is drawing the region of the desktop to show
+	// on the picture; pickFrom and pickTo are the drag's ends in page
+	// coordinates, and pickPrevious and pickPreviousScreen what was shown
+	// before the pick started, for a cancelled one.
+	picking            bool
+	pickDragging       bool
+	pickFrom, pickTo   gfx.Point
+	pickPrevious       desktop.Rect
+	pickPreviousScreen uint32
 	// resolutionMenu is whether the resolution menu of an RDP bar is open.
 	resolutionMenu bool
 	// dockMenu is whether the fullscreen bar's dock menu is open.
@@ -327,6 +346,7 @@ func (session *Session) closeDesktop() {
 
 // present brings the picture up to date and reports whether it changed.
 func (view *desktopView) present() bool {
+	view.syncScreens()
 	changed := view.session.Present(&view.surface)
 	if changed {
 		view.width, view.height = view.surface.Size()
@@ -614,6 +634,7 @@ func (state *State) openDesktop(session *Session) {
 	}
 	session.closeDesktop()
 	session.desk = newDesktopView(remote, session.host.Clipboard)
+	state.restoreDesktopViewRegion(session)
 	if account, ok := remote.(desktop.AccountSource); ok {
 		if _, _, held := account.Account(); held {
 			// Only a session that named a system account can type it at a login
@@ -653,6 +674,7 @@ func (state *State) endDesktop(session *Session) {
 		return
 	}
 	session.desk.ended = true
+	session.desk.picking, session.desk.pickDragging = false, false
 	session.desk.haltAI(desktopDisconnected)
 	session.desk.pointerKind = desktop.PointerSystem
 	session.desk.inverted = false
@@ -1284,6 +1306,13 @@ func (state *State) desktopKey(session *Session, event gfx.KeyEvent) gfx.EventRe
 		}
 		return gfx.EventResult{Handled: true}
 	}
+	if view.picking {
+		if event.Key == gfx.KeyEscape && !event.Release {
+			state.cancelDesktopPick(session)
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+		return gfx.EventResult{Handled: true}
+	}
 	if isEscapeChord(event) {
 		return state.desktopShortcut(view, event)
 	}
@@ -1321,6 +1350,9 @@ func (state *State) desktopPointer(session *Session, event gfx.PointerEvent) gfx
 	view := session.desk
 	if view.ended {
 		return gfx.EventResult{}
+	}
+	if view.picking {
+		return state.desktopPickPointer(session, event)
 	}
 	if event.Kind == gfx.PointerExit {
 		return gfx.EventResult{}
@@ -1360,6 +1392,9 @@ func (state *State) desktopPointer(session *Session, event gfx.PointerEvent) gfx
 func (state *State) desktopScroll(session *Session, event gfx.ScrollEvent) gfx.EventResult {
 	view := session.desk
 	if view.ended {
+		return gfx.EventResult{Handled: true}
+	}
+	if view.picking {
 		return gfx.EventResult{Handled: true}
 	}
 	view.desktopUserInput()
@@ -1515,6 +1550,10 @@ func (state *State) clickDesktop(id gfx.ID) bool {
 	case hitDesktopQuality:
 		if !view.ended {
 			view.qualityMenu = !view.qualityMenu
+		}
+	case hitDesktopDisplay:
+		if !view.ended {
+			view.screenMenu = !view.screenMenu
 		}
 	case hitDesktopResolution:
 		if !view.ended {
@@ -1783,6 +1822,13 @@ func (state *State) declareDesktopTools(session *Session, view *desktopView, bou
 			}
 			state.declareDesktopQualityMenu(session, view, quality)
 		}
+		if view.showsDisplays() {
+			display := ui.Button(m.Display).XSmall().Ghost().Hit(state.paneIdentity(session, hitDesktopDisplay), m.Display)
+			if view.ended {
+				display = display.Disabled(true)
+			}
+			state.declareDesktopDisplayMenu(session, view, display)
+		}
 		if rdpBar {
 			state.declareDesktopResolutionMenu(session, view, resolution)
 		}
@@ -2010,6 +2056,9 @@ func (state *State) paintDesktopPicture(d *ui.DrawContext, session *Session) {
 		}
 		state.paintDesktopTextures(canvas, view, origin, scale)
 	}
+	if view.picking && view.width > 0 && view.height > 0 {
+		state.paintDesktopPick(canvas, view, area, origin, scale)
+	}
 	if view.ai != nil && view.width > 0 && view.height > 0 {
 		state.paintDesktopAI(canvas, view, area, origin, scale)
 	}
@@ -2025,6 +2074,9 @@ func (state *State) paintDesktopPicture(d *ui.DrawContext, session *Session) {
 	}
 	if view.ended {
 		cursor, cursorImage, cursorAt = gfx.PointerCursorDefault, nil, nil
+	}
+	if view.picking {
+		cursor, cursorImage, cursorAt = gfx.PointerCursorCrosshair, nil, nil
 	}
 	canvas.HitWithOptions(hitTerminalList.At(int(session.ID)), area, name, gfx.HitOptions{
 		Role: gfx.RoleTerminal, Autofocus: session.ID == state.activeSessionID && !view.ended,

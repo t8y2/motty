@@ -26,7 +26,7 @@ func (state *State) sftpToolbarPointer(event gfx.PointerEvent) gfx.EventResult {
 	}
 	s := &state.chrome.sftpPanel
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok || s.view != session.files || !state.sftpHeaderMenuAvailable(s.view) || s.view.active().headerMenuOpen || state.sftpMenu.open {
+	if !ok || s.view != session.files || !state.sftpHeaderMenuAvailable(s.view) || s.view.active().headerMenuOpen || (state.sftpMenu.open && state.sftpMenu.session == session.ID) {
 		return gfx.EventResult{}
 	}
 	// The hit under the press decides. A disabled header button is still that

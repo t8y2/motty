@@ -9,6 +9,8 @@ import (
 
 	"motty/internal/i18n"
 
+	"github.com/vivaui/viva/text"
+
 	"github.com/vivaui/viva/gfx"
 )
 
@@ -147,5 +149,45 @@ func TestMCPEntryControls(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestAgentCommandPathSetting(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	t.Cleanup(state.Close)
+	state.setLanguage(i18n.English)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsMCP)
+	cfg := &state.ai.cfg
+	cfg.agentProgram, cfg.agentDataDir = "/Applications/Motty.app/Contents/MacOS/motty", "/data"
+	cfg.agentPreviewConfig = ""
+	if got := state.aiAgentPreview(); !strings.Contains(got, cfg.agentProgram) {
+		t.Fatalf("empty command path did not use the running Motty: %s", got)
+	}
+	custom := "/opt/Motty App/motty"
+	state.aiSettingsClick(hitAISetAgentCommand)
+	if !cfg.agentCmdEditing {
+		t.Fatal("pressing the command path did not start editing")
+	}
+	cfg.agentCmdInput.Insert(custom)
+	if res, handled := state.aiSettingsKey(gfx.KeyEvent{Target: hitAISetAgentCommand, Key: gfx.KeyEnter}); !handled || !res.Handled {
+		t.Fatal("Enter did not commit the command path")
+	}
+	if got := state.ai.settings.agentCommand; got != custom {
+		t.Fatalf("stored command path %q, want %q", got, custom)
+	}
+	if got := state.aiAgentPreview(); !strings.Contains(got, custom) || strings.Contains(got, cfg.agentProgram) {
+		t.Fatalf("preview did not follow the command path: %s", got)
+	}
+	if stored, ok, err := state.ai.store.Setting(agentCommandSetting); err != nil || !ok || stored != custom {
+		t.Fatalf("setting not persisted: %q, %v, %v", stored, ok, err)
+	}
+	state.aiSettingsClick(hitAISetAgentCommand)
+	cfg.agentCmdInput.SetSelection(text.Range{Start: 0, End: cfg.agentCmdInput.RuneCount()})
+	cfg.agentCmdInput.Insert("")
+	state.aiCommitAgentCommand()
+	if got := state.aiAgentPreview(); !strings.Contains(got, cfg.agentProgram) || strings.Contains(got, custom) {
+		t.Fatalf("clearing the command path did not restore the running Motty: %s", got)
 	}
 }

@@ -45,6 +45,57 @@ func (client *Client) draw(sink Sink, x, y, width, height int, wire []byte) {
 	sink.Update(x, y, width, height, buffer, width*4)
 }
 
+// decodeScreens reads an ExtendedDesktopSize pseudo-rectangle. Its rectangle
+// header holds the reason and status of the change in place of a position, and
+// the framebuffer's new size in place of a size; the data that follows is the
+// number of screens and, for each, its id, position, size and flags. A change
+// of the screen list alone keeps the framebuffer's size.
+func (client *Client) decodeScreens(sink Sink, width, height int) error {
+	if err := checkSize(width, height); err != nil {
+		return err
+	}
+	var header [4]byte // number-of-screens and three padding bytes
+	if _, err := io.ReadFull(client.r, header[:]); err != nil {
+		return err
+	}
+	count := int(header[0])
+	screens := make([]Screen, 0, count)
+	for range count {
+		var body [16]byte // flags are read and dropped
+		if _, err := io.ReadFull(client.r, body[:]); err != nil {
+			return err
+		}
+		screen := Screen{
+			ID:     binary.BigEndian.Uint32(body[0:]),
+			X:      int(binary.BigEndian.Uint16(body[4:])),
+			Y:      int(binary.BigEndian.Uint16(body[6:])),
+			Width:  int(binary.BigEndian.Uint16(body[8:])),
+			Height: int(binary.BigEndian.Uint16(body[10:])),
+		}
+		if screen.Width == 0 || screen.Height == 0 ||
+			screen.X+screen.Width > width || screen.Y+screen.Height > height {
+			return fmt.Errorf("%w: a %dx%d screen at %d,%d outside the %dx%d desktop", ErrProtocol, screen.Width, screen.Height, screen.X, screen.Y, width, height)
+		}
+		screens = append(screens, screen)
+	}
+	client.mu.Lock()
+	changed := width != client.width || height != client.height
+	client.width, client.height = width, height
+	if changed {
+		client.clampRegionLocked(width, height)
+	}
+	client.mu.Unlock()
+	// A server must answer a non-incremental request with this rectangle and
+	// not the desktop's pixels, so the update loop asks incrementally for what
+	// changed; a size change has changed all of it. Resizing a picture that
+	// kept its size would blank it, so Resize is called only on a change.
+	if changed {
+		sink.Resize(width, height)
+	}
+	sink.Screens(screens)
+	return nil
+}
+
 func (client *Client) decodeCopyRect(sink Sink, x, y, width, height int) error {
 	var source [4]byte
 	if _, err := io.ReadFull(client.r, source[:]); err != nil {

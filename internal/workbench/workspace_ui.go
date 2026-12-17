@@ -266,6 +266,7 @@ func (state *State) paintWorkspacePanes(canvas *gfx.Canvas, size gfx.Size) {
 		state.workspaceHeaderFocusPending = gfx.ID{}
 	}
 	state.workspacePaneTools.count = 0
+	state.findWorkspacePaneTabsHits(canvas)
 	frame := state.workspacePixelBounds(size)
 	headerOpen := state.paintWorkspaceHeader(canvas, size)
 	if !headerOpen {
@@ -978,6 +979,7 @@ func (state *State) splitActivePane(axis layoutcore.Axis) bool {
 	}
 	workspaceID := state.deck.ActiveWorkspace()
 	activePane := state.deck.ActivePane(workspaceID)
+	wasSingle := len(state.deck.Panes(workspaceID, nil)) == 1 && !state.workspacePreservesTitle(workspaceID)
 	split := state.deck.Split
 	if state.workspaceTabbed(workspaceID) {
 		split = state.deck.SplitInTab
@@ -986,7 +988,12 @@ func (state *State) splitActivePane(axis layoutcore.Axis) bool {
 		return false
 	}
 	state.deck.SetPaneMaximized(workspaceID, false)
+	if wasSingle {
+		_ = state.deck.SetNamed(workspaceID, false)
+	}
+	state.syncWorkspaceAutoTitle(workspaceID)
 	state.syncActiveSession()
+	state.rebuildTabOptions()
 	state.refreshWorkspaceViews()
 	state.fitWorkspaceTerminals(workspaceID)
 	state.fitSFTP(state.viewport)

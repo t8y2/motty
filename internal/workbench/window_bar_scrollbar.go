@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"slices"
+
 	"github.com/vivaui/viva/base"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
@@ -8,6 +10,7 @@ import (
 )
 
 var (
+	hitWindowBarTabsList     = tree.ID(shellHits, "window-bar-tabs-list")
 	hitWindowBarTabsBar      = tree.ID(shellHits, "window-bar-tabs-scrollbar")
 	hitWindowBarTabsPrevious = tree.ID(shellHits, "window-bar-tabs-previous")
 	hitWindowBarTabsNext     = tree.ID(shellHits, "window-bar-tabs-next")
@@ -44,6 +47,75 @@ func (state *State) windowBarStrip() *tabStrip {
 		return &state.fileTabStrip
 	}
 	return &state.tabStrip
+}
+
+// Menu items are keyed by row. If a session ends during a press, dismiss
+// the picker before its row can activate a different tab.
+func (state *State) toggleWindowTabPicker() {
+	state.tabPickerOpen = !state.tabPickerOpen
+	if !state.tabPickerOpen {
+		return
+	}
+	ids := state.tabPickerIDs[:0]
+	if state.pinnedSFTPTabVisible() {
+		ids = append(ids, hitPinnedSFTP)
+	}
+	for _, tab := range state.chrome.bar.tabs {
+		ids = append(ids, tab.id)
+	}
+	state.tabPickerIDs = ids
+}
+
+func (state *State) tabPickerMatchesBar() bool {
+	ids := state.tabPickerIDs
+	if state.pinnedSFTPTabVisible() {
+		if len(ids) == 0 || ids[0] != hitPinnedSFTP {
+			return false
+		}
+		ids = ids[1:]
+	}
+	return slices.EqualFunc(ids, state.chrome.bar.tabs, func(id gfx.ID, tab barTab) bool { return id == tab.id })
+}
+
+// Use the same labels, order and click targets as the bar, including tabs
+// outside its clip and the settings tab wherever the user dragged it.
+func (state *State) declareWindowTabPicker() {
+	if !state.tabPickerOpen {
+		return
+	}
+	if state.modal != modalNone || !state.chrome.shellGeometry.showTabPicker || !state.tabPickerMatchesBar() {
+		state.tabPickerOpen = false
+		return
+	}
+	bar := &state.chrome.bar
+	active, _ := state.activeWindowTab()
+	ui.PopupLayer(dialogLayer)
+	ui.Menu(bar.tabPicker, &state.tabPickerOpen, func(menu *ui.MenuItems) {
+		menu.Align(ui.End)
+		menu.RowHeight(contextMenuRow)
+		menu.WidthRange(180, 420)
+		if state.pinnedSFTPTabVisible() && menu.Item(state.messages.SFTPWindow.TabTitle).Chosen(state.activeSection == sectionSFTP).Clicked() {
+			ui.After(func() { state.Click(hitPinnedSFTP) })
+		}
+		for _, entry := range bar.tabs {
+			id := entry.id
+			if menu.Item(entry.label).Chosen(windowTabFromHit(id) == active).Clicked() {
+				ui.After(func() {
+					state.tabStrip.revealPicked = true
+					state.Click(id)
+				})
+			}
+		}
+	})
+}
+
+// The arrows cover the ends of the strip. Center a hidden choice clear of
+// both, even when it was the active tab scrolled away with the wheel.
+func (strip *tabStrip) revealPickedTab(index int) {
+	start, width := tabStripTabPosition(strip.widths, index, strip.pitch, strip.tabWidth)
+	if start < strip.offset+barButtonSize || start+width > strip.offset+strip.area.Width-barButtonSize {
+		strip.offset = strip.clamp(start + (width-strip.area.Width)/2)
+	}
 }
 
 // declareWindowBarTabArrows lays an arrow over each end of the title bar's tabs

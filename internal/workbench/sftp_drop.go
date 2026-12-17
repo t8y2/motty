@@ -196,6 +196,72 @@ func (state *State) FileDrop(event gfx.FileDropEvent) gfx.EventResult {
 	return result
 }
 
+// fileDropOnDetachedFilesPanel handles OS file drops inside a detached Files
+// window without consulting main-window terminal, desktop or recording rects.
+func (state *State) fileDropOnDetachedFilesPanel(event gfx.FileDropEvent) gfx.EventResult {
+	if state.appAccessBlocked() {
+		return gfx.EventResult{Handled: true}
+	}
+	if event.Phase == gfx.FileDropLeave {
+		return gfx.EventResult{Repaint: state.clearDropPanels()}
+	}
+	if event.Phase == gfx.FileDropOver {
+		if view := state.dropPanel(event.X, event.Y); view != nil {
+			row := state.dropFolderRow(view, event.Target)
+			changed := !view.dropping || view.dropRow != row
+			view.dropping, view.dropRow = true, row
+			others := state.clearDropExcept(view)
+			return gfx.EventResult{Handled: true, Repaint: changed || others}
+		}
+		return gfx.EventResult{Repaint: state.clearDropPanels()}
+	}
+	repaint := state.clearDropPanels()
+	if view := state.dropPanel(event.X, event.Y); view != nil {
+		return state.applyFileDropToPanel(view, event)
+	}
+	return gfx.EventResult{Repaint: repaint}
+}
+
+func (state *State) applyFileDropToPanel(view *sftpView, event gfx.FileDropEvent) gfx.EventResult {
+	folder := view.active()
+	targetDir := folder.path
+	if row := state.dropFolderRow(view, event.Target); row >= 0 {
+		targetDir = joinSFTPPath(view.local, folder.path, folder.rows[row].entry.Name)
+	}
+	if view.local {
+		if len(event.Paths) > 0 {
+			state.copyLocalDrop(view, event.Paths, targetDir)
+		}
+		return gfx.EventResult{Handled: len(event.Paths) > 0, Repaint: true}
+	}
+	queued := 0
+	var batch []uint64
+	var firstError string
+	for _, local := range event.Paths {
+		info, err := os.Stat(local)
+		if err != nil {
+			if firstError == "" {
+				firstError = state.formatSFTPError(err)
+			}
+			continue
+		}
+		if id := state.queueSFTPUploadTo(view, local, info.IsDir(), targetDir); id != 0 {
+			queued++
+			batch = append(batch, id)
+		} else if firstError == "" {
+			firstError = view.errorText
+		}
+	}
+	view.recordUploadBatch(batch)
+	if queued > 0 {
+		view.status = fmt.Sprintf(state.messages.Tools.DropUploadingFmt, queued, targetDir)
+	}
+	if firstError != "" {
+		view.errorText = firstError
+	}
+	return gfx.EventResult{Handled: queued > 0, Repaint: true}
+}
+
 // fileDropOnPage is FileDrop for files that are not over the assistant: the file
 // panel and the terminals.
 func (state *State) fileDropOnPage(event gfx.FileDropEvent) gfx.EventResult {
@@ -233,43 +299,7 @@ func (state *State) fileDropOnPage(event gfx.FileDropEvent) gfx.EventResult {
 	}
 	repaint := state.clearDrop()
 	if view := state.dropPanel(event.X, event.Y); view != nil {
-		folder := view.active()
-		targetDir := folder.path
-		if row := state.dropFolderRow(view, event.Target); row >= 0 {
-			targetDir = joinSFTPPath(view.local, folder.path, folder.rows[row].entry.Name)
-		}
-		if view.local {
-			if len(event.Paths) > 0 {
-				state.copyLocalDrop(view, event.Paths, targetDir)
-			}
-			return gfx.EventResult{Handled: len(event.Paths) > 0, Repaint: true}
-		}
-		queued := 0
-		var batch []uint64
-		var firstError string
-		for _, local := range event.Paths {
-			info, err := os.Stat(local)
-			if err != nil {
-				if firstError == "" {
-					firstError = state.formatSFTPError(err)
-				}
-				continue
-			}
-			if id := state.queueSFTPUploadTo(view, local, info.IsDir(), targetDir); id != 0 {
-				queued++
-				batch = append(batch, id)
-			} else if firstError == "" {
-				firstError = view.errorText
-			}
-		}
-		view.recordUploadBatch(batch)
-		if queued > 0 {
-			view.status = fmt.Sprintf(state.messages.Tools.DropUploadingFmt, queued, targetDir)
-		}
-		if firstError != "" {
-			view.errorText = firstError
-		}
-		return gfx.EventResult{Handled: queued > 0, Repaint: true}
+		return state.applyFileDropToPanel(view, event)
 	}
 	if session, _, ok := state.desktopDropAt(event.X, event.Y); ok {
 		paths := slices.Clone(event.Paths)

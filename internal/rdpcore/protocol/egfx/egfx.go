@@ -784,7 +784,9 @@ func subtractAvcRects(rects []avcRect, cut avcRect) []avcRect {
 	if cut.empty() || len(rects) == 0 {
 		return rects
 	}
-	out := rects[:0]
+	// One rectangle can become four pieces, so the output is written to a slice
+	// of its own: reusing rects' backing array would overwrite rects not yet read.
+	out := make([]avcRect, 0, len(rects)+3)
 	for _, r := range rects {
 		overlap := intersectAvc(r, cut)
 		if overlap.empty() {

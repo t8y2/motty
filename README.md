@@ -88,7 +88,7 @@ the project, the packages and how to build it.
   <tr>
     <td width="50%" valign="top">
       <p><strong>Hosts stay organised.</strong> Groups, tags, colours and icons, importable from
-      OpenSSH config, PuTTY, MobaXterm and eight more. Passwords go to an
+      OpenSSH config, PuTTY, MobaXterm and twelve more. Passwords go to an
       AES-256-GCM vault; the key lives in the system secret store.</p>
     </td>
     <td width="50%" valign="top">
@@ -156,6 +156,25 @@ Older portable builds need one manual ZIP replacement before this is available.
 Scoop installs the portable copy but manages its version directories: its
 `motty-data` folder is persisted across versions and `scoop update motty` is how
 it updates.
+
+### Docker
+
+The browser build runs in a container and serves the page itself on port 8090.
+Images are published for `linux/amd64` and `linux/arm64` as `t8y2/motty-web`
+on Docker Hub and `ghcr.io/t8y2/motty` on GitHub Container Registry.
+
+```sh
+docker run -d --name motty \
+  -p 8090:8090 \
+  -e MOTTY_PASSWORD='change-me' \
+  -v motty-data:/data \
+  t8y2/motty-web:latest
+```
+
+Open `http://localhost:8090`, sign in, and use the workbench in the browser.
+Everything the container saves lives in the `/data` volume. Put TLS in front of
+it and set `MOTTY_SECURE_COOKIES=1` before exposing it. See
+[Docker](https://motty.page/en/docs/guides/docker) for options and limitations.
 
 ## Quick start
 
@@ -248,6 +267,9 @@ Kitty/iTerm2/SIXEL images, send snippets, broadcast input across a split tab, or
 record a session explicitly, or log the output that follows to a text file.
 The terminal ships with more than two hundred
 colour schemes, keyword highlighting and optional inline command suggestions.
+[Output triggers](docs/terminal-output-triggers.md) can send text, notify, highlight
+matches, set titles or run local commands, with capture groups, Instant matching
+and per-host scope.
 Settings keeps a short set of quick picks and opens the rest in a left-hand
 drawer; X resources files in the data folder's `schemes` directory join the
 list.
@@ -273,7 +295,7 @@ PIN or passphrase prompt in the window; the key list marks it as a security
 key. See [security keys](docs/security-keys.md) for the requirements and limits.
 
 Hosts can be grouped, tagged, searched and imported from OpenSSH config, PuTTY,
-Xshell, MobaXterm, WindTerm, Electerm, Netcatty, SecureCRT, FinalShell, Xterminal or XPipe. TOTP/HOTP seeds can be stored in the
+Xshell, MobaXterm, WindTerm, Electerm, Netcatty, SecureCRT, FinalShell, Xterminal, XPipe, Tabby, WinSCP, Remote Desktop Manager or UniTerm. TOTP/HOTP seeds can be stored in the
 vault and filled automatically. Saved passwords and key passphrases go into an
 AES-256-GCM vault, kept under the host they belong to; the vault key lives in the
 system secret store, or in a key file beside the vault where there is none (and
@@ -281,6 +303,7 @@ in a portable copy).
 Electerm and Netcatty imports can save readable SSH passwords with explicit
 consent; re-import only fills missing passwords. SecureCRT, FinalShell, Xterminal and XPipe store
 their saved passwords encrypted, so those imports carry connections only.
+UniTerm encrypted exports can unlock their saved login passwords with the export password.
 
 OpenSSH config import and sync retain per-host `ServerAliveInterval`,
 `ServerAliveCountMax`, `IdentitiesOnly` and configured identity files. An explicit

@@ -10,6 +10,7 @@ import (
 	"github.com/vivaui/viva/ui"
 	"motty/internal/autofill"
 	"motty/internal/configstore"
+	"motty/internal/trigger"
 	"motty/internal/vault"
 )
 
@@ -33,6 +34,7 @@ const (
 	ruleDeleteCredential
 	ruleDeleteProxyProfile
 	ruleDeleteHostTag
+	ruleDeleteTrigger
 )
 
 // ruleDelete is the rule the open dialog would delete.
@@ -50,6 +52,7 @@ type ruleDelete struct {
 	proxyProfile       string
 	uses               int
 	selectedAutofill   []*autofill.Rule
+	selectedTriggers   []*trigger.Rule
 	selectedHighlights []selectedHighlightRule
 }
 
@@ -69,11 +72,14 @@ func (state *State) askDeleteSelectedRules() {
 			rule := state.autofillRules.rules[index]
 			ask.selectedAutofill = append(ask.selectedAutofill, rule)
 			ask.text = ask.text || rule.Send == autofill.SendText
+		} else if manager.kind == ruleDeleteTrigger {
+			ask.selectedTriggers = append(ask.selectedTriggers, state.triggers.rules[index])
+			ask.text = ask.text || state.triggers.rules[index].Kind().NeedsParameter()
 		} else {
 			ask.selectedHighlights = append(ask.selectedHighlights, selectedHighlightRule{index: index, rule: state.highlighting.rules[index]})
 		}
 	}
-	if len(ask.selectedAutofill)+len(ask.selectedHighlights) == 0 {
+	if len(ask.selectedAutofill)+len(ask.selectedHighlights)+len(ask.selectedTriggers) == 0 {
 		return
 	}
 	state.ruleDelete, manager.returning = ask, true
@@ -113,6 +119,22 @@ func (state *State) clickDeleteRuleDialog(id gfx.ID) {
 	switch id {
 	case hitRuleDeleteConfirm:
 		state.closeModal()
+		if len(ask.selectedTriggers) > 0 {
+			rules := slices.DeleteFunc(slices.Clone(state.triggers.rules), func(rule *trigger.Rule) bool { return slices.Contains(ask.selectedTriggers, rule) })
+			var changes []vault.Change
+			for _, rule := range ask.selectedTriggers {
+				if !rule.Kind().NeedsParameter() {
+					continue
+				}
+				changes = append(changes, vault.Change{Name: triggerSecretName(rule), Delete: true})
+			}
+			if err := state.commitTriggerRules(rules, changes); err != nil {
+				state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, err)
+			} else {
+				clear(state.ruleManager.selected)
+			}
+			return
+		}
 		if len(ask.selectedAutofill)+len(ask.selectedHighlights) > 0 {
 			state.deleteSelectedRules(ask)
 			return
@@ -206,14 +228,14 @@ func (state *State) declareDeleteRuleDialog() {
 	m := state.messages.Autofill
 	ask := state.ruleDelete
 	description := fmt.Sprintf(m.DeleteFmt, ask.name)
-	if count := len(ask.selectedAutofill) + len(ask.selectedHighlights); count > 0 {
+	if count := len(ask.selectedAutofill) + len(ask.selectedHighlights) + len(ask.selectedTriggers); count > 0 {
 		description = fmt.Sprintf(state.messages.RuleManagement.DeleteSelectedFmt, count)
 	}
 	if ask.text {
 		description += " " + m.DeleteTextNote
 	}
 	title := m.DeleteTitle
-	if len(ask.selectedAutofill)+len(ask.selectedHighlights) > 0 {
+	if len(ask.selectedAutofill)+len(ask.selectedHighlights)+len(ask.selectedTriggers) > 0 {
 		title = state.messages.RuleManagement.DeleteSelectedTitle
 	}
 	if ask.kind == ruleDeleteCredential {
