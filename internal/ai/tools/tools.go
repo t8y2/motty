@@ -401,9 +401,6 @@ func Headless(options HeadlessOptions) []Spec {
 		case NameSFTPRemove:
 			spec.Description = "Delete one remote file or empty directory on an authorized saved host over SFTP. Full access was enabled, so this does not request approval. Deletion cannot be undone."
 		}
-		if options.Shell && (spec.Name == NameTerminalPoll || spec.Name == NameTerminalStop) {
-			spec.Description += " Also accepts a terminal_shell_open job_id."
-		}
 		out = append(out, hostSchema(spec, options.WriteFiles && options.LocalFiles))
 	}
 	for _, spec := range hostFileSpecs {
@@ -414,12 +411,7 @@ func Headless(options HeadlessOptions) []Spec {
 	}
 	out = append(out, hostStatusSpecs...)
 	if options.Commands && options.WriteFiles {
-		if options.Sudo {
-			out = append(out, sudoSpec)
-		}
-		if options.Shell {
-			out = append(out, shellSpecs...)
-		}
+		out = AppendHostTerminals(out, options.Sudo, options.Shell)
 	}
 	if options.Hosts {
 		out = append(out, hostSpecs...)

@@ -157,7 +157,7 @@ func (g Gate) runHostTool(ctx context.Context, name string, raw []byte) (Result,
 		if name == tools.NameTerminalSudoExec {
 			sudo, ok := g.Backend.(SudoCommands)
 			if !ok || g.Mode != ModeAllowAll || g.Target != nil {
-				return Result{Text: "sudo requires full access on an enabled stdio server", IsError: true, Denied: true}, true
+				return Result{Text: "sudo requires full access to an authorized SSH host", IsError: true, Denied: true}, true
 			}
 			execute = sudo.ExecSudoCommand
 		}
