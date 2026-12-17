@@ -585,17 +585,15 @@ func ed25519Signer(publicBlob, private []byte) (ssh.Signer, error) {
 	if pub.err != nil || len(encoded) != ed25519.PublicKeySize {
 		return nil, errors.New("ppk: ssh-ed25519 public key has the wrong size")
 	}
-	// The private blob is the seed as a little-endian integer, which puttygen
-	// writes in exactly 32 bytes; shorter forms mean trimmed zero bytes.
-	if len(private) == 0 || len(private) > ed25519.SeedSize {
+	// PuTTY stores the Ed25519 seed as an SSH wire string (little-endian
+	// integer; puttygen writes 32 bytes, shorter forms mean trimmed zero bytes).
+	priv := wireReader{data: private}
+	raw := priv.takeString()
+	if priv.err != nil || len(raw) == 0 || len(raw) > ed25519.SeedSize {
 		return nil, errors.New("ppk: ssh-ed25519 private blob has the wrong size")
 	}
 	var seed [ed25519.SeedSize]byte
-	for i := range seed {
-		if i < len(private) {
-			seed[i] = private[i]
-		}
-	}
+	copy(seed[:], raw)
 	key := ed25519.NewKeyFromSeed(seed[:])
 	if !bytes.Equal(key.Public().(ed25519.PublicKey), encoded) {
 		return nil, errors.New("ppk: ssh-ed25519 private key does not match the public key")
