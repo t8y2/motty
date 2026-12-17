@@ -690,6 +690,7 @@ func (state *State) applyLanguage() {
 	// The order is read in the new language, and an unchanged host set and
 	// query keep syncVisible from resorting it.
 	state.sortVisibleHosts()
+	state.sortHostTagChoices()
 	state.refreshHostGroups()
 	state.refreshIdentityCount()
 	state.refreshIdentityCells()

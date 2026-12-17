@@ -48,9 +48,13 @@ func (state *State) refreshHostTagChoices() {
 			}
 		}
 	}
-	if len(choices) > 2 {
+	state.hostTagChoices = choices
+	state.sortHostTagChoices()
+	state.hostSearchTag = seen[hostTagKey(state.hostSearchTag)]
+}
+
+func (state *State) sortHostTagChoices() {
+	if choices := state.hostTagChoices; len(choices) > 2 {
 		slices.SortStableFunc(choices[1:], state.hostNameCollator().Compare)
 	}
-	state.hostTagChoices = choices
-	state.hostSearchTag = seen[hostTagKey(state.hostSearchTag)]
 }

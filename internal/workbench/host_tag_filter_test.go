@@ -78,6 +78,23 @@ func TestHostTagFilterTracksEdits(t *testing.T) {
 	}
 }
 
+func TestHostTagFilterFollowsLanguage(t *testing.T) {
+	s := &State{language: i18n.Chinese, messages: i18n.For(i18n.Chinese), hostSearchTag: "福州"}
+	s.hosts = []Host{{ID: 1, Tags: "福州"}, {ID: 2, Tags: "泉州"}}
+	s.hostDataChanged()
+	if !slices.Equal(s.hostTagChoices, []string{"", "福州", "泉州"}) {
+		t.Fatalf("pinyin order: %q", s.hostTagChoices)
+	}
+	s.setLanguage(i18n.TraditionalChinese)
+	s.syncVisible()
+	if !slices.Equal(s.hostTagChoices, []string{"", "泉州", "福州"}) {
+		t.Fatalf("stroke order: %q", s.hostTagChoices)
+	}
+	if s.hostSearchTag != "福州" || !slices.Equal(s.visible, []int{0}) {
+		t.Fatalf("selected %q, visible %v", s.hostSearchTag, s.visible)
+	}
+}
+
 func TestHostTagFilterFoldsStayInTheView(t *testing.T) {
 	s := hostTagFilterState()
 	west := s.hostGroupIndex("West")
