@@ -1378,7 +1378,7 @@ func (w *remoteToolsWindow) declarePrototypeSecondaryBar(tab remoteTab) {
 				ui.After(func() { w.act(hitRemoteGroupCollapseAll) })
 			}
 			if ui.Button(m.RemoteCreate).Primary().Icon(lucideIcons[iconPlus]).Small().Shrink(0).
-				Disabled(view.loading || view.stale || view.collectedAt.IsZero()).Clicked() {
+				Disabled(view.stale || view.collectedAt.IsZero() || view.actionPending(remoteCreatePendingKey(remoteNetworks))).Clicked() {
 				ui.After(func() { w.act(hitRemoteCreate) })
 			}
 
@@ -1427,14 +1427,14 @@ func (w *remoteToolsWindow) declarePrototypeSecondaryBar(tab remoteTab) {
 				ui.After(func() { w.act(hitRemoteGroupCollapseAll) })
 			}
 			if ui.Button(m.RemotePull).Icon(lucideIcons[iconDownload]).Small().Shrink(0).
-				Disabled(view.loading || view.stale || view.collectedAt.IsZero()).Clicked() {
+				Disabled(view.stale || view.collectedAt.IsZero() || view.actionPending(remotePullPendingKey)).Clicked() {
 				ui.After(func() { w.act(hitRemotePull) })
 			}
 
 		case remoteVolumes:
 			ui.Spacer()
 			if ui.Button(m.RemoteCreate).Primary().Icon(lucideIcons[iconPlus]).Small().Shrink(0).
-				Disabled(view.loading || view.stale || view.collectedAt.IsZero()).Clicked() {
+				Disabled(view.stale || view.collectedAt.IsZero() || view.actionPending(remoteCreatePendingKey(remoteVolumes))).Clicked() {
 				ui.After(func() { w.act(hitRemoteCreate) })
 			}
 
@@ -1459,7 +1459,9 @@ func (state *State) declareRemoteRowQuickActions(record *remoteRow, height float
 	view := &state.remote
 	rp := state.remoteColors()
 	m := state.messages.Tools
-	disabled := view.loading || view.stale || view.collectedAt.IsZero()
+	disabled := view.stale || view.collectedAt.IsZero()
+	rowPending := state.remoteRowActionPending(record, tab)
+	rowDisabled := disabled || rowPending
 
 	runOnRow := func(id gfx.ID) {
 		key := record.key
@@ -1484,7 +1486,7 @@ func (state *State) declareRemoteRowQuickActions(record *remoteRow, height float
 	iconAct := func(label string, glyph gfx.Icon, tint gfx.Color, id gfx.ID, dis bool) {
 		iconCustomAct(label, glyph, tint, dis, func() { runOnRow(id) })
 	}
-	shellDisabled := disabled || !state.remoteShellSupported()
+	shellDisabled := rowDisabled || !state.remoteShellSupported()
 
 	ui.Row().Width(width).Height(height).Shrink(0).PadSides(0, 10, 0, 4).
 		Justify(ui.End).Items(ui.Center).Gap(3).Children(func() {
@@ -1503,9 +1505,9 @@ func (state *State) declareRemoteRowQuickActions(record *remoteRow, height float
 			if record.state == "running" {
 				iconAct(m.RemoteEnterShell, lucideIcons[iconTerminal], rp.blue, hitRemoteShell, shellDisabled)
 			} else {
-				iconAct(m.RemoteStart, lucideIcons[iconPlay], rp.green, hitRemoteStart, disabled)
+				iconAct(m.RemoteStart, lucideIcons[iconPlay], rp.green, hitRemoteStart, rowDisabled)
 			}
-			iconAct(m.RemoteLogs, lucideIcons[iconFile], rp.muted, hitRemoteLogs, disabled)
+			iconAct(m.RemoteLogs, lucideIcons[iconFile], rp.muted, hitRemoteLogs, rowDisabled)
 			key := record.key
 			iconCustomAct(m.RemoteContainerDetails, lucideIcons[iconInfo], rp.muted, false, func() {
 				ui.After(func() {
@@ -1515,7 +1517,7 @@ func (state *State) declareRemoteRowQuickActions(record *remoteRow, height float
 					}
 				})
 			})
-			iconAct(m.RemoteRemove, lucideIcons[iconTrash], rp.red, hitRemoteRemove, disabled)
+			iconAct(m.RemoteRemove, lucideIcons[iconTrash], rp.red, hitRemoteRemove, rowDisabled)
 			return
 		}
 
@@ -1524,17 +1526,17 @@ func (state *State) declareRemoteRowQuickActions(record *remoteRow, height float
 			cid := record.containerID
 			switch record.state {
 			case "running":
-				iconAct(m.RemoteRestart, lucideIcons[iconRefresh], rp.muted, hitRemoteRestart, disabled)
-				iconAct(m.RemoteStop, lucideIcons[iconStop], rp.muted, hitRemoteStop, disabled)
-				iconAct(m.RemotePause, lucideIcons[iconPause], rp.muted, hitRemotePause, disabled)
+				iconAct(m.RemoteRestart, lucideIcons[iconRefresh], rp.muted, hitRemoteRestart, rowDisabled)
+				iconAct(m.RemoteStop, lucideIcons[iconStop], rp.muted, hitRemoteStop, rowDisabled)
+				iconAct(m.RemotePause, lucideIcons[iconPause], rp.muted, hitRemotePause, rowDisabled)
 				iconAct(m.RemoteEnterShell, lucideIcons[iconTerminal], rp.blue, hitRemoteShell, shellDisabled)
 			case "paused":
-				iconAct(m.RemoteUnpause, lucideIcons[iconPlay], rp.green, hitRemoteUnpause, disabled)
-				iconAct(m.RemoteStop, lucideIcons[iconStop], rp.muted, hitRemoteStop, disabled)
+				iconAct(m.RemoteUnpause, lucideIcons[iconPlay], rp.green, hitRemoteUnpause, rowDisabled)
+				iconAct(m.RemoteStop, lucideIcons[iconStop], rp.muted, hitRemoteStop, rowDisabled)
 			default:
-				iconAct(m.RemoteStart, lucideIcons[iconPlay], rp.green, hitRemoteStart, disabled)
+				iconAct(m.RemoteStart, lucideIcons[iconPlay], rp.green, hitRemoteStart, rowDisabled)
 			}
-			iconAct(m.RemoteLogs, lucideIcons[iconFile], rp.muted, hitRemoteLogs, disabled)
+			iconAct(m.RemoteLogs, lucideIcons[iconFile], rp.muted, hitRemoteLogs, rowDisabled)
 			iconCustomAct(m.RemoteContainerProcesses, lucideIcons[iconProcess], rp.muted, false, func() {
 				ui.After(func() {
 					state.remote.selected = cid
@@ -1551,24 +1553,24 @@ func (state *State) declareRemoteRowQuickActions(record *remoteRow, height float
 					}
 				})
 			})
-			iconAct(m.RemoteRemove, lucideIcons[iconTrash], rp.red, hitRemoteRemove, disabled)
+			iconAct(m.RemoteRemove, lucideIcons[iconTrash], rp.red, hitRemoteRemove, rowDisabled)
 
 		case remoteCompose:
 			if record.kind == remoteRowComposeProject {
 				iconAct(m.RemoteComposeViewConfig, lucideIcons[iconCodeXml], rp.muted, hitRemoteComposeViewConfig, strings.TrimSpace(record.cells[2]) == "")
-				iconAct(m.RemoteStart, lucideIcons[iconPlay], rp.green, hitRemoteStart, disabled)
-				iconAct(m.RemoteRestart, lucideIcons[iconRefresh], rp.muted, hitRemoteRestart, disabled)
-				iconAct(m.RemoteStop, lucideIcons[iconStop], rp.muted, hitRemoteStop, disabled)
-				iconAct(m.RemoteDown, lucideIcons[iconTrash], rp.red, hitRemoteDown, disabled)
+				iconAct(m.RemoteStart, lucideIcons[iconPlay], rp.green, hitRemoteStart, rowDisabled)
+				iconAct(m.RemoteRestart, lucideIcons[iconRefresh], rp.muted, hitRemoteRestart, rowDisabled)
+				iconAct(m.RemoteStop, lucideIcons[iconStop], rp.muted, hitRemoteStop, rowDisabled)
+				iconAct(m.RemoteDown, lucideIcons[iconTrash], rp.red, hitRemoteDown, rowDisabled)
 			} else if record.kind == remoteRowComposeChild {
 				if record.state == "running" {
-					iconAct(m.RemoteRestart, lucideIcons[iconRefresh], rp.muted, hitRemoteRestart, disabled)
-					iconAct(m.RemoteStop, lucideIcons[iconStop], rp.muted, hitRemoteStop, disabled)
+					iconAct(m.RemoteRestart, lucideIcons[iconRefresh], rp.muted, hitRemoteRestart, rowDisabled)
+					iconAct(m.RemoteStop, lucideIcons[iconStop], rp.muted, hitRemoteStop, rowDisabled)
 					iconAct(m.RemoteEnterShell, lucideIcons[iconTerminal], rp.blue, hitRemoteShell, shellDisabled)
 				} else {
-					iconAct(m.RemoteStart, lucideIcons[iconPlay], rp.green, hitRemoteStart, disabled)
+					iconAct(m.RemoteStart, lucideIcons[iconPlay], rp.green, hitRemoteStart, rowDisabled)
 				}
-				iconAct(m.RemoteLogs, lucideIcons[iconFile], rp.muted, hitRemoteLogs, disabled)
+				iconAct(m.RemoteLogs, lucideIcons[iconFile], rp.muted, hitRemoteLogs, rowDisabled)
 				key := record.key
 				iconCustomAct(m.RemoteContainerDetails, lucideIcons[iconInfo], rp.muted, false, func() {
 					ui.After(func() {
@@ -1578,18 +1580,18 @@ func (state *State) declareRemoteRowQuickActions(record *remoteRow, height float
 						}
 					})
 				})
-				iconAct(m.RemoteRemove, lucideIcons[iconTrash], rp.red, hitRemoteRemove, disabled)
+				iconAct(m.RemoteRemove, lucideIcons[iconTrash], rp.red, hitRemoteRemove, rowDisabled)
 			}
 
 		case remoteImages:
 			iconAct(m.RemoteImageHistory, lucideIcons[iconHistory], rp.muted, hitRemoteImageHistory, false)
-			iconAct(m.RemoteImageTag, lucideIcons[iconTags], rp.muted, hitRemoteImageTag, disabled)
-			iconAct(m.RemoteExport, lucideIcons[iconFileDown], rp.muted, hitRemoteExport, disabled)
+			iconAct(m.RemoteImageTag, lucideIcons[iconTags], rp.muted, hitRemoteImageTag, rowDisabled)
+			iconAct(m.RemoteExport, lucideIcons[iconFileDown], rp.muted, hitRemoteExport, rowDisabled)
 			removeLabel := m.RemoteRemove
 			if record.inUse {
 				removeLabel = m.RemoteImageInUseRemove
 			}
-			iconAct(removeLabel, lucideIcons[iconTrash], rp.red, hitRemoteRemove, disabled || record.inUse)
+			iconAct(removeLabel, lucideIcons[iconTrash], rp.red, hitRemoteRemove, rowDisabled || record.inUse)
 
 		case remoteVolumes:
 			removeLabel := m.RemoteRemove
@@ -1598,13 +1600,13 @@ func (state *State) declareRemoteRowQuickActions(record *remoteRow, height float
 			} else if record.usageUnknown {
 				removeLabel = m.RemoteVolumeUsageUnknown
 			}
-			iconAct(removeLabel, lucideIcons[iconTrash], rp.red, hitRemoteRemove, disabled || record.inUse || record.usageUnknown)
+			iconAct(removeLabel, lucideIcons[iconTrash], rp.red, hitRemoteRemove, rowDisabled || record.inUse || record.usageUnknown)
 
 		case remoteNetworks:
-			iconAct(m.RemoteRemove, lucideIcons[iconTrash], rp.red, hitRemoteRemove, disabled)
+			iconAct(m.RemoteRemove, lucideIcons[iconTrash], rp.red, hitRemoteRemove, rowDisabled)
 
 		case remoteProcesses:
-			procBlocked := disabled || !record.selectable
+			procBlocked := rowDisabled || !record.selectable
 			key := record.key
 			iconCustomAct(m.RemoteProcessDetails, lucideIcons[iconInfo], rp.muted, false, func() {
 				ui.After(func() {

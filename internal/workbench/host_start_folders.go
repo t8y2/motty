@@ -42,7 +42,9 @@ func (state *State) declareHostStartFolders() {
 		ui.Row().Height(hostFormRowHeight).Gap(8).Children(func() {
 			field := ui.Slot().Grow(1)
 			state.declareHostTextField(field, &form.localStartField, hitDialogLocalStartFolder, &editor.localStart, m.LocalStartFolder, "", false, hostFormRowHeight)
-			form.body.startBrowse = ui.Button(state.messages.SFTPFolderBrowse).Secondary().MarginTop(20).Hit(hitStartBrowse, state.messages.SFTPFolderBrowse)
+			if !browserPlatform() {
+				form.body.startBrowse = ui.Button(state.messages.SFTPFolderBrowse).Secondary().MarginTop(20).Hit(hitStartBrowse, state.messages.SFTPFolderBrowse)
+			}
 		})
 		field := ui.Slot().Height(hostFormRowHeight)
 		state.declareHostTextField(field, &form.remoteStartField, hitDialogRemoteStartFolder, &editor.remoteStart, m.RemoteStartFolder, "", false, hostFormRowHeight)

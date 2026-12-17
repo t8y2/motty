@@ -410,7 +410,7 @@ func (s *Server) deliverKeyLocked(topID uint32, code byte, down bool, state uint
 		if cur.doNotPropagate&mask != 0 {
 			return
 		}
-		if cur.parent == s.root {
+		if cur.parent == s.root || cur.parent.isFrame {
 			target = nil
 			break
 		}
@@ -423,8 +423,7 @@ func (s *Server) deliverKeyLocked(topID uint32, code byte, down bool, state uint
 		return
 	}
 	dx, dy := s.contentOffsetLocked(target, top)
-	topRootX := top.x + top.borderWidth
-	topRootY := top.y + top.borderWidth
+	topRootX, topRootY := s.topLevelOriginLocked(top)
 	rootX, rootY := topRootX+s.pointerTopX, topRootY+s.pointerTopY
 	if s.pointerTop != top.id {
 		rootX, rootY = topRootX+s.pointerTopX, topRootY+s.pointerTopY
@@ -460,7 +459,7 @@ func (s *Server) focusTargetLocked(topID uint32) *window {
 			}
 		}
 	}
-	if top, ok := s.windows[topID]; ok && top.parent == s.root {
+	if top, ok := s.windows[topID]; ok && s.topLevelLocked(top) == top {
 		// Without an explicit focus, the deepest window under the pointer in
 		// this top-level takes the keyboard.
 		if s.pointerTop == topID {
@@ -558,7 +557,7 @@ func (s *Server) SendPointer(topID uint32, x, y int, buttons uint8) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	top, ok := s.windows[topID]
-	if !ok || top.parent != s.root {
+	if !ok || s.topLevelLocked(top) != top {
 		return
 	}
 	if top.width <= 0 || top.height <= 0 {
@@ -581,7 +580,8 @@ func (s *Server) SendPointer(topID uint32, x, y int, buttons uint8) {
 	moved := topID != s.pointerTop || x != oldX || y != oldY
 	s.pointerTop = topID
 	s.pointerTopX, s.pointerTopY = x, y
-	s.pointerX, s.pointerY = top.x+top.borderWidth+x, top.y+top.borderWidth+y
+	ox, oy := s.topLevelOriginLocked(top)
+	s.pointerX, s.pointerY = ox+x, oy+y
 	win := s.windowAtLocked(top, x, y)
 	if win == nil {
 		win = top
@@ -658,7 +658,7 @@ func (s *Server) pointerTargetLocked(win *window, mask uint32) *window {
 		if cur.doNotPropagate&mask != 0 {
 			return nil
 		}
-		if cur.parent == s.root {
+		if cur.parent == s.root || cur.parent.isFrame {
 			break
 		}
 	}
@@ -685,7 +685,8 @@ func (s *Server) deliverPointerEventLocked(target *window, evType byte, detail b
 	if target == nil {
 		return
 	}
-	rootX, rootY := top.x+top.borderWidth+topX, top.y+top.borderWidth+topY
+	ox, oy := s.topLevelOriginLocked(top)
+	rootX, rootY := ox+topX, oy+topY
 	child := s.childAtLocked(target, evX, evY)
 	s.sendToSelectedLocked(target, mask, func(cl *client) []byte {
 		ev := eventPacket(cl.order, evType, cl.seq)
@@ -710,7 +711,7 @@ func (s *Server) SendWheel(topID uint32, x, y, stepsX, stepsY int, buttons uint8
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		top, ok := s.windows[topID]
-		if !ok || top.parent != s.root {
+		if !ok || s.topLevelLocked(top) != top {
 			return
 		}
 		if top.width <= 0 || top.height <= 0 {
@@ -719,7 +720,8 @@ func (s *Server) SendWheel(topID uint32, x, y, stepsX, stepsY int, buttons uint8
 		x = min(max(x, 0), top.width-1)
 		y = min(max(y, 0), top.height-1)
 		s.pointerTop, s.pointerTopX, s.pointerTopY = topID, x, y
-		s.pointerX, s.pointerY = top.x+top.borderWidth+x, top.y+top.borderWidth+y
+		ox, oy := s.topLevelOriginLocked(top)
+		s.pointerX, s.pointerY = ox+x, oy+y
 		s.pointerButtons = buttons
 		s.pointerState = buttonsToXButtons(buttons)
 		win := s.windowAtLocked(top, x, y)
@@ -756,8 +758,9 @@ func (s *Server) queryPointer(c *client, seq uint16, r *requestReader) {
 	inside := false
 	if top != nil && s.pointerTop == top.id {
 		inside = true
-		rootX = top.x + top.borderWidth + s.pointerTopX
-		rootY = top.y + top.borderWidth + s.pointerTopY
+		ox, oy := s.topLevelOriginLocked(top)
+		rootX = ox + s.pointerTopX
+		rootY = oy + s.pointerTopY
 		dx, dy := s.contentOffsetLocked(w, top)
 		winX = s.pointerTopX - dx
 		winY = s.pointerTopY - dy
@@ -817,12 +820,7 @@ func (s *Server) translateCoordinates(c *client, seq uint16, r *requestReader) {
 }
 
 func (s *Server) windowRootOriginLocked(w *window) (int, int) {
-	top := s.topLevelLocked(w)
-	if top == nil {
-		return 0, 0
-	}
-	dx, dy := s.contentOffsetLocked(w, top)
-	return top.x + top.borderWidth + dx, top.y + top.borderWidth + dy
+	return s.topLevelOriginLocked(w)
 }
 
 func (s *Server) warpPointer(c *client, seq uint16, r *requestReader) {
@@ -945,6 +943,11 @@ func (s *Server) sendEventRequest(c *client, seq uint16, r *requestReader) {
 			return
 		}
 	}
+	if evType == evClientMessage && destID == rootWindowID {
+		if s.handleWMClientMessageLocked(c, event) {
+			return
+		}
+	}
 	send := func(target *client) {
 		ev := make([]byte, 32)
 		copy(ev, event)
@@ -986,7 +989,7 @@ func (s *Server) SendFocus(topID uint32) {
 		return
 	}
 	top, ok := s.windows[topID]
-	if !ok || top.parent != s.root {
+	if !ok || s.topLevelLocked(top) != top {
 		return
 	}
 	if s.activeTop == topID {

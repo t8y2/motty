@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"testing"
 )
 
@@ -391,6 +392,26 @@ func TestIncludeDepthIsBounded(t *testing.T) {
 	}
 	if got := warningCodes(result.Warnings); !reflect.DeepEqual(got, []WarningCode{WarningIncludeDepth}) {
 		t.Fatalf("warning codes = %v, want [%s]", got, WarningIncludeDepth)
+	}
+}
+
+func TestParseContentImportsWhatThePagePicked(t *testing.T) {
+	parsed, err := ParseContent("config", []byte(`
+Host picked
+    HostName picked.example
+    User picked-user
+    Port 2222
+Include also.conf
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Hosts) != 1 || parsed.Hosts[0].Alias != "picked" || parsed.Hosts[0].HostName != "picked.example" ||
+		parsed.Hosts[0].User != "picked-user" || parsed.Hosts[0].Port != 2222 {
+		t.Fatalf("hosts = %+v", parsed.Hosts)
+	}
+	if !slices.Contains(warningCodes(parsed.Warnings), WarningIncludeRead) {
+		t.Fatalf("warnings = %v; the include must be reported, not read", warningCodes(parsed.Warnings))
 	}
 }
 

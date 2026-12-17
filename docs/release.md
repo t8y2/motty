@@ -66,6 +66,8 @@ need only the libraries they load at run time: Vulkan, XCB and Cairo.
 | Windows | Windows Server 2022 | an NSIS installer and a portable zip for amd64 and arm64; the programs and the installers signed, then checked to carry the certificate's signature (`windows-package.yml`) |
 | Checksums | Ubuntu | signs every package of the release, writes `SIGNATURES` and `SHA256SUMS`, and verifies the whole release |
 | Publish | Ubuntu | copies the packages to the mirror, publishes the verified draft, then flips `latest.json` |
+| Web image | Ubuntu | for `linux/amd64` and `linux/arm64`: builds the browser bundle with the pinned Viva checkout, cross-builds `motty-relay`, and pushes the image by digest to GHCR, plus Docker Hub when its secrets are set |
+| Web image manifest | Ubuntu | joins the two digests into `ghcr.io/t8y2/motty:<version>` and `:latest` (and `t8y2/motty-web:<version>` and `:latest` on Docker Hub when configured) after the release is published |
 
 The *Publish* job runs in that order on purpose: the bytes go to the mirror while
 the release is still a draft, the release page goes public only once they are
@@ -88,19 +90,20 @@ Every release publishes two update feeds during the migration:
 - `https://dl.motty.page/latest.json`, the existing one read by installed
   versions, with a minisign signature per package;
 - `https://dl.motty.page/viva/latest.json`, the signed Ed25519 feed
-  `github.com/vivaui/viva/update` reads, with a patch per asset for the previous
-  release (macOS zip, Linux tar.gz, Windows portable zip).
+  `github.com/vivaui/viva/update` reads, with patches per asset from the recent
+  releases (macOS zip, Linux tar.gz, Windows portable zip).
 
-`tools/mirror-release.sh --announce` writes the second one when
-`MOTTY_VIVA_UPDATE_KEY` is set. The key is the base64 64-byte Ed25519 private
-key (`viva update-keygen`); its public half is `VivaPublicKey` in
+`tools/mirror-release.sh --copy` prepares the second one locally when
+`MOTTY_VIVA_UPDATE_KEY` is set, and `--announce` publishes it. The key is the
+base64 64-byte Ed25519 private key (`viva update-keygen`); its public half is
+`VivaPublicKey` in
 `internal/update`. The private key lives only in CI secrets and the owner's
 offline copy. Without the secret only the existing feed is written, which is
 what old versions read.
 
 The Viva feed names the release's own assets and patches at
 `releases/<tag>/`, so a patch URL is immutable. Patches are made from the
-previous published release's matching archives; a first release, or a failed
+matching archives of recent published releases; a first release, or a failed
 download, simply has none and clients download the full archive. The Windows
 portable zip's `motty-data` folder is excluded from its patch, because it is
 the user's data.
@@ -297,13 +300,17 @@ the version on GitHub reads the same as in the app and in the changelog.
 ## The Cloudflare mirror
 
 The *Publish* job is what puts a release on the `motty` R2 bucket on Cloudflare,
-in three steps: `--copy` uploads every asset while the release is still a draft,
-then the draft is published, then `--announce` writes `latest.json`. Splitting it
-that way is what keeps the public release page, the website's download links and
-the update feed from ever pointing at a file the mirror does not hold yet, and it
-keeps the feed — the one thing installed copies act on — as the last thing that
-changes. `--announce` also refuses unless the copied bytes are on the mirror: the
-versioned URL has to answer with the size the file has locally.
+in three steps: `--copy` uploads every asset while the release is still a draft
+(and, when `MOTTY_VIVA_UPDATE_KEY` is set, builds the Viva delta feed locally
+beside the uploads without publishing it), then the draft is published, then
+`--announce` copies that feed and writes `latest.json`. Splitting it that way is
+what keeps the public release page, the website's download links and the update
+feed from ever pointing at a file the mirror does not hold yet, and it keeps the
+feed — the one thing installed copies act on — as the last thing that changes.
+`--announce` also refuses unless the copied bytes are on the mirror: the
+versioned URL has to answer with the size the file has locally. R2 uploads run
+in a small concurrent pool (`MIRROR_UPLOAD_CONCURRENCY`, default 6) so wrangler's
+startup latency is paid in parallel.
 
 The bucket answers on `https://dl.motty.page`; the GitHub release stays the source
 of record and the copy is only a faster path to the same bytes. `.github/workflows/mirror.yml`

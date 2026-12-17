@@ -20,8 +20,11 @@ func remoteMutation(id gfx.ID) bool {
 // whichever PID now happens to occupy that row after a background refresh.
 func (state *State) remoteProcessReady(process remotetools.Process, sourceID uint32) bool {
 	view, m := &state.remote, state.messages.Tools
-	if view.stale || view.loading || view.collectedAt.IsZero() {
+	if view.stale || view.collectedAt.IsZero() {
 		view.status, view.failed = m.RemoteRefreshRequired, true
+		return false
+	}
+	if view.actionPending(remoteProcessPendingKey(remotetools.ProcessKey(process))) {
 		return false
 	}
 	current, selected := state.selectedProcess()

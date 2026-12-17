@@ -663,7 +663,7 @@ func (state *State) setAIPanelOpen(open bool) {
 	willDetach := open && !state.sideDrawer.enabled && (state.sidePanelDetached(sidePanelAssistant) || state.moduleDefaultDetached(moduleAssistantPanel))
 	if open {
 		id := state.deck.ActiveWorkspace()
-		if !state.sideDrawer.enabled && !willDetach && state.monitorShown(id) && !state.sidePanelDetached(sidePanelMonitor) && !state.monitorAndAICanCoexist(id, state.viewport) {
+		if !state.sideDrawer.enabled && !willDetach && state.monitorShown(id) && !state.sidePanelDetachedForWorkspace(sidePanelMonitor, id) && !state.monitorAndAICanCoexist(id, state.viewport) {
 			state.closeMonitor()
 		}
 		// A stale hand-back from an earlier close must not fire after a reopen.
@@ -720,7 +720,7 @@ func (state *State) reconcileWorkspacePanels(size gfx.Size, keep sidePanel) {
 		return
 	}
 	if state.ai.open && !state.sidePanelDetached(sidePanelAssistant) &&
-		state.monitorShown(workspace) && !state.sidePanelDetached(sidePanelMonitor) &&
+		state.monitorShown(workspace) && !state.sidePanelDetachedForWorkspace(sidePanelMonitor, workspace) &&
 		!state.monitorAndAICanCoexist(workspace, size) {
 		if keep == sidePanelAssistant {
 			state.closeMonitor()
@@ -728,8 +728,8 @@ func (state *State) reconcileWorkspacePanels(size gfx.Size, keep sidePanel) {
 			state.setAIPanelOpen(false)
 		}
 	}
-	if keep == sidePanelFiles && !state.sidePanelDetached(sidePanelFiles) &&
-		state.monitorShown(workspace) && !state.sidePanelDetached(sidePanelMonitor) {
+	if keep == sidePanelFiles && !state.sidePanelDetachedForWorkspace(sidePanelFiles, workspace) &&
+		state.monitorShown(workspace) && !state.sidePanelDetachedForWorkspace(sidePanelMonitor, workspace) {
 		plan := state.workspaceDockPlan(workspace, size)
 		if !plan.docked(sidePanelFiles) || !plan.docked(sidePanelMonitor) {
 			state.closeMonitor()
@@ -863,7 +863,7 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 			state.setAIMode(agent.ModeAsk)
 		}
 	case id == hitAISetup:
-		state.openSettingsCategory(settingsAssistant)
+		state.openAIModelSettings()
 		if ai.needLogin != "" {
 			id := ai.needLogin
 			ai.needLogin = ""
@@ -1783,7 +1783,7 @@ func (state *State) aiAskAboutSelection(session *Session) {
 		return
 	}
 	selection := session.term.selection
-	quoted := strings.TrimSpace(selection.text(session.term.screen))
+	quoted := strings.TrimSpace(selection.visibleText(session.term))
 	if quoted == "" {
 		return
 	}

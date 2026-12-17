@@ -323,7 +323,7 @@ func TestSideDrawerSettingsCustomizationSearchAndReset(t *testing.T) {
 
 	// Restore Terminal defaults resets all side drawer preferences and dock edge.
 	state.setPanelEdge(sidePanelDrawer, components.DockLeft)
-	state.restoreSettingsDefaults(settingsTerminal)
+	state.restoreSettingsDefaults(settingsTerminal, settingsTabTerminalBehavior)
 	if state.sideDrawer.enabled || state.sideDrawer.autoOpenRemote || state.sideDrawer.autoOpenLocal {
 		t.Fatal("restoreSettingsDefaults(settingsTerminal) did not reset side drawer booleans")
 	}
@@ -565,7 +565,7 @@ func TestSideDrawerDisableModeDeactivatesMonitorAndTools(t *testing.T) {
 		t.Fatal("expected monitor sampling restarted in unified mode")
 	}
 	state.setActiveSection(sectionSettings)
-	state.restoreSettingsDefaults(settingsTerminal)
+	state.restoreSettingsDefaults(settingsTerminal, settingsTabTerminalBehavior)
 	if state.sideDrawer.enabled || state.monitorShown(ws) || session.stats != nil {
 		t.Fatalf("restoreSettingsDefaults left unified mode or monitor active: enabled=%v shown=%v stats=%v",
 			state.sideDrawer.enabled, state.monitorShown(ws), session.stats)

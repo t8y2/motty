@@ -81,13 +81,9 @@ func (state *State) openSFTPWindow(source *Session) {
 	if source == nil || source.conn == nil || !source.hasServer() || source.phase != sshconn.PhaseConnected || state.terminalOnly {
 		return
 	}
-	state.revealPinnedSFTPTab()
-	w := state.ensureSFTPWorkspaceInitialized()
-	state.clearBroadcast()
 	useWindow := state.sftpWorkspaceDetached() || state.moduleDefaultDetached(moduleSFTPWorkspace)
-	if !useWindow {
-		state.setActiveSection(sectionSFTP)
-	}
+	w := state.ensureSFTPWorkspaceOnEntry(false)
+	state.clearBroadcast()
 	if existing, side := w.findOpenTabForSession(source); existing != nil {
 		w.selectPaneTab(side, existing.id)
 		if existing.pendingConnect {
@@ -98,18 +94,14 @@ func (state *State) openSFTPWindow(source *Session) {
 		if directory, ok := state.followedTerminalDirectory(source); ok && existing.ready() && existing.folder().path != directory {
 			w.navigateTab(existing, directory)
 		}
-		if useWindow {
-			state.detachSFTPWorkspaceAt(nil)
-		}
+		state.presentSFTPWorkspace(useWindow)
 		state.save()
 		w.invalidate()
 		return
 	}
 	side := w.targetSideForRemoteEntry()
 	w.openRemoteTabFromSession(side, source, true)
-	if useWindow {
-		state.detachSFTPWorkspaceAt(nil)
-	}
+	state.presentSFTPWorkspace(useWindow)
 	w.invalidate()
 }
 
@@ -234,7 +226,12 @@ func (state *State) confirmSFTPWindows(allow func()) bool {
 					allow()
 				}
 			}
-			state.setActiveSection(sectionSFTP)
+			if state.sftpWorkspaceDetached() {
+				w.detachedWindow.Show()
+			} else {
+				state.revealPinnedSFTPTab()
+				state.setActiveSection(sectionSFTP)
+			}
 			w.invalidate()
 			return true
 		}

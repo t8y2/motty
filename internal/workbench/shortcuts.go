@@ -1288,7 +1288,7 @@ func editorSelectedText(editor *text.Editor) string {
 // terminal command line or multi-line paste review modal.
 func (state *State) sftpEditorClipboardShortcut(event gfx.KeyEvent, action shortcutAction) (gfx.EventResult, bool) {
 	if (action != shortcutCopy && action != shortcutPaste) ||
-		state.activeSection != sectionTerminal || state.modal != modalNone || !state.filesPanelShown() {
+		state.activeSection != sectionTerminal || state.modalBlocksPanel() || !state.filesPanelShown() {
 		return gfx.EventResult{}, false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)

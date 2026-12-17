@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -18,11 +17,6 @@ import (
 	"motty/internal/updatesign"
 )
 
-// vivaAsset is the Viva package type for a feed-verified asset.
-func vivaAsset(asset update.Asset) vivaupdate.Asset {
-	return vivaupdate.Asset{OS: runtime.GOOS, Arch: runtime.GOARCH, Format: asset.Format, URL: asset.URL, Size: asset.Size, SHA256: asset.SHA256}
-}
-
 // Phase is what Prepare is doing, for the progress it shows.
 type Phase uint8
 
@@ -30,6 +24,15 @@ const (
 	PhaseDownloading Phase = iota
 	PhaseVerifying
 )
+
+// Progress is how much of a download has arrived. Size is what the release
+// promised.
+type Progress struct {
+	Done, Size int64
+}
+
+// progressEvery is how often a download reports; the last report is always sent.
+const progressEvery = 100 * time.Millisecond
 
 // ErrUnsupported means this installation cannot replace itself, or the release
 // has no package for it.
@@ -89,14 +92,15 @@ func (updater *Updater) Package() update.Package { return updater.install.Packag
 // TakeFailure is why the last update failed, if it did.
 func (updater *Updater) TakeFailure() string { return TakeFailure(updater.Dir) }
 
-// clean removes what an earlier update left, except the record of its failure.
-func (updater *Updater) clean() {
+// clean removes what an earlier update left, except the record of its failure
+// and the directory named keep, which holds the download this update continues.
+func (updater *Updater) clean(keep string) {
 	entries, err := os.ReadDir(updater.Dir)
 	if err != nil {
 		return
 	}
 	for _, entry := range entries {
-		if entry.Name() != failureFile {
+		if entry.Name() != failureFile && entry.Name() != keep {
 			os.RemoveAll(filepath.Join(updater.Dir, entry.Name()))
 		}
 	}
@@ -154,17 +158,25 @@ func (updater *Updater) Prepare(ctx context.Context, client *http.Client, releas
 		}
 	}
 
-	if install.Kind != KindLinuxDeb {
-		updater.clean()
-	}
 	dir := filepath.Join(updater.Dir, release.Version)
+	if install.Kind != KindLinuxDeb {
+		updater.clean(release.Version)
+	}
 	if phase != nil {
 		phase(PhaseDownloading)
 	}
-	archive := filepath.Join(dir, release.Asset.Name)
-	if install.Kind != KindLinuxDeb || ctx.Err() != nil || verifyCachedPackage(archive, release) != nil {
-		archive, err = Download(ctx, client, release.Asset, dir, progress)
-	}
+	var lastProgress time.Time
+	archive, err := update.Download(ctx, client, release.Asset, dir, func(done, total int64) {
+		if progress == nil {
+			return
+		}
+		now := time.Now()
+		if done != total && now.Sub(lastProgress) < progressEvery {
+			return
+		}
+		lastProgress = now
+		progress(Progress{Done: done, Size: total})
+	})
 	if err != nil {
 		return Staged{}, err
 	}
@@ -311,7 +323,7 @@ const helperStartTimeout = 10 * time.Second
 func (updater *Updater) Launch(staged Staged, quit func()) error {
 	if staged.Payload {
 		err := vivaupdate.Install(vivaupdate.InstallOptions{
-			Payload: staged.Path, Asset: vivaAsset(staged.Asset),
+			Payload: staged.Path, Asset: staged.Asset.VivaAsset(),
 			Version: staged.Version, App: staged.App,
 		}, quit)
 		if err != nil {

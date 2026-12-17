@@ -58,12 +58,13 @@ const monitorWidth = layoutcore.DefaultMonitorWidth
 // Activating a quiet pane must not depend on its terminal producing another
 // wake-up before the visible monitor starts following it.
 func (state *State) syncMonitorTarget() {
-	if state.monitorMenuSession != state.activeSessionID {
+	if state.monitorMenuSession != state.activeSessionID && !state.sidePanelDetachedForSession(sidePanelMonitor, state.monitorMenuSession) {
 		state.monitorMenu = false
 	}
 	// Details the monitor opened belong to the session whose rows they came
 	// from; another session's panel must not show them.
-	if state.remote.processDetails.fromMonitor && state.remote.session != state.activeSessionID {
+	if state.remote.processDetails.fromMonitor && state.remote.session != state.activeSessionID &&
+		!state.sidePanelDetachedForSession(sidePanelMonitor, state.remote.session) {
 		state.closeRemoteProcessDetails()
 	}
 	state.reconcileSideDrawerAssistantFor(state.deck.ActiveWorkspace())
@@ -215,6 +216,9 @@ func (state *State) monitorShown(workspace layoutcore.WorkspaceID) bool {
 	if state.sideDrawer.enabled && !state.terminalOnly {
 		return state.sideDrawerHostingFor(workspace, drawerTabMonitor)
 	}
+	if w := state.moduleWindows.detachedOwner; w != nil && w.panel == sidePanelMonitor && !w.closed {
+		return true
+	}
 	c, ok := state.deck.Context(workspace)
 	return ok && c.MonitorOpen
 }
@@ -239,10 +243,10 @@ func (state *State) monitorAndAICanCoexist(workspace layoutcore.WorkspaceID, siz
 // monitorDrawer reports whether the monitor is open but has no room beside the
 // panes, so it shows as a drawer over them.
 func (state *State) monitorDrawer(size gfx.Size) bool {
-	if state.sidePanelDetached(sidePanelMonitor) {
+	workspace := state.deck.ActiveWorkspace()
+	if state.sidePanelDetachedForWorkspace(sidePanelMonitor, workspace) {
 		return false
 	}
-	workspace := state.deck.ActiveWorkspace()
 	return state.monitorShown(workspace) && !state.workspaceDockPlan(workspace, size).docked(sidePanelMonitor)
 }
 
@@ -314,7 +318,8 @@ func (state *State) openMonitor(workspaceID layoutcore.WorkspaceID) {
 		return
 	}
 	active := workspaceID == state.deck.ActiveWorkspace()
-	willDetach := active && (state.sidePanelDetached(sidePanelMonitor) || state.moduleDefaultDetached(moduleMonitorPanel))
+	wsSessionID := state.workspaceActiveSessionID(workspaceID)
+	willDetach := active && (state.sidePanelDetachedForSession(sidePanelMonitor, wsSessionID) || state.moduleDefaultDetached(moduleMonitorPanel))
 	if active && !willDetach && state.aiPanelVisible() && !state.sidePanelDetached(sidePanelAssistant) && !state.monitorAndAICanCoexist(workspaceID, state.viewport) {
 		state.setAIPanelOpen(false)
 	}
@@ -328,7 +333,7 @@ func (state *State) openMonitor(workspaceID layoutcore.WorkspaceID) {
 		state.monitorMenu = false
 		state.contextRect = gfx.Rect{}
 		if willDetach {
-			state.detachSidePanelAt(sidePanelMonitor, nil)
+			state.detachSidePanelForSessionAt(sidePanelMonitor, wsSessionID, nil)
 		}
 		state.fitWorkspaceTerminals(workspaceID)
 		state.fitSFTP(state.viewport)
@@ -370,14 +375,22 @@ func (state *State) closeMonitor() {
 		state.closeSideDrawer()
 		return
 	}
-	state.closeDetachedSidePanel(sidePanelMonitor)
-	id := state.deck.ActiveWorkspace()
+	targetSessionID := state.activeSessionID
+	if w := state.moduleWindows.detachedOwner; w != nil && w.panel == sidePanelMonitor {
+		targetSessionID = w.sessionID
+		state.closeDetachedPanelWindow(w)
+	} else {
+		state.closeDetachedSidePanel(sidePanelMonitor)
+	}
+	id := state.activePanelWorkspace()
 	c, _ := state.deck.Context(id)
 	c.MonitorOpen = false
 	_ = state.deck.SetContext(id, c)
 	state.stopRemoteStats(state.contextSession())
-	state.monitorMenu = false
-	if state.remote.processDetails.fromMonitor {
+	if state.monitorMenuSession == targetSessionID {
+		state.monitorMenu = false
+	}
+	if state.remote.processDetails.fromMonitor && state.remote.session == targetSessionID {
 		state.closeRemoteProcessDetails()
 	}
 	state.monitorRect = gfx.Rect{}
@@ -421,7 +434,8 @@ func (state *State) clickMonitor(id gfx.ID) bool {
 			state.ensureMonitor(s)
 		}
 	case hitMonitorInterval:
-		state.monitorMenu = !state.monitorMenu
+		own := state.monitorMenu && state.monitorMenuSession == s.ID
+		state.monitorMenu = !own
 		state.monitorMenuSession = s.ID
 	case hitMonitorEvery1, hitMonitorEvery2, hitMonitorEvery5, hitMonitorEvery10:
 		if state.monitorMenuSession != s.ID {

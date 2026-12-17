@@ -25,7 +25,9 @@ waitfor "tester@e2e" 8000
 click "Settings"
 click "Terminal"
 settle 300
-scroll 800 500 0 400
+# The page beside the hosts is narrow, so the strip shows the short names.
+click "Completion"
+settle 300
 settle 300
 shot /tmp/history-settings.png
 click "Remember commands"

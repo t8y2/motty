@@ -295,6 +295,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          # The feed is prepared beside the copy and only published by announce.
+          MOTTY_VIVA_UPDATE_KEY: ${{ secrets.MOTTY_VIVA_UPDATE_KEY }}
+          VIVA_REF: ${{ needs.viva.outputs.commit }}
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
             echo "::error::publishing needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID: the mirror is the update feed"
@@ -334,6 +337,22 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --ref "$GITHUB_REF_NAME" \
             -f tag="$GITHUB_REF_NAME"
+
+  # The browser image follows the same tag and the same Viva pin as the
+  # desktop packages. It is built only here, after publish, so a main push or a
+  # failed release never moves the image tags.
+  docker-web:
+    name: Web image
+    if: github.repository == 't8y2/motty'
+    needs: [publish, viva]
+    uses: ./.github/workflows/web-image.yml
+    with:
+      tag: ${{ github.ref_name }}
+      viva: ${{ needs.viva.outputs.commit }}
+    secrets: inherit
+    permissions:
+      contents: read
+      packages: write
 
   # The CNB copy follows publication, never leads it: the packages are verified
   # and public before anything reads them again. A repository without the token

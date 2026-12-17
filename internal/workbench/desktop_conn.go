@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -15,7 +14,6 @@ import (
 	"motty/internal/desktop/pins"
 	"motty/internal/desktop/rdp"
 	spicebackend "motty/internal/desktop/spice"
-	"motty/internal/desktop/vnc"
 	"motty/internal/rfb"
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
@@ -67,6 +65,10 @@ type desktopRequest struct {
 	// jump route that goes through the jump host's shell. Empty means a
 	// forwarded channel.
 	TunnelRelay string
+	// Direct opens the server's byte stream when there is no tunnel. Nil dials
+	// with this computer's network stack. A page whose network lives behind a
+	// relay supplies its own dialer here, as it does for SSH.
+	Direct func(context.Context, string, string) (net.Conn, error)
 	// ViaSSH says the username is the SSH gateway's, not the desktop's, for a
 	// server reached on that gateway's loopback. A jump route leaves it false:
 	// the account is the desktop's there.
@@ -100,101 +102,6 @@ func desktopKeepAliveConfig(interval time.Duration) sshconn.KeepAliveConfig {
 		Timeout:  min(interval, 5*time.Second),
 		CountMax: &count,
 	}
-}
-
-// openDesktopSession is the production opener.
-func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Session, error) {
-	host := request.Host
-	address := net.JoinHostPort(host.Address, strconv.Itoa(int(host.Port)))
-	// The account a proxy command's %r names: the user alone, without an RDP domain.
-	proxyUser, _ := rdpAccount(host.User)
-	keepAlive := desktopKeepAliveConfig(request.KeepAlive)
-	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
-		if request.Tunnel != nil {
-			if request.TunnelRelay != "" {
-				return request.Tunnel.DialShellContext(ctx, request.TunnelRelay, address)
-			}
-			return request.Tunnel.DialContext(ctx, network, address)
-		}
-		var socket net.Conn
-		var err error
-		viaProxy := request.Proxy.Uses(address)
-		if viaProxy {
-			socket, err = request.Proxy.DialAs(ctx, request.Timeout, address, proxyUser)
-		} else {
-			dialer := net.Dialer{Timeout: request.Timeout, KeepAlive: -1}
-			socket, err = dialer.DialContext(ctx, network, address)
-		}
-		if err == nil && keepAlive.Interval > 0 {
-			sshconn.ConfigureTCPKeepAlive(socket, keepAlive)
-		}
-		return socket, err
-	}
-	if request.Tunnel != nil && !request.TunnelTarget {
-		address = net.JoinHostPort("127.0.0.1", strconv.Itoa(int(host.Port)))
-	}
-	options := desktop.Options{
-		AskPassword: request.Ask, Notify: request.Notify, Clipboard: host.Clipboard, Encrypted: request.Tunnel != nil,
-		ColorDepth: host.ColorDepth, LockKeys: request.LockKeys,
-	}
-	if host.Protocol == protocolRDP {
-		options.Username, options.Domain = rdpAccount(host.User)
-		options.Audio = !host.NoAudio // silent only when the host asked for it
-		options.Microphone = host.Microphone
-		if folder, ok := sharedFolderOf(host); ok {
-			options.SharedFolders = append(options.SharedFolders, folder)
-		}
-		options.Console = host.Console
-		options.StandardSecurity = host.StandardSecurity
-		options.AllowStandardSecurity = host.StandardFallback
-		options.TLSOnly = host.TLSOnly
-		options.LegacyTLS = host.LegacyTLS
-		options.RawNTLM = host.RawNTLM
-		options.NoH264 = host.NoH264
-		effects := host.desktopEffects()
-		options.Effects = &effects
-		options.DeferClipboardFiles = true
-		options.Width, options.Height, options.Scale = request.Width, request.Height, request.Scale
-		if request.Verify != nil {
-			typedAddress := net.JoinHostPort(host.Address, strconv.Itoa(int(host.Port)))
-			options.VerifyCertificate = func(_ string, der []byte) error { return request.Verify(typedAddress, der) }
-		}
-		// The certificate is pinned under the name the user typed, not the
-		// loopback address a tunneled connection dials.
-		session, err := rdp.Open(ctx, dial, address, options)
-		if err != nil {
-			return nil, err
-		}
-		return session, nil
-	}
-	if !request.ViaSSH {
-		options.Username = host.User
-	}
-	options.Encoding = host.PreferredEncoding
-	options.AskCredentials = request.AskCredentials
-	if request.VerifyServerKey != nil {
-		typedAddress := net.JoinHostPort(host.Address, strconv.Itoa(int(host.Port)))
-		options.VerifyServerKey = func(_ string, publicKeyDER []byte) error {
-			return request.VerifyServerKey(typedAddress, publicKeyDER)
-		}
-	}
-	if host.Protocol == protocolSPICE {
-		options.TLS = host.SpiceTLS
-		if request.Verify != nil {
-			typedAddress := net.JoinHostPort(host.Address, strconv.Itoa(int(host.Port)))
-			options.VerifyCertificate = func(_ string, der []byte) error { return request.Verify(typedAddress, der) }
-		}
-		session, err := spicebackend.Open(ctx, dial, address, options)
-		if err != nil {
-			return nil, err
-		}
-		return session, nil
-	}
-	session, err := vnc.Open(ctx, dial, address, options)
-	if err != nil {
-		return nil, err // not the typed nil a Session would hold
-	}
-	return session, nil
 }
 
 // desktopSource is a Connection that carries a remote desktop.
@@ -798,6 +705,7 @@ func (state *State) newDesktopConn(session *Session, host Host, target desktopTa
 		target = desktopTarget{width: size.width, height: size.height, scale: 1}
 	}
 	conn.request.KeepAlive = state.connectionKeepAlive
+	conn.request.Direct = state.options.DialDirect
 	conn.request.Width, conn.request.Height, conn.request.Scale = target.width, target.height, target.scale
 	conn.request.LockKeys = state.lockKeys()
 	var config sshconn.Config
