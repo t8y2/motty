@@ -207,6 +207,12 @@ func (state *State) restoreSettingsDefaults(category settingsCategory, tab setti
 	case settingsTerminal:
 		state.applyTerminalPadding()
 		state.applyTerminalGutter()
+		if tab == settingsTabTerminalBehavior {
+			// The number keys are a shortcut, kept with the others; the row that
+			// chooses them is on this page, so its reset brings their default
+			// back too, unless another action now holds that chord.
+			state.setTabNumberModifier(hitSettingsTabNumbersPrimary)
+		}
 	case settingsConnection:
 		state.applyReconnectPolicy()
 	case settingsFiles:

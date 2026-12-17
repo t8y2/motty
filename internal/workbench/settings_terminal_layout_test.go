@@ -39,9 +39,38 @@ func TestSettingsTerminalHoldsTheTabAndPromptRows(t *testing.T) {
 			t.Errorf("Terminal › Behavior does not show %q", label)
 		}
 	}
-	assist := texts(settingsTerminal, settingsTabTerminalAssist)
-	if !contains(assist, m.Tools.PasswordHintRow) || !contains(assist, m.Autofill.Group) {
-		t.Error("the password hint is not with the autofill rules")
+	// The hint is the row right after the autofill rules' own, in their card:
+	// nothing else's title stands between them.
+	state.selectSettingsTab(settingsTabTerminalAssist)
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 5000})
+	var groupY, hintY float32
+	for _, text := range canvas.Texts() {
+		switch text.Value {
+		case m.Autofill.Group:
+			groupY = text.Bounds.Y
+		case m.Tools.PasswordHintRow:
+			hintY = text.Bounds.Y
+		}
+	}
+	if groupY == 0 || hintY <= groupY {
+		t.Fatalf("the password hint (y=%v) is not under the autofill section (y=%v)", hintY, groupY)
+	}
+	for _, text := range canvas.Texts() {
+		if text.Bounds.Y > groupY && text.Bounds.Y < hintY && text.Bounds.Height >= 22 && text.Value != m.Autofill.Row {
+			for _, title := range []string{m.Tools.HighlightGroup, m.Completion.Group} {
+				if text.Value == title {
+					t.Fatalf("%q stands between the autofill section and the password hint", title)
+				}
+			}
+		}
+	}
+	// Restore defaults on Behavior brings the number keys back too.
+	state.selectSettingsTab(settingsTabTerminalBehavior)
+	state.setTabNumberModifier(hitSettingsTabNumbersAlt)
+	state.restoreSettingsDefaults(settingsTerminal, settingsTabTerminalBehavior)
+	if got := state.tabNumberModifierID(); got != hitSettingsTabNumbersPrimary {
+		t.Fatalf("after Restore defaults the number keys are %v", got)
 	}
 	// Restore defaults follows the rows: Behavior resets them, General does not.
 	general2, _ := settingsDefaultsFor(settingsGeneral, settingsTabNone)
