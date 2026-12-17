@@ -1,4 +1,4 @@
-﻿//go:build darwin || linux || windows
+//go:build darwin || linux || windows
 
 package workbench
 
@@ -137,15 +137,19 @@ func TestSFTPWindowNameDividerResizesAndFitsWhileOverflowing(t *testing.T) {
 		t.Fatalf("precondition failed: widths=%+v total=%v area=%v", beforeWidths, state.sftpColumnTotalWidth(beforeWidths, sftpColumnNameGap), w.ui.columnArea[remoteSide].Width)
 	}
 
-	// Dual-pane SFTP tabs no longer paint divider hitboxes after tab unification,
-	// so exercise the window's resize and double-click fit path directly.
-	area := w.ui.columnArea[remoteSide]
-	targetX := area.X + sftpColumnNameGap/2 + beforeWidths[sftpColumnName] + 70
-	if !state.resizeSFTPColumns(0, targetX, area, sftpColumnNameGap) {
-		t.Fatal("resizing remote window name column failed")
+	dividerID := sftpWindowColumnDividers.At(remoteSide*int(sftpColumnCount-1) + 0)
+	divider, ok := hitByIDSnapshot(view.Snapshot().Hits, dividerID)
+	if !ok {
+		t.Fatal("the window name divider was not painted")
 	}
-	w.invalidate()
-	if err := view.Driver().Pump(); err != nil {
+	x, y := divider.Bounds.X+divider.Bounds.Width/2, divider.Bounds.Y+divider.Bounds.Height/2
+	if err := view.Driver().Press(x, y, gfx.PointerButtonPrimary); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Driver().Move(x+70, y); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Driver().Release(x+70, y, gfx.PointerButtonPrimary); err != nil {
 		t.Fatal(err)
 	}
 	if err := view.Rest(); err != nil {
@@ -159,10 +163,19 @@ func TestSFTPWindowNameDividerResizesAndFitsWhileOverflowing(t *testing.T) {
 		t.Fatalf("window size changed during overflow drag: got %v, want %v", dragged[sftpColumnSize], beforeWidths[sftpColumnSize])
 	}
 
-	w.ui.columnFitPending[remoteSide] = true
-	w.ui.columnFitDivider[remoteSide] = 0
-	w.invalidate()
-	if err := view.Driver().Pump(); err != nil {
+	divider, ok = hitByIDSnapshot(view.Snapshot().Hits, dividerID)
+	if !ok {
+		t.Fatal("the window name divider disappeared after dragging")
+	}
+	x, y = divider.Bounds.X+divider.Bounds.Width/2, divider.Bounds.Y+divider.Bounds.Height/2
+	if err := view.DoubleClick(x, y); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	// Trigger another repaint after the fit frame to ensure the width persists.
+	if err := view.Move(x+1, y); err != nil {
 		t.Fatal(err)
 	}
 	if err := view.Rest(); err != nil {
