@@ -53,14 +53,14 @@ func main() {
 	if tokenValue == "" {
 		// A container passes its token through the environment; the flag stays
 		// for a local run.
-		tokenValue = os.Getenv("MOTTY_RELAY_TOKEN")
+		tokenValue = os.Getenv("MOTTY_TOKEN")
 	}
 	// The browser login: a deployment exposed on a network requires it, or the
 	// shared token of the development mode. The state holds the user's hosts and
 	// settings, and the shell is remote execution.
-	password := os.Getenv("MOTTY_RELAY_PASSWORD")
+	password := os.Getenv("MOTTY_PASSWORD")
 	if password == "" && tokenValue == "" && !loopback(*listen) {
-		log.Fatal("refusing to serve without a login on a non-loopback listener; set MOTTY_RELAY_PASSWORD (browser login) or -token/MOTTY_RELAY_TOKEN, or bind to loopback")
+		log.Fatal("refusing to serve without a login on a non-loopback listener; set MOTTY_PASSWORD (browser login) or -token/MOTTY_TOKEN, or bind to loopback")
 	}
 	login := newAuth(password)
 

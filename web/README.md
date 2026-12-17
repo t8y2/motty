@@ -18,10 +18,10 @@ go build -o /tmp/motty-relay ./cmd/motty-relay
 
 Open `http://127.0.0.1:8090/full.html?token=spike`, search for
 `user@host:port`, and connect. For a deployment that is not a single loopback
-user, set `MOTTY_RELAY_PASSWORD`: the relay then serves a login page (with the
+user, set `MOTTY_PASSWORD`: the relay then serves a login page (with the
 Motty mark) and keeps a signed-in browser on an HttpOnly session cookie for
 seven days. Three wrong passwords make the login ask for a code as well; after
-five it pauses new attempts. Behind TLS, set `MOTTY_RELAY_SECURE_COOKIES=1` so
+five it pauses new attempts. Behind TLS, set `MOTTY_SECURE_COOKIES=1` so
 the cookie is Secure. `/logout` ends the session and `/healthz` is public for
 orchestrators. The relay:
 
@@ -53,14 +53,14 @@ orchestrators. The relay:
   storage, not on the relay;
 - refuses a wrong token (403) and, given `-allow host:port,...`, any direct
   forward-dial target not on the list. The token can also come from
-  `MOTTY_RELAY_TOKEN`, which is how a container passes it.
+  `MOTTY_TOKEN`, which is how a container passes it.
 
 ## Docker
 
 ```sh
 ./tools/build-docker.sh          # amd64; GOARCH=arm64 for an arm64 host
-docker run --rm -e MOTTY_RELAY_PASSWORD=change-me \
-  -p 8090:8090 -v motty-web-data:/data motty-web:dev
+docker run --rm -e MOTTY_PASSWORD=change-me \
+  -p 8090:8090 -v motty-data:/data motty-web:dev
 ```
 
 Release tags also publish multi-architecture images to
@@ -73,16 +73,16 @@ Open `http://127.0.0.1:8090/`, sign in, and use the page. Everything the
 container saves lives in the `/data` volume (`config.db`, `known_hosts`,
 `rdp_certificates`, `vault.json`, `vault.key`, `history.db`,
 `session-logs.db`), so a named volume survives image upgrades; a host
-directory works too (`-v $PWD/motty-web-data:/data`, owned by uid 1000). The image runs as uid 1000 and refuses to start on its non-loopback
+directory works too (`-v $PWD/motty-data:/data`, owned by uid 1000). The image runs as uid 1000 and refuses to start on its non-loopback
 listener without a login. Put TLS in front of it (a reverse proxy) before
-exposing it, and pass `-e MOTTY_RELAY_SECURE_COOKIES=1` there: the session, the
+exposing it, and pass `-e MOTTY_SECURE_COOKIES=1` there: the session, the
 saved passwords and the shell are only as private as the transport.
 `-shell=false` removes the container's local shell.
 
 ## What works
 
 - Browser login: a password on the server, an HttpOnly session cookie, a code
-  after three wrong attempts, and `/logout`. Without `MOTTY_RELAY_PASSWORD` a
+  after three wrong attempts, and `/logout`. Without `MOTTY_PASSWORD` a
   loopback deployment keeps the `?token=` development mode.
 - The whole workbench UI: host list, settings, tabs, terminal, dialogs.
 - Hosts and settings persist on the relay: a reload, or another browser on the

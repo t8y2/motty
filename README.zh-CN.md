@@ -149,14 +149,14 @@ Container Registry 上是 `ghcr.io/t8y2/motty`。
 ```sh
 docker run -d --name motty \
   -p 8090:8090 \
-  -e MOTTY_RELAY_PASSWORD='change-me' \
-  -v motty-web-data:/data \
+  -e MOTTY_PASSWORD='change-me' \
+  -v motty-data:/data \
   t8y2/motty-web:latest
 ```
 
 打开 `http://localhost:8090`，登录后即可在浏览器中使用工作台。容器保存的
 所有数据都在 `/data` 卷里。对外提供前请在前面加 TLS，并设置
-`MOTTY_RELAY_SECURE_COOKIES=1`。参数和限制见
+`MOTTY_SECURE_COOKIES=1`。参数和限制见
 [Docker](https://motty.page/zh/docs/guides/docker)。
 
 ## 快速开始
