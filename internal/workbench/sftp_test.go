@@ -1620,15 +1620,20 @@ func TestLeavingSFTPSuspendsItsWorker(t *testing.T) {
 	})
 }
 
+func sftpTestEntries(count int) []sftpclient.Entry {
+	entries := make([]sftpclient.Entry, count)
+	for i := range entries {
+		entries[i] = sftpclient.Entry{Name: fmt.Sprintf("file-%03d.txt", i), Mode: 0o644}
+	}
+	return entries
+}
+
 // The list scrolls like everything in Viva: a positive delta reveals rows below.
 // A wheel over the terminal beside the panel is the terminal's, not the list's.
 func TestSFTPListScrollsDownWithPositiveDeltaOnlyOverThePanel(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	view := session.files
-	entries := make([]sftpclient.Entry, 100)
-	for index := range entries {
-		entries[index] = sftpclient.Entry{Name: fmt.Sprintf("file-%03d.txt", index), Mode: 0o644}
-	}
+	entries := sftpTestEntries(100)
 	view.rows = prepareSFTPRows(view.rows, entries)
 	view.first = 0
 	size := gfx.Size{Width: 1400, Height: 900}
@@ -1719,10 +1724,7 @@ func TestSFTPListKeepsEachTabScrollPosition(t *testing.T) {
 	}
 	state.sftpColumnWidthsChosen = true
 	state.sftpColumnDraggedWidths[sftpColumnModified] = 450
-	entries := make([]sftpclient.Entry, 100)
-	for i := range entries {
-		entries[i] = sftpclient.Entry{Name: fmt.Sprintf("file-%03d.txt", i), Mode: 0o644}
-	}
+	entries := sftpTestEntries(100)
 	var canvas gfx.Canvas
 	size := gfx.Size{Width: 1400, Height: 900}
 	paint := func() {
@@ -1808,10 +1810,7 @@ func TestSFTPListRestorationDoesNotOverrideWheel(t *testing.T) {
 	view := &sftpView{}
 	session.files = view
 	state.showFilesPanel(session)
-	entries := make([]sftpclient.Entry, 50)
-	for i := range entries {
-		entries[i] = sftpclient.Entry{Name: fmt.Sprintf("file-%03d.txt", i), Mode: 0o644}
-	}
+	entries := sftpTestEntries(50)
 	state.showSFTPListing(view, "/srv", entries)
 	var canvas gfx.Canvas
 	size := gfx.Size{Width: MinimumWindowWidth, Height: MinimumWindowHeight}
@@ -1844,10 +1843,7 @@ func TestSFTPListRestorationDoesNotOverrideWheel(t *testing.T) {
 func TestSFTPDragReleaseKeepsASubRowOffsetAndWheelUpReturnsToTheTop(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	view := session.files
-	entries := make([]sftpclient.Entry, 100)
-	for index := range entries {
-		entries[index] = sftpclient.Entry{Name: fmt.Sprintf("file-%03d.txt", index), Mode: 0o644}
-	}
+	entries := sftpTestEntries(100)
 	view.rows = prepareSFTPRows(view.rows, entries)
 	view.first = 0
 	size := gfx.Size{Width: 1400, Height: 900}
