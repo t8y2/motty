@@ -265,6 +265,10 @@ func (state *State) selectIdentity(id uint32) {
 }
 
 func (state *State) importKeys() {
+	if state.options.PickFiles != nil {
+		state.pickKeyFiles()
+		return
+	}
 	paths, err := state.options.OpenFiles(app.OpenFileOptions{
 		Title: state.messages.KeyImportTitle, AllowMultiple: true, ShowHiddenFiles: true,
 	})
@@ -279,6 +283,68 @@ func (state *State) importKeys() {
 	state.importKeyFiles(paths)
 }
 
+// keyImportSource is one key file the user chose: its name, the path it came
+// from on the desktop (empty in a page), and its contents, already read or the
+// error reading them.
+type keyImportSource struct {
+	name string
+	path string
+	data []byte
+	err  error
+}
+
+// pickKeyFiles reads keys the page picked. A page grants the chosen contents
+// and no path, so a companion certificate beside a key and a security key's
+// file handle have no counterpart there.
+func (state *State) pickKeyFiles() {
+	m := state.messages
+	err := state.options.PickFiles(app.OpenFileOptions{
+		Title: m.KeyImportTitle, AllowMultiple: true, ShowHiddenFiles: true,
+	}, func(files []app.FileRef, err error) {
+		state.aiPost(func(*State) {
+			if state.handleKeyPickerError(err) {
+				return
+			}
+			if len(files) == 0 {
+				state.status = m.KeyImportCanceled
+				return
+			}
+			sources := make([]keyImportSource, 0, len(files))
+			var read func(index int)
+			read = func(index int) {
+				if index >= len(files) {
+					state.importKeySources(sources)
+					return
+				}
+				file := files[index]
+				if file.IsDir() {
+					sources = append(sources, keyImportSource{name: file.Name(), err: fmt.Errorf("%q is a folder", file.Name())})
+					read(index + 1)
+					return
+				}
+				file.ReadAll(func(data []byte, err error) {
+					sources = append(sources, keyImportSource{name: file.Name(), data: data, err: err})
+					read(index + 1)
+				})
+			}
+			read(0)
+		})
+	})
+	state.handleKeyPickerError(err)
+}
+
+func (state *State) handleKeyPickerError(err error) bool {
+	if errors.Is(err, app.ErrCanceled) {
+		state.status = state.messages.KeyImportCanceled
+		return true
+	}
+	if err != nil {
+		state.showActionFailure(state.messages.KeyImportTitle, err, state.messages.ActionFeedback.FilePickerFailed)
+		return true
+	}
+	return false
+}
+
 // importKeyFiles keeps the private keys in files in the vault, as a pasted key is
 // kept, so a key no longer depends on the file it came from: moving or deleting
 // the file leaves it as it was, and it travels with the vault to the user's other
@@ -287,19 +353,7 @@ func (state *State) importKeys() {
 // passphrase. A security key's file is only a handle the agent resolves by path,
 // so it stays a file.
 func (state *State) importKeyFiles(paths []string) {
-	m := state.messages
-	vaultFile := state.secrets.vault
-	if vaultFile == nil {
-		state.showActionFailure(m.KeyImportTitle, vault.ErrUnavailable, m.VaultUnavailable)
-		return
-	}
-	if vaultFile.NeedsConversion() {
-		state.openVaultUnlock(nil, func() { state.importKeyFiles(paths) })
-		return
-	}
-	added := 0
-	hadError := false
-	certificateAttached := false
+	sources := make([]keyImportSource, 0, len(paths))
 	for _, path := range paths {
 		if path == "" {
 			continue
@@ -308,8 +362,37 @@ func (state *State) importKeyFiles(paths []string) {
 		if err != nil {
 			absolute = filepath.Clean(path)
 		}
-		name := filepath.Base(absolute)
-		data, err := keyidentity.ReadFile(absolute)
+		data, readErr := keyidentity.ReadFile(absolute)
+		sources = append(sources, keyImportSource{name: filepath.Base(absolute), path: absolute, data: data, err: readErr})
+	}
+	state.importKeySources(sources)
+}
+
+// importKeySources keeps the private keys the caller supplies in the vault, as a
+// pasted key is kept, so a key no longer depends on the file it came from:
+// moving or deleting the file leaves it as it was, and it travels with the vault
+// to the user's other computers. A file already listed as a key, because it was
+// imported before the key was kept, is upgraded in place: same row, same host
+// pins, same saved passphrase. A security key's file is only a handle the agent
+// resolves by path, so it stays a file; a page cannot give such a handle, so a
+// security key picked there is reported instead.
+func (state *State) importKeySources(sources []keyImportSource) {
+	m := state.messages
+	vaultFile := state.secrets.vault
+	if vaultFile == nil {
+		state.showActionFailure(m.KeyImportTitle, vault.ErrUnavailable, m.VaultUnavailable)
+		return
+	}
+	if vaultFile.NeedsConversion() {
+		state.openVaultUnlock(nil, func() { state.importKeySources(sources) })
+		return
+	}
+	added := 0
+	hadError := false
+	certificateAttached := false
+	for _, source := range sources {
+		name, absolute := source.name, source.path
+		data, err := source.data, source.err
 		var info keyidentity.Info
 		if err == nil {
 			info, err = keyidentity.InspectData(name, data)
@@ -320,11 +403,11 @@ func (state *State) importKeyFiles(paths []string) {
 			continue
 		}
 		known := slices.IndexFunc(state.identities, func(identity identityRecord) bool {
-			return !identity.Stored && identity.Path == absolute ||
+			return !identity.Stored && absolute != "" && identity.Path == absolute ||
 				identity.Error == "" && info.Fingerprint != "" && identity.Fingerprint == info.Fingerprint
 		})
 		var certificate string
-		if !info.SecurityKey {
+		if absolute != "" && !info.SecurityKey {
 			var certificateErr error
 			certificate, certificateErr = companionCertificate(absolute, info.PublicKey)
 			if certificateErr != nil {
@@ -353,6 +436,12 @@ func (state *State) importKeyFiles(paths []string) {
 			continue // already listed
 		}
 		if info.SecurityKey {
+			if absolute == "" {
+				// The agent resolves a security key by its path; a page has none.
+				hadError = true
+				state.showActionInfo(m.KeyImportTitle, m.KeySecurityKeyNeedsFile)
+				continue
+			}
 			record := inspectIdentity(state.nextIdentityID, absolute, state.keyMessages(), state.secrets.vault)
 			state.identities = append(state.identities, record)
 			state.selectedIdentityID = record.ID
@@ -414,20 +503,24 @@ func (state *State) chooseCertificate() {
 		return
 	}
 	m := state.messages
-	paths, err := state.options.OpenFiles(app.OpenFileOptions{Title: m.KeyCertificateTitle, ShowHiddenFiles: true})
-	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
-		return
-	}
-	if err != nil {
-		state.showActionFailure(m.KeyCertificateTitle, err, m.ActionFeedback.FilePickerFailed)
-		return
-	}
-	certificate, err := sshconn.ReadCertificate(paths[0], certificatePublicKey(identity))
-	if err != nil {
-		state.showActionFailure(m.KeyCertificateTitle, err, m.KeyCertificateInvalid)
-		return
-	}
-	state.keepCertificate(identity, sshconn.CertificateLine(certificate))
+	state.pickFileContent(app.OpenFileOptions{Title: m.KeyCertificateTitle, ShowHiddenFiles: true}, func(_ string, data []byte, err error) {
+		switch {
+		case errors.Is(err, app.ErrCanceled):
+			return
+		case isPickedFileReadError(err):
+			state.showFileReadFailure(m.KeyCertificateTitle, err, m.KeyCertificateInvalid)
+			return
+		case err != nil:
+			state.showActionFailure(m.KeyCertificateTitle, err, m.ActionFeedback.FilePickerFailed)
+			return
+		}
+		certificate, err := sshconn.CertificateFor(data, certificatePublicKey(identity))
+		if err != nil {
+			state.showActionFailure(m.KeyCertificateTitle, err, m.KeyCertificateInvalid)
+			return
+		}
+		state.keepCertificate(identity, sshconn.CertificateLine(certificate))
+	})
 }
 
 // certificatePublicKey is the public half the certificate of a stored key must
@@ -957,20 +1050,19 @@ func (state *State) exportSelectedKey() {
 		state.showFileReadFailure(m.KeyExportTitle, err, m.KeyExportReadFailed)
 		return
 	}
+	payload := append([]byte(nil), data...)
 	defer clear(data)
-	path, err := state.options.SaveFile(app.SaveFileOptions{Title: m.KeyExportTitle, SuggestedName: keyExportName(identity.Name)})
-	if errors.Is(err, app.ErrCanceled) || err == nil && path == "" {
-		return
-	}
-	if err != nil {
-		state.showActionFailure(m.KeyExportTitle, err, m.ActionFeedback.FilePickerFailed)
-		return
-	}
-	if err := writePrivateAtomic(path, data); err != nil {
-		state.showFileSaveFailure(m.KeyExportTitle, err)
-		return
-	}
-	state.status = fmt.Sprintf(m.KeyExportedFmt, identity.Name)
+	state.saveFileContent(app.SaveFileOptions{Title: m.KeyExportTitle, SuggestedName: keyExportName(identity.Name)}, payload, func(name string, err error) {
+		clear(payload)
+		if err != nil {
+			state.showFileSaveFailure(m.KeyExportTitle, err)
+			return
+		}
+		if name == "" {
+			return
+		}
+		state.status = fmt.Sprintf(m.KeyExportedFmt, identity.Name)
+	})
 }
 
 // identityKeyData reads the private key a record names: from the vault for a

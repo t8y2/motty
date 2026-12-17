@@ -32,8 +32,8 @@ type Hub struct {
 }
 
 // Builtin is an X server inside the application. When set, sessions whose
-// DISPLAY was not chosen explicitly forward to it instead of to an X server
-// installed on the computer.
+// DISPLAY was not chosen explicitly forward to the computer's usual X server
+// when one is reachable, and fall back to this server otherwise.
 type Builtin interface {
 	// Display describes the virtual display for the forwarded session.
 	Display() Display
@@ -70,6 +70,12 @@ func (hub *Hub) Register(env Environ) (*Grant, error) {
 	builtin := hub.builtin
 	hub.mu.Unlock()
 	if builtin != nil && !env.ExplicitDisplay {
+		// A session without an explicit DISPLAY keeps using the X server the
+		// platform already has running (VcXsrv, XQuartz, Xorg); the built-in
+		// server only stands in when none is reachable.
+		if local, err := Resolve(env); err == nil && local.Display.Probe() == nil {
+			return hub.registerLocal(local)
+		}
 		grant, err := hub.registerLocal(Local{Display: builtin.Display()})
 		if err != nil {
 			return nil, err

@@ -597,6 +597,39 @@ func (state *State) ensureSFTPWorkspaceInitialized() *sftpWindow {
 	return w
 }
 
+// ensureSFTPWorkspaceOnEntry ensures the dual-pane workspace is initialized
+// and, whenever the user enters an empty workspace (first open or re-entry
+// after closing every sub-tab), automatically opens a Local tab in the left
+// pane without disturbing any existing tabs.
+func (state *State) ensureSFTPWorkspaceOnEntry(persist bool) *sftpWindow {
+	w := state.ensureSFTPWorkspaceInitialized()
+	if w.totalTabCount() == 0 {
+		w.openLocalTab(0, state.localSideStart(), false)
+		w.panes[1].mode = sftpPaneEmpty
+		w.activeSide = 0
+		state.chrome.geometry.valid = false
+		if persist {
+			state.save()
+		}
+	}
+	return w
+}
+
+// presentSFTPWorkspace displays the SFTP workspace in its detached window when
+// requested (falling back to the main window if opening the window fails), or
+// reveals and activates the pinned tab in the main window.
+func (state *State) presentSFTPWorkspace(useWindow bool) {
+	if useWindow && state.detachSFTPWorkspaceAt(nil) {
+		return
+	}
+	state.revealPinnedSFTPTab()
+	changed := state.activeSection != sectionSFTP
+	state.setActiveSection(sectionSFTP)
+	if w := state.sftpWorkspace; w != nil && !w.closed && changed && state.modal == modalNone {
+		w.activate()
+	}
+}
+
 // openPinnedSFTPTab activates the SFTP workspace, routing to its detached
 // window if already popped out or configured to open in a separate window.
 func (state *State) openPinnedSFTPTab() {
@@ -604,6 +637,7 @@ func (state *State) openPinnedSFTPTab() {
 		return
 	}
 	if state.sftpWorkspaceDetached() {
+		state.ensureSFTPWorkspaceOnEntry(true)
 		state.sftpWorkspace.detachedWindow.Show()
 		state.sftpWorkspace.detachedWindow.Invalidate()
 		return
@@ -623,8 +657,8 @@ func (state *State) openPinnedSFTPTabInMain() {
 	if !state.sftpManagersAvailable() {
 		return
 	}
+	w := state.ensureSFTPWorkspaceOnEntry(false)
 	state.revealPinnedSFTPTab()
-	w := state.ensureSFTPWorkspaceInitialized()
 	changed := state.activeSection != sectionSFTP
 	state.clearBroadcast()
 	state.setActiveSection(sectionSFTP)
@@ -644,9 +678,9 @@ func (state *State) openPinnedSFTPTabInMain() {
 
 // openSFTPFromCommandPalette opens the dual-pane SFTP workspace from the
 // command palette even when the top-bar File transfer tab is hidden by default.
-// When the workspace currently has no open sub-tabs, it seeds one from the
-// active connected SSH session (if any) or opens a local tab so the top-bar tab
-// becomes visible and remains closable once all sub-tabs are closed.
+// When the workspace currently has no open sub-tabs, it opens the active
+// connected SSH session alongside Local (if any) or starts with Local in the
+// left pane, honoring the configured module window behavior.
 func (state *State) openSFTPFromCommandPalette() {
 	if !state.sftpManagersAvailable() {
 		return
@@ -658,13 +692,6 @@ func (state *State) openSFTPFromCommandPalette() {
 			state.openSFTPWindow(session)
 			return
 		}
-	}
-	if !state.sftpPinnedTab && state.pinnedSFTPCount() == 0 {
-		w := state.ensureSFTPWorkspaceInitialized()
-		if w.totalTabCount() == 0 {
-			w.openLocalTab(0, state.localSideStart(), false)
-		}
-		state.chrome.geometry.valid = false
 	}
 	state.openPinnedSFTPTab()
 }

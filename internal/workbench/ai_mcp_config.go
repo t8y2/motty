@@ -3,6 +3,7 @@ package workbench
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 type aiMCPClient uint8
@@ -85,7 +86,7 @@ func aiMCPClientName(client aiMCPClient) string { return aiMCPClientNames[client
 
 // The endpoint is a local HTTP URL; the server generates a base64url token.
 // Both are shell-safe in the existing Claude Code command on Windows and Unix.
-func aiMCPConfig(client aiMCPClient, endpoint, token string) string {
+func aiMCPConfig(client aiMCPClient, endpoint, token string, entryOnly bool) string {
 	switch client {
 	case aiMCPClaude:
 		return fmt.Sprintf(aiMCPClientFormat, endpoint, token)
@@ -102,7 +103,6 @@ func aiMCPConfig(client aiMCPClient, endpoint, token string) string {
 		return fmt.Sprintf("- insert:\n    - id: mcp-motty\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: motty\n        transport: streamable-http\n        url: %s\n        headers:\n          Authorization: %s", url, auth)
 	}
 	server := map[string]any{"url": endpoint, "headers": map[string]string{"Authorization": "Bearer " + token}}
-	root := "mcpServers"
 	switch client {
 	case aiMCPZCode, aiMCPTrae, aiMCPVSCode, aiMCPQoder, aiMCPWorkBuddy:
 		server["type"] = "http"
@@ -110,7 +110,6 @@ func aiMCPConfig(client aiMCPClient, endpoint, token string) string {
 		delete(server, "url")
 		server["serverUrl"] = endpoint
 	case aiMCPOpenCode:
-		root = "mcp"
 		server["type"], server["enabled"], server["oauth"] = "remote", true, false
 	case aiMCPCherry:
 		delete(server, "url")
@@ -120,12 +119,38 @@ func aiMCPConfig(client aiMCPClient, endpoint, token string) string {
 		// reachable only from codemode scripts; direct exposure declares them.
 		server["exposure"], server["timeout"] = "direct", 900
 	}
-	if client == aiMCPVSCode {
-		root = "servers"
+	return client.serverJSON("motty", server, entryOnly)
+}
+
+// serverPath is the object that holds named servers in a client's JSON.
+// A command, TOML table or YAML list item is already a standalone addition.
+func (client aiMCPClient) serverPath() string {
+	switch client {
+	case aiMCPClaude, aiMCPCodeBuddy, aiMCPCodex, aiMCPDeepSeek:
+		return ""
+	case aiMCPVSCode:
+		return "servers"
+	case aiMCPOpenCode:
+		return "mcp"
+	case aiMCPZCode:
+		return "mcp.servers"
+	default:
+		return "mcpServers"
 	}
-	var config any = map[string]any{root: map[string]any{"motty": server}}
-	if client == aiMCPZCode {
-		config = map[string]any{"mcp": map[string]any{"servers": map[string]any{"motty": server}}}
+}
+
+func (client aiMCPClient) serverJSON(name string, server map[string]any, entryOnly bool) string {
+	path := strings.Split(client.serverPath(), ".")
+	if entryOnly {
+		// Keep the indentation from the preview. Only the user knows which
+		// side of this member needs a comma in the destination document.
+		indent := strings.Repeat("  ", len(path)+1)
+		value, _ := json.MarshalIndent(server, indent, "  ")
+		return fmt.Sprintf("%s%q: %s", indent, name, value)
+	}
+	config := map[string]any{name: server}
+	for i := len(path) - 1; i >= 0; i-- {
+		config = map[string]any{path[i]: config}
 	}
 	value, _ := json.MarshalIndent(config, "", "  ")
 	return string(value)

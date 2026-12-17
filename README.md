@@ -199,7 +199,9 @@ folder. If a regular Motty instance is already running, it opens the terminal
 in a new window. Add `--reuse-window` to open a tab in the most recently
 opened Motty window and bring it forward, for example
 `motty --reuse-window --dir "my project"`. With no running copy, this opens
-the first window as usual.
+the first window as usual. Add `--command "adb devices"` to type that line into
+the new shell once it is ready; the shell stays open afterwards, and the command
+replaces the shell's saved startup command for that terminal only.
 
 ## Features
 

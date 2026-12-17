@@ -87,6 +87,7 @@ var (
 	hitAISetClearHistory   = tree.ID(aiSettingsHits, "ai-set-clear-history")
 	hitAISetMCPEnabled     = tree.ID(aiSettingsHits, "ai-set-mcp-enabled")
 	hitAISetMCPPort        = tree.ID(aiSettingsHits, "ai-set-mcp-port")
+	hitAISetMCPCopyEntry   = tree.ID(aiSettingsHits, "ai-set-mcp-copy-entry")
 	hitAISetMCPCopy        = tree.ID(aiSettingsHits, "ai-set-mcp-copy")
 	hitAISetMCPCopyURL     = tree.ID(aiSettingsHits, "ai-set-mcp-copy-url")
 	hitAISetMCPCopyToken   = tree.ID(aiSettingsHits, "ai-set-mcp-copy-token")
@@ -644,8 +645,11 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 	case id == hitAISetMCPTransferClear:
 		state.aiPut(desktopTransferRootSetting, "")
 	case state.aiAgentClick(id):
-	case id == hitAISetMCPCopy:
-		state.aiCopyClientConfig()
+	case id == hitAISetMCPCopy || id == hitAISetMCPCopyEntry:
+		entry := id == hitAISetMCPCopyEntry
+		if !entry || cfg.mcpClient.serverPath() != "" {
+			state.aiCopyMCP(id, aiMCPConfig(cfg.mcpClient, state.aiMCPURL(), state.ai.mcpToken, entry))
+		}
 	case id == hitAISetMCPCopyURL:
 		state.aiCopyMCP(id, state.aiMCPURL())
 	case id == hitAISetMCPCopyToken:
@@ -1875,11 +1879,6 @@ func (state *State) aiMCPURL() string {
 		return ""
 	}
 	return "http://" + state.ai.mcpAddr + mcp.Path
-}
-
-// aiCopyClientConfig copies the selected client's configuration with the live token.
-func (state *State) aiCopyClientConfig() {
-	state.aiCopyMCP(hitAISetMCPCopy, aiMCPConfig(state.ai.cfg.mcpClient, state.aiMCPURL(), state.ai.mcpToken))
 }
 
 func (state *State) aiMCPReady() bool {

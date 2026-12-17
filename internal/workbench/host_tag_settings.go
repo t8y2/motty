@@ -188,6 +188,9 @@ func (state *State) renameHostTag(name, to string) string {
 		return ""
 	}
 	count := state.retagHosts(name, to)
+	if strings.EqualFold(state.hostSearchTag, name) {
+		state.hostSearchTag = to
+	}
 	// The suggestion now has another name: offering the old one beside it
 	// would bring back what was just renamed away.
 	key := state.builtinHostTagKey(name)

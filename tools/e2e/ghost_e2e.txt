@@ -5,17 +5,17 @@
 #   go build -tags vivahead -o /tmp/motty-head ./cmd/motty
 #   python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/ghost_e2e.txt
 #
-# Remember commands is turned on in Settings > Terminal (the toggle sits 19 px
-# below its label), a command is run once, and the start of it typed again must
+# Remember commands is turned on in Settings > Terminal > Completion &
+# automation, a command is run once, and the start of it typed again must
 # show the rest dim after the cursor; Right takes it, so the second Enter prints
 # the same output twice.
 
 click "设置"
 click "终端"
-scroll 800 600 0 3000
-scroll 800 600 0 -700
 settle 300
-click 1259 492
+click "补全与自动化"
+settle 300
+click "switch:记住命令"
 click "主机"
 click 462 68
 type tester@127.0.0.1:2222

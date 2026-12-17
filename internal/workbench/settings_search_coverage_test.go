@@ -33,10 +33,21 @@ func paintedSettingsAnchorsAt(state *State, width float32) map[settingsCategory]
 	for category := settingsCategory(0); category < settingsCategoryCount; category++ {
 		state.selectSettingsCategory(category)
 		names := map[string]bool{}
-		state.settings.anchors = names
-		var canvas gfx.Canvas
-		state.Paint(&canvas, gfx.Size{Width: width, Height: 20000})
-		state.settings.anchors = nil
+		// A category with sub-pages shows one at a time: each is painted, and
+		// the category holds what they paint together.
+		tabs := settingsTabsOf(category)
+		if len(tabs) == 0 {
+			tabs = []settingsTab{settingsTabNone}
+		}
+		for _, tab := range tabs {
+			if tab != settingsTabNone {
+				state.selectSettingsTab(tab)
+			}
+			state.settings.anchors = names
+			var canvas gfx.Canvas
+			state.Paint(&canvas, gfx.Size{Width: width, Height: 20000})
+			state.settings.anchors = nil
+		}
 		painted[category] = names
 	}
 	return painted
@@ -1104,7 +1115,9 @@ func TestSettingsSearchPreviewKeepsAGroupsRoomWhenItFollows(t *testing.T) {
 	state.setLanguage(i18n.English)
 	state.Click(hitSettings)
 	size := gfx.Size{Width: 1200, Height: 420}
-	group := state.messages.AISettings.BehaviourTitle
+	// The assistant behaviour group moved to a sub-page of its own; Models is
+	// a group past the first on the sub-page the models arrive on.
+	group := state.messages.AISettings.ModelsTitle
 	previewSettingsRow(t, state, group, size)
 	page := &state.settings.declared
 	first := page.locateBox.Rect().Y - page.scroll.Rect().Y

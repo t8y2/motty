@@ -165,6 +165,8 @@ PowerShell 里输入 `wsl`：只有 Motty 自己启动的 Shell 才能上报所�
 指定 Shell。省略目录或目录不存在时，沿用原有起始目录设置。已有普通权限的 Motty 实例时，终端会在新窗口打开。
 添加 `--reuse-window` 可在最近打开的 Motty 窗口中新建标签页，并将窗口带到前台，
 例如 `motty --reuse-window --dir "项目 A"`。首次启动时会照常打开窗口。
+添加 `--command "adb devices"` 会在 Shell 就绪后像用户输入一样执行这一行命令，
+执行完仍保留交互 Shell；该命令只对本终端生效，并替代 Shell 已保存的启动命令。
 
 | 操作 | macOS | Windows / Linux |
 | --- | --- | --- |

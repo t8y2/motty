@@ -873,6 +873,8 @@ type State struct {
 	visible              []int
 	visibleQuery         string
 	hostSearchType       hostConnectionType
+	hostSearchTag        string
+	hostTagChoices       []string
 	hostSearchGroups     hostSearchGroups
 	visibleHosts         int
 	status               string
@@ -1187,11 +1189,16 @@ type State struct {
 	settingsScroll, settingsContent float32
 	// settingsCategory is the category of settings shown.
 	settingsCategory settingsCategory
-	settings         settingsUI
-	toolbars         toolbarPreferences
-	toolbarEditor    toolbarSettingsUI
-	toolbarDock      toolbarDockUI
-	sftpColumnEditor sftpColumnSettingsUI
+	// settingsSubTabs is the sub-page this window shows in each category that
+	// has them; settingsSubTabsSaved is what the store holds, with the other
+	// windows' choices read back, and what a save writes.
+	settingsSubTabs      map[settingsCategory]settingsTab
+	settingsSubTabsSaved map[settingsCategory]settingsTab
+	settings             settingsUI
+	toolbars             toolbarPreferences
+	toolbarEditor        toolbarSettingsUI
+	toolbarDock          toolbarDockUI
+	sftpColumnEditor     sftpColumnSettingsUI
 
 	// contextRect is where the last paint put the side panel (empty when there
 	// was none), so wheel events can tell which view they are over. The panel is
@@ -1421,6 +1428,9 @@ type State struct {
 	// split from the directory of the pane it came from, taken by the session
 	// that opens in the new pane.
 	pendingDirectory string
+	// pendingLocalCommand is the command the next local terminal types once its
+	// shell is ready: set by a launch request, taken by the session that opens.
+	pendingLocalCommand string
 	// pendingContainerSudo is the sudo authorization the next command tab starts
 	// with: set by a container shell while the tools' switch holds one, taken by
 	// the session that opens. A tab clears it once its shell starts or fails.
@@ -3195,19 +3205,26 @@ func (state *State) clearSearch() {
 // otherwise, so painting an unchanged window stays free of work.
 func (state *State) syncVisible() {
 	query := state.search.String()
-	if query == state.visibleQuery && state.hostSearchType == state.hostSearchGroups.kind && len(state.hosts) == state.visibleHosts && state.visible != nil {
+	hostsChanged := state.visible == nil || len(state.hosts) != state.visibleHosts
+	if hostsChanged {
+		state.refreshHostTagChoices()
+	}
+	filterChanged := state.hostSearchType != state.hostSearchGroups.kind || !strings.EqualFold(state.hostSearchTag, state.hostSearchGroups.tag)
+	if !hostsChanged && !filterChanged && query == state.visibleQuery {
 		return
 	}
 	state.visibleQuery, state.visibleHosts = query, len(state.hosts)
-	if state.hostSearchType != state.hostSearchGroups.kind {
+	if filterChanged {
 		// As with a group filter, a batch action must not keep old targets.
 		state.hostSelections = state.hostSelections[:0]
+		state.hostsScroll = 0
+	}
+	if filterChanged || hostsChanged && state.hostSearchTag != "" {
 		if host, ok := state.selectedHost(); ok && !state.matchesSearchScope(host) {
 			state.selectedHostID = 0
 		}
-		state.hostsScroll = 0
 	}
-	state.hostSearchGroups.setQuery(query, state.hostSearchType)
+	state.hostSearchGroups.setQuery(query, state.hostSearchType, state.hostSearchTag)
 	state.visible = state.visible[:0]
 	if state.visible == nil {
 		state.visible = make([]int, 0, len(state.hosts))
@@ -3242,7 +3259,16 @@ func (state *State) typedQuery() string {
 // [user@]host[:port]. Text that is neither shows a warning and
 // connects nowhere.
 func (state *State) connectTyped() {
-	query := state.typedQuery()
+	state.connectQuery(state.typedQuery(), state.hostSearchType, state.matchesSearchScope, state.hostSearchTag)
+}
+
+// connectQuery connects to what a search box holds for a host list narrowed by
+// kind, scope and tag: a saved host named exactly by its label or address, or
+// else a target the text spells out (see parseConnection). Text that is neither
+// shows a warning and connects nowhere. The hosts page and the session manager
+// share it so their search boxes open a typed target the same way; tag is the
+// hosts page's exact tag filter, empty elsewhere.
+func (state *State) connectQuery(query string, kind hostConnectionType, scope func(Host) bool, tag string) {
 	if query == "" {
 		return
 	}
@@ -3250,7 +3276,7 @@ func (state *State) connectTyped() {
 	hiddenMatch := false
 	for _, host := range state.hosts {
 		if strings.EqualFold(host.Label, query) || strings.EqualFold(host.Address, query) {
-			if state.hostSearchType != connectionAll && !state.matchesSearchScope(host) {
+			if (kind != connectionAll && !scope(host)) || !matchesHostTag(host.Tags, tag) {
 				hiddenMatch = true
 				continue
 			}
@@ -3277,9 +3303,9 @@ func (state *State) connectTyped() {
 		state.showActionWarning(state.messages.Connect, state.messages.ActionFeedback.InvalidConnection)
 		return
 	}
-	if state.hostSearchType != connectionAll && !parsed.explicitProtocol {
+	if kind != connectionAll && !parsed.explicitProtocol {
 		parsed.quickConnect = false
-		if protocol, terminal, ok := state.hostSearchType.quickConnectTarget(); ok {
+		if protocol, terminal, ok := kind.quickConnectTarget(); ok {
 			parsed.protocol = protocol
 			parsed.terminal = terminal
 			parsed.explicitProtocol = true
@@ -3288,15 +3314,19 @@ func (state *State) connectTyped() {
 			}
 			parsed.quickConnect = true
 		}
-		state.connectParsedInScope(parsed, state.matchesSearchScope, false)
+		state.connectParsedInScope(parsed, scope, false)
 		return
 	}
 	parsed.quickConnect = true
+	if tag != "" {
+		state.connectParsedInScope(parsed, func(host Host) bool { return matchesHostTag(host.Tags, tag) }, false)
+		return
+	}
 	state.connectParsed(parsed)
 }
 
 func (state *State) matchesSearchScope(host Host) bool {
-	return state.hostSearchType.matches(host) && state.inHostFilter(host)
+	return state.hostSearchType.matches(host) && matchesHostTag(host.Tags, state.hostSearchTag) && state.inHostFilter(host)
 }
 
 // connectParsed opens a target that was typed or came from outside: the saved
@@ -3939,6 +3969,13 @@ func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
 		return state.noteExitKey(event)
 	}
 	defer state.afterEvent(&outcome)
+	// A form is dismissed by Escape. Viva's escape target reaches the page's
+	// pointer handler on native windows, but a browser build paints hits without
+	// consuming them there, so handle it here for every surface.
+	if state.modal == modalForm && event.Key == gfx.KeyEscape && !event.Release && !event.Repeat {
+		state.clickForm(hitFormClose)
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
 	// The resource monitor's process details are layered over the terminal page
 	// without a modal behind them: take the keys the dialog owns, and nothing
 	// else, so the shell underneath does not read them.
@@ -4514,6 +4551,8 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	state.pendingWorkspace, state.pendingPane = 0, 0
 	directory := state.pendingDirectory
 	state.pendingDirectory = ""
+	localCommand := state.pendingLocalCommand
+	state.pendingLocalCommand = ""
 	sudo, sudoPassword := state.pendingContainerSudo, state.pendingContainerSudoPassword
 	state.pendingContainerSudo, state.pendingContainerSudoPassword = false, ""
 	containerName, containerTools := state.pendingContainerName, state.pendingContainerTools
@@ -4541,6 +4580,7 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	}
 	session.setStartDirectory(directory)
 	session.splitFrom = splitFrom
+	session.localLaunchCommand = localCommand
 	if command != "" && sudo {
 		session.containerSudo, session.containerSudoPassword = true, sudoPassword
 	}

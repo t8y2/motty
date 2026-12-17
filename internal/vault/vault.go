@@ -183,17 +183,17 @@ func (vault *Vault) openAll() ([]plainRecord, error) {
 // that is not a vault is ErrCorrupt. Nothing is asked of the system's store yet.
 func Open(path string, keys Keystore) (*Vault, error) {
 	vault := &Vault{path: path, keys: keys, file: fileData{Version: fileVersion}}
-	info, err := os.Stat(path)
+	size, err := fileSize(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return vault, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if info.Size() > maxFileSize {
-		return nil, fmt.Errorf("%w: %d bytes", ErrCorrupt, info.Size())
+	if size > maxFileSize {
+		return nil, fmt.Errorf("%w: %d bytes", ErrCorrupt, size)
 	}
-	data, err := os.ReadFile(path)
+	data, err := readFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -780,33 +780,6 @@ func writeFile(path string, file fileData) error {
 		return fmt.Errorf("%w: %d bytes", ErrTooLarge, len(data))
 	}
 	return writeFileAtomic(path, data)
-}
-
-func writeFileAtomic(path string, data []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	file, err := os.CreateTemp(filepath.Dir(path), ".vault-*.tmp")
-	if err != nil {
-		return err
-	}
-	temporary := file.Name()
-	_, writeErr := file.Write(data)
-	syncErr := file.Sync()
-	closeErr := file.Close()
-	if err := errors.Join(writeErr, syncErr, closeErr); err != nil {
-		os.Remove(temporary)
-		return err
-	}
-	if err := os.Chmod(temporary, 0o600); err != nil {
-		os.Remove(temporary)
-		return err
-	}
-	if err := os.Rename(temporary, path); err != nil {
-		os.Remove(temporary)
-		return err
-	}
-	return nil
 }
 
 type plainRecord struct {

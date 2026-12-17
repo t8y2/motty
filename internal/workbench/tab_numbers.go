@@ -131,6 +131,13 @@ func (state *State) setTabNumberModifier(id gfx.ID) bool {
 	if state.shortcuts.chords.Chord(shortcutTabNumber) == chord {
 		return false
 	}
+	// The row claims every digit: one another action, a snippet or the
+	// global toggle holds leaves it where it was.
+	for digit := byte('1'); digit <= '9'; digit++ {
+		if state.tabNumberDigitTaken(keymap.Chord{Modifiers: modifiers, Char: digit}) {
+			return false
+		}
+	}
 	if _, bound := state.shortcuts.bind(shortcutTabNumber, chord); !bound {
 		return false
 	}
@@ -179,4 +186,16 @@ func (state *State) workspaceTabNumber(workspace layoutcore.WorkspaceID, visualT
 func tabNumberColor(foreground gfx.Color) gfx.Color {
 	foreground.Alpha *= .6
 	return foreground
+}
+
+// tabNumberDigitTaken says something other than the tab numbers runs on the
+// chord.
+func (state *State) tabNumberDigitTaken(chord keymap.Chord) bool {
+	if action := state.shortcuts.chords.Lookup(chord); action != shortcutNone && action != shortcutTabNumber {
+		return true
+	}
+	if state.snippetFor(chord, -1) >= 0 {
+		return true
+	}
+	return state.globalToggleShortcut.Valid() && chord == state.globalToggleShortcut
 }
