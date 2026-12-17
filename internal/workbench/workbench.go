@@ -147,6 +147,7 @@ var (
 	hitClipboardAlways         = tree.ID(shellHits, "clipboard-always")
 	hitShortcutReset           = tree.ID(shellHits, "shortcut-reset")
 	hitShortcutPriority        = tree.ID(settingsHits, "terminal-shortcut-priority")
+	hitShortcutCtrlWCloseTab   = tree.ID(settingsHits, "shortcut-ctrl-w-close-tab")
 	hitShortcutGlobalToggle    = tree.ID(settingsHits, "shortcut-global-toggle")
 	hitShortcutClearAll        = tree.ID(shellHits, "shortcut-clear-all")
 	hitShortcutCaptureDismiss  = tree.ID(shellHits, "shortcut-capture-dismiss")
@@ -1171,8 +1172,12 @@ type State struct {
 	terminalCopyOnSelect, terminalRightClickPaste bool
 	terminalCtrlVPasteOff                         bool
 	terminalShortcutPriority                      bool
-	terminalWordSeparators                        string
-	terminalWordEditor                            text.Editor
+	// terminalCtrlWCloseTab lets Close tab bound to Control+W close the tab
+	// while a terminal holds the keyboard, instead of Ctrl+W going to the shell
+	// as its word-delete key.
+	terminalCtrlWCloseTab  bool
+	terminalWordSeparators string
+	terminalWordEditor     text.Editor
 	// hiddenHostTags are the keys of the built-in tag suggestions deleted in
 	// Settings, and customHostTags the tags added there, which are suggested
 	// whether or not a host has them; see host_tag_settings.go.
@@ -2791,6 +2796,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case id == hitShortcutReset:
 		state.shortcuts = defaultShortcuts()
 		state.terminalShortcutPriority = false
+		state.terminalCtrlWCloseTab = false
 		state.desktopCommandCtrlOff = false
 		state.resetGlobalToggleShortcut()
 		state.dropSnippetChordsTaken()
@@ -2799,6 +2805,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.openGlobalShortcutCapture()
 	case id == hitShortcutPriority:
 		state.terminalShortcutPriority = !state.terminalShortcutPriority
+		state.save()
+	case id == hitShortcutCtrlWCloseTab:
+		state.terminalCtrlWCloseTab = !state.terminalCtrlWCloseTab
 		state.save()
 	case id == hitShortcutDesktopCtrl:
 		state.desktopCommandCtrlOff = !state.desktopCommandCtrlOff

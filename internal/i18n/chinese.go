@@ -765,6 +765,8 @@ var ChineseMessages = Messages{
 	ShortcutsReset:                            "恢复默认",
 	ShortcutsTerminalPriority:                 "将快捷键发送到当前聚焦的终端",
 	ShortcutsTerminalPriorityDescription:      "命令面板、应用锁和复制粘贴的快捷键仍然可用。",
+	ShortcutsCtrlWCloseTab:                    "终端中按 Ctrl+W 关闭标签页",
+	ShortcutsCtrlWCloseTabDescription:         "关闭时，Ctrl+W 发送给终端（在 Shell 中删除光标前的单词）。",
 	ShortcutsDesktopCommandCtrl:               "远程桌面里用 Mac 的快捷键",
 	ShortcutsDesktopCommandCtrlDesc:           "复制、剪切、粘贴、全选、撤销、重做、查找、保存、打开和新建在远程 Windows 里照常可用",
 	ShortcutsDesktopGroup:                     "远程桌面",

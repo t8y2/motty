@@ -3263,7 +3263,7 @@ func (state *State) shortcutBound(event gfx.KeyEvent) bool {
 		return false
 	}
 	action := state.workspaceShortcut(chord)
-	return action != shortcutNone && (action.globalInTerminal() || !state.terminalTakesShortcuts(event.Target))
+	return action != shortcutNone && (state.shortcutStaysInTerminal(action) || !state.terminalTakesShortcuts(event.Target))
 }
 
 func (state *State) copySelection(session *Session) gfx.EventResult {
