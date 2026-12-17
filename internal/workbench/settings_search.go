@@ -484,6 +484,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	// The section and its one row share the name; the row's entry finds both.
 	rowSearch(settingsConnection, m.HostTags.Group, "", state.messages.SettingsManage+" "+m.HostTags.Add)
+	rowSearch(settingsConnection, m.X11Server, m.X11ServerDescription, "X11 内置 外置 服务端 built-in external server")
 	rowSearch(settingsConnection, m.X11RemoteAccess, m.X11RemoteDescription, "X11 display TCP remote access WSL Docker VcXsrv X410 xauth 远程 显示 遠端")
 	if state.x11RemoteMode != x11RemoteOff {
 		row(settingsConnection, m.X11RemoteDisplay, "")

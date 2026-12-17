@@ -1570,6 +1570,7 @@ func (state *State) openShell(session *Session) {
 	t.integrated = config.IntegrateShell
 	if session.host.ForwardX11 && session.host.isSSH() && !session.host.bootTerminal() {
 		environ := x11fwd.CurrentEnviron()
+		environ.Server = state.x11Server
 		config.X11 = &environ
 		config.X11Builtin = state.x11Builtin()
 	}

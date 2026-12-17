@@ -39,6 +39,20 @@ const (
 
 var settingsX11RemoteAccessChoices = [...]x11RemoteAccessMode{x11RemoteOff, x11RemoteLocal, x11RemoteLAN}
 
+var settingsX11ServerChoices = [...]x11fwd.ServerMode{x11fwd.ServerAuto, x11fwd.ServerBuiltin, x11fwd.ServerExternal}
+
+func x11ServerModeFromString(value string) x11fwd.ServerMode { return x11fwd.ParseServerMode(value) }
+
+func (state *State) settingsX11ServerLabel(mode x11fwd.ServerMode) string {
+	switch mode {
+	case x11fwd.ServerBuiltin:
+		return state.messages.X11ServerBuiltin
+	case x11fwd.ServerExternal:
+		return state.messages.X11ServerExternal
+	}
+	return state.messages.X11ServerAuto
+}
+
 func x11RemoteAccessFromString(value string) x11RemoteAccessMode {
 	switch strings.TrimSpace(value) {
 	case "local":
@@ -616,6 +630,8 @@ func (state *State) commitX11DisplayEdit() {
 // sets the port, how local programs connect, and the devices already allowed.
 func (state *State) paintX11RemoteSettings(page *settingsPage) {
 	m := state.messages
+	settingsChoiceRow(page, m.X11Server, m.X11ServerDescription, &state.x11Server, settingsX11ServerChoices[:], state.settingsX11ServerLabel,
+		func() { state.save() }, nil)
 	description := ""
 	switch state.x11RemoteMode {
 	case x11RemoteLocal:

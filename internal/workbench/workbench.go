@@ -23,6 +23,7 @@ import (
 	"motty/internal/sshconn"
 	"motty/internal/systemproxy"
 	layoutcore "motty/internal/workspace"
+	"motty/internal/x11fwd"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
@@ -559,6 +560,7 @@ type State struct {
 	remoteWindow      *remoteToolsWindow  // set only on a native tool window's isolated presenter
 	x11               *x11Windows         // built-in X11 display server, created on first use
 	x11Mu             sync.Mutex          // guards the lazy creation of x11, which TCP clients also start
+	x11Server         x11fwd.ServerMode   // local X server for forwarded X11 sessions
 	x11RemoteMode     x11RemoteAccessMode // reach of the built-in X11 server's TCP port
 	x11Display        int                 // display number of that port: TCP 6000+x11Display
 	x11AllowedHosts   []string            // other computers the user allowed to connect
