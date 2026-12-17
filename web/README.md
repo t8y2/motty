@@ -63,6 +63,10 @@ docker run --rm -e MOTTY_RELAY_PASSWORD=change-me \
   -p 8090:8090 -v motty-web-data:/data motty-web:dev
 ```
 
+Release tags also publish multi-architecture images to
+`ghcr.io/t8y2/motty:<version>` and `ghcr.io/t8y2/motty:latest` from the
+release workflow; ordinary `main` pushes do not publish an image.
+
 Open `http://127.0.0.1:8090/`, sign in, and use the page. Everything the
 container saves lives in the `/data` volume (`config.db`, `known_hosts`,
 `rdp_certificates`, `vault.json`, `vault.key`, `history.db`,
