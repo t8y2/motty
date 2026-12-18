@@ -19,6 +19,7 @@ type hostPrivacyState struct {
 	maskName    bool
 	maskAddress bool
 	maskUser    bool
+	maskNotes   bool
 	menu        bool
 	button      gfx.Rect
 	blur        hostPrivacyBlurCache
@@ -53,6 +54,10 @@ func (privacy hostPrivacyState) userHidden() bool {
 	return privacy.enabled && privacy.maskUser
 }
 
+func (privacy hostPrivacyState) notesHidden() bool {
+	return privacy.enabled && privacy.maskNotes
+}
+
 func (state *State) hostPrivacySemanticLabel(host Host) string {
 	if state.hostPrivacy.nameHidden() {
 		return state.messages.Tools.HostPrivacyHiddenHost
@@ -85,6 +90,7 @@ func (state *State) declareHostPrivacyMenu(anchor ui.Box) {
 		toggle(menu.Item(m.HostPrivacyName), &privacy.maskName)
 		toggle(menu.Item(m.HostPrivacyAddress), &privacy.maskAddress)
 		toggle(menu.Item(m.HostPrivacyUser), &privacy.maskUser)
+		toggle(menu.Item(m.HostPrivacyNotes), &privacy.maskNotes)
 	})
 }
 

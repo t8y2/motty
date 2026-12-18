@@ -3385,7 +3385,11 @@ func (state *State) declareHostTreeRow(d *hostRowDrawer, rowWidth, left float32,
 			if notesWidth > 0 {
 				ui.Row().Width(w[hostColNotes]).Shrink(0).Items(ui.Center).Children(func() {
 					if note := hostNotesPreview(host.Notes); note != "" {
-						ui.Text(note).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(22).Width(notesWidth).Shrink(0).Ellipsis()
+						if state.hostPrivacy.notesHidden() {
+							d.notes = ui.Slot().Height(22).Width(notesWidth).Shrink(0)
+						} else {
+							ui.Text(note).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(22).Width(notesWidth).Shrink(0).Ellipsis()
+						}
 					}
 				})
 			}
@@ -3594,6 +3598,9 @@ func (state *State) paintHostTreeRowControls(canvas *gfx.Canvas, row gfx.Rect, h
 		}
 		if d.address.Valid() {
 			state.paintHostPrivacyTarget(canvas, d.address.Rect(), host, 22, gfx.TextStyle{Size: metrics.FontSizeS, Weight: gfx.WeightMedium, Color: state.pal.text})
+		}
+		if d.notes.Valid() {
+			state.paintHostPrivacyMask(canvas, d.notes.Rect(), hostNotesPreview(host.Notes), gfx.TextStyle{Size: metrics.FontSizeS, Color: state.pal.muted})
 		}
 	}
 	state.paintHostCatalogIcon(canvas, host, d.avatar.Rect(), background)

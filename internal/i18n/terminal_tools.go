@@ -1434,8 +1434,10 @@ type ToolsMessages struct {
 	HostPrivacyName                   string
 	HostPrivacyAddress                string
 	HostPrivacyUser                   string
+	HostPrivacyNotes                  string
 	HostPrivacyHiddenHost             string
 	HostFields                        string
+	HostFieldName                     string
 	HostFieldAddress                  string
 	HostFieldProtocol                 string
 	HostFieldTags                     string
