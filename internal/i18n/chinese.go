@@ -4029,7 +4029,7 @@ var chineseHistory = HistoryMessages{
 	ScopeHost:   "当前主机",
 	ScopeAll:    "所有主机",
 	UsedFmt:     "%d 次",
-	Hint:        "回车插入 · Shift+回车执行 · Delete 删除",
+	Hint:        "单击定位 · 双击执行 · 右键复制",
 	Empty:       "没有匹配的命令。",
 	EmptyNone:   "还没有记住任何命令。",
 	EmptyOff:    "命令历史已关闭。请在 设置 > 终端 中打开“记住命令”。",
@@ -4053,6 +4053,15 @@ var chineseHistory = HistoryMessages{
 	StatusNotConnected:    "终端未连接，请连接后重试。",
 	StatusRemovedFmt:      "已从历史中移除:%s",
 	StatusRemoveFailedFmt: "无法从历史中移除:%s",
+
+	Close:                "关闭",
+	Resize:               "调整命令历史面板宽度",
+	Copy:                 "复制",
+	CopyToTerminal:       "复制到终端",
+	Execute:              "执行",
+	StatusNoPosition:     "这条命令的执行位置已不可用。",
+	StatusSessionClosed:  "执行这条命令的会话已关闭。",
+	StatusScrollbackGone: "这条命令已不在终端的回滚缓冲区内。",
 }
 var chineseDesktop = DesktopMessages{
 	ProtocolVNC:               "VNC",

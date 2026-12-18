@@ -495,7 +495,10 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 	case hitTerminalMenuSearch:
 		state.searchSelection(session)
 	case hitTerminalMenuHistory:
-		state.openHistory(session)
+		state.showHistoryPanel()
+		if state.historyPanelVisible() {
+			state.pendingFocus = hitHistoryPanelSearch
+		}
 	case hitTerminalMenuSplitRight:
 		state.Click(hitPaneSplitHorizontal)
 	case hitTerminalMenuSplitDown:

@@ -4029,7 +4029,7 @@ var englishHistory = HistoryMessages{
 	ScopeHost:   "This host",
 	ScopeAll:    "All hosts",
 	UsedFmt:     "×%d",
-	Hint:        "Enter inserts · Shift+Enter runs · Delete removes",
+	Hint:        "Click to locate · Double-click to run · Right-click to copy",
 	Empty:       "No matching command.",
 	EmptyNone:   "No commands remembered yet.",
 	EmptyOff:    "Command history is off. Turn on Remember commands in Settings > Terminal.",
@@ -4053,6 +4053,15 @@ var englishHistory = HistoryMessages{
 	StatusNotConnected:    "The terminal is not connected. Connect it and try again.",
 	StatusRemovedFmt:      "Removed from the history: %s",
 	StatusRemoveFailedFmt: "Could not remove it from the history: %s",
+
+	Close:                "Close",
+	Resize:               "Resize the command history panel",
+	Copy:                 "Copy",
+	CopyToTerminal:       "Copy to terminal",
+	Execute:              "Run",
+	StatusNoPosition:     "The position where this command ran is no longer available.",
+	StatusSessionClosed:  "The session that ran this command is closed.",
+	StatusScrollbackGone: "This command is no longer in the terminal's scrollback.",
 }
 var englishDesktop = DesktopMessages{
 	ProtocolVNC:               "VNC",

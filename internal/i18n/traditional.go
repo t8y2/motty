@@ -4028,7 +4028,7 @@ var traditionalHistory = HistoryMessages{
 	ScopeHost:   "目前主機",
 	ScopeAll:    "所有主機",
 	UsedFmt:     "%d 次",
-	Hint:        "Enter插入 · Shift+按 Enter 執行 · Delete 刪除",
+	Hint:        "單擊定位 · 雙擊執行 · 右鍵複製",
 	Empty:       "沒有符合的指令。",
 	EmptyNone:   "還沒有記住任何指令。",
 	EmptyOff:    "指令歷史已關閉。請在 設定 > 終端機 中開啟「記住指令」。",
@@ -4052,6 +4052,15 @@ var traditionalHistory = HistoryMessages{
 	StatusNotConnected:    "終端機未連線，請連線後重試。",
 	StatusRemovedFmt:      "已從歷史中移除：%s",
 	StatusRemoveFailedFmt: "無法從歷史中移除：%s",
+
+	Close:                "關閉",
+	Resize:               "調整指令歷史面板寬度",
+	Copy:                 "複製",
+	CopyToTerminal:       "複製到終端機",
+	Execute:              "執行",
+	StatusNoPosition:     "這條指令的執行位置已不可用。",
+	StatusSessionClosed:  "執行這條指令的工作階段已關閉。",
+	StatusScrollbackGone: "這條指令已不在終端機的回滾緩衝區內。",
 }
 var traditionalDesktop = DesktopMessages{
 	ProtocolVNC:               "VNC",

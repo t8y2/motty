@@ -2276,10 +2276,6 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		if hit == hitSnippetSendInput && state.commandPalette.snippets {
 			return &state.snippetSend.input
 		}
-	case modalHistory:
-		if hit == hitHistorySearch {
-			return &state.history.search
-		}
 	case modalWorkspaceDraft:
 		if index, ok := hit.In(hitWorkspaceDraftPaneField); ok && index < len(state.workspaceDraft.order) {
 			key := state.workspaceDraft.order[index]
@@ -2642,9 +2638,6 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case modalCommandPalette:
 		state.clickCommandPalette(id)
 		return
-	case modalHistory:
-		state.clickHistory(id)
-		return
 	case modalShortcutCapture:
 		state.clickShortcutCapture(id)
 		return
@@ -2862,7 +2855,10 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case id == hitCommandPalette:
 		state.openCommandPalette()
 	case id == hitHistoryOpen:
-		state.openHistoryActive()
+		state.toggleHistoryPanel()
+		if state.historyPanelVisible() {
+			state.pendingFocus = hitHistoryPanelSearch
+		}
 	case id == hitSettingsHistoryToggle:
 		state.toggleHistory()
 	case id == hitSettingsCompletionHint:
@@ -3749,6 +3745,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 	if result, handled := state.hostsPanelPointer(event); handled {
 		return result
 	}
+	if result, handled := state.historyPanelPointer(event); handled {
+		return result
+	}
 	// A mouse toggle changes input routing; return typing to its source terminal.
 	// Leave the click unhandled so the runtime still activates the switch.
 	if event.Kind == gfx.PointerUp && (event.Target == hitWorkspaceHeaderBroadcast || event.Target == hitWorkspaceHeaderLayoutDismiss) &&
@@ -4383,9 +4382,6 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if result, handled := state.commandPaletteKey(event); handled {
-		return result
-	}
-	if result, handled := state.historyKey(event); handled {
 		return result
 	}
 	if result, handled := state.knownHostsKey(event); handled {

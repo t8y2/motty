@@ -446,6 +446,7 @@ type savedPanelDocks struct {
 	Notes     savedPanelDock `json:"notes,omitzero"`
 	Assistant savedPanelDock `json:"assistant,omitzero"`
 	Mux       savedPanelDock `json:"mux,omitzero"`
+	History   savedPanelDock `json:"history,omitzero"`
 }
 
 func (docks *savedPanelDocks) panel(panel sidePanel) *savedPanelDock {
@@ -460,6 +461,10 @@ func (docks *savedPanelDocks) panel(panel sidePanel) *savedPanelDock {
 		return &docks.Notes
 	case sidePanelAssistant:
 		return &docks.Assistant
+	case sidePanelMux:
+		return &docks.Mux
+	case sidePanelHistory:
+		return &docks.History
 	}
 	return &docks.Mux
 }
@@ -566,6 +571,7 @@ var dockDividerIDs = [sidePanelCount]gfx.ID{
 	sidePanelNotes:     hitNoteSidebarDivider,
 	sidePanelAssistant: hitAIDivider,
 	sidePanelMux:       hitMuxDivider,
+	sidePanelHistory:   hitHistoryPanelDivider,
 }
 
 // dockStackHits names the horizontal dividers between stacked panels.
@@ -671,6 +677,12 @@ func (state *State) setSidePanelWidth(panel sidePanel, width float32, room gfx.R
 			return -1
 		}
 		state.mux.width = width
+	case sidePanelHistory:
+		width = fit(historyPanelMinWidth, min(historyPanelMaxWidth, room.Width*historyPanelMaxShare))
+		if width == state.history.panel.width {
+			return -1
+		}
+		state.history.panel.width = width
 	case sidePanelNotes:
 		v := state.noteSidebars[state.deck.ActiveWorkspace()]
 		if v == nil {
@@ -1122,7 +1134,7 @@ func (state *State) panelOutermost(panel sidePanel, size gfx.Size) bool {
 
 // workspaceDockOrder is the order the panels of a workspace stand in from their
 // edge inward.
-var workspaceDockOrder = [...]sidePanel{sidePanelAssistant, sidePanelMonitor, sidePanelFiles, sidePanelNotes}
+var workspaceDockOrder = [...]sidePanel{sidePanelAssistant, sidePanelMonitor, sidePanelFiles, sidePanelNotes, sidePanelHistory}
 
 // paintPanelOuterEdge draws a docked panel's 1px boundary on the side where a
 // rail of the window frame stands. The frame takes the panel's own workspace
@@ -1183,6 +1195,13 @@ func (state *State) workspaceDockPlanWith(workspace layoutcore.WorkspaceID, size
 	// needs only the span the dock asks for.
 	fits := func(panel sidePanel, wide bool) bool {
 		return wide || state.panelEdge(panel) == components.DockBottom
+	}
+	if state.history.panel.open && !state.terminalOnly && fits(sidePanelHistory, bounds.Width >= historyPanelMinFrame) {
+		spec := state.dockSpec(sidePanelHistory, state.historyPanelWidth(bounds.Width), bounds)
+		if spec.Edge != components.DockBottom {
+			spec.Min = min(historyPanelMinWidth, spec.Extent)
+		}
+		level.add(sidePanelHistory, spec)
 	}
 	if assistant && !state.sidePanelDetached(sidePanelAssistant) && fits(sidePanelAssistant, size.Width >= aiDockAt) {
 		spec := state.dockSpec(sidePanelAssistant, state.aiPreferredWidth(size), bounds)

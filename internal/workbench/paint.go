@@ -1039,6 +1039,7 @@ func (state *State) declareShell() {
 			state.declareContextPanel()
 			state.declareHostsPanel()
 			state.declareMuxPanel()
+			state.declareHistoryPanel()
 			state.declareNoteSidebar()
 		} else if state.activeSFTPWindow() != nil {
 			// The file-manager tab is part of the page like the panes.
@@ -1068,7 +1069,6 @@ func (state *State) declareShell() {
 	// its list and its sort switch are page elements.
 	state.declareCommandPalette()
 	// The command-history picker is a dialog of the same page.
-	state.declareHistory()
 	// The workbench's modal dialogs are overlays of this same page.
 	state.declareAIDialogs()
 	state.declareCredentialDialog()

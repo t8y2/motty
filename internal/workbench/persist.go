@@ -346,6 +346,9 @@ type savedState struct {
 	HostsPanelDetailed bool             `json:"hosts_panel_detailed,omitempty"`
 	MuxPanelOpen       bool             `json:"mux_panel_open,omitempty"`
 	MuxPanelWidth      float32          `json:"mux_panel_width,omitempty"`
+	HistoryPanelOpen   bool             `json:"history_panel_open,omitempty"`
+	HistoryPanelWidth  float32          `json:"history_panel_width,omitempty"`
+	HistoryPanelAll    bool             `json:"history_panel_all,omitempty"`
 	MuxKind            uint8            `json:"mux_kind,omitempty"`
 	HiddenHostTags     []string         `json:"hidden_host_tags,omitempty"`
 	// SettingsTabs is the sub-page last chosen in each settings category that has them.
@@ -1059,6 +1062,7 @@ func (state *State) snapshot() savedState {
 	saved.PanelDocks = state.savedPanelDocks()
 	saved.ModuleWindows = state.savedModuleWindows()
 	saved.MuxPanelOpen, saved.MuxPanelWidth, saved.MuxKind = state.mux.open, state.mux.width, uint8(state.mux.kind)
+	saved.HistoryPanelOpen, saved.HistoryPanelWidth, saved.HistoryPanelAll = state.history.panel.open, state.history.panel.width, state.history.panel.all
 	saved.HiddenHostTags = state.hiddenHostTags
 	saved.SettingsTabs = state.savedSettingsTabs()
 	saved.CustomHostTags = state.customHostTags
@@ -1493,6 +1497,12 @@ func (state *State) restoreLocal(saved savedState) {
 	state.restorePanelDocks(saved.PanelDocks)
 	state.restoreModuleWindows(saved.ModuleWindows)
 	state.mux.open = saved.MuxPanelOpen
+	if saved.HistoryPanelWidth >= historyPanelMinWidth && saved.HistoryPanelWidth <= historyPanelMaxWidth {
+		state.history.panel.width = saved.HistoryPanelWidth
+	}
+	state.history.panel.open = saved.HistoryPanelOpen
+	state.history.panel.all = saved.HistoryPanelAll
+	state.history.panel.stale = true
 	if saved.MuxPanelWidth >= muxPanelMinWidth && saved.MuxPanelWidth <= muxPanelMaxWidth {
 		state.mux.width = saved.MuxPanelWidth
 	}

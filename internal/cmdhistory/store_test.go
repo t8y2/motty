@@ -1,6 +1,7 @@
 package cmdhistory
 
 import (
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -99,5 +100,88 @@ func TestClearLeavesNoTextInTheFile(t *testing.T) {
 	}
 	if info, _ := os.Stat(path); info.Mode().Perm()&0o077 != 0 && os.PathSeparator == '/' {
 		t.Fatalf("history file mode = %v", info.Mode())
+	}
+}
+
+func TestStoreKeepsExecutionOrderAndForgetsThemWithCommands(t *testing.T) {
+	store, _ := openStore(t)
+	base := time.Now()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(store.RecordExecution(Execution{ID: "one", Host: "a", Command: "ls", At: base}))
+	must(store.RecordExecution(Execution{ID: "two", Host: "b", Command: "pwd", At: base.Add(time.Second)}))
+	must(store.RecordExecution(Execution{ID: "three", Host: "a", Command: "ls", At: base.Add(2 * time.Second)}))
+
+	all, err := store.Executions("")
+	must(err)
+	if len(all) != 3 || all[0].ID != "three" || all[1].ID != "two" || all[2].ID != "one" {
+		t.Fatalf("all executions = %+v", all)
+	}
+	hostA, err := store.Executions("a")
+	must(err)
+	if len(hostA) != 2 || hostA[0].ID != "three" || hostA[1].ID != "one" {
+		t.Fatalf("host a executions = %+v", hostA)
+	}
+	entries, err := store.List("a")
+	must(err)
+	if len(entries) != 1 || entries[0].Command != "ls" || entries[0].Count != 2 {
+		t.Fatalf("commands after runs = %+v", entries)
+	}
+
+	must(store.Delete("a", "ls"))
+	if left, _ := store.Executions("a"); len(left) != 0 {
+		t.Fatalf("after deleting ls: %+v", left)
+	}
+	must(store.RecordExecution(Execution{ID: "four", Host: "b", Command: "pwd", At: base.Add(3 * time.Second)}))
+	must(store.ForgetHost("b"))
+	if left, _ := store.Executions(""); len(left) != 0 {
+		t.Fatalf("after forgetting b: %+v", left)
+	}
+	must(store.RecordExecution(Execution{ID: "five", Host: "c", Command: "date", At: base.Add(4 * time.Second)}))
+	must(store.Clear())
+	if left, _ := store.Executions(""); len(left) != 0 {
+		t.Fatalf("after clear: %+v", left)
+	}
+}
+
+func TestOpenBackfillsExecutionsFromCommands(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE commands (
+		id      INTEGER PRIMARY KEY AUTOINCREMENT,
+		host    TEXT NOT NULL,
+		command TEXT NOT NULL,
+		used    INTEGER NOT NULL,
+		count   INTEGER NOT NULL,
+		UNIQUE (host, command)
+	);
+	CREATE INDEX commands_used ON commands (host, used DESC);
+	INSERT INTO commands (host, command, used, count) VALUES ('a', 'ls -la', 1700000000000, 2);
+	PRAGMA user_version = 1`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	store, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	runs, err := store.Executions("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].Command != "ls -la" || runs[0].ID == "" || runs[0].At.UnixMilli() != 1700000000000 {
+		t.Fatalf("backfilled executions = %+v", runs)
+	}
+	entries, err := store.List("a")
+	if err != nil || len(entries) != 1 || entries[0].Command != "ls -la" || entries[0].Count != 2 {
+		t.Fatalf("commands after migration = %+v, err = %v", entries, err)
 	}
 }

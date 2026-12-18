@@ -331,8 +331,14 @@ func main() {
 				http.Error(w, "cannot read the command history", http.StatusInternalServerError)
 				return
 			}
+			executions, err := history.AllExecutions()
+			if err != nil {
+				log.Printf("history: read: %v", err)
+				http.Error(w, "cannot read the command history", http.StatusInternalServerError)
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(historyDocument{Hosts: all})
+			_ = json.NewEncoder(w).Encode(historyDocument{Hosts: all, Executions: executions})
 		case http.MethodPost:
 			body := http.MaxBytesReader(w, r.Body, 8<<20)
 			var document historyBatchDocument
@@ -345,7 +351,13 @@ func main() {
 					http.Error(w, "bad command history", http.StatusBadRequest)
 					return
 				}
-				if err := history.Record(record.Host, record.Command, record.Used); err != nil {
+				var err error
+				if record.ID != "" {
+					err = history.RecordExecution(cmdhistory.Execution{ID: record.ID, Host: record.Host, Command: record.Command, At: record.Used})
+				} else {
+					err = history.Record(record.Host, record.Command, record.Used)
+				}
+				if err != nil {
 					log.Printf("history: record: %v", err)
 					http.Error(w, "cannot save the command history", http.StatusInternalServerError)
 					return
@@ -443,7 +455,8 @@ type stateCommitDocument struct {
 
 // historyDocument is GET /history: every host's commands, newest first.
 type historyDocument struct {
-	Hosts map[string][]cmdhistory.Entry `json:"hosts"`
+	Hosts      map[string][]cmdhistory.Entry     `json:"hosts"`
+	Executions map[string][]cmdhistory.Execution `json:"executions,omitempty"`
 }
 
 // historyBatchDocument is POST /history: the commands typed since the last
@@ -453,6 +466,7 @@ type historyBatchDocument struct {
 }
 
 type historyRecord struct {
+	ID      string    `json:"id,omitempty"`
 	Host    string    `json:"host"`
 	Command string    `json:"command"`
 	Used    time.Time `json:"used"`
