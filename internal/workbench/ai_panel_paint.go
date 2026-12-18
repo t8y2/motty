@@ -394,6 +394,8 @@ func (state *State) aiBuild(canvas *gfx.Canvas, view *aiRowView, item *aiItem, w
 			view.detail = aiAttachmentNames(item.attachments)
 			view.height += aiAttachedLine
 		}
+	case aiCompacted:
+		view.height = max(24, aiSizes.smallLine)
 	case aiTargetChange:
 		view.detail = fmt.Sprintf(state.messages.AIPanel.TargetSwitchedFmt, item.text)
 		view.height = 30
@@ -942,8 +944,7 @@ func (state *State) aiEmptyTexts() (title, hint string, examples [aiExamples]str
 	return m.EmptyTitle, m.EmptyHint, [aiExamples]string{m.Example1, m.Example2, m.Example3}
 }
 
-// The history list: a title above rows of aiHistoryRow, two pixels of which are the
-// gap between neighbours.
+// The history list has a title above rows for saved conversations.
 const (
 	aiHistoryHeader = float32(34)
 	aiHistoryRow    = float32(46)
@@ -1400,6 +1401,19 @@ func (state *State) declareAIRow(root ui.Box, f aiRowFrame, index int, view *aiR
 						f.Text(view.detail).FontSize(aiSizes.small).Color(pal.muted).LineHeight(aiSizes.smallLine).Ellipsis().Shrink(1)
 					})
 				}
+			})
+		})
+	case aiCompacted:
+		root.Children(func() {
+			line := f.Row().Height(view.height).Fill().Gap(8).Items(ui.Center)
+			if index < aiMaxRowHits {
+				line.HitWith(hitAICompactions.At(index), item.text, gfx.HitOptions{Role: gfx.RoleGroup, Hint: item.compactHint, SkipTab: true})
+			}
+			line.Children(func() {
+				f.Column().Grow(1).Height(1).Background(pal.line)
+				f.Icon(lucideIcons[iconChevronsCollapse]).Size(14, 14).Color(pal.muted).Shrink(0)
+				f.Text(item.text).FontSize(aiSizes.small).Color(pal.muted).LineHeight(aiSizes.smallLine).MaxWidth(max(view.width-56, 0)).Ellipsis()
+				f.Column().Grow(1).Height(1).Background(pal.line)
 			})
 		})
 	case aiTargetChange:

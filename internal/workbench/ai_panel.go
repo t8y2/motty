@@ -34,6 +34,10 @@ var (
 	hitAIHistory                  = tree.ID(aiPanelHits, "ai-history")
 	hitAIMode                     = tree.ID(aiPanelHits, "ai-mode")
 	hitAISetup                    = tree.ID(aiPanelHits, "ai-setup")
+	hitAIUsage                    = tree.ID(aiPanelHits, "ai-usage")
+	hitAIUsageClose               = tree.ID(aiPanelHits, "ai-usage-close")
+	hitAICompactions              = tree.Sub(aiPanelHits, tree.Name("ai-compactions"))
+	hitAICommands                 = tree.Sub(aiPanelHits, tree.Name("ai-commands"))
 	hitAISend                     = tree.ID(aiPanelHits, "ai-send")
 	hitAIInput                    = tree.ID(aiPanelHits, "ai-input")
 	hitAIConfirm                  = tree.ID(aiPanelHits, "ai-confirm")
@@ -653,6 +657,7 @@ func (state *State) setAIPanelOpen(open bool) {
 		// The model line reads what the database holds, so open it now rather
 		// than during a paint.
 		_, _ = state.aiStore()
+		state.refreshAICatalog()
 	}
 	ai.open = open
 	if willDetach {
@@ -857,8 +862,20 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		panel.modelMenu = false
 		panel.autoMenu = false
 		panel.reasoningMenu = !panel.reasoningMenu
+	case id == hitAIUsage:
+		state.updateAIMeter()
+		ai.meter.show()
+	case id == hitAIUsageClose:
+		ai.meter.open = false
+	case id.Scope() == hitAICommands:
+		for i, name := range ai.commands() {
+			if id == hitAICommands.At(i) {
+				state.runCommand(name)
+				break
+			}
+		}
 	case id == hitAISend:
-		if ai.run != nil {
+		if ai.run != nil || ai.meter.job != nil {
 			state.aiStop()
 		} else {
 			state.aiPanelSend()
@@ -1000,6 +1017,9 @@ func (state *State) aiCopyAnswer() {
 // Only the user's own send does this: a queued interjection or a retry the
 // assistant sends always continues its conversation.
 func (state *State) aiPanelSend() {
+	if state.commandKey(gfx.KeyEnter) {
+		return
+	}
 	ai := &state.ai
 	if !ai.panel.history {
 		state.aiSend()
@@ -1225,6 +1245,17 @@ func (state *State) aiPanelPointerGesture(event gfx.PointerEvent) (gfx.EventResu
 		// Called by the page for a press while a chip menu is open: the menu owns
 		// the window and the press goes nowhere.
 		return gfx.EventResult{Handled: true}, true
+	}
+	if event.Kind == gfx.PointerMove {
+		if index, ok := event.Target.In(hitAICommands); ok && index < len(state.ai.commands()) {
+			meter := &state.ai.meter
+			changed := meter.selected != index
+			meter.selected = index
+			meter.navigated = true
+			if changed {
+				return gfx.EventResult{Handled: true, Repaint: true}, true
+			}
+		}
 	}
 	primary := event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone
 	if event.Kind == gfx.PointerDown && primary {
@@ -1542,6 +1573,9 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 		if _, composing := ai.input.Composition(); composing {
 			return gfx.EventResult{}, false
 		}
+	}
+	if event.Target == hitAIInput && event.Key != gfx.KeyEnter && !event.Repeat && state.commandKey(event.Key) {
+		return handled, true
 	}
 	if state.aiMentionKey(event) {
 		return gfx.EventResult{Handled: true, Repaint: true, Focus: hitAIInput}, true

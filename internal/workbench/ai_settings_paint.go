@@ -1250,13 +1250,28 @@ func (state *State) declareAIReasoning() {
 		bodyHeight += presetHeight + 10
 	}
 	const width float32 = 520
-	description := fmt.Sprintf("%s (%s)", m.ModelReasoningDesc, cfg.reasoningModelName)
+	description := cfg.reasoningModelName + " · " + m.ModelReasoningDesc
 	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.ModelReasoningTitle, Description: description, Width: width,
 		Layer: dialogLayer, Scope: dialogScope,
 		CloseID: hitAISetFormClose,
 	})
-	dialog.Body(func() { state.declareAIReasoningBody(bodyHeight) })
+	dialog.Body(func() {
+		ui.Column().FillWidth().Gap(8).Children(func() {
+			p, _ := state.aiProviderByID(cfg.reasoningProviderID)
+			if !store.IsCLIKind(p.Kind) {
+				ui.Choice(&cfg.limits.tab, []int{0, 1, 2}, func(i int) string { return strings.Split(m.ContextTabs, "|")[i] }).FillWidth()
+			}
+			if cfg.limits.tab == 0 {
+				state.declareAIReasoningBody(bodyHeight)
+			} else {
+				state.declareLimits()
+			}
+			if cfg.limits.invalid {
+				ui.Text(m.ContextInvalid).Color(state.pal.danger)
+			}
+		})
+	})
 	dialog.Footer(func() {
 		if ui.Button(state.messages.Cancel).Secondary().Shrink(0).Clicked() {
 			ui.After(func() { state.aiDialogClick(hitAISetReasoningCancel) })

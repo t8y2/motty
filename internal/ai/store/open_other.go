@@ -74,7 +74,7 @@ func checkHeader(path string) error {
 	if n < len(hdr) || !bytes.HasPrefix(hdr, []byte(sqliteMagic)) {
 		return ErrCorrupt
 	}
-	if v := binary.BigEndian.Uint32(hdr[60:64]); v > schemaVersion {
+	if v := binary.BigEndian.Uint32(hdr[60:64]); v > legacyFeatureSchemaVersion {
 		return ErrTooNew
 	}
 	return nil

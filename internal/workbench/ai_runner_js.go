@@ -13,8 +13,10 @@ import (
 	"time"
 
 	"motty/internal/ai/agent"
+	"motty/internal/ai/gate"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/store"
+	"motty/internal/ai/tools"
 )
 
 // aiRunAgent hands the assistant's agent loop to the relay over /ai/run. The
@@ -43,6 +45,7 @@ func (state *State) aiRunAgent(ctx context.Context, config agent.Config, history
 	}
 
 	var sendMu sync.Mutex
+	var callbackMu sync.Mutex
 	open := true
 	send := func(message agent.RemoteClientMessage) error {
 		sendMu.Lock()
@@ -61,6 +64,8 @@ func (state *State) aiRunAgent(ctx context.Context, config agent.Config, history
 	var onOpen, onMessage, onClose, onError js.Func
 	onOpen = js.FuncOf(func(js.Value, []js.Value) any {
 		start := agent.RemoteStart{
+			Limits: config.Limits, Projection: config.Projection, Checkpoint: config.Checkpoint,
+			AutoPrune: config.AutoPrune, AutoCompact: config.AutoCompact, Tools: config.Tools,
 			Provider: agent.RemoteProvider{
 				ID: provider.ID, Kind: provider.Kind, BaseURL: provider.BaseURL,
 				ModelsURL: provider.ModelsURL, APIKey: provider.APIKey,
@@ -97,6 +102,45 @@ func (state *State) aiRunAgent(ctx context.Context, config agent.Config, history
 			if message.Event != nil {
 				emit(*message.Event)
 			}
+		case "request":
+			if config.OnRequest != nil && message.Snapshot != nil && message.Usage != nil {
+				config.OnRequest(*message.Snapshot, *message.Usage)
+			}
+		case "compact_usage":
+			if config.OnCompactUsage != nil && message.Usage != nil {
+				config.OnCompactUsage(*message.Usage)
+			}
+		case "compacting":
+			if config.OnCompacting != nil {
+				config.OnCompacting(message.Active)
+			}
+		case "before_compact", "checkpoint":
+			go func(message agent.RemoteServerMessage) {
+				callbackMu.Lock()
+				if ctx.Err() != nil {
+					callbackMu.Unlock()
+					return
+				}
+				var err error
+				switch message.Type {
+				case "before_compact":
+					if config.BeforeCompact != nil {
+						err = config.BeforeCompact(message.Count)
+					}
+				case "checkpoint":
+					if message.Checkpoint == nil {
+						err = errors.New("the relay returned no checkpoint")
+					} else if config.OnCheckpoint != nil {
+						err = config.OnCheckpoint(*message.Checkpoint)
+					}
+				}
+				callbackMu.Unlock()
+				reply := agent.RemoteClientMessage{Type: "callback_result", ID: message.ID}
+				if err != nil {
+					reply.Error = err.Error()
+				}
+				_ = send(reply)
+			}(message)
 		case "tool":
 			go func(id int64, name, raw string) {
 				timeout := config.StepTimeout
@@ -105,7 +149,12 @@ func (state *State) aiRunAgent(ctx context.Context, config agent.Config, history
 				}
 				toolCtx, cancel := context.WithTimeout(ctx, timeout)
 				defer cancel()
-				result := config.Gate.Run(toolCtx, name, []byte(raw))
+				g := config.Gate
+				if g.Outputs != nil && config.SessionID != "" && (name == tools.NameTerminalExec || name == tools.NameToolOutputRead) {
+					g.SanitizeOutput = agent.Redact
+					toolCtx = gate.WithOutputOwner(toolCtx, config.SessionID)
+				}
+				result := g.Run(toolCtx, name, []byte(raw))
 				if ctx.Err() != nil {
 					return
 				}

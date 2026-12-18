@@ -84,6 +84,7 @@ type Message struct {
 	Images     []Image `json:"-"`
 	ToolCalls  []ToolCall
 	ToolCallID string
+	ToolFailed bool `json:"-"`
 	// Thinking is the reasoning blocks of an assistant turn that Anthropic
 	// requires back, unchanged, while the turn continues through tool calls.
 	// It is kept for the run in progress only, so it stays out of the JSON form.
@@ -497,4 +498,17 @@ func StopsAtLimit(reason string) bool {
 		return true
 	}
 	return false
+}
+
+// ProviderError retains a streaming provider's machine-readable failure code.
+type ProviderError struct{ Code, Message string }
+
+func (e *ProviderError) Error() string { return "llm: provider error: " + e.Message }
+func providerError(raw json.RawMessage) *ProviderError {
+	var fields struct{ Code, Type string }
+	_ = json.Unmarshal(raw, &fields)
+	if fields.Code == "" {
+		fields.Code = fields.Type
+	}
+	return &ProviderError{Code: fields.Code, Message: errorMessage(raw)}
 }

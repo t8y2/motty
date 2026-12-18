@@ -972,3 +972,33 @@ func TestRunContinuesWhenProviderLeaksXMLToolCallMidTask(t *testing.T) {
 		}
 	})
 }
+
+func TestInAppOutputPaging(t *testing.T) {
+	b := &fakeBackend{out: "token=sensitive\n" + strings.Repeat("x", 40000)}
+	cfg := newCfg(&fakeProvider{}, b, true)
+	cfg.SessionID = "conversation"
+	cfg.Gate.Target = &gate.SessionInfo{ID: "1"}
+	cfg.Gate.Outputs = &gate.OutputStore{}
+	cfg.StepTimeout = time.Second
+	offered := map[string]bool{tools.NameTerminalExec: true, tools.NameToolOutputRead: true}
+	result := runTool(t.Context(), cfg, offered, llm.ToolCall{Name: tools.NameTerminalExec, Arguments: lsArgs})
+	_, tail, ok := strings.Cut(result.Text, "output_id: ")
+	if !ok {
+		t.Fatal("no output reference")
+	}
+	id, _, _ := strings.Cut(tail, ";")
+	read := llm.ToolCall{Name: tools.NameToolOutputRead, Arguments: `{"output_id":"` + id + `","offset":0,"max_bytes":100}`}
+	page := runTool(t.Context(), cfg, offered, read)
+	if page.IsError || strings.Contains(page.Text, "sensitive") || !strings.Contains(page.Text, "***") || len(b.execs) != 1 {
+		t.Fatal(page.Text)
+	}
+	cfg.Gate.Target = &gate.SessionInfo{ID: "other"}
+	if !runTool(t.Context(), cfg, offered, read).IsError {
+		t.Fatal("cross-target output")
+	}
+	cfg.Gate.Target = &gate.SessionInfo{ID: "1"}
+	cfg.SessionID = "other"
+	if !runTool(t.Context(), cfg, offered, read).IsError {
+		t.Fatal("cross-conversation output")
+	}
+}
