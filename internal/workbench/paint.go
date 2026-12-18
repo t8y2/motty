@@ -4004,6 +4004,10 @@ func (state *State) declareDialogs() {
 		state.declareRuleManager()
 	case modalNewForward:
 		state.declareForwardDialog()
+	case modalForwardDelete:
+		state.declareForwardDeleteDialog()
+	case modalForwardBatchSettings:
+		state.declareForwardBatchDialog()
 	case modalNewProxy:
 		state.declareProxyDialog()
 	case modalProxyBatchAssociate:

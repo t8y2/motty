@@ -27,10 +27,9 @@
 # every rule in the picture names the host whose service it actually reaches.
 # The picker's rows are clicked by identity because their order is the catalog's.
 #
-# The dialog's fields are clicked at their centres. The proxy kinds keep the
-# dialog's height, so the field rows stay where the local form has them; the
-# remote kind is shorter and moves every row, which is why a rule's mode is
-# chosen before its fields are filled.
+# The dialog's fields are clicked by identity, and a rule's kind by its name: the
+# port rows grow and shrink with the rule, and the remote form is shorter than the
+# local one, so no row keeps one place on screen across the kinds.
 #
 # Nothing is started: a started rule would bind these loopback ports on the
 # machine taking the picture.
@@ -53,18 +52,18 @@ click "Port Forwarding"
 settle 900
 click "New Forward"
 settle 800
-click 780 445
+click "combobox:SSH host"
 settle 400
-click id:forwards/forward-host-item/#2
+click "option:db-primary"
 settle 400
-click 780 387
+click id:forwards/forward-dialog-label
 type postgres
-click 588 561
+click id:forwards/forward-port-local/#0
 key cmd+a
 type 15432
-click 780 561
+click id:forwards/forward-port-destination/#0
 type 10.0.2.21
-click 971 561
+click id:forwards/forward-port-destination-port/#0
 key cmd+a
 type 5432
 settle 300
@@ -72,18 +71,18 @@ click "Add Forward"
 settle 900
 click "New Forward"
 settle 800
-click 780 445
+click "combobox:SSH host"
 settle 400
-click id:forwards/forward-host-item/#2
+click "option:db-primary"
 settle 400
-click 780 387
+click id:forwards/forward-dialog-label
 type mysql
-click 588 561
+click id:forwards/forward-port-local/#0
 key cmd+a
 type 13306
-click 780 561
+click id:forwards/forward-port-destination/#0
 type 10.0.2.21
-click 971 561
+click id:forwards/forward-port-destination-port/#0
 key cmd+a
 type 3306
 settle 300
@@ -91,18 +90,18 @@ click "Add Forward"
 settle 900
 click "New Forward"
 settle 800
-click 780 445
+click "combobox:SSH host"
 settle 400
-click id:forwards/forward-host-item/#3
+click "option:cache-01"
 settle 400
-click 780 387
+click id:forwards/forward-dialog-label
 type redis
-click 588 561
+click id:forwards/forward-port-local/#0
 key cmd+a
 type 16379
-click 780 561
+click id:forwards/forward-port-destination/#0
 type 10.0.2.31
-click 971 561
+click id:forwards/forward-port-destination-port/#0
 key cmd+a
 type 6379
 settle 300
@@ -110,18 +109,18 @@ click "Add Forward"
 settle 900
 click "New Forward"
 settle 800
-click 780 445
+click "combobox:SSH host"
 settle 400
-click id:forwards/forward-host-item/#3
+click "option:cache-01"
 settle 400
-click 780 387
+click id:forwards/forward-dialog-label
 type minio
-click 588 561
+click id:forwards/forward-port-local/#0
 key cmd+a
 type 19000
-click 780 561
+click id:forwards/forward-port-destination/#0
 type 10.0.2.31
-click 971 561
+click id:forwards/forward-port-destination-port/#0
 key cmd+a
 type 9000
 settle 300
@@ -129,18 +128,18 @@ click "Add Forward"
 settle 900
 click "New Forward"
 settle 800
-click 780 445
+click "combobox:SSH host"
 settle 400
-click id:forwards/forward-host-item/#0
+click "option:web-01"
 settle 400
-click 780 387
+click id:forwards/forward-dialog-label
 type web
-click 588 561
+click id:forwards/forward-port-local/#0
 key cmd+a
 type 8081
-click 780 561
+click id:forwards/forward-port-destination/#0
 type 10.0.1.11
-click 971 561
+click id:forwards/forward-port-destination-port/#0
 key cmd+a
 type 80
 settle 300
@@ -148,18 +147,18 @@ click "Add Forward"
 settle 900
 click "New Forward"
 settle 800
-click 780 445
+click "combobox:SSH host"
 settle 400
-click id:forwards/forward-host-item/#1
+click "option:web-02"
 settle 400
-click 780 387
+click id:forwards/forward-dialog-label
 type mail
-click 588 561
+click id:forwards/forward-port-local/#0
 key cmd+a
 type 12525
-click 780 561
+click id:forwards/forward-port-destination/#0
 type 10.0.1.12
-click 971 561
+click id:forwards/forward-port-destination-port/#0
 key cmd+a
 type 25
 settle 300
@@ -167,18 +166,18 @@ click "Add Forward"
 settle 900
 click "New Forward"
 settle 800
-click 780 445
+click "combobox:SSH host"
 settle 400
-click id:forwards/forward-host-item/#1
+click "option:web-02"
 settle 400
-click 780 387
+click id:forwards/forward-dialog-label
 type metrics
-click 588 561
+click id:forwards/forward-port-local/#0
 key cmd+a
 type 19100
-click 780 561
+click id:forwards/forward-port-destination/#0
 type 10.0.1.12
-click 971 561
+click id:forwards/forward-port-destination-port/#0
 key cmd+a
 type 9100
 settle 300
@@ -186,18 +185,18 @@ click "Add Forward"
 settle 900
 click "New Forward"
 settle 800
-click 780 445
+click "combobox:SSH host"
 settle 400
-click id:forwards/forward-host-item/#5
+click "option:edge-proxy"
 settle 400
-click 780 387
+click id:forwards/forward-dialog-label
 type grafana
-click 588 561
+click id:forwards/forward-port-local/#0
 key cmd+a
 type 13000
-click 780 561
+click id:forwards/forward-port-destination/#0
 type 10.0.0.5
-click 971 561
+click id:forwards/forward-port-destination-port/#0
 key cmd+a
 type 3000
 settle 300
@@ -205,18 +204,18 @@ click "Add Forward"
 settle 900
 click "New Forward"
 settle 800
-click 780 445
+click "combobox:SSH host"
 settle 400
-click id:forwards/forward-host-item/#5
+click "option:edge-proxy"
 settle 400
-click 780 387
+click id:forwards/forward-dialog-label
 type kibana
-click 588 561
+click id:forwards/forward-port-local/#0
 key cmd+a
 type 15601
-click 780 561
+click id:forwards/forward-port-destination/#0
 type 10.0.0.5
-click 971 561
+click id:forwards/forward-port-destination-port/#0
 key cmd+a
 type 5601
 settle 300
@@ -224,18 +223,18 @@ click "Add Forward"
 settle 900
 click "New Forward"
 settle 800
-click 780 445
+click "combobox:SSH host"
 settle 400
-click id:forwards/forward-host-item/#4
+click "option:build-runner"
 settle 400
-click 780 387
+click id:forwards/forward-dialog-label
 type registry
-click 588 561
+click id:forwards/forward-port-local/#0
 key cmd+a
 type 15000
-click 780 561
+click id:forwards/forward-port-destination/#0
 type 10.0.3.41
-click 971 561
+click id:forwards/forward-port-destination-port/#0
 key cmd+a
 type 5000
 settle 300
@@ -243,18 +242,18 @@ click "Add Forward"
 settle 900
 click "New Forward"
 settle 800
-click 780 445
+click "combobox:SSH host"
 settle 400
-click id:forwards/forward-host-item/#4
+click "option:build-runner"
 settle 400
-click 780 387
+click id:forwards/forward-dialog-label
 type jenkins
-click 588 561
+click id:forwards/forward-port-local/#0
 key cmd+a
 type 18080
-click 780 561
+click id:forwards/forward-port-destination/#0
 type 10.0.3.41
-click 971 561
+click id:forwards/forward-port-destination-port/#0
 key cmd+a
 type 8080
 settle 300
@@ -262,18 +261,18 @@ click "Add Forward"
 settle 900
 click "New Forward"
 settle 800
-click 780 445
+click "combobox:SSH host"
 settle 400
-click id:forwards/forward-host-item/#4
+click "option:build-runner"
 settle 400
-click 780 387
+click id:forwards/forward-dialog-label
 type loki
-click 588 561
+click id:forwards/forward-port-local/#0
 key cmd+a
 type 13100
-click 780 561
+click id:forwards/forward-port-destination/#0
 type 10.0.3.41
-click 971 561
+click id:forwards/forward-port-destination-port/#0
 key cmd+a
 type 3100
 settle 300
@@ -281,15 +280,15 @@ click "Add Forward"
 settle 900
 click "New Forward"
 settle 800
-click 780 445
+click "combobox:SSH host"
 settle 400
-click id:forwards/forward-host-item/#5
+click "option:edge-proxy"
 settle 400
-click 843 503
+click "SOCKS5"
 settle 400
-click 780 387
+click id:forwards/forward-dialog-label
 type browser
-click 588 561
+click id:forwards/forward-port-local/#0
 key cmd+a
 type 1080
 settle 300
@@ -297,15 +296,15 @@ click "Add Forward"
 settle 900
 click "New Forward"
 settle 800
-click 780 445
+click "combobox:SSH host"
 settle 400
-click id:forwards/forward-host-item/#5
+click "option:edge-proxy"
 settle 400
-click 969 503
+click "HTTP CONNECT"
 settle 400
-click 780 387
+click id:forwards/forward-dialog-label
 type https-proxy
-click 588 561
+click id:forwards/forward-port-local/#0
 key cmd+a
 type 8888
 settle 300
@@ -313,18 +312,18 @@ click "Add Forward"
 settle 900
 click "New Forward"
 settle 800
-click 780 445
+click "combobox:SSH host"
 settle 400
-click id:forwards/forward-host-item/#6
+click "option:staging-web"
 settle 400
-click 780 387
+click id:forwards/forward-dialog-label
 type docs
-click 588 561
+click id:forwards/forward-port-local/#0
 key cmd+a
 type 14000
-click 780 561
+click id:forwards/forward-port-destination/#0
 type 127.0.0.1
-click 971 561
+click id:forwards/forward-port-destination-port/#0
 key cmd+a
 type 8080
 settle 300
@@ -332,18 +331,18 @@ click "Add Forward"
 settle 900
 click "New Forward"
 settle 800
-click 780 445
+click "combobox:SSH host"
 settle 400
-click id:forwards/forward-host-item/#6
+click "option:staging-web"
 settle 400
-click 780 387
+click id:forwards/forward-dialog-label
 type api
-click 588 561
+click id:forwards/forward-port-local/#0
 key cmd+a
 type 18000
-click 780 561
+click id:forwards/forward-port-destination/#0
 type 127.0.0.1
-click 971 561
+click id:forwards/forward-port-destination-port/#0
 key cmd+a
 type 8081
 settle 300

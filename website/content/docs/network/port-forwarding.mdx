@@ -14,6 +14,77 @@ Local, remote, SOCKS5 and HTTP CONNECT rules are:
 
 A tunnel stops with the SSH tab that owns it.
 
+## Which side is which
+
+Each type travels one way. The help icon beside **Forward type** draws it:
+
+- **Local**: the listener is on this computer, and the destination is an address
+  the server reaches; the connection goes over SSH to it.
+- **Remote**: the listener is on the server, and the destination is an address
+  this computer reaches; the connection comes back over SSH.
+- **SOCKS5** and **HTTP CONNECT**: the listener is a proxy on this computer, and
+  each client names its own destination, so there is no destination field.
+
+The dialog names the fields after the side they belong to, so a remote rule says
+**Listen address on the server** and **Port on the server**, and its destination
+placeholder says the address must be reachable from this computer.
+
+## Several ports in one rule
+
+One rule can open several listeners on the same host. The dialog lists a row per
+listener: the button at the end of a row duplicates it, the bin removes it, and
+**Add port** appends an empty one.
+
+A port field also takes several ports: `8080,8081` or a range such as
+`8090-8095`. A row's destination port may be one value, applied to every local
+port, or as many values, paired in order.
+
+Saving reconciles the rows with the saved ports: a port whose number and
+destination stay the same keeps its record and its listener, so renaming the rule
+or switching **Resume after reconnect** leaves running ports running, while typing
+another number restarts that one port.
+
+The list shows a rule of several ports as one row: its name, how many ports it
+holds and its status across them. Opening the row lists each port with its own
+state and start/stop button, while the rule's buttons start or stop every port at
+once and remove the whole rule. Only the listener of a single-port rule opens in
+the browser.
+
+## Rules grouped by host
+
+The list heads each host once: the row above a host's rules names it, the address
+it is reached at, and how many rules and ports hang under it, with a start/stop
+button that acts on all of them. Its rules are the rows underneath, sorted by
+name, so a host that carries several rules reads as one section instead of
+repeating the host on every line. Folding the host puts its rules away.
+
+A rule does not repeat its host on its own row: the row above says which host it
+travels through.
+
+## Batch actions and search
+
+The search box above the list narrows the rules by name, host, listener,
+destination or port, and `Esc` clears it. A search that matches nothing says so;
+the rules themselves stay saved.
+
+The box at the start of a rule's row selects the whole rule, ports and all, and
+the one in the heading selects every rule the list shows. While rules are
+selected the header offers the batch buttons:
+
+- **Start** and **Stop** act on every port of the selected rules; ports already
+  running are left alone, and the outcome is one status line rather than a notice
+  per port.
+- **Reconnect settings** writes *Resume after reconnect* and *Start with the
+  server* onto every port of the selected rules. Neither switch is part of what a
+  port connects through, so a running listener keeps running.
+- **Delete** removes the selected rules after one confirmation.
+- **Clear selection** keeps the rules and empties the selection.
+
+The copy button at the end of a rule's row duplicates the rule: its ports,
+destinations, listener address and both reconnect switches, under the first free
+name (`Web 2`, `Web 3`, …). The copy is saved stopped, so either rule can be
+started on its own. Deleting a single rule asks for confirmation too.
+
 ## Jump routes
 
 A jump route verifies and authenticates every hop independently, each against its
