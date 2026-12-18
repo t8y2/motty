@@ -2268,8 +2268,8 @@ var traditionalAISettings = AISettingsMessages{
 	ClearBody:               "所有已儲存的對話都會被刪除，且無法恢復。",
 	ClearConfirm:            "清除歷史",
 
-	MCPEnable:                "允許外部代理（MCP）",
-	MCPEnableDesc:            "讓 Claude Code 等工具透過本機服務使用你的工作階段。",
+	MCPEnable:                "啟用 HTTP MCP 服務",
+	MCPEnableDesc:            "允許外部工具透過 HTTP 存取 Motty 工作階段和已授權的 SSH 主機。關閉此服務不影響 stdio 接入。",
 	MCPSecConnect:            "接入用戶端",
 	MCPSecConnectVia:         "接入方式",
 	MCPSecPermissions:        "能做什麼",

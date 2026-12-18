@@ -2268,8 +2268,8 @@ var chineseAISettings = AISettingsMessages{
 	ClearBody:               "所有已保存的对话都会被删除，且无法恢复。",
 	ClearConfirm:            "清除历史",
 
-	MCPEnable:                "允许外部代理（MCP）",
-	MCPEnableDesc:            "让 Claude Code 等工具通过本地服务使用你的会话。",
+	MCPEnable:                "启用 HTTP MCP 服务",
+	MCPEnableDesc:            "允许外部工具通过 HTTP 访问 Motty 会话和已授权的 SSH 主机。关闭此服务不影响 stdio 接入。",
 	MCPSecConnect:            "接入客户端",
 	MCPSecConnectVia:         "接入方式",
 	MCPSecPermissions:        "能做什么",
