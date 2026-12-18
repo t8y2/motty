@@ -275,6 +275,8 @@ type loginCommand struct {
 	// not report its prompt, a line is typed only once the cursor line matches
 	// it, instead of once the output has merely been quiet.
 	prompt *regexp.Regexp
+	// The gateway's current challenge may stay quiet for a whole TOTP period.
+	autofillPrompt *autofill.Rule
 
 	// Active running post-login command tracking.
 	running        bool
@@ -915,8 +917,19 @@ func (state *State) runLoginCommand(session *Session) {
 		}
 		return
 	}
-	if t.injection.holding() {
+	if t.injection.holding() || t.totpWait != nil {
 		return
+	}
+	if prompt := t.login.autofillPrompt; prompt != nil {
+		if prompt.Matches(t.screen.RowText(t.screen.Cursor().Y)) {
+			// Require fresh output before considering the quiet fallback again.
+			t.login.seen = false
+			t.login.armedAt = 0
+			return
+		}
+		if t.login.seen && t.login.quietWait(now, autofill.Pause) == 0 {
+			t.login.autofillPrompt = nil
+		}
 	}
 	if t.login.running {
 		if state.loginStepFinished(session, now) {
@@ -1047,6 +1060,9 @@ func (state *State) requestLoginCommandFrames(canvas *gfx.Canvas) {
 	for index := range state.sessions {
 		session := &state.sessions[index]
 		t := session.term
+		if t != nil && t.totpWait != nil {
+			continue
+		}
 		if t != nil && t.login.line != "" && !t.login.paused && !t.login.running && !t.login.waitPrompt && t.login.waitsForPrompt(t) && t.login.armedAt > 0 && t.shell != nil && !t.ended {
 			// The first line waits for the host's prompt: look again once the
 			// output has settled, and at the latest when the wait times out.

@@ -301,6 +301,9 @@ func (state *State) declareRuleManagerRow(row ui.ListRow) {
 		if rule.Enter {
 			detail += " + " + m.WithEnter
 		}
+		if rule.WaitForTOTP {
+			detail += " · " + m.WaitForTOTP
+		}
 		if rule.SkipConfirm {
 			detail += " · " + m.SkipConfirm
 		}
