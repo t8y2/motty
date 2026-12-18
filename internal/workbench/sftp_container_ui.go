@@ -81,7 +81,9 @@ func (w *sftpWindow) toggleContainerMenu(side int, tab *sftpPaneTab) {
 	w.closeSubtabMenus()
 	w.closeSubtabContextMenu()
 	w.setActiveSide(side)
+	w.closeContainerMenu()
 	w.containerMenu = sftpContainerMenu{
+		seq:     w.containerMenu.seq,
 		open:    true,
 		side:    side,
 		tabID:   tab.id,
@@ -112,10 +114,12 @@ func (w *sftpWindow) loadContainerMenu(side int, tab *sftpPaneTab) {
 	system := w.containerSystem(tab).String()
 	unsupported := state.messages.SFTPWindow.ContainerUnsupported
 	ctxBase := state.remoteToolsContext()
+	dockerContext := state.activeDockerContext()
 	go func() {
 		ctx, cancel := context.WithTimeout(ctxBase, remoteTimeout)
 		defer cancel()
 		runner := remotetools.ForSystem(commandRunnerFor(&source), system)
+		runner = remotetools.ForContext(runner, dockerContext)
 		resolved, runtime, err := remotetools.ResolveEngine(ctx, runner)
 		var (
 			containers []remotetools.Container

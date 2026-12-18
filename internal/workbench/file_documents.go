@@ -92,7 +92,6 @@ type fileDocument struct {
 	note                             *noteWindow
 	cacheKey, location, name, source string
 	local                            bool
-	readOnly                         bool
 	inMainTab                        bool
 	tabID                            uint32
 	worker                           *sftpclient.Worker
@@ -157,34 +156,6 @@ func (state *State) fileDocumentContainer(view *sftpView, session *Session) (str
 		return session.filesContainer.id, session.filesContainer.name
 	}
 	return view.transferServer, view.transferServer
-}
-
-// setReadOnly switches an open document between reading and editing without
-// reopening it.
-func (d *fileDocument) setReadOnly(readOnly bool) {
-	if d == nil || d.readOnly == readOnly {
-		return
-	}
-	d.readOnly = readOnly
-	if readOnly {
-		d.ui.saveMenuOpen = false
-		if d.comparison.active {
-			d.stopComparison()
-		}
-		if d.ready && d.problem == "" {
-			d.status = d.owner.messages.FileWindow.ViewOnly
-		}
-	} else if d.ready && d.problem == "" && d.status == d.owner.messages.FileWindow.ViewOnly {
-		d.status = d.readyStatus()
-	}
-	d.invalidateWindows()
-}
-
-func (d *fileDocument) readyStatus() string {
-	if d.readOnly {
-		return d.owner.messages.FileWindow.ViewOnly
-	}
-	return d.owner.messages.FileWindow.Ready
 }
 
 func (state *State) openFileWindow(view *sftpView, location string, local bool) {
@@ -502,7 +473,7 @@ func (d *fileDocument) setText(decoded filecontent.Text, err error) {
 	}
 	d.format, d.original = decoded.Format, decoded.Value
 	d.loadEditor(decoded.Value)
-	d.status = d.readyStatus()
+	d.status = d.owner.messages.FileWindow.Ready
 	if d.image != nil {
 		d.status = d.owner.messages.FileWindow.ReadOnly
 	}
@@ -513,7 +484,7 @@ func (d *fileDocument) dirty() bool {
 }
 
 func (d *fileDocument) requestSave(closeAfter bool) {
-	if d.note != nil || d.busy || !d.ready || d.image != nil || d.readOnly {
+	if d.note != nil || d.busy || !d.ready || d.image != nil {
 		return
 	}
 	d.ui.saveMenuOpen = false
@@ -544,7 +515,7 @@ func (d *fileDocument) requestSave(closeAfter bool) {
 }
 
 func (d *fileDocument) saveDirect(closeAfter bool) {
-	if d.busy || !d.ready || d.image != nil || d.readOnly {
+	if d.busy || !d.ready || d.image != nil {
 		return
 	}
 	if d.comparison.active {
@@ -802,7 +773,7 @@ func (d *fileDocument) beginComparison() {
 		}
 		return
 	}
-	if d.busy || !d.ready || d.image != nil || d.local || d.readOnly {
+	if d.busy || !d.ready || d.image != nil || d.local {
 		return
 	}
 	if !fileDiffWithinLimit(d.editor.String()) {
@@ -849,7 +820,7 @@ func (d *fileDocument) applyComparisonRead(event fileDocumentEvent) {
 			c.conflict = true
 			d.status = d.owner.messages.FileWindow.CompareConflict
 		} else {
-			d.status = d.readyStatus()
+			d.status = d.owner.messages.FileWindow.Ready
 		}
 		d.invalidateWindows()
 		d.resumePendingClose()
@@ -869,7 +840,7 @@ func (d *fileDocument) applyComparisonRead(event fileDocumentEvent) {
 			c.conflict = true
 			d.status = d.owner.messages.FileWindow.CompareConflict
 		} else {
-			d.status = d.readyStatus()
+			d.status = d.owner.messages.FileWindow.Ready
 		}
 		d.invalidateWindows()
 		d.resumePendingClose()
@@ -893,7 +864,7 @@ func (d *fileDocument) applyComparisonRead(event fileDocumentEvent) {
 	d.status = d.owner.messages.FileWindow.Comparing
 	if err := d.openComparisonWindow(); err != nil {
 		d.resetComparison()
-		d.status = d.readyStatus()
+		d.status = d.owner.messages.FileWindow.Ready
 		d.problem = err.Error()
 		d.notices.show(d.name, d.problem, components.ToastError)
 		d.invalidateWindows()
@@ -914,7 +885,7 @@ func fileDiffWithinLimit(value string) bool {
 }
 
 func (d *fileDocument) rejectComparisonLimit() {
-	d.status = d.readyStatus()
+	d.status = d.owner.messages.FileWindow.Ready
 	d.problem = d.owner.messages.FileWindow.CompareLimit
 	d.notices.show(d.name, d.problem, components.ToastWarning)
 	d.invalidateWindows()
@@ -957,7 +928,7 @@ func (d *fileDocument) requestComparisonClose(allow func()) {
 		return
 	}
 	d.resetComparison()
-	d.status = d.readyStatus()
+	d.status = d.owner.messages.FileWindow.Ready
 	d.problem = ""
 	d.closeAfter = false
 	d.allowClose = nil
@@ -1132,7 +1103,7 @@ func (d *fileDocument) cancelComparison() {
 	}
 	d.stopComparison()
 	d.problem = ""
-	d.status = d.readyStatus()
+	d.status = d.owner.messages.FileWindow.Ready
 	d.closeAfter = false
 	d.allowClose = nil
 }

@@ -2286,6 +2286,17 @@ func (worker *Worker) listNames(client Remote, remotePath string, generation uin
 // describeOwners fills in the names of the owners and groups a listing carries
 // as numbers. It reads the account files once, on the first listing.
 func (worker *Worker) describeOwners(client Remote, entries []Entry) {
+	needsIDs := false
+	for index := range entries {
+		entry := &entries[index]
+		if entry.HasOwner && (entry.Owner == "" || entry.Group == "") {
+			needsIDs = true
+			break
+		}
+	}
+	if !needsIDs {
+		return
+	}
 	ids := worker.idNames(client)
 	for index := range entries {
 		if entry := &entries[index]; entry.HasOwner {

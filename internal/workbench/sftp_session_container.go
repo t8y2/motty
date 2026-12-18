@@ -333,6 +333,7 @@ func (state *State) togglePanelContainerMenu(session *Session) {
 	}
 	state.closePanelContainerMenu()
 	*m = sftpContainerMenu{
+		seq:       m.seq,
 		open:      true,
 		sessionID: session.ID,
 		loading:   true,
@@ -379,10 +380,12 @@ func (state *State) loadPanelContainerMenu(session *Session) {
 	system := commandSystem(session).String()
 	unsupported := state.messages.SFTPWindow.ContainerUnsupported
 	ctxBase := state.remoteToolsContext()
+	dockerContext := state.activeDockerContext()
 	go func() {
 		ctx, cancel := context.WithTimeout(ctxBase, remoteTimeout)
 		defer cancel()
 		runner := remotetools.ForSystem(commandRunnerFor(&source), system)
+		runner = remotetools.ForContext(runner, dockerContext)
 		resolved, runtime, err := remotetools.ResolveEngine(ctx, runner)
 		var (
 			containers []remotetools.Container

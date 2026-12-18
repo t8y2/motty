@@ -465,15 +465,16 @@ func (remote *containerRemote) OpenTransferFile(name string, flags int) (Transfe
 	}
 	if flags&(os.O_WRONLY|os.O_RDWR) != 0 {
 		appendMode := flags&os.O_TRUNC == 0
+		exclusive := flags&os.O_EXCL != 0
 		var base int64
-		if appendMode || flags&os.O_EXCL != 0 {
+		if appendMode || exclusive {
 			info, err := remote.Lstat(target)
 			switch {
 			case err == nil:
 				if info.IsDir() {
 					return nil, fmt.Errorf("%s: %w", name, os.ErrInvalid)
 				}
-				if flags&os.O_EXCL != 0 {
+				if exclusive {
 					return nil, fmt.Errorf("%s: %w", name, os.ErrExist)
 				}
 				base = info.Size()
@@ -484,6 +485,11 @@ func (remote *containerRemote) OpenTransferFile(name string, flags int) (Transfe
 		format := "exec cat > {}"
 		if appendMode {
 			format = "exec cat >> {}"
+		}
+		if exclusive {
+			// The redirection itself refuses a name that appeared after the
+			// check, so a concurrent create is never truncated or appended to.
+			format = "set -C; exec cat > {}"
 		}
 		release, err := remote.acquireOpen()
 		if err != nil {

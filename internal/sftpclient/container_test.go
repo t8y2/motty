@@ -411,3 +411,47 @@ func TestContainerOpenCapacityMatchesStreamBudget(t *testing.T) {
 		t.Fatalf("container capacity = %v, %v", capacity, ok)
 	}
 }
+
+// An exclusive open keeps refusing to reuse a name that appeared after the
+// check: the shell refuses the redirection itself instead of truncating.
+func TestContainerRemoteExclusiveOpenUsesNoclobber(t *testing.T) {
+	runner := &fakeContainerRunner{}
+	runner.run = func(script string) ([]byte, error) {
+		if strings.Contains(script, "ls -ld") {
+			return nil, nil
+		}
+		return nil, nil
+	}
+	var script string
+	runner.write = func(s string) (io.WriteCloser, error) {
+		script = s
+		return nopWriteCloser{io.Discard}, nil
+	}
+	remote := OpenContainer(runner)
+	defer remote.Close()
+	file, err := remote.(transferRemote).OpenTransferFile("/data/new", os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+	if err != nil {
+		t.Fatalf("OpenTransferFile: %v", err)
+	}
+	_ = file.Close()
+	if !strings.Contains(script, "set -C") || !strings.Contains(script, "cat >") || strings.Contains(script, ">>") {
+		t.Fatalf("exclusive open script = %q", script)
+	}
+
+	runner.write = func(string) (io.WriteCloser, error) {
+		return nil, errors.New("sh: 1: cannot create /data/new: File exists")
+	}
+	_, err = remote.(transferRemote).OpenTransferFile("/data/new", os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+	if !errors.Is(err, os.ErrExist) {
+		t.Fatalf("exclusive open race error = %v", err)
+	}
+}
+
+func TestDescribeOwnersSkipsAccountFilesWhenNamesArePresent(t *testing.T) {
+	worker := &Worker{}
+	entries := []Entry{{Name: "a", HasOwner: true, UID: 0, GID: 0, Owner: "root", Group: "root"}}
+	worker.describeOwners(nil, entries)
+	if entries[0].Owner != "root" || entries[0].Group != "root" {
+		t.Fatalf("entries = %+v", entries)
+	}
+}

@@ -551,32 +551,6 @@ func TestTransferRowsMarkContainerOperations(t *testing.T) {
 	}
 }
 
-func TestFileDocumentReadOnlyGate(t *testing.T) {
-	state, _, _, _ := openTestSFTP(t)
-	doc := &fileDocument{
-		owner:    state,
-		ready:    true,
-		readOnly: true,
-		original: "old",
-	}
-	doc.editor.Insert("new")
-	if doc.canEditCode() {
-		t.Fatal("a read-only document allowed code edits")
-	}
-	doc.requestSave(false)
-	if doc.confirm != "" {
-		t.Fatalf("a read-only document requested save: %q", doc.confirm)
-	}
-	doc.setReadOnly(false)
-	if !doc.canEditCode() {
-		t.Fatal("document stayed read-only after switching to edit mode")
-	}
-	doc.setReadOnly(true)
-	if doc.canEditCode() {
-		t.Fatal("document stayed editable after switching to read-only")
-	}
-}
-
 // One view may not hold more container channels than the host's session limit
 // allows, one channel stays free for short commands, and a stream waits for a
 // channel instead of failing early.
@@ -831,5 +805,63 @@ func TestSFTPContainerRunnerRunReportsStderr(t *testing.T) {
 	}
 	if len(fake.commandCalls) != 1 || !strings.Contains(fake.commandCalls[0], "docker exec 123456789abc") {
 		t.Fatalf("commands = %q", fake.commandCalls)
+	}
+}
+
+func TestTerminalInContainerMatchesTheRecordedContainer(t *testing.T) {
+	cases := []struct {
+		name     string
+		session  Session
+		id       string
+		query    string
+		expected bool
+	}{
+		{"same container", Session{containerCommand: "docker exec -it web2 /bin/sh", containerName: "web2"}, "123456789abc", "web2", true},
+		{"prefix name is another container", Session{containerCommand: "docker exec -it web2 /bin/sh", containerName: "web2"}, "123456789abc", "web", false},
+		{"shell path is not the container name", Session{containerCommand: "docker exec -it web2 /bin/sh", containerName: "web2"}, "123456789abc", "sh", false},
+		{"full id argument", Session{containerCommand: "docker exec -it 123456789abcdef /bin/sh"}, "123456789abcdef", "", true},
+		{"short id argument", Session{containerCommand: "docker exec -it 123456789abc /bin/sh"}, "123456789abcdef000", "", true},
+		{"id substring is not a match", Session{containerCommand: "docker exec -it 123456789abcdef /bin/sh"}, "123456789abc", "", false},
+		{"another id", Session{containerCommand: "docker exec -it 123456789abc /bin/sh"}, "abcdef1234567890", "", false},
+		{"host files command", Session{containerCommand: "docker exec -it web /bin/sh", containerName: "web", commandSeesHostFiles: true}, "123456789abc", "web", false},
+	}
+	for _, tc := range cases {
+		session := tc.session
+		if got := terminalInContainer(&session, tc.id, tc.query); got != tc.expected {
+			t.Errorf("%s: terminalInContainer(id=%q, name=%q) = %v, want %v", tc.name, tc.id, tc.query, got, tc.expected)
+		}
+	}
+}
+
+func TestSFTPContainerMenuUsesSelectedDockerContext(t *testing.T) {
+	state, source, w, _, _, _, _ := openSFTPWorkspaceFixture(t)
+	fake, ok := source.conn.(*fakeConn)
+	if !ok {
+		t.Fatalf("session connection = %T", source.conn)
+	}
+	state.remote.dockerContext = "prod"
+	fake.mu.Lock()
+	fake.runCommand = func(ctx context.Context, command string, limit int) ([]byte, error) {
+		switch {
+		case strings.Contains(command, "motty-container-runtime"):
+			return []byte("docker\n"), nil
+		case strings.Contains(command, "docker --context prod ps -a --format"):
+			return []byte("123456789abc|web|nginx:latest|running|Up 5 minutes|||{}\n"), nil
+		}
+		return nil, fmt.Errorf("unexpected command runner call: %s", command)
+	}
+	fake.mu.Unlock()
+	state.Click(sftpPaneContainer[1])
+	waitSFTPWorkspace(t, state, func() bool {
+		return w.containerMenu.open && w.containerMenu.loaded && !w.containerMenu.loading
+	})
+	if w.containerMenu.failed {
+		t.Fatalf("container menu failed: %s", w.containerMenu.errorText)
+	}
+	if w.containerMenu.engine.dockerContext != "prod" {
+		t.Fatalf("engine dockerContext = %q, want prod", w.containerMenu.engine.dockerContext)
+	}
+	if len(w.containerMenu.containers) != 1 || w.containerMenu.containers[0].Name != "web" {
+		t.Fatalf("containers = %+v", w.containerMenu.containers)
 	}
 }

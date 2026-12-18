@@ -330,6 +330,8 @@ func mapDeviceError(err error, name string) error {
 		return fmt.Errorf("%s: %w", name, os.ErrPermission)
 	case strings.Contains(text, "not a directory"):
 		return fmt.Errorf("%s: %w", name, os.ErrInvalid)
+	case strings.Contains(text, "file exists"):
+		return fmt.Errorf("%s: %w", name, os.ErrExist)
 	}
 	return err
 }

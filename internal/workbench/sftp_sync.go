@@ -100,25 +100,41 @@ func (state *State) navigateSFTPDirectory(view *sftpView, directory string) {
 }
 
 // terminalInContainer reports whether the terminal runs inside the container the
-// id or name names. The terminal keeps only the command it was started with, so
-// the container is looked for in that command. A command that sees the host's
-// files, as a multiplexer attach does, is never a container's shell.
+// id or name names. A container shell tab records the container it was opened
+// for, which settles the name exactly; only a tab without that record falls back
+// to the command it was started with. A command that sees the host's files, as a
+// multiplexer attach does, is never a container's shell.
 func terminalInContainer(session *Session, id, name string) bool {
 	if session == nil || session.containerCommand == "" || session.commandSeesHostFiles || session.muxName != "" {
 		return false
 	}
-	if id != "" && strings.Contains(session.containerCommand, id) {
-		return true
+	if name != "" && session.containerName != "" {
+		if session.containerName == name {
+			return true
+		}
+		// A shell opened for one container is never inside another, even when
+		// that container's name or id appears in the command as an argument.
+		return false
+	}
+	fields := strings.FieldsFunc(session.containerCommand, func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '\'' || r == '"' || r == '=' || r == ';'
+	})
+	if id != "" {
+		for _, field := range fields {
+			// The command may name the container by its full id or by the short
+			// id the CLI prints; an argument is never a substring of the id.
+			if field == id || (len(field) >= 12 && strings.HasPrefix(id, field)) {
+				return true
+			}
+		}
 	}
 	if name == "" {
 		return false
 	}
 	// The name is one word of the command, so a container called web is not found
-	// in the shell of web-1.
-	for _, field := range strings.FieldsFunc(session.containerCommand, func(r rune) bool {
-		return r == ' ' || r == '\t' || r == '\'' || r == '"' || r == '=' || r == ';'
-	}) {
-		if field == name || strings.HasSuffix(field, "/"+name) {
+	// in the shell of web-1 or in /bin/sh.
+	for _, field := range fields {
+		if field == name {
 			return true
 		}
 	}
