@@ -213,7 +213,8 @@ func (state *State) settingsDemoPointer(event gfx.PointerEvent) bool {
 	switch event.Kind {
 	case gfx.PointerMove, gfx.PointerDown:
 		hover.at, hover.present = gfx.Point{X: event.X, Y: event.Y}, true
-		hover.mouse = event.Device == gfx.PointerMouse && !event.Captured
+		// A pen hovers as a mouse does; a finger hovers only while it touches.
+		hover.mouse = event.Device != gfx.PointerTouch && !event.Captured
 	case gfx.PointerExit:
 		hover.present = false
 	}
@@ -253,6 +254,11 @@ func (state *State) settingsDemoHovered(canvas *gfx.Canvas) {
 	if hover.mouse && hover.present && hovered.Scope() == hitSettingsDemos && hovered != hover.held &&
 		canvas.Pressed().IsZero() && canvas.WindowActive() {
 		demo = settingsDemo(item(hovered))
+	}
+	// A ▶ the page scrolled under a still pointer was not rested on: it waits
+	// for the pointer to move, and one already counting goes on counting.
+	if canvas.HoverFromLayout() && demo != hover.pending {
+		demo = settingsDemoNone
 	}
 	switch {
 	case demo == settingsDemoNone || demo == view.open || (view.open != settingsDemoNone && !view.hover):
@@ -329,7 +335,8 @@ func (state *State) openSettingsDemo(demo settingsDemo) {
 // pointer leaves it, so Escape or another page is not undone by a timer.
 func (state *State) closeSettingsDemo() {
 	hover := &state.settings.demoHover
-	if open := state.settings.demo.open; open != settingsDemoNone {
+	// A key press may have held the ▶ under the pointer already.
+	if open := state.settings.demo.open; open != settingsDemoNone && hover.held.IsZero() {
 		hover.held = hitSettingsDemos.At(int(open))
 	}
 	hover.pending, hover.leave = settingsDemoNone, 0

@@ -599,7 +599,7 @@ func TestSettingsDemoHoverWithTheKeyboardElsewhere(t *testing.T) {
 }
 
 // A key pressed while the mouse rests on a ▶ cancels the hover that has not
-// opened yet, and a page shown again does not open it at once.
+// opened yet, and Settings shown again does not open it at once.
 func TestSettingsDemoHoverTimerEndsWithAKeyOrThePage(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.setLanguage(i18n.English)
@@ -620,13 +620,59 @@ func TestSettingsDemoHoverTimerEndsWithAKeyOrThePage(t *testing.T) {
 	}
 	demoMove(t, view, rightPaste)
 	demoAdvance(t, view, 300*time.Millisecond)
-	state.selectSettingsTab(settingsTabTerminalAssist)
-	state.selectSettingsTab(settingsTabTerminalInput)
+	// Away from Settings past the half second, then back: the hover that
+	// was counting does not open the demo at once.
+	state.setActiveSection(sectionTerminal)
+	if state.settings.demoHover.pending != settingsDemoNone {
+		t.Fatal("leaving Settings kept the hover counting")
+	}
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	demoAdvance(t, view, time.Second)
+	state.setActiveSection(sectionSettings)
 	if err := view.Frame(); err != nil {
 		t.Fatal(err)
 	}
 	demoAdvance(t, view, 100*time.Millisecond)
 	if state.settings.demo.open != settingsDemoNone {
-		t.Fatal("the page shown again opened the demo without a fresh rest")
+		t.Fatal("Settings shown again opened the demo without a fresh rest")
+	}
+}
+
+// A ▶ the page scrolls under a pointer that has not moved opens nothing.
+func TestSettingsDemoHoverWaitsForThePointerToMove(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	state.selectSettingsTab(settingsTabTerminalInput)
+	view := demoWindow(t, state)
+	paste := hitSettingsDemos.At(int(settingsDemoPasteConfirm))
+	before := demoHit(t, view, paste)
+	// The pointer above the ▶, still, while the wheel brings it there.
+	x, y := before.X+before.Width/2, before.Y+before.Height/2-81
+	if err := view.Move(x, y); err != nil {
+		t.Fatal(err)
+	}
+	demoAdvance(t, view, 100*time.Millisecond)
+	if err := view.Scroll(gfx.ScrollEvent{X: x, Y: y, DeltaY: 120}); err != nil {
+		t.Fatal(err)
+	}
+	demoAdvance(t, view, 400*time.Millisecond)
+	if got := view.Snapshot().Hovered; got != paste {
+		t.Fatalf("the scroll left %v under the pointer, want the ▶; the test no longer puts it there", got)
+	}
+	demoAdvance(t, view, time.Second)
+	if state.settings.demo.open != settingsDemoNone {
+		t.Fatalf("a ▶ scrolled under the still pointer opened %v", state.settings.demo.open)
+	}
+	// A move on it is a rest.
+	if err := view.Move(x+1, y); err != nil {
+		t.Fatal(err)
+	}
+	demoAdvance(t, view, 600*time.Millisecond)
+	if state.settings.demo.open != settingsDemoPasteConfirm {
+		t.Fatal("a move on the ▶ after the scroll did not open its demo")
 	}
 }
