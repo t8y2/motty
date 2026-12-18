@@ -4,12 +4,56 @@ package main
 
 import (
 	"errors"
+	"runtime"
 	"slices"
 	"testing"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 )
+
+func TestGlobalTogglePortalRouting(t *testing.T) {
+	toggle := newGlobalToggle(nil, nil)
+	t.Setenv("DISPLAY", ":1")
+	t.Setenv("WAYLAND_DISPLAY", "wayland-0")
+	for _, session := range []string{"wayland", "", "x11"} {
+		t.Setenv("XDG_SESSION_TYPE", session)
+		want := runtime.GOOS == "linux" && session != "x11"
+		if (toggle.portal() != nil) != want {
+			t.Errorf("wrong portal choice for session %q", session)
+		}
+	}
+}
+
+func TestGlobalToggleIgnoresSupersededPortalReply(t *testing.T) {
+	var reply func(app.GlobalShortcutResult)
+	var posted func()
+	toggle := newGlobalToggle(func(fn func()) { posted = fn }, nil)
+	toggle.register = func(_ app.GlobalShortcut, _ func(), done func(app.GlobalShortcutResult)) (func(), error) {
+		reply = done
+		return func() {}, nil
+	}
+	key := app.GlobalShortcut{Key: "M", Modifiers: gfx.ModifierControl | gfx.ModifierAlt}
+	calls := 0
+	for i := range 2 {
+		if err := toggle.bind(key, func(app.GlobalShortcutResult) { calls++ }); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			reply(app.GlobalShortcutResult{Status: app.GlobalShortcutCanceled})
+			toggle.Close()
+		}
+	}
+	posted()
+	if calls != 0 || !toggle.hasBound {
+		t.Fatal("late cancellation removed the new registration")
+	}
+	reply(app.GlobalShortcutResult{Status: app.GlobalShortcutCanceled})
+	posted()
+	if calls != 1 || toggle.hasBound {
+		t.Fatal("cancellation left the key registered")
+	}
+}
 
 type fakeToggleWindow struct {
 	name      string
@@ -346,7 +390,9 @@ func TestGlobalToggleCoversWorkbenchAndStandaloneContentWindows(t *testing.T) {
 		locked = false
 		sftpWin.SetConcealed(false)
 		wbCtrl.activate()
-		hotkeys.register = func(app.GlobalShortcut, func()) (func(), error) { return func() {}, nil }
+		hotkeys.register = func(app.GlobalShortcut, func(), func(app.GlobalShortcutResult)) (func(), error) {
+			return func() {}, nil
+		}
 		if err := hotkeys.Set(app.GlobalShortcut{Modifiers: gfx.ModifierControl | gfx.ModifierAlt, Key: "M"}, true); err != nil {
 			return err
 		}
@@ -373,7 +419,7 @@ func TestGlobalToggleReplaceKeepsPreviousOnErrorAndUnbindsCleanly(t *testing.T) 
 	unbinds := 0
 
 	toggle := newGlobalToggle(nil, func() { unbinds++ })
-	toggle.register = func(s app.GlobalShortcut, _ func()) (func(), error) {
+	toggle.register = func(s app.GlobalShortcut, _ func(), _ func(app.GlobalShortcutResult)) (func(), error) {
 		if s.Key == failKey {
 			return nil, errors.New("already taken")
 		}

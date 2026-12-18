@@ -609,6 +609,7 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 		},
 		SetTrayIcon:             setTrayIcon,
 		SetGlobalToggleShortcut: setGlobalToggle,
+		GlobalShortcutPortal:    hotkeys.portal(),
 		Updater:                 updater(),
 		Quit:                    func() { windows.quitWithDocuments(application.Quit) },
 		AISettingsChanged: func() {
@@ -787,11 +788,7 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 			status.refresh()
 		}
 		if hotkeys != nil && place.initGlobalShortcut {
-			if shortcut, ok := state.GlobalToggleShortcut(); ok {
-				if regErr := hotkeys.Set(shortcut, true); regErr != nil {
-					state.NoteGlobalShortcutError(regErr)
-				}
-			}
+			state.ApplyGlobalToggleShortcut()
 		}
 		// Wake once now that connections can reach the window: this is when
 		// restored tabs are connected (see workbench.State.Wake).

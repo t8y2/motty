@@ -3,12 +3,19 @@
 package main
 
 import (
+	"context"
+	"os"
+	"os/exec"
+	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/workbench"
 )
 
 // toggleWindow is the part of a window that the global show/hide hotkey
@@ -98,7 +105,8 @@ type toggleEntry struct {
 type globalToggle struct {
 	mu          sync.Mutex
 	post        func(func())
-	register    func(app.GlobalShortcut, func()) (func(), error)
+	register    func(app.GlobalShortcut, func(), func(app.GlobalShortcutResult)) (func(), error)
+	generation  uint64
 	onUnbind    func()
 	stop        func()
 	bound       app.GlobalShortcut
@@ -112,10 +120,37 @@ type globalToggle struct {
 func newGlobalToggle(post func(func()), onUnbind func()) *globalToggle {
 	return &globalToggle{
 		post:     post,
-		register: app.RegisterGlobalShortcut,
+		register: app.RegisterGlobalShortcutWithResult,
 		onUnbind: onUnbind,
 	}
 }
+
+// Match Viva's portal routing, including Wayland sessions running XWayland.
+func (g *globalToggle) portal() *workbench.GlobalShortcutPortal {
+	if g == nil || runtime.GOOS != "linux" {
+		return nil
+	}
+	session := os.Getenv("XDG_SESSION_TYPE")
+	wayland := strings.EqualFold(session, "wayland") || session == "" && os.Getenv("WAYLAND_DISPLAY") != ""
+	if !wayland && os.Getenv("DISPLAY") != "" {
+		return nil
+	}
+	portal := &workbench.GlobalShortcutPortal{Request: g.bind}
+	if slices.Contains(strings.Split(os.Getenv("XDG_CURRENT_DESKTOP"), ":"), "GNOME") {
+		portal.PreviouslyBound = gnomeToggleBound
+	}
+	return portal
+}
+
+// Older builds wrote Ctrl+Alt+M even when the user dismissed GNOME's
+// prompt. GNOME stores accepted shortcuts by application and shortcut ID.
+var gnomeToggleBound = sync.OnceValues(func() (bool, error) {
+	const schema = "org.gnome.settings-daemon.global-shortcuts.application:/org/gnome/settings-daemon/global-shortcuts/" + applicationID + "/"
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "gsettings", "get", schema, "shortcuts").Output()
+	return strings.Contains(string(out), "('global-shortcut',"), err
+})
 
 // OpenWindow wraps Viva's Application.OpenWindow boundary so activation,
 // deactivation and closure of a workbench window are tracked for global
@@ -384,24 +419,48 @@ func (g *globalToggle) Set(shortcut app.GlobalShortcut, enabled bool) error {
 		return nil
 	}
 
+	return g.bind(shortcut, nil)
+}
+
+func (g *globalToggle) bind(shortcut app.GlobalShortcut, completed func(app.GlobalShortcutResult)) error {
 	g.mu.Lock()
 	if g.hasBound && g.bound == shortcut {
 		g.mu.Unlock()
 		return nil
 	}
 	register := g.register
+	generation := g.generation + 1
 	g.mu.Unlock()
 
 	if register == nil {
 		return app.ErrUnsupported
 	}
-	stop, err := register(shortcut, g.handlePress)
+	var result func(app.GlobalShortcutResult)
+	if completed != nil {
+		result = func(r app.GlobalShortcutResult) {
+			g.post(func() {
+				// A late reply can belong to an earlier request for the same key.
+				g.mu.Lock()
+				current := g.hasBound && g.generation == generation
+				g.mu.Unlock()
+				if !current {
+					return
+				}
+				if r.Status != app.GlobalShortcutBound {
+					g.Close()
+				}
+				completed(r)
+			})
+		}
+	}
+	stop, err := register(shortcut, g.handlePress, result)
 	if err != nil {
 		return err
 	}
 
 	g.mu.Lock()
 	previous := g.stop
+	g.generation = generation
 	g.stop = stop
 	g.bound = shortcut
 	g.hasBound = true

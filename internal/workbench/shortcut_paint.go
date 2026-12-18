@@ -105,7 +105,7 @@ func (state *State) clickShortcutCapture(id gfx.ID) {
 	switch id {
 	case hitShortcutCaptureReset:
 		if state.globalShortcutCapture {
-			state.captureGlobalShortcut(gfx.KeyEvent{}, defaultGlobalToggleShortcut())
+			state.captureGlobalShortcut(gfx.KeyEvent{}, suggestedGlobalToggleShortcut())
 			return
 		}
 		defaults := defaultShortcuts()
@@ -306,6 +306,9 @@ func (state *State) declareShortcutCaptureDialog() {
 		hasBinding := state.shortcuts.chords.Chord(state.shortcutCapture).Valid()
 		if state.globalShortcutCapture {
 			hasBinding = state.globalToggleShortcut.Valid()
+			if state.options.GlobalShortcutPortal != nil {
+				actions[0].Label = chordLabel(suggestedGlobalToggleShortcut())
+			}
 		}
 		if hasBinding {
 			actions[count] = components.ButtonAction{ID: hitShortcutCaptureDelete, Label: messages.ShortcutsDelete, Variant: components.ButtonDefault}
