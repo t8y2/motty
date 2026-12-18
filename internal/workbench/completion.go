@@ -127,9 +127,10 @@ const (
 	completionRowHeight = float32(24)
 	// The width follows the widest row but never drops below the menus' own
 	// minimum, and leaves room for the leading icon before the text.
-	completionMinWidth  = float32(144)
-	completionMaxWidth  = float32(560)
-	completionIconSize  = float32(14)
+	completionMinWidth      = float32(144)
+	completionMaxWidth      = float32(560)
+	completionPopoverMargin = float32(8)
+	completionIconSize      = float32(14)
 	completionIconInset = float32(6)
 	completionIconGap   = float32(7)
 	completionTextEnd   = float32(8)
@@ -1787,7 +1788,11 @@ func (state *State) declareCompletionList(session *Session, bounds gfx.Rect, geo
 	anchorRect := gfx.Rect{X: x, Y: y, Width: max(cellWidth, 2), Height: max(cellHeight, 2)}
 
 	visible := min(len(list.candidates), completionRows)
-	width := state.completionWidth(ui.Canvas())
+	maxWidth := area.Width
+	if pageWidth := max(ui.PageBounds().Width-2*completionPopoverMargin, 0); pageWidth > 0 {
+		maxWidth = min(maxWidth, pageWidth)
+	}
+	width := state.completionWidth(ui.Canvas(), maxWidth)
 	// The page Popover reserves its border in the layout; the old card painted
 	// it inside. Shortening the slot by the two border pixels makes the surface
 	// and the body land where the old popover put them.
@@ -1811,6 +1816,7 @@ func (state *State) declareCompletionList(session *Session, bounds gfx.Rect, geo
 		Offset:           2,
 		Width:            width,
 		Padding:          components.DropdownMenuPadding, // the rows line up with the app's menus
+		Margin:           completionPopoverMargin,
 		KeepOpenOnAnchor: true,
 		// The hand-painted list appeared at once; the page popover would otherwise
 		// play its entrance.
@@ -1948,23 +1954,35 @@ func (state *State) completionRowIcon(candidate *completion.Candidate) gfx.Icon 
 }
 
 // completionWidth measures the widest row, within the list's bounds.
-func (state *State) completionWidth(canvas *gfx.Canvas) float32 {
+func (state *State) completionWidth(canvas *gfx.Canvas, maxWidth float32) float32 {
 	width := completionMinWidth
 	textStart := completionTextInset
 	if state.completionShowsIcons() {
 		textStart = completionTextStart
 	}
+	paneLimit := maxWidth
+	if paneLimit <= 0 {
+		paneLimit = completionMaxWidth
+	}
 	if len(state.completion.list.candidates) == 0 {
-		return min(max(width, canvas.TextWidth(state.messages.Completion.Loading, metrics.FontSizeS)+textStart+completionTextEnd), completionMaxWidth)
+		measured := canvas.TextWidth(state.messages.Completion.Loading, metrics.FontSizeS) + textStart + completionTextEnd
+		return min(max(width, measured+2*components.DropdownMenuPadding), min(completionMaxWidth, paneLimit))
 	}
 	for _, candidate := range state.completion.list.candidates {
 		measured := canvas.TextWidth(candidate.Text, metrics.FontSizeS) + textStart + completionTextEnd
 		if candidate.Desc != "" {
 			measured += 10 + canvas.TextWidth(candidate.Desc, metrics.FontSizeS)
 		}
-		width = max(width, measured)
+		// History rows often differ only in a flag or argument in the
+		// middle. Let them use the pane, keeping other rows compact.
+		limit := completionMaxWidth
+		if candidate.Kind == completion.KindCommand && !candidate.FromCatalog && !candidate.Snippet {
+			limit = paneLimit
+		}
+		// The popover takes its padding out of the requested width.
+		width = max(width, min(measured+2*components.DropdownMenuPadding, limit))
 	}
-	return min(width, completionMaxWidth)
+	return min(width, paneLimit)
 }
 
 // completionShowsIcons reserves the glyph column when any row has one: a path,
