@@ -9,6 +9,9 @@
 package autofill
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"regexp/syntax"
@@ -78,13 +81,16 @@ type Rule struct {
 	Send    Send
 	// Enter presses Enter after the answer.
 	Enter bool
+	// SkipConfirm lets this rule answer without asking on this device.
+	SkipConfirm bool
 	// Enabled is false until the user turns the rule on.
 	Enabled bool
 	// Scope lists the host labels and group names the rule is limited to; empty
 	// means every host.
 	Scope []string
 
-	re *regexp.Regexp
+	re          *regexp.Regexp
+	approvalKey string
 }
 
 // Validate checks a pattern and returns it compiled. RE2 matches in time linear
@@ -120,8 +126,16 @@ func IsSyntax(err error) (string, bool) {
 func (rule *Rule) Compile() error {
 	re, err := Validate(rule.Pattern)
 	rule.re = re
+	// Bind approval to the prompt and action. Renaming or toggling the rule
+	// does not change what it can send or where.
+	data, _ := json.Marshal([]any{rule.ID, rule.Pattern, rule.Send.String(), rule.Enter, rule.Scope})
+	sum := sha256.Sum256(data)
+	rule.approvalKey = hex.EncodeToString(sum[:])
 	return err
 }
+
+// ApprovalKey identifies the compiled rule for device and session approvals.
+func (rule *Rule) ApprovalKey() string { return rule.approvalKey }
 
 // Matches reports whether the line is the prompt this rule answers.
 func (rule *Rule) Matches(line string) bool {
@@ -247,9 +261,14 @@ func (w *Watcher) Scan(line string, rules []*Rule, usable func(*Rule) bool) *Rul
 			w.leave(rule.ID)
 			continue
 		}
-		if found == nil && w.mayFire(rule.ID, line) {
+		if found == nil {
 			found = rule
 		}
+	}
+	// A redraw belongs to the first matching rule even while it awaits
+	// confirmation. Never let an overlapping rule answer it instead.
+	if found != nil && !w.mayFire(found.ID, line) {
+		return nil
 	}
 	return found
 }
