@@ -503,3 +503,24 @@ func TestSwitchConnectionButtonOnASplitDesktopPane(t *testing.T) {
 		t.Fatalf("the desktop pane's button opened modal %v for session %d, want the picker for %d", state.modal, state.commandPalette.switchSession, deskID)
 	}
 }
+
+func TestSwitchConnectionKeepsATemplateOrTemporaryTitle(t *testing.T) {
+	for _, temporary := range []bool{false, true} {
+		state, _, _, _ := liveSession(t)
+		id := state.deck.ActiveWorkspace()
+		if err := state.deck.Rename(id, "ProdTemplate"); err != nil {
+			t.Fatal(err)
+		}
+		if temporary {
+			state.temporaryWorkspaceLayouts[id] = layoutcore.LayoutSpec{Kind: layoutcore.LayoutGrid}
+		} else {
+			state.managedWorkspaceLayouts[id] = layoutcore.LayoutSpec{Kind: layoutcore.LayoutGrid}
+		}
+		state.rebuildTabOptions()
+		state.closeConfirmOff = true
+		state.chooseSwitchConnection(state.activeSessionID, hitConnectPickList.At(int(state.hosts[1].ID)))
+		if got := state.workspaceTitle(id); got != "ProdTemplate" {
+			t.Fatalf("temporary=%v: tab reads %q after a switch, want the workspace's own title", temporary, got)
+		}
+	}
+}

@@ -145,10 +145,9 @@ func (state *State) switchConnection(sessionID uint32, choice connectionChoice) 
 		opened = state.newHostSession(host)
 	}
 	state.pendingWorkspace, state.pendingPane = 0, 0
-	// A one-pane tab is named after its connection, as it was when it opened,
-	// unless the user named the tab.
-	if index, ok := state.workspaceTab(workspaceID); ok && opened != nil && state.workspaceTabs[index].PaneCount == 1 && !state.workspaceTabs[index].Named {
-		_ = state.deck.Rename(workspaceID, opened.Title)
+	// Binding the new session renamed the tab as syncWorkspaceAutoTitle does
+	// for any tab, which leaves template and temporary workspaces their titles.
+	if opened != nil {
 		state.rebuildTabOptions()
 	}
 	state.refreshWorkspaceViews()
