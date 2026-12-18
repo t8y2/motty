@@ -161,6 +161,7 @@ type ToolsMessages struct {
 	SnippetImportInvalid      string
 	SnippetJSONFilter         string
 	SnippetTextFilter         string
+	SnippetXshellFilter       string
 	SnippetImportAllSkipFmt   string
 	SnippetImportResultFmt    string
 	SnippetExportNothing      string
