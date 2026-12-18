@@ -343,6 +343,7 @@ var (
 	hitKnownHostsRefresh       = tree.ID(knownHostsHits, "known-hosts-refresh")
 	hitKnownHostsDelete        = tree.ID(knownHostsHits, "known-hosts-delete")
 	hitKnownHostsRetrust       = tree.ID(knownHostsHits, "known-hosts-retrust")
+	hitKnownHostsSelectAll     = tree.ID(knownHostsHits, "known-hosts-select-all")
 	hitKnownHostsPrevious      = tree.ID(knownHostsHits, "known-hosts-previous")
 	hitKnownHostsNext          = tree.ID(knownHostsHits, "known-hosts-next")
 	hitKnownHostsDialogDismiss = tree.ID(knownHostsHits, "known-hosts-dialog-dismiss")
