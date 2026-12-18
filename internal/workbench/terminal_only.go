@@ -87,6 +87,10 @@ func (state *State) closeTerminalOnlyPanels() {
 		state.refitForHostsPanel()
 	}
 	state.closeMuxPanel()
+	if state.history.panel.open {
+		state.history.panel.open, state.history.panel.resizing = false, false
+		state.refitForPanelEdge()
+	}
 	for _, sidebar := range state.noteSidebars {
 		if sidebar.open {
 			sidebar.open = false

@@ -446,6 +446,7 @@ type savedPanelDocks struct {
 	Notes     savedPanelDock `json:"notes,omitzero"`
 	Assistant savedPanelDock `json:"assistant,omitzero"`
 	Mux       savedPanelDock `json:"mux,omitzero"`
+	History   savedPanelDock `json:"history,omitzero"`
 }
 
 func (docks *savedPanelDocks) panel(panel sidePanel) *savedPanelDock {
@@ -460,6 +461,10 @@ func (docks *savedPanelDocks) panel(panel sidePanel) *savedPanelDock {
 		return &docks.Notes
 	case sidePanelAssistant:
 		return &docks.Assistant
+	case sidePanelMux:
+		return &docks.Mux
+	case sidePanelHistory:
+		return &docks.History
 	}
 	return &docks.Mux
 }
@@ -566,6 +571,7 @@ var dockDividerIDs = [sidePanelCount]gfx.ID{
 	sidePanelNotes:     hitNoteSidebarDivider,
 	sidePanelAssistant: hitAIDivider,
 	sidePanelMux:       hitMuxDivider,
+	sidePanelHistory:   hitHistoryPanelDivider,
 }
 
 // dockStackHits names the horizontal dividers between stacked panels.
@@ -671,6 +677,12 @@ func (state *State) setSidePanelWidth(panel sidePanel, width float32, room gfx.R
 			return -1
 		}
 		state.mux.width = width
+	case sidePanelHistory:
+		width = fit(historyPanelMinWidth, min(historyPanelMaxWidth, room.Width*historyPanelMaxShare))
+		if width == state.history.panel.width {
+			return -1
+		}
+		state.history.panel.width = width
 	case sidePanelNotes:
 		v := state.noteSidebars[state.deck.ActiveWorkspace()]
 		if v == nil {
@@ -1122,7 +1134,7 @@ func (state *State) panelOutermost(panel sidePanel, size gfx.Size) bool {
 
 // workspaceDockOrder is the order the panels of a workspace stand in from their
 // edge inward.
-var workspaceDockOrder = [...]sidePanel{sidePanelAssistant, sidePanelMonitor, sidePanelFiles, sidePanelNotes}
+var workspaceDockOrder = [...]sidePanel{sidePanelAssistant, sidePanelMonitor, sidePanelFiles, sidePanelNotes, sidePanelHistory}
 
 // paintPanelOuterEdge draws a docked panel's 1px boundary on the side where a
 // rail of the window frame stands. The frame takes the panel's own workspace
@@ -1158,10 +1170,11 @@ func (state *State) paintPanelOuterEdge(canvas *gfx.Canvas, panel sidePanel, rec
 }
 
 // workspaceDockPlan divides the room of the terminal page between the panels of
-// one workspace: the assistant, the monitor, the files panel and the notes, from
-// their edges inward in that order. Rank is who keeps a place in a narrow
-// window: the files panel, then the assistant, the monitor and the notes. What
-// the plan leaves is the room of the workspace's panes.
+// one workspace: the assistant, the monitor, the files panel, the notes and the
+// command history, from their edges inward in that order. Rank is who keeps a
+// place in a narrow window: the files panel, then the assistant, the monitor,
+// the notes and the history. What the plan leaves is the room of the
+// workspace's panes.
 func (state *State) workspaceDockPlan(workspace layoutcore.WorkspaceID, size gfx.Size) dockPlan {
 	return state.workspaceDockPlanIn(workspace, size, state.baseWorkspacePixelBounds(size))
 }
@@ -1211,6 +1224,14 @@ func (state *State) workspaceDockPlanWith(workspace layoutcore.WorkspaceID, size
 		}
 		spec.Rank = 3
 		level.add(sidePanelNotes, spec)
+	}
+	if state.history.panel.open && !state.terminalOnly && fits(sidePanelHistory, bounds.Width >= historyPanelMinFrame) {
+		spec := state.dockSpec(sidePanelHistory, state.historyPanelWidth(bounds.Width), bounds)
+		if spec.Edge != components.DockBottom {
+			spec.Min = min(historyPanelMinWidth, spec.Extent)
+		}
+		spec.Rank = 4
+		level.add(sidePanelHistory, spec)
 	}
 	return level.solve(state, bounds, gfx.Size{Width: minPaneWidth, Height: minPaneHeight}, state.snapScale)
 }

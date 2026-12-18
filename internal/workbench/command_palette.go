@@ -919,9 +919,6 @@ func (state *State) commandPaletteKey(event gfx.KeyEvent) (gfx.EventResult, bool
 // modalReturnFocus resolves where keyboard focus should land once a command
 // palette action or dismissal finishes.
 func (state *State) modalReturnFocus() gfx.ID {
-	if state.modal == modalHistory {
-		return hitHistorySearch
-	}
 	if state.modal == modalNone && state.terminalPage() {
 		return state.pendingFocus
 	}

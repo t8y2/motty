@@ -83,6 +83,7 @@ type toolbarDockUI struct {
 // for example, opens a menu while its shortcuts immediately toggle a scope.
 var toolbarShortcuts = map[gfx.ID]shortcutAction{
 	hitHostsPanel:          shortcutHostsPanel,
+	hitHistoryOpen:         shortcutHistory,
 	hitAIToggle:            shortcutAssistant,
 	hitWindowLocalTerminal: shortcutLocalTerminal,
 	hitCommandPalette:      shortcutCommandPalette,

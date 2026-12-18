@@ -754,7 +754,6 @@ const (
 	modalTriggerRule
 	modalTriggerAlert
 	modalAutofillConfirm
-	modalHistory
 	modalUpdate
 	modalUpdateProgress
 	modalFileProperties
