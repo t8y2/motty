@@ -549,17 +549,23 @@ func TestReachableDefaultDisplayWinsOverBuiltin(t *testing.T) {
 	defer listener.Close()
 	setups := make(chan Setup, 1)
 	go func() {
-		conn, err := listener.Accept()
-		if err != nil {
-			return
+		// Register probes the display first, so the listener accepts more than
+		// the forwarded channel: a probe connects and closes without a setup.
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				setup, err := ReadSetup(conn)
+				if err != nil {
+					return
+				}
+				setups <- setup
+				conn.Write([]byte("external-ready"))
+			}()
 		}
-		defer conn.Close()
-		setup, err := ReadSetup(conn)
-		if err != nil {
-			return
-		}
-		setups <- setup
-		conn.Write([]byte("external-ready"))
 	}()
 
 	p := sshPair(t)
