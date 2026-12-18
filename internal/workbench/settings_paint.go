@@ -905,6 +905,7 @@ func (state *State) paintTerminalBehaviorTab(page *settingsPage) {
 			func() { state.save() }, nil)
 	})
 	state.paintTerminalFindSettingsGroup(page)
+	state.paintSideDrawerSettings(page)
 }
 
 // paintTerminalAssistTab is Terminal › Completion & automation: what the

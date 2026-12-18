@@ -254,7 +254,9 @@ func (state *State) declareSFTPPanel() {
 					if session.hasServer() {
 						headerIcon(hitSFTPDetachPanel, iconSFTPTransfer, messages.SFTPWindow.Open, session.phase != sshconn.PhaseConnected || !state.sftpManagersAvailable(), iconButtonQuiet)
 					}
-					headerIcon(hitSFTPClose, iconClose, messages.TipSFTPClose, false, iconButtonQuiet)
+					if !state.sideDrawerHosting(drawerTabFiles) {
+						headerIcon(hitSFTPClose, iconClose, messages.TipSFTPClose, false, iconButtonQuiet)
+					}
 				})
 			})
 		}

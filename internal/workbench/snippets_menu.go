@@ -23,6 +23,7 @@ type snippetMenu struct {
 	pick       bool // lists the terminals to send to, instead of the row's actions
 	fromPicker bool
 	fromBar    bool // opened from a chip of the command bar, not from the page
+	fromDrawer bool // opened from a chip hosted inside the unified side drawer
 	index      int
 	name       string // the snippet the menu was opened on, to notice a rebuilt list
 	at         gfx.Point
@@ -45,11 +46,28 @@ func (state *State) openSnippetMenuOn(canvas *gfx.Canvas, id gfx.ID, index int) 
 // press opens the snippet's own menu there, so a command added to the bar can
 // still be edited or removed without leaving the terminal page.
 func (state *State) openSnippetBarMenuOn(canvas *gfx.Canvas, id gfx.ID, index int) {
+	state.openSnippetChipMenuOn(canvas, id, index, gfx.Rect{}, false)
+}
+
+func (state *State) openSnippetChipMenuOn(canvas *gfx.Canvas, id gfx.ID, index int, rect gfx.Rect, fromDrawer bool) {
 	event, ok := canvas.PointerOn(id)
 	if !ok || event.Kind != gfx.PointerDown || event.Button != gfx.PointerButtonSecondary || state.modal != modalNone {
 		return
 	}
-	state.snippetMenu = snippetMenu{open: true, fromBar: true, index: index, name: state.snippets.list[index].Name, at: gfx.Point{X: event.X, Y: event.Y}}
+	// When both the bottom strip and the unified drawer's Scripts tab are
+	// visible simultaneously, ignore a secondary press whose coordinates belong
+	// to the other surface so the right-clicked surface claims its own menu.
+	if rect.Width > 0 && rect.Height > 0 && (event.X != 0 || event.Y != 0) && !pointInRect(event.X, event.Y, rect) {
+		return
+	}
+	state.snippetMenu = snippetMenu{
+		open:       true,
+		fromBar:    true,
+		fromDrawer: fromDrawer,
+		index:      index,
+		name:       state.snippets.list[index].Name,
+		at:         gfx.Point{X: event.X, Y: event.Y},
+	}
 	canvas.Consume()
 }
 
@@ -61,10 +79,14 @@ func (state *State) declareSnippetMenu() {
 		return
 	}
 	picker := menu.fromPicker && state.modal == modalCommandPalette && state.commandPalette.snippets
+	barOpen := state.commandsBarVisible()
+	if menu.fromDrawer {
+		barOpen = state.sideDrawerHosting(drawerTabCommands)
+	}
 	if menu.index < 0 || menu.index >= len(state.snippets.list) || state.snippets.list[menu.index].Name != menu.name ||
 		(menu.fromPicker && !picker) || (!menu.fromPicker && state.modal != modalNone) ||
 		(!menu.fromBar && !menu.fromPicker && state.activeSection != sectionSnippets) ||
-		(menu.fromBar && (!state.terminalPage() || !state.commands.shown || !state.commandsBarAvailable())) {
+		(menu.fromBar && (!state.terminalPage() || !state.commandsBarAvailable() || !barOpen)) {
 		menu.open = false
 		return
 	}

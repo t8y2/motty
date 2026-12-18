@@ -1121,6 +1121,8 @@ func (state *State) setActiveSection(section uint8) {
 		_ = state.loadVaultIdentities()
 	}
 	if returning {
+		state.reconcileSideDrawerAssistantFor(state.deck.ActiveWorkspace())
+		state.ensureContextSFTP()
 		state.refreshReturnedLocalFiles()
 	}
 	state.syncTerminalFocus()

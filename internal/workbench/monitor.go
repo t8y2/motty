@@ -67,9 +67,11 @@ func (state *State) syncMonitorTarget() {
 		!state.sidePanelDetachedForSession(sidePanelMonitor, state.remote.session) {
 		state.closeRemoteProcessDetails()
 	}
+	state.reconcileSideDrawerAssistantFor(state.deck.ActiveWorkspace())
 	if state.monitorShown(state.deck.ActiveWorkspace()) || state.sidePanelDetached(sidePanelMonitor) {
 		state.ensureMonitor(state.contextSession())
 	}
+	state.syncSideDrawerSession()
 }
 
 type monitorDiskText struct {
@@ -211,6 +213,9 @@ type monitorView struct {
 // Panel width is workspace state. Narrow windows use a drawer without
 // overwriting the preferred desktop width.
 func (state *State) monitorShown(workspace layoutcore.WorkspaceID) bool {
+	if state.sideDrawer.enabled && !state.terminalOnly {
+		return state.sideDrawerHostingFor(workspace, drawerTabMonitor)
+	}
 	if w := state.moduleWindows.detachedOwner; w != nil && w.panel == sidePanelMonitor && !w.closed {
 		return true
 	}
@@ -337,6 +342,10 @@ func (state *State) openMonitor(workspaceID layoutcore.WorkspaceID) {
 }
 
 func (state *State) showMonitor() {
+	if state.sideDrawerActive() {
+		state.openSideDrawer(drawerTabMonitor)
+		return
+	}
 	if state.contextSession() == nil {
 		return
 	}
@@ -348,7 +357,7 @@ func (state *State) showMonitor() {
 // room, refits the workspace and saves; checking on connection keeps a panel the
 // user closes during the connection closed, until the session connects again.
 func (state *State) autoOpenMonitor(session *Session) {
-	if !state.monitorPanelAutoOpen || state.terminalOnly || !monitorCapable(session) || session.phase != sshconn.PhaseConnected {
+	if state.sideDrawer.enabled || !state.monitorPanelAutoOpen || state.terminalOnly || !monitorCapable(session) || session.phase != sshconn.PhaseConnected {
 		return
 	}
 	workspaceID, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
@@ -362,6 +371,10 @@ func (state *State) autoOpenMonitor(session *Session) {
 }
 
 func (state *State) closeMonitor() {
+	if state.sideDrawerHosting(drawerTabMonitor) {
+		state.closeSideDrawer()
+		return
+	}
 	targetSessionID := state.activeSessionID
 	if w := state.moduleWindows.detachedOwner; w != nil && w.panel == sidePanelMonitor {
 		targetSessionID = w.sessionID

@@ -658,6 +658,8 @@ type State struct {
 	elevated           bool
 	elevatedShell      string
 	sidebarEditor      sidebarSettingsUI
+	sideDrawer         sideDrawerState
+	sideDrawerEditor   sideDrawerSettingsUI
 	verticalTabs       verticalTabs
 	tabMenu            tabMenu
 	tabPickerOpen      bool
@@ -2593,6 +2595,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case modalRemoteTools:
 		// Its controls are page elements and act during the page's paint.
 		return
+	case modalSideDrawerSettings:
+		state.clickSideDrawerSettings(id)
+		return
 	case modalModuleWindows:
 		state.clickModuleWindowsDialog(id)
 		return
@@ -2665,6 +2670,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		return
 	}
 	if state.clickPasteStop(id) || state.clickWorkspaceCommand(id) {
+		return
+	}
+	if state.clickSideDrawer(id) {
 		return
 	}
 	if state.clickCommandsDrawer(id) {
@@ -3070,6 +3078,7 @@ func (state *State) closeSession(id uint32) {
 			_, _ = state.deck.RemoveWorkspace(workspaceID, nil)
 			delete(state.temporaryWorkspaceLayouts, workspaceID)
 			delete(state.managedWorkspaceLayouts, workspaceID)
+			delete(state.sideDrawer.workspaces, workspaceID)
 			state.clearWorkspaceBroadcast(workspaceID)
 		} else if remaining < 2 {
 			state.setTabBroadcast(workspaceID, false)
@@ -4320,6 +4329,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if result := state.settingsManageKey(event); result.Handled {
+		return result
+	}
+	if result := state.sideDrawerSettingsKey(event); result.Handled {
 		return result
 	}
 	if result := state.moduleWindowsDialogKey(event); result.Handled {

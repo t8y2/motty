@@ -547,6 +547,10 @@ func (s *State) clickNotes(id gfx.ID) bool {
 		return true
 	}
 	if id == hitNotesPanel {
+		if s.sideDrawerActive() {
+			s.toggleSideDrawerTab(drawerTabNotes)
+			return true
+		}
 		v := s.noteSidebarState()
 		if s.sidePanelDetached(sidePanelNotes) {
 			s.closeDetachedSidePanel(sidePanelNotes)

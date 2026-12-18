@@ -581,14 +581,27 @@ func (state *State) filesPanelShown() bool {
 	if w := state.moduleWindows.detachedOwner; w != nil && w.panel == sidePanelFiles && !w.closed {
 		return true
 	}
-	context, _ := state.deck.Context(state.activePanelWorkspace())
-	return context.Open && context.Kind == layoutcore.ContextSFTP
+	return state.filesPanelShownFor(state.activePanelWorkspace())
+}
+
+// filesPanelShownFor reports whether workspace has the file panel open, either
+// as an independent docked panel or hosted inside the unified side drawer.
+func (state *State) filesPanelShownFor(workspace layoutcore.WorkspaceID) bool {
+	if state.sideDrawer.enabled && !state.terminalOnly {
+		return state.sideDrawerHostingFor(workspace, drawerTabFiles)
+	}
+	context, ok := state.deck.Context(workspace)
+	return ok && context.Open && context.Kind == layoutcore.ContextSFTP
 }
 
 // showFilesPanel opens the file panel and its view. It does nothing when the
 // view is already there, so callers that merely need the panel open can call it
 // without toggling the panel shut.
 func (state *State) showFilesPanel(session *Session) {
+	if state.sideDrawerActive() {
+		state.openSideDrawer(drawerTabFiles)
+		return
+	}
 	workspace := state.deck.ActiveWorkspace()
 	context, _ := state.deck.Context(workspace)
 	if !context.Open && session != nil && session.files != nil && session.files.localOnly {
@@ -618,6 +631,10 @@ func (state *State) showFilesPanel(session *Session) {
 
 // hideFilesPanel closes the file panel and lets an idle connection go.
 func (state *State) hideFilesPanel(session *Session) {
+	if state.sideDrawerHosting(drawerTabFiles) {
+		state.closeSideDrawer()
+		return
+	}
 	sid := state.activeSessionID
 	if session != nil {
 		sid = session.ID

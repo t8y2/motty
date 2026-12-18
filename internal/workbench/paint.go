@@ -384,6 +384,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	if terminal {
 		state.paintWorkspacePanes(canvas, size)
 		state.paintWorkspaceSideRail(canvas, size)
+		state.paintSideDrawer(canvas)
 		// Assistant popovers may intentionally extend to the window edge; paint
 		// the rail first so they can remain above it and nothing is clipped.
 		state.paintAIPanel(canvas, size)
@@ -1052,6 +1053,9 @@ func (state *State) declareShell() {
 	// The connection monitor's panel is part of this page too: a drawer at
 	// narrow widths, otherwise the region the panes leave beside them.
 	state.declareIndependentMonitor()
+	// The unified terminal side drawer hosts monitor, files, scripts, AI and
+	// notes inside one tabbed panel when enabled in settings.
+	state.declareSideDrawer()
 	// The bottom strip and each side rail are containers of this page too, at
 	// the outer bands their reserves keep free. Their tools are painted by the
 	// window after the page, into the slots these declarations leave.
@@ -3981,6 +3985,8 @@ func (state *State) declareDialogs() {
 		state.declareAutofillConfirm()
 	case modalSFTPColumns:
 		state.declareSFTPColumnSettings()
+	case modalSideDrawerSettings:
+		state.declareSideDrawerSettings()
 	case modalModuleWindows:
 		state.declareModuleWindowsDialog()
 	case modalSettingsManage:

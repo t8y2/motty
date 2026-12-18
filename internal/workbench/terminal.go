@@ -3338,6 +3338,9 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 		p := &state.editor.groupPicker
 		return gfx.EventResult{Handled: true, Repaint: pointInRect(event.X, event.Y, p.popup) && p.control.Wheel(event)}
 	}
+	if state.modal == modalSideDrawerSettings {
+		return state.sideDrawerSettingsScroll(event)
+	}
 	if state.modal == modalModuleWindows {
 		return state.moduleWindowsDialogScroll(event)
 	}

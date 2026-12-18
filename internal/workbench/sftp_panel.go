@@ -15,6 +15,10 @@ var hitSFTPDetachPanel = tree.ID(sftpHits, "detach-panel")
 // a split must not overwrite the presentation already chosen for it.
 // A cold application restore deliberately starts from the configured defaults.
 func (state *State) initializeSFTPPanel(id layoutcore.WorkspaceID, restoring bool) {
+	if state.sideDrawer.enabled && !state.terminalOnly {
+		state.initializeSideDrawer(id, restoring)
+		return
+	}
 	context, ok := state.deck.Context(id)
 	if !ok || context.Kind != layoutcore.ContextNone && (!restoring || context.Kind != layoutcore.ContextSFTP) {
 		return

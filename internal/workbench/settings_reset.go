@@ -77,6 +77,11 @@ var (
 		"terminal_close_confirm", "close_window_confirm", "copy_credential_confirm",
 		"local_shell", "local_start", "container_prefer_bash",
 		"output_save_time", "output_log_timestamp", "terminal_find",
+		"side_drawer_enabled", "side_drawer_auto_open", "side_drawer_local_auto_open", "side_drawer_default_tab", "side_drawer_tabs",
+	}, extra: func(saved, pristine *savedState) {
+		if saved.PanelDocks != nil {
+			saved.PanelDocks.Drawer = savedPanelDock{}
+		}
 	}}
 	terminalAssistDefaults = settingsDefaults{fields: []string{
 		"command_history", "command_suggest_off", "command_inline_suggest_off", "command_accept_hint_off", "command_completion_mode", "command_tab_cycle",
