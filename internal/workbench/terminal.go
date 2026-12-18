@@ -2351,7 +2351,7 @@ func (state *State) terminalChromeForSession(sessionID uint32) (terminalChrome, 
 	}
 	inactive := state.paneIsInactive(sessionID)
 	finding := !inactive && session.term != nil && session.term.find.open
-	inSplit := state.paneInSplit(sessionID)
+	inSplit := state.paneHeaderVisible(sessionID)
 	var chrome terminalChrome
 	if session.HostID == localHostID || (session.hasServer() && session.host.System.IsLinux()) {
 		chrome.bottomRows = state.terminalBottomRows

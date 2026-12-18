@@ -65,4 +65,13 @@ Command+Shift+Z as Ctrl+Shift+Z; see
 
 `Alt+Shift+T` inserts a copy after the current terminal, inheriting its connection, working directory, and custom name. Automatic names are generated anew. Each workspace holds up to the terminal ceiling set in Settings > General (12 by default, adjustable from 2 to 32). Duplication balances an unchanged automatic grid, with the final row sharing the full width. In a custom layout, it splits only the source pane and preserves the other dividers. A maximized terminal stays maximized; restoring shows all panes. Toggling maximization without duplicating preserves the original layout.
 
-While maximized, drag the bottom terminal tabs to reorder them. Dropping saves the order, which also applies to the restored tiled view without changing split proportions and survives restarting the app. Drag near either edge to scroll the tab strip, or press Esc to cancel.
+When a pane is maximized, its tab strip defaults to the bottom. Choose Top or Bottom under **Settings > Terminal > Display > Layout & scrolling > Split pane tab position**. Drag the tabs to reorder them. Dropping saves the order, which also applies to the restored tiled view without changing split proportions and survives restarting the app. Drag near either edge to scroll the tab strip, or press Esc to cancel.
+
+When the pane tab strip is visible, digits 1 through 9 select tabs from left to right. Shortcut hints follow the new positions after a drag.
+
+| Platform | Main tabs (default) | Terminal subtabs |
+| --- | --- | --- |
+| macOS | `Command+1` through `Command+9` | `Ctrl+1` through `Ctrl+9` |
+| Windows and Linux | `Ctrl+1` through `Ctrl+9` | `Alt+1` through `Alt+9` |
+
+Existing shortcut and snippet bindings take priority. A digit with no matching subtab passes through to the terminal. With the strip at the top, closing the last terminal keeps the host tab open across restarts. Select **New terminal** to reconnect to the same host.

@@ -34,6 +34,8 @@ func (state *State) scrollWorkspaceFocusDrag() {
 		return
 	}
 	frame := state.workspaceFocusTabsBounds(drag.workspace, state.viewport)
+	frame.X += focusTabsInset
+	frame.Width = scroll.ViewportWidth
 	delta := float32(0)
 	if drag.at.X < frame.X+24 {
 		delta = -12

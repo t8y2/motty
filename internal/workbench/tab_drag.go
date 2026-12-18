@@ -180,6 +180,8 @@ func (state *State) tabDragPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 					*drag = tabDrag{pressed: true, workspace: id, title: state.tabLabel(tab), color: state.tabColor(tab), panes: tab.PaneCount, start: gfx.Point{X: event.X, Y: event.Y}}
 					if session := state.tabSession(tab); session != nil {
 						drag.host, drag.hasHost = session.host, true
+					} else if empty := state.focusTabs.emptyHosts[id]; empty != nil {
+						drag.host, drag.hasHost = empty.badge, true
 					}
 				}
 			}

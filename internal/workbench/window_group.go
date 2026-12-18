@@ -359,6 +359,7 @@ func (state *State) SetShortcutCapture(capture func(bool) error) {
 // and the live sessions in them. Nothing in it is closed or copied; the sessions
 // are the ones the user was working in.
 type tabPayload struct {
+	emptyHost       *emptyTerminalHost
 	title           string
 	dto             layoutcore.WorkspaceDTO
 	sessions        []Session
@@ -386,7 +387,7 @@ func (state *State) detachWorkspace(id layoutcore.WorkspaceID) (*tabPayload, boo
 			return nil, false
 		}
 	}
-	payload := &tabPayload{title: dto.Title, dto: dto}
+	payload := &tabPayload{title: dto.Title, dto: dto, emptyHost: state.focusTabs.emptyHosts[id]}
 	payload.managedLayout, payload.managed = state.managedWorkspaceLayouts[id]
 	payload.temporaryLayout, payload.temporary = state.temporaryWorkspaceLayouts[id]
 	for _, pane := range dto.Panes {
@@ -425,6 +426,7 @@ func (state *State) detachWorkspace(id layoutcore.WorkspaceID) (*tabPayload, boo
 		}
 	}
 	_, _ = state.deck.RemoveWorkspace(id, nil)
+	delete(state.focusTabs.emptyHosts, id)
 	delete(state.temporaryWorkspaceLayouts, id)
 	delete(state.managedWorkspaceLayouts, id)
 	kept := state.sessions[:0]
@@ -595,6 +597,9 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 			temporary:       payload.temporary,
 			temporaryLayout: payload.temporaryLayout,
 		})
+		if payload.emptyHost != nil {
+			state.rememberEmptyHost(id, payload.emptyHost)
+		}
 	}
 	for _, sessionID := range added {
 		if moved, ok := state.sessionByIDPointer(sessionID); ok {
@@ -636,6 +641,7 @@ func (state *State) workspaceIdentity(id layoutcore.WorkspaceID) workspaceIdenti
 }
 
 func (state *State) restoreWorkspaceIdentity(id layoutcore.WorkspaceID, identity workspaceIdentity) {
+	delete(state.focusTabs.emptyHosts, id)
 	delete(state.managedWorkspaceLayouts, id)
 	delete(state.temporaryWorkspaceLayouts, id)
 	if identity.managed {

@@ -490,6 +490,12 @@ type Messages struct {
 	StatusElevatedFailedFmt                  string
 	SettingsTerminalFontSize                 string
 	SettingsTerminalFontFamily               string
+	TerminalSessionAdd                       string
+	TerminalEmptyTitle                       string
+	TerminalEmptyHint                        string
+	TerminalCreate                           string
+	SettingsPaneTabsPosition                 string
+	SettingsPaneTabsPositionDesc             string
 	SettingsTerminalLigatures                string
 	SettingsTerminalLigaturesDescription     string
 	SettingsTerminalCommandBlocks            string

@@ -71,16 +71,43 @@ func (state *State) togglePaneMaximized(pane layoutcore.PaneID) {
 	state.setPaneMaximized(id, pane, !state.deck.PaneMaximized(id))
 }
 
-// 未最大化区域保留给日志、工具栏和侧栏，底部条只占终端区域。
+// The top strip also gives a single terminal a way to open its first sibling.
+func (state *State) showFocusTabs(id layoutcore.WorkspaceID) bool {
+	if state.deck.PaneMaximized(id) {
+		return true
+	}
+	if !state.terminalFocusTabsTop || state.workspaceManaged(id) {
+		return false
+	}
+	layout, ok := state.deck.Layout(id)
+	if !ok || layout.Len() != 1 {
+		return false
+	}
+	pane, ok := state.deck.Pane(id, state.deck.ActivePane(id))
+	if !ok {
+		return false
+	}
+	session, ok := state.sessionByIDPointer(uint32(pane.SessionID))
+	return ok && session.desk == nil && !session.host.isDesktop() && !session.host.isWeb()
+}
+
+// Painting and drag hit testing share the same strip along the terminal edge.
 func (state *State) workspaceFocusTabsBounds(id layoutcore.WorkspaceID, size gfx.Size) gfx.Rect {
 	frame := state.workspacePixelBoundsFor(id, size)
-	return gfx.Rect{X: frame.X, Y: frame.Y + frame.Height, Width: frame.Width, Height: workspacePaneTabsHeight}
+	y := frame.Y + frame.Height
+	if state.terminalFocusTabsTop {
+		y = frame.Y - workspacePaneTabsHeight
+	}
+	return gfx.Rect{X: frame.X, Y: y, Width: frame.Width, Height: workspacePaneTabsHeight}
 }
 
 // 恢复页和空分屏没有终端输入控件，焦点应回到其主要内容动作。
 func (state *State) activePaneContentFocus() gfx.ID {
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
 	if !ok {
+		if state.focusTabs.emptyHosts[state.deck.ActiveWorkspace()] != nil {
+			return hitFocusTabCreate
+		}
 		return hitNewTabLocal
 	}
 	if session.restored {

@@ -292,7 +292,7 @@ func (state *State) workspacePreservesTitle(workspaceID layoutcore.WorkspaceID) 
 //     (or LabelNewTab when the pane is empty), except a user-named empty tab
 //     keeps its name until a session is bound to it.
 func (state *State) syncWorkspaceAutoTitle(workspaceID layoutcore.WorkspaceID) {
-	if workspaceID == 0 || state.workspacePreservesTitle(workspaceID) {
+	if workspaceID == 0 || state.workspacePreservesTitle(workspaceID) || state.focusTabs.emptyHosts[workspaceID] != nil {
 		return
 	}
 	panes := state.deck.Panes(workspaceID, nil)

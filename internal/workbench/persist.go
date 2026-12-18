@@ -196,6 +196,7 @@ type savedState struct {
 	TerminalPadding           string       `json:"terminal_padding,omitempty"`
 	TerminalBottomRows        int          `json:"linux_ssh_bottom_rows,omitempty"` // Keep the original settings key for existing profiles.
 	TerminalGutter            string       `json:"terminal_gutter,omitempty"`
+	TerminalFocusTabsTop      bool         `json:"terminal_focus_tabs_top,omitempty"`
 	TerminalWordWrapOff       bool         `json:"terminal_word_wrap_off,omitempty"`
 	OutputSaveTime            bool         `json:"output_save_time,omitempty"`
 	OutputLogTimestamp        string       `json:"output_log_timestamp,omitempty"`
@@ -320,10 +321,11 @@ type savedState struct {
 	// is not loopback, by forward identity. Opening a listener to a network is
 	// this computer's decision: a forward that arrives through sync keeps the
 	// loopback default until someone chooses an address here.
-	ForwardBindAddresses map[string]string   `json:"forward_bind_addresses,omitempty"`
-	Proxies              []savedProxy        `json:"proxies,omitempty"`
-	Sessions             []savedSession      `json:"sessions,omitempty"`
-	Deck                 *layoutcore.DeckDTO `json:"deck,omitempty"`
+	ForwardBindAddresses map[string]string                       `json:"forward_bind_addresses,omitempty"`
+	Proxies              []savedProxy                            `json:"proxies,omitempty"`
+	Sessions             []savedSession                          `json:"sessions,omitempty"`
+	Deck                 *layoutcore.DeckDTO                     `json:"deck,omitempty"`
+	EmptyTerminals       map[layoutcore.WorkspaceID]savedSession `json:"empty_terminals,omitempty"`
 	// An empty array distinguishes a new snapshot with no managed workspaces
 	// from an older snapshot that never recorded workspace identity.
 	WorkspaceLayouts []savedWorkspaceLayout `json:"workspace_layouts,omitzero"`
@@ -824,6 +826,7 @@ func (state *State) snapshot() savedState {
 		TerminalPadding:            state.terminalPad.String(),
 		TerminalBottomRows:         state.terminalBottomRows,
 		TerminalGutter:             state.terminalGutter.String(),
+		TerminalFocusTabsTop:       state.terminalFocusTabsTop,
 		TerminalWordWrapOff:        state.terminalWordWrapOff,
 		OutputSaveTime:             state.outputSaveTime,
 		OutputLogTimestamp:         string(state.outputLogTimestamp),
@@ -1021,20 +1024,7 @@ func (state *State) snapshot() savedState {
 		if session.containerCommand != "" {
 			continue
 		}
-		if session.HostID == localHostID {
-			saved.Sessions = append(saved.Sessions, savedSession{CustomTitle: savedCustomSessionTitle(session.customTitle), Label: session.Title, Mention: session.Mention, Local: true, LocalDirectory: session.localDirectory, LocalShell: session.host.localShell})
-			if session.ID == state.activeSessionID {
-				saved.ActiveSession = len(saved.Sessions)
-			}
-			continue
-		}
-		saved.Sessions = append(saved.Sessions, savedSession{
-			CustomTitle: savedCustomSessionTitle(session.customTitle), Label: session.Title, Mention: session.Mention, Address: session.host.Address, User: session.host.User,
-			Port: session.host.Port, System: session.host.System.String(), SavedHost: session.HostID != 0,
-			CatalogID: session.savedCatalogID(), RemoteDirectory: session.startDirectory, LocalDirectory: session.localDirectory,
-			WorkspaceCommand: session.workspaceCommand,
-			savedTransport:   session.host.transport(),
-		})
+		saved.Sessions = append(saved.Sessions, session.savedSession())
 		if session.ID == state.activeSessionID {
 			saved.ActiveSession = len(saved.Sessions)
 		}
@@ -1067,6 +1057,12 @@ func (state *State) snapshot() savedState {
 	if len(state.workspaceTabs) > 0 {
 		deck := state.savedWorkspaceDeck()
 		saved.Deck = &deck
+		if len(state.focusTabs.emptyHosts) > 0 {
+			saved.EmptyTerminals = make(map[layoutcore.WorkspaceID]savedSession, len(state.focusTabs.emptyHosts))
+			for id, empty := range state.focusTabs.emptyHosts {
+				saved.EmptyTerminals[id] = empty.target
+			}
+		}
 	}
 	saved.WorkspaceLayouts = state.savedWorkspaceLayouts()
 	return saved
@@ -1302,6 +1298,7 @@ func (state *State) restore(saved savedState) {
 	}
 	sourceSessions := state.restoreSessions(saved.Sessions, saved.ActiveSession)
 	state.restoreWorkspaceDeck(saved.Deck, sourceSessions)
+	state.restoreEmptyTerminals(saved.EmptyTerminals)
 	state.restoreWorkspaceLayouts(saved.WorkspaceLayouts)
 	state.syncAllWorkspaceAutoTitles()
 	state.rebuildTabOptions()
@@ -1653,6 +1650,7 @@ func (state *State) restoreShared(saved savedState) {
 		state.terminalBottomRows = saved.TerminalBottomRows
 	}
 	state.terminalGutter = terminalGutterFromString(saved.TerminalGutter)
+	state.terminalFocusTabsTop = saved.TerminalFocusTabsTop
 	state.setTerminalWordWrap(saved.TerminalWordWrapOff)
 	state.outputSaveTime = saved.OutputSaveTime
 	state.outputLogTimestamp = outputLogTimeFormat(saved.OutputLogTimestamp)
@@ -1882,7 +1880,7 @@ func (state *State) restoreWorkspace(workspace string) {
 	case "session-logs":
 		state.activeSection = sectionSessionLogs
 	case "terminal":
-		if state.activeSessionID != 0 {
+		if state.activeSessionID != 0 || state.focusTabs.emptyHosts[state.deck.ActiveWorkspace()] != nil {
 			state.activeSection = sectionTerminal
 		}
 	case "keys":
@@ -1982,6 +1980,19 @@ func (state *State) restoreSessions(entries []savedSession, active int) []uint32
 	}
 	state.rebuildTabOptions()
 	return sourceSessions
+}
+
+func (session *Session) savedSession() savedSession {
+	if session.HostID == localHostID {
+		return savedSession{CustomTitle: savedCustomSessionTitle(session.customTitle), Label: session.Title, Mention: session.Mention, Local: true, LocalDirectory: session.localDirectory, LocalShell: session.host.localShell}
+	}
+	return savedSession{
+		CustomTitle: savedCustomSessionTitle(session.customTitle), Label: session.Title, Mention: session.Mention, Address: session.host.Address, User: session.host.User,
+		Port: session.host.Port, System: session.host.System.String(), SavedHost: session.HostID != 0,
+		CatalogID: session.savedCatalogID(), RemoteDirectory: session.startDirectory, LocalDirectory: session.localDirectory,
+		WorkspaceCommand: session.workspaceCommand,
+		savedTransport:   session.host.transport(),
+	}
 }
 
 // savedCatalogID is the catalog ID of the saved host the session was opened on,

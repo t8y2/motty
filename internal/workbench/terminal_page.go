@@ -298,7 +298,7 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 	}
 	geometry := terminalPaneGeometry(bounds, state.cellWidth, state.cellHeight, chrome, state.paddingFor(t))
 	inactive := state.paneIsInactive(session.ID)
-	inSplit := state.paneInSplit(session.ID)
+	inSplit := state.paneHeaderVisible(session.ID)
 	barBackground, barBorder := state.pal.workspace, state.pal.line
 	if state.workspaceManaged(state.deck.ActiveWorkspace()) && !inactive {
 		barBackground = barBackground.Mix(state.pal.accent, .045)
