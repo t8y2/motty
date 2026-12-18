@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"strconv"
+
 	"github.com/vivaui/viva/base"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -63,6 +65,10 @@ type hostSideRow struct {
 	// Branch says the group holds subgroups, so the tree offers the chevron
 	// that opens them. A group of hosts alone has nothing to open here.
 	Branch bool
+	// Count is how many hosts the row shows under the filters in force. Only
+	// the ungrouped filter row carries one: it stands for the hosts the list
+	// beside it draws, not for a folder's whole subtree.
+	Count int
 }
 
 // hostsToolbarHeight is the room the toolbar row keeps: its top margin, the
@@ -316,7 +322,7 @@ func (state *State) hostSideDeclareRow(i int) {
 		}
 		if row.Kind == hostSideRowUngrouped {
 			ui.Text(state.messages.HostFilterUngrouped).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(textColor).Ellipsis().Shrink(1)
-			ui.Text(state.hostGroups[row.GroupIndex].Digits).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(countColor).Shrink(0)
+			ui.Text(strconv.Itoa(row.Count)).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(countColor).Shrink(0)
 			return
 		}
 		ui.Text(state.messages.HostFilterAll).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(textColor).Ellipsis().Shrink(1)
@@ -336,10 +342,14 @@ func (state *State) rebuildHostSideRows() {
 	rows := state.hostSideRows[:0]
 	rows = append(rows, hostSideRow{Kind: hostSideRowAll})
 	// The ungrouped hosts have no folder row, so their filter row is the way to
-	// them while the tree stands in for the chips: it is listed only when the
-	// catalog holds such hosts, and its count is the bucket's.
+	// them while the tree stands in for the chips. Like the group rows, it is
+	// listed only while the search and group filters leave a host to show; its
+	// count is the ungrouped hosts the list beside it draws, so choosing the row
+	// never leads to an empty list.
 	if bucket := state.hostGroupIndex(""); bucket >= 0 {
-		rows = append(rows, hostSideRow{Kind: hostSideRowUngrouped, GroupIndex: bucket})
+		if count := state.visibleUngroupedHosts(); count > 0 {
+			rows = append(rows, hostSideRow{Kind: hostSideRowUngrouped, GroupIndex: bucket, Count: count})
+		}
 	}
 	branches := state.hostSideBranches()
 	treeRows := state.appendHostTreeRows(nil, state.visible, &state.hostSearchGroups, false, false, "", state.hostSideExpanded, false, false)
@@ -350,6 +360,22 @@ func (state *State) rebuildHostSideRows() {
 		rows = append(rows, hostSideRow{Kind: hostSideRowGroup, GroupIndex: entry.GroupIndex, Depth: entry.Depth, Branch: branches[entry.GroupIndex]})
 	}
 	state.hostSideRows = rows
+}
+
+// visibleUngroupedHosts counts the hosts in no group that the search and group
+// filters leave in the list beside the tree.
+func (state *State) visibleUngroupedHosts() int {
+	count := 0
+	for _, index := range state.visible {
+		if index < 0 || index >= len(state.hosts) {
+			continue
+		}
+		host := state.hosts[index]
+		if hostGroupIsBucket(host.Group) && state.inHostFilter(host) {
+			count++
+		}
+	}
+	return count
 }
 
 // hostSideBranches says which groups hold subgroups under the filters in force:

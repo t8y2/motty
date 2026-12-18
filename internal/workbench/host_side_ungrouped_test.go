@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
@@ -296,6 +297,64 @@ func TestHostSideTreeOffersTheUngroupedFilter(t *testing.T) {
 	}
 	if !treePaintsText(canvas, tree, state.hostGroups[bucket].Digits) {
 		t.Errorf("the tree does not paint the ungrouped hosts' count %q", state.hostGroups[bucket].Digits)
+	}
+}
+
+// A protocol filter that matches only grouped hosts leaves the ungrouped filter
+// row out, as it leaves out group rows with no matching hosts; the row comes
+// back when the filter lets the ungrouped hosts through.
+func TestHostSideUngroupedFilterFollowsAProtocolFilter(t *testing.T) {
+	state := ungroupedTreeState(t)
+	// The one telnet host sits in a group, so the filter has a group to show
+	// while every ungrouped host stays out of it.
+	state.hosts[2].Protocol = protocolTelnet
+	state.hosts[2].Port = defaultTelnetPort
+	state.hostSearchType = connectionTelnet
+	state.syncVisible()
+	paintAt(state, hostSideFoldWindow)
+	if row := hostSideUngroupedRow(state); row >= 0 {
+		t.Fatalf("the telnet filter lists the ungrouped row: %+v", state.hostSideRows)
+	}
+	if hostRowOf(state, "a1") < 0 {
+		t.Fatalf("the telnet filter does not show its grouped host: %+v", state.hostTreeRows)
+	}
+
+	state.hostSearchType = connectionSSH
+	state.syncVisible()
+	paintAt(state, hostSideFoldWindow)
+	row := hostSideUngroupedRow(state)
+	if row < 0 {
+		t.Fatalf("the SSH filter hides the ungrouped row: %+v", state.hostSideRows)
+	}
+	if got := state.hostSideRows[row].Count; got != 2 {
+		t.Errorf("the ungrouped row counts %d hosts under the SSH filter, want 2", got)
+	}
+}
+
+// A search that matches only grouped hosts leaves the ungrouped filter row out;
+// one that matches an ungrouped host keeps the row and counts only the hosts the
+// search shows, as the list beside the tree draws them.
+func TestHostSideUngroupedFilterFollowsASearch(t *testing.T) {
+	state := ungroupedTreeState(t)
+	typeSearch(state, "a1")
+	paintAt(state, hostSideFoldWindow)
+	if row := hostSideUngroupedRow(state); row >= 0 {
+		t.Fatalf("a search matching only grouped hosts lists the ungrouped row: %+v", state.hostSideRows)
+	}
+
+	state.clearSearch()
+	typeSearch(state, "IP1")
+	canvas, _ := paintAt(state, hostSideFoldWindow)
+	row := hostSideUngroupedRow(state)
+	if row < 0 {
+		t.Fatalf("a search matching an ungrouped host hides its row: %+v", state.hostSideRows)
+	}
+	entry := state.hostSideRows[row]
+	if entry.Count != 1 {
+		t.Errorf("the ungrouped row counts %d hosts, want the 1 the search shows", entry.Count)
+	}
+	if !treePaintsText(canvas, state.hostSide.area.Rect(), strconv.Itoa(entry.Count)) {
+		t.Errorf("the tree does not paint the ungrouped hosts' visible count %d", entry.Count)
 	}
 }
 
