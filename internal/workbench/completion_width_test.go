@@ -7,6 +7,7 @@ import (
 
 	"motty/internal/cmdhistory"
 
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 )
 
@@ -36,5 +37,20 @@ func TestLongHistoryCompletionUsesTerminalWidth(t *testing.T) {
 		if shown != (width == 1400) {
 			t.Errorf("window %v, row %v: full command visible = %v", width, hit.Bounds, shown)
 		}
+	}
+}
+
+func TestCompletionLoadingWidthIncludesPaddingAndClampsToPane(t *testing.T) {
+	state, _, _ := shellSuggestionSession(t)
+	state.completion.list.candidates = nil
+	state.messages.Completion.Loading = "Loading remote directory entries from host..."
+
+	var canvas gfx.Canvas
+	want := canvas.TextWidth(state.messages.Completion.Loading, metrics.FontSizeS) + completionTextInset + completionTextEnd + 2*components.DropdownMenuPadding
+	if got := state.completionWidth(&canvas, 800); got != want {
+		t.Fatalf("wide pane loading width = %v, want %v", got, want)
+	}
+	if got := state.completionWidth(&canvas, 180); got != 180 {
+		t.Fatalf("narrow pane loading width = %v, want 180", got)
 	}
 }
