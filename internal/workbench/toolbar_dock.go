@@ -272,8 +272,10 @@ func (state *State) toolbarDockTools(zone toolbarDockZone, dst *[maxBarTools]bar
 			terminalTools = slices.DeleteFunc(terminalTools, func(tool barTool) bool {
 				return tool.id == hitToolbarLatency
 			})
+			// Notes and switching act on the pane with the keyboard, not on
+			// the live one, so they stay enabled.
 			for index := range terminalTools {
-				if terminalTools[index].id != hitNotesPanel {
+				if id := terminalTools[index].id; id != hitNotesPanel && id != hitSwitchConnection {
 					terminalTools[index].disabled = true
 				}
 			}

@@ -524,3 +524,100 @@ func TestSwitchConnectionKeepsATemplateOrTemporaryTitle(t *testing.T) {
 		}
 	}
 }
+
+// expectSwitchPicker fails unless the switch picker is open for session.
+func expectSwitchPicker(t *testing.T, state *State, session uint32, what string) {
+	t.Helper()
+	if state.modal != modalCommandPalette || state.commandPalette.switchSession != session {
+		t.Fatalf("%s opened modal %v for session %d, want the picker for %d", what, state.modal, state.commandPalette.switchSession, session)
+	}
+	state.closeCommandPalette()
+}
+
+func TestSwitchConnectionOnARestoredSinglePane(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	session := &state.sessions[0]
+	session.restored, session.term = true, nil
+	id := session.ID
+	canvas, _ := paintAt(state, gfx.Size{Width: 1400, Height: 900})
+	pressPainted(t, state, canvas, hitPaneSwitchConnectionList.At(int(id)))
+	expectSwitchPicker(t, state, id, "the restored pane's button")
+}
+
+func TestSwitchConnectionStaysEnabledWhileConnecting(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	session := &state.sessions[0]
+	session.term.live, session.term.shell = false, nil
+	if !state.showsProgress(session) {
+		t.Fatal("the pane shows no progress")
+	}
+	id := session.ID
+	canvas, _ := paintAt(state, gfx.Size{Width: 1400, Height: 900})
+	hit := panelHit(t, canvas, hitSwitchConnection)
+	if hit.Disabled {
+		t.Fatal("the rail's switch is disabled while the pane connects")
+	}
+	if _, ok := hitByID(canvas, hitPaneSwitchConnectionList.At(int(id))); ok {
+		t.Fatal("a connecting pane alone in its tab repeats the rail's switch")
+	}
+	pressPainted(t, state, canvas, hitSwitchConnection)
+	expectSwitchPicker(t, state, id, "the rail's switch")
+}
+
+func TestSwitchConnectionInATerminalOnlyWindow(t *testing.T) {
+	for _, elevated := range []bool{false, true} {
+		state, _, _, _ := liveSession(t)
+		state.elevated = elevated
+		state.setTerminalOnly(true)
+		state.activeSection = sectionTerminal
+		session := &state.sessions[0]
+		id := session.ID
+		// A live terminal: the terminal menu has the row.
+		var canvas gfx.Canvas
+		size := gfx.Size{Width: 1400, Height: 900}
+		state.openTerminalMenu(session)
+		state.Paint(&canvas, size)
+		hit, ok := hitByLabelRole(&canvas, state.messages.SwitchConnection, gfx.RoleMenuItem)
+		if !ok {
+			t.Fatalf("elevated=%v: the terminal menu has no switch row", elevated)
+		}
+		canvas.Reset()
+		canvas.BeginEventPass(hit.ID, gfx.ClickInfo{})
+		state.Paint(&canvas, size)
+		canvas.EndEventPass()
+		canvas.RunAfterPaint()
+		expectSwitchPicker(t, state, id, "the terminal menu's row")
+		// A connecting one: the window has no rail, so the pane has the button.
+		session.term.live, session.term.shell = false, nil
+		painted, _ := paintAt(state, size)
+		pressPainted(t, state, painted, hitPaneSwitchConnectionList.At(int(id)))
+		expectSwitchPicker(t, state, id, "the connecting pane's button")
+	}
+}
+
+func TestSwitchConnectionButtonOnASingleDesktopPane(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.hosts[0].Protocol = protocolRDP
+	openHost(state)
+	desk := &state.sessions[0]
+	desk.term.live = true
+	desk.desk = newDesktopView(&desktopNotesRecorder{followingDesktop: newFollowingDesktop(800, 600, false)}, false)
+	canvas, _ := paintAt(state, gfx.Size{Width: 1400, Height: 900})
+	pressPainted(t, state, canvas, hitPaneSwitchConnectionList.At(int(desk.ID)))
+	expectSwitchPicker(t, state, desk.ID, "the desktop's button")
+}
+
+func TestSwitchConnectionButtonOnAFullscreenDesktop(t *testing.T) {
+	state, session, driver := openFullscreenDesktop(t)
+	if !session.desk.fullscreen {
+		t.Fatal("the desktop is not fullscreen")
+	}
+	button, ok := hitByIDInSnapshot(driver.Snapshot(), hitPaneSwitchConnectionList.At(int(session.ID)))
+	if !ok {
+		t.Fatal("the fullscreen bar has no switch button")
+	}
+	if err := driver.Click(button.Bounds.X+button.Bounds.Width/2, button.Bounds.Y+button.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	expectSwitchPicker(t, state, session.ID, "the fullscreen bar's button")
+}

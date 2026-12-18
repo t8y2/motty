@@ -1743,8 +1743,10 @@ func (state *State) declareDesktopInfoBar(session *Session, view *desktopView, s
 					}
 					s.capture = state.declareIconButton(state.paneIdentity(session, hitDesktopCapture), iconKeyboard, captureHint, view.ended, captureStyle).Size(barToolSize, barToolSize).Shrink(0)
 				}
-				if withTools && state.paneInSplit(session.ID) {
+				if withTools {
 					state.declareSwitchConnectionButton(hitPaneSwitchConnectionList.At(int(session.ID)))
+				}
+				if withTools && state.paneInSplit(session.ID) {
 					state.declareSessionMaximizeButton(session)
 					state.declarePaneBarClose(session)
 				}

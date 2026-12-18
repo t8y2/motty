@@ -12,7 +12,9 @@ import (
 // same pane, so the other panes and the split around it stay as they are. The
 // button sits on the terminal toolbar for the pane in front, and beside every
 // connection: on its pane bar, its tab in a tabbed workspace and its tab while
-// a pane is maximized. Each of those names the session it switches.
+// a pane is maximized, over a restored or connecting pane, on a desktop's bar
+// and its fullscreen bar. Each of those names the session it switches. The
+// terminal menu has it too, the way in for a window without the toolbar.
 var (
 	hitSwitchConnection             = tree.ID(shellHits, "switch-connection")
 	hitPaneSwitchConnectionList     = tree.Sub(shellHits, tree.Name("pane-switch-connection"))
