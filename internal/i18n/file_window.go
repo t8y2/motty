@@ -5,7 +5,7 @@ type FileWindowMessages struct {
 	Ready, Saved, Dirty, Saving, Loading, ChooseEncoding, EncodingLoss         string
 	CannotOpen, Unsupported, TooLargeFmt, TooMany, ImageTooLarge               string
 	ConfirmTitle, ConfirmClose, ConfirmReload, SaveClose, Discard, Cancel      string
-	Local, Remote, ReadOnly, EncodingChanged                                   string
+	Local, Remote, ReadOnly, ViewOnly, EncodingChanged                         string
 	ReturnToEdit, CompareRetry                                                 string
 	SaveOptions, CompareSave, CompareWindowTitle                               string
 	ServerVersion, LocalVersion, DiffLabel, CompareAddedRemoved, CompareCoarse string

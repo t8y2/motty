@@ -47,7 +47,11 @@ type fileWindowManager struct {
 	pendingOrigin *gfx.Point
 }
 type fileDocumentEvent struct {
-	document                     *fileDocument
+	document *fileDocument
+	// worker is the worker that answered, when the answer came from one. A
+	// document whose worker was replaced while the answer was in flight ignores
+	// it: the new worker is asked again, and its answer is the live one.
+	worker                       *sftpclient.Worker
 	data                         []byte
 	image                        *filecontent.Image
 	decoded                      filecontent.Text
@@ -88,6 +92,7 @@ type fileDocument struct {
 	note                             *noteWindow
 	cacheKey, location, name, source string
 	local                            bool
+	readOnly                         bool
 	inMainTab                        bool
 	tabID                            uint32
 	worker                           *sftpclient.Worker
@@ -140,6 +145,48 @@ func (state *State) postFileEvent(event fileDocumentEvent) {
 	}
 }
 
+// fileDocumentContainer names the container a view shows, empty for the host.
+func (state *State) fileDocumentContainer(view *sftpView, session *Session) (string, string) {
+	if view == nil || !view.container {
+		return "", ""
+	}
+	if view.paneTab != nil && view.paneTab.container != nil {
+		return view.paneTab.container.id, view.paneTab.container.name
+	}
+	if session != nil && session.files == view && session.filesContainer != nil {
+		return session.filesContainer.id, session.filesContainer.name
+	}
+	return view.transferServer, view.transferServer
+}
+
+// setReadOnly switches an open document between reading and editing without
+// reopening it.
+func (d *fileDocument) setReadOnly(readOnly bool) {
+	if d == nil || d.readOnly == readOnly {
+		return
+	}
+	d.readOnly = readOnly
+	if readOnly {
+		d.ui.saveMenuOpen = false
+		if d.comparison.active {
+			d.stopComparison()
+		}
+		if d.ready && d.problem == "" {
+			d.status = d.owner.messages.FileWindow.ViewOnly
+		}
+	} else if d.ready && d.problem == "" && d.status == d.owner.messages.FileWindow.ViewOnly {
+		d.status = d.readyStatus()
+	}
+	d.invalidateWindows()
+}
+
+func (d *fileDocument) readyStatus() string {
+	if d.readOnly {
+		return d.owner.messages.FileWindow.ViewOnly
+	}
+	return d.owner.messages.FileWindow.Ready
+}
+
 func (state *State) openFileWindow(view *sftpView, location string, local bool) {
 	if state.options.OpenContentWindow == nil && state.terminalOnly {
 		return
@@ -166,6 +213,10 @@ func (state *State) openFileWindow(view *sftpView, location string, local bool) 
 	if view.paneTab != nil {
 		key = fmt.Sprintf("tab:%d:%t:%s", view.paneTab.id, local, location)
 	}
+	containerID, containerName := state.fileDocumentContainer(view, session)
+	if containerID != "" {
+		key = "container:" + containerID + ":" + key
+	}
 	if existing := state.fileWindows.documents[key]; existing != nil {
 		if existing.inMainTab {
 			state.activateDocumentTab(existing.tabID)
@@ -183,6 +234,9 @@ func (state *State) openFileWindow(view *sftpView, location string, local bool) 
 	}
 	name := view.displayFilename(path.Base(location))
 	source := session.Title + " · " + session.Address
+	if containerName != "" {
+		source = session.Title + " · " + containerName + " · " + location
+	}
 	if local {
 		name = filepath.Base(location)
 		source = state.messages.FileWindow.Local
@@ -222,24 +276,51 @@ func (d *fileDocument) openRemoteWorker(open func() (sftpclient.Remote, error)) 
 	go func() {
 		for result := range worker.Results() {
 			if result.Operation == sftpclient.OperationOpenDocument {
-				d.owner.postFileEvent(decodeFileEvent(d, result.Data, result.Err))
+				event := decodeFileEvent(d, result.Data, result.Err)
+				event.worker = worker
+				d.owner.postFileEvent(event)
 			}
 			if result.Operation == sftpclient.OperationSaveDocument {
-				d.owner.postFileEvent(fileDocumentEvent{document: d, data: result.Data, err: result.Err, saved: true})
+				d.owner.postFileEvent(fileDocumentEvent{document: d, worker: worker, data: result.Data, err: result.Err, saved: true})
 			}
 			if result.Operation == sftpclient.OperationReadDocument {
-				d.owner.postFileEvent(fileDocumentEvent{document: d, data: result.Data, err: result.Err, compared: true})
+				d.owner.postFileEvent(fileDocumentEvent{document: d, worker: worker, data: result.Data, err: result.Err, compared: true})
 			}
 		}
 	}()
 }
 
+// resetDocumentWorker points document at the worker open makes, and stops it
+// waiting for answers the old worker will not give: the old worker's events are
+// dropped, so a read it owed is asked of the new one, and a close the user asked
+// for while it was busy goes on.
+func (state *State) resetDocumentWorker(document *fileDocument, open func() (sftpclient.Remote, error)) {
+	wasBusy := document.busy
+	if document.worker != nil {
+		document.worker.Close()
+	}
+	document.openRemoteWorker(open)
+	document.busy = false
+	document.saveInFlight = false
+	document.comparison.loading = false
+	// A comparison upload the old worker was writing will not report back, so the
+	// comparison stops saying it is saving; its upload can be asked for again.
+	document.comparison.saving = false
+	if !document.ready {
+		document.reload()
+	} else if wasBusy {
+		document.status = ""
+	}
+	if wasBusy {
+		document.resumePendingClose()
+	}
+}
+
 func (state *State) forgetSFTPDocumentAccess(view *sftpView) {
+	message := state.messages.SFTPUnavailable
 	for _, document := range state.fileWindows.documents {
 		if document.view == view && !document.local && !document.closed && document.worker != nil {
-			document.worker.Close()
-			message := state.messages.SFTPUnavailable
-			document.openRemoteWorker(func() (sftpclient.Remote, error) { return nil, errors.New(message) })
+			state.resetDocumentWorker(document, func() (sftpclient.Remote, error) { return nil, errors.New(message) })
 		}
 	}
 }
@@ -303,6 +384,12 @@ func (state *State) pumpFileWindows() {
 	for _, event := range events {
 		d := event.document
 		if state.closed || d.closed {
+			continue
+		}
+		if event.worker != nil && event.worker != d.worker {
+			// The answer belongs to a worker the document no longer uses, as one
+			// a container view left behind when it was reopened. Applying it would
+			// report an old connection's result over the live one.
 			continue
 		}
 		if event.saved || event.reinterpret || event.compared || event.diffTick || event.diffReady {
@@ -415,7 +502,7 @@ func (d *fileDocument) setText(decoded filecontent.Text, err error) {
 	}
 	d.format, d.original = decoded.Format, decoded.Value
 	d.loadEditor(decoded.Value)
-	d.status = d.owner.messages.FileWindow.Ready
+	d.status = d.readyStatus()
 	if d.image != nil {
 		d.status = d.owner.messages.FileWindow.ReadOnly
 	}
@@ -426,7 +513,7 @@ func (d *fileDocument) dirty() bool {
 }
 
 func (d *fileDocument) requestSave(closeAfter bool) {
-	if d.note != nil || d.busy || !d.ready || d.image != nil {
+	if d.note != nil || d.busy || !d.ready || d.image != nil || d.readOnly {
 		return
 	}
 	d.ui.saveMenuOpen = false
@@ -457,7 +544,7 @@ func (d *fileDocument) requestSave(closeAfter bool) {
 }
 
 func (d *fileDocument) saveDirect(closeAfter bool) {
-	if d.busy || !d.ready || d.image != nil {
+	if d.busy || !d.ready || d.image != nil || d.readOnly {
 		return
 	}
 	if d.comparison.active {
@@ -715,7 +802,7 @@ func (d *fileDocument) beginComparison() {
 		}
 		return
 	}
-	if d.busy || !d.ready || d.image != nil || d.local {
+	if d.busy || !d.ready || d.image != nil || d.local || d.readOnly {
 		return
 	}
 	if !fileDiffWithinLimit(d.editor.String()) {
@@ -762,7 +849,7 @@ func (d *fileDocument) applyComparisonRead(event fileDocumentEvent) {
 			c.conflict = true
 			d.status = d.owner.messages.FileWindow.CompareConflict
 		} else {
-			d.status = d.owner.messages.FileWindow.Ready
+			d.status = d.readyStatus()
 		}
 		d.invalidateWindows()
 		d.resumePendingClose()
@@ -782,7 +869,7 @@ func (d *fileDocument) applyComparisonRead(event fileDocumentEvent) {
 			c.conflict = true
 			d.status = d.owner.messages.FileWindow.CompareConflict
 		} else {
-			d.status = d.owner.messages.FileWindow.Ready
+			d.status = d.readyStatus()
 		}
 		d.invalidateWindows()
 		d.resumePendingClose()
@@ -806,7 +893,7 @@ func (d *fileDocument) applyComparisonRead(event fileDocumentEvent) {
 	d.status = d.owner.messages.FileWindow.Comparing
 	if err := d.openComparisonWindow(); err != nil {
 		d.resetComparison()
-		d.status = d.owner.messages.FileWindow.Ready
+		d.status = d.readyStatus()
 		d.problem = err.Error()
 		d.notices.show(d.name, d.problem, components.ToastError)
 		d.invalidateWindows()
@@ -827,7 +914,7 @@ func fileDiffWithinLimit(value string) bool {
 }
 
 func (d *fileDocument) rejectComparisonLimit() {
-	d.status = d.owner.messages.FileWindow.Ready
+	d.status = d.readyStatus()
 	d.problem = d.owner.messages.FileWindow.CompareLimit
 	d.notices.show(d.name, d.problem, components.ToastWarning)
 	d.invalidateWindows()
@@ -870,7 +957,7 @@ func (d *fileDocument) requestComparisonClose(allow func()) {
 		return
 	}
 	d.resetComparison()
-	d.status = d.owner.messages.FileWindow.Ready
+	d.status = d.readyStatus()
 	d.problem = ""
 	d.closeAfter = false
 	d.allowClose = nil
@@ -1045,7 +1132,7 @@ func (d *fileDocument) cancelComparison() {
 	}
 	d.stopComparison()
 	d.problem = ""
-	d.status = d.owner.messages.FileWindow.Ready
+	d.status = d.readyStatus()
 	d.closeAfter = false
 	d.allowClose = nil
 }

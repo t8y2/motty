@@ -240,7 +240,7 @@ func (d *fileDocument) declareEditBody(bounds gfx.Rect, shared bool) {
 			}
 			d.pageButton("reload", hitDocumentReload, m.Reload).Small().Outline().Disabled(d.busy || d.comparison.active)
 			if d.image == nil {
-				disabled := d.busy || !d.ready || !d.dirty() || d.comparison.active
+				disabled := d.busy || !d.ready || !d.dirty() || d.comparison.active || d.readOnly
 				if d.local {
 					saveLabel := m.Save
 					if d.saving() {
@@ -433,8 +433,8 @@ func (d *fileDocument) paintComparison(canvas *gfx.Canvas, size gfx.Size) {
 		Value: value, Language: documentLanguage(d.name), Highlight: uiState.highlighter,
 		AddedColor: theme.Success, RemovedColor: theme.Danger,
 		FontSize: d.owner.terminalFontSize, MonoFace: d.owner.terminalFontFace, TabWidth: d.edit.options.TabWidth,
-		Disabled: d.busy || d.comparison.loading || d.comparison.confirm, Focused: focused,
-		ShowCaret:      showCaret,
+		Disabled: d.busy || d.readOnly || d.comparison.loading || d.comparison.confirm, Focused: focused,
+		ShowCaret:      showCaret && !d.readOnly,
 		Caret:          caret,
 		SelectionStart: d.editor.ByteOffset(selection.Start), SelectionEnd: d.editor.ByteOffset(selection.End),
 		CaretColor:          d.owner.pal.cursor,
@@ -825,7 +825,7 @@ func (d *fileDocument) textInput(context app.TextInputContext) *app.TextInput {
 	d.ui.input.Editor = nil
 	d.ui.input.State = app.TextStateOf(&d.editor)
 	d.ui.input.OnEvent = func(event app.TextEvent) (app.TextState, error) {
-		if d.ready && !d.busy && d.confirm == "" {
+		if d.ready && !d.busy && !d.readOnly && d.confirm == "" {
 			before := d.editor.String()
 			if event.Kind == app.TextInsert || event.Kind == app.TextPaste {
 				event.Text = strings.ReplaceAll(strings.ReplaceAll(event.Text, "\r\n", "\n"), "\r", "\n")
@@ -848,7 +848,7 @@ func (d *fileDocument) comparisonTextInput(context app.TextInputContext) *app.Te
 	input.Editor = nil
 	input.State = app.TextStateOf(&d.editor)
 	input.OnEvent = func(event app.TextEvent) (app.TextState, error) {
-		if d.comparison.active && d.ready && !d.busy && !d.comparison.confirm {
+		if d.comparison.active && d.ready && !d.busy && !d.readOnly && !d.comparison.confirm {
 			before := d.editor.String()
 			if event.Kind == app.TextInsert || event.Kind == app.TextPaste {
 				event.Text = strings.ReplaceAll(strings.ReplaceAll(event.Text, "\r\n", "\n"), "\r", "\n")
@@ -913,7 +913,7 @@ func (d *fileDocument) comparisonKey(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if event.Target == hitDocumentInput {
-		if command, ok := components.CodeEditorCommandForKey(event); ok && d.ready && !d.busy && command.Apply(&d.editor) {
+		if command, ok := components.CodeEditorCommandForKey(event); ok && d.ready && !d.busy && !d.readOnly && command.Apply(&d.editor) {
 			d.scheduleDiff()
 			d.comparison.ui.diff.RevealCaret(d.editor.String(), d.editor.ByteOffset(d.editor.Caret()))
 			return handled

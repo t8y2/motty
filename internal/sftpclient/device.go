@@ -39,7 +39,7 @@ func IsDevice(remote Remote) bool {
 // IsApproximate reports a backend whose listing is `ls` output rather than a
 // protocol's own metadata.
 func IsApproximate(remote Remote) bool {
-	return IsSCP(remote) || IsDevice(remote)
+	return IsSCP(remote) || IsDevice(remote) || IsContainer(remote)
 }
 
 type deviceRemote struct {
@@ -335,10 +335,13 @@ func mapDeviceError(err error, name string) error {
 }
 
 type deviceInfo struct {
-	name    string
-	size    int64
-	mode    os.FileMode
-	modTime time.Time
+	name     string
+	size     int64
+	mode     os.FileMode
+	modTime  time.Time
+	owner    string
+	group    string
+	hasOwner bool
 }
 
 func (info deviceInfo) Name() string       { return info.name }
@@ -346,7 +349,7 @@ func (info deviceInfo) Size() int64        { return info.size }
 func (info deviceInfo) Mode() os.FileMode  { return info.mode }
 func (info deviceInfo) ModTime() time.Time { return info.modTime }
 func (info deviceInfo) IsDir() bool        { return info.mode.IsDir() }
-func (info deviceInfo) Sys() any           { return nil }
+func (info deviceInfo) Sys() any           { return info }
 
 // parseDeviceListing reads the rows of `ls -lA`. Rows it cannot read are
 // skipped: a device shell prints what it can, and one odd name must not hide
@@ -456,7 +459,11 @@ func parseDeviceLine(line string) (deviceInfo, bool) {
 	if name == "" || strings.ContainsRune(name, 0) {
 		return deviceInfo{}, false
 	}
-	return deviceInfo{name: name, size: size, mode: mode, modTime: modTime}, true
+	return deviceInfo{
+		name: name, size: size, mode: mode, modTime: modTime,
+		owner: columns[1], group: columns[2],
+		hasOwner: columns[1] != "" && columns[2] != "",
+	}, true
 }
 
 var deviceMonths = map[string]time.Month{

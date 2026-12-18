@@ -204,9 +204,13 @@ func (folder *sftpFolder) selectedFilesOnly() bool {
 
 // startExternalEdit snapshots the selected remote paths before the asynchronous reads.
 func (state *State) startExternalEdit(session *Session, view *sftpView) {
-	if view.local || view.worker == nil || view.busy || !view.sftpFolder.selectedFilesOnly() || !state.externalEditReady() {
+	if view == nil || view.local || view.worker == nil || view.busy || !view.sftpFolder.selectedFilesOnly() || !state.externalEditReady() {
 		return
 	}
+	state.startExternalEditNow(session, view)
+}
+
+func (state *State) startExternalEditNow(session *Session, view *sftpView) {
 	var paths []string
 	for i := range view.rows {
 		row := &view.rows[i]

@@ -228,6 +228,12 @@ func (state *State) canCompressSFTP(session *Session, view *sftpView) bool {
 	if view.local {
 		return sftpSelectionCompressible(view.active())
 	}
+	// The pack runs as a host command, and a container's paths mean something
+	// else there: packing inside a container is not offered until it can run in
+	// the container itself.
+	if view.container {
+		return false
+	}
 	return session.host.System != sshconn.SystemWindows && sftpSelectionCompressible(view.active())
 }
 
@@ -308,6 +314,14 @@ func archiveLocation(local bool, directory, name string) string {
 }
 
 func (state *State) openSFTPCompressDialog(view *sftpView) {
+	// The pack runs on the host, so a container view has nothing to offer.
+	if view == nil || view.container {
+		return
+	}
+	state.openSFTPCompressDialogNow(view)
+}
+
+func (state *State) openSFTPCompressDialogNow(view *sftpView) {
 	session, ok := state.sftpSession(view)
 	if !ok || view.extracting || view.local && view.localBusy || !state.canCompressSFTP(session, view) {
 		return

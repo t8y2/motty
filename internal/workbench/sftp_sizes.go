@@ -244,7 +244,9 @@ func (walker *sftpSizeWalker) walk(ctx context.Context, root string) (result sft
 }
 
 func sftpSizeExecutor(state *State, view *sftpView, local bool) Connection {
-	if local || view.sudo {
+	// A container's paths are not the host's: `find` there would measure host
+	// files. The walk through the view's own worker reads the container instead.
+	if local || view.sudo || view.container {
 		return nil
 	}
 	session, ok := state.sftpSession(view)
