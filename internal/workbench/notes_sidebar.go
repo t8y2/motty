@@ -159,12 +159,55 @@ func (s *State) syncNoteSidebarContent(n *notesUI) {
 		applyNoteIncoming(n.noteDraft, incoming)
 	}
 }
+
+// selectNoteSidebarContent switches the notes panel to note id, keeping its
+// editing state with the shared draft.
+func (s *State) selectNoteSidebarContent(n *notesUI, id string) bool {
+	if s.noteIndex(id) < 0 {
+		return false
+	}
+	if n.selected == id {
+		return true
+	}
+	n.clearNoteImages()
+	n.error = ""
+	n.view.codeActions.source = ""
+	n.view.codeActions.targets = nil
+	n.selected = id
+	n.setPreviewScroll(0)
+	n.view.clearPreviewSelection()
+	s.syncNoteSidebarContent(n)
+	return true
+}
 func (s *State) clickNoteSidebar(id gfx.ID) bool {
 	if id == hitNoteSideClose {
 		if s.notesPanelOpen() {
 			s.clickNotes(hitNotesPanel)
 		}
 		return true
+	}
+	n := &s.noteSidebarState().content
+	v := &n.view
+	if id == hitNotes {
+		if !s.flushNoteDraft() {
+			return true
+		}
+		s.noteLinksRecheck()
+		s.setActiveSection(sectionNotes)
+		s.refreshNoteHosts()
+		s.save()
+		return true
+	}
+	if n.confirm != "" {
+		switch id {
+		case hitNoteCancel:
+			n.confirm = ""
+		case hitNoteConfirm:
+			s.deleteNoteSelection(n, false)
+		case hitNoteDeleteAll:
+			s.deleteNoteSelection(n, true)
+		}
+		return id.Scope() == notesHits
 	}
 	defer func() {
 		if id == hitNoteSideExpand || id == hitNoteSideLinked {
@@ -183,7 +226,19 @@ func (s *State) clickNoteSidebar(id gfx.ID) bool {
 			s.save()
 		}
 	}()
-	n := &s.noteSidebarState().content
+	if v.menu == "note" || v.menu == "folder" {
+		switch id {
+		case hitNoteRename, hitNotePin, hitNoteDelete, hitNoteExport, hitNoteLinkUnlink, hitNoteFolderRemove, hitNoteFolderUnlink:
+			if v.menuFolder {
+				n.folder = v.menuID
+				v.treeFolderSelection = true
+			} else if !s.selectNoteSidebarContent(n, v.menuID) {
+				v.menu = ""
+				return true
+			}
+		}
+		v.menu = ""
+	}
 	if id == hitNoteSideAdd {
 		s.addNote(n)
 		return true
@@ -191,11 +246,36 @@ func (s *State) clickNoteSidebar(id gfx.ID) bool {
 	if s.clickNoteLink(id) || s.clickNoteFindActions(id) {
 		return true
 	}
+	if token, ok := id.In(hitNoteRowMore); ok {
+		noteID := v.tokenNotes[token]
+		if s.noteIndex(noteID) >= 0 {
+			s.selectNoteSidebarContent(n, noteID)
+			v.menu = "note"
+			v.menuID = noteID
+			v.menuFolder = false
+			v.overlayFrom = id
+			s.save()
+		}
+		return true
+	}
+	if token, ok := id.In(hitNoteFolderMore); ok {
+		folder := v.tokenFolders[token]
+		if folder != "" {
+			v.menu = "folder"
+			v.menuID = folder
+			v.menuFolder = true
+			v.overlayFrom = id
+			n.folder = folder
+			v.treeFolderSelection = true
+			s.save()
+		}
+		return true
+	}
 	if i, ok := id.In(hitNoteModes); ok {
-		n.view.mode = []noteMode{noteSource, notePreview, noteSplit}[min(i, 2)]
-		n.view.focus = hitNoteBody
-		if n.view.mode == notePreview {
-			n.view.focus = id
+		v.mode = []noteMode{noteSource, notePreview, noteSplit}[min(i, 2)]
+		v.focus = hitNoteBody
+		if v.mode == notePreview {
+			v.focus = id
 		}
 		s.save()
 		return true
@@ -204,17 +284,41 @@ func (s *State) clickNoteSidebar(id gfx.ID) bool {
 		s.formatNote(i)
 		return true
 	}
+	switch id {
+	case hitNoteRename:
+		s.beginNoteInline(n, v.menuID, v.menuFolder, false)
+		return true
+	case hitNoteDelete:
+		if n.selected != "" {
+			n.confirm = "note"
+		}
+		return true
+	case hitNotePin:
+		s.toggleNotePin(n)
+		return true
+	case hitNoteExport:
+		s.exportNotesFor(n, false)
+		return true
+	case hitNoteFolderRemove:
+		if n.folder != "" {
+			n.confirm = "folder"
+		}
+		return true
+	case hitNoteFolderUnlink:
+		s.noteFolderUnlink(n.folder)
+		return true
+	}
 	if id == hitNoteSideExpand {
 		if n.query.String() == "" {
 			expand := s.noteSidebarCanExpandAll()
 			for _, folder := range s.notes.folders {
-				n.view.expanded[folder.ID] = expand
+				v.expanded[folder.ID] = expand
 			}
 		}
 		return true
 	}
 	if token, ok := id.In(hitNoteSideRowOpen); ok {
-		s.openNoteWindow(s.notes.view.tokenNotes[token])
+		s.openNoteWindow(v.tokenNotes[token])
 		return true
 	}
 	if s.clickNoteCodeCopy(id, n) {
@@ -240,23 +344,13 @@ func (s *State) clickNoteSidebar(id gfx.ID) bool {
 		token, ok = id.In(hitNoteFolderRows)
 	}
 	if ok {
-		if path := s.notes.view.tokenFolders[token]; path != "" {
-			n.view.expanded[path] = !n.view.expanded[path]
+		if path := v.tokenFolders[token]; path != "" {
+			v.expanded[path] = !v.expanded[path]
 		}
 		return true
 	}
 	if token, ok := id.In(hitNoteRows); ok {
-		key := s.notes.view.tokenNotes[token]
-		if s.noteIndex(key) >= 0 && key != n.selected {
-			n.clearNoteImages()
-			n.error = ""
-			n.view.codeActions.source = ""
-			n.view.codeActions.targets = nil
-			n.selected = key
-			n.previewScroll = 0
-			n.view.clearPreviewSelection()
-			s.syncNoteSidebar()
-		}
+		s.selectNoteSidebarContent(n, v.tokenNotes[token])
 		return true
 	}
 	if i, ok := id.In(hitNoteLinks); ok {
@@ -275,6 +369,37 @@ func (s *State) noteSidebarPointer(e gfx.PointerEvent) gfx.EventResult {
 	n := &v.content
 	n.view.pointer = gfx.Point{X: e.X, Y: e.Y}
 	n.view.pointerValid = e.Kind != gfx.PointerExit
+	if n.confirm != "" || n.view.menu != "" || n.view.popup != "" {
+		return gfx.EventResult{}
+	}
+	if e.Kind == gfx.PointerDown && e.Button == gfx.PointerButtonSecondary {
+		rows := n.view.treeScratch.rows
+		first, last := n.page.tree.Visible()
+		for i := max(first, 0); i <= last && i < len(rows); i++ {
+			if n.page.tree.RowID(i) != e.Target || rows[i].id == "" {
+				continue
+			}
+			row := rows[i]
+			n.view.menuFolder = row.folder
+			n.view.menuID = row.id
+			if row.folder {
+				n.view.menu = "folder"
+				n.view.overlayFrom = hitNoteFolderMore.At(n.view.folderTokens[row.id])
+				n.folder = row.id
+				n.view.treeFolderSelection = true
+			} else {
+				n.view.menu = "note"
+				n.view.overlayFrom = hitNoteRowMore.At(n.view.noteTokens[row.id])
+				s.selectNoteSidebarContent(n, row.id)
+			}
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+	}
+	if e.Kind == gfx.PointerDown && (n.view.inlineID != "" || n.view.inlineNew) && e.Target != hitNoteInline {
+		if !s.commitNoteInline(n) {
+			return gfx.EventResult{Handled: true, Focus: hitNoteInline, Repaint: true}
+		}
+	}
 	if e.Kind == gfx.PointerDown && (e.Button == gfx.PointerButtonPrimary || e.Button == gfx.PointerButtonNone) && e.ClickCount == 2 {
 		rows := n.view.treeScratch.rows
 		first, last := n.page.tree.Visible()
@@ -305,6 +430,18 @@ func (s *State) noteSidebarPointer(e gfx.PointerEvent) gfx.EventResult {
 }
 func (s *State) noteSidebarScroll(e gfx.ScrollEvent) gfx.EventResult {
 	n := &s.noteSidebarState().content
+	if n.confirm != "" {
+		return gfx.EventResult{Handled: true}
+	}
+	if n.view.menu != "" {
+		if r, ok := s.menuWheel(e); ok {
+			return r
+		}
+		return gfx.EventResult{Handled: true}
+	}
+	if n.view.popup != "" {
+		return gfx.EventResult{Handled: true}
+	}
 	if n.sourceBounds.Width > 0 && pointInRect(e.X, e.Y, n.sourceBounds) {
 		step := e.DeltaY
 		if e.Pages != 0 {
@@ -326,9 +463,5 @@ func (s *State) noteSidebarKey(e gfx.KeyEvent) gfx.EventResult {
 		s.save()
 		return result
 	}
-	if e.Key == gfx.KeyEscape && e.Target == hitNotePreviewText {
-		n.view.clearPreviewSelection()
-		return gfx.EventResult{Handled: true, Repaint: true}
-	}
-	return gfx.EventResult{}
+	return s.noteViewKey(n, e)
 }
