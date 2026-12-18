@@ -57,9 +57,30 @@ func (state *State) tabHoverAllowed() bool {
 	return !state.terminalPage() || !state.sftpFileDialogOpen()
 }
 
-// trackTabHover starts the delay on entry, so movement within a label keeps
-// the same deadline. A press or leaving the label cancels it.
+// The spacer after the status light still belongs to the tab for clicks and
+// drags. Crossing it changes the tooltip even though the hit ID stays the same.
 func (state *State) trackTabHover(event gfx.PointerEvent) bool {
+	bar := &state.chrome.bar
+	previous := bar.tooltipGapTab
+	bar.tooltipGapTab = gfx.ID{}
+	if event.Kind == gfx.PointerMove && event.Device == gfx.PointerMouse && event.Target.Scope() == hitTabList && state.tabOrientation == tabsHorizontal {
+		for i := range bar.tabs {
+			tab := &bar.tabs[i]
+			if tab.id == event.Target && tab.light.Valid() {
+				light := tab.light.Rect()
+				if event.X >= light.X+light.Width {
+					bar.tooltipGapTab = tab.id
+				}
+				break
+			}
+		}
+	}
+	return state.trackTabSwitch(event) || previous != bar.tooltipGapTab
+}
+
+// trackTabSwitch starts the delay on entry, so movement within a label keeps
+// the same deadline. A press or leaving the label cancels it.
+func (state *State) trackTabSwitch(event gfx.PointerEvent) bool {
 	if state.tabHoverDelayMS == 0 || event.Kind != gfx.PointerMove || event.Device != gfx.PointerMouse || event.Captured {
 		state.tabHover = windowTabHover{}
 		return false
