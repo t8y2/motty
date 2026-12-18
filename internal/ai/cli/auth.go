@@ -84,6 +84,35 @@ func LoginCommand(kind, path string, device bool) (AuthCommand, error) {
 	return AuthCommand{Program: c.program, Args: append(c.args, args...)}, nil
 }
 
+// LoginClearsCredentials reports whether starting the CLI's official login
+// deletes the account's existing credentials and tries to revoke the token
+// before the new authorization completes. Codex CLI does this in both the
+// browser and device-code flows, so an unfinished login still signs the user
+// out; callers must not start it without confirming with the user.
+func LoginClearsCredentials(kind string) bool {
+	return kind == store.KindCodexCLI
+}
+
+// HasStoredCredentials reports whether a login-clearing CLI has its local
+// credential file on disk. A cached CheckAuth result can go stale when the
+// user signs in from another terminal; the file itself is current. Only its
+// presence is checked, never its contents.
+func HasStoredCredentials(kind string) bool {
+	if kind != store.KindCodexCLI {
+		return false
+	}
+	dir := os.Getenv("CODEX_HOME")
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return false
+		}
+		dir = filepath.Join(home, ".codex")
+	}
+	info, err := os.Stat(filepath.Join(dir, "auth.json"))
+	return err == nil && !info.IsDir() && info.Size() > 0
+}
+
 func CheckAuth(parent context.Context, kind, path string) (AuthState, error) {
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()

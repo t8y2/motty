@@ -128,6 +128,7 @@ const (
 	aiDialogDelete
 	aiDialogClear
 	aiDialogCLILogin
+	aiDialogCLIConfirm
 	aiDialogImport
 	aiDialogMCPAllowAll
 	aiDialogAgentAllowAll
@@ -222,6 +223,10 @@ type aiSettingsUI struct {
 	formFocus        aiFormFocus
 	// deleteID is the provider the delete question is about.
 	deleteID string
+	// loginID and loginDevice are the CLI sign-in the credential-clear
+	// confirmation is about.
+	loginID     string
+	loginDevice bool
 
 	selected        string // provider whose models are listed
 	modelsExpanded  bool   // show all filtered models
@@ -701,6 +706,14 @@ func (state *State) aiDialogClick(id gfx.ID) {
 		if id == hitAISetFormDismiss || id == hitAISetFormClose || id == hitAISetFormCancel {
 			state.aiStopCLILogin()
 		}
+	case aiDialogCLIConfirm:
+		switch id {
+		case hitAISetConfirmCancel:
+			state.aiCloseDialog()
+		case hitAISetConfirmAction:
+			id, device := cfg.loginID, cfg.loginDevice
+			state.aiBeginCLILogin(id, device)
+		}
 	case aiDialogProvider:
 		switch {
 		case id == hitAISetFormClose, id == hitAISetFormCancel:
@@ -813,6 +826,7 @@ func (state *State) aiImportDialogClick(id gfx.ID) {
 func (state *State) aiCloseDialog() {
 	cfg := &state.ai.cfg
 	cfg.dialog, cfg.editID, cfg.deleteID, cfg.formErr, cfg.hadKey = aiDialogNone, "", "", "", false
+	cfg.loginID, cfg.loginDevice = "", false
 	cfg.keySaved, cfg.savedKey = false, ""
 	cfg.formFocus = aiFormFocusNone
 	cfg.notice = ""
@@ -885,7 +899,7 @@ func (state *State) aiSettingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return gfx.EventResult{}, false
 	}
 	cfg := &state.ai.cfg
-	if cfg.dialog == aiDialogMCPAllowAll || cfg.dialog == aiDialogAgentAllowAll {
+	if cfg.dialog == aiDialogMCPAllowAll || cfg.dialog == aiDialogAgentAllowAll || cfg.dialog == aiDialogCLIConfirm {
 		return gfx.EventResult{}, false // the alert's focus trap owns its keys
 	}
 	if cfg.dialog == aiDialogNone {
