@@ -650,8 +650,17 @@ func TestSettingsDemoHoverWaitsForThePointerToMove(t *testing.T) {
 	view := demoWindow(t, state)
 	paste := hitSettingsDemos.At(int(settingsDemoPasteConfirm))
 	before := demoHit(t, view, paste)
-	// The pointer above the ▶, still, while the wheel brings it there.
-	x, y := before.X+before.Width/2, before.Y+before.Height/2-81
+	// The pointer above the ▶, still, while the wheel brings it there. The
+	// wheel moves one notch or, on a shorter page, all the remaining scroll,
+	// so place the pointer that far above the ▶ instead of assuming a layout.
+	scroll := min(max(state.settingsContent-state.settings.pageView, 0), float32(120))
+	if scroll <= 0 {
+		t.Fatalf("settings page does not scroll (content=%v view=%v)", state.settingsContent, state.settings.pageView)
+	}
+	x, y := before.X+before.Width/2, before.Y+before.Height/2-scroll
+	if y <= 0 {
+		t.Fatalf("no room above %v to put the pointer %v higher", before, scroll)
+	}
 	if err := view.Move(x, y); err != nil {
 		t.Fatal(err)
 	}
