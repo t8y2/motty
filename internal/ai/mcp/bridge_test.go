@@ -370,15 +370,29 @@ func TestBridgeRejectsNonLoopbackEndpoints(t *testing.T) {
 			t.Errorf("Bridge accepted unsafe endpoint %q", ep)
 		}
 	}
-	for _, ok := range []string{
-		"http://127.0.0.1:8080/mcp",
-		"http://[::1]:8080/mcp",
-		"http://localhost:8080/mcp",
-		"https://127.0.0.1:8080/mcp",
+	for in, want := range map[string]string{
+		"http://127.0.0.1:8080/mcp":  "http://127.0.0.1:8080/mcp",
+		"http://[::1]:8080/mcp":      "http://[::1]:8080/mcp",
+		"http://localhost:8080/mcp":  "http://127.0.0.1:8080/mcp",
+		"http://LOCALHOST/mcp":       "http://127.0.0.1/mcp",
+		"https://127.0.0.1:8080/mcp": "https://127.0.0.1:8080/mcp",
 	} {
-		if err := validateBridgeEndpoint(ok); err != nil {
-			t.Errorf("validateBridgeEndpoint(%q) = %v, want nil", ok, err)
+		got, err := normalizeBridgeEndpoint(in)
+		if err != nil || got != want {
+			t.Errorf("normalizeBridgeEndpoint(%q) = (%q, %v), want (%q, nil)", in, got, err, want)
 		}
+	}
+}
+
+func TestBridgeLocalhostNormalizesToLoopback(t *testing.T) {
+	_, ts := newServer(t, okGate(&fakeBackend{}), nil)
+	localhostURL := strings.Replace(ts.URL, "127.0.0.1", "localhost", 1)
+	if !strings.Contains(localhostURL, "localhost") {
+		t.Fatalf("unexpected test server URL: %q", ts.URL)
+	}
+	lines := runBridge(t, localhostURL, testToken, `{"jsonrpc":"2.0","id":11,"method":"ping"}`+"\n")
+	if len(lines) != 1 || !strings.Contains(lines[0], `"id":11`) || strings.Contains(lines[0], `"error"`) {
+		t.Fatalf("localhost bridge replies = %q", lines)
 	}
 }
 

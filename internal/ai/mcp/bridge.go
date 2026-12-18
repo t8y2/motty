@@ -27,31 +27,32 @@ const (
 
 var errBridgeRedirect = errors.New("redirects are not allowed")
 
-// validateBridgeEndpoint restricts the bridge to a local loopback HTTP(S)
-// endpoint without embedded userinfo, matching Listen's loopback-only invariant
-// so MOTTY_MCP_TOKEN is never sent off-host.
-func validateBridgeEndpoint(endpoint string) error {
+// normalizeBridgeEndpoint restricts the bridge to a local loopback HTTP(S)
+// endpoint without embedded userinfo and normalizes "localhost" to "127.0.0.1",
+// matching Listen's loopback-only invariant so MOTTY_MCP_TOKEN is never sent
+// off-host or resolved via external DNS.
+func normalizeBridgeEndpoint(endpoint string) (string, error) {
 	u, err := url.Parse(endpoint)
 	if err != nil {
-		return fmt.Errorf("mcp: invalid bridge endpoint: %w", err)
+		return "", fmt.Errorf("mcp: invalid bridge endpoint: %w", err)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("mcp: refusing bridge endpoint with unsupported scheme %q", u.Scheme)
+		return "", fmt.Errorf("mcp: refusing bridge endpoint with unsupported scheme %q", u.Scheme)
 	}
 	if u.User != nil {
-		return errors.New("mcp: refusing bridge endpoint with user credentials")
+		return "", errors.New("mcp: refusing bridge endpoint with user credentials")
 	}
-	host := u.Hostname()
-	if host == "" {
-		return errors.New("mcp: bridge endpoint is missing a host")
+	if u.Host == "" || !loopbackHost(u.Host) {
+		return "", fmt.Errorf("mcp: refusing non-loopback bridge endpoint host %q", u.Hostname())
 	}
-	if !strings.EqualFold(host, "localhost") {
-		ip := net.ParseIP(host)
-		if ip == nil || !ip.IsLoopback() {
-			return fmt.Errorf("mcp: refusing non-loopback bridge endpoint host %q", host)
+	if strings.EqualFold(u.Hostname(), "localhost") {
+		if port := u.Port(); port != "" {
+			u.Host = net.JoinHostPort("127.0.0.1", port)
+		} else {
+			u.Host = "127.0.0.1"
 		}
 	}
-	return nil
+	return u.String(), nil
 }
 
 // Bridge connects a stdio MCP client to the HTTP server: each newline-delimited
@@ -64,7 +65,8 @@ func validateBridgeEndpoint(endpoint string) error {
 // are serialised. It returns nil on EOF after pending replies are written, or
 // ctx's error if ctx ends first.
 func Bridge(ctx context.Context, in io.Reader, out io.Writer, endpoint, token string, client *http.Client) error {
-	if err := validateBridgeEndpoint(endpoint); err != nil {
+	endpoint, err := normalizeBridgeEndpoint(endpoint)
+	if err != nil {
 		return err
 	}
 	var bridgeClient http.Client

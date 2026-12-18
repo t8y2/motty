@@ -498,6 +498,15 @@ func TestTerminalSendPreservesCommandBoundariesAndEditingRisk(t *testing.T) {
 		{"bel intra-token", `{"data":"r\u0007m -rf /\r"}`},
 		{"bracketed paste", `{"data":"\u001b[200~rm -rf /\u001b[201~\r"}`},
 		{"csi clear line", `{"data":"echo \u001b[2Krm -rf /\r"}`},
+		{"ctrl-a insert at start", `{"data":"m -rf /\u0001r\r"}`},
+		{"ctrl-b move back and insert", `{"data":"m -rf /\u0002\u0002\u0002\u0002\u0002\u0002\u0002r\r"}`},
+		{"ctrl-a ctrl-f ctrl-t transpose", `{"data":"mr -rf /\u0001\u0006\u0014\r"}`},
+		{"ctrl-t transpose at eol", `{"data":"mr\u0014 -rf /\r"}`},
+		{"ctrl-k kill and ctrl-y yank", `{"data":"rm -rf /\u0001\u000b\u0019\r"}`},
+		{"ctrl-a ctrl-e append", `{"data":"rm -rf \u0001\u0005/\r"}`},
+		{"ansi home insert", `{"data":"m -rf /\u001b[Hr\r"}`},
+		{"ansi csi repeat left insert", `{"data":"m -rf /\u001b[7Dr\r"}`},
+		{"ansi delete char", `{"data":"rxm -rf /\u0001\u0006\u001b[3~\r"}`},
 	}
 	for _, tc := range attacks {
 		t.Run(tc.name, func(t *testing.T) {
@@ -518,6 +527,33 @@ func TestTerminalSendPreservesCommandBoundariesAndEditingRisk(t *testing.T) {
 		})
 	}
 
+	// Unmodelled control bytes or Meta editing chords combined with printable
+	// text must not downgrade below High.
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{"ctrl-r with text", `{"data":"echo ok\u0012\r"}`},
+		{"alt-b backward word", `{"data":"m -rf /\u001bbr\r"}`},
+	} {
+		t.Run("unmodelled_"+tc.name, func(t *testing.T) {
+			backend := &fakeBackend{}
+			var seen Request
+			g := Gate{
+				Backend: backend,
+				Policy:  risk.Policy{Enabled: true, AutoUpTo: risk.Medium},
+				Approver: func(_ context.Context, r Request) (bool, string, error) {
+					seen = r
+					return false, "", nil
+				},
+			}
+			res := g.Run(context.Background(), tools.NameTerminalSend, []byte(tc.raw))
+			if !res.Denied || seen.Assessment.Level < risk.High || backend.sent != nil {
+				t.Fatalf("%s: res=%+v seen=%+v", tc.name, res, seen)
+			}
+		})
+	}
+
 	// Legitimate interactive control keys and short prompt answers must remain
 	// Medium (run automatically under AutoUpTo: Medium, never escalated to High).
 	benign := []struct {
@@ -525,6 +561,8 @@ func TestTerminalSendPreservesCommandBoundariesAndEditingRisk(t *testing.T) {
 		raw  string
 	}{
 		{"ctrl-c", `{"data":"\u0003"}`},
+		{"ctrl-z", `{"data":"\u001a"}`},
+		{"ctrl-l", `{"data":"\u000c"}`},
 		{"enter", `{"enter":true}`},
 		{"up arrow csi", `{"data":"\u001b[A"}`},
 		{"up arrow ss3", `{"data":"\u001bOA"}`},
