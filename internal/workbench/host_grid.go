@@ -400,8 +400,10 @@ func (state *State) drawHostGrid(d *ui.DrawContext) {
 				if canvas.Hovered() == id {
 					canvas.Rounded(cell, radius.control, state.pal.surfaceSoft)
 				}
+				// The group name is already the header's text and its accessible
+				// name; a hover hint would only open a tooltip over the cards below.
 				canvas.HitWithOptions(id, cell, state.hostGroupLabel(group), gfx.HitOptions{
-					Role: gfx.RoleButton, Expanded: state.hostSearchGroups.expanded(group), Hint: group.Name,
+					Role: gfx.RoleButton, Expanded: state.hostSearchGroups.expanded(group),
 				})
 				d.DragSource(&drag.state, id, cell)
 				// The cell is the fallback drop, declared first so the edge strips
