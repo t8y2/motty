@@ -107,7 +107,18 @@ func (state *State) declareKnownHostsWorkspace() {
 			headerPad := theme.Metrics.GapItem
 			ui.Column().Grow(1).Shrink(1).MarginSides(14, 0, 0, 0).Children(func() {
 				ui.Row().Height(headerHeight).Shrink(0).FillWidth().Gap(0).Items(ui.Center).Children(func() {
-					ui.Slot().Width(view.columns[0].Width).Height(headerHeight).Shrink(0)
+					total, selected := state.knownHostsPageSelection()
+					allChecked := total > 0 && selected == total
+					partial := selected > 0 && selected < total
+					ui.Row().Width(view.columns[0].Width).Height(headerHeight).Shrink(0).Justify(ui.Center).Items(ui.Center).Children(func() {
+						box := ui.Checkbox(state.pageFlag(allChecked), "").Hit(hitKnownHostsSelectAll, messages.MenuSelectAll)
+						if partial {
+							box = box.Mixed(true)
+						}
+						if total == 0 {
+							box = box.Disabled(true)
+						}
+					})
 					for column := 1; column < knownHostsColumns; column++ {
 						width := view.columns[column].Width
 						if width <= 0 {
@@ -194,7 +205,7 @@ func (state *State) declareKnownHostRow(row ui.ListRow) {
 			Pressed(ui.Look{}.Background(theme.Muted))
 	}
 	element.Children(func() {
-		ui.Row().Width(view.columns[0].Width).Height(height).Shrink(0).Items(ui.Center).Children(func() {
+		ui.Row().Width(view.columns[0].Width).Height(height).Shrink(0).Justify(ui.Center).Items(ui.Center).Children(func() {
 			ui.Checkbox(state.pageFlag(record.selected), "").Hit(hitKnownHostCheckList.At(index), record.selectLabel)
 		})
 		for column := 1; column < knownHostsColumns; column++ {
