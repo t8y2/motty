@@ -2268,8 +2268,8 @@ var englishAISettings = AISettingsMessages{
 	ClearBody:               "Every saved conversation will be deleted. This cannot be undone.",
 	ClearConfirm:            "Clear history",
 
-	MCPEnable:                "Allow external agents (MCP)",
-	MCPEnableDesc:            "Lets tools such as Claude Code use your sessions through a local server.",
+	MCPEnable:                "Enable HTTP MCP server",
+	MCPEnableDesc:            "Lets external tools reach Motty sessions and authorized SSH hosts over HTTP. Turning this off does not affect stdio.",
 	MCPSecConnect:            "Connect a client",
 	MCPSecConnectVia:         "How the client connects",
 	MCPSecPermissions:        "What it may do",
