@@ -1389,7 +1389,7 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 	// Every tab shows its full name as a tooltip on hover, so a long, elided
 	// label (a deep path or a long host label among many tabs) stays readable.
 	// The shared hover tooltip paints Hit, so naming it here is all it takes.
-	if !editing && (state.chrome.bar.tooltipGapTab != id || ui.Canvas().FocusVisible() == id) {
+	if !editing && state.tabHintAllowed(id) {
 		// Keep the keyboard hint even when the pointer is on the spacer.
 		tabOptions.Hint = state.workspaceTabHint(workspace, label, entry.number)
 	}
