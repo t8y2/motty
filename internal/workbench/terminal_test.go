@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"motty/internal/sshconn"
 	"motty/internal/term"
@@ -1035,6 +1036,63 @@ func TestTheWheelPageScrollsOneScreenOfTheTerminal(t *testing.T) {
 	if got := t0.screen.ViewOffset(); got != 0 {
 		t.Fatalf("a page notch down left offset %d, want the bottom", got)
 	}
+}
+
+// The wheel resizes the terminal's font only while the primary modifier has
+// been held since before the wheel started turning. Pressing it while a fast
+// wheel is still turning must not turn the rest of that scroll into a zoom,
+// which ran the size to the end of its range and saved it (issue #3419): those
+// notches keep scrolling, and the next gesture decides again from its own
+// first notch. The pause that ends a gesture is the one after which a zooming
+// gesture saves.
+func TestAModifierHeldAfterTheWheelStartedDoesNotZoom(t *testing.T) {
+	options := freshOptions(t)
+	options.Keystore = &memKeys{}
+	clock := 10 * time.Second
+	options.Now = func() time.Duration { return clock }
+	state := newTestState(t, options)
+	state.sessions = append(state.sessions, Session{ID: 1, term: newTerminal(80, 24)})
+	state.activeSessionID = 1
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	session := &state.sessions[0]
+	session.term.screen.Write([]byte(strings.Repeat("line\r\n", 300)))
+	session.term.screen.ScrollToBottom()
+	start := state.terminalFontSize
+
+	// The wheel turns without the modifier, then the modifier goes down mid-gesture.
+	state.terminalScroll(session, gfx.ScrollEvent{DeltaY: -120})
+	scrolled := session.term.screen.ViewOffset()
+	for range 2 {
+		clock += 50 * time.Millisecond
+		state.terminalScroll(session, gfx.ScrollEvent{Modifiers: keymap.Primary, DeltaY: -120})
+	}
+	if state.terminalFontSize != start {
+		t.Fatalf("a modifier held after the wheel started zoomed to %v, want %v", state.terminalFontSize, start)
+	}
+	if got := session.term.screen.ViewOffset(); got <= scrolled {
+		t.Fatalf("the notches after the modifier went down did not keep scrolling: offset %d then %d", scrolled, got)
+	}
+	if state.terminalZoomSaveTimer != nil {
+		t.Fatal("a scroll that stayed a scroll scheduled a font-size save")
+	}
+
+	// Once the wheel has been still, a gesture that starts with the modifier held zooms as before.
+	clock += terminalZoomSaveDelay + time.Millisecond
+	state.terminalScroll(session, gfx.ScrollEvent{Modifiers: keymap.Primary, DeltaY: -120})
+	if state.terminalFontSize != start+1 {
+		t.Fatalf("a gesture that began with the modifier zoomed to %v, want %v", state.terminalFontSize, start+1)
+	}
+	// Within one gesture, letting the modifier go makes it a scroll for good:
+	// holding it again before the wheel stops does not resume the zoom.
+	clock += 50 * time.Millisecond
+	state.terminalScroll(session, gfx.ScrollEvent{DeltaY: -120})
+	clock += 50 * time.Millisecond
+	state.terminalScroll(session, gfx.ScrollEvent{Modifiers: keymap.Primary, DeltaY: -120})
+	if state.terminalFontSize != start+1 {
+		t.Fatalf("a modifier held again mid-gesture zoomed to %v, want %v", state.terminalFontSize, start+1)
+	}
+	state.stopTerminalZoomSave()
 }
 
 // A Wake over several panes parses under one budget: the time a frame can

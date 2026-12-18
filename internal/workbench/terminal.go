@@ -238,6 +238,15 @@ type terminal struct {
 	// wheelX and wheelY, so half a step in one pane does not complete in another.
 	zoomWheel float32
 
+	// wheelTurnedAt is this pane's clock when the wheel last turned and
+	// wheelZoomGesture whether the gesture that notch belongs to may resize the
+	// font; see terminalWheelZoomGesture. wheelTurned tells a gesture's first
+	// notch from its next one: the clock may read zero, as it does in a window
+	// that has none.
+	wheelTurnedAt    time.Duration
+	wheelTurned      bool
+	wheelZoomGesture bool
+
 	// gutterDigits is the high-water digit width reserved for this terminal's
 	// line numbers; see gutterNumberChars.
 	gutterDigits int
@@ -3646,6 +3655,7 @@ func (state *State) terminalScroll(session *Session, event gfx.ScrollEvent) gfx.
 	t := session.term
 	modes := t.screen.Modes()
 	session.term.pageIdentity(session.ID)
+	zoom := state.terminalWheelZoomGesture(session, event)
 	// When a program asks for the mouse, the wheel is its to read: the report is
 	// forwarded with the pointer's modifiers, so a primary-modifier wheel reaches
 	// vim or tmux as an xterm-encoded gesture instead of being spent here. Only
@@ -3657,11 +3667,12 @@ func (state *State) terminalScroll(session *Session, event gfx.ScrollEvent) gfx.
 	// wheel is a second way to press those shortcuts, so a direction whose zoom
 	// shortcut the user has cleared no longer zooms: the event falls through and
 	// scrolls the terminal like a bare wheel, which is what someone holding the
-	// modifier to scroll expects.
+	// modifier to scroll expects. So does a modifier held only once the wheel was
+	// already turning; see terminalWheelZoomGesture.
 	if modes.Mouse != term.MouseOff && event.Target == session.term.controlID && event.Modifiers&gfx.ModifierShift == 0 {
 		return state.terminalMouseScroll(session, event)
 	}
-	if event.Modifiers&keymap.Primary != 0 && event.Modifiers&gfx.ModifierShift == 0 && state.terminalWheelZoomAllowed(event.DeltaY) {
+	if zoom && state.terminalWheelZoomAllowed(event.DeltaY) {
 		return state.terminalZoomScroll(session, event)
 	}
 	if modes.AltScreen {
@@ -3724,6 +3735,28 @@ func (state *State) terminalWheelZoomAllowed(deltaY float32) bool {
 		return state.shortcuts.chords.Chord(shortcutZoomOut).Valid()
 	}
 	return false
+}
+
+// terminalWheelZoomGesture takes the notch the wheel just turned in this pane
+// and reports whether it may resize the font. A gesture is a zoom one only while
+// every notch of it so far, this one included, came with the primary modifier
+// held and Shift not: the modifier was down before the wheel started turning
+// and has stayed down. Holding it once the wheel is already turning does not
+// turn the rest of that scroll into a zoom. A wheel that is still sending
+// notches keeps sending them with the modifier, and each one stepped the size,
+// so pressing it to use a shortcut while a page scrolled by ran the size to the
+// end of its range and saved it (issue #3419). Those notches scroll like a bare
+// wheel's, and the next gesture decides again from its own first notch. A
+// gesture ends once the wheel has been still for as long as it takes to settle.
+func (state *State) terminalWheelZoomGesture(session *Session, event gfx.ScrollEvent) bool {
+	zoom := event.Modifiers&keymap.Primary != 0 && event.Modifiers&gfx.ModifierShift == 0
+	t := session.term
+	now := state.now()
+	if !t.wheelTurned || now-t.wheelTurnedAt > terminalZoomSaveDelay || !zoom {
+		t.wheelZoomGesture = zoom
+	}
+	t.wheelTurned, t.wheelTurnedAt = true, now
+	return t.wheelZoomGesture
 }
 
 // terminalZoomScroll turns a primary-modifier wheel into a font-size step, the
