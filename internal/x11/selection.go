@@ -153,7 +153,7 @@ func (s *Server) sendSelectionNotifyLocked(requestor *client, window, selection,
 	if requestor == nil {
 		return
 	}
-	ev := eventPacket(requestor.order, evSelectionNotify, s.currentSeq)
+	ev := eventPacket(requestor.order, evSelectionNotify, requestor.seq)
 	requestor.order.PutUint32(ev[4:], time)
 	requestor.order.PutUint32(ev[8:], window)
 	requestor.order.PutUint32(ev[12:], selection)
