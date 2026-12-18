@@ -812,6 +812,8 @@ var ChineseMessages = Messages{
 	ShortcutGlobalToggle:                      "呼出或隐藏窗口",
 	ShortcutGlobalToggleDescription:           "在任意应用下按一次立即唤出窗口并聚焦，窗口聚焦时再按一次隐藏。",
 	ShortcutsGlobalCaptureDescription:         "请搭配 Control、Command 或 Alt（可附加 Shift）按下字母、数字、空格、回车、Tab、Esc 或 F1–F12。按 Esc 取消，点击「删除快捷键」移除绑定。",
+	ShortcutsGlobalRemappedFmt:                "桌面实际绑定了 %s。如需更改，请前往系统键盘设置。",
+	ShortcutsGlobalUnverified:                 "无法确认可用的全局快捷键，请检查系统键盘设置。",
 	ShortcutsGlobalInvalid:                    "请使用 Control、Command 或 Alt 搭配字母、数字、空格、回车、Tab、Esc 或 F1–F12。",
 	ShortcutsGlobalUnsupported:                "当前桌面环境不支持全局快捷键；Wayland 用户可尝试切换到 X11 会话。",
 	ShortcutsGlobalRegisterFailedFmt:          "无法注册该全局快捷键（%s），可能已被系统或其他应用占用。",
