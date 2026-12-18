@@ -170,7 +170,7 @@ func (w *sftpWindow) declareDetachedWindowView() {
 		})
 		ui.Slot().Grow(1).FillWidth()
 	})
-	state.declareSFTPWorkspaceIn(w, bodyBounds)
+	state.declareSFTPWorkspaceIn(w, bodyBounds, gfx.Point{})
 }
 
 func (w *sftpWindow) detachedSubtitle() string {
@@ -305,7 +305,8 @@ func (w *sftpWindow) requestDetachedClose(allow func()) {
 		w.invalidate()
 		return
 	}
-	count := w.totalTabCount()
+	tabs := w.allTabs()
+	count := len(tabs)
 	if count == 0 {
 		allow()
 		return
@@ -319,7 +320,7 @@ func (w *sftpWindow) requestDetachedClose(allow func()) {
 		allow()
 	}
 	busy := w.hasWork()
-	if count < 2 && !busy {
+	if count == 1 && !busy && !tabs[0].locked {
 		closeAllAndAllow()
 		return
 	}
@@ -344,6 +345,12 @@ func (w *sftpWindow) requestDetachedClose(allow func()) {
 		w.closeConfirmTitle = ""
 		w.closeConfirmDesc = ""
 		w.closeConfirmAction = ""
+	} else if count == 1 {
+		m := w.owner.messages.SFTPWindow
+		w.closingTab = tabs[0]
+		w.closeConfirmTitle = m.CloseLockedPaneTabTitle
+		w.closeConfirmDesc = fmt.Sprintf(m.CloseLockedPaneTabDescriptionFmt, tabs[0].title())
+		w.closeConfirmAction = m.ClosePaneTab
 	} else {
 		m := w.owner.messages.SFTPWindow
 		w.closingTab = nil

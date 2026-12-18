@@ -3214,6 +3214,9 @@ func (state *State) closeActivePaneOrTab() {
 		closeActiveSFTPSubtab(state.activeSFTPWindow())
 		return
 	}
+	if state.sftpFileDialogOpen() {
+		return
+	}
 	if state.activeSection == sectionDocument {
 		if doc := state.activeDocumentTabWindow(); doc != nil {
 			state.requestCloseDocumentTab(doc)

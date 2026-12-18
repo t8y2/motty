@@ -1332,6 +1332,15 @@ func TestSFTPDetachedHidesTopTabAndOpensLocalOnEmptyEntry(t *testing.T) {
 				len(w.panes[0].tabs), len(w.panes[1].tabs))
 		}
 
+		only := w.panes[0].tabs[0]
+		only.locked = true
+		w.requestDetachedClose(func() { t.Fatal("closed a locked tab without confirmation") })
+		if !w.closeConfirm || w.closeConfirmTitle != state.messages.SFTPWindow.CloseLockedPaneTabTitle {
+			t.Fatal("expected a locked-tab confirmation")
+		}
+		w.click(hitSFTPWindowCloseCancel)
+		only.locked = false
+
 		// Ctrl+Tab skips the hidden top-bar SFTP tab while detached.
 		ws1, s1 := addConnectedTestSession(t, state, 501, "prod-a", "10.0.1.1")
 		s1.conn = &fakeConn{}

@@ -89,27 +89,32 @@ func (state *State) hideSFTPPanel() {
 	state.invalidateWindow()
 }
 
-// requestSFTPPanelClose protects multiple tabs and unfinished work.
+// requestSFTPPanelClose protects locked tabs, multiple tabs and unfinished work.
 func (state *State) requestSFTPPanelClose() {
 	if !state.pinnedSFTPTabVisible() && state.activeSFTPWindow() == nil {
 		return
 	}
 	w := state.sftpWorkspace
-	count := w.totalTabCount()
+	tabs := w.allTabs()
+	count := len(tabs)
 	busy := w.hasWork()
-	if count < 2 && !busy {
+	if count == 0 || count == 1 && !busy && !tabs[0].locked {
 		state.closeAllSFTPTabs()
 		return
 	}
 	m := state.messages.SFTPWindow
+	title, submit := m.CloseAllTitle, m.CloseAllConfirm
 	description := fmt.Sprintf(m.CloseAllDescriptionFmt, count)
 	if busy {
 		description = fmt.Sprintf(m.CloseAllActiveDescriptionFmt, count)
+	} else if count == 1 {
+		title, submit = m.CloseLockedPaneTabTitle, m.ClosePaneTab
+		description = fmt.Sprintf(m.CloseLockedPaneTabDescriptionFmt, tabs[0].title())
 	}
 	state.openForm(formDialog{
-		title:       m.CloseAllTitle,
+		title:       title,
 		description: description,
-		submit:      m.CloseAllConfirm,
+		submit:      submit,
 		danger:      true,
 		run: func(state *State, _ *formDialog) string {
 			state.closeAllSFTPTabs()
@@ -187,14 +192,14 @@ func (state *State) activeSFTPWindow() *sftpWindow {
 }
 
 func (state *State) sftpFileDialogOpen() bool {
-	if w := state.activeSFTPWindow(); w != nil && w.openDialogTab() != nil {
+	if w := state.activeSFTPWindow(); w.anyModalOpen() {
 		return true
 	}
 	if state.activeSection != sectionTerminal || state.sidePanelDetached(sidePanelFiles) {
 		return false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	return ok && session.files != nil && session.files.dialog != sftpDialogNone
+	return ok && session.files != nil && (session.files.dialog != sftpDialogNone || session.files.bookmark.open)
 }
 
 func (state *State) cycleWindowTabs(delta int) bool {
@@ -447,11 +452,21 @@ func (state *State) declareSFTPTab() {
 	var bounds gfx.Rect
 	if state.terminalPage() {
 		placement := state.workspaceDockPlan(state.deck.ActiveWorkspace(), state.viewport).at[sidePanelSFTP]
+		title := state.messages.SFTPWindow.TabTitle
 		if !placement.Docked {
+			size := state.viewport
+			side := state.panelDrawerSide(sidePanelSFTP)
+			extent := state.panelDrawerExtent(sidePanelSFTP, size.Width, size)
+			bounds = drawerPanelBody(gfx.Rect{Width: size.Width, Height: size.Height}, side, extent, "")
+			state.fileManagerRect = bounds
+			if ui.Drawer(&state.sftpPanelOpen, title, ui.DrawerSpec{Side: side, Size: extent}, func() {
+				state.declareSFTPWorkspaceIn(w, bounds, gfx.Point{X: bounds.X, Y: bounds.Y})
+			}, nil) {
+				ui.After(state.hideSFTPPanel)
+			}
 			return
 		}
 		bounds = placement.Panel
-		title := state.messages.SFTPWindow.TabTitle
 		state.declareDockHandle(sidePanelSFTP, bounds, infoBarHeight)
 		ui.Row().Absolute().Left(bounds.X).Top(bounds.Y).Size(bounds.Width, infoBarHeight).Background(state.pal.workspace).Children(func() {
 			ui.Text(title).FontSize(12).MarginSides(6, 0, 0, 10).Grow(1)
@@ -467,10 +482,10 @@ func (state *State) declareSFTPTab() {
 		return
 	}
 	state.fileManagerRect = bounds
-	state.declareSFTPWorkspaceIn(w, bounds)
+	state.declareSFTPWorkspaceIn(w, bounds, gfx.Point{})
 }
 
-func (state *State) declareSFTPWorkspaceIn(w *sftpWindow, bounds gfx.Rect) {
+func (state *State) declareSFTPWorkspaceIn(w *sftpWindow, bounds gfx.Rect, origin gfx.Point) {
 	if w == nil || bounds.Width <= 0 || bounds.Height <= 0 {
 		return
 	}
@@ -479,7 +494,7 @@ func (state *State) declareSFTPWorkspaceIn(w *sftpWindow, bounds gfx.Rect) {
 	w.ui.body = gfx.Rect{}
 	w.ui.panes = [2]sftpWindowScratch{}
 	ui.Part(fileTabPart)
-	ui.Column().Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).
+	ui.Column().Absolute().Left(bounds.X - origin.X).Top(bounds.Y - origin.Y).Width(bounds.Width).Height(bounds.Height).
 		Clip().Background(state.sftpPaneListBg()).Children(func() {
 		state.declareSFTPTabContent(w, bounds)
 	})

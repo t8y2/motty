@@ -319,6 +319,30 @@ func TestSFTPPanelCoexistence(t *testing.T) {
 		t.Fatal("secondary press should open only the terminal file toolbar menu")
 	}
 	state.toolbarDock.menu = false
+	state.shortcuts.chords.Set(shortcutCloseTab, ctrlWChord)
+	state.openSFTPDialog(remote.view, sftpDialogCreateDirectory)
+	state.Shortcut(gfx.KeyEvent{Text: "w", Modifiers: gfx.ModifierControl, Target: hitSFTPDialogField})
+	if state.activeSFTPWindow() != w || state.modal != modalNone || remote.closed || remote.view.dialog != sftpDialogCreateDirectory {
+		t.Fatal("Close Tab escaped the workspace dialog")
+	}
+	state.Click(hitSFTPDialogCancel)
+	session.files.bookmark.open = true
+	checkBoth()
+	list := w.ui.list[1]
+	wheel := gfx.ScrollEvent{X: list.X + 2, Y: list.Y + 2, DeltaY: 20, Precise: true}
+	scroll := remote.folder().listScroll
+	remote.folder().listScroll = nil
+	state.scrollWindow(wheel)
+	state.Scroll(wheel)
+	if w.listOffset(1) != 0 {
+		t.Fatal("bookmark editor let the workspace list scroll behind it")
+	}
+	session.files.bookmark.open = false
+	if !state.scrollWindow(wheel).Handled || w.listOffset(1) == 0 {
+		t.Fatal("workspace did not receive the wheel after the bookmark editor closed")
+	}
+	remote.folder().listScroll = scroll
+	w.setListOffset(1, 0)
 	session.files.active().selectRow(0, 0)
 	remote.folder().selectRow(0, 0)
 	if !state.beginSFTPRename(session.files) || !state.beginSFTPRename(remote.view) || session.files.rename != nil {
@@ -349,6 +373,16 @@ func TestSFTPPanelCoexistence(t *testing.T) {
 	state.Click(hitSFTPOpen)
 	if state.filesPanelShown() || state.activeSFTPWindow() != w {
 		t.Fatal("files toggle affected workspace or failed")
+	}
+	narrow := gfx.Size{Width: 300, Height: 600}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, narrow)
+	if state.workspaceDockPlan(state.deck.ActiveWorkspace(), narrow).docked(sidePanelSFTP) || w.ui.list[1].Width <= 0 || w.ui.list[1].Height <= 0 {
+		t.Fatal("workspace must remain visible in a drawer when the dock cannot fit")
+	}
+	state.Paint(&canvas, size)
+	if !state.workspaceDockPlan(state.deck.ActiveWorkspace(), size).docked(sidePanelSFTP) || w.activeTabOn(1) != remote {
+		t.Fatal("resizing should restore the dock with the same tab")
 	}
 	state.closeWorkspaceNow(state.deck.ActiveWorkspace())
 	if state.sftpPanelOpen || w.visibleTabOn(0) == nil || !remote.closed {
@@ -1879,6 +1913,13 @@ func TestSFTPPanelClose(t *testing.T) {
 	}
 	state.Click(hitFormCancel)
 	tab.view.extracting = false
+	tab.locked = true
+	state.Click(hitPinnedSFTPClose)
+	if state.modal != modalForm || state.form.title != state.messages.SFTPWindow.CloseLockedPaneTabTitle || tab.closed {
+		t.Fatal("locked tab should require confirmation")
+	}
+	state.Click(hitFormCancel)
+	tab.locked = false
 	state.Click(hitPinnedSFTPClose)
 	if state.modal != modalNone || !tab.closed || state.sftpPanelOpen {
 		t.Fatal("idle single tab should close immediately")
