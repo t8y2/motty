@@ -536,6 +536,7 @@ type windowBar struct {
 	title           ui.Box
 	titleLabel      string
 	tabs            []barTab
+	tooltipGapTab   gfx.ID
 }
 
 type barTab struct {
@@ -1388,8 +1389,8 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 	// Every tab shows its full name as a tooltip on hover, so a long, elided
 	// label (a deep path or a long host label among many tabs) stays readable.
 	// The shared hover tooltip paints Hit, so naming it here is all it takes.
-	if !editing {
-		// A tooltip must not cover the field the name is being typed in.
+	if !editing && state.tabHintAllowed(id) {
+		// Keep the keyboard hint even when the pointer is on the spacer.
 		tabOptions.Hint = state.workspaceTabHint(workspace, label, entry.number)
 	}
 	if editing {
