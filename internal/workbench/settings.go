@@ -55,8 +55,10 @@ func (state *State) applyZoom(delta float32, reset bool) bool {
 	return changed
 }
 
-// terminalZoomSaveDelay is how long the font size holds still after the last
-// wheel notch before it is written to disk, so a burst of wheeling saves once.
+// terminalZoomSaveDelay is how long the wheel must be still after its last
+// notch for the gesture to be over. A zooming gesture's font size is written to
+// disk then, so a burst of wheeling saves once, and the next notch after it
+// starts a new gesture; see terminalWheelZoomGesture.
 const terminalZoomSaveDelay = 400 * time.Millisecond
 
 // scheduleTerminalZoomSave writes the wheel's font-size change once the gesture
