@@ -3561,13 +3561,14 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 // quickConnectAccount is the account and port a temporary connection uses when
 // the typed target named no account: the saved quick-connect credential for
 // that address and protocol when there is one, otherwise the protocol's
-// default login. An SSH terminal leaves the account empty when the user asked
-// to be prompted for it; the tab then asks before it dials.
+// default login. With no default SSH username set, an SSH terminal leaves the
+// account empty instead of using root when the user asked to be prompted for
+// it; the tab then asks before it dials.
 func (state *State) quickConnectAccount(protocol hostProtocol, address string, port uint16, explicitPort, terminal bool) (string, uint16) {
 	if user, savedPort, ok := state.rememberedQuickConnectAccount(protocol, address, port, explicitPort); ok {
 		return user, savedPort
 	}
-	if terminal && protocol == protocolSSH && state.sshPromptUsername {
+	if terminal && protocol == protocolSSH && state.sshPromptUsername && strings.TrimSpace(state.defaultSSHUsername) == "" {
 		return "", port
 	}
 	return state.quickConnectDefaultUser(protocol), port

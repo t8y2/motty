@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -231,15 +232,15 @@ func TestRestoredTabsReuseTheirLoginOrWait(t *testing.T) {
 	}
 }
 
-// A typed SSH target without an account asks instead of using the default
-// username or root, unless an account is remembered for it; the answer is the
-// account a saved password remembers.
+// A typed SSH target without an account asks instead of using root, unless
+// an account is remembered for it; the answer is the account a saved password
+// remembers.
 func TestQuickConnectAsksForSSHUsername(t *testing.T) {
 	world, options := newWorld(t)
 	state := newTestState(t, options)
 	state.hosts = nil
 	state.sshPromptUsername = true
-	state.defaultSSHUsername = "deploy"
+	state.defaultSSHUsername = ""
 	if err := state.secrets.vault.Prepare(); err != nil {
 		t.Fatal(err)
 	}
@@ -592,5 +593,74 @@ func TestMergedHostKeepsTheTabsAskedLogin(t *testing.T) {
 	state.reconnect(session)
 	if state.modal != modalNone || len(world.configs) != 2 || world.configs[1].User != "alice" {
 		t.Fatalf("reconnect after the merge = modal %v dials %+v", state.modal, world.configs)
+	}
+}
+
+// A configured default username is used as before; only a blank one makes a
+// typed target ask, and with the setting off a blank one still means root.
+func TestQuickConnectUsesTheDefaultUsernameOrRoot(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		prompt   bool
+		username string
+		want     string
+	}{
+		{"prompt on, default set", true, "deploy", "deploy"},
+		{"prompt off, default blank", false, "", "root"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			world, options := newWorld(t)
+			state := newTestState(t, options)
+			state.hosts = nil
+			state.sshPromptUsername, state.defaultSSHUsername = tc.prompt, tc.username
+			typeSearch(state, "192.168.3.222")
+			state.Click(hitConnect)
+			if state.modal == modalSSHUsername || len(world.configs) != 1 || world.configs[0].User != tc.want {
+				t.Fatalf("modal=%v dials=%+v, want a dial as %q", state.modal, world.configs, tc.want)
+			}
+		})
+	}
+}
+
+// With the setting on and no default username, a new SSH host is not given
+// root: its login field says it is asked, the host is saved without one, and
+// connecting asks. With the setting off it is root, as before.
+func TestNewSSHHostIsAskedInsteadOfRoot(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	state.sshPromptUsername, state.defaultSSHUsername = true, ""
+	state.openHostDialog()
+	if got, want := state.hostSSHUserHint(), state.messages.FieldUserAskedOnConnect; got != want {
+		t.Fatalf("hint = %q, want %q", got, want)
+	}
+	state.editor.label.Insert("Asked")
+	state.editor.address.Insert("asked.example.com")
+	state.Click(hitDialogSubmit)
+	if state.modal != modalNone {
+		t.Fatalf("submit error = %q", state.dialogError)
+	}
+	host := state.hosts[len(state.hosts)-1]
+	if host.User != "" {
+		t.Fatalf("new SSH host user = %q, want none", host.User)
+	}
+	state.openHostSession(host)
+	answerSSHUsername(t, state, "alice")
+	if len(world.configs) != 1 || world.configs[0].User != "alice" {
+		t.Fatalf("new host did not dial as the answer: %+v", world.configs)
+	}
+
+	// A configured default still fills the form while the setting is on.
+	state.defaultSSHUsername = "ops"
+	state.openHostDialog()
+	if got, want := state.hostSSHUserHint(), fmt.Sprintf(state.messages.FieldUserDefaultFmt, "ops"); got != want {
+		t.Fatalf("hint with a default = %q, want %q", got, want)
+	}
+	state.closeModal()
+
+	off := newTestState(t, testOptions(t))
+	off.defaultSSHUsername = ""
+	off.openHostDialog()
+	if got, want := off.hostSSHUserHint(), fmt.Sprintf(off.messages.FieldUserDefaultFmt, defaultSSHHostUser); got != want {
+		t.Fatalf("hint with the setting off = %q, want %q", got, want)
 	}
 }

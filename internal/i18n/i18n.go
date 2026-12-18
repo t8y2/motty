@@ -791,6 +791,7 @@ type Messages struct {
 	FieldUser               string
 	FieldUserPlaceholder    string
 	FieldUserDefaultFmt     string
+	FieldUserAskedOnConnect string
 	FieldPassword           string
 	FieldPasswordHint       string
 	FieldPasswordKeepHint   string
