@@ -93,7 +93,8 @@ type settingsDemoUI struct {
 
 // settingsDemoHover is where the mouse is for the ▶s: the ▶ it is resting on
 // and when that demo opens, when a demo the mouse opened closes, and the ▶
-// last pressed, which opens nothing by hover until the pointer has left it.
+// that opens nothing by hover until the pointer has left it: the one last
+// pressed, the one whose demo just closed, or the one a key was pressed on.
 type settingsDemoHover struct {
 	pending settingsDemo
 	due     time.Duration
@@ -102,7 +103,7 @@ type settingsDemoHover struct {
 	// present is the pointer being over the window; mouse is its last event
 	// coming from a mouse, not a touch or a drag.
 	present, mouse bool
-	pressed        gfx.ID
+	held           gfx.ID
 }
 
 // settingsDemoButton declares the ▶ beside a row's name, a button of its
@@ -133,7 +134,7 @@ func (page *settingsPage) settingsDemoButton(demo settingsDemo, label string) {
 	})
 	// No tooltip: the ▶ is a play mark and resting on it plays the demo.
 	if button.Clicked() {
-		state.settings.demoHover.pressed = id
+		state.settings.demoHover.held = id
 		switch {
 		case open && view.hover:
 			view.hover = false
@@ -245,11 +246,11 @@ func (state *State) settingsDemoHovered(canvas *gfx.Canvas) {
 	}
 	now := canvas.Now()
 	hovered := canvas.Hovered()
-	if hovered != hover.pressed {
-		hover.pressed = gfx.ID{}
+	if hovered != hover.held {
+		hover.held = gfx.ID{}
 	}
 	demo := settingsDemoNone
-	if hover.mouse && hover.present && hovered.Scope() == hitSettingsDemos && hovered != hover.pressed &&
+	if hover.mouse && hover.present && hovered.Scope() == hitSettingsDemos && hovered != hover.held &&
 		canvas.Pressed().IsZero() && canvas.WindowActive() {
 		demo = settingsDemo(item(hovered))
 	}
@@ -263,6 +264,9 @@ func (state *State) settingsDemoHovered(canvas *gfx.Canvas) {
 		hover.pending, hover.leave = settingsDemoNone, 0
 		state.openSettingsDemo(demo)
 		view.hover = true
+		// The keyboard stays where it was, outside the row maybe; only moving
+		// it from there closes the demo.
+		view.focus = canvas.FocusVisible()
 		canvas.RequestFrame()
 		return
 	default:
@@ -281,8 +285,10 @@ func (state *State) settingsDemoHovered(canvas *gfx.Canvas) {
 		hover.leave = now + settingsDemoHoverClose
 	}
 	if now >= hover.leave {
-		hover.leave = 0
+		// The pointer may be resting on another ▶ by now: its hover goes on.
+		pending, due := hover.pending, hover.due
 		state.closeSettingsDemo()
+		hover.pending, hover.due = pending, due
 		canvas.RequestFrame()
 		return
 	}
@@ -318,8 +324,27 @@ func (state *State) openSettingsDemo(demo settingsDemo) {
 	state.settings.demo = settingsDemoUI{open: demo}
 }
 
+// closeSettingsDemo closes the open demo. A hover that has not opened its
+// demo yet ends too, and the closed demo's ▶ opens nothing by hover until the
+// pointer leaves it, so Escape or another page is not undone by a timer.
 func (state *State) closeSettingsDemo() {
+	hover := &state.settings.demoHover
+	if open := state.settings.demo.open; open != settingsDemoNone {
+		hover.held = hitSettingsDemos.At(int(open))
+	}
+	hover.pending, hover.leave = settingsDemoNone, 0
 	state.settings.demo = settingsDemoUI{}
+}
+
+// cancelSettingsDemoHover ends a hover that has not opened its demo yet, on a
+// key press: the key belongs to what the keyboard is on, not to the ▶ under
+// the pointer.
+func (state *State) cancelSettingsDemoHover() {
+	hover := &state.settings.demoHover
+	if hover.pending != settingsDemoNone {
+		hover.held = hitSettingsDemos.At(int(hover.pending))
+		hover.pending = settingsDemoNone
+	}
 }
 
 // declareSettingsDemo declares the panel's body, the scene and its caption,

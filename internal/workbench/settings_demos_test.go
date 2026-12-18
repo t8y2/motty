@@ -566,3 +566,67 @@ func TestSettingsDemoButtonHasNoTooltip(t *testing.T) {
 		t.Fatal("the ▶ lost its accessible name")
 	}
 }
+
+// A hover demo stays open with the keyboard's ring on a control outside its
+// row, and Escape closes it for good while the pointer stays on its ▶.
+func TestSettingsDemoHoverWithTheKeyboardElsewhere(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	state.selectSettingsTab(settingsTabTerminalInput)
+	view := demoWindow(t, state)
+	rightPaste := hitSettingsDemos.At(int(settingsDemoRightPaste))
+	demoPress(t, view, hitSettingsPasteConfirmToggle)
+	demoKey(t, view, gfx.KeyTab)
+	if focused := view.Snapshot().Focused; focused.IsZero() || focused == rightPaste || focused == hitSettingsRightClickPaste {
+		t.Fatalf("the keyboard is on %v, want a control outside the demo's row", focused)
+	}
+	demoMove(t, view, rightPaste)
+	demoAdvance(t, view, 600*time.Millisecond)
+	if state.settings.demo.open != settingsDemoRightPaste {
+		t.Fatal("resting on the ▶ did not open its demo")
+	}
+	demoAdvance(t, view, time.Second)
+	if state.settings.demo.open != settingsDemoRightPaste {
+		t.Fatal("the keyboard's ring elsewhere closed the hover demo")
+	}
+	demoKey(t, view, gfx.KeyEscape)
+	demoAdvance(t, view, time.Second)
+	if state.settings.demo.open != settingsDemoNone {
+		t.Fatal("the hover opened the demo again after Escape")
+	}
+}
+
+// A key pressed while the mouse rests on a ▶ cancels the hover that has not
+// opened yet, and a page shown again does not open it at once.
+func TestSettingsDemoHoverTimerEndsWithAKeyOrThePage(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	state.selectSettingsTab(settingsTabTerminalInput)
+	view := demoWindow(t, state)
+	rightPaste := hitSettingsDemos.At(int(settingsDemoRightPaste))
+	demoMove(t, view, rightPaste)
+	demoAdvance(t, view, 300*time.Millisecond)
+	demoKey(t, view, gfx.KeyEnd)
+	demoAdvance(t, view, time.Second)
+	if state.settings.demo.open != settingsDemoNone {
+		t.Fatal("a key press did not cancel the hover that had not opened yet")
+	}
+	if err := view.Move(4, 4); err != nil {
+		t.Fatal(err)
+	}
+	demoMove(t, view, rightPaste)
+	demoAdvance(t, view, 300*time.Millisecond)
+	state.selectSettingsTab(settingsTabTerminalAssist)
+	state.selectSettingsTab(settingsTabTerminalInput)
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	demoAdvance(t, view, 100*time.Millisecond)
+	if state.settings.demo.open != settingsDemoNone {
+		t.Fatal("the page shown again opened the demo without a fresh rest")
+	}
+}

@@ -281,6 +281,8 @@ func (state *State) paintSettingsDetails(canvas *gfx.Canvas) {
 		}
 		state.adoptSettingsBarDrag(canvas, page.navList, &view.navScroll, &view.navMotion)
 		state.paintSettingsControls(canvas)
+		// The ▶s are under the sheet: a hover on one has nothing to open.
+		view.demoHover.pending = settingsDemoNone
 		return
 	}
 	state.settingsContent = page.scroll.Content()

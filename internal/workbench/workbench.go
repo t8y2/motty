@@ -4109,6 +4109,7 @@ func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
 	// A key press belongs to the tab in front, not to a hover that has not
 	// fired yet; typing or switching tabs must not be undone by its timer.
 	state.tabHover = windowTabHover{}
+	state.cancelSettingsDemoHover()
 	if result := state.appLockShortcut(event, nil); result.Handled {
 		return result
 	}
