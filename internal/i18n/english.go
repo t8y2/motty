@@ -2533,6 +2533,7 @@ var englishTools = ToolsMessages{
 	SnippetImportInvalid:      "This file is not a recognized snippets file",
 	SnippetJSONFilter:         "Snippet JSON (export one first to see the format)",
 	SnippetTextFilter:         "Text (one command per line)",
+	SnippetXshellFilter:       "Xshell quick commands (.qblx, .qbl)",
 	SnippetImportAllSkipFmt:   "No snippets were imported; %d skipped",
 	SnippetImportResultFmt:    "Imported %d snippets; %d skipped",
 	SnippetExportNothing:      "There are no snippets to export",

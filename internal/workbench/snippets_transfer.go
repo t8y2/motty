@@ -83,6 +83,7 @@ func (state *State) importSnippets() {
 		Filters: []app.FileFilter{
 			{Name: m.SnippetJSONFilter, Pattern: "*.json"},
 			{Name: m.SnippetTextFilter, Pattern: "*.txt"},
+			{Name: m.SnippetXshellFilter, Pattern: "*.qblx;*.qbl"},
 		},
 	}, maxSnippetImportBytes, func(name string, data []byte, tooLarge bool, err error) {
 		switch {
@@ -126,17 +127,28 @@ func (state *State) importSnippets() {
 }
 
 // parseSnippetImportFile chooses the reader by the file the user picked: a
-// .json file is an export and must parse as one; any other file whose content
-// looks like JSON is tried as an export first and otherwise read as commands
-// written one per line. The JSON filter says the format can be seen by
-// exporting, and the text filter says a line is one command.
+// .json file is an export and must parse as one; a .qblx or .qbl file is an
+// Xshell quick-command set; any other file whose content looks like JSON is
+// tried as an export first, a ZIP archive as an Xshell export, and otherwise
+// read as commands written one per line. The JSON filter says the format can be
+// seen by exporting, the text filter says a line is one command, and the Xshell
+// filter names the client's quick-command files.
 func parseSnippetImportFile(path string, data []byte) (snippetimport.Result, error) {
-	if strings.EqualFold(filepath.Ext(path), ".json") {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".json":
 		return snippetimport.Parse(data)
+	case ".qblx", ".qbl":
+		return snippetimport.ParseXshell(data)
 	}
 	trimmed := bytes.TrimSpace(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
 	if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') {
 		if parsed, err := snippetimport.Parse(data); err == nil {
+			return parsed, nil
+		}
+	}
+	if bytes.HasPrefix(data, []byte("PK\x03\x04")) || bytes.HasPrefix(data, []byte("PK\x05\x06")) ||
+		bytes.HasPrefix(data, []byte("PK\x07\x08")) {
+		if parsed, err := snippetimport.ParseXshell(data); err == nil {
 			return parsed, nil
 		}
 	}

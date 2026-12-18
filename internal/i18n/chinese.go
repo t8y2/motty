@@ -2533,6 +2533,7 @@ var chineseTools = ToolsMessages{
 	SnippetImportInvalid:      "无法识别这个快捷命令文件",
 	SnippetJSONFilter:         "快捷命令 JSON（可先导出查看格式）",
 	SnippetTextFilter:         "文本（每行一条命令）",
+	SnippetXshellFilter:       "Xshell 快捷命令（.qblx、.qbl）",
 	SnippetImportAllSkipFmt:   "没有导入快捷命令；跳过 %d 条",
 	SnippetImportResultFmt:    "已导入 %d 条快捷命令；跳过 %d 条",
 	SnippetExportNothing:      "没有可导出的快捷命令",
