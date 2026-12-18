@@ -24,7 +24,8 @@ import (
 //
 // Ownership: the catalog and its matcher are UI-free (package completion); what
 // a terminal shows and what bytes reach the shell stay the application's. The
-// list itself is a Viva popover painted over the grid, anchored to the cursor.
+// list itself is a Viva popover painted over the grid, hanging from the start of
+// the input just past the prompt.
 //
 // The catalog is data: nothing in it is executed and no completion runs a
 // command, looks at files, or asks the shell what it supports. History is read
@@ -125,15 +126,18 @@ const (
 	completionHistoryRows = 5
 	// completionRowHeight is one candidate row.
 	completionRowHeight = float32(24)
-	// The width follows the widest row but never drops below the menus' own
-	// minimum, and leaves room for the leading icon before the text.
-	completionMinWidth  = float32(144)
-	completionMaxWidth  = float32(560)
-	completionIconSize  = float32(14)
-	completionIconInset = float32(6)
-	completionIconGap   = float32(7)
-	completionTextEnd   = float32(8)
-	completionTextInset = float32(8)
+	// The list has a fixed width for the terminal: a fraction of its width
+	// within the menus' own minimum and a maximum that leaves room for the
+	// leading icon and two columns of text. Following the widest candidate
+	// instead would resize the panel as the rows filter or change.
+	completionWidthFraction = float32(0.5)
+	completionMinWidth      = float32(144)
+	completionMaxWidth      = float32(560)
+	completionIconSize      = float32(14)
+	completionIconInset     = float32(6)
+	completionIconGap       = float32(7)
+	completionTextEnd       = float32(8)
+	completionTextInset     = float32(8)
 	// completionTextStart is where a row's text begins when the list has path
 	// rows and therefore a glyph column.
 	completionTextStart = completionIconInset + completionIconSize + completionIconGap
@@ -1765,8 +1769,9 @@ func (state *State) clickCompletion(id gfx.ID) bool {
 }
 
 // declareCompletionList declares the open list as a page Popover over the grid,
-// anchored to the cursor cell and flipped above it when the terminal has no room
-// below. The rows themselves stay hand-painted in the popover's body slot.
+// anchored to the input's first cell and flipped above it when the terminal has
+// no room below. The rows themselves stay hand-painted in the popover's body
+// slot.
 func (state *State) declareCompletionList(session *Session, bounds gfx.Rect, geometry terminalGeometry) {
 	list := &state.completion.list
 	if !list.active || list.sessionID != session.ID || state.modal != modalNone {
@@ -1779,7 +1784,16 @@ func (state *State) declareCompletionList(session *Session, bounds gfx.Rect, geo
 	}
 	cursor := session.term.presentedCursor()
 	cellWidth, cellHeight := state.cellWidth, state.cellHeight
-	x := geometry.left + float32(cursor.X)*cellWidth
+	// The rows answer the whole command line, not the word at the cursor, so
+	// the list hangs from the input's first cell — just past the prompt — and
+	// its left edge stays put while typing or stepping through candidates moves
+	// the cursor. Its row is still the line being edited, so it opens under the
+	// line and flips above it only when the terminal has no room below.
+	column := cursor.X
+	if input, ok := session.term.recorder.InputColumn(cmdhistory.TermScreen{Term: session.term.screen}); ok {
+		column = input
+	}
+	x := geometry.left + float32(column)*cellWidth
 	y := geometry.top + float32(cursor.Y)*cellHeight
 	area := geometry.area
 	x = min(max(x, area.X+2), area.X+max(area.Width-2, 2))
@@ -1787,7 +1801,7 @@ func (state *State) declareCompletionList(session *Session, bounds gfx.Rect, geo
 	anchorRect := gfx.Rect{X: x, Y: y, Width: max(cellWidth, 2), Height: max(cellHeight, 2)}
 
 	visible := min(len(list.candidates), completionRows)
-	width := state.completionWidth(ui.Canvas())
+	width := completionWidth(area.Width)
 	// The page Popover reserves its border in the layout; the old card painted
 	// it inside. Shortening the slot by the two border pixels makes the surface
 	// and the body land where the old popover put them.
@@ -1947,24 +1961,11 @@ func (state *State) completionRowIcon(candidate *completion.Candidate) gfx.Icon 
 	return state.snippetIconArt(snippetIconFrom(candidate.SnippetIcon))
 }
 
-// completionWidth measures the widest row, within the list's bounds.
-func (state *State) completionWidth(canvas *gfx.Canvas) float32 {
-	width := completionMinWidth
-	textStart := completionTextInset
-	if state.completionShowsIcons() {
-		textStart = completionTextStart
-	}
-	if len(state.completion.list.candidates) == 0 {
-		return min(max(width, canvas.TextWidth(state.messages.Completion.Loading, metrics.FontSizeS)+textStart+completionTextEnd), completionMaxWidth)
-	}
-	for _, candidate := range state.completion.list.candidates {
-		measured := canvas.TextWidth(candidate.Text, metrics.FontSizeS) + textStart + completionTextEnd
-		if candidate.Desc != "" {
-			measured += 10 + canvas.TextWidth(candidate.Desc, metrics.FontSizeS)
-		}
-		width = max(width, measured)
-	}
-	return min(width, completionMaxWidth)
+// completionWidth is the list's fixed width for a terminal area: a fraction of
+// the terminal's width within the list's bounds. It does not measure the rows,
+// so filtering candidates or stepping through them never resizes the panel.
+func completionWidth(areaWidth float32) float32 {
+	return min(max(areaWidth*completionWidthFraction, completionMinWidth), completionMaxWidth)
 }
 
 // completionShowsIcons reserves the glyph column when any row has one: a path,
