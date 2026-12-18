@@ -33,6 +33,7 @@ func (t *Terminal) escDispatch(b byte) {
 		t.modes.AppKeypad = true
 	case '>':
 		t.modes.AppKeypad = false
+		t.keypadRedraw = false
 	case 'n':
 		t.gl = 2
 	case 'o':
@@ -363,8 +364,8 @@ func (t *Terminal) eraseDisplay(mode int) {
 		t.EndMultilineInput()
 		// Preserve the content before the first clear of a main-screen program,
 		// but keep subsequent clears from treating every dynamic-refresh frame
-		// as new scrollback. OSC 133 C starts a new command and resets the state
-		// so a later clear command or full-screen program gets another history copy.
+		// as new scrollback. OSC 133 C or, without shell integration, local
+		// input (AllowScrollbackOnClear) lets the next clear preserve rows again.
 		// A scrollback erase that belongs to the same clear (macOS's clear writes
 		// CSI 3 J before CSI H CSI 2 J) has already dropped the rows it wanted
 		// gone, so this erase wipes them instead of putting them back.
@@ -377,6 +378,9 @@ func (t *Terminal) eraseDisplay(mode int) {
 		}
 		if !t.onAlt {
 			t.mainScreenCleared = true
+			if t.modes.AppKeypad && !t.modes.CursorVisible {
+				t.keypadRedraw = true
+			}
 		}
 		if !t.onAlt && t.screenClearedFn != nil {
 			t.screenClearedFn()
@@ -571,6 +575,7 @@ func (t *Terminal) leaveAlt(clearScreen bool) {
 }
 
 func (t *Terminal) softReset() {
+	t.keypadRedraw = false
 	t.scrollbackErased = false
 	t.modes.Insert, t.modes.Origin, t.modes.AppCursorKeys, t.modes.AppKeypad = false, false, false, false
 	t.modes.CursorVisible = true

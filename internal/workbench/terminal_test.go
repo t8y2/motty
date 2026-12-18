@@ -572,6 +572,92 @@ func TestDigitChordsDriveTheTabs(t *testing.T) {
 	}
 }
 
+func TestMainScreenClearAfterSubmitWithoutShellIntegration(t *testing.T) {
+	state, session, _ := selectionState()
+	terminal := session.term
+	terminal.shell = &fakeShell{}
+	terminal.write([]byte("$ clear\r\n\x1b[H\x1b[2J$ ls\r\nreport.txt\r\n$ "))
+	terminal.send([]byte("top"))
+	terminal.write([]byte("top"))
+	key(state, 0, gfx.KeyEvent{Key: gfx.KeyEnter})
+	terminal.write([]byte("\r\n\x1b[?1h\x1b=\x1b[?25l\x1b[H\x1b[2Jtop - 12:00"))
+
+	terminal.screen.Scroll(3)
+	if got := terminal.screen.Text(); got != "$ ls\nreport.txt\n$ top\ntop - 12:00" {
+		t.Fatalf("scrolled back to %q", got)
+	}
+}
+
+func TestMainScreenClearOnCtrlLWithoutShellIntegration(t *testing.T) {
+	state, session, _ := selectionState()
+	terminal := session.term
+	terminal.shell = &fakeShell{}
+	terminal.write([]byte("\x1b[H\x1b[2J$ pwd\r\n/home/ops\r\n$ "))
+	key(state, 0, gfx.KeyEvent{Text: "l", Modifiers: gfx.ModifierControl})
+	terminal.write([]byte("\x1b[H\x1b[2J$ "))
+
+	terminal.screen.Scroll(3)
+	if got := terminal.screen.Text(); got != "$ pwd\n/home/ops\n$\n$" {
+		t.Fatalf("scrolled back to %q", got)
+	}
+}
+
+func TestMainScreenClearIgnoresUnsubmittedInput(t *testing.T) {
+	terminal := newTerminal(20, 5)
+	shell := &fakeShell{}
+	terminal.shell = shell
+	const clear = "\x1b[H\x1b[2J"
+	terminal.write([]byte(clear + "menu"))
+	terminal.send([]byte("\r"))
+	terminal.write([]byte(clear + "frame one\r\nmore"))
+	if !terminal.send([]byte("\x1b[200~one\ntwo\x1b[201~")) {
+		t.Fatal("shell refused bracketed paste")
+	}
+	terminal.write([]byte(clear + "frame two\r\nmore"))
+	shell.refuse = true
+	if terminal.send([]byte("\r")) {
+		t.Fatal("shell accepted Enter")
+	}
+	terminal.write([]byte(clear))
+	if got := terminal.screen.Scrollback(); got != 0 {
+		t.Fatalf("unsubmitted input saved %d rows of refresh output", got)
+	}
+}
+
+func TestMainScreenClearAfterHistoryRecall(t *testing.T) {
+	terminal := newTerminal(20, 5)
+	terminal.shell = &fakeShell{}
+	terminal.write([]byte("\x1b[H\x1b[2Jprevious\r\n$ "))
+	terminal.send([]byte("\x1b[A"))
+	terminal.write([]byte("top"))
+	terminal.send([]byte("\r"))
+	terminal.write([]byte("\r\n\x1b[H\x1b[2Jtop display"))
+	terminal.screen.Scroll(2)
+	if got := terminal.screen.Text(); got != "previous\n$ top\ntop display" {
+		t.Fatalf("scrolled back to %q", got)
+	}
+}
+
+func TestMainScreenClearOnMoshResizeDoesNotDuplicateRows(t *testing.T) {
+	terminal := newTerminal(20, 5)
+	terminal.shell = &moshShell{}
+	server := term.New(20, 5, 0)
+	server.Write([]byte("$ echo 1"))
+	terminal.write(term.ScreenDiff(nil, server))
+	terminal.noteShellInput([]byte("echo 1\r"))
+	next := server.Clone()
+	next.Write([]byte("\r\n1\r\n$ "))
+	terminal.write(term.ScreenDiff(server, next))
+
+	resized := next.Clone()
+	resized.Resize(21, 5)
+	terminal.screen.Resize(21, 5)
+	terminal.write(term.ScreenDiff(next, resized))
+	if got := terminal.screen.Scrollback(); got != 0 {
+		t.Fatalf("Mosh resize duplicated %d rows in history", got)
+	}
+}
+
 func TestTheWheelScrollsBackAndTypingReturnsToTheBottom(t *testing.T) {
 	state, _, _, shell := liveSession(t)
 	var output strings.Builder

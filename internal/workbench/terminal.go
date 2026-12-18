@@ -1381,6 +1381,14 @@ func (t *terminal) adoptIdleClock() {
 	}
 }
 
+func (t *terminal) allowScrollbackOnClear() {
+	// Mosh sends screen diffs. A full repaint on resize starts with CSI 2J
+	// even when the command did not clear anything.
+	if _, mosh := t.shell.(*moshShell); !mosh {
+		t.screen.AllowScrollbackOnClear()
+	}
+}
+
 func (t *terminal) noteShellInput(p []byte) {
 	// Debt the shell has proved stale must not outlive the prompt it was
 	// proved at: the user's next line would otherwise be counted as typeahead
@@ -1395,6 +1403,9 @@ func (t *terminal) noteShellInput(p []byte) {
 	prevPendingText := t.execPendingText
 	cleanStart := wasCleanEmpty || (t.folderIntegrationSeen && !t.commandActive && !t.inputLine && !wasDirty && !prevPendingText)
 	isClear := len(p) == 1 && p[0] == 12
+	if isClear {
+		t.allowScrollbackOnClear()
+	}
 	noInsert := onlyNoInsertPromptKeys(p)
 	t.execSentCtrlL = isClear
 	t.updatePendingTextForInput(p, cleanStart, wasDirty, prevPendingText, noInsert)
@@ -1478,6 +1489,10 @@ func (t *terminal) noteShellInput(p []byte) {
 			t.screen.EndMultilineInput()
 			if b == '\n' && i > 0 && p[i-1] == '\r' {
 				continue
+			}
+			// A bare Enter can advance a menu without submitting a command.
+			if t.promptDirty {
+				t.allowScrollbackOnClear()
 			}
 			if t.promptDirty || !atPrompt {
 				t.submittedLines++
