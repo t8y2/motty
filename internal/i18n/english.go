@@ -3969,6 +3969,7 @@ var englishAutofill = AutofillMessages{
 	FixedText:          "Fixed text (kept encrypted in the vault)",
 	FixedTextHint:      "Leave empty to keep the stored text",
 	Enter:              "Press Enter after",
+	SkipConfirm:        "Send without confirmation",
 	Scope:              "Hosts or groups (comma separated; empty for all hosts)",
 	ScopePlaceholder:   "all hosts",
 	Enabled:            "Turn the rule on",
@@ -3987,7 +3988,7 @@ var englishAutofill = AutofillMessages{
 
 	ConfirmTitle:    "Autofill rule wants to answer",
 	ConfirmFmt:      "Rule %q matched a prompt on %s.",
-	ConfirmSendsFmt: "It will send the %s. This is asked once per session.",
+	ConfirmSendsFmt: "Send the %s? This rule won’t ask again in this session.",
 	ConfirmLine:     "Prompt",
 	ConfirmAllow:    "Send",
 	StatusFiredFmt:  "Autofill rule %q answered a prompt.",

@@ -301,6 +301,9 @@ func (state *State) declareRuleManagerRow(row ui.ListRow) {
 		if rule.Enter {
 			detail += " + " + m.WithEnter
 		}
+		if rule.SkipConfirm {
+			detail += " · " + m.SkipConfirm
+		}
 		detail += " · " + scope + " · " + rule.Pattern
 		on = rule.Enabled
 	} else if manager.kind == ruleDeleteTrigger {

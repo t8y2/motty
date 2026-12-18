@@ -3969,6 +3969,7 @@ var chineseAutofill = AutofillMessages{
 	FixedText:          "固定文本(加密保存在保险库)",
 	FixedTextHint:      "留空则保留已存的文本",
 	Enter:              "发送后按回车",
+	SkipConfirm:        "匹配后直接发送，无需确认",
 	Scope:              "主机或分组(逗号分隔,留空为所有主机)",
 	ScopePlaceholder:   "所有主机",
 	Enabled:            "开启此规则",
@@ -3987,7 +3988,7 @@ var chineseAutofill = AutofillMessages{
 
 	ConfirmTitle:    "自动填充规则要回答提示",
 	ConfirmFmt:      "规则 %q 在 %s 上匹配到提示。",
-	ConfirmSendsFmt: "将发送%s。每个会话只询问一次。",
+	ConfirmSendsFmt: "将发送%s。确认后，本会话内这条规则不再询问。",
 	ConfirmLine:     "提示",
 	ConfirmAllow:    "发送",
 	StatusFiredFmt:  "自动填充规则 %q 已回答提示。",

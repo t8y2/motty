@@ -78,6 +78,8 @@ type Rule struct {
 	Send    Send
 	// Enter presses Enter after the answer.
 	Enter bool
+	// SkipConfirm lets this rule answer without asking in each new session.
+	SkipConfirm bool
 	// Enabled is false until the user turns the rule on.
 	Enabled bool
 	// Scope lists the host labels and group names the rule is limited to; empty

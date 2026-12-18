@@ -3968,6 +3968,7 @@ var traditionalAutofill = AutofillMessages{
 	FixedText:          "固定文字(加密儲存在保險庫)",
 	FixedTextHint:      "留空則保留已存的文字",
 	Enter:              "傳送後按Enter",
+	SkipConfirm:        "符合時直接傳送，無需確認",
 	Scope:              "主機或群組(逗號分隔，留空為所有主機)",
 	ScopePlaceholder:   "所有主機",
 	Enabled:            "開啟此規則",
@@ -3986,7 +3987,7 @@ var traditionalAutofill = AutofillMessages{
 
 	ConfirmTitle:    "自動填入規則要回答提示",
 	ConfirmFmt:      "規則 %q 在 %s 上符合到提示。",
-	ConfirmSendsFmt: "將傳送%s。每個工作階段只詢問一次。",
+	ConfirmSendsFmt: "將傳送%s。確認後，這條規則在本工作階段不會再詢問。",
 	ConfirmLine:     "提示",
 	ConfirmAllow:    "傳送",
 	StatusFiredFmt:  "自動填入規則 %q 已回答提示。",

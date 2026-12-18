@@ -34,6 +34,7 @@ type AutofillMessages struct {
 	FixedText          string
 	FixedTextHint      string
 	Enter              string
+	SkipConfirm        string
 	Scope              string
 	ScopePlaceholder   string
 	Enabled            string
