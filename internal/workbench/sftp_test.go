@@ -971,6 +971,68 @@ func TestSFTPUploadsMultipleFilesAndDirectories(t *testing.T) {
 	}
 }
 
+func TestSFTPUploadConflictOffersBulkChoicesOnlyForABatch(t *testing.T) {
+	t.Run("single file", func(t *testing.T) {
+		state, session, _, _ := openTestSFTP(t)
+		local := filepath.Join(t.TempDir(), "notes.txt")
+		if err := os.WriteFile(local, []byte("updated\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		state.options.OpenFiles = func(app.OpenFileOptions) ([]string, error) { return []string{local}, nil }
+		state.Click(hitSFTPUpload)
+		waitSFTP(t, state, session, func(v *sftpView) bool { return state.transferConflictView() == v })
+		canvas, texts := paintedTexts(state)
+		if !hasHit(canvas, hitTransferConflictCancel) || !hasHit(canvas, hitTransferConflictReplace) || !hasHit(canvas, hitTransferConflictKeepBoth) {
+			t.Fatalf("single conflict actions = %v, want cancel, replace and keep both", canvas.Hits())
+		}
+		if hasHit(canvas, hitTransferConflictSkipAll) || hasHit(canvas, hitTransferConflictReplaceAll) {
+			t.Fatal("a single conflict must not offer bulk choices")
+		}
+		joined := strings.Join(texts, " ")
+		if !strings.Contains(joined, "notes.txt already exists") || strings.Contains(joined, "may also conflict") || strings.Contains(joined, "Pending conflicts") {
+			t.Fatalf("single conflict texts = %q", joined)
+		}
+	})
+
+	t.Run("upload batch", func(t *testing.T) {
+		state, session, _, remote := openTestSFTP(t)
+		view := session.files
+		root := t.TempDir()
+		docs, other := filepath.Join(root, "docs"), filepath.Join(root, "other")
+		for _, dir := range []string{docs, other} {
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(docs, "guide.md"), []byte("EDIT!\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := remote.Mkdir("/home/test/other"); err != nil {
+			t.Fatal(err)
+		}
+		view.worker.SetParallel(1)
+		state.options.OpenDirectories = func(app.OpenDirectoryOptions) ([]string, error) { return []string{other, docs}, nil }
+		remote.mu.Lock()
+		state.Click(hitSFTPUploadDirectory)
+		count := len(state.transfers.entries)
+		paused := count >= 2 && view.worker.Pause(state.transfers.entries[count-1].snapshot.ID)
+		remote.mu.Unlock()
+		if !paused {
+			t.Fatal("could not hold the second upload")
+		}
+		waitSFTP(t, state, session, func(v *sftpView) bool { return state.transferConflictView() == v })
+		canvas, texts := paintedTexts(state)
+		if !hasHit(canvas, hitTransferConflictSkipAll) || !hasHit(canvas, hitTransferConflictReplaceAll) {
+			t.Fatalf("batch conflict actions = %v, want bulk choices", canvas.Hits())
+		}
+		joined := strings.Join(texts, " ")
+		if !strings.Contains(joined, "1 more in this upload") {
+			t.Fatalf("batch conflict texts = %q", joined)
+		}
+		state.Click(hitTransferConflictCancel)
+	})
+}
+
 func TestSFTPFolderReuploadReportsSkippedFiles(t *testing.T) {
 	state, session, _, remote := openTestSFTP(t)
 	view := session.files

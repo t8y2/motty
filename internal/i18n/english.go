@@ -236,7 +236,7 @@ var EnglishMessages = Messages{
 	},
 
 	Transfers: TransferCenterMessages{
-		Pending: "Pending", ConflictTitle: "File already exists", ConflictPromptFmt: "%s already exists. Replace it? Pending conflicts in this selection: %d.",
+		Pending: "Pending", ConflictTitle: "File already exists", ConflictPromptFmt: "%s already exists. Replace it?", ConflictBatchPromptFmt: "%s already exists. Replace it? %d more in this upload may also conflict.",
 		Title: "Transfers", Description: "Uploads, downloads and history across all connections", Close: "Close transfers",
 		Empty: "No transfers yet", EmptyFiltered: "No transfers in this view",
 		EmptyHint: "Upload or download a file to see its progress and history here.", EmptyFilteredHint: "Try changing the filters or clearing the file name search.",
