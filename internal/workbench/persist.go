@@ -891,7 +891,7 @@ func (state *State) snapshot() savedState {
 		ShortcutVersion:            shortcutSchemaVersion,
 		ShortcutDefaultsGeneration: shortcutDefaultsGeneration,
 		Shortcuts:                  make([]savedShortcut, 0, shortcutActionCount-1),
-		GlobalToggleShortcut:       savedGlobalToggleShortcut(state.globalToggleShortcut),
+		GlobalToggleShortcut:       state.savedGlobalToggleShortcut(),
 		Workspace:                  state.workspaceName(),
 		HostCatalogVersion:         hostCatalogSchemaVersion,
 		Hosts:                      make([]savedHost, 0, len(state.hosts)),

@@ -1270,6 +1270,8 @@ type State struct {
 	shortcutCapture          shortcutAction
 	shortcutError            string
 	globalToggleShortcut     keymap.Chord
+	globalToggleChoice       keymap.Chord
+	globalToggleApproved     bool
 	globalToggleText         string
 	globalToggleErr          error
 	globalToggleError        string
@@ -1721,8 +1723,6 @@ func New(options Options) *State {
 		terminalIntense:       defaultTerminalIntense,
 		shortcuts:             defaultShortcuts(),
 		closeOnEnd:            closeOnEndClean,
-		globalToggleShortcut:  defaultGlobalToggleShortcut(),
-		globalToggleText:      chordLabel(defaultGlobalToggleShortcut()),
 		terminalSchemes:       [2]string{defaultSchemeID, defaultSchemeID},
 		localProxyPort:        defaultLocalProxyPort,
 		lookupSystemProxy:     systemproxy.Lookup,
@@ -1731,6 +1731,7 @@ func New(options Options) *State {
 		update:                updateState{firstDelay: updateFirstDelayDefault, every: updateIntervalDefault},
 		winChrome:             windowChrome{remember: options.RememberWindowFrame},
 	}
+	state.restoreGlobalToggleShortcut(nil)
 	if options.Group != nil {
 		state.sshDebugLogProcess = &options.Group.sshDebugLog
 	}

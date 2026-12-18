@@ -812,6 +812,8 @@ var EnglishMessages = Messages{
 	ShortcutGlobalToggle:                      "Show or hide window",
 	ShortcutGlobalToggleDescription:           "Bring Motty to the front from any app, or hide it when already focused.",
 	ShortcutsGlobalCaptureDescription:         "Press a letter, digit, Space, Enter, Tab, Esc or F1–F12 with Control, Command or Alt. Esc cancels. Delete shortcut removes the binding.",
+	ShortcutsGlobalRemappedFmt:                "The desktop assigned %s. To change it, open your desktop’s keyboard settings.",
+	ShortcutsGlobalUnverified:                 "Could not verify a usable shortcut. Check your desktop’s keyboard settings.",
 	ShortcutsGlobalInvalid:                    "Use Control, Command or Alt with a letter, digit, Space, Enter, Tab, Esc or F1–F12.",
 	ShortcutsGlobalUnsupported:                "Global shortcuts are not supported in this desktop session. On Wayland, try switching to an X11 session.",
 	ShortcutsGlobalRegisterFailedFmt:          "Could not register this global shortcut (%s). It may already be taken by the system or another app.",
