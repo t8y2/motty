@@ -4,8 +4,11 @@ import (
 	"fmt"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+	"motty/internal/ai/agent"
 	"motty/internal/ai/contextmgr"
 	"motty/internal/ai/llm"
+	"motty/internal/ai/modelcatalog"
+	"motty/internal/ai/store"
 	"motty/internal/ai/usage"
 	"sort"
 	"strings"
@@ -18,6 +21,7 @@ type aiMeter struct {
 	queued    bool
 	snap      contextmgr.Snapshot
 	records   []usage.Record
+	estimated llm.Usage // saved messages from before usage was recorded
 	persisted int
 	selected  int
 	tab       int
@@ -31,27 +35,58 @@ func usagePercent(n, window int) int {
 	}
 	return min(100, n*100/window)
 }
-func (s *State) updateAIMeter() {
+func (s *State) aiMeterRequest(cp contextmgr.Checkpoint) (llm.Request, modelcatalog.Limits, string, bool) {
 	a := &s.ai
 	p, ok := s.aiProviderByID(a.modelProvider)
 	if !ok {
+		return llm.Request{}, modelcatalog.Limits{}, "", false
+	}
+	m, err := s.modelLimits(p, a.modelName)
+	if err != nil {
+		return llm.Request{}, modelcatalog.Limits{}, "", false
+	}
+	uploads, attached := false, false
+	for _, attachment := range a.attachments {
+		uploads = uploads || attachment.upload
+		attached = attached || !attachment.upload
+	}
+	references := s.aiRequestReferences(a.input.String())
+	system := s.aiSystemPrompt(references...)
+	sent := ""
+	if attached {
+		sent = attachedMarker
+	}
+	if aiHasAttachments(a.history, sent) {
+		system += attachmentNote
+	}
+	req := agent.PreviewRequest(agent.Config{
+		Model: a.modelName, System: system, Mode: a.mode,
+		Tools: aiRequestTools(a.mode, a.cacheOutput, uploads), NoTools: a.answerOnly,
+		MaxTokens: m.Limit.Output, ReasoningEffort: s.aiEffectiveReasoningEffort(),
+	})
+	req.Messages = cp.Apply(a.history)
+	return req, m.Limit, p.ID, true
+}
+
+func (s *State) updateAIMeter() {
+	a := &s.ai
+	old := a.meter.snap
+	req, limits, provider, ok := s.aiMeterRequest(a.meter.cp)
+	if !ok {
 		return
 	}
-	m, _ := s.modelLimits(p, a.modelName)
-	old := a.meter.snap
-	projection := contextmgr.Projection{Provider: p.ID, Anchor: old.Next, Preview: true}
-	_, snap, _ := projection.Project(llm.Request{Model: a.modelName, Messages: a.meter.cp.Apply(a.history), MaxTokens: m.Limit.Output}, m.Limit, !a.noPrune, false)
+	projection := contextmgr.Projection{Provider: provider, Anchor: old.Next, RebaseHeader: true}
+	_, snap, _ := projection.Project(req, limits, !a.noPrune, false)
+	if snap.Measured == 0 && a.meter.cp.Anchor != nil {
+		projection.Anchor = a.meter.cp.Anchor
+		_, snap, _ = projection.Project(req, limits, !a.noPrune, false)
+	}
 	if snap.Measured > 0 {
-		snap.Next = old.Next
-	} else if old.Model == snap.Model && (old.Next == nil || old.Next.Provider == p.ID) {
-		snap.System = old.System
-		snap.Tools = old.Tools
+		snap.Next = projection.Anchor
 	}
 	snap.Summary = min(snap.Messages, contextmgr.Tokens(a.meter.cp.Summary))
 	snap.Messages -= snap.Summary
-	if snap.Measured == 0 {
-		snap.Used = snap.Total()
-	}
+	snap.Used = snap.Total()
 	a.meter.snap = snap
 }
 func (s *State) flushUsage() {
@@ -71,12 +106,18 @@ func (s *State) flushUsage() {
 func (s *State) restoreUsage() {
 	a := &s.ai
 	a.meter = aiMeter{}
-	a.meter.cp, _ = a.store.Checkpoint(a.conv)
-	rr, e := a.store.Usage(a.conv)
+	var err error
+	a.meter.cp, err = a.store.Checkpoint(a.conv)
+	if err != nil {
+		a.notice = err.Error()
+	}
+	summaries, e := a.store.HistoryUsage([]int64{a.conv})
 	if e != nil {
 		a.notice = e.Error()
 		return
 	}
+	rr := summaries[a.conv].Records
+	a.meter.estimated = summaries[a.conv].Estimated
 	a.meter.persisted = len(rr)
 	a.meter.records = rr
 	for _, r := range rr {
@@ -88,23 +129,107 @@ func (s *State) restoreUsage() {
 	s.updateAIMeter()
 }
 func (s *State) costText(records []usage.Record) string {
-	if len(records) == 0 {
-		return "—"
+	return s.conversationCostText(store.ConversationUsage{Records: records}, make(map[[2]string]modelcatalog.Prices))
+}
+
+func (s *State) meterCostText() string {
+	m := &s.ai.meter
+	return s.conversationCostText(store.ConversationUsage{Records: m.records, Estimated: m.estimated}, make(map[[2]string]modelcatalog.Prices))
+}
+
+func (s *State) cachedUsagePrices(provider, name string, prices map[[2]string]modelcatalog.Prices) modelcatalog.Prices {
+	key := [2]string{provider, name}
+	if p, ok := prices[key]; ok {
+		return p
+	}
+	p, _ := s.currentUsagePrices(provider, name)
+	prices[key] = p
+	return p
+}
+
+func (s *State) conversationCostText(v store.ConversationUsage, prices map[[2]string]modelcatalog.Prices) string {
+	if len(v.Records) == 0 && v.Estimated == (llm.Usage{}) {
+		return s.messages.AISettings.UsageUnavailable
 	}
 	var total int64
 	complete := true
-	for _, r := range records {
-		total += r.NanoUSD
-		complete = complete && r.Complete
+	for _, r := range v.Records {
+		p := s.cachedUsagePrices(r.Provider, r.Model, prices)
+		cost, priced := r.NanoUSD, r.Complete
+		if hasModelPrices(p) {
+			cost, priced = usage.Cost(r.Tokens, p)
+		}
+		total += cost
+		complete = complete && priced
+	}
+	if v.Estimated != (llm.Usage{}) {
+		p := s.cachedUsagePrices(s.ai.modelProvider, s.ai.modelName, prices)
+		n, ok := usage.Cost(v.Estimated, p)
+		total += n
+		complete = complete && ok
 	}
 	if !complete && total == 0 {
-		return "—"
+		return s.messages.AISettings.UsagePriceMissing
 	}
-	label := fmt.Sprintf("≈ $%.4f", float64(total)/1e9)
+	label := formatUsageCost(total)
 	if !complete {
 		label += " · " + s.messages.AISettings.UsagePartial
 	}
+	if v.Estimated != (llm.Usage{}) {
+		label += " · " + s.messages.AISettings.UsageHistoryEstimate
+	}
 	return label
+}
+
+func formatUsageCost(n int64) string {
+	if n > 0 && n < 100000 {
+		value := strings.TrimRight(fmt.Sprintf("%.9f", float64(n)/1e9), "0")
+		return "≈ $" + value
+	}
+	return fmt.Sprintf("≈ $%.4f", float64(n)/1e9)
+}
+
+func (s *State) usagePrices(record usage.Record) modelcatalog.Prices {
+	if prices, ok := s.currentUsagePrices(record.Provider, record.Model); ok {
+		return prices
+	}
+	return record.Prices
+}
+
+func (s *State) currentUsagePrices(provider, name string) (modelcatalog.Prices, bool) {
+	var overrides modelcatalog.Overrides
+	if s.ai.store != nil {
+		if v, err := s.ai.store.Overrides(provider, name); err == nil {
+			overrides = v
+		}
+	}
+	model := modelcatalog.Resolve(s.ai.catalog.data, "", name, overrides)
+	return model.Cost, hasModelPrices(model.Cost)
+}
+
+func hasModelPrices(prices modelcatalog.Prices) bool {
+	return prices.Input != nil || prices.Output != nil || prices.Read != nil || prices.Write != nil || prices.Long != nil || len(prices.Tiers) > 0
+}
+
+func compactTokenCount(n int) string {
+	if n < 0 {
+		return "−" + compactTokenCount(-n)
+	}
+	if n < 1000 {
+		return groupDigits(n)
+	}
+	if n < 1_000_000 {
+		thousands := (n + 500) / 1000
+		if thousands < 1000 {
+			return fmt.Sprintf("%dk", thousands)
+		}
+	}
+	scale, suffix := 1_000_000.0, "M"
+	if n >= 1_000_000_000 {
+		scale, suffix = 1_000_000_000, "B"
+	}
+	value := strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.2f", float64(n)/scale), "0"), ".")
+	return value + suffix
 }
 func (s *State) meterSnapshot() contextmgr.Snapshot {
 	a := &s.ai
@@ -141,13 +266,14 @@ func usageRatio(used, window int) string {
 }
 func (s *State) usageHint() string {
 	v := s.meterSnapshot()
-	labels := strings.Split(s.messages.AISettings.UsageLabels, "|")
-	hint := s.messages.AISettings.UsageCommand + " · " + usageRatio(v.Used, v.Window)
+	m := s.messages.AISettings
+	labels := strings.Split(m.UsageLabels, "|")
+	hint := m.UsageCommand + " · " + usageRatio(v.Used, v.Window)
 	if v.Window > 0 {
-		hint += fmt.Sprintf("\n%s / %s tokens · %s %s", groupDigits(v.Used), groupDigits(v.Window), s.compactText(10), usageRatio(v.Window-v.Used, v.Window))
+		hint = m.UsageCommand + "\n" + fmt.Sprintf(m.UsageContextFmt, usageRatio(v.Used, v.Window), usageRatio(v.Window-v.Used, v.Window), compactTokenCount(v.Used), compactTokenCount(v.Window))
 	}
-	if !s.ai.hideCost && len(s.ai.meter.records) > 0 {
-		hint += "\n" + labels[12] + " " + s.costText(s.ai.meter.records)
+	if !s.ai.hideCost && (len(s.ai.meter.records) > 0 || s.ai.meter.estimated != (llm.Usage{})) {
+		hint += "\n" + labels[12] + " " + s.meterCostText()
 	}
 	return hint
 }
@@ -229,6 +355,7 @@ func (s *State) declareUsagePanel() {
 				for _, r := range a.meter.records {
 					u = u.Add(r.Tokens)
 				}
+				u = u.Add(a.meter.estimated)
 				row := func(k, value string) {
 					ui.Row().FillWidth().Gap(10).Items(ui.Center).Children(func() {
 						ui.Text(k).Color(s.pal.muted).Ellipsis().Grow(1).MinWidth(0).LineHeight(aiSizes.smallLine + 2)
@@ -238,17 +365,19 @@ func (s *State) declareUsagePanel() {
 				divider := func() { ui.Column().FillWidth().Height(1).Background(s.pal.line) }
 				if a.meter.tab == 1 {
 					for i, n := range []int{v.System, v.Tools, v.Messages + v.Summary, v.Results} {
-						row(labels[i+3], groupDigits(n))
+						row(labels[i+3], compactTokenCount(n))
 					}
+					row(labels[16], compactTokenCount(v.Used))
+					ui.Text(labels[17]).Color(s.pal.muted).FontSize(aiSizes.small)
 					if v.Measured > 0 {
-						row(labels[14], groupDigits(v.Measured))
-						row(labels[15], groupDigits(v.Used-v.Measured))
+						row(labels[14], compactTokenCount(v.Measured))
+						row(labels[15], compactTokenCount(v.Used-v.Measured))
 					}
 					divider()
 					for i, n := range []int{u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens} {
-						row(labels[i+7], groupDigits(n))
+						row(labels[i+7], compactTokenCount(n))
 					}
-					if !a.hideCost && len(a.meter.records) > 0 {
+					if !a.hideCost && (len(a.meter.records) > 0 || a.meter.estimated != (llm.Usage{})) {
 						divider()
 						s.declareModelCosts(row)
 					}
@@ -262,7 +391,7 @@ func (s *State) declareUsagePanel() {
 					})
 					window, budget := "—", "—"
 					if v.Window > 0 {
-						window, budget = groupDigits(v.Window), groupDigits(v.Budget)
+						window, budget = compactTokenCount(v.Window), compactTokenCount(v.Budget)
 						ui.Slot().Height(6).FillWidth().Label(labels[0]).Draw(func(d *ui.DrawContext) {
 							track := d.Rect
 							d.Canvas.Rounded(track, 3, withAlpha(s.pal.muted, 0.24))
@@ -272,12 +401,16 @@ func (s *State) declareUsagePanel() {
 							}
 						})
 					}
-					row(labels[1], groupDigits(v.Used)+" / "+window)
+					row(labels[1], compactTokenCount(v.Used)+" / "+window)
 					row(labels[2], budget)
 				})
-				row(labels[11], groupDigits(u.InputTokens+u.OutputTokens))
+				tokens := compactTokenCount(u.InputTokens + u.OutputTokens)
+				if a.meter.estimated != (llm.Usage{}) {
+					tokens = "≈ " + tokens
+				}
+				row(labels[11], tokens)
 				if !a.hideCost {
-					row(labels[12], s.costText(a.meter.records))
+					row(labels[12], s.meterCostText())
 				}
 			})
 		})
@@ -297,22 +430,35 @@ func (s *State) declareUsagePanel() {
 }
 
 func (s *State) declareModelCosts(row func(string, string)) {
-	byModel := map[string][]usage.Record{}
-	var keys []string
+	byModel := map[[2]string][]usage.Record{}
+	modelCounts := map[string]int{}
+	var keys [][2]string
 	for _, r := range s.ai.meter.records {
-		k := r.Provider + " / " + r.Model
+		k := [2]string{r.Provider, r.Model}
 		if _, ok := byModel[k]; !ok {
 			keys = append(keys, k)
+			modelCounts[r.Model]++
 		}
 		byModel[k] = append(byModel[k], r)
 	}
-	sort.Strings(keys)
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i][1] == keys[j][1] {
+			return keys[i][0] < keys[j][0]
+		}
+		return keys[i][1] < keys[j][1]
+	})
 	for _, k := range keys {
 		records := byModel[k]
-		row(k, s.costText(records))
+		label := k[1]
+		if modelCounts[k[1]] > 1 {
+			if p, ok := s.aiProviderByID(k[0]); ok && p.Name != "" && p.Name != p.ID {
+				label = p.Name + " / " + label
+			}
+		}
+		row(label, s.costText(records))
 		if len(keys) == 1 {
-			p := records[len(records)-1].Prices
-			source := "—"
+			p := s.usagePrices(records[len(records)-1])
+			source := s.messages.AISettings.UsagePriceMissing
 			switch {
 			case p.FromCatalog && p.Manual:
 				source = "models.dev + " + s.compactText(12)
@@ -323,6 +469,9 @@ func (s *State) declareModelCosts(row func(string, string)) {
 			}
 			row(s.compactText(11), source)
 		}
+	}
+	if s.ai.meter.estimated != (llm.Usage{}) {
+		row(s.ai.modelName, s.conversationCostText(store.ConversationUsage{Estimated: s.ai.meter.estimated}, make(map[[2]string]modelcatalog.Prices)))
 	}
 }
 
@@ -343,7 +492,7 @@ func (s *State) declareMeterPreferences(costLabel string) {
 					if a.store != nil {
 						_ = a.store.SetSetting(key, fmt.Sprint(value))
 					}
-					if setting == &a.noPrune {
+					if setting == &a.noPrune || setting == &a.cacheOutput {
 						s.updateAIMeter()
 					}
 				})

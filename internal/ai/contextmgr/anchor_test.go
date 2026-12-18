@@ -92,3 +92,81 @@ func TestAnchorPartialUsage(t *testing.T) {
 		t.Fatalf("measured %d, used %d", got.Measured, got.Used)
 	}
 }
+
+func TestMeasuredBreakdownIncludesPromptAndToolsOnce(t *testing.T) {
+	r := llm.Request{Model: "m", System: strings.Repeat("s", 300), Tools: []llm.ToolSpec{{Name: "read", Description: strings.Repeat("t", 600)}}, Messages: []llm.Message{{Role: llm.RoleUser, Text: strings.Repeat("x", 1800)}, {Role: llm.RoleTool, Text: strings.Repeat("y", 300)}}}
+	l := modelcatalog.Limits{Context: 128000}
+	s, _ := Measure(r, l)
+	reply := llm.Message{Role: llm.RoleAssistant, Text: "done"}
+	a := NewAnchor("p", r, reply, llm.Usage{InputTokens: 500, OutputTokens: 40}, s)
+	r.Messages = append(r.Messages, reply, llm.Message{Role: llm.RoleUser, Text: "next"})
+	_, got, err := (Projection{Provider: "p", Anchor: a}).Project(r, l, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.System <= 0 || got.Tools <= 0 || got.Results <= 0 || got.Total() != got.Used || got.Used != 540+MessageTokens(r.Messages[len(r.Messages)-1]) {
+		t.Fatalf("inconsistent measured breakdown: %+v total=%d", got, got.Total())
+	}
+	// Older saved anchors contain independently estimated parts.
+	a.Parts = s.Breakdown
+	a.Parts.Messages += MessageTokens(reply)
+	_, got, _ = (Projection{Provider: "p", Anchor: a}).Project(r, l, false, false)
+	if got.Total() != got.Used {
+		t.Fatalf("legacy anchor: %+v total=%d", got, got.Total())
+	}
+}
+
+func TestComposerRebasesChangedHeader(t *testing.T) {
+	l := modelcatalog.Limits{Context: 128000}
+	r := llm.Request{Model: "m", System: "old system", Tools: []llm.ToolSpec{{Name: "read"}}, Messages: []llm.Message{{Role: llm.RoleUser, Text: "hello"}}}
+	s, _ := Measure(r, l)
+	reply := llm.Message{Role: llm.RoleAssistant, Text: "reply"}
+	a := NewAnchor("p", r, reply, llm.Usage{InputTokens: 1000, OutputTokens: 20}, s)
+	r.Messages = append(r.Messages, reply)
+	r.System = "a different system prompt"
+	r.Tools = nil
+	_, strict, _ := (Projection{Provider: "p", Anchor: a}).Project(r, l, false, false)
+	if strict.Measured != 0 {
+		t.Fatal("changed header must invalidate a dispatched request's anchor")
+	}
+	_, preview, _ := (Projection{Provider: "p", Anchor: a, RebaseHeader: true}).Project(r, l, false, false)
+	current := Estimate(llm.Request{System: r.System, Tools: r.Tools})
+	want := 1020 - a.Parts.System - a.Parts.Tools + current.System + current.Tools
+	if preview.Measured != 1020 || preview.Used != want || preview.Total() != want || preview.Tools != 0 {
+		t.Fatalf("preview %+v, want %d", preview, want)
+	}
+}
+
+func TestCompactionRebasesMeasuredContext(t *testing.T) {
+	l := modelcatalog.Limits{Context: 128000}
+	r := llm.Request{Model: "m", System: strings.Repeat("s", 300), Tools: []llm.ToolSpec{{Name: "read"}}, Messages: []llm.Message{
+		{Role: llm.RoleUser, Text: strings.Repeat("old ", 5000)},
+		{Role: llm.RoleAssistant, Text: "answer"},
+		{Role: llm.RoleUser, Text: "recent"},
+	}}
+	initial, _ := Measure(r, l)
+	reply := llm.Message{Role: llm.RoleAssistant, Text: "done"}
+	anchor := NewAnchor("p", r, reply, llm.Usage{InputTokens: 20000, OutputTokens: 50}, initial)
+	r.Messages = append(r.Messages, reply)
+	p := Projection{Provider: "p", Anchor: anchor}
+	beforeReq, before, _ := p.Project(r, l, false, false)
+	afterReq := r
+	afterReq.Messages = []llm.Message{{Role: llm.RoleUser, Text: "summary"}, r.Messages[2], reply}
+	after, _ := Measure(afterReq, l)
+	rebased := RebaseAfterCompaction(anchor, beforeReq, afterReq, before, after)
+	if rebased == nil || rebased.Total() >= before.Used || rebased.Total() == after.Used {
+		t.Fatalf("before %+v, after %+v, anchor %+v", before, after, rebased)
+	}
+	raw, err := json.Marshal(Checkpoint{Count: 2, Summary: "summary", Anchor: rebased})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved Checkpoint
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	_, got, _ := (Projection{Provider: "p", Anchor: saved.Anchor}).Project(afterReq, l, false, false)
+	if got.Measured != before.Measured || got.Used != rebased.Total() || got.Total() != got.Used {
+		t.Fatalf("restored %+v, want %d", got, rebased.Total())
+	}
+}

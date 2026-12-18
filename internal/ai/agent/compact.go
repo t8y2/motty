@@ -47,13 +47,14 @@ func Compact(ctx context.Context, cfg Config, h []llm.Message, old contextmgr.Ch
 		}
 	}
 	measure := func(cp contextmgr.Checkpoint) int {
-		_, snap, _ := cfg.Projection.Project(llm.Request{Model: cfg.Model, System: cfg.System, MaxTokens: cfg.MaxTokens, Messages: cp.Apply(h)}, cfg.Limits, cfg.AutoPrune, false)
+		view, _, _ := cfg.Projection.Project(llm.Request{Model: cfg.Model, System: cfg.System, MaxTokens: cfg.MaxTokens, Messages: cp.Apply(h)}, cfg.Limits, cfg.AutoPrune, false)
+		parts := contextmgr.Estimate(view)
 		// Manual compaction has no assembled system prompt/tool list. Use
 		// the same last known overhead on both sides of the comparison.
 		if a := cfg.Projection.Anchor; cfg.Projection.Preview && a != nil && a.Model == cfg.Model && a.Provider == cfg.Projection.Provider && a.Window == cfg.Limits.Context {
-			snap.System, snap.Tools = a.Parts.System, a.Parts.Tools
+			parts.System, parts.Tools = a.Parts.System, a.Parts.Tools
 		}
-		return snap.Total()
+		return parts.Total()
 	}
 	before := measure(old)
 	cap := 4096

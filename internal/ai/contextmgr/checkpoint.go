@@ -8,6 +8,34 @@ import (
 type Checkpoint struct {
 	Summary                                       string
 	Count, Before, After, Pruned, Times, Released int
+	Anchor                                        *Anchor           `json:",omitempty"`
+	Events                                        []CompactionEvent `json:",omitempty"`
+}
+
+// CompactionEvent records where a context marker belongs in the full transcript.
+type CompactionEvent struct {
+	At            int
+	Automatic     bool
+	Before, After int
+}
+
+// CompactionEvents also supplies a marker for checkpoints saved before events
+// were recorded. Their exact position and origin are unavailable.
+func (cp Checkpoint) CompactionEvents() []CompactionEvent {
+	if len(cp.Events) > 0 {
+		return cp.Events
+	}
+	if cp.Count > 0 && cp.Summary != "" {
+		return []CompactionEvent{{At: cp.Count}}
+	}
+	return nil
+}
+
+// WithCompactionEvent preserves earlier markers as the checkpoint advances.
+func (cp Checkpoint) WithCompactionEvent(previous Checkpoint, at int, automatic bool) Checkpoint {
+	cp.Events = append([]CompactionEvent(nil), previous.CompactionEvents()...)
+	cp.Events = append(cp.Events, CompactionEvent{At: at, Automatic: automatic, Before: cp.Before, After: cp.After})
+	return cp
 }
 
 func (cp Checkpoint) Apply(history []llm.Message) []llm.Message {

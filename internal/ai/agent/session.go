@@ -21,23 +21,8 @@ type SessionProvider interface {
 func runSession(parent context.Context, cfg Config, provider SessionProvider, msgs []llm.Message, base int, specs []llm.ToolSpec, emit func(Event)) ([]llm.Message, error) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	req := llm.Request{
-		Model:           cfg.Model,
-		System:          cfg.System,
-		Messages:        append([]llm.Message(nil), msgs...),
-		Tools:           specs,
-		MaxTokens:       cfg.MaxTokens,
-		Temperature:     cfg.Temperature,
-		ReasoningEffort: cfg.ReasoningEffort,
-		SessionID:       cfg.SessionID,
-	}
-	if cfg.Mode != ModeAgent {
-		if cfg.NoTools {
-			req.System += noToolsAnswerNote
-		} else {
-			req.System += askNote
-		}
-	}
+	req := requestHeader(cfg, specs, false)
+	req.Messages = append([]llm.Message(nil), msgs...)
 	offered := make(map[string]bool)
 	for _, spec := range specs {
 		offered[spec.Name] = true

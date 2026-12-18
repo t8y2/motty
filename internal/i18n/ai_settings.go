@@ -212,6 +212,8 @@ type AISettingsMessages struct {
 	CompactLabels                                      string
 	UsageTabs, UsageDone, ContextReset, ContextMissing string
 	UsageCommand, UsageLabels, UsagePartial            string
+	UsageContextFmt, UsagePriceMissing                 string
+	UsageUnavailable, UsageHistoryEstimate             string
 	ContextTabs                                        string
 	ContextLabels, ContextInvalid                      string
 	ModelReasoningTitle                                string

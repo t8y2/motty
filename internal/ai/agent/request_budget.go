@@ -46,10 +46,12 @@ type requestView struct {
 	checkpoint contextmgr.Checkpoint
 	attempted  bool
 	live       liveSummary
+	rawCount   int
 }
 
 func (v *requestView) prepare(ctx context.Context, cfg Config, r llm.Request, base int, emergency bool) (llm.Request, contextmgr.Snapshot, error) {
 	raw := r.Messages
+	v.rawCount = len(raw)
 	r.Messages = v.live.apply(raw, base)
 	view, snap, err := v.project(ctx, cfg, r, base, emergency)
 	if !cfg.AutoCompact || !errors.Is(err, contextmgr.ErrFull) || ctx.Err() != nil {
@@ -91,7 +93,7 @@ func (v *requestView) prepare(ctx context.Context, cfg Config, r llm.Request, ba
 	if e != nil {
 		return next, after, e
 	}
-	if after.Total() >= snap.Total() {
+	if contextmgr.Estimate(next).Total() >= contextmgr.Estimate(view).Total() {
 		return view, snap, err
 	}
 	v.live = candidate
@@ -136,7 +138,7 @@ func (v *requestView) project(ctx context.Context, cfg Config, r llm.Request, ba
 	if emergency && cfg.AutoPrune {
 		normal, _, _ := cfg.Projection.Project(r, cfg.Limits, true, false)
 		reduced, s, e := cfg.Projection.Project(r, cfg.Limits, true, true)
-		if e == nil && s.Total() < contextmgr.Estimate(normal).Total() && (s.Budget == 0 || s.Used < s.Budget) {
+		if e == nil && contextmgr.Estimate(reduced).Total() < contextmgr.Estimate(normal).Total() && (s.Budget == 0 || s.Used < s.Budget) {
 			return reduced, s, nil
 		}
 	}
@@ -172,14 +174,29 @@ func (v *requestView) project(ctx context.Context, cfg Config, r llm.Request, ba
 		if err != nil {
 			return r, snap, err
 		}
-		if after.Total() >= snap.Total() || after.Budget > 0 && after.Used >= after.Budget {
+		beforeSize, afterSize := contextmgr.Estimate(r).Total(), contextmgr.Estimate(candidate).Total()
+		if afterSize >= beforeSize || after.Budget > 0 && after.Used >= after.Budget {
 			if !emergency && snap.Used < snap.Budget {
 				return r, snap, nil
 			}
 			return r, snap, contextmgr.ErrFull
 		}
-		cp.Before, cp.After = snap.Total(), after.Total()
+		cp.Anchor = contextmgr.RebaseAfterCompaction(cfg.Projection.Anchor, r, candidate, snap, after)
+		cp.Before, cp.After = snap.Used, after.Used
+		if cp.Anchor != nil {
+			cp.After = cp.Anchor.Total()
+			_, after, err = (contextmgr.Projection{Provider: cfg.Projection.Provider, Anchor: cp.Anchor}).Project(candidate, cfg.Limits, false, false)
+			if err != nil {
+				return r, snap, err
+			}
+			after.Next = cp.Anchor
+		}
 		cp.Released = v.checkpoint.Released + cp.Before - cp.After
+		at := v.rawCount
+		if at == 0 {
+			at = len(original)
+		}
+		cp = cp.WithCompactionEvent(v.checkpoint, at, true)
 		if cfg.OnCheckpoint != nil {
 			if err = cfg.OnCheckpoint(cp); err != nil {
 				return r, snap, err

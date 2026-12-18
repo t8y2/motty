@@ -321,7 +321,7 @@ func (state *State) declareAIComposerRow(body *aiBody) {
 			}
 		}
 		ui.Spacer()
-		if hasModel {
+		if hasModel && !ai.panel.history && (len(ai.items) > 0 || running) {
 			state.declareUsageRing()
 		}
 		state.declareAIAttachButton()
@@ -960,6 +960,7 @@ func (state *State) declareAIReasoningMenu(anchor ui.Box) {
 		for _, level := range levels {
 			if menu.Item(state.aiReasoningEffortLabel(level)).Chosen(current == level).Clicked() {
 				panel.reasoningEffort = level
+				state.updateAIMeter()
 			}
 		}
 	})

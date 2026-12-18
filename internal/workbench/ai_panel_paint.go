@@ -928,8 +928,7 @@ func (state *State) aiEmptyTexts() (title, hint string, examples [aiExamples]str
 	return m.EmptyTitle, m.EmptyHint, [aiExamples]string{m.Example1, m.Example2, m.Example3}
 }
 
-// The history list: a title above rows of aiHistoryRow, two pixels of which are the
-// gap between neighbours.
+// The history list has a title above rows for saved conversations.
 const (
 	aiHistoryHeader = float32(34)
 	aiHistoryRow    = float32(46)

@@ -90,6 +90,10 @@ func (s *State) requestAICompact() {
 			if len(a.history) != len(h) {
 				err = store.ErrStaleCheckpoint
 			}
+			if err == nil {
+				cp = st.measureCheckpoint(cp)
+				cp = cp.WithCompactionEvent(a.meter.cp, len(a.history), false)
+			}
 			if err == nil && persist {
 				err = db.CommitCheckpoint(id, rev, cp)
 			}
@@ -107,12 +111,72 @@ func (s *State) requestAICompact() {
 		})
 	}()
 }
+
+// measureCheckpoint uses the same request and projection as the context meter.
+// Keep a calibrated estimate until the provider measures the next request.
+func (s *State) measureCheckpoint(cp contextmgr.Checkpoint) contextmgr.Checkpoint {
+	a := &s.ai
+	req, limits, provider, ok := s.aiMeterRequest(a.meter.cp)
+	if !ok {
+		cp.Before, cp.After, cp.Anchor = 0, 0, nil
+		cp.Released = a.meter.cp.Released
+		return cp
+	}
+	projection := contextmgr.Projection{Provider: provider, Anchor: a.meter.snap.Next, RebaseHeader: true}
+	beforeReq, before, _ := projection.Project(req, limits, !a.noPrune, false)
+	req.Messages = cp.Apply(a.history)
+	afterReq, after, _ := projection.Project(req, limits, !a.noPrune, false)
+	cp.Anchor = contextmgr.RebaseAfterCompaction(projection.Anchor, beforeReq, afterReq, before, after)
+	cp.Before, cp.After = before.Used, after.Used
+	if cp.Anchor != nil {
+		cp.After = cp.Anchor.Total()
+	}
+	cp.Released = a.meter.cp.Released + max(0, cp.Before-cp.After)
+	return cp
+}
+
 func (s *State) showCheckpoint(cp contextmgr.Checkpoint, label string) {
 	a := &s.ai
 	a.meter.cp = cp
 	s.updateAIMeter()
-	a.appendItem(aiItem{kind: aiCompacted, text: label, compactHint: fmt.Sprintf("%s → %s tokens", groupDigits(cp.Before), groupDigits(cp.After))})
+	a.appendItem(aiItem{kind: aiCompacted, text: label, compactHint: compactionHint(cp.Before, cp.After)})
 	s.aiMessagesToEnd()
+}
+
+func compactionHint(before, after int) string {
+	if before <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("≈ %s → %s tokens", groupDigits(before), groupDigits(after))
+}
+
+// Restore markers at their original message boundaries. They remain UI-only
+// and never become messages sent to the model.
+func (s *State) restoreCompactionMarkers(boundaries []int) {
+	a := &s.ai
+	events := a.meter.cp.CompactionEvents()
+	if len(events) == 0 || len(boundaries) == 0 {
+		return
+	}
+	byPosition := make(map[int][]contextmgr.CompactionEvent)
+	for _, event := range events {
+		at := min(max(event.At, 0), len(boundaries)-1)
+		byPosition[at] = append(byPosition[at], event)
+	}
+	items := make([]aiItem, 0, len(a.items)+len(events))
+	for position, start := range boundaries {
+		for _, event := range byPosition[position] {
+			label := s.compactText(6)
+			if event.Automatic {
+				label = s.messages.AISettings.AutoCompacted
+			}
+			items = append(items, aiItem{kind: aiCompacted, text: label, compactHint: compactionHint(event.Before, event.After)})
+		}
+		if position+1 < len(boundaries) {
+			items = append(items, a.items[start:boundaries[position+1]]...)
+		}
+	}
+	a.replaceItems(items)
 }
 
 // configureCompaction captures only the durable history. Agent tool messages

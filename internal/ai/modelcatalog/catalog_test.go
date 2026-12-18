@@ -83,3 +83,26 @@ func TestCatalogUnavailableAllowsManualLimits(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestStaleCatalogCanBeUsedBeforeNetworkRefresh(t *testing.T) {
+	c := New(t.TempDir())
+	if err := os.WriteFile(c.path, []byte(`{"lab":{"models":{"m":{"cost":{"input":0.3,"output":1.2}}}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(c.path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	c.url = "invalid"
+	d, err := c.LoadCached()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, ok := d.ModelPrices("m")
+	if !ok || p.Input == nil || *p.Input != "0.3" {
+		t.Fatalf("cached price: %+v", p)
+	}
+	if refreshed, err := c.Refresh(context.Background()); err == nil || len(refreshed) == 0 {
+		t.Fatal("failed refresh lost cached data")
+	}
+}

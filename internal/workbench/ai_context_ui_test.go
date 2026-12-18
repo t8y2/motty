@@ -1,8 +1,11 @@
 package workbench
 
 import (
+	"encoding/json"
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/ai/llm"
 	"motty/internal/ai/store"
+	"motty/internal/ai/usage"
 	"strings"
 	"testing"
 )
@@ -17,8 +20,13 @@ func TestAIContextControls(t *testing.T) {
 	s.ai.open = true
 	s.ai.input.Insert("/")
 	canvas, labels := paintAt(s, panelWide)
+	if _, ok := canvas.HitBounds(hitAIUsage); ok {
+		t.Fatal("empty welcome page shows a usage ring")
+	}
+	s.ai.items = []aiItem{{kind: aiUser, text: "hello"}}
+	canvas, _ = paintAt(s, panelWide)
 	if _, ok := canvas.HitBounds(hitAIUsage); !ok {
-		t.Fatal("missing usage ring")
+		t.Fatal("active conversation is missing its usage ring")
 	}
 	if !hasText(labels, "/compact") || !hasText(labels, "/usage") {
 		t.Fatalf("menu missing %q", labels)
@@ -64,5 +72,43 @@ func TestAIContextControls(t *testing.T) {
 	}
 	if _, ok := canvas.HitBounds(hitAIModelLimit.At(0)); !ok {
 		t.Fatal("missing context field")
+	}
+}
+
+func TestUsageHintUsesCompactTokenCounts(t *testing.T) {
+	s, _ := panelState(t, nil)
+	withModel(t, s)
+	s.ai.meter.snap.Used = 105872
+	s.ai.meter.snap.Window = 258000
+	hint := s.usageHint()
+	if !strings.Contains(hint, "106k") || !strings.Contains(hint, "258k") {
+		t.Fatalf("usage hint is not compact: %q", hint)
+	}
+	if strings.Contains(hint, "105,872") || strings.Contains(hint, "258,000") {
+		t.Fatalf("usage hint contains raw token counts: %q", hint)
+	}
+}
+
+func TestCostUsesModelNameInsteadOfConnection(t *testing.T) {
+	s, _ := panelState(t, nil)
+	withModel(t, s)
+	provider := s.ai.providers[0]
+	provider.BaseURL = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+	s.ai.providers[0] = provider
+	if err := json.Unmarshal([]byte(`{"deepseek":{"models":{"deepseek-flash":{"canonical_model_id":"deepseek/deepseek-v4.1-flash-1017","cost":{"input":0.15,"output":0.60,"cache_read":0.003}}}},"alibaba-token-plan-cn":{"models":{"deepseek-v4.1-flash-1017":{"canonical_model_id":"deepseek/deepseek-v4.1-flash-1017","cost":{"input":0,"output":0}}}}}`), &s.ai.catalog.data); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := s.modelLimits(provider, "deepseek-v4.1-flash-1017")
+	if err != nil || !info.Cost.FromCatalog || info.Cost.Input == nil || info.Cost.Output == nil {
+		t.Fatalf("model prices not resolved: %+v, error %v", info.Cost, err)
+	}
+	newRecord := usage.New("p", "deepseek-v4.1-flash-1017", "chat", llm.Usage{InputTokens: 1000000, OutputTokens: 1000000}, info.Cost)
+	if !newRecord.Complete || s.costText([]usage.Record{newRecord}) != "≈ $0.7500" {
+		t.Fatalf("catalog price was not applied: %+v, %q", newRecord, s.costText([]usage.Record{newRecord}))
+	}
+	oldRecord := usage.Record{Provider: "p", Model: "deepseek-v4.1-flash-1017", Tokens: llm.Usage{InputTokens: 1000000, OutputTokens: 1000000}, Complete: true}
+	if got := s.costText([]usage.Record{oldRecord}); got != "≈ $0.7500" {
+		t.Fatalf("legacy usage did not use current catalog price: %q", got)
 	}
 }

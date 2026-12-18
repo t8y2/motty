@@ -48,6 +48,33 @@ func TestManualSingleCompletedRound(t *testing.T) {
 	}
 }
 
+func TestAutomaticCompactionKeepsMeasuredBaseline(t *testing.T) {
+	history := []llm.Message{
+		{Role: llm.RoleUser, Text: strings.Repeat("old ", 5000)},
+		{Role: llm.RoleAssistant, Text: "one"},
+		{Role: llm.RoleUser, Text: "second"},
+		{Role: llm.RoleAssistant, Text: "two"},
+		{Role: llm.RoleUser, Text: "third"},
+		{Role: llm.RoleAssistant, Text: "three"},
+	}
+	limits := modelcatalog.Limits{Context: 128000, Output: 1024}
+	r := llm.Request{Model: "m", System: "system", Messages: history[:len(history)-1], MaxTokens: 1024}
+	initial, _ := contextmgr.Measure(r, limits)
+	anchor := contextmgr.NewAnchor("p", r, history[len(history)-1], llm.Usage{InputTokens: 20000, OutputTokens: 50}, initial)
+	r.Messages = append(history, llm.Message{Role: llm.RoleUser, Text: "next"})
+	cfg := Config{Provider: summaryProvider{t: t}, Model: "m", Limits: limits, MaxTokens: 1024, AutoCompact: true,
+		Projection: contextmgr.Projection{Provider: "p", Anchor: anchor}}
+	var committed contextmgr.Checkpoint
+	cfg.OnCheckpoint = func(cp contextmgr.Checkpoint) error { committed = cp; return nil }
+	var view requestView
+	_, snap, err := view.project(t.Context(), cfg, r, len(history), true)
+	before := 20050 + contextmgr.MessageTokens(r.Messages[len(history)])
+	if err != nil || committed.Anchor == nil || committed.Before != before || committed.After != snap.Used || snap.Used >= before || snap.Next == nil ||
+		len(committed.Events) != 1 || !committed.Events[0].Automatic || committed.Events[0].At != len(r.Messages) {
+		t.Fatalf("before %d, checkpoint %+v, snapshot %+v, error %v", before, committed, snap, err)
+	}
+}
+
 func TestLiveHandoffKeepsInstructionsAndDoesNotCommit(t *testing.T) {
 	cfg := Config{Provider: summaryProvider{t: t}, AutoCompact: true, AutoPrune: true, Limits: modelcatalog.Limits{Context: 4096}, MaxTokens: 512}
 	cfg.BeforeCompact = func(int) error { t.Fatal("live messages cannot enter durable checkpoint"); return nil }

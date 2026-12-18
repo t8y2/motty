@@ -14,7 +14,8 @@ type Overrides struct {
 func Provider(base, id string) string {
 	u, _ := url.Parse(base)
 	if u != nil {
-		switch strings.ToLower(u.Hostname()) {
+		host := strings.ToLower(u.Hostname())
+		switch host {
 		case "api.openai.com":
 			return "openai"
 		case "api.anthropic.com":
@@ -31,10 +32,25 @@ func Provider(base, id string) string {
 	return ""
 }
 func Resolve(c Catalog, provider, name string, v Overrides) Model {
+	requestedName := name
+	useExactIDFallback := v.Mapping == ""
 	if v.Mapping != "" {
 		provider, name, _ = strings.Cut(v.Mapping, "/")
 	}
 	m := c[provider].Models[name]
+	if useExactIDFallback {
+		if limits, ok := c.exactModelLimits(name); ok {
+			if m.Limit.Context == 0 {
+				m.Limit.Context = limits.Context
+			}
+			if m.Limit.Input == 0 {
+				m.Limit.Input = limits.Input
+			}
+			if m.Limit.Output == 0 {
+				m.Limit.Output = limits.Output
+			}
+		}
+	}
 	if v.Limit.Context > 0 {
 		m.Limit.Context = v.Limit.Context
 	}
@@ -52,6 +68,8 @@ func Resolve(c Catalog, provider, name string, v Overrides) Model {
 			m.Limit.Output = min(m.Limit.Output, m.Limit.Context)
 		}
 	}
+	// Prices describe the entered model, independently of the connection URL.
+	m.Cost, _ = c.ModelPrices(requestedName)
 	m.Cost.FromCatalog = m.Cost.Input != nil || m.Cost.Output != nil
 	m.Cost.Manual = v.Cost.Input != nil || v.Cost.Output != nil || v.Cost.Read != nil || v.Cost.Write != nil
 	m.Cost = withPrices(m.Cost, v.Cost)
@@ -68,8 +86,29 @@ func Resolve(c Catalog, provider, name string, v Overrides) Model {
 	return m
 }
 
-// Provider requires an unambiguous API endpoint. A custom gateway must opt in
-// to another provider's limits and rates via an explicit mapping.
+// exactModelLimits returns limits only when an exact model ID identifies one
+// unambiguous limit set across the catalog.
+func (c Catalog) exactModelLimits(id string) (Limits, bool) {
+	var limits Limits
+	found := false
+	for _, provider := range c {
+		model, ok := provider.Models[id]
+		if !ok {
+			continue
+		}
+		if !found {
+			limits, found = model.Limit, true
+			continue
+		}
+		if limits != model.Limit {
+			return Limits{}, false
+		}
+	}
+	return limits, found && (limits.Context > 0 || limits.Input > 0 || limits.Output > 0)
+}
+
+// Provider identifies the endpoint for limit resolution. Prices are resolved
+// separately from the entered model name.
 func (c Catalog) Provider(base, id string) string {
 	if name := Provider(base, id); name != "" {
 		return name

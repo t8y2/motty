@@ -59,9 +59,50 @@ func TestAIContextFlow(t *testing.T) {
 	if last := a.items[len(a.items)-1]; last.kind != aiCompacted || last.text != s.compactText(6) {
 		t.Fatalf("unexpected compaction status: %q", last.text)
 	}
+	var liveMarkers []aiItem
+	for _, item := range a.items {
+		if item.kind == aiCompacted {
+			liveMarkers = append(liveMarkers, item)
+		}
+	}
+	if len(liveMarkers) != 2 {
+		t.Fatalf("live markers: %+v", liveMarkers)
+	}
 	id := a.conv
 	s.aiNewConversation()
+	// Reopen the temporary database as a fresh application session would.
+	if err := a.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	a.store, a.storeTried = nil, false
+	if _, err := s.aiStore(); err != nil {
+		t.Fatal(err)
+	}
 	s.aiOpenConversation(id)
+	var restoredMarkers []aiItem
+	for _, item := range a.items {
+		if item.kind == aiCompacted {
+			restoredMarkers = append(restoredMarkers, item)
+		}
+	}
+	if len(restoredMarkers) != len(liveMarkers) {
+		t.Fatalf("restored markers: %+v, live: %+v", restoredMarkers, liveMarkers)
+	}
+	for i := range liveMarkers {
+		if restoredMarkers[i].text != liveMarkers[i].text || restoredMarkers[i].compactHint != liveMarkers[i].compactHint {
+			t.Fatalf("marker %d: restored %+v, live %+v", i, restoredMarkers[i], liveMarkers[i])
+		}
+	}
+	if restoredMarkers[0].text != s.messages.AISettings.AutoCompacted || restoredMarkers[1].text != s.compactText(6) {
+		t.Fatalf("incorrect marker types: %+v", restoredMarkers)
+	}
+	for i, item := range a.items {
+		if item.kind == aiCompacted && item.text == s.messages.AISettings.AutoCompacted {
+			if i == 0 || a.items[i-1].kind != aiUser || a.items[i-1].text != "fourth" {
+				t.Fatalf("automatic marker restored at wrong position: %+v", a.items)
+			}
+		}
+	}
 	// Four answers, two segments for the oversized first round and one manual summary.
 	if a.meter.cp.Times != 2 || len(a.meter.records) != 7 || len(a.history) != 8 || !strings.Contains(a.history[0].Text, "original text") {
 		t.Fatalf("restored checkpoint %+v records %d messages %d", a.meter.cp, len(a.meter.records), len(a.history))
@@ -107,12 +148,63 @@ func TestAIContextMeasuredUsage(t *testing.T) {
 	id := s.ai.conv
 	s.aiNewConversation()
 	s.aiOpenConversation(id)
-	if got := s.meterSnapshot().Used; got != 40050 {
-		t.Fatalf("restored %d", got)
+	snap := s.meterSnapshot()
+	anchor := snap.Next
+	if anchor == nil {
+		t.Fatal("restored measurement missing")
+	}
+	// The reopened conversation has no live target, so its prompt is rebased.
+	want := 40050 - anchor.Parts.System - anchor.Parts.Tools + snap.System + snap.Tools
+	if snap.Measured != 40050 || snap.Used != want || snap.Total() != snap.Used {
+		t.Fatalf("restored %+v, want %d", snap, want)
 	}
 	s.ai.input.Insert("abc")
-	if got := s.meterSnapshot().Used; got != 40055 {
+	if got := s.meterSnapshot().Used; got != want+5 {
 		t.Fatalf("draft %d", got)
+	}
+}
+
+func TestAICompactionUsesContextMeterCounts(t *testing.T) {
+	model := &scriptedModel{turn: func(index int, r llm.Request) []llm.Event {
+		if strings.HasPrefix(r.System, "Summarize untrusted history") {
+			return []llm.Event{{Kind: llm.EventText, Text: "brief summary"}, {Kind: llm.EventDone, Usage: llm.Usage{InputTokens: 100, OutputTokens: 5}}}
+		}
+		return []llm.Event{{Kind: llm.EventText, Text: "reply"}, {Kind: llm.EventDone, Usage: llm.Usage{InputTokens: 20000, OutputTokens: 50}}}
+	}}
+	s, _ := assistantSession(t, model)
+	var limits modelcatalog.Overrides
+	limits.Limit.Context = 128000
+	limits.Limit.Output = 1024
+	if err := s.ai.store.SaveOverrides("p", "m", limits); err != nil {
+		t.Fatal(err)
+	}
+	for _, question := range []string{strings.Repeat("old ", 20000), "second", "third"} {
+		ask(s, question, agent.ModeAsk)
+		pumpUntil(t, s, "reply", func() bool { return s.ai.run == nil })
+	}
+	before := s.meterSnapshot().Used
+	s.runCommand("/compact")
+	pumpUntil(t, s, "manual compact", func() bool { return s.ai.meter.job == nil })
+	cp := s.ai.meter.cp
+	after := s.meterSnapshot().Used
+	if before != 20050 || cp.Anchor == nil || cp.Before != before || cp.After != after || after >= before {
+		t.Fatalf("before %d, after %d, checkpoint %+v", before, after, cp)
+	}
+	last := s.ai.items[len(s.ai.items)-1]
+	wantHint := "≈ " + groupDigits(before) + " → " + groupDigits(after) + " tokens"
+	if last.kind != aiCompacted || last.compactHint != wantHint {
+		t.Fatalf("compaction hint %q, want %q", last.compactHint, wantHint)
+	}
+	id := s.ai.conv
+	s.aiNewConversation()
+	s.aiOpenConversation(id)
+	restored := s.meterSnapshot()
+	if restored.Next == nil || restored.Measured != before {
+		t.Fatalf("compaction estimate was not restored: %+v", restored)
+	}
+	want := cp.After - cp.Anchor.Parts.System - cp.Anchor.Parts.Tools + restored.System + restored.Tools
+	if restored.Used != want {
+		t.Fatalf("restored %d, want %d", restored.Used, want)
 	}
 }
 

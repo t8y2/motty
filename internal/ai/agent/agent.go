@@ -30,6 +30,59 @@ const (
 	ModeAgent
 )
 
+// requestSpecs selects the same tools for the composer and the model request.
+func requestSpecs(cfg Config) ([]llm.ToolSpec, map[string]bool) {
+	var specs []llm.ToolSpec
+	offered := map[string]bool{}
+	add := func(t tools.Spec) {
+		specs = append(specs, llm.ToolSpec{Name: t.Name, Description: t.Description, Schema: t.Schema})
+		offered[t.Name] = true
+	}
+	if cfg.Mode == ModeAgent {
+		list := cfg.Tools
+		if list == nil {
+			list = tools.All()
+		}
+		for _, t := range list {
+			add(t)
+		}
+	} else if !cfg.NoTools {
+		add(tools.RequestAgentModeSpec())
+		for _, t := range cfg.Tools {
+			if t.Name == tools.NameNoteQuery {
+				add(t)
+			}
+		}
+	}
+	return specs, offered
+}
+
+func requestHeader(cfg Config, specs []llm.ToolSpec, final bool) llm.Request {
+	req := llm.Request{
+		Model: cfg.Model, System: cfg.System, MaxTokens: cfg.MaxTokens,
+		Temperature: cfg.Temperature, ReasoningEffort: cfg.ReasoningEffort,
+		SessionID: cfg.SessionID,
+	}
+	switch {
+	case final:
+		req.System += summariseNote
+	case cfg.Mode != ModeAgent && cfg.NoTools:
+		req.System += noToolsAnswerNote
+	case cfg.Mode != ModeAgent:
+		req.System += askNote
+		req.Tools = specs
+	default:
+		req.Tools = specs
+	}
+	return req
+}
+
+// PreviewRequest returns the first request's prompt and tool definitions.
+func PreviewRequest(cfg Config) llm.Request {
+	specs, _ := requestSpecs(cfg)
+	return requestHeader(cfg, specs, false)
+}
+
 // EventKind classifies an Event.
 type EventKind uint8
 
@@ -250,34 +303,7 @@ func Run(ctx context.Context, cfg Config, history []llm.Message, userText string
 	if cfg.MaxHistoryBytes <= 0 {
 		cfg.MaxHistoryBytes = defaultMaxHistory
 	}
-	var specs []llm.ToolSpec
-	offered := map[string]bool{}
-	switch cfg.Mode {
-	case ModeAgent:
-		list := cfg.Tools
-		if list == nil {
-			list = tools.All()
-		}
-		for _, t := range list {
-			specs = append(specs, llm.ToolSpec{Name: t.Name, Description: t.Description, Schema: t.Schema})
-			offered[t.Name] = true
-		}
-	default:
-		// Ask mode allows only explicitly configured note queries plus escalation.
-		// After a decline it gets no tools, preventing repeated escalation.
-		if !cfg.NoTools {
-			t := tools.RequestAgentModeSpec()
-			specs = append(specs, llm.ToolSpec{Name: t.Name, Description: t.Description, Schema: t.Schema})
-			offered[t.Name] = true
-			for _, t := range cfg.Tools {
-				if t.Name != tools.NameNoteQuery {
-					continue
-				}
-				specs = append(specs, llm.ToolSpec{Name: t.Name, Description: t.Description, Schema: t.Schema})
-				offered[t.Name] = true
-			}
-		}
-	}
+	specs, offered := requestSpecs(cfg)
 
 	views := requestView{checkpoint: cfg.Checkpoint}
 	if _, native := cfg.Provider.(SessionProvider); native && cfg.Limits.Context == 0 {
@@ -316,26 +342,8 @@ func Run(ctx context.Context, cfg Config, history []llm.Message, userText string
 
 	for turn := 1; ; turn++ {
 		final := toolSteps >= cfg.MaxSteps
-		req := llm.Request{
-			Model:           cfg.Model,
-			System:          cfg.System,
-			Messages:        msgs,
-			MaxTokens:       cfg.MaxTokens,
-			Temperature:     cfg.Temperature,
-			ReasoningEffort: cfg.ReasoningEffort,
-			SessionID:       cfg.SessionID,
-		}
-		switch {
-		case final:
-			req.System += summariseNote
-		case cfg.Mode != ModeAgent && cfg.NoTools:
-			req.System += noToolsAnswerNote
-		case cfg.Mode != ModeAgent:
-			req.System += askNote
-			req.Tools = specs
-		default:
-			req.Tools = specs
-		}
+		req := requestHeader(cfg, specs, final)
+		req.Messages = msgs
 		var text, stop string
 		var calls []llm.ToolCall
 		var thinking []llm.ThinkingBlock
@@ -349,6 +357,9 @@ func Run(ctx context.Context, cfg Config, history []llm.Message, userText string
 				}
 				err = prepErr
 				break
+			}
+			if snap.Next != nil {
+				cfg.Projection.Anchor = snap.Next
 			}
 			view.MaxTokens = snap.OutputLimit(view.MaxTokens)
 			visible := false

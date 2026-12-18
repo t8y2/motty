@@ -78,9 +78,9 @@ func (e *LimitError) Error() string {
 // Is makes errors.Is(err, ErrTooLarge) true.
 func (e *LimitError) Is(target error) bool { return target == ErrTooLarge }
 
-// Keep the shared SQLite user_version at the upstream epoch. The feature-only
-// tables below are additive and older Motty builds safely ignore them.
-const schemaVersion = 14
+// Keep the shared SQLite user_version at the upstream epoch. Feature tables
+// are additive and do not consume upstream migration numbers.
+const schemaVersion = 15
 
 // legacyFeatureSchemaVersion is the last schema version written by the first
 // merged build, before feature-only data was moved out of user_version.
@@ -174,6 +174,16 @@ var migrations = [...]string{
 	`ALTER TABLE providers ADD COLUMN models_refreshed_at INTEGER NOT NULL DEFAULT 0;`,
 	// version 14: a connection edit invalidates even a nonempty cached catalog.
 	`ALTER TABLE providers ADD COLUMN models_invalidated INTEGER NOT NULL DEFAULT 0;`,
+	// version 15: preserve provider-side sessions when a conversation is renamed.
+	`CREATE TABLE IF NOT EXISTS conversation_sessions (
+		conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+		provider_id TEXT NOT NULL,
+		provider_kind TEXT NOT NULL,
+		session_id TEXT NOT NULL,
+		created INTEGER NOT NULL,
+		PRIMARY KEY (conversation_id, session_id)
+	);
+	CREATE INDEX IF NOT EXISTS conversation_sessions_conversation ON conversation_sessions(conversation_id, created);`,
 }
 
 const sqliteMagic = "SQLite format 3\x00"
@@ -261,29 +271,29 @@ func (s *Store) init() error {
 	if err := s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&ver); err != nil {
 		return ErrCorrupt
 	}
-	if ver > schemaVersion {
+	if ver >= schemaVersion {
 		if ver > legacyFeatureSchemaVersion {
 			return ErrTooNew
 		}
-		known, err := s.hasLegacyFeatureSchema(ctx, ver)
-		if err != nil {
-			return fmt.Errorf("ai store: inspect legacy schema: %w", err)
+		var sessions int
+		if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='conversation_sessions'`).Scan(&sessions); err != nil {
+			return ErrCorrupt
 		}
-		if !known {
-			return ErrTooNew
+		if ver > schemaVersion || sessions == 0 {
+			known, err := s.hasLegacyFeatureSchema(ctx, ver)
+			if err != nil {
+				return fmt.Errorf("ai store: inspect legacy schema: %w", err)
+			}
+			if !known {
+				if ver > schemaVersion {
+					return ErrTooNew
+				}
+				return ErrCorrupt
+			}
+			// Only reinterpret the old feature version in memory. Migration 15
+			// creates the upstream table and updates the marker in one transaction.
+			ver = schemaVersion - 1
 		}
-		tx, err := s.db.BeginTx(ctx, nil)
-		if err != nil {
-			return fmt.Errorf("ai store: normalize legacy schema: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
-			tx.Rollback()
-			return fmt.Errorf("ai store: normalize legacy schema: %w", err)
-		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("ai store: normalize legacy schema: %w", err)
-		}
-		ver = schemaVersion
 	}
 	for v := ver; v < schemaVersion; v++ {
 		tx, err := s.db.BeginTx(ctx, nil)
@@ -293,6 +303,12 @@ func (s *Store) init() error {
 		if _, err := tx.ExecContext(ctx, migrations[v]); err != nil {
 			tx.Rollback()
 			return fmt.Errorf("ai store: migrate to v%d: %w", v+1, err)
+		}
+		if v == 14 {
+			if err := validateConversationSessions(ctx, tx); err != nil {
+				tx.Rollback()
+				return fmt.Errorf("ai store: migrate to v15: %w", err)
+			}
 		}
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", v+1)); err != nil {
 			tx.Rollback()
@@ -321,9 +337,16 @@ func (s *Store) init() error {
 }
 
 // hasLegacyFeatureSchema recognizes the version sequence written by the first
-// merged feature build. It is safe to lower only that marker because its extra
-// tables and columns are additive to the upstream schema.
+// merged feature build. A database with upstream session storage must never be
+// interpreted as that legacy schema.
 func (s *Store) hasLegacyFeatureSchema(ctx context.Context, version int) (bool, error) {
+	var sessions int
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='conversation_sessions'`).Scan(&sessions); err != nil {
+		return false, err
+	}
+	if sessions != 0 {
+		return false, nil
+	}
 	required := []string{"model_overrides"}
 	if version >= 16 {
 		required = append(required, "usage_records")
@@ -343,6 +366,51 @@ func (s *Store) hasLegacyFeatureSchema(ctx context.Context, version int) (bool, 
 	return true, nil
 }
 
+// Validate the upstream table before marking a migration complete. Some older
+// builds left the table in place while lowering user_version.
+func validateConversationSessions(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `SELECT name, upper(type), "notnull", pk FROM pragma_table_info('conversation_sessions') ORDER BY cid`)
+	if err != nil {
+		return err
+	}
+	var columns []string
+	for rows.Next() {
+		var name, kind string
+		var required, key int
+		if err := rows.Scan(&name, &kind, &required, &key); err != nil {
+			rows.Close()
+			return err
+		}
+		columns = append(columns, fmt.Sprintf("%s:%s:%d:%d", name, kind, required, key))
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	want := []string{"conversation_id:INTEGER:1:1", "provider_id:TEXT:1:0", "provider_kind:TEXT:1:0", "session_id:TEXT:1:2", "created:INTEGER:1:0"}
+	if !slices.Equal(columns, want) {
+		return fmt.Errorf("%w: unexpected conversation_sessions columns", ErrCorrupt)
+	}
+	var index, foreignKey int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM pragma_index_list('conversation_sessions') WHERE name='conversation_sessions_conversation'`).Scan(&index); err != nil {
+		return err
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM pragma_foreign_key_list('conversation_sessions') WHERE "table"='conversations' AND "from"='conversation_id' AND "to"='id' AND on_delete='CASCADE'`).Scan(&foreignKey); err != nil {
+		return err
+	}
+	var indexColumns string
+	if err := tx.QueryRowContext(ctx, `SELECT coalesce(group_concat(name, ','), '') FROM (SELECT name FROM pragma_index_info('conversation_sessions_conversation') ORDER BY seqno)`).Scan(&indexColumns); err != nil {
+		return err
+	}
+	if index != 1 || foreignKey != 1 || indexColumns != "conversation_id,created" {
+		return fmt.Errorf("%w: unexpected conversation_sessions index or foreign key", ErrCorrupt)
+	}
+	return nil
+}
+
 // reconcileModelCatalogColumns repairs databases whose user_version came from
 // a branch with a different migration history. Both branches used the same
 // SQLite version numbers for different changes, so the number alone cannot
@@ -353,6 +421,9 @@ func (s *Store) reconcileModelCatalogColumns(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := validateConversationSessions(ctx, tx); err != nil {
+		return err
+	}
 	for _, statement := range []string{
 		`CREATE TABLE IF NOT EXISTS model_overrides (provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE CASCADE, model_name TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(provider_id,model_name));`,
 		`CREATE TABLE IF NOT EXISTS usage_records(request_id TEXT PRIMARY KEY, conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, data TEXT NOT NULL);`,

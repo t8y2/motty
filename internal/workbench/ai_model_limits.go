@@ -52,7 +52,13 @@ func (s *State) refreshAICatalog() {
 	c.last = time.Now()
 	invalidate := s.options.Invalidate
 	go func() {
-		// Refresh returns the last usable catalog even when the download fails.
+		// Publish the local catalog before a potentially slow network request.
+		if d, err := cache.LoadCached(); err == nil && d != nil {
+			s.aiPostWithInvalidator(func(st *State) {
+				st.ai.catalog.data = d
+				st.updateAIMeter()
+			}, invalidate)
+		}
 		d, _ := cache.Refresh(context.Background())
 		s.aiPostWithInvalidator(func(st *State) {
 			c := &st.ai.catalog

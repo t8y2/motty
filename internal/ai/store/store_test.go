@@ -118,6 +118,97 @@ func TestLegacyMergedSchemaNormalizesForUpstreamCompatibility(t *testing.T) {
 	}
 }
 
+func TestUpstreamSessionsNeverDowngradeTheVersion(t *testing.T) {
+	for _, version := range []int{14, 15, 16, 17} {
+		t.Run(fmt.Sprint(version), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "ai.db")
+			s, err := Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.db.Exec(`INSERT INTO conversations(id,title,session_label,created,updated) VALUES(1,'test','',1,1);
+				INSERT INTO conversation_sessions VALUES(1,'provider','openai','session',1);`); err != nil {
+				s.Close()
+				t.Fatal(err)
+			}
+			s.Close()
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(fmt.Sprintf(`PRAGMA user_version=%d`, version)); err != nil {
+				db.Close()
+				t.Fatal(err)
+			}
+			db.Close()
+
+			s, err = Open(path)
+			if version > schemaVersion {
+				if !errors.Is(err, ErrTooNew) {
+					if s != nil {
+						s.Close()
+					}
+					t.Fatalf("open error = %v, want ErrTooNew", err)
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				s.Close()
+			}
+			db, err = sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			var actual, sessions int
+			if err := db.QueryRow(`PRAGMA user_version`).Scan(&actual); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.QueryRow(`SELECT count(*) FROM conversation_sessions`).Scan(&sessions); err != nil {
+				t.Fatal(err)
+			}
+			want := version
+			if version < schemaVersion {
+				want = schemaVersion
+			}
+			if actual != want || sessions != 1 {
+				t.Fatalf("version=%d sessions=%d, want %d and 1", actual, sessions, want)
+			}
+		})
+	}
+}
+
+func TestMigrationRejectsIncompatibleSessionTable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ai.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(strings.Join(migrations[:14], "\n") + `
+		CREATE TABLE conversation_sessions(conversation_id INTEGER, created INTEGER);
+		PRAGMA user_version=14;`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+	if s, err := Open(path); !errors.Is(err, ErrCorrupt) {
+		if s != nil {
+			s.Close()
+		}
+		t.Fatalf("open error = %v, want ErrCorrupt", err)
+	}
+	db, err = sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var version int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 14 {
+		t.Fatalf("version = %d, error %v", version, err)
+	}
+}
+
 func TestInvalidatedCatalogPersistsUntilSuccessfulRefresh(t *testing.T) {
 	s, path := openTemp(t)
 	provider := Provider{ID: "p", Name: "Provider", Kind: KindOpenAI, Enabled: true}

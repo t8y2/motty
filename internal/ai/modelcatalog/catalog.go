@@ -24,8 +24,10 @@ type Prices struct {
 	Long                *Prices      `json:"context_over_200k,omitempty"`
 }
 type Model struct {
-	Limit Limits
-	Cost  Prices
+	Name             string `json:"name,omitempty"`
+	CanonicalModelID string `json:"canonical_model_id,omitempty"`
+	Limit            Limits
+	Cost             Prices
 }
 type Catalog map[string]struct {
 	API    string
@@ -60,16 +62,42 @@ func decode(b []byte) (Catalog, error) {
 	return c, nil
 }
 
+// LoadCached makes the last saved catalog available without waiting for a
+// network refresh, even when the cache is older than the refresh interval.
+func (c *Cache) LoadCached() (Catalog, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.loadCached()
+}
+
+func (c *Cache) loadCached() (Catalog, error) {
+	if c.data != nil {
+		return c.data, nil
+	}
+	st, err := os.Stat(c.path)
+	if err != nil {
+		return nil, err
+	}
+	if st.Size() > 32<<20 {
+		return nil, errors.New("catalog too large")
+	}
+	b, err := os.ReadFile(c.path)
+	if err != nil {
+		return nil, err
+	}
+	d, err := decode(b)
+	if err != nil {
+		return nil, err
+	}
+	c.data, c.updated = d, st.ModTime()
+	return d, nil
+}
+
 func (c *Cache) Refresh(ctx context.Context) (Catalog, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.data == nil {
-		if st, e := os.Stat(c.path); e == nil && st.Size() <= 32<<20 {
-			if b, e := os.ReadFile(c.path); e == nil {
-				c.data, _ = decode(b)
-				c.updated = st.ModTime()
-			}
-		}
+		_, _ = c.loadCached()
 	}
 	if c.data != nil && time.Since(c.updated) < 24*time.Hour {
 		return c.data, nil
