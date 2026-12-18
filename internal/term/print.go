@@ -4,6 +4,7 @@ package term
 // the hot path for ordinary output and does the same as print without the
 // per-character width and charset work.
 func (t *Terminal) printASCII(run []byte) {
+	t.scrollbackErased = false
 	if !t.pend && len(run) > 0 {
 		t.notePromptWrite()
 	}
@@ -98,6 +99,7 @@ func (t *Terminal) fillASCII(l *line, run []byte) bool {
 // one width class is written in one pass; anything else goes to print, which
 // handles width, wrapping, marks and the character set.
 func (t *Terminal) printRunes(runes []rune) {
+	t.scrollbackErased = false
 	t.clearStalePrompt()
 	t.noteEditedWrite()
 	for len(runes) > 0 {
@@ -210,6 +212,7 @@ func (t *Terminal) advance(l *line, to int, last rune) {
 // print writes one character at the cursor, handling width, wrapping,
 // combining marks and the active character set.
 func (t *Terminal) print(r rune) {
+	t.scrollbackErased = false
 	t.clearStalePrompt()
 	if t.charsets[t.gl] == charsetGraphics {
 		r = graphicsRune(r)

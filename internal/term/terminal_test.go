@@ -165,6 +165,64 @@ func TestEraseDisplayKeepsTheClearedScreenInScrollback(t *testing.T) {
 	}
 }
 
+// Some clears erase the scrollback first and the display second: macOS's
+// clear(1) writes CSI 3 J before CSI H CSI 2 J, and the older ncurses clear
+// programs did the same. The rows the display erase wipes are the ones the
+// scrollback erase just dropped, so they must not be kept in the history: the
+// screen and the scrollback both end up empty.
+func TestScrollbackEraseBeforeDisplayEraseLeavesNothingToScroll(t *testing.T) {
+	term := New(10, 4, 100)
+	feed(term, "one\r\ntwo\r\n\r\n$ ")
+	feed(term, "\x1b[3J\x1b[H\x1b[2J")
+	expectText(t, term, "")
+	if got := term.Scrollback(); got != 0 {
+		t.Fatalf("scrollback = %d after a scrollback erase, want 0", got)
+	}
+	if term.Scroll(1) {
+		t.Fatal("the cleared screen is still reachable with the wheel")
+	}
+}
+
+// The scrollback erase only covers the display erase that belongs to the same
+// clear. Output in between starts a new history, so a program that clears after
+// it still gets the screen it wipes kept in the scrollback.
+func TestScrollbackEraseDoesNotSuppressALaterProgramClear(t *testing.T) {
+	term := New(10, 4, 100)
+	feed(term, "one\r\ntwo\r\n")
+	feed(term, "\x1b[3J")
+	feed(term, "$ \x1b[H\x1b[2J")
+	if got := term.Scrollback(); got != 3 {
+		t.Fatalf("scrollback = %d, want the three cleared rows", got)
+	}
+}
+
+// A scrollback erase pairs with the display erase of one clear only. A terminal
+// reset in between ends the pairing, so a program's later display erase keeps
+// the screen it wipes in the scrollback again.
+func TestClearScreenEndsTheScrollbackErasePairing(t *testing.T) {
+	term := New(10, 4, 100)
+	feed(term, "one")
+	feed(term, "\x1b[3J")
+	if !term.ClearScreen() {
+		t.Fatal("ClearScreen refused the main screen")
+	}
+	feed(term, "\x1b[H\x1b[2J")
+	if got := term.Scrollback(); got != 1 {
+		t.Fatalf("scrollback = %d after a clear and a program's display erase, want the wiped row", got)
+	}
+}
+
+func TestSoftResetEndsTheScrollbackErasePairing(t *testing.T) {
+	term := New(10, 4, 100)
+	feed(term, "one")
+	feed(term, "\x1b[3J")
+	feed(term, "\x1b[!p")
+	feed(term, "\x1b[H\x1b[2J")
+	if got := term.Scrollback(); got != 1 {
+		t.Fatalf("scrollback = %d after a soft reset and a program's display erase, want the wiped row", got)
+	}
+}
+
 func TestEraseDisplayDoesNotKeepTheBlankRowsBelowTheContent(t *testing.T) {
 	term := New(10, 6, 100)
 	feed(term, "one")
