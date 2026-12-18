@@ -28,7 +28,7 @@ func (state *State) openMoveHostGroupMenu() {
 	}
 	values := make([]string, 0, len(state.hostGroups))
 	for _, group := range state.hostGroups {
-		if group.Name != "" {
+		if !hostGroupIsBucket(group.Name) {
 			values = append(values, group.Name)
 		}
 	}

@@ -1058,7 +1058,7 @@ func (state *State) emptiedHostGroups(ids []uint32) []string {
 	}
 	emptied := make([]string, 0, len(state.hostGroups))
 	for _, group := range state.hostGroups {
-		if group.Name == "" {
+		if hostGroupIsBucket(group.Name) {
 			continue
 		}
 		had, remaining := false, false

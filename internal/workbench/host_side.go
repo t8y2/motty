@@ -283,7 +283,7 @@ func (state *State) hostSideDeclareRow(i int) {
 		if row.Kind == hostSideRowGroup {
 			g := state.hostGroups[row.GroupIndex]
 			label := g.Label
-			if g.Name == "" {
+			if hostGroupIsBucket(g.Name) {
 				label = state.messages.HostGroupDefault
 			}
 			folder := lucideIcons[iconFolderSolid]
@@ -303,8 +303,10 @@ func (state *State) hostSideDeclareRow(i int) {
 // rebuildHostSideRows lists the rows the group tree shows: the all-hosts row,
 // then the group hierarchy the list is showing, groups only. The tree is the
 // page's navigator, so it never repeats the hosts the list beside it draws:
-// choosing a group narrows that list to what the group holds. The search and
-// protocol filters narrow it as they narrow the list.
+// choosing a group narrows that list to what the group holds. The unnamed
+// bucket is not a group, so the ungrouped hosts do not appear in the tree as
+// one; they stay in the list, at its top level. The search and protocol filters
+// narrow it as they narrow the list.
 func (state *State) rebuildHostSideRows() {
 	rows := state.hostSideRows[:0]
 	rows = append(rows, hostSideRow{Kind: hostSideRowAll})
@@ -361,7 +363,7 @@ func (state *State) toggleHostSideGroup(index int) {
 		return
 	}
 	name := state.hostGroups[index].Name
-	if name == "" { // the unnamed bucket has no subgroups to open
+	if hostGroupIsBucket(name) { // the unnamed bucket has no subgroups to open
 		return
 	}
 	if state.hostSide.folded == nil {
@@ -380,7 +382,7 @@ func (state *State) setHostSideFolds(expanded bool) {
 			state.hostSide.folded = make(map[string]bool)
 		}
 		for _, group := range state.hostGroups {
-			if group.Name != "" {
+			if !hostGroupIsBucket(group.Name) {
 				state.hostSide.folded[group.Name] = true
 			}
 		}
