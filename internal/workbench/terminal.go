@@ -2068,14 +2068,17 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 	} else {
 		state.runTriggers(session)
 	}
+	// A partial drain says nothing about the prompt. The next wake will
+	// finish parsing before either resuming a wait or scanning a new line.
+	outputPending := consumed < len(data) || backlogged
 	if t.totpWait != nil {
-		if hidden || finished || consumed < len(data) || backlogged {
+		if hidden || finished {
 			t.cancelTOTPWait()
-		} else {
+		} else if !outputPending {
 			state.advanceTOTPWait(session)
 		}
 	}
-	if !hidden && (state.autofillRules.armed || state.passwordAssistOn() || t.loginPassword.open) {
+	if !hidden && !outputPending && (state.autofillRules.armed || state.passwordAssistOn() || t.loginPassword.open) {
 		state.scanAutofill(session)
 	}
 	switch {

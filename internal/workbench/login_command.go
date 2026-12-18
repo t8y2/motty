@@ -275,7 +275,7 @@ type loginCommand struct {
 	// not report its prompt, a line is typed only once the cursor line matches
 	// it, instead of once the output has merely been quiet.
 	prompt *regexp.Regexp
-	// The gateway's current challenge may stay quiet for a whole TOTP period.
+	// After a gateway challenge, silence alone cannot identify the shell.
 	autofillPrompt *autofill.Rule
 
 	// Active running post-login command tracking.
@@ -899,6 +899,28 @@ func (state *State) abortLoginOnDisconnect(session *Session) {
 	}
 }
 
+// A gateway may echo the answer, print a banner or leave a blank line for
+// several seconds before showing its next menu. Only a shell prompt can
+// restore the quiet fallback. Explicit login prompts and integration markers
+// still go through the usual readiness checks in runLoginCommand.
+func (login *loginCommand) heldByAutofill(t *terminal) bool {
+	if login.autofillPrompt == nil {
+		return false
+	}
+	row := t.screen.RowText(t.screen.Cursor().Y)
+	if login.autofillPrompt.Matches(row) {
+		return true
+	}
+	if t.promptIdle() && !t.promptDirty || login.waitsForPrompt(t) {
+		return false
+	}
+	if t.idleShellPrompt() {
+		return false
+	}
+	prompt := strings.TrimSpace(row)
+	return !windowsPowerShellPrompt.MatchString(prompt) && !windowsCmdPrompt.MatchString(prompt)
+}
+
 // runLoginCommand types the initialization command when the shell is ready.
 func (state *State) runLoginCommand(session *Session) {
 	t := session.term
@@ -920,16 +942,10 @@ func (state *State) runLoginCommand(session *Session) {
 	if t.injection.holding() || t.totpWait != nil {
 		return
 	}
-	if prompt := t.login.autofillPrompt; prompt != nil {
-		if prompt.Matches(t.screen.RowText(t.screen.Cursor().Y)) {
-			// Require fresh output before considering the quiet fallback again.
-			t.login.seen = false
-			t.login.armedAt = 0
-			return
-		}
-		if t.login.seen && t.login.quietWait(now, autofill.Pause) == 0 {
-			t.login.autofillPrompt = nil
-		}
+	if t.login.heldByAutofill(t) {
+		t.login.seen = false
+		t.login.armedAt = 0
+		return
 	}
 	if t.login.running {
 		if state.loginStepFinished(session, now) {
@@ -1151,6 +1167,7 @@ func (t *terminal) pauseInitialization() {
 
 func (state *State) sendInitializationCommand(session *Session) {
 	t := session.term
+	t.login.autofillPrompt = nil
 	login := t.login
 	singleLine := len(login.lines) <= 1 && (login.workspace == "" || !login.loginFirst)
 	beforePrompt := ""

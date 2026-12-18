@@ -151,9 +151,9 @@ func (state *State) scanAutofill(session *Session) {
 		state.scanPasswordAssist(session, line)
 		return
 	}
-	// A gateway can ask for an asset immediately after the code. Keep the
-	// login command out of both prompts, including while confirmation is open.
-	if t.login.line != "" && (rule.WaitForTOTP || t.login.autofillPrompt != nil) {
+	// A gateway may start directly at the asset menu. Protect the pending
+	// login command even while the user is deciding whether to answer.
+	if t.login.line != "" {
 		t.login.autofillPrompt = rule
 	}
 	if rule.SkipConfirm || t.autofill.Allowed(rule.ApprovalKey()) {

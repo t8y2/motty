@@ -109,7 +109,7 @@ func (state *State) advanceTOTPWait(session *Session) {
 	t := session.term
 	wait := t.totpWait
 	row, version := t.screen.LiveCursorStamp()
-	if t.shell != wait.shell || row != wait.row || version != wait.version || t.screen.Modes().AltScreen || t.scrolledBack() ||
+	if t.shell != wait.shell || row != wait.row || version != wait.version || t.screen.Modes().AltScreen ||
 		t.preedit.Composing || t.autofill.HasInput() || t.ended || session.disconnected {
 		t.cancelTOTPWait()
 		state.status = state.messages.Autofill.StatusTOTPCanceled
@@ -119,8 +119,14 @@ func (state *State) advanceTOTPWait(session *Session) {
 		return
 	}
 	t.cancelTOTPWait()
+	// An approved wait follows the live prompt even when reading history.
+	_, line, live := t.screen.LiveCursorRow()
+	if !live || !wait.rule.Matches(line) {
+		state.status = state.messages.Autofill.StatusTOTPCanceled
+		return
+	}
 	value, result := state.vaultSecret(state.otpSecretName(session))
-	if result != vaultFound || !wait.rule.Matches(t.screen.RowText(t.screen.Cursor().Y)) {
+	if result != vaultFound {
 		state.status = state.messages.Autofill.StatusTOTPCanceled
 		return
 	}

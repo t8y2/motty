@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -238,27 +239,126 @@ func TestAutofillTOTPWaitLoginCommand(t *testing.T) {
 		t.Fatal("login command ran during the countdown")
 	}
 	// Fire the scheduled wake at the period boundary, without a paint.
-	s.options.Now = func() time.Duration { return time.Second }
-	s.options.WallNow = func() time.Time { return time.Unix(60, 0) }
+	now := time.Second
+	s.options.Now = func() time.Duration { return now }
+	s.options.WallNow = func() time.Time { return time.Unix(59, 0).Add(now) }
 	wake()
 	s.Wake()
 	if got := sh.typed(); got != "359152\r" {
 		t.Fatalf("input before the next prompt = %q", got)
 	}
-	sh.say("\r\nSelect:")
-	s.Wake()
-	s.options.Now = func() time.Duration { return 2 * time.Second }
-	s.Wake()
+	settle := func(output string) {
+		sh.say(output)
+		s.Wake()
+		now += loginCommandQuiet
+		s.Wake()
+	}
+	for _, output := range []string{"\r\n", "Verifying...", "\r\nWelcome\r\n"} {
+		settle(output)
+		if got := sh.typed(); got != "359152\r" {
+			t.Fatalf("login command sent during verification after %q: %q", output, got)
+		}
+	}
+	settle("Select:")
 	if s.modal != modalAutofillConfirm || sh.typed() != "359152\r" {
 		t.Fatal("login command ran at the asset menu")
 	}
 	s.clickAutofillConfirm(hitAutofillAllow)
-	sh.say("\r\nuser@B:~$ ")
-	s.Wake()
-	s.options.Now = func() time.Duration { return 3 * time.Second }
-	s.Wake()
+	settle("\r\nConnecting...")
+	if got := sh.typed(); got != "359152\r2\r" {
+		t.Fatalf("login command sent before entering B: %q", got)
+	}
+	settle("\r\nuser@B:~$ ")
 	if got := sh.typed(); got != "359152\r2\rhostname\r" {
 		t.Fatalf("login sequence = %q", got)
+	}
+}
+
+func TestAutofillSelectionBeforeLoginCommand(t *testing.T) {
+	for _, test := range []struct{ name, pattern, prompt string }{
+		{"shell", "", "user@B:~$ "},
+		{"configured", "^Device ready>", "Device ready> "},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s, advance := totpTerminals(t)
+			b := s.sessions[1].term
+			b.login.arm("hostname")
+			b.login.prompt = compileLoginPrompt(test.pattern)
+			sh := b.shell.(*fakeShell)
+			settle := func(line string) {
+				sh.say("\r\n" + line)
+				advance(0)
+				advance(loginCommandQuiet)
+			}
+			// The first rule can be a text rule, with no OTP challenge at all.
+			settle("Select:")
+			if s.modal != modalAutofillConfirm || sh.typed() != "" {
+				t.Fatal("login command reached the initial selection menu")
+			}
+			s.clickAutofillConfirm(hitAutofillAllow)
+			settle("Checking access...")
+			if test.pattern != "" {
+				settle("user@jump:~$ ")
+			}
+			if got := sh.typed(); got != "2\r" {
+				t.Fatalf("input before reaching the selected asset = %q", got)
+			}
+			settle(test.prompt)
+			if got := sh.typed(); got != "2\rhostname\r" {
+				t.Fatalf("input after reaching the selected asset = %q", got)
+			}
+		})
+	}
+}
+
+func TestAutofillTOTPWaitScrollback(t *testing.T) {
+	s, advance := totpTerminals(t)
+	confirmRule(t, s, 0, "Code:", "otp")
+	b := s.sessions[1].term
+	b.screen.Write([]byte(strings.Repeat("banner\r\n", 64)))
+	confirmRule(t, s, 1, "Code:", "otp")
+	if !b.screen.Scroll(8) || !b.scrolledBack() {
+		t.Fatal("expected history above the live prompt")
+	}
+	advance(time.Second)
+	if got := b.shell.(*fakeShell).typed(); got != "359152\r" || !b.scrolledBack() {
+		t.Fatalf("input while reading history = %q, view offset = %d", got, b.screen.ViewOffset())
+	}
+}
+
+func TestAutofillTOTPWaitDrainsOutput(t *testing.T) {
+	for _, test := range []struct {
+		name, tail, want string
+		backlogged       bool
+	}{
+		{"unchanged", "\x1b[0m", "359152\r", false},
+		{"expired", "\r\nExpired", "", false},
+		{"backlogged", "\r\nExpired", "", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s, advance := totpTerminals(t)
+			confirmRule(t, s, 0, "Code:", "otp")
+			confirmRule(t, s, 1, "Code:", "otp")
+			b := s.sessions[1].term
+			sh := b.shell.(*fakeShell)
+			if test.backlogged {
+				// The entire local buffer drains, but the shell still has output.
+				b.rx = make([]byte, maxPumpBacklog)
+				sh.say(test.tail)
+			} else {
+				s.options.Invalidate = func() {}
+				b.pumpBudget = 0 // force exactly one slice in the first wake
+				sh.say(strings.Repeat("\x00", pumpSlice) + test.tail)
+			}
+			advance(time.Second)
+			if b.totpWait == nil || sh.typed() != "" {
+				t.Fatal("partial output must neither send nor cancel")
+			}
+			advance(0)
+			if got := sh.typed(); got != test.want || b.totpWait != nil {
+				t.Fatalf("after draining output got %q, want %q", got, test.want)
+			}
+		})
 	}
 }
 
