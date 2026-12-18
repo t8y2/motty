@@ -974,7 +974,7 @@ func (c *Client) negotiateX224(requestedProtos uint32) error {
 
 	crBytes := cr.Encode()
 	if err := c.tpktConn.Write(crBytes); err != nil {
-		if peerClosed(err) {
+		if c.redirection == nil && peerClosed(err) {
 			return fmt.Errorf("%w: failed to send X.224 CR: %w", ErrNegotiationFailed, err)
 		}
 		return fmt.Errorf("failed to send X.224 CR: %w", err)
@@ -982,12 +982,15 @@ func (c *Client) negotiateX224(requestedProtos uint32) error {
 
 	resp, err := c.tpktConn.Read()
 	if err != nil {
-		if peerClosed(err) {
+		if c.redirection == nil && peerClosed(err) {
 			// Some old servers reset the connection when the request offers a
 			// protocol they cannot speak (NLA on a TLS-only server, for one)
 			// instead of answering with a negotiation failure. Reporting it as
 			// a negotiation failure lets the caller retry with the next
 			// protocol set, which is how it learns what the server accepts.
+			// A redirected session does not retry: the server that redirected
+			// it already negotiated TLS, so a target that closes the request
+			// is refusing the session, and its cause is the failure to report.
 			return fmt.Errorf("%w: failed to read X.224 CC: %w", ErrNegotiationFailed, err)
 		}
 		return fmt.Errorf("failed to read X.224 CC: %w", err)
@@ -6561,12 +6564,18 @@ func (c *Client) Close() error { return c.shut(true) }
 func (c *Client) abandonAttempt() { _ = c.shut(false) }
 
 // shut ends the client for good. The owner's Close during a reconnection is
-// recorded for the reconnecting path to honor (see closeRequested).
+// recorded for the reconnecting path to honor (see closeRequested) and closes
+// the transport of the attempt in flight so that it returns without waiting.
 func (c *Client) shut(owner bool) error {
 	c.closeMu.Lock()
 	if c.reconnecting {
 		if owner {
 			c.closeRequested = true
+			if c.tlsConn != nil {
+				c.tlsConn.Close()
+			} else if c.conn != nil {
+				c.conn.Close()
+			}
 		}
 		c.closeMu.Unlock()
 		return nil
