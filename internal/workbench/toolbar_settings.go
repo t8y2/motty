@@ -51,7 +51,7 @@ var toolbarCatalog = [3][]toolbarSpec{
 		{"containers", hitContainerToolsOpen, iconDocker},
 		{"processes", hitProcessToolsOpen, iconProcess},
 		{"remote-logs", hitServerLogs, iconFileClock},
-		{"mux", hitMuxToggle, iconPanelsTopLeft},
+		{"mux", hitMuxToggle, iconPanelsTopLeft}, {"history", hitHistoryOpen, iconHistory},
 	},
 	toolbarSFTP: {
 		{"upload-file", hitSFTPUpload, iconSFTPUpload}, {"upload-folder", hitSFTPUploadDirectory, iconSFTPUploadDirectory},
@@ -264,6 +264,8 @@ func (state *State) toolbarLabel(id gfx.ID) string {
 		return m.Transfers.Title
 	case hitHostsPanel:
 		return m.HostsPanel.Toggle
+	case hitHistoryOpen:
+		return m.History.Title
 	case hitAIToggle:
 		return m.AIPanel.ToggleTip
 	case hitWindowLocalTerminal:

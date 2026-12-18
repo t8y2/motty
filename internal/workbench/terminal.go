@@ -259,11 +259,16 @@ type terminal struct {
 	// image can find its row without scanning the whole scrollback.
 	rowIDs    []uint64
 	selection terminalSelection
-	find      terminalFind
-	links     terminalLinks
-	openLink  func(string)
-	clock     func() time.Duration
-	recording terminalRecording
+	// historyHighlightLogical is the logical line a command-history jump
+	// revealed, painted with a faint band until the user types or jumps
+	// elsewhere. The generation guards against a screen reset reusing numbers.
+	historyHighlightLogical uint64
+	historyHighlightGen     uint64
+	find                    terminalFind
+	links                   terminalLinks
+	openLink                func(string)
+	clock                   func() time.Duration
+	recording               terminalRecording
 
 	selectionSnapshotKey terminalSelectionKey
 	selectionSnapshot    *gfx.TextSelection
@@ -1257,6 +1262,7 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 	}
 	if typing {
 		t.selection.clear()
+		t.historyHighlightLogical, t.historyHighlightGen = 0, 0
 		t.scrollToBottom()
 	}
 	if t.injection.holding() {
