@@ -60,8 +60,9 @@ func (s *Server) pointerWindowNowLocked() *window {
 	if s.pointerTopX < 0 || s.pointerTopY < 0 || s.pointerTopX >= top.width || s.pointerTopY >= top.height {
 		return s.root
 	}
-	if w := s.windowAtLocked(top, s.pointerTopX, s.pointerTopY); w != nil {
-		return w
+	_, _, _, win := s.pointerHitLocked(top, s.pointerTopX, s.pointerTopY)
+	if win != nil {
+		return win
 	}
 	return top
 }
@@ -185,7 +186,7 @@ func (s *Server) sendCrossingLocked(w *window, evType, mode, detail byte, child 
 		return
 	}
 	rootX, rootY := s.pointerX, s.pointerY
-	ox, oy := s.topLevelOriginLocked(w)
+	ox, oy := s.windowOriginForPointerLocked(w)
 	evX, evY := rootX-ox, rootY-oy
 	state := buttonsToXButtons(s.pointerButtons) | s.keyState | s.lockKeys
 	var flags byte = crossingFlagSameScreen

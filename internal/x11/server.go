@@ -114,7 +114,6 @@ type Server struct {
 	pointerWin *window
 	modHeld    map[uint16]int
 	keyDown    [256]bool
-	currentSeq uint16
 	// keymap is the core keyboard mapping: keycode -> two keysyms.
 	keymap     [256][2]uint32
 	modMap     [8][]byte
@@ -154,6 +153,11 @@ type Server struct {
 	nextExtMajor byte
 	nextExtEvent byte
 	nextExtError byte
+
+	xkbClients   map[*client]*xkbClient
+	xkbEventBase byte
+	xkbErrorBase byte
+	xkbMajor     byte
 
 	notify    chan Event
 	closed    chan struct{}
@@ -213,6 +217,7 @@ func NewServer(opts Options) *Server {
 	s.registerExtensions()
 	s.root = s.newRootWindow()
 	s.initWindowManagerLocked()
+	s.initXKBKeyboardLocked()
 	s.resetPointer()
 	go s.notifyLoop()
 	return s
@@ -586,7 +591,6 @@ func (s *Server) handleRequest(c *client, data []byte) (err error) {
 	}()
 	seq := s.nextSeq(c)
 	c.seq = seq
-	s.currentSeq = seq
 	c.dataByte = data[1]
 	c.secondByte = data[1]
 	c.majorOpcode = opcode
@@ -719,6 +723,7 @@ func (s *Server) destroyClientResourcesLocked(c *client) {
 	for _, w := range s.windows {
 		delete(w.eventMasks, c)
 	}
+	delete(s.xkbClients, c)
 }
 
 func (s *Server) clientForWindowLocked(id uint32) *client {

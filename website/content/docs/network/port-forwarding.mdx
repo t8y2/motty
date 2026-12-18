@@ -60,9 +60,9 @@ example that the server refused the request. Fix that and open a new tab; the
 setting is read when a tab connects.
 
 The built-in server targets common X11 clients and implements the core protocol,
-the SHAPE and RENDER extensions, and the EWMH state needed for maximize. Programs
-that depend on other extensions such as XKB, XInput2, or GLX may not display
-completely.
+the SHAPE, RENDER, and XKEYBOARD extensions, and the EWMH state needed for
+maximize. XIM input methods such as Fcitx 4 are supported. Programs that depend on
+other extensions such as XInput2 or GLX may not display completely.
 
 Choose the local X server under **Settings > Connection > X11 > X11 server**; the
 choice applies to newly opened tabs:
