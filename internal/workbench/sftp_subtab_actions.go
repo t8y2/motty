@@ -276,7 +276,7 @@ func (w *sftpWindow) handleSubtabDoubleClick(side int, tab *sftpPaneTab) gfx.Eve
 	w.closeSubtabMenus()
 	w.closeSubtabContextMenu()
 	switch w.owner.tabDoubleClick {
-	case tabDoubleClickRename:
+	case tabDoubleClickRename, tabDoubleClickTerminal:
 		if w.beginSubtabInline(side, tab.id) {
 			return gfx.EventResult{Handled: true, Repaint: true, Focus: hitSFTPSubtabInline}
 		}

@@ -1702,8 +1702,7 @@ func (state *State) openShell(session *Session) {
 	// A borrowed connection can run out of room silently: a gateway may leave
 	// the shell request unanswered instead of refusing it, and nothing else
 	// would end that wait, so the tab would sit on the connection page forever.
-	// The borrowed connection gets the connection timeout; past it the tab
-	// takes its own, as it does when the server refuses the channel outright.
+	// A timeout follows the same policy as a refused channel.
 	shared, wait := session.shared, state.connectionTimeout
 	go func() {
 		opened := make(chan shellResult, 1)
@@ -1803,6 +1802,14 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 	t.startupText = nil
 	if state.startupTextSession == session.ID {
 		state.startupTextSession = 0
+	}
+	if err == nil {
+		if session.duplicatePending {
+			// A copied tab follows normal tab policy on subsequent reconnects.
+			session.splitFrom = 0
+			session.duplicateReturnWorkspace = 0
+		}
+		session.duplicatePending = false
 	}
 	var invalidEnv invalidHostSetEnvError
 	if err != nil && !errors.As(err, &invalidEnv) && session.shared && session.redialable() {

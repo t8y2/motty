@@ -552,6 +552,14 @@ type Messages struct {
 	SettingsCloseOnEndAlways                 string
 	SettingsShare                            string
 	SettingsShareDescription                 string
+	ConnShareDisabled                        string
+	ConnShareHostDisabled                    string
+	ConnShareUnavailable                     string
+	ConnDuplicateRefused                     string
+	ConnDuplicateFailed                      string
+	ConnDuplicateUnsupported                 string
+	ConnDuplicateBootUnsupported             string
+	ConnDuplicateCommandUnsupported          string
 	ConnTabSeparate                          string
 	ConnShareRefusedFmt                      string
 	PasswordSave                             string
@@ -986,13 +994,10 @@ type Messages struct {
 	MenuCloseTabsToRight  string
 	MenuCloseTabsBelow    string
 	MenuDuplicateTab      string
-	// The tab menu names its two copy choices by what they will do: both read
-	// as "copy this tab" otherwise, and on a bastion the difference is a fresh
-	// login and asset pick. Duplicate Tab always dials a new connection; the
-	// terminal copy borrows this terminal's transport when sharing is on.
+	// The terminal copy borrows the source transport. Duplicate Tab follows the
+	// ordinary connection policy.
 	MenuDuplicateTabNewConnection string
 	MenuDuplicateTerminalShared   string
-	MenuDuplicateTerminalNew      string
 	// MenuMoveTabToNewWindow is the tab menu's choice that gives the tab a
 	// window of its own; TabTearOffHint is what a drag says while the pointer is
 	// out of every window and letting go would do the same.
