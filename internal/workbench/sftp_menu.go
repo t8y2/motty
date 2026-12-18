@@ -5,6 +5,7 @@ import (
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 	"motty/internal/sftpclient"
 )
 
@@ -334,6 +335,12 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 		})
 	}
 	rows.add(components.ContextMenuItem{ID: hitSFTPMenuRefresh, Label: messages.SFTPRefresh, Icon: icon(iconRefresh), Disabled: busy})
+	// The dual-pane manager uses F5 for transfers. In the main window,
+	// application and snippet bindings get the key before the file panel.
+	refresh := keymap.Chord{Key: gfx.KeyF5}
+	if view.detached == nil && (state.moduleWindows.detachedInput || state.chordOwner(refresh, -1) == "") {
+		rows.chord(refresh)
+	}
 	if sudoSFTPAvailable(session, view) {
 		label := messages.SFTPSudoEnable
 		if view.sudo {
