@@ -23,15 +23,16 @@ import (
 )
 
 var (
-	remoteLogHits       = tree.Feature("remote-logs")
-	hitServerLogs       = tree.ID(remoteLogHits, "toggle")
-	hitRemoteLogDivider = tree.ID(remoteLogHits, "divider")
-	hitRemoteLogDismiss = tree.ID(remoteLogHits, "dismiss")
-	hitRemoteLogSudo    = tree.ID(remoteLogHits, "sudo")
-	hitRemoteLogName    = tree.ID(remoteLogHits, "name")
-	hitRemoteLogPath    = tree.ID(remoteLogHits, "path")
-	hitRemoteLogOutput  = tree.ID(remoteLogHits, "output")
-	hitRemoteLogBar     = tree.ID(remoteLogHits, "output-bar")
+	remoteLogHits          = tree.Feature("remote-logs")
+	hitServerLogs          = tree.ID(remoteLogHits, "toggle")
+	hitRemoteLogDivider    = tree.ID(remoteLogHits, "divider")
+	hitRemoteLogDismiss    = tree.ID(remoteLogHits, "dismiss")
+	hitRemoteLogSudo       = tree.ID(remoteLogHits, "sudo")
+	hitRemoteLogName       = tree.ID(remoteLogHits, "name")
+	hitRemoteLogPath       = tree.ID(remoteLogHits, "path")
+	hitRemoteLogOutput     = tree.ID(remoteLogHits, "output")
+	hitRemoteLogBar        = tree.ID(remoteLogHits, "output-bar")
+	hitRemoteLogAutoScroll = tree.ID(remoteLogHits, "auto-scroll")
 )
 
 const (
@@ -423,34 +424,14 @@ func (state *State) declareRemoteLogOutput(session *Session, view *remoteLogView
 
 func (state *State) declareRemoteLogAutoScroll(view *remoteLogView) {
 	label := state.messages.RemoteLogs.AutoScroll
-	width := ui.Canvas().TextWidthWeight(label, metrics.FontSizeM, gfx.WeightMedium)
-	theme := state.switchTheme()
-	// The track and thumb keep Viva's switch geometry, scaled by the theme's
-	// density, so the control here matches ui.Switch elsewhere.
-	trackWidth, trackHeight := components.SwitchExtent(theme, false)
-	scale := theme.Metrics.ControlHeight / 32
-	thumbSize := trackHeight - 2*scale
-	ui.SwitchBase(&view.follow, label).
-		Size(trackWidth+8+width, max(28, trackHeight+10)).Shrink(0).HitOutset(0, 0, 0, 0).
-		Disabled(view.buffer == nil).Draw(func(d *ui.DrawContext) {
-		track := gfx.Rect{X: d.Rect.X, Y: d.Rect.Y + (d.Rect.Height-trackHeight)/2, Width: trackWidth, Height: trackHeight}
-		progress := float32(0)
-		if d.State.Checked {
-			progress = 1
-		}
-		look := components.SwitchRecipe(theme, d.State, progress)
-		if d.State.FocusVisible {
-			d.Canvas.RoundedOutline(gfx.Rect{X: track.X - 2, Y: track.Y - 2, Width: trackWidth + 4, Height: trackHeight + 4}, trackHeight/2+2, 2, look.Ring)
-		}
-		d.Canvas.Rounded(track, trackHeight/2, look.Track)
-		inset := 1 * scale
-		d.Canvas.Rounded(gfx.Rect{X: track.X + inset + progress*(trackWidth-thumbSize-2*inset), Y: track.Y + (trackHeight-thumbSize)/2, Width: thumbSize, Height: thumbSize}, thumbSize/2, look.Thumb)
-		color := state.pal.text
-		if d.State.Disabled {
-			color = state.pal.muted
-		}
-		d.Canvas.Label(label, gfx.Rect{X: track.X + trackWidth + 8, Y: d.Rect.Y, Width: width, Height: d.Rect.Height},
-			gfx.TextStyle{Size: metrics.FontSizeM, Weight: gfx.WeightMedium, Color: color})
+	disabled := view.buffer == nil
+	color := state.pal.text
+	if disabled {
+		color = state.pal.muted
+	}
+	ui.Row().Gap(8).Items(ui.Center).Shrink(0).Children(func() {
+		state.switchBox(hitRemoteLogAutoScroll, &view.follow, label).Disabled(disabled)
+		ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(color)
 	})
 }
 func (state *State) remoteLogStatus(session *Session, view *remoteLogView) (status string, color gfx.Color, retry, shown bool) {

@@ -197,7 +197,10 @@ func (s *State) declareNoteSidebarTree(n *notesUI, width, height float32) {
 			if field.Changed() {
 				s.noteSearchChanged(n)
 			}
-			ui.Switch(s.pageFlag(!n.sideAll), linked).Hit(hitNoteSideLinked, linked).Shrink(0)
+			ui.Row().Gap(8).Items(ui.Center).Shrink(0).Children(func() {
+				s.switchBox(hitNoteSideLinked, s.pageFlag(!n.sideAll), linked)
+				ui.Text(linked).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(s.pal.text)
+			})
 			if !s.sidePanelDetached(sidePanelNotes) {
 				s.noteIconButton(hitNoteSideClose, icons.X, s.noteText("Close notes sidebar", "关闭笔记侧栏"), 24, true)
 			}
