@@ -216,8 +216,19 @@ func (forward *forwardRecord) listenerURL() string {
 
 // forwardBindKey names a forward in the device-local listener map. It is the
 // identity the shared records carry (see the "forwards" record key), so renaming a
-// forward on another device does not detach this device's address from it.
+// forward on another device does not detach this device's address from it. A
+// record that carries a uid is that uid, which keeps two copies of a rule, whose
+// connection settings are equal, from sharing the one address entry.
 func forwardBindKey(forward forwardRecord) string {
+	if forward.UID != "" {
+		return joinKey("uid", forward.UID)
+	}
+	return forwardBindKeyLegacy(forward)
+}
+
+// forwardBindKeyLegacy names a forward saved before records carried a uid. It
+// stays the fallback for the address entries written back then.
+func forwardBindKeyLegacy(forward forwardRecord) string {
 	return joinKey(forward.savedMode(), forward.HostAddress, forward.HostUser,
 		strconv.Itoa(int(forward.HostPort)), strconv.Itoa(int(forward.LocalPort)),
 		forward.DestinationHost, strconv.Itoa(int(forward.DestinationPort)))
@@ -430,6 +441,11 @@ type forwardPortEditor struct {
 	rows   [forwardPortFieldCount]ui.FormFieldState
 	texts  [forwardPortFieldCount]ui.Field
 	bound  bool
+	// uid names the saved record this row was opened from, so saving an edit
+	// keeps that record (and its identity in sync) when its port changes. Rows
+	// added, duplicated or expanded from a range carry none and become records
+	// of their own.
+	uid string
 }
 
 const (
@@ -532,7 +548,9 @@ func (editor *forwardEditor) load(forward forwardRecord, entries []*forwardRecor
 	editor.relay.Insert(forward.relayCommand())
 	editor.ports = make([]*forwardPortEditor, 0, len(entries))
 	for _, entry := range entries {
-		editor.ports = append(editor.ports, editor.newPortRow(strconv.Itoa(int(entry.LocalPort)), entry.DestinationHost, entry.DestinationPort))
+		row := editor.newPortRow(strconv.Itoa(int(entry.LocalPort)), entry.DestinationHost, entry.DestinationPort)
+		row.uid = entry.UID
+		editor.ports = append(editor.ports, row)
 	}
 	if len(editor.ports) == 0 {
 		editor.ports = append(editor.ports, editor.newPortRow("8080", "", 80))
@@ -819,11 +837,14 @@ func (state *State) submitForwardDialog() {
 }
 
 // submitEditedForwardRule saves a rule's port rows back onto the records the
-// dialog was opened on: a row whose port and destination are unchanged keeps its
-// record and its listener, a removed row stops and goes, a new row is added, and
-// the shared settings rewrite every port. A change to what the ports connect
-// through (host, type, listener address, shell relay) stops the rule's listeners,
-// as editing one forward always did.
+// dialog was opened on. A row keeps the record it was opened from, so editing
+// its port (or the shared settings) keeps its uid and its place in the sync
+// stream; a row that asks for several ports keeps the record for the first one
+// and opens the rest as records of their own. A row nothing claims stops and
+// goes, a row without a record is added, and the shared settings rewrite every
+// port. A change to what the ports connect through (host, type, listener
+// address, shell relay) stops the rule's listeners, as editing one forward
+// always did; changing only a port stops that one listener.
 func (state *State) submitEditedForwardRule(host Host) {
 	editor := &state.forwardEditor
 	original, ok := state.forwardByID(editor.forwardID)
@@ -833,75 +854,124 @@ func (state *State) submitEditedForwardRule(host Host) {
 	}
 	ruleKey := forwardRuleKey(original)
 	share := editor.share(host)
+	entries, entryRows, problem := editor.entriesWithRows(state.messages)
+	if problem != "" {
+		state.forwardDialogError = problem
+		return
+	}
+	// The records of this rule, by their position in the list, and whether any
+	// of them still connects the way the dialog now says.
+	positions := make([]int, 0, len(entries))
 	connectionChanged := false
-	found := false
 	for position := range state.forwards {
 		forward := &state.forwards[position]
 		if forwardRuleKey(*forward) != ruleKey {
 			continue
 		}
-		found = true
+		positions = append(positions, position)
 		if forwardShareOf(*forward).connectionKey() != share.connectionKey() {
 			connectionChanged = true
-			break
 		}
 	}
-	if !found {
+	if len(positions) == 0 {
 		// The rule this dialog was opened on is gone: saving must not quietly
 		// become a second copy of it under new numbers.
 		state.forwardDialogError = state.messages.ErrForwardEditMissing
 		return
 	}
-	entries, problem := editor.entries(state.messages)
-	if problem != "" {
-		state.forwardDialogError = problem
-		return
+	// A row names the record it was opened from; the first listener it asks for
+	// keeps that record. Rows without one (added, duplicated, or expanded from a
+	// range) leave their listeners unclaimed.
+	claimedBy := make(map[int]int, len(positions)) // position -> entry index
+	claimed := make([]bool, len(entries))
+	for index := range entries {
+		uid := editor.ports[entryRows[index]].uid
+		if uid == "" {
+			continue
+		}
+		for _, position := range positions {
+			record := &state.forwards[position]
+			if record.UID != uid {
+				continue
+			}
+			if _, taken := claimedBy[position]; !taken {
+				claimedBy[position] = index
+				claimed[index] = true
+			}
+			break
+		}
 	}
-	used := make([]bool, len(entries))
+	// Records saved before uids existed have no row uid to match: the listener
+	// they already open, unchanged, is theirs.
+	for _, position := range positions {
+		if _, taken := claimedBy[position]; taken {
+			continue
+		}
+		record := &state.forwards[position]
+		if record.UID != "" {
+			continue
+		}
+		key := forwardRecordEntryKey(*record)
+		for index := range entries {
+			if claimed[index] || entries[index].key() != key {
+				continue
+			}
+			claimedBy[position] = index
+			claimed[index] = true
+			break
+		}
+	}
 	updated := make([]forwardRecord, 0, len(state.forwards)+len(entries))
 	firstID := uint32(0)
-	for position := range state.forwards {
-		forward := state.forwards[position]
-		if forwardRuleKey(forward) != ruleKey {
-			updated = append(updated, forward)
-			continue
-		}
-		row, key := -1, forwardRecordEntryKey(forward)
-		for index := range entries {
-			if !used[index] && entries[index].key() == key {
-				row = index
-				break
-			}
-		}
-		if row < 0 {
-			state.stopForwardRecord(&forward)
-			continue
-		}
-		used[row] = true
-		if connectionChanged {
-			state.stopForwardRecord(&forward)
-		}
-		editor.applyShare(&forward, share)
-		if editor.usesClientDestination() {
-			forward.DestinationHost, forward.DestinationPort = "", 0
-		}
-		forward.refresh(state.messages, state.forwardHostAvailable(forward))
-		updated = append(updated, forward)
+	keepFirst := func(id uint32) {
 		if firstID == 0 {
-			firstID = forward.ID
+			firstID = id
 		}
 	}
-	for index, entry := range entries {
-		if used[index] {
+	for position := range state.forwards {
+		record := &state.forwards[position]
+		if forwardRuleKey(*record) != ruleKey {
+			updated = append(updated, *record)
 			continue
 		}
-		forward := editor.record(state.nextForwardID, host, entry)
-		state.nextForwardID++
-		forward.refresh(state.messages, state.forwardHostAvailable(forward))
-		updated = append(updated, forward)
-		if firstID == 0 {
-			firstID = forward.ID
+		index, kept := claimedBy[position]
+		if !kept {
+			state.stopForwardRecord(record)
+			continue
 		}
+		entry := entries[index]
+		moved := record.LocalPort != entry.LocalPort
+		if !editor.usesClientDestination() {
+			moved = moved || record.DestinationHost != entry.DestinationHost || record.DestinationPort != entry.DestinationPort
+		}
+		if connectionChanged || moved {
+			// Stop the record where it sits: a copy would leave the list still
+			// naming the tunnel, and the tunnel would never be released.
+			state.stopForwardRecord(record)
+		}
+		if record.UID == "" {
+			record.UID = newForwardUID()
+		}
+		editor.applyShare(record, share)
+		record.LocalPort = entry.LocalPort
+		if editor.usesClientDestination() {
+			record.DestinationHost, record.DestinationPort = "", 0
+		} else {
+			record.DestinationHost, record.DestinationPort = entry.DestinationHost, entry.DestinationPort
+		}
+		record.refresh(state.messages, state.forwardHostAvailable(*record))
+		updated = append(updated, *record)
+		keepFirst(record.ID)
+	}
+	for index := range entries {
+		if claimed[index] {
+			continue
+		}
+		record := editor.record(state.nextForwardID, host, entries[index])
+		state.nextForwardID++
+		record.refresh(state.messages, state.forwardHostAvailable(record))
+		updated = append(updated, record)
+		keepFirst(record.ID)
 	}
 	state.forwards = updated
 	state.selectedForwardID = firstID
@@ -1384,6 +1454,10 @@ func forwardBindAddressFrom(forward forwardRecord, addresses map[string]string) 
 		return ""
 	}
 	address := strings.TrimSpace(addresses[forwardBindKey(forward)])
+	if address == "" && forward.UID != "" {
+		// An address saved before the record carried a uid is still its own.
+		address = strings.TrimSpace(addresses[forwardBindKeyLegacy(forward)])
+	}
 	if !validForwardBindAddress(address) || address == "" || address == defaultForwardBindAddress {
 		return ""
 	}

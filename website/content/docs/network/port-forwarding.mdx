@@ -39,6 +39,11 @@ A port field also takes several ports: `8080,8081` or a range such as
 `8090-8095`. A row's destination port may be one value, applied to every local
 port, or as many values, paired in order.
 
+Saving reconciles the rows with the saved ports: a port whose number and
+destination stay the same keeps its record and its listener, so renaming the rule
+or switching **Resume after reconnect** leaves running ports running, while typing
+another number restarts that one port.
+
 The list shows a rule of several ports as one row: its name, how many ports it
 holds and its status across them. Opening the row lists each port with its own
 state and start/stop button, while the rule's buttons start or stop every port at

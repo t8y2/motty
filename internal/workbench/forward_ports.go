@@ -37,8 +37,21 @@ func (entry forwardEntry) key() string {
 }
 
 // parseForwardPortList reads what a port field offers: one port, ports separated
-// by commas, an inclusive range, or both ("8080,8081,9000-9002").
+// by commas, an inclusive range, or both ("8080,8081,9000-9002"). Repeats are
+// dropped, which is what a listener list wants.
 func parseForwardPortList(expression string) ([]uint16, error) {
+	return parseForwardPorts(expression, true)
+}
+
+// parseForwardPortSequence reads a list of destination ports. Repeats stay, in
+// the order they were written: local 8080-8082 with destination 80,80,443 pairs
+// the two 80s with the first two listeners rather than collapsing to two
+// destinations and failing the pairing.
+func parseForwardPortSequence(expression string) ([]uint16, error) {
+	return parseForwardPorts(expression, false)
+}
+
+func parseForwardPorts(expression string, unique bool) ([]uint16, error) {
 	expression = strings.TrimSpace(expression)
 	if expression == "" {
 		return nil, errPortExpressionEmpty
@@ -46,7 +59,7 @@ func parseForwardPortList(expression string) ([]uint16, error) {
 	ports := make([]uint16, 0, 4)
 	seen := make(map[uint16]bool, 4)
 	add := func(port uint16) error {
-		if seen[port] {
+		if unique && seen[port] {
 			return nil
 		}
 		seen[port] = true
@@ -113,47 +126,59 @@ func parseForwardPort(text string) (uint16, error) {
 // local ports may be a list or a range; its destination ports may be one value,
 // applied to every local port, or as many values, paired in order.
 func (editor *forwardEditor) entries(messages i18n.Messages) ([]forwardEntry, string) {
+	entries, _, problem := editor.entriesWithRows(messages)
+	return entries, problem
+}
+
+// entriesWithRows expands the rows and names, for each listener, the row that
+// asked for it, so saving an edit can keep the record that row was opened from.
+func (editor *forwardEditor) entriesWithRows(messages i18n.Messages) ([]forwardEntry, []int, string) {
 	entries := make([]forwardEntry, 0, len(editor.ports))
+	rows := make([]int, 0, len(editor.ports))
+	appendEntry := func(entry forwardEntry, row int) {
+		entries = append(entries, entry)
+		rows = append(rows, row)
+	}
 	seen := make(map[uint16]bool, len(editor.ports))
 	for index := range editor.ports {
 		row := editor.ports[index]
 		localPorts, err := parseForwardPortList(row.value(forwardPortFieldLocal))
 		if err != nil {
 			if errors.Is(err, errPortExpressionTooMany) {
-				return nil, fmt.Sprintf(messages.ErrForwardPortTooManyFmt, maxForwardPortsPerRule)
+				return nil, nil, fmt.Sprintf(messages.ErrForwardPortTooManyFmt, maxForwardPortsPerRule)
 			}
-			return nil, messages.ErrForwardPortInvalid
+			return nil, nil, messages.ErrForwardPortInvalid
 		}
 		for _, localPort := range localPorts {
 			if seen[localPort] {
-				return nil, fmt.Sprintf(messages.ErrForwardPortDuplicateFmt, localPort)
+				return nil, nil, fmt.Sprintf(messages.ErrForwardPortDuplicateFmt, localPort)
 			}
 			seen[localPort] = true
 		}
 		if editor.usesClientDestination() {
 			for _, localPort := range localPorts {
-				entries = append(entries, forwardEntry{LocalPort: localPort})
+				appendEntry(forwardEntry{LocalPort: localPort}, index)
 			}
 			continue
 		}
-		destinationPorts, err := parseForwardPortList(row.value(forwardPortFieldDestinationPort))
+		destinationPorts, err := parseForwardPortSequence(row.value(forwardPortFieldDestinationPort))
 		if err != nil {
-			return nil, messages.ErrForwardPortInvalid
+			return nil, nil, messages.ErrForwardPortInvalid
 		}
 		switch len(destinationPorts) {
 		case 1:
 			for _, localPort := range localPorts {
-				entries = append(entries, forwardEntry{LocalPort: localPort, DestinationHost: row.value(forwardPortFieldDestination), DestinationPort: destinationPorts[0]})
+				appendEntry(forwardEntry{LocalPort: localPort, DestinationHost: row.value(forwardPortFieldDestination), DestinationPort: destinationPorts[0]}, index)
 			}
 		case len(localPorts):
 			for position, localPort := range localPorts {
-				entries = append(entries, forwardEntry{LocalPort: localPort, DestinationHost: row.value(forwardPortFieldDestination), DestinationPort: destinationPorts[position]})
+				appendEntry(forwardEntry{LocalPort: localPort, DestinationHost: row.value(forwardPortFieldDestination), DestinationPort: destinationPorts[position]}, index)
 			}
 		default:
-			return nil, fmt.Sprintf(messages.ErrForwardPortPairFmt, len(localPorts), len(destinationPorts))
+			return nil, nil, fmt.Sprintf(messages.ErrForwardPortPairFmt, len(localPorts), len(destinationPorts))
 		}
 	}
-	return entries, ""
+	return entries, rows, ""
 }
 
 // destinationHostValid reports whether every row that reaches a server names a
