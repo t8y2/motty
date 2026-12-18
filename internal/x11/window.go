@@ -565,6 +565,18 @@ func (s *Server) destroyWindowLocked(c *client, w *window, notify bool) {
 	if parent != nil {
 		parent.children = removeWindow(parent.children, w)
 	}
+	pointerTopGone := wasTop && s.pointerTop == w.id
+	if pointerTopGone {
+		// The content window is closing; the pointer returns to the root.
+		s.pointerTop = 0
+		s.pointerTopX, s.pointerTopY = 0, 0
+	}
+	s.updatePointerCrossingLocked(notifyNormal)
+	if pointerTopGone {
+		s.pointerX, s.pointerY = 0, 0
+		s.pointerButtons = 0
+		s.pointerState = 0
+	}
 	if parent != nil && parent != s.root && s.viewableLocked(parent) {
 		// Destroying a window can uncover siblings below it.
 		s.updateVisibilityTreeLocked(parent)
@@ -595,13 +607,6 @@ func (s *Server) destroyWindowLocked(c *client, w *window, notify bool) {
 	if wasTop {
 		if s.activeTop == w.id {
 			s.activeTop = 0
-		}
-		if s.pointerTop == w.id {
-			s.pointerTop = 0
-			s.pointerTopX, s.pointerTopY = 0, 0
-			s.pointerX, s.pointerY = 0, 0
-			s.pointerButtons = 0
-			s.pointerState = 0
 		}
 	}
 	if parent != nil && parent.class == 1 {
@@ -655,6 +660,18 @@ func (s *Server) reparentWindow(c *client, seq uint16, r *requestReader) {
 		s.sendErrorLocked(c, seq, errBadMatch, 0, 0, 0)
 		return
 	}
+	// Reparenting a mapped window removes it from its old place before adding
+	// it back: a pointer inside it leaves to its old parent, and re-enters at
+	// the new position after the move. Frames are transparent to clients, so
+	// leaving a framed top-level returns the pointer to the root.
+	if s.pointerWin != nil && (s.pointerWin == w || windowIsAncestor(w, s.pointerWin)) {
+		target := w.parent
+		if target == nil || target.isFrame {
+			target = s.root
+		}
+		s.emitCrossingLocked(s.pointerWin, target, notifyNormal)
+		s.pointerWin = target
+	}
 	if w.frame != nil {
 		frame := w.frame
 		frame.frameClient = nil
@@ -679,9 +696,15 @@ func (s *Server) reparentWindow(c *client, seq uint16, r *requestReader) {
 		s.markWindowDirtyLocked(oldParent, rect{0, 0, oldParent.width, oldParent.height})
 	}
 	newTop := s.topLevelLocked(w)
-	if oldTop == w && newTop != w && w.out != nil {
-		// The window stopped being a top-level window.
-		s.emitLocked(Event{Kind: EventUnmapped, Window: w.id})
+	if oldTop == w && newTop != w {
+		if s.pointerTop == w.id {
+			s.pointerTop = 0
+			s.pointerTopX, s.pointerTopY = 0, 0
+		}
+		if w.out != nil {
+			// The window stopped being a top-level window.
+			s.emitLocked(Event{Kind: EventUnmapped, Window: w.id})
+		}
 	}
 	if oldParent != nil && oldParent != s.root {
 		s.updateVisibilityTreeLocked(oldParent)
@@ -697,6 +720,7 @@ func (s *Server) reparentWindow(c *client, seq uint16, r *requestReader) {
 	if s.viewableLocked(w) {
 		s.syncTopLevelPresentationLocked(w, oldParent)
 	}
+	s.updatePointerCrossingLocked(notifyNormal)
 }
 
 // syncTopLevelPresentationLocked reconciles a window's top-level presentation
@@ -797,6 +821,7 @@ func (s *Server) mapWindow(c *client, seq uint16, r *requestReader) {
 		}
 		s.sendExposeTreeLocked(w)
 	}
+	s.updatePointerCrossingLocked(notifyNormal)
 }
 
 func (s *Server) ensureTopSurfaceLocked(w *window) {
@@ -842,6 +867,7 @@ func (s *Server) mapSubwindows(c *client, seq uint16, r *requestReader) {
 	if s.viewableLocked(w) {
 		s.updateVisibilityTreeLocked(w)
 	}
+	s.updatePointerCrossingLocked(notifyNormal)
 }
 
 func (s *Server) unmapWindow(c *client, seq uint16, r *requestReader) {
@@ -858,6 +884,11 @@ func (s *Server) unmapWindow(c *client, seq uint16, r *requestReader) {
 	if w.frame != nil {
 		w.frame.mapped = false
 	}
+	if s.topLevelLocked(w) == w && s.pointerTop == w.id {
+		s.pointerTop = 0
+		s.pointerTopX, s.pointerTopY = 0, 0
+	}
+	s.updatePointerCrossingLocked(notifyNormal)
 	s.clearVisibilityLocked(w)
 	s.sendUnmapNotifyLocked(w)
 	if p := w.parent; p != nil && p != s.root {
@@ -892,6 +923,10 @@ func (s *Server) unmapSubwindows(c *client, seq uint16, r *requestReader) {
 			if child.frame != nil {
 				child.frame.mapped = false
 			}
+			if s.pointerTop == child.id {
+				s.pointerTop = 0
+				s.pointerTopX, s.pointerTopY = 0, 0
+			}
 			s.clearVisibilityLocked(child)
 			s.sendUnmapNotifyLocked(child)
 			top := s.topLevelLocked(child)
@@ -906,6 +941,7 @@ func (s *Server) unmapSubwindows(c *client, seq uint16, r *requestReader) {
 	if s.viewableLocked(w) {
 		s.updateVisibilityTreeLocked(w)
 	}
+	s.updatePointerCrossingLocked(notifyNormal)
 }
 
 // ResizeWindow resizes a top-level window on behalf of the presenter, as a
@@ -935,6 +971,7 @@ func (s *Server) ResizeWindow(id uint32, width, height int) {
 		s.markWindowDirtyLocked(w, rect{0, 0, width, height})
 		s.sendExposeLocked(w, rect{0, 0, width, height})
 	}
+	s.updatePointerCrossingLocked(notifyNormal)
 }
 
 func (s *Server) configureWindow(c *client, seq uint16, r *requestReader) {
@@ -1084,6 +1121,7 @@ func (s *Server) configureWindow(c *client, seq uint16, r *requestReader) {
 		// Restacking or resizing w can uncover or cover its siblings.
 		s.updateVisibilityTreeLocked(p)
 	}
+	s.updatePointerCrossingLocked(notifyNormal)
 }
 
 // configureFramedWindowLocked applies a client configure request to a managed
@@ -1119,6 +1157,7 @@ func (s *Server) configureFramedWindowLocked(w *window, mask uint16, newX, newY,
 			s.sendExposeLocked(w, rect{0, 0, newW, newH})
 		}
 	}
+	s.updatePointerCrossingLocked(notifyNormal)
 }
 
 func (s *Server) stackWindowLocked(w *window, sibling uint32, stackMode uint32) {

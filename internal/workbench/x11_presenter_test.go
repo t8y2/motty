@@ -378,3 +378,35 @@ func TestX11PresenterOpensInitialMaximizedWindow(t *testing.T) {
 		}
 	})
 }
+
+func TestX11PresenterSendsPointerLeaveWhenCursorExits(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+		state, _ := x11SetupTestState(t, application)
+		display := state.x11Builtin().(*x11Windows)
+		c := startX11PresenterClient(t, display)
+		win := c.alloc()
+		const mask = 1<<4 | 1<<5 | 1<<6 // EnterWindow, LeaveWindow, PointerMotion
+		c.createWindow(win, 0x100, 0, 0, 120, 80, mask)
+		c.mapWindow(win)
+		host.until(t, func() bool { return len(host.windows) == 1 })
+		w := host.windows[0]
+		var canvas gfx.Canvas
+		w.config.Paint(&canvas, gfx.Size{Width: 120, Height: 80})
+
+		w.config.OnPointer(gfx.PointerEvent{Kind: gfx.PointerMove, X: 30, Y: 40})
+		enter := c.readEvent(t, 7) // EnterNotify
+		if enter[1] != 0 || binary.LittleEndian.Uint32(enter[12:]) != win ||
+			int16(binary.LittleEndian.Uint16(enter[24:])) != 30 || int16(binary.LittleEndian.Uint16(enter[26:])) != 40 {
+			t.Fatalf("enter event detail=%d win=%#x coords=%d,%d", enter[1], binary.LittleEndian.Uint32(enter[12:]),
+				int16(binary.LittleEndian.Uint16(enter[24:])), int16(binary.LittleEndian.Uint16(enter[26:])))
+		}
+
+		w.config.OnPointer(gfx.PointerEvent{Kind: gfx.PointerExit})
+		leave := c.readEvent(t, 8) // LeaveNotify
+		if leave[1] != 0 || binary.LittleEndian.Uint32(leave[12:]) != win ||
+			int16(binary.LittleEndian.Uint16(leave[24:])) != 30 || int16(binary.LittleEndian.Uint16(leave[26:])) != 40 {
+			t.Fatalf("leave event detail=%d win=%#x coords=%d,%d", leave[1], binary.LittleEndian.Uint32(leave[12:]),
+				int16(binary.LittleEndian.Uint16(leave[24:])), int16(binary.LittleEndian.Uint16(leave[26:])))
+		}
+	})
+}
