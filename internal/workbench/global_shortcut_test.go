@@ -5,6 +5,7 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 )
 
 func TestGlobalTogglePortalConsent(t *testing.T) {
@@ -28,8 +29,8 @@ func TestGlobalTogglePortalConsent(t *testing.T) {
 		}
 		requested = ""
 	}
-	known := false
-	portal.HasBinding = func(bool) bool { return known }
+	var desktop keymap.Chord
+	portal.Binding = func() (keymap.Chord, bool) { return desktop, true }
 	for _, saved := range []*savedGlobalShortcut{nil, {}, &legacy, &custom} {
 		state.restoreGlobalToggleShortcut(saved)
 		state.ApplyGlobalToggleShortcut()
@@ -47,7 +48,11 @@ func TestGlobalTogglePortalConsent(t *testing.T) {
 	state.clearGlobalToggleShortcut()
 	check("", savedGlobalShortcut{})
 
-	state.profileDeferred, known = true, true
+	desktop = defaultGlobalToggleShortcut()
+	state.restoreGlobalToggleShortcut(&custom)
+	state.ApplyGlobalToggleShortcut()
+	check("", custom) // GNOME registered M, not the saved X11 key Y.
+	state.profileDeferred = true
 	state.restoreGlobalToggleShortcut(&legacy)
 	state.ApplyGlobalToggleShortcut()
 	check("", legacy)
@@ -63,7 +68,7 @@ func TestGlobalTogglePortalConsent(t *testing.T) {
 	state.restoreGlobalToggleShortcut(state.savedGlobalToggleShortcut())
 	state.ApplyGlobalToggleShortcut()
 	check("M", approved)
-	portal.HasBinding = func(fallback bool) bool { return fallback }
+	portal.Binding = func() (keymap.Chord, bool) { return keymap.Chord{}, false }
 	state.ApplyGlobalToggleShortcut()
 	check("", approved)
 	state.profileDeferred = false
@@ -79,10 +84,36 @@ func TestGlobalTogglePortalConsent(t *testing.T) {
 	state.openGlobalShortcutCapture()
 	state.clickShortcutCapture(hitShortcutCaptureReset)
 	check("M", savedGlobalShortcut{})
-	reply(app.GlobalShortcutResult{Status: app.GlobalShortcutBound})
+	reply(app.GlobalShortcutResult{Status: app.GlobalShortcutBound, Trigger: "Ctrl+Alt+M"})
 	state.openGlobalShortcutCapture()
 	state.captureGlobalShortcut(gfx.KeyEvent{}, replacement)
 	check("Y", approved)
 	reply(app.GlobalShortcutResult{Status: app.GlobalShortcutCanceled})
 	check("M", approved)
+
+	// The portal can accept the request but reuse the previous binding.
+	state.openGlobalShortcutCapture()
+	state.captureGlobalShortcut(gfx.KeyEvent{}, replacement)
+	reply(app.GlobalShortcutResult{Status: app.GlobalShortcutBound, Trigger: "Ctrl+Alt+M"})
+	check("Y", approved)
+
+	// GNOME lets the user choose another key in the confirmation dialog.
+	state.clearGlobalToggleShortcut()
+	portal.Binding = func() (keymap.Chord, bool) { return desktop, true }
+	state.openGlobalShortcutCapture()
+	state.captureGlobalShortcut(gfx.KeyEvent{}, replacement)
+	reply(app.GlobalShortcutResult{Status: app.GlobalShortcutBound, Trigger: "按下 <ctrl><alt>m"})
+	check("Y", approved)
+	if state.globalToggleLabel() != chordLabel(desktop) {
+		t.Fatal("displayed the requested key instead of the desktop binding")
+	}
+	state.restoreGlobalToggleShortcut(state.savedGlobalToggleShortcut())
+	state.ApplyGlobalToggleShortcut()
+	check("M", approved)
+	desktop = keymap.Chord{}
+	reply(app.GlobalShortcutResult{Status: app.GlobalShortcutBound})
+	check("", legacy)
+	if state.globalToggleShortcut.Valid() {
+		t.Fatal("empty desktop registration is still active")
+	}
 }

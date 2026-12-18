@@ -15,6 +15,8 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
+	"motty/internal/snippetimport"
 	"motty/internal/workbench"
 )
 
@@ -135,22 +137,39 @@ func (g *globalToggle) portal() *workbench.GlobalShortcutPortal {
 	if !wayland && os.Getenv("DISPLAY") != "" {
 		return nil
 	}
-	return &workbench.GlobalShortcutPortal{Request: g.bind, HasBinding: gnomeToggleBound}
+	return &workbench.GlobalShortcutPortal{Request: g.bind, Binding: gnomeToggleBinding}
 }
 
-// GNOME stores accepted shortcuts by application and shortcut ID.
-func gnomeToggleBound(fallback bool) bool {
+// GNOME's trigger_description is localized. Read the accelerator GNOME
+// actually registered, which can differ from the requested one.
+func gnomeToggleBinding() (keymap.Chord, bool) {
 	if !slices.Contains(strings.Split(os.Getenv("XDG_CURRENT_DESKTOP"), ":"), "GNOME") {
-		return fallback
+		return keymap.Chord{}, false
 	}
 	const schema = "org.gnome.settings-daemon.global-shortcuts.application:/org/gnome/settings-daemon/global-shortcuts/" + applicationID + "/"
 	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "gsettings", "get", schema, "shortcuts").Output()
 	if err != nil {
-		return fallback
+		return keymap.Chord{}, false
 	}
-	return strings.Contains(string(out), "('global-shortcut',")
+	return gnomeToggleChord(string(out)), true
+}
+
+func gnomeToggleChord(settings string) keymap.Chord {
+	_, entry, ok := strings.Cut(settings, "('global-shortcut', {")
+	if !ok {
+		return keymap.Chord{}
+	}
+	entry, _, _ = strings.Cut(entry, "})")
+	_, values, ok := strings.Cut(entry, "'shortcuts': <['")
+	if !ok {
+		return keymap.Chord{}
+	}
+	// Use the first accelerator in the array, e.g. <Control><Alt>m.
+	accel, _, _ := strings.Cut(values, "'")
+	chord, _ := snippetimport.ParseChord(strings.NewReplacer("<", "", ">", "+").Replace(accel))
+	return chord
 }
 
 // OpenWindow wraps Viva's Application.OpenWindow boundary so activation,

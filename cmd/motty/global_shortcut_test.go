@@ -12,6 +12,17 @@ import (
 	"github.com/vivaui/viva/gfx"
 )
 
+func TestGlobalToggleGNOMEBinding(t *testing.T) {
+	settings := "[('global-shortcut', {'description': <'Global shortcut'>, 'shortcuts': <['<Control><Alt>m']>})]"
+	if chord := gnomeToggleChord(settings); chord.Char != 'm' || chord.Modifiers != gfx.ModifierControl|gfx.ModifierAlt {
+		t.Fatalf("wrong binding: %+v", chord)
+	}
+	empty := "[('global-shortcut', {'shortcuts': <@as []>}), ('other', {'shortcuts': <['<ctrl><alt>y']>})]"
+	if gnomeToggleChord(empty).Valid() {
+		t.Fatal("picked up another shortcut's accelerator")
+	}
+}
+
 func TestGlobalTogglePortalRouting(t *testing.T) {
 	toggle := newGlobalToggle(nil, nil)
 	t.Setenv("DISPLAY", ":1")
