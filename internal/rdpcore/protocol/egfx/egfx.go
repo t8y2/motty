@@ -232,6 +232,11 @@ const maxSurfaceBytes = 512 << 20
 // 512 MB of cache alone.
 const maxCacheBytes = 100 << 20
 
+// maxSmallCacheBytes is the ceiling of a client that asked for a small cache:
+// MS-RDPEGFX 2.2.3.1 constrains the bitmap cache to 16 MB when the client
+// advertises RDPGFX_CAPS_FLAG_SMALL_CACHE.
+const maxSmallCacheBytes = 16 << 20
+
 // maxCacheEntries bounds how many bitmaps the cache holds: the server picks the
 // slots, and each entry is a copy of a surface region.
 const maxCacheEntries = 8192
@@ -261,6 +266,7 @@ type Handler struct {
 	cache           map[uint16]*cacheEntry // slot → cached bitmap
 	surfaceBytes    int                    // surfaces, see maxSurfaceBytes
 	cacheBytes      int                    // cache entries, see maxCacheBytes
+	cacheLimit      int                    // cache ceiling, see maxCacheBytes
 	framesDecoded   uint32
 	curFrameID      uint32
 	onBitmap        func(surfID uint16, x, y, w, h int, data []byte)
@@ -341,6 +347,7 @@ func NewHandler(sendFn func([]byte) error, log *slog.Logger) *Handler {
 		surfaces:              make(map[uint16]*Surface),
 		outputMap:             make(map[uint16][2]int),
 		cache:                 make(map[uint16]*cacheEntry),
+		cacheLimit:            maxCacheBytes,
 		h264TextureActive:     make(map[uint16]bool),
 		progressive:           rfx.NewDecoder(log),
 		remotefx:              rfx.NewRemoteFXDecoder(log),
@@ -419,7 +426,7 @@ func (h *Handler) giveSurfaceBytes(n int) {
 
 // fitsCacheBytes reports whether n more pixel bytes fit in the cache budget.
 func (h *Handler) fitsCacheBytes(n int) bool {
-	return n >= 0 && h.cacheBytes+n <= maxCacheBytes
+	return n >= 0 && h.cacheBytes+n <= h.cacheLimit
 }
 
 // giveCacheBytes returns a cache entry to the budget when it is dropped.
@@ -1069,8 +1076,15 @@ func (h *Handler) SendCapsAdvertise() error {
 		// Advertising v10.x without CapsFlagAVCDisabled tells the server that
 		// AVC444/AVC444v2 is supported, whereas v8.1 with FlagAVC420Enabled
 		// (MS-RDPEGFX 2.2.3.2) negotiates AVC420 without AVC444.
+		//
+		// That version's flags must carry SMALL_CACHE or THINCLIENT next to
+		// AVC420_ENABLED (MS-RDPEGFX 2.2.3.2). A Windows server that sees
+		// AVC420_ENABLED alone confirms v8.0 instead of v8.1, which leaves the
+		// session on the older graphics pipeline. THINCLIENT is not an option:
+		// it requires the RemoteFX codec in place of the RemoteFX Progressive
+		// codec, and this client decodes the progressive one.
 		caps = []capEntry{
-			{CapVersion81, FlagAVC420Enabled},
+			{CapVersion81, FlagAVC420Enabled | FlagSmallCache},
 			{CapVersion8, 0},
 		}
 	} else {
@@ -1078,7 +1092,7 @@ func (h *Handler) SendCapsAdvertise() error {
 		v81flags := uint32(0)
 		if h.avcEnabled {
 			v10flags = 0 // omit AVC_DISABLED → server may send H.264 (AVC420/AVC444)
-			v81flags = FlagAVC420Enabled
+			v81flags = FlagAVC420Enabled | FlagSmallCache
 		}
 		caps = []capEntry{
 			{CapVersion107, v10flags},
@@ -2108,10 +2122,24 @@ func (h *Handler) handleCapsConfirm(data []byte) {
 		return
 	}
 	version := binary.LittleEndian.Uint32(data[0:4])
-	// capsDataLength := binary.LittleEndian.Uint32(data[4:8])
-	// capsData/flags := binary.LittleEndian.Uint32(data[8:12])
+	capsDataLength := binary.LittleEndian.Uint32(data[4:8])
 	h.negotiatedCapVersion = version
-	h.log.LogAttrs(context.Background(), slog.LevelInfo, "caps confirmed", sloghex.Hex8("version", version))
+	// The confirmed capability set says how large the server may keep its
+	// bitmap cache (MS-RDPEGFX 2.2.3.1): SMALL_CACHE and THINCLIENT constrain
+	// it to 16 MB, anything else leaves it at 100 MB. The client's own ceiling
+	// follows the declaration, so what the server may send is what the client
+	// is prepared to hold. The flags are the capability data of every version
+	// this client advertises; a set with other data carries none.
+	var flags uint32
+	if capsDataLength == 4 {
+		flags = binary.LittleEndian.Uint32(data[8:12])
+		h.cacheLimit = maxCacheBytes
+		if flags&(FlagSmallCache|FlagThinsClient) != 0 {
+			h.cacheLimit = maxSmallCacheBytes
+		}
+	}
+	h.log.LogAttrs(context.Background(), slog.LevelInfo, "caps confirmed", sloghex.Hex8("version", version),
+		sloghex.Hex8("flags", flags), slog.Int("cacheLimit", h.cacheLimit))
 }
 
 func (h *Handler) handleSolidFill(data []byte) {

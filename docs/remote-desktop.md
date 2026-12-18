@@ -746,8 +746,9 @@ that finds the user signed in elsewhere asks the usual "sign out the other user?
 question inside the picture, and a console session is disconnected when the same
 user signs in remotely (that is Windows policy, `fSingleSessionPerUser`).
 Server-controlled lengths are capped (a segmented ZGFX message at 64 MB, history
-distances, MPPC history, Planar runs); the RDPGFX bitmap cache is held to its
-100 MB protocol ceiling and surfaces to a budget of their own. While remote
+distances, MPPC history, Planar runs); the RDPGFX bitmap cache is held to the
+ceiling the confirmed capability set allows (100 MB, or 16 MB when the client
+advertised a small cache) and surfaces to a budget of their own. While remote
 desktops are shown the process also sets a soft heap limit derived from their
 pictures (32 bytes per pixel plus a fixed base and the bitmap cache, with
 headroom; 512 MiB floor, 4 GiB ceiling), so Go's doubling of a large live heap
