@@ -107,6 +107,9 @@ type Messages struct {
 	// ProxyProfiles holds the saved outbound proxy profiles' texts; see
 	// proxy_profiles.go.
 	ProxyProfiles ProxyProfileMessages
+	// ShellProfiles holds the reusable shell environment profiles' texts; see
+	// shell_profiles.go.
+	ShellProfiles ShellProfileMessages
 	// HostTags holds the host tag manager's texts; see host_tags.go.
 	HostTags HostTagMessages
 	// History holds the command history's texts; see history.go.
@@ -1791,6 +1794,7 @@ func For(language Language) Messages {
 		messages.RuleManagement = chineseRuleManagement
 		messages.Credentials = chineseCredentials
 		messages.ProxyProfiles = chineseProxyProfiles
+		messages.ShellProfiles = chineseShellProfiles
 		messages.HostTags = chineseHostTags
 		messages.History = chineseHistory
 		messages.Completion = chineseCompletion
@@ -1807,6 +1811,7 @@ func For(language Language) Messages {
 		messages.RuleManagement = traditionalRuleManagement
 		messages.Credentials = traditionalCredentials
 		messages.ProxyProfiles = traditionalProxyProfiles
+		messages.ShellProfiles = traditionalShellProfiles
 		messages.HostTags = traditionalHostTags
 		messages.History = traditionalHistory
 		messages.Completion = traditionalCompletion
@@ -1823,6 +1828,7 @@ func For(language Language) Messages {
 		messages.RuleManagement = englishRuleManagement
 		messages.Credentials = englishCredentials
 		messages.ProxyProfiles = englishProxyProfiles
+		messages.ShellProfiles = englishShellProfiles
 		messages.HostTags = englishHostTags
 		messages.History = englishHistory
 		messages.Completion = englishCompletion

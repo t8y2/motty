@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -38,6 +39,9 @@ type hostCatalogDocument struct {
 	Groups        []savedHostGroup    `json:"groups,omitempty"`
 	Credentials   []savedCredential   `json:"credentials,omitempty"`
 	ProxyProfiles []savedProxyProfile `json:"proxy_profiles,omitempty"`
+	// ShellProfiles travel only in the encrypted export: their env and scripts
+	// can hold tokens. Local file paths and approvals never leave the device.
+	ShellProfiles []savedShellProfile `json:"shell_profiles,omitempty"`
 	Secrets       []hostCatalogSecret `json:"secrets,omitempty"`
 }
 
@@ -182,6 +186,17 @@ func (state *State) buildHostCatalogDocument(hosts []Host, includeSecrets bool) 
 	document.Credentials, document.ProxyProfiles, document.Secrets, err = state.collectExportedHostSecrets(hosts)
 	if err != nil {
 		return hostCatalogDocument{}, err
+	}
+	seenShellProfiles := make(map[string]bool)
+	for _, host := range hosts {
+		for _, id := range host.ShellProfiles {
+			if profile, ok := state.shellProfileByID(id); ok && !seenShellProfiles[id] {
+				seenShellProfiles[id] = true
+				document.ShellProfiles = append(document.ShellProfiles, savedShellProfile{
+					ID: profile.ID, Name: profile.Name, Source: profile.Source.String(), Env: profile.Env, Script: profile.Script,
+				})
+			}
+		}
 	}
 	for _, profile := range document.ProxyProfiles {
 		if profile.Kind == proxyKindString(sshconn.ProxyCommand) || profile.User != "" {
@@ -428,6 +443,7 @@ func parsePlainHostCatalog(data []byte) (hostCatalogDocument, error) {
 	// Plain unencrypted catalog files never carry secrets.
 	document.Credentials = nil
 	document.ProxyProfiles = nil
+	document.ShellProfiles = nil
 	document.Secrets = nil
 	return document, nil
 }
@@ -472,6 +488,7 @@ func (state *State) applyCatalogDocument(document hostCatalogDocument, withSecre
 	prevGroups := append([]hostGroup(nil), state.hostGroups...)
 	prevCredentials := append([]credential(nil), state.credentials...)
 	prevProxyProfiles := append([]proxyProfile(nil), state.proxyProfiles...)
+	prevShellProfiles := append([]shellProfile(nil), state.shellProfiles...)
 	prevNextHostID := state.nextHostID
 	prevSelectedHostID := state.selectedHostID
 	restoreSnapshot := func() {
@@ -479,6 +496,7 @@ func (state *State) applyCatalogDocument(document hostCatalogDocument, withSecre
 		state.hostGroups = prevGroups
 		state.credentials = prevCredentials
 		state.proxyProfiles = prevProxyProfiles
+		state.shellProfiles = prevShellProfiles
 		state.nextHostID = prevNextHostID
 		state.selectedHostID = prevSelectedHostID
 		state.hostDataChanged()
@@ -506,7 +524,8 @@ func (state *State) applyCatalogDocument(document hostCatalogDocument, withSecre
 	}
 
 	var vaultChanges []vault.Change
-	var addedCredentials, addedProfiles []string
+	var addedCredentials, addedProfiles, addedShellProfiles []string
+	firstAdded := len(state.hosts)
 	for _, entry := range document.Hosts {
 		host, ok := state.hostFromCatalogEntry(entry)
 		if !ok {
@@ -538,6 +557,7 @@ func (state *State) applyCatalogDocument(document hostCatalogDocument, withSecre
 			if host.ProxyProfile != "" {
 				addedProfiles = append(addedProfiles, host.ProxyProfile)
 			}
+			addedShellProfiles = append(addedShellProfiles, host.ShellProfiles...)
 		}
 	}
 
@@ -587,6 +607,32 @@ func (state *State) applyCatalogDocument(document hostCatalogDocument, withSecre
 					vaultChanges = append(vaultChanges, vault.Change{Name: old, Value: value})
 				}
 			}
+		}
+	}
+
+	if withSecrets && added > 0 {
+		// Imported unconfirmed: a script from a file runs only after the user
+		// reviews it on this device.
+		for _, entry := range decodeShellProfiles(document.ShellProfiles) {
+			if !containsString(addedShellProfiles, entry.ID) || len(state.shellProfiles) >= maxShellProfiles {
+				continue
+			}
+			if _, exists := state.shellProfileByID(entry.ID); !exists {
+				state.shellProfiles = append(state.shellProfiles, entry)
+				extraMetadata = true
+			}
+		}
+	}
+	// A binding to a profile this device does not have would only warn on
+	// every connection; drop it.
+	for index := firstAdded; index < len(state.hosts); index++ {
+		host := &state.hosts[index]
+		host.ShellProfiles = slices.DeleteFunc(host.ShellProfiles, func(id string) bool {
+			_, ok := state.shellProfileByID(id)
+			return !ok
+		})
+		if len(host.ShellProfiles) == 0 {
+			host.ShellProfiles = nil
 		}
 	}
 

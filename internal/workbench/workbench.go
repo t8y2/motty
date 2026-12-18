@@ -1537,6 +1537,8 @@ type State struct {
 	triggers                    triggerUI
 	credentialForm              credentialUI
 	proxyProfileForm            proxyProfileUI
+	shellProfileForm            shellProfileUI
+	shellProfileLocalFiles      map[string]string
 	// proxyProfileReturn is the modal the profile dialog returns to when the
 	// host proxy dialog opened it to make a profile for itself; modalNone otherwise.
 	proxyProfileReturn modalKind
@@ -2236,6 +2238,15 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		case hitTriggerDelay:
 			return &state.triggers.delay
 		}
+	case modalShellProfile:
+		switch hit {
+		case hitShellProfileName:
+			return &state.shellProfileForm.name
+		case hitShellProfileEnv:
+			return &state.shellProfileForm.env
+		case hitShellProfileScript:
+			return &state.shellProfileForm.script
+		}
 	case modalAutofillRule:
 		switch hit {
 		case hitAutofillName:
@@ -2550,6 +2561,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		return
 	case modalProxyProfile:
 		state.clickProxyProfileDialog(id)
+		return
+	case modalShellProfile:
+		state.clickShellProfileDialog(id)
 		return
 	case modalAutofillConfirm:
 		state.clickAutofillConfirm(id)
@@ -4512,6 +4526,10 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		(event.Target == hitProxyProfileName || event.Target == hitProxyProfileAddress || event.Target == hitProxyProfileUser ||
 			event.Target == hitProxyProfilePassword || event.Target == hitProxyProfileTarget) {
 		state.submitProxyProfile(false)
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
+	if state.modal == modalShellProfile && event.Key == gfx.KeyEnter && !event.Repeat && event.Target == hitShellProfileName {
+		state.submitShellProfile()
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if state.modal == modalHighlightRule && event.Key == gfx.KeyEnter && (event.Target == hitHighlightPattern || event.Target == hitHighlightName) && !event.Repeat {

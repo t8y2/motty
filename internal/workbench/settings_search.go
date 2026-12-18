@@ -483,6 +483,8 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	// list; the list's buttons are found by the row.
 	rowSearch(settingsConnection, state.messages.ProxyProfiles.Group, state.messages.ProxyProfiles.RowDescription,
 		state.messages.SettingsManage+" "+state.messages.ProxyProfiles.Add)
+	rowSearch(settingsConnection, state.messages.ShellProfiles.Group, state.messages.ShellProfiles.RowDescription,
+		state.messages.SettingsManage+" "+state.messages.ShellProfiles.Add)
 	if !browserPlatform() {
 		row(settingsConnection, state.messages.SSHSync.ToggleRow, state.messages.SSHSync.ToggleDescription)
 		row(settingsConnection, state.messages.SSHSync.FileRow, "")

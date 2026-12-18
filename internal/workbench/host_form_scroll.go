@@ -262,7 +262,7 @@ func (state *State) rememberHostChoice(canvas *gfx.Canvas, bounds gfx.Rect, chos
 func (state *State) hostFormPopupOpen() bool {
 	e := &state.editor
 	return e.identityOpen || e.credentialOpen ||
-		e.groupPicker.control.Open || e.tagPicker.control.Open
+		e.groupPicker.control.Open || e.tagPicker.control.Open || e.shellProfiles.Open
 }
 
 // scrollHostForm gives the wheel to the body's page scroll area, whose offset the
@@ -270,6 +270,9 @@ func (state *State) hostFormPopupOpen() bool {
 // its backdrop: a wheel the body cannot use goes nowhere else, and the page's
 // own routing keeps the same event from falling back to the window's handler.
 func (state *State) scrollHostForm(event gfx.ScrollEvent) gfx.EventResult {
+	if state.editor.shellProfiles.Open && state.editor.shellProfilePicker != nil {
+		return gfx.EventResult{Handled: true, Repaint: state.editor.shellProfilePicker.Wheel(event)}
+	}
 	if !state.hostFormPageListOpen() && !hostFormContains(state.editor.form.viewport, event.X, event.Y) {
 		return gfx.EventResult{Handled: true}
 	}
@@ -294,6 +297,9 @@ func (state *State) hostFormPageListOpen() bool {
 		if combo := f.encodingBox.ComboState(); combo != nil && combo.GetList().Open {
 			return true
 		}
+	}
+	if state.editor.shellProfiles.Open {
+		return true
 	}
 	return false
 }

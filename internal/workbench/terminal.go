@@ -1580,7 +1580,7 @@ func (state *State) openShell(session *Session) {
 	// A container shell is not the host's shell: it has no folder or prompt to
 	// report, whether it runs over SSH or in a distribution.
 	config.IntegrateShell = session.containerCommand == "" && (session.isLocal() || (session.host.isSSH() && !session.host.bootTerminal() && !session.host.interactiveOnly() &&
-		(session.host.LoginCommand != "" || !state.sftpFollowOff || state.sftpTerminalFollow || state.tabTitleMode == tabTitleDirectory ||
+		(session.host.LoginCommand != "" || state.wantsShellEnvInjection(session) || !state.sftpFollowOff || state.sftpTerminalFollow || state.tabTitleMode == tabTitleDirectory ||
 			!state.history.suggestOff && !session.host.NoHistory)))
 	config.IntegrationToken = t.folderToken
 	if !session.isLocal() {
@@ -3380,7 +3380,11 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 		result.Handled = true
 		return result
 	}
-	if state.modal == modalForm || state.modal == modalThemeEditor || state.modal == modalTriggerRule {
+	if state.modal == modalForm && state.form.batchEdit && state.form.batch != nil &&
+		state.form.batch.shellProfiles.Open && state.form.batch.shellProfilePicker != nil {
+		return gfx.EventResult{Handled: true, Repaint: state.form.batch.shellProfilePicker.Wheel(event)}
+	}
+	if state.modal == modalForm || state.modal == modalThemeEditor || state.modal == modalTriggerRule || state.modal == modalShellProfile {
 		// The form's multiline fields are page text areas: the page scrolls them,
 		// and the dialog keeps the wheel from the window behind it.
 		result := state.windowPage().RouteWheel(event)

@@ -3,7 +3,9 @@ package workbench
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 
 	"motty/internal/cmdhistory"
+	"motty/internal/i18n"
 	"motty/internal/shellkind"
 	"motty/internal/sshconn"
 	"motty/internal/term"
@@ -51,7 +54,7 @@ const (
 
 type subshellIntegrationProber interface {
 	ProbeUserShell(context.Context, string) string
-	UploadIntegration(context.Context, string, string, string) (string, error)
+	UploadIntegration(context.Context, string, string, string, [][]byte) (string, error)
 }
 
 // subshellInjection tracks a post-login command that switches to a new
@@ -95,6 +98,8 @@ type shellProbe struct {
 	// with OSC 7 but not the OSC 133 command and prompt markers the uploaded
 	// integration adds, so the shell must not be taken as prompt-reporting.
 	directoryOnly bool
+	shellEnvWarn  string
+	hotReload     bool
 }
 
 // terminalInjection is one shell's integration installation.
@@ -118,7 +123,8 @@ type terminalInjection struct {
 	echoTag []byte
 	// lateEcho marks a window reopened by a recognized echo, so its own failure
 	// gives up instead of looking for an echo that will not come again.
-	lateEcho bool
+	lateEcho  bool
+	lateProbe shellProbe
 	// rejectedShell is the family of a shell that rejected the injected script
 	// in the hidden window (a nushell or fish started from a POSIX login
 	// profile), so the window settles after injectionQuiet instead of waiting out
@@ -150,6 +156,10 @@ type terminalInjection struct {
 	subshellActive bool
 	sharedToken    bool // the parent and a re-injected shell can both report this token
 	parentProbe    shellProbe
+
+	hotReload              bool
+	hotReloadNotify        bool
+	hotReloadWasIntegrated bool
 }
 
 func canSubshellReinject(targetUser, hostUser string) bool {
@@ -202,6 +212,14 @@ func (state *State) startSubshellInjection(session *Session, sub subshellInjecti
 	}
 	token := t.folderToken
 	parentProbe := t.injection.probe
+	// A login-style switch (sudo -i, su -) clears the parent's environment, so
+	// the host's profiles go to the new shell too. Their skip warnings were
+	// already shown at login.
+	var shellEnvSnap shellEnvSnapshot
+	hasShellEnv := state.wantsShellEnvInjection(session)
+	if hasShellEnv {
+		shellEnvSnap = state.buildShellEnvSnapshot(state.sessionEffectiveHost(session))
+	}
 	result := make(chan shellProbe, 1)
 	// Preserve lastOutput/outputSeen so once probe + upload finish,
 	// beginInjection runs immediately without an extra injectionQuiet wait.
@@ -226,9 +244,13 @@ func (state *State) startSubshellInjection(session *Session, sub subshellInjecti
 		if shellPath == "" {
 			shellPath = prober.ProbeUserShell(ctx, sub.targetUser)
 		}
+		var userScripts [][]byte
+		if hasShellEnv {
+			userScripts, _ = assembleShellEnvScripts(shellEnvSnap)
+		}
 		probe := shellProbe{path: shellPath, kind: shellkind.POSIX}
 		if shellPath != "" {
-			probe.line, probe.err = prober.UploadIntegration(ctx, shellPath, token, "")
+			probe.line, probe.err = prober.UploadIntegration(ctx, shellPath, token, "", userScripts)
 		}
 		result <- probe
 		if state.options.Invalidate != nil {
@@ -302,7 +324,7 @@ func (state *State) startInjection(session *Session, shell Shell) {
 	}
 	prober, ok := session.conn.(interface {
 		ProbeShellResult(context.Context) (string, shellkind.Kind, error)
-		UploadIntegration(context.Context, string, string, string) (string, error)
+		UploadIntegration(context.Context, string, string, string, [][]byte) (string, error)
 		PtyShellIntegration(string, string) (string, bool)
 	})
 	if !ok {
@@ -318,15 +340,30 @@ func (state *State) startInjection(session *Session, shell Shell) {
 		return
 	}
 	token, directory := t.folderToken, session.startDirectory
+	var shellEnvSnap shellEnvSnapshot
+	hasShellEnv := state.wantsShellEnvInjection(session)
+	if hasShellEnv {
+		shellEnvSnap = state.buildShellEnvSnapshot(state.sessionEffectiveHost(session))
+	}
 	result := make(chan shellProbe, 1)
 	t.injection = terminalInjection{phase: injectionWaiting, result: result, token: token, directory: directory, since: state.now()}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
+		var userScripts [][]byte
+		var shellEnvWarnings []string
+		if hasShellEnv {
+			userScripts, shellEnvWarnings = assembleShellEnvScripts(shellEnvSnap)
+		}
 		path, kind, probeErr := prober.ProbeShellResult(ctx)
 		probe := shellProbe{path: path, kind: kind}
+		uploadedUserScripts := false
 		probe.line, probe.err = activationLine(kind, path, token, directory, -1, func() (string, error) {
-			return prober.UploadIntegration(ctx, path, token, directory)
+			line, err := prober.UploadIntegration(ctx, path, token, directory, userScripts)
+			if err == nil && len(userScripts) > 0 {
+				uploadedUserScripts = true
+			}
+			return line, err
 		})
 		// The uploaded integration needs a command session. A bastion that permits
 		// only the interactive shell refuses it (or the host is kept to that
@@ -334,6 +371,7 @@ func (state *State) startInjection(session *Session, shell Shell) {
 		// no second channel. A shell the probe reached but the upload does not
 		// cover (anything but Bash/Zsh) is left unintegrated: its own syntax is
 		// not what the pty line installs.
+		uploadErr := probe.err
 		if probe.line == "" {
 			fallback := probeErr != nil ||
 				(probe.err != nil && !errors.Is(probe.err, sshconn.ErrIntegrationUnsupported))
@@ -342,6 +380,20 @@ func (state *State) startInjection(session *Session, shell Shell) {
 					probe = shellProbe{kind: shellkind.POSIX, line: line, directoryOnly: true}
 				}
 			}
+		}
+		if hasShellEnv && !uploadedUserScripts && len(userScripts) > 0 {
+			switch {
+			case errors.Is(probeErr, sshconn.ErrIntegrationUnavailable),
+				errors.Is(probeErr, sshconn.ErrCommandRefused),
+				errors.Is(uploadErr, sshconn.ErrIntegrationUnavailable),
+				errors.Is(uploadErr, sshconn.ErrCommandRefused):
+				shellEnvWarnings = append(shellEnvWarnings, shellEnvSnap.messages.WarnUnavailable)
+			default:
+				shellEnvWarnings = append(shellEnvWarnings, shellEnvFailureWarning(shellEnvSnap.messages, uploadErr, kind))
+			}
+		}
+		if len(shellEnvWarnings) > 0 {
+			probe.shellEnvWarn = strings.Join(shellEnvWarnings, "\n")
 		}
 		result <- probe
 		if state.options.Invalidate != nil {
@@ -377,6 +429,9 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 		case probe := <-injection.result:
 			injection.result = nil
 			injection.probe, injection.probed = probe, true
+			if probe.shellEnvWarn != "" {
+				state.showActionWarning(state.messages.ShellProfiles.Group, probe.shellEnvWarn)
+			}
 		default:
 		}
 	}
@@ -392,31 +447,33 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 		} else if now-injection.since < injectionGrace {
 			return
 		}
-		row := t.screen.RowText(t.screen.Cursor().Y)
-		if strings.TrimSpace(row) == "" {
-			// The shell's output ends on a fresh line: it has not drawn a prompt
-			// yet, so it is still starting up. Writing the activation line now
-			// would only leave it in the pty's input buffer as typeahead, for
-			// whatever reads next to consume — a startup update prompt takes it
-			// as its answer — and the first prompt would be lost. Wait for the
-			// shell to draw its prompt; new output wakes the pump, so only the
-			// overall deadline needs a frame.
-			if injection.promptWaitAt == 0 {
-				injection.promptWaitAt = now
+		if !injection.hotReload || !injection.hotReloadWasIntegrated {
+			row := t.screen.RowText(t.screen.Cursor().Y)
+			if strings.TrimSpace(row) == "" {
+				// The shell's output ends on a fresh line: it has not drawn a prompt
+				// yet, so it is still starting up. Writing the activation line now
+				// would only leave it in the pty's input buffer as typeahead, for
+				// whatever reads next to consume — a startup update prompt takes it
+				// as its answer — and the first prompt would be lost. Wait for the
+				// shell to draw its prompt; new output wakes the pump, so only the
+				// overall deadline needs a frame.
+				if injection.promptWaitAt == 0 {
+					injection.promptWaitAt = now
+				}
+				if now-injection.promptWaitAt >= injectionTimeout {
+					state.failInjection(session)
+				}
+				return
 			}
-			if now-injection.promptWaitAt >= injectionTimeout {
+			if shellAwaitsAnswer(row) {
+				// The shell is waiting for the user to answer something it printed —
+				// a startup question such as oh-my-zsh's update prompt, a secret
+				// prompt, or a REPL. The activation line would be read as that answer
+				// and the question erased. Leave the shell to the user and run
+				// unintegrated (ADR 0025's fail-open).
 				state.failInjection(session)
+				return
 			}
-			return
-		}
-		if shellAwaitsAnswer(row) {
-			// The shell is waiting for the user to answer something it printed —
-			// a startup question such as oh-my-zsh's update prompt, a secret
-			// prompt, or a REPL. The activation line would be read as that answer
-			// and the question erased. Leave the shell to the user and run
-			// unintegrated (ADR 0025's fail-open).
-			state.failInjection(session)
-			return
 		}
 		state.beginInjection(session)
 	case injectionSuppressing:
@@ -482,12 +539,20 @@ func (state *State) beginInjection(session *Session) {
 			return
 		}
 	}
-	if !injection.subshellActive {
+	if !injection.subshellActive && !(injection.hotReload && injection.hotReloadWasIntegrated) {
 		if setter, ok := t.shell.(interface{ SetKind(shellkind.Kind) }); ok && injection.probe.kind != shellkind.Unknown {
 			setter.SetKind(injection.probe.kind)
 		}
 	}
 	if injection.probe.line == "" || injection.probe.err != nil || t.shell == nil {
+		state.failInjection(session)
+		return
+	}
+	if injection.hotReload && (t.exec != nil || t.promptDirty || session.transferBusy() || t.login.hasPendingOrRunningLogin() ||
+		(injection.hotReloadWasIntegrated && t.commandReporting && !t.promptReady)) {
+		if injection.hotReloadNotify {
+			state.status = state.messages.ShellProfiles.ReloadSkippedBusy
+		}
 		state.failInjection(session)
 		return
 	}
@@ -497,6 +562,9 @@ func (state *State) beginInjection(session *Session) {
 	// as for any shell that cannot be reached, instead of holding input for the
 	// whole window.
 	if t.screen.Modes().AltScreen {
+		if injection.hotReload && injection.hotReloadNotify {
+			state.status = state.messages.ShellProfiles.ReloadSkippedBusy
+		}
 		state.failInjection(session)
 		return
 	}
@@ -521,6 +589,7 @@ func (state *State) beginInjection(session *Session) {
 	injection.phase = injectionSuppressing
 	injection.started = state.now()
 	injection.rejectedShell = shellkind.Unknown
+	injection.lateProbe = shellProbe{}
 	injection.buf = injection.buf[:0]
 	// Typed directly: this is not the user's input and must not be recorded,
 	// predicted or queued behind itself. The activation line is short enough
@@ -550,6 +619,7 @@ func (state *State) applyInjection(session *Session, data []byte) (rest []byte, 
 		if bytes.Contains(injection.buf[:index], commandStart) {
 			t.commandReporting = true
 		}
+		rcFailed := bytes.Contains(injection.buf[:index], sshconn.IntegrationRCFailMarker(injection.token))
 		rest = append([]byte(nil), injection.buf[index+len(injection.marker):]...)
 		if injection.probe.kind == shellkind.PowerShell {
 			// The console behind the pty draws the next prompt relative to
@@ -559,13 +629,55 @@ func (state *State) applyInjection(session *Session, data []byte) (rest []byte, 
 			// Moving it to that start and clearing the row makes the two agree.
 			rest = append([]byte("\r\x1b[2K"), rest...)
 		}
+		wasSubshell := injection.subshellActive
+		wasHotReload := injection.hotReload
+		wasHotReloadNotify := injection.hotReloadNotify
+		wasHotReloadIntegrated := injection.hotReloadWasIntegrated
+		wasLateEcho := injection.lateEcho
+		parentProbe := injection.parentProbe
+		probeLine := injection.probe.line
+		probeDirectoryOnly := injection.probe.directoryOnly
+
 		injection.buf = injection.buf[:0]
 		injection.phase = injectionDone
 		// The echo arrived, however late: the shell is integrated after all.
 		injection.echoTag = nil
 		injection.lateEcho = false
+		injection.lateProbe = shellProbe{}
 		injection.rejectedShell = shellkind.Unknown
-		if injection.subshellActive {
+		injection.subshellActive = false
+		injection.hotReload = false
+		injection.hotReloadNotify = false
+		injection.hotReloadWasIntegrated = false
+		injection.parentProbe = shellProbe{}
+
+		if rcFailed {
+			state.showActionWarning(state.messages.ShellProfiles.Group, state.messages.ShellProfiles.ReloadFailed)
+			switch {
+			case wasHotReload:
+				if wasHotReloadNotify {
+					state.status = state.messages.ShellProfiles.ReloadFailed
+				}
+				t.integrated = wasHotReloadIntegrated
+				injection.probe = parentProbe
+			case wasSubshell || wasLateEcho:
+				injection.probe = parentProbe
+			default:
+				t.integrated = false
+			}
+			if cleanupCmd := sshconn.IntegrationCleanupCommand(probeLine); cleanupCmd != "" && session.conn != nil {
+				conn := session.conn
+				go func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+					defer cancel()
+					_, _ = conn.RunCommand(ctx, cleanupCmd, 256)
+				}()
+			}
+			t.flushInjectionInput()
+			return rest, true
+		}
+
+		if wasSubshell {
 			t.screen.ForgetRunningCommand()
 			// A password line entered for sudo/su increments submittedLines
 			// without producing a parent OSC 133;C. The newly integrated shell
@@ -573,15 +685,16 @@ func (state *State) applyInjection(session *Session, data []byte) (rest []byte, 
 			// before releasing any queued user input.
 			t.submittedLines = 0
 			t.promptDirty = false
-			injection.subshellActive = false
-			injection.parentProbe = shellProbe{}
 		}
 		// The pty-only fallback hook does not report prompts, so a shell it
 		// installed into must not be taken as prompt-reporting: consumers such
 		// as the login command and the assistant would otherwise wait for an
 		// announcement that never comes. Folder following still works from its
 		// OSC 7 reports, which do not depend on this flag.
-		t.integrated = !injection.probe.directoryOnly
+		t.integrated = !probeDirectoryOnly
+		if wasHotReload && wasHotReloadNotify {
+			state.status = state.messages.ShellProfiles.ReloadDone
+		}
 		// The hidden echo ended the first prompt line, and the shell's next
 		// prompt clears and redraws that line itself (the first-prompt prefix
 		// the integration installs). Erasing here would paint a frame with the
@@ -738,6 +851,10 @@ func (state *State) catchLateEcho(session *Session, data []byte) (emit []byte, c
 		return data, false
 	}
 	// The echo stays out of the screen: only what preceded it is shown now.
+	if injection.lateProbe.line != "" {
+		injection.parentProbe = injection.probe
+		injection.probe = injection.lateProbe
+	}
 	injection.buf = append(injection.buf[:0], data[index:]...)
 	injection.phase = injectionSuppressing
 	injection.lateEcho = true
@@ -755,25 +872,269 @@ func (state *State) failInjection(session *Session) {
 	if !injection.holding() && injection.phase != injectionSuppressing {
 		return
 	}
+	prevPhase := injection.phase
+	pendingProbe := injection.probe
+	hadLateProbe := injection.lateProbe.line != ""
 	subshell := injection.subshellActive
+	hotReload := injection.hotReload
+	hotReloadErr := injection.probe.err
+	hotReloadWarn := injection.probe.shellEnvWarn
+	hotReloadNotify := injection.hotReloadNotify
+	hotReloadWasIntegrated := injection.hotReloadWasIntegrated
+	lateEcho := injection.lateEcho
 	injection.phase = injectionFailed
 	injection.buf = injection.buf[:0]
 	injection.rejectedShell = shellkind.Unknown
 	injection.subshellActive = false
+	injection.hotReload = false
+	injection.hotReloadNotify = false
+	injection.hotReloadWasIntegrated = false
 	// The first failure keeps looking for the activation line's echo: a link
 	// that stalled past the deadline delivers it later. A window reopened by
 	// that echo has seen it already, so its failure stops the search.
 	if injection.lateEcho {
 		injection.echoTag = nil
 		injection.lateEcho = false
+		injection.lateProbe = shellProbe{}
+		if hadLateProbe {
+			injection.probe = injection.parentProbe
+			injection.parentProbe = shellProbe{}
+		}
+	} else if prevPhase == injectionSuppressing && len(injection.echoTag) > 0 && pendingProbe.line != "" {
+		injection.lateProbe = pendingProbe
 	}
-	if subshell {
+	if subshell || hotReload {
 		injection.probe = injection.parentProbe
 		injection.parentProbe = shellProbe{}
-	} else {
+		if hotReload {
+			// The phase stays failed so a reload line echoed after the deadline
+			// is still caught and hidden (see applyOutput).
+			t.integrated = hotReloadWasIntegrated
+			if hotReloadNotify {
+				if prevPhase == injectionSuppressing {
+					state.status = state.messages.ShellProfiles.ReloadFailed
+				} else if errors.Is(hotReloadErr, errShellEnvNothingToLoad) && hotReloadWarn == "" {
+					state.status = state.messages.ShellProfiles.ReloadNothing
+				}
+			}
+		}
+	} else if !lateEcho {
+		// A reopened late-echo window that fails again keeps what the first
+		// failure decided (an integrated parent stays integrated).
 		t.integrated = false
 	}
 	t.flushInjectionInput()
+}
+
+type shellEnvReloadResult uint8
+
+const (
+	shellEnvReloadStarted shellEnvReloadResult = iota
+	shellEnvReloadNoProfiles
+	shellEnvReloadBusy
+	shellEnvReloadUnavailable
+)
+
+func (state *State) sessionEffectiveHost(session *Session) Host {
+	if session == nil {
+		return Host{}
+	}
+	if session.HostID != 0 {
+		if fresh, ok := state.hostByID(session.HostID); ok {
+			return fresh
+		}
+	}
+	return session.host
+}
+
+func (state *State) canReloadShellEnv(session *Session) bool {
+	if session == nil || session.term == nil || session.term.shell == nil || session.term.ended {
+		return false
+	}
+	if session.isLocal() || session.containerCommand != "" || session.mcpOwner != "" {
+		return false
+	}
+	host := state.sessionEffectiveHost(session)
+	if !host.isSSH() || host.bootTerminal() || host.interactiveOnly() {
+		return false
+	}
+	return len(host.ShellProfiles) > 0
+}
+
+func (state *State) sessionIdleForShellEnvReload(session *Session) bool {
+	if session == nil || session.term == nil {
+		return false
+	}
+	t := session.term
+	// A login command's subshell is still settling: reloading the parent now
+	// would cancel its pending re-injection.
+	if t.shell == nil || t.ended || t.injection.holding() || t.injection.subshell.pending || t.screen == nil || t.screen.Modes().AltScreen || t.exec != nil || session.transferBusy() || t.login.hasPendingOrRunningLogin() {
+		return false
+	}
+	if t.integrated {
+		if t.commandReporting {
+			return t.promptReady && !t.promptDirty
+		}
+		if !t.promptIdle() || t.promptDirty {
+			return false
+		}
+	}
+	if t.promptDirty {
+		return false
+	}
+	row := t.screen.RowText(t.screen.Cursor().Y)
+	return screenShowsPOSIXPrompt(t.screen) && !shellAwaitsAnswer(row)
+}
+
+func (state *State) reloadSessionShellEnv(session *Session, notifyStatus bool) shellEnvReloadResult {
+	m := state.messages.ShellProfiles
+	if session == nil || session.term == nil || session.term.shell == nil || session.term.ended {
+		if notifyStatus {
+			state.status = m.WarnUnavailable
+		}
+		return shellEnvReloadUnavailable
+	}
+	host := state.sessionEffectiveHost(session)
+	if session.isLocal() || session.containerCommand != "" || session.mcpOwner != "" || !host.isSSH() || host.bootTerminal() || host.interactiveOnly() {
+		if notifyStatus {
+			state.status = m.WarnUnavailable
+		}
+		return shellEnvReloadUnavailable
+	}
+	if len(host.ShellProfiles) == 0 {
+		if notifyStatus {
+			state.status = m.ReloadNothing
+		}
+		return shellEnvReloadNoProfiles
+	}
+	if !state.sessionIdleForShellEnvReload(session) {
+		if notifyStatus {
+			state.status = m.ReloadSkippedBusy
+		}
+		return shellEnvReloadBusy
+	}
+	prober, ok := session.conn.(interface {
+		ProbeShellResult(context.Context) (string, shellkind.Kind, error)
+		UploadIntegration(context.Context, string, string, string, [][]byte) (string, error)
+		UploadUserRC(context.Context, string, string, [][]byte) (string, error)
+	})
+	if !ok {
+		if notifyStatus {
+			state.status = m.WarnUnavailable
+		}
+		return shellEnvReloadUnavailable
+	}
+	t := session.term
+	if t.folderToken == "" {
+		t.folderToken = rand.Text()
+		if t.screen != nil {
+			t.screen.SetPromptToken(t.folderToken)
+		}
+	}
+	token := t.folderToken
+	wasIntegrated := t.integrated
+	parentProbe := t.injection.probe
+	knownPath := parentProbe.path
+	snap := state.buildShellEnvSnapshot(host)
+	now := state.now()
+	result := make(chan shellProbe, 1)
+	t.injection = terminalInjection{
+		phase:                  injectionWaiting,
+		result:                 result,
+		token:                  token,
+		since:                  now,
+		lastOutput:             now - injectionQuiet,
+		outputSeen:             true,
+		hotReload:              true,
+		hotReloadNotify:        notifyStatus,
+		hotReloadWasIntegrated: wasIntegrated,
+		sharedToken:            t.injection.sharedToken,
+		parentProbe:            parentProbe,
+		// An earlier window's line may still be echoed late; keep looking for it.
+		echoTag:   t.injection.echoTag,
+		lateProbe: t.injection.lateProbe,
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		scripts, warnings := assembleShellEnvScripts(snap)
+		if len(scripts) == 0 {
+			result <- shellProbe{
+				err:          errShellEnvNothingToLoad,
+				shellEnvWarn: strings.Join(warnings, "\n"),
+				hotReload:    true,
+			}
+			if state.options.Invalidate != nil {
+				state.options.Invalidate()
+			}
+			return
+		}
+		shellPath := knownPath
+		kind := parentProbe.kind
+		var probeErr error
+		if shellPath == "" {
+			shellPath, kind, probeErr = prober.ProbeShellResult(ctx)
+		}
+		probe := shellProbe{path: shellPath, kind: kind, hotReload: true}
+		if probeErr != nil {
+			probe.err = probeErr
+		} else if (kind == shellkind.POSIX || kind == shellkind.Unknown) && shellPath != "" {
+			if wasIntegrated {
+				probe.line, probe.err = prober.UploadUserRC(ctx, shellPath, token, scripts)
+			} else {
+				probe.line, probe.err = prober.UploadIntegration(ctx, shellPath, token, "", scripts)
+			}
+		} else {
+			probe.err = sshconn.ErrIntegrationUnsupported
+		}
+		if probe.err != nil {
+			switch {
+			case errors.Is(probe.err, sshconn.ErrIntegrationUnavailable),
+				errors.Is(probe.err, sshconn.ErrCommandRefused):
+				warnings = append(warnings, snap.messages.WarnUnavailable)
+			default:
+				warnings = append(warnings, shellEnvFailureWarning(snap.messages, probe.err, kind))
+			}
+		}
+		probe.shellEnvWarn = strings.Join(warnings, "\n")
+		result <- probe
+		if state.options.Invalidate != nil {
+			state.options.Invalidate()
+		}
+	}()
+	return shellEnvReloadStarted
+}
+
+// shellEnvFailureWarning names why profiles were not uploaded once the command
+// session itself was available: only a shell that is not Bash/Zsh is
+// "unsupported"; a timeout or a server-side write error is an upload failure.
+func shellEnvFailureWarning(m i18n.ShellProfileMessages, err error, kind shellkind.Kind) string {
+	if errors.Is(err, sshconn.ErrIntegrationUnsupported) || (kind != shellkind.POSIX && kind != shellkind.Unknown) {
+		return m.WarnUnsupportedShell
+	}
+	return m.WarnUploadFailed
+}
+
+func (state *State) reloadAllShellEnvs() {
+	m := state.messages.ShellProfiles
+	var started, skippedBusy int
+	for index := range state.sessions {
+		session := &state.sessions[index]
+		if !state.canReloadShellEnv(session) {
+			continue
+		}
+		switch state.reloadSessionShellEnv(session, false) {
+		case shellEnvReloadStarted:
+			started++
+		case shellEnvReloadBusy:
+			skippedBusy++
+		}
+	}
+	if started == 0 && skippedBusy == 0 {
+		state.status = m.ReloadAllNone
+		return
+	}
+	state.status = fmt.Sprintf(m.ReloadAllSummaryFmt, started, skippedBusy)
 }
 
 // flushInjectionInput writes what was typed while the injection was settling.
