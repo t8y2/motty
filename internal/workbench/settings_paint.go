@@ -1120,8 +1120,10 @@ func (page *settingsPage) lineWrap(label, description string, controlWidth float
 }
 
 // lineFor is lineWith whose words are the label of the control with that
-// identity, as a Field's label is: pressing them focuses and clicks it, which for
-// a switch flips it. A zero identity makes the words plain text.
+// identity, as a Field's label is: pressing them focuses and clicks it, as for
+// a field or a color picker. Switches do not label their rows this way: their
+// words are plain text (see lineWith and switchBox). A zero identity makes the
+// words plain text.
 func (page *settingsPage) lineFor(labelFor gfx.ID, label, description string, controlWidth float32, inside func()) ui.Box {
 	return page.lineForLines(labelFor, label, description, controlWidth, settingsDescLines, inside)
 }
@@ -1311,8 +1313,9 @@ func settingsSelectRow[T comparable](page *settingsPage, label, description stri
 // id stays the same in both states, so the keyboard's place in the page does not
 // move when it is pressed.
 func (page *settingsPage) toggleRow(label, description string, on bool, id gfx.ID) {
-	// The control is only a switch: the rest of the row is for the words.
-	page.lineFor(id, label, description, aiSwitchWidth, func() {
+	// The control is only a switch: the rest of the row is for the words, which
+	// are plain text and never flip the switch.
+	page.lineWith(label, description, aiSwitchWidth, func() {
 		page.switchSlot(id, on, false, label)
 	})
 }
@@ -1422,7 +1425,7 @@ func (page *settingsPage) smallButtons(disabled bool, actions []components.Butto
 
 // switchSlot declares a switch with the application's identity and returns it.
 func (page *settingsPage) switchSlot(id gfx.ID, on, disabled bool, label string) ui.Box {
-	return ui.Switch(page.state.pageFlag(on), "").Label(label).Hit(id, label).Disabled(disabled).Shrink(0)
+	return page.state.switchBox(id, page.state.pageFlag(on), on, label).Disabled(disabled)
 }
 
 // button declares a small button with the application's identity and returns it.
