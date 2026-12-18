@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"motty/internal/sshconn"
 	"motty/internal/term"
@@ -999,5 +1000,32 @@ func TestAWakeOverSeveralPanesParsesUnderOneBudget(t *testing.T) {
 	// of its own it would parse several slices.
 	if parsed(1) > pumpSlice {
 		t.Fatalf("the second pane parsed %d bytes of its own budget, more than the one slice the first pane left it", parsed(1))
+	}
+}
+
+func TestTerminalPrimaryWheelDuringMomentumScrollDoesNotZoom(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	clock := time.Second
+	state.options.Now = func() time.Duration { return clock }
+	startSize := state.terminalFontSize
+
+	// Plain wheel starts a scroll gesture.
+	state.terminalScroll(&state.sessions[0], gfx.ScrollEvent{DeltaY: -40})
+	if state.terminalFontSize != startSize {
+		t.Fatalf("plain wheel changed font size from %v to %v", startSize, state.terminalFontSize)
+	}
+
+	// Pressing primary while momentum events continue within the cooldown must not zoom.
+	clock += 100 * time.Millisecond
+	state.terminalScroll(&state.sessions[0], gfx.ScrollEvent{DeltaY: -40, Modifiers: keymap.Primary})
+	if state.terminalFontSize != startSize {
+		t.Fatalf("primary+wheel during momentum scroll changed font size from %v to %v", startSize, state.terminalFontSize)
+	}
+
+	// Once the scroll gesture settles past the cooldown, primary+wheel zooms normally.
+	clock += terminalZoomScrollCooldown
+	state.terminalScroll(&state.sessions[0], gfx.ScrollEvent{DeltaY: -40, Modifiers: keymap.Primary})
+	if state.terminalFontSize != startSize+1 {
+		t.Fatalf("primary+wheel after cooldown = %v, want %v", state.terminalFontSize, startSize+1)
 	}
 }

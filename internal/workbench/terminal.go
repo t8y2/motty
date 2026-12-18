@@ -234,6 +234,12 @@ type terminal struct {
 	// wheelX and wheelY, so half a step in one pane does not complete in another.
 	zoomWheel float32
 
+	// plainScrollAt records the last bare (non-zoom) wheel event on this pane so
+	// pressing the primary modifier while momentum scrolling is still coasting
+	// does not hijack the scroll into a font-size zoom.
+	plainScrollAt  time.Duration
+	hasPlainScroll bool
+
 	// gutterDigits is the high-water digit width reserved for this terminal's
 	// line numbers; see gutterNumberChars.
 	gutterDigits int
@@ -3562,8 +3568,14 @@ func (state *State) terminalScroll(session *Session, event gfx.ScrollEvent) gfx.
 	if modes.Mouse != term.MouseOff && event.Target == session.term.controlID && event.Modifiers&gfx.ModifierShift == 0 {
 		return state.terminalMouseScroll(session, event)
 	}
-	if event.Modifiers&keymap.Primary != 0 && event.Modifiers&gfx.ModifierShift == 0 && state.terminalWheelZoomAllowed(event.DeltaY) {
+	now := state.now()
+	inPlainScroll := t.hasPlainScroll && now >= t.plainScrollAt && now-t.plainScrollAt < terminalZoomScrollCooldown
+	if event.Modifiers&keymap.Primary != 0 && event.Modifiers&gfx.ModifierShift == 0 && !inPlainScroll && state.terminalWheelZoomAllowed(event.DeltaY) {
 		return state.terminalZoomScroll(session, event)
+	}
+	if event.Modifiers&keymap.Primary == 0 || inPlainScroll {
+		t.plainScrollAt = now
+		t.hasPlainScroll = true
 	}
 	if modes.AltScreen {
 		if modes.Mouse != term.MouseOff || !modes.AlternateScroll {
@@ -3611,6 +3623,11 @@ func (state *State) terminalScroll(session *Session, event gfx.ScrollEvent) gfx.
 // terminalZoomTrackpadUnit is how far a precise (trackpad) primary+wheel gesture
 // must travel, in logical pixels, to change the terminal font size by one point.
 const terminalZoomTrackpadUnit = float32(60)
+
+// terminalZoomScrollCooldown is how long after a plain (unmodified) wheel event
+// a primary-modifier wheel stays in scroll mode rather than zooming, preventing
+// momentum scroll + Command on macOS from accidentally resizing the font.
+const terminalZoomScrollCooldown = 400 * time.Millisecond
 
 // terminalWheelZoomAllowed reports whether a primary-modifier wheel in this
 // direction should resize the font. The wheel is a second way to press the
