@@ -447,16 +447,29 @@ type Screen struct {
 	Rect
 }
 
-// ScreenSource is a Session whose server describes its desktop as screens
-// (VNC's ExtendedDesktopSize pseudo-encoding). A server that describes none,
-// such as macOS Screen Sharing, which draws every display into one picture,
-// has no list.
+// ScreenSource is a Session whose server describes its desktop as screens:
+// VNC's ExtendedDesktopSize pseudo-encoding or macOS Screen Sharing's
+// DisplayInfo2. A server that describes none has no list.
 type ScreenSource interface {
 	Session
 	// Screens returns the screens the server last described, in the order it
 	// named them, and a version that changes whenever the list does. The list is
 	// empty until the server has described it.
 	Screens() (screens []Screen, version uint64)
+}
+
+// ScreenSelector is a ScreenSource that can show one of the screens it names
+// alone. For VNC that is a macOS Screen Sharing server switched with
+// SetDisplay, or a server whose desktop is one picture whose part the session
+// asks for and shows; either way the caller names the screen by its id.
+type ScreenSelector interface {
+	ScreenSource
+	// SelectScreen shows the screen with id alone, or all screens together
+	// when id is zero. The picture the server draws arrives through Present.
+	SelectScreen(id uint32) error
+	// ShownScreen is the id of the screen shown alone, or zero when all of them
+	// are shown together (or a region that is not one of the screens).
+	ShownScreen() uint32
 }
 
 // RegionViewer is a Session that can show part of the remote desktop instead of

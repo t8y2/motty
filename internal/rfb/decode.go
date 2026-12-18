@@ -96,6 +96,90 @@ func (client *Client) decodeScreens(sink Sink, width, height int) error {
 	return nil
 }
 
+// decodeDisplayInfo reads macOS Screen Sharing's DisplayInfo2 pseudo-rectangle:
+// a two-byte length and, of that many bytes, the framebuffer's new size, the
+// display shown (AllDisplays for all of them together) and for each display an
+// entry of 56 bytes: two scales, the id, its desktop rectangle, its rectangle
+// in the combined framebuffer, its flags and its pixel format.
+func (client *Client) decodeDisplayInfo(sink Sink) error {
+	const (
+		headerBytes = 20
+		entryBytes  = 56
+		maxDisplays = 64
+	)
+	var lengthBuf [2]byte
+	if _, err := io.ReadFull(client.r, lengthBuf[:]); err != nil {
+		return err
+	}
+	length := int(binary.BigEndian.Uint16(lengthBuf[:]))
+	if length < headerBytes || length > headerBytes+maxDisplays*entryBytes {
+		return fmt.Errorf("%w: a %d byte display description", ErrProtocol, length)
+	}
+	body := make([]byte, length)
+	if _, err := io.ReadFull(client.r, body); err != nil {
+		return err
+	}
+	width, height := int(binary.BigEndian.Uint16(body[6:])), int(binary.BigEndian.Uint16(body[8:]))
+	if width == 0 || height == 0 {
+		return fmt.Errorf("%w: a %dx%d display", ErrProtocol, width, height)
+	}
+	if err := checkSize(width, height); err != nil {
+		return err
+	}
+	count := int(binary.BigEndian.Uint16(body[18:]))
+	if count == 0 || count > maxDisplays || length != headerBytes+count*entryBytes {
+		return fmt.Errorf("%w: %d displays in a %d byte description", ErrProtocol, count, length)
+	}
+	displays := make([]Display, count)
+	for index := range count {
+		at := headerBytes + index*entryBytes
+		id := binary.BigEndian.Uint32(body[at+16:])
+		left := int(int16(binary.BigEndian.Uint16(body[at+30:])))
+		top := int(int16(binary.BigEndian.Uint16(body[at+28:])))
+		right := int(int16(binary.BigEndian.Uint16(body[at+34:])))
+		bottom := int(int16(binary.BigEndian.Uint16(body[at+32:])))
+		displayWidth, displayHeight := right-left, bottom-top
+		if id == AllDisplays || displayWidth <= 0 || displayHeight <= 0 ||
+			displayWidth > MaxDimension || displayHeight > MaxDimension || displayWidth*displayHeight > MaxPixels {
+			return fmt.Errorf("%w: a %dx%d display with id %d", ErrProtocol, displayWidth, displayHeight, id)
+		}
+		for _, other := range displays[:index] {
+			if other.ID == id {
+				return fmt.Errorf("%w: display %d twice", ErrProtocol, id)
+			}
+		}
+		displays[index] = Display{
+			ID: id, X: left, Y: top, Width: displayWidth, Height: displayHeight,
+			Main: binary.BigEndian.Uint32(body[at+36:])&1 != 0,
+		}
+	}
+	shown := binary.BigEndian.Uint32(body[10:])
+	if shown != AllDisplays {
+		found := false
+		for _, display := range displays {
+			if display.ID == shown {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("%w: display %d shown but not listed", ErrProtocol, shown)
+		}
+	}
+	client.mu.Lock()
+	changed := width != client.width || height != client.height
+	client.width, client.height = width, height
+	if changed {
+		client.clampRegionLocked(width, height)
+	}
+	client.mu.Unlock()
+	if changed {
+		sink.Resize(width, height)
+	}
+	sink.DisplayInfo(DisplayInfo{Shown: shown, Displays: displays})
+	return nil
+}
+
 func (client *Client) decodeCopyRect(sink Sink, x, y, width, height int) error {
 	var source [4]byte
 	if _, err := io.ReadFull(client.r, source[:]); err != nil {

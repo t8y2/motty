@@ -9,7 +9,7 @@ A remote-desktop host opens as a tab that shows a picture instead of a terminal.
 - RFB 3.3, 3.7 and 3.8, including negotiation from 4.0 and RealVNC's 4.1 and 5.0 banners to 3.8
 - Security types None, VNC Authentication and RealVNC RA2 (RSA-AES, type 5)
 - Encodings Raw, CopyRect, RRE, Hextile and ZRLE
-- Desktop resize, including ExtendedDesktopSize with its list of screens
+- Desktop resize, including ExtendedDesktopSize with its list of screens and macOS Screen Sharing's DisplayInfo2 display list with SetDisplay
 - Pointer, keyboard and text clipboard
 
 ## RealVNC system accounts
@@ -40,10 +40,10 @@ route), or plain SSH on port 22, asks the SSH questions first, and opens
 - Fit-to-window or 100% scaling; at 100% a larger picture pans with the pointer.
 - The bar's **Displays** menu chooses which part of the remote desktop the picture
   shows: a server that describes its screens is listed screen by screen, and only
-  the chosen one is shown and requested; a server that describes none (macOS
-  Screen Sharing draws every display into one picture) gets **Select area…**, where
-  the user drags the rectangle that is one display on the picture; Esc cancels. The
-  choice is saved with the host.
+  the chosen one is shown and requested (a macOS Screen Sharing server is asked
+  for that display alone with SetDisplay); a server that describes none gets
+  **Select area…**, where the user drags the rectangle that is one display on the
+  picture; Esc cancels. The choice is saved with the host.
 - While the picture has focus, Motty's shortcuts do not run and keys go to the
   remote. **Ctrl+Alt+G** releases the keyboard and takes it again.
 - The status line shows the remote size, scale, "Through SSH", encrypted VNC, or "Not encrypted",
@@ -60,8 +60,7 @@ sent as `?`.
 RA256, RA2ne/RA256ne, VeNCrypt/TLS, Apple Remote Desktop authentication (macOS
 Screen Sharing needs "VNC viewers may control screen with password"), Tight/JPEG, extended clipboard,
 images in the clipboard, audio, file transfer and changing the remote resolution.
-macOS's own display-list extension is not spoken; its Screen Sharing server draws
-all displays into one picture, which the drawn area covers. KasmVNC cannot be driven because it reads pointer events in a
+KasmVNC cannot be driven because it reads pointer events in a
 non-standard format; TigerVNC and any server that follows RFC 6143 work.
 Other RealVNC security schemes, including servers that offer only type 13, are
 not supported by this RSA-AES implementation.

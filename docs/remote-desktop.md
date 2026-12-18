@@ -189,8 +189,11 @@ DesktopSize and ExtendedDesktopSize; pointer, key and cut-text messages.
   chosen one is shown alone: the picture becomes that screen's size, the client
   requests updates of only its rectangle, and pointer and wheel positions are
   offset by the screen's place in the desktop, so the remote pointer lands where
-  the user points. A server that describes none, such as macOS Screen Sharing,
-  which draws every display into one picture, gets **Select area…**: the picture
+  the user points. macOS Screen Sharing describes its displays with DisplayInfo2
+  (1105), which the client requests: each display is listed, and choosing one
+  asks the Mac for it alone with SetDisplay (0x0d), so the Mac sends only that
+  display at its own size; choosing the whole desktop asks for every display
+  together. A server that describes none gets **Select area…**: the picture
   returns to the whole desktop with a hint, and the user drags the rectangle that
   is one display on it (the rest dims, Esc cancels and shows what was shown
   before). A server answering a non-incremental request with the layout alone
