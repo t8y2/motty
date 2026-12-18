@@ -422,6 +422,37 @@ func TestRestoreBudgetSkipsTabsWaitingForALogin(t *testing.T) {
 	if len(world.configs) != dials+1 || world.configs[dials].User != "deploy" {
 		t.Fatalf("restore after waiting tabs dialed %+v", world.configs[dials:])
 	}
+	waiting := 0
+	for index := range state.sessions {
+		if state.sessions[index].usernameAsked {
+			waiting++
+		}
+	}
+	if waiting != maxAutoRestoreConnections {
+		t.Fatalf("%d restored tabs wait for a login, want %d", waiting, maxAutoRestoreConnections)
+	}
+}
+
+// Only a typed target still waiting for its login is restored as one: with
+// the setting off, a typed tab comes back as the account it dialed, as in main.
+func TestRestoredTypedTabIsQuickConnectOnlyWhileWaiting(t *testing.T) {
+	for _, prompt := range []bool{false, true} {
+		_, options := newWorld(t)
+		first := newTestState(t, options)
+		first.hosts = nil
+		first.sshPromptUsername, first.defaultSSHUsername = prompt, ""
+		typeSearch(first, "192.168.3.222")
+		first.Click(hitConnect)
+		first.save()
+
+		state := newTestState(t, options)
+		if len(state.sessions) != 1 {
+			t.Fatalf("prompt=%v: restored %d tabs", prompt, len(state.sessions))
+		}
+		if got := state.sessions[0].host.quickConnect; got != prompt {
+			t.Fatalf("prompt=%v: restored typed tab quickConnect=%v", prompt, got)
+		}
+	}
 }
 
 // A pending automatic retry does not dial behind the prompt.
@@ -666,7 +697,8 @@ func TestNewSSHHostIsAskedInsteadOfRoot(t *testing.T) {
 }
 
 // The password typed into the New Host form of a host that names no login
-// goes to the first login its prompt is answered with, and to no other.
+// goes to the first login its prompt is answered with, and to no other; the
+// host keeps it as its own.
 func TestFormPasswordGoesToTheFirstAskedLogin(t *testing.T) {
 	world, options := newWorld(t)
 	state := newTestState(t, options)
@@ -701,8 +733,8 @@ func TestFormPasswordGoesToTheFirstAskedLogin(t *testing.T) {
 	if value, found, _ := state.secrets.vault.Get(state.passwordName(alice)); !found || value != "form-secret" {
 		t.Fatalf("alice's slot holds %q (found %v)", value, found)
 	}
-	if _, found, _ := state.secrets.vault.Get(hostSecretName(host.CatalogID, hostPasswordPart)); found {
-		t.Fatal("the host's own slot still holds the password alice took")
+	if value, found, _ := state.secrets.vault.Get(hostSecretName(host.CatalogID, hostPasswordPart)); !found || value != "form-secret" {
+		t.Fatalf("the host's own slot holds %q (found %v), want the form's password kept", value, found)
 	}
 
 	state.openHostSession(host)

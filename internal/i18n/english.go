@@ -723,6 +723,7 @@ var EnglishMessages = Messages{
 	SSHUsernameNeededTitle:                    "Username needed",
 	SSHUsernameNeededBody:                     "This host has no username. Connect to enter one.",
 	SSHUsernamePromptDescription:              "This host has no username. The one you enter is used for this tab only and is not saved to the host.",
+	SSHUsernamePromptTitleFmt:                 "Connect to %s",
 	ErrSSHUsernameRequired:                    "Enter an SSH login username.",
 	TipSFTPClose:                              "Close the files panel",
 	TipFiles:                                  "Files: browse remote files",

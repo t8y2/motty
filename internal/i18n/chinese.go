@@ -723,6 +723,7 @@ var ChineseMessages = Messages{
 	SSHUsernameNeededTitle:                    "需要用户名",
 	SSHUsernameNeededBody:                     "此主机没有用户名，连接时请输入。",
 	SSHUsernamePromptDescription:              "此主机没有用户名。输入的用户名只用于此标签页，不会保存到主机。",
+	SSHUsernamePromptTitleFmt:                 "连接 %s",
 	ErrSSHUsernameRequired:                    "请填写 SSH 登录用户名。",
 	TipSFTPClose:                              "关闭文件面板",
 	TipFiles:                                  "文件:浏览远程文件",

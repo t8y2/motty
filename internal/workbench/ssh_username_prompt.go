@@ -9,7 +9,6 @@ import (
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/sshconn"
-	"motty/internal/vault"
 )
 
 // The SSH username prompt asks for the login of an SSH tab whose host names
@@ -84,11 +83,13 @@ func askedUserPasswordPart(target Host, role sshconn.EndpointRole, part string) 
 }
 
 // claimHostPassword gives the password saved with a host that names no login
-// to the login its prompt is answered with. The host form saves it under the
-// host's own slot, while an asked login reads one of its own
-// (askedUserPasswordPart): it moves there unless that login already has one,
-// so it is offered to the first login answered and never to a second. A vault
-// that cannot be read now keeps it for the next answer.
+// to the first login its prompt is answered with. The host form saves it under
+// the host's own slot, while an asked login reads one of its own
+// (askedUserPasswordPart). It is copied there while no asked login has a
+// password yet, so it is offered to the first login answered and never to a
+// second; the host's own slot keeps it for the form and for what dials the
+// saved host itself. A vault that cannot be read now copies it at the next
+// answer.
 func (state *State) claimHostPassword(host Host) {
 	vaultFile := state.secrets.vault
 	if host.ID == 0 || !host.askedUser || vaultFile == nil || vaultFile.Len() == 0 || vaultFile.NeedsConversion() ||
@@ -101,10 +102,16 @@ func (state *State) claimHostPassword(host Host) {
 	if err != nil || !found {
 		return
 	}
-	if _, taken, err := vaultFile.Get(asked); err != nil || taken {
+	names, err := vaultFile.Names()
+	if err != nil {
 		return
 	}
-	if err := vaultFile.Apply([]vault.Change{{Name: asked, Value: value}, {Name: plain, Delete: true}}); err != nil {
+	for _, name := range names {
+		if strings.HasPrefix(name, plain+":") {
+			return
+		}
+	}
+	if err := vaultFile.Set(asked, value); err != nil {
 		state.status = fmt.Sprintf(state.messages.VaultSaveFailedFmt, state.vaultErrorText(err))
 	}
 }
@@ -219,7 +226,7 @@ func (state *State) declareSSHUsernameDialog() {
 	viewport := dialogViewport()
 	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 460, m.SSHUsernamePromptDescription, withError(90, prompt.err))
 	dialog := ui.Dialog(ui.DialogSpec{
-		Title: m.Connect + " " + target, Description: m.SSHUsernamePromptDescription,
+		Title: fmt.Sprintf(m.SSHUsernamePromptTitleFmt, target), Description: m.SSHUsernamePromptDescription,
 		Width: 460, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitSSHUsernameDismiss, CloseID: hitSSHUsernameClose,
 		InitialFocusID: hitSSHUsernameField,

@@ -723,6 +723,7 @@ var TraditionalMessages = Messages{
 	SSHUsernameNeededTitle:                    "需要使用者名稱",
 	SSHUsernameNeededBody:                     "此主機沒有使用者名稱，連線時請輸入。",
 	SSHUsernamePromptDescription:              "此主機沒有使用者名稱。輸入的使用者名稱只用於此分頁，不會儲存到主機。",
+	SSHUsernamePromptTitleFmt:                 "連線 %s",
 	ErrSSHUsernameRequired:                    "請填寫 SSH 登入使用者名稱。",
 	TipSFTPClose:                              "關閉檔案面板",
 	TipFiles:                                  "檔案：瀏覽遠端檔案",

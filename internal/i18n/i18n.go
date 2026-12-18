@@ -606,6 +606,7 @@ type Messages struct {
 	SSHUsernameNeededTitle                   string
 	SSHUsernameNeededBody                    string
 	SSHUsernamePromptDescription             string
+	SSHUsernamePromptTitleFmt                string
 	ErrSSHUsernameRequired                   string
 	TipSFTPClose                             string
 	TipFiles                                 string
