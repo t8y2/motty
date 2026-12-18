@@ -140,7 +140,7 @@ func (state *State) scanAutofill(session *Session) {
 		state.scanPasswordAssist(session, line)
 		return
 	}
-	if rule.SkipConfirm || t.autofill.Allowed(rule.ID) {
+	if rule.SkipConfirm || t.autofill.Allowed(rule.ApprovalKey()) {
 		t.autofill.Fired(rule.ID, line)
 		state.sendAutofill(session, rule)
 		return
@@ -228,7 +228,7 @@ func (state *State) clickAutofillConfirm(id gfx.ID) {
 			// The prompt may be gone by now: only the same line is answered.
 			cursor := session.term.screen.Cursor()
 			if cursor.Y >= 0 && session.term.screen.RowText(cursor.Y) == ask.line && !session.term.screen.Modes().AltScreen {
-				session.term.autofill.Allow(ask.rule.ID)
+				session.term.autofill.Allow(ask.rule.ApprovalKey())
 				state.sendAutofill(session, ask.rule)
 			}
 		}
@@ -729,19 +729,21 @@ type savedAutofill struct {
 	Enter   bool     `json:"enter,omitempty"`
 	Enabled bool     `json:"enabled,omitempty"`
 	Scope   []string `json:"scope,omitempty"`
-
-	SkipConfirm bool `json:"skip_confirm,omitempty"`
 }
 
-func (state *State) savedAutofillRules() []savedAutofill {
-	var saved []savedAutofill
+func (state *State) saveAutofillRules(saved *savedState) {
 	for _, rule := range state.autofillRules.rules {
-		saved = append(saved, savedAutofill{
+		saved.Autofill = append(saved.Autofill, savedAutofill{
 			ID: rule.ID, Name: rule.Name, Pattern: rule.Pattern, Send: rule.Send.String(),
-			Enter: rule.Enter, SkipConfirm: rule.SkipConfirm, Enabled: rule.Enabled, Scope: rule.Scope,
+			Enter: rule.Enter, Enabled: rule.Enabled, Scope: rule.Scope,
 		})
+		if rule.SkipConfirm {
+			if saved.AutofillApprovals == nil {
+				saved.AutofillApprovals = make(map[string]string)
+			}
+			saved.AutofillApprovals[rule.ID] = rule.ApprovalKey()
+		}
 	}
-	return saved
 }
 
 // restoreAutofill loads the rules of a saved state. A rule that is damaged, or
@@ -754,13 +756,13 @@ func (state *State) restoreAutofill(saved savedState) {
 	for _, entry := range saved.Autofill {
 		rule := &autofill.Rule{
 			ID: entry.ID, Name: cleanSnippetText(entry.Name, maxAutofillName), Pattern: entry.Pattern,
-			Send: autofill.SendFromString(entry.Send), Enter: entry.Enter, SkipConfirm: entry.SkipConfirm,
-			Enabled: entry.Enabled, Scope: entry.Scope,
+			Send: autofill.SendFromString(entry.Send), Enter: entry.Enter, Enabled: entry.Enabled, Scope: entry.Scope,
 		}
 		if rule.ID == "" || seen[rule.ID] || rule.Name == "" || rule.Send == 0 ||
 			len(state.autofillRules.rules) >= autofill.MaxRules || rule.Compile() != nil {
 			continue
 		}
+		rule.SkipConfirm = saved.AutofillApprovals[rule.ID] == rule.ApprovalKey()
 		seen[rule.ID] = true
 		state.autofillRules.rules = append(state.autofillRules.rules, rule)
 	}

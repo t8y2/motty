@@ -3969,7 +3969,7 @@ var englishAutofill = AutofillMessages{
 	FixedText:          "Fixed text (kept encrypted in the vault)",
 	FixedTextHint:      "Leave empty to keep the stored text",
 	Enter:              "Press Enter after",
-	SkipConfirm:        "Send without confirmation",
+	SkipConfirm:        "Send without confirmation on this device",
 	Scope:              "Hosts or groups (comma separated; empty for all hosts)",
 	ScopePlaceholder:   "all hosts",
 	Enabled:            "Turn the rule on",

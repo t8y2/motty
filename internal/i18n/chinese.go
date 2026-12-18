@@ -3969,7 +3969,7 @@ var chineseAutofill = AutofillMessages{
 	FixedText:          "固定文本(加密保存在保险库)",
 	FixedTextHint:      "留空则保留已存的文本",
 	Enter:              "发送后按回车",
-	SkipConfirm:        "匹配后直接发送，无需确认",
+	SkipConfirm:        "在本机免确认发送",
 	Scope:              "主机或分组(逗号分隔,留空为所有主机)",
 	ScopePlaceholder:   "所有主机",
 	Enabled:            "开启此规则",

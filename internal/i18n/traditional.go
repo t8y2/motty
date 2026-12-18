@@ -3968,7 +3968,7 @@ var traditionalAutofill = AutofillMessages{
 	FixedText:          "固定文字(加密儲存在保險庫)",
 	FixedTextHint:      "留空則保留已存的文字",
 	Enter:              "傳送後按Enter",
-	SkipConfirm:        "符合時直接傳送，無需確認",
+	SkipConfirm:        "在本機免確認傳送",
 	Scope:              "主機或群組(逗號分隔，留空為所有主機)",
 	ScopePlaceholder:   "所有主機",
 	Enabled:            "開啟此規則",
