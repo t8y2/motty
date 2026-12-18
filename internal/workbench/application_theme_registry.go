@@ -272,6 +272,10 @@ func (state *State) importThemeByCode(rawCode string, direct bool) {
 			}
 			ctl := &state.applicationThemeUI
 			ctl.importing = false
+			if state.appearanceMode != appearanceCustom {
+				ctl.importStatus = ""
+				return
+			}
 			messages := state.messages.Themes
 			if fetchErr != nil {
 				ctl.importStatus = ""

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -356,6 +357,41 @@ func TestImportThemeByCodeAndFineTune(t *testing.T) {
 	}
 	if state.applicationTheme.TemplateID != "nord" {
 		t.Fatalf("broken payload overwrote TemplateID: %q", state.applicationTheme.TemplateID)
+	}
+}
+
+func TestImportThemeByCodeKeepsALaterAppearanceChoice(t *testing.T) {
+	release := make(chan struct{})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"schemaVersion": 1, "code": "nord",
+			"dark": {"colors": {"shell": "#242933", "workspace": "#2E3440", "surface": "#3B4252", "text": "#ECEFF4", "muted": "#A5B1C2", "accent": "#88C0D0", "border": "#434C5E"}},
+			"light": {"colors": {"shell": "#E5E9F0", "workspace": "#ECEFF4", "surface": "#F8FAFC", "text": "#2E3440", "muted": "#5E6B80", "accent": "#5E81AC", "border": "#D8DEE9"}}}`))
+	}))
+	defer server.Close()
+	defer releaseOnce()
+
+	options := freshOptions(t)
+	options.ThemeRegistryURL = server.URL + "/themes"
+	options.ThemeHTTPClient = server.Client()
+	state := newTestState(t, options)
+	state.chooseAppearanceMode(appearanceCustom)
+
+	state.importThemeByCode("nord", false)
+	state.chooseAppearanceMode(appearancePinnedDark)
+	releaseOnce()
+	waitFor(t, state, func() bool { return !state.applicationThemeUI.importing })
+
+	if state.appearanceMode != appearancePinnedDark {
+		t.Fatalf("appearanceMode = %v after the import landed, want pinned dark", state.appearanceMode)
+	}
+	if state.applicationTheme.TemplateID == "nord" {
+		t.Fatal("an import that landed after leaving Custom applied its template")
+	}
+	if status := state.applicationThemeUI.importStatus; status != "" {
+		t.Fatalf("importStatus = %q, want it cleared", status)
 	}
 }
 
