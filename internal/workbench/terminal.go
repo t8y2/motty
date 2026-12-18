@@ -1395,6 +1395,9 @@ func (t *terminal) noteShellInput(p []byte) {
 	prevPendingText := t.execPendingText
 	cleanStart := wasCleanEmpty || (t.folderIntegrationSeen && !t.commandActive && !t.inputLine && !wasDirty && !prevPendingText)
 	isClear := len(p) == 1 && p[0] == 12
+	if isClear {
+		t.screen.AllowScrollbackOnClear()
+	}
 	noInsert := onlyNoInsertPromptKeys(p)
 	t.execSentCtrlL = isClear
 	t.updatePendingTextForInput(p, cleanStart, wasDirty, prevPendingText, noInsert)
@@ -1479,6 +1482,7 @@ func (t *terminal) noteShellInput(p []byte) {
 			if b == '\n' && i > 0 && p[i-1] == '\r' {
 				continue
 			}
+			t.screen.AllowScrollbackOnClear()
 			if t.promptDirty || !atPrompt {
 				t.submittedLines++
 			}
