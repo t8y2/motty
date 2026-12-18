@@ -42,6 +42,11 @@ var ErrIntegrationUnsupported = errors.New("sshconn: shell does not support inte
 // and bounded.
 const MaxUserRCSize = 128 << 10
 
+// MaxUserRCUploadSize bounds the complete uploaded user-rc batch including
+// Motty's own MOTTY_HOST_* context exports and trailing newlines so a single
+// MaxUserRCSize user script still uploads cleanly.
+const MaxUserRCUploadSize = MaxUserRCSize + 4<<10
+
 // ErrUserRCTooLarge reports that the combined user shell scripts exceed MaxUserRCSize.
 var ErrUserRCTooLarge = errors.New("sshconn: user rc payload exceeds size limit")
 
@@ -282,7 +287,7 @@ func normalizeUserScripts(scripts [][]byte) ([][]byte, error) {
 			norm = append(bytes.Clone(norm), '\n')
 		}
 		total += len(norm)
-		if total > MaxUserRCSize {
+		if total > MaxUserRCUploadSize {
 			return nil, ErrUserRCTooLarge
 		}
 		out = append(out, norm)

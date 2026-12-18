@@ -235,8 +235,18 @@ func (state *State) submitShellProfile() {
 			form.dialogError = m.ErrorFileNotRegular
 			return
 		}
-		if _, err := readLocalRCFile(localPath); err != nil {
+		fileData, err := readLocalRCFile(localPath)
+		if err != nil {
 			form.dialogError = shellProfileReadErrorText(m, err)
+			return
+		}
+		rawSize, _, ok := renderShellProfilePayload(env, fileData)
+		if !ok {
+			form.dialogError = m.ErrorEnv
+			return
+		}
+		if rawSize > sshconn.MaxUserRCSize {
+			form.dialogError = m.ErrorTooLarge
 			return
 		}
 	} else {
@@ -245,7 +255,12 @@ func (state *State) submitShellProfile() {
 			form.dialogError = m.ErrorBinary
 			return
 		}
-		if len(script) > sshconn.MaxUserRCSize {
+		rawSize, _, ok := renderShellProfilePayload(env, []byte(script))
+		if !ok {
+			form.dialogError = m.ErrorEnv
+			return
+		}
+		if rawSize > sshconn.MaxUserRCSize {
 			form.dialogError = m.ErrorTooLarge
 			return
 		}
@@ -437,11 +452,11 @@ func (state *State) declareShellProfileDialog() {
 					ui.Row().Height(metrics.ControlHeight).Gap(8).Items(ui.Center).MarginSides(gap, 0, 0, 0).Children(func() {
 						ui.Text(pathText).FontSize(metrics.FontSizeS).Color(state.pal.muted).Grow(1).Ellipsis()
 						if !browserPlatform() {
-							if dialogButton(m.ChooseFile, components.ButtonDefault, false).Hit(hitShellProfileFileChoose, m.ChooseFile).Clicked() {
+							if dialogButton(m.ChooseFile, components.ButtonDefault, false).Clicked() {
 								ui.After(func() { state.clickShellProfileDialog(hitShellProfileFileChoose) })
 							}
 							if form.localPath != "" {
-								if dialogButton(m.ClearFile, components.ButtonGhost, false).Hit(hitShellProfileFileClear, m.ClearFile).Clicked() {
+								if dialogButton(m.ClearFile, components.ButtonGhost, false).Clicked() {
 									ui.After(func() { state.clickShellProfileDialog(hitShellProfileFileClear) })
 								}
 							}

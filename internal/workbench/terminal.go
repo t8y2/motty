@@ -3380,7 +3380,11 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 		result.Handled = true
 		return result
 	}
-	if state.modal == modalForm || state.modal == modalThemeEditor || state.modal == modalTriggerRule {
+	if state.modal == modalForm && state.form.batchEdit && state.form.batch != nil &&
+		state.form.batch.shellProfiles.Open && state.form.batch.shellProfilePicker != nil {
+		return gfx.EventResult{Handled: true, Repaint: state.form.batch.shellProfilePicker.Wheel(event)}
+	}
+	if state.modal == modalForm || state.modal == modalThemeEditor || state.modal == modalTriggerRule || state.modal == modalShellProfile {
 		// The form's multiline fields are page text areas: the page scrolls them,
 		// and the dialog keeps the wheel from the window behind it.
 		result := state.windowPage().RouteWheel(event)

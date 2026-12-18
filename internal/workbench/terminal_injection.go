@@ -371,6 +371,7 @@ func (state *State) startInjection(session *Session, shell Shell) {
 		// no second channel. A shell the probe reached but the upload does not
 		// cover (anything but Bash/Zsh) is left unintegrated: its own syntax is
 		// not what the pty line installs.
+		uploadErr := probe.err
 		if probe.line == "" {
 			fallback := probeErr != nil ||
 				(probe.err != nil && !errors.Is(probe.err, sshconn.ErrIntegrationUnsupported))
@@ -384,11 +385,11 @@ func (state *State) startInjection(session *Session, shell Shell) {
 			switch {
 			case errors.Is(probeErr, sshconn.ErrIntegrationUnavailable),
 				errors.Is(probeErr, sshconn.ErrCommandRefused),
-				errors.Is(probe.err, sshconn.ErrCommandRefused),
-				probe.directoryOnly:
+				errors.Is(uploadErr, sshconn.ErrIntegrationUnavailable),
+				errors.Is(uploadErr, sshconn.ErrCommandRefused):
 				shellEnvWarnings = append(shellEnvWarnings, shellEnvSnap.messages.WarnUnavailable)
 			default:
-				shellEnvWarnings = append(shellEnvWarnings, shellEnvFailureWarning(shellEnvSnap.messages, probe.err, kind))
+				shellEnvWarnings = append(shellEnvWarnings, shellEnvFailureWarning(shellEnvSnap.messages, uploadErr, kind))
 			}
 		}
 		if len(shellEnvWarnings) > 0 {

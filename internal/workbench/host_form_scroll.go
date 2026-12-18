@@ -270,6 +270,9 @@ func (state *State) hostFormPopupOpen() bool {
 // its backdrop: a wheel the body cannot use goes nowhere else, and the page's
 // own routing keeps the same event from falling back to the window's handler.
 func (state *State) scrollHostForm(event gfx.ScrollEvent) gfx.EventResult {
+	if state.editor.shellProfiles.Open && state.editor.shellProfilePicker != nil {
+		return gfx.EventResult{Handled: true, Repaint: state.editor.shellProfilePicker.Wheel(event)}
+	}
 	if !state.hostFormPageListOpen() && !hostFormContains(state.editor.form.viewport, event.X, event.Y) {
 		return gfx.EventResult{Handled: true}
 	}

@@ -97,17 +97,47 @@ func shellProfileFingerprint(source shellProfileSource, env, script string) stri
 	return hex.EncodeToString(sum[:])
 }
 
+func renderShellProfilePayload(env string, script []byte) (rawSize int, body []byte, ok bool) {
+	if strings.ContainsRune(env, 0) || bytes.IndexByte(script, 0) >= 0 {
+		return 0, nil, false
+	}
+	var buf bytes.Buffer
+	if env != "" {
+		vars, envOK := parseHostSetEnv(env)
+		if !envOK {
+			return 0, nil, false
+		}
+		keys := make([]string, 0, len(vars))
+		for k := range vars {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			buf.WriteString("export ")
+			buf.WriteString(k)
+			buf.WriteByte('=')
+			buf.WriteString(shellQuotePOSIX(vars[k]))
+			buf.WriteByte('\n')
+		}
+	}
+	if len(script) > 0 {
+		norm := bytes.ReplaceAll(script, []byte("\r\n"), []byte("\n"))
+		norm = bytes.ReplaceAll(norm, []byte("\r"), []byte("\n"))
+		buf.Write(norm)
+	}
+	rawSize = buf.Len()
+	if rawSize > 0 && buf.Bytes()[rawSize-1] != '\n' {
+		buf.WriteByte('\n')
+	}
+	return rawSize, buf.Bytes(), true
+}
+
 func validShellProfileContent(source shellProfileSource, env, script string) bool {
-	if strings.ContainsRune(env, 0) || strings.ContainsRune(script, 0) {
-		return false
+	if source == shellProfileLocalFile {
+		script = ""
 	}
-	if _, ok := parseHostSetEnv(env); !ok {
-		return false
-	}
-	if source == shellProfileInline && len(script) > sshconn.MaxUserRCSize {
-		return false
-	}
-	return true
+	rawSize, _, ok := renderShellProfilePayload(env, []byte(script))
+	return ok && rawSize <= sshconn.MaxUserRCSize
 }
 
 func decodeShellProfiles(saved []savedShellProfile) []shellProfile {
@@ -378,6 +408,8 @@ func assembleShellEnvScripts(snap shellEnvSnapshot) ([][]byte, []string) {
 	m := snap.messages
 	var warnings []string
 	var profileScripts [][]byte
+	userTotal := 0
+	wireTotal := 0
 	for _, entry := range snap.entries {
 		if entry.missing {
 			warnings = append(warnings, fmt.Sprintf(m.WarnSkippedFmt, entry.id, m.WarnMissingProfile))
@@ -415,35 +447,21 @@ func assembleShellEnvScripts(snap shellEnvSnapshot) ([][]byte, []string) {
 			scriptBytes = []byte(entry.script)
 		}
 
-		var buf bytes.Buffer
-		if entry.env != "" {
-			vars, ok := parseHostSetEnv(entry.env)
-			if !ok {
-				warnings = append(warnings, fmt.Sprintf(m.WarnSkippedFmt, entry.name, m.ErrorEnv))
-				continue
+		rawSize, body, ok := renderShellProfilePayload(entry.env, scriptBytes)
+		if !ok {
+			if entry.env != "" {
+				if _, envOK := parseHostSetEnv(entry.env); !envOK {
+					warnings = append(warnings, fmt.Sprintf(m.WarnSkippedFmt, entry.name, m.ErrorEnv))
+					continue
+				}
 			}
-			keys := make([]string, 0, len(vars))
-			for k := range vars {
-				keys = append(keys, k)
-			}
-			slices.Sort(keys)
-			for _, k := range keys {
-				buf.WriteString("export ")
-				buf.WriteString(k)
-				buf.WriteByte('=')
-				buf.WriteString(shellQuotePOSIX(vars[k]))
-				buf.WriteByte('\n')
-			}
+			warnings = append(warnings, fmt.Sprintf(m.WarnSkippedFmt, entry.name, m.ErrorBinary))
+			continue
 		}
-		if len(scriptBytes) > 0 {
-			norm := bytes.ReplaceAll(scriptBytes, []byte("\r\n"), []byte("\n"))
-			buf.Write(norm)
-			if norm[len(norm)-1] != '\n' {
-				buf.WriteByte('\n')
-			}
-		}
-		if buf.Len() > 0 {
-			profileScripts = append(profileScripts, buf.Bytes())
+		if len(body) > 0 {
+			userTotal += rawSize
+			wireTotal += len(body)
+			profileScripts = append(profileScripts, body)
 		}
 	}
 	if len(profileScripts) == 0 {
@@ -461,11 +479,7 @@ func assembleShellEnvScripts(snap shellEnvSnapshot) ([][]byte, []string) {
 	ctxBuf.WriteByte('\n')
 	contextScript := ctxBuf.Bytes()
 
-	total := len(contextScript)
-	for _, s := range profileScripts {
-		total += len(s)
-	}
-	if total > sshconn.MaxUserRCSize {
+	if userTotal > sshconn.MaxUserRCSize || len(contextScript)+wireTotal > sshconn.MaxUserRCUploadSize {
 		warnings = append(warnings, m.WarnCombinedTooLarge)
 		return nil, warnings
 	}
