@@ -642,7 +642,8 @@ func (state *State) openPinnedSFTPTab() {
 		state.sftpWorkspace.detachedWindow.Invalidate()
 		return
 	}
-	if state.moduleDefaultDetached(moduleSFTPWorkspace) {
+	if state.moduleDefaultDetached(moduleSFTPWorkspace) &&
+		shouldOpenFileTransferWindow(state.sftpPinnedTab, state.windowTabCount(), state.sftpWorkspaceDetached(), fileTransferByUser) {
 		if state.detachSFTPWorkspaceAt(nil) {
 			return
 		}
