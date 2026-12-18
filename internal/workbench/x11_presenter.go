@@ -363,10 +363,12 @@ func (view *x11WindowView) onPointer(event gfx.PointerEvent) gfx.EventResult {
 		view.buttons &^= bit
 	}
 	view.pointerPos = gfx.Point{X: event.X, Y: event.Y}
-	if event.Kind != gfx.PointerExit {
-		x, y := view.toX(event.X, event.Y)
-		view.server.SendPointer(view.id, x, y, view.buttons)
+	if event.Kind == gfx.PointerExit {
+		view.server.SendPointerLeave(view.id)
+		return gfx.EventResult{Handled: true}
 	}
+	x, y := view.toX(event.X, event.Y)
+	view.server.SendPointer(view.id, x, y, view.buttons)
 	return gfx.EventResult{Handled: true}
 }
 

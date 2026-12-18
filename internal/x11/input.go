@@ -599,6 +599,7 @@ func (s *Server) SendPointer(topID uint32, x, y int, buttons uint8) {
 	// Motion is reported with the pointer state from before this update;
 	// button transitions that follow carry that same pre-event state.
 	if moved {
+		s.updatePointerCrossingLocked(notifyNormal)
 		s.sendMotionLocked(top, win, x, y)
 	}
 	oldMask := buttonsToXButtons(oldButtons)
@@ -717,6 +718,24 @@ func (s *Server) deliverPointerEventLocked(target *window, evType byte, detail b
 
 // SendWheel emits wheel button press/release pairs at (x, y).
 func (s *Server) SendWheel(topID uint32, x, y, stepsX, stepsY int, buttons uint8) {
+	if stepsX == 0 && stepsY == 0 {
+		return
+	}
+	s.mu.Lock()
+	if top, ok := s.windows[topID]; ok && s.topLevelLocked(top) == top && top.width > 0 && top.height > 0 {
+		x = min(max(x, 0), top.width-1)
+		y = min(max(y, 0), top.height-1)
+		moved := topID != s.pointerTop || x != s.pointerTopX || y != s.pointerTopY
+		s.pointerTop, s.pointerTopX, s.pointerTopY = topID, x, y
+		ox, oy := s.topLevelOriginLocked(top)
+		s.pointerX, s.pointerY = ox+x, oy+y
+		s.pointerButtons = buttons
+		s.pointerState = buttonsToXButtons(buttons)
+		if moved {
+			s.updatePointerCrossingLocked(notifyNormal)
+		}
+	}
+	s.mu.Unlock()
 	press := func(button byte) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -729,11 +748,6 @@ func (s *Server) SendWheel(topID uint32, x, y, stepsX, stepsY int, buttons uint8
 		}
 		x = min(max(x, 0), top.width-1)
 		y = min(max(y, 0), top.height-1)
-		s.pointerTop, s.pointerTopX, s.pointerTopY = topID, x, y
-		ox, oy := s.topLevelOriginLocked(top)
-		s.pointerX, s.pointerY = ox+x, oy+y
-		s.pointerButtons = buttons
-		s.pointerState = buttonsToXButtons(buttons)
 		win := s.windowAtLocked(top, x, y)
 		if win == nil {
 			win = top
@@ -756,6 +770,49 @@ func (s *Server) SendWheel(topID uint32, x, y, stepsX, stepsY int, buttons uint8
 	}
 }
 
+// SendPointerLeave moves the pointer out of topID's window to the root, as
+// when the host cursor leaves the content window. Crossing events are sent to
+// the windows the pointer leaves.
+func (s *Server) SendPointerLeave(topID uint32) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pointerTop != topID {
+		return
+	}
+	s.pointerTop = 0
+	s.pointerTopX, s.pointerTopY = 0, 0
+	s.updatePointerCrossingLocked(notifyNormal)
+}
+
+// pointerInsideWindowLocked reports whether the pointer is inside w's
+// rectangle on the virtual screen.
+func (s *Server) pointerInsideWindowLocked(w *window) bool {
+	if w == nil {
+		return false
+	}
+	pw := s.pointerWin
+	if w == s.root {
+		return s.pointerTop != 0 && pw != nil && pw != s.root
+	}
+	return pw != nil && pw != s.root && (pw == w || windowIsAncestor(w, pw))
+}
+
+// pointerChildLocked returns the direct child of w on the path to the window
+// containing the pointer, or 0 when the pointer is not inside w. Walking the
+// active pointer window avoids picking an overlapping top-level in the
+// rootless server's shared virtual root coordinates.
+func (s *Server) pointerChildLocked(w *window) uint32 {
+	if !s.pointerInsideWindowLocked(w) {
+		return 0
+	}
+	for cur := s.pointerWin; cur != nil; cur = cur.parent {
+		if cur.parent == w {
+			return cur.id
+		}
+	}
+	return 0
+}
+
 func (s *Server) queryPointer(c *client, seq uint16, r *requestReader) {
 	wid := r.u32()
 	w, ok := s.windows[wid]
@@ -763,33 +820,20 @@ func (s *Server) queryPointer(c *client, seq uint16, r *requestReader) {
 		s.sendErrorLocked(c, seq, errBadWindow, wid, 0, 0)
 		return
 	}
-	top := s.topLevelLocked(w)
-	rootX, rootY, winX, winY := 0, 0, 0, 0
-	inside := false
-	if top != nil && s.pointerTop == top.id {
-		inside = true
-		ox, oy := s.topLevelOriginLocked(top)
-		rootX = ox + s.pointerTopX
-		rootY = oy + s.pointerTopY
-		dx, dy := s.contentOffsetLocked(w, top)
-		winX = s.pointerTopX - dx
-		winY = s.pointerTopY - dy
-	}
-	child := uint32(0)
-	if inside {
-		child = s.childAtLocked(w, winX, winY)
-	}
+	rootX, rootY := s.pointerX, s.pointerY
+	ox, oy := s.topLevelOriginLocked(w)
+	winX, winY := rootX-ox, rootY-oy
+	child := s.pointerChildLocked(w)
 	rep := newReply(c.order, 0)
 	rep.setType(1)
-	if inside {
-		rep.setData(1)
-	}
-	rep.setU32(8, child)
-	rep.setU16(12, uint16(int16(rootX)))
-	rep.setU16(14, uint16(int16(rootY)))
-	rep.setU16(16, uint16(int16(winX)))
-	rep.setU16(18, uint16(int16(winY)))
-	rep.setU16(20, s.pointerState|s.keyState|s.lockKeys)
+	rep.setData(1) // same screen
+	rep.setU32(8, rootWindowID)
+	rep.setU32(12, child)
+	rep.setU16(16, uint16(int16(rootX)))
+	rep.setU16(18, uint16(int16(rootY)))
+	rep.setU16(20, uint16(int16(winX)))
+	rep.setU16(22, uint16(int16(winY)))
+	rep.setU16(24, s.pointerState|s.keyState|s.lockKeys)
 	s.reply(c, seq, rep)
 }
 
@@ -1017,4 +1061,5 @@ func (s *Server) resetPointer() {
 	s.pointerTop = 0
 	s.pointerTopX, s.pointerTopY = 0, 0
 	s.pointerX, s.pointerY = 0, 0
+	s.pointerWin = s.root
 }

@@ -108,9 +108,13 @@ type Server struct {
 	pointerTop      uint32
 	pointerTopX     int
 	pointerTopY     int
-	modHeld         map[uint16]int
-	keyDown         [256]bool
-	currentSeq      uint16
+	// pointerWin is the deepest window the pointer is in; the root window
+	// when it is not inside a presented top-level window. It drives
+	// LeaveNotify/EnterNotify events as the pointer moves or windows change.
+	pointerWin *window
+	modHeld    map[uint16]int
+	keyDown    [256]bool
+	currentSeq uint16
 	// keymap is the core keyboard mapping: keycode -> two keysyms.
 	keymap     [256][2]uint32
 	modMap     [8][]byte
