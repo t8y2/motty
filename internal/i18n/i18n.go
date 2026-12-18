@@ -438,6 +438,9 @@ type Messages struct {
 	SettingsNetworkProxyDirect               string
 	SettingsSSHBrowser                       string
 	SettingsSSHBrowserDescription            string
+	SettingsShellIntegration                 string
+	SettingsShellIntegrationDescription      string
+	SettingsNoShellIntegration               string
 	SettingsToolbarPosition                  string
 	SettingsToolbarPositionDescription       string
 	SettingsToolbarPositionLeft              string

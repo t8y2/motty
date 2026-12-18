@@ -478,6 +478,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		agentAlias += " 金鑰 密碼管理器"
 	}
 	rowSearch(settingsConnection, m.SettingsSSHAgent, m.SettingsSSHAgentDescription, agentAlias)
+	row(settingsConnection, m.SettingsShellIntegration, m.SettingsShellIntegrationDescription)
 	row(settingsConnection, m.SettingsNetworkProxy, m.SettingsNetworkProxyDescription)
 	row(settingsConnection, tools.ProxyRow, tools.ProxyDescriptionNone)
 	row(settingsConnection, m.SettingsDefaultSSHUsername, m.SettingsDefaultSSHUsernameDescription)

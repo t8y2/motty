@@ -280,6 +280,7 @@ var (
 	hitSettingsInputClick               = tree.ID(settingsHits, "settings-input-click")
 	hitSettingsLigatures                = tree.ID(settingsHits, "settings-ligatures")
 	hitSettingsCommandBlocks            = tree.ID(settingsHits, "settings-command-blocks")
+	hitSettingsShellIntegration         = tree.ID(settingsHits, "settings-shell-integration")
 	hitSettingsWordWrap                 = tree.ID(settingsHits, "settings-word-wrap")
 	hitSettingsLatencyToggle            = tree.ID(settingsHits, "settings-latency")
 	hitSettingsLinkPlainClick           = tree.ID(settingsHits, "settings-link-plain-click")
@@ -1238,7 +1239,12 @@ type State struct {
 	// It is off in existing and new profiles so shells without Motty's marker
 	// integration retain the ordinary terminal appearance.
 	terminalCommandBlocks bool
-	terminalWordWrapOff   bool
+	// shellIntegrationOff keeps Motty from writing its integration script into
+	// the remote shell of an SSH session. The script reports the folder and
+	// the prompt, which the folder following, the command blocks and the
+	// completion hint need; without it they stay quiet.
+	shellIntegrationOff bool
+	terminalWordWrapOff bool
 	// pointerHeld is true while a drag captures the pointer. The panes can change
 	// size on every motion then, and the shells are told once it is released;
 	// see resizeShell.

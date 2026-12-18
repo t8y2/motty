@@ -176,6 +176,7 @@ type savedState struct {
 	TerminalBellOff           bool         `json:"terminal_bell_off,omitempty"`
 	TerminalLigaturesOff      bool         `json:"terminal_ligatures_off,omitempty"`
 	TerminalCommandBlocks     bool         `json:"terminal_command_blocks,omitempty"`
+	ShellIntegrationOff       bool         `json:"shell_integration_off,omitempty"`
 	TerminalPasteConfirmOff   bool         `json:"terminal_paste_confirm_off,omitempty"`
 	TerminalPasteLineDelayMS  int          `json:"terminal_paste_line_delay_ms,omitempty"`
 	TerminalInputClickOff     bool         `json:"terminal_input_click_off,omitempty"`
@@ -816,6 +817,7 @@ func (state *State) snapshot() savedState {
 		TerminalBellOff:            state.terminalBellOff,
 		TerminalLigaturesOff:       state.terminalLigaturesOff,
 		TerminalCommandBlocks:      state.terminalCommandBlocks,
+		ShellIntegrationOff:        state.shellIntegrationOff,
 		TerminalPasteConfirmOff:    state.pasteConfirmOff,
 		TerminalPasteLineDelayMS:   state.pasteLineDelayMS,
 		TerminalInputClickOff:      state.terminalInputClickOff,
@@ -1641,6 +1643,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalBellOff = saved.TerminalBellOff
 	state.terminalLigaturesOff = saved.TerminalLigaturesOff
 	state.terminalCommandBlocks = saved.TerminalCommandBlocks
+	state.shellIntegrationOff = saved.ShellIntegrationOff
 	state.pasteConfirmOff = saved.TerminalPasteConfirmOff
 	state.pasteLineDelayMS = saved.TerminalPasteLineDelayMS
 	if state.pasteLineDelayMS < 1 || state.pasteLineDelayMS > maxPasteLineDelayMS {
