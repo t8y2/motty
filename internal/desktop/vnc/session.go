@@ -42,10 +42,16 @@ type Session struct {
 	// desktop.AccountSource). Both empty when no account was authenticated.
 	accountUsername string
 	accountPassword string
-	// screens is the layout the server last described (see desktop.ScreenSource);
-	// screensVersion changes whenever it does.
+	// screens is the layout the server last described (see desktop.ScreenSource):
+	// its ExtendedDesktopSize screens, or macOS Screen Sharing's displays when
+	// it named them (apple). screensVersion changes whenever the list does.
 	screens        []desktop.Screen
 	screensVersion uint64
+	// apple is whether screens are the displays macOS Screen Sharing named in
+	// DisplayInfo2, which it switches itself (SelectScreen asks it); shown is
+	// the display it shows alone, zero when it draws every display together.
+	apple bool
+	shown uint32
 	// view is the region of the remote desktop the picture shows, in its
 	// pixels; the zero Rect shows all of it. The frame shows the same region,
 	// which is set again whenever the desktop is resized. Guarded by mu.
@@ -58,6 +64,7 @@ var _ desktop.PointerSource = (*Session)(nil)
 var _ desktop.AccountSource = (*Session)(nil)
 var _ desktop.ClipboardSharer = (*Session)(nil)
 var _ desktop.ScreenSource = (*Session)(nil)
+var _ desktop.ScreenSelector = (*Session)(nil)
 var _ desktop.RegionViewer = (*Session)(nil)
 
 // Screens implements desktop.ScreenSource: the screens the server described,
@@ -68,6 +75,72 @@ func (session *Session) Screens() ([]desktop.Screen, uint64) {
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	return session.screens, session.screensVersion
+}
+
+// ShownScreen implements desktop.ScreenSelector: the display macOS Screen
+// Sharing shows alone, or for a desktop the server draws as one picture the
+// screen the view covers.
+func (session *Session) ShownScreen() uint32 {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.apple {
+		return session.shown
+	}
+	if session.view.Empty() {
+		return 0
+	}
+	for _, screen := range session.screens {
+		if screen.Rect == session.view {
+			return screen.ID
+		}
+	}
+	return 0
+}
+
+// SelectScreen implements desktop.ScreenSelector: a macOS Screen Sharing
+// server is asked to show the display alone, or all of them together for
+// zero; a server whose desktop is one picture shows the screen by cropping it.
+func (session *Session) SelectScreen(id uint32) error {
+	session.mu.Lock()
+	apple, shown, screens := session.apple, session.shown, session.screens
+	session.mu.Unlock()
+	if apple {
+		if id == 0 {
+			if shown == 0 {
+				return nil
+			}
+			return session.client.SelectDisplay(rfb.AllDisplays)
+		}
+		found := false
+		for _, screen := range screens {
+			if screen.ID == id {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("vnc: no display %d", id)
+		}
+		if shown == id {
+			return nil
+		}
+		return session.client.SelectDisplay(id)
+	}
+	if id == 0 {
+		if session.ViewRegion().Empty() {
+			return nil
+		}
+		return session.SetViewRegion(desktop.Rect{})
+	}
+	for _, screen := range screens {
+		if screen.ID == id {
+			if session.ViewRegion() == screen.Rect {
+				return nil
+			}
+			return session.SetViewRegion(screen.Rect)
+		}
+	}
+	return fmt.Errorf("vnc: no screen %d", id)
 }
 
 // ViewRegion implements desktop.RegionViewer.
@@ -230,6 +303,11 @@ func (s sink) Screens(screens []rfb.Screen) {
 		}}
 	}
 	s.session.mu.Lock()
+	if s.session.apple {
+		// The Mac names its displays itself; a generic screen list says less.
+		s.session.mu.Unlock()
+		return
+	}
 	if !slices.Equal(s.session.screens, converted) {
 		s.session.screens, s.session.screensVersion = converted, s.session.screensVersion+1
 		s.session.mu.Unlock()
@@ -237,6 +315,33 @@ func (s sink) Screens(screens []rfb.Screen) {
 		return
 	}
 	s.session.mu.Unlock()
+}
+
+// DisplayInfo keeps the displays macOS Screen Sharing described and the one it
+// shows. A list the same as the one held keeps the version, so the workbench
+// keeps its choice; a change of the shown display wakes for the menu.
+func (s sink) DisplayInfo(info rfb.DisplayInfo) {
+	converted := make([]desktop.Screen, len(info.Displays))
+	for index, display := range info.Displays {
+		converted[index] = desktop.Screen{ID: display.ID, Rect: desktop.Rect{
+			X: display.X, Y: display.Y, Width: display.Width, Height: display.Height,
+		}}
+	}
+	shown := info.Shown
+	if shown == rfb.AllDisplays {
+		shown = 0
+	}
+	s.session.mu.Lock()
+	changed := !s.session.apple || !slices.Equal(s.session.screens, converted)
+	shownChanged := !s.session.apple || shown != s.session.shown
+	s.session.apple, s.session.shown = true, shown
+	if changed {
+		s.session.screens, s.session.screensVersion = converted, s.session.screensVersion+1
+	}
+	s.session.mu.Unlock()
+	if changed || shownChanged {
+		s.session.wake()
+	}
 }
 
 func (s sink) Flush() {
