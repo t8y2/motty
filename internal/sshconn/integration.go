@@ -268,7 +268,7 @@ func integrationActivation(name, token, file, dir string) string {
 // It does not report the command/prompt markers, which the uploaded file adds;
 // a pty-only shell follows the folder but does not get their extra behaviour.
 const ptyDirectoryInstall = `__motty_encode_path() { local LC_ALL=C _motty_char _motty_hex _motty_i; _motty_path=; for ((_motty_i=0; _motty_i<${#1}; _motty_i++)); do _motty_char=${1:_motty_i:1}; case $_motty_char in [a-zA-Z0-9/._~-]) _motty_path=$_motty_path$_motty_char ;; *) printf -v _motty_hex '%%%02X' "'$_motty_char"; _motty_path=$_motty_path%${_motty_hex: -2} ;; esac; done; }
-__motty_oscdir() { local _motty_status=$?; local _motty_path=; __motty_encode_path "$PWD"; printf '\033]7;file://%s%s\007' "${HOSTNAME:-${HOST:-}}" "$_motty_path"; if [ -n "${_motty_first_prompt-}" ]; then PS1=$_motty_first_prompt_erase$PS1; unset _motty_first_prompt; elif [ -n "${_motty_first_prompt_erase-}" ]; then PS1=${PS1/"$_motty_first_prompt_erase"/}; fi; return "$_motty_status"; }
+` + promptThemeSeparator + `__motty_oscdir() { local _motty_status=$?; local _motty_path=; __motty_encode_path "$PWD"; printf '\033]7;file://%s%s\007' "${HOSTNAME:-${HOST:-}}" "$_motty_path"; if [ -n "${_motty_first_prompt-}" ]; then PS1=$_motty_first_prompt_erase$PS1; unset _motty_first_prompt; __motty_theme_separator_hide; elif [ -n "${_motty_first_prompt_erase-}" ]; then PS1=${PS1/"$_motty_first_prompt_erase"/}; __motty_theme_separator_restore; fi; return "$_motty_status"; }
 if [ -n "${BASH_VERSION-}" ]; then _motty_first_prompt_erase='\[\e]7777;motty-first-prompt\a\r\e[2K\]'; case ${PROMPT_COMMAND-} in *__motty_oscdir*) ;; *) PROMPT_COMMAND="__motty_oscdir${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;; esac; elif [ -n "${ZSH_VERSION-}" ]; then _motty_first_prompt_erase=$'%{\e]7777;motty-first-prompt\a\r\033[2K%}'; typeset -ga precmd_functions; case " ${precmd_functions[*]} " in *"__motty_oscdir"*) ;; *) precmd_functions+=(__motty_oscdir) ;; esac; fi; _motty_first_prompt=1`
 
 // PtyDirectoryIntegration returns the line that installs folder reporting by
@@ -602,6 +602,30 @@ const (
 	firstPromptEraseZsh  = `_motty_first_prompt_erase=$'%{\e]7777;motty-first-prompt\a\r\033[2K%}'; _motty_first_prompt=1; ` + firstPromptSPOffZsh
 )
 
+// promptThemeSeparator holds the helpers that keep a prompt theme from taking
+// the row Motty has to replace. Powerlevel10k prints the blank line that
+// separates the command output from the prompt while PS1 expands, before the
+// prompt text is written. Motty's erase is part of the prompt text, so that
+// line arrives first: it erases the right half of the first prompt, moves the
+// cursor to the next row, and the erase that follows clears that empty row
+// instead. Half of the first prompt is left on screen and a second one appears
+// below it (issue #3533).
+//
+// The theme prints that line from the index of its separator, and only when
+// the separator has content, so pointing the index at an empty element of the
+// theme's own array skips the line for the prompt that replaces the first one.
+// The index is put back with the prompt after it, which is the first one the
+// user sees with the theme's blank line again.
+const promptThemeSeparator = `__motty_theme_separator_hide() { if (( ${+_p9k_empty_line_idx} )) && [[ -z ${_p9k_t[3]-} ]]; then _motty_theme_separator_index=$_p9k_empty_line_idx
+        typeset -gi _p9k_empty_line_idx=3
+        _motty_theme_separator_hidden=1
+    fi; }
+__motty_theme_separator_restore() { if [[ -n ${_motty_theme_separator_hidden-} ]]; then unset _motty_theme_separator_hidden
+        typeset -gi _p9k_empty_line_idx=$_motty_theme_separator_index
+        unset _motty_theme_separator_index
+    fi; }
+`
+
 // firstPromptSPOffZsh keeps PROMPT_SP off for the next prompt only; the
 // __motty_prompt_sp precmd hook puts the user's setting back after it. A shell
 // the integration starts itself prints that prompt on a fresh line, so the mark
@@ -625,8 +649,10 @@ const directoryReportFunction = `__motty_report() {
     if [[ -n ${_motty_first_prompt-} ]]; then
         PS1=$_motty_first_prompt_erase$PS1
         unset _motty_first_prompt
+        __motty_theme_separator_hide
     elif [[ -n ${_motty_first_prompt_erase-} ]]; then
         PS1=${PS1/"$_motty_first_prompt_erase"/}
+        __motty_theme_separator_restore
     fi
     case $PS1 in
         *"$_motty_prompt_marker") ;;
@@ -672,7 +698,7 @@ func bashHooks(report string, forceTrap bool) string {
 	if forceTrap {
 		force = "1"
 	}
-	return inputEnvironmentFunction + homeReportFunction + commandFinishedFunction + report + strings.ReplaceAll(bashIntegrationTail, "__MOTTY_FORCE__", force)
+	return inputEnvironmentFunction + homeReportFunction + commandFinishedFunction + promptThemeSeparator + report + strings.ReplaceAll(bashIntegrationTail, "__MOTTY_FORCE__", force)
 }
 
 const bashIntegrationHead = `_motty_runtime=$MOTTY_SHELL_DIR
@@ -794,7 +820,7 @@ command rm -rf -- "$_motty_runtime"
 unset _motty_runtime _motty_profile _motty_pc_flags _motty_ps1_flags`
 
 func zshIntegration(report string) string {
-	return inputEnvironmentFunction + homeReportFunction + commandFinishedFunction + report + zshIntegrationTail
+	return inputEnvironmentFunction + homeReportFunction + commandFinishedFunction + promptThemeSeparator + report + zshIntegrationTail
 }
 
 const zshIntegrationTail = `
