@@ -239,6 +239,10 @@ func (state *State) sftpPasteReady(view *sftpView) bool {
 // the copied server files are downloaded. It reports whether there was anything
 // to paste.
 func (state *State) pasteSFTPClipboard(view *sftpView) bool {
+	return state.pasteSFTPClipboardNow(view)
+}
+
+func (state *State) pasteSFTPClipboardNow(view *sftpView) bool {
 	folder := view.active()
 	// A search result spans folders, and the paste would land in the folder the
 	// search started from, out of sight.
@@ -410,6 +414,11 @@ func (w *sftpWindow) queueLocalPathsToTab(dst *sftpPaneTab, paths []string, targ
 	if !dst.connected() || dst.view.worker == nil {
 		return
 	}
+	w.queueLocalPathsToTabNow(dst, paths, targetDir)
+}
+
+// queueLocalPathsToTabNow queues every local path into the remote tab.
+func (w *sftpWindow) queueLocalPathsToTabNow(dst *sftpPaneTab, paths []string, targetDir string) {
 	queued := 0
 	var batch []uint64
 	for _, location := range paths {

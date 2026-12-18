@@ -3501,6 +3501,19 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 		(state.aiSettingsVisible() && state.ai.cfg.dialog != aiDialogNone) {
 		return gfx.EventResult{Handled: true}
 	}
+	if state.panelContainerMenu.open {
+		if state.activeSection != sectionTerminal || state.panelContainerMenu.sessionID != state.activeSessionID {
+			state.closePanelContainerMenu()
+		} else {
+			// 文件面板容器菜单打开时是浮层：滚轮只滚菜单自身，不能穿透到后面的列表或终端。
+			if pointInRect(event.X, event.Y, state.panelContainerMenu.menuRect) {
+				result := state.windowPage().RouteWheel(event)
+				result.Handled = true
+				return result
+			}
+			return gfx.EventResult{Handled: true}
+		}
+	}
 	// The assistant may be a drawer over a file tab. Give its painted panel the
 	// wheel first; the file page only sees gestures outside that panel.
 	if result, handled := state.aiScroll(event); handled {

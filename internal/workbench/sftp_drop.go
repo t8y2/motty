@@ -234,10 +234,15 @@ func (state *State) applyFileDropToPanel(view *sftpView, event gfx.FileDropEvent
 		}
 		return gfx.EventResult{Handled: len(event.Paths) > 0, Repaint: true}
 	}
+	return state.queueDroppedFiles(view, event.Paths, targetDir)
+}
+
+// queueDroppedFiles queues the files of one drop into targetDir.
+func (state *State) queueDroppedFiles(view *sftpView, paths []string, targetDir string) gfx.EventResult {
 	queued := 0
 	var batch []uint64
 	var firstError string
-	for _, local := range event.Paths {
+	for _, local := range paths {
 		info, err := os.Stat(local)
 		if err != nil {
 			if firstError == "" {
@@ -544,6 +549,12 @@ func (state *State) uploadToTerminalFolder(upload terminalDrop, paths []string) 
 	view := session.files
 	if view == nil || view.worker == nil {
 		state.status = state.messages.SFTPUnavailable
+		return false
+	}
+	// The terminal's folder is a path on the host. While the panel shows a
+	// container, an upload there would reach the container's copy of that path.
+	if view.container {
+		state.fileOpenNotice(nil, session.Title, state.messages.SFTPWindow.ContainerTerminalDropUnsupported, components.ToastWarning)
 		return false
 	}
 	// The person is at the terminal and will type next, so the transfer center

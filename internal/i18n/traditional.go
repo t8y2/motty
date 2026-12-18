@@ -159,6 +159,11 @@ var TraditionalMessages = Messages{
 		DuplicatePaneTab: "複製分頁", MovePaneTabLeft: "移至左側窗格", MovePaneTabRight: "移至右側窗格", OpenInTerminal: "在終端機中開啟", CloseBatchActiveDescriptionFmt: "關閉這 %d 個分頁會停止其中 %d 個分頁內尚未完成的傳輸、解壓縮和外部編輯同步。",
 		LockPaneTab: "鎖定分頁", UnlockPaneTab: "解鎖分頁", CloseOtherPaneTabs: "關閉其他分頁", ClosePaneTabsToRight: "關閉右側分頁", CloseLockedPaneTabTitle: "關閉已鎖定的分頁？", CloseLockedPaneTabDescriptionFmt: "「%s」已鎖定。關閉後，此分頁中的傳輸將停止，連線也會關閉。",
 		CopyToFmt: "複製到 %s", DirectAvailable: "伺服器直傳可用", RelayRoute: "記憶體中轉接力", DropTransferHint: "拖曳檔案到對側窗格或任意子分頁即可傳輸，進度統一在右上角「傳輸中心」檢視", Back: "返回",
+		ContainerFiles: "容器檔案系統", ContainerHostFiles: "主機檔案系統", ContainerMenuLoading: "正在讀取容器…", ContainerMenuEmpty: "沒有容器",
+		ContainerMenuFailedFmt: "讀取容器失敗：%s", ContainerUnavailable: "目前連線不可用", ContainerSwitchBusy: "目前面板有進行中的任務，完成或取消後再切換位置",
+		ContainerUnsupported: "目前主機不支援容器檔案存取", ContainerNoEngine: "找不到可用的容器引擎（Docker、Podman 或 nerdctl）", ContainerPermissionDenied: "目前使用者無權存取容器引擎", ContainerSudoUnsupported: "容器檔案存取需要主機自身的容器權限，請先關閉目前工作階段的 sudo", ContainerTerminalDropUnsupported: "檔案面板目前顯示的是容器，請先切回主機檔案再拖放到終端機",
+		ContainerItemsFmt: "%d 個項目 · 容器列表為近似", ContainerMenuSearchPlaceholder: "搜尋容器名稱或映像", ContainerMenuNoMatch: "沒有符合的容器",
+		ContainerTitleFmt: "檔案 · %s", ContainerTransferBadge: "容器",
 	},
 	FileWindow: FileWindowMessages{
 		Title: "檔案預覽與編輯", Save: "儲存", Reload: "重新載入", Encoding: "編碼", Auto: "自動", Fit: "適應視窗", Actual: "實際大小", ZoomIn: "放大", ZoomOut: "縮小",

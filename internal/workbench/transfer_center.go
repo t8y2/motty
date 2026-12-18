@@ -110,6 +110,11 @@ type transferEntry struct {
 	removed                                                        bool
 	conflict                                                       bool
 	seen                                                           uint64
+	// container marks a transfer that reads or writes a container's files, and
+	// containerName is the container's, so the row never reads as the host's own
+	// filesystem.
+	container     bool
+	containerName string
 }
 
 type transferKey struct {
@@ -381,6 +386,9 @@ func (state *State) suspendIdleSFTP(session *Session) {
 	if session == nil || session.files == nil {
 		return
 	}
+	if state.panelContainerMenu.open && state.panelContainerMenu.sessionID == session.ID {
+		state.closePanelContainerMenu()
+	}
 	view := session.files
 	if view.worker != nil {
 		state.refreshSFTPTransfers(view)
@@ -424,8 +432,14 @@ func (state *State) syncTransfers(view *sftpView) {
 			}
 			center.nextID++
 			entry := transferEntry{id: center.nextID, owner: view, host: view.transferHost, server: view.transferServer, address: view.transferAddress}
+			if view.container {
+				entry.container, entry.containerName = true, view.transferServer
+			}
 			if origin, ok := view.remoteCopies[snapshot.ID]; ok {
 				entry.sourceServer, entry.sourceAddress = origin.server, origin.address
+				if !entry.container && origin.source != nil && origin.source.container {
+					entry.container, entry.containerName = true, origin.source.transferServer
+				}
 			}
 			center.entries = append(center.entries, entry)
 			index = len(center.entries) - 1

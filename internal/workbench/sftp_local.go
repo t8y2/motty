@@ -110,6 +110,9 @@ func (state *State) localPanelStart(session *Session) string {
 // toggleSFTPPane switches the panel between the server's files and this
 // computer's.
 func (state *State) toggleSFTPPane(view *sftpView) {
+	if view.container {
+		return
+	}
 	view.cancelPanelDrag()
 	view.local = !view.local
 	view.bookmarksOpen = false

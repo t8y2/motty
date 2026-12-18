@@ -149,14 +149,10 @@ func (w *sftpWindow) declarePaneHostPicker(side int, bounds gfx.Rect) {
 							if tabColored(host.Color) {
 								border = tabBorderColor(pal, host.Color, false)
 							}
-							addr := state.sessionAddress(host)
-							displayAddr := addr
-							if state.hostPrivacy.enabled {
-								displayAddr = "••••••"
-							}
+							displayAddr, detail := state.sftpPickerHostAddress(host)
 							hint := host.Label
-							if !state.hostPrivacy.enabled && addr != "" {
-								hint += "\n" + addr
+							if !state.hostPrivacy.enabled && detail != "" {
+								hint += "\n" + detail
 							}
 							if host.Group != "" {
 								hint += "\n" + host.Group
@@ -188,6 +184,26 @@ func (w *sftpWindow) declarePaneHostPicker(side int, bounds gfx.Rect) {
 			})
 		})
 	})
+}
+
+// sftpPickerHostAddress formats a host picker card's connection line the same
+// way session tabs do: protocol followed by the address, e.g. "SSH user@host:22".
+// Privacy mode masks the whole line.
+func (state *State) sftpPickerHostAddress(host Host) (display, detail string) {
+	addr := state.sessionAddress(host)
+	protocol := state.hostProtocolTagLabel(host)
+	switch {
+	case protocol != "" && addr != "":
+		detail = protocol + " " + addr
+	case protocol != "":
+		detail = protocol
+	default:
+		detail = addr
+	}
+	if state.hostPrivacy.enabled {
+		return "••••••", ""
+	}
+	return detail, detail
 }
 
 // subtabHost resolves the live Host metadata for a pane sub-tab so its icon,
@@ -1117,6 +1133,11 @@ func (w *sftpWindow) clickPaneWorkspaceControl(id gfx.ID) bool {
 		case sftpPaneConnectStart[side]:
 			if tab := w.visibleTabOn(side); tab != nil && tab.pendingConnect {
 				w.connectPendingTab(tab, true)
+			}
+			return true
+		case sftpPaneContainer[side]:
+			if tab := w.visibleTabOn(side); tab != nil {
+				w.toggleContainerMenu(side, tab)
 			}
 			return true
 		}
