@@ -56,6 +56,36 @@ func hostRowOf(state *State, label string) int {
 	return -1
 }
 
+// hostSideUngroupedRow names the tree's filter row for the ungrouped hosts, or
+// -1 when the catalog holds none and the row is not listed.
+func hostSideUngroupedRow(state *State) int {
+	for index, row := range state.hostSideRows {
+		if row.Kind == hostSideRowUngrouped {
+			return index
+		}
+	}
+	return -1
+}
+
+// clickHostSideTreeRow presses a row of the group tree the way the page reads
+// it: the paint's event pass reports the row chosen, and the page's own actions
+// run after it.
+func clickHostSideTreeRow(t *testing.T, state *State, row int) {
+	t.Helper()
+	var first gfx.Canvas
+	state.Paint(&first, hostSideFoldWindow)
+	id := state.hostSide.tree.RowID(row)
+	if id.IsZero() {
+		t.Fatalf("tree row %d has no identity: %+v", row, state.hostSideRows)
+	}
+	var click gfx.Canvas
+	click.BeginEventPass(id, gfx.ClickInfo{Clicks: 1})
+	state.Paint(&click, hostSideFoldWindow)
+	click.EndEventPass()
+	click.RunAfterPaint()
+	paintAt(state, hostSideFoldWindow)
+}
+
 // treePaintsText says whether a text equal to value is painted inside bounds.
 func treePaintsText(canvas *gfx.Canvas, bounds gfx.Rect, value string) bool {
 	for _, text := range canvas.Texts() {
@@ -233,5 +263,88 @@ func TestFilteringToUngroupedHostsStillWorks(t *testing.T) {
 		if hostRowOf(state, label) >= 0 {
 			t.Errorf("the ungrouped filter shows grouped host %s", label)
 		}
+	}
+}
+
+// The tree has no bucket folder row, so it offers the ungrouped hosts a filter
+// row of their own above the folders: the chips that used to carry that filter
+// are hidden while the tree stands in for them (see paint.go's hostsHeaderPlan).
+func TestHostSideTreeOffersTheUngroupedFilter(t *testing.T) {
+	state := ungroupedTreeState(t)
+	bucket := state.hostGroupIndex("")
+	if bucket < 0 {
+		t.Fatal("the catalog has no unnamed bucket for the ungrouped hosts")
+	}
+	row := hostSideUngroupedRow(state)
+	if row < 0 {
+		t.Fatalf("the tree offers no way to the ungrouped hosts: %+v", state.hostSideRows)
+	}
+	entry := state.hostSideRows[row]
+	if entry.GroupIndex != bucket {
+		t.Errorf("the ungrouped row names group %q, want the bucket", state.hostGroups[entry.GroupIndex].Name)
+	}
+	if entry.Depth != 0 || entry.Branch {
+		t.Errorf("the ungrouped row is drawn as a folder: %+v", entry)
+	}
+	if hostSideRowOf(state, "") >= 0 {
+		t.Errorf("the tree still lists the bucket as a group row: %+v", state.hostSideRows)
+	}
+	canvas, _ := paintAt(state, hostSideFoldWindow)
+	tree := state.hostSide.area.Rect()
+	if !treePaintsText(canvas, tree, state.messages.HostFilterUngrouped) {
+		t.Errorf("the tree does not paint the ungrouped filter label %q", state.messages.HostFilterUngrouped)
+	}
+	if !treePaintsText(canvas, tree, state.hostGroups[bucket].Digits) {
+		t.Errorf("the tree does not paint the ungrouped hosts' count %q", state.hostGroups[bucket].Digits)
+	}
+}
+
+// Choosing the ungrouped row narrows the list to the ungrouped hosts, as
+// choosing the bucket row used to before the tree stopped listing the bucket as
+// a group; choosing the all-hosts row above it lets every host back in.
+func TestChoosingTheUngroupedRowNarrowsTheList(t *testing.T) {
+	state := ungroupedTreeState(t)
+	row := hostSideUngroupedRow(state)
+	if row < 0 {
+		t.Fatalf("the tree offers no way to the ungrouped hosts: %+v", state.hostSideRows)
+	}
+	clickHostSideTreeRow(t, state, row)
+	if !state.hostFilterOn || !hostGroupIsBucket(state.hostFilter) {
+		t.Fatalf("choosing the ungrouped row left the filter off the bucket: on=%v group=%q", state.hostFilterOn, state.hostFilter)
+	}
+	for _, label := range []string{"IP1", "IP2"} {
+		if hostRowOf(state, label) < 0 {
+			t.Errorf("the chosen ungrouped filter lost host %s: %+v", label, state.hostTreeRows)
+		}
+	}
+	for _, label := range []string{"a1", "b1", "c1"} {
+		if hostRowOf(state, label) >= 0 {
+			t.Errorf("the chosen ungrouped filter shows grouped host %s", label)
+		}
+	}
+	if selected := state.hostSideNode(row).Selected; !selected {
+		t.Error("the tree does not mark the ungrouped row as the chosen one")
+	}
+	if state.hostSideNode(0).Selected {
+		t.Error("the tree still marks the all-hosts row as chosen")
+	}
+
+	clickHostSideTreeRow(t, state, 0)
+	if state.hostFilterOn || state.hostFilter != "" {
+		t.Fatalf("choosing all hosts left a filter in force: on=%v group=%q", state.hostFilterOn, state.hostFilter)
+	}
+	for _, label := range []string{"IP1", "IP2", "a1", "b1", "c1"} {
+		if hostRowOf(state, label) < 0 {
+			t.Errorf("all hosts after the ungrouped filter lost %s", label)
+		}
+	}
+}
+
+// A catalog with every host filed in a folder has nothing to narrow to, so the
+// tree lists no ungrouped row between the all-hosts row and the folders.
+func TestHostSideTreeHasNoUngroupedRowWithoutUngroupedHosts(t *testing.T) {
+	state := hostSideFoldState(t)
+	if row := hostSideUngroupedRow(state); row >= 0 {
+		t.Fatalf("the tree lists an ungrouped row %d with no ungrouped hosts: %+v", row, state.hostSideRows)
 	}
 }

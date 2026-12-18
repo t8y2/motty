@@ -1043,6 +1043,7 @@ var TraditionalMessages = Messages{
 	HostMovedFmt:                         "已將 %d 台主機移動到 %s",
 	HostGroupDefault:                     "主機",
 	HostFilterAll:                        "全部",
+	HostFilterUngrouped:                  "未群組",
 	HostFilterMore:                       "更多",
 	HostCatalogPickerTitle:               "匯入 Motty 主機目錄",
 	HostCatalogImportFailedFmt:           "無法匯入主機目錄：%s",

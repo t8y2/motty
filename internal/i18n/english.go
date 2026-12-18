@@ -1043,6 +1043,7 @@ var EnglishMessages = Messages{
 	HostMovedFmt:                         "Moved %d host(s) to %s",
 	HostGroupDefault:                     "Hosts",
 	HostFilterAll:                        "All",
+	HostFilterUngrouped:                  "Ungrouped",
 	HostFilterMore:                       "More",
 	HostCatalogPickerTitle:               "Import Motty host catalog",
 	HostCatalogImportFailedFmt:           "Could not import host catalog: %s",

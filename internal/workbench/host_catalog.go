@@ -562,8 +562,9 @@ func (state *State) rebuildHostTreeRows() {
 // ungrouped hosts are ordered among the top-level groups. The manual order places
 // each group at the gap group.HostGap names (how many of the level's hosts come
 // before it); the name order mixes the two by display name. A pinned group stays
-// above the hosts. The session panel, keychain and side tree pass false and keep
-// the tree's folders-before-files order and the bucket.
+// above the hosts. The session panel and keychain pass false and keep the
+// tree's folders-before-files order and the bucket; the side tree passes false
+// too, and its withHosts false leaves the bucket out of the order it keeps.
 func (state *State) appendHostTreeRows(rows []hostTreeRow, visible []int, search *hostSearchGroups, flat, filterOn bool, filter string, open func(hostGroup) bool, withHosts bool, mixed bool) []hostTreeRow {
 	var words []string
 	if search != nil {
