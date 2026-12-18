@@ -21,12 +21,22 @@ const (
 	// EventClipboard reports that an X client put text on the clipboard and
 	// the built-in server has fetched it; RemoteClipboard returns it.
 	EventClipboard
+	// EventMoveResize reports that an X client asked the window manager to move
+	// or resize its top-level window with the pointer (_NET_WM_MOVERESIZE).
+	// Direction is MoveResizeMove to move, or 0 through 7 to resize from the
+	// edges clockwise from the top left.
+	EventMoveResize
 )
+
+// MoveResizeMove is Event.Direction for a move; 0 through 7 resize from the
+// eight edges clockwise from the top left, as _NET_WM_MOVERESIZE numbers them.
+const MoveResizeMove uint8 = 8
 
 // Event reports a change of a top-level window.
 type Event struct {
-	Kind   EventKind
-	Window uint32
+	Kind      EventKind
+	Window    uint32
+	Direction uint8
 }
 
 // Presenter receives a window's picture, matching the picture half of the
@@ -118,6 +128,8 @@ type Server struct {
 	atomNetWMStateMaxVert      uint32
 	atomNetFrameExtents        uint32
 	atomNetRequestFrameExtents uint32
+	atomNetWMMoveResize        uint32
+	atomMotifWMHints           uint32
 	selectionOwner             map[uint32]selectionOwner
 	// localClipboard is the text offered by this computer; when set it owns
 	// CLIPBOARD until an X client takes it. pendingSelections maps an
@@ -357,11 +369,15 @@ type setup struct {
 }
 
 func writeFailedHandshake(w io.Writer, order binary.ByteOrder, reason string) {
+	if len(reason) > 255 {
+		reason = reason[:255]
+	}
 	data := make([]byte, 8+pad4(len(reason)))
 	data[0] = 0
+	data[1] = byte(len(reason))
 	order.PutUint16(data[2:], 11)
 	order.PutUint16(data[4:], 0)
-	order.PutUint16(data[6:], uint16(len(reason)))
+	order.PutUint16(data[6:], uint16(pad4(len(reason))/4))
 	copy(data[8:], reason)
 	_, _ = w.Write(data)
 }

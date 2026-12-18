@@ -21,6 +21,8 @@ func (s *Server) initWindowManagerLocked() {
 	s.atomNetWMStateMaxVert = s.internLocked("_NET_WM_STATE_MAXIMIZED_VERT")
 	s.atomNetFrameExtents = s.internLocked("_NET_FRAME_EXTENTS")
 	s.atomNetRequestFrameExtents = s.internLocked("_NET_REQUEST_FRAME_EXTENTS")
+	s.atomNetWMMoveResize = s.internLocked("_NET_WM_MOVERESIZE")
+	s.atomMotifWMHints = s.internLocked("_MOTIF_WM_HINTS")
 	utf8Atom := s.internLocked("UTF8_STRING")
 
 	// An ICCCM WM owns WM_Sn on the root window.
@@ -40,8 +42,22 @@ func (s *Server) initWindowManagerLocked() {
 	s.root.props[s.atomNetSupported] = property{
 		typ: atomAtom, format: 32,
 		data: littleEndianWords(s.atomNetWMState, s.atomNetWMStateMaxHorz, s.atomNetWMStateMaxVert,
-			s.atomNetFrameExtents, s.atomNetRequestFrameExtents),
+			s.atomNetFrameExtents, s.atomNetRequestFrameExtents, s.atomNetWMMoveResize),
 	}
+}
+
+// motifUndecoratedLocked reports whether the client asked the window manager
+// to draw no window decorations, as toolkits with client-side decorations do:
+// _MOTIF_WM_HINTS with MWM_HINTS_DECORATIONS set and no decoration bits.
+func (s *Server) motifUndecoratedLocked(w *window) bool {
+	const mwmHintsDecorations = 1 << 1
+	prop, ok := w.props[s.atomMotifWMHints]
+	if !ok || prop.format != 32 || len(prop.data) < 12 {
+		return false
+	}
+	flags := binary.LittleEndian.Uint32(prop.data[0:])
+	decorations := binary.LittleEndian.Uint32(prop.data[8:])
+	return flags&mwmHintsDecorations != 0 && decorations == 0
 }
 
 // setFrameExtentsLocked reports zero decorations around a top-level window.
@@ -265,6 +281,17 @@ func (s *Server) handleWMClientMessageLocked(c *client, event []byte) bool {
 	if messageType == s.atomNetRequestFrameExtents {
 		if managed {
 			s.setFrameExtentsLocked(w, true)
+		}
+		return true
+	}
+	if messageType == s.atomNetWMMoveResize {
+		// data.l[2] is the direction; 0 through 7 resize from the edges, 8
+		// moves the window. Later values request other drags (for example a
+		// keyboard move) that the built-in server does not offer.
+		if managed && w.mapped {
+			if direction := c.order.Uint32(event[20:]); direction <= uint32(MoveResizeMove) {
+				s.emitLocked(Event{Kind: EventMoveResize, Window: windowID, Direction: uint8(direction)})
+			}
 		}
 		return true
 	}

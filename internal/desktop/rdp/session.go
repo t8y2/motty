@@ -222,6 +222,7 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	// choice once the channel exists. Data only crosses while sharing is on.
 	config.Clipboard = true
 	config.ConsoleSession = opts.Console
+	config.TimeZone = opts.TimeZone
 	applySecurity(config, opts)
 	applyQuality(config, opts)
 	applyAudio(config, opts)

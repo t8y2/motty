@@ -17,7 +17,8 @@ import (
 )
 
 // negotiationServer answers X.224 connection requests with reply and records
-// the protocols each one asked for. reply gets the request to decide.
+// the protocols each one asked for. reply gets the request to decide; a nil
+// reply resets the connection without answering.
 func negotiationServer(t *testing.T, reply func(requested uint32) []byte) (string, <-chan uint32) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -45,7 +46,14 @@ func negotiationServer(t *testing.T, reply func(requested uint32) []byte) (strin
 				}
 				requested := binary.LittleEndian.Uint32(packet[len(packet)-4:])
 				requests <- requested
-				_ = tpkt.NewConn(conn, discardLogger).Write(reply(requested))
+				response := reply(requested)
+				if response == nil {
+					if tcp, ok := conn.(*net.TCPConn); ok {
+						tcp.SetLinger(0)
+					}
+					return
+				}
+				_ = tpkt.NewConn(conn, discardLogger).Write(response)
 			}(conn)
 		}
 	}()
@@ -132,6 +140,64 @@ func TestNegotiateNeverFallsBackToStandardSecurity(t *testing.T) {
 			}
 		case <-time.After(time.Second):
 			t.Fatalf("only %d requests were made", len(want))
+		}
+	}
+	select {
+	case requested := <-requests:
+		t.Fatalf("a further request asked for %#x", requested)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// Some old servers reset the TCP connection when the X.224 request offers NLA
+// they cannot speak, instead of answering with a negotiation failure. The
+// default still asks for TLS and NLA first, so a reset there must retry with
+// TLS alone rather than end the connection.
+func TestNegotiationResetFallsBackToTLSOnly(t *testing.T) {
+	address, requests := negotiationServer(t, func(requested uint32) []byte {
+		if requested != x224.ProtocolSSL {
+			return nil
+		}
+		return connectionConfirm(x224.TypeRDPNegRsp, x224.ProtocolSSL)
+	})
+	client := clientAt(t, address, SecurityNegotiate)
+	if err := client.negotiateX224WithFallback(); err != nil {
+		t.Fatalf("negotiation error = %v", err)
+	}
+	want := []uint32{x224.ProtocolSSL | x224.ProtocolHybrid, x224.ProtocolSSL}
+	for _, protocol := range want {
+		select {
+		case requested := <-requests:
+			if requested != protocol {
+				t.Fatalf("asked for %#x, want %#x", requested, protocol)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("only %d requests were made", len(want))
+		}
+	}
+	if client.selectedProtocol != x224.ProtocolSSL || client.StandardSecurity() {
+		t.Fatalf("selected %s, want TLS", x224.ProtocolName(client.selectedProtocol))
+	}
+}
+
+// A server that resets every request still never gets offered standard RDP
+// security, even when the connection allows it as a fallback: a reset does not
+// say that the server offers Standard RDP Security alone.
+func TestNegotiationResetDoesNotFallBackToStandardSecurity(t *testing.T) {
+	address, requests := negotiationServer(t, func(uint32) []byte { return nil })
+	client := clientAt(t, address, SecurityNegotiate)
+	client.opts.StandardSecurityFallback = true
+	if err := client.negotiateX224WithFallback(); !errors.Is(err, ErrNegotiationFailed) {
+		t.Fatalf("negotiation error = %v, want a negotiation failure", err)
+	}
+	for _, protocol := range []uint32{x224.ProtocolSSL | x224.ProtocolHybrid, x224.ProtocolSSL} {
+		select {
+		case requested := <-requests:
+			if requested != protocol {
+				t.Fatalf("asked for %#x, want %#x", requested, protocol)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("a request was not made")
 		}
 	}
 	select {

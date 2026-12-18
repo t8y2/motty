@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -94,7 +96,28 @@ func probe(ctx context.Context, kind string, c *command) error {
 	return probeAdapter(ctx, a, c)
 }
 
+// probeCache remembers successful probes of an unchanged executable. Every
+// question would otherwise spawn the CLI three more times to ask the same
+// version, help and capability questions before the real run starts.
+var probeCache sync.Map // key -> probeResult
+
+type probeResult struct{ version, flavor string }
+
+func probeCacheKey(a adapter, c command) string {
+	stamp := ""
+	if info, err := os.Stat(c.program); err == nil {
+		stamp = strconv.FormatInt(info.ModTime().UnixNano(), 10) + ":" + strconv.FormatInt(info.Size(), 10)
+	}
+	return a.program + "\x00" + c.program + "\x00" + strings.Join(c.args, "\x00") + "\x00" + strings.Join(c.env, "\x00") + "\x00" + stamp
+}
+
 func probeAdapter(ctx context.Context, a adapter, c *command) error {
+	key := probeCacheKey(a, *c)
+	if cached, ok := probeCache.Load(key); ok {
+		entry := cached.(probeResult)
+		c.version, c.flavor = entry.version, entry.flavor
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	run := func(runCtx context.Context, args, env []string, limit int) ([]byte, error) {
@@ -167,6 +190,7 @@ func probeAdapter(ctx context.Context, a adapter, c *command) error {
 			return compatibilityFailure(a.program, *c, check.label, failure.reason, failure.detail)
 		}
 	}
+	probeCache.Store(key, probeResult{version: c.version, flavor: c.flavor})
 	return nil
 }
 

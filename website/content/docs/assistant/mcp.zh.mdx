@@ -1,11 +1,10 @@
 ---
 title: MCP 服务器
-description: 通过本地、带令牌保护的服务器，让外部代理使用你的会话。
+description: 通过 HTTP 或 stdio 让外部代理访问已授权的 SSH 主机，在 Motty 中管理权限。
 ---
-HTTP MCP 服务器会把 Motty 中已打开的会话提供给 Claude Code 等外部客户端。
-另一种“无需打开 Motty（stdio）”方式则由客户端启动独立服务，使用已授权的保存主机。
+Motty 的 MCP 服务支持 HTTP 和 stdio。两种接入方式共用已授权的 SSH 主机，分别设置访问级别。开启全部权限后，两者都能执行单次 sudo 命令和使用持久 Shell。
 
-它**默认关闭**，只监听回环地址，并要求 bearer 令牌。
+HTTP 还可以操作 Motty 窗口中已打开的会话。HTTP 服务**默认关闭**，只监听回环地址，并要求 bearer 令牌。选择 stdio 时，客户端直接启动 `motty mcp-serve`，可以在 Motty 窗口关闭时使用。
 
 ## 启用
 
@@ -20,6 +19,7 @@ HTTP 端口默认留空自动选择；启用后 Motty 会记住实际使用的�
 两种方式各自提供客户端选择、配置预览和复制按钮，选择会分别保存。HTTP 配置
 包含地址和令牌；独立服务配置则包含可执行文件与 `mcp-serve` 参数。
 独立配置也会携带 `--data-dir` 指向当前配置目录，使用与当前窗口一致的授权主机与权限。
+命令路径可在同一区域的 **命令路径** 中修改；留空使用当前运行的 Motty。
 
 如果已有 JSON 配置，点 **复制片段**，将这一项粘贴到预览上方标明的对象内，与相邻条目
 之间用逗号分隔。新建配置时，仍可用 **复制配置** 获取完整内容。
@@ -27,6 +27,21 @@ HTTP 端口默认留空自动选择；启用后 Motty 会记住实际使用的�
 <Callout type="warn">
   拿到 HTTP 令牌的人就拥有你为 HTTP 服务选择的访问级别。不要把它放进共享配置。
 </Callout>
+
+### sudo 与持久 Shell
+
+在 **设置 > MCP > 对代理开放的主机** 中选择 SSH 主机，再为使用的接入方式设置权限。**sudo 与持久 Shell** 一栏会显示两种方式各自的可用状态。
+
+| 接入方式 | 使用的配置 | 所需权限 |
+| --- | --- | --- |
+| HTTP | 设置页复制的主令牌 | HTTP 访问级别设为 **全部允许** |
+| stdio | 普通 `motty mcp-serve`，可带 `--data-dir` | stdio 权限设为 **主机全部允许** |
+
+已经授予上述权限的客户端升级后也会获得这三个工具。使用独立 HTTP 令牌或 `--host` 的客户端仍按各自的主机、工具和启动选项授权。
+
+- 用 `list_hosts` 获取主机 ID，作为 `terminal_sudo_exec` 或 `terminal_shell_open` 的 `session`。这两个工具会为已授权主机建立独立的 SSH 连接。
+- `terminal_sudo_exec` 可以在 sudo 询问密码时使用目标主机已保存的 SSH 登录密码。仅使用密钥登录且 sudo 需要密码时，调用会提示需要密码。
+- 用 `terminal_shell_send` 继续向同一 `job_id` 输入，使用 `terminal_poll` 读取输出、`terminal_stop` 结束。降低权限或撤销主机授权会终止相应的 Shell。
 
 ### 给 HTTP 客户端单独授权
 
@@ -41,8 +56,8 @@ motty mcp-serve --http-client ops --host staging --access allow-all \
   --allow-shell --sudo-nopasswd
 ```
 
-- 每个客户端必须用 `--host` 选择已对代理开放的 SSH 主机。签发时，服务把名称解析为固定主机 ID。
-  客户端用 `list_hosts` 查询这些 ID，使用独立 SSH 连接。设置页的主令牌继续操作窗口中的会话。
+- 签发独立令牌时必须用 `--host` 选择已对代理开放的 SSH 主机。签发时，服务把名称解析为固定主机 ID。
+  客户端用 `list_hosts` 查询这些 ID，使用独立 SSH 连接。
 - 客户端默认只读，实际权限取 `--access` 与桌面 HTTP 级别中较低的一级。`ask` 仅自动放行低风险操作，需要窗口批准的调用会被拒绝。
   文件传输使用桌面 HTTP 设置的本机目录。独立 stdio 服务有自己的级别和传输目录，两种入口可以同时使用。
 - 使用 `--allow-shell` 开启独立交互终端。`--sudo-nopasswd` 只允许免密提权。需要复用登录密码时，改用 `--allow-sudo`。
@@ -78,7 +93,7 @@ motty mcp-serve --http-client ops --host staging --access allow-all \
 | `terminal_read` | 读取终端内容。 |
 | `terminal_exec`、`terminal_exec_many` | 在终端里执行命令。 |
 | `terminal_send` | 不等待提示符，直接向终端发送原始输入：单独的回车、Ctrl-C 或某个按键（仅桌面 HTTP MCP）。 |
-| `terminal_start`、`terminal_poll`、`terminal_stop` | 启动不等待的终端长任务、按偏移读取新增输出、停止任务（仅桌面 HTTP MCP）。 |
+| `terminal_start`、`terminal_poll`、`terminal_stop` | 启动后台任务、按偏移读取新增输出、停止任务。 |
 | `tool_output_read` | 分页读取桌面 HTTP MCP 中 `terminal_exec` 被截短的结果，不会重跑命令。 |
 | `sftp_list`、`sftp_read` | 列出并读取远程文件。 |
 | `sftp_write`、`sftp_remove` | 修改远程文件。 |
@@ -231,7 +246,7 @@ ID 区分。服务启动时会记住所选主机的 ID。在 Motty 撤销某台�
 | | |
 | --- | --- |
 | 工具 | 根据权限提供 `list_sessions`（你开放的主机）、`host_resources`、`host_activity`、`terminal_exec`、`terminal_exec_many`、`sftp_list`、`sftp_read`、`note_query`；“全部允许”另外提供 `sftp_write`、`sftp_remove`、`note_edit`，以及端口转发工具 `forward_list`、`forward_update`、`forward_create`、`forward_remove`。没有可读的终端屏幕。 |
-| 命令 | 通过 SSH exec 通道运行：没有终端，两次调用之间不保留任何状态。 |
+| 命令 | `terminal_exec` 每次独立执行。`terminal_shell_open` 创建的 Shell 可以保留目录和环境变量。 |
 | 只读 | 默认。选 **可运行命令** 后，代理可以运行评为低风险的命令。需要你批准的操作会被拒绝，因为没有人可以询问。 |
 | 全部允许 | 先完成风险确认，才会保存并选中。在已授权主机上直接执行任意风险命令、写入或删除文件，不再请求审批。权限与 HTTP 分别设置。 |
 | 登录 | 使用 Motty 保存的内容：密钥、ssh-agent，以及已保存密码里的密码或密钥口令。设了主密码就读不出这些，请改用密钥。要求一次性验证码的服务器不能使用。 |
@@ -258,13 +273,13 @@ ID 区分。服务启动时会记住所选主机的 ID。在 Motty 撤销某台�
 ["mcp-serve", "--host", "staging", "--access", "observe", "--allow-tool", "list_hosts", "--allow-tool", "host_resources"]
 ```
 
-运维客户端可以按需启用以下两个开关，都需要“全部允许”。
+使用 `--host` 限制主机时，可通过以下开关分别启用持久 Shell 和 sudo，均需要“全部允许”。
 
 ```json
 ["mcp-serve", "--host", "staging", "--allow-shell", "--allow-sudo"]
 ```
 
-- 两种 sudo 模式都要求用 `--host` 明确选择主机，每个进程只能选一种。`--sudo-nopasswd` 在主机要求密码时停止。
+- 显式传入 `--allow-sudo` 或 `--sudo-nopasswd` 时必须同时指定 `--host`，每个进程只能选一种。`--sudo-nopasswd` 在主机要求密码时停止。
 - 仅为信任的主机开启 `--allow-sudo`，允许服务用目标主机已保存的 SSH 登录密码应答。密码库锁定或需要旧版主密码时，服务会提示你在 Motty 中解锁。调用 `terminal_sudo_exec` 时直接传命令，省略 sudo 前缀，切勿传入密码。
 - `--allow-shell` 提供持久 SSH 终端。调用 `terminal_shell_open` 取得 `job_id`，后续用 `terminal_shell_send` 发送 `data`，设置 `enter: true` 提交。用 `terminal_poll` 按 `next_offset` 读取，用 `terminal_stop` 结束。终端状态限于当前 MCP 会话。使用工具清单时请包含这四项。
 

@@ -187,11 +187,53 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 		}
 		page.group("", func() {
 			page.toggleRow(messages.ShortcutsTerminalPriority, messages.ShortcutsTerminalPriorityDescription, state.terminalShortcutPriority, hitShortcutPriority)
-			for action := shortcutAction(1); action < shortcutActionCount; action++ {
-				page.actionRow(state.shortcutActionLabel(action), "", false,
-					components.ButtonAction{ID: hitShortcutRowList.At(int(action - 1)), Label: state.shortcuts.labels[action], Variant: components.ButtonDefault})
+			if state.closeTabCtrlW() {
+				page.toggleRow(messages.ShortcutsCtrlWCloseTab, messages.ShortcutsCtrlWCloseTabDescription, state.terminalCtrlWCloseTab, hitShortcutCtrlWCloseTab)
 			}
 		})
+		// The filter narrows the groups under it; a group with no match is not
+		// shown, and no group at all says so.
+		if !state.shortcutFilterBound {
+			state.shortcutFilterField.Bind(&state.shortcutFilter)
+			state.shortcutFilterBound = true
+		}
+		if state.shortcutFilterKey == nil {
+			state.shortcutFilterKey = state.shortcutFilterKeyEvent
+		}
+		field := ui.TextField(&state.shortcutFilterField, messages.ShortcutsFilter, messages.ShortcutsFilter, ui.WithID(hitShortcutFilter)).
+			Icon(lucideIcons[iconSearch]).FillWidth().Height(34).MarginSides(0, 0, 16, 0).OnKey(state.shortcutFilterKey)
+		if state.shortcutFilter.RuneCount() > 0 {
+			field = field.Action(lucideIcons[iconClose], messages.SearchClear)
+			if field.ActionClicked() {
+				state.clearShortcutFilter()
+			}
+		}
+		filter, shown := state.shortcutFilterText(), false
+		for _, group := range shortcutGroups {
+			any := false
+			for _, action := range group.actions {
+				if state.shortcutMatches(action, filter) {
+					any = true
+					break
+				}
+			}
+			if !any {
+				continue
+			}
+			shown = true
+			page.groupAt("\x00shortcuts-"+group.title(state), group.title(state), func() {
+				for _, action := range group.actions {
+					if !state.shortcutMatches(action, filter) {
+						continue
+					}
+					page.actionRow(state.shortcutActionLabel(action), "", false,
+						components.ButtonAction{ID: hitShortcutRowList.At(int(action - 1)), Label: state.shortcuts.labels[action], Variant: components.ButtonDefault})
+				}
+			})
+		}
+		if !shown {
+			ui.Text(messages.ShortcutsFilterNone).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(18).MarginSides(0, 0, 16, 0)
+		}
 		page.group(messages.Completion.KeysGroup, func() {
 			for _, help := range state.completionKeys() {
 				page.line(help.label, help.description, 180).Children(func() {

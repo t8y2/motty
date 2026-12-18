@@ -1,0 +1,38 @@
+# lang: zh-CN
+# Choices easier seen than named are cards with a drawing of each option:
+# theme, logo color, toolbar position and tab orientation in Appearance, the
+# gutter, cursor shape and bold text in Terminal, the path bar in Files. Run:
+#   python3 tools/headless_drive.py --build "$(mktemp -d)" tools/e2e/settings_pictures_shot.txt
+resize 1280 800
+click "本地终端"
+settle 800
+click id:shell/window-settings
+settle 800
+click "外观"
+settle 600
+expect text "主题"
+shot /tmp/settings-pictures-appearance.png
+scroll 900 500 0 600
+settle 600
+shot /tmp/settings-pictures-appearance-end.png
+click "垂直"
+settle 600
+shot /tmp/settings-pictures-appearance-vertical.png
+click "水平"
+settle 400
+click "终端"
+settle 600
+scroll 900 500 0 1100
+settle 600
+shot /tmp/settings-pictures-terminal.png
+click "文件"
+settle 600
+scroll 900 500 0 400
+settle 600
+shot /tmp/settings-pictures-files.png
+resize 760 700
+settle 800
+click "外观"
+settle 600
+shot /tmp/settings-pictures-narrow.png
+layout

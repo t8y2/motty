@@ -104,6 +104,11 @@ var (
 	// errNoConsolePrompt means there is no prompt to wait for. Typing a command
 	// then would have no completion signal.
 	errNoConsolePrompt = errors.New("the device console is not showing a prompt; read the terminal and wait for its prompt, or send the keys it asks for with terminal_send")
+	// errTerminalSendShell keeps terminal_send for device consoles. In a shell
+	// the command must go through terminal_exec so it waits for a clean prompt;
+	// typing raw keys into a shell can interleave with a command still stopping
+	// after a timeout or interrupt.
+	errTerminalSendShell = errors.New("terminal_send is only for a serial or Telnet device console; in a shell use terminal_exec to run a command, or terminal_start and terminal_stop for a background command")
 )
 
 // aiSession finds the session a tool call names: "" is the active one.
@@ -202,7 +207,7 @@ func (state *State) beginExec(args tools.TerminalExecArgs) (*aiExec, error) {
 		t: t, tap: tap, done: make(chan gate.ExecResult, 1),
 		consolePrompt: consolePrompt, consoleRow: line,
 	}
-	if kind != shellkind.Console && t.integrated && !t.execPromptReady() {
+	if kind != shellkind.Console && (t.integrated || t.execUnsettled) && !t.execPromptReady() {
 		t.exec.pending = append([]byte(nil), wrapped...)
 		t.exec.pendingDue = t.recordingNow() + aiPromptWait
 		state.armPendingExecCheck(t)
@@ -269,7 +274,11 @@ func (t *terminal) cleanNestedPromptNow() bool {
 	if !ok || strings.TrimSpace(full) != strings.TrimSpace(before) || cmdhistory.PasswordPrompt(full) {
 		return false
 	}
-	return familiarShellPrompt.MatchString(strings.TrimSpace(before))
+	prompt := strings.TrimSpace(before)
+	if familiarShellPrompt.MatchString(prompt) {
+		return true
+	}
+	return t.shellKind() == shellkind.PowerShell && windowsPowerShellPrompt.MatchString(prompt)
 }
 
 func (t *terminal) nestedSubmittedOK() bool {
@@ -316,7 +325,7 @@ func (t *terminal) execQuiet(requireAck bool) bool {
 //     input) and stayed quiet with no command reported, no line is left queued
 //     for the shell.
 func (t *terminal) settledIntegratedPrompt() bool {
-	if t.commandActive || t.injection.holding() || t.login.running || t.login.line != "" ||
+	if t.execUnsettled || t.commandActive || t.injection.holding() || t.login.running || t.login.line != "" ||
 		t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 ||
 		!t.execQuiet(true) {
 		return false
@@ -994,6 +1003,7 @@ func (state *State) sendExec(t *terminal, p []byte) bool {
 		t.aiRows[line] = struct{}{}
 	}
 	t.aiFront = t.cursorLine()
+	t.aiAfterClear = false
 	t.aiGeneration = t.screen.BufferGeneration()
 	// When execPromptReady authorized this command via settled screen proof
 	// rather than promptIdle, leftover input debt is stale; clear it before
@@ -1008,6 +1018,7 @@ func (state *State) sendExec(t *terminal, p []byte) bool {
 		}
 		return false
 	}
+	t.execUnsettled = false
 	t.exec.sent = true
 	t.exec.countedSubmit = true
 	t.exec.inputSeq = t.execInputSeq
@@ -1125,14 +1136,7 @@ func (t *terminal) markAIBlock(final bool) {
 		// thing typed there is the user's, not the command's output.
 		end--
 	}
-	for line := t.aiFront; line <= end; line++ {
-		if id, ok := t.screen.LineID(line); ok {
-			t.aiRows[id] = struct{}{}
-		}
-	}
-	if end >= t.aiFront {
-		t.aiFront = end + 1
-	}
+	t.markAIThrough(end)
 	if final {
 		// Take the prompt line's mark even when an earlier write had given it
 		// one: the line was already on screen when the marker was removed.
@@ -1140,14 +1144,31 @@ func (t *terminal) markAIBlock(final bool) {
 	}
 }
 
-// feedExec passes shell output through the running command's tap and returns
-// what the terminal should show. When the command ended, it is finished.
-func (t *terminal) feedExec(output []byte) []byte {
-	display, done := t.exec.tap.Feed(output)
+// markAIThrough marks retained output up to end. An erase can precede a
+// cursor move in a later write, so an empty screen must not advance the block.
+func (t *terminal) markAIThrough(end uint64) {
+	first, _ := t.screen.RetainedFrom()
+	for line := max(first, t.aiFront); line <= end; line++ {
+		if t.aiAfterClear {
+			if !t.screen.LineHasContent(line) {
+				continue
+			}
+			t.aiAfterClear = false
+		}
+		if id, ok := t.screen.LineID(line); ok {
+			t.aiRows[id] = struct{}{}
+		}
+		t.aiFront = line + 1
+	}
+}
+
+// feedExec keeps output following the marker separate from the command's display.
+func (t *terminal) feedExec(output []byte) (display, after []byte) {
+	display, after, done := t.exec.tap.FeedCommand(output)
 	if done {
 		t.finishExec(endMarker)
 	}
-	return display
+	return display, after
 }
 
 // consolePrompt returns the prompt a device console is waiting at, or "" when
@@ -1415,6 +1436,14 @@ func (t *terminal) finishExecShell(end execEnd, shellExit int) {
 		return
 	}
 	t.exec = nil
+	if exec.sent && t.shell != nil && t.shellKind() != shellkind.Console &&
+		(interrupt || end == endUser) {
+		// The command was interrupted, timed out, or taken back by the user,
+		// but the shell may still be stopping it or restoring its terminal.
+		// Do not let the next assistant command type into that window, even on
+		// a shell without prompt markers.
+		t.execUnsettled = true
+	}
 	if !exec.sent && exec.startErr == nil && end != endShell {
 		exec.startErr = errPromptNotReady
 	}
@@ -1477,23 +1506,44 @@ func (state *State) aiExecWait(exec *aiExec, timeout time.Duration, cancel <-cha
 		return result, nil
 	}
 	abort := func() (gate.ExecResult, error) {
-		finished := make(chan gate.ExecResult, 1)
+		type aborted struct {
+			result gate.ExecResult
+			wait   <-chan struct{}
+		}
+		finished := make(chan aborted, 1)
 		if !state.aiPost(func(*State) {
+			var wait chan struct{}
 			if exec.t.exec == exec {
+				if exec.sent && exec.t.commandReporting && exec.t.shellKind() != shellkind.Console {
+					wait = make(chan struct{})
+					exec.t.releasePromptWait()
+					exec.t.promptWait = wait
+				}
 				exec.t.finishExec(endTimeout)
 			}
 			select {
 			case r := <-exec.done:
-				finished <- r
+				finished <- aborted{result: r, wait: wait}
 			default:
-				finished <- gate.ExecResult{TimedOut: true}
+				finished <- aborted{result: gate.ExecResult{TimedOut: true}, wait: wait}
 			}
 		}) {
 			return finish(gate.ExecResult{TimedOut: true})
 		}
 		select {
-		case r := <-finished:
-			return finish(r)
+		case out := <-finished:
+			if out.wait != nil {
+				// Like terminal_stop, give the interrupted shell a brief chance
+				// to show its prompt before the next assistant action can arrive.
+				timer := time.NewTimer(stopPromptWait)
+				select {
+				case <-out.wait:
+				case <-timer.C:
+				case <-cancel:
+				}
+				timer.Stop()
+			}
+			return finish(out.result)
 		case <-time.After(5 * time.Second):
 			return finish(gate.ExecResult{TimedOut: true})
 		}

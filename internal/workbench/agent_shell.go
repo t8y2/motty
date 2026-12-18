@@ -11,14 +11,14 @@ import (
 )
 
 func (b *agentBackend) ShellOpen(ctx context.Context, session string) (gate.JobStatus, error) {
-	if !b.options.AllowShell || !b.currentAccess().writes() {
+	if !b.currentAccess().allows(tools.NameTerminalShellOpen) {
 		return gate.JobStatus{}, errAgentNotOffered
 	}
 	return b.startJob(ctx, tools.TerminalStartArgs{Session: session}, true)
 }
 
 func (b *agentBackend) ShellSend(ctx context.Context, id string, input []byte) error {
-	if !b.options.AllowShell || !b.currentAccess().writes() {
+	if !b.currentAccess().allows(tools.NameTerminalShellSend) {
 		return errAgentNotOffered
 	}
 	job, err := b.job(gate.OutputOwner(ctx), id)

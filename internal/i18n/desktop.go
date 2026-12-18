@@ -71,6 +71,11 @@ type DesktopMessages struct {
 	EncodingZRLE              string
 	EncodingHextile           string
 	EncodingRaw               string
+	Display                   string
+	DisplayAll                string
+	DisplayFmt                string
+	DisplayPick               string
+	DisplayPickHint           string
 	EffectWallpaper           string
 	EffectFontSmoothing       string
 	EffectComposition         string

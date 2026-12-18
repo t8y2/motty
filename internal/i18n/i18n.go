@@ -100,6 +100,7 @@ type Messages struct {
 	SettingsDemos SettingsDemoMessages
 	// Autofill holds the autofill rules' texts; see autofill.go.
 	Autofill       AutofillMessages
+	Triggers       TriggerMessages
 	RuleManagement RuleManagementMessages
 	// Credentials holds the saved passwords' texts; see credentials.go.
 	Credentials CredentialMessages
@@ -301,6 +302,9 @@ type Messages struct {
 	SettingsD3D11Memory                       string
 	SettingsD3D11MemoryDescription            string
 	SettingsCorners                           string
+	SettingsWindowButtons                     string
+	SettingsWindowButtonsDesktop              string
+	SettingsWindowButtonsTrafficLights        string
 	SettingsCornersRounded                    string
 	SettingsCornersSquare                     string
 	SettingsIconColor                         string
@@ -347,6 +351,34 @@ type Messages struct {
 	SettingsInterfaceConfirmBody              string
 	SettingsInterfaceConfirm                  string
 	SettingsRestoreDefaults                   string
+	// Section titles of the General and Appearance pages (Tabs is shared).
+	SettingsSecLanguage  string
+	SettingsSecStartExit string
+	SettingsSecNotify    string
+	SettingsSecWorkspace string
+	SettingsSecTheme     string
+	SettingsSecShape     string
+	SettingsSecText      string
+	SettingsSecWindow    string
+	SettingsSecToolbars  string
+	// Section titles of the Connection and Files pages.
+	SettingsSecHostDefaults string
+	SettingsSecReliability  string
+	SettingsSecLifecycle    string
+	SettingsSecProxy        string
+	SettingsSecSSH          string
+	SettingsSecX11          string
+	SettingsSecSFTPPanel    string
+	SettingsSecDualPane     string
+	SettingsSecFileList     string
+	SettingsSecEditor       string
+	SettingsSecTransfer     string
+	SettingsSecDownload     string
+	// The page row of a list of the user's records, and its dialog.
+	SettingsManage         string
+	SettingsManageDone     string
+	SettingsManageNone     string
+	SettingsManageCountFmt string
 	// The sub-pages of the settings categories that have them.
 	SettingsTabTerminalDisplay     string
 	SettingsTabTerminalInput       string
@@ -388,6 +420,7 @@ type Messages struct {
 	SettingsInterfaceTerminalOnlyOn          string
 	SettingsInterfaceTerminalOnlyOff         string
 	SettingsSidebarHint                      string
+	SettingsSheetBack                        string
 	SettingsSidebarShownFmt                  string
 	SettingsSidebarShowAll                   string
 	VerticalTabGroupCountFmt                 string
@@ -398,6 +431,7 @@ type Messages struct {
 	TabStripScrollbar                        string
 	TabStripScrollLeft                       string
 	TabStripScrollRight                      string
+	TabStripList                             string
 	SettingsNetworkProxy                     string
 	SettingsNetworkProxyDescription          string
 	SettingsNetworkProxySystem               string
@@ -463,6 +497,8 @@ type Messages struct {
 	SettingsDefaultSSHUsernameDescription    string
 	SettingsPromptSSHUsername                string
 	SettingsPromptSSHUsernameDescription     string
+	SettingsSSHNewHostDefaults               string
+	SettingsSSHNewHostDefaultsDescription    string
 	SettingsConnectionTimeoutDescription     string
 	SettingsConnectionKeepAlive              string
 	SettingsConnectionKeepAliveOff           string
@@ -474,6 +510,32 @@ type Messages struct {
 	SettingsSSHDebugLog                      string
 	SettingsSSHDebugLogDescription           string
 	SettingsMonitorAutoOpen                  string
+	X11Server                                string
+	X11ServerDescription                     string
+	X11ServerAuto                            string
+	X11ServerBuiltin                         string
+	X11ServerExternal                        string
+	X11RemoteAccess                          string
+	X11RemoteDescription                     string
+	X11RemoteModeOff                         string
+	X11RemoteModeLocal                       string
+	X11RemoteModeLAN                         string
+	X11RemoteLocalDescription                string
+	X11RemoteLANDescription                  string
+	X11RemoteDisplay                         string
+	X11RemoteDisplayDescriptionFmt           string
+	X11RemoteWarningFmt                      string
+	X11RemoteCookieHintFmt                   string
+	X11RemoteBindErrorFmt                    string
+	X11RemoteCookieErrorFmt                  string
+	X11RemoteAllowedDevices                  string
+	X11RemoteForgetDevices                   string
+	ErrX11DisplayInvalid                     string
+	X11AccessTitle                           string
+	X11AccessDescriptionFmt                  string
+	X11AccessRemember                        string
+	X11AccessAllow                           string
+	X11AccessDeny                            string
 	SettingsCloseOnEnd                       string
 	SettingsCloseOnEndKeep                   string
 	SettingsCloseOnEndClean                  string
@@ -593,6 +655,8 @@ type Messages struct {
 	ShortcutsReset                       string
 	ShortcutsTerminalPriority            string
 	ShortcutsTerminalPriorityDescription string
+	ShortcutsCtrlWCloseTab               string
+	ShortcutsCtrlWCloseTabDescription    string
 	ShortcutsDesktopCommandCtrl          string
 	ShortcutsDesktopCommandCtrlDesc      string
 	ShortcutsDesktopGroup                string
@@ -615,6 +679,14 @@ type Messages struct {
 	ShortcutsAcceptInvalid               string
 	ShortcutsTabNumberInvalid            string
 	ShortcutsGlobalGroup                 string
+	ShortcutsGroupCommon                 string
+	ShortcutsGroupEdit                   string
+	ShortcutsGroupTabs                   string
+	ShortcutsGroupPanes                  string
+	ShortcutsGroupTerminal               string
+	ShortcutsGroupFiles                  string
+	ShortcutsFilter                      string
+	ShortcutsFilterNone                  string
 	ShortcutGlobalToggle                 string
 	ShortcutGlobalToggleDescription      string
 	ShortcutsGlobalCaptureDescription    string
@@ -899,6 +971,7 @@ type Messages struct {
 	LabelThemeToLight     string
 	LabelThemeToDark      string
 	LabelNewTab           string
+	LabelCombinedTab      string
 	NewTabConnectTo       string
 	NewTabQuickConnectFmt string
 	MenuCloseOtherTabs    string
@@ -1708,6 +1781,7 @@ func For(language Language) Messages {
 		messages.AIPanel, messages.AISettings, messages.Tools = chineseAIPanel, chineseAISettings, chineseTools
 		messages.Toolbars = chineseToolbars
 		messages.Autofill = chineseAutofill
+		messages.Triggers = chineseTriggers
 		messages.RuleManagement = chineseRuleManagement
 		messages.Credentials = chineseCredentials
 		messages.ProxyProfiles = chineseProxyProfiles
@@ -1723,6 +1797,7 @@ func For(language Language) Messages {
 		messages.AIPanel, messages.AISettings, messages.Tools = traditionalAIPanel, traditionalAISettings, traditionalTools
 		messages.Toolbars = traditionalToolbars
 		messages.Autofill = traditionalAutofill
+		messages.Triggers = traditionalTriggers
 		messages.RuleManagement = traditionalRuleManagement
 		messages.Credentials = traditionalCredentials
 		messages.ProxyProfiles = traditionalProxyProfiles
@@ -1738,6 +1813,7 @@ func For(language Language) Messages {
 		messages.AIPanel, messages.AISettings, messages.Tools = englishAIPanel, englishAISettings, englishTools
 		messages.Toolbars = englishToolbars
 		messages.Autofill = englishAutofill
+		messages.Triggers = englishTriggers
 		messages.RuleManagement = englishRuleManagement
 		messages.Credentials = englishCredentials
 		messages.ProxyProfiles = englishProxyProfiles

@@ -272,6 +272,13 @@ type AISettingsMessages struct {
 	MCPHTTPTitle       string
 	MCPHTTPDescription string
 	MCPEnableDesc      string
+
+	MCPHostTerminals     string
+	MCPHostTerminalsDesc string
+	MCPHostToolsOn       string
+	MCPHostToolsNoHosts  string
+	MCPHostToolsNeedFull string
+
 	// The page's sections, in the order a reader sets external access up.
 	MCPSecConnect      string
 	MCPSecConnectVia   string
@@ -368,6 +375,9 @@ type AISettingsMessages struct {
 	AgentHostsSearchHint     string
 	AgentConfig              string
 	AgentConfigDesc          string
+	AgentCommandPath         string
+	AgentCommandPathDesc     string
+	AgentCommandPathAuto     string
 	AgentActivity            string
 	AgentActivityNone        string
 	AgentActivityDesc        string

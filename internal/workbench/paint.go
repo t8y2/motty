@@ -426,6 +426,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.recordTransferDetailAnchors(canvas)
 	state.requestReconnectFrames(canvas)
 	state.requestAutofillFrames(canvas)
+	state.requestTriggerFrames(canvas)
 	state.requestLoginCommandFrames(canvas)
 	state.requestInjectionFrames(canvas)
 	state.requestIdleKeepAliveFrames(canvas)
@@ -531,6 +532,7 @@ type windowBar struct {
 	broadcast       ui.Box
 	pinnedSFTP      ui.Box
 	pinnedSFTPClose ui.Box
+	tabPicker       ui.Box
 	title           ui.Box
 	titleLabel      string
 	tabs            []barTab
@@ -572,6 +574,7 @@ type barTab struct {
 type barGeometry struct {
 	width             float32
 	tabCount          int
+	showTabPicker     bool
 	pinnedSFTPVisible bool
 	pinnedSFTPCount   int
 	barButtons        int
@@ -881,8 +884,8 @@ func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
 		p := &state.editor.tagPicker
 		return gfx.EventResult{Handled: true, Repaint: pointInRect(event.X, event.Y, p.popup) && p.control.Wheel(event)}
 	}
-	if state.aiMenuShown() {
-		// An open chip menu is the page's popup and owns the wheel; its own
+	if state.tabPickerOpen || state.aiMenuShown() {
+		// An open tab or chip menu is the page's popup and owns the wheel; its own
 		// scroll route (and its backdrop) decide where the event goes.
 		return state.windowPage().RouteWheel(event)
 	}
@@ -1168,6 +1171,13 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 		// and for a horizontal strip layoutWidths carries the real per-tab widths.
 		geometry.tabWidth = chrome.probeTabs[0].Rect().Width
 	}
+	// Reserve the picker only after the probe finds overflow at the tabs'
+	// minimum widths. The picker must not be what causes the overflow.
+	if state.tabOrientation == tabsHorizontal && tabCount > 1 && geometry.contentWidth(tabCount)-barGap > geometry.area.Width {
+		geometry.showTabPicker = true
+		geometry.area.Width = max(geometry.area.Width-barButtonSize, 0)
+		geometry.row.Width = max(geometry.row.Width-barButtonSize, 0)
+	}
 	return *geometry
 }
 
@@ -1332,6 +1342,9 @@ func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geome
 				chrome.probeArea = area
 			}
 		})
+		if geometry.showTabPicker {
+			bar.tabPicker = state.barButton(false, hitWindowBarTabsList, iconChevronDown, m.TabStripList)
+		}
 		if geometry.broadcastLabel != "" {
 			bar.broadcast = ui.Slot().Size(broadcastControlWidth(ui.Canvas(), geometry.broadcastLabel), workspaceHeaderButtonHeight).Shrink(0)
 		}
@@ -2165,10 +2178,10 @@ type hostsHeaderPlan struct {
 // painter: the toolbar, its buttons, the checked-row actions and the view
 // controls.
 type hostsHeaderBoxes struct {
-	search, connect, importButton, newHost ui.Box
-	toggle, selectAll, orderButton         ui.Box
-	buttons                                [7]ui.Box
-	groupControls                          [2]ui.Box
+	search, connect, importButton, newGroup, newHost ui.Box
+	toggle, selectAll, orderButton                   ui.Box
+	buttons                                          [7]ui.Box
+	groupControls                                    [2]ui.Box
 }
 
 // hostToggleBoxes are the slots of the hosts header's view and sort controls.
@@ -2352,12 +2365,11 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 	// rather than the other way round: a label that is wider than expected (a
 	// heavier or wider font) must not slide a button under its neighbour.
 	const (
-		toolbarMargin      = float32(18)  // the toolbar row's own margin inside the section card
-		buttonGap          = float32(10)  // the air between the search box and the buttons
-		searchLeast        = float32(140) // the narrowest the search box stays a search box at
-		rowPad             = float32(18)
-		actionGap          = float32(4)
-		groupControlsWidth = float32(56)
+		toolbarMargin = float32(18)  // the toolbar row's own margin inside the section card
+		buttonGap     = float32(10)  // the air between the search box and the buttons
+		searchLeast   = float32(140) // the narrowest the search box stays a search box at
+		rowPad        = float32(18)
+		actionGap     = float32(4)
 	)
 	viewControlsWidth := float32(82 + 6 + 26 + 6 + 26 + 6 + 26)
 	var plan hostsHeaderPlan
@@ -2451,9 +2463,11 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 			if state.hostView != hostViewGrid {
 				room -= 40 + hostHeaderRowGap
 			}
+			groupControlsWidth := float32(26)
 			if plan.showGroupControls {
-				room -= groupControlsWidth + hostHeaderRowGap
+				groupControlsWidth = 82
 			}
+			room -= groupControlsWidth + hostHeaderRowGap
 		}
 		state.fitHostChips(canvas, room)
 	}
@@ -2648,14 +2662,18 @@ func (state *State) declareHostChips() {
 	})
 }
 
-// declareHostGroupControls declares the one-click expand and collapse buttons
-// where the page offers them.
+// declareHostGroupControls declares the new-group button and, where the page
+// offers them, the one-click expand and collapse buttons.
 func (state *State) declareHostGroupControls(plan hostsHeaderPlan) {
-	if !plan.showGroupControls {
+	if plan.anySelected {
 		return
 	}
 	m := state.messages
 	ui.Row().Gap(2).Children(func() {
+		state.chrome.headerBoxes.newGroup = state.declareIconButton(hitAddHostGroup, iconFolderPlus, m.NewGroup, false, iconButtonQuiet).Size(26, 26)
+		if !plan.showGroupControls {
+			return
+		}
 		expand, collapse := state.hostGroupsExpansionActions()
 		state.chrome.headerBoxes.groupControls[0] = state.declareIconButton(hitHostGroupsExpandAll, iconChevronsExpand, m.HostGroupActions.ExpandAll, !expand, iconButtonQuiet).Size(26, 26)
 		state.chrome.headerBoxes.groupControls[1] = state.declareIconButton(hitHostGroupsCollapseAll, iconChevronsCollapse, m.HostGroupActions.CollapseAll, !collapse, iconButtonQuiet).Size(26, 26)
@@ -3916,6 +3934,8 @@ func (state *State) declareDialogs() {
 		state.declareSessionLinkDialog()
 	case modalCopyCredentialConfirm:
 		state.declareCopyCredentialConfirmDialog()
+	case modalX11Access:
+		state.declareX11AccessDialog()
 	case modalDeleteRule:
 		state.declareDeleteRuleDialog()
 	case modalUpdate:
@@ -3964,22 +3984,22 @@ func (state *State) declareDialogs() {
 		state.declareFontPicker()
 	case modalThemeEditor:
 		state.declareThemeEditor()
-	case modalIconColorPicker:
-		state.declareIconColorPicker()
 	case modalOutboundProxy:
 		state.declareOutboundProxyDialog()
+	case modalTriggerAlert:
+		state.declareTriggerAlert()
+	case modalTriggerRule:
+		state.declareTriggerDialog()
 	case modalAutofillRule:
 		state.declareAutofillDialog()
 	case modalAutofillConfirm:
 		state.declareAutofillConfirm()
-	case modalToolbarSettings:
-		state.declareToolbarSettings()
 	case modalSFTPColumns:
 		state.declareSFTPColumnSettings()
-	case modalSidebarSettings:
-		state.declareSidebarSettings()
 	case modalModuleWindows:
 		state.declareModuleWindowsDialog()
+	case modalSettingsManage:
+		state.declareSettingsManage()
 	case modalHighlightRule:
 		state.declareHighlightDialog()
 	case modalRuleManager:

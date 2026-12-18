@@ -110,6 +110,64 @@ func TestResizeNotifiesAndKeepsNothingOfTheOldPicture(t *testing.T) {
 	}
 }
 
+// A view shows one region of the picture as if it were the whole of it:
+// present, snapshot and size are the view's, and updates outside it are not
+// shown.
+func TestViewShowsOnlyItsRegionOfThePicture(t *testing.T) {
+	frame := NewFrame(nil)
+	frame.Resize(20, 10)
+	for x := 0; x < 20; x++ {
+		frame.Fill(x, 0, 1, 10, byte(x), 0, 0)
+	}
+	var shown mirror
+	frame.Present(&shown)
+	view := Rect{8, 2, 6, 4}
+	frame.SetView(view)
+	if w, h := frame.Size(); w != view.Width || h != view.Height || frame.View() != view {
+		t.Fatalf("size %dx%d view %v", w, h, frame.View())
+	}
+	shown.updates = nil
+	if !frame.Present(&shown) || shown.width != view.Width || shown.height != view.Height {
+		t.Fatalf("presented %dx%d", shown.width, shown.height)
+	}
+	if len(shown.updates) != 1 || shown.updates[0] != (Rect{0, 0, view.Width, view.Height}) {
+		t.Fatalf("updates = %v", shown.updates)
+	}
+	for row := 0; row < view.Height; row++ {
+		for column := 0; column < view.Width; column++ {
+			if got := shown.pix[(row*view.Width+column)*4]; got != byte(view.X+column) {
+				t.Fatalf("view pixel %d,%d = %d, want %d", column, row, got, view.X+column)
+			}
+		}
+	}
+	// Updates outside the view are kept in the picture and not shown.
+	frame.Fill(0, 0, 2, 2, 99, 0, 0)
+	frame.Fill(9, 3, 1, 1, 77, 0, 0)
+	shown.updates = nil
+	if !frame.Present(&shown) {
+		t.Fatal("no change reported")
+	}
+	if len(shown.updates) != 1 || shown.updates[0] != (Rect{1, 1, 1, 1}) {
+		t.Fatalf("updates = %v, want only the part inside the view", shown.updates)
+	}
+	if got := shown.pix[(1*view.Width+1)*4]; got != 77 {
+		t.Fatalf("view pixel = %d, want 77", got)
+	}
+	pix, width, height := frame.Snapshot(nil)
+	if width != view.Width || height != view.Height || len(pix) != view.Width*view.Height*4 || pix[(1*view.Width+1)*4] != 77 {
+		t.Fatalf("snapshot = %dx%d %v", width, height, pix[:4])
+	}
+	// A picture that grows keeps the view; one that no longer holds it forgets it.
+	frame.Resize(30, 10)
+	if frame.View() != view {
+		t.Fatalf("view after growing = %v", frame.View())
+	}
+	frame.Resize(4, 4)
+	if w, h := frame.Size(); w != 4 || h != 4 || frame.View() != (Rect{0, 0, 4, 4}) {
+		t.Fatalf("view after shrinking = %v, size %dx%d", frame.View(), w, h)
+	}
+}
+
 func BenchmarkFrameUpdateAndPresent(b *testing.B) {
 	frame := NewFrame(nil)
 	frame.Resize(1920, 1080)

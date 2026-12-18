@@ -233,12 +233,14 @@ type aiSettingsUI struct {
 	modelInput      text.Editor
 	stepsInput      text.Editor
 	mcpPortInput    text.Editor
+	agentCmdInput   text.Editor
 	// Field handles are bound once before the page declares them.
-	modelSearchField, modelField, stepsField, mcpPortField ui.Field
+	modelSearchField, modelField, stepsField, mcpPortField, agentCmdField ui.Field
 	// stepsEditing says the step field is being typed into; the stored setting
 	// changes when the edit is committed.
 	stepsEditing        bool
 	mcpPortEditing      bool
+	agentCmdEditing     bool
 	defaultModelChoice  string
 	defaultModelKeys    []string
 	defaultModelOptions []aiDefaultModelChoice
@@ -275,6 +277,7 @@ type aiSettingsUI struct {
 	agentProgram       string
 	agentDataDir       string
 	agentPreviewClient aiMCPClient
+	agentPreviewCmd    string
 	agentPreviewConfig string
 	agentHostsView     agentHostsViewUI
 	tokenReset         bool
@@ -403,6 +406,13 @@ func newStepsInput(value string) text.Editor {
 func newMCPPortInput(value string) text.Editor {
 	var editor text.Editor
 	editor.Restrict(decimalDigit, 5)
+	editor.Insert(value)
+	return editor
+}
+
+func newAgentCommandInput(value string) text.Editor {
+	var editor text.Editor
+	editor.Restrict(printableLine, 4096)
 	editor.Insert(value)
 	return editor
 }
@@ -542,6 +552,9 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 	if cfg.dialog == aiDialogNone && cfg.mcpPortEditing && id != hitAISetMCPPort {
 		state.aiCommitMCPPort()
 	}
+	if cfg.dialog == aiDialogNone && cfg.agentCmdEditing && id != hitAISetAgentCommand {
+		state.aiCommitAgentCommand()
+	}
 	if cfg.dialog == aiDialogNone && cfg.stepsEditing && id != hitAISetStepsValue && id != hitAISetStepsMinus && id != hitAISetStepsPlus {
 		state.aiCommitSteps()
 	}
@@ -645,6 +658,8 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 		state.aiPut("ai.mcp.enabled", onOff(!state.ai.settings.mcpEnabled))
 	case id == hitAISetMCPPort:
 		state.aiBeginMCPPortEdit()
+	case id == hitAISetAgentCommand:
+		state.aiBeginAgentCommandEdit()
 	case id == hitAISetMCPTransferChoose:
 		state.chooseDesktopMCPTransferRoot()
 	case id == hitAISetMCPTransferClear:
@@ -840,6 +855,12 @@ func (state *State) aiSettingsPointer(event gfx.PointerEvent) (gfx.EventResult, 
 		state.aiBeginMCPPortEdit()
 		return gfx.EventResult{Focus: hitAISetMCPPort, FocusVisible: true, Handled: true, Repaint: true}, true
 	}
+	if state.aiSettingsVisible() && state.ai.cfg.dialog == aiDialogNone &&
+		event.Kind == gfx.PointerDown && event.Target == hitAISetAgentCommand &&
+		(event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone) {
+		state.aiBeginAgentCommandEdit()
+		return gfx.EventResult{Focus: hitAISetAgentCommand, FocusVisible: true, Handled: true, Repaint: true}, true
+	}
 	return gfx.EventResult{}, false
 }
 
@@ -898,6 +919,22 @@ func (state *State) aiSettingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 				return gfx.EventResult{Handled: true, Repaint: true}, true
 			case gfx.KeyEscape:
 				cfg.mcpPortEditing, cfg.mcpPortInput, cfg.mcpPortError = false, newMCPPortInput(""), false
+				return gfx.EventResult{Handled: true, Repaint: true}, true
+			}
+		}
+		if cfg.agentCmdEditing && event.Target != hitAISetAgentCommand {
+			state.aiCommitAgentCommand()
+		}
+		if cfg.agentCmdEditing && event.Target == hitAISetAgentCommand {
+			if event.Key == gfx.KeyTab {
+				state.aiCommitAgentCommand()
+			}
+			switch event.Key {
+			case gfx.KeyEnter:
+				state.aiCommitAgentCommand()
+				return gfx.EventResult{Handled: true, Repaint: true}, true
+			case gfx.KeyEscape:
+				cfg.agentCmdEditing, cfg.agentCmdInput = false, newAgentCommandInput("")
 				return gfx.EventResult{Handled: true, Repaint: true}, true
 			}
 		}
@@ -963,6 +1000,8 @@ func (state *State) aiSettingsEditor(hit gfx.ID) *text.Editor {
 		return &cfg.apiKey
 	case hit == hitAISetMCPPort:
 		return &cfg.mcpPortInput
+	case hit == hitAISetAgentCommand:
+		return &cfg.agentCmdInput
 	}
 	return nil
 }

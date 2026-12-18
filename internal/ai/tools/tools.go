@@ -115,7 +115,8 @@ const (
 	NameToolOutputRead    = "tool_output_read"
 	// NameTerminalSend writes input to the terminal without waiting for a
 	// prompt. A device console or an interactive program may have no prompt to
-	// wait for, and terminal_exec refuses to type into one.
+	// wait for, and terminal_exec refuses to type into one. Shell sessions
+	// refuse it so raw keys cannot interleave with a stopping command.
 	NameTerminalSend = "terminal_send"
 	// The terminal job tools run a command without waiting for it: start returns
 	// a job id, poll reads what it printed since an offset, stop interrupts it.
@@ -195,7 +196,7 @@ var terminalSpecs = []Spec{
 	},
 	{
 		Name:        NameTerminalSend,
-		Description: "Send raw input to the user's visible terminal and return at once, without waiting for a prompt. Use it on a serial or Telnet device console for a bare Enter, Ctrl-C or another key an interactive prompt expects; terminal_exec runs a command line and waits for the device's prompt. The user sees the input and may refuse it.",
+		Description: "Send raw input to the user's visible terminal and return at once, without waiting for a prompt. Only for a serial or Telnet device console, for a bare Enter, Ctrl-C or another key an interactive prompt expects. Shell sessions refuse it: use terminal_exec to run a command, or terminal_start and terminal_stop for a background command. The user sees the input and may refuse it.",
 		Schema: json.RawMessage(`{"type":"object","properties":{` +
 			`"session":{"type":"string","maxLength":256,"description":"Session id from list_sessions. Defaults to the active session."},` +
 			`"data":{"type":"string","maxLength":8192,"description":"Bytes to write exactly as given. A control character is a JSON escape, so Ctrl-C is \"\\u0003\"; a bare Enter is enter true with no data."},` +
@@ -318,7 +319,7 @@ func Targeted() []Spec {
 		case NameTerminalExec:
 			spec.Description = "Run one command in the addressed terminal session and return its output and, in a shell, its exit status. On a Telnet or serial device console it is sent exactly as typed and finishes when the prompt returns; there is no exit status. If the session id is omitted, use the locked primary. Explicitly supply the id for an @referenced session; a cross-connection command follows the same approval scope and names the connection it runs on. The command remains visible in that session's tab and must finish within the timeout."
 		case NameTerminalSend:
-			spec.Description = "Send raw input to the addressed terminal session and return at once, without waiting for a prompt. Use it on a serial or Telnet device console for a bare Enter, Ctrl-C or another key an interactive prompt expects; terminal_exec runs a command line and waits for the device's prompt. If the session id is omitted, use the locked primary. Explicitly supply the id for an @referenced session. The input remains visible in that session's tab."
+			spec.Description = "Send raw input to the addressed terminal session and return at once, without waiting for a prompt. Only for a serial or Telnet device console, for a bare Enter, Ctrl-C or another key an interactive prompt expects. Shell sessions refuse it: use terminal_exec to run a command, or terminal_start and terminal_stop for a background command. If the session id is omitted, use the locked primary. Explicitly supply the id for an @referenced session. The input remains visible in that session's tab."
 		}
 		out = append(out, spec)
 	}
@@ -400,9 +401,6 @@ func Headless(options HeadlessOptions) []Spec {
 		case NameSFTPRemove:
 			spec.Description = "Delete one remote file or empty directory on an authorized saved host over SFTP. Full access was enabled, so this does not request approval. Deletion cannot be undone."
 		}
-		if options.Shell && (spec.Name == NameTerminalPoll || spec.Name == NameTerminalStop) {
-			spec.Description += " Also accepts a terminal_shell_open job_id."
-		}
 		out = append(out, hostSchema(spec, options.WriteFiles && options.LocalFiles))
 	}
 	for _, spec := range hostFileSpecs {
@@ -413,12 +411,7 @@ func Headless(options HeadlessOptions) []Spec {
 	}
 	out = append(out, hostStatusSpecs...)
 	if options.Commands && options.WriteFiles {
-		if options.Sudo {
-			out = append(out, sudoSpec)
-		}
-		if options.Shell {
-			out = append(out, shellSpecs...)
-		}
+		out = AppendHostTerminals(out, options.Sudo, options.Shell)
 	}
 	if options.Hosts {
 		out = append(out, hostSpecs...)

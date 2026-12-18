@@ -1,0 +1,191 @@
+//go:build darwin || linux || windows
+
+package workbench
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/headless"
+)
+
+func openSFTPColumnPreview(t *testing.T, state *State) *headless.Session {
+	t.Helper()
+	view, err := headless.Open(app.Config{
+		Title: "Motty SFTP columns", Width: 1400, Height: 900, Tree: Tree(),
+		Paint: state.Paint, OnPointer: state.Pointer, OnKey: state.Key, OnShortcut: state.Shortcut, OnScroll: state.Scroll, OnResize: state.Resize,
+		TextInput: func(context app.TextInputContext) *app.TextInput {
+			if input := state.SFTPInput(context); input != nil {
+				return input
+			}
+			if editor := state.EditorFor(context.ID); editor != nil {
+				return &app.TextInput{Editor: editor}
+			}
+			return nil
+		},
+	}, nil, headless.Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(view.Close)
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	return view
+}
+
+func TestSFTPPanelNameDividerResizesAndFitsWhileOverflowing(t *testing.T) {
+	state, session, _, remote := openTestSFTP(t)
+	long := strings.Repeat("long-segment-", 6) + "report.tar.gz"
+	remote.mu.Lock()
+	remote.entries["/home/test"] = append(remote.entries["/home/test"],
+		workbenchFileInfo{name: long, size: 1, mode: 0o644, when: time.Unix(1_700_000_300, 0)})
+	remote.mu.Unlock()
+	state.Click(hitSFTPRefresh)
+	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && len(view.rows) == 3 })
+	state.sftpColumns = restoreSFTPColumnPreferences("name,size,modified,owner,group,permissions")
+
+	view := openSFTPColumnPreview(t, state)
+	panel := &state.chrome.sftpPanel
+	beforeWidths := panel.columnWidths
+	if beforeWidths[sftpColumnName] != sftpColumnMinName || state.sftpColumnTotalWidth(beforeWidths, 0) <= panel.columnArea.Width {
+		t.Fatalf("precondition failed: widths=%+v total=%v area=%v", beforeWidths, state.sftpColumnTotalWidth(beforeWidths, 0), panel.columnArea.Width)
+	}
+
+	divider, ok := hitByIDSnapshot(view.Snapshot().Hits, hitSFTPPanelColumnDivider.At(0))
+	if !ok {
+		t.Fatal("the name divider was not painted")
+	}
+	x, y := divider.Bounds.X+divider.Bounds.Width/2, divider.Bounds.Y+divider.Bounds.Height/2
+	if err := view.Driver().Press(x, y, gfx.PointerButtonPrimary); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Driver().Move(x+80, y); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Driver().Release(x+80, y, gfx.PointerButtonPrimary); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	dragged := panel.columnWidths
+	if dragged[sftpColumnName] < beforeWidths[sftpColumnName]+78 || dragged[sftpColumnName] > beforeWidths[sftpColumnName]+82 {
+		t.Fatalf("dragging name divider right while overflowing left name=%v, want about %v", dragged[sftpColumnName], beforeWidths[sftpColumnName]+80)
+	}
+	if dragged[sftpColumnSize] != beforeWidths[sftpColumnSize] {
+		t.Fatalf("size changed during overflow drag: got %v, want %v", dragged[sftpColumnSize], beforeWidths[sftpColumnSize])
+	}
+
+	// Double-clicking the Name divider should fit the long filename and persist
+	// across subsequent repaints.
+	divider, ok = hitByIDSnapshot(view.Snapshot().Hits, hitSFTPPanelColumnDivider.At(0))
+	if !ok {
+		t.Fatal("the name divider disappeared after dragging")
+	}
+	x, y = divider.Bounds.X+divider.Bounds.Width/2, divider.Bounds.Y+divider.Bounds.Height/2
+	if err := view.DoubleClick(x, y); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	// Trigger another repaint after the fit frame to ensure the width persists.
+	if err := view.Move(x+1, y); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	fitted := panel.columnWidths
+	if fitted[sftpColumnName] <= dragged[sftpColumnName] {
+		t.Fatalf("double-clicking name divider did not fit long filename: got %v, want > %v", fitted[sftpColumnName], dragged[sftpColumnName])
+	}
+	if fitted[sftpColumnSize] != beforeWidths[sftpColumnSize] {
+		t.Fatalf("size changed during overflow double-click fit: got %v, want %v", fitted[sftpColumnSize], beforeWidths[sftpColumnSize])
+	}
+}
+
+func TestSFTPWindowNameDividerResizesAndFitsWhileOverflowing(t *testing.T) {
+	state, w, remote, host, _ := dualSFTPFixture(t, 1)
+	long := strings.Repeat("long-segment-", 6) + "archive.tar.gz"
+	remote.mu.Lock()
+	remote.entries["/home/test"] = append(remote.entries["/home/test"],
+		workbenchFileInfo{name: long, size: 1, mode: 0o644, when: time.Unix(1_700_000_300, 0)})
+	remote.mu.Unlock()
+	w.navigate(false, "/home/test")
+	view := host.windows[0].view
+	dualWait(t, state, w, view, func() bool { return len(w.testRemoteView().rows) == 3 })
+	state.sftpColumns = restoreSFTPColumnPreferences("name,size,modified,owner,group,permissions")
+	if err := view.Driver().Resize(900, 600); err != nil {
+		t.Fatal(err)
+	}
+	w.invalidate()
+	if err := view.Driver().Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+
+	const remoteSide = 1
+	beforeWidths := w.ui.columnWidths[remoteSide]
+	if beforeWidths[sftpColumnName] != sftpColumnMinName || state.sftpColumnTotalWidth(beforeWidths, sftpColumnNameGap) <= w.ui.columnArea[remoteSide].Width {
+		t.Fatalf("precondition failed: widths=%+v total=%v area=%v", beforeWidths, state.sftpColumnTotalWidth(beforeWidths, sftpColumnNameGap), w.ui.columnArea[remoteSide].Width)
+	}
+
+	dividerID := sftpWindowColumnDividers.At(remoteSide*int(sftpColumnCount-1) + 0)
+	divider, ok := hitByIDSnapshot(view.Snapshot().Hits, dividerID)
+	if !ok {
+		t.Fatal("the window name divider was not painted")
+	}
+	x, y := divider.Bounds.X+divider.Bounds.Width/2, divider.Bounds.Y+divider.Bounds.Height/2
+	if err := view.Driver().Press(x, y, gfx.PointerButtonPrimary); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Driver().Move(x+70, y); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Driver().Release(x+70, y, gfx.PointerButtonPrimary); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	dragged := w.ui.columnWidths[remoteSide]
+	if dragged[sftpColumnName] < beforeWidths[sftpColumnName]+68 || dragged[sftpColumnName] > beforeWidths[sftpColumnName]+72 {
+		t.Fatalf("dragging window name divider right left name=%v, want about %v", dragged[sftpColumnName], beforeWidths[sftpColumnName]+70)
+	}
+	if dragged[sftpColumnSize] != beforeWidths[sftpColumnSize] {
+		t.Fatalf("window size changed during overflow drag: got %v, want %v", dragged[sftpColumnSize], beforeWidths[sftpColumnSize])
+	}
+
+	divider, ok = hitByIDSnapshot(view.Snapshot().Hits, dividerID)
+	if !ok {
+		t.Fatal("the window name divider disappeared after dragging")
+	}
+	x, y = divider.Bounds.X+divider.Bounds.Width/2, divider.Bounds.Y+divider.Bounds.Height/2
+	if err := view.DoubleClick(x, y); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	// Trigger another repaint after the fit frame to ensure the width persists.
+	if err := view.Move(x+1, y); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	fitted := w.ui.columnWidths[remoteSide]
+	if fitted[sftpColumnName] <= dragged[sftpColumnName] {
+		t.Fatalf("double-clicking window name divider did not fit long filename: got %v, want > %v", fitted[sftpColumnName], dragged[sftpColumnName])
+	}
+	if fitted[sftpColumnSize] != beforeWidths[sftpColumnSize] {
+		t.Fatalf("window size changed during overflow double-click fit: got %v, want %v", fitted[sftpColumnSize], beforeWidths[sftpColumnSize])
+	}
+}

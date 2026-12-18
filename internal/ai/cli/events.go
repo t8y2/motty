@@ -293,7 +293,13 @@ func messageBlocks(raw json.RawMessage) []textBlock {
 }
 
 func providerError(raw []byte) error {
-	text := strings.ToLower(string(raw))
+	return classifyProviderError(string(raw))
+}
+
+// classifyProviderError maps provider text to a fixed error so raw output,
+// which can contain credentials, never reaches the user or logs.
+func classifyProviderError(message string) error {
+	text := strings.ToLower(message)
 	for _, hint := range []string{"not logged in", "not authenticated", "please log in", "please run /login", "login required"} {
 		if strings.Contains(text, hint) {
 			return errors.New("cli: login_required")

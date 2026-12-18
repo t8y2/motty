@@ -1,8 +1,11 @@
 package rdp
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
+	"log/slog"
+	"math"
 	"sync"
 	"time"
 
@@ -66,7 +69,11 @@ func (c *Client) readLicensingDataPDU() (uint16, []byte, error) {
 func (c *Client) handleMessageChannel(data []byte) error {
 	header, payload, err := sec.DecodeBasicSecurityHeader(data)
 	if err != nil {
-		return fmt.Errorf("rdp network detection: %w", err)
+		if c.crypto != nil {
+			return fmt.Errorf("rdp network detection: %w", err)
+		}
+		c.log.LogAttrs(context.Background(), slog.LevelWarn, "ignoring malformed message channel PDU", slog.Any("err", err))
+		return nil
 	}
 	if header.Flags&sec.Encrypt != 0 {
 		if c.crypto == nil {
@@ -77,23 +84,30 @@ func (c *Client) handleMessageChannel(data []byte) error {
 			return fmt.Errorf("rdp network detection: %w", err)
 		}
 	}
-	if header.Flags&sec.AutodetectReq == 0 {
-		return fmt.Errorf("rdp network detection: unsupported security flags %#x", header.Flags)
-	}
 	if err := c.autodetect.received(len(payload)); err != nil {
 		return err
 	}
+	if header.Flags&sec.AutodetectReq == 0 {
+		// The message channel also carries other PDU families (heartbeats,
+		// multitransport requests); a newer server may send ones this client
+		// does not know. Ignoring them keeps the session alive.
+		c.log.LogAttrs(context.Background(), slog.LevelDebug, "ignoring message channel PDU", slog.String("flags", fmt.Sprintf("%#x", header.Flags)))
+		return nil
+	}
 	reply, err := c.autodetect.request(payload, time.Now())
 	if err != nil {
-		return err
+		c.log.LogAttrs(context.Background(), slog.LevelWarn, "ignoring network detection request", slog.Any("err", err))
+		return nil
 	}
-	kind := binary.LittleEndian.Uint16(payload[4:6])
-	if kind == 0x0840 || kind == 0x0880 || kind == 0x08C0 {
-		c.cbMu.RLock()
-		fn := c.onNetworkRTT
-		c.cbMu.RUnlock()
-		if fn != nil {
-			fn()
+	if len(payload) >= 6 {
+		switch kind := binary.LittleEndian.Uint16(payload[4:6]); kind {
+		case 0x0840, 0x0880, 0x08C0:
+			c.cbMu.RLock()
+			fn := c.onNetworkRTT
+			c.cbMu.RUnlock()
+			if fn != nil {
+				fn()
+			}
 		}
 	}
 	if reply == nil {
@@ -124,16 +138,32 @@ func (a *networkAutodetect) request(data []byte, now time.Time) ([]byte, error) 
 		binary.LittleEndian.PutUint16(out[4:6], kind)
 		return out
 	}
-	addPayload := func() bool {
-		if a.continuous || headerLength != 8 || len(data) < 8 {
-			return false
+	// The server divides byteCount by timeDelta (MS-RDPBCGR 3.3.5.14), and a
+	// window on a fast link can elapse in under the clock's 1 ms resolution,
+	// so report at least 1 ms rather than 0.
+	minTimeDelta := int64(1)
+	elapsed := func(start time.Time) (uint32, bool) {
+		if start.IsZero() {
+			return uint32(minTimeDelta), true
+		}
+		ms := now.Sub(start).Milliseconds()
+		if ms < 0 || ms > math.MaxUint32 {
+			return 0, false
+		}
+		if ms < minTimeDelta {
+			ms = minTimeDelta
+		}
+		return uint32(ms), true
+	}
+	payloadLength := func() (int, bool) {
+		if headerLength != 8 || len(data) < 8 {
+			return 0, false
 		}
 		size := int(binary.LittleEndian.Uint16(data[6:8]))
-		if size == 0 || len(data) != 8+size || a.started.IsZero() || uint64(a.bytes)+uint64(len(data)) > uint64(^uint32(0)) {
-			return false
+		if len(data) != 8+size {
+			return 0, false
 		}
-		a.bytes += uint32(len(data))
-		return true
+		return len(data), true
 	}
 	switch kind {
 	case 0x0001, 0x1001: // continuous / connect-time RTT request
@@ -147,29 +177,57 @@ func (a *networkAutodetect) request(data []byte, now time.Time) ([]byte, error) 
 		}
 		a.started, a.bytes = now, 0
 		a.continuous = kind == 0x0014
-	case 0x0002:
-		if !addPayload() {
+	case 0x0002: // connect-time bandwidth payload
+		if a.continuous {
 			return bad()
 		}
+		count, ok := payloadLength()
+		if !ok || a.started.IsZero() || uint64(a.bytes)+uint64(count) > math.MaxUint32 {
+			return bad()
+		}
+		a.bytes += uint32(count)
 	case 0x002B, 0x0429: // connect-time / continuous bandwidth stop
+		delta := uint32(minTimeDelta)
+		var bytes uint32
 		if kind == 0x002B {
-			if !addPayload() {
+			if a.continuous {
 				return bad()
 			}
-		} else if headerLength != 6 || len(data) != 6 || a.started.IsZero() || !a.continuous {
-			return bad()
-		}
-		ms := now.Sub(a.started).Milliseconds()
-		if ms < 0 || ms > int64(^uint32(0)) {
-			return bad()
+			count, ok := payloadLength()
+			if !ok {
+				return bad()
+			}
+			total := uint64(count)
+			if !a.started.IsZero() {
+				var ok bool
+				if delta, ok = elapsed(a.started); !ok {
+					return bad()
+				}
+				total += uint64(a.bytes)
+			}
+			if total > math.MaxUint32 {
+				return bad()
+			}
+			bytes = uint32(total)
+		} else {
+			if headerLength != 6 || len(data) != 6 {
+				return bad()
+			}
+			if !a.started.IsZero() && a.continuous {
+				var ok bool
+				if delta, ok = elapsed(a.started); !ok {
+					return bad()
+				}
+				bytes = a.bytes
+			}
 		}
 		responseKind := uint16(0x0003)
 		if kind == 0x0429 {
 			responseKind = 0x000B
 		}
 		out := response(responseKind, 14)
-		binary.LittleEndian.PutUint32(out[6:10], uint32(ms))
-		binary.LittleEndian.PutUint32(out[10:14], a.bytes)
+		binary.LittleEndian.PutUint32(out[6:10], delta)
+		binary.LittleEndian.PutUint32(out[10:14], bytes)
 		a.started = time.Time{}
 		return out, nil
 	case 0x0840, 0x0880, 0x08C0: // server's network characteristics

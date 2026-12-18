@@ -9,7 +9,7 @@ description: VNC 客户端支持什么、不支持什么。
 - RFB 3.3、3.7 和 3.8；4.0 以及 RealVNC 的 4.1 和 5.0 标识会协商为 3.8
 - 安全类型 None、VNC Authentication 和 RealVNC RA2（RSA-AES，类型 5）
 - 编码 Raw、CopyRect、RRE、Hextile 和 ZRLE
-- 桌面尺寸变化
+- 桌面尺寸变化（含带屏幕列表的 ExtendedDesktopSize）
 - 指针、键盘和文本剪贴板
 
 ## RealVNC 系统账户
@@ -35,6 +35,10 @@ RealVNC 服务端使用 **Always on** 加密和 **UNIX password** 认证时，�
 ## 在标签页里
 
 - 适应窗口或 100% 缩放；100% 时，较大的画面随指针平移。
+- 工具栏的 **显示器** 菜单选择画面显示远端桌面的哪一部分：服务端报告了各屏幕时逐个列出，
+  选中后只显示该屏幕（只向服务端请求该屏幕的范围）；服务端不报告时（如 macOS 屏幕共享，
+  它把所有显示器合成一张画面），用 **选择区域…** 在画面上拖动框出要显示的显示器，Esc 取消。
+  选择随主机保存。
 - 画面获得焦点时，Motty 的快捷键不会触发，按键都发给远端。**Ctrl+Alt+G** 释放键盘，
   再按一次重新接管。
 - 状态栏显示远端尺寸、缩放、“通过 SSH”、VNC 加密或“未加密”、剪贴板共享状态和退出组合键。
@@ -47,8 +51,8 @@ RealVNC 服务端使用 **Always on** 加密和 **UNIX password** 认证时，�
 ## 不支持
 
 RA256、RA2ne/RA256ne、VeNCrypt/TLS、Apple Remote Desktop 认证（macOS 屏幕共享需要开启“VNC 查看器可使用密码
-控制屏幕”）、Tight/JPEG、扩展剪贴板、剪贴板图片、音频、文件传输、修改远端分辨率和多
-屏幕。KasmVNC 无法使用，因为它按非标准格式读取指针事件；TigerVNC 和任何遵循 RFC 6143
+控制屏幕”）、Tight/JPEG、扩展剪贴板、剪贴板图片、音频、文件传输和修改远端分辨率。macOS
+屏幕共享私有的显示器列表扩展未实现，其服务端把全部显示器画进一张画面，用框选区域覆盖。KasmVNC 无法使用，因为它按非标准格式读取指针事件；TigerVNC 和任何遵循 RFC 6143
 的服务器都可以。
 此 RSA-AES 实现不支持其他 RealVNC 安全方式，包括仅提供类型 13 的服务器。
 

@@ -132,3 +132,52 @@ func TestSubtractRectsProducesDisjointRemainder(t *testing.T) {
 		t.Fatalf("area = %d, want %d (pieces %+v)", area, want, got)
 	}
 }
+
+// assertRectPartition checks that got covers every pixel of before exactly once,
+// except the pixels of cut, which none of it may cover.
+func assertRectPartition(t *testing.T, got, before []desktop.Rect, cut desktop.Rect) {
+	t.Helper()
+	covered := map[[2]int]int{}
+	for _, r := range got {
+		for y := r.Y; y < r.Y+r.Height; y++ {
+			for x := r.X; x < r.X+r.Width; x++ {
+				covered[[2]int{x, y}]++
+				if n := covered[[2]int{x, y}]; n != 1 {
+					t.Fatalf("pixel (%d,%d) covered %d times by %+v", x, y, n, got)
+				}
+				if !clipRectTo(desktop.Rect{X: x, Y: y, Width: 1, Height: 1}, cut).Empty() {
+					t.Fatalf("pixel (%d,%d) of %+v overlaps cut %+v", x, y, got, cut)
+				}
+			}
+		}
+	}
+	for _, r := range before {
+		for y := r.Y; y < r.Y+r.Height; y++ {
+			for x := r.X; x < r.X+r.Width; x++ {
+				if !clipRectTo(desktop.Rect{X: x, Y: y, Width: 1, Height: 1}, cut).Empty() {
+					continue
+				}
+				if covered[[2]int{x, y}] != 1 {
+					t.Fatalf("pixel (%d,%d) of %+v is not covered once by %+v", x, y, before, got)
+				}
+			}
+		}
+	}
+}
+
+// A region cut in the middle becomes up to four pieces. Writing those pieces
+// into the input slice overwrote the regions still to be read: they were lost
+// (a hole in the GPU layer showing the stale CPU picture) and another piece was
+// drawn twice.
+func TestSubtractRectsKeepsLaterRegionsWhenOneSplits(t *testing.T) {
+	regions := []desktop.Rect{
+		{X: 0, Y: 0, Width: 40, Height: 40},
+		{X: 40, Y: 0, Width: 20, Height: 20},
+		{X: 40, Y: 20, Width: 20, Height: 20},
+	}
+	cut := desktop.Rect{X: 10, Y: 10, Width: 10, Height: 10}
+	assertRectPartition(t, subtractRects(regions, cut), regions, cut)
+	// A region list that has filled its capacity is the same case.
+	full := append(make([]desktop.Rect, 0, len(regions)), regions...)
+	assertRectPartition(t, subtractRects(full, cut), full, cut)
+}
