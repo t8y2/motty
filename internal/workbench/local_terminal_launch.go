@@ -45,6 +45,15 @@ func (state *State) launchShellChoice(shell string) (localshell.Choice, bool) {
 		return localshell.Choice{}, true
 	}
 	if validLocalShell(shell) && filepath.IsAbs(shell) {
+		if !state.localShellMenu.loaded {
+			state.refreshLocalShells()
+		}
+		key := localStartupKey(shell)
+		for _, choice := range state.localShellMenu.choices {
+			if localStartupKey(choice.Path) == key {
+				return choice, true
+			}
+		}
 		return localshell.Choice{Name: filepath.Base(shell), Path: shell}, true
 	}
 	if !state.localShellMenu.loaded {

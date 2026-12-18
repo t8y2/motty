@@ -188,11 +188,14 @@ func connectPickEdit(target gfx.ID) gfx.ID {
 
 // connectPickElevated is the shield of a row that starts a local shell: zero for
 // the rows that do not.
-func connectPickElevated(target gfx.ID) gfx.ID {
+func (state *State) connectPickElevated(target gfx.ID) gfx.ID {
 	switch {
 	case target == hitConnectPickLocal:
 		return hitConnectPickLocalElevated
 	case target.Scope() == hitConnectPickShells:
+		if index := item(target); index >= 0 && index < len(state.localShellMenu.choices) && state.isCustomShellChoice(state.localShellMenu.choices[index]) {
+			return gfx.ID{}
+		}
 		return hitConnectPickShellElevated.At(item(target))
 	}
 	return gfx.ID{}
@@ -219,6 +222,9 @@ func (state *State) connectPickShell(id gfx.ID) (path string, ok bool) {
 func (state *State) startElevatedFromPicker(id gfx.ID) bool {
 	shell, ok := state.connectPickShell(id)
 	if !ok || !state.canStartElevated() {
+		return false
+	}
+	if _, custom := state.localCustomShellFor(shell); custom {
 		return false
 	}
 	state.closeCommandPalette()

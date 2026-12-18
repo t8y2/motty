@@ -16,10 +16,11 @@ import (
 var (
 	hitSettingsLocalShell = tree.ID(settingsHits, "settings-local-shell")
 	hitSettingsShellEyes  = tree.Sub(settingsHits, tree.Name("settings-shell-eye"))
+	hitSettingsShellEdit  = tree.Sub(settingsHits, tree.Name("settings-shell-edit"))
 )
 
 type localShellSelect struct {
-	choices []localshell.Choice // the shells, then the WSL distributions
+	choices []localshell.Choice // detected shells, the user's custom shells, then WSL distributions
 	// startup is the shell whose startup command the settings page edits. It is
 	// the page's own selection, not the default shell choice above it.
 	startup          localshell.Choice
@@ -55,12 +56,8 @@ func (state *State) refreshLocalShells() {
 		discover = localshell.InstalledWindowsShells
 	}
 	menu.shells, menu.loaded = discover(), true
-	menu.rebuild()
+	state.rebuildLocalShellMenu()
 	state.listWSLDistros()
-}
-
-func (menu *localShellSelect) rebuild() {
-	menu.choices = append(slices.Clone(menu.shells), menu.distros...)
 }
 
 // defaultShellChoice is the shell the shell setting shows as the default: the
@@ -133,7 +130,7 @@ func (state *State) adoptWSLDistros() {
 		menu.listing = nil
 		if !slices.Equal(distros, menu.distros) {
 			menu.distros = distros
-			menu.rebuild()
+			state.rebuildLocalShellMenu()
 			state.shellsListed()
 		}
 	default:
@@ -227,7 +224,6 @@ func (state *State) paintLocalShellSetting(page *settingsPage) {
 	controlWidth := min(localShellControlWidth, max(page.width-60, 0))
 
 	page.lineWith(m.SettingsLocalShell, m.SettingsLocalShellDescription, controlWidth, func() {
-		empty := len(menu.choices) == 0
 		// The trigger is a combobox, not a button: a button control declares
 		// its own role and ignores HitWith's options, which loses the value and
 		// the expanded state assistive technology reads. The container carries
@@ -236,20 +232,16 @@ func (state *State) paintLocalShellSetting(page *settingsPage) {
 		controlHeight := components.BeginButton(nil, *ui.PageTheme(), gfx.ID{}, gfx.Rect{}).BoundsHeight()
 		trigger := ui.Row().Width(controlWidth).Height(controlHeight).Shrink(0).
 			HitWith(hitSettingsLocalShell, m.SettingsLocalShell, gfx.HitOptions{
-				Role: gfx.RoleCombobox, Value: value, Hint: hint, Expanded: menu.open, Disabled: empty,
-			}).Disabled(empty)
+				Role: gfx.RoleCombobox, Value: value, Hint: hint, Expanded: menu.open,
+			})
 		trigger.Draw(func(d *ui.DrawContext) {
-			button := components.BeginButton(d.Canvas, *d.Theme, gfx.ID{}, d.Rect).
+			components.BeginButton(d.Canvas, *d.Theme, gfx.ID{}, d.Rect).
 				WithIcon(lucideIcons[iconChevronDown]).
 				WithState(components.ButtonState{
 					Hovered: d.State.Hovered, Pressed: d.State.Pressed, Focused: d.State.FocusVisible,
-				}).Height(d.Rect.Height)
-			if empty {
-				button = button.Disabled()
-			}
-			button.Default(value)
+				}).Height(d.Rect.Height).Default(value)
 		})
-		if !menu.open || empty {
+		if !menu.open {
 			return
 		}
 		ui.PopupLayer(popupLayer)
@@ -257,10 +249,21 @@ func (state *State) paintLocalShellSetting(page *settingsPage) {
 			items.RowHeight(contextMenuRow)
 			for index, choice := range menu.choices {
 				id := hitSettingsShellEyes.At(index)
+				custom := state.isCustomShellChoice(choice)
+				trailing := float32(30)
+				if custom {
+					trailing = 60 // the edit gear, then the eye
+				}
 				item := items.Item(choice.Name).Icon(lucideIcons[iconTerminal]).Chosen(index == selected).
 					// A hidden shell cannot become the default: the row is inert and only its eye answers.
 					Disabled(state.shellHidden(choice)).
-					Trailing(30, func(canvas *gfx.Canvas, slot gfx.Rect, _ gfx.Theme) { state.paintShellEye(canvas, id, slot) })
+					Trailing(trailing, func(canvas *gfx.Canvas, slot gfx.Rect, _ gfx.Theme) {
+						if custom {
+							state.paintLocalStartupGear(canvas, hitSettingsShellEdit.At(index), gfx.Rect{X: slot.X, Y: slot.Y, Width: 30, Height: slot.Height})
+							slot = gfx.Rect{X: slot.X + 30, Y: slot.Y, Width: 30, Height: slot.Height}
+						}
+						state.paintShellEye(canvas, id, slot)
+					})
 				if item.Clicked() {
 					program := choice.Path
 					ui.After(func() {
@@ -270,6 +273,15 @@ func (state *State) paintLocalShellSetting(page *settingsPage) {
 						}
 					})
 				}
+			}
+			if len(menu.choices) > 0 {
+				items.Separator()
+			}
+			if items.Item(m.SettingsLocalCustomShellAdd).Icon(lucideIcons[iconPlus]).Clicked() {
+				ui.After(func() {
+					menu.open = false
+					state.openNewCustomShellDialog()
+				})
 			}
 		})
 	})
@@ -309,11 +321,19 @@ func (state *State) clickLocalShell(id gfx.ID) bool {
 		if !menu.open {
 			state.refreshLocalShells()
 		}
-		menu.open = !menu.open && len(menu.choices) > 0
+		menu.open = !menu.open
 		return true
 	case hitSettingsLocalStartupOpen:
 		state.openLocalStartupCommandDialog(state.localShellSettingChoice())
 		return true
+	}
+	if index, ok := id.In(hitSettingsShellEdit); ok && index >= 0 && index < len(menu.choices) {
+		choice := menu.choices[index]
+		if state.isCustomShellChoice(choice) {
+			menu.open = false
+			state.openLocalStartupCommandDialog(choice)
+			return true
+		}
 	}
 	if index, ok := id.In(hitSettingsShellEyes); ok && index >= 0 && index < len(menu.choices) {
 		choice := menu.choices[index]
