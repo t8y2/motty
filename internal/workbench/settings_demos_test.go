@@ -380,3 +380,189 @@ func TestSettingsDemoStandsStillWithAnimationsOff(t *testing.T) {
 		t.Fatal("a still demo asked for frames")
 	}
 }
+
+// demoHit is where the control is in the window, not the words that label it.
+func demoHit(t *testing.T, view *headless.Session, id gfx.ID) gfx.Rect {
+	t.Helper()
+	for _, candidate := range view.Snapshot().Hits {
+		if candidate.ID == id && !candidate.IsLabel && !candidate.Offscreen {
+			return candidate.Bounds
+		}
+	}
+	t.Fatalf("%v is not on the page", id)
+	return gfx.Rect{}
+}
+
+// demoMove moves the mouse to the middle of a control.
+func demoMove(t *testing.T, view *headless.Session, id gfx.ID) {
+	t.Helper()
+	at := demoHit(t, view, id)
+	if err := view.Move(at.X+at.Width/2, at.Y+at.Height/2); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func demoAdvance(t *testing.T, view *headless.Session, d time.Duration) {
+	t.Helper()
+	if err := view.Advance(d); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The mouse resting on a ▶ for half a second opens its demo; leaving sooner
+// opens nothing. The demo stays while the pointer is on its row, the switch
+// included, and closes a moment after the pointer leaves the row and panel.
+func TestSettingsDemoOpensWhenTheMouseRestsOnItsButton(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	state.selectSettingsTab(settingsTabTerminalInput)
+	state.terminalRightClickPaste = false
+	view := demoWindow(t, state)
+	rightPaste := hitSettingsDemos.At(int(settingsDemoRightPaste))
+	away := func() {
+		if err := view.Move(4, 4); err != nil {
+			t.Fatal(err)
+		}
+	}
+	away()
+
+	demoMove(t, view, rightPaste)
+	demoAdvance(t, view, 300*time.Millisecond)
+	away()
+	demoAdvance(t, view, time.Second)
+	if state.settings.demo.open != settingsDemoNone {
+		t.Fatal("a pointer passing over the ▶ opened its demo")
+	}
+
+	demoMove(t, view, rightPaste)
+	demoAdvance(t, view, 400*time.Millisecond)
+	if state.settings.demo.open != settingsDemoNone {
+		t.Fatal("the demo opened before the half second")
+	}
+	demoAdvance(t, view, 150*time.Millisecond)
+	if state.settings.demo.open != settingsDemoRightPaste || !state.settings.demo.hover {
+		t.Fatalf("resting on the ▶ opened %v (hover %v)", state.settings.demo.open, state.settings.demo.hover)
+	}
+
+	// The pointer moves along the row to its switch and flips it.
+	demoMove(t, view, hitSettingsRightClickPaste)
+	demoAdvance(t, view, time.Second)
+	if state.settings.demo.open != settingsDemoRightPaste {
+		t.Fatal("moving to the row's switch closed the hover demo")
+	}
+	demoPress(t, view, hitSettingsRightClickPaste)
+	if !state.terminalRightClickPaste || state.settings.demo.open != settingsDemoRightPaste {
+		t.Fatal("flipping the switch under a hover demo did not keep it playing the new value")
+	}
+	// Onto the panel, then off both.
+	demoMove(t, view, hitSettingsDemoScene)
+	demoAdvance(t, view, time.Second)
+	if state.settings.demo.open != settingsDemoRightPaste {
+		t.Fatal("the pointer on the panel closed it")
+	}
+	away()
+	demoAdvance(t, view, 100*time.Millisecond)
+	if state.settings.demo.open != settingsDemoRightPaste {
+		t.Fatal("the hover demo closed at once on leaving")
+	}
+	demoAdvance(t, view, 200*time.Millisecond)
+	if state.settings.demo.open != settingsDemoNone {
+		t.Fatal("the hover demo stayed after the pointer left its row and panel")
+	}
+}
+
+// A press keeps a demo whatever the pointer does after: a pressed demo, and a
+// hover demo pressed, stay until a press elsewhere or Escape, and hovering
+// another ▶ does not replace them.
+func TestSettingsDemoPressedStaysWhenThePointerLeaves(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	state.selectSettingsTab(settingsTabTerminalInput)
+	view := demoWindow(t, state)
+	rightPaste := hitSettingsDemos.At(int(settingsDemoRightPaste))
+	clickMove := hitSettingsDemos.At(int(settingsDemoClickMove))
+	away := func() {
+		if err := view.Move(4, 4); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Pressed: no hover timer closes it, and resting on the same ▶ after the
+	// press does not reopen or close it.
+	demoPress(t, view, rightPaste)
+	demoAdvance(t, view, time.Second)
+	away()
+	demoAdvance(t, view, time.Second)
+	if state.settings.demo.open != settingsDemoRightPaste || state.settings.demo.hover {
+		t.Fatal("a pressed demo closed when the pointer left")
+	}
+	demoMove(t, view, clickMove)
+	demoAdvance(t, view, time.Second)
+	if state.settings.demo.open != settingsDemoRightPaste {
+		t.Fatalf("hovering another ▶ replaced a pressed demo with %v", state.settings.demo.open)
+	}
+	demoKey(t, view, gfx.KeyEscape)
+
+	// The press that closes a demo is not followed by its hover opening it
+	// again while the pointer stays on the ▶.
+	demoPress(t, view, rightPaste)
+	demoPress(t, view, rightPaste)
+	demoAdvance(t, view, time.Second)
+	if state.settings.demo.open != settingsDemoNone {
+		t.Fatal("the ▶ that closed its demo opened it again by hover")
+	}
+
+	// Hover opens, a press on its ▶ keeps it.
+	away()
+	demoAdvance(t, view, 50*time.Millisecond)
+	demoMove(t, view, rightPaste)
+	demoAdvance(t, view, 600*time.Millisecond)
+	if !state.settings.demo.hover {
+		t.Fatal("resting on the ▶ did not open its demo")
+	}
+	demoPress(t, view, rightPaste)
+	if state.settings.demo.open != settingsDemoRightPaste || state.settings.demo.hover {
+		t.Fatal("a press on a hover demo's ▶ did not keep it")
+	}
+	away()
+	demoAdvance(t, view, time.Second)
+	if state.settings.demo.open != settingsDemoRightPaste {
+		t.Fatal("a hover demo kept by a press closed when the pointer left")
+	}
+
+	// A hover demo is replaced by resting on another ▶.
+	demoKey(t, view, gfx.KeyEscape)
+	demoMove(t, view, rightPaste)
+	demoAdvance(t, view, 600*time.Millisecond)
+	demoMove(t, view, clickMove)
+	demoAdvance(t, view, 600*time.Millisecond)
+	if state.settings.demo.open != settingsDemoClickMove || !state.settings.demo.hover {
+		t.Fatalf("resting on another ▶ showed %v", state.settings.demo.open)
+	}
+}
+
+// The ▶ has no tooltip; its name still says what it does.
+func TestSettingsDemoButtonHasNoTooltip(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	state.selectSettingsTab(settingsTabTerminalInput)
+	view := demoWindow(t, state)
+	rightPaste := hitSettingsDemos.At(int(settingsDemoRightPaste))
+	if err := view.Move(4, 4); err != nil {
+		t.Fatal(err)
+	}
+	demoMove(t, view, rightPaste)
+	demoAdvance(t, view, 400*time.Millisecond)
+	if view.HasText(state.messages.SettingsDemos.Show) {
+		t.Fatal("the ▶ shows a tooltip")
+	}
+	if _, ok := view.AccessByName(state.messages.Tools.RightClickPasteRow + " · " + state.messages.SettingsDemos.Show); !ok {
+		t.Fatal("the ▶ lost its accessible name")
+	}
+}

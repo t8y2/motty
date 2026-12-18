@@ -134,6 +134,8 @@ type settingsUI struct {
 	aboutCopied bool
 	// demo is the row demo that is open, if one is.
 	demo settingsDemoUI
+	// demoHover is where the mouse is for the demos' ▶s.
+	demoHover settingsDemoHover
 	// aboutSelection is what the user selected of the build's facts, to copy it.
 	aboutSelection ui.TextSelectionState
 

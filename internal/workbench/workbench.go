@@ -3659,8 +3659,8 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 		return gfx.EventResult{Handled: true}
 	}
 	defer state.afterEvent(&outcome)
-	if state.activeSection == sectionSettings {
-		state.settingsDemoPointer(event)
+	if state.activeSection == sectionSettings && state.settingsDemoPointer(event) {
+		defer func() { outcome.Repaint = true }()
 	}
 	// A middle click that dismissed the files drawer must not also paste
 	// into the terminal underneath on the next press of the same sequence.

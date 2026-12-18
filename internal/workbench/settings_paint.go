@@ -313,6 +313,7 @@ func (state *State) paintSettingsDetails(canvas *gfx.Canvas) {
 	state.adoptSettingsBarDrag(canvas, page.navList, &view.navScroll, &view.navMotion)
 	state.paintSettingsControls(canvas)
 	state.settingsDemoPlaced(canvas, page)
+	state.settingsDemoHovered(canvas)
 
 	if page.anchored {
 		// Asked to scroll to a setting: it is known where it is now that the page
