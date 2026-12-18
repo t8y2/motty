@@ -10,9 +10,12 @@ import (
 // switchBox declares a two-state switch in the application's look. The switch
 // control is the only pointer target: the words that name a setting are plain
 // text beside it, so a press on them never flips the value (#3378). The hand
-// pointer rests over the control and the arrow over the words.
+// pointer rests over the control and the arrow over the words. The hit stays
+// on the track itself: SwitchBase's outset would reach over neighbouring
+// controls and the text beside the switch.
 func (state *State) switchBox(id gfx.ID, value *bool, on bool, label string) ui.Box {
 	return ui.SwitchBase(value, label).
+		HitOutset(0, 0, 0, 0).
 		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleSwitch, Checked: on, Cursor: gfx.PointerCursorHand}).
 		Draw(func(d *ui.DrawContext) { state.paintSwitchTrack(d, id) }).
 		Shrink(0)

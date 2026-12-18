@@ -4,17 +4,21 @@ import (
 	"testing"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/i18n"
 )
 
 // No settings switch shares its identity with a clickable label: the words of
 // a setting are plain text, so only the switch control flips the value (#3378).
+// The hit covers the track itself, with no outset reaching over the words or a
+// neighbouring control.
 func TestSettingsSwitchesHaveNoClickableLabels(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.setLanguage(i18n.English)
 	state.Click(hitSettings)
 	size := gfx.Size{Width: 1400, Height: 5000}
+	trackWidth, trackHeight := components.SwitchExtent(state.Theme(), false)
 	switches, checked := 0, 0
 	for _, category := range []settingsCategory{
 		settingsGeneral, settingsAppearance, settingsTerminal, settingsConnection, settingsFiles,
@@ -32,6 +36,9 @@ func TestSettingsSwitchesHaveNoClickableLabels(t *testing.T) {
 				switches++
 				if hit.Cursor != gfx.PointerCursorHand {
 					t.Errorf("category %v switch %v cursor = %v, want the hand pointer", category, hit.ID, hit.Cursor)
+				}
+				if hit.Bounds.Width != trackWidth || hit.Bounds.Height != trackHeight {
+					t.Errorf("category %v switch %v hit is %vx%v, want the track's %vx%v with no outset", category, hit.ID, hit.Bounds.Width, hit.Bounds.Height, trackWidth, trackHeight)
 				}
 			}
 		}
