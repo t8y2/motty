@@ -207,7 +207,7 @@ func (c *Config) Apply(edit Edit) error {
 }
 
 func (c *Config) setDirective(alias, key, value string) error {
-	if value != "" && hasDynamicValue(value) {
+	if value != "" && hasDynamicDirectiveValue(key, value) {
 		return fmt.Errorf("%s value %q cannot be written", key, value)
 	}
 	blocks := c.ownBlocks(alias)
@@ -258,7 +258,7 @@ func (c *Config) create(edit Edit) error {
 		if value == "" {
 			return nil
 		}
-		if hasDynamicValue(value) {
+		if hasDynamicDirectiveValue(key, value) {
 			return fmt.Errorf("%s value %q cannot be written", key, value)
 		}
 		lines = append(lines, "    "+key+" "+quoteArg(value))

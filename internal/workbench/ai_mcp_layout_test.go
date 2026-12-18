@@ -29,11 +29,17 @@ func TestMCPPageShowsOneWayInAtATime(t *testing.T) {
 	if _, ok := hitByID(canvas, hitAISetAgentCopy); ok {
 		t.Fatal("both client configurations are shown at once")
 	}
+	if _, ok := hitByID(canvas, hitAISetAgentCommand); ok {
+		t.Fatal("the stdio command path is shown beside the HTTP configuration")
+	}
 	m := state.messages.AISettings
 	clickSettingsChoiceInRow(t, state, m.MCPSecConnectVia, state.mcpViaLabel(mcpViaStdio))
 	canvas = paint()
 	if _, ok := hitByID(canvas, hitAISetAgentCopy); !ok {
 		t.Fatal("choosing stdio did not show its configuration")
+	}
+	if _, ok := hitByID(canvas, hitAISetAgentCommand); !ok {
+		t.Fatal("choosing stdio did not show its command path")
 	}
 	if _, ok := hitByID(canvas, hitAISetMCPCopy); ok {
 		t.Fatal("the HTTP configuration stayed beside stdio's")

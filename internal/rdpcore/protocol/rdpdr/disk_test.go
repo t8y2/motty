@@ -563,6 +563,12 @@ func handshake(t *testing.T, minor uint16, again, early bool) (devices uint32, c
 		h.ProcessPDU(loggedOn)
 	} else {
 		run()
+		if minor != 0x0005 {
+			if caps != 1 || lists != 0 {
+				t.Errorf("before User Logged On: %d capability responses, %d lists; want 1, 0", caps, lists)
+			}
+			h.ProcessPDU(loggedOn)
+		}
 	}
 	if last == nil {
 		t.Fatal("no device list announced")
@@ -570,9 +576,9 @@ func handshake(t *testing.T, minor uint16, again, early bool) (devices uint32, c
 	return binary.LittleEndian.Uint32(last[4:8]), caps, lists
 }
 
-func TestTheDrivesAreAnnouncedWhenNoLogonWillCome(t *testing.T) {
-	if n, caps, lists := handshake(t, 13, false, false); n != 0 || caps != 1 || lists != 1 {
-		t.Errorf("a current server before logon: %d devices, %d capability responses, %d lists; want 0, 1, 1", n, caps, lists)
+func TestTheDrivesAreAnnouncedOnceAfterLogon(t *testing.T) {
+	if n, caps, lists := handshake(t, 13, false, false); n != 1 || caps != 1 || lists != 1 {
+		t.Errorf("a current server: %d devices, %d capability responses, %d lists; want 1, 1, 1", n, caps, lists)
 	}
 	if n, caps, lists := handshake(t, 0x0005, false, false); n != 1 || caps != 1 || lists != 1 {
 		t.Errorf("an RDP 5.1 server, which sends no User Logged On: %d devices, %d capability responses, %d lists; want 1, 1, 1", n, caps, lists)
@@ -671,7 +677,7 @@ func TestDrivesAreAnnouncedInOrderOfID(t *testing.T) {
 	for _, id := range []uint32{3, 1, 4, 2} {
 		h.AddDrive(id, fmt.Sprintf("d%d", id), t.TempDir(), false)
 	}
-	h.sendDeviceListFiltered(true)
+	h.sendDeviceList()
 	off := 8
 	for want := uint32(1); want <= 4; want++ {
 		if got := binary.LittleEndian.Uint32(list[off+4 : off+8]); got != want {

@@ -249,6 +249,7 @@ var entityFields = []entityField{
 		}
 		return joinKey(fieldText(fields, "pattern"), fieldText(fields, "regex"), fieldText(fields, "case_sensitive"))
 	}},
+	{field: "output_triggers", kind: "trigger", key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "id") }},
 	{field: "autofill_rules", kind: "autofill", key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "id") }},
 	{field: "credentials", kind: "credential", key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "id") }},
 	{field: "proxy_profiles", kind: "proxy-profile", key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "id") }},
@@ -293,6 +294,12 @@ var syncedSettings = map[string]bool{
 	"connection_timeout_seconds":   true,
 	"default_ssh_port":             true,
 	"default_ssh_username":         true,
+	"default_ssh_forward_x11":      true,
+	"default_ssh_agent_forward":    true,
+	"default_ssh_share_tabs":       true,
+	"default_ssh_no_history":       true,
+	"default_ssh_auto_record":      true,
+	"default_ssh_idle_seconds":     true,
 	"connection_keepalive_seconds": true,
 	"connection_keepalive_off":     true,
 	"connection_reconnect":         true,
@@ -303,6 +310,7 @@ var syncedSettings = map[string]bool{
 	"terminal_cursor_thickness":    true,
 	"terminal_copy_on_select":      true,
 	"terminal_shortcut_priority":   true,
+	"terminal_ctrl_w_close_tab":    true,
 	// How the editing chords reach a remote desktop is a preference about the
 	// keys, not about this computer: a second Mac wants the same choice. Where
 	// Command is not the primary modifier the field is never read.
@@ -349,6 +357,7 @@ var syncedSettings = map[string]bool{
 	"terminal_password_hint":      true,
 	"terminal_close_confirm":      true,
 	"close_window_confirm":        true,
+	"copy_credential_confirm":     true,
 	"sftp_parallel":               true,
 	"file_preview_mb":             true,
 	"sftp_keep_times":             true,

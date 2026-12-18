@@ -1,0 +1,33 @@
+# lang: zh-CN
+# Connection and Files list their rows in titled sections; the proxy
+# profiles and host tags are one row each whose Manage opens their list. Run:
+#   python3 tools/headless_drive.py --build "$(mktemp -d)" tools/e2e/settings_connection_files_shot.txt
+resize 1280 800
+click "本地终端"
+settle 800
+click id:shell/window-settings
+settle 800
+click "连接"
+settle 600
+expect text "新建主机默认值"
+expect text "连接可靠性"
+shot /tmp/settings-connection-top.png
+scroll 900 500 0 900
+settle 600
+expect text "代理"
+shot /tmp/settings-connection-proxy.png
+click id:settings/proxy-profiles-manage
+settle 600
+expect text "添加代理档案"
+shot /tmp/settings-connection-proxy-manage.png
+click id:settings-manage/done
+settle 300
+click "文件"
+settle 600
+expect text "SFTP 面板"
+shot /tmp/settings-files-top.png
+scroll 900 500 0 900
+settle 600
+expect text "下载"
+shot /tmp/settings-files-end.png
+layout

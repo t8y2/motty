@@ -6,53 +6,56 @@ import (
 	"github.com/vivaui/viva/gfx"
 )
 
-// Line-by-line paste: each logical line is written with its own Enter and the
-// next line waits for the chosen interval. The queue is a deadline on the terminal, served
-// by the frame the window asks for; there is no timer, goroutine or loop while
-// nothing is queued.
-
 const (
 	defaultPasteLineDelayMS = 250
 	maxPasteLineDelayMS     = 60_000
 	pasteLineGap            = defaultPasteLineDelayMS * time.Millisecond
 )
 
+type pasteOptions struct {
+	// submitLast says whether the last line is submitted too; a paste always
+	// submits it, a snippet leaves that to its Run setting.
+	submitLast    bool
+	waitForPrompt bool
+	gap           time.Duration // only used for timed pastes
+}
+
 type terminalPasteQueue struct {
 	active  bool
 	writing bool // the queue itself is writing; user input cancellation must not stop it
 	token   string
 	lines   []string
-	// submitLast says whether the last line is submitted too; a paste always
-	// submits it, a snippet leaves that to its Run setting.
-	submitLast bool
-	next       int
-	due        time.Duration
-	gap        time.Duration
+
+	pasteOptions
+	next     int
+	due      time.Duration
+	inputSeq uint64 // other input, including assistant input, invalidates a prompt wait
+}
+
+// Only the owning shell can report that it is ready. Its prompt says nothing
+// about broadcast peers or another operation that has taken over the terminal.
+func (state *State) canWaitForPastePrompt(session *Session) bool {
+	t := session.term
+	return t.commandReporting && t.folderToken != "" && !t.injection.sharedToken &&
+		!state.broadcasting(session.ID) && !t.preedit.Composing &&
+		!session.transferBusy() && !t.transferHoldsInput && !t.injection.holding() &&
+		t.exec == nil && !t.login.running && t.login.line == ""
+}
+
+func (t *terminal) pasteInputEmpty() bool {
+	return len(t.rx) == 0 && t.screen.KeyboardFlags() == 0 && t.screen.InputEmptyIgnoringRightPrompt()
 }
 
 // startPasteQueue writes the first line and queues the rest, and reports
 // whether the first write was accepted. Every line but the last is submitted
 // with Enter; the last is too when submitLast is set.
-func (state *State) startPasteQueue(session *Session, lines []string, submitLast bool, gap time.Duration) bool {
+func (state *State) startPasteQueue(session *Session, lines []string, options pasteOptions) bool {
 	if session == nil || session.term == nil || len(lines) == 0 {
 		return false
 	}
 	t := session.term
-	state.cancelPasteQueue(t)
-	queue := terminalPasteQueue{active: true, token: t.folderToken, lines: lines, submitLast: submitLast, gap: gap}
-	t.pasteQueue.writing = true
-	accepted := state.typed(session, queue.input(0))
-	t.pasteQueue.writing = false
-	if !accepted {
-		state.status = state.messages.PasteReview.Stopped
-		return false
-	}
-	if len(lines) == 1 {
-		return true
-	}
-	queue.next, queue.due = 1, state.now()+gap
-	t.pasteQueue = queue
-	return true
+	t.pasteQueue = terminalPasteQueue{pasteOptions: options, active: true, token: t.folderToken, lines: lines}
+	return state.sendPasteLine(session, 0)
 }
 
 // input is what line index sends: the line, and its Enter unless it is the last
@@ -65,32 +68,85 @@ func (q *terminalPasteQueue) input(index int) []byte {
 	return []byte(line)
 }
 
-// advancePasteQueue writes the next line once its deadline passed. It runs from
-// Wake, next to the other deadline work, and stops the queue at the first
-// refusal so a line cannot be sent twice.
+// Wake has already pumped the terminal. Check the final state here, outside
+// the prompt callbacks: even a local notice can temporarily redraw a prompt.
 func (state *State) advancePasteQueue(session *Session, now time.Duration) {
 	t := session.term
-	if t == nil || !t.pasteQueue.active || now < t.pasteQueue.due {
+	if t == nil || !t.pasteQueue.active {
 		return
 	}
 	if t.shell == nil || t.ended || t.folderToken != t.pasteQueue.token || t.pasteQueue.next >= len(t.pasteQueue.lines) {
 		state.cancelPasteQueue(t)
 		return
 	}
-	t.pasteQueue.writing = true
-	accepted := state.typed(session, t.pasteQueue.input(t.pasteQueue.next))
-	t.pasteQueue.writing = false
+	q := &t.pasteQueue
+	if q.waitForPrompt {
+		if !state.canWaitForPastePrompt(session) || t.execInputSeq != q.inputSeq {
+			state.failPasteQueue(t)
+			return
+		}
+		if !t.promptReady || t.promptDirty || !t.pasteInputEmpty() {
+			return
+		}
+	} else if now < q.due {
+		return
+	}
+	state.sendPasteLine(session, now)
+}
+
+func (state *State) sendPasteLine(session *Session, now time.Duration) bool {
+	t := session.term
+	q := &t.pasteQueue
+	input := q.input(q.next)
+	q.writing = true
+	var accepted bool
+	if q.waitForPrompt {
+		accepted = t.sendAtPastePrompt(input)
+	} else {
+		accepted = state.typed(session, input)
+	}
+	q.writing = false
 	if !accepted {
-		state.cancelPasteQueue(t)
-		state.status = state.messages.PasteReview.Stopped
-		return
+		state.failPasteQueue(t)
+		return false
 	}
-	t.pasteQueue.next++
-	if t.pasteQueue.next >= len(t.pasteQueue.lines) {
+	q.next++
+	if q.next >= len(q.lines) {
 		state.cancelPasteQueue(t)
-		return
+	} else if q.waitForPrompt {
+		q.inputSeq = t.execInputSeq
+	} else {
+		// The first interval starts after the initial write. Subsequent
+		// intervals use Wake's timestamp, as before.
+		if q.next == 1 {
+			now = state.now()
+		}
+		q.due = now + q.gap
 	}
-	t.pasteQueue.due = now + t.pasteQueue.gap
+	return true
+}
+
+// The verified prompt has acknowledged all prior input, including answers
+// consumed by a program. Count this submission from a clean line. Reading
+// more output between the check and the write could change the input owner.
+func (t *terminal) sendAtPastePrompt(input []byte) bool {
+	dirty, lines := t.promptDirty, t.submittedLines
+	t.promptDirty, t.submittedLines = false, 0
+	if t.sendInput(input, false, true) {
+		return true
+	}
+	t.promptDirty, t.submittedLines = dirty, lines
+	return false
+}
+
+func (state *State) failPasteQueue(t *terminal) {
+	m := state.messages.PasteReview
+	if t.pasteQueue.waitForPrompt {
+		state.showActionWarning(m.Title, m.Stopped)
+	} else {
+		state.status = m.Stopped
+	}
+	state.cancelPasteQueue(t)
 }
 
 func (state *State) cancelPasteQueue(t *terminal) {
@@ -111,7 +167,7 @@ func (state *State) requestPasteFrames(canvas *gfx.Canvas) {
 	now := state.now()
 	for index := range state.sessions {
 		t := state.sessions[index].term
-		if t == nil || !t.pasteQueue.active {
+		if t == nil || !t.pasteQueue.active || t.pasteQueue.waitForPrompt {
 			continue
 		}
 		wait := t.pasteQueue.due - now

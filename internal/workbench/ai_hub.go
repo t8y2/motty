@@ -254,6 +254,9 @@ func (hub *AIHub) catalog(mode gate.Mode) []tools.Spec {
 	catalog = append(catalog, desktopForwardRuntimeTools()...)
 	catalog = append(catalog, desktopLocalProxyTools()...)
 	catalog = append(catalog, desktopSessionTools()...)
+	if mode == gate.ModeAllowAll {
+		catalog = tools.AppendHostTerminals(catalog, true, true)
+	}
 	hub.mu.Lock()
 	enabled := hub.fileScope != nil
 	hub.mu.Unlock()
@@ -577,6 +580,15 @@ func (hub *AIHub) dispatch(ctx context.Context, name string, raw []byte) gate.Re
 		return gate.Result{Text: errAppLocked.Error(), IsError: true, Denied: true}
 	}
 	defer cancel()
+	if privateHostTool(name, raw) {
+		hub.mu.Lock()
+		clients, mode := hub.clients, hub.mode
+		hub.mu.Unlock()
+		if clients == nil || mode != gate.ModeAllowAll {
+			return gate.Result{Text: errAgentNotOffered.Error(), IsError: true, Denied: true}
+		}
+		return clients.runPrivateTerminal(ctx, name, raw)
+	}
 	if name == mcpHostUpdate || name == mcpTerminalOpen {
 		return hub.runDesktopHostTool(ctx, name, raw)
 	}

@@ -47,6 +47,7 @@ type parser struct {
 
 	osc         []byte
 	oscOverflow bool
+	itermFile   []byte // unfinished OSC 1337 multipart image
 	dcs         []byte
 	dcsOverflow bool
 	apc         []byte
@@ -207,6 +208,7 @@ func (t *Terminal) feed(b byte) {
 	switch b {
 	case 0x18, 0x1A: // CAN, SUB cancel any sequence
 		t.stringLead = 0
+		t.itermFile = nil
 		if t.utf8n > 0 {
 			t.utf8n = 0
 		}
@@ -365,6 +367,7 @@ func (t *Terminal) control(b byte) {
 		t.tabForward(1)
 		t.scr.lines[t.cy].recordTab(start, t.cx)
 	case 0x0A, 0x0B, 0x0C: // LF, VT, FF
+		t.emitOutputLine()
 		t.pend = false
 		t.index()
 		if t.modes.Newline {
@@ -571,6 +574,7 @@ var oscPrefixLimits = [...]struct {
 	limit  int
 }{
 	{"1337;File=", maxImageSequence},
+	{"1337;FilePart=", 1 << 20},
 	{"52;", maxClipboardSequence},
 }
 
@@ -597,6 +601,7 @@ func (t *Terminal) endOSC() {
 	data := t.osc
 	t.osc = t.osc[:0]
 	if t.oscOverflow {
+		t.itermFile = nil
 		return
 	}
 	n, i := 0, 0

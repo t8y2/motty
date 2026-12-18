@@ -85,6 +85,7 @@ func (t *Terminal) markInputStart(own bool) {
 	}
 	t.inputStart = start
 	t.inputStartSet = true
+	t.inputFirstWrite = -1
 }
 
 // InputEmpty reports whether the live cursor stands at the OSC 133 B input
@@ -92,6 +93,16 @@ func (t *Terminal) markInputStart(own bool) {
 // after it on that logical line. It inspects the live screen directly,
 // independent of the scrollback view offset.
 func (t *Terminal) InputEmpty() bool {
+	return t.inputEmpty(false)
+}
+
+// InputEmptyIgnoringRightPrompt checks the editable part of a fresh prompt.
+// Callers must already know no input has been sent since the prompt appeared.
+func (t *Terminal) InputEmptyIgnoringRightPrompt() bool {
+	return t.inputEmpty(true)
+}
+
+func (t *Terminal) inputEmpty(ignoreRightPrompt bool) bool {
 	if !t.promptActive || !t.inputStartSet || t.onAlt || t.pend {
 		return false
 	}
@@ -106,7 +117,15 @@ func (t *Terminal) InputEmpty() bool {
 	if l.wrapped {
 		return false
 	}
-	limit := min(len(l.cells), t.cols)
+	end := t.cols
+	// Zsh moves across unwritten cells to draw its right prompt, normally
+	// leaving the final column blank. Keep the original boundary even if
+	// edited text later touches that prompt or its first cell is erased.
+	if first := t.inputFirstWrite; ignoreRightPrompt && first > t.cx &&
+		inputFirstRowWidth(l, first) >= t.cols-1 {
+		end = first
+	}
+	limit := min(len(l.cells), end)
 	for x := t.cx; x < limit; x++ {
 		c := l.cells[x]
 		if c.Attr&WideTail != 0 {
@@ -117,7 +136,7 @@ func (t *Terminal) InputEmpty() bool {
 		}
 	}
 	for _, mark := range l.marks {
-		if int(mark.Col) >= t.cx && int(mark.Col) < t.cols {
+		if int(mark.Col) >= t.cx && int(mark.Col) < end {
 			return false
 		}
 	}
@@ -179,6 +198,14 @@ func (t *Terminal) noteInputText(endCol int, nonSpace bool) {
 	}
 	line := t.scrolled + uint64(t.cy) + 1
 	if line > t.inputStart.Line || (line == t.inputStart.Line && endCol > t.inputStart.Column) {
+		if line == t.inputStart.Line && t.inputFirstWrite < 0 {
+			t.inputFirstWrite = t.cx
+			// A separate run of leading spaces (e.g. before a color
+			// change) is input, not a cursor jump to the right prompt.
+			if start := t.inputStart.Column; t.cx > start && inputFirstRowWidth(t.scr.lines[t.cy], start) != start {
+				t.inputFirstWrite = start
+			}
+		}
 		t.inputSawText = true
 	}
 }

@@ -140,6 +140,16 @@ type settingsUI struct {
 	// controls are the page's controls, recorded while it is declared and
 	// painted once it is laid out.
 	controls []settingsControl
+	// sheet is the editor that covers the page, if any, and sheetWidth the
+	// width its column was laid out at.
+	sheet      settingsSheet
+	sheetWidth float32
+	// sheetOpener is the control that had the focus as the sheet opened, and
+	// sheetFocus the focus the next paint gives: Back on the way in, the
+	// opener on the way out.
+	sheetOpener, sheetFocus gfx.ID
+	// pictures are the picture rows the page declared, for the arrow keys.
+	pictures []settingsPictureGroup
 	actions  []components.ButtonAction
 	colors   []gfx.Color
 
@@ -221,10 +231,17 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group := func(category settingsCategory, anchor, label, description string) {
 		add(settingsEntry{category: category, label: label, description: description, anchor: anchor})
 	}
+	group(settingsGeneral, m.SettingsSecLanguage, m.SettingsSecLanguage, "")
+	group(settingsGeneral, m.SettingsSecStartExit, m.SettingsSecStartExit, "")
+	group(settingsGeneral, m.SettingsSecNotify, m.SettingsSecNotify, "")
+	group(settingsGeneral, m.SettingsSecWorkspace, m.SettingsSecWorkspace, "")
+	if !state.terminalOnly {
+		group(settingsGeneral, m.SettingsSecToolbars, m.SettingsSecToolbars, "")
+	}
 	row(settingsGeneral, m.SettingsLanguage, "")
 	rowSearch(settingsGeneral, m.SettingsInterface, "", "terminal only minimal focus warp interface mode")
-	row(settingsGeneral, m.SettingsTabHover, "")
 	row(settingsGeneral, m.SettingsOutputAlerts, m.SettingsOutputAlertsDescription)
+	row(settingsGeneral, m.SettingsToastPosition, "")
 	row(settingsGeneral, m.SettingsFileRenameOnClick, m.SettingsFileRenameOnClickDescription)
 
 	if state.options.StartAtLogin != nil {
@@ -264,6 +281,21 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		}
 	}
 	row(settingsGeneral, tools.DiagnosticsRow, tools.DiagnosticsDescription)
+	// The Theme section shares its name with its first row, which the row's
+	// entry finds.
+	group(settingsAppearance, m.SettingsSecShape, m.SettingsSecShape, "")
+	group(settingsAppearance, m.SettingsSecText, m.SettingsSecText, "")
+	if state.appearanceMode == appearanceCustom {
+		group(settingsAppearance, m.Themes.InterfaceColors, m.Themes.InterfaceColors, "")
+		row(settingsAppearance, m.Themes.InterfaceBackgroundOpacity, m.Themes.InterfaceOpacityDescription)
+	}
+	if state.appearanceMode == appearanceCustom || state.terminalTransparent() || state.options.WindowControls {
+		group(settingsAppearance, m.SettingsSecWindow, m.SettingsSecWindow, "")
+	}
+	if state.options.WindowControls {
+		rowSearch(settingsAppearance, m.SettingsWindowButtons, "", "window buttons traffic lights close minimize maximize titlebar")
+	}
+	group(settingsAppearance, settingsAppearanceTabsAnchor, m.SettingsSecTabs, "")
 	row(settingsAppearance, m.SettingsAppearance, "")
 	if state.terminalTransparent() {
 		rowSearch(settingsAppearance, m.SettingsTransparency, m.SettingsTransparencyDescription, "opacity transparency translucent")
@@ -278,11 +310,11 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	if state.interfaceFontRowVisible() {
 		row(settingsAppearance, m.SettingsInterfaceFont, "")
 	}
-	row(settingsAppearance, m.SettingsToastPosition, "")
 	if !state.terminalOnly {
 		row(settingsAppearance, m.SettingsToolbarPosition, m.SettingsToolbarPositionDescription)
 	}
 	row(settingsAppearance, m.SettingsTabOrientation, "")
+	row(settingsAppearance, m.SettingsTabHover, "")
 	if state.tabOrientation == tabsHorizontal {
 		row(settingsAppearance, m.SettingsHorizontalTabWidthMode, m.SettingsHorizontalTabWidthModeDescription)
 		row(settingsAppearance, m.SettingsHorizontalTabWidth, m.SettingsHorizontalTabWidthDescription)
@@ -295,6 +327,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		rowSearch(settingsShortcuts, m.ShortcutGlobalToggle, m.ShortcutGlobalToggleDescription, "global hotkey summon toggle show hide quake 全局 热键 呼出 隐藏 唤出")
 	}
 	row(settingsShortcuts, m.ShortcutsTerminalPriority, m.ShortcutsTerminalPriorityDescription)
+	if state.closeTabCtrlW() {
+		row(settingsShortcuts, m.ShortcutsCtrlWCloseTab, m.ShortcutsCtrlWCloseTabDescription)
+	}
 	if primaryModifier == gfx.ModifierMeta {
 		rowSearch(settingsShortcuts, m.ShortcutsDesktopCommandCtrl, m.ShortcutsDesktopCommandCtrlDesc, "remote desktop rdp command cmd ctrl windows copy paste save open new redo control 远程桌面 复制 粘贴 保存 打开 新建 重做")
 	}
@@ -317,6 +352,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.IntenseRow, tools.IntenseDescription)
 	group(settingsTerminal, m.SettingsSecCursor, m.SettingsSecCursor, "")
 	row(settingsTerminal, tools.CursorRow, tools.CursorDescription)
+	row(settingsTerminal, tools.CursorShapeRow, "")
 	row(settingsTerminal, tools.CursorProgramRow, tools.CursorProgramDescription)
 	group(settingsTerminal, m.SettingsSecLayout, m.SettingsSecLayout, "")
 	row(settingsTerminal, tools.PaddingRow, "")
@@ -360,6 +396,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsTerminal, m.SettingsSecConfirm, m.SettingsSecConfirm, "")
 	row(settingsTerminal, tools.CloseConfirmRow, "")
 	row(settingsTerminal, tools.CloseWindowConfirmRow, "")
+	row(settingsTerminal, tools.CopyCredentialConfirmRow, "")
 	group(settingsTerminal, m.SettingsSecLocal, m.SettingsSecLocal, "")
 	if localShellSettingVisible() {
 		row(settingsTerminal, m.SettingsLocalShell, m.SettingsLocalShellDescription)
@@ -390,9 +427,13 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.HighlightEnabled, tools.HighlightEnabledDescription)
 	row(settingsTerminal, tools.HighlightRules, "")
 	row(settingsTerminal, m2.Row, m2.RowDescription)
+	rowSearch(settingsTerminal, m.Triggers.Group, m.Triggers.Description, "trigger triggers iTerm2")
 	row(settingsTerminal, tools.PasswordHintRow, tools.PasswordHintDescription)
 	tab = settingsTabNone
 
+	for _, title := range []string{m.SettingsSecHostDefaults, m.SettingsSecReliability, m.SettingsSecLifecycle, m.SettingsSecProxy, m.SettingsSecSSH, m.SettingsSecX11} {
+		group(settingsConnection, title, title, "")
+	}
 	row(settingsConnection, m.SettingsConnectionTimeout, m.SettingsConnectionTimeoutDescription)
 	row(settingsConnection, m.SettingsDefaultSSHPort, m.SettingsDefaultSSHPortDescription)
 	// The setting is called "SSH liveness probe" now, but the wording users know
@@ -438,26 +479,45 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsConnection, m.SettingsNetworkProxy, m.SettingsNetworkProxyDescription)
 	row(settingsConnection, tools.ProxyRow, tools.ProxyDescriptionNone)
 	row(settingsConnection, m.SettingsDefaultSSHUsername, m.SettingsDefaultSSHUsernameDescription)
-	group(settingsConnection, state.messages.ProxyProfiles.Group, state.messages.ProxyProfiles.Group, state.messages.ProxyProfiles.RowDescription)
+	// The profiles and the tags are each a row of their own that opens their
+	// list; the list's buttons are found by the row.
+	rowSearch(settingsConnection, state.messages.ProxyProfiles.Group, state.messages.ProxyProfiles.RowDescription,
+		state.messages.SettingsManage+" "+state.messages.ProxyProfiles.Add)
 	if !browserPlatform() {
 		row(settingsConnection, state.messages.SSHSync.ToggleRow, state.messages.SSHSync.ToggleDescription)
 		row(settingsConnection, state.messages.SSHSync.FileRow, "")
 		row(settingsConnection, state.messages.SSHSync.NowRow, "")
 	}
-	group(settingsConnection, m.HostTags.Group, m.HostTags.Group, "")
+	// The section and its one row share the name; the row's entry finds both.
+	rowSearch(settingsConnection, m.HostTags.Group, "", state.messages.SettingsManage+" "+m.HostTags.Add)
+	rowSearch(settingsConnection, m.X11Server, m.X11ServerDescription, "X11 内置 外置 服务端 built-in external server")
+	rowSearch(settingsConnection, m.X11RemoteAccess, m.X11RemoteDescription, "X11 display TCP remote access WSL Docker VcXsrv X410 xauth 远程 显示 遠端")
+	if state.x11RemoteMode != x11RemoteOff {
+		row(settingsConnection, m.X11RemoteDisplay, "")
+	}
+	if len(state.x11AllowedHosts) > 0 {
+		row(settingsConnection, m.X11RemoteAllowedDevices, strings.Join(state.x11AllowedHosts, ", "))
+	}
+	group(settingsConnection, m.SettingsSSHNewHostDefaults, m.SettingsSSHNewHostDefaults, m.SettingsSSHNewHostDefaultsDescription)
+	row(settingsConnection, tools.X11Forward, "")
+	row(settingsConnection, tools.AgentForward, "")
+	row(settingsConnection, tools.ShareTabs, "")
+	row(settingsConnection, m.History.HostNoRecord, "")
+	row(settingsConnection, tools.AutoRecord, "")
+	row(settingsConnection, tools.IdleKeepAliveField, "")
 
-	group(settingsFiles, tools.FilesPanelGroup, tools.FilesPanelGroup, "")
+	for _, title := range []string{m.SettingsSecSFTPPanel, m.SettingsSecDualPane, m.SettingsSecFileList, m.SettingsSecEditor, m.SettingsSecTransfer, m.SettingsSecDownload} {
+		group(settingsFiles, title, title, "")
+	}
 	row(settingsFiles, tools.FilesPanelAutoOpen, "")
 	row(settingsFiles, tools.FilesTransferAutoOpen, "")
 	row(settingsFiles, tools.FilesClearCompleted, tools.FilesClearCompletedDescription)
 	row(settingsFiles, tools.FilesFollow, tools.FilesFollowDescription)
 	row(settingsFiles, tools.FilesTerminalFollow, tools.FilesTerminalFollowDescription)
 	row(settingsFiles, tools.FilesFollowSetup, tools.FilesFollowSetupDescription)
-	group(settingsFiles, tools.FilesWindowGroup, tools.FilesWindowGroup, "")
 	row(settingsFiles, tools.FilesPinnedTab, tools.FilesPinnedTabDescription)
 	row(settingsFiles, tools.FilesDefaultSort, tools.FilesDefaultSortDescription)
 	row(settingsFiles, tools.FilesDirectoryTree, "")
-	group(settingsFiles, tools.FilesCommonGroup, tools.FilesCommonGroup, "")
 	row(settingsFiles, tools.FilesPathStyle, tools.FilesPathDescription)
 	row(settingsFiles, tools.FilesColumns, tools.FilesColumnsDescription)
 	row(settingsFiles, tools.FilesPreviewLimit, tools.FilesPreviewLimitDescription)
@@ -503,9 +563,11 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	// The two ways a client connects are the choice's options, and what they
 	// were called as sections still finds it.
 	rowSearch(settingsMCP, ai.MCPSecConnectVia, ai.MCPHTTPDescription+" "+ai.AgentsDescription, ai.MCPHTTPTitle+" "+ai.AgentsTitle+" stdio http mcp-serve")
+	rowSearch(settingsMCP, ai.AgentCommandPath, ai.AgentCommandPathDesc, "命令路径 command path mcp-serve")
 	group(settingsMCP, ai.MCPSecPermissions, ai.MCPSecPermissions, "")
 	row(settingsMCP, ai.MCPMode, ai.MCPModeDesc)
 	row(settingsMCP, ai.AgentMode, ai.AgentModeDesc)
+	rowSearch(settingsMCP, ai.MCPHostTerminals, ai.MCPHostTerminalsDesc, "terminal_sudo_exec terminal_shell_open terminal_shell_send")
 	group(settingsMCP, ai.MCPSecScope, ai.MCPSecScope, "")
 	row(settingsMCP, ai.AgentHosts, ai.AgentHostsNoneDesc)
 	group(settingsMCP, ai.MCPSecService, ai.MCPSecService, "")
@@ -585,6 +647,10 @@ func (state *State) previewSettingsResult(index int) {
 	// the setting after the layout, and starting from the current offset avoids
 	// showing the top of the category first.
 	previous := state.settingsScroll
+	// A result is a row of the page, which a sheet would cover, and the
+	// page's own filter would hide the row the result names.
+	state.closeSettingsSheet()
+	state.clearShortcutFilter()
 	if state.settingsCategory != entry.category || state.settingsSubTab() != entry.tab {
 		state.selectSettingsCategory(entry.category)
 		state.previewSettingsTab(entry.tab)
@@ -611,6 +677,8 @@ func (state *State) openSettingsResult() {
 	}
 	entry := view.results[index]
 	state.clearSettingsSearch()
+	state.closeSettingsSheet()
+	state.clearShortcutFilter()
 	state.selectSettingsCategory(entry.category)
 	state.selectSettingsTab(entry.tab)
 	// A setting with a demo opens with it playing: what the search found is
@@ -691,9 +759,15 @@ func (state *State) clickSettingsCategory(id gfx.ID) bool {
 		state.previewSettingsResult(item(id))
 		return true
 	case id.Scope() == hitSettingsCategoryList:
-		// Choosing a category leaves the search.
+		// Choosing a category leaves the search. The category a sheet covers
+		// shows its page again, where it was.
+		category := settingsCategory(uint32(item(id)))
+		if category == state.settingsCategory && state.settingsSheetShown() {
+			state.closeSettingsSheet()
+			return true
+		}
 		state.clearSettingsSearch()
-		state.selectSettingsCategory(settingsCategory(uint32(item(id))))
+		state.selectSettingsCategory(category)
 		state.settingsScroll = 0
 		state.settings.pageMotion = gfx.Motion{}
 		return true

@@ -322,6 +322,12 @@ var _ gate.Backend = (*agentBackend)(nil)
 var _ gate.PermissionsRefresher = (*agentBackend)(nil)
 
 func newAgentBackend(catalog hostCatalog, options AgentOptions) *agentBackend {
+	// The default HTTP and stdio clients follow their own full-access setting.
+	// A named token or an explicit --host selection still needs an opt-in.
+	if len(options.HostSelectors) == 0 && (options.httpClient == "" || options.httpClient == desktopHTTPClient) {
+		options.AllowShell = true
+		options.AllowSudo = !options.SudoNoPassword
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	roots, rootError := validateTransferRoots(options.TransferRoots)
 	backend := &agentBackend{

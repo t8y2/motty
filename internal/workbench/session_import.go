@@ -19,12 +19,12 @@ import (
 )
 
 // Importing the saved sessions of PuTTY, Xshell, MobaXterm, WindTerm, Electerm,
-// Netcatty, SecureCRT, FinalShell, Xterminal, XPipe and Tabby. The files are read by
-// internal/sessionimport; this file picks them, turns their sessions into hosts
-// and shows what came of it in the same result dialog as an OpenSSH config.
-// SecureCRT keeps its sessions as a tree of .ini files, and FinalShell,
-// Xterminal and XPipe keep their data in a folder, so they ask for a folder
-// instead of files.
+// Netcatty, SecureCRT, FinalShell, Xterminal, XPipe, Tabby and UniTerm. The
+// files are read by internal/sessionimport; this file picks them, turns their
+// sessions into hosts and shows what came of it in the same result dialog as
+// an OpenSSH config. SecureCRT keeps its sessions as a tree of .ini files, and
+// FinalShell, Xterminal and XPipe keep their data in a folder, so they ask for
+// a folder instead of files.
 
 // sessionImportHits is the place of the controls this file paints.
 var sessionImportHits = tree.Feature("session-import")
@@ -52,6 +52,7 @@ var (
 	hitImportTabby           = tree.ID(sessionImportHits, "import-tabby")
 	hitImportWinSCP          = tree.ID(sessionImportHits, "import-winscp")
 	hitImportRDM             = tree.ID(sessionImportHits, "import-rdm")
+	hitImportUniTerm         = tree.ID(sessionImportHits, "import-uni-term")
 	hitImportGuide           = tree.ID(sessionImportHits, "import-guide")
 	hitImportPreviewCancel   = tree.ID(sessionImportHits, "import-preview-cancel")
 	hitImportPreviewClose    = tree.ID(sessionImportHits, "import-preview-close")
@@ -108,6 +109,8 @@ func importClientName(client sessionimport.Client) string {
 		return "WinSCP"
 	case sessionimport.RDM:
 		return "Remote Desktop Manager"
+	case sessionimport.UniTerm:
+		return "UniTerm"
 	}
 	return "MobaXterm"
 }
@@ -142,6 +145,8 @@ func (state *State) clickImportSessions(id gfx.ID) {
 		state.importSessions(sessionimport.WinSCP)
 	case hitImportRDM:
 		state.importSessions(sessionimport.RDM)
+	case hitImportUniTerm:
+		state.importUniterm()
 	case hitImportGuide:
 		state.openExternal(state.messages.Tools.ImportGuideURL)
 	case hitImportSessionsCancel, hitImportSessionsClose, hitImportSessionsDismiss:
@@ -263,16 +268,16 @@ func (state *State) prepareSessionImport(client sessionimport.Client, result ses
 		plan.warnings = append(plan.warnings, m.ImportWarningLoopback)
 	}
 	plan.warnings = append(plan.warnings, result.Warnings...)
+	passwords, conflicts := state.sessionImportPasswords(result, plan)
 	if result.PlainSecrets > 0 {
 		plan.warnings = append(plan.warnings, fmt.Sprintf(m.ImportWarningCleartextFmt, result.PlainSecrets))
-	} else if client != sessionimport.Tabby {
+	} else if client != sessionimport.Tabby && len(passwords) == 0 {
 		plan.warnings = append(plan.warnings, m.ImportWarningPasswords)
 	}
-	summary := fmt.Sprintf(m.ImportSummaryFmt, len(plan.hosts), importClientName(client), plan.duplicateHosts)
-	passwords, conflicts := state.sessionImportPasswords(result, plan)
 	if conflicts > 0 {
 		plan.warnings = append(plan.warnings, fmt.Sprintf(m.ImportPasswordConflictFmt, conflicts))
 	}
+	summary := fmt.Sprintf(m.ImportSummaryFmt, len(plan.hosts), importClientName(client), plan.duplicateHosts)
 	connectionsOnly := client == sessionimport.WinSCP
 	if connectionsOnly || tabbyVault || len(passwords) > 0 || client == sessionimport.Tabby && tabbyImportHasKeys(result.Entries) {
 		state.sessionImport = sessionImportPreview{
@@ -401,6 +406,7 @@ func (state *State) declareImportSessions() {
 		{hitImportTabby, "Tabby"},
 		{hitImportWinSCP, "WinSCP"},
 		{hitImportRDM, "Remote Desktop Manager"},
+		{hitImportUniTerm, "UniTerm"},
 	}
 	const columns = 2
 	gap := theme.Metrics.GapItem
@@ -756,6 +762,8 @@ func (state *State) sessionImportPlan(result sessionimport.Result) hostImportPla
 				host.Auth = authPrivateKey
 			case "agent":
 				host.Auth = authAgent
+			case "kerberos":
+				host.Auth = authKerberos
 			}
 			if len(settings.IdentityFiles) > 0 {
 				host.SSHOptions = &sshconfig.ConnectionOptions{IdentityFiles: slices.Clone(settings.IdentityFiles)}

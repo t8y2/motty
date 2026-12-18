@@ -11,6 +11,7 @@ import (
 	"motty/internal/ai/gate"
 	"motty/internal/ai/tools"
 	"motty/internal/sftpclient"
+	"motty/internal/shellkind"
 	"motty/internal/sshconn"
 )
 
@@ -144,10 +145,12 @@ func (b *aiBackend) Exec(ctx context.Context, args tools.TerminalExecArgs) (gate
 	return result, nil
 }
 
-// Send writes raw input to the session's terminal. It checks what a terminal
-// must be to take keys at all — a live shell that is not owned by another
-// assistant action, a file transfer or a shell setup — and nothing about a
-// prompt, which is the whole point of the tool.
+// Send writes raw input to a device console. It checks what a terminal must be
+// to take keys at all — a live console that is not owned by another assistant
+// action, a file transfer or a shell setup — and nothing about a prompt, which
+// is the whole point of the tool. A shell takes commands through terminal_exec,
+// which waits for a clean prompt, so raw keys cannot land inside a command
+// still stopping after a timeout or interrupt.
 func (b *aiBackend) Send(ctx context.Context, args tools.TerminalSendArgs) (int, error) {
 	return aiCall(b.state, ctx, func() (int, error) {
 		session, err := b.session(args.Session)
@@ -160,6 +163,9 @@ func (b *aiBackend) Send(ctx context.Context, args tools.TerminalSendArgs) (int,
 		t := session.term
 		if t == nil || t.shell == nil || !t.live {
 			return 0, errNoShell
+		}
+		if t.shellKind() != shellkind.Console {
+			return 0, errTerminalSendShell
 		}
 		if t.exec != nil {
 			return 0, errExecBusy

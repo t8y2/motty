@@ -159,9 +159,11 @@ type Environ struct {
 	GOOS       string
 	ReadFile   func(string) ([]byte, error)
 	// ExplicitDisplay says Display came from the process environment rather
-	// than from the platform's default guess. An explicit DISPLAY wins over
-	// the built-in display.
+	// than from the platform's default guess. In ServerAuto an explicit
+	// DISPLAY wins over the built-in display.
 	ExplicitDisplay bool
+	// Server chooses which local X server to forward to; zero is ServerAuto.
+	Server ServerMode
 }
 
 // Local describes the display forwarded to and the real authorization for it.
@@ -229,4 +231,71 @@ func CurrentEnviron() Environ {
 func fileExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
+}
+
+// MarshalXauthority encodes entries in the Xauthority file format.
+func MarshalXauthority(entries []Entry) []byte {
+	var out []byte
+	for _, entry := range entries {
+		out = binary.BigEndian.AppendUint16(out, entry.Family)
+		for _, field := range [][]byte{entry.Address, []byte(entry.Number), []byte(entry.Name), entry.Data} {
+			out = binary.BigEndian.AppendUint16(out, uint16(len(field)))
+			out = append(out, field...)
+		}
+	}
+	return out
+}
+
+// CookieEntries returns the entries a local X client looks up for display on
+// this computer: one for each address family a DISPLAY can name it by. A
+// hostname of "" leaves out the FamilyLocal entry.
+func CookieEntries(display int, cookie [16]byte, hostname string) []Entry {
+	number := strconv.Itoa(display)
+	data := append([]byte(nil), cookie[:]...)
+	var entries []Entry
+	if hostname != "" {
+		entries = append(entries, Entry{Family: FamilyLocal, Address: []byte(hostname), Number: number, Name: cookieProtocol, Data: data})
+	}
+	entries = append(entries,
+		Entry{Family: FamilyInternet, Address: []byte{127, 0, 0, 1}, Number: number, Name: cookieProtocol, Data: data},
+		Entry{Family: FamilyInternet6, Address: append(make([]byte, 15), 1), Number: number, Name: cookieProtocol, Data: data},
+		Entry{Family: FamilyWild, Number: number, Name: cookieProtocol, Data: data},
+	)
+	return entries
+}
+
+// WriteXauthority writes entries to path as a file only the user can read. The
+// file holds a cookie, so it is written whole and renamed into place rather
+// than left half-written.
+func WriteXauthority(path string, entries []Entry) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".xauthority-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	discard := func() {
+		tmp.Close()
+		os.Remove(name)
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		discard()
+		return err
+	}
+	if _, err := tmp.Write(MarshalXauthority(entries)); err != nil {
+		discard()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(name)
+		return err
+	}
+	if err := os.Rename(name, path); err != nil {
+		os.Remove(name)
+		return err
+	}
+	return nil
 }

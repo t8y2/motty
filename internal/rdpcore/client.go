@@ -34,6 +34,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"math/big"
@@ -42,6 +43,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode/utf16"
 
@@ -932,6 +934,14 @@ func standardSecurityKeyDER(key sec.RSAPublicKey) ([]byte, error) {
 	return x509.MarshalPKIXPublicKey(public)
 }
 
+// peerClosed reports whether err is the peer closing or resetting the
+// connection itself, as opposed to a timeout, a local close, or bad data.
+func peerClosed(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED) ||
+		errors.Is(err, syscall.EPIPE)
+}
+
 // negotiateX224 performs a single X.224 connection negotiation attempt with
 // the given requested protocols bitmask.
 func (c *Client) negotiateX224(requestedProtos uint32) error {
@@ -964,11 +974,22 @@ func (c *Client) negotiateX224(requestedProtos uint32) error {
 
 	crBytes := cr.Encode()
 	if err := c.tpktConn.Write(crBytes); err != nil {
+		if peerClosed(err) {
+			return fmt.Errorf("%w: failed to send X.224 CR: %w", ErrNegotiationFailed, err)
+		}
 		return fmt.Errorf("failed to send X.224 CR: %w", err)
 	}
 
 	resp, err := c.tpktConn.Read()
 	if err != nil {
+		if peerClosed(err) {
+			// Some old servers reset the connection when the request offers a
+			// protocol they cannot speak (NLA on a TLS-only server, for one)
+			// instead of answering with a negotiation failure. Reporting it as
+			// a negotiation failure lets the caller retry with the next
+			// protocol set, which is how it learns what the server accepts.
+			return fmt.Errorf("%w: failed to read X.224 CC: %w", ErrNegotiationFailed, err)
+		}
 		return fmt.Errorf("failed to read X.224 CC: %w", err)
 	}
 
@@ -2021,6 +2042,15 @@ func (c *Client) sendClientInfo() error {
 	}
 
 	domain, username, password := c.credentials()
+	// The computer's time zone, which a server that redirects it
+	// shows the session's clock by (upstream said UTC).
+	zone := time.Local
+	if c.opts.TimeZone != nil {
+		if loc := c.opts.TimeZone(); loc != nil {
+			zone = loc
+		}
+	}
+	timeZone := sec.EncodeTimeZone(zone, time.Now())
 	info := &sec.ClientInfo{
 		Domain:              domain,
 		Username:            username,
@@ -2030,6 +2060,7 @@ func (c *Client) sendClientInfo() error {
 		RemoteAudio:         false,
 		NoAudioPlayback:     c.opts.Sound == nil,
 		AutoReconnectCookie: c.arcCookie,
+		TimeZone:            timeZone[:],
 	}
 	infoData := sec.EncodeClientInfo(info)
 

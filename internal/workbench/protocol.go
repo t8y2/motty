@@ -331,9 +331,23 @@ type savedTransport struct {
 	// this computer's display, "100" for 100%, omitted for the default of the
 	// platform that opens it.
 	DesktopScale string `json:"desktop_scale,omitempty"`
+	// DesktopScreen and DesktopRegion are the part of a VNC host's remote
+	// desktop the tab shows when it is not all of it: a screen the server named,
+	// or a rectangle the user drew.
+	DesktopScreen uint32              `json:"desktop_screen,omitempty"`
+	DesktopRegion *savedDesktopRegion `json:"desktop_region,omitempty"`
 	// TLS is a SPICE host's: connect to the server's TLS port and encrypt the
 	// session from the first byte.
 	TLS bool `json:"tls,omitempty"`
+}
+
+// savedDesktopRegion is the rectangle of a remote desktop a VNC host's tab
+// shows, in remote pixels.
+type savedDesktopRegion struct {
+	X      int `json:"x"`
+	Y      int `json:"y"`
+	Width  int `json:"width"`
+	Height int `json:"height"`
 }
 
 func (host Host) transport() savedTransport {
@@ -365,6 +379,10 @@ func (host Host) transport() savedTransport {
 	case protocolVNC:
 		transport.Protocol, transport.ViaSSH, transport.Clipboard, transport.Chromeless = "vnc", host.ViaSSH, host.Clipboard, host.Chromeless
 		transport.ColorDepth, transport.DesktopEncoding = host.ColorDepth, host.PreferredEncoding
+		transport.DesktopScreen = host.DesktopScreen
+		if region := host.DesktopRegion; !region.Empty() {
+			transport.DesktopRegion = &savedDesktopRegion{X: region.X, Y: region.Y, Width: region.Width, Height: region.Height}
+		}
 		return transport
 	case protocolSPICE:
 		transport.Protocol, transport.ViaSSH, transport.Clipboard, transport.Chromeless, transport.TLS = "spice", host.ViaSSH, host.Clipboard, host.Chromeless, host.SpiceTLS
@@ -534,6 +552,10 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.ColorDepth, host.PreferredEncoding = vncColorDepth(transport.ColorDepth), transport.DesktopEncoding
 		if !host.PreferredEncoding.Valid() {
 			host.PreferredEncoding = desktop.EncodingAuto
+		}
+		host.DesktopScreen = transport.DesktopScreen
+		if region := transport.DesktopRegion; region != nil && host.DesktopScreen == 0 && region.Width > 0 && region.Height > 0 {
+			host.DesktopRegion = desktop.Rect{X: region.X, Y: region.Y, Width: region.Width, Height: region.Height}
 		}
 	case "spice":
 		host.Protocol, host.ViaSSH, host.Clipboard, host.Chromeless = protocolSPICE, transport.ViaSSH, transport.Clipboard, transport.Chromeless

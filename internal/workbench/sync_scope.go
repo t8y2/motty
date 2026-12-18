@@ -70,7 +70,7 @@ func recordSyncCategory(kind string) (syncCategory, bool) {
 		return syncCategorySettings, true
 	case kindAIProvider, kindAICLIProvider:
 		return syncCategoryAI, true
-	case "bookmark", "highlight", "autofill":
+	case "bookmark", "highlight", "autofill", "trigger":
 		return syncCategoryRules, true
 	}
 	return "", false
@@ -94,7 +94,7 @@ func secretSyncCategory(name string) (syncCategory, bool) {
 		return syncCategoryKeys, true
 	case strings.HasPrefix(name, "aikey:"):
 		return syncCategoryAI, true
-	case strings.HasPrefix(name, "autofill:"):
+	case strings.HasPrefix(name, "autofill:"), strings.HasPrefix(name, "trigger:"):
 		return syncCategoryRules, true
 	}
 	return "", false

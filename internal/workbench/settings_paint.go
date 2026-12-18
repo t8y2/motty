@@ -205,6 +205,8 @@ func (state *State) declareSettingsWorkspace() {
 	title := state.settingsCategoryName(state.settingsCategory)
 
 	view.controls, view.actions, view.colors = view.controls[:0], view.actions[:0], view.colors[:0]
+	state.takeSettingsSheetFocus()
+	view.pictures = view.pictures[:0]
 	margin := settingsPageMargin(areaWidth)
 	page := settingsPage{state: state, width: min(settingsColumnMax, max(areaWidth-2*margin, 0)), rowHeight: settingsRowHeight}
 	// The wheel in settings.go owns the targets; each area starts at the value
@@ -219,6 +221,10 @@ func (state *State) declareSettingsWorkspace() {
 			// fixed title row is the viewport's as much as the scrolling room is.
 			ui.Column().Grow(1).Basis(0).FillHeight().
 				HitWith(hitSettingsViewport, title, gfx.HitOptions{Role: gfx.RoleGroup, SkipTab: true}).Children(func() {
+				if state.settingsSheetShown() {
+					state.declareSettingsSheet(margin)
+					return
+				}
 				// The title and the page-wide actions stay put while the groups
 				// scroll beneath them, so a quick wheel to either end does not
 				// carry them away and back.
@@ -261,6 +267,22 @@ func (state *State) declareSettingsWorkspace() {
 func (state *State) paintSettingsDetails(canvas *gfx.Canvas) {
 	view := &state.settings
 	page := &view.declared
+	if state.settingsSheetShown() {
+		// A sheet covers the page, which was not declared: it keeps the scroll
+		// it had, for Back. The category list beside it is laid out as ever.
+		view.navContent, view.navView = page.navList.Content(), page.navList.Rect().Height
+		view.navRect = page.navList.Rect()
+		state.followSettingsNavFocus(canvas)
+		if focused := canvas.Focused(); focused != view.pageFocus {
+			view.pageFocus = focused
+			if area, target, ok := state.settingsControlPlace(canvas, page, focused); ok && area == areaNav {
+				settingsRevealIn(page.navList, target, &view.navScroll)
+			}
+		}
+		state.adoptSettingsBarDrag(canvas, page.navList, &view.navScroll, &view.navMotion)
+		state.paintSettingsControls(canvas)
+		return
+	}
 	state.settingsContent = page.scroll.Content()
 	state.followSettingsFocus(canvas, page)
 	// The scroll's own height, once laid out, is the room the page shows.
@@ -565,7 +587,7 @@ func (state *State) paintSettingsCategory(page *settingsPage) {
 func (state *State) paintGeneralSettings(page *settingsPage) {
 	messages := state.messages
 	page.groups(func() {
-		page.group("", func() {
+		page.group(messages.SettingsSecLanguage, func() {
 			settingsChoiceRow(page, messages.SettingsLanguage, "", &state.language, settingsLanguageChoices[:], state.settingsLanguageLabel,
 				func() { state.languageChosen = true; state.applyLanguage(); state.save() },
 				func() {
@@ -579,64 +601,70 @@ func (state *State) paintGeneralSettings(page *settingsPage) {
 			terminalOnly := state.terminalOnly
 			settingsChoiceRow(page, messages.SettingsInterface, "", &terminalOnly, settingsInterfaceChoices[:], state.settingsInterfaceLabel,
 				func() { state.chooseTerminalOnly(terminalOnly) }, nil)
-			settingsSelectRow(page, messages.SettingsTabHover, "", &state.tabHoverDelayMS, settingsTabHoverDelayChoices[:], state.settingsTabHoverDelayLabel, nil,
-				func() {
-					state.tabHover = windowTabHover{}
-					state.save()
-				})
-			page.demoToggleRow(settingsDemoOutputAlerts, messages.SettingsOutputAlerts, messages.SettingsOutputAlertsDescription, state.backgroundOutputAlerts, hitSettingsOutputAlerts)
-			page.toggleRow(messages.SettingsFileRenameOnClick, messages.SettingsFileRenameOnClickDescription, state.sftpRenameOnClick, hitSettingsSFTPRenameOnClick)
+		})
+		page.group(messages.SettingsSecStartExit, func() {
 			if state.options.StartAtLogin != nil {
 				state.paintLoginSetting(page)
-			}
-			if state.options.D3D11Renderer {
-				page.toggleRow(messages.SettingsD3D11Memory, messages.SettingsD3D11MemoryDescription, state.d3d11LowMemoryUploads, hitD3D11LowMemoryUploads)
 			}
 			if state.options.SetTrayIcon != nil {
 				state.paintTrayIconSetting(page)
 			}
-			state.paintJMSHandlerSetting(page)
 			if state.closeActionVisible() {
 				settingsChoiceRow(page, messages.Tools.GeneralClose, "", &state.closeAction, settingsCloseChoices[:], state.settingsCloseLabel,
 					func() { state.save() }, nil)
 			}
 			settingsChoiceRow(page, messages.Tools.GeneralKeepWindows, messages.Tools.GeneralKeepWindowsDescription, &state.keepWindows, settingsKeepWindowsChoices[:], state.settingsKeepWindowsLabel,
 				func() { state.save() }, nil)
-			state.paintWorkspacePanesSetting(page)
 			if state.options.NewWindow != nil {
 				settingsChoiceRow(page, messages.Tools.GeneralRelaunch, "", &state.relaunchAction, settingsRelaunchChoices[:], state.settingsRelaunchLabel,
 					func() { state.save() }, nil)
 			}
-			// The toolbars and the sidebar are not in the terminal-only window,
-			// so their layouts wait, untouched, for the full one.
-			if !state.terminalOnly {
+			state.paintJMSHandlerSetting(page)
+		})
+		page.group(messages.SettingsSecNotify, func() {
+			page.demoToggleRow(settingsDemoOutputAlerts, messages.SettingsOutputAlerts, messages.SettingsOutputAlertsDescription, state.backgroundOutputAlerts, hitSettingsOutputAlerts)
+			settingsSelectRow(page, messages.SettingsToastPosition, "", &state.toastPlacement, settingsToastPlacementChoices[:], state.settingsToastPlacementLabel,
+				nil, func() { state.save() })
+		})
+		page.group(messages.SettingsSecWorkspace, func() {
+			state.paintWorkspacePanesSetting(page)
+			page.toggleRow(messages.SettingsFileRenameOnClick, messages.SettingsFileRenameOnClickDescription, state.sftpRenameOnClick, hitSettingsSFTPRenameOnClick)
+			if state.options.D3D11Renderer {
+				page.toggleRow(messages.SettingsD3D11Memory, messages.SettingsD3D11MemoryDescription, state.d3d11LowMemoryUploads, hitD3D11LowMemoryUploads)
+			}
+		})
+		// The toolbars and the sidebar are not in the terminal-only window,
+		// so their layouts wait, untouched, for the full one.
+		if !state.terminalOnly {
+			page.group(messages.SettingsSecToolbars, func() {
 				state.paintToolbarSettingsRows(page)
 				state.paintSidebarSettingsRow(page)
 				state.paintModuleWindowsSettingsRow(page)
-			}
-		})
+			})
+		}
 		state.paintDiagnosticsSetting(page)
 	})
 }
 
+// settingsAppearanceTabsAnchor names Appearance's Tabs section for the search:
+// the custom look's colors have a row of the same name above it.
+const settingsAppearanceTabsAnchor = "\x00appearance-tabs"
+
 func (state *State) paintAppearanceSettings(page *settingsPage) {
 	messages := state.messages
 	page.groups(func() {
-		page.group("", func() {
+		page.group(messages.SettingsSecTheme, func() {
 			state.paintAppearanceMode(page)
 			page.toggleRow(messages.SettingsAppearanceFollowTerminal, "", state.appearanceFollowTerminal, hitSettingsAppearanceFollowTerminal)
 			page.toggleRow(messages.SettingsAnimationsOff, "", state.animationsOff, hitSettingsAnimationsOff)
-			state.paintApplicationOpacity(page)
 		})
 		state.paintApplicationThemeSettings(page)
-		page.group("", func() {
-			if state.terminalTransparent() {
-				state.paintTerminalTransparencySetting(page)
-				state.paintTerminalBlurSetting(page)
-			}
+		page.group(messages.SettingsSecShape, func() {
 			settingsChoiceRow(page, messages.SettingsCorners, "", &state.cornerStyle, settingsCornerChoices[:], state.settingsCornerLabel,
 				func() { state.applyMetrics(); state.save() }, nil)
 			state.paintIconColorSetting(page)
+		})
+		page.group(messages.SettingsSecText, func() {
 			page.actionRow(messages.SettingsTextSize, "", false,
 				components.ButtonAction{ID: hitSettingsTextSizeDown, Label: "−", Variant: components.ButtonDefault},
 				components.ButtonAction{ID: hitSettingsTextSizeReset, Label: state.interfaceTextSizeLabel(), Variant: components.ButtonGhost},
@@ -645,14 +673,31 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 				page.valueActionRow(messages.SettingsInterfaceFont, state.interfaceFontDescription(), state.interfaceFontInEffect(), !state.uiFont.supported,
 					components.ButtonAction{ID: hitInterfaceFontChoose, Label: state.messages.Tools.FontChoose, Variant: components.ButtonDefault})
 			}
-			settingsSelectRow(page, messages.SettingsToastPosition, "", &state.toastPlacement, settingsToastPlacementChoices[:], state.settingsToastPlacementLabel,
-				nil, func() { state.save() })
-			if !state.terminalOnly {
-				settingsChoiceRow(page, messages.SettingsToolbarPosition, messages.SettingsToolbarPositionDescription, &state.terminalToolbarPosition, settingsToolbarPositionChoices[:], state.settingsToolbarPositionLabel,
-					func() { state.applyTerminalToolbarPosition(); state.save() }, nil)
-			}
-			settingsChoiceRow(page, messages.SettingsTabOrientation, "", &state.tabOrientation, settingsTabOrientationChoices[:], state.settingsTabOrientationLabel,
-				func() { state.applyTabOrientation(); state.save() }, nil)
+		})
+		// The interface's opacity is the custom look's, the terminal's the
+		// transparent one's, and the window buttons are the platform's where
+		// Motty draws them: with none of them, the section has no row to show.
+		if state.appearanceMode == appearanceCustom || state.terminalTransparent() || state.options.WindowControls {
+			page.group(messages.SettingsSecWindow, func() {
+				if state.options.WindowControls {
+					settingsChoiceRow(page, messages.SettingsWindowButtons, "", &state.windowButtons, settingsWindowButtonChoices[:], state.settingsWindowButtonLabel,
+						func() { state.save() }, nil)
+				}
+				state.paintApplicationOpacity(page)
+				if state.terminalTransparent() {
+					state.paintTerminalTransparencySetting(page)
+					state.paintTerminalBlurSetting(page)
+				}
+			})
+		}
+		page.groupAt(settingsAppearanceTabsAnchor, messages.SettingsSecTabs, func() {
+			settingsPictureRow(page, hitSettingsPictureTabs, messages.SettingsTabOrientation, "", &state.tabOrientation, settingsTabOrientationChoices[:], state.settingsTabOrientationLabel,
+				settingsPictureCard, state.pictureTabOrientation, func() { state.applyTabOrientation(); state.save() })
+			settingsSelectRow(page, messages.SettingsTabHover, "", &state.tabHoverDelayMS, settingsTabHoverDelayChoices[:], state.settingsTabHoverDelayLabel, nil,
+				func() {
+					state.tabHover = windowTabHover{}
+					state.save()
+				})
 			if state.tabOrientation == tabsHorizontal {
 				settingsChoiceRow(page, messages.SettingsHorizontalTabWidthMode, messages.SettingsHorizontalTabWidthModeDescription, &state.horizontalTabWidthMode, settingsHorizontalTabWidthModeChoices[:], state.settingsHorizontalTabWidthModeLabel,
 					func() { state.applyHorizontalTabWidthMode(); state.save() }, nil)
@@ -664,40 +709,19 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 				page.toggleRow(messages.SettingsTabsAutoHide, messages.SettingsTabsAutoHideDescription, state.verticalTabs.autoHide, hitSettingsVerticalTabsAutoHide)
 				page.toggleRow(messages.SettingsTabsGrouping, messages.SettingsTabsGroupingDescription, state.verticalTabs.grouping, hitSettingsVerticalTabsGrouping)
 			}
+			if !state.terminalOnly {
+				settingsPictureRow(page, hitSettingsPictureToolbar, messages.SettingsToolbarPosition, messages.SettingsToolbarPositionDescription, &state.terminalToolbarPosition, settingsToolbarPositionChoices[:], state.settingsToolbarPositionLabel,
+					settingsPictureCard, state.pictureToolbarPosition, func() { state.applyTerminalToolbarPosition(); state.save() })
+			}
 		})
 	})
 }
 
 func (state *State) paintAppearanceMode(page *settingsPage) {
-	choices, label, name := settingsAppearanceChoices[:], state.messages.SettingsAppearance, state.settingsAppearanceLabel
 	mode := &state.applicationThemeUI.mode
 	*mode = state.appearanceMode
-	changed := func() { state.chooseAppearanceMode(*mode); state.save() }
-	labelWidth := page.canvas().TextWidthWeight(label, metrics.FontSizeM, gfx.WeightMedium)
-	if settingsChoiceWidth(page, choices, name)+labelWidth <= page.width-60 {
-		settingsChoiceRow(page, label, "", mode, choices, name, changed, nil)
-		return
-	}
-
-	page.separator()
-
-	row := ui.Column().PadSides(12, 18, 12, 18).Gap(6)
-	page.matchAnchor(label, row, 0)
-	row.Children(func() {
-		ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.text).LineHeight(21)
-		ui.RadioGroup().Gap(0).Children(func() {
-			for _, options := range [][]appearanceMode{choices[:3], choices[3:]} {
-				ui.Row().Gap(16).Children(func() {
-					for _, option := range options {
-						ui.Radio(mode, option, name(option))
-					}
-				})
-			}
-		})
-		if *mode != state.appearanceMode {
-			changed()
-		}
-	})
+	settingsPictureRow(page, hitSettingsPictureAppearance, state.messages.SettingsAppearance, "", mode, settingsAppearanceChoices[:], state.settingsAppearanceLabel,
+		settingsPictureCard, state.pictureAppearance, func() { state.chooseAppearanceMode(*mode); state.save() })
 }
 
 func (state *State) paintTerminalTransparencySetting(page *settingsPage) {
@@ -785,12 +809,12 @@ func (state *State) paintTerminalDisplayTab(page *settingsPage) {
 		page.actionRow(state.messages.Tools.FontFallbackRow, state.fallbackDescription(), false, state.fallbackActions()...)
 		page.demoToggleRow(settingsDemoLigatures, messages.SettingsTerminalLigatures, messages.SettingsTerminalLigaturesDescription, !state.terminalLigaturesOff, hitSettingsLigatures)
 		page.toggleRow(messages.SettingsTerminalCommandBlocks, messages.SettingsTerminalCommandBlocksDescription, state.terminalCommandBlocks, hitSettingsCommandBlocks)
-		settingsChoiceRow(page, state.messages.Tools.IntenseRow, state.messages.Tools.IntenseDescription, &state.terminalIntense, settingsIntenseChoices[:], state.settingsIntenseLabel,
-			func() { state.rebuildTerminalLook(); state.save() }, nil)
+		settingsPictureRow(page, hitSettingsPictureIntense, state.messages.Tools.IntenseRow, state.messages.Tools.IntenseDescription, &state.terminalIntense, settingsIntenseChoices[:], state.settingsIntenseLabel,
+			settingsPictureCard, state.pictureIntense, func() { state.rebuildTerminalLook(); state.save() })
 	})
 	page.group(messages.SettingsSecCursor, func() {
-		settingsChoiceRow(page, state.messages.Tools.CursorShapeRow, "", &state.terminalCursorStyle, settingsCursorStyleChoices[:], state.settingsCursorStyleLabel,
-			func() { state.applyTerminalCursorStyle(); state.save() }, nil)
+		settingsPictureRow(page, hitSettingsPictureCursor, state.messages.Tools.CursorShapeRow, "", &state.terminalCursorStyle, settingsCursorStyleChoices[:], state.settingsCursorStyleLabel,
+			settingsPictureCard, state.pictureCursorStyle, func() { state.applyTerminalCursorStyle(); state.save() })
 		settingsChoiceRow(page, state.messages.Tools.CursorThicknessRow, "", &state.terminalCursorThickness, settingsCursorThicknessChoices[:], state.settingsCursorThicknessLabel,
 			func() { state.save() }, nil)
 		page.toggleRow(state.messages.Tools.CursorRow, state.messages.Tools.CursorDescription, !state.terminalCursorSteady, hitSettingsCursorToggle)
@@ -799,8 +823,8 @@ func (state *State) paintTerminalDisplayTab(page *settingsPage) {
 	page.group(messages.SettingsSecLayout, func() {
 		settingsChoiceRow(page, state.messages.Tools.PaddingRow, "", &state.terminalPad, settingsPaddingChoices[:], state.settingsPaddingLabel,
 			func() { state.applyTerminalPadding(); state.save() }, nil)
-		settingsChoiceRow(page, state.messages.Tools.GutterRow, "", &state.terminalGutter, settingsGutterChoices[:], state.settingsGutterLabel,
-			func() { state.applyTerminalGutter(); state.save() }, nil)
+		settingsPictureRow(page, hitSettingsPictureGutter, state.messages.Tools.GutterRow, "", &state.terminalGutter, settingsGutterChoices[:], state.settingsGutterLabel,
+			settingsPictureCard, state.pictureGutter, func() { state.applyTerminalGutter(); state.save() })
 		state.paintScrollbackSetting(page)
 		settingsChoiceRow(page, messages.SettingsTerminalScrollbarSize, "", &state.terminalScrollbarSize, settingsScrollbarSizeChoices[:], state.settingsScrollbarSizeLabel,
 			func() { state.save() }, nil)
@@ -868,6 +892,7 @@ func (state *State) paintTerminalBehaviorTab(page *settingsPage) {
 	page.group(messages.SettingsSecConfirm, func() {
 		page.toggleRow(state.messages.Tools.CloseConfirmRow, "", !state.closeConfirmOff, hitSettingsCloseConfirmToggle)
 		page.toggleRow(state.messages.Tools.CloseWindowConfirmRow, "", !state.closeWindowConfirmOff, hitSettingsCloseWindowConfirmToggle)
+		page.toggleRow(state.messages.Tools.CopyCredentialConfirmRow, "", !state.copyCredentialConfirmOff, hitSettingsCopyCredentialConfirmToggle)
 	})
 	page.group(messages.SettingsSecLocal, func() {
 		state.paintLocalShellSetting(page)
@@ -899,6 +924,7 @@ func (state *State) paintTerminalAssistTab(page *settingsPage) {
 	})
 	state.paintHighlightSettings(page)
 	state.paintAutofillSettings(page)
+	state.paintTriggerSettings(page)
 }
 
 func (state *State) paintContainerShellSetting(page *settingsPage) {
@@ -941,40 +967,54 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 	}
 	messages := state.messages
 	page.groups(func() {
-		page.group("", func() {
-			settingsChoiceRow(page, messages.SettingsConnectionTimeout, messages.SettingsConnectionTimeoutDescription, &state.connectionTimeout, settingsTimeoutChoices[:], state.settingsTimeoutLabel,
-				func() { state.save() }, nil)
+		page.group(messages.SettingsSecHostDefaults, func() {
+			page.lineFor(hitSettingsSSHDefaultUsername, messages.SettingsDefaultSSHUsername, messages.SettingsDefaultSSHUsernameDescription, 160, func() {
+				ui.TextField(&state.sshUsernameField, messages.SettingsDefaultSSHUsername, "", ui.WithID(hitSettingsSSHDefaultUsername)).
+					FillWidth().Height(32)
+			})
 			page.lineWith(messages.SettingsDefaultSSHPort, messages.SettingsDefaultSSHPortDescription, 84, func() {
 				state.sshPortEdit.declare(hitSettingsSSHDefaultPort, messages.SettingsDefaultSSHPort, 84, state.defaultSSHPort, 0)
 			})
+		})
+		page.group(messages.SettingsSecReliability, func() {
+			settingsChoiceRow(page, messages.SettingsConnectionTimeout, messages.SettingsConnectionTimeoutDescription, &state.connectionTimeout, settingsTimeoutChoices[:], state.settingsTimeoutLabel,
+				func() { state.save() }, nil)
 			settingsChoiceRow(page, messages.SettingsConnectionKeepAlive, "", &state.connectionKeepAlive, settingsKeepAliveChoices[:], state.settingsKeepAliveLabel,
 				func() { state.save() }, nil)
 			page.demo = settingsDemoReconnect
 			settingsChoiceRow(page, messages.SettingsConnectionReconnect, messages.SettingsConnectionReconnectDescription, &state.connectionReconnect, settingsReconnectChoices[:], state.settingsReconnectLabel,
 				func() { state.applyReconnectPolicy(); state.save() }, nil)
+			page.demoToggleRow(settingsDemoShare, messages.SettingsShare, messages.SettingsShareDescription, state.shareConnections != shareConnectionsOff, hitSettingsShareToggle)
 			page.toggleRow(messages.SettingsSSHDebugLog, messages.SettingsSSHDebugLogDescription, state.sshDebugLogEnabled(), hitSettingsSSHDebugToggle)
+		})
+		page.group(messages.SettingsSecLifecycle, func() {
 			page.demo = settingsDemoCloseOnEnd
 			settingsChoiceRow(page, messages.SettingsCloseOnEnd, "", &state.closeOnEnd, settingsCloseOnEndChoices[:], state.settingsCloseOnEndLabel,
 				func() { state.save() }, nil)
-			page.demoToggleRow(settingsDemoShare, messages.SettingsShare, messages.SettingsShareDescription, state.shareConnections != shareConnectionsOff, hitSettingsShareToggle)
 			page.demo = settingsDemoRestore
 			settingsChoiceRow(page, messages.SettingsRestore, messages.SettingsRestoreDescription, &state.restoreConnect, settingsRestoreChoices[:], state.settingsRestoreLabel,
 				func() { state.save() }, nil)
-			page.toggleRow(messages.SettingsMonitorAutoOpen, "", state.monitorPanelAutoOpen, hitSettingsMonitorAutoOpen)
 			state.paintStartupSettings(page)
-			state.paintSSHAgentRow(page)
+			page.toggleRow(messages.SettingsMonitorAutoOpen, "", state.monitorPanelAutoOpen, hitSettingsMonitorAutoOpen)
+		})
+		page.group(messages.SettingsSecProxy, func() {
 			settingsChoiceRow(page, messages.SettingsNetworkProxy, messages.SettingsNetworkProxyDescription, &state.networkProxy, settingsNetworkProxyChoices[:], state.settingsNetworkProxyLabel,
 				func() { state.save() }, nil)
 			state.paintOutboundProxyRow(page)
-			state.paintSSHBrowserSetting(page)
-			page.lineFor(hitSettingsSSHDefaultUsername, messages.SettingsDefaultSSHUsername, messages.SettingsDefaultSSHUsernameDescription, 160, func() {
-				ui.TextField(&state.sshUsernameField, messages.SettingsDefaultSSHUsername, "", ui.WithID(hitSettingsSSHDefaultUsername)).
-					FillWidth().Height(32)
-			})
+			state.paintProxyProfileSettings(page)
 		})
-		state.paintProxyProfileSettings(page)
-		state.paintSSHSyncSettings(page)
-		state.paintHostTagSettings(page)
+		page.group(messages.SettingsSecSSH, func() {
+			state.paintSSHAgentRow(page)
+			state.paintSSHBrowserSetting(page)
+			state.paintSSHSyncSettings(page)
+		})
+		page.group(state.messages.HostTags.Group, func() {
+			state.paintHostTagSettings(page)
+		})
+		page.group(messages.SettingsSecX11, func() {
+			state.paintX11RemoteSettings(page)
+		})
+		state.paintSSHHostDefaultsSettings(page)
 	})
 }
 
@@ -987,6 +1027,13 @@ func (page *settingsPage) groups(children func()) {
 // rounded, bordered column; the box inside it takes back the border's room, so a
 // row spans the whole card and a hairline the card less its border.
 func (page *settingsPage) group(title string, rows func()) {
+	page.groupAt(title, title, rows)
+}
+
+// groupAt is group whose card a search result reaches by anchor, which need
+// not be its title: a group named as one of its own rows is, so the result
+// goes on to the row.
+func (page *settingsPage) groupAt(anchor, title string, rows func()) {
 	pal := page.state.pal
 	shift := float32(0)
 	if page.opened > 0 {
@@ -995,7 +1042,7 @@ func (page *settingsPage) group(title string, rows func()) {
 	page.opened++
 	page.rows = 0
 	wrapper := ui.Column()
-	page.matchAnchor(title, wrapper, shift)
+	page.matchAnchor(anchor, wrapper, shift)
 	wrapper.Children(func() {
 		if title != "" {
 			ui.Text(title).FontSize(metrics.FontSizeM).Bold().Color(pal.text).LineHeight(22).MarginSides(0, 4, 6, 4)

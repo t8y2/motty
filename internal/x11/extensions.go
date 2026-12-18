@@ -478,6 +478,11 @@ func (s *Server) renderRequest(c *client, seq uint16, r *requestReader) {
 		s.reply(c, seq, rep)
 	case 1: // QueryPictFormats
 		s.renderQueryPictFormats(c, seq)
+	case 2: // QueryPictIndexValues
+		// Every format this server offers is direct, not indexed. Xorg
+		// answers BadMatch for a format without index values.
+		format := r.u32()
+		s.sendErrorLocked(c, seq, errBadMatch, format, 0, 0)
 	case 4: // CreatePicture
 		pid := r.u32()
 		drawable := r.u32()
@@ -512,16 +517,17 @@ func (s *Server) renderRequest(c *client, seq uint16, r *requestReader) {
 			s.sendErrorLocked(c, seq, errBadIDChoice, pid, 0, 0)
 			return
 		}
+		// Rectangles are stored relative to the clip origin, which this
+		// request sets and CPClipXOrigin/CPClipYOrigin can move later. Like
+		// SetClipRectangles on a GC, an empty list clips everything out; a
+		// client clears the clip with CPClipMask=None.
 		pic.clipRects = pic.clipRects[:0]
 		for r.remaining() >= 8 {
-			rr := rect{int(r.i16()) + xOrigin, int(r.i16()) + yOrigin, int(r.u16()), int(r.u16())}
-			pic.clipRects = append(pic.clipRects, rr)
+			pic.clipRects = append(pic.clipRects, rect{int(r.i16()), int(r.i16()), int(r.u16()), int(r.u16())})
 		}
+		pic.clipX, pic.clipY = xOrigin, yOrigin
 		pic.clipMask = 0
-		// Xorg treats an empty rectangle list as clearing the client clip
-		// (the same as clip-mask None); Java's X11 pipeline relies on this
-		// before compositing into a window picture.
-		pic.useClipRects = len(pic.clipRects) > 0
+		pic.useClipRects = true
 	case 7: // FreePicture
 		pid := r.u32()
 		delete(s.pictures, pid)
@@ -608,6 +614,38 @@ func (s *Server) renderRequest(c *client, seq uint16, r *requestReader) {
 		if pic, ok := s.pictures[pid]; ok {
 			pic.filter = name
 		}
+	case 31: // CreateAnimCursor
+		cid := r.u32()
+		if cid == 0 || !c.owns(cid) {
+			s.sendErrorLocked(c, seq, errBadIDChoice, cid, 0, 0)
+			return
+		}
+		// The body is n (CURSOR, delay) pairs.
+		if r.remaining()%8 != 0 {
+			s.sendErrorLocked(c, seq, errBadLength, 0, 0, 0)
+			return
+		}
+		for r.remaining() >= 8 {
+			cur := r.u32()
+			r.u32() // delay
+			if _, ok := s.cursors[cur]; !ok {
+				s.sendErrorLocked(c, seq, errBadCursor, cur, 0, 0)
+				return
+			}
+		}
+		s.cursors[cid] = &cursor{id: cid, client: c}
+	case 32: // AddTraps
+		pid := r.u32()
+		r.i16() // x offset
+		r.i16() // y offset
+		if _, ok := s.pictures[pid]; !ok {
+			s.sendErrorLocked(c, seq, errBadIDChoice, pid, 0, 0)
+			return
+		}
+		// Traps add antialiased coverage on top of a picture's mask. This
+		// server draws glyphs and trapezoids without antialiasing, so
+		// there is no coverage mask to add them to; accepting the request
+		// keeps clients that composite through traps running.
 	case 33: // CreateSolidFill
 		pid := r.u32()
 		red, green, blue, alpha := r.u16(), r.u16(), r.u16(), r.u16()
@@ -967,7 +1005,7 @@ func (s *Server) pictureClipsLocked(pic *picture, surf *surface, win *window) []
 		clips = intersectRectLists(clips, win.shape.rects)
 	}
 	if pic.useClipRects {
-		clips = intersectRectLists(clips, pic.clipRects)
+		clips = intersectTranslatedRectLists(clips, pic.clipRects, pic.clipX, pic.clipY)
 	}
 	if pic.clipMask != 0 {
 		if mask, ok := s.pictures[pic.clipMask]; ok {

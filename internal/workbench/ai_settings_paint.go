@@ -856,9 +856,11 @@ func (state *State) bindAIInputFields() {
 	cfg.modelInput.Restrict(modelNameRune, 200)
 	cfg.stepsInput.Restrict(decimalDigit, 3)
 	cfg.mcpPortInput.Restrict(decimalDigit, 5)
+	cfg.agentCmdInput.Restrict(printableLine, 4096)
 	cfg.modelSearchField.Bind(&cfg.modelSearch)
 	cfg.modelField.Bind(&cfg.modelInput)
 	cfg.mcpPortField.Bind(&cfg.mcpPortInput)
+	cfg.agentCmdField.Bind(&cfg.agentCmdInput)
 	// Seed the count before binding, so the first paint shows the stored value
 	// instead of reporting the seed as an edit. An edit already open (a press
 	// before the first paint) keeps what it selected.
@@ -1054,6 +1056,9 @@ func (state *State) paintAIMCP(page *settingsPage) {
 			ui.Wrap(state.mcpViaDescription(*via)).FontSize(metrics.FontSizeS).LineHeight(18).Color(pal.muted)
 		})
 		if *via == mcpViaStdio {
+			page.mcpFrame(m.AgentCommandPath, m.AgentCommandPathDesc, pal.muted, func() {
+				state.declareAIAgentCommandField()
+			})
 			page.separator()
 			state.paintMCPConfigBlock(page, aiMCPConfigView{
 				title: m.MCPConfig, description: m.AgentConfigDesc,
@@ -1082,6 +1087,7 @@ func (state *State) paintAIMCP(page *settingsPage) {
 		if settings.agentMode == gate.ModeAllowAll {
 			page.mcpAccessWarning(m.AgentAllowAllWarning)
 		}
+		page.mcpHostTerminals(ready)
 	})
 
 	page.group(m.MCPSecScope, func() {

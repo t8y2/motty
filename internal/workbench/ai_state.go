@@ -153,6 +153,9 @@ type aiSettings struct {
 	mcpTransferRoot string
 	// agentMode is the independent access level of the stdio server.
 	agentMode gate.Mode
+	// agentCommand is the executable path written into the stdio client
+	// configuration; empty uses the running Motty.
+	agentCommand string
 	// defaultProvider is the preferred provider for new conversations.
 	defaultProvider string
 }
@@ -435,6 +438,7 @@ func (state *State) reloadAISettings() {
 		}
 	})
 	read(agentModeSetting, func(v string) { settings.agentMode = mcpModeFromSetting(v) })
+	read(agentCommandSetting, func(v string) { settings.agentCommand = strings.TrimSpace(v) })
 	var transferRoots []string
 	read(agentTransferRootsSetting, func(v string) { transferRoots = parseTransferRoots(v) })
 	// Export client choices live beside the settings in ai.db but not in

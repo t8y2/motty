@@ -22,13 +22,12 @@ var (
 	ErrWorkspaceTemplateName       = errors.New("workbench: workspace template needs a name")
 	ErrWorkspaceTemplateHosts      = errors.New("workbench: workspace template needs 1 to 12 hosts")
 	ErrWorkspaceTemplateHostID     = errors.New("workbench: workspace template host id is invalid")
-	ErrWorkspaceTemplateDupID      = errors.New("workbench: only SSH hosts may repeat in a workspace template")
+	ErrWorkspaceTemplateDupID      = errors.New("workbench: only local terminals and SSH hosts may repeat in a workspace template")
 	ErrWorkspaceTemplateLayout     = errors.New("workbench: workspace template layout is invalid")
 	ErrWorkspaceTemplateID         = errors.New("workbench: workspace template id is invalid")
 	ErrWorkspaceSaveEmptyPane      = errors.New("workbench: workspace has an empty pane")
 	ErrWorkspaceSaveMissingSession = errors.New("workbench: workspace pane has no session")
 	ErrWorkspaceSaveMissingHost    = errors.New("workbench: workspace pane has no stable host reference")
-	ErrWorkspaceSaveDuplicateHost  = errors.New("workbench: workspace panes repeat a host")
 )
 
 // WorkspaceCommand configures one SSH terminal within a workspace.
@@ -143,10 +142,6 @@ func (template *WorkspaceTemplate) validate() error {
 			if _, shell := workspaceLocalShellRef(hostID); !shell && (!validCatalogID(hostID) || hostID == "") {
 				return ErrWorkspaceTemplateHostID
 			}
-		}
-		if (hostID == workspaceLocalTerminalRef || strings.HasPrefix(hostID, workspaceLocalShellRefPrefix)) &&
-			slices.Contains(template.HostIDs[:index], hostID) {
-			return ErrWorkspaceTemplateDupID
 		}
 		template.HostIDs[index] = hostID
 	}

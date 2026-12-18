@@ -244,6 +244,50 @@ func TestUnmarshalMalformed(t *testing.T) {
 			t.Fatalf("Diff should be empty, got %d bytes", len(ti.Diff))
 		}
 	})
+
+	t.Run("TruncatedUnknown32BitField", func(t *testing.T) {
+		// Field 99, wire type 5 (32-bit), only 1 trailing byte.
+		data := []byte{0x9d, 0x06, 0x01}
+		var ti TransportInstruction
+		if err := ti.Unmarshal(data); err == nil {
+			t.Fatal("expected error for truncated 32-bit unknown field")
+		}
+	})
+
+	t.Run("TruncatedUnknown64BitField", func(t *testing.T) {
+		// Field 99, wire type 1 (64-bit), only 1 trailing byte.
+		data := []byte{0x99, 0x06, 0x01}
+		var ti TransportInstruction
+		if err := ti.Unmarshal(data); err == nil {
+			t.Fatal("expected error for truncated 64-bit unknown field")
+		}
+	})
+
+	t.Run("OversizedUnknownBytesField", func(t *testing.T) {
+		// Field 99, wire type 2 (bytes), length 100, only 1 trailing byte.
+		data := []byte{0x9a, 0x06, 0x64, 0x01}
+		var ti TransportInstruction
+		if err := ti.Unmarshal(data); err == nil {
+			t.Fatal("expected error for oversized unknown bytes field")
+		}
+	})
+
+	t.Run("HighBitLengthVarintOnKnownBytesField", func(t *testing.T) {
+		// Field 6 (Diff) with length = math.MaxUint64: int(length) is -1.
+		data := []byte{0x32, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01}
+		var ti TransportInstruction
+		if err := ti.Unmarshal(data); err == nil {
+			t.Fatal("expected error for high-bit length varint in TransportInstruction")
+		}
+		// Field 1 in HostMessage and UserMessage with length = math.MaxUint64.
+		msg := []byte{0x0a, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01}
+		if _, err := UnmarshalHostMessage(msg); err == nil {
+			t.Fatal("expected error for high-bit length varint in HostMessage")
+		}
+		if _, err := unmarshalUserMessage(msg); err == nil {
+			t.Fatal("expected error for high-bit length varint in UserMessage")
+		}
+	})
 }
 
 func TestTransportInstructionLatchCaps(t *testing.T) {

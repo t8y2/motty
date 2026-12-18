@@ -28,6 +28,18 @@ type vncFixture struct {
 	// ard makes the fixture authenticate the account instead of a VNC password,
 	// as macOS Screen Sharing does by default.
 	ard bool
+	// screens, when set, is the layout the server describes with an
+	// ExtendedDesktopSize rectangle before its picture: each screen as x, y,
+	// width and height in the 200x100 desktop.
+	screens [][4]int
+	// requests are the FramebufferUpdateRequests the client sent.
+	requests []updateRequest
+}
+
+// updateRequest is a FramebufferUpdateRequest the client sent.
+type updateRequest struct {
+	incremental         bool
+	x, y, width, height int
 }
 
 func startVNCFixture(t *testing.T, password string) *vncFixture {
@@ -114,7 +126,7 @@ func (fixture *vncFixture) serve(conn net.Conn, password string) {
 		return
 	}
 	read(4 * int(binary.BigEndian.Uint16(header[2:])))
-	drawn := false
+	drawn, described := false, false
 	for {
 		kind := read(1)
 		if kind == nil {
@@ -122,12 +134,48 @@ func (fixture *vncFixture) serve(conn net.Conn, password string) {
 		}
 		switch kind[0] {
 		case 3:
-			read(9)
+			request := read(9)
+			if request == nil {
+				return
+			}
+			fixture.recordRequest(append(kind, request...))
+			if len(fixture.screens) > 0 && !described {
+				described = true
+				layout := []byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 200, 0, 100, 0xff, 0xff, 0xfe, 0xcc}
+				layout = append(layout, byte(len(fixture.screens)), 0, 0, 0)
+				for index, screen := range fixture.screens {
+					layout = binary.BigEndian.AppendUint32(layout, uint32(index+1))
+					layout = binary.BigEndian.AppendUint16(layout, uint16(screen[0]))
+					layout = binary.BigEndian.AppendUint16(layout, uint16(screen[1]))
+					layout = binary.BigEndian.AppendUint16(layout, uint16(screen[2]))
+					layout = binary.BigEndian.AppendUint16(layout, uint16(screen[3]))
+					layout = append(layout, 0, 0, 0, 0)
+				}
+				conn.Write(layout)
+				continue
+			}
+			// A server that describes screens keeps answering a client asking for
+			// the whole desktop with an empty update, so that the client, which
+			// keeps one request outstanding, sends the next one after it chooses
+			// a screen. Once it asks for a part, the answers stop.
+			if drawn && len(fixture.screens) > 0 && request[0] == 1 &&
+				binary.BigEndian.Uint16(request[1:]) == 0 && binary.BigEndian.Uint16(request[3:]) == 0 &&
+				binary.BigEndian.Uint16(request[5:]) == 200 && binary.BigEndian.Uint16(request[7:]) == 100 {
+				conn.Write([]byte{0, 0, 0, 0})
+				continue
+			}
 			if !drawn {
 				drawn = true
 				update := []byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 200, 0, 100, 0, 0, 0, 0}
-				for range 200 * 100 {
-					update = append(update, 200, 100, 20, 0)
+				// The left half is blue 200, the right half blue 100.
+				for range 100 {
+					for x := 0; x < 200; x++ {
+						blue := byte(200)
+						if x >= 100 {
+							blue = 100
+						}
+						update = append(update, blue, 100, 20, 0)
+					}
 				}
 				conn.Write(update)
 			}
@@ -187,6 +235,24 @@ func (fixture *vncFixture) typedText() string {
 		}
 	}
 	return out.String()
+}
+
+func (fixture *vncFixture) recordRequest(message []byte) {
+	fixture.mu.Lock()
+	defer fixture.mu.Unlock()
+	fixture.requests = append(fixture.requests, updateRequest{
+		incremental: message[1] == 1,
+		x:           int(binary.BigEndian.Uint16(message[2:])),
+		y:           int(binary.BigEndian.Uint16(message[4:])),
+		width:       int(binary.BigEndian.Uint16(message[6:])),
+		height:      int(binary.BigEndian.Uint16(message[8:])),
+	})
+}
+
+func (fixture *vncFixture) gotRequests() []updateRequest {
+	fixture.mu.Lock()
+	defer fixture.mu.Unlock()
+	return append([]updateRequest(nil), fixture.requests...)
 }
 
 func (fixture *vncFixture) record(message []byte) {
