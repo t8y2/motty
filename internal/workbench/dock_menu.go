@@ -130,24 +130,21 @@ func (state *State) dockHandlePointer(event gfx.PointerEvent) gfx.EventResult {
 		detachable = detachable && state.options.OpenContentWindow != nil && !state.terminalOnly
 		outside := event.X < 0 || event.Y < 0 || event.X >= state.viewport.Width || event.Y >= state.viewport.Height
 		if detachable && outside {
-			drag.outside, drag.over = true, false
+			drag.outside, drag.over, drag.stackOver = true, false, false
+			drag.stackPanel, drag.stackAbove = 0, false
 			drag.screen = gfx.Point{X: event.ScreenX, Y: event.ScreenY}
 			state.followModuleDragPreview(mod.icon(), state.moduleLabel(mod), state.messages.ModuleWindows.DragOutHint, drag.screen)
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 		drag.outside = false
 		state.closeModuleDragPreview()
-		area := state.panelDockArea(drag.panel)
-		drag.edge, drag.over = components.DockDropAt(area, at, panelDockZone(area))
-		drag.stackOver = false
-		if target, above, ok := state.panelStackDropAt(drag.panel, at); ok && !panelStackOuterGrip(area, at) {
-			drag.stackPanel, drag.stackAbove, drag.stackOver = target, above, true
-			drag.over = false
-		}
+		drag.edge, drag.over, drag.stackPanel, drag.stackAbove, drag.stackOver = state.panelDockDropTarget(drag.panel, at)
 		return gfx.EventResult{Handled: true, Repaint: true}
 	case gfx.PointerExit:
 		if drag.pressed {
 			if _, detachable := sidePanelDetachable(drag.panel); detachable && state.options.OpenContentWindow != nil && !state.terminalOnly {
+				drag.over, drag.stackOver = false, false
+				drag.stackPanel, drag.stackAbove = 0, false
 				return gfx.EventResult{}
 			}
 			state.closeModuleDragPreview()
@@ -172,17 +169,49 @@ func (state *State) dockHandlePointer(event gfx.PointerEvent) gfx.EventResult {
 			state.detachSidePanelAt(finished.panel, &drop)
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
-		if finished.stackOver {
-			state.setPanelStack(finished.panel, finished.stackPanel, finished.stackAbove)
-		} else {
-			area := state.panelDockArea(finished.panel)
-			if edge, ok := components.DockDropAt(area, at, panelDockZone(area)); ok {
-				state.setPanelEdge(finished.panel, edge)
-			}
+		edge, over, stackPanel, stackAbove, stackOver := state.panelDockDropTarget(finished.panel, at)
+		if stackOver {
+			state.setPanelStack(finished.panel, stackPanel, stackAbove)
+		} else if over {
+			state.setPanelEdge(finished.panel, edge)
 		}
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	return gfx.EventResult{}
+}
+
+// panelStackPreviewPlan lays out the panels as they will be after dropping
+// panel onto target, without changing the live dock state, so the drag preview
+// reflects breaking an existing stack and the target's anchored column.
+func (state *State) panelStackPreviewPlan(panel, target sidePanel, above bool) (plan dockPlan) {
+	saved := state.panelDocks
+	defer func() { state.panelDocks = saved }()
+	clearPanelStackIn(&state.panelDocks, panel)
+	clearPanelStackIn(&state.panelDocks, target)
+	edge := state.panelEdge(target)
+	pd, td := &state.panelDocks[panel], &state.panelDocks[target]
+	pd.edge, pd.set = edge, true
+	td.edge, td.set = edge, true
+	pd.partner, pd.top, pd.share, pd.anchor = uint8(target)+1, above, 0.5, false
+	td.partner, td.top, td.share, td.anchor = uint8(panel)+1, !above, 0.5, true
+	plan, _ = state.panelPlan(panel, state.viewport)
+	return plan
+}
+
+// panelDockDropTarget resolves where a header drop at at lands: an edge dock
+// wins at the bottom zone and the outer grip, otherwise a panel under the
+// pointer becomes a stack target. It is shared by the drag preview and release
+// so both use the pointer's final position.
+func (state *State) panelDockDropTarget(panel sidePanel, at gfx.Point) (edge components.DockEdge, over bool, stackPanel sidePanel, stackAbove, stackOver bool) {
+	area := state.panelDockArea(panel)
+	edge, over = components.DockDropAt(area, at, panelDockZone(area))
+	if (over && edge == components.DockBottom) || panelStackOuterGrip(area, at) {
+		return edge, over, 0, false, false
+	}
+	if target, above, ok := state.panelStackDropAt(panel, at); ok {
+		return edge, false, target, above, true
+	}
+	return edge, over, 0, false, false
 }
 
 // cancelPanelDockDrag lets go of a header drag, as Escape does.
@@ -226,7 +255,7 @@ func (state *State) drawPanelDockDrag(d *ui.DrawContext) {
 	canvas, area := d.Canvas, state.panelDockArea(drag.panel)
 	zone := panelDockZone(area)
 	if drag.stackOver {
-		plan, _ := state.panelPlan(drag.panel, state.viewport)
+		plan := state.panelStackPreviewPlan(drag.panel, drag.stackPanel, drag.stackAbove)
 		column := state.panelStackColumnRect(plan, drag.stackPanel)
 		if column.Width > 0 && column.Height > 0 {
 			gap := dockGap
