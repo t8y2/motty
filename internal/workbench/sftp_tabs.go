@@ -30,6 +30,33 @@ func (state *State) pinnedSFTPTabVisible() bool {
 	return state.sftpPinnedTab || state.sftpPinnedTabRevealed && state.pinnedSFTPCount() > 0
 }
 
+// fileTransferCause names what is asking for the File transfer workspace.
+type fileTransferCause uint8
+
+const (
+	// fileTransferAfterTabClose is a closed tab: the page behind it takes the
+	// front, and the pinned File transfer tab only stays in the window bar.
+	fileTransferAfterTabClose fileTransferCause = iota
+	// fileTransferByUser is the user asking for the workspace from a session,
+	// host, toolbar, command palette or the pinned tab itself.
+	fileTransferByUser
+)
+
+// shouldOpenFileTransferWindow reports whether the File transfer workspace
+// should be opened in its standalone window. Closing a tab never opens it, even
+// with "Show file transfer tab by default" on and the last tab gone: pinning
+// keeps a tab in the bar, it is not a request to pop the workspace out (#3510).
+// Only a user request opens the window, and one already open is presented by
+// the caller rather than opened a second time.
+func shouldOpenFileTransferWindow(pinnedDefault bool, remainingTabs int, windowOpen bool, cause fileTransferCause) bool {
+	if cause == fileTransferAfterTabClose {
+		// Neither the setting nor tabs still open make a close a window request;
+		// with tabs left the neighbour takes over, and the pinned tab stays put.
+		return false
+	}
+	return !windowOpen
+}
+
 // pinnedSFTPClosable reports whether the top-bar File transfer tab offers its
 // close button. A visible tab is always closable, whether it is shown by
 // default, revealed by entry, or empty.

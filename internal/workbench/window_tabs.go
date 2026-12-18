@@ -186,8 +186,9 @@ func (state *State) activateWindowTab(tab windowTab) bool {
 // in the window bar. Like closing a browser tab, the tab to its right takes
 // over, or the one to its left when it was last. place is the closed tab's
 // index in windowTab order before it left, and the tab must already be gone.
-// The pinned File transfer tab stands before the regular tabs and takes over
-// when no regular tab is left. It reports whether a tab took over.
+// The pinned File transfer tab still takes over in main-window hosting when no
+// regular tab is left, but a close never opens or pops out its window (#3510).
+// It reports whether a tab took over.
 func (state *State) activateTabAfterClose(place int) bool {
 	if count := state.windowTabCount(); count > 0 {
 		if place < 0 {
@@ -201,7 +202,17 @@ func (state *State) activateTabAfterClose(place int) bool {
 		}
 	}
 	if state.pinnedSFTPTabVisible() {
-		state.openPinnedSFTPTab()
+		if shouldOpenFileTransferWindow(state.sftpPinnedTab, state.windowTabCount(), state.sftpWorkspaceDetached(), fileTransferAfterTabClose) {
+			state.openPinnedSFTPTab()
+			return state.activeSection == sectionSFTP
+		}
+		// A close never opens the window. With the workspace hosted in the main
+		// window the pinned tab still takes the front; one already popped out is
+		// left alone rather than raised over the page behind the closed tab.
+		if state.sftpWorkspaceDetached() || state.moduleDefaultDetached(moduleSFTPWorkspace) {
+			return false
+		}
+		state.openPinnedSFTPTabInMain()
 		return state.activeSection == sectionSFTP
 	}
 	return false
