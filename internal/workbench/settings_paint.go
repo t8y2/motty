@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"math"
 	"runtime"
 	"strconv"
 
@@ -115,6 +116,17 @@ type settingsPage struct {
 	anchorShift float32
 	locateBox   ui.Box
 	located     bool
+	// anchors, when set, collects every row and group name the page offers to
+	// the search, so a test can hold the search index to what is painted;
+	// anchorOrder, when set, collects them in the order they are painted.
+	anchors     map[string]bool
+	anchorOrder *[]string
+	// anchorAs, when set, is the name the next rows offer the search in place
+	// of their own: for a row named by what it holds rather than by words.
+	anchorAs string
+	// unanchored rows are not the place a search opens: a table that only
+	// shows what keys do, whose names repeat the settings that change them.
+	unanchored bool
 	// demo, when set, is the demo of the next row declared; demoRow is the
 	// open demo's row.
 	demo    settingsDemo
@@ -208,7 +220,11 @@ func (state *State) declareSettingsWorkspace() {
 	state.takeSettingsSheetFocus()
 	view.pictures = view.pictures[:0]
 	margin := settingsPageMargin(areaWidth)
-	page := settingsPage{state: state, width: min(settingsColumnMax, max(areaWidth-2*margin, 0)), rowHeight: settingsRowHeight}
+	page := settingsPage{state: state, width: min(settingsColumnMax, max(areaWidth-2*margin, 0)), rowHeight: settingsRowHeight, anchors: view.anchors, anchorOrder: view.anchorOrder}
+	// The search's results are built in the category list, before the page:
+	// they need to know now whether the models' rows stack at this width,
+	// whichever category is shown.
+	state.noteAIModelsStacked(&page)
 	// The wheel in settings.go owns the targets; each area starts at the value
 	// the page shows on the way to one, and the paint clamps the target
 	// afterwards.
@@ -292,6 +308,23 @@ func (state *State) paintSettingsDetails(canvas *gfx.Canvas) {
 	view.navContent, view.navView = page.navList.Content(), page.navList.Rect().Height
 	view.navRect = page.navList.Rect()
 	state.followSettingsNavFocus(canvas)
+	if shorter := view.navView < view.navShownView; shorter && view.selected >= 0 && state.settingsSearching() {
+		// A window that got shorter may have hidden the chosen result that was
+		// in view; one the reader scrolled away from stays away.
+		top := float32(view.selected) * settingsNavResultStep
+		wasShown := top >= view.navScroll && top+settingsNavResultHeight <= view.navScroll+view.navShownView
+		if wasShown && top+settingsNavResultHeight > view.navScroll+view.navView {
+			view.reveal = true
+		}
+	}
+	view.navShownView = view.navView
+	if view.reveal {
+		// The results changed under the chosen one; the list now knows how
+		// tall they are, and the next paint shows it scrolled to it.
+		view.reveal = false
+		state.revealSettingsResult()
+		canvas.RequestFrame()
+	}
 	// The layout clamps an area to its content. That correction belongs to the
 	// target, not to the animated value the paint laid out: writing the shaken
 	// value back would stop the motion part way. A clamp the user did not ask
@@ -309,22 +342,50 @@ func (state *State) paintSettingsDetails(canvas *gfx.Canvas) {
 	// A press on a bar moved the area's own offset, which the page owns and
 	// would otherwise overwrite from its target on the next declaration: take
 	// the offset the pointer gave it, so the thumb and the page stay together.
-	state.adoptSettingsBarDrag(canvas, page.scroll, &state.settingsScroll, &view.pageMotion)
+	if state.adoptSettingsBarDrag(canvas, page.scroll, &state.settingsScroll, &view.pageMotion) {
+		view.locateFollow = false // the reader moved the page off the preview
+	}
 	state.adoptSettingsBarDrag(canvas, page.navList, &view.navScroll, &view.navMotion)
 	state.paintSettingsControls(canvas)
 	state.settingsDemoPlaced(canvas, page)
 
+	// The offset the rows were laid out at: a page that got shorter has it
+	// clamped below the one the declaration asked for, a bar dragged this
+	// frame has already moved the scroll's own offset past it, and the layout
+	// rounds it to place the rows, so a glide's fractions must not read as a
+	// row that moved.
+	shown := float32(math.Round(float64(page.scroll.N().Scroll)))
 	if page.anchored {
+		view.jump = ""
 		// Asked to scroll to a setting: it is known where it is now that the page
 		// is laid out; one more paint shows the page there. The row sits at the
 		// offset the layout settled, which is clamped to this category's content:
 		// a jump from a deeper page of another category asked for more than this
 		// page has, and measuring from that would leave the row under the header.
-		scroll := page.scroll.ScrollState()
-		contentY := page.anchor.Rect().Y - page.scroll.Rect().Y + scroll.Offset
-		state.settingsScroll = min(max(contentY-settingsPageTop-8-page.anchorShift, 0), scroll.Max())
+		contentY := page.anchor.Rect().Y - page.scroll.Rect().Y + shown
+		state.settingsScroll = settingsAnchorScroll(page, contentY, page.anchorShift)
 		view.pageMotion = gfx.Motion{}
 		view.jumped = true
+		view.locateTop, view.locateShift, view.locateFollow = contentY, page.anchorShift, true
+	} else if view.locateFollow && page.located {
+		// A result being previewed, or opened with Enter, follows its row while
+		// the reader leaves the page where the search put it: rows coming or
+		// going above it, as a provider's models arriving do, or a window made
+		// shorter, would otherwise take it out of view. Moving the page
+		// themselves, or going to another category, ends that.
+		row, viewport := page.locateBox.Rect(), page.scroll.Rect()
+		contentY := row.Y - viewport.Y + shown
+		// Rows above it came or went, or an edge cuts it: it is placed where
+		// the search put it. One taller than the view, or at the end of the
+		// page, stays where placing it puts it.
+		moved := math.Abs(float64(contentY-view.locateTop)) > 0.5
+		cut := row.Y < viewport.Y-0.5 || row.Bottom() > viewport.Bottom()+0.5
+		view.locateTop = contentY
+		if next := settingsAnchorScroll(page, contentY, view.locateShift); (moved || cut) && math.Abs(float64(next-shown)) > 0.5 {
+			state.settingsScroll = next
+			view.pageMotion = gfx.Motion{}
+			view.jumped = true
+		}
 	}
 	if view.jumped {
 		view.jumped = false
@@ -369,6 +430,9 @@ func (state *State) followSettingsFocus(canvas *gfx.Canvas, page *settingsPage) 
 	case areaPage:
 		ok = settingsRevealIn(page.scroll, target, &state.settingsScroll)
 		view.pageMotion = gfx.Motion{}
+		if ok {
+			view.locateFollow = false // the focus took the page off the preview
+		}
 	case areaNav:
 		ok = settingsRevealIn(page.navList, target, &view.navScroll)
 		view.navMotion = gfx.Motion{}
@@ -446,22 +510,32 @@ func (state *State) settingsControlPlace(canvas *gfx.Canvas, page *settingsPage,
 	return 0, gfx.Rect{}, false
 }
 
+// settingsAnchorScroll is the page offset that shows a row whose content top is
+// contentY below the fixed header, with the room above it the matched element
+// leaves; it is clamped to what the category's content allows.
+func settingsAnchorScroll(page *settingsPage, contentY, shift float32) float32 {
+	return min(max(contentY-settingsPageTop-8-shift, 0), page.scroll.ScrollState().Max())
+}
+
 // adoptSettingsBarDrag takes the offset a press on one of the page's bars gave
 // its scroll area, for a page that keeps its own offsets: without it the next
 // declaration would put the bar back where the page was. A drag is the reader's
 // own placement, so it lands at once rather than as a wheel's glide.
-func (state *State) adoptSettingsBarDrag(canvas *gfx.Canvas, area ui.Box, target *float32, motion *gfx.Motion) {
+//
+// It reports whether the drag moved the area.
+func (state *State) adoptSettingsBarDrag(canvas *gfx.Canvas, area ui.Box, target *float32, motion *gfx.Motion) bool {
 	if !area.Valid() {
-		return
+		return false
 	}
 	bar := area.ScrollState()
 	if !bar.Dragging() || bar.Offset == *target {
-		return
+		return false
 	}
 	*target = bar.Offset
 	*motion = gfx.Motion{}
 	state.settings.revealing = false
 	canvas.RequestFrame()
+	return true
 }
 
 // paintSettingsControls paints the controls the page recorded into their slots,
@@ -1057,12 +1131,25 @@ func (page *settingsPage) groupAt(anchor, title string, rows func()) {
 // to scroll to, or to ring; shift is the room the group gap puts between the box
 // and the place the scroll was once measured at.
 func (page *settingsPage) matchAnchor(label string, box ui.Box, shift float32) {
-	view := &page.state.settings
-	if view.jump != "" && label == view.jump {
-		page.anchor, page.anchored, page.anchorShift = box, true, shift
-		view.jump = ""
+	if page.unanchored {
+		return
 	}
-	if view.locate != "" && label == view.locate {
+	if page.anchorAs != "" {
+		label = page.anchorAs
+	}
+	if page.anchors != nil && label != "" {
+		if !page.anchors[label] && page.anchorOrder != nil {
+			*page.anchorOrder = append(*page.anchorOrder, label)
+		}
+		page.anchors[label] = true
+	}
+	// The first row of a name is the one a search opens and rings; the jump is
+	// spent once the page is laid out, since a declaration can be run twice.
+	view := &page.state.settings
+	if !page.anchored && view.jump != "" && label == view.jump {
+		page.anchor, page.anchored, page.anchorShift = box, true, shift
+	}
+	if !page.located && view.locate != "" && label == view.locate {
 		page.locateBox, page.located = box, true
 	}
 }

@@ -298,6 +298,9 @@ func (state *State) declareHostTagRows(page *settingsPage) {
 	m := state.messages.HostTags
 	entries := state.hostTagInventory()
 	page.group("", func() {
+		// The tags are the user's own names, not settings to find; a tag
+		// named like a setting must not take that setting's search ring.
+		page.unanchored = true
 		for index, entry := range entries {
 			uses := m.UsedByNone
 			if entry.hosts > 0 {
@@ -310,13 +313,22 @@ func (state *State) declareHostTagRows(page *settingsPage) {
 				components.ButtonAction{ID: hitHostTagRenameList.At(index), Label: m.Rename, Variant: components.ButtonDefault},
 				components.ButtonAction{ID: hitHostTagDeleteList.At(index), Label: m.Delete, Variant: components.ButtonDefault})
 		}
+		page.unanchored = false
 		// The way to a tag no host has yet. With nothing listed, the row also
 		// says so; the tags the hosts have are edited on the hosts.
 		label := ""
 		if len(entries) == 0 {
 			label = m.Empty
 		}
+		// The search finds the row by its button when the row has no words.
+		page.anchorAs = m.Add
 		page.actionRow(label, "", false,
 			components.ButtonAction{ID: hitHostTagAddHits, Label: m.Add, Variant: components.ButtonDefault})
+		page.anchorAs = ""
 	})
+}
+
+// anyHostTagged reports whether a host carries a tag, without parsing them.
+func (state *State) anyHostTagged() bool {
+	return slices.ContainsFunc(state.hosts, func(host Host) bool { return strings.TrimSpace(host.Tags) != "" })
 }

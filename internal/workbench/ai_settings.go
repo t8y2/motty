@@ -223,8 +223,11 @@ type aiSettingsUI struct {
 	// deleteID is the provider the delete question is about.
 	deleteID string
 
-	selected        string // provider whose models are listed
-	modelsExpanded  bool   // show all filtered models
+	selected       string // provider whose models are listed
+	modelsExpanded bool   // show all filtered models
+	// modelsStacked says the last paint put the models' filter and sort on
+	// rows of their own, the page being too narrow for both on one.
+	modelsStacked   bool
 	modelFilter     aiModelFilter
 	modelSort       aiModelSort
 	modelSearch     text.Editor
