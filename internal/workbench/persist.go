@@ -355,6 +355,7 @@ type savedState struct {
 	HostPrivacyShowName    bool              `json:"host_privacy_show_name,omitempty"`
 	HostPrivacyShowAddress bool              `json:"host_privacy_show_address,omitempty"`
 	HostPrivacyShowUser    bool              `json:"host_privacy_show_user,omitempty"`
+	HostPrivacyShowNotes   bool              `json:"host_privacy_show_notes,omitempty"`
 	Background             *savedBackground  `json:"background,omitempty"`
 	// Provider collections are nil while the assistant's database is unread.
 	AIProviders    *[]savedAIProvider `json:"ai_providers,omitempty"`
@@ -1065,6 +1066,7 @@ func (state *State) snapshot() savedState {
 	saved.HostPrivacyShowName = !state.hostPrivacy.maskName
 	saved.HostPrivacyShowAddress = !state.hostPrivacy.maskAddress
 	saved.HostPrivacyShowUser = !state.hostPrivacy.maskUser
+	saved.HostPrivacyShowNotes = !state.hostPrivacy.maskNotes
 	saved.Background = state.savedBackgroundValue()
 	if len(state.workspaceTabs) > 0 {
 		deck := state.savedWorkspaceDeck()
@@ -1501,6 +1503,7 @@ func (state *State) restoreLocal(saved savedState) {
 	state.hostPrivacy.maskName = !saved.HostPrivacyShowName
 	state.hostPrivacy.maskAddress = !saved.HostPrivacyShowAddress
 	state.hostPrivacy.maskUser = !saved.HostPrivacyShowUser
+	state.hostPrivacy.maskNotes = !saved.HostPrivacyShowNotes
 	if !state.profileDeferred {
 		state.restoreWindowPlacement(saved)
 	}
