@@ -775,6 +775,10 @@ func (state *State) clickSFTP(id gfx.ID) {
 	}
 	// The rail and the panel's title row both open the manager; only the control
 	// they paint differs.
+	if id == hitSFTPDetach && state.sftpPanelOpen {
+		state.hideSFTPPanel()
+		return
+	}
 	if id == hitSFTPDetach || id == hitSFTPDetachPanel {
 		state.openSFTPWindow(session)
 		return

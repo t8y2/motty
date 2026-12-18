@@ -337,6 +337,10 @@ func (state *State) syncActiveSession() {
 	state.syncCachedWorkspacePane(workspaceID, paneID)
 	pane, ok := state.deck.Pane(workspaceID, paneID)
 	if !ok {
+		if workspaceID == 0 && state.sftpPanelOpen {
+			state.leaveSFTPSection()
+			state.sftpPanelOpen = false
+		}
 		state.activeSessionID = 0
 		state.syncDetachedModules()
 		state.syncTerminalFocus()

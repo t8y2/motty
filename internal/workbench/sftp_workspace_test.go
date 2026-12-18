@@ -185,19 +185,8 @@ func TestPinnedSFTPTabFirstOpenCloseAllAndMemoryPersistence(t *testing.T) {
 	hostA := Host{ID: 101, CatalogID: "h-a", Label: "prod-a", Protocol: protocolSSH, Address: "10.0.0.1", Port: 22, User: "root", Group: "prod"}
 	hostB := Host{ID: 102, CatalogID: "h-b", Label: "prod-b", Protocol: protocolSSH, Address: "10.0.0.2", Port: 22, User: "root", Group: "prod"}
 	state.hosts = append(state.hosts, hostA, hostB)
-	// The pinned tab is hidden by default until the setting asks for it.
-	state.sftpPinnedTab = true
-	state.chrome.geometry.valid = false
-
-	// 1. Pinned SFTP tab appears next to Home in top bar and opens first-open default:
-	// Left = Local (with sub-tab strip visible), Right = Empty.
-	var canvas gfx.Canvas
-	state.Paint(&canvas, gfx.Size{Width: 1280, Height: 800})
-	if _, ok := canvas.HitBounds(hitPinnedSFTP); !ok {
-		t.Fatal("pinned SFTP tab hit missing from top bar")
-	}
-
-	state.Click(hitPinnedSFTP)
+	// Open from the palette even when no terminal exists.
+	state.openSFTPFromCommandPalette()
 	if state.activeSection != sectionSFTP {
 		t.Fatalf("activeSection = %d, want sectionSFTP", state.activeSection)
 	}
@@ -285,23 +274,85 @@ func TestPinnedSFTPTabFirstOpenCloseAllAndMemoryPersistence(t *testing.T) {
 }
 
 func TestSFTPWorkspaceTerminalEntryReuseAndNoDuplicateTopTabs(t *testing.T) {
-	state, source, w, _, remoteTab, _, _ := openSFTPWorkspaceFixture(t)
+	state, _, w, _, remoteTab, _, _ := openSFTPWorkspaceFixture(t)
 
-	if state.activeSection != sectionSFTP {
-		t.Fatalf("activeSection = %d, want sectionSFTP", state.activeSection)
+	if state.activeSection != sectionTerminal || state.activeSFTPWindow() != w {
+		t.Fatalf("activeSection = %d, want terminal with file transfer panel", state.activeSection)
 	}
 	if state.fileTabCount() != 0 {
 		t.Fatalf("fileTabCount = %d, want 0 (no per-host SFTP tabs in top strip)", state.fileTabCount())
 	}
 	// Clicking File transfer again from the same terminal focuses the existing tab
 	// rather than opening a duplicate sub-tab.
-	state.setActiveSection(sectionTerminal)
-	state.openSFTPWindow(source)
-	if state.activeSection != sectionSFTP {
-		t.Fatalf("activeSection = %d, want sectionSFTP", state.activeSection)
+	state.Click(hitSFTPDetach)
+	if state.modal != modalNone || w.totalTabCount() != 2 || state.activeSFTPWindow() != nil || state.activeSection != sectionTerminal {
+		t.Fatal("hiding panel should leave terminal active")
+	}
+	state.Click(hitSFTPDetach)
+	if state.activeSection != sectionTerminal || state.activeSFTPWindow() != w {
+		t.Fatalf("activeSection = %d, want terminal with file transfer panel", state.activeSection)
 	}
 	if len(w.panes[1].tabs) != 1 || w.activeTabOn(1) != remoteTab {
 		t.Fatalf("reopening same terminal created duplicate tab: count=%d", len(w.panes[1].tabs))
+	}
+}
+
+// TestSFTPPanelCoexistence exercises both opening orders and independent close controls.
+func TestSFTPPanelCoexistence(t *testing.T) {
+	state, session, w, _, remote, _, _ := openSFTPWorkspaceFixture(t)
+	size := gfx.Size{Width: 1440, Height: 900}
+	checkBoth := func() {
+		t.Helper()
+		var canvas gfx.Canvas
+		state.Paint(&canvas, size)
+		plan := state.workspaceDockPlan(state.deck.ActiveWorkspace(), size)
+		if !plan.docked(sidePanelFiles) || !plan.docked(sidePanelSFTP) || state.activeSFTPWindow() != w || w.activeTabOn(1) != remote {
+			t.Fatal("expected both docked panels with the original transfer tab")
+		}
+		if _, ok := canvas.HitBounds(hitSFTPClose); !ok {
+			t.Fatal("missing terminal files close button")
+		}
+	}
+	checkBoth()
+	result := state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary, Target: hitSFTPHeaderMore})
+	if !result.Handled || !state.toolbarDock.menu || state.toolbarDock.menuTool != hitSFTPHeaderMore || w.ui.menuOpen || w.headerMenuOpen() {
+		t.Fatal("secondary press should open only the terminal file toolbar menu")
+	}
+	state.toolbarDock.menu = false
+	session.files.active().selectRow(0, 0)
+	remote.folder().selectRow(0, 0)
+	if !state.beginSFTPRename(session.files) || !state.beginSFTPRename(remote.view) || session.files.rename != nil {
+		t.Fatal("workspace rename did not take focus from the terminal file panel")
+	}
+	if !state.beginSFTPRename(session.files) || remote.view.rename != nil {
+		t.Fatal("terminal file rename did not take focus from the workspace")
+	}
+	session.files.rename = nil
+	state.Click(hitSFTPClose)
+	if state.filesPanelShown() || state.activeSFTPWindow() != w {
+		t.Fatal("files close affected workspace or failed")
+	}
+	state.Click(hitSFTPOpen)
+	checkBoth()
+	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy })
+	state.Click(hitSFTPNewDirectory)
+	if session.files.dialog == sftpDialogNone || !state.sftpFileDialogOpen() || w.openDialogTab() != nil {
+		t.Fatalf("new directory dialog: panel=%v visible=%v workspace=%v", session.files.dialog, state.sftpFileDialogOpen(), w.openDialogTab() != nil)
+	}
+	state.Click(hitSFTPDialogCancel)
+	state.Click(hitSFTPDetach)
+	if !state.filesPanelShown() || state.activeSFTPWindow() != nil {
+		t.Fatal("hiding workspace affected files panel")
+	}
+	state.Click(hitSFTPDetach)
+	checkBoth()
+	state.Click(hitSFTPOpen)
+	if state.filesPanelShown() || state.activeSFTPWindow() != w {
+		t.Fatal("files toggle affected workspace or failed")
+	}
+	state.closeWorkspaceNow(state.deck.ActiveWorkspace())
+	if state.sftpPanelOpen || w.visibleTabOn(0) == nil || !remote.closed {
+		t.Fatal("closing the last terminal should hide the panel and keep the independent local tab")
 	}
 }
 
@@ -1205,6 +1256,7 @@ func TestSFTPWorkspaceAuditRegressions(t *testing.T) {
 	// Nit 4: windowBarGeometry cache key invalidates when pinnedSFTPCount changes.
 	t.Run("WindowBarGeometryReprobesOnPinnedSFTPCountChange", func(t *testing.T) {
 		state, _, w, _, _, _, _ := openSFTPWorkspaceFixture(t)
+		state.setSFTPTabMode(true)
 		var canvas gfx.Canvas
 		state.Paint(&canvas, gfx.Size{Width: 1280, Height: 800})
 		first := state.chrome.geometry
@@ -1683,26 +1735,31 @@ func TestSFTPPinnedTabDefaultVisibilitySetting(t *testing.T) {
 		t.Fatal("turning the setting off left the SFTP section active while its tab was hidden")
 	}
 
-	// Entering via an active terminal session reveals the top-bar tab again.
-	state.openSFTPWindow(source)
-	if state.activeSection != sectionSFTP {
-		t.Fatalf("activeSection after openSFTPWindow = %v, want sectionSFTP", state.activeSection)
-	}
-	if state.pinnedSFTPCount() == 0 {
-		t.Fatal("openSFTPWindow did not create any SFTP sub-tabs")
-	}
-	if _, ok := paintBar().HitBounds(hitPinnedSFTP); !ok {
-		t.Fatal("hitPinnedSFTP did not reappear after opening SFTP from session")
-	}
-
-	// Closing every inner sub-tab hides the top-bar tab again and returns to the
-	// active terminal workspace.
+	// Switching hosts preserves the same workspace and never duplicates its tabs.
 	w := state.sftpWorkspace
+	if !state.sftpPanelOpen || w.totalTabCount() != 2 {
+		t.Fatal("expected both tabs to move into the dock")
+	}
+	state.openSFTPWindow(source)
+	if state.activeSection != sectionTerminal || state.activeSFTPWindow() != w || w.totalTabCount() != 2 {
+		t.Fatal("expected the same docked workspace")
+	}
+	if _, ok := paintBar().HitBounds(hitPinnedSFTP); ok {
+		t.Fatal("dock mode exposed a pinned tab")
+	}
+	state.openSettings()
+	state.settingsCategory = settingsFiles
+	state.Click(hitSettingsPinnedSFTPTab)
+	if state.sftpPanelOpen || !state.pinnedSFTPTabVisible() || state.sftpWorkspace != w || w.totalTabCount() != 2 {
+		t.Fatal("switching back to tab mode lost the workspace")
+	}
+	state.Click(hitSettingsPinnedSFTPTab)
+	state.closeSettingsTab()
 	for _, tab := range w.allTabs() {
 		w.removePaneTab(tab, true)
 	}
-	if state.pinnedSFTPCount() != 0 {
-		t.Fatalf("pinnedSFTPCount after closing all tabs = %d, want 0", state.pinnedSFTPCount())
+	if state.sftpPanelOpen || state.pinnedSFTPCount() != 0 {
+		t.Fatal("closing the last subtab should release the dock")
 	}
 	if state.activeSection != sectionTerminal {
 		t.Fatalf("activeSection after closing all SFTP tabs = %v, want sectionTerminal", state.activeSection)
@@ -1741,15 +1798,14 @@ func TestSFTPPinnedTabDefaultVisibilitySetting(t *testing.T) {
 	state.closeCommandPalette()
 
 	// Entering via a host card right-click (even with no open terminal tabs)
-	// opens Local on the left alongside the remote host on the right and reveals
-	// the tab; closing all sub-tabs returns to Hosts and hides the tab again.
+	// opens the full page without pinning a tab. Closing all sub-tabs returns to Hosts.
 	hostOnly := newTestState(t, freshOptions(t))
 	hostOnly.sftpWorkspaceInitialized = true
 	hostOnly.options.Dial = func(sshconn.Config) Connection { return &fakeConn{} }
 	host := Host{ID: 777, CatalogID: "h-777", Label: "web-01", Protocol: protocolSSH, Address: "10.0.0.77", Port: 22, User: "root"}
 	hostOnly.hosts = append(hostOnly.hosts, host)
 	hostOnly.openHostSFTPWindow(host)
-	if hostOnly.activeSection != sectionSFTP || hostOnly.pinnedSFTPCount() != 2 || !hostOnly.pinnedSFTPTabVisible() {
+	if hostOnly.activeSection != sectionSFTP || hostOnly.pinnedSFTPCount() != 2 || hostOnly.pinnedSFTPTabVisible() {
 		t.Fatalf("after openHostSFTPWindow: section=%v count=%d visible=%v", hostOnly.activeSection, hostOnly.pinnedSFTPCount(), hostOnly.pinnedSFTPTabVisible())
 	}
 	if len(hostOnly.sftpWorkspace.panes[0].tabs) != 1 || !hostOnly.sftpWorkspace.panes[0].tabs[0].isLocal() ||
@@ -1759,6 +1815,9 @@ func TestSFTPPinnedTabDefaultVisibilitySetting(t *testing.T) {
 	}
 	for _, tab := range hostOnly.sftpWorkspace.allTabs() {
 		hostOnly.sftpWorkspace.removePaneTab(tab, true)
+		if hostOnly.pinnedSFTPCount() > 0 && hostOnly.activeSection != sectionSFTP {
+			t.Fatal("closing one tab left the workspace with another tab still open")
+		}
 	}
 	if hostOnly.activeSection != sectionHosts {
 		t.Fatalf("activeSection after closing last tab with no terminals = %v, want sectionHosts", hostOnly.activeSection)
@@ -1770,7 +1829,7 @@ func TestSFTPPinnedTabDefaultVisibilitySetting(t *testing.T) {
 	// Opening from the command palette with no active SSH session seeds a local
 	// tab so the top-bar tab appears, and closing it hides the tab again.
 	hostOnly.Click(hitCommandPaletteSFTP)
-	if hostOnly.activeSection != sectionSFTP || hostOnly.pinnedSFTPCount() != 1 || !hostOnly.pinnedSFTPTabVisible() {
+	if hostOnly.activeSection != sectionSFTP || hostOnly.pinnedSFTPCount() != 1 || hostOnly.pinnedSFTPTabVisible() {
 		t.Fatalf("after hitCommandPaletteSFTP: section=%v count=%d visible=%v", hostOnly.activeSection, hostOnly.pinnedSFTPCount(), hostOnly.pinnedSFTPTabVisible())
 	}
 	for _, tab := range hostOnly.sftpWorkspace.allTabs() {
@@ -1792,110 +1851,37 @@ func TestSFTPPinnedTabDefaultVisibilitySetting(t *testing.T) {
 	}
 }
 
-// TestSFTPPinnedTabCloseButtonAndConfirmation verifies that hovering the
-// top-bar File transfer tab replaces its count badge with a close button,
-// whether the tab is active or not and whether default visibility is on or off.
-// Clicking it asks for confirmation before closing all sub-tabs and hiding the
-// tab.
-func TestSFTPPinnedTabCloseButtonAndConfirmation(t *testing.T) {
-	state, source, _, _ := openTestSFTP(t)
-	viewport := gfx.Size{Width: 1280, Height: 800}
-
-	paintWithHover := func(hovered gfx.ID) *gfx.Canvas {
-		var canvas gfx.Canvas
-		canvas.SetInteraction(hovered, gfx.ID{}, gfx.ID{}, false)
-		state.Paint(&canvas, viewport)
-		return &canvas
-	}
-
-	// Open SFTP from session so there are 2 sub-tabs (Local + Remote).
-	state.openSFTPWindow(source)
-	if state.pinnedSFTPCount() < 2 {
-		t.Fatalf("pinnedSFTPCount = %d, want >= 2", state.pinnedSFTPCount())
-	}
-
-	// Active tab: the close button appears only on hover, for the tab and for
-	// the close icon itself.
-	if _, ok := paintWithHover(gfx.ID{}).HitBounds(hitPinnedSFTPClose); ok {
-		t.Fatal("hitPinnedSFTPClose appeared without hover")
-	}
-	if _, ok := paintWithHover(hitPinnedSFTP).HitBounds(hitPinnedSFTPClose); !ok {
-		t.Fatal("hitPinnedSFTPClose missing when hovering the active tab")
-	}
-	if _, ok := paintWithHover(hitPinnedSFTPClose).HitBounds(hitPinnedSFTPClose); !ok {
-		t.Fatal("hitPinnedSFTPClose disappeared when hovering the close icon itself")
-	}
-	// Hover must not change the tab's layout.
-	rest, _ := paintWithHover(gfx.ID{}).HitBounds(hitPinnedSFTP)
-	hovered, _ := paintWithHover(hitPinnedSFTP).HitBounds(hitPinnedSFTP)
-	if rest != hovered {
-		t.Fatalf("hovering the tab changed its bounds from %v to %v", rest, hovered)
-	}
-
-	// Default visibility ON: hovering still offers the close button.
-	state.sftpPinnedTab = true
-	state.chrome.geometry.valid = false
-	if _, ok := paintWithHover(gfx.ID{}).HitBounds(hitPinnedSFTPClose); ok {
-		t.Fatal("hitPinnedSFTPClose appeared without hover while default visibility is ON")
-	}
-	if _, ok := paintWithHover(hitPinnedSFTP).HitBounds(hitPinnedSFTPClose); !ok {
-		t.Fatal("hitPinnedSFTPClose missing on hover while default visibility is ON")
-	}
-
-	// Turn default visibility back off; the tab stays revealed by entry.
-	state.sftpPinnedTab = false
-	state.chrome.geometry.valid = false
-
-	// Inactive tab (sectionTerminal): hover still offers the close button.
-	state.setActiveSection(sectionTerminal)
-	if _, ok := paintWithHover(gfx.ID{}).HitBounds(hitPinnedSFTPClose); ok {
-		t.Fatal("hitPinnedSFTPClose appeared on the inactive tab without hover")
-	}
-	if _, ok := paintWithHover(hitPinnedSFTP).HitBounds(hitPinnedSFTPClose); !ok {
-		t.Fatal("hitPinnedSFTPClose missing when hovering the inactive tab")
-	}
-	if _, ok := paintWithHover(hitPinnedSFTPClose).HitBounds(hitPinnedSFTPClose); !ok {
-		t.Fatal("hitPinnedSFTPClose disappeared when hovering the close icon on the inactive tab")
-	}
-
-	// Switch back to SFTP and click the close icon: opens danger confirmation
-	// dialog without closing any tabs yet.
-	state.setActiveSection(sectionSFTP)
-	beforeCount := state.pinnedSFTPCount()
+// TestSFTPPanelClose checks cancellation, bulk close and single-tab work protection.
+func TestSFTPPanelClose(t *testing.T) {
+	state, _, w, local, remote, _, _ := openSFTPWorkspaceFixture(t)
 	state.Click(hitPinnedSFTPClose)
-	if state.modal != modalForm || !state.form.danger {
-		t.Fatalf("modal=%v danger=%v, want modalForm with danger=true", state.modal, state.form.danger)
+	if state.modal != modalForm || !state.form.danger || w.totalTabCount() != 2 {
+		t.Fatal("expected confirmation before closing both tabs")
 	}
-	if state.pinnedSFTPCount() != beforeCount {
-		t.Fatalf("sub-tabs closed before confirmation: count=%d, want %d", state.pinnedSFTPCount(), beforeCount)
-	}
-
-	// Canceling keeps all sub-tabs intact.
 	state.Click(hitFormCancel)
-	if state.modal != modalNone {
-		t.Fatalf("modal after cancel = %v, want modalNone", state.modal)
+	if state.activeSFTPWindow() != w || w.totalTabCount() != 2 {
+		t.Fatal("cancel did not preserve tabs")
 	}
-	if state.pinnedSFTPCount() != beforeCount || state.activeSection != sectionSFTP {
-		t.Fatalf("cancel altered workspace: count=%d section=%v", state.pinnedSFTPCount(), state.activeSection)
-	}
-
-	// Confirming closes all sub-tabs, hides the top-bar tab, and leaves sectionSFTP.
 	state.Click(hitPinnedSFTPClose)
 	state.Click(hitFormSubmit)
-	if state.modal != modalNone {
-		t.Fatalf("modal after confirm = %v, want modalNone", state.modal)
+	if state.activeSFTPWindow() != nil || w.totalTabCount() != 0 || state.modal != modalNone || !local.closed || !remote.closed {
+		t.Fatal("confirmation did not close panel and tabs")
 	}
-	if state.pinnedSFTPCount() != 0 {
-		t.Fatalf("pinnedSFTPCount after confirm = %d, want 0", state.pinnedSFTPCount())
+	state.openPinnedSFTPTab()
+	tab := w.visibleTabOn(0)
+	if tab == nil || w.totalTabCount() != 1 {
+		t.Fatal("expected one local tab")
 	}
-	if state.pinnedSFTPTabVisible() {
-		t.Fatal("pinnedSFTPTabVisible remained true after closing all tabs")
+	tab.view.extracting = true
+	state.Click(hitPinnedSFTPClose)
+	if state.modal != modalForm || tab.closed {
+		t.Fatal("unfinished work must be protected")
 	}
-	if state.activeSection != sectionTerminal {
-		t.Fatalf("activeSection after closing all tabs = %v, want sectionTerminal", state.activeSection)
-	}
-	if _, ok := paintWithHover(gfx.ID{}).HitBounds(hitPinnedSFTP); ok {
-		t.Fatal("hitPinnedSFTP still painted after closing all tabs")
+	state.Click(hitFormCancel)
+	tab.view.extracting = false
+	state.Click(hitPinnedSFTPClose)
+	if state.modal != modalNone || !tab.closed || state.sftpPanelOpen {
+		t.Fatal("idle single tab should close immediately")
 	}
 }
 

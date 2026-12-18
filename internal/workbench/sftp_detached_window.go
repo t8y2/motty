@@ -66,7 +66,9 @@ func (state *State) detachSFTPWorkspaceAt(drop *gfx.Point) bool {
 	w.detachedWindow = win
 	state.pinnedSFTPMenu.open = false
 	state.chrome.geometry.valid = false
+	state.sftpPanelOpen = false
 	state.leaveHiddenPinnedSFTPTab()
+	state.refitDockedPanels()
 	w.activate()
 	win.Show()
 	win.Invalidate()
@@ -233,7 +235,10 @@ func (w *sftpWindow) detachedConfig(width, height int, origin *gfx.Point) app.Co
 	cfg.OnPointer = func(event gfx.PointerEvent) gfx.EventResult {
 		if res, handled := w.chipDrag.handlePointer(w.owner, event, hitSFTPDetachedChip, moduleSFTPWorkspace,
 			w.owner.messages.SFTPWindow.Title, w.detachedSubtitle(),
-			func(target *State, _ *components.DockEdge) {
+			func(target *State, edge *components.DockEdge) {
+				if edge != nil {
+					w.owner.setPanelEdge(sidePanelSFTP, *edge)
+				}
 				w.owner.dockSFTPWorkspaceToMain(true)
 			}); handled {
 			return res
@@ -308,15 +313,19 @@ func (w *sftpWindow) requestDetachedClose(allow func()) {
 	closeAllAndAllow := func() {
 		w.closeAllPaneTabs()
 		if w.owner != nil {
-			w.owner.sftpPinnedTabRevealed = false
 			w.owner.chrome.geometry.valid = false
 			w.owner.save()
 		}
 		allow()
 	}
+	busy := w.hasWork()
+	if count < 2 && !busy {
+		closeAllAndAllow()
+		return
+	}
 	w.clearTransientUI()
 	w.closeConfirm = true
-	if w.hasWork() {
+	if busy {
 		w.closingTab = nil
 		for side := range 2 {
 			for _, tab := range w.panes[side].tabs {

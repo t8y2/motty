@@ -11,25 +11,6 @@ import (
 	layoutcore "motty/internal/workspace"
 )
 
-// sftpManagersAvailable reports whether the pinned SFTP workspace is available
-// in this window (unavailable only in terminal-only popout windows).
-func (state *State) sftpManagersAvailable() bool {
-	return !state.terminalOnly
-}
-
-// pinnedSFTPTabVisible reports whether the top-bar File transfer tab is shown.
-// While the workspace is hosted in a detached window, the top-bar tab is hidden
-// so it does not occupy space in the main window. Otherwise, with "Show file
-// transfer tab by default" on it is shown until closed in this window; with it
-// off the tab stays out of the bar until entered in the main window and hides
-// again once all sub-tabs close.
-func (state *State) pinnedSFTPTabVisible() bool {
-	if !state.sftpManagersAvailable() || state.sftpPinnedTabDismissed || state.sftpWorkspaceDetached() {
-		return false
-	}
-	return state.sftpPinnedTab || state.sftpPinnedTabRevealed && state.pinnedSFTPCount() > 0
-}
-
 // fileTransferCause names what is asking for the File transfer workspace.
 type fileTransferCause uint8
 
@@ -57,52 +38,72 @@ func shouldOpenFileTransferWindow(pinnedDefault bool, remainingTabs int, windowO
 	return !windowOpen
 }
 
-// pinnedSFTPClosable reports whether the top-bar File transfer tab offers its
-// close button. A visible tab is always closable, whether it is shown by
-// default, revealed by entry, or empty.
-func (state *State) pinnedSFTPClosable() bool {
-	return state.sftpManagersAvailable() && state.pinnedSFTPTabVisible()
+// sftpManagersAvailable reports whether the pinned SFTP workspace is available
+// in this window (unavailable only in terminal-only popout windows).
+func (state *State) sftpManagersAvailable() bool {
+	return !state.terminalOnly
 }
 
-// revealPinnedSFTPTab shows the top-bar File transfer tab on entry from a
-// session, host or the command palette, clearing an earlier close in this window.
+// setSFTPTabMode switches the workspace host without closing its tabs.
+func (state *State) setSFTPTabMode(pinned bool) {
+	changed := state.sftpPinnedTab != pinned
+	state.sftpPinnedTab = pinned
+	state.sftpPinnedTabDismissed = false
+	state.chrome.geometry.valid = false
+	if !changed || state.sftpWorkspaceDetached() {
+		return
+	}
+	state.sftpPanelOpen = !pinned && state.pinnedSFTPCount() > 0 && state.deck.ActiveWorkspace() != 0
+	if state.activeSection == sectionSFTP && state.sftpPanelOpen {
+		state.setActiveSection(sectionTerminal)
+	}
+	if state.sftpWorkspace != nil {
+		state.refitDockedPanels()
+	}
+}
+
+func (state *State) pinnedSFTPTabVisible() bool {
+	return state.sftpPinnedTab && !state.sftpPinnedTabDismissed && state.sftpManagersAvailable() && !state.sftpWorkspaceDetached()
+}
+
+// revealPinnedSFTPTab uses a full page when there is no terminal to dock beside.
 func (state *State) revealPinnedSFTPTab() {
 	state.sftpPinnedTabDismissed = false
-	if !state.sftpPinnedTab {
-		state.sftpPinnedTabRevealed = true
-	}
 	state.chrome.geometry.valid = false
+	if state.sftpPinnedTab || state.deck.ActiveWorkspace() == 0 {
+		state.sftpPanelOpen = false
+		state.setActiveSection(sectionSFTP)
+		return
+	}
+	state.sftpPanelOpen = true
+	state.setActiveSection(sectionTerminal)
+	state.refitDockedPanels()
 }
 
-// closePinnedSFTPTab is the top-bar File transfer tab's close button: with open
-// sub-tabs it asks before closing them all; an empty tab hides at once.
-func (state *State) closePinnedSFTPTab() {
-	if !state.pinnedSFTPClosable() {
-		return
-	}
-	if state.pinnedSFTPCount() > 0 {
-		state.confirmCloseAllSFTPTabs()
-		return
-	}
-	state.sftpPinnedTabDismissed = true
-	state.sftpPinnedTabRevealed = false
-	state.chrome.geometry.valid = false
+// hideSFTPPanel releases terminal space without stopping transfers.
+func (state *State) hideSFTPPanel() {
+	state.leaveSFTPSection()
+	state.sftpPanelOpen = false
 	state.leaveHiddenPinnedSFTPTab()
-	if state.options.Invalidate != nil {
-		state.options.Invalidate()
-	}
+	state.refitDockedPanels()
+	state.invalidateWindow()
 }
 
-// confirmCloseAllSFTPTabs asks for a destructive confirmation before closing
-// every open sub-tab in the SFTP workspace and hiding the top-bar tab.
-func (state *State) confirmCloseAllSFTPTabs() {
-	count := state.pinnedSFTPCount()
-	if !state.pinnedSFTPClosable() || count == 0 {
+// requestSFTPPanelClose protects multiple tabs and unfinished work.
+func (state *State) requestSFTPPanelClose() {
+	if !state.pinnedSFTPTabVisible() && state.activeSFTPWindow() == nil {
+		return
+	}
+	w := state.sftpWorkspace
+	count := w.totalTabCount()
+	busy := w.hasWork()
+	if count < 2 && !busy {
+		state.closeAllSFTPTabs()
 		return
 	}
 	m := state.messages.SFTPWindow
 	description := fmt.Sprintf(m.CloseAllDescriptionFmt, count)
-	if state.sftpWorkspace != nil && state.sftpWorkspace.hasWork() {
+	if busy {
 		description = fmt.Sprintf(m.CloseAllActiveDescriptionFmt, count)
 	}
 	state.openForm(formDialog{
@@ -149,31 +150,19 @@ func (w *sftpWindow) closeAllPaneTabs() {
 	}
 }
 
-// closeAllSFTPTabs closes every open sub-tab across both SFTP panes, hides the
-// top-bar File transfer tab for this window, and persists once.
+// closeAllSFTPTabs closes both panes and releases their dock space.
 func (state *State) closeAllSFTPTabs() {
-	w := state.sftpWorkspace
-	if w == nil || w.closed {
-		return
-	}
-	state.sftpPinnedTabRevealed = false
-	state.sftpPinnedTabDismissed = true
-	w.closeAllPaneTabs()
+	state.sftpPinnedTabDismissed = state.sftpPinnedTab
 	state.chrome.geometry.valid = false
-	state.leaveHiddenPinnedSFTPTab()
-	state.save()
-	if state.options.Invalidate != nil {
-		state.options.Invalidate()
+	state.sftpWorkspace.closeAllPaneTabs()
+	if state.sftpPanelOpen || state.activeSection == sectionSFTP {
+		state.hideSFTPPanel()
 	}
+	state.save()
 }
 
-// leaveHiddenPinnedSFTPTab moves away from sectionSFTP when the pinned File
-// transfer tab is hidden (for example after closing its last sub-tab while
-// default visibility is disabled).
+// leaveHiddenPinnedSFTPTab leaves the full-page workspace when its tab is hidden.
 func (state *State) leaveHiddenPinnedSFTPTab() {
-	if state.pinnedSFTPCount() == 0 {
-		state.sftpPinnedTabRevealed = false
-	}
 	if state.activeSection != sectionSFTP || state.pinnedSFTPTabVisible() {
 		return
 	}
@@ -187,18 +176,19 @@ func (state *State) leaveHiddenPinnedSFTPTab() {
 }
 
 func (state *State) activeSFTPWindow() *sftpWindow {
-	if state.activeSection != sectionSFTP || state.sftpWorkspaceDetached() {
+	docked := state.sftpPanelOpen && state.terminalPage()
+	if state.activeSection != sectionSFTP && !docked {
 		return nil
 	}
-	if state.sftpWorkspace == nil || state.sftpWorkspace.closed {
+	if state.sftpWorkspace == nil || state.sftpWorkspace.closed || state.sftpWorkspaceDetached() {
 		return nil
 	}
 	return state.sftpWorkspace
 }
 
 func (state *State) sftpFileDialogOpen() bool {
-	if w := state.activeSFTPWindow(); w != nil && !w.closed {
-		return w.openDialogTab() != nil
+	if w := state.activeSFTPWindow(); w != nil && w.openDialogTab() != nil {
+		return true
 	}
 	if state.activeSection != sectionTerminal || state.sidePanelDetached(sidePanelFiles) {
 		return false
@@ -397,9 +387,23 @@ func (state *State) fileTabOwns(id gfx.ID) bool {
 	return !id.IsZero() && tree.Within(id.Scope(), fileTabScope())
 }
 
+// dockedFilesSession returns the session shown in the main window’s terminal file panel.
+func dockedFilesSession(state *State) *Session {
+	session := state.contextSession()
+	if session == nil || session.files == nil || !state.filesPanelShown() || state.sidePanelDetached(sidePanelFiles) {
+		return nil
+	}
+	return session
+}
+
 func (state *State) fileTabHit(id gfx.ID) bool {
 	if id.IsZero() {
 		return false
+	}
+	if session := dockedFilesSession(state); session != nil {
+		if session.files.bookmark.open || id == hitSFTPInlineRename && session.files.rename != nil {
+			return false
+		}
 	}
 	return state.fileTabOwns(id) || tree.Within(id.Scope(), sftpWindowHits)
 }
@@ -436,11 +440,29 @@ func sftpTabPaneRects(bounds gfx.Rect, showStatus bool) (body, status gfx.Rect) 
 }
 
 func (state *State) declareSFTPTab() {
-	if state.activeSection != sectionSFTP || state.sftpWorkspaceDetached() {
+	w := state.activeSFTPWindow()
+	if w == nil {
 		return
 	}
-	w := state.ensureSFTPWorkspaceInitialized()
-	bounds := state.fileManagerPixelBounds(state.viewport)
+	var bounds gfx.Rect
+	if state.terminalPage() {
+		placement := state.workspaceDockPlan(state.deck.ActiveWorkspace(), state.viewport).at[sidePanelSFTP]
+		if !placement.Docked {
+			return
+		}
+		bounds = placement.Panel
+		title := state.messages.SFTPWindow.TabTitle
+		state.declareDockHandle(sidePanelSFTP, bounds, infoBarHeight)
+		ui.Row().Absolute().Left(bounds.X).Top(bounds.Y).Size(bounds.Width, infoBarHeight).Background(state.pal.workspace).Children(func() {
+			ui.Text(title).FontSize(12).MarginSides(6, 0, 0, 10).Grow(1)
+			state.declareIconButton(hitPinnedSFTPClose, iconClose, state.messages.LabelCloseTab, false, iconButtonQuiet).Size(24, 24)
+		})
+		state.declareDockPlacement(sidePanelSFTP, title, placement)
+		bounds.Y += infoBarHeight
+		bounds.Height -= infoBarHeight
+	} else {
+		bounds = state.fileManagerPixelBounds(state.viewport)
+	}
 	if bounds.Width <= 0 || bounds.Height <= 0 {
 		return
 	}
@@ -499,12 +521,12 @@ func (state *State) declareSFTPTabStatus(w *sftpWindow, bounds, rect gfx.Rect) {
 	})
 }
 
-func (state *State) paintSFTPTab(canvas *gfx.Canvas, bounds gfx.Rect) {
+func (state *State) paintSFTPTab(canvas *gfx.Canvas) {
 	w := state.activeSFTPWindow()
+	bounds := state.fileManagerRect
 	if w == nil || bounds.Width <= 0 || bounds.Height <= 0 {
 		return
 	}
-	state.fileManagerRect = bounds
 	canvas.Clip(bounds)
 	defer canvas.Unclip()
 	w.paintTabDetails(canvas, bounds)
@@ -618,6 +640,18 @@ func (state *State) sftpTabKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return gfx.EventResult{}, false
 	}
 	return w.key(event), true
+}
+
+// closeActiveSFTPSubtab handles Close Tab in either workspace layout.
+func closeActiveSFTPSubtab(w *sftpWindow) {
+	if w == nil || w.anyModalOpen() || w.subtabInlineActive() {
+		return
+	}
+	if tab := w.activeSideTab(); tab != nil {
+		if side, ok := w.sideOfTab(tab); ok {
+			w.requestClosePaneTab(side, tab.id)
+		}
+	}
 }
 
 func (state *State) sftpTabShortcut(event gfx.KeyEvent) (gfx.EventResult, bool) {

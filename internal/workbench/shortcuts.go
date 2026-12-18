@@ -789,6 +789,12 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	if event.Repeat && !action.repeats() {
 		return gfx.EventResult{Handled: true}
 	}
+	if action == shortcutCloseTab {
+		if w := state.activeSFTPWindow(); w != nil && state.fileTabHit(event.Target) {
+			closeActiveSFTPSubtab(w)
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+	}
 	if action == shortcutFind {
 		if result, handled := state.sftpFilterShortcut(event.Target); handled {
 			return result

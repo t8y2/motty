@@ -514,14 +514,14 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	for _, title := range []string{m.SettingsSecSFTPPanel, m.SettingsSecDualPane, m.SettingsSecFileList, m.SettingsSecEditor, m.SettingsSecTransfer, m.SettingsSecDownload} {
 		group(settingsFiles, title, title, "")
 	}
-	row(settingsFiles, tools.FilesPanelAutoOpen, "")
+	row(settingsFiles, tools.FilesPanelAutoOpen, tools.FilesPanelAutoOpenDescription)
 	row(settingsFiles, tools.FilesTransferAutoOpen, "")
 	row(settingsFiles, tools.FilesClearCompleted, tools.FilesClearCompletedDescription)
 	row(settingsFiles, tools.FilesFollow, tools.FilesFollowDescription)
 	row(settingsFiles, tools.FilesTerminalFollow, tools.FilesTerminalFollowDescription)
 	row(settingsFiles, tools.FilesFollowSetup, tools.FilesFollowSetupDescription)
-	row(settingsFiles, tools.FilesPinnedTab, tools.FilesPinnedTabDescription)
 	row(settingsFiles, tools.FilesDefaultSort, tools.FilesDefaultSortDescription)
+	row(settingsFiles, tools.FilesPinnedTab, tools.FilesPinnedTabDescription)
 	row(settingsFiles, tools.FilesDirectoryTree, "")
 	row(settingsFiles, tools.FilesPathStyle, tools.FilesPathDescription)
 	row(settingsFiles, tools.FilesColumns, tools.FilesColumnsDescription)

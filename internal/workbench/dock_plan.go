@@ -24,6 +24,7 @@ const (
 	dockBottomMin     = float32(140)
 	aiBottomDefault   = float32(340)
 	dockBottomSpan    = float32(320)
+	sftpDockMinWidth  = float32(320)
 	dockBottomShare   = float32(0.6) // of the room, at most
 )
 
@@ -44,12 +45,16 @@ type panelDock struct {
 	// anchor keeps the stacked column in this panel's place in the dock order;
 	// dropping another panel onto it keeps the target's column where it stood.
 	anchor bool
+	width  float32
 }
 
 // panelEdge is the edge the panel is docked to.
 func (state *State) panelEdge(panel sidePanel) components.DockEdge {
 	if dock := state.panelDocks[panel]; dock.set {
 		return dock.edge
+	}
+	if panel == sidePanelSFTP {
+		return components.DockBottom
 	}
 	if panel.leftByDefault() {
 		return components.DockLeft
@@ -125,7 +130,7 @@ func clearPanelStackIn(docks *[sidePanelCount]panelDock, panel sidePanel) {
 // setPanelStack stacks panel with target in target's column, panel above when
 // above is true. An existing stack either panel stood in is broken first.
 func (state *State) setPanelStack(panel, target sidePanel, above bool) {
-	if panel == target {
+	if !panel.canStackWith(target) {
 		return
 	}
 	edge := state.panelEdge(target)
@@ -172,7 +177,7 @@ func (state *State) panelStackDropAt(panel sidePanel, at gfx.Point) (sidePanel, 
 	}
 	plan, _ := state.panelPlan(panel, state.viewport)
 	for other := sidePanel(0); other < sidePanelCount; other++ {
-		if other == panel || !plan.docked(other) || state.panelEdge(other) == components.DockBottom {
+		if !panel.canStackWith(other) || !plan.docked(other) || state.panelEdge(other) == components.DockBottom {
 			continue
 		}
 		if other.windowLevel() != panel.windowLevel() {
@@ -355,6 +360,9 @@ func (state *State) panelBottomHeight(panel sidePanel, room float32) float32 {
 	height := state.panelDocks[panel].height
 	if height <= 0 {
 		height = dockBottomDefault
+		if panel == sidePanelSFTP {
+			height = room / 3
+		}
 		if panel == sidePanelAssistant {
 			// The title row, the message box and a few lines of the conversation.
 			height = aiBottomDefault
@@ -435,11 +443,13 @@ type savedPanelDock struct {
 	StackTop    bool    `json:"stack_top,omitempty"`
 	StackShare  float32 `json:"stack_share,omitempty"`
 	StackAnchor bool    `json:"stack_anchor,omitempty"`
+	Width       float32 `json:"width,omitempty"`
 }
 
 // savedPanelDocks names the panels one by one, so a panel added later is a new
 // field rather than a changed meaning.
 type savedPanelDocks struct {
+	SFTP      savedPanelDock `json:"sftp,omitzero"`
 	Hosts     savedPanelDock `json:"hosts,omitzero"`
 	Files     savedPanelDock `json:"files,omitzero"`
 	Monitor   savedPanelDock `json:"monitor,omitzero"`
@@ -453,6 +463,8 @@ func (docks *savedPanelDocks) panel(panel sidePanel) *savedPanelDock {
 	switch panel {
 	case sidePanelHosts:
 		return &docks.Hosts
+	case sidePanelSFTP:
+		return &docks.SFTP
 	case sidePanelFiles:
 		return &docks.Files
 	case sidePanelMonitor:
@@ -486,6 +498,7 @@ func (state *State) savedPanelDocks() *savedPanelDocks {
 			out.StackShare = dock.share
 			out.StackAnchor = dock.anchor
 		}
+		out.Width = dock.width
 	}
 	return &docks
 }
@@ -496,14 +509,14 @@ func (state *State) restorePanelDocks(saved *savedPanelDocks) {
 	}
 	for panel := sidePanel(0); panel < sidePanelCount; panel++ {
 		in := saved.panel(panel)
-		dock := panelDock{height: max(in.Height, 0)}
+		dock := panelDock{height: max(in.Height, 0), width: max(in.Width, 0)}
 		for edge, name := range dockEdgeNames {
 			if in.Edge == name {
 				dock.edge, dock.set = components.DockEdge(edge), true
 			}
 		}
 		if in.Stack != "" {
-			if other, ok := panelFromDockName(in.Stack); ok && other != panel {
+			if other, ok := panelFromDockName(in.Stack); ok && panel.canStackWith(other) {
 				dock.partner = uint8(other) + 1
 				dock.top = in.StackTop
 				dock.share = in.StackShare
@@ -572,6 +585,7 @@ var dockDividerIDs = [sidePanelCount]gfx.ID{
 	sidePanelAssistant: hitAIDivider,
 	sidePanelMux:       hitMuxDivider,
 	sidePanelHistory:   hitHistoryPanelDivider,
+	sidePanelSFTP:      tree.ID(panelDockHits, "sftp-divider"),
 }
 
 // dockStackHits names the horizontal dividers between stacked panels.
@@ -657,6 +671,12 @@ func (state *State) setSidePanelWidth(panel sidePanel, width float32, room gfx.R
 		return width
 	}
 	switch panel {
+	case sidePanelSFTP:
+		width = fit(sftpDockMinWidth, room.Width-minPaneWidth)
+		if width == state.panelDocks[panel].width {
+			return -1
+		}
+		state.panelDocks[panel].width = width
 	case sidePanelHosts:
 		width = fit(hostsPanelMinWidth, min(hostsPanelMaxWidth, room.Width*hostsPanelMaxShare))
 		if width == state.hostsPanel.width {
@@ -1134,7 +1154,7 @@ func (state *State) panelOutermost(panel sidePanel, size gfx.Size) bool {
 
 // workspaceDockOrder is the order the panels of a workspace stand in from their
 // edge inward.
-var workspaceDockOrder = [...]sidePanel{sidePanelAssistant, sidePanelMonitor, sidePanelFiles, sidePanelNotes, sidePanelHistory}
+var workspaceDockOrder = [...]sidePanel{sidePanelAssistant, sidePanelMonitor, sidePanelFiles, sidePanelNotes, sidePanelHistory, sidePanelSFTP}
 
 // paintPanelOuterEdge draws a docked panel's 1px boundary on the side where a
 // rail of the window frame stands. The frame takes the panel's own workspace
@@ -1232,6 +1252,17 @@ func (state *State) workspaceDockPlanWith(workspace layoutcore.WorkspaceID, size
 		}
 		spec.Rank = 4
 		level.add(sidePanelHistory, spec)
+	}
+	if state.terminalPage() && state.activeSFTPWindow() != nil {
+		width := state.panelDocks[sidePanelSFTP].width
+		if width <= 0 {
+			width = max(sftpDockMinWidth, bounds.Width/2)
+		}
+		spec := state.dockSpec(sidePanelSFTP, width, bounds)
+		if spec.Edge != components.DockBottom {
+			spec.Min = sftpDockMinWidth
+		}
+		level.add(sidePanelSFTP, spec)
 	}
 	return level.solve(state, bounds, gfx.Size{Width: minPaneWidth, Height: minPaneHeight}, state.snapScale)
 }
