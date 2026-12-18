@@ -602,6 +602,12 @@ type Session struct {
 	questions []sshconn.Question
 	identity  string
 	files     *sftpView
+	// The docked file panel can show a container's filesystem instead of the
+	// host's; filesHost keeps the host view and filesContainers caches visited
+	// containers.
+	filesHost       *sftpView
+	filesContainer  *sftpContainerLocation
+	filesContainers map[string]*sftpContainerLocation
 
 	// Idle pane history lives with this session, not its worker.
 	fileHistory [2]sftpSavedHistory

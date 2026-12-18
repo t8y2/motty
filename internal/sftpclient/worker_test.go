@@ -520,6 +520,24 @@ func TestWorkerListNamesSkipsOwnerAndLinkWork(t *testing.T) {
 	}
 }
 
+// A backend that streams through a bounded transport caps the worker's handle
+// budget, so its opens queue at the budget instead of blocking inside it.
+func TestHandleBudgetCapsAtBackendCapacity(t *testing.T) {
+	budget := newHandleBudget(defaultInitialOpenHandles, defaultMaxOpenHandles)
+	budget.capAt(ContainerStreams)
+	budget.mu.Lock()
+	limit, maxLimit := budget.limit, budget.maxLimit
+	budget.mu.Unlock()
+	if limit != ContainerStreams || maxLimit != ContainerStreams {
+		t.Fatalf("budget = %d/%d, want %d", limit, maxLimit, ContainerStreams)
+	}
+	// A backend that states no capacity leaves the budget as it was.
+	budget.capAt(0)
+	if got := budget.currentLimit(); got != ContainerStreams {
+		t.Fatalf("budget after an empty capacity = %d", got)
+	}
+}
+
 // pipelinedRemote holds every file removal until several are in flight at once,
 // which a removal that sends one request and waits for its answer never reaches.
 type pipelinedRemote struct {

@@ -361,6 +361,7 @@ var (
 	hitSFTPUp              = tree.ID(sftpHits, "sftp-up")
 	hitSFTPParentRow       = tree.ID(sftpHits, "parent-row")
 	hitSFTPRefresh         = tree.ID(sftpHits, "sftp-refresh")
+	hitSFTPContainerMenu   = tree.ID(sftpHits, "sftp-container-menu")
 	hitSFTPFollowToggle    = tree.ID(sftpHits, "sftp-follow-toggle")
 	hitSFTPDownload        = tree.ID(sftpHits, "sftp-download")
 	hitSFTPUpload          = tree.ID(sftpHits, "sftp-upload")
@@ -544,10 +545,15 @@ type State struct {
 	// in the pinned top SFTP tab.
 	sftpWorkspace            *sftpWindow
 	sftpWorkspaceInitialized bool
-	documentTabs             []*fileDocument
-	activeDocumentTab        uint32
-	nextDocumentTabID        uint32
-	documentTabRect          gfx.Rect
+	// containerBudgets hands every container view on one host transport the same
+	// session channels, so two views cannot together exceed what the transport's
+	// session limit allows. Tabs that share a connection share its transport.
+	containerBudgetMu sync.Mutex
+	containerBudgets  map[any]*containerChannelBudget
+	documentTabs      []*fileDocument
+	activeDocumentTab uint32
+	nextDocumentTabID uint32
+	documentTabRect   gfx.Rect
 	// settingsTab is the settings page's tab on the window bar. It is open from
 	// the moment settings are opened until the tab is closed, and whenever the
 	// settings section is in front it is open.
@@ -668,6 +674,7 @@ type State struct {
 	localShellPicker   localShellPicker
 	snippetMenu        snippetMenu
 	sftpMenu           sftpMenu
+	panelContainerMenu sftpContainerMenu
 	sftpHeaderMenu     sftpHeaderMenuRequest
 	fileProperties     sftpFileProperties
 	popups             popupMenus
@@ -2967,8 +2974,12 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		// same identities, and goes to the panel when no tab is in front.
 		if w := state.activeSFTPWindow(); w != nil && !w.closed {
 			w.click(id)
-		} else if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.files != nil && session.files.bookmark.open {
-			sftpPlaceBrowser{owner: state, session: session, view: session.files}.clickBookmarkEditor(id)
+		} else if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.files != nil {
+			if state.panelContainerMenu.open && state.panelContainerMenu.sessionID == session.ID {
+				state.clickSFTP(id)
+			} else if session.files.bookmark.open {
+				sftpPlaceBrowser{owner: state, session: session, view: session.files}.clickBookmarkEditor(id)
+			}
 		}
 	case id.Scope() == hitTabCloseList:
 		state.closeWorkspace(layoutcore.WorkspaceID(uint32(item(id))))

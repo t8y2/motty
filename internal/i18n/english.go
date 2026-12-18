@@ -159,6 +159,11 @@ var EnglishMessages = Messages{
 		DuplicatePaneTab: "Duplicate tab", MovePaneTabLeft: "Move to left pane", MovePaneTabRight: "Move to right pane", OpenInTerminal: "Open in terminal", CloseBatchActiveDescriptionFmt: "Closing %d tabs will stop unfinished transfers, archive extraction and external editor synchronization in %d of them.",
 		LockPaneTab: "Lock Tab", UnlockPaneTab: "Unlock Tab", CloseOtherPaneTabs: "Close Other Tabs", ClosePaneTabsToRight: "Close Tabs to the Right", CloseLockedPaneTabTitle: "Close locked tab?", CloseLockedPaneTabDescriptionFmt: "“%s” is locked. Closing it stops its transfers and closes its connection.",
 		CopyToFmt: "Copy to %s", DirectAvailable: "Direct server transfer", RelayRoute: "Memory relay", DropTransferHint: "Drag files to the other pane or any tab to transfer; view progress in Transfers", Back: "Back",
+		ContainerFiles: "Container filesystem", ContainerHostFiles: "Host filesystem", ContainerMenuLoading: "Loading containers…", ContainerMenuEmpty: "No containers",
+		ContainerMenuFailedFmt: "Could not load containers: %s", ContainerUnavailable: "This connection is not available", ContainerSwitchBusy: "Finish or cancel the work in this pane before switching locations",
+		ContainerUnsupported: "Container files are not available for this host", ContainerNoEngine: "No container engine (Docker, Podman or nerdctl) was found", ContainerPermissionDenied: "The signed-in user cannot access the container engine", ContainerSudoUnsupported: "Container files need the host's own container access; turn off sudo for this session", ContainerTerminalDropUnsupported: "The file panel is showing a container; switch it to the host's files before dropping files on the terminal",
+		ContainerItemsFmt: "%d items · container listing, approximate", ContainerMenuSearchPlaceholder: "Search container name or image", ContainerMenuNoMatch: "No matching containers",
+		ContainerTitleFmt: "Files · %s", ContainerTransferBadge: "Container",
 	},
 	FileWindow: FileWindowMessages{
 		Title: "File preview and editor", Save: "Save", Reload: "Reload", Encoding: "Encoding", Auto: "Auto", Fit: "Fit", Actual: "Actual size", ZoomIn: "Zoom in", ZoomOut: "Zoom out",

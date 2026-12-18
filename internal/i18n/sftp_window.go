@@ -45,4 +45,11 @@ type SFTPWindowMessages struct {
 	LockPaneTab, UnlockPaneTab, CloseOtherPaneTabs, ClosePaneTabsToRight                                                 string
 	CloseLockedPaneTabTitle, CloseLockedPaneTabDescriptionFmt                                                            string
 	CopyToFmt, DirectAvailable, RelayRoute, DropTransferHint, Back                                                       string
+	ContainerFiles, ContainerHostFiles, ContainerMenuLoading, ContainerMenuEmpty                                         string
+	ContainerMenuFailedFmt, ContainerUnavailable, ContainerSwitchBusy, ContainerUnsupported                              string
+	ContainerNoEngine, ContainerPermissionDenied, ContainerSudoUnsupported                                               string
+	ContainerTerminalDropUnsupported                                                                                     string
+	ContainerItemsFmt                                                                                                    string
+	ContainerMenuSearchPlaceholder, ContainerMenuNoMatch                                                                 string
+	ContainerTitleFmt, ContainerTransferBadge                                                                            string
 }

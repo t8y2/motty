@@ -159,6 +159,11 @@ var ChineseMessages = Messages{
 		DuplicatePaneTab: "复制页签", MovePaneTabLeft: "移到左侧窗格", MovePaneTabRight: "移到右侧窗格", OpenInTerminal: "在终端中打开", CloseBatchActiveDescriptionFmt: "关闭这 %d 个页签会停止其中 %d 个页签内尚未完成的传输、解压和外部编辑同步。",
 		LockPaneTab: "锁定页签", UnlockPaneTab: "解锁页签", CloseOtherPaneTabs: "关闭其他页签", ClosePaneTabsToRight: "关闭右侧页签", CloseLockedPaneTabTitle: "关闭已锁定的页签？", CloseLockedPaneTabDescriptionFmt: "「%s」已锁定。关闭后，此页签中的传输将停止，连接也会关闭。",
 		CopyToFmt: "复制到 %s", DirectAvailable: "服务器直传可用", RelayRoute: "内存中转接力", DropTransferHint: "拖放文件到对侧窗格或任意子页签即可传输，进度统一在右上角「传输中心」查看", Back: "返回",
+		ContainerFiles: "容器文件系统", ContainerHostFiles: "主机文件系统", ContainerMenuLoading: "正在读取容器…", ContainerMenuEmpty: "没有容器",
+		ContainerMenuFailedFmt: "读取容器失败：%s", ContainerUnavailable: "当前连接不可用", ContainerSwitchBusy: "当前面板有进行中的任务，完成或取消后再切换位置",
+		ContainerUnsupported: "当前主机不支持容器文件访问", ContainerNoEngine: "未找到可用的容器引擎（Docker、Podman 或 nerdctl）", ContainerPermissionDenied: "当前用户无权访问容器引擎", ContainerSudoUnsupported: "容器文件访问需要主机自身的容器权限，请先关闭当前会话的 sudo", ContainerTerminalDropUnsupported: "文件面板当前显示的是容器，请先切回主机文件再拖放到终端",
+		ContainerItemsFmt: "%d 个项目 · 容器列表为近似", ContainerMenuSearchPlaceholder: "搜索容器名称或镜像", ContainerMenuNoMatch: "没有匹配的容器",
+		ContainerTitleFmt: "文件 · %s", ContainerTransferBadge: "容器",
 	},
 	FileWindow: FileWindowMessages{
 		Title: "文件预览与编辑", Save: "保存", Reload: "重新载入", Encoding: "编码", Auto: "自动", Fit: "适应窗口", Actual: "实际大小", ZoomIn: "放大", ZoomOut: "缩小",
