@@ -90,11 +90,6 @@ type peer struct {
 	remote net.Conn
 }
 
-type copyResult struct {
-	bytes int64
-	err   error
-}
-
 type closeWriter interface {
 	CloseWrite() error
 }
@@ -342,26 +337,65 @@ func (forward *Forward) serve(connection *peer) {
 		forward.wake()
 	}
 
-	uploaded := make(chan copyResult, 1)
-	go func() {
-		count, copyErr := io.Copy(remote, localReader)
-		if writer, ok := remote.(closeWriter); ok {
-			_ = writer.CloseWrite()
-		}
-		uploaded <- copyResult{bytes: count, err: copyErr}
-	}()
-	downloaded, downloadErr := io.Copy(connection.local, remote)
-	_ = connection.local.Close()
-	_ = remote.Close()
-	upload := <-uploaded
-	if downloadErr == nil {
-		downloadErr = upload.err
-	}
-	uploadedBytes, downloadedBytes := uint64(upload.bytes), uint64(downloaded)
+	uploadedBytes, downloadedBytes := forward.relay(connection, localReader, remote)
 	if forward.mode == ModeRemote {
 		uploadedBytes, downloadedBytes = downloadedBytes, uploadedBytes
 	}
-	forward.finish(connection, uploadedBytes, downloadedBytes, downloadErr)
+	// Once the stream is connected, how its endpoints end it—a close, a reset,
+	// or a broken pipe after one side has gone—belongs to that connection and
+	// leaves the forward itself healthy.
+	forward.finish(connection, uploadedBytes, downloadedBytes, nil)
+}
+
+// relay copies both directions until each one ends and closes both
+// connections. A direction that ends cleanly half-closes the connection it
+// writes to, so the opposite direction can still deliver its bytes; a failed
+// direction, or a listener side that cannot half-close, ends both at once. The
+// returned counts are bytes sent from the listener side to the destination and
+// bytes received back.
+func (forward *Forward) relay(connection *peer, localReader io.Reader, remote net.Conn) (uploaded, downloaded uint64) {
+	type directionResult struct {
+		bytes  int64
+		upload bool
+	}
+	results := make(chan directionResult, 2)
+	closeBoth := func() {
+		_ = connection.local.Close()
+		_ = remote.Close()
+	}
+	relayDirection := func(destination net.Conn, source io.Reader, upload bool) {
+		count, err := io.Copy(destination, source)
+		switch {
+		case err != nil:
+			closeBoth()
+		case halfClose(destination):
+			// The opposite direction may still deliver bytes.
+		case !upload:
+			// The listener side cannot half-close, so the stream is over
+			// even if the destination could still take upload bytes.
+			closeBoth()
+		}
+		results <- directionResult{bytes: count, upload: upload}
+	}
+	go relayDirection(remote, localReader, true)
+	go relayDirection(connection.local, remote, false)
+	for range 2 {
+		result := <-results
+		if result.upload {
+			uploaded = uint64(result.bytes)
+		} else {
+			downloaded = uint64(result.bytes)
+		}
+	}
+	closeBoth()
+	return uploaded, downloaded
+}
+
+// halfClose reports the end of a connection's write side when it can carry
+// that signal. It reports whether the opposite direction can keep going.
+func halfClose(connection net.Conn) bool {
+	writer, ok := connection.(closeWriter)
+	return ok && writer.CloseWrite() == nil
 }
 
 func (forward *Forward) finish(connection *peer, uploaded, downloaded uint64, err error) {
