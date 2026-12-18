@@ -664,3 +664,70 @@ func TestNewSSHHostIsAskedInsteadOfRoot(t *testing.T) {
 		t.Fatalf("hint with the setting off = %q, want %q", got, want)
 	}
 }
+
+// The password typed into the New Host form of a host that names no login
+// goes to the first login its prompt is answered with, and to no other.
+func TestFormPasswordGoesToTheFirstAskedLogin(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	state.sshPromptUsername, state.defaultSSHUsername = true, ""
+	state.openHostDialog()
+	state.editor.label.Insert("Asked")
+	state.editor.address.Insert("10.11.11.102")
+	state.editor.password.Insert("form-secret")
+	state.Click(hitDialogSubmit)
+	if state.modal != modalNone {
+		t.Fatalf("submit error = %q", state.dialogError)
+	}
+	host := state.hosts[len(state.hosts)-1]
+	if host.User != "" {
+		t.Fatalf("new SSH host user = %q, want none", host.User)
+	}
+	ask := func(conn *fakeConn, user string) {
+		conn.set(func(status *sshconn.Status) {
+			status.Phase, status.Attempt = sshconn.PhasePasswordPrompt, 1
+			status.Endpoint = sshconn.Endpoint{Host: "10.11.11.102", Port: 22, User: user}
+			status.Questions = []sshconn.Question{{Secret: true}}
+		})
+		state.Wake()
+	}
+	alice := state.openHostSession(host)
+	answerSSHUsername(t, state, "alice")
+	ask(world.conns[0], "alice")
+	if got := world.conns[0].passwords; len(got) != 1 || got[0] != "form-secret" {
+		t.Fatalf("alice was sent %q, want the form's password (modal=%v)", got, state.modal)
+	}
+	alice, _ = state.sessionByIDPointer(alice.ID)
+	if value, found, _ := state.secrets.vault.Get(state.passwordName(alice)); !found || value != "form-secret" {
+		t.Fatalf("alice's slot holds %q (found %v)", value, found)
+	}
+	if _, found, _ := state.secrets.vault.Get(hostSecretName(host.CatalogID, hostPasswordPart)); found {
+		t.Fatal("the host's own slot still holds the password alice took")
+	}
+
+	state.openHostSession(host)
+	answerSSHUsername(t, state, "bob")
+	ask(world.conns[1], "bob")
+	if len(world.conns[1].passwords) != 0 || state.modal != modalPassword {
+		t.Fatalf("bob was sent a saved password: %q modal=%v", world.conns[1].passwords, state.modal)
+	}
+}
+
+// With the prompt on, testing a host that names no login does not dial as the
+// account of this computer.
+func TestHostTestNeedsALoginWhenThePromptIsOn(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	state.sshPromptUsername, state.defaultSSHUsername = true, ""
+	state.openHostDialog()
+	state.editor.address.Insert("10.11.11.103")
+	state.startHostTest()
+	if state.hostTest.outcome != hostTestFailed || state.hostTest.message != state.messages.HostTestNoUser || len(world.configs) != 0 {
+		t.Fatalf("test outcome %v %q, dials %d; want a failure asking for the username", state.hostTest.outcome, state.hostTest.message, len(world.configs))
+	}
+	state.editor.user.Insert("alice")
+	state.startHostTest()
+	if len(world.configs) != 1 || world.configs[0].User != "alice" {
+		t.Fatalf("test with a username dialed %+v", world.configs)
+	}
+}

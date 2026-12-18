@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/vivaui/viva/components"
@@ -8,6 +9,7 @@ import (
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/sshconn"
+	"motty/internal/vault"
 )
 
 // The SSH username prompt asks for the login of an SSH tab whose host names
@@ -79,6 +81,32 @@ func askedUserPasswordPart(target Host, role sshconn.EndpointRole, part string) 
 		return part
 	}
 	return part + ":" + target.User
+}
+
+// claimHostPassword gives the password saved with a host that names no login
+// to the login its prompt is answered with. The host form saves it under the
+// host's own slot, while an asked login reads one of its own
+// (askedUserPasswordPart): it moves there unless that login already has one,
+// so it is offered to the first login answered and never to a second. A vault
+// that cannot be read now keeps it for the next answer.
+func (state *State) claimHostPassword(host Host) {
+	vaultFile := state.secrets.vault
+	if host.ID == 0 || !host.askedUser || vaultFile == nil || vaultFile.Len() == 0 || vaultFile.NeedsConversion() ||
+		state.hostCatalog.usesPasswordCredential(host) {
+		return
+	}
+	plain := hostSecretName(host.CatalogID, hostPasswordPart)
+	asked := hostSecretName(host.CatalogID, askedUserPasswordPart(host, sshconn.EndpointTarget, hostPasswordPart))
+	value, found, err := vaultFile.Get(plain)
+	if err != nil || !found {
+		return
+	}
+	if _, taken, err := vaultFile.Get(asked); err != nil || taken {
+		return
+	}
+	if err := vaultFile.Apply([]vault.Change{{Name: asked, Value: value}, {Name: plain, Delete: true}}); err != nil {
+		state.status = fmt.Sprintf(state.messages.VaultSaveFailedFmt, state.vaultErrorText(err))
+	}
 }
 
 // waitForSSHUsername holds back a connection whose host has no login to ask
@@ -163,7 +191,9 @@ func (state *State) submitSSHUsername() {
 		return
 	}
 	session.usernameQueued, session.usernameAsked = false, false
-	state.startConnection(session, hostWithAskedUser(session.host, user))
+	host := hostWithAskedUser(session.host, user)
+	state.claimHostPassword(host)
+	state.startConnection(session, host)
 	state.status = state.messages.StatusOpened + session.Title
 	state.showNextPrompt()
 }

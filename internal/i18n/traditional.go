@@ -998,6 +998,7 @@ var TraditionalMessages = Messages{
 	HostTest:                             "測試連線",
 	HostTestRunning:                      "正在測試",
 	HostTestNoAddress:                    "請先填寫位址",
+	HostTestNoUser:                       "請先填寫使用者名稱再測試連線",
 	HostTestBrokenRoute:                  "跳板路由已失效，請先修復路由",
 	HostTestConnectedFmt:                 "連線成功 · %s",
 	HostTestHostKey:                      "伺服器可達，但主機金鑰尚未信任，未驗證登入。首次連線時會請你確認。",

@@ -998,6 +998,7 @@ var ChineseMessages = Messages{
 	HostTest:                             "测试连接",
 	HostTestRunning:                      "正在测试",
 	HostTestNoAddress:                    "请先填写地址",
+	HostTestNoUser:                       "请先填写用户名再测试连接",
 	HostTestBrokenRoute:                  "跳板路由已失效,请先修复路由",
 	HostTestConnectedFmt:                 "连接成功 · %s",
 	HostTestHostKey:                      "服务器可达,但主机密钥尚未信任,未验证登录。首次连接时会请你确认。",

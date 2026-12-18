@@ -998,6 +998,7 @@ var EnglishMessages = Messages{
 	HostTest:                             "Test Connection",
 	HostTestRunning:                      "Testing",
 	HostTestNoAddress:                    "Enter an address first",
+	HostTestNoUser:                       "Enter a username to test the connection",
 	HostTestBrokenRoute:                  "The jump route is broken. Fix it first.",
 	HostTestConnectedFmt:                 "Connected · %s",
 	HostTestHostKey:                      "The server answered, but its host key is not trusted yet, so the login was not checked.",

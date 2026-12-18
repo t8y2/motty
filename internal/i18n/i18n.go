@@ -885,6 +885,7 @@ type Messages struct {
 	HostTest                             string
 	HostTestRunning                      string
 	HostTestNoAddress                    string
+	HostTestNoUser                       string
 	HostTestBrokenRoute                  string
 	HostTestConnectedFmt                 string
 	HostTestHostKey                      string
