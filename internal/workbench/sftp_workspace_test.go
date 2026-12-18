@@ -321,7 +321,13 @@ func TestSFTPWorkspaceTransfersRouteToUnifiedTransferCenter(t *testing.T) {
 	w.markSideSelectionChanged(0)
 	state.transfers.open = false
 
-	w.queueSelectionFromSide(0)
+	rows := state.sftpMenuRows(&localTab.session, localTab.view)
+	for i := range rows.count {
+		if entry := rows.entry(i); entry.item.ID == hitSFTPMenuRefresh && entry.chord.Key == gfx.KeyF5 {
+			t.Fatal("dual-pane menu advertises the transfer key as refresh")
+		}
+	}
+	w.key(gfx.KeyEvent{Target: sftpWindowList[0], Key: gfx.KeyF5})
 	if !state.transfers.open || !state.transfers.compact {
 		t.Fatalf("expected upload to open compact Transfer Center card, got open=%t compact=%t",
 			state.transfers.open, state.transfers.compact)

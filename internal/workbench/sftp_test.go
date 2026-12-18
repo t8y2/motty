@@ -20,6 +20,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/text"
 )
 
@@ -1297,6 +1298,58 @@ func TestSFTPCreateRenameChmodAndRefresh(t *testing.T) {
 	}
 }
 
+func TestSFTPPanelF5RefreshesCurrentFolder(t *testing.T) {
+	state, session, fake, remote := openTestSFTP(t)
+	view := session.files
+	shell := fake.shell(t)
+	key(state, 0, gfx.KeyEvent{Key: gfx.KeyF5})
+	if !strings.HasSuffix(shell.typed(), "\x1b[15~") {
+		t.Fatal("F5 did not reach the focused terminal with the file panel open")
+	}
+	remote.mu.Lock()
+	remote.entries[view.path] = []os.FileInfo{workbenchFileInfo{name: "new.txt", mode: 0o644}}
+	remote.mu.Unlock()
+
+	view.listRowsScope = tree.Sub(sftpHits, tree.Name("test-rows"))
+	if !state.Key(gfx.KeyEvent{Target: view.listRowsScope.At(0), Key: gfx.KeyF5}).Handled {
+		t.Fatal("F5 on the file list did not refresh")
+	}
+	waitSFTP(t, state, session, func(view *sftpView) bool {
+		return !view.busy && sftpRowIndexOrNegative(view, "new.txt") >= 0
+	})
+}
+
+func TestSFTPPanelF5OnlyRefreshesTheFocusedList(t *testing.T) {
+	state, view := parentKeyPanel(t)
+	view.local, view.localOnly = true, true
+	dir := t.TempDir()
+	if err := state.listLocal(view, dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "new"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []gfx.KeyEvent{
+		{Target: hitSFTPPath, Key: gfx.KeyF5},
+		{Target: hitSFTPFilter, Key: gfx.KeyF5},
+		{Target: hitSFTPListBackground, Key: gfx.KeyF5, Modifiers: gfx.ModifierControl},
+		{Target: hitSFTPListBackground, Key: gfx.KeyF5, Repeat: true},
+		{Target: hitSFTPListBackground, Key: gfx.KeyF5, Release: true},
+	} {
+		state.Key(event)
+	}
+	f5 := gfx.KeyEvent{Target: hitSFTPListBackground, Key: gfx.KeyF5}
+	view.localBusy = true
+	state.Key(f5)
+	view.localBusy = false
+	if len(view.lfolder.rows) != 0 {
+		t.Fatal("refreshed from a field, modified/repeated key, release or busy list")
+	}
+	if !state.Key(f5).Handled || sftpRowNameIndex(view.lfolder.rows, "new") < 0 {
+		t.Fatal("F5 on an empty local list did not show the new directory")
+	}
+}
+
 func TestSFTPContextMenuRefreshRelistsTheFolder(t *testing.T) {
 	state, session, _, remote := openTestSFTP(t)
 	view := session.files
@@ -1307,22 +1360,35 @@ func TestSFTPContextMenuRefreshRelistsTheFolder(t *testing.T) {
 	if sftpRowIndexOrNegative(view, "arrived.bin") >= 0 {
 		t.Fatal("fixture file was listed before the refresh")
 	}
-	rowEnabled := func() bool {
+	rowEnabled := func(want keymap.Chord) bool {
 		rows := state.sftpMenuRows(session, view)
 		for i := range rows.count {
 			entry := rows.entry(i)
 			if !entry.separator && entry.item.ID == hitSFTPMenuRefresh {
+				if entry.chord != want {
+					t.Errorf("file panel refresh shortcut = %v, want %v", entry.chord, want)
+				}
 				return !entry.item.Disabled
 			}
 		}
 		return false
 	}
-	if !rowEnabled() {
+	f5 := keymap.Chord{Key: gfx.KeyF5}
+	if !rowEnabled(f5) {
 		t.Fatal("background menu has no enabled refresh action")
 	}
 	clickSFTPRow(t, state, view, "notes.txt")
-	if !rowEnabled() {
+	if !rowEnabled(f5) {
 		t.Fatal("entry menu has no enabled refresh action")
+	}
+	state.snippets.list = []snippet{{Name: "Demo", Command: "echo demo", Run: true, Shortcut: f5}}
+	if !rowEnabled(keymap.Chord{}) {
+		t.Fatal("binding F5 to a snippet disabled the refresh action")
+	}
+	state.snippets.list = nil
+	state.shortcuts.bind(shortcutFind, f5)
+	if !rowEnabled(keymap.Chord{}) {
+		t.Fatal("binding F5 to Find disabled the refresh action")
 	}
 	state.chooseSFTPMenu(hitSFTPMenuRefresh)
 	waitSFTP(t, state, session, func(view *sftpView) bool {
