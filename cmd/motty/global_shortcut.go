@@ -146,10 +146,16 @@ func gnomeToggleBinding() (keymap.Chord, bool) {
 	if !slices.Contains(strings.Split(os.Getenv("XDG_CURRENT_DESKTOP"), ":"), "GNOME") {
 		return keymap.Chord{}, false
 	}
-	const schema = "org.gnome.settings-daemon.global-shortcuts.application:/org/gnome/settings-daemon/global-shortcuts/" + applicationID + "/"
+	const schema = "org.gnome.settings-daemon.global-shortcuts"
 	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "gsettings", "get", schema, "shortcuts").Output()
+	// A different portal app ID would make this path return a default empty array.
+	apps, err := exec.CommandContext(ctx, "gsettings", "get", schema, "applications").Output()
+	if err != nil || !strings.Contains(string(apps), "'"+applicationID+"'") {
+		return keymap.Chord{}, false
+	}
+	const path = schema + ".application:/org/gnome/settings-daemon/global-shortcuts/" + applicationID + "/"
+	out, err := exec.CommandContext(ctx, "gsettings", "get", path, "shortcuts").Output()
 	if err != nil {
 		return keymap.Chord{}, false
 	}
@@ -157,10 +163,7 @@ func gnomeToggleBinding() (keymap.Chord, bool) {
 }
 
 func gnomeToggleChord(settings string) keymap.Chord {
-	_, entry, ok := strings.Cut(settings, "('global-shortcut', {")
-	if !ok {
-		return keymap.Chord{}
-	}
+	_, entry, _ := strings.Cut(settings, "('global-shortcut', {")
 	entry, _, _ = strings.Cut(entry, "})")
 	_, values, ok := strings.Cut(entry, "'shortcuts': <['")
 	if !ok {

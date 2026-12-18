@@ -931,7 +931,8 @@ func (state *State) captureShortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.
 		state.shortcutError = state.messages.ShortcutsAcceptInvalid
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
-	if state.globalToggleShortcut.Valid() && chord == state.globalToggleShortcut {
+	if state.globalToggleChoice.Valid() && (chord == state.globalToggleChoice ||
+		state.shortcutCapture == shortcutTabNumber && tabNumberFamily(chord, state.globalToggleChoice)) {
 		state.shortcutError = fmt.Sprintf(state.messages.ShortcutsConflictFmt, state.messages.ShortcutGlobalToggle)
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}

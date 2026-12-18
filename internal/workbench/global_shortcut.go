@@ -150,6 +150,10 @@ func (state *State) restoreGlobalToggleShortcut(saved *savedGlobalShortcut) {
 // OS must hold from then on. A suspended binding belongs to the capture dialog
 // and is left to it.
 func (state *State) ApplyGlobalToggleShortcut() {
+	state.applyGlobalToggleShortcut(toggleStartup)
+}
+
+func (state *State) applyGlobalToggleShortcut(request toggleRequest) {
 	if state == nil || state.options.SetGlobalToggleShortcut == nil || state.globalShortcutSuspended {
 		return
 	}
@@ -170,7 +174,7 @@ func (state *State) ApplyGlobalToggleShortcut() {
 		_ = state.options.SetGlobalToggleShortcut(app.GlobalShortcut{}, false)
 		return
 	}
-	if err := state.bindGlobalToggleShortcut(chord, global); err != nil {
+	if err := state.bindGlobalToggleShortcut(chord, global, request); err != nil {
 		state.NoteGlobalShortcutError(err)
 		return
 	}
@@ -300,7 +304,7 @@ func (state *State) captureGlobalShortcut(event gfx.KeyEvent, chord keymap.Chord
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if state.options.SetGlobalToggleShortcut != nil {
-		if err := state.bindGlobalToggleShortcut(chord, global); err != nil {
+		if err := state.bindGlobalToggleShortcut(chord, global, toggleEdit); err != nil {
 			state.shortcutError = state.globalShortcutErrorText(err)
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
@@ -317,13 +321,19 @@ func (state *State) captureGlobalShortcut(event gfx.KeyEvent, chord keymap.Chord
 	return gfx.EventResult{Handled: true, Repaint: true}
 }
 
-func (state *State) bindGlobalToggleShortcut(chord keymap.Chord, global app.GlobalShortcut) error {
+type toggleRequest uint8
+
+const (
+	toggleStartup toggleRequest = iota
+	toggleEdit
+	toggleResume
+)
+
+func (state *State) bindGlobalToggleShortcut(chord keymap.Chord, global app.GlobalShortcut, request toggleRequest) error {
 	portal := state.options.GlobalShortcutPortal
 	if portal == nil {
 		return state.options.SetGlobalToggleShortcut(global, true)
 	}
-	// Keep the previous choice until the desktop accepts its replacement.
-	editingUnbound := state.globalShortcutCapture && !state.globalToggleApproved
 	return portal.Request(global, func(result app.GlobalShortcutResult) {
 		if state.closed && state.options.Group != nil {
 			state = state.options.Group.first()
@@ -331,23 +341,25 @@ func (state *State) bindGlobalToggleShortcut(chord keymap.Chord, global app.Glob
 		if state == nil || state.closed {
 			return
 		}
-		switch {
-		case result.Status == app.GlobalShortcutBound:
+		if result.Status == app.GlobalShortcutBound {
 			actual, known := portal.Binding()
 			if !known {
-				// Only accept a plain chord, never guess from localized prose.
+				// The portal description may be localized or missing. Neither
+				// invalidates a successful registration.
 				actual, _ = snippetimport.ParseChord(result.Trigger)
+				if _, ok := chordToGlobalShortcut(actual); !ok {
+					actual = chord
+				}
 			}
 			state.acceptGlobalToggleShortcut(chord, actual)
-		case state.globalToggleChoice != chord:
-			state.ApplyGlobalToggleShortcut()
-		// Rejecting a manual request for a dormant X11 key must preserve it.
-		case result.Status == app.GlobalShortcutCanceled && (!editingUnbound || portal.hasBinding(chord, chord != defaultGlobalToggleShortcut())),
-			result.Status == app.GlobalShortcutFailed && !editingUnbound && !portal.hasBinding(chord, true):
+		} else if request == toggleEdit && state.globalToggleShortcut.Valid() {
+			// Resume the suspended key once, even for a same-key edit.
+			state.applyGlobalToggleShortcut(toggleResume)
+		} else if request == toggleStartup && (result.Status == app.GlobalShortcutCanceled || !portal.hasBinding(chord, true)) {
 			state.unbindGlobalToggleShortcut()
 			state.save()
 		}
-		if result.Status == app.GlobalShortcutFailed {
+		if result.Status == app.GlobalShortcutFailed || request == toggleResume && result.Status == app.GlobalShortcutCanceled {
 			state.NoteGlobalShortcutError(result.Err)
 		}
 		state.invalidateWindow()
@@ -435,5 +447,5 @@ func (state *State) resumeSuspendedGlobalShortcut() {
 		return
 	}
 	state.globalShortcutSuspended = false
-	state.ApplyGlobalToggleShortcut()
+	state.applyGlobalToggleShortcut(toggleResume)
 }

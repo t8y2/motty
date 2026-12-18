@@ -3,6 +3,8 @@ package workbench
 import (
 	"testing"
 
+	"motty/internal/i18n"
+
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/keymap"
@@ -29,8 +31,8 @@ func TestGlobalTogglePortalConsent(t *testing.T) {
 		}
 		requested = ""
 	}
-	var desktop keymap.Chord
-	portal.Binding = func() (keymap.Chord, bool) { return desktop, true }
+	desktop, known := keymap.Chord{}, true
+	portal.Binding = func() (keymap.Chord, bool) { return desktop, known }
 	for _, saved := range []*savedGlobalShortcut{nil, {}, &legacy, &custom} {
 		state.restoreGlobalToggleShortcut(saved)
 		state.ApplyGlobalToggleShortcut()
@@ -39,17 +41,15 @@ func TestGlobalTogglePortalConsent(t *testing.T) {
 		}
 	}
 	replacement := state.globalToggleChoice
+	known = false
 	for _, status := range []app.GlobalShortcutStatus{app.GlobalShortcutCanceled, app.GlobalShortcutFailed} {
 		state.openGlobalShortcutCapture()
 		state.captureGlobalShortcut(gfx.KeyEvent{}, replacement)
-		reply(app.GlobalShortcutResult{Status: status})
 		check("Y", custom)
+		reply(app.GlobalShortcutResult{Status: status})
+		check("", custom)
 	}
-	state.clearGlobalToggleShortcut()
-	check("", savedGlobalShortcut{})
-
-	desktop = defaultGlobalToggleShortcut()
-	state.restoreGlobalToggleShortcut(&custom)
+	desktop, known = defaultGlobalToggleShortcut(), true
 	state.ApplyGlobalToggleShortcut()
 	check("", custom) // GNOME registered M, not the saved X11 key Y.
 	state.profileDeferred = true
@@ -68,7 +68,7 @@ func TestGlobalTogglePortalConsent(t *testing.T) {
 	state.restoreGlobalToggleShortcut(state.savedGlobalToggleShortcut())
 	state.ApplyGlobalToggleShortcut()
 	check("M", approved)
-	portal.Binding = func() (keymap.Chord, bool) { return keymap.Chord{}, false }
+	known = false
 	state.ApplyGlobalToggleShortcut()
 	check("", approved)
 	state.profileDeferred = false
@@ -84,12 +84,25 @@ func TestGlobalTogglePortalConsent(t *testing.T) {
 	state.openGlobalShortcutCapture()
 	state.clickShortcutCapture(hitShortcutCaptureReset)
 	check("M", savedGlobalShortcut{})
-	reply(app.GlobalShortcutResult{Status: app.GlobalShortcutBound, Trigger: "Ctrl+Alt+M"})
+	reply(app.GlobalShortcutResult{Status: app.GlobalShortcutBound, Trigger: "Strg+Alt+M"})
 	state.openGlobalShortcutCapture()
 	state.captureGlobalShortcut(gfx.KeyEvent{}, replacement)
 	check("Y", approved)
 	reply(app.GlobalShortcutResult{Status: app.GlobalShortcutCanceled})
 	check("M", approved)
+	reply(app.GlobalShortcutResult{Status: app.GlobalShortcutBound, Trigger: "Press <ctrl><alt>m"})
+	check("", approved)
+
+	// Same-key edits also release the original registration during capture.
+	for _, status := range []app.GlobalShortcutStatus{app.GlobalShortcutFailed, app.GlobalShortcutCanceled} {
+		state.openGlobalShortcutCapture()
+		state.clickShortcutCapture(hitShortcutCaptureReset)
+		check("M", approved)
+		reply(app.GlobalShortcutResult{Status: status})
+		check("M", approved)
+		reply(app.GlobalShortcutResult{Status: app.GlobalShortcutBound})
+		check("", approved)
+	}
 
 	// The portal can accept the request but reuse the previous binding.
 	state.openGlobalShortcutCapture()
@@ -99,7 +112,8 @@ func TestGlobalTogglePortalConsent(t *testing.T) {
 
 	// GNOME lets the user choose another key in the confirmation dialog.
 	state.clearGlobalToggleShortcut()
-	portal.Binding = func() (keymap.Chord, bool) { return desktop, true }
+	check("", savedGlobalShortcut{})
+	known = true
 	state.openGlobalShortcutCapture()
 	state.captureGlobalShortcut(gfx.KeyEvent{}, replacement)
 	reply(app.GlobalShortcutResult{Status: app.GlobalShortcutBound, Trigger: "按下 <ctrl><alt>m"})
@@ -115,5 +129,24 @@ func TestGlobalTogglePortalConsent(t *testing.T) {
 	check("", legacy)
 	if state.globalToggleShortcut.Valid() {
 		t.Fatal("empty desktop registration is still active")
+	}
+}
+
+func TestGlobalToggleReservesDormantKey(t *testing.T) {
+	state := &State{shortcuts: defaultShortcuts(), messages: i18n.EnglishMessages}
+	state.options.GlobalShortcutPortal = &GlobalShortcutPortal{}
+	state.restoreGlobalToggleShortcut(&savedGlobalShortcut{Key: "5", Modifiers: uint8(gfx.ModifierAlt)})
+	key := state.globalToggleChoice
+	if state.chordOwner(key, -1) != state.messages.ShortcutGlobalToggle || state.setTabNumberModifier(hitSettingsTabNumbersAlt) {
+		t.Fatal("snippet or tab numbers could take the saved key")
+	}
+	state.openShortcutCapture(shortcutTabNumber)
+	state.captureShortcut(gfx.KeyEvent{}, keymap.Chord{Modifiers: gfx.ModifierAlt, Char: '1'})
+	if state.shortcutError == "" || state.bindAcceptSuggestion(key) {
+		t.Fatal("shortcut capture or suggestion menu could take the saved key")
+	}
+	state.clearGlobalToggleShortcut()
+	if !state.setTabNumberModifier(hitSettingsTabNumbersAlt) {
+		t.Fatal("clearing the saved key did not free the digit row")
 	}
 }
