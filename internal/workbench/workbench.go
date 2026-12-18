@@ -3663,8 +3663,8 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 		return gfx.EventResult{Handled: true}
 	}
 	defer state.afterEvent(&outcome)
-	if state.activeSection == sectionSettings {
-		state.settingsDemoPointer(event)
+	if state.activeSection == sectionSettings && state.settingsDemoPointer(event) {
+		defer func() { outcome.Repaint = true }()
 	}
 	// A middle click that dismissed the files drawer must not also paste
 	// into the terminal underneath on the next press of the same sequence.
@@ -4113,6 +4113,7 @@ func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
 	// A key press belongs to the tab in front, not to a hover that has not
 	// fired yet; typing or switching tabs must not be undone by its timer.
 	state.tabHover = windowTabHover{}
+	state.cancelSettingsDemoHover()
 	if result := state.appLockShortcut(event, nil); result.Handled {
 		return result
 	}
