@@ -468,6 +468,18 @@ type Messages struct {
 	SettingsLocalStartupEdit                 string
 	SettingsLocalStartupSave                 string
 	SettingsLocalStartupInvalid              string
+	SettingsLocalCustomShell                 string
+	SettingsLocalCustomShellAdd              string
+	SettingsLocalShellName                   string
+	SettingsLocalShellNameInvalid            string
+	SettingsLocalShellProgram                string
+	SettingsLocalShellProgramInvalid         string
+	SettingsLocalShellEnv                    string
+	SettingsLocalShellEnvPlaceholder         string
+	SettingsLocalShellEnvInvalid             string
+	SettingsLocalShellDelete                 string
+	SettingsLocalCustomShellDeleteTitle      string
+	SettingsLocalCustomShellDeleteBodyFmt    string
 	LocalShellDefault                        string
 	ShellEyeHide                             string
 	ShellEyeShow                             string

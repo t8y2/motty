@@ -1223,9 +1223,6 @@ func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	}
 	if event.Target == hitSettingsLocalShell && localShellSettingVisible() && !state.localShellMenu.open && (event.Key == gfx.KeyDown || event.Key == gfx.KeyUp) {
 		state.refreshLocalShells()
-		if len(state.localShellMenu.choices) == 0 {
-			return gfx.EventResult{}, false
-		}
 		state.localShellMenu.open = true
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}

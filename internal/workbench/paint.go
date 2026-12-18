@@ -3654,21 +3654,8 @@ func (state *State) paintHostCatalogIcon(canvas *gfx.Canvas, host Host, bounds g
 		paintSystemBadge(canvas, system, bounds, state.pal)
 		return
 	}
-	kind := iconHosts
-	switch host.Icon {
-	case hostIconTerminal:
-		kind = iconTerminal
-	case hostIconSerial:
-		kind = iconSerial
-	case hostIconGlobe:
-		kind = iconGlobe
-	case hostIconKey:
-		kind = iconKey
-	case hostIconDesktop:
-		kind = iconDesktop
-	}
 	canvas.Rounded(bounds, bounds.Width*0.24, state.hostBadgeFill(background))
-	paintIcon(canvas, kind, insetRect(bounds, 0.24), state.pal.accent)
+	paintIcon(canvas, hostIconKind(host.Icon), insetRect(bounds, 0.24), state.pal.accent)
 }
 
 // hostBadgeFill keeps the line icon's rounded square visible on a selected grid
