@@ -120,7 +120,8 @@ func (state *State) limitToElevatedTerminals() {
 	// may choose what runs with the administrator's rights: the lines a shell types
 	// when it starts and the arguments it is launched with are dropped, and the
 	// default shell stands only when it is one the computer lists itself.
-	state.localStartupCommands, state.localShellArgs = nil, nil
+	state.localStartupCommands, state.localShellArgs, state.localShellEnv, state.localCustomShells = nil, nil, nil, nil
+	state.rebuildLocalShellMenu()
 	if state.elevatedShellChoice(state.localShell).Path == "" {
 		state.localShell = ""
 	}
@@ -147,7 +148,12 @@ func (state *State) elevatedShellChoice(shell string) localshell.Choice {
 	if !state.localShellMenu.loaded {
 		state.refreshLocalShells()
 	}
-	for _, choice := range state.localShellMenu.choices {
+	for _, choice := range state.localShellMenu.shells {
+		if strings.EqualFold(choice.Path, shell) {
+			return choice
+		}
+	}
+	for _, choice := range state.localShellMenu.distros {
 		if strings.EqualFold(choice.Path, shell) {
 			return choice
 		}
@@ -232,6 +238,9 @@ func (state *State) clickLocalShellPickerElevated(id gfx.ID) bool {
 		return false
 	}
 	choice := state.localShellMenu.choices[index]
+	if state.isCustomShellChoice(choice) {
+		return true
+	}
 	state.localShellPicker.open = false
 	state.startElevatedTerminal(choice.Path)
 	return true

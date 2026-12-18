@@ -34,6 +34,7 @@ type localConn struct {
 	shell             string
 	fallbackShells    []string // alternative default shells when shell is blocked by system policy
 	args              []string // the user's launch arguments for shell, frozen when the connection was made
+	env               []string // the user's environment variables for shell, frozen when the connection was made
 	startErr          error
 	wslUser           string
 	wslDirectory      string
@@ -121,7 +122,7 @@ func (conn *localConn) shellConfig(config sshconn.ShellConfig, goos string) loca
 		PixelWidth: config.PixelWidth, PixelHeight: config.PixelHeight, Dir: conn.dir, Notify: config.Notify,
 		WSLUser: conn.wslUser, WSLDirectory: conn.wslDirectory, UserArgs: conn.args,
 	}
-	shell.Env = conn.proxyEnvironment()
+	shell.Env = append(conn.proxyEnvironment(), conn.env...)
 	if config.Command != "" {
 		shell.FallbackShells = nil
 		// A container shell runs the command instead of a login shell. wsl.exe

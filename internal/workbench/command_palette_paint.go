@@ -370,7 +370,7 @@ func (state *State) declareCommandPaletteRow(entry commandPaletteEntry, visible 
 		// A shell can be started with administrator rights from its own row: the
 		// shield shows on the row the pointer or the selection is on, and keeps
 		// its room otherwise so the row does not shift.
-		if shield := connectPickElevated(entry.target); !shield.IsZero() && !palette.switching() && state.canStartElevated() {
+		if shield := state.connectPickElevated(entry.target); !shield.IsZero() && !palette.switching() && state.canStartElevated() {
 			canvas := ui.Canvas()
 			slot := ui.Stack().Size(24, 24).Shrink(0)
 			if selected || canvas != nil && (canvas.Hovered() == id || canvas.Hovered() == shield) {

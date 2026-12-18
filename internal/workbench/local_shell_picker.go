@@ -74,12 +74,15 @@ func (state *State) declareLocalShellPicker() {
 		}
 		rows.add(item)
 		setup, administrator := hitLocalShellPickerSetup.At(index), hitLocalShellPickerElevated.At(index)
+		// An elevated window only runs shells the computer lists itself, so a
+		// custom shell does not offer the shield.
+		elevatedRow := elevated && !state.isCustomShellChoice(choice)
 		width := float32(30)
-		if elevated {
+		if elevatedRow {
 			width *= 2 // the shield, then the gear
 		}
 		rows.trailing(width, func(canvas *gfx.Canvas, slot gfx.Rect, _ gfx.Theme) {
-			if elevated {
+			if elevatedRow {
 				state.paintLocalShellElevated(canvas, administrator, gfx.Rect{X: slot.X, Y: slot.Y, Width: slot.Width / 2, Height: slot.Height})
 				slot = gfx.Rect{X: slot.X + slot.Width/2, Y: slot.Y, Width: slot.Width / 2, Height: slot.Height}
 			}

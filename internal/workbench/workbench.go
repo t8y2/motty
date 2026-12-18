@@ -342,6 +342,7 @@ var (
 	hitKnownHostsRefresh       = tree.ID(knownHostsHits, "known-hosts-refresh")
 	hitKnownHostsDelete        = tree.ID(knownHostsHits, "known-hosts-delete")
 	hitKnownHostsRetrust       = tree.ID(knownHostsHits, "known-hosts-retrust")
+	hitKnownHostsSelectAll     = tree.ID(knownHostsHits, "known-hosts-select-all")
 	hitKnownHostsPrevious      = tree.ID(knownHostsHits, "known-hosts-previous")
 	hitKnownHostsNext          = tree.ID(knownHostsHits, "known-hosts-next")
 	hitKnownHostsDialogDismiss = tree.ID(knownHostsHits, "known-hosts-dialog-dismiss")
@@ -975,6 +976,15 @@ type State struct {
 	// localShellArgs is the line of launch arguments each local shell program
 	// starts with, by the same key; this computer's own, like the commands.
 	localShellArgs map[string]string
+	// localShellEnv is the environment variables each local shell program adds
+	// to what it inherits, one NAME=value per line, by the same key; this
+	// computer's own, like the arguments.
+	localShellEnv map[string]string
+	// localCustomShells are the shells the user added by hand for programs
+	// Motty does not detect. They appear in the shell lists after the detected
+	// ones, and their arguments, environment and startup command are kept in
+	// the maps above under their paths.
+	localCustomShells []localCustomShell
 	// localStartupDialog is the popup that edits one shell's startup command.
 	localStartupDialog localStartupDialog
 	// desktopResolution is the popup that types a custom remote resolution for
@@ -1030,8 +1040,8 @@ type State struct {
 	// What a launch opens once, from the first Wake (see openStartupSessions):
 	// a local terminal, and the saved hosts to connect, by catalog id.
 	// startupLocal opens the machine's default local terminal at a launch;
-	// startupShell opens a specific one of the detected shells instead. At
-	// most one of the two holds.
+	// startupShell opens a specific one of the local shells instead. At most
+	// one of the two holds.
 	startupLocal bool
 	startupShell string
 	startupHosts []string
@@ -2119,11 +2129,18 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 			return &state.desktopResolution.editor
 		}
 	case modalLocalStartupCommand:
+		dialog := &state.localStartupDialog
 		switch hit {
 		case hitLocalStartupField:
-			return &state.localStartupDialog.editor
+			return &dialog.commandEditor
 		case hitLocalStartupArgsField:
-			return &state.localStartupDialog.argsEditor
+			return &dialog.argsEditor
+		case hitLocalStartupEnvField:
+			return &dialog.envEditor
+		case hitLocalStartupNameField:
+			return &dialog.nameEditor
+		case hitLocalStartupProgramField:
+			return &dialog.programEditor
 		}
 	case modalAIRename:
 		if hit == hitAIRenameField {

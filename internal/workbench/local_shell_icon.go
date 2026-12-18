@@ -58,6 +58,10 @@ func (state *State) paintLocalShellIcon(canvas *gfx.Canvas, host Host, bounds gf
 		paintSystemBadge(canvas, wslHostSystem(host.Address), bounds, state.pal)
 		return
 	}
+	if icon := state.localCustomShellIcon(shell); icon != hostIconAuto {
+		state.paintLocalCustomShellIcon(canvas, icon, bounds, background)
+		return
+	}
 	if glyph, ok := localShellGlyph(shell); ok {
 		// The Material glyphs carry their own colors, so the tint only applies
 		// to a shape that has none.
