@@ -4181,6 +4181,17 @@ func (state *State) sftpKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 			}
 			return gfx.EventResult{Handled: true, Repaint: true}, true
 		}
+	case gfx.KeyF5:
+		if event.Release || event.Modifiers != 0 || state.activeSection != sectionTerminal || !state.filesPanelShown() {
+			break
+		}
+		folder := view.active()
+		if (!folder.onListSurface(event.Target) && event.Target != hitSFTPParentRow) ||
+			state.sftpMenu.open || view.rename != nil || view.bookmark.open || !view.panelRowsReady(folder) || folder.searching() {
+			break
+		}
+		state.clickSFTP(hitSFTPRefresh)
+		return gfx.EventResult{Handled: true, Repaint: true}, true
 	case gfx.KeyDelete:
 		// The detached file window already offers Delete on a selected row;
 		// the docked panel should not make the user reach for the toolbar.
