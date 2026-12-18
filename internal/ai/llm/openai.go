@@ -192,8 +192,9 @@ func requiresMaxCompletionTokens(model string) bool {
 	return false
 }
 
-// toolImagesNote introduces the pictures tool calls returned, which Chat
-// Completions cannot put in the tool messages themselves.
+// toolImagesNote introduces the pictures tool calls returned, which follow the
+// round's results: Chat Completions cannot put them in a tool message, and some
+// Anthropic-compatible gateways drop them from a tool_result.
 const toolImagesNote = "The pictures returned by the tool calls above, in the order of the calls."
 
 func (p *openAI) buildBody(req Request) ([]byte, error) {

@@ -220,7 +220,8 @@ func (state *State) remoteProcessMenuRows(process remotetools.Process) menuRows 
 
 func (state *State) remoteProcessActionsBlocked(process remotetools.Process) bool {
 	view := &state.remote
-	return view.loading || view.stale || view.collectedAt.IsZero() ||
+	return view.actionPending(remoteProcessPendingKey(remotetools.ProcessKey(process))) ||
+		view.stale || view.collectedAt.IsZero() ||
 		process.PID <= 1 || process.StartIdentity == ""
 }
 
@@ -401,7 +402,7 @@ func processStateText(state *State, value string) string {
 }
 
 func (state *State) remoteProcessDetailsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
-	if !state.remoteToolsVisible() && !state.remote.processDetails.fromMonitor {
+	if !state.remoteToolsVisible() && !state.monitorProcessDetailsOpen() {
 		return gfx.EventResult{}, false
 	}
 	if state.remote.processDetails.open {

@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"github.com/vivaui/viva/base"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 )
@@ -14,29 +15,30 @@ var (
 // tree, when the user opens it and the window has room for both panes, stands
 // beside the host list or grid.
 const (
-	hostsToolbarTop       = float32(14)
-	hostsBodyGap          = float32(12)
-	hostsBodyMargin       = float32(18)
-	hostsBodyBottom       = float32(18)
-	hostSideHeaderHeight  = float32(28)
-	hostSideTreeGap       = float32(6)
-	hostSideMinWidth      = float32(160)
-	hostSideMaxWidth      = float32(360)
-	hostSideDefaultWidth  = float32(220)
-	hostSidePaneGap       = float32(12)
-	hostListMinWidth      = float32(320)
-	hostsTwoPaneWidth     = float32(620)
-	hostDragGhostHeight   = float32(24)
-	hostDragGhostRadius   = float32(4)
-	hostDragGhostPadX     = float32(8)
-	hostDragGhostFontSize = float32(13)
-	hostDragGhostMaxWidth = float32(220)
-	hostDragGhostOffsetX  = float32(8)
-	hostDragGhostOffsetY  = float32(12)
-	hostSideRowHeight     = hostsPanelGroupRow
-	hostSideIndent        = hostsPanelIndent
-	hostSideGutter        = paneDividerHitWidth/2 + 1
-	hostsListTopGap       = float32(8)
+	hostsToolbarTop        = float32(14)
+	hostsBodyGap           = float32(12)
+	hostsBodyMargin        = float32(18)
+	hostsBodyBottom        = float32(18)
+	hostSideHeaderHeight   = float32(28)
+	hostSideTreeGap        = float32(6)
+	hostSideMinWidth       = float32(160)
+	hostSideMaxWidth       = float32(360)
+	hostSideDefaultWidth   = float32(220)
+	hostSidePaneGap        = float32(12)
+	hostListMinWidth       = float32(320)
+	hostsTwoPaneWidth      = float32(620)
+	hostDragGhostHeight    = float32(24)
+	hostDragGhostRadius    = float32(4)
+	hostDragGhostPadX      = float32(8)
+	hostDragGhostFontSize  = float32(13)
+	hostDragGhostMaxWidth  = float32(220)
+	hostDragGhostOffsetX   = float32(8)
+	hostDragGhostOffsetY   = float32(12)
+	hostSideRowHeight      = hostsPanelGroupRow
+	hostSideIndent         = hostsPanelIndent
+	hostSideDisclosureSlot = float32(24)
+	hostSideGutter         = paneDividerHitWidth/2 + 1
+	hostsListTopGap        = float32(8)
 )
 
 // hostSideRowKind says what one row of the group tree is: the all-hosts row or
@@ -53,13 +55,16 @@ type hostSideRow struct {
 	Kind       hostSideRowKind
 	GroupIndex int
 	Depth      uint8
+	// Branch says the group holds subgroups, so the tree offers the chevron
+	// that opens them. A group of hosts alone has nothing to open here.
+	Branch bool
 }
 
 // hostsToolbarHeight is the room the toolbar row keeps: its top margin, the
 // row itself and the air before the panes below it.
-func hostsToolbarHeight(width float32) float32 {
+func (state *State) hostsToolbarHeight(width float32) float32 {
 	height := hostsToolbarTop + toolbarHeight + hostsBodyGap
-	if width < hostTypeSeparateRowWidth {
+	if state.hostFiltersBelow(width) {
 		height += toolbarHeight + hostsBodyGap
 	}
 	return height
@@ -86,7 +91,7 @@ type hostsLayout struct {
 
 func (state *State) hostsLayout(width, height float32) hostsLayout {
 	layout := hostsLayout{pageWidth: width}
-	top := hostsToolbarHeight(width)
+	top := state.hostsToolbarHeight(width)
 	bodyHeight := max(height-top-hostsBodyBottom, 0)
 	inner := max(width-2*hostsBodyMargin, 0)
 	if state.hostSide.open && state.hasHostFilter() && width >= hostsTwoPaneWidth {
@@ -116,6 +121,10 @@ func (state *State) hostsLayout(width, height float32) hostsLayout {
 	layout.list = gfx.Rect{
 		X: layout.main.X, Y: layout.main.Y + headerHeight + hostsListTopGap,
 		Width: layout.main.Width, Height: max(layout.main.Height-headerHeight-hostsListTopGap, 0),
+	}
+	if state.hostView == hostViewList && len(state.hostTreeRows) > 0 {
+		layout.list.Y += hostColumnHeaderHeight
+		layout.list.Height = max(layout.list.Height-hostColumnHeaderHeight, 0)
 	}
 	if layout.sideVisible {
 		layout.sideHeader = gfx.Rect{X: layout.side.X, Y: layout.side.Y, Width: layout.side.Width - hostSideGutter, Height: hostSideHeaderHeight}
@@ -164,6 +173,14 @@ type hostCatalogSide struct {
 	// could give it, which a narrow window clamps below width; the divider is
 	// painted and dragged at the visible one.
 	width, visibleWidth float32
+	// folded is the tree's own record of the groups whose subgroups it hides.
+	// The list beside it folds the same hierarchy by its own state, so closing
+	// a folder here never takes the hosts out of the list; a name not in the
+	// map is open.
+	folded map[string]bool
+	// disclosure is the chevron column the tree lays out, kept here so a leaf
+	// row can reserve the same column and line its folder up with the branches.
+	disclosure base.TreeDisclosure
 }
 
 func (state *State) hostSideFns() *hostCatalogSide {
@@ -180,6 +197,8 @@ func (state *State) hostSideFns() *hostCatalogSide {
 	side.tree.Key = side.key
 	side.tree.CanDrop = side.canDrop
 	side.tree.Indent = hostSideIndent
+	side.disclosure = base.TreeDisclosure{Slot: hostSideDisclosureSlot}
+	side.tree.Disclosure = &side.disclosure
 	return side
 }
 
@@ -213,8 +232,8 @@ func (state *State) hostSideNode(i int) ui.TreeNode {
 	if row.Kind == hostSideRowGroup {
 		g := state.hostGroups[row.GroupIndex]
 		return ui.TreeNode{
-			Depth: int(row.Depth), Branch: true,
-			Expanded: state.hostSearchGroups.expanded(g),
+			Depth: int(row.Depth), Branch: row.Branch,
+			Expanded: state.hostSideExpanded(g),
 			Selected: state.hostFilterOn && state.hostFilter == g.Name, Height: hostSideRowHeight,
 		}
 	}
@@ -255,6 +274,10 @@ func (state *State) hostSideDeclareRow(i int) {
 		// The all-hosts row has no chevron or folder, so it keeps their gutter;
 		// its name lines up with the groups below it.
 		line = line.PadSides(0, 0, 0, 46)
+	} else if !row.Branch {
+		// A leaf keeps the chevron's column so its folder and name sit at the
+		// depth they would with one, as a file manager's folders do.
+		line = line.PadSides(0, 0, 0, hostSideDisclosureSlot)
 	}
 	line.Children(func() {
 		if row.Kind == hostSideRowGroup {
@@ -264,7 +287,7 @@ func (state *State) hostSideDeclareRow(i int) {
 				label = state.messages.HostGroupDefault
 			}
 			folder := lucideIcons[iconFolderSolid]
-			if state.hostSearchGroups.expanded(g) {
+			if !row.Branch || state.hostSideExpanded(g) {
 				folder = lucideIcons[iconFolderSolidOpen]
 			}
 			ui.Icon(folder).Size(16, 16).Shrink(0)
@@ -285,14 +308,84 @@ func (state *State) hostSideDeclareRow(i int) {
 func (state *State) rebuildHostSideRows() {
 	rows := state.hostSideRows[:0]
 	rows = append(rows, hostSideRow{Kind: hostSideRowAll})
-	treeRows := state.appendHostTreeRows(nil, state.visible, &state.hostSearchGroups, false, false, "", state.hostSearchGroups.expanded, false)
+	branches := state.hostSideBranches()
+	treeRows := state.appendHostTreeRows(nil, state.visible, &state.hostSearchGroups, false, false, "", state.hostSideExpanded, false, false)
 	for _, entry := range treeRows {
 		if entry.Kind != hostTreeGroup {
 			continue
 		}
-		rows = append(rows, hostSideRow{Kind: hostSideRowGroup, GroupIndex: entry.GroupIndex, Depth: entry.Depth})
+		rows = append(rows, hostSideRow{Kind: hostSideRowGroup, GroupIndex: entry.GroupIndex, Depth: entry.Depth, Branch: branches[entry.GroupIndex]})
 	}
 	state.hostSideRows = rows
+}
+
+// hostSideBranches says which groups hold subgroups under the filters in force:
+// only those show a chevron. The hierarchy is read once with every folder open,
+// so a folded folder keeps the chevron that opens it again, and a group of hosts
+// alone gets none.
+func (state *State) hostSideBranches() []bool {
+	branches := make([]bool, len(state.hostGroups))
+	open := func(hostGroup) bool { return true }
+	rows := state.appendHostTreeRows(nil, state.visible, &state.hostSearchGroups, false, false, "", open, false, false)
+	// The rows are depth first: a group row's subgroups are the rows that follow
+	// it before the next row at its depth or above.
+	var path []hostSideBranchDepth
+	for _, row := range rows {
+		for len(path) > 0 && path[len(path)-1].depth >= row.Depth {
+			path = path[:len(path)-1]
+		}
+		if len(path) > 0 {
+			branches[path[len(path)-1].group] = true
+		}
+		path = append(path, hostSideBranchDepth{depth: row.Depth, group: row.GroupIndex})
+	}
+	return branches
+}
+
+// hostSideBranchDepth is one open folder while hostSideBranches walks the rows.
+type hostSideBranchDepth struct {
+	depth uint8
+	group int
+}
+
+// hostSideExpanded says whether the tree shows a group's subgroups. The tree
+// folds its own rows: the list beside it reads the catalog's expansion, so the
+// two views never hide each other's rows.
+func (state *State) hostSideExpanded(group hostGroup) bool {
+	return !state.hostSide.folded[group.Name]
+}
+
+// toggleHostSideGroup opens or closes a group's subgroups in the tree.
+func (state *State) toggleHostSideGroup(index int) {
+	if index < 0 || index >= len(state.hostGroups) {
+		return
+	}
+	name := state.hostGroups[index].Name
+	if name == "" { // the unnamed bucket has no subgroups to open
+		return
+	}
+	if state.hostSide.folded == nil {
+		state.hostSide.folded = make(map[string]bool)
+	}
+	state.hostSide.folded[name] = !state.hostSide.folded[name]
+	state.rebuildHostSideRows()
+}
+
+// setHostSideFolds opens or closes every group's subgroups in the tree.
+func (state *State) setHostSideFolds(expanded bool) {
+	if expanded {
+		clear(state.hostSide.folded)
+	} else {
+		if state.hostSide.folded == nil {
+			state.hostSide.folded = make(map[string]bool)
+		}
+		for _, group := range state.hostGroups {
+			if group.Name != "" {
+				state.hostSide.folded[group.Name] = true
+			}
+		}
+	}
+	state.rebuildHostSideRows()
 }
 
 // hostSideGroup is the group a row names, or -1 for the all-hosts row.
@@ -328,13 +421,14 @@ func (state *State) hostSideCanDrop(from, to int, where ui.TreeDrop) bool {
 // hostSideChanges applies what the user did to the tree in this declaration:
 // choosing the all-hosts row clears the filter, choosing a group narrows the
 // list beside it to that group's contents, and a dragged group moves where it
-// was dropped. A group's chevron opens or closes its subgroups in the tree.
+// was dropped. A group's chevron opens or closes its subgroups in the tree
+// alone, leaving the list beside it as it is.
 func (state *State) hostSideChanges() {
 	side := &state.hostSide
 	if i, ok := side.tree.Toggled(); ok {
 		if row, found := state.hostSideEntry(i); found && row.Kind == hostSideRowGroup {
 			group := row.GroupIndex
-			ui.After(func() { state.toggleHostGroup(group) })
+			ui.After(func() { state.toggleHostSideGroup(group) })
 		}
 	}
 	if i, ok := side.tree.Chosen(); ok {
@@ -397,9 +491,9 @@ func (state *State) declareHostsSide(layout hostsLayout) {
 		Width(layout.sideHeader.Width).Height(layout.sideHeader.Height).PadSides(0, 4, 0, 8).Gap(6).Items(ui.Center).Children(func() {
 		ui.Text(m.HostCatalog.Groups).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.muted).Ellipsis().Shrink(1)
 		ui.Spacer()
-		expand, collapse := state.hostGroupsExpansionActions()
-		state.declareIconButton(hitHostGroupsExpandAll, iconChevronsExpand, m.HostGroupActions.ExpandAll, !expand, iconButtonQuiet).Size(24, 24)
-		state.declareIconButton(hitHostGroupsCollapseAll, iconChevronsCollapse, m.HostGroupActions.CollapseAll, !collapse, iconButtonQuiet).Size(24, 24)
+		expand, collapse := state.hostSideExpansionActions()
+		state.declareIconButton(hitHostSideExpandAll, iconChevronsExpand, m.HostGroupActions.ExpandAll, !expand, iconButtonQuiet).Size(24, 24)
+		state.declareIconButton(hitHostSideCollapseAll, iconChevronsCollapse, m.HostGroupActions.CollapseAll, !collapse, iconButtonQuiet).Size(24, 24)
 	})
 
 	side.tree.RowHeight = hostSideRowHeight

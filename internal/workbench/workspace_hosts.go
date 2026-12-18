@@ -135,5 +135,5 @@ func workspaceHostEligible(host Host) bool {
 }
 
 func workspaceHostRepeatable(host Host) bool {
-	return host.ID != localHostID && host.isSSH()
+	return host.ID == localHostID || host.isSSH()
 }

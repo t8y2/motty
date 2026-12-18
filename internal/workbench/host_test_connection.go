@@ -146,6 +146,9 @@ func (state *State) startHostTest() {
 	state.editor.defaultSSHUsername = state.newSSHHostDefaultUser()
 	draft := state.editor.host(draftID)
 	draft.CatalogID = catalogID
+	if state.connectionNeedsVaultIdentities(draft) {
+		_ = state.loadVaultIdentities()
+	}
 
 	env := state.connectionEnv(state.options.Invalidate)
 	proxySecrets := draftSecrets{base: env.Passwords}

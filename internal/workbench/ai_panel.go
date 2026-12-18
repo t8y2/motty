@@ -102,13 +102,22 @@ const (
 	aiMinTerminal = float32(360)            // the panes keep at least this much beside the panel
 )
 
-func inAIPanel(id gfx.ID) bool {
+func (state *State) inAIPanel(id gfx.ID) bool {
 	if id.IsZero() {
 		return false
 	}
 	// The page-declared elements live under the workbench page's assistant
-	// container; the ones this package paints by hand keep their own feature.
-	return tree.Within(id.Scope(), aiPanelHits) || tree.Within(id.Scope(), aiPanelScope())
+	// container (or a detached assistant window's page root); the ones this
+	// package paints by hand keep their own feature.
+	if tree.Within(id.Scope(), aiPanelHits) || tree.Within(id.Scope(), aiPanelScope()) {
+		return true
+	}
+	if state != nil {
+		if w := state.moduleWindows.panels[sidePanelAssistant]; w != nil && !w.closed && w.root != "" {
+			return tree.Within(id.Scope(), tree.Sub(tree.Feature(w.root), tree.Name(aiPanelPart)))
+		}
+	}
+	return false
 }
 
 type aiDragKind uint8
@@ -522,6 +531,9 @@ func (state *State) aiPanelVisible() bool {
 // aiDocked reports whether the open panel has its place beside the panes of the
 // workspace; when it has not, it is a drawer over them.
 func (state *State) aiDocked(workspace layoutcore.WorkspaceID, size gfx.Size) bool {
+	if state.sidePanelDetached(sidePanelAssistant) {
+		return false
+	}
 	return state.aiPanelVisible() && state.workspaceDockPlan(workspace, size).docked(sidePanelAssistant)
 }
 
@@ -547,7 +559,7 @@ type aiSectionGeometry struct {
 func (state *State) aiSection(size gfx.Size) aiSectionGeometry {
 	m := sectionCardMargin
 	geometry := aiSectionGeometry{right: m, bottom: m}
-	if state.terminalPage() || !state.aiPanelVisible() {
+	if state.terminalPage() || !state.aiPanelVisible() || state.sidePanelDetached(sidePanelAssistant) {
 		return geometry
 	}
 	edge := state.panelEdge(sidePanelAssistant)
@@ -565,7 +577,7 @@ func (state *State) aiSection(size gfx.Size) aiSectionGeometry {
 		spec.Extent = max(spec.Extent, aiPanelMin)
 	}
 	level.add(sidePanelAssistant, spec)
-	plan := level.solve(area, gfx.Size{Width: minPaneWidth, Height: minPaneHeight}, state.snapScale)
+	plan := level.solve(state, area, gfx.Size{Width: minPaneWidth, Height: minPaneHeight}, state.snapScale)
 	placement := plan.at[sidePanelAssistant]
 	if !placement.Docked {
 		return geometry
@@ -625,12 +637,19 @@ func (state *State) aiPanelSync() {
 // setAIPanelOpen shows or hides the panel.
 func (state *State) setAIPanelOpen(open bool) {
 	ai := &state.ai
+	if !open {
+		state.closeDetachedSidePanel(sidePanelAssistant)
+	}
 	if ai.open == open {
+		if open && state.sidePanelDetached(sidePanelAssistant) {
+			state.detachSidePanelAt(sidePanelAssistant, nil)
+		}
 		return
 	}
+	willDetach := open && (state.sidePanelDetached(sidePanelAssistant) || state.moduleDefaultDetached(moduleAssistantPanel))
 	if open {
 		id := state.deck.ActiveWorkspace()
-		if state.monitorShown(id) && !state.monitorAndAICanCoexist(id, state.viewport) {
+		if !willDetach && state.monitorShown(id) && !state.sidePanelDetachedForWorkspace(sidePanelMonitor, id) && !state.monitorAndAICanCoexist(id, state.viewport) {
 			state.closeMonitor()
 		}
 		// A stale hand-back from an earlier close must not fire after a reopen.
@@ -641,6 +660,9 @@ func (state *State) setAIPanelOpen(open bool) {
 		state.refreshAICatalog()
 	}
 	ai.open = open
+	if willDetach {
+		state.detachSidePanelAt(sidePanelAssistant, nil)
+	}
 	if !open {
 		if ai.panel.messageScroll != nil {
 			// The panel's List stops being declared, so the page drops its offset;
@@ -657,22 +679,43 @@ func (state *State) setAIPanelOpen(open bool) {
 	state.aiPanelSync()
 }
 
-// reconcileAIPanelWithMonitor keeps the assistant and the monitor from being
-// left as two drawers at once: when both are open and the window cannot dock
-// them side by side, the monitor keeps the space and the assistant closes, its
-// conversation preserved, as showMonitor already decides for the reverse order.
-// The window must never hold two drawers, and never a scope-less assistant
-// drawer under the monitor's trapped one. Resize and a question the assistant
-// raises on its own call this.
-func (state *State) reconcileAIPanelWithMonitor(size gfx.Size) {
-	if !state.ai.open {
+// reconcileWorkspacePanels keeps the open workspace panels within what the
+// dock can show after a change to the open set, a panel's edge or size, the
+// window size or the active workspace. The window must never hold two drawers,
+// and never a scope-less assistant drawer under the monitor's trapped one.
+//
+// The assistant and the monitor must both dock; when they cannot, the monitor
+// keeps the space and the assistant closes, its conversation preserved, as
+// showMonitor already decides for the reverse order. keep names the panel the
+// user just opened or moved, which stays: moving or opening the assistant
+// closes the monitor instead of the assistant. keep may be zero for a passive
+// change such as a window resize or a workspace switch. Opening the files panel
+// also closes a monitor that cannot dock beside it, so the files panel the user
+// asked for is the one shown.
+func (state *State) reconcileWorkspacePanels(size gfx.Size, keep sidePanel) {
+	if size.Width <= 0 || size.Height <= 0 {
 		return
 	}
 	workspace := state.deck.ActiveWorkspace()
-	if !state.monitorShown(workspace) || state.monitorAndAICanCoexist(workspace, size) {
+	if workspace == 0 {
 		return
 	}
-	state.setAIPanelOpen(false)
+	if state.ai.open && !state.sidePanelDetached(sidePanelAssistant) &&
+		state.monitorShown(workspace) && !state.sidePanelDetachedForWorkspace(sidePanelMonitor, workspace) &&
+		!state.monitorAndAICanCoexist(workspace, size) {
+		if keep == sidePanelAssistant {
+			state.closeMonitor()
+		} else {
+			state.setAIPanelOpen(false)
+		}
+	}
+	if keep == sidePanelFiles && !state.sidePanelDetachedForWorkspace(sidePanelFiles, workspace) &&
+		state.monitorShown(workspace) && !state.sidePanelDetachedForWorkspace(sidePanelMonitor, workspace) {
+		plan := state.workspaceDockPlan(workspace, size)
+		if !plan.docked(sidePanelFiles) || !plan.docked(sidePanelMonitor) {
+			state.closeMonitor()
+		}
+	}
 }
 
 // toggleAIPanel is the window-bar button, the shortcut and the palette entry:
@@ -752,8 +795,11 @@ func (state *State) aiMessagesToEnd() {
 }
 
 func (state *State) aiPanelClick(id gfx.ID) bool {
+	if state.sidePanelDetached(sidePanelAssistant) && !state.moduleWindows.detachedInput {
+		return false
+	}
 	// Modal controls (including AI rename) are dispatched by State.Click.
-	if state.modal != modalNone || !inAIPanel(id) {
+	if state.modalBlocksPanel() || !state.inAIPanel(id) {
 		return false
 	}
 	ai := &state.ai
@@ -794,10 +840,11 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 			state.setAIMode(agent.ModeAsk)
 		}
 	case id == hitAISetup:
-		state.openSettingsCategory(settingsAssistant)
+		state.openAIModelSettings()
 		if ai.needLogin != "" {
 			id := ai.needLogin
-			ai.cfg.selected, ai.needLogin = id, ""
+			ai.needLogin = ""
+			state.aiInspectProvider(id)
 			state.aiStartCLILogin(id, false)
 		}
 	case id == hitAIModelChip:
@@ -1034,6 +1081,9 @@ func (state *State) aiPanelDeleteConversation(index int) {
 // so the runtime would not repaint when it enters or leaves; this reports whether
 // it did, and the caller asks for the repaint.
 func (state *State) aiTrackPointer(event gfx.PointerEvent) (repaint bool) {
+	if state.sidePanelDetached(sidePanelAssistant) && !state.moduleWindows.detachedInput {
+		return false
+	}
 	panel := &state.ai.panel
 	navigationChanged := false
 	previousPointer := panel.pointer
@@ -1156,12 +1206,15 @@ func (state *State) dragAIScrollbar(canvas *gfx.Canvas, scroll *ui.ScrollState, 
 // text hit is a focusable group outside the Tab order; links and copy buttons
 // are declared after it and still win the press.
 func (state *State) aiPanelPointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
-	// The panel and its menus are part of the workbench page now: WindowConfig
-	// gives its controls and the open menu's backdrop their presses first. The
+	if state.sidePanelDetached(sidePanelAssistant) && !state.moduleWindows.detachedInput {
+		return gfx.EventResult{}, false
+	}
+	// The panel and its menus are part of the page now: the window gives the
+	// page's controls and the open menu's backdrop their presses first. The
 	// identities this file paints by hand are outside the page, so a press on
 	// them falls through to the gestures below.
 	if state.aiMenuShown() {
-		if windowPageOwns(event.Target) {
+		if state.aiPageOwns(event.Target) {
 			// The page's menu rows take their choice in the click's event pass.
 			return gfx.EventResult{}, true
 		}
@@ -1169,6 +1222,17 @@ func (state *State) aiPanelPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 		return gfx.EventResult{Handled: true}, true
 	}
 	return state.aiPanelPointerGesture(event)
+}
+
+// aiPageOwns reports whether id is named by the page routing the assistant's
+// pointer: the workbench page in the main window, or the detached assistant
+// window's own page, whose popup menus take their presses and choices in its
+// event pass.
+func (state *State) aiPageOwns(id gfx.ID) bool {
+	if w := state.moduleWindows.detachedOwner; w != nil && w.panel == sidePanelAssistant && w.root != "" {
+		return !id.IsZero() && tree.Within(id.Scope(), tree.Feature(w.root))
+	}
+	return windowPageOwns(id)
 }
 
 // aiPanelPointerGesture is what the panel does with a pointer event after the
@@ -1301,6 +1365,9 @@ func (state *State) aiDrag(event gfx.PointerEvent) gfx.EventResult {
 // aiPanelScroll scrolls the message list, or the history list. A wheel over the
 // rest of the panel is swallowed: it must not scroll the terminal behind it.
 func (state *State) aiPanelScroll(event gfx.ScrollEvent) (gfx.EventResult, bool) {
+	if state.sidePanelDetached(sidePanelAssistant) && !state.moduleWindows.detachedInput {
+		return gfx.EventResult{}, false
+	}
 	// The chip menus are the workbench page's popups: WindowConfig offers the
 	// wheel to the page first, and an open menu owns the wheel over the whole
 	// window, scrolling its own list where the pointer is over it and going
@@ -1450,7 +1517,7 @@ func (state *State) aiPanelKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	if state.aiMenuShown() {
 		return state.aiPanelKeyGesture(event)
 	}
-	if !inAIPanel(event.Target) {
+	if !state.inAIPanel(event.Target) {
 		return gfx.EventResult{}, false
 	}
 	return state.aiPanelKeyGesture(event)
@@ -1472,7 +1539,7 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 		}
 		return gfx.EventResult{Handled: true}, true
 	}
-	if !inAIPanel(event.Target) {
+	if !state.inAIPanel(event.Target) {
 		return gfx.EventResult{}, false
 	}
 	if result, handled := state.aiMessageNavigationKey(event); handled {
@@ -1733,7 +1800,7 @@ func (state *State) aiAskAboutSelection(session *Session) {
 		return
 	}
 	selection := session.term.selection
-	quoted := strings.TrimSpace(selection.text(session.term.screen))
+	quoted := strings.TrimSpace(selection.visibleText(session.term))
 	if quoted == "" {
 		return
 	}

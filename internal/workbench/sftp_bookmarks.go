@@ -16,8 +16,9 @@ import (
 )
 
 var (
-	hitSFTPBrowseSync  = tree.ID(sftpWindowHits, "sync-browsing")
-	hitSFTPBookmarkNew = tree.ID(sftpHits, "bookmark-new")
+	hitSFTPBrowseSync         = tree.ID(sftpWindowHits, "sync-browsing")
+	hitSFTPBookmarkNew        = tree.ID(sftpHits, "bookmark-new")
+	hitSFTPBookmarkNewProfile = tree.ID(sftpHits, "bookmark-new-profile")
 	// The favorite editor's controls. They keep the file window's names so that
 	// every page hosting the view, the docked panel's and a window's own,
 	// routes them to the editor.
@@ -120,6 +121,14 @@ func (state *State) bookmarkScopeSize(host string, shared bool) int {
 // one: a pair takes a folder of each side, and a local terminal's panel has
 // no server.
 func (w sftpPlaceBrowser) pairAvailable() bool {
+	if w.view != nil && w.view.paneTab != nil {
+		other := w.counterpartTab()
+		if other == nil || !other.ready() || other.isLocal() == w.view.paneTab.isLocal() {
+			return false
+		}
+		rs := w.remoteSession()
+		return rs != nil && rs.hasServer()
+	}
 	return w.session.hasServer() && !w.view.localOnly
 }
 
@@ -138,7 +147,11 @@ func (w sftpPlaceBrowser) editFolderFavorite(local bool) {
 	w.view.bookmarksOpen = false
 	if window := w.view.detached; window != nil {
 		window.ui.menuOpen = false
-		window.activeLocal = local
+		if w.view.paneTab != nil {
+			if side, ok := window.sideOfTab(w.view.paneTab); ok {
+				window.setActiveSide(side)
+			}
+		}
 	}
 	favorite, editing := w.folderFavorite(local)
 	if !editing {
@@ -164,6 +177,35 @@ func (w sftpPlaceBrowser) editFolderFavorite(local bool) {
 		kept: editing && favorite.localOnly == "", shared: favorite.bookmark.shared,
 		sync: pair && favorite.bookmark.sync, original: favorite.bookmark, originalLocal: favorite.localOnly,
 		fields: [3]text.Editor{*text.NewEditor(favorite.bookmark.name), *text.NewEditor(localFolder), *text.NewEditor(serverFolder)},
+	}
+}
+
+// editNewProfile opens the favorite editor on a new paired favorite, with both
+// panes' folders filled in: the places menu's location profile entry, beside
+// pressing a pane's star and choosing to keep the other side.
+func (w sftpPlaceBrowser) editNewProfile(local bool) {
+	if !w.pairAvailable() {
+		return
+	}
+	b := &w.view.bookmark
+	if w.view.dialogOpen() || w.navigationBusy() || local && w.localBusy() ||
+		!local && (w.view.busy || !w.connected() || w.session.host.CatalogID == "") {
+		return
+	}
+	w.cancelDrag()
+	w.closeHeaderMenu()
+	w.view.bookmarksOpen = false
+	if window := w.view.detached; window != nil {
+		window.ui.menuOpen = false
+		if w.view.paneTab != nil {
+			if side, ok := window.sideOfTab(w.view.paneTab); ok {
+				window.setActiveSide(side)
+			}
+		}
+	}
+	*b = sftpBookmarkEditor{
+		open: true, local: local, pair: true,
+		fields: [3]text.Editor{*text.NewEditor(""), *text.NewEditor(w.folder(true).path), *text.NewEditor(w.folder(false).path)},
 	}
 }
 
@@ -198,8 +240,12 @@ func (w sftpPlaceBrowser) saveBookmark() {
 		w.saveLocalFavorite(local)
 		return
 	}
+	catalogID := ""
+	if rs := w.remoteSession(); rs != nil {
+		catalogID = rs.host.CatalogID
+	}
 	w.saveConnectionFavorite(sftpBookmark{
-		host: w.session.host.CatalogID, path: path.Clean(server), name: cleanBookmarkName(b.fields[0].String()),
+		host: catalogID, path: path.Clean(server), name: cleanBookmarkName(b.fields[0].String()),
 		local: local, shared: b.shared, sync: b.sync,
 	})
 }
@@ -347,10 +393,7 @@ func (w sftpPlaceBrowser) clickBookmarkEditor(id gfx.ID) {
 // bookmarkPage is the page that declares the favorite editor: the window's
 // own, or the workbench page when the file manager is a tab.
 func (w *sftpWindow) bookmarkPage() *ui.Page {
-	if w.window == nil {
-		return w.owner.windowPage()
-	}
-	return w.windowPage()
+	return w.owner.windowPage()
 }
 
 // dialogOpen reports whether a dialog of the view is open: one of its file
@@ -399,6 +442,9 @@ func (w sftpPlaceBrowser) declareBookmarkDialog() {
 	title, side := m.FavoriteAdd, 2
 	if b.editing {
 		title = m.FavoriteEdit
+	}
+	if b.pair {
+		title = m.FavoriteProfileTitle
 	}
 	if b.local {
 		side = 1
@@ -493,10 +539,11 @@ func (w sftpPlaceBrowser) declareBookmarkFolder(local bool) {
 func (w sftpPlaceBrowser) declareBookmarkScopeMenu(trigger ui.Box) {
 	b, m := &w.view.bookmark, w.owner.messages.SFTPWindow
 	var rows menuRows
-	rows.add(components.ContextMenuItem{ID: hitSFTPBookmarkScopeSite, Label: m.FavoriteSite, Kind: components.ContextMenuRadio, Selected: !b.shared, Disabled: w.session.host.CatalogID == ""})
+	rs := w.remoteSession()
+	rows.add(components.ContextMenuItem{ID: hitSFTPBookmarkScopeSite, Label: m.FavoriteSite, Kind: components.ContextMenuRadio, Selected: !b.shared, Disabled: rs == nil || rs.host.CatalogID == ""})
 	rows.add(components.ContextMenuItem{ID: hitSFTPBookmarkScopeShared, Label: m.FavoriteShared, Kind: components.ContextMenuRadio, Selected: b.shared})
 	ui.Menu(trigger, &b.scopeOpen, func(menu *ui.MenuItems) {
-		rows.declare(menu, func(id gfx.ID) { w.clickBookmarkEditor(id) })
+		rows.declare(w.owner.after, menu, func(id gfx.ID) { w.clickBookmarkEditor(id) })
 	})
 }
 

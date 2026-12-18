@@ -167,9 +167,13 @@ func putPointer(buf []byte, off int) {
 
 func putInput(buf []byte, off int) {
 	putCapHeader(buf, off, TypeInput, inputSize)
-	// INPUT_FLAG_SCANCODES | INPUT_FLAG_MOUSEX: the client sends keys and the
-	// X1/X2 side buttons (MS-RDPBCGR 2.2.7.1.6).
-	binary.LittleEndian.PutUint16(buf[off+4:], 0x0001|0x0004)
+	// INPUT_FLAG_SCANCODES | INPUT_FLAG_MOUSEX | INPUT_FLAG_UNICODE: the client
+	// sends keys, the X1/X2 side buttons, and Unicode keyboard events
+	// (MS-RDPBCGR 2.2.7.1.6; FreeRDP advertises the same flags). Unicode events
+	// are used for characters without a US key and for SendText; Windows
+	// Server 2022's PowerShell 5.1 with PSReadLine 2.0 ignores them even with
+	// this flag, so desktop_act type sends US-keyboard characters as scancodes.
+	binary.LittleEndian.PutUint16(buf[off+4:], 0x0001|0x0004|0x0010)
 	binary.LittleEndian.PutUint32(buf[off+8:], 0x00000409) // keyboardLayout
 	binary.LittleEndian.PutUint32(buf[off+12:], 4)         // keyboardType
 	binary.LittleEndian.PutUint32(buf[off+20:], 12)        // keyboardFunctionKey

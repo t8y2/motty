@@ -107,7 +107,7 @@ func standardImplementation(banner string) bool {
 // RouterOS and Ruijie RGOS. Each one serves its vendor's command line, never
 // a shell. A device that names a general server (Junos and Arista serve
 // OpenSSH) or hides its name is only known by the host's own setting.
-var deviceSoftware = [...]string{"cisco", "huawei", "comware", "vrp", "rosssh", "rgos"}
+var deviceSoftware = [...]string{"cisco", "huawei", "h3c", "comware", "vrp", "rosssh", "rgos"}
 
 // DeviceSoftware returns the software token a server's identification string
 // names: the part after "SSH-2.0-" up to the first "-", "_" or space. It is
@@ -308,11 +308,14 @@ func (conn *Conn) detectRemoteSystem(client *ssh.Client, banner string) (RemoteS
 	// login message is delivered there and nowhere else, so this probe must not
 	// take that place (ADR 0025).
 	conn.waitPrimaryShell()
+	if conn.commandSessionsDisabled() {
+		return guess, false
+	}
 	probes := conn.probeState()
 	probes.begin()
 	session, err := client.NewSession()
 	if err != nil {
-		conn.endProbeCommand(probeOutcome(nil, conn.ctx, err))
+		conn.endProbeCommand(probeOutcome(nil, conn.ctx, classifyCommandSessionError(err)))
 		return guess, false
 	}
 	type answer struct {
@@ -327,7 +330,7 @@ func (conn *Conn) detectRemoteSystem(client *ssh.Client, banner string) (RemoteS
 	session.Stdout = probeOut
 	go func() {
 		err := session.Run(remoteSystemCommand)
-		answered <- answer{probeOut.Bytes(), err}
+		answered <- answer{probeOut.Bytes(), classifyCommandStartError(remoteSystemCommand, err)}
 	}()
 	timer := time.NewTimer(remoteSystemProbeTimeout)
 	defer timer.Stop()

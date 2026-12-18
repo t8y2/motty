@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -54,6 +55,7 @@ const (
 	iconLock
 	iconRefresh
 	iconArrowUp
+	iconArrowRight
 	iconFolderOpen
 	iconActivity
 	// iconGauge is the resource monitor's own glyph: the speedometer that says
@@ -80,6 +82,7 @@ const (
 	iconAlert
 	iconCircleCheck
 	iconRadio
+	iconRadioOff
 	iconKeyboard
 	iconStar
 	iconStarSolid
@@ -123,7 +126,9 @@ const (
 	iconProcess
 	iconDirectoryTree
 	iconListTree
+	iconWrapText
 	iconFollowFolder
+	iconLocateFromTerminal
 	// iconArrowUpDown is the command bar's order button.
 	iconArrowUpDown
 	iconLocalProxy
@@ -154,6 +159,7 @@ const (
 	// iconLatency is the network latency readout glyph (clock + ascending ping bars).
 	iconLatency
 	iconPodman
+	iconContainerd
 	iconCodeXml
 	iconTags
 )
@@ -191,6 +197,7 @@ func (state *State) beginInterfacePaint(canvas *gfx.Canvas) bool {
 // Paint renders the application from state using stable hit identities.
 func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	defer state.syncShortcutCapture()
+	defer state.requestTabHoverFrame(canvas)
 	defer canvas.SetReduceMotion(state.beginInterfacePaint(canvas))
 	if state.setMenuBar != nil && canvas.WindowActive() {
 		state.setMenuBarTerminalInput(state.terminalTakesShortcuts(canvas.Focused()))
@@ -228,6 +235,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.toolbarDock.bottomViewports = [2]gfx.Rect{}
 	state.toolbarDock.sideViewports = [4]gfx.Rect{}
 	state.contextRect = gfx.Rect{}
+	state.monitorRect = gfx.Rect{}
 	state.hostsBounds, state.chrome.hostList = gfx.Rect{}, gfx.Rect{}
 	state.verticalTabs.bounds, state.verticalTabs.slot = gfx.Rect{}, ui.Box{}
 	// slotRect is not cleared: it is the navigation rail's list rectangle from
@@ -251,8 +259,10 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 			state.tabInline = tabInline{}
 		}
 	}
-	state.ai.panel.targetBounds = gfx.Rect{}
-	state.aiPanelBeginPaint()
+	if !state.sidePanelDetached(sidePanelAssistant) {
+		state.ai.panel.targetBounds = gfx.Rect{}
+		state.aiPanelBeginPaint()
+	}
 	if state.noteSidebarFocusBack && state.activeSection == sectionTerminal {
 		state.noteSidebarFocusBack = false
 		canvas.RequestFocus(state.activeTerminalFocusHit())
@@ -296,6 +306,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.requestPasteFrames(canvas)
 	if session := state.fullscreenDesktop(); session != nil {
 		state.beginMenus()
+		state.hostDetail.beginPaint()
 		bounds := gfx.Rect{Width: size.Width, Height: size.Height}
 		state.windowPage().Draw(canvas, bounds, state.declareShell)
 		state.paintDesktopDetails(canvas, session, bounds)
@@ -303,7 +314,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 		state.transfers.recordHoverPointer(canvas)
 		// The transfer tooltip is replaced by its hover preview. Keep the hit's
 		// Hint for assistive technology, but never paint a second label over it.
-		if canvas.Hovered() != hitTransferCenter {
+		if canvas.Hovered() != hitTransferCenter && !state.hostDetail.suppressesTooltip() {
 			state.tooltip.Paint(canvas, state.Theme(), state.windowRect(), components.TooltipOptions{Layer: tooltipLayer, SideOffset: tooltipGap}, components.HoverTooltipDelay)
 		}
 		state.fileNotices.paintAt(canvas, state.Theme(), state.windowRect(), state.toastPlacement.position())
@@ -358,6 +369,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	// scroll/focus state.
 	state.beginMenus()
 	state.beginHostsPaint()
+	state.hostDetail.beginPaint()
 	state.windowPage().Draw(canvas, gfx.Rect{Width: size.Width, Height: size.Height}, state.declareShell)
 	if state.verticalTabs.slot != (ui.Box{}) {
 		state.verticalTabs.slotRect = state.verticalTabs.slot.Rect()
@@ -404,7 +416,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	if !terminal {
 		state.paintToolbarDockSide(canvas, size)
 	}
-	state.paintToolbarDockBottom(canvas, size)
+	state.paintToolbarDockBottom(canvas)
 	viewport := state.windowRect()
 	state.paintAITargetSelect(canvas)
 	state.settleFindPreferences(canvas)
@@ -414,13 +426,16 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.recordTransferDetailAnchors(canvas)
 	state.requestReconnectFrames(canvas)
 	state.requestAutofillFrames(canvas)
+	state.requestTriggerFrames(canvas)
 	state.requestLoginCommandFrames(canvas)
 	state.requestInjectionFrames(canvas)
 	state.requestIdleKeepAliveFrames(canvas)
 	state.paintLocalProxyFocus(canvas)
 	state.transfers.recordHoverPointer(canvas)
 	// Last, so a tooltip is never covered by what it describes.
-	if _, formatting := canvas.Hovered().In(hitNoteFormats); !formatting && canvas.Hovered() != hitTransferCenter {
+	sftpTooltipActive := state.activeSection == sectionSFTP && state.sftpWorkspace != nil &&
+		state.sftpTooltipHitInside(canvas, state.fileManagerPixelBounds(size))
+	if _, formatting := canvas.Hovered().In(hitNoteFormats); !formatting && canvas.Hovered() != hitTransferCenter && !sftpTooltipActive && !state.hostDetail.suppressesTooltip() {
 		state.tooltip.Paint(canvas, state.Theme(), viewport, components.TooltipOptions{Layer: tooltipLayer, SideOffset: tooltipGap}, components.HoverTooltipDelay)
 	}
 	state.fileNotices.paintAt(canvas, state.Theme(), gfx.Rect{Y: windowBarHeight, Width: size.Width, Height: max(size.Height-windowBarHeight, 0)}, state.toastPlacement.position())
@@ -513,12 +528,16 @@ var rowGlideMotion = gfx.SpringMotion(220*time.Millisecond, 0)
 // out: the assistant's button, the room the active session's name is drawn in,
 // and, for each tab, where its system and its light go.
 type windowBar struct {
-	assistant  ui.Box
-	transfers  ui.Box
-	broadcast  ui.Box
-	title      ui.Box
-	titleLabel string
-	tabs       []barTab
+	assistant       ui.Box
+	transfers       ui.Box
+	broadcast       ui.Box
+	pinnedSFTP      ui.Box
+	pinnedSFTPClose ui.Box
+	tabPicker       ui.Box
+	title           ui.Box
+	titleLabel      string
+	tabs            []barTab
+	tooltipGapTab   gfx.ID
 }
 
 type barTab struct {
@@ -557,6 +576,9 @@ type barTab struct {
 type barGeometry struct {
 	width             float32
 	tabCount          int
+	showTabPicker     bool
+	pinnedSFTPVisible bool
+	pinnedSFTPCount   int
 	barButtons        int
 	leftButtons       int
 	broadcastLabel    string
@@ -664,13 +686,6 @@ func (state *State) windowTabRequestedWidths(canvas *gfx.Canvas) []float32 {
 					break
 				}
 			}
-		case windowTabFile:
-			for _, fileTab := range state.sftpTabs {
-				if fileTab != nil && !fileTab.closed && fileTab.session.ID == tab.id {
-					label = state.sftpFileTabTitle(fileTab)
-					break
-				}
-			}
 		case windowTabDocument:
 			if doc := state.documentTabByID(tab.id); doc != nil {
 				label, light = state.documentTabTitle(doc), false
@@ -703,8 +718,10 @@ func (state *State) windowPage() *ui.Page {
 // example when a virtualized List measures off-screen rows at new heights).
 func (state *State) retryWindowPage() {
 	state.chrome.workspaceSlot, state.chrome.lockup = ui.Box{}, ui.Box{}
-	state.ai.panel.targetBounds = gfx.Rect{}
-	state.aiPanelBeginPaint()
+	if !state.sidePanelDetached(sidePanelAssistant) {
+		state.ai.panel.targetBounds = gfx.Rect{}
+		state.aiPanelBeginPaint()
+	}
 	state.beginMenus()
 }
 
@@ -775,6 +792,7 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 	}
 	deactivate := config.OnDeactivate
 	config.OnDeactivate = func() gfx.EventResult {
+		state.tabHover = windowTabHover{}
 		state.appLockWindowDeactivated()
 		state.setMenuBarTerminalInput(false)
 		state.menuBarInactive = true
@@ -850,6 +868,7 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 // the wheel over its backdrop: the panel keeps still behind it, as it did when
 // its list was painted by hand and the window's own handler saw the event first.
 func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
+	state.tabHover = windowTabHover{}
 	if state.appAccessBlocked() {
 		return gfx.EventResult{Handled: true}
 	}
@@ -867,8 +886,8 @@ func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
 		p := &state.editor.tagPicker
 		return gfx.EventResult{Handled: true, Repaint: pointInRect(event.X, event.Y, p.popup) && p.control.Wheel(event)}
 	}
-	if state.aiMenuShown() {
-		// An open chip menu is the page's popup and owns the wheel; its own
+	if state.tabPickerOpen || state.aiMenuShown() {
+		// An open tab or chip menu is the page's popup and owns the wheel; its own
 		// scroll route (and its backdrop) decide where the event goes.
 		return state.windowPage().RouteWheel(event)
 	}
@@ -909,6 +928,9 @@ func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
 		if result, handled := state.noteSidebarWheel(event); handled {
 			return result
 		}
+	}
+	if result, handled := state.sftpTabScroll(event); handled {
+		return result
 	}
 	return state.windowPage().Wheel(event)
 }
@@ -1018,6 +1040,7 @@ func (state *State) declareShell() {
 			state.declareContextPanel()
 			state.declareHostsPanel()
 			state.declareMuxPanel()
+			state.declareHistoryPanel()
 			state.declareNoteSidebar()
 		} else if state.activeSFTPWindow() != nil {
 			// The file-manager tab is part of the page like the panes.
@@ -1047,7 +1070,6 @@ func (state *State) declareShell() {
 	// its list and its sort switch are page elements.
 	state.declareCommandPalette()
 	// The command-history picker is a dialog of the same page.
-	state.declareHistory()
 	// The workbench's modal dialogs are overlays of this same page.
 	state.declareAIDialogs()
 	state.declareCredentialDialog()
@@ -1079,6 +1101,7 @@ func (state *State) declareShell() {
 	state.declareWorkspaceCardDragOverlay()
 	state.declareToolbarDockDragOverlay()
 	state.declarePanelDockDragOverlay()
+	state.declareForeignModuleDragOverlay()
 	state.declareTransferProgressCards()
 }
 
@@ -1099,6 +1122,8 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 		broadcastLabel = state.activeBroadcastLabel()
 	}
 	tabCount := len(state.workspaceTabs) + state.fileTabCount()
+	pinnedSFTPVisible := state.pinnedSFTPTabVisible()
+	pinnedSFTPCount := state.pinnedSFTPCount()
 	locked := false
 	for _, tab := range state.workspaceTabs {
 		locked = locked || tab.Locked
@@ -1106,6 +1131,8 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 	tabWidths := state.windowTabRequestedWidths(canvas)
 	geometry := &chrome.geometry
 	if geometry.valid && geometry.width == width && geometry.tabCount == tabCount &&
+		geometry.pinnedSFTPVisible == pinnedSFTPVisible &&
+		geometry.pinnedSFTPCount == pinnedSFTPCount &&
 		geometry.barButtons == buttons && geometry.leftButtons == leftButtons && geometry.broadcastLabel == broadcastLabel &&
 		geometry.orientation == state.tabOrientation &&
 		geometry.locked == locked &&
@@ -1130,7 +1157,7 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 		layoutWidths = append(layoutWidths, probeTab.Rect().Width)
 	}
 	*geometry = barGeometry{
-		width: width, tabCount: tabCount, barButtons: buttons, leftButtons: leftButtons, leading: leading, trailing: trailing, padLeft: padLeft, padRight: padRight, valid: true,
+		width: width, tabCount: tabCount, pinnedSFTPVisible: pinnedSFTPVisible, pinnedSFTPCount: pinnedSFTPCount, barButtons: buttons, leftButtons: leftButtons, leading: leading, trailing: trailing, padLeft: padLeft, padRight: padRight, valid: true,
 		locked:         locked,
 		numbers:        state.tabNumbers,
 		orientation:    state.tabOrientation,
@@ -1145,6 +1172,13 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 		// file-tab strip and the one-tab scroll steps use it as a uniform pitch,
 		// and for a horizontal strip layoutWidths carries the real per-tab widths.
 		geometry.tabWidth = chrome.probeTabs[0].Rect().Width
+	}
+	// Reserve the picker only after the probe finds overflow at the tabs'
+	// minimum widths. The picker must not be what causes the overflow.
+	if state.tabOrientation == tabsHorizontal && tabCount > 1 && geometry.contentWidth(tabCount)-barGap > geometry.area.Width {
+		geometry.showTabPicker = true
+		geometry.area.Width = max(geometry.area.Width-barButtonSize, 0)
+		geometry.row.Width = max(geometry.row.Width-barButtonSize, 0)
 	}
 	return *geometry
 }
@@ -1179,18 +1213,13 @@ func (state *State) declareProbeBar() {
 // new-tab button stays at the end of that room instead of being pushed out of the
 // window. With probe set only the places are declared, for windowBarGeometry.
 func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geometry barGeometry, scroll float32) {
-	m, pal, chrome := state.messages, state.pal, &state.chrome
-	visibleFileTabs := 0
-	for _, tab := range state.sftpTabs {
-		if tab != nil && !tab.closed {
-			visibleFileTabs++
-		}
-	}
-	visibleFileTabs += state.documentTabCount()
-	visibleFileTabs += state.settingsTabCount()
+	m, chrome := state.messages, &state.chrome
+	visibleFileTabs := state.documentTabCount() + state.settingsTabCount()
 	settingsPlace := state.settingsTabPlace()
 	settingsDeclared := false
 	bar.tabs = bar.tabs[:0]
+	bar.pinnedSFTP = ui.Box{}
+	bar.pinnedSFTPClose = ui.Box{}
 	bar.title = ui.Box{}
 	bar.titleLabel = ""
 	if probe {
@@ -1206,9 +1235,14 @@ func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geome
 		row.Background(state.windowFrameColor())
 	}
 	row.Children(func() {
-		// The terminal-only window has no hosts page to go home to.
+		// The terminal-only window has no hosts page or pinned SFTP workspace.
 		if !state.terminalOnly {
-			state.barButton(probe, hitHome, iconHome, m.NavHosts).MarginSides(0, barGap+2, 0, 0)
+			if state.pinnedSFTPTabVisible() {
+				state.barButton(probe, hitHome, iconHome, m.NavHosts).MarginSides(0, barGap, 0, 0)
+				state.declarePinnedSFTPTab(bar, probe)
+			} else {
+				state.barButton(probe, hitHome, iconHome, m.NavHosts).MarginSides(0, barGap+2, 0, 0)
+			}
 		}
 		state.declareElevatedBadge()
 		state.declareToolbarDockTop(probe, toolbarDockTopLeft)
@@ -1274,83 +1308,6 @@ func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geome
 						}
 					}
 					visibleFileIndex := 0
-					for _, fileTab := range state.sftpTabs {
-						if fileTab == nil || fileTab.closed {
-							continue
-						}
-						baseIndex := len(state.workspaceTabs) + visibleFileIndex
-						visibleFileIndex++
-						id, closeID := sftpFileTabID(fileTab.session.ID), sftpFileTabCloseID(fileTab.session.ID)
-						if probe {
-							bar.tabs = append(bar.tabs, state.declareWindowTabProbe(geometry, len(bar.tabs)))
-						} else {
-							entry := barTab{fileSession: fileTab.session.ID, id: id, closeID: closeID}
-							if state.tabNumbers {
-								entry.number = tabNumber(state.windowTabIndex(windowTab{kind: windowTabFile, id: fileTab.session.ID}) + 1)
-							}
-							active := state.activeSection == sectionSFTP && state.activeSFTPTab == fileTab.session.ID
-							hovered := ui.Canvas().Hovered() == id || ui.Canvas().Hovered() == closeID
-							dropped := state.foreignFileTab == fileTab.session.ID
-							foreground := pal.muted
-							fill := pal.tab
-							switch {
-							case active:
-								fill, foreground = pal.tabActive, pal.text
-							case hovered:
-								fill, foreground = pal.tabHover, pal.text
-							}
-							color := fileTab.session.host.Color
-							entry.tint = color
-							entry.base = fill
-							fill = tabFill(pal, fill, color, active)
-							edge := tabBorderColor(pal, color, active)
-							if dropped {
-								// A file drag from another window would land in this
-								// tab's server folder.
-								fill, edge, foreground = pal.tabActive, pal.accent, pal.text
-							}
-							entry.background = fill
-							first := float32(0)
-							if firstPending {
-								first, firstPending = -scroll, false
-							}
-							label := state.sftpFileTabTitle(fileTab)
-							entry.glided, entry.glideScroll = true, gfx.Point{X: scroll}
-							entry.box = ui.Row().Size(geometry.widthAt(len(bar.tabs)), barTabHeight).Shrink(0).MarginSides(0, barGap, 0, first).
-								Glide(tabGlideMotion, gfx.Point{X: scroll}).HitOutset(barTabReach, 0, barTabReach, 0).PadSides(0, 3, 0, 4).Items(ui.Center).Radius(radius.item).Border(1, edge).Background(fill).
-								HitWith(id, label, gfx.HitOptions{Role: gfx.RoleTab, Selected: active, Hint: label}).Children(func() {
-								entry.badge = ui.Slot().Size(20, 20).MarginSides(0, 7, 0, 0)
-								if state.tabNumbers && entry.number != "" {
-									// File tabs follow the session tabs in the number row,
-									// as they do for the number shortcuts.
-									ui.Text(entry.number).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(tabNumberInk(foreground, color, active)).LineHeight(20).Shrink(0).MarginSides(0, tabNumberGap, 0, 0)
-								}
-								ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(20).Ellipsis()
-								entry.light = ui.Slot().Size(9, 20).MarginSides(0, 0, 0, 7)
-								ui.Spacer()
-								if !active && !hovered {
-									ui.Slot().Size(20, 20)
-									return
-								}
-								var closeFill gfx.Color
-								if ui.Canvas().Hovered() == closeID {
-									closeFill = pal.line
-									if active {
-										closeFill = pal.tabCloseHot
-									}
-								}
-								ui.Row().Size(20, 20).Shrink(0).Center().Radius(radius.item).Background(closeFill).
-									HitWith(closeID, m.LabelCloseTab, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true}).Children(func() {
-									ui.Icon(lucideIcons[iconClose]).Size(14, 14).Color(foreground)
-								})
-							})
-							bar.tabs = append(bar.tabs, entry)
-						}
-						if settingsPlace == baseIndex+1 {
-							bar.tabs = append(bar.tabs, state.declareSettingsTab(probe, geometry, len(bar.tabs), 0, scroll))
-							settingsDeclared = true
-						}
-					}
 					for _, doc := range state.documentTabs {
 						if doc == nil || doc.closed || !doc.inMainTab {
 							continue
@@ -1387,6 +1344,9 @@ func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geome
 				chrome.probeArea = area
 			}
 		})
+		if geometry.showTabPicker {
+			bar.tabPicker = state.barButton(false, hitWindowBarTabsList, iconChevronDown, m.TabStripList)
+		}
 		if geometry.broadcastLabel != "" {
 			bar.broadcast = ui.Slot().Size(broadcastControlWidth(ui.Canvas(), geometry.broadcastLabel), workspaceHeaderButtonHeight).Shrink(0)
 		}
@@ -1430,9 +1390,9 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 	// Every tab shows its full name as a tooltip on hover, so a long, elided
 	// label (a deep path or a long host label among many tabs) stays readable.
 	// The shared hover tooltip paints Hit, so naming it here is all it takes.
-	if !editing {
-		// A tooltip must not cover the field the name is being typed in.
-		tabOptions.Hint = state.workspaceTabHint(workspace, label)
+	if !editing && state.tabHintAllowed(id) {
+		// Keep the keyboard hint even when the pointer is on the spacer.
+		tabOptions.Hint = state.workspaceTabHint(workspace, label, entry.number)
 	}
 	if editing {
 		// The tab under the field is not a second focusable control: the field
@@ -1521,18 +1481,17 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 }
 
 // workspaceTabHint returns the hover tooltip and accessibility hint for a
-// workspace tab: the connection number and the name the tab shows, followed by
-// the directory path or desktop status the tab itself cannot fit.
-func (state *State) workspaceTabHint(workspace layoutcore.WorkspaceInfo, label string) string {
+// workspace tab: the connection number and the name the tab shows, the host
+// connection and its tags and notes, then the directory path or desktop status
+// the tab itself cannot fit.
+func (state *State) workspaceTabHint(workspace layoutcore.WorkspaceInfo, label, number string) string {
 	session := state.tabSession(workspace)
 	hint := label
 	if directory := state.tabDirectory(workspace); directory != "" {
 		hint = directory
 	}
-	// The number is the same session id the assistant's tools take, so a name
-	// shared by two connections is still unambiguous.
 	if session != nil {
-		hint = session.tabHoverIdentity(hint)
+		hint = session.tabHoverLead(session.tabHoverIdentity(hint, number, state.messages.TabSessionIDFmt), state.tabHoverDetail(session))
 	}
 	// A desktop keeps its size and protection in the status line under the
 	// picture, which the host may have hidden: the tab says it on hover instead,
@@ -1566,21 +1525,99 @@ func (state *State) workspaceTabHint(workspace layoutcore.WorkspaceInfo, label s
 	return hint
 }
 
-// tabHoverIdentity is the tab hint's "<session id>:<label>" first line. The
-// result is cached per session because a warm tab strip must not allocate,
-// while formatting the number and joining the label would allocate on every
-// frame. Empty label gives the number alone.
-func (session *Session) tabHoverIdentity(label string) string {
-	if session.tabHintID == session.ID && session.tabHintLabel == label && session.tabHint != "" {
+// tabHoverDetail is what a tab's hover adds below its identity: the connection
+// it is dialed to, then the host's tags and notes, the facts the tab itself has
+// no room for. Privacy Mode hides the whole block rather than one field at a
+// time: a tooltip cannot blur a value, and a screen the switch protects must not
+// spell out what the host list deliberately masks. A local shell has no remote
+// connection to name, so it contributes nothing here.
+func (state *State) tabHoverDetail(session *Session) string {
+	address, protocol, tags, notes := "", "", "", ""
+	if !state.hostPrivacy.enabled && session.HostID != localHostID {
+		// The protocol leads the connection the way the hosts panel's detail
+		// line spells it, so the tab and the host list read the same.
+		protocol = state.hostProtocolTagLabel(session.host)
+		address = session.Address
+		tags = strings.TrimSpace(session.host.Tags)
+		notes = session.host.notesTip
+	}
+	label := state.messages.FieldTags
+	if session.tabDetailValid && session.tabDetailAddress == address && session.tabDetailProtocol == protocol &&
+		session.tabDetailTags == tags && session.tabDetailNotes == notes && session.tabDetailLabel == label {
+		return session.tabDetail
+	}
+	session.tabDetailAddress, session.tabDetailProtocol = address, protocol
+	session.tabDetailTags, session.tabDetailNotes = tags, notes
+	session.tabDetailLabel = label
+	session.tabDetailValid = true
+	var builder strings.Builder
+	if protocol != "" {
+		builder.WriteString(protocol)
+		if address != "" {
+			builder.WriteByte(' ')
+		}
+	}
+	if address != "" {
+		builder.WriteString(address)
+	}
+	if tags != "" {
+		if builder.Len() > 0 {
+			builder.WriteByte('\n')
+		}
+		builder.WriteString(label)
+		builder.WriteString(": ")
+		builder.WriteString(tags)
+	}
+	if notes != "" {
+		if builder.Len() > 0 {
+			builder.WriteByte('\n')
+		}
+		builder.WriteString(notes)
+	}
+	session.tabDetail = builder.String()
+	return session.tabDetail
+}
+
+// Numbered tabs lead with the shortcut position shown on the tab. Keep the
+// stable ID used by the assistant on its own line, even if the numbers match.
+func (session *Session) tabHoverIdentity(label, number, idFmt string) string {
+	if session.tabHintID == session.ID && session.tabHintLabel == label &&
+		session.tabHintNumber == number && session.tabHintIDFmt == idFmt && session.tabHint != "" {
 		return session.tabHint
 	}
 	session.tabHintID, session.tabHintLabel = session.ID, label
-	if label == "" {
-		session.tabHint = fmt.Sprint(session.ID)
-	} else {
-		session.tabHint = fmt.Sprint(session.ID) + ":" + label
+	session.tabHintNumber, session.tabHintIDFmt = number, idFmt
+	prefix := number
+	if prefix == "" {
+		prefix = sessionHandle(session.ID)
 	}
-	return session.tabHint
+	if label != "" {
+		prefix += ":" + label
+	}
+	if number != "" {
+		prefix += "\n" + fmt.Sprintf(idFmt, session.ID)
+	}
+	session.tabHint = prefix
+	return prefix
+}
+
+// tabHoverLead caches the identity line and the detail block joined as the tab
+// hint's first lines, so a steady strip allocates nothing for the join.
+func (session *Session) tabHoverLead(identity, detail string) string {
+	if session.tabLeadValid && session.tabLeadBase == identity && session.tabLeadDetail == detail {
+		return session.tabLead
+	}
+	session.tabLeadBase, session.tabLeadDetail = identity, detail
+	session.tabLeadValid = true
+	switch {
+	case detail == "":
+		session.tabLead = identity
+	case identity == "":
+		session.tabLead = detail
+	default:
+		session.tabLead = identity + "\n" + detail
+	}
+	return session.tabLead
 }
 
 // barButton declares a square icon button of the window bar. These buttons do not
@@ -1616,6 +1653,7 @@ func (state *State) barIconButton(id gfx.ID, icon uint8, label, hint string) ui.
 // the layout kept for them, and the session's name.
 func (state *State) paintWindowBarParts(canvas *gfx.Canvas, strip gfx.Rect) {
 	bar := &state.chrome.bar
+	state.paintPinnedSFTPTab(canvas)
 	state.paintWorkspaceTabParts(canvas, state.windowBarTabsRoom(canvas, strip), bar.tabs)
 	state.paintWindowBarTitle(canvas)
 	if label := state.chrome.geometry.broadcastLabel; label != "" {
@@ -1625,11 +1663,300 @@ func (state *State) paintWindowBarParts(canvas *gfx.Canvas, strip gfx.Rect) {
 	state.paintToolbarDockTop(canvas, &state.toolbarDock.topRight, toolbarDockTop)
 }
 
-// windowBarTitle names what the window shows when the tabs are in the sidebar:
-// the file tab in front, else the active session, else the app's own name.
+// sftpChromeSurface is the seamless surface shared by the active Chrome-style
+// SFTP tab in the horizontal titlebar and the sub-tab strip directly beneath it.
+func (state *State) sftpChromeSurface() gfx.Color {
+	if state.pal.dark {
+		return state.pal.shell
+	}
+	return state.pal.surface
+}
+
+// sftpPaneControlBg is the calm surface for pane headers, path bars, column
+// headers, and the compact single-line footer.
+func (state *State) sftpPaneControlBg() gfx.Color {
+	if state.pal.dark {
+		return state.pal.workspace.Mix(state.pal.shell, 0.72)
+	}
+	return state.pal.workspace.Mix(state.pal.surface, 0.55)
+}
+
+// sftpPaneListBg is the distraction-free file list background.
+func (state *State) sftpPaneListBg() gfx.Color {
+	if state.pal.dark {
+		return state.pal.workspace
+	}
+	return state.pal.surface
+}
+
+// sftpPaneDivider is a crisp, low-glare 1px hairline used across SFTP pane
+// borders, headers, and the central split divider.
+func (state *State) sftpPaneDivider() gfx.Color {
+	if state.pal.dark {
+		return state.pal.line.Mix(state.pal.workspace, 0.30)
+	}
+	return state.pal.line
+}
+
+func (state *State) pinnedSFTPCount() int {
+	if state.sftpWorkspace != nil && !state.sftpWorkspace.closed {
+		return state.sftpWorkspace.totalTabCount()
+	}
+	return 0
+}
+
+func (state *State) pinnedSFTPBadgeWidth(canvas *gfx.Canvas, count int) float32 {
+	badge := float32(math.Ceil(float64(canvas.TextWidthWeight(strconv.Itoa(count), 10, gfx.WeightMedium))))
+	return max(badge+10, 18)
+}
+
+const pinnedSFTPCloseSize = float32(18)
+
+// pinnedSFTPBadgeWidth returns the width of the count badge, or of the close
+// button that takes its place on hover. The slot is reserved in the tab width
+// either way so hovering never shifts the tab bar.
+func (state *State) pinnedSFTPSlotWidth(canvas *gfx.Canvas, count int) float32 {
+	if count > 0 {
+		return max(state.pinnedSFTPBadgeWidth(canvas, count), pinnedSFTPCloseSize)
+	}
+	return pinnedSFTPCloseSize
+}
+
+func (state *State) pinnedSFTPWidth(canvas *gfx.Canvas, count int) float32 {
+	m := state.messages.SFTPWindow
+	const padX = float32(10)
+	width := padX*2 + 14 + 6 + float32(math.Ceil(float64(canvas.TextWidthWeight(m.TabTitle, metrics.FontSizeS, gfx.WeightMedium))))
+	width += 6 + state.pinnedSFTPSlotWidth(canvas, count)
+	if state.sftpWorkspaceDetached() {
+		width += 6 + 11
+	}
+	return width
+}
+
+// pinnedSFTPCloseHint is the close button's tooltip and accessible name.
+func (state *State) pinnedSFTPCloseHint(count int) string {
+	if count > 0 {
+		return state.messages.SFTPWindow.CloseAllAction
+	}
+	return state.messages.SFTPWindow.CloseTabAction
+}
+
+// declarePinnedSFTPTab declares the Chrome-style SFTP workspace tab next to the
+// Hosts button in both horizontal and vertical tab orientations. Hovering it
+// replaces the count badge with a close button; closing it closes all sub-tabs
+// after confirmation and hides the tab for this window. In horizontal tab mode
+// a vertical divider separates it from connection tabs.
+func (state *State) declarePinnedSFTPTab(bar *windowBar, probe bool) {
+	pal, m := state.pal, state.messages.SFTPWindow
+	showDivider := state.tabOrientation != tabsVertical
+	count := state.pinnedSFTPCount()
+	slotW := state.pinnedSFTPSlotWidth(ui.Canvas(), count)
+	width := state.pinnedSFTPWidth(ui.Canvas(), count)
+	if probe {
+		ui.Slot().Size(width, barTabHeight).Shrink(0).MarginSides(0, 6, 0, 6)
+		if showDivider {
+			ui.Slot().Size(1, 14).Shrink(0).MarginSides(0, 8, 0, 4)
+		}
+		return
+	}
+	detached := state.sftpWorkspaceDetached()
+	active := state.activeSection == sectionSFTP && !detached
+	hovered := ui.Canvas().Hovered() == hitPinnedSFTP || ui.Canvas().Hovered() == hitPinnedSFTPClose
+	showClose := state.pinnedSFTPClosable() && hovered
+	closeHint := state.pinnedSFTPCloseHint(count)
+
+	if event, ok := ui.Canvas().PointerOn(hitPinnedSFTP); ok &&
+		event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonSecondary &&
+		!state.terminalOnly && state.options.OpenContentWindow != nil {
+		state.pinnedSFTPMenu = pinnedSFTPMenu{open: true, at: gfx.Point{X: event.X, Y: event.Y}}
+	}
+
+	if active {
+		topInset := max((windowBarHeight-barTabHeight)/2, 4)
+		ui.Column().Height(windowBarHeight).Shrink(0).MarginSides(0, 6, 0, 6).Children(func() {
+			ui.Slot().Height(topInset).Shrink(0)
+			bar.pinnedSFTP = ui.Row().Size(width, max(windowBarHeight-topInset, barTabHeight)).Shrink(0).
+				PadSides(0, 10, topInset, 10).Items(ui.Center).
+				HitWith(hitPinnedSFTP, m.Title, gfx.HitOptions{Role: gfx.RoleTab, Selected: true, Hint: m.Title}).Children(func() {
+				ui.Spacer()
+				if showClose {
+					bar.pinnedSFTPClose = ui.Slot().Size(slotW, 18).Shrink(0).
+						HitWith(hitPinnedSFTPClose, closeHint, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true, Hint: closeHint})
+				} else {
+					ui.Slot().Size(slotW, 18).Shrink(0)
+				}
+			})
+		})
+	} else {
+		fill, fg := gfx.Color{}, pal.muted
+		if hovered {
+			fill, fg = pal.tabHover, pal.text
+		}
+		ui.Row().Height(barTabHeight).Shrink(0).MarginSides(0, 6, 0, 6).
+			PadSides(0, 10, 0, 10).Gap(6).Items(ui.Center).Radius(radius.item).Background(fill).
+			HitWith(hitPinnedSFTP, m.Title, gfx.HitOptions{Role: gfx.RoleTab, Selected: false, Hint: m.Title}).Children(func() {
+			ui.Icon(lucideIcons[iconFolderOpen]).Size(14, 14).Color(fg).Shrink(0)
+			ui.Text(m.TabTitle).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(fg).LineHeight(20).Shrink(0)
+			if showClose {
+				var closeFill gfx.Color
+				closeColor := fg
+				if ui.Canvas().Hovered() == hitPinnedSFTPClose {
+					closeFill = pal.line
+					closeColor = pal.text
+				}
+				ui.Row().Size(slotW, 18).Shrink(0).Center().Radius(radius.item).Background(closeFill).
+					HitWith(hitPinnedSFTPClose, closeHint, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true, Hint: closeHint}).Children(func() {
+					ui.Icon(lucideIcons[iconClose]).Size(12, 12).Color(closeColor)
+				})
+			} else if count > 0 {
+				ui.Row().Shrink(0).PadSides(0, 5, 0, 5).MinWidth(18).Height(16).Center().Radius(cornerPx(8)).Background(pal.surface).Border(1, pal.line).Children(func() {
+					ui.Text(strconv.Itoa(count)).FontSize(10).Weight(gfx.WeightMedium).Color(pal.muted)
+				})
+			} else {
+				ui.Slot().Size(slotW, 18).Shrink(0)
+			}
+			if detached {
+				ui.Icon(icons.ExternalLink).Size(11, 11).Color(pal.accent).Shrink(0)
+			}
+		})
+	}
+	if showDivider {
+		divider := pal.line
+		if pal.dark {
+			divider = pal.line.Mix(pal.muted, 0.15)
+		}
+		ui.Slot().Width(1).Height(14).Shrink(0).MarginSides(0, 8, 0, 4).Background(divider)
+	}
+}
+
+// paintPinnedSFTPTab draws the active Chrome-style pinned SFTP tab silhouette
+// (rounded top corners + concave outward bottom feet) together with its icon,
+// label, and sub-tab count badge.
+func (state *State) paintPinnedSFTPTab(canvas *gfx.Canvas) {
+	if state.activeSection != sectionSFTP || !state.pinnedSFTPTabVisible() {
+		return
+	}
+	box := state.chrome.bar.pinnedSFTP
+	if !box.Valid() {
+		return
+	}
+	rect := snapRect(box.Rect())
+	if rect.Width <= 0 || rect.Height <= 0 {
+		return
+	}
+	pal, m := state.pal, state.messages.SFTPWindow
+	const rTop = float32(8)
+	const rFoot = float32(8)
+	const k = float32(0.55228475)
+
+	w := rect.Width
+	// Extend 1px downward to cleanly bridge over the workspace's 1px top hairline.
+	h := rect.Height + 1
+	totalW := w + 2*rFoot
+	shapeRect := gfx.Rect{X: rect.X - rFoot, Y: rect.Y, Width: totalW, Height: h}
+
+	fillPath := canvas.PathBuilder()
+	fillPath.MoveTo(0, h)
+	fillPath.CubicTo(rFoot*k, h, rFoot, h-rFoot*(1-k), rFoot, h-rFoot)
+	fillPath.LineTo(rFoot, rTop)
+	fillPath.CubicTo(rFoot, rTop*(1-k), rFoot+rTop*(1-k), 0, rFoot+rTop, 0)
+	fillPath.LineTo(rFoot+w-rTop, 0)
+	fillPath.CubicTo(rFoot+w-rTop*(1-k), 0, rFoot+w, rTop*(1-k), rFoot+w, rTop)
+	fillPath.LineTo(rFoot+w, h-rFoot)
+	fillPath.CubicTo(rFoot+w, h-rFoot*(1-k), rFoot+w+rFoot*(1-k), h, totalW, h)
+	fillPath.Close()
+	canvas.DrawPath(fillPath.Path(totalW, h), shapeRect, gfx.PathStyle{Fill: state.sftpChromeSurface()})
+
+	// Crisp open-bottom outline tracing the flared feet, sides, and rounded top.
+	const half = float32(0.5)
+	strokeH := rect.Height
+	strokeRect := gfx.Rect{X: rect.X - rFoot, Y: rect.Y, Width: totalW, Height: strokeH}
+	strokePath := canvas.PathBuilder()
+	strokePath.MoveTo(0, strokeH-half)
+	strokePath.CubicTo(rFoot*k, strokeH-half, rFoot+half, strokeH-rFoot*(1-k), rFoot+half, strokeH-rFoot)
+	strokePath.LineTo(rFoot+half, rTop)
+	strokePath.CubicTo(rFoot+half, rTop*(1-k), rFoot+rTop*(1-k), half, rFoot+rTop, half)
+	strokePath.LineTo(rFoot+w-rTop, half)
+	strokePath.CubicTo(rFoot+w-rTop*(1-k), half, rFoot+w-half, rTop*(1-k), rFoot+w-half, rTop)
+	strokePath.LineTo(rFoot+w-half, strokeH-rFoot)
+	strokePath.CubicTo(rFoot+w-half, strokeH-rFoot*(1-k), rFoot+w+rFoot*(1-k), strokeH-half, totalW, strokeH-half)
+	canvas.DrawPath(strokePath.Path(totalW, strokeH), strokeRect, gfx.PathStyle{
+		Stroke:      state.sftpPaneDivider(),
+		StrokeWidth: 1,
+		Join:        gfx.JoinRound,
+		Cap:         gfx.CapRound,
+	})
+
+	// Icon + label + optional sub-tab count badge stay aligned on the window
+	// bar's vertical centerline so activating SFTP never shifts the text down.
+	fg := pal.text
+	x := rect.X + 10
+	midY := windowBarHeight / 2
+	const iconSide = float32(14)
+	canvas.DrawIcon(lucideIcons[iconFolderOpen], gfx.Rect{X: x, Y: midY - iconSide/2, Width: iconSide, Height: iconSide}, fg)
+	x += iconSide + 6
+
+	titleW := float32(math.Ceil(float64(canvas.TextWidthWeight(m.TabTitle, metrics.FontSizeS, gfx.WeightMedium))))
+	const lineH = float32(20)
+	canvas.Label(m.TabTitle, gfx.Rect{X: x, Y: midY - lineH/2, Width: titleW, Height: lineH}, gfx.TextStyle{
+		Size:   metrics.FontSizeS,
+		Weight: gfx.WeightMedium,
+		Color:  fg,
+	})
+	x += titleW
+
+	if count := state.pinnedSFTPCount(); count > 0 {
+		x += 6
+		if closeBox := state.chrome.bar.pinnedSFTPClose; closeBox.Valid() {
+			closeRect := snapRect(closeBox.Rect())
+			closeFg := pal.muted
+			if canvas.Hovered() == hitPinnedSFTPClose {
+				canvas.Rounded(closeRect, radius.item, pal.tabCloseHot)
+				closeFg = pal.text
+			}
+			const closeIconSide = float32(12)
+			canvas.DrawIcon(lucideIcons[iconClose], gfx.Rect{
+				X:      closeRect.X + (closeRect.Width-closeIconSide)/2,
+				Y:      closeRect.Y + (closeRect.Height-closeIconSide)/2,
+				Width:  closeIconSide,
+				Height: closeIconSide,
+			}, closeFg)
+		} else {
+			label := strconv.Itoa(count)
+			badgeW := state.pinnedSFTPBadgeWidth(canvas, count)
+			const badgeH = float32(16)
+			badgeRect := gfx.Rect{X: x, Y: midY - badgeH/2, Width: badgeW, Height: badgeH}
+			badgeBg := pal.surface
+			if !pal.dark {
+				badgeBg = pal.workspace
+			}
+			canvas.RoundedBorder(badgeRect, cornerPx(8), 1, state.sftpPaneDivider(), badgeBg)
+			canvas.LabelCenter(label, badgeRect, gfx.TextStyle{
+				Size:   10,
+				Weight: gfx.WeightMedium,
+				Color:  pal.muted,
+			})
+		}
+	} else if closeBox := state.chrome.bar.pinnedSFTPClose; closeBox.Valid() {
+		closeRect := snapRect(closeBox.Rect())
+		closeFg := pal.muted
+		if canvas.Hovered() == hitPinnedSFTPClose {
+			canvas.Rounded(closeRect, radius.item, pal.tabCloseHot)
+			closeFg = pal.text
+		}
+		const closeIconSide = float32(12)
+		canvas.DrawIcon(lucideIcons[iconClose], gfx.Rect{
+			X:      closeRect.X + (closeRect.Width-closeIconSide)/2,
+			Y:      closeRect.Y + (closeRect.Height-closeIconSide)/2,
+			Width:  closeIconSide,
+			Height: closeIconSide,
+		}, closeFg)
+	}
+}
+
 func (state *State) windowBarTitle() string {
-	if manager := state.activeSFTPWindow(); manager != nil {
-		return state.sftpFileTabTitle(manager)
+	if state.activeSection == sectionSFTP {
+		return state.messages.SFTPWindow.Title
 	}
 	if doc := state.activeDocumentTabWindow(); doc != nil {
 		return state.documentTabTitle(doc)
@@ -1844,6 +2171,7 @@ type hostsHeaderPlan struct {
 	actionWidths                 [7]float32
 	actionsCondensed             bool
 	showChips, showGroupControls bool
+	showGridSelectAll            bool
 	compactHostControls          bool
 	sideVisible                  bool
 }
@@ -1852,10 +2180,10 @@ type hostsHeaderPlan struct {
 // painter: the toolbar, its buttons, the checked-row actions and the view
 // controls.
 type hostsHeaderBoxes struct {
-	search, connect, importButton, newHost ui.Box
-	toggle, selectAll, orderButton         ui.Box
-	buttons                                [7]ui.Box
-	groupControls                          [2]ui.Box
+	search, connect, importButton, newGroup, newHost ui.Box
+	toggle, selectAll, orderButton                   ui.Box
+	buttons                                          [7]ui.Box
+	groupControls                                    [2]ui.Box
 }
 
 // hostToggleBoxes are the slots of the hosts header's view and sort controls.
@@ -2039,19 +2367,18 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 	// rather than the other way round: a label that is wider than expected (a
 	// heavier or wider font) must not slide a button under its neighbour.
 	const (
-		toolbarMargin      = float32(18)  // the toolbar row's own margin inside the section card
-		buttonGap          = float32(10)  // the air between the search box and the buttons
-		searchLeast        = float32(140) // the narrowest the search box stays a search box at
-		rowPad             = float32(18)
-		actionGap          = float32(4)
-		groupControlsWidth = float32(56)
+		toolbarMargin = float32(18)  // the toolbar row's own margin inside the section card
+		buttonGap     = float32(10)  // the air between the search box and the buttons
+		searchLeast   = float32(140) // the narrowest the search box stays a search box at
+		rowPad        = float32(18)
+		actionGap     = float32(4)
 	)
 	viewControlsWidth := float32(82 + 6 + 26 + 6 + 26 + 6 + 26)
 	var plan hostsHeaderPlan
 	// A section squeezed by the assistant panel has no room for the labels: the
 	// buttons keep only their icons, whose tooltips name them, and the search box
 	// keeps the least width it works at.
-	labeled := searchLeast + hostTypeSelectWidth + 2*buttonGap + toolbarButtonWidth(canvas, m.Connect, false) +
+	labeled := searchLeast + state.hostFiltersWidth() + 2*buttonGap + toolbarButtonWidth(canvas, m.Connect, false) +
 		buttonGap + toolbarButtonWidth(canvas, m.LocalTerminal, true) +
 		buttonGap + toolbarButtonWidth(canvas, m.ImportMenu, true) +
 		buttonGap + toolbarButtonWidth(canvas, m.NewHost, true)
@@ -2061,6 +2388,9 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 	plan.importWidth, plan.importIcon = toolbarButtonLayout(canvas, m.ImportMenu, iconDownload, iconDownload, plan.condensed)
 	plan.newHostWidth, plan.newHostIcon = toolbarButtonLayout(canvas, m.NewHost, iconPlus, iconPlus, plan.condensed)
 	plan.anySelected = layout.anySelected
+	// Space can clear the selection while this checkbox still has keyboard focus.
+	plan.showGridSelectAll = state.hostView == hostViewGrid &&
+		(plan.anySelected || canvas.FocusVisible() == hitHostSelectAll)
 	const quietPadding = float32(12)
 	plan.actions = [...]hostsHeaderAction{
 		{hitExportHosts, m.ExportHosts, iconFileDown, len(state.hosts) > 0, false},
@@ -2096,6 +2426,8 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 		room := layout.main.Width - rowPad - hostCheckLead
 		if !layout.compact {
 			room -= checkWidth + 12 + viewControlsWidth + 2 + 2*hostHeaderRowGap
+		} else if state.hostView == hostViewGrid {
+			room -= checkWidth + 12
 		}
 		used := canvas.TextWidthWeight(state.hostSelectionText, metrics.FontSizeS, gfx.WeightMedium) + hostHeaderRowGap
 		for _, action := range plan.actions {
@@ -2115,18 +2447,29 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 	// too narrow for both panes the chips come back over the list.
 	plan.sideVisible = layout.sideVisible
 	plan.showChips = state.hasHostFilter() && !layout.sideVisible && !plan.anySelected
-	plan.showGroupControls = plan.showChips && !state.hostFilterOn
+	// The list's expand-all and collapse-all stay while the tree is shown: the
+	// tree's header pair folds only the tree, so these are the list's own.
+	plan.showGroupControls = state.hasHostFilter() && !plan.anySelected && !state.hostFilterOn
 	plan.compactHostControls = layout.compact
 	if plan.showChips {
 		// A short window keeps the chips on a row of their own, above the
 		// select-all box and the controls.
 		const chipRowPad = float32(30) // the row's left and right padding
 		room := layout.main.Width - chipRowPad - hostHeaderRowGap
+		if plan.showGridSelectAll {
+			checkWidth, _ := components.CheckboxHitExtent(state.Theme())
+			room -= checkWidth + 12
+		}
 		if !plan.compactHostControls {
-			room -= viewControlsWidth + 40 + 3*hostHeaderRowGap
-			if plan.showGroupControls {
-				room -= groupControlsWidth + hostHeaderRowGap
+			room -= viewControlsWidth + 2*hostHeaderRowGap
+			if state.hostView != hostViewGrid {
+				room -= 40 + hostHeaderRowGap
 			}
+			groupControlsWidth := float32(26)
+			if plan.showGroupControls {
+				groupControlsWidth = 82
+			}
+			room -= groupControlsWidth + hostHeaderRowGap
 		}
 		state.fitHostChips(canvas, room)
 	}
@@ -2166,8 +2509,8 @@ func (state *State) declareHostsToolbar(width float32, plan hostsHeaderPlan) {
 				}
 			}
 		})
-		if width >= hostTypeSeparateRowWidth {
-			state.declareHostsTypeFilter()
+		if !state.hostFiltersBelow(width) {
+			state.declareHostsFilters()
 		}
 		b.connect = state.declareButtonSized(hitConnect, m.Connect, plan.connectIcon, false, false, state.typedQuery() != "", toolbarFont, plan.condensed).Size(plan.connectWidth, toolbarHeight).MarginSides(0, buttonGap, 0, 0)
 		ui.Spacer()
@@ -2177,9 +2520,9 @@ func (state *State) declareHostsToolbar(width float32, plan hostsHeaderPlan) {
 		state.declareImportMenu(b.importButton)
 		b.newHost = state.declareButtonSized(hitAddHost, m.NewHost, plan.newHostIcon, true, false, true, toolbarFont, plan.condensed).Size(plan.newHostWidth, toolbarHeight)
 	})
-	if width < hostTypeSeparateRowWidth {
+	if state.hostFiltersBelow(width) {
 		ui.Row().Absolute().Left(hostsBodyMargin).Right(hostsBodyMargin).Top(hostsToolbarTop + toolbarHeight + hostsBodyGap).Height(toolbarHeight).
-			Children(func() { state.declareHostsTypeFilter() })
+			Children(func() { state.declareHostsFilters() })
 	}
 }
 
@@ -2221,10 +2564,19 @@ func (state *State) declareHostsRightHeader(layout hostsLayout, plan hostsHeader
 		leftPad   = hostCheckLead // the select-all box centres over the rows' checkboxes
 	)
 	checkWidth, _ := components.CheckboxHitExtent(state.Theme())
+	grid := state.hostView == hostViewGrid
+	declareSelectAll := func() {
+		b.selectAll = ui.Slot().Size(checkWidth, hostHeaderRowHeight).Shrink(0)
+		selection := state.hostScopeSelection.all
+		state.declareHostScopeCheck(b.selectAll, hitHostSelectAll, selection.label, selection, selection.total == 0 || state.hostSort.enabled)
+	}
 	ui.Column().Absolute().Left(layout.rightHeader.X).Top(layout.rightHeader.Y).
 		Width(layout.rightHeader.Width).Height(layout.rightHeader.Height).Children(func() {
 		if plan.compactHostControls {
 			ui.Row().Height(hostHeaderRowHeight).PadSides(0, rowPad, 0, leftPad).Gap(12).Items(ui.Center).Children(func() {
+				if plan.showGridSelectAll {
+					declareSelectAll()
+				}
 				if plan.anySelected {
 					state.declareHostBatchBar(plan)
 				} else {
@@ -2235,16 +2587,18 @@ func (state *State) declareHostsRightHeader(layout hostsLayout, plan hostsHeader
 				}
 			})
 			ui.Row().Height(hostHeaderRowHeight).MarginSides(hostHeaderRowGap, 0, 0, 0).PadSides(0, rowPad, 0, leftPad).Gap(12).Items(ui.Center).Children(func() {
-				b.selectAll = ui.Slot().Size(checkWidth, hostHeaderRowHeight).Shrink(0)
-				state.declareHostScopeCheck(b.selectAll, hitHostSelectAll, state.hostScopeSelection.all.label, state.hostScopeSelection.all, state.hostScopeSelection.all.total == 0 || state.hostSort.enabled)
+				if !grid {
+					declareSelectAll()
+				}
 				state.declareHostGroupControls(plan)
 				ui.Spacer()
 				state.declareHostViewControls()
 			})
 		} else {
 			ui.Row().Height(hostHeaderRowHeight).PadSides(0, rowPad, 0, leftPad).Gap(12).Items(ui.Center).Children(func() {
-				b.selectAll = ui.Slot().Size(checkWidth, hostHeaderRowHeight).Shrink(0)
-				state.declareHostScopeCheck(b.selectAll, hitHostSelectAll, state.hostScopeSelection.all.label, state.hostScopeSelection.all, state.hostScopeSelection.all.total == 0 || state.hostSort.enabled)
+				if !grid || plan.showGridSelectAll {
+					declareSelectAll()
+				}
 				if plan.anySelected {
 					state.declareHostBatchBar(plan)
 				} else {
@@ -2310,14 +2664,18 @@ func (state *State) declareHostChips() {
 	})
 }
 
-// declareHostGroupControls declares the one-click expand and collapse buttons
-// where the page offers them.
+// declareHostGroupControls declares the new-group button and, where the page
+// offers them, the one-click expand and collapse buttons.
 func (state *State) declareHostGroupControls(plan hostsHeaderPlan) {
-	if !plan.showGroupControls {
+	if plan.anySelected {
 		return
 	}
 	m := state.messages
 	ui.Row().Gap(2).Children(func() {
+		state.chrome.headerBoxes.newGroup = state.declareIconButton(hitAddHostGroup, iconFolderPlus, m.NewGroup, false, iconButtonQuiet).Size(26, 26)
+		if !plan.showGroupControls {
+			return
+		}
 		expand, collapse := state.hostGroupsExpansionActions()
 		state.chrome.headerBoxes.groupControls[0] = state.declareIconButton(hitHostGroupsExpandAll, iconChevronsExpand, m.HostGroupActions.ExpandAll, !expand, iconButtonQuiet).Size(26, 26)
 		state.chrome.headerBoxes.groupControls[1] = state.declareIconButton(hitHostGroupsCollapseAll, iconChevronsCollapse, m.HostGroupActions.CollapseAll, !collapse, iconButtonQuiet).Size(26, 26)
@@ -2414,15 +2772,22 @@ func (state *State) declareImportMenu(anchor ui.Box) {
 	ui.PopupLayer(dialogLayer)
 	ui.Menu(anchor, &state.importMenu, func(menu *ui.MenuItems) {
 		menu.WidthRange(200, 200)
-		for _, source := range [...]struct {
+		sources := []struct {
 			id    gfx.ID
 			label string
 		}{
-			{hitImportSessions, m.Tools.ImportSessions},
 			{hitImportHostCatalog, m.ImportCatalog},
+			{hitImportHostCatalogExcel, m.ImportCatalogExcel},
 			{hitImportSSHConfig, m.SSHConfigImport},
 			{hitImportAgent, m.Tools.ImportAgent},
-		} {
+		}
+		if !browserPlatform() {
+			sources = append([]struct {
+				id    gfx.ID
+				label string
+			}{{hitImportSessions, m.Tools.ImportSessions}}, sources...)
+		}
+		for _, source := range sources {
 			if menu.Item(source.label).Clicked() {
 				ui.After(func() { state.click(source.id, true) })
 			}
@@ -2432,6 +2797,11 @@ func (state *State) declareImportMenu(anchor ui.Box) {
 		menu.Separator()
 		if menu.Item(m.ExportHosts).Disabled(len(state.hosts) == 0).Clicked() {
 			ui.After(func() { state.click(hitExportHosts, true) })
+		}
+		// The sheet is also the template for adding hosts in bulk, so it stays
+		// available with no host saved yet.
+		if menu.Item(m.ExportHostsExcel).Clicked() {
+			ui.After(func() { state.click(hitExportHostsExcel, true) })
 		}
 	})
 }
@@ -2931,27 +3301,6 @@ func (state *State) declareHostGroupTreeRow(d *hostRowDrawer, width float32) {
 	})
 }
 
-// hostRowColumns is the geometry of one hosts list row: the width each column
-// gets and where it starts. The declaration lays the row out from it.
-type hostRowColumns struct {
-	statusWidth  float32
-	statusStart  float32
-	addressStart float32
-	nameWidth    float32
-	addressWidth float32
-	tagsStart    float32
-	tagsWidth    float32
-	notesWidth   float32
-	showNotes    bool
-	statusWords  bool
-	// The configured layout puts its columns after the name and before the
-	// status; firstWidth is that name row's width and the rest are the optional
-	// columns' places.
-	firstWidth    float32
-	metaWidth     float32
-	protocolWidth float32
-}
-
 // hostRowCheckMargin is the trailing margin after a host row's checkbox or
 // sort grip slot. CheckboxHitExtent already includes horizontal hit padding
 // around the visible square, so only pad when the hit box is narrower than
@@ -2969,197 +3318,35 @@ func hostRowLeadWidth(theme gfx.Theme) float32 {
 	return hostCheckLead + checkWidth + hostRowCheckMargin(theme) + hostAvatarLead + hostAvatarSize + hostAvatarTrail
 }
 
-// hostRowColumnsFor lays out the list's columns for a row of rowWidth whose
-// content starts indent pixels in. With every field on it keeps the layout the
-// list has always used. With fields turned off it gives the name the room they
-// leave, or, when notes are on, the layout the notes column has always used.
-func hostRowColumnsFor(rowWidth, indent, leadWidth float32, fields hostListFields, notesAvailable bool) hostRowColumns {
-	const (
-		statusLeast = float32(124)        // the status in words, with the light before it
-		lightWidth  = hostConnectionLight // the size of the connection light
-		nameLeast   = float32(170)
-	)
-	cols := hostRowColumns{}
-	cols.statusWidth = statusLeast
-	switch {
-	case !fields.statusVisible():
-		cols.statusWidth = 0
-	case rowWidth-statusLeast-indent-leadWidth < nameLeast:
-		cols.statusWidth = lightWidth
-	}
-	cols.statusWords = cols.statusWidth > lightWidth
-	cols.statusStart = rowWidth - cols.statusWidth - indent
-	if !fields.allVisible() {
-		return hostRowColumnsConfigured(cols, rowWidth, leadWidth, fields, notesAvailable)
-	}
-	if notesAvailable {
-		return hostRowColumnsWithNotes(cols, rowWidth, leadWidth)
-	}
-	return hostRowColumnsDefault(cols, rowWidth, leadWidth)
-}
-
-// hostRowColumnsWithNotes is the layout used while the catalog has notes and
-// every field is on: name, address, tags, notes and status share the row.
-func hostRowColumnsWithNotes(cols hostRowColumns, rowWidth, leadWidth float32) hostRowColumns {
-	const (
-		nameLeast = float32(170)
-		columnGap = float32(8)
-	)
-	notesWidth := min(max(rowWidth*0.12, 100), 190)
-	tagsWidth := min(max(rowWidth*0.15, 90), 190)
-	addressWidth := min(max(rowWidth*0.22, 150), 320)
-	nameWidth := cols.statusStart - leadWidth - addressWidth - tagsWidth - notesWidth - 4*columnGap
-	if nameWidth >= nameLeast {
-		cols.showNotes = true
-		cols.notesWidth = notesWidth
-		cols.addressWidth = addressWidth
-		cols.tagsWidth = tagsWidth
-		cols.nameWidth = nameWidth
-		cols.addressStart = leadWidth + nameWidth + columnGap
-		cols.tagsStart = cols.addressStart + addressWidth + columnGap
-		return cols
-	}
-	return hostRowColumnsDefault(cols, rowWidth, leadWidth)
-}
-
-// hostRowColumnsDefault is the original layout: name, address, tags and status.
-func hostRowColumnsDefault(cols hostRowColumns, rowWidth, leadWidth float32) hostRowColumns {
-	const (
-		nameLeast = float32(170)
-	)
-	tagsStart := max(rowWidth*0.65, 560)
-	// The name column takes a fair share of the row on its own, but the address
-	// keeps its own share before the tag column: a long host name must not be
-	// cut short beside columns that have space to spare (#1064), and a masked
-	// address must not be squeezed out by that name.
-	addressShare := max(rowWidth*0.45, 330)
-	addressTarget := min(rowWidth*0.25, max(min(tagsStart, cols.statusStart)-leadWidth-nameLeast-16, 0))
-	cols.addressStart = max(leadWidth+nameLeast+8, min(addressShare, min(tagsStart, cols.statusStart)-8-addressTarget))
-	cols.nameWidth = min(max(rowWidth*0.34, nameLeast), max(cols.addressStart-leadWidth-8, nameLeast))
-	cols.addressWidth = max(min(rowWidth*0.25, min(tagsStart, cols.statusStart)-cols.addressStart-8), 0)
-	cols.tagsStart = tagsStart
-	cols.tagsWidth = min(rowWidth*0.18, cols.statusStart-tagsStart-8)
-	return cols
-}
-
-// hostRowColumnsConfigured lays the row out for a field selection: the name
-// takes what the chosen columns leave, and a column that no longer leaves the
-// name its least readable width gives way, notes first, then tags, protocol and
-// address. The status can be turned off entirely.
-func hostRowColumnsConfigured(cols hostRowColumns, rowWidth, leadWidth float32, fields hostListFields, notesAvailable bool) hostRowColumns {
-	const (
-		columnGap      = float32(8)
-		nameLeast      = float32(170)
-		addressLeast   = float32(150)
-		addressMost    = float32(320)
-		tagsLeast      = float32(90)
-		tagsMost       = float32(190)
-		notesLeast     = float32(100)
-		notesMost      = float32(190)
-		protocolColumn = float32(60)
-		protocolTagGap = float32(5)
-	)
-	addressWidth := float32(0)
-	if fields.addressVisible() {
-		addressWidth = min(max(rowWidth*0.22, addressLeast), addressMost)
-	}
-	protocolWidth := float32(0)
-	if fields.protocolVisible() {
-		protocolWidth = protocolColumn
-	}
-	tagsWidth := float32(0)
-	if fields.tagsVisible() {
-		tagsWidth = min(max(rowWidth*0.15, tagsLeast), tagsMost)
-	}
-	notesWidth := float32(0)
-	if fields.notesVisible() && notesAvailable {
-		notesWidth = min(max(rowWidth*0.12, notesLeast), notesMost)
-	}
-	for {
-		metaWidth := protocolWidth
-		if protocolWidth > 0 && tagsWidth > 0 {
-			metaWidth = protocolWidth + protocolTagGap + tagsWidth
-		} else if protocolWidth == 0 {
-			metaWidth = tagsWidth
-		}
-		leftColumns := 0
-		for _, width := range [3]float32{addressWidth, metaWidth, notesWidth} {
-			if width > 0 {
-				leftColumns++
-			}
-		}
-		gaps := 0
-		if leftColumns > 0 {
-			gaps = leftColumns + 1
-		}
-		nameWidth := cols.statusStart - leadWidth - addressWidth - metaWidth - notesWidth - float32(gaps)*columnGap
-		if nameWidth >= nameLeast || addressWidth == 0 && metaWidth == 0 && notesWidth == 0 {
-			cols.nameWidth = max(nameWidth, 0)
-			cols.addressWidth = addressWidth
-			cols.protocolWidth = protocolWidth
-			cols.tagsWidth = tagsWidth
-			cols.notesWidth = notesWidth
-			cols.metaWidth = metaWidth
-			cols.showNotes = notesWidth > 0
-			if leftColumns > 0 {
-				cols.firstWidth = leadWidth + cols.nameWidth + columnGap
-			} else {
-				cols.firstWidth = leadWidth + cols.nameWidth
-			}
-			return cols
-		}
-		switch {
-		case notesWidth > 0:
-			notesWidth = 0
-		case tagsWidth > 0:
-			tagsWidth = 0
-		case protocolWidth > 0:
-			protocolWidth = 0
-		case addressWidth > 0:
-			addressWidth = 0
-		}
-	}
-}
-
-// declareHostTreeRow declares a host row's columns in the page: the checkbox or
-// sort grip, the avatar, the name and subtitle, the address, the tags, the notes
-// and the status. The note column is one line of the host's notes; the row's
-// tooltip keeps the full text.
 func (state *State) declareHostTreeRow(d *hostRowDrawer, rowWidth, left float32, host Host) {
-	if !state.hostFields.allVisible() {
-		state.declareHostTreeRowConfigured(d, rowWidth, left, host)
-		return
-	}
 	pal, canvas := state.pal, ui.Canvas()
 	theme := state.Theme()
-	cols := hostRowColumnsFor(rowWidth, left, hostRowLeadWidth(theme), state.hostFields, state.hostList.notesAvailable)
+	w := state.hostList.columns.widths
+	firstWidth := max(w[hostColName]-left, 0)
+	nameWidth := max(firstWidth-hostRowLeadWidth(theme)-hostColumnGap, 0)
+	addressWidth := max(w[hostColAddress]-hostColumnGap, 0)
+	tagsWidth := max(w[hostColTags]-hostColumnGap, 0)
+	notesWidth := max(w[hostColNotes]-hostColumnGap, 0)
 	status, _ := state.hostStatus(host)
 	checkMargin := hostRowCheckMargin(theme)
 	protocolLabel := state.hostProtocolTagLabel(host)
-	protocolWidth := canvas.TextWidthWeight(protocolLabel, metrics.FontSizeS, gfx.WeightMedium) + 14
-	showProtocol := cols.tagsWidth >= protocolWidth
-	tagCount, tagsRoom := 0, cols.tagsWidth
 	var tagList [maxHostTags]string
-	if showProtocol {
-		tagCount = state.fitHostTags(canvas, host, max(cols.tagsWidth-protocolWidth-5, 0), &tagList)
-	} else if cols.tagsWidth >= 60 {
-		tagCount = state.fitHostTags(canvas, host, cols.tagsWidth, &tagList)
+	tagCount := 0
+	if tagsWidth > 0 {
+		tagCount = state.fitHostTags(canvas, host, tagsWidth, &tagList)
 	}
 	ui.Stack().Width(rowWidth).Height(hostRowHeight).Children(func() {
 		ui.Row().Fill().Items(ui.Center).Children(func() {
-			ui.Row().Width(cols.addressStart).Shrink(0).Items(ui.Center).Children(func() {
+			ui.Row().Width(firstWidth).Shrink(0).Items(ui.Center).Children(func() {
 				checkWidth, checkHeight := components.CheckboxHitExtent(state.Theme())
 				if state.hostSort.enabled {
-					// Flex measures a checkbox by its full desktop interaction
-					// region, not by the 16px square it paints. Reserve that exact
-					// box for the grip so every following column stays pixel-stable.
 					d.grip = ui.Slot().Size(checkWidth, checkHeight).MarginSides(0, checkMargin, 0, hostCheckLead)
 				} else {
 					d.check = ui.Slot().Size(checkWidth, checkHeight).MarginSides(0, checkMargin, 0, hostCheckLead)
 					state.declareHostRowCheck(d.check, hitHostCheckList.At(int(host.ID)), state.hostPrivacySemanticLabel(host), state.hostSelected(host.ID))
 				}
 				d.avatar = ui.Slot().Size(hostAvatarSize, hostAvatarSize).MarginSides(0, hostAvatarTrail, 0, hostAvatarLead)
-				ui.Column().Width(cols.nameWidth).Shrink(0).Children(func() {
+				ui.Column().Width(nameWidth).Shrink(0).Children(func() {
 					if state.hostPrivacy.enabled {
 						d.name = ui.Slot().Height(hostNameLeading)
 						d.subtitle = ui.Slot().Height(hostSubtitleLeading)
@@ -3169,25 +3356,26 @@ func (state *State) declareHostTreeRow(d *hostRowDrawer, rowWidth, left float32,
 					}
 				})
 			})
-			ui.Row().Width(cols.tagsStart - cols.addressStart).Shrink(0).Children(func() {
-				if cols.addressWidth < 60 { // a sliver of an address says less than nothing
-					return
-				}
-				if state.hostPrivacy.enabled {
-					d.address = ui.Slot().Height(22).Width(cols.addressWidth).Shrink(0)
-				} else {
-					ui.Text(host.target).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(22).Width(cols.addressWidth).Shrink(0).Ellipsis()
-				}
-			})
-			if showProtocol || tagCount > 0 || cols.showNotes {
-				ui.Row().Width(tagsRoom).Shrink(0).Gap(5).Items(ui.Center).Children(func() {
-					if showProtocol {
-						color := hostProtocolTagColor(pal, host.Protocol)
-						ui.Badge(protocolLabel).Height(22).PadX(7).PadY(0).Items(ui.Center).Radius(11).
-							Background(withAlpha(color, 0.14)).Children(func() {
-							ui.Text(protocolLabel).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(color)
-						})
+			if addressWidth > 0 {
+				ui.Row().Width(w[hostColAddress]).Shrink(0).Items(ui.Center).Children(func() {
+					if state.hostPrivacy.enabled {
+						d.address = ui.Slot().Height(22).Width(addressWidth).Shrink(0)
+					} else {
+						ui.Text(host.target).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(22).Width(addressWidth).Shrink(0).Ellipsis()
 					}
+				})
+			}
+			if w[hostColProtocol] > 0 {
+				ui.Row().Width(w[hostColProtocol]).Shrink(0).Items(ui.Center).Children(func() {
+					color := hostProtocolTagColor(pal, host.Protocol)
+					ui.Badge(protocolLabel).Height(22).PadX(7).PadY(0).Items(ui.Center).Radius(11).
+						Background(withAlpha(color, 0.14)).Children(func() {
+						ui.Text(protocolLabel).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(color)
+					})
+				})
+			}
+			if tagsWidth > 0 {
+				ui.Row().Width(w[hostColTags]).Shrink(0).Gap(hostRowBadgeGap).Items(ui.Center).Children(func() {
 					for _, tag := range tagList[:tagCount] {
 						ui.Badge(tag).Height(22).PadX(7).PadY(0).Items(ui.Center).Radius(11).
 							Background(pal.surface).Children(func() {
@@ -3196,115 +3384,28 @@ func (state *State) declareHostTreeRow(d *hostRowDrawer, rowWidth, left float32,
 					}
 				})
 			}
-			if cols.showNotes {
-				ui.Row().Width(cols.notesWidth).MarginSides(0, 0, 0, 8).Shrink(0).Items(ui.Center).Children(func() {
+			if notesWidth > 0 {
+				ui.Row().Width(w[hostColNotes]).Shrink(0).Items(ui.Center).Children(func() {
 					if note := hostNotesPreview(host.Notes); note != "" {
-						ui.Text(note).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(22).Width(cols.notesWidth).Shrink(0).Ellipsis()
-					}
-				})
-			}
-		})
-		ui.Row().Fill().Justify(ui.End).Items(ui.Center).Children(func() {
-			if !cols.statusWords {
-				// The light alone, still inset from the row's right edge.
-				d.light = ui.Slot().Size(hostConnectionLight, hostConnectionLight).MarginSides(0, left, 0, 0)
-				return
-			}
-			d.light = ui.Slot().Size(hostConnectionLight, hostConnectionLight).MarginSides(0, 8, 0, 0)
-			ui.Text(status).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(22).Width(cols.statusWidth-15).Shrink(0).MarginSides(0, left, 0, 0)
-		})
-	})
-}
-
-// declareHostTreeRowConfigured declares a host row under the user's field
-// selection: the name and whichever of the address, protocol, tags, notes and
-// status columns are on. The geometry dropped any column that no longer left
-// the name its least width, so every child here has room.
-func (state *State) declareHostTreeRowConfigured(d *hostRowDrawer, rowWidth, left float32, host Host) {
-	pal, canvas := state.pal, ui.Canvas()
-	theme := state.Theme()
-	cols := hostRowColumnsFor(rowWidth, left, hostRowLeadWidth(theme), state.hostFields, state.hostList.notesAvailable)
-	status, _ := state.hostStatus(host)
-	checkMargin := hostRowCheckMargin(theme)
-	protocolLabel := state.hostProtocolTagLabel(host)
-	var tagList [maxHostTags]string
-	tagCount := 0
-	if cols.tagsWidth > 0 {
-		tagCount = state.fitHostTags(canvas, host, cols.tagsWidth, &tagList)
-	}
-	ui.Stack().Width(rowWidth).Height(hostRowHeight).Children(func() {
-		ui.Row().Fill().Items(ui.Center).Children(func() {
-			ui.Row().Width(cols.firstWidth).Shrink(0).Items(ui.Center).Children(func() {
-				checkWidth, checkHeight := components.CheckboxHitExtent(state.Theme())
-				if state.hostSort.enabled {
-					d.grip = ui.Slot().Size(checkWidth, checkHeight).MarginSides(0, checkMargin, 0, hostCheckLead)
-				} else {
-					d.check = ui.Slot().Size(checkWidth, checkHeight).MarginSides(0, checkMargin, 0, hostCheckLead)
-					state.declareHostRowCheck(d.check, hitHostCheckList.At(int(host.ID)), state.hostPrivacySemanticLabel(host), state.hostSelected(host.ID))
-				}
-				d.avatar = ui.Slot().Size(hostAvatarSize, hostAvatarSize).MarginSides(0, hostAvatarTrail, 0, hostAvatarLead)
-				ui.Column().Width(cols.nameWidth).Shrink(0).Children(func() {
-					if state.hostPrivacy.enabled {
-						d.name = ui.Slot().Height(hostNameLeading)
-						d.subtitle = ui.Slot().Height(hostSubtitleLeading)
-					} else {
-						ui.Text(host.Label).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(hostNameLeading).Ellipsis()
-						ui.Text(state.hostSubtitle(host)).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(hostSubtitleLeading).Ellipsis()
-					}
-				})
-			})
-			if cols.addressWidth > 0 {
-				ui.Row().Width(cols.addressWidth + 8).Shrink(0).Items(ui.Center).Children(func() {
-					if state.hostPrivacy.enabled {
-						d.address = ui.Slot().Height(22).Width(cols.addressWidth).Shrink(0)
-					} else {
-						ui.Text(host.target).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(22).Width(cols.addressWidth).Shrink(0).Ellipsis()
-					}
-				})
-			}
-			if cols.metaWidth > 0 {
-				ui.Row().Width(cols.metaWidth + 8).Shrink(0).Items(ui.Center).Children(func() {
-					if cols.protocolWidth > 0 {
-						ui.Row().Width(cols.protocolWidth).Shrink(0).Items(ui.Center).Children(func() {
-							color := hostProtocolTagColor(pal, host.Protocol)
-							ui.Badge(protocolLabel).Height(22).PadX(7).PadY(0).Items(ui.Center).Radius(11).
-								Background(withAlpha(color, 0.14)).Children(func() {
-								ui.Text(protocolLabel).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(color)
-							})
-						})
-					}
-					if cols.tagsWidth > 0 {
-						tags := ui.Row().Width(cols.tagsWidth).Shrink(0).Gap(5).Items(ui.Center)
-						if cols.protocolWidth > 0 {
-							tags = tags.MarginSides(0, 0, 0, 5)
+						if state.hostPrivacy.notesHidden() {
+							d.notes = ui.Slot().Height(22).Width(notesWidth).Shrink(0)
+						} else {
+							ui.Text(note).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(22).Width(notesWidth).Shrink(0).Ellipsis()
 						}
-						tags.Children(func() {
-							for _, tag := range tagList[:tagCount] {
-								ui.Badge(tag).Height(22).PadX(7).PadY(0).Items(ui.Center).Radius(11).
-									Background(pal.surface).Children(func() {
-									ui.Text(tag).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted)
-								})
-							}
-						})
-					}
-				})
-			}
-			if cols.notesWidth > 0 {
-				ui.Row().Width(cols.notesWidth + 8).Shrink(0).Items(ui.Center).Children(func() {
-					if note := hostNotesPreview(host.Notes); note != "" {
-						ui.Text(note).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(22).Width(cols.notesWidth).Shrink(0).Ellipsis()
 					}
 				})
 			}
 		})
-		if cols.statusWidth > 0 {
+		if w[hostColStatus] > 0 {
 			ui.Row().Fill().Justify(ui.End).Items(ui.Center).Children(func() {
-				if !cols.statusWords {
+				if w[hostColStatus] == hostConnectionLight {
 					d.light = ui.Slot().Size(hostConnectionLight, hostConnectionLight).MarginSides(0, left, 0, 0)
 					return
 				}
 				d.light = ui.Slot().Size(hostConnectionLight, hostConnectionLight).MarginSides(0, 8, 0, 0)
-				ui.Text(status).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(22).Width(cols.statusWidth-15).Shrink(0).MarginSides(0, left, 0, 0)
+				if !host.isWeb() {
+					ui.Text(status).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(22).Width(w[hostColStatus]-15).Shrink(0).MarginSides(0, left, 0, 0).Ellipsis()
+				}
 			})
 		}
 	})
@@ -3332,7 +3433,7 @@ func (state *State) paintHostListRow(ctx *ui.DrawContext, d *hostRowDrawer) {
 	case hostTreeHost:
 		host := state.hosts[entry.HostIndex]
 		list := &state.hostList
-		if tip := state.hostNotesTooltip(host); tip != "" {
+		if tip := d.tip.tooltip(state, host); tip != "" {
 			canvas.HintSince(gfx.Mark{}, list.tree.RowID(i), tip)
 		}
 		hovered := canvas.Hovered() == list.tree.RowID(i) || canvas.Hovered() == list.tree.DisclosureID(i)
@@ -3500,11 +3601,14 @@ func (state *State) paintHostTreeRowControls(canvas *gfx.Canvas, row gfx.Rect, h
 		if d.address.Valid() {
 			state.paintHostPrivacyTarget(canvas, d.address.Rect(), host, 22, gfx.TextStyle{Size: metrics.FontSizeS, Weight: gfx.WeightMedium, Color: state.pal.text})
 		}
+		if d.notes.Valid() {
+			state.paintHostPrivacyMask(canvas, d.notes.Rect(), hostNotesPreview(host.Notes), gfx.TextStyle{Size: metrics.FontSizeS, Color: state.pal.muted})
+		}
 	}
 	state.paintHostCatalogIcon(canvas, host, d.avatar.Rect(), background)
 	_, dot := state.hostStatus(host)
 	kind, _ := state.hostLight(host)
-	if d.light.Valid() {
+	if d.light.Valid() && !host.isWeb() {
 		lightRect := d.light.Rect()
 		paintLight(canvas, lightRect.X+lightRect.Width/2, lightRect.Y+lightRect.Height/2, kind, dot, background)
 	}
@@ -3522,7 +3626,7 @@ func (state *State) fitHostTags(canvas *gfx.Canvas, host Host, width float32, sh
 		}
 		shown[count] = tag
 		count++
-		used += pill + 5
+		used += pill + hostRowBadgeGap
 		if !found {
 			break
 		}
@@ -3541,6 +3645,11 @@ func (state *State) paintHostCatalogIcon(canvas *gfx.Canvas, host Host, bounds g
 			state.paintLocalShellIcon(canvas, host, bounds, background)
 			return
 		}
+		if host.isWeb() {
+			canvas.Rounded(bounds, bounds.Width*0.24, state.hostBadgeFill(background))
+			paintIcon(canvas, iconGlobe, insetRect(bounds, 0.24), state.pal.accent)
+			return
+		}
 		system := autoIconSystem(host.System, host.Protocol)
 		if host.isDesktop() && system == sshconn.SystemUnknown {
 			canvas.Rounded(bounds, bounds.Width*0.24, state.hostBadgeFill(background))
@@ -3554,21 +3663,8 @@ func (state *State) paintHostCatalogIcon(canvas *gfx.Canvas, host Host, bounds g
 		paintSystemBadge(canvas, system, bounds, state.pal)
 		return
 	}
-	kind := iconHosts
-	switch host.Icon {
-	case hostIconTerminal:
-		kind = iconTerminal
-	case hostIconSerial:
-		kind = iconSerial
-	case hostIconGlobe:
-		kind = iconGlobe
-	case hostIconKey:
-		kind = iconKey
-	case hostIconDesktop:
-		kind = iconDesktop
-	}
 	canvas.Rounded(bounds, bounds.Width*0.24, state.hostBadgeFill(background))
-	paintIcon(canvas, kind, insetRect(bounds, 0.24), state.pal.accent)
+	paintIcon(canvas, hostIconKind(host.Icon), insetRect(bounds, 0.24), state.pal.accent)
 }
 
 // hostBadgeFill keeps the line icon's rounded square visible on a selected grid
@@ -3629,6 +3725,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconPanelsTopLeft:   icons.PanelsTopLeft,
 	iconRefresh:         icons.RotateCw,
 	iconArrowUp:         icons.ArrowUp,
+	iconArrowRight:      icons.ArrowRight,
 	iconFolderOpen:      icons.FolderOpen,
 	iconFolderSolid:     icons.FolderSolid,
 	iconFolderSolidOpen: icons.FolderSolidOpen,
@@ -3661,6 +3758,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconAlert:               icons.CircleAlert,
 	iconCircleCheck:         icons.CircleCheck,
 	iconRadio:               icons.RadioTower,
+	iconRadioOff:            icons.RadioTowerOff,
 	iconKeyboard:            icons.Keyboard,
 	iconStar:                icons.Star,
 	iconStarSolid:           icons.StarSolid,
@@ -3682,6 +3780,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconProcess:             icons.Process,
 	iconDirectoryTree:       icons.PanelLeft,
 	iconListTree:            icons.ListTree,
+	iconWrapText:            icons.WrapText,
 	iconArrowUpDown:         icons.ArrowUpDown,
 	iconCloseOthers:         icons.ListX,
 	iconCloseRight:          icons.ArrowRightToLine,
@@ -3703,6 +3802,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconFileClock:           icons.FileClock,
 	iconClock:               icons.Clock3,
 	iconFollowFolder:        icons.LocateFixed,
+	iconLocateFromTerminal:  icons.FolderInput,
 	iconSFTPUp:              icons.SftpUp,
 	iconSFTPUpload:          icons.SftpUpload,
 	iconSFTPUploadDirectory: icons.SftpUploadFolder,
@@ -3711,6 +3811,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconTerminalEncoding:    icons.TerminalEncoding,
 	iconLatency:             icons.Latency,
 	iconPodman:              icons.Podman,
+	iconContainerd:          icons.Containerd,
 	iconCodeXml:             icons.CodeXml,
 	iconTags:                icons.Tags,
 }
@@ -3827,6 +3928,8 @@ func (state *State) declareDialogs() {
 		state.declareSessionLinkDialog()
 	case modalCopyCredentialConfirm:
 		state.declareCopyCredentialConfirmDialog()
+	case modalX11Access:
+		state.declareX11AccessDialog()
 	case modalDeleteRule:
 		state.declareDeleteRuleDialog()
 	case modalUpdate:
@@ -3864,25 +3967,33 @@ func (state *State) declareDialogs() {
 	case modalSudoSFTP:
 		state.declareSudoSFTPDialog()
 	case modalForm:
+		// A form opened from the container or process details stands over them:
+		// the tools below stay on show so the form is read against the thing it
+		// changes, rather than against the bare workbench.
+		if state.remote.containerDetails.open || state.remote.processDetails.open {
+			state.declareRemoteToolsOverDialog()
+		}
 		state.declareFormDialog()
 	case modalFontPicker:
 		state.declareFontPicker()
 	case modalThemeEditor:
 		state.declareThemeEditor()
-	case modalIconColorPicker:
-		state.declareIconColorPicker()
 	case modalOutboundProxy:
 		state.declareOutboundProxyDialog()
+	case modalTriggerAlert:
+		state.declareTriggerAlert()
+	case modalTriggerRule:
+		state.declareTriggerDialog()
 	case modalAutofillRule:
 		state.declareAutofillDialog()
 	case modalAutofillConfirm:
 		state.declareAutofillConfirm()
-	case modalToolbarSettings:
-		state.declareToolbarSettings()
 	case modalSFTPColumns:
 		state.declareSFTPColumnSettings()
-	case modalSidebarSettings:
-		state.declareSidebarSettings()
+	case modalModuleWindows:
+		state.declareModuleWindowsDialog()
+	case modalSettingsManage:
+		state.declareSettingsManage()
 	case modalHighlightRule:
 		state.declareHighlightDialog()
 	case modalRuleManager:
@@ -4034,13 +4145,14 @@ func (state *State) declareHostFormBody(title string) {
 	ssh := editor.protocol == protocolSSH
 	wsl := editor.protocol == protocolWSL
 	terminalHost := idleKeepAliveProtocol(editor.protocol) || wsl
-	networkHost := editor.protocol != protocolSerial && editor.protocol != protocolADB && !wsl
-	vncHost := editor.protocol == protocolVNC || editor.protocol == protocolRDP
+	networkHost := editor.protocol != protocolSerial && editor.protocol != protocolADB && editor.protocol != protocolWeb && !wsl
+	vncHost := editor.protocol == protocolVNC || editor.protocol == protocolRDP || editor.protocol == protocolSPICE
 	rowHeight := float32(hostFormRowHeight)
 	// The rows this frame lays out are the ones before a choice writes its new
 	// value at the end of the declaration; the form paints the protocol and the
 	// algorithm mode they were laid out for.
 	form.layoutProtocol = editor.protocol
+	form.layoutAdvancedOpen = editor.advancedOpen
 	form.algoLayout = editor.algoMode
 	form.loginPasswordLayout = editor.loginPasswordShown()
 	form.loginPromptLayout = editor.loginPromptShown()
@@ -4308,8 +4420,8 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	// as the hand-painted endpoint rows paint the protocol now in effect.
 	protocol := form.layoutProtocol
 	ssh := protocol == protocolSSH
-	networkHost := protocol != protocolSerial && protocol != protocolADB && protocol != protocolWSL
-	vncHost := protocol == protocolVNC || protocol == protocolRDP
+	networkHost := protocol != protocolSerial && protocol != protocolADB && protocol != protocolWeb && protocol != protocolWSL
+	vncHost := protocol == protocolVNC || protocol == protocolRDP || protocol == protocolSPICE
 	b := &editor.form.body
 	state.paintHostEndpointRows(canvas)
 	state.paintHostGroupPicker(canvas, b.group.Rect())
@@ -4370,6 +4482,9 @@ func (state *State) declareDeleteHostDialog() {
 	if state.hostsPanel.batchDelete {
 		body += float32(min(len(state.hostActionIDs), 7)*23 + 10)
 	}
+	if state.hostDeleteEmptyGroupsLabel() != "" {
+		body += dialogCheckRowHeight
+	}
 	viewport := dialogViewport()
 	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 520, state.hostDialogText, body)
 	dialog := ui.Dialog(ui.DialogSpec{
@@ -4388,7 +4503,8 @@ func (state *State) declareDeleteHostDialog() {
 // declareDeleteHostBody lays out the confirmation's error line, when the host
 // could not be deleted.
 func (state *State) declareDeleteHostBody() {
-	if !state.hostsPanel.batchDelete && state.dialogError == "" {
+	emptyGroupsLabel := state.hostDeleteEmptyGroupsLabel()
+	if !state.hostsPanel.batchDelete && state.dialogError == "" && emptyGroupsLabel == "" {
 		return
 	}
 	ui.Column().Fill().Children(func() {
@@ -4401,6 +4517,9 @@ func (state *State) declareDeleteHostBody() {
 					}
 				}
 			})
+		}
+		if emptyGroupsLabel != "" {
+			state.declareDialogCheck(hitHostDeleteEmptyGroups, emptyGroupsLabel, state.hostDeleteEmptyGroups, dialogCheckGapAbove, dialogCheckGapBelow)
 		}
 		if state.dialogError != "" {
 			ui.TextSelectionArea(&state.dialogErrorSelection).Children(func() {
@@ -4642,6 +4761,9 @@ func (state *State) hostIconArt(icon hostIcon, system sshconn.RemoteSystem, prot
 		}
 		if protocol == protocolADB {
 			return icons.Smartphone
+		}
+		if protocol == protocolWeb {
+			return icons.Globe
 		}
 		return icons.Server
 	}
@@ -4911,7 +5033,7 @@ func (state *State) declarePasswordCredentialMenu() {
 	ui.PopupLayer(dialogLayer)
 	ui.MenuAt(&state.passwordCredentialOpen, anchor, func(menu *ui.MenuItems) {
 		menu.WidthRange(anchor.Width, anchor.Width)
-		rows.declare(menu, func(id gfx.ID) {
+		rows.declare(state.after, menu, func(id gfx.ID) {
 			state.clickPassword(id)
 		})
 	})

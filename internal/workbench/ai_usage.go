@@ -50,8 +50,8 @@ func (s *State) aiMeterRequest(cp contextmgr.Checkpoint) (llm.Request, modelcata
 		uploads = uploads || attachment.upload
 		attached = attached || !attachment.upload
 	}
-	references := s.aiRequestReferences(a.input.String())
-	system := s.aiSystemPrompt(references...)
+	target, extras, references := s.aiRequestTargets(a.input.String())
+	system := s.aiSystemPrompt(target, extras, references...)
 	sent := ""
 	if attached {
 		sent = attachedMarker

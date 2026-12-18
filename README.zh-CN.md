@@ -84,7 +84,7 @@ Motty 是一个桌面 SSH 客户端。终端、SFTP 面板、端口转发、远�
   <tr>
     <td width="50%" valign="top">
       <p><strong>主机管理得住。</strong>分组、标签、颜色和图标，可以从 OpenSSH
-      config、PuTTY、MobaXterm 等十一种来源导入。密码进 AES-256-GCM 保险库，
+      config、PuTTY、MobaXterm 等十五种来源导入。密码进 AES-256-GCM 保险库，
       密钥放在系统密钥存储里。</p>
     </td>
     <td width="50%" valign="top">
@@ -117,7 +117,7 @@ RDP 目前做不到什么，发布说明也会写清楚哪些平台在真实硬�
 | --- | --- |
 | macOS（arm64、amd64） | `.dmg`、`.zip` |
 | Windows（amd64、arm64） | 安装程序、便携版 zip（数据保存在 `motty.exe` 旁的 `motty-data`） |
-| Linux（amd64、arm64） | `.deb`、`.tar.gz` |
+| Linux（amd64、arm64） | `.deb`、`.rpm`、`.tar.gz` |
 
 Windows 安装包需要 Windows 8 或 Windows Server 2012 及更高版本；本地终端需要 Windows 10 1809 及更高版本。
 
@@ -139,6 +139,25 @@ cask 安装的是已公证的磁盘映像，并标记为自行更新，安装后
 Windows 便携版在有签名更新时也可原地升级，并保留 `motty-data`。旧版便携版需要先手动
 替换一次 ZIP 中的 `motty.exe` 才能使用应用内更新。Scoop 安装的也是便携版，但其版本
 目录由 Scoop 管理：`motty-data` 会在版本间保留，升级走 `scoop update motty`。
+
+### Docker
+
+浏览器版可以运行在容器里，由容器在 8090 端口提供页面。镜像同时发布
+`linux/amd64` 和 `linux/arm64`：Docker Hub 上是 `t8y2/motty-web`，GitHub
+Container Registry 上是 `ghcr.io/t8y2/motty`。
+
+```sh
+docker run -d --name motty \
+  -p 8090:8090 \
+  -e MOTTY_PASSWORD='change-me' \
+  -v motty-data:/data \
+  t8y2/motty-web:latest
+```
+
+打开 `http://localhost:8090`，登录后即可在浏览器中使用工作台。容器保存的
+所有数据都在 `/data` 卷里。对外提供前请在前面加 TLS，并设置
+`MOTTY_SECURE_COOKIES=1`。参数和限制见
+[Docker](https://motty.page/zh/docs/guides/docker)。
 
 ## 快速开始
 
@@ -165,6 +184,8 @@ PowerShell 里输入 `wsl`：只有 Motty 自己启动的 Shell 才能上报所�
 指定 Shell。省略目录或目录不存在时，沿用原有起始目录设置。已有普通权限的 Motty 实例时，终端会在新窗口打开。
 添加 `--reuse-window` 可在最近打开的 Motty 窗口中新建标签页，并将窗口带到前台，
 例如 `motty --reuse-window --dir "项目 A"`。首次启动时会照常打开窗口。
+添加 `--command "adb devices"` 会在 Shell 就绪后像用户输入一样执行这一行命令，
+执行完仍保留交互 Shell；该命令只对本终端生效，并替代 Shell 已保存的启动命令。
 
 | 操作 | macOS | Windows / Linux |
 | --- | --- | --- |
@@ -204,6 +225,7 @@ win32-input-mode。连字在固定网格内按单元格整形。标签可以重�
 
 支持保留历史搜索、HTTP/HTTPS 和 OSC 8 链接、Kitty/iTerm2/SIXEL 图片、片段、
 分屏广播输入、显式录制，以及把此后的输出实时记录到文本文件。终端内置两百多套配色、关键词高亮和可选的行内命令建议。
+[输出触发器](docs/terminal-output-triggers.md)可在正则匹配后发送文本、通知、高亮、设置标题或运行本机命令，支持捕获组、Instant 匹配和主机范围。
 设置页只展示精选配色，其余从左侧抽屉打开；把 X resources 文件放进数据目录的
 `schemes` 文件夹即可加入列表。
 
@@ -223,10 +245,11 @@ agent，用 `ssh-add` 载入密钥，并在窗口里显示 PIN 或口令提示�
 「安全密钥」。要求与限制见 [安全密钥](docs/security-keys.md)。
 
 主机可以分组、打标签、搜索，也可以从 OpenSSH config、PuTTY、Xshell、MobaXterm、
-WindTerm、Electerm、Netcatty、SecureCRT、FinalShell、Xterminal、XPipe 导入。TOTP/HOTP 种子可以存入保险库并自动填充。密码和私钥口令
+WindTerm、Electerm、Netcatty、SecureCRT、FinalShell、Xterminal、XPipe、Tabby、WinSCP、Remote Desktop Manager、UniTerm 导入。TOTP/HOTP 种子可以存入保险库并自动填充。密码和私钥口令
 进入 AES-256-GCM 保险库，跟随各自的主机；密钥放在系统密钥存储，没有时（以及便携版）放在保险库旁的密钥文件里。
 Electerm 和 Netcatty 的明文 SSH 密码可在明确确认后导入；重新导入只补齐缺失密码。
 SecureCRT、FinalShell、Xterminal 和 XPipe 的保存密码是加密的，导入只包含连接。
+UniTerm 的加密导出可以输入导出密码解锁已保存的登录密码。
 
 OpenSSH 配置导入和同步会保留每台主机的 `ServerAliveInterval`、
 `ServerAliveCountMax`、`IdentitiesOnly` 和指定的身份文件。显式设置间隔为 0
@@ -283,6 +306,25 @@ agent 通过 stdio 启动它，它只使用你对 agent 开放的主机，没有
 窗口版 HTTP MCP 与独立 stdio MCP 都不会列出未授权主机。窗口版 `list_sessions` 只列出
 打开的终端会话，其会话 ID 与主机 ID 不同；独立服务的 `list_sessions` 仍以主机 ID
 列出已授权主机，供其命令和文件工具使用。
+
+端口转发可通过 `forward_list`、`forward_update`、`forward_create` 和
+`forward_remove` 管理。`forward_list` 返回已保存转发的 id、模式、SSH 主机、监听地址和
+目标；窗口版 HTTP MCP 只列出其 SSH 主机已对 agent 开放的转发并附带运行状态，`mcp-serve`
+列出全部已保存转发。`forward_create` 可为已授权 `host_id` 新建 local、remote、SOCKS5
+或 HTTP CONNECT 转发；`forward_remove` 按 id 删除。窗口版 HTTP 的这些修改遵循访问级别并
+立即生效，修改目标时会像界面编辑一样停止正在运行的转发；`mcp-serve` 仅在“全部允许”下
+提供，保存后由运行中的 Motty 重载时应用。
+
+窗口版 HTTP MCP 还提供 `forward_start` 和 `forward_stop` 启停已保存的转发。
+`forward_start` 会复用已连接会话或转发隧道，必要时在后台连接，返回状态可能是
+`waiting` 或 `starting`，可用 `forward_list` 查看是否变为 `running`。
+
+对已授权的桌面 SSH 会话，窗口版 HTTP MCP 还通过 `local_proxy_status`、
+`local_proxy_start`、`local_proxy_stop` 和 `local_proxy_test` 控制本地代理隧道。
+`local_proxy_status` 与 `local_proxy_test` 为只读；启动和停止遵循 HTTP 访问级别并要求
+会话已连接。`local_proxy_start` 将本机 127.0.0.1 上的 HTTP 代理暴露到服务器回环地址，
+返回远端端口、`server_proxy_url`、shell 配置命令和对应的恢复命令；`local_proxy_test`
+测试已连接隧道。可传入 `list_sessions` 的 `session`，省略则使用当前会话。
 
 ### 备份与同步
 

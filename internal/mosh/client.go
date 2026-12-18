@@ -58,6 +58,10 @@ type Client struct {
 	actions []UserInstruction
 	// ackedActions is how many actions the newest acknowledged state carried.
 	ackedActions int
+	// encodedActions is how many actions have appeared in any state handed to
+	// the transport. Those actions cannot be edited: an ACK names the action
+	// count, not the value that was in the slot when it was sent.
+	encodedActions int
 	// sentActionCounts maps a sent state number to the action count it carried,
 	// so an acknowledgement can advance ackedActions.
 	sentActionCounts map[uint64]int
@@ -158,8 +162,9 @@ func (c *Client) SendInput(p []byte) InputID {
 	return id
 }
 
-// Resize queues a terminal size change. The protocol coalesces it with any
-// input waiting in the same state.
+// Resize queues a terminal size change. A resize not yet encoded into a state
+// is updated in place, so a drag produces one size rather than every frame's
+// intermediate width.
 func (c *Client) Resize(cols, rows int) {
 	if cols <= 0 || rows <= 0 {
 		return
@@ -169,7 +174,7 @@ func (c *Client) Resize(cols, rows int) {
 		c.mu.Unlock()
 		return
 	}
-	if n := len(c.actions); n > 0 && c.actions[n-1].Keys == nil && c.actions[n-1].Control == nil {
+	if n := len(c.actions); n > c.encodedActions && c.actions[n-1].Keys == nil && c.actions[n-1].Control == nil {
 		c.actions[n-1].Width, c.actions[n-1].Height = int32(cols), int32(rows)
 	} else {
 		c.actions = append(c.actions, UserInstruction{Width: int32(cols), Height: int32(rows)})
@@ -415,6 +420,7 @@ func (c *Client) fillPending(now time.Time) {
 	diff := MarshalUserMessage(c.actions[c.ackedActions:])
 	state := c.transport.SentNum() + 1
 	c.transport.SetPending(now, diff)
+	c.encodedActions = len(c.actions)
 	c.sentActionCounts[state] = len(c.actions)
 	for len(c.pendingInputs) > 0 && c.pendingInputs[0].actionEnd <= len(c.actions) {
 		c.inputStates = append(c.inputStates, sentInput{id: c.pendingInputs[0].id, state: state})
@@ -456,6 +462,7 @@ func (c *Client) compactActions() {
 	}
 	c.actions = c.actions[:remaining]
 	c.ackedActions = 0
+	c.encodedActions = max(c.encodedActions-drop, 0)
 	for i := range c.pendingInputs {
 		c.pendingInputs[i].actionEnd -= drop
 	}

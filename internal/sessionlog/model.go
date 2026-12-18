@@ -10,10 +10,12 @@
 // Callers must pass the host/account they are willing to show on screen, never a
 // raw server response.
 //
-// The store is local-only. It is safe for concurrent use: every method takes a
-// mutex and the database uses a single connection. A broken or read-only file
-// makes Open and the write methods return an error; callers must not treat that
-// as fatal for the connection itself.
+// The store is local-only on a desktop. The browser build has no SQLite driver:
+// its Store forwards the same calls to a relay that runs this one, so there the
+// journal lives on that server. It is safe for concurrent use: every method
+// takes a mutex and the database uses a single connection. A broken or read-only
+// file makes Open and the write methods return an error; callers must not treat
+// that as fatal for the connection itself.
 package sessionlog
 
 import (
@@ -77,10 +79,11 @@ const (
 	ProtocolSerial
 	ProtocolVNC
 	ProtocolRDP
+	ProtocolSPICE
 )
 
 func (protocol Protocol) valid() bool {
-	return protocol >= ProtocolSSH && protocol <= ProtocolRDP
+	return protocol >= ProtocolSSH && protocol <= ProtocolSPICE
 }
 
 // Reason is a known, non-sensitive result code. It never carries an error
@@ -280,6 +283,9 @@ var (
 	ErrQueueFull = errors.New("sessionlog: queue is full")
 	// ErrTooNew means the file was written by a newer build.
 	ErrTooNew = errors.New("sessionlog: database is newer than this build")
+	// ErrUnavailable means the browser build cannot reach the relay that keeps
+	// its journal.
+	ErrUnavailable = errors.New("sessionlog: unavailable")
 )
 
 const (
@@ -437,7 +443,7 @@ func normalizeStart(record Record, now time.Time) (Record, error) {
 func statusAfterEvent(kind EventKind, protocol Protocol) (Status, bool) {
 	switch kind {
 	case EventConnected:
-		if protocol == ProtocolVNC || protocol == ProtocolRDP {
+		if protocol == ProtocolVNC || protocol == ProtocolRDP || protocol == ProtocolSPICE {
 			return StatusActive, true
 		}
 		return 0, false
@@ -458,4 +464,18 @@ func reconnectEvent(kind EventKind) bool {
 	default:
 		return false
 	}
+}
+
+func boolInt(flag bool) int {
+	if flag {
+		return 1
+	}
+	return 0
+}
+
+type Stats struct {
+	Records   int
+	Favorites int
+	Events    int
+	Bytes     int64
 }

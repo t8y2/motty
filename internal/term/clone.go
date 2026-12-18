@@ -33,6 +33,7 @@ func (t *Terminal) Clone() *Terminal {
 	clone.kittyNotes = append([]kittyPending(nil), t.kittyNotes...)
 	clone.runBuf = nil
 	clone.reflow = reflow{}
+	clone.commands = commandBlockRecorder{}
 	// The owner's hooks belong to the terminal they were installed on; a copy
 	// that fired them would report one input twice.
 	clone.replyFn = nil
@@ -50,9 +51,11 @@ func (t *Terminal) Clone() *Terminal {
 	clone.commandFinishedFn = nil
 	clone.syncFn = nil
 	clone.screenClearedFn = nil
+	clone.lineDroppedFn = nil
 	clone.scrollbackClearedFn = nil
 	clone.clock = nil
 	clone.images = nil
+	clone.itermFile = nil
 	clone.kitty = nil
 	clone.imageOps = nil
 	clone.imageBytes = 0

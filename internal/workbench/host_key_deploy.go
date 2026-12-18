@@ -173,6 +173,7 @@ func (state *State) startHostKeyDeployment(hostIDs []uint32, keyRef string, swit
 	if state.hostKeyDeploy.running || len(hostIDs) == 0 {
 		return
 	}
+	_ = state.loadVaultIdentities()
 	deploy := &state.hostKeyDeploy
 	*deploy = hostKeyDeployment{}
 	var identity identityRecord
@@ -223,7 +224,7 @@ func (state *State) startHostKeyDeployment(hostIDs []uint32, keyRef string, swit
 		}
 		seen[id] = true
 		host, ok := state.hostByID(id)
-		if !ok || !host.isSSH() || host.interactiveOnly() || host.bootTerminal() || host.tunnel || host.CatalogID == "" || host.System == sshconn.SystemWindows {
+		if !ok || !host.isSSH() || host.probesDisabled() || host.bootTerminal() || host.tunnel || host.CatalogID == "" || host.System == sshconn.SystemWindows {
 			deploy.results = append(deploy.results, hostKeyDeployResult{
 				HostID: id,
 				Error:  hostKeyDeployErrorUnsupportedHost,

@@ -143,6 +143,39 @@ func (d *fileDocument) endTabDrags() {
 	d.markdown.scrollHovered = false
 }
 
+// openDocumentInMainTab hosts a newly loaded document or note directly in a
+// main-window tab when moduleDocuments defaults to main-window hosting.
+func (state *State) openDocumentInMainTab(d *fileDocument) {
+	if d == nil || d.closed || d.owner != state {
+		return
+	}
+	d.inMainTab = true
+	if state.fileWindows.pending == d.cacheKey {
+		state.fileWindows.pending = ""
+	}
+	if d.tabID == 0 {
+		state.nextDocumentTabID++
+		d.tabID = state.nextDocumentTabID
+	}
+	if state.documentTabIndex(d.tabID) < 0 {
+		state.documentTabs = append(state.documentTabs, d)
+	}
+	state.activeDocumentTab = d.tabID
+	state.setActiveSection(sectionDocument)
+	state.rebuildFileTabOptions()
+	if state.options.Invalidate != nil {
+		state.options.Invalidate()
+	}
+}
+
+// popOutDocumentTabAt moves a document tab into the standalone editor window,
+// placing a newly opened window at drop if supplied.
+func (state *State) popOutDocumentTabAt(d *fileDocument, drop *gfx.Point) {
+	state.fileWindows.pendingOrigin = drop
+	defer func() { state.fileWindows.pendingOrigin = nil }()
+	state.popOutDocumentTab(d)
+}
+
 // moveDocumentToTab moves only the active document out of the standalone file
 // editor popup and hosts it as a new tab in the main workbench window,
 // preserving all unsaved edits, undo history, selections, and note drafts.
@@ -220,29 +253,22 @@ func (state *State) popOutDocumentTab(d *fileDocument) {
 }
 
 func (state *State) detachDocumentTabAt(index int, wasActive bool) {
+	state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
+	closedID := state.documentTabs[index].tabID
+	place := state.windowTabIndex(windowTab{kind: windowTabDocument, id: closedID})
 	copy(state.documentTabs[index:], state.documentTabs[index+1:])
 	state.documentTabs[len(state.documentTabs)-1] = nil
 	state.documentTabs = state.documentTabs[:len(state.documentTabs)-1]
 	if !wasActive {
 		return
 	}
-	switch {
-	case len(state.documentTabs) == 0:
+	if state.activeDocumentTab == closedID {
 		state.activeDocumentTab = 0
-		switch {
-		case len(state.sftpTabs) > 0:
-			state.activeSFTPTab = state.sftpTabs[len(state.sftpTabs)-1].session.ID
-			state.setActiveSection(sectionSFTP)
-		case state.deck.ActiveWorkspace() != 0:
-			state.setActiveSection(sectionTerminal)
-		default:
-			state.setActiveSection(sectionHosts)
-		}
-	case index < len(state.documentTabs):
-		state.activeDocumentTab = state.documentTabs[index].tabID
-	default:
-		state.activeDocumentTab = state.documentTabs[len(state.documentTabs)-1].tabID
 	}
+	if state.activateTabAfterClose(place) {
+		return
+	}
+	state.setActiveSection(sectionHosts)
 }
 
 func (state *State) requestCloseDocumentTab(d *fileDocument) {
@@ -292,9 +318,6 @@ func (state *State) syncDocumentTabs() {
 		state.activeDocumentTab = 0
 		if state.activeSection == sectionDocument {
 			switch {
-			case len(state.sftpTabs) > 0:
-				state.activeSFTPTab = state.sftpTabs[len(state.sftpTabs)-1].session.ID
-				state.setActiveSection(sectionSFTP)
 			case state.deck.ActiveWorkspace() != 0:
 				state.setActiveSection(sectionTerminal)
 			default:
@@ -331,14 +354,18 @@ func (state *State) declareDocumentBarTab(doc *fileDocument, probe bool, geometr
 	hint := state.documentTabHint(doc)
 	entry.label = label
 	entry.glided, entry.glideScroll = true, gfx.Point{X: scroll}
+	tabOptions := gfx.HitOptions{Role: gfx.RoleTab, Selected: active}
+	if state.tabHintAllowed(id) {
+		tabOptions.Hint = hint
+	}
 	entry.box = ui.Row().Size(geometry.widthAt(index), barTabHeight).Shrink(0).MarginSides(0, barGap, 0, first).
 		Glide(tabGlideMotion, gfx.Point{X: scroll}).HitOutset(barTabReach, 0, barTabReach, 0).PadSides(0, 3, 0, 4).Items(ui.Center).Radius(radius.item).Border(1, edge).Background(fill).
-		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleTab, Selected: active, Hint: hint}).Children(func() {
+		HitWith(id, label, tabOptions).Children(func() {
 		entry.badge = ui.Slot().Size(20, 20).MarginSides(0, 7, 0, 0)
 		if state.tabNumbers && entry.number != "" {
 			ui.Text(entry.number).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(20).Shrink(0).MarginSides(0, tabNumberGap, 0, 0)
 		}
-		ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(20).Ellipsis()
+		entry.title = ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(20).Ellipsis()
 		ui.Spacer()
 		if !active && !hovered {
 			ui.Slot().Size(20, 20)

@@ -12,9 +12,10 @@ const queueFlushDelay = 100 * time.Millisecond
 
 // queuedRecord is one command waiting for its transaction.
 type queuedRecord struct {
-	host    string
-	command string
-	used    time.Time
+	host      string
+	command   string
+	used      time.Time
+	execution *Execution
 }
 
 // Queue writes command history on a goroutine. Reads and removals flush first,
@@ -88,6 +89,26 @@ func (q *Queue) Record(host, command string, now time.Time) error {
 	return nil
 }
 
+// RecordExecution appends one command run to the queue. The command list is
+// updated in the same transaction, so a run is counted once.
+func (q *Queue) RecordExecution(execution Execution) error {
+	if execution.Host == "" || execution.Command == "" || execution.ID == "" || execution.At.IsZero() {
+		return errors.New("command history: host, command, id and time are required")
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.closed {
+		return errors.New("command history: store is closed")
+	}
+	record := queuedRecord{host: execution.Host, command: execution.Command, used: execution.At, execution: &execution}
+	q.pending = append(q.pending, record)
+	select {
+	case q.wake <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
 // flush commits everything queued, or returns the database error. A failed
 // batch stays queued so a later flush can retry it.
 func (q *Queue) flush() error {
@@ -132,6 +153,14 @@ func (q *Queue) List(host string) ([]Entry, error) {
 		return nil, err
 	}
 	return q.store.List(host)
+}
+
+// Executions returns the individual runs after flushing what is still queued.
+func (q *Queue) Executions(host string) ([]Execution, error) {
+	if err := q.flush(); err != nil {
+		return nil, err
+	}
+	return q.store.Executions(host)
 }
 
 // Delete forgets one command after flushing what is still queued.

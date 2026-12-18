@@ -34,13 +34,16 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"math/big"
 	"net"
+	"os"
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode/utf16"
 
@@ -63,6 +66,7 @@ import (
 	"motty/internal/rdpcore/protocol/orders"
 	"motty/internal/rdpcore/protocol/pdu"
 	"motty/internal/rdpcore/protocol/pointer"
+	"motty/internal/rdpcore/protocol/rdpdr"
 	"motty/internal/rdpcore/protocol/rdpsnd"
 	"motty/internal/rdpcore/protocol/rdstls"
 	"motty/internal/rdpcore/protocol/rle"
@@ -121,6 +125,9 @@ type BitmapUpdate struct {
 	TopDown      bool   // True for EGFX (top-down); false for legacy (bottom-up)
 	Data         []byte // Raw pixel data (may be RLE-compressed)
 }
+
+// H264TextureUpdate is the GPU surface update passed to OnH264Texture.
+type H264TextureUpdate = egfx.H264TextureUpdate
 
 // Pointer update types for PointerUpdate.Type
 const (
@@ -209,6 +216,7 @@ type Client struct {
 	// AUDIO_PLAYBACK_DVC dynamic channel carry the same PDUs; Windows 11 uses
 	// the dynamic one.
 	soundHandler *rdpsnd.Handler
+	rdpdrHandler *rdpdr.Handler // nil unless drives are shared
 	soundDVC     *dvc.DynChannel
 
 	// Audio input (MS-RDPEAI) over the AUDIO_INPUT dynamic virtual channel.
@@ -308,9 +316,11 @@ type Client struct {
 	onBitmap                 func(*BitmapUpdate)
 	onStridedBitmap          func(x, y, w, h int, data []byte, stride int)
 	onH264Frame              func(*egfx.H264Frame) // H.264 pass-through callback
-	onBeginPaint             func()                // called before batch of display updates
-	onEndPaint               func()                // called after batch of display updates
-	painting                 bool                  // true while inside beginPaint/endPaint (reentrant guard)
+	onH264Texture            func(egfx.H264TextureUpdate)
+	onH264Drop               func(surfaceID uint16)
+	onBeginPaint             func() // called before batch of display updates
+	onEndPaint               func() // called after batch of display updates
+	painting                 bool   // true while inside beginPaint/endPaint (reentrant guard)
 	onPointer                func(*PointerUpdate)
 	onResize                 func(width, height int)
 	onDisconnect             func(error)
@@ -875,6 +885,20 @@ func (c *Client) StandardSecurity() bool {
 	return c.standardSecurity.Load()
 }
 
+// clientEncryptionMethods are the encryption methods offered in the client
+// security data. Under TLS or NLA they are what mstsc offers, FIPS included: a
+// server whose encryption level is FIPS Compliant refuses a client without it,
+// though TLS then encrypts and none of them is used. Under Standard RDP
+// Security the method chosen encrypts the session, and FIPS (3DES with a
+// 16-byte security header) is not implemented, so it is not offered.
+func clientEncryptionMethods(selectedProtocol uint32) uint32 {
+	methods := sec.Method40Bit | sec.Method56Bit | sec.Method128Bit
+	if selectedProtocol != x224.ProtocolRDP {
+		methods |= sec.MethodFIPS
+	}
+	return methods
+}
+
 // verifyStandardSecurityKey hands the RSA key of a server reached by falling
 // back to Standard RDP Security to Options.VerifyCertificate, as PKIX DER, so
 // the caller can pin it as it pins a TLS certificate. A connection that asked
@@ -910,6 +934,14 @@ func standardSecurityKeyDER(key sec.RSAPublicKey) ([]byte, error) {
 	return x509.MarshalPKIXPublicKey(public)
 }
 
+// peerClosed reports whether err is the peer closing or resetting the
+// connection itself, as opposed to a timeout, a local close, or bad data.
+func peerClosed(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED) ||
+		errors.Is(err, syscall.EPIPE)
+}
+
 // negotiateX224 performs a single X.224 connection negotiation attempt with
 // the given requested protocols bitmask.
 func (c *Client) negotiateX224(requestedProtos uint32) error {
@@ -942,11 +974,22 @@ func (c *Client) negotiateX224(requestedProtos uint32) error {
 
 	crBytes := cr.Encode()
 	if err := c.tpktConn.Write(crBytes); err != nil {
+		if peerClosed(err) {
+			return fmt.Errorf("%w: failed to send X.224 CR: %w", ErrNegotiationFailed, err)
+		}
 		return fmt.Errorf("failed to send X.224 CR: %w", err)
 	}
 
 	resp, err := c.tpktConn.Read()
 	if err != nil {
+		if peerClosed(err) {
+			// Some old servers reset the connection when the request offers a
+			// protocol they cannot speak (NLA on a TLS-only server, for one)
+			// instead of answering with a negotiation failure. Reporting it as
+			// a negotiation failure lets the caller retry with the next
+			// protocol set, which is how it learns what the server accepts.
+			return fmt.Errorf("%w: failed to read X.224 CC: %w", ErrNegotiationFailed, err)
+		}
 		return fmt.Errorf("failed to read X.224 CC: %w", err)
 	}
 
@@ -1243,7 +1286,7 @@ func (c *Client) mcsConnect() error {
 	// encryptionMethods contains the methods and extEncryptionMethods is 0.
 	secData := &mcs.ClientSecurityData{
 		EncryptionMethods:    0,
-		ExtEncryptionMethods: 0x0000001B, // 40/56/128-bit + FIPS
+		ExtEncryptionMethods: clientEncryptionMethods(c.selectedProtocol),
 	}
 	clusterFlags := mcs.RedirectionSupported | (mcs.RedirectionVersion5 << 2)
 	if c.opts.ConsoleSession {
@@ -1261,7 +1304,7 @@ func (c *Client) mcsConnect() error {
 	if c.opts.Clipboard {
 		channelDefs = append(channelDefs, mcs.ChannelDef{Name: "cliprdr", Options: mcs.ChannelOptionInitialized | mcs.ChannelOptionEncryptRDP | mcs.ChannelOptionCompressRDP | mcs.ChannelOptionShowProtocol})
 	}
-	if c.opts.Sound != nil || c.opts.AudioInput != nil {
+	if c.opts.Sound != nil || c.opts.AudioInput != nil || len(c.opts.Drives) > 0 {
 		// Windows creates the session's audio endpoints through the device
 		// redirection subsystem, and it sends no sound or audio input formats
 		// unless the rdpdr channel exists. No device is announced and the
@@ -1511,9 +1554,27 @@ func (c *Client) mcsConnect() error {
 		})
 	}
 
-	// The rdpdr channel is present for the audio endpoints, not for device
-	// redirection: its PDUs are read and ignored.
-	if c.opts.Sound != nil || c.opts.AudioInput != nil {
+	// Without shared drives the rdpdr channel is present for the audio
+	// endpoints only, and its PDUs are read and ignored. With drives it
+	// carries the device redirection handshake and the drives' I/O.
+	if len(c.opts.Drives) > 0 {
+		computerName, _ := os.Hostname()
+		if computerName == "" {
+			computerName = "motty"
+		}
+		rdpdrLog := c.log.With("component", "RDPDR")
+		c.rdpdrHandler = rdpdr.NewHandler(func(data []byte) error {
+			return c.sendChannelData("rdpdr", data)
+		}, rdpdrLog, computerName)
+		for i, d := range c.opts.Drives {
+			c.rdpdrHandler.AddDrive(uint32(i+1), d.Name, d.LocalPath, d.ReadOnly)
+		}
+		c.registerChannelHandler("rdpdr", func(_ uint16, data []byte) {
+			if c.rdpdrHandler != nil {
+				c.rdpdrHandler.ProcessPDU(data)
+			}
+		})
+	} else if c.opts.Sound != nil || c.opts.AudioInput != nil {
 		c.registerChannelHandler("rdpdr", func(_ uint16, data []byte) {
 			c.log.LogAttrs(context.Background(), slog.LevelDebug, "rdpdr data ignored", slog.Int("bytes", len(data)))
 		})
@@ -1626,9 +1687,24 @@ func (c *Client) initDVC(maxPDUPayload int, sendFn func([]byte) error) {
 				return c.dvc.SendData(ch.ID, data)
 			}, c.opts.Logger.With("component", "EGFX"))
 			c.egfxHandler.SetClearCodecDecoder(clearcodec.New(c.opts.Logger.With("component", "CLEARCODEC")))
-			if !c.opts.NoAVC && c.opts.H264DecoderFactory != nil {
-				c.egfxHandler.SetH264DecoderFactory(c.opts.H264DecoderFactory)
+			if !c.opts.NoAVC && (c.opts.H264TextureDecoderFactory != nil || c.opts.H264DecoderFactory != nil) {
+				if c.opts.H264DecoderFactory != nil {
+					c.egfxHandler.SetH264DecoderFactory(c.opts.H264DecoderFactory)
+				}
+				if c.opts.H264TextureDecoderFactory != nil {
+					c.egfxHandler.SetH264TextureDecoderFactory(c.opts.H264TextureDecoderFactory)
+				}
 				c.egfxHandler.SetAVCEnabled(true)
+				c.egfxHandler.OnH264Texture(func(update egfx.H264TextureUpdate) {
+					if fn := c.loadOnH264Texture(); fn != nil {
+						fn(update)
+					}
+				})
+				c.egfxHandler.OnH264Drop(func(surfaceID uint16) {
+					if fn := c.loadOnH264Drop(); fn != nil {
+						fn(surfaceID)
+					}
+				})
 			} else if c.loadOnH264Frame() != nil && !c.opts.NoAVC {
 				c.egfxHandler.SetAVCEnabled(true)
 				c.egfxHandler.OnH264Frame(func(f *egfx.H264Frame) {
@@ -1966,6 +2042,15 @@ func (c *Client) sendClientInfo() error {
 	}
 
 	domain, username, password := c.credentials()
+	// The computer's time zone, which a server that redirects it
+	// shows the session's clock by (upstream said UTC).
+	zone := time.Local
+	if c.opts.TimeZone != nil {
+		if loc := c.opts.TimeZone(); loc != nil {
+			zone = loc
+		}
+	}
+	timeZone := sec.EncodeTimeZone(zone, time.Now())
 	info := &sec.ClientInfo{
 		Domain:              domain,
 		Username:            username,
@@ -1975,6 +2060,7 @@ func (c *Client) sendClientInfo() error {
 		RemoteAudio:         false,
 		NoAudioPlayback:     c.opts.Sound == nil,
 		AutoReconnectCookie: c.arcCookie,
+		TimeZone:            timeZone[:],
 	}
 	infoData := sec.EncodeClientInfo(info)
 
@@ -2971,6 +3057,10 @@ func (c *Client) resetForReconnect() {
 		c.soundHandler.Close()
 	}
 	c.soundHandler = nil
+	if c.rdpdrHandler != nil {
+		c.rdpdrHandler.Close()
+	}
+	c.rdpdrHandler = nil
 	if h := c.audinHandler.Swap(nil); h != nil {
 		h.Close()
 	}
@@ -5761,6 +5851,20 @@ func (c *Client) loadOnH264Frame() func(*egfx.H264Frame) {
 	return fn
 }
 
+func (c *Client) loadOnH264Texture() func(egfx.H264TextureUpdate) {
+	c.cbMu.RLock()
+	fn := c.onH264Texture
+	c.cbMu.RUnlock()
+	return fn
+}
+
+func (c *Client) loadOnH264Drop() func(uint16) {
+	c.cbMu.RLock()
+	fn := c.onH264Drop
+	c.cbMu.RUnlock()
+	return fn
+}
+
 func (c *Client) loadOnBeginPaint() func() {
 	c.cbMu.RLock()
 	fn := c.onBeginPaint
@@ -5869,6 +5973,22 @@ func (c *Client) OnStridedBitmap(fn func(x, y, w, h int, data []byte, stride int
 func (c *Client) OnH264Frame(fn func(*egfx.H264Frame)) {
 	c.cbMu.Lock()
 	c.onH264Frame = fn
+	c.cbMu.Unlock()
+}
+
+// OnH264Texture sets the callback for AVC surface updates decoded on the GPU
+// into a shared texture. It runs in PDU order with OnStridedBitmap updates.
+func (c *Client) OnH264Texture(fn func(egfx.H264TextureUpdate)) {
+	c.cbMu.Lock()
+	c.onH264Texture = fn
+	c.cbMu.Unlock()
+}
+
+// OnH264Drop sets the callback that tells the display a surface's GPU texture
+// layer no longer exists.
+func (c *Client) OnH264Drop(fn func(surfaceID uint16)) {
+	c.cbMu.Lock()
+	c.onH264Drop = fn
 	c.cbMu.Unlock()
 }
 
@@ -6501,6 +6621,9 @@ func (c *Client) releaseConnection() {
 	}
 	if c.soundHandler != nil {
 		c.soundHandler.Close()
+	}
+	if c.rdpdrHandler != nil {
+		c.rdpdrHandler.Close()
 	}
 	if h := c.audinHandler.Load(); h != nil {
 		h.Close()

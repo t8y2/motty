@@ -7,6 +7,10 @@ type PasteReviewMessages struct {
 	SummaryFmt          string // line count, then character count
 	EditorLabel         string
 	HintFmt             string // delay between submitted lines in milliseconds
+	WaitForPrompt       string
+	WaitHint            string
+	WaitUnavailable     string
+	StopFmt             string // lines sent, then total lines
 	Interval            string
 	IntervalDescription string
 	TooLargeFmt         string // the full line count

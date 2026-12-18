@@ -9,12 +9,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/vivaui/viva/app"
-	"github.com/vivaui/viva/gfx"
 	"motty/internal/localshell"
 	"motty/internal/remotestats"
 	"motty/internal/sshconn"
 	"motty/internal/systemproxy"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 )
 
 func TestLocalShellOpeningDoesNotBlockTheWindow(t *testing.T) {
@@ -234,6 +235,9 @@ func TestLocalTerminalBrowsesThisComputersFilesAndTypesPathsIntoTheShell(t *test
 			t.Fatalf("hit %d is a server tool, shown for this computer", id)
 		}
 	}
+	if parent, ok := hitByID(&canvas, contextID(hitSFTPParentRow)); !ok || parent.Disabled {
+		t.Fatal("a local folder below its volume root should offer the parent row")
+	}
 
 	// A plain press selects a row; the panel then offers to type its path.
 	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, ClickCount: 1, Target: contextID(hitSFTPEntryList.At(1))})
@@ -245,6 +249,16 @@ func TestLocalTerminalBrowsesThisComputersFilesAndTypesPathsIntoTheShell(t *test
 	state.Click(contextID(hitSFTPInsertPath))
 	localShellOutput(t, state, session, "ort.txt'") // the quoted path, wrapped by the screen
 
+	// A middle click types the folder's path without entering it.
+	pressSFTPMiddleRow(state, 0, 0)
+	want := shellQuote(filepath.Join(dir, "photos"))
+	waitUntil(t, state, "the quoted folder path", func() bool {
+		// The shell wraps a long path at the terminal width; a newline in the
+		// retained text is display wrapping, not part of what was typed.
+		text := strings.ReplaceAll(string(session.term.screen.AppendRetainedText(nil)), "\n", "")
+		return strings.Contains(text, want)
+	})
+
 	// Going into a folder and back up.
 	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, ClickCount: 2, Target: contextID(hitSFTPEntryList.At(0))})
 	if view.lfolder.path != filepath.Join(dir, "photos") {
@@ -253,6 +267,10 @@ func TestLocalTerminalBrowsesThisComputersFilesAndTypesPathsIntoTheShell(t *test
 	state.Click(contextID(hitSFTPUp))
 	if view.lfolder.path != dir {
 		t.Fatalf("after going up: %q", view.lfolder.path)
+	}
+	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, ClickCount: 2, Target: contextID(hitSFTPParentRow)})
+	if view.lfolder.path != filepath.Dir(dir) {
+		t.Fatalf("after opening the parent row: %q", view.lfolder.path)
 	}
 
 	state.Click(contextID(hitSFTPClose))
@@ -331,6 +349,29 @@ func TestLocalTerminalIsSavedAndRestoredAsLocalNotAsAHost(t *testing.T) {
 	}
 	if second.sessions[0].term != nil && second.sessions[0].term.shell != nil {
 		t.Fatal("restoring started a shell before it was asked for")
+	}
+}
+
+func TestLocalTerminalLaunchRunsCommandInItsShell(t *testing.T) {
+	skipWithoutUnixShell(t)
+	state := newTestState(t, testOptions(t))
+	state.options.Invalidate = func() {}
+	closeShells(t, state)
+	shell := state.resolveLocalShell(Host{})
+	state.localStartupCommands = map[string]string{localStartupKey(shell): "echo saved-$((1+1))"}
+	state.openInitialLocalTerminal(LocalTerminalLaunch{Command: "echo launch-$((40+2))"})
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || !session.isLocal() || session.term == nil {
+		t.Fatal("the launch request did not open a local terminal")
+	}
+	localShellOutput(t, state, session, "launch-42")
+	session.term.send([]byte("echo still-$((1+1))\n"))
+	localShellOutput(t, state, session, "still-2")
+	if got := screenText(state, 0); strings.Contains(got, "saved-2") {
+		t.Fatalf("the saved startup command also ran: %q", got)
+	}
+	if session.localLaunchCommand != "" {
+		t.Fatal("the launch command was not consumed")
 	}
 }
 

@@ -1,15 +1,14 @@
 ---
 title: MCP 服务器
-description: 通过本地、带令牌保护的服务器，让外部代理使用你的会话。
+description: 通过 HTTP 或 stdio 让外部代理访问已授权的 SSH 主机，在 Motty 中管理权限。
 ---
-HTTP MCP 服务器会把 Motty 中已打开的会话提供给 Claude Code 等外部客户端。
-另一种“无需打开 Motty”方式则由客户端启动独立服务，使用已授权的保存主机。
+Motty 的 MCP 服务支持 HTTP 和 stdio。两种接入方式共用已授权的 SSH 主机，分别设置访问级别。开启全部权限后，两者都能执行单次 sudo 命令和使用持久 Shell。
 
-它**默认关闭**，只监听回环地址，并要求 bearer 令牌。
+HTTP 还可以操作 Motty 窗口中已打开的会话。HTTP 服务**默认关闭**，只监听回环地址，并要求 bearer 令牌。选择 stdio 时，客户端直接启动 `motty mcp-serve`，可以在 Motty 窗口关闭时使用。
 
 ## 启用
 
-在 **设置 > MCP** 里打开 **允许外部代理（MCP）**。页面随后会显示地址和访问令牌，并
+在 **设置 > MCP** 里打开 **启用 HTTP MCP 服务**。页面随后会显示地址和访问令牌，并
 提供复制客户端配置的按钮。重置令牌会断开所有客户端。
 
 HTTP 端口默认留空自动选择；启用后 Motty 会记住实际使用的端口。需要固定端口时，在
@@ -20,10 +19,51 @@ HTTP 端口默认留空自动选择；启用后 Motty 会记住实际使用的�
 两种方式各自提供客户端选择、配置预览和复制按钮，选择会分别保存。HTTP 配置
 包含地址和令牌；独立服务配置则包含可执行文件与 `mcp-serve` 参数。
 独立配置也会携带 `--data-dir` 指向当前配置目录，使用与当前窗口一致的授权主机与权限。
+命令路径可在同一区域的 **命令路径** 中修改；留空使用当前运行的 Motty。
+
+如果已有 JSON 配置，点 **复制片段**，将这一项粘贴到预览上方标明的对象内，与相邻条目
+之间用逗号分隔。新建配置时，仍可用 **复制配置** 获取完整内容。
 
 <Callout type="warn">
   拿到 HTTP 令牌的人就拥有你为 HTTP 服务选择的访问级别。不要把它放进共享配置。
 </Callout>
+
+### sudo 与持久 Shell
+
+在 **设置 > MCP > 对代理开放的主机** 中选择 SSH 主机，再为使用的接入方式设置权限。**sudo 与持久 Shell** 一栏会显示两种方式各自的可用状态。
+
+| 接入方式 | 使用的配置 | 所需权限 |
+| --- | --- | --- |
+| HTTP | 设置页复制的主令牌 | HTTP 访问级别设为 **全部允许** |
+| stdio | 普通 `motty mcp-serve`，可带 `--data-dir` | stdio 权限设为 **主机全部允许** |
+
+已经授予上述权限的客户端升级后也会获得这三个工具。使用独立 HTTP 令牌或 `--host` 的客户端仍按各自的主机、工具和启动选项授权。
+
+- 用 `list_hosts` 获取主机 ID，作为 `terminal_sudo_exec` 或 `terminal_shell_open` 的 `session`。这两个工具会为已授权主机建立独立的 SSH 连接。
+- `terminal_sudo_exec` 可以在 sudo 询问密码时使用目标主机已保存的 SSH 登录密码。仅使用密钥登录且 sudo 需要密码时，调用会提示需要密码。
+- 用 `terminal_shell_send` 继续向同一 `job_id` 输入，使用 `terminal_poll` 读取输出、`terminal_stop` 结束。降低权限或撤销主机授权会终止相应的 Shell。
+
+### 给 HTTP 客户端单独授权
+
+开启桌面 HTTP 服务后，在同一台电脑上为每个客户端签发一枚令牌。命令只在标准输出中显示一次令牌，随后退出。
+把令牌填入对应客户端的 Bearer 认证设置，地址使用 **设置 > MCP** 显示的 `/mcp` 地址。
+通过 `mcp-bridge` 接入时，把这枚令牌放在 `MOTTY_MCP_TOKEN` 中。
+
+```sh
+motty mcp-serve --http-client monitor --host staging \
+  --allow-tool list_hosts --allow-tool host_resources
+motty mcp-serve --http-client ops --host staging --access allow-all \
+  --allow-shell --sudo-nopasswd
+```
+
+- 签发独立令牌时必须用 `--host` 选择已对代理开放的 SSH 主机。签发时，服务把名称解析为固定主机 ID。
+  客户端用 `list_hosts` 查询这些 ID，使用独立 SSH 连接。
+- 客户端默认只读，实际权限取 `--access` 与桌面 HTTP 级别中较低的一级。`ask` 仅自动放行低风险操作，需要窗口批准的调用会被拒绝。
+  文件传输使用桌面 HTTP 设置的本机目录。独立 stdio 服务有自己的级别和传输目录，两种入口可以同时使用。
+- 使用 `--allow-shell` 开启独立交互终端。`--sudo-nopasswd` 只允许免密提权。需要复用登录密码时，改用 `--allow-sudo`。
+  这些功能需要“全部允许”。调用方法见[按客户端限制权限](#按客户端限制权限)。
+- 同名重新签发会替换旧授权。运行 `motty mcp-serve --revoke-http-client ops` 可单独撤销运维客户端。
+  重置 HTTP 主令牌会同时撤销所有客户端令牌。锁定应用或关闭最后一个窗口会结束这些客户端的终端。
 
 ### 访问级别
 
@@ -53,11 +93,15 @@ HTTP 端口默认留空自动选择；启用后 Motty 会记住实际使用的�
 | `terminal_read` | 读取终端内容。 |
 | `terminal_exec`、`terminal_exec_many` | 在终端里执行命令。 |
 | `terminal_send` | 不等待提示符，直接向终端发送原始输入：单独的回车、Ctrl-C 或某个按键（仅桌面 HTTP MCP）。 |
-| `terminal_start`、`terminal_poll`、`terminal_stop` | 启动不等待的终端长任务、按偏移读取新增输出、停止任务（仅桌面 HTTP MCP）。 |
+| `terminal_start`、`terminal_poll`、`terminal_stop` | 启动后台任务、按偏移读取新增输出、停止任务。 |
 | `tool_output_read` | 分页读取桌面 HTTP MCP 中 `terminal_exec` 被截短的结果，不会重跑命令。 |
 | `sftp_list`、`sftp_read` | 列出并读取远程文件。 |
 | `sftp_write`、`sftp_remove` | 修改远程文件。 |
+| `sftp_upload`、`sftp_download`、`transfer_status` | 按原始字节传输单个文件，不占用终端。需为桌面 HTTP 配置本机目录，访问级别为“询问”或“全部允许”。 |
 | `rzsz_upload`、`rzsz_download` | 在当前终端里用 `rz` / `sz`（ZMODEM）上传或下载一个文件。仅桌面 HTTP MCP。 |
+| `forward_list`、`forward_update`、`forward_create`、`forward_remove` | 列出、修改目标、新建或删除已保存的端口转发。桌面 HTTP MCP 按访问级别立即生效；独立服务仅在“全部允许”下提供，保存后由 Motty 重载应用。 |
+| `forward_start`、`forward_stop` | 启停已保存的端口转发并返回运行状态。仅桌面 HTTP MCP。 |
+| `local_proxy_status`、`local_proxy_start`、`local_proxy_stop`、`local_proxy_test` | 查看、启动、停止或测试已授权且已连接的桌面 SSH 会话的本地代理隧道；启动返回远端端口、配置命令和恢复命令。仅桌面 HTTP MCP。 |
 | `note_query` | 搜索、读取本机笔记库，列出标签、文件夹、主机和主机分组。 |
 | `note_edit` | 新建、更新、替换笔记，并管理普通文件夹。仅“全部允许”。 |
 
@@ -82,6 +126,29 @@ SSH 主机密钥及认证提示仍在 Motty 中处理。要通过 MCP 关闭标�
 `rzsz_upload` 和 `rzsz_download` 用的是你正在看的那个终端：先登录跳板，再在终端里
 ssh 到内网，或者这台机器没有 SFTP 时，文件才能跟着这个 shell 走。远端要装有 `rz` 和
 `sz`，终端停在提示符上。一次传一个文件，默认不覆盖。本地路径是运行 Motty 的这台电脑上的绝对路径。
+
+### 桌面 HTTP SFTP 传输
+
+在桌面 **设置 > MCP > 使用 Motty 会话（HTTP）** 中选择**本机传输目录**。
+它与独立服务的 `--transfer-root` 相互独立，不用重启 Motty 或修改 MCP 客户端配置。
+未配置有效目录时不会提供上传、下载工具。清除或修改目录会撤销旧授权，并取消其未完成的传输。
+请选择由你控制的专用目录；这不是操作系统级文件沙箱。
+
+访问级别为“询问”或“全部允许”时，可传已连接的桌面 SSH 会话 ID（`session`），
+以及本机和远程文件的绝对路径（`local_path`、`remote_path`）。复用已打开的会话无需开启主机的
+“允许 MCP 代理主动连接此主机”选项。代理主动建立新连接时仍需主机授权。
+“询问”需要在桌面批准。拒绝授权目录之外的路径及本机路径中的符号链接。
+每次只传一个普通文件，不递归，也不自动切换到 SCP 或 ZMODEM。
+SFTP 使用选定的 SSH 连接，不会跟随在终端中手动发起的内层 SSH。
+
+目标文件已存在时默认报错（`existing: "fail"`）。显式传入 `existing: "replace"` 才替换。
+先写临时文件，复制完成后再替换目标，复制失败不会截断原文件。远端不支持原子重命名时，
+替换过程可能会暂时将旧文件保存在同一目录下的另一个名字。
+
+调用返回 `transfer_id`，在同一个 MCP 客户端会话里使用 `transfer_status` 查询。
+只有 `completed` 表示成功，传输期间请保持终端打开。撤销代理主动连接主机的授权不会中断传输。
+清除或更改本机传输目录，或降低 HTTP 访问级别，会取消进行中的传输，但不会断开终端。
+文本读写与独立服务行为不变。
 
 桌面 HTTP MCP 的 `terminal_exec` 仍返回约 64 KiB 的首尾预览。输出超出预览时，
 若采集到完整结果，返回文本中会给出 `output_id`；
@@ -159,7 +226,7 @@ claude mcp add motty-hosts -- /path/to/motty mcp-serve
 ```
 
 它使用你对代理开放的已保存主机，并用自己的连接。主机默认对代理关闭：在主机设置的
-**高级**里打开 **允许 MCP 代理使用此主机**。这个选择只保存在本机，从其他设备同步来的
+**高级**里打开 **允许 MCP 代理主动连接此主机**。这个选择只保存在本机，从其他设备同步来的
 主机默认是关闭的。
 
 要限制某个项目可用的主机，可在该客户端的 `mcp-serve` 启动参数中加入
@@ -178,8 +245,8 @@ ID 区分。服务启动时会记住所选主机的 ID。在 Motty 撤销某台�
 
 | | |
 | --- | --- |
-| 工具 | 根据权限提供 `list_sessions`（你开放的主机）、`host_resources`、`host_activity`、`terminal_exec`、`terminal_exec_many`、`sftp_list`、`sftp_read`、`note_query`；“全部允许”另外提供 `sftp_write`、`sftp_remove` 和 `note_edit`。没有可读的终端屏幕。 |
-| 命令 | 通过 SSH exec 通道运行：没有终端，两次调用之间不保留任何状态。 |
+| 工具 | 根据权限提供 `list_sessions`（你开放的主机）、`host_resources`、`host_activity`、`terminal_exec`、`terminal_exec_many`、`sftp_list`、`sftp_read`、`note_query`；“全部允许”另外提供 `sftp_write`、`sftp_remove`、`note_edit`，以及端口转发工具 `forward_list`、`forward_update`、`forward_create`、`forward_remove`。没有可读的终端屏幕。 |
+| 命令 | `terminal_exec` 每次独立执行。`terminal_shell_open` 创建的 Shell 可以保留目录和环境变量。 |
 | 只读 | 默认。选 **可运行命令** 后，代理可以运行评为低风险的命令。需要你批准的操作会被拒绝，因为没有人可以询问。 |
 | 全部允许 | 先完成风险确认，才会保存并选中。在已授权主机上直接执行任意风险命令、写入或删除文件，不再请求审批。权限与 HTTP 分别设置。 |
 | 登录 | 使用 Motty 保存的内容：密钥、ssh-agent，以及已保存密码里的密码或密钥口令。设了主密码就读不出这些，请改用密钥。要求一次性验证码的服务器不能使用。 |
@@ -190,6 +257,35 @@ ID 区分。服务启动时会记住所选主机的 ID。在 Motty 撤销某台�
 
 独立服务的全部允许也有持续风险提示。两个服务都会在运行中跟随修改后的权限，客户端无需
 重启或重连。
+
+### 按客户端限制权限
+
+每个客户端独立启动一个 `mcp-serve` 进程。共用一个进程的客户端共用同一份启动配置。
+`--access` 指定权限上限，可选 `observe`（只读）、`ask`（低风险命令）、`allow-all`（全部允许）。
+实际权限取此上限与 Motty 设置中较低的一级。重复传入 `--allow-tool` 可列出允许调用的工具。
+启动时，服务会逐项检查清单。工具名称有误、权限不足或缺少必要的传输目录时，服务会指出不可用的工具并退出。
+传输目录可以来自 Motty 设置或 `--transfer-root`。
+指定 `--host` 时，服务会隐藏全局主机管理、端口转发和笔记工具。
+
+只读客户端可以这样配置启动参数。
+
+```json
+["mcp-serve", "--host", "staging", "--access", "observe", "--allow-tool", "list_hosts", "--allow-tool", "host_resources"]
+```
+
+使用 `--host` 限制主机时，可通过以下开关分别启用持久 Shell 和 sudo，均需要“全部允许”。
+
+```json
+["mcp-serve", "--host", "staging", "--allow-shell", "--allow-sudo"]
+```
+
+- 显式传入 `--allow-sudo` 或 `--sudo-nopasswd` 时必须同时指定 `--host`，每个进程只能选一种。`--sudo-nopasswd` 在主机要求密码时停止。
+- 仅为信任的主机开启 `--allow-sudo`，允许服务用目标主机已保存的 SSH 登录密码应答。密码库锁定或需要旧版主密码时，服务会提示你在 Motty 中解锁。调用 `terminal_sudo_exec` 时直接传命令，省略 sudo 前缀，切勿传入密码。
+- `--allow-shell` 提供持久 SSH 终端。调用 `terminal_shell_open` 取得 `job_id`，后续用 `terminal_shell_send` 发送 `data`，设置 `enter: true` 提交。用 `terminal_poll` 按 `next_offset` 读取，用 `terminal_stop` 结束。终端状态限于当前 MCP 会话。使用工具清单时请包含这四项。
+
+一次 `terminal_shell_send` 输入可能只是半条命令，也可能是对密码提示的应答。审计摘要仅记录任务编号、原始输入的字节数和是否追加回车。无法通过审计记录还原输入内容。
+
+工具清单控制 MCP 接口。命令和交互终端仍具备远端登录账号的系统权限。
 
 ### 笔记库
 
@@ -289,5 +385,4 @@ SCP 不支持续传，`resume` 会明确失败，绝不静默重新上传。
 已提交的文件不会撤销，SCP 上传中断可能留下部分目标文件，SFTP 部分文件可能保留用于重试。
 开始和最终状态写入原有审计日志，不记录文件内容；开始前无法写审计时不启动传输。
 
-本批增强实现 issue #133 的文件/任务和单命令执行部分。独立 sudo 权限、主机/分组的创建修改、
-快捷命令尚未提供；不通过这些工具绕过原有授权主机范围。
+这些工具实现了 issue #133 中的文件、任务和单命令执行功能。sudo 授权方式见[按客户端限制权限](#按客户端限制权限)。

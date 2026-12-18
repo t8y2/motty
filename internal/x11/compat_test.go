@@ -1,0 +1,1042 @@
+package x11
+
+import (
+	"encoding/binary"
+	"testing"
+)
+
+const renderMajor = 130
+
+func (c *testClient) internExisting(name string) uint32 {
+	c.t.Helper()
+	var payload []byte
+	put16(&payload, uint16(len(name)))
+	put16(&payload, 0)
+	payload = append(payload, name...)
+	c.send(opInternAtom, 1, payload)
+	return binary.LittleEndian.Uint32(c.reply()[8:])
+}
+
+func (c *testClient) sync() {
+	c.t.Helper()
+	c.internExisting("PRIMARY")
+}
+
+func (c *testClient) replySkipEvents() ([]byte, [][]byte) {
+	c.t.Helper()
+	var events [][]byte
+	for {
+		head := c.read(32)
+		switch head[0] {
+		case 0:
+			c.t.Fatalf("unexpected X error %d", head[1])
+		case 1:
+			length := int(binary.LittleEndian.Uint32(head[4:]))
+			if length > 0 {
+				return append(head, c.read(length*4)...), events
+			}
+			return head, events
+		default:
+			events = append(events, head)
+		}
+	}
+}
+
+func (c *testClient) syncSkippingEvents() [][]byte {
+	c.t.Helper()
+	var payload []byte
+	put16(&payload, uint16(len("PRIMARY")))
+	put16(&payload, 0)
+	payload = append(payload, "PRIMARY"...)
+	c.send(opInternAtom, 1, payload)
+	_, events := c.replySkipEvents()
+	return events
+}
+
+func (c *testClient) createTestWindow(id uint32, x, y, w, h int, eventMask uint32, backPixel uint32) {
+	c.t.Helper()
+	var payload []byte
+	put32(&payload, id)
+	put32(&payload, rootWindowID)
+	put16(&payload, uint16(int16(x)))
+	put16(&payload, uint16(int16(y)))
+	put16(&payload, uint16(w))
+	put16(&payload, uint16(h))
+	put16(&payload, 0)
+	put16(&payload, 1)
+	put32(&payload, 0)
+	mask := uint32(cwBackPixel)
+	if eventMask != 0 {
+		mask |= cwEventMask
+	}
+	put32(&payload, mask)
+	put32(&payload, backPixel)
+	if eventMask != 0 {
+		put32(&payload, eventMask)
+	}
+	c.send(opCreateWindow, 0, payload)
+}
+
+func (c *testClient) mapTestWindow(id uint32) {
+	c.t.Helper()
+	var payload []byte
+	put32(&payload, id)
+	c.send(opMapWindow, 0, payload)
+}
+
+func (c *testClient) createGC(id, drawable uint32) {
+	c.t.Helper()
+	var payload []byte
+	put32(&payload, id)
+	put32(&payload, drawable)
+	put32(&payload, 0)
+	c.send(opCreateGC, 0, payload)
+}
+
+func (c *testClient) changeGC(id uint32, pairs ...uint32) {
+	c.t.Helper()
+	var payload []byte
+	put32(&payload, id)
+	put32(&payload, pairs[0])
+	for i := 1; i < len(pairs); i++ {
+		put32(&payload, pairs[i])
+	}
+	c.send(opChangeGC, 0, payload)
+}
+
+func testSnapshotPixel(t *testing.T, s *Server, id uint32, x, y int) (byte, byte, byte) {
+	t.Helper()
+	pix, w, _, ok := s.Snapshot(id)
+	if !ok {
+		t.Fatalf("snapshot %#x failed", id)
+	}
+	off := (y*w + x) * 4
+	return pix[off], pix[off+1], pix[off+2]
+}
+
+func TestWindowManagerReparentsAndMaximizes(t *testing.T) {
+	server, c := startTestServer(t)
+	state := c.internExisting("_NET_WM_STATE")
+	maxH := c.internExisting("_NET_WM_STATE_MAXIMIZED_HORZ")
+	maxV := c.internExisting("_NET_WM_STATE_MAXIMIZED_VERT")
+	frameExtents := c.internExisting("_NET_FRAME_EXTENTS")
+
+	id := c.base | 1
+	c.createTestWindow(id, 20, 30, 100, 50, maskStructureNotify|maskPropertyChange, 0)
+
+	// Every top-level window reports zero decorations.
+	var payload []byte
+	put32(&payload, id)
+	put32(&payload, frameExtents)
+	put32(&payload, atomCardinal)
+	put32(&payload, 0)
+	put32(&payload, 4)
+	c.send(opGetProperty, 0, payload)
+	prop := c.reply()
+	if prop[1] != 32 || binary.LittleEndian.Uint32(prop[8:]) != atomCardinal || binary.LittleEndian.Uint32(prop[16:]) != 4 {
+		t.Fatalf("frame extents reply format=%d type=%d n=%d", prop[1], binary.LittleEndian.Uint32(prop[8:]), binary.LittleEndian.Uint32(prop[16:]))
+	}
+	for i := 0; i < 4; i++ {
+		if binary.LittleEndian.Uint32(prop[32+i*4:]) != 0 {
+			t.Fatalf("frame extents[%d] = %d", i, binary.LittleEndian.Uint32(prop[32+i*4:]))
+		}
+	}
+
+	c.mapTestWindow(id)
+	events := c.syncSkippingEvents()
+	reparented := false
+	for _, ev := range events {
+		if ev[0]&0x7f == evReparentNotify {
+			reparented = true
+			if binary.LittleEndian.Uint32(ev[4:]) != id {
+				t.Fatalf("reparent window = %#x", binary.LittleEndian.Uint32(ev[4:]))
+			}
+			if parent := binary.LittleEndian.Uint32(ev[12:]); parent == rootWindowID || parent == 0 {
+				t.Fatalf("reparent parent = %#x", parent)
+			}
+		}
+	}
+	if !reparented {
+		t.Fatal("mapping a top-level window did not send ReparentNotify")
+	}
+	info, ok := server.WindowInfo(id)
+	if !ok || !info.Mapped || info.Width != 100 || info.Height != 50 || info.Maximized {
+		t.Fatalf("window info after map = %+v ok=%v", info, ok)
+	}
+	server.mu.Lock()
+	shell := server.windows[id]
+	framed := shell != nil && shell.frame != nil && shell.parent == shell.frame &&
+		shell.frame.isFrame && shell.frame.frameClient == shell && shell.frame.parent == server.root
+	server.mu.Unlock()
+	if !framed {
+		t.Fatal("top-level window is not parented into a frame under root")
+	}
+
+	sendState := func(action, a, b uint32) {
+		var p []byte
+		put32(&p, rootWindowID)
+		put32(&p, 0)
+		ev := make([]byte, 32)
+		ev[0] = evClientMessage
+		ev[1] = 32
+		binary.LittleEndian.PutUint32(ev[4:], id)
+		binary.LittleEndian.PutUint32(ev[8:], state)
+		binary.LittleEndian.PutUint32(ev[12:], action)
+		binary.LittleEndian.PutUint32(ev[16:], a)
+		binary.LittleEndian.PutUint32(ev[20:], b)
+		p = append(p, ev...)
+		c.send(opSendEvent, 0, p)
+		c.syncSkippingEvents()
+	}
+
+	sendState(1, maxH, maxV)
+	info, ok = server.WindowInfo(id)
+	if !ok || !info.Maximized || info.Width != server.width || info.Height != server.height {
+		t.Fatalf("maximized window info = %+v ok=%v", info, ok)
+	}
+	sendState(0, maxH, maxV)
+	info, ok = server.WindowInfo(id)
+	if !ok || info.Maximized || info.Width != 100 || info.Height != 50 {
+		t.Fatalf("restored window info = %+v ok=%v", info, ok)
+	}
+}
+
+func TestRenderRepeatAndGradient(t *testing.T) {
+	n := 4
+	cases := []struct {
+		mode byte
+		in   int
+		want int
+		ok   bool
+	}{
+		{pictRepeatNone, 1, 1, true},
+		{pictRepeatNone, 4, 0, false},
+		{pictRepeatNormal, -1, 3, true},
+		{pictRepeatNormal, 5, 1, true},
+		{pictRepeatPad, -2, 0, true},
+		{pictRepeatPad, 9, 3, true},
+		{pictRepeatReflect, 4, 3, true},
+		{pictRepeatReflect, 5, 2, true},
+		{pictRepeatReflect, 7, 0, true},
+		{pictRepeatReflect, 8, 0, true},
+		{pictRepeatReflect, -1, 0, true},
+	}
+	for _, tc := range cases {
+		got, ok := sampleCoord(tc.mode, tc.in, n)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("sampleCoord(%d, %d, %d) = %d, %v; want %d, %v", tc.mode, tc.in, n, got, ok, tc.want, tc.ok)
+		}
+	}
+
+	server, c := startTestServer(t)
+	id := c.base | 1
+	c.createTestWindow(id, 0, 0, 4, 1, 0, 0)
+	c.mapTestWindow(id)
+	c.sync()
+
+	dst := c.base | 2
+	src := c.base | 3
+	var payload []byte
+	put32(&payload, dst)
+	put32(&payload, id)
+	put32(&payload, formatRGB24)
+	put32(&payload, 0)
+	c.send(renderMajor, 4, payload) // CreatePicture
+
+	// Gradient stops are sent as all positions followed by all colors.
+	payload = nil
+	put32(&payload, src)
+	put32(&payload, 0)      // p1.x
+	put32(&payload, 0)      // p1.y
+	put32(&payload, 4<<16)  // p2.x
+	put32(&payload, 0)      // p2.y
+	put32(&payload, 2)      // nStops
+	put32(&payload, 0)      // position 0
+	put32(&payload, 1<<16)  // position 1
+	put16(&payload, 0xffff) // stop 0 red
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 0xffff)
+	put16(&payload, 0) // stop 1 blue
+	put16(&payload, 0)
+	put16(&payload, 0xffff)
+	put16(&payload, 0xffff)
+	c.send(renderMajor, 34, payload) // CreateLinearGradient
+
+	// RepeatReflect so out-of-range reads mirror the gradient.
+	payload = nil
+	put32(&payload, src)
+	put32(&payload, 1<<0) // CPRepeat
+	put32(&payload, uint32(pictRepeatReflect))
+	c.send(renderMajor, 5, payload)
+
+	composite := func(xSrc int) {
+		payload = nil
+		payload = append(payload, pictOpSrc, 0, 0, 0)
+		put32(&payload, src)
+		put32(&payload, 0) // mask
+		put32(&payload, dst)
+		put16(&payload, uint16(int16(xSrc)))
+		put16(&payload, 0)
+		put16(&payload, 0)
+		put16(&payload, 0)
+		put16(&payload, 0)
+		put16(&payload, 0)
+		put16(&payload, 4)
+		put16(&payload, 1)
+		c.send(renderMajor, 8, payload)
+		c.sync()
+	}
+	composite(0)
+	b, g, r := testSnapshotPixel(t, server, id, 0, 0)
+	if r != 0xff || g != 0 || b != 0 {
+		t.Fatalf("gradient start pixel = %d,%d,%d", r, g, b)
+	}
+	b, g, r = testSnapshotPixel(t, server, id, 3, 0)
+	if r == 0 || b == 0 || g != 0 {
+		t.Fatalf("gradient end pixel = %d,%d,%d", r, g, b)
+	}
+	composite(4)
+	b, g, r = testSnapshotPixel(t, server, id, 0, 0)
+	if b != 0xff || r != 0 || g != 0 {
+		t.Fatalf("reflected gradient start pixel = %d,%d,%d", r, g, b)
+	}
+}
+
+func TestRenderEmptyClipClipsOutAndClipMaskClears(t *testing.T) {
+	server, c := startTestServer(t)
+	id := c.base | 1
+	c.createTestWindow(id, 0, 0, 4, 4, 0, 0)
+	c.mapTestWindow(id)
+	c.sync()
+
+	dst := c.base | 2
+	red := c.base | 3
+	blue := c.base | 5
+	green := c.base | 6
+	var payload []byte
+	put32(&payload, dst)
+	put32(&payload, id)
+	put32(&payload, formatRGB24)
+	put32(&payload, 0)
+	c.send(renderMajor, 4, payload)
+
+	solid := func(id uint32, r, g, b uint16) {
+		payload = nil
+		put32(&payload, id)
+		put16(&payload, r)
+		put16(&payload, g)
+		put16(&payload, b)
+		put16(&payload, 0xffff)
+		c.send(renderMajor, 33, payload)
+	}
+	solid(red, 0xffff, 0, 0)
+	solid(blue, 0, 0, 0xffff)
+	solid(green, 0, 0xffff, 0)
+
+	fill := func(src uint32) {
+		payload = nil
+		payload = append(payload, pictOpSrc, 0, 0, 0)
+		put32(&payload, src)
+		put32(&payload, 0)
+		put32(&payload, dst)
+		for i := 0; i < 6; i++ {
+			put16(&payload, 0)
+		}
+		put16(&payload, 4)
+		put16(&payload, 4)
+		c.send(renderMajor, 8, payload)
+	}
+	clip := func(rects ...uint16) {
+		payload = nil
+		put32(&payload, dst)
+		put16(&payload, 0)
+		put16(&payload, 0)
+		for _, v := range rects {
+			put16(&payload, v)
+		}
+		c.send(renderMajor, 6, payload)
+	}
+	fill(red)
+	c.sync()
+	if _, g, _ := testSnapshotPixel(t, server, id, 3, 3); g != 0 {
+		t.Fatal("background fill failed")
+	}
+
+	// A one-pixel clip restricts the fill to (0, 0).
+	clip(0, 0, 1, 1)
+	fill(blue)
+	c.sync()
+	if b, _, r := testSnapshotPixel(t, server, id, 0, 0); b != 0xff || r != 0 {
+		t.Fatalf("pixel (0,0) inside clip = b%d r%d, want blue", b, r)
+	}
+	if b, _, r := testSnapshotPixel(t, server, id, 3, 3); r != 0xff || b != 0 {
+		t.Fatalf("pixel (3,3) outside clip = b%d r%d, want red", b, r)
+	}
+
+	// An empty rectangle list is an empty clip: nothing is drawn.
+	clip()
+	fill(green)
+	c.sync()
+	if _, _, r := testSnapshotPixel(t, server, id, 3, 3); r != 0xff {
+		t.Fatal("empty clip list drew over the picture")
+	}
+
+	// Clearing the clip with CPClipMask=None (what cairo sends) restores
+	// full-surface drawing.
+	payload = nil
+	put32(&payload, dst)
+	put32(&payload, 1<<6) // CPClipMask
+	put32(&payload, 0)
+	c.send(renderMajor, 5, payload)
+	fill(green)
+	c.sync()
+	if _, g, r := testSnapshotPixel(t, server, id, 3, 3); g != 0xff || r != 0 {
+		t.Fatalf("pixel after CPClipMask=None = r%d g%d, want green", r, g)
+	}
+
+	// CreateCursor must be accepted, not rejected as BadRequest.
+	payload = nil
+	put32(&payload, c.base|4)
+	put32(&payload, red)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	c.send(renderMajor, 27, payload)
+	c.sync()
+}
+
+func TestRenderClipRectanglesFollowClipOrigin(t *testing.T) {
+	server, c := startTestServer(t)
+	id := c.base | 1
+	c.createTestWindow(id, 0, 0, 8, 8, 0, 0)
+	c.mapTestWindow(id)
+	c.sync()
+
+	dst := c.base | 2
+	red := c.base | 3
+	blue := c.base | 4
+	var payload []byte
+	put32(&payload, dst)
+	put32(&payload, id)
+	put32(&payload, formatRGB24)
+	put32(&payload, 0)
+	c.send(renderMajor, 4, payload)
+	for _, solid := range []struct {
+		id      uint32
+		r, g, b uint16
+	}{
+		{red, 0xffff, 0, 0},
+		{blue, 0, 0, 0xffff},
+	} {
+		payload = nil
+		put32(&payload, solid.id)
+		put16(&payload, solid.r)
+		put16(&payload, solid.g)
+		put16(&payload, solid.b)
+		put16(&payload, 0xffff)
+		c.send(renderMajor, 33, payload)
+	}
+	fill := func(src uint32) {
+		payload = nil
+		payload = append(payload, pictOpSrc, 0, 0, 0)
+		put32(&payload, src)
+		put32(&payload, 0)
+		put32(&payload, dst)
+		for i := 0; i < 6; i++ {
+			put16(&payload, 0)
+		}
+		put16(&payload, 8)
+		put16(&payload, 8)
+		c.send(renderMajor, 8, payload)
+		c.sync()
+	}
+
+	// Rect (1,2,4,4) at origin (3,4) covers (4,6)-(7,9), clipped to the
+	// 8x8 drawable.
+	payload = nil
+	put32(&payload, dst)
+	put16(&payload, 3)
+	put16(&payload, 4)
+	put16(&payload, 1)
+	put16(&payload, 2)
+	put16(&payload, 4)
+	put16(&payload, 4)
+	c.send(renderMajor, 6, payload)
+	fill(red)
+	if _, _, r := testSnapshotPixel(t, server, id, 4, 6); r != 0xff {
+		t.Fatalf("pixel (4,6) should be inside the translated clip")
+	}
+	if _, _, r := testSnapshotPixel(t, server, id, 3, 6); r == 0xff {
+		t.Fatalf("pixel (3,6) should be outside the translated clip")
+	}
+
+	// Changing the clip origin moves the same rectangles to (1,2)-(4,5).
+	payload = nil
+	put32(&payload, dst)
+	put32(&payload, (1<<4)|(1<<5)) // CPClipXOrigin | CPClipYOrigin
+	put32(&payload, 0)
+	put32(&payload, 0)
+	c.send(renderMajor, 5, payload)
+	fill(blue)
+	if b, _, _ := testSnapshotPixel(t, server, id, 1, 2); b != 0xff {
+		t.Fatalf("pixel (1,2) should be inside the re-origined clip")
+	}
+	if b, _, _ := testSnapshotPixel(t, server, id, 5, 5); b == 0xff {
+		t.Fatalf("pixel (5,5) should be outside the re-origined clip")
+	}
+}
+
+func TestGCClipStateAndCopyAreaAfterReset(t *testing.T) {
+	server, c := startTestServer(t)
+	id := c.base | 1
+	c.createTestWindow(id, 0, 0, 20, 20, 0, 0)
+	c.mapTestWindow(id)
+	c.sync()
+
+	gc := c.base | 2
+	c.createGC(gc, id)
+	c.changeGC(gc, gcForeground, 0xff0000)
+	fill := func(x, y, w, h uint16) {
+		var p []byte
+		put32(&p, id)
+		put32(&p, gc)
+		put16(&p, x)
+		put16(&p, y)
+		put16(&p, w)
+		put16(&p, h)
+		c.send(opPolyFillRectangle, 0, p)
+		c.sync()
+	}
+	fill(0, 0, 20, 20)
+
+	setClip := func(xOrigin, yOrigin int16, rects ...int16) {
+		var p []byte
+		put32(&p, gc)
+		put16(&p, uint16(xOrigin))
+		put16(&p, uint16(yOrigin))
+		for _, v := range rects {
+			put16(&p, uint16(v))
+		}
+		c.send(opSetClipRectangles, 0, p)
+		c.sync()
+	}
+	setClip(3, 4, 1, 2, 4, 4)
+	c.changeGC(gc, gcForeground, 0x0000ff)
+	fill(0, 0, 20, 20)
+	if b, _, r := testSnapshotPixel(t, server, id, 4, 6); b != 0xff || r != 0 {
+		t.Fatalf("(4,6) inside clip = b%d r%d, want blue", b, r)
+	}
+	if b, _, r := testSnapshotPixel(t, server, id, 3, 6); r != 0xff || b != 0 {
+		t.Fatalf("(3,6) outside clip = b%d r%d, want red", b, r)
+	}
+
+	// ChangeGC clip origin moves the clip rectangles to (1,2)-(4,5).
+	c.changeGC(gc, gcClipXOrigin|gcClipYOrigin, 0, 0)
+	c.changeGC(gc, gcForeground, 0x00ff00)
+	fill(0, 0, 20, 20)
+	if _, g, _ := testSnapshotPixel(t, server, id, 1, 2); g != 0xff {
+		t.Fatal("(1,2) should be inside the re-origined clip")
+	}
+	if _, g, _ := testSnapshotPixel(t, server, id, 5, 5); g == 0xff {
+		t.Fatal("(5,5) should be outside the re-origined clip")
+	}
+
+	// An empty clip list clips everything out.
+	setClip(0, 0)
+	c.changeGC(gc, gcForeground, 0xffff00)
+	fill(0, 0, 20, 20)
+	if _, _, r := testSnapshotPixel(t, server, id, 1, 2); r == 0xff {
+		t.Fatal("empty clip list drew over the window")
+	}
+
+	// Clearing the clip with ClipMask=None (ChangeGC) drops the stale clip
+	// rectangles too: a following CopyArea must copy the whole rectangle.
+	pm := c.base | 3
+	var p []byte
+	put32(&p, pm)
+	put32(&p, id)
+	put16(&p, 20)
+	put16(&p, 20)
+	c.send(opCreatePixmap, 24, p)
+	pmGC := c.base | 4
+	c.createGC(pmGC, pm)
+	c.changeGC(pmGC, gcForeground, 0x00ffffff)
+	p = nil
+	put32(&p, pm)
+	put32(&p, pmGC)
+	put16(&p, 0)
+	put16(&p, 0)
+	put16(&p, 20)
+	put16(&p, 20)
+	c.send(opPolyFillRectangle, 0, p)
+	c.sync()
+
+	setClip(0, 0, 0, 0, 5, 5)
+	c.changeGC(gc, gcForeground, 0x0000ff)
+	c.changeGC(gc, gcClipMask, 0)
+	p = nil
+	put32(&p, pm)
+	put32(&p, id)
+	put32(&p, gc)
+	put16(&p, 0)
+	put16(&p, 0)
+	put16(&p, 0)
+	put16(&p, 0)
+	put16(&p, 20)
+	put16(&p, 20)
+	c.send(opCopyArea, 0, p)
+	c.sync()
+	for _, pt := range [][2]int{{0, 0}, {19, 19}, {10, 10}} {
+		b, g, r := testSnapshotPixel(t, server, id, pt[0], pt[1])
+		if r != 0xff || g != 0xff || b != 0xff {
+			t.Fatalf("pixel %v after CopyArea with clip reset = r%d g%d b%d, want white", pt, r, g, b)
+		}
+	}
+}
+
+func TestPutImageBitmapRowPaddingAndStipple(t *testing.T) {
+	server, c := startTestServer(t)
+	id := c.base | 1
+	c.createTestWindow(id, 0, 0, 24, 2, 0, 0)
+	c.mapTestWindow(id)
+	c.sync()
+	gc := c.base | 2
+	c.createGC(gc, id)
+	c.changeGC(gc, gcForeground|gcBackground, 0x00ffffff, 0x000000)
+
+	// Two 20-pixel rows, each padded to 32 bits (4 bytes).
+	payload := []byte{}
+	put32(&payload, id)
+	put32(&payload, gc)
+	put16(&payload, 20)
+	put16(&payload, 2)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	payload = append(payload, 0, 1, 0, 0) // leftPad, depth, pad
+	payload = append(payload, 0x01, 0, 0, 0, 0x05, 0, 0, 0)
+	c.send(opPutImage, 0, payload) // XYBitmap
+	c.sync()
+	for _, tc := range []struct {
+		x, y int
+		want bool
+	}{
+		{0, 0, true}, {1, 0, false}, {2, 0, false},
+		{0, 1, true}, {1, 1, false}, {2, 1, true}, {3, 1, false},
+	} {
+		_, g, r := testSnapshotPixel(t, server, id, tc.x, tc.y)
+		got := g == 0xff && r == 0xff
+		if got != tc.want {
+			t.Errorf("pixel (%d,%d) lit=%v want %v", tc.x, tc.y, got, tc.want)
+		}
+	}
+
+	// FillStippled only draws stipple-set pixels; OpaqueStippled also paints
+	// the GC background where the stipple is clear.
+	stip := c.base | 3
+	var p []byte
+	put32(&p, stip)
+	put32(&p, rootWindowID)
+	put16(&p, 2)
+	put16(&p, 2)
+	c.send(opCreatePixmap, 1, p)
+	p = nil
+	put32(&p, stip)
+	put32(&p, gc)
+	put16(&p, 2)
+	put16(&p, 2)
+	put16(&p, 0)
+	put16(&p, 0)
+	p = append(p, 0, 1, 0, 0)
+	p = append(p, 0x01, 0, 0, 0, 0x02, 0, 0, 0)
+	c.send(opPutImage, 0, p)
+
+	fill := func(fillStyle uint32) {
+		c.changeGC(gc, gcFillStyle|gcStipple, fillStyle, stip)
+		p = nil
+		put32(&p, id)
+		put32(&p, gc)
+		put16(&p, 0)
+		put16(&p, 0)
+		put16(&p, 2)
+		put16(&p, 2)
+		c.send(opPolyFillRectangle, 0, p)
+		c.sync()
+	}
+	// Clear target to black first.
+	c.changeGC(gc, gcForeground|gcBackground|gcFillStyle, 0, 0, 0)
+	p = nil
+	put32(&p, id)
+	put32(&p, gc)
+	put16(&p, 0)
+	put16(&p, 0)
+	put16(&p, 2)
+	put16(&p, 2)
+	c.send(opPolyFillRectangle, 0, p)
+	c.sync()
+	c.changeGC(gc, gcForeground|gcBackground, 0x00ffffff, 0xff0000)
+	fill(2)                                           // FillStippled
+	_, g, r := testSnapshotPixel(t, server, id, 1, 0) // stipple clear here
+	if g != 0 || r != 0 {
+		t.Fatalf("FillStippled painted clear stipple pixel = %d,%d", r, g)
+	}
+	fill(3) // FillOpaqueStippled
+	_, g, r = testSnapshotPixel(t, server, id, 1, 0)
+	if r != 0xff || g != 0 {
+		t.Fatalf("FillOpaqueStippled background pixel = r%d g%d", r, g)
+	}
+}
+
+func TestCompositeGlyphs32BitCount(t *testing.T) {
+	server, c := startTestServer(t)
+	id := c.base | 1
+	c.createTestWindow(id, 0, 0, 10, 1, 0, 0)
+	c.mapTestWindow(id)
+	c.sync()
+
+	dst := c.base | 2
+	src := c.base | 3
+	gsid := c.base | 4
+	var payload []byte
+	put32(&payload, dst)
+	put32(&payload, id)
+	put32(&payload, formatRGB24)
+	put32(&payload, 0)
+	c.send(renderMajor, 4, payload)
+
+	payload = nil
+	put32(&payload, src)
+	put16(&payload, 0xffff)
+	put16(&payload, 0xffff)
+	put16(&payload, 0xffff)
+	put16(&payload, 0xffff)
+	c.send(renderMajor, 33, payload)
+
+	payload = nil
+	put32(&payload, gsid)
+	put32(&payload, formatA8)
+	c.send(renderMajor, 17, payload)
+
+	payload = nil
+	put32(&payload, gsid)
+	put32(&payload, 1) // one glyph
+	put32(&payload, 1) // glyph id 1
+	put16(&payload, 1) // width
+	put16(&payload, 1) // height
+	put16(&payload, 0) // x
+	put16(&payload, 0) // y
+	put16(&payload, 1) // xOff
+	put16(&payload, 0) // yOff
+	payload = append(payload, 0xff, 0, 0, 0)
+	c.send(renderMajor, 20, payload)
+
+	// 256 glyph ids make the count exceed one byte, exercising the CARD32
+	// count encoding used by CompositeGlyphs32.
+	payload = nil
+	payload = append(payload, pictOpSrc, 0, 0, 0)
+	put32(&payload, src)
+	put32(&payload, dst)
+	put32(&payload, 0)
+	put32(&payload, gsid)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put32(&payload, 256)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	for i := 0; i < 256; i++ {
+		put32(&payload, 1)
+	}
+	c.send(renderMajor, 25, payload)
+	c.sync()
+
+	for x := 0; x < 10; x++ {
+		_, g, r := testSnapshotPixel(t, server, id, x, 0)
+		if r != 0xff || g != 0xff {
+			t.Fatalf("glyph pixel %d not drawn (g=%d r=%d)", x, g, r)
+		}
+	}
+}
+
+func TestLookupColorResolvesRGBDatabaseAndHexForms(t *testing.T) {
+	_, c := startTestServer(t)
+	lookup := func(name string) (exact [3]uint16, screen [3]uint16, errCode byte) {
+		var payload []byte
+		put32(&payload, 0) // colormap
+		put16(&payload, uint16(len(name)))
+		put16(&payload, 0)
+		payload = append(payload, name...)
+		c.send(opLookupColor, 0, payload)
+		head := c.read(32)
+		if head[0] == 0 {
+			return exact, screen, head[1]
+		}
+		read16 := func(off int) uint16 { return binary.LittleEndian.Uint16(head[off:]) }
+		exact = [3]uint16{read16(8), read16(10), read16(12)}
+		screen = [3]uint16{read16(14), read16(16), read16(18)}
+		return exact, screen, 0
+	}
+	cases := []struct {
+		name string
+		rgb  [3]uint16
+	}{
+		{"grey85", [3]uint16{217 * 257, 217 * 257, 217 * 257}},
+		{"Gray85", [3]uint16{217 * 257, 217 * 257, 217 * 257}},
+		{"ghost white", [3]uint16{248 * 257, 248 * 257, 255 * 257}},
+		{"GhostWhite", [3]uint16{248 * 257, 248 * 257, 255 * 257}},
+		{"black", [3]uint16{0, 0, 0}},
+		{"#f00", [3]uint16{0xffff, 0, 0}},
+		{"#123456", [3]uint16{0x1212, 0x3434, 0x5656}},
+		{"rgb:ff/80/00", [3]uint16{0xffff, 0x8080, 0}},
+	}
+	for _, tc := range cases {
+		exact, screen, errCode := lookup(tc.name)
+		if errCode != 0 {
+			t.Fatalf("LookupColor(%q) failed with error %d", tc.name, errCode)
+		}
+		if exact != tc.rgb || screen != tc.rgb {
+			t.Errorf("LookupColor(%q) = exact %v screen %v; want %v", tc.name, exact, screen, tc.rgb)
+		}
+	}
+	if _, _, errCode := lookup("notacolorname"); errCode != errBadName {
+		t.Errorf("LookupColor(unknown) error = %d; want BadName", errCode)
+	}
+
+	var payload []byte
+	put32(&payload, 0) // colormap
+	put16(&payload, uint16(len("grey85")))
+	put16(&payload, 0)
+	payload = append(payload, "grey85"...)
+	c.send(opAllocNamedColor, 0, payload)
+	rep, _ := c.replySkipEvents()
+	if got := binary.LittleEndian.Uint32(rep[8:]); got != 0xd9d9d9 {
+		t.Errorf("AllocNamedColor(grey85) pixel = %#x; want 0xd9d9d9", got)
+	}
+	if got := binary.LittleEndian.Uint16(rep[12:]); got != 217*257 {
+		t.Errorf("AllocNamedColor(grey85) exact red = %d; want %d", got, 217*257)
+	}
+}
+
+func TestRenderAcceptsAnimCursorTrapsAndIndexedQuery(t *testing.T) {
+	_, c := startTestServer(t)
+	id := c.base | 1
+	c.createTestWindow(id, 0, 0, 4, 4, 0, 0)
+	c.mapTestWindow(id)
+
+	// A core cursor to animate.
+	cur := c.base | 2
+	var payload []byte
+	put32(&payload, cur)
+	put32(&payload, 0) // source
+	put32(&payload, 0) // mask
+	for i := 0; i < 6; i++ {
+		put16(&payload, 0)
+	}
+	c.send(opCreateCursor, 0, payload)
+
+	anim := c.base | 3
+	payload = nil
+	put32(&payload, anim)
+	put32(&payload, cur)
+	put32(&payload, 50)
+	put32(&payload, cur)
+	put32(&payload, 100)
+	c.send(renderMajor, 31, payload) // CreateAnimCursor
+	c.sync()
+
+	dst := c.base | 4
+	payload = nil
+	put32(&payload, dst)
+	put32(&payload, id)
+	put32(&payload, formatRGB24)
+	put32(&payload, 0)
+	c.send(renderMajor, 4, payload) // CreatePicture
+
+	payload = nil
+	put32(&payload, dst)
+	put16(&payload, 0) // x offset
+	put16(&payload, 0) // y offset
+	// One trap: y1, y2, x1, x2.
+	put16(&payload, 0)
+	put16(&payload, 4)
+	put32(&payload, 0)
+	put32(&payload, 4<<16)
+	c.send(renderMajor, 32, payload) // AddTraps
+	c.sync()
+
+	// Only direct formats exist, so index values are a BadMatch as on Xorg.
+	payload = nil
+	put32(&payload, formatRGB24)
+	c.send(renderMajor, 2, payload) // QueryPictIndexValues
+	head := c.read(32)
+	if head[0] != 0 || head[1] != errBadMatch {
+		t.Fatalf("QueryPictIndexValues = type %d code %d; want BadMatch", head[0], head[1])
+	}
+
+	// An animated cursor naming a cursor that does not exist is BadCursor.
+	payload = nil
+	put32(&payload, c.base|5)
+	put32(&payload, c.base|0x7fff)
+	put32(&payload, 10)
+	c.send(renderMajor, 31, payload)
+	payload = nil
+	put16(&payload, uint16(len("PRIMARY")))
+	put16(&payload, 0)
+	payload = append(payload, "PRIMARY"...)
+	c.send(opInternAtom, 1, payload)
+	head = c.read(32)
+	if head[0] != 0 || head[1] != errBadCursor {
+		t.Fatalf("CreateAnimCursor with missing cursor = type %d code %d; want BadCursor", head[0], head[1])
+	}
+	if reply := c.read(32); reply[0] != 1 {
+		t.Fatalf("InternAtom sync reply type = %d; want 1", reply[0])
+	}
+}
+
+func TestCopyPlaneConvertsBitmapAndCopyAreaRequiresMatchingDepth(t *testing.T) {
+	server, c := startTestServer(t)
+	win := c.base | 1
+	c.createTestWindow(win, 0, 0, 8, 8, 0, 0)
+	c.mapTestWindow(win)
+
+	bitmap := c.base | 2
+	var payload []byte
+	put32(&payload, bitmap)
+	put32(&payload, win)
+	put16(&payload, 4)
+	put16(&payload, 2)
+	put16(&payload, 0)
+	c.send(opCreatePixmap, 1, payload) // depth 1
+
+	gc := c.base | 3
+	c.createGC(gc, win)
+	c.changeGC(gc, gcForeground|gcBackground, 0xff0000, 0x0000ff) // foreground red, background blue
+
+	// One Bitmap PutImage row: pixels 1 0 1 0 starting at x=0.
+	payload = nil
+	put32(&payload, bitmap)
+	put32(&payload, gc)
+	put16(&payload, 4)                    // width
+	put16(&payload, 1)                    // height
+	put16(&payload, 0)                    // x
+	put16(&payload, 0)                    // y
+	payload = append(payload, 0, 1, 0, 0) // left pad, depth, pad
+	payload = append(payload, 0b00000101, 0, 0, 0)
+	c.send(opPutImage, 0, payload) // XYBitmap
+
+	payload = nil
+	put32(&payload, bitmap)
+	put32(&payload, win)
+	put32(&payload, gc)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 2) // dst x
+	put16(&payload, 2) // dst y
+	put16(&payload, 4)
+	put16(&payload, 1)
+	put32(&payload, 1) // plane
+	c.send(opCopyPlane, 0, payload)
+	c.sync()
+
+	want := [][3]byte{
+		{0, 0, 0xff}, // pixel 0: background blue
+		{0xff, 0, 0}, // pixel 1: foreground red
+		{0, 0, 0xff},
+		{0xff, 0, 0},
+	}
+	for dx, w := range want {
+		b, g, r := testSnapshotPixel(t, server, win, 2+dx, 2)
+		if r != w[0] || g != w[1] || b != w[2] {
+			t.Errorf("CopyPlane pixel %d = %d,%d,%d; want %d,%d,%d", dx, r, g, b, w[0], w[1], w[2])
+		}
+	}
+
+	// A plane that is not a single bit is BadValue.
+	payload = nil
+	put32(&payload, bitmap)
+	put32(&payload, win)
+	put32(&payload, gc)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 4)
+	put16(&payload, 1)
+	put32(&payload, 3) // two bits
+	c.send(opCopyPlane, 0, payload)
+	head := c.read(32)
+	if head[0] != 0 || head[1] != errBadValue {
+		t.Fatalf("CopyPlane with two-bit plane = type %d code %d; want BadValue", head[0], head[1])
+	}
+
+	// CopyArea still rejects mismatched depths.
+	payload = nil
+	put32(&payload, bitmap)
+	put32(&payload, win)
+	put32(&payload, gc)
+	for i := 0; i < 4; i++ {
+		put16(&payload, 0)
+	}
+	put16(&payload, 4)
+	put16(&payload, 1)
+	c.send(opCopyArea, 0, payload)
+	head = c.read(32)
+	if head[0] != 0 || head[1] != errBadMatch {
+		t.Fatalf("CopyArea across depths = type %d code %d; want BadMatch", head[0], head[1])
+	}
+}
+
+func TestVisibilityNotifyReportsObscuringSiblings(t *testing.T) {
+	_, c := startTestServer(t)
+	top := c.base | 1
+	c.createTestWindow(top, 0, 0, 20, 20, maskVisibilityChange, 0)
+	c.mapTestWindow(top)
+
+	visEvents := func(events [][]byte, win uint32) []byte {
+		var states []byte
+		for _, ev := range events {
+			if ev[0] == evVisibilityNotify && binary.LittleEndian.Uint32(ev[4:]) == win {
+				states = append(states, ev[8])
+			}
+		}
+		return states
+	}
+
+	// The mapped top-level reports that it is unobscured (Tk waits for this).
+	if got := visEvents(c.syncSkippingEvents(), top); len(got) != 1 || got[0] != visibilityUnobscured {
+		t.Fatalf("top-level visibility after map = %v; want [%d]", got, visibilityUnobscured)
+	}
+
+	a := c.base | 2
+	c.createTestWindow(a, 0, 0, 10, 10, maskVisibilityChange, 0)
+	// CreateWindow parents to the root; reparent it under the top to make
+	// it a child window.
+	var payload []byte
+	put32(&payload, a)
+	put32(&payload, top)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	c.send(opReparentWindow, 0, payload)
+	c.mapTestWindow(a)
+	if got := visEvents(c.syncSkippingEvents(), a); len(got) != 1 || got[0] != visibilityUnobscured {
+		t.Fatalf("child visibility after map = %v; want [%d]", got, visibilityUnobscured)
+	}
+
+	b := c.base | 3
+	c.createTestWindow(b, 0, 0, 10, 10, 0, 0)
+	payload = nil
+	put32(&payload, b)
+	put32(&payload, top)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	c.send(opReparentWindow, 0, payload)
+	c.mapTestWindow(b)
+	if got := visEvents(c.syncSkippingEvents(), a); len(got) != 1 || got[0] != visibilityFullyObscured {
+		t.Fatalf("obscured child visibility = %v; want [%d]", got, visibilityFullyObscured)
+	}
+
+	payload = nil
+	put32(&payload, b)
+	c.send(opUnmapWindow, 0, payload)
+	if got := visEvents(c.syncSkippingEvents(), a); len(got) != 1 || got[0] != visibilityUnobscured {
+		t.Fatalf("uncovered child visibility = %v; want [%d]", got, visibilityUnobscured)
+	}
+}

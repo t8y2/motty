@@ -268,7 +268,7 @@ func (state *State) takeRemoteTableChoice(tab remoteTab) {
 	}
 	record := view.rows[opened]
 	view.selected = record.key
-	open := tab == remoteProcesses || record.kind == remoteRowComposeProject || record.kind == remoteRowGroupHeader
+	open := tab == remoteProcesses || record.kind.expandable() || record.kind == remoteRowContainerChild
 	if info, clicked := ui.Canvas().ClickInfo(); clicked {
 		open = info.Clicks >= 2
 	}
@@ -278,7 +278,7 @@ func (state *State) takeRemoteTableChoice(tab remoteTab) {
 	key := record.key
 	rowKind := record.kind
 	ui.After(func() {
-		if rowKind == remoteRowComposeProject || rowKind == remoteRowGroupHeader {
+		if rowKind.expandable() {
 			state.toggleRemoteRowExpand(key, rowKind)
 			return
 		}
@@ -291,8 +291,10 @@ func (state *State) takeRemoteTableChoice(tab remoteTab) {
 			if container, found := state.selectedContainer(); found {
 				state.openRemoteContainerDetails(container)
 			}
-		case remoteImages:
-			state.openRemoteImageHistory()
+		case remoteNetworks, remoteImages:
+			if container, found := state.selectedGroupChildContainer(); found {
+				state.openRemoteContainerDetails(container)
+			}
 		}
 	})
 }
@@ -338,7 +340,7 @@ func (state *State) declareRemoteTableRow(row ui.ListRow) {
 	}
 	record := &view.rows[row.Index]
 	rp := state.remoteColors()
-	isGroupRow := record.kind == remoteRowComposeProject || record.kind == remoteRowGroupHeader
+	isGroupRow := record.kind.groupRow()
 	height := view.tableRowHeight
 	if state.remoteWindow != nil && record.kind == remoteRowGroupHeader {
 		height = remoteRowHeightGroup
@@ -357,6 +359,11 @@ func (state *State) declareRemoteTableRow(row ui.ListRow) {
 	default:
 		element = element.Hover(ui.Look{}.Background(rp.rowHover))
 	}
+	if record.kind == remoteRowContainerChild {
+		// The member's own line cuts what it cannot fit; the painter declares the
+		// hover hint of the part it had to leave out.
+		element = element.EllipsisTooltip(true)
+	}
 	element.Children(func() {
 		ui.Row().Width(remoteTableCheckWidth).Height(height).Shrink(0).Justify(ui.Center).Items(ui.Center).Children(func() {
 			if record.selectable {
@@ -373,14 +380,27 @@ func (state *State) declareRemoteTableRow(row ui.ListRow) {
 		})
 		if isGroupRow {
 			chevron := lucideIcons[iconChevronRight]
-			expandTip := state.messages.Tools.RemoteComposeExpandAll
+			expandTip, collapseTip := state.messages.Tools.RemoteComposeExpandAll, state.messages.Tools.RemoteComposeCollapseAll
+			if record.kind == remoteRowResourceGroup {
+				switch state.remote.tab {
+				case remoteImages:
+					expandTip, collapseTip = state.messages.Tools.RemoteImageExpandAll, state.messages.Tools.RemoteImageCollapseAll
+				case remoteNetworks:
+					expandTip, collapseTip = state.messages.Tools.RemoteNetworkExpandAll, state.messages.Tools.RemoteNetworkCollapseAll
+				}
+			}
 			if record.expanded {
 				chevron = lucideIcons[iconChevronDown]
-				expandTip = state.messages.Tools.RemoteComposeCollapseAll
+				expandTip = collapseTip
+			}
+			// A network with nothing attached has nothing to fold open.
+			empty := record.kind == remoteRowResourceGroup && record.memberCount == 0
+			if empty {
+				expandTip = state.messages.Tools.RemoteNetworkNoMembers
 			}
 			toggle := ui.Button(record.cells[0]).Icon(chevron).IconOnly().Ghost().Size(22, 22).Shrink(0).
-				Tooltip(expandTip).Hit(hitRemoteRowExpand.At(row.Index), record.cells[0])
-			if toggle.Clicked() {
+				Tooltip(expandTip).Hit(hitRemoteRowExpand.At(row.Index), record.cells[0]).Disabled(empty)
+			if !empty && toggle.Clicked() {
 				k, rk := record.key, record.kind
 				ui.After(func() { state.toggleRemoteRowExpand(k, rk) })
 			}
@@ -389,6 +409,7 @@ func (state *State) declareRemoteTableRow(row ui.ListRow) {
 		// cannot show (an overscan row above the view), so a draw cannot tell
 		// which row it is by the order the draws come in.
 		ui.Slot().Height(height).Grow(1).Shrink(1).Draw(state.remoteRowCellsDraw(row.Index))
+		state.declareRemotePortsTip(record, height)
 		if state.remoteWindow != nil {
 			state.declareRemoteRowQuickActions(record, height, view.paintTab, state.remoteWindow.actRow)
 		}
@@ -583,4 +604,25 @@ func (view *remoteToolsView) selectedRowIndex() int {
 		}
 	}
 	return -1
+}
+
+// declareRemotePortsTip lays a tip over a container row's ports cell: the cell
+// has room for a pill or two, and the tip lists every published port. It
+// declares no control, so the row keeps its hover, presses and menu.
+func (state *State) declareRemotePortsTip(record *remoteRow, height float32) {
+	view := &state.remote
+	if view.paintTab != remoteContainers || record.kind == remoteRowGroupHeader ||
+		record.containerID == "" || view.tableCount <= remoteContainerPortsColumn {
+		return
+	}
+	left := remoteTableCheckWidth
+	for col := range remoteContainerPortsColumn {
+		left += view.tableColumns[col].Width
+	}
+	width := view.tableColumns[remoteContainerPortsColumn].Width
+	if width <= 0 {
+		return
+	}
+	ui.Slot().Absolute().Left(left).Top(0).Width(width).Height(height).
+		OverflowTooltip(state.remoteContainerPortsTip(record)).EllipsisTooltip(true)
 }

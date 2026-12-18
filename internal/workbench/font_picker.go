@@ -519,12 +519,12 @@ func (state *State) canConfirmFont() bool {
 	return !state.pickerList().loading && fonts.selected >= 0 && fonts.selected < len(fonts.filtered)
 }
 
-// pendingWeights is the weight pair Confirm applies to family. The pair is only
-// the user's while the drop-downs that show it are there: a family whose weights
+// pendingWeights is the weight pair Confirm applies to entry. The pair is only
+// the user's while the drop-downs that show it are there: a font whose weights
 // are not known, or that the platform cannot report, gets the platform's own, so a
-// pair chosen for another family is never applied unseen.
-func (state *State) pendingWeights(family string) (main, bold int) {
-	if len(state.familyWeights(family)) == 0 {
+// pair chosen for another font is never applied unseen.
+func (state *State) pendingWeights(entry fontEntry) (main, bold int) {
+	if len(state.entryWeights(entry)) == 0 {
 		return 0, 0
 	}
 	return state.fonts.weightMain, state.fonts.weightBold
@@ -544,10 +544,10 @@ func (state *State) confirmFont() {
 	case pickFallbackFont:
 		changed = state.addFallbackFont(entry.family)
 	case pickInterfaceFont:
-		main, bold := state.pendingWeights(entry.family)
+		main, bold := state.pendingWeights(entry)
 		changed = state.setInterfaceFont(entry.family, main, bold)
 	default:
-		main, bold := state.pendingWeights(entry.family)
+		main, bold := state.pendingWeights(entry)
 		changed = state.useTerminalFontWeights(entry, main, bold)
 	}
 	if changed {
@@ -606,9 +606,7 @@ func (state *State) useTerminalFontWeights(entry fontEntry, main, bold int) bool
 	fonts := &state.fonts
 	family, classic := entry.family, false
 	if family == "" {
-		// A built-in face has no weights of its own to choose.
 		classic = entry.face == gfx.MonoClassic
-		main, bold = 0, 0
 	} else if gfx.MonoFamily(family) == gfx.MonoSystem {
 		return false
 	}
@@ -885,13 +883,13 @@ func (state *State) declareFontPickerSample(entry fontEntry) {
 }
 
 // declareFontPickerWeightRows declares the picker's two weight rows: the weight the
-// family's main text is drawn at and the weight its bold text is, each a drop-down
-// over the family's own weights and the platform's own (Default). The rows appear
-// once the platform has listed the family's weights; until then the choice keeps
-// what is in effect, and a family the platform cannot report weights for — a
-// built-in face, the platform's own interface font — keeps them too.
+// font's main text is drawn at and the weight its bold text is, each a drop-down
+// over the font's own weights and the platform's own (Default). The rows appear
+// once the platform has listed the weights; until then the choice keeps what is in
+// effect, and a font the platform cannot report weights for — the platform's own
+// interface font — keeps them too.
 func (state *State) declareFontPickerWeightRows(entry fontEntry) {
-	weights := state.familyWeights(entry.family)
+	weights := state.entryWeights(entry)
 	if len(weights) == 0 {
 		return
 	}
@@ -924,40 +922,55 @@ func (state *State) declareFontWeightRow(label string, value *int) {
 // off the paint and the next paint shows them. A family with no weights listed is
 // one the platform cannot report weights for, or the platform's own.
 func (state *State) familyWeights(family string) []int {
-	fonts, read := &state.fonts, state.options.FontWeights
+	read := state.options.FontWeights
 	if family == "" || read == nil {
 		return nil
 	}
-	if weights, ok := fonts.weights[family]; ok {
+	return state.weightsFor(family, func() []int { return read(family) })
+}
+
+// entryWeights is familyWeights for the picker's highlighted entry: a built-in
+// terminal face has no family name, so the platform is asked for the weights of the
+// face's own primary font. The platform's own interface font has none.
+func (state *State) entryWeights(entry fontEntry) []int {
+	if entry.family != "" {
+		return state.familyWeights(entry.family)
+	}
+	read := state.options.MonoFaceWeights
+	if state.fonts.kind != pickTerminalFont || read == nil {
+		return nil
+	}
+	key := fmt.Sprintf("\x00face:%d", entry.face)
+	return state.weightsFor(key, func() []int { return read(entry.face) })
+}
+
+// weightsFor is the weights kept under key, asking read off the window thread once
+// when they are not known yet. It returns nil until the read arrives.
+func (state *State) weightsFor(key string, read func() []int) []int {
+	fonts := &state.fonts
+	if weights, ok := fonts.weights[key]; ok {
 		return weights
 	}
 	if fonts.weightsReading == nil {
 		fonts.weightsReading = make(map[string]bool)
 	}
-	if !fonts.weightsReading[family] {
-		fonts.weightsReading[family] = true
-		state.listWeights(family, func(s *State, family string, weights []int) {
-			if s.fonts.weights == nil {
-				s.fonts.weights = make(map[string][]int)
-			}
-			s.fonts.weights[family] = weights
-			delete(s.fonts.weightsReading, family)
-		})
+	if !fonts.weightsReading[key] {
+		fonts.weightsReading[key] = true
+		if state.callbacksClosed.Load() { // the window is closing
+			return nil
+		}
+		go func() {
+			weights := read()
+			state.aiPost(func(s *State) {
+				if s.fonts.weights == nil {
+					s.fonts.weights = make(map[string][]int)
+				}
+				s.fonts.weights[key] = weights
+				delete(s.fonts.weightsReading, key)
+			})
+		}()
 	}
 	return nil
-}
-
-// listWeights reads family's installed weights off the window thread and delivers
-// them to fn on it.
-func (state *State) listWeights(family string, fn func(*State, string, []int)) {
-	read := state.options.FontWeights
-	if read == nil || state.callbacksClosed.Load() { // none, or the window is closing
-		return
-	}
-	go func() {
-		weights := read(family)
-		state.aiPost(func(s *State) { fn(s, family, weights) })
-	}()
 }
 
 // fontWeightName is what the picker calls a weight: the style names fonts are

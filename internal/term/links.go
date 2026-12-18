@@ -43,19 +43,22 @@ func (t *Terminal) linkGroupEnd(line int) int {
 	return min(line+1, total)
 }
 
-// LinksAt returns the link covering position, if one exists. It scans only the
-// soft-wrapped line group that holds the position, so moving the pointer over a
-// terminal with thousands of lines of history does not rescan them.
-func (t *Terminal) LinksAt(position BufferPosition) (Link, bool) {
+// LinksAt returns the link covering position, if one exists, and whether the
+// soft-wrapped line group that holds the position has any link at all. It
+// scans only that group, so moving the pointer over a terminal with thousands
+// of lines of history does not rescan them, and the last result lets the
+// caller remember a linkless line without treating every cell outside a link
+// on the same line as linkless.
+func (t *Terminal) LinksAt(position BufferPosition) (Link, bool, bool) {
 	if position.Line < 0 || position.Line >= t.bufferLineCount() {
-		return Link{}, false
+		return Link{}, false, false
 	}
 	scanner := linkScanner{want: position, hasWant: true, limit: linksAtLimit}
 	t.scanLinks(&scanner, t.linkGroupStart(position.Line), t.linkGroupEnd(position.Line))
 	if scanner.found {
-		return scanner.target, true
+		return scanner.target, true, true
 	}
-	return Link{}, false
+	return Link{}, false, len(scanner.dst) > 0
 }
 
 // linksAtLimit bounds what one wrapped group may collect before the pointer's

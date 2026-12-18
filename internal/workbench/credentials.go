@@ -3,11 +3,14 @@ package workbench
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
 	"motty/internal/sshconn"
+	"motty/internal/vault"
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
@@ -217,6 +220,10 @@ type credentialUI struct {
 	key                  string
 	name, user, password text.Editor
 	dialogError          string
+	// keyLost is set when the last save failed because the vault's data key is
+	// gone (data copied from another computer: its system store did not come
+	// along). The dialog then offers the vault's "forget all" way out.
+	keyLost              bool
 	dialogErrorSelection ui.TextSelectionState // what the user selected of dialogError, to copy it
 	// passwordShown swaps the password's bullets for its text, as the field's
 	// eye button does; closing the dialog forgets it.
@@ -230,6 +237,7 @@ type credentialUI struct {
 }
 
 func (state *State) openCredentialDialog(id string) {
+	_ = state.loadVaultIdentities()
 	form := &state.credentialForm
 	*form = credentialUI{editing: id, auth: authPassword}
 	// The handles point at the form's own editors, which live as long as it does.
@@ -258,12 +266,21 @@ func (state *State) clickCredentialDialog(id gfx.ID) {
 		state.submitCredential()
 	case hitCredentialCancel, hitCredentialClose:
 		state.closeModal()
+	case hitDialogVaultForget:
+		state.openVaultForgetFromDialog()
 	}
 }
 
 func (state *State) submitCredential() {
 	form, m := &state.credentialForm, state.messages.Credentials
-	fail := func(message string) { form.dialogError = message }
+	fail := func(message string) {
+		form.dialogError = message
+		form.keyLost = false
+	}
+	failVault := func(err error) {
+		form.dialogError = fmt.Sprintf(m.ErrorVaultFmt, state.vaultErrorText(err))
+		form.keyLost = errors.Is(err, vault.ErrKeyLost)
+	}
 	name := cleanSnippetText(form.name.String(), maxCredentialName)
 	user := cleanSnippetText(form.user.String(), maxCredentialUser)
 	switch {
@@ -299,10 +316,13 @@ func (state *State) submitCredential() {
 		vaultFile := state.secrets.vault
 		if value == "" {
 			// An edit that left the field empty keeps the password it has, if it has one.
+			// When the vault cannot be read right now (its key is lost or its store is
+			// locked), the secret is still kept rather than asking the user to retype
+			// it; only a vault that answers and has no such secret requires one.
 			kept := false
 			if form.editing != "" && vaultFile != nil && vaultFile.Len() > 0 {
 				_, found, err := vaultFile.Get(credentialSecretName(id))
-				kept = err == nil && found
+				kept = found || err != nil
 			}
 			if !kept {
 				fail(m.ErrorPassword)
@@ -310,15 +330,15 @@ func (state *State) submitCredential() {
 			}
 		} else {
 			if vaultFile == nil {
-				fail(fmt.Sprintf(m.ErrorVaultFmt, state.messages.VaultUnavailable))
+				failVault(vault.ErrUnavailable)
 				return
 			}
 			if err := vaultFile.Prepare(); err != nil {
-				fail(fmt.Sprintf(m.ErrorVaultFmt, state.vaultErrorText(err)))
+				failVault(err)
 				return
 			}
 			if err := vaultFile.Set(credentialSecretName(id), value); err != nil {
-				fail(fmt.Sprintf(m.ErrorVaultFmt, state.vaultErrorText(err)))
+				failVault(err)
 				return
 			}
 		}
@@ -351,10 +371,11 @@ func (state *State) deleteCredential(id string) {
 	}
 	gone := state.credentials[index]
 	// A key identity keeps no password in the vault; only a password one has a
-	// secret to remove.
+	// secret to remove. When the vault's data key is lost, the stale record cannot
+	// be removed or read anyway; it must not keep the identity itself undeletable.
 	if !gone.usesKey() && state.secrets.vault != nil {
-		if err := state.secrets.vault.Delete(credentialSecretName(id)); err != nil {
-			state.status = state.hostPasswordSaveError(err)
+		if err := state.secrets.vault.Delete(credentialSecretName(id)); err != nil && !errors.Is(err, vault.ErrKeyLost) {
+			state.showActionFailure(state.messages.Credentials.DeleteTitle, err, state.hostPasswordSaveError(err))
 			return
 		}
 	}
@@ -373,6 +394,33 @@ func (state *State) deleteCredential(id string) {
 	state.save()
 }
 
+// The identity dialog's width, the room its body keeps on each side of its
+// fields, and the error line under them. A vault error can be a sentence long,
+// so the dialog grows to the lines its words wrap to instead of cutting them at
+// its edge.
+const (
+	credentialDialogWidth = float32(520)
+	credentialBodyPad     = float32(4)
+	credentialProblemLine = float32(18)
+	credentialProblemGap  = float32(12)
+)
+
+// credentialProblemHeight is the room the error under the identity fields
+// takes: its gap above and as many lines as its words need at the body's
+// width, measured the way the paragraph is drawn.
+func (state *State) credentialProblemHeight(canvas *gfx.Canvas, problem string) float32 {
+	if problem == "" {
+		return 0
+	}
+	metrics := state.Theme().Metrics
+	width := credentialDialogWidth - 2*(metrics.PadSurface+metrics.GapItem) - 2*credentialBodyPad
+	// The scratch holds the lines of an error of ordinary length; a longer one
+	// allocates, which is rare enough not to keep room for.
+	var scratch [8]string
+	lines := canvas.WrapLines(scratch[:0], problem, metrics.FontSizeS, gfx.WeightMedium, max(width, 1), math.MaxInt32)
+	return credentialProblemGap + float32(len(lines))*credentialProblemLine
+}
+
 // declareCredentialDialog declares the shared-password dialog in the window
 // page. The page names its two fields and their buttons, so typing, focus and
 // the initial focus are the page's; the dialog keeps no body page of its own.
@@ -385,8 +433,11 @@ func (state *State) declareCredentialDialog() {
 	if form.editing != "" {
 		title = m.DialogEditTitle
 	}
-	const width float32 = 520
-	bodyHeight := withError(float32(68*4+8), form.dialogError)
+	const width float32 = credentialDialogWidth
+	bodyHeight := float32(68*4+8) + state.credentialProblemHeight(ui.Canvas(), form.dialogError)
+	if form.keyLost {
+		bodyHeight += 38
+	}
 	// No scrim dismiss: a press beside the form must not discard its input.
 	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Width: width, Layer: dialogLayer,
@@ -408,8 +459,14 @@ func (state *State) declareCredentialDialog() {
 			}
 			if form.dialogError != "" {
 				ui.TextSelectionArea(&form.dialogErrorSelection).Children(func() {
-					ui.Text(form.dialogError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).
-						Color(state.pal.danger).LineHeight(18).MarginSides(15, 0, 0, 0)
+					ui.Paragraph(form.dialogError, 0).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).
+						Color(state.pal.danger).LineHeight(credentialProblemLine).MarginSides(credentialProblemGap, 0, 0, 0)
+				})
+			}
+			if form.keyLost {
+				ui.Row().Height(30).Items(ui.Center).MarginSides(8, 0, 0, 0).Children(func() {
+					ui.Button(state.messages.SettingsVaultForgetAll).Small().DangerOutline().
+						Hit(hitDialogVaultForget, state.messages.SettingsVaultForgetAll)
 				})
 			}
 		})
@@ -469,6 +526,7 @@ func (state *State) credentialAuthField(title string) {
 		form.authBox = ui.Select(&form.auth, credentialAuthChoices[:], state.credentialAuthLabel).Label(title).FillWidth()
 		if form.authBox.Changed() {
 			form.dialogError = ""
+			form.keyLost = false
 			if state.options.Invalidate != nil {
 				state.options.Invalidate()
 			}
@@ -514,6 +572,7 @@ func (state *State) credentialKeyField(title string) {
 		form.keyBox = ui.Select(&form.key, choices, func(fingerprint string) string { return names[fingerprint] }).Label(title).FillWidth()
 		if form.keyBox.Changed() {
 			form.dialogError = ""
+			form.keyLost = false
 		}
 	})
 }
@@ -539,7 +598,7 @@ func (state *State) hostOffersCredential() bool {
 	switch editor.protocol {
 	case protocolSSH:
 		return editor.auth.usesPassword()
-	case protocolVNC, protocolRDP:
+	case protocolVNC, protocolRDP, protocolSPICE:
 		return true
 	}
 	return false
@@ -661,7 +720,7 @@ func (state *State) declareHostCredentialMenu() {
 	ui.PopupLayer(dialogLayer)
 	ui.MenuAt(&editor.credentialOpen, anchor, func(menu *ui.MenuItems) {
 		menu.WidthRange(anchor.Width, anchor.Width)
-		rows.declare(menu, state.chooseHostCredential)
+		rows.declare(state.after, menu, state.chooseHostCredential)
 	})
 }
 
@@ -699,24 +758,31 @@ func (state *State) clickHostCredential(id gfx.ID) bool {
 	return true
 }
 
+// defaultSSHHostUser is the account a new SSH host uses when the default SSH
+// username setting is left blank.
+const defaultSSHHostUser = "root"
+
 // newSSHHostDefaultUser supplies the fallback for a new SSH host's empty
 // username field. A username from its password credential takes precedence.
 func (state *State) newSSHHostDefaultUser() string {
-	if state.hostDialogMode != hostDialogAdd || state.editor.protocol != protocolSSH || state.defaultSSHUsername == "" {
+	if state.hostDialogMode != hostDialogAdd || state.editor.protocol != protocolSSH {
 		return ""
 	}
 	if state.hostCredentialUsername() != "" {
 		return ""
 	}
-	return state.defaultSSHUsername
+	if username := strings.TrimSpace(state.defaultSSHUsername); username != "" {
+		return username
+	}
+	return defaultSSHHostUser
 }
 
 func (state *State) hostSSHUserHint() string {
 	if username := state.hostCredentialUsername(); username != "" {
 		return username
 	}
-	if state.hostDialogMode == hostDialogAdd && state.defaultSSHUsername != "" {
-		return state.hostDefaultUserHint(state.defaultSSHUsername)
+	if username := state.newSSHHostDefaultUser(); username != "" {
+		return state.hostDefaultUserHint(username)
 	}
 	return state.hostSystemUserHint()
 }

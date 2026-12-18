@@ -222,6 +222,9 @@ func (state *State) prepareTransferDetailBody(canvas *gfx.Canvas, entry *transfe
 			host = source + " → " + host
 		}
 	}
+	if entry.container {
+		host = shell.ContainerTransferBadge + " · " + host
+	}
 	details.fieldCount = 0
 	add := func(name, value string, icon gfx.Icon) {
 		if value == "" {
@@ -258,6 +261,9 @@ func (state *State) prepareTransferDetailBody(canvas *gfx.Canvas, entry *transfe
 	add(m.Elapsed, entry.elapsed, clock)
 	if snapshot.State == sftpclient.TransferRunning {
 		add(m.Speed, entry.speed, gfx.Icon{})
+		if entry.etaDuration != "" {
+			add(m.Remaining, entry.etaDuration, clock)
+		}
 	}
 	if !snapshot.FinishedAt.IsZero() && !transferActive(snapshot) {
 		add(m.FinishedAt, transferDetailTime(snapshot.FinishedAt), clock)

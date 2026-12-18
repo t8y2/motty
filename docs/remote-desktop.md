@@ -1,4 +1,4 @@
-# Remote desktops (VNC and RDP)
+# Remote desktops (VNC, RDP and SPICE)
 
 A remote-desktop host is a tab that shows a picture instead of a terminal. The
 protocol-independent part lives in `internal/desktop` and the workbench; a
@@ -6,7 +6,11 @@ protocol is a backend that implements `desktop.Session`. VNC is the first
 (`internal/rfb` + `internal/desktop/vnc`). RDP is the second
 (`internal/rdpcore` + `internal/desktop/rdp`); it needed `desktop.Options` to grow
 the account, the size and the certificate hook, and the workbench the protocol
-entry, the certificate question and the pin store.
+entry, the certificate question and the pin store. SPICE is the third
+(`internal/spice` + `internal/desktop/spice`): a pure-Go client for QEMU/KVM
+remote desktops with the QXL display channel, QUIC/LZ/GLZ/LZ4/JPEG decoding,
+scancode input, cursor shapes, a ticket-password prompt, explicit TLS, and
+clipboard/resize through the guest's spice-vdagent.
 
 ## Boundaries
 
@@ -177,7 +181,27 @@ Spoken: RFB 3.3/3.7/3.8, including negotiating RealVNC's 5.0 banner down to 3.8;
 security None, VNC Authentication, and RealVNC RA2 (type 5); a 32-bit true
 colour pixel format asked from the server, so no pixel is converted; encodings
 Raw, CopyRect, RRE, Hextile and ZRLE (one zlib stream for the connection);
-DesktopSize; pointer, key and cut-text messages.
+DesktopSize and ExtendedDesktopSize; pointer, key and cut-text messages.
+
+* **Displays**: the bar's **Displays** menu chooses which part of the remote
+  desktop the picture shows. A server that describes its screens (the
+  ExtendedDesktopSize pseudo-encoding, -308) is listed screen by screen, and the
+  chosen one is shown alone: the picture becomes that screen's size, the client
+  requests updates of only its rectangle, and pointer and wheel positions are
+  offset by the screen's place in the desktop, so the remote pointer lands where
+  the user points. macOS Screen Sharing describes its displays with DisplayInfo2
+  (1105), which the client requests: each display is listed, and choosing one
+  asks the Mac for it alone with SetDisplay (0x0d), so the Mac sends only that
+  display at its own size; choosing the whole desktop asks for every display
+  together. A server that describes none gets **Select area…**: the picture
+  returns to the whole desktop with a hint, and the user drags the rectangle that
+  is one display on it (the rest dims, Esc cancels and shows what was shown
+  before). A server answering a non-incremental request with the layout alone
+  (as the specification requires of -308 servers) is answered with an
+  incremental request, never another non-incremental one, which would loop.
+  The choice is saved with the host: a server screen by the id the server keeps
+  for it (shown whole if the server stops naming it), a drawn region by its
+  rectangle in remote pixels.
 
 * **RealVNC RA2** authenticates the server's RSA public key before asking
   for credentials and keeps authentication, framebuffer, input, and clipboard
@@ -243,7 +267,9 @@ DesktopSize; pointer, key and cut-text messages.
   connection is up. A server that offers neither is sent nothing it might refuse.
 * Not supported: RA256, RA2ne/RA256ne, VeNCrypt/TLS, Tight/JPEG, the other
   extended clipboard formats (RTF, HTML, images), audio, file transfer, changing
-  the remote resolution, multiple screens.
+  the remote resolution. macOS's own display-list extension, which its Screen
+  Sharing app uses to name displays, is not spoken; its server draws all
+  displays into one picture, which the drawn region covers.
 * macOS Screen Sharing: Apple Remote Desktop authentication (security type 30)
   signs in with the Mac's own account and password, so the server needs no
   legacy VNC password. That exchange encrypts the credentials only; the desktop
@@ -314,7 +340,8 @@ commit `bfc357b`, licence kept): the library hard-codes `net.DialTimeout` (no SS
 tunnel or proxy) and `InsecureSkipVerify: true` with no hook to see the certificate
 (no pinning), starts 14 logon attempts for one wrong password (account lockout), and
 carries 20,000 lines for audio input, drive, printer, camera and USB redirection
-that Motty does not expose; the audio output channel was reimplemented
+that Motty does not expose (drive redirection was later restored, see Shared
+folder); the audio output channel was reimplemented
 (`internal/rdpcore/protocol/rdpsnd`). 37,000 lines remain in the tree (24,000 of code, the rest tests). It is
 a fork that does not track upstream; `NOTICE.md` lists every change. The cost of
 the copy in the stripped macOS binary is +1.04 MB (19.53 MB to 20.57 MB). H.264
@@ -379,9 +406,11 @@ this computer, and files in both directions (CLIPRDR, see "Copying a picture to
 the server", "Copying files to the server" and "Copying files from the server"), per host, off
 by default. Audio output over rdpsnd — the static channel, or the
 AUDIO_PLAYBACK_DVC dynamic channel that Windows 11 opens: the server's 16-bit
-PCM, mono or stereo, played on this computer's default output device. The
-compressed formats Windows also offers (ADPCM and others) are declined, so the
-server sends PCM; the lossy dynamic channel is refused. Audio is on by default
+PCM, mono or stereo, played on this computer's default output device. An xrdp
+built with lame also offers MP3 at the rate of that PCM, which the client
+accepts in stereo and decodes, a tenth of the bandwidth for music. The
+compressed formats Windows offers (ADPCM and others) are declined, so Windows
+sends PCM; the lossy dynamic channel is refused. Audio is on by default
 for every RDP connection; the host's **Play remote audio** switch turns it off,
 in which case the client asks the server for no audio channel at all and this
 computer opens no output device. The system's own output volume and mute decide
@@ -391,7 +420,9 @@ channel data for at most the sound buffer, a fifth of a second. Microphone
 input is redirected over the `AUDIO_INPUT` dynamic virtual channel (MS-RDPEAI,
 16-bit PCM mono or stereo): it is off by default per host, and the host's
 **Forward local microphone** switch turns it on, opening the computer's default
-input device only when a remote application starts recording. Suppress Output while the tab is hidden. The initial desktop matches
+input device only when a remote application starts recording. The client reports this computer's time zone, which a server whose
+"Allow time zone redirection" policy is on uses for the session's clock; in the browser it is the browser's time zone, not the relay's.
+Suppress Output while the tab is hidden. The initial desktop matches
 the pane at the host's remote scaling (1600x900 only when the caller supplies
 no size). A server with the RDPEDISP display-control channel follows the pane
 in Fit mode, including fullscreen transitions; otherwise the picture is scaled.
@@ -684,9 +715,27 @@ streams combined after decoding, which the platform decoders do not do, so its
 capability flag is not advertised and a server that sends it anyway paints
 nothing rather than a broken picture.
 
+### Shared folder
+
+An RDP host's **Local folder shared as a drive** names a directory on this
+computer; the remote system sees it as a drive, named after the directory, for
+as long as the session lasts (MS-RDPEFS over the `rdpdr` channel,
+`internal/rdpcore/protocol/rdpdr`). The server reads and writes it with the
+local user's rights, confined to the directory by an `os.Root`: a path or a
+symbolic link leading out of it is refused, absolute links included. Empty
+shares nothing, and a host that shares nothing keeps the channel as before
+(joined only for the audio endpoints, its PDUs ignored). The full drive name
+travels in the device announcement's `DeviceData` field as UTF-8, with the
+characters Windows refuses in a drive name replaced by `_`, so Windows shows a
+name outside ASCII too. The 8-byte `PreferredDosName` holds at most 7 ASCII
+characters, taken from the directory name's leading ASCII letters, digits,
+spaces, `_`, `-` and `.` (`motty` when there are none); servers that name the
+drive from it alone — xrdp, whose `~/thinclient_drives` shows the drive, and
+older Windows — show that shorter name.
+
 ### Limits
 
-Drive, printer, smartcard and USB redirection,
+Printer, smartcard and USB redirection,
 multiple monitors other than in fullscreen (see Multiple monitors), RD Gateway,
 Kerberos or certificate-based logon
 (NTLM only), network-level authentication to a domain server that disables NTLM,
@@ -773,6 +822,55 @@ Linux desktop pasting the file list the other way, reconnect after a
 network loss.
 The console session switch was not exercised either: it needs a Windows host with
 a console session, and xrdp ignores the field.
+
+
+## SPICE
+
+A SPICE host connects to the server's plaintext port (typically 5930 with QEMU)
+or, with **Use TLS** checked, directly to its TLS port. SPICE's TLS port starts a
+TLS handshake before any SPICE byte; the certificate is checked through the same
+pin store and certificate question as RDP (`spice:` entries in
+`rdp_certificates`), under the key type "SPICE certificate (X.509)". A plaintext
+connection refuses a TLS-only server with a clear "server requires TLS" error
+and never upgrades or falls back silently. The ticket password is asked through
+the ordinary password dialog and can be saved like VNC/RDP passwords; an empty
+ticket is sent first so servers without ticketing connect without a prompt.
+Servers that offer only SASL are reported as unsupported.
+
+The main, display, inputs and cursor channels are opened over the same
+`Dialer`, so direct connections, the global or host proxy and SSH tunnels all
+work. The backend supports:
+
+- QXL display drawing: solid/pattern brushes, copy/blend with clipping and
+  masks, opaque, blackness/whiteness/invers, Rop3, transparent, alpha blend,
+  ROP3/composite operations, text glyphs, strokes and copy-bits, over the
+  primary and created surfaces.
+- Image decoding: QUIC, LZ (RGB/PLT/RGBA), GLZ and zlib-linked GLZ, LZ4, JPEG,
+  JPEG alpha, raw indexed/RGB bitmaps and palettes, with the protocol's image
+  and palette caches bounded to 64 MiB / 65536 entries and 4096 palettes.
+- Pointer shapes (alpha, monochrome, 4/16/32-bit cursors), server and client
+  mouse modes, wheel, scancode keyboard input, and committed text for ASCII and
+  basic Latin characters. SPICE's inputs channel has no Unicode event: text
+  outside that scancode table returns `desktop/spice.ErrUnsupportedCharacter`
+  rather than being dropped or overwriting the remote clipboard.
+- Text clipboard and dynamic desktop resize through spice-vdagent, gated by the
+  host's clipboard switch and implemented with `desktop.ClipboardSharer` and
+  `desktop.Resizer`. Without the agent, resize and clipboard are unavailable.
+
+Not implemented in this version: audio, file transfer, multiple monitors, video
+streams (MJPEG/VP8/H.264), SASL/GSSAPI, channel migration, and the interpolation
+filters of scaled/composite drawing. The host form therefore offers no quality
+menu or encoding choices for SPICE, and the desktop toolbar shows encryption
+status honestly: plain SPICE displays as not encrypted, TLS or an SSH tunnel
+displays as TLS/encrypted.
+
+Tests: `internal/spice` has decoder, display drawing, protocol framing,
+acknowledgement, password/TLS/SASL and fuzz tests; `internal/desktop/spice` has
+an end-to-end fake SPICE server suite (link/auth, TLS certificate callback,
+NEED_SECURED, mini and full headers, display, input, clipboard, resize and
+cursor). A real QEMU/KVM SPICE server was not available in this environment;
+real-server rendering and platform keyboard behavior remain to be verified on a
+machine with QEMU or a SPICE display server.
 
 ## Follow-ups
 

@@ -585,8 +585,13 @@ func buildCommand(kind string, c command, req llm.Request, dir, url, token strin
 			c.env = append(c.env, openCodeV2Env(config)...)
 			// The private server keeps a running shared daemon from supplying
 			// its own config and database; --title skips the title agent's
-			// extra model call.
-			c.args = append(c.args, "--standalone", "run", "--format", "json", "--agent", server, "--title", "motty", "--thinking")
+			// extra model call and gives the provider-side session the
+			// conversation's name.
+			title := strings.TrimSpace(req.Title)
+			if title == "" {
+				title = "motty"
+			}
+			c.args = append(c.args, "--standalone", "run", "--format", "json", "--agent", server, "--title", title, "--thinking")
 			if req.Model != "" && req.Model != "default" {
 				c.args = append(c.args, "--model", req.Model)
 			}

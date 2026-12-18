@@ -9,6 +9,7 @@ package main
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
@@ -30,13 +31,62 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+// E2ESSHD_HOST_KEY names a file that keeps the server's host key across runs.
+// Without it every run makes a new identity, which is fine for a test that
+// trusts on first use but useless for a deployment that already remembers one:
+// the client would report a changed key on every restart. The file is created
+// when it does not exist.
+const hostKeyEnv = "E2ESSHD_HOST_KEY"
+
+// hostPrivateKey returns the server's ed25519 identity, from the file named by
+// hostKeyEnv when one is configured. A missing file is written, so the next run
+// has the same identity.
+func hostPrivateKey() (crypto.PrivateKey, error) {
+	path := os.Getenv(hostKeyEnv)
+	if path == "" {
+		_, private, err := ed25519.GenerateKey(rand.Reader)
+		return private, err
+	}
+	if data, err := os.ReadFile(path); err == nil {
+		block, _ := pem.Decode(data)
+		if block == nil {
+			return nil, fmt.Errorf("%s: no PEM block in %s", hostKeyEnv, path)
+		}
+		key, err := ssh.ParseRawPrivateKey(pem.EncodeToMemory(block))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", hostKeyEnv, err)
+		}
+		return key, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("%s: %w", hostKeyEnv, err)
+	}
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	block, err := ssh.MarshalPrivateKey(private, "motty e2e host")
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
+		return nil, fmt.Errorf("%s: %w", hostKeyEnv, err)
+	}
+	return private, nil
+}
+
 func main() {
 	port := "2222"
 	if len(os.Args) > 1 {
 		port = os.Args[1]
 	}
-	_, private, _ := ed25519.GenerateKey(rand.Reader)
-	signer, _ := ssh.NewSignerFromKey(private)
+	private, err := hostPrivateKey()
+	if err != nil {
+		log.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(private)
+	if err != nil {
+		log.Fatal(err)
+	}
 	fixture, err := prepareFixture()
 	if err != nil {
 		log.Fatal(err)
@@ -219,6 +269,15 @@ func main() {
 			// their own.
 			oneSession := os.Getenv("E2E_ONE_SESSION") == "1"
 			usedSession := false
+			// E2E_SFTP_STALL_ON_SHELL=1 accepts a later session channel on a
+			// transport that already runs a shell and then leaves it waiting,
+			// answering none of its requests. It stands in for an access
+			// appliance that binds a connection to its first session and holds
+			// a later one instead of refusing it, so a client that reads the
+			// files over the shell's transport would wait forever. A client
+			// must give up on that transport and use a connection of its own.
+			stallOnShell := os.Getenv("E2E_SFTP_STALL_ON_SHELL") == "1"
+			sessions := 0
 			login := &loginMessage{text: os.Getenv("E2E_LOGIN_MESSAGE")}
 			// E2E_BASTION_ASSETS=alpha[,beta] turns every shell into a bastion's
 			// asset menu: the first shell asks for an asset, and every later
@@ -226,7 +285,7 @@ func main() {
 			// another tab's transport therefore skips the menu.
 			var bastion *bastionState
 			if assets := os.Getenv("E2E_BASTION_ASSETS"); assets != "" {
-				bastion = newBastionState(strings.Split(assets, ","))
+				bastion = newBastionState(strings.Split(assets, ","), conn)
 			}
 			for newChannel := range channels {
 				switch newChannel.ChannelType() {
@@ -236,9 +295,25 @@ func main() {
 						newChannel.Reject(ssh.Prohibited, "open failed")
 						continue
 					}
+					if stallOnShell && sessions > 0 {
+						channel, reqs, err := newChannel.Accept()
+						if err == nil {
+							log.Printf("session stalled")
+							go func() {
+								defer channel.Close()
+								for range reqs {
+								}
+							}()
+						}
+						continue
+					}
 					channel, reqs, err := newChannel.Accept()
 					if err == nil {
+						sessions++
 						usedSession = oneSession
+						if bastion != nil {
+							bastion.sessionOpened()
+						}
 						go serve(conn, fixture.sftpRoot, login, bastion, channel, reqs)
 					}
 				case "direct-tcpip":

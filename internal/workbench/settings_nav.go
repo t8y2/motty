@@ -61,7 +61,58 @@ const settingsNavWidthMax = float32(208)
 const (
 	settingsNavEntryHeight = float32(36)
 	settingsNavEntryGap    = float32(4)
+	// settingsNavDividerRoom is a divider between two groups of the list: a line
+	// with room above and below it, on top of the list's own gaps.
+	settingsNavDividerRoom = float32(9)
+	settingsNavIconSize    = float32(18)
+	// The entry's icon sits a gap from its name; a tag sits closer, and its
+	// words have a little padding of their own.
+	settingsNavEntryIconGap = float32(12)
+	settingsNavTagGap       = float32(6)
+	settingsNavTagPad       = float32(6)
 )
+
+// settingsNavGroups is the order the list shows the categories in: what the
+// application looks like and how it is driven, the work in the terminal and
+// its files, the assistant, then the user's data. A line parts the groups; they
+// carry no names, since the entries already say what they hold. About is not in
+// the scrolling list: it stays at the foot of the column, under every group.
+// The order is the list's alone; the categories keep their values, which the
+// search and the saved state refer to.
+var settingsNavGroups = [...][]settingsCategory{
+	{settingsGeneral, settingsAppearance, settingsShortcuts},
+	{settingsTerminal, settingsConnection, settingsFiles},
+	{settingsAssistant, settingsMCP},
+	{settingsSecurity, settingsBackup},
+}
+
+// settingsNavEntryTop is where a category's entry starts in the scrolling list,
+// and false for About, which is not in it. The entries and dividers are fixed
+// heights, so it is known without laying the list out.
+func settingsNavEntryTop(category settingsCategory) (float32, bool) {
+	top := float32(0)
+	for group, entries := range settingsNavGroups {
+		if group > 0 {
+			top += settingsNavDividerRoom + settingsNavEntryGap
+		}
+		for _, entry := range entries {
+			if entry == category {
+				return top, true
+			}
+			top += settingsNavEntryHeight + settingsNavEntryGap
+		}
+	}
+	return 0, false
+}
+
+// settingsNavListHeight is the height of the whole category list, which the
+// scroll is clamped to when the list comes back from a search: the content the
+// last paint measured was the results'.
+func settingsNavListHeight() float32 {
+	last := settingsNavGroups[len(settingsNavGroups)-1]
+	top, _ := settingsNavEntryTop(last[len(last)-1])
+	return top + settingsNavEntryHeight + 8
+}
 
 func (category settingsCategory) icon() uint8 {
 	switch category {
@@ -135,6 +186,10 @@ func (state *State) selectSettingsCategory(category settingsCategory) bool {
 	if category >= settingsCategoryCount {
 		return false
 	}
+	if category != state.settingsCategory {
+		state.closeSettingsSheet()
+		state.clearShortcutFilter()
+	}
 	if localShellSettingVisible() && category == settingsTerminal && !state.localShellMenu.loaded {
 		state.refreshLocalShells()
 	}
@@ -149,6 +204,8 @@ func (state *State) selectSettingsCategory(category settingsCategory) bool {
 	state.settingsScroll = 0
 	state.settings.pageMotion = gfx.Motion{}
 	state.settings.aboutCopied = false
+	state.ai.cfg.mcpPortError = false
+	state.closeSettingsDemo()
 	state.revealSettingsCategory()
 	if category == settingsAssistant {
 		state.aiSettingsOpened()
@@ -165,7 +222,10 @@ func (page *settingsPage) nav(width float32) {
 	state := page.state
 	view := &state.settings
 	pal, m := state.pal, state.messages
-	ui.Column().Width(width).FillHeight().Children(func() {
+	page.area = areaNav
+	defer func() { page.area = areaPage }()
+	page.navArea = ui.Column().Width(width).FillHeight()
+	page.navArea.Children(func() {
 		ui.Text(m.SettingsTitle).FontSize(19).Bold().Color(pal.text).LineHeight(28).MarginSides(26, 8, 10, 22).Shrink(0)
 		if !view.searchBound {
 			view.searchField.Bind(&view.search)
@@ -198,7 +258,11 @@ func (page *settingsPage) nav(width float32) {
 		// The box may have changed the results above; the list is declared after
 		// it so the scroll can be clamped and laid out against what it holds now.
 		searching := state.settingsSearching()
-		navMax := max(view.navContent-view.navView, 0)
+		content := view.navContent
+		if !searching {
+			content = settingsNavListHeight()
+		}
+		navMax := max(content-view.navView, 0)
 		if clamped := min(max(view.navScroll, 0), navMax); clamped != view.navScroll {
 			view.navScroll = clamped
 			view.navMotion = gfx.Motion{}
@@ -217,11 +281,44 @@ func (page *settingsPage) nav(width float32) {
 				return
 			}
 			ui.Column().Gap(settingsNavEntryGap).MarginSides(0, 0, 8, 0).Shrink(0).Children(func() {
-				for category := settingsCategory(0); category < settingsCategoryCount; category++ {
-					page.navEntry(hitSettingsCategoryList.At(int(category)), category.icon(), state.settingsCategoryName(category), category == state.settingsCategory)
+				for group, entries := range settingsNavGroups {
+					if group > 0 {
+						ui.Divider().Background(withAlpha(pal.line, 0.8)).MarginSides(4, 24, 4, 24)
+					}
+					for _, category := range entries {
+						id := hitSettingsCategoryList.At(int(category))
+						page.hitOn(page.navEntry(id, category.icon(), gfx.Bitmap{}, state.settingsCategoryName(category), "", false, category == state.settingsCategory), id,
+							state.settingsCategoryName(category), gfx.HitOptions{Role: gfx.RoleMenuItem, Selected: category == state.settingsCategory})
+					}
 				}
 			})
 		})
+		page.navAbout(width)
+	})
+}
+
+// navAbout declares About at the foot of the column, under a line and outside
+// the scroll, so it is in reach however long the list is. It shows the
+// application's icon in the color chosen for it, and says when a new version
+// is out. The whole foot is the entry's target: the scrolled list ends at its
+// top, and no entry hidden under it takes a press there.
+func (page *settingsPage) navAbout(width float32) {
+	state := page.state
+	pal := state.pal
+	id := hitSettingsCategoryList.At(int(settingsAbout))
+	label, active := state.settingsCategoryName(settingsAbout), state.settingsCategory == settingsAbout
+	tag := ""
+	if state.updateIndicatorVisible() {
+		tag = state.messages.About.NewVersion
+	}
+	foot := ui.Column().FillWidth().Shrink(0).PadY(8)
+	page.navFoot = foot
+	page.area = areaNavFoot
+	defer func() { page.area = areaNav }()
+	page.hitOn(foot, id, label, gfx.HitOptions{Role: gfx.RoleMenuItem, Selected: active, Hint: tag})
+	foot.Children(func() {
+		ui.Divider().Background(withAlpha(pal.line, 0.8)).MarginSides(-8, 0, 8, 0)
+		page.navEntry(id, 0, state.iconColor.previewBitmap(), label, tag, !page.navTagFits(width, label, tag), active)
 	})
 }
 
@@ -237,24 +334,82 @@ func (state *State) revealSettingsCategory() {
 	if view.navView <= 0 {
 		return
 	}
-	top := float32(state.settingsCategory) * (settingsNavEntryHeight + settingsNavEntryGap)
+	if top, listed := settingsNavEntryTop(state.settingsCategory); listed {
+		state.revealSettingsNavEntry(top)
+	}
+}
+
+// followSettingsNavFocus keeps the entry the focus is on in view when the list
+// gets shorter under it, as a window made smaller does; bringing the entry into
+// view as the focus arrives is followSettingsFocus's. The focus counts whether
+// it shows a ring or not: a press or a closed popup puts it back without one.
+// A list that shrinks to nothing has no room to reveal in, so the height it
+// gets back is measured against the last one it had.
+func (state *State) followSettingsNavFocus(canvas *gfx.Canvas) {
+	view := &state.settings
+	if view.navView <= 0 {
+		return
+	}
+	shorter := view.navFocusView > 0 && view.navView < view.navFocusView
+	view.navFocusView = view.navView
+	focused := canvas.Focused()
+	if !shorter || state.settingsSearching() || focused.Scope() != hitSettingsCategoryList {
+		return
+	}
+	if top, listed := settingsNavEntryTop(settingsCategory(uint32(item(focused)))); listed && state.revealSettingsNavEntry(top) {
+		canvas.RequestFrame()
+	}
+}
+
+// revealSettingsNavEntry moves the category list so the entry starting at top is
+// whole in view, and reports whether that moved the list.
+func (state *State) revealSettingsNavEntry(top float32) bool {
+	view := &state.settings
+	if view.navView <= 0 {
+		return false
+	}
+	before := view.navScroll
 	bottom := top + settingsNavEntryHeight
 	switch {
-	case top < view.navScroll:
+	case top < view.navScroll || view.navView < settingsNavEntryHeight:
+		// An entry taller than the list shows its top.
 		view.navScroll = top
 	case bottom > view.navScroll+view.navView:
 		view.navScroll = bottom - view.navView
 	}
 	view.navScroll = max(view.navScroll, 0)
+	if view.navScroll != before {
+		view.navMotion = gfx.Motion{}
+		return true
+	}
+	return false
 }
 
-// navEntry declares one entry of the list: it fills while it is the one shown or
-// under the pointer, and its icon and name are brighter then. The entry is a
-// pointer target recorded with the page's controls, so the keyboard visits it
-// after the search box above it.
-func (page *settingsPage) navEntry(id gfx.ID, icon uint8, label string, active bool) {
+// navTagFits reports whether a tag leaves an entry of the column's width room
+// for its name. Where it would not, the entry shows a dot for it instead, and
+// the words stay the entry's hint.
+func (page *settingsPage) navTagFits(width float32, label, tag string) bool {
+	canvas := page.canvas()
+	if tag == "" || canvas == nil {
+		return true
+	}
+	// The entry's margins and padding, the picture and its gap, and the
+	// narrower gap before the tag; the tag's own padding is in need.
+	room := width - 24 - 20 - settingsNavIconSize - settingsNavEntryIconGap - settingsNavTagGap
+	need := canvas.TextWidthWeight(label, metrics.FontSizeM, gfx.WeightMedium) +
+		canvas.TextWidthWeight(tag, metrics.FontSizeS, gfx.WeightMedium) + 2*settingsNavTagPad
+	return need <= room
+}
+
+// navEntry declares one entry of the list and returns it, for the caller to
+// make the target: it fills while it is the one shown or under the pointer, and
+// its icon and name are brighter then. A picture, when it has one, stands in
+// for the icon; a tag, when it has one, sits at the entry's end, as a dot when
+// compact. The caller records the target with the page's controls.
+func (page *settingsPage) navEntry(id gfx.ID, icon uint8, picture gfx.Bitmap, label, tag string, compact, active bool) ui.Box {
 	pal := page.state.pal
-	hovered := page.canvas().Hovered() == id
+	canvas := page.canvas()
+	hovered := canvas != nil && canvas.Hovered() == id
 	foreground, background := pal.muted, gfx.Color{}
 	switch {
 	case active:
@@ -262,10 +417,29 @@ func (page *settingsPage) navEntry(id gfx.ID, icon uint8, label string, active b
 	case hovered:
 		foreground, background = pal.text, pal.surfaceSoft
 	}
-	entry := ui.Row().Height(settingsNavEntryHeight).Shrink(0).MarginX(12).PadSides(0, 8, 0, 12).Gap(12).Items(ui.Center).Radius(radius.control).Background(background)
-	page.hitOn(entry, id, label, gfx.HitOptions{Role: gfx.RoleMenuItem, Selected: active})
+	entry := ui.Row().Height(settingsNavEntryHeight).Shrink(0).MarginX(12).PadSides(0, 8, 0, 12).Gap(settingsNavEntryIconGap).Items(ui.Center).Radius(radius.control).Background(background)
+	if canvas != nil && canvas.FocusVisible() == id {
+		entry = entry.Stroke(1.5, withAlpha(pal.focus, 0.5))
+	}
 	entry.Children(func() {
-		ui.Icon(lucideIcons[icon]).Color(foreground)
+		if picture.Width > 0 {
+			ui.Image(picture).Size(settingsNavIconSize, settingsNavIconSize).Shrink(0)
+		} else {
+			ui.Icon(lucideIcons[icon]).Color(foreground)
+		}
 		ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(foreground).LineHeight(22).Grow(1).Ellipsis()
+		switch {
+		case tag != "" && compact:
+			// The dot is only a mark: the entry's own hint names the tag, under
+			// the pointer as the window's tooltip and to assistive technology.
+			ui.Row().Size(8, 8).Shrink(0).Radius(4).Background(pal.success).MarginSides(0, 0, 0, settingsNavTagGap-settingsNavEntryIconGap)
+		case tag != "":
+			ui.Badge(tag).Height(20).PadX(settingsNavTagPad).PadY(0).Items(ui.Center).Radius(10).Shrink(0).
+				MarginSides(0, 0, 0, settingsNavTagGap-settingsNavEntryIconGap).
+				Background(withAlpha(pal.success, 0.14)).Children(func() {
+				ui.Text(tag).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.success)
+			})
+		}
 	})
+	return entry
 }

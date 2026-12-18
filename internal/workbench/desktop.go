@@ -43,6 +43,7 @@ var (
 	hitDesktopLatency    = tree.ID(desktopHits, "latency")
 	hitDesktopClipboard  = tree.ID(desktopHits, "clipboard")
 	hitDesktopQuality    = tree.ID(desktopHits, "quality")
+	hitDesktopDisplay    = tree.ID(desktopHits, "display")
 	hitDesktopResolution = tree.ID(desktopHits, "resolution")
 	hitDesktopAIStop     = tree.ID(desktopHits, "ai-stop")
 )
@@ -159,6 +160,24 @@ type desktopView struct {
 	settling          bool
 	// qualityMenu is whether the quality menu of the bar is open.
 	qualityMenu bool
+	// screenMenu is whether the displays menu of the bar is open.
+	screenMenu bool
+	// screens is the screen layout the server last named (see
+	// desktop.ScreenSource) and screensVersion the version it came with.
+	screens        []desktop.Screen
+	screensVersion uint64
+	// screenID is the screen the host chose to show, zero when the host shows
+	// the whole desktop or a region the user drew.
+	screenID uint32
+	// picking is whether the user is drawing the region of the desktop to show
+	// on the picture; pickFrom and pickTo are the drag's ends in page
+	// coordinates, and pickPrevious and pickPreviousScreen what was shown
+	// before the pick started, for a cancelled one.
+	picking            bool
+	pickDragging       bool
+	pickFrom, pickTo   gfx.Point
+	pickPrevious       desktop.Rect
+	pickPreviousScreen uint32
 	// resolutionMenu is whether the resolution menu of an RDP bar is open.
 	resolutionMenu bool
 	// dockMenu is whether the fullscreen bar's dock menu is open.
@@ -316,8 +335,18 @@ func (view *desktopView) close() {
 	}
 }
 
+// closeDesktop discards the picture when its tab or window goes away or the
+// session replaces it. A disconnected tab still displays its last picture.
+func (session *Session) closeDesktop() {
+	if session.desk != nil {
+		session.desk.close()
+		session.desk = nil
+	}
+}
+
 // present brings the picture up to date and reports whether it changed.
 func (view *desktopView) present() bool {
+	view.syncScreens()
 	changed := view.session.Present(&view.surface)
 	if changed {
 		view.width, view.height = view.surface.Size()
@@ -603,10 +632,9 @@ func (state *State) openDesktop(session *Session) {
 		state.describe(session)
 		return
 	}
-	if session.desk != nil {
-		session.desk.close()
-	}
+	session.closeDesktop()
 	session.desk = newDesktopView(remote, session.host.Clipboard)
+	state.restoreDesktopViewRegion(session)
 	if account, ok := remote.(desktop.AccountSource); ok {
 		if _, _, held := account.Account(); held {
 			// Only a session that named a system account can type it at a login
@@ -646,6 +674,7 @@ func (state *State) endDesktop(session *Session) {
 		return
 	}
 	session.desk.ended = true
+	session.desk.picking, session.desk.pickDragging = false, false
 	session.desk.haltAI(desktopDisconnected)
 	session.desk.pointerKind = desktop.PointerSystem
 	session.desk.inverted = false
@@ -1277,6 +1306,13 @@ func (state *State) desktopKey(session *Session, event gfx.KeyEvent) gfx.EventRe
 		}
 		return gfx.EventResult{Handled: true}
 	}
+	if view.picking {
+		if event.Key == gfx.KeyEscape && !event.Release {
+			state.cancelDesktopPick(session)
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+		return gfx.EventResult{Handled: true}
+	}
 	if isEscapeChord(event) {
 		return state.desktopShortcut(view, event)
 	}
@@ -1314,6 +1350,9 @@ func (state *State) desktopPointer(session *Session, event gfx.PointerEvent) gfx
 	view := session.desk
 	if view.ended {
 		return gfx.EventResult{}
+	}
+	if view.picking {
+		return state.desktopPickPointer(session, event)
 	}
 	if event.Kind == gfx.PointerExit {
 		return gfx.EventResult{}
@@ -1353,6 +1392,9 @@ func (state *State) desktopPointer(session *Session, event gfx.PointerEvent) gfx
 func (state *State) desktopScroll(session *Session, event gfx.ScrollEvent) gfx.EventResult {
 	view := session.desk
 	if view.ended {
+		return gfx.EventResult{Handled: true}
+	}
+	if view.picking {
 		return gfx.EventResult{Handled: true}
 	}
 	view.desktopUserInput()
@@ -1508,6 +1550,10 @@ func (state *State) clickDesktop(id gfx.ID) bool {
 	case hitDesktopQuality:
 		if !view.ended {
 			view.qualityMenu = !view.qualityMenu
+		}
+	case hitDesktopDisplay:
+		if !view.ended {
+			view.screenMenu = !view.screenMenu
 		}
 	case hitDesktopResolution:
 		if !view.ended {
@@ -1684,6 +1730,13 @@ func (state *State) declareDesktopInfoBar(session *Session, view *desktopView, s
 			ui.Row().Gap(barToolGap).Shrink(0).Items(ui.Center).Children(func() {
 				if withTools {
 					state.declareDesktopTools(session, view, bounds)
+					if state.desktopOwnsNotesToggle(session) && state.toolbarVisible(toolbarTerminal, hitNotesPanel) {
+						notesStyle := iconButtonQuiet
+						if state.notesPanelOpen() {
+							notesStyle = iconButtonActive
+						}
+						state.declareIconButton(state.paneIdentity(session, hitNotesPanel), iconNotebook, state.noteText("Notes", "笔记"), false, notesStyle).Size(barToolSize, barToolSize).Shrink(0)
+					}
 					captureStyle, captureHint := iconButtonActive, fmt.Sprintf(m.Desktop.TipCapture, desktopEscapeChord)
 					if view.released {
 						captureStyle, captureHint = iconButtonQuiet, fmt.Sprintf(m.Desktop.TipRelease, desktopEscapeChord)
@@ -1698,6 +1751,32 @@ func (state *State) declareDesktopInfoBar(session *Session, view *desktopView, s
 		})
 		ui.Row().FillWidth().Height(1).Self(ui.End).Background(pal.line)
 	})
+}
+
+// desktopInfoBarSession is the active desktop pane when its normal info bar
+// with tools is on screen: not chromeless, not a fullscreen desktop.
+func (state *State) desktopInfoBarSession() *Session {
+	if state.activeSection != sectionTerminal || state.fullscreenDesktop() != nil {
+		return nil
+	}
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || session.desk == nil || session.desk.chromeless || session.desk.fullscreen {
+		return nil
+	}
+	return session
+}
+
+// desktopOwnsNotesToggle reports whether this desktop pane is where the notes
+// toggle lives: its info bar is drawn and no shared terminal rail carries the
+// workspace's terminal tools. A desktop sharing its workspace with a live
+// terminal gets the toggle from that rail instead, so the action has one place.
+func (state *State) desktopOwnsNotesToggle(session *Session) bool {
+	active := state.desktopInfoBarSession()
+	if session == nil || active == nil || active.ID != session.ID {
+		return false
+	}
+	rail, _ := state.toolbarRailSession()
+	return rail == nil
 }
 
 // declareDesktopTools declares the scaling choice, Ctrl+Alt+Del where the pane
@@ -1736,11 +1815,20 @@ func (state *State) declareDesktopTools(session *Session, view *desktopView, bou
 		if view.ended {
 			fullscreen = fullscreen.Disabled(true)
 		}
-		quality := ui.Button(m.Quality).XSmall().Ghost().Hit(state.paneIdentity(session, hitDesktopQuality), m.Quality)
-		if view.ended {
-			quality = quality.Disabled(true)
+		if session.host.Protocol != protocolSPICE {
+			quality := ui.Button(m.Quality).XSmall().Ghost().Hit(state.paneIdentity(session, hitDesktopQuality), m.Quality)
+			if view.ended {
+				quality = quality.Disabled(true)
+			}
+			state.declareDesktopQualityMenu(session, view, quality)
 		}
-		state.declareDesktopQualityMenu(session, view, quality)
+		if view.showsDisplays() {
+			display := ui.Button(m.Display).XSmall().Ghost().Hit(state.paneIdentity(session, hitDesktopDisplay), m.Display)
+			if view.ended {
+				display = display.Disabled(true)
+			}
+			state.declareDesktopDisplayMenu(session, view, display)
+		}
 		if rdpBar {
 			state.declareDesktopResolutionMenu(session, view, resolution)
 		}
@@ -1966,6 +2054,10 @@ func (state *State) paintDesktopPicture(d *ui.DrawContext, session *Session) {
 		} else {
 			view.surface.Draw(canvas, gfx.Rect{X: origin.X, Y: origin.Y, Width: float32(view.width) * scale, Height: float32(view.height) * scale})
 		}
+		state.paintDesktopTextures(canvas, view, origin, scale)
+	}
+	if view.picking && view.width > 0 && view.height > 0 {
+		state.paintDesktopPick(canvas, view, area, origin, scale)
 	}
 	if view.ai != nil && view.width > 0 && view.height > 0 {
 		state.paintDesktopAI(canvas, view, area, origin, scale)
@@ -1983,6 +2075,9 @@ func (state *State) paintDesktopPicture(d *ui.DrawContext, session *Session) {
 	if view.ended {
 		cursor, cursorImage, cursorAt = gfx.PointerCursorDefault, nil, nil
 	}
+	if view.picking {
+		cursor, cursorImage, cursorAt = gfx.PointerCursorCrosshair, nil, nil
+	}
 	canvas.HitWithOptions(hitTerminalList.At(int(session.ID)), area, name, gfx.HitOptions{
 		Role: gfx.RoleTerminal, Autofocus: session.ID == state.activeSessionID && !view.ended,
 		Cursor: cursor, CursorImage: cursorImage, CursorImageAt: cursorAt,
@@ -1991,6 +2086,61 @@ func (state *State) paintDesktopPicture(d *ui.DrawContext, session *Session) {
 		state.desktopFocus = hitTerminalList.At(int(session.ID))
 		view.focusPending = false
 	}
+}
+
+// paintDesktopTextures draws the shared GPU texture layers a session decoded
+// instead of copying through the CPU picture. Each layer's texture is mapped
+// over its whole destination rectangle; the layer's regions clip that draw to
+// the parts CPU updates have not overwritten.
+func (state *State) paintDesktopTextures(canvas *gfx.Canvas, view *desktopView, origin gfx.Point, scale float32) {
+	source, ok := view.session.(desktop.TextureSource)
+	if !ok {
+		return
+	}
+	layers := source.Textures()
+	if len(layers) == 0 {
+		return
+	}
+	oneToOne := view.oneToOne()
+	mapRect := func(r desktop.Rect) gfx.Rect {
+		left := origin.X + float32(r.X)*scale
+		top := origin.Y + float32(r.Y)*scale
+		right := origin.X + float32(r.X+r.Width)*scale
+		bottom := origin.Y + float32(r.Y+r.Height)*scale
+		if !oneToOne {
+			left, top = snapDesktopEdge(left), snapDesktopEdge(top)
+			right, bottom = snapDesktopEdge(right), snapDesktopEdge(bottom)
+		}
+		return gfx.Rect{X: left, Y: top, Width: right - left, Height: bottom - top}
+	}
+	for _, layer := range layers {
+		t := layer.Texture
+		if t.ID == 0 || t.Handle == 0 || t.Width <= 0 || t.Height <= 0 || layer.Dest.Empty() {
+			continue
+		}
+		texture := gfx.NativeTexture{ID: t.ID, Handle: t.Handle, Width: t.Width, Height: t.Height, Version: t.Version}
+		bounds := mapRect(layer.Dest)
+		if len(layer.Regions) == 0 {
+			canvas.DrawTexture(&texture, bounds, 0)
+			continue
+		}
+		for _, region := range layer.Regions {
+			if region.Empty() {
+				continue
+			}
+			clip := mapRect(region)
+			if clip.Width <= 0 || clip.Height <= 0 {
+				continue
+			}
+			canvas.Clip(clip)
+			canvas.DrawTexture(&texture, bounds, 0)
+			canvas.Unclip()
+		}
+	}
+}
+
+func snapDesktopEdge(value float32) float32 {
+	return float32(math.Floor(float64(value) + 0.5))
 }
 
 // claimDesktopFocus gives the keyboard back to the remote desktop that asked
@@ -2006,7 +2156,7 @@ func (state *State) claimDesktopFocus(canvas *gfx.Canvas) {
 	}
 	state.desktopFocus = gfx.ID{}
 	if focused := canvas.Focused(); !focused.IsZero() && focused != claim {
-		if state.hostsPanelOwnsTreeFocus(focused) {
+		if state.hostsPanelOwnsTreeFocus(focused) || state.noteSidebarOwnsFocus(focused) {
 			return
 		}
 		for _, hit := range canvas.Hits() {
@@ -2191,11 +2341,15 @@ func (state *State) hostSubtitle(host Host) string {
 	switch {
 	case host.Protocol == protocolADB:
 		return state.messages.Tools.ProtocolADB
+	case host.Protocol == protocolWeb:
+		return state.messages.Tools.ProtocolWeb
 	case host.Protocol == protocolRDP:
 		if host.User == "" {
 			return state.messages.Desktop.ProtocolRDP
 		}
 		return host.User
+	case host.Protocol == protocolSPICE && !host.ViaSSH:
+		return state.messages.Desktop.ProtocolSPICE
 	case host.isDesktop() && !host.ViaSSH && host.User == "":
 		return state.messages.Desktop.ProtocolVNC
 	}
@@ -2211,6 +2365,16 @@ func (state *State) rdpCertificateDescription(key sshconn.HostKeyInfo) string {
 		return fmt.Sprintf(m.CertChangedFmt, key.Address, key.Known[0])
 	}
 	return fmt.Sprintf(m.CertNewFmt, key.Address)
+}
+
+// spiceCertificateDescription is the line the host-key dialog opens with when
+// it asks about a SPICE server's TLS certificate.
+func (state *State) spiceCertificateDescription(key sshconn.HostKeyInfo) string {
+	m := state.messages.Desktop
+	if len(key.Known) > 0 {
+		return fmt.Sprintf(m.SpiceCertChangedFmt, key.Address, key.Known[0])
+	}
+	return fmt.Sprintf(m.SpiceCertNewFmt, key.Address)
 }
 
 func (state *State) vncKeyDescription(key sshconn.HostKeyInfo) string {

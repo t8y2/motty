@@ -1,0 +1,18 @@
+# lang: zh-CN
+# Settings keeps its title and 恢复默认 above the scrolling groups. Run:
+#   python3 tools/headless_drive.py --build "$(mktemp -d)" tools/e2e/settings_sticky_header_shot.txt
+# Writes the Terminal page at its top and after scrolling to its end.
+resize 1280 800
+click "本地终端"
+settle 800
+click id:shell/window-settings
+settle 800
+click "终端"
+settle 600
+expect text "恢复默认"
+shot /tmp/settings-sticky-top.png
+scroll 900 500 0 20000
+settle 600
+expect state id:settings/restore-defaults reachable
+shot /tmp/settings-sticky-end.png
+layout

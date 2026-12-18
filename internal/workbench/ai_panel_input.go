@@ -680,6 +680,19 @@ func (state *State) declareAIModePill() {
 	})
 }
 
+// aiCurrentModelLabel formats the panel's selected model for display.
+func (state *State) aiCurrentModelLabel() string {
+	provider, ok := state.aiProviderByID(state.ai.modelProvider)
+	if !ok {
+		return state.ai.modelName
+	}
+	model := state.aiCurrentModel()
+	if model == nil {
+		model = &store.Model{Name: state.ai.modelName}
+	}
+	return state.aiModelLabel(store.IsCLIKind(provider.Kind), *model)
+}
+
 // declareAIModelChip declares the pill in the message box that names the model and
 // opens the list of the others.
 func (state *State) declareAIModelChip() ui.Box {
@@ -688,7 +701,7 @@ func (state *State) declareAIModelChip() ui.Box {
 	if canvas := ui.Canvas(); canvas != nil && (canvas.Pressed() == hitAIModelChip || canvas.Hovered() == hitAIModelChip) || state.ai.panel.modelMenu {
 		fill = pal.surfaceHot
 	}
-	label := state.ai.modelName
+	label := state.aiCurrentModelLabel()
 	accessible := fmt.Sprintf(state.messages.AIPanel.ModelChooseFmt, label)
 	return ui.Row().Height(aiSendSize-4).PadX(9).Gap(5).Shrink(1).MinWidth(56).Items(ui.Center).Background(fill).Radius((aiSendSize-4)/2).
 		HitWith(hitAIModelChip, accessible, gfx.HitOptions{Role: gfx.RoleButton, Expanded: state.ai.panel.modelMenu}).Children(func() {
@@ -812,6 +825,7 @@ func (state *State) aiMenuProviders() []aiMenuProvider {
 		selected := ai.modelProvider == provider.ID && ai.modelName != ""
 		providerModel := state.aiProviderModel(provider)
 		listed := false
+		isCLI := store.IsCLIKind(provider.Kind)
 		for _, model := range ai.models {
 			if model.ProviderID != provider.ID || len(entry.models) >= aiMenuModels {
 				continue
@@ -821,11 +835,11 @@ func (state *State) aiMenuProviders() []aiMenuProvider {
 			}
 			current := selected && model.Name == ai.modelName
 			listed = listed || current
-			label := state.aiModelLabel(provider.Kind == store.KindCodexCLI, model)
+			label := state.aiModelLabel(isCLI, model)
 			entry.models = append(entry.models, aiMenuModel{name: model.Name, label: label, current: current})
 		}
 		if selected && !listed {
-			label := state.aiModelLabel(provider.Kind == store.KindCodexCLI, store.Model{Name: ai.modelName})
+			label := state.aiModelLabel(isCLI, store.Model{Name: ai.modelName})
 			entry.models = append(entry.models, aiMenuModel{name: ai.modelName, label: label, current: true})
 		}
 		if len(entry.models) > 0 {
@@ -886,7 +900,7 @@ func (state *State) declareAIModelMenu(anchor ui.Box) {
 		// switched on or made the default, which is not this menu's to change.
 		if menu.Item(m.ModelSettings).Icon(lucideIcons[iconSettings]).Clicked() {
 			panel.modelMenu = false
-			ui.After(state.openAIModelSettings)
+			state.after(state.openAIModelSettings)
 		}
 	})
 }
@@ -896,6 +910,7 @@ func (state *State) declareAIModelMenu(anchor ui.Box) {
 // closing the assistant first.
 func (state *State) openAIModelSettings() {
 	state.openSettingsCategory(settingsAssistant)
+	state.selectSettingsTab(settingsTabAIProviders)
 }
 
 // declareAIAutoScopeMenu declares the approval chip's menu, above it: the scopes

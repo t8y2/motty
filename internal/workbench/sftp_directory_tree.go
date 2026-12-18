@@ -22,7 +22,7 @@ const (
 	maxDirectoryTreeDepth      = 64
 	directoryTreeMinWidth      = float32(140)
 	directoryListMinWidth      = float32(150)
-	directoryTreeGap           = float32(6)
+	directoryTreeGap           = float32(1)
 	sftpDirectoryTreeIndent    = float32(14)
 	directoryTreeLabelReserve  = float32(80)
 	// Tree listings share the worker queue with ordinary navigation. Keep
@@ -68,6 +68,7 @@ type sftpDirectoryTree struct {
 	// and the functions it asked for, made once.
 	tree           ui.TreeState
 	treeBox        ui.Box
+	split          ui.SplitterState
 	scrollOffset   float32
 	label          func(int) string
 	content        func(int)
@@ -79,33 +80,32 @@ type sftpDirectoryTree struct {
 	revealSelected bool
 }
 
-func (w *sftpWindow) enableDirectoryTree(side int, location string) {
-	if side < 0 || side > 1 {
+func (w *sftpWindow) enableDirectoryTreeForTab(tab *sftpPaneTab, location string) {
+	if tab == nil || tab.closed {
 		return
 	}
-	tree := &w.directoryTree[side]
+	tree := &tab.directoryTree
 	tree.enabled = true
-	w.syncDirectoryTreeToPath(side == 0, location)
+	w.syncDirectoryTreeToPathForTab(tab, location)
 	w.invalidate()
 }
 
 func (w *sftpWindow) setDirectoryTreeDefault(enabled bool) {
-	for side := range 2 {
-		tree := &w.directoryTree[side]
+	for _, tab := range w.allTabs() {
+		tree := &tab.directoryTree
 		if tree.overridden {
 			continue
 		}
-		location := w.folder(side == 0).path
+		location := ""
+		if folder := tab.folder(); folder != nil {
+			location = folder.path
+		}
 		if location == "" {
-			if side == 0 {
-				location = w.initialLocal
-			} else {
-				location = w.initialRemote
-			}
+			location = tab.initialPath
 		}
 		tree.enabled = enabled
 		if enabled {
-			w.enableDirectoryTree(side, location)
+			w.enableDirectoryTreeForTab(tab, location)
 		} else {
 			resetDirectoryTree(tree)
 		}
@@ -113,13 +113,16 @@ func (w *sftpWindow) setDirectoryTreeDefault(enabled bool) {
 	w.invalidate()
 }
 
-func (w *sftpWindow) toggleDirectoryTree(local bool) {
-	side := sideIndex(local)
-	tree := &w.directoryTree[side]
+func (w *sftpWindow) toggleDirectoryTree(side int) {
+	tab := w.visibleTabOn(side)
+	if tab == nil {
+		return
+	}
+	tree := &tab.directoryTree
 	tree.overridden = true
 	tree.enabled = !tree.enabled
 	if tree.enabled {
-		w.enableDirectoryTree(side, w.folder(local).path)
+		w.enableDirectoryTreeForTab(tab, tab.folder().path)
 	} else {
 		resetDirectoryTree(tree)
 		w.invalidate()
@@ -141,41 +144,21 @@ func resetDirectoryTree(tree *sftpDirectoryTree) {
 	tree.revealSelected = false
 }
 
-func (w *sftpWindow) clearDirectoryTreeRequests() {
-	for side := range 2 {
-		tree := &w.directoryTree[side]
-		tree.generation++
-		clear(tree.requests)
-		for _, node := range tree.nodes {
-			if node.loading {
-				node.loading = false
-			}
-		}
-	}
-}
-
-// Keep node identities and expansion while forgetting readings made before a
-// mutation or an explicit refresh. Collapsed branches stay lazy.
-func (w *sftpWindow) invalidateDirectoryTree(local bool) {
-	tree := &w.directoryTree[sideIndex(local)]
-	tree.generation++
-	clear(tree.requests)
-	for _, node := range tree.nodes {
-		node.loaded, node.loading = false, false
-		// The old reading is what failed, not the folder: a fresh read decides.
-		node.err = ""
-		node.requestID++
-	}
-}
-
-func (w *sftpWindow) loadExpandedDirectoryTree(local bool) {
-	side := sideIndex(local)
-	tree := &w.directoryTree[side]
-	if !tree.enabled || w.closed || len(tree.requests) != 0 {
+func (w *sftpWindow) invalidateDirectoryTreeForView(view *sftpView) {
+	if view == nil || view.paneTab == nil {
 		return
 	}
-	// Refresh one branch at a time. Its result advances the next branch, leaving
-	// the worker's bounded queue available for navigation and other user actions.
+	invalidateDirectoryTreeState(&view.paneTab.directoryTree)
+}
+
+func (w *sftpWindow) loadExpandedDirectoryTreeForTab(tab *sftpPaneTab) {
+	if tab == nil || tab.closed || w.closed {
+		return
+	}
+	tree := &tab.directoryTree
+	if !tree.enabled || len(tree.requests) != 0 {
+		return
+	}
 	for _, node := range tree.nodes {
 		if node.loading {
 			return
@@ -188,7 +171,7 @@ func (w *sftpWindow) loadExpandedDirectoryTree(local bool) {
 		}
 		if !node.loaded {
 			reveal := tree.revealSelected
-			w.loadDirectoryTreeNode(side, node)
+			w.loadDirectoryTreeNodeForTab(tab, node)
 			tree.revealSelected = reveal
 			return true
 		}
@@ -241,9 +224,30 @@ func directoryTreePaneWidths(contentWidth float32) (float32, bool) {
 	if contentWidth < directoryTreeMinWidth+directoryListMinWidth+directoryTreeGap {
 		return 0, false
 	}
-	treeWidth := min(float32(240), max(directoryTreeMinWidth, contentWidth*.28))
+	treeWidth := min(float32(210), max(directoryTreeMinWidth, contentWidth*.28))
 	treeWidth = min(treeWidth, contentWidth-directoryListMinWidth-directoryTreeGap)
 	return treeWidth, true
+}
+
+func directoryTreeWidth(tree *sftpDirectoryTree, contentWidth float32) (float32, bool) {
+	defaultWidth, ok := directoryTreePaneWidths(contentWidth)
+	if !ok {
+		return 0, false
+	}
+	maxWidth := max(contentWidth-directoryListMinWidth-directoryTreeGap, directoryTreeMinWidth)
+	width := defaultWidth
+	if tree != nil {
+		if tree.split.Ratio > 0 {
+			width = tree.split.Ratio * (contentWidth - directoryTreeGap)
+		} else if tree.split.Pos > 0 {
+			width = tree.split.Pos
+		}
+	}
+	width = min(max(width, directoryTreeMinWidth), maxWidth)
+	if tree != nil {
+		tree.split.Pos = width
+	}
+	return width, true
 }
 
 func directoryTreeToggleDisabled(enabled bool, contentWidth float32) bool {
@@ -399,9 +403,12 @@ func directoryTreeRelativeParts(local bool, root, location string) ([]string, bo
 	return strings.Split(relative, "/"), true
 }
 
-func (w *sftpWindow) syncDirectoryTreeToPath(local bool, location string) {
-	side := sideIndex(local)
-	tree := &w.directoryTree[side]
+func (w *sftpWindow) syncDirectoryTreeToPathForTab(tab *sftpPaneTab, location string) {
+	if tab == nil || tab.closed {
+		return
+	}
+	local := tab.isLocal()
+	tree := &tab.directoryTree
 	if !tree.enabled || location == "" {
 		return
 	}
@@ -433,7 +440,7 @@ func (w *sftpWindow) syncDirectoryTreeToPath(local bool, location string) {
 	for _, part := range parts {
 		if !node.loaded {
 			tree.followPath = location
-			w.loadDirectoryTreeNode(side, node)
+			w.loadDirectoryTreeNodeForTab(tab, node)
 			return
 		}
 		node.expanded = true
@@ -454,30 +461,30 @@ func (w *sftpWindow) syncDirectoryTreeToPath(local bool, location string) {
 		target, targetErr := os.Lstat(location)
 		actual, actualErr := os.Lstat(node.path)
 		if targetErr == nil && actualErr == nil && os.SameFile(target, actual) {
-			// Keep selection and reveal logic keyed to the node's canonical
-			// long path rather than the caller's short-path alias.
 			location = node.path
 			tree.selectedPath = node.path
 		}
 	}
 	if sameDirectoryTreePath(local, node.path, location) && !node.loaded {
-		folder := w.folder(local)
-		if sameDirectoryTreeLocation(local, folder.path, location) {
+		folder := tab.folder()
+		if folder != nil && sameDirectoryTreeLocation(local, folder.path, location) {
 			entries := make([]sftpclient.Entry, len(folder.allRows))
 			for index := range folder.allRows {
 				entries[index] = folder.allRows[index].entry
 			}
 			cancelDirectoryTreeRead(tree, local, node)
-			w.setDirectoryTreeChildren(tree, local, node, entries, false)
+			w.setDirectoryTreeChildrenForTab(tab, node, entries, false)
 		}
 	}
 }
 
-// Only unfinished navigation follows background reads. Refreshing an already
-// displayed folder must keep the user's collapsed branches and tree selection.
-func (w *sftpWindow) syncDirectoryTreeAfterBackgroundLoad(local bool) {
-	current := w.folder(local).path
-	tree := &w.directoryTree[sideIndex(local)]
+func (w *sftpWindow) syncDirectoryTreeAfterBackgroundLoadForTab(tab *sftpPaneTab) {
+	if tab == nil || tab.closed {
+		return
+	}
+	local := tab.isLocal()
+	current := tab.folder().path
+	tree := &tab.directoryTree
 	if tree.followPath == "" {
 		return
 	}
@@ -485,17 +492,17 @@ func (w *sftpWindow) syncDirectoryTreeAfterBackgroundLoad(local bool) {
 		tree.followPath = ""
 		return
 	}
-	w.syncDirectoryTreeToPath(local, current)
+	w.syncDirectoryTreeToPathForTab(tab, current)
 }
 
-func (w *sftpWindow) loadDirectoryTreeNode(side int, node *sftpTreeNode) {
-	if node == nil || node.loaded || node.loading {
+func (w *sftpWindow) loadDirectoryTreeNodeForTab(tab *sftpPaneTab, node *sftpTreeNode) {
+	if tab == nil || tab.closed || node == nil || node.loaded || node.loading {
 		return
 	}
-	tree := &w.directoryTree[side]
+	tree := &tab.directoryTree
 	node.loading, node.err = true, ""
 	tree.revealSelected = true
-	if side == 0 {
+	if tab.isLocal() {
 		generation := tree.generation
 		node.requestID++
 		requestID := node.requestID
@@ -503,12 +510,12 @@ func (w *sftpWindow) loadDirectoryTreeNode(side int, node *sftpTreeNode) {
 		go func() {
 			children, truncated, err := readLocalDirectoryTreeChildren(directory)
 			w.owner.aiPost(func(*State) {
-				w.applyLocalDirectoryTreeResult(tree, node, generation, requestID, directory, children, truncated, err)
+				w.applyLocalDirectoryTreeResultForTab(tab, node, generation, requestID, directory, children, truncated, err)
 			})
 		}()
 		return
 	}
-	if w.view.worker == nil {
+	if tab.view.worker == nil {
 		node.loading = false
 		node.err = w.owner.messages.SFTPUnavailable
 		return
@@ -518,7 +525,7 @@ func (w *sftpWindow) loadDirectoryTreeNode(side int, node *sftpTreeNode) {
 		tree.requests = make(map[uint64]string)
 	}
 	id := sftpDirectoryTreeRequestBit | tree.requestID
-	if !w.view.worker.PrefetchWithID(node.path, id) {
+	if !tab.view.worker.PrefetchWithID(node.path, id) {
 		node.loading = false
 		node.err = w.owner.messages.SFTPUnavailable
 		return
@@ -527,13 +534,14 @@ func (w *sftpWindow) loadDirectoryTreeNode(side int, node *sftpTreeNode) {
 	tree.requests[id] = node.path
 }
 
-func (w *sftpWindow) applyLocalDirectoryTreeResult(tree *sftpDirectoryTree, node *sftpTreeNode, generation, requestID uint64, directory string, children []sftpclient.Entry, truncated bool, err error) {
-	if w.closed || tree.generation != generation || node.requestID != requestID {
+func (w *sftpWindow) applyLocalDirectoryTreeResultForTab(tab *sftpPaneTab, node *sftpTreeNode, generation, requestID uint64, directory string, children []sftpclient.Entry, truncated bool, err error) {
+	if w.closed || tab == nil || tab.closed {
 		return
 	}
-	// The map lookup is not enough: a refresh can remove this path and create a
-	// new node with the same name before an old local read returns. The pointer
-	// check keeps that stale result away from the replacement node.
+	tree := &tab.directoryTree
+	if tree.generation != generation || node.requestID != requestID {
+		return
+	}
 	if tree.nodes[directoryTreePathKey(true, directory)] != node {
 		return
 	}
@@ -542,10 +550,10 @@ func (w *sftpWindow) applyLocalDirectoryTreeResult(tree *sftpDirectoryTree, node
 		node.err = err.Error()
 		node.loaded = true
 	} else {
-		w.setDirectoryTreeChildren(tree, true, node, children, truncated)
+		w.setDirectoryTreeChildrenForTab(tab, node, children, truncated)
 	}
-	w.syncDirectoryTreeAfterBackgroundLoad(true)
-	w.loadExpandedDirectoryTree(true)
+	w.syncDirectoryTreeAfterBackgroundLoadForTab(tab)
+	w.loadExpandedDirectoryTreeForTab(tab)
 	w.invalidate()
 }
 
@@ -598,7 +606,10 @@ func directoryEntries(entries []sftpclient.Entry) []sftpclient.Entry {
 	return directories
 }
 
-func (w *sftpWindow) setDirectoryTreeChildren(tree *sftpDirectoryTree, local bool, node *sftpTreeNode, entries []sftpclient.Entry, truncated bool) {
+func (w *sftpWindow) setDirectoryTreeChildrenForTab(tab *sftpPaneTab, node *sftpTreeNode, entries []sftpclient.Entry, truncated bool) {
+	local := tab.isLocal()
+	tree := &tab.directoryTree
+	folder := tab.folder()
 	existing := make(map[string]*sftpTreeNode, len(node.children))
 	for _, child := range node.children {
 		existing[directoryTreePathKey(local, child.path)] = child
@@ -616,7 +627,7 @@ func (w *sftpWindow) setDirectoryTreeChildren(tree *sftpDirectoryTree, local boo
 		if child == nil {
 			child = &sftpTreeNode{path: location}
 		}
-		child.name = w.folder(local).displayFilename(entry.Name)
+		child.name = folder.displayFilename(entry.Name)
 		tree.nodes[key] = child
 		children = append(children, child)
 		retained[key] = struct{}{}
@@ -654,39 +665,41 @@ func removeDirectoryTreeSubtree(tree *sftpDirectoryTree, local bool, node *sftpT
 	}
 }
 
-func (w *sftpWindow) observeDirectoryTreeListing(local bool, directory string, entries []sftpclient.Entry) {
-	if w == nil {
+func (w *sftpWindow) observeDirectoryTreeListingForView(view *sftpView, directory string, entries []sftpclient.Entry) {
+	if w == nil || view == nil || view.paneTab == nil {
 		return
 	}
-	tree := &w.directoryTree[sideIndex(local)]
+	tab := view.paneTab
+	local := tab.isLocal()
+	tree := &tab.directoryTree
 	if !tree.enabled {
 		return
 	}
-	// The panel can name a local folder by an 8.3 alias while the node holds
-	// the long name its listing recorded; resolve it as navigation does.
 	node := directoryTreeResolveNode(tree, local, directory)
 	if node != nil {
 		cancelDirectoryTreeRead(tree, local, node)
-		w.setDirectoryTreeChildren(tree, local, node, entries, len(entries) > maxDirectoryTreeChildren)
+		w.setDirectoryTreeChildrenForTab(tab, node, entries, len(entries) > maxDirectoryTreeChildren)
 	}
-	w.loadExpandedDirectoryTree(local)
+	w.loadExpandedDirectoryTreeForTab(tab)
 	w.invalidate()
 }
 
-// acceptDirectoryTreeResult consumes only the background listings started by
-// a tree disclosure. Other prefetches continue through the existing listing
-// cache unchanged.
-func (w *sftpWindow) acceptDirectoryTreeResult(result sftpclient.Result) bool {
-	if w == nil || result.Operation != sftpclient.OperationList || result.ListID == 0 {
+func (w *sftpWindow) acceptDirectoryTreeResultForView(view *sftpView, result sftpclient.Result) bool {
+	if w == nil || view == nil || view.paneTab == nil || result.Operation != sftpclient.OperationList || result.ListID == 0 {
 		return false
 	}
-	tree := &w.directoryTree[1]
+	tab := view.paneTab
+	tree := &tab.directoryTree
 	directory, ok := tree.requests[result.ListID]
 	if !ok || !sameDirectoryTreePath(false, directory, result.Path) {
 		return false
 	}
 	node := tree.nodes[directoryTreePathKey(false, result.Path)]
 	if node == nil {
+		delete(tree.requests, result.ListID)
+		return true
+	}
+	if node.requestID != 0 && node.requestID != result.ListID {
 		delete(tree.requests, result.ListID)
 		return true
 	}
@@ -699,17 +712,17 @@ func (w *sftpWindow) acceptDirectoryTreeResult(result sftpclient.Result) bool {
 		if result.LinksPending && !result.FollowUp {
 			return true
 		}
-		w.setDirectoryTreeChildren(tree, false, node, result.Entries, len(result.Entries) > maxDirectoryTreeChildren)
+		w.setDirectoryTreeChildrenForTab(tab, node, result.Entries, len(result.Entries) > maxDirectoryTreeChildren)
 		delete(tree.requests, result.ListID)
-		w.syncDirectoryTreeAfterBackgroundLoad(false)
+		w.syncDirectoryTreeAfterBackgroundLoadForTab(tab)
 	}
-	w.loadExpandedDirectoryTree(false)
+	w.loadExpandedDirectoryTreeForTab(tab)
 	w.invalidate()
 	return true
 }
 
-func (w *sftpWindow) flattenDirectoryTree(side int) []sftpTreeVisibleRow {
-	tree := &w.directoryTree[side]
+func (w *sftpWindow) flattenDirectoryTreeForTab(tab *sftpPaneTab) []sftpTreeVisibleRow {
+	tree := &tab.directoryTree
 	tree.visible = tree.visible[:0]
 	var appendNode func(*sftpTreeNode, uint8)
 	appendNode = func(node *sftpTreeNode, depth uint8) {
@@ -734,36 +747,33 @@ func (w *sftpWindow) flattenDirectoryTree(side int) []sftpTreeVisibleRow {
 	return tree.visible
 }
 
-// declareDirectoryTreePane declares one side's directory tree in the pane: the
-// frame the window always drew around it, and inside it the page Tree. The page
-// owns the rows, their scroll offset, their choice and their keys; the window
-// reads what it delivered after the declaration and opens, closes or navigates.
 func (w *sftpWindow) declareDirectoryTreePane(side int, width float32) ui.Box {
-	tree := &w.directoryTree[side]
+	tab := w.visibleTabOn(side)
+	if tab == nil {
+		return ui.Box{}
+	}
+	tree := &tab.directoryTree
 	if !tree.enabled {
 		tree.visible = tree.visible[:0]
 		return ui.Box{}
 	}
 	theme := w.owner.Theme()
 	tree.bounds = gfx.Rect{Width: width}
-	rows := w.flattenDirectoryTree(side)
-	w.initDirectoryTreeState(side)
-	// Indent by each row's display depth against the room the tree actually
-	// has, as the painted tree did; the row keeps its real depth for keys and
-	// navigation.
+	rows := w.flattenDirectoryTreeForTab(tab)
+	w.initDirectoryTreeStateForTab(tab)
 	tree.tree.Indent = sftpDirectoryTreeIndent
 	tree.contentWidth = max(width-14, 0)
 	if tree.revealSelected {
 		for index, row := range rows {
-			if sameDirectoryTreePath(side == 0, row.node.path, tree.selectedPath) {
+			if sameDirectoryTreePath(tab.isLocal(), row.node.path, tree.selectedPath) {
 				tree.tree.ScrollIntoView(index)
 				break
 			}
 		}
 		tree.revealSelected = false
 	}
-	frame := ui.Column().Width(width).Grow(1).Pad(2).Background(theme.Background).Radius(cornerPx(6)).
-		Border(1, theme.Border.Mix(theme.MutedForeground, .35))
+	frame := ui.Column().Width(width).FillHeight().Shrink(0).PadSides(4, 2, 4, 4).
+		Background(w.owner.sftpPaneControlBg()).Clip()
 	frame.Children(func() {
 		if len(rows) == 0 {
 			ui.Column().Grow(1).Items(ui.Center).Justify(ui.Center).Children(func() {
@@ -772,18 +782,15 @@ func (w *sftpWindow) declareDirectoryTreePane(side int, width float32) ui.Box {
 			})
 			return
 		}
-
 		tree.treeBox = ui.Tree(&tree.tree, len(rows), tree.label, tree.content).Grow(1).AlwaysScrollbars().ScrollbarSize(10).
 			ScrollbarIDs(sftpWindowTreeBar[side], gfx.ID{}).ScrollbarLabels(w.owner.messages.SFTPWindow.DirectoryTree, "")
-		w.directoryTreeChanges(side, rows)
+		w.directoryTreeChangesForTab(tab, rows)
 	})
 	return frame
 }
 
-// initDirectoryTreeState makes the functions the Tree asks about each row once,
-// so a warm paint allocates nothing.
-func (w *sftpWindow) initDirectoryTreeState(side int) {
-	tree := &w.directoryTree[side]
+func (w *sftpWindow) initDirectoryTreeStateForTab(tab *sftpPaneTab) {
+	tree := &tab.directoryTree
 	if tree.content != nil {
 		return
 	}
@@ -793,29 +800,23 @@ func (w *sftpWindow) initDirectoryTreeState(side int) {
 		return int(directoryTreeDisplayDepth(uint8(min(depth, 255)), tree.contentWidth))
 	}
 	tree.tree.Key = func(index int) int {
-		visible := w.directoryTree[side].visible
-		if index < 0 || index >= len(visible) {
+		if index < 0 || index >= len(tree.visible) {
 			return 0
 		}
-		return visible[index].node.key
+		return tree.visible[index].node.key
 	}
 	tree.tree.Node = func(index int) ui.TreeNode {
-		tree := &w.directoryTree[side]
 		if index < 0 || index >= len(tree.visible) {
 			return ui.TreeNode{}
 		}
 		row := tree.visible[index]
 		node := row.node
-		// Depth is the folder's own level: the tree reads it for keyboard
-		// movement between a parent and its children. DisplayDepth compresses
-		// only the indent a deep path draws with.
 		return ui.TreeNode{
 			Depth: int(row.depth), Branch: true,
-			Expanded: node.expanded, Selected: sameDirectoryTreePath(side == 0, node.path, tree.selectedPath),
+			Expanded: node.expanded, Selected: sameDirectoryTreePath(tab.isLocal(), node.path, tree.selectedPath),
 		}
 	}
 	tree.label = func(index int) string {
-		tree := &w.directoryTree[side]
 		if index < 0 || index >= len(tree.visible) {
 			return ""
 		}
@@ -829,19 +830,15 @@ func (w *sftpWindow) initDirectoryTreeState(side int) {
 		return node.name
 	}
 	tree.content = func(index int) {
-		tree := &w.directoryTree[side]
 		if index < 0 || index >= len(tree.visible) {
 			return
 		}
-		w.declareDirectoryTreeRow(side, index)
+		w.declareDirectoryTreeRowForTab(tab, index)
 	}
 }
 
-// declareDirectoryTreeRow declares what one visible row shows after its chevron:
-// a folder, its name, and what a background read is doing.
-func (w *sftpWindow) declareDirectoryTreeRow(side, index int) {
-	tree := &w.directoryTree[side]
-	row := tree.visible[index]
+func (w *sftpWindow) declareDirectoryTreeRowForTab(tab *sftpPaneTab, index int) {
+	row := tab.directoryTree.visible[index]
 	node := row.node
 	theme := w.owner.Theme()
 	ui.Icon(lucideIcons[iconFolderOpen]).Size(16, 16).Color(theme.MutedForeground).Shrink(0)
@@ -864,16 +861,13 @@ func (w *sftpWindow) declareDirectoryTreeRow(side, index int) {
 	}
 }
 
-// directoryTreeChanges applies what the page Tree delivered: a chevron opens or
-// closes a branch, choosing a row navigates there, and the focused row is the
-// selected one.
-func (w *sftpWindow) directoryTreeChanges(side int, rows []sftpTreeVisibleRow) {
-	tree := &w.directoryTree[side]
+func (w *sftpWindow) directoryTreeChangesForTab(tab *sftpPaneTab, rows []sftpTreeVisibleRow) {
+	tree := &tab.directoryTree
 	if index, ok := tree.tree.Toggled(); ok && index >= 0 && index < len(rows) {
-		w.toggleDirectoryTreeRow(side, index)
+		w.toggleDirectoryTreeRowForTab(tab, index)
 	}
 	if index, ok := tree.tree.Chosen(); ok && index >= 0 && index < len(rows) {
-		w.chooseDirectoryTreeRow(side, index)
+		w.chooseDirectoryTreeRowForTab(tab, index)
 	}
 	if focused := ui.Canvas().Focused(); !focused.IsZero() {
 		for index := range rows {
@@ -885,60 +879,59 @@ func (w *sftpWindow) directoryTreeChanges(side int, rows []sftpTreeVisibleRow) {
 	}
 }
 
-// toggleDirectoryTreeRow opens or closes the branch at a visible row, reading
-// its children again when it opens: SFTP has no change notifications.
-func (w *sftpWindow) toggleDirectoryTreeRow(side, index int) {
-	tree := &w.directoryTree[side]
+func (w *sftpWindow) toggleDirectoryTreeRowForTab(tab *sftpPaneTab, index int) {
+	tree := &tab.directoryTree
 	if index < 0 || index >= len(tree.visible) {
 		return
 	}
 	node := tree.visible[index].node
 	tree.selectedPath = node.path
 	tree.revealSelected = true
-	w.activeLocal, w.view.local = side == 0, side == 0
+	if side, ok := w.sideOfTab(tab); ok {
+		w.setActiveSide(side)
+	}
 	node.expanded = !node.expanded
 	if node.expanded {
-		cancelDirectoryTreeRead(tree, side == 0, node)
+		cancelDirectoryTreeRead(tree, tab.isLocal(), node)
 		node.loaded = false
-		w.loadDirectoryTreeNode(side, node)
+		w.loadDirectoryTreeNodeForTab(tab, node)
 	}
 	w.invalidate()
 }
 
-// chooseDirectoryTreeRow navigates to the folder at a visible row.
-func (w *sftpWindow) chooseDirectoryTreeRow(side, index int) {
-	tree := &w.directoryTree[side]
+func (w *sftpWindow) chooseDirectoryTreeRowForTab(tab *sftpPaneTab, index int) {
+	tree := &tab.directoryTree
 	if index < 0 || index >= len(tree.visible) {
 		return
 	}
 	node := tree.visible[index].node
 	tree.selectedPath = node.path
 	tree.revealSelected = true
-	w.activeLocal, w.view.local = side == 0, side == 0
-	if !sameDirectoryTreePath(side == 0, w.folder(side == 0).path, node.path) {
-		w.navigate(side == 0, node.path)
+	if side, ok := w.sideOfTab(tab); ok {
+		w.setActiveSide(side)
+	}
+	if !sameDirectoryTreePath(tab.isLocal(), tab.folder().path, node.path) {
+		w.navigateTab(tab, node.path)
 	}
 	w.invalidate()
 }
 
-// refreshDirectoryTreeNode invalidates a cached tree node after a move touches
-// it, reloading its children immediately when it is expanded on screen.
-func (w *sftpWindow) refreshDirectoryTreeNode(local bool, dir string) {
-	if dir == "" {
+func (w *sftpWindow) refreshDirectoryTreeNodeForView(view *sftpView, dir string) {
+	if dir == "" || view == nil || view.paneTab == nil {
 		return
 	}
-	side := sideIndex(local)
-	tree := &w.directoryTree[side]
+	tab := view.paneTab
+	tree := &tab.directoryTree
 	if !tree.enabled || len(tree.nodes) == 0 {
 		return
 	}
-	node := directoryTreeResolveNode(tree, local, dir)
+	node := directoryTreeResolveNode(tree, tab.isLocal(), dir)
 	if node == nil {
 		return
 	}
 	node.loaded = false
 	node.err = ""
 	if node.expanded {
-		w.loadDirectoryTreeNode(side, node)
+		w.loadDirectoryTreeNodeForTab(tab, node)
 	}
 }

@@ -1,0 +1,119 @@
+# lang: zh-CN
+# macOS/Linux：独立 home，不启动真实自定义 Shell（程序路径只用于界面与配置）。
+# go build -tags vivahead,dev -o /tmp/motty-head ./cmd/motty
+# python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/local_custom_shell_e2e.txt
+click id:shell/window-settings
+wait 300
+click id:settings-search/settings-search
+type 默认本地
+wait 200
+click id:settings-search/settings-result/#0
+wait 300
+click id:settings/settings-local-shell
+wait 200
+click "添加自定义 Shell…"
+wait 300
+expect text "自定义 Shell"
+# 空名称直接保存：对话框留在原处，错误显示在名称下。
+click id:settings/local-startup-submit
+wait 200
+expect text "名称为 1–80 个字符，不能包含控制字符，且不能与其他 Shell 重名。" within 1000
+layout
+click id:settings/local-startup-name-field
+type MSYS2 Zsh
+click id:settings/local-startup-program-field
+type /opt/motty-e2e/msys2_shell.cmd
+click "combobox:图标"
+wait 200
+click "macOS"
+wait 200
+click id:settings/local-startup-args-field
+type -defterm -here
+# 非法环境变量：错误显示在环境变量框下，滚动区域仍能到达保存按钮。
+click id:settings/local-startup-env-field
+type NOT VALID
+click id:settings/local-startup-field
+type echo CUSTOM_READY_$((6*7))-$MSYSTEM
+click id:settings/local-startup-submit
+wait 200
+expect text "每行填写一个 名称=值，变量名须有效且不能重复，最多 4000 个字符。" within 1000
+layout
+shot /tmp/motty-custom-shell-invalid.png
+resize 900 600
+wait 300
+layout
+shot /tmp/motty-custom-shell-invalid-small.png
+resize 1400 900
+wait 300
+# 改回合法环境变量再保存。
+click id:settings/local-startup-env-field
+key cmd+a
+type MSYSTEM=UCRT64
+key enter
+type LANG=en_US.UTF-8
+click id:settings/local-startup-submit
+wait 300
+expect absent id:settings/local-startup-submit
+# 自定义 Shell 出现在默认 Shell 菜单里；选为默认后再打开菜单，它的齿轮是唯一一个。
+click id:settings/settings-local-shell
+wait 200
+expect text "MSYS2 Zsh"
+click "MSYS2 Zsh"
+wait 300
+expect text "MSYS2 Zsh"
+click id:settings/settings-local-shell
+wait 200
+shot /tmp/motty-custom-shell-menu.png
+layout
+click "Shell 启动"
+wait 300
+expect editor contains "MSYS2 Zsh"
+expect text "macOS"
+click id:settings/local-startup-args-field
+expect editor "-defterm -here"
+click id:settings/local-startup-env-field
+expect editor contains "MSYSTEM=UCRT64"
+expect editor contains "LANG=en_US.UTF-8"
+click id:settings/local-startup-field
+expect editor "echo CUSTOM_READY_$((6*7))-$MSYSTEM"
+# 删除先确认：取消不删除，确认后从菜单与设置里消失。
+click id:settings/local-startup-delete
+wait 200
+expect text "删除自定义 Shell？"
+layout
+shot /tmp/motty-custom-shell-delete.png
+click id:settings/local-startup-delete-cancel
+wait 200
+expect editor contains "MSYS2 Zsh"
+click id:settings/local-startup-delete
+wait 200
+click id:settings/local-startup-delete-confirm
+wait 300
+expect no-text "删除自定义 Shell？"
+click id:settings/settings-local-shell
+wait 200
+expect no-text "MSYS2 Zsh"
+layout
+key esc
+# “本地终端”的菜单也列出同一份自定义 Shell。
+click id:settings/settings-local-shell
+wait 200
+click "添加自定义 Shell…"
+wait 300
+click id:settings/local-startup-name-field
+type Picker Shell
+click id:settings/local-startup-program-field
+type /opt/motty-e2e/picker-shell
+click id:settings/local-startup-submit
+wait 300
+resize 900 600
+wait 300
+layout
+click id:shell/hosts
+wait 300
+rightclick id:shell/hosts-local-terminal
+wait 200
+expect text "Picker Shell"
+shot /tmp/motty-custom-shell-picker.png
+layout
+key esc

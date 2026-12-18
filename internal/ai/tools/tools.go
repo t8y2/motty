@@ -25,8 +25,8 @@ const (
 	Write
 	// NoteWrite changes the local note library, not a remote file.
 	NoteWrite
-	// HostWrite changes the saved host catalog (hosts and groups), not a remote
-	// file. Only the window-free server offers it, and only under full access.
+	// HostWrite changes saved application configuration such as the host catalog
+	// or a port forward, not a remote file.
 	HostWrite
 	// Input works a remote desktop with the pointer and the keyboard.
 	Input
@@ -105,14 +105,18 @@ func DecodeRequestAgentMode(raw []byte) (RequestAgentModeArgs, error) {
 const terminalCommandHint = "The shell command line, typed into the user's interactive shell: cd and variables carry over to later calls, and exit, exec or set -e end the user's session, so run a script that needs them in bash -c '...'."
 
 const (
-	NameListSessions   = "list_sessions"
-	NameListHosts      = "list_hosts"
-	NameTerminalRead   = "terminal_read"
-	NameTerminalExec   = "terminal_exec"
-	NameToolOutputRead = "tool_output_read"
+	NameListSessions      = "list_sessions"
+	NameListHosts         = "list_hosts"
+	NameTerminalRead      = "terminal_read"
+	NameTerminalExec      = "terminal_exec"
+	NameTerminalSudoExec  = "terminal_sudo_exec"
+	NameTerminalShellOpen = "terminal_shell_open"
+	NameTerminalShellSend = "terminal_shell_send"
+	NameToolOutputRead    = "tool_output_read"
 	// NameTerminalSend writes input to the terminal without waiting for a
 	// prompt. A device console or an interactive program may have no prompt to
-	// wait for, and terminal_exec refuses to type into one.
+	// wait for, and terminal_exec refuses to type into one. Shell sessions
+	// refuse it so raw keys cannot interleave with a stopping command.
 	NameTerminalSend = "terminal_send"
 	// The terminal job tools run a command without waiting for it: start returns
 	// a job id, poll reads what it printed since an offset, stop interrupts it.
@@ -175,7 +179,7 @@ var terminalSpecs = []Spec{
 		Description: "Read recent text from a terminal session without changing anything. Use scope \"screen\" for the visible screen or \"scrollback\" for earlier output.",
 		Schema: json.RawMessage(`{"type":"object","properties":{` +
 			`"session":{"type":"string","maxLength":256,"description":"Session id from list_sessions. Defaults to the active session."},` +
-			`"lines":{"type":"integer","minimum":1,"maximum":500,"default":60,"description":"Number of lines to return, counted from the end."},` +
+			`"lines":{"type":"integer","minimum":1,"maximum":500,"description":"Number of lines to return, counted from the end. Defaults to the full visible screen for scope \"screen\" and 60 for \"scrollback\"."},` +
 			`"scope":{"type":"string","enum":["screen","scrollback"],"default":"screen","description":"Visible screen or scrollback history."}` +
 			`},"additionalProperties":false}`),
 		Kind: Read,
@@ -192,7 +196,7 @@ var terminalSpecs = []Spec{
 	},
 	{
 		Name:        NameTerminalSend,
-		Description: "Send raw input to the user's visible terminal and return at once, without waiting for a prompt. Use it on a serial or Telnet device console for a bare Enter, Ctrl-C or another key an interactive prompt expects; terminal_exec runs a command line and waits for the device's prompt. The user sees the input and may refuse it.",
+		Description: "Send raw input to the user's visible terminal and return at once, without waiting for a prompt. Only for a serial or Telnet device console, for a bare Enter, Ctrl-C or another key an interactive prompt expects. Shell sessions refuse it: use terminal_exec to run a command, or terminal_start and terminal_stop for a background command. The user sees the input and may refuse it.",
 		Schema: json.RawMessage(`{"type":"object","properties":{` +
 			`"session":{"type":"string","maxLength":256,"description":"Session id from list_sessions. Defaults to the active session."},` +
 			`"data":{"type":"string","maxLength":8192,"description":"Bytes to write exactly as given. A control character is a JSON escape, so Ctrl-C is \"\\u0003\"; a bare Enter is enter true with no data."},` +
@@ -315,7 +319,7 @@ func Targeted() []Spec {
 		case NameTerminalExec:
 			spec.Description = "Run one command in the addressed terminal session and return its output and, in a shell, its exit status. On a Telnet or serial device console it is sent exactly as typed and finishes when the prompt returns; there is no exit status. If the session id is omitted, use the locked primary. Explicitly supply the id for an @referenced session; a cross-connection command follows the same approval scope and names the connection it runs on. The command remains visible in that session's tab and must finish within the timeout."
 		case NameTerminalSend:
-			spec.Description = "Send raw input to the addressed terminal session and return at once, without waiting for a prompt. Use it on a serial or Telnet device console for a bare Enter, Ctrl-C or another key an interactive prompt expects; terminal_exec runs a command line and waits for the device's prompt. If the session id is omitted, use the locked primary. Explicitly supply the id for an @referenced session. The input remains visible in that session's tab."
+			spec.Description = "Send raw input to the addressed terminal session and return at once, without waiting for a prompt. Only for a serial or Telnet device console, for a bare Enter, Ctrl-C or another key an interactive prompt expects. Shell sessions refuse it: use terminal_exec to run a command, or terminal_start and terminal_stop for a background command. If the session id is omitted, use the locked primary. Explicitly supply the id for an @referenced session. The input remains visible in that session's tab."
 		}
 		out = append(out, spec)
 	}
@@ -329,6 +333,8 @@ func SelectedUpload() Spec { return selectedUploadSpec }
 // only after the separately confirmed full access, and local transfers only
 // when explicit transfer roots were granted.
 type HeadlessOptions struct {
+	// Opt-in, full-access tools for a dedicated stdio client.
+	Sudo, Shell bool
 	// Commands offers terminal_exec, terminal_start, terminal_poll,
 	// terminal_stop and terminal_exec_many.
 	Commands bool
@@ -343,6 +349,9 @@ type HeadlessOptions struct {
 	NoteWrites bool
 	// Hosts offers host_query and host_edit. It requires full access.
 	Hosts bool
+	// Forwards offers forward_list, forward_update, forward_create and
+	// forward_remove. It requires full access.
+	Forwards bool
 }
 
 // Headless returns the catalog of a server that has no terminal windows to act
@@ -401,8 +410,14 @@ func Headless(options HeadlessOptions) []Spec {
 		out = append(out, spec)
 	}
 	out = append(out, hostStatusSpecs...)
+	if options.Commands && options.WriteFiles {
+		out = AppendHostTerminals(out, options.Sudo, options.Shell)
+	}
 	if options.Hosts {
 		out = append(out, hostSpecs...)
+	}
+	if options.Forwards {
+		out = append(out, forwardSpecs...)
 	}
 	if options.Notes {
 		out = append(out, ExternalNotes(options.NoteWrites)...)
@@ -426,6 +441,14 @@ func isRZSZ(name string) bool {
 
 // Lookup finds a tool by name.
 func Lookup(name string) (Spec, bool) {
+	if name == NameTerminalSudoExec {
+		return sudoSpec, true
+	}
+	for _, spec := range shellSpecs {
+		if spec.Name == name {
+			return spec, true
+		}
+	}
 	for _, spec := range noteSpecs {
 		if spec.Name == name {
 			return spec, true
@@ -450,6 +473,11 @@ func Lookup(name string) (Spec, bool) {
 		}
 	}
 	for _, spec := range hostSpecs {
+		if spec.Name == name {
+			return spec, true
+		}
+	}
+	for _, spec := range forwardSpecs {
 		if spec.Name == name {
 			return spec, true
 		}
@@ -629,22 +657,24 @@ func DecodeTerminalRead(raw []byte) (TerminalReadArgs, error) {
 	if err := decode(raw, &w); err != nil {
 		return TerminalReadArgs{}, err
 	}
-	a := TerminalReadArgs{Lines: DefaultReadLines, Scope: ScopeScreen}
+	a := TerminalReadArgs{Scope: ScopeScreen}
 	var err error
 	if a.Session, err = session(w.Session); err != nil {
 		return a, err
-	}
-	if w.Lines != nil {
-		if *w.Lines < 1 || *w.Lines > MaxReadLines {
-			return a, fmt.Errorf("lines must be between 1 and %d", MaxReadLines)
-		}
-		a.Lines = *w.Lines
 	}
 	if w.Scope != nil {
 		if *w.Scope != ScopeScreen && *w.Scope != ScopeScrollback {
 			return a, fmt.Errorf("scope must be %q or %q", ScopeScreen, ScopeScrollback)
 		}
 		a.Scope = *w.Scope
+	}
+	if w.Lines != nil {
+		if *w.Lines < 1 || *w.Lines > MaxReadLines {
+			return a, fmt.Errorf("lines must be between 1 and %d", MaxReadLines)
+		}
+		a.Lines = *w.Lines
+	} else if a.Scope == ScopeScrollback {
+		a.Lines = DefaultReadLines
 	}
 	return a, nil
 }
@@ -681,20 +711,26 @@ func DecodeTerminalSend(raw []byte) (TerminalSendArgs, error) {
 	if a.Session, err = session(w.Session); err != nil {
 		return a, err
 	}
-	if w.Data != nil {
-		if len(*w.Data) > MaxCommandBytes {
-			return a, fmt.Errorf("data is longer than %d bytes", MaxCommandBytes)
-		}
-		if err := text("data", *w.Data, true); err != nil {
-			return a, err
-		}
-		a.Data = *w.Data
+	a.Data, a.Enter, err = terminalInput(w.Data, w.Enter)
+	return a, err
+}
+
+func terminalInput(data *string, enter *bool) (string, bool, error) {
+	var input string
+	if data != nil {
+		input = *data
 	}
-	a.Enter = w.Enter != nil && *w.Enter
-	if a.Data == "" && !a.Enter {
-		return a, errors.New("nothing to send: set data, enter, or both")
+	if len(input) > MaxCommandBytes {
+		return "", false, fmt.Errorf("data is longer than %d bytes", MaxCommandBytes)
 	}
-	return a, nil
+	if err := text("data", input, true); err != nil {
+		return "", false, err
+	}
+	submit := enter != nil && *enter
+	if input == "" && !submit {
+		return "", false, errors.New("nothing to send: set data, enter, or both")
+	}
+	return input, submit, nil
 }
 
 // SendBytes is what a terminal_send call writes: Data exactly as given, then a

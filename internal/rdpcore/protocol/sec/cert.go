@@ -55,6 +55,9 @@ func DecodeServerSecurityBlob(data []byte) (*ServerSecurityBlob, error) {
 
 	serverRandomLen := uint64(binary.LittleEndian.Uint32(data[0:4]))
 	serverCertLen := uint64(binary.LittleEndian.Uint32(data[4:8]))
+	if serverRandomLen != 32 {
+		return nil, fmt.Errorf("server security blob has invalid server random length %d (expected 32)", serverRandomLen)
+	}
 
 	if uint64(len(data)) < 8+serverRandomLen+serverCertLen {
 		return nil, fmt.Errorf("server security blob truncated: need %d, have %d",
@@ -155,18 +158,19 @@ func decodeX509CertChain(data []byte) (*ServerCertificate, error) {
 		if off+4 > len(data) {
 			return nil, fmt.Errorf("X.509 cert chain truncated at blob %d header", i)
 		}
-		cbCert := int(binary.LittleEndian.Uint32(data[off : off+4]))
+		cbCert := uint64(binary.LittleEndian.Uint32(data[off : off+4]))
 		off += 4
 
-		if off+cbCert > len(data) {
+		if cbCert > uint64(len(data)-off) {
 			return nil, fmt.Errorf("X.509 cert chain truncated at blob %d data (need %d, have %d)",
 				i, cbCert, len(data)-off)
 		}
 
+		certLen := int(cbCert)
 		if i == numCerts-1 {
-			lastCertDER = data[off : off+cbCert]
+			lastCertDER = data[off : off+certLen]
 		}
-		off += cbCert
+		off += certLen
 	}
 
 	// Parse the terminal server certificate. Try standard parsing first;
@@ -175,6 +179,12 @@ func decodeX509CertChain(data []byte) (*ServerCertificate, error) {
 	rsaPub, err := parseX509RSAPublicKey(lastCertDER)
 	if err != nil {
 		return nil, err
+	}
+	if rsaPub.N == nil || rsaPub.N.Sign() <= 0 || rsaPub.N.BitLen() < 512 || rsaPub.N.BitLen() > 16384 {
+		return nil, fmt.Errorf("X.509 cert has invalid RSA modulus size")
+	}
+	if rsaPub.E < 3 || rsaPub.E%2 == 0 {
+		return nil, fmt.Errorf("X.509 cert has invalid RSA exponent %d", rsaPub.E)
 	}
 
 	// Convert from crypto/rsa (big-endian big.Int) to RDP wire format
@@ -217,13 +227,36 @@ func decodeRSAPublicKeyBlob(data []byte) (*RSAPublicKey, error) {
 	// datalen at data[12:16] — not needed
 	pubExp := binary.LittleEndian.Uint32(data[16:20])
 
-	if uint32(len(data)) < 20+keyLen {
+	// Compare in 64 bits: 20+keyLen wraps in uint32 for keyLen >= 0xFFFFFFEC.
+	if uint64(len(data)) < 20+uint64(keyLen) {
 		return nil, fmt.Errorf("RSA public key blob truncated: need %d modulus bytes, have %d",
 			keyLen, len(data)-20)
 	}
 
+	// MS-RDPBCGR keys are 512..4096 bits; keyLen carries 8 bytes of padding.
+	if bitLen < 512 || bitLen > 16384 || bitLen%8 != 0 || keyLen < bitLen/8 || keyLen > bitLen/8+8 {
+		return nil, fmt.Errorf("RSA public key has invalid size: keyLen %d, bitLen %d", keyLen, bitLen)
+	}
+	if pubExp < 3 || pubExp%2 == 0 {
+		return nil, fmt.Errorf("RSA public key has invalid exponent %d", pubExp)
+	}
 	modulus := make([]byte, keyLen)
 	copy(modulus, data[20:20+keyLen])
+
+	modLen := len(modulus)
+	if modLen > 8 {
+		modLen -= 8
+	}
+	nonZero := false
+	for _, b := range modulus[:modLen] {
+		if b != 0 {
+			nonZero = true
+			break
+		}
+	}
+	if !nonZero {
+		return nil, fmt.Errorf("RSA public key has zero modulus")
+	}
 
 	return &RSAPublicKey{
 		BitLen:  bitLen,

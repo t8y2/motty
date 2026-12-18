@@ -19,8 +19,8 @@ import (
 )
 
 // Autofill rules. The autofill package decides when a rule may answer; this file
-// keeps the user's rules, answers from the vault, asks before a rule first sends
-// something in a session, and lists the rules in Settings. A rule's fixed text
+// keeps the user's rules, answers from the vault, asks by default before a rule
+// first sends in a session, and lists the rules in Settings. A rule's fixed text
 // lives in the vault, never in the settings file.
 
 const (
@@ -42,6 +42,7 @@ var (
 	hitAutofillOTP          = tree.ID(autofillHits, "autofill-send-otp")
 	hitAutofillText         = tree.ID(autofillHits, "autofill-send-text")
 	hitAutofillEnter        = tree.ID(autofillHits, "autofill-enter")
+	hitAutofillSkipConfirm  = tree.ID(autofillHits, "autofill-skip-confirm")
 	hitAutofillSubmit       = tree.ID(autofillHits, "autofill-submit")
 	hitAutofillCancel       = tree.ID(autofillHits, "autofill-cancel")
 	hitAutofillClose        = tree.ID(autofillHits, "autofill-close")
@@ -70,6 +71,7 @@ type autofillUI struct {
 	name, pattern, fixed, scope text.Editor
 	send                        autofill.Send
 	enter                       bool
+	skipConfirm                 bool
 	dialogError                 string
 	dialogErrorSelection        ui.TextSelectionState // what the user selected of dialogError, to copy it
 	// The dialog's fields are page fields: a row and a text for each, the text bound to the
@@ -122,7 +124,7 @@ func (state *State) scanAutofill(session *Session) {
 	screen := t.screen
 	cursor := screen.Cursor()
 	_, rows := screen.Size()
-	if screen.Modes().AltScreen || screen.ViewOffset() != 0 || t.shell == nil || t.ended || cursor.Y < 0 || cursor.Y >= rows {
+	if screen.Modes().AltScreen || t.scrolledBack() || t.shell == nil || t.ended || cursor.Y < 0 || cursor.Y >= rows {
 		t.autofill.Skip()
 		return
 	}
@@ -138,7 +140,7 @@ func (state *State) scanAutofill(session *Session) {
 		state.scanPasswordAssist(session, line)
 		return
 	}
-	if t.autofill.Allowed(rule.ID) {
+	if rule.SkipConfirm || t.autofill.Allowed(rule.ApprovalKey()) {
 		t.autofill.Fired(rule.ID, line)
 		state.sendAutofill(session, rule)
 		return
@@ -226,7 +228,7 @@ func (state *State) clickAutofillConfirm(id gfx.ID) {
 			// The prompt may be gone by now: only the same line is answered.
 			cursor := session.term.screen.Cursor()
 			if cursor.Y >= 0 && session.term.screen.RowText(cursor.Y) == ask.line && !session.term.screen.Modes().AltScreen {
-				session.term.autofill.Allow(ask.rule.ID)
+				session.term.autofill.Allow(ask.rule.ApprovalKey())
 				state.sendAutofill(session, ask.rule)
 			}
 		}
@@ -294,7 +296,10 @@ func (state *State) vaultSecret(name string) (string, vaultResult) {
 	if vaultFile == nil || vaultFile.Len() == 0 {
 		return "", vaultMissing
 	}
-	value, found, err := vaultFile.Get(name)
+	if vaultFile.NeedsConversion() || !vaultFile.KeyLoaded() {
+		return "", vaultLocked
+	}
+	value, found, err := vaultFile.GetIfKeyLoaded(name)
 	switch {
 	case errors.Is(err, vault.ErrNeedsConversion):
 		return "", vaultLocked
@@ -332,13 +337,13 @@ func (state *State) openAutofillDialog(rule *autofill.Rule) {
 	form := &state.autofillRules
 	form.editing = rule
 	form.name, form.pattern, form.fixed, form.scope = text.Editor{}, text.Editor{}, text.Editor{}, text.Editor{}
-	form.send, form.enter = autofill.SendPassword, true
+	form.send, form.enter, form.skipConfirm = autofill.SendPassword, true, false
 	form.dialogError, form.fixedShown = "", false
 	if rule != nil {
 		form.name.Insert(rule.Name)
 		form.pattern.Insert(rule.Pattern)
 		form.scope.Insert(strings.Join(rule.Scope, ", "))
-		form.send, form.enter = rule.Send, rule.Enter
+		form.send, form.enter, form.skipConfirm = rule.Send, rule.Enter, rule.SkipConfirm
 	}
 	state.modal = modalAutofillRule
 }
@@ -377,6 +382,8 @@ func (state *State) clickAutofillDialog(id gfx.ID) {
 		form.send = autofill.SendText
 	case hitAutofillEnter:
 		form.enter = !form.enter
+	case hitAutofillSkipConfirm:
+		form.skipConfirm = !form.skipConfirm
 	}
 }
 
@@ -417,7 +424,10 @@ func (state *State) submitAutofillRule() {
 	if utf8.RuneCountInString(fixed) > maxAutofillText {
 		fixed = string([]rune(fixed)[:maxAutofillText])
 	}
-	rule := &autofill.Rule{Name: name, Pattern: pattern, Send: form.send, Enter: form.enter, Scope: scope}
+	rule := &autofill.Rule{
+		Name: name, Pattern: pattern, Send: form.send, Scope: scope,
+		Enter: form.enter, SkipConfirm: form.skipConfirm,
+	}
 	if edited := form.editing; edited != nil {
 		rule.ID, rule.Enabled = edited.ID, edited.Enabled
 	} else {
@@ -550,7 +560,7 @@ func (state *State) declareAutofillDialog() {
 		title = m.DialogEditTitle
 	}
 	row := dialogRowHeight(ui.PageTheme())
-	body := 3*row + 58 + 28 // name, pattern and scope; the sending choice; the box
+	body := 3*row + 58 + 2*dialogCheckRowHeight // name, pattern and scope; the sending choice; two boxes
 	if form.send == autofill.SendText {
 		body += row
 	}
@@ -573,7 +583,7 @@ func (state *State) declareAutofillDialog() {
 }
 
 // declareAutofillBody lays out the rule editor: the name and pattern fields, the
-// sending choice, the fixed text when it sends one, the scope and the Enter box.
+// sending choice, the fixed text when it sends one, the scope and the checkboxes.
 func (state *State) declareAutofillBody() {
 	m, pal := state.messages.Autofill, state.pal
 	form := &state.autofillRules
@@ -602,7 +612,8 @@ func (state *State) declareAutofillBody() {
 			state.declareAutofillField(2, hitAutofillFixed, m.FixedText, placeholder, true)
 		}
 		state.declareAutofillField(3, hitAutofillScope, m.Scope, m.ScopePlaceholder, false)
-		state.declareDialogCheck(hitAutofillEnter, m.Enter, form.enter, 4, 0)
+		state.declareDialogCheck(hitAutofillEnter, m.Enter, form.enter, dialogCheckGapAbove, dialogCheckGapBelow)
+		state.declareDialogCheck(hitAutofillSkipConfirm, m.SkipConfirm, form.skipConfirm, dialogCheckGapAbove, dialogCheckGapBelow)
 		if form.dialogError != "" {
 			ui.TextSelectionArea(&form.dialogErrorSelection).Children(func() {
 				ui.Text(form.dialogError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.danger).LineHeight(18).MarginSides(15, 0, 0, 0)
@@ -702,6 +713,8 @@ func (state *State) paintAutofillSettings(page *settingsPage) {
 		page.actionRow(m.Row, m.RowDescription, full,
 			components.ButtonAction{ID: hitSettingsAutofillSudo, Label: m.PresetSudo, Variant: components.ButtonDefault},
 			components.ButtonAction{ID: hitSettingsAutofillAdd, Label: m.Add, Variant: components.ButtonDefault})
+		// Saved passwords offered at a prompt are filling in too, by choice.
+		page.demoToggleRow(settingsDemoPasswordHint, state.messages.Tools.PasswordHintRow, state.messages.Tools.PasswordHintDescription, !state.passwordHintOff, hitSettingsPasswordHintToggle)
 	})
 }
 
@@ -718,15 +731,19 @@ type savedAutofill struct {
 	Scope   []string `json:"scope,omitempty"`
 }
 
-func (state *State) savedAutofillRules() []savedAutofill {
-	var saved []savedAutofill
+func (state *State) saveAutofillRules(saved *savedState) {
 	for _, rule := range state.autofillRules.rules {
-		saved = append(saved, savedAutofill{
+		saved.Autofill = append(saved.Autofill, savedAutofill{
 			ID: rule.ID, Name: rule.Name, Pattern: rule.Pattern, Send: rule.Send.String(),
 			Enter: rule.Enter, Enabled: rule.Enabled, Scope: rule.Scope,
 		})
+		if rule.SkipConfirm {
+			if saved.AutofillApprovals == nil {
+				saved.AutofillApprovals = make(map[string]string)
+			}
+			saved.AutofillApprovals[rule.ID] = rule.ApprovalKey()
+		}
 	}
-	return saved
 }
 
 // restoreAutofill loads the rules of a saved state. A rule that is damaged, or
@@ -745,6 +762,7 @@ func (state *State) restoreAutofill(saved savedState) {
 			len(state.autofillRules.rules) >= autofill.MaxRules || rule.Compile() != nil {
 			continue
 		}
+		rule.SkipConfirm = saved.AutofillApprovals[rule.ID] == rule.ApprovalKey()
 		seen[rule.ID] = true
 		state.autofillRules.rules = append(state.autofillRules.rules, rule)
 	}

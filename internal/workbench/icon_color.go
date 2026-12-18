@@ -1,11 +1,13 @@
 package workbench
 
 import (
+	"encoding/json"
 	"slices"
 	"sync"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/configstore"
 )
 
 // iconColor is a device preference, independent of the interface's light/dark
@@ -148,7 +150,34 @@ func (color iconColor) recolor(pixels []byte, bgra bool) {
 }
 
 // WindowIcon is the chosen artwork for a new or running window.
-func (state *State) WindowIcon() app.WindowIcon { return state.iconColor.artwork().window }
+func (state *State) WindowIcon() app.WindowIcon {
+	if state == nil {
+		return AppIcon()
+	}
+	return state.iconColor.artwork().window
+}
+
+// StartupIcon returns the logo the saved settings choose for the Dock and
+// taskbar, read before any window exists. A store that cannot be read keeps the
+// default mark.
+func StartupIcon(path string) app.WindowIcon {
+	store, err := configstore.OpenShared(path, configFormat)
+	if err != nil {
+		return AppIcon()
+	}
+	defer store.Close()
+	_, local, err := store.Load()
+	if err != nil {
+		return AppIcon()
+	}
+	var saved struct {
+		IconColor string `json:"icon_color"`
+	}
+	if err := json.Unmarshal(local[localKey], &saved); err != nil {
+		return AppIcon()
+	}
+	return iconColorFromString(saved.IconColor).artwork().window
+}
 
 func (state *State) setIconColor(color iconColor) bool {
 	color = color.normalized()

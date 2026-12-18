@@ -2,6 +2,7 @@ package i18n
 
 type DashboardMessages struct {
 	Display, DisplayHint, DisplayViews, RestoreDisplay, NoDisplay, Fan, GPUUnavailable  string
+	GPUAll, GPUSingle                                                                   string
 	MountCount                                                                          string
 	SelectMatches, SortBy                                                               string
 	UnavailableHosts                                                                    string
@@ -23,6 +24,7 @@ type DashboardMessages struct {
 var chineseDashboard = DashboardMessages{
 	MountCount: "%d 个挂载点",
 	Display:    "显示信息", DisplayHint: "隐藏后停止对应采集", DisplayViews: "简洁与详细视图共用", RestoreDisplay: "恢复默认", NoDisplay: "尚未选择显示信息", Fan: "风扇", GPUUnavailable: "主机尚未报告 GPU",
+	GPUAll: "纵向排列多卡数据", GPUSingle: "单卡视图",
 	SelectMatches: "全选匹配主机", SortBy: "排序方式",
 	UnavailableHosts: "不可用主机",
 	NamePlaceholder:  "例如：生产环境、个人实验室", NotePlaceholder: "例如：Web、API 与数据库主机",
@@ -40,6 +42,7 @@ var chineseDashboard = DashboardMessages{
 var englishDashboard = DashboardMessages{
 	MountCount: "%d mounts",
 	Display:    "Display information", DisplayHint: "Only selected metrics are collected", DisplayViews: "Shared by both views", RestoreDisplay: "Restore defaults", NoDisplay: "No information selected", Fan: "Fan", GPUUnavailable: "No GPU reported by this host",
+	GPUAll: "Show every GPU in a vertical column", GPUSingle: "Single GPU view",
 	SelectMatches: "Select all matches", SortBy: "Sort hosts by",
 	UnavailableHosts: "Unavailable hosts",
 	NamePlaceholder:  "e.g. Production or Home lab", NotePlaceholder: "e.g. Web, API and database hosts",

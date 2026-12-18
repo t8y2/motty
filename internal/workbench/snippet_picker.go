@@ -123,8 +123,9 @@ func (state *State) rebuildSnippetPicker() {
 		entry := &state.snippets.list[index]
 		palette.addDetailed(entry.Name, snippetDetail(entry), hitSnippetSendList.At(index))
 		last := &palette.entries[len(palette.entries)-1]
+		last.pinyin = entry.Name
 		last.setCommand(entry.Command)
-		last.recencyHint = entry.Name + "\n" + entry.Command
+		last.recencyHint = entry.Name + "\n" + commandChipPreview(entry.Command)
 		last.searchOnly = folded
 		last.depth = depth
 	}

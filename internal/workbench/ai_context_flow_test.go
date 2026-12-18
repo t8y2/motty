@@ -15,7 +15,7 @@ func TestAIContextFlow(t *testing.T) {
 	model := &scriptedModel{turn: func(index int, r llm.Request) []llm.Event {
 		return []llm.Event{{Kind: llm.EventText, Text: "answer"}, {Kind: llm.EventDone, Usage: llm.Usage{InputTokens: 100, OutputTokens: 10}}}
 	}}
-	s, _ := assistantSession(t, model)
+	s, _ := assistantTestSession(t, model)
 	a := &s.ai
 	a.settings.keepHistory = true
 	price := json.Number("1")
@@ -114,7 +114,7 @@ func TestAIContextFlow(t *testing.T) {
 }
 
 func TestAIContextDraftRecovery(t *testing.T) {
-	s, _ := assistantSession(t, &scriptedModel{})
+	s, _ := assistantTestSession(t, &scriptedModel{})
 	var v modelcatalog.Overrides
 	v.Limit.Output = 512
 	v.Limit.Context = 8192
@@ -133,7 +133,7 @@ func TestAIContextMeasuredUsage(t *testing.T) {
 	model := &scriptedModel{turn: func(index int, r llm.Request) []llm.Event {
 		return []llm.Event{{Kind: llm.EventText, Text: "reply"}, {Kind: llm.EventDone, Usage: llm.Usage{InputTokens: 40000, CacheReadTokens: 20000, OutputTokens: 50}}}
 	}}
-	s, _ := assistantSession(t, model)
+	s, _ := assistantTestSession(t, model)
 	s.ai.settings.keepHistory = true
 	v := modelcatalog.Overrides{}
 	v.Limit.Context = 128000
@@ -171,7 +171,7 @@ func TestAICompactionUsesContextMeterCounts(t *testing.T) {
 		}
 		return []llm.Event{{Kind: llm.EventText, Text: "reply"}, {Kind: llm.EventDone, Usage: llm.Usage{InputTokens: 20000, OutputTokens: 50}}}
 	}}
-	s, _ := assistantSession(t, model)
+	s, _ := assistantTestSession(t, model)
 	var limits modelcatalog.Overrides
 	limits.Limit.Context = 128000
 	limits.Limit.Output = 1024

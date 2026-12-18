@@ -71,6 +71,9 @@ func (f *dialogField) declare(state *State, editor *text.Editor, spec dialogFiel
 		ui.Column().FillWidth().Height(spec.Height).Shrink(0).PadSides(0, 0, dialogRowGap, 0).Gap(metrics.GapItem / 2).Children(func() {
 			ui.Text(spec.Label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).LineHeight(metrics.FontSizeM + 4).Ellipsis().LabelFor(spec.ID)
 			f.box = ui.TextArea(&f.input, spec.Label, spec.Placeholder, ui.WithID(spec.ID)).FillWidth().Grow(1)
+			if spec.Error != "" {
+				ui.Text(spec.Error).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).LineHeight(formProblemLine).Ellipsis()
+			}
 		})
 		return
 	}

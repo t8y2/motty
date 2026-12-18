@@ -41,6 +41,7 @@ func (state *State) refreshWorkspacePaneTabs(id layoutcore.WorkspaceID) {
 }
 
 func (state *State) declareWorkspacePaneTabs(frame gfx.Rect) {
+	state.workspacePaneTabsBox = ui.Box{}
 	workspaceID := state.deck.ActiveWorkspace()
 	if state.deck.PaneMaximized(workspaceID) || !state.workspaceTabbed(workspaceID) || state.activeSection != sectionTerminal {
 		return
@@ -61,12 +62,29 @@ func (state *State) declareWorkspacePaneTabs(frame gfx.Rect) {
 	})
 	strip.Children(func() {
 		ui.Row().Fill().PadSides(3, 10, 4, 10).Items(ui.Start).Children(func() {
-			ui.Tabs(&state.workspacePaneTabChoice, state.workspacePaneTabIndices, state.workspacePaneTabLabel).
+			state.workspacePaneTabsBox = ui.Tabs(&state.workspacePaneTabChoice, state.workspacePaneTabIndices, state.workspacePaneTabLabel).
 				Line().Width(width)
 		})
 	})
 	if choice := state.workspacePaneTabChoice; choice != active {
 		ui.After(func() { state.selectWorkspacePaneTab(choice) })
+	}
+}
+
+// findWorkspacePaneTabsHits learns, after the page has painted, the scope the
+// strip's tabs declared their hits in. The page names the Tabs itself, so its
+// tabs are found as the tab hits inside the strip it laid out.
+func (state *State) findWorkspacePaneTabsHits(canvas *gfx.Canvas) {
+	state.workspacePaneTabsHits = 0
+	if !state.workspacePaneTabsBox.Valid() {
+		return
+	}
+	strip := state.workspacePaneTabsBox.Rect()
+	for _, hit := range canvas.Hits() {
+		if hit.Role == gfx.RoleTab && !hit.ID.IsZero() && pointInRect(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2, strip) {
+			state.workspacePaneTabsHits = hit.ID.Scope()
+			return
+		}
 	}
 }
 

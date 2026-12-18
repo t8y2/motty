@@ -11,6 +11,10 @@ import (
 
 const shellIntegrationProbe = `printf '\036motty-shell:%s\037\n' "$SHELL"`
 
+// shellRZProbe asks whether rz is on the login account's path, for uploading
+// files dropped on a terminal as the shell's own user.
+const shellRZProbe = `command -v rz`
+
 // shellProbe asks the login shell which family it belongs to. It is one portable
 // command on purpose: Windows OpenSSH runs exec requests through cmd.exe, which
 // executes only the first line of a multiline command. The integration path is
@@ -46,7 +50,7 @@ func (conn *Conn) ProbeShell(ctx context.Context) (path string, kind shellkind.K
 // Callers use that to tell an unreachable integration apart from an unreachable
 // shell: the first can still be typed into the pty, the second cannot.
 func (conn *Conn) ProbeShellResult(ctx context.Context) (path string, kind shellkind.Kind, err error) {
-	if conn.config.interactiveOnly() || !standardImplementation(conn.Status().ServerVersion) {
+	if conn.commandSessionsDisabled() || !standardImplementation(conn.Status().ServerVersion) {
 		return "", shellkind.Unknown, ErrIntegrationUnavailable
 	}
 	probes := conn.probeState()
@@ -95,7 +99,7 @@ func validUnixUsername(user string) bool {
 // not a standard POSIX host, the user name is invalid, or the account database
 // does not name an absolute shell path.
 func (conn *Conn) ProbeUserShell(ctx context.Context, user string) string {
-	if !validUnixUsername(user) || conn.config.interactiveOnly() || !standardImplementation(conn.Status().ServerVersion) {
+	if !validUnixUsername(user) || conn.commandSessionsDisabled() || !standardImplementation(conn.Status().ServerVersion) {
 		return ""
 	}
 	cmd := `_motty_s=$(getent passwd ` + shellQuote(user) + ` 2>/dev/null | cut -d: -f7); ` +
@@ -117,6 +121,22 @@ func (conn *Conn) ProbeUserShell(ctx context.Context, user string) string {
 		return ""
 	}
 	return shell
+}
+
+// ProbeRZ reports whether the server has rz on the login account's path. It is
+// an optional command probe: a host confined to its interactive session, a
+// remembered refusal or a banner that is not a standard server answers false
+// without sending it.
+func (conn *Conn) ProbeRZ(ctx context.Context) bool {
+	if conn.commandSessionsDisabled() || !standardImplementation(conn.Status().ServerVersion) {
+		return false
+	}
+	probes := conn.probeState()
+	probes.begin()
+	_, err := conn.RunCommand(ctx, shellRZProbe, 256)
+	failure, answered := probeOutcome(ctx, conn.ctx, err)
+	conn.endProbeCommand(failure, answered)
+	return err == nil
 }
 
 // IntegrationArgs is how a shell of this machine starts with directory and
@@ -302,7 +322,7 @@ func PtyDirectoryIntegration(token, directory string) string {
 // is integrated by the caller's own line, not this one.
 func (conn *Conn) PtyShellIntegration(token, directory string) (string, bool) {
 	status := conn.Status()
-	if conn.config.interactiveOnly() || InteractiveOnlyBanner(status.ServerVersion) ||
+	if conn.commandSessionsDisabled() ||
 		!ptyShellImplementation(status.ServerVersion) || status.System == SystemWindows {
 		return "", false
 	}
@@ -789,6 +809,32 @@ else
     precmd() { __motty_command_finished; return 0; }
 fi
 precmd_functions+=(__motty_report)
+__motty_zsh_suggestion_color() {
+    [[ -n '__MOTTY_INPUT_TOKEN__' ]] || return 0
+    local style=${ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE-} color= field
+    local -a fields
+    fields=(${(s:,:)style})
+    for field in $fields; do
+        case $field in
+            fg=\#[[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]])
+                color=${field#fg=} ;;
+            fg=black) color=0 ;;
+            fg=red) color=1 ;;
+            fg=green) color=2 ;;
+            fg=yellow) color=3 ;;
+            fg=blue) color=4 ;;
+            fg=magenta) color=5 ;;
+            fg=cyan) color=6 ;;
+            fg=white) color=7 ;;
+            fg=[0-9]|fg=[0-9][0-9]|fg=[0-9][0-9][0-9])
+                color=${field#fg=}
+                (( 10#$color <= 255 )) || color= ;;
+            fg=default) color= ;;
+        esac
+    done
+    builtin printf '\033]777;motty-suggestion;__MOTTY_INPUT_TOKEN__;%s\007' "$color"
+}
+precmd_functions+=(__motty_zsh_suggestion_color)
 # The injection hides the activation line, so the first prompt is drawn with
 # the cursor still after the first one. PROMPT_SP would mark that partial line
 # with a full row of spaces, which wraps from there and leaves the old prompt

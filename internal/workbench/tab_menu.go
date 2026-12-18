@@ -81,8 +81,9 @@ var (
 	hitTabsCloseConfirm = tree.ID(tabMenuHits, "tabs-close-confirm")
 	hitTabsCloseQuiet   = tree.ID(tabMenuHits, "tabs-close-quiet")
 
-	hitSettingsCloseConfirmToggle       = tree.ID(tabMenuHits, "settings-close-confirm")
-	hitSettingsCloseWindowConfirmToggle = tree.ID(tabMenuHits, "settings-close-window-confirm")
+	hitSettingsCloseConfirmToggle          = tree.ID(tabMenuHits, "settings-close-confirm")
+	hitSettingsCloseWindowConfirmToggle    = tree.ID(tabMenuHits, "settings-close-window-confirm")
+	hitSettingsCopyCredentialConfirmToggle = tree.ID(tabMenuHits, "settings-copy-credential-confirm")
 )
 
 // tabMenu is the right-click menu of a tab: which tab, and where it was asked for.
@@ -232,7 +233,7 @@ func (state *State) declareTabMenu() {
 	if disconnect {
 		rows.add(components.ContextMenuItem{ID: hitTabMenuDisconnect, Label: messages.MenuDisconnect, Icon: icon(iconPlug)})
 	}
-	if _, temporary := state.temporaryWorkspaceLayouts[state.tabMenu.workspace]; temporary {
+	if state.canSaveWorkspace(state.tabMenu.workspace) {
 		rows.separate()
 		rows.add(components.ContextMenuItem{ID: hitTabMenuSaveWorkspace, Label: messages.WorkspaceSaveMenu, Icon: icon(iconArchive)})
 	}

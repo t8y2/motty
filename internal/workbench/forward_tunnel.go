@@ -92,6 +92,13 @@ func (state *State) dialForwardTunnel(tunnel *forwardTunnel) {
 		state.failForwardTunnel(tunnel, errors.New(state.messages.ForwardHostUnavailable))
 		return
 	}
+	if state.connectionNeedsVaultIdentities(tunnel.host) {
+		if tunnel.retryAttempt > 0 {
+			_ = state.tryLoadVaultIdentities()
+		} else {
+			_ = state.loadVaultIdentities()
+		}
+	}
 	config, valid := state.sshConfigFor(session, tunnel.host)
 	if !valid {
 		state.failForwardTunnel(tunnel, errors.New(state.status))

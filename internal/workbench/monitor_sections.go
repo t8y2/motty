@@ -52,11 +52,54 @@ var monitorIntervals = [...]int{1, 2, 5, 10}
 
 type monitorColors struct{ background, surface, border, text, muted, track, cpu, memory, disk, network gfx.Color }
 
-func (s *State) monitorColors() monitorColors {
-	if s.pal.dark {
-		return monitorColors{gfx.RGB(13, 17, 25), gfx.RGB(25, 31, 43), gfx.RGB(41, 50, 67), gfx.RGB(237, 242, 250), gfx.RGB(165, 179, 198), gfx.RGB(41, 49, 66), gfx.RGB(85, 196, 225), gfx.RGB(83, 187, 145), gfx.RGB(237, 180, 72), gfx.RGB(170, 131, 247)}
+var (
+	monitorDarkColors = monitorColors{
+		background: gfx.RGB(13, 17, 25),
+		surface:    gfx.RGB(25, 31, 43),
+		border:     gfx.RGB(41, 50, 67),
+		text:       gfx.RGB(237, 242, 250),
+		muted:      gfx.RGB(165, 179, 198),
+		track:      gfx.RGB(41, 49, 66),
+		cpu:        gfx.RGB(85, 196, 225),
+		memory:     gfx.RGB(83, 187, 145),
+		disk:       gfx.RGB(237, 180, 72),
+		network:    gfx.RGB(170, 131, 247),
 	}
-	return monitorColors{gfx.RGB(237, 240, 245), gfx.RGB(248, 250, 252), gfx.RGB(217, 224, 233), gfx.RGB(28, 42, 60), gfx.RGB(98, 114, 136), gfx.RGB(226, 231, 238), gfx.RGB(21, 127, 153), gfx.RGB(27, 133, 94), gfx.RGB(169, 107, 17), gfx.RGB(121, 85, 199)}
+	monitorLightColors = monitorColors{
+		background: gfx.RGB(237, 240, 245),
+		surface:    gfx.RGB(248, 250, 252),
+		border:     gfx.RGB(217, 224, 233),
+		text:       gfx.RGB(28, 42, 60),
+		muted:      gfx.RGB(98, 114, 136),
+		track:      gfx.RGB(226, 231, 238),
+		cpu:        gfx.RGB(21, 127, 153),
+		memory:     gfx.RGB(27, 133, 94),
+		disk:       gfx.RGB(169, 107, 17),
+		network:    gfx.RGB(121, 85, 199),
+	}
+)
+
+// monitorColors returns the monitor panel palette. Built-in dark and light
+// themes keep their tuned defaults, while custom application themes and
+// terminal-derived palettes supply the panel's structural surfaces and text.
+func (s *State) monitorColors() monitorColors {
+	if s.pal == nil || s.pal == &darkPalette {
+		return monitorDarkColors
+	}
+	if s.pal == &lightPalette {
+		return monitorLightColors
+	}
+	colors := monitorLightColors
+	if luminance(rgb8(s.pal.surface)) < 0.5 {
+		colors = monitorDarkColors
+	}
+	colors.background = s.pal.workspace
+	colors.surface = s.pal.surface
+	colors.border = s.pal.line
+	colors.text = s.pal.text
+	colors.muted = s.pal.muted
+	colors.track = s.pal.line
+	return colors
 }
 
 func monitorRight(c *gfx.Canvas, text string, b gfx.Rect, size float32, color gfx.Color, weight float32) {

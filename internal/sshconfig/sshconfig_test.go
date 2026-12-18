@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"slices"
 	"testing"
 )
 
@@ -315,6 +317,62 @@ Host broken
 	}
 }
 
+// A ~/.ssh/config symlinked into a dotfiles tree keeps its relative Includes
+// resolved beside the link (~/.ssh), as OpenSSH does, not beside the target.
+func TestSymlinkedRootResolvesRelativeIncludesBesideLink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges on Windows")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(filepath.Join(sshDir, "config.d"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "config")
+	writeTestConfig(t, target, "Include config.d/*.conf\n")
+	writeTestConfig(t, filepath.Join(sshDir, "config.d", "work.conf"), "Host work\n    HostName work.example\n    User deploy\n")
+	root := filepath.Join(sshDir, "config")
+	if err := os.Symlink(target, root); err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := ParseFile(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Hosts) != 1 || parsed.Hosts[0].Alias != "work" || parsed.Hosts[0].HostName != "work.example" {
+		t.Fatalf("ParseFile hosts = %+v, warnings = %+v", parsed.Hosts, parsed.Warnings)
+	}
+	config, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host, ok := config.Host("work"); !ok || host.HostName != "work.example" {
+		t.Fatalf("Load lost the included host: host=%+v ok=%v warnings=%+v", host, ok, config.Result().Warnings)
+	}
+}
+
+// Relative Includes in an included file resolve from the root config directory,
+// as OpenSSH does, not from the included file's subdirectory.
+func TestNestedRelativeIncludeResolvesFromRootDirectory(t *testing.T) {
+	directory := t.TempDir()
+	t.Setenv("HOME", directory)
+	if err := os.MkdirAll(filepath.Join(directory, "config.d"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(directory, "config")
+	writeTestConfig(t, root, "Include config.d/nested.conf\n")
+	writeTestConfig(t, filepath.Join(directory, "config.d", "nested.conf"), "Include shared.conf\n")
+	writeTestConfig(t, filepath.Join(directory, "shared.conf"), "Host shared\n    HostName shared.example\n")
+	result, err := ParseFile(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Hosts) != 1 || result.Hosts[0].Alias != "shared" || result.Hosts[0].HostName != "shared.example" {
+		t.Fatalf("Hosts = %+v, warnings = %+v", result.Hosts, result.Warnings)
+	}
+}
+
 func TestIncludeDepthIsBounded(t *testing.T) {
 	directory := t.TempDir()
 	for index := 0; index < maxIncludeDepth+2; index++ {
@@ -334,6 +392,26 @@ func TestIncludeDepthIsBounded(t *testing.T) {
 	}
 	if got := warningCodes(result.Warnings); !reflect.DeepEqual(got, []WarningCode{WarningIncludeDepth}) {
 		t.Fatalf("warning codes = %v, want [%s]", got, WarningIncludeDepth)
+	}
+}
+
+func TestParseContentImportsWhatThePagePicked(t *testing.T) {
+	parsed, err := ParseContent("config", []byte(`
+Host picked
+    HostName picked.example
+    User picked-user
+    Port 2222
+Include also.conf
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Hosts) != 1 || parsed.Hosts[0].Alias != "picked" || parsed.Hosts[0].HostName != "picked.example" ||
+		parsed.Hosts[0].User != "picked-user" || parsed.Hosts[0].Port != 2222 {
+		t.Fatalf("hosts = %+v", parsed.Hosts)
+	}
+	if !slices.Contains(warningCodes(parsed.Warnings), WarningIncludeRead) {
+		t.Fatalf("warnings = %v; the include must be reported, not read", warningCodes(parsed.Warnings))
 	}
 }
 
@@ -435,6 +513,60 @@ func TestHashInsideAValueIsNotAComment(t *testing.T) {
 		}
 		if len(result.Hosts) != 1 || result.Hosts[0].User != test.user || result.Hosts[0].IdentityFile != test.identityFile {
 			t.Errorf("%s read as %+v, want user %q identity file %q", test.line, result.Hosts, test.user, test.identityFile)
+		}
+	}
+}
+
+func TestParseFileProxyJumpSSHURIPercentEncodedUser(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config")
+	content := `
+Host corp
+    HostName app.internal
+    ProxyJump ssh://first.last%40corp@[2001:db8::1]:22,ssh://jane%20doe@bastion:2222
+Host dyn-host
+    HostName app.internal
+    ProxyJump ssh://first.last%40corp@bastion-%h
+Host dyn-user
+    HostName app.internal
+    ProxyJump ssh://%r@bastion
+Host plain-percent
+    HostName app.internal
+    ProxyJump first.last%40corp@bastion
+Host encoded-token
+    HostName app.internal
+    ProxyJump ssh://foo%25h@bastion
+Host encoded-cmd
+    HostName app.internal
+    ProxyJump ssh://%24%28id%29@bastion
+`
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := ParseFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantJumps := []JumpHost{
+		{Host: "2001:db8::1", User: "first.last@corp", Port: 22},
+		{Host: "bastion", User: "jane doe", Port: 2222},
+	}
+	if len(result.Hosts) != 6 {
+		t.Fatalf("got %d hosts, want 6", len(result.Hosts))
+	}
+	if !reflect.DeepEqual(result.Hosts[0].ProxyJump, wantJumps) {
+		t.Fatalf("corp ProxyJump = %+v, want %+v (warnings=%+v)", result.Hosts[0].ProxyJump, wantJumps, result.Warnings)
+	}
+	for _, host := range result.Hosts[1:] {
+		if len(host.ProxyJump) != 0 {
+			t.Errorf("%s unexpectedly parsed ProxyJump = %+v", host.Alias, host.ProxyJump)
+		}
+	}
+	if len(result.Warnings) != 5 {
+		t.Fatalf("got %d warnings %+v, want 5 dynamic-value warnings", len(result.Warnings), result.Warnings)
+	}
+	for _, w := range result.Warnings {
+		if w.Code != WarningDynamicValue {
+			t.Errorf("warning code = %q, want %q", w.Code, WarningDynamicValue)
 		}
 	}
 }

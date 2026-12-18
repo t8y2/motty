@@ -55,7 +55,7 @@ func TestResizeKeepsCellMetadataThroughAReflow(t *testing.T) {
 	if row := terminal.Row(1); len(row.Marks) != 1 || row.Marks[0] != (Mark{Col: 2, R: '́'}) {
 		t.Fatalf("combining mark = %+v", row.Marks)
 	}
-	if link, ok := terminal.LinksAt(BufferPosition{Line: 1, Column: 3}); !ok || link.Target != "https://example.test" {
+	if link, ok, _ := terminal.LinksAt(BufferPosition{Line: 1, Column: 3}); !ok || link.Target != "https://example.test" {
 		t.Fatalf("narrow OSC 8 link = %+v, %v", link, ok)
 	}
 	terminal.Resize(16, 3)
@@ -63,7 +63,7 @@ func TestResizeKeepsCellMetadataThroughAReflow(t *testing.T) {
 	if !reflect.DeepEqual(after.Cells, cells) || !reflect.DeepEqual(after.Marks, marks) || after.Written != 123 {
 		t.Fatalf("rejoined row lost cells, marks or timestamp: %+v", after)
 	}
-	link, ok := terminal.LinksAt(BufferPosition{Line: 0, Column: 6})
+	link, ok, _ := terminal.LinksAt(BufferPosition{Line: 0, Column: 6})
 	if !ok || link.Target != "https://example.test" {
 		t.Fatalf("rejoined OSC 8 link = %+v, %v", link, ok)
 	}

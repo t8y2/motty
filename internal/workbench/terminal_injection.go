@@ -125,18 +125,30 @@ type terminalInjection struct {
 	// the full injectionTimeout. It is Unknown when nothing was rejected.
 	rejectedShell shellkind.Kind
 	buf           []byte
-	queued        [][]byte
+	queued        []injectionInput
+	// awaitPrompt holds queued input until the integrated prompt's OSC 133 B
+	// has been parsed. The prompt that follows the ready marker is redrawn with
+	// the shell's own markers; releasing input before it would record the line
+	// at the old prompt and lose it when 133 A resets the recorder.
+	awaitPrompt bool
+	awaitSince  time.Duration
 
 	since      time.Duration // when the shell opened
 	lastOutput time.Duration // when it last wrote while this was waiting
 	outputSeen bool
 	started    time.Duration // when the script was typed
+	// promptWaitAt is when this injection first wanted to type but found the
+	// shell had not drawn a prompt yet (its cursor line was empty). The
+	// activation line must not be written before then, so the wait is bounded:
+	// past injectionTimeout the shell runs unintegrated instead.
+	promptWaitAt time.Duration
 
 	// subshell tracks a pending re-injection after a login command switches
 	// to an interactive subshell; subshellActive marks an in-flight re-injection
 	// and parentProbe preserves the parent shell's probe in case re-injection fails.
 	subshell       subshellInjection
 	subshellActive bool
+	sharedToken    bool // the parent and a re-injected shell can both report this token
 	parentProbe    shellProbe
 }
 
@@ -201,6 +213,7 @@ func (state *State) startSubshellInjection(session *Session, sub subshellInjecti
 		lastOutput:     sub.lastOutput,
 		outputSeen:     true,
 		subshellActive: true,
+		sharedToken:    t.injection.sharedToken,
 		parentProbe:    parentProbe,
 	}
 	go func() {
@@ -226,12 +239,69 @@ func (state *State) startSubshellInjection(session *Session, sub subshellInjecti
 
 // holding reports whether input must wait for the injection to settle.
 func (injection *terminalInjection) holding() bool {
-	return injection.phase == injectionWaiting || injection.phase == injectionSuppressing
+	return injection.phase == injectionWaiting || injection.phase == injectionSuppressing || injection.awaitPrompt
 }
 
-// queue keeps input in order until the shell can take it.
+// injectionInputKind names how a queued input is delivered when released.
+type injectionInputKind uint8
+
+const (
+	injectionInputBytes injectionInputKind = iota
+	injectionInputLogical
+	injectionInputAssistant
+	injectionInputSecret
+)
+
+// injectionInput is one queued write. Logical input carries its key event so
+// its recording and completion bookkeeping runs when the bytes actually reach
+// the shell, against the prompt the shell is at then.
+type injectionInput struct {
+	kind            injectionInputKind
+	bytes           []byte
+	logical         []byte
+	typing, unknown bool
+	encoded         bool // bytes already have the encoding required by the shell
+	verbatim        bool // exact wire bytes: the host Enter line ending does not apply
+}
+
+// queue keeps text input in order until the shell can take it.
 func (injection *terminalInjection) queue(p []byte) {
-	injection.queued = append(injection.queued, append([]byte(nil), p...))
+	injection.queueBytes(p, false)
+}
+
+// queueVerbatim keeps exact wire bytes in order until the shell can take them.
+func (injection *terminalInjection) queueVerbatim(p []byte) {
+	injection.queueBytes(p, true)
+}
+
+func (injection *terminalInjection) queueBytes(p []byte, verbatim bool) {
+	injection.queued = append(injection.queued, injectionInput{
+		kind:     injectionInputBytes,
+		bytes:    append([]byte(nil), p...),
+		verbatim: verbatim,
+	})
+}
+
+// queueLogical keeps a key event's wire and logical bytes for replay.
+func (injection *terminalInjection) queueLogical(input injectionInput) {
+	input.kind = injectionInputLogical
+	input.bytes = bytes.Clone(input.bytes)
+	input.logical = bytes.Clone(input.logical)
+	injection.queued = append(injection.queued, input)
+}
+
+func (injection *terminalInjection) queueAssistant(p []byte) {
+	injection.queued = append(injection.queued, injectionInput{
+		kind:  injectionInputAssistant,
+		bytes: append([]byte(nil), p...),
+	})
+}
+
+func (injection *terminalInjection) queueSecret(p []byte) {
+	injection.queued = append(injection.queued, injectionInput{
+		kind:  injectionInputSecret,
+		bytes: append([]byte(nil), p...),
+	})
 }
 
 // startInjection probes the shell that just opened and prepares to install its
@@ -249,7 +319,7 @@ func (state *State) startInjection(session *Session, shell Shell) {
 	if !ok {
 		return
 	}
-	if _, ok := shell.(*sshconn.Shell); !ok {
+	if _, ok := shell.(shellKinder); !ok {
 		return
 	}
 	// A network device's CLI, which the vendor's server names before the shell
@@ -333,6 +403,32 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 		} else if now-injection.since < injectionGrace {
 			return
 		}
+		row := t.screen.RowText(t.screen.Cursor().Y)
+		if strings.TrimSpace(row) == "" {
+			// The shell's output ends on a fresh line: it has not drawn a prompt
+			// yet, so it is still starting up. Writing the activation line now
+			// would only leave it in the pty's input buffer as typeahead, for
+			// whatever reads next to consume — a startup update prompt takes it
+			// as its answer — and the first prompt would be lost. Wait for the
+			// shell to draw its prompt; new output wakes the pump, so only the
+			// overall deadline needs a frame.
+			if injection.promptWaitAt == 0 {
+				injection.promptWaitAt = now
+			}
+			if now-injection.promptWaitAt >= injectionTimeout {
+				state.failInjection(session)
+			}
+			return
+		}
+		if shellAwaitsAnswer(row) {
+			// The shell is waiting for the user to answer something it printed —
+			// a startup question such as oh-my-zsh's update prompt, a secret
+			// prompt, or a REPL. The activation line would be read as that answer
+			// and the question erased. Leave the shell to the user and run
+			// unintegrated (ADR 0025's fail-open).
+			state.failInjection(session)
+			return
+		}
 		state.beginInjection(session)
 	case injectionSuppressing:
 		if injection.rejectedShell != shellkind.Unknown && now-injection.lastOutput >= injectionQuiet {
@@ -345,6 +441,13 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 			state.failInjection(session)
 		}
 	default:
+		if injection.awaitPrompt && now-injection.awaitSince >= injectionTimeout {
+			// A shell that printed the ready marker never reported the prompt
+			// that follows it. Release the queued input rather than hold typing
+			// forever; the shell at least runs without completion for that line.
+			t.flushInjectionInput()
+			state.flushPendingExec(t)
+		}
 		if injection.subshell.pending {
 			sub := injection.subshell
 			if t.shell == nil || t.ended || t.screen.Modes().AltScreen || now-sub.armedAt >= subshellInjectionTimeout {
@@ -377,6 +480,15 @@ func (state *State) beginInjection(session *Session) {
 					setter.SetKind(kind)
 				}
 			}
+			state.failInjection(session)
+			return
+		}
+		// Nothing but the screen says what the pty holds: no command session
+		// reached this host, and a server that names a standard implementation
+		// can still open on an appliance's menu. The line is typed only into a
+		// shell's own prompt; anything else a login shows (a bastion's asset
+		// list, its help text) is left to the user, unintegrated.
+		if !screenShowsPOSIXPrompt(t.screen) {
 			state.failInjection(session)
 			return
 		}
@@ -424,7 +536,10 @@ func (state *State) beginInjection(session *Session) {
 	// Typed directly: this is not the user's input and must not be recorded,
 	// predicted or queued behind itself. The activation line is short enough
 	// for the pty's canonical input buffer.
-	t.shell.Write([]byte(injection.probe.line))
+	if t.shell.Write([]byte(injection.probe.line)) && injection.subshellActive {
+		// Even a late activation can leave two shells using the same token.
+		injection.sharedToken = true
+	}
 	if state.options.Invalidate != nil {
 		state.options.Invalidate()
 	}
@@ -462,6 +577,7 @@ func (state *State) applyInjection(session *Session, data []byte) (rest []byte, 
 		injection.lateEcho = false
 		injection.rejectedShell = shellkind.Unknown
 		if injection.subshellActive {
+			t.screen.ForgetRunningCommand()
 			// A password line entered for sudo/su increments submittedLines
 			// without producing a parent OSC 133;C. The newly integrated shell
 			// is about to draw a fresh prompt, so clear stale submission debt
@@ -481,7 +597,17 @@ func (state *State) applyInjection(session *Session, data []byte) (rest []byte, 
 		// prompt clears and redraws that line itself (the first-prompt prefix
 		// the integration installs). Erasing here would paint a frame with the
 		// line empty when the redrawn prompt arrives in a later write.
-		t.flushInjectionInput()
+		//
+		// A prompt-reporting shell is about to redraw that prompt with its OSC
+		// 133 markers. Hold queued input until 133 B has been parsed, so the
+		// line is recorded at the integrated prompt instead of the old one, where
+		// the redraw's 133 A would reset it.
+		if t.integrated {
+			injection.awaitPrompt = true
+			injection.awaitSince = state.now()
+		} else {
+			t.flushInjectionInput()
+		}
 		return rest, true
 	}
 	if injection.probe.kind != shellkind.PowerShell && injection.rejectedShell == shellkind.Unknown {
@@ -506,23 +632,49 @@ func screenShowsNushell(screen *term.Terminal) bool {
 	return bytes.Contains(screen.AppendRetainedText(nil), []byte("Welcome to Nushell"))
 }
 
+// awaitsReplyPrompt matches a yes/no question a program ends its line with,
+// such as a startup tool's "[Y/n]" or "[y/N]".
+var awaitsReplyPrompt = regexp.MustCompile(`(?i)\[(?:y/n|n/y|yes/no)\]|\((?:y/n|n/y|yes/no)\)`)
+
+// shellAwaitsAnswer reports whether the cursor line is a prompt that is waiting
+// for the user to type an answer, rather than the shell's own command prompt: a
+// startup question (oh-my-zsh's "[Oh My Zsh] Would you like to check for
+// updates? [Y/n]: ", an installer's "...? "), a secret prompt, or a line-editing
+// program's prompt. The integration must never type its activation line into one
+// of these: the shell reads it as the answer, and the question — which the user
+// had to answer — is erased from the screen. A shell command prompt leaves its
+// last character as `$`, `#`, `%`, `>` or a theme symbol, never a bare `:`/`?`,
+// so the question shapes below do not catch it.
+func shellAwaitsAnswer(row string) bool {
+	line := strings.TrimRight(row, " \t")
+	if line == "" {
+		return false
+	}
+	if cmdhistory.ProgramPrompt(line) || awaitsReplyPrompt.MatchString(line) {
+		return true
+	}
+	if strings.HasSuffix(line, ":") || strings.HasSuffix(line, "?") ||
+		strings.HasSuffix(line, "：") || strings.HasSuffix(line, "？") {
+		return true
+	}
+	return false
+}
+
 var (
 	windowsPowerShellPrompt = regexp.MustCompile(`(?i)^PS [A-Za-z]:\\.*>$`)
 	windowsCmdPrompt        = regexp.MustCompile(`^[A-Za-z]:\\[^>]*>$`)
 )
 
 // screenShowsNonPOSIXShell guards the pty-only directory hook when the remote
-// banner (such as OsmSSH) did not identify the target OS or shell: if the
-// quiet screen already shows a Windows PowerShell/cmd prompt or an interactive
-// bastion CLI menu, Bash/Zsh syntax must not be typed into it.
+// banner did not identify the target OS or shell: if the quiet screen already
+// shows a Windows PowerShell/cmd prompt, Bash/Zsh syntax must not be typed into
+// it.
 func screenShowsNonPOSIXShell(screen *term.Terminal) (shellkind.Kind, bool) {
 	if screen == nil {
 		return shellkind.Unknown, false
 	}
 	row := strings.TrimSpace(screen.RowText(screen.Cursor().Y))
 	switch {
-	case row == "[usmshell]$" || row == "[usmshell]#" || row == "usmshell>":
-		return shellkind.Unknown, true
 	case windowsPowerShellPrompt.MatchString(row):
 		return shellkind.PowerShell, true
 	case windowsCmdPrompt.MatchString(row):
@@ -531,6 +683,36 @@ func screenShowsNonPOSIXShell(screen *term.Terminal) (shellkind.Kind, bool) {
 		return shellkind.PowerShell, true
 	}
 	return shellkind.Unknown, false
+}
+
+// posixShellPrompt matches the command prompt of a POSIX login shell: the
+// default PS1 of sh, Bash and Zsh (bare, "bash-5.1$", "host%"), a user and host
+// with or without a working directory ("user@host:~", "[root@uos ~]",
+// "user@host ~"), and a working directory on its own ("~", "/var/log"). Each
+// ends in `$`, `#` or `%`. A theme symbol is not matched: it is no evidence of
+// the shell family the hook is written for. A `>` is not either, nor a
+// bracketed name alone, because an appliance's menu line has whatever shape
+// its vendor chose ("[usmshell]$", "Opt>"), as has an asset's row or a sentence
+// of its help text.
+var posixShellPrompt = regexp.MustCompile(`^\s*(?:(?:` + strings.Join([]string{
+	`\[[^\[\]\n]*[\s@/~][^\[\]\n]*\]\s*`,            // [user@host ~], [root@uos ~] #
+	`(?:(?:[\w.-]+@)?[\w.-]+:)?(?:~|\$|/)[^\s]*\s*`, // user@host:~/dir, host:~#, ~/dir, /var/log
+	`[\w.-]+@[\w.-]+\s+[^\s]+\s*`,                   // user@host ~ $
+	`(?:bash|sh|zsh|dash|ksh|ash)(?:-[\d.]+)?`,      // bash-5.1$
+	``, // bare $ # %
+}, "|") + `)[$#%]|[\w.-]+%)\s*$`) // the second alternative: Zsh's %m%#, a host and %
+
+// screenShowsPOSIXPrompt reports whether the cursor sits at the command prompt
+// of a POSIX login shell: the cells before it on its line are such a prompt.
+func screenShowsPOSIXPrompt(screen *term.Terminal) bool {
+	if screen == nil {
+		return false
+	}
+	cursor := screen.Cursor()
+	// By cells, not by bytes of RowText: a wide character before the cursor
+	// takes two of the former and three of the latter.
+	before, ok := screen.AppendCellText(nil, cursor.Y, 0, cursor.X)
+	return ok && posixShellPrompt.MatchString(string(before))
 }
 
 // outputShowsUnsupportedShellError reports the shell family that rejected the
@@ -606,14 +788,31 @@ func (state *State) failInjection(session *Session) {
 }
 
 // flushInjectionInput writes what was typed while the injection was settling.
+// Each entry goes through the same path as input typed at that moment, so its
+// recording and completion bookkeeping sees the prompt the shell actually has.
 func (t *terminal) flushInjectionInput() {
+	t.injection.awaitPrompt = false
 	queued := t.injection.queued
 	t.injection.queued = nil
-	for _, chunk := range queued {
+	for index := range queued {
 		if t.shell == nil {
 			return
 		}
-		t.writeShellInput(chunk)
+		entry := &queued[index]
+		switch entry.kind {
+		case injectionInputLogical:
+			t.deliverLogicalInput(*entry, false)
+		case injectionInputAssistant:
+			t.sendAssistant(entry.bytes)
+		case injectionInputSecret:
+			t.sendSecret(entry.bytes)
+		default:
+			if entry.verbatim {
+				t.writeShellVerbatim(entry.bytes)
+			} else {
+				t.writeShellInput(entry.bytes)
+			}
+		}
 	}
 }
 
@@ -636,7 +835,21 @@ func (state *State) requestInjectionFrames(canvas *gfx.Canvas) {
 				continue
 			}
 			if injection.outputSeen {
-				canvas.RequestFrameIn(max(injection.lastOutput+injectionQuiet-now, time.Millisecond))
+				if now-injection.lastOutput < injectionQuiet {
+					canvas.RequestFrameIn(max(injection.lastOutput+injectionQuiet-now, time.Millisecond))
+					continue
+				}
+				// Quiet, but a prompt the shell has not drawn yet leaves the
+				// cursor line empty; its prompt is output and will wake the pump,
+				// so only the deadline that fails the injection open needs a
+				// frame (a genuine shell prompt draws text on the cursor line).
+				if strings.TrimSpace(t.screen.RowText(t.screen.Cursor().Y)) == "" {
+					if injection.promptWaitAt != 0 {
+						canvas.RequestFrameIn(max(injection.promptWaitAt+injectionTimeout-now, time.Millisecond))
+					}
+					continue
+				}
+				canvas.RequestFrameIn(time.Millisecond)
 			} else {
 				canvas.RequestFrameIn(max(injection.since+injectionGrace-now, time.Millisecond))
 			}
@@ -647,6 +860,9 @@ func (state *State) requestInjectionFrames(canvas *gfx.Canvas) {
 			}
 			canvas.RequestFrameIn(max(deadline-now, time.Millisecond))
 		default:
+			if injection.awaitPrompt {
+				canvas.RequestFrameIn(max(injection.awaitSince+injectionTimeout-now, time.Millisecond))
+			}
 			if injection.subshell.pending && t.shell != nil && !t.ended {
 				if injection.subshell.outputSeen {
 					if wait := injection.subshell.lastOutput + injectionQuiet - now; wait > 0 {

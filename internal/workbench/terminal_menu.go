@@ -30,8 +30,11 @@ var (
 	hitTerminalMenuHistory = tree.ID(terminalMenuHits, "terminal-menu-history")
 	hitTerminalMenuRename  = tree.ID(terminalMenuHits, "terminal-menu-rename")
 	// hits of the gutter the terminal paints beside its columns.
-	hitTerminalMenuGutterNumbers = tree.ID(terminalMenuHits, "terminal-menu-gutter-numbers")
-	hitTerminalMenuGutterTime    = tree.ID(terminalMenuHits, "terminal-menu-gutter-time")
+	hitTerminalMenuGutterNumbers  = tree.ID(terminalMenuHits, "terminal-menu-gutter-numbers")
+	hitTerminalMenuGutterTime     = tree.ID(terminalMenuHits, "terminal-menu-gutter-time")
+	hitTerminalMenuWordWrap       = tree.ID(terminalMenuHits, "terminal-menu-word-wrap")
+	hitTerminalMenuCollapseBlocks = tree.ID(terminalMenuHits, "terminal-menu-collapse-commands")
+	hitTerminalMenuExpandBlocks   = tree.ID(terminalMenuHits, "terminal-menu-expand-commands")
 )
 
 // maxMenuActions bounds what the menu offers for the text under the pointer.
@@ -104,7 +107,7 @@ func (state *State) offerActionsAt(session *Session, position term.Position) {
 	}
 	token := session.term.screen.TokenAt(position)
 	found := classifyToken(token, user)
-	if link, ok := session.term.screen.LinksAt(terminalLinkPosition(session.term.screen, position)); ok {
+	if link, ok, _ := session.term.screen.LinksAt(terminalLinkPosition(session.term.screen, position)); ok {
 		// A link says what it points at; plain text is read for what it looks like.
 		found = state.linkActions(session, link.Target)
 	} else if name, ok := underlinedFileTarget(session, position); ok {
@@ -322,15 +325,30 @@ func (state *State) declareTerminalMenu() {
 	rows.chord(chord(shortcutClearScreen))
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuClear, Label: messages.MenuClearScrollback, Icon: icon(iconEraser), Disabled: session.term.screen.Scrollback() == 0})
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuSave, Label: messages.Tools.MenuSaveOutput, Icon: icon(iconSave)})
-	logLabel := messages.MenuOutputLogFile
-	if session.term.outputLog.active {
-		logLabel = messages.MenuOutputLogStop
+	if !browserPlatform() {
+		logLabel := messages.MenuOutputLogFile
+		if session.term.outputLog.active {
+			logLabel = messages.MenuOutputLogStop
+		}
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuLog, Label: logLabel, Icon: icon(iconFilePen), Disabled: !live})
 	}
-	rows.add(components.ContextMenuItem{ID: hitTerminalMenuLog, Label: logLabel, Icon: icon(iconFilePen), Disabled: !live})
+	rows.add(components.ContextMenuItem{
+		ID: hitTerminalMenuWordWrap, Label: messages.Tools.MenuWordWrap, Icon: icon(iconWrapText), Kind: components.ContextMenuCheckbox,
+		Checked: !session.term.unwrapped.enabled, Disabled: session.term.programOwnsGrid(),
+	})
 	// The gutter beside the columns is one window-wide choice, so its two halves
 	// are checkboxes that keep whatever the other half asks for.
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuGutterNumbers, Label: messages.Tools.MenuGutterNumbers, Icon: icon(iconListTree), Kind: components.ContextMenuCheckbox, Checked: state.terminalGutter.numbers()})
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuGutterTime, Label: messages.Tools.MenuGutterTime, Icon: icon(iconClock), Kind: components.ContextMenuCheckbox, Checked: state.terminalGutter.times()})
+	if state.terminalCommandBlocks && session.term.commandBlocksActive() {
+		blocks := session.term.screen.CommandBlocks()
+		foldable := false
+		for _, block := range blocks {
+			foldable = foldable || block.Foldable && block.Finished
+		}
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuCollapseBlocks, Label: messages.SettingsTerminalCollapseAll, Icon: icon(iconRows2), Disabled: !foldable})
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuExpandBlocks, Label: messages.SettingsTerminalExpandAll, Icon: icon(iconChevronDown), Disabled: len(session.term.commandView.collapsed) == 0})
+	}
 	if state.sessionSupportsEncoding(session) {
 		rows.addSubmenu(components.ContextMenuItem{
 			Label: state.encodingToolHint(session),
@@ -344,15 +362,18 @@ func (state *State) declareTerminalMenu() {
 	rows.chord(chord(shortcutPaneSplitHorizontal))
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuSplitDown, Label: messages.PaneSplitVertical, Icon: icon(iconRows2)})
 	rows.chord(chord(shortcutPaneSplitVertical))
-	rows.addSubmenu(components.ContextMenuItem{Label: messages.PaneSplitOtherHost, Icon: icon(iconColumns2)}, func(sub *ui.MenuItems) {
-		sub.RowHeight(contextMenuRow)
-		if sub.Item(messages.PaneSplitHorizontal).Icon(icon(iconColumns2)).Clicked() {
-			ui.After(func() { state.splitToOtherHost(layoutcore.Horizontal) })
-		}
-		if sub.Item(messages.PaneSplitVertical).Icon(icon(iconRows2)).Clicked() {
-			ui.After(func() { state.splitToOtherHost(layoutcore.Vertical) })
-		}
-	})
+	// The terminal-only window has no host management to pick another host from.
+	if !state.terminalOnly {
+		rows.addSubmenu(components.ContextMenuItem{Label: messages.PaneSplitOtherHost, Icon: icon(iconColumns2)}, func(sub *ui.MenuItems) {
+			sub.RowHeight(contextMenuRow)
+			if sub.Item(messages.PaneSplitHorizontal).Icon(icon(iconColumns2)).Clicked() {
+				ui.After(func() { state.splitToOtherHost(layoutcore.Horizontal) })
+			}
+			if sub.Item(messages.PaneSplitVertical).Icon(icon(iconRows2)).Clicked() {
+				ui.After(func() { state.splitToOtherHost(layoutcore.Vertical) })
+			}
+		})
+	}
 	// A tab of one pane closes as a tab, which this menu does not offer: closing
 	// its only pane would look like the same thing under a narrower name.
 	if state.terminalMenuSplits(session) {
@@ -369,7 +390,10 @@ func (state *State) declareTerminalMenu() {
 	if !state.terminalOnly {
 		rows.add(components.ContextMenuItem{ID: hitTerminalMenuFiles, Label: messages.SFTPFiles, Icon: icon(iconFolderOpen), Kind: components.ContextMenuCheckbox, Checked: state.filesPanelShown(), Disabled: !session.isLocal() && (session.conn == nil || !session.canBrowseFiles())})
 	}
-	rows.add(components.ContextMenuItem{ID: hitTerminalMenuTransfer, Label: messages.Tools.XYMenu, Icon: icon(iconTransfer), Disabled: !live || session.transferBusy()})
+	if !browserPlatform() {
+		// The packet-transfer protocols read and write local files a page does not have.
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuTransfer, Label: messages.Tools.XYMenu, Icon: icon(iconTransfer), Disabled: !live || session.transferBusy()})
+	}
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuAsk, Label: messages.AIPanel.MenuAskSelection, Icon: icon(iconBot), Disabled: !hasSelection})
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuExplain, Label: messages.AIPanel.MenuExplainOutput, Icon: icon(iconSparkles)})
@@ -395,6 +419,11 @@ func (state *State) declareTerminalMenu() {
 	}
 	if disconnect {
 		rows.add(components.ContextMenuItem{ID: hitTerminalMenuDisconnect, Label: messages.MenuDisconnect, Icon: icon(iconPlug)})
+	}
+	if state.appLockEnabled() {
+		rows.separate()
+		rows.add(components.ContextMenuItem{ID: hitAppLock, Label: messages.AppLock.Lock, Icon: icon(iconLock)})
+		rows.chord(chord(shortcutAppLock))
 	}
 
 	state.declareRowsMenu(&state.terminalMenu.open, state.terminalMenu.at, hitTerminalMenuDismiss, &rows, state.chooseTerminalMenu)
@@ -434,7 +463,7 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 	switch id {
 	case hitTerminalMenuCopy:
 		if selection := session.term.selection; selection.selected {
-			if err := state.options.SetClipboardText(selection.text(session.term.screen)); err != nil {
+			if err := state.options.SetClipboardText(selection.visibleText(session.term)); err != nil {
 				state.status = err.Error()
 			}
 		}
@@ -453,14 +482,23 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 		state.saveTerminalOutput(session)
 	case hitTerminalMenuLog:
 		state.toggleTerminalOutputLog(session)
+	case hitTerminalMenuWordWrap:
+		state.toggleTerminalWordWrap()
 	case hitTerminalMenuGutterNumbers:
 		state.toggleTerminalGutterNumbers()
 	case hitTerminalMenuGutterTime:
 		state.toggleTerminalGutterTime()
+	case hitTerminalMenuCollapseBlocks:
+		state.collapseAllTerminalCommands(session.term)
+	case hitTerminalMenuExpandBlocks:
+		state.expandTerminalCommands(session.term)
 	case hitTerminalMenuSearch:
 		state.searchSelection(session)
 	case hitTerminalMenuHistory:
-		state.openHistory(session)
+		state.showHistoryPanel()
+		if state.historyPanelVisible() {
+			state.pendingFocus = hitHistoryPanelSearch
+		}
 	case hitTerminalMenuSplitRight:
 		state.Click(hitPaneSplitHorizontal)
 	case hitTerminalMenuSplitDown:
@@ -493,6 +531,8 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 		state.askSessionLink(session, false)
 	case hitTerminalMenuDisconnect:
 		state.askSessionLink(session, true)
+	case hitAppLock:
+		state.lockApplication()
 	}
 }
 
@@ -534,7 +574,7 @@ func (state *State) pasteSelectionIntoTerminal(session *Session) {
 	if session == nil || session.term == nil || session.term.shell == nil || state.modal != modalNone || !session.term.selection.selected {
 		return
 	}
-	value := session.term.selection.text(session.term.screen)
+	value := session.term.selection.visibleText(session.term)
 	if value == "" {
 		return
 	}

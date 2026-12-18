@@ -93,6 +93,10 @@ func (state *State) commandPaletteTexts() (title, placeholder, empty string) {
 		title, placeholder, empty = m.LabelNewTab, m.NewTabPickerPlaceholder, m.NewTabPickerEmpty
 		if state.commandPalette.workspaces {
 			placeholder, empty = m.NewTabWorkspacePlaceholder, m.WorkspaceLibraryEmpty
+		} else if strings.ContainsAny(strings.TrimSpace(state.commandPalette.rawQuery), ".:@") {
+			if _, err := parseConnection(strings.TrimSpace(state.commandPalette.rawQuery)); err != nil {
+				empty = m.ActionFeedback.InvalidConnection
+			}
 		}
 	case state.commandPalette.snippets:
 		title, placeholder, empty = m.Tools.SnippetsTitle, m.Tools.SnippetPickerPlaceholder, m.Tools.SnippetPickerEmpty
@@ -131,8 +135,18 @@ func (state *State) declareCommandPaletteBody() {
 				ui.Spacer().Height(6).Shrink(0)
 			}
 		}
-		ui.TextField(&palette.searchField, palette.searchLabel, palette.searchPlace, ui.WithID(hitCommandPaletteSearch)).
-			Height(36).FillWidth().Shrink(0).NavigationKeys()
+		if palette.snippets && state.snippetSend.target != sendChosen {
+			ui.Row().Height(36).FillWidth().Shrink(0).Gap(8).Children(func() {
+				ui.TextField(&palette.searchField, palette.searchLabel, palette.searchPlace, ui.WithID(hitCommandPaletteSearch)).
+					Height(36).Grow(1).NavigationKeys()
+				ui.Button(state.messages.Tools.SnippetAdd).Icon(lucideIcons[iconPlus]).
+					HitWith(hitSnippetPickerAdd, state.messages.Tools.SnippetAdd, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true}).
+					Height(36).Shrink(0)
+			})
+		} else {
+			ui.TextField(&palette.searchField, palette.searchLabel, palette.searchPlace, ui.WithID(hitCommandPaletteSearch)).
+				Height(36).FillWidth().Shrink(0).NavigationKeys()
+		}
 		if count == 0 {
 			palette.listRect = gfx.Rect{}
 			palette.scrollState = nil
@@ -296,7 +310,15 @@ func (state *State) declareCommandPaletteRow(entry commandPaletteEntry, visible 
 	// the pointer off the list and flashes the first row. Rows are not tab stops:
 	// the pointer and the arrows are the one way the selection moves, so Tab
 	// keeps its normal traversal.
-	row.HitOutset(2, 0, 2, 0).HitWith(id, entry.label, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true, Hint: entry.recencyHint, Selected: entry.checked}).Children(func() {
+	hint := entry.recencyHint
+	if entry.hostHint != "" && !state.hostPrivacy.enabled && !state.hostSort.enabled {
+		hint = entry.hostHint
+	}
+	accessibleName := entry.label
+	if entry.accessibleName != "" {
+		accessibleName = entry.accessibleName
+	}
+	row.HitOutset(2, 0, 2, 0).HitWith(id, accessibleName, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true, Hint: hint, Selected: entry.checked}).Children(func() {
 		if entry.checkable {
 			// The tick keeps its place when unticked, so the names line up.
 			tick := ui.Stack().Size(14, 14).Shrink(0)
@@ -304,7 +326,15 @@ func (state *State) declareCommandPaletteRow(entry commandPaletteEntry, visible 
 				tick.Children(func() { ui.Icon(lucideIcons[iconCheck]).Size(14, 14).Color(color) })
 			}
 		}
-		if entry.recency == "" {
+		if entry.quickConnect != nil {
+			ui.Icon(lucideIcons[iconArrowRight]).Size(14, 14).Color(color).Shrink(0)
+		}
+		if entry.hostGroup != "" && palette.query != "" {
+			ui.Row().Grow(1).Shrink(1).Gap(8).Items(ui.Center).Children(func() {
+				ui.Text(entry.label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(color).Ellipsis().Shrink(1)
+				ui.Text(entry.hostGroup).FontSize(metrics.FontSizeS).Color(detailColor).Ellipsis().MaxWidth(width * 0.25).Shrink(1)
+			})
+		} else if entry.recency == "" {
 			ui.Text(entry.label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(color).Ellipsis().Grow(1)
 		} else {
 			ui.Row().Grow(1).Shrink(1).Gap(8).Items(ui.Center).Children(func() {
@@ -337,7 +367,7 @@ func (state *State) declareCommandPaletteRow(entry commandPaletteEntry, visible 
 		// A shell can be started with administrator rights from its own row: the
 		// shield shows on the row the pointer or the selection is on, and keeps
 		// its room otherwise so the row does not shift.
-		if shield := connectPickElevated(entry.target); !shield.IsZero() && state.canStartElevated() {
+		if shield := state.connectPickElevated(entry.target); !shield.IsZero() && state.canStartElevated() {
 			canvas := ui.Canvas()
 			slot := ui.Stack().Size(24, 24).Shrink(0)
 			if selected || canvas != nil && (canvas.Hovered() == id || canvas.Hovered() == shield) {

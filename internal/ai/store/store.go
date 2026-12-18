@@ -20,20 +20,13 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	"encoding/binary"
 	"errors"
 	"fmt"
-	"io"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
-
-	_ "modernc.org/sqlite" // registers the "sqlite" driver
 )
 
 // Sentinel errors.
@@ -186,8 +179,6 @@ var migrations = [...]string{
 	CREATE INDEX IF NOT EXISTS conversation_sessions_conversation ON conversation_sessions(conversation_id, created);`,
 }
 
-const sqliteMagic = "SQLite format 3\x00"
-
 // Store is a handle to the sqlite file. It is safe for concurrent use.
 type Store struct {
 	db *sql.DB
@@ -195,70 +186,6 @@ type Store struct {
 	stAppend *sql.Stmt
 	stBump   *sql.Stmt
 	stMsgs   *sql.Stmt
-}
-
-// Open opens or creates the store at path, migrating it forward.
-func Open(path string) (*Store, error) {
-	if path == "" || strings.ContainsAny(path, "?#") {
-		return nil, fmt.Errorf("%w: bad database path", ErrInvalid)
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, fmt.Errorf("ai store: create directory: %w", err)
-	}
-	if err := checkHeader(path); err != nil {
-		return nil, err
-	}
-	// Ensure the file exists with 0600 before sqlite creates it.
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("ai store: open file: %w", err)
-	}
-	f.Close()
-
-	dsn := path + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(DELETE)&_pragma=secure_delete(1)"
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		return nil, fmt.Errorf("ai store: open: %w", err)
-	}
-	// One connection serialises access; sqlite gives no parallel writers
-	// anyway and this keeps pragmas per-connection state stable.
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	db.SetConnMaxLifetime(0)
-
-	s := &Store{db: db}
-	if err := s.init(); err != nil {
-		db.Close()
-		return nil, err
-	}
-	return s, nil
-}
-
-// checkHeader inspects the raw file header without modifying the file.
-func checkHeader(path string) error {
-	f, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("ai store: open file: %w", err)
-	}
-	defer f.Close()
-	hdr := make([]byte, 100)
-	n, err := io.ReadFull(f, hdr)
-	if n == 0 {
-		return nil // empty file: a fresh database
-	}
-	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
-		return fmt.Errorf("ai store: read header: %w", err)
-	}
-	if n < len(hdr) || !bytes.HasPrefix(hdr, []byte(sqliteMagic)) {
-		return ErrCorrupt
-	}
-	if v := binary.BigEndian.Uint32(hdr[60:64]); v > legacyFeatureSchemaVersion {
-		return ErrTooNew
-	}
-	return nil
 }
 
 func (s *Store) init() error {
@@ -504,6 +431,11 @@ func (s *Store) Close() error {
 	}
 	return s.db.Close()
 }
+
+// Executor returns the database itself, for the relay that answers the browser
+// build's statements (see driver_web.go). It is not part of the store's API:
+// callers use the store's methods, never SQL of their own.
+func (s *Store) Executor() *sql.DB { return s.db }
 
 func (s *Store) tx(fn func(tx *sql.Tx) error) error {
 	tx, err := s.db.BeginTx(context.Background(), nil)
@@ -1111,6 +1043,17 @@ type Conversation struct {
 	Updated      time.Time
 }
 
+// ConversationSession records one provider-side session created for a
+// conversation. ProviderID and ProviderKind locate the CLI that owns it;
+// SessionID is the provider's own identifier, used to update its title.
+type ConversationSession struct {
+	ConversationID int64
+	ProviderID     string
+	ProviderKind   string
+	SessionID      string
+	Created        time.Time
+}
+
 // StoredMessage is one persisted message. ToolJSON is opaque and stored
 // verbatim.
 type StoredMessage struct {
@@ -1150,6 +1093,19 @@ func (s *Store) CreateConversation(title, sessionLabel string) (Conversation, er
 	return Conversation{ID: id, Title: title, SessionLabel: sessionLabel, Created: toTime(now.UnixNano()), Updated: toTime(now.UnixNano())}, nil
 }
 
+// Conversation returns one saved conversation.
+func (s *Store) Conversation(id int64) (Conversation, error) {
+	var c Conversation
+	var created, updated int64
+	err := s.db.QueryRow(`SELECT id,title,session_label,created,updated FROM conversations WHERE id=?`, id).
+		Scan(&c.ID, &c.Title, &c.SessionLabel, &created, &updated)
+	if err != nil {
+		return Conversation{}, wrapDB(err)
+	}
+	c.Created, c.Updated = toTime(created), toTime(updated)
+	return c, nil
+}
+
 // RenameConversation changes a title without touching Updated.
 func (s *Store) RenameConversation(id int64, title string) error {
 	if err := checkTitle(title); err != nil {
@@ -1163,6 +1119,39 @@ func (s *Store) RenameConversation(id int64, title string) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// AddConversationSession records a provider-side session for a conversation.
+// Repeating the same conversation and session is harmless.
+func (s *Store) AddConversationSession(conversationID int64, providerID, providerKind, sessionID string) error {
+	if strings.TrimSpace(providerKind) == "" || strings.TrimSpace(sessionID) == "" {
+		return ErrInvalid
+	}
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO conversation_sessions(conversation_id,provider_id,provider_kind,session_id,created) VALUES(?,?,?,?,?)`,
+		conversationID, providerID, providerKind, sessionID, time.Now().UnixNano())
+	return wrapDB(err)
+}
+
+// ConversationSessions lists the provider-side sessions recorded for a
+// conversation, oldest first.
+func (s *Store) ConversationSessions(conversationID int64) ([]ConversationSession, error) {
+	rows, err := s.db.Query(`SELECT conversation_id,provider_id,provider_kind,session_id,created
+		FROM conversation_sessions WHERE conversation_id=? ORDER BY created, session_id`, conversationID)
+	if err != nil {
+		return nil, wrapDB(err)
+	}
+	defer rows.Close()
+	var out []ConversationSession
+	for rows.Next() {
+		var session ConversationSession
+		var created int64
+		if err := rows.Scan(&session.ConversationID, &session.ProviderID, &session.ProviderKind, &session.SessionID, &created); err != nil {
+			return nil, wrapDB(err)
+		}
+		session.Created = toTime(created)
+		out = append(out, session)
+	}
+	return out, wrapDB(rows.Err())
 }
 
 // DeleteConversation removes a conversation and its messages.

@@ -55,6 +55,12 @@ const (
 	hostsPanelNameLine        = float32(20)
 	hostsPanelDetailLine      = float32(16)
 	hostsPanelRowPad          = float32(6)
+	// hostsPanelSidePad is the horizontal padding shared by the search box, the
+	// protocol filter, and flat (ungrouped) host rows so their left edges align.
+	hostsPanelSidePad = float32(8)
+	// hostsPanelGroupedHostLead is the leading offset after the tree's indent
+	// for grouped host rows (20 + 4 = 24), aligning the badge with folder icons.
+	hostsPanelGroupedHostLead = float32(4)
 	hostsPanelIndent          = float32(20)
 	hostsPanelBadge           = float32(16)
 	hostsPanelLight           = float32(10)
@@ -117,9 +123,10 @@ type hostsPanelRowDrawer struct {
 	owner *State
 	index int
 	fn    func(*ui.DrawContext)
+	// A drawer can be reused for another host as the tree scrolls. Cache by
+	// displayed content so steady paints don't rebuild each row's hint.
+	tip hostTipCache
 }
-
-func (d *hostsPanelRowDrawer) paint(ctx *ui.DrawContext) { d.owner.paintHostsPanelRow(ctx, d.index) }
 
 // hostsPanelWidth is the panel's width inside a content area of the given width.
 func (state *State) hostsPanelWidth(frameWidth float32) float32 {
@@ -230,7 +237,7 @@ func (state *State) hostsPanelFns() *hostsPanel {
 func (state *State) rebuildHostsPanelRows() {
 	panel := &state.hostsPanel
 	panel.stale = false
-	panel.groups.setQuery(panel.search.Text(), panel.kind)
+	panel.groups.setQuery(panel.search.Text(), panel.kind, "")
 	panel.hosts = panel.hosts[:0]
 	for index, host := range state.hosts {
 		if panel.groups.matches(host) {
@@ -238,7 +245,7 @@ func (state *State) rebuildHostsPanelRows() {
 		}
 	}
 	state.sortHostIndexes(panel.hosts)
-	panel.rows = state.appendHostTreeRows(panel.rows[:0], panel.hosts, &panel.groups, state.namedHostGroups() == 0, false, "", panel.groups.expanded, true)
+	panel.rows = state.appendHostTreeRows(panel.rows[:0], panel.hosts, &panel.groups, state.namedHostGroups() == 0, false, "", panel.groups.expanded, true, false)
 	state.pruneHostsPanelBatch()
 }
 
@@ -393,7 +400,7 @@ func (state *State) hostsPanelPrivacyAddress(host Host) string {
 			host.Address = hidden
 		}
 		return host.wslTarget(state.messages.WSL.DefaultDistribution)
-	case host.ID == localHostID, host.Protocol == protocolSerial, host.Protocol == protocolADB:
+	case host.ID == localHostID, host.Protocol == protocolSerial, host.Protocol == protocolADB, host.Protocol == protocolWeb:
 		if addressHidden {
 			return hidden
 		}
@@ -413,6 +420,17 @@ func (state *State) hostsPanelPrivacyAddress(host Host) string {
 		address = hidden
 	}
 	return fmt.Sprintf("%s@%s:%d", user, address, host.Port)
+}
+
+// hostsPanelHostLead returns the leading offset for a host row's content:
+// flat rows (Depth == 0) align with the search and protocol controls above,
+// while grouped rows (Depth > 0) keep a 4px offset after the tree indent so
+// their badges align with the group folder icons.
+func hostsPanelHostLead(entry hostTreeRow) float32 {
+	if entry.Depth == 0 {
+		return hostsPanelSidePad
+	}
+	return hostsPanelGroupedHostLead
 }
 
 // hostsPanelDeclareRow declares what is in row i after the Tree's chevron: a
@@ -445,11 +463,13 @@ func (state *State) hostsPanelDeclareRow(i int) {
 	}
 	host := state.hosts[entry.HostIndex]
 	d := panel.drawer(state, i)
+	lead := hostsPanelHostLead(entry)
 	// The two lines take the heights the row was measured for, so the block sits
 	// centered in the row however the fonts measure their own glyphs: the name
 	// stays at the padding in both modes, the connection fills what is left.
 	detail := min(max((panel.hostReveal-0.35)/0.65, 0), 1)
-	ui.Row().Fill().Gap(8).Items(ui.Start).PadSides(hostsPanelRowPad, 0, 0, 4).Draw(d.fn).Children(func() {
+	row := ui.Row().Fill().Gap(8).Items(ui.Start).PadSides(hostsPanelRowPad, 0, 0, lead).Draw(d.fn)
+	row.Children(func() {
 		ui.Slot().Size(hostsPanelBadge, hostsPanelBadge).Shrink(0)
 		ui.Column().Grow(1).MinWidth(0).Children(func() {
 			ui.Text(host.Label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).
@@ -461,6 +481,7 @@ func (state *State) hostsPanelDeclareRow(i int) {
 		})
 		ui.Slot().Size(hostsPanelLight, hostsPanelLight).Shrink(0)
 	})
+	state.noteHostRowHover(host, entry.HostIndex, row, panel.tree.RowID(i), panel.tree.DisclosureID(i))
 }
 
 func (panel *hostsPanel) drawer(state *State, index int) *hostsPanelRowDrawer {
@@ -475,15 +496,20 @@ func (panel *hostsPanel) drawer(state *State, index int) *hostsPanelRowDrawer {
 	return d
 }
 
-// paintHostsPanelRow paints a host row's badge and light at the two ends of the
+func (d *hostsPanelRowDrawer) tooltip(host Host) string {
+	return d.tip.tooltip(d.owner, host)
+}
+
+// paint draws a host row's badge and light at the two ends of the
 // row's room.
-func (state *State) paintHostsPanelRow(d *ui.DrawContext, index int) {
+func (row *hostsPanelRowDrawer) paint(d *ui.DrawContext) {
+	state, index := row.owner, row.index
 	entry, ok := state.hostsPanelEntry(index)
 	if !ok || entry.Kind != hostTreeHost {
 		return
 	}
 	host := state.hosts[entry.HostIndex]
-	if tip := state.hostNotesTooltip(host); tip != "" {
+	if tip := row.tooltip(host); tip != "" {
 		d.Canvas.HintSince(gfx.Mark{}, state.hostsPanel.tree.RowID(index), tip)
 	}
 	room := d.Rect
@@ -491,8 +517,9 @@ func (state *State) paintHostsPanelRow(d *ui.DrawContext, index int) {
 	// The badge and the light are both centered in the row, so a row that grows
 	// to show the connection keeps them on its middle line rather than on one of
 	// the two lines of text.
+	lead := hostsPanelHostLead(entry)
 	badge := gfx.Rect{
-		X: room.X + 4, Y: room.Y + (room.Height-hostsPanelBadge)/2,
+		X: room.X + lead, Y: room.Y + (room.Height-hostsPanelBadge)/2,
 		Width: hostsPanelBadge, Height: hostsPanelBadge,
 	}
 	state.paintHostCatalogIcon(d.Canvas, host, badge, pal.workspace)
@@ -564,7 +591,7 @@ func (state *State) declareHostsPanelBodyAtDock(floating bool) {
 				})
 			}
 		})
-		ui.Row().Height(hostsPanelSearch).Shrink(0).FillWidth().PadSides(0, 8, 6, 8).Gap(2).Items(ui.Center).Children(func() {
+		ui.Row().Height(hostsPanelSearch).Shrink(0).FillWidth().PadSides(0, hostsPanelSidePad, 6, hostsPanelSidePad).Gap(2).Items(ui.Center).Children(func() {
 			input := ui.TextField(&panel.search, m.NavSearch, m.SearchPlaceholder, ui.WithID(hitHostsPanelSearch)).
 				Icon(lucideIcons[iconSearch]).FontSize(metrics.FontSizeS).Height(28).Grow(1).MinWidth(0)
 			if panel.search.Text() != "" {
@@ -577,11 +604,11 @@ func (state *State) declareHostsPanelBodyAtDock(floating bool) {
 			if input.Changed() {
 				panel.stale = true
 			}
-			if input.Submitted() && len(panel.rows) > 0 {
-				ui.Canvas().RequestFocus(panel.tree.RowID(0))
+			if input.Submitted() {
+				state.submitHostsPanelSearch(ui.Canvas())
 			}
 		})
-		ui.Row().Height(hostsPanelSearch).Shrink(0).FillWidth().PadSides(0, 8, 6, 8).Gap(2).Items(ui.Center).Children(func() {
+		ui.Row().Height(hostsPanelSearch).Shrink(0).FillWidth().PadSides(0, hostsPanelSidePad, 6, hostsPanelSidePad).Gap(2).Items(ui.Center).Children(func() {
 			if state.hostTypeSelect(&panel.kind).Height(28).Grow(1).MinWidth(0).Changed() {
 				panel.stale = true
 			}
@@ -637,14 +664,14 @@ func (state *State) declareHostsPanelBody(panel *hostsPanel) {
 	panel.tree.RowHeight = panel.hostRow
 	panel.tree.CanDrop = panel.canDrop
 	ui.Tree(&panel.tree, len(panel.rows), panel.label, panel.content).Grow(1).FillWidth().Scrollbars().ScrollbarSize(hostListBarWidth)
+	state.declareHostDetailPreview()
 	state.hostsPanelChanges(panel)
 }
 
 // hostsPanelChanges applies what the user did to the tree in this declaration:
 // a chevron or a click on a group opens or closes it, and a click on a host
-// selects it. Connecting is a double click or Enter, handled with the pointer
-// and the keys, so a stray click never starts a connection. The changes that
-// rearrange the rows run after the paint that declared them.
+// selects it and visits its open terminal. Only a double click or Enter starts
+// a connection. Changes to the active pane or the rows wait until after paint.
 func (state *State) hostsPanelChanges(panel *hostsPanel) {
 	if i, ok := panel.tree.Toggled(); ok {
 		if entry, found := state.hostsPanelEntry(i); found && entry.Kind == hostTreeGroup {
@@ -658,12 +685,35 @@ func (state *State) hostsPanelChanges(panel *hostsPanel) {
 				group := entry.GroupIndex
 				ui.After(func() { state.toggleHostsPanelGroup(group) })
 			} else {
-				panel.chooseOne(state.hosts[entry.HostIndex].ID)
+				hostID := state.hosts[entry.HostIndex].ID
+				panel.chooseOne(hostID)
+				ui.After(func() { state.focusHostsPanelTerminal(hostID) })
 			}
 		}
 	}
 	if move, ok := panel.tree.Dropped(); ok {
 		state.hostsPanelDrop(panel, move)
+	}
+}
+
+// A single click only visits an existing shell. Keep the current pane when
+// several terminals belong to the same saved host, even with reuse turned off.
+func (state *State) focusHostsPanelTerminal(hostID uint32) {
+	if !state.hostsPanelLive() {
+		return
+	}
+	var target uint32
+	for i := range state.sessions {
+		session := &state.sessions[i]
+		if session.HostID != hostID || session.containerCommand != "" || session.term == nil || session.term.shell == nil || session.term.ended {
+			continue
+		}
+		if target == 0 || session.ID == state.activeSessionID {
+			target = session.ID
+		}
+	}
+	if target != 0 && state.ActivatePane(target) {
+		state.pendingFocus = state.activeTerminalFocusHit()
 	}
 }
 
@@ -848,6 +898,43 @@ func (state *State) connectHostsPanelHost(host Host) gfx.EventResult {
 	state.pendingWorkspace, state.pendingPane = 0, 0
 	state.openHostSession(host)
 	return gfx.EventResult{Handled: true, Repaint: true, Focus: state.activeTerminalFocusHit()}
+}
+
+// hostsPanelQueryConnects reports whether the text in the session manager's
+// search box asks to connect rather than to filter: a saved host spelled out by
+// its exact label or address, or a network target the text spells out, such as
+// "ssh user@host" or "telnet host" (see looksLikeConnectionTarget). A plain
+// search word stays a filter.
+func (state *State) hostsPanelQueryConnects(query string) bool {
+	for _, host := range state.hosts {
+		if strings.EqualFold(host.Label, query) || strings.EqualFold(host.Address, query) {
+			return true
+		}
+	}
+	parsed, err := parseConnection(query)
+	return err == nil && looksLikeConnectionTarget(query, parsed)
+}
+
+// submitHostsPanelSearch acts on Enter in the session manager's search box. A
+// typed connection target opens a session the way the hosts page's search box
+// opens it; any other text, and an empty box, leaves the keyboard on the first
+// host row so Enter again connects the row. The panel's connection-type filter
+// bounds what a target may open; its search text narrows the tree, not the
+// scope, as the hosts page's protocol filter leaves its text search out.
+func (state *State) submitHostsPanelSearch(canvas *gfx.Canvas) {
+	panel := &state.hostsPanel
+	query := strings.TrimSpace(panel.search.Text())
+	if query != "" && state.hostsPanelQueryConnects(query) {
+		kind := panel.kind
+		ui.After(func() {
+			state.pendingWorkspace, state.pendingPane = 0, 0
+			state.connectQuery(query, kind, func(host Host) bool { return kind.matches(host) }, "")
+		})
+		return
+	}
+	if len(panel.rows) > 0 {
+		canvas.RequestFocus(panel.tree.RowID(0))
+	}
 }
 
 // hostsPanelPointer sizes the panel by its divider, connects a host on a double

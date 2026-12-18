@@ -66,20 +66,33 @@ func TestLinksAtMatchesLinksForEveryPosition(t *testing.T) {
 			for column := 0; column <= width; column++ {
 				position := BufferPosition{Line: line, Column: column}
 				want, wantOK := linkAtPosition(t, terminal, position)
-				got, gotOK := terminal.LinksAt(position)
+				got, gotOK, gotGroupLinks := terminal.LinksAt(position)
 				if wantOK != gotOK {
 					t.Fatalf("%s at %v: LinksAt ok=%t, full scan ok=%t (links %+v)", name, position, gotOK, wantOK, links)
 				}
 				if wantOK && got.Target != want.Target {
 					t.Fatalf("%s at %v: LinksAt target %q, full scan %q", name, position, got.Target, want.Target)
 				}
+				groupStart := terminal.linkGroupStart(line)
+				groupEnd := terminal.linkGroupEnd(line)
+				wantGroupLinks := false
+				for _, link := range links {
+					if linkPositionLess(link.Start, BufferPosition{Line: groupEnd, Column: 0}) &&
+						linkPositionLess(BufferPosition{Line: groupStart, Column: 0}, link.End) {
+						wantGroupLinks = true
+						break
+					}
+				}
+				if gotGroupLinks != wantGroupLinks {
+					t.Fatalf("%s at %v: LinksAt group links=%t, want %t (links %+v)", name, position, gotGroupLinks, wantGroupLinks, links)
+				}
 			}
 		}
 		// Positions outside the buffer have no link.
-		if _, ok := terminal.LinksAt(BufferPosition{Line: total, Column: 0}); ok {
+		if _, ok, groupLinks := terminal.LinksAt(BufferPosition{Line: total, Column: 0}); ok || groupLinks {
 			t.Fatalf("%s: a position past the buffer found a link", name)
 		}
-		if _, ok := terminal.LinksAt(BufferPosition{Line: -1, Column: 0}); ok {
+		if _, ok, groupLinks := terminal.LinksAt(BufferPosition{Line: -1, Column: 0}); ok || groupLinks {
 			t.Fatalf("%s: a negative position found a link", name)
 		}
 	}

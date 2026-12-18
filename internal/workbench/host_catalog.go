@@ -300,8 +300,15 @@ type hostGroup struct {
 	Explicit bool
 	Pinned   bool
 	Order    int
-	Count    string // "(3)": how many hosts, after the name
-	Digits   string // how many hosts, alone, for the filter chip
+	// HostGap is how many hosts filed directly in the same parent come before
+	// this group when the hosts page mixes groups and hosts in one manual order
+	// (see appendHostTreeRows). Zero keeps the group above those hosts, which is
+	// the tree's folders-before-files default; a drop between hosts sets it. It
+	// has no effect on the folders-before-files order other callers use, and a
+	// pinned group is always above the hosts whatever it holds.
+	HostGap int
+	Count   string // "(3)": how many hosts, after the name
+	Digits  string // how many hosts, alone, for the filter chip
 }
 
 type hostTreeRowKind uint8
@@ -502,17 +509,18 @@ func (state *State) setHostFilter(on bool, group string) {
 	state.rebuildHostTreeRows()
 }
 
-// revealHostFilterGroup opens the groups above the chosen one, so the tree
+// revealHostFilterGroup opens the groups above the chosen one in the tree, so it
 // shows the row that is selected after a filter was set from the chips or from
-// another view.
+// another view. The tree's folds are its own: the list beside it keeps the
+// groups it had open.
 func (state *State) revealHostFilterGroup() {
 	if !state.hostFilterOn || state.hostFilter == "" {
 		return
 	}
 	changed := false
 	for path := hostGroupParent(state.hostFilter); path != ""; path = hostGroupParent(path) {
-		if index := state.hostGroupIndex(path); index >= 0 && !state.hostGroups[index].Expanded {
-			state.hostGroups[index].Expanded = true
+		if state.hostSide.folded[path] {
+			delete(state.hostSide.folded, path)
 			changed = true
 		}
 	}
@@ -527,24 +535,26 @@ func (state *State) inHostFilter(host Host) bool {
 }
 
 func (state *State) rebuildHostTreeRows() {
-	state.hostTreeRows = state.appendHostTreeRows(state.hostTreeRows[:0], state.visible, &state.hostSearchGroups, state.hostsFlat(), state.hostFilterOn, state.hostFilter, state.hostSearchGroups.expanded, true)
+	state.hostTreeRows = state.appendHostTreeRows(state.hostTreeRows[:0], state.visible, &state.hostSearchGroups, state.hostsFlat(), state.hostFilterOn, state.hostFilter, state.hostSearchGroups.expanded, true, true)
 	state.rebuildHostSideRows()
 	state.hostsPanel.stale = true
 }
 
-// appendHostTreeRows lists the group hierarchy over the hosts in visible, in
-// the order given: a group's header, then, while it is open in this
-// tree, the groups filed under it (each with its own subtree) and then the hosts
-// filed directly in it. A subgroup therefore sits above the hosts of the group
-// that holds it, as file trees list folders before the files beside them. A
-// group that holds none of the hosts and was not made on purpose is left out.
-// filterOn narrows the tree to the group named filter, whose own header is then
-// not listed; flat leaves the group headers out altogether. open says whether a
-// group shows what is inside it: the hosts page lists the groups it has open,
-// a dialog keeps its own. withHosts lists the hosts filed in each group below its
-// header; the group tree beside the list passes false, so it shows only the
-// folders and the list beside it shows what they hold.
-func (state *State) appendHostTreeRows(rows []hostTreeRow, visible []int, search *hostSearchGroups, flat, filterOn bool, filter string, open func(hostGroup) bool, withHosts bool) []hostTreeRow {
+// appendHostTreeRows lists the group hierarchy over the hosts in visible. flat
+// leaves the group headers out; filterOn narrows the tree to the group named
+// filter, whose own header is not listed; open says whether a group shows what
+// is inside it. withHosts lists the hosts filed in each group below its header;
+// the group tree beside the list passes false.
+//
+// mixed is the hosts page's Finder-style order: at every level the groups filed
+// there and the hosts filed directly there share one order instead of the tree's
+// folders-before-files rule, and the unnamed 「主机」 bucket is transparent so its
+// ungrouped hosts are ordered among the top-level groups. The manual order places
+// each group at the gap group.HostGap names (how many of the level's hosts come
+// before it); the name order mixes the two by display name. A pinned group stays
+// above the hosts. The session panel, keychain and side tree pass false and keep
+// the tree's folders-before-files order and the bucket.
+func (state *State) appendHostTreeRows(rows []hostTreeRow, visible []int, search *hostSearchGroups, flat, filterOn bool, filter string, open func(hostGroup) bool, withHosts bool, mixed bool) []hostTreeRow {
 	var words []string
 	if search != nil {
 		words = search.words
@@ -558,16 +568,89 @@ func (state *State) appendHostTreeRows(rows []hostTreeRow, visible []int, search
 	inFilter := func(name string) bool {
 		return !filterOn || hostGroupWithin(name, filter)
 	}
+	// item is one entry of a level: a group filed there (gi >= 0) or a host
+	// filed directly there (hi >= 0, an index into visible).
+	type item struct{ gi, hi int }
+	depthOf := func(parentDepth int) uint8 {
+		if flat {
+			return 0
+		}
+		return uint8(max(0, parentDepth+1-filterDepth))
+	}
+	emitHost := func(groupIndex, hostIndex, parentDepth int) {
+		rows = append(rows, hostTreeRow{Kind: hostTreeHost, GroupIndex: groupIndex, HostIndex: hostIndex, Depth: depthOf(parentDepth)})
+	}
 	var appendGroup func(groupIndex int)
+	// appendLevel emits the children of parent in one order: the groups whose
+	// parent is parent and the hosts whose group is parent. Mixed, the two are
+	// interleaved; otherwise every group's whole subtree comes before the hosts.
+	appendLevel := func(parent string, parentDepth int) {
+		groupIndex := state.hostGroupIndex(parent)
+		items := make([]item, 0, len(state.hostGroups))
+		for index, group := range state.hostGroups {
+			if group.Name == "" || hostGroupParent(group.Name) != parent || !inFilter(group.Name) {
+				continue
+			}
+			items = append(items, item{gi: index, hi: -1})
+		}
+		if withHosts && inFilter(parent) {
+			for _, hostIndex := range visible {
+				if hostIndex < 0 || hostIndex >= len(state.hosts) {
+					continue
+				}
+				if normalizeHostGroupPath(strings.TrimSpace(state.hosts[hostIndex].Group)) == parent {
+					items = append(items, item{gi: -1, hi: hostIndex})
+				}
+			}
+		}
+		switch {
+		case mixed && state.hostOrder == hostOrderManual:
+			rank := make(map[int]int, len(items))
+			r := 0
+			for _, it := range items {
+				if it.hi >= 0 {
+					rank[it.hi] = r
+					r++
+				}
+			}
+			sort.SliceStable(items, func(a, b int) bool {
+				return state.hostLevelLess(items[a].gi, items[a].hi, items[b].gi, items[b].hi, rank)
+			})
+		case mixed && state.hostOrder == hostOrderName:
+			collator := state.hostNameCollator()
+			label := func(it item) string {
+				if it.gi >= 0 {
+					return state.hostGroups[it.gi].Label
+				}
+				return state.hosts[it.hi].Label
+			}
+			sort.SliceStable(items, func(a, b int) bool {
+				if order := collator.Compare(label(items[a]), label(items[b])); order != 0 {
+					return order < 0
+				}
+				return label(items[a]) < label(items[b])
+			})
+		}
+		for _, it := range items {
+			if it.gi >= 0 {
+				appendGroup(it.gi)
+				continue
+			}
+			emitHost(groupIndex, it.hi, parentDepth)
+		}
+	}
 	appendGroup = func(groupIndex int) {
 		group := state.hostGroups[groupIndex]
 		matched := 0
 		for _, hostIndex := range visible {
+			if hostIndex < 0 || hostIndex >= len(state.hosts) {
+				continue
+			}
 			if hostGroupWithin(strings.TrimSpace(state.hosts[hostIndex].Group), group.Name) {
 				matched++
 			}
 		}
-		if matched == 0 && search != nil && search.kind != connectionAll {
+		if matched == 0 && search != nil && search.filtered() {
 			return
 		}
 		explicit := group.Explicit && (len(words) == 0 || matchesSearchWords(strings.ToLower(group.Name), words))
@@ -589,28 +672,28 @@ func (state *State) appendHostTreeRows(rows []hostTreeRow, visible []int, search
 		if !flat && !selected && !open(group) {
 			return
 		}
-		// The groups below it keep their whole subtree together, so they come
-		// before the hosts filed directly here. The unnamed group is no one's
-		// parent: top-level groups file under no folder.
-		if group.Name != "" {
-			for childIndex, child := range state.hostGroups {
-				if child.Name != "" && hostGroupParent(child.Name) == group.Name {
-					appendGroup(childIndex)
+		if group.Name == "" {
+			// The unnamed bucket is no one's parent: its hosts are the level's own.
+			if withHosts {
+				for _, hostIndex := range visible {
+					if hostIndex < 0 || hostIndex >= len(state.hosts) {
+						continue
+					}
+					if normalizeHostGroupPath(strings.TrimSpace(state.hosts[hostIndex].Group)) != "" {
+						continue
+					}
+					emitHost(groupIndex, hostIndex, int(group.Depth))
 				}
 			}
+			return
 		}
-		if withHosts {
-			for _, hostIndex := range visible {
-				if strings.TrimSpace(state.hosts[hostIndex].Group) != group.Name {
-					continue
-				}
-				depth := uint8(max(0, int(group.Depth)+1-filterDepth))
-				if flat {
-					depth = 0
-				}
-				rows = append(rows, hostTreeRow{Kind: hostTreeHost, GroupIndex: groupIndex, HostIndex: hostIndex, Depth: depth})
-			}
-		}
+		appendLevel(group.Name, int(group.Depth))
+	}
+	// The full hosts list mixes top-level groups with ungrouped hosts. A filtered
+	// list starts at the selected group and uses the same ordering within it.
+	if mixed && !filterOn {
+		appendLevel("", -1)
+		return rows
 	}
 	for groupIndex, group := range state.hostGroups {
 		if !inFilter(group.Name) {
@@ -625,25 +708,64 @@ func (state *State) appendHostTreeRows(rows []hostTreeRow, visible []int, search
 	return rows
 }
 
+// hostLevelLess orders two entries of one level in the hosts page's manual
+// mixed order. Groups sit at the gap group.HostGap names, counted in the hosts
+// filed directly in the same parent; a group at gap g is above the g-th such
+// host and below the ones before it. Two groups at the same gap keep the tree's
+// own group order. Hosts keep the catalog order they already have (their rank).
+func (state *State) hostLevelLess(aGi, aHi, bGi, bHi int, rank map[int]int) bool {
+	aGroup, bGroup := aGi >= 0, bGi >= 0
+	switch {
+	case aGroup && bGroup:
+		ga, gb := state.hostGroupHostGap(aGi), state.hostGroupHostGap(bGi)
+		if ga != gb {
+			return ga < gb
+		}
+		return aGi < bGi
+	case !aGroup && !bGroup:
+		return rank[aHi] < rank[bHi]
+	case aGroup:
+		return state.hostGroupHostGap(aGi) <= rank[bHi]
+	default:
+		return rank[aHi] < state.hostGroupHostGap(bGi)
+	}
+}
+
+// hostGroupHostGap is the gap a group is ordered at: a pinned group is pinned
+// above the hosts, and a negative stored gap (only reachable by hand-editing the
+// file) is treated as the default above-host position.
+func (state *State) hostGroupHostGap(groupIndex int) int {
+	if groupIndex < 0 || groupIndex >= len(state.hostGroups) {
+		return 0
+	}
+	group := state.hostGroups[groupIndex]
+	if group.Pinned || group.HostGap < 0 {
+		return 0
+	}
+	return group.HostGap
+}
+
 // Each search field keeps its own folded paths. A new query reveals all of
 // its matches, including those inside groups normally folded in the catalog.
 type hostSearchGroups struct {
 	query  string
 	words  []string
 	kind   hostConnectionType
+	tag    string
 	folded map[string]bool
 }
 
-func (search *hostSearchGroups) setQuery(query string, kind hostConnectionType) {
+func (search *hostSearchGroups) setQuery(query string, kind hostConnectionType, tag string) {
 	query = strings.TrimSpace(strings.ToLower(query))
-	if search.query != query || search.kind != kind {
-		search.query, search.kind, search.folded = query, kind, nil
+	if search.query != query || search.kind != kind || !strings.EqualFold(search.tag, tag) {
+		search.query, search.kind, search.tag, search.folded = query, kind, tag, nil
 		search.words = strings.Fields(query)
 	}
 }
 
 func (search *hostSearchGroups) matches(host Host) bool {
-	return search.kind.matches(host) && (len(search.words) == 0 || matchesHost(host, search.words))
+	return search.kind.matches(host) && matchesHostTag(host.Tags, search.tag) &&
+		(len(search.words) == 0 || matchesHost(host, search.words))
 }
 
 func (search *hostSearchGroups) expanded(group hostGroup) bool {
@@ -654,14 +776,16 @@ func (search *hostSearchGroups) expanded(group hostGroup) bool {
 }
 
 func (search *hostSearchGroups) active() bool {
-	return search.query != "" || search.kind != connectionAll
+	return search.query != "" || search.filtered()
 }
 
-// byProtocolFilter says whether the tree lists only one protocol's hosts, whose
-// groups are then folded by this view rather than by the catalog. A text search
-// keeps its matches visible, so it never counts here.
-func (search *hostSearchGroups) byProtocolFilter() bool {
-	return search.kind != connectionAll && search.query == ""
+func (search *hostSearchGroups) filtered() bool {
+	return search.kind != connectionAll || search.tag != ""
+}
+
+// A text search keeps its matches visible. Other filters keep their own folds.
+func (search *hostSearchGroups) filteredFolds() bool {
+	return search.filtered() && search.query == ""
 }
 
 func (state *State) toggleHostGroup(index int) {

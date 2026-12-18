@@ -276,13 +276,24 @@ func rowHasGutterContent(line term.Row) bool {
 // and time of the row that begins it, so rewrapping leaves the strip as it was.
 func (state *State) paintGutter(canvas *gfx.Canvas, entry *rowEntry, t *terminal, geometry terminalGeometry, row int, y float32, number, written gfx.TextStyle) {
 	numbers, heads := t.presentedGutter()
-	if row < 0 || row >= len(heads) || row >= len(numbers) || !heads[row] {
+	var lineNumber uint64
+	if t.commandBlocksActive() {
+		item := t.presentedCommandRow(row)
+		if !item.logicalHead {
+			return
+		}
+		lineNumber = item.logicalNumber
+	} else if t.unwrapActive() && len(numbers) > 0 {
+		index := row - t.unwrapped.fragments[0].source
+		lineNumber = numbers[0] + uint64(t.unwrapped.fragments[index].y) - uint64(t.unwrapped.topY)
+	} else if row < 0 || row >= len(heads) || row >= len(numbers) || !heads[row] {
 		return
+	} else {
+		lineNumber = numbers[row]
 	}
 
 	mode := state.terminalGutter
 	line := t.presentedRow(row)
-	lineNumber := numbers[row]
 	cached := &entry.gutter
 	if cached.mode != mode || cached.number != lineNumber || cached.at != line.Written || (cached.line == "" && cached.written == "") {
 		cached.number, cached.at, cached.mode = lineNumber, line.Written, mode

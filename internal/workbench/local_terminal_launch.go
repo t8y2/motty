@@ -28,10 +28,14 @@ func (state *State) openInitialLocalTerminal(request LocalTerminalLaunch) {
 			}
 		}
 	}
-	if session := state.openLocalTerminalWith(choice); session != nil {
-		state.ActivatePane(session.ID)
-		state.pendingFocus = state.activeTerminalFocusHit()
+	state.pendingLocalCommand = request.Command
+	session := state.openLocalTerminalWith(choice)
+	if session == nil {
+		state.pendingLocalCommand = ""
+		return
 	}
+	state.ActivatePane(session.ID)
+	state.pendingFocus = state.activeTerminalFocusHit()
 }
 
 // A name selects a shell from the same list as the picker. A full program
@@ -41,6 +45,15 @@ func (state *State) launchShellChoice(shell string) (localshell.Choice, bool) {
 		return localshell.Choice{}, true
 	}
 	if validLocalShell(shell) && filepath.IsAbs(shell) {
+		if !state.localShellMenu.loaded {
+			state.refreshLocalShells()
+		}
+		key := localStartupKey(shell)
+		for _, choice := range state.localShellMenu.choices {
+			if localStartupKey(choice.Path) == key {
+				return choice, true
+			}
+		}
 		return localshell.Choice{Name: filepath.Base(shell), Path: shell}, true
 	}
 	if !state.localShellMenu.loaded {

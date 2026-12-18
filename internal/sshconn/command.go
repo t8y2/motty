@@ -166,7 +166,7 @@ func (conn *Conn) captureCommand(ctx context.Context, command string, input []by
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if conn.interactiveOnlySession() {
+	if conn.commandSessionsDisabled() {
 		return ErrCommandRefused
 	}
 	if conn.ctx != nil {
@@ -391,7 +391,7 @@ func (conn *Conn) streamCommand(ctx context.Context, command string, maxLineByte
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if conn.interactiveOnlySession() {
+	if conn.commandSessionsDisabled() {
 		return ErrCommandRefused
 	}
 	operation, cancel := context.WithCancel(ctx)
@@ -510,5 +510,98 @@ func streamLines(reader *bufio.Reader, maxLineBytes int, skipLongLines bool, lin
 		if readErr != nil {
 			return false, nil
 		}
+	}
+}
+
+// PipeCommand runs one long-lived command on the authenticated server, the way
+// a script would: no terminal, stdin read from stdin and stdout written to
+// stdout, until the command exits or ctx ends. stdin is copied in the
+// background and the caller closes it when it is done with the command; the
+// command's exit does not wait for it. A non-zero exit is an *ssh.ExitError.
+func (conn *Conn) PipeCommand(ctx context.Context, command string, stdin io.Reader, stdout io.Writer) error {
+	if command == "" {
+		return errors.New("sshconn: empty command")
+	}
+	if command == "" {
+		return errors.New("sshconn: empty command")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if conn.commandSessionsDisabled() {
+		return ErrCommandRefused
+	}
+	if conn.ctx != nil {
+		select {
+		case <-conn.ctx.Done():
+			return ErrCanceled
+		default:
+		}
+	}
+	client, err := conn.SessionClient(ctx)
+	if err != nil {
+		return err
+	}
+	operationCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if conn.ctx != nil {
+		stop := context.AfterFunc(conn.ctx, cancel)
+		defer stop()
+	}
+	cancelError := func() error {
+		if conn.ctx != nil && conn.ctx.Err() != nil {
+			return ErrCanceled
+		}
+		return ctx.Err()
+	}
+	session, err := openCommandSession(operationCtx, client)
+	if err != nil {
+		if operationCtx.Err() != nil {
+			return cancelError()
+		}
+		return err
+	}
+	defer func() {
+		if operationCtx.Err() != nil {
+			go func() {
+				_ = session.Signal(ssh.SIGTERM)
+				session.Close()
+			}()
+		} else {
+			session.Close()
+		}
+	}()
+	session.Stdout = stdout
+	in, err := session.StdinPipe()
+	if err != nil {
+		return err
+	}
+	started := make(chan error, 1)
+	go func() {
+		if err := operationCtx.Err(); err != nil {
+			started <- err
+			return
+		}
+		started <- session.Start(command)
+	}()
+	select {
+	case err = <-started:
+	case <-operationCtx.Done():
+		return cancelError()
+	}
+	if err != nil {
+		return classifyCommandStartError(command, err)
+	}
+	go func() {
+		_, _ = io.Copy(in, stdin)
+		_ = in.Close()
+	}()
+	waited := make(chan error, 1)
+	go func() { waited <- session.Wait() }()
+	select {
+	case err = <-waited:
+		return err
+	case <-operationCtx.Done():
+		return cancelError()
 	}
 }

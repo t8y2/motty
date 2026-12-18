@@ -1092,9 +1092,15 @@ func (t *terminal) armInitialization(state *State, session *Session) {
 	if session.isLocal() {
 		// A local shell's startup command belongs to the shell it runs, whether
 		// the tab chose one or the settings' default did; the connection froze
-		// that choice when it was made, as it froze the folder.
+		// that choice when it was made, as it froze the folder. A launch
+		// request's command replaces the saved one for this shell only.
 		if local, ok := session.conn.(*localConn); ok {
-			t.login.armLocal(state.localStartupCommand(local.shell))
+			command := session.localLaunchCommand
+			session.localLaunchCommand = ""
+			if command == "" {
+				command = state.localStartupCommand(local.shell)
+			}
+			t.login.armLocal(command)
 		}
 		return
 	}
@@ -1150,6 +1156,7 @@ func (state *State) sendInitializationCommand(session *Session) {
 		return
 	}
 	if !login.local && !login.isWorkspaceStep && asksLoginPassword(login.line) {
+		t.autofill.Forget(loginPasswordRule.ID)
 		t.loginPassword.arm(state.now())
 	}
 	if !login.local && !login.isWorkspaceStep {

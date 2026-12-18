@@ -80,6 +80,24 @@ func TestParseContainerDetailsKeepsAnEmptyCommandAndDefaultPolicy(t *testing.T) 
 	}
 }
 
+// nerdctl's Docker-compatible inspect reports no HostConfig at all. That is an
+// engine which did not say the policy, not a container without one, so the
+// details must not claim the default "no".
+func TestParseContainerDetailsLeavesAnUnreportedRestartPolicyEmpty(t *testing.T) {
+	document := `[{"Created":"2026-11-19T08:14:02Z","Image":"sha256:abc","Config":{"Cmd":["nginx"]},` +
+		`"Mounts":[],"NetworkSettings":{"Ports":{},"Networks":{}}}]`
+	details, err := ParseContainerDetails([]byte(document))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if details.RestartPolicy != "" {
+		t.Fatalf("RestartPolicy = %q, want it unreported", details.RestartPolicy)
+	}
+	if details.Command != "nginx" {
+		t.Fatalf("the rest of the document was not read: %+v", details)
+	}
+}
+
 func TestParseContainerDetailsRejectsUnreadableDocuments(t *testing.T) {
 	for _, document := range []string{
 		"",
