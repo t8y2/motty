@@ -62,8 +62,22 @@ func (s *Store) migrate() error {
 	if version == schemaVersion {
 		return nil
 	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("command history: %w", err)
+	}
+	defer tx.Rollback()
+	if err := tx.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		return fmt.Errorf("command history: %w", err)
+	}
+	if version > schemaVersion {
+		return ErrTooNew
+	}
+	if version == schemaVersion {
+		return tx.Commit()
+	}
 	if version < 1 {
-		if _, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS commands (
+		if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS commands (
 			id      INTEGER PRIMARY KEY AUTOINCREMENT,
 			host    TEXT NOT NULL,
 			command TEXT NOT NULL,
@@ -77,7 +91,7 @@ func (s *Store) migrate() error {
 		version = 1
 	}
 	if version < 2 {
-		if _, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS executions (
+		if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS executions (
 			id      TEXT PRIMARY KEY,
 			host    TEXT NOT NULL,
 			command TEXT NOT NULL,
@@ -87,13 +101,19 @@ func (s *Store) migrate() error {
 		CREATE INDEX IF NOT EXISTS executions_at ON executions (at DESC)`); err != nil {
 			return fmt.Errorf("command history: %w", err)
 		}
-		if _, err := s.db.Exec(`INSERT OR IGNORE INTO executions (id, host, command, at)
-			SELECT lower(hex(randomblob(16))), host, command, used * 1000000 FROM commands`); err != nil {
+		// The id comes from the command row, and a command that already has a run
+		// from an earlier partial backfill is skipped, so a retry cannot copy it.
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO executions (id, host, command, at)
+			SELECT 'legacy-' || c.id, c.host, c.command, c.used * 1000000 FROM commands c
+			WHERE NOT EXISTS (SELECT 1 FROM executions e WHERE e.host = c.host AND e.command = c.command)`); err != nil {
 			return fmt.Errorf("command history: %w", err)
 		}
 		version = 2
 	}
-	if _, err := s.db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, version)); err != nil {
+	if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, version)); err != nil {
+		return fmt.Errorf("command history: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("command history: %w", err)
 	}
 	return nil
@@ -218,43 +238,60 @@ func (s *Store) Executions(host string) ([]Execution, error) {
 
 // Delete forgets a command on one host, or on every host when host is empty.
 func (s *Store) Delete(host, command string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	if host == "" {
-		if _, err := s.db.Exec(`DELETE FROM commands WHERE command = ?`, command); err != nil {
+		if _, err := tx.Exec(`DELETE FROM commands WHERE command = ?`, command); err != nil {
 			return err
 		}
-		_, err := s.db.Exec(`DELETE FROM executions WHERE command = ?`, command)
-		return err
+		if _, err := tx.Exec(`DELETE FROM executions WHERE command = ?`, command); err != nil {
+			return err
+		}
+	} else {
+		if _, err := tx.Exec(`DELETE FROM commands WHERE host = ? AND command = ?`, host, command); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM executions WHERE host = ? AND command = ?`, host, command); err != nil {
+			return err
+		}
 	}
-	if _, err := s.db.Exec(`DELETE FROM commands WHERE host = ? AND command = ?`, host, command); err != nil {
-		return err
-	}
-	_, err := s.db.Exec(`DELETE FROM executions WHERE host = ? AND command = ?`, host, command)
-	return err
+	return tx.Commit()
 }
 
 // Clear forgets everything, and shrinks the file so the text is gone from it.
 func (s *Store) Clear() error {
-	if _, err := s.db.Exec(`DELETE FROM commands; DELETE FROM executions`); err != nil {
+	tx, err := s.db.Begin()
+	if err != nil {
 		return err
 	}
-	_, err := s.db.Exec(`VACUUM`)
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM commands; DELETE FROM executions`); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`VACUUM`)
 	return err
 }
 
 // ForgetHost forgets everything typed on one host.
 func (s *Store) ForgetHost(host string) error {
-	if _, err := s.db.Exec(`DELETE FROM commands WHERE host = ?; DELETE FROM executions WHERE host = ?`, host, host); err != nil {
+	tx, err := s.db.Begin()
+	if err != nil {
 		return err
 	}
-	_, err := s.db.Exec(`VACUUM`)
-	return err
-}
-
-func (s *Store) forget(statement string, args ...any) error {
-	if _, err := s.db.Exec(statement, args...); err != nil {
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM commands WHERE host = ?; DELETE FROM executions WHERE host = ?`, host, host); err != nil {
 		return err
 	}
-	_, err := s.db.Exec(`VACUUM`)
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`VACUUM`)
 	return err
 }
 
@@ -268,7 +305,11 @@ func (s *Store) Len() (int, error) {
 // All returns every host's entries, newest first within each host. The browser
 // build's snapshot is taken from it.
 func (s *Store) All() (map[string][]Entry, error) {
-	rows, err := s.db.Query(`SELECT host, command, used, count FROM commands ORDER BY host, used DESC, id DESC LIMIT ?`, maxList)
+	rows, err := s.db.Query(`SELECT host, command, used, count FROM (
+		SELECT host, command, used, count,
+			ROW_NUMBER() OVER (PARTITION BY host ORDER BY used DESC, id DESC) AS rn
+		FROM commands
+	) WHERE rn <= ? ORDER BY host, used DESC, rn`, maxList)
 	if err != nil {
 		return nil, err
 	}
@@ -289,7 +330,11 @@ func (s *Store) All() (map[string][]Entry, error) {
 
 // AllExecutions returns every host's runs, newest first within each host.
 func (s *Store) AllExecutions() (map[string][]Execution, error) {
-	rows, err := s.db.Query(`SELECT id, host, command, at FROM executions ORDER BY host, at DESC, rowid DESC LIMIT ?`, maxList)
+	rows, err := s.db.Query(`SELECT id, host, command, at FROM (
+		SELECT id, host, command, at,
+			ROW_NUMBER() OVER (PARTITION BY host ORDER BY at DESC, rowid DESC) AS rn
+		FROM executions
+	) WHERE rn <= ? ORDER BY host, at DESC, rn`, maxList)
 	if err != nil {
 		return nil, err
 	}

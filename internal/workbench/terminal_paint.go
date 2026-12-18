@@ -154,7 +154,7 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 		tools = append(tools, tool)
 	}
 	historyStyle := iconButtonQuiet
-	if state.history.panel.open {
+	if state.historyPanelVisible() {
 		historyStyle = iconButtonActive
 	}
 	tools = append(tools, barTool{id: hitHistoryOpen, icon: iconHistory, hint: state.messages.History.Title, style: historyStyle})

@@ -1170,10 +1170,11 @@ func (state *State) paintPanelOuterEdge(canvas *gfx.Canvas, panel sidePanel, rec
 }
 
 // workspaceDockPlan divides the room of the terminal page between the panels of
-// one workspace: the assistant, the monitor, the files panel and the notes, from
-// their edges inward in that order. Rank is who keeps a place in a narrow
-// window: the files panel, then the assistant, the monitor and the notes. What
-// the plan leaves is the room of the workspace's panes.
+// one workspace: the assistant, the monitor, the files panel, the notes and the
+// command history, from their edges inward in that order. Rank is who keeps a
+// place in a narrow window: the files panel, then the assistant, the monitor,
+// the notes and the history. What the plan leaves is the room of the
+// workspace's panes.
 func (state *State) workspaceDockPlan(workspace layoutcore.WorkspaceID, size gfx.Size) dockPlan {
 	return state.workspaceDockPlanIn(workspace, size, state.baseWorkspacePixelBounds(size))
 }
@@ -1195,13 +1196,6 @@ func (state *State) workspaceDockPlanWith(workspace layoutcore.WorkspaceID, size
 	// needs only the span the dock asks for.
 	fits := func(panel sidePanel, wide bool) bool {
 		return wide || state.panelEdge(panel) == components.DockBottom
-	}
-	if state.history.panel.open && !state.terminalOnly && fits(sidePanelHistory, bounds.Width >= historyPanelMinFrame) {
-		spec := state.dockSpec(sidePanelHistory, state.historyPanelWidth(bounds.Width), bounds)
-		if spec.Edge != components.DockBottom {
-			spec.Min = min(historyPanelMinWidth, spec.Extent)
-		}
-		level.add(sidePanelHistory, spec)
 	}
 	if assistant && !state.sidePanelDetached(sidePanelAssistant) && fits(sidePanelAssistant, size.Width >= aiDockAt) {
 		spec := state.dockSpec(sidePanelAssistant, state.aiPreferredWidth(size), bounds)
@@ -1230,6 +1224,14 @@ func (state *State) workspaceDockPlanWith(workspace layoutcore.WorkspaceID, size
 		}
 		spec.Rank = 3
 		level.add(sidePanelNotes, spec)
+	}
+	if state.history.panel.open && !state.terminalOnly && fits(sidePanelHistory, bounds.Width >= historyPanelMinFrame) {
+		spec := state.dockSpec(sidePanelHistory, state.historyPanelWidth(bounds.Width), bounds)
+		if spec.Edge != components.DockBottom {
+			spec.Min = min(historyPanelMinWidth, spec.Extent)
+		}
+		spec.Rank = 4
+		level.add(sidePanelHistory, spec)
 	}
 	return level.solve(state, bounds, gfx.Size{Width: minPaneWidth, Height: minPaneHeight}, state.snapScale)
 }

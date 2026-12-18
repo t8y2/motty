@@ -42,13 +42,9 @@ var (
 var historyPanelHits = tree.Feature("history-panel")
 
 var (
-	hitHistoryPanelClose         = tree.ID(historyPanelHits, "close")
-	hitHistoryPanelSearch        = tree.ID(historyPanelHits, "search")
-	hitHistoryPanelDivider       = tree.ID(historyPanelHits, "divider")
-	hitHistoryMenuDismiss        = tree.ID(historyPanelHits, "menu-dismiss")
-	hitHistoryMenuExecute        = tree.ID(historyPanelHits, "menu-execute")
-	hitHistoryMenuCopy           = tree.ID(historyPanelHits, "menu-copy")
-	hitHistoryMenuCopyToTerminal = tree.ID(historyPanelHits, "menu-copy-terminal")
+	hitHistoryPanelClose   = tree.ID(historyPanelHits, "close")
+	hitHistoryPanelSearch  = tree.ID(historyPanelHits, "search")
+	hitHistoryPanelDivider = tree.ID(historyPanelHits, "divider")
 )
 
 const (
@@ -78,37 +74,28 @@ type historyAnchor struct {
 	logical   uint64
 }
 
-// historyPanelMenu is the menu a secondary press on a history row opens.
-type historyPanelMenu struct {
-	open      bool
-	execution cmdhistory.Execution
-	at        gfx.Point
-}
-
 // historyPanelState is the command history side panel: the rows, the search and
-// scope controls, and the row menu.
+// scope controls.
 type historyPanelState struct {
 	open     bool
 	width    float32
 	resizing bool
 	all      bool
 
-	search        text.Editor
-	field         ui.Field
-	bound         bool
-	entries       []cmdhistory.Execution // every host, newest first
-	ranked        []int                  // indexes into entries, best first
-	query         string
-	rankKey       string
-	list          ui.ListState
-	rowScope      gfx.Scope
-	clickedRow    int
-	clickedDouble bool
+	search     text.Editor
+	field      ui.Field
+	bound      bool
+	entries    []cmdhistory.Execution // every host, newest first
+	ranked     []int                  // indexes into entries, best first
+	query      string
+	rankKey    string
+	list       ui.ListState
+	rowScope   gfx.Scope
+	clickedRow int
 
 	bounds gfx.Rect
 	body   gfx.Rect
 	stale  bool
-	menu   historyPanelMenu
 }
 
 // historyUI is the command history's state: the switch, the file, and the
@@ -449,14 +436,27 @@ func (state *State) loadHistoryPanel() {
 	state.rankHistoryPanel()
 }
 
+// historyPanelHost is the history key of the terminal in front and why it has
+// none: the message the panel shows for this-host scope when the key is empty.
+func (state *State) historyPanelHost() (string, string) {
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || session.term == nil {
+		return "", state.messages.History.StatusNoTerminal
+	}
+	if !state.historyAvailable(session) {
+		return "", state.messages.History.EmptyUnsupported
+	}
+	if session.host.NoHistory {
+		return "", state.messages.History.EmptyHostOff
+	}
+	return historyKey(session), ""
+}
+
 // historyPanelHostKey is the history key of the terminal in front, or empty
 // when the front session has no command history of its own.
 func (state *State) historyPanelHostKey() string {
-	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok || session.term == nil || !state.historyAvailable(session) || session.host.NoHistory {
-		return ""
-	}
-	return historyKey(session)
+	key, _ := state.historyPanelHost()
+	return key
 }
 
 // historyHostLabel is how a run's host key reads on screen.
@@ -490,7 +490,7 @@ func (state *State) rankHistoryPanel() {
 	type result struct{ index, score int }
 	found := make([]result, 0, min(len(panel.entries), historyMaxResults*2))
 	for index, execution := range panel.entries {
-		if !panel.all && hostKey != "" && execution.Host != hostKey {
+		if !panel.all && execution.Host != hostKey {
 			continue
 		}
 		if score, ok := compiled.Score(execution.Command); ok {
@@ -515,24 +515,42 @@ func (state *State) rankHistoryPanel() {
 	}
 }
 
-// historyPanelPointer handles the row gestures: a secondary press opens the
-// row menu, a double click runs the command in the front terminal, and a single
-// click reveals the session and line where that run executed.
-func (state *State) historyPanelPointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
+// historyPanelRow is the run under target, when target is a history row.
+func (state *State) historyPanelRow(target gfx.ID) (cmdhistory.Execution, bool) {
 	panel := &state.history.panel
-	if !panel.open || state.modal != modalNone || !state.terminalPage() {
-		return gfx.EventResult{}, false
-	}
-	if event.Kind != gfx.PointerDown || event.Button != gfx.PointerButtonSecondary {
-		return gfx.EventResult{}, false
-	}
-	slot, ok := event.Target.In(panel.rowScope)
+	slot, ok := target.In(panel.rowScope)
 	if !ok || panel.rowScope == 0 || slot < 0 || slot >= len(panel.ranked) {
+		return cmdhistory.Execution{}, false
+	}
+	return panel.entries[panel.ranked[slot]], true
+}
+
+// historyPanelKey handles the row actions Viva's List leaves to the page: Shift
+// and Enter copies onto the terminal line, and Delete removes the command from
+// history. Enter and double click are list submissions; Shift+F10 opens the row
+// menu through Viva's ContextMenu.
+func (state *State) historyPanelKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	panel := &state.history.panel
+	if event.Release || state.modal != modalNone || !panel.open || !state.terminalPage() || !state.historyPanelVisible() {
 		return gfx.EventResult{}, false
 	}
-	execution := panel.entries[panel.ranked[slot]]
-	panel.menu = historyPanelMenu{open: true, execution: execution, at: gfx.Point{X: event.X, Y: event.Y}}
-	return gfx.EventResult{Handled: true, Repaint: true}, true
+	if event.Key == gfx.KeyEnter && event.Modifiers == gfx.ModifierShift && !event.Repeat {
+		execution, ok := state.historyPanelRow(event.Target)
+		if !ok {
+			return gfx.EventResult{}, false
+		}
+		result := state.copyHistoryExecutionToTerminal(execution)
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: result.Focus}, true
+	}
+	if event.Key == gfx.KeyDelete {
+		execution, ok := state.historyPanelRow(event.Target)
+		if !ok {
+			return gfx.EventResult{}, false
+		}
+		state.deleteHistoryExecution(execution)
+		return gfx.EventResult{Handled: true, Repaint: true}, true
+	}
+	return gfx.EventResult{}, false
 }
 
 // revealHistoryExecution brings the run's session and terminal line into view.
@@ -556,6 +574,18 @@ func (state *State) revealHistoryExecution(execution cmdhistory.Execution) gfx.E
 	return state.revealHistoryAnchor(anchor)
 }
 
+// clearHistoryHighlights drops any command-history jump highlight in every
+// window sharing the history file, so a new jump lights only its own line.
+func (state *State) clearHistoryHighlights() {
+	for _, peer := range state.historyPeers() {
+		for index := range peer.sessions {
+			if t := peer.sessions[index].term; t != nil {
+				t.historyHighlightLogical, t.historyHighlightGen = 0, 0
+			}
+		}
+	}
+}
+
 // revealHistoryAnchor switches to the session and scrolls its terminal to the
 // command's line.
 func (state *State) revealHistoryAnchor(anchor historyAnchor) gfx.EventResult {
@@ -576,17 +606,50 @@ func (state *State) revealHistoryAnchor(anchor historyAnchor) gfx.EventResult {
 		state.status = state.messages.History.StatusScrollbackGone
 		return result
 	}
+	state.clearHistoryHighlights()
 	retained := int(line - screen.RetainedLine(0))
 	t.revealRetained(retained)
 	t.historyHighlightLogical, t.historyHighlightGen = anchor.logical, screen.BufferGeneration()
 	return result
 }
 
-// executeHistoryExecution runs the command in the terminal in front.
+// historyExecutionSession is the terminal an action on a run targets: the
+// session where the run executed when that session is still live here, else
+// the terminal in front. Switching to it first makes a double click and the row
+// menu run on the same terminal, and shows the output of what they run.
+func (state *State) historyExecutionSession(execution cmdhistory.Execution) (*Session, bool) {
+	if anchor, ok := state.history.anchors[execution.ID]; ok && anchor.owner == state && !state.closed {
+		if session, ok := state.sessionByIDPointer(anchor.sessionID); ok && session.term != nil {
+			if state.RevealSession(session.ID) {
+				state.clearHistoryHighlights()
+				return session, true
+			}
+		}
+	}
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if ok && session.term != nil {
+		state.clearHistoryHighlights()
+		return session, true
+	}
+	return nil, false
+}
+
+// executeHistoryExecution runs the command on the terminal the run belongs to.
 func (state *State) executeHistoryExecution(execution cmdhistory.Execution) gfx.EventResult {
 	result := gfx.EventResult{Handled: true, Repaint: true}
-	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok || session.term == nil {
+	if anchor, ok := state.history.anchors[execution.ID]; ok && anchor.owner != nil && !anchor.owner.closed && anchor.owner != state {
+		if raise := anchor.owner.options.Raise; raise != nil {
+			raise()
+		}
+		ownerResult := anchor.owner.executeHistoryExecution(execution)
+		ownerResult.Focus = gfx.ID{}
+		if invalidate := anchor.owner.options.Invalidate; invalidate != nil {
+			invalidate()
+		}
+		return ownerResult
+	}
+	session, ok := state.historyExecutionSession(execution)
+	if !ok {
 		state.showActionWarning(state.messages.History.Title, state.messages.History.StatusNoTerminal)
 		return result
 	}
@@ -613,12 +676,23 @@ func (state *State) copyHistoryExecution(execution cmdhistory.Execution) {
 	}
 }
 
-// copyHistoryExecutionToTerminal types the command into the terminal in front
-// without pressing Enter, so the user can edit the line first.
+// copyHistoryExecutionToTerminal types the command onto the terminal line the
+// run belongs to without pressing Enter, so the user can edit it first.
 func (state *State) copyHistoryExecutionToTerminal(execution cmdhistory.Execution) gfx.EventResult {
 	result := gfx.EventResult{Handled: true, Repaint: true}
-	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok || session.term == nil {
+	if anchor, ok := state.history.anchors[execution.ID]; ok && anchor.owner != nil && !anchor.owner.closed && anchor.owner != state {
+		if raise := anchor.owner.options.Raise; raise != nil {
+			raise()
+		}
+		ownerResult := anchor.owner.copyHistoryExecutionToTerminal(execution)
+		ownerResult.Focus = gfx.ID{}
+		if invalidate := anchor.owner.options.Invalidate; invalidate != nil {
+			invalidate()
+		}
+		return ownerResult
+	}
+	session, ok := state.historyExecutionSession(execution)
+	if !ok {
 		state.showActionWarning(state.messages.History.Title, state.messages.History.StatusNoTerminal)
 		return result
 	}
@@ -628,6 +702,38 @@ func (state *State) copyHistoryExecutionToTerminal(execution cmdhistory.Executio
 	}
 	result.Focus = state.activeTerminalFocusHit()
 	return result
+}
+
+// deleteHistoryExecution forgets the command on the host of the run and
+// refreshes the panels showing it.
+func (state *State) deleteHistoryExecution(execution cmdhistory.Execution) {
+	m := state.messages.History
+	store := state.historyStore()
+	if store == nil {
+		return
+	}
+	if err := store.Delete(execution.Host, execution.Command); err != nil {
+		state.status = fmt.Sprintf(m.StatusRemoveFailedFmt, err)
+		return
+	}
+	state.historyChanged(execution.Host, "", time.Time{})
+	for _, peer := range state.historyPeers() {
+		if peer.history.panel.open {
+			peer.loadHistoryPanel()
+			if invalidate := peer.options.Invalidate; invalidate != nil {
+				invalidate()
+			}
+		}
+	}
+	state.status = fmt.Sprintf(m.StatusRemovedFmt, execution.Command)
+}
+
+// focusHistoryResult puts the keyboard on the terminal after an action on a
+// history row handed it there.
+func (state *State) focusHistoryResult(result gfx.EventResult) {
+	if !result.Focus.IsZero() {
+		state.pendingFocus = result.Focus
+	}
 }
 
 // historyScopeChoices are the panel's switch values: this host, or every host.

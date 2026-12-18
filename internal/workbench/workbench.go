@@ -3745,9 +3745,6 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 	if result, handled := state.hostsPanelPointer(event); handled {
 		return result
 	}
-	if result, handled := state.historyPanelPointer(event); handled {
-		return result
-	}
 	// A mouse toggle changes input routing; return typing to its source terminal.
 	// Leave the click unhandled so the runtime still activates the switch.
 	if event.Kind == gfx.PointerUp && (event.Target == hitWorkspaceHeaderBroadcast || event.Target == hitWorkspaceHeaderLayoutDismiss) &&
@@ -4356,6 +4353,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if result, handled := state.menuKey(event); handled {
+		return result
+	}
+	if result, handled := state.historyPanelKey(event); handled {
 		return result
 	}
 	if result, handled := state.devEditorKey(event); handled {

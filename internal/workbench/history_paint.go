@@ -3,7 +3,6 @@ package workbench
 import (
 	"time"
 
-	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/cmdhistory"
@@ -22,7 +21,6 @@ func (state *State) declareHistoryPanel() {
 		panel.bounds, panel.body = gfx.Rect{}, gfx.Rect{}
 		panel.rowScope = 0
 		panel.clickedRow = -1
-		panel.clickedDouble = false
 		return
 	}
 	if panel.stale {
@@ -82,10 +80,13 @@ func (state *State) declareHistoryPanel() {
 // the history is empty or the search finds nothing.
 func (state *State) declareHistoryPanelBody(panel *historyPanelState) {
 	m, pal := state.messages.History, state.pal
+	hostKey, hostEmpty := state.historyPanelHost()
 	empty := ""
 	switch {
 	case !state.history.on && len(panel.entries) == 0:
 		empty = m.EmptyOff
+	case !panel.all && hostKey == "":
+		empty = hostEmpty
 	case len(panel.entries) == 0:
 		empty = m.EmptyNone
 	case len(panel.ranked) == 0:
@@ -93,7 +94,6 @@ func (state *State) declareHistoryPanelBody(panel *historyPanelState) {
 	}
 	panel.rowScope = 0
 	panel.clickedRow = -1
-	panel.clickedDouble = false
 	if empty != "" {
 		ui.Column().Grow(1).FillWidth().Items(ui.Center).PadSides(16, 24, 16, 24).Children(func() {
 			ui.Text(empty).FontSize(metrics.FontSizeS).Color(pal.muted).TextCenter()
@@ -101,17 +101,13 @@ func (state *State) declareHistoryPanelBody(panel *historyPanelState) {
 	} else {
 		ui.List(&panel.list, len(panel.ranked), state.declareHistoryPanelRow).
 			Grow(1).Basis(0).MinHeight(0).FillWidth().PadSides(4, 4, 4, 4).Scrollbars().Label(m.Title)
+		if index, submitted := panel.list.Submitted(); submitted && index >= 0 && index < len(panel.ranked) {
+			execution := panel.entries[panel.ranked[index]]
+			ui.After(func() { state.focusHistoryResult(state.executeHistoryExecution(execution)) })
+		}
 		if panel.clickedRow >= 0 && panel.clickedRow < len(panel.ranked) {
 			execution := panel.entries[panel.ranked[panel.clickedRow]]
-			if panel.clickedDouble {
-				ui.After(func() {
-					if result := state.executeHistoryExecution(execution); !result.Focus.IsZero() {
-						state.pendingFocus = result.Focus
-					}
-				})
-			} else {
-				ui.After(func() { state.revealHistoryExecution(execution) })
-			}
+			ui.After(func() { state.revealHistoryExecution(execution) })
 		}
 	}
 	ui.Text(m.Hint).FontSize(metrics.FontSizeS).Color(pal.faint).LineHeight(18).Ellipsis().Shrink(0).PadSides(0, 10, 8, 10)
@@ -127,9 +123,8 @@ func (state *State) declareHistoryPanelRow(row ui.ListRow) {
 	}
 	panel.rowScope = row.ID.Scope()
 	if canvas := ui.Canvas(); canvas != nil && canvas.Clicked(row.ID) {
-		panel.clickedRow = index
-		if info, ok := canvas.ClickInfo(); ok && info.DoubleClick() {
-			panel.clickedDouble = true
+		if info, ok := canvas.ClickInfo(); !ok || !info.DoubleClick() {
+			panel.clickedRow = index
 		}
 	}
 	execution := panel.entries[panel.ranked[index]]
@@ -145,6 +140,29 @@ func (state *State) declareHistoryPanelRow(row ui.ListRow) {
 			ui.Text(execution.Command).FontSize(metrics.FontSizeM).Color(pal.text).Ellipsis()
 			ui.Text(state.historyExecutionDetail(execution)).FontSize(metrics.FontSizeS).Color(pal.muted).Ellipsis()
 		})
+	})
+	state.declareHistoryPanelRowMenu(row.Element, execution)
+}
+
+// declareHistoryPanelRowMenu gives one run its context menu: a secondary press
+// opens it at the pointer and Shift+F10 opens it from the focused row, both
+// through Viva's ContextMenu.
+func (state *State) declareHistoryPanelRowMenu(target ui.Box, execution cmdhistory.Execution) {
+	m := state.messages.History
+	ui.ContextMenu(target, func(menu *ui.MenuItems) {
+		if menu.Item(m.Execute).Icon(lucideIcons[iconPlay]).Clicked() {
+			ui.After(func() { state.focusHistoryResult(state.executeHistoryExecution(execution)) })
+		}
+		if menu.Item(m.Copy).Icon(lucideIcons[iconCopy]).Clicked() {
+			ui.After(func() { state.copyHistoryExecution(execution) })
+		}
+		if menu.Item(m.CopyToTerminal).Icon(lucideIcons[iconTerminal]).Clicked() {
+			ui.After(func() { state.focusHistoryResult(state.copyHistoryExecutionToTerminal(execution)) })
+		}
+		menu.Separator()
+		if menu.Item(m.Remove).Icon(lucideIcons[iconTrash]).Destructive().Clicked() {
+			ui.After(func() { state.deleteHistoryExecution(execution) })
+		}
 	})
 }
 
@@ -166,38 +184,4 @@ func (state *State) historyExecutionDetail(execution cmdhistory.Execution) strin
 		return stamp
 	}
 	return stamp + " · " + host
-}
-
-// declareHistoryPanelMenu declares the row's menu while it is open.
-func (state *State) declareHistoryPanelMenu() {
-	menu := &state.history.panel.menu
-	if !menu.open {
-		return
-	}
-	if state.modal != modalNone || !state.historyPanelVisible() {
-		menu.open = false
-		return
-	}
-	m := state.messages.History
-	var rows menuRows
-	rows.add(components.ContextMenuItem{ID: hitHistoryMenuExecute, Label: m.Execute, Icon: lucideIcons[iconPlay]})
-	rows.add(components.ContextMenuItem{ID: hitHistoryMenuCopy, Label: m.Copy, Icon: lucideIcons[iconCopy]})
-	rows.add(components.ContextMenuItem{ID: hitHistoryMenuCopyToTerminal, Label: m.CopyToTerminal, Icon: lucideIcons[iconTerminal]})
-	state.declareRowsMenu(&menu.open, menu.at, hitHistoryMenuDismiss, &rows, state.chooseHistoryPanelMenu)
-}
-
-func (state *State) chooseHistoryPanelMenu(id gfx.ID) {
-	execution := state.history.panel.menu.execution
-	switch id {
-	case hitHistoryMenuExecute:
-		if result := state.executeHistoryExecution(execution); !result.Focus.IsZero() {
-			state.pendingFocus = result.Focus
-		}
-	case hitHistoryMenuCopy:
-		state.copyHistoryExecution(execution)
-	case hitHistoryMenuCopyToTerminal:
-		if result := state.copyHistoryExecutionToTerminal(execution); !result.Focus.IsZero() {
-			state.pendingFocus = result.Focus
-		}
-	}
 }
