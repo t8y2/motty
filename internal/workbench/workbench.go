@@ -770,14 +770,20 @@ type State struct {
 	// dockDragWorkspace is the workspace whose panel the drag sizes; a drag does
 	// not follow the user into another one.
 	dockDragWorkspace layoutcore.WorkspaceID
-	mux               muxPanel
-	hostSideRows      []hostSideRow
-	hostTreeRows      []hostTreeRow
-	hostList          hostCatalogList
-	hostDetail        hostDetailState
-	hostGridDrag      hostGridDrag
-	hostsScroll       float32
-	tabDrag           tabDrag
+	// dockStackDragPanel is 1 plus the lower panel of a stack whose divider the
+	// pointer holds; dockStackDragFrom and dockStackDragStart are the pointer's Y
+	// and the top panel's share when the press began.
+	dockStackDragPanel                    uint8
+	dockStackDragFrom, dockStackDragStart float32
+	dockStackDragWorkspace                layoutcore.WorkspaceID
+	mux                                   muxPanel
+	hostSideRows                          []hostSideRow
+	hostTreeRows                          []hostTreeRow
+	hostList                              hostCatalogList
+	hostDetail                            hostDetailState
+	hostGridDrag                          hostGridDrag
+	hostsScroll                           float32
+	tabDrag                               tabDrag
 	// tabGhost is where the dragged tab was last drawn, and tabLanding the tab
 	// just dropped, which slides from there to its slot on the next paint.
 	tabGhost      gfx.Point
