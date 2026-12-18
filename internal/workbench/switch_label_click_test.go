@@ -112,4 +112,10 @@ func TestSettingsSwitchLabelClickDoesNotToggle(t *testing.T) {
 	if !state.backgroundOutputAlerts {
 		t.Fatal("clicking the switch did not flip it")
 	}
+	if err := view.Driver().Key(gfx.KeySpace, 0); err != nil {
+		t.Fatal(err)
+	}
+	if state.backgroundOutputAlerts {
+		t.Fatal("Space on the focused switch did not flip it")
+	}
 }

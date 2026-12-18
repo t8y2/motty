@@ -198,7 +198,7 @@ func (s *State) declareNoteSidebarTree(n *notesUI, width, height float32) {
 				s.noteSearchChanged(n)
 			}
 			ui.Row().Gap(8).Items(ui.Center).Shrink(0).Children(func() {
-				s.switchBox(hitNoteSideLinked, s.pageFlag(!n.sideAll), !n.sideAll, linked)
+				s.switchBox(hitNoteSideLinked, s.pageFlag(!n.sideAll), linked)
 				ui.Text(linked).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(s.pal.text)
 			})
 			if !s.sidePanelDetached(sidePanelNotes) {

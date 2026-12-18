@@ -364,7 +364,7 @@ func (state *State) declareRuleManagerRow(row ui.ListRow) {
 				}
 			}
 			width, height := components.SwitchExtent(*ui.PageTheme(), false)
-			state.switchBox(id, state.pageFlag(on), on, label).Absolute().Left(10).Top(7).Size(width, height)
+			state.switchBox(id, state.pageFlag(on), label).Absolute().Left(10).Top(7).Size(width, height)
 		})
 		state.declareIconButton(hitRuleManagerEdit.At(index), iconPencil, m.Edit+": "+name, false, iconButtonQuiet).Size(32, 32)
 	})

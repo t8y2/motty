@@ -1425,7 +1425,7 @@ func (page *settingsPage) smallButtons(disabled bool, actions []components.Butto
 
 // switchSlot declares a switch with the application's identity and returns it.
 func (page *settingsPage) switchSlot(id gfx.ID, on, disabled bool, label string) ui.Box {
-	return page.state.switchBox(id, page.state.pageFlag(on), on, label).Disabled(disabled)
+	return page.state.switchBox(id, page.state.pageFlag(on), label).Disabled(disabled)
 }
 
 // button declares a small button with the application's identity and returns it.

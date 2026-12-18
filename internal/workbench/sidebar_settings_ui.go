@@ -137,7 +137,7 @@ func (state *State) declareSidebarSettingsBody() {
 				ui.Text(m.HideAppNavigation).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).Ellipsis()
 				ui.Paragraph(m.HideAppNavigationDescription, 2).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).LineHeight(16)
 			})
-			state.switchBox(hitSettingsHideAppNavigation, state.pageFlag(state.appNavigation.hide), state.appNavigation.hide, m.HideAppNavigation)
+			state.switchBox(hitSettingsHideAppNavigation, state.pageFlag(state.appNavigation.hide), m.HideAppNavigation)
 		})
 		editor.list = ui.List(&editor.rows, len(editor.pages), editor.rowDecl).Grow(1).MinHeight(0).FillWidth().
 			PadSides(0, 14, 0, 0).AlwaysScrollbars().ScrollbarSize(14).
@@ -168,7 +168,7 @@ func (state *State) declareSidebarEntry(row ui.ListRow) {
 			ui.Row().Grow(1).Gap(10).Items(ui.Center).Children(func() {
 				ui.Icon(lucideIcons[page.icon]).Size(18, 18).Color(color).Shrink(0)
 				ui.Text(label).FontSize(theme.Metrics.FontSizeM).Color(color).Ellipsis().Grow(1)
-				state.switchBox(hitSidebarToggles.At(int(page.page)), state.pageFlag(checked), checked, label).
+				state.switchBox(hitSidebarToggles.At(int(page.page)), state.pageFlag(checked), label).
 					Disabled(page.page == navPageHosts)
 			})
 		})

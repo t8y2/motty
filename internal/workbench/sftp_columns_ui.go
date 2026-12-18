@@ -175,7 +175,7 @@ func (state *State) declareSFTPColumn(row ui.ListRow) {
 			reorderHandle(hitSFTPColumnSettingsHandles.At(row.Index), label, fixed, sftpColumnCardHeight)
 			ui.Row().Grow(1).Gap(10).Items(ui.Center).Children(func() {
 				ui.Text(label).FontSize(theme.Metrics.FontSizeM).Color(color).Ellipsis().Grow(1)
-				toggle := state.switchBox(hitSFTPColumnSettingsToggles.At(index), state.pageFlag(enabled), enabled, label)
+				toggle := state.switchBox(hitSFTPColumnSettingsToggles.At(index), state.pageFlag(enabled), label)
 				if fixed {
 					toggle.Disabled(true)
 				}

@@ -430,7 +430,7 @@ func (state *State) declareRemoteLogAutoScroll(view *remoteLogView) {
 		color = state.pal.muted
 	}
 	ui.Row().Gap(8).Items(ui.Center).Shrink(0).Children(func() {
-		state.switchBox(hitRemoteLogAutoScroll, &view.follow, view.follow, label).Disabled(disabled)
+		state.switchBox(hitRemoteLogAutoScroll, &view.follow, label).Disabled(disabled)
 		ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(color)
 	})
 }

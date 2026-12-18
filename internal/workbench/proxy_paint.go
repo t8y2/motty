@@ -348,9 +348,9 @@ func (state *State) declareProxyRow(row ui.ListRow) {
 			ui.Text(route.cells[column-1]).PadX(theme.Metrics.GapItem).Width(width).Shrink(0).Ellipsis()
 		}
 		ui.Row().Width(state.proxyColumns[3].Width).Height(height).Shrink(0).Gap(8).Items(ui.Center).Children(func() {
-			ui.Switch(state.pageFlag(!route.Stopped), "").Label(route.label).Small().Size(24, 14).
-				MarginSides(0, 0, 0, theme.Metrics.GapItem).Shrink(0).
-				Hit(hitProxyRowSwitchList.At(int(route.ID)), route.label)
+			state.switchBox(hitProxyRowSwitchList.At(int(route.ID)), state.pageFlag(!route.Stopped), route.label).
+				Small().Size(24, 14).
+				MarginSides(0, 0, 0, theme.Metrics.GapItem).Shrink(0)
 			statusText, statusColor := messages.ProxyRunning, pal.accent
 			if route.Stopped {
 				statusText, statusColor = messages.ProxyStopped, pal.muted

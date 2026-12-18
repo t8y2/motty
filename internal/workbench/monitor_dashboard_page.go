@@ -731,7 +731,7 @@ func (state *State) declareDashboardPickerFilters() {
 			e.scroll = 0
 		}
 		ui.Row().Gap(8).Items(ui.Center).Shrink(0).Children(func() {
-			state.switchBox(hitDashboardSelectedOnly, state.pageFlag(e.selectedOnly), e.selectedOnly, m.SelectedOnly)
+			state.switchBox(hitDashboardSelectedOnly, state.pageFlag(e.selectedOnly), m.SelectedOnly)
 			ui.Text(m.SelectedOnly).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.text)
 		})
 	})
