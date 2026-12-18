@@ -1,7 +1,9 @@
 package workbench
 
 import (
+	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
@@ -620,4 +622,36 @@ func TestSwitchConnectionButtonOnAFullscreenDesktop(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectSwitchPicker(t, state, session.ID, "the fullscreen bar's button")
+}
+
+// A custom shell chosen in the switch picker starts as it does from the
+// new-tab picker: with its own arguments and environment.
+func TestSwitchConnectionStartsACustomShellWithItsSettings(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	custom := filepath.Join(t.TempDir(), "custom-shell")
+	setupLocalShellMenu(state, []localshell.Choice{{Name: "sh", Path: "/bin/sh", Default: true}}, nil)
+	state.openNewCustomShellDialog()
+	fillCustomShellDialog(state, "Custom", custom, "-l -x", "FOO=bar\r\n", "", hostIconAuto)
+	state.Click(hitLocalStartupSubmit)
+	if state.modal != modalNone || len(state.localCustomShells) != 1 {
+		t.Fatalf("saving the custom shell: modal=%v error=%q", state.modal, state.dialogError)
+	}
+	index := slices.IndexFunc(state.localShellMenu.choices, func(choice localshell.Choice) bool { return choice.Path == custom })
+	if index < 0 {
+		t.Fatal("the custom shell is not offered")
+	}
+	state.closeConfirmOff = true
+	state.openSwitchConnectionPicker(state.activeSessionID)
+	state.chooseSwitchConnection(state.activeSessionID, hitConnectPickShells.At(index))
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || !session.isLocal() || session.host.localShell != custom {
+		t.Fatalf("switched to %+v, want the custom shell", session)
+	}
+	conn, ok := session.conn.(*localConn)
+	if !ok {
+		t.Fatalf("the new session's connection is %T", session.conn)
+	}
+	if !slices.Equal(conn.args, []string{"-l", "-x"}) || !slices.Equal(conn.env, []string{"FOO=bar"}) {
+		t.Fatalf("custom shell started with args %q env %q", conn.args, conn.env)
+	}
 }
