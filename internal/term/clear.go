@@ -5,7 +5,7 @@ package term
 // suggests the input belongs to the program that is still redrawing.
 // Leave a pending CSI 3J intact: local input cannot undo a history erase.
 func (t *Terminal) AllowScrollbackOnClear() {
-	if t.onAlt || t.commandRunning || !t.modes.CursorVisible || t.modes.Mouse != MouseOff {
+	if t.onAlt || t.commandRunning || t.keypadRedraw || !t.modes.CursorVisible || t.modes.Mouse != MouseOff {
 		return
 	}
 	t.mainScreenCleared = false

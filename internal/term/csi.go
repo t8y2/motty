@@ -33,6 +33,7 @@ func (t *Terminal) escDispatch(b byte) {
 		t.modes.AppKeypad = true
 	case '>':
 		t.modes.AppKeypad = false
+		t.keypadRedraw = false
 	case 'n':
 		t.gl = 2
 	case 'o':
@@ -377,6 +378,9 @@ func (t *Terminal) eraseDisplay(mode int) {
 		}
 		if !t.onAlt {
 			t.mainScreenCleared = true
+			if t.modes.AppKeypad && !t.modes.CursorVisible {
+				t.keypadRedraw = true
+			}
 		}
 		if !t.onAlt && t.screenClearedFn != nil {
 			t.screenClearedFn()
@@ -571,6 +575,7 @@ func (t *Terminal) leaveAlt(clearScreen bool) {
 }
 
 func (t *Terminal) softReset() {
+	t.keypadRedraw = false
 	t.scrollbackErased = false
 	t.modes.Insert, t.modes.Origin, t.modes.AppCursorKeys, t.modes.AppKeypad = false, false, false, false
 	t.modes.CursorVisible = true

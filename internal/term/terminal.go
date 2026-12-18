@@ -205,6 +205,9 @@ type Terminal struct {
 	// mainScreenCleared prevents repeated CSI 2J redraws from the same
 	// main-screen program from adding one copy of every frame to history.
 	mainScreenCleared bool
+	// top temporarily shows the cursor for input. Remember its hidden-cursor
+	// clear until it releases the keypad, which a shell may then use too.
+	keypadRedraw bool
 	// scrollbackErased marks a CSI 3J that dropped the history, so the display
 	// erase belonging to the same clear erases in place instead of moving the
 	// rows it wipes back into the history the scrollback erase just emptied.
@@ -732,6 +735,7 @@ func (t *Terminal) SetCursorFromProgram(fromProgram bool) {
 func (t *Terminal) Reset() {
 	t.parser = parser{}
 	t.mainScreenCleared = false
+	t.keypadRedraw = false
 	t.scrollbackErased = false
 	t.kitty = nil
 	t.discardImageJobs()
