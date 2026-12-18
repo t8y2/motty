@@ -40,6 +40,9 @@ func TestAutoCompact(t *testing.T) {
 		if ev.Kind == EventToolStart {
 			starts++
 		}
+		if ev.Kind == EventDone && ev.UsageIncomplete {
+			t.Error("a rejected request without usage should not mark successful usage incomplete")
+		}
 	})
 	if e != nil || len(got) != 4 || commits != 1 || starts != 1 || len(p.reqs) != 4 || len(p.reqs[2].Tools) != 0 {
 		t.Fatal(e, len(got), commits, starts, len(p.reqs))

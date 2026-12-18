@@ -154,9 +154,11 @@ func (s *State) conversationCostText(v store.ConversationUsage, prices map[[2]st
 	var total int64
 	complete := true
 	for _, r := range v.Records {
-		p := s.cachedUsagePrices(r.Provider, r.Model, prices)
 		cost, priced := r.NanoUSD, r.Complete
-		if hasModelPrices(p) {
+		// Older records can have a completed estimate without a price snapshot.
+		// Only those records need the current catalog as a fallback.
+		if legacyUnpricedRecord(r) {
+			p := s.cachedUsagePrices(r.Provider, r.Model, prices)
 			cost, priced = usage.Cost(r.Tokens, p)
 		}
 		total += cost
@@ -190,10 +192,16 @@ func formatUsageCost(n int64) string {
 }
 
 func (s *State) usagePrices(record usage.Record) modelcatalog.Prices {
-	if prices, ok := s.currentUsagePrices(record.Provider, record.Model); ok {
-		return prices
+	if legacyUnpricedRecord(record) {
+		if prices, ok := s.currentUsagePrices(record.Provider, record.Model); ok {
+			return prices
+		}
 	}
 	return record.Prices
+}
+
+func legacyUnpricedRecord(r usage.Record) bool {
+	return r.Complete && r.NanoUSD == 0 && !hasModelPrices(r.Prices) && r.Tokens != (llm.Usage{})
 }
 
 func (s *State) currentUsagePrices(provider, name string) (modelcatalog.Prices, bool) {

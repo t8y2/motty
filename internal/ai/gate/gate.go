@@ -371,8 +371,10 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 		if err != nil {
 			return failure(err)
 		}
-		if _, err := g.targetSession(item.session); err != nil {
-			return failure(err)
+		if g.Target != nil {
+			if _, allowed := g.allowedSession(item.session); !allowed {
+				return Result{Text: "the original session is outside this request's locked target and explicit @references", IsError: true}
+			}
 		}
 		sessions, err := g.Backend.Sessions(ctx)
 		if err != nil {

@@ -12,9 +12,21 @@ import (
 // stays on the track itself, with the hand pointer over the control and the
 // arrow over the words.
 func (state *State) switchBox(id gfx.ID, value *bool, label string) ui.Box {
-	width, height := components.SwitchExtent(state.switchTheme(), false)
-	return ui.Switch(value, "").Size(width, height).
-		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleSwitch, Cursor: gfx.PointerCursorHand}).
-		HitExact().
+	theme := state.switchTheme()
+	width, height := components.SwitchExtent(theme, false)
+	// The pinned Viva switch paints its own hit and ignores HitWith's cursor.
+	// A slot lets the application declare the exact accessible hit it needs.
+	return ui.Slot().Size(width, height).
+		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleSwitch, Cursor: gfx.PointerCursorHand, Checked: *value}).
+		Draw(func(d *ui.DrawContext) {
+			control := components.BeginSwitch(d.Canvas, theme, gfx.ID{}, d.Rect, *value).
+				Recipe(func(theme gfx.Theme, _ gfx.State, progress float32) components.SwitchLook {
+					return state.switchLook(theme, d.State, progress)
+				})
+			if d.State.Disabled {
+				control = control.Disabled()
+			}
+			control.Paint()
+		}).
 		Shrink(0)
 }

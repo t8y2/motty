@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -9,6 +10,17 @@ import (
 	"motty/internal/ai/llm"
 	"motty/internal/ai/tools"
 )
+
+func TestFailedRequestsWithoutUsageDoNotRecordCosts(t *testing.T) {
+	p := &fakeProvider{turns: []turn{{err: errors.New("connection failed")}}}
+	cfg := newCfg(p, &fakeBackend{}, true)
+	cfg.OnRequest = func(contextmgr.Snapshot, llm.Usage) {
+		t.Fatal("failed request without usage must not enter the ledger")
+	}
+	if _, err := Run(t.Context(), cfg, nil, "hello", func(Event) {}); err == nil {
+		t.Fatal("expected provider failure")
+	}
+}
 
 func TestUsageAnchorInsideAgent(t *testing.T) {
 	p := &fakeProvider{turns: []turn{

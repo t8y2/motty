@@ -30,6 +30,15 @@ func TestProjectedToolBudget(t *testing.T) {
 	}
 }
 
+func TestUnknownWindowPreservesToolResults(t *testing.T) {
+	text := strings.Repeat("x", 60000)
+	req := llm.Request{Messages: []llm.Message{{Role: llm.RoleTool, Text: text}}}
+	view, _, err := Project(req, modelcatalog.Limits{}, true, false)
+	if err != nil || view.Messages[0].Text != text {
+		t.Fatalf("unknown window changed tool output: length %d, error %v", len(view.Messages[0].Text), err)
+	}
+}
+
 func TestModelOutputCeiling(t *testing.T) {
 	l := modelcatalog.Limits{Context: 8192, Output: 8192}
 	for _, maximum := range []int{0, 1024, 8192} {

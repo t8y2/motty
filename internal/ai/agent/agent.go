@@ -382,11 +382,11 @@ func Run(ctx context.Context, cfg Config, history []llm.Message, userText string
 				}
 			}
 			snap.Next = cfg.Projection.Anchor
-			if cfg.OnRequest != nil {
+			if cfg.OnRequest != nil && (err == nil || u != (llm.Usage{})) {
 				cfg.OnRequest(snap, u)
 			}
 			usage = usage.Add(u)
-			usageIncomplete = usageIncomplete || u == (llm.Usage{})
+			usageIncomplete = usageIncomplete || err == nil && u == (llm.Usage{})
 			rejectedDraft = turn == 1 && !visible && isOverflow(err)
 			if err == nil || visible || !cfg.AutoCompact || views.attempted || !isOverflow(err) {
 				break

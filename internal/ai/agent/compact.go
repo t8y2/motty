@@ -102,7 +102,7 @@ func Compact(ctx context.Context, cfg Config, h []llm.Message, old contextmgr.Ch
 		}
 		req := llm.Request{Model: cfg.Model, System: summaryPrompt, MaxTokens: cap, Messages: []llm.Message{{Role: llm.RoleUser, Text: summary + "\n" + chunk}}}
 		answer, tools, _, u, stop, e := stream(ctx, cfg.Provider, req, 1, func(Event) {})
-		if cfg.OnCompactUsage != nil {
+		if cfg.OnCompactUsage != nil && (e == nil || u != (llm.Usage{})) {
 			cfg.OnCompactUsage(u)
 		}
 		if e != nil {

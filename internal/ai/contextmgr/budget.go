@@ -122,7 +122,7 @@ func Project(req llm.Request, limits modelcatalog.Limits, prune, emergency bool)
 // Project uses the same tool-result view for the composer and the wire request.
 // Truncation never changes the stored transcript or the current tool protocol.
 func (p Projection) Project(req llm.Request, limits modelcatalog.Limits, prune, emergency bool) (llm.Request, Snapshot, error) {
-	if !prune {
+	if !prune || limits.Context <= 0 {
 		s, e := p.measure(req, limits)
 		return req, s, e
 	}

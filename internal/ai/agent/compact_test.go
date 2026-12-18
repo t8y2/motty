@@ -45,7 +45,7 @@ func TestSummaryOverflowPreservesRemainder(t *testing.T) {
 	p := &fakeProvider{turns: []turn{{err: &llm.HTTPError{StatusCode: 400, Body: "context_length_exceeded"}}, {events: []llm.Event{text("first"), done(5, 2)}}, {events: []llm.Event{text("final"), done(6, 2)}}}}
 	calls := 0
 	cp, e := Compact(context.Background(), Config{Provider: p, OnCompactUsage: func(llm.Usage) { calls++ }}, compactHistory(), contextmgr.Checkpoint{})
-	if e != nil || calls != 3 || cp.Summary != "final" {
+	if e != nil || calls != 2 || cp.Summary != "final" {
 		t.Fatal(cp, calls, e)
 	}
 	first, second := p.reqs[1].Messages[0].Text, p.reqs[2].Messages[0].Text
