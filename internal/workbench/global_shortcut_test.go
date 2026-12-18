@@ -8,65 +8,81 @@ import (
 )
 
 func TestGlobalTogglePortalConsent(t *testing.T) {
-	var reply func(app.GlobalShortcutResult)
 	var requested string
+	var reply func(app.GlobalShortcutResult)
+	state := &State{shortcuts: defaultShortcuts()}
+	state.options.SetGlobalToggleShortcut = func(app.GlobalShortcut, bool) error { return nil }
+	state.restoreGlobalToggleShortcut(nil)
+	legacy := *state.savedGlobalToggleShortcut()
+	custom := savedGlobalShortcut{Key: "y", Modifiers: legacy.Modifiers}
+	approved := savedGlobalShortcut{Key: "m", Modifiers: legacy.Modifiers, PortalApproved: true}
 	portal := &GlobalShortcutPortal{Request: func(key app.GlobalShortcut, done func(app.GlobalShortcutResult)) error {
 		requested, reply = key.Key, done
 		return nil
 	}}
-	state := &State{shortcuts: defaultShortcuts()}
-	state.options.SetGlobalToggleShortcut = func(_ app.GlobalShortcut, enabled bool) error {
-		if enabled {
-			t.Fatal("bypassed the portal")
-		}
-		return nil
-	}
-	state.restoreGlobalToggleShortcut(nil)
-	legacy := state.savedGlobalToggleShortcut()
-	if legacy.Key != "m" || legacy.PortalApproved {
-		t.Fatal("unexpected non-portal default")
-	}
 	state.options.GlobalShortcutPortal = portal
-	for _, saved := range []*savedGlobalShortcut{nil, {}, legacy} {
+	check := func(want string, saved savedGlobalShortcut) {
+		t.Helper()
+		if got := *state.savedGlobalToggleShortcut(); requested != want || got != saved {
+			t.Fatalf("requested %q, saved %+v; want %q, %+v", requested, got, want, saved)
+		}
+		requested = ""
+	}
+	known := false
+	portal.HasBinding = func(bool) bool { return known }
+	for _, saved := range []*savedGlobalShortcut{nil, {}, &legacy, &custom} {
 		state.restoreGlobalToggleShortcut(saved)
 		state.ApplyGlobalToggleShortcut()
-		if state.globalToggleShortcut.Valid() || reply != nil {
-			t.Fatal("startup requested an unconfirmed shortcut")
+		if reply != nil || state.globalToggleShortcut.Valid() || saved != nil && *state.savedGlobalToggleShortcut() != *saved {
+			t.Fatal("startup requested, displayed or lost an unconfirmed shortcut")
 		}
 	}
-	portal.PreviouslyBound = func() (bool, error) { return false, app.ErrUnsupported }
-	state.restoreGlobalToggleShortcut(&savedGlobalShortcut{Key: "y", Modifiers: legacy.Modifiers})
-	replacement := state.globalToggleShortcut
-	if replacement.Char != 'y' {
-		t.Fatal("a settings lookup failure discarded an explicit chord")
-	}
-	portal.PreviouslyBound = func() (bool, error) { return true, nil }
-	state.restoreGlobalToggleShortcut(legacy)
-	if state.globalToggleShortcut != suggestedGlobalToggleShortcut() {
-		t.Fatal("lost the previously approved default")
-	}
-	state.resetGlobalToggleShortcut()
-	portal.PreviouslyBound = nil
-	for _, status := range []app.GlobalShortcutStatus{app.GlobalShortcutCanceled, app.GlobalShortcutFailed, app.GlobalShortcutBound} {
+	replacement := state.globalToggleChoice
+	for _, status := range []app.GlobalShortcutStatus{app.GlobalShortcutCanceled, app.GlobalShortcutFailed} {
 		state.openGlobalShortcutCapture()
-		state.clickShortcutCapture(hitShortcutCaptureReset)
-		if requested != "M" || state.savedGlobalToggleShortcut().Key != "" {
-			t.Fatal("saved a pending or rejected shortcut")
-		}
+		state.captureGlobalShortcut(gfx.KeyEvent{}, replacement)
 		reply(app.GlobalShortcutResult{Status: status})
+		check("Y", custom)
 	}
-	saved := state.savedGlobalToggleShortcut()
-	if !saved.PortalApproved || saved.Key != "m" {
-		t.Fatal("did not save the confirmed shortcut")
+	state.clearGlobalToggleShortcut()
+	check("", savedGlobalShortcut{})
+
+	state.profileDeferred, known = true, true
+	state.restoreGlobalToggleShortcut(&legacy)
+	state.ApplyGlobalToggleShortcut()
+	check("", legacy)
+	state.restoreGlobalToggleShortcut(&legacy)
+	state.profileDeferred = false
+	state.ApplyGlobalToggleShortcut()
+	check("M", legacy)
+	reply(app.GlobalShortcutResult{Status: app.GlobalShortcutBound})
+	if state.globalToggleShortcut != defaultGlobalToggleShortcut() {
+		t.Fatal("unlock did not activate the migrated shortcut")
 	}
-	state.restoreGlobalToggleShortcut(saved)
+	state.profileDeferred = true
+	state.restoreGlobalToggleShortcut(state.savedGlobalToggleShortcut())
+	state.ApplyGlobalToggleShortcut()
+	check("M", approved)
+	portal.HasBinding = func(fallback bool) bool { return fallback }
+	state.ApplyGlobalToggleShortcut()
+	check("", approved)
+	state.profileDeferred = false
+	state.ApplyGlobalToggleShortcut()
+	reply(app.GlobalShortcutResult{Status: app.GlobalShortcutCanceled})
+	check("M", savedGlobalShortcut{})
+
+	state.restoreGlobalToggleShortcut(&custom)
+	state.ApplyGlobalToggleShortcut()
+	reply(app.GlobalShortcutResult{Status: app.GlobalShortcutFailed})
+	check("Y", custom)
+	state.resetGlobalToggleShortcut()
+	state.openGlobalShortcutCapture()
+	state.clickShortcutCapture(hitShortcutCaptureReset)
+	check("M", savedGlobalShortcut{})
+	reply(app.GlobalShortcutResult{Status: app.GlobalShortcutBound})
 	state.openGlobalShortcutCapture()
 	state.captureGlobalShortcut(gfx.KeyEvent{}, replacement)
-	if requested != "Y" {
-		t.Fatal("replacement was not requested")
-	}
+	check("Y", approved)
 	reply(app.GlobalShortcutResult{Status: app.GlobalShortcutCanceled})
-	if requested != "M" || *state.savedGlobalToggleShortcut() != *saved {
-		t.Fatal("canceling the replacement lost the previous binding")
-	}
+	check("M", approved)
 }

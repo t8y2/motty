@@ -135,22 +135,23 @@ func (g *globalToggle) portal() *workbench.GlobalShortcutPortal {
 	if !wayland && os.Getenv("DISPLAY") != "" {
 		return nil
 	}
-	portal := &workbench.GlobalShortcutPortal{Request: g.bind}
-	if slices.Contains(strings.Split(os.Getenv("XDG_CURRENT_DESKTOP"), ":"), "GNOME") {
-		portal.PreviouslyBound = gnomeToggleBound
-	}
-	return portal
+	return &workbench.GlobalShortcutPortal{Request: g.bind, HasBinding: gnomeToggleBound}
 }
 
-// Older builds wrote Ctrl+Alt+M even when the user dismissed GNOME's
-// prompt. GNOME stores accepted shortcuts by application and shortcut ID.
-var gnomeToggleBound = sync.OnceValues(func() (bool, error) {
+// GNOME stores accepted shortcuts by application and shortcut ID.
+func gnomeToggleBound(fallback bool) bool {
+	if !slices.Contains(strings.Split(os.Getenv("XDG_CURRENT_DESKTOP"), ":"), "GNOME") {
+		return fallback
+	}
 	const schema = "org.gnome.settings-daemon.global-shortcuts.application:/org/gnome/settings-daemon/global-shortcuts/" + applicationID + "/"
 	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "gsettings", "get", schema, "shortcuts").Output()
-	return strings.Contains(string(out), "('global-shortcut',"), err
-})
+	if err != nil {
+		return fallback
+	}
+	return strings.Contains(string(out), "('global-shortcut',")
+}
 
 // OpenWindow wraps Viva's Application.OpenWindow boundary so activation,
 // deactivation and closure of a workbench window are tracked for global

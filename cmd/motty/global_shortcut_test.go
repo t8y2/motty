@@ -25,36 +25,6 @@ func TestGlobalTogglePortalRouting(t *testing.T) {
 	}
 }
 
-func TestGlobalToggleIgnoresSupersededPortalReply(t *testing.T) {
-	var reply func(app.GlobalShortcutResult)
-	var posted func()
-	toggle := newGlobalToggle(func(fn func()) { posted = fn }, nil)
-	toggle.register = func(_ app.GlobalShortcut, _ func(), done func(app.GlobalShortcutResult)) (func(), error) {
-		reply = done
-		return func() {}, nil
-	}
-	key := app.GlobalShortcut{Key: "M", Modifiers: gfx.ModifierControl | gfx.ModifierAlt}
-	calls := 0
-	for i := range 2 {
-		if err := toggle.bind(key, func(app.GlobalShortcutResult) { calls++ }); err != nil {
-			t.Fatal(err)
-		}
-		if i == 0 {
-			reply(app.GlobalShortcutResult{Status: app.GlobalShortcutCanceled})
-			toggle.Close()
-		}
-	}
-	posted()
-	if calls != 0 || !toggle.hasBound {
-		t.Fatal("late cancellation removed the new registration")
-	}
-	reply(app.GlobalShortcutResult{Status: app.GlobalShortcutCanceled})
-	posted()
-	if calls != 1 || toggle.hasBound {
-		t.Fatal("cancellation left the key registered")
-	}
-}
-
 type fakeToggleWindow struct {
 	name      string
 	hidden    bool
@@ -418,10 +388,14 @@ func TestGlobalToggleReplaceKeepsPreviousOnErrorAndUnbindsCleanly(t *testing.T) 
 	failKey := ""
 	unbinds := 0
 
-	toggle := newGlobalToggle(nil, func() { unbinds++ })
-	toggle.register = func(s app.GlobalShortcut, _ func(), _ func(app.GlobalShortcutResult)) (func(), error) {
+	var replies []func()
+	toggle := newGlobalToggle(func(fn func()) { replies = append(replies, fn) }, func() { unbinds++ })
+	toggle.register = func(s app.GlobalShortcut, _ func(), done func(app.GlobalShortcutResult)) (func(), error) {
 		if s.Key == failKey {
 			return nil, errors.New("already taken")
+		}
+		if done != nil {
+			done(app.GlobalShortcutResult{Status: app.GlobalShortcutCanceled})
 		}
 		key := s.Key
 		return func() { stopped[key]++ }, nil
@@ -478,6 +452,23 @@ func TestGlobalToggleReplaceKeepsPreviousOnErrorAndUnbindsCleanly(t *testing.T) 
 	toggle.Close()
 	if stopped["A"] != 2 {
 		t.Fatalf("after Close: stopped=%v", stopped)
+	}
+
+	// A late portal reply can belong to an earlier request for the same key.
+	calls := 0
+	for range 2 {
+		toggle.Close()
+		if err := toggle.bind(a, func(app.GlobalShortcutResult) { calls++ }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replies[0]()
+	if calls != 0 || !toggle.hasBound {
+		t.Fatal("late cancellation removed the new registration")
+	}
+	replies[1]()
+	if calls != 1 || toggle.hasBound {
+		t.Fatal("cancellation left the key registered")
 	}
 }
 
