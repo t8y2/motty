@@ -191,6 +191,9 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 		}
 		page.group("", func() {
 			page.toggleRow(messages.ShortcutsTerminalPriority, messages.ShortcutsTerminalPriorityDescription, state.terminalShortcutPriority, hitShortcutPriority)
+			if state.closeTabCtrlW() {
+				page.toggleRow(messages.ShortcutsCtrlWCloseTab, messages.ShortcutsCtrlWCloseTabDescription, state.terminalCtrlWCloseTab, hitShortcutCtrlWCloseTab)
+			}
 		})
 		// The filter narrows the groups under it; a group with no match is not
 		// shown, and no group at all says so.

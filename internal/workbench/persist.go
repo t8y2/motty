@@ -54,6 +54,7 @@ type savedState struct {
 	TerminalBlur               int                     `json:"terminal_blur,omitempty"`
 	D3D11LowMemoryUploads      bool                    `json:"d3d11_low_memory_uploads,omitempty"`
 	Corners                    string                  `json:"corners,omitempty"`
+	WindowButtons              string                  `json:"window_buttons,omitempty"`
 	BackgroundOutputAlerts     bool                    `json:"background_output_alerts,omitempty"`
 	TabOrientation             string                  `json:"tab_orientation,omitempty"`
 	HorizontalTabWidth         int                     `json:"horizontal_tab_width,omitempty"`
@@ -104,6 +105,12 @@ type savedState struct {
 	ConnectionTimeoutSeconds   int                     `json:"connection_timeout_seconds,omitempty"`
 	DefaultSSHPort             int                     `json:"default_ssh_port,omitempty"`
 	DefaultSSHUsername         string                  `json:"default_ssh_username,omitempty"`
+	DefaultSSHForwardX11       bool                    `json:"default_ssh_forward_x11,omitempty"`
+	DefaultSSHAgentForward     bool                    `json:"default_ssh_agent_forward,omitempty"`
+	DefaultSSHShareTabs        bool                    `json:"default_ssh_share_tabs,omitempty"`
+	DefaultSSHNoHistory        bool                    `json:"default_ssh_no_history,omitempty"`
+	DefaultSSHAutoRecord       bool                    `json:"default_ssh_auto_record,omitempty"`
+	DefaultSSHIdleSeconds      int                     `json:"default_ssh_idle_seconds,omitempty"`
 	ConnectionKeepAliveSeconds int                     `json:"connection_keepalive_seconds,omitempty"`
 	// ConnectionKeepAliveOff records the user's "off" choice. The interval
 	// above cannot: zero is dropped from the file, so it would be
@@ -124,7 +131,11 @@ type savedState struct {
 	// (every interface). X11Display is the display number of that port: TCP
 	// 6000+X11Display. Both belong to this computer and are not synced.
 	X11RemoteAccess string `json:"x11_remote_access,omitempty"`
-	X11Display      int    `json:"x11_display,omitempty"`
+	// X11Server chooses the local X server for forwarded X11: "auto" (the
+	// default, including unknown values), "builtin" or "external". It belongs
+	// to this computer and is not synced, like X11RemoteAccess.
+	X11Server  string `json:"x11_server,omitempty"`
+	X11Display int    `json:"x11_display,omitempty"`
 	// X11AllowedHosts are the addresses of other computers the user allowed to
 	// connect to the built-in X server.
 	X11AllowedHosts  []string `json:"x11_allowed_hosts,omitempty"`
@@ -149,6 +160,7 @@ type savedState struct {
 	TerminalCursorThickness   string       `json:"terminal_cursor_thickness,omitempty"`
 	TerminalCopyOnSelect      bool         `json:"terminal_copy_on_select,omitempty"`
 	TerminalShortcutPriority  bool         `json:"terminal_shortcut_priority,omitempty"`
+	TerminalCtrlWCloseTab     bool         `json:"terminal_ctrl_w_close_tab,omitempty"`
 	DesktopCommandCtrlOff     bool         `json:"desktop_command_ctrl_off,omitempty"`
 	TerminalWordSeparators    string       `json:"terminal_word_separators,omitempty"`
 	TerminalRightClickPaste   bool         `json:"terminal_right_click_paste,omitempty"`
@@ -695,6 +707,7 @@ func (state *State) snapshot() savedState {
 		CustomSchemes:              state.savedCustomSchemes(),
 		IconColor:                  state.iconColor.saved(),
 		Corners:                    state.cornerStyle.saved(),
+		WindowButtons:              state.windowButtons.saved(),
 		TerminalTransparency:       int(state.terminalTransparency.Value),
 		TerminalBlur:               int(state.terminalBlur.Value),
 		D3D11LowMemoryUploads:      state.d3d11LowMemoryUploads,
@@ -752,12 +765,19 @@ func (state *State) snapshot() savedState {
 		ConnectionTimeoutSeconds:   int(state.connectionTimeout / time.Second),
 		DefaultSSHPort:             state.defaultSSHPort,
 		DefaultSSHUsername:         state.defaultSSHUsername,
+		DefaultSSHForwardX11:       state.sshHostDefaults.forwardX11,
+		DefaultSSHAgentForward:     state.sshHostDefaults.agentForward,
+		DefaultSSHShareTabs:        state.sshHostDefaults.shareTabs,
+		DefaultSSHNoHistory:        state.sshHostDefaults.noHistory,
+		DefaultSSHAutoRecord:       state.sshHostDefaults.autoRecord,
+		DefaultSSHIdleSeconds:      int(state.sshHostDefaults.idleKeepAlive.duration() / time.Second),
 		ConnectionKeepAliveSeconds: int(state.connectionKeepAlive / time.Second),
 		ConnectionKeepAliveOff:     state.connectionKeepAlive == 0,
 		ConnectionReconnect:        state.connectionReconnect.String(),
 		ConnectionDebugLog:         state.sshDebugLogEnabled(),
 		MonitorPanelAutoOpen:       state.monitorPanelAutoOpen,
 		X11RemoteAccess:            state.x11RemoteMode.String(),
+		X11Server:                  state.x11Server.String(),
 		X11Display:                 state.x11Display,
 		X11AllowedHosts:            slices.Clone(state.x11AllowedHosts),
 		CloseOnEnd:                 state.closeOnEnd.saved(),
@@ -773,6 +793,7 @@ func (state *State) snapshot() savedState {
 		TerminalCursorThickness:    state.terminalCursorThickness.String(),
 		TerminalCopyOnSelect:       state.terminalCopyOnSelect,
 		TerminalShortcutPriority:   state.terminalShortcutPriority,
+		TerminalCtrlWCloseTab:      state.terminalCtrlWCloseTab,
 		DesktopCommandCtrlOff:      state.desktopCommandCtrlOff,
 		TerminalWordSeparators:     state.terminalWordSeparators,
 		TerminalRightClickPaste:    state.terminalRightClickPaste,
@@ -1550,10 +1571,15 @@ func (state *State) restoreShared(saved savedState) {
 		state.defaultSSHUsername = username
 		state.sshUsernameField.SetText(username)
 	}
+	state.sshHostDefaults = newSSHHostDefaults{
+		forwardX11: saved.DefaultSSHForwardX11, agentForward: saved.DefaultSSHAgentForward, shareTabs: saved.DefaultSSHShareTabs,
+		noHistory: saved.DefaultSSHNoHistory, autoRecord: saved.DefaultSSHAutoRecord, idleKeepAlive: sshDefaultIdleKeepAlive(saved.DefaultSSHIdleSeconds),
+	}
 	state.connectionReconnect = reconnectPolicyFromString(saved.ConnectionReconnect)
 	state.setSSHDebugLog(saved.ConnectionDebugLog)
 	state.monitorPanelAutoOpen = saved.MonitorPanelAutoOpen
 	state.x11RemoteMode = x11RemoteAccessFromString(saved.X11RemoteAccess)
+	state.x11Server = x11ServerModeFromString(saved.X11Server)
 	state.x11Display = normalizeX11Display(saved.X11Display)
 	state.x11AllowedHosts = cleanX11AllowedHosts(saved.X11AllowedHosts)
 	state.closeOnEnd = closeOnEndPolicyFromString(saved.CloseOnEnd)
@@ -1563,6 +1589,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalCursorThickness = cursorThicknessFromString(saved.TerminalCursorThickness)
 	state.terminalCopyOnSelect = saved.TerminalCopyOnSelect
 	state.terminalShortcutPriority = saved.TerminalShortcutPriority
+	state.terminalCtrlWCloseTab = saved.TerminalCtrlWCloseTab
 	state.desktopCommandCtrlOff = saved.DesktopCommandCtrlOff
 	state.terminalWordSeparators = saved.TerminalWordSeparators
 	state.terminalWordEditor = *text.NewEditor(saved.TerminalWordSeparators)
@@ -2047,6 +2074,7 @@ func (state *State) restoreWindowAppearance(saved savedState) {
 		}
 	}
 	state.cornerStyle = cornerStyleFromString(saved.Corners)
+	state.windowButtons = windowButtonStyleFromString(saved.WindowButtons)
 	applyMetrics(state.interfaceTextSize.factor(), state.cornerStyle)
 	state.setAppearance(state.resolveAppearance())
 	// Only the choice: what is in effect is decided once the window starts, when

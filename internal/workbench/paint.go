@@ -532,6 +532,7 @@ type windowBar struct {
 	broadcast       ui.Box
 	pinnedSFTP      ui.Box
 	pinnedSFTPClose ui.Box
+	tabPicker       ui.Box
 	title           ui.Box
 	titleLabel      string
 	tabs            []barTab
@@ -573,6 +574,7 @@ type barTab struct {
 type barGeometry struct {
 	width             float32
 	tabCount          int
+	showTabPicker     bool
 	pinnedSFTPVisible bool
 	pinnedSFTPCount   int
 	barButtons        int
@@ -882,8 +884,8 @@ func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
 		p := &state.editor.tagPicker
 		return gfx.EventResult{Handled: true, Repaint: pointInRect(event.X, event.Y, p.popup) && p.control.Wheel(event)}
 	}
-	if state.aiMenuShown() {
-		// An open chip menu is the page's popup and owns the wheel; its own
+	if state.tabPickerOpen || state.aiMenuShown() {
+		// An open tab or chip menu is the page's popup and owns the wheel; its own
 		// scroll route (and its backdrop) decide where the event goes.
 		return state.windowPage().RouteWheel(event)
 	}
@@ -1169,6 +1171,13 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 		// and for a horizontal strip layoutWidths carries the real per-tab widths.
 		geometry.tabWidth = chrome.probeTabs[0].Rect().Width
 	}
+	// Reserve the picker only after the probe finds overflow at the tabs'
+	// minimum widths. The picker must not be what causes the overflow.
+	if state.tabOrientation == tabsHorizontal && tabCount > 1 && geometry.contentWidth(tabCount)-barGap > geometry.area.Width {
+		geometry.showTabPicker = true
+		geometry.area.Width = max(geometry.area.Width-barButtonSize, 0)
+		geometry.row.Width = max(geometry.row.Width-barButtonSize, 0)
+	}
 	return *geometry
 }
 
@@ -1333,6 +1342,9 @@ func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geome
 				chrome.probeArea = area
 			}
 		})
+		if geometry.showTabPicker {
+			bar.tabPicker = state.barButton(false, hitWindowBarTabsList, iconChevronDown, m.TabStripList)
+		}
 		if geometry.broadcastLabel != "" {
 			bar.broadcast = ui.Slot().Size(broadcastControlWidth(ui.Canvas(), geometry.broadcastLabel), workspaceHeaderButtonHeight).Shrink(0)
 		}

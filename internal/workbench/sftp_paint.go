@@ -235,6 +235,9 @@ func (state *State) declareSFTPPanel() {
 		s.buttons[s.buttonCount] = sftpIconButton{box: box.Size(sftpHeaderButton, sftpHeaderButton), id: id}
 		s.buttonCount++
 	}
+	// A short directory's scroll limit must not clamp another terminal's
+	// first request, or a switch between local and remote files.
+	ui.KeyInt(int(session.ID)*2 + sideIndex(local))
 	ui.Column().Fill().PadSides(0, sftpPad, 6, sftpPad).Background(pal.workspace).Children(func() {
 		// Keep the panel's title, docking and close buttons on their own row when
 		// docked in the main window. Detached windows hoist those controls into the
@@ -389,9 +392,17 @@ func (state *State) declareSFTPPanel() {
 		}
 		folder.prepareSFTPList()
 		folder.seedSFTPListChoice()
+		// The page drops the scroll area while the panel is hidden. Position
+		// the virtual rows before declaring them, even on the first frame.
+		_, last := folder.list.Visible()
+		returning := last < 0 && len(rows) > 0
+		targetY := folder.scrollOffset
 		if folder.listPendingFirst >= 0 {
+			targetY = float32(folder.listPendingFirst) * sftpRowHeight
 			folder.list.ScrollTo(folder.listPendingFirst, ui.ListStart)
 			folder.listPendingFirst = -1
+		} else if returning {
+			folder.list.ScrollTo(folder.first, ui.ListStart)
 		}
 		// The List fills the panel edge to edge: the panel's padding beside the
 		// rows is the list's background too, so a drag can start anywhere beside
@@ -403,6 +414,16 @@ func (state *State) declareSFTPPanel() {
 			PadSides(s.listTopPad, sftpPad+rightPad, bottomPad+sftpMarqueeGutter, sftpPad).
 			HitWith(hitSFTPListBackground, messages.SFTPFiles, gfx.HitOptions{Role: gfx.RoleGroup}).AlwaysScrollbars().
 			ScrollbarLabels(messages.SFTPFiles, "")
+		if returning {
+			scroll := s.listSlot.ScrollState()
+			// The first layout estimates the viewport from the whole window.
+			// Apply the exact offset, including any partially visible row.
+			scroll.ScrollTo(targetY)
+			scroll.ScrollToX(folder.scrollX)
+			// An out-of-range row cancels Viva's multi-frame alignment so
+			// the next paint cannot undo a wheel event or snap to a row.
+			folder.list.ScrollIntoView(-1)
+		}
 		folder.seedSFTPListCurrent()
 		if folder.list.Changed() {
 			folder.takeSFTPListChoice()

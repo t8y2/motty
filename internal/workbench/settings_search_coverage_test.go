@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -1722,4 +1723,57 @@ func TestSettingsSearchFindsTheStackedModelFilterBeforeTheAssistantPage(t *testi
 		}
 	}
 	t.Fatalf("no result opens the stacked models filter among %d results", state.settings.count)
+}
+
+// TestSettingsSearchListsAPageInItsOrder holds the index to the order the
+// pages paint their rows, so a query that matches many rows of a page, its
+// name say, lists them from the top of the page down.
+func TestSettingsSearchListsAPageInItsOrder(t *testing.T) {
+	for _, language := range []i18n.Language{i18n.English, i18n.Chinese} {
+		state := newTestState(t, testOptions(t))
+		state.setLanguage(language)
+		state.localShellMenu.loaded = true
+		state.Click(hitSettings)
+		painted := map[settingsCategory]map[settingsTab][]string{}
+		for category := settingsCategory(0); category < settingsCategoryCount; category++ {
+			state.selectSettingsCategory(category)
+			tabs := settingsTabsOf(category)
+			if len(tabs) == 0 {
+				tabs = []settingsTab{settingsTabNone}
+			}
+			painted[category] = map[settingsTab][]string{}
+			for _, tab := range tabs {
+				if tab != settingsTabNone {
+					state.selectSettingsTab(tab)
+				}
+				var order []string
+				state.settings.anchors, state.settings.anchorOrder = map[string]bool{}, &order
+				var canvas gfx.Canvas
+				state.Paint(&canvas, gfx.Size{Width: 1400, Height: 20000})
+				state.settings.anchors, state.settings.anchorOrder = nil, nil
+				painted[category][tab] = order
+			}
+		}
+		// Each entry's place on its page must not come before the one listed
+		// ahead of it on the same page.
+		last := map[settingsCategory]map[settingsTab]int{}
+		state.eachSettingsEntry(func(entry settingsEntry) {
+			order := painted[entry.category][entry.tab]
+			at := slices.Index(order, entry.anchor)
+			if at < 0 {
+				return // the coverage test reports an entry with no row
+			}
+			if last[entry.category] == nil {
+				last[entry.category] = map[settingsTab]int{}
+			}
+			before, seen := last[entry.category][entry.tab]
+			if seen && at < before {
+				t.Errorf("%v: %s › %q is listed after %q, which the page paints below it",
+					language, state.settingsCategoryName(entry.category), entry.anchor, order[before])
+			}
+			if !seen || at > before {
+				last[entry.category][entry.tab] = at
+			}
+		})
+	}
 }

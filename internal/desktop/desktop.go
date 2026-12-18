@@ -439,6 +439,40 @@ type Refresher interface {
 	Refresh(rect Rect) error
 }
 
+// Screen is one display of a remote desktop as the server describes it: the
+// rectangle of the remote desktop's pixels it covers, and an id the server
+// keeps for that screen while it exists.
+type Screen struct {
+	ID uint32
+	Rect
+}
+
+// ScreenSource is a Session whose server describes its desktop as screens
+// (VNC's ExtendedDesktopSize pseudo-encoding). A server that describes none,
+// such as macOS Screen Sharing, which draws every display into one picture,
+// has no list.
+type ScreenSource interface {
+	Session
+	// Screens returns the screens the server last described, in the order it
+	// named them, and a version that changes whenever the list does. The list is
+	// empty until the server has described it.
+	Screens() (screens []Screen, version uint64)
+}
+
+// RegionViewer is a Session that can show part of the remote desktop instead of
+// all of it: one screen of a desktop the server draws as one picture, or a
+// region the user chose on it. VNC is; RDP resizes the desktop instead.
+type RegionViewer interface {
+	Session
+	// ViewRegion is the part of the remote desktop the picture shows, in the
+	// remote desktop's pixels, or the zero Rect when it shows all of it.
+	ViewRegion() Rect
+	// SetViewRegion makes the session show rect of the remote desktop; the zero
+	// Rect shows all of it again. The picture changes to the region's size, and
+	// pointer and wheel positions are taken relative to the region.
+	SetViewRegion(rect Rect) error
+}
+
 // SharedFolder is a local directory offered to the remote system as a drive.
 type SharedFolder struct {
 	// Name is the drive's name on the remote system.
@@ -581,6 +615,10 @@ type Options struct {
 	// user's rights, confined to each directory. Backends without drive
 	// redirection ignore them.
 	SharedFolders []SharedFolder
+	// TimeZone returns this computer's time zone as it is now, which an RDP
+	// server that redirects the client's time zone shows the session's clock
+	// by. Nil means time.Local, which Go reads once when the process starts.
+	TimeZone func() *time.Location
 	// Console asks an RDP server for its console (administrative) session
 	// instead of a new one, as mstsc /admin does. Windows decides whether the
 	// request is granted: the account still needs the right to log on, and what

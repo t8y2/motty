@@ -23,6 +23,7 @@ import (
 	"motty/internal/sshconn"
 	"motty/internal/systemproxy"
 	layoutcore "motty/internal/workspace"
+	"motty/internal/x11fwd"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
@@ -146,6 +147,7 @@ var (
 	hitClipboardAlways         = tree.ID(shellHits, "clipboard-always")
 	hitShortcutReset           = tree.ID(shellHits, "shortcut-reset")
 	hitShortcutPriority        = tree.ID(settingsHits, "terminal-shortcut-priority")
+	hitShortcutCtrlWCloseTab   = tree.ID(settingsHits, "shortcut-ctrl-w-close-tab")
 	hitShortcutGlobalToggle    = tree.ID(settingsHits, "shortcut-global-toggle")
 	hitShortcutClearAll        = tree.ID(shellHits, "shortcut-clear-all")
 	hitShortcutCaptureDismiss  = tree.ID(shellHits, "shortcut-capture-dismiss")
@@ -559,6 +561,7 @@ type State struct {
 	remoteWindow      *remoteToolsWindow  // set only on a native tool window's isolated presenter
 	x11               *x11Windows         // built-in X11 display server, created on first use
 	x11Mu             sync.Mutex          // guards the lazy creation of x11, which TCP clients also start
+	x11Server         x11fwd.ServerMode   // local X server for forwarded X11 sessions
 	x11RemoteMode     x11RemoteAccessMode // reach of the built-in X11 server's TCP port
 	x11Display        int                 // display number of that port: TCP 6000+x11Display
 	x11AllowedHosts   []string            // other computers the user allowed to connect
@@ -612,12 +615,20 @@ type State struct {
 	pumpOpen      bool
 	tabOptions    []components.TabOption
 	workspaceTabs []layoutcore.WorkspaceInfo
+	// tabHostTitles holds the connection list each split tab last showed; see
+	// multiHostTabLabel.
+	tabHostTitles []tabHostTitle
 	// Each entry is the index of the first pane of a tab in panes.
 	workspacePaneTabActive  int
 	workspacePaneTabIndices []int
 	// workspacePaneTabChoice is the page Tabs' chosen pane, which a click or
 	// the arrows move; the paint that finds it changed makes that pane active.
 	workspacePaneTabChoice int
+	// workspacePaneTabsBox is the page Tabs this paint declared, and
+	// workspacePaneTabsHits the scope its tabs' hits are items of, found
+	// once the page has painted them: what a right click on a tab names.
+	workspacePaneTabsBox   ui.Box
+	workspacePaneTabsHits  gfx.Scope
 	tabStrip               tabStrip
 	windowBarScroll        windowBarScroll
 	tabOrientation         tabOrientation
@@ -648,6 +659,8 @@ type State struct {
 	sidebarEditor      sidebarSettingsUI
 	verticalTabs       verticalTabs
 	tabMenu            tabMenu
+	tabPickerOpen      bool
+	tabPickerIDs       []gfx.ID
 	hostMenu           hostMenu
 	hostPrivacy        hostPrivacyState
 	localShellPicker   localShellPicker
@@ -919,6 +932,7 @@ type State struct {
 	applicationTheme     applicationTheme
 	applicationThemeUI   applicationThemeControls
 	cornerStyle          cornerStyle
+	windowButtons        windowButtonStyle
 	terminalTransparency ui.SliderState
 	// terminalBlur is the radius in points where the platform honors one, and
 	// an on/off value elsewhere: zero leaves the window unblurred.
@@ -1011,6 +1025,7 @@ type State struct {
 	sshPortEdit        numberStepperEdit
 	defaultSSHUsername string
 	sshUsernameField   ui.Field
+	sshHostDefaults    newSSHHostDefaults
 	closeOnEnd         closeOnEndPolicy
 	restoreConnect     restoreConnectPolicy
 	// What a launch opens once, from the first Wake (see openStartupSessions):
@@ -1094,8 +1109,9 @@ type State struct {
 	sftpClearCompleted      bool
 	sftpTransferAutoOpenOff bool
 	// directCopies are the queued server-run copies that can still fall back
-	// to a streamed one, by the destination view and worker transfer id.
-	directCopies map[directCopyKey]func()
+	// to a streamed one, by the destination view and worker transfer id. The
+	// callback reports whether the relayed copy was queued.
+	directCopies map[directCopyKey]func() bool
 	// filePreviewMB bounds what a document window loads, in megabytes. The Files
 	// settings choose it with a stepper that has no upper bound.
 	filePreviewMB   int
@@ -1111,6 +1127,7 @@ type State struct {
 	// text size, refreshed on every paint.
 	sftpColumnDraggedWidths sftpColumnMetrics
 	sftpColumnWidthsChosen  bool
+	sftpColumnNameMinWidth  float32
 	sftpColumnDrag          sftpColumnHeaderDrag
 	sftpColumnModifiedText  float32
 	sftpColumnShortText     float32
@@ -1156,8 +1173,12 @@ type State struct {
 	terminalCopyOnSelect, terminalRightClickPaste bool
 	terminalCtrlVPasteOff                         bool
 	terminalShortcutPriority                      bool
-	terminalWordSeparators                        string
-	terminalWordEditor                            text.Editor
+	// terminalCtrlWCloseTab lets Close tab bound to Control+W close the tab
+	// while a terminal holds the keyboard, instead of Ctrl+W going to the shell
+	// as its word-delete key.
+	terminalCtrlWCloseTab  bool
+	terminalWordSeparators string
+	terminalWordEditor     text.Editor
 	// hiddenHostTags are the keys of the built-in tag suggestions deleted in
 	// Settings, and customHostTags the tags added there, which are suggested
 	// whether or not a host has them; see host_tag_settings.go.
@@ -2284,10 +2305,15 @@ func (state *State) Theme() gfx.Theme {
 // The window reads it at every paint, so a theme or language change shows.
 func (state *State) WindowControlsStyle() app.WindowControlsStyle {
 	pal, m := state.pal, state.messages
+	appearance := app.WindowControlsAppearanceDesktop
+	if state.windowButtons == windowButtonsTrafficLights {
+		appearance = app.WindowControlsAppearanceTrafficLights
+	}
 	return app.WindowControlsStyle{
 		Foreground: pal.text, Hover: pal.tabHover, Pressed: pal.tabActive,
 		Minimize: m.LabelWindowMinimize, Maximize: m.LabelWindowMaximize,
 		Restore: m.LabelWindowRestore, CloseName: m.LabelWindowClose,
+		Appearance: appearance,
 	}
 }
 
@@ -2722,6 +2748,8 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		}
 	case id == hitTerminalOnlyToggle:
 		state.chooseTerminalOnly(!state.terminalOnly)
+	case id == hitWindowBarTabsList:
+		state.toggleWindowTabPicker()
 	case id == hitWindowBarTabsPrevious:
 		state.scrollWindowBarTabs(-1)
 	case id == hitWindowBarTabsNext:
@@ -2769,6 +2797,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case id == hitShortcutReset:
 		state.shortcuts = defaultShortcuts()
 		state.terminalShortcutPriority = false
+		state.terminalCtrlWCloseTab = false
 		state.desktopCommandCtrlOff = false
 		state.resetGlobalToggleShortcut()
 		state.dropSnippetChordsTaken()
@@ -2777,6 +2806,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.openGlobalShortcutCapture()
 	case id == hitShortcutPriority:
 		state.terminalShortcutPriority = !state.terminalShortcutPriority
+		state.save()
+	case id == hitShortcutCtrlWCloseTab:
+		state.terminalCtrlWCloseTab = !state.terminalCtrlWCloseTab
 		state.save()
 	case id == hitShortcutDesktopCtrl:
 		state.desktopCommandCtrlOff = !state.desktopCommandCtrlOff
@@ -3024,6 +3056,7 @@ func (state *State) closeSession(id uint32) {
 			state.clearWorkspaceBroadcast(workspaceID)
 		} else if remaining < 2 {
 			state.setTabBroadcast(workspaceID, false)
+			state.nameCollapsedWorkspace(workspaceID)
 		}
 		if remaining > 0 {
 			state.syncWorkspaceAutoTitle(workspaceID)
@@ -3104,6 +3137,7 @@ func (state *State) closeEmptyPane(paneID layoutcore.PaneID) {
 	remaining := len(state.deck.Panes(workspaceID, nil))
 	if remaining < 2 {
 		state.setTabBroadcast(workspaceID, false)
+		state.nameCollapsedWorkspace(workspaceID)
 	}
 	if remaining > 0 {
 		state.syncWorkspaceAutoTitle(workspaceID)
@@ -3272,6 +3306,9 @@ func (state *State) openHostDialog() {
 	state.cancelHostTest()
 	state.editor.newSSHPort = state.defaultSSHPort
 	state.editor.reset()
+	defaults := state.sshHostDefaults
+	state.editor.sshDefaults = &defaults
+	state.editor.applySSHDefaults(state.editor.protocol == protocolSSH)
 	state.editor.agentAccess = state.effectiveAgentHostMode() == agentHostModeAll
 	state.hostDialogMode = hostDialogAdd
 	state.hostDialogID = 0
@@ -3495,6 +3532,12 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 	}
 	state.setLinkPassword(&adhoc, parsed.password)
 	adhoc.applyNewHostDefaults()
+	// Only a target the user typed takes the new-SSH-host defaults: a link, a
+	// launch argument or an address picked from terminal output must not turn
+	// on agent or X11 forwarding.
+	if adhoc.quickConnect && adhoc.Protocol == protocolSSH {
+		state.sshHostDefaults.applyTo(&adhoc)
+	}
 	adhoc.finish()
 	adhoc.Label = adhoc.target
 	if parsed.label != "" {
@@ -3741,6 +3784,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 		return result
 	}
 	if result, handled := state.menuPointer(event); handled {
+		return result
+	}
+	if result, handled := state.paneTitleMenuPointer(event); handled {
 		return result
 	}
 	if result, handled := state.tabMiddlePointer(event); handled {
@@ -4777,6 +4823,7 @@ func (state *State) rebuildTabOptions() {
 	for index, workspace := range state.workspaceTabs {
 		state.tabOptions[index] = components.TabOption{ID: hitTabList.At(int(workspace.ID)), Label: workspace.Title}
 	}
+	state.pruneTabHostTitles()
 }
 
 func (state *State) selectedHost() (Host, bool) {

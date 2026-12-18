@@ -171,7 +171,7 @@ func refuseSetup(conn net.Conn, order binary.ByteOrder, reason string) {
 	data[1] = byte(len(reason))
 	order.PutUint16(data[2:], 11)
 	order.PutUint16(data[4:], 0)
-	order.PutUint16(data[6:], 0) // no additional data
+	order.PutUint16(data[6:], uint16(pad4(len(reason))/4))
 	copy(data[8:], reason)
 	_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
 	_, _ = conn.Write(data)

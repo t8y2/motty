@@ -27,7 +27,7 @@ func TestTriggerNotificationAlertBellTitleAndDirectory(t *testing.T) {
 			state.options.Notify = func(note app.Notification) error { notes = append(notes, note); return nil }
 			bell := make(chan struct{}, 1)
 			state.options.Bell = func() error { bell <- struct{}{}; return nil }
-			state.applyOutput(session, []byte("ready app\r\n"), false)
+			state.applyOutput(session, []byte("ready app\r\n"))
 			state.runTriggers(session)
 			if shell.typed() != "" {
 				t.Fatalf("action sent remote input %q", shell.typed())
@@ -73,7 +73,7 @@ func TestTriggerHighlightsAndHyperlinksMatchingCells(t *testing.T) {
 			}
 			state, session, shell, _ := triggerTestSession(t, `ERROR (\w+)`, parameter, false)
 			state.triggers.rules[0].Action = action
-			state.applyOutput(session, []byte("ok ERROR app tail\r\n"), false)
+			state.applyOutput(session, []byte("ok ERROR app tail\r\n"))
 			state.runTriggers(session)
 			row := session.term.screen.Row(0)
 			switch action {
@@ -108,7 +108,7 @@ func TestTriggerInjectDataDoesNotSendOrRecursivelyTrigger(t *testing.T) {
 	state.triggers.rules = append(state.triggers.rules, second)
 	called := make(chan struct{}, 1)
 	state.options.Bell = func() error { called <- struct{}{}; return nil }
-	state.applyOutput(session, []byte("ready\r\n"), false)
+	state.applyOutput(session, []byte("ready\r\n"))
 	state.runTriggers(session)
 	state.runTriggers(session)
 	if !strings.Contains(session.term.screen.Text(), "INJECTED") || shell.typed() != "" {
@@ -132,7 +132,7 @@ func TestTriggerCommandRunsInBackgroundAndStopsWithWindow(t *testing.T) {
 		close(stopped)
 		return ctx.Err()
 	}
-	state.applyOutput(session, []byte("ready\r\n"), false)
+	state.applyOutput(session, []byte("ready\r\n"))
 	state.runTriggers(session)
 	select {
 	case command := <-started:

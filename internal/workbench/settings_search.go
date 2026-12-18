@@ -177,9 +177,10 @@ type settingsUI struct {
 	// declared is what the last declaration laid out: its scrolling column, the
 	// navigation list and the search anchor, read once the page has ended.
 	declared settingsPage
-	// anchors, when a test sets it, receives the names each paint offers to
-	// the search; see settingsPage.anchors.
-	anchors map[string]bool
+	// anchors and anchorOrder, when a test sets them, receive the names each
+	// paint offers to the search; see settingsPage.anchors.
+	anchors     map[string]bool
+	anchorOrder *[]string
 }
 
 // settingsIndexShape is what decides which rows the pages paint, and so which
@@ -202,6 +203,12 @@ type settingsIndexShape struct {
 	expanded, stacked bool
 	// hostTags says the host tags list has any; with none, its add row says so.
 	hostTags bool
+	// x11Remote and x11Devices are what the X11 section shows: its display
+	// while access is on, and the devices let in.
+	x11Remote  x11RemoteAccessMode
+	x11Devices string
+	// mcpVia is the way in the MCP page shows, whose rows differ.
+	mcpVia mcpVia
 	// The shortcuts are found by their keys too: a key the user rebinds is
 	// found under its new keys.
 	shortcutKeys [shortcutActionCount]string
@@ -234,6 +241,9 @@ func (state *State) settingsIndexShape() settingsIndexShape {
 		shortcutKeys: state.shortcuts.labels,
 		acceptKeys:   state.shortcuts.acceptKeys,
 		globalKeys:   state.globalToggleLabel(),
+		x11Remote:    state.x11RemoteMode,
+		x11Devices:   strings.Join(state.x11AllowedHosts, ", "),
+		mcpVia:       state.ai.cfg.mcpVia,
 	}
 	if provider, ok := state.aiSelectedProvider(); ok {
 		shape.providerID, shape.providerName, shape.provider = provider.ID, provider.Name, provider.Kind
@@ -387,44 +397,45 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group := func(category settingsCategory, anchor, label, description string) {
 		add(settingsEntry{category: category, label: label, description: description, anchor: anchor})
 	}
+	// Each page is listed section by section, in the order it is painted, so
+	// the results come in page order.
 	group(settingsGeneral, m.SettingsSecLanguage, m.SettingsSecLanguage, "")
-	group(settingsGeneral, m.SettingsSecStartExit, m.SettingsSecStartExit, "")
-	group(settingsGeneral, m.SettingsSecNotify, m.SettingsSecNotify, "")
-	group(settingsGeneral, m.SettingsSecWorkspace, m.SettingsSecWorkspace, "")
-	if !state.terminalOnly {
-		group(settingsGeneral, m.SettingsSecToolbars, m.SettingsSecToolbars, "")
-	}
 	row(settingsGeneral, m.SettingsLanguage, "")
 	rowSearch(settingsGeneral, m.SettingsInterface, "", "terminal only minimal focus warp interface mode")
-	row(settingsGeneral, m.SettingsOutputAlerts, m.SettingsOutputAlertsDescription)
-	row(settingsGeneral, m.SettingsToastPosition, "")
-	row(settingsGeneral, m.SettingsFileRenameOnClick, m.SettingsFileRenameOnClickDescription)
-
+	group(settingsGeneral, m.SettingsSecStartExit, m.SettingsSecStartExit, "")
 	if state.options.StartAtLogin != nil {
 		row(settingsGeneral, tools.GeneralLogin, "")
 	}
-	if state.options.D3D11Renderer {
-		rowSearch(settingsGeneral, m.SettingsD3D11Memory, m.SettingsD3D11MemoryDescription, "graphics GPU memory")
-	}
 	if state.options.SetTrayIcon != nil {
 		row(settingsGeneral, tools.GeneralTrayIcon, tools.GeneralTrayIconDescription)
-	}
-	if state.jmsHandlerOffered() {
-		rowSearch(settingsGeneral, tools.GeneralJMSHandler, "", "jumpserver jms protocol scheme link handler")
 	}
 	if state.closeActionVisible() {
 		row(settingsGeneral, tools.GeneralClose, "")
 	}
 	row(settingsGeneral, tools.GeneralKeepWindows, tools.GeneralKeepWindowsDescription)
-	row(settingsGeneral, m.SettingsWorkspaceMaxPanes, m.SettingsWorkspaceMaxPanesDescription)
 	if state.options.NewWindow != nil {
 		row(settingsGeneral, tools.GeneralRelaunch, "")
 	}
+	if state.jmsHandlerOffered() {
+		rowSearch(settingsGeneral, tools.GeneralJMSHandler, "", "jumpserver jms protocol scheme link handler")
+	}
+	group(settingsGeneral, m.SettingsSecNotify, m.SettingsSecNotify, "")
+	row(settingsGeneral, m.SettingsOutputAlerts, m.SettingsOutputAlertsDescription)
+	row(settingsGeneral, m.SettingsToastPosition, "")
+	group(settingsGeneral, m.SettingsSecWorkspace, m.SettingsSecWorkspace, "")
+	row(settingsGeneral, m.SettingsWorkspaceMaxPanes, m.SettingsWorkspaceMaxPanesDescription)
+	row(settingsGeneral, m.SettingsFileRenameOnClick, m.SettingsFileRenameOnClickDescription)
+	if state.options.D3D11Renderer {
+		rowSearch(settingsGeneral, m.SettingsD3D11Memory, m.SettingsD3D11MemoryDescription, "graphics GPU memory")
+	}
 	if !state.terminalOnly {
-		for _, label := range []string{m.Toolbars.Window, m.Toolbars.Terminal, m.Toolbars.SFTP} {
+		group(settingsGeneral, m.SettingsSecToolbars, m.SettingsSecToolbars, "")
+		// Floating RDP is set on the window toolbar's sheet, found by its row.
+		row(settingsGeneral, m.Toolbars.Window, m.Toolbars.Description)
+		group(settingsGeneral, m.Toolbars.Window, m.HostsPanel.FloatRDP, m.HostsPanel.FloatRDPDescription)
+		for _, label := range []string{m.Toolbars.Terminal, m.Toolbars.SFTP} {
 			row(settingsGeneral, label, m.Toolbars.Description)
 		}
-		group(settingsGeneral, m.Toolbars.Window, m.HostsPanel.FloatRDP, m.HostsPanel.FloatRDPDescription)
 		row(settingsGeneral, m.SettingsSidebar, m.SettingsSidebarHint)
 		group(settingsGeneral, m.SettingsSidebar, m.HideAppNavigation, m.HideAppNavigationDescription)
 		if state.options.OpenContentWindow != nil {
@@ -437,20 +448,14 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		}
 	}
 	row(settingsGeneral, tools.DiagnosticsRow, tools.DiagnosticsDescription)
+
 	// The Theme section shares its name with its first row, which the row's
 	// entry finds.
-	group(settingsAppearance, m.SettingsSecShape, m.SettingsSecShape, "")
-	group(settingsAppearance, m.SettingsSecText, m.SettingsSecText, "")
-	if state.appearanceMode == appearanceCustom || state.terminalTransparent() {
-		group(settingsAppearance, m.SettingsSecWindow, m.SettingsSecWindow, "")
-	}
-	group(settingsAppearance, settingsAppearanceTabsAnchor, m.SettingsSecTabs, "")
 	row(settingsAppearance, m.SettingsAppearance, "")
 	row(settingsAppearance, m.SettingsAppearanceFollowTerminal, "")
 	rowSearch(settingsAppearance, m.SettingsAnimationsOff, "", "motion animation reduce transition")
 	if state.appearanceMode == appearanceCustom {
 		themes := m.Themes
-		row(settingsAppearance, themes.InterfaceBackgroundOpacity, themes.InterfaceOpacityDescription)
 		group(settingsAppearance, themes.InterfaceColors, themes.InterfaceColors, "")
 		for index := range applicationPrimaryColors {
 			row(settingsAppearance, applicationColors[index].label(themes), "")
@@ -462,21 +467,30 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 			}
 		}
 	}
+	group(settingsAppearance, m.SettingsSecShape, m.SettingsSecShape, "")
+	rowSearch(settingsAppearance, m.SettingsCorners, "", "round square rounded corner radius")
+	rowSearch(settingsAppearance, m.SettingsIconColor, m.SettingsIconColorDescription, "logo icon taskbar dock tray")
+	group(settingsAppearance, m.SettingsSecText, m.SettingsSecText, "")
+	row(settingsAppearance, m.SettingsTextSize, "")
+	if state.interfaceFontRowVisible() {
+		row(settingsAppearance, m.SettingsInterfaceFont, "")
+	}
+	if state.appearanceMode == appearanceCustom || state.terminalTransparent() || state.options.WindowControls {
+		group(settingsAppearance, m.SettingsSecWindow, m.SettingsSecWindow, "")
+	}
+	if state.options.WindowControls {
+		rowSearch(settingsAppearance, m.SettingsWindowButtons, "", "window buttons traffic lights close minimize maximize titlebar")
+	}
+	if state.appearanceMode == appearanceCustom {
+		row(settingsAppearance, m.Themes.InterfaceBackgroundOpacity, m.Themes.InterfaceOpacityDescription)
+	}
 	if state.terminalTransparent() {
 		rowSearch(settingsAppearance, m.SettingsTransparency, m.SettingsTransparencyDescription, "opacity transparency translucent")
 		if state.options.WindowBlur {
 			rowSearch(settingsAppearance, m.SettingsTerminalBlur, m.SettingsTerminalBlurDescription, "blur frosted glass")
 		}
 	}
-	rowSearch(settingsAppearance, m.SettingsCorners, "", "round square rounded corner radius")
-	rowSearch(settingsAppearance, m.SettingsIconColor, m.SettingsIconColorDescription, "logo icon taskbar dock tray")
-	row(settingsAppearance, m.SettingsTextSize, "")
-	if state.interfaceFontRowVisible() {
-		row(settingsAppearance, m.SettingsInterfaceFont, "")
-	}
-	if !state.terminalOnly {
-		row(settingsAppearance, m.SettingsToolbarPosition, m.SettingsToolbarPositionDescription)
-	}
+	group(settingsAppearance, settingsAppearanceTabsAnchor, m.SettingsSecTabs, "")
 	row(settingsAppearance, m.SettingsTabOrientation, "")
 	row(settingsAppearance, m.SettingsTabHover, "")
 	if state.tabOrientation == tabsHorizontal {
@@ -486,18 +500,24 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		row(settingsAppearance, m.SettingsTabsAutoHide, m.SettingsTabsAutoHideDescription)
 		row(settingsAppearance, m.SettingsTabsGrouping, m.SettingsTabsGroupingDescription)
 	}
+	if !state.terminalOnly {
+		row(settingsAppearance, m.SettingsToolbarPosition, m.SettingsToolbarPositionDescription)
+	}
 
 	if state.options.SetGlobalToggleShortcut != nil {
 		group(settingsShortcuts, m.ShortcutsGlobalGroup, m.ShortcutsGlobalGroup, "")
 		rowSearch(settingsShortcuts, m.ShortcutGlobalToggle, m.ShortcutGlobalToggleDescription, state.globalToggleLabel()+" global hotkey summon toggle show hide quake 全局 热键 呼出 隐藏 唤出")
 	}
-	row(settingsShortcuts, m.ShortcutsTerminalPriority, m.ShortcutsTerminalPriorityDescription)
 	if primaryModifier == gfx.ModifierMeta {
 		group(settingsShortcuts, m.ShortcutsDesktopGroup, m.ShortcutsDesktopGroup, "")
 		// The table under the switch shows what each key reaches the remote
 		// as; its rows are found through the switch, by these words.
 		rowSearch(settingsShortcuts, m.ShortcutsDesktopCommandCtrl, m.ShortcutsDesktopCommandCtrlDesc,
 			"remote desktop rdp command cmd ctrl windows copy cut paste select all undo redo find save open new control 远程桌面 复制 剪切 粘贴 全选 撤销 重做 查找 保存 打开 新建 遠端桌面 複製 剪下 貼上 全選 還原 尋找 儲存 開啟 新增")
+	}
+	row(settingsShortcuts, m.ShortcutsTerminalPriority, m.ShortcutsTerminalPriorityDescription)
+	if state.closeTabCtrlW() {
+		row(settingsShortcuts, m.ShortcutsCtrlWCloseTab, m.ShortcutsCtrlWCloseTabDescription)
 	}
 	// The shortcuts in their groups, as the page lists them: each group's
 	// title, then its actions.
@@ -606,8 +626,8 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.HighlightEnabled, tools.HighlightEnabledDescription)
 	row(settingsTerminal, tools.HighlightRules, "")
 	row(settingsTerminal, m2.Row, m2.RowDescription)
-	rowSearch(settingsTerminal, m.Triggers.Group, m.Triggers.Description, "trigger triggers iTerm2")
 	row(settingsTerminal, tools.PasswordHintRow, tools.PasswordHintDescription)
+	rowSearch(settingsTerminal, m.Triggers.Group, m.Triggers.Description, "trigger triggers iTerm2")
 	tab = settingsTabNone
 
 	// The pages with sections are listed section by section, in the order they
@@ -678,13 +698,22 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	// The section and its one row share the name; the row's entry finds both.
 	rowSearch(settingsConnection, m.HostTags.Group, "", state.messages.SettingsManage+" "+m.HostTags.Add)
 	group(settingsConnection, m.SettingsSecX11, m.SettingsSecX11, "")
+	rowSearch(settingsConnection, m.X11Server, m.X11ServerDescription, "X11 内置 外置 服务端 built-in external server")
 	rowSearch(settingsConnection, m.X11RemoteAccess, m.X11RemoteDescription, "X11 display TCP remote access WSL Docker VcXsrv X410 xauth 远程 显示 遠端")
+	// The display and the devices it lets in are shown while access is on.
 	if state.x11RemoteMode != x11RemoteOff {
 		row(settingsConnection, m.X11RemoteDisplay, "")
+		if len(state.x11AllowedHosts) > 0 {
+			row(settingsConnection, m.X11RemoteAllowedDevices, strings.Join(state.x11AllowedHosts, ", "))
+		}
 	}
-	if len(state.x11AllowedHosts) > 0 {
-		row(settingsConnection, m.X11RemoteAllowedDevices, strings.Join(state.x11AllowedHosts, ", "))
-	}
+	group(settingsConnection, m.SettingsSSHNewHostDefaults, m.SettingsSSHNewHostDefaults, m.SettingsSSHNewHostDefaultsDescription)
+	row(settingsConnection, tools.X11Forward, "")
+	row(settingsConnection, tools.AgentForward, "")
+	row(settingsConnection, tools.ShareTabs, "")
+	row(settingsConnection, m.History.HostNoRecord, "")
+	row(settingsConnection, tools.AutoRecord, "")
+	row(settingsConnection, tools.IdleKeepAliveField, "")
 
 	group(settingsFiles, m.SettingsSecSFTPPanel, m.SettingsSecSFTPPanel, "")
 	row(settingsFiles, tools.FilesPanelAutoOpen, "")
@@ -793,10 +822,15 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	// The two ways a client connects are the choice's options, and what they
 	// were called as sections still finds it.
 	rowSearch(settingsMCP, ai.MCPSecConnectVia, ai.MCPHTTPDescription+" "+ai.AgentsDescription, ai.MCPHTTPTitle+" "+ai.AgentsTitle+" stdio http mcp-serve")
+	// The command a client runs is asked for only when it starts the server.
+	if state.ai.cfg.mcpVia == mcpViaStdio {
+		rowSearch(settingsMCP, ai.AgentCommandPath, ai.AgentCommandPathDesc, "命令路径 command path mcp-serve")
+	}
 	row(settingsMCP, ai.MCPConfig, ai.MCPConfigDesc)
 	group(settingsMCP, ai.MCPSecPermissions, ai.MCPSecPermissions, "")
 	row(settingsMCP, ai.MCPMode, ai.MCPModeDesc)
 	row(settingsMCP, ai.AgentMode, ai.AgentModeDesc)
+	rowSearch(settingsMCP, ai.MCPHostTerminals, ai.MCPHostTerminalsDesc, "terminal_sudo_exec terminal_shell_open terminal_shell_send")
 	group(settingsMCP, ai.MCPSecScope, ai.MCPSecScope, "")
 	row(settingsMCP, ai.AgentHosts, ai.AgentHostsNoneDesc)
 	row(settingsMCP, ai.AgentTransfer, ai.AgentTransferDesc)
@@ -831,9 +865,6 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsBackup, m.SettingsSecSyncStatus, m.SettingsSecSyncStatus, "")
 	row(settingsBackup, tools.SyncAuto, tools.SyncAutoDescription)
 	row(settingsBackup, tools.SyncRunRow, tools.SyncRunNever)
-	tab = settingsTabBackupFile
-	group(settingsBackup, tools.BackupGroupFile, tools.BackupGroupFile, "")
-	row(settingsBackup, tools.BackupExportRow, tools.BackupExportDescription)
 	tab = settingsTabBackupScope
 	group(settingsBackup, tools.SyncScopeGroup, tools.SyncScopeGroup, tools.SyncScopeDescription)
 	for _, entry := range [...]struct{ label, description string }{
@@ -852,15 +883,19 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	} {
 		row(settingsBackup, entry.label, entry.description)
 	}
+	tab = settingsTabBackupFile
+	group(settingsBackup, tools.BackupGroupFile, tools.BackupGroupFile, "")
+	row(settingsBackup, tools.BackupExportRow, tools.BackupExportDescription)
 	tab = settingsTabNone
 
 	about := m.About
 	facts := aboutFacts()
+	// The copy row heads the page, above the facts it copies.
+	group(settingsAbout, about.InfoTitle, about.CopyRow, "")
 	row(settingsAbout, about.Version, facts.versionText)
 	row(settingsAbout, about.Platform, facts.platform)
 	row(settingsAbout, about.Build, facts.buildText(about))
 	row(settingsAbout, about.Runtime, facts.runtime)
-	group(settingsAbout, about.InfoTitle, about.CopyRow, "")
 	group(settingsAbout, about.UpdateTitle, about.UpdateTitle, "")
 	row(settingsAbout, tools.GeneralUpdateSource, tools.GeneralUpdateSourceDescription)
 	row(settingsAbout, tools.GeneralUpdateStartup, tools.GeneralUpdateStartupDescription)

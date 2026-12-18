@@ -70,6 +70,11 @@ const (
 	encodingCursor      int32 = -239
 	encodingLastRect    int32 = -224
 	encodingDesktopSize int32 = -223
+	// encodingExtendedDesktopSize carries the desktop's size together with the
+	// screens it is made of (the ExtendedDesktopSize pseudo-encoding). A server
+	// that supports it answers a client asking for both with it and never with
+	// encodingDesktopSize.
+	encodingExtendedDesktopSize int32 = -308
 	// encodingFence and encodingUltraVNCKeepAlive are the pseudo-encodings of
 	// the two idle keepalives a server may offer (see keepAlive). Fence is the
 	// RFB extension RealVNC and TigerVNC speak; the other is UltraVNC's.
@@ -79,7 +84,7 @@ const (
 
 // DefaultEncodings is the preference order sent to the server: the most
 // compact first, Raw last as what every server must support.
-var DefaultEncodings = []int32{EncodingZRLE, EncodingHextile, EncodingRRE, EncodingCopyRect, EncodingRaw, encodingDesktopSize, encodingExtendedClipboard, encodingCursor, encodingFence, encodingUltraVNCKeepAlive}
+var DefaultEncodings = []int32{EncodingZRLE, EncodingHextile, EncodingRRE, EncodingCopyRect, EncodingRaw, encodingExtendedDesktopSize, encodingDesktopSize, encodingExtendedClipboard, encodingCursor, encodingFence, encodingUltraVNCKeepAlive}
 
 // PreferEncoding is DefaultEncodings with encoding moved to the front, which is
 // how a client tells the server which one to use when it supports several. The
@@ -103,6 +108,14 @@ func PreferEncoding(encoding int32) []int32 {
 	return order
 }
 
+// Screen is one display of a desktop the server describes, covering the given
+// rectangle of the framebuffer. ID stays the same for the life of the screen.
+type Screen struct {
+	ID            uint32
+	X, Y          int
+	Width, Height int
+}
+
 // Sink receives what the server draws. Calls come from the goroutine that runs
 // Client.Run, in the order of the protocol. Pixels are blue, green, red and one
 // unused byte, rows Stride bytes apart; pix is only valid during the call.
@@ -110,6 +123,13 @@ type Sink interface {
 	// Resize is the framebuffer's size at the start and whenever the server
 	// changes it. The content after it is undefined until updates arrive.
 	Resize(width, height int)
+	// Screens is the screen layout the server describes (the
+	// ExtendedDesktopSize pseudo-encoding), in the order it sent it: the
+	// rectangle of the framebuffer each display covers. A server that does not
+	// describe its screens never calls it; one that does calls it whenever the
+	// layout changes, and after Resize when the size changed with it. screens is
+	// only valid during the call.
+	Screens(screens []Screen)
 	Update(x, y, width, height int, pix []byte, stride int)
 	// Copy moves a rectangle already on the framebuffer; source and destination
 	// may overlap.
@@ -186,6 +206,11 @@ type Client struct {
 
 	width, height int
 	timeout       time.Duration
+
+	// region is the part of the framebuffer the client asks the server to send
+	// updates of; a zero width or height asks for all of it. It is set by
+	// SetRequestRegion and reset when a resize leaves it outside the desktop.
+	regionX, regionY, regionWidth, regionHeight int
 
 	writeMu sync.Mutex
 
@@ -266,8 +291,12 @@ func Connect(conn net.Conn, config Config) (*Client, error) {
 	return client, nil
 }
 
-// Size is the framebuffer's size at the time of the handshake.
-func (client *Client) Size() (width, height int) { return client.width, client.height }
+// Size is the framebuffer's size: the handshake's until a server changes it.
+func (client *Client) Size() (width, height int) {
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	return client.width, client.height
+}
 
 func (client *Client) handshake(config Config) error {
 	var banner [12]byte
@@ -593,11 +622,50 @@ func (client *Client) applyQualityLocked(change qualityChange) error {
 	return client.write(message)
 }
 
+// SetRequestRegion limits the framebuffer updates the client asks the server
+// for to the rectangle at (x, y) of width x height in framebuffer pixels; a
+// zero width or height asks for the whole desktop again. The next request is
+// for all of the area, as the client may have none of what lies in it yet.
+// Updates the server sends outside the region are still decoded: a server is
+// free to send more than was asked.
+func (client *Client) SetRequestRegion(x, y, width, height int) {
+	client.mu.Lock()
+	client.regionX, client.regionY, client.regionWidth, client.regionHeight = x, y, width, height
+	client.refresh = true
+	client.mu.Unlock()
+}
+
+// regionLocked is the rectangle the next request asks for: the region set by
+// SetRequestRegion cut to the framebuffer, or the whole framebuffer when none
+// was set or none of it is left. client.mu is held.
+func (client *Client) regionLocked() (x, y, width, height int) {
+	if client.regionWidth > 0 && client.regionHeight > 0 {
+		left, top := max(client.regionX, 0), max(client.regionY, 0)
+		right := min(client.regionX+client.regionWidth, client.width)
+		bottom := min(client.regionY+client.regionHeight, client.height)
+		if right > left && bottom > top {
+			return left, top, right - left, bottom - top
+		}
+	}
+	return 0, 0, client.width, client.height
+}
+
+// clampRegionLocked forgets a region the framebuffer of width x height no
+// longer holds, so that requests ask for the whole new desktop. client.mu is
+// held.
+func (client *Client) clampRegionLocked(width, height int) {
+	if client.regionWidth > 0 && client.regionHeight > 0 &&
+		(client.regionX < 0 || client.regionY < 0 ||
+			client.regionX+client.regionWidth > width || client.regionY+client.regionHeight > height) {
+		client.regionX, client.regionY, client.regionWidth, client.regionHeight = 0, 0, 0, 0
+	}
+}
+
 // request asks for the desktop to be sent: only what changed when incremental,
-// and all of it right after a change of quality.
+// and all of it right after a change of quality or of the region asked for.
 func (client *Client) request(incremental bool) error {
 	client.mu.Lock()
-	width, height := client.width, client.height
+	x, y, width, height := client.regionLocked()
 	if client.refresh {
 		incremental, client.refresh = false, false
 	}
@@ -607,6 +675,8 @@ func (client *Client) request(incremental bool) error {
 		flag = 1
 	}
 	message := [10]byte{3, flag}
+	binary.BigEndian.PutUint16(message[2:], uint16(x))
+	binary.BigEndian.PutUint16(message[4:], uint16(y))
 	binary.BigEndian.PutUint16(message[6:], uint16(width))
 	binary.BigEndian.PutUint16(message[8:], uint16(height))
 	return client.write(message[:])
@@ -927,9 +997,15 @@ func (client *Client) update(sink Sink) error {
 			}
 			client.mu.Lock()
 			client.width, client.height = width, height
+			client.clampRegionLocked(width, height)
 			client.mu.Unlock()
 			sink.Resize(width, height)
 			resized = true
+			continue
+		case encodingExtendedDesktopSize:
+			if err := client.decodeScreens(sink, width, height); err != nil {
+				return err
+			}
 			continue
 		case encodingCursor:
 			if err := client.decodeCursor(sink, x, y, width, height); err != nil {

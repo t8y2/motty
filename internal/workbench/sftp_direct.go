@@ -169,10 +169,11 @@ func (state *State) queueDirectCopies(dest *sftpView, source remoteCopySource, s
 	dest.remoteCopies[id] = remoteCopyOrigin{server: source.server, address: source.address, source: source.view}
 	source.view.outgoingCopies = append(source.view.outgoingCopies, remoteCopyLink{state: state, dest: dest, id: id})
 	if state.directCopies == nil {
-		state.directCopies = make(map[directCopyKey]func())
+		state.directCopies = make(map[directCopyKey]func() bool)
 	}
-	state.directCopies[directCopyKey{dest, id}] = func() {
-		state.queueStreamedCopies(dest, source, sourceDir, targetDir, entries)
+	state.directCopies[directCopyKey{dest, id}] = func() bool {
+		queued, _ := state.queueStreamedCopies(dest, source, sourceDir, targetDir, entries)
+		return queued > 0
 	}
 	dest.status = fmt.Sprintf(state.messages.SFTPQueuedFmt, targetDir)
 	dest.errorText = ""
@@ -287,10 +288,11 @@ func (state *State) queueSameServerCopies(dest *sftpView, source remoteCopySourc
 		source.view.outgoingCopies = append(source.view.outgoingCopies, remoteCopyLink{state: state, dest: dest, id: id})
 	}
 	if state.directCopies == nil {
-		state.directCopies = make(map[directCopyKey]func())
+		state.directCopies = make(map[directCopyKey]func() bool)
 	}
-	state.directCopies[directCopyKey{dest, id}] = func() {
-		state.queueStreamedCopies(dest, source, sourceDir, targetDir, entries)
+	state.directCopies[directCopyKey{dest, id}] = func() bool {
+		queued, _ := state.queueStreamedCopies(dest, source, sourceDir, targetDir, entries)
+		return queued > 0
 	}
 	dest.status = fmt.Sprintf(state.messages.SFTPQueuedFmt, targetDir)
 	dest.errorText = ""
@@ -417,8 +419,10 @@ func buildSameServerCopyScript(targetDir string, sources []string) string {
 
 // settleDirectCopy ends one server-run copy's bookkeeping. A copy that failed
 // before moving a byte left nothing behind on the destination, so it is queued
-// again through the streamed route and the panel says why; any other ending
-// just releases the fallback.
+// again through the streamed route and the panel says why; the failed attempt
+// is not a transfer the user made but an internal fast path the relayed copy
+// takes over from, so its card is dropped once the relay is queued. Any other
+// ending just releases the fallback.
 func (state *State) settleDirectCopy(view *sftpView, snapshot sftpclient.TransferSnapshot) {
 	if snapshot.Operation != sftpclient.OperationDirectCopy {
 		return
@@ -430,8 +434,23 @@ func (state *State) settleDirectCopy(view *sftpView, snapshot sftpclient.Transfe
 	}
 	delete(state.directCopies, key)
 	if snapshot.State == sftpclient.TransferFailed && snapshot.BytesDone == 0 && snapshot.FilesDone == 0 {
-		fallback()
-		view.status = state.messages.SFTPDirectFallback
+		if fallback() {
+			state.dropTransferEntry(view, snapshot.ID)
+			view.status = state.messages.SFTPDirectFallback
+		}
+	}
+}
+
+// dropTransferEntry removes a settled transfer's card from the center and
+// forgets it in its worker, so an attempt another route superseded leaves no
+// failed card behind.
+func (state *State) dropTransferEntry(view *sftpView, id uint64) {
+	for index := range state.transfers.entries {
+		entry := &state.transfers.entries[index]
+		if entry.owner == view && entry.snapshot.ID == id {
+			state.removeTransfer(index)
+			return
+		}
 	}
 }
 

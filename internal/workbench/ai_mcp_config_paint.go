@@ -5,6 +5,7 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+	"motty/internal/ai/gate"
 	"motty/internal/i18n"
 )
 
@@ -68,6 +69,33 @@ func (page *settingsPage) mcpAgentHostsFrame(controlWidth float32) {
 		})
 	}
 	page.mcpFrame(m.AgentHosts, description, state.pal.muted, control)
+}
+
+func (page *settingsPage) mcpHostTerminals(httpReady bool) {
+	state := page.state
+	m, settings := state.messages.AISettings, state.ai.settings
+	hosts := len(state.agentHostLabels())
+	status := func(label string, mode gate.Mode, ready bool) {
+		value, color := m.MCPHostToolsOn, state.pal.success
+		switch {
+		case !ready:
+			value, color = m.MCPNotRunning, state.pal.muted
+		case mode != gate.ModeAllowAll:
+			value, color = m.MCPHostToolsNeedFull, state.pal.muted
+		case hosts == 0:
+			value, color = m.MCPHostToolsNoHosts, state.pal.muted
+		}
+		ui.Row().Gap(8).Items(ui.Center).Children(func() {
+			ui.Text(label).FontSize(metrics.FontSizeS).Color(state.pal.text)
+			ui.Text(value).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(color)
+		})
+	}
+	page.mcpFrame(m.MCPHostTerminals, m.MCPHostTerminalsDesc, state.pal.muted, func() {
+		ui.Column().Gap(6).Children(func() {
+			status("HTTP", settings.mcpMode, httpReady)
+			status("stdio", settings.agentMode, true)
+		})
+	})
 }
 
 func (page *settingsPage) mcpCopyButton(id gfx.ID, label string, disabled bool) {

@@ -16,11 +16,20 @@ import (
 )
 
 var (
-	kernel32         = windows.NewLazySystemDLL("kernel32.dll")
-	procGetCommState = kernel32.NewProc("GetCommState")
-	procSetCommState = kernel32.NewProc("SetCommState")
-	procSetTimeouts  = kernel32.NewProc("SetCommTimeouts")
-	procPurgeComm    = kernel32.NewProc("PurgeComm")
+	kernel32          = windows.NewLazySystemDLL("kernel32.dll")
+	procGetCommState  = kernel32.NewProc("GetCommState")
+	procSetCommState  = kernel32.NewProc("SetCommState")
+	procSetTimeouts   = kernel32.NewProc("SetCommTimeouts")
+	procPurgeComm     = kernel32.NewProc("PurgeComm")
+	procSetCommMask   = kernel32.NewProc("SetCommMask")
+	procWaitCommEvent = kernel32.NewProc("WaitCommEvent")
+)
+
+const (
+	// maxReadInterval makes ReadFile return the bytes already received instead
+	// of waiting for the whole buffer or a gap on the line; see configure.
+	maxReadInterval = 0xFFFFFFFF
+	evRxChar        = 0x0001
 )
 
 // dcb is the Windows DCB structure: the line state of a communications device.
@@ -105,10 +114,17 @@ func configure(handle windows.Handle, settings Settings) error {
 	if result, _, err := procSetCommState.Call(uintptr(handle), uintptr(unsafe.Pointer(&state))); result == 0 {
 		return err
 	}
-	// With only an interval timeout a read waits for the first byte for as long
-	// as it takes, then returns once the line has been quiet for a millisecond.
-	timeouts := commTimeouts{ReadIntervalTimeout: 1}
+	// A small interval timeout does not make a read return as data arrives: the
+	// driver completes ReadFile only once the line has been quiet for that long
+	// or the whole buffer is full, so a continuous stream would arrive in
+	// 16 KiB batches. With MAXDWORD and no total timeouts, ReadFile returns the
+	// bytes already received at once; Read waits for them with
+	// WaitCommEvent(EV_RXCHAR) first, so an idle line still costs no polling.
+	timeouts := commTimeouts{ReadIntervalTimeout: maxReadInterval}
 	if result, _, err := procSetTimeouts.Call(uintptr(handle), uintptr(unsafe.Pointer(&timeouts))); result == 0 {
+		return err
+	}
+	if result, _, err := procSetCommMask.Call(uintptr(handle), evRxChar); result == 0 {
 		return err
 	}
 	_, _, _ = procPurgeComm.Call(uintptr(handle), 0x0004|0x0008|0x0001|0x0002) // abort and clear both directions
@@ -210,11 +226,52 @@ func (p *port) Read(buffer []byte) (int, error) {
 	}
 	defer p.users.Done()
 	for {
+		if err := p.waitReadable(); err != nil {
+			return 0, err
+		}
 		n, err := p.transfer(buffer, false)
 		if n > 0 || err != nil {
 			return n, err
 		}
-		// An interval timeout with nothing read: wait again.
+		// Another request consumed the bytes the event reported: wait again.
+	}
+}
+
+// waitReadable waits until the port has at least one byte to read. The wait is
+// overlapped so Stop's CancelIoEx ends it as promptly as it ends a read.
+func (p *port) waitReadable() error {
+	if p.stopRequested() {
+		return io.EOF
+	}
+	event, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(event)
+	overlapped := windows.Overlapped{HEvent: event}
+	var mask uint32
+	for {
+		mask = 0
+		overlapped = windows.Overlapped{HEvent: event}
+		result, _, callErr := procWaitCommEvent.Call(uintptr(p.handle), uintptr(unsafe.Pointer(&mask)), uintptr(unsafe.Pointer(&overlapped)))
+		if result == 0 {
+			if !errors.Is(callErr, windows.ERROR_IO_PENDING) {
+				return callErr
+			}
+			if p.stopRequested() {
+				_ = windows.CancelIoEx(p.handle, &overlapped)
+			}
+			var count uint32
+			if err := windows.GetOverlappedResult(p.handle, &overlapped, &count, true); err != nil {
+				if errors.Is(err, windows.ERROR_OPERATION_ABORTED) {
+					return io.EOF
+				}
+				return err
+			}
+		}
+		if mask&evRxChar != 0 {
+			return nil
+		}
 	}
 }
 

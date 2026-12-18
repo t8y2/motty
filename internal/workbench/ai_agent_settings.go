@@ -15,6 +15,7 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/store"
@@ -30,6 +31,7 @@ var (
 	hitAISetAgentCopy      = tree.ID(aiSettingsHits, "ai-set-agent-copy")
 	hitAISetAgentClear     = tree.ID(aiSettingsHits, "ai-set-agent-clear")
 	hitAISetAgentHostsView = tree.ID(aiSettingsHits, "ai-set-agent-hosts-view")
+	hitAISetAgentCommand   = tree.ID(aiSettingsHits, "ai-set-agent-command")
 
 	hitAISetAgentTransferAdd    = tree.ID(aiSettingsHits, "ai-set-agent-transfer-add")
 	hitAISetAgentTransferRemove = func() (ids [maxAgentTransferRoots]gfx.ID) {
@@ -249,12 +251,18 @@ func (state *State) paintAIAgentActivity(page *settingsPage) {
 	})
 }
 
+// agentCommandSetting is the executable path written into the stdio client
+// configuration in ai.db; empty uses the running Motty.
+const agentCommandSetting = "ai.mcp.stdio.command"
+
 // Paths are resolved when settings opens; painting only reuses the program and
-// the rendered configuration until the client choice changes.
+// the rendered configuration until the client choice or command path changes.
 func (state *State) aiAgentPreview() string {
 	cfg := &state.ai.cfg
-	if cfg.agentPreviewConfig == "" || cfg.agentPreviewClient != cfg.agentClient {
+	command := strings.TrimSpace(state.ai.settings.agentCommand)
+	if cfg.agentPreviewConfig == "" || cfg.agentPreviewClient != cfg.agentClient || cfg.agentPreviewCmd != command {
 		cfg.agentPreviewClient = cfg.agentClient
+		cfg.agentPreviewCmd = command
 		cfg.agentPreviewConfig = state.aiAgentExport(false)
 	}
 	return cfg.agentPreviewConfig
@@ -262,11 +270,53 @@ func (state *State) aiAgentPreview() string {
 
 func (state *State) aiAgentExport(entryOnly bool) string {
 	cfg := &state.ai.cfg
-	program := cfg.agentProgram
+	program := strings.TrimSpace(state.ai.settings.agentCommand)
+	if program == "" {
+		program = cfg.agentProgram
+	}
 	if program == "" {
 		program = "motty"
 	}
 	return aiAgentConfigForDataDir(cfg.agentClient, program, cfg.agentDataDir, entryOnly)
+}
+
+func (state *State) aiBeginAgentCommandEdit() {
+	cfg := &state.ai.cfg
+	if cfg.agentCmdEditing {
+		return
+	}
+	cfg.agentCmdInput = newAgentCommandInput(state.ai.settings.agentCommand)
+	cfg.agentCmdInput.SetSelection(text.Range{Start: 0, End: cfg.agentCmdInput.RuneCount()})
+	cfg.agentCmdEditing = true
+}
+
+func (state *State) aiCommitAgentCommand() {
+	cfg := &state.ai.cfg
+	if !cfg.agentCmdEditing {
+		return
+	}
+	cfg.agentCmdEditing = false
+	value := strings.TrimSpace(cfg.agentCmdInput.String())
+	cfg.agentCmdInput = newAgentCommandInput("")
+	if value == state.ai.settings.agentCommand {
+		return
+	}
+	state.aiPut(agentCommandSetting, value)
+}
+
+func (state *State) declareAIAgentCommandField() ui.Box {
+	cfg := &state.ai.cfg
+	state.bindAIInputFields()
+	if !cfg.agentCmdEditing {
+		stored := state.ai.settings.agentCommand
+		if cfg.agentCmdInput.String() != stored {
+			cfg.agentCmdInput.SetSelection(text.Range{Start: 0, End: cfg.agentCmdInput.RuneCount()})
+			cfg.agentCmdInput.Insert(stored)
+		}
+	}
+	m := state.messages.AISettings
+	return ui.TextField(&cfg.agentCmdField, m.AgentCommandPath, m.AgentCommandPathAuto, ui.WithID(hitAISetAgentCommand)).
+		Size(240, 32)
 }
 
 // agentAuditLine is one call of the activity list: when, which host, which tool,

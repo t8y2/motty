@@ -16,10 +16,14 @@ import (
 	"motty/internal/ai/gate"
 	"motty/internal/ai/mcp"
 	"motty/internal/ai/store"
+	"motty/internal/ai/tools"
 	"motty/internal/vault"
 )
 
 const httpClientPrefix = "ai.mcp.http.client."
+
+// Parentheses cannot occur in a named grant.
+const desktopHTTPClient = "(desktop)"
 
 var httpClientName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
@@ -173,19 +177,8 @@ func (c *httpAgentClients) resolve(token string) *mcp.Server {
 	if options.AccessLimit == "" || options.validateAccess() != nil {
 		return nil
 	}
-	catalog, err := readAgentCatalog(options.StatePath)
+	b, err := c.openBackend(options)
 	if err != nil {
-		return nil
-	}
-	b := newAgentBackend(catalog, options)
-	b.auditLog = c.db
-	// A removed ID must never be resolved as another host's label.
-	b.hostScope = make(map[string]bool, len(grant.Hosts))
-	for _, id := range grant.Hosts {
-		b.hostScope[id] = true
-	}
-	if b.RefreshPermissions(c.hub.lifetime) != nil || b.refreshAccess() != nil {
-		b.Close()
 		return nil
 	}
 	cfg := b.agentConfig()
@@ -218,10 +211,94 @@ func (c *httpAgentClients) resolve(token string) *mcp.Server {
 	return server
 }
 
+// The main token and named clients share the saved-host execution path.
+// Named grants intersect the live permission set with their original IDs.
+func (c *httpAgentClients) openBackend(options AgentOptions) (*agentBackend, error) {
+	catalog, err := readAgentCatalog(options.StatePath)
+	if err != nil {
+		return nil, err
+	}
+	b := newAgentBackend(catalog, options)
+	b.auditLog = c.db
+	if len(options.HostSelectors) > 0 {
+		b.hostScope = make(map[string]bool, len(options.HostSelectors))
+		for _, id := range options.HostSelectors {
+			b.hostScope[id] = true
+		}
+	}
+	if err := b.RefreshPermissions(c.hub.lifetime); err != nil {
+		b.Close()
+		return nil, err
+	}
+	if err := b.refreshAccess(); err != nil {
+		b.Close()
+		return nil, err
+	}
+	return b, nil
+}
+
+// Window jobs have a w<window>: prefix. Private SSH jobs use opaque base64url IDs.
+func privateHostTool(name string, raw []byte) bool {
+	switch name {
+	case tools.NameTerminalSudoExec, tools.NameTerminalShellOpen, tools.NameTerminalShellSend:
+		return true
+	case tools.NameTerminalPoll, tools.NameTerminalStop:
+		var job struct {
+			ID string `json:"job_id"`
+		}
+		return json.Unmarshal(raw, &job) == nil && job.ID != "" && !strings.Contains(job.ID, ":")
+	}
+	return false
+}
+
+func (c *httpAgentClients) desktopBackend() (*agentBackend, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.db == nil {
+		return nil, errAgentClosed
+	}
+	c.hub.mu.Lock()
+	if c.hub.clients != c || len(c.hub.windows) == 0 || c.hub.windows[0].state.appAccessBlocked() {
+		c.hub.mu.Unlock()
+		return nil, errAppLocked
+	}
+	keys := c.hub.windows[0].state.options.Keystore
+	c.hub.mu.Unlock()
+	if client := c.active[desktopHTTPClient]; client != nil {
+		return client.backend, nil
+	}
+	options := AgentOptions{
+		AIDatabasePath: c.hub.path, KnownHostsPath: filepath.Join(filepath.Dir(c.hub.path), "known_hosts"),
+		Keystore: keys, httpClient: desktopHTTPClient,
+	}.withDefaults()
+	b, err := c.openBackend(options)
+	if err != nil {
+		return nil, err
+	}
+	c.active[desktopHTTPClient] = &httpAgent{backend: b, stopWatch: b.watchAccess()}
+	return b, nil
+}
+
+func (c *httpAgentClients) runPrivateTerminal(ctx context.Context, name string, raw []byte) gate.Result {
+	b, err := c.desktopBackend()
+	if err != nil {
+		return desktopHostFailure(err)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(b.transferCtx, cancel)()
+	if b.transferCtx.Err() != nil || callEnded(ctx) {
+		return desktopHostFailure(errAgentClosed)
+	}
+	return b.agentConfig().Dispatch(ctx, name, raw)
+}
+
 func (client *httpAgent) close() {
 	client.backend.transferCancel()
 	client.stopWatch()
-	_ = client.server.Shutdown(context.Background())
+	if client.server != nil {
+		_ = client.server.Shutdown(context.Background())
+	}
 	client.backend.Close()
 }
 

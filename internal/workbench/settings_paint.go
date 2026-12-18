@@ -117,8 +117,10 @@ type settingsPage struct {
 	locateBox   ui.Box
 	located     bool
 	// anchors, when set, collects every row and group name the page offers to
-	// the search, so a test can hold the search index to what is painted.
-	anchors map[string]bool
+	// the search, so a test can hold the search index to what is painted;
+	// anchorOrder, when set, collects them in the order they are painted.
+	anchors     map[string]bool
+	anchorOrder *[]string
 	// anchorAs, when set, is the name the next rows offer the search in place
 	// of their own: for a row named by what it holds rather than by words.
 	anchorAs string
@@ -218,7 +220,7 @@ func (state *State) declareSettingsWorkspace() {
 	state.takeSettingsSheetFocus()
 	view.pictures = view.pictures[:0]
 	margin := settingsPageMargin(areaWidth)
-	page := settingsPage{state: state, width: min(settingsColumnMax, max(areaWidth-2*margin, 0)), rowHeight: settingsRowHeight, anchors: view.anchors}
+	page := settingsPage{state: state, width: min(settingsColumnMax, max(areaWidth-2*margin, 0)), rowHeight: settingsRowHeight, anchors: view.anchors, anchorOrder: view.anchorOrder}
 	// The search's results are built in the category list, before the page:
 	// they need to know now whether the models' rows stack at this width,
 	// whichever category is shown.
@@ -746,10 +748,15 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 					components.ButtonAction{ID: hitInterfaceFontChoose, Label: state.messages.Tools.FontChoose, Variant: components.ButtonDefault})
 			}
 		})
-		// The interface's opacity is the custom look's, and the terminal's the
-		// transparent one's: with neither, the section has no row to show.
-		if state.appearanceMode == appearanceCustom || state.terminalTransparent() {
+		// The interface's opacity is the custom look's, the terminal's the
+		// transparent one's, and the window buttons are the platform's where
+		// Motty draws them: with none of them, the section has no row to show.
+		if state.appearanceMode == appearanceCustom || state.terminalTransparent() || state.options.WindowControls {
 			page.group(messages.SettingsSecWindow, func() {
+				if state.options.WindowControls {
+					settingsChoiceRow(page, messages.SettingsWindowButtons, "", &state.windowButtons, settingsWindowButtonChoices[:], state.settingsWindowButtonLabel,
+						func() { state.save() }, nil)
+				}
 				state.paintApplicationOpacity(page)
 				if state.terminalTransparent() {
 					state.paintTerminalTransparencySetting(page)
@@ -1081,6 +1088,7 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 		page.group(messages.SettingsSecX11, func() {
 			state.paintX11RemoteSettings(page)
 		})
+		state.paintSSHHostDefaultsSettings(page)
 	})
 }
 
@@ -1130,6 +1138,9 @@ func (page *settingsPage) matchAnchor(label string, box ui.Box, shift float32) {
 		label = page.anchorAs
 	}
 	if page.anchors != nil && label != "" {
+		if !page.anchors[label] && page.anchorOrder != nil {
+			*page.anchorOrder = append(*page.anchorOrder, label)
+		}
 		page.anchors[label] = true
 	}
 	// The first row of a name is the one a search opens and rings; the jump is

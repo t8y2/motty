@@ -286,3 +286,26 @@ func TestX11RemoteForgetDevicesClearsRememberedHosts(t *testing.T) {
 		t.Fatal("the listener still admits forgotten hosts")
 	}
 }
+
+func TestX11ServerPreferencePersists(t *testing.T) {
+	dir := testProfileDir(t)
+	options := Options{
+		StatePath:      filepath.Join(dir, "state.json"),
+		KnownHostsPath: filepath.Join(dir, "known_hosts"),
+		ListenLocal:    func(network, address string) (net.Listener, error) { return net.Listen(network, address) },
+	}
+	state := newTestState(t, options)
+	if state.x11Server != x11fwd.ServerAuto {
+		t.Fatalf("default server mode = %v", state.x11Server)
+	}
+	state.x11Server = x11fwd.ServerExternal
+	state.save()
+	state.Close()
+	restored := newTestState(t, options)
+	if restored.x11Server != x11fwd.ServerExternal {
+		t.Fatalf("restored server mode = %v", restored.x11Server)
+	}
+	if got := restored.snapshot().X11Server; got != "external" {
+		t.Fatalf("saved server mode = %q", got)
+	}
+}

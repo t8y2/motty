@@ -298,3 +298,57 @@ func TestWriteXauthorityRewritesInPlace(t *testing.T) {
 		t.Fatalf("rewritten file holds %d entries, auth=%v ok=%v", len(entries), auth.Data, ok)
 	}
 }
+
+func TestRefuseSetupEncodesAdditionalDataLengthInWords(t *testing.T) {
+	l := tcpTestListener(func([]byte, io.ReadWriteCloser) {
+		t.Error("unexpected serve call on refused setup")
+	}, nil)
+	loopback := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 50000}
+
+	for _, tc := range []struct {
+		name  string
+		mark  byte
+		order binary.ByteOrder
+	}{
+		{name: "little-endian", mark: 'l', order: binary.LittleEndian},
+		{name: "big-endian", mark: 'B', order: binary.BigEndian},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			serverSide, clientSide := net.Pipe()
+			done := make(chan struct{})
+			go func() {
+				l.handle(remoteConn{Conn: serverSide, remote: loopback})
+				close(done)
+			}()
+			_, _ = clientSide.Write(Setup{Order: tc.mark, Major: 11}.Marshal())
+			_ = clientSide.SetReadDeadline(time.Now().Add(2 * time.Second))
+			var prefix [8]byte
+			if _, err := io.ReadFull(clientSide, prefix[:]); err != nil {
+				t.Fatalf("read prefix: %v", err)
+			}
+			if prefix[0] != 0 {
+				t.Fatalf("status = %d, want 0", prefix[0])
+			}
+			const wantReason = "Invalid MIT-MAGIC-COOKIE-1 key"
+			if int(prefix[1]) != len(wantReason) {
+				t.Fatalf("reason length = %d, want %d", prefix[1], len(wantReason))
+			}
+			wantWords := pad4(len(wantReason)) / 4
+			gotWords := int(tc.order.Uint16(prefix[6:8]))
+			if gotWords != wantWords {
+				clientSide.Close()
+				<-done
+				t.Fatalf("additional data length = %d words, want %d", gotWords, wantWords)
+			}
+			body := make([]byte, gotWords*4)
+			if _, err := io.ReadFull(clientSide, body); err != nil {
+				t.Fatalf("read reason body: %v", err)
+			}
+			clientSide.Close()
+			<-done
+			if got := string(body[:prefix[1]]); got != wantReason {
+				t.Fatalf("reason = %q, want %q", got, wantReason)
+			}
+		})
+	}
+}

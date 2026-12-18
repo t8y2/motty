@@ -27,6 +27,13 @@ type canvas struct {
 	cursorWidth   int
 	cursorHeight  int
 	cursorBGRA    []byte
+	screens       []Screen
+}
+
+func (c *canvas) Screens(screens []Screen) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.screens = append([]Screen(nil), screens...)
 }
 
 func (c *canvas) Resize(width, height int) {
@@ -289,6 +296,35 @@ func (s *server) readRequest() (incremental bool, width, height int) {
 
 // finish ends a script: the client sees the connection close and Run returns.
 func (s *server) finish() { s.conn.Close() }
+
+// readRequestRect reads a FramebufferUpdateRequest and returns all of it.
+func (s *server) readRequestRect() (incremental bool, x, y, width, height int) {
+	s.t.Helper()
+	message := s.read(10)
+	if message[0] != 3 {
+		s.t.Fatalf("client sent message type %d, want an update request", message[0])
+	}
+	return message[1] == 1, int(binary.BigEndian.Uint16(message[2:])), int(binary.BigEndian.Uint16(message[4:])),
+		int(binary.BigEndian.Uint16(message[6:])), int(binary.BigEndian.Uint16(message[8:]))
+}
+
+// screensBody is the data of an ExtendedDesktopSize rectangle: the screens,
+// each with an id, a position, a size and no flags.
+func screensBody(screens ...Screen) []byte {
+	body := []byte{byte(len(screens)), 0, 0, 0}
+	for _, screen := range screens {
+		body = append(body, u32(int(screen.ID))...)
+		body = append(body, u16(screen.X, screen.Y, screen.Width, screen.Height)...)
+		body = append(body, u32(0)...)
+	}
+	return body
+}
+
+// extendedDesktopSize is an ExtendedDesktopSize pseudo-rectangle of a desktop
+// width x height made of screens, changed by the server (reason 0).
+func extendedDesktopSize(width, height int, screens ...Screen) []byte {
+	return rect(0, 0, width, height, encodingExtendedDesktopSize, screensBody(screens...)...)
+}
 
 func TestHandshakeVersionsAndSecurity(t *testing.T) {
 	for _, test := range []struct {
@@ -714,6 +750,92 @@ func TestDesktopSizeClipboardBellAndRequestScheduling(t *testing.T) {
 	}
 }
 
+func TestExtendedDesktopSizeDescribesScreensWithoutALoop(t *testing.T) {
+	sink := &canvas{}
+	clientSide, serverSide := pair(t)
+	s := &server{t: t, conn: serverSide}
+	go s.handshake("008", 1, "", 16, 10)
+	client, err := Connect(clientSide, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := run(client, sink)
+	if incremental, x, y, w, h := s.readRequestRect(); incremental || x != 0 || y != 0 || w != 16 || h != 10 {
+		t.Fatalf("first request: incremental=%v at %d,%d %dx%d", incremental, x, y, w, h)
+	}
+	// The server answers a non-incremental request with the layout alone: the
+	// desktop grew to two screens side by side. A client that answered that with
+	// another non-incremental request would only be told the layout again.
+	s.write(update(extendedDesktopSize(24, 10,
+		Screen{ID: 1, Width: 16, Height: 10}, Screen{ID: 2, X: 16, Width: 8, Height: 10})))
+	if incremental, x, y, w, h := s.readRequestRect(); !incremental || x != 0 || y != 0 || w != 24 || h != 10 {
+		t.Fatalf("after the layout: incremental=%v at %d,%d %dx%d", incremental, x, y, w, h)
+	}
+	sink.mu.Lock()
+	size, screens := sink.width, append([]Screen(nil), sink.screens...)
+	sink.mu.Unlock()
+	if size != 24 || len(screens) != 2 || screens[0] != (Screen{ID: 1, Width: 16, Height: 10}) ||
+		screens[1] != (Screen{ID: 2, X: 16, Width: 8, Height: 10}) {
+		t.Fatalf("layout = %d wide %+v", size, screens)
+	}
+	// A new layout of the same size changes the screens and not the picture.
+	s.write(update(extendedDesktopSize(24, 10, Screen{ID: 3, Width: 24, Height: 10})))
+	if incremental, _, _, w, h := s.readRequestRect(); !incremental || w != 24 || h != 10 {
+		t.Fatalf("after the same-size layout: incremental=%v %dx%d", incremental, w, h)
+	}
+	sink.mu.Lock()
+	screens = append([]Screen(nil), sink.screens...)
+	sink.mu.Unlock()
+	if len(screens) != 1 || screens[0] != (Screen{ID: 3, Width: 24, Height: 10}) {
+		t.Fatalf("screens = %+v", screens)
+	}
+	s.finish()
+	wait(t, done)
+}
+
+// SetRequestRegion asks for a part of the desktop only, for all of it the next
+// time, and forgets a region a resize no longer holds.
+func TestRequestRegionLimitsWhatIsAsked(t *testing.T) {
+	sink := &canvas{}
+	clientSide, serverSide := pair(t)
+	s := &server{t: t, conn: serverSide}
+	go s.handshake("008", 1, "", 20, 10)
+	client, err := Connect(clientSide, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := run(client, sink)
+	s.readRequestRect()
+	client.SetRequestRegion(4, 2, 6, 5)
+	// An update in flight is answered first; the request after it asks for the
+	// region, and for all of it.
+	s.write(update(rect(0, 0, 1, 1, EncodingRaw, pixels(1, 1, 2, 3)...)))
+	if incremental, x, y, w, h := s.readRequestRect(); incremental || x != 4 || y != 2 || w != 6 || h != 5 {
+		t.Fatalf("after choosing the region: incremental=%v at %d,%d %dx%d", incremental, x, y, w, h)
+	}
+	s.write(update(rect(4, 2, 1, 1, EncodingRaw, pixels(1, 1, 2, 3)...)))
+	if incremental, x, y, w, h := s.readRequestRect(); !incremental || x != 4 || y != 2 || w != 6 || h != 5 {
+		t.Fatalf("incremental request: incremental=%v at %d,%d %dx%d", incremental, x, y, w, h)
+	}
+	// A hidden client asks for nothing; the region it is given meanwhile is
+	// asked for, all of it, when it returns.
+	client.SetActive(false)
+	s.write(update(rect(4, 2, 1, 1, EncodingRaw, pixels(1, 1, 2, 3)...)))
+	time.Sleep(50 * time.Millisecond)
+	client.SetRequestRegion(1, 3, 2, 2)
+	go client.SetActive(true)
+	if incremental, x, y, w, h := s.readRequestRect(); incremental || x != 1 || y != 3 || w != 2 || h != 2 {
+		t.Fatalf("after returning: incremental=%v at %d,%d %dx%d", incremental, x, y, w, h)
+	}
+	// A desktop that shrinks so that the region no longer fits is asked for whole.
+	s.write(update(extendedDesktopSize(20, 4, Screen{ID: 1, Width: 20, Height: 4})))
+	if incremental, x, y, w, h := s.readRequestRect(); !incremental || x != 0 || y != 0 || w != 20 || h != 4 {
+		t.Fatalf("after the shrink: incremental=%v at %d,%d %dx%d", incremental, x, y, w, h)
+	}
+	s.finish()
+	wait(t, done)
+}
+
 func TestClipboardBellAndInactiveClientAsksForNothing(t *testing.T) {
 	sink := &canvas{}
 	clientSide, serverSide := pair(t)
@@ -905,6 +1027,11 @@ func TestMaliciousServerCannotMakeTheClientAllocateOrLoop(t *testing.T) {
 		"cut text length":        {3, 0, 0, 0, 0xff, 0xff, 0xff, 0xff},
 		"unknown message":        {99},
 		"desktop size too large": update(rect(0, 0, 16000, 16000, encodingDesktopSize)),
+		"extended desktop too large": update(rect(0, 0, 16000, 16000, encodingExtendedDesktopSize,
+			screensBody(Screen{ID: 1, Width: 10, Height: 10})...)),
+		"screen outside the desktop": update(extendedDesktopSize(8, 8, Screen{ID: 1, X: 4, Width: 8, Height: 8})),
+		"empty screen":               update(extendedDesktopSize(8, 8, Screen{ID: 1, Width: 0, Height: 8})),
+		"screen below the desktop":   update(extendedDesktopSize(8, 8, Screen{ID: 1, Y: 6, Width: 8, Height: 4})),
 	} {
 		t.Run(name, func(t *testing.T) {
 			sink := &canvas{}

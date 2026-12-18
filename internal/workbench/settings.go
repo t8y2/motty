@@ -739,7 +739,7 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	if state.modal != modalNone || state.activeSection != sectionSettings {
 		return false
 	}
-	if state.clickLocalShell(id) || state.clickStartupHosts(id) {
+	if state.clickLocalShell(id) || state.clickStartupHosts(id) || state.clickSSHHostDefaults(id) {
 		return true
 	}
 	for group, hit := range hitToolbarSettingsOpen {
@@ -899,6 +899,7 @@ var (
 	settingsLanguageChoices               = [...]i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese}
 	settingsAppearanceChoices             = [...]appearanceMode{appearanceFollowSystem, appearancePinnedDark, appearancePinnedLight, appearanceCustom}
 	settingsCornerChoices                 = [...]cornerStyle{cornersRounded, cornersSquare}
+	settingsWindowButtonChoices           = [...]windowButtonStyle{windowButtonsDesktop, windowButtonsTrafficLights}
 	settingsToolbarPositionChoices        = [...]terminalToolbarPosition{terminalToolbarLeft, terminalToolbarRight}
 	settingsTabOrientationChoices         = [...]tabOrientation{tabsHorizontal, tabsVertical}
 	settingsHorizontalTabWidthModeChoices = [...]horizontalTabWidthMode{tabWidthAdaptive, tabWidthUniform}
@@ -945,6 +946,13 @@ func (state *State) settingsCornerLabel(style cornerStyle) string {
 		return state.messages.SettingsCornersSquare
 	}
 	return state.messages.SettingsCornersRounded
+}
+
+func (state *State) settingsWindowButtonLabel(style windowButtonStyle) string {
+	if style == windowButtonsTrafficLights {
+		return state.messages.SettingsWindowButtonsTrafficLights
+	}
+	return state.messages.SettingsWindowButtonsDesktop
 }
 
 func (state *State) settingsToolbarPositionLabel(position terminalToolbarPosition) string {

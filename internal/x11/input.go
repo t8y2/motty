@@ -51,10 +51,23 @@ const (
 	ksMenu      = 0xff67
 )
 
+// initKeymap installs the standard Xorg evdev (US) keycode layout. Clients
+// that read keysyms through the server's mapping work with any consistent
+// keymap, but clients that turn keycodes into PC scancodes themselves (VNC and
+// SPICE viewers such as remote-viewer, remote-desktop consoles, games) assume
+// the standard X11 keycodes, so every key must sit at its usual keycode.
 func (s *Server) initKeymap() {
 	set := func(code byte, syms ...uint32) {
 		for i := 0; i < 2 && i < len(syms); i++ {
 			s.keymap[code][i] = syms[i]
+		}
+	}
+	// letters lays one keyboard row's letters at consecutive keycodes, with
+	// each letter's capital as the shift level.
+	letters := func(first byte, row string) {
+		for i := 0; i < len(row); i++ {
+			lower := uint32(row[i])
+			set(first+byte(i), lower, lower-'a'+'A')
 		}
 	}
 	set(9, ksEscape)
@@ -72,32 +85,23 @@ func (s *Server) initKeymap() {
 	set(21, '=', '+')
 	set(22, ksBackSpace)
 	set(23, ksTab)
-	for i := 0; i < 10; i++ {
-		lower := uint32('q' + i)
-		set(byte(24+i), lower, lower-'a'+'A')
-	}
+	letters(24, "qwertyuiop")
 	set(34, '[', '{')
 	set(35, ']', '}')
 	set(36, ksReturn)
 	set(37, ksControlL)
-	for i := 0; i < 9; i++ {
-		lower := uint32('a' + i)
-		set(byte(38+i), lower, lower-'a'+'A')
-	}
+	letters(38, "asdfghjkl")
 	set(47, ';', ':')
 	set(48, '\'', '"')
 	set(49, '`', '~')
 	set(50, ksShiftL)
 	set(51, '\\', '|')
-	for i := 0; i < 7; i++ {
-		lower := uint32('z' + i)
-		set(byte(52+i), lower, lower-'a'+'A')
-	}
+	letters(52, "zxcvbnm")
 	set(59, ',', '<')
 	set(60, '.', '>')
 	set(61, '/', '?')
 	set(62, ksShiftR)
-	set(63, 0xffaa)
+	set(63, 0xffaa) // KP_Multiply
 	set(64, ksAltL)
 	set(65, ' ')
 	set(66, ksCapsLock)
@@ -105,31 +109,37 @@ func (s *Server) initKeymap() {
 		set(byte(67+i), ksF1+uint32(i))
 	}
 	set(77, ksNumLock)
-	set(78, 0xff14) // Scroll_Lock
-	for i := 0; i < 9; i++ {
-		set(byte(79+i), 0xffb1+uint32(i)) // KP_1 .. KP_9
-	}
-	set(88, 0xffb0)  // KP_0
-	set(89, 0xffae)  // KP_Decimal
-	set(90, 0xff9e)  // KP_Insert
-	set(91, 0xff9f)  // KP_Delete
-	set(92, 0xff8d)  // KP_Enter
+	set(78, 0xff14)  // Scroll_Lock
+	set(79, 0xffb7)  // KP_7
+	set(80, 0xffb8)  // KP_8
+	set(81, 0xffb9)  // KP_9
+	set(82, 0xffad)  // KP_Subtract
+	set(83, 0xffb4)  // KP_4
+	set(84, 0xffb5)  // KP_5
+	set(85, 0xffb6)  // KP_6
+	set(86, 0xffab)  // KP_Add
+	set(87, 0xffb1)  // KP_1
+	set(88, 0xffb2)  // KP_2
+	set(89, 0xffb3)  // KP_3
+	set(90, 0xffb0)  // KP_0
+	set(91, 0xffae)  // KP_Decimal
 	set(95, ksF1+10) // F11
 	set(96, ksF1+11) // F12
+	set(104, 0xff8d) // KP_Enter
 	set(105, ksControlR)
-	set(106, 0xffaf)
-	set(107, 0xff61)
+	set(106, 0xffaf) // KP_Divide
+	set(107, 0xff61) // Print
 	set(108, ksAltR)
 	set(110, ksHome)
 	set(111, ksUp)
 	set(112, ksPageUp)
 	set(113, ksLeft)
-	set(115, ksRight)
-	set(116, ksEnd)
-	set(117, ksDown)
-	set(118, ksPageDown)
-	set(119, ksInsert)
-	set(120, ksDelete)
+	set(114, ksRight)
+	set(115, ksEnd)
+	set(116, ksDown)
+	set(117, ksPageDown)
+	set(118, ksInsert)
+	set(119, ksDelete)
 	set(127, 0xff13) // Pause
 	set(133, ksSuperL)
 	set(134, ksSuperR)

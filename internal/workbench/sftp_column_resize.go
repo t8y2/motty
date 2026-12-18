@@ -73,7 +73,11 @@ func (state *State) sftpColumnMetrics(area, gap float32) sftpColumnMetrics {
 		}
 		name -= widths[key]
 	}
-	if name < sftpColumnMinName {
+	minName := sftpColumnMinName
+	if state.sftpColumnWidthsChosen && state.sftpColumnNameMinWidth > minName {
+		minName = state.sftpColumnNameMinWidth
+	}
+	if name < minName {
 		// Only contract unchosen optional columns toward their minimums when
 		// that is enough to avoid horizontal scrolling altogether. Once the
 		// columns overflow anyway, preserve their readable widths.
@@ -82,21 +86,22 @@ func (state *State) sftpColumnMetrics(area, gap float32) sftpColumnMetrics {
 			for _, key := range keys[1:count] {
 				slack += max(widths[key]-sftpColumnMinimums[key], 0)
 			}
-			if name+slack >= sftpColumnMinName {
+			if name+slack >= minName {
 				for _, key := range keys[1:count] {
-					take := min(max(sftpColumnMinName-name, 0), max(widths[key]-sftpColumnMinimums[key], 0))
+					take := min(max(minName-name, 0), max(widths[key]-sftpColumnMinimums[key], 0))
 					widths[key] -= take
 					name += take
 				}
 			}
 		}
-		if area > 0 && name < sftpColumnMinName {
-			name = sftpColumnMinName
+		if area > 0 && name < minName {
+			name = minName
 		}
 	}
 	widths[sftpColumnName] = max(0, name)
 	if !state.sftpColumnWidthsChosen {
 		state.sftpColumnDraggedWidths = widths
+		state.sftpColumnNameMinWidth = 0
 	}
 	return widths
 }
@@ -135,6 +140,50 @@ func (state *State) applySFTPColumnFit(widths sftpColumnMetrics, divider int, fi
 	return widths
 }
 
+// applySFTPColumnResize adjusts a divider within a known column area. When the
+// columns already overflow horizontally, resizing or fitting the name divider
+// updates the name column's floor directly so horizontal scrolling expands or
+// contracts without crushing or inflating its neighbor.
+func (state *State) applySFTPColumnResize(widths sftpColumnMetrics, divider int, fit, area, gap float32) sftpColumnMetrics {
+	keys, count := state.sftpColumns.visibleKeys()
+	if divider < 0 || divider+1 >= count {
+		return widths
+	}
+	if keys[divider] == sftpColumnName && area > 0 {
+		space := max(0, area-float32(count-1)*gap)
+		optional := float32(0)
+		for _, key := range keys[1:count] {
+			optional += widths[key]
+		}
+		// naturalName can be negative when the optional columns alone exceed space.
+		naturalName := space - optional
+		if widths[sftpColumnName] > naturalName+0.01 {
+			right := keys[divider+1]
+			low := min(widths[sftpColumnName], sftpColumnMinName)
+			target := max(fit, low)
+			if target >= naturalName {
+				widths[sftpColumnName] = target
+				state.sftpColumnDraggedWidths[sftpColumnName] = target
+				if target > sftpColumnMinName {
+					state.sftpColumnNameMinWidth = target
+				} else {
+					state.sftpColumnNameMinWidth = 0
+				}
+				state.sftpColumnWidthsChosen = true
+				return widths
+			}
+			widths[sftpColumnName] = target
+			widths[right] += naturalName - target
+			state.sftpColumnDraggedWidths[sftpColumnName], state.sftpColumnDraggedWidths[right] = widths[sftpColumnName], widths[right]
+			state.sftpColumnNameMinWidth = 0
+			state.sftpColumnWidthsChosen = true
+			return widths
+		}
+		state.sftpColumnNameMinWidth = 0
+	}
+	return state.applySFTPColumnFit(widths, divider, fit)
+}
+
 func (state *State) resizeSFTPColumns(divider int, x float32, area gfx.Rect, gap float32) bool {
 	keys, count := state.sftpColumns.visibleKeys()
 	if divider < 0 || divider+1 >= count || area.Width <= 0 {
@@ -145,7 +194,7 @@ func (state *State) resizeSFTPColumns(divider int, x float32, area gfx.Rect, gap
 	for _, key := range keys[:divider] {
 		start += widths[key] + gap
 	}
-	state.applySFTPColumnFit(widths, divider, x-start)
+	state.applySFTPColumnResize(widths, divider, x-start, area.Width, gap)
 	return true
 }
 
@@ -183,7 +232,7 @@ func (state *State) pendingSFTPColumnMetrics(view *sftpView, folder *sftpFolder,
 		return metrics
 	}
 	fit := state.sftpColumnFitWidth(folder, canvas, view.columnFitDivider)
-	metrics = state.applySFTPColumnFit(metrics, view.columnFitDivider, fit)
+	metrics = state.applySFTPColumnResize(metrics, view.columnFitDivider, fit, area, gap)
 	view.columnFitPending = false
 	return metrics
 }

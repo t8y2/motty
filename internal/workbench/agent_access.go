@@ -261,9 +261,9 @@ func (b *agentBackend) watchAccess() (stop func()) {
 				// ai.db, or its journal while a write is under way.
 				relevant = relevant || strings.HasPrefix(name, database)
 			}
-			if b.options.httpClient != "" && (changes.Resync || slices.ContainsFunc(changes.Names, func(name string) bool {
+			if changes.Resync || slices.ContainsFunc(changes.Names, func(name string) bool {
 				return strings.HasPrefix(name, filepath.Base(b.options.StatePath))
-			})) {
+			}) {
 				_ = b.RefreshPermissions(b.transferCtx)
 			}
 			if !relevant {

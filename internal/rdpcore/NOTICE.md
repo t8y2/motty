@@ -16,8 +16,8 @@ Removed: `client/`, `display/`, `util/ppm.go`, and the protocol packages
 `audin`, `rdpdr`, `rdpecam`, `rdpsnd`, `urbdrc` (audio input, drive, printer,
 serial, parallel, smartcard, USB and camera redirection), with the options and
 code in `client.go` that used them, and `Dump*` debugging functions that wrote
-files. Audio output came back as a new `protocol/rdpsnd` package (PCM only)
-and microphone input as a new `protocol/audin` package (PCM only) after the
+files. Audio output came back as a new `protocol/rdpsnd` package (PCM, and
+MP3 from xrdp) and microphone input as a new `protocol/audin` package (PCM only) after the
 copy was taken; see `docs/remote-desktop.md`. Drive redirection came back from
 upstream's `protocol/rdpdr` (the handshake and `disk.go`, without the printer,
 serial, parallel and smartcard devices), with the changes listed below.
@@ -36,6 +36,11 @@ Changed:
   no open window is answered with an untimed zero-byte result instead of
   ending the session, and unknown or malformed message-channel PDUs are
   ignored rather than treated as fatal.
+* The Client Info PDU carries this computer's time zone (`sec.EncodeTimeZone`:
+  the bias, and the daylight saving rules as they fall this year) where
+  upstream sent zeros, which a server that redirects the client's time zone
+  took for UTC. `Options.TimeZone` gives the zone as it is at each connection
+  (Go's `time.Local` is the one the process started in).
 * `Options.Dial`, `Options.VerifyCertificate`: the connection comes from the
   caller (SSH tunnel, proxy) and the server's certificate is passed to the caller
   before any credential is sent, instead of `net.DialTimeout` and a blanket
