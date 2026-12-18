@@ -48,6 +48,11 @@ type panelDockDrag struct {
 	// outside reports that a detachable panel header has left the main window.
 	outside bool
 	screen  gfx.Point
+	// stackPanel, stackAbove and stackOver describe a drop that would split the
+	// target panel's column top/bottom with the dragged panel.
+	stackPanel sidePanel
+	stackAbove bool
+	stackOver  bool
 }
 
 // panelOfDockHandle is the panel whose header the target is.
@@ -134,6 +139,11 @@ func (state *State) dockHandlePointer(event gfx.PointerEvent) gfx.EventResult {
 		state.closeModuleDragPreview()
 		area := state.panelDockArea(drag.panel)
 		drag.edge, drag.over = components.DockDropAt(area, at, panelDockZone(area))
+		drag.stackOver = false
+		if target, above, ok := state.panelStackDropAt(drag.panel, at); ok && !panelStackOuterGrip(area, at) {
+			drag.stackPanel, drag.stackAbove, drag.stackOver = target, above, true
+			drag.over = false
+		}
 		return gfx.EventResult{Handled: true, Repaint: true}
 	case gfx.PointerExit:
 		if drag.pressed {
@@ -162,9 +172,13 @@ func (state *State) dockHandlePointer(event gfx.PointerEvent) gfx.EventResult {
 			state.detachSidePanelAt(finished.panel, &drop)
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
-		area := state.panelDockArea(finished.panel)
-		if edge, ok := components.DockDropAt(area, at, panelDockZone(area)); ok {
-			state.setPanelEdge(finished.panel, edge)
+		if finished.stackOver {
+			state.setPanelStack(finished.panel, finished.stackPanel, finished.stackAbove)
+		} else {
+			area := state.panelDockArea(finished.panel)
+			if edge, ok := components.DockDropAt(area, at, panelDockZone(area)); ok {
+				state.setPanelEdge(finished.panel, edge)
+			}
 		}
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
@@ -211,23 +225,42 @@ func (state *State) drawPanelDockDrag(d *ui.DrawContext) {
 	}
 	canvas, area := d.Canvas, state.panelDockArea(drag.panel)
 	zone := panelDockZone(area)
-	for _, edge := range [...]components.DockEdge{components.DockLeft, components.DockRight, components.DockBottom} {
-		if drag.over && edge == drag.edge {
-			continue
+	if drag.stackOver {
+		plan, _ := state.panelPlan(drag.panel, state.viewport)
+		column := state.panelStackColumnRect(plan, drag.stackPanel)
+		if column.Width > 0 && column.Height > 0 {
+			gap := dockGap
+			usable := max(column.Height-gap, 0)
+			topHeight := usable / 2
+			top := gfx.Rect{X: column.X, Y: column.Y, Width: column.Width, Height: topHeight}
+			bottom := gfx.Rect{X: column.X, Y: column.Y + topHeight + gap, Width: column.Width, Height: max(usable-topHeight, 0)}
+			canvas.Rounded(column.Inset(gfx.All(2)), cornerPx(6), withAlpha(state.pal.accent, 0.06))
+			preview := bottom
+			if drag.stackAbove {
+				preview = top
+			}
+			canvas.Rounded(preview.Inset(gfx.All(2)), cornerPx(6), withAlpha(state.pal.accent, 0.12))
+			canvas.RoundedBorder(preview.Inset(gfx.All(2)), cornerPx(6), 2, state.pal.accent, gfx.Color{})
 		}
-		candidate := components.DockPreview(area, edge, zone)
-		canvas.Rounded(candidate.Inset(gfx.All(2)), cornerPx(6), withAlpha(state.pal.accent, 0.06))
-	}
-	if drag.over {
-		extent := state.panelExtent(drag.panel, state.viewport)
-		if drag.edge == components.DockBottom {
-			extent = state.panelBottomHeight(drag.panel, area.Height)
-		} else if extent <= 0 {
-			extent = dockBottomDefault
+	} else {
+		for _, edge := range [...]components.DockEdge{components.DockLeft, components.DockRight, components.DockBottom} {
+			if drag.over && edge == drag.edge {
+				continue
+			}
+			candidate := components.DockPreview(area, edge, zone)
+			canvas.Rounded(candidate.Inset(gfx.All(2)), cornerPx(6), withAlpha(state.pal.accent, 0.06))
 		}
-		preview := components.DockPreview(area, drag.edge, extent)
-		canvas.Rounded(preview.Inset(gfx.All(2)), cornerPx(6), withAlpha(state.pal.accent, 0.12))
-		canvas.RoundedBorder(preview.Inset(gfx.All(2)), cornerPx(6), 2, state.pal.accent, gfx.Color{})
+		if drag.over {
+			extent := state.panelExtent(drag.panel, state.viewport)
+			if drag.edge == components.DockBottom {
+				extent = state.panelBottomHeight(drag.panel, area.Height)
+			} else if extent <= 0 {
+				extent = dockBottomDefault
+			}
+			preview := components.DockPreview(area, drag.edge, extent)
+			canvas.Rounded(preview.Inset(gfx.All(2)), cornerPx(6), withAlpha(state.pal.accent, 0.12))
+			canvas.RoundedBorder(preview.Inset(gfx.All(2)), cornerPx(6), 2, state.pal.accent, gfx.Color{})
+		}
 	}
 	group, key := drag.panel.tool()
 	if spec, ok := toolbarSpecFor(group, key); ok {
