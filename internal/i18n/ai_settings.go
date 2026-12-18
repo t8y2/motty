@@ -98,6 +98,10 @@ type AISettingsMessages struct {
 	CLIAuthSigningIn        string
 	CLIAuthFailed           string
 	CLIAuthCanceled         string
+	CLIAuthCanceledCleared  string
+	CLIAuthReplaceTitle     string
+	CLIAuthReplaceBody      string
+	CLIAuthReplaceConfirm   string
 	CLIAuthTimeout          string
 	CLIAuthSensitive        string
 	CLIErrInstall           string
