@@ -39,8 +39,14 @@ type forwardShare struct {
 func forwardShareOf(forward forwardRecord) forwardShare {
 	return forwardShare{
 		Mode: forward.Mode, HostLabel: forward.HostLabel, HostAddress: forward.HostAddress,
-		HostUser: forward.HostUser, HostPort: forward.HostPort, BindAddress: forward.listenHost(),
-		Resume: forward.Resume, AutoStart: forward.AutoStart, ViaShell: forward.ViaShell,
+		HostUser: forward.HostUser, HostPort: forward.HostPort,
+		// The bind address is stored the way a save writes it, so the share the
+		// dialog produces and the one a saved record produces compare equal when
+		// both mean the default address. Comparing the effective address here
+		// made every save of a default-bind rule look like a connection change,
+		// which stopped its listeners.
+		BindAddress: bindAddressForSave(forward.listenHost()),
+		Resume:      forward.Resume, AutoStart: forward.AutoStart, ViaShell: forward.ViaShell,
 		Relay: forward.relayCommand(),
 	}
 }
@@ -536,35 +542,40 @@ func (state *State) removeForwardRuleByID(id uint32) {
 		return
 	}
 	key := forwardRuleKey(*rule.primary())
-	row := -1
-	for index, other := range state.forwardRules() {
-		if forwardRuleKey(*other.primary()) == key {
-			row = index
-			break
-		}
-	}
 	selected := false
 	for _, forward := range rule.Entries {
 		if forward.ID == state.selectedForwardID {
 			selected = true
 		}
 	}
-	kept := make([]forwardRecord, 0, len(state.forwards))
+	firstGone := len(state.forwards)
 	for index := range state.forwards {
-		forward := state.forwards[index]
-		if forwardRuleKey(forward) != key {
-			kept = append(kept, forward)
+		if forwardRuleKey(state.forwards[index]) == key && index < firstGone {
+			firstGone = index
+		}
+	}
+	kept := make([]forwardRecord, 0, len(state.forwards))
+	fallbackID := uint32(0)
+	for index := range state.forwards {
+		record := &state.forwards[index]
+		if forwardRuleKey(*record) != key {
+			kept = append(kept, *record)
+			if fallbackID == 0 && index >= firstGone {
+				fallbackID = record.ID
+			}
 			continue
 		}
-		state.stopForwardRecord(&forward)
+		// Stop the record where it sits so its tunnel is released against the
+		// list that still names it.
+		state.stopForwardRecord(record)
+	}
+	if fallbackID == 0 && len(kept) > 0 {
+		fallbackID = kept[len(kept)-1].ID
 	}
 	state.forwards = kept
 	state.rebuildForwardRows()
 	if selected {
-		state.selectedForwardID = 0
-		if len(state.forwardRows) > 0 {
-			state.selectedForwardID = state.forwardRows[min(max(row, 0), len(state.forwardRows)-1)].id()
-		}
+		state.selectedForwardID = fallbackID
 	}
 	state.refreshForwardCount()
 	state.status = state.messages.ForwardRemoved + rule.Label

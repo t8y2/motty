@@ -401,7 +401,7 @@ func (state *State) confirmForwardDelete() {
 
 // removeForwardRules removes the rules these numbers name, every port of each,
 // and returns how many rules went. The selection stays on the rule it was on, or
-// moves to the row that took the place of the first removed one.
+// moves to the record that took the place of the first removed one.
 func (state *State) removeForwardRules(ids []uint32) int {
 	if len(ids) == 0 {
 		return 0
@@ -422,29 +422,36 @@ func (state *State) removeForwardRules(ids []uint32) int {
 	if rules == 0 {
 		return 0
 	}
-	selectedRow := -1
+	selectedGone := drop[state.selectedForwardID]
+	firstGone := len(state.forwards)
 	for index := range state.forwards {
-		if state.forwards[index].ID == state.selectedForwardID {
-			selectedRow = index
+		if drop[state.forwards[index].ID] && index < firstGone {
+			firstGone = index
 		}
 	}
-	selectedGone := drop[state.selectedForwardID]
 	kept := make([]forwardRecord, 0, len(state.forwards))
+	fallbackID := uint32(0)
 	for index := range state.forwards {
-		forward := state.forwards[index]
-		if !drop[forward.ID] {
-			kept = append(kept, forward)
+		record := &state.forwards[index]
+		if !drop[record.ID] {
+			kept = append(kept, *record)
+			if fallbackID == 0 && index >= firstGone {
+				fallbackID = record.ID
+			}
 			continue
 		}
-		state.stopForwardRecord(&forward)
+		// Stop the record where it sits, while the list still holds it: release
+		// looks for its tunnel among these records, and a copy would leave the
+		// list naming the tunnel so it never closed.
+		state.stopForwardRecord(record)
+	}
+	if fallbackID == 0 && len(kept) > 0 {
+		fallbackID = kept[len(kept)-1].ID
 	}
 	state.forwards = kept
 	state.rebuildForwardRows()
 	if selectedGone {
-		state.selectedForwardID = 0
-		if len(state.forwardRows) > 0 {
-			state.selectedForwardID = state.forwardRows[min(max(selectedRow, 0), len(state.forwardRows)-1)].id()
-		}
+		state.selectedForwardID = fallbackID
 	}
 	state.refreshForwardCount()
 	state.syncLinkWatch()

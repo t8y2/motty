@@ -1,0 +1,84 @@
+# End to end: editing a rule leaves its listeners alone unless the edit changes
+# how a port connects. Renaming a rule and flipping Resume keep the running port
+# running; typing another local port closes that one listener and keeps the record.
+#
+# Needs the same fixtures as tools/e2e/forward_tunnel_e2e.txt:
+#
+#   python3 -m http.server 28080 --bind 127.0.0.1 &
+#   (cd tools/e2esshd && go build -o /tmp/e2esshd .)
+#   /tmp/e2esshd 2222 127.0.0.1:28080 &
+#   go build -tags vivahead -o /tmp/motty-head ./cmd/motty
+#   MOTTY_LANG=en python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/forward_edit_keeps_running_e2e.txt
+resize 1400 900
+settle 400
+click id:shell/import-menu
+settle 600
+openfiles tools/e2e/fixtures/readme_hosts_catalog.json
+click "Import Catalog"
+settle 1500
+click "Port Forwarding"
+settle 900
+
+# A rule whose port runs over a tunnel of its own.
+click "New Forward"
+settle 600
+click id:forwards/forward-dialog-label
+type background-tunnel
+click "SSH host"
+settle 300
+type staging
+settle 400
+click "staging-web"
+settle 300
+click id:forwards/forward-port-local/#0
+key cmd+a
+type 18096
+click id:forwards/forward-port-destination/#0
+type 127.0.0.1
+click id:forwards/forward-port-destination-port/#0
+key cmd+a
+type 28080
+settle 300
+click "Add Forward"
+settle 1000
+click "Start"
+waitfor "Trust" 5000
+click "Trust and Save"
+waitfor "Password" 5000
+type secret
+key enter
+waitfor "Running" 8000
+settle 800
+layout
+shot /tmp/forward-edit-1-running.png
+
+# Renaming it and turning on Resume change nothing a port connects through, so
+# the listener stays up.
+click "Edit"
+settle 600
+click id:forwards/forward-dialog-label
+key cmd+a
+type renamed-tunnel
+click id:forwards/forward-dialog-resume
+settle 200
+click "Save"
+settle 1200
+expect text "Running"
+expect text "renamed-tunnel"
+layout
+shot /tmp/forward-edit-2-renamed.png
+
+# Typing another local port moves that one listener: the record stays, the port
+# it no longer listens on does not.
+click "Edit"
+settle 600
+click id:forwards/forward-port-local/#0
+key cmd+a
+type 18097
+settle 200
+click "Save"
+settle 1200
+expect text "Stopped"
+expect text "18097"
+layout
+shot /tmp/forward-edit-3-port.png
