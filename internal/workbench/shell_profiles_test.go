@@ -930,3 +930,344 @@ func TestHostCatalogCarriesShellProfiles(t *testing.T) {
 		t.Fatalf("plain import kept binding to a missing profile: %v", got)
 	}
 }
+
+func TestShellProfileChooseFileButtonOpensPickerOnce(t *testing.T) {
+	rcPath := writeTempShellRC(t, "env.sh", []byte("export DEMO=1\n"))
+	options := freshOptions(t)
+	openCalls := 0
+	options.OpenFiles = func(app.OpenFileOptions) ([]string, error) {
+		openCalls++
+		return []string{rcPath}, nil
+	}
+
+	state := newTestState(t, options)
+	state.openShellProfileDialog("")
+	state.shellProfileForm.source = shellProfileLocalFile
+
+	driver := modalEventDriver(t, state)
+	clickLabel := func(label string) {
+		t.Helper()
+		for _, hit := range driver.Snapshot().Hits {
+			if hit.Label == label && !hit.IsLabel && hit.Bounds.Width > 0 {
+				if err := driver.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+		}
+		t.Fatalf("button %q not found in snapshot hits", label)
+	}
+
+	m := state.messages.ShellProfiles
+	clickLabel(m.ChooseFile)
+	if openCalls != 1 {
+		t.Fatalf("openCalls = %d, want 1", openCalls)
+	}
+	if state.shellProfileForm.localPath != rcPath {
+		t.Fatalf("localPath = %q, want %q", state.shellProfileForm.localPath, rcPath)
+	}
+
+	clickLabel(m.ClearFile)
+	if state.shellProfileForm.localPath != "" {
+		t.Fatalf("localPath after clear = %q, want empty", state.shellProfileForm.localPath)
+	}
+	if openCalls != 1 {
+		t.Fatalf("openCalls after clear = %d, want 1", openCalls)
+	}
+}
+
+func TestShellProfileDialogTextAreasScrollWithWheel(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.openShellProfileDialog("")
+	var envLines, scriptLines strings.Builder
+	for i := 1; i <= 20; i++ {
+		fmt.Fprintf(&envLines, "VAR_%02d=val_%02d\n", i, i)
+	}
+	for i := 1; i <= 40; i++ {
+		fmt.Fprintf(&scriptLines, "line-%02d\n", i)
+	}
+	state.shellProfileForm.env.Insert(envLines.String())
+	state.shellProfileForm.env.MoveTo(0, false)
+	state.shellProfileForm.script.Insert(scriptLines.String())
+	state.shellProfileForm.script.MoveTo(0, false)
+
+	driver := modalEventDriver(t, state)
+	findHit := func(id gfx.ID) gfx.Hit {
+		t.Helper()
+		for _, hit := range driver.Snapshot().Hits {
+			if hit.ID == id && hit.Bounds.Width > 0 {
+				return hit
+			}
+		}
+		t.Fatalf("hit %v not found in snapshot hits", id)
+		return gfx.Hit{}
+	}
+	hasText := func(substr string) bool {
+		for _, txt := range driver.Snapshot().Texts {
+			if strings.Contains(txt.Value, substr) {
+				return true
+			}
+		}
+		return false
+	}
+
+	if !hasText("VAR_01=val_01") || hasText("VAR_20=val_20") {
+		t.Fatalf("expected env top line visible and bottom line hidden before scroll")
+	}
+	envHit := findHit(hitShellProfileEnv)
+	if err := driver.Scroll(gfx.ScrollEvent{
+		X: envHit.Bounds.X + envHit.Bounds.Width/2, Y: envHit.Bounds.Y + envHit.Bounds.Height/2,
+		DeltaY: 600, Precise: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if hasText("VAR_01=val_01") || !hasText("VAR_20=val_20") {
+		t.Fatalf("expected env textarea to scroll down to VAR_20=val_20 on wheel")
+	}
+
+	if !hasText("line-01") || hasText("line-40") {
+		t.Fatalf("expected script top line visible and line-40 hidden before scroll")
+	}
+	scriptHit := findHit(hitShellProfileScript)
+	if err := driver.Scroll(gfx.ScrollEvent{
+		X: scriptHit.Bounds.X + scriptHit.Bounds.Width/2, Y: scriptHit.Bounds.Y + scriptHit.Bounds.Height/2,
+		DeltaY: 900, Precise: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if hasText("line-01") || !hasText("line-40") {
+		t.Fatalf("expected script textarea to scroll down to line-40 on wheel")
+	}
+}
+
+func TestShellProfilePickerDropdownScrollsWithoutScrollingForm(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	for i := 1; i <= 12; i++ {
+		state.shellProfiles = append(state.shellProfiles, shellProfile{
+			ID:        fmt.Sprintf("sprof_%02d", i),
+			Name:      fmt.Sprintf("Profile %02d", i),
+			Source:    shellProfileInline,
+			Script:    fmt.Sprintf("export P=%d\n", i),
+			confirmed: true,
+		})
+	}
+	host := Host{ID: 1, CatalogID: "h_pick", Label: "PickBox", Address: "pick.example.com", User: "ops", Port: 22, Protocol: protocolSSH}
+	host.finish()
+	state.hosts = []Host{host}
+
+	state.openHostDialog()
+	state.editor.advancedOpen = true
+	driver := modalEventDriverSize(t, state, 1400, 700)
+	if state.editor.form.maxOffset <= 0 || state.editor.form.pageScroll == nil {
+		t.Fatalf("expected host form scrollable, maxOffset=%v pageScroll=%v", state.editor.form.maxOffset, state.editor.form.pageScroll != nil)
+	}
+
+	// Scroll host form down until the shell profiles field enters the viewport while keeping room below.
+	for step := float32(100); step <= state.editor.form.maxOffset; step += 80 {
+		state.editor.form.pageScroll.ScrollTo(step)
+		if err := driver.Paint(); err != nil {
+			t.Fatal(err)
+		}
+		foundHelp := false
+		for _, hit := range driver.Snapshot().Hits {
+			if hit.ID == hitDialogShellProfileHelp && hit.Bounds.Width > 0 {
+				foundHelp = true
+				break
+			}
+		}
+		if foundHelp {
+			break
+		}
+	}
+	if state.editor.form.offset >= state.editor.form.maxOffset {
+		state.editor.form.pageScroll.ScrollTo(max(0, state.editor.form.maxOffset-40))
+	}
+	state.editor.shellProfiles.Open = true
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+
+	var optHit gfx.Hit
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.ID.Scope() == hitDialogShellProfileOptions && !hit.IsLabel && hit.Bounds.Width > 0 {
+			optHit = hit
+			break
+		}
+	}
+	if optHit.ID.IsZero() {
+		t.Fatal("hitDialogShellProfileOptions not found in host dialog snapshot hits")
+	}
+	beforeForm := state.editor.form.offset
+	beforePopup := state.editor.shellProfiles.ScrollArea().Offset
+	if err := driver.Scroll(gfx.ScrollEvent{
+		X: optHit.Bounds.X + optHit.Bounds.Width/2, Y: optHit.Bounds.Y + optHit.Bounds.Height/2,
+		DeltaY: 64, Precise: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if state.editor.shellProfiles.ScrollArea().Offset <= beforePopup {
+		t.Fatalf("host dialog dropdown did not scroll: before=%v after=%v", beforePopup, state.editor.shellProfiles.ScrollArea().Offset)
+	}
+	if state.editor.form.offset != beforeForm {
+		t.Fatalf("host form scrolled while dropdown open: before=%v after=%v", beforeForm, state.editor.form.offset)
+	}
+	state.closeModal()
+
+	// Batch edit dialog: open dropdown and verify wheel scrolls its options list.
+	state.openHostsPanelBatchEdit([]uint32{host.ID})
+	state.form.selectedFields[batchShellProfiles] = true
+	state.form.batch.shellProfiles.Open = true
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	var batchOptHit gfx.Hit
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.ID.Scope() == hitBatchShellProfileOptions && !hit.IsLabel && hit.Bounds.Width > 0 {
+			batchOptHit = hit
+			break
+		}
+	}
+	if batchOptHit.ID.IsZero() {
+		t.Fatal("hitBatchShellProfileOptions not found in batch dialog snapshot hits")
+	}
+	beforeBatchPopup := state.form.batch.shellProfiles.ScrollArea().Offset
+	if err := driver.Scroll(gfx.ScrollEvent{
+		X: batchOptHit.Bounds.X + batchOptHit.Bounds.Width/2, Y: batchOptHit.Bounds.Y + batchOptHit.Bounds.Height/2,
+		DeltaY: 64, Precise: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if state.form.batch.shellProfiles.ScrollArea().Offset <= beforeBatchPopup {
+		t.Fatalf("batch dialog dropdown did not scroll: before=%v after=%v", beforeBatchPopup, state.form.batch.shellProfiles.ScrollArea().Offset)
+	}
+}
+
+func TestShellProfileStartInjectionFallbackWarningDistinguishesUploadErrorFromRefusal(t *testing.T) {
+	p := shellProfile{ID: "sprof_warn", Name: "WarnProfile", Source: shellProfileInline, Script: "alias w=1", confirmed: true}
+	host := Host{
+		ID: 1, CatalogID: "h_warn", Label: "WarnBox",
+		Address: "warn.example.com", User: "ops", Port: 22, Protocol: protocolSSH,
+		ShellProfiles: []string{p.ID},
+	}
+	host.finish()
+
+	cases := []struct {
+		name      string
+		probePath string
+		probeKind shellkind.Kind
+		probeErr  error
+		uploadErr error
+		wantWarn  func(*State) string
+	}{
+		{
+			name:      "upload timeout",
+			probePath: "/bin/bash",
+			probeKind: shellkind.POSIX,
+			uploadErr: context.DeadlineExceeded,
+			wantWarn:  func(s *State) string { return s.messages.ShellProfiles.WarnUploadFailed },
+		},
+		{
+			name:      "command refused",
+			probeKind: shellkind.Unknown,
+			probeErr:  sshconn.ErrCommandRefused,
+			wantWarn:  func(s *State) string { return s.messages.ShellProfiles.WarnUnavailable },
+		},
+		{
+			name:      "probe timeout",
+			probeKind: shellkind.Unknown,
+			probeErr:  context.DeadlineExceeded,
+			wantWarn:  func(s *State) string { return s.messages.ShellProfiles.WarnUploadFailed },
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			state := newTestState(t, freshOptions(t))
+			state.shellProfiles = []shellProfile{p}
+			state.hosts = []Host{host}
+
+			conn := newShellProfileTestConn(shellkind.POSIX)
+			conn.probePath = tc.probePath
+			conn.probeKind = tc.probeKind
+			conn.probeErr = tc.probeErr
+			conn.uploadErr = tc.uploadErr
+			conn.ptyLine = " : motty-fallback\n"
+			conn.ptyOK = true
+			state.options.Dial = func(sshconn.Config) Connection { return conn }
+
+			session := state.newHostSession(host)
+			state.openShell(session)
+			waitShellProbeResult(t, state, session)
+
+			probe := session.term.injection.probe
+			if !probe.directoryOnly {
+				t.Fatalf("probe.directoryOnly = false, want true")
+			}
+			want := tc.wantWarn(state)
+			if probe.shellEnvWarn != want {
+				t.Fatalf("shellEnvWarn = %q, want %q", probe.shellEnvWarn, want)
+			}
+		})
+	}
+}
+
+func TestShellProfileExact128KiBFileAndEnvBudgetConsistency(t *testing.T) {
+	exactBytes := bytes.Repeat([]byte("a"), sshconn.MaxUserRCSize)
+	rcPath := writeTempShellRC(t, "exact128k.sh", exactBytes)
+
+	options := freshOptions(t)
+	options.OpenFiles = func(app.OpenFileOptions) ([]string, error) {
+		return []string{rcPath}, nil
+	}
+	state := newTestState(t, options)
+
+	// Exact 128 KiB local file with no env saves and assembles cleanly within upload budget.
+	state.openShellProfileDialog("")
+	state.shellProfileForm.source = shellProfileLocalFile
+	typeInto(state, hitShellProfileName, "Exact128K")
+	state.Click(hitShellProfileFileChoose)
+	if state.shellProfileForm.localPath != rcPath {
+		t.Fatalf("localPath = %q, want %q", state.shellProfileForm.localPath, rcPath)
+	}
+	state.Click(hitShellProfileSubmit)
+	if state.modal != modalNone || len(state.shellProfiles) != 1 {
+		t.Fatalf("modal=%v len=%d err=%q, want saved", state.modal, len(state.shellProfiles), state.shellProfileForm.dialogError)
+	}
+
+	host := Host{
+		ID: 1, CatalogID: "h_128k", Label: "ExactBox", Group: "prod", Tags: "blue", Color: "#3b82f6",
+		Address: "exact.example.com", User: "ops", Port: 22, Protocol: protocolSSH,
+		ShellProfiles: []string{state.shellProfiles[0].ID},
+	}
+	host.finish()
+	scripts, warnings := assembleShellEnvScripts(state.buildShellEnvSnapshot(host))
+	if len(warnings) != 0 || len(scripts) != 2 {
+		t.Fatalf("assemble = (len=%d, warnings=%v), want 2 scripts and no warnings", len(scripts), warnings)
+	}
+	totalUpload := len(scripts[0]) + len(scripts[1])
+	if totalUpload > sshconn.MaxUserRCUploadSize {
+		t.Fatalf("totalUpload = %d, exceeds MaxUserRCUploadSize %d", totalUpload, sshconn.MaxUserRCUploadSize)
+	}
+
+	// Single profile whose Env export + Script exceeds 128 KiB must be rejected on save.
+	state.openShellProfileDialog("")
+	typeInto(state, hitShellProfileName, "OverBudgetInline")
+	state.shellProfileForm.env.Insert("A=123456")
+	state.shellProfileForm.script.Insert(strings.Repeat("x", sshconn.MaxUserRCSize-5))
+	state.Click(hitShellProfileSubmit)
+	if state.modal != modalShellProfile || state.shellProfileForm.dialogError != state.messages.ShellProfiles.ErrorTooLarge {
+		t.Fatalf("oversize inline (modal=%v, err=%q), want ErrorTooLarge", state.modal, state.shellProfileForm.dialogError)
+	}
+	state.closeModal()
+
+	// Local 128 KiB file combined with Env export must also be rejected on save.
+	state.openShellProfileDialog("")
+	state.shellProfileForm.source = shellProfileLocalFile
+	typeInto(state, hitShellProfileName, "OverBudgetFile")
+	state.Click(hitShellProfileFileChoose)
+	state.shellProfileForm.env.Insert("EXTRA=1")
+	state.Click(hitShellProfileSubmit)
+	if state.modal != modalShellProfile || state.shellProfileForm.dialogError != state.messages.ShellProfiles.ErrorTooLarge {
+		t.Fatalf("oversize local file+env (modal=%v, err=%q), want ErrorTooLarge", state.modal, state.shellProfileForm.dialogError)
+	}
+}

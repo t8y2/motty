@@ -36,15 +36,15 @@ func TestNormalizeUserScriptsValidation(t *testing.T) {
 		t.Fatalf("null-byte err = %v, want ErrUserRCInvalid", err)
 	}
 
-	half := bytes.Repeat([]byte("a"), MaxUserRCSize/2)
+	half := bytes.Repeat([]byte("a"), MaxUserRCUploadSize/2)
 	if _, err := normalizeUserScripts([][]byte{half, append(bytes.Clone(half), 'b')}); !errors.Is(err, ErrUserRCTooLarge) {
 		t.Fatalf("oversize combined err = %v, want ErrUserRCTooLarge", err)
 	}
 
-	exact := bytes.Repeat([]byte("a"), MaxUserRCSize-1)
+	exact := bytes.Repeat([]byte("a"), MaxUserRCUploadSize-1)
 	exact = append(exact, '\n')
-	if got, err := normalizeUserScripts([][]byte{exact}); err != nil || len(got) != 1 || len(got[0]) != MaxUserRCSize {
-		t.Fatalf("exact limit = (%d, %v), want (len=%d, nil)", len(got), err, MaxUserRCSize)
+	if got, err := normalizeUserScripts([][]byte{exact}); err != nil || len(got) != 1 || len(got[0]) != MaxUserRCUploadSize {
+		t.Fatalf("exact limit = (%d, %v), want (len=%d, nil)", len(got), err, MaxUserRCUploadSize)
 	}
 }
 
@@ -81,7 +81,7 @@ func TestUploadIntegrationAndUserRCValidation(t *testing.T) {
 	if _, err := conn.UploadUserRC(ctx, "/bin/bash", "tok1", [][]byte{[]byte("bad\x00rc")}); !errors.Is(err, ErrUserRCInvalid) {
 		t.Fatalf("null byte UploadUserRC err = %v, want ErrUserRCInvalid", err)
 	}
-	if _, err := conn.UploadUserRC(ctx, "/bin/zsh", "tok1", [][]byte{bytes.Repeat([]byte("x"), MaxUserRCSize+1)}); !errors.Is(err, ErrUserRCTooLarge) {
+	if _, err := conn.UploadUserRC(ctx, "/bin/zsh", "tok1", [][]byte{bytes.Repeat([]byte("x"), MaxUserRCUploadSize+1)}); !errors.Is(err, ErrUserRCTooLarge) {
 		t.Fatalf("too large UploadUserRC err = %v, want ErrUserRCTooLarge", err)
 	}
 	if line, err := conn.UploadUserRC(ctx, "/bin/bash", "tok1", [][]byte{nil, {}}); err != nil || line != "" {
