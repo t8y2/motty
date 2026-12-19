@@ -65,6 +65,11 @@ type tabDrop struct {
 	// it stands for, to stand before the tab at the deck index boundary, rather
 	// than reordering it among tabs of its own group.
 	moveUnit bool
+	// hasGroupTarget says a horizontal tab reorder also assigns targetGroup
+	// (0 for ungrouped). intoCollapsedGroup highlights a collapsed pill target.
+	hasGroupTarget     bool
+	targetGroup        layoutcore.TabGroupID
+	intoCollapsedGroup layoutcore.TabGroupID
 	// zone is what to highlight: the strip's insertion bar or the half of the
 	// pane a dock would take.
 	zone gfx.Rect
@@ -95,8 +100,9 @@ type tabDrag struct {
 	pane layoutcore.PaneID
 	// group is every tab of a server group dragged by its header; the first is
 	// workspace. A group only moves among the groups of this window.
-	group []layoutcore.WorkspaceID
-	title string
+	group      []layoutcore.WorkspaceID
+	tabGroupID layoutcore.TabGroupID
+	title      string
 	// color holds the tab's colour at the moment the drag began, so the preview
 	// does not fall back to inheriting the connection's colour.
 	color string
@@ -204,6 +210,22 @@ func (state *State) tabDragPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 			*drag = tabDrag{pressed: true, workspace: state.deck.ActiveWorkspace(), pane: pane, title: session.Title, panes: 1, start: gfx.Point{X: event.X, Y: event.Y}, host: session.host, hasHost: true, color: session.host.Color}
 			if drag.title == "" {
 				drag.title = session.Address
+			}
+		} else if state.modal == modalNone && (event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone) &&
+			state.tabOrientation == tabsHorizontal && event.Target.Scope() == hitTabGroupList {
+			gid := layoutcore.TabGroupID(item(event.Target))
+			if group, ok := state.deck.TabGroup(gid); ok {
+				if members := state.deck.TabGroupMembers(gid, nil); len(members) > 0 {
+					*drag = tabDrag{
+						pressed:    true,
+						workspace:  members[0],
+						group:      members,
+						tabGroupID: gid,
+						title:      state.tabGroupDisplayName(group),
+						color:      group.Color,
+						start:      gfx.Point{X: event.X, Y: event.Y},
+					}
+				}
 			}
 		} else if state.modal == modalNone && (event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone) {
 			if members, title, ok := state.verticalTabGroupMembers(event.Target); ok {
@@ -491,6 +513,9 @@ func (state *State) tabDropAt(at gfx.Point, source layoutcore.WorkspaceID, panes
 			positionOnAxis = at.Y
 		}
 		if !strip.vertical {
+			if state.hasHorizontalTabGroups() {
+				return state.groupedHorizontalTabDrop(at, source, unit)
+			}
 			// The top strip carries workspace, file-manager and settings tabs in
 			// one row, and workspaces always stand ahead of file managers. Clamp
 			// the gap to the workspace prefix (including settings when it stands
@@ -625,6 +650,37 @@ func (state *State) dropTab(drag tabDrag) {
 	}
 	switch drag.drop.kind {
 	case dropReorder:
+		if drag.tabGroupID != 0 {
+			if state.deck.MoveTabGroup(drag.tabGroupID, drag.drop.boundary) == nil {
+				state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
+				state.chrome.geometry.valid = false
+				state.rebuildTabOptions()
+				state.save()
+			}
+			return
+		}
+		if drag.drop.hasGroupTarget {
+			wasActive := state.activeSection == sectionTerminal && state.deck.ActiveWorkspace() == drag.workspace
+			if state.deck.MoveWorkspaceToSlot(drag.workspace, drag.drop.boundary, drag.drop.targetGroup) == nil {
+				state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
+				state.chrome.geometry.valid = false
+				if state.tabOrientation == tabsHorizontal && !drag.outside {
+					state.tabLanding = hitTabList.At(int(drag.workspace))
+				}
+				state.rebuildTabOptions()
+				if drag.drop.intoCollapsedGroup != 0 {
+					if wasActive {
+						if neighbor := state.nearestVisibleWorkspaceOutsideGroup(drag.drop.intoCollapsedGroup); neighbor != 0 {
+							state.activateWorkspace(neighbor)
+						}
+					}
+				} else {
+					state.activateWorkspace(drag.workspace)
+				}
+				state.save()
+			}
+			return
+		}
 		if state.verticalTabsGrouped() {
 			if drag.drop.moveUnit {
 				unit := drag.group
@@ -933,7 +989,13 @@ func (state *State) drawTabDragDrop(d *ui.DrawContext) {
 	r := d.Rect
 	switch drag.drop.kind {
 	case dropReorder:
-		canvas.Rounded(r, 1, pal.accent)
+		color := pal.accent
+		if drag.drop.targetGroup != 0 {
+			if group, ok := state.deck.TabGroup(drag.drop.targetGroup); ok {
+				color = tabGroupAccentColor(group.Color)
+			}
+		}
+		canvas.Rounded(r, 1, color)
 	case dropDock:
 		// A translucent wash with four thin edges: RoundedBorder paints its border
 		// colour as a solid rectangle under the fill, which would hide the
@@ -959,6 +1021,10 @@ func (state *State) drawTabDragGhost(d *ui.DrawContext) {
 	}
 	if drag.documentTab != 0 {
 		state.drawModuleDragGhost(d.Canvas, d.Rect, moduleDocuments.icon(), drag.title, "")
+		return
+	}
+	if drag.tabGroupID != 0 {
+		state.drawTabGroupGhost(d.Canvas, d.Rect, drag.title, drag.color, len(drag.group))
 		return
 	}
 	state.drawTabGhost(d.Canvas, d.Rect, drag.title, drag.host, drag.hasHost, drag.color)
@@ -1178,6 +1244,51 @@ func (state *State) settingsTabDropAt(at gfx.Point) tabDrop {
 	strip := &state.tabStrip
 	if strip.pitch <= 0 || !pointInRect(at.X, at.Y, state.tabDropArea()) {
 		return tabDrop{}
+	}
+	if state.hasHorizontalTabGroups() {
+		items := state.horizontalBarItems()
+		bestSlot := -1
+		bestDist := float32(1e9)
+		settingsVisual := -1
+		for i, it := range items {
+			if it.kind == barItemSettings {
+				settingsVisual = i
+				break
+			}
+		}
+		if settingsVisual < 0 {
+			return tabDrop{}
+		}
+		for s := 0; s <= len(items); s++ {
+			if s > 0 && s < len(items) && items[s].kind == barItemWorkspace && items[s].workspace.GroupID != 0 {
+				continue
+			}
+			x := state.horizontalTabBoundary(s)
+			dist := at.X - x
+			if dist < 0 {
+				dist = -dist
+			}
+			if dist < bestDist {
+				bestDist = dist
+				bestSlot = s
+			}
+		}
+		if bestSlot < 0 || bestSlot == settingsVisual || bestSlot == settingsVisual+1 {
+			return tabDrop{}
+		}
+		// Map visual top-level slot to logical windowTab slot.
+		logicalSlot := 0
+		for i := 0; i < bestSlot; i++ {
+			switch items[i].kind {
+			case barItemGroupPill:
+				if items[i].group.Collapsed {
+					logicalSlot += items[i].groupCount
+				}
+			default:
+				logicalSlot++
+			}
+		}
+		return tabDrop{kind: dropReorder, slot: logicalSlot, zone: state.tabInsertion(state.horizontalTabBoundary(bestSlot))}
 	}
 	count := state.windowTabCount()
 	slot := state.horizontalTabSlot(at.X, count)

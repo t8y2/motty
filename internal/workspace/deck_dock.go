@@ -176,6 +176,7 @@ func (deck *Deck) Undock(workspaceID WorkspaceID, paneID PaneID, title string, i
 	if err := deck.MoveWorkspace(id, index); err != nil {
 		return id, err
 	}
+	deck.normalizeGroups()
 	deck.ActivateWorkspace(id)
 	return id, nil
 }

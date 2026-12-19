@@ -10,6 +10,7 @@ func (state *State) declareMenus() {
 	state.declareGhostMenu()
 	state.declareSFTPMenu()
 	state.declareTabMenu()
+	state.declareTabGroupEditor()
 	state.declareWindowTabPicker()
 	state.declareWorkspacePaneTools()
 	state.declareToolbarDockMenu()

@@ -252,6 +252,14 @@ func (state *State) activateWorkspace(id layoutcore.WorkspaceID) bool {
 	if !state.deck.ActivateWorkspace(id) {
 		return false
 	}
+	if state.tabOrientation == tabsHorizontal {
+		if gid := state.deck.WorkspaceGroup(id); gid != 0 {
+			if group, ok := state.deck.TabGroup(gid); ok && group.Collapsed {
+				_ = state.deck.SetTabGroupCollapsed(gid, false)
+				state.chrome.geometry.valid = false
+			}
+		}
+	}
 	state.workspaceHeaderMenu = workspaceHeaderMenuNone
 	state.workspaceCardDrag = workspaceCardDrag{}
 	state.syncActiveSession()

@@ -300,6 +300,36 @@ func (state *State) moveSettingsTab(slot int) bool {
 // that move between them. The slice is reused between key events.
 func (state *State) windowTabOptionsOrdered() []components.TabOption {
 	options := state.windowTabOptions[:0]
+	if state.tabOrientation == tabsHorizontal {
+		for _, it := range state.horizontalBarItems() {
+			switch it.kind {
+			case barItemGroupPill:
+				options = append(options, components.TabOption{ID: hitTabGroupList.At(int(it.group.ID)), Label: state.tabGroupDisplayName(it.group)})
+			case barItemWorkspace:
+				id := hitTabList.At(int(it.workspace.ID))
+				for _, option := range state.tabOptions {
+					if option.ID == id {
+						options = append(options, option)
+						break
+					}
+				}
+			case barItemDocument:
+				if it.doc != nil {
+					id := documentTabID(it.doc.tabID)
+					for _, option := range state.fileTabOptions {
+						if option.ID == id {
+							options = append(options, option)
+							break
+						}
+					}
+				}
+			case barItemSettings:
+				options = append(options, components.TabOption{ID: hitSettingsTab, Label: state.messages.NavSettings})
+			}
+		}
+		state.windowTabOptions = options
+		return options
+	}
 	for index := 0; index < state.windowTabCount(); index++ {
 		tab, ok := state.windowTabAt(index)
 		if !ok {

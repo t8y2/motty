@@ -3,6 +3,7 @@ package workbench
 import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
 	"motty/internal/desktop"
 	layoutcore "motty/internal/workspace"
 )
@@ -35,6 +36,8 @@ var (
 	hitTabMenuDisconnectAll = tree.ID(tabMenuHits, "tab-menu-disconnect-all")
 	hitTabMenuRename        = tree.ID(tabMenuHits, "tab-menu-rename")
 	hitTabMenuLock          = tree.ID(tabMenuHits, "tab-menu-lock")
+	hitTabMenuAddToGroup    = tree.ID(tabMenuHits, "tab-menu-add-to-group")
+	hitTabMenuRemoveGroup   = tree.ID(tabMenuHits, "tab-menu-remove-group")
 	hitTabMenuSaveWorkspace = tree.ID(tabMenuHits, "tab-menu-save-workspace")
 )
 
@@ -104,6 +107,7 @@ func (state *State) openTabMenuOn(canvas *gfx.Canvas, workspace layoutcore.Works
 	if _, ok := state.workspaceTab(workspace); !ok {
 		return
 	}
+	state.closeTabGroupEditor()
 	state.tabMenu = tabMenu{open: true, workspace: workspace, at: gfx.Point{X: event.X, Y: event.Y}}
 	canvas.Consume()
 }
@@ -172,6 +176,43 @@ func (state *State) declareTabMenu() {
 		lockLabel = messages.MenuUnlockTab
 	}
 	rows.add(components.ContextMenuItem{ID: hitTabMenuLock, Label: lockLabel, Icon: icon(iconLock)})
+	if state.tabOrientation == tabsHorizontal {
+		wsID := state.tabMenu.workspace
+		currentGroup := state.deck.WorkspaceGroup(wsID)
+		groups := state.deck.TabGroups(nil)
+		rows.addSubmenu(components.ContextMenuItem{
+			ID:    hitTabMenuAddToGroup,
+			Label: messages.MenuAddTabToGroup,
+			Icon:  icon(iconFolderOpen),
+		}, func(sub *ui.MenuItems) {
+			sub.RowHeight(contextMenuRow)
+			if sub.Item(messages.MenuNewTabGroup).Icon(icon(iconPlus)).Clicked() {
+				ui.After(func() { state.createTabGroupForWorkspace(wsID) })
+			}
+			hasOther := false
+			for _, g := range groups {
+				if g.ID == currentGroup {
+					continue
+				}
+				if !hasOther {
+					sub.Separator()
+					hasOther = true
+				}
+				gid := g.ID
+				accent := tabGroupAccentColor(g.Color)
+				label := state.tabGroupDisplayName(g)
+				if sub.Item(label).Trailing(14, func(canvas *gfx.Canvas, bounds gfx.Rect, _ gfx.Theme) {
+					dot := gfx.Rect{X: bounds.X + (bounds.Width-8)/2, Y: bounds.Y + (bounds.Height-8)/2, Width: 8, Height: 8}
+					canvas.Rounded(dot, 4, accent)
+				}).Clicked() {
+					ui.After(func() { state.addWorkspaceToTabGroup(wsID, gid) })
+				}
+			}
+		})
+		if currentGroup != 0 {
+			rows.add(components.ContextMenuItem{ID: hitTabMenuRemoveGroup, Label: messages.MenuRemoveTabFromGroup, Icon: icon(iconClose)})
+		}
+	}
 	rows.add(components.ContextMenuItem{ID: hitTabMenuDuplicateTerminal, Label: state.duplicateTerminalLabel(), Icon: icon(iconCopy), Disabled: !hasSession || !hasTerminalSource(session)})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuDuplicate, Label: state.duplicateTabLabel(), Icon: icon(iconCopy), Disabled: !hasSession})
 	if !state.terminalOnly {
@@ -336,6 +377,8 @@ func (state *State) chooseTabMenu(id gfx.ID) {
 		_ = state.deck.SetLocked(workspace, !state.deck.Locked(workspace))
 		state.rebuildTabOptions()
 		state.save()
+	case hitTabMenuRemoveGroup:
+		state.removeWorkspaceFromTabGroup(workspace)
 	case hitTabMenuDuplicate:
 		state.duplicateTab(workspace)
 	case hitTabMenuDuplicateTerminal:

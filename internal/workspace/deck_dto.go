@@ -10,6 +10,7 @@ type DeckDTO struct {
 	Version         uint16         `json:"version"`
 	ActiveWorkspace WorkspaceID    `json:"active_workspace,omitempty"`
 	Workspaces      []WorkspaceDTO `json:"workspaces,omitempty"`
+	TabGroups       []TabGroupDTO  `json:"tab_groups,omitempty"`
 }
 
 // WorkspaceDTO stores one independent split tree.
@@ -20,6 +21,7 @@ type WorkspaceDTO struct {
 	Color         string          `json:"color,omitempty"`
 	Locked        bool            `json:"locked,omitempty"`
 	Named         bool            `json:"named,omitempty"`
+	GroupID       TabGroupID      `json:"group_id,omitempty"`
 	ActivePane    PaneID          `json:"active_pane,omitempty"`
 	Layout        DTO             `json:"layout"`
 	Panes         []PaneDTO       `json:"panes,omitempty"`
@@ -61,7 +63,7 @@ func (deck *Deck) DTO() DeckDTO {
 		workspace := &deck.workspaces[index]
 		entry := WorkspaceDTO{
 			PaneMaximized: workspace.paneMaximized,
-			ID:            workspace.id, Title: workspace.title, Color: workspace.color, Locked: workspace.locked, Named: workspace.named, ActivePane: workspace.activePane,
+			ID:            workspace.id, Title: workspace.title, Color: workspace.color, Locked: workspace.locked, Named: workspace.named, GroupID: workspace.groupID, ActivePane: workspace.activePane,
 			Layout:  workspace.layout.DTO(),
 			Context: ContextStateDTO{Kind: workspace.context.Kind, Open: workspace.context.Open, Width: normalizeContext(workspace.context).Width, MonitorOpen: workspace.context.MonitorOpen, MonitorWidth: workspace.context.MonitorWidth},
 		}
@@ -74,6 +76,17 @@ func (deck *Deck) DTO() DeckDTO {
 			})
 		}
 		dto.Workspaces[index] = entry
+	}
+	if len(deck.groups) > 0 {
+		dto.TabGroups = make([]TabGroupDTO, len(deck.groups))
+		for index, group := range deck.groups {
+			dto.TabGroups[index] = TabGroupDTO{
+				ID:        group.ID,
+				Title:     group.Title,
+				Color:     group.Color,
+				Collapsed: group.Collapsed,
+			}
+		}
 	}
 	return dto
 }
@@ -104,7 +117,7 @@ func RestoreDeckLimit(dto DeckDTO, limit int) (Deck, error) {
 		}
 		workspace := workspaceRecord{
 			paneMaximized: entry.PaneMaximized && len(entry.Panes) > 1,
-			id:            entry.ID, title: entry.Title, color: entry.Color, locked: entry.Locked, named: entry.Named, activePane: entry.ActivePane, layout: layout,
+			id:            entry.ID, title: entry.Title, color: entry.Color, locked: entry.Locked, named: entry.Named, groupID: entry.GroupID, activePane: entry.ActivePane, layout: layout,
 			panes:    make([]Pane, len(entry.Panes)),
 			context:  normalizeContext(ContextState{Kind: entry.Context.Kind, Open: entry.Context.Open, Width: entry.Context.Width, MonitorOpen: entry.Context.MonitorOpen, MonitorWidth: entry.Context.MonitorWidth}),
 			revision: 1,
@@ -119,6 +132,18 @@ func RestoreDeckLimit(dto DeckDTO, limit int) (Deck, error) {
 		deck.nextWorkspace = max(deck.nextWorkspace, entry.ID)
 		deck.workspaces[index] = workspace
 	}
+	if len(dto.TabGroups) > 0 {
+		deck.groups = make([]TabGroup, len(dto.TabGroups))
+		for index, group := range dto.TabGroups {
+			deck.groups[index] = TabGroup{
+				ID:        group.ID,
+				Title:     group.Title,
+				Color:     group.Color,
+				Collapsed: group.Collapsed,
+			}
+		}
+	}
+	deck.normalizeGroups()
 	if err := deck.Validate(); err != nil {
 		return Deck{}, err
 	}

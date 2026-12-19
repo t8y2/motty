@@ -56,29 +56,39 @@ func (state *State) toggleWindowTabPicker() {
 	if !state.tabPickerOpen {
 		return
 	}
-	ids := state.tabPickerIDs[:0]
+	state.tabPickerIDs = state.windowTabPickerIDs(state.tabPickerIDs[:0])
+}
+
+func (state *State) windowTabPickerIDs(dst []gfx.ID) []gfx.ID {
 	if state.pinnedSFTPTabVisible() {
-		ids = append(ids, hitPinnedSFTP)
+		dst = append(dst, hitPinnedSFTP)
 	}
-	for _, tab := range state.chrome.bar.tabs {
-		ids = append(ids, tab.id)
+	count := state.windowTabCount()
+	for index := 0; index < count; index++ {
+		tab, ok := state.windowTabAt(index)
+		if !ok {
+			continue
+		}
+		switch tab.kind {
+		case windowTabWorkspace:
+			dst = append(dst, hitTabList.At(int(tab.id)))
+		case windowTabDocument:
+			dst = append(dst, documentTabID(tab.id))
+		case windowTabSettings:
+			dst = append(dst, hitSettingsTab)
+		}
 	}
-	state.tabPickerIDs = ids
+	return dst
 }
 
 func (state *State) tabPickerMatchesBar() bool {
-	ids := state.tabPickerIDs
-	if state.pinnedSFTPTabVisible() {
-		if len(ids) == 0 || ids[0] != hitPinnedSFTP {
-			return false
-		}
-		ids = ids[1:]
-	}
-	return slices.EqualFunc(ids, state.chrome.bar.tabs, func(id gfx.ID, tab barTab) bool { return id == tab.id })
+	current := state.windowTabPickerIDs(nil)
+	return slices.Equal(state.tabPickerIDs, current)
 }
 
 // Use the same labels, order and click targets as the bar, including tabs
-// outside its clip and the settings tab wherever the user dragged it.
+// outside its clip, tabs inside collapsed horizontal groups, and the settings
+// tab wherever the user dragged it.
 func (state *State) declareWindowTabPicker() {
 	if !state.tabPickerOpen {
 		return
@@ -97,12 +107,45 @@ func (state *State) declareWindowTabPicker() {
 		if state.pinnedSFTPTabVisible() && menu.Item(state.messages.SFTPWindow.TabTitle).Chosen(state.activeSection == sectionSFTP).Clicked() {
 			ui.After(func() { state.Click(hitPinnedSFTP) })
 		}
-		for _, entry := range bar.tabs {
-			id := entry.id
-			if menu.Item(entry.label).Chosen(windowTabFromHit(id) == active).Clicked() {
+		count := state.windowTabCount()
+		for index := 0; index < count; index++ {
+			tab, ok := state.windowTabAt(index)
+			if !ok {
+				continue
+			}
+			var id gfx.ID
+			var label string
+			switch tab.kind {
+			case windowTabWorkspace:
+				id = hitTabList.At(int(tab.id))
+				for _, ws := range state.workspaceTabs {
+					if uint32(ws.ID) == tab.id {
+						label = state.tabLabel(ws)
+						if ws.GroupID != 0 {
+							if group, exists := state.deck.TabGroup(ws.GroupID); exists {
+								label = "[" + state.tabGroupDisplayName(group) + "] " + label
+							}
+						}
+						break
+					}
+				}
+			case windowTabDocument:
+				id = documentTabID(tab.id)
+				if doc := state.documentTabByID(tab.id); doc != nil {
+					label = state.documentTabTitle(doc)
+				}
+			case windowTabSettings:
+				id = hitSettingsTab
+				label = state.messages.NavSettings
+			}
+			if id.IsZero() {
+				continue
+			}
+			clickedID := id
+			if menu.Item(label).Chosen(tab == active).Clicked() {
 				ui.After(func() {
 					state.tabStrip.revealPicked = true
-					state.Click(id)
+					state.Click(clickedID)
 				})
 			}
 		}
