@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"bytes"
 	"time"
 	"unicode/utf8"
 
@@ -392,6 +393,22 @@ func (prediction *terminalPrediction) input(t *terminal, input []byte, now time.
 		prediction.phase = terminalPredictionProbe
 	}
 	return wasVisible || prediction.visibleAt(now)
+}
+
+// rememberInputStart records the earliest insertion observed on this physical
+// row, including a paste whose display is left entirely to the server. Keys
+// and control sequences cannot establish an insertion boundary.
+func (prediction *terminalPrediction) rememberInputStart(t *terminal, input []byte) {
+	input = bytes.TrimSuffix(bytes.TrimPrefix(input, []byte("\x1b[200~")), []byte("\x1b[201~"))
+	if len(input) == 0 || !predictionContextSafe(t) || prediction.inputStart(t.screen) != 0 {
+		return
+	}
+	if _, _, ok := predictionMeasure(input); !ok {
+		return
+	}
+	prediction.inputStartX = t.screen.Cursor().X
+	prediction.inputStartRowID, _ = t.screen.LiveCursorStamp()
+	prediction.inputStartCols, _ = t.screen.Size()
 }
 
 // inputStart is the column where typing on this row began, or zero when the

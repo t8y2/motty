@@ -1320,6 +1320,9 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 		accepted = t.writeShellInput(p)
 	}
 	if accepted {
+		if typing && !unknown {
+			t.prediction.rememberInputStart(t, logical)
+		}
 		t.observePredictionInput()
 		t.inputSent = true
 		if unknown {
