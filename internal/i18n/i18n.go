@@ -312,6 +312,11 @@ type Messages struct {
 	SettingsIconViolet                        string
 	SettingsIconOrange                        string
 	SettingsIconGraphite                      string
+	SettingsLogoSize                          string
+	SettingsLogoSizeDescription               string
+	SettingsLogoSizeSmall                     string
+	SettingsLogoSizeStandard                  string
+	SettingsLogoSizeLarge                     string
 	SettingsTextSize                          string
 	SettingsInterfaceFont                     string
 	SettingsInterfaceFontDefault              string
