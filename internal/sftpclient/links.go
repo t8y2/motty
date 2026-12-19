@@ -5,16 +5,247 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 )
 
-// A folder transfer moves a symbolic link inside it as a link: the target text
-// is read at one end and written at the other, the way cp -R, rsync -a and tar
-// do. The target is never opened, so a link that points out of the folder or
-// back up the tree reads nothing it should not, and a bundle such as a macOS
-// .app, whose frameworks are made of links, arrives intact. A link the user
-// selected themselves is still refused: it is not a part of a folder.
+// SymlinkMode chooses how file transfers handle symbolic links.
+type SymlinkMode uint8
+
+const (
+	// SymlinkFollow dereferences symbolic links and transfers their target
+	// content, skipping dangling or cyclic links inside a folder.
+	SymlinkFollow SymlinkMode = iota
+	// SymlinkPreserve recreates symbolic links as links at the destination.
+	SymlinkPreserve
+	// SymlinkSkip omits symbolic links from transfers.
+	SymlinkSkip
+)
+
+// String returns the canonical configuration key for mode.
+func (mode SymlinkMode) String() string {
+	switch mode {
+	case SymlinkPreserve:
+		return "preserve"
+	case SymlinkSkip:
+		return "skip"
+	default:
+		return "follow"
+	}
+}
+
+// ParseSymlinkMode decodes a persisted symlink mode, defaulting to SymlinkFollow.
+func ParseSymlinkMode(raw string) SymlinkMode {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "preserve":
+		return SymlinkPreserve
+	case "skip":
+		return SymlinkSkip
+	default:
+		return SymlinkFollow
+	}
+}
+
+// maxSymlinkHops bounds how many symbolic links one path may cross before it is
+// treated as a loop.
+const maxSymlinkHops = 32
+
+// ErrSymlinkPrivilege reports that the local OS refused to create a symbolic
+// link due to missing privileges (for example Windows without Developer Mode
+// or Administrator rights).
+var ErrSymlinkPrivilege = errors.New("sftp: creating symbolic links requires administrator privileges or Windows Developer Mode")
+
+// ErrSymlinkLoop reports a symbolic link chain that points back at itself.
+var ErrSymlinkLoop = errors.New("sftp: symbolic link points back at itself")
+
+// ErrSymlinkBroken reports a symbolic link whose target does not exist.
+var ErrSymlinkBroken = errors.New("sftp: symbolic link target does not exist")
+
+func isWindowsSymlinkPrivilegeError(err error) bool {
+	return runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314))
+}
+
+func isLocalSymlinkLoopError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "too many links") || strings.Contains(lower, "too many levels of symbolic links")
+}
+
+func isLocalBrokenLinkError(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+}
+
+func isRemoteBrokenLinkError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, os.ErrNotExist) || os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "not a directory")
+}
+
+// resolveLocalTarget follows symbolic links and Windows junctions from
+// localPath to the target path and its FileInfo.
+func resolveLocalTarget(localPath string) (string, os.FileInfo, error) {
+	resolved, err := filepath.EvalSymlinks(localPath)
+	if err != nil {
+		if isLocalSymlinkLoopError(err) {
+			return "", nil, fmt.Errorf("%w: %s", ErrSymlinkLoop, localPath)
+		}
+		if isLocalBrokenLinkError(err) {
+			return "", nil, err
+		}
+		if st, statErr := os.Stat(localPath); statErr == nil {
+			return filepath.Clean(localPath), st, nil
+		}
+		return "", nil, err
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", nil, err
+	}
+	return filepath.Clean(resolved), info, nil
+}
+
+// canonicalLocalPath returns the resolved real path of dir when available,
+// falling back to filepath.Clean(dir) for ancestor loop detection.
+func canonicalLocalPath(dir string) string {
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil && resolved != "" {
+		return filepath.Clean(resolved)
+	}
+	return filepath.Clean(dir)
+}
+
+// isRemoteCycleTarget reports whether following a symlink to target would enter
+// an ancestor already on the walk path or a parent directory containing one
+// (for example a link to ".." or "/"), which would recurse back into the tree.
+func isRemoteCycleTarget(ancestors []string, target string) bool {
+	target = path.Clean(target)
+	for _, anc := range ancestors {
+		anc = path.Clean(anc)
+		if target == anc {
+			return true
+		}
+		if target == "/" && strings.HasPrefix(anc, "/") {
+			return true
+		}
+		if target == "." && !path.IsAbs(anc) && anc != ".." && !strings.HasPrefix(anc, "../") {
+			return true
+		}
+		if strings.HasPrefix(anc, target+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// isLocalCycleTarget is isRemoteCycleTarget for local filesystem paths.
+func isLocalCycleTarget(ancestors []string, target string) bool {
+	target = filepath.Clean(target)
+	for _, anc := range ancestors {
+		anc = filepath.Clean(anc)
+		if runtime.GOOS == "windows" {
+			rel, ok := windowsRelativePath(toWindowsSlashPath(target), toWindowsSlashPath(anc))
+			if ok && rel != ".." && !strings.HasPrefix(rel, "../") {
+				return true
+			}
+			continue
+		}
+		if target == anc {
+			return true
+		}
+		if target == "/" && strings.HasPrefix(anc, "/") {
+			return true
+		}
+		if strings.HasPrefix(anc, target+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// remoteScanner is the read-only remote metadata surface needed to scan a
+// directory tree and resolve symbolic links. Both SFTP (transferRemote) and
+// SCP (*scpRemote) implement it.
+type remoteScanner interface {
+	Remote
+	Lstat(path string) (os.FileInfo, error)
+}
+
+// canonicalRemotePath resolves remotePath via RealPath when the remote supports
+// it, or joins relative paths with Getwd(), falling back to path.Clean for
+// ancestor loop detection.
+func canonicalRemotePath(client remoteScanner, remotePath string) string {
+	if rp, ok := client.(interface{ RealPath(string) (string, error) }); ok {
+		if real, err := rp.RealPath(remotePath); err == nil && real != "" {
+			return path.Clean(real)
+		}
+	}
+	cleaned := path.Clean(remotePath)
+	if !path.IsAbs(cleaned) {
+		if cwd, err := client.Getwd(); err == nil && path.IsAbs(cwd) {
+			return path.Clean(path.Join(cwd, cleaned))
+		}
+	}
+	return cleaned
+}
+
+// resolveRemoteSymlink follows a remote symbolic link chain up to
+// maxSymlinkHops, returning the resolved target path and its FileInfo.
+func resolveRemoteSymlink(client remoteScanner, linkPath string) (string, os.FileInfo, error) {
+	current := path.Clean(linkPath)
+	links, hasReadLink := client.(interface {
+		ReadLink(string) (string, error)
+	})
+	if hasReadLink {
+		seen := map[string]struct{}{current: {}}
+		for range maxSymlinkHops {
+			target, readErr := links.ReadLink(current)
+			if readErr != nil {
+				if st, statErr := statRemote(client, current); statErr == nil && st.Mode()&os.ModeSymlink == 0 {
+					return current, st, nil
+				}
+				return "", nil, readErr
+			}
+			if target == "" {
+				return "", nil, os.ErrNotExist
+			}
+			if !path.IsAbs(target) {
+				target = path.Join(path.Dir(current), target)
+			}
+			next := path.Clean(target)
+			if _, loop := seen[next]; loop {
+				return "", nil, fmt.Errorf("%w: %s", ErrSymlinkLoop, linkPath)
+			}
+			seen[next] = struct{}{}
+			current = next
+			info, exists, lstatErr := remoteLstat(client, current)
+			if lstatErr != nil {
+				return "", nil, lstatErr
+			}
+			if !exists {
+				return "", nil, os.ErrNotExist
+			}
+			if info.Mode()&os.ModeSymlink == 0 {
+				return current, info, nil
+			}
+		}
+		return "", nil, fmt.Errorf("%w: %s", ErrSymlinkLoop, linkPath)
+	}
+	info, statErr := statRemote(client, current)
+	if statErr != nil {
+		return "", nil, statErr
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return "", nil, fmt.Errorf("%w: %s", ErrSymbolicLink, linkPath)
+	}
+	return current, info, nil
+}
 
 // ReadLocalLink reports whether info at localPath is a symbolic link or, on
 // Windows, an NTFS directory junction / mount-point reparse point (which Go
@@ -214,5 +445,14 @@ func putLocalLink(localPath, target string, policy ExistingPolicy) error {
 			return err
 		}
 	}
-	return os.Symlink(target, localPath)
+	if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
+		return err
+	}
+	if err := os.Symlink(target, localPath); err != nil {
+		if isWindowsSymlinkPrivilegeError(err) {
+			return fmt.Errorf("%w: %s", ErrSymlinkPrivilege, localPath)
+		}
+		return err
+	}
+	return nil
 }

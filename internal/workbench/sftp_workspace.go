@@ -1799,15 +1799,13 @@ func (w *sftpWindow) transferBetweenTabsNow(src, dst *sftpPaneTab, entries []sft
 		queued := 0
 		var batch []uint64
 		for _, entry := range entries {
-			if entry.LinkBroken {
-				continue
-			}
 			name, err := dst.view.remoteFilename(entry.Name)
 			if err != nil {
 				w.notices.show(state.messages.SFTPWindow.Title, state.sftpNameEncodingError(dst.view, entry.Name), components.ToastError)
 				continue
 			}
-			if id, accepted := dst.view.worker.QueueUpload(filepath.Join(sourceDir, entry.Name), path.Join(targetDir, name), entry.IsDir() && !entry.IsLink(), sftpclient.ExistingFail); accepted {
+			recursive := entry.IsDir() || (entry.IsLink() && !entry.LinkBroken && entry.LinkTarget == "")
+			if id, accepted := dst.view.worker.QueueUpload(filepath.Join(sourceDir, entry.Name), path.Join(targetDir, name), recursive, sftpclient.ExistingFail); accepted {
 				queued++
 				batch = append(batch, id)
 			}
@@ -1830,9 +1828,6 @@ func (w *sftpWindow) transferBetweenTabsNow(src, dst *sftpPaneTab, entries []sft
 		}
 		requests := make([]sftpDownloadRequest, 0, len(entries))
 		for _, entry := range entries {
-			if entry.LinkBroken {
-				continue
-			}
 			requests = append(requests, sftpDownloadRequest{
 				view:      src.view,
 				remoteDir: sourceDir,

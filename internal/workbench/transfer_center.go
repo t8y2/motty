@@ -785,8 +785,34 @@ func (state *State) describeTransfer(entry *transferEntry) {
 	case entry.conflict:
 		entry.outcome += " · " + m.Conflict
 	case snapshot.State == sftpclient.TransferFailed && snapshot.Error != "":
-		entry.outcome += " · " + snapshot.Error
+		entry.outcome += " · " + state.transferErrorText(snapshot.Error)
 	}
+}
+
+func (state *State) transferErrorText(raw string) string {
+	switch {
+	case strings.Contains(raw, sftpclient.ErrSymlinkPrivilege.Error()):
+		return state.messages.SFTPErrSymlinkPrivilege
+	case strings.Contains(raw, sftpclient.ErrSymlinkLoop.Error()):
+		return state.messages.SFTPErrSymlinkLoop
+	default:
+		return raw
+	}
+}
+
+func (state *State) transferFileNoteText(file sftpclient.TransferFileDetail) string {
+	if file.Error == "" {
+		return ""
+	}
+	if file.State == sftpclient.TransferSkipped {
+		switch {
+		case strings.Contains(file.Error, sftpclient.ErrSymlinkBroken.Error()):
+			return state.messages.SFTPSymlinkSkippedBroken
+		case strings.Contains(file.Error, sftpclient.ErrSymlinkLoop.Error()):
+			return state.messages.SFTPSymlinkSkippedLoop
+		}
+	}
+	return state.transferErrorText(file.Error)
 }
 
 func transferPercent(fraction float32) string {

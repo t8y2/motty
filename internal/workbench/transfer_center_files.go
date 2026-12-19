@@ -75,8 +75,12 @@ func (state *State) declareTransferFile(row ui.ListRow, parent *transferEntry, i
 	row.Element.Children(func() {
 		ui.Icon(icons.File).Size(15, 15).Color(pal.muted).Shrink(0)
 		ui.Text(file.Path).Color(pal.text).FontSize(metrics.FontSizeS).Grow(1).MinWidth(0).Ellipsis()
-		if file.Error != "" {
-			ui.Text(file.Error).Color(pal.danger).FontSize(metrics.FontSizeS).Grow(1).MinWidth(0).Ellipsis()
+		if note := state.transferFileNoteText(file); note != "" {
+			color := pal.danger
+			if file.State == sftpclient.TransferSkipped {
+				color = pal.muted
+			}
+			ui.Text(note).Color(color).FontSize(metrics.FontSizeS).Grow(1).MinWidth(0).Ellipsis()
 		}
 		ui.Text(label).Color(pal.muted).FontSize(metrics.FontSizeS).Shrink(0)
 	})
@@ -110,8 +114,8 @@ func (state *State) transferRowName(index int) string {
 		return ""
 	}
 	name := file.Path + ", " + state.transferFileLabel(parent, file)
-	if file.Error != "" {
-		name += ", " + file.Error
+	if note := state.transferFileNoteText(file); note != "" {
+		name += ", " + note
 	}
 	return name
 }

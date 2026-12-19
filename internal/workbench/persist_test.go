@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"motty/internal/i18n"
+	"motty/internal/sftpclient"
 	"motty/internal/sshbrowser"
 	"motty/internal/sshconn"
 
@@ -574,5 +575,32 @@ func TestSSHBrowserChoiceIsSaved(t *testing.T) {
 	}
 	if saved.SSHBrowser != string(sshbrowser.FamilyEdge) {
 		t.Fatalf("saved SSH browser = %q, want %q", saved.SSHBrowser, sshbrowser.FamilyEdge)
+	}
+}
+
+func TestSFTPSymlinkModePersistsAndRestores(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	if state.sftpSymlinkMode != sftpclient.SymlinkFollow {
+		t.Fatalf("default symlink mode = %v, want follow", state.sftpSymlinkMode)
+	}
+	state.sftpSymlinkMode = sftpclient.SymlinkPreserve
+	state.save()
+
+	saved, _, err := loadState(state.options.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.SFTPSymlinks != "preserve" {
+		t.Fatalf("saved SFTPSymlinks = %q, want preserve", saved.SFTPSymlinks)
+	}
+
+	reloaded := newTestState(t, state.options)
+	if reloaded.sftpSymlinkMode != sftpclient.SymlinkPreserve {
+		t.Fatalf("reloaded symlink mode = %v, want preserve", reloaded.sftpSymlinkMode)
+	}
+
+	reloaded.restoreSettingsDefaults(settingsFiles, settingsTabNone)
+	if reloaded.sftpSymlinkMode != sftpclient.SymlinkFollow {
+		t.Fatalf("restored symlink mode = %v, want follow", reloaded.sftpSymlinkMode)
 	}
 }

@@ -441,3 +441,36 @@ func TestSameServerCopyScriptPreservesSymlinksWhenSupported(t *testing.T) {
 		t.Fatalf("copied symlink target = %q, %v", target, err)
 	}
 }
+
+func TestDirectCopyScriptsGuardSymlinksUnderFollowAndSkip(t *testing.T) {
+	for _, mode := range []sftpclient.SymlinkMode{sftpclient.SymlinkFollow, sftpclient.SymlinkSkip} {
+		same := buildSameServerCopyScriptWithMode("/dst", []string{"/src/dir"}, mode)
+		if !strings.Contains(same, `find "$@" -type l`) {
+			t.Fatalf("same-server script for mode %v missing symlink fallback check:\n%s", mode, same)
+		}
+		cross := (directCopyPlan{
+			sourceDir:   "/src",
+			sources:     []string{"/src/dir"},
+			target:      "u@host",
+			port:        22,
+			symlinkMode: mode,
+		}).buildScript("/dst", "/tmp/kh", directSourceCaps{rsync: true, tar: true})
+		if !strings.Contains(cross, "-type l") {
+			t.Fatalf("cross-server script for mode %v missing symlink fallback check:\n%s", mode, cross)
+		}
+	}
+	preserveSame := buildSameServerCopyScriptWithMode("/dst", []string{"/src/dir"}, sftpclient.SymlinkPreserve)
+	if strings.Contains(preserveSame, `find "$@" -type l`) {
+		t.Fatalf("same-server script for Preserve should not reject symlinks:\n%s", preserveSame)
+	}
+	preserveCross := (directCopyPlan{
+		sourceDir:   "/src",
+		sources:     []string{"/src/dir"},
+		target:      "u@host",
+		port:        22,
+		symlinkMode: sftpclient.SymlinkPreserve,
+	}).buildScript("/dst", "/tmp/kh", directSourceCaps{rsync: true, tar: true})
+	if strings.Contains(preserveCross, "-type l") {
+		t.Fatalf("cross-server script for Preserve should not reject symlinks:\n%s", preserveCross)
+	}
+}

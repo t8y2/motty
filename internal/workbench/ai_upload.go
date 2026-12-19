@@ -51,8 +51,9 @@ func (backend *aiBackend) UploadSelected(ctx context.Context, args tools.Selecte
 		return gate.Transfer{}, errors.New("selected local file changed; select it again")
 	}
 	type connection struct {
-		conn     Connection
-		transfer transferMode
+		conn        Connection
+		transfer    transferMode
+		symlinkMode sftpclient.SymlinkMode
 	}
 	target, err := aiCall(backend.state, ctx, func() (connection, error) {
 		session, err := backend.session(args.Session)
@@ -62,7 +63,7 @@ func (backend *aiBackend) UploadSelected(ctx context.Context, args tools.Selecte
 		if !session.hasServer() || session.conn == nil || session.phase != sshconn.PhaseConnected {
 			return connection{}, errors.New(errSFTPNeedsSSH)
 		}
-		return connection{conn: session.conn, transfer: session.host.Transfer}, nil
+		return connection{conn: session.conn, transfer: session.host.Transfer, symlinkMode: backend.state.sftpSymlinkMode}, nil
 	})
 	if err != nil {
 		return gate.Transfer{}, err
@@ -105,6 +106,7 @@ func (backend *aiBackend) UploadSelected(ctx context.Context, args tools.Selecte
 			break
 		}
 	})
+	worker.SetSymlinkMode(target.symlinkMode)
 	defer worker.Close()
 	var queued bool
 	if file.picked != nil {
