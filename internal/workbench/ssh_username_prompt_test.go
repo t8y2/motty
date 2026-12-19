@@ -55,7 +55,7 @@ func TestSSHUsernamePromptSettingIsSavedAndReset(t *testing.T) {
 }
 
 // A saved SSH host without a login asks for one for the tab, never for the
-// host, and the tab keeps it: reconnecting, duplicating the terminal and an
+// host, and the tab keeps it: reconnecting, duplicating the tab and an
 // edit of the host do not ask again.
 func TestSavedSSHHostWithoutUserAsksOncePerTab(t *testing.T) {
 	world, options := newWorld(t)
@@ -103,8 +103,15 @@ func TestSavedSSHHostWithoutUserAsksOncePerTab(t *testing.T) {
 		t.Fatalf("reconnect asked again or changed the login: modal=%v dials=%+v", state.modal, world.configs)
 	}
 
+	// A terminal copy needs the existing transport. A tab copy dials again.
 	state.shareConnections = shareConnectionsOff
 	state.duplicateTerminalSession(session)
+	if state.status != state.messages.ConnShareDisabled || len(world.configs) != 2 || state.modal != modalNone {
+		t.Fatalf("terminal copy with sharing off: status=%q modal=%v dials=%d", state.status, state.modal, len(world.configs))
+	}
+	if !state.duplicateTab(state.deck.ActiveWorkspace()) {
+		t.Fatal("failed to duplicate the tab")
+	}
 	if state.modal != modalNone || len(world.configs) != 3 || world.configs[2].User != "alice" {
 		t.Fatalf("duplicate asked again or changed the login: modal=%v dials=%+v", state.modal, world.configs)
 	}
