@@ -463,6 +463,7 @@ var EnglishMessages = Messages{
 	SettingsTabsHorizontal:                    "Horizontal",
 	SettingsTabsVertical:                      "Vertical",
 	SettingsTabNumbers:                        "Tab numbers",
+	SettingsTabIcons:                          "Tab icons",
 	SettingsNumberDuplicateTabs:               "Number duplicate tab names",
 	SettingsNumberDuplicateTabsDescription:    "Only affects new tabs, not manually named tabs.",
 	HideAppNavigation:                         "Hide app navigation",

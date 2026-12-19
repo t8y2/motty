@@ -47,7 +47,7 @@ var (
 		fields: []string{
 			"theme", "application_theme", "appearance_follow_terminal", "animations_off", "terminal_transparency", "terminal_blur", "corners", "window_buttons", "icon_color",
 			"interface_text_size", "interface_font", "interface_font_main_weight", "interface_font_bold_weight",
-			"terminal_toolbar_position", "tab_orientation", "horizontal_tab_width", "tab_hover_delay_ms",
+			"terminal_toolbar_position", "tab_orientation", "tab_icons_hidden", "horizontal_tab_width", "tab_hover_delay_ms",
 			"vertical_tabs_auto_hide", "vertical_tabs_grouping",
 		},
 		extra: func(saved, pristine *savedState) {
