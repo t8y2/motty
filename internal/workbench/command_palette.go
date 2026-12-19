@@ -40,6 +40,7 @@ type commandPaletteEntry struct {
 	recencyHint    string
 	hostGroup      string // shown beside the name when a search hides the group headings
 	hostHint       string // tags and notes, with the login time in recent order
+	hostColor      string // saved host's color in the new-tab picker
 	detail         string // shown after the label, muted (a host's address)
 	command        string // snippet command text searched alongside label and detail
 	// pinyin is the snippet name searched by its pinyin initials or syllables,
