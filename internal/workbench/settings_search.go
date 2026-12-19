@@ -307,6 +307,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	rowSearch(settingsAppearance, m.SettingsCorners, "", "round square rounded corner radius")
 	rowSearch(settingsAppearance, m.SettingsIconColor, m.SettingsIconColorDescription, "logo icon taskbar dock tray")
+	rowSearch(settingsAppearance, m.SettingsLogoSize, m.SettingsLogoSizeDescription, "logo wordmark size small standard large compact")
 	rowSearch(settingsAppearance, m.SettingsAnimationsOff, "", "motion animation reduce transition")
 	row(settingsAppearance, m.SettingsTextSize, "")
 	if state.interfaceFontRowVisible() {

@@ -666,6 +666,8 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 			settingsChoiceRow(page, messages.SettingsCorners, "", &state.cornerStyle, settingsCornerChoices[:], state.settingsCornerLabel,
 				func() { state.applyMetrics(); state.save() }, nil)
 			state.paintIconColorSetting(page)
+			settingsChoiceRow(page, messages.SettingsLogoSize, messages.SettingsLogoSizeDescription, &state.logoSize, logoSizeChoices[:], state.logoSizeLabel,
+				func() { state.save() }, nil)
 		})
 		page.group(messages.SettingsSecText, func() {
 			page.actionRow(messages.SettingsTextSize, "", false,
