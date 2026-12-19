@@ -107,6 +107,32 @@ func TestAClickOnAPathFieldSelectsItAfterThePress(t *testing.T) {
 	}
 }
 
+// TestAPathFieldTabbedIntoUnderThePointerKeepsTheNextPressCaret checks a field
+// Tab enters while the pointer rests on it: the click that follows is the user
+// placing the caret, not the press that entered the field.
+func TestAPathFieldTabbedIntoUnderThePointerKeepsTheNextPressCaret(t *testing.T) {
+	editor := text.NewEditor("/srv/app")
+	whole := text.Range{Start: 0, End: editor.RuneCount()}
+	field := gfx.Item(5)
+	var focus pathFieldFocus
+
+	// Tab, with the pointer resting on the field and pressing nothing.
+	focus.track(pathFocusCanvas(field, gfx.ID{}, field), field, editor)
+	if got := editor.Selection(); got != whole {
+		t.Fatalf("the field Tab entered selected %+v, want %+v", got, whole)
+	}
+
+	// The click that follows places its caret, and the paints after it keep it.
+	focus.track(pathFocusCanvas(field, field, field), field, editor)
+	pressed := text.Range{Start: 4, End: 4}
+	editor.SetSelection(pressed)
+	focus.track(pathFocusCanvas(field, field, field), field, editor)
+	focus.track(pathFocusCanvas(field, gfx.ID{}, field), field, editor)
+	if got := editor.Selection(); got != pressed {
+		t.Fatalf("the click placed %+v but the selection became %+v", pressed, got)
+	}
+}
+
 // TestPathFieldFocusKeepsOneFieldOfABoxEntered checks the memory a box with two
 // path fields needs: the field the keyboard is in is entered once, while the
 // other field of the same paint must not take the memory away from it.
