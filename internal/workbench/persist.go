@@ -59,6 +59,7 @@ type savedState struct {
 	TabOrientation             string                  `json:"tab_orientation,omitempty"`
 	HorizontalTabWidth         int                     `json:"horizontal_tab_width,omitempty"`
 	HorizontalTabWidthMode     string                  `json:"horizontal_tab_width_mode,omitempty"`
+	ActiveTabStyle             string                  `json:"active_tab_style,omitempty"`
 	TabDoubleClick             string                  `json:"tab_double_click,omitempty"`
 	TabHoverDelayMS            int                     `json:"tab_hover_delay_ms,omitempty"`
 	TabNumbers                 bool                    `json:"tab_numbers,omitempty"`
@@ -728,6 +729,7 @@ func (state *State) snapshot() savedState {
 		TabOrientation:             state.tabOrientation.String(),
 		HorizontalTabWidth:         state.horizontalTabWidth,
 		HorizontalTabWidthMode:     state.horizontalTabWidthMode.String(),
+		ActiveTabStyle:             state.activeTabStyle.String(),
 		TabDoubleClick:             state.tabDoubleClick.String(),
 		TabHoverDelayMS:            state.tabHoverDelayMS,
 		TabNumbers:                 state.tabNumbers,
@@ -1405,6 +1407,7 @@ func (state *State) restoreLocal(saved savedState) {
 	state.setTabOrientation(tabOrientationFromString(saved.TabOrientation))
 	state.setHorizontalTabWidth(saved.HorizontalTabWidth)
 	state.setHorizontalTabWidthMode(horizontalTabWidthModeFromString(saved.HorizontalTabWidthMode))
+	state.activeTabStyle = activeTabStyleFromString(saved.ActiveTabStyle)
 	state.tabDoubleClick = tabDoubleClickFromString(saved.TabDoubleClick)
 	if delay := normalizeTabHoverDelay(saved.TabHoverDelayMS); state.tabHoverDelayMS != delay {
 		state.tabHoverDelayMS = delay

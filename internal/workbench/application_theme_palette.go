@@ -88,7 +88,7 @@ func (pal *palette) deriveApplicationColors() {
 	pal.surfaceHot = blendApplicationColor(pal.surface, pal.text, 0.18)
 	pal.tab = blendApplicationColor(pal.shell, pal.text, 0.05)
 	pal.tabHover = blendApplicationColor(pal.shell, pal.text, 0.13)
-	pal.tabActive = blendApplicationColor(pal.shell, pal.text, 0.21)
+	pal.tabActive = blendApplicationColor(pal.shell, pal.text, 0.28)
 	pal.tabCloseHot = blendApplicationColor(pal.tabActive, pal.text, 0.10)
 	pal.faint = blendApplicationColor(pal.workspace, pal.muted, 0.76)
 	pal.accentHot = blendApplicationColor(pal.accent, pal.text, 0.22)
