@@ -351,9 +351,6 @@ type Messages struct {
 	SettingsInterfaceConfirmBody              string
 	SettingsInterfaceConfirm                  string
 	SettingsRestoreDefaults                   string
-	// SettingsRestoreDefaultsChangedFmt is the page's Restore button while some
-	// of the page's options are not their defaults; it takes their count.
-	SettingsRestoreDefaultsChangedFmt string
 	// Section titles of the General and Appearance pages (Tabs is shared).
 	SettingsSecLanguage  string
 	SettingsSecStartExit string

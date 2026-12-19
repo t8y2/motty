@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"fmt"
 	"runtime"
 	"slices"
 	"strconv"
@@ -137,10 +136,10 @@ type settingsPage struct {
 	// navFoot is the fixed foot of the category column, which holds About.
 	navFoot ui.Box
 
-	// key is the saved field the row declared next edits; changed holds the
+	// keys are the saved fields the row declared next edits; changed holds the
 	// options of this page the saved state holds away from the defaults, and
 	// marked the rows that show one, for the stripe painted after the layout.
-	key     string
+	keys    []string
 	changed []string
 	marked  []ui.Box
 }
@@ -581,13 +580,7 @@ func (page *settingsPage) header(title string) {
 		ui.Text(title).FontSize(26).Bold().Color(pal.text).LineHeight(34)
 		switch page.state.settingsCategory {
 		case settingsGeneral, settingsAppearance, settingsTerminal, settingsConnection, settingsFiles:
-			// The button says how much the page would put back, so the marks on its
-			// rows are named before the user presses it.
-			label := page.state.messages.SettingsRestoreDefaults
-			if count := len(page.changed); count > 0 {
-				label = fmt.Sprintf(page.state.messages.SettingsRestoreDefaultsChangedFmt, count)
-			}
-			page.headerButtons(components.ButtonAction{ID: hitSettingsRestoreDefaults, Label: label, Variant: components.ButtonDefault})
+			page.headerButtons(components.ButtonAction{ID: hitSettingsRestoreDefaults, Label: page.state.messages.SettingsRestoreDefaults, Variant: components.ButtonDefault})
 		case settingsShortcuts:
 			messages := page.state.messages
 			hasGlobal := page.state.options.SetGlobalToggleShortcut != nil && page.state.globalToggleChoice.Valid()
@@ -737,7 +730,8 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 				components.ButtonAction{ID: hitSettingsTextSizeReset, Label: state.interfaceTextSizeLabel(), Variant: components.ButtonGhost},
 				components.ButtonAction{ID: hitSettingsTextSizeUp, Label: "+", Variant: components.ButtonDefault})
 			if state.interfaceFontRowVisible() {
-				page.editing("interface_font")
+				// The font picker also writes the two weights, so they belong to this row.
+				page.editing("interface_font", "interface_font_main_weight", "interface_font_bold_weight")
 				page.valueActionRow(messages.SettingsInterfaceFont, state.interfaceFontDescription(), state.interfaceFontInEffect(), !state.uiFont.supported,
 					components.ButtonAction{ID: hitInterfaceFontChoose, Label: state.messages.Tools.FontChoose, Variant: components.ButtonDefault})
 			}
@@ -795,7 +789,9 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 func (state *State) paintAppearanceMode(page *settingsPage) {
 	mode := &state.applicationThemeUI.mode
 	*mode = state.appearanceMode
-	page.editing("theme")
+	// The custom colors a custom appearance edits are the same option, so a color
+	// changed further down the page marks the row that chose the appearance.
+	page.editing("theme", "application_theme")
 	settingsPictureRow(page, hitSettingsPictureAppearance, state.messages.SettingsAppearance, "", mode, settingsAppearanceChoices[:], state.settingsAppearanceLabel,
 		settingsPictureCard, state.pictureAppearance, func() { state.chooseAppearanceMode(*mode); state.save() })
 }
@@ -884,7 +880,8 @@ func (state *State) paintTerminalDisplayTab(page *settingsPage) {
 			components.ButtonAction{ID: hitSettingsFontSizeReset, Label: state.fontSizeLabel(), Variant: components.ButtonGhost},
 			components.ButtonAction{ID: hitSettingsFontSizeUp, Label: "+", Variant: components.ButtonDefault})
 		state.paintTerminalLineHeightSetting(page)
-		page.editing("terminal_font_family")
+		// The font picker also writes the face it resolved and the two weights.
+		page.editing("terminal_font_family", "terminal_font_face", "terminal_font_main_weight", "terminal_font_bold_weight")
 		page.actionRow(messages.SettingsTerminalFontFamily, state.fontDescription(), false,
 			components.ButtonAction{ID: hitSettingsFontPick, Label: state.messages.Tools.FontChoose, Variant: components.ButtonDefault})
 		page.editing("terminal_font_fallbacks")
@@ -975,7 +972,8 @@ func (state *State) paintTerminalBehaviorTab(page *settingsPage) {
 		if tabTitle != tabTitleTerminal && tabTitle != tabTitleDirectory {
 			tabTitle = tabTitleConnection
 		}
-		page.editing("tab_title_mode")
+		// The mode records the title it edits beside it, so the row names both.
+		page.editing("tab_title_mode", "terminal_tab_title")
 		settingsChoiceRow(page, state.messages.Tools.TabTitleRow, state.messages.Tools.TabTitleDescription, &tabTitle, settingsTabTitleChoices[:], state.settingsTabTitleLabel,
 			func() { state.tabTitleMode = tabTitle; state.save() },
 			func() { state.tabTitleMode = tabTitle; state.save() })
@@ -1029,7 +1027,10 @@ func (state *State) paintTerminalAssistTab(page *settingsPage) {
 	page.group(messages.Completion.Group, func() {
 		completion := state.completionMode()
 		page.demo = settingsDemoCompletion
-		page.editing("command_completion_mode")
+		// Choosing a completion mode also records the two switches it replaced, so
+		// the row names them: whichever of the three the choice moved, it is this
+		// row that changed.
+		page.editing("command_completion_mode", "command_suggest_off", "command_inline_suggest_off")
 		settingsChoiceRow(page, messages.History.SuggestRow, messages.History.SuggestDescription, &completion, settingsCompletionChoices[:], state.settingsCompletionLabel,
 			func() { state.setCompletionMode(completion); state.save() }, nil)
 		page.editing("command_tab_cycle")
@@ -1107,7 +1108,7 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 			page.editing("connection_timeout_seconds")
 			settingsChoiceRow(page, messages.SettingsConnectionTimeout, messages.SettingsConnectionTimeoutDescription, &state.connectionTimeout, settingsTimeoutChoices[:], state.settingsTimeoutLabel,
 				func() { state.save() }, nil)
-			page.editing("connection_keepalive_seconds")
+			page.editing("connection_keepalive_seconds", "connection_keepalive_off")
 			settingsChoiceRow(page, messages.SettingsConnectionKeepAlive, "", &state.connectionKeepAlive, settingsKeepAliveChoices[:], state.settingsKeepAliveLabel,
 				func() { state.save() }, nil)
 			page.demo = settingsDemoReconnect
@@ -1232,19 +1233,28 @@ func (page *settingsPage) growRow() ui.Box {
 	return row
 }
 
-// editing names the saved field the row declared next edits: the page marks that
-// row when the saved state holds the field away from its default, so the user
-// sees which settings they changed. A row that is not declared through the
-// page's row builders marks itself with markRow, and a row declared with no name
-// is never marked.
-func (page *settingsPage) editing(key string) { page.key = key }
+// editing names the saved fields the row declared next edits: the page marks
+// that row when the saved state holds any of them away from its default, so the
+// user sees which settings they changed. One option often saves more than one
+// field (a font and its weights, a mode and the legacy record beside it), and
+// the row names them all so a change to whichever the dialog writes marks the
+// row that edits them. A row that is not declared through the page's row
+// builders marks itself with markRow, and a row declared with no name is never
+// marked; markRow takes the names of the declaration made before it.
+func (page *settingsPage) editing(keys ...string) { page.keys = keys }
 
-// markRow notes a row as showing a changed option, and takes the name editing
-// gave it: one name belongs to one row.
+// markRow notes a row as showing a changed option, and takes the names editing
+// gave it: the names of one option belong to one row.
 func (page *settingsPage) markRow(row ui.Box) {
-	key := page.key
-	page.key = ""
-	if key == "" || !slices.Contains(page.changed, key) {
+	keys, marked := page.keys, false
+	page.keys = nil
+	for _, key := range keys {
+		if slices.Contains(page.changed, key) {
+			marked = true
+			break
+		}
+	}
+	if !marked {
 		return
 	}
 	page.marked = append(page.marked, row)

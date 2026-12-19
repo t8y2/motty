@@ -99,7 +99,9 @@ func (state *State) paintStartupSettings(page *settingsPage) {
 	m := state.messages
 	page.editing("startup_disabled")
 	page.toggleRow(m.SettingsStartupEnable, m.SettingsStartupEnableDescription, state.startupEnabled, hitSettingsStartupEnable)
-	page.editing("startup_hosts")
+	// The picker chooses between a saved host list and the local shell or a shell
+	// of its own, so the row names every field the choice writes.
+	page.editing("startup_hosts", "startup_local", "startup_shell")
 	state.declareStartupPicker(page)
 	page.editing("startup_reuse")
 	page.toggleRow(m.SettingsStartupReuse, m.SettingsStartupReuseDescription, state.startupReuse, hitSettingsStartupReuse)
