@@ -83,7 +83,11 @@ func (state *State) acceptTerminalDirectory(session *Session, cwd term.Cwd, repl
 	// panel only replays an old report and must not renew that confirmation.
 	t := session.term
 	if !replay || cwd != t.reportedDirectory {
-		t.directoryConfirmed = !replay
+		// Plain OSC 7 can come from a nested login. It can drive panel
+		// following, but only the owning prompt can authorize a drop.
+		// ADB and manual su reports are already bound to the shell token.
+		t.directoryConfirmed = !replay && (session.host.Protocol == protocolADB ||
+			t.injection.childDirectory || t.folderIntegrationSeen && t.promptStarted)
 	}
 	// A redraw must not undo manual browsing. A submitted ADB command,
 	// however, follows its next device prompt even at the same path.

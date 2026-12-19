@@ -346,6 +346,28 @@ func TestTerminalDropRejectsUnconfirmedSFTPDirectory(t *testing.T) {
 	}
 }
 
+func TestTerminalDropUnmarkedDirectoryOnlyFollowsPanel(t *testing.T) {
+	state, session, shell, remote := terminalRZFixture(t, "/home/test", false)
+	tr := session.term
+	tr.resetFolderSync()
+	state.sftpFollowOff = false
+	shell.say("\x1b]7;file://nested/home/test/docs\a")
+	state.Wake()
+	if dir, ok := state.followedTerminalDirectory(session); !ok || dir != "/home/test/docs" {
+		t.Fatal("a bare directory report should still drive panel following")
+	}
+	event := terminalFileDropEvent(t, state, session)
+	event.Phase = gfx.FileDropOver
+	state.FileDrop(event)
+	if state.terminalDrop.sftp || state.terminalDrop.directory != "" {
+		t.Fatal("a nested shell's directory authorized a login-account upload")
+	}
+	// The same path becomes a valid destination on the login shell's prompt.
+	shell.say(folderSyncMarker(session, "A") + "\x1b]7;file://nested/home/test/docs\a" + "test@host:$ " + folderSyncMarker(session, "B"))
+	state.Wake()
+	checkTerminalFolderDrop(t, state, session, shell, remote, "/home/test/docs")
+}
+
 func TestTerminalDropResumesSFTPOnReturnFromManualChild(t *testing.T) {
 	state, session, shell, _ := terminalRZFixture(t, "/home/test", false)
 	session.term.injection.sharedToken = true
