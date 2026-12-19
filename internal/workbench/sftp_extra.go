@@ -146,6 +146,10 @@ func (state *State) clickSFTPExtra(session *Session, view *sftpView, id gfx.ID) 
 // ---- symbolic links ----
 
 func (state *State) openSFTPLinkDialog(view *sftpView) {
+	state.openSFTPLinkDialogNow(view)
+}
+
+func (state *State) openSFTPLinkDialogNow(view *sftpView) {
 	view.dialogEditor, view.dialogEditor2 = text.Editor{}, text.Editor{}
 	view.dialogEntry = sftpclient.Entry{}
 	view.linkSourcePath = ""
@@ -157,6 +161,10 @@ func (state *State) openSFTPLinkDialog(view *sftpView) {
 }
 
 func (state *State) openSFTPSaveLinkAs(view *sftpView) {
+	state.openSFTPSaveLinkAsNow(view)
+}
+
+func (state *State) openSFTPSaveLinkAsNow(view *sftpView) {
 	entry, ok := state.selectedSFTPEntry(view)
 	if !ok || view.local || view.approximate || !entry.IsLink() || view.worker == nil {
 		return
@@ -330,13 +338,23 @@ func extractCurrentCommand(kind archiveKind, archive, directory string) string {
 
 func (state *State) selectedArchive(session *Session, view *sftpView) (sftpclient.Entry, bool) {
 	entry, ok := state.selectedSFTPEntry(view)
-	if !ok || entry.IsDir() || session.host.System == sshconn.SystemWindows {
+	// The unpack runs as a host command, so a container's archive is left alone:
+	// its paths would name host files.
+	if !ok || view.container || entry.IsDir() || session.host.System == sshconn.SystemWindows {
 		return sftpclient.Entry{}, false
 	}
 	return entry, archiveKindOf(entry.Name) != archiveNone
 }
 
 func (state *State) openSFTPExtractDialog(view *sftpView) {
+	// The unpack runs on the host, so a container view has nothing to offer.
+	if view == nil || view.container {
+		return
+	}
+	state.openSFTPExtractDialogNow(view)
+}
+
+func (state *State) openSFTPExtractDialogNow(view *sftpView) {
 	session, ok := state.sftpSession(view)
 	if !ok || view.extracting {
 		return

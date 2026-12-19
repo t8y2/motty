@@ -73,6 +73,7 @@ func (state *State) localConnection(session *Session, host Host) *localConn {
 			conn.fallbackShells = state.defaultLocalShellFallbacks(shell)
 		}
 		conn.args = state.localShellArguments(conn.shell)
+		conn.env = state.localShellEnvironment(conn.shell)
 		if _, wsl := localshell.WSLDistro(conn.shell); wsl {
 			session.host.System = sshconn.SystemLinux
 		}

@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 
 	"golang.org/x/crypto/argon2"
@@ -421,6 +422,48 @@ func (vault *Vault) lookup(name string) (string, []byte, error) {
 // A deleted name comes back to life with a new stamp.
 func (vault *Vault) Set(name, value string) error {
 	return vault.Apply([]Change{{Name: name, Value: value}})
+}
+
+// CopyOnce copies source to target and records receipt in the same write. A
+// live receipt prevents any later copy, even if target has since been deleted.
+// An existing target is never overwritten; it still consumes the receipt.
+// A live name under priorTargetsPrefix also consumes the receipt without
+// copying, for callers migrating previously copied values. Empty disables this
+// check. All checks share the write lock; the source remains available.
+func (vault *Vault) CopyOnce(source, target, receipt, priorTargetsPrefix string) error {
+	vault.mu.Lock()
+	defer vault.mu.Unlock()
+	if source == "" || target == "" || receipt == "" || source == target || source == receipt || target == receipt {
+		return errors.New("vault: copy requires three distinct secret names")
+	}
+	if err := vault.prepare(false); err != nil {
+		return err
+	}
+	if _, found, err := vault.get(receipt); err != nil || found {
+		return err
+	}
+	value, found, err := vault.get(source)
+	if err != nil || !found {
+		return err
+	}
+	if priorTargetsPrefix != "" {
+		plains, err := vault.openAll()
+		if err != nil {
+			return err
+		}
+		for _, plain := range plains {
+			if !plain.Deleted && strings.HasPrefix(plain.Name, priorTargetsPrefix) {
+				return vault.apply([]Change{{Name: receipt, Value: plain.Name}})
+			}
+		}
+	}
+	changes := []Change{{Name: receipt, Value: target}}
+	if _, found, err := vault.get(target); err != nil {
+		return err
+	} else if !found {
+		changes = append(changes, Change{Name: target, Value: value})
+	}
+	return vault.apply(changes)
 }
 
 // Apply validates and seals every local change before writing the vault once.

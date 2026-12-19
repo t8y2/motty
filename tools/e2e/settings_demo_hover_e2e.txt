@@ -1,0 +1,37 @@
+# lang: en
+# Times use wait, which moves the clock by that much; settle may not.
+# Resting the mouse on a row's ▶ for half a second opens its demo; the demo
+# stays while the pointer is on the row, so the switch can be flipped, and
+# closes a moment after the pointer leaves the row and the panel.
+click "Settings"
+settle 400
+click "Terminal"
+settle 400
+click "Input"
+settle 400
+move 4 4
+settle 100
+# Passing over the ▶ opens nothing.
+move 685 413
+wait 300
+move 4 4
+wait 600
+expect no-text "A right click opens the menu"
+# Resting on it does, with no tooltip.
+move 685 413
+wait 600
+expect text "A right click opens the menu"
+expect no-text "Show a demo"
+shot /tmp/demo-hover-open.png
+# Along the row to its switch, which flips under the open demo.
+move 1233 413
+wait 400
+click "switch:Right-click to paste"
+settle 400
+expect text "A right click pastes"
+shot /tmp/demo-hover-switch.png
+# Off the row and the panel: it closes.
+move 4 4
+wait 400
+expect no-text "A right click pastes"
+expect layout clean

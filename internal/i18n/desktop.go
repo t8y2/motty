@@ -114,6 +114,10 @@ type DesktopMessages struct {
 	StripPlain                string
 	StripClipboard            string
 	StripClipboardShare       string
+	StripClipboardConnecting  string
+	StripClipboardPreparing   string
+	StripClipboardRejected    string
+	StripClipboardPaused      string
 	Disconnected              string
 	DisconnectedFmt           string
 	Reconnect                 string

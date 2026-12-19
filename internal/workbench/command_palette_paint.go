@@ -319,6 +319,18 @@ func (state *State) declareCommandPaletteRow(entry commandPaletteEntry, visible 
 		accessibleName = entry.accessibleName
 	}
 	row.HitOutset(2, 0, 2, 0).HitWith(id, accessibleName, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true, Hint: hint, Selected: entry.checked}).Children(func() {
+		if accent := hostAccent(entry.hostColor); accent.Alpha > 0 {
+			// Keep names aligned with uncolored siblings. Outline a mark that
+			// would disappear against the dialog or the selection background.
+			ground := state.pal.surface
+			if selected {
+				ground = state.pal.accent
+			}
+			if inkContrast(accent, ground) < 2 {
+				ui.Row().Absolute().Left(padLeft - 8).Top(6).Bottom(6).Width(5).Radius(2.5).Background(color)
+			}
+			ui.Row().Absolute().Left(padLeft - 7).Top(7).Bottom(7).Width(3).Radius(1.5).Background(accent)
+		}
 		if entry.checkable {
 			// The tick keeps its place when unticked, so the names line up.
 			tick := ui.Stack().Size(14, 14).Shrink(0)
@@ -367,7 +379,7 @@ func (state *State) declareCommandPaletteRow(entry commandPaletteEntry, visible 
 		// A shell can be started with administrator rights from its own row: the
 		// shield shows on the row the pointer or the selection is on, and keeps
 		// its room otherwise so the row does not shift.
-		if shield := connectPickElevated(entry.target); !shield.IsZero() && state.canStartElevated() {
+		if shield := state.connectPickElevated(entry.target); !shield.IsZero() && state.canStartElevated() {
 			canvas := ui.Canvas()
 			slot := ui.Stack().Size(24, 24).Shrink(0)
 			if selected || canvas != nil && (canvas.Hovered() == id || canvas.Hovered() == shield) {

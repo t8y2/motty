@@ -771,7 +771,7 @@ func removeString(values []string, drop string) []string {
 func catalogGroupSet(state savedState) map[string]bool {
 	set := make(map[string]bool, len(state.HostGroups)+4)
 	for _, group := range state.HostGroups {
-		if group.Name != "" {
+		if !hostGroupIsBucket(group.Name) {
 			set[group.Name] = true
 		}
 	}

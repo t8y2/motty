@@ -93,3 +93,28 @@ func BenchmarkRow(b *testing.B) {
 	}
 	_ = sink
 }
+
+// A long unbroken line, as in minified JSON or a base64 payload.
+func BenchmarkWriteWrappedASCII(b *testing.B) {
+	benchWrite(b, []byte(strings.Repeat("abcdefgh", 8192)))
+}
+
+func TestWrappedASCIIBurstMatchesCellWritesAfterReflow(t *testing.T) {
+	for _, prefix := range []string{"", "界界界\r", "a\u0301\r", "1234567", "\x1b[?7l", "\x1b[4h", "\x1b]8;;https://example.org\x07"} {
+		burst, single := New(7, 3, 30), New(7, 3, 30)
+		burst.Write([]byte(prefix))
+		single.Write([]byte(prefix))
+		text := []byte(strings.Repeat("abc dEF ", 7) + "z")
+		burst.Write(text)
+		for _, b := range text {
+			single.print(rune(b))
+		}
+		for _, screen := range []*Terminal{burst, single} {
+			screen.Write([]byte("\x1b[2b"))
+			screen.Resize(11, 4)
+		}
+		if burst.Cursor() != single.Cursor() || string(burst.AppendRetainedText(nil)) != string(single.AppendRetainedText(nil)) {
+			t.Fatalf("prefix %q: burst %q at %v, single %q at %v", prefix, burst.AppendRetainedText(nil), burst.Cursor(), single.AppendRetainedText(nil), single.Cursor())
+		}
+	}
+}

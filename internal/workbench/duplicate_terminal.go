@@ -1,84 +1,90 @@
 package workbench
 
 import (
+	"errors"
+
 	"github.com/vivaui/viva/gfx"
+	"golang.org/x/crypto/ssh"
+	"motty/internal/muxsession"
+	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
 )
 
-// duplicateTerminal 在聚焦终端后插入副本，保留自定义布局和显示模式。
+// hasTerminalSource reports whether a session identifies a terminal, including default WSL.
+func hasTerminalSource(session *Session) bool {
+	return session != nil && session.term != nil && (session.host.Address != "" || session.host.isWSL())
+}
+
+// duplicateTerminal 在新标签页中复制聚焦的终端。
 func (state *State) duplicateTerminal(target gfx.ID) gfx.EventResult {
 	return state.duplicateTerminalSession(state.focusedShortcutTerminal(target))
 }
 
-// duplicateTerminalSession repeats the given terminal in a new pane of its tab.
-// The new pane borrows the source transport when connection sharing is enabled,
-// so a bastion keeps the asset already chosen for that terminal.
+// duplicateTerminalSession opens a tab next to the source without a second SSH login.
 func (state *State) duplicateTerminalSession(session *Session) gfx.EventResult {
-	if session == nil || session.term == nil || session.host.Address == "" {
+	if !hasTerminalSource(session) {
 		return gfx.EventResult{}
 	}
-	workspaceID, paneID, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
+	workspace, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
 	if !ok {
 		return gfx.EventResult{}
 	}
-	if len(state.deck.Panes(workspaceID, nil)) >= state.workspacePanes() {
-		state.showActionWarning(state.messages.ShortcutDuplicateTerminal, state.workspaceLimitMessage())
-		return gfx.EventResult{Handled: true, Repaint: true}
+	result := gfx.EventResult{Handled: true, Repaint: true}
+	m := state.messages
+	var reason string
+	switch {
+	case session.containerCommand != "" || session.muxName != "" || session.muxSource != 0 || session.muxKind != muxsession.Tmux:
+		reason = m.ConnDuplicateCommandUnsupported
+	case session.host.bootTerminal() && !session.isLocal():
+		reason = m.ConnDuplicateBootUnsupported
+	case !session.isLocal() && !session.host.isSSH():
+		reason = m.ConnDuplicateUnsupported
 	}
-	// 创建会话可能重新分配 sessions，提前复制源信息。
-	host, directory, sourceID := session.host, session.splitDirectory(), session.ID
-	title, custom := session.Title, session.customTitle
-	balanced := state.duplicateTerminalUsesGrid(workspaceID)
-	previousPane := state.deck.ActivePane(workspaceID)
-	maximized := state.deck.PaneMaximized(workspaceID)
-	wasSingle := len(state.deck.Panes(workspaceID, nil)) == 1 && !state.workspacePreservesTitle(workspaceID)
-	created, err := state.deck.Split(workspaceID, paneID, layoutcore.Vertical)
-	if err != nil {
-		return gfx.EventResult{Handled: true}
+	if reason != "" {
+		state.showActionError(m.ShortcutDuplicateTerminal, reason)
+		return result
 	}
-	panes := state.deck.Panes(workspaceID, nil)
-	order := make([]layoutcore.PaneID, len(panes))
-	for index, pane := range panes {
-		order[index] = pane.ID
+	if copySessionToTab(state, workspace, session, true) {
+		result.Focus = state.activeTerminalFocusHit()
 	}
-	layout, _ := state.deck.Layout(workspaceID)
-	spec := layout.Spec()
-	if balanced {
-		spec = duplicateTerminalGrid(len(panes))
-		if err := state.deck.SetLayout(workspaceID, order, spec); err != nil {
-			// 删除刚拆出的空面板，恢复焦点及最大化状态。
-			state.deck.ClosePane(workspaceID, created)
-			state.deck.ActivatePane(workspaceID, previousPane)
-			state.deck.SetPaneMaximized(workspaceID, maximized)
-			return gfx.EventResult{Handled: true}
-		}
+	return result
+}
+
+// closeFailedDuplicate cleans up a failed copy and restores focus if it was still active.
+func closeFailedDuplicate(state *State, session *Session, ended bool) {
+	id, previous, err := session.ID, session.duplicateReturnWorkspace, session.err
+	workspace, pane, ok := state.deck.PaneForSession(layoutcore.SessionID(id))
+	restore := ok && state.activeSection == sectionTerminal && state.deck.ActiveWorkspace() == workspace && state.deck.ActivePane(workspace) == pane
+	if ok && state.deck.Locked(workspace) && len(state.deck.Panes(workspace, nil)) == 1 {
+		// Respect a tab the user locked while the shell was opening.
+		state.disconnect(session)
+		session.conn = nil
+		session.duplicatePending = false
+		session.splitFrom = 0
+		session.duplicateReturnWorkspace = 0
+	} else if ended {
+		state.closeEndedSession(id)
+	} else {
+		state.closeSession(id)
 	}
-	if state.workspaceTabbed(workspaceID) {
-		spec = layoutcore.LayoutSpec{Kind: layoutcore.LayoutTabs}
+	if restore && previous != 0 {
+		state.activateWorkspace(previous)
 	}
-	// 调整布局不应把普通终端标签转换成带工具栏的工作区。
-	if state.workspaceManaged(workspaceID) {
-		state.managedWorkspaceLayouts[workspaceID] = spec
+	reportDuplicateFailure(state, err)
+}
+
+// reportDuplicateFailure distinguishes a refused SSH channel from other errors.
+func reportDuplicateFailure(state *State, err error) {
+	m := state.messages
+	detail := m.ConnShareUnavailable
+	var refused *ssh.OpenChannelError
+	if errors.As(err, &refused) {
+		detail = m.ConnDuplicateRefused
+	} else if err != nil && !errors.Is(err, sshconn.ErrNotShareable) {
+		state.showActionFailure(m.ShortcutDuplicateTerminal, err, m.ConnDuplicateFailed)
+		return
 	}
-	if _, temporary := state.temporaryWorkspaceLayouts[workspaceID]; temporary {
-		state.temporaryWorkspaceLayouts[workspaceID] = spec
-	}
-	if wasSingle {
-		_ = state.deck.SetNamed(workspaceID, false)
-	}
-	state.syncWorkspaceAutoTitle(workspaceID)
-	state.syncActiveSession()
-	state.rebuildTabOptions()
-	state.refreshWorkspaceViews()
-	state.pendingWorkspace, state.pendingPane = workspaceID, created
-	state.pendingDirectory = directory
-	state.pendingSplitFrom = sourceID
-	if copied := state.newHostSession(host); copied != nil && custom {
-		state.renameSession(copied, title)
-		copied.customTitle = true
-	}
-	state.rebuildManagedWorkspace(workspaceID)
-	return gfx.EventResult{Handled: true, Repaint: true, Focus: state.activeTerminalFocusHit()}
+	state.showActionError(m.ShortcutDuplicateTerminal, detail)
 }
 
 // focusedShortcutTerminal 解析快捷键的终端焦点，排除其他页面和工作区。
@@ -97,7 +103,7 @@ func (state *State) focusedShortcutTerminal(target gfx.ID) *Session {
 	if session == nil && target.IsZero() {
 		session, _ = state.sessionByIDPointer(state.activeSessionID)
 	}
-	if session == nil || session.term == nil || session.host.Address == "" {
+	if !hasTerminalSource(session) {
 		return nil
 	}
 	workspaceID, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))

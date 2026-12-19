@@ -67,18 +67,19 @@ func ChineseVariant(tag string) Language {
 // Messages is the complete set of user-visible workbench strings. Adding a
 // language means adding one field initialization, not touching call sites.
 type Messages struct {
-	Themes         ThemeMessages
-	AppLock        AppLockMessages
-	RemoteLogs     RemoteLogMessages
-	Mux            MuxMessages
-	HostsPanel     HostsPanelMessages
-	ActionFeedback ActionFeedbackMessages
-	Monitor        MonitorMessages
-	Dashboard      DashboardMessages
-	FileWindow     FileWindowMessages
-	SFTPWindow     SFTPWindowMessages
-	ModuleWindows  ModuleWindowsMessages
-	Transfers      TransferCenterMessages
+	ConnectionTimings ConnectionTimingsMessages
+	Themes            ThemeMessages
+	AppLock           AppLockMessages
+	RemoteLogs        RemoteLogMessages
+	Mux               MuxMessages
+	HostsPanel        HostsPanelMessages
+	ActionFeedback    ActionFeedbackMessages
+	Monitor           MonitorMessages
+	Dashboard         DashboardMessages
+	FileWindow        FileWindowMessages
+	SFTPWindow        SFTPWindowMessages
+	ModuleWindows     ModuleWindowsMessages
+	Transfers         TransferCenterMessages
 	// LocalProxy holds the compact SSH reverse-proxy panel.
 	LocalProxy LocalProxyMessages
 	// CodeEditor holds the code editor of the file window: find, replace and the
@@ -337,6 +338,7 @@ type Messages struct {
 	SettingsTabsHorizontal                    string
 	SettingsTabsVertical                      string
 	SettingsTabNumbers                        string
+	SettingsTabIcons                          string
 	SettingsNumberDuplicateTabs               string
 	SettingsNumberDuplicateTabsDescription    string
 	SettingsTabNumberKeys                     string
@@ -438,6 +440,9 @@ type Messages struct {
 	SettingsNetworkProxyDirect               string
 	SettingsSSHBrowser                       string
 	SettingsSSHBrowserDescription            string
+	SettingsShellIntegration                 string
+	SettingsShellIntegrationDescription      string
+	SettingsNoShellIntegration               string
 	SettingsToolbarPosition                  string
 	SettingsToolbarPositionDescription       string
 	SettingsToolbarPositionLeft              string
@@ -468,6 +473,18 @@ type Messages struct {
 	SettingsLocalStartupEdit                 string
 	SettingsLocalStartupSave                 string
 	SettingsLocalStartupInvalid              string
+	SettingsLocalCustomShell                 string
+	SettingsLocalCustomShellAdd              string
+	SettingsLocalShellName                   string
+	SettingsLocalShellNameInvalid            string
+	SettingsLocalShellProgram                string
+	SettingsLocalShellProgramInvalid         string
+	SettingsLocalShellEnv                    string
+	SettingsLocalShellEnvPlaceholder         string
+	SettingsLocalShellEnvInvalid             string
+	SettingsLocalShellDelete                 string
+	SettingsLocalCustomShellDeleteTitle      string
+	SettingsLocalCustomShellDeleteBodyFmt    string
 	LocalShellDefault                        string
 	ShellEyeHide                             string
 	ShellEyeShow                             string
@@ -495,6 +512,8 @@ type Messages struct {
 	SettingsDefaultSSHPortDescription        string
 	SettingsDefaultSSHUsername               string
 	SettingsDefaultSSHUsernameDescription    string
+	SettingsPromptSSHUsername                string
+	SettingsPromptSSHUsernameDescription     string
 	SettingsSSHNewHostDefaults               string
 	SettingsSSHNewHostDefaultsDescription    string
 	SettingsConnectionTimeoutDescription     string
@@ -540,6 +559,13 @@ type Messages struct {
 	SettingsCloseOnEndAlways                 string
 	SettingsShare                            string
 	SettingsShareDescription                 string
+	ConnShareDisabled                        string
+	ConnShareUnavailable                     string
+	ConnDuplicateRefused                     string
+	ConnDuplicateFailed                      string
+	ConnDuplicateUnsupported                 string
+	ConnDuplicateBootUnsupported             string
+	ConnDuplicateCommandUnsupported          string
 	ConnTabSeparate                          string
 	ConnShareRefusedFmt                      string
 	PasswordSave                             string
@@ -601,6 +627,11 @@ type Messages struct {
 	SettingsLocalStartRemember               string
 	SettingsLocalStartHome                   string
 	SessionRestoreNeedsYou                   string
+	SSHUsernameNeededTitle                   string
+	SSHUsernameNeededBody                    string
+	SSHUsernamePromptDescription             string
+	SSHUsernamePromptTitleFmt                string
+	ErrSSHUsernameRequired                   string
 	TipSFTPClose                             string
 	TipFiles                                 string
 	TipFilesLocal                            string
@@ -684,6 +715,8 @@ type Messages struct {
 	ShortcutGlobalToggle                 string
 	ShortcutGlobalToggleDescription      string
 	ShortcutsGlobalCaptureDescription    string
+	ShortcutsGlobalRemappedFmt           string
+	ShortcutsGlobalUnverified            string
 	ShortcutsGlobalInvalid               string
 	ShortcutsGlobalUnsupported           string
 	ShortcutsGlobalRegisterFailedFmt     string
@@ -785,6 +818,7 @@ type Messages struct {
 	FieldUser               string
 	FieldUserPlaceholder    string
 	FieldUserDefaultFmt     string
+	FieldUserAskedOnConnect string
 	FieldPassword           string
 	FieldPasswordHint       string
 	FieldPasswordKeepHint   string
@@ -878,6 +912,7 @@ type Messages struct {
 	HostTest                             string
 	HostTestRunning                      string
 	HostTestNoAddress                    string
+	HostTestNoUser                       string
 	HostTestBrokenRoute                  string
 	HostTestConnectedFmt                 string
 	HostTestHostKey                      string
@@ -907,6 +942,7 @@ type Messages struct {
 	MoveGroupSubmit                      string
 	HostMovedFmt                         string
 	HostFilterAll                        string
+	HostFilterUngrouped                  string
 	HostFilterMore                       string
 	HostGroupDefault                     string
 	HostCatalogPickerTitle               string
@@ -972,13 +1008,10 @@ type Messages struct {
 	MenuCloseTabsToRight  string
 	MenuCloseTabsBelow    string
 	MenuDuplicateTab      string
-	// The tab menu names its two copy choices by what they will do: both read
-	// as "copy this tab" otherwise, and on a bastion the difference is a fresh
-	// login and asset pick. Duplicate Tab always dials a new connection; the
-	// terminal copy borrows this terminal's transport when sharing is on.
+	// The terminal copy borrows the source transport. Duplicate Tab follows the
+	// ordinary connection policy.
 	MenuDuplicateTabNewConnection string
 	MenuDuplicateTerminalShared   string
-	MenuDuplicateTerminalNew      string
 	// MenuMoveTabToNewWindow is the tab menu's choice that gives the tab a
 	// window of its own; TabTearOffHint is what a drag says while the pointer is
 	// out of every window and letting go would do the same.

@@ -304,6 +304,7 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	})
 	client.OnPointer(session.onPointer)
 	client.OnNetworkRTTChanged(session.wake)
+	client.OnClipboardOfferChanged(session.wake)
 	client.OnDisconnect(func(err error) { session.finish(err) })
 	// The clipboard channel is always joined, with the handler disabled when the
 	// host does not share. These callbacks are gated as well: the channel starts
@@ -1184,3 +1185,10 @@ func (session *Session) SendText(text string) error {
 	}
 	return nil
 }
+
+func (session *Session) ClipboardOfferStatus() desktop.ClipboardOfferStatus {
+	status := session.client.ClipboardOfferStatus()
+	return desktop.ClipboardOfferStatus{Version: status.Version, Ready: status.Ready, Pending: status.Pending, Accepted: status.Accepted, Rejected: status.Rejected}
+}
+
+func (session *Session) InvalidateClipboardReads() { session.client.InvalidateClipboardReads() }

@@ -663,6 +663,7 @@ func (t *Terminal) endOSC() {
 			}
 			t.inputStartSet, t.inputSawText = false, false
 			t.mainScreenCleared = false
+			t.scrollbackErased = false
 			t.promptActive, t.promptDrawing, t.promptWrote, t.promptStale = false, false, false, false
 			t.dropPromptRows()
 			if own {

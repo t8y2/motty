@@ -88,7 +88,7 @@ func (state *State) connectRestoredSessions() {
 		// Mark the origin before dialing: a local shell can succeed synchronously.
 		session.autoRestore = true
 		state.reconnect(session)
-		if session.waitingFor == nil && !session.shared {
+		if session.waitingFor == nil && !session.shared && !session.usernameAsked {
 			dialed++
 		}
 	}

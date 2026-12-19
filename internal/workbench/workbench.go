@@ -280,6 +280,7 @@ var (
 	hitSettingsInputClick               = tree.ID(settingsHits, "settings-input-click")
 	hitSettingsLigatures                = tree.ID(settingsHits, "settings-ligatures")
 	hitSettingsCommandBlocks            = tree.ID(settingsHits, "settings-command-blocks")
+	hitSettingsShellIntegration         = tree.ID(settingsHits, "settings-shell-integration")
 	hitSettingsWordWrap                 = tree.ID(settingsHits, "settings-word-wrap")
 	hitSettingsLatencyToggle            = tree.ID(settingsHits, "settings-latency")
 	hitSettingsLinkPlainClick           = tree.ID(settingsHits, "settings-link-plain-click")
@@ -342,6 +343,7 @@ var (
 	hitKnownHostsRefresh       = tree.ID(knownHostsHits, "known-hosts-refresh")
 	hitKnownHostsDelete        = tree.ID(knownHostsHits, "known-hosts-delete")
 	hitKnownHostsRetrust       = tree.ID(knownHostsHits, "known-hosts-retrust")
+	hitKnownHostsSelectAll     = tree.ID(knownHostsHits, "known-hosts-select-all")
 	hitKnownHostsPrevious      = tree.ID(knownHostsHits, "known-hosts-previous")
 	hitKnownHostsNext          = tree.ID(knownHostsHits, "known-hosts-next")
 	hitKnownHostsDialogDismiss = tree.ID(knownHostsHits, "known-hosts-dialog-dismiss")
@@ -359,6 +361,7 @@ var (
 	hitSFTPUp              = tree.ID(sftpHits, "sftp-up")
 	hitSFTPParentRow       = tree.ID(sftpHits, "parent-row")
 	hitSFTPRefresh         = tree.ID(sftpHits, "sftp-refresh")
+	hitSFTPContainerMenu   = tree.ID(sftpHits, "sftp-container-menu")
 	hitSFTPFollowToggle    = tree.ID(sftpHits, "sftp-follow-toggle")
 	hitSFTPDownload        = tree.ID(sftpHits, "sftp-download")
 	hitSFTPUpload          = tree.ID(sftpHits, "sftp-upload")
@@ -513,15 +516,17 @@ const (
 // Paint reads it synchronously and never starts work or allocates background
 // resources.
 type State struct {
-	lockUI             appLockUI
-	cancelLockAction   context.CancelFunc
-	cancelSync         context.CancelFunc
-	syncGeneration     uint64
-	appProtection      *applicationProtection
-	profileDeferred    bool
-	afterProfileUnlock func()
-	protectedChildren  []*app.ContentWindow
-	dashboard          dashboardState
+	connectionTimings   connectionTimingsDialog
+	lockUI              appLockUI
+	cancelLockAction    context.CancelFunc
+	cancelSync          context.CancelFunc
+	syncGeneration      uint64
+	appProtection       *applicationProtection
+	profileDeferred     bool
+	afterProfileUnlock  func()
+	protectedChildren   []*app.ContentWindow
+	dashboard           dashboardState
+	clipboardGeneration atomic.Uint64
 	// clipboardDirty says the system clipboard changed since the desktop
 	// sessions were last offered it. It is set from any goroutine
 	// (ClipboardChanged) and cleared on the window's thread (Wake).
@@ -542,10 +547,15 @@ type State struct {
 	// in the pinned top SFTP tab.
 	sftpWorkspace            *sftpWindow
 	sftpWorkspaceInitialized bool
-	documentTabs             []*fileDocument
-	activeDocumentTab        uint32
-	nextDocumentTabID        uint32
-	documentTabRect          gfx.Rect
+	// containerBudgets hands every container view on one host transport the same
+	// session channels, so two views cannot together exceed what the transport's
+	// session limit allows. Tabs that share a connection share its transport.
+	containerBudgetMu sync.Mutex
+	containerBudgets  map[any]*containerChannelBudget
+	documentTabs      []*fileDocument
+	activeDocumentTab uint32
+	nextDocumentTabID uint32
+	documentTabRect   gfx.Rect
 	// settingsTab is the settings page's tab on the window bar. It is open from
 	// the moment settings are opened until the tab is closed, and whenever the
 	// settings section is in front it is open.
@@ -638,6 +648,7 @@ type State struct {
 	tabHoverDelayMS        int
 	tabHover               windowTabHover
 	tabNumbers             bool // each tab shows its place number next to the name
+	tabIconsHidden         bool // the tab icons are hidden, keeping the label and the connection light
 	numberDuplicateTabs    bool
 	// hiddenNav is the set of page rows the sidebar leaves out. Hiding is the
 	// entry only: the page keeps its section, shortcuts and command entry.
@@ -666,6 +677,7 @@ type State struct {
 	localShellPicker   localShellPicker
 	snippetMenu        snippetMenu
 	sftpMenu           sftpMenu
+	panelContainerMenu sftpContainerMenu
 	sftpHeaderMenu     sftpHeaderMenuRequest
 	fileProperties     sftpFileProperties
 	popups             popupMenus
@@ -769,14 +781,20 @@ type State struct {
 	// dockDragWorkspace is the workspace whose panel the drag sizes; a drag does
 	// not follow the user into another one.
 	dockDragWorkspace layoutcore.WorkspaceID
-	mux               muxPanel
-	hostSideRows      []hostSideRow
-	hostTreeRows      []hostTreeRow
-	hostList          hostCatalogList
-	hostDetail        hostDetailState
-	hostGridDrag      hostGridDrag
-	hostsScroll       float32
-	tabDrag           tabDrag
+	// dockStackDragPanel is 1 plus the lower panel of a stack whose divider the
+	// pointer holds; dockStackDragFrom and dockStackDragStart are the pointer's Y
+	// and the top panel's share when the press began.
+	dockStackDragPanel                    uint8
+	dockStackDragFrom, dockStackDragStart float32
+	dockStackDragWorkspace                layoutcore.WorkspaceID
+	mux                                   muxPanel
+	hostSideRows                          []hostSideRow
+	hostTreeRows                          []hostTreeRow
+	hostList                              hostCatalogList
+	hostDetail                            hostDetailState
+	hostGridDrag                          hostGridDrag
+	hostsScroll                           float32
+	tabDrag                               tabDrag
 	// tabGhost is where the dragged tab was last drawn, and tabLanding the tab
 	// just dropped, which slides from there to its slot on the next paint.
 	tabGhost      gfx.Point
@@ -976,6 +994,15 @@ type State struct {
 	// localShellArgs is the line of launch arguments each local shell program
 	// starts with, by the same key; this computer's own, like the commands.
 	localShellArgs map[string]string
+	// localShellEnv is the environment variables each local shell program adds
+	// to what it inherits, one NAME=value per line, by the same key; this
+	// computer's own, like the arguments.
+	localShellEnv map[string]string
+	// localCustomShells are the shells the user added by hand for programs
+	// Motty does not detect. They appear in the shell lists after the detected
+	// ones, and their arguments, environment and startup command are kept in
+	// the maps above under their paths.
+	localCustomShells []localCustomShell
 	// localStartupDialog is the popup that edits one shell's startup command.
 	localStartupDialog localStartupDialog
 	// desktopResolution is the popup that types a custom remote resolution for
@@ -1025,14 +1052,15 @@ type State struct {
 	sshPortEdit        numberStepperEdit
 	defaultSSHUsername string
 	sshUsernameField   ui.Field
+	sshPromptUsername  bool
 	sshHostDefaults    newSSHHostDefaults
 	closeOnEnd         closeOnEndPolicy
 	restoreConnect     restoreConnectPolicy
 	// What a launch opens once, from the first Wake (see openStartupSessions):
 	// a local terminal, and the saved hosts to connect, by catalog id.
 	// startupLocal opens the machine's default local terminal at a launch;
-	// startupShell opens a specific one of the detected shells instead. At
-	// most one of the two holds.
+	// startupShell opens a specific one of the local shells instead. At most
+	// one of the two holds.
 	startupLocal bool
 	startupShell string
 	startupHosts []string
@@ -1215,7 +1243,12 @@ type State struct {
 	// It is off in existing and new profiles so shells without Motty's marker
 	// integration retain the ordinary terminal appearance.
 	terminalCommandBlocks bool
-	terminalWordWrapOff   bool
+	// shellIntegrationOff keeps Motty from writing its integration script into
+	// the remote shell of an SSH session. The script reports the folder and
+	// the prompt, which the folder following, the command blocks and the
+	// completion hint need; without it they stay quiet.
+	shellIntegrationOff bool
+	terminalWordWrapOff bool
 	// pointerHeld is true while a drag captures the pointer. The panes can change
 	// size on every motion then, and the shells are told once it is released;
 	// see resizeShell.
@@ -1260,6 +1293,8 @@ type State struct {
 	shortcutCapture          shortcutAction
 	shortcutError            string
 	globalToggleShortcut     keymap.Chord
+	globalToggleChoice       keymap.Chord
+	globalToggleApproved     bool
 	globalToggleText         string
 	globalToggleErr          error
 	globalToggleError        string
@@ -1482,6 +1517,9 @@ type State struct {
 	// split from the directory of the pane it came from, taken by the session
 	// that opens in the new pane.
 	pendingDirectory string
+	// pendingUsername is the login the next session's username prompt starts
+	// with, taken by that session (see openSessionLogHost).
+	pendingUsername string
 	// pendingLocalCommand is the command the next local terminal types once its
 	// shell is ready: set by a launch request, taken by the session that opens.
 	pendingLocalCommand string
@@ -1499,9 +1537,10 @@ type State struct {
 	// pendingMux is the multiplexer session the next command tab attaches to,
 	// and the tab it is opened from.
 	pendingMux pendingMuxTab
-	// pendingSplitFrom is the session the next session repeats: set by a split
-	// or a duplicated terminal, taken by the pane that opens beside it.
+	// pendingSplitFrom is the source session for the next split or terminal copy.
 	pendingSplitFrom uint32
+	// pendingDuplicateWorkspace is the workspace to return to if a terminal copy fails.
+	pendingDuplicateWorkspace layoutcore.WorkspaceID
 
 	// Prompt state, filled when a connection asks a question.
 	hostKeyDescription          string
@@ -1522,6 +1561,7 @@ type State struct {
 	keyPassphraseErrorSelection ui.TextSelectionState // what the user selected of keyPassphraseError, to copy it
 	keyPassphraseDescription    string
 	keyPassphraseInput          dialogField
+	sshUsernamePrompt           sshUsernamePrompt
 	clipboardRequest            remoteClipboardRequest
 	autofillRules               autofillUI
 	triggers                    triggerUI
@@ -1695,7 +1735,7 @@ func New(options Options) *State {
 		terminalLineHeight: ui.SliderState{Value: terminalLineHeightDefault},
 		terminalFindPrefs:  defaultTerminalFindPreferences,
 		tabTitleMode:       tabTitleConnection,
-		tabDoubleClick:     tabDoubleClickRename,
+		tabDoubleClick:     tabDoubleClickTerminal,
 		startupReuse:       false,
 		startupEnabled:     true,
 		// The defaults a fresh window starts from, before the saved state is
@@ -1711,8 +1751,6 @@ func New(options Options) *State {
 		terminalIntense:       defaultTerminalIntense,
 		shortcuts:             defaultShortcuts(),
 		closeOnEnd:            closeOnEndClean,
-		globalToggleShortcut:  defaultGlobalToggleShortcut(),
-		globalToggleText:      chordLabel(defaultGlobalToggleShortcut()),
 		terminalSchemes:       [2]string{defaultSchemeID, defaultSchemeID},
 		localProxyPort:        defaultLocalProxyPort,
 		lookupSystemProxy:     systemproxy.Lookup,
@@ -1721,6 +1759,7 @@ func New(options Options) *State {
 		update:                updateState{firstDelay: updateFirstDelayDefault, every: updateIntervalDefault},
 		winChrome:             windowChrome{remember: options.RememberWindowFrame},
 	}
+	state.restoreGlobalToggleShortcut(nil)
 	if options.Group != nil {
 		state.sshDebugLogProcess = &options.Group.sshDebugLog
 	}
@@ -1790,6 +1829,7 @@ func (state *State) loadApplicationProfile() {
 	state.keysRows.records = &state.identities
 	state.initForwardList()
 	state.initProxyList()
+	state.initModuleWindows()
 	state.pristine = state.snapshot()
 	// A locked startup may already have loaded the saved D3D11 preference.
 	state.pristine.D3D11LowMemoryUploads = false
@@ -2120,11 +2160,18 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 			return &state.desktopResolution.editor
 		}
 	case modalLocalStartupCommand:
+		dialog := &state.localStartupDialog
 		switch hit {
 		case hitLocalStartupField:
-			return &state.localStartupDialog.editor
+			return &dialog.commandEditor
 		case hitLocalStartupArgsField:
-			return &state.localStartupDialog.argsEditor
+			return &dialog.argsEditor
+		case hitLocalStartupEnvField:
+			return &dialog.envEditor
+		case hitLocalStartupNameField:
+			return &dialog.nameEditor
+		case hitLocalStartupProgramField:
+			return &dialog.programEditor
 		}
 	case modalAIRename:
 		if hit == hitAIRenameField {
@@ -2158,6 +2205,10 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 	case modalKeyPassphrase:
 		if hit == hitKeyPassphraseField {
 			return &state.keyPassphrase
+		}
+	case modalSSHUsername:
+		if hit == hitSSHUsernameField {
+			return &state.sshUsernamePrompt.editor
 		}
 	case modalVaultUnlock:
 		if hit == hitVaultUnlockField {
@@ -2251,10 +2302,6 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		}
 		if hit == hitSnippetSendInput && state.commandPalette.snippets {
 			return &state.snippetSend.input
-		}
-	case modalHistory:
-		if hit == hitHistorySearch {
-			return &state.history.search
 		}
 	case modalWorkspaceDraft:
 		if index, ok := hit.In(hitWorkspaceDraftPaneField); ok && index < len(state.workspaceDraft.order) {
@@ -2466,6 +2513,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case modalQuitKeepWindows:
 		state.clickQuitKeepWindows(id)
 		return
+	case modalConnectionTimings:
+		state.clickConnectionTimings(id)
+		return
 	case modalSessionLink:
 		state.clickSessionLinkDialog(id)
 		return
@@ -2504,6 +2554,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		return
 	case modalKeyPassphrase:
 		state.clickKeyPassphrase(id)
+		return
+	case modalSSHUsername:
+		state.clickSSHUsername(id)
 		return
 	case modalVaultUnlock:
 		state.clickVaultUnlock(id)
@@ -2618,9 +2671,6 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case modalCommandPalette:
 		state.clickCommandPalette(id)
 		return
-	case modalHistory:
-		state.clickHistory(id)
-		return
 	case modalShortcutCapture:
 		state.clickShortcutCapture(id)
 		return
@@ -2647,7 +2697,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.clickHostGroupActions(id) || state.clickTabMenu(id) {
 		return
 	}
-	if state.clickPasteStop(id) || state.clickWorkspaceCommand(id) {
+	if state.clickCancelTOTPWait(id) || state.clickPasteStop(id) || state.clickWorkspaceCommand(id) {
 		return
 	}
 	if state.clickCommandsDrawer(id) {
@@ -2838,7 +2888,10 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case id == hitCommandPalette:
 		state.openCommandPalette()
 	case id == hitHistoryOpen:
-		state.openHistoryActive()
+		state.toggleHistoryPanel()
+		if state.historyPanelVisible() {
+			state.pendingFocus = hitHistoryPanelSearch
+		}
 	case id == hitSettingsHistoryToggle:
 		state.toggleHistory()
 	case id == hitSettingsCompletionHint:
@@ -2944,8 +2997,12 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		// same identities, and goes to the panel when no tab is in front.
 		if w := state.activeSFTPWindow(); w != nil && !w.closed {
 			w.click(id)
-		} else if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.files != nil && session.files.bookmark.open {
-			sftpPlaceBrowser{owner: state, session: session, view: session.files}.clickBookmarkEditor(id)
+		} else if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.files != nil {
+			if state.panelContainerMenu.open && state.panelContainerMenu.sessionID == session.ID {
+				state.clickSFTP(id)
+			} else if session.files.bookmark.open {
+				sftpPlaceBrowser{owner: state, session: session, view: session.files}.clickBookmarkEditor(id)
+			}
 		}
 	case id.Scope() == hitTabCloseList:
 		state.closeWorkspace(layoutcore.WorkspaceID(uint32(item(id))))
@@ -3246,7 +3303,7 @@ func (state *State) closeWorkspaceNow(id layoutcore.WorkspaceID) {
 // with its exec, and a session opened with no name cannot be found again: their
 // tabs are not dialed again.
 func (session *Session) redialable() bool {
-	return session.containerCommand == "" || session.muxName != ""
+	return !session.duplicatePending && (session.containerCommand == "" || session.muxName != "")
 }
 
 func (state *State) canReconnect(session *Session) bool {
@@ -3517,7 +3574,7 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 	}
 	user, port := parsed.user, parsed.port
 	if parsed.quickConnect && user == "" {
-		user, port = state.quickConnectAccount(parsed.protocol, parsed.host, parsed.port, parsed.explicitPort)
+		user, port = state.quickConnectAccount(parsed.protocol, parsed.host, parsed.port, parsed.explicitPort, !parsed.files)
 	}
 	if parsed.protocol == protocolRDP && user == "" {
 		// A saved RDP host carries its own account, but a typed target has to
@@ -3549,10 +3606,15 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 // quickConnectAccount is the account and port a temporary connection uses when
 // the typed target named no account: the saved quick-connect credential for
 // that address and protocol when there is one, otherwise the protocol's
-// default login.
-func (state *State) quickConnectAccount(protocol hostProtocol, address string, port uint16, explicitPort bool) (string, uint16) {
+// default login. With no default SSH username set, an SSH terminal leaves the
+// account empty instead of using root when the user asked to be prompted for
+// it; the tab then asks before it dials.
+func (state *State) quickConnectAccount(protocol hostProtocol, address string, port uint16, explicitPort, terminal bool) (string, uint16) {
 	if user, savedPort, ok := state.rememberedQuickConnectAccount(protocol, address, port, explicitPort); ok {
 		return user, savedPort
+	}
+	if terminal && protocol == protocolSSH && state.sshPromptUsername && strings.TrimSpace(state.defaultSSHUsername) == "" {
+		return "", port
 	}
 	return state.quickConnectDefaultUser(protocol), port
 }
@@ -3642,8 +3704,8 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 		return gfx.EventResult{Handled: true}
 	}
 	defer state.afterEvent(&outcome)
-	if state.activeSection == sectionSettings {
-		state.settingsDemoPointer(event)
+	if state.activeSection == sectionSettings && state.settingsDemoPointer(event) {
+		defer func() { outcome.Repaint = true }()
 	}
 	// A middle click that dismissed the files drawer must not also paste
 	// into the terminal underneath on the next press of the same sequence.
@@ -4092,6 +4154,7 @@ func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
 	// A key press belongs to the tab in front, not to a hover that has not
 	// fired yet; typing or switching tabs must not be undone by its timer.
 	state.tabHover = windowTabHover{}
+	state.cancelSettingsDemoHover()
 	if result := state.appLockShortcut(event, nil); result.Handled {
 		return result
 	}
@@ -4334,6 +4397,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 	if result, handled := state.menuKey(event); handled {
 		return result
 	}
+	if result, handled := state.historyPanelKey(event); handled {
+		return result
+	}
 	if result, handled := state.devEditorKey(event); handled {
 		return result
 	}
@@ -4358,9 +4424,6 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if result, handled := state.commandPaletteKey(event); handled {
-		return result
-	}
-	if result, handled := state.historyKey(event); handled {
 		return result
 	}
 	if result, handled := state.knownHostsKey(event); handled {
@@ -4401,6 +4464,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if result, handled := state.closeTabsKey(event); handled {
+		return result
+	}
+	if result, handled := state.connectionTimingsKey(event); handled {
 		return result
 	}
 	if result, handled := state.sessionLinkKey(event); handled {
@@ -4513,6 +4579,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		state.submitKeyPassphrase()
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
+	if result, handled := state.sshUsernameKey(event); handled {
+		return result
+	}
 	if result, handled := state.verticalTabGroupKey(event); handled {
 		return result
 	}
@@ -4592,13 +4661,19 @@ func (state *State) openHostSession(host Host) *Session {
 		// below rewrites the address from the current host before dialing. Live
 		// sessions still require an exact endpoint match so distinct hosts cannot
 		// share a transport accidentally.
-		if session.Address != address && (host.ID == 0 || !state.canReconnect(session)) {
+		// A tab that was asked for its login dialed the host under that login.
+		dialed, dialedAddress := host, address
+		if session.host.askedUser {
+			dialed = state.withAskedUser(session.host, host)
+			dialedAddress = state.sessionAddress(dialed)
+		}
+		if session.Address != dialedAddress && (host.ID == 0 || !state.canReconnect(session)) {
 			continue
 		}
 		// Prefer an open connection (including one still dialing) over a retry,
 		// and keep the active matching session when several were opened explicitly.
 		if !state.canReconnect(session) {
-			if !routeValid || !session.reuseRouteValid || session.reusePolicy != reusePolicyFor(host) ||
+			if !routeValid || !session.reuseRouteValid || session.reusePolicy != reusePolicyFor(dialed) ||
 				session.reuseRoute.proxyKey != route.proxyKey || session.reuseRoute.jumpPath != route.jumpPath ||
 				!slices.EqualFunc(session.reuseRoute.jumpPolicies, route.jumpPolicies, jumpPolicy.equal) {
 				continue
@@ -4706,6 +4781,8 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	state.pendingMux = pendingMuxTab{}
 	splitFrom := state.pendingSplitFrom
 	state.pendingSplitFrom = 0
+	duplicateWorkspace := state.pendingDuplicateWorkspace
+	state.pendingDuplicateWorkspace = 0
 	if pane, ok := state.deck.Pane(workspaceID, paneID); !ok || pane.SessionID != 0 {
 		var err error
 		workspaceID, paneID, err = state.deck.Create(title)
@@ -4723,6 +4800,8 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	}
 	session.setStartDirectory(directory)
 	session.splitFrom = splitFrom
+	session.duplicatePending = duplicateWorkspace != 0
+	session.duplicateReturnWorkspace = duplicateWorkspace
 	session.localLaunchCommand = localCommand
 	if command != "" && sudo {
 		session.containerSudo, session.containerSudoPassword = true, sudoPassword

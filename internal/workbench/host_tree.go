@@ -82,6 +82,7 @@ type hostRowDrawer struct {
 	name       ui.Box
 	subtitle   ui.Box
 	address    ui.Box
+	notes      ui.Box
 	groupCheck ui.Box
 	tip        hostTipCache
 }
@@ -226,7 +227,7 @@ func (state *State) hostGroupMoveAllowed(source, parent int) bool {
 func (state *State) hostListDeclareRow(i int) {
 
 	d := state.hostList.drawer(state, i)
-	d.avatar, d.light, d.grip, d.check, d.name, d.subtitle, d.address, d.groupCheck = ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}
+	d.avatar, d.light, d.grip, d.check, d.name, d.subtitle, d.address, d.notes, d.groupCheck = ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}
 	ui.Slot().Fill().Draw(d.fn).Children(func() { state.declareHostListRowContent(d) })
 }
 
@@ -384,7 +385,7 @@ func (state *State) hostListPointer(event gfx.PointerEvent) (gfx.EventResult, bo
 		if !hostOK {
 			// A press on the list's own ground starts a catalog at the top level;
 			// an open menu's backdrop has its own target and is left to it.
-			if event.Target.IsZero() && pointInRect(event.X, event.Y, state.chrome.hostList) {
+			if !event.OnSurface && event.Target.IsZero() && pointInRect(event.X, event.Y, state.chrome.hostList) {
 				state.openHostBlankMenu(gfx.Point{X: event.X, Y: event.Y})
 				return gfx.EventResult{Handled: true, Repaint: true}, true
 			}

@@ -644,7 +644,20 @@ func decodeImage(data []byte) ([]byte, int, int, error) {
 	if width != config.Width || height != config.Height || width > maxImagePixels/height {
 		return nil, 0, 0, fmt.Errorf("decoded image changed dimensions")
 	}
-	return imagePixels(source, width, height), width, height, nil
+	// The decoder handed us sole ownership. For a tightly packed RGBA
+	// image, convert in place instead of allocating a second full frame.
+	var pixels []byte
+	switch src := source.(type) {
+	case *stdimage.RGBA:
+		if src.Stride == width*4 {
+			pixels = src.Pix
+		}
+	case *stdimage.NRGBA:
+		if src.Stride == width*4 {
+			pixels = src.Pix
+		}
+	}
+	return imagePixels(pixels, source, width, height), width, height, nil
 }
 
 // imagePixels copies a decoded image into the premultiplied BGRA bytes the
@@ -653,8 +666,10 @@ func decodeImage(data []byte) ([]byte, int, int, error) {
 // interface, which allocates once per pixel and dominates a large image. The
 // arithmetic below is the same one color.RGBA, color.NRGBA, color.YCbCr and
 // color.Gray do in their RGBA methods, so the bytes match the generic path.
-func imagePixels(source stdimage.Image, width, height int) []byte {
-	pixels := make([]byte, width*height*4)
+func imagePixels(pixels []byte, source stdimage.Image, width, height int) []byte {
+	if len(pixels) != width*height*4 {
+		pixels = make([]byte, width*height*4)
+	}
 	bounds := source.Bounds()
 	switch src := source.(type) {
 	case *stdimage.RGBA:

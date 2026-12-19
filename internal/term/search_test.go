@@ -230,3 +230,20 @@ func TestSearchFromKeepsMatchesNearTheStartWhenTruncated(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchRestartsAfterOverlapAndKeepsNonASCIIFolds(t *testing.T) {
+	screen := New(8, 4, 4)
+	screen.Write([]byte("zzzaaabaaba\r\nKey\r\nX\x1b[8mY\x1b[0mZ"))
+	for _, tc := range []struct {
+		query string
+		want  []SearchMatch
+	}{
+		{"aaba", []SearchMatch{{BufferPosition{0, 4}, BufferPosition{0, 8}}, {BufferPosition{0, 7}, BufferPosition{1, 3}}}},
+		{"KEY", []SearchMatch{{BufferPosition{2, 0}, BufferPosition{2, 3}}}},
+		{" z", []SearchMatch{{BufferPosition{3, 1}, BufferPosition{3, 3}}}},
+	} {
+		if got, _ := screen.Search(nil, tc.query, 8); !slices.Equal(got, tc.want) {
+			t.Fatalf("search %q = %v, want %v", tc.query, got, tc.want)
+		}
+	}
+}

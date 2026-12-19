@@ -12,9 +12,11 @@
 // server by default, so no pixel is converted; Config.PixelFormat asks for 16
 // or 8 bits to save bandwidth, and the decoders widen each pixel back to 32.
 // Supported encodings are Raw, CopyRect, RRE, Hextile and ZRLE; the DesktopSize
-// pseudo-encoding; pointer, key and clipboard messages: UTF-8 text through the
-// extended clipboard pseudo-encoding where the server speaks it, Latin-1 text
-// otherwise. What it does not: VeNCrypt and other TLS security types, the
+// and ExtendedDesktopSize pseudo-encodings, macOS Screen Sharing's DisplayInfo2
+// display list (as a pseudo-rectangle or the 0x51 server message) and its
+// SetDisplay client message; pointer, key and clipboard messages: UTF-8 text
+// through the extended clipboard pseudo-encoding where the server speaks it,
+// Latin-1 text otherwise. What it does not: VeNCrypt and other TLS security types, the
 // cursor shape pseudo-encoding (the server then draws the cursor into the
 // framebuffer), the extended clipboard's other formats (RTF, HTML, images,
 // files), Tight and the other encodings, audio.

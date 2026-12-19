@@ -174,21 +174,7 @@ func cropPLT(out []byte, rowUnits, width, height int) []byte {
 	return pix
 }
 
-type lzPass int
-
-const (
-	lzPassRGB lzPass = iota
-	lzPassAlpha
-)
-
 func decodeLZDirect(typ uint32, width, height, stride int, topDown bool, stream []byte) (*decodedImage, error) {
-	lengthBias := 1
-	switch typ {
-	case lzImageTypeRGB16:
-		lengthBias = 2
-	case lzImageTypeRGBA, lzImageTypeXXXA, lzImageTypeA8:
-		lengthBias = 3
-	}
 	expectedStride := width * 4
 	if typ == lzImageTypeRGB16 {
 		expectedStride = width * 2
@@ -214,7 +200,16 @@ func decodeLZDirect(typ uint32, width, height, stride int, topDown bool, stream 
 			pix[i] = 0xff
 		}
 	}
-	decodeOne := func(stream []byte, pass lzPass, alphaOnly bool) (int, error) {
+	decodeOne := func(stream []byte, alphaOnly bool) (int, error) {
+		// RGBA starts with an ordinary RGB32 stream. Only its separate
+		// alpha pass (and XXXA/A8 streams) uses the alpha length bias.
+		lengthBias := 1
+		switch {
+		case alphaOnly || typ == lzImageTypeXXXA || typ == lzImageTypeA8:
+			lengthBias = 3
+		case typ == lzImageTypeRGB16:
+			lengthBias = 2
+		}
 		ip := 0
 		op := 0
 		read := func() (byte, error) {
@@ -370,14 +365,14 @@ func decodeLZDirect(typ uint32, width, height, stride int, topDown bool, stream 
 		}
 		return ip, nil
 	}
-	ip, err := decodeOne(stream, lzPassRGB, false)
+	ip, err := decodeOne(stream, false)
 	if err != nil {
 		return nil, err
 	}
 	img := &decodedImage{Width: width, Height: height, Pix: pix, HasAlpha: typ == lzImageTypeRGBA || typ == lzImageTypeXXXA || typ == lzImageTypeA8}
 	if typ == lzImageTypeRGBA {
 		// The alpha pass continues in the same compressed stream.
-		if _, err := decodeOne(stream[ip:], lzPassAlpha, true); err != nil {
+		if _, err := decodeOne(stream[ip:], true); err != nil {
 			return nil, err
 		}
 	}

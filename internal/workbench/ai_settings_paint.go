@@ -214,29 +214,22 @@ func (page *settingsPage) aiText(height float32, value string, size float32, wei
 // aiFrame declares a row's name and explanation, wrapping to the room the control
 // leaves, and the control at the right edge. control declares the control; the row
 // is declared as the page's own rows are (settingsPage.line), only the height and
-// the explanation's color differ.
+// the explanation's color differ. The words are plain text and never flip a switch.
 func (page *settingsPage) aiFrame(height float32, label, description string, descriptionColor gfx.Color, control func()) {
-	page.aiFrameFor(gfx.ID{}, height, label, description, descriptionColor, control)
+	page.aiFrameAt(label, height, label, description, descriptionColor, control)
 }
 
-// aiFrameFor is aiFrame whose words label the control with that identity (see
-// lineFor): pressing them flips the switch that control declares.
-func (page *settingsPage) aiFrameFor(labelFor gfx.ID, height float32, label, description string, descriptionColor gfx.Color, control func()) {
-	page.aiFrameAt(label, labelFor, height, label, description, descriptionColor, control)
-}
-
-// aiFrameAt is aiFrameFor whose row a search opens by anchor rather than by
+// aiFrameAt is aiFrame whose row a search opens by anchor rather than by
 // its words, for a row named by something the user typed.
-func (page *settingsPage) aiFrameAt(anchor string, labelFor gfx.ID, height float32, label, description string, descriptionColor gfx.Color, control func()) {
+func (page *settingsPage) aiFrameAt(anchor string, height float32, label, description string, descriptionColor gfx.Color, control func()) {
 	pal := page.state.pal
 	row := page.rowOf(height).PadX(18).Gap(24)
 	page.matchAnchor(anchor, row, 0)
 	row.Children(func() {
-		words := ui.Column().Grow(1).Children(func() {
+		ui.Column().Grow(1).Children(func() {
 			ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(21)
 			ui.Paragraph(description, settingsDescLines).FontSize(metrics.FontSizeS).Color(descriptionColor).LineHeight(15).MarginSides(1, 0, 0, 0)
 		})
-		page.labels(labelFor, words, label, false)
 		control()
 	})
 }
@@ -616,7 +609,7 @@ func (state *State) paintAIModels(page *settingsPage) {
 		if cfg.probeCancel != nil && cfg.probingProvider == provider.ID && cfg.probingModel == "" {
 			probeLabel = m.ModelsProbeCancel
 		}
-		page.aiFrameAt(settingsModelsAnchor, gfx.ID{}, settingsRowHeight, fmt.Sprintf(m.ModelsOfFmt, provider.Name), description, pal.muted, func() {
+		page.aiFrameAt(settingsModelsAnchor, settingsRowHeight, fmt.Sprintf(m.ModelsOfFmt, provider.Name), description, pal.muted, func() {
 			ui.Row().Gap(8).Items(ui.Center).Shrink(0).Children(func() {
 				probeButton := page.button(hitAISetModelProbeAll, probeLabel, aiButtonOutline, total == 0)
 				if probeLabel == m.ModelsProbeAll {
@@ -1044,7 +1037,7 @@ func (state *State) paintAIHistory(page *settingsPage) {
 		description, color = m.ClearHistoryDone, pal.success
 	}
 	page.group(state.messages.SettingsSecHistory, func() {
-		page.aiFrameFor(hitAISetHistory, settingsRowHeight, m.History, m.HistoryDesc, pal.muted, func() { page.switchSlot(hitAISetHistory, settings.keepHistory, false, m.History) })
+		page.aiFrame(settingsRowHeight, m.History, m.HistoryDesc, pal.muted, func() { page.switchSlot(hitAISetHistory, settings.keepHistory, false, m.History) })
 		page.aiFrame(settingsRowHeight, m.ClearHistory, description, color, func() {
 			page.button(hitAISetClearHistory, m.ClearHistory, aiButtonDanger, state.ai.run != nil)
 		})
@@ -1071,7 +1064,7 @@ func (state *State) paintAISafety(page *settingsPage) {
 		state.paintAITargetLimit(page)
 	})
 	page.group(state.messages.SettingsSecPrivacy, func() {
-		page.aiFrameFor(hitAISetRedact, settingsRowHeight, m.Redact, m.RedactDesc, pal.muted, func() { page.switchSlot(hitAISetRedact, settings.redact, false, m.Redact) })
+		page.aiFrame(settingsRowHeight, m.Redact, m.RedactDesc, pal.muted, func() { page.switchSlot(hitAISetRedact, settings.redact, false, m.Redact) })
 	})
 }
 
@@ -1107,7 +1100,7 @@ func (state *State) paintAIMCP(page *settingsPage) {
 				status = fmt.Sprintf(m.MCPRunningFmt, endpoint)
 			}
 		}
-		page.mcpFrameFor(hitAISetMCPEnabled, m.MCPEnable, m.MCPEnableDesc+"\n"+status, endpointColor, func() {
+		page.mcpFrame(m.MCPEnable, m.MCPEnableDesc+"\n"+status, endpointColor, func() {
 			page.switchSlot(hitAISetMCPEnabled, settings.mcpEnabled, false, m.MCPEnable)
 		})
 	})
@@ -1222,7 +1215,7 @@ func (state *State) declareAIDialogs() {
 		state.declareAICLILogin()
 	case aiDialogProvider:
 		state.declareAIProviderFormDialog()
-	case aiDialogDelete, aiDialogClear, aiDialogMCPAllowAll, aiDialogAgentAllowAll:
+	case aiDialogDelete, aiDialogClear, aiDialogCLIConfirm, aiDialogMCPAllowAll, aiDialogAgentAllowAll:
 		title, body, action := state.aiConfirmTexts()
 		state.declareAIConfirm(title, body, action)
 	case aiDialogImport:
@@ -1244,6 +1237,8 @@ func (state *State) aiConfirmTexts() (title, body, action string) {
 		return m.DeleteTitle, fmt.Sprintf(m.DeleteBodyFmt, provider.Name), m.DeleteConfirm
 	case aiDialogClear:
 		return m.ClearTitle, m.ClearBody, m.ClearConfirm
+	case aiDialogCLIConfirm:
+		return m.CLIAuthReplaceTitle, m.CLIAuthReplaceBody, m.CLIAuthReplaceConfirm
 	case aiDialogMCPAllowAll:
 		body := m.MCPAllowAllBody
 		if cfg.notice != "" {

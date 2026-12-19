@@ -8,6 +8,7 @@ type ModuleWindowsMessages struct {
 	SummaryAllMain     string
 	SummaryDetachedFmt string
 	ResetAllMain       string
+	ResetDefaults      string
 	ModeMain           string
 	ModeWindow         string
 	SFTPWorkspace      string

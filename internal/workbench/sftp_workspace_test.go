@@ -321,7 +321,13 @@ func TestSFTPWorkspaceTransfersRouteToUnifiedTransferCenter(t *testing.T) {
 	w.markSideSelectionChanged(0)
 	state.transfers.open = false
 
-	w.queueSelectionFromSide(0)
+	rows := state.sftpMenuRows(&localTab.session, localTab.view)
+	for i := range rows.count {
+		if entry := rows.entry(i); entry.item.ID == hitSFTPMenuRefresh && entry.chord.Key == gfx.KeyF5 {
+			t.Fatal("dual-pane menu advertises the transfer key as refresh")
+		}
+	}
+	w.key(gfx.KeyEvent{Target: sftpWindowList[0], Key: gfx.KeyF5})
 	if !state.transfers.open || !state.transfers.compact {
 		t.Fatalf("expected upload to open compact Transfer Center card, got open=%t compact=%t",
 			state.transfers.open, state.transfers.compact)
@@ -505,6 +511,14 @@ func TestSFTPWorkspaceSettingsHideRemovedOpenModeAndWindowOrder(t *testing.T) {
 	if state.sftpHostFilterMatch(host1, "", sftpPickerGroupConn) {
 		t.Fatal("unconnected host matched Connected group filter")
 	}
+	if display, detail := state.sftpPickerHostAddress(host1); display != "SSH root@123.56.130.12:22" || detail != display {
+		t.Fatalf("host picker address = %q / %q, want protocol-prefixed address", display, detail)
+	}
+	state.hostPrivacy.enabled = true
+	if display, detail := state.sftpPickerHostAddress(host1); display != "••••••" || detail != "" {
+		t.Fatalf("private host picker address = %q / %q", display, detail)
+	}
+	state.hostPrivacy.enabled = false
 	_ = strings.TrimSpace("")
 }
 

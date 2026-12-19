@@ -147,21 +147,19 @@ func TestAssistantTypePacesAcrossLines(t *testing.T) {
 	}
 }
 
-// Paste and the login password stay character-style text: they go through
-// SendText unchanged, so on RDP they remain Unicode events and non-US layouts
-// and Caps Lock cannot alter the characters.
+// With sharing off, Paste uses the remote clipboard. Login passwords still
+// use Unicode character input so the remote layout cannot alter them.
 func TestPasteAndLoginPasswordKeepCharacterInput(t *testing.T) {
 	const text = "Pässwörd 中文 € @!"
-
 	remote := &typingDesktop{}
 	view := &desktopView{session: remote, clipboard: false}
 	state := &State{}
 	state.pasteDesktop(view, app.TextEvent{Kind: app.TextPaste, Text: text})
-	if !reflect.DeepEqual(remote.texts, []string{text}) {
-		t.Errorf("paste sent text %q, want %q", remote.texts, text)
+	if len(remote.texts) != 0 {
+		t.Fatal("sharing-off paste sent local clipboard text")
 	}
-	if len(remote.keys) != 0 {
-		t.Errorf("paste sent %d key events, want character-style text only", len(remote.keys))
+	if len(remote.keys) == 0 {
+		t.Fatal("sharing-off paste did not invoke remote paste")
 	}
 
 	remote = &typingDesktop{accountUser: "Administrator", accountPassword: text}

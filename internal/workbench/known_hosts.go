@@ -278,6 +278,44 @@ func (state *State) knownHostsPageRange() (int, int) {
 	return start, min(start+pageSize, len(view.visible))
 }
 
+// knownHostsPageSelection reports how many rows are visible on the current page
+// and how many of them are currently selected.
+func (state *State) knownHostsPageSelection() (total, selected int) {
+	view := &state.knownHosts
+	start, end := state.knownHostsPageRange()
+	total = end - start
+	for _, index := range view.visible[start:end] {
+		if view.rows[index].selected {
+			selected++
+		}
+	}
+	return total, selected
+}
+
+// toggleKnownHostsSelectAll toggles selection for all rows on the current page
+// without altering selections on other pages.
+func (state *State) toggleKnownHostsSelectAll() {
+	view := &state.knownHosts
+	start, end := state.knownHostsPageRange()
+	total, selected := state.knownHostsPageSelection()
+	if total == 0 {
+		return
+	}
+	target := selected < total
+	for _, index := range view.visible[start:end] {
+		if view.rows[index].selected == target {
+			continue
+		}
+		view.rows[index].selected = target
+		if target {
+			view.selected++
+		} else {
+			view.selected--
+		}
+	}
+	state.refreshKnownHostsSummaries()
+}
+
 func (state *State) clickKnownHosts(id gfx.ID) bool {
 	view := &state.knownHosts
 	if state.activeSection != sectionKnownHosts {
@@ -294,6 +332,9 @@ func (state *State) clickKnownHosts(id gfx.ID) bool {
 		return true
 	case hitKnownHostsRetrust:
 		state.openKnownHostsAction(knownHostsActionRetrust)
+		return true
+	case hitKnownHostsSelectAll:
+		state.toggleKnownHostsSelectAll()
 		return true
 	case hitKnownHostsPrevious:
 		if view.page > 0 {
@@ -407,6 +448,10 @@ func (state *State) knownHostsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		view.search = text.Editor{}
 		view.synced = false
 		state.syncKnownHostsVisible()
+		return gfx.EventResult{Handled: true, Repaint: true}, true
+	}
+	if event.Target == hitKnownHostsSelectAll && (event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace) {
+		state.toggleKnownHostsSelectAll()
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
 	if _, ok := state.knownHostIndexForHit(event.Target); ok && (event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace) {

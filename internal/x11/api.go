@@ -161,6 +161,12 @@ func (s *Server) flattenRectLocked(top *window, r rect) {
 		oy := child.y + child.borderWidth
 		s.paintWindowSubtreeLocked(top.out, child, ox, oy, r, rect{0, 0, top.width, top.height})
 	}
+	// Hosted override-redirect popups sit above the host's own windows in
+	// root stacking order, clamped to the host's content bounds.
+	for _, p := range s.hostedPopupsLocked(top) {
+		dx, dy := s.popupDisplayOffsetLocked(p, top)
+		s.paintWindowSubtreeLocked(top.out, p, dx, dy, r, rect{0, 0, top.width, top.height})
+	}
 }
 
 func (s *Server) paintWindowSubtreeLocked(dst *surface, w *window, ox, oy int, clip rect, parentClip rect) {
@@ -257,7 +263,7 @@ func (s *Server) CloseWindow(id uint32) {
 		deleteAtom := s.atomNames["WM_DELETE_WINDOW"]
 		cl := w.client
 		if cl != nil {
-			ev := eventPacket(cl.order, evClientMessage, s.currentSeq)
+			ev := eventPacket(cl.order, evClientMessage, cl.seq)
 			ev[1] = 32
 			cl.order.PutUint32(ev[4:], w.id)
 			cl.order.PutUint32(ev[8:], protocols)

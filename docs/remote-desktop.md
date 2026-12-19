@@ -189,8 +189,11 @@ DesktopSize and ExtendedDesktopSize; pointer, key and cut-text messages.
   chosen one is shown alone: the picture becomes that screen's size, the client
   requests updates of only its rectangle, and pointer and wheel positions are
   offset by the screen's place in the desktop, so the remote pointer lands where
-  the user points. A server that describes none, such as macOS Screen Sharing,
-  which draws every display into one picture, gets **Select area…**: the picture
+  the user points. macOS Screen Sharing describes its displays with DisplayInfo2
+  (1105), which the client requests: each display is listed, and choosing one
+  asks the Mac for it alone with SetDisplay (0x0d), so the Mac sends only that
+  display at its own size; choosing the whole desktop asks for every display
+  together. A server that describes none gets **Select area…**: the picture
   returns to the whole desktop with a hint, and the user drags the rectangle that
   is one display on it (the rest dims, Esc cancels and shows what was shown
   before). A server answering a non-incremental request with the layout alone
@@ -743,8 +746,9 @@ that finds the user signed in elsewhere asks the usual "sign out the other user?
 question inside the picture, and a console session is disconnected when the same
 user signs in remotely (that is Windows policy, `fSingleSessionPerUser`).
 Server-controlled lengths are capped (a segmented ZGFX message at 64 MB, history
-distances, MPPC history, Planar runs); the RDPGFX bitmap cache is held to its
-100 MB protocol ceiling and surfaces to a budget of their own. While remote
+distances, MPPC history, Planar runs); the RDPGFX bitmap cache is held to the
+ceiling the confirmed capability set allows (100 MB, or 16 MB when the client
+advertised a small cache) and surfaces to a budget of their own. While remote
 desktops are shown the process also sets a soft heap limit derived from their
 pictures (32 bytes per pixel plus a fixed base and the bitmap cache, with
 headroom; 512 MiB floor, 4 GiB ceiling), so Go's doubling of a large live heap

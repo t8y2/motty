@@ -11,6 +11,7 @@ import (
 	"motty/internal/sshconfig"
 	"motty/internal/sshconn"
 	"motty/internal/term"
+	layoutcore "motty/internal/workspace"
 )
 
 // Host is one saved destination: an SSH server unless Protocol says otherwise. CatalogID is stable across restarts and
@@ -107,6 +108,9 @@ type Host struct {
 	// NoHistory keeps what is typed in this host's terminals out of the command
 	// history, whatever the global switch says.
 	NoHistory bool
+	// NoShellIntegration keeps Motty from injecting its integration script into
+	// this host's shell, whatever the global switch says.
+	NoShellIntegration bool
 	// AutoRecord starts a terminal recording automatically when a new tab opens
 	// for this host.
 	AutoRecord bool
@@ -143,6 +147,10 @@ type Host struct {
 	// saved with the host catalog; saving its password also remembers the
 	// account under the address and protocol.
 	quickConnect bool
+	// askedUser marks a User the tab was given by the SSH username prompt
+	// because the host named none. It belongs to the tab and is never saved
+	// with the host.
+	askedUser bool
 	// linkOrigin marks the link open that gave this host its one-time password.
 	// Copies made for a split keep it, another link open gets its own, and
 	// zero is an ordinary host. Transports are shared only within one origin,
@@ -518,8 +526,10 @@ type Session struct {
 	tabShare, waitingFor *tabShare
 	// Only a split can ask its source for the password on a refused shell.
 	sharedFrom uint32
-	// splitFrom is the pane this one was split or copied from.
-	splitFrom uint32
+	// splitFrom is the pane whose transport a split or terminal copy borrows.
+	splitFrom                uint32
+	duplicatePending         bool // the copied terminal has not opened its shell yet
+	duplicateReturnWorkspace layoutcore.WorkspaceID
 	// typedPassword is the account password this tab's connection was answered
 	// with, kept in memory for as long as the connection stands: typedPending*
 	// is the answer still waiting for the server's acceptance. inheritedPassword
@@ -593,6 +603,12 @@ type Session struct {
 	questions []sshconn.Question
 	identity  string
 	files     *sftpView
+	// The docked file panel can show a container's filesystem instead of the
+	// host's; filesHost keeps the host view and filesContainers caches visited
+	// containers.
+	filesHost       *sftpView
+	filesContainer  *sftpContainerLocation
+	filesContainers map[string]*sftpContainerLocation
 
 	// Idle pane history lives with this session, not its worker.
 	fileHistory [2]sftpSavedHistory
@@ -663,6 +679,15 @@ type Session struct {
 	// lastTransferTrace is how the newest file transfer of this tab went, frame
 	// by frame, kept for the connection log and the diagnostics report.
 	lastTransferTrace []string
+
+	// usernameAsked marks a tab whose SSH host names no login while the
+	// username prompt setting is on: it waits on its page for one.
+	// usernameQueued says the question waits its turn among the prompts (see
+	// showNextPrompt).
+	usernameAsked  bool
+	usernameQueued bool
+	// usernameSuggested is what the username prompt starts with, used once.
+	usernameSuggested string
 
 	// logRecordID is the stable identifier of this tab's row in the session
 	// journal. It is a random value, not the integer session ID: a tab keeps it

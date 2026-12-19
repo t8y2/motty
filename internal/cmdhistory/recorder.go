@@ -305,6 +305,17 @@ func (r *Recorder) ShellSuggestion(screen Screen) bool {
 	return ok && suggestion
 }
 
+// InputColumn is the column where the current line's input begins, just after
+// the prompt on the cursor's row. It reports false exactly when
+// LineAllowingSuggestion reports no line to read: the prompt end of a wrapped
+// or scrolled line is not a fixed place to hang anything from.
+func (r *Recorder) InputColumn(screen Screen) (int, bool) {
+	if _, _, _, ok := r.lineAt(screen, true); !ok {
+		return 0, false
+	}
+	return r.promptX, true
+}
+
 // LinePrompt is Line together with the text the line was typed after: the
 // prompt, joined across the rows it wraps onto and with its trailing blanks
 // dropped. Callers that must tell a shell's prompt from a program's are the

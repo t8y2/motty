@@ -155,6 +155,8 @@ type settingsUI struct {
 	aboutCopied bool
 	// demo is the row demo that is open, if one is.
 	demo settingsDemoUI
+	// demoHover is where the mouse is for the demos' ▶s.
+	demoHover settingsDemoHover
 	// aboutSelection is what the user selected of the build's facts, to copy it.
 	aboutSelection ui.TextSelectionState
 
@@ -492,6 +494,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	group(settingsAppearance, settingsAppearanceTabsAnchor, m.SettingsSecTabs, "")
 	row(settingsAppearance, m.SettingsTabOrientation, "")
+	row(settingsAppearance, m.SettingsTabIcons, "")
 	row(settingsAppearance, m.SettingsTabHover, "")
 	if state.tabOrientation == tabsHorizontal {
 		row(settingsAppearance, m.SettingsHorizontalTabWidthMode, m.SettingsHorizontalTabWidthModeDescription)
@@ -634,6 +637,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	// are painted, so the results come in page order.
 	group(settingsConnection, m.SettingsSecHostDefaults, m.SettingsSecHostDefaults, "")
 	row(settingsConnection, m.SettingsDefaultSSHUsername, m.SettingsDefaultSSHUsernameDescription)
+	row(settingsConnection, m.SettingsPromptSSHUsername, m.SettingsPromptSSHUsernameDescription)
 	row(settingsConnection, m.SettingsDefaultSSHPort, m.SettingsDefaultSSHPortDescription)
 	group(settingsConnection, m.SettingsSecReliability, m.SettingsSecReliability, "")
 	row(settingsConnection, m.SettingsConnectionTimeout, m.SettingsConnectionTimeoutDescription)
@@ -695,6 +699,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		row(settingsConnection, state.messages.SSHSync.FileRow, "")
 		row(settingsConnection, state.messages.SSHSync.NowRow, "")
 	}
+	row(settingsConnection, m.SettingsShellIntegration, m.SettingsShellIntegrationDescription)
 	// The section and its one row share the name; the row's entry finds both.
 	rowSearch(settingsConnection, m.HostTags.Group, "", state.messages.SettingsManage+" "+m.HostTags.Add)
 	group(settingsConnection, m.SettingsSecX11, m.SettingsSecX11, "")

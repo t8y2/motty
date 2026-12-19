@@ -832,8 +832,9 @@ func TestHandlerRequestRemoteImage(t *testing.T) {
 
 func TestHandlerImageDataCallback(t *testing.T) {
 	h := NewHandler(func(data []byte) error { return nil }, testLog)
-	h.pendingReq = true
-	h.pendingFormat = CFDIB
+	if err := h.RequestRemoteImage(); err != nil {
+		t.Fatal(err)
+	}
 
 	// Create a minimal valid 1x1 24-bit DIB
 	dib := make([]byte, bihSize+4) // 1px row padded to 4 bytes
