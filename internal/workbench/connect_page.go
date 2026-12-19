@@ -651,6 +651,9 @@ func (state *State) declareConnectionBody(session *Session, frame gfx.Rect) {
 					ui.Column().Height(1).Background(pal.line)
 					ui.Row().Fill().Items(ui.Center).Gap(state.theme.Metrics.GapItem).Children(func() {
 						ui.Text(footerText).FontSize(metrics.FontSizeS).Color(pal.muted).Ellipsis().Grow(1)
+						if source, ok := session.conn.(connectionTimer); ok && len(source.ConnectionTimings()) > 0 {
+							addButton(hitConnectionTimings, m.ConnectionTimings.Title, components.ButtonGhost)
+						}
 						addButton(hitConnLog, m.ConnShowLog, components.ButtonGhost)
 						if session.reconnectPending {
 							addButton(hitConnExport, m.ConnExportLog, components.ButtonGhost)
@@ -985,6 +988,8 @@ func (state *State) clickConnection(id gfx.ID) {
 		return
 	}
 	switch id {
+	case hitConnectionTimings:
+		state.openConnectionTimings(session)
 	case hitConnLog:
 		session.showLog = true
 	case hitConnProgress:

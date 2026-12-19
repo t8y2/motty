@@ -3,6 +3,7 @@ package i18n
 // The Chinese catalog lives here, one file per language.
 
 var ChineseMessages = Messages{
+	ConnectionTimings: ConnectionTimingsMessages{IncludesPrompts: "包含等待确认和输入的时间。", Title: "连接耗时", Preparation: "准备连接", Transport: "代理 / 跳板传输", KeyExchange: "密钥交换", Authentication: "认证", Running: "进行中", Completed: "完成", Failed: "失败"},
 	Themes: ThemeMessages{
 		Custom:                      "自定义",
 		InterfaceColors:             "界面颜色",

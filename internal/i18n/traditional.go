@@ -3,6 +3,7 @@
 package i18n
 
 var TraditionalMessages = Messages{
+	ConnectionTimings: ConnectionTimingsMessages{IncludesPrompts: "包含等待確認和輸入的時間。", Title: "連線耗時", Preparation: "準備連線", Transport: "代理 / 跳板傳輸", KeyExchange: "金鑰交換", Authentication: "認證", Running: "進行中", Completed: "完成", Failed: "失敗"},
 	Themes: ThemeMessages{
 		Custom:                      "自訂",
 		InterfaceColors:             "介面色彩",
