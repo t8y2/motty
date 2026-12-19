@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -102,20 +104,24 @@ func TestModuleWindowsSettingsPersistReloadResetAndSearch(t *testing.T) {
 		OpenContentWindow: dummyOpen,
 	})
 
-	// Default: every module opens in the main window.
+	// Editors keep their historical standalone default; other modules stay in main.
 	for m := detachableModule(0); m < detachableModuleCount; m++ {
-		if got := state.moduleWindowMode(m); got != moduleModeMain {
-			t.Fatalf("module %d default mode = %v, want moduleModeMain", m, got)
+		want := moduleModeMain
+		if m == moduleDocuments {
+			want = moduleModeWindow
 		}
-		if state.moduleDefaultDetached(m) {
-			t.Fatalf("module %d default detached = true, want false", m)
+		if got := state.moduleWindowMode(m); got != want {
+			t.Fatalf("module %d default mode = %v, want %v", m, got, want)
+		}
+		if got := state.moduleDefaultDetached(m); got != (want == moduleModeWindow) {
+			t.Fatalf("module %d default detached = %v, want %v", m, got, want == moduleModeWindow)
 		}
 	}
 
 	// Configure several modules to open in separate windows and save a frame.
 	state.setModuleWindowMode(moduleSFTPWorkspace, moduleModeWindow)
 	state.setModuleWindowMode(moduleMonitorPanel, moduleModeWindow)
-	state.setModuleWindowMode(moduleDocuments, moduleModeWindow)
+	state.setModuleWindowMode(moduleDocuments, moduleModeMain)
 	state.rememberModuleWindowFrame(moduleMonitorPanel, gfx.Rect{X: 320, Y: 180, Width: 480, Height: 760})
 	state.save()
 
@@ -132,8 +138,8 @@ func TestModuleWindowsSettingsPersistReloadResetAndSearch(t *testing.T) {
 	if !reloaded.moduleDefaultDetached(moduleMonitorPanel) {
 		t.Fatal("reloaded Monitor panel should default to separate window")
 	}
-	if !reloaded.moduleDefaultDetached(moduleDocuments) {
-		t.Fatal("reloaded Documents should default to separate window")
+	if reloaded.moduleDefaultDetached(moduleDocuments) {
+		t.Fatal("reloaded Documents must preserve the main-window override")
 	}
 	if reloaded.moduleDefaultDetached(moduleNotesPanel) {
 		t.Fatal("reloaded Notes panel should stay main window")
@@ -161,13 +167,54 @@ func TestModuleWindowsSettingsPersistReloadResetAndSearch(t *testing.T) {
 		t.Fatalf("settings search index module rows = %d, want %d", foundRows, detachableModuleCount)
 	}
 
-	// Restore General defaults resets all 6 module modes back to main window.
+	// General settings reset restores the editor's standalone default too.
 	state.openSettingsCategory(settingsGeneral)
 	state.restoreSettingsDefaults(settingsGeneral, settingsTabNone)
 	for m := detachableModule(0); m < detachableModuleCount; m++ {
-		if state.moduleWindowMode(m) != moduleModeMain {
-			t.Fatalf("after restore defaults, module %d mode = %v, want moduleModeMain", m, state.moduleWindowMode(m))
+		want := moduleModeMain
+		if m == moduleDocuments {
+			want = moduleModeWindow
 		}
+		if state.moduleWindowMode(m) != want {
+			t.Fatalf("after restore defaults, module %d mode = %v, want %v", m, state.moduleWindowMode(m), want)
+		}
+	}
+}
+
+func TestDocumentWindowLegacyPreferences(t *testing.T) {
+	for _, test := range []struct {
+		name, saved string
+		want        moduleWindowMode
+	}{
+		{"no module preferences", "null", moduleModeWindow},
+		{"missing editor preference", `{}`, moduleModeWindow},
+		{"empty editor preference", `{"documents":""}`, moduleModeWindow},
+		{"invalid editor preference", `{"documents":"invalid"}`, moduleModeWindow},
+		{"explicit standalone", `{"documents":"window"}`, moduleModeWindow},
+		{"explicit main window", `{"documents":"main"}`, moduleModeMain},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var saved *savedModuleWindows
+			if err := json.Unmarshal([]byte(test.saved), &saved); err != nil {
+				t.Fatal(err)
+			}
+			state := &State{}
+			state.restoreModuleWindows(saved)
+			if got := state.moduleWindowMode(moduleDocuments); got != test.want {
+				t.Fatalf("restored editor mode = %v, want %v", got, test.want)
+			}
+			data, err := json.Marshal(state.savedModuleWindows())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(data, &saved); err != nil {
+				t.Fatal(err)
+			}
+			state.restoreModuleWindows(saved)
+			if got := state.moduleWindowMode(moduleDocuments); got != test.want {
+				t.Fatalf("editor mode after JSON round trip = %v, want %v", got, test.want)
+			}
+		})
 	}
 }
 
@@ -202,8 +249,9 @@ func TestModuleWindowsSettingsHeadlessRenderAndLayout(t *testing.T) {
 	if err := session.Expect("text", state.messages.ModuleWindows.Group); err != nil {
 		t.Fatalf("settings page missing compact row %q: %v", state.messages.ModuleWindows.Group, err)
 	}
-	if err := session.Expect("text", state.messages.ModuleWindows.SummaryAllMain); err != nil {
-		t.Fatalf("settings page missing summary %q: %v", state.messages.ModuleWindows.SummaryAllMain, err)
+	wantSummary := fmt.Sprintf(state.messages.ModuleWindows.SummaryDetachedFmt, 1, int(detachableModuleCount))
+	if err := session.Expect("text", wantSummary); err != nil {
+		t.Fatalf("settings page missing summary %q: %v", wantSummary, err)
 	}
 
 	// Open the modal dialog and verify all 6 detachable modules render inside it.
@@ -218,11 +266,15 @@ func TestModuleWindowsSettingsHeadlessRenderAndLayout(t *testing.T) {
 		}
 	}
 
-	// Toggle a mode, click Reset all, and verify Escape closes the modal.
+	if err := session.Expect("text", state.messages.ModuleWindows.ResetDefaults); err != nil {
+		t.Fatal(err)
+	}
+	// Reset restores both standalone and main-window module defaults.
 	state.setModuleWindowMode(moduleMonitorPanel, moduleModeWindow)
+	state.setModuleWindowMode(moduleDocuments, moduleModeMain)
 	state.click(hitModuleWindowsResetAll, true)
-	if state.moduleWindowMode(moduleMonitorPanel) != moduleModeMain {
-		t.Fatal("reset all button should return all modules to main window")
+	if state.moduleWindowMode(moduleMonitorPanel) != moduleModeMain || state.moduleWindowMode(moduleDocuments) != moduleModeWindow {
+		t.Fatal("restore defaults must return Monitor to main and editors to standalone")
 	}
 	if res := state.Key(gfx.KeyEvent{Key: gfx.KeyEscape}); !res.Handled || state.modal != modalNone {
 		t.Fatalf("Escape should close modalModuleWindows; handled=%v modal=%v", res.Handled, state.modal)
@@ -539,21 +591,22 @@ func TestSidePanelsDragOutFollowActiveSessionAndDockBackToEdge(t *testing.T) {
 	})
 }
 
-func TestDocumentAndNoteEditorDefaultMainTabDragOutAndChipDockBack(t *testing.T) {
+func TestDocumentAndNoteEditorDefaultWindowDragOutAndChipDockBack(t *testing.T) {
 	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
 		state, _, previews := newModuleWindowTestState(t, application)
 
-		// Add a note and open it with default mode (main window tab).
+		// New notes open in a standalone editor without changing preferences.
 		note := savedNote{ID: "n1", Title: "Runbook", Body: "# Steps\nCheck disk"}
 		state.notes.list = append(state.notes.list, note)
 		state.openNoteWindow("n1")
 		doc := state.fileWindows.documents["note:n1"]
-		if doc == nil || !doc.inMainTab || state.activeSection != sectionDocument {
-			t.Fatalf("default mode should open note in main window tab; doc=%v inMainTab=%v section=%v",
+		if doc == nil || doc.inMainTab || state.fileWindows.window == nil {
+			t.Fatalf("default mode should open note in a standalone window; doc=%v inMainTab=%v section=%v",
 				doc != nil, doc != nil && doc.inMainTab, state.activeSection)
 		}
-		if state.fileWindows.window != nil {
-			t.Fatal("default mode should not open standalone file editor window")
+		state.moveDocumentToTab(doc)
+		if !doc.inMainTab || state.activeSection != sectionDocument || state.fileWindows.window != nil {
+			t.Fatal("docking the default standalone editor should host the note in main")
 		}
 
 		// Drag the main window document tab outside main window -> pops out with ghost preview.
@@ -611,12 +664,11 @@ func TestDocumentAndNoteEditorDefaultMainTabDragOutAndChipDockBack(t *testing.T)
 			t.Fatal("dropping document chip on main window should dock document back to main tab")
 		}
 
-		// Switch default mode to Separate window and open a local file -> opens directly in standalone window.
+		// Files also open directly in a standalone editor with untouched defaults.
 		tmpFile := filepath.Join(t.TempDir(), "hello.txt")
 		if err := os.WriteFile(tmpFile, []byte("hello motty"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		state.setModuleWindowMode(moduleDocuments, moduleModeWindow)
 		_, s1 := addConnectedTestSession(t, state, 201, "local", "127.0.0.1")
 		s1.files = &sftpView{local: true, localOnly: true}
 		state.openFileWindow(s1.files, tmpFile, true)
