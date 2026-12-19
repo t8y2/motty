@@ -418,7 +418,6 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	state.paintToolbarDockBottom(canvas)
 	viewport := state.windowRect()
-	state.paintAITargetSelect(canvas)
 	state.settleFindPreferences(canvas)
 	state.paintQueuedSFTPHeaderMenu(canvas)
 	state.paintHostMenus(canvas, viewport)

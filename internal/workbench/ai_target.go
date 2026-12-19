@@ -656,6 +656,21 @@ func aiTargetListWidth(canvas *gfx.Canvas, options []components.SelectItem, size
 	return min(max(widest+chrome, minimum), maximum)
 }
 
+// aiTargetWindow is the room the target selector's list may use, and the window
+// it belongs to, from the body the declaring window gave the panel: the
+// workbench window under its title bar while the panel is docked there, and the
+// detached assistant's own window when the page gives the panel that body.
+// state.viewport still describes the workbench window in a detached one.
+func (state *State) aiTargetWindow() (area, window gfx.Rect) {
+	panel := &state.ai.panel
+	if state.sidePanelDetached(sidePanelAssistant) && panel.rect.Width > 0 {
+		window = gfx.Rect{Width: panel.rect.Width, Height: panel.rect.Y + panel.rect.Height}
+		return gfx.Rect{X: panel.rect.X, Y: panel.rect.Y, Width: panel.rect.Width, Height: panel.rect.Height}, window
+	}
+	window = state.windowRect()
+	return gfx.Rect{Y: windowBarHeight, Width: window.Width, Height: max(window.Height-windowBarHeight, 0)}, window
+}
+
 func (state *State) paintAITargetSelect(canvas *gfx.Canvas) {
 	panel, m := &state.ai.panel, state.messages.AIPanel
 	bounds := panel.targetBounds
@@ -705,9 +720,9 @@ func (state *State) paintAITargetSelect(canvas *gfx.Canvas) {
 		options = state.aiTargetOptions()
 	}
 	// The list opens below the selector, or above it with more room there, and
-	// is shortened to that room: the theme's popup rule, inside the window under
-	// its title bar.
-	area := gfx.Rect{Y: windowBarHeight, Width: state.viewport.Width, Height: max(state.viewport.Height-windowBarHeight, 0)}
+	// is shortened to that room: the theme's popup rule, inside the panel's own
+	// window under its title bar.
+	area, window := state.aiTargetWindow()
 	content, _ := components.PlaceOverlay(bounds, gfx.Size{
 		Width: aiTargetListWidth(canvas, options, state.Theme().Metrics.FontSizeM), Height: float32(8 + len(options)*32),
 	}, area, components.OverlayPlacement{Side: components.OverlayBottom, Align: components.OverlayAlignStart, SideOffset: 4, Margin: 8, Fit: true})
@@ -719,9 +734,12 @@ func (state *State) paintAITargetSelect(canvas *gfx.Canvas) {
 	// Its own list still has to cover the drawer, which paints before the modal
 	// pass: the list stays on dialogLayer+1, between the drawer's text and a
 	// dialog. Lowering it to drawerLayer to fix the bleed would move the problem
-	// to the list instead of solving it.
+	// to the list instead of solving it. The detached assistant window has no
+	// drawer above the list: its page is that window, so the list sits on the
+	// popup layer there with the chip menus.
 	layer := popupLayer
-	if !state.aiDocked(state.deck.ActiveWorkspace(), state.viewport) {
+	drawer := !state.sidePanelDetached(sidePanelAssistant) && !state.aiDocked(state.deck.ActiveWorkspace(), state.viewport)
+	if drawer {
 		layer = dialogLayer + 1
 		canvas.PushFocusScope(dialogScope)
 		defer canvas.PopFocusScope()
@@ -734,7 +752,7 @@ func (state *State) paintAITargetSelect(canvas *gfx.Canvas) {
 		TriggerID: hitAITarget, Label: m.Target, Value: value, Hint: hint, Open: panel.targetOpen,
 		Size: components.SelectSizeXSmall, Icon: icon,
 		Disabled: state.ai.run != nil, Content: content, Layer: layer,
-		DismissID: hitAITargetDismiss, Scope: hitAITarget, Viewport: state.windowRect(), Scroll: state.selectScroll(panel.targetOpen, hitAITargetDismiss),
+		DismissID: hitAITargetDismiss, Scope: hitAITarget, Viewport: window, Scroll: state.selectScroll(panel.targetOpen, hitAITargetDismiss),
 	})
 	defer control.End()
 	if panel.targetOpen {

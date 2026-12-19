@@ -727,6 +727,11 @@ func (state *State) paintAIPanelContent(d *ui.DrawContext) {
 func (state *State) paintAIPanelOver(d *ui.DrawContext) {
 	state.paintAIPanelContent(d)
 	state.paintAIPanelChrome(d)
+	// The target selector goes last, over the chrome, and here rather than in the
+	// window's Paint: both pages run this hook, so it paints in the window that
+	// declares the panel instead of in the workbench window from whichever
+	// window declared it last (#3550).
+	state.paintAITargetSelect(d.Canvas)
 }
 
 // paintAIPanelChrome paints what must come over the body's controls: the
