@@ -463,6 +463,7 @@ var TraditionalMessages = Messages{
 	SettingsTabsHorizontal:                    "水平",
 	SettingsTabsVertical:                      "垂直",
 	SettingsTabNumbers:                        "顯示標籤編號",
+	SettingsTabIcons:                          "顯示分頁圖示",
 	SettingsNumberDuplicateTabs:               "自動編號同名標籤",
 	SettingsNumberDuplicateTabsDescription:    "只影響新建標籤，手動命名不受影響。",
 	HideAppNavigation:                         "隱藏應用程式導覽列",
