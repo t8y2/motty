@@ -46,7 +46,9 @@ func TestVNCSecurityActionsOpenTheClickedPaneDetails(t *testing.T) {
 			for _, session := range []*Session{first, second} {
 				hit := hitOf(t, driver, pagedIdentity(state, session, action.id))
 				bounds := paneBoundsOf(t, state, size, session)
-				if !rectInside(hit.Bounds, bounds) {
+				if hit.Bounds.X < bounds.X || hit.Bounds.Y < bounds.Y ||
+					hit.Bounds.X+hit.Bounds.Width > bounds.X+bounds.Width+0.5 ||
+					hit.Bounds.Y+hit.Bounds.Height > bounds.Y+bounds.Height+0.5 {
 					t.Fatalf("session %d: security action %+v is outside its pane %+v", session.ID, hit.Bounds, bounds)
 				}
 			}

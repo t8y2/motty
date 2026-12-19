@@ -35,14 +35,44 @@ func (conn *Conn) Share(notify func()) (*Conn, error) {
 	status := owner.status
 	status.Version = 1
 	status.Phase = PhaseConnected
-	status.Attempt, status.Round, status.Questions, status.IdentityPath, status.Skipped, status.Err = 0, 0, nil, "", nil, nil
+	status.Attempt, status.Round, status.Exchange, status.Prompt, status.Questions, status.IdentityPath, status.Skipped, status.Err = 0, 0, 0, 0, nil, "", nil, nil
 	status.AgentErr = nil
 	child := &Conn{
 		config: config, ctx: ctx, cancel: cancel, done: make(chan struct{}),
 		status: status, client: owner.client, owner: owner, probes: owner.probes,
 	}
+	// A borrowed tab appends its own events after the transport's history, so
+	// exporting the split still shows how the connection was made.
+	child.debugTrace = append([]string(nil), owner.debugTrace...)
 	owner.shares = append(owner.shares, child)
 	return child, nil
+}
+
+// Transport is the connection whose client this one borrows, or this connection
+// when it dialed its own. Tabs on one transport share the server's session
+// limit, so anything counted against that limit belongs to the transport rather
+// than to the tab.
+func (conn *Conn) Transport() *Conn {
+	if conn == nil {
+		return nil
+	}
+	if conn.owner != nil {
+		return conn.owner
+	}
+	return conn
+}
+
+// Ended reports whether the connection has stopped for good: it ended, or its
+// client was released when the last tab let go. A connection that retired while
+// tabs still borrow its client has not ended; those tabs are still channels on
+// the same server connection.
+func (conn *Conn) Ended() bool {
+	if conn == nil {
+		return true
+	}
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	return conn.terminated || (conn.ctx != nil && conn.ctx.Err() != nil)
 }
 
 // Shared reports whether this Conn borrows another's client, or lends its own to
@@ -63,7 +93,7 @@ func (conn *Conn) Shared() bool {
 func (conn *Conn) letGo() bool {
 	if conn.owner != nil {
 		conn.owner.release(conn)
-		conn.endShare(nil, false)
+		conn.endShare(nil, false, false)
 		return true
 	}
 	conn.mu.Lock()
@@ -100,7 +130,7 @@ func (conn *Conn) release(child *Conn) {
 
 // endShare is the end of a shared tab: closed, with the reason if it did not
 // choose to leave.
-func (conn *Conn) endShare(err error, probeRefused bool) {
+func (conn *Conn) endShare(err error, probeRefused, probeEndedConnection bool) {
 	conn.mu.Lock()
 	if conn.status.Phase == PhaseClosed {
 		conn.mu.Unlock()
@@ -110,6 +140,7 @@ func (conn *Conn) endShare(err error, probeRefused bool) {
 	conn.status.Phase = PhaseClosed
 	conn.status.Err = err
 	conn.status.ProbeRefused = probeRefused
+	conn.status.ProbeRefusalEndedConnection = probeEndedConnection
 	conn.mu.Unlock()
 	conn.cancel()
 	conn.notify()
@@ -117,13 +148,13 @@ func (conn *Conn) endShare(err error, probeRefused bool) {
 }
 
 // endShares ends every tab that borrowed this connection, now that it is gone.
-func (conn *Conn) endShares(err error, probeRefused bool) {
+func (conn *Conn) endShares(err error, probeRefused, probeEndedConnection bool) {
 	conn.mu.Lock()
 	conn.terminated = true
 	shares := conn.shares
 	conn.shares = nil
 	conn.mu.Unlock()
 	for _, share := range shares {
-		share.endShare(err, probeRefused)
+		share.endShare(err, probeRefused, probeEndedConnection)
 	}
 }

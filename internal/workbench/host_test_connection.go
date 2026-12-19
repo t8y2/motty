@@ -87,9 +87,9 @@ func (state *State) hostTestSignature() [sha256.Size]byte {
 	}
 	return sha256.Sum256([]byte(fmt.Sprint(
 		editor.value(fieldAddress), "\x00", editor.value(fieldPort), "\x00", username, "\x00",
-		editor.auth, editor.identity, "\x00", editor.password.String(), "\x00", editor.passphrase.String(), "\x00",
+		editor.auth, editor.identity, "\x00", editor.credential, "\x00", editor.password.String(), "\x00", editor.passphrase.String(), "\x00",
 		proxy, editor.proxyProfile, editor.proxyBypass, editor.proxyPassword, "\x00",
-		editor.appendTOTP, editor.otpRemove, editor.value(fieldOTP))))
+		editor.supportsPasswordTOTP() && editor.appendTOTP, editor.otpRemove, editor.value(fieldOTP))))
 }
 
 // draftSecrets answers the secrets typed into the form ahead of the vault's own,
@@ -146,6 +146,15 @@ func (state *State) startHostTest() {
 	state.editor.defaultSSHUsername = state.newSSHHostDefaultUser()
 	draft := state.editor.host(draftID)
 	draft.CatalogID = catalogID
+	// A host that names no login is asked for one when it connects; a test
+	// would otherwise sign in as the account of this computer.
+	if state.sshPromptUsername && state.storedLogin(draft) == "" {
+		test.finish(hostTestFailed, m.HostTestNoUser)
+		return
+	}
+	if state.connectionNeedsVaultIdentities(draft) {
+		_ = state.loadVaultIdentities()
+	}
 
 	env := state.connectionEnv(state.options.Invalidate)
 	proxySecrets := draftSecrets{base: env.Passwords}
@@ -239,12 +248,20 @@ func (state *State) answerHostTestPassword(status sshconn.Status) {
 		test.finish(hostTestFailed, m.ConnAuthFailed)
 		return
 	}
-	password := ""
+	password, savedName := "", ""
 	if status.EndpointRole == sshconn.EndpointTarget {
-		password = test.password
-	} else if state.secrets.vault != nil {
-		owner := state.secretOwner(Host{}, status.Endpoint, status.EndpointRole)
-		if value, found, err := state.secrets.vault.Get(hostSecretName(owner, hostPasswordPart)); err == nil && found {
+		if state.hostCatalog.usesPasswordCredential(test.draft) {
+			// A host that takes a saved identity's password ignores any
+			// standalone password still held in the form's hidden field.
+			savedName = credentialSecretName(test.draft.Credential)
+		} else {
+			password = test.password
+		}
+	} else {
+		savedName = state.hostCatalog.passwordSecret(test.draft, status.Endpoint, status.EndpointRole)
+	}
+	if password == "" && savedName != "" && state.secrets.vault != nil {
+		if value, found, err := state.secrets.vault.Get(savedName); err == nil && found {
 			password = value
 		}
 	}

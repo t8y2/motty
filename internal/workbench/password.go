@@ -72,6 +72,15 @@ func (state *State) preparePassword(session *Session) {
 	passwordIndex := basePasswordInputIndex(questions, totpName)
 	state.passwordBaseIndex = passwordIndex
 	state.updatePasswordCanSave(session)
+	if session.exchange != session.seenExchange {
+		if session.seenExchange != 0 && session.attempt <= 1 {
+			// The server accepted the previous factor and opened another
+			// exchange. A refusal here belongs to the new factor.
+			session.filledSecret = ""
+			session.factorAccepted = true
+		}
+		session.seenExchange = session.exchange
+	}
 	if session.round > 1 {
 		// The server accepted the earlier round and moved on, so an autofilled
 		// password from round 1 was not refused and must not be forgotten if a
@@ -89,7 +98,7 @@ func (state *State) preparePassword(session *Session) {
 		session.passwordSaveChoice = false
 	}
 	switch {
-	case session.attempt > 1 && session.round <= 1 && passwordIndex >= 0 && otpQuestionIndex(questions) < 0 && totpName == "":
+	case session.attempt > 1 && session.round <= 1 && passwordIndex >= 0 && otpQuestionIndex(questions) < 0 && totpName == "" && !session.factorAccepted:
 		// Only a round that asks for the password alone can blame it. A round
 		// that still carries a one-time code may have refused either factor.
 		state.passwordError = state.messages.PasswordRetry
@@ -120,7 +129,7 @@ func (state *State) preparePassword(session *Session) {
 // system accounts remain ambiguous; legacy passwords are never candidates.
 func (state *State) singleSavedVNCAccount(owner string) (string, bool, error) {
 	vaultFile := state.secrets.vault
-	if vaultFile == nil || vaultFile.Len() == 0 || vaultFile.NeedsConversion() {
+	if vaultFile == nil || vaultFile.Len() == 0 || vaultFile.NeedsConversion() || !vaultFile.KeyLoaded() {
 		return "", false, nil
 	}
 	names, err := vaultFile.Names()
@@ -152,6 +161,9 @@ func passwordDialogAddress(state *State, session *Session) string {
 	address := session.Address
 	if session.endpoint.Host != "" {
 		address = fmt.Sprintf("%s@%s:%d", session.endpoint.User, session.endpoint.Host, session.endpoint.Port)
+	}
+	if session.host.isDesktop() && session.endpoint.User == spiceAccount {
+		address = fmt.Sprintf("SPICE %s:%d", session.endpoint.Host, session.endpoint.Port)
 	}
 	if account, ok := strings.CutPrefix(session.endpoint.User, rdpAccountPrefix); ok && session.host.Protocol == protocolRDP {
 		address = fmt.Sprintf("RDP %s@%s:%d", account, session.endpoint.Host, session.endpoint.Port)
@@ -218,16 +230,16 @@ func (state *State) prefillPasswordAnswers(session *Session, passwordName string
 		return
 	}
 	vaultFile := state.secrets.vault
-	if vaultFile == nil || vaultFile.Len() == 0 || vaultFile.NeedsConversion() {
+	if vaultFile == nil || vaultFile.Len() == 0 || vaultFile.NeedsConversion() || !vaultFile.KeyLoaded() {
 		return
 	}
 	if index := passwordQuestionIndex(state.passwordQuestions); index >= 0 && passwordName != "" {
-		if value, found, err := vaultFile.Get(passwordName); err == nil && found {
+		if value, found, err := vaultFile.GetIfKeyLoaded(passwordName); err == nil && found {
 			state.passwordFields[index].Insert(value)
 		}
 	}
 	if index := otpQuestionIndex(state.passwordQuestions); index >= 0 && !session.hasSentOTP(session.endpoint, session.role) {
-		value, found, err := vaultFile.Get(state.otpSecretName(session))
+		value, found, err := vaultFile.GetIfKeyLoaded(state.otpSecretName(session))
 		if err != nil || !found {
 			return
 		}
@@ -345,6 +357,11 @@ func (state *State) passwordCredentialCandidates(session *Session) []credential 
 	preferred := make([]credential, 0, len(state.credentials))
 	others := make([]credential, 0, len(state.credentials))
 	for _, entry := range state.credentials {
+		// Only a password identity can answer a password prompt; a key identity has no
+		// password to offer here.
+		if entry.usesKey() {
+			continue
+		}
 		if entry.User == "" || (user != "" && entry.User == user) {
 			preferred = append(preferred, entry)
 		} else {
@@ -376,7 +393,7 @@ func (state *State) passwordBindableHostID(session *Session) uint32 {
 // updatePasswordCanSave 根据当前是手动输入还是已选共享凭证，更新保存复选框的可用状态。
 func (state *State) updatePasswordCanSave(session *Session) {
 	vaultFile := state.secrets.vault
-	canUseVault := vaultFile != nil && vaultFile.Prepare() == nil
+	canUseVault := vaultFile != nil && vaultFile.PrepareIfUnlocked() == nil
 	passwordIndex := basePasswordInputIndex(state.passwordQuestions, state.promptPasswordTOTP(session, state.passwordQuestions))
 	if passwordIndex < 0 {
 		state.secrets.canSave = false

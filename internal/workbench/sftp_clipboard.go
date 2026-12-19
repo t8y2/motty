@@ -3,7 +3,9 @@ package workbench
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
@@ -25,6 +27,12 @@ type sftpClipboard struct {
 	address   string
 	open      func() (sftpclient.Remote, error)
 	entries   []sftpclient.Entry
+	// osFiles is the file list the system clipboard held when the server rows
+	// were copied. A paste onto a server compares the clipboard now to this:
+	// copying files in another application afterwards puts them on the system
+	// clipboard, and those are what the user means to paste, not these older
+	// server rows.
+	osFiles []string
 	// local marks rows this computer holds, and cut marks a copy that the next
 	// paste must turn into a move. A cut is only offered for local rows: a
 	// server's move needs an operation of its own, which its dialog runs.
@@ -107,7 +115,7 @@ func (state *State) copySFTPSelection(view *sftpView) (bool, error) {
 	if !view.local {
 		state.setSFTPRemoteClipboard(sftpClipboard{
 			view: view, sourceDir: folder.path, server: view.transferServer, address: view.transferAddress,
-			open: view.openFiles, entries: selected,
+			open: view.openFiles, entries: selected, osFiles: state.clipboardFileList(),
 		})
 		return true, nil
 	}
@@ -123,7 +131,7 @@ func (state *State) copySFTPSelection(view *sftpView) (bool, error) {
 // local side cuts: its paste can rename the rows itself, while a server's move
 // runs through the worker's move operations and its own dialog.
 func (state *State) cutSFTPSelection(view *sftpView) bool {
-	if view == nil || !view.local {
+	if view == nil || !view.local || view.compressionProtectsSelection(true) {
 		return false
 	}
 	folder := view.active()
@@ -173,6 +181,26 @@ func (state *State) sftpClipboardPaths() ([]string, bool) {
 	return paths, true
 }
 
+// clipboardFileList is the files the system clipboard holds, with an empty or
+// unreadable clipboard reported as nil so two lists compare equal when both are
+// empty.
+func (state *State) clipboardFileList() []string {
+	paths, ok := state.sftpClipboardPaths()
+	if !ok {
+		return nil
+	}
+	return paths
+}
+
+// sftpClipboardSupersededByFiles reports whether the system clipboard holds a
+// different file list than it did when the server rows were copied. That means
+// the user copied files from another application afterwards, and those files
+// are what a paste onto a server should upload rather than the earlier server
+// rows, which a paste would otherwise copy server to server.
+func (state *State) sftpClipboardSupersededByFiles(clip sftpClipboard) bool {
+	return !slices.Equal(state.clipboardFileList(), clip.osFiles)
+}
+
 // pasteRemoteClipboardToLocal queues the clipboard's server files into a local
 // folder, reading from the server they were copied from.
 func (state *State) pasteRemoteClipboardToLocal(view *sftpView, clip sftpClipboard, localDir string) bool {
@@ -211,6 +239,10 @@ func (state *State) sftpPasteReady(view *sftpView) bool {
 // the copied server files are downloaded. It reports whether there was anything
 // to paste.
 func (state *State) pasteSFTPClipboard(view *sftpView) bool {
+	return state.pasteSFTPClipboardNow(view)
+}
+
+func (state *State) pasteSFTPClipboardNow(view *sftpView) bool {
 	folder := view.active()
 	// A search result spans folders, and the paste would land in the folder the
 	// search started from, out of sight.
@@ -237,7 +269,7 @@ func (state *State) pasteSFTPClipboard(view *sftpView) bool {
 	if view.local {
 		return state.pasteRemoteClipboardToLocal(view, clip, folder.path)
 	}
-	if !clip.empty() && clip.open != nil {
+	if !clip.empty() && clip.open != nil && !state.sftpClipboardSupersededByFiles(clip) {
 		if queued, _ := state.queueRemoteCopies(view, clip.copySource(), clip.sourceDir, folder.path, clip.entries); queued > 0 {
 			return true
 		}
@@ -246,13 +278,17 @@ func (state *State) pasteSFTPClipboard(view *sftpView) bool {
 	if !ok {
 		return false
 	}
+	var batch []uint64
 	for _, local := range paths {
 		info, err := os.Stat(local)
 		if err != nil {
 			continue
 		}
-		state.queueSFTPUploadTo(view, local, info.IsDir(), folder.path)
+		if id := state.queueSFTPUploadTo(view, local, info.IsDir(), folder.path); id != 0 {
+			batch = append(batch, id)
+		}
 	}
+	view.recordUploadBatch(batch)
 	return true
 }
 
@@ -263,7 +299,7 @@ func (state *State) sftpClipboardShortcut(event gfx.KeyEvent, action shortcutAct
 	if !action.clipboard() {
 		return gfx.EventResult{}, false
 	}
-	if state.activeSection != sectionTerminal || state.modal != modalNone || !state.filesPanelShown() {
+	if state.activeSection != sectionTerminal || state.modalBlocksPanel() || !state.filesPanelShown() {
 		return gfx.EventResult{}, false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
@@ -272,14 +308,10 @@ func (state *State) sftpClipboardShortcut(event gfx.KeyEvent, action shortcutAct
 	}
 	view := session.files
 	folder := view.active()
-	// The scopes the rows had before they were a List still name them: the
-	// panel's tests and its own focus results that predate the List speak in them.
-	// The list's background is the folder's own surface: a press focuses it, and
-	// the clipboard bindings act on the folder it shows.
-	if !folder.onListRow(event.Target) && event.Target.Scope() != hitSFTPEntryList && event.Target != hitSFTPListBackground {
+	if !folder.onListSurface(event.Target) {
 		return gfx.EventResult{}, false
 	}
-	if view.dialog != sftpDialogNone || view.bookmarksOpen || view.editPath != "" || folder.headerMenuOpen {
+	if view.dialogOpen() || view.bookmarksOpen || view.editPath != "" || folder.headerMenuOpen {
 		return gfx.EventResult{}, false
 	}
 	if event.Repeat {
@@ -305,37 +337,40 @@ func (state *State) sftpClipboardShortcut(event gfx.KeyEvent, action shortcutAct
 // clipboard holds are uploaded, and on the local side the copied server files
 // are downloaded.
 func (w *sftpWindow) pasteClipboard() {
-	view := w.view
+	tab := w.activeSideTab()
+	if tab == nil || !tab.ready() || tab.view == nil {
+		return
+	}
+	view := tab.view
 	clip := w.owner.sftpRemoteClipboard()
-	if view.local {
-		target := w.folder(true).path
+	if tab.isLocal() {
+		target := tab.folder().path
 		if target == "" {
 			return
 		}
 		if clip.local && clip.cut {
-			if w.owner.moveLocalEntries(w.view, clip.sourceDir, clip.entries, target) {
+			if w.owner.moveLocalEntries(view, clip.sourceDir, clip.entries, target) {
 				w.owner.setSFTPRemoteClipboard(sftpClipboard{})
-				w.localRefresh = true
+				tab.localRefresh = true
 			}
 			return
 		}
 		if clip.empty() {
 			return
 		}
-		if w.owner.pasteRemoteClipboardToLocal(w.view, clip, target) {
-			w.localRefresh = true
+		if w.owner.pasteRemoteClipboardToLocal(view, clip, target) {
+			tab.localRefresh = true
 		}
 		return
 	}
-	target := w.folder(false).path
+	target := tab.folder().path
 	if target == "" {
 		return
 	}
 	if clip.local && clip.cut {
-		// A cut moves; see sftpPasteReady.
 		return
 	}
-	if !clip.empty() && clip.open != nil {
+	if !clip.empty() && clip.open != nil && !w.owner.sftpClipboardSupersededByFiles(clip) {
 		if queued, _ := w.owner.queueRemoteCopies(view, clip.copySource(), clip.sourceDir, target, clip.entries); queued > 0 {
 			w.notices.show(w.owner.messages.SFTPWindow.Title,
 				fmt.Sprintf(w.owner.messages.SFTPCopiedCountFmt, queued, target), components.ToastSuccess)
@@ -346,18 +381,69 @@ func (w *sftpWindow) pasteClipboard() {
 	if !ok {
 		return
 	}
-	w.queueLocalPaths(paths, target)
+	w.queueLocalPathsToTab(tab, paths, target)
 }
 
-// queueLocalPaths queues the local files and folders at paths for upload into
-// targetDir, as dropping those paths on that side does.
-func (w *sftpWindow) queueLocalPaths(paths []string, targetDir string) {
+func (w *sftpWindow) queueLocalPathsToTab(dst *sftpPaneTab, paths []string, targetDir string) {
+	if dst == nil || !dst.ready() || targetDir == "" {
+		return
+	}
+	if dst.isLocal() {
+		var entries []sftpclient.Entry
+		byDir := make(map[string][]sftpclient.Entry)
+		for _, location := range paths {
+			info, err := os.Lstat(location)
+			if err != nil {
+				w.notices.show(w.owner.messages.SFTPWindow.Title, err.Error(), components.ToastError)
+				continue
+			}
+			dir := filepath.Dir(location)
+			byDir[dir] = append(byDir[dir], sftpclient.Entry{Name: filepath.Base(location), Mode: info.Mode()})
+			entries = append(entries, sftpclient.Entry{Name: filepath.Base(location), Mode: info.Mode()})
+		}
+		if len(entries) == 0 {
+			return
+		}
+		for dir, list := range byDir {
+			if !sameLocalFolder(dir, targetDir) {
+				w.copyLocalEntriesBetweenTabs(dst, dir, targetDir, list)
+			}
+		}
+		return
+	}
+	if !dst.connected() || dst.view.worker == nil {
+		return
+	}
+	w.queueLocalPathsToTabNow(dst, paths, targetDir)
+}
+
+// queueLocalPathsToTabNow queues every local path into the remote tab.
+func (w *sftpWindow) queueLocalPathsToTabNow(dst *sftpPaneTab, paths []string, targetDir string) {
+	queued := 0
+	var batch []uint64
 	for _, location := range paths {
 		info, err := os.Lstat(location)
 		if err != nil {
 			w.notices.show(w.owner.messages.SFTPWindow.Title, err.Error(), components.ToastError)
 			continue
 		}
-		w.queueEntries(true, []sftpclient.Entry{{Name: filepath.Base(location), Mode: info.Mode()}}, filepath.Dir(location), targetDir)
+		base := filepath.Base(location)
+		name, err := dst.view.remoteFilename(base)
+		if err != nil {
+			w.notices.show(w.owner.messages.SFTPWindow.Title, w.owner.sftpNameEncodingError(dst.view, base), components.ToastError)
+			continue
+		}
+		if id, accepted := dst.view.worker.QueueUpload(location, path.Join(targetDir, name), info.IsDir() && info.Mode()&os.ModeSymlink == 0, sftpclient.ExistingFail); accepted {
+			queued++
+			batch = append(batch, id)
+		}
+	}
+	dst.view.recordUploadBatch(batch)
+	if queued > 0 {
+		dst.view.status = fmt.Sprintf(w.owner.messages.SFTPQueuedFmt, fmt.Sprintf("%d → %s", queued, dst.view.displayFilename(targetDir)))
+		dst.view.errorText = ""
+		w.owner.transfers.host = nil
+		w.owner.openTransferCenterForQueued()
+		w.owner.refreshSFTPTransfers(dst.view)
 	}
 }

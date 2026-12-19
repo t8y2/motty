@@ -1,0 +1,54 @@
+# End to end: a bastion whose banner names no known gateway still gets a
+# dedicated file transport, but that fresh connection lands on the bastion's own
+# file system instead of the asset the user selected on the interactive
+# connection. The file panel must notice the two endpoints differ and read the
+# files over the primary connection, not list the bastion's directory (issue
+# #2857, the same regression as #2759 but for an appliance the banner cannot
+# single out as a gateway).
+#
+#   cd tools/e2esshd && GOWORK=off go build -o /tmp/e2esshd . && cd ../..
+#   E2ESSHD_BANNER=SSH-2.0-GopE2E E2E_BASTION_ASSETS=alpha,beta E2E_BASTION_SFTP=1 \
+#     E2E_ALLOW_EXEC=1 /tmp/e2esshd 2391 >/tmp/e2esshd.log 2>&1 &
+#   go build -tags vivahead,dev -o /tmp/motty-head ./cmd/motty
+#   python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/bastion_sftp_dedicated_e2e.txt
+#
+# GopE2E is not a gateway banner, so sshconn.FileClient opens the dedicated file
+# transport; the bastion serves that unbound connection `<sftpRoot>/bastion`
+# instead of `<sftpRoot>/alpha`. The log shows two connections and the SFTP
+# subsystem asked on the primary one after the mismatch is detected.
+#
+# lang: en
+click "Keychain"
+click "Identities"
+click "Add identity"
+type Lab
+click "Password"
+type secret
+click "Save"
+click "Hosts"
+
+click "New Host"
+type Bastion Asset
+click textfield:Address
+type 127.0.0.1
+click textfield:User
+type tester
+click "Password source"
+click "Lab"
+click textfield:Port
+key cmd+a
+type 2391
+click "Add Host"
+
+dblclick 400 160
+waitfor "Trust" 3000
+click "Trust and Save"
+waitfor "asset>" 8000
+type alpha
+key enter
+waitfor "connected to alpha" 5000
+
+# The file panel must show the asset's directory, never the bastion's own.
+click "Files"
+waitfor "alpha-only.txt" 6000
+shot /tmp/bastion-sftp-dedicated-after.png

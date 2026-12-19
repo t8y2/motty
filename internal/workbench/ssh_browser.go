@@ -1,8 +1,10 @@
 package workbench
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -27,10 +29,10 @@ var sshBrowserIcons = []gfx.Icon{icons.Globe, icons.BrowserChrome, icons.Browser
 func (state *State) paintSSHBrowserSetting(page *settingsPage) {
 	m := state.messages
 	page.lineWith(m.SettingsSSHBrowser, m.SettingsSSHBrowserDescription, 0, func() {
-		selector := ui.Select(page.c, &state.sshBrowser, sshBrowserChoices, state.settingsSSHBrowserLabel).
+		selector := ui.Select(&state.sshBrowser, sshBrowserChoices, state.settingsSSHBrowserLabel).
 			Label(m.SettingsSSHBrowser).Icons(sshBrowserIcons)
 		if selector.Changed() {
-			page.c.After(state.save)
+			ui.After(state.save)
 		}
 	})
 }
@@ -44,7 +46,7 @@ func (state *State) openSSHBrowser(session *Session) {
 		return
 	}
 	m := state.messages
-	browser, err := startSSHBrowser(session.conn.DialContext, state.sshBrowser)
+	browser, err := startSSHBrowser(session.conn.DialContext, sshBrowserPipe(session.conn), state.sshBrowser)
 	switch {
 	case errors.Is(err, sshbrowser.ErrBrowserNotFound):
 		detail := m.SSHBrowserNotFound
@@ -57,6 +59,18 @@ func (state *State) openSSHBrowser(session *Session) {
 	default:
 		session.browser = browser
 	}
+}
+
+// sshBrowserPipe runs the browser's name lookup helper on conn, or is nil
+// when conn cannot run one and names are left to sshd.
+func sshBrowserPipe(conn Connection) sshbrowser.PipeFunc {
+	piper, ok := conn.(interface {
+		PipeCommand(context.Context, string, io.Reader, io.Writer) error
+	})
+	if !ok {
+		return nil
+	}
+	return piper.PipeCommand
 }
 
 func (session *Session) closeSSHBrowser() {

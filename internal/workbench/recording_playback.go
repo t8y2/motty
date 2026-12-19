@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strconv"
@@ -105,25 +106,49 @@ func (state *State) chooseRecording() {
 	if state.modal != modalNone {
 		return
 	}
-	paths, err := state.options.OpenFiles(app.OpenFileOptions{
-		Title:   state.messages.RecordingOpen,
+	title := state.messages.RecordingOpen
+	state.pickFileContentLimited(app.OpenFileOptions{
+		Title:   title,
 		Filters: []app.FileFilter{{Name: "Terminal recording", Pattern: "*.cast;*.mottyrec"}},
+	}, recordingFileMaxBytes, func(name string, data []byte, tooLarge bool, err error) {
+		switch {
+		case errors.Is(err, app.ErrCanceled):
+			return
+		case tooLarge:
+			state.showFileReadFailure(title, fmt.Errorf("recording exceeds %d bytes", recordingFileMaxBytes), state.messages.RecordingInvalid)
+			return
+		case isPickedFileReadError(err):
+			state.showFileReadFailure(title, err, state.messages.RecordingInvalid)
+			return
+		case err != nil:
+			state.showActionFailure(title, err, state.messages.ActionFeedback.FilePickerFailed)
+			return
+		}
+		if state.modal != modalNone {
+			return
+		}
+		file, err := decodeRecordingFile(data)
+		if err != nil {
+			state.showFileReadFailure(title, err, state.messages.RecordingInvalid)
+			return
+		}
+		state.startPlayback(file, recordingTitle(file, name))
 	})
-	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
-		return
-	}
-	if err != nil {
-		state.showActionFailure(state.messages.RecordingOpen, err, state.messages.ActionFeedback.FilePickerFailed)
-		return
-	}
-	state.openRecording(paths[0])
 }
 
 // recordingDropArea reports whether a file dragged here, over no terminal or
 // file panel, is taken as a recording to play. The system only says which files
 // are dragged when they are dropped, so the hover accepts on the place alone;
 // the file's content then decides, and a file that is not a recording says so.
-func (state *State) recordingDropArea() bool { return state.modal == modalNone }
+func (state *State) recordingDropArea(x, y float32) bool {
+	if state.modal != modalNone || state.pointInContext(x, y) {
+		return false
+	}
+	if _, onPane := state.paneBoundsAt(x, y); onPane {
+		return false
+	}
+	return true
+}
 
 func readRecordingFile(path string) (*recordingFile, error) {
 	handle, err := os.Open(path)
@@ -286,57 +311,57 @@ func twoDigits(n int) string {
 
 // declareRecordingPlayback declares the playback dialog: the recorded screen,
 // and under it play or pause, the position and the speed.
-func (state *State) declareRecordingPlayback(c ui.C) {
+func (state *State) declareRecordingPlayback() {
 	play := state.playback
 	if play == nil {
 		return
 	}
 	m := &state.messages
 	if wait := play.advance(state.now()); wait > 0 {
-		c.Canvas().RequestFrameIn(wait)
+		ui.Canvas().RequestFrameIn(wait)
 	}
-	viewport := dialogViewport(c)
+	viewport := dialogViewport()
 	cellWidth, cellHeight := max(state.cellWidth, 1), max(state.cellHeight, 1)
 	wanted := float32(play.cols)*cellWidth + 2*playbackPad
 	width := min(max(wanted+48, 520), max(viewport.Width-40, 320))
 	screenHeight := min(float32(play.rows)*cellHeight+2*playbackPad, max(viewport.Height-200, 120))
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: play.title, Width: width, Layer: dialogLayer, Scope: dialogScope,
 		DismissID: hitPlaybackDismiss, CloseID: hitPlaybackClose, InitialFocusID: hitPlaybackToggle,
 	})
 	// The header slot lies over the title row, so the facts start where the title
 	// ends, at the size and weight the dialog paints it in.
-	titleWidth := c.Canvas().TextWidthWeight(play.title, c.Theme().Metrics.FontSizeM+2, gfx.WeightMedium)
+	titleWidth := ui.Canvas().TextWidthWeight(play.title, ui.PageTheme().Metrics.FontSizeM+2, gfx.WeightMedium)
 	dialog.Header(func() {
-		ui.Row(c).Fill().Items(ui.Center).Children(func() {
-			ui.Text(c, play.info).FontSize(metrics.FontSizeS).Color(state.pal.muted).Ellipsis().MarginSides(0, 48, 0, titleWidth+14)
+		ui.Row().Fill().Items(ui.Center).Children(func() {
+			ui.Text(play.info).FontSize(metrics.FontSizeS).Color(state.pal.muted).Ellipsis().MarginSides(0, 48, 0, titleWidth+14)
 		})
 	})
 	dialog.Body(func() {
-		ui.Slot(c).Height(screenHeight).Draw(func(d *ui.DrawContext) { state.paintPlayback(d, play) })
+		ui.Slot().Height(screenHeight).Draw(func(d *ui.DrawContext) { state.paintPlayback(d, play) })
 	})
 	dialog.Footer(func() {
-		ui.Row(c).Grow(1).Height(32).Gap(10).Items(ui.Center).Children(func() {
+		ui.Row().Grow(1).Height(32).Gap(10).Items(ui.Center).Children(func() {
 			icon, hint := uint8(iconPause), m.RecordingPause
 			if !play.playing {
 				icon, hint = iconPlay, m.RecordingPlay
 			}
-			state.declareIconButton(c, hitPlaybackToggle, icon, hint, false, iconButtonQuiet).Size(28, 28)
+			state.declareIconButton(hitPlaybackToggle, icon, hint, false, iconButtonQuiet).Size(28, 28)
 			if !play.seek.Dragging() && play.length > 0 {
 				play.seek.Value = float32(play.at) / float32(play.length) * playbackSeekSteps
 			}
-			seek := ui.Slider(c, &play.seek).Range(0, playbackSeekSteps).Step(1).Label(m.RecordingPosition).Hit(hitPlaybackSeek, m.RecordingPosition).Grow(1).Shrink(1)
+			seek := ui.Slider(&play.seek).Range(0, playbackSeekSteps).Step(1).Label(m.RecordingPosition).Hit(hitPlaybackSeek, m.RecordingPosition).Grow(1).Shrink(1)
 			play.seek.ID = hitPlaybackSeek
 			if seek.Changed() && play.length > 0 {
 				at := time.Duration(float64(play.seek.Value) / playbackSeekSteps * float64(play.length))
-				c.After(func() { play.seekTo(state, at) })
+				ui.After(func() { play.seekTo(state, at) })
 			}
-			ui.Text(c, play.clock()).FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(96).Shrink(0).TextEnd()
+			ui.Text(play.clock()).FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(96).Shrink(0).TextEnd()
 			play.choice = play.speed
-			speed := ui.Select(c, &play.choice, playbackSpeeds[:], playbackSpeed.String).Label(m.RecordingSpeed).Width(128).Shrink(0)
+			speed := ui.Select(&play.choice, playbackSpeeds[:], playbackSpeed.String).Label(m.RecordingSpeed).Width(128).Shrink(0)
 			if speed.Changed() {
 				next := play.choice
-				c.After(func() { play.setSpeed(state, next) })
+				ui.After(func() { play.setSpeed(state, next) })
 			}
 		})
 	})

@@ -43,9 +43,11 @@ import (
 // arguments.
 const (
 	KeyAlgoRSA = "ssh-rsa"
-	// Deprecated: DSA is no longer supported.
+	// KeyAlgoDSA is an insecure host-key algorithm implemented for legacy
+	// devices; Motty offers it only when it is explicitly configured.
 	KeyAlgoDSA = InsecureKeyAlgoDSA
-	// Deprecated: DSA is no longer supported.
+	// InsecureKeyAlgoDSA is an insecure host-key algorithm implemented for
+	// legacy devices; Motty offers it only when it is explicitly configured.
 	InsecureKeyAlgoDSA = "ssh-dss"
 	KeyAlgoECDSA256    = "ecdsa-sha2-nistp256"
 	KeyAlgoSKECDSA256  = "sk-ecdsa-sha2-nistp256@openssh.com"
@@ -86,6 +88,8 @@ func parsePubKey(in []byte, algo string) (pubKey PublicKey, rest []byte, err err
 	switch algo {
 	case KeyAlgoRSA:
 		return parseRSA(in)
+	case KeyAlgoDSA:
+		return parseDSA(in)
 	case KeyAlgoECDSA256, KeyAlgoECDSA384, KeyAlgoECDSA521:
 		return parseECDSA(in, algo)
 	case KeyAlgoSKECDSA256:
@@ -505,6 +509,74 @@ func (s *multiAlgorithmSigner) SignWithAlgorithm(rand io.Reader, data []byte, al
 		return nil, fmt.Errorf("ssh: algorithm %q is not supported: %v", algorithm, s.supportedAlgorithms)
 	}
 	return s.AlgorithmSigner.SignWithAlgorithm(rand, data, algorithm)
+}
+
+type dsaPublicKey dsa.PublicKey
+
+func (k *dsaPublicKey) Type() string {
+	return KeyAlgoDSA
+}
+
+// parseDSA parses a DSA key according to RFC 4253, section 6.6.
+func parseDSA(in []byte) (out PublicKey, rest []byte, err error) {
+	var w struct {
+		P, Q, G, Y *big.Int
+		Rest       []byte `ssh:"rest"`
+	}
+	if err := Unmarshal(in, &w); err != nil {
+		return nil, nil, err
+	}
+	key := &dsaPublicKey{
+		Parameters: dsa.Parameters{
+			P: w.P,
+			Q: w.Q,
+			G: w.G,
+		},
+		Y: w.Y,
+	}
+	return key, w.Rest, nil
+}
+
+func (k *dsaPublicKey) Marshal() []byte {
+	w := struct {
+		Name       string
+		P, Q, G, Y *big.Int
+	}{
+		KeyAlgoDSA,
+		k.P,
+		k.Q,
+		k.G,
+		k.Y,
+	}
+	return Marshal(&w)
+}
+
+func (k *dsaPublicKey) Verify(data []byte, sig *Signature) error {
+	if sig.Format != k.Type() {
+		return fmt.Errorf("ssh: signature type %s for key type %s", sig.Format, k.Type())
+	}
+	hash, err := hashFunc(sig.Format)
+	if err != nil {
+		return err
+	}
+	if len(sig.Blob) != 40 {
+		return errors.New("ssh: malformed DSA signature")
+	}
+	h := hash.New()
+	h.Write(data)
+	digest := h.Sum(nil)
+
+	r := new(big.Int).SetBytes(sig.Blob[:20])
+	s := new(big.Int).SetBytes(sig.Blob[20:])
+
+	if dsa.Verify((*dsa.PublicKey)(k), digest, r, s) {
+		return nil
+	}
+	return errors.New("ssh: signature did not verify")
+}
+
+func (k *dsaPublicKey) CryptoPublicKey() crypto.PublicKey {
+	return (*dsa.PublicKey)(k)
 }
 
 type rsaPublicKey rsa.PublicKey

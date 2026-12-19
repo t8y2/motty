@@ -78,7 +78,7 @@ func TestMainWindowKeepsItsMinimumAndIgnoresAMinimizedFrame(t *testing.T) {
 		err := app.RunApplication(func(application *app.Application) error {
 			status := newTray(application)
 			open := func() error {
-				return openWorkbenchWindow(application, status, hub, nil, false, placement{windowID: 1, rememberFrame: true})
+				return openWorkbenchWindow(application, status, hub, nil, nil, false, placement{windowID: 1, rememberFrame: true})
 			}
 			if err := open(); err != nil {
 				return err

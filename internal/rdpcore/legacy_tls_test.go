@@ -56,7 +56,8 @@ func legacyTLSServerVersion(t *testing.T, minVer, maxVer uint16, suite uint16) (
 			done <- err
 			return
 		}
-		if got := secured.ConnectionState().CipherSuite; got != suite {
+		// CipherSuites does not reach TLS 1.3, whose suite Go picks itself.
+		if got := secured.ConnectionState().CipherSuite; minVer < tls.VersionTLS13 && got != suite {
 			done <- errors.New("the server's only suite was not negotiated")
 			return
 		}
@@ -80,6 +81,7 @@ func TestLegacyTLSControlsTheRSAKeyExchangeOffer(t *testing.T) {
 	const ecdheSuite = tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
 	const tls10RsaSuite = tls.TLS_RSA_WITH_AES_128_CBC_SHA
 	const tls103DesSuite = tls.TLS_RSA_WITH_3DES_EDE_CBC_SHA
+	const anyTLS13Suite = 0
 	tests := []struct {
 		name        string
 		serverSuite uint16
@@ -92,8 +94,10 @@ func TestLegacyTLSControlsTheRSAKeyExchangeOffer(t *testing.T) {
 		{"default refuses an RSA-only server", rsaSuite, tls.VersionTLS12, tls.VersionTLS12, false, 0, true},
 		{"legacy reaches an RSA-only server", rsaSuite, tls.VersionTLS12, tls.VersionTLS12, true, rsaSuite, false},
 		{"legacy keeps ECDHE for a modern server", ecdheSuite, tls.VersionTLS12, tls.VersionTLS12, true, ecdheSuite, false},
-		{"default allows TLS 1.3 for a modern server", tls.TLS_AES_128_GCM_SHA256, tls.VersionTLS13, tls.VersionTLS13, false, tls.TLS_AES_128_GCM_SHA256, false},
-		{"legacy keeps TLS 1.3 for a modern server", tls.TLS_AES_128_GCM_SHA256, tls.VersionTLS13, tls.VersionTLS13, true, tls.TLS_AES_128_GCM_SHA256, false},
+		// Go picks the TLS 1.3 suite itself, ChaCha20-Poly1305 first on a CPU
+		// without AES instructions, so these two check the version and not a suite.
+		{"default allows TLS 1.3 for a modern server", tls.TLS_AES_128_GCM_SHA256, tls.VersionTLS13, tls.VersionTLS13, false, anyTLS13Suite, false},
+		{"legacy keeps TLS 1.3 for a modern server", tls.TLS_AES_128_GCM_SHA256, tls.VersionTLS13, tls.VersionTLS13, true, anyTLS13Suite, false},
 		{"default refuses a TLS 1.0 RSA server", tls10RsaSuite, tls.VersionTLS10, tls.VersionTLS10, false, 0, true},
 		{"legacy reaches a TLS 1.0 RSA server", tls10RsaSuite, tls.VersionTLS10, tls.VersionTLS10, true, tls10RsaSuite, false},
 		{"default refuses a TLS 1.0 3DES server", tls103DesSuite, tls.VersionTLS10, tls.VersionTLS10, false, 0, true},
@@ -116,7 +120,7 @@ func TestLegacyTLSControlsTheRSAKeyExchangeOffer(t *testing.T) {
 				if err != nil {
 					t.Fatalf("TLS: %v", err)
 				}
-				if got := client.tlsConn.(*tls.Conn).ConnectionState().CipherSuite; got != test.want {
+				if got := client.tlsConn.(*tls.Conn).ConnectionState().CipherSuite; test.want != anyTLS13Suite && got != test.want {
 					t.Fatalf("negotiated cipher %#x, want %#x", got, test.want)
 				}
 				if test.minVer == test.maxVer {

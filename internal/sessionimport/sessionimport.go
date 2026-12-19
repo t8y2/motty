@@ -1,19 +1,24 @@
 // Package sessionimport reads the saved sessions of other clients, PuTTY,
 // Xshell, MobaXterm, WindTerm, Electerm, Netcatty, SecureCRT, FinalShell,
-// Xterminal, XPipe, Tabby, WinSCP and Remote Desktop Manager, into the host
-// fields Motty keeps. It reads files or folders the user chose and never
-// executes, resolves or contacts anything in them.
+// Xterminal, XPipe, Tabby, WinSCP, Remote Desktop Manager and UniTerm, into
+// the host fields Motty keeps. It reads files or folders the user chose and
+// never executes, resolves or contacts anything in them.
 //
 // Only connection fields, a session's command after login and readable SSH and
 // RDP login password candidates are taken. The caller decides whether to save
 // those candidates in a vault. Tabby may also carry local private-key paths.
-// Other clients' encrypted credentials and private key contents are not read.
+// UniTerm's export can be unlocked with its export password to read saved
+// login passwords. Other clients' encrypted credentials and private key
+// contents are not read.
 package sessionimport
 
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/md5"
+	"crypto/rc4"
 	"database/sql"
+	"encoding/base64"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -27,11 +32,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 
 	"golang.org/x/text/encoding/simplifiedchinese"
-	_ "modernc.org/sqlite" // registers the "sqlite" driver
 )
 
 // Limits keep a damaged or hostile file from using the machine: a session file
@@ -42,6 +47,8 @@ const (
 	maxArchiveSize = 64 << 20
 	maxNameLength  = 200
 	maxGroupLength = 512
+	// maxNotesLength matches the host notes limit the workbench keeps.
+	maxNotesLength = 2000
 	// maxGroupDepth is how many folders of a nested group tree are followed; real
 	// bookmark trees are a few levels deep, so only a damaged or hostile file
 	// reaches it.
@@ -78,6 +85,9 @@ type Entry struct {
 	// Command is typed into a new shell once it is ready, when the source
 	// client saved one.
 	Command string
+	// Notes is the description the source client showed for the session, with
+	// LF line breaks.
+	Notes string
 	// Source names where the entry came from, for warnings.
 	Source string
 }
@@ -137,6 +147,7 @@ func (result *Result) add(entry Entry) {
 	entry.Group = clean(entry.Group, maxGroupLength)
 	entry.Host = clean(entry.Host, 255)
 	entry.User = clean(entry.User, 128)
+	entry.Notes = cleanNotes(entry.Notes)
 	if entry.Name == "" {
 		entry.Name = entry.Host
 	}
@@ -183,6 +194,24 @@ func clean(value string, limit int) string {
 	value = strings.TrimSpace(value)
 	if len(value) > limit {
 		value = strings.ToValidUTF8(value[:limit], "")
+	}
+	return value
+}
+
+// cleanNotes makes a host note: line breaks become LF, control characters
+// other than tab and newline go, the ends are trimmed, and a note too long to
+// keep is cut at a character.
+func cleanNotes(value string) string {
+	value = strings.ReplaceAll(strings.ReplaceAll(value, "\r\n", "\n"), "\r", "\n")
+	value = strings.Map(func(r rune) rune {
+		if (r < 0x20 && r != '\n' && r != '\t') || r == 0x7f {
+			return -1
+		}
+		return r
+	}, value)
+	value = strings.TrimSpace(value)
+	if runes := []rune(value); len(runes) > maxNotesLength {
+		value = string(runes[:maxNotesLength])
 	}
 	return value
 }
@@ -436,6 +465,8 @@ func ParseWithOptions(client Client, paths []string, options ParseOptions) (Resu
 			part, err = ParseWinSCP(path)
 		case RDM:
 			part, err = ParseRDM(path)
+		case UniTerm:
+			part, err = ParseUniterm(path)
 		default:
 			err = fmt.Errorf("unknown client %d", client)
 		}
@@ -474,6 +505,7 @@ const (
 	Tabby
 	WinSCP
 	RDM
+	UniTerm
 )
 
 // ---- PuTTY ----
@@ -489,7 +521,9 @@ func ParsePuTTY(path string) (Result, error) {
 		return parsePuTTYRegistry(text, filepath.Base(path)), nil
 	}
 	var result Result
-	name, err := url.PathUnescape(strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)))
+	// The file is named after the session with no extension, and PuTTY keeps a
+	// '.' as it is: web.example.com is the whole name.
+	name, err := url.PathUnescape(filepath.Base(path))
 	if err != nil {
 		name = filepath.Base(path)
 	}
@@ -642,9 +676,32 @@ func registryValue(line string) (key, value string, ok bool) {
 
 // ---- Xshell ----
 
-// ParseXshell reads an Xshell session file (.xsh), or an exported archive of
-// them (.xts), whose folders become groups.
+// ParseXshell reads an Xshell session file (.xsh), an exported archive of them
+// (.xts), or a Sessions folder whose subfolders become groups. It is the import
+// path, so it reads the connection only: Xshell's encrypted login password is
+// not imported.
 func ParseXshell(path string) (Result, error) {
+	return parseXshell(path, false)
+}
+
+// ParseXshellLaunch reads one .xsh session for the one-shot bastion launch that
+// Motty was handed through its file association. Unlike the import path it also
+// recovers the login password a bastion wrote for Xshell to use on its own (see
+// xshellLoginPassword), so the caller can connect without asking. That password is
+// used for this one connection and never saved. A folder or archive still opens
+// as an import: only a single session file is a launch.
+func ParseXshellLaunch(path string) (Result, error) {
+	return parseXshell(path, true)
+}
+
+func parseXshell(path string, readLoginPassword bool) (Result, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return Result{}, err
+	}
+	if info.IsDir() {
+		return parseXshellFolder(path)
+	}
 	if strings.EqualFold(filepath.Ext(path), ".xts") {
 		return parseXshellArchive(path)
 	}
@@ -653,34 +710,51 @@ func ParseXshell(path string) (Result, error) {
 		return Result{}, err
 	}
 	var result Result
-	if err := parseXshellSession(&result, text, strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)), "", filepath.Base(path)); err != nil {
+	if err := parseXshellSession(&result, text, strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)), "", filepath.Base(path), readLoginPassword); err != nil {
 		return result, err
 	}
 	return result, nil
 }
 
-func parseXshellSession(result *Result, text, name, group, source string) error {
+// xshellDefaultRDPPort is the port an RDP session uses when the .xsh names
+// none, matching the Remote Desktop Manager import.
+const xshellDefaultRDPPort = 3389
+
+func parseXshellSession(result *Result, text, name, group, source string, readLoginPassword bool) error {
 	file := parseINI(text)
 	connection, ok := file.section("CONNECTION")
 	if !ok || connection.values["host"] == "" && connection.values["protocol"] == "" {
 		return errors.New("not an Xshell session: it has no [CONNECTION] section")
 	}
-	telnet := false
+	port, _ := strconv.Atoi(connection.values["port"])
+	// The session's description is [CONNECTION] Description; the one in
+	// [SessionInfo] and [Information] is the format's fixed label.
+	notes := xshellText(connection.values["description"])
 	switch protocol := strings.ToUpper(connection.values["protocol"]); protocol {
 	case "", "SSH", "SSH2":
 		// SSH2 is the name some clients write for the same protocol.
 	case "TELNET":
-		telnet = true
+		result.add(Entry{Name: name, Group: group, Protocol: Telnet, Host: connection.values["host"], Port: port, Notes: notes, Source: source})
+		return nil
+	case "RDP":
+		// Xshell saves RDP sessions the same way it saves terminal ones; the
+		// account it signs in as, if any, sits in the shared authentication
+		// section. A saved port is kept, and a missing one falls back to RDP's
+		// default port as the Remote Desktop Manager import does.
+		user := ""
+		if auth, ok := file.section("CONNECTION:AUTHENTICATION"); ok {
+			user = auth.values["username"]
+		}
+		if port == 0 {
+			port = xshellDefaultRDPPort
+		}
+		result.add(Entry{Name: name, Group: group, Protocol: RDP, Host: connection.values["host"], Port: port, User: user, Notes: notes, Source: source})
+		return nil
 	default:
 		result.Skipped++
 		return nil
 	}
-	port, _ := strconv.Atoi(connection.values["port"])
-	if telnet {
-		result.add(Entry{Name: name, Group: group, Protocol: Telnet, Host: connection.values["host"], Port: port, Source: source})
-		return nil
-	}
-	user := ""
+	user, password := "", ""
 	if auth, ok := file.section("CONNECTION:AUTHENTICATION"); ok {
 		user = auth.values["username"]
 		// Bastion clients often put a placeholder such as fake_rsa in UserKey;
@@ -688,9 +762,143 @@ func parseXshellSession(result *Result, text, name, group, source string) error 
 		if key := auth.values["userkey"]; key != "" && !IsPlaceholderKey(key) {
 			result.Keys++
 		}
+		if readLoginPassword {
+			password = xshellLoginPassword(file, auth.values["password"])
+		}
 	}
-	result.add(Entry{Name: name, Group: group, Host: connection.values["host"], Port: port, User: user, Source: source})
+	result.add(Entry{Name: name, Group: group, Host: connection.values["host"], Port: port, User: user, Password: password, Notes: notes, Source: source})
 	return nil
+}
+
+// xshellText decodes an Xshell session value. Line breaks and tabs inside a
+// value, such as a multiline session description, are written as \n, \r and
+// \t escapes; a literal backslash is \\. Any other backslash is kept as it is.
+func xshellText(value string) string {
+	if !strings.ContainsRune(value, '\\') {
+		return value
+	}
+	var out strings.Builder
+	out.Grow(len(value))
+	for index := 0; index < len(value); index++ {
+		if value[index] != '\\' || index+1 >= len(value) {
+			out.WriteByte(value[index])
+			continue
+		}
+		index++
+		switch value[index] {
+		case 'n':
+			out.WriteByte('\n')
+		case 'r':
+			out.WriteByte('\r')
+		case 't':
+			out.WriteByte('\t')
+		case '\\':
+			out.WriteByte('\\')
+		default:
+			out.WriteByte('\\')
+			out.WriteByte(value[index])
+		}
+	}
+	return out.String()
+}
+
+// xshellLoginPassword recovers the login password an .xsh carries, for the
+// one-shot bastion launch. A bastion writes a legacy session (its
+// [Information] MajorVersion is below 5.1) whose password Xshell decrypts with a
+// fixed key (see netSarangLegacyDecrypt); some write it in the clear. A modern
+// session (>= 5.1) keys the password to the source user's SID or master password, which
+// Motty does not read, so nothing is returned and the connection asks as before.
+func xshellLoginPassword(file ini, raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	legacy, known := xshellUsesLegacyFixedKey(file)
+	if known && !legacy {
+		return ""
+	}
+	// A legacy session usually stores base64 of the fixed-key RC4 ciphertext.
+	if encrypted, ok := decodeXshellBase64(raw); ok {
+		if plain, ok := netSarangLegacyDecrypt(encrypted); ok {
+			return plain
+		}
+	}
+	// Not ciphertext this key decrypts: a bastion that writes the password in the
+	// clear. A value that decrypts to garbage is offered as-is rather than the
+	// ciphertext, because a bastion's file is the credential it just issued.
+	if isPrintableSecret(raw) {
+		return raw
+	}
+	return ""
+}
+
+// xshellUsesLegacyFixedKey reports whether the session format encrypts the login
+// password with Xshell's pre-5.1 fixed key. A modern file names its version in
+// [SessionInfo] Version; a bastion's legacy file names [Information] MajorVersion
+// and MinorVersion. known is false when the file declares no version at all.
+func xshellUsesLegacyFixedKey(file ini) (legacy, known bool) {
+	if info, ok := file.section("SESSIONINFO"); ok {
+		if version, err := strconv.ParseFloat(strings.TrimSpace(info.values["version"]), 64); err == nil {
+			return version < 5.1, true
+		}
+	}
+	if info, ok := file.section("INFORMATION"); ok {
+		major, err := strconv.Atoi(strings.TrimSpace(info.values["majorversion"]))
+		if err == nil {
+			minor, _ := strconv.Atoi(strings.TrimSpace(info.values["minorversion"]))
+			if major != 5 {
+				return major < 5, true
+			}
+			return minor < 1, true
+		}
+	}
+	return false, false
+}
+
+// netSarangLegacyDecrypt decrypts Xshell's pre-5.1 session password: RC4 with
+// the fixed MD5 key over the ciphertext. It reports ok only when the plaintext
+// is printable text, so a value that was not in fact this ciphertext is not
+// mistaken for a password. The key is the one NetSarang used for Xshell below
+// 5.1; Xftp uses a sibling key and is not read here.
+func netSarangLegacyDecrypt(ciphertext []byte) (string, bool) {
+	key := md5.Sum([]byte("!X@s#h$e%l^l&"))
+	cipher, err := rc4.NewCipher(key[:])
+	if err != nil {
+		return "", false
+	}
+	plain := make([]byte, len(ciphertext))
+	cipher.XORKeyStream(plain, ciphertext)
+	if !isPrintableSecretBytes(plain) {
+		return "", false
+	}
+	return string(plain), true
+}
+
+// decodeXshellBase64 decodes a session value as standard base64, with or without
+// padding. ok is false when the value has characters outside the base64
+// alphabet, which is how plain-text password values are told from ciphertext.
+func decodeXshellBase64(value string) ([]byte, bool) {
+	if decoded, err := base64.StdEncoding.DecodeString(value); err == nil {
+		return decoded, true
+	}
+	if decoded, err := base64.RawStdEncoding.DecodeString(value); err == nil {
+		return decoded, true
+	}
+	return nil, false
+}
+
+func isPrintableSecret(value string) bool { return isPrintableSecretBytes([]byte(value)) }
+
+func isPrintableSecretBytes(value []byte) bool {
+	if len(value) == 0 || len(value) > 256 || !utf8.Valid(value) {
+		return false
+	}
+	for _, r := range string(value) {
+		if !unicode.IsPrint(r) {
+			return false
+		}
+	}
+	return true
 }
 
 // IsLoopbackHost reports whether host is this computer: 127.0.0.1, ::1 or
@@ -756,11 +964,99 @@ func parseXshellArchive(path string) (Result, error) {
 		if at := strings.LastIndexByte(slashed, '/'); at >= 0 {
 			group, base = strings.Trim(slashed[:at], "/"), slashed[at+1:]
 		}
-		if err := parseXshellSession(&result, decode(data), strings.TrimSuffix(base, filepath.Ext(base)), group, name); err != nil {
+		if err := parseXshellSession(&result, decode(data), strings.TrimSuffix(base, filepath.Ext(base)), group, name, false); err != nil {
 			result.warn("%s: %v", name, err)
 		}
 	}
 	return result, nil
+}
+
+// parseXshellFolder reads the .xsh files under an Xshell Sessions folder,
+// descending into its subfolders. Each folder becomes a group, the same way the
+// folders inside an .xts export do, so the imported hosts keep the tree the user
+// saved them in. Only .xsh files are read; other files, such as the .xts archive
+// Xshell also exports, are chosen through the file picker instead.
+func parseXshellFolder(root string) (Result, error) {
+	var (
+		result    Result
+		files     int
+		totalSize uint64
+		shortened bool
+	)
+	walkErr := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			if path == root {
+				return err
+			}
+			result.warn("%s: %v", filepath.Base(path), err)
+			return nil
+		}
+		if entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		if !strings.EqualFold(filepath.Ext(entry.Name()), ".xsh") {
+			return nil
+		}
+		if len(result.Entries) >= MaxEntries {
+			result.warn("%s: more than %d sessions; the rest were not read", filepath.Base(root), MaxEntries)
+			return filepath.SkipAll
+		}
+		if info, infoErr := entry.Info(); infoErr == nil {
+			totalSize += uint64(info.Size())
+			if totalSize > maxArchiveSize {
+				result.warn("%s: too large; the rest of the folder was not read", filepath.Base(root))
+				return filepath.SkipAll
+			}
+		}
+		relative, relativeErr := filepath.Rel(root, path)
+		if relativeErr != nil {
+			relative = entry.Name()
+		}
+		relative = filepath.ToSlash(relative)
+		group, cut := xshellGroup(filepath.ToSlash(filepath.Dir(relative)))
+		shortened = shortened || cut
+		text, readErr := readFile(path)
+		if readErr != nil {
+			result.warn("%s: %v", relative, readErr)
+			return nil
+		}
+		files++
+		name := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
+		if err := parseXshellSession(&result, text, name, group, relative, false); err != nil {
+			result.warn("%s: %v", relative, err)
+		}
+		return nil
+	})
+	if walkErr != nil {
+		return result, walkErr
+	}
+	if files == 0 {
+		return result, errors.New("not an Xshell Sessions folder: it holds no .xsh session files")
+	}
+	if shortened {
+		result.warn("%s: folders nested more than %d levels deep were shortened", filepath.Base(root), maxGroupDepth)
+	}
+	return result, nil
+}
+
+// xshellGroup turns the folders between the chosen root and a session file into
+// the "/" path the other imports use. The root itself is not a group.
+func xshellGroup(relativeDir string) (string, bool) {
+	if relativeDir == "" || relativeDir == "." {
+		return "", false
+	}
+	folders := strings.Split(relativeDir, "/")
+	titles := make([]string, 0, len(folders))
+	for _, folder := range folders {
+		if folder = clean(folder, maxNameLength); folder != "" {
+			titles = append(titles, folder)
+		}
+	}
+	cut := len(titles) > maxGroupDepth
+	if cut {
+		titles = titles[len(titles)-maxGroupDepth:]
+	}
+	return strings.Join(titles, "/"), cut
 }
 
 // ---- MobaXterm ----

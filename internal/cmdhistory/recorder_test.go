@@ -215,6 +215,45 @@ func TestNothingIsRecordedOnTheAlternateScreen(t *testing.T) {
 	s.wantNothing()
 }
 
+func TestTypingAfterExitingAlternateScreenWithoutEnterIsSuggestableAndRecorded(t *testing.T) {
+	s := newShell(t, 80)
+	s.prompt("$ ")
+	s.typeEchoed("git log")
+	s.wantRecorded("git log")
+
+	// Pager (such as less for git log) enters alternate screen; user navigates
+	// and quits with 'q' without pressing Enter.
+	s.out("\x1b[?1049hcommit 123456\r\n:")
+	s.now += time.Second
+	s.send("j")
+	s.send("q")
+	s.out("\x1b[?1049l")
+
+	// Back on the primary screen at a fresh shell prompt.
+	s.prompt("$ ")
+	s.typeEchoed("git s")
+	if line, ok := s.rec.LineAllowingSuggestion(TermScreen{s.screen}); !ok || line != "git s" {
+		t.Fatalf("after alt-screen exit, LineAllowingSuggestion() = %q, %v; want %q, true", line, ok, "git s")
+	}
+	if line, ok := s.rec.Line(TermScreen{s.screen}); !ok || line != "git s" {
+		t.Fatalf("after alt-screen exit, Line() = %q, %v; want %q, true", line, ok, "git s")
+	}
+	s.typeEchoed("tatus")
+	s.wantRecorded("git status")
+
+	// UnknownInput on the alternate screen must not poison the next primary line either.
+	s.out("\x1b[?1049h")
+	s.now += time.Second
+	s.rec.UnknownInput(TermScreen{s.screen}, s.now)
+	s.out("\x1b[?1049l")
+	s.prompt("$ ")
+	s.typeEchoed("ls")
+	if line, ok := s.rec.Line(TermScreen{s.screen}); !ok || line != "ls" {
+		t.Fatalf("after alt-screen UnknownInput, Line() = %q, %v; want %q, true", line, ok, "ls")
+	}
+	s.wantRecorded("ls")
+}
+
 func TestALongCommandIsJoinedAcrossWrappedRows(t *testing.T) {
 	s := newShell(t, 20)
 	s.prompt("$ ")
@@ -416,6 +455,9 @@ func TestNoLineIsOfferedWhereAnythingSecretOrNotTheShellsOwnCouldBe(t *testing.T
 	if line, prompt, ok := s.rec.LinePromptAllowingSuggestion(TermScreen{s.screen}); !ok || line != "git " || prompt != "$" {
 		t.Fatalf("LinePromptAllowingSuggestion() = %q, %q, %v, want %q, %q, true", line, prompt, ok, "git ", "$")
 	}
+	if !s.rec.ShellSuggestion(TermScreen{s.screen}) {
+		t.Fatal("ShellSuggestion() = false while the shell paints its suggestion after the cursor")
+	}
 	// Moving left into normal text is still not at the end of the line.
 	s.out("checkout\x1b[8D")
 	if line, ok := s.rec.LineAllowingSuggestion(TermScreen{s.screen}); ok {
@@ -438,6 +480,77 @@ func TestARightHandPromptDoesNotHideTheLine(t *testing.T) {
 	s.typeEchoed("ls")
 	if line, ok := s.line(); !ok || line != "ls" {
 		t.Fatalf("with a right-hand prompt line = %q, %v", line, ok)
+	}
+	if s.rec.ShellSuggestion(TermScreen{s.screen}) {
+		t.Fatal("a right-hand prompt was reported as the shell's inline suggestion")
+	}
+}
+
+func TestCompletionWithCustomZshSuggestionColor(t *testing.T) {
+	const color = "\x1b[38;2;211;170;141m"
+	for _, tc := range []struct {
+		name        string
+		redraw      string
+		report      string
+		paint       string
+		foreign     bool
+		unowned     bool
+		rightPrompt bool
+		moveCursor  bool
+		want        bool
+	}{
+		{name: "custom color", redraw: color + " status\x1b[0m\x1b[7D", want: true},
+		{name: "indexed palette color", redraw: color + " status\x1b[0m\x1b[7D", report: "240", paint: "\x1b[38;5;240m", want: true},
+		{name: "with right prompt", redraw: color + " status\x1b[0m\x1b[7D", rightPrompt: true, want: true},
+		{name: "wrapped suggestion", redraw: color + strings.Repeat("x", 42) + "\x1b[0m\x1b[A\x1b[6G", want: true},
+		{name: "foreign report", redraw: color + " status\x1b[0m\x1b[7D", foreign: true},
+		{name: "prompt not owned", redraw: color + " status\x1b[0m\x1b[7D", unowned: true},
+		{name: "normal text after suggestion", redraw: color + " status\x1b[0m extra\x1b[13D"},
+		{name: "cursor inside real text in suggestion color", redraw: color + " status\x1b[0m\x1b[7D", moveCursor: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newShell(t, 40)
+			s.screen.SetPromptToken("owner")
+			token := "owner"
+			if tc.foreign {
+				token = "foreign"
+			}
+			report := tc.report
+			if report == "" {
+				report = "#d3aa8d"
+			}
+			s.out("\x1b]777;motty-suggestion;" + token + ";" + report + "\x07")
+			prompt := "$ "
+			if tc.rightPrompt {
+				prompt += "\x1b7\x1b[30G12:00\x1b8"
+			}
+			s.prompt(prompt)
+			if !tc.unowned {
+				s.rec.SetPromptOwned(true)
+			}
+			s.typeEchoed("git")
+			if line, ok := s.rec.LineAllowingSuggestion(TermScreen{s.screen}); !ok || line != "git" {
+				t.Fatalf("before suggestion redraw, line = %q, %v", line, ok)
+			}
+			if tc.moveCursor {
+				s.send("\x1b[D")
+			}
+			redraw := tc.redraw
+			if tc.paint != "" {
+				redraw = tc.paint + strings.TrimPrefix(tc.redraw, color)
+			}
+			s.out(redraw)
+			line, ok := s.rec.LineAllowingSuggestion(TermScreen{s.screen})
+			if ok != tc.want || ok && line != "git" {
+				t.Fatalf("LineAllowingSuggestion() = %q, %v, want visibility %v", line, ok, tc.want)
+			}
+			if line, ok := s.line(); ok {
+				t.Fatalf("inline completion overlaps the shell suggestion at %q", line)
+			}
+			if got := s.rec.ShellSuggestion(TermScreen{s.screen}); got != tc.want {
+				t.Fatalf("ShellSuggestion() = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

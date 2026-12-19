@@ -244,11 +244,13 @@ func (walker *sftpSizeWalker) walk(ctx context.Context, root string) (result sft
 }
 
 func sftpSizeExecutor(state *State, view *sftpView, local bool) Connection {
-	if local || view.sudo {
+	// A container's paths are not the host's: `find` there would measure host
+	// files. The walk through the view's own worker reads the container instead.
+	if local || view.sudo || view.container {
 		return nil
 	}
 	session, ok := state.sftpSession(view)
-	if !ok || session.host.System == sshconn.SystemUnknown || session.host.System == sshconn.SystemWindows || session.host.interactiveOnly() {
+	if !ok || session.host.System == sshconn.SystemUnknown || session.host.System == sshconn.SystemWindows || session.host.probesDisabled() {
 		return nil
 	}
 	return view.fileConnection(session)
@@ -298,18 +300,23 @@ func (state *State) calculateSFTPSizes(view *sftpView, local bool, roots map[str
 	ctx, cancel := context.WithCancel(context.Background())
 	invalidate := state.options.Invalidate
 	channel := &sftpSizeChannel{open: view.openFiles}
+	// The connection and the messages are read here, on the UI thread: the
+	// session list, the window's closed flag and the language belong to it, and
+	// the window may close or the language change while the sizes are still
+	// being worked out.
+	connection := sftpSizeExecutor(state, view, local)
+	m := state.messages.SFTPWindow
 	go func() {
 		defer channel.close()
 		if !local {
 			defer context.AfterFunc(ctx, channel.close)()
 		}
 		join := func(dir, name string) string { return filepath.Join(dir, name) }
-		m := state.messages.SFTPWindow
 		if !local {
 			join = func(dir, name string) string { return path.Join(dir, name) }
 		}
 		task := &sftpSizeTask{
-			ctx: ctx, cancel: cancel, connection: sftpSizeExecutor(state, view, local),
+			ctx: ctx, cancel: cancel, connection: connection,
 			partial: m.FolderSizePartialFmt, apply: apply,
 			walker: &sftpSizeWalker{local: local, open: channel.reader, join: join, incomplete: m.FolderSizeIncompleteFmt},
 		}

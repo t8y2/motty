@@ -7,12 +7,13 @@ import (
 	"strconv"
 	"strings"
 
+	"motty/internal/remotetools"
+
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
-	"motty/internal/remotetools"
 )
 
-var remoteColumnCounts = [...]int{remoteProcesses: 7, remoteContainers: 7, remoteImages: 4, remoteVolumes: 3, remoteNetworks: 5, remoteCompose: 3}
+var remoteColumnCounts = [...]int{remoteProcesses: 7, remoteContainers: 9, remoteImages: 5, remoteVolumes: 4, remoteNetworks: 6, remoteCompose: 3}
 
 func remoteTableHeaderID(tab remoteTab, column int) gfx.ID {
 	if tab == remoteProcesses {
@@ -66,6 +67,12 @@ func (state *State) clickRemoteTableSort(id gfx.ID) bool {
 			}
 			view.sort = key
 		}
+		if view.tab.hasContainerGroups() {
+			// Resources are ordered as groups while their rows are built, so the
+			// containers stay under the resource they were read from.
+			state.rebuildRemoteRows()
+			return true
+		}
 		state.sortRemoteRows()
 		return true
 	}
@@ -83,10 +90,25 @@ func (state *State) sortRemoteRows() {
 		return
 	}
 	numeric := view.tab == remoteProcesses && (column == 0 || column >= 2 && column <= 5) ||
-		view.tab == remoteContainers && (column == 2 || column == 3) ||
-		view.tab == remoteImages && (column == 2 || column == 3)
+		view.tab == remoteContainers && (column == 2 || column == 3 || column == 6) ||
+		view.tab == remoteImages && (column == 2 || column == 3 || column == 4)
 	for i := range view.rows {
 		row := &view.rows[i]
+		if view.tab == remoteImages && column == 4 {
+			// Usage: used images sort after unused ones.
+			row.orderNumber, row.orderValid, row.orderText = 0, true, ""
+			if row.inUse {
+				row.orderNumber = 1
+			}
+			continue
+		}
+		if view.tab == remoteVolumes && column == 3 {
+			// Containers: in-use volumes sort by their container names; unused
+			// volumes stay last in either direction.
+			row.orderText = strings.ToLower(strings.TrimSpace(row.cells[column]))
+			row.orderValid = row.inUse && row.orderText != ""
+			continue
+		}
 		value := row.cells[column]
 		if row.raw[column] != "" {
 			value = row.raw[column]

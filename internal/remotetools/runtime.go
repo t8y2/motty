@@ -8,20 +8,25 @@ import (
 // Runtime is the container engine CLI a server provides. Docker and Podman
 // accept the same verbs and templates for everything this package runs, so
 // commands are written once with the "docker" verb and the runner substitutes
-// the engine the server has.
+// the engine the server has. containerd is reached through nerdctl, which
+// accepts those verbs too but spells a few template fields differently.
 type Runtime uint8
 
-// The engines, in the order a server is probed: Docker comes first when both
-// are installed and reach an engine.
+// The engines, in the order a server is probed: Docker comes first when
+// several are installed and reach an engine.
 const (
 	RuntimeDocker Runtime = iota
 	RuntimePodman
+	RuntimeContainerd
 )
 
 // CLI is the program name the user types in a terminal.
 func (runtime Runtime) CLI() string {
-	if runtime == RuntimePodman {
+	switch runtime {
+	case RuntimePodman:
 		return "podman"
+	case RuntimeContainerd:
+		return "nerdctl"
 	}
 	return "docker"
 }
@@ -55,4 +60,17 @@ func DetectRuntime(ctx context.Context, runner Runner) (Runtime, error) {
 		return RuntimeDocker, err
 	}
 	return RuntimeDocker, ErrMalformed
+}
+
+// runnerRuntime reports the engine a resolved runner is bound to. A runner
+// that has not passed through ResolveEngine still probes the chain for every
+// command, so its runtime stays unknown here.
+func runnerRuntime(runner Runner) (Runtime, bool) {
+	switch r := runner.(type) {
+	case *engineRunner:
+		return r.runtime, true
+	case *contextRunner:
+		return runnerRuntime(r.Runner)
+	}
+	return RuntimeDocker, false
 }

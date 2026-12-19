@@ -44,14 +44,6 @@ func noteTreeSkip(name string) bool {
 	return strings.HasPrefix(name, ".") || name == "node_modules"
 }
 
-func isMarkdownName(name string) bool {
-	switch strings.ToLower(filepath.Ext(name)) {
-	case ".md", ".markdown":
-		return true
-	}
-	return false
-}
-
 // folderScan is what reading a linked directory found.
 type folderScan struct {
 	// files maps a slash path below the root to what reading it found.
@@ -465,7 +457,7 @@ func (s *State) linkFolder() {
 	folder := savedNoteFolder{ID: noteID(), Name: filepath.Base(root), Parent: s.notes.folder, Order: len(s.notes.folders), Link: &noteFolderLink{Path: root, Root: true}}
 	s.notes.folders = append(s.notes.folders, folder)
 	s.notes.folder = folder.ID
-	s.noteOpenAncestors(folder.ID)
+	s.noteOpenAncestors(&s.notes, folder.ID)
 	s.syncNoteWatches()
 	s.save()
 	s.probeNoteFolder(root, nil, true)
@@ -567,10 +559,9 @@ func (s *State) newLinkedNote(note *savedNote) {
 	s.noteLinkInfo(note.ID).bodyHash = noteHash("")
 }
 
-// noteConfirmTouchesFiles says the deletion being confirmed concerns notes or
-// folders that mirror files, which a deletion here leaves alone.
-func (s *State) noteConfirmTouchesFiles() bool {
-	n := s.noteContent()
+// noteConfirmTouchesFiles says the deletion being confirmed in view n concerns
+// notes or folders that mirror files, which a deletion here leaves alone.
+func (s *State) noteConfirmTouchesFiles(n *notesUI) bool {
 	switch n.confirm {
 	case "note":
 		return s.noteLinkPath(n.selected) != ""

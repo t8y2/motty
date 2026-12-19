@@ -14,6 +14,7 @@ import (
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/japanese"
+	"golang.org/x/text/encoding/korean"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/encoding/traditionalchinese"
 	textunicode "golang.org/x/text/encoding/unicode"
@@ -37,7 +38,7 @@ var (
 	ErrTooLarge       = errors.New("text file exceeds maximum size")
 )
 
-var Encodings = []string{"UTF-8", "UTF-16LE", "UTF-16BE", "UTF-32LE", "UTF-32BE", "GB18030", "GBK", "Big5", "Shift_JIS", "Windows-1252", "ISO-8859-1"}
+var Encodings = []string{"UTF-8", "UTF-16LE", "UTF-16BE", "UTF-32LE", "UTF-32BE", "GB18030", "GBK", "Big5", "Shift_JIS", "EUC-JP", "EUC-KR", "Windows-1252", "ISO-8859-1", "ISO-8859-15", "KOI8-R"}
 
 // Format is captured from the original bytes, not inferred again on save.
 type Format struct {
@@ -70,10 +71,18 @@ func codec(name string) encoding.Encoding {
 		return traditionalchinese.Big5
 	case "Shift_JIS":
 		return japanese.ShiftJIS
+	case "EUC-JP":
+		return japanese.EUCJP
+	case "EUC-KR":
+		return korean.EUCKR
 	case "Windows-1252":
 		return charmap.Windows1252
 	case "ISO-8859-1":
 		return charmap.ISO8859_1
+	case "ISO-8859-15":
+		return charmap.ISO8859_15
+	case "KOI8-R":
+		return charmap.KOI8R
 	}
 	return nil
 }

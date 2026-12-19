@@ -6,6 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "contributors:update": "node scripts/update-contributors.mjs",
+    "contributors:test": "node --test scripts/contributors.test.mjs",
     "postinstall": "fumadocs-mdx"
   },
   "dependencies": {
@@ -14,7 +16,7 @@
     "fumadocs-mdx": "^15.4.9",
     "fumadocs-ui": "^16.17.7",
     "lucide-react": "^1.61.0",
-    "next": "^16.4.2",
+    "next": "^16.5.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

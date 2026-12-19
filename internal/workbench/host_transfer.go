@@ -61,8 +61,8 @@ func (state *State) hostTransferChoiceLabel(mode transferMode) string {
 // declareHostTransferChoice declares the file protocol choice in the form's page
 // at the slot the body reserved for it. The click already wrote editor.transfer;
 // only the form's error has to go.
-func (state *State) declareHostTransferChoice(c ui.C) ui.Box {
-	choice := hostFormChoice(c, state.messages.Tools.TransferField, hostFormRowHeight, &state.editor.transfer, hostTransferChoices[:], state.hostTransferChoiceLabel)
+func (state *State) declareHostTransferChoice() ui.Box {
+	choice := hostFormChoice(state.messages.Tools.TransferField, hostFormRowHeight, &state.editor.transfer, hostTransferChoices[:], state.hostTransferChoiceLabel)
 	if choice.Changed() {
 		state.dialogError = ""
 	}

@@ -11,6 +11,7 @@ import (
 	"motty/internal/ai/gate"
 	"motty/internal/ai/tools"
 	"motty/internal/sftpclient"
+	"motty/internal/shellkind"
 	"motty/internal/sshconn"
 )
 
@@ -69,6 +70,9 @@ func (b *aiBackend) Sessions(ctx context.Context) ([]gate.SessionInfo, error) {
 				continue
 			}
 			info := b.state.aiSessionInfo(session)
+			if info.Ready && info.Desktop == "" {
+				info.TerminalReady = desktopTerminalReady(session.term)
+			}
 			info.Active = session.ID == b.state.activeSessionID
 			out = append(out, info)
 		}
@@ -89,12 +93,23 @@ func (b *aiBackend) ReadTerminal(ctx context.Context, args tools.TerminalReadArg
 			return "", errNoShell
 		}
 		var text string
+		limit := min(args.Lines, maxScreenLines)
 		if args.Scope == tools.ScopeScrollback {
 			text = string(session.term.screen.AppendRetainedText(nil))
+			if limit <= 0 {
+				limit = tools.DefaultReadLines
+			}
 		} else {
 			text = session.term.screen.Text()
+			// A full-screen app like tmux places its status bar on the bottom
+			// row, so Screen.Text() spans all terminal rows. When the caller
+			// asked for the visible screen without an explicit line cap
+			// (Lines == 0), keep every visible row instead of truncating at 60.
+			if limit <= 0 {
+				limit = maxScreenLines
+			}
 		}
-		return lastLines(text, min(args.Lines, maxScreenLines)), nil
+		return lastLines(text, limit), nil
 	})
 }
 
@@ -130,10 +145,12 @@ func (b *aiBackend) Exec(ctx context.Context, args tools.TerminalExecArgs) (gate
 	return result, nil
 }
 
-// Send writes raw input to the session's terminal. It checks what a terminal
-// must be to take keys at all — a live shell that is not owned by another
-// assistant action, a file transfer or a shell setup — and nothing about a
-// prompt, which is the whole point of the tool.
+// Send writes raw input to a device console. It checks what a terminal must be
+// to take keys at all — a live console that is not owned by another assistant
+// action, a file transfer or a shell setup — and nothing about a prompt, which
+// is the whole point of the tool. A shell takes commands through terminal_exec,
+// which waits for a clean prompt, so raw keys cannot land inside a command
+// still stopping after a timeout or interrupt.
 func (b *aiBackend) Send(ctx context.Context, args tools.TerminalSendArgs) (int, error) {
 	return aiCall(b.state, ctx, func() (int, error) {
 		session, err := b.session(args.Session)
@@ -146,6 +163,9 @@ func (b *aiBackend) Send(ctx context.Context, args tools.TerminalSendArgs) (int,
 		t := session.term
 		if t == nil || t.shell == nil || !t.live {
 			return 0, errNoShell
+		}
+		if t.shellKind() != shellkind.Console {
+			return 0, errTerminalSendShell
 		}
 		if t.exec != nil {
 			return 0, errExecBusy
@@ -160,12 +180,13 @@ func (b *aiBackend) Send(ctx context.Context, args tools.TerminalSendArgs) (int,
 
 func (b *aiBackend) JobStart(ctx context.Context, args tools.TerminalStartArgs) (gate.JobStatus, error) {
 	owner := gate.OutputOwner(ctx)
+	calls, _ := ctx.Value(hubCallsKey{}).(context.Context)
 	return aiCall(b.state, ctx, func() (gate.JobStatus, error) {
 		session, err := b.session(args.Session)
 		if err != nil {
 			return gate.JobStatus{}, err
 		}
-		return b.state.startJob(owner, tools.TerminalExecArgs{Session: sessionHandle(session.ID), Command: args.Command})
+		return b.state.startJob(owner, tools.TerminalExecArgs{Session: sessionHandle(session.ID), Command: args.Command}, calls)
 	})
 }
 

@@ -99,9 +99,17 @@ type connectEnv struct {
 	// ProxyCommandUnconfirmed is what a proxy command imported from an SSH
 	// config reports, instead of running, until the user confirms it.
 	ProxyCommandUnconfirmed error
+	// ProxyProfileUnconfirmed directs the user to the shared profile's editor.
+	ProxyProfileUnconfirmed error
 	// ProxyCommandRefused, when set, is what every proxy command reports
 	// instead of running: an agent's connections start none.
 	ProxyCommandRefused error
+	// SSHDebugLog receives the redacted connection trace when detailed SSH
+	// logging is enabled.
+	SSHDebugLog func(format string, args ...any)
+	// SSHDebugEnabled is consulted for every line, so an open connection
+	// follows the switch after it changes.
+	SSHDebugEnabled func() bool
 }
 
 // passwordReader looks up a saved secret by name. *vault.Vault is one.
@@ -322,7 +330,14 @@ func (catalog *hostCatalog) authenticationFor(host Host) sshconn.Authentication 
 			Methods:          sshconn.AuthPublicKey | sshconn.AuthKeyboardInteractive,
 			RequirePublicKey: true,
 		}
-		if fingerprint := strings.TrimSpace(host.Identity); fingerprint != "" {
+		// A key identity names the key to use when the host itself does not.
+		fingerprint := strings.TrimSpace(host.Identity)
+		if fingerprint == "" {
+			if entry, ok := catalog.credentialByID(host.Credential); ok && entry.usesKey() {
+				fingerprint = entry.Key
+			}
+		}
+		if fingerprint != "" {
 			authentication.IdentityFiles = []string{}
 			if identity, ok := catalog.identityForFingerprint(fingerprint); ok {
 				authentication.IdentityFiles = []string{identity.Path}
@@ -511,14 +526,14 @@ func (catalog *hostCatalog) proxyWouldCycleExcluding(targetID, jumpID, excludeRo
 // proxyWithPassword is the saved proxy with its password, as a connection is
 // given it, or nil for none.
 func (catalog *hostCatalog) proxyWithPassword(saved outboundProxy, passwordSecret string, env connectEnv) *sshconn.Proxy {
-	if saved.kind == sshconn.ProxyNone || saved.address == "" {
-		return nil
-	}
 	if saved.kind == sshconn.ProxyCommand {
 		proxy := &sshconn.Proxy{Kind: saved.kind, Command: saved.address, Bypass: splitBypass(saved.bypass)}
+		commandErr := sshconn.CheckProxyCommand(saved.address)
 		switch {
 		case env.ProxyCommandRefused != nil:
 			proxy.Err = env.ProxyCommandRefused
+		case commandErr != nil:
+			proxy.Err = commandErr
 		case saved.unconfirmed:
 			proxy.Err = env.ProxyCommandUnconfirmed
 			if proxy.Err == nil {
@@ -527,12 +542,17 @@ func (catalog *hostCatalog) proxyWithPassword(saved outboundProxy, passwordSecre
 		}
 		return proxy
 	}
+	if saved.kind == sshconn.ProxyNone || saved.address == "" {
+		return nil
+	}
 	proxy := &sshconn.Proxy{Kind: saved.kind, Address: saved.address, Username: saved.user, Bypass: splitBypass(saved.bypass)}
 	if saved.user != "" && env.Passwords != nil {
 		password, found, err := env.Passwords.Get(passwordSecret)
 		switch {
-		case errors.Is(err, vault.ErrNeedsConversion):
+		case errors.Is(err, vault.ErrNeedsConversion) && env.ProxyLocked != nil:
 			proxy.Err = env.ProxyLocked
+		case err != nil:
+			proxy.Err = err
 		case err == nil && found:
 			proxy.Password = password
 		}
@@ -548,7 +568,7 @@ var errProxyCommandUnconfirmed = errors.New("the proxy command imported from an 
 // proxyForHost resolves a host's policy at connection time so inherited hosts
 // observe later changes to the global proxy.
 func (catalog *hostCatalog) proxyForHost(host Host, env connectEnv) *sshconn.Proxy {
-	if host.Protocol == protocolSerial || host.Protocol == protocolADB {
+	if host.Protocol == protocolSerial || host.Protocol == protocolADB || host.Protocol == protocolWeb {
 		return nil
 	}
 	if host.ProxyProfile != "" {
@@ -559,8 +579,11 @@ func (catalog *hostCatalog) proxyForHost(host Host, env connectEnv) *sshconn.Pro
 			return nil
 		}
 		saved := profile.outboundProxy()
+		if saved.unconfirmed {
+			env.ProxyCommandUnconfirmed = env.ProxyProfileUnconfirmed
+		}
 		saved.bypass = host.ProxyBypass
-		return catalog.proxyWithPassword(saved, proxyProfileSecretName(profile.ID), env)
+		return catalog.proxyWithPassword(saved, profile.passwordSecretName(), env)
 	}
 	if host.Proxy == nil {
 		return catalog.proxyWithPassword(catalog.proxy, proxyPasswordSecret, env)
@@ -586,8 +609,11 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 		AdditionalIdentityFiles: catalog.identityPaths(),
 		Authentication:          make(map[sshconn.Endpoint]sshconn.Authentication, 1),
 		InteractiveOnly:         host.InteractiveOnly,
+		ProbesRefused:           host.ProbesRefused,
 		DeviceConsole:           host.DeviceConsole,
 		Notify:                  env.Notify,
+		DebugLog:                env.SSHDebugLog,
+		DebugEnabled:            env.SSHDebugEnabled,
 		Proxy:                   proxy,
 	}
 	if env.Passwords != nil {
@@ -600,6 +626,7 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 	chain, valid := catalog.proxyChainFor(host)
 	config.Algorithms = catalog.algorithmsFor(host, chain)
 	disableKeepAliveForTunnel(host, &config)
+	config.TrustTunnelHostKey = loopbackTunnel(host)
 	if !valid {
 		config.Host = ""
 	} else if len(chain) > 0 {
@@ -634,7 +661,7 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 func (catalog *hostCatalog) keepAliveFor(host Host) sshconn.KeepAliveConfig {
 	options := host.SSHOptions
 	if options != nil && (options.ServerAliveInterval != nil || options.ServerAliveCountMax != nil) {
-		config := sshconn.KeepAliveConfig{UseTCP: host.interactiveOnly()}
+		config := sshconn.KeepAliveConfig{UseTCP: host.probesDisabled()}
 		if options.ServerAliveInterval != nil {
 			config.Interval = time.Duration(*options.ServerAliveInterval) * time.Second
 		} else {
@@ -655,7 +682,7 @@ func (catalog *hostCatalog) keepAliveFor(host Host) sshconn.KeepAliveConfig {
 		// dead. An interactive-only host uses the same count for its TCP
 		// keepalive.
 		count := 3
-		return sshconn.KeepAliveConfig{Interval: catalog.connectionKeepAlive, CountMax: &count, UseTCP: host.interactiveOnly()}
+		return sshconn.KeepAliveConfig{Interval: catalog.connectionKeepAlive, CountMax: &count, UseTCP: host.probesDisabled()}
 	}
 	return sshconn.KeepAliveConfig{}
 }
@@ -719,6 +746,7 @@ func decodeHosts(saved []savedHost, known map[string]uint32, next uint32) (hosts
 			ID: id, CatalogID: entry.ID, Label: entry.Label, Group: strings.TrimSpace(entry.Group), Notes: restoredHostNotes(entry.Notes),
 			Address: entry.Address, User: entry.User, Port: entry.Port, System: sshconn.ParseRemoteSystem(entry.System),
 			ProbesAnswered: entry.ProbesAnswered,
+			ProbesRefused:  entry.ProbesRefused,
 		}
 		if !host.applyTransport(entry.savedTransport) || !validWSLEndpoint(host) {
 			if !kept {

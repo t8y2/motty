@@ -154,6 +154,9 @@ func (state *State) answerLoginPassword(session *Session, line string) bool {
 	t.loginPassword = loginPasswordWatch{}
 	if sent {
 		t.login.notePasswordSent()
+		if t.injection.subshell.pending {
+			t.injection.subshell.outputSeen = false
+		}
 		state.status = fmt.Sprintf(state.messages.Autofill.StatusFiredFmt, state.messages.Tools.LoginPasswordField)
 	}
 	return true

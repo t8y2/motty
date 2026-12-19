@@ -46,6 +46,10 @@ settle 400
 expect state id:file-tabs/settings-tab selected
 shot /tmp/issue1177-cycled.png
 # Vertical tab layout: the tabs live in the sidebar, so the bar has no settings tab.
+click "外观"
+settle 400
+scroll 900 500 0 600
+settle 400
 click "垂直"
 settle 600
 shot /tmp/issue1177-vertical.png

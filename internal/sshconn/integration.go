@@ -11,11 +11,28 @@ import (
 
 const shellIntegrationProbe = `printf '\036motty-shell:%s\037\n' "$SHELL"`
 
+// shellRZProbe asks whether rz is on the login account's path, for uploading
+// files dropped on a terminal as the shell's own user.
+const shellRZProbe = `command -v rz`
+
 // shellProbe asks the login shell which family it belongs to. It is one portable
 // command on purpose: Windows OpenSSH runs exec requests through cmd.exe, which
 // executes only the first line of a multiline command. The integration path is
 // asked for separately, only after the shell is known to be POSIX.
 const shellProbe = shellkind.Probe
+
+// ErrIntegrationUnavailable reports that the shell integration's own command
+// sessions cannot be used on this connection: the host is kept to its
+// interactive session, or the server's banner is not a recognized
+// implementation. The caller can still reach the shell over the pty; see
+// PtyDirectoryIntegration.
+var ErrIntegrationUnavailable = errors.New("sshconn: shell integration needs a command session")
+
+// ErrIntegrationUnsupported reports that the shell is reachable over the pty but
+// not one whose integration the uploaded script installs (anything but Bash and
+// Zsh). It is distinct from ErrIntegrationUnavailable: the server permits
+// command sessions, the shell itself is what the integration does not cover.
+var ErrIntegrationUnsupported = errors.New("sshconn: shell does not support integration")
 
 // ProbeShell learns the server's login shell over a command session. It must be
 // called only after the interactive shell session is open: on the first session
@@ -23,35 +40,103 @@ const shellProbe = shellkind.Probe
 // banner does not name a full server is not asked at all, and a refusal is
 // reported to the connection the way every optional probe is.
 func (conn *Conn) ProbeShell(ctx context.Context) (path string, kind shellkind.Kind) {
-	if conn.config.interactiveOnly() || !standardImplementation(conn.Status().ServerVersion) {
-		return "", shellkind.Unknown
+	path, kind, _ = conn.ProbeShellResult(ctx)
+	return path, kind
+}
+
+// ProbeShellResult is ProbeShell that also reports why it could not answer:
+// ErrIntegrationUnavailable when the connection has no command session to ask
+// on, and the probe's own error when the server refused or never answered it.
+// Callers use that to tell an unreachable integration apart from an unreachable
+// shell: the first can still be typed into the pty, the second cannot.
+func (conn *Conn) ProbeShellResult(ctx context.Context) (path string, kind shellkind.Kind, err error) {
+	if conn.commandSessionsDisabled() || !standardImplementation(conn.Status().ServerVersion) {
+		return "", shellkind.Unknown, ErrIntegrationUnavailable
 	}
 	probes := conn.probeState()
 	probes.begin()
 	data, err := conn.RunCommand(ctx, shellProbe, 4096)
 	conn.endProbeCommand(probeOutcome(ctx, conn.ctx, err))
 	if err != nil {
-		return "", shellkind.Unknown
+		return "", shellkind.Unknown, err
 	}
 	kind = shellkind.ParseProbe(string(data))
 	if kind != shellkind.POSIX {
-		return "", kind
+		return "", kind, nil
 	}
 	probes.begin()
 	data, err = conn.RunCommand(ctx, shellIntegrationProbe, 4096)
 	conn.endProbeCommand(probeOutcome(ctx, conn.ctx, err))
 	if err != nil {
-		return "", kind
+		return "", kind, err
 	}
 	_, value, ok := strings.Cut(string(data), "\x1emotty-shell:")
 	if !ok {
-		return "", kind
+		return "", kind, nil
 	}
 	shell, _, ok := strings.Cut(value, "\x1f")
 	if !ok {
-		return "", kind
+		return "", kind, nil
 	}
-	return shell, kind
+	return shell, kind, nil
+}
+
+func validUnixUsername(user string) bool {
+	if user == "" || len(user) > 64 || user[0] == '-' {
+		return false
+	}
+	for i := 0; i < len(user); i++ {
+		c := user[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.') {
+			return false
+		}
+	}
+	return true
+}
+
+// ProbeUserShell learns the login shell configured for user on a standard POSIX
+// server over a command session. It returns an empty string when the server is
+// not a standard POSIX host, the user name is invalid, or the account database
+// does not name an absolute shell path.
+func (conn *Conn) ProbeUserShell(ctx context.Context, user string) string {
+	if !validUnixUsername(user) || conn.commandSessionsDisabled() || !standardImplementation(conn.Status().ServerVersion) {
+		return ""
+	}
+	cmd := `_motty_s=$(getent passwd ` + shellQuote(user) + ` 2>/dev/null | cut -d: -f7); ` +
+		`[ -n "$_motty_s" ] || _motty_s=$(awk -F: -v u=` + shellQuote(user) + ` '$1==u {print $7; exit}' /etc/passwd 2>/dev/null); ` +
+		`printf '\036motty-shell:%s\037\n' "$_motty_s"`
+	probes := conn.probeState()
+	probes.begin()
+	data, err := conn.RunCommand(ctx, cmd, 4096)
+	conn.endProbeCommand(probeOutcome(ctx, conn.ctx, err))
+	if err != nil {
+		return ""
+	}
+	_, value, ok := strings.Cut(string(data), "\x1emotty-shell:")
+	if !ok {
+		return ""
+	}
+	shell, _, ok := strings.Cut(value, "\x1f")
+	if !ok || !validStartDirectory(shell) {
+		return ""
+	}
+	return shell
+}
+
+// ProbeRZ reports whether the server has rz on the login account's path. It is
+// an optional command probe: a host confined to its interactive session, a
+// remembered refusal or a banner that is not a standard server answers false
+// without sending it.
+func (conn *Conn) ProbeRZ(ctx context.Context) bool {
+	if conn.commandSessionsDisabled() || !standardImplementation(conn.Status().ServerVersion) {
+		return false
+	}
+	probes := conn.probeState()
+	probes.begin()
+	_, err := conn.RunCommand(ctx, shellRZProbe, 256)
+	failure, answered := probeOutcome(ctx, conn.ctx, err)
+	conn.endProbeCommand(failure, answered)
+	return err == nil
 }
 
 // IntegrationArgs is how a shell of this machine starts with directory and
@@ -99,7 +184,7 @@ func IntegrationCommandStartMarker(token string) []byte {
 func (conn *Conn) UploadIntegration(ctx context.Context, shellPath, token, directory string) (string, error) {
 	name := path.Base(shellPath)
 	if !validIntegrationToken(token) || (name != "bash" && name != "zsh") {
-		return "", errors.New("sshconn: shell does not support integration")
+		return "", ErrIntegrationUnsupported
 	}
 	start := ""
 	if validStartDirectory(directory) {
@@ -108,9 +193,9 @@ func (conn *Conn) UploadIntegration(ctx context.Context, shellPath, token, direc
 	var body string
 	if name == "bash" {
 		body = "_motty_runtime=$(mktemp -d \"${TMPDIR:-/tmp}/motty-inject.XXXXXXXX\") || _motty_runtime=\n" +
-			start + bashHooks(directoryReportFunction, false) + "\n" + firstPromptEraseBash + "\n"
+			start + bashWithoutAllexport(bashHooks(directoryReportFunction(false), false)+"\n"+firstPromptEraseBash) + "\n"
 	} else {
-		body = start + zshIntegration(directoryReportFunction) + "\n" + firstPromptEraseZsh + "\n"
+		body = start + zshIntegration(directoryReportFunction(true)) + "\n" + firstPromptEraseZsh + "\n"
 	}
 	body = strings.ReplaceAll(body, "__MOTTY_INPUT_TOKEN__", token)
 	body = strings.ReplaceAll(body, "__MOTTY_SUFFIX__", integrationSuffix+token)
@@ -174,6 +259,77 @@ func integrationActivation(name, token, file, dir string) string {
 	return ""
 }
 
+// ptyDirectoryInstall is the reporting hook the pty-only integration installs.
+// It is written to be parsed by both Bash and Zsh without naming either in
+// advance: the shell test in its last line picks the hook that shell has, and
+// the branch the other shell would take is never run. It reports the folder with
+// OSC 7 on every prompt, percent-encoding the path the way the uploaded script
+// does, and clears the hidden injection line's leftover from the first prompt.
+// It does not report the command/prompt markers, which the uploaded file adds;
+// a pty-only shell follows the folder but does not get their extra behaviour.
+const ptyDirectoryInstall = `__motty_encode_path() { local LC_ALL=C _motty_char _motty_hex _motty_i; _motty_path=; for ((_motty_i=0; _motty_i<${#1}; _motty_i++)); do _motty_char=${1:_motty_i:1}; case $_motty_char in [a-zA-Z0-9/._~-]) _motty_path=$_motty_path$_motty_char ;; *) printf -v _motty_hex '%%%02X' "'$_motty_char"; _motty_path=$_motty_path%${_motty_hex: -2} ;; esac; done; }
+__motty_oscdir() { local _motty_status=$?; local _motty_path=; __motty_encode_path "$PWD"; printf '\033]7;file://%s%s\007' "${HOSTNAME:-${HOST:-}}" "$_motty_path"; if [ -n "${_motty_first_prompt-}" ]; then PS1=$_motty_first_prompt_erase$PS1; unset _motty_first_prompt; __motty_theme_separator_hide; elif [ -n "${_motty_first_prompt_erase-}" ]; then PS1=${PS1/"$_motty_first_prompt_erase"/}; __motty_theme_separator_restore; fi; return "$_motty_status"; }
+if [ -n "${BASH_VERSION-}" ]; then __motty_theme_separator_hide() { :; }; __motty_theme_separator_restore() { :; }; _motty_first_prompt_erase='\[\e]7777;motty-first-prompt\a\r\e[2K\]'; case ${PROMPT_COMMAND-} in *__motty_oscdir*) ;; *) PROMPT_COMMAND="__motty_oscdir${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;; esac; elif [ -n "${ZSH_VERSION-}" ]; then ` + promptThemeSeparator + `_motty_first_prompt_erase=$'%{\e]7777;motty-first-prompt\a\r\033[2K%}'; typeset -ga precmd_functions; case " ${precmd_functions[*]} " in *"__motty_oscdir"*) ;; *) precmd_functions+=(__motty_oscdir) ;; esac; fi; _motty_first_prompt=1`
+
+// PtyDirectoryIntegration returns the line that installs folder reporting by
+// typing it into the running shell, for a server that will not open the command
+// session the uploaded integration needs (a bastion that permits only the
+// interactive shell). It is the same history-guarded, output-hidden form the
+// upload uses: the line disables history, installs the hook, drops the one line
+// the shell recorded, restores history and ends with the private ready marker.
+// The shell family is not probed first, so the hook itself branches on
+// BASH_VERSION/ZSH_VERSION. A directory that names an existing absolute path is
+// entered first, as the uploaded file does. It returns "" for a token that is
+// not accepted.
+func PtyDirectoryIntegration(token, directory string) string {
+	if !validIntegrationToken(token) {
+		return ""
+	}
+	start := ""
+	if validStartDirectory(directory) {
+		start = "cd -- " + shellQuote(directory) + " 2>/dev/null; "
+	}
+	ready := "printf '\\033]7777;motty-ready;" + token + "\\007'"
+	prune := `_motty_hist=$(HISTTIMEFORMAT= history 1); case $_motty_hist in *"_motty_hist_on="*) history -d "$(printf '%s\n' "$_motty_hist" | awk '{print $1}')" 2>/dev/null ;; esac; set -o history; unset _motty_hist`
+	guard := " " + integrationEchoTag + token + "; _motty_hist_on=; " +
+		`if [ -n "${BASH_VERSION-}" ]; then if [[ -o history ]]; then _motty_hist_on=1; set +o history; fi; ` +
+		`elif [ -n "${ZSH_VERSION-}" ]; then fc -p 2>/dev/null; _motty_hist_on=z; fi; `
+	restore := `; if [ "${_motty_hist_on-}" = 1 ]; then ` + prune +
+		`; elif [ "${_motty_hist_on-}" = z ]; then fc -P 2>/dev/null; fi; unset _motty_hist_on; ` + ready + "\n"
+	// One physical line, terminated once at the end. An interactive line editor
+	// that changes history state cannot reorder the rest of a line it has already
+	// buffered as typeahead, as it could reorder later lines of a multi-line
+	// paste; the hook's own semicolons keep the statements separate.
+	install := strings.ReplaceAll(ptyDirectoryInstall, "\n", "; ")
+	return guard + start + install + restore
+}
+
+// PtyShellIntegration returns PtyDirectoryIntegration for this connection and
+// whether it is safe to type into the pty at all. Standard server
+// implementations and recognized direct-session bastion proxies (such as OsmSSH)
+// qualify: their pty is the target login shell, so a script typed into it runs.
+// Unrecognized gateway banners, interactive-only hosts, and device consoles are
+// not typed to, because their pty may be a menu or command line rather than a
+// shell.
+//
+// The hook is Bash and Zsh syntax, and branches on those shells at run time so
+// no family probe is needed. That is what a bastion whose pty is a Unix login
+// shell needs, and it is only safe there: a Windows host's pty runs Windows
+// PowerShell or cmd.exe, which cannot parse the line, so typing it would print
+// the raw script and a parse error and leave the prompt broken (issue #2882).
+// A Windows host is therefore never offered the hook and runs unintegrated when
+// its probe could not answer; a host whose probe answered PowerShell or cmd.exe
+// is integrated by the caller's own line, not this one.
+func (conn *Conn) PtyShellIntegration(token, directory string) (string, bool) {
+	status := conn.Status()
+	if conn.commandSessionsDisabled() ||
+		!ptyShellImplementation(status.ServerVersion) || status.System == SystemWindows {
+		return "", false
+	}
+	line := PtyDirectoryIntegration(token, directory)
+	return line, line != ""
+}
+
 // Only recognized Unix shells opt into the startup shim. The probe and shim
 // never write commands to an already running interactive program.
 func integrationCommand(shell string, tokens ...string) string {
@@ -228,7 +384,7 @@ func integrationScriptWith(shell string, forceTrap bool, tokens ...string) strin
 	if name != "bash" && name != "zsh" {
 		return ""
 	}
-	return startScript(name, directoryReportFunction, suffix, forceTrap)
+	return startScript(name, directoryReportFunction(name == "zsh"), suffix, forceTrap)
 }
 
 func validIntegrationToken(token string) bool {
@@ -238,7 +394,11 @@ func validIntegrationToken(token string) bool {
 }
 
 // startScript starts the shell in $1 ("bash" or "zsh") with a private startup
-// that sources the user's own files and then reports through report.
+// that sources the user's own files and then reports through report. It ends
+// with exec so the interactive shell replaces sh as the PTY session leader:
+// otherwise sh stays as the session leader waiting on its child, defers the
+// trapped SIGHUP when the PTY closes, and leaves foreground jobs orphaned
+// (issue #2742). Both shells remove $_motty_dir themselves once initialized.
 func startScript(name, report, suffix string, forceTrap bool) string {
 	script := `if [ -n "${2-}" ]; then cd -- "$2" 2>/dev/null; fi
 _motty_umask=$(umask)
@@ -252,7 +412,9 @@ trap 'exit 143' TERM
 	if name == "bash" {
 		script += "cat > \"$_motty_dir/bashrc\" <<'MOTTY_BASH'\n" + bashIntegration(report, forceTrap) + "\nMOTTY_BASH\n" +
 			`umask "$_motty_umask"
-MOTTY_SHELL_DIR=$_motty_dir "$1" --rcfile "$_motty_dir/bashrc" -i
+MOTTY_SHELL_DIR=$_motty_dir
+export MOTTY_SHELL_DIR
+exec "$1" --rcfile "$_motty_dir/bashrc" -i
 `
 	} else {
 		script += `cat > "$_motty_dir/.zshenv" <<'MOTTY_ENV'
@@ -291,10 +453,13 @@ command rm -rf -- "$_motty_runtime"
 unset _motty_runtime _motty_user_zdotdir _motty_user_zdotdir_set
 MOTTY_ZSH
 umask "$_motty_umask"
-MOTTY_USER_ZDOTDIR=${ZDOTDIR-$HOME} MOTTY_USER_ZDOTDIR_SET=${ZDOTDIR+x} ZDOTDIR=$_motty_dir "$1" -l
+MOTTY_USER_ZDOTDIR=${ZDOTDIR-$HOME}
+MOTTY_USER_ZDOTDIR_SET=${ZDOTDIR+x}
+ZDOTDIR=$_motty_dir
+export MOTTY_USER_ZDOTDIR MOTTY_USER_ZDOTDIR_SET ZDOTDIR
+exec "$1" -l
 `
 	}
-	script += "_motty_status=$?\nexit \"$_motty_status\"\n"
 	script = strings.ReplaceAll(script, "__MOTTY_INPUT_TOKEN__", strings.TrimPrefix(suffix, integrationSuffix))
 	return strings.ReplaceAll(script, "__MOTTY_SUFFIX__", suffix)
 }
@@ -357,6 +522,7 @@ func validVariableName(name string) bool {
 // rest read as terminal output.
 const wslReportFunction = `__motty_report() {
     local _motty_status=$?
+    ` + reportAllexportOff + `
     __motty_input_report
     if [[ $PWD != "${_motty_wsl_pwd-}" ]]; then
         _motty_wsl_pwd=$PWD
@@ -378,6 +544,7 @@ const wslReportFunction = `__motty_report() {
         *"$_motty_prompt_marker") ;;
         *) PS1=$PS1$_motty_prompt_marker ;;
     esac
+    ` + reportAllexportRestore + `
     return "$_motty_status"
 }`
 
@@ -435,6 +602,34 @@ const (
 	firstPromptEraseZsh  = `_motty_first_prompt_erase=$'%{\e]7777;motty-first-prompt\a\r\033[2K%}'; _motty_first_prompt=1; ` + firstPromptSPOffZsh
 )
 
+// promptThemeSeparator holds the helpers that keep a prompt theme from taking
+// the row Motty has to replace. Powerlevel10k prints the blank line that
+// separates the command output from the prompt while PS1 expands, before the
+// prompt text is written. Motty's erase is part of the prompt text, so that
+// line arrives first: it erases the right half of the first prompt, moves the
+// cursor to the next row, and the erase that follows clears that empty row
+// instead. Half of the first prompt is left on screen and a second one appears
+// below it (issue #3533).
+//
+// The theme prints that line from the index of its separator, and only when
+// the separator has content, so pointing the index at an empty element of the
+// theme's own array skips the line for the prompt that replaces the first one.
+// The index is put back with the prompt after it, which is the first one the
+// user sees with the theme's blank line again.
+//
+// This is Zsh-only: Powerlevel10k is a Zsh theme, and the helpers use Zsh
+// parameter syntax (${+name}) that Bash rejects with "bad substitution"
+// (issue #3552). Bash integration must not define or call them.
+const promptThemeSeparator = `__motty_theme_separator_hide() { if (( ${+_p9k_empty_line_idx} )) && [[ -z ${_p9k_t[3]-} ]]; then _motty_theme_separator_index=$_p9k_empty_line_idx
+        typeset -gi _p9k_empty_line_idx=3
+        _motty_theme_separator_hidden=1
+    fi; }
+__motty_theme_separator_restore() { if [[ -n ${_motty_theme_separator_hidden-} ]]; then unset _motty_theme_separator_hidden
+        typeset -gi _p9k_empty_line_idx=$_motty_theme_separator_index
+        unset _motty_theme_separator_index
+    fi; }
+`
+
 // firstPromptSPOffZsh keeps PROMPT_SP off for the next prompt only; the
 // __motty_prompt_sp precmd hook puts the user's setting back after it. A shell
 // the integration starts itself prints that prompt on a fresh line, so the mark
@@ -446,8 +641,18 @@ const firstPromptSPOffZsh = `_motty_prompt_sp_was=; [[ -o prompt_sp ]] && _motty
 
 // Encode bytes, not characters: file URI reserved characters and non-ASCII
 // paths must round-trip through the terminal parser without shell evaluation.
-const directoryReportFunction = `__motty_report() {
+// Only Zsh defines the prompt-theme helpers, so only its report calls them.
+// bashIntegration does not define promptThemeSeparator precisely so that this
+// hook can never reach a Bash prompt (issue #3552).
+func directoryReportFunction(zsh bool) string {
+	themeHide, themeRestore := "", ""
+	if zsh {
+		themeHide = "\n        __motty_theme_separator_hide"
+		themeRestore = "\n        __motty_theme_separator_restore"
+	}
+	return `__motty_report() {
     local _motty_status=$?
+    ` + reportAllexportOff + `
     __motty_input_report
     local _motty_path=
     __motty_encode_path "$PWD"
@@ -456,20 +661,45 @@ const directoryReportFunction = `__motty_report() {
     printf '\033]7;file://%s%s\007' "${HOSTNAME:-${HOST:-}}" "$_motty_path"
     if [[ -n ${_motty_first_prompt-} ]]; then
         PS1=$_motty_first_prompt_erase$PS1
-        unset _motty_first_prompt
+        unset _motty_first_prompt` + themeHide + `
     elif [[ -n ${_motty_first_prompt_erase-} ]]; then
-        PS1=${PS1/"$_motty_first_prompt_erase"/}
+        PS1=${PS1/"$_motty_first_prompt_erase"/}` + themeRestore + `
     fi
     case $PS1 in
         *"$_motty_prompt_marker") ;;
         *) PS1=$PS1$_motty_prompt_marker ;;
     esac
+    ` + reportAllexportRestore + `
     return "$_motty_status"
 }`
+}
 
 func bashIntegration(report string, forceTrap bool) string {
-	return bashIntegrationHead + bashHooks(report, forceTrap)
+	return bashIntegrationHead + bashWithoutAllexport(bashHooks(report, forceTrap))
 }
+
+// bashWithoutAllexport runs script with set -a (allexport) off and puts the
+// user's setting back after it. A profile that turns allexport on and leaves it
+// on would otherwise export everything the integration defines or changes:
+// its functions and token-bearing variables, and PS0 and PS1 with the markers
+// in them. A child shell (bash, su, sudo -s) then inherits prompts that call
+// functions it does not have, such as the __systemd_osc_context_ps0 that
+// systemd 258's /etc/profile.d hook puts in PS0, and prints "command not
+// found" before every command; or it prints this shell's markers, bound to
+// this shell's token, for commands this shell never ran.
+func bashWithoutAllexport(script string) string {
+	return "case $- in *a*) _motty_allexport=1; set +a ;; *) _motty_allexport= ;; esac\n" + script +
+		"\n[[ -z $_motty_allexport ]] || set -a\nunset _motty_allexport"
+}
+
+// reportAllexportOff and reportAllexportRestore keep a prompt's own edits of
+// PS1 from exporting it under set -a, for the same reason as
+// bashWithoutAllexport. The report function runs on every prompt, so the switch
+// is a test of $-, not a subshell.
+const (
+	reportAllexportOff     = `local _motty_allexport=; [[ $- != *a* ]] || { _motty_allexport=1; set +a; }`
+	reportAllexportRestore = `[[ -z $_motty_allexport ]] || set -a`
+)
 
 // bashHooks is the part of the integration that installs the reporting into the
 // current shell, without starting or sourcing anything. The startup wrapper
@@ -510,9 +740,10 @@ _motty_prompt_marker='\[\e]133;B__MOTTY_SUFFIX__\a\]'
 # inherited value expands to nothing there (no "command not found", $? and the
 # user's own entries untouched) while this shell expands it to the real hook.
 _motty_active=1
-# set -a (allexport) exports every assignment, including this flag; with it
-# exported, su's shell would inherit the gate switched on and the wrapped
-# entries would run again. Keep it local whatever the profile asked for.
+# With the flag exported, su's shell would inherit the gate switched on and the
+# wrapped entries would run again. allexport is already off here, but a flag
+# that came in through the environment would stay exported, so keep it local
+# whatever the profile or the parent asked for.
 export -n _motty_active
 # A site audit hook can make PROMPT_COMMAND readonly, and assigning to it then
 # fails whatever the profile asked for. The reports move into PS1's own command
@@ -529,16 +760,32 @@ _motty_ps1_flags=${_motty_ps1_flags%% *}
 if [[ $_motty_pc_flags == *r* ]]; then
     if [[ $_motty_ps1_flags != *r* ]]; then
         shopt -s promptvars
-        PS1='\[$(__motty_command_finished; __motty_report)\]'$PS1$_motty_prompt_marker
+        case $PS1 in
+            *__motty_report*) ;;
+            *) PS1='\[$(__motty_command_finished; __motty_report)\]'$PS1$_motty_prompt_marker ;;
+        esac
     fi
 else
     case $(declare -p PROMPT_COMMAND 2>/dev/null) in
-        'declare -a '*) PROMPT_COMMAND=('${_motty_active:+__motty_command_finished}' "${PROMPT_COMMAND[@]}" '${_motty_active:+__motty_report}') ;;
-        *) PROMPT_COMMAND='${_motty_active:+__motty_command_finished}'$'\n'${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}'${_motty_active:+__motty_report}' ;;
+        'declare -a '*)
+            case " ${PROMPT_COMMAND[*]} " in
+                *__motty_report*) ;;
+                *) PROMPT_COMMAND=('${_motty_active:+__motty_command_finished}' "${PROMPT_COMMAND[@]}" '${_motty_active:+__motty_report}') ;;
+            esac
+            ;;
+        *)
+            case ${PROMPT_COMMAND-} in
+                *__motty_report*) ;;
+                *) PROMPT_COMMAND='${_motty_active:+__motty_command_finished}'$'\n'${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}'${_motty_active:+__motty_report}' ;;
+            esac
+            ;;
     esac
 fi
 if (( __MOTTY_FORCE__ == 0 && (BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4)) )); then
-    PS0=$'\e]133;C__MOTTY_SUFFIX__\a'${PS0-}
+    case ${PS0-} in
+        *$'\e]133;C__MOTTY_SUFFIX__\a'*) ;;
+        *) PS0=$'\e]133;C__MOTTY_SUFFIX__\a'${PS0-} ;;
+    esac
     printf '\033]133;C__MOTTY_SUFFIX__\007'
 elif [[ $_motty_pc_flags != *r* ]]; then
     # No PS0 before Bash 4.4: report the start of a command line from a DEBUG
@@ -558,7 +805,10 @@ elif [[ $_motty_pc_flags != *r* ]]; then
                 printf '\033]133;C__MOTTY_SUFFIX__\007'
             }
             _motty_armed=0
-            PROMPT_COMMAND='${_motty_active:+__motty_disarm}'$'\n'${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}'${_motty_active:+__motty_arm}'
+            case ${PROMPT_COMMAND-} in
+                *__motty_arm*) ;;
+                *) PROMPT_COMMAND='${_motty_active:+__motty_disarm}'$'\n'${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}'${_motty_active:+__motty_arm}' ;;
+            esac
             # Keep the user's own DEBUG trap and run it first, so that it sees
             # the same $?, $_ and BASH_COMMAND as without us. trap -p is read
             # through a file because a command substitution is a subshell.
@@ -582,7 +832,7 @@ command rm -rf -- "$_motty_runtime"
 unset _motty_runtime _motty_profile _motty_pc_flags _motty_ps1_flags`
 
 func zshIntegration(report string) string {
-	return inputEnvironmentFunction + homeReportFunction + commandFinishedFunction + report + zshIntegrationTail
+	return inputEnvironmentFunction + homeReportFunction + commandFinishedFunction + promptThemeSeparator + report + zshIntegrationTail
 }
 
 const zshIntegrationTail = `
@@ -597,6 +847,32 @@ else
     precmd() { __motty_command_finished; return 0; }
 fi
 precmd_functions+=(__motty_report)
+__motty_zsh_suggestion_color() {
+    [[ -n '__MOTTY_INPUT_TOKEN__' ]] || return 0
+    local style=${ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE-} color= field
+    local -a fields
+    fields=(${(s:,:)style})
+    for field in $fields; do
+        case $field in
+            fg=\#[[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]])
+                color=${field#fg=} ;;
+            fg=black) color=0 ;;
+            fg=red) color=1 ;;
+            fg=green) color=2 ;;
+            fg=yellow) color=3 ;;
+            fg=blue) color=4 ;;
+            fg=magenta) color=5 ;;
+            fg=cyan) color=6 ;;
+            fg=white) color=7 ;;
+            fg=[0-9]|fg=[0-9][0-9]|fg=[0-9][0-9][0-9])
+                color=${field#fg=}
+                (( 10#$color <= 255 )) || color= ;;
+            fg=default) color= ;;
+        esac
+    done
+    builtin printf '\033]777;motty-suggestion;__MOTTY_INPUT_TOKEN__;%s\007' "$color"
+}
+precmd_functions+=(__motty_zsh_suggestion_color)
 # The injection hides the activation line, so the first prompt is drawn with
 # the cursor still after the first one. PROMPT_SP would mark that partial line
 # with a full row of spaces, which wraps from there and leaves the old prompt

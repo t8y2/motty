@@ -82,17 +82,17 @@ func hostListFieldsFromHidden(hidden []string) hostListFields {
 
 // declareHostFieldsMenu declares the list's fields menu under its trigger: one
 // checked row per optional column.
-func (state *State) declareHostFieldsMenu(c ui.C, anchor ui.Box) {
+func (state *State) declareHostFieldsMenu(anchor ui.Box) {
 	if !state.hostFieldsMenu {
 		return
 	}
 	m := state.messages.Tools
 	fields := &state.hostFields
-	ui.Menu(c, anchor, &state.hostFieldsMenu, func(menu *ui.MenuItems) {
+	ui.Menu(anchor, &state.hostFieldsMenu, func(menu *ui.MenuItems) {
 		menu.WidthRange(200, 200)
 		item := func(label string, hidden *bool) {
 			if menu.Item(label).Checked(!*hidden).Clicked() {
-				c.After(func() {
+				ui.After(func() {
 					*hidden = !*hidden
 					state.save()
 				})
@@ -103,6 +103,10 @@ func (state *State) declareHostFieldsMenu(c ui.C, anchor ui.Box) {
 		item(m.HostFieldTags, &fields.hideTags)
 		item(m.HostFieldNotes, &fields.hideNotes)
 		item(m.HostFieldStatus, &fields.hideStatus)
+		menu.Separator()
+		if menu.Item(m.HostResetWidths).Clicked() {
+			ui.After(state.resetHostColumnWidths)
+		}
 	})
 }
 

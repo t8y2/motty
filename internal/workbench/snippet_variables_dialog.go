@@ -89,7 +89,7 @@ func (state *State) openSnippetVariablesDialog(index int, targetSessionID uint32
 	state.modal = modalSnippetVariables
 }
 
-func (state *State) declareSnippetVariablesDialog(c ui.C) {
+func (state *State) declareSnippetVariablesDialog() {
 	prompt := &state.snippetPrompt
 	if prompt.snippetIndex < 0 || prompt.snippetIndex >= len(state.snippets.list) {
 		return
@@ -113,43 +113,43 @@ func (state *State) declareSnippetVariablesDialog(c ui.C) {
 	if prompt.dialogError != "" {
 		errorExtra = 26
 	}
-	listHeight := min(float32(len(prompt.defs))*dialogRowHeight(c.Theme()), snippetVarListMaxHeight(c.Theme()))
+	listHeight := min(float32(len(prompt.defs))*dialogRowHeight(ui.PageTheme()), snippetVarListMaxHeight(ui.PageTheme()))
 	bodyHeight := 24 + listHeight + 22 + snippetVarPreviewHeight + errorExtra + 16
 
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 520, description, bodyHeight)
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 520, description, bodyHeight)
 
 	initialFocus := hitSnippetVarClose
 	if len(prompt.defs) > 0 {
 		initialFocus = hitSnippetVarList.At(0)
 	}
 
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Description: description, Width: 520, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitSnippetVarClose, InitialFocusID: initialFocus,
 	})
 
 	dialog.Body(func() {
-		state.declareSnippetVariablesDialogBody(c, preview)
+		state.declareSnippetVariablesDialogBody(preview)
 	})
 
 	dialog.Footer(func() {
-		if dialogButton(c, state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
-			c.After(func() { state.clickSnippetVariablesDialog(hitSnippetVarCancel) })
+		if dialogButton(state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
+			ui.After(func() { state.clickSnippetVariablesDialog(hitSnippetVarCancel) })
 		}
-		if dialogButton(c, m.SnippetVarRun, components.ButtonDefault, false).Clicked() {
-			c.After(func() { state.clickSnippetVariablesDialog(hitSnippetVarSubmit) })
+		if dialogButton(m.SnippetVarRun, components.ButtonPrimary, false).Clicked() {
+			ui.After(func() { state.clickSnippetVariablesDialog(hitSnippetVarSubmit) })
 		}
 	})
 }
 
-func (state *State) declareSnippetVariablesDialogBody(c ui.C, preview string) {
+func (state *State) declareSnippetVariablesDialogBody(preview string) {
 	prompt := &state.snippetPrompt
 	m, pal := state.messages.Tools, state.pal
 
-	column := ui.Column(c).Fill().PadSides(2, 4, 0, 4)
+	column := ui.Column().Fill().PadSides(2, 4, 0, 4)
 	column.Children(func() {
-		ui.Text(c, m.SnippetVarHint).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18).MarginSides(0, 0, 8, 0)
+		ui.Text(m.SnippetVarHint).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18).MarginSides(0, 0, 8, 0)
 
 		// The fields scroll once they outgrow the dialog, so a snippet with
 		// many variables keeps every field, the preview and the actions
@@ -157,7 +157,7 @@ func (state *State) declareSnippetVariablesDialogBody(c ui.C, preview string) {
 		// the scrollbar reach every field; keyboard focus stays with the
 		// fields on screen, as in every other scrollable list of the app: a
 		// control scrolled out of a clip leaves the tab ring with its hits.
-		list := ui.Scroll(c).MaxHeight(snippetVarListMaxHeight(c.Theme())).FillWidth().Scrollbars()
+		list := ui.Scroll().MaxHeight(snippetVarListMaxHeight(ui.PageTheme())).FillWidth().Scrollbars()
 		list.Children(func() {
 			for i, def := range prompt.defs {
 				if !prompt.fieldBound[i] {
@@ -170,28 +170,28 @@ func (state *State) declareSnippetVariablesDialogBody(c ui.C, preview string) {
 				}
 				// A labelled form field, as the hand-painted dialog showed each
 				// variable's name above its input.
-				ui.FormField(c, &prompt.rows[i], def.Name).Height(dialogRowHeight(c.Theme())).FillWidth().Children(func() {
-					ui.TextField(c, &prompt.fields[i], def.Name, placeholder, ui.WithID(hitSnippetVarList.At(i))).FillWidth()
+				ui.FormField(&prompt.rows[i], def.Name).Height(dialogRowHeight(ui.PageTheme())).FillWidth().Children(func() {
+					ui.TextField(&prompt.fields[i], def.Name, placeholder, ui.WithID(hitSnippetVarList.At(i))).FillWidth()
 				})
 			}
 		})
 		prompt.list, prompt.listSet = list, true
 		prompt.listScroll = list.ScrollState()
 
-		ui.Text(c, m.SnippetVarPreview).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(18).MarginSides(4, 0, 4, 0)
+		ui.Text(m.SnippetVarPreview).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(18).MarginSides(4, 0, 4, 0)
 
-		prompt.preview = ui.Row(c).Fill().Height(snippetVarPreviewHeight).Pad(8).Background(pal.terminal).Radius(radius.control).Border(1, pal.line)
+		prompt.preview = ui.Row().Fill().Height(snippetVarPreviewHeight).Pad(8).Background(pal.terminal).Radius(radius.control).Border(1, pal.line)
 		prompt.preview.Children(func() {
-			area := ui.Scroll(c).FillWidth().MaxHeight(snippetVarPreviewMaxHeight).Scrollbars()
+			area := ui.Scroll().FillWidth().MaxHeight(snippetVarPreviewMaxHeight).Scrollbars()
 			area.Children(func() {
-				ui.Paragraph(c, preview, 0).Mono().FontSize(metrics.FontSizeS).Color(pal.text).LineHeight(16)
+				ui.Paragraph(preview, 0).Mono().FontSize(metrics.FontSizeS).Color(pal.text).LineHeight(16)
 			})
 			prompt.previewScroll, prompt.previewSet = area.ScrollState(), true
 		})
 
 		if prompt.dialogError != "" {
-			ui.TextSelectionArea(c, &prompt.dialogErrorSelection).Children(func() {
-				ui.Text(c, prompt.dialogError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.danger).LineHeight(18).MarginSides(8, 0, 0, 0)
+			ui.TextSelectionArea(&prompt.dialogErrorSelection).Children(func() {
+				ui.Text(prompt.dialogError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.danger).LineHeight(18).MarginSides(8, 0, 0, 0)
 			})
 		}
 	})

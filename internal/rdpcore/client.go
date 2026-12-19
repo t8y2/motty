@@ -28,17 +28,22 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
+	"math/big"
 	"net"
+	"os"
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode/utf16"
 
@@ -61,6 +66,7 @@ import (
 	"motty/internal/rdpcore/protocol/orders"
 	"motty/internal/rdpcore/protocol/pdu"
 	"motty/internal/rdpcore/protocol/pointer"
+	"motty/internal/rdpcore/protocol/rdpdr"
 	"motty/internal/rdpcore/protocol/rdpsnd"
 	"motty/internal/rdpcore/protocol/rdstls"
 	"motty/internal/rdpcore/protocol/rle"
@@ -119,6 +125,9 @@ type BitmapUpdate struct {
 	TopDown      bool   // True for EGFX (top-down); false for legacy (bottom-up)
 	Data         []byte // Raw pixel data (may be RLE-compressed)
 }
+
+// H264TextureUpdate is the GPU surface update passed to OnH264Texture.
+type H264TextureUpdate = egfx.H264TextureUpdate
 
 // Pointer update types for PointerUpdate.Type
 const (
@@ -207,6 +216,7 @@ type Client struct {
 	// AUDIO_PLAYBACK_DVC dynamic channel carry the same PDUs; Windows 11 uses
 	// the dynamic one.
 	soundHandler *rdpsnd.Handler
+	rdpdrHandler *rdpdr.Handler // nil unless drives are shared
 	soundDVC     *dvc.DynChannel
 
 	// Audio input (MS-RDPEAI) over the AUDIO_INPUT dynamic virtual channel.
@@ -241,6 +251,9 @@ type Client struct {
 
 	// certErr is why Options.VerifyCertificate refused the server (Motty addition).
 	certErr error
+	// standardSecurity says the last negotiation selected Standard RDP
+	// Security; it is read from other goroutines (StandardSecurity).
+	standardSecurity atomic.Bool
 
 	// redirection is the Server Redirection PDU the connection being
 	// established follows (MS-RDPBCGR 2.2.13.1): read while dialing,
@@ -303,9 +316,11 @@ type Client struct {
 	onBitmap                 func(*BitmapUpdate)
 	onStridedBitmap          func(x, y, w, h int, data []byte, stride int)
 	onH264Frame              func(*egfx.H264Frame) // H.264 pass-through callback
-	onBeginPaint             func()                // called before batch of display updates
-	onEndPaint               func()                // called after batch of display updates
-	painting                 bool                  // true while inside beginPaint/endPaint (reentrant guard)
+	onH264Texture            func(egfx.H264TextureUpdate)
+	onH264Drop               func(surfaceID uint16)
+	onBeginPaint             func() // called before batch of display updates
+	onEndPaint               func() // called after batch of display updates
+	painting                 bool   // true while inside beginPaint/endPaint (reentrant guard)
 	onPointer                func(*PointerUpdate)
 	onResize                 func(width, height int)
 	onDisconnect             func(error)
@@ -548,8 +563,10 @@ func (c *Client) connect() error {
 		return err
 	}
 	if c.selectedProtocol == x224.ProtocolRDP && c.opts.Security != SecurityStandard {
-		c.abandonAttempt()
-		return fmt.Errorf("%w: the server only offers standard RDP security, which is not protected against an attacker on the path", ErrNegotiationFailed)
+		if c.opts.Security != SecurityNegotiate || !c.opts.StandardSecurityFallback {
+			c.abandonAttempt()
+			return fmt.Errorf("%w: %w", ErrNegotiationFailed, ErrStandardSecurityOnly)
+		}
 	}
 	if c.selectedProtocol != x224.ProtocolRDP && c.opts.Security == SecurityStandard {
 		c.abandonAttempt()
@@ -818,10 +835,19 @@ func (c *Client) negotiateX224WithFallback() error {
 			attempt{x224.ProtocolSSL | x224.ProtocolHybrid, "TLS+NLA", 0},
 			attempt{x224.ProtocolSSL, "TLS", 0},
 		)
+		// A server set to Standard RDP Security alone may refuse a request for
+		// TLS outright (SSL_NOT_ALLOWED_BY_SERVER) instead of selecting it. A
+		// connection allowed to fall back asks it once more for that layer.
+		if c.opts.StandardSecurityFallback {
+			attempts = append(attempts, attempt{x224.ProtocolRDP, "RDP Security", 0})
+		}
 	}
 
 	var lastErr error
 	for i, a := range attempts {
+		if a.protos == x224.ProtocolRDP && c.opts.Security != SecurityStandard && !errors.Is(lastErr, ErrStandardSecurityOnly) {
+			break // the TLS attempts failed for another reason: report it
+		}
 		if i > 0 {
 			// Reconnect TCP for the retry — server closed the previous socket.
 			c.conn.Close()
@@ -850,6 +876,70 @@ func (c *Client) negotiateX224WithFallback() error {
 			slog.String("tried", a.label), slog.Any("err", err))
 	}
 	return lastErr
+}
+
+// StandardSecurity reports whether the last connection negotiated Standard
+// RDP Security, whose keys come from a server key no certificate authority
+// vouches for. It is safe to call while the client runs.
+func (c *Client) StandardSecurity() bool {
+	return c.standardSecurity.Load()
+}
+
+// clientEncryptionMethods are the encryption methods offered in the client
+// security data. Under TLS or NLA they are what mstsc offers, FIPS included: a
+// server whose encryption level is FIPS Compliant refuses a client without it,
+// though TLS then encrypts and none of them is used. Under Standard RDP
+// Security the method chosen encrypts the session, and FIPS (3DES with a
+// 16-byte security header) is not implemented, so it is not offered.
+func clientEncryptionMethods(selectedProtocol uint32) uint32 {
+	methods := sec.Method40Bit | sec.Method56Bit | sec.Method128Bit
+	if selectedProtocol != x224.ProtocolRDP {
+		methods |= sec.MethodFIPS
+	}
+	return methods
+}
+
+// verifyStandardSecurityKey hands the RSA key of a server reached by falling
+// back to Standard RDP Security to Options.VerifyCertificate, as PKIX DER, so
+// the caller can pin it as it pins a TLS certificate. A connection that asked
+// for Standard RDP Security itself is not asked about it.
+func (c *Client) verifyStandardSecurityKey(key sec.RSAPublicKey) error {
+	if c.opts.Security == SecurityStandard || c.opts.VerifyCertificate == nil {
+		return nil
+	}
+	// A redirection's target is asked about too: unlike a TLS target, whose
+	// certificate the redirection may name, nothing vouches for its key.
+	der, err := standardSecurityKeyDER(key)
+	if err != nil {
+		return fmt.Errorf("%w: server key: %v", ErrSecurityExchangeFailed, err)
+	}
+	if err := c.opts.VerifyCertificate(der); err != nil {
+		c.certErr = err
+		return fmt.Errorf("%w: %w", ErrCertificateRejected, err)
+	}
+	return nil
+}
+
+// standardSecurityKeyDER encodes a Standard RDP Security server key, whose
+// modulus is little-endian, as a PKIX public key.
+func standardSecurityKeyDER(key sec.RSAPublicKey) ([]byte, error) {
+	modulus := make([]byte, len(key.Modulus))
+	for i, b := range key.Modulus {
+		modulus[len(modulus)-1-i] = b
+	}
+	public := &rsa.PublicKey{N: new(big.Int).SetBytes(modulus), E: int(key.PubExp)}
+	if public.N.Sign() == 0 || public.E == 0 {
+		return nil, errors.New("empty RSA key")
+	}
+	return x509.MarshalPKIXPublicKey(public)
+}
+
+// peerClosed reports whether err is the peer closing or resetting the
+// connection itself, as opposed to a timeout, a local close, or bad data.
+func peerClosed(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED) ||
+		errors.Is(err, syscall.EPIPE)
 }
 
 // negotiateX224 performs a single X.224 connection negotiation attempt with
@@ -884,11 +974,25 @@ func (c *Client) negotiateX224(requestedProtos uint32) error {
 
 	crBytes := cr.Encode()
 	if err := c.tpktConn.Write(crBytes); err != nil {
+		if c.redirection == nil && peerClosed(err) {
+			return fmt.Errorf("%w: failed to send X.224 CR: %w", ErrNegotiationFailed, err)
+		}
 		return fmt.Errorf("failed to send X.224 CR: %w", err)
 	}
 
 	resp, err := c.tpktConn.Read()
 	if err != nil {
+		if c.redirection == nil && peerClosed(err) {
+			// Some old servers reset the connection when the request offers a
+			// protocol they cannot speak (NLA on a TLS-only server, for one)
+			// instead of answering with a negotiation failure. Reporting it as
+			// a negotiation failure lets the caller retry with the next
+			// protocol set, which is how it learns what the server accepts.
+			// A redirected session does not retry: the server that redirected
+			// it already negotiated TLS, so a target that closes the request
+			// is refusing the session, and its cause is the failure to report.
+			return fmt.Errorf("%w: failed to read X.224 CC: %w", ErrNegotiationFailed, err)
+		}
 		return fmt.Errorf("failed to read X.224 CC: %w", err)
 	}
 
@@ -898,6 +1002,11 @@ func (c *Client) negotiateX224(requestedProtos uint32) error {
 	}
 
 	if cc.Type == x224.TypeRDPNegFail {
+		// Both say TLS cannot be had from this server: its administrator chose
+		// the RDP security layer, or it has no certificate to offer.
+		if cc.FailureCode == x224.FailSSLNotAllowedByServer || cc.FailureCode == x224.FailSSLCertNotOnServer {
+			return fmt.Errorf("%w: %s: %w", ErrNegotiationFailed, x224.FailureReason(cc.FailureCode), ErrStandardSecurityOnly)
+		}
 		return fmt.Errorf("%w: %s", ErrNegotiationFailed, x224.FailureReason(cc.FailureCode))
 	}
 	if c.opts.Security == SecurityTLSOnly && cc.SelectedProto != x224.ProtocolSSL {
@@ -905,6 +1014,7 @@ func (c *Client) negotiateX224(requestedProtos uint32) error {
 	}
 
 	c.selectedProtocol = cc.SelectedProto
+	c.standardSecurity.Store(cc.SelectedProto == x224.ProtocolRDP)
 	c.extendedClientData = cc.Type == x224.TypeRDPNegRsp && cc.Flags&x224.ExtendedClientDataSupported != 0
 	c.logX224.LogAttrs(context.Background(), slog.LevelDebug, "server selected protocol",
 		slog.String("protocol", x224.ProtocolName(c.selectedProtocol)))
@@ -1179,7 +1289,7 @@ func (c *Client) mcsConnect() error {
 	// encryptionMethods contains the methods and extEncryptionMethods is 0.
 	secData := &mcs.ClientSecurityData{
 		EncryptionMethods:    0,
-		ExtEncryptionMethods: 0x0000001B, // 40/56/128-bit + FIPS
+		ExtEncryptionMethods: clientEncryptionMethods(c.selectedProtocol),
 	}
 	clusterFlags := mcs.RedirectionSupported | (mcs.RedirectionVersion5 << 2)
 	if c.opts.ConsoleSession {
@@ -1197,7 +1307,7 @@ func (c *Client) mcsConnect() error {
 	if c.opts.Clipboard {
 		channelDefs = append(channelDefs, mcs.ChannelDef{Name: "cliprdr", Options: mcs.ChannelOptionInitialized | mcs.ChannelOptionEncryptRDP | mcs.ChannelOptionCompressRDP | mcs.ChannelOptionShowProtocol})
 	}
-	if c.opts.Sound != nil || c.opts.AudioInput != nil {
+	if c.opts.Sound != nil || c.opts.AudioInput != nil || len(c.opts.Drives) > 0 {
 		// Windows creates the session's audio endpoints through the device
 		// redirection subsystem, and it sends no sound or audio input formats
 		// unless the rdpdr channel exists. No device is announced and the
@@ -1447,9 +1557,27 @@ func (c *Client) mcsConnect() error {
 		})
 	}
 
-	// The rdpdr channel is present for the audio endpoints, not for device
-	// redirection: its PDUs are read and ignored.
-	if c.opts.Sound != nil || c.opts.AudioInput != nil {
+	// Without shared drives the rdpdr channel is present for the audio
+	// endpoints only, and its PDUs are read and ignored. With drives it
+	// carries the device redirection handshake and the drives' I/O.
+	if len(c.opts.Drives) > 0 {
+		computerName, _ := os.Hostname()
+		if computerName == "" {
+			computerName = "motty"
+		}
+		rdpdrLog := c.log.With("component", "RDPDR")
+		c.rdpdrHandler = rdpdr.NewHandler(func(data []byte) error {
+			return c.sendChannelData("rdpdr", data)
+		}, rdpdrLog, computerName)
+		for i, d := range c.opts.Drives {
+			c.rdpdrHandler.AddDrive(uint32(i+1), d.Name, d.LocalPath, d.ReadOnly)
+		}
+		c.registerChannelHandler("rdpdr", func(_ uint16, data []byte) {
+			if c.rdpdrHandler != nil {
+				c.rdpdrHandler.ProcessPDU(data)
+			}
+		})
+	} else if c.opts.Sound != nil || c.opts.AudioInput != nil {
 		c.registerChannelHandler("rdpdr", func(_ uint16, data []byte) {
 			c.log.LogAttrs(context.Background(), slog.LevelDebug, "rdpdr data ignored", slog.Int("bytes", len(data)))
 		})
@@ -1562,9 +1690,24 @@ func (c *Client) initDVC(maxPDUPayload int, sendFn func([]byte) error) {
 				return c.dvc.SendData(ch.ID, data)
 			}, c.opts.Logger.With("component", "EGFX"))
 			c.egfxHandler.SetClearCodecDecoder(clearcodec.New(c.opts.Logger.With("component", "CLEARCODEC")))
-			if !c.opts.NoAVC && c.opts.H264DecoderFactory != nil {
-				c.egfxHandler.SetH264DecoderFactory(c.opts.H264DecoderFactory)
+			if !c.opts.NoAVC && (c.opts.H264TextureDecoderFactory != nil || c.opts.H264DecoderFactory != nil) {
+				if c.opts.H264DecoderFactory != nil {
+					c.egfxHandler.SetH264DecoderFactory(c.opts.H264DecoderFactory)
+				}
+				if c.opts.H264TextureDecoderFactory != nil {
+					c.egfxHandler.SetH264TextureDecoderFactory(c.opts.H264TextureDecoderFactory)
+				}
 				c.egfxHandler.SetAVCEnabled(true)
+				c.egfxHandler.OnH264Texture(func(update egfx.H264TextureUpdate) {
+					if fn := c.loadOnH264Texture(); fn != nil {
+						fn(update)
+					}
+				})
+				c.egfxHandler.OnH264Drop(func(surfaceID uint16) {
+					if fn := c.loadOnH264Drop(); fn != nil {
+						fn(surfaceID)
+					}
+				})
 			} else if c.loadOnH264Frame() != nil && !c.opts.NoAVC {
 				c.egfxHandler.SetAVCEnabled(true)
 				c.egfxHandler.OnH264Frame(func(f *egfx.H264Frame) {
@@ -1838,6 +1981,13 @@ func (c *Client) securityExchange() error {
 		return fmt.Errorf("%w: %v", ErrSecurityExchangeFailed, err)
 	}
 
+	// A connection that fell back to this layer has the server's key as its
+	// only identity: it is checked before the client random, and the
+	// credentials after it, are sent.
+	if err := c.verifyStandardSecurityKey(blob.Certificate.PublicKey); err != nil {
+		return err
+	}
+
 	// RSA encrypt the client random with the server's public key
 	encryptedRandom := sec.RSAEncrypt(c.clientRandom[:], &blob.Certificate.PublicKey)
 
@@ -1895,6 +2045,15 @@ func (c *Client) sendClientInfo() error {
 	}
 
 	domain, username, password := c.credentials()
+	// The computer's time zone, which a server that redirects it
+	// shows the session's clock by (upstream said UTC).
+	zone := time.Local
+	if c.opts.TimeZone != nil {
+		if loc := c.opts.TimeZone(); loc != nil {
+			zone = loc
+		}
+	}
+	timeZone := sec.EncodeTimeZone(zone, time.Now())
 	info := &sec.ClientInfo{
 		Domain:              domain,
 		Username:            username,
@@ -1904,6 +2063,7 @@ func (c *Client) sendClientInfo() error {
 		RemoteAudio:         false,
 		NoAudioPlayback:     c.opts.Sound == nil,
 		AutoReconnectCookie: c.arcCookie,
+		TimeZone:            timeZone[:],
 	}
 	infoData := sec.EncodeClientInfo(info)
 
@@ -2876,6 +3036,7 @@ func (c *Client) resetForReconnect() {
 	c.writeMu.Unlock()
 
 	c.selectedProtocol = 0
+	c.standardSecurity.Store(false)
 	c.tlsMinVersion = 0
 	c.tlsMaxVersion = 0
 	c.tlsHello = helloGo
@@ -2899,6 +3060,10 @@ func (c *Client) resetForReconnect() {
 		c.soundHandler.Close()
 	}
 	c.soundHandler = nil
+	if c.rdpdrHandler != nil {
+		c.rdpdrHandler.Close()
+	}
+	c.rdpdrHandler = nil
 	if h := c.audinHandler.Swap(nil); h != nil {
 		h.Close()
 	}
@@ -3796,6 +3961,14 @@ func (c *Client) executeOrder(state *orders.DecoderState, ord *orders.Order) {
 	var pixels []byte
 	var x, y, w, h int
 
+	// Framebuffer size for clamping glyph opaque rectangles ("erase to the end
+	// of the line" carries a literal 0x7FFE width). Zero means "unknown", which
+	// the renderer treats as a large cap.
+	fbW, fbH := 0, 0
+	if c.framebuf != nil {
+		fbW, fbH = c.framebuf.Width, c.framebuf.Height
+	}
+
 	switch ord.Type {
 	case orders.OrderGlyphIndex:
 		pixels, x, y, w, h, c.glyphRenderBuf = orders.RenderGlyphIndex(
@@ -3810,7 +3983,7 @@ func (c *Client) executeOrder(state *orders.DecoderState, ord *orders.Order) {
 		}
 	case orders.OrderFastIndex:
 		pixels, x, y, w, h, c.glyphRenderBuf = orders.RenderFastIndex(
-			c.glyphRenderBuf, &state.FastIndex, &c.glyphCache, c.serverBpp, c.palette())
+			c.glyphRenderBuf, &state.FastIndex, &c.glyphCache, c.serverBpp, c.palette(), fbW, fbH)
 		if pixels == nil && c.framebuf != nil {
 			x, y, w, h = orders.RenderFastIndexFB(
 				c.framebuf.Pixels, c.framebuf.Width, c.framebuf.Height,
@@ -3820,7 +3993,7 @@ func (c *Client) executeOrder(state *orders.DecoderState, ord *orders.Order) {
 		}
 	case orders.OrderFastGlyph:
 		pixels, x, y, w, h, c.glyphRenderBuf = orders.RenderFastGlyph(
-			c.glyphRenderBuf, &state.FastGlyph, &c.glyphCache, c.serverBpp, c.palette())
+			c.glyphRenderBuf, &state.FastGlyph, &c.glyphCache, c.serverBpp, c.palette(), fbW, fbH)
 		if pixels == nil && c.framebuf != nil {
 			x, y, w, h = orders.RenderFastGlyphFB(
 				c.framebuf.Pixels, c.framebuf.Width, c.framebuf.Height,
@@ -5681,6 +5854,20 @@ func (c *Client) loadOnH264Frame() func(*egfx.H264Frame) {
 	return fn
 }
 
+func (c *Client) loadOnH264Texture() func(egfx.H264TextureUpdate) {
+	c.cbMu.RLock()
+	fn := c.onH264Texture
+	c.cbMu.RUnlock()
+	return fn
+}
+
+func (c *Client) loadOnH264Drop() func(uint16) {
+	c.cbMu.RLock()
+	fn := c.onH264Drop
+	c.cbMu.RUnlock()
+	return fn
+}
+
 func (c *Client) loadOnBeginPaint() func() {
 	c.cbMu.RLock()
 	fn := c.onBeginPaint
@@ -5789,6 +5976,22 @@ func (c *Client) OnStridedBitmap(fn func(x, y, w, h int, data []byte, stride int
 func (c *Client) OnH264Frame(fn func(*egfx.H264Frame)) {
 	c.cbMu.Lock()
 	c.onH264Frame = fn
+	c.cbMu.Unlock()
+}
+
+// OnH264Texture sets the callback for AVC surface updates decoded on the GPU
+// into a shared texture. It runs in PDU order with OnStridedBitmap updates.
+func (c *Client) OnH264Texture(fn func(egfx.H264TextureUpdate)) {
+	c.cbMu.Lock()
+	c.onH264Texture = fn
+	c.cbMu.Unlock()
+}
+
+// OnH264Drop sets the callback that tells the display a surface's GPU texture
+// layer no longer exists.
+func (c *Client) OnH264Drop(fn func(surfaceID uint16)) {
+	c.cbMu.Lock()
+	c.onH264Drop = fn
 	c.cbMu.Unlock()
 }
 
@@ -6361,12 +6564,18 @@ func (c *Client) Close() error { return c.shut(true) }
 func (c *Client) abandonAttempt() { _ = c.shut(false) }
 
 // shut ends the client for good. The owner's Close during a reconnection is
-// recorded for the reconnecting path to honor (see closeRequested).
+// recorded for the reconnecting path to honor (see closeRequested) and closes
+// the transport of the attempt in flight so that it returns without waiting.
 func (c *Client) shut(owner bool) error {
 	c.closeMu.Lock()
 	if c.reconnecting {
 		if owner {
 			c.closeRequested = true
+			if c.tlsConn != nil {
+				c.tlsConn.Close()
+			} else if c.conn != nil {
+				c.conn.Close()
+			}
 		}
 		c.closeMu.Unlock()
 		return nil
@@ -6421,6 +6630,9 @@ func (c *Client) releaseConnection() {
 	}
 	if c.soundHandler != nil {
 		c.soundHandler.Close()
+	}
+	if c.rdpdrHandler != nil {
+		c.rdpdrHandler.Close()
 	}
 	if h := c.audinHandler.Load(); h != nil {
 		h.Close()

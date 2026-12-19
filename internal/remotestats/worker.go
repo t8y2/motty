@@ -13,7 +13,19 @@ const (
 	// script can slow; later ones are a second apart.
 	firstReadingTimeout = 10 * time.Second
 	readingTimeout      = 5 * time.Second
+	// linuxProbeBudget is the longest one Linux sample can spend in GPU probes:
+	// the script runs the NVIDIA query, its compute-process query and the ROCm
+	// fallback one after another, and a host under load can make each wait out
+	// its timeout and kill grace. A sample that long is still a live command
+	// making progress, so the watchdog must allow for it on top of the interval.
+	linuxProbeBudget = time.Duration(2*(gpuQueryTimeoutSeconds+gpuKillGraceSeconds)+(gpuProcessTimeoutSeconds+gpuKillGraceSeconds)) * time.Second
 )
+
+// linuxWatchdog returns the first-reading and per-reading watchdog deadlines
+// for the Linux sampler, which sleeps interval between samples.
+func linuxWatchdog(interval time.Duration) (first, next time.Duration) {
+	return firstReadingTimeout + linuxProbeBudget, interval + readingTimeout + linuxProbeBudget
+}
 
 // Result is one completed sample. An error is terminal for the worker so a
 // refused or unsupported command is never retried in the background.
@@ -31,6 +43,9 @@ const (
 	kindPOSIX commandKind = iota
 	kindWindows
 	kindDarwin
+	// kindDevice samples a network device's console through a command line of
+	// its own: no shell command and no streamed line protocol.
+	kindDevice
 )
 
 // Worker owns one goroutine and one remote command only while the user has
@@ -46,6 +61,10 @@ type Worker struct {
 	command string
 	kind    commandKind
 	metrics Metrics
+	// A device console samples through a command line of its own rather than a
+	// command session; opener and vendor are set only for that kind.
+	opener ConsoleOpener
+	vendor DeviceVendor
 	// now is the receiver's clock, which times the macOS interface counters.
 	now func() time.Time
 }
@@ -53,7 +72,8 @@ type Worker struct {
 // Start begins sampling immediately. It is intentionally the constructor:
 // merely opening a connection creates no worker, timer, or remote command.
 func Start(runner Runner, notify func()) *Worker {
-	return start(runner, notify, firstReadingTimeout, readingTimeout)
+	first, next := linuxWatchdog(time.Second)
+	return start(runner, notify, first, next)
 }
 
 func start(runner Runner, notify func(), first, next time.Duration) *Worker {
@@ -71,7 +91,8 @@ func StartWithInterval(runner Runner, notify func(), seconds int, selected ...Me
 	if len(selected) > 0 {
 		script = selectedLinux(script, selection(selected))
 	}
-	return startCommand(runner, notify, firstReadingTimeout, time.Duration(seconds)*time.Second+readingTimeout, script, kindPOSIX, selected...)
+	first, next := linuxWatchdog(time.Duration(seconds) * time.Second)
+	return startCommand(runner, notify, first, next, script, kindPOSIX, selected...)
 }
 
 func startCommand(runner Runner, notify func(), first, next time.Duration, script string, kind commandKind, selected ...Metrics) *Worker {
@@ -125,6 +146,7 @@ func (worker *Worker) run(first, next time.Duration) {
 		fault                error
 		pending              []GPU // the GPU lines that came before the counters line they belong to
 		pendingGPUProcesses  []GPUProcess
+		processProbeOK       bool
 		primary              string
 		previousPrimary      string
 		cores, previousCores []coreCounters
@@ -199,7 +221,9 @@ func (worker *Worker) run(first, next time.Duration) {
 		}
 		if isGPULine(line) {
 			text := strings.TrimSpace(string(line))
-			if strings.HasPrefix(text, gpuDarwinPrefix) {
+			if text == gpuNvidiaProcessOK {
+				processProbeOK = true
+			} else if strings.HasPrefix(text, gpuDarwinPrefix) {
 				darwinGPUs = parseGPULine(darwinGPUs, line)
 			} else if strings.HasPrefix(text, gpuNvidiaProcessPrefix) {
 				if process, ok := parseNvidiaProcess(text[len(gpuNvidiaProcessPrefix):]); ok && len(pendingGPUProcesses) < MaxGPUs*MaxGPUProcesses {
@@ -218,7 +242,7 @@ func (worker *Worker) run(first, next time.Duration) {
 		watchdog.Reset(next)
 		if have {
 			if reading, ok := sample(previous, current); ok {
-				reading.GPUs = attachNvidiaProcesses(pending, pendingGPUProcesses)
+				reading.GPUs = attachNvidiaProcesses(pending, pendingGPUProcesses, processProbeOK)
 				reading.Cores = coreUsage(previousCores, cores)
 				reading.NetworkInterface = primary
 				if primary != previousPrimary {
@@ -234,6 +258,7 @@ func (worker *Worker) run(first, next time.Duration) {
 		cores = nil
 		pending = nil
 		pendingGPUProcesses = nil
+		processProbeOK = false
 		primary = ""
 		return true
 	})

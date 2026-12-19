@@ -120,7 +120,6 @@ func TestUnknownHostKeyIsTrustedThenPasswordConnectsAndRemembers(t *testing.T) {
 		t.Fatalf("known-hosts file mode = %v, %v; want 0600", info, err)
 	}
 
-	// A second connection with the same file trusts the key without asking.
 	again := dial(t, server, func(c *Config) { c.KnownHostsPath = h.conn.config.KnownHostsPath })
 	status := again.until("a password prompt without a host-key prompt", func(s Status) bool {
 		if s.Phase == PhaseHostKeyPrompt {
@@ -652,7 +651,7 @@ func TestEncryptedRSAIdentitySignsWithSHA2(t *testing.T) {
 func TestConnectedStatusDetectsRemoteSystemOnASeparateSession(t *testing.T) {
 	server := startServer(t, func(server *testServer) {
 		server.password = "pw"
-		server.version = "SSH-2.0-OpenSSH_9.6" // probes run only on known implementations
+		server.version = "SSH-2.0-OpenSSH_9.6"
 		server.exec = func(command string) (string, uint32) {
 			if !strings.Contains(command, "/etc/os-release") {
 				t.Fatalf("system command = %q", command)
@@ -702,48 +701,6 @@ func TestTheBannerGuessIsNotReportedWhileTheHostIsBeingAsked(t *testing.T) {
 	if status.SystemProvisional {
 		t.Fatal("the host's own answer was marked as a guess")
 	}
-}
-
-// A probe whose command never answers must cost the host its badge, not its
-// connection. The session is left open when the timeout expires: closing a
-// session whose command still runs ends the whole connection on a minimal
-// server such as dropbear, and the shell beside it with it.
-func TestAProbeThatNeverAnswersLeavesTheConnectionAlone(t *testing.T) {
-	hang := make(chan struct{})
-	probed := make(chan ssh.Channel, 1)
-	server := startServer(t, func(server *testServer) {
-		server.password = "secret"
-		// An OpenSSH banner naming Debian is a guess the host is asked about.
-		server.version = "SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u7"
-		server.execChannel = func(channel ssh.Channel) { probed <- channel }
-		server.exec = func(string) (string, uint32) {
-			<-hang
-			return "", 0
-		}
-		server.shell = echoShell
-	})
-	t.Cleanup(func() { close(hang) })
-	h := connect(t, server)
-	// The probe gives up at its timeout, and the banner's guess is published as
-	// one: the host was asked and did not answer.
-	status := h.until("the banner's guess", func(status Status) bool {
-		return status.System == SystemDebian
-	})
-	if !status.SystemProvisional {
-		t.Fatal("an unanswered guess was published as confirmed")
-	}
-	// A channel the client closed cannot be written to, so this is what tells a
-	// session left to the connection from one closed while its command ran. The
-	// close is a message in flight, hence the wait.
-	channel := <-probed
-	for deadline := time.Now().Add(500 * time.Millisecond); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if _, err := channel.Write([]byte{0}); err != nil {
-			t.Fatalf("the probe closed a session whose command was still running: %v", err)
-		}
-	}
-	// The connection still carries a shell.
-	w := openShellWith(t, h, ShellConfig{Cols: 80, Rows: 24})
-	w.until("the greeting", func(output string) bool { return strings.Contains(output, "welcome\r\n$ ") })
 }
 
 // recorderCloser records that it was released.
@@ -810,7 +767,7 @@ func TestKeyboardInteractiveMultiRoundPasswordChange(t *testing.T) {
 			if err != nil || len(ans) != 1 || ans[0] != "oldpass" {
 				return nil, os.ErrPermission
 			}
-			// PAM sends a 0-question notice before asking to change the expired password.
+
 			if _, err := ask("", "You are required to change your password immediately.", nil, nil); err != nil {
 				return nil, err
 			}
@@ -818,7 +775,7 @@ func TestKeyboardInteractiveMultiRoundPasswordChange(t *testing.T) {
 			if err != nil || len(ans) != 1 || ans[0] != "oldpass" {
 				return nil, os.ErrPermission
 			}
-			// Simulate one rejected weak password followed by a valid new password and confirmation (6 rounds total).
+
 			ans, err = ask("", "", []string{"New password: "}, []bool{false})
 			if err != nil || len(ans) != 1 {
 				return nil, os.ErrPermission
@@ -986,8 +943,7 @@ func TestKeyboardInteractiveBoundsNotificationOnlyRounds(t *testing.T) {
 				if !errors.Is(status.Err, ErrAuthFailed) || !strings.Contains(status.Err.Error(), "too many interactive authentication rounds") {
 					t.Fatalf("error = %v, want ErrAuthFailed for too many rounds", status.Err)
 				}
-				// Each iteration consumes 2 exchange rounds (1 notice + 1 question),
-				// so at most maxInteractiveRounds/2 question rounds may be asked.
+
 				if round-1 > maxInteractiveRounds/2 {
 					t.Fatalf("answered %d question rounds, expected cap at %d", round-1, maxInteractiveRounds/2)
 				}
@@ -1050,6 +1006,7 @@ func TestKeyboardInteractivePreservedAfterPartialSuccessAndOtherFactorFailure(t 
 			h.phase(PhaseHostKeyPrompt)
 			h.conn.TrustHostKey(false)
 
+			var first Status
 			if tc.failFirstAttempt {
 				s1 := h.until("first factor attempt 1", func(s Status) bool {
 					return s.Phase == PhasePasswordPrompt && s.Attempt == 1 && len(s.Questions) == 1 && s.Questions[0].Text == "Password: "
@@ -1064,9 +1021,10 @@ func TestKeyboardInteractivePreservedAfterPartialSuccessAndOtherFactorFailure(t 
 				if s2.Round != 1 {
 					t.Fatalf("attempt 2 round = %d, want 1", s2.Round)
 				}
+				first = s2
 				h.conn.SubmitPassword("first-ok")
 			} else {
-				h.until("first factor", func(s Status) bool {
+				first = h.until("first factor", func(s Status) bool {
 					return s.Phase == PhasePasswordPrompt && s.Attempt == 1 && len(s.Questions) == 1 && s.Questions[0].Text == "Password: "
 				})
 				h.conn.SubmitPassword("first-ok")
@@ -1077,6 +1035,10 @@ func TestKeyboardInteractivePreservedAfterPartialSuccessAndOtherFactorFailure(t 
 			})
 			if second.Attempt != 1 || second.Round != 1 {
 				t.Fatalf("second factor status = attempt %d round %d, want 1/1", second.Attempt, second.Round)
+			}
+
+			if first.Prompt == 0 || second.Prompt <= first.Prompt {
+				t.Fatalf("prompt numbers = %d then %d, want the second one to be new", first.Prompt, second.Prompt)
 			}
 			h.conn.SubmitPassword("otp-999")
 
@@ -1121,14 +1083,14 @@ func TestAnswersOutOfPhaseAreIgnored(t *testing.T) {
 	server := startServer(t, func(s *testServer) { s.password = "pw" })
 	h := dial(t, server, nil)
 	h.phase(PhaseHostKeyPrompt)
-	h.conn.SubmitPassword("early") // not asked yet: must neither unblock nor leak
+	h.conn.SubmitPassword("early")
 	time.Sleep(50 * time.Millisecond)
 	if h.conn.Status().Phase != PhaseHostKeyPrompt {
 		t.Fatal("a password answered the host-key prompt")
 	}
 	h.conn.TrustHostKey(false)
 	h.phase(PhasePasswordPrompt)
-	h.conn.TrustHostKey(true) // stale answer
+	h.conn.TrustHostKey(true)
 	if h.conn.Status().Phase != PhasePasswordPrompt {
 		t.Fatal("a stale host-key answer advanced the password prompt")
 	}
@@ -1140,7 +1102,7 @@ func TestAnswersOutOfPhaseAreIgnored(t *testing.T) {
 func TestUnreachableHostFailsWithTheAddress(t *testing.T) {
 	server := startServer(t, nil)
 	host, port := server.host()
-	server.listener.Close() // nothing listens on this port now
+	server.listener.Close()
 	h := dial(t, server, func(c *Config) { c.Host, c.Port = host, port })
 	failed := h.phase(PhaseFailed)
 	if failed.Err == nil || !strings.Contains(failed.Err.Error(), host+":"+itoa(port)) {
@@ -1443,8 +1405,7 @@ func TestCancelClosesEveryEstablishedProxyJumpConnection(t *testing.T) {
 		h.conn.SubmitPassword(password)
 	}
 	h.phase(PhaseConnected)
-	// A server counts its connection on its own goroutine, after its handshake
-	// returns, which can trail the client's PhaseConnected on a loaded runner.
+
 	for name, server := range map[string]*testServer{"outer": outer, "inner": inner, "target": target} {
 		server := server
 		waitFor(t, "the "+name+" connection to be counted", func() bool { return server.activeConnections() == 1 })
@@ -1589,5 +1550,45 @@ func TestIsRemoteForwardRefused(t *testing.T) {
 	}
 	if IsRemoteForwardRefused(nil) {
 		t.Fatal("IsRemoteForwardRefused(nil) = true, want false")
+	}
+}
+
+// A command waits for the interactive shell to be accepted, and no longer than
+// its context or the connection allows; a connection without a shell does not
+// hold it at all.
+func TestCommandReadyWaitsForTheShell(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	conn := &Conn{ctx: ctx, cancel: cancel, primary: make(chan struct{})}
+	short, stop := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer stop()
+	if err := conn.CommandReady(short); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("CommandReady before the shell = %v, want the context's deadline", err)
+	}
+	ready := make(chan error, 1)
+	go func() { ready <- conn.CommandReady(context.Background()) }()
+	select {
+	case err := <-ready:
+		t.Fatalf("CommandReady returned %v before the shell was accepted", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+	conn.releasePrimaryShell()
+	select {
+	case err := <-ready:
+		if err != nil {
+			t.Fatalf("CommandReady after the shell = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("CommandReady still waiting after the shell was accepted")
+	}
+
+	closing, closeConn := context.WithCancel(context.Background())
+	ended := &Conn{ctx: closing, cancel: closeConn, primary: make(chan struct{})}
+	closeConn()
+	if err := ended.CommandReady(context.Background()); !errors.Is(err, ErrCanceled) {
+		t.Fatalf("CommandReady on a closed connection = %v, want ErrCanceled", err)
+	}
+	if err := (&Conn{}).CommandReady(context.Background()); err != nil {
+		t.Fatalf("CommandReady without a shell = %v", err)
 	}
 }

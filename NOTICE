@@ -19,3 +19,8 @@ Terminal color schemes are from the iTerm2-Color-Schemes collection
 Tabby terminal (Copyright 2017 Tabby Developers, MIT License). The full license
 texts and the note that each individual theme keeps its author's copyright are
 in internal/workbench/schemes/LICENSE.
+
+The Catppuccin color schemes carry the Catppuccin palette (Copyright (c) 2021
+Catppuccin, MIT License), mapped to the sixteen colors as the
+catppuccin/xresources port maps them. The license text is in
+internal/workbench/schemes/LICENSE.

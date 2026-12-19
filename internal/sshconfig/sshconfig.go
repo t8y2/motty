@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -76,10 +78,20 @@ type directive struct {
 	args []string
 	// raw is the unsplit value of a ProxyCommand.
 	raw string
+	// scope, on a host directive, is every pattern list an alias must match for
+	// the lines after it to apply: those of the Host blocks holding the Include
+	// that read this file, then the Host line's own. An empty scope is global.
+	scope [][]string
 }
 
 type parser struct {
 	home string
+	// includeDir is the directory relative Include paths resolve in: the
+	// directory of the root configuration path as given, before symlinks are
+	// resolved. OpenSSH looks for relative includes in ~/.ssh of a user config,
+	// so a ~/.ssh/config symlinked into a dotfiles tree still finds config.d
+	// beside the link, and nested includes resolve from the same place.
+	includeDir string
 	// docs holds every file read, by canonical path, in the order they were met.
 	// A caller that edits them re-evaluates over the same documents.
 	docs        map[string]*doc
@@ -101,15 +113,35 @@ type warningKey struct {
 }
 
 // ParseFile parses the explicitly selected OpenSSH client configuration file.
-// Includes are resolved relative to the including file, except paths beginning
-// with ~, which are expanded from the current user's home directory.
+// Includes are resolved relative to the directory of the selected path, before
+// symbolic links there are resolved, except paths beginning with ~, which are
+// expanded from the current user's home directory.
 func ParseFile(path string) (Result, error) {
 	absolute, err := filepath.Abs(filepath.Clean(path))
 	if err != nil {
 		return Result{}, fmt.Errorf("resolve SSH config: %w", err)
 	}
 	p := newParser(make(map[string]*doc), new([]string))
-	return p.run(absolute)
+	p.includeDir = filepath.Dir(absolute)
+	parsed, err := p.run(absolute)
+	return parsed, err
+}
+
+// ParseContent parses configuration the caller already holds, as a page does
+// when the browser hands over a picked file's bytes instead of a path. There
+// is no file to follow an Include into, so each one that would read a file is
+// reported as a warning; everything written in the contents is imported as
+// usual.
+func ParseContent(name string, data []byte) (Result, error) {
+	// A path none of the caller's files occupy: relative includes resolve
+	// beside it and find nothing, which is the warning they deserve.
+	canonical := canonicalPath(filepath.Join("@picked", filepath.Base(name)))
+	p := newParser(make(map[string]*doc), new([]string))
+	p.docs[canonical] = newDoc(canonical, data, true, 0o600)
+	if err := p.readFile(canonical, 0, nil); err != nil {
+		return Result{}, fmt.Errorf("read SSH config: %w", err)
+	}
+	return p.result(), nil
 }
 
 func newParser(docs map[string]*doc, order *[]string) *parser {
@@ -129,16 +161,23 @@ func newParser(docs map[string]*doc, order *[]string) *parser {
 
 // run reads the configuration graph from path and evaluates every alias in it.
 func (p *parser) run(path string) (Result, error) {
-	inMatch := false
-	if err := p.readFile(path, 0, &inMatch); err != nil {
+	if p.includeDir == "" {
+		p.includeDir = filepath.Dir(path)
+	}
+	if err := p.readFile(path, 0, nil); err != nil {
 		return Result{}, fmt.Errorf("read SSH config: %w", err)
 	}
+	return p.result(), nil
+}
+
+// result evaluates every alias met so far.
+func (p *parser) result() Result {
 	result := Result{Hosts: make([]Host, 0, len(p.aliases))}
 	for _, alias := range p.aliases {
 		result.Hosts = append(result.Hosts, p.evaluate(alias))
 	}
 	result.Warnings = p.warnings
-	return result, nil
+	return result
 }
 
 // document is the file at a canonical path: the one already held (which may
@@ -169,7 +208,10 @@ func (p *parser) document(canonical string) (*doc, error) {
 	return loaded, nil
 }
 
-func (p *parser) readFile(path string, depth int, inMatch *bool) error {
+// readFile reads the file at path as if its lines stood in place of the Include
+// that names it, in the block whose scope is outer. As in OpenSSH, a Host or
+// Match in the file ends with it.
+func (p *parser) readFile(path string, depth int, outer [][]string) error {
 	if depth > maxIncludeDepth {
 		return fmt.Errorf("include depth exceeds %d", maxIncludeDepth)
 	}
@@ -184,6 +226,7 @@ func (p *parser) readFile(path string, depth int, inMatch *bool) error {
 	p.stack[canonical] = struct{}{}
 	defer delete(p.stack, canonical)
 
+	scope, inMatch := outer, false
 	for index, line := range held.lines {
 		lineNumber := index + 1
 		name, args, err := parseLine(line.text)
@@ -197,20 +240,21 @@ func (p *parser) readFile(path string, depth int, inMatch *bool) error {
 		switch name {
 		case "match":
 			p.warn(WarningUnsupportedMatch, canonical, lineNumber, name, "Match sections require runtime evaluation and were skipped")
-			*inMatch = true
+			inMatch = true
 			continue
 		case "host":
-			*inMatch = false
-			d := directive{path: canonical, line: lineNumber, name: name, args: args}
+			inMatch = false
+			scope = append(slices.Clip(outer), args)
+			d := directive{path: canonical, line: lineNumber, name: name, args: args, scope: scope}
 			p.directives = append(p.directives, d)
 			p.collectAliases(d)
 			continue
 		}
-		if *inMatch {
+		if inMatch {
 			continue
 		}
 		if name == "include" {
-			p.readIncludes(canonical, lineNumber, args, depth, inMatch)
+			p.readIncludes(canonical, lineNumber, args, depth, scope)
 			continue
 		}
 		if isSupportedDirective(name) {
@@ -230,7 +274,7 @@ func (p *parser) readFile(path string, depth int, inMatch *bool) error {
 	return nil
 }
 
-func (p *parser) readIncludes(source string, line int, patterns []string, depth int, inMatch *bool) {
+func (p *parser) readIncludes(source string, line int, patterns []string, depth int, scope [][]string) {
 	if len(patterns) == 0 {
 		p.warn(WarningInvalidSyntax, source, line, "include", "Include requires at least one path")
 		return
@@ -250,7 +294,7 @@ func (p *parser) readIncludes(source string, line int, patterns []string, depth 
 			continue
 		}
 		if !filepath.IsAbs(expanded) {
-			expanded = filepath.Join(filepath.Dir(source), expanded)
+			expanded = filepath.Join(p.includeDir, expanded)
 		}
 		matches, err := filepath.Glob(filepath.Clean(expanded))
 		if err != nil {
@@ -267,13 +311,15 @@ func (p *parser) readIncludes(source string, line int, patterns []string, depth 
 				p.warn(WarningIncludeCycle, source, line, "include", fmt.Sprintf("cycle through %s", canonical))
 				continue
 			}
-			if err := p.readFile(canonical, depth+1, inMatch); err != nil {
+			if err := p.readFile(canonical, depth+1, scope); err != nil {
 				code := WarningIncludeRead
 				if strings.Contains(err.Error(), "include depth") {
 					code = WarningIncludeDepth
 				}
 				p.warn(code, source, line, "include", err.Error())
 			}
+			// The lines after the Include are back in the block that holds it.
+			p.directives = append(p.directives, directive{path: source, line: line, name: "host", scope: scope})
 		}
 	}
 }
@@ -303,7 +349,10 @@ func (p *parser) evaluate(alias string) Host {
 	var intervalSet, countSet, identitiesOnlySet bool
 	for _, d := range p.directives {
 		if d.name == "host" {
-			active = matchPatternList(d.args, alias)
+			active = true
+			for _, patterns := range d.scope {
+				active = active && matchPatternList(patterns, alias)
+			}
 			continue
 		}
 		if !active {
@@ -447,7 +496,7 @@ func (p *parser) singleValue(d directive) (string, bool) {
 }
 
 func (p *parser) rejectDynamic(d directive, value string) bool {
-	if !hasDynamicValue(value) {
+	if !hasDynamicDirectiveValue(d.name, value) {
 		return false
 	}
 	p.warn(WarningDynamicValue, d.path, d.line, d.name, "token or command expansion cannot be evaluated offline")
@@ -488,6 +537,22 @@ func parseProxyJump(value string) ([]JumpHost, error) {
 }
 
 func parseJumpHost(value string) (JumpHost, error) {
+	// A hop can also be an ssh URI, ssh://[user@]host[:port] (ssh_config(5),
+	// ProxyJump). OpenSSH percent-decodes its user and reads + as a space.
+	if rest, ok := strings.CutPrefix(value, "ssh://"); ok {
+		jump, err := parseUserHostPort(rest)
+		if err != nil || jump.User == "" {
+			return jump, err
+		}
+		if jump.User, err = url.QueryUnescape(jump.User); err != nil {
+			return JumpHost{}, fmt.Errorf("invalid ProxyJump hop %q", value)
+		}
+		return jump, nil
+	}
+	return parseUserHostPort(value)
+}
+
+func parseUserHostPort(value string) (JumpHost, error) {
 	jump := JumpHost{}
 	hostPort := value
 	if at := strings.LastIndexByte(value, '@'); at >= 0 {
@@ -569,6 +634,36 @@ func canonicalPath(path string) string {
 
 func hasDynamicValue(value string) bool {
 	return strings.Contains(value, "%") || strings.Contains(value, "${") || strings.Contains(value, "$(") || strings.Contains(value, "`")
+}
+
+func hasDynamicDirectiveValue(name, value string) bool {
+	if strings.EqualFold(name, "proxyjump") {
+		return hasProxyJumpDynamicValue(value)
+	}
+	return hasDynamicValue(value)
+}
+
+func hasProxyJumpDynamicValue(value string) bool {
+	for _, hop := range strings.Split(value, ",") {
+		rest, ok := strings.CutPrefix(hop, "ssh://")
+		if !ok {
+			if hasDynamicValue(hop) {
+				return true
+			}
+			continue
+		}
+		if at := strings.LastIndexByte(rest, '@'); at > 0 {
+			decoded, err := url.QueryUnescape(rest[:at])
+			if err != nil || hasDynamicValue(decoded) || hasDynamicValue(rest[at+1:]) {
+				return true
+			}
+			continue
+		}
+		if hasDynamicValue(rest) {
+			return true
+		}
+	}
+	return false
 }
 
 func isSupportedDirective(name string) bool {

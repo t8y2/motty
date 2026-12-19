@@ -72,7 +72,7 @@ waitfor "需要密码" 5000
 type secret
 key enter
 settle 2500
-click "文件:通过 SFTP 浏览和传输"
+click "文件:浏览远程文件"
 settle 2000
 click "AI 助手"
 settle 800

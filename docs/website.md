@@ -137,6 +137,46 @@ point: unsuffixed `page.mdx` is the default language and `page.zh.mdx` is the
 translation. It must stay `en`, or every `/en/docs` page falls back to the
 Chinese body while keeping its English URL.
 
+## Contributors
+
+`/[lang]/contributors` shows everyone whose work landed in `t8y2/motty` and lets
+them download a certificate after verifying a GitHub account. The landing page
+shows the same people as a wall of avatars.
+
+- **Data**: `website/data/contributors.json` is a committed snapshot of stars,
+  merged pull requests and default-branch commits. `website/scripts/update-contributors.mjs`
+  refreshes it (`pnpm contributors:update`, needs `GITHUB_TOKEN`); the
+  *Contributors* workflow runs it every Monday and commits the snapshot only
+  when something changed. The static build never calls GitHub for this data.
+- **Eligibility** is "your work is in the repository": a merged pull request, or
+  a commit credited in the default branch. The commit path is not a loophole —
+  a pull request from an organization fork cannot be edited by a maintainer, so
+  it is landed as a commit authored by the contributor and closed; counting only
+  merged pull requests would drop that person off the wall. Bots are excluded.
+  `pnpm contributors:test` covers these rules.
+- **Deploy**: the snapshot commit is pushed with `GITHUB_TOKEN`, which does not
+  trigger a `push` workflow, so the workflow calls `website.yml` directly
+  (declared with `workflow_call`) after committing.
+- **Certificate verification** runs as Cloudflare Pages Functions in
+  `website/functions/api/auth/`: `github/start` and `github/callback` implement
+  GitHub OAuth with PKCE, `me` reports the signed-in identity and `logout`
+  clears the session. The access token is read once for the public login/avatar
+  and discarded; the session is an HMAC-signed, `HttpOnly` cookie. Only
+  `/api/auth/*` invokes Functions (`website/public/_routes.json`), so the rest of
+  the static site is served as files.
+- **One-time OAuth setup**: create a GitHub OAuth App whose callback URL is
+  `https://motty.page/api/auth/github/callback`, then set three variables on the
+  `motty-page` Pages project (*Settings → Environment variables*, production and
+  preview): `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, and `SESSION_SECRET` (a
+  long random string used to sign cookies). Until they exist, `me` answers
+  `configured: false` and the page hides the verify button instead of offering
+  a button that cannot work.
+- `next dev` does not run Pages Functions, so the certificate button only
+  appears under `wrangler pages dev out` (or on the deployed site); the wall and
+  directory render in both.
+- The snapshot covers `t8y2/motty` only. Contributions to the Viva framework are
+  not counted here.
+
 ## Local checks
 
 ```sh

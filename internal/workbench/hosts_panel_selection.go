@@ -24,8 +24,6 @@ type hostsPanelBatch struct {
 	anchor         uint32
 	ids            []uint32
 	group          string
-	query          string
-	kind           hostConnectionType
 	includesHidden bool
 }
 
@@ -55,14 +53,73 @@ func (state *State) selectVisibleHostsPanelRows() {
 	}
 }
 
-func (state *State) selectHostsPanelGroup(group string) {
-	panel := &state.hostsPanel
-	panel.batch = hostsPanelBatch{group: group, query: panel.search.Text(), kind: panel.kind, includesHidden: true}
+func (panel *hostsPanel) currentFilter() hostSearchGroups {
+	raw := panel.search.Text()
+	if !panel.stale && raw == "" && panel.groups.query == "" && panel.groups.kind == panel.kind {
+		return panel.groups
+	}
+	query := strings.TrimSpace(strings.ToLower(raw))
+	if query == panel.groups.query && panel.kind == panel.groups.kind {
+		return panel.groups
+	}
+	var filter hostSearchGroups
+	filter.setQuery(raw, panel.kind, "")
+	return filter
+}
+
+func (state *State) hostsPanelGroupHasMatches(group string) bool {
+	group = normalizeHostGroupPath(group)
+	filter := state.hostsPanel.currentFilter()
 	for _, host := range state.hosts {
-		if host.Group == group || group != "" && hostGroupWithin(host.Group, group) {
-			panel.batch.ids = append(panel.batch.ids, host.ID)
+		if hostGroupWithin(normalizeHostGroupPath(host.Group), group) && filter.matches(host) {
+			return true
 		}
 	}
+	return false
+}
+
+func (state *State) selectHostsPanelGroup(group string) {
+	panel := &state.hostsPanel
+	group = normalizeHostGroupPath(group)
+	ids := state.hostsPanelGroupIDs(group)
+	if len(ids) == 0 {
+		panel.chooseOne(0)
+		return
+	}
+	panel.batch = hostsPanelBatch{group: group, ids: ids, includesHidden: true}
+}
+
+// hostsPanelGroupIDs lists the panel's visible hosts under group and its
+// subgroups, in the order the panel shows them.
+func (state *State) hostsPanelGroupIDs(group string) []uint32 {
+	panel := &state.hostsPanel
+	panel.groups.setQuery(panel.search.Text(), panel.kind, "")
+	group = normalizeHostGroupPath(group)
+	indexes := make([]int, 0, len(state.hosts))
+	for index, host := range state.hosts {
+		if hostGroupWithin(normalizeHostGroupPath(host.Group), group) && panel.groups.matches(host) {
+			indexes = append(indexes, index)
+		}
+	}
+	if len(indexes) == 0 {
+		return nil
+	}
+	state.sortHostIndexes(indexes)
+	ids := make([]uint32, 0, len(indexes))
+	if len(state.hostGroups) > 0 {
+		rows := state.appendHostTreeRows(nil, indexes, &panel.groups, false, false, "", func(hostGroup) bool { return true }, true, false)
+		for _, row := range rows {
+			if row.Kind == hostTreeHost {
+				ids = append(ids, state.hosts[row.HostIndex].ID)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		for _, index := range indexes {
+			ids = append(ids, state.hosts[index].ID)
+		}
+	}
+	return ids
 }
 
 func (panel *hostsPanel) selectedBatchFor(hostID uint32) []uint32 {
@@ -129,6 +186,7 @@ func (state *State) pruneHostsPanelBatch() {
 	if panel.batch.anchor == 0 && len(panel.batch.ids) == 0 {
 		return
 	}
+	filter := panel.currentFilter()
 	visible := make(map[uint32]bool, len(panel.rows))
 	for _, row := range panel.rows {
 		if row.Kind == hostTreeHost {
@@ -140,18 +198,16 @@ func (state *State) pruneHostsPanelBatch() {
 	}
 	if len(panel.batch.ids) > 0 {
 		batch := &panel.batch
-		if batch.query != panel.search.Text() || batch.kind != panel.kind {
-			batch.includesHidden = false
-		}
+		group := normalizeHostGroupPath(batch.group)
 		batch.ids = slices.DeleteFunc(batch.ids, func(id uint32) bool {
+			host, ok := state.hostByID(id)
+			if !ok || !filter.matches(host) {
+				return true
+			}
 			if visible[id] {
 				return false
 			}
-			if !batch.includesHidden {
-				return true
-			}
-			host, ok := state.hostByID(id)
-			return !ok || !(host.Group == batch.group || batch.group != "" && hostGroupWithin(host.Group, batch.group))
+			return !batch.includesHidden || !hostGroupWithin(normalizeHostGroupPath(host.Group), group)
 		})
 		if len(panel.batch.ids) == 0 {
 			panel.chooseOne(0)
@@ -162,7 +218,7 @@ func (state *State) pruneHostsPanelBatch() {
 	}
 }
 
-func (state *State) declareHostsPanelActions(c ui.C) {
+func (state *State) declareHostsPanelActions() {
 	m := state.messages
 	var rows menuRows
 	rows.add(components.ContextMenuItem{ID: hitHostsPanelOpenTabs, Label: m.HostsPanel.OpenSelectedTabs})
@@ -174,7 +230,7 @@ func (state *State) declareHostsPanelActions(c ui.C) {
 	rows.add(components.ContextMenuItem{ID: hitHostMenuMove, Label: m.MoveHostGroup})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuCopyTo, Label: m.CopyHostTo})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuDelete, Label: m.DeleteHost, Variant: components.ContextMenuItemDestructive})
-	state.declareRowsMenu(c, &state.hostMenu.open, state.hostMenu.at, hitHostMenuDismiss, &rows, state.chooseHostsPanelAction)
+	state.declareRowsMenu(&state.hostMenu.open, state.hostMenu.at, hitHostMenuDismiss, &rows, state.chooseHostsPanelAction)
 }
 
 func (state *State) chooseHostsPanelAction(id gfx.ID) {
@@ -185,7 +241,7 @@ func (state *State) chooseHostsPanelAction(id gfx.ID) {
 	}
 	switch id {
 	case hitHostsPanelOpenTabs:
-		state.openHostsPanelTabs(selected)
+		state.openHostsInTabs(state.messages.HostsPanel.OpenSelectedTabs, selected)
 	case hitHostsPanelConnect:
 		state.openSelectedHostsWorkspace(selected)
 	case hitHostsPanelEdit:
@@ -210,7 +266,7 @@ func (state *State) chooseHostsPanelAction(id gfx.ID) {
 	}
 }
 
-func (state *State) openHostsPanelTabs(ids []uint32) {
+func (state *State) openHostsInTabs(title string, ids []uint32) {
 	var failures []string
 	count := 0
 	for _, id := range ids {
@@ -220,13 +276,18 @@ func (state *State) openHostsPanelTabs(ids []uint32) {
 			continue
 		}
 		state.pendingWorkspace, state.pendingPane = 0, 0
+		if host.isWeb() {
+			state.openWebHost(host)
+			count++
+			continue
+		}
 		if session := state.newHostSession(host); session == nil {
 			failures = append(failures, state.hostPrivacySemanticLabel(host))
 		} else {
 			count++
 		}
 	}
-	state.showHostsPanelBatchResult(state.messages.HostsPanel.OpenSelectedTabs, count, failures)
+	state.showHostsPanelBatchResult(title, count, failures)
 }
 
 func (state *State) moveHostsPanelBatch(ids []uint32, group string) {
@@ -279,24 +340,24 @@ func (state *State) showHostsPanelBatchResult(title string, count int, failures 
 	state.showActionInfo(title, message)
 }
 
-func (state *State) declareHostsPanelBatch(c ui.C) {
+func (state *State) declareHostsPanelBatch() {
 	panel := &state.hostsPanel
 	m := state.messages
 	count := fmt.Sprintf(m.HostSelectionFmt, len(panel.batch.ids))
 	label := m.HostGroupActions.Actions
-	ui.Row(c).Height(hostsPanelSearch).Shrink(0).FillWidth().PadSides(0, 6, 0, 8).Gap(4).Items(ui.Center).Children(func() {
-		ui.Text(c, count).FontSize(metrics.FontSizeS).Grow(1).MinWidth(0).Ellipsis()
-		actions := ui.Button(c, label).Hit(hitHostsPanelActions, label).Icon(lucideIcons[iconEllipsis]).
+	ui.Row().Height(hostsPanelSearch).Shrink(0).FillWidth().PadSides(0, 6, 0, 8).Gap(4).Items(ui.Center).Children(func() {
+		ui.Text(count).FontSize(metrics.FontSizeS).Grow(1).MinWidth(0).Ellipsis()
+		actions := ui.Button(label).Hit(hitHostsPanelActions, label).Icon(lucideIcons[iconEllipsis]).
 			IconOnly().Ghost().Size(28, 28).Tooltip(label)
 		if actions.Clicked() {
-			c.After(func() {
+			ui.After(func() {
 				rect := actions.Rect()
 				state.hostMenu = hostMenu{open: true, panelBatch: true, at: gfx.Point{X: rect.X, Y: rect.Bottom()}}
 			})
 		}
-		if ui.Button(c, m.ProxyBatchUncheckAll).Hit(hitHostsPanelClear, m.ProxyBatchUncheckAll).Icon(lucideIcons[iconClose]).
+		if ui.Button(m.ProxyBatchUncheckAll).Hit(hitHostsPanelClear, m.ProxyBatchUncheckAll).Icon(lucideIcons[iconClose]).
 			IconOnly().Ghost().Size(28, 28).Tooltip(m.ProxyBatchUncheckAll).Clicked() {
-			c.After(func() { panel.chooseOne(0) })
+			ui.After(func() { panel.chooseOne(0) })
 		}
 	})
 }

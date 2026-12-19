@@ -49,9 +49,12 @@
   display: none;
 }
 
+/* Each step gets 38% of a viewport of scroll, not a full one: with five steps
+   the window stays pinned for under three screens instead of four, and the
+   page keeps moving under the reader's hand. */
 .section[data-live] {
-  height: calc(100vh - var(--showcase-nav) + var(--showcase-steps) * 60vh);
-  height: calc(100svh - var(--showcase-nav) + var(--showcase-steps) * 60svh);
+  height: calc(100vh - var(--showcase-nav) + var(--showcase-steps) * 38vh);
+  height: calc(100svh - var(--showcase-nav) + var(--showcase-steps) * 38svh);
 }
 
 .section[data-live] .stage {
@@ -161,8 +164,8 @@
   }
 
   .section[data-live] {
-    height: calc(100vh - var(--showcase-nav) + var(--showcase-steps) * 50vh);
-    height: calc(100svh - var(--showcase-nav) + var(--showcase-steps) * 50svh);
+    height: calc(100vh - var(--showcase-nav) + var(--showcase-steps) * 32vh);
+    height: calc(100svh - var(--showcase-nav) + var(--showcase-steps) * 32svh);
   }
 
   .section[data-live] .stage {

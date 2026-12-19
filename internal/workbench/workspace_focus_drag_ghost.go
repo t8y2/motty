@@ -6,20 +6,20 @@ import (
 )
 
 // 底部标签复用分屏拖拽的浮动卡片，在窗口拖拽层绘制，避免被标签条裁剪。
-func (state *State) declareWorkspaceFocusDragOverlay(c ui.C) {
+func (state *State) declareWorkspaceFocusDragOverlay() {
 	drag, ok := state.workspaceFocusGhost()
-	if !ok || c.Canvas() == nil {
+	if !ok || ui.Canvas() == nil {
 		return
 	}
 	if state.focusTabs.ghostDraw == nil {
 		state.focusTabs.ghostDraw = state.drawWorkspaceFocusGhost
 	}
 	viewport := state.windowRect()
-	width := tabGhostWidth(c.Canvas(), drag.title)
+	width := tabGhostWidth(ui.Canvas(), drag.title)
 	at := gfx.Point{X: drag.at.X - width/2, Y: drag.at.Y - barTabHeight/2}
-	bounds := state.popupAt(c.Canvas(), viewport, at, width, barTabHeight, 0)
-	ui.Overlay(c, ui.OverlaySpec{Band: ui.LayerDrag, Bounds: viewport}).Children(func() {
-		ui.Slot(c).Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).
+	bounds := state.popupAt(ui.Canvas(), viewport, at, width, barTabHeight, 0)
+	ui.Overlay(ui.OverlaySpec{Band: ui.LayerDrag, Bounds: viewport}).Children(func() {
+		ui.Slot().Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).
 			Draw(state.focusTabs.ghostDraw)
 	})
 }

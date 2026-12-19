@@ -40,6 +40,46 @@ func ContainerUsages(ctx context.Context, runner Runner) ([]ContainerUsage, erro
 	return ParseContainerUsages(output)
 }
 
+// ContainerUsageOf reads one usage sample of one container. A tab that lists
+// images, volumes or networks reads no sample of its own, so the details of a
+// container it shows asks for that container. The sample is reported as
+// present or absent: docker samples running containers only, and a stopped one
+// has nothing to report rather than a failure.
+func ContainerUsageOf(ctx context.Context, runner Runner, id string) (ContainerUsage, bool, error) {
+	id = strings.TrimSpace(id)
+	if !containerIDPattern.MatchString(id) {
+		return ContainerUsage{}, false, &Failure{Message: id, Err: ErrMalformed}
+	}
+	output, err := runner.RunCommand(ctx, containerUsageCommandOf(id), maxOutput)
+	if err != nil {
+		text := strings.TrimSpace(string(output))
+		if missingContainerCLI(output) {
+			return ContainerUsage{}, false, ErrNoContainerRuntime
+		}
+		if text == "" {
+			return ContainerUsage{}, false, err
+		}
+		line, _, _ := strings.Cut(text, "\n")
+		return ContainerUsage{}, false, &Failure{Message: line, Err: err}
+	}
+	usages, err := ParseContainerUsages(output)
+	if err != nil {
+		return ContainerUsage{}, false, err
+	}
+	for _, usage := range usages {
+		if usage.ID == id || strings.HasPrefix(usage.ID, id) || strings.HasPrefix(id, usage.ID) {
+			return usage, true, nil
+		}
+	}
+	return ContainerUsage{}, false, nil
+}
+
+// containerUsageCommandOf samples one container: the same figures as the
+// listing's command, narrowed to the one the details show.
+func containerUsageCommandOf(id string) string {
+	return "docker stats --no-stream --format '{{.ID}}|{{.CPUPerc}}|{{.MemUsage}}|{{.MemPerc}}|{{.NetIO}}|{{.BlockIO}}|{{.PIDs}}' " + id + " 2>&1"
+}
+
 // ParseContainerUsages reads the usage command's output.
 func ParseContainerUsages(output []byte) ([]ContainerUsage, error) {
 	var list []ContainerUsage
@@ -97,4 +137,65 @@ func parseContainerPercent(value string) (float64, bool) {
 	}
 	number, err := strconv.ParseFloat(strings.TrimSpace(strings.TrimSuffix(value, "%")), 64)
 	return number, err == nil
+}
+
+// ContainerNetIOBytes sums the receive and send halves of docker stats' NET I/O
+// figure ("1.2kB / 648B") into one total, so two samples of the same container
+// can be differenced into a throughput rate. It reports false when either half
+// is not a figure the CLI prints.
+func ContainerNetIOBytes(value string) (uint64, bool) {
+	received, sent, found := strings.Cut(value, " / ")
+	if !found {
+		return 0, false
+	}
+	first, ok := parseDockerByteCount(received)
+	if !ok {
+		return 0, false
+	}
+	second, ok := parseDockerByteCount(sent)
+	if !ok {
+		return 0, false
+	}
+	return first + second, true
+}
+
+// parseDockerByteCount reads one side of docker stats' NET I/O or BLOCK I/O
+// figure ("648B", "1.2kB", "4.21 GB"), tolerating the SI and IEC spellings the
+// CLI has used. A negative or malformed figure is rejected rather than clamped.
+func parseDockerByteCount(value string) (uint64, bool) {
+	value = strings.TrimSpace(value)
+	end := 0
+	for end < len(value) {
+		c := value[end]
+		if (c >= '0' && c <= '9') || c == '.' {
+			end++
+			continue
+		}
+		break
+	}
+	if end == 0 {
+		return 0, false
+	}
+	number, err := strconv.ParseFloat(value[:end], 64)
+	if err != nil || number < 0 {
+		return 0, false
+	}
+	var multiplier float64
+	switch strings.ToLower(strings.TrimSpace(value[end:])) {
+	case "", "b":
+		multiplier = 1
+	case "kb", "kib":
+		multiplier = 1 << 10
+	case "mb", "mib":
+		multiplier = 1 << 20
+	case "gb", "gib":
+		multiplier = 1 << 30
+	case "tb", "tib":
+		multiplier = 1 << 40
+	case "pb", "pib":
+		multiplier = 1 << 50
+	default:
+		return 0, false
+	}
+	return uint64(number*multiplier + 0.5), true
 }

@@ -181,6 +181,11 @@ that needs no window) by itself: it builds, starts a fixture, drives the window 
 (`agent_mcp_setup_e2e.txt`, `agent_mcp_activity_e2e.txt`) and the real `motty
 mcp-serve` over stdio (`agent_mcp_e2e.py`), with its own HOME and data directory.
 
+`e2e/mcp_http_level_e2e.py` needs no fixture: it starts the headless build on a
+fresh HOME, turns the HTTP MCP server on through the settings page, and checks
+that a client keeps its MCP session while the window raises and lowers the
+access level (`python3 tools/e2e/mcp_http_level_e2e.py /tmp/motty-head`).
+
 Fixtures:
 
 - `e2esshd/` — loopback-only SSH/SFTP/SCP fixture with its own Go module.

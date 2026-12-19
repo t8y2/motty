@@ -107,17 +107,32 @@ func standardImplementation(banner string) bool {
 // RouterOS and Ruijie RGOS. Each one serves its vendor's command line, never
 // a shell. A device that names a general server (Junos and Arista serve
 // OpenSSH) or hides its name is only known by the host's own setting.
-var deviceSoftware = [...]string{"cisco", "huawei", "comware", "vrp", "rosssh", "rgos"}
+var deviceSoftware = [...]string{"cisco", "huawei", "h3c", "comware", "vrp", "rosssh", "rgos"}
 
-// deviceBanner reports whether the server's identification string names a
-// network device's own SSH server.
-func deviceBanner(banner string) bool {
+// DeviceSoftware returns the software token a server's identification string
+// names: the part after "SSH-2.0-" up to the first "-", "_" or space. It is
+// how a network device's own SSH server is recognized, and which vendor's
+// command line a device console will speak.
+func DeviceSoftware(banner string) (string, bool) {
 	_, software, ok := strings.Cut(strings.TrimPrefix(strings.TrimSpace(banner), "SSH-"), "-")
 	if !ok {
-		return false
+		return "", false
 	}
 	if cut := strings.IndexAny(software, "-_ "); cut >= 0 {
 		software = software[:cut]
+	}
+	if software == "" {
+		return "", false
+	}
+	return software, true
+}
+
+// DeviceBanner reports whether the server's identification string names a
+// network device's own SSH server.
+func DeviceBanner(banner string) bool {
+	software, ok := DeviceSoftware(banner)
+	if !ok {
+		return false
 	}
 	for _, name := range deviceSoftware {
 		if strings.EqualFold(software, name) {
@@ -135,7 +150,13 @@ var singleChannelSoftware = [...]string{"bhostssh", "term-sshd", "cloudbility", 
 // gatewaySoftware names SSH bastion/proxy implementations that multiplex
 // channels (such as JumpServer KoKo and Teleport) and may accept an exec
 // channel only to print an interactive menu or stall waiting for user input.
-var gatewaySoftware = [...]string{"jumpserver", "koko", "teleport", "warpgate", "sshportal", "bastion"}
+var gatewaySoftware = [...]string{"jumpserver", "koko", "teleport", "warpgate", "sshportal", "bastion", "osmssh"}
+
+// ptyShellSoftware names direct-session bastion proxies (such as OsmSSH) whose
+// banner is not a standard OS SSH server—so optional env requests and
+// auxiliary exec probes are withheld—yet whose PTY runs the target host's login
+// shell directly and accepts the self-contained POSIX directory hook.
+var ptyShellSoftware = [...]string{"osmssh"}
 
 func bannerSoftwareVersion(banner string) (string, bool) {
 	_, software, ok := strings.Cut(strings.TrimPrefix(strings.TrimSpace(banner), "SSH-"), "-")
@@ -159,12 +180,12 @@ func hasSoftwareToken(software, token string) bool {
 	return false
 }
 
-func singleChannelBanner(banner string) bool {
+func bannerHasSoftware(banner string, tokens []string) bool {
 	software, ok := bannerSoftwareVersion(banner)
 	if !ok {
 		return false
 	}
-	for _, token := range singleChannelSoftware {
+	for _, token := range tokens {
 		if hasSoftwareToken(software, token) {
 			return true
 		}
@@ -172,11 +193,19 @@ func singleChannelBanner(banner string) bool {
 	return false
 }
 
+func singleChannelBanner(banner string) bool {
+	return bannerHasSoftware(banner, singleChannelSoftware[:])
+}
+
+func ptyShellImplementation(banner string) bool {
+	return standardImplementation(banner) || bannerHasSoftware(banner, ptyShellSoftware[:])
+}
+
 // InteractiveOnlyBanner reports whether the server's identification string
 // names a network device CLI or a single-channel bastion that cannot safely
 // accept auxiliary exec channels beside the interactive shell.
 func InteractiveOnlyBanner(banner string) bool {
-	return deviceBanner(banner) || singleChannelBanner(banner)
+	return DeviceBanner(banner) || singleChannelBanner(banner)
 }
 
 // GatewayBanner reports whether the server's identification string names an SSH
@@ -190,12 +219,7 @@ func GatewayBanner(banner string) bool {
 	if strings.EqualFold(software, "go") {
 		return true
 	}
-	for _, token := range gatewaySoftware {
-		if hasSoftwareToken(software, token) {
-			return true
-		}
-	}
-	return false
+	return bannerHasSoftware(banner, gatewaySoftware[:])
 }
 
 // classifyBanner is what the server's identification string alone says. A
@@ -284,11 +308,14 @@ func (conn *Conn) detectRemoteSystem(client *ssh.Client, banner string) (RemoteS
 	// login message is delivered there and nowhere else, so this probe must not
 	// take that place (ADR 0025).
 	conn.waitPrimaryShell()
+	if conn.commandSessionsDisabled() {
+		return guess, false
+	}
 	probes := conn.probeState()
 	probes.begin()
 	session, err := client.NewSession()
 	if err != nil {
-		conn.endProbeCommand(probeOutcome(nil, conn.ctx, err))
+		conn.endProbeCommand(probeOutcome(nil, conn.ctx, classifyCommandSessionError(err)))
 		return guess, false
 	}
 	type answer struct {
@@ -303,7 +330,7 @@ func (conn *Conn) detectRemoteSystem(client *ssh.Client, banner string) (RemoteS
 	session.Stdout = probeOut
 	go func() {
 		err := session.Run(remoteSystemCommand)
-		answered <- answer{probeOut.Bytes(), err}
+		answered <- answer{probeOut.Bytes(), classifyCommandStartError(remoteSystemCommand, err)}
 	}()
 	timer := time.NewTimer(remoteSystemProbeTimeout)
 	defer timer.Stop()

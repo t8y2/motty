@@ -19,17 +19,23 @@ import (
 var formDialogHits = tree.Feature("form-dialog")
 
 var (
-	hitFormFieldList  = tree.Sub(formDialogHits, tree.Name("form-field"))
-	hitFormSubmit     = tree.ID(formDialogHits, "form-submit")
-	hitFormTest       = tree.ID(formDialogHits, "form-test")
-	hitFormBack       = tree.ID(formDialogHits, "form-back")
-	hitFormCancel     = tree.ID(formDialogHits, "form-cancel")
-	hitFormClose      = tree.ID(formDialogHits, "form-close")
-	hitFormCheckbox   = tree.ID(formDialogHits, "form-checkbox")
-	hitFormFieldCheck = tree.Sub(formDialogHits, tree.Name("form-field-check"))
+	hitFormFieldList      = tree.Sub(formDialogHits, tree.Name("form-field"))
+	hitFormSubmit         = tree.ID(formDialogHits, "form-submit")
+	hitFormTest           = tree.ID(formDialogHits, "form-test")
+	hitFormBack           = tree.ID(formDialogHits, "form-back")
+	hitFormCancel         = tree.ID(formDialogHits, "form-cancel")
+	hitFormClose          = tree.ID(formDialogHits, "form-close")
+	hitFormCheckbox       = tree.ID(formDialogHits, "form-checkbox")
+	hitFormFieldCheck     = tree.Sub(formDialogHits, tree.Name("form-field-check"))
+	hitFormChoiceList     = tree.Sub(formDialogHits, tree.Name("form-choice"))
+	hitFormChoicesDismiss = tree.ID(formDialogHits, "form-choices-dismiss")
+	// formDialogScope is the form's own focus scope: while the form is trapped
+	// inside it, the controls of the tools and details dialogs beneath keep
+	// their scope and cannot be reached by a click or Tab.
+	formDialogScope = tree.ID(formDialogHits, "scope")
 )
 
-const maxFormFields = 8
+const maxFormFields = 10
 
 // formTextareaHeight is the height of a multiline field's slot, its title
 // included: about seven rows of text under the title.
@@ -42,7 +48,15 @@ type formField struct {
 	label, placeholder string
 	secure             bool
 	multiline          bool
-	editor             text.Editor
+	// choices makes a single-line field a combobox: the name is typed or picked
+	// from the list the field opens, which keeps a name the engine knows one
+	// click away without taking the typing away. choiceNotes, when set, carries
+	// one muted note per choice (a network's subnet and how many containers it
+	// already holds).
+	choices     []string
+	choiceNotes map[string]string
+	choicesOpen bool
+	editor      text.Editor
 	// pageField and pageBound are the page field declared over the editor; row is its
 	// labelled row and shown reveals a secret one. A multiline field is a page text
 	// area, area, bound to the same editor; reveal is, for a secret one, the words
@@ -78,6 +92,7 @@ type formDialog struct {
 	checkLabel, checkDescription string
 	checked                      bool
 	batchEdit                    bool
+	batch                        *hostBatchEditState
 	selectedFields               [maxFormFields]bool
 	fields                       [maxFormFields]formField
 	count                        int
@@ -121,11 +136,22 @@ func (form *formDialog) set(index int, value string) {
 // slotHeight is the room field index takes in the dialog, its title and the gap
 // below it included.
 func (form *formDialog) slotHeight(theme *base.Theme, index int) float32 {
-	if form.fields[index].multiline {
-		return formTextareaHeight + 4
+	field := &form.fields[index]
+	height := dialogRowHeight(theme)
+	if field.multiline {
+		height = formTextareaHeight + 4
 	}
-	return dialogRowHeight(theme)
+	return height
 }
+
+// formChoiceRowsMax is how many of a field's choices are shown at once; the rest
+// are scrolled to.
+const (
+	formChoiceRowHeight = float32(32)
+	formChoiceRowsMax   = 6
+	formChoicePanelPad  = float32(4)
+	formChoiceRowGap    = float32(2)
+)
 
 // multilineField is the field that has the focus when it is a multiline one.
 func (state *State) multilineField(hit gfx.ID) *formField {
@@ -295,14 +321,14 @@ func (form *formDialog) formProblem() string {
 // server's or the network stack's, not the application's, so it takes as many
 // lines as the room needs. The dialog is sized with the same lines
 // (formProblemHeight).
-func (state *State) problemWrapC(c ui.C, problem string) {
+func (state *State) problemWrapC(problem string) {
 	if problem != "" {
-		ui.Paragraph(c, problem, 0).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).LineHeight(formProblemLine)
+		ui.Paragraph(problem, 0).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).LineHeight(formProblemLine)
 	}
 }
 
 // declareFormDialog declares the open form as a dialog of the page.
-func (state *State) declareFormDialog(c ui.C) {
+func (state *State) declareFormDialog() {
 	form := &state.form
 	initial := hitFormSubmit
 	if form.count > 0 {
@@ -311,62 +337,65 @@ func (state *State) declareFormDialog(c ui.C) {
 	if form.batchEdit {
 		initial = hitFormFieldCheck.At(0)
 	}
-	viewport := dialogViewport(c)
-	bodyHeight := form.bodyHeight(c.Theme()) + state.formProblemHeight(c.Canvas(), form.formProblem())
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, formWidth, form.description, bodyHeight)
-	// No scrim dismiss: a press beside the form must not discard its input.
-	dialog := ui.Dialog(c, ui.DialogSpec{
-		Title: form.title, Description: form.description, Width: formWidth, Height: height, Layer: dialogLayer,
-		Scope: dialogScope, CloseID: hitFormClose, InitialFocusID: initial,
+	viewport := dialogViewport()
+	bodyHeight := form.bodyHeight(ui.PageTheme()) + state.formProblemHeight(ui.Canvas(), form.formProblem())
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, formWidth, form.description, bodyHeight)
+	// No scrim dismiss: a press beside the form must not discard its input. The
+	// form stands above a details window it was opened from, which is the layer
+	// the container and process details take. Its own focus scope keeps clicks
+	// and Tab from reaching the dialogs or page controls beneath it.
+	dialog := ui.Dialog(ui.DialogSpec{
+		Title: form.title, Description: form.description, Width: formWidth, Height: height, Layer: dialogLayer + 4,
+		Scope: formDialogScope, CloseID: hitFormClose, InitialFocusID: initial,
 	})
-	dialog.Body(func() { state.declareFormDialogBody(c) })
+	dialog.Body(func() { state.declareFormDialogBody() })
 	dialog.Footer(func() {
 		actions := []components.ButtonAction{
 			{ID: hitFormCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
 		}
 		if form.back != nil {
-			actions = append(actions, components.ButtonAction{ID: hitFormBack, Label: form.backLabel, Variant: components.ButtonOutline})
+			actions = append(actions, components.ButtonAction{ID: hitFormBack, Label: form.backLabel, Variant: components.ButtonDefault})
 		}
 		if form.test != nil {
-			actions = append(actions, components.ButtonAction{ID: hitFormTest, Label: state.messages.Tools.SyncTest, Variant: components.ButtonOutline, Disabled: form.testRunning})
+			actions = append(actions, components.ButtonAction{ID: hitFormTest, Label: state.messages.Tools.SyncTest, Variant: components.ButtonDefault, Disabled: form.testRunning})
 		}
-		variant := components.ButtonDefault
+		variant := components.ButtonPrimary
 		if form.danger {
-			variant = components.ButtonDestructive
+			variant = components.ButtonDanger
 		}
 		label := form.submit
 		if form.submitLabel != nil {
 			label = form.submitLabel(form)
 		}
 		actions = append(actions, components.ButtonAction{ID: hitFormSubmit, Label: label, Variant: variant})
-		state.dialogActionFooter(c, actions...)
+		state.dialogActionFooter(actions...)
 	})
 }
 
 // declareFormDialogBody lays out a form: its fields, its consent box and the
 // error or test note under them, and paints the fields into their slots.
-func (state *State) declareFormDialogBody(c ui.C) {
+func (state *State) declareFormDialogBody() {
 	form := &state.form
-	column := ui.Column(c).Fill().PadSides(4, 4, 0, 4)
+	column := ui.Column().Fill().PadSides(4, 4, 0, 4)
 	column.Children(func() {
 		if form.batchEdit {
-			ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Scrollbars().Children(func() {
-				state.declareHostBatchEditFields(c)
+			ui.Scroll().Grow(1).MinHeight(0).FillWidth().Scrollbars().Children(func() {
+				state.declareHostBatchEditFields()
 			})
 		} else {
-			state.declareFormFields(c)
+			state.declareFormFields()
 		}
 		if form.checkLabel != "" {
-			ui.Column(c).Height(72).Gap(2).PadSides(8, 0, 4, 0).Children(func() {
-				ui.Row(c).Height(24).Items(ui.Center).Children(func() {
-					ui.Checkbox(c, state.pageFlag(form.checked), form.checkLabel).Hit(hitFormCheckbox, form.checkLabel)
+			ui.Column().Height(72).Gap(2).PadSides(8, 0, 4, 0).Children(func() {
+				ui.Row().Height(24).Items(ui.Center).Children(func() {
+					ui.Checkbox(state.pageFlag(form.checked), form.checkLabel).Hit(hitFormCheckbox, form.checkLabel)
 				})
-				ui.Paragraph(c, form.checkDescription, 2).FontSize(metrics.FontSizeS).LineHeight(16).Color(state.pal.muted).MarginSides(0, 0, 0, 28)
+				ui.Paragraph(form.checkDescription, 2).FontSize(metrics.FontSizeS).LineHeight(16).Color(state.pal.muted).MarginSides(0, 0, 0, 28)
 			})
 		}
-		state.problemWrapC(c, form.dialogError)
+		state.problemWrapC(form.dialogError)
 		if form.dialogError == "" && form.testNote != "" {
-			ui.Paragraph(c, form.testNote, 0).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.success).LineHeight(formProblemLine)
+			ui.Paragraph(form.testNote, 0).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.success).LineHeight(formProblemLine)
 		}
 	})
 }
@@ -374,32 +403,106 @@ func (state *State) declareFormDialogBody(c ui.C) {
 // declareFormFields declares the form's fields, each in the slot slotHeight
 // reserves for it. Every surface that shows a form declares them here, so a field
 // is the same labelled row wherever the form opens.
-func (state *State) declareFormFields(c ui.C) {
+func (state *State) declareFormFields() {
 	form := &state.form
 	for index := 0; index < form.count; index++ {
 		field := &form.fields[index]
 		if field.multiline {
-			height := form.slotHeight(c.Theme(), index) - 4
-			ui.Column(c).Height(height).Shrink(0).MarginSides(0, 0, 4, 0).Children(func() {
-				field.area.declare(c, state, hitFormFieldList.At(index), &field.editor, field.label, field.placeholder, height, field.reveal)
+			height := form.slotHeight(ui.PageTheme(), index) - 4
+			ui.Column().Height(height).Shrink(0).MarginSides(0, 0, 4, 0).Children(func() {
+				field.area.declare(state, hitFormFieldList.At(index), &field.editor, field.label, field.placeholder, height, field.reveal)
 			})
 		} else {
-			state.declareFormField(c, index)
+			state.declareFormField(index)
 		}
 	}
 }
 
+// declareFormChoices opens a field's choices as a popover under it, as a
+// select's list hangs under its field: the values the user can pick instead of
+// typing, scrolled when there are more than fit. The form's own height does
+// not change, and the list opens over whatever stands behind the dialog.
+func (state *State) declareFormChoices(index int, anchor ui.Box) {
+	field := &state.form.fields[index]
+	choices := field.choices
+	if !field.choicesOpen || len(choices) == 0 {
+		return
+	}
+	opens := true
+	ui.Popover(anchor, &opens, ui.PopoverSpec{
+		Scope: hitFormChoicesDismiss, DismissID: hitFormChoicesDismiss,
+		Side: components.PopoverBottom, Align: ui.Start, Offset: 4,
+		MatchAnchorWidth: true, Padding: formChoicePanelPad,
+		KeepOpenOnAnchor: true, ConsumeOutsidePress: true,
+	}, func() { state.declareFormChoiceList(index) })
+	if !opens {
+		field.choicesOpen = false
+	}
+}
+
+// declareFormChoiceList is the popover's body: one row per choice, the row
+// holding what the field holds marked as chosen, the rows scrolled when there
+// are more than formChoiceRowsMax.
+func (state *State) declareFormChoiceList(index int) {
+	field := &state.form.fields[index]
+	choices := field.choices
+	current := field.editor.String()
+	pal := state.pal
+	rows := min(len(choices), formChoiceRowsMax)
+	height := float32(rows)*formChoiceRowHeight + float32(max(rows-1, 0))*formChoiceRowGap
+	ui.Column().FillWidth().Children(func() {
+		list := ui.Scroll().FillWidth().Height(height).Shrink(0)
+		if len(choices) > formChoiceRowsMax {
+			list = list.Scrollbars()
+		}
+		list.Children(func() {
+			ui.Column().FillWidth().Gap(formChoiceRowGap).Children(func() {
+				for rowIndex, choice := range choices {
+					choice := choice
+					selected := choice == current
+					row := ui.Row().FillWidth().Height(formChoiceRowHeight).PadX(10).Gap(8).Items(ui.Center).Radius(6).
+						Hover(ui.Look{}.Background(pal.surfaceSoft)).
+						HitWith(hitFormChoiceList.At(rowIndex), choice, gfx.HitOptions{Role: gfx.RoleOption, Selected: selected})
+					if selected {
+						row = row.Background(pal.accentSoft)
+					}
+					if row.Clicked() {
+						ui.After(func() {
+							form := &state.form
+							form.set(index, choice)
+							form.fields[index].choicesOpen = false
+						})
+					}
+					row.Children(func() {
+						ui.Text(choice).FontSize(metrics.FontSizeM).Color(pal.text).Ellipsis().Grow(1)
+						if note := field.choiceNotes[choice]; note != "" {
+							ui.Text(note).FontSize(metrics.FontSizeS).Color(pal.muted).Shrink(0)
+						}
+						if selected {
+							ui.Icon(lucideIcons[iconCheck]).Size(14, 14).Color(pal.accent).Shrink(0)
+						}
+					})
+				}
+			})
+		})
+	})
+}
+
 // declareFormField declares a single-line field i of the form: a labelled row around a page
 // text bound to the field's editor. A secret one has a button that reveals it.
-func (state *State) declareFormField(c ui.C, i int) {
+func (state *State) declareFormField(i int) {
 	field, m := &state.form.fields[i], state.messages
 	if !field.pageBound {
 		field.pageField.Bind(&field.editor)
 		field.pageBound = true
 	}
 	field.pageField.Secure = field.secure && !field.shown
-	ui.FormField(c, &field.row, field.label).FillWidth().Height(dialogRowHeight(c.Theme())).Children(func() {
-		box := ui.TextField(c, &field.pageField, field.label, field.placeholder, ui.WithID(hitFormFieldList.At(i)))
+	var anchor ui.Box
+	ui.FormField(&field.row, field.label).FillWidth().Height(dialogRowHeight(ui.PageTheme())).Children(func() {
+		box := ui.TextField(&field.pageField, field.label, field.placeholder, ui.WithID(hitFormFieldList.At(i)))
+		// The list hangs off the field itself, not its labelled row, so the
+		// panel lines up with the control's edges and leaves no seam over it.
+		anchor = box
 		if field.secure {
 			icon, name := lucideIcons[iconEye], m.ShowSecret
 			if field.shown {
@@ -410,5 +513,26 @@ func (state *State) declareFormField(c ui.C, i int) {
 				field.shown = !field.shown
 			}
 		}
+		if len(field.choices) > 0 {
+			glyph := lucideIcons[iconChevronDown]
+			if field.choicesOpen {
+				glyph = lucideIcons[iconChevronUp]
+			}
+			box.Action(glyph, m.Tools.RemoteContainerNetworkChoices)
+			if box.ActionClicked() {
+				field.choicesOpen = !field.choicesOpen
+				if field.choicesOpen {
+					// One list at a time: opening this field's closes another's.
+					for other := range state.form.fields[:state.form.count] {
+						if other != i {
+							state.form.fields[other].choicesOpen = false
+						}
+					}
+				}
+			}
+		}
 	})
+	if len(field.choices) > 0 {
+		state.declareFormChoices(i, anchor)
+	}
 }

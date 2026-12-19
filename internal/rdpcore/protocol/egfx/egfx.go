@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"image"
 	"log/slog"
 	"sync"
 	"time"
@@ -116,11 +117,70 @@ type H264Decoder interface {
 // H264DecoderFactory creates the decoder of one AVC surface.
 type H264DecoderFactory func() (H264Decoder, error)
 
+// H264Texture is a shared GPU texture a surface's AVC decoder draws pictures
+// into. ID and Handle identify the texture; Version increases each time a
+// picture is drawn.
+type H264Texture struct {
+	ID      uint64
+	Handle  uintptr
+	Width   int
+	Height  int
+	Version uint32
+}
+
+// H264TextureDecoder decodes the AVC stream of one surface into a persistent
+// shared GPU texture the size of the surface. Decode draws the decoded picture
+// into the rectangle (x, y, width, height) of the surface and returns the
+// texture and the surface rectangle it updated; ok is false when no picture
+// was produced yet.
+type H264TextureDecoder interface {
+	Decode(accessUnit []byte, x, y, width, height int) (texture H264Texture, updated image.Rectangle, ok bool, err error)
+	Close()
+}
+
+// H264TextureReader is a texture decoder that can copy pixels of its current
+// surface back to memory. The graphics handler uses it when an EGFX operation
+// reads surface pixels that the GPU texture still supplies.
+type H264TextureReader interface {
+	ReadPixels(dst []byte, x, y, width, height int) error
+}
+
+// H264TextureDecoderFactory creates the GPU decoder of one AVC surface of the
+// given surface size.
+type H264TextureDecoderFactory func(surfaceWidth, surfaceHeight int) (H264TextureDecoder, error)
+
+// H264TextureUpdate tells the display that an AVC surface's shared texture was
+// updated. OutputX and OutputY are the surface's screen-space origin;
+// SurfaceWidth and SurfaceHeight its size. DirtyX, DirtyY, DirtyWidth and
+// DirtyHeight are the refreshed rectangle in screen coordinates.
+type H264TextureUpdate struct {
+	SurfaceID     uint16
+	Texture       H264Texture
+	OutputX       int
+	OutputY       int
+	SurfaceWidth  int
+	SurfaceHeight int
+	DirtyX        int
+	DirtyY        int
+	DirtyWidth    int
+	DirtyHeight   int
+}
+
 // maxH264Decoders bounds the hardware decoders one session holds. A server
 // normally paints the desktop on one AVC surface and may add one per monitor;
 // each decoder keeps reference pictures and device buffers, so a server that
 // named hundreds of AVC surfaces must not make the client open one for each.
 const maxH264Decoders = 8
+
+// maxTextureRuntimeErrors is how many GPU decode or readback failures in a row
+// a surface may have before it stays on the CPU decoder. One failure is
+// usually transient (a device reset, a slot readback that collided with a
+// frame): closing that decoder and opening a fresh one on the next picture
+// keeps the fast shared-texture path. Demoting the surface on the first
+// failure would leave a 4K desktop decoding on the CPU for the rest of the
+// session, and the fresh CPU decoder cannot read the mid-stream P-frames that
+// follow, so the picture stays black until the server sends a keyframe.
+const maxTextureRuntimeErrors = 3
 
 // H264Region describes a quality region for an H.264 frame (MS-RDPEGFX 2.2.4.4).
 type H264Region struct {
@@ -172,6 +232,11 @@ const maxSurfaceBytes = 512 << 20
 // 512 MB of cache alone.
 const maxCacheBytes = 100 << 20
 
+// maxSmallCacheBytes is the ceiling of a client that asked for a small cache:
+// MS-RDPEGFX 2.2.3.1 constrains the bitmap cache to 16 MB when the client
+// advertises RDPGFX_CAPS_FLAG_SMALL_CACHE.
+const maxSmallCacheBytes = 16 << 20
+
 // maxCacheEntries bounds how many bitmaps the cache holds: the server picks the
 // slots, and each entry is a copy of a surface region.
 const maxCacheEntries = 8192
@@ -180,6 +245,14 @@ const maxCacheEntries = 8192
 type dirtyRect struct {
 	surfID                   uint16
 	left, top, right, bottom int
+}
+
+// frameOp is one display update accumulated during a frame: a CPU bitmap
+// rectangle or a shared GPU texture update, in the order the server sent them.
+type frameOp struct {
+	texture       bool
+	rect          dirtyRect
+	textureUpdate H264TextureUpdate
 }
 
 // Handler manages RDPGFX protocol state.
@@ -193,14 +266,17 @@ type Handler struct {
 	cache           map[uint16]*cacheEntry // slot → cached bitmap
 	surfaceBytes    int                    // surfaces, see maxSurfaceBytes
 	cacheBytes      int                    // cache entries, see maxCacheBytes
+	cacheLimit      int                    // cache ceiling, see maxCacheBytes
 	framesDecoded   uint32
 	curFrameID      uint32
 	onBitmap        func(surfID uint16, x, y, w, h int, data []byte)
 	onStridedBitmap func(surfID uint16, x, y, w, h int, data []byte, stride int) // strided surface data
 	onResetGraphics func(w, h int)
-	onBeginPaint    func()               // called before EndFrame flush loop
-	onEndPaint      func()               // called after EndFrame flush loop
-	onH264Frame     func(*H264Frame)     // H.264 pass-through callback
+	onBeginPaint    func()           // called before EndFrame flush loop
+	onEndPaint      func()           // called after EndFrame flush loop
+	onH264Frame     func(*H264Frame) // H.264 pass-through callback
+	onH264Texture   func(H264TextureUpdate)
+	onH264Drop      func(surfaceID uint16)
 	progressive     *rfx.Decoder         // RemoteFX Progressive codec decoder
 	remotefx        *rfx.RemoteFXDecoder // RemoteFX (CAVIDEO) codec decoder
 	avcEnabled      bool                 // advertise AVC support in CAPS_ADVERTISE
@@ -209,13 +285,28 @@ type Handler struct {
 	// (OnH264Frame) or no AVC at all. h264Mu serializes Decode against Close,
 	// which may arrive on the owner's goroutine while the receive goroutine
 	// still decodes a PDU.
-	h264Factory     H264DecoderFactory
-	h264Decoders    map[uint16]H264Decoder
-	h264Failed      map[uint16]struct{}
-	h264Mu          sync.Mutex
-	h264Closed      bool
-	h264LimitWarned bool
-	avc444Warned    bool
+	h264Factory         H264DecoderFactory
+	h264Decoders        map[uint16]H264Decoder
+	h264Failed          map[uint16]struct{}
+	h264TextureFactory  H264TextureDecoderFactory
+	h264TextureDecoders map[uint16]H264TextureDecoder
+	h264TextureFailed   map[uint16]struct{}
+	h264TextureErrors   map[uint16]int
+	h264ReadbackErrors  map[uint16]int
+	h264TextureActive   map[uint16]bool
+	h264Mu              sync.Mutex
+	h264Closed          bool
+	h264LimitWarned     bool
+	avc444Warned        bool
+
+	// textureRegions is the part of each surface still supplied by its GPU
+	// texture rather than CPU updates, in surface coordinates. textureRegionMu
+	// is separate from h264Mu because CPU codec paths carve it while holding
+	// h264Mu.
+	textureRegionMu sync.Mutex
+	textureRegions  map[uint16][]avcRect
+	// textureReadBuf is the scratch of syncSurfacePixels, guarded by h264Mu.
+	textureReadBuf []byte
 
 	// Negotiated cap version from CAPS_CONFIRM. Used to gate v10+ features
 	// like RDPGFX_QOE_FRAME_ACKNOWLEDGE_PDU. Zero until caps are confirmed.
@@ -228,9 +319,9 @@ type Handler struct {
 	// StartFrame..EndFrame and emit each independently at EndFrame.
 	// Per-rect (not bounding-box) tracking prevents inflation when
 	// unrelated regions are updated in the same frame.
-	inFrame         bool
-	frameDirtyRects []dirtyRect
-	frameH264       []*H264Frame // H.264 frames batched during StartFrame..EndFrame
+	inFrame   bool
+	frameOps  []frameOp
+	frameH264 []*H264Frame // H.264 frames batched during StartFrame..EndFrame
 	// frameProgressiveTiles is the set of tiles decoded in this frame. A region
 	// split over several PDUs reuses these tiles, never tiles from an older frame.
 	frameProgressiveTiles map[uint16]map[[2]int]struct{}
@@ -256,6 +347,8 @@ func NewHandler(sendFn func([]byte) error, log *slog.Logger) *Handler {
 		surfaces:              make(map[uint16]*Surface),
 		outputMap:             make(map[uint16][2]int),
 		cache:                 make(map[uint16]*cacheEntry),
+		cacheLimit:            maxCacheBytes,
+		h264TextureActive:     make(map[uint16]bool),
 		progressive:           rfx.NewDecoder(log),
 		remotefx:              rfx.NewRemoteFXDecoder(log),
 		frameProgressiveTiles: make(map[uint16]map[[2]int]struct{}),
@@ -284,15 +377,33 @@ func NewHandler(sendFn func([]byte) error, log *slog.Logger) *Handler {
 // Must be called when the handler is no longer needed (e.g. on disconnect).
 func (h *Handler) Close() {
 	h.h264Mu.Lock()
+	var dropped []uint16
 	if !h.h264Closed {
 		h.h264Closed = true
 		for _, dec := range h.h264Decoders {
 			dec.Close()
 		}
+		for id, dec := range h.h264TextureDecoders {
+			dec.Close()
+			if h.h264TextureActive[id] {
+				dropped = append(dropped, id)
+			}
+		}
 		clear(h.h264Decoders)
 		clear(h.h264Failed)
+		clear(h.h264TextureDecoders)
+		clear(h.h264TextureFailed)
+		clear(h.h264TextureErrors)
+		clear(h.h264ReadbackErrors)
+		clear(h.h264TextureActive)
+		h.clearAllTextureRegions()
 	}
 	h.h264Mu.Unlock()
+	if h.onH264Drop != nil {
+		for _, id := range dropped {
+			h.onH264Drop(id)
+		}
+	}
 	select {
 	case <-h.done:
 	default:
@@ -315,7 +426,7 @@ func (h *Handler) giveSurfaceBytes(n int) {
 
 // fitsCacheBytes reports whether n more pixel bytes fit in the cache budget.
 func (h *Handler) fitsCacheBytes(n int) bool {
-	return n >= 0 && h.cacheBytes+n <= maxCacheBytes
+	return n >= 0 && h.cacheBytes+n <= h.cacheLimit
 }
 
 // giveCacheBytes returns a cache entry to the budget when it is dropped.
@@ -387,10 +498,156 @@ func (h *Handler) SetH264DecoderFactory(factory H264DecoderFactory) {
 	h.h264Factory = factory
 }
 
-// decodeAVC420 decodes one AVC420 access unit and blits the picture into its
+// SetH264TextureDecoderFactory installs the GPU decoder that draws AVC420
+// pictures into a shared surface texture instead of blitting CPU pixels. When
+// both factories are set this one is tried first; a surface whose GPU decoder
+// cannot be created falls back to the CPU decoder factory.
+func (h *Handler) SetH264TextureDecoderFactory(factory H264TextureDecoderFactory) {
+	h.h264TextureFactory = factory
+}
+
+// OnH264Texture sets the callback for surface texture updates decoded on the
+// GPU. The callback runs in PDU order with OnBitmap/OnStridedBitmap updates of
+// the same frame.
+func (h *Handler) OnH264Texture(fn func(H264TextureUpdate)) {
+	h.onH264Texture = fn
+}
+
+// OnH264Drop sets the callback that tells the display a surface's GPU texture
+// layer no longer exists (the surface was deleted or recreated, or its decoder
+// closed or failed).
+func (h *Handler) OnH264Drop(fn func(surfaceID uint16)) {
+	h.onH264Drop = fn
+}
+
+// hasH264Decoder reports whether a built-in AVC decoder (CPU or GPU) is set.
+func (h *Handler) hasH264Decoder() bool {
+	return h.h264Factory != nil || h.h264TextureFactory != nil
+}
+
+// decodeAVC420 decodes one AVC420 access unit into its surface. With a GPU
+// texture decoder the picture stays on the GPU; otherwise it is decoded to
+// pixels and blitted into the surface so it takes the same surface-to-output
+// and dirty-rectangle path as every other codec.
+func (h *Handler) decodeAVC420(surfID uint16, left, top, right, bottom int, regions []H264Region, accessUnit []byte) {
+	surf := h.surfaces[surfID]
+	if surf == nil || len(accessUnit) == 0 {
+		return
+	}
+	if h.h264TextureFactory != nil {
+		h.decodeAVC420Texture(surfID, surf, left, top, right, bottom, regions, accessUnit)
+		return
+	}
+	h.decodeAVC420CPU(surfID, left, top, right, bottom, regions, accessUnit)
+}
+
+// decodeAVC420Texture decodes one AVC420 access unit with the surface's GPU
+// texture decoder and reports the refreshed texture rectangle.
+func (h *Handler) decodeAVC420Texture(surfID uint16, surf *Surface, left, top, right, bottom int, regions []H264Region, accessUnit []byte) {
+	h.h264Mu.Lock()
+	if h.h264Closed {
+		h.h264Mu.Unlock()
+		return
+	}
+	if _, failed := h.h264TextureFailed[surfID]; failed {
+		cpu := h.h264Factory
+		h.h264Mu.Unlock()
+		if cpu != nil {
+			h.decodeAVC420CPU(surfID, left, top, right, bottom, regions, accessUnit)
+		}
+		return
+	}
+	dec := h.h264TextureDecoders[surfID]
+	if dec == nil {
+		if len(h.h264Decoders)+len(h.h264TextureDecoders) >= maxH264Decoders {
+			if !h.h264LimitWarned {
+				h.h264LimitWarned = true
+				h.log.LogAttrs(context.Background(), slog.LevelWarn, "too many AVC surfaces, dropping H.264 picture data",
+					slog.Int("surfaceId", int(surfID)), slog.Int("limit", maxH264Decoders))
+			}
+			h.h264Mu.Unlock()
+			return
+		}
+		var err error
+		dec, err = h.h264TextureFactory(int(surf.Width), int(surf.Height))
+		if err != nil {
+			if h.h264TextureFailed == nil {
+				h.h264TextureFailed = make(map[uint16]struct{})
+			}
+			h.h264TextureFailed[surfID] = struct{}{}
+			h.log.LogAttrs(context.Background(), slog.LevelError, "cannot create a GPU H.264 decoder for the surface",
+				slog.Int("surfaceId", int(surfID)), slog.Any("err", err))
+			cpu := h.h264Factory
+			h.h264Mu.Unlock()
+			if cpu != nil {
+				h.decodeAVC420CPU(surfID, left, top, right, bottom, regions, accessUnit)
+			}
+			return
+		}
+		if h.h264TextureDecoders == nil {
+			h.h264TextureDecoders = make(map[uint16]H264TextureDecoder)
+		}
+		h.h264TextureDecoders[surfID] = dec
+	}
+	texture, updated, ok, err := dec.Decode(accessUnit, left, top, right-left, bottom-top)
+	if err != nil {
+		h.log.LogAttrs(context.Background(), slog.LevelError, "GPU H.264 decode error",
+			slog.Int("surfaceId", int(surfID)), slog.Any("err", err))
+		dec.Close()
+		delete(h.h264TextureDecoders, surfID)
+		dropped := h.h264TextureActive[surfID]
+		delete(h.h264TextureActive, surfID)
+		h.clearTextureRegion(surfID)
+		cpu := h.h264Factory
+		h.noteTextureFailureLocked(surfID, &h.h264TextureErrors, cpu != nil)
+		h.h264Mu.Unlock()
+		if dropped && h.onH264Drop != nil {
+			h.onH264Drop(surfID)
+		}
+		if cpu != nil {
+			h.decodeAVC420CPU(surfID, left, top, right, bottom, regions, accessUnit)
+		}
+		return
+	}
+	if !ok || texture.ID == 0 || texture.Handle == 0 || updated.Empty() {
+		h.h264Mu.Unlock()
+		return
+	}
+	updated = updated.Intersect(image.Rect(0, 0, int(surf.Width), int(surf.Height)))
+	if updated.Empty() {
+		h.h264Mu.Unlock()
+		return
+	}
+	delete(h.h264TextureErrors, surfID)
+	h.h264TextureActive[surfID] = true
+	h.setTextureRegion(surfID, avcRect{updated.Min.X, updated.Min.Y, updated.Max.X, updated.Max.Y})
+	origin := h.outputMap[surfID]
+	update := H264TextureUpdate{
+		SurfaceID:     surfID,
+		Texture:       texture,
+		OutputX:       origin[0],
+		OutputY:       origin[1],
+		SurfaceWidth:  int(surf.Width),
+		SurfaceHeight: int(surf.Height),
+		DirtyX:        origin[0] + updated.Min.X,
+		DirtyY:        origin[1] + updated.Min.Y,
+		DirtyWidth:    updated.Dx(),
+		DirtyHeight:   updated.Dy(),
+	}
+	h.h264Mu.Unlock()
+	if h.inFrame {
+		h.frameOps = append(h.frameOps, frameOp{texture: true, textureUpdate: update})
+		return
+	}
+	if h.onH264Texture != nil {
+		h.onH264Texture(update)
+	}
+}
+
+// decodeAVC420CPU decodes one AVC420 access unit and blits the picture into its
 // surface, so the picture takes the same surface-to-output and dirty-rectangle
 // path as every other codec.
-func (h *Handler) decodeAVC420(surfID uint16, left, top, right, bottom int, regions []H264Region, accessUnit []byte) {
+func (h *Handler) decodeAVC420CPU(surfID uint16, left, top, right, bottom int, regions []H264Region, accessUnit []byte) {
 	surf := h.surfaces[surfID]
 	if surf == nil || len(accessUnit) == 0 {
 		return
@@ -452,6 +709,221 @@ type avcRect struct{ left, top, right, bottom int }
 // clipRect limits a rectangle to [0,maxX) x [0,maxY).
 func clipRect(left, top, right, bottom, maxX, maxY int) avcRect {
 	return avcRect{max(left, 0), max(top, 0), min(right, maxX), min(bottom, maxY)}
+}
+
+// avcEmpty reports whether r covers nothing.
+func (r avcRect) empty() bool { return r.right <= r.left || r.bottom <= r.top }
+
+// intersectAvc returns the intersection of two rectangles.
+func intersectAvc(a, b avcRect) avcRect {
+	if b.left > a.left {
+		a.left = b.left
+	}
+	if b.top > a.top {
+		a.top = b.top
+	}
+	if b.right < a.right {
+		a.right = b.right
+	}
+	if b.bottom < a.bottom {
+		a.bottom = b.bottom
+	}
+	if a.empty() {
+		return avcRect{}
+	}
+	return a
+}
+
+// setTextureRegion records that updated now comes from the GPU texture,
+// removing any older covered parts.
+func (h *Handler) setTextureRegion(surfID uint16, updated avcRect) {
+	if updated.empty() {
+		return
+	}
+	h.textureRegionMu.Lock()
+	defer h.textureRegionMu.Unlock()
+	if h.textureRegions == nil {
+		h.textureRegions = make(map[uint16][]avcRect)
+	}
+	regions := subtractAvcRects(h.textureRegions[surfID], updated)
+	regions = append(regions, updated)
+	h.textureRegions[surfID] = regions
+}
+
+// carveTextureRegion removes rect from the surface's GPU-visible regions after
+// a CPU update overwrote it.
+func (h *Handler) carveTextureRegion(surfID uint16, cut avcRect) {
+	if cut.empty() {
+		return
+	}
+	h.textureRegionMu.Lock()
+	defer h.textureRegionMu.Unlock()
+	if len(h.textureRegions) == 0 {
+		return
+	}
+	regions, ok := h.textureRegions[surfID]
+	if !ok {
+		return
+	}
+	regions = subtractAvcRects(regions, cut)
+	if len(regions) == 0 {
+		delete(h.textureRegions, surfID)
+	} else {
+		h.textureRegions[surfID] = regions
+	}
+}
+
+func (h *Handler) clearTextureRegion(surfID uint16) {
+	h.textureRegionMu.Lock()
+	delete(h.textureRegions, surfID)
+	h.textureRegionMu.Unlock()
+}
+
+func (h *Handler) clearAllTextureRegions() {
+	h.textureRegionMu.Lock()
+	clear(h.textureRegions)
+	h.textureRegionMu.Unlock()
+}
+
+// textureRegionsOf returns a copy of the surface's GPU-visible regions.
+func (h *Handler) textureRegionsOf(surfID uint16) []avcRect {
+	h.textureRegionMu.Lock()
+	defer h.textureRegionMu.Unlock()
+	regions := h.textureRegions[surfID]
+	if len(regions) == 0 {
+		return nil
+	}
+	return append([]avcRect(nil), regions...)
+}
+
+// subtractAvcRects returns the pieces of each rectangle not covered by cut.
+func subtractAvcRects(rects []avcRect, cut avcRect) []avcRect {
+	if cut.empty() || len(rects) == 0 {
+		return rects
+	}
+	// One rectangle can become four pieces, so the output is written to a slice
+	// of its own: reusing rects' backing array would overwrite rects not yet read.
+	out := make([]avcRect, 0, len(rects)+3)
+	for _, r := range rects {
+		overlap := intersectAvc(r, cut)
+		if overlap.empty() {
+			out = append(out, r)
+			continue
+		}
+		if overlap.top > r.top {
+			out = append(out, avcRect{r.left, r.top, r.right, overlap.top})
+		}
+		if overlap.bottom < r.bottom {
+			out = append(out, avcRect{r.left, overlap.bottom, r.right, r.bottom})
+		}
+		if overlap.left > r.left {
+			out = append(out, avcRect{r.left, overlap.top, overlap.left, overlap.bottom})
+		}
+		if overlap.right < r.right {
+			out = append(out, avcRect{overlap.right, overlap.top, r.right, overlap.bottom})
+		}
+	}
+	return out
+}
+
+// syncSurfacePixels fills surf.Data with the pixels its GPU texture still
+// supplies inside rect, leaving CPU-updated pixels as they are. It reports
+// false when the GPU texture supplies part of rect and cannot be read back;
+// the caller then skips the CPU operation and drops the GPU layer.
+func (h *Handler) syncSurfacePixels(surfID uint16, surf *Surface, rect avcRect) bool {
+	rect = clipRect(rect.left, rect.top, rect.right, rect.bottom, int(surf.Width), int(surf.Height))
+	if rect.empty() {
+		return true
+	}
+	regions := h.textureRegionsOf(surfID)
+	needs := false
+	for _, r := range regions {
+		if !intersectAvc(r, rect).empty() {
+			needs = true
+			break
+		}
+	}
+	if !needs {
+		return true
+	}
+	h.h264Mu.Lock()
+	dec := h.h264TextureDecoders[surfID]
+	reader, ok := dec.(H264TextureReader)
+	if dec == nil || !ok {
+		h.h264Mu.Unlock()
+		return false
+	}
+	w, hh := rect.right-rect.left, rect.bottom-rect.top
+	need := w * hh * 4
+	if cap(h.textureReadBuf) < need {
+		h.textureReadBuf = make([]byte, need)
+	}
+	buf := h.textureReadBuf[:need]
+	err := reader.ReadPixels(buf, rect.left, rect.top, w, hh)
+	if err == nil {
+		delete(h.h264ReadbackErrors, surfID)
+	}
+	h.h264Mu.Unlock()
+	if err != nil {
+		h.log.LogAttrs(context.Background(), slog.LevelError, "cannot read back a GPU H.264 surface",
+			slog.Int("surfaceId", int(surfID)), slog.Any("err", err))
+		return false
+	}
+	rowBytes := w * 4
+	for _, region := range regions {
+		part := intersectAvc(region, rect)
+		if part.empty() {
+			continue
+		}
+		for y := part.top; y < part.bottom; y++ {
+			srcOff := (y-rect.top)*rowBytes + (part.left-rect.left)*4
+			dstOff := y*int(surf.Width)*4 + part.left*4
+			copy(surf.Data[dstOff:dstOff+(part.right-part.left)*4], buf[srcOff:srcOff+(part.right-part.left)*4])
+		}
+	}
+	return true
+}
+
+// noteTextureFailureLocked counts one runtime GPU decode or readback failure
+// of surfID in counts and reports whether the surface has now failed often
+// enough in a row to stay on the CPU decoder. Decode and readback failures are
+// counted apart: a picture that decodes fine says nothing about whether the
+// next readback works. Each counter is cleared by a success of its own kind.
+// Without a CPU decoder there is nothing to fall back to, so the GPU path is
+// always retried. The caller holds h264Mu.
+func (h *Handler) noteTextureFailureLocked(surfID uint16, counts *map[uint16]int, cpu bool) bool {
+	if *counts == nil {
+		*counts = make(map[uint16]int)
+	}
+	(*counts)[surfID]++
+	if !cpu || (*counts)[surfID] < maxTextureRuntimeErrors {
+		return false
+	}
+	if h.h264TextureFailed == nil {
+		h.h264TextureFailed = make(map[uint16]struct{})
+	}
+	h.h264TextureFailed[surfID] = struct{}{}
+	return true
+}
+
+// abandonTextureLayer closes a surface's GPU decoder after ReadPixels failed
+// and tells the display its GPU layer is gone. The next picture opens a fresh
+// GPU decoder unless readback keeps failing; when it does, the surface moves to
+// the CPU decoder for good.
+func (h *Handler) abandonTextureLayer(surfID uint16) {
+	h.h264Mu.Lock()
+	if dec := h.h264TextureDecoders[surfID]; dec != nil {
+		dec.Close()
+		delete(h.h264TextureDecoders, surfID)
+	}
+	dropped := h.h264TextureActive[surfID]
+	delete(h.h264TextureActive, surfID)
+	h.noteTextureFailureLocked(surfID, &h.h264ReadbackErrors, h.h264Factory != nil)
+	h.clearTextureRegion(surfID)
+	h.h264Mu.Unlock()
+	if dropped && h.onH264Drop != nil {
+		h.onH264Drop(surfID)
+	}
 }
 
 // blitAVCRect copies rect from the decoded picture into the surface. The
@@ -525,6 +997,7 @@ func (h *Handler) h264Decoder(surfID uint16) H264Decoder {
 // (MS-RDPEGFX 3.3.5 — per-rect invalidation). Outside of frames, the
 // callback fires immediately so interactive updates are not delayed.
 func (h *Handler) notifyBitmap(surfID uint16, x, y, w, hh int) {
+	h.carveTextureRegion(surfID, avcRect{x, y, x + w, y + hh})
 	if h.onBitmap == nil && h.onStridedBitmap == nil {
 		return
 	}
@@ -534,7 +1007,7 @@ func (h *Handler) notifyBitmap(surfID uint16, x, y, w, hh int) {
 		h.emitBitmapRect(surfID, x, y, r, b)
 		return
 	}
-	h.frameDirtyRects = append(h.frameDirtyRects, dirtyRect{surfID, x, y, r, b})
+	h.frameOps = append(h.frameOps, frameOp{rect: dirtyRect{surfID, x, y, r, b}})
 }
 
 // emitBitmapRect sends a rectangle of surface pixels to the display callback.
@@ -598,13 +1071,20 @@ func (h *Handler) SendCapsAdvertise() error {
 	}
 
 	var caps []capEntry
-	if h.avcEnabled && h.h264Factory != nil {
+	if h.avcEnabled && h.hasH264Decoder() {
 		// The built-in H.264 decoder decodes AVC420 only, not AVC444/AVC444v2.
 		// Advertising v10.x without CapsFlagAVCDisabled tells the server that
 		// AVC444/AVC444v2 is supported, whereas v8.1 with FlagAVC420Enabled
 		// (MS-RDPEGFX 2.2.3.2) negotiates AVC420 without AVC444.
+		//
+		// That version's flags must carry SMALL_CACHE or THINCLIENT next to
+		// AVC420_ENABLED (MS-RDPEGFX 2.2.3.2). A Windows server that sees
+		// AVC420_ENABLED alone confirms v8.0 instead of v8.1, which leaves the
+		// session on the older graphics pipeline. THINCLIENT is not an option:
+		// it requires the RemoteFX codec in place of the RemoteFX Progressive
+		// codec, and this client decodes the progressive one.
 		caps = []capEntry{
-			{CapVersion81, FlagAVC420Enabled},
+			{CapVersion81, FlagAVC420Enabled | FlagSmallCache},
 			{CapVersion8, 0},
 		}
 	} else {
@@ -612,7 +1092,7 @@ func (h *Handler) SendCapsAdvertise() error {
 		v81flags := uint32(0)
 		if h.avcEnabled {
 			v10flags = 0 // omit AVC_DISABLED → server may send H.264 (AVC420/AVC444)
-			v81flags = FlagAVC420Enabled
+			v81flags = FlagAVC420Enabled | FlagSmallCache
 		}
 		caps = []capEntry{
 			{CapVersion107, v10flags},
@@ -813,6 +1293,9 @@ func (h *Handler) handleCreateSurface(data []byte) {
 		Height: hh,
 		Data:   pixBuf,
 	}
+	// Preserve in-bounds progressive tile state across ResetGraphics surface
+	// recreations while reclaiming tiles outside a shrunk replacement surface.
+	h.progressive.TrimContext(uint32(surfId), int(w), int(hh))
 	h.log.LogAttrs(context.Background(), slog.LevelInfo, "surface created", slog.Int("surfaceId", int(surfId)), slog.Int("width", int(w)), slog.Int("height", int(hh)))
 }
 
@@ -826,21 +1309,42 @@ func (h *Handler) handleDeleteSurface(data []byte) {
 	}
 	delete(h.surfaces, surfId)
 	delete(h.outputMap, surfId)
+	delete(h.frameProgressiveTiles, surfId)
 	h.progressive.ClearContext(uint32(surfId))
 	h.closeH264Decoder(surfId)
 	h.log.LogAttrs(context.Background(), slog.LevelInfo, "surface deleted", slog.Int("surfaceId", int(surfId)))
 }
 
-// closeH264Decoder drops a surface's decoder. Decoding and closing are
+// closeH264Decoder drops both decoders of a surface. Decoding and closing are
 // serialized because the owner closes the handler from its own goroutine.
 func (h *Handler) closeH264Decoder(surfID uint16) {
 	h.h264Mu.Lock()
-	defer h.h264Mu.Unlock()
+	dropped := h.closeSurfaceDecodersLocked(surfID)
+	h.h264Mu.Unlock()
+	if dropped && h.onH264Drop != nil {
+		h.onH264Drop(surfID)
+	}
+}
+
+// closeSurfaceDecodersLocked closes and forgets the CPU and GPU decoders of a
+// surface and reports whether a GPU texture layer was active.
+func (h *Handler) closeSurfaceDecodersLocked(surfID uint16) bool {
 	if dec := h.h264Decoders[surfID]; dec != nil {
 		dec.Close()
 		delete(h.h264Decoders, surfID)
 	}
+	if dec := h.h264TextureDecoders[surfID]; dec != nil {
+		dec.Close()
+		delete(h.h264TextureDecoders, surfID)
+	}
 	delete(h.h264Failed, surfID)
+	delete(h.h264TextureFailed, surfID)
+	delete(h.h264TextureErrors, surfID)
+	delete(h.h264ReadbackErrors, surfID)
+	dropped := h.h264TextureActive[surfID]
+	delete(h.h264TextureActive, surfID)
+	h.clearTextureRegion(surfID)
+	return dropped
 }
 
 func (h *Handler) handleMapSurfaceToOutput(data []byte) {
@@ -851,8 +1355,25 @@ func (h *Handler) handleMapSurfaceToOutput(data []byte) {
 	// reserved := binary.LittleEndian.Uint16(data[2:4])
 	outputOriginX := int(int32(binary.LittleEndian.Uint32(data[4:8])))
 	outputOriginY := int(int32(binary.LittleEndian.Uint32(data[8:12])))
+	previous, mapped := h.outputMap[surfId]
 	h.outputMap[surfId] = [2]int{outputOriginX, outputOriginY}
+	if mapped && previous != [2]int{outputOriginX, outputOriginY} {
+		h.dropTextureLayer(surfId)
+	}
 	h.log.LogAttrs(context.Background(), slog.LevelDebug, "map surface to output", slog.Int("surfaceId", int(surfId)), slog.Int("x", outputOriginX), slog.Int("y", outputOriginY))
+}
+
+// dropTextureLayer tells the display a surface's GPU layer sits at an old
+// position or no longer holds the surface's pixels, and asks for a repaint of
+// the surface's CPU copy. A later GPU picture recreates the layer.
+func (h *Handler) dropTextureLayer(surfID uint16) {
+	h.h264Mu.Lock()
+	active := h.h264TextureActive[surfID]
+	delete(h.h264TextureActive, surfID)
+	h.h264Mu.Unlock()
+	if active && h.onH264Drop != nil {
+		h.onH264Drop(surfID)
+	}
 }
 
 func (h *Handler) handleMapSurfaceToScaledOutput(data []byte) {
@@ -866,7 +1387,11 @@ func (h *Handler) handleMapSurfaceToScaledOutput(data []byte) {
 	outputOriginY := int(int32(binary.LittleEndian.Uint32(data[8:12])))
 	targetWidth := binary.LittleEndian.Uint32(data[12:16])
 	targetHeight := binary.LittleEndian.Uint32(data[16:20])
+	previous, mapped := h.outputMap[surfId]
 	h.outputMap[surfId] = [2]int{outputOriginX, outputOriginY}
+	if mapped && previous != [2]int{outputOriginX, outputOriginY} {
+		h.dropTextureLayer(surfId)
+	}
 	h.log.LogAttrs(context.Background(), slog.LevelDebug, "map surface to scaled output",
 		slog.Int("surfaceId", int(surfId)),
 		slog.Int("x", outputOriginX), slog.Int("y", outputOriginY),
@@ -996,7 +1521,7 @@ func (h *Handler) handleStartFrame(data []byte) {
 	// server uses (timeDiffSE, timeDiffEDR) to tune Progressive RFX quality.
 	h.frameStartMs = time.Now().UnixMilli()
 	h.inFrame = true
-	h.frameDirtyRects = h.frameDirtyRects[:0]
+	h.frameOps = h.frameOps[:0]
 	h.forgetFrameTiles()
 	clear(h.frameH264)
 	h.frameH264 = h.frameH264[:0]
@@ -1046,8 +1571,14 @@ func (h *Handler) handleEndFrame(data []byte) {
 	if h.onBeginPaint != nil {
 		h.onBeginPaint()
 	}
-	for _, dr := range h.frameDirtyRects {
-		h.emitBitmapRect(dr.surfID, dr.left, dr.top, dr.right, dr.bottom)
+	for _, op := range h.frameOps {
+		if op.texture {
+			if h.surfaces[op.textureUpdate.SurfaceID] != nil && h.onH264Texture != nil {
+				h.onH264Texture(op.textureUpdate)
+			}
+			continue
+		}
+		h.emitBitmapRect(op.rect.surfID, op.rect.left, op.rect.top, op.rect.right, op.rect.bottom)
 	}
 	for _, f := range h.frameH264 {
 		if h.onH264Frame != nil {
@@ -1058,7 +1589,7 @@ func (h *Handler) handleEndFrame(data []byte) {
 		h.onEndPaint()
 	}
 	displayMs := time.Since(displayStart).Milliseconds()
-	h.frameDirtyRects = h.frameDirtyRects[:0]
+	h.frameOps = h.frameOps[:0]
 	clear(h.frameH264)
 	h.frameH264 = h.frameH264[:0]
 
@@ -1216,7 +1747,7 @@ func (h *Handler) handleWireToSurface1(data []byte) {
 			h.log.LogAttrs(context.Background(), slog.LevelError, "AVC420 parse error", slog.Any("err", err))
 			return
 		}
-		if h.h264Factory != nil {
+		if h.hasH264Decoder() {
 			h.decodeAVC420(surfId, left, top, right, bottom, regions, nalData)
 			return
 		}
@@ -1253,7 +1784,7 @@ func (h *Handler) handleWireToSurface1(data []byte) {
 		// chroma streams combined into one picture, which the platform
 		// decoders do not do for us; a server that sends it anyway gets no
 		// picture rather than a broken one.
-		if h.h264Factory != nil {
+		if h.hasH264Decoder() {
 			if !h.avc444Warned {
 				h.avc444Warned = true
 				h.log.LogAttrs(context.Background(), slog.LevelWarn, "AVC444 frame received but only AVC420 is supported")
@@ -1381,7 +1912,7 @@ func (h *Handler) handleWireToSurface2(data []byte) {
 	// Progressive tile state is stored per surface (not per codecContextId).
 	// The server increments codecContextId per PDU, but coeffDiff tiles reference
 	// prior state within the same surface.
-	regions, err := h.progressive.Decode(bitmapData, uint32(surfId))
+	regions, err := h.progressive.DecodeForSurface(bitmapData, uint32(surfId), int(surf.Width), int(surf.Height))
 	if err != nil {
 		h.log.LogAttrs(context.Background(), slog.LevelError, "progressive decode error", slog.Int("surfaceId", int(surfId)), slog.Int("ctxId", int(ctxId)), slog.Any("err", err))
 		return
@@ -1569,7 +2100,7 @@ func (h *Handler) handleResetGraphics(data []byte) {
 	// reset, without repeating the first pass's SYNC and CONTEXT blocks, and it
 	// expects cached bitmaps to survive the reset.
 	clear(h.frameProgressiveTiles)
-	h.frameDirtyRects = h.frameDirtyRects[:0]
+	h.frameOps = h.frameOps[:0]
 	clear(h.frameH264)
 	h.frameH264 = h.frameH264[:0]
 	h.inFrame = false
@@ -1591,10 +2122,24 @@ func (h *Handler) handleCapsConfirm(data []byte) {
 		return
 	}
 	version := binary.LittleEndian.Uint32(data[0:4])
-	// capsDataLength := binary.LittleEndian.Uint32(data[4:8])
-	// capsData/flags := binary.LittleEndian.Uint32(data[8:12])
+	capsDataLength := binary.LittleEndian.Uint32(data[4:8])
 	h.negotiatedCapVersion = version
-	h.log.LogAttrs(context.Background(), slog.LevelInfo, "caps confirmed", sloghex.Hex8("version", version))
+	// The confirmed capability set says how large the server may keep its
+	// bitmap cache (MS-RDPEGFX 2.2.3.1): SMALL_CACHE and THINCLIENT constrain
+	// it to 16 MB, anything else leaves it at 100 MB. The client's own ceiling
+	// follows the declaration, so what the server may send is what the client
+	// is prepared to hold. The flags are the capability data of every version
+	// this client advertises; a set with other data carries none.
+	var flags uint32
+	if capsDataLength == 4 {
+		flags = binary.LittleEndian.Uint32(data[8:12])
+		h.cacheLimit = maxCacheBytes
+		if flags&(FlagSmallCache|FlagThinsClient) != 0 {
+			h.cacheLimit = maxSmallCacheBytes
+		}
+	}
+	h.log.LogAttrs(context.Background(), slog.LevelInfo, "caps confirmed", sloghex.Hex8("version", version),
+		sloghex.Hex8("flags", flags), slog.Int("cacheLimit", h.cacheLimit))
 }
 
 func (h *Handler) handleSolidFill(data []byte) {
@@ -1629,6 +2174,12 @@ func (h *Handler) handleSolidFill(data []byte) {
 		bottom := int(binary.LittleEndian.Uint16(data[off+6 : off+8]))
 		off += 8
 
+		// Clamp to the surface so a huge rect cannot spin the receive loop.
+		right = min(right, int(surf.Width))
+		bottom = min(bottom, int(surf.Height))
+		if left >= right || top >= bottom {
+			continue
+		}
 		w := right - left
 		hh := bottom - top
 		h.log.LogAttrs(context.Background(), slog.LevelDebug, "SolidFill rect", slog.Int("index", i), slog.Int("left", left), slog.Int("top", top), slog.Int("right", right), slog.Int("bottom", bottom), slog.Int("width", w), slog.Int("height", hh))
@@ -1678,6 +2229,10 @@ func (h *Handler) handleSurfaceToSurface(data []byte) {
 	w := srcRight - srcLeft
 	hh := srcBottom - srcTop
 	if w <= 0 || hh <= 0 {
+		return
+	}
+	if !h.syncSurfacePixels(srcSurfId, srcSurf, avcRect{srcLeft, srcTop, srcRight, srcBottom}) {
+		h.abandonTextureLayer(srcSurfId)
 		return
 	}
 
@@ -1800,6 +2355,10 @@ func (h *Handler) handleSurfaceToCache(data []byte) {
 	w := right - left
 	hh := bottom - top
 	if w <= 0 || hh <= 0 {
+		return
+	}
+	if !h.syncSurfacePixels(surfId, surf, avcRect{left, top, right, bottom}) {
+		h.abandonTextureLayer(surfId)
 		return
 	}
 

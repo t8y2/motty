@@ -41,13 +41,12 @@ func (state *State) iconButtonAppearance(style iconButtonStyle) iconButtonLook {
 // declareIconButton declares a square icon button in a page, at the place the
 // caller's layout gives it: the page form of paintIconButton, so the control is
 // in the page's hit and Tab order. The caller sizes and margins it. The hint is
-// both what assistive technology reads and the tooltip that appears when the
-// pointer rests on it: an icon alone does not say what it does.
-func (state *State) declareIconButton(c ui.C, id gfx.ID, icon uint8, hint string, disabled bool, style iconButtonStyle) ui.Box {
-	return state.declareIconButtonWithOptions(c, id, icon, hint, disabled, style, 0, gfx.HitOptions{})
+// the accessible name. The tooltip also shows the toolbar shortcut when bound.
+func (state *State) declareIconButton(id gfx.ID, icon uint8, hint string, disabled bool, style iconButtonStyle) ui.Box {
+	return state.declareIconButtonWithOptions(id, icon, hint, disabled, style, 0, gfx.HitOptions{})
 }
 
-func (state *State) declareIconButtonWithOptions(c ui.C, id gfx.ID, icon uint8, hint string, disabled bool, style iconButtonStyle, iconSize float32, options gfx.HitOptions) ui.Box {
+func (state *State) declareIconButtonWithOptions(id gfx.ID, icon uint8, hint string, disabled bool, style iconButtonStyle, iconSize float32, options gfx.HitOptions) ui.Box {
 	pal := state.pal
 	look := state.iconButtonAppearance(style)
 	foreground, soft := look.foreground, look.soft
@@ -55,8 +54,9 @@ func (state *State) declareIconButtonWithOptions(c ui.C, id gfx.ID, icon uint8, 
 		foreground.Alpha *= 0.4
 		soft.Alpha *= 0.4
 	}
-	options.Role, options.Disabled, options.Hint = gfx.RoleButton, disabled, hint
-	button := ui.ButtonBase(c, hint).Radius(look.shape).Shrink(0)
+	options.Role, options.Disabled = gfx.RoleButton, disabled
+	options.Hint = state.toolbarShortcutHint(id, hint)
+	button := ui.ButtonBase(hint).Radius(look.shape).Shrink(0)
 	if soft.Alpha > 0 {
 		button = button.Background(soft)
 	}
@@ -82,7 +82,7 @@ func (state *State) declareIconButtonWithOptions(c ui.C, id gfx.ID, icon uint8, 
 		if style == iconButtonUpdate {
 			glyphIcon = updateIcon
 		}
-		glyph := ui.Icon(c, glyphIcon).Color(foreground)
+		glyph := ui.Icon(glyphIcon).Color(foreground)
 		if iconSize > 0 {
 			glyph.Size(iconSize, iconSize)
 		}
@@ -168,7 +168,8 @@ func (state *State) paintIconButtonWithOptions(canvas *gfx.Canvas, id gfx.ID, ic
 		Height: size,
 	}
 	canvas.DrawIcon(glyphIcon, glyph, foreground)
-	options.Role, options.Disabled, options.Hint = gfx.RoleButton, disabled, hint
+	options.Role, options.Disabled = gfx.RoleButton, disabled
+	options.Hint = state.toolbarShortcutHint(id, hint)
 	canvas.HitWithOptions(id, bounds, hint, options)
 }
 

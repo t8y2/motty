@@ -11,6 +11,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/desktop"
 )
 
 // A tool window reuses the remote-tools and form presenters in an isolated
@@ -24,6 +25,9 @@ type remoteToolsWindow struct {
 	session    Session // a stable presenter identity, independent of moved tab IDs
 	ui         State
 	window     *app.ContentWindow
+	// invalidate asks the window for a frame: window.Invalidate, replaced in
+	// tests, where a window has no loop to wake.
+	invalidate func()
 	ctx        context.Context
 	cancel     context.CancelFunc
 	closed     bool
@@ -38,7 +42,6 @@ type remoteToolsWindow struct {
 	refreshDraw     func(*ui.DrawContext)
 	autoDraw        func(*ui.DrawContext)
 	footerFlow      remoteToolsButtonFlow
-	menuCtx         ui.C
 }
 
 func (state *State) openRemoteToolsWindowTab(session *Session, tab remoteTab, switchTab bool) {
@@ -81,7 +84,8 @@ func (state *State) openRemoteToolsWindowTab(session *Session, tab remoteTab, sw
 	w.ui.modal, w.ui.activeSessionID, w.ui.remoteWindow = modalRemoteTools, session.ID, w
 	w.ui.remote = remoteToolsView{
 		session: session.ID, title: session.Title, mode: mode, tab: tab, sort: state.remote.sort, serial: 1,
-		columnWidths: &w.owner.remoteColumnWidths,
+		columnWidths:    &w.owner.remoteColumnWidths,
+		shellCustomLast: state.remote.shellCustomLast,
 	}
 	window, err := state.options.OpenContentWindow(w.config(), nil)
 	if err != nil {
@@ -89,7 +93,7 @@ func (state *State) openRemoteToolsWindowTab(session *Session, tab remoteTab, sw
 		state.fileNotices.show(w.windowTitle(), err.Error(), components.ToastError)
 		return
 	}
-	w.window = window
+	w.window, w.invalidate = window, window.Invalidate
 	if w.closed || window.Closed() {
 		w.close()
 		return
@@ -111,7 +115,7 @@ func (w *remoteToolsWindow) windowTitle() string {
 func (w *remoteToolsWindow) config() app.Config {
 	base := app.Config{
 		Title: w.windowTitle() + " · " + w.session.Title + " · " + w.session.Address,
-		Icon:  AppIcon(), Width: 1100, Height: 780, Tree: &tree,
+		Icon:  w.owner.WindowIcon(), Width: 1240, Height: 800, Tree: &tree,
 		WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight,
 		WindowControls: w.ui.WindowControlsStyle,
 		MinWidth:       remoteToolsMinWidth, MinHeight: remoteToolsMinHeight,
@@ -130,7 +134,7 @@ func (w *remoteToolsWindow) config() app.Config {
 	base.WindowBorderColor = func() app.Color {
 		return app.Color{Red: float64(w.ui.pal.workspace.Red), Green: float64(w.ui.pal.workspace.Green), Blue: float64(w.ui.pal.workspace.Blue), Alpha: 1}
 	}
-	config := ui.Configure(w.windowPage(), base)
+	config := desktop.Configure(w.windowPage(), base)
 	// The page's Config paints the page; the window's paint keeps the presenters
 	// in step with its owner before the page is declared.
 	config.Paint = w.paint
@@ -254,7 +258,17 @@ func (state *State) remoteToolsContext() context.Context {
 
 func (state *State) postRemoteToolsUpdate(update func(*State)) {
 	if w := state.remoteWindow; w != nil {
-		w.window.Post(func() {
+		// The window's updates go through the application's delivery, as the
+		// rest of the window-thread work does. The window's own state has no
+		// options of its own: the delivery is its owner's. The delivery runs
+		// the update and wakes no window, so the window is asked for a frame
+		// after it; until then a finished reading would stay unseen until the
+		// next pointer move or key.
+		post := w.owner.options.Post
+		if post == nil {
+			return
+		}
+		post(func() {
 			if w.closed {
 				return
 			}
@@ -264,6 +278,9 @@ func (state *State) postRemoteToolsUpdate(update func(*State)) {
 				return
 			}
 			update(&w.ui)
+			if w.invalidate != nil {
+				w.invalidate()
+			}
 		})
 		return
 	}
@@ -299,6 +316,7 @@ func (state *State) openRemoteContainerTab(sourceID uint32, name, command string
 		if !ok || !owner.remoteToolsOffered(source) {
 			return errors.New(state.messages.History.StatusNotConnected)
 		}
+		owner.pendingContainerTools = w
 		err := owner.openContainerTab(source.ID, name, command)
 		if err == nil && owner.options.Raise != nil {
 			owner.options.Raise()

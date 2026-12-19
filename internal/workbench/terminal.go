@@ -27,6 +27,7 @@ import (
 	"motty/internal/sshconn"
 	"motty/internal/term"
 	"motty/internal/termsize"
+	"motty/internal/trigger"
 	layoutcore "motty/internal/workspace"
 	"motty/internal/x11fwd"
 )
@@ -82,8 +83,11 @@ const (
 // through Write, and neither blocks.
 type terminal struct {
 	screen *term.Terminal
-	shell  Shell
-	rx     []byte // scratch for draining output
+	// commandView owns only the optional presentation of shell command blocks.
+	// screen remains the source of every cell and every live-screen coordinate.
+	commandView terminalCommandView
+	shell       Shell
+	rx          []byte // scratch for draining output
 	// shellSize is the size the shell was last told, wantCols and wantRows the
 	// grid a prompt's redraw is waiting for; see resizeShell. The pixels are
 	// computed when the size is told, so a font or display-scale change is
@@ -104,6 +108,10 @@ type terminal struct {
 	// host chose Ctrl+H. Zero is that default, which a terminal with no session
 	// of its own (the AI CLI sign-in) sends.
 	backspace backspaceKey
+	// enterCRLF says the host's Enter sends CR LF instead of CR. Every line
+	// break in input the terminal sends for the user, pasted ones included,
+	// uses it.
+	enterCRLF bool
 	// pumpBudget is the window-thread time a Wake may spend parsing this
 	// terminal's output; see pumpBudget.
 	pumpBudget time.Duration
@@ -121,6 +129,10 @@ type terminal struct {
 	pasteQueue terminalPasteQueue
 
 	told announcement
+	// probeRefusalTold records that the user was told this host was confined
+	// to an interactive session after the server refused its probes, so a
+	// close that follows does not repeat the notice.
+	probeRefusalTold bool
 	// noShellTold records that a keystroke into a tab with no shell has already
 	// been explained, so the status line is not rewritten on every key.
 	noShellTold           bool
@@ -133,6 +145,8 @@ type terminal struct {
 	endedClean            bool             // it finished with no error: a clean exit, as an exit status of zero
 	shellOpened           time.Duration    // when the shell was asked for, to give a silent one up
 	opening               chan shellResult // a shell being opened in the background, until pump collects it
+	adbRecordingTail      []byte           // incomplete directory report prefix held across recording chunks
+	adbPromptID           string           // last verified prompt, including its redraws
 	startupText           []byte           // printable text committed before the first local shell attaches
 	followPath            string           // latest shell directory awaiting a safe attached file panel
 	followSeq             uint64           // names that report, so a kept one is applied once
@@ -143,12 +157,29 @@ type terminal struct {
 	promptDirty           bool
 	promptVersion         uint64        // invalidates a reverse navigation while its directory is being listed
 	inputScreenVersion    uint64        // screen before the latest input; a plain prompt needs a later echo
+	inputLineID           uint64        // live cursor row ID before the latest input
+	inputLineVersion      uint64        // live cursor row content version before the latest input
+	execAltExit           altExitState  // tracks whether latest AltScreen input was a clean exit key/chord with no trailing typeahead
+	execLeftAltAfterInput bool          // AltScreen exited immediately after a clean exit key/chord with no newer input
+	execInputBufferGen    uint64        // BufferGeneration when the latest shell input was sent
 	lastShellOutput       time.Duration // when this shell last wrote output; see execPromptReady
 	execInputSeq          uint64        // increments on every noteShellInput; see finishExecShell
 	execInputPending      bool          // shell input has not yet been reliably acknowledged
+	execPendingText       bool          // unacknowledged input (typing, paste, Tab, or history recall) could leave text on the line
+	execPendingLiteral    bool          // unacknowledged printable or pasted input has not been erased or echoed back to empty
+	execPendingCols       int           // net unacknowledged typed rune count on an initially clean prompt; -1 when unknown
 	execInputSawText      bool          // prompt input became non-empty while execInputPending
-	execInputClearOnly    bool          // only Ctrl-L was sent at an already-empty clean prompt
+	execEditedAtPrompt    bool          // current dirty line started from a proven clean empty prompt
+	execRowEchoed         bool          // live prompt row content changed after the latest input
+	execSentCtrlL         bool          // latest input slice was a standalone Ctrl-L (0x0c)
+	execPromptReadyChunk  bool          // token-bound OSC 133;B fired during the current remote output write
+	execInputClearOnly    bool          // Ctrl-L was sent without unacknowledged text-inserting input
+	execClearNeedEcho     bool          // Ctrl-L followed unacknowledged control/nav input and requires a redraw echo
+	execClearEchoed       bool          // live prompt row changed or screen cleared after Ctrl-L was sent
 	execClearPrompt       string        // trimmed prompt before cursor when Ctrl-L was sent
+	knownPrompt           string        // trimmed prompt text observed while the owning shell was cleanly idle
+	knownPromptTokenEmpty bool          // InputEmpty held when knownPrompt was captured (false on ConPTY col-0 133;B)
+	promptReturned        bool          // token-bound OSC 133;B has arrived since the last command start or submit
 	execCommandEnded      bool          // an active command finished via OSC 133;D before the next 133;A
 	execNewPrompt         bool          // OSC 133;A started a fresh prompt after a command ended
 	folderToken           string
@@ -169,9 +200,10 @@ type terminal struct {
 	railEnabled           [maxBarTools]bool   // disabled actions stay visible but leave the keyboard order
 	railCount             int
 	scrollDrag            base.ScrollState // the bar's gesture, driven by viva's scrollbar drag
-	barOffset             int              // view offset the scrollbar last saw, to notice the view moving
-	barSince              time.Duration    // when the scrollbar was last lit
-	barLit                bool             // the scrollbar is lit or still lingering
+	unwrapped             unwrappedView
+	barOffset             int           // view offset the scrollbar last saw, to notice the view moving
+	barSince              time.Duration // when the scrollbar was last lit
+	barLit                bool          // the scrollbar is lit or still lingering
 
 	// label is the accessible name of the terminal, rebuilt only when the
 	// language or the address it is made from changes.
@@ -206,6 +238,15 @@ type terminal struct {
 	// wheelX and wheelY, so half a step in one pane does not complete in another.
 	zoomWheel float32
 
+	// wheelTurnedAt is this pane's clock when the wheel last turned and
+	// wheelZoomGesture whether the gesture that notch belongs to may resize the
+	// font; see terminalWheelZoomGesture. wheelTurned tells a gesture's first
+	// notch from its next one: the clock may read zero, as it does in a window
+	// that has none.
+	wheelTurnedAt    time.Duration
+	wheelTurned      bool
+	wheelZoomGesture bool
+
 	// gutterDigits is the high-water digit width reserved for this terminal's
 	// line numbers; see gutterNumberChars.
 	gutterDigits int
@@ -227,11 +268,16 @@ type terminal struct {
 	// image can find its row without scanning the whole scrollback.
 	rowIDs    []uint64
 	selection terminalSelection
-	find      terminalFind
-	links     terminalLinks
-	openLink  func(string)
-	clock     func() time.Duration
-	recording terminalRecording
+	// historyHighlightLogical is the logical line a command-history jump
+	// revealed, painted with a faint band until the user types or jumps
+	// elsewhere. The generation guards against a screen reset reusing numbers.
+	historyHighlightLogical uint64
+	historyHighlightGen     uint64
+	find                    terminalFind
+	links                   terminalLinks
+	openLink                func(string)
+	clock                   func() time.Duration
+	recording               terminalRecording
 
 	selectionSnapshotKey terminalSelectionKey
 	selectionSnapshot    *gfx.TextSelection
@@ -268,7 +314,10 @@ type terminal struct {
 	// inputLine cannot (it only changes for control keys and drives prediction).
 	keyedSincePrompt bool
 	// autofill is what the autofill rules need to know of this terminal.
-	autofill autofill.Watcher
+	autofill     autofill.Watcher
+	totpWait     *totpWait
+	triggers     trigger.Watcher
+	triggerTitle string
 	// loginPassword is the window in which a login command line may be answered
 	// with the host's login command password (see login_password.go).
 	loginPassword loginPasswordWatch
@@ -288,6 +337,10 @@ type terminal struct {
 	// slice at most: a key is never made to wait for a backlog, whose echo of it
 	// would queue behind the backlog anyway, and a frame takes the rest.
 	takeOutput func()
+	// focusKnown and focusReported track the last xterm focus state reported to
+	// this terminal so CSI I / CSI O are sent only when focus actually changes.
+	focusKnown    bool
+	focusReported bool
 	// completionFeed says whether the recorder must follow typing for command
 	// completion even when the history itself is not wanted: the built-in
 	// catalog is public data and works with learning off.
@@ -315,9 +368,20 @@ type terminal struct {
 	idlePayload  []byte
 	idleStop     func()
 	idleTimerAt  time.Duration
+	// idleConsole says this shell's channel is a console whose command line waits
+	// for a line by construction, so the probe needs no prompt proof; see
+	// idleKeepAliveConsole.
+	idleConsole bool
 
 	// exec is the command the assistant is waiting on in this terminal.
 	exec *aiExec
+	// execUnsettled is set when an assistant command stopped being watched
+	// while it was interrupted (timeout, stop, or the user's Ctrl-C) and the
+	// shell has not since been proven back at a prompt. Until then the next
+	// assistant command waits for a proven prompt even on a shell without
+	// prompt markers, so it is never typed into a command that is still
+	// stopping or restoring its terminal.
+	execUnsettled bool
 	// promptWait is closed when the shell next shows a prompt, for a stop that
 	// reports whether the terminal came back.
 	promptWait chan struct{}
@@ -331,6 +395,8 @@ type terminal struct {
 	// between two writes keeps its mark.
 	aiFront      uint64
 	aiGeneration uint64
+	aiWriting    bool // the current screen write belongs to the command, even if its marker arrived
+	aiAfterClear bool // wait for content after an erase and any cursor positioning
 
 	mouseReport        [64]byte
 	mouseButton        term.MouseEventButton
@@ -385,7 +451,31 @@ func newTerminal(cols, rows int) *terminal {
 }
 
 func newTerminalWithScrollback(cols, rows, scrollback int) *terminal {
-	return &terminal{screen: term.New(cols, rows, scrollback), find: newTerminalFind(), pumpBudget: pumpBudget}
+	t := &terminal{screen: term.New(cols, rows, scrollback), find: newTerminalFind(), pumpBudget: pumpBudget}
+	t.screen.SetScreenCleared(t.clearAIMarking)
+	t.screen.SetLineDropped(func(id uint64) { delete(t.aiRows, id) })
+	return t
+}
+
+// clearAIMarking runs at the erase, before the same write can reuse the rows.
+// CSI 2J may have moved some IDs into history; only the live grid was erased.
+func (t *terminal) clearAIMarking() {
+	if t.aiRows == nil {
+		return
+	}
+	first := t.screen.RetainedLine(t.screen.Scrollback())
+	if t.aiWriting && t.aiGeneration == t.screen.BufferGeneration() {
+		// Output from this same write may already have moved into history.
+		t.markAIThrough(first - 1)
+	}
+	end := t.screen.RetainedLine(t.screen.RetainedLines())
+	for line := first; line < end; line++ {
+		id, _ := t.screen.LineID(line)
+		delete(t.aiRows, id)
+	}
+	t.aiFront = first
+	t.aiAfterClear = true
+	t.aiGeneration = t.screen.BufferGeneration()
 }
 
 // holdSync takes or releases the presentation snapshot at a DECSET 2026
@@ -458,6 +548,11 @@ func (t *terminal) presentedSize() (cols, rows int) {
 }
 
 func (t *terminal) presentedCursor() term.Cursor {
+	if t.commandBlocksActive() {
+		_, rows := t.presentedSize()
+		cursor := t.screen.Cursor()
+		return t.commandLayout(rows).cursor(rows, cursor, t.screen.ViewLine(cursor.Y))
+	}
 	if t.sync != nil {
 		return t.sync.cursor
 	}
@@ -474,6 +569,11 @@ func (t *terminal) presentedAltScreen() bool {
 // presentedScrollback reports the scrollback of the frame on screen,
 // which is the synchronized-update snapshot while one is held.
 func (t *terminal) presentedScrollback() int {
+	if t.commandBlocksActive() {
+		_, rows := t.presentedSize()
+		layout := t.commandLayout(rows)
+		return max(0, layout.total-rows)
+	}
 	if t.sync != nil {
 		return t.sync.scrollback
 	}
@@ -483,15 +583,32 @@ func (t *terminal) presentedScrollback() int {
 // presentedViewOffset reports how far the frame on screen is scrolled
 // back from the bottom, using the snapshot while one is held.
 func (t *terminal) presentedViewOffset() int {
+	if t.commandBlocksActive() {
+		_, rows := t.presentedSize()
+		layout := t.commandLayout(rows)
+		return max(0, layout.total-rows-layout.top)
+	}
 	if t.sync != nil {
 		return t.sync.viewOffset
 	}
 	return t.screen.ViewOffset()
 }
 
+// scrolledBack reports whether the presented frame is above the bottom. The
+// command-block projection keeps its own view while the raw screen stays at
+// the bottom, so guards that ask whether the user is reading history must use
+// this rather than the raw screen offset.
+func (t *terminal) scrolledBack() bool {
+	return t.presentedViewOffset() > 0
+}
+
 func (t *terminal) presentedRow(row int) term.Row {
+	if t.commandBlocksActive() {
+		_, rows := t.presentedSize()
+		return t.commandLayout(rows).rowAt(row).row
+	}
 	if t.sync != nil {
-		if row < 0 || row >= t.sync.rows {
+		if row < -t.sync.visible || row+t.sync.visible >= len(t.sync.lines) {
 			return term.Row{}
 		}
 		return t.sync.lines[t.sync.visible+row]
@@ -500,6 +617,9 @@ func (t *terminal) presentedRow(row int) term.Row {
 }
 
 func (t *terminal) presentedLogicalLine(row int) []term.Row {
+	if t.commandBlocksActive() {
+		return []term.Row{t.presentedRow(row)}
+	}
 	if !t.logicalReady {
 		t.prepareLogicalLines()
 	}
@@ -591,6 +711,7 @@ func (state *State) configureTerminal(session *Session) {
 	}
 	session.term.screen.SetPromptToken(session.term.folderToken)
 	session.term.screen.SetDefaultCursor(state.terminalCursorStyle.termCursorStyle())
+	session.term.setUnwrapped(state.terminalWordWrapOff)
 	session.term.screen.SetCursorFromProgram(state.terminalCursorProgram)
 	sessionID := session.ID
 	session.term.openLink = func(target string) { state.openSessionLink(sessionID, target) }
@@ -616,7 +737,27 @@ func (state *State) configureTerminal(session *Session) {
 	})
 	session.term.screen.SetBell(func() { state.terminalBell(sessionID) })
 	session.term.screen.SetCwdReport(func(cwd term.Cwd) {
-		state.recordTerminalDirectory(sessionID, cwd, false)
+		if current, ok := state.sessionByIDPointer(sessionID); ok && current.host.Protocol != protocolADB {
+			state.recordTerminalDirectory(sessionID, cwd, false)
+		}
+	})
+	session.term.screen.SetShellDirectory(func(cwd term.Cwd, promptID string) {
+		if current, ok := state.sessionByIDPointer(sessionID); ok && current.term != nil && current.host.Protocol == protocolADB {
+			t := current.term
+			if shell, ok := t.shell.(*adbStartupShell); ok && !shell.directoryFollowing() {
+				return
+			}
+			// A submitted line can return to the same directory after manual browsing.
+			if t.adbPromptID == promptID {
+				return
+			}
+			t.adbPromptID = promptID
+			replay := t.reportedDirectory.Path != "" && t.submittedLines > 0
+			if replay {
+				t.submittedLines--
+			}
+			state.recordTerminalDirectory(sessionID, cwd, replay)
+		}
 	})
 	session.term.screen.SetHomeDirectory(func(home string) {
 		if current, ok := state.sessionByIDPointer(sessionID); ok && current.term != nil && current.containerCommand == "" && current.term.promptStarted {
@@ -629,6 +770,7 @@ func (state *State) configureTerminal(session *Session) {
 	session.term.screen.SetPromptStart(func() {
 		if current, ok := state.sessionByIDPointer(sessionID); ok && current.term != nil {
 			t := current.term
+			t.injection.subshell = subshellInjection{}
 			t.login.notePromptStart(t)
 			// Without command reports a prompt that follows typing is the sign a
 			// command ran; one redrawn with nothing keyed is not.
@@ -638,8 +780,6 @@ func (state *State) configureTerminal(session *Session) {
 			} else {
 				t.execNewPrompt = false
 			}
-			t.execInputClearOnly = false
-			t.execClearPrompt = ""
 			t.execInputSawText = false
 			if t.commandActive || (!t.commandReporting && t.folderIntegrationSeen && t.keyedSincePrompt) {
 				t.commandActive = false
@@ -649,6 +789,7 @@ func (state *State) configureTerminal(session *Session) {
 					t.sftpRefreshPending = true
 				}
 			}
+			t.recorder.Reset()
 			t.inputGuard.start()
 			t.promptVersion++
 			t.folderIntegrationSeen = true
@@ -662,14 +803,31 @@ func (state *State) configureTerminal(session *Session) {
 	session.term.screen.SetPromptReady(func() {
 		if current, ok := state.sessionByIDPointer(sessionID); ok && current.term != nil {
 			t := current.term
+			t.execPromptReadyChunk = true
 			t.promptReady = t.promptStarted && !t.promptDirty && t.commandReporting && t.submittedLines == 0
 			promptOnlyIdle := !t.promptDirty && t.folderIntegrationSeen && !t.commandReporting && t.promptStarted
-			if t.promptReady || promptOnlyIdle || t.execNewPrompt || (t.execInputClearOnly && t.screen.InputEmpty()) {
+			if t.promptReady || promptOnlyIdle || t.execNewPrompt {
 				t.execInputPending = false
+				t.execPendingText = false
+				t.execPendingLiteral = false
+				t.execPendingCols = 0
 				t.execInputSawText = false
+				t.execEditedAtPrompt = false
+				t.execRowEchoed = false
+				t.execSentCtrlL = false
+				t.execAltExit, t.execLeftAltAfterInput = altExitNone, false
 				t.execInputClearOnly = false
+				t.execClearNeedEcho = false
+				t.execClearEchoed = false
 				t.execClearPrompt = ""
 				t.execNewPrompt = false
+			} else if t.execInputClearOnly && (t.screen.InputEmpty() || (t.knownPrompt != "" && !t.knownPromptTokenEmpty)) {
+				t.execInputPending = false
+				t.execPendingText = false
+				t.execPendingLiteral = false
+				t.execPendingCols = 0
+				t.execInputSawText = false
+				t.execClearEchoed = true
 			}
 			// Readline redraws PS1 (including B) on resize without starting a
 			// new prompt. A dirty line is not idle for directory sync, but it
@@ -679,14 +837,23 @@ func (state *State) configureTerminal(session *Session) {
 				t.inputGuard.active = true
 				t.releasePromptWait()
 			}
+			t.promptReturned = true
 			t.inputLine = true
+			t.captureKnownPrompt()
 			t.prediction.newPrompt()
+			if t.injection.awaitPrompt {
+				// The integrated prompt is complete: release input typed while the
+				// injection settled through the normal path, before any assistant
+				// command that was waiting for this prompt.
+				t.flushInjectionInput()
+			}
 			state.flushPendingExec(t)
 		}
 	})
 	session.term.screen.SetCommandFinished(func(code int) {
 		if current, ok := state.sessionByIDPointer(sessionID); ok {
 			if current.term != nil {
+				current.term.recorder.Reset()
 				current.term.execCommandEnded = true
 				if current.term.commandActive {
 					current.term.commandActive = false
@@ -717,9 +884,19 @@ func (state *State) configureTerminal(session *Session) {
 			}
 			t.execCommandEnded = false
 			t.execNewPrompt = false
+			t.execPendingText = false
+			t.execPendingLiteral = false
+			t.execPendingCols = 0
+			t.execEditedAtPrompt = false
+			t.execRowEchoed = false
+			t.execSentCtrlL = false
 			t.execInputClearOnly = false
+			t.execClearNeedEcho = false
+			t.execClearEchoed = false
 			t.execClearPrompt = ""
+			t.promptReturned = false
 			t.execInputSawText = false
+			t.recorder.Reset()
 			t.inputGuard.start()
 			t.promptReady, t.promptStarted = false, false
 			t.inputLine = false
@@ -738,16 +915,25 @@ func (state *State) configureTerminal(session *Session) {
 }
 
 func (t *terminal) resetFolderSync() {
+	t.adbRecordingTail = nil
+	t.adbPromptID = ""
 	t.login = loginCommand{}
 	t.injection = terminalInjection{}
+	t.recorder.Reset()
 	t.inputGuard = terminalInputGuard{}
 	t.suggestionPending = nil
 	t.pasteQueue = terminalPasteQueue{}
 	t.folderToken = rand.Text()
 	t.screen.SetPromptToken(t.folderToken)
 	t.promptReady, t.promptStarted, t.promptDirty = false, false, false
-	t.execInputPending, t.execInputSawText, t.execInputClearOnly = false, false, false
-	t.execClearPrompt = ""
+	t.execUnsettled = false
+	t.execInputPending, t.execPendingText, t.execPendingLiteral, t.execInputSawText = false, false, false, false
+	t.execPendingCols = 0
+	t.execEditedAtPrompt, t.execRowEchoed, t.execSentCtrlL, t.execPromptReadyChunk = false, false, false, false
+	t.execAltExit, t.execLeftAltAfterInput, t.execInputBufferGen = altExitNone, false, 0
+	t.execInputClearOnly, t.execClearNeedEcho, t.execClearEchoed = false, false, false
+	t.execClearPrompt, t.knownPrompt = "", ""
+	t.knownPromptTokenEmpty, t.promptReturned = false, false
 	t.execCommandEnded, t.execNewPrompt = false, false
 	t.inputLine = false
 	t.keyedSincePrompt = false
@@ -796,6 +982,22 @@ func (t *terminal) say(style, line string) {
 	t.write([]byte(style + line + sgrReset + "\r\n"))
 }
 
+// endSummaryTimeLayout is the wall-clock format in front of the summary line
+// that ends a session or connection.
+const endSummaryTimeLayout = "15:04:05"
+
+// sayEndSummary writes the single summary line of a terminal notice with the
+// time the attempt ended in front. The moment is recorded once, so the shell
+// and connection endings that race for this line show the same time.
+func (state *State) sayEndSummary(session *Session, style, line string) {
+	t := session.term
+	if t == nil {
+		return
+	}
+	stamp := state.markEnded(session).Local().Format(endSummaryTimeLayout)
+	t.say(style, "["+stamp+"] "+line)
+}
+
 // clearScreen empties the terminal: the scrollback and every row above the line
 // the cursor is on, which becomes the first row. The selection goes with the
 // rows it pointed at, and an open find rescans the rows that are left. For
@@ -805,16 +1007,17 @@ func (t *terminal) say(style, line string) {
 // The assistant's marks go with the rows it ran in: a row that was erased is not
 // the assistant's command when it is written again.
 func (t *terminal) clearScreen(messages i18n.Messages) {
+	// Unlike a remote erase, the local clear keeps the cursor line intact.
+	kept, _ := t.screen.LiveCursorStamp()
+	_, marked := t.aiRows[kept]
 	if !t.screen.ClearScreen() {
 		return
 	}
 	t.selection.clear()
-	t.find.refreshIfChanged(t.screen, messages, 0)
-	kept := t.screen.Row(0).ID
-	for id := range t.aiRows {
-		if id != kept {
-			delete(t.aiRows, id)
-		}
+	t.find.refreshIfChanged(t, messages, 0)
+	clear(t.aiRows)
+	if marked {
+		t.aiRows[kept] = struct{}{}
 	}
 	if t.shell != nil && !t.transferHoldsInput && t.powerShellLineEditorOwnsInput() {
 		t.writeShellInput([]byte{12})
@@ -832,7 +1035,7 @@ func (t *terminal) powerShellLineEditorOwnsInput() bool {
 	if t.shellKind() != shellkind.PowerShell {
 		return false
 	}
-	return !t.folderIntegrationSeen || t.inputLine || t.settledClearPrompt()
+	return !t.folderIntegrationSeen || t.inputLine || t.settledClearPrompt() || t.atCleanKnownPrompt()
 }
 
 // setEncoding chooses the charset of the shell's byte stream. It is called when
@@ -920,16 +1123,61 @@ func (t *terminal) reconcileSelection(generation uint64) {
 	t.selection.trim(t.screen)
 }
 
-// writeShellInput sends text to the remote shell in its own charset. Terminal
-// control sequences are ASCII and survive unchanged; a UTF-8 shell is a plain
-// write. zmodem and other binary protocols call shell.Write directly instead.
+// enterLineEnding rewrites every bare carriage return in input to the host's
+// Enter line ending when the host's Enter sends CR LF. A CR already followed
+// by LF stays as it is, so translating the same input twice changes nothing.
+func enterLineEnding(p []byte, crlf bool) []byte {
+	if !crlf {
+		return p
+	}
+	bare := 0
+	for i := 0; i < len(p); i++ {
+		if p[i] == '\r' && (i+1 == len(p) || p[i+1] != '\n') {
+			bare++
+		}
+	}
+	if bare == 0 {
+		return p
+	}
+	out := make([]byte, 0, len(p)+bare)
+	for i := 0; i < len(p); i++ {
+		out = append(out, p[i])
+		if p[i] == '\r' && (i+1 == len(p) || p[i+1] != '\n') {
+			out = append(out, '\n')
+		}
+	}
+	return out
+}
+
+// writeShellInput sends text input to the remote shell: line breaks follow the
+// host's Enter key, then the remote charset is applied. Terminal control
+// sequences are ASCII and survive unchanged; a UTF-8 shell is a plain write.
+// zmodem and other binary protocols call shell.Write directly instead.
 func (t *terminal) writeShellInput(p []byte) bool {
+	return t.writeInput(p, true)
+}
+
+// writeShellVerbatim sends bytes that already are the exact wire form: a key
+// chord's encoding, a protocol reply or the configured keepalive probe. Their
+// carriage returns are not rewritten into the host's Enter line ending.
+func (t *terminal) writeShellVerbatim(p []byte) bool {
+	return t.writeInput(p, false)
+}
+
+func (t *terminal) writeInput(p []byte, lineEnding bool) bool {
 	if t.injection.holding() {
 		// The shell is being handed its integration; anything typed now would
 		// land in the middle of that line. Keep it in order and write it when
 		// the window closes (terminal_injection.go).
-		t.injection.queue(p)
+		if lineEnding {
+			t.injection.queue(p)
+		} else {
+			t.injection.queueVerbatim(p)
+		}
 		return true
+	}
+	if lineEnding {
+		p = enterLineEnding(p, t.enterCRLF)
 	}
 	if t.encoding == "" || t.encoding == charset.UTF8 {
 		return t.shell.Write(p)
@@ -956,7 +1204,7 @@ func (t *terminal) sendKeyState(p []byte) bool {
 	if t.transferHoldsInput {
 		return false
 	}
-	return t.sendLogicalInput(p, nil, true, false, false)
+	return t.sendLogicalInput(p, nil, true, false, false, true)
 }
 
 // A confirmed input snapshot has already drained and validated its owner.
@@ -964,10 +1212,38 @@ func (t *terminal) sendKeyState(p []byte) bool {
 // typing says whether p is the user typing rather than key state, and so
 // whether it clears the selection and returns the view to the live screen.
 func (t *terminal) sendInput(p []byte, drain, typing bool) bool {
-	return t.sendLogicalInput(p, p, drain, typing, false)
+	return t.sendLogicalInput(p, p, drain, typing, false, false)
 }
 
-func (t *terminal) sendLogicalInput(p, logical []byte, drain, typing, unknown bool) bool {
+// sendKey writes bytes a key encoder produced for the program. They go out as
+// encoded, so the host's Enter line ending does not rewrite a modified Enter
+// or Ctrl+M.
+func (t *terminal) sendKey(p []byte) bool {
+	if t.transferHoldsInput {
+		return false
+	}
+	return t.sendLogicalInput(p, p, true, true, false, true)
+}
+
+func (t *terminal) sendLogicalInput(p, logical []byte, drain, typing, unknown, verbatim bool) bool {
+	return t.deliverLogicalInput(injectionInput{bytes: p, logical: logical, typing: typing, unknown: unknown, verbatim: verbatim}, drain)
+}
+
+// sendEncodedText keeps the bytes of an already encoded shell argument while
+// history, recording and completion see its UTF-8 text.
+func (t *terminal) sendEncodedText(wire, text []byte) bool {
+	if t.transferHoldsInput {
+		return false
+	}
+	return t.deliverLogicalInput(injectionInput{bytes: wire, logical: text, typing: true, encoded: true}, true)
+}
+
+func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
+	t.cancelTOTPWait()
+	p, logical, typing, unknown := input.bytes, input.logical, input.typing, input.unknown
+	if input.encoded {
+		p = logical
+	}
 	// Any other input takes the terminal back from a line-by-line paste: the
 	// remaining lines would otherwise be interleaved with what the user is
 	// typing. The queue's own writes pass through writing.
@@ -976,6 +1252,14 @@ func (t *terminal) sendLogicalInput(p, logical []byte, drain, typing, unknown bo
 	}
 	if t.shell == nil || len(p) == 0 {
 		return false
+	}
+	if typing && t.injection.subshell.pending {
+		rowText := strings.TrimSpace(t.screen.RowText(t.screen.Cursor().Y))
+		if bytes.ContainsAny(p, "\x03\x04") || bytes.ContainsAny(logical, "\x03\x04") || !cmdhistory.PasswordPrompt(rowText) {
+			t.injection.subshell = subshellInjection{}
+		} else if bytes.ContainsAny(p, "\r\n") || bytes.ContainsAny(logical, "\r\n") {
+			t.injection.subshell.outputSeen = false
+		}
 	}
 	t.pauseInitialization()
 	if drain && t.takeOutput != nil {
@@ -989,7 +1273,15 @@ func (t *terminal) sendLogicalInput(p, logical []byte, drain, typing, unknown bo
 	}
 	if typing {
 		t.selection.clear()
-		t.screen.ScrollToBottom()
+		t.historyHighlightLogical, t.historyHighlightGen = 0, 0
+		t.scrollToBottom()
+	}
+	if t.injection.holding() {
+		// The shell has not received this key yet; queue the whole event so its
+		// recording, prompt state and completion bookkeeping run when the shell
+		// actually gets it, at the prompt it is at then.
+		t.injection.queueLogical(input)
+		return true
 	}
 	if unknown {
 		t.autofill.UnknownInput()
@@ -1001,7 +1293,8 @@ func (t *terminal) sendLogicalInput(p, logical []byte, drain, typing, unknown bo
 		feed = t.completionFeed()
 	}
 	if feed {
-		t.recorder.SetPromptOwned(t.inputGuard.active)
+		promptOwned := t.inputGuard.active || (t.promptStarted && t.inputLine && !t.commandActive && !t.screen.Modes().AltScreen)
+		t.recorder.SetPromptOwned(promptOwned)
 	}
 	if feed && unknown {
 		t.recorder.UnknownInput(cmdhistory.TermScreen{Term: t.screen}, t.recordingNow())
@@ -1013,7 +1306,19 @@ func (t *terminal) sendLogicalInput(p, logical []byte, drain, typing, unknown bo
 			t.onCommand(command)
 		}
 	}
-	accepted := t.writeShellInput(p)
+	var accepted bool
+	switch {
+	case input.encoded:
+		wire := input.bytes
+		if !input.verbatim {
+			wire = enterLineEnding(wire, t.enterCRLF)
+		}
+		accepted = t.shell.Write(wire)
+	case input.verbatim:
+		accepted = t.writeShellVerbatim(input.bytes)
+	default:
+		accepted = t.writeShellInput(p)
+	}
 	if accepted {
 		t.observePredictionInput()
 		t.inputSent = true
@@ -1022,6 +1327,12 @@ func (t *terminal) sendLogicalInput(p, logical []byte, drain, typing, unknown bo
 			t.inputLine = false
 			t.inputGuard.known = false
 			t.promptDirty = true
+			t.execPendingText = true
+			t.execPendingLiteral = true
+			t.execPendingCols = -1
+			t.execEditedAtPrompt = false
+			t.execRowEchoed = false
+			t.execSentCtrlL = false
 			t.suggestionPending = nil
 		} else if len(logical) > 0 {
 			t.noteShellInput(logical)
@@ -1048,8 +1359,12 @@ func (t *terminal) sendAssistant(p []byte) bool {
 	if t.shell == nil || len(p) == 0 {
 		return false
 	}
+	if t.injection.holding() {
+		t.injection.queueAssistant(p)
+		return true
+	}
 	t.selection.clear()
-	t.screen.ScrollToBottom()
+	t.scrollToBottom()
 	accepted := t.writeShellInput(p)
 	t.inputSent = t.inputSent || accepted
 	if accepted {
@@ -1071,9 +1386,10 @@ func (t *terminal) sendRawInput(p []byte) bool {
 	if t.shell == nil || len(p) == 0 || t.transferHoldsInput || t.injection.holding() {
 		return false
 	}
+	t.injection.subshell = subshellInjection{}
 	t.pauseInitialization()
 	t.selection.clear()
-	t.screen.ScrollToBottom()
+	t.scrollToBottom()
 	accepted := t.writeShellInput(p)
 	t.inputSent = t.inputSent || accepted
 	if accepted {
@@ -1089,9 +1405,16 @@ func (t *terminal) sendSecret(p []byte) bool {
 	if t.shell == nil || len(p) == 0 {
 		return false
 	}
+	if t.injection.holding() {
+		t.injection.queueSecret(p)
+		return true
+	}
 	accepted := t.writeShellInput(p)
 	t.inputSent = t.inputSent || accepted
 	if accepted {
+		if t.injection.subshell.pending {
+			t.injection.subshell.outputSeen = false
+		}
 		t.noteShellInput(p)
 	}
 	return accepted
@@ -1112,15 +1435,17 @@ func (t *terminal) sendIdleKeepAlive(p []byte) bool {
 	if t.shell == nil || len(p) == 0 || t.transferHoldsInput {
 		return false
 	}
-	return t.writeShellInput(p)
+	return t.writeShellVerbatim(p)
 }
 
 // configureIdleKeepAlive freezes the host's probe for this shell. A damaged
 // custom payload is no probe: the shell keeps the setting off until it connects
-// again with a valid one.
-func (t *terminal) configureIdleKeepAlive(host Host, local bool) {
-	t.idleInterval, t.idlePayload = 0, nil
-	if local || !idleKeepAliveProtocol(host.Protocol) || host.IdleKeepAlive <= 0 {
+// again with a valid one. Whether the probe needs a prompt proof is frozen with
+// it: the session's channel is the same for the life of the shell.
+func (t *terminal) configureIdleKeepAlive(session *Session) {
+	t.idleInterval, t.idlePayload, t.idleConsole = 0, nil, false
+	host := session.host
+	if session.isLocal() || !idleKeepAliveProtocol(host.Protocol) || host.IdleKeepAlive <= 0 {
 		return
 	}
 	payload, err := host.idleInputBytes()
@@ -1128,6 +1453,7 @@ func (t *terminal) configureIdleKeepAlive(host Host, local bool) {
 		return
 	}
 	t.idleInterval, t.idlePayload = host.IdleKeepAlive, payload
+	t.idleConsole = idleKeepAliveConsole(session)
 }
 
 // adoptIdleClock restarts this shell's idle measurement in a new window's clock
@@ -1138,19 +1464,55 @@ func (t *terminal) adoptIdleClock() {
 	}
 }
 
+func (t *terminal) allowScrollbackOnClear() {
+	// Mosh sends screen diffs. A full repaint on resize starts with CSI 2J
+	// even when the command did not clear anything.
+	if _, mosh := t.shell.(*moshShell); !mosh {
+		t.screen.AllowScrollbackOnClear()
+	}
+}
+
 func (t *terminal) noteShellInput(p []byte) {
+	t.cancelTOTPWait()
 	// Debt the shell has proved stale must not outlive the prompt it was
 	// proved at: the user's next line would otherwise be counted as typeahead
 	// too, and promptReady would never come back for this shell.
 	wasSettledClear := t.settledClearPrompt()
+	wasCleanEmpty := t.cleanEmptyPromptBeforeInput()
+	wasPending := t.execInputPending
 	prevClearOnly, prevClearPrompt := t.execInputClearOnly, t.execClearPrompt
+	prevClearNeedEcho, prevClearEchoed := t.execClearNeedEcho, t.execClearEchoed
 	t.releaseSettledInput()
-	clearPrompt, clearOnly := t.cleanPromptBeforeClear(p, wasSettledClear, prevClearOnly, prevClearPrompt)
+	wasDirty := t.promptDirty
+	prevPendingText := t.execPendingText
+	cleanStart := wasCleanEmpty || (t.folderIntegrationSeen && !t.commandActive && !t.inputLine && !wasDirty && !prevPendingText)
+	isClear := len(p) == 1 && p[0] == 12
+	if isClear {
+		t.allowScrollbackOnClear()
+	}
+	noInsert := onlyNoInsertPromptKeys(p)
+	t.execSentCtrlL = isClear
+	t.updatePendingTextForInput(p, cleanStart, wasDirty, prevPendingText, noInsert)
+	clearPrompt, clearNeedEcho, clearOnly := t.cleanPromptBeforeClear(p, wasSettledClear, wasDirty, wasPending, prevClearOnly, prevClearNeedEcho, prevClearEchoed, prevClearPrompt)
+	t.screen.ResetInputSawText()
 	t.inputScreenVersion = t.screen.Version()
+	t.inputLineID, t.inputLineVersion = t.screen.LiveCursorStamp()
+	t.noteAltExitInput(p)
+	t.execInputBufferGen = t.screen.BufferGeneration()
 	t.execInputSeq++
 	t.execInputClearOnly = clearOnly
 	t.execClearPrompt = clearPrompt
-	t.execInputPending = true
+	t.execClearNeedEcho = clearNeedEcho
+	if isClear && prevClearOnly && prevClearPrompt != "" && !clearNeedEcho {
+		t.execClearEchoed = prevClearEchoed
+	} else {
+		t.execClearEchoed = false
+	}
+	if !isClear && noInsert && wasCleanEmpty && !wasPending {
+		t.execInputPending = false
+	} else {
+		t.execInputPending = true
+	}
 	t.execInputSawText = t.screen.AtPrompt() && !t.screen.InputEmpty()
 	t.execNewPrompt = false
 	t.execCommandEnded = false
@@ -1166,6 +1528,16 @@ func (t *terminal) noteShellInput(p []byte) {
 	atPrompt := t.promptReady
 	t.promptReady, t.promptStarted = false, false
 	t.promptVersion++
+	if noInsert {
+		if cleanStart {
+			t.execEditedAtPrompt = true
+		} else if !wasDirty {
+			t.execEditedAtPrompt = false
+		}
+		t.execRowEchoed = !isClear && wasCleanEmpty && !wasPending
+		t.promptDirty = true
+		return
+	}
 	// A subsequent prompt must not discard text queued after the last Enter.
 	// Cursor movement/deletion is conservative too: only submit/interrupt clears
 	// the dirty line; a mere PS1 redraw never authorizes an automatic command.
@@ -1176,7 +1548,14 @@ func (t *terminal) noteShellInput(p []byte) {
 	for i := 0; i < len(p); i++ {
 		if !inPaste && len(p)-i >= len(pasteStart) && string(p[i:i+len(pasteStart)]) == pasteStart {
 			inPaste = true
+			if cleanStart {
+				t.execEditedAtPrompt = true
+			} else if !wasDirty {
+				t.execEditedAtPrompt = false
+			}
+			wasDirty, cleanStart = true, false
 			t.promptDirty = true
+			t.execRowEchoed = false
 			i += len(pasteStart) - 1
 			continue
 		}
@@ -1184,22 +1563,46 @@ func (t *terminal) noteShellInput(p []byte) {
 			if len(p)-i >= len(pasteEnd) && string(p[i:i+len(pasteEnd)]) == pasteEnd {
 				inPaste = false
 				i += len(pasteEnd) - 1
+			} else if p[i] == '\r' || p[i] == '\n' {
+				t.screen.BeginMultilineInput()
 			}
 			continue
 		}
 		switch b := p[i]; b {
 		case '\r', '\n':
+			t.screen.EndMultilineInput()
 			if b == '\n' && i > 0 && p[i-1] == '\r' {
 				continue
+			}
+			// A bare Enter can advance a menu without submitting a command.
+			if t.promptDirty {
+				t.allowScrollbackOnClear()
 			}
 			if t.promptDirty || !atPrompt {
 				t.submittedLines++
 			}
 			t.promptDirty, atPrompt = false, false
+			t.execEditedAtPrompt, t.execRowEchoed = false, false
+			wasDirty, wasCleanEmpty, cleanStart = false, false, false
+			t.promptReturned = false
 		case 3:
+			t.screen.EndMultilineInput()
 			t.promptDirty, t.submittedLines = false, 0
-		default:
+			t.execEditedAtPrompt, t.execRowEchoed = false, false
+			wasDirty, wasCleanEmpty, cleanStart = false, false, false
+		case 4:
 			t.promptDirty = true
+			t.execEditedAtPrompt, t.execRowEchoed = false, false
+			wasDirty, cleanStart = true, false
+		default:
+			if cleanStart {
+				t.execEditedAtPrompt = true
+			} else if !wasDirty {
+				t.execEditedAtPrompt = false
+			}
+			wasDirty, cleanStart = true, false
+			t.promptDirty = true
+			t.execRowEchoed = false
 		}
 	}
 }
@@ -1208,7 +1611,7 @@ func (t *terminal) sendProtocol(p []byte) bool {
 	if t.shell == nil || len(p) == 0 {
 		return false
 	}
-	return t.recordProtocol(p, t.writeShellInput(p))
+	return t.recordProtocol(p, t.writeShellVerbatim(p))
 }
 
 // answerQuery writes the terminal's answer to a query the program on the far
@@ -1220,6 +1623,9 @@ func (t *terminal) sendProtocol(p []byte) bool {
 func (t *terminal) answerQuery(p []byte) bool {
 	if t.shell == nil || len(p) == 0 {
 		return false
+	}
+	if transport, ok := t.shell.(interface{ WriteProtocol([]byte) bool }); ok {
+		return t.recordProtocol(p, transport.WriteProtocol(p))
 	}
 	return t.recordProtocol(p, t.shell.Write(p))
 }
@@ -1254,6 +1660,14 @@ func (state *State) openShell(session *Session) {
 	if t.shell != nil || t.opening != nil || t.ended || session.conn == nil {
 		return
 	}
+	if session.muxCheckOnOpen {
+		session.muxCheckOnOpen = false
+		state.checkMuxOnOpen(session)
+		return
+	}
+	if session.muxChecking {
+		return // its session is being looked for first
+	}
 	size := state.terminalSize(t.screen.Size())
 	config := sshconn.ShellConfig{Cols: size.Cols, Rows: size.Rows, PixelWidth: size.PixelWidth, PixelHeight: size.PixelHeight, Notify: state.notifyFor(session), Command: session.containerCommand, Sudo: session.containerSudo, SudoPassword: session.containerSudoPassword, Erase: session.host.Backspace.byte()}
 	// Local directory restoration needs reports even with file-panel following
@@ -1264,7 +1678,7 @@ func (state *State) openShell(session *Session) {
 	// that cannot be integrated) is learned by the probe after the shell starts.
 	// A container shell is not the host's shell: it has no folder or prompt to
 	// report, whether it runs over SSH or in a distribution.
-	config.IntegrateShell = session.containerCommand == "" && (session.isLocal() || (session.host.isSSH() && !session.host.bootTerminal() && !session.host.interactiveOnly() &&
+	config.IntegrateShell = session.containerCommand == "" && (session.isLocal() || (!state.shellIntegrationOff && !session.host.NoShellIntegration && session.host.isSSH() && !session.host.bootTerminal() && !session.host.interactiveOnly() &&
 		(session.host.LoginCommand != "" || !state.sftpFollowOff || state.sftpTerminalFollow || state.tabTitleMode == tabTitleDirectory ||
 			!state.history.suggestOff && !session.host.NoHistory)))
 	config.IntegrationToken = t.folderToken
@@ -1282,7 +1696,9 @@ func (state *State) openShell(session *Session) {
 	t.integrated = config.IntegrateShell
 	if session.host.ForwardX11 && session.host.isSSH() && !session.host.bootTerminal() {
 		environ := x11fwd.CurrentEnviron()
+		environ.Server = state.x11Server
 		config.X11 = &environ
+		config.X11Builtin = state.x11Builtin()
 	}
 	if session.host.AgentForward && session.host.isSSH() && !session.host.bootTerminal() {
 		config.AgentForward = true
@@ -1304,8 +1720,7 @@ func (state *State) openShell(session *Session) {
 	// A borrowed connection can run out of room silently: a gateway may leave
 	// the shell request unanswered instead of refusing it, and nothing else
 	// would end that wait, so the tab would sit on the connection page forever.
-	// The borrowed connection gets the connection timeout; past it the tab
-	// takes its own, as it does when the server refuses the channel outright.
+	// A timeout follows the same policy as a refused channel.
 	shared, wait := session.shared, state.connectionTimeout
 	go func() {
 		opened := make(chan shellResult, 1)
@@ -1381,6 +1796,7 @@ func (t *terminal) abandonShell() {
 	if t == nil {
 		return
 	}
+	t.cancelTOTPWait()
 	t.startupText = nil
 	if t.opening == nil {
 		return
@@ -1406,13 +1822,25 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 	if state.startupTextSession == session.ID {
 		state.startupTextSession = 0
 	}
+	if err == nil {
+		if session.duplicatePending {
+			// A copied tab follows normal tab policy on subsequent reconnects.
+			session.splitFrom = 0
+			session.duplicateReturnWorkspace = 0
+		}
+		session.duplicatePending = false
+	}
 	var invalidEnv invalidHostSetEnvError
-	if err != nil && !errors.As(err, &invalidEnv) && session.shared && session.containerCommand == "" {
+	if err != nil && !errors.As(err, &invalidEnv) && session.shared && session.redialable() {
 		// A server limits how many shells one connection may carry. Where the
 		// borrowed connection is full, connect separately instead of failing.
 		t.say(sgrWarn, fmt.Sprintf(state.messages.ConnShareRefusedFmt, err))
 		session.avoidShare = true
-		if lender, ok := state.sessionByIDPointer(session.sharedFrom); ok && lender.typedPassword != "" {
+		// Only a split inherits the original pane's password. A separate
+		// tab may have signed in with a PIN and a one-time code.
+		if session.tabShare != nil {
+			state.showActionWarning(session.Title, state.messages.ConnTabSeparate)
+		} else if lender, ok := state.sessionByIDPointer(session.sharedFrom); ok && lender.typedPassword != "" {
 			session.inheritedPasswordName, session.inheritedPassword = lender.typedPasswordName, lender.typedPassword
 		}
 		state.startConnectionMode(session, session.host, false)
@@ -1434,10 +1862,18 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 	if session.isLocal() {
 		state.rememberRecentConnection(session)
 	}
+	if session.muxName != "" {
+		// A tab that created its session reaches it again by attaching, so a
+		// session that is gone is not replaced by an empty one of its name.
+		// Only once it is open: a create refused here, and retried on a
+		// connection of its own, must still create.
+		session.containerCommand = session.muxKind.AttachCommand(session.muxName)
+	}
 	// A new shell is a new byte stream: choose its charset and drop any partial
 	// character a previous shell left in the decoder.
 	t.setEncoding(session.host.Encoding)
 	t.backspace = session.host.Backspace
+	t.enterCRLF = session.host.EnterCRLF
 	if t.decoder != nil {
 		t.decoder.Reset()
 	}
@@ -1449,7 +1885,7 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 	t.shellWaiting = false
 	t.shellOpened = state.now()
 	t.idleLastInput = t.shellOpened
-	t.configureIdleKeepAlive(session.host, session.isLocal())
+	t.configureIdleKeepAlive(session)
 	state.armIdleKeepAlive(session, state.idleKeepAliveWait(session, t.idleLastInput), t.idleLastInput)
 	t.noShellTold = false
 	// A connection that drops takes the running program's teardown with it, so
@@ -1460,6 +1896,10 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 	// integration and no prompt: a session that hands the terminal straight to a
 	// full-screen program is covered too.
 	t.screen.ReclaimApplicationModes()
+	t.screen.ForgetRunningCommand()
+	t.cancelTOTPWait()
+	t.autofill.Reset()
+	clear(t.acceptedKeys)
 	state.submitSessionLogEvent(session, sessionlog.EventShellOpened, 0)
 	session.logStatus = sessionlog.StatusActive
 	forwardNotes := 0
@@ -1487,11 +1927,17 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 		t.answerQuery(reply)
 	})
 	t.screen.SetCellPixels(state.cellPixelWidth, state.cellPixelHeight)
+	t.triggers = trigger.Watcher{}
+	t.triggerTitle = ""
 	t.armInitialization(state, session)
+	if session.tabShare != nil && !session.shared {
+		state.resumeRestoredTabs(session)
+	}
 	if local, ok := session.conn.(*localConn); ok && local.backgroundShell && (t.preedit.Composing || len(earlyText) > 0) {
 		t.pauseInitialization()
 	}
 	state.startInjection(session, shell)
+	state.probeShellRZ(session)
 	state.describe(session)
 	if len(earlyText) > 0 && state.acceptsStartupText(session) &&
 		!state.guardTerminalText(session, app.TextEvent{Kind: app.TextInsert, Text: string(earlyText)}) {
@@ -1521,8 +1967,16 @@ func (state *State) goLive(session *Session) {
 // bounded. The budget is half a frame at the 120 Hz wake spacing, which leaves
 // the rest to input, painting and everything else on the thread. A slice is
 // always parsed, so a Wake makes progress however slow the thread is. The shell
-// ending, an exec capture and a caller without an Invalidator keep the old
-// "all at once" behavior.
+// ending and a caller without an Invalidator keep the old "all at once"
+// behavior.
+//
+// The budget is the frame's, not a terminal's: every session one Wake pumps
+// shares one window of it (pumpWindow, which the next Wake opens again), so
+// that four panes printing at once cost one budget and not four, and an
+// assistant command's output is parsed under it like any other. A command the
+// assistant is waiting on is captured by a tap that holds back what may still
+// become its completion marker, so parsing its output in slices ends the
+// command no later than the frame that carries the marker.
 //
 // While rx holds maxPumpBacklog unparsed bytes, a Wake drains no more: the
 // output stays in the shell's own bounded buffer, whose reader blocks on it
@@ -1548,6 +2002,10 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 	// A running transfer reads the shell itself. Draining here would take the
 	// bytes it is waiting for.
 	if session.transfer.ownsRead {
+		if session.term != nil {
+			session.term.cancelTOTPWait()
+			session.term.triggers.ClearPending()
+		}
 		return
 	}
 	hidden := state.appAccessBlocked()
@@ -1580,11 +2038,20 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 	default:
 	}
 	data := t.rx
-	// A command still waiting for a clean prompt has typed nothing: what the shell
-	// prints meanwhile is the user's own, not the command's output.
-	wasExec := t.exec != nil && t.exec.sent
-	sliced := !finished && (!wasExec || hidden) && state.options.Invalidate != nil
+	sliced := !finished && state.options.Invalidate != nil
 	started := time.Now()
+	// The window every session of one Wake shares: the first to parse opens it
+	// and the others parse what is left of it, so a Wake over several panes is
+	// bounded by one budget. A session that starts after the window ran out
+	// still parses a slice, and leaves the rest for the next frame.
+	limit := started.Add(budget)
+	if state.pumpOpen {
+		if state.pumpWindow.Before(limit) {
+			limit = state.pumpWindow
+		}
+	} else {
+		state.pumpWindow, state.pumpOpen = limit, true
+	}
 	consumed := 0
 	for consumed < len(data) {
 		chunk := data[consumed:]
@@ -1594,8 +2061,8 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 			chunk = chunk[:pumpSlice:pumpSlice]
 		}
 		consumed += len(chunk)
-		state.applyOutput(session, chunk, wasExec)
-		if !sliced || time.Since(started) >= budget {
+		state.applyOutput(session, chunk)
+		if !sliced || !time.Now().Before(limit) {
 			break
 		}
 	}
@@ -1603,7 +2070,22 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 	// loop, so a slow drive, network share or FUSE mount costs this pass one
 	// write instead of stalling frames.
 	state.flushTerminalOutputLog(t)
-	if !hidden && (state.autofillRules.armed || state.passwordAssistOn() || t.loginPassword.open) {
+	if finished {
+		t.triggers.ClearPending()
+	} else {
+		state.runTriggers(session)
+	}
+	// A partial drain says nothing about the prompt. The next wake will
+	// finish parsing before either resuming a wait or scanning a new line.
+	outputPending := consumed < len(data) || backlogged
+	if t.totpWait != nil {
+		if hidden || finished {
+			t.cancelTOTPWait()
+		} else if !outputPending {
+			state.advanceTOTPWait(session)
+		}
+	}
+	if !hidden && !outputPending && (state.autofillRules.armed || state.passwordAssistOn() || t.loginPassword.open) {
 		state.scanAutofill(session)
 	}
 	switch {
@@ -1642,13 +2124,17 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 
 // applyOutput feeds one slice of the shell's output to the transfer scanner,
 // the screen and whatever watches the output.
-func (state *State) applyOutput(session *Session, data []byte, wasExec bool) {
+func (state *State) applyOutput(session *Session, data []byte) {
 	t := session.term
+	// A previous slice may have finished the command. A command still waiting
+	// for a clean prompt has typed nothing yet, either.
+	wasExec := t.exec != nil && t.exec.sent
 	hidden := state.appAccessBlocked()
 	if hidden {
 		// An integration handshake may finish while locked. Preserve its
 		// parser state, but never release queued typing into the hidden shell.
 		t.injection.queued = nil
+		t.injection.awaitPrompt = false
 	}
 	if !wasExec && t.injection.phase == injectionSuppressing {
 		rest, applied := state.applyInjection(session, data)
@@ -1675,9 +2161,19 @@ func (state *State) applyOutput(session *Session, data []byte, wasExec bool) {
 			return
 		}
 	}
+	var after []byte
 	if wasExec && len(data) > 0 {
-		data = append(data[:0], t.feedExec(data)...)
+		data, after = t.feedExec(data)
 	}
+	state.applyOutputPart(session, data, wasExec, hidden)
+	if len(after) > 0 {
+		state.applyOutputPart(session, after, false, hidden)
+	}
+}
+
+// applyOutputPart processes bytes on one side of the command completion marker.
+func (state *State) applyOutputPart(session *Session, data []byte, wasExec, hidden bool) {
+	t := session.term
 	if len(data) > 0 {
 		if !hidden {
 			data = state.scanTransfer(session, data)
@@ -1689,33 +2185,46 @@ func (state *State) applyOutput(session *Session, data []byte, wasExec bool) {
 			t.zmodemTail = t.zmodemTail[:0]
 		}
 	}
-	if len(data) == 0 {
-		return
-	}
 	// The transfer scanner needs the raw bytes (a zmodem stream is binary). Text
 	// consumers below — the background-output watchers, the recording and the
 	// screen — all want one UTF-8 view of the remote output.
 	data = t.decodeRemote(data)
 	if len(data) == 0 {
+		// The completion marker can arrive alone, leaving no bytes to paint
+		// but a provisional mark on the row the prompt will reuse.
+		if wasExec && t.exec == nil {
+			t.markAIBlock(true)
+		}
 		return
 	}
 	state.receiveBackgroundOutput(session)
 	t.lastShellOutput = state.now()
-	t.recording.append(state.now(), terminalRecordingOutput, data)
+	state.recordShellOutput(session, data)
 	state.appendTerminalOutputLog(t, data)
-	t.writeRemote(data, state.now())
-	// Unrelated output (such as a window-title OSC) must never clear
-	// execInputPending while user typing may still be unechoed. Only an
-	// observed non-empty -> empty transition on the active prompt line proves
-	// an erase/clear was actually consumed by the line editor.
-	if t.execInputPending && t.screen.AtPrompt() {
-		if !t.screen.InputEmpty() {
-			t.execInputSawText = true
-		} else if t.execInputSawText {
-			t.execInputPending = false
-			t.execInputSawText = false
+	wasAlt := t.screen.Modes().AltScreen
+	beforeID, beforeVer := t.screen.LiveCursorStamp()
+	t.execPromptReadyChunk = false
+	t.aiWriting = wasExec
+	state.writeTriggerOutput(session, data, hidden)
+	t.aiWriting = false
+	if t.screen.Modes().AltScreen != wasAlt {
+		t.recorder.Reset()
+		if wasAlt && !t.screen.Modes().AltScreen {
+			if t.execAltExit == altExitArmed {
+				t.execLeftAltAfterInput = true
+			}
+			t.execAltExit = altExitNone
+		} else if !wasAlt && t.screen.Modes().AltScreen {
+			t.execAltExit = altExitNone
+			t.execLeftAltAfterInput = false
 		}
 	}
+	// Unrelated output (such as a window-title OSC or BEL) must never clear
+	// execInputPending or execPendingText while user input may still be
+	// unechoed. Only an observed line-content change (LiveCursorStamp) or a
+	// token-bound OSC 133 prompt acknowledgement may settle pending input.
+	afterID, afterVer := t.screen.LiveCursorStamp()
+	t.observePromptOutput(afterID != beforeID || afterVer != beforeVer, t.execPromptReadyChunk)
 	if wasExec {
 		t.finishConsoleExec(state)
 		t.markAIBlock(t.exec == nil)
@@ -1731,7 +2240,37 @@ func (state *State) applyOutput(session *Session, data []byte, wasExec bool) {
 	if t.injection.phase == injectionWaiting {
 		t.injection.lastOutput, t.injection.outputSeen = state.now(), true
 	}
+	if t.injection.subshell.pending {
+		t.injection.subshell.lastOutput, t.injection.subshell.outputSeen = state.now(), true
+	}
 	state.goLive(session)
+}
+
+// reconnectHint is the line under a session that has ended: how to come back,
+// and the key that closes the tab. Naming the close key here means the platform
+// shortcut is read off the screen instead of remembered. With no close shortcut
+// bound, only reconnecting is said.
+func (state *State) reconnectHint() string {
+	label := state.shortcuts.chords.Chord(shortcutCloseTab).Label()
+	if label == "" {
+		return state.messages.SessionReconnectHint
+	}
+	return fmt.Sprintf(state.messages.SessionReconnectHintFmt, label)
+}
+
+// endedHint is the line under a session that has ended. A command tab runs one
+// command on a borrowed connection and never dials again (canReconnect), so
+// offering Enter there would leave the key doing nothing: it says what the tab
+// can still be used for instead.
+func (state *State) endedHint(session *Session) string {
+	if session.redialable() {
+		return state.reconnectHint()
+	}
+	label := state.shortcuts.chords.Chord(shortcutCloseTab).Label()
+	if label == "" {
+		return state.messages.SessionCommandEndedHint
+	}
+	return fmt.Sprintf(state.messages.SessionCommandEndedHintFmt, label)
 }
 
 // shellEnded tells the screen the session is over and lets the connection go.
@@ -1748,7 +2287,7 @@ func (state *State) shellEnded(session *Session) {
 	// A stream can end with a partial multibyte character still held by the
 	// decoder. Flush it to the screen before the session-local closing lines.
 	if tail := t.flushRemoteDecoder(); len(tail) > 0 {
-		t.recording.append(state.now(), terminalRecordingOutput, tail)
+		state.recordShellOutput(session, tail)
 		state.appendTerminalOutputLog(t, tail)
 		t.writeScreen(tail)
 	}
@@ -1770,8 +2309,14 @@ func (state *State) shellEnded(session *Session) {
 		shellExit = exit.ExitStatus()
 	}
 	t.shell.Close()
+	t.triggers.ClearPending()
 	t.shell = nil
+	// A program that asked for mouse reports (tmux, a full-screen interface)
+	// never turns them off when the connection drops under it. Nothing reads
+	// them now, so a drag selects the text it left on screen again.
+	t.screen.StopMouseReports()
 	t.stopIdleKeepAlive()
+	t.cancelTOTPWait()
 	state.abortLoginOnDisconnect(session)
 	t.login = loginCommand{}
 	t.injection = terminalInjection{}
@@ -1794,8 +2339,8 @@ func (state *State) shellEnded(session *Session) {
 		if shellExit > 0 {
 			line = fmt.Sprintf(m.SessionEndedStatusFmt, shellExit)
 		}
-		t.say(sgrMuted, line)
-		t.say(sgrMuted, m.SessionReconnectHint)
+		state.sayEndSummary(session, sgrMuted, line)
+		t.say(sgrMuted, state.endedHint(session))
 	}
 	session.tone = toneBusy
 	session.busy = false
@@ -1821,8 +2366,29 @@ func (state *State) connectionInUse(session *Session) bool {
 	if session.files != nil {
 		return true
 	}
-	w := state.sftpWindows[session.ID]
-	return w != nil && !w.closed
+	return state.fileWindowInUse(session)
+}
+
+// fileWindowInUse reports whether a file window or file tab of its own still
+// works over the session's connection. It is a separate surface, so the terminal
+// tab is what keeps its connection alive. The docked file panel does not count:
+// it lives inside the terminal tab and goes whenever that tab does.
+func (state *State) fileWindowInUse(session *Session) bool {
+	w := state.sftpWorkspace
+	if w == nil || w.closed || session == nil {
+		return false
+	}
+	for _, tab := range w.allTabs() {
+		if !tab.isLocal() && !tab.ownsConnection && tab.sourceSessionID == session.ID {
+			return true
+		}
+	}
+	for _, tab := range w.retired {
+		if tab != nil && !tab.isLocal() && !tab.ownsConnection && tab.sourceSessionID == session.ID {
+			return true
+		}
+	}
+	return false
 }
 
 // releaseKeptConnection closes a connection that outlived its shell once the
@@ -1843,6 +2409,7 @@ type terminalGeometry struct {
 	area       gfx.Rect
 	left, top  float32 // where cell (0,0) sits
 	cols, rows int
+	bottomGap  float32 // space below the terminal control, in logical pixels
 }
 
 // terminalGeometry lays the terminal out for a window size and cell size.
@@ -1855,16 +2422,31 @@ func terminalLayoutWithInfoBar(size gfx.Size, cellWidth, cellHeight, barHeight f
 }
 
 type terminalChrome struct {
-	top float32
+	top        float32
+	bottomRows int
+	// bottom is a strip under the terminal: the container a shell runs in.
+	bottom float32
 }
 
 func terminalLayoutWithChrome(size gfx.Size, cellWidth, cellHeight float32, chrome terminalChrome, pad terminalPadding) terminalGeometry {
-	area := gfx.Rect{
-		Y:      windowBarHeight + chrome.top,
+	return terminalPaneGeometry(gfx.Rect{
+		Y:      windowBarHeight,
 		Width:  size.Width,
-		Height: max(size.Height-windowBarHeight-chrome.top, 0),
-	}
-	return terminalGeometryForArea(area, cellWidth, cellHeight, pad)
+		Height: size.Height - windowBarHeight,
+	}, cellWidth, cellHeight, chrome, pad)
+}
+
+func terminalPaneGeometry(bounds gfx.Rect, cellWidth, cellHeight float32, chrome terminalChrome, pad terminalPadding) terminalGeometry {
+	bounds.Y += chrome.top
+	bounds.Height = max(bounds.Height-chrome.top-chrome.bottom, 0)
+	grid := terminalGeometryForArea(bounds, cellWidth, cellHeight, pad)
+	// A short split gives up its bottom margin before giving up the last
+	// usable rows. The control and the PTY lose exactly the same space.
+	reserved := min(chrome.bottomRows, max(grid.rows-minTerminalRows, 0))
+	grid.rows -= reserved
+	grid.bottomGap = float32(reserved) * cellHeight
+	grid.area.Height -= grid.bottomGap
+	return grid
 }
 
 // terminalGeometryForArea lays a terminal's cells out in the rectangle it was
@@ -1892,6 +2474,17 @@ func (state *State) terminalChromeForSession(sessionID uint32) (terminalChrome, 
 	finding := !inactive && session.term != nil && session.term.find.open
 	inSplit := state.paneInSplit(sessionID)
 	var chrome terminalChrome
+	if session.HostID == localHostID || (session.hasServer() && session.host.System.IsLinux()) {
+		chrome.bottomRows = state.terminalBottomRows
+	}
+	// The margin is for the prompt, which only the main screen has. The
+	// alternate screen keeps no rows below the grid, so a full-screen program
+	// owns the whole height the pane affords instead of drawing above a blank
+	// strip; entering or leaving it refits the grid and tells the remote the new
+	// size, as the line-number gutter does for its columns.
+	if chrome.bottomRows > 0 && session.term != nil && session.term.screen != nil && session.term.screen.Modes().AltScreen {
+		chrome.bottomRows = 0
+	}
 	// Every pane in a split keeps the same top chrome whether it owns focus or
 	// not. The active pane leaves that strip blank, but reserving it here keeps
 	// switching panes from resizing either PTY or clearing a selection. The
@@ -1905,6 +2498,9 @@ func (state *State) terminalChromeForSession(sessionID uint32) (terminalChrome, 
 	}
 	if state.workspaceCommandNoticeInWorkspace(session) && (inSplit || !finding) {
 		chrome.top += inputNoticeHeight
+	}
+	if session.containerName != "" {
+		chrome.bottom = containerBarHeight
 	}
 	return chrome, true
 }
@@ -1958,6 +2554,52 @@ func (state *State) terminalSideRailSession() (*Session, bool) {
 	return session, true
 }
 
+// syncTerminalFocus reports xterm focus events (DECSET 1004) whenever the
+// visible active terminal changes due to window activation, tab or pane
+// switches, section switches, or application lock transitions.
+func (state *State) syncTerminalFocus() {
+	var focusedID uint32
+	if !state.windowInactive && !state.appAccessBlocked() {
+		if session, ok := state.terminalSideRailSession(); ok {
+			focusedID = session.ID
+		}
+	}
+	for i := range state.sessions {
+		session := &state.sessions[i]
+		t := session.term
+		if t == nil || t.shell == nil || t.ended {
+			continue
+		}
+		want := session.ID == focusedID
+		if !t.focusKnown {
+			t.focusKnown = true
+			t.focusReported = want
+			continue
+		}
+		if t.focusReported == want || t.transferHoldsInput || session.transfer.ownsRead {
+			continue
+		}
+		// A bounded pump can leave part of the mode change in rx or in the shell.
+		backlogged := len(t.rx) >= maxPumpBacklog
+		if t.takeOutput != nil {
+			t.takeOutput()
+		}
+		if t.ended || t.transferHoldsInput || session.transfer.ownsRead || backlogged || len(t.rx) > 0 {
+			continue
+		}
+		if t.screen.Modes().FocusReporting {
+			report := "\x1b[O"
+			if want {
+				report = "\x1b[I"
+			}
+			if !t.sendProtocol([]byte(report)) {
+				continue // Leave the transition pending for the next Wake.
+			}
+		}
+		t.focusReported = want
+	}
+}
+
 // paneIsInactive reports a pane that shares its workspace without being the
 // active one, which keeps only a compact identity in its bar.
 func (state *State) paneIsInactive(sessionID uint32) bool {
@@ -2000,12 +2642,7 @@ func (state *State) terminalWindowLayout(sessionID uint32) terminalGeometry {
 		return terminalLayoutWithChrome(state.viewport, state.cellWidth, state.cellHeight, chrome, pad)
 	}
 	bounds := pixelBounds(state.workspacePixelBoundsFor(workspaceID, state.viewport), fraction)
-	return terminalGeometryForArea(gfx.Rect{
-		X:      bounds.X,
-		Y:      bounds.Y + chrome.top,
-		Width:  bounds.Width,
-		Height: max(bounds.Height-chrome.top, 0),
-	}, state.cellWidth, state.cellHeight, pad)
+	return terminalPaneGeometry(bounds, state.cellWidth, state.cellHeight, chrome, pad)
 }
 
 // fitTerminals gives every session's screen and pty the size the window now
@@ -2055,7 +2692,7 @@ func (state *State) fitTerminal(session *Session) {
 		t.aiFront = t.cursorLine()
 	}
 	t.selection.clear()
-	t.find.refreshIfChanged(t.screen, state.messages, 0)
+	t.find.refreshIfChanged(t, state.messages, 0)
 	if t.shell != nil {
 		state.resizeShell(session, geometry.cols, geometry.rows)
 	}
@@ -2141,7 +2778,7 @@ func (state *State) Resize(size gfx.Size) {
 	state.fitSFTP(size)
 	// Both panels stay open when the window docks them, but a window that grew
 	// too narrow for both must not leave the assistant under the monitor.
-	state.reconcileAIPanelWithMonitor(size)
+	state.reconcileWorkspacePanels(size, 0)
 }
 
 // terminalSession finds the session whose terminal owns a hit.
@@ -2205,9 +2842,10 @@ func (state *State) terminalTextInputFor(session *Session) *app.TextInput {
 	}
 	geometry := state.layoutForSession(session.ID)
 	cursor := t.screen.Cursor()
-	if _, cells, ok := t.prediction.overlay(state.now()); ok {
-		cursor.X += cells
+	if caretX, ok := t.prediction.caretX(state.now()); ok {
+		cursor.X = caretX
 	}
+	geometry = t.caretGeometry(geometry, cursor.Y, state.cellWidth, state.cellHeight)
 	cells := 1
 	if t.preedit.Composing {
 		cells += displayCells(t.preedit.Value)
@@ -2222,9 +2860,10 @@ func (state *State) terminalTextInputFor(session *Session) *app.TextInput {
 	t.input.Color = state.termPal.termFG
 	t.input.State = t.preedit
 	t.input.AltSendsEscape = state.terminalOption == terminalOptionMeta
-	// A program that asked for kitty keyboard enhancements needs presses,
-	// releases and raw printable keys, which Viva only delivers when the
-	// terminal asks for key releases.
+	// A program that asked for kitty keyboard enhancements, xterm
+	// modifyOtherKeys or win32 input records needs presses, releases and raw
+	// printable keys, which Viva only delivers when the terminal asks for key
+	// releases.
 	t.input.KeyReleases = t.keyReleases()
 	if t.input.OnEvent == nil {
 		// Closing or moving a tab shifts the session slice. Keep the identity,
@@ -2309,8 +2948,12 @@ func (state *State) terminalText(sessionID uint32, event app.TextEvent) app.Text
 			(event.Kind == app.TextSetMarked && event.Text != "")) {
 		state.closeAutofillPick()
 	}
+	waitingPaste := t.pasteQueue.waitForPrompt
 	if event.Kind == app.TextInsert || event.Kind == app.TextPaste || (event.Kind == app.TextSetMarked && event.Text != "") {
 		t.pauseInitialization()
+		if waitingPaste {
+			state.cancelPasteQueue(t)
+		}
 	}
 	redraw := false
 	switch event.Kind {
@@ -2338,7 +2981,7 @@ func (state *State) terminalText(sessionID uint32, event app.TextEvent) app.Text
 			// The typed text is drawn at once, ahead of the server's echo; the
 			// event asks for that frame, which committed terminal text otherwise
 			// never gets.
-			redraw = t.prediction.input(t.screen, input, state.now(), t.inputLine && !session.isLocal(), t.lastInputID)
+			redraw = t.prediction.input(t, input, state.now(), t.inputLine && !session.isLocal(), t.lastInputID)
 		}
 	case app.TextPaste:
 		if state.modal != modalNone {
@@ -2372,7 +3015,8 @@ func (state *State) terminalText(sessionID uint32, event app.TextEvent) app.Text
 		t.preedit = app.TextState{}
 	}
 	result := t.preedit
-	result.Redraw = redraw
+	// A program can read without echoing. Hide the stop button immediately.
+	result.Redraw = redraw || waitingPaste && !t.pasteQueue.active
 	return result
 }
 
@@ -2393,10 +3037,11 @@ type acceptedKey struct {
 	text string
 }
 
-// keyReleases reports whether the terminal expects both key presses and key
-// releases from the platform (either kitty keyboard flags or win32 input mode).
+// keyReleases reports whether the terminal expects raw key presses and
+// releases from the platform (kitty keyboard flags, xterm modifyOtherKeys,
+// or win32 input mode).
 func (t *terminal) keyReleases() bool {
-	return t.screen.KeyboardFlags() != 0 || t.screen.Modes().Win32Input
+	return t.screen.KeyboardFlags() != 0 || t.screen.ModifyOtherKeys() != 0 || t.screen.Modes().Win32Input
 }
 
 func (t *terminal) scrollPage(key gfx.Key) gfx.EventResult {
@@ -2405,14 +3050,14 @@ func (t *terminal) scrollPage(key gfx.Key) gfx.EventResult {
 	if key == gfx.KeyPageDown {
 		delta = -delta
 	}
-	t.screen.Scroll(delta)
+	t.scrollLines(delta)
 	return gfx.EventResult{Handled: true, Repaint: true}
 }
 
-// noteAcceptedKey remembers a press the terminal consumed when the program will
-// also be sent its release.
+// noteAcceptedKey remembers a press consumed by the application. Its repeat
+// and, for protocols that encode releases, release still belong to that press.
 func (t *terminal) noteAcceptedKey(event gfx.KeyEvent) {
-	if t.keyReleases() && !event.Release && !event.Repeat {
+	if !event.Release && !event.Repeat {
 		if t.acceptedKeys == nil {
 			t.acceptedKeys = make(map[acceptedKey]struct{})
 		}
@@ -2420,13 +3065,15 @@ func (t *terminal) noteAcceptedKey(event gfx.KeyEvent) {
 	}
 }
 
-// holds reports whether event ends the press the terminal consumed, or repeats
-// it: it is that key's release or a repeat, with the same text.
+// consumeAcceptedKey reports whether event repeats or ends a press consumed by
+// the application. A fresh non-repeat press clears any stale entry left when
+// the terminal did not receive key releases, so subsequent repeats reach the shell.
 func (t *terminal) consumeAcceptedKey(event gfx.KeyEvent) bool {
+	key := acceptedKey{key: event.Key, text: event.Text}
 	if !event.Release && !event.Repeat {
+		delete(t.acceptedKeys, key)
 		return false
 	}
-	key := acceptedKey{key: event.Key, text: event.Text}
 	if _, ok := t.acceptedKeys[key]; !ok {
 		return false
 	}
@@ -2442,6 +3089,16 @@ func (t *terminal) consumeAcceptedKey(event gfx.KeyEvent) bool {
 // line edits: Control chords for a shell, Home and End for a full-screen program.
 func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventResult {
 	t := session.term
+	// The find bar closes from the terminal grid too, not only from its own
+	// field: Escape there dismissed the search instead of being typed into the
+	// shell, so a user who clicked back into the terminal still leaves it with
+	// one key, as a search bar does elsewhere. noteAcceptedKey keeps the find
+	// bar's Escape out of a program that asked for key releases: its repeat and
+	// release arrive after the bar closes, and consumeAcceptedKey drops them.
+	if t.find.open && event.Key == gfx.KeyEscape && event.Modifiers == 0 && !event.Release {
+		t.noteAcceptedKey(event)
+		return state.closeTerminalFind(session)
+	}
 	handled := gfx.EventResult{Handled: true}
 	if event.Key == gfx.KeyCapsLock {
 		// Caps Lock is the platform's lock state, not typing: the program gets
@@ -2496,7 +3153,7 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 			return handled
 		}
 	}
-	if event.Modifiers == gfx.ModifierControl|gfx.ModifierShift && event.Text == "c" && !state.terminalTakesShortcuts(event.Target) {
+	if event.Modifiers == gfx.ModifierControl|gfx.ModifierShift && event.Text == "c" {
 		if event.Release || event.Repeat {
 			return handled
 		}
@@ -2582,19 +3239,36 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 		if win32Key {
 			logical = term.Win32LogicalKey(event)
 		}
-		handled.Repaint = t.prepareTypedKey(logical)
+		scrolled := t.scrolledBack()
+		proof := t.inputLine && !session.isLocal()
+		var accepted bool
 		if win32Key {
-			state.typedWin32Key(session, bytes, logical, true)
+			accepted = state.typedWin32Key(session, bytes, logical, true)
 		} else {
-			state.typed(session, bytes)
+			accepted = state.typedKey(session, bytes)
+		}
+		if accepted {
+			handled.Repaint = t.applyTypedKeyPrediction(logical, state.now(), proof) || scrolled
+		} else {
+			handled.Repaint = scrolled
 		}
 	}
 	return handled
 }
 
+// applyTypedKeyPrediction updates the prediction overlay after a key was
+// accepted by the shell: editing/cursor keys are predicted locally, Tab/Enter
+// seal an existing guess, and all other keys reset it.
+func (t *terminal) applyTypedKeyPrediction(logical []byte, now time.Duration, proof bool) bool {
+	if handled, redraw := t.prediction.key(t, logical, now, proof, t.lastInputID); handled {
+		return redraw
+	}
+	return t.prepareTypedKey(logical)
+}
+
 // prepareTypedKey reports whether typing will change the view or its prediction.
 func (t *terminal) prepareTypedKey(logical []byte) bool {
-	scrolled := t.screen.ViewOffset() > 0
+	scrolled := t.scrolledBack()
 	if len(logical) == 1 && (logical[0] == '\t' || logical[0] == '\r' || logical[0] == '\n') {
 		return t.prediction.seal() || scrolled
 	}
@@ -2608,7 +3282,7 @@ func (t *terminal) encodeTerminalKey(event gfx.KeyEvent) ([]byte, bool) {
 			return packet, true
 		}
 	}
-	return term.EncodeKeyEvent(event, t.screen.KeyboardFlags(), modes.AppCursorKeys, t.backspace.byte()), false
+	return term.EncodeKeyEventWithModifyOtherKeys(event, t.screen.KeyboardFlags(), t.screen.ModifyOtherKeys(), modes.AppCursorKeys, t.backspace.byte()), false
 }
 
 // Each pane encodes a physical Enter for its own host and keyboard protocol.
@@ -2630,8 +3304,6 @@ func (state *State) terminalEnter(source *Session, event gfx.KeyEvent) gfx.Event
 		logical := wire
 		if win32 {
 			logical = term.Win32LogicalKey(event)
-		} else if target.host.EnterCRLF && len(wire) == 1 && wire[0] == '\r' {
-			wire = []byte("\r\n")
 		}
 		if target == source {
 			result.Repaint = t.prepareTypedKey(logical)
@@ -2639,7 +3311,7 @@ func (state *State) terminalEnter(source *Session, event gfx.KeyEvent) gfx.Event
 				state.completionFlushPendingCycle(source)
 			}
 		}
-		return t.sendLogicalInput(wire, logical, true, true, len(logical) == 0)
+		return t.sendLogicalInput(wire, logical, true, true, len(logical) == 0, false)
 	}
 	if send(source) && state.broadcasting(source.ID) {
 		state.forEachBroadcastPeer(source.ID, func(peer *Session) { send(peer) })
@@ -2710,7 +3382,7 @@ func (state *State) shortcutBound(event gfx.KeyEvent) bool {
 		return false
 	}
 	action := state.workspaceShortcut(chord)
-	return action != shortcutNone && (action.globalInTerminal() || !state.terminalTakesShortcuts(event.Target))
+	return action != shortcutNone && (state.shortcutStaysInTerminal(action) || !state.terminalTakesShortcuts(event.Target))
 }
 
 func (state *State) copySelection(session *Session) gfx.EventResult {
@@ -2720,7 +3392,7 @@ func (state *State) copySelection(session *Session) gfx.EventResult {
 	}
 	return gfx.EventResult{
 		Handled:       true,
-		ClipboardText: selection.text(session.term.screen),
+		ClipboardText: selection.visibleText(session.term),
 	}
 }
 
@@ -2733,8 +3405,10 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	if state.modal == modalPasteReview {
 		return state.scrollPasteReview(event)
 	}
-	if result := state.notesScroll(event); result.Handled {
-		return result
+	if state.activeDocumentTabWindow() == nil {
+		if result := state.notesScroll(event); result.Handled {
+			return result
+		}
 	}
 	if state.modal == modalFileProperties {
 		return gfx.EventResult{Handled: true}
@@ -2779,19 +3453,14 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 			return gfx.EventResult{Handled: true, Repaint: menu.Wheel(event)}
 		}
 	}
-	if state.modal == modalNewHost && state.editor.groupPicker.control.Open {
-		p := &state.editor.groupPicker
-		return gfx.EventResult{Handled: true, Repaint: pointInRect(event.X, event.Y, p.popup) && p.control.Wheel(event)}
+	if result, handled := state.scrollHostFormPicker(event); handled {
+		return result
 	}
-	if state.modal == modalToolbarSettings {
-		return state.toolbarSettingsScroll(event)
+	if state.modal == modalModuleWindows {
+		return state.moduleWindowsDialogScroll(event)
 	}
-	if state.modal == modalSidebarSettings {
-		return state.sidebarSettingsScroll(event)
-	}
-	if state.modal == modalNewHost && state.editor.tagPicker.control.Open {
-		p := &state.editor.tagPicker
-		return gfx.EventResult{Handled: true, Repaint: pointInRect(event.X, event.Y, p.popup) && p.control.Wheel(event)}
+	if state.modal == modalSFTPColumns {
+		return state.sftpColumnSettingsScroll(event)
 	}
 	if result, handled := state.remoteProcessWheel(event); handled {
 		return result
@@ -2825,9 +3494,16 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 		result.Handled = true
 		return result
 	}
-	if state.modal == modalForm || state.modal == modalThemeEditor {
+	if state.modal == modalForm || state.modal == modalThemeEditor || state.modal == modalTriggerRule {
 		// The form's multiline fields are page text areas: the page scrolls them,
 		// and the dialog keeps the wheel from the window behind it.
+		result := state.windowPage().RouteWheel(event)
+		result.Handled = true
+		return result
+	}
+	if state.modal == modalSnippetMoveGroup || state.modal == modalSnippetGroupRename {
+		// The group pickers are page comboboxes: their open lists take the wheel,
+		// and the dialog keeps it from the window behind it.
 		result := state.windowPage().RouteWheel(event)
 		result.Handled = true
 		return result
@@ -2848,11 +3524,27 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	if state.modal == modalSnippetGroups {
 		return state.scrollSnippetGroups(event)
 	}
+	if state.modal == modalSettingsManage {
+		return state.scrollSettingsManage(event)
+	}
 	// Dialogs own the wheel even over their backdrop. Menus and scrollable
 	// dialogs above have their own handlers; nothing behind them should move.
-	if state.modal != modalNone || state.knownHosts.action != knownHostsActionNone ||
+	if state.modal != modalNone || state.monitorProcessDetailsOpen() || state.knownHosts.action != knownHostsActionNone ||
 		(state.aiSettingsVisible() && state.ai.cfg.dialog != aiDialogNone) {
 		return gfx.EventResult{Handled: true}
+	}
+	if state.panelContainerMenu.open {
+		if state.activeSection != sectionTerminal || state.panelContainerMenu.sessionID != state.activeSessionID {
+			state.closePanelContainerMenu()
+		} else {
+			// 文件面板容器菜单打开时是浮层：滚轮只滚菜单自身，不能穿透到后面的列表或终端。
+			if pointInRect(event.X, event.Y, state.panelContainerMenu.menuRect) {
+				result := state.windowPage().RouteWheel(event)
+				result.Handled = true
+				return result
+			}
+			return gfx.EventResult{Handled: true}
+		}
 	}
 	// The assistant may be a drawer over a file tab. Give its painted panel the
 	// wheel first; the file page only sees gestures outside that panel.
@@ -2873,6 +3565,9 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	if result, handled := state.sftpTabScroll(event); handled {
 		return result
 	}
+	if result, handled := state.documentTabScroll(event); handled {
+		return result
+	}
 	if state.tabOrientation == tabsVertical && pointInRect(event.X, event.Y, state.verticalTabs.bounds) {
 		return gfx.EventResult{Handled: true}
 	}
@@ -2884,10 +3579,17 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	if result, handled := state.scrollCommandsBar(event); handled {
 		return result
 	}
+	// An open file dialog owns the wheel over its backdrop; only its own list
+	// takes it, and the panel behind does not move.
+	if state.sftpFileDialogOpen() {
+		result := state.windowPage().RouteWheel(event)
+		result.Handled = true
+		return result
+	}
 	// A wheel over a control of the files panel belongs to the panel's list. The
 	// panel is part of the workbench page now, so the event already has window
 	// coordinates and the control's own identity.
-	if state.contextPanelOwns(event.Target) {
+	if !state.sidePanelDetached(sidePanelFiles) && state.contextPanelOwns(event.Target) {
 		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.files != nil && state.activeSection == sectionTerminal && state.modal == modalNone {
 			return state.scrollSFTP(session.files, event)
 		}
@@ -2897,9 +3599,24 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	// apart by where the pointer is. That is a window position: once a pane
 	// shifts the event into its own coordinates, it would also match the part
 	// of the terminal that lies as far from the pane's edge as the panel is wide.
-	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.files != nil &&
-		state.activeSection == sectionTerminal && pointInRect(event.X, event.Y, state.contextRect) {
-		return state.scrollSFTP(session.files, event)
+	if !state.sidePanelDetached(sidePanelFiles) {
+		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.files != nil &&
+			state.activeSection == sectionTerminal && pointInRect(event.X, event.Y, state.contextRect) {
+			return state.scrollSFTP(session.files, event)
+		}
+	}
+	// The session manager's tree takes its own scrollable wheels through the
+	// page; any wheel left over inside the panel (its header, search/filter
+	// bars, an unfilled list, a list at its end, or a modifier+wheel) stays in
+	// the panel instead of leaking to the desktop or terminal behind/beside it.
+	if state.hostsPanelVisible() && pointInRect(event.X, event.Y, state.hostsPanel.bounds) {
+		return gfx.EventResult{Handled: true}
+	}
+	// The notes panel's tree and preview take their wheels through the page;
+	// any wheel left over inside the panel stays there instead of leaking to
+	// the desktop or terminal beside it.
+	if state.noteSidebarVisible() && pointInRect(event.X, event.Y, state.noteSidebarState().bounds) {
+		return gfx.EventResult{Handled: true}
 	}
 	if _, local, ok := state.decodePaneHit(event.Target); ok {
 		// The wheel scrolls the pane under the pointer and leaves the active
@@ -2923,6 +3640,9 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 
 func (state *State) scroll(event gfx.ScrollEvent) gfx.EventResult {
 	if state.activeSection == sectionSettings && state.modal == modalNone {
+		if state.settingsSheetShown() {
+			return state.scrollSettingsSheet(event)
+		}
 		return state.scrollSettings(event)
 	}
 	if state.activeSection == sectionHosts && state.modal == modalNone && (state.hostsContent > 0 || state.hostSide.visible) {
@@ -2958,6 +3678,7 @@ func (state *State) terminalScroll(session *Session, event gfx.ScrollEvent) gfx.
 	t := session.term
 	modes := t.screen.Modes()
 	session.term.pageIdentity(session.ID)
+	zoom := state.terminalWheelZoomGesture(session, event)
 	// When a program asks for the mouse, the wheel is its to read: the report is
 	// forwarded with the pointer's modifiers, so a primary-modifier wheel reaches
 	// vim or tmux as an xterm-encoded gesture instead of being spent here. Only
@@ -2965,11 +3686,16 @@ func (state *State) terminalScroll(session *Session, event gfx.ScrollEvent) gfx.
 	// the terminal's font, the same change the primary+/- shortcuts make: Command
 	// on macOS, Control on Windows and Linux. It is keyed on keymap.Primary alone,
 	// so a bare Ctrl+wheel on macOS stays the system's own zoom gesture and Win+wheel
-	// on Windows stays the shell's, rather than this window stealing either.
+	// on Windows stays the shell's, rather than this window stealing either. The
+	// wheel is a second way to press those shortcuts, so a direction whose zoom
+	// shortcut the user has cleared no longer zooms: the event falls through and
+	// scrolls the terminal like a bare wheel, which is what someone holding the
+	// modifier to scroll expects. So does a modifier held only once the wheel was
+	// already turning; see terminalWheelZoomGesture.
 	if modes.Mouse != term.MouseOff && event.Target == session.term.controlID && event.Modifiers&gfx.ModifierShift == 0 {
 		return state.terminalMouseScroll(session, event)
 	}
-	if event.Modifiers&keymap.Primary != 0 && event.Modifiers&gfx.ModifierShift == 0 {
+	if zoom && state.terminalWheelZoomAllowed(event.DeltaY) {
 		return state.terminalZoomScroll(session, event)
 	}
 	if modes.AltScreen {
@@ -2977,7 +3703,21 @@ func (state *State) terminalScroll(session *Session, event gfx.ScrollEvent) gfx.
 			return gfx.EventResult{Handled: true}
 		}
 	}
-	_, rows := t.screen.Size()
+	cols, rows := t.screen.Size()
+	if t.unwrapActive() && t.unwrapped.limit > 0 && state.cellWidth > 0 {
+		dx := event.StepXIn(state.cellWidth, float32(cols)*state.cellWidth)
+		if dx == 0 && event.Modifiers&gfx.ModifierShift != 0 {
+			dx = event.StepYIn(state.cellWidth, float32(cols)*state.cellWidth)
+		}
+		if dx != 0 {
+			v := &t.unwrapped
+			v.wheel += dx / state.cellWidth
+			step := int(v.wheel)
+			v.wheel -= float32(step)
+			v.offset = min(v.limit, max(0, v.offset+step))
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+	}
 	t.wheelY += event.StepYIn(state.cellHeight, float32(rows)*state.cellHeight) / state.cellHeight
 	lines := int(t.wheelY)
 	if lines == 0 {
@@ -2995,7 +3735,7 @@ func (state *State) terminalScroll(session *Session, event gfx.ScrollEvent) gfx.
 		}
 		return gfx.EventResult{Handled: true}
 	}
-	if t.screen.Scroll(-lines) {
+	if t.scrollLines(-lines) {
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	return gfx.EventResult{Handled: true}
@@ -3004,6 +3744,43 @@ func (state *State) terminalScroll(session *Session, event gfx.ScrollEvent) gfx.
 // terminalZoomTrackpadUnit is how far a precise (trackpad) primary+wheel gesture
 // must travel, in logical pixels, to change the terminal font size by one point.
 const terminalZoomTrackpadUnit = float32(60)
+
+// terminalWheelZoomAllowed reports whether a primary-modifier wheel in this
+// direction should resize the font. The wheel is a second way to press the
+// primary+/- zoom shortcuts, so a direction whose shortcut the user has cleared
+// no longer zooms; terminalScroll then lets the event scroll like a bare wheel.
+// Scrolling up (a negative delta) is zoom in, scrolling down is zoom out.
+func (state *State) terminalWheelZoomAllowed(deltaY float32) bool {
+	switch {
+	case deltaY < 0:
+		return state.shortcuts.chords.Chord(shortcutZoomIn).Valid()
+	case deltaY > 0:
+		return state.shortcuts.chords.Chord(shortcutZoomOut).Valid()
+	}
+	return false
+}
+
+// terminalWheelZoomGesture takes the notch the wheel just turned in this pane
+// and reports whether it may resize the font. A gesture is a zoom one only while
+// every notch of it so far, this one included, came with the primary modifier
+// held and Shift not: the modifier was down before the wheel started turning
+// and has stayed down. Holding it once the wheel is already turning does not
+// turn the rest of that scroll into a zoom. A wheel that is still sending
+// notches keeps sending them with the modifier, and each one stepped the size,
+// so pressing it to use a shortcut while a page scrolled by ran the size to the
+// end of its range and saved it (issue #3419). Those notches scroll like a bare
+// wheel's, and the next gesture decides again from its own first notch. A
+// gesture ends once the wheel has been still for as long as it takes to settle.
+func (state *State) terminalWheelZoomGesture(session *Session, event gfx.ScrollEvent) bool {
+	zoom := event.Modifiers&keymap.Primary != 0 && event.Modifiers&gfx.ModifierShift == 0
+	t := session.term
+	now := state.now()
+	if !t.wheelTurned || now-t.wheelTurnedAt > terminalZoomSaveDelay || !zoom {
+		t.wheelZoomGesture = zoom
+	}
+	t.wheelTurned, t.wheelTurnedAt = true, now
+	return t.wheelZoomGesture
+}
 
 // terminalZoomScroll turns a primary-modifier wheel into a font-size step, the
 // same change the primary+/- shortcuts make: applyZoom clamps it to the size

@@ -56,9 +56,10 @@ type applicationProtection struct {
 	generation         uint64
 	method             systemauth.VerificationMethod
 	supportChecked     bool
-	// systemAuto records that the current lock already started the enrolled
-	// system verification on its own, so a prompt the user dismissed does not
-	// reopen on the next paint.
+	// systemAuto records that the locked windows already started the enrolled
+	// system verification on their own since the user last gave one of them
+	// their attention, so a prompt the user dismissed does not reopen on the
+	// next paint.
 	systemAuto bool
 	results    chan func()
 }
@@ -70,7 +71,7 @@ func newApplicationProtection(config string) *applicationProtection {
 	}
 	p.verifierPath = filepath.Join(filepath.Dir(config), "app-lock.json")
 	p.record, p.openErr = readLockVerifier(p.verifierPath)
-	p.locked.Store(p.openErr != nil || p.record.Version != 0)
+	p.locked.Store(p.openErr != nil && lockWithoutVerifier || p.record.Version != 0)
 	return p
 }
 
@@ -176,10 +177,18 @@ func (s *State) lockApplication() {
 func (s *State) sealProfile() {
 	p := s.appProtection
 	p.locked.Store(p.record.Version != 0 || p.openErr != nil)
+	if hub := s.ai.desktopMCPHub; hub != nil && s.appLocked() {
+		hub.disconnectHTTPClients()
+	}
 	p.generation++
 	p.supportChecked = false
 	p.systemAuto = false
 	for _, w := range s.profileWindows() {
+		for index := range w.sessions {
+			if terminal := w.sessions[index].term; terminal != nil {
+				terminal.triggers.ClearPending()
+			}
+		}
 		if w.modal == modalAppLock {
 			w.closeModal()
 		}
@@ -198,15 +207,26 @@ func (s *State) sealProfile() {
 			child.SetConcealed(true)
 		}
 		w.syncMenuBar()
+		w.syncWindowTitle()
+		w.syncTerminalFocus()
 		w.invalidateWindow()
 	}
 }
 
 func (s *State) resumeApplication(windows []*State) {
+	shortcutApplied := false
 	for _, w := range windows {
-		if w.profileDeferred {
+		deferred := w.profileDeferred
+		if deferred {
 			w.loadApplicationProfile()
 			w.profileDeferred = false
+		}
+		// A locked window registered the device's saved hotkey before the profile
+		// was read; the profile now decides it, including whether it is bound at
+		// all, so the OS is told the chord that holds from here on.
+		if deferred && !shortcutApplied && w.options.SetGlobalToggleShortcut != nil {
+			w.ApplyGlobalToggleShortcut()
+			shortcutApplied = true
 		}
 		w.syncPending = w.sync.configured() && !w.sync.manual
 		for _, child := range w.protectedChildren {
@@ -214,6 +234,8 @@ func (s *State) resumeApplication(windows []*State) {
 		}
 		w.syncShortcutCapture()
 		w.syncMenuBar()
+		w.syncWindowTitle()
+		w.syncTerminalFocus()
 		w.invalidateWindow()
 	}
 }

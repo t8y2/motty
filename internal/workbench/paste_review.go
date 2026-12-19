@@ -27,6 +27,8 @@ var (
 	hitPasteReviewCancel  = tree.ID(pasteReviewHits, "cancel")
 	hitPasteReviewWhole   = tree.ID(pasteReviewHits, "paste")
 	hitPasteReviewLines   = tree.ID(pasteReviewHits, "line-by-line")
+	hitPasteReviewWait    = tree.ID(pasteReviewHits, "wait-for-prompt")
+	hitPasteStop          = tree.Sub(pasteReviewHits, tree.Name("stop"))
 	hitPasteReviewClose   = tree.ID(pasteReviewHits, "close")
 	hitPasteReviewDismiss = tree.ID(pasteReviewHits, "dismiss")
 
@@ -45,7 +47,7 @@ const (
 func (state *State) paintPasteLineDelaySetting(page *settingsPage) {
 	m := state.messages.PasteReview
 	page.lineWith(m.Interval, m.IntervalDescription, 110, func() {
-		state.pasteLineDelayEdit.declare(page.c, hitSettingsPasteLineDelayValue, m.Interval, 110, state.pasteLineDelayMS, 9)
+		state.pasteLineDelayEdit.declare(hitSettingsPasteLineDelayValue, m.Interval, 110, state.pasteLineDelayMS, 9)
 	})
 }
 
@@ -76,6 +78,9 @@ type pasteReviewUI struct {
 	code       components.CodeEditor
 	box        ui.Box
 	bounds     gfx.Rect
+
+	waitForPrompt bool
+	promptVersion uint64 // prompt at which the user selected the wait option
 }
 
 // reviewTerminalPaste holds a multi-line paste for review and reports whether it
@@ -145,6 +150,27 @@ func (state *State) pasteReviewCanSend() bool {
 	return state.pasteReviewText() != "" && !state.pasteReviewComposing()
 }
 
+// Only the first line may recover from input read by a program (an answer
+// or q in less). A fresh prompt must have acknowledged it and settled.
+func (state *State) pasteReviewPrompt(session *Session) (ready bool, retryAfter time.Duration) {
+	review := &state.pasteReview
+	if session == nil || !state.canWaitForPastePrompt(session) {
+		return false, 0
+	}
+	t := session.term
+	if review.waitForPrompt && review.promptVersion != t.promptVersion || !t.pasteInputEmpty() {
+		return false, 0
+	}
+	if t.promptReady && !t.promptDirty {
+		return true, 0
+	}
+	if !t.promptStarted || !t.inputLine || t.commandActive || t.execInputPending {
+		return false, 0
+	}
+	wait := max(t.lastShellOutput, t.idleLastInput) + aiPromptQuiet - state.now()
+	return wait <= 0, max(0, wait)
+}
+
 // pasteReviewSummary counts the lines that line-by-line would submit and the
 // characters shown in the preview. It follows the editor while the user edits.
 func (state *State) pasteReviewSummary() (lines, chars int) {
@@ -195,22 +221,34 @@ func truncatePastePreview(value string, maxBytes, maxLines int) string {
 	return value
 }
 
-func (state *State) declarePasteReviewDialog(c ui.C) {
+func (state *State) declarePasteReviewDialog() {
 	review := &state.pasteReview
 	m := state.messages.PasteReview
 	lines, chars := state.pasteReviewSummary()
 	summary := fmt.Sprintf(m.SummaryFmt, lines, chars)
-	viewport := dialogViewport(c)
+	viewport := dialogViewport()
 	width := min(float32(560), max(float32(320), viewport.Width-24))
 	previewHeight := min(float32(240), max(float32(120), viewport.Height*0.3))
 	hint := fmt.Sprintf(m.HintFmt, state.pasteLineDelayMS)
-	hintLines := max(1, wrappedLines(c.Canvas(), hint, metrics.FontSizeS, width-48))
-	bodyHeight := previewHeight + float32(hintLines)*16 + 6
+	canWait, retryAfter := state.pasteReviewPrompt(state.pasteReviewSession())
+	if retryAfter > 0 {
+		ui.Canvas().RequestFrameIn(retryAfter)
+	}
+	switch {
+	case review.waitForPrompt && !canWait:
+		hint = m.Stale
+	case review.waitForPrompt:
+		hint = m.WaitHint
+	case !canWait:
+		hint += "\n" + m.WaitUnavailable
+	}
+	hintLines := max(1, wrappedLines(ui.Canvas(), hint, metrics.FontSizeS, width-48))
+	bodyHeight := previewHeight + dialogCheckHeight + float32(hintLines)*16 + 12
 	if review.readOnly {
-		noteLines := max(1, wrappedLines(c.Canvas(), fmt.Sprintf(m.TooLargeFmt, lines), metrics.FontSizeS, width-48))
+		noteLines := max(1, wrappedLines(ui.Canvas(), fmt.Sprintf(m.TooLargeFmt, lines), metrics.FontSizeS, width-48))
 		bodyHeight += float32(noteLines)*16 + 6
 	}
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, width, summary, bodyHeight)
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, width, summary, bodyHeight)
 	// Enter confirms a dialog: focus starts on the default action, not in the
 	// preview, where Enter would insert a line break. A click or Tab reaches the
 	// editable preview. A read-only preview of a huge paste starts on Cancel.
@@ -218,18 +256,23 @@ func (state *State) declarePasteReviewDialog(c ui.C) {
 	if review.readOnly {
 		initial = hitPasteReviewCancel
 	}
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.Title, Description: summary, Width: width, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitPasteReviewDismiss, CloseID: hitPasteReviewClose, InitialFocusID: initial,
 	})
 	dialog.Body(func() {
-		column := ui.Column(c).Fill().Gap(6)
+		column := ui.Column().Fill().Gap(6)
 		column.Children(func() {
 			if review.readOnly {
-				ui.Paragraph(c, fmt.Sprintf(m.TooLargeFmt, lines), 0).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(16)
+				ui.Paragraph(fmt.Sprintf(m.TooLargeFmt, lines), 0).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(16)
 			}
-			review.box = ui.Slot(c).Height(previewHeight)
-			ui.Paragraph(c, hint, 0).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(16)
+			review.box = ui.Slot().Height(previewHeight)
+			if canWait || review.waitForPrompt {
+				state.declareDialogCheck(hitPasteReviewWait, m.WaitForPrompt, review.waitForPrompt, 0, 0)
+			} else {
+				state.declareDialogCheckDisabled(hitPasteReviewWait, m.WaitForPrompt, false, 0, 0)
+			}
+			ui.Paragraph(hint, 0).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(16)
 		})
 		column.DrawOver(func(d *ui.DrawContext) {
 			state.drawPasteReviewPreview(d)
@@ -237,10 +280,9 @@ func (state *State) declarePasteReviewDialog(c ui.C) {
 	})
 	dialog.Footer(func() {
 		disabled := !state.pasteReviewCanSend()
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitPasteReviewCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitPasteReviewLines, Label: m.Lines, Variant: components.ButtonOutline, Disabled: disabled},
-			components.ButtonAction{ID: hitPasteReviewWhole, Label: m.Whole, Variant: components.ButtonDefault, Disabled: disabled},
+		state.dialogActionFooter(components.ButtonAction{ID: hitPasteReviewCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
+			components.ButtonAction{ID: hitPasteReviewLines, Label: m.Lines, Variant: components.ButtonDefault, Disabled: disabled || review.waitForPrompt && !canWait},
+			components.ButtonAction{ID: hitPasteReviewWhole, Label: m.Whole, Variant: components.ButtonPrimary, Disabled: disabled},
 		)
 	})
 }
@@ -282,6 +324,17 @@ func (state *State) clickPasteReview(id gfx.ID) {
 		state.confirmPasteWhole()
 	case hitPasteReviewLines:
 		state.confirmPasteLines()
+	case hitPasteReviewWait:
+		review := &state.pasteReview
+		if review.waitForPrompt {
+			review.waitForPrompt = false
+			return
+		}
+		session := state.pasteReviewSession()
+		if ready, _ := state.pasteReviewPrompt(session); ready {
+			review.waitForPrompt = true
+			review.promptVersion = session.term.promptVersion
+		}
 	}
 }
 
@@ -308,6 +361,11 @@ func (state *State) confirmPasteWhole() {
 
 func (state *State) confirmPasteLines() {
 	session := state.pasteReviewSession()
+	if session != nil && state.pasteReview.waitForPrompt && session.term.takeOutput != nil {
+		// The shell may have changed while the preview was open.
+		session.term.takeOutput()
+		session = state.pasteReviewSession()
+	}
 	if session == nil {
 		state.finishStalePasteReview()
 		return
@@ -316,8 +374,16 @@ func (state *State) confirmPasteLines() {
 	if value == "" || state.pasteReviewComposing() {
 		return
 	}
+	options := pasteOptions{submitLast: true, waitForPrompt: state.pasteReview.waitForPrompt}
+	if options.waitForPrompt {
+		if ready, _ := state.pasteReviewPrompt(session); !ready {
+			return
+		}
+	} else {
+		options.gap = time.Duration(state.pasteLineDelayMS) * time.Millisecond
+	}
 	state.closeModal()
-	state.startPasteQueue(session, splitPasteLines(value), true, time.Duration(state.pasteLineDelayMS)*time.Millisecond)
+	state.startPasteQueue(session, splitPasteLines(value), options)
 }
 
 func (state *State) finishStalePasteReview() {
@@ -361,12 +427,36 @@ func (state *State) pasteReviewKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 				state.clickPasteReview(hitPasteReviewCancel)
 			}
 		case gfx.KeyEnter, gfx.KeySpace:
-			if footer && !event.Repeat {
+			if (footer || event.Target == hitPasteReviewWait) && !event.Repeat {
 				state.clickPasteReview(event.Target)
 			}
 		}
 	}
 	return gfx.EventResult{Handled: event.Key != gfx.KeyTab, Repaint: true}, true
+}
+
+// Keep a waiting paste visible without resizing the PTY. Stopping it drops
+// only the unsent lines, leaving the foreground program alone.
+func (state *State) declarePasteStop(session *Session, width, top float32) {
+	q := &session.term.pasteQueue
+	if !q.active || !q.waitForPrompt {
+		return
+	}
+	label := fmt.Sprintf(state.messages.PasteReview.StopFmt, q.next, len(q.lines))
+	ui.Button(label).XSmall().Secondary().Hit(hitPasteStop.At(int(session.ID)), label).
+		Absolute().Top(top + 6).Right(12).MaxWidth(max(0, width-18))
+}
+
+func (state *State) clickPasteStop(id gfx.ID) bool {
+	index, ok := id.In(hitPasteStop)
+	if !ok {
+		return false
+	}
+	if session, found := state.sessionByIDPointer(uint32(index)); found && session.term != nil && session.term.pasteQueue.waitForPrompt {
+		state.cancelPasteQueue(session.term)
+		state.pendingFocus = state.activeTerminalFocusHit()
+	}
+	return true
 }
 
 // scrollPasteReview keeps the wheel inside the dialog: over the preview it

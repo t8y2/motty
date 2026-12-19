@@ -54,6 +54,8 @@ type aiAttachment struct {
 	size     int64
 	modified time.Time
 	info     os.FileInfo
+	// picked is a browser file chosen for upload; its bytes have no path.
+	picked *app.FileRef
 }
 
 // aiAttachmentRef is what a sent message remembers of an attachment.
@@ -79,6 +81,8 @@ type aiLoaded struct {
 	size     int64
 	modified time.Time
 	info     os.FileInfo
+	// picked is a browser file chosen for upload; its bytes have no path.
+	picked *app.FileRef
 }
 
 // aiAttachPaths starts reading the files at paths so they can be attached. The
@@ -233,7 +237,7 @@ func (state *State) aiAttached(loaded []aiLoaded) {
 			if !item.upload {
 				text += aiAttachmentContextBytes(item.file)
 			}
-			ai.attachments = append(ai.attachments, aiAttachment{path: item.path, file: item.file, upload: item.upload, size: item.size, modified: item.modified, info: item.info})
+			ai.attachments = append(ai.attachments, aiAttachment{path: item.path, file: item.file, upload: item.upload, size: item.size, modified: item.modified, info: item.info, picked: item.picked})
 		}
 	}
 	if len(problems) > 0 {
@@ -276,6 +280,10 @@ func (state *State) aiAttachProblem(name string, err error) string {
 
 // aiPickAttachments asks for files with the system's dialog.
 func (state *State) aiPickAttachments() {
+	if state.options.PickFiles != nil {
+		state.aiPickAttachmentFiles()
+		return
+	}
 	paths, err := state.options.OpenFiles(app.OpenFileOptions{Title: state.messages.AIPanel.AttachPickerTitle, AllowMultiple: true})
 	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
 		return
@@ -285,6 +293,59 @@ func (state *State) aiPickAttachments() {
 		return
 	}
 	state.aiAttachPaths(paths)
+}
+
+// aiPickAttachmentFiles reads files the page picked. A page grants the chosen
+// contents, so the attachment is built from those bytes; there is no path to
+// reopen later, but an attachment never needed one.
+func (state *State) aiPickAttachmentFiles() {
+	m := state.messages.AIPanel
+	err := state.options.PickFiles(app.OpenFileOptions{Title: m.AttachPickerTitle, AllowMultiple: true}, func(files []app.FileRef, err error) {
+		state.aiPost(func(state *State) {
+			if errors.Is(err, app.ErrCanceled) || err == nil && len(files) == 0 {
+				return
+			}
+			if err != nil {
+				state.ai.notice = fmt.Sprintf(m.AttachFailedFmt, m.Attach, err)
+				return
+			}
+			room := state.aiAttachRoom(len(files))
+			if room == 0 {
+				return
+			}
+			files = files[:room]
+			maxTextBytes := state.ai.settings.maxTextBytes
+			state.ai.attaching += len(files)
+			loaded := make([]aiLoaded, 0, len(files))
+			var read func(index int)
+			read = func(index int) {
+				if index >= len(files) {
+					state.aiAttached(loaded)
+					return
+				}
+				file := files[index]
+				if file.IsDir() {
+					loaded = append(loaded, aiLoaded{path: file.Name(), err: attach.ErrFolder})
+					read(index + 1)
+					return
+				}
+				file.ReadAll(func(data []byte, readErr error) {
+					item := aiLoaded{path: file.Name(), size: int64(len(data))}
+					if readErr != nil {
+						item.err = readErr
+					} else {
+						item.file, item.err = attach.DecodeWithLimit(file.Name(), data, maxTextBytes)
+					}
+					loaded = append(loaded, item)
+					read(index + 1)
+				})
+			}
+			read(0)
+		})
+	})
+	if err != nil {
+		state.ai.notice = fmt.Sprintf(m.AttachFailedFmt, m.Attach, err)
+	}
 }
 
 // aiRemoveAttachment takes the attachment at index out of the message box.
@@ -436,18 +497,18 @@ func (state *State) aiLayoutChips(canvas *gfx.Canvas, width float32) {
 
 // declareAIChips declares the waiting attachments above the message box, each a
 // pill with its name and a button that takes it out again.
-func (state *State) declareAIChips(c ui.C) {
+func (state *State) declareAIChips() {
 	chips := state.ai.panel.chips
-	ui.Column(c).Gap(aiChipGap).Children(func() {
+	ui.Column().Gap(aiChipGap).Children(func() {
 		for start := 0; start < len(chips); {
 			end := start
 			for end < len(chips) && chips[end].row == chips[start].row {
 				end++
 			}
 			row := chips[start:end]
-			ui.Row(c).Height(aiChipHeight).Gap(aiChipGap).Children(func() {
+			ui.Row().Height(aiChipHeight).Gap(aiChipGap).Children(func() {
 				for _, chip := range row {
-					state.declareAIChip(c, chip)
+					state.declareAIChip(chip)
 				}
 			})
 			start = end
@@ -455,7 +516,7 @@ func (state *State) declareAIChips(c ui.C) {
 	})
 }
 
-func (state *State) declareAIChip(c ui.C, chip aiChip) {
+func (state *State) declareAIChip(chip aiChip) {
 	pal, m := state.pal, state.messages.AIPanel
 	attachment := &state.ai.attachments[chip.index]
 	name := aiAttachmentName(attachment.file.Name)
@@ -468,27 +529,27 @@ func (state *State) declareAIChip(c ui.C, chip aiChip) {
 	remove := hitAIAttachRemove.At(chip.index)
 	label := fmt.Sprintf(m.AttachRemoveFmt, name)
 	fill := gfx.Color{}
-	if canvas := c.Canvas(); canvas != nil && (canvas.Pressed() == remove || canvas.Hovered() == remove) {
+	if canvas := ui.Canvas(); canvas != nil && (canvas.Pressed() == remove || canvas.Hovered() == remove) {
 		fill = pal.surfaceHot
 	}
-	ui.Row(c).Width(chip.width).Height(aiChipHeight).PadSides(0, 3, 0, 8).Gap(5).Shrink(0).Items(ui.Center).
+	ui.Row().Width(chip.width).Height(aiChipHeight).PadSides(0, 3, 0, 8).Gap(5).Shrink(0).Items(ui.Center).
 		Background(pal.surfaceSoft).Radius(aiChipHeight / 2).Children(func() {
-		ui.Icon(c, lucideIcons[icon]).Size(13, 13).Color(pal.muted).Shrink(0)
-		ui.Text(c, name).FontSize(aiSizes.small).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(aiSizes.smallLine).Ellipsis().Shrink(1).Grow(1)
-		ui.Column(c).Size(18, 18).Shrink(0).Center().Background(fill).Radius(9).
+		ui.Icon(lucideIcons[icon]).Size(13, 13).Color(pal.muted).Shrink(0)
+		ui.Text(name).FontSize(aiSizes.small).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(aiSizes.smallLine).Ellipsis().Shrink(1).Grow(1)
+		ui.Column().Size(18, 18).Shrink(0).Center().Background(fill).Radius(9).
 			HitWith(remove, label, gfx.HitOptions{Role: gfx.RoleButton, Hint: label}).Children(func() {
-			ui.Icon(c, lucideIcons[iconClose]).Size(11, 11).Color(pal.muted)
+			ui.Icon(lucideIcons[iconClose]).Size(11, 11).Color(pal.muted)
 		})
 	})
 }
 
 // declareAIAttachButton declares the paperclip in the message box that opens the
 // dialog for files to attach.
-func (state *State) declareAIAttachButton(c ui.C) {
+func (state *State) declareAIAttachButton() {
 	pal, label := state.pal, state.messages.AIPanel.Attach
 	foreground := pal.muted
 	var fill gfx.Color
-	if canvas := c.Canvas(); canvas != nil {
+	if canvas := ui.Canvas(); canvas != nil {
 		switch {
 		case canvas.Pressed() == hitAIAttach:
 			fill, foreground = pal.surfaceHot, pal.text
@@ -496,22 +557,22 @@ func (state *State) declareAIAttachButton(c ui.C) {
 			fill = pal.surfaceSoft
 		}
 	}
-	ui.Column(c).Size(aiSendSize, aiSendSize).Shrink(0).Center().Background(fill).Radius(aiSendSize/2).
+	ui.Column().Size(aiSendSize, aiSendSize).Shrink(0).Center().Background(fill).Radius(aiSendSize/2).
 		HitWith(hitAIAttach, label, gfx.HitOptions{Role: gfx.RoleButton, Hint: label}).Children(func() {
-		ui.Icon(c, lucideIcons[iconPaperclip]).Size(16, 16).Color(foreground)
+		ui.Icon(lucideIcons[iconPaperclip]).Size(16, 16).Color(foreground)
 	})
 }
 
-func (state *State) declareAIUploadButton(c ui.C) {
+func (state *State) declareAIUploadButton() {
 	pal, label := state.pal, state.messages.AIPanel.Upload
 	foreground := pal.muted
 	var fill gfx.Color
-	if canvas := c.Canvas(); canvas != nil && (canvas.Pressed() == hitAIUpload || canvas.Hovered() == hitAIUpload) {
+	if canvas := ui.Canvas(); canvas != nil && (canvas.Pressed() == hitAIUpload || canvas.Hovered() == hitAIUpload) {
 		fill, foreground = pal.surfaceSoft, pal.text
 	}
-	ui.Column(c).Size(aiSendSize, aiSendSize).Shrink(0).Center().Background(fill).Radius(aiSendSize/2).
+	ui.Column().Size(aiSendSize, aiSendSize).Shrink(0).Center().Background(fill).Radius(aiSendSize/2).
 		HitWith(hitAIUpload, label, gfx.HitOptions{Role: gfx.RoleButton, Hint: label}).Children(func() {
-		ui.Icon(c, lucideIcons[iconUpload]).Size(16, 16).Color(foreground)
+		ui.Icon(lucideIcons[iconUpload]).Size(16, 16).Color(foreground)
 	})
 }
 

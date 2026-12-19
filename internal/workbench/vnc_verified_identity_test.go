@@ -44,7 +44,7 @@ func TestVNCAuthenticationRetryReportsOnlyCurrentHandshakeIdentity(t *testing.T)
 					if attempts == 1 {
 						return nil, rfb.ErrAuthFailed
 					}
-					remote := &securityDesktop{Session: newPictureOnly(), info: desktop.Info{
+					remote := &securityDesktop{Session: newFollowingDesktop(64, 32, false), info: desktop.Info{
 						Protocol: "VNC", Security: mode, ProtocolEncrypted: encrypted, Encrypted: encrypted,
 					}}
 					_ = remote.Close()

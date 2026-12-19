@@ -1,195 +1,107 @@
 package workbench
 
 import (
-	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
-	"motty/internal/autofill"
-	"motty/internal/sshconn"
+	"motty/internal/i18n"
+	"motty/internal/vault"
 )
 
-type autofillWorld struct {
-	state *State
-	shell *fakeShell
-	clock time.Duration
-	path  string
-}
-
-// liveAutofillSession is a connected Production tab on a clock the test moves.
-func liveAutofillSession(t *testing.T) *autofillWorld {
-	t.Helper()
-	w := &autofillWorld{}
-	world, options := newWorld(t)
-	options.Invalidate = func() {}
-	options.Now = func() time.Duration { return w.clock }
-	w.path = options.StatePath
-	w.state = newTestState(t, options)
-	fake := connect(t, w.state, world)
-	fake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseConnected })
-	w.state.Wake()
-	w.shell = fake.shell(t)
-	w.shell.say("\x1b[0m")
-	w.state.Wake()
-	return w
-}
-
-// output is what the remote prints, followed by a pause long enough for the
-// prompt to be looked at.
-func (w *autofillWorld) output(text string) {
-	w.shell.say(text)
-	w.state.Wake()
-	w.clock += 2 * autofill.Pause
-	w.state.Wake()
-}
-
-// addRule makes a rule through the dialog, the way the user does.
-func (w *autofillWorld) addRule(t *testing.T, name, pattern, scope string, send autofill.Send, fixed string) {
-	t.Helper()
-	state := w.state
-	state.Click(hitSettings)
-	state.Click(hitSettingsAutofillAdd)
-	typeInto(state, hitAutofillName, name)
-	typeInto(state, hitAutofillPattern, pattern)
-	if scope != "" {
-		typeInto(state, hitAutofillScope, scope)
-	}
-	switch send {
-	case autofill.SendText:
-		state.Click(hitAutofillText)
-		typeInto(state, hitAutofillFixed, fixed)
-	case autofill.SendOTP:
-		state.Click(hitAutofillOTP)
-	}
-	state.Click(hitAutofillSubmit)
-	if state.modal != modalNone {
-		t.Fatalf("the dialog stayed open: %q", state.autofillRules.dialogError)
-	}
-}
-
-func TestANewRuleIsOffAndKeepsItsTextOutOfTheSettingsFile(t *testing.T) {
-	w := liveAutofillSession(t)
-	w.addRule(t, "token", `^Token:`, "", autofill.SendText, "hunter2-fixed")
-	rules := w.state.autofillRules.rules
-	if len(rules) != 1 || rules[0].Enabled {
-		t.Fatalf("rules = %+v", rules)
-	}
-	if value, found, err := w.state.secrets.vault.Get(autofillSecretName(rules[0])); err != nil || !found || value != "hunter2-fixed" {
-		t.Fatalf("vault: %q %v %v", value, found, err)
-	}
-	data, err := os.ReadFile(w.path)
+func TestAutofillConfirmationPerRule(t *testing.T) {
+	state := &State{messages: i18n.For(i18n.English)}
+	state.options.WallNow = func() time.Time { return time.Unix(59, 0) }
+	state.restoreAutofill(savedState{Autofill: []savedAutofill{
+		{ID: "otp", Name: "Code", Pattern: "^Verification code:", Send: "otp", Enabled: true, Enter: true},
+		{ID: "host", Name: "Host", Pattern: ":", Send: "text", Enabled: true, Enter: true},
+	}})
+	secrets, err := vault.Open(filepath.Join(t.TempDir(), "vault.json"), &memKeys{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if contains([]string{string(data)}, "hunter2-fixed") || !contains([]string{string(data)}, `"^Token:"`) {
-		t.Fatalf("state file: %s", data)
+	state.secrets.vault = secrets
+	session := &Session{ID: 1}
+	session.endpoint.Host = "bastion"
+	if err := secrets.Apply([]vault.Change{
+		{Name: state.otpSecretName(session), Value: testOTPSeed},
+		{Name: autofillSecretName(state.autofillRules.rules[1]), Value: "42"},
+	}); err != nil {
+		t.Fatal(err)
 	}
-	// Off, it does not answer.
-	w.output("Token: ")
-	if w.state.modal != modalNone || w.shell.typed() != "" {
-		t.Fatalf("a rule that is off answered: modal %d, typed %q", w.state.modal, w.shell.typed())
-	}
-}
 
-func TestARuleIsRefusedWhenItsPatternCouldNotBeAPrompt(t *testing.T) {
-	w := liveAutofillSession(t)
-	state := w.state
-	state.Click(hitSettings)
-	for _, pattern := range []string{"", ".*", "(unclosed"} {
-		state.Click(hitSettingsAutofillAdd)
-		typeInto(state, hitAutofillName, "bad")
-		typeInto(state, hitAutofillPattern, pattern)
-		state.Click(hitAutofillSubmit)
-		if state.modal != modalAutofillRule || state.autofillRules.dialogError == "" || len(state.autofillRules.rules) != 0 {
-			t.Fatalf("%q: modal %d, error %q, rules %d", pattern, state.modal, state.autofillRules.dialogError, len(state.autofillRules.rules))
+	checkSession := func(wantInput, wantAsk string) {
+		t.Helper()
+		shell := &fakeShell{}
+		session.term = newTerminal(80, 8)
+		session.term.shell = shell
+		prompt := func(line string) {
+			session.term.screen.Write([]byte("\r\n" + line))
+			session.term.autofill.Retry(0)
+			state.scanAutofill(session)
 		}
-		state.Click(hitAutofillCancel)
+		prompt("Verification code:")
+		prompt("Verification code:") // a redraw must not fall through to the host rule
+		if state.modal == modalNone {
+			prompt("Select host ID:")
+		}
+		asked := ""
+		if state.modal == modalAutofillConfirm {
+			asked = state.autofillRules.ask.rule.ID
+			state.clickAutofillConfirm(hitAutofillDeny)
+		}
+		if got := shell.typed(); got != wantInput || asked != wantAsk {
+			t.Fatalf("sent %q, asked for %q; want %q, %q", got, asked, wantInput, wantAsk)
+		}
 	}
+	toggle := func(index int) {
+		state.openAutofillDialog(state.autofillRules.rules[index])
+		state.clickAutofillDialog(hitAutofillSkipConfirm)
+		state.clickAutofillDialog(hitAutofillSubmit)
+	}
+	checkSession("", "otp")
+	toggle(0)
+	checkSession(testOTPCode+"\r", "host")
+	toggle(1)
+	checkSession(testOTPCode+"\r42\r", "")
+	checkSession(testOTPCode+"\r42\r", "")
+	toggle(0)
+	checkSession("", "otp")
 }
 
-func TestARuleAnswersACustomPromptOnceAfterTheUserAllowsIt(t *testing.T) {
-	w := liveAutofillSession(t)
-	state := w.state
-	w.addRule(t, "token", `^Token:`, "Production", autofill.SendText, "s3cret")
-	state.Click(hitAutofillToggleList.At(0))
-	if !state.autofillRules.rules[0].Enabled {
-		t.Fatal("the rule did not turn on")
+func TestAutofillApprovalStaysLocal(t *testing.T) {
+	state := &State{}
+	state.restoreAutofill(savedState{Autofill: []savedAutofill{
+		{ID: "r1", Name: "Code", Pattern: "^Code:", Send: "otp", Enabled: true, Scope: []string{"prod"}},
+	}})
+	state.autofillRules.rules[0].SkipConfirm = true
+	var saved savedState
+	state.saveAutofillRules(&saved)
+	entries, local, _, err := splitState(saved, newConfigBase(), nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	w.output("Last login: today\r\nToken: ")
-	if state.modal != modalAutofillConfirm || w.shell.typed() != "" {
-		t.Fatalf("first use must ask: modal %d, typed %q", state.modal, w.shell.typed())
+	check := func(device []byte, want bool, edit func(*savedAutofill)) {
+		t.Helper()
+		loaded, _, err := joinState(entries, device)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if edit != nil {
+			edit(&loaded.Autofill[0])
+		}
+		state.restoreAutofill(loaded)
+		if got := state.autofillRules.rules[0].SkipConfirm; got != want {
+			t.Fatalf("SkipConfirm = %v, want %v for %+v", got, want, loaded.Autofill[0])
+		}
 	}
-	state.Click(hitAutofillAllow)
-	if got := w.shell.typed(); got != "s3cret\r" {
-		t.Fatalf("typed %q", got)
-	}
-
-	// A wrong answer brings the same prompt back: it is not answered again.
-	w.output("\r\nDenied.\r\nToken: ")
-	w.output("")
-	if state.modal != modalNone || w.shell.typed() != "s3cret\r" {
-		t.Fatalf("the repeated prompt was answered: modal %d, typed %q", state.modal, w.shell.typed())
-	}
-}
-
-func TestDecliningTheQuestionSendsNothing(t *testing.T) {
-	w := liveAutofillSession(t)
-	w.addRule(t, "token", `^Token:`, "", autofill.SendText, "s3cret")
-	w.state.Click(hitAutofillToggleList.At(0))
-	w.output("Token: ")
-	w.state.Click(hitAutofillDeny)
-	w.output("")
-	if w.state.modal != modalNone || w.shell.typed() != "" {
-		t.Fatalf("modal %d, typed %q", w.state.modal, w.shell.typed())
-	}
-}
-
-func TestARuleDoesNotAnswerWhatTheUserTypedOrAFullScreenProgramDrew(t *testing.T) {
-	w := liveAutofillSession(t)
-	state := w.state
-	w.addRule(t, "token", `Token:`, "", autofill.SendText, "s3cret")
-	state.Click(hitAutofillToggleList.At(0))
-
-	// The user types the words themselves and the shell echoes them back.
-	session := &state.sessions[0]
-	state.typed(session, []byte("echo Token:"))
-	w.output("$ echo Token:")
-	if state.modal != modalNone {
-		t.Fatal("the echo of typed text was answered")
-	}
-	state.typed(session, []byte("\r"))
-	w.output("\r\n")
-
-	// An editor on the alternate screen.
-	w.output("\x1b[?1049hToken:")
-	if state.modal != modalNone || w.shell.typed() != "echo Token:\r" {
-		t.Fatalf("modal %d, typed %q", state.modal, w.shell.typed())
-	}
-}
-
-func TestARuleOnlyAnswersTheHostsItIsScopedTo(t *testing.T) {
-	w := liveAutofillSession(t)
-	w.addRule(t, "token", `^Token:`, "Staging", autofill.SendText, "s3cret")
-	w.state.Click(hitAutofillToggleList.At(0))
-	w.output("Token: ")
-	if w.state.modal != modalNone {
-		t.Fatal("a rule for Staging answered on Production")
-	}
-}
-
-func TestRulesSurviveARestartWithoutTheirPlainText(t *testing.T) {
-	w := liveAutofillSession(t)
-	w.addRule(t, "token", `^Token:`, "Servers", autofill.SendOTP, "")
-	w.state.Click(hitAutofillToggleList.At(0))
-	saved := w.state.savedAutofillRules()
-	var restored State
-	restored.restoreAutofill(savedState{Autofill: append(saved, savedAutofill{ID: "bad", Name: "x", Pattern: ".*", Send: "text"})})
-	if len(restored.autofillRules.rules) != 1 {
-		t.Fatalf("restored %d rules", len(restored.autofillRules.rules))
-	}
-	rule := restored.autofillRules.rules[0]
-	if !rule.Enabled || rule.Send != autofill.SendOTP || len(rule.Scope) != 1 || !restored.autofillRules.armed {
-		t.Fatalf("rule = %+v", rule)
-	}
+	check(nil, false, nil)
+	check(local, true, nil)
+	check(local, true, func(r *savedAutofill) { r.Name, r.Enabled = "Renamed", false })
+	check(local, false, func(r *savedAutofill) { r.ID = "r2" })
+	check(local, false, func(r *savedAutofill) { r.Pattern = "Code:" })
+	check(local, false, func(r *savedAutofill) { r.Send = "password" })
+	check(local, false, func(r *savedAutofill) { r.Enter = true })
+	check(local, false, func(r *savedAutofill) { r.Scope = nil })
+	check(local, false, func(r *savedAutofill) { r.WaitForTOTP = true })
 }

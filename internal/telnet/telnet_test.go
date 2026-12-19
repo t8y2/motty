@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"motty/internal/shellkind"
@@ -187,6 +188,31 @@ func TestInputToAServerThatNeverReadsIsRefusedNotQueuedForever(t *testing.T) {
 	if !refused {
 		t.Fatal("input was queued without a bound")
 	}
+}
+
+func TestSessionWakesWhenRejectedInputCanBeRetried(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		wakes := 0
+		session, server := pair(t, Config{Notify: func() { wakes++ }})
+		if !session.Write([]byte("x")) {
+			t.Fatal("could not start the writer")
+		}
+		synctest.Wait()
+		report := []byte("\x1b[O")
+		if !session.Write(make([]byte, maxPendingInput)) || session.Write(report) || wakes != 0 {
+			t.Fatal("full queue should reject the focus report without waking")
+		}
+		readN(t, server, 1)
+		synctest.Wait()
+		if wakes != 1 || !session.Write(report) {
+			t.Fatalf("queue freed space with %d wake(s)", wakes)
+		}
+		got := readN(t, server, maxPendingInput+len(report))
+		synctest.Wait()
+		if !bytes.HasSuffix(got, report) || wakes != 1 {
+			t.Fatalf("retried report = %q, wakes = %d", got[maxPendingInput:], wakes)
+		}
+	})
 }
 
 func TestDialUsesTheDialerAndReportsItsFailure(t *testing.T) {

@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"strings"
+
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -20,6 +22,12 @@ const (
 // hostGridHits is the place of the controls this file paints.
 var hostGridHits = tree.Feature("host-grid")
 
+// hitHostGridGroupPose names a group's row for the grid's relocation glide. It is
+// keyed by the group's name, not its index, so a group that reorders keeps the
+// same pose and glides to its new place while a group header keeps its index-based
+// hit identity for pointer routing.
+var hitHostGridGroupPose = tree.Sub(hostGridHits, tree.Name("group-pose"))
+
 var (
 	hitHostViewList = tree.ID(hostGridHits, "host-view-list")
 	hitHostViewGrid = tree.ID(hostGridHits, "host-view-grid")
@@ -27,11 +35,12 @@ var (
 )
 
 const (
-	hostCardMinWidth      = float32(280)
-	hostCardHeight        = float32(64)
-	hostCardGap           = float32(12)
-	hostGridHeader        = float32(42)
-	hostGridSectionHeader = float32(30)
+	hostCardMinWidth         = float32(280)
+	hostCardHeight           = float32(64)
+	hostCardGap              = float32(12)
+	hostCardMinSubtitleWidth = float32(60)
+	hostGridHeader           = float32(42)
+	hostGridSectionHeader    = float32(30)
 )
 
 // hostGridDrag is the card grid's drag of a group header onto another group
@@ -69,6 +78,7 @@ func (state *State) ensureHostGridDrag() *hostGridDrag {
 // their parts are declared in the page and the page routes their drag.
 type hostGridPaintState struct {
 	draw func(*ui.DrawContext)
+	tips []hostTipCache
 }
 
 // ensureHostGridPaint makes the grid's draw callback, once.
@@ -246,41 +256,17 @@ func (state *State) clickHostView(id gfx.ID) bool {
 	return true
 }
 
-// hostGridColumns is how many cards fit across width.
+// hostGridColumns is how many cards fit across width. The count depends on the
+// width alone, never on which groups are open: folding a group must not change
+// the width of the cards in another group.
 func hostGridColumns(width float32) int {
 	return max(int((width+hostCardGap)/(hostCardMinWidth+hostCardGap)), 1)
-}
-
-// hostGridWidestRun is the number of hosts in the widest contiguous same-group
-// run between group boundaries: the columns a row can actually fill. A grid
-// never needs more columns than that, or widening the window past the point
-// where an empty column would fit would shrink every card although no card was
-// added.
-func (state *State) hostGridWidestRun() int {
-	widest, run, runGroup := 1, 0, -1
-	for _, entry := range state.hostTreeRows {
-		if entry.Kind == hostTreeGroup {
-			widest, run, runGroup = max(widest, run), 0, -1
-			continue
-		}
-		if entry.GroupIndex != runGroup {
-			widest, run, runGroup = max(widest, run), 0, entry.GroupIndex
-		}
-		run++
-	}
-	return max(widest, run)
-}
-
-// hostGridColumnCount is how many columns the grid shows at width: every column
-// that fits, but never more than the hosts to fill a row.
-func (state *State) hostGridColumnCount(width float32) int {
-	return min(hostGridColumns(width), state.hostGridWidestRun())
 }
 
 // hostGridMeasure returns the total card layout height at width when
 // targetHostID == 0, or the vertical offset of targetHostID when non-zero.
 func (state *State) hostGridMeasure(width float32, targetHostID uint32) (float32, bool) {
-	columns := state.hostGridColumnCount(width)
+	columns := hostGridColumns(width)
 	var height float32
 	run, lastHeaderGroup, runGroup := 0, -1, -1
 	flush := func() {
@@ -327,7 +313,7 @@ func (state *State) hostGridHeight(width float32) float32 {
 // Tree declares only its visible rows. The cards and group headers keep their
 // application identities, so the central click dispatch still owns them, while
 // the control places their parts in the page and routes their drag.
-func (state *State) declareHostGrid(c ui.C, bounds gfx.Rect) {
+func (state *State) declareHostGrid(bounds gfx.Rect) {
 	content := state.hostListHeight(bounds.Width)
 	_, geometry := hostListScrollArea(nil, state.Theme(), bounds, content, state.hostsScroll, state.hostListBarRevealed())
 	if geometry.MaxOffsetY > 0 {
@@ -336,7 +322,7 @@ func (state *State) declareHostGrid(c ui.C, bounds gfx.Rect) {
 		content = state.hostListHeight(geometry.Viewport.Width)
 		_, geometry = hostListScrollArea(nil, state.Theme(), bounds, content, state.hostsScroll, state.hostListBarRevealed())
 	}
-	canvas := c.Canvas()
+	canvas := ui.Canvas()
 	if state.hostRevealID != 0 {
 		state.hostsScroll = state.sessionLogHostOffset(state.hostRevealID, geometry.Viewport.Width)
 		focus := hitHostList.At(int(state.hostRevealID))
@@ -360,7 +346,7 @@ func (state *State) declareHostGrid(c ui.C, bounds gfx.Rect) {
 	if state.hostGridHandlers.Pointer == nil {
 		state.hostGridHandlers.Pointer = state.hostGridPointer
 	}
-	ui.Control(c, state.messages.NavHosts, &state.hostGridHandlers).
+	ui.Control(state.messages.NavHosts, &state.hostGridHandlers).
 		Absolute().Left(viewport.X).Top(viewport.Y).Width(viewport.Width).Height(viewport.Height).Clip().
 		Draw(paint.draw)
 }
@@ -383,12 +369,16 @@ func (state *State) drawHostGrid(d *ui.DrawContext) {
 		return
 	}
 	drag := state.ensureHostGridDrag()
-	columns := state.hostGridColumnCount(viewport.Width)
+	columns := hostGridColumns(viewport.Width)
 	cardWidth := (viewport.Width - float32(columns-1)*hostCardGap) / float32(columns)
 	state.beginHostSortPaint(canvas, viewport)
+	paint := state.ensureHostGridPaint()
+	tipIndex := 0
 	y := viewport.Y - state.hostsScroll
 	bottom := viewport.Y + viewport.Height
 	lastHeaderGroup := -1
+	// The header rows a dragged card can be let go on, this frame.
+	state.hostSort.headers = state.hostSort.headers[:0]
 	for index := 0; index < len(rows) && y < bottom; {
 		if rows[index].Kind == hostTreeGroup {
 			// Its text sits on the same line as a group row's in the list view.
@@ -401,11 +391,19 @@ func (state *State) drawHostGrid(d *ui.DrawContext) {
 				group := state.hostGroups[groupIndex]
 				id := hitHostGroupOpenList.At(groupIndex)
 				cell := gfx.Rect{X: viewport.X, Y: y + 4, Width: viewport.Width, Height: hostGridHeader - 8}
+				state.hostSort.headers = append(state.hostSort.headers, hostSortGroupCell{groupIndex: groupIndex, cell: cell})
+				// The header glides to a new place when a host moving between
+				// groups changes how tall the groups above it are, or when the
+				// group itself reorders, the way a list row slides to its place.
+				poseID := hitHostGridGroupPose.ID(tree.Name(group.Name))
+				canvas.BeginGlide(poseID, 0, gfx.Point{X: cell.X, Y: cell.Y + state.hostsScroll}, rowGlideMotion)
 				if canvas.Hovered() == id {
 					canvas.Rounded(cell, radius.control, state.pal.surfaceSoft)
 				}
+				// The group name is already the header's text and its accessible
+				// name; a hover hint would only open a tooltip over the cards below.
 				canvas.HitWithOptions(id, cell, state.hostGroupLabel(group), gfx.HitOptions{
-					Role: gfx.RoleButton, Expanded: state.hostSearchGroups.expanded(group), Hint: group.Name,
+					Role: gfx.RoleButton, Expanded: state.hostSearchGroups.expanded(group),
 				})
 				d.DragSource(&drag.state, id, cell)
 				// The cell is the fallback drop, declared first so the edge strips
@@ -418,7 +416,13 @@ func (state *State) drawHostGrid(d *ui.DrawContext) {
 				if target, where, ok := state.hostGridDropTarget(drag.state.Target()); ok && target == groupIndex {
 					state.paintHostGridDrop(canvas, cell, where)
 				}
+				// A card dragged out of its own group is marked on the group it
+				// would join, the same wash and edge a dragged group gets.
+				if cross := state.hostSort.cross; cross.kind == hostSortCrossGroup && cross.groupIndex == groupIndex {
+					state.paintHostGridDrop(canvas, cell, ui.TreeDropInside)
+				}
 				state.paintHostGridHeader(canvas, cell, groupIndex, rows[index].Depth)
+				canvas.EndPose()
 			}
 			y += hostGridHeader
 			index++
@@ -428,7 +432,12 @@ func (state *State) drawHostGrid(d *ui.DrawContext) {
 		if lastHeaderGroup >= 0 && groupIndex != lastHeaderGroup {
 			if y+hostGridSectionHeader > viewport.Y {
 				cell := gfx.Rect{X: viewport.X, Y: y, Width: viewport.Width, Height: hostGridSectionHeader}
+				// Slot 1 of the group's pose identity: the divider glides with
+				// its group rather than jumping under it.
+				poseID := hitHostGridGroupPose.ID(tree.Name(state.hostGroups[groupIndex].Name))
+				canvas.BeginGlide(poseID, 1, gfx.Point{X: cell.X, Y: cell.Y + state.hostsScroll}, rowGlideMotion)
 				state.paintHostGridSectionDivider(canvas, cell, groupIndex, rows[index].Depth)
+				canvas.EndPose()
 			}
 			y += hostGridSectionHeader
 			lastHeaderGroup = groupIndex
@@ -449,7 +458,16 @@ func (state *State) drawHostGrid(d *ui.DrawContext) {
 					Width:  cardWidth,
 					Height: hostCardHeight,
 				}
-				state.paintHostCard(canvas, card, state.hosts[rows[index+column].HostIndex])
+				host := state.hosts[rows[index+column].HostIndex]
+				// A card glides from where it was to where a reorder or a move
+				// between groups puts it, the way a list row slides to its place.
+				canvas.BeginGlide(hitHostList.At(int(host.ID)), 0, gfx.Point{X: card.X, Y: card.Y + state.hostsScroll}, rowGlideMotion)
+				if tipIndex >= len(paint.tips) {
+					paint.tips = append(paint.tips, hostTipCache{})
+				}
+				state.paintHostCard(canvas, card, host, &paint.tips[tipIndex])
+				tipIndex++
+				canvas.EndPose()
 			}
 		}
 		y += hostCardHeight + hostCardGap
@@ -466,7 +484,7 @@ func (state *State) paintHostGridSectionDivider(canvas *gfx.Canvas, cell gfx.Rec
 	}
 	pal, group := state.pal, state.hostGroups[groupIndex]
 	label := group.Label
-	if group.Name == "" {
+	if hostGroupIsBucket(group.Name) {
 		label = state.messages.HostGroupDefault
 	}
 	indent := float32(max(0, int(depth)-1)) * 22
@@ -491,7 +509,7 @@ func (state *State) paintHostGridSectionDivider(canvas *gfx.Canvas, cell gfx.Rec
 func (state *State) paintHostGridHeader(canvas *gfx.Canvas, cell gfx.Rect, groupIndex int, depth uint8) {
 	pal, group := state.pal, state.hostGroups[groupIndex]
 	label := group.Label
-	if group.Name == "" {
+	if hostGroupIsBucket(group.Name) {
 		label = state.messages.HostGroupDefault
 	}
 	chevron := iconChevronRight
@@ -503,9 +521,13 @@ func (state *State) paintHostGridHeader(canvas *gfx.Canvas, cell gfx.Rect, group
 	content.Width = max(0, content.Width-float32(depth)*22-38)
 	right := content.X + content.Width - 2 // the row's right padding
 	icon := gfx.Rect{X: content.X, Y: content.Y + (content.Height-16)/2, Width: 16, Height: 16}
-	groupCheck := gfx.Rect{X: content.X + 24, Y: content.Y + (content.Height-28)/2, Width: 40, Height: 28}
-	textX := groupCheck.X + 48
-	textWidth := max(right-textX, 0)
+	const (
+		checkWidth = 24
+		checkGap   = 4
+	)
+	textX := icon.X + icon.Width + 6
+	// Reserve trailing room so even a truncated name stays still on hover.
+	textWidth := max(right-textX-checkWidth-checkGap, 0)
 	pin := float32(0)
 	if group.Pinned {
 		pin = 20 // the star and the gap after it
@@ -516,11 +538,18 @@ func (state *State) paintHostGridHeader(canvas *gfx.Canvas, cell gfx.Rect, group
 	textX += pin
 	paintHostGridLine(canvas, label, gfx.Rect{X: textX, Y: content.Y, Width: labelWidth, Height: content.Height},
 		23, gfx.TextStyle{Size: metrics.FontSizeS, Weight: gfx.WeightSemibold, Color: pal.text})
-	paintHostGridLine(canvas, group.Count, gfx.Rect{X: textX + labelWidth + 6, Y: content.Y, Width: countWidth, Height: content.Height},
+	countX := textX + labelWidth + 6
+	paintHostGridLine(canvas, group.Count, gfx.Rect{X: countX, Y: content.Y, Width: countWidth, Height: content.Height},
 		21, gfx.TextStyle{Size: metrics.FontSizeS, Weight: gfx.WeightMedium, Color: pal.faint})
+	groupCheck := gfx.Rect{X: countX + countWidth + checkGap, Y: content.Y + (content.Height-28)/2, Width: checkWidth, Height: 28}
 	paintIcon(canvas, uint8(chevron), icon, pal.muted)
-	state.hostGroupRowEvents(canvas, hitHostGroupOpenList.At(groupIndex), groupIndex, cell)
-	state.paintHostScopeCheckbox(canvas, hitHostGroupCheck.At(groupIndex), groupCheck, state.hostScopeSelection.groups[groupIndex])
+	headerID := hitHostGroupOpenList.At(groupIndex)
+	checkID := hitHostGroupCheck.At(groupIndex)
+	moreID := hitHostGroupMore.At(groupIndex)
+	state.hostGroupRowEvents(canvas, headerID, groupIndex, cell)
+	if state.showHostGridCheck(canvas, headerID, checkID) || canvas.Hovered() == moreID || canvas.FocusVisible() == moreID {
+		state.paintHostScopeCheckbox(canvas, checkID, groupCheck, state.hostScopeSelection.groups[groupIndex])
+	}
 }
 
 // paintHostGridLine paints one line of the grid, cut to its slot's width and
@@ -535,7 +564,14 @@ func paintHostGridLine(canvas *gfx.Canvas, value string, slot gfx.Rect, leading 
 	}, style)
 }
 
-func (state *State) paintHostCard(canvas *gfx.Canvas, card gfx.Rect, host Host) {
+// Keep the check available when the pointer or keyboard moves from its owner
+// to the check itself, without declaring a hit for a hidden check.
+func (state *State) showHostGridCheck(canvas *gfx.Canvas, owner, check gfx.ID) bool {
+	hovered, focus := canvas.Hovered(), canvas.FocusVisible()
+	return len(state.hostSelections) != 0 || hovered == owner || hovered == check || focus == owner || focus == check
+}
+
+func (state *State) paintHostCard(canvas *gfx.Canvas, card gfx.Rect, host Host, tip *hostTipCache) {
 	pal := state.pal
 	id := hitHostList.At(int(host.ID))
 	selected := host.ID == state.selectedHostID
@@ -564,7 +600,7 @@ func (state *State) paintHostCard(canvas *gfx.Canvas, card gfx.Rect, host Host) 
 	paintHostColorMark(canvas, card, host.Color)
 	if !state.hostSort.enabled {
 		canvas.HitWithOptions(id, card, state.hostPrivacySemanticLabel(host), gfx.HitOptions{
-			Role: gfx.RoleButton, Selected: selected, Hint: state.hostNotesTooltip(host),
+			Role: gfx.RoleButton, Selected: selected, Hint: tip.tooltip(state, host),
 		})
 		state.hostRowEvents(canvas, id, host)
 	}
@@ -591,22 +627,40 @@ func (state *State) paintHostCard(canvas *gfx.Canvas, card gfx.Rect, host Host) 
 	var tagList [maxHostTags]string
 	protocolLabel := state.hostProtocolTagLabel(host)
 	protocolWidth := canvas.TextWidthWeight(protocolLabel, metrics.FontSizeS, gfx.WeightMedium) + 15
-	subtitleLimit := textWidth
-	if protocolWidth+8 <= textWidth {
-		// Reserve the protocol tag first: the connection line gives way to it
-		// rather than hiding the tag on a long account and destination.
-		subtitleLimit = textWidth - protocolWidth - 8
+	fullSubtitleWidth := canvas.TextWidth(subtitle, metrics.FontSizeS) + 1
+	if state.hostPrivacy.enabled {
+		fullSubtitleWidth = state.hostPrivacyConnectionWidth(canvas, host, textWidth)
 	}
-	subtitleWidth := min(canvas.TextWidth(subtitle, metrics.FontSizeS)+1, subtitleLimit)
+	subtitleLimit := textWidth
+	reservedTags := float32(0)
+	if protocolWidth+8 <= textWidth {
+		// Reserve the protocol tag first, then any user tags that still leave
+		// the connection line readable, so a long account or address truncates
+		// instead of pushing tags off the card.
+		subtitleLimit = textWidth - protocolWidth - 8
+		if host.Tags != "" {
+			minSubtitle := min(fullSubtitleWidth, hostCardMinSubtitleWidth)
+			tagBudget := max(subtitleLimit-minSubtitle-5, 0)
+			if _, width := fitHostCardTags(canvas, host.Tags, tagBudget, &tagList); width > 0 {
+				reservedTags = width
+				subtitleLimit -= reservedTags + 5
+			}
+		}
+	}
+	subtitleWidth := min(fullSubtitleWidth, subtitleLimit)
 	if state.hostPrivacy.enabled {
 		subtitleWidth = state.hostPrivacyConnectionWidth(canvas, host, subtitleLimit)
 	}
 	room := textWidth - subtitleWidth - 8
 	showProtocol := room >= protocolWidth
 	if showProtocol {
-		tagCount = state.fitHostTags(canvas, host, max(room-protocolWidth-5, 0), &tagList)
+		tagRoom := max(room-protocolWidth-5, 0)
+		if reservedTags > 0 && subtitleWidth <= subtitleLimit {
+			tagRoom = max(tagRoom, reservedTags)
+		}
+		tagCount, _ = fitHostCardTags(canvas, host.Tags, tagRoom, &tagList)
 	} else if room >= 40 {
-		tagCount = state.fitHostTags(canvas, host, room, &tagList)
+		tagCount, _ = fitHostCardTags(canvas, host.Tags, room, &tagList)
 	}
 	// The title and the connection line are 22 and 1+19 tall, centered as the
 	// column was in the card's row.
@@ -641,12 +695,13 @@ func (state *State) paintHostCard(canvas *gfx.Canvas, card gfx.Rect, host Host) 
 			pillX += pill.Width + 5
 		}
 	}
+	checkID := hitHostCheckList.At(int(host.ID))
 	if state.hostSort.enabled {
 		state.declareHostSortItem(host, card, check)
-	} else {
+	} else if state.showHostGridCheck(canvas, id, checkID) {
 		side := components.CheckboxExtent(state.Theme())
 		bounds := gfx.Rect{X: check.X + (check.Width-side)/2, Y: check.Y + (check.Height-side)/2, Width: side, Height: side}
-		components.BeginCheckbox(canvas, state.Theme(), hitHostCheckList.At(int(host.ID)), bounds, state.hostSelected(host.ID)).
+		components.BeginCheckbox(canvas, state.Theme(), checkID, bounds, state.hostSelected(host.ID)).
 			Label(state.hostPrivacySemanticLabel(host)).Paint()
 	}
 	state.paintHostCatalogIcon(canvas, host, avatar, badgeBackground)
@@ -667,7 +722,7 @@ func (state *State) hostCardConnection(host Host) string {
 	switch {
 	case host.target == "":
 		return state.hostSubtitle(host)
-	case host.Protocol == protocolSerial, host.Protocol == protocolVNC, host.Protocol == protocolADB:
+	case host.Protocol == protocolSerial, host.Protocol == protocolVNC, host.Protocol == protocolSPICE, host.Protocol == protocolADB, host.Protocol == protocolWeb:
 		return host.target
 	case host.Protocol == protocolRDP:
 		if host.User == "" {
@@ -676,4 +731,29 @@ func (state *State) hostCardConnection(host Host) string {
 		return host.User + " · " + host.target
 	}
 	return state.hostSubtitle(host) + " · " + host.target
+}
+
+// fitHostCardTags picks the host tags whose card pills fit whole in width, in
+// order, returning both the count and the exact horizontal span they occupy.
+func fitHostCardTags(canvas *gfx.Canvas, tags string, width float32, shown *[maxHostTags]string) (int, float32) {
+	count, used := 0, float32(0)
+	for remaining := tags; remaining != "" && count < len(shown); {
+		tag, tail, found := strings.Cut(remaining, ", ")
+		pill := canvas.TextWidthWeight(tag, metrics.FontSizeS, gfx.WeightMedium) + 15
+		gap := float32(0)
+		if count > 0 {
+			gap = 5
+		}
+		if used+gap+pill > width {
+			break
+		}
+		shown[count] = tag
+		count++
+		used += gap + pill
+		if !found {
+			break
+		}
+		remaining = tail
+	}
+	return count, used
 }

@@ -82,7 +82,7 @@ func randomHostColor(exclude string) string {
 // declareHostColorChoice declares the colour row in the page: the palette's
 // swatches and the picker that stages a custom colour. A swatch click writes the
 // preset; the picker writes what it applied.
-func (state *State) declareHostColorChoice(c ui.C, parent ui.Box, rowHeight float32) {
+func (state *State) declareHostColorChoice(parent ui.Box, rowHeight float32) {
 	editor, form := &state.editor, &state.editor.form
 	m := state.messages
 	labels := [...]string{m.ColorNone, m.ColorGreen, m.ColorYellow, m.ColorOrange, m.ColorRed, m.ColorBlue, m.ColorPurple}
@@ -98,17 +98,17 @@ func (state *State) declareHostColorChoice(c ui.C, parent ui.Box, rowHeight floa
 	}
 	form.colorValue = hostAccent(selected)
 	parent.Children(func() {
-		ui.FormField(c, &form.colorField, m.FieldColor).FillWidth().Height(rowHeight).Children(func() {
-			ui.Row(c).Fill().Items(ui.Center).Gap(3).Children(func() {
+		ui.FormField(&form.colorField, m.FieldColor).FillWidth().Height(rowHeight).Children(func() {
+			ui.Row().Fill().Items(ui.Center).Gap(3).Children(func() {
 				for index, color := range hostColors {
-					swatch := ui.ColorSwatch(c, hostAccent(color), strings.EqualFold(selected, color), labels[index]).Hit(hitHostColors.At(index), labels[index]).Size(32, 32)
+					swatch := ui.ColorSwatch(hostAccent(color), strings.EqualFold(selected, color), labels[index]).Hit(hitHostColors.At(index), labels[index]).Size(32, 32)
 					form.colorSwatchBoxes[index] = swatch
 					if swatch.Clicked() {
 						state.setHostColor(color)
 					}
 				}
-				form.randomColorBox = state.declareIconButton(c, hitHostRandomColor, iconDices, m.ColorRandom, false, iconButtonQuiet).Size(32, 32)
-				form.colorPickerBox = ui.ColorPicker(c, &form.colorState, &form.colorValue, m.FieldColor).RoundTrigger().TriggerIcon(&icons.Pipette).NoColor(empty).
+				form.randomColorBox = state.declareIconButton(hitHostRandomColor, iconDices, m.ColorRandom, false, iconButtonQuiet).Size(32, 32)
+				form.colorPickerBox = ui.ColorPicker(&form.colorState, &form.colorValue, m.FieldColor).RoundTrigger().TriggerIcon(&icons.Pipette).NoColor(empty).
 					PanelLabels(components.ColorPickerLabels{
 						Color: m.ColorPickerChoose, Saturation: m.ColorPickerSV, Hue: m.ColorPickerHue,
 						Hex: m.FieldColorCustom, Clear: m.ColorPickerClear, Cancel: m.Cancel, Apply: m.ColorPickerApply,

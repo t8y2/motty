@@ -3,7 +3,6 @@ package workbench
 import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/desktop"
 	layoutcore "motty/internal/workspace"
 )
@@ -26,6 +25,7 @@ var (
 	hitTabMenuCopyAddress   = tree.ID(tabMenuHits, "tab-menu-copy-address")
 	hitTabMenuCopyName      = tree.ID(tabMenuHits, "tab-menu-copy-name")
 	hitTabMenuCopyInfo      = tree.ID(tabMenuHits, "tab-menu-copy-info")
+	hitTabMenuCopyPassword  = tree.ID(tabMenuHits, "tab-menu-copy-password")
 	hitTabMenuReconnect     = tree.ID(tabMenuHits, "tab-menu-reconnect")
 	hitTabMenuRestart       = tree.ID(tabMenuHits, "tab-menu-restart")
 	hitTabMenuDisconnect    = tree.ID(tabMenuHits, "tab-menu-disconnect")
@@ -35,6 +35,15 @@ var (
 )
 
 var hitTabMenuDuplicateTerminal = tree.ID(tabMenuHits, "tab-menu-duplicate-terminal")
+
+// duplicateTabLabel names the regular tab copy action.
+func (state *State) duplicateTabLabel() string {
+	return state.messages.MenuDuplicateTabNewConnection
+}
+
+func (state *State) duplicateTerminalLabel() string {
+	return state.messages.MenuDuplicateTerminalShared
+}
 
 // The desktop rows of the menu, below the tab's own: the controls a desktop
 // page's bar holds, for a host that hid its bars — and reachable without them.
@@ -66,8 +75,9 @@ var (
 	hitTabsCloseConfirm = tree.ID(tabMenuHits, "tabs-close-confirm")
 	hitTabsCloseQuiet   = tree.ID(tabMenuHits, "tabs-close-quiet")
 
-	hitSettingsCloseConfirmToggle       = tree.ID(tabMenuHits, "settings-close-confirm")
-	hitSettingsCloseWindowConfirmToggle = tree.ID(tabMenuHits, "settings-close-window-confirm")
+	hitSettingsCloseConfirmToggle          = tree.ID(tabMenuHits, "settings-close-confirm")
+	hitSettingsCloseWindowConfirmToggle    = tree.ID(tabMenuHits, "settings-close-window-confirm")
+	hitSettingsCopyCredentialConfirmToggle = tree.ID(tabMenuHits, "settings-copy-credential-confirm")
 )
 
 // tabMenu is the right-click menu of a tab: which tab, and where it was asked for.
@@ -122,7 +132,7 @@ func (state *State) tabMenuHost(session *Session) (Host, bool) {
 	return Host{}, false
 }
 
-func (state *State) declareTabMenu(c ui.C) {
+func (state *State) declareTabMenu() {
 	if !state.tabMenu.open {
 		return
 	}
@@ -157,8 +167,8 @@ func (state *State) declareTabMenu(c ui.C) {
 		lockLabel = messages.MenuUnlockTab
 	}
 	rows.add(components.ContextMenuItem{ID: hitTabMenuLock, Label: lockLabel, Icon: icon(iconLock)})
-	rows.add(components.ContextMenuItem{ID: hitTabMenuDuplicate, Label: messages.MenuDuplicateTab, Icon: icon(iconCopy), Disabled: !hasSession})
-	rows.add(components.ContextMenuItem{ID: hitTabMenuDuplicateTerminal, Label: messages.MenuDuplicateTerminal, Icon: icon(iconCopy), Disabled: !hasSession || session.term == nil || session.host.Address == ""})
+	rows.add(components.ContextMenuItem{ID: hitTabMenuDuplicateTerminal, Label: state.duplicateTerminalLabel(), Icon: icon(iconCopy), Disabled: !hasSession || !hasTerminalSource(session)})
+	rows.add(components.ContextMenuItem{ID: hitTabMenuDuplicate, Label: state.duplicateTabLabel(), Icon: icon(iconCopy), Disabled: !hasSession})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuEditHost, Label: messages.EditHostTitle, Icon: icon(iconPencil), Disabled: !hasHost})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuNewWindow, Label: messages.MenuMoveTabToNewWindow, Icon: icon(iconExternal), Disabled: !state.canTearOffTab()})
 	rows.separate()
@@ -167,6 +177,7 @@ func (state *State) declareTabMenu(c ui.C) {
 	rows.add(components.ContextMenuItem{ID: hitTabMenuCopyName, Label: messages.CopyConnectionName, Icon: icon(iconCopy), Disabled: name == ""})
 	if hasSession && state.hostSupportsPasswordCopy(copyHost) {
 		rows.add(components.ContextMenuItem{ID: hitTabMenuCopyInfo, Label: messages.CopyConnectionInfoWithPassword, Icon: icon(iconKey)})
+		rows.add(components.ContextMenuItem{ID: hitTabMenuCopyPassword, Label: messages.CopyPassword, Icon: icon(iconKey)})
 	}
 	if hasSession && session.canOpenSSHBrowser() {
 		if session.browser != nil && session.browser.Running() {
@@ -219,13 +230,13 @@ func (state *State) declareTabMenu(c ui.C) {
 	if disconnect {
 		rows.add(components.ContextMenuItem{ID: hitTabMenuDisconnect, Label: messages.MenuDisconnect, Icon: icon(iconPlug)})
 	}
-	if _, temporary := state.temporaryWorkspaceLayouts[state.tabMenu.workspace]; temporary {
+	if state.canSaveWorkspace(state.tabMenu.workspace) {
 		rows.separate()
 		rows.add(components.ContextMenuItem{ID: hitTabMenuSaveWorkspace, Label: messages.WorkspaceSaveMenu, Icon: icon(iconArchive)})
 	}
 	rows.separate()
 	rows.addPageContent(tabColorFooterHeight, state.declareTabColorRow)
-	state.declareRowsMenu(c, &state.tabMenu.open, state.tabMenu.at, hitTabMenuDismiss, &rows, state.chooseTabMenu)
+	state.declareRowsMenu(&state.tabMenu.open, state.tabMenu.at, hitTabMenuDismiss, &rows, state.chooseTabMenu)
 }
 
 // clickTabMenu takes a press on one of the color swatches the menu's last row paints, which
@@ -280,7 +291,17 @@ func (state *State) chooseTabMenu(id gfx.ID) {
 				copyHost = saved
 			}
 			if state.hostSupportsPasswordCopy(copyHost) {
-				state.askCopyCredentialConfirm(copyHost)
+				state.askCopyCredentialConfirm(copyHost, credentialCopyInfo)
+			}
+		}
+	case hitTabMenuCopyPassword:
+		if session, ok := state.tabMenuSessionFor(workspace); ok {
+			copyHost := session.host
+			if saved, ok := state.tabMenuHost(session); ok {
+				copyHost = saved
+			}
+			if state.hostSupportsPasswordCopy(copyHost) {
+				state.askCopyCredentialConfirm(copyHost, credentialCopyPassword)
 			}
 		}
 	case hitTabMenuRename:

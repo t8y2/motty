@@ -1,3 +1,5 @@
+//go:build !js
+
 package workbench
 
 import (
@@ -7,7 +9,6 @@ import (
 	"strings"
 
 	"motty/internal/sessionimport"
-	"motty/internal/sshconn"
 )
 
 // xshellLaunchPath reports whether args name one existing .xsh file to open.
@@ -39,7 +40,7 @@ func xshellLaunchPath(args []string) (string, bool) {
 // writing it into the host library. Loopback addresses get the tunnel policy
 // bastion clients need; other hosts open as a temporary target.
 func (state *State) openXshellFile(path string) {
-	result, err := sessionimport.ParseXshell(path)
+	result, err := sessionimport.ParseXshellLaunch(path)
 	if err != nil {
 		state.setActiveSection(sectionHosts)
 		state.status = fmt.Sprintf(state.messages.Tools.LaunchXshellFailedFmt, filepath.Base(path), err)
@@ -59,6 +60,7 @@ func (state *State) openXshellFile(path string) {
 		return
 	}
 	host := hostFromSessionEntry(entry)
+	state.setLinkPassword(&host, entry.Password)
 	state.openHostSession(host)
 }
 
@@ -75,6 +77,9 @@ func hostFromSessionEntry(entry sessionimport.Entry) Host {
 		User:    entry.User,
 		Port:    port,
 	}
+	// A bastion writes the target's login password into the file for Xshell
+	// to use on its own. The caller stamps it as a link password, owned by
+	// this one connection; it is never saved with a host.
 	if entry.Protocol == sessionimport.Telnet {
 		host.Protocol = protocolTelnet
 		if entry.Port == 0 {
@@ -99,18 +104,4 @@ func applyLoopbackTunnelPolicy(host *Host) {
 	host.Algo = &hostAlgo{mode: algoCompatible}
 	host.Auth = authPassword
 	host.Identity = ""
-}
-
-// loopbackTunnel reports the ephemeral host opened from a local bastion tunnel
-// file. A saved host on 127.0.0.1 keeps the ordinary connection policy: the
-// tunnel rules are for the one-shot file, not for every local password host.
-func loopbackTunnel(host Host) bool {
-	return host.isSSH() && host.tunnel
-}
-
-// disableKeepAliveForTunnel clears keepalive on a loopback tunnel connection.
-func disableKeepAliveForTunnel(host Host, config *sshconn.Config) {
-	if loopbackTunnel(host) {
-		config.KeepAlive = sshconn.KeepAliveConfig{}
-	}
 }

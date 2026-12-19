@@ -33,8 +33,16 @@ func (state *State) moveHostGroup(path, parent string) bool {
 		return false
 	}
 	target := joinHostGroup(parent, hostGroupLeaf(path))
+	movedParent := hostGroupParent(path)
 	if !state.remapHostGroup(path, target) {
 		return false
+	}
+	if movedParent != parent {
+		// A group that changes folder no longer has a gap among the old folder's
+		// hosts: it starts above the new folder's hosts, as a freshly filed group.
+		if index := state.hostGroupIndex(target); index >= 0 {
+			state.hostGroups[index].HostGap = 0
+		}
 	}
 	// Reveal the destination and the moved subtree without changing child folds.
 	for index := range state.hostGroups {
@@ -60,7 +68,9 @@ func (state *State) hostGroupMoveBesideAllowed(source, target int) bool {
 		return false
 	}
 	src, tgt := state.hostGroups[source], state.hostGroups[target]
-	if src.Name == "" || tgt.Name == "" || src.Pinned != tgt.Pinned {
+	// The unnamed 「主机」 bucket itself cannot be dragged, but a named group may be
+	// ordered before or after it, so it takes a drop beside it.
+	if hostGroupIsBucket(src.Name) || src.Pinned != tgt.Pinned {
 		return false
 	}
 	parent := hostGroupParent(tgt.Name)
@@ -107,7 +117,7 @@ func (state *State) orderHostGroupBeside(path, target string, after bool) {
 	parent, pinned := hostGroupParent(target), state.hostGroups[targetIndex].Pinned
 	siblings := make([]int, 0, len(state.hostGroups))
 	for index, group := range state.hostGroups {
-		if group.Name != "" && hostGroupParent(group.Name) == parent && group.Pinned == pinned {
+		if hostGroupParent(group.Name) == parent && group.Pinned == pinned {
 			siblings = append(siblings, index)
 		}
 	}
@@ -218,7 +228,7 @@ func (state *State) hostGroupOrderNeighbor(path string, step int) int {
 	group := state.hostGroups[index]
 	for candidate := index + step; candidate >= 0 && candidate < len(state.hostGroups); candidate += step {
 		sibling := state.hostGroups[candidate]
-		if sibling.Name != "" && hostGroupParent(sibling.Name) == hostGroupParent(path) && sibling.Pinned == group.Pinned {
+		if hostGroupParent(sibling.Name) == hostGroupParent(path) && sibling.Pinned == group.Pinned {
 			return candidate
 		}
 	}
@@ -235,7 +245,7 @@ func (state *State) reorderHostGroup(path string, step int) {
 	order := 1
 	for at := range state.hostGroups {
 		sibling := &state.hostGroups[at]
-		if sibling.Name != "" && hostGroupParent(sibling.Name) == hostGroupParent(path) && sibling.Pinned == group.Pinned {
+		if hostGroupParent(sibling.Name) == hostGroupParent(path) && sibling.Pinned == group.Pinned {
 			sibling.Order = order
 			order++
 		}
@@ -260,9 +270,6 @@ func orderedHostGroupLess(collator *collation.Collator, left, right string, grou
 				rp = rpath[:len(rpath)-len(rrest)-1]
 			}
 			lg, rg := groups[lp], groups[rp]
-			if lp == "" || rp == "" {
-				return lp == ""
-			}
 			if lg.Pinned != rg.Pinned {
 				return lg.Pinned
 			}
@@ -304,7 +311,7 @@ func (state *State) paintHostGroupParentSelect(canvas *gfx.Canvas, bounds, viewp
 	}
 	count := 1
 	for _, group := range state.hostGroups {
-		if group.Name != "" && !hostGroupWithin(group.Name, a.path) {
+		if !hostGroupIsBucket(group.Name) && !hostGroupWithin(group.Name, a.path) {
 			count++
 		}
 	}
@@ -321,7 +328,7 @@ func (state *State) paintHostGroupParentSelect(canvas *gfx.Canvas, bounds, viewp
 	state.menuPlaced(control.ContentBounds())
 	control.AddItem(components.SelectItem{ID: hitGroupParentRoot, Label: m.TopLevel, Selected: state.hostGroupEditor.String() == ""})
 	for index, group := range state.hostGroups {
-		if group.Name == "" || hostGroupWithin(group.Name, a.path) {
+		if hostGroupIsBucket(group.Name) || hostGroupWithin(group.Name, a.path) {
 			continue
 		}
 		control.AddItem(components.SelectItem{ID: hitGroupParentItems.At(index), Label: group.Name, Selected: state.hostGroupEditor.String() == group.Name})

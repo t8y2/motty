@@ -45,7 +45,7 @@ func (conn *Conn) RunCommandInput(ctx context.Context, command string, input []b
 		return nil, err
 	}
 	output := &commandOutput{limit: maxOutputBytes}
-	err := conn.captureCommand(ctx, command, input, output, nil)
+	err := conn.captureCommand(ctx, command, input, output, nil, false)
 	data, exceeded := output.result()
 	if exceeded {
 		return data, fmt.Errorf("%w: limit %d bytes", ErrCommandOutputTooLarge, maxOutputBytes)
@@ -70,6 +70,21 @@ type ExecResult struct {
 	ExitCode int
 }
 
+// ExecAgentForwarded runs one command like Exec, with this client's
+// ssh-agent reachable from it: a program on the server can then open further
+// SSH connections using the client's keys without those keys ever being
+// copied to the server. A connection with no reachable agent, or a server
+// that refuses the forwarding, is returned as an error.
+func (conn *Conn) ExecAgentForwarded(ctx context.Context, command string, maxOutputBytes int) (ExecResult, error) {
+	return conn.exec(ctx, command, maxOutputBytes, true)
+}
+
+// StreamCommandAgentForwarded runs one long-lived command like StreamCommand,
+// with this client's ssh-agent reachable from it.
+func (conn *Conn) StreamCommandAgentForwarded(ctx context.Context, command string, maxLineBytes int, line func([]byte) bool) error {
+	return conn.streamCommand(ctx, command, maxLineBytes, true, true, line)
+}
+
 // Exec runs one command on the authenticated server the way a script would:
 // there is no terminal, and nothing of the shell persists between calls. It
 // returns the command's combined stdout and stderr, bounded by maxOutputBytes,
@@ -79,11 +94,15 @@ type ExecResult struct {
 // and what the command had printed by then is still returned. Canceling ctx
 // closes only this command session, not the SSH connection.
 func (conn *Conn) Exec(ctx context.Context, command string, maxOutputBytes int) (ExecResult, error) {
+	return conn.exec(ctx, command, maxOutputBytes, false)
+}
+
+func (conn *Conn) exec(ctx context.Context, command string, maxOutputBytes int, forwardAgent bool) (ExecResult, error) {
 	if err := commandLimit(maxOutputBytes); err != nil {
 		return ExecResult{}, err
 	}
 	output := &commandOutput{limit: maxOutputBytes, separate: true}
-	err := conn.captureCommand(ctx, command, nil, output, commandErrorOutput{output})
+	err := conn.captureCommand(ctx, command, nil, output, commandErrorOutput{output}, forwardAgent)
 	result := output.execResult()
 	var exit *ssh.ExitError
 	if errors.As(err, &exit) && exit.Signal() == "" {
@@ -102,7 +121,7 @@ func (conn *Conn) Exec(ctx context.Context, command string, maxOutputBytes int) 
 // ctx is an error. Canceling ctx closes only this command session, not the SSH
 // connection.
 func (conn *Conn) ExecStream(ctx context.Context, command string, write io.Writer) (ExecResult, error) {
-	err := conn.captureCommand(ctx, command, nil, write, write)
+	err := conn.captureCommand(ctx, command, nil, write, write, false)
 	var exit *ssh.ExitError
 	if errors.As(err, &exit) && exit.Signal() == "" {
 		return ExecResult{ExitCode: exit.ExitStatus()}, nil
@@ -121,7 +140,7 @@ func (conn *Conn) runCommand(ctx context.Context, command string, maxOutputBytes
 	if withStderr {
 		stderr = commandErrorOutput{output}
 	}
-	err = conn.captureCommand(ctx, command, nil, output, stderr)
+	err = conn.captureCommand(ctx, command, nil, output, stderr, false)
 	data, exceeded = output.result()
 	return data, exceeded, err
 }
@@ -135,17 +154,19 @@ func commandLimit(maxOutputBytes int) error {
 }
 
 // captureCommand starts command and waits for it, writing its stdout to stdout
-// and, when stderr is not nil, its stderr to stderr. It returns how the command
-// ended: nil, an *ssh.ExitError for a non-zero status or a signal, or the
-// caller's or the connection's error when the attempt was canceled.
-func (conn *Conn) captureCommand(ctx context.Context, command string, input []byte, stdout, stderr io.Writer) error {
+// and, when stderr is not nil, its stderr to stderr. When forwardAgent is set
+// the session asks for this client's ssh-agent, and a refusal ends the attempt.
+// It returns how the command ended: nil, an *ssh.ExitError for a non-zero
+// status or a signal, or the caller's or the connection's error when the
+// attempt was canceled.
+func (conn *Conn) captureCommand(ctx context.Context, command string, input []byte, stdout, stderr io.Writer, forwardAgent bool) error {
 	if command == "" {
 		return errors.New("sshconn: empty command")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if conn.interactiveOnlySession() {
+	if conn.commandSessionsDisabled() {
 		return ErrCommandRefused
 	}
 	if conn.ctx != nil {
@@ -177,6 +198,12 @@ func (conn *Conn) captureCommand(ctx context.Context, command string, input []by
 			return cancelError()
 		}
 		return err
+	}
+	if forwardAgent {
+		if err := conn.requestAgentForward(session); err != nil {
+			session.Close()
+			return err
+		}
 	}
 	defer func() {
 		if operationCtx.Err() != nil {
@@ -344,17 +371,17 @@ func (output *commandOutput) execResult() ExecResult {
 // than maxLineBytes. When the command ends by itself the result is its exit
 // status. Canceling ctx closes only this command session.
 func (conn *Conn) StreamCommand(ctx context.Context, command string, maxLineBytes int, line func([]byte) bool) error {
-	return conn.streamCommand(ctx, command, maxLineBytes, false, line)
+	return conn.streamCommand(ctx, command, maxLineBytes, false, false, line)
 }
 
 // StreamCommandSkippingLongLines drains oversized lines without buffering them
 // or interrupting the command. It delivers only complete in-limit lines and
 // the final in-limit partial line, if any.
 func (conn *Conn) StreamCommandSkippingLongLines(ctx context.Context, command string, maxLineBytes int, line func([]byte) bool) error {
-	return conn.streamCommand(ctx, command, maxLineBytes, true, line)
+	return conn.streamCommand(ctx, command, maxLineBytes, true, false, line)
 }
 
-func (conn *Conn) streamCommand(ctx context.Context, command string, maxLineBytes int, skipLongLines bool, line func([]byte) bool) error {
+func (conn *Conn) streamCommand(ctx context.Context, command string, maxLineBytes int, skipLongLines, agentForward bool, line func([]byte) bool) error {
 	if command == "" {
 		return errors.New("sshconn: empty command")
 	}
@@ -364,7 +391,7 @@ func (conn *Conn) streamCommand(ctx context.Context, command string, maxLineByte
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if conn.interactiveOnlySession() {
+	if conn.commandSessionsDisabled() {
 		return ErrCommandRefused
 	}
 	operation, cancel := context.WithCancel(ctx)
@@ -394,6 +421,12 @@ func (conn *Conn) streamCommand(ctx context.Context, command string, maxLineByte
 			return canceled()
 		}
 		return err
+	}
+	if agentForward {
+		if err := conn.requestAgentForward(session); err != nil {
+			session.Close()
+			return err
+		}
 	}
 	closeSession := func() {
 		_ = session.Signal(ssh.SIGTERM)
@@ -477,5 +510,98 @@ func streamLines(reader *bufio.Reader, maxLineBytes int, skipLongLines bool, lin
 		if readErr != nil {
 			return false, nil
 		}
+	}
+}
+
+// PipeCommand runs one long-lived command on the authenticated server, the way
+// a script would: no terminal, stdin read from stdin and stdout written to
+// stdout, until the command exits or ctx ends. stdin is copied in the
+// background and the caller closes it when it is done with the command; the
+// command's exit does not wait for it. A non-zero exit is an *ssh.ExitError.
+func (conn *Conn) PipeCommand(ctx context.Context, command string, stdin io.Reader, stdout io.Writer) error {
+	if command == "" {
+		return errors.New("sshconn: empty command")
+	}
+	if command == "" {
+		return errors.New("sshconn: empty command")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if conn.commandSessionsDisabled() {
+		return ErrCommandRefused
+	}
+	if conn.ctx != nil {
+		select {
+		case <-conn.ctx.Done():
+			return ErrCanceled
+		default:
+		}
+	}
+	client, err := conn.SessionClient(ctx)
+	if err != nil {
+		return err
+	}
+	operationCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if conn.ctx != nil {
+		stop := context.AfterFunc(conn.ctx, cancel)
+		defer stop()
+	}
+	cancelError := func() error {
+		if conn.ctx != nil && conn.ctx.Err() != nil {
+			return ErrCanceled
+		}
+		return ctx.Err()
+	}
+	session, err := openCommandSession(operationCtx, client)
+	if err != nil {
+		if operationCtx.Err() != nil {
+			return cancelError()
+		}
+		return err
+	}
+	defer func() {
+		if operationCtx.Err() != nil {
+			go func() {
+				_ = session.Signal(ssh.SIGTERM)
+				session.Close()
+			}()
+		} else {
+			session.Close()
+		}
+	}()
+	session.Stdout = stdout
+	in, err := session.StdinPipe()
+	if err != nil {
+		return err
+	}
+	started := make(chan error, 1)
+	go func() {
+		if err := operationCtx.Err(); err != nil {
+			started <- err
+			return
+		}
+		started <- session.Start(command)
+	}()
+	select {
+	case err = <-started:
+	case <-operationCtx.Done():
+		return cancelError()
+	}
+	if err != nil {
+		return classifyCommandStartError(command, err)
+	}
+	go func() {
+		_, _ = io.Copy(in, stdin)
+		_ = in.Close()
+	}()
+	waited := make(chan error, 1)
+	go func() { waited <- session.Wait() }()
+	select {
+	case err = <-waited:
+		return err
+	case <-operationCtx.Done():
+		return cancelError()
 	}
 }

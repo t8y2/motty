@@ -10,6 +10,7 @@ import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/desktop"
 	"motty/internal/workbench/icons"
 )
 
@@ -85,6 +86,10 @@ func (m *fileWindowManager) activate(key string) {
 	if previous := m.activeDocument(); previous != nil && previous != d && previous.note != nil {
 		previous.note.content.view.previewSelect.EndDrag()
 		previous.note.content.view.pointerValid = false
+	} else if previous := m.activeDocument(); previous != nil && previous != d {
+		previous.markdown.selection.EndDrag()
+		previous.markdown.scrollDragging = false
+		previous.markdown.scrollHovered = false
 	}
 	m.active = key
 	if d.window != nil {
@@ -97,7 +102,11 @@ func (m *fileWindowManager) present(d *fileDocument) error {
 	if d == nil || d.closed {
 		return nil
 	}
-	if !m.hasTab(d) {
+	hadTab := m.hasTab(d)
+	prevOrderLen := len(m.order)
+	prevActive := m.active
+	prevPending := m.pending
+	if !hadTab {
 		m.order = append(m.order, d.cacheKey)
 	}
 	// Only the document the user asked for last becomes visible when it
@@ -110,14 +119,20 @@ func (m *fileWindowManager) present(d *fileDocument) error {
 		m.active = d.cacheKey
 	}
 	if m.window == nil {
-		m.windowEpoch++
-		epoch := m.windowEpoch
+		m.nextWindowEpoch++
+		epoch := m.nextWindowEpoch
+		m.windowEpoch = epoch
 		config := m.configWithClosed(func() { m.onWindowClosed(epoch) })
 		window, err := d.owner.options.OpenContentWindow(config, nil)
 		if err != nil {
 			if m.windowEpoch == epoch {
 				m.windowEpoch = 0
 			}
+			if !hadTab && len(m.order) > prevOrderLen {
+				m.order = m.order[:prevOrderLen]
+			}
+			m.active = prevActive
+			m.pending = prevPending
 			return err
 		}
 		m.window = window
@@ -132,6 +147,53 @@ func (m *fileWindowManager) present(d *fileDocument) error {
 	}
 	m.window.Invalidate()
 	return nil
+}
+
+// detachForTab removes d from the standalone popup window without disposing d
+// or removing it from m.documents, so the main window can host it as a tab.
+func (m *fileWindowManager) detachForTab(d *fileDocument) {
+	if d == nil {
+		return
+	}
+	key := d.cacheKey
+	index := -1
+	for i, candidate := range m.order {
+		if candidate == key {
+			index = i
+			break
+		}
+	}
+	if index >= 0 {
+		m.order = append(m.order[:index], m.order[index+1:]...)
+	}
+	if m.pending == key {
+		m.pending = ""
+	}
+	if m.active == key {
+		m.active = ""
+		if len(m.order) > 0 {
+			next := min(index, len(m.order)-1)
+			if next < 0 {
+				next = len(m.order) - 1
+			}
+			m.active = m.order[next]
+		}
+	}
+	d.window = nil
+	if len(m.order) == 0 && !m.closingAll {
+		m.resetTabNavigation()
+		if m.window != nil {
+			window := m.window
+			m.window = nil
+			m.windowEpoch = 0
+			m.page = nil
+			window.Close()
+			return
+		}
+	}
+	if m.window != nil {
+		m.window.Invalidate()
+	}
 }
 
 func (m *fileWindowManager) forgetDocument(d *fileDocument) {
@@ -289,11 +351,20 @@ func (m *fileWindowManager) onWindowClosed(epoch uint64) {
 	m.closeQueue = nil
 	m.closeDone = nil
 	documents := make([]*fileDocument, 0, len(m.documents))
-	for _, d := range m.documents {
+	for key, d := range m.documents {
+		if d != nil && d.inMainTab {
+			continue
+		}
+		delete(m.documents, key)
 		documents = append(documents, d)
 	}
-	m.documents = nil
+	if len(m.documents) == 0 {
+		m.documents = nil
+	}
 	for _, d := range documents {
+		if d == nil {
+			continue
+		}
 		d.window = nil
 		d.allowClose = nil
 		d.afterClosed = nil
@@ -335,7 +406,7 @@ func (m *fileWindowManager) forceClose() {
 
 func (m *fileWindowManager) confirming() bool {
 	for _, d := range m.documents {
-		if d != nil && d.confirm != "" {
+		if d != nil && !d.inMainTab && d.confirm != "" {
 			return true
 		}
 	}
@@ -351,15 +422,23 @@ func (m *fileWindowManager) config() app.Config {
 // window's Paint stays, because it also paints what the page only lays out (the
 // editor, the menus and the notices).
 func (m *fileWindowManager) configWithClosed(onClosed func()) app.Config {
+	width, height := 1000, 760
+	var origin *gfx.Point
+	owner := m.pageOwner()
+	if owner != nil {
+		width, height, origin = owner.detachedWindowBounds(moduleDocuments, m.pendingOrigin)
+	}
 	base := app.Config{
 		Title:          m.messagesTitle(),
-		Icon:           AppIcon(),
-		Width:          1000,
-		Height:         760,
+		Icon:           m.ownerWindowIcon(),
+		Width:          width,
+		Height:         height,
 		MinWidth:       fileWindowMinWidth,
 		MinHeight:      fileWindowMinHeight,
+		Origin:         origin,
 		WindowMode:     app.WindowCustomTitlebar,
 		TitlebarHeight: standaloneTitlebarHeight,
+		WindowControls: m.windowControlsStyle,
 		ClearColor:     windowClearColor(m.ownerTheme()),
 		Tree:           Tree(),
 		Paint:          m.paint,
@@ -369,7 +448,17 @@ func (m *fileWindowManager) configWithClosed(onClosed func()) app.Config {
 		OnShortcut:     m.shortcut,
 		OnScroll:       m.scroll,
 		OnCloseRequest: m.requestClose,
-		OnClosed:       onClosed,
+		OnClosed: func() {
+			m.chipDrag.cancel()
+			if onClosed != nil {
+				onClosed()
+			}
+		},
+		OnFrameChange: func(frame gfx.Rect) {
+			if o := m.pageOwner(); o != nil {
+				o.rememberModuleWindowFrame(moduleDocuments, frame)
+			}
+		},
 	}
 	fallbackBorder := base.ClearColor
 	base.WindowBorderColor = func() app.Color {
@@ -378,15 +467,42 @@ func (m *fileWindowManager) configWithClosed(onClosed func()) app.Config {
 		}
 		return fallbackBorder
 	}
-	config := ui.Configure(m.editPage(m.pageTheme(), m.pageEditMenu()), base)
+	config := desktop.Configure(m.editPage(m.pageTheme(), m.pageEditMenu()), base)
 	config.Paint = base.Paint
+	pagePointer := config.OnPointer
+	config.OnPointer = func(event gfx.PointerEvent) gfx.EventResult {
+		if d := m.activeDocument(); d != nil && d.owner != nil {
+			if res, handled := m.chipDrag.handlePointer(d.owner, event, hitDocumentDetachedChip, moduleDocuments,
+				d.name, d.source,
+				func(target *State, _ *components.DockEdge) {
+					d.owner.moveDocumentToTab(d)
+				}); handled {
+				return res
+			}
+		}
+		if pagePointer != nil {
+			return pagePointer(event)
+		}
+		return m.pointer(event)
+	}
+	pageKey := config.OnKey
+	config.OnKey = func(event gfx.KeyEvent) gfx.EventResult {
+		if !event.Release && event.Key == gfx.KeyEscape && m.chipDrag.pressed {
+			m.chipDrag.cancel()
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+		if pageKey != nil {
+			return pageKey(event)
+		}
+		return m.key(event)
+	}
 	return config
 }
 
 func (m *fileWindowManager) discardPendingDocuments() {
 	documents := make([]*fileDocument, 0, len(m.documents))
 	for _, d := range m.documents {
-		if d != nil && !m.hasTab(d) {
+		if d != nil && !d.inMainTab && !m.hasTab(d) {
 			documents = append(documents, d)
 		}
 	}
@@ -428,6 +544,20 @@ func (m *fileWindowManager) ownerTheme() gfx.Color {
 		}
 	}
 	return gfx.LightTheme().Background
+}
+
+func (m *fileWindowManager) ownerWindowIcon() app.WindowIcon {
+	for _, key := range m.order {
+		if d := m.documents[key]; d != nil && d.owner != nil {
+			return d.owner.WindowIcon()
+		}
+	}
+	for _, d := range m.documents {
+		if d != nil && d.owner != nil {
+			return d.owner.WindowIcon()
+		}
+	}
+	return AppIcon()
 }
 
 func (m *fileWindowManager) resetTabNavigation() {
@@ -472,16 +602,41 @@ func (m *fileWindowManager) editPage(theme *gfx.Theme, editMenu *ui.EditMenuLabe
 }
 
 // declareWindow is the window's page: the active document's own declaration.
-func (m *fileWindowManager) declareWindow(c ui.C) {
+func (m *fileWindowManager) declareWindow() {
 	d := m.activeDocument()
 	if d == nil {
 		return
 	}
 	if d.note != nil {
-		d.declareNoteWindow(c)
+		d.declareNoteWindow()
 		return
 	}
-	d.declareEditWindow(c)
+	d.declareEditWindow()
+}
+
+// windowControlsStyle styles the window buttons Viva draws at the trailing end
+// of the strip on Windows and Linux. The window reads it at every paint, so the
+// buttons follow the owner's palette and language as the appearance changes
+// instead of keeping the look the window was opened with.
+func (m *fileWindowManager) windowControlsStyle() app.WindowControlsStyle {
+	if owner := m.pageOwner(); owner != nil {
+		return owner.WindowControlsStyle()
+	}
+	return app.WindowControlsStyle{}
+}
+
+// invalidate repaints the window the documents share and every window a
+// document opened for itself, so a look or language change shows in them
+// without waiting for something else to repaint them.
+func (m *fileWindowManager) invalidate() {
+	if m.window != nil {
+		m.window.Invalidate()
+	}
+	for _, d := range m.documents {
+		if d != nil {
+			d.invalidateWindows()
+		}
+	}
 }
 
 // pageTheme is the theme the shared page paints with: the active document's
@@ -527,18 +682,18 @@ func (d *fileDocument) documentPage() *ui.Page {
 }
 
 // declareWindow is a document's window page: the note or the editor it paints.
-func (d *fileDocument) declareWindow(c ui.C) {
+func (d *fileDocument) declareWindow() {
 	if d.note != nil {
-		d.declareNoteWindow(c)
+		d.declareNoteWindow()
 		return
 	}
-	d.declareEditWindow(c)
+	d.declareEditWindow()
 }
 
 // declareTabsSection declares the tab strip at the top of the window's page: the
 // clipped row of tabs and, when they overflow, the slot the scrollbar is painted
 // into.
-func (m *fileWindowManager) declareTabsSection(c ui.C, width float32) {
+func (m *fileWindowManager) declareTabsSection(width float32) {
 	if len(m.order) == 0 {
 		return
 	}
@@ -548,7 +703,8 @@ func (m *fileWindowManager) declareTabsSection(c ui.C, width float32) {
 	}
 	theme := activeDocument.owner.Theme()
 	metrics := theme.Metrics
-	available := max(width-24, 1)
+	actionReserve := float32(0)
+	available := max(width-24-actionReserve, 1)
 	tabWidth, contentWidth, overflow := documentTabLayout(available, len(m.order))
 	pitch := tabWidth + barGap
 	activeIndex := -1
@@ -564,14 +720,16 @@ func (m *fileWindowManager) declareTabsSection(c ui.C, width float32) {
 	if overflow {
 		sectionHeight += fileWindowTabScrollbarGap + fileWindowTabScrollbarHeight
 	}
-	ui.Column(c).FillWidth().Height(sectionHeight).Shrink(0).Children(func() {
-		m.tabs.viewport = ui.Row(c).FillWidth().Height(barTabHeight).Shrink(0).Clip()
-		m.tabs.viewport.Children(func() {
-			m.declareDocumentTabRows(c, activeDocument, metrics, scroll)
+	ui.Column().FillWidth().Height(sectionHeight).Shrink(0).Children(func() {
+		ui.Row().FillWidth().Height(barTabHeight).Gap(barGap).Items(ui.Center).Shrink(0).Children(func() {
+			m.tabs.viewport = ui.Row().Grow(1).MinWidth(0).Height(barTabHeight).Clip()
+			m.tabs.viewport.Children(func() {
+				m.declareDocumentTabRows(activeDocument, metrics, scroll)
+			})
 		})
 		if overflow {
-			m.tabs.scrollbar = ui.Slot(c).FillWidth().Height(fileWindowTabScrollbarHeight).Shrink(0).
-				MarginSides(fileWindowTabScrollbarGap, 0, 0, 0)
+			m.tabs.scrollbar = ui.Slot().FillWidth().Height(fileWindowTabScrollbarHeight).Shrink(0).
+				MarginSides(fileWindowTabScrollbarGap, actionReserve, 0, 0)
 		} else {
 			m.tabs.scrollbar = ui.Box{}
 		}
@@ -581,9 +739,9 @@ func (m *fileWindowManager) declareTabsSection(c ui.C, width float32) {
 // declareDocumentTabRows declares one row per open document. A click on a row or
 // its close button is handled in place, after the paint, so the window's central
 // dispatcher does not see it as well.
-func (m *fileWindowManager) declareDocumentTabRows(c ui.C, activeDocument *fileDocument, metrics gfx.Metrics, scroll float32) {
+func (m *fileWindowManager) declareDocumentTabRows(activeDocument *fileDocument, metrics gfx.Metrics, scroll float32) {
 	pal := activeDocument.owner.pal
-	canvas := c.Canvas()
+	canvas := ui.Canvas()
 	for index, key := range m.order {
 		d := m.documents[key]
 		if d == nil || d.closed {
@@ -613,31 +771,31 @@ func (m *fileWindowManager) declareDocumentTabRows(c ui.C, activeDocument *fileD
 			first = -scroll
 		}
 		width := m.tabStrip.tabWidth
-		row := ui.Row(c).Size(width, barTabHeight).Shrink(0).MarginSides(0, barGap, 0, first).
+		row := ui.Row().Size(width, barTabHeight).Shrink(0).MarginSides(0, barGap, 0, first).
 			PadSides(0, 3, 0, 4).Items(ui.Center).Radius(radius.item).Border(1, edge).Background(fill).
 			HitWith(id, label, gfx.HitOptions{
 				Role: gfx.RoleTab, Selected: active, Hint: hint,
 			})
 		if row.Clicked() {
 			tabIndex := index
-			c.After(func() {
+			ui.After(func() {
 				if tab := m.tabDocument(tabIndex); tab != nil {
 					m.activate(tab.cacheKey)
 				}
 			})
 		}
 		row.Children(func() {
-			ui.Row(c).Size(20, 20).Shrink(0).Center().MarginSides(0, 7, 0, 0).Children(func() {
+			ui.Row().Size(20, 20).Shrink(0).Center().MarginSides(0, 7, 0, 0).Children(func() {
 				if d.busy {
-					ui.Spinner(c).Size(14, 14)
+					ui.Spinner().Size(14, 14)
 				} else {
-					ui.Icon(c, icon).Size(14, 14).Color(foreground)
+					ui.Icon(icon).Size(14, 14).Color(foreground)
 				}
 			})
-			ui.Text(c, label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(20).Ellipsis()
-			ui.Spacer(c)
+			ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(20).Ellipsis()
+			ui.Spacer()
 			if !active && !hovered {
-				ui.Slot(c).Size(20, 20)
+				ui.Slot().Size(20, 20)
 				return
 			}
 			var closeFill gfx.Color
@@ -647,14 +805,14 @@ func (m *fileWindowManager) declareDocumentTabRows(c ui.C, activeDocument *fileD
 					closeFill = pal.tabCloseHot
 				}
 			}
-			close := ui.Row(c).Size(20, 20).Shrink(0).Center().Radius(radius.item).Background(closeFill).
+			close := ui.Row().Size(20, 20).Shrink(0).Center().Radius(radius.item).Background(closeFill).
 				HitWith(closeID, fmt.Sprintf(d.owner.messages.FileWindow.CloseTabFmt, d.name), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
 			if close.Clicked() {
 				tabIndex := index
-				c.After(func() { m.closeTab(tabIndex) })
+				ui.After(func() { m.closeTab(tabIndex) })
 			}
 			close.Children(func() {
-				ui.Icon(c, lucideIcons[iconClose]).Size(14, 14).Color(foreground)
+				ui.Icon(lucideIcons[iconClose]).Size(14, 14).Color(foreground)
 			})
 		})
 	}
@@ -664,14 +822,14 @@ func (d *fileDocument) hostColor() string {
 	if d.owner == nil || d.local {
 		return ""
 	}
-	if d.origin != nil {
-		return d.origin.session.host.Color
+	if d.originTab != nil {
+		return d.originTab.session.host.Color
 	}
 	if d.view == nil {
 		return ""
 	}
-	if d.view.detached != nil {
-		return d.view.detached.session.host.Color
+	if d.view.paneTab != nil {
+		return d.view.paneTab.session.host.Color
 	}
 	for index := range d.owner.sessions {
 		if d.owner.sessions[index].files == d.view {
@@ -797,6 +955,10 @@ func (m *fileWindowManager) pointer(event gfx.PointerEvent) gfx.EventResult {
 func (m *fileWindowManager) key(event gfx.KeyEvent) gfx.EventResult {
 	if event.Release {
 		return gfx.EventResult{}
+	}
+	if event.Key == gfx.KeyEscape && m.chipDrag.pressed {
+		m.chipDrag.cancel()
+		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if event.Target.Scope() == hitDocumentTabList || event.Target.Scope() == hitDocumentTabCloseList {
 		return m.tabKey(event)

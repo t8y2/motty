@@ -33,6 +33,10 @@ const (
 	maxMigrationEntries = 256
 )
 
+// MaxImageBytes is the largest picture Scan accepts, so a caller that reads a
+// chosen file itself can refuse an oversized one before loading it.
+const MaxImageBytes = maxImageBytes
+
 const migrationPrefix = "otpauth-migration:"
 
 // FromImageFile reads the QR code in a PNG, JPEG or GIF file and returns the

@@ -89,7 +89,18 @@ func vncTLSIdentityPeer(t *testing.T) (net.Conn, []byte, <-chan error) {
 	return client, der, finished
 }
 
-func TestVNCTLSMixedAuthenticationUsesVNCPasswordThroughSSH(t *testing.T) {
+func TestVNCTLSMixedAuthenticationThroughSSH(t *testing.T) {
+	t.Run("VNC password", func(t *testing.T) {
+		testVNCTLSMixedAuthenticationThroughSSH(t, "", 261)
+	})
+	t.Run("saved system account", func(t *testing.T) {
+		testVNCTLSMixedAuthenticationThroughSSH(t, "pi", 262)
+	})
+}
+
+func testVNCTLSMixedAuthenticationThroughSSH(t *testing.T, username string, subtype uint32) {
+	t.Helper()
+	const password = "saved VNC password"
 	certificate := vncTLSIdentityCertificate(t)
 	client, peer := net.Pipe()
 	t.Cleanup(func() { client.Close(); peer.Close() })
@@ -112,7 +123,7 @@ func TestVNCTLSMixedAuthenticationUsesVNCPasswordThroughSSH(t *testing.T) {
 				{[]byte("RFB 003.008\n"), []byte("RFB 003.008\n")},
 				{[]byte{1, 19}, []byte{19}},
 				{[]byte{0, 2}, []byte{0, 2}},
-				{[]byte{0, 2, 0, 0, 1, 6, 0, 0, 1, 5}, binary.BigEndian.AppendUint32(nil, 261)},
+				{[]byte{0, 2, 0, 0, 1, 6, 0, 0, 1, 5}, binary.BigEndian.AppendUint32(nil, subtype)},
 			} {
 				if _, err := peer.Write(exchange.send); err != nil {
 					return err
@@ -128,16 +139,30 @@ func TestVNCTLSMixedAuthenticationUsesVNCPasswordThroughSSH(t *testing.T) {
 			if err := secured.Handshake(); err != nil {
 				return err
 			}
-			challenge := [16]byte{1, 2, 3, 4, 5, 6, 7, 8}
-			if _, err := secured.Write(challenge[:]); err != nil {
-				return err
-			}
-			response := make([]byte, 16)
-			if _, err := io.ReadFull(secured, response); err != nil {
-				return err
-			}
-			if !rfbResponseMatches(challenge, "saved VNC password", response) {
-				return errors.New("wrong VNC password")
+			if username == "" {
+				challenge := [16]byte{1, 2, 3, 4, 5, 6, 7, 8}
+				if _, err := secured.Write(challenge[:]); err != nil {
+					return err
+				}
+				response := make([]byte, 16)
+				if _, err := io.ReadFull(secured, response); err != nil {
+					return err
+				}
+				if !rfbResponseMatches(challenge, password, response) {
+					return errors.New("wrong VNC password")
+				}
+			} else {
+				expected := binary.BigEndian.AppendUint32(nil, uint32(len(username)))
+				expected = binary.BigEndian.AppendUint32(expected, uint32(len(password)))
+				expected = append(expected, username...)
+				expected = append(expected, password...)
+				credentials := make([]byte, len(expected))
+				if _, err := io.ReadFull(secured, credentials); err != nil {
+					return err
+				}
+				if !bytes.Equal(credentials, expected) {
+					return errors.New("wrong VNC system credentials")
+				}
 			}
 			// Authentication refusal finishes this transport test without a desktop.
 			_, err := secured.Write([]byte{0, 0, 0, 1, 0, 0, 0, 0})
@@ -148,6 +173,7 @@ func TestVNCTLSMixedAuthenticationUsesVNCPasswordThroughSSH(t *testing.T) {
 	verified, asked := false, 0
 	_, err := openDesktopSession(context.Background(), desktopRequest{
 		Host: Host{Address: "pi.example.com", Port: 5900, User: "ssh-user", Protocol: protocolVNC, ViaSSH: true}, Tunnel: tunnel, ViaSSH: true,
+		VNCUser: username,
 		Verify: func(address string, der []byte) error {
 			if address != "pi.example.com:5900" || !bytes.Equal(der, certificate.Certificate[0]) {
 				return errors.New("wrong server identity")
@@ -156,15 +182,20 @@ func TestVNCTLSMixedAuthenticationUsesVNCPasswordThroughSSH(t *testing.T) {
 			return nil
 		},
 		Ask: func() (string, error) {
-			if !verified {
-				return "", errors.New("password asked before server verification")
+			if !verified || username != "" {
+				t.Error("unexpected VNC password callback")
+				return "", errors.New("unexpected VNC password callback")
 			}
 			asked++
-			return "saved VNC password", nil
+			return password, nil
 		},
 		AskCredentials: func() (string, string, error) {
-			t.Error("account callback displaced VNC password authentication")
-			return "", "", errors.New("unexpected account callback")
+			if !verified || username == "" {
+				t.Error("unexpected VNC account callback")
+				return "", "", errors.New("unexpected VNC account callback")
+			}
+			asked++
+			return username, password, nil
 		},
 	})
 	if !errors.Is(err, rfb.ErrAuthFailed) || asked != 1 || !verified {

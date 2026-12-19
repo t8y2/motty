@@ -44,6 +44,9 @@ func (t *Terminal) SetPromptStart(fn func()) { t.promptStartFn = fn }
 func (t *Terminal) SetPromptToken(token string) {
 	if token != t.promptToken {
 		t.cwd = Cwd{}
+		t.shellSuggestionColor = 0
+		t.commands.reset()
+		t.commandRunning = false
 	}
 	t.promptToken = token
 }
@@ -129,4 +132,22 @@ func (t *Terminal) homeDirectoryReport(text []byte) {
 		return
 	}
 	t.homeDirectoryFn(home)
+}
+
+// SetShellDirectory receives directory reports that match the prompt token.
+func (t *Terminal) SetShellDirectory(fn func(Cwd, string)) { t.shellDirectoryFn = fn }
+
+func (t *Terminal) shellDirectoryReport(text []byte) {
+	if t.promptToken == "" || t.shellDirectoryFn == nil {
+		return
+	}
+	kind, rest, _ := strings.Cut(string(text), ";")
+	token, report, ok := strings.Cut(rest, ";")
+	prompt, uri, hasPrompt := strings.Cut(report, ";")
+	if kind != "motty-cwd" || !ok || !hasPrompt || prompt == "" || len(prompt) > 32 || token != t.promptToken {
+		return
+	}
+	if cwd, ok := parseCwd(uri); ok {
+		t.shellDirectoryFn(cwd, prompt)
+	}
 }

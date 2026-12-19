@@ -145,6 +145,9 @@ func (state *State) diagnosticReport() string {
 	report.Fact("clipboard", saved.TerminalClipboard)
 	report.Fact("connection", fmt.Sprintf("timeout=%ds keepalive=%ds reconnect=%s restore=%s share=%s",
 		saved.ConnectionTimeoutSeconds, saved.ConnectionKeepAliveSeconds, saved.ConnectionReconnect, saved.RestoreConnect, saved.ShareConnections))
+	// The detailed SSH setting is device-local, so it is not in the synced
+	// settings above; name it here because it changes what the report contains.
+	report.Fact("ssh debug log", saved.ConnectionDebugLog)
 	report.Fact("files", fmt.Sprintf("parallel=%d keep-times=%q follow=%q", saved.SFTPParallel, saved.SFTPKeepTimes, saved.SFTPFollow))
 	report.Fact("automatic update check", saved.UpdateCheck != "off")
 	if saved.OutboundProxy != nil {
@@ -257,22 +260,20 @@ func errorKind(err error) string {
 // openExportDiagnostics asks where to save the report and writes it.
 func (state *State) openExportDiagnostics() {
 	m := state.messages.Tools
-	path, err := state.options.SaveFile(app.SaveFileOptions{
+	data := []byte(state.diagnosticReport())
+	state.saveFileContent(app.SaveFileOptions{
 		Title:            m.DiagnosticsSaveTitle,
 		SuggestedName:    "motty-diagnostics-" + state.options.WallNow().Format("20060102-1504") + ".txt",
 		DefaultExtension: "txt",
 		Filters:          []app.FileFilter{{Name: "Text", Pattern: "*.txt"}},
+	}, data, func(name string, err error) {
+		if err != nil {
+			state.showFileSaveFailure(m.DiagnosticsSaveTitle, err)
+			return
+		}
+		if name == "" {
+			return
+		}
+		state.status = fmt.Sprintf(m.DiagnosticsSavedFmt, name)
 	})
-	if errors.Is(err, app.ErrCanceled) || err == nil && path == "" {
-		return
-	}
-	if err != nil {
-		state.showActionFailure(m.DiagnosticsSaveTitle, err, state.messages.ActionFeedback.FilePickerFailed)
-		return
-	}
-	if err = writePrivateAtomic(path, []byte(state.diagnosticReport())); err != nil {
-		state.showFileSaveFailure(m.DiagnosticsSaveTitle, err)
-		return
-	}
-	state.status = fmt.Sprintf(m.DiagnosticsSavedFmt, path)
 }

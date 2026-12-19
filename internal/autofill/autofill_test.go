@@ -60,6 +60,52 @@ func TestRuleAnswersAPromptOnceAndNotItsReproduction(t *testing.T) {
 	}
 }
 
+func TestResetStartsANewShellAndKeepsConfirmations(t *testing.T) {
+	rule := newRule(t, `^Password:$`)
+	var w Watcher
+	line := "Password:"
+	if got := w.Scan(line, []*Rule{rule}, all); got != rule {
+		t.Fatal("the prompt was not answered")
+	}
+	w.Fired(rule.ID, line)
+	w.Allow(rule.ID)
+	// Input and history from the shell that ended must not hide the prompt of
+	// the shell that replaces it.
+	w.Typed([]byte("stale"))
+	w.Typed([]byte("\x1b[A"))
+	w.Output(time.Second)
+	w.Reset()
+	if w.HasInput() {
+		t.Fatal("the old shell's input survived the reset")
+	}
+	if wait, pending := w.Pending(time.Hour); pending || wait != 0 {
+		t.Fatal("the old shell's pending output survived the reset")
+	}
+	if !w.Allowed(rule.ID) {
+		t.Fatal("the user's confirmation was dropped")
+	}
+	if got := w.Scan(line, []*Rule{rule}, all); got != rule {
+		t.Fatal("the same prompt in a new shell was not answered")
+	}
+}
+
+func TestForgetDropsOnlyTheNamedRule(t *testing.T) {
+	first := newRule(t, `^Password:$`)
+	second := newRule(t, `^Password:$`)
+	second.ID = "r2"
+	var w Watcher
+	line := "Password:"
+	w.Fired(first.ID, line)
+	w.Fired(second.ID, line)
+	w.Forget(first.ID)
+	if got := w.Scan(line, []*Rule{second}, all); got != nil {
+		t.Fatal("forgetting one rule dropped another rule's answer")
+	}
+	if got := w.Scan(line, []*Rule{first}, all); got != first {
+		t.Fatal("the forgotten prompt was not answered")
+	}
+}
+
 func TestDifferentLineIsANewPrompt(t *testing.T) {
 	rule := newRule(t, `^Password`)
 	var w Watcher
@@ -132,5 +178,26 @@ func TestSendNamesRoundTrip(t *testing.T) {
 	}
 	if SendFromString("") != 0 || SendFromString("nonsense") != 0 {
 		t.Fatal("an unknown answer name became a kind")
+	}
+}
+
+func TestHeldPromptNeedsUserInputAndADifferentPrompt(t *testing.T) {
+	rule := newRule(t, "^Code:")
+	other := newRule(t, ":")
+	other.ID = "fallback"
+	rules := []*Rule{rule, other}
+	var w Watcher
+	w.Fired(rule.ID, "Code: 20s")
+	w.HoldPrompt(rule.ID)
+	if w.Scan("Code: 19s", rules, all) != nil {
+		t.Fatal("countdown redraw retriggered a rule")
+	}
+	w.Scan("Try again", rules, all)
+	if w.Scan("Code: retry", rules, all) != nil {
+		t.Fatal("rejected code retriggered a rule")
+	}
+	w.Typed([]byte("login\r"))
+	if w.Scan("Code: 20s", rules, all) != rule {
+		t.Fatal("new login did not rearm the challenge")
 	}
 }

@@ -56,6 +56,7 @@ const (
 	dsmlNone dsmlKind = iota
 	dsmlBlock
 	dsmlInvoke
+	dsmlXML
 )
 
 // dsmlFilter is the streaming half of the recovery: it is fed one content
@@ -70,12 +71,16 @@ const (
 type dsmlFilter struct {
 	strip   bool
 	recover bool
+	// code tracks Markdown fenced code blocks and inline code spans so quoted
+	// tool-call examples pass through as prose instead of running as calls.
+	code mdCodeState
 	// held is text withheld because it may still grow into a tag.
 	held string
 	// region is the markup buffered since an opener, and scan is how much of
 	// it was already searched for the closer.
 	region []byte
 	kind   dsmlKind
+	xmlTag string
 	scan   int
 	// blocks counts the markup regions seen and calls the tool calls
 	// recovered from them.
@@ -84,7 +89,11 @@ type dsmlFilter struct {
 }
 
 func newDSMLFilter(strip, recover bool) dsmlFilter {
-	return dsmlFilter{strip: strip, recover: recover}
+	return dsmlFilter{
+		strip:   strip,
+		recover: recover,
+		code:    mdCodeState{atLineStart: true, blankLine: true},
+	}
 }
 
 // reset discards an unfinished region. A channel that only strips markup uses
@@ -93,6 +102,7 @@ func (f *dsmlFilter) reset() {
 	f.held = ""
 	f.region = f.region[:0]
 	f.kind = dsmlNone
+	f.xmlTag = ""
 	f.scan = 0
 }
 
@@ -107,7 +117,7 @@ func (f *dsmlFilter) push(delta string) (string, []ToolCall, error) {
 		work = f.held + delta
 		f.held = ""
 	}
-	if f.kind == dsmlNone && strings.IndexByte(work, '<') < 0 {
+	if f.kind == dsmlNone && f.code.isFastPlain() && !hasControlByte(work) {
 		return work, nil, nil
 	}
 	var (
@@ -116,6 +126,32 @@ func (f *dsmlFilter) push(delta string) (string, []ToolCall, error) {
 	)
 	for work != "" {
 		if f.kind != dsmlNone {
+			if f.kind == dsmlXML && len(f.region)+len(work) > dsmlRegionLimit {
+				need := dsmlRegionLimit + 1 - len(f.region)
+				f.region = append(f.region, work[:need]...)
+				work = work[need:]
+				if end := f.findCloser(); end >= 0 {
+					rest := string(f.region[end:])
+					regionText, found := f.closeRegion(end, true)
+					if regionText != "" {
+						f.code.advance(regionText)
+						b.WriteString(regionText)
+					}
+					calls = append(calls, found...)
+					work = rest + work
+					continue
+				}
+				// An unclosed XML tag that grew past the buffer limit is prose,
+				// not a tool call: release the buffered bytes back as text.
+				raw := string(f.region)
+				f.region = f.region[:0]
+				f.scan = 0
+				f.kind = dsmlNone
+				f.xmlTag = ""
+				f.code.advance(raw)
+				b.WriteString(raw)
+				continue
+			}
 			f.region = append(f.region, work...)
 			work = ""
 			if len(f.region) > dsmlRegionLimit {
@@ -126,40 +162,69 @@ func (f *dsmlFilter) push(delta string) (string, []ToolCall, error) {
 				break
 			}
 			rest := string(f.region[end:])
-			calls = append(calls, f.closeRegion(end)...)
+			regionText, found := f.closeRegion(end, true)
+			if regionText != "" {
+				f.code.advance(regionText)
+				b.WriteString(regionText)
+			}
+			calls = append(calls, found...)
 			work = rest
 			continue
 		}
 		cut := strings.IndexByte(work, '<')
 		if cut < 0 {
+			f.code.advance(work)
 			b.WriteString(work)
 			break
 		}
-		b.WriteString(work[:cut])
+		if cut > 0 {
+			f.code.advance(work[:cut])
+			b.WriteString(work[:cut])
+		}
 		tail := work[cut:]
+		if f.code.inCodeBefore('<') {
+			f.code.step('<')
+			b.WriteByte('<')
+			work = tail[1:]
+			continue
+		}
 		n, partial := dsmlTag(tail)
 		if partial && len(tail) <= dsmlHoldLimit {
 			f.held = tail
 			break
 		}
-		if n == 0 || partial {
-			// Not markup after all: the "<" is prose.
-			b.WriteByte('<')
-			work = tail[1:]
+		if n > 0 && !partial {
+			tag := tail[:n]
+			work = tail[n:]
+			kind, closer, _ := dsmlClassify(tag)
+			if closer {
+				continue
+			}
+			switch kind {
+			case dsmlBlock:
+				f.openRegion(dsmlBlock, "")
+			case dsmlInvoke:
+				f.openRegion(dsmlInvoke, tag)
+			}
 			continue
 		}
-		tag := tail[:n]
-		work = tail[n:]
-		kind, closer, _ := dsmlClassify(tag)
-		if closer {
-			continue
+		if !partial {
+			xn, xcloser, xname, xpartial := xmlToolTag(tail)
+			if xpartial && len(tail) <= dsmlHoldLimit {
+				f.held = tail
+				break
+			}
+			if xn > 0 && !xpartial && !xcloser {
+				tag := tail[:xn]
+				work = tail[xn:]
+				f.openXMLRegion(xname, tag)
+				continue
+			}
 		}
-		switch kind {
-		case dsmlBlock:
-			f.openRegion(dsmlBlock, "")
-		case dsmlInvoke:
-			f.openRegion(dsmlInvoke, tag)
-		}
+		// Not markup after all: the "<" is prose.
+		f.code.step('<')
+		b.WriteByte('<')
+		work = tail[1:]
 	}
 	if b.Len() == 0 && calls == nil {
 		return "", nil, nil
@@ -174,16 +239,20 @@ func (f *dsmlFilter) flush() (string, []ToolCall, error) {
 	if !f.strip {
 		return "", nil, nil
 	}
-	var calls []ToolCall
+	var (
+		regionText string
+		calls      []ToolCall
+	)
 	if f.kind != dsmlNone {
-		calls = f.closeRegion(len(f.region))
+		regionText, calls = f.closeRegion(len(f.region), false)
 	}
-	text := f.held
+	held := f.held
 	f.held = ""
-	if strings.Contains(text, "DSML") {
+	if strings.Contains(held, "DSML") {
 		// A truncated tag: protocol output, never prose.
-		text = ""
+		held = ""
 	}
+	text := regionText + held
 	if f.recover && f.blocks > 0 && f.calls == 0 {
 		return text, calls, errDSMLUnrecovered
 	}
@@ -192,23 +261,57 @@ func (f *dsmlFilter) flush() (string, []ToolCall, error) {
 
 func (f *dsmlFilter) openRegion(kind dsmlKind, opener string) {
 	f.kind = kind
+	f.xmlTag = ""
 	f.blocks++
 	f.scan = 0
 	f.region = f.region[:0]
 	f.region = append(f.region, opener...)
 }
 
-// closeRegion ends the open region at end, recovering its calls.
-func (f *dsmlFilter) closeRegion(end int) []ToolCall {
-	var found []ToolCall
-	if f.recover {
-		found = recoverDSMLCalls(string(f.region[:end]))
-	}
-	f.calls += len(found)
+func (f *dsmlFilter) openXMLRegion(tagName, opener string) {
+	f.kind = dsmlXML
+	f.xmlTag = tagName
+	f.region = f.region[:0]
+	f.region = append(f.region, opener...)
+	f.scan = len(f.region)
+}
+
+// closeRegion ends the open region at end, recovering its calls. For a
+// non-DSML XML region that turns out to be ordinary prose rather than tool-call
+// markup (including an unclosed tag at flush that yielded no call), the
+// buffered text is returned so nothing is lost.
+func (f *dsmlFilter) closeRegion(end int, closed bool) (string, []ToolCall) {
+	kind := f.kind
+	xmlTag := f.xmlTag
+	raw := string(f.region[:end])
 	f.region = f.region[:0]
 	f.scan = 0
 	f.kind = dsmlNone
-	return found
+	f.xmlTag = ""
+
+	if kind == dsmlXML {
+		parsed := recoverXMLCalls(raw)
+		if len(parsed) > 0 {
+			f.blocks++
+			if !f.recover {
+				return "", nil
+			}
+			f.calls += len(parsed)
+			return "", parsed
+		}
+		if closed && looksLikeXMLToolMarkup(xmlTag, raw) {
+			f.blocks++
+			return "", nil
+		}
+		return raw, nil
+	}
+
+	var found []ToolCall
+	if f.recover {
+		found = recoverDSMLCalls(raw)
+	}
+	f.calls += len(found)
+	return "", found
 }
 
 // findCloser returns the offset just after the tag that closes the open
@@ -222,6 +325,22 @@ func (f *dsmlFilter) findCloser() int {
 			return -1
 		}
 		start := f.scan + cut
+		if f.kind == dsmlXML {
+			n, closer, tagName, partial := xmlToolTag(f.region[start:])
+			if partial {
+				f.scan = start
+				return -1
+			}
+			if n == 0 {
+				f.scan = start + 1
+				continue
+			}
+			if closer && tagName == f.xmlTag {
+				return start + n
+			}
+			f.scan = start + n
+			continue
+		}
 		n, partial := dsmlTag(f.region[start:])
 		if partial {
 			f.scan = start
@@ -322,11 +441,18 @@ func dsmlTag[S ~string | ~[]byte](s S) (n int, partial bool) {
 	if bars == 0 {
 		return 0, false
 	}
-	for i < len(s) {
+	limit := len(s)
+	if limit > dsmlHoldLimit {
+		limit = dsmlHoldLimit
+	}
+	for i < limit {
 		if s[i] == '>' {
 			return i + 1, false
 		}
 		i++
+	}
+	if len(s) > dsmlHoldLimit {
+		return 0, false
 	}
 	return 0, true
 }

@@ -219,7 +219,14 @@ func firstJSONByte(data []byte) byte {
 // ("CORP\alice"), as Windows writes it. An account that already names a domain
 // or is a user principal name is left as it is.
 func rdmRDPUser(rdp rdmRDPSettings) string {
-	user, domain := strings.TrimSpace(rdp.User), strings.TrimSpace(rdp.Domain)
+	return rdpLoginUser(rdp.User, rdp.Domain)
+}
+
+// rdpLoginUser joins a Windows account and its domain the way Motty's RDP host
+// accepts them. An account that already names a domain or is a user principal
+// name is left as it is.
+func rdpLoginUser(user, domain string) string {
+	user, domain = strings.TrimSpace(user), strings.TrimSpace(domain)
 	if user == "" || domain == "" || strings.ContainsAny(user, `\@`) {
 		return user
 	}

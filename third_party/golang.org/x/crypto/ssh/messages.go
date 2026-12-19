@@ -46,6 +46,11 @@ func (d *disconnectMsg) Error() string {
 	return fmt.Sprintf("ssh: disconnect, reason %d: %q", d.Reason, d.Message)
 }
 
+// See RFC 4253, section 11.4.
+type unimplementedMsg struct {
+	SeqNum uint32 `sshtype:"3"`
+}
+
 // See RFC 4253, section 7.1.
 const msgKexInit = 20
 
@@ -793,6 +798,8 @@ func decode(packet []byte) (interface{}, error) {
 	switch packet[0] {
 	case msgDisconnect:
 		msg = new(disconnectMsg)
+	case msgUnimplemented:
+		msg = new(unimplementedMsg)
 	case msgServiceRequest:
 		msg = new(serviceRequestMsg)
 	case msgServiceAccept:
@@ -860,6 +867,7 @@ func decode(packet []byte) (interface{}, error) {
 
 var packetTypeNames = map[byte]string{
 	msgDisconnect:          "disconnectMsg",
+	msgUnimplemented:       "unimplementedMsg",
 	msgServiceRequest:      "serviceRequestMsg",
 	msgServiceAccept:       "serviceAcceptMsg",
 	msgExtInfo:             "extInfoMsg",

@@ -133,6 +133,15 @@ func decodeTag(b []byte) (field, wtype int, n int) {
 	return int(v >> 3), int(v & 7), n
 }
 
+func decodeBytes(b []byte) (payload, rest []byte, ok bool) {
+	length, n := decodeVarint(b)
+	if n == 0 || length > uint64(len(b)-n) {
+		return nil, nil, false
+	}
+	end := n + int(length)
+	return b[n:end], b[end:], true
+}
+
 // skipField advances past an unknown field.
 func skipField(b []byte, wtype int) int {
 	switch wtype {
@@ -141,13 +150,19 @@ func skipField(b []byte, wtype int) int {
 		return n
 	case wireBytes:
 		length, n := decodeVarint(b)
-		if n == 0 {
+		if n == 0 || length > uint64(len(b)-n) {
 			return 0
 		}
 		return n + int(length)
 	case 5: // 32-bit
+		if len(b) < 4 {
+			return 0
+		}
 		return 4
 	case 1: // 64-bit
+		if len(b) < 8 {
+			return 0
+		}
 		return 8
 	}
 	return 0
@@ -221,26 +236,26 @@ func (ti *TransportInstruction) Unmarshal(data []byte) error {
 			ti.ThrowawayNum = v
 			data = data[n:]
 		case 6:
-			length, n := decodeVarint(data)
-			if n == 0 || int(length) > len(data[n:]) {
+			v, rest, ok := decodeBytes(data)
+			if !ok {
 				return errTruncated
 			}
-			ti.Diff = append([]byte(nil), data[n:n+int(length)]...)
-			data = data[n+int(length):]
+			ti.Diff = append([]byte(nil), v...)
+			data = rest
 		case 7:
-			length, n := decodeVarint(data)
-			if n == 0 || int(length) > len(data[n:]) {
+			v, rest, ok := decodeBytes(data)
+			if !ok {
 				return errTruncated
 			}
-			ti.Chaff = append([]byte(nil), data[n:n+int(length)]...)
-			data = data[n+int(length):]
+			ti.Chaff = append([]byte(nil), v...)
+			data = rest
 		case 8:
-			length, n := decodeVarint(data)
-			if n == 0 || int(length) > len(data[n:]) {
+			v, rest, ok := decodeBytes(data)
+			if !ok {
 				return errTruncated
 			}
-			ti.LatchCaps = append([]byte(nil), data[n:n+int(length)]...)
-			data = data[n+int(length):]
+			ti.LatchCaps = append([]byte(nil), v...)
+			data = rest
 		default:
 			skip := skipField(data, wtype)
 			if skip == 0 {
@@ -284,17 +299,17 @@ func unmarshalHostMessage(data []byte) ([]HostInstruction, error) {
 		if field != 1 {
 			return nil, errors.New("mosh/pb: unexpected field in HostMessage")
 		}
-		length, n := decodeVarint(data)
-		if n == 0 || int(length) > len(data[n:]) {
+		sub, rest, ok := decodeBytes(data)
+		if !ok {
 			return nil, errTruncated
 		}
 		var hi HostInstruction
 		hi.EchoAckNum = -1
-		if err := hi.unmarshal(data[n : n+int(length)]); err != nil {
+		if err := hi.unmarshal(sub); err != nil {
 			return nil, err
 		}
 		instrs = append(instrs, hi)
-		data = data[n+int(length):]
+		data = rest
 	}
 	return instrs, nil
 }
@@ -337,43 +352,43 @@ func (hi *HostInstruction) unmarshal(data []byte) error {
 
 		switch field {
 		case 2: // HostBytes
-			length, n := decodeVarint(data)
-			if n == 0 || int(length) > len(data[n:]) {
+			sub, rest, ok := decodeBytes(data)
+			if !ok {
 				return errTruncated
 			}
-			if err := hi.unmarshalHostBytes(data[n : n+int(length)]); err != nil {
+			if err := hi.unmarshalHostBytes(sub); err != nil {
 				return err
 			}
-			data = data[n+int(length):]
+			data = rest
 		case 3: // ResizeMessage
-			length, n := decodeVarint(data)
-			if n == 0 || int(length) > len(data[n:]) {
+			sub, rest, ok := decodeBytes(data)
+			if !ok {
 				return errTruncated
 			}
-			if err := hi.unmarshalResize(data[n : n+int(length)]); err != nil {
+			if err := hi.unmarshalResize(sub); err != nil {
 				return err
 			}
-			data = data[n+int(length):]
+			data = rest
 		case 7: // EchoAck
-			length, n := decodeVarint(data)
-			if n == 0 || int(length) > len(data[n:]) {
+			sub, rest, ok := decodeBytes(data)
+			if !ok {
 				return errTruncated
 			}
-			if err := hi.unmarshalEchoAck(data[n : n+int(length)]); err != nil {
+			if err := hi.unmarshalEchoAck(sub); err != nil {
 				return err
 			}
-			data = data[n+int(length):]
+			data = rest
 		case 9: // LatchControl
-			length, n := decodeVarint(data)
-			if n == 0 || int(length) > len(data[n:]) {
+			sub, rest, ok := decodeBytes(data)
+			if !ok {
 				return errTruncated
 			}
 			ctrl := &LatchControl{}
-			if err := ctrl.unmarshal(data[n : n+int(length)]); err != nil {
+			if err := ctrl.unmarshal(sub); err != nil {
 				return err
 			}
 			hi.Control = ctrl
-			data = data[n+int(length):]
+			data = rest
 		default:
 			skip := skipField(data, wtype)
 			if skip == 0 {
@@ -393,12 +408,12 @@ func (hi *HostInstruction) unmarshalHostBytes(data []byte) error {
 		}
 		data = data[n:]
 		if field == 4 {
-			length, n := decodeVarint(data)
-			if n == 0 || int(length) > len(data[n:]) {
+			v, rest, ok := decodeBytes(data)
+			if !ok {
 				return errTruncated
 			}
-			hi.Hoststring = append([]byte(nil), data[n:n+int(length)]...)
-			data = data[n+int(length):]
+			hi.Hoststring = append([]byte(nil), v...)
+			data = rest
 		} else {
 			skip := skipField(data, wtype)
 			if skip == 0 {
@@ -466,16 +481,16 @@ func unmarshalUserMessage(data []byte) ([]UserInstruction, error) {
 		if field != 1 {
 			return nil, errors.New("mosh/pb: unexpected field in UserMessage")
 		}
-		length, n := decodeVarint(data)
-		if n == 0 || int(length) > len(data[n:]) {
+		sub, rest, ok := decodeBytes(data)
+		if !ok {
 			return nil, errTruncated
 		}
 		var ui UserInstruction
-		if err := ui.unmarshal(data[n : n+int(length)]); err != nil {
+		if err := ui.unmarshal(sub); err != nil {
 			return nil, err
 		}
 		instrs = append(instrs, ui)
-		data = data[n+int(length):]
+		data = rest
 	}
 	return instrs, nil
 }
@@ -513,34 +528,34 @@ func (ui *UserInstruction) unmarshal(data []byte) error {
 
 		switch field {
 		case 2: // Keystroke
-			length, n := decodeVarint(data)
-			if n == 0 || int(length) > len(data[n:]) {
+			sub, rest, ok := decodeBytes(data)
+			if !ok {
 				return errTruncated
 			}
-			if err := ui.unmarshalKeystroke(data[n : n+int(length)]); err != nil {
+			if err := ui.unmarshalKeystroke(sub); err != nil {
 				return err
 			}
-			data = data[n+int(length):]
+			data = rest
 		case 3: // ResizeMessage
-			length, n := decodeVarint(data)
-			if n == 0 || int(length) > len(data[n:]) {
+			sub, rest, ok := decodeBytes(data)
+			if !ok {
 				return errTruncated
 			}
-			if err := unmarshalResize(data[n:n+int(length)], &ui.Width, &ui.Height); err != nil {
+			if err := unmarshalResize(sub, &ui.Width, &ui.Height); err != nil {
 				return err
 			}
-			data = data[n+int(length):]
+			data = rest
 		case 9: // LatchControl
-			length, n := decodeVarint(data)
-			if n == 0 || int(length) > len(data[n:]) {
+			sub, rest, ok := decodeBytes(data)
+			if !ok {
 				return errTruncated
 			}
 			ctrl := &LatchControl{}
-			if err := ctrl.unmarshal(data[n : n+int(length)]); err != nil {
+			if err := ctrl.unmarshal(sub); err != nil {
 				return err
 			}
 			ui.Control = ctrl
-			data = data[n+int(length):]
+			data = rest
 		default:
 			skip := skipField(data, wtype)
 			if skip == 0 {
@@ -560,12 +575,12 @@ func (ui *UserInstruction) unmarshalKeystroke(data []byte) error {
 		}
 		data = data[n:]
 		if field == 4 {
-			length, n := decodeVarint(data)
-			if n == 0 || int(length) > len(data[n:]) {
+			v, rest, ok := decodeBytes(data)
+			if !ok {
 				return errTruncated
 			}
-			ui.Keys = append(ui.Keys, data[n:n+int(length)]...)
-			data = data[n+int(length):]
+			ui.Keys = append(ui.Keys, v...)
+			data = rest
 		} else {
 			skip := skipField(data, wtype)
 			if skip == 0 {
@@ -627,12 +642,12 @@ func (c *LatchControl) unmarshal(data []byte) error {
 			c.Type = uint32(v)
 			data = data[n:]
 		case 11:
-			length, n := decodeVarint(data)
-			if n == 0 || int(length) > len(data[n:]) {
+			v, rest, ok := decodeBytes(data)
+			if !ok {
 				return errTruncated
 			}
-			c.Payload = append([]byte(nil), data[n:n+int(length)]...)
-			data = data[n+int(length):]
+			c.Payload = append([]byte(nil), v...)
+			data = rest
 		default:
 			skip := skipField(data, wtype)
 			if skip == 0 {

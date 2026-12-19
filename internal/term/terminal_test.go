@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newTerm(cols, rows int) *Terminal { return New(cols, rows, 100) }
@@ -61,6 +62,34 @@ func TestAutowrapIsDelayedUntilTheNextCharacter(t *testing.T) {
 	feed(term, "\x1b[?7h")
 	if !term.Modes().Autowrap {
 		t.Error("DECAWM did not turn back on")
+	}
+}
+
+// Filling a row leaves the cursor in its last column with the wrap pending.
+// Erasing, inserting or deleting cells there clears the pending wrap, as in
+// xterm, so the next character is written in that column instead of opening
+// a new row.
+func TestEditingTheRowClearsAPendingWrap(t *testing.T) {
+	for _, test := range []struct{ sequence, want string }{
+		{"\x1b[K", "abcdX"},
+		{"\x1b[1K", "    X"},
+		{"\x1b[2K", "    X"},
+		{"\x1b[?K", "abcdX"},
+		{"\x1b[J", "abcdX"},
+		{"\x1b[1J", "    X"},
+		{"\x1b[2J", "    X"},
+		{"\x1b[X", "abcdX"},
+		{"\x1b[@", "abcdX"},
+		{"\x1b[P", "abcdX"},
+	} {
+		term := newTerm(5, 3)
+		feed(term, "abcde"+test.sequence+"X")
+		if got := term.Text(); got != test.want {
+			t.Errorf("%q: screen =\n%s\nwant\n%s", test.sequence, visible(got), visible(test.want))
+		}
+		if c := term.Cursor(); c.X != 4 || c.Y != 0 {
+			t.Errorf("%q: cursor = (%d,%d), want (4,0)", test.sequence, c.X, c.Y)
+		}
 	}
 }
 
@@ -136,12 +165,162 @@ func TestEraseDisplayKeepsTheClearedScreenInScrollback(t *testing.T) {
 	}
 }
 
+// Some clears erase the scrollback first and the display second: macOS's
+// clear(1) writes CSI 3 J before CSI H CSI 2 J, and the older ncurses clear
+// programs did the same. The rows the display erase wipes are the ones the
+// scrollback erase just dropped, so they must not be kept in the history: the
+// screen and the scrollback both end up empty.
+func TestScrollbackEraseBeforeDisplayEraseLeavesNothingToScroll(t *testing.T) {
+	term := New(10, 4, 100)
+	feed(term, "one\r\ntwo\r\n\r\n$ ")
+	feed(term, "\x1b[3J\x1b[H\x1b[2J")
+	expectText(t, term, "")
+	if got := term.Scrollback(); got != 0 {
+		t.Fatalf("scrollback = %d after a scrollback erase, want 0", got)
+	}
+	if term.Scroll(1) {
+		t.Fatal("the cleared screen is still reachable with the wheel")
+	}
+}
+
+// The scrollback erase only covers the display erase that belongs to the same
+// clear. Output in between starts a new history, so a program that clears after
+// it still gets the screen it wipes kept in the scrollback.
+func TestScrollbackEraseDoesNotSuppressALaterProgramClear(t *testing.T) {
+	term := New(10, 4, 100)
+	feed(term, "one\r\ntwo\r\n")
+	feed(term, "\x1b[3J")
+	feed(term, "$ \x1b[H\x1b[2J")
+	if got := term.Scrollback(); got != 3 {
+		t.Fatalf("scrollback = %d, want the three cleared rows", got)
+	}
+}
+
+// A scrollback erase pairs with the display erase of one clear only. A terminal
+// reset in between ends the pairing, so a program's later display erase keeps
+// the screen it wipes in the scrollback again.
+func TestClearScreenEndsTheScrollbackErasePairing(t *testing.T) {
+	term := New(10, 4, 100)
+	feed(term, "one")
+	feed(term, "\x1b[3J")
+	if !term.ClearScreen() {
+		t.Fatal("ClearScreen refused the main screen")
+	}
+	feed(term, "\x1b[H\x1b[2J")
+	if got := term.Scrollback(); got != 1 {
+		t.Fatalf("scrollback = %d after a clear and a program's display erase, want the wiped row", got)
+	}
+}
+
+func TestSoftResetEndsTheScrollbackErasePairing(t *testing.T) {
+	term := New(10, 4, 100)
+	feed(term, "one")
+	feed(term, "\x1b[3J")
+	feed(term, "\x1b[!p")
+	feed(term, "\x1b[H\x1b[2J")
+	if got := term.Scrollback(); got != 1 {
+		t.Fatalf("scrollback = %d after a soft reset and a program's display erase, want the wiped row", got)
+	}
+}
+
 func TestEraseDisplayDoesNotKeepTheBlankRowsBelowTheContent(t *testing.T) {
 	term := New(10, 6, 100)
 	feed(term, "one")
 	feed(term, "\x1b[H\x1b[2J")
 	if got := term.Scrollback(); got != 1 {
 		t.Fatalf("scrollback = %d, want only the row that held content", got)
+	}
+}
+
+func TestRepeatedEraseDisplayDoesNotGrowScrollbackWithRefreshFrames(t *testing.T) {
+	term := New(12, 4, 100)
+	feed(term, "before\r\n")
+
+	feed(term, "\x1b[H\x1b[2J")
+	history := term.Scrollback()
+	feed(term, "\x1b[Hframe one")
+	feed(term, "\x1b[H\x1b[2J")
+	feed(term, "\x1b[Hframe two")
+	feed(term, "\x1b[H\x1b[2J")
+
+	if got := term.Scrollback(); got != history {
+		t.Fatalf("scrollback = %d after repeated refresh clears, want %d", got, history)
+	}
+	expectText(t, term, "")
+}
+
+func TestMainScreenClearBetweenProgramsWithoutCommandMarkers(t *testing.T) {
+	screen := New(20, 5, 100)
+	const start = "\x1b[?1h\x1b=\x1b[?25l\x1b[H\x1b[2J"
+	feed(screen, "$ top\r\n"+start+"first top")
+	// Enter goes to top while it is running. Its redraw stays out of history.
+	screen.AllowScrollbackOnClear()
+	feed(screen, "\x1b[H\x1b[2Jlast frame\x1b[?1l\x1b>\r\n\x1b[?25h$ top")
+	screen.AllowScrollbackOnClear()
+	feed(screen, "\r\n"+start+"second top")
+	screen.Scroll(5)
+	expectText(t, screen, "$ top\nlast frame\n$ top\nsecond top")
+}
+
+func TestMainScreenClearAfterTopEditsItsRefreshInterval(t *testing.T) {
+	screen := New(20, 6, 100)
+	const keypad, normal = "\x1b[?1h\x1b=", "\x1b[?1l\x1b>"
+	const clear = "\x1b[H\x1b[2J"
+	feed(screen, "$ top\r\n"+keypad+"\x1b[?25l"+clear+"top\x1b[?25h")
+	// top shows the cursor for the interval prompt, then clears for help.
+	screen.AllowScrollbackOnClear()
+	feed(screen, "\x1b[?25l"+clear+"help"+clear+"last frame"+normal+"\r\n\x1b[?25h")
+	// A line editor can enable the application keypad at its own prompt.
+	feed(screen, keypad+"$ top")
+	screen.AllowScrollbackOnClear()
+	feed(screen, normal+"\r\n"+keypad+"\x1b[?25l"+clear+"second top")
+	screen.Scroll(6)
+	expectText(t, screen, "$ top\nlast frame\n$ top\nsecond top")
+}
+
+func TestLocalInputDoesNotRestoreErasedHistoryOrSaveRedraws(t *testing.T) {
+	const clear = "\x1b[H\x1b[2J"
+	for _, test := range []struct{ name, output string }{
+		{"erased history", "discard\x1b[3J"},
+		{"mouse reporting", clear + "\x1b[?1000hmenu"},
+		{"hidden cursor", clear + "\x1b[?25lframe"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			screen := New(20, 5, 100)
+			feed(screen, test.output)
+			screen.AllowScrollbackOnClear()
+			feed(screen, clear+"new frame")
+			if got := screen.Scrollback(); got != 0 {
+				t.Fatalf("scrollback contains %d erased or redrawn rows", got)
+			}
+		})
+	}
+}
+
+func TestLocalInputDoesNotOverrideReportedCommandStart(t *testing.T) {
+	screen := New(20, 5, 100)
+	screen.SetPromptToken("t")
+	feed(screen, "$ docker stats\r\n\x1b]133;C;motty=t\x07\x1b[H\x1b[2Jframe one\r\nmore")
+	screen.AllowScrollbackOnClear()
+	feed(screen, "\x1b[H\x1b[2Jframe two")
+	screen.Scroll(5)
+	expectText(t, screen, "$ docker stats\nframe two")
+}
+
+func TestCommandStartAllowsANewMainScreenClearInScrollback(t *testing.T) {
+	term := New(12, 4, 100)
+	term.SetPromptToken("t")
+	feed(term, "before\r\n\x1b]133;C;motty=t\x07")
+
+	feed(term, "\x1b[H\x1b[2Jframe")
+	feed(term, "\x1b[H\x1b[2J")
+	historyAfterRefresh := term.Scrollback()
+
+	feed(term, "\x1b]133;C;motty=t\x07")
+	feed(term, "\x1b[Hnew frame")
+	feed(term, "\x1b[H\x1b[2J")
+	if got := term.Scrollback(); got <= historyAfterRefresh {
+		t.Fatalf("scrollback = %d after a new command clear, want more than %d", got, historyAfterRefresh)
 	}
 }
 
@@ -289,6 +468,51 @@ func TestAppendRetainedTextDoesNotExportConcealedCells(t *testing.T) {
 	terminal.Write([]byte("shown \x1b[8msecret\x1b[0m"))
 	if got, want := string(terminal.AppendRetainedText(nil)), "shown"; got != want {
 		t.Fatalf("concealed retained text = %q, want %q", got, want)
+	}
+}
+
+func TestAppendRetainedTextWithTimestampsUsesOnlyLogicalLineHeads(t *testing.T) {
+	screen := New(5, 2, 20)
+	feed(screen, "old\r\n")
+	stamp := time.Date(2026, 1, 2, 23, 59, 59, 0, time.Local).Unix()
+	screen.SetClock(func() int64 { return stamp })
+	feed(screen, "first")
+	stamp++ // The wrapped continuation arrives after midnight.
+	feed(screen, "界\r\n     ")
+	stamp++
+	feed(screen, "下行\r\n\x1b[8mhide\x1b[0m\r\nlast\r\n    ")
+	got := screen.AppendRetainedTextWithTimestamps([]byte("prefix:"))
+	want := "prefix:old\n2026-01-02 23:59:59 first界\n2026-01-03 00:00:00 下行\n\n2026-01-03 00:00:01 last"
+	if string(got) != want {
+		t.Fatalf("timestamped text = %q, want %q", got, want)
+	}
+	feed(screen, "\x1b[?1049h\x1b[Halt")
+	if got := screen.AppendRetainedTextWithTimestamps(nil); string(got) != "alt" {
+		t.Fatalf("alternate screen = %q", got)
+	}
+}
+
+func TestAppendRetainedTextAcrossDaylightSavingTransitions(t *testing.T) {
+	zone, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		start time.Time
+		want  string
+	}{
+		{time.Date(2025, 3, 9, 6, 59, 59, 0, time.UTC), "2025-03-09 01:59:59 before\n2025-03-09 03:00:00 after"},
+		{time.Date(2025, 11, 2, 5, 59, 59, 0, time.UTC), "2025-11-02 01:59:59 before\n2025-11-02 01:00:00 after"},
+	} {
+		screen := New(10, 2, 0)
+		stamp := test.start.Unix()
+		screen.SetClock(func() int64 { return stamp })
+		feed(screen, "before\r\n")
+		stamp++
+		feed(screen, "after")
+		if got := string(screen.appendRetainedText(nil, zone)); got != test.want {
+			t.Errorf("output at %v = %q, want %q", test.start, got, test.want)
+		}
 	}
 }
 
@@ -600,7 +824,7 @@ func TestRepliesToQueries(t *testing.T) {
 		"\x1b[0n",
 		"\x1b[3;7R",
 		"\x1b[?3;7R",
-		"\x1b[?62;22c", "\x1b[?62;22c", "\x1b[>1;10;0c", "\x1b[?62;22c",
+		"\x1b[?62;4;22c", "\x1b[?62;4;22c", "\x1b[>1;10;0c", "\x1b[?62;4;22c",
 		"\x1b[?25;1$y", "\x1b[?2004;2$y", "\x1b[?9999;0$y", "\x1b[4;2$y",
 		"\x1b[?1;1$y",
 		"\x1b]10;rgb:aaaa/bbbb/cccc\x1b\\", "\x1b]11;rgb:0101/0202/0303\x1b\\",
@@ -726,6 +950,10 @@ func TestUnsupportedStringsAreSkipped(t *testing.T) {
 	expectText(t, term, "abcde")
 }
 
+// TestC1BytesAreNotStringControls keeps issue #36 fixed: an eight-bit C1 value
+// is a UTF-8 continuation byte inside a control string, so it is payload and
+// never a terminator. The code point it stands for is another matter: U+009C
+// written as its own two bytes ends the string (see c1_test.go).
 func TestC1BytesAreNotStringControls(t *testing.T) {
 	for _, b := range []byte{0x90, 0x9C, 0x9D, 0x9F} {
 		screen := newTerm(40, 3)
@@ -735,7 +963,9 @@ func TestC1BytesAreNotStringControls(t *testing.T) {
 			t.Fatalf("bare %x opened a control string", b)
 		}
 
-		for _, payload := range []string{string([]byte{b}), string(rune(b))} {
+		// The byte is payload on its own, and as the middle byte of a
+		// three-byte character such as U+2733, which really does carry 0x9C.
+		for _, payload := range []string{string([]byte{b}), "\xe2" + string([]byte{b}) + "\xb3"} {
 			screen := newTerm(40, 3)
 			feed(screen, "\x1b]0;previous\x07\x1b]0;left"+payload+"right")
 			if screen.Title() != "previous" || screen.Text() != "" || screen.state != stOSC {

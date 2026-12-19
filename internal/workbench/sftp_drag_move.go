@@ -161,6 +161,13 @@ func (state *State) moveSFTPEntries(view *sftpView, sourceDir string, entries []
 	if view == nil || view.worker == nil || view.busy {
 		return false
 	}
+	return state.moveSFTPEntriesNow(view, sourceDir, entries, targetDir)
+}
+
+func (state *State) moveSFTPEntriesNow(view *sftpView, sourceDir string, entries []sftpclient.Entry, targetDir string) bool {
+	if view.compression.blocksMove(false, sourceDir, entries, targetDir) {
+		return false
+	}
 	if !validFileMoveTarget(false, sourceDir, entries, targetDir) {
 		return false
 	}
@@ -214,6 +221,9 @@ type localMoveResult struct {
 // window thread, matching submitLocalDelete's async lifecycle.
 func (state *State) moveLocalEntries(view *sftpView, sourceDir string, entries []sftpclient.Entry, targetDir string) bool {
 	if view == nil || view.localBusy {
+		return false
+	}
+	if view.compression.blocksMove(true, sourceDir, entries, targetDir) {
 		return false
 	}
 	if !validFileMoveTarget(true, sourceDir, entries, targetDir) {
@@ -276,8 +286,8 @@ func (state *State) finishLocalMove(view *sftpView, result localMoveResult) {
 		state.listLocal(view, view.lfolder.path)
 	}
 	if view.detached != nil {
-		view.detached.refreshDirectoryTreeNode(true, result.sourceDir)
-		view.detached.refreshDirectoryTreeNode(true, result.targetDir)
+		view.detached.refreshDirectoryTreeNodeForView(view, result.sourceDir)
+		view.detached.refreshDirectoryTreeNodeForView(view, result.targetDir)
 	}
 	if result.err != nil {
 		detail := fmt.Sprintf(messages.SFTPErrorFmt, result.err)
@@ -313,7 +323,11 @@ func (view *sftpView) flushDeferredPanelListings() {
 }
 
 func (state *State) sftpPanelCanDrag(view *sftpView, folder *sftpFolder) bool {
-	if view == nil || folder == nil || folder.searching() || folder.path == "" {
+	return view.panelRowsReady(folder) && !folder.searching()
+}
+
+func (view *sftpView) panelRowsReady(folder *sftpFolder) bool {
+	if view == nil || folder == nil || folder.path == "" {
 		return false
 	}
 	if view.dialog != sftpDialogNone || view.editPath != "" || view.bookmarksOpen || folder.headerMenuOpen {
@@ -420,7 +434,7 @@ func (state *State) focusTerminalAfterPathDrop(session *Session) {
 	if session == nil || session.term == nil {
 		return
 	}
-	if state.activeSessionID != session.ID {
+	if state.activeSessionID != session.ID || state.activeSection != sectionTerminal {
 		state.ActivatePane(session.ID)
 	}
 	session.term.pageIdentity(session.ID)
@@ -588,8 +602,8 @@ func (state *State) paintSFTPPanelDrag(canvas *gfx.Canvas, s *sftpPanelScratch, 
 				rowWidth = s.rowWidth
 			}
 			rect := gfx.Rect{
-				X:      body.X,
-				Y:      body.Y + float32(index)*sftpRowHeight - folder.scrollOffset,
+				X:      s.listRows.X,
+				Y:      s.listRows.Y + float32(index)*sftpRowHeight - folder.scrollOffset,
 				Width:  rowWidth,
 				Height: sftpRowHeight,
 			}

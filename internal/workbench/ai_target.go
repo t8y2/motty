@@ -77,6 +77,8 @@ func desktopProtocol(session *Session) string {
 		return "VNC"
 	case session.host.Protocol == protocolRDP:
 		return "RDP"
+	case session.host.Protocol == protocolSPICE:
+		return "SPICE"
 	}
 	return ""
 }
@@ -135,6 +137,56 @@ func (state *State) aiTargetLabel(target gate.SessionInfo) string {
 	return target.Title + " · " + target.Address
 }
 
+// aiConnectionLabel uses the current tab position for display. The pane
+// position distinguishes connections that share a split tab.
+func (state *State) aiConnectionLabel(id uint32, title string, visualTabs []layoutcore.WorkspaceInfo) string {
+	return numberedAITarget(state.aiConnectionNumber(id, visualTabs), title)
+}
+
+func (state *State) aiConnectionNumber(id uint32, visualTabs []layoutcore.WorkspaceInfo) string {
+	workspace, pane, ok := state.deck.PaneForSession(layoutcore.SessionID(id))
+	if !ok {
+		return ""
+	}
+	number := state.workspaceTabNumber(workspace, visualTabs)
+	if number != "" {
+		var scratch [layoutcore.MaxPanes]layoutcore.Pane
+		panes := state.deck.Panes(workspace, scratch[:0])
+		for index, candidate := range panes {
+			if candidate.ID == pane {
+				number = aiPaneNumber(number, index, len(panes))
+				break
+			}
+		}
+	}
+	return number
+}
+
+func (state *State) aiSessionTabNumber(info gate.SessionInfo, visualTabs []layoutcore.WorkspaceInfo) string {
+	id, err := strconv.ParseUint(info.ID, 10, 32)
+	if err != nil {
+		return ""
+	}
+	return state.aiConnectionNumber(uint32(id), visualTabs)
+}
+
+func aiPaneNumber(number string, index, count int) string {
+	if number != "" && count > 1 {
+		return number + "." + strconv.Itoa(index+1)
+	}
+	return number
+}
+
+func numberedAITarget(number, title string) string {
+	if number == "" {
+		return title
+	}
+	if title == "" {
+		return number
+	}
+	return number + ":" + title
+}
+
 // aiCallTargetLabel names the connections a tool call operates on when they are
 // not just this request's default. The tool card shows the label, so a call
 // that the risk policy runs without asking on another connection still says
@@ -152,22 +204,19 @@ func (state *State) aiCallTargetLabel(call llm.ToolCall, run *aiRun) string {
 	if args.Session != "" {
 		handles = append([]string{args.Session}, handles...)
 	}
+	routing := gate.Gate{Target: &run.target, References: run.references, TabNumberRouting: true}
 	cross := false
-	for _, handle := range handles {
-		if handle != "" && handle != run.target.ID {
-			cross = true
-			break
-		}
-	}
-	if !cross {
-		return ""
-	}
 	labels := make([]string, 0, len(handles))
 	for _, handle := range handles {
 		if handle == "" {
 			continue // an omitted session is the default, which the card does not repeat
 		}
-		label, ok := state.aiCallHandleLabel(handle, run)
+		id, err := routing.ResolveSession(handle)
+		if err != nil {
+			return ""
+		}
+		cross = cross || id != run.target.ID
+		label, ok := state.aiCallHandleLabel(id, run)
 		if !ok {
 			// The gate refuses a connection this request never named; the card
 			// does not pretend it is one of them.
@@ -175,7 +224,25 @@ func (state *State) aiCallTargetLabel(call llm.ToolCall, run *aiRun) string {
 		}
 		labels = append(labels, label)
 	}
+	if !cross {
+		return ""
+	}
 	return strings.Join(labels, "; ")
+}
+
+// aiForgetClosedSession updates the picker only. An in-flight request keeps
+// its original bindings, and a reopened connection must be selected anew.
+func (state *State) aiForgetClosedSession(id uint32) {
+	ai := &state.ai
+	handle := sessionHandle(id)
+	ai.extras = slices.DeleteFunc(ai.extras, func(info gate.SessionInfo) bool { return info.ID == handle })
+	if ai.target.ID != handle {
+		return
+	}
+	ai.target = gate.SessionInfo{}
+	if extras := state.aiExtraTargets(); len(extras) > 0 {
+		ai.target, ai.extras = extras[0], extras[1:]
+	}
 }
 
 // aiCallHandleLabel resolves one handle of a call in flight to the connection
@@ -276,7 +343,6 @@ func (state *State) aiSelectedIDs() []uint32 {
 // Sessions that are gone are skipped.
 func (state *State) aiSetSelected(ids []uint32) {
 	state.dropEscalationApprovals()
-	state.ai.retry, state.ai.answerOnly = false, false
 	state.ai.target, state.ai.extras = gate.SessionInfo{}, nil
 	for _, id := range ids {
 		session, ok := state.sessionByIDPointer(id)
@@ -310,9 +376,9 @@ func (state *State) aiAppendQuestion(question, key, label string) {
 		break
 	}
 	if changed && label != "" {
-		state.ai.items = append(state.ai.items, aiItem{kind: aiTargetChange, text: label})
+		state.ai.appendItem(aiItem{kind: aiTargetChange, text: label})
 	}
-	state.ai.items = append(state.ai.items, aiItem{kind: aiUser, text: question, targetKey: key, targetLabel: label})
+	state.ai.appendItem(aiItem{kind: aiUser, text: question, targetKey: key, targetLabel: label})
 }
 
 // aiRequestReferences are the connections besides the default that a question
@@ -437,24 +503,11 @@ func (state *State) aiTabTerminals(workspace layoutcore.WorkspaceID) []uint32 {
 func (state *State) aiTargetOptions() []components.SelectItem {
 	m := state.messages.AIPanel
 	selected := state.aiSelectedIDs()
+	visualTabs := state.visualWorkspaceTabs()
 	options := []components.SelectItem{{ID: hitAITargets.At(0), Label: m.TargetNone, Selected: len(selected) == 0, Icon: lucideIcons[iconTerminal]}}
-	for _, tab := range state.workspaceTabs {
-		ids := state.aiTabTerminals(tab.ID)
-		if len(ids) < 2 {
-			continue
-		}
-		all := true
-		for _, id := range ids {
-			all = all && slices.Contains(selected, id)
-		}
-		options = append(options, components.SelectItem{ID: hitAITargetTabs.At(int(tab.ID)),
-			Label: fmt.Sprintf(m.TargetGroupFmt, state.tabLabel(tab), len(ids)), Selected: all,
-			Icon: lucideIcons[iconTerminal]})
-	}
-	for index := range state.sessions {
-		session := &state.sessions[index]
+	appendConnection := func(session *Session, number string) {
 		if session.term == nil {
-			continue
+			return
 		}
 		info := aiSessionInfo(session)
 		status := m.TargetConnected
@@ -462,9 +515,35 @@ func (state *State) aiTargetOptions() []components.SelectItem {
 			status = m.TargetDisconnected
 		}
 		options = append(options, components.SelectItem{ID: hitAITargets.At(int(session.ID)),
-			Label: info.Title, Hint: state.aiTargetLabel(info) + " · " + status, Disabled: !info.Ready,
+			Label: numberedAITarget(number, info.Title), Hint: state.aiTargetLabel(info) + " · " + status, Disabled: !info.Ready,
 			Selected: slices.Contains(selected, session.ID),
 			Icon:     state.hostIconArt(session.host.Icon, session.host.System, session.host.Protocol)})
+	}
+	var scratch [layoutcore.MaxPanes]layoutcore.Pane
+	for _, tab := range visualTabs {
+		number := state.workspaceTabNumber(tab.ID, visualTabs)
+		if ids := state.aiTabTerminals(tab.ID); len(ids) > 1 {
+			all := true
+			for _, id := range ids {
+				all = all && slices.Contains(selected, id)
+			}
+			label := fmt.Sprintf(m.TargetGroupFmt, state.tabLabel(tab), len(ids))
+			options = append(options, components.SelectItem{ID: hitAITargetTabs.At(int(tab.ID)),
+				Label: numberedAITarget(number, label), Selected: all, Icon: lucideIcons[iconTerminal]})
+		}
+		panes := state.deck.Panes(tab.ID, scratch[:0])
+		for index, pane := range panes {
+			if session, ok := state.sessionByIDPointer(uint32(pane.SessionID)); ok {
+				appendConnection(session, aiPaneNumber(number, index, len(panes)))
+			}
+		}
+	}
+	// A session without a tab can still be selected after the numbered tabs.
+	for index := range state.sessions {
+		session := &state.sessions[index]
+		if _, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID)); !ok {
+			appendConnection(session, "")
+		}
 	}
 	return options
 }
@@ -577,10 +656,21 @@ func aiTargetListWidth(canvas *gfx.Canvas, options []components.SelectItem, size
 	return min(max(widest+chrome, minimum), maximum)
 }
 
-func (state *State) paintAITargetSelect(canvas *gfx.Canvas) {
+// aiTargetSelectFrame is the window whose canvas paints the target selector.
+// window is the full window rect for popup placement and dismissal, area is
+// where an open list may be placed, and drawer says the assistant is a modal
+// drawer in the main window whose popup sits above the drawer layer in the
+// dialog focus scope.
+type aiTargetSelectFrame struct {
+	window gfx.Rect
+	area   gfx.Rect
+	drawer bool
+}
+
+func (state *State) paintAITargetSelect(canvas *gfx.Canvas, frame aiTargetSelectFrame, popups *popupMenus) {
 	panel, m := &state.ai.panel, state.messages.AIPanel
 	bounds := panel.targetBounds
-	if !state.aiPanelVisible() || bounds.Width <= 0 || state.modal != modalNone {
+	if !state.aiPanelVisible() || bounds.Width <= 0 || state.modalBlocksPanel() {
 		panel.targetOpen = false
 		return
 	}
@@ -595,15 +685,16 @@ func (state *State) paintAITargetSelect(canvas *gfx.Canvas) {
 	if target.ID != "" {
 		status := m.TargetConnected
 		session, err := state.aiTargetSession()
+		value = target.Title
 		if err == nil {
 			icon = state.hostIconArt(session.host.Icon, session.host.System, session.host.Protocol)
+			value = state.aiConnectionLabel(session.ID, target.Title, state.visualWorkspaceTabs())
 		}
 		if err != nil || !aiSessionInfo(session).Ready {
 			status = m.TargetDisconnected
 		} else if state.ai.run != nil {
 			status = m.TargetLocked
 		}
-		value = target.Title
 		hint = state.aiTargetLabel(target) + " · " + status
 		if more := state.aiExtraCount(); more > 0 {
 			more := " +" + strconv.Itoa(more)
@@ -627,10 +718,9 @@ func (state *State) paintAITargetSelect(canvas *gfx.Canvas) {
 	// The list opens below the selector, or above it with more room there, and
 	// is shortened to that room: the theme's popup rule, inside the window under
 	// its title bar.
-	area := gfx.Rect{Y: windowBarHeight, Width: state.viewport.Width, Height: max(state.viewport.Height-windowBarHeight, 0)}
 	content, _ := components.PlaceOverlay(bounds, gfx.Size{
 		Width: aiTargetListWidth(canvas, options, state.Theme().Metrics.FontSizeM), Height: float32(8 + len(options)*32),
-	}, area, components.OverlayPlacement{Side: components.OverlayBottom, Align: components.OverlayAlignStart, SideOffset: 4, Margin: 8, Fit: true})
+	}, frame.area, components.OverlayPlacement{Side: components.OverlayBottom, Align: components.OverlayAlignStart, SideOffset: 4, Margin: 8, Fit: true})
 	// A narrow panel is a modal drawer. Its trigger must remain in that focus
 	// scope even though the menu is painted outside the body's clip. The trigger
 	// belongs to the drawer's layer, below dialogs and overlay menus, so an open
@@ -641,7 +731,7 @@ func (state *State) paintAITargetSelect(canvas *gfx.Canvas) {
 	// dialog. Lowering it to drawerLayer to fix the bleed would move the problem
 	// to the list instead of solving it.
 	layer := popupLayer
-	if !state.aiDocked(state.deck.ActiveWorkspace(), state.viewport) {
+	if frame.drawer {
 		layer = dialogLayer + 1
 		canvas.PushFocusScope(dialogScope)
 		defer canvas.PopFocusScope()
@@ -654,11 +744,11 @@ func (state *State) paintAITargetSelect(canvas *gfx.Canvas) {
 		TriggerID: hitAITarget, Label: m.Target, Value: value, Hint: hint, Open: panel.targetOpen,
 		Size: components.SelectSizeXSmall, Icon: icon,
 		Disabled: state.ai.run != nil, Content: content, Layer: layer,
-		DismissID: hitAITargetDismiss, Scope: hitAITarget, Viewport: state.windowRect(), Scroll: state.selectScroll(panel.targetOpen, hitAITargetDismiss),
+		DismissID: hitAITargetDismiss, Scope: hitAITarget, Viewport: frame.window, Scroll: popups.selectScroll(panel.targetOpen, hitAITargetDismiss),
 	})
 	defer control.End()
 	if panel.targetOpen {
-		state.menuPlaced(control.ContentBounds())
+		popups.placed(control.ContentBounds())
 	}
 	for _, option := range options {
 		control.AddItem(option)

@@ -1,7 +1,9 @@
 package workbench
 
 import (
+	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"sort"
 	"strconv"
@@ -21,15 +23,16 @@ import (
 )
 
 var (
-	remoteLogHits       = tree.Feature("remote-logs")
-	hitServerLogs       = tree.ID(remoteLogHits, "toggle")
-	hitRemoteLogDivider = tree.ID(remoteLogHits, "divider")
-	hitRemoteLogDismiss = tree.ID(remoteLogHits, "dismiss")
-	hitRemoteLogSudo    = tree.ID(remoteLogHits, "sudo")
-	hitRemoteLogName    = tree.ID(remoteLogHits, "name")
-	hitRemoteLogPath    = tree.ID(remoteLogHits, "path")
-	hitRemoteLogOutput  = tree.ID(remoteLogHits, "output")
-	hitRemoteLogBar     = tree.ID(remoteLogHits, "output-bar")
+	remoteLogHits          = tree.Feature("remote-logs")
+	hitServerLogs          = tree.ID(remoteLogHits, "toggle")
+	hitRemoteLogDivider    = tree.ID(remoteLogHits, "divider")
+	hitRemoteLogDismiss    = tree.ID(remoteLogHits, "dismiss")
+	hitRemoteLogSudo       = tree.ID(remoteLogHits, "sudo")
+	hitRemoteLogName       = tree.ID(remoteLogHits, "name")
+	hitRemoteLogPath       = tree.ID(remoteLogHits, "path")
+	hitRemoteLogOutput     = tree.ID(remoteLogHits, "output")
+	hitRemoteLogBar        = tree.ID(remoteLogHits, "output-bar")
+	hitRemoteLogAutoScroll = tree.ID(remoteLogHits, "auto-scroll")
 )
 
 const (
@@ -73,7 +76,7 @@ func (state *State) serverLogsRailTool(session *Session, active bool) (barTool, 
 }
 
 func (session *Session) remoteLogHost() bool {
-	return session.HostID != 0 && session.host.isSSH() && !session.host.bootTerminal() && !session.host.interactiveOnly() && session.host.System != sshconn.SystemWindows
+	return session.HostID != 0 && session.host.isSSH() && !session.host.bootTerminal() && !session.host.probesDisabled() && session.host.System != sshconn.SystemWindows
 }
 
 func (state *State) clickRemoteLogs(id gfx.ID) bool {
@@ -142,7 +145,7 @@ func (state *State) remoteLogResize(event gfx.PointerEvent) gfx.EventResult {
 	return gfx.EventResult{Handled: true, Repaint: true}
 }
 
-func (state *State) declareRemoteLogs(c ui.C) {
+func (state *State) declareRemoteLogs() {
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
 	if !ok || session.remoteLogs == nil {
 		return
@@ -157,67 +160,73 @@ func (state *State) declareRemoteLogs(c ui.C) {
 	if view.buffer != nil {
 		view.buffer.snapshot(&view.snapshot)
 	}
-	c.Part("remote-logs")
-	ui.Column(c).Absolute().Left(frame.X).Top(frame.Y+frame.Height-height).
+	ui.Part("remote-logs")
+	ui.Column().Absolute().Left(frame.X).Top(frame.Y+frame.Height-height).
 		Size(frame.Width, height).Clip().Background(p.workspace).Children(func() {
-		ui.Slot(c).Height(7).FillWidth().Background(p.surface).HitWith(hitRemoteLogDivider, m.Title, gfx.HitOptions{SkipFocus: true, Cursor: gfx.PointerCursorResizeVertical}).
+		ui.Slot().Height(remoteLogSplitHeight).FillWidth().Background(p.surface).HitWith(hitRemoteLogDivider, m.Title, gfx.HitOptions{SkipFocus: true, Cursor: gfx.PointerCursorResizeVertical}).
 			Draw(func(d *ui.DrawContext) {
 				d.Canvas.Fill(gfx.Rect{X: d.Rect.X, Y: d.Rect.Y, Width: d.Rect.Width, Height: 1}, p.line)
 				d.Canvas.Fill(gfx.Rect{X: d.Rect.X + (d.Rect.Width-26)/2, Y: d.Rect.Y + 3, Width: 26, Height: 1}, p.muted)
 			})
-		ui.Row(c).Height(36).PadX(10).Gap(8).Items(ui.Center).Background(p.shell).Children(func() {
-			ui.Icon(c, lucideIcons[iconFileClock]).Size(16, 16)
-			ui.Text(c, m.Title).Weight(gfx.WeightSemibold).Color(p.text).Shrink(0)
-			ui.Text(c, session.Title).Color(p.muted).Grow(1).Ellipsis()
-			state.declareRemoteLogSudo(c, session)
+		ui.Row().Height(remoteLogHeaderHeight).PadX(10).Gap(8).Items(ui.Center).Background(p.shell).Children(func() {
+			ui.Icon(lucideIcons[iconFileClock]).Size(16, 16)
+			ui.Text(m.Title).Weight(gfx.WeightSemibold).Color(p.text).Shrink(0)
+			ui.Text(session.Title).Color(p.muted).Grow(1).Ellipsis()
+			state.declareRemoteLogSudo(session)
 			label, icon := m.Expand, remoteLogExpandIcon
 			if view.expanded {
 				label, icon = m.Restore, remoteLogRestoreIcon
 			}
-			if ui.Button(c, label).Icon(icon).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(label).Clicked() {
-				c.After(func() {
+			if ui.Button(label).Icon(icon).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(label).Clicked() {
+				ui.After(func() {
 					view.expanded = !view.expanded
 					state.fitWorkspaceTerminals(state.deck.ActiveWorkspace())
 				})
 			}
-			if ui.Button(c, m.Close).Icon(lucideIcons[iconClose]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.Close).Clicked() {
-				c.After(func() { state.closeRemoteLogs(session) })
+			if ui.Button(m.Close).Icon(lucideIcons[iconClose]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.Close).Clicked() {
+				ui.After(func() { state.closeRemoteLogs(session) })
 			}
 		})
-		ui.Slot(c).Height(1).FillWidth().Background(p.line)
-		ui.Row(c).Grow(1).FillWidth().Clip().Children(func() {
-			minPaths, minOutput := min(float32(150), frame.Width*.3), min(float32(260), frame.Width*.55)
-			width := min(view.pathSplit.Pos, max(minPaths, frame.Width-minOutput-8))
-			state.declareRemoteLogPaths(c, session, view, width)
-			ui.Splitter(c, &view.pathSplit).Mins(minPaths, minOutput).Label(m.ResizePaths)
-			// The output is what the splitter leaves of the row. The thickness is
-			// the one the last layout used, so the wrapped height the declaration
-			// measures is the paint's own.
-			outputWidth := float32(0)
-			if thickness := view.pathSplit.GetThickness(); thickness > 0 {
-				outputWidth = frame.Width - width - thickness
+		ui.Slot().Height(remoteLogRuleHeight).FillWidth().Background(p.line)
+		ui.Row().Grow(1).FillWidth().Clip().Children(func() {
+			thickness := view.pathSplit.GetThickness()
+			if thickness <= 0 {
+				thickness = 8
 			}
-			state.declareRemoteLogOutput(c, session, view, outputWidth, frame.Width-width >= 470)
+			minPaths, minOutput := min(float32(150), frame.Width*.3), min(float32(260), frame.Width*.55)
+			width := min(view.pathSplit.Pos, max(minPaths, frame.Width-minOutput-thickness))
+			if view.pathSplit.Pos > 0 {
+				width = max(width, minPaths)
+			}
+			state.declareRemoteLogPaths(session, view, width)
+			ui.Splitter(&view.pathSplit).Mins(minPaths, minOutput).Label(m.ResizePaths)
+			// The output is what the splitter leaves of the row. The thickness is
+			// the one the last layout used (defaulting to the splitter's 8px before
+			// the first layout), so the wrapped height the declaration measures
+			// matches the paint's own from the first frame.
+			outputWidth := max(0, frame.Width-width-thickness)
+			bodyHeight := max(0, height-remoteLogHeaderHeight-remoteLogRuleHeight-remoteLogSplitHeight)
+			state.declareRemoteLogOutput(session, view, outputWidth, bodyHeight, frame.Width-width >= 470)
 		})
 	})
 	if state.modal == modalNone && view.formMode != remoteLogFormNone {
-		state.declareRemoteLogForm(c, session, view)
+		state.declareRemoteLogForm(session, view)
 	}
 }
 
 // declareRemoteLogSudo is the log panel's form of the tools' privilege switch:
 // the same lock, wording and password dialog, sharing the session's flag, so a
 // log the account itself cannot read opens as root once it is on.
-func (state *State) declareRemoteLogSudo(c ui.C, session *Session) {
+func (state *State) declareRemoteLogSudo(session *Session) {
 	m := state.messages
 	label, style := m.SudoCommandsEnable, iconButtonQuiet
 	if session.sudoCommands {
 		label, style = m.SudoCommandsDisable, iconButtonActive
 	}
-	button := state.declareIconButton(c, hitRemoteLogSudo, iconLock, label, !session.canViewRemoteLogs(), style).
+	button := state.declareIconButton(hitRemoteLogSudo, iconLock, label, !session.canViewRemoteLogs(), style).
 		Size(28, 28)
 	if button.Clicked() {
-		c.After(func() { state.toggleRemoteLogSudo(session) })
+		ui.After(func() { state.toggleRemoteLogSudo(session) })
 	}
 }
 
@@ -246,7 +255,7 @@ func (state *State) restartRemoteLog(session *Session, view *remoteLogView) {
 	state.followRemoteLog(session, view, view.selected)
 }
 
-func (state *State) declareRemoteLogPaths(c ui.C, session *Session, view *remoteLogView, width float32) {
+func (state *State) declareRemoteLogPaths(session *Session, view *remoteLogView, width float32) {
 	m, p := state.messages.RemoteLogs, state.pal
 	host, saved := state.hostByID(session.HostID)
 	paths := host.RemoteLogPaths
@@ -255,23 +264,23 @@ func (state *State) declareRemoteLogPaths(c ui.C, session *Session, view *remote
 		view.paths.Select(selected)
 	}
 	if selected < 0 && view.selected != (remoteLogPath{}) {
-		c.After(func() { session.clearRemoteLog() })
+		ui.After(func() { session.clearRemoteLog() })
 	}
 	connected := session.canViewRemoteLogs() && view.cancel != nil && view.snapshot.ready && !view.snapshot.done
-	ui.Column(c).Width(width).FillHeight().Pad(8).Gap(5).Clip().Background(p.shell).Children(func() {
-		ui.Row(c).Height(32).Items(ui.Center).Gap(4).Children(func() {
-			ui.Text(c, m.Paths).Weight(gfx.WeightSemibold).Color(p.text).Grow(1).Ellipsis()
-			if ui.Button(c, m.Add).Icon(icons.Plus).IconOnly().Secondary().Size(28, 28).Shrink(0).
+	ui.Column().Width(width).FillHeight().Pad(8).Gap(5).Clip().Background(p.shell).Children(func() {
+		ui.Row().Height(32).Items(ui.Center).Gap(4).Children(func() {
+			ui.Text(m.Paths).Weight(gfx.WeightSemibold).Color(p.text).Grow(1).Ellipsis()
+			if ui.Button(m.Add).Icon(icons.Plus).IconOnly().Secondary().Size(28, 28).Shrink(0).
 				Tooltip(m.Add).Disabled(!saved || !session.canViewRemoteLogs()).Clicked() {
-				c.After(func() { view.editPath(remoteLogFormAdd, remoteLogPath{}) })
+				ui.After(func() { view.editPath(remoteLogFormAdd, remoteLogPath{}) })
 			}
 		})
 		if len(paths) == 0 {
-			ui.Text(c, m.NoPaths).Color(p.muted).FillWidth()
+			ui.Text(m.NoPaths).Color(p.muted).FillWidth()
 			return
 		}
 		var menuAnchor ui.Box
-		ui.List(c, &view.paths, len(paths), func(row ui.ListRow) {
+		ui.List(&view.paths, len(paths), func(row ui.ListRow) {
 			path := paths[row.Index]
 			live := row.Index == selected && connected
 			label := path.Name + " " + path.Path
@@ -283,17 +292,18 @@ func (state *State) declareRemoteLogPaths(c ui.C, session *Session, view *remote
 				row.Element.Background(p.surfaceSoft)
 			}
 			row.Element.Children(func() {
-				ui.Row(row.C).Fill().Items(ui.Center).Gap(8).Children(func() {
-					ui.Icon(row.C, icons.File).Size(16, 16).Shrink(0).Color(p.muted)
-					ui.Column(row.C).Grow(1).MinWidth(0).Gap(2).Children(func() {
-						ui.Text(row.C, path.Name).Weight(gfx.WeightMedium).Color(p.text).Ellipsis()
-						ui.Text(row.C, path.Path).Mono().FontSize(metrics.FontSizeS).Color(p.muted).Ellipsis()
+				ui.Row().Fill().Items(ui.Center).Gap(8).Children(func() {
+					ui.Icon(icons.File).Size(16, 16).Shrink(0).Color(p.muted)
+					ui.Column().Grow(1).MinWidth(0).Gap(2).Children(func() {
+						ui.Text(path.Name).Weight(gfx.WeightMedium).Color(p.text).Ellipsis()
+						ui.Text(path.Path).Mono().FontSize(metrics.FontSizeS).Color(p.muted).Ellipsis()
 					})
 					if live {
-						ui.Slot(row.C).Size(7, 7).Shrink(0).Radius(3.5).Background(p.success)
+						ui.Slot().Size(7, 7).Shrink(0).Radius(3.5).Background(p.success)
 					}
 					label := fmt.Sprintf(m.PathActionsFmt, path.Name)
-					more := ui.Button(row.C.Key(path.Path), label).Icon(icons.Ellipsis).IconOnly().Ghost().
+					ui.Key(path.Path)
+					more := ui.Button(label).Icon(icons.Ellipsis).IconOnly().Ghost().
 						Size(26, 26).Shrink(0).Tooltip(label).Disabled(!session.canViewRemoteLogs())
 					if more.Clicked() {
 						view.pathMenu = !view.pathMenu || view.pathMenuFor != path
@@ -309,7 +319,7 @@ func (state *State) declareRemoteLogPaths(c ui.C, session *Session, view *remote
 			index := view.paths.Selected()
 			if index >= 0 && index < len(paths) && index != selected {
 				path := paths[index]
-				c.After(func() { state.followRemoteLog(session, view, path) })
+				ui.After(func() { state.followRemoteLog(session, view, path) })
 			}
 		}
 		if !menuAnchor.Valid() || state.modal != modalNone || !session.canViewRemoteLogs() {
@@ -317,50 +327,71 @@ func (state *State) declareRemoteLogPaths(c ui.C, session *Session, view *remote
 			return
 		}
 		path := view.pathMenuFor
-		ui.Menu(c, menuAnchor, &view.pathMenu, func(menu *ui.MenuItems) {
+		ui.Menu(menuAnchor, &view.pathMenu, func(menu *ui.MenuItems) {
 			if menu.Item(m.Edit).Icon(icons.SquarePen).Clicked() {
-				c.After(func() { view.editPath(remoteLogFormEdit, path) })
+				ui.After(func() { view.editPath(remoteLogFormEdit, path) })
 			}
 			if menu.Item(m.Remove).Icon(icons.Trash2).Destructive().Clicked() {
-				c.After(func() { view.editPath(remoteLogFormDelete, path) })
+				ui.After(func() { view.editPath(remoteLogFormDelete, path) })
 			}
 		})
 	})
 }
 
-func (state *State) declareRemoteLogOutput(c ui.C, session *Session, view *remoteLogView, width float32, wide bool) {
+// The heights the output pane is laid out with. The scroll viewport is derived
+// from them, so the declaration and the clamp share one source.
+const (
+	remoteLogHeaderHeight  float32 = 36
+	remoteLogToolbarHeight float32 = 39
+	remoteLogStatusHeight  float32 = 30
+	remoteLogSplitHeight   float32 = 7
+	remoteLogRuleHeight    float32 = 1
+)
+
+func (state *State) declareRemoteLogOutput(session *Session, view *remoteLogView, width, bodyHeight float32, wide bool) {
 	m, p := state.messages.RemoteLogs, state.pal
-	ui.Column(c).Grow(1).MinWidth(0).FillHeight().Clip().Children(func() {
-		ui.Row(c).Height(39).PadX(8).Gap(6).Items(ui.Center).Children(func() {
+	ui.Column().Grow(1).MinWidth(0).FillHeight().Clip().Children(func() {
+		ui.Row().Height(remoteLogToolbarHeight).PadX(8).Gap(6).Items(ui.Center).Children(func() {
 			if wide {
-				ui.Text(c, view.selected.Path).Mono().Color(p.text).Grow(1).Ellipsis()
+				ui.Text(view.selected.Path).Mono().Color(p.text).Grow(1).Ellipsis()
 			}
-			ui.TextField(c, &view.query, m.Search, m.Search).Icon(lucideIcons[iconSearch]).Height(28).MinWidth(70).Grow(1)
-			state.declareRemoteLogAutoScroll(c, view)
+			ui.TextField(&view.query, m.Search, m.Search).Icon(lucideIcons[iconSearch]).Height(28).MinWidth(70).Grow(1)
+			state.declareRemoteLogAutoScroll(view)
 		})
-		ui.Slot(c).Height(1).FillWidth().Background(p.line)
+		ui.Slot().Height(remoteLogRuleHeight).FillWidth().Background(p.line)
 		view.updateMatches()
 		// The declaration sizes the content from the output's own width, so the
 		// scroll range is right on the frame the first lines arrive. The paint
 		// repeats the call with the width it actually got.
-		cols, _ := remoteLogColumns(c.Canvas(), width)
+		cols, _ := remoteLogColumns(ui.Canvas(), width)
 		view.refreshRows(cols)
-		scroll := ui.Scroll(c).Grow(1).FillWidth().Clip().Background(p.terminal).
+		contentHeight := max(float32(view.outputRows())*remoteLogRowHeight, 1)
+		statusHeight := float32(0)
+		if _, _, _, shown := state.remoteLogStatus(session, view); shown {
+			statusHeight = remoteLogStatusHeight + remoteLogRuleHeight
+		}
+		viewportHeight := max(0, bodyHeight-remoteLogToolbarHeight-remoteLogRuleHeight-statusHeight)
+		scroll := ui.Scroll().Grow(1).MinHeight(0).FillWidth().Clip().Background(p.terminal).
 			AlwaysScrollbars().ScrollbarSize(7).ScrollbarIDs(hitRemoteLogBar, gfx.ID{}).
 			ScrollbarLabels(m.Title, "").
 			HitWith(hitRemoteLogOutput, m.Title, gfx.HitOptions{Role: gfx.RoleGroup})
 		if area := scroll.ScrollState(); area != nil {
-			if view.resetScroll && !view.follow {
-				area.ScrollTo(0)
-			}
-			view.resetScroll = false
-			if view.follow != view.lastFollow {
+			if view.resetScroll {
+				view.resetScroll = false
+				if view.follow {
+					area.ScrollToEnd()
+				} else {
+					area.ScrollTo(0)
+				}
+				view.lastFollow = view.follow
+				view.lastOffset = area.Offset
+			} else if view.follow != view.lastFollow {
 				view.lastFollow = view.follow
 				if view.follow {
 					area.ScrollToEnd()
 				}
-			}
-			if area.Offset != view.lastOffset {
+				view.lastOffset = area.Offset
+			} else if area.Offset != view.lastOffset {
 				// The wheel or a drag moved the log: following follows only
 				// while the view is still at its end, as the old log's switch
 				// showed.
@@ -368,76 +399,80 @@ func (state *State) declareRemoteLogOutput(c ui.C, session *Session, view *remot
 				view.lastFollow = view.follow
 				view.lastOffset = area.Offset
 			}
+			if !view.follow {
+				// Keep the layout offset inside the current content range so
+				// shrinking content (such as a search filter or widening the
+				// window) does not lay the slot out above the viewport before
+				// reportScrolls clamps area.Offset.
+				maxOffset := max(contentHeight-viewportHeight, 0)
+				if area.Offset > maxOffset {
+					area.ScrollTo(maxOffset)
+					view.lastOffset = area.Offset
+				}
+				scroll.N().Scroll = area.Offset
+			}
 			view.scroll = area
 		}
 		scroll = scroll.Follow(view.follow)
 		scroll.Children(func() {
-			height := max(float32(view.outputRows())*remoteLogRowHeight, view.viewport, 1)
-			ui.Slot(c).FillWidth().Height(height).
+			ui.Slot().FillWidth().Height(contentHeight).
 				Draw(func(d *ui.DrawContext) { state.drawRemoteLogOutput(d, view) })
 		})
-		state.declareRemoteLogStatus(c, session, view)
+		state.declareRemoteLogStatus(session, view)
 	})
 }
 
-func (state *State) declareRemoteLogAutoScroll(c ui.C, view *remoteLogView) {
+func (state *State) declareRemoteLogAutoScroll(view *remoteLogView) {
 	label := state.messages.RemoteLogs.AutoScroll
-	width := c.Canvas().TextWidthWeight(label, metrics.FontSizeM, gfx.WeightMedium)
-	theme := state.switchTheme()
-	// The track and thumb keep Viva's switch geometry, scaled by the theme's
-	// density, so the control here matches ui.Switch elsewhere.
-	trackWidth, trackHeight := components.SwitchExtent(theme, false)
-	scale := theme.Metrics.ControlHeight / 32
-	thumbSize := trackHeight - 2*scale
-	ui.SwitchBase(c, &view.follow, label).
-		Size(trackWidth+8+width, max(28, trackHeight+10)).Shrink(0).HitOutset(0, 0, 0, 0).
-		Disabled(view.buffer == nil).Draw(func(d *ui.DrawContext) {
-		track := gfx.Rect{X: d.Rect.X, Y: d.Rect.Y + (d.Rect.Height-trackHeight)/2, Width: trackWidth, Height: trackHeight}
-		progress := float32(0)
-		if d.State.Checked {
-			progress = 1
-		}
-		look := components.SwitchRecipe(theme, d.State, progress)
-		if d.State.FocusVisible {
-			d.Canvas.RoundedOutline(gfx.Rect{X: track.X - 2, Y: track.Y - 2, Width: trackWidth + 4, Height: trackHeight + 4}, trackHeight/2+2, 2, look.Ring)
-		}
-		d.Canvas.Rounded(track, trackHeight/2, look.Track)
-		inset := 1 * scale
-		d.Canvas.Rounded(gfx.Rect{X: track.X + inset + progress*(trackWidth-thumbSize-2*inset), Y: track.Y + (trackHeight-thumbSize)/2, Width: thumbSize, Height: thumbSize}, thumbSize/2, look.Thumb)
-		color := state.pal.text
-		if d.State.Disabled {
-			color = state.pal.muted
-		}
-		d.Canvas.Label(label, gfx.Rect{X: track.X + trackWidth + 8, Y: d.Rect.Y, Width: width, Height: d.Rect.Height},
-			gfx.TextStyle{Size: metrics.FontSizeM, Weight: gfx.WeightMedium, Color: color})
+	disabled := view.buffer == nil
+	color := state.pal.text
+	if disabled {
+		color = state.pal.muted
+	}
+	ui.Row().Gap(8).Items(ui.Center).Shrink(0).Children(func() {
+		state.switchBox(hitRemoteLogAutoScroll, &view.follow, label).Disabled(disabled)
+		ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(color)
 	})
 }
-func (state *State) declareRemoteLogStatus(c ui.C, session *Session, view *remoteLogView) {
+func (state *State) remoteLogStatus(session *Session, view *remoteLogView) (status string, color gfx.Color, retry, shown bool) {
 	m, p := state.messages.RemoteLogs, state.pal
-	status, color, retry := "", p.muted, false
 	switch {
 	case !session.canViewRemoteLogs():
-		status, color = m.Disconnected, p.warning
+		return m.Disconnected, p.warning, false, true
 	case view.buffer == nil:
-		return
+		return "", gfx.Color{}, false, false
+	case errors.Is(view.snapshot.err, sshconn.ErrCommandRefused):
+		// The server only offers an interactive session, so it refused the
+		// command that would follow the log: guidance replaces the stream, and a
+		// retry would meet the same refusal.
+		return m.Unavailable, p.warning, false, true
 	case view.snapshot.done || view.cancel == nil:
-		status, color, retry = m.Stopped, p.warning, true
+		status = m.Stopped
 		if view.snapshot.err != nil {
 			status += " · " + view.snapshot.err.Error()
 			if !view.snapshot.ready && len(view.snapshot.lines) != 0 {
 				status = view.snapshot.lines[0]
 			}
 		}
+		return status, p.warning, true, true
 	case !view.snapshot.ready:
-		status = m.Connecting
+		return m.Connecting, p.muted, false, true
 	default:
+		return "", gfx.Color{}, false, false
+	}
+}
+
+func (state *State) declareRemoteLogStatus(session *Session, view *remoteLogView) {
+	status, color, retry, shown := state.remoteLogStatus(session, view)
+	if !shown {
 		return
 	}
-	ui.Slot(c).Height(1).FillWidth().Background(p.line)
-	ui.Row(c).Height(30).PadX(8).Gap(6).Items(ui.Center).Children(func() {
-		ui.Text(c, status).Color(color).Grow(1).Ellipsis()
-		if retry && ui.Button(c, m.Retry).Ghost().Shrink(0).Clicked() {
-			c.After(func() { state.followRemoteLog(session, view, view.selected) })
+	m, p := state.messages.RemoteLogs, state.pal
+	ui.Slot().Height(remoteLogRuleHeight).FillWidth().Background(p.line)
+	ui.Row().Height(remoteLogStatusHeight).PadX(8).Gap(6).Items(ui.Center).Children(func() {
+		ui.Text(status).Color(color).Grow(1).Ellipsis()
+		if retry && ui.Button(m.Retry).Ghost().Shrink(0).Clicked() {
+			ui.After(func() { state.followRemoteLog(session, view, view.selected) })
 		}
 	})
 }
@@ -448,7 +483,7 @@ func (view *remoteLogView) editPath(mode remoteLogForm, path remoteLogPath) {
 	view.path = *text.NewEditor(path.Path)
 }
 
-func (state *State) declareRemoteLogForm(c ui.C, session *Session, view *remoteLogView) {
+func (state *State) declareRemoteLogForm(session *Session, view *remoteLogView) {
 	m := state.messages.RemoteLogs
 	title := m.Add
 	if view.formMode == remoteLogFormEdit {
@@ -461,41 +496,41 @@ func (state *State) declareRemoteLogForm(c ui.C, session *Session, view *remoteL
 		title, bodyHeight, focus = m.Remove, 56, gfx.ID{}
 	}
 	bodyHeight = withError(bodyHeight, view.formError)
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Width: 460, Height: bodyHeight + 112, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitRemoteLogDismiss, InitialFocusID: focus,
 	})
 	dialog.Body(func() {
-		ui.Column(c).Fill().Gap(6).Children(func() {
+		ui.Column().Fill().Gap(6).Children(func() {
 			if deleting {
-				ui.Text(c, fmt.Sprintf(m.RemovePrompt, view.formOriginal.Path)).FillWidth().Ellipsis()
+				ui.Text(fmt.Sprintf(m.RemovePrompt, view.formOriginal.Path)).FillWidth().Ellipsis()
 			} else {
-				ui.Text(c, m.Name)
-				ui.TextField(c, &view.name, m.Name, "", ui.WithID(hitRemoteLogName)).Height(32)
-				ui.Text(c, m.Path)
-				ui.Slot(c).FillWidth().Height(32).Draw(func(d *ui.DrawContext) {
+				ui.Text(m.Name)
+				ui.TextField(&view.name, m.Name, "", ui.WithID(hitRemoteLogName)).Height(32)
+				ui.Text(m.Path)
+				ui.Slot().FillWidth().Height(32).Draw(func(d *ui.DrawContext) {
 					value := view.path.String()
 					focused := d.Canvas.Focused() == hitRemoteLogPath
 					// Let the native editor scroll with the caret instead of clipping a long path at its start.
 					components.PaintInput(d.Canvas, *d.Theme, d.Rect, components.InputSnapshot{
-						ID: hitRemoteLogPath, Label: m.Path, Value: value, Placeholder: "/var/log/app.log",
+						ID: hitRemoteLogPath, Label: m.Path, Value: value, Placeholder: "/var/log/app*.log",
 						Focused: focused, PlatformEditing: focused && value != "",
 					})
 				})
 			}
 			if view.formError != "" {
-				ui.TextSelectionArea(c, &view.formErrorSelection).FillWidth().Children(func() {
-					ui.Text(c, view.formError).Color(state.pal.danger).FillWidth()
+				ui.TextSelectionArea(&view.formErrorSelection).FillWidth().Children(func() {
+					ui.Text(view.formError).Color(state.pal.danger).FillWidth()
 				})
 			}
 		})
 	})
 	dialog.Footer(func() {
-		if ui.Button(c, state.messages.Cancel).Secondary().Clicked() {
-			c.After(func() { view.formMode = remoteLogFormNone })
+		if ui.Button(state.messages.Cancel).Secondary().Clicked() {
+			ui.After(func() { view.formMode = remoteLogFormNone })
 		}
-		if ui.Button(c, title).Clicked() {
-			c.After(func() {
+		if ui.Button(title).Clicked() {
+			ui.After(func() {
 				path := remoteLogPath{Name: strings.TrimSpace(view.name.Text()), Path: view.path.String()}
 				if err := state.saveRemoteLogPath(session, view.formOriginal, path, deleting); err != nil {
 					view.formError = err.Error()
@@ -522,16 +557,25 @@ func (state *State) declareRemoteLogForm(c ui.C, session *Session, view *remoteL
 func (state *State) drawRemoteLogOutput(d *ui.DrawContext, view *remoteLogView) {
 	p, m := state.pal, state.messages.RemoteLogs
 	area := view.scroll
-	view.viewport = area.Viewport
+	declaredRows := view.outputRows()
 	style := gfx.TextStyle{Size: metrics.FontSizeM, Color: p.termFG, Mono: true}
 	cols, cellWidth := remoteLogColumns(d.Canvas, d.Rect.Width)
 	view.refreshRows(cols)
+	if view.outputRows() != declaredRows {
+		if d.Rect.Width != view.lastRequestedWidth {
+			view.lastRequestedWidth = d.Rect.Width
+			d.Canvas.RequestFrame()
+		}
+	} else {
+		view.lastRequestedWidth = 0
+	}
+	view.lastOffset = area.Offset
 	view.textOrigin = gfx.Point{X: d.Rect.X + remoteLogTextLeft, Y: d.Rect.Y}
 	view.cellWidth = cellWidth
 	// The content child is laid out at the area's scroll offset; the viewport
 	// is where the area itself is.
 	box := gfx.Rect{X: d.Rect.X, Y: d.Rect.Y + area.Offset, Width: d.Rect.Width, Height: area.Viewport}
-	visibleRows := max(1, int(area.Viewport/remoteLogRowHeight))
+	visibleRows := max(1, int(math.Ceil(float64(area.Viewport)/remoteLogRowHeight)))
 	start := int(area.Offset / remoteLogRowHeight)
 	if start < 0 {
 		start = 0
@@ -592,7 +636,7 @@ func (state *State) drawRemoteLogOutput(d *ui.DrawContext, view *remoteLogView) 
 		}
 	}
 	d.Canvas.Unclip()
-	if view.buffer == nil || view.matchQuery != "" && drawn == 0 {
+	if view.buffer == nil || view.matchQuery != "" && view.outputRows() == 0 {
 		label := m.SelectPath
 		if view.matchQuery != "" {
 			label = m.NoMatches
@@ -781,6 +825,7 @@ func (view *remoteLogView) resetOutput() {
 		view.wrap[index].abs = -1
 	}
 	view.selection.Clear()
+	view.lastRequestedWidth = 0
 }
 
 // selectionRange is the selected part of the retained text, in the byte space

@@ -66,7 +66,7 @@ func LoginCommand(kind, path string, device bool) (AuthCommand, error) {
 		return AuthCommand{}, err
 	}
 	args := []string{"auth", "login"}
-	if kind == store.KindCodexCLI || kind == store.KindQoderCLI {
+	if kind == store.KindCodexCLI || kind == store.KindQoderCLI || kind == store.KindCursorCLI {
 		args = []string{"login"}
 	}
 	if device {
@@ -84,6 +84,35 @@ func LoginCommand(kind, path string, device bool) (AuthCommand, error) {
 	return AuthCommand{Program: c.program, Args: append(c.args, args...)}, nil
 }
 
+// LoginClearsCredentials reports whether starting the CLI's official login
+// deletes the account's existing credentials and tries to revoke the token
+// before the new authorization completes. Codex CLI does this in both the
+// browser and device-code flows, so an unfinished login still signs the user
+// out; callers must not start it without confirming with the user.
+func LoginClearsCredentials(kind string) bool {
+	return kind == store.KindCodexCLI
+}
+
+// HasStoredCredentials reports whether a login-clearing CLI has its local
+// credential file on disk. A cached CheckAuth result can go stale when the
+// user signs in from another terminal; the file itself is current. Only its
+// presence is checked, never its contents.
+func HasStoredCredentials(kind string) bool {
+	if kind != store.KindCodexCLI {
+		return false
+	}
+	dir := os.Getenv("CODEX_HOME")
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return false
+		}
+		dir = filepath.Join(home, ".codex")
+	}
+	info, err := os.Stat(filepath.Join(dir, "auth.json"))
+	return err == nil && !info.IsDir() && info.Size() > 0
+}
+
 func CheckAuth(parent context.Context, kind, path string) (AuthState, error) {
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
@@ -98,6 +127,10 @@ func CheckAuth(parent context.Context, kind, path string) (AuthState, error) {
 		c.args = append(c.args, "login", "status")
 	case store.KindQoderCLI:
 		c.args = append(c.args, "status", "-o", "json")
+	case store.KindCursorCLI:
+		// Read the user's real login: status only inspects credentials and runs
+		// no tools, so it needs no private runtime.
+		c.args = append(c.args, "status", "--format", "json")
 	case store.KindOpenCodeCLI:
 		if err := probe(ctx, kind, &c); err != nil {
 			return AuthUnknown, err
@@ -166,6 +199,25 @@ func classifyAuth(kind string, stdout, stderr []byte, failed bool) AuthState {
 			}
 			if !*status.LoggedIn {
 				return AuthSignedOut
+			}
+		}
+	}
+	if kind == store.KindCursorCLI {
+		var status struct {
+			Authenticated *bool  `json:"isAuthenticated"`
+			Status        string `json:"status"`
+		}
+		if json.Unmarshal(stdout, &status) == nil {
+			if status.Authenticated != nil {
+				if *status.Authenticated && !failed {
+					return AuthConfigured
+				}
+				if !*status.Authenticated {
+					return AuthSignedOut
+				}
+			}
+			if strings.EqualFold(status.Status, "authenticated") && !failed {
+				return AuthConfigured
 			}
 		}
 	}

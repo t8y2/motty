@@ -28,29 +28,33 @@ import (
 var aiPanelHits = tree.Feature("ai-panel")
 
 var (
-	hitAIToggle        = tree.ID(aiPanelHits, "ai-toggle")
-	hitAIClose         = tree.ID(aiPanelHits, "ai-close")
-	hitAINew           = tree.ID(aiPanelHits, "ai-new")
-	hitAIHistory       = tree.ID(aiPanelHits, "ai-history")
-	hitAIMode          = tree.ID(aiPanelHits, "ai-mode")
-	hitAISetup         = tree.ID(aiPanelHits, "ai-setup")
-	hitAISend          = tree.ID(aiPanelHits, "ai-send")
-	hitAIInput         = tree.ID(aiPanelHits, "ai-input")
-	hitAIConfirm       = tree.ID(aiPanelHits, "ai-confirm")
-	hitAIApprove       = tree.ID(aiPanelHits, "ai-approve")
-	hitAIDecline       = tree.ID(aiPanelHits, "ai-decline")
-	hitAIApprovalCopy  = tree.ID(aiPanelHits, "ai-approval-copy")
-	hitAIApprovalSize  = tree.ID(aiPanelHits, "ai-approval-expand")
-	hitAIToEnd         = tree.ID(aiPanelHits, "ai-to-end")
-	hitAIMessageBar    = tree.ID(aiPanelHits, "ai-message-scroll-bar")
-	hitAIHistoryBar    = tree.ID(aiPanelHits, "ai-history-scroll-bar")
-	hitAIDrawerDismiss = tree.ID(aiPanelHits, "ai-drawer-dismiss")
-	hitAIModelChip     = tree.ID(aiPanelHits, "ai-model-chip")
-	hitAIDivider       = tree.ID(aiPanelHits, "ai-divider")
-	hitAIComposerGrip  = tree.ID(aiPanelHits, "ai-composer-grip")
-	hitAIAutoScope     = tree.ID(aiPanelHits, "ai-auto-scope")
-	hitAIReasoningChip = tree.ID(aiPanelHits, "ai-reasoning-chip")
-	hitAIRunStatus     = tree.ID(aiPanelHits, "ai-run-status")
+	hitAIToggle                   = tree.ID(aiPanelHits, "ai-toggle")
+	hitAIClose                    = tree.ID(aiPanelHits, "ai-close")
+	hitAINew                      = tree.ID(aiPanelHits, "ai-new")
+	hitAIHistory                  = tree.ID(aiPanelHits, "ai-history")
+	hitAIMode                     = tree.ID(aiPanelHits, "ai-mode")
+	hitAISetup                    = tree.ID(aiPanelHits, "ai-setup")
+	hitAISend                     = tree.ID(aiPanelHits, "ai-send")
+	hitAIInput                    = tree.ID(aiPanelHits, "ai-input")
+	hitAIConfirm                  = tree.ID(aiPanelHits, "ai-confirm")
+	hitAIApprove                  = tree.ID(aiPanelHits, "ai-approve")
+	hitAIDecline                  = tree.ID(aiPanelHits, "ai-decline")
+	hitAIApprovalCopy             = tree.ID(aiPanelHits, "ai-approval-copy")
+	hitAIApprovalSize             = tree.ID(aiPanelHits, "ai-approval-expand")
+	hitAIApprovalPopup            = tree.ID(aiPanelHits, "ai-approval-popup")
+	hitAIApprovalOpenPanel        = tree.ID(aiPanelHits, "ai-approval-open-panel")
+	hitAIToEnd                    = tree.ID(aiPanelHits, "ai-to-end")
+	hitAIMessageBar               = tree.ID(aiPanelHits, "ai-message-scroll-bar")
+	hitAIMessageNavigation        = tree.ID(aiPanelHits, "ai-message-navigation")
+	hitAIMessageNavigationTooltip = tree.ID(aiPanelHits, "ai-message-navigation-tooltip")
+	hitAIHistoryBar               = tree.ID(aiPanelHits, "ai-history-scroll-bar")
+	hitAIDrawerDismiss            = tree.ID(aiPanelHits, "ai-drawer-dismiss")
+	hitAIModelChip                = tree.ID(aiPanelHits, "ai-model-chip")
+	hitAIDivider                  = tree.ID(aiPanelHits, "ai-divider")
+	hitAIComposerGrip             = tree.ID(aiPanelHits, "ai-composer-grip")
+	hitAIAutoScope                = tree.ID(aiPanelHits, "ai-auto-scope")
+	hitAIReasoningChip            = tree.ID(aiPanelHits, "ai-reasoning-chip")
+	hitAIRunStatus                = tree.ID(aiPanelHits, "ai-run-status")
 )
 
 const (
@@ -94,13 +98,22 @@ const (
 	aiMinTerminal = float32(360)            // the panes keep at least this much beside the panel
 )
 
-func inAIPanel(id gfx.ID) bool {
+func (state *State) inAIPanel(id gfx.ID) bool {
 	if id.IsZero() {
 		return false
 	}
 	// The page-declared elements live under the workbench page's assistant
-	// container; the ones this package paints by hand keep their own feature.
-	return tree.Within(id.Scope(), aiPanelHits) || tree.Within(id.Scope(), aiPanelScope())
+	// container (or a detached assistant window's page root); the ones this
+	// package paints by hand keep their own feature.
+	if tree.Within(id.Scope(), aiPanelHits) || tree.Within(id.Scope(), aiPanelScope()) {
+		return true
+	}
+	if state != nil {
+		if w := state.moduleWindows.panels[sidePanelAssistant]; w != nil && !w.closed && w.root != "" {
+			return tree.Within(id.Scope(), tree.Sub(tree.Feature(w.root), tree.Name(aiPanelPart)))
+		}
+	}
+	return false
 }
 
 type aiDragKind uint8
@@ -339,6 +352,9 @@ type aiPanel struct {
 	paintedHistory             []aiPaintedHistoryRow
 	copySlots                  []aiCopySlot
 	statusLabel                string
+	messageOffset              float32
+	resizeAnchor               int     // 1-based row index anchored across a width resize (0 = none)
+	resizeAnchorFrac           float32 // fraction (0..1) of the anchored row scrolled past the viewport top
 	historyTop                 float32
 	// drawerOpen is the page Drawer's visibility in drawer mode, kept between
 	// paints so its scope and presence stay stable.
@@ -409,6 +425,38 @@ type aiPanel struct {
 	// The active message or history scrollbar's geometry and pointer drag.
 	scrollbar aiScrollbarState
 
+	// navLane is the width for the next layout. The current pass captures it
+	// before measuring overflow at the independent, unreserved width.
+	navLane     float32
+	navFullRows []aiRowView
+
+	// Message navigation is derived from ai.items and kept only while its
+	// conversation row structure is unchanged.
+	navRows             []int
+	navPreviews         []string
+	navConv             int64
+	navRevision         uint64
+	navItemCount        int
+	navCacheValid       bool
+	navHoverIndex       int
+	navHovering         bool
+	navTouchIndex       int
+	navTouchSet         bool
+	navKeyboardIndex    int
+	navKeyboardSet      bool
+	navScrollOffset     float32
+	navQuestionLines    []string
+	navReplyLines       []string
+	navQuestionText     string
+	navReplyText        string
+	navLinesWidth       float32
+	navLinesFont        uint32
+	navLinesSize        float32
+	navQuestionEllipsis gfx.EllipsisCache
+	navReplyEllipsis    gfx.EllipsisCache
+	navBounds           gfx.Rect
+	navTooltipBounds    gfx.Rect
+
 	// Dragging the panel's left edge or the message box's top edge.
 	drag      aiDragKind
 	dragFrom  float32 // where the pointer was when the box's edge was taken
@@ -417,9 +465,11 @@ type aiPanel struct {
 
 	// The model chip and its menu: modelMenu is whether the ui.Menu is open,
 	// menusShown whether the last paint declared one of the chip menus.
-	modelMenu   bool
-	menusShown  bool
-	approvalLay aiApprovalLayout
+	modelMenu         bool
+	menusShown        bool
+	approvalLay       aiApprovalLayout
+	approvalPopupRect gfx.Rect
+	approvalPopupOver func(*ui.DrawContext)
 
 	// mode is how the workbench page placed the panel in its last paint, and
 	// declared whether it declared it at all.
@@ -477,6 +527,9 @@ func (state *State) aiPanelVisible() bool {
 // aiDocked reports whether the open panel has its place beside the panes of the
 // workspace; when it has not, it is a drawer over them.
 func (state *State) aiDocked(workspace layoutcore.WorkspaceID, size gfx.Size) bool {
+	if state.sidePanelDetached(sidePanelAssistant) {
+		return false
+	}
 	return state.aiPanelVisible() && state.workspaceDockPlan(workspace, size).docked(sidePanelAssistant)
 }
 
@@ -502,7 +555,7 @@ type aiSectionGeometry struct {
 func (state *State) aiSection(size gfx.Size) aiSectionGeometry {
 	m := sectionCardMargin
 	geometry := aiSectionGeometry{right: m, bottom: m}
-	if state.terminalPage() || !state.aiPanelVisible() {
+	if state.terminalPage() || !state.aiPanelVisible() || state.sidePanelDetached(sidePanelAssistant) {
 		return geometry
 	}
 	edge := state.panelEdge(sidePanelAssistant)
@@ -520,7 +573,7 @@ func (state *State) aiSection(size gfx.Size) aiSectionGeometry {
 		spec.Extent = max(spec.Extent, aiPanelMin)
 	}
 	level.add(sidePanelAssistant, spec)
-	plan := level.solve(area, gfx.Size{Width: minPaneWidth, Height: minPaneHeight})
+	plan := level.solve(state, area, gfx.Size{Width: minPaneWidth, Height: minPaneHeight}, state.snapScale)
 	placement := plan.at[sidePanelAssistant]
 	if !placement.Docked {
 		return geometry
@@ -580,12 +633,19 @@ func (state *State) aiPanelSync() {
 // setAIPanelOpen shows or hides the panel.
 func (state *State) setAIPanelOpen(open bool) {
 	ai := &state.ai
+	if !open {
+		state.closeDetachedSidePanel(sidePanelAssistant)
+	}
 	if ai.open == open {
+		if open && state.sidePanelDetached(sidePanelAssistant) {
+			state.detachSidePanelAt(sidePanelAssistant, nil)
+		}
 		return
 	}
+	willDetach := open && (state.sidePanelDetached(sidePanelAssistant) || state.moduleDefaultDetached(moduleAssistantPanel))
 	if open {
 		id := state.deck.ActiveWorkspace()
-		if state.monitorShown(id) && !state.monitorAndAICanCoexist(id, state.viewport) {
+		if !willDetach && state.monitorShown(id) && !state.sidePanelDetachedForWorkspace(sidePanelMonitor, id) && !state.monitorAndAICanCoexist(id, state.viewport) {
 			state.closeMonitor()
 		}
 		// A stale hand-back from an earlier close must not fire after a reopen.
@@ -595,6 +655,9 @@ func (state *State) setAIPanelOpen(open bool) {
 		_, _ = state.aiStore()
 	}
 	ai.open = open
+	if willDetach {
+		state.detachSidePanelAt(sidePanelAssistant, nil)
+	}
 	if !open {
 		if ai.panel.messageScroll != nil {
 			// The panel's List stops being declared, so the page drops its offset;
@@ -611,22 +674,43 @@ func (state *State) setAIPanelOpen(open bool) {
 	state.aiPanelSync()
 }
 
-// reconcileAIPanelWithMonitor keeps the assistant and the monitor from being
-// left as two drawers at once: when both are open and the window cannot dock
-// them side by side, the monitor keeps the space and the assistant closes, its
-// conversation preserved, as showMonitor already decides for the reverse order.
-// The window must never hold two drawers, and never a scope-less assistant
-// drawer under the monitor's trapped one. Resize and a question the assistant
-// raises on its own call this.
-func (state *State) reconcileAIPanelWithMonitor(size gfx.Size) {
-	if !state.ai.open {
+// reconcileWorkspacePanels keeps the open workspace panels within what the
+// dock can show after a change to the open set, a panel's edge or size, the
+// window size or the active workspace. The window must never hold two drawers,
+// and never a scope-less assistant drawer under the monitor's trapped one.
+//
+// The assistant and the monitor must both dock; when they cannot, the monitor
+// keeps the space and the assistant closes, its conversation preserved, as
+// showMonitor already decides for the reverse order. keep names the panel the
+// user just opened or moved, which stays: moving or opening the assistant
+// closes the monitor instead of the assistant. keep may be zero for a passive
+// change such as a window resize or a workspace switch. Opening the files panel
+// also closes a monitor that cannot dock beside it, so the files panel the user
+// asked for is the one shown.
+func (state *State) reconcileWorkspacePanels(size gfx.Size, keep sidePanel) {
+	if size.Width <= 0 || size.Height <= 0 {
 		return
 	}
 	workspace := state.deck.ActiveWorkspace()
-	if !state.monitorShown(workspace) || state.monitorAndAICanCoexist(workspace, size) {
+	if workspace == 0 {
 		return
 	}
-	state.setAIPanelOpen(false)
+	if state.ai.open && !state.sidePanelDetached(sidePanelAssistant) &&
+		state.monitorShown(workspace) && !state.sidePanelDetachedForWorkspace(sidePanelMonitor, workspace) &&
+		!state.monitorAndAICanCoexist(workspace, size) {
+		if keep == sidePanelAssistant {
+			state.closeMonitor()
+		} else {
+			state.setAIPanelOpen(false)
+		}
+	}
+	if keep == sidePanelFiles && !state.sidePanelDetachedForWorkspace(sidePanelFiles, workspace) &&
+		state.monitorShown(workspace) && !state.sidePanelDetachedForWorkspace(sidePanelMonitor, workspace) {
+		plan := state.workspaceDockPlan(workspace, size)
+		if !plan.docked(sidePanelFiles) || !plan.docked(sidePanelMonitor) {
+			state.closeMonitor()
+		}
+	}
 }
 
 // toggleAIPanel is the window-bar button, the shortcut and the palette entry:
@@ -666,7 +750,15 @@ func (state *State) aiPanelReset() {
 	panel.messageList = ui.ListState{}
 	panel.scrollToEnd = true
 	panel.followSuppressed, panel.restoreMessage = false, false
+	panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
 	panel.history = false
+	panel.navCacheValid = false
+	panel.navLane, panel.navFullRows = 0, nil
+	panel.navScrollOffset = 0
+	panel.navHovering, panel.navKeyboardSet = false, false
+	panel.navHoverIndex, panel.navKeyboardIndex = -1, -1
+	panel.navTouchIndex, panel.navTouchSet = -1, false
+	panel.navBounds, panel.navTooltipBounds = gfx.Rect{}, gfx.Rect{}
 	panel.copied = ""
 	panel.clearAITextSelection()
 }
@@ -675,7 +767,13 @@ func (state *State) aiPanelReset() {
 // and asks the next paint to put the reader at its end.
 func (state *State) aiPanelResetMessages() {
 	panel := &state.ai.panel
+	panel.navLane, panel.navFullRows = 0, nil
 	panel.messageList = ui.ListState{}
+	panel.navBounds, panel.navTooltipBounds = gfx.Rect{}, gfx.Rect{}
+	panel.navScrollOffset = 0
+	panel.navHovering, panel.navKeyboardSet = false, false
+	panel.navHoverIndex, panel.navKeyboardIndex = -1, -1
+	panel.navTouchIndex, panel.navTouchSet = -1, false
 	state.aiMessagesToEnd()
 }
 
@@ -685,19 +783,28 @@ func (state *State) aiMessagesToEnd() {
 	panel := &state.ai.panel
 	panel.scrollToEnd = true
 	panel.followSuppressed, panel.restoreMessage = false, false
+	panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
 	if panel.messageScroll != nil {
 		panel.messageScroll.ScrollToEnd()
 	}
 }
 
 func (state *State) aiPanelClick(id gfx.ID) bool {
+	if state.sidePanelDetached(sidePanelAssistant) && !state.moduleWindows.detachedInput {
+		return false
+	}
 	// Modal controls (including AI rename) are dispatched by State.Click.
-	if state.modal != modalNone || !inAIPanel(id) {
+	if state.modalBlocksPanel() || !state.inAIPanel(id) {
 		return false
 	}
 	ai := &state.ai
 	panel := &ai.panel
 	switch {
+	case id == hitAIMessageNavigation || id == hitAIMessageNavigationTooltip:
+		if index := state.aiMessageNavigationClickIndex(); index >= 0 && index < len(panel.navRows) {
+			state.jumpAIMessage(panel.navRows[index])
+		}
+		return true
 	case id == hitAITarget:
 		if ai.run == nil {
 			panel.targetOpen = !panel.targetOpen
@@ -728,10 +835,11 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 			state.setAIMode(agent.ModeAsk)
 		}
 	case id == hitAISetup:
-		state.openSettingsCategory(settingsAssistant)
+		state.openAIModelSettings()
 		if ai.needLogin != "" {
 			id := ai.needLogin
-			ai.cfg.selected, ai.needLogin = id, ""
+			ai.needLogin = ""
+			state.aiInspectProvider(id)
 			state.aiStartCLILogin(id, false)
 		}
 	case id == hitAIModelChip:
@@ -770,6 +878,10 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		}
 	case id == hitAIApprovalSize:
 		panel.approvalLay.expanded = !panel.approvalLay.expanded
+	case id == hitAIApprovalOpenPanel:
+		if state.fullscreenDesktop() == nil {
+			state.setAIPanelOpen(true)
+		}
 	case id == hitAIToEnd:
 		state.aiMessagesToEnd()
 	case id.Scope() == hitAIExamples:
@@ -851,6 +963,10 @@ func (state *State) toggleAIHistory() {
 		panel.restoreMessage = !panel.messageScroll.AtEnd()
 	}
 	panel.history = !panel.history
+	panel.navBounds, panel.navTooltipBounds = gfx.Rect{}, gfx.Rect{}
+	panel.navHovering, panel.navKeyboardSet = false, false
+	panel.navHoverIndex, panel.navKeyboardIndex = -1, -1
+	panel.navTouchIndex, panel.navTouchSet = -1, false
 	panel.clearAITextSelection()
 	if panel.history {
 		state.aiPanelLoadHistory()
@@ -945,9 +1061,14 @@ func (state *State) aiPanelDeleteConversation(index int) {
 // so the runtime would not repaint when it enters or leaves; this reports whether
 // it did, and the caller asks for the repaint.
 func (state *State) aiTrackPointer(event gfx.PointerEvent) (repaint bool) {
+	if state.sidePanelDetached(sidePanelAssistant) && !state.moduleWindows.detachedInput {
+		return false
+	}
 	panel := &state.ai.panel
+	navigationChanged := false
+	previousPointer := panel.pointer
 	switch event.Kind {
-	case gfx.PointerDown, gfx.PointerMove:
+	case gfx.PointerDown, gfx.PointerMove, gfx.PointerUp:
 		panel.pointer = gfx.Point{X: event.X, Y: event.Y}
 	case gfx.PointerExit:
 		panel.pointer = gfx.Point{}
@@ -957,6 +1078,40 @@ func (state *State) aiTrackPointer(event gfx.PointerEvent) (repaint bool) {
 	over := pointInRect(panel.pointer.X, panel.pointer.Y, panel.answer)
 	changed := over != panel.answerOver
 	panel.answerOver = over
+	if event.Kind == gfx.PointerExit {
+		if panel.navHovering || panel.navHoverIndex >= 0 {
+			navigationChanged = true
+		}
+		panel.navHovering, panel.navHoverIndex = false, -1
+		if panel.navTouchSet {
+			navigationChanged = true
+		}
+		panel.navTouchSet, panel.navTouchIndex = false, -1
+	} else if event.Device == gfx.PointerTouch {
+		if panel.navHovering || panel.navHoverIndex >= 0 {
+			navigationChanged = true
+		}
+		panel.navHovering, panel.navHoverIndex = false, -1
+	} else {
+		overRail := pointInRect(event.X, event.Y, panel.navBounds)
+		overTooltip := pointInRect(event.X, event.Y, panel.navTooltipBounds)
+		if event.Captured && event.Target != hitAIMessageNavigation && event.Target != hitAIMessageNavigationTooltip {
+			overRail, overTooltip = false, false
+		}
+		wasHovering, wasIndex := panel.navHovering, panel.navHoverIndex
+		panel.navHovering = overTooltip
+		if overRail {
+			panel.navHoverIndex = state.aiMessageNavigationIndexAt(event.Y)
+			panel.navHovering = true
+		} else if !overTooltip {
+			panel.navHoverIndex = -1
+		}
+		// The wave follows the pointer within a tick as well as across ticks.
+		// Horizontal movement within the lane does not change its shape.
+		wasOverRail := pointInRect(previousPointer.X, previousPointer.Y, panel.navBounds)
+		waveChanged := overRail && (!wasOverRail || previousPointer.Y != event.Y)
+		navigationChanged = waveChanged || wasHovering != panel.navHovering || wasIndex != panel.navHoverIndex
+	}
 	if event.Kind == gfx.PointerDown && (event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone) &&
 		panel.hasAITextSelection() {
 		if _, _, onText := aiTextTarget(event.Target); !onText {
@@ -964,7 +1119,7 @@ func (state *State) aiTrackPointer(event gfx.PointerEvent) (repaint bool) {
 			changed = true
 		}
 	}
-	return changed
+	return changed || navigationChanged
 }
 
 // aiTextTarget resolves a selectable-text hit to its conversation row and block.
@@ -1015,6 +1170,7 @@ func (state *State) dragAIScrollbar(canvas *gfx.Canvas, scroll *ui.ScrollState, 
 		// A held conversation stays where the reader put it: streaming must not
 		// drag it to the end under their hand.
 		panel.followSuppressed = true
+		panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
 		scroll.Follow(false)
 		return
 	}
@@ -1030,12 +1186,15 @@ func (state *State) dragAIScrollbar(canvas *gfx.Canvas, scroll *ui.ScrollState, 
 // text hit is a focusable group outside the Tab order; links and copy buttons
 // are declared after it and still win the press.
 func (state *State) aiPanelPointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
-	// The panel and its menus are part of the workbench page now: WindowConfig
-	// gives its controls and the open menu's backdrop their presses first. The
+	if state.sidePanelDetached(sidePanelAssistant) && !state.moduleWindows.detachedInput {
+		return gfx.EventResult{}, false
+	}
+	// The panel and its menus are part of the page now: the window gives the
+	// page's controls and the open menu's backdrop their presses first. The
 	// identities this file paints by hand are outside the page, so a press on
 	// them falls through to the gestures below.
 	if state.aiMenuShown() {
-		if windowPageOwns(event.Target) {
+		if state.aiPageOwns(event.Target) {
 			// The page's menu rows take their choice in the click's event pass.
 			return gfx.EventResult{}, true
 		}
@@ -1043,6 +1202,17 @@ func (state *State) aiPanelPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 		return gfx.EventResult{Handled: true}, true
 	}
 	return state.aiPanelPointerGesture(event)
+}
+
+// aiPageOwns reports whether id is named by the page routing the assistant's
+// pointer: the workbench page in the main window, or the detached assistant
+// window's own page, whose popup menus take their presses and choices in its
+// event pass.
+func (state *State) aiPageOwns(id gfx.ID) bool {
+	if w := state.moduleWindows.detachedOwner; w != nil && w.panel == sidePanelAssistant && w.root != "" {
+		return !id.IsZero() && tree.Within(id.Scope(), tree.Feature(w.root))
+	}
+	return windowPageOwns(id)
 }
 
 // aiPanelPointerGesture is what the panel does with a pointer event after the
@@ -1070,6 +1240,46 @@ func (state *State) aiPanelPointerGesture(event gfx.PointerEvent) (gfx.EventResu
 		if result := panel.textSelect.PointerWithText(event, panel.textPointAt, panel.textOf); result.Handled {
 			return gfx.EventResult{Handled: true, Repaint: result.Changed}, true
 		}
+	}
+	if event.Kind == gfx.PointerExit {
+		if panel.navHovering || panel.navTouchSet {
+			panel.navHovering = false
+			panel.navHoverIndex = -1
+			panel.navTouchIndex, panel.navTouchSet = -1, false
+			return gfx.EventResult{Repaint: true}, true
+		}
+	} else if event.Target == hitAIMessageNavigation || event.Target == hitAIMessageNavigationTooltip {
+		previous := panel.navHoverIndex
+		overRail := pointInRect(event.X, event.Y, panel.navBounds)
+		overTooltip := pointInRect(event.X, event.Y, panel.navTooltipBounds)
+		if event.Captured && !overRail && !overTooltip {
+			panel.navHovering, panel.navHoverIndex = false, -1
+			panel.navTouchIndex, panel.navTouchSet = -1, false
+			return gfx.EventResult{Repaint: previous >= 0}, true
+		}
+		touch := event.Device == gfx.PointerTouch
+		panel.navHovering = !touch && overTooltip
+		if overRail {
+			panel.navHoverIndex = state.aiMessageNavigationIndexAt(event.Y)
+			panel.navHovering = !touch
+			if touch && (event.Kind == gfx.PointerDown || event.Kind == gfx.PointerUp) {
+				panel.navTouchIndex, panel.navTouchSet = panel.navHoverIndex, panel.navHoverIndex >= 0
+			}
+		} else if !overTooltip {
+			panel.navHoverIndex = -1
+		}
+		if touch {
+			panel.navHoverIndex = -1
+		}
+		changed := previous != panel.navHoverIndex
+		// Keep the event unhandled so Viva can complete a normal click on the
+		// slider; the separate handled result keeps it out of unrelated panel
+		// gestures.
+		return gfx.EventResult{Repaint: changed}, true
+	} else if event.Kind == gfx.PointerMove && panel.navHovering {
+		panel.navHovering, panel.navHoverIndex = false, -1
+		panel.navTouchIndex, panel.navTouchSet = -1, false
+		return gfx.EventResult{Repaint: true}, true
 	}
 	if event.Kind == gfx.PointerMove {
 		if index, ok := event.Target.In(hitAIMentions); ok && index < len(panel.mentions) && panel.mentionIndex != index {
@@ -1124,6 +1334,9 @@ func (state *State) aiDrag(event gfx.PointerEvent) gfx.EventResult {
 // aiPanelScroll scrolls the message list, or the history list. A wheel over the
 // rest of the panel is swallowed: it must not scroll the terminal behind it.
 func (state *State) aiPanelScroll(event gfx.ScrollEvent) (gfx.EventResult, bool) {
+	if state.sidePanelDetached(sidePanelAssistant) && !state.moduleWindows.detachedInput {
+		return gfx.EventResult{}, false
+	}
 	// The chip menus are the workbench page's popups: WindowConfig offers the
 	// wheel to the page first, and an open menu owns the wheel over the whole
 	// window, scrolling its own list where the pointer is over it and going
@@ -1145,6 +1358,12 @@ func (state *State) aiPanelScrollGesture(event gfx.ScrollEvent) (gfx.EventResult
 		// menu is open: the menu owns the window's wheel.
 		return gfx.EventResult{Handled: true}, true
 	}
+	if panel.approvalPopupRect.Width > 0 && pointInRect(event.X, event.Y, panel.approvalPopupRect) {
+		if approval := &panel.approvalLay; approval.scroll != nil && pointInRect(event.X, event.Y, approval.bounds) {
+			return approval.scroll.Wheel(event), true
+		}
+		return gfx.EventResult{Handled: true}, true
+	}
 	if panel.rect.Width <= 0 || !pointInRect(event.X, event.Y, panel.rect) {
 		return gfx.EventResult{}, false
 	}
@@ -1158,6 +1377,19 @@ func (state *State) aiPanelScrollGesture(event gfx.ScrollEvent) (gfx.EventResult
 		}
 		panel.inputLayout.ScrollBy(step)
 		return gfx.EventResult{Handled: true, Repaint: true}, true
+	}
+	if !panel.listing && len(panel.navRows) > 0 && pointInRect(event.X, event.Y, panel.navBounds) {
+		state.ensureAIMessageNavigation()
+		beforeOffset, beforeHover, beforeIndex := panel.navScrollOffset, panel.navHovering, panel.navHoverIndex
+		step := event.StepYIn(24, panel.navBounds.Height)
+		maxOffset := aiMessageNavigationMaxOffset(len(panel.navRows), panel.navBounds.Height)
+		panel.navScrollOffset = min(max(panel.navScrollOffset+step, 0), maxOffset)
+		panel.navHovering = true
+		panel.navHoverIndex = state.aiMessageNavigationIndexAt(event.Y)
+		return gfx.EventResult{
+			Handled: true,
+			Repaint: beforeOffset != panel.navScrollOffset || !beforeHover || beforeIndex != panel.navHoverIndex,
+		}, true
 	}
 	if !pointInRect(event.X, event.Y, panel.list) {
 		return gfx.EventResult{Handled: true}, true
@@ -1186,8 +1418,11 @@ func (state *State) aiPanelScrollTo(offset float32) gfx.EventResult {
 	scroll.ScrollTo(min(max(offset, 0), scroll.Max()))
 	if history {
 		panel.historyTop = scroll.Offset
-	} else if scroll.AtEnd() {
-		panel.followSuppressed = false
+	} else {
+		panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
+		if scroll.AtEnd() {
+			panel.followSuppressed = false
+		}
 	}
 	return gfx.EventResult{Handled: true, Repaint: scroll.Offset != before}
 }
@@ -1210,8 +1445,11 @@ func (state *State) aiPanelScrollbarKey(event gfx.KeyEvent) (gfx.EventResult, bo
 	}
 	if history {
 		panel.historyTop = scroll.Offset
-	} else if scroll.AtEnd() {
-		panel.followSuppressed = false
+	} else {
+		panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
+		if scroll.AtEnd() {
+			panel.followSuppressed = false
+		}
 	}
 	return gfx.EventResult{Handled: true, Repaint: result.Repaint}, true
 }
@@ -1228,8 +1466,11 @@ func (state *State) aiPanelScrollBy(step float32) gfx.EventResult {
 	scroll.ScrollTo(min(max(before+step, 0), scroll.Max()))
 	if history {
 		panel.historyTop = scroll.Offset
-	} else if scroll.AtEnd() {
-		panel.followSuppressed = false
+	} else {
+		panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
+		if scroll.AtEnd() {
+			panel.followSuppressed = false
+		}
 	}
 	return gfx.EventResult{Handled: true, Repaint: scroll.Offset != before}
 }
@@ -1245,7 +1486,7 @@ func (state *State) aiPanelKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	if state.aiMenuShown() {
 		return state.aiPanelKeyGesture(event)
 	}
-	if !inAIPanel(event.Target) {
+	if !state.inAIPanel(event.Target) {
 		return gfx.EventResult{}, false
 	}
 	return state.aiPanelKeyGesture(event)
@@ -1267,8 +1508,11 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 		}
 		return gfx.EventResult{Handled: true}, true
 	}
-	if !inAIPanel(event.Target) {
+	if !state.inAIPanel(event.Target) {
 		return gfx.EventResult{}, false
+	}
+	if result, handled := state.aiMessageNavigationKey(event); handled {
+		return result, true
 	}
 	if event.Target.Scope() == hitAIExamples && (event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace) && !event.Repeat {
 		return gfx.EventResult{Focus: hitAIInput, Repaint: true}, true
@@ -1522,7 +1766,7 @@ func (state *State) aiAskAboutSelection(session *Session) {
 		return
 	}
 	selection := session.term.selection
-	quoted := strings.TrimSpace(selection.text(session.term.screen))
+	quoted := strings.TrimSpace(selection.visibleText(session.term))
 	if quoted == "" {
 		return
 	}

@@ -3,6 +3,7 @@ package workbench
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	layoutcore "motty/internal/workspace"
@@ -20,8 +21,7 @@ var (
 	hitWorkspaceSaveName    = tree.ID(workspaceHits, "save-name")
 )
 
-// workspaceSave is the small dialog that turns one running temporary workspace
-// into a reusable template. The workspace remains open after saving.
+// workspaceSave turns a tab into a reusable template without closing it.
 type workspaceSave struct {
 	workspace      layoutcore.WorkspaceID
 	layout         layoutcore.LayoutSpec
@@ -32,8 +32,21 @@ type workspaceSave struct {
 	nameField ui.Field
 }
 
+// Temporary workspaces already have a Save action, with guidance for
+// incomplete panes. Offer it on ordinary tabs when every pane can reopen.
+func (state *State) canSaveWorkspace(workspace layoutcore.WorkspaceID) bool {
+	if _, temporary := state.temporaryWorkspaceLayouts[workspace]; temporary {
+		return true
+	}
+	if state.workspaceManaged(workspace) {
+		return false
+	}
+	_, _, err := state.workspaceSaveComposition(workspace)
+	return err == nil
+}
+
 func (state *State) openWorkspaceSave(workspace layoutcore.WorkspaceID) {
-	if _, temporary := state.temporaryWorkspaceLayouts[workspace]; !temporary {
+	if !state.canSaveWorkspace(workspace) {
 		return
 	}
 	index, ok := state.workspaceTab(workspace)
@@ -42,7 +55,8 @@ func (state *State) openWorkspaceSave(workspace layoutcore.WorkspaceID) {
 	}
 	state.workspaceSave = workspaceSave{workspace: workspace, layout: state.workspaceLayoutSpec(workspace)}
 	state.workspaceSave.nameField.Bind(&state.workspaceSave.name)
-	state.workspaceSave.name.Insert(state.tabBaseLabel(state.workspaceTabs[index]))
+	name := state.tabBaseLabel(state.workspaceTabs[index])
+	state.workspaceSave.name.Insert(truncateRunes(name, maxWorkspaceTemplateNameRunes))
 	state.workspaceSave.name.SetSelection(text.Range{End: state.workspaceSave.name.RuneCount()})
 	state.modal = modalWorkspaceSave
 }
@@ -57,10 +71,10 @@ func (state *State) clickWorkspaceSave(id gfx.ID) {
 }
 
 // submitWorkspaceSave records only terminal references, their current visual
-// order, and the temporary workspace's live layout.
+// order, and the tab's live layout.
 func (state *State) submitWorkspaceSave() {
 	save := &state.workspaceSave
-	hostIDs, err := state.workspaceSaveHostCatalogIDs(save.workspace)
+	hostIDs, commands, err := state.workspaceSaveComposition(save.workspace)
 	if err != nil {
 		save.error = state.workspaceSaveCompositionError(err)
 		return
@@ -71,15 +85,7 @@ func (state *State) submitWorkspaceSave() {
 		save.error = state.workspaceSaveTemplateError(err)
 		return
 	}
-	template.Commands = make(map[string]WorkspaceCommand)
-	for _, pane := range state.deck.Panes(save.workspace, nil) {
-		if session, ok := state.sessionByIDPointer(uint32(pane.SessionID)); ok && workspaceCommandHost(session.host) && session.workspaceCommand.Command != "" {
-			template.Commands[workspaceHostReference(session.host)] = session.workspaceCommand
-		}
-	}
-	if len(template.Commands) == 0 {
-		template.Commands = nil
-	}
+	template.setPaneCommands(commands)
 	previousTemplates := state.templates
 	previousSelected := state.selectedWorkspaceTemplateID
 	previousExpanded := state.workspaceLibraryExpanded
@@ -87,28 +93,31 @@ func (state *State) submitWorkspaceSave() {
 	state.templates = append(state.templates, template)
 	state.selectedWorkspaceTemplateID = template.ID
 	state.workspaceLibraryExpanded = true
-	delete(state.temporaryWorkspaceLayouts, save.workspace)
 	previousBroadcast := state.broadcastScope()
-	previousStatus := state.status
-	state.clearBroadcast()
-	state.status = state.messages.Tools.StatusBroadcastOff
-	previousSection := state.activeSection
-	state.setActiveSection(sectionWorkspaces)
+	previousStatus, previousSection := state.status, state.activeSection
+	if hadTemporary {
+		delete(state.temporaryWorkspaceLayouts, save.workspace)
+		state.clearBroadcast()
+		state.status = state.messages.Tools.StatusBroadcastOff
+		state.setActiveSection(sectionWorkspaces)
+	}
 	if !state.saveResult() {
 		state.templates = previousTemplates
 		state.selectedWorkspaceTemplateID = previousSelected
 		state.workspaceLibraryExpanded = previousExpanded
 		if hadTemporary {
 			state.temporaryWorkspaceLayouts[save.workspace] = previousTemporaryLayout
+			state.restoreBroadcast(previousBroadcast)
+			state.status = previousStatus
+			state.setActiveSection(previousSection)
 		}
-		state.restoreBroadcast(previousBroadcast)
-		state.status = previousStatus
-		state.setActiveSection(previousSection)
 		save.error = state.messages.WorkspaceSaveFailed
 		return
 	}
-	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {
-		state.releaseIdleSFTP(session)
+	if hadTemporary {
+		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {
+			state.releaseIdleSFTP(session)
+		}
 	}
 	state.closeModal()
 	state.showActionInfo(
@@ -125,7 +134,7 @@ func (state *State) workspaceSaveCompositionError(err error) string {
 		return state.messages.WorkspaceDraftMissingSession
 	case errors.Is(err, ErrWorkspaceSaveMissingHost):
 		return state.messages.WorkspaceDraftMissingHost
-	case errors.Is(err, ErrWorkspaceSaveDuplicateHost):
+	case errors.Is(err, ErrWorkspaceTemplateDupID):
 		return state.messages.WorkspaceDraftDuplicateHost
 	default:
 		return state.messages.WorkspaceSaveFailed
@@ -136,8 +145,6 @@ func (state *State) workspaceSaveTemplateError(err error) string {
 	switch {
 	case errors.Is(err, ErrWorkspaceTemplateName):
 		return state.messages.WorkspaceDraftNameRequired
-	case errors.Is(err, ErrWorkspaceTemplateDupID):
-		return state.messages.WorkspaceDraftDuplicateHost
 	case errors.Is(err, ErrWorkspaceTemplateHosts), errors.Is(err, ErrWorkspaceTemplateHostID):
 		return state.messages.WorkspaceDraftHostsRequired
 	default:
@@ -145,34 +152,47 @@ func (state *State) workspaceSaveTemplateError(err error) string {
 	}
 }
 
-func (state *State) workspaceSaveHostCatalogIDs(workspace layoutcore.WorkspaceID) ([]string, error) {
-	hostIDs := make([]string, 0, maxWorkspaceTemplateHosts)
-	seen := make(map[string]struct{}, maxWorkspaceTemplateHosts)
-	for _, pane := range state.deck.Panes(workspace, nil) {
+func (state *State) workspaceSaveComposition(workspace layoutcore.WorkspaceID) ([]string, []WorkspaceCommand, error) {
+	panes := state.deck.Panes(workspace, nil)
+	if len(panes) == 0 || len(panes) > state.workspacePanes() {
+		return nil, nil, ErrWorkspaceTemplateHosts
+	}
+	_, temporary := state.temporaryWorkspaceLayouts[workspace]
+	hostIDs := make([]string, 0, len(panes))
+	commands := make([]WorkspaceCommand, 0, len(panes))
+	for _, pane := range panes {
 		if pane.SessionID == 0 {
-			return nil, ErrWorkspaceSaveEmptyPane
+			return nil, nil, ErrWorkspaceSaveEmptyPane
 		}
 		session, ok := state.sessionByIDPointer(uint32(pane.SessionID))
 		if !ok {
-			return nil, ErrWorkspaceSaveMissingSession
+			return nil, nil, ErrWorkspaceSaveMissingSession
 		}
-		hostID := workspaceHostReference(session.host)
-		if hostID == "" {
-			return nil, ErrWorkspaceSaveMissingHost
+		// Moving a typed connection between windows can remap HostID
+		// by catalog ID. The original host still identifies a typed target.
+		if session.host.ID == 0 || session.containerCommand != "" {
+			return nil, nil, ErrWorkspaceSaveMissingHost
 		}
-		if _, duplicate := seen[hostID]; duplicate {
-			return nil, ErrWorkspaceSaveDuplicateHost
+		hostID := session.savedCatalogID()
+		if session.host.ID == localHostID {
+			hostID = workspaceHostReference(session.host)
+		} else {
+			host, found := state.hostByCatalogID(hostID)
+			if !found || (!temporary && (!session.host.isSSH() || !workspaceHostEligible(host))) {
+				return nil, nil, ErrWorkspaceSaveMissingHost
+			}
+			if !workspaceHostRepeatable(host) && slices.Contains(hostIDs, hostID) {
+				return nil, nil, ErrWorkspaceTemplateDupID
+			}
 		}
-		seen[hostID] = struct{}{}
 		hostIDs = append(hostIDs, hostID)
+		command := WorkspaceCommand{}
+		if workspaceCommandHost(session.host) {
+			command = session.workspaceCommand
+		}
+		commands = append(commands, command)
 	}
-	if len(hostIDs) == 0 {
-		return nil, ErrWorkspaceTemplateHosts
-	}
-	if len(hostIDs) > state.workspacePanes() {
-		return nil, ErrWorkspaceTemplateHosts
-	}
-	return hostIDs, nil
+	return hostIDs, commands, nil
 }
 
 // workspaceSaveBodyHeight is the dialog's body: the name field with its label
@@ -183,7 +203,7 @@ const workspaceSaveBodyHeight = 92
 // page: the name field and its buttons are page controls, so the page reads
 // their clicks, the field serves the platform editor and the close/backdrop
 // report the dismissal.
-func (state *State) declareWorkspaceSave(c ui.C) {
+func (state *State) declareWorkspaceSave() {
 	if state.modal != modalWorkspaceSave {
 		return
 	}
@@ -195,24 +215,24 @@ func (state *State) declareWorkspaceSave(c ui.C) {
 			len(state.deck.Panes(save.workspace, nil)))
 	}
 	const width float32 = 500
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: messages.WorkspaceSaveTitle, Description: description,
 		Width: width, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitWorkspaceSaveDismiss, CloseID: hitWorkspaceSaveClose,
 		InitialFocusID: hitWorkspaceSaveName,
 	})
 	dialog.Body(func() {
-		theme, metrics := c.Theme(), c.Theme().Metrics
+		theme, metrics := ui.PageTheme(), ui.PageTheme().Metrics
 		gap := metrics.GapItem / 2
-		ui.Column(c).Height(workspaceSaveBodyHeight).Children(func() {
-			ui.Column(c).Height(62).Children(func() {
-				ui.Text(c, messages.WorkspaceDraftName).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).
+		ui.Column().Height(workspaceSaveBodyHeight).Children(func() {
+			ui.Column().Height(62).Children(func() {
+				ui.Text(messages.WorkspaceDraftName).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).
 					Color(theme.Foreground).LineHeight(metrics.FontSizeM + 4).Ellipsis()
-				ui.TextField(c, &save.nameField, messages.WorkspaceDraftName, messages.WorkspaceDraftNamePlaceholder, ui.WithID(hitWorkspaceSaveName)).
+				ui.TextField(&save.nameField, messages.WorkspaceDraftName, messages.WorkspaceDraftNamePlaceholder, ui.WithID(hitWorkspaceSaveName)).
 					Height(metrics.ControlHeight).MarginSides(gap, 0, 0, 0)
 				if save.error != "" {
-					ui.TextSelectionArea(c, &save.errorSelection).Children(func() {
-						ui.Text(c, save.error).FontSize(metrics.FontSizeM).Color(theme.Danger).
+					ui.TextSelectionArea(&save.errorSelection).Children(func() {
+						ui.Text(save.error).FontSize(metrics.FontSizeM).Color(theme.Danger).
 							LineHeight(metrics.FontSizeM+7).MarginSides(gap, 0, 0, 0)
 					})
 				}
@@ -220,11 +240,11 @@ func (state *State) declareWorkspaceSave(c ui.C) {
 		})
 	})
 	dialog.Footer(func() {
-		if ui.Button(c, messages.Cancel).Secondary().Shrink(0).Clicked() {
-			c.After(func() { state.clickWorkspaceSave(hitWorkspaceSaveCancel) })
+		if ui.Button(messages.Cancel).Secondary().Shrink(0).Clicked() {
+			ui.After(func() { state.clickWorkspaceSave(hitWorkspaceSaveCancel) })
 		}
-		if ui.Button(c, messages.WorkspaceDraftSave).Shrink(0).Clicked() {
-			c.After(func() { state.clickWorkspaceSave(hitWorkspaceSaveSubmit) })
+		if ui.Button(messages.WorkspaceDraftSave).Primary().Shrink(0).Clicked() {
+			ui.After(func() { state.clickWorkspaceSave(hitWorkspaceSaveSubmit) })
 		}
 	})
 	if dialog.Dismissed() {

@@ -117,8 +117,9 @@ const (
 // Typed is the character the press types with the modifiers held ("A" for Shift
 // and a, "!" for Shift and 1 on a US layout), zero when it is the Rune or the
 // system cannot say. A backend that names characters (VNC) sends it instead of
-// the Rune; a backend that names keys (RDP) ignores it, the remote applies the
-// modifiers itself.
+// the Rune. A backend that names keys (RDP) sends a scancode for a character
+// that has a key of its own and leaves the modifiers to the remote, and Typed
+// for a character it sends as a Unicode event, which the remote types as it is.
 //
 // Repeat marks a press that repeats a key the remote already has down: the
 // local system's auto-repeat. A backend whose server repeats a held key by
@@ -144,7 +145,7 @@ type LockKeys struct {
 
 // Info describes a connection for display.
 type Info struct {
-	// Protocol is "VNC" or "RDP".
+	// Protocol is "VNC", "RDP" or "SPICE".
 	Protocol string
 	// Name is what the remote system calls itself, if it says.
 	Name string
@@ -164,6 +165,35 @@ type Info struct {
 	// lists only VeNCrypt subtypes actually obtained after selecting VeNCrypt.
 	// The backend prepares these strings during connection, before painting.
 	SecurityTypes, SecuritySubtypes string
+}
+
+// Texture is a picture decoded on the GPU and shared with the window's
+// renderer. Width and Height are its surface size in pixels; Version increases
+// each time a picture is drawn into it.
+type Texture struct {
+	ID      uint64
+	Handle  uintptr
+	Width   int
+	Height  int
+	Version uint32
+}
+
+// TextureLayer places one shared GPU texture over the picture. Dest is where
+// the whole texture sits in picture pixels. Regions, when non-empty, are the
+// parts of Dest still supplied by this texture; an empty Regions means the
+// whole Dest. A session keeps only the regions not overwritten by CPU updates
+// since the texture was last drawn.
+type TextureLayer struct {
+	Texture Texture
+	Dest    Rect
+	Regions []Rect
+}
+
+// TextureSource is a Session whose picture is wholly or partly drawn from
+// shared GPU textures. Its Textures method returns the layers to draw over the
+// CPU picture, bottom to top, and is called on the painting goroutine.
+type TextureSource interface {
+	Textures() []TextureLayer
 }
 
 // Presenter receives the picture. ui.Surface implements it.
@@ -421,6 +451,61 @@ type Refresher interface {
 	Refresh(rect Rect) error
 }
 
+// Screen is one display of a remote desktop as the server describes it: the
+// rectangle of the remote desktop's pixels it covers, and an id the server
+// keeps for that screen while it exists.
+type Screen struct {
+	ID uint32
+	Rect
+}
+
+// ScreenSource is a Session whose server describes its desktop as screens:
+// VNC's ExtendedDesktopSize pseudo-encoding or macOS Screen Sharing's
+// DisplayInfo2. A server that describes none has no list.
+type ScreenSource interface {
+	Session
+	// Screens returns the screens the server last described, in the order it
+	// named them, and a version that changes whenever the list does. The list is
+	// empty until the server has described it.
+	Screens() (screens []Screen, version uint64)
+}
+
+// ScreenSelector is a ScreenSource that can show one of the screens it names
+// alone. For VNC that is a macOS Screen Sharing server switched with
+// SetDisplay, or a server whose desktop is one picture whose part the session
+// asks for and shows; either way the caller names the screen by its id.
+type ScreenSelector interface {
+	ScreenSource
+	// SelectScreen shows the screen with id alone, or all screens together
+	// when id is zero. The picture the server draws arrives through Present.
+	SelectScreen(id uint32) error
+	// ShownScreen is the id of the screen shown alone, or zero when all of them
+	// are shown together (or a region that is not one of the screens).
+	ShownScreen() uint32
+}
+
+// RegionViewer is a Session that can show part of the remote desktop instead of
+// all of it: one screen of a desktop the server draws as one picture, or a
+// region the user chose on it. VNC is; RDP resizes the desktop instead.
+type RegionViewer interface {
+	Session
+	// ViewRegion is the part of the remote desktop the picture shows, in the
+	// remote desktop's pixels, or the zero Rect when it shows all of it.
+	ViewRegion() Rect
+	// SetViewRegion makes the session show rect of the remote desktop; the zero
+	// Rect shows all of it again. The picture changes to the region's size, and
+	// pointer and wheel positions are taken relative to the region.
+	SetViewRegion(rect Rect) error
+}
+
+// SharedFolder is a local directory offered to the remote system as a drive.
+type SharedFolder struct {
+	// Name is the drive's name on the remote system.
+	Name string
+	// Path is the local directory.
+	Path string
+}
+
 // Monitor is one display of a multi-monitor desktop, in the pixels of the
 // remote desktop. The primary monitor's top-left corner is the origin, so a
 // monitor left of or above it has a negative X or Y.
@@ -556,6 +641,15 @@ type Options struct {
 	// server for no microphone redirection. A machine whose input device cannot
 	// be opened simply sends no microphone audio; the connection is unaffected.
 	Microphone bool
+	// SharedFolders are local directories the remote system sees as drives
+	// (RDP drive redirection). The server reads and writes them with this
+	// user's rights, confined to each directory. Backends without drive
+	// redirection ignore them.
+	SharedFolders []SharedFolder
+	// TimeZone returns this computer's time zone as it is now, which an RDP
+	// server that redirects the client's time zone shows the session's clock
+	// by. Nil means time.Local, which Go reads once when the process starts.
+	TimeZone func() *time.Location
 	// Console asks an RDP server for its console (administrative) session
 	// instead of a new one, as mstsc /admin does. Windows decides whether the
 	// request is granted: the account still needs the right to log on, and what
@@ -576,6 +670,12 @@ type Options struct {
 	// session; the backend reports the connection as not encrypted. VNC chooses
 	// its security types with the server and ignores this.
 	StandardSecurity bool
+	// AllowStandardSecurity lets an RDP connection that asks for TLS and NLA
+	// accept Standard RDP Security from a server that offers nothing else, as
+	// the Windows client does once its user agreed. A server that offers TLS
+	// is still connected with TLS. The backend reports a session that fell
+	// back as not encrypted.
+	AllowStandardSecurity bool
 	// TLSOnly makes an RDP connection use TLS without CredSSP.
 	TLSOnly bool
 	// LegacyTLS lets an RDP connection offer the TLS suites that use RSA key
@@ -619,13 +719,16 @@ type Options struct {
 	// its interface at that scale (RDP), so that text and controls come out the
 	// size the user's own display makes them; zero is 1.
 	Scale float32
-	// VerifyCertificate is called with the DER certificate a server presents over
-	// TLS (RDP or VNC), before any secret is sent. A server's
-	// self-signed certificate cannot be checked against an authority, so the
-	// caller decides, typically by pinning: an error ends the attempt. address is
-	// what the user typed (the name the pin is kept under), not necessarily where
-	// the bytes went. VNC uses normal CA and hostname verification when nil;
-	// RDP accepts any certificate when nil, which only tests do.
+	// TLS makes a SPICE connection use TLS. SPICE has a separate TLS port:
+	// the client dials its address and runs the TLS handshake before any SPICE
+	// bytes, rather than upgrading a plaintext connection. VNC and RDP choose
+	// their security from the protocol and ignore this.
+	TLS bool
+	// VerifyCertificate checks a VNC, SPICE or RDP server's DER certificate before
+	// any secret is sent. address is the user-entered name used for pinning.
+	// A callback error ends the connection. VNC uses CA and hostname verification when nil.
+	// Nil is only used by tests for
+	// SPICE (and never for RDP, which verifies against the server's identity).
 	VerifyCertificate func(address string, der []byte) error
 	// VerifyServerKey checks a RealVNC server's canonical PKIX RSA public key
 	// before the client sends credentials. Nil does not trust an RSA-AES server.

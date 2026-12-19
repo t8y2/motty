@@ -89,7 +89,13 @@ type syncState struct {
 	// etag identifies the version of the file this computer last uploaded or
 	// downloaded, so an upload never replaces one it has not seen.
 	etag string
-	last time.Time
+	// retryTag is the version the last upload was conditioned on when the
+	// server refused it. When a retry reads the same version back, the server
+	// is refusing a conditional upload it cannot honor (a proxy that serves weak
+	// entity tags but compares them strongly, say), so that retry sends the file
+	// unconditionally instead of failing every upload after the first.
+	retryTag string
+	last     time.Time
 	// working is set while a request is on its way.
 	working bool
 	// manual is set when syncing only happens when the user asks for it.
@@ -535,12 +541,25 @@ func (state *State) runExportBackup(form *formDialog) string {
 	if err != nil {
 		return state.backupErrorText(err)
 	}
-	path, err := state.options.SaveFile(app.SaveFileOptions{
+	options := app.SaveFileOptions{
 		Title:            m.BackupSaveTitle,
 		SuggestedName:    "motty-" + state.options.WallNow().Format("20060102") + ".mottybak",
 		DefaultExtension: "mottybak",
 		Filters:          []app.FileFilter{{Name: "Motty backup", Pattern: "*.mottybak"}},
-	})
+	}
+	if state.options.SaveTo != nil {
+		// A page's save dialog answers through a Promise, so the form closes
+		// now and the sealed copy is written when the browser names the file.
+		if err := state.options.SaveTo(options, func(sink *app.FileSink, err error) {
+			state.aiPost(func(state *State) {
+				state.finishBackupExport(sink, sealed, err)
+			})
+		}); err != nil {
+			return fmt.Sprintf(m.BackupFailedFmt, err)
+		}
+		return ""
+	}
+	path, err := state.options.SaveFile(options)
 	if errors.Is(err, app.ErrCanceled) || err == nil && path == "" {
 		return ""
 	}
@@ -554,59 +573,88 @@ func (state *State) runExportBackup(form *formDialog) string {
 	return ""
 }
 
+// finishBackupExport writes the sealed copy into the file the page chose, or
+// reports why it could not.
+func (state *State) finishBackupExport(sink *app.FileSink, sealed []byte, err error) {
+	m := state.messages.Tools
+	if errors.Is(err, app.ErrCanceled) {
+		return
+	}
+	if err != nil || sink == nil {
+		if err == nil {
+			err = errors.New("the save dialog gave no file")
+		}
+		state.showActionFailure(m.BackupSaveTitle, err, fmt.Sprintf(m.BackupFailedFmt, err))
+		return
+	}
+	if err := sink.Write(sealed, func(writeErr error) {
+		state.aiPost(func(state *State) {
+			if writeErr != nil {
+				_ = sink.Abort(func(error) {})
+				state.showActionFailure(m.BackupSaveTitle, writeErr, fmt.Sprintf(m.BackupFailedFmt, writeErr))
+				return
+			}
+			_ = sink.Close(func(closeErr error) {
+				if closeErr != nil {
+					state.aiPost(func(state *State) {
+						state.showActionFailure(m.BackupSaveTitle, closeErr, fmt.Sprintf(m.BackupFailedFmt, closeErr))
+					})
+					return
+				}
+				state.aiPost(func(state *State) {
+					state.status = fmt.Sprintf(m.BackupSavedFmt, sink.Name())
+				})
+			})
+		})
+	}); err != nil {
+		state.showActionFailure(m.BackupSaveTitle, err, fmt.Sprintf(m.BackupFailedFmt, err))
+	}
+}
+
 func (state *State) openRestoreBackup() {
 	m := state.messages.Tools
 	if len(state.sessions) > 0 {
 		state.showActionWarning(m.BackupRestoreTitle, m.BackupErrSessions)
 		return
 	}
-	paths, err := state.options.OpenFiles(app.OpenFileOptions{
+	state.pickFileContentLimited(app.OpenFileOptions{
 		Title:   m.BackupPickerTitle,
 		Filters: []app.FileFilter{{Name: "Motty backup", Pattern: "*.mottybak"}},
-	})
-	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
-		return
-	}
-	if err != nil {
-		state.showActionFailure(m.BackupRestoreTitle, err, state.messages.ActionFeedback.FilePickerFailed)
-		return
-	}
-	info, err := os.Stat(paths[0])
-	if err == nil && info.Size() > backup.MaxSize {
-		err = backup.ErrTooLarge
-	}
-	var data []byte
-	if err == nil {
-		data, err = os.ReadFile(paths[0])
-	}
-	if err != nil {
-		detail := state.messages.ActionFeedback.ReadFailed
-		if errors.Is(err, backup.ErrTooLarge) {
-			detail = state.messages.ActionFeedback.BackupTooLarge
+	}, backup.MaxSize, func(_ string, data []byte, tooLarge bool, err error) {
+		switch {
+		case errors.Is(err, app.ErrCanceled):
+			return
+		case tooLarge:
+			state.showFileReadFailure(m.BackupRestoreTitle, backup.ErrTooLarge, state.messages.ActionFeedback.BackupTooLarge)
+			return
+		case isPickedFileReadError(err):
+			state.showFileReadFailure(m.BackupRestoreTitle, err, state.messages.ActionFeedback.ReadFailed)
+			return
+		case err != nil:
+			state.showActionFailure(m.BackupRestoreTitle, err, state.messages.ActionFeedback.FilePickerFailed)
+			return
 		}
-		state.showFileReadFailure(m.BackupRestoreTitle, err, detail)
-		return
-	}
-	state.openForm(formDialog{
-		title: m.BackupRestoreTitle, description: m.BackupRestoreDescription, submit: m.BackupRestoreConfirm, danger: true,
-		run: func(state *State, form *formDialog) string {
-			document, err := backup.Open(data, form.value(0))
-			if err != nil {
-				return state.backupErrorText(err)
-			}
-			hosts, err := state.applyBackup(document)
-			var partial *partialRestoreError
-			switch {
-			case errors.As(err, &partial):
-				state.status = partial.message
-			case err != nil:
-				return state.backupErrorText(err)
-			default:
-				state.status = fmt.Sprintf(state.messages.Tools.BackupRestoredFmt, hosts)
-			}
-			return ""
-		},
-	}, formField{label: m.BackupPassword, secure: true})
+		state.openForm(formDialog{
+			title: m.BackupRestoreTitle, description: m.BackupRestoreDescription, submit: m.BackupRestoreConfirm, danger: true,
+			run: func(state *State, form *formDialog) string {
+				document, err := backup.Open(data, form.value(0))
+				if err != nil {
+					return state.backupErrorText(err)
+				}
+				hosts, err := state.applyBackup(document)
+				var partial *partialRestoreError
+				switch {
+				case errors.As(err, &partial):
+					state.status = partial.message
+				case err != nil:
+					return state.backupErrorText(err)
+				default:
+					state.status = fmt.Sprintf(state.messages.Tools.BackupRestoredFmt, hosts)
+				}
+				return ""
+			},
+		}, formField{label: m.BackupPassword, secure: true})
+	})
 }
 
 // --- WebDAV --------------------------------------------------------------
@@ -716,6 +764,23 @@ func (state *State) syncLogin(retry func(), quiet bool) (store cloudsync.Store, 
 		state.openVaultUnlock(nil, retry)
 		return nil, "", false
 	}
+	if quiet {
+		switch err := state.tryLoadVaultIdentities(); {
+		case errors.Is(err, vault.ErrKeystoreLocked):
+			// A background sync must not show an unlock prompt. It runs when
+			// the user unlocks the store for something else.
+			state.sync.waitingForVault = true
+			state.sync.err, state.sync.runText = "", ""
+			return nil, "", false
+		case err != nil && !errors.Is(err, vault.ErrUnavailable):
+			return fail(fmt.Sprintf(m.SyncFailedFmt, state.vaultErrorText(err)))
+		}
+		if !opened.KeyLoaded() {
+			return fail(state.sync.fieldsError(m))
+		}
+	} else if err := state.loadVaultIdentities(); err != nil {
+		return fail(fmt.Sprintf(m.SyncFailedFmt, state.vaultErrorText(err)))
+	}
 	var secret string
 	foundSecret := true // a service with no secret (the GitHub CLI login) has none to miss
 	var err error
@@ -748,6 +813,7 @@ func (state *State) syncFailed(err error) {
 	state.sync.working = false
 	state.sync.err = state.backupErrorText(err)
 	state.status = fmt.Sprintf(state.messages.Tools.SyncFailedFmt, state.sync.err)
+	state.sync.retryTag = ""
 	state.sync.runText = ""
 	if state.sync.manual || !syncRetryable(err) {
 		return
@@ -1034,36 +1100,44 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 	m := state.messages.Tools
 	row, run := state.syncTexts()
 	page.groups(func() {
-		page.group(m.BackupGroupFile, func() {
-			page.actionRow(m.BackupExportRow, m.BackupExportDescription, false,
-				components.ButtonAction{ID: hitBackupExport, Label: m.BackupExport, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitBackupRestore, Label: m.BackupRestore, Variant: components.ButtonOutline},
-			)
-		})
+		switch state.settingsSubTab() {
+		case settingsTabBackupScope:
+			page.group(m.SyncScopeGroup, func() {
+				page.hintRow(m.SyncScopeDescription)
+				for index, category := range syncCategories {
+					label, description := state.syncCategoryText(category)
+					page.toggleRow(label, description, state.syncScope.allows(category), hitSyncCategories.At(index))
+				}
+			})
+			return
+		case settingsTabBackupFile:
+			page.group(m.BackupGroupFile, func() {
+				page.actionRow(m.BackupExportRow, m.BackupExportDescription, false,
+					components.ButtonAction{ID: hitBackupExport, Label: m.BackupExport, Variant: components.ButtonDefault},
+					components.ButtonAction{ID: hitBackupRestore, Label: m.BackupRestore, Variant: components.ButtonDefault},
+				)
+			})
+			return
+		}
 		page.group(m.BackupGroupSync, func() {
 			// The services are seven buttons: in a narrow card they fold under one
 			// another instead of leaving the card.
 			page.actionRowFlow(m.SyncRow, row, false,
-				components.ButtonAction{ID: hitSyncConfigure, Label: m.SyncConfigure, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSyncConfigureS3, Label: m.SyncConfigureS3, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSyncConfigureGist, Label: m.SyncConfigureGist, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSyncConfigureGitee, Label: m.SyncConfigureGitee, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSyncConfigureGitea, Label: m.SyncConfigureGitea, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSyncConfigureGitLab, Label: m.SyncConfigureGitLab, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSyncConfigureCNB, Label: m.SyncConfigureCNB, Variant: components.ButtonOutline},
-			)
-			page.toggleRow(m.SyncAuto, m.SyncAutoDescription, !state.sync.manual, hitSyncAuto)
-			page.actionRowWrap(m.SyncRunRow, run, !state.sync.configured() || state.sync.working,
-				components.ButtonAction{ID: hitSyncNow, Label: m.SyncNow, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSyncRestore, Label: m.SyncRestore, Variant: components.ButtonOutline},
+				components.ButtonAction{ID: hitSyncConfigure, Label: m.SyncConfigure, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitSyncConfigureS3, Label: m.SyncConfigureS3, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitSyncConfigureGist, Label: m.SyncConfigureGist, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitSyncConfigureGitee, Label: m.SyncConfigureGitee, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitSyncConfigureGitea, Label: m.SyncConfigureGitea, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitSyncConfigureGitLab, Label: m.SyncConfigureGitLab, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitSyncConfigureCNB, Label: m.SyncConfigureCNB, Variant: components.ButtonDefault},
 			)
 		})
-		page.group(m.SyncScopeGroup, func() {
-			page.hintRow(m.SyncScopeDescription)
-			for index, category := range syncCategories {
-				label, description := state.syncCategoryText(category)
-				page.toggleRow(label, description, state.syncScope.allows(category), hitSyncCategories.At(index))
-			}
+		page.group(state.messages.SettingsSecSyncStatus, func() {
+			page.toggleRow(m.SyncAuto, m.SyncAutoDescription, !state.sync.manual, hitSyncAuto)
+			page.actionRowWrap(m.SyncRunRow, run, !state.sync.configured() || state.sync.working,
+				components.ButtonAction{ID: hitSyncNow, Label: m.SyncNow, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitSyncRestore, Label: m.SyncRestore, Variant: components.ButtonDefault},
+			)
 		})
 	})
 }

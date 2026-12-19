@@ -72,6 +72,23 @@ func TestInvalidRulesAreRefusedAndSkipped(t *testing.T) {
 	}
 }
 
+// The success rule a terminal exports for Xshell runs past the old 200-byte
+// cap; it is a normal user rule and has to be accepted whole.
+func TestATerminalExportRuleLongerThanTheOldCapIsAccepted(t *testing.T) {
+	const pattern = `成功|正确|开启|\b=?(true|yes|ok)\b|\b((accept|allow|enable|connect|success|start)(ed)?)\b|\b(successfully|successful|succeeded|up|run|running|enabled|active)\b|[\[=<"':.,;\(\{] *(true|yes|ok) *[\]=>"':.,;\)}]`
+	if len(pattern) <= 200 {
+		t.Fatalf("the rule is %d bytes; it no longer exercises the old cap", len(pattern))
+	}
+	rule := Rule{Pattern: pattern, Regex: true, Color: Green}
+	if err := Validate(rule); err != nil {
+		t.Fatalf("the exported rule was refused: %v", err)
+	}
+	set := Compile([]Rule{rule})
+	if got := marked(set, "connected successfully yes"); got != "GGGGGGGGG.GGGGGGGGGGGG.GGG" {
+		t.Fatalf("marked %q", got)
+	}
+}
+
 func TestANoRuleSetMarksNothing(t *testing.T) {
 	var set *Set
 	if set.Mark([]byte("error"), make([]Color, 5)) || !set.Empty() {
@@ -152,6 +169,16 @@ func TestBuiltinFastPathMatchesTheExpressions(t *testing.T) {
 		"segmentation fault: WARNING",
 		"DEBUG Info trace",
 		"日志 [debug] INFO TRACE traceback",
+		"ubuntu@prod-01:~$ ls -la",
+		"[root@web-01 /var/log]# tail -f messages",
+		"(venv) alice@MacBook-Pro ~/src % git status",
+		"[server01]: PS C:\\Users\\Admin> Get-Process",
+		"PS /home/user> ls",
+		"C:\\Program Files\\App> dir > out.txt",
+		"ps aux > out.txt",
+		"alice@example.com > out.txt",
+		"user@host:~$HOME",
+		"中文@host:~$ echo ok",
 	}
 	for _, line := range lines {
 		if got, want := markedBy(fast, line), markedBy(expressions, line); got != want {
@@ -172,6 +199,7 @@ func TestBuiltinFastPathMatchesTheExpressions(t *testing.T) {
 		"52:54:00:12:34:56", "52-54-00-12-34-56", "aa:bb", "AA-", "-", "fF",
 		"123e4567-e89b-12d3-a456-426614174000", "deadbeef", "12d3",
 		"2026/10/17", "T", "t", "Z", "z", "+08:00", "-0700", "+08", "10:11", "10:11:12", ".345", ",5", "/", "00",
+		"(venv)", "[", "]", "root@host", "PS", "C:\\", "~", "$", "#", "%", ">",
 	}
 	random := rand.New(rand.NewSource(7))
 	for trial := 0; trial < 2000; trial++ {
@@ -207,13 +235,17 @@ func markedBy(set *Set, line string) string {
 // slice, the literal matcher does not.
 func TestBuiltinMarkDoesNotAllocateOnASCIILines(t *testing.T) {
 	set := Compile(Builtin())
-	line := []byte("2026-10-17T10:11:12 DEBUG info trace: Failed password for root from 192.168.1.20 port 22 https://example.com/x 52:54:00:12:34:56 123e4567-e89b-12d3-a456-426614174000")
-	marks := make([]Color, len(line))
-	if allocs := testing.AllocsPerRun(100, func() {
-		clear(marks)
-		set.Mark(line, marks)
-	}); allocs != 0 {
-		t.Fatalf("marking an ASCII line allocates %v times", allocs)
+	for _, line := range [][]byte{
+		[]byte("2026-10-17T10:11:12 DEBUG info trace: Failed password for root from 192.168.1.20 port 22 https://example.com/x 52:54:00:12:34:56 123e4567-e89b-12d3-a456-426614174000"),
+		[]byte("(venv) ubuntu@prod-01:~/motty$ go test ./internal/highlight"),
+	} {
+		marks := make([]Color, len(line))
+		if allocs := testing.AllocsPerRun(100, func() {
+			clear(marks)
+			set.Mark(line, marks)
+		}); allocs != 0 {
+			t.Fatalf("marking %q allocates %v times", line, allocs)
+		}
 	}
 }
 
@@ -279,6 +311,35 @@ func TestPresetShapesFindAddressesIdentifiersAndTimes(t *testing.T) {
 	}
 }
 
+func TestPromptPresetFindsCommonShellPromptsWithoutFalsePositives(t *testing.T) {
+	set := Compile(Builtin())
+	for line, want := range map[string]string{
+		`ubuntu@prod-01:~$ ls`:                        "GGGGGGGGGGGGGGGGG...",
+		`[root@web-01 /var/log]# cat a`:               "GGGGGGGGGGGGGGGGGGGGGGG......",
+		`(venv) alice@mbp ~ % git status`:             "GGGGGGGGGGGGGGGGGGGG...........",
+		`Administrator@WIN-SRV C:\Users\Admin> dir`:   "GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG....",
+		`PS C:\Users\M> echo hi > out.txt`:            "GGGGGGGGGGGGGG..................",
+		`[web01]: PS /root> ls`:                       "GGGGGGGGGGGGGGGGGG...",
+		`PS> `:                                        "GGG.",
+		`C:\Program Files\App> dir`:                   "GGGGGGGGGGGGGGGGGGGGG....",
+		`ubuntu@error-host:~/fail$ grep error a.log`:  "GGGGGGGGGGGGGGGGGGGGGGGGG......RRRRR......",
+		`[root@10.0.0.1 ~]# curl https://example.com`: "GGGGGGGGGGGGGGGGGG......CCCCCCCCCCCCCCCCCCC",
+		`ps aux > out.txt`:                            "................",
+		`ps /bin/sh > out.txt`:                        "....................",
+		`alice@example.com`:                           ".................",
+		`alice@example.com > out.txt`:                 "...........................",
+		`alice@example.com # note`:                    "........................",
+		`git@github.com:org/repo.git`:                 "...........................",
+		`user@host:~$HOME`:                            "................",
+		`C:\app.exe > out.txt`:                        "....................",
+		`C:\app.exe>out.txt`:                          "..................",
+	} {
+		if got := marked(set, line); got != want {
+			t.Errorf("%q:\n got %s\nwant %s", line, got, want)
+		}
+	}
+}
+
 func TestBuiltinFastPathKeepsUserRulePriority(t *testing.T) {
 	fast := Compile(append([]Rule{{Pattern: `failed`, Color: Blue}}, Builtin()...))
 	expressions := Compile(append([]Rule{{Pattern: `failed`, Color: Blue}}, regexOnly(Builtin())...))
@@ -324,6 +385,7 @@ func TestShapesMatchTheirExpressions(t *testing.T) {
 		id       string
 		alphabet string
 	}{
+		{"prompt", "()[]aPpsSc0._-@:~/$%#>\\ \t"},
 		{"url", "hTtPpsSwWfF:/.,;)]}?!x<\"' _-"},
 		{"mac", "0aF9:-_ x"},
 		{"uuid", "0aF9-_ x"},
@@ -358,6 +420,8 @@ func FuzzBuiltinFastPathMatchesTheExpressions(f *testing.F) {
 		"https://example.com/a?b=1.", "(http://x)", "52:54:00:12:34:56", "52-54-00-12-34-5",
 		"123e4567-e89b-12d3-a456-426614174000", "2026-11-29T10:11:12.345+08:00", "2026/11/29 10:11:12,5Z",
 		"10:11:12.1x", "2026-11-29 10:11:12+0800x",
+		"ubuntu@prod-01:~$ ls", "[root@web-01 ~]# ", "(venv) [a@b c] $", "(a) (b) PS C:\\Users\\M> ",
+		"[srv]: PS /root> ", "C:\\Program Files> ", "ps aux > out.txt", "user@host:~$HOME",
 	} {
 		f.Add(seed)
 	}

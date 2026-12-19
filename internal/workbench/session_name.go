@@ -8,9 +8,7 @@ import (
 )
 
 // cleanSessionTitle cleans a name, chosen by the user or derived from the
-// connection. It may repeat another tab's: tabs are told apart by their place
-// in the tab strip, and an explicit rename is kept as the user wrote it. Only
-// the @ name below has to stay distinct.
+// connection. The @ name has its own normalization and numbering.
 func cleanSessionTitle(base string) string {
 	base = strings.TrimSpace(base)
 	if base == "" {
@@ -19,9 +17,33 @@ func cleanSessionTitle(base string) string {
 	return base
 }
 
+// autoSessionTitle assigns a name once, so closing a neighbour cannot rename it.
+func (state *State) autoSessionTitle(title string) string {
+	base := cleanSessionTitle(title)
+	if !state.numberDuplicateTabs {
+		return base
+	}
+	for suffix := 1; ; suffix++ {
+		candidate := base
+		if suffix > 1 {
+			candidate += "-" + strconv.Itoa(suffix)
+		}
+		available := true
+		for index := range state.sessions {
+			other := &state.sessions[index]
+			if other.Title == candidate {
+				available = false
+				break
+			}
+		}
+		if available {
+			return candidate
+		}
+	}
+}
+
 // Assign once, rather than numbering while painting: closing or reordering a
 // tab must not change the names already used in questions and @ references.
-// Since the display title may repeat, the @ name carries the numbering.
 func (state *State) uniqueMentionName(title string, sessionID uint32) string {
 	base := mentionSlug(title)
 	if base == "" {
@@ -54,6 +76,26 @@ func (state *State) renameSession(session *Session, title string) {
 	workspace, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
 	if ok && len(state.deck.Panes(workspace, nil)) == 1 {
 		_ = state.deck.Rename(workspace, session.Title)
+	}
+}
+
+// nameCollapsedWorkspace gives a temporary workspace that closing or undocking
+// left with one terminal that terminal's name, as a temporary workspace of one
+// host is named at launch. syncWorkspaceAutoTitle names an ordinary tab the
+// same way but leaves temporary workspaces alone, and otherwise one would keep
+// its default name, or the name of a connection it no longer has, in the stored
+// title that renaming and saving start from. A name the user gave stays, and so
+// does the title of a workspace whose remaining pane is empty.
+func (state *State) nameCollapsedWorkspace(workspaceID layoutcore.WorkspaceID) {
+	if _, temporary := state.temporaryWorkspaceLayouts[workspaceID]; !temporary || state.deck.Named(workspaceID) {
+		return
+	}
+	panes := state.deck.Panes(workspaceID, nil)
+	if len(panes) != 1 || panes[0].SessionID == 0 {
+		return
+	}
+	if session, ok := state.sessionByIDPointer(uint32(panes[0].SessionID)); ok {
+		_ = state.deck.Rename(workspaceID, session.Title)
 	}
 }
 

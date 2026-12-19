@@ -1,0 +1,49 @@
+# 端到端：堡垒机把一条 SSH 连接绑定到登录时选中的资产，文件面板必须沿用同一
+# 条连接，否则它会在第二条连接上落到堡垒机自己的目录（#2759）。
+#
+# 保存到凭据库的密码是可复用密码，应用因此会为文件传输另开一条“专用连接”。
+# 堡垒机把每条连接绑定到在这条连接上选中的资产：另开的连接没有选过资产，SFTP
+# 就落到堡垒机自己的目录，而不是用户选中的资产。修复后文件面板复用主连接，
+# 看到的是资产目录。
+#
+#   cd tools/e2esshd && GOWORK=off go build -o /tmp/e2esshd . && cd ../..
+#   E2ESSHD_BANNER=SSH-2.0-Go E2E_BASTION_ASSETS=alpha,beta E2E_BASTION_SFTP=1 \
+#     /tmp/e2esshd 2391 >/tmp/e2esshd.log 2>&1 &
+#   go build -tags vivahead,dev -o /tmp/motty-head ./cmd/motty
+#   python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/bastion_sftp_asset_e2e.txt
+#
+# lang: en
+click "Keychain"
+click "Identities"
+click "Add identity"
+type Lab
+click "Password"
+type secret
+click "Save"
+click "Hosts"
+
+click "New Host"
+type Bastion Asset
+click textfield:Address
+type 127.0.0.1
+click textfield:User
+type tester
+click "Password source"
+click "Lab"
+click textfield:Port
+key cmd+a
+type 2391
+click "Add Host"
+
+dblclick 400 160
+waitfor "Trust" 3000
+click "Trust and Save"
+waitfor "asset>" 8000
+type alpha
+key enter
+waitfor "connected to alpha" 5000
+
+# The file panel must show the asset's directory, never the bastion's own.
+key cmd+shift+s
+waitfor "alpha-only.txt" 6000
+shot /tmp/issue2759-after.png

@@ -54,6 +54,16 @@ func (state *State) launchWorkspaceWithIdentity(
 		state.pauseSave = previousPauseSave
 		return 0, nil, err
 	}
+	if identity.managedLayout.Kind != 0 {
+		state.managedWorkspaceLayouts[workspaceID] = identity.managedLayout
+	}
+	if identity.temporary {
+		layout := identity.temporaryLayout
+		if layout.Kind == 0 {
+			layout = identity.managedLayout
+		}
+		state.temporaryWorkspaceLayouts[workspaceID] = layout
+	}
 	paneIDs := make([]layoutcore.PaneID, 1, len(plan.Hosts))
 	paneIDs[0] = firstPane
 	for len(paneIDs) < len(plan.Hosts) {
@@ -77,22 +87,16 @@ func (state *State) launchWorkspaceWithIdentity(
 			return 0, nil, layoutcore.ErrPaneFull
 		}
 		if workspaceCommandHost(host) {
-			session.workspaceCommand = plan.Commands[workspaceHostReference(host)].normalized()
+			command := plan.Commands[workspaceHostReference(host)]
+			if len(plan.PaneCommands) != 0 {
+				command = plan.PaneCommands[index]
+			}
+			session.workspaceCommand = command.normalized()
 		}
 		sessionIDs = append(sessionIDs, session.ID)
 	}
 
 	state.clearBroadcast()
-	if identity.managedLayout.Kind != 0 {
-		state.managedWorkspaceLayouts[workspaceID] = identity.managedLayout
-	}
-	if identity.temporary {
-		layout := identity.temporaryLayout
-		if layout.Kind == 0 {
-			layout = identity.managedLayout
-		}
-		state.temporaryWorkspaceLayouts[workspaceID] = layout
-	}
 	// A split focuses the pane it opens, which is what a user splitting a pane
 	// wants. A launch splits only to build structure, so it picks the focus
 	// itself once the plan is in place: the first pane, the one the user chose
@@ -132,6 +136,9 @@ func validateWorkspaceLaunchPlan(plan WorkspaceLaunchPlan, limit int) error {
 	}
 	if len(plan.Hosts) > limit {
 		return ErrWorkspaceLaunchFull
+	}
+	if len(plan.PaneCommands) != 0 && len(plan.PaneCommands) != len(plan.Hosts) {
+		return ErrWorkspaceTemplateHosts
 	}
 	if plan.Layout.Validate(len(plan.Hosts)) != nil {
 		return ErrWorkspaceTemplateLayout

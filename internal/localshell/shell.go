@@ -134,6 +134,7 @@ type Shell struct {
 
 	input   chan []byte
 	pending int
+	blocked bool
 	closed  bool
 	// watch, while set, receives output wakes instead of notify.
 	watch atomic.Pointer[func()]
@@ -194,8 +195,8 @@ func (shell *Shell) wake() {
 	}
 }
 
-// WatchOutput hands output wakes to fn until it is called with nil. fn may run
-// on the reader goroutine and must not block. Bytes already waiting are
+// WatchOutput hands shell wakes to fn until it is called with nil. fn may run
+// on the reader or writer goroutine and must not block. Bytes already waiting are
 // reported before it returns.
 func (shell *Shell) WatchOutput(fn func()) {
 	if fn == nil {
@@ -264,9 +265,14 @@ func (shell *Shell) writeLoop() {
 		shell.mu.Lock()
 		shell.pending -= len(data)
 		ended := shell.closed || shell.finished
+		wake := shell.blocked
+		shell.blocked = false
 		shell.mu.Unlock()
 		if ended {
 			return
+		}
+		if wake {
+			shell.wake()
 		}
 		// Input starts at the latest size. The actual write holds no resize
 		// lock: a program that stops reading input can still be resized.
@@ -353,7 +359,11 @@ func (shell *Shell) Write(p []byte) bool {
 	}
 	shell.mu.Lock()
 	defer shell.mu.Unlock()
-	if shell.closed || shell.finished || shell.pending+len(p) > maxPendingInput {
+	if shell.closed || shell.finished || len(p) > maxPendingInput {
+		return false
+	}
+	if shell.pending+len(p) > maxPendingInput {
+		shell.blocked = true
 		return false
 	}
 	select {
@@ -361,6 +371,7 @@ func (shell *Shell) Write(p []byte) bool {
 		shell.pending += len(p)
 		return true
 	default:
+		shell.blocked = true
 		return false
 	}
 }

@@ -130,7 +130,8 @@ func TestVNCSecurityDetailsAreReachableWithHiddenBarsAndCopyFullValues(t *testin
 		}
 	}
 	session.desk.chromeless = true
-	if result := rightClickTab(state, hitTabList.At(int(state.deck.ActiveWorkspace()))); !result.Handled {
+	tab := hitTabList.At(int(state.deck.ActiveWorkspace()))
+	if result := pointer(state, gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary, Target: tab, X: 300, Y: 14, Viewport: state.viewport}); !result.Handled {
 		t.Fatal("right-clicking the VNC workspace tab did not open its menu")
 	}
 	canvas = paintDesk(state)

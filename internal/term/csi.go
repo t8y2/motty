@@ -8,17 +8,21 @@ func (t *Terminal) escDispatch(b byte) {
 	case '7':
 		t.saveCursor()
 	case '8':
+		t.emitOutputLine()
 		t.restoreCursor()
 	case 'D':
+		t.emitOutputLine()
 		t.pend = false
 		t.index()
 	case 'E':
+		t.emitOutputLine()
 		t.pend = false
 		t.cx = 0
 		t.index()
 	case 'H':
 		t.tabs[t.cx] = true
 	case 'M':
+		t.emitOutputLine()
 		t.pend = false
 		t.reverseIndex()
 	case 'c':
@@ -29,6 +33,7 @@ func (t *Terminal) escDispatch(b byte) {
 		t.modes.AppKeypad = true
 	case '>':
 		t.modes.AppKeypad = false
+		t.keypadRedraw = false
 	case 'n':
 		t.gl = 2
 	case 'o':
@@ -88,6 +93,10 @@ func (t *Terminal) csiDispatch(final byte) {
 		switch final {
 		case 'c':
 			t.send(append(t.scratch[:0], "\x1b[>1;10;0c"...))
+		case 'm':
+			t.setModifyOtherKeys()
+		case 'n':
+			t.disableModifyOtherKeys()
 		case 'q':
 			t.send(append(t.scratch[:0], "\x1bP>|motty\x1b\\"...))
 		case 'u':
@@ -116,10 +125,17 @@ func (t *Terminal) csiDispatch(final byte) {
 }
 
 func (t *Terminal) csiStandard(final byte) {
+	switch final {
+	// Horizontal moves (C, D, G, I, Z, `, a) stay in the current logical
+	// line; only moves that can leave it end the line.
+	case 'A', 'B', 'E', 'F', 'H', 'd', 'e', 'f', 'u':
+		t.emitOutputLine()
+	}
 	n := t.num(0)
 	l := t.scr.lines[t.cy]
 	switch final {
 	case '@':
+		t.pend = false
 		t.insertCells(l, t.cx, n)
 	case 'A', 'B':
 		t.moveVertical(final, n)
@@ -171,6 +187,7 @@ func (t *Terminal) csiStandard(final byte) {
 			t.rotate(t.cy, t.bot, n, true, false)
 		}
 	case 'P':
+		t.pend = false
 		t.deleteCells(l, t.cx, n)
 	case 'S':
 		t.scrollUp(n)
@@ -179,6 +196,7 @@ func (t *Terminal) csiStandard(final byte) {
 			t.scrollDown(n)
 		}
 	case 'X':
+		t.pend = false
 		t.eraseRange(l, t.cx, t.cx+n)
 	case 'b':
 		if t.lastRune != 0 {
@@ -286,6 +304,10 @@ func (t *Terminal) csiPrivate(final byte) {
 		t.eraseDisplay(t.arg(0, 0)) // DECSED: no protected cells here
 	case 'K':
 		t.eraseLine(t.arg(0, 0))
+	case 'm':
+		if t.np > 0 && t.arg(0, -1) == 4 {
+			t.answerModifyOtherKeys()
+		}
 	case 'n':
 		t.deviceStatus(true)
 	case 'u':
@@ -319,6 +341,11 @@ func (t *Terminal) setMargins() {
 }
 
 func (t *Terminal) eraseDisplay(mode int) {
+	// Erasing the screen clears a pending wrap, as xterm does; erasing only the
+	// scrollback (mode 3) leaves the cursor alone.
+	if mode <= 2 {
+		t.pend = false
+	}
 	lines := t.scr.lines
 	switch mode {
 	case 0:
@@ -326,29 +353,41 @@ func (t *Terminal) eraseDisplay(mode int) {
 		for y := t.cy + 1; y < t.rows; y++ {
 			t.eraseLine2(lines[y])
 		}
+		// A line editor can clear the old tail before redrawing a shorter buffer.
+		t.multilineInputBottom = min(t.multilineInputBottom, t.scrolled+uint64(t.cy)+1)
 	case 1:
 		for y := 0; y < t.cy; y++ {
 			t.eraseLine2(lines[y])
 		}
 		t.eraseRange(lines[t.cy], 0, t.cx+1)
 	case 2:
-		// A full-screen program on the main screen clears the screen before it
-		// draws over it (top does this on startup). The desktop terminals users
-		// compare against — Windows Terminal, VTE, Terminal.app and iTerm2 — move
-		// the rows they wipe into the scrollback first, so the content before the
-		// program is still there with the wheel. xterm erases in place; following
-		// it would leave a session that ran top with no scrollback to go back to.
-		if !t.onAlt {
+		t.EndMultilineInput()
+		// Preserve the content before the first clear of a main-screen program,
+		// but keep subsequent clears from treating every dynamic-refresh frame
+		// as new scrollback. OSC 133 C or, without shell integration, local
+		// input (AllowScrollbackOnClear) lets the next clear preserve rows again.
+		// A scrollback erase that belongs to the same clear (macOS's clear writes
+		// CSI 3 J before CSI H CSI 2 J) has already dropped the rows it wanted
+		// gone, so this erase wipes them instead of putting them back.
+		if !t.onAlt && !t.mainScreenCleared && !t.scrollbackErased {
 			t.pushScreenToHistory()
 		}
+		t.scrollbackErased = false
 		for _, l := range lines {
 			t.eraseLine2(l)
+		}
+		if !t.onAlt {
+			t.mainScreenCleared = true
+			if t.modes.AppKeypad && !t.modes.CursorVisible {
+				t.keypadRedraw = true
+			}
 		}
 		if !t.onAlt && t.screenClearedFn != nil {
 			t.screenClearedFn()
 		}
 	case 3:
 		t.clearHistory()
+		t.scrollbackErased = true
 		t.version++
 		if t.scrollbackClearedFn != nil {
 			t.scrollbackClearedFn()
@@ -370,7 +409,12 @@ func (t *Terminal) eraseLine(mode int) {
 		t.eraseRange(l, 0, t.cx+1)
 	case 2:
 		t.eraseLine2(l)
+	default:
+		return
 	}
+	// As in xterm, the next character goes in the cursor's cell, not on the
+	// next row.
+	t.pend = false
 }
 
 // insertCells shifts the cells from x right by n, blanking the gap.
@@ -381,6 +425,11 @@ func (t *Terminal) insertCells(l *line, x, n int) {
 	}
 	if t.images != nil {
 		t.images.insert(l.id, x, n, t.cols)
+		if t.images.bound > 0 {
+			if row, ok := t.screenRow(l.id); ok {
+				t.clearCellImages(row, x, x+n)
+			}
+		}
 	}
 	// The shift carries the row's text to the right, so it can now reach the
 	// last column.
@@ -419,6 +468,12 @@ func (t *Terminal) deleteCells(l *line, x, n int) {
 	}
 	if t.images != nil {
 		t.images.deleteCells(l.id, x, n)
+		if t.images.bound > 0 {
+			// The cells from x on all change.
+			if row, ok := t.screenRow(l.id); ok {
+				t.clearCellImages(row, x, t.cols)
+			}
+		}
 	}
 	copy(l.cells[x:], l.cells[x+n:])
 	// A deletion can join the prefix of one tab to the matching suffix of
@@ -465,7 +520,7 @@ func (t *Terminal) restoreCursor() {
 		t.charsets, t.gl = [4]charset{}, 0
 		return
 	}
-	t.cx, t.cy = min(s.x, t.cols-1), min(s.y, t.rows-1)
+	t.cx, t.cy = min(s.x, t.cols-1), clampInt(s.y, 0, t.rows-1)
 	t.pend, t.pen, t.modes.Origin = s.pend, s.pen, s.origin
 	t.charsets, t.gl = s.charsets, s.gl
 }
@@ -474,6 +529,9 @@ func (t *Terminal) enterAlt(clearScreen bool) {
 	if t.onAlt {
 		return
 	}
+	t.altMainX, t.altMainY = t.cx, t.cy
+	t.mainScreenCleared = false
+	t.scrollbackErased = false
 	t.onAlt, t.scr, t.modes.AltScreen = true, &t.alt, true
 	t.inputStartSet = false
 	t.view = 0
@@ -497,6 +555,8 @@ func (t *Terminal) leaveAlt(clearScreen bool) {
 	if !t.onAlt {
 		return
 	}
+	t.mainScreenCleared = false
+	t.scrollbackErased = false
 	if clearScreen {
 		if t.images != nil {
 			for _, line := range t.alt.lines {
@@ -515,6 +575,8 @@ func (t *Terminal) leaveAlt(clearScreen bool) {
 }
 
 func (t *Terminal) softReset() {
+	t.keypadRedraw = false
+	t.scrollbackErased = false
 	t.modes.Insert, t.modes.Origin, t.modes.AppCursorKeys, t.modes.AppKeypad = false, false, false, false
 	t.modes.CursorVisible = true
 	t.top, t.bot = 0, t.rows-1
@@ -523,6 +585,7 @@ func (t *Terminal) softReset() {
 	t.cursor, t.cursorSteady = t.defaultCursor, false
 	t.cursorStyled = false
 	t.scr.saved = savedCursor{}
+	t.modifyOtherKeys = 0
 }
 
 func (t *Terminal) setCursorStyle(n int) {
@@ -577,6 +640,8 @@ func (t *Terminal) setPrivateMode(mode int, set bool) {
 		if !set {
 			t.pend = false
 		}
+	case 80:
+		m.SixelDisplay = set
 	case 25:
 		m.CursorVisible = set
 	case 47:
@@ -641,6 +706,10 @@ func (t *Terminal) setPrivateMode(mode int, set bool) {
 		m.AlternateScroll = set
 	case 2004:
 		m.BracketedPaste = set
+		if !set {
+			t.editReset = true
+			t.EndMultilineInput()
+		}
 	case 2026:
 		t.setSync(set)
 	case 9001:
@@ -675,6 +744,8 @@ func (t *Terminal) modeState(mode int, private bool) int {
 			on = m.Autowrap
 		case 25:
 			on = m.CursorVisible
+		case 80:
+			on = m.SixelDisplay
 		case 47, 1047, 1049:
 			on = m.AltScreen
 		case 1000:
@@ -724,7 +795,7 @@ func (t *Terminal) answerModeQuery(mode int, private bool) {
 	t.send(b)
 }
 
-func (t *Terminal) answerDA1() { t.send(append(t.scratch[:0], "\x1b[?62;22c"...)) }
+func (t *Terminal) answerDA1() { t.send(append(t.scratch[:0], "\x1b[?62;4;22c"...)) }
 
 func (t *Terminal) deviceStatus(private bool) {
 	switch t.arg(0, 0) {

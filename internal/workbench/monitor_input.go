@@ -24,8 +24,12 @@ type monitorScrollGeometry struct {
 
 func (state *State) monitorScrollArea(p *monitorView) monitorScroll {
 	b := state.monitorRect
-	b.Y += infoBarHeight + monitorControlsHeight
-	b.Height = max(0, b.Height-infoBarHeight-monitorControlsHeight-24)
+	topChrome := monitorControlsHeight
+	if w := state.moduleWindows.detachedOwner; w == nil || w.panel != sidePanelMonitor {
+		topChrome += infoBarHeight
+	}
+	b.Y += topChrome
+	b.Height = max(0, b.Height-topChrome-24)
 	return monitorScroll{body: b, content: p.contentHeight}
 }
 
@@ -60,7 +64,10 @@ func (scroll monitorScroll) ScrollForKey(offset float32, key gfx.Key, step float
 
 // scrollMonitor moves the docked panel's body by the wheel.
 func (state *State) scrollMonitor(e gfx.ScrollEvent) (gfx.EventResult, bool) {
-	if state.activeSection != sectionTerminal || !state.monitorShown(state.deck.ActiveWorkspace()) || !pointInRect(e.X, e.Y, state.monitorRect) {
+	if state.sidePanelDetached(sidePanelMonitor) && !state.moduleWindows.detachedInput {
+		return gfx.EventResult{}, false
+	}
+	if state.activeSection != sectionTerminal || !state.monitorShown(state.activePanelWorkspace()) || !pointInRect(e.X, e.Y, state.monitorRect) {
 		return gfx.EventResult{}, false
 	}
 	s := state.contextSession()
@@ -80,7 +87,10 @@ func (state *State) scrollMonitor(e gfx.ScrollEvent) (gfx.EventResult, bool) {
 }
 
 func (state *State) monitorPointer(e gfx.PointerEvent) (gfx.EventResult, bool) {
-	if state.modal != modalNone || state.activeSection != sectionTerminal || !state.monitorShown(state.deck.ActiveWorkspace()) {
+	if state.sidePanelDetached(sidePanelMonitor) && !state.moduleWindows.detachedInput {
+		return gfx.EventResult{}, false
+	}
+	if state.modalBlocksPanel() || state.activeSection != sectionTerminal || !state.monitorShown(state.activePanelWorkspace()) {
 		return gfx.EventResult{}, false
 	}
 	// A secondary press on a process row opens that process's actions, as the
@@ -93,17 +103,17 @@ func (state *State) monitorPointer(e gfx.PointerEvent) (gfx.EventResult, bool) {
 }
 
 func (state *State) monitorKey(e gfx.KeyEvent) (gfx.EventResult, bool) {
-	if state.modal != modalNone || state.activeSection != sectionTerminal || e.Release {
+	if state.sidePanelDetached(sidePanelMonitor) && !state.moduleWindows.detachedInput {
 		return gfx.EventResult{}, false
 	}
-	if !state.monitorShown(state.deck.ActiveWorkspace()) {
+	if state.modalBlocksPanel() || state.activeSection != sectionTerminal || e.Release {
 		return gfx.EventResult{}, false
 	}
-	if state.monitorMenu && state.monitorMenuSession != state.activeSessionID {
-		state.monitorMenu = false
-		return gfx.EventResult{Handled: true, Repaint: true}, true
+	if !state.monitorShown(state.activePanelWorkspace()) {
+		return gfx.EventResult{}, false
 	}
-	if !state.monitorMenu && e.Target == hitMonitorInterval && e.Key == gfx.KeyDown {
+	mine := state.monitorMenu && state.monitorMenuSession == state.activeSessionID
+	if !mine && e.Target == hitMonitorInterval && e.Key == gfx.KeyDown {
 		state.monitorMenu = true
 		state.monitorMenuSession = state.activeSessionID
 		return gfx.EventResult{Handled: true, Repaint: true, Focus: hitMonitorEvery1, FocusVisible: true}, true
@@ -115,7 +125,7 @@ func (state *State) monitorKey(e gfx.KeyEvent) (gfx.EventResult, bool) {
 			return gfx.EventResult{Handled: true, Repaint: true, Focus: next, FocusVisible: true}, true
 		}
 	}
-	if state.monitorMenu && e.Key == gfx.KeyEscape {
+	if mine && e.Key == gfx.KeyEscape {
 		state.monitorMenu = false
 		return gfx.EventResult{Handled: true, Repaint: true, Focus: hitMonitorInterval}, true
 	}

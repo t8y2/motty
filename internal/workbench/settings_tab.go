@@ -35,7 +35,7 @@ func (state *State) settingsTabCount() int {
 // fileTabCount is how many tabs the bar shows after the workspace tabs: the
 // file managers hosted in the window, then the settings page.
 func (state *State) fileTabCount() int {
-	return len(state.sftpTabs) + state.settingsTabCount()
+	return state.documentTabCount() + state.settingsTabCount()
 }
 
 // settingsTabActive says the settings page is the one in front.
@@ -62,23 +62,30 @@ func (state *State) activateSettingsTab() bool {
 }
 
 // closeSettingsTab takes the settings tab off the bar. When it was in front, the
-// tab before it takes over, the way a file tab hands over when it closes.
+// tab that filled its place takes over, the way any other tab hands over when
+// it closes.
 func (state *State) closeSettingsTab() {
+	state.closeSettingsSheet()
 	if !state.settingsTab {
 		return
 	}
 	wasActive := state.activeSection == sectionSettings
+	state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
+	shown := state.settingsTabShown()
+	place := state.settingsTabPlace()
 	state.settingsTab = false
 	state.schemeBrowserOpen = false
 	if wasActive {
-		switch {
-		case len(state.sftpTabs) > 0:
-			state.activeSFTPTab = state.sftpTabs[len(state.sftpTabs)-1].session.ID
-			state.setActiveSection(sectionSFTP)
-		case state.deck.ActiveWorkspace() != 0:
-			state.setActiveSection(sectionTerminal)
-		default:
-			state.setActiveSection(sectionHosts)
+		if !shown || !state.activateTabAfterClose(place) {
+			switch {
+			case len(state.documentTabs) > 0:
+				state.activeDocumentTab = state.documentTabs[len(state.documentTabs)-1].tabID
+				state.setActiveSection(sectionDocument)
+			case state.deck.ActiveWorkspace() != 0:
+				state.setActiveSection(sectionTerminal)
+			default:
+				state.setActiveSection(sectionHosts)
+			}
 		}
 	}
 	// Settings opened from an empty terminal-only window leave a terminal.
@@ -98,9 +105,9 @@ func settingsTabHit(id gfx.ID) bool {
 // the look of the file-manager tabs beside it: the same fill, edge, number and
 // close button. With probe set only the place is declared, for the bar's
 // geometry.
-func (state *State) declareSettingsTab(c ui.C, probe bool, geometry barGeometry, index int, first, scroll float32) barTab {
+func (state *State) declareSettingsTab(probe bool, geometry barGeometry, index int, first, scroll float32) barTab {
 	if probe {
-		return state.declareWindowTabProbe(c, geometry, index)
+		return state.declareWindowTabProbe(geometry, index)
 	}
 	m, pal := state.messages, state.pal
 	entry := barTab{settings: true, id: hitSettingsTab, closeID: hitSettingsTabClose}
@@ -108,7 +115,7 @@ func (state *State) declareSettingsTab(c ui.C, probe bool, geometry barGeometry,
 		entry.number = tabNumber(index + 1)
 	}
 	active := state.settingsTabActive()
-	hovered := c.Canvas().Hovered() == hitSettingsTab || c.Canvas().Hovered() == hitSettingsTabClose
+	hovered := ui.Canvas().Hovered() == hitSettingsTab || ui.Canvas().Hovered() == hitSettingsTabClose
 	foreground := pal.muted
 	fill, edge := pal.tab, pal.line
 	switch {
@@ -121,29 +128,33 @@ func (state *State) declareSettingsTab(c ui.C, probe bool, geometry barGeometry,
 	label := m.NavSettings
 	entry.label = label
 	entry.glided, entry.glideScroll = true, gfx.Point{X: scroll}
-	entry.box = ui.Row(c).Size(geometry.widthAt(index), barTabHeight).Shrink(0).MarginSides(0, barGap, 0, first).
+	tabOptions := gfx.HitOptions{Role: gfx.RoleTab, Selected: active}
+	if state.tabHintAllowed(hitSettingsTab) {
+		tabOptions.Hint = label
+	}
+	entry.box = ui.Row().Size(geometry.widthAt(index), barTabHeight).Shrink(0).MarginSides(0, barGap, 0, first).
 		Glide(tabGlideMotion, gfx.Point{X: scroll}).HitOutset(barTabReach, 0, barTabReach, 0).PadSides(0, 3, 0, 4).Items(ui.Center).Radius(radius.item).Border(1, edge).Background(fill).
-		HitWith(hitSettingsTab, label, gfx.HitOptions{Role: gfx.RoleTab, Selected: active, Hint: label}).Children(func() {
-		entry.badge = ui.Slot(c).Size(20, 20).MarginSides(0, 7, 0, 0)
+		HitWith(hitSettingsTab, label, tabOptions).Children(func() {
+		entry.badge = ui.Slot().Size(20, 20).MarginSides(0, 7, 0, 0)
 		if entry.number != "" {
-			ui.Text(c, entry.number).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(20).Shrink(0).MarginSides(0, tabNumberGap, 0, 0)
+			ui.Text(entry.number).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(20).Shrink(0).MarginSides(0, tabNumberGap, 0, 0)
 		}
-		ui.Text(c, label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(20).Ellipsis()
-		ui.Spacer(c)
+		entry.title = ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(20).Ellipsis()
+		ui.Spacer()
 		if !active && !hovered {
-			ui.Slot(c).Size(20, 20)
+			ui.Slot().Size(20, 20)
 			return
 		}
 		var closeFill gfx.Color
-		if c.Canvas().Hovered() == hitSettingsTabClose {
+		if ui.Canvas().Hovered() == hitSettingsTabClose {
 			closeFill = pal.line
 			if active {
 				closeFill = pal.tabCloseHot
 			}
 		}
-		ui.Row(c).Size(20, 20).Shrink(0).Center().Radius(radius.item).Background(closeFill).
+		ui.Row().Size(20, 20).Shrink(0).Center().Radius(radius.item).Background(closeFill).
 			HitWith(hitSettingsTabClose, m.LabelCloseTab, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true}).Children(func() {
-			ui.Icon(c, lucideIcons[iconClose]).Size(14, 14).Color(foreground)
+			ui.Icon(lucideIcons[iconClose]).Size(14, 14).Color(foreground)
 		})
 	})
 	return entry

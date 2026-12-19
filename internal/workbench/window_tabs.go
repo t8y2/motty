@@ -19,7 +19,7 @@ const (
 	// windowTabStart is an anchor before the first tab.
 	windowTabStart
 	windowTabWorkspace
-	windowTabFile
+	windowTabDocument
 	windowTabSettings
 )
 
@@ -33,16 +33,14 @@ type windowTab struct {
 // where it belongs: the workspace tabs, then the file managers.
 func (state *State) baseTabCount() int {
 	count := len(state.workspaceTabs)
-	for _, tab := range state.sftpTabs {
-		if tab != nil && !tab.closed {
+	for _, doc := range state.documentTabs {
+		if doc != nil && !doc.closed && doc.inMainTab {
 			count++
 		}
 	}
 	return count
 }
 
-// baseTabAt names the tab at index among the workspace and file tabs, in the
-// order the bar shows them.
 func (state *State) baseTabAt(index int) (windowTab, bool) {
 	if index < 0 {
 		return windowTab{}, false
@@ -51,20 +49,18 @@ func (state *State) baseTabAt(index int) (windowTab, bool) {
 		return windowTab{kind: windowTabWorkspace, id: uint32(state.workspaceTabs[index].ID)}, true
 	}
 	index -= len(state.workspaceTabs)
-	for _, tab := range state.sftpTabs {
-		if tab == nil || tab.closed {
+	for _, doc := range state.documentTabs {
+		if doc == nil || doc.closed || !doc.inMainTab {
 			continue
 		}
 		if index == 0 {
-			return windowTab{kind: windowTabFile, id: tab.session.ID}, true
+			return windowTab{kind: windowTabDocument, id: doc.tabID}, true
 		}
 		index--
 	}
 	return windowTab{}, false
 }
 
-// baseTabIndex is where a workspace or file tab stands before the settings
-// page is placed, or -1 when the tab is not on the bar.
 func (state *State) baseTabIndex(tab windowTab) int {
 	switch tab.kind {
 	case windowTabWorkspace:
@@ -73,13 +69,13 @@ func (state *State) baseTabIndex(tab windowTab) int {
 				return index
 			}
 		}
-	case windowTabFile:
+	case windowTabDocument:
 		index := len(state.workspaceTabs)
-		for _, candidate := range state.sftpTabs {
-			if candidate == nil || candidate.closed {
+		for _, candidate := range state.documentTabs {
+			if candidate == nil || candidate.closed || !candidate.inMainTab {
 				continue
 			}
-			if candidate.session.ID == tab.id {
+			if candidate.tabID == tab.id {
 				return index
 			}
 			index++
@@ -155,9 +151,9 @@ func (state *State) activeWindowTab() (windowTab, bool) {
 		if id := state.deck.ActiveWorkspace(); id != 0 {
 			return windowTab{kind: windowTabWorkspace, id: uint32(id)}, true
 		}
-	case sectionSFTP:
-		if state.sftpTabIndex(state.activeSFTPTab) >= 0 {
-			return windowTab{kind: windowTabFile, id: state.activeSFTPTab}, true
+	case sectionDocument:
+		if state.documentTabIndex(state.activeDocumentTab) >= 0 {
+			return windowTab{kind: windowTabDocument, id: state.activeDocumentTab}, true
 		}
 	case sectionSettings:
 		if state.settingsTabShown() {
@@ -169,6 +165,8 @@ func (state *State) activeWindowTab() (windowTab, bool) {
 
 // activateWindowTab brings a tab of the bar to the front.
 func (state *State) activateWindowTab(tab windowTab) bool {
+	// Another route changed the tab; a hover timer from the old tab is stale.
+	state.tabHover = windowTabHover{}
 	switch tab.kind {
 	case windowTabWorkspace:
 		if !state.activateWorkspace(layoutcore.WorkspaceID(tab.id)) {
@@ -176,10 +174,46 @@ func (state *State) activateWindowTab(tab windowTab) bool {
 		}
 		state.save()
 		return true
-	case windowTabFile:
-		return state.activateSFTPTab(tab.id)
+	case windowTabDocument:
+		return state.activateDocumentTab(tab.id)
 	case windowTabSettings:
 		return state.activateSettingsTab()
+	}
+	return false
+}
+
+// activateTabAfterClose brings forward the tab that fills the place closed held
+// in the window bar. Like closing a browser tab, the tab to its right takes
+// over, or the one to its left when it was last. place is the closed tab's
+// index in windowTab order before it left, and the tab must already be gone.
+// The pinned File transfer tab still takes over in main-window hosting when no
+// regular tab is left, but a close never opens or pops out its window (#3510).
+// It reports whether a tab took over.
+func (state *State) activateTabAfterClose(place int) bool {
+	if count := state.windowTabCount(); count > 0 {
+		if place < 0 {
+			place = 0
+		}
+		if place >= count {
+			place = count - 1
+		}
+		if tab, ok := state.windowTabAt(place); ok {
+			return state.activateWindowTab(tab)
+		}
+	}
+	if state.pinnedSFTPTabVisible() {
+		if shouldOpenFileTransferWindow(state.sftpPinnedTab, state.windowTabCount(), state.sftpWorkspaceDetached(), fileTransferAfterTabClose) {
+			state.openPinnedSFTPTab()
+			return state.activeSection == sectionSFTP
+		}
+		// A close never opens the window. With the workspace hosted in the main
+		// window the pinned tab still takes the front; one already popped out is
+		// left alone rather than raised over the page behind the closed tab.
+		if state.sftpWorkspaceDetached() || state.moduleDefaultDetached(moduleSFTPWorkspace) {
+			return false
+		}
+		state.openPinnedSFTPTabInMain()
+		return state.activeSection == sectionSFTP
 	}
 	return false
 }
@@ -280,8 +314,8 @@ func (state *State) windowTabOptionsOrdered() []components.TabOption {
 					break
 				}
 			}
-		case windowTabFile:
-			id := sftpFileTabID(tab.id)
+		case windowTabDocument:
+			id := documentTabID(tab.id)
 			for _, option := range state.fileTabOptions {
 				if option.ID == id {
 					options = append(options, option)

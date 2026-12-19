@@ -1,0 +1,35 @@
+# lang: zh-CN
+# The toolbars' and the sidebar's editors open as a sheet over the settings
+# page, with the category list beside it; Back and Escape return to the row. Run:
+#   python3 tools/headless_drive.py --build "$(mktemp -d)" tools/e2e/settings_sheets_shot.txt
+resize 1280 800
+click "本地终端"
+settle 800
+click id:shell/window-settings
+settle 800
+click "通用"
+settle 600
+scroll 900 500 0 900
+settle 600
+shot /tmp/settings-sheets-page.png
+click id:toolbar-settings/terminal
+settle 600
+expect text "终端工具栏"
+expect absent id:settings/restore-defaults
+shot /tmp/settings-sheets-toolbar.png
+click id:settings-sheet/back
+settle 600
+expect absent id:settings-sheet/back
+shot /tmp/settings-sheets-back.png
+click id:settings/sidebar-customize
+settle 600
+shot /tmp/settings-sheets-sidebar.png
+key escape
+settle 600
+expect absent id:settings-sheet/back
+resize 760 700
+settle 600
+click id:toolbar-settings/window
+settle 600
+shot /tmp/settings-sheets-narrow.png
+layout

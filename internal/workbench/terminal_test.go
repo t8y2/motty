@@ -6,14 +6,16 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/vivaui/viva/app"
-	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/keymap"
 	"motty/internal/sshconn"
 	"motty/internal/term"
 	"motty/internal/termsize"
 	layoutcore "motty/internal/workspace"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 )
 
 // liveSession opens the selected host and takes its connection to the point
@@ -296,7 +298,7 @@ func TestTheProgramsAnswersGoBackToIt(t *testing.T) {
 	shell.say("\x1b[c\x1b[6n")
 	state.Wake()
 	got := shell.typed()
-	if !strings.HasPrefix(got, "\x1b[?62;22c\x1b[") || !strings.HasSuffix(got, "R") {
+	if !strings.HasPrefix(got, "\x1b[?62;4;22c\x1b[") || !strings.HasSuffix(got, "R") {
 		t.Fatalf("answers = %q", got)
 	}
 }
@@ -309,7 +311,7 @@ func TestAnEndedSessionSaysSoAndEnterConnectsAgain(t *testing.T) {
 	state.Wake()
 	screen := screenText(state, 0)
 	if !strings.Contains(screen, "bye") || !strings.Contains(screen, "[Session ended with exit status 3]") ||
-		!strings.Contains(screen, "Press Enter to connect again.") {
+		!strings.Contains(screen, state.reconnectHint()) {
 		t.Fatalf("screen:\n%s", screen)
 	}
 	if !shell.closed || fake.canceled == 0 || state.sessions[0].term.shell != nil {
@@ -474,7 +476,7 @@ func TestAFailedConnectionStaysOnScreenAndOffersAnotherTry(t *testing.T) {
 	fake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseFailed; s.Err = errors.New("connection refused") })
 	state.Wake()
 	screen := screenText(state, 0)
-	if !strings.Contains(screen, "Connection failed: connection refused") || !strings.Contains(screen, "Press Enter to connect again.") {
+	if !strings.Contains(screen, "Connection failed: connection refused") || !strings.Contains(screen, state.reconnectHint()) {
 		t.Fatalf("screen:\n%s", screen)
 	}
 	if len(fake.shells) != 0 {
@@ -568,6 +570,92 @@ func TestDigitChordsDriveTheTabs(t *testing.T) {
 	state.Shortcut(gfx.KeyEvent{Target: state.activeTerminalFocusHit(), Modifiers: keymap.Primary, Text: "w"})
 	if len(state.sessions) != 1 || state.activeSessionID != first {
 		t.Fatalf("close-tab shortcut left sessions=%d active=%d", len(state.sessions), state.activeSessionID)
+	}
+}
+
+func TestMainScreenClearAfterSubmitWithoutShellIntegration(t *testing.T) {
+	state, session, _ := selectionState()
+	terminal := session.term
+	terminal.shell = &fakeShell{}
+	terminal.write([]byte("$ clear\r\n\x1b[H\x1b[2J$ ls\r\nreport.txt\r\n$ "))
+	terminal.send([]byte("top"))
+	terminal.write([]byte("top"))
+	key(state, 0, gfx.KeyEvent{Key: gfx.KeyEnter})
+	terminal.write([]byte("\r\n\x1b[?1h\x1b=\x1b[?25l\x1b[H\x1b[2Jtop - 12:00"))
+
+	terminal.screen.Scroll(3)
+	if got := terminal.screen.Text(); got != "$ ls\nreport.txt\n$ top\ntop - 12:00" {
+		t.Fatalf("scrolled back to %q", got)
+	}
+}
+
+func TestMainScreenClearOnCtrlLWithoutShellIntegration(t *testing.T) {
+	state, session, _ := selectionState()
+	terminal := session.term
+	terminal.shell = &fakeShell{}
+	terminal.write([]byte("\x1b[H\x1b[2J$ pwd\r\n/home/ops\r\n$ "))
+	key(state, 0, gfx.KeyEvent{Text: "l", Modifiers: gfx.ModifierControl})
+	terminal.write([]byte("\x1b[H\x1b[2J$ "))
+
+	terminal.screen.Scroll(3)
+	if got := terminal.screen.Text(); got != "$ pwd\n/home/ops\n$\n$" {
+		t.Fatalf("scrolled back to %q", got)
+	}
+}
+
+func TestMainScreenClearIgnoresUnsubmittedInput(t *testing.T) {
+	terminal := newTerminal(20, 5)
+	shell := &fakeShell{}
+	terminal.shell = shell
+	const clear = "\x1b[H\x1b[2J"
+	terminal.write([]byte(clear + "menu"))
+	terminal.send([]byte("\r"))
+	terminal.write([]byte(clear + "frame one\r\nmore"))
+	if !terminal.send([]byte("\x1b[200~one\ntwo\x1b[201~")) {
+		t.Fatal("shell refused bracketed paste")
+	}
+	terminal.write([]byte(clear + "frame two\r\nmore"))
+	shell.refuse = true
+	if terminal.send([]byte("\r")) {
+		t.Fatal("shell accepted Enter")
+	}
+	terminal.write([]byte(clear))
+	if got := terminal.screen.Scrollback(); got != 0 {
+		t.Fatalf("unsubmitted input saved %d rows of refresh output", got)
+	}
+}
+
+func TestMainScreenClearAfterHistoryRecall(t *testing.T) {
+	terminal := newTerminal(20, 5)
+	terminal.shell = &fakeShell{}
+	terminal.write([]byte("\x1b[H\x1b[2Jprevious\r\n$ "))
+	terminal.send([]byte("\x1b[A"))
+	terminal.write([]byte("top"))
+	terminal.send([]byte("\r"))
+	terminal.write([]byte("\r\n\x1b[H\x1b[2Jtop display"))
+	terminal.screen.Scroll(2)
+	if got := terminal.screen.Text(); got != "previous\n$ top\ntop display" {
+		t.Fatalf("scrolled back to %q", got)
+	}
+}
+
+func TestMainScreenClearOnMoshResizeDoesNotDuplicateRows(t *testing.T) {
+	terminal := newTerminal(20, 5)
+	terminal.shell = &moshShell{}
+	server := term.New(20, 5, 0)
+	server.Write([]byte("$ echo 1"))
+	terminal.write(term.ScreenDiff(nil, server))
+	terminal.noteShellInput([]byte("echo 1\r"))
+	next := server.Clone()
+	next.Write([]byte("\r\n1\r\n$ "))
+	terminal.write(term.ScreenDiff(server, next))
+
+	resized := next.Clone()
+	resized.Resize(21, 5)
+	terminal.screen.Resize(21, 5)
+	terminal.write(term.ScreenDiff(next, resized))
+	if got := terminal.screen.Scrollback(); got != 0 {
+		t.Fatalf("Mosh resize duplicated %d rows in history", got)
 	}
 }
 
@@ -947,5 +1035,113 @@ func TestTheWheelPageScrollsOneScreenOfTheTerminal(t *testing.T) {
 	state.terminalScroll(&state.sessions[0], gfx.ScrollEvent{DeltaY: float32(size.Height), Pages: 1, Viewport: size})
 	if got := t0.screen.ViewOffset(); got != 0 {
 		t.Fatalf("a page notch down left offset %d, want the bottom", got)
+	}
+}
+
+// The wheel resizes the terminal's font only while the primary modifier has
+// been held since before the wheel started turning. Pressing it while a fast
+// wheel is still turning must not turn the rest of that scroll into a zoom,
+// which ran the size to the end of its range and saved it (issue #3419): those
+// notches keep scrolling, and the next gesture decides again from its own
+// first notch. The pause that ends a gesture is the one after which a zooming
+// gesture saves.
+func TestAModifierHeldAfterTheWheelStartedDoesNotZoom(t *testing.T) {
+	options := freshOptions(t)
+	options.Keystore = &memKeys{}
+	clock := 10 * time.Second
+	options.Now = func() time.Duration { return clock }
+	state := newTestState(t, options)
+	state.sessions = append(state.sessions, Session{ID: 1, term: newTerminal(80, 24)})
+	state.activeSessionID = 1
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	session := &state.sessions[0]
+	session.term.screen.Write([]byte(strings.Repeat("line\r\n", 300)))
+	session.term.screen.ScrollToBottom()
+	start := state.terminalFontSize
+
+	// The wheel turns without the modifier, then the modifier goes down mid-gesture.
+	state.terminalScroll(session, gfx.ScrollEvent{DeltaY: -120})
+	scrolled := session.term.screen.ViewOffset()
+	for range 2 {
+		clock += 50 * time.Millisecond
+		state.terminalScroll(session, gfx.ScrollEvent{Modifiers: keymap.Primary, DeltaY: -120})
+	}
+	if state.terminalFontSize != start {
+		t.Fatalf("a modifier held after the wheel started zoomed to %v, want %v", state.terminalFontSize, start)
+	}
+	if got := session.term.screen.ViewOffset(); got <= scrolled {
+		t.Fatalf("the notches after the modifier went down did not keep scrolling: offset %d then %d", scrolled, got)
+	}
+	if state.terminalZoomSaveTimer != nil {
+		t.Fatal("a scroll that stayed a scroll scheduled a font-size save")
+	}
+
+	// Once the wheel has been still, a gesture that starts with the modifier held zooms as before.
+	clock += terminalZoomSaveDelay + time.Millisecond
+	state.terminalScroll(session, gfx.ScrollEvent{Modifiers: keymap.Primary, DeltaY: -120})
+	if state.terminalFontSize != start+1 {
+		t.Fatalf("a gesture that began with the modifier zoomed to %v, want %v", state.terminalFontSize, start+1)
+	}
+	// Within one gesture, letting the modifier go makes it a scroll for good:
+	// holding it again before the wheel stops does not resume the zoom.
+	clock += 50 * time.Millisecond
+	state.terminalScroll(session, gfx.ScrollEvent{DeltaY: -120})
+	clock += 50 * time.Millisecond
+	state.terminalScroll(session, gfx.ScrollEvent{Modifiers: keymap.Primary, DeltaY: -120})
+	if state.terminalFontSize != start+1 {
+		t.Fatalf("a modifier held again mid-gesture zoomed to %v, want %v", state.terminalFontSize, start+1)
+	}
+	state.stopTerminalZoomSave()
+}
+
+// A Wake over several panes parses under one budget: the time a frame can
+// spare is the frame's, not each pane's. Without it three panes printing at
+// once take three budgets, and every key waits behind all of them.
+func TestAWakeOverSeveralPanesParsesUnderOneBudget(t *testing.T) {
+	state, world, _, _ := liveSession(t)
+	openHostInSplit(t, state, 2, layoutcore.Horizontal)
+	second := world.conns[len(world.conns)-1]
+	second.set(func(s *sshconn.Status) {
+		s.Phase = sshconn.PhaseConnected
+		s.ServerVersion = "SSH-2.0-Test"
+		s.Method = "password"
+	})
+	state.Wake()
+	// The first pane's shell, which the split's own output must not disturb.
+	first := state.sessions[0].term.shell.(*fakeShell)
+	secondShell := second.shell(t)
+	// The detector slows parsing by about an order of magnitude, so one slice
+	// alone can outlast the budget. A budget grown by the same factor lets the
+	// first pane parse several slices again; the flood needs no growing, as
+	// the slower parse gets through no more of it in the longer window.
+	budget := pumpBudget
+	if raceDetector {
+		budget *= 10
+	}
+	for i := range state.sessions {
+		if term := state.sessions[i].term; term != nil {
+			term.pumpBudget = budget
+		}
+	}
+	// More than the first pane can parse in its whole budget, so the window it
+	// opens is spent by the time the second pane is pumped.
+	flood := floodOutput(4 << 20)
+	first.say(flood)
+	secondShell.say(flood)
+	state.Wake()
+	parsed := func(index int) int {
+		return len(flood) - len(state.sessions[index].term.rx)
+	}
+	if parsed(0) <= 0 || parsed(1) <= 0 {
+		t.Fatalf("a pane made no progress: %d and %d bytes parsed", parsed(0), parsed(1))
+	}
+	if parsed(0) <= pumpSlice {
+		t.Fatalf("the first pane parsed %d bytes, less than one slice; the test cannot tell the budgets apart", parsed(0))
+	}
+	// The second pane shares what the first left of the window: with a budget
+	// of its own it would parse several slices.
+	if parsed(1) > pumpSlice {
+		t.Fatalf("the second pane parsed %d bytes of its own budget, more than the one slice the first pane left it", parsed(1))
 	}
 }

@@ -45,10 +45,23 @@ func open(t *testing.T, opts desktop.Options) (*Session, net.Conn) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { clientSide.Close(); serverSide.Close() })
-	go fakeServer(t, serverSide)
+	handshake := make(chan struct{})
+	go func() {
+		defer close(handshake)
+		fakeServer(t, serverSide)
+	}()
 	session, err := Open(context.Background(), func(context.Context, string, string) (net.Conn, error) { return clientSide, nil }, "x:5900", opts)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// The caller reads the connection next: the fake server has to be done
+	// with the pixel format and the encodings first, or the two readers split
+	// those bytes between them and the caller reads a SetPixelFormat as the
+	// message it waits for.
+	select {
+	case <-handshake:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the fake server did not finish the handshake")
 	}
 	return session, serverSide
 }
@@ -511,5 +524,264 @@ func TestClipboardSharingCanBeTurnedOffAndOn(t *testing.T) {
 	waitBell()
 	if text, ok := session.RemoteClipboard(); ok {
 		t.Fatalf("clipboard = %q after sharing was turned off again", text)
+	}
+}
+
+// mirrorPresenter is a Presenter that keeps the picture it was given.
+type mirrorPresenter struct {
+	width, height int
+	pix           []byte
+}
+
+func (m *mirrorPresenter) Resize(width, height int) {
+	m.width, m.height, m.pix = width, height, make([]byte, width*height*4)
+}
+
+func (m *mirrorPresenter) Update(x, y, width, height int, pix []byte, stride int) {
+	for row := 0; row < height; row++ {
+		copy(m.pix[((y+row)*m.width+x)*4:], pix[row*stride:][:width*4])
+	}
+}
+
+// A server that describes its desktop as screens lets the session show one of
+// them: the picture is that screen, the server is asked for that screen alone,
+// and the pointer lands where the screen is on the desktop.
+func TestServerScreensAndViewRegion(t *testing.T) {
+	session, server := open(t, desktop.Options{})
+	defer session.Close()
+	read := func(n int) []byte {
+		buffer := make([]byte, n)
+		server.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if _, err := io.ReadFull(server, buffer); err != nil {
+			t.Fatal(err)
+		}
+		return buffer
+	}
+	read(10) // the first request, for the whole 4x2 desktop
+	// The server describes two 2x2 screens side by side (ExtendedDesktopSize, -308).
+	layout := []byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 4, 0, 2, 0xff, 0xff, 0xfe, 0xcc}
+	layout = append(layout, 2, 0, 0, 0)
+	layout = append(layout, 0, 0, 0, 10, 0, 0, 0, 0, 0, 2, 0, 2, 0, 0, 0, 0)
+	layout = append(layout, 0, 0, 0, 20, 0, 2, 0, 0, 0, 2, 0, 2, 0, 0, 0, 0)
+	server.Write(layout)
+	request := read(10)
+	if request[1] != 1 || binary.BigEndian.Uint16(request[2:]) != 0 || binary.BigEndian.Uint16(request[4:]) != 0 ||
+		binary.BigEndian.Uint16(request[6:]) != 4 || binary.BigEndian.Uint16(request[8:]) != 2 {
+		t.Fatalf("request after the layout = %v, want an incremental one for the whole 4x2 desktop", request)
+	}
+	// The picture: the left screen is blue 1, the right one blue 2.
+	raw := []byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 4, 0, 2, 0, 0, 0, 0}
+	for row := 0; row < 2; row++ {
+		for column := 0; column < 4; column++ {
+			blue := byte(1)
+			if column >= 2 {
+				blue = 2
+			}
+			raw = append(raw, blue, 0, 0, 0)
+		}
+	}
+	server.Write(raw)
+	read(10) // the next request
+
+	screens, version := session.Screens()
+	if version != 1 || len(screens) != 2 || screens[0] != (desktop.Screen{ID: 10, Rect: desktop.Rect{Width: 2, Height: 2}}) ||
+		screens[1] != (desktop.Screen{ID: 20, Rect: desktop.Rect{X: 2, Width: 2, Height: 2}}) {
+		t.Fatalf("screens = %v, version %d", screens, version)
+	}
+	var shown mirrorPresenter
+	if !session.Present(&shown) || shown.width != 4 || shown.height != 2 || shown.pix[0] != 1 || shown.pix[2*4] != 2 {
+		t.Fatalf("picture = %dx%d %v", shown.width, shown.height, shown.pix[:12])
+	}
+	// Showing the second screen: the picture is that screen, the server is asked
+	// for that screen alone, and the pointer lands on it. The request goes out
+	// once the server has answered the one already outstanding.
+	if err := session.SetViewRegion(screens[1].Rect); err != nil {
+		t.Fatal(err)
+	}
+	if got := session.ViewRegion(); got != screens[1].Rect {
+		t.Fatalf("view = %v", got)
+	}
+	if shown := session.ShownScreen(); shown != 20 {
+		t.Fatalf("shown screen = %d, want 20", shown)
+	}
+	if !session.Present(&shown) || shown.width != 2 || shown.height != 2 {
+		t.Fatalf("picture = %dx%d, want the screen's 2x2", shown.width, shown.height)
+	}
+	if shown.pix[0] != 2 || shown.pix[1*4] != 2 || shown.pix[3*4] != 2 {
+		t.Fatalf("the screen's pixels = %v", shown.pix)
+	}
+	server.Write([]byte{0, 0, 0, 0}) // an update with nothing in it
+	request = read(10)
+	if request[1] != 0 || binary.BigEndian.Uint16(request[2:]) != 2 || binary.BigEndian.Uint16(request[4:]) != 0 ||
+		binary.BigEndian.Uint16(request[6:]) != 2 || binary.BigEndian.Uint16(request[8:]) != 2 {
+		t.Fatalf("request = %v, want a full one for the second screen", request)
+	}
+	go session.SendPointer(1, 1, desktop.ButtonLeft)
+	pointer := read(6)
+	if pointer[0] != 5 || binary.BigEndian.Uint16(pointer[2:]) != 3 || binary.BigEndian.Uint16(pointer[4:]) != 1 {
+		t.Fatalf("pointer = %v, want it at 3,1 of the desktop", pointer)
+	}
+	go session.SendWheel(0, 0, desktop.Wheel{Y: -1}, 0)
+	wheel := read(12)
+	if binary.BigEndian.Uint16(wheel[2:]) != 2 || binary.BigEndian.Uint16(wheel[4:]) != 0 {
+		t.Fatalf("wheel = %v, want it at 2,0 of the desktop", wheel)
+	}
+	// A region outside the desktop is refused and the view stays.
+	if err := session.SetViewRegion(desktop.Rect{X: 3, Width: 2, Height: 2}); err == nil || session.ViewRegion() != screens[1].Rect {
+		t.Fatalf("outside region: err %v, view %v", err, session.ViewRegion())
+	}
+	// All of it again: the whole desktop and a request for all of it.
+	if err := session.SetViewRegion(desktop.Rect{}); err != nil {
+		t.Fatal(err)
+	}
+	if session.ViewRegion() != (desktop.Rect{}) {
+		t.Fatalf("view = %v, want all of the desktop", session.ViewRegion())
+	}
+	if shown := session.ShownScreen(); shown != 0 {
+		t.Fatalf("shown screen = %d, want all of the desktop", shown)
+	}
+	if !session.Present(&shown) || shown.width != 4 || shown.height != 2 || shown.pix[0] != 1 || shown.pix[2*4] != 2 {
+		t.Fatalf("picture = %dx%d %v", shown.width, shown.height, shown.pix[:12])
+	}
+	server.Write([]byte{0, 0, 0, 0})
+	request = read(10)
+	if request[1] != 0 || binary.BigEndian.Uint16(request[6:]) != 4 || binary.BigEndian.Uint16(request[8:]) != 2 {
+		t.Fatalf("request = %v, want a full one for the whole desktop", request)
+	}
+}
+
+// appleDisplay is one display of a DisplayInfo2 sent to a Session.
+type appleDisplay struct {
+	id         uint32
+	x, y, w, h int
+	main       bool
+}
+
+// appleDisplayInfoUpdate is a FramebufferUpdate carrying only a macOS Screen
+// Sharing DisplayInfo2 rectangle.
+func appleDisplayInfoUpdate(width, height int, shown uint32, displays ...appleDisplay) []byte {
+	body := make([]byte, 20, 20+56*len(displays))
+	binary.BigEndian.PutUint16(body[0:], 1)
+	binary.BigEndian.PutUint16(body[6:], uint16(width))
+	binary.BigEndian.PutUint16(body[8:], uint16(height))
+	binary.BigEndian.PutUint32(body[10:], shown)
+	binary.BigEndian.PutUint16(body[18:], uint16(len(displays)))
+	for _, display := range displays {
+		var entry [56]byte
+		binary.BigEndian.PutUint32(entry[16:], display.id)
+		binary.BigEndian.PutUint16(entry[20:], uint16(display.h))
+		binary.BigEndian.PutUint16(entry[22:], uint16(display.w))
+		binary.BigEndian.PutUint16(entry[28:], uint16(display.y))
+		binary.BigEndian.PutUint16(entry[30:], uint16(display.x))
+		binary.BigEndian.PutUint16(entry[32:], uint16(display.y+display.h))
+		binary.BigEndian.PutUint16(entry[34:], uint16(display.x+display.w))
+		if display.main {
+			binary.BigEndian.PutUint32(entry[36:], 1)
+		}
+		body = append(body, entry[:]...)
+	}
+	update := []byte{0, 0, 0, 1, 0, 0, 0, 0, byte(width >> 8), byte(width), byte(height >> 8), byte(height), 0, 0, 0x04, 0x51}
+	update = binary.BigEndian.AppendUint16(update, uint16(len(body)))
+	return append(update, body...)
+}
+
+// A Mac that names its displays in DisplayInfo2 lets the session list them and
+// switch between them on the server: SetDisplay is sent, the picture becomes
+// the chosen display's, and the view is all of it.
+func TestAppleDisplaySelection(t *testing.T) {
+	session, server := open(t, desktop.Options{})
+	defer session.Close()
+	read := func(n int) []byte {
+		buffer := make([]byte, n)
+		server.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if _, err := io.ReadFull(server, buffer); err != nil {
+			t.Fatal(err)
+		}
+		return buffer
+	}
+	read(10) // the first request, for the whole 4x2 desktop
+	// Two 2x2 displays side by side, drawn together.
+	displays := []appleDisplay{{id: 10, w: 2, h: 2, main: true}, {id: 20, x: 2, w: 2, h: 2}}
+	server.Write(appleDisplayInfoUpdate(4, 2, rfb.AllDisplays, displays...))
+	request := read(10)
+	if request[1] != 0 || binary.BigEndian.Uint16(request[6:]) != 4 || binary.BigEndian.Uint16(request[8:]) != 2 {
+		t.Fatalf("request after DisplayInfo2 = %v, want a full 4x2 request", request)
+	}
+	screens, version := session.Screens()
+	if version != 1 || len(screens) != 2 || screens[0] != (desktop.Screen{ID: 10, Rect: desktop.Rect{Width: 2, Height: 2}}) ||
+		screens[1] != (desktop.Screen{ID: 20, Rect: desktop.Rect{X: 2, Width: 2, Height: 2}}) {
+		t.Fatalf("screens = %v, version %d", screens, version)
+	}
+	if session.ShownScreen() != 0 || !session.ViewRegion().Empty() {
+		t.Fatalf("shown = %d, view = %v, want all displays together", session.ShownScreen(), session.ViewRegion())
+	}
+	// Choosing the second display asks the Mac for it alone.
+	if err := session.SelectScreen(20); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(8); got[0] != 0x0d || got[1] != 0 || binary.BigEndian.Uint32(got[4:]) != 20 {
+		t.Fatalf("SetDisplay = %v, want display 20", got)
+	}
+	// The Mac answers with the display's own 2x2 picture.
+	server.Write(appleDisplayInfoUpdate(2, 2, 20, displays...))
+	request = read(10)
+	if request[1] != 0 || binary.BigEndian.Uint16(request[6:]) != 2 || binary.BigEndian.Uint16(request[8:]) != 2 {
+		t.Fatalf("request after switching display = %v, want a full 2x2 request", request)
+	}
+	if width, height := session.Size(); width != 2 || height != 2 {
+		t.Fatalf("size = %dx%d", width, height)
+	}
+	if session.ShownScreen() != 20 || !session.ViewRegion().Empty() {
+		t.Fatalf("shown = %d, view = %v, want display 20 alone", session.ShownScreen(), session.ViewRegion())
+	}
+	// A second choice of the same display sends nothing.
+	if err := session.SelectScreen(20); err != nil {
+		t.Fatal(err)
+	}
+	// Choosing all of them asks the Mac for the combined picture again.
+	if err := session.SelectScreen(0); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(8); got[0] != 0x0d || got[1] != 1 || binary.BigEndian.Uint32(got[4:]) != 0 {
+		t.Fatalf("SetDisplay all = %v, want every display together", got)
+	}
+	server.Write(appleDisplayInfoUpdate(4, 2, rfb.AllDisplays, displays...))
+	request = read(10)
+	if request[1] != 0 || binary.BigEndian.Uint16(request[6:]) != 4 || binary.BigEndian.Uint16(request[8:]) != 2 {
+		t.Fatalf("request after showing all = %v, want a full 4x2 request", request)
+	}
+	if session.ShownScreen() != 0 || !session.ViewRegion().Empty() {
+		t.Fatalf("shown = %d, view = %v, want all displays together", session.ShownScreen(), session.ViewRegion())
+	}
+	if err := session.SelectScreen(99); err == nil {
+		t.Fatal("selecting a display the Mac did not name succeeded")
+	}
+}
+
+// A region chosen before the server's first update has sized the picture is
+// kept: the session holds the choice, not the picture.
+func TestViewChosenBeforeTheFirstUpdateHolds(t *testing.T) {
+	session, server := open(t, desktop.Options{})
+	defer session.Close()
+	region := desktop.Rect{X: 2, Width: 2, Height: 2}
+	if err := session.SetViewRegion(region); err != nil {
+		t.Fatal(err)
+	}
+	if got := session.ViewRegion(); got != region {
+		t.Fatalf("view = %v", got)
+	}
+	server.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.ReadFull(server, make([]byte, 10)); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if width, height := session.Size(); width == region.Width && height == region.Height {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the picture never became the chosen region")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

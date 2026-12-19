@@ -63,14 +63,25 @@ func (state *State) foldMergedHosts(saved savedState, merges []hostMerge) (saved
 
 	saved.WorkspaceTemplates = slices.Clone(saved.WorkspaceTemplates)
 	for index, template := range saved.WorkspaceTemplates {
+		commands := template.paneCommands()
 		template.HostIDs = slices.Clone(template.HostIDs)
+		valid := true
 		for position, id := range template.HostIDs {
-			template.HostIDs[position] = state.resolveMerged(id)
+			resolved := state.resolveMerged(id)
+			template.HostIDs[position] = resolved
+			if slices.Contains(template.HostIDs[:position], resolved) {
+				if host, found := state.hostByCatalogID(resolved); found && !workspaceHostRepeatable(host) {
+					valid = false
+					break
+				}
+			}
 		}
-		// A workspace that held both hosts would now hold one twice, which a
-		// workspace refuses; it keeps the ids it had rather than turning invalid.
-		if _, err := normalizeWorkspaceTemplate(template); err == nil {
-			saved.WorkspaceTemplates[index] = template
+		if !valid {
+			continue
+		}
+		template.setPaneCommands(commands)
+		if normalized, err := normalizeWorkspaceTemplate(template); err == nil {
+			saved.WorkspaceTemplates[index] = normalized
 		}
 	}
 
@@ -91,7 +102,16 @@ func (state *State) foldMergedHosts(saved savedState, merges []hostMerge) (saved
 		}
 		for index := range state.sessions {
 			if session := &state.sessions[index]; session.HostID == merge.dropped.ID && merge.dropped.ID != 0 {
-				session.HostID, session.host = kept.ID, kept
+				host := kept
+				// A login the tab was asked for stays with it, as its
+				// secrets do (moveMergedSecrets).
+				if session.host.askedUser && state.storedLogin(kept) == "" {
+					host = hostWithAskedUser(kept, session.host.User)
+				}
+				session.HostID, session.host = kept.ID, host
+				if session.conn == nil {
+					session.Address = state.sessionAddress(host)
+				}
 			}
 		}
 	}
@@ -101,7 +121,10 @@ func (state *State) foldMergedHosts(saved savedState, merges []hostMerge) (saved
 // moveMergedSecrets carries passwords, VNC system accounts and one-time codes
 // to the surviving host without replacing its own secrets. VNC merges fail if
 // their accounts cannot be carried over. Other protocols keep merging while
-// the vault is unavailable, as they did before.
+// the vault is unavailable, as they did before. The passwords of the logins
+// the SSH username prompt was answered with (askedUserPasswordPart) move as well
+// while the surviving host still names no login, and are removed from the
+// dropped host either way, so none is left behind.
 func (state *State) moveMergedSecrets(merges []hostMerge) error {
 	hasVNC := false
 	for _, merge := range merges {
@@ -116,18 +139,27 @@ func (state *State) moveMergedSecrets(merges []hostMerge) error {
 		}
 		return nil
 	}
-	var changes []vault.Change
-	var names []string
-	if hasVNC {
-		var err error
-		names, err = state.secrets.vault.Names()
-		if err != nil {
-			return err
-		}
+	var changes, dropped []vault.Change
+	names, err := state.secrets.vault.Names()
+	if err != nil && hasVNC {
+		return err
 	}
 	for _, merge := range merges {
 		kept := state.resolveMerged(merge.dropped.CatalogID)
-		parts := []string{hostPasswordPart, hostOTPPart, hostLoginPasswordPart}
+		parts := []string{hostPasswordPart, hostOTPPart, hostLoginPasswordPart, hostPasswordClaimPart}
+		survivor, ok := state.hostByCatalogID(kept)
+		if !ok {
+			survivor = merge.kept
+		}
+		for _, name := range names {
+			if !strings.HasPrefix(name, hostSecretName(merge.dropped.CatalogID, hostPasswordPart+":")) {
+				continue
+			}
+			if state.storedLogin(survivor) == "" {
+				parts = append(parts, strings.TrimPrefix(name, hostSecretName(merge.dropped.CatalogID, "")))
+			}
+			dropped = append(dropped, vault.Change{Name: name, Delete: true})
+		}
 		if merge.dropped.Protocol == protocolVNC {
 			prefix := hostSecretName(merge.dropped.CatalogID, "vnc-system-password:")
 			for _, name := range names {
@@ -151,9 +183,16 @@ func (state *State) moveMergedSecrets(merges []hostMerge) error {
 		}
 	}
 	if len(changes) > 0 {
-		if _, err := state.secrets.vault.ApplyMissingWithCommit(changes, func(int) error { return nil }); err != nil && hasVNC {
-			return err
+		if _, err := state.secrets.vault.ApplyMissingWithCommit(changes, func(int) error { return nil }); err != nil {
+			if hasVNC {
+				return err
+			}
+			// What could not be carried over stays where it was.
+			return nil
 		}
+	}
+	if len(dropped) > 0 {
+		_ = state.secrets.vault.Apply(dropped)
 	}
 	return nil
 }

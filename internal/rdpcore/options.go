@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"time"
 
 	"motty/internal/rdpcore/protocol/egfx"
 )
@@ -75,6 +76,16 @@ type Options struct {
 	// negotiating ECDHE, because the modern suites stay in the offer.
 	LegacyTLS bool
 
+	// StandardSecurityFallback lets a SecurityNegotiate connection accept
+	// Standard RDP Security from a server that offers nothing else. TLS and
+	// NLA are still asked for first, so a server that offers them is not
+	// downgraded. As there is no TLS certificate then, VerifyCertificate is
+	// given the server's RSA public key instead (PKIX DER) before any
+	// credential is sent, so a caller that pins it notices an attacker on the
+	// path who answers for the server. Off refuses such a server with
+	// ErrStandardSecurityOnly.
+	StandardSecurityFallback bool
+
 	// RawNTLM starts CredSSP with unwrapped NTLM tokens instead of SPNEGO
 	// tokens. TLS, NTLMv2 MIC/channel binding and CredSSP public-key
 	// verification stay in force. It is for a server whose SPNEGO support is
@@ -101,6 +112,13 @@ type Options struct {
 	// Nil, or NoAVC, leaves H.264 out of the advertised capabilities so the
 	// server sends RemoteFX or ClearCodec.
 	H264DecoderFactory egfx.H264DecoderFactory
+	// H264TextureDecoderFactory, when set, enables H.264/AVC with a GPU
+	// decoder that draws each surface into a shared texture the window
+	// renderer samples directly, instead of reading the picture back through
+	// memory. It takes precedence over H264DecoderFactory; a surface whose
+	// GPU decoder cannot be created falls back to H264DecoderFactory when one
+	// is set. Nil leaves the CPU path.
+	H264TextureDecoderFactory egfx.H264TextureDecoderFactory
 
 	// Experience (visual effects)
 	Wallpaper          bool // Show desktop wallpaper
@@ -130,9 +148,17 @@ type Options struct {
 	// recording stops or the connection ends. Nil asks the server for no
 	// microphone redirection.
 	AudioInput func(sampleRate uint32, channels uint16, framesPerPacket uint32) (io.ReadCloser, error)
+	// Drives shares local directories with the server as network drives over
+	// the "rdpdr" static channel (MS-RDPEFS). Motty: restored from upstream
+	// with the drive device only.
+	Drives []DriveRedirect
 
 	// Session
 	ConsoleSession bool // Connect to the console (admin) session
+	// TimeZone returns the zone the Client Info PDU reports, asked at each
+	// connection; nil reports time.Local, which Go reads once at start.
+	// Motty: upstream reported UTC.
+	TimeZone func() *time.Location
 
 	// Auto-reconnect
 	AutoReconnect        bool // Reconnect automatically on connection loss
@@ -228,4 +254,11 @@ func (o *Options) Validate() error {
 		o.Logger = slog.New(slog.DiscardHandler)
 	}
 	return nil
+}
+
+// DriveRedirect configures a local directory to be shared as a network drive.
+type DriveRedirect struct {
+	Name      string // Drive name visible to the server (truncated to 8 chars)
+	LocalPath string // Local directory path to share
+	ReadOnly  bool   // If true, the server cannot modify files
 }

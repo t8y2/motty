@@ -5,7 +5,7 @@
 
 click "Settings"
 click "Terminal"
-scroll 1100 650 0 500
+click "Behavior"
 waitfor "Local shell"
 click "Local shell"
 click "Windows PowerShell"
@@ -16,6 +16,6 @@ key enter
 waitfor "configured-powershell-42" 15000
 click "Settings"
 click "Terminal"
-scroll 1100 650 0 500
+click "Behavior"
 click "Local shell"
 click "CMD"

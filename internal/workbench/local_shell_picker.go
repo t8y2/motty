@@ -3,7 +3,6 @@ package workbench
 import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/ui"
 )
 
 // localShellPickerHits is the place of the controls this file paints.
@@ -50,7 +49,7 @@ func (state *State) openLocalShellPickerOn(canvas *gfx.Canvas, id gfx.ID, inPane
 	}
 }
 
-func (state *State) declareLocalShellPicker(c ui.C) {
+func (state *State) declareLocalShellPicker() {
 	picker := &state.localShellPicker
 	if !picker.open {
 		return
@@ -75,12 +74,15 @@ func (state *State) declareLocalShellPicker(c ui.C) {
 		}
 		rows.add(item)
 		setup, administrator := hitLocalShellPickerSetup.At(index), hitLocalShellPickerElevated.At(index)
+		// An elevated window only runs shells the computer lists itself, so a
+		// custom shell does not offer the shield.
+		elevatedRow := elevated && !state.isCustomShellChoice(choice)
 		width := float32(30)
-		if elevated {
+		if elevatedRow {
 			width *= 2 // the shield, then the gear
 		}
 		rows.trailing(width, func(canvas *gfx.Canvas, slot gfx.Rect, _ gfx.Theme) {
-			if elevated {
+			if elevatedRow {
 				state.paintLocalShellElevated(canvas, administrator, gfx.Rect{X: slot.X, Y: slot.Y, Width: slot.Width / 2, Height: slot.Height})
 				slot = gfx.Rect{X: slot.X + slot.Width/2, Y: slot.Y, Width: slot.Width / 2, Height: slot.Height}
 			}
@@ -90,7 +92,7 @@ func (state *State) declareLocalShellPicker(c ui.C) {
 	if len(menuState.choices) == 0 {
 		rows.add(components.ContextMenuItem{ID: hitLocalShellPickerItems.At(0), Label: m.SettingsLocalShellEmpty, Icon: icon, Disabled: true})
 	}
-	state.declareRowsMenu(c, &picker.open, picker.at, hitLocalShellPickerDismiss, &rows, state.chooseLocalShell)
+	state.declareRowsMenu(&picker.open, picker.at, hitLocalShellPickerDismiss, &rows, state.chooseLocalShell)
 }
 
 // chooseLocalShell runs a choice of the menu, which closed with it.

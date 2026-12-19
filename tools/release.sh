@@ -11,7 +11,7 @@
 #
 # --sums is the last step of a release, and the gate in front of publishing it:
 # it signs the whole matrix, writes SHA256SUMS, and then refuses the release
-# unless it carries exactly the eighteen assets of the matrix, SHA256SUMS matches
+# unless it carries exactly the twenty assets of the matrix, SHA256SUMS matches
 # the files, every signature verifies against the key compiled into the app, the
 # title is "Motty <tag>", the release is still a draft, and its notes name the
 # expected Viva commit. --verify runs the same checks on a release without
@@ -91,7 +91,7 @@ sums_packages() { if [ -f SIGNATURES ]; then sums motty* SIGNATURES; else sums m
 
 manifest_version() { sed -n 's/^version *= *"\([^"]*\)".*/\1/p' "$here/viva.toml" | head -1; }
 
-# The matrix of a release: twelve packages and two manifests. Keep this in one
+# The matrix of a release: eighteen packages and two manifests. Keep this in one
 # place; --sums verifies a release against it and the build jobs check the
 # platforms they were asked for.
 release_assets() {
@@ -108,6 +108,8 @@ release_assets() {
 	motty-$1-windows-amd64.zip
 	motty_$1_arm64.deb
 	motty_$1_amd64.deb
+	motty-$1-1.aarch64.rpm
+	motty-$1-1.x86_64.rpm
 	motty-$1-linux-arm64.PKGBUILD
 	motty-$1-linux-amd64.PKGBUILD
 	motty-$1-linux-arm64.SRCINFO
@@ -375,7 +377,7 @@ if want linux; then
 			| sed -E 's#(git@|https://)github.com[:/]([^/]+/[^/]+?)(\.git)?$#\2#')
 	fi
 	for arch in amd64 arm64; do
-		package linux "$arch" --format tar.gz,deb -o "$out"
+		package linux "$arch" --format tar.gz,deb,rpm -o "$out"
 		pkgbuild_dir=$work/pkgbuild-$arch
 		mkdir -p "$pkgbuild_dir"
 		if [ -n "$release_repo" ]; then
@@ -426,6 +428,8 @@ if [ "$strict" = 1 ]; then
 		have 'motty-*-linux-amd64.tar.gz'
 		have 'motty_*_arm64.deb'
 		have 'motty_*_amd64.deb'
+		have 'motty-*-1.aarch64.rpm'
+		have 'motty-*-1.x86_64.rpm'
 		have 'motty-*-linux-arm64.PKGBUILD'
 		have 'motty-*-linux-amd64.PKGBUILD'
 		have 'motty-*-linux-arm64.SRCINFO'

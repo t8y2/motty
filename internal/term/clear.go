@@ -1,5 +1,16 @@
 package term
 
+// AllowScrollbackOnClear lets a submitted line or Ctrl+L stand in for a
+// missing OSC 133 C. A running command, hidden cursor or mouse reporting
+// suggests the input belongs to the program that is still redrawing.
+// Leave a pending CSI 3J intact: local input cannot undo a history erase.
+func (t *Terminal) AllowScrollbackOnClear() {
+	if t.onAlt || t.commandRunning || t.keypadRedraw || !t.modes.CursorVisible || t.modes.Mouse != MouseOff {
+		return
+	}
+	t.mainScreenCleared = false
+}
+
 // SetScreenCleared receives a full display erase: the ClearScreen method, CSI
 // 2J on the main screen, or a reset. The cursor line is not a block boundary any
 // more, so an owner that groups lines should drop its groups.

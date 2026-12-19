@@ -74,9 +74,9 @@ const (
 func (state *State) paintWorkspacePanesSetting(page *settingsPage) {
 	m := state.messages
 	page.lineWith(m.SettingsWorkspaceMaxPanes, m.SettingsWorkspaceMaxPanesDescription, workspacePanesStepperWidth, func() {
-		ui.Row(page.c).Gap(6).Shrink(0).Items(ui.Center).Children(func() {
+		ui.Row().Gap(6).Shrink(0).Items(ui.Center).Children(func() {
 			page.button(hitSettingsWorkspacePanesMinus, "\u2212", aiButtonOutline, state.workspacePanes() <= layoutcore.MinMaxPanes)
-			state.declareWorkspacePanesField(page.c)
+			state.declareWorkspacePanesField()
 			page.button(hitSettingsWorkspacePanesPlus, "+", aiButtonOutline, state.workspacePanes() >= layoutcore.MaxPanes)
 		})
 	})
@@ -99,6 +99,6 @@ func (state *State) commitWorkspacePanesEdit() {
 }
 
 // declareWorkspacePanesField paints the count between the − and + buttons.
-func (state *State) declareWorkspacePanesField(c ui.C) ui.Box {
-	return state.workspacePanesEdit.declare(c, hitSettingsWorkspacePanesValue, state.messages.SettingsWorkspaceMaxPanes, workspacePanesValueWidth, state.workspacePanes(), 2)
+func (state *State) declareWorkspacePanesField() ui.Box {
+	return state.workspacePanesEdit.declare(hitSettingsWorkspacePanesValue, state.messages.SettingsWorkspaceMaxPanes, workspacePanesValueWidth, state.workspacePanes(), 2)
 }

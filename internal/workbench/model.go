@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"motty/internal/muxsession"
 	"time"
 
 	"motty/internal/desktop"
@@ -10,6 +11,7 @@ import (
 	"motty/internal/sshconfig"
 	"motty/internal/sshconn"
 	"motty/internal/term"
+	layoutcore "motty/internal/workspace"
 )
 
 // Host is one saved destination: an SSH server unless Protocol says otherwise. CatalogID is stable across restarts and
@@ -78,11 +80,19 @@ type Host struct {
 	// AgentForward asks the server to let programs in this host's shells use
 	// the local ssh-agent. Off unless the user turned it on.
 	AgentForward bool
+	// ShareTabs lets other opted-in SSH terminals use this transport.
+	ShareTabs bool
 	// InteractiveOnly keeps this host to its interactive session: no command
-	// probes, shell integration or locale requests are sent beside the shell.
-	// It is how a gateway that permits only an interactive login is reached,
-	// and is learned from the server that refuses the first probe.
+	// probes, shell integration, locale requests or file transports are sent
+	// beside the shell. It is how a gateway that permits only an interactive
+	// login is reached, and is also learned when a server ends the connection
+	// around the client's probes.
 	InteractiveOnly bool
+	// ProbesRefused records that this host's server refused the client's
+	// command probes on a live connection, so no command session is sent to it.
+	// File transports remain available: a bastion may refuse exec while still
+	// serving SFTP. It is learned from connections, not set in the host form.
+	ProbesRefused bool
 	// ProbesAnswered records that this host's server has run one of the
 	// client's command probes, so it permits command sessions. It is what tells
 	// a connection that ended during a probe on a poor link from a gateway that
@@ -98,6 +108,12 @@ type Host struct {
 	// NoHistory keeps what is typed in this host's terminals out of the command
 	// history, whatever the global switch says.
 	NoHistory bool
+	// NoShellIntegration keeps Motty from injecting its integration script into
+	// this host's shell, whatever the global switch says.
+	NoShellIntegration bool
+	// AutoRecord starts a terminal recording automatically when a new tab opens
+	// for this host.
+	AutoRecord bool
 	// SetEnv holds one literal NAME=value per line for the SSH shell.
 	SetEnv string
 	// LoginCommand is typed into each new shell of an SSH host once it is ready
@@ -127,8 +143,23 @@ type Host struct {
 	// that one connection and is cleared when it is used; it has no saved
 	// field, so it never reaches the state file.
 	linkPassword string
+	// quickConnect marks a temporary host made from a typed target. It is never
+	// saved with the host catalog; saving its password also remembers the
+	// account under the address and protocol.
+	quickConnect bool
+	// askedUser marks a User the tab was given by the SSH username prompt
+	// because the host named none. It belongs to the tab and is never saved
+	// with the host.
+	askedUser bool
+	// linkOrigin marks the link open that gave this host its one-time password.
+	// Copies made for a split keep it, another link open gets its own, and
+	// zero is an ordinary host. Transports are shared only within one origin,
+	// so a link neither borrows another connection nor lends its own after
+	// linkPassword is cleared. Runtime-only, never saved.
+	linkOrigin uint64
 	// Transfer is the file protocol of the host's file panel.
-	Transfer transferMode
+	Transfer                        transferMode
+	SFTPLocalStart, SFTPRemoteStart string
 	// Proxy overrides the global outbound proxy for this host. Nil inherits the
 	// global proxy; an explicit ProxyNone forces a direct connection.
 	Proxy *outboundProxy
@@ -151,27 +182,36 @@ type Host struct {
 	// the Windows client's "Use all my monitors" does, when the server accepts
 	// several monitors. StandardSecurity is
 	// an RDP host's as well: the connection uses Standard RDP Security alone,
-	// with no TLS or NLA, for a server that requires it. LegacyTLS is an RDP
+	// with no TLS or NLA, for a server that requires it. StandardFallback is
+	// an RDP host's too: TLS and NLA are asked for first, and Standard RDP
+	// Security is accepted from a server that offers nothing else. LegacyTLS is an RDP
 	// host's too: the TLS offer includes the RSA key exchange suites (AES-CBC
 	// and AES-GCM) that an old server offers and Go leaves out by default.
 	// RawNTLM is an RDP host's too: CredSSP starts with unwrapped NTLM tokens
 	// for a server whose SPNEGO support is broken. NoH264 is an RDP host's
 	// too: the connection does not offer H.264, and the server paints with
 	// RemoteFX or ClearCodec.
+	// SharedFolder is an RDP host's too: a directory on this computer the
+	// remote system sees as a drive while the session lasts; empty shares
+	// nothing.
 	// Chromeless is a desktop host's: its page shows the picture alone,
 	// without the bar above it and the status line under it.
-	ViaSSH           bool
-	Clipboard        bool
-	Console          bool
-	NoAudio          bool
-	Microphone       bool
-	AllMonitors      bool
-	StandardSecurity bool
-	TLSOnly          bool // use TLS without CredSSP
-	LegacyTLS        bool
-	RawNTLM          bool
-	NoH264           bool
-	Chromeless       bool
+	ViaSSH            bool
+	Clipboard         bool
+	Console           bool
+	NoAudio           bool
+	Microphone        bool
+	AllMonitors       bool
+	StandardSecurity  bool
+	StandardFallback  bool
+	TLSOnly           bool // use TLS without CredSSP
+	SpiceTLS          bool // SPICE: connect to the TLS port
+	LegacyTLS         bool
+	RawNTLM           bool
+	NoH264            bool
+	SharedFolder      string
+	ReconnectOnResize bool
+	Chromeless        bool
 	// VNCAuthOnly permits RSA-AES modes that encrypt login credentials but
 	// leave the remote desktop session unencrypted. Off unless explicitly set.
 	VNCAuthOnly bool
@@ -190,6 +230,13 @@ type Host struct {
 	DesktopWidth, DesktopHeight int
 	// DesktopScale is the interface scale an RDP host asks the server for.
 	DesktopScale desktopScale
+	// DesktopScreen and DesktopRegion are which part of a VNC host's remote
+	// desktop the tab shows when it is not all of it: DesktopScreen is a screen
+	// the server named (see desktop.ScreenSource), DesktopRegion a rectangle the
+	// user drew on the picture (x, y, width and height in remote pixels). Both
+	// zero shows the whole desktop.
+	DesktopScreen uint32
+	DesktopRegion desktop.Rect
 
 	// localShell is the shell a local terminal was opened with: a program path,
 	// or a WSL distribution as localshell.WSLShell names it. Empty starts the
@@ -207,43 +254,48 @@ type Host struct {
 }
 
 type reuseHostPolicy struct {
-	line             serial.Settings
-	backspace        backspaceKey
-	enterCRLF        bool
-	setEnv           string
-	encoding         string
-	user             string
-	localShell       string
-	wslDirectory     string
-	wslNoGUI         bool
-	wslCommand       string
-	viaSSH           bool
-	clipboard        bool
-	console          bool
-	noAudio          bool
-	microphone       bool
-	allMonitors      bool
-	standardSecurity bool
-	tlsOnly          bool
-	legacyTLS        bool
-	rawNTLM          bool
-	noH264           bool
-	interactiveOnly  bool
-	deviceConsole    bool
-	colorDepth       int
-	desktopEncoding  desktop.Encoding
-	effects          desktop.Effects
-	desktopWidth     int
-	desktopHeight    int
-	desktopScale     desktopScale
+	line              serial.Settings
+	backspace         backspaceKey
+	enterCRLF         bool
+	setEnv            string
+	encoding          string
+	user              string
+	localShell        string
+	wslDirectory      string
+	wslNoGUI          bool
+	wslCommand        string
+	viaSSH            bool
+	clipboard         bool
+	reconnectOnResize bool
+	console           bool
+	noAudio           bool
+	microphone        bool
+	allMonitors       bool
+	standardSecurity  bool
+	standardFallback  bool
+	tlsOnly           bool
+	spiceTLS          bool
+	legacyTLS         bool
+	rawNTLM           bool
+	noH264            bool
+	sharedFolder      string
+	interactiveOnly   bool
+	deviceConsole     bool
+	colorDepth        int
+	desktopEncoding   desktop.Encoding
+	effects           desktop.Effects
+	desktopWidth      int
+	desktopHeight     int
+	desktopScale      desktopScale
 }
 
 func reusePolicyFor(host Host) reuseHostPolicy {
 	policy := reuseHostPolicy{line: host.Line, backspace: host.Backspace, enterCRLF: host.EnterCRLF, setEnv: host.SetEnv, encoding: host.Encoding, user: host.User,
 		localShell: host.localShell, viaSSH: host.ViaSSH, clipboard: host.Clipboard,
 		console: host.Console, noAudio: host.NoAudio, microphone: host.Microphone, allMonitors: host.AllMonitors, standardSecurity: host.StandardSecurity,
-		tlsOnly: host.TLSOnly, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,
-		colorDepth: host.ColorDepth, desktopEncoding: host.PreferredEncoding, effects: host.desktopEffects(),
+		standardFallback: host.StandardFallback, tlsOnly: host.TLSOnly, spiceTLS: host.SpiceTLS, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, sharedFolder: host.SharedFolder, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,
+		reconnectOnResize: host.ReconnectOnResize,
+		colorDepth:        host.ColorDepth, desktopEncoding: host.PreferredEncoding, effects: host.desktopEffects(),
 		desktopWidth: host.DesktopWidth, desktopHeight: host.DesktopHeight, desktopScale: host.DesktopScale}
 	if host.isWSL() {
 		policy.wslDirectory, policy.wslNoGUI, policy.wslCommand = host.WSLDirectory, host.WSLNoGUI, host.LoginCommand
@@ -310,6 +362,8 @@ func (host *Host) finish() {
 // presentation state: conn owns the network, term holds the screen and the
 // shell, the other fields are what the window last read from the connection.
 type Session struct {
+	// mcpOwner is runtime-only; a restored or manually created tab has no owner.
+	mcpOwner         string
 	remoteLogs       *remoteLogView
 	workspaceCommand WorkspaceCommand     // immutable workspace configuration for this session
 	loginResults     []LoginCommandResult // results of post-login commands executed in this session
@@ -320,11 +374,38 @@ type Session struct {
 	HostID      uint32
 	Title       string
 	customTitle bool // 仅用户命名或复制自定义名称时设置。
-	// Mention is this session's unique @ name. Titles may repeat; the mention
-	// stays distinct so a message names exactly one terminal.
-	Mention  string
-	Address  string // dialed address; changes to a saved host take effect on reconnect
-	paneSlot uint8
+	// Mention is this session's unique @ name. A title that normalizes like
+	// another's still gets a distinct mention, so a message names exactly one
+	// terminal.
+	Mention string
+	// Cache the hover identity so a warm paint does not allocate. Reordering
+	// changes the visible number, moving to another window can change the ID.
+	tabHint       string
+	tabHintLabel  string
+	tabHintNumber string
+	tabHintIDFmt  string
+	tabHintID     uint32
+	// tabDetail caches the connection, tags and notes block a tab's hover
+	// adds below its identity. A warm tab strip must not allocate, so the
+	// block is rebuilt only when one of its inputs changes.
+	tabDetail         string
+	tabDetailAddress  string
+	tabDetailProtocol string
+	tabDetailTags     string
+	tabDetailNotes    string
+	tabDetailLabel    string
+	tabDetailValid    bool
+	// tabLead caches the identity line followed by tabDetail, for the same
+	// reason: joining them every frame would allocate on a steady strip.
+	tabLead           string
+	tabLeadBase       string
+	tabLeadDetail     string
+	tabLeadValid      bool
+	tabLockedHintBase string
+	tabLockedHintText string
+	tabLockedHint     string
+	Address           string // dialed address; changes to a saved host take effect on reconnect
+	paneSlot          uint8
 	// localDirectory is this shell's last reported directory, independent of
 	// the files panel and of other sessions on the same machine.
 	localDirectory string
@@ -387,23 +468,72 @@ type Session struct {
 	shared        bool // conn is a tab on another tab's connection
 	// An interactive remote command for this tab only; it is not persisted as a host setting.
 	containerCommand string
+	// localLaunchCommand is the one-shot command a launch request runs in this
+	// local shell when it is ready; it is cleared when armed, so a reconnect
+	// never replays it.
+	localLaunchCommand string
+	// pendingExecute holds a one-shot SFTP Execute command queued for a newly
+	// opened terminal session. It runs once on the first idle prompt and is
+	// cleared immediately so reconnects never replay it.
+	pendingExecute pendingSFTPExecute
 	// containerSudo starts containerCommand under sudo, with containerSudoPassword
 	// as the answer, when the tools' sudo switch authorized it. Both last only
 	// until the shell starts.
 	containerSudo         bool
 	containerSudoPassword string
+	// containerName is the container a container shell tab runs in, shown
+	// under its terminal. containerTools is the tools window it was opened
+	// from, brought back when the shell ends and the tab closes with it.
+	containerName  string
+	containerTools *remoteToolsWindow
+	// commandSeesHostFiles marks a containerCommand whose shell runs on the
+	// host itself, as a tmux or screen attach does, so a file uploaded to the
+	// host is one the shell can open. A container's shell sees another file
+	// system.
+	commandSeesHostFiles bool
+	// muxName is the multiplexer session a tab the panel opened is attached
+	// to, of the kind muxKind, and muxSource the tab whose connection it was
+	// opened on. A tab that knows its session's name can bring it back when its
+	// connection drops: it attaches again, on the source tab's connection while
+	// that tab is up, so the host is logged in to once. A session opened with
+	// no name has none, and its tab is not dialed again.
+	muxName   string
+	muxKind   muxsession.Kind
+	muxSource uint32
+	// muxHost names the host as muxSharedKeyOf named it for the source tab when
+	// the tab opened: the tab itself may not carry the route it was reached by.
+	muxHost muxHostKey
+	// muxChecking marks a tab whose session is being looked for on the host
+	// before it attaches again.
+	muxChecking bool
+	// muxBorrow, set for one dial, is the tab whose connection that dial
+	// borrows instead of opening its own.
+	muxBorrow uint32
+	// muxCheckOnOpen, set for one dial, has the tab look for its session on
+	// the connection that dial brings before its shell attaches: a tab on this
+	// machine, or one with no connected tab to look through first.
+	muxCheckOnOpen bool
+	// muxManual marks a retry the user asked for that waits for the tab's
+	// source tab to come back; it attaches as Enter would when it does.
+	muxManual bool
+	// muxWaiting and muxWaitSince say the tab has been waiting for its source
+	// tab since then; the wait has a limit.
+	muxWaiting   bool
+	muxWaitSince time.Duration
 	// avoidShare makes the next connection a fresh one: the server refused one
 	// more channel on the shared connection.
 	avoidShare bool
-	// sharedFrom is the tab whose connection this one borrows. Where the server
-	// refuses the borrowed shell, the tab connects on its own and asks that tab
-	// for the password it was let in with, so the same account is not typed twice.
+	// A refused cross-tab shell needs a separate login with a fresh code.
+	freshOTP bool
+	// tabShare records the SSH policy of this attempt. A waiting tab points
+	// to the attempt it joined, even when the sessions slice is rearranged.
+	tabShare, waitingFor *tabShare
+	// Only a split can ask its source for the password on a refused shell.
 	sharedFrom uint32
-	// splitFrom is the pane this one was split from. A split repeats the shell
-	// beside it, so it borrows that pane's transport; every other session dials
-	// its own, since a bastion binds a transport to the asset picked on it and
-	// another tab of the same host must still see the menu.
-	splitFrom uint32
+	// splitFrom is the pane whose transport a split or terminal copy borrows.
+	splitFrom                uint32
+	duplicatePending         bool // the copied terminal has not opened its shell yet
+	duplicateReturnWorkspace layoutcore.WorkspaceID
 	// typedPassword is the account password this tab's connection was answered
 	// with, kept in memory for as long as the connection stands: typedPending*
 	// is the answer still waiting for the server's acceptance. inheritedPassword
@@ -425,7 +555,14 @@ type Session struct {
 	// filledSecret is the saved secret the last question was answered with, to be
 	// forgotten if the server refuses it. pendingSecret* is what the user asked
 	// to save, kept until the server accepts it.
-	filledSecret            string
+	filledSecret string
+	// exchange is the authentication exchange of the open prompt. seenExchange
+	// is the last one the password dialog considered. factorAccepted means an
+	// earlier factor of this endpoint was accepted, so a later factor's refusal
+	// must not delete that password.
+	exchange                int
+	seenExchange            int
+	factorAccepted          bool
 	pendingSecretName       string
 	pendingSecretValue      string
 	pendingCredentialHostID uint32
@@ -444,12 +581,21 @@ type Session struct {
 	// the remote rz or sz.
 	transfer fileTransfer
 	rzsz     *rzszJob
+	// shellRZAvailable is whether the host can run rz, probed once when the
+	// shell opens; shellRZProbed says the probe has answered.
+	shellRZAvailable bool
+	shellRZProbed    bool
 	// desk is the remote desktop a VNC tab shows; nil for every other kind.
 	desk    *desktopView
 	version uint64
 	phase   sshconn.Phase
 	attempt int
 	round   int
+	// prompt is the connection's number for the question it waits on; answered
+	// is the one the user has handled. Two prompts can share an attempt and a
+	// round (a second factor asked after a partial success), so the number is
+	// what tells them apart.
+	prompt uint64
 	// securityKey is set while the agent waits for a hardware key.
 	securityKey bool
 	answered    uint64
@@ -461,6 +607,12 @@ type Session struct {
 	questions []sshconn.Question
 	identity  string
 	files     *sftpView
+	// The docked file panel can show a container's filesystem instead of the
+	// host's; filesHost keeps the host view and filesContainers caches visited
+	// containers.
+	filesHost       *sftpView
+	filesContainer  *sftpContainerLocation
+	filesContainers map[string]*sftpContainerLocation
 
 	// Idle pane history lives with this session, not its worker.
 	fileHistory [2]sftpSavedHistory
@@ -517,7 +669,9 @@ type Session struct {
 	railStart     time.Duration // when it set out
 
 	established        bool
-	disconnected       bool // the user ended the connection on purpose; the closed status that follows is not a failure
+	establishedAt      time.Duration // when the current connection reached PhaseConnected, to tell a stable link from one that drops at once
+	endedAt            time.Time     // wall-clock time this attempt ended, shown once on the terminal summary line
+	disconnected       bool          // the user ended the connection on purpose; the closed status that follows is not a failure
 	reconnectAttempt   int
 	reconnectDue       time.Duration
 	reconnectPending   bool
@@ -529,6 +683,15 @@ type Session struct {
 	// lastTransferTrace is how the newest file transfer of this tab went, frame
 	// by frame, kept for the connection log and the diagnostics report.
 	lastTransferTrace []string
+
+	// usernameAsked marks a tab whose SSH host names no login while the
+	// username prompt setting is on: it waits on its page for one.
+	// usernameQueued says the question waits its turn among the prompts (see
+	// showNextPrompt).
+	usernameAsked  bool
+	usernameQueued bool
+	// usernameSuggested is what the username prompt starts with, used once.
+	usernameSuggested string
 
 	// logRecordID is the stable identifier of this tab's row in the session
 	// journal. It is a random value, not the integer session ID: a tab keeps it

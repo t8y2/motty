@@ -32,6 +32,9 @@ type ClientInfo struct {
 	AudioInput      bool   // set INFO_AUDIOCAPTURE flag
 	RemoteAudio     bool   // set INFO_REMOTECONSOLEAUDIO flag (audio plays on server)
 	NoAudioPlayback bool   // set INFO_NOAUDIOPLAYBACK flag (no audio at all)
+	// TimeZone is the TS_TIME_ZONE_INFORMATION to send (EncodeTimeZone);
+	// without one the client says UTC.
+	TimeZone []byte
 
 	// Auto-reconnect cookie (MS-RDPBCGR 2.2.4.1).
 	// When set, ARC_CS_PRIVATE_PACKET is appended to TS_EXTENDED_INFO_PACKET.
@@ -169,7 +172,8 @@ func EncodeClientInfo(info *ClientInfo) []byte {
 	off += copy(buf[off:], clientDir)
 
 	// clientTimeZone: TS_TIME_ZONE_INFORMATION (172 bytes, all zeros = UTC)
-	off += 172
+	copy(buf[off:off+TimeZoneInfoSize], info.TimeZone)
+	off += TimeZoneInfoSize
 
 	// clientSessionId
 	binary.LittleEndian.PutUint32(buf[off:], 0)

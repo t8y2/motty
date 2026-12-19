@@ -17,6 +17,7 @@ var (
 	hitGroupNewChild      = tree.ID(hostGroupActionHits, "new-child")
 	hitGroupNewHost       = tree.ID(hostGroupActionHits, "new-host")
 	hitGroupPaste         = tree.ID(hostGroupActionHits, "paste")
+	hitGroupOpenAll       = tree.ID(hostGroupActionHits, "open-all")
 )
 
 type hostGroupOperation uint8
@@ -47,7 +48,7 @@ type hostGroupActions struct {
 	// page declares the move/rename dialog's body, with view kept so a paint
 	// makes no new method value; slot is where the field is laid out.
 	page *ui.Page
-	view func(ui.C)
+	view func()
 	slot ui.Box
 	// input is the dialog's text field over the group editor, when the operation names a group.
 	input dialogField
@@ -123,12 +124,33 @@ func (state *State) clickHostGroupActions(id gfx.ID) bool {
 	if index < len(a.rows) {
 		row = a.rows[index]
 	}
-	at := gfx.Point{X: state.hostsBounds.X + 30, Y: state.hostsBounds.Y + hostsToolbarHeight(state.hostsBounds.Width)}
+	at := gfx.Point{X: state.hostsBounds.X + 30, Y: state.hostsBounds.Y + state.hostsToolbarHeight(state.hostsBounds.Width)}
 	if row.Width > 0 {
 		at = gfx.Point{X: row.X + row.Width - 32, Y: row.Y + row.Height}
 	}
 	state.openHostGroupActions(state.hostGroups[index].Name, at)
 	return true
+}
+
+// hostGroupOpenHostIDs is the hosts the group menu's Open all reaches: the
+// hosts under the group and its subgroups that the current view lets through.
+func (state *State) hostGroupOpenHostIDs(path string, fromPanel bool) []uint32 {
+	group := normalizeHostGroupPath(path)
+	if fromPanel {
+		return state.hostsPanelGroupIDs(group)
+	}
+	ids := make([]uint32, 0, len(state.hosts))
+	for _, index := range state.visible {
+		if index < 0 || index >= len(state.hosts) {
+			continue
+		}
+		host := state.hosts[index]
+		if !state.inHostFilter(host) || !hostGroupWithin(normalizeHostGroupPath(host.Group), group) {
+			continue
+		}
+		ids = append(ids, host.ID)
+	}
+	return ids
 }
 
 // chooseHostGroupAction runs a choice of the menu, which closed with it.
@@ -138,6 +160,12 @@ func (state *State) chooseHostGroupAction(id gfx.ID) {
 		return
 	}
 	switch id {
+	case hitGroupOpenAll:
+		ids := state.hostGroupOpenHostIDs(a.path, a.fromPanel)
+		if len(ids) == 0 {
+			return
+		}
+		state.openHostsInTabs(state.messages.HostGroupActions.OpenAll, ids)
 	case hitGroupSelectDescendants:
 		if a.fromPanel {
 			state.selectHostsPanelGroup(a.path)
@@ -180,7 +208,7 @@ func (state *State) chooseHostGroupAction(id gfx.ID) {
 	}
 }
 
-func (state *State) declareHostGroupActions(c ui.C) {
+func (state *State) declareHostGroupActions() {
 	a := &state.groupActions
 	if !a.open {
 		return
@@ -191,10 +219,20 @@ func (state *State) declareHostGroupActions(c ui.C) {
 	}
 	m := state.messages.HostGroupActions
 	var rows menuRows
+	rows.add(components.ContextMenuItem{
+		ID:       hitGroupOpenAll,
+		Label:    m.OpenAll,
+		Icon:     lucideIcons[iconPlug],
+		Disabled: len(state.hostGroupOpenHostIDs(a.path, a.fromPanel)) == 0,
+	})
 	if a.fromPanel {
-		rows.add(components.ContextMenuItem{ID: hitGroupSelectDescendants, Label: state.messages.HostsPanel.SelectDescendants})
-		rows.separate()
+		rows.add(components.ContextMenuItem{
+			ID:       hitGroupSelectDescendants,
+			Label:    state.messages.HostsPanel.SelectDescendants,
+			Disabled: !state.hostsPanelGroupHasMatches(a.path),
+		})
 	}
+	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitGroupNewHost, Label: state.messages.NewHost, Icon: lucideIcons[iconPlus]})
 	rows.add(components.ContextMenuItem{ID: hitGroupNewChild, Label: m.NewChild, Icon: lucideIcons[iconFolderOpen]})
 	rows.add(components.ContextMenuItem{ID: hitGroupPaste, Label: state.messages.PasteHost, Icon: lucideIcons[iconCopy], Disabled: len(state.hostClipboard) == 0})
@@ -210,7 +248,7 @@ func (state *State) declareHostGroupActions(c ui.C) {
 	rows.add(components.ContextMenuItem{ID: hitGroupDown, Label: m.MoveDown, Icon: lucideIcons[iconChevronDown], Disabled: state.hostGroupOrderNeighbor(a.path, 1) < 0})
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitGroupDelete, Label: m.Delete, Icon: lucideIcons[iconTrash], Disabled: a.path == "", Variant: components.ContextMenuItemDestructive})
-	state.declareRowsMenu(c, &a.open, a.at, hitGroupActionDismiss, &rows, state.chooseHostGroupAction)
+	state.declareRowsMenu(&a.open, a.at, hitGroupActionDismiss, &rows, state.chooseHostGroupAction)
 }
 
 func (state *State) hostGroupRowEvents(canvas *gfx.Canvas, id gfx.ID, index int, bounds gfx.Rect) {

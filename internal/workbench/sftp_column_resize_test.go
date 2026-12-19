@@ -6,141 +6,137 @@ import (
 	"github.com/vivaui/viva/gfx"
 )
 
-func TestSFTPColumnMetricsFollowTheRoomUntilChosen(t *testing.T) {
-	state := newTestState(t, testOptions(t))
-	metrics := state.sftpColumnMetrics(500, 0)
-	if metrics[sftpColumnSize] != 64 || metrics[sftpColumnModified] != 108 || metrics[sftpColumnName] != 328 {
-		t.Fatalf("default metrics = %+v, want 328/64/108", metrics)
-	}
-	if state.sftpColumnWidthsChosen {
-		t.Fatal("reading the defaults marked the widths chosen")
-	}
-	withGap := state.sftpColumnMetrics(500, sftpColumnNameGap)
-	if withGap[sftpColumnName] != 312 {
-		t.Fatalf("gapped name = %v, want 312", withGap[sftpColumnName])
-	}
-	state.sftpColumnDraggedWidths[sftpColumnSize] = 120
-	state.sftpColumnWidthsChosen = true
-	narrow := state.sftpColumnMetrics(360, 0)
-	if narrow[sftpColumnSize] != 120 || narrow[sftpColumnName] != 132 {
-		t.Fatalf("chosen metrics = %+v, want 132/120", narrow)
-	}
-}
+func TestSFTPColumnResizeNameWhenHorizontalScrollActive(t *testing.T) {
+	t.Run("overflowing wide pane widens and narrows name without crushing size", func(t *testing.T) {
+		state := newTestState(t, testOptions(t))
+		state.sftpColumns = restoreSFTPColumnPreferences("name,size,modified,owner,group,permissions")
+		area := gfx.Rect{X: 10, Width: 400}
+		gap := sftpColumnNameGap
+		before := state.sftpColumnMetrics(area.Width, gap)
+		if before[sftpColumnName] != sftpColumnMinName || state.sftpColumnTotalWidth(before, gap) <= area.Width {
+			t.Fatalf("precondition failed: before=%+v total=%v area=%v", before, state.sftpColumnTotalWidth(before, gap), area.Width)
+		}
 
-func TestSFTPColumnFitTakesTheDifferenceFromTheNeighbour(t *testing.T) {
-	state := newTestState(t, testOptions(t))
-	metrics := sftpColumnMetrics{sftpColumnName: 328, sftpColumnSize: 64, sftpColumnModified: 108}
-	metrics = state.applySFTPColumnFit(metrics, 0, 160)
-	if metrics[sftpColumnName] != 160 || metrics[sftpColumnSize] != 232 || metrics[sftpColumnModified] != 108 {
-		t.Fatalf("fit name = %+v, want 160/232/108", metrics)
-	}
-	if !state.sftpColumnWidthsChosen || state.sftpColumnDraggedWidths[sftpColumnSize] != 232 {
-		t.Fatalf("chosen widths = %v chosen=%v", state.sftpColumnDraggedWidths[sftpColumnSize], state.sftpColumnWidthsChosen)
-	}
-	metrics = sftpColumnMetrics{sftpColumnName: 312, sftpColumnSize: 64, sftpColumnModified: 108}
-	metrics = state.applySFTPColumnFit(metrics, 1, 70)
-	if metrics[sftpColumnSize] != 70 || metrics[sftpColumnModified] != 102 {
-		t.Fatalf("fit size = %+v, want 70/102", metrics)
-	}
-	metrics = state.applySFTPColumnFit(sftpColumnMetrics{sftpColumnName: 328, sftpColumnSize: 64, sftpColumnModified: 108}, 0, 1000)
-	if metrics[sftpColumnSize] != sftpColumnMinSize || metrics[sftpColumnName] != 338 {
-		t.Fatalf("oversized fit = %+v, want the size minimum", metrics)
-	}
-	metrics = state.applySFTPColumnFit(sftpColumnMetrics{sftpColumnName: 328, sftpColumnSize: 64, sftpColumnModified: 108}, 1, 1)
-	if metrics[sftpColumnSize] != sftpColumnMinSize || metrics[sftpColumnModified] != 118 {
-		t.Fatalf("undersized fit = %+v, want the size minimum", metrics)
-	}
-}
+		if !state.resizeSFTPColumns(0, area.X+gap/2+240, area, gap) {
+			t.Fatal("widening name while overflowing was refused")
+		}
+		widened := state.sftpColumnMetrics(area.Width, gap)
+		if widened[sftpColumnName] != 240 {
+			t.Fatalf("name after widening = %v, want 240", widened[sftpColumnName])
+		}
+		if widened[sftpColumnSize] != before[sftpColumnSize] {
+			t.Fatalf("size changed while widening name in overflow: got %v, want %v", widened[sftpColumnSize], before[sftpColumnSize])
+		}
 
-func TestResizeSFTPColumnsMovesTheDividers(t *testing.T) {
-	state := newTestState(t, testOptions(t))
-	area := gfx.Rect{X: 10, Width: 500}
-	if !state.resizeSFTPColumns(0, 210, area, 0) {
-		t.Fatal("the name divider refused the drag")
-	}
-	// Drag to x=210: the name becomes 200, its neighbour takes the rest of
-	// their 392 pixels.
-	if state.sftpColumnDraggedWidths[sftpColumnSize] != 192 || !state.sftpColumnWidthsChosen {
-		t.Fatalf("size after dragging name = %v chosen=%v, want 192", state.sftpColumnDraggedWidths[sftpColumnSize], state.sftpColumnWidthsChosen)
-	}
-	state.sftpColumnWidthsChosen = false
-	state.sftpColumnDraggedWidths[sftpColumnSize], state.sftpColumnDraggedWidths[sftpColumnModified] = 0, 0
-	if !state.resizeSFTPColumns(1, 400, area, 0) {
-		t.Fatal("the size divider refused the drag")
-	}
-	if state.sftpColumnDraggedWidths[sftpColumnSize] != 62 || state.sftpColumnDraggedWidths[sftpColumnModified] != 110 {
-		t.Fatalf("widths after dragging size = %v/%v, want 62/110", state.sftpColumnDraggedWidths[sftpColumnSize], state.sftpColumnDraggedWidths[sftpColumnModified])
-	}
-	if state.resizeSFTPColumns(2, 400, area, 0) {
-		t.Fatal("a divider past the last column was accepted")
-	}
-}
+		if !state.resizeSFTPColumns(0, area.X+gap/2+160, area, gap) {
+			t.Fatal("narrowing name while overflowing was refused")
+		}
+		narrowed := state.sftpColumnMetrics(area.Width, gap)
+		if narrowed[sftpColumnName] != 160 || narrowed[sftpColumnSize] != before[sftpColumnSize] {
+			t.Fatalf("after narrowing = %+v, want name=160 size=%v", narrowed, before[sftpColumnSize])
+		}
 
-func TestSFTPColumnDragKeepsTheWidthItShows(t *testing.T) {
-	state := newTestState(t, testOptions(t))
-	area := gfx.Rect{X: 10, Width: 500}
-	if !state.resizeSFTPColumns(0, area.X-1000, area, 0) {
-		t.Fatal("the name divider refused an over-drag")
-	}
-	shown := state.sftpColumnMetrics(area.Width, 0)[sftpColumnSize]
-	if state.sftpColumnDraggedWidths[sftpColumnSize] != shown {
-		t.Fatalf("stored size = %v, want the %v painted for this area", state.sftpColumnDraggedWidths[sftpColumnSize], shown)
-	}
-	// Widening the panel must not make the fixed column wider than the drag
-	// left it; the stored width has to stay what the panel showed.
-	if wider := state.sftpColumnMetrics(1000, 0)[sftpColumnSize]; wider != shown {
-		t.Fatalf("size after widening = %v, want %v", wider, shown)
-	}
-}
+		if !state.resizeSFTPColumns(0, area.X+gap/2+40, area, gap) {
+			t.Fatal("clamping name to minimum was refused")
+		}
+		clamped := state.sftpColumnMetrics(area.Width, gap)
+		if clamped[sftpColumnName] != sftpColumnMinName || clamped[sftpColumnSize] != before[sftpColumnSize] {
+			t.Fatalf("after clamping = %+v, want name=%v size=%v", clamped, sftpColumnMinName, before[sftpColumnSize])
+		}
 
-func TestSFTPWindowColumnDividerRoutesItsDrag(t *testing.T) {
-	state := newTestState(t, testOptions(t))
-	w := &sftpWindow{owner: state}
-	w.ui.columnArea[0] = gfx.Rect{X: 10, Width: 500}
-	w.ui.columnWidths[0] = sftpColumnMetrics{328, 64, 108}
-	press := gfx.PointerEvent{
-		Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, ClickCount: 1,
-		Target: sftpWindowColumnDividers.At(0), X: 210,
-	}
-	if result, handled := w.columnResizePointer(press); !handled || !result.Handled {
-		t.Fatal("the window's name divider did not take the press")
-	}
-	if !w.ui.columnDragging[0] || w.ui.columnDrag[0] != 0 {
-		t.Fatalf("drag state = %v/%v, want side 0 divider 0", w.ui.columnDragging[0], w.ui.columnDrag[0])
-	}
-	move := press
-	move.Kind, move.Captured = gfx.PointerMove, true
-	move.X = 210
-	if _, handled := w.columnResizePointer(move); !handled {
-		t.Fatal("the window's drag did not take the move")
-	}
-	if state.sftpColumnDraggedWidths[sftpColumnSize] != 180 {
-		t.Fatalf("size after the window drag = %v, want 180", state.sftpColumnDraggedWidths[sftpColumnSize])
-	}
-	up := press
-	up.Kind = gfx.PointerUp
-	if _, handled := w.columnResizePointer(up); !handled || w.ui.columnDragging[0] {
-		t.Fatal("the window's drag did not end")
-	}
-	double := press
-	double.ClickCount = 2
-	if _, handled := w.columnResizePointer(double); !handled || !w.ui.columnFitPending[0] {
-		t.Fatal("the window's double click did not ask for a fit")
-	}
-}
+		if !state.resizeSFTPColumns(0, area.X+gap/2+200, area, gap) {
+			t.Fatal("re-widening name after clamping was refused")
+		}
+		rewidened := state.sftpColumnMetrics(area.Width, gap)
+		if rewidened[sftpColumnName] != 200 {
+			t.Fatalf("name after re-widening = %v, want 200", rewidened[sftpColumnName])
+		}
+	})
 
-func TestSFTPColumnResizeNeedsBothFixedColumns(t *testing.T) {
-	state := newTestState(t, testOptions(t))
-	if !state.sftpColumnResizeAvailable() {
-		t.Fatal("the default columns are not resizable")
-	}
-	state.sftpColumns.setEnabled(sftpColumnSize, false)
-	if state.sftpColumnResizeAvailable() {
-		t.Fatal("a hidden size column left the dividers available")
-	}
-	state.sftpColumns.setEnabled(sftpColumnSize, true)
-	state.sftpColumns.setEnabled(sftpColumnModified, false)
-	if state.sftpColumnResizeAvailable() {
-		t.Fatal("a hidden modified column left the dividers available")
-	}
+	t.Run("narrow pane at minimum size still widens name", func(t *testing.T) {
+		state := newTestState(t, testOptions(t))
+		area := gfx.Rect{X: 10, Width: 240}
+		before := state.sftpColumnMetrics(area.Width, 0)
+		if before[sftpColumnSize] != sftpColumnMinSize || before[sftpColumnName] != sftpColumnMinName || state.sftpColumnTotalWidth(before, 0) <= area.Width {
+			t.Fatalf("precondition failed: before=%+v total=%v", before, state.sftpColumnTotalWidth(before, 0))
+		}
+
+		if !state.resizeSFTPColumns(0, area.X+210, area, 0) {
+			t.Fatal("widening name in narrow pane was refused")
+		}
+		after := state.sftpColumnMetrics(area.Width, 0)
+		if after[sftpColumnName] != 210 || after[sftpColumnSize] != sftpColumnMinSize {
+			t.Fatalf("after narrow widen = %+v, want name=210 size=%v", after, sftpColumnMinSize)
+		}
+
+		// Widening the viewport lets Name fill the extra space; narrowing it
+		// slightly keeps the chosen Name floor; dragging back below the natural
+		// fitting width exits overflow cleanly into the neighbor.
+		if wide := state.sftpColumnMetrics(500, 0); wide[sftpColumnName] <= 210 {
+			t.Fatalf("widened viewport did not grow name: %+v", wide)
+		}
+		medium := gfx.Rect{X: 10, Width: 320}
+		if stillOverflow := state.sftpColumnMetrics(medium.Width, 0); stillOverflow[sftpColumnName] != 210 {
+			t.Fatalf("medium viewport lost chosen name width: %+v", stillOverflow)
+		}
+		if !state.resizeSFTPColumns(0, medium.X+150, medium, 0) {
+			t.Fatal("dragging back below natural fit was refused")
+		}
+		exited := state.sftpColumnMetrics(medium.Width, 0)
+		if exited[sftpColumnName] != 150 || state.sftpColumnTotalWidth(exited, 0) != medium.Width {
+			t.Fatalf("exiting overflow = %+v (total=%v), want name=150 total=%v", exited, state.sftpColumnTotalWidth(exited, 0), medium.Width)
+		}
+	})
+
+	t.Run("reordered column next to name stays intact when overflowing", func(t *testing.T) {
+		state := newTestState(t, testOptions(t))
+		state.sftpColumns = restoreSFTPColumnPreferences("name,permissions,owner,modified")
+		area := gfx.Rect{X: 10, Width: 260}
+		before := state.sftpColumnMetrics(area.Width, 0)
+		if before[sftpColumnName] != sftpColumnMinName || state.sftpColumnTotalWidth(before, 0) <= area.Width {
+			t.Fatalf("precondition failed: before=%+v", before)
+		}
+		if !state.resizeSFTPColumns(0, area.X+220, area, 0) {
+			t.Fatal("widening name next to permissions was refused")
+		}
+		after := state.sftpColumnMetrics(area.Width, 0)
+		if after[sftpColumnName] != 220 || after[sftpColumnPermissions] != before[sftpColumnPermissions] {
+			t.Fatalf("after reordered widen = %+v, want name=220 permissions=%v", after, before[sftpColumnPermissions])
+		}
+	})
+
+	t.Run("hiding columns after widening name resets floor to natural width", func(t *testing.T) {
+		state := newTestState(t, testOptions(t))
+		state.sftpColumns = restoreSFTPColumnPreferences("name,size,modified,owner,group,permissions")
+		area := gfx.Rect{X: 0, Width: 300}
+		before := state.sftpColumnMetrics(area.Width, 0)
+		if before[sftpColumnName] != sftpColumnMinName || state.sftpColumnTotalWidth(before, 0) <= area.Width {
+			t.Fatalf("precondition failed: before=%+v", before)
+		}
+		if !state.resizeSFTPColumns(0, area.X+500, area, 0) {
+			t.Fatal("widening name to 500 was refused")
+		}
+		if widened := state.sftpColumnMetrics(area.Width, 0); widened[sftpColumnName] != 500 {
+			t.Fatalf("name after widening = %v, want 500", widened[sftpColumnName])
+		}
+
+		// Hide optional columns via settings toggles until only name,size remain.
+		for _, key := range []sftpColumnKey{sftpColumnModified, sftpColumnOwner, sftpColumnGroup, sftpColumnPermissions} {
+			state.clickSFTPColumnSettings(hitSFTPColumnSettingsToggles.At(int(key)))
+		}
+		withSize := state.sftpColumnMetrics(area.Width, 0)
+		wantName := area.Width - withSize[sftpColumnSize]
+		if withSize[sftpColumnName] != wantName || state.sftpColumnTotalWidth(withSize, 0) != area.Width {
+			t.Fatalf("after hiding to name,size = %+v (total=%v), want name=%v total=%v",
+				withSize, state.sftpColumnTotalWidth(withSize, 0), wantName, area.Width)
+		}
+
+		// Hide Size too, leaving only Name.
+		state.clickSFTPColumnSettings(hitSFTPColumnSettingsToggles.At(int(sftpColumnSize)))
+		onlyName := state.sftpColumnMetrics(area.Width, 0)
+		if onlyName[sftpColumnName] != area.Width || state.sftpColumnTotalWidth(onlyName, 0) != area.Width {
+			t.Fatalf("after hiding to name only = %+v (total=%v), want name=%v total=%v",
+				onlyName, state.sftpColumnTotalWidth(onlyName, 0), area.Width, area.Width)
+		}
+	})
 }

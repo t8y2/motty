@@ -3,6 +3,8 @@ package workbench
 import (
 	"errors"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/vivaui/viva/gfx"
@@ -99,11 +101,19 @@ func (state *State) clickHostManagement(id gfx.ID) bool {
 		state.hostFieldsMenu = false
 	case hitHostGroupsExpandAll:
 		if state.hostGroupControlsOffered() {
-			state.setHostGroupsExpanded(true)
+			state.setHostGroupFolds(true)
 		}
 	case hitHostGroupsCollapseAll:
 		if state.hostGroupControlsOffered() {
-			state.setHostGroupsExpanded(false)
+			state.setHostGroupFolds(false)
+		}
+	case hitHostSideExpandAll:
+		if state.hostSide.visible {
+			state.setHostSideFolds(true)
+		}
+	case hitHostSideCollapseAll:
+		if state.hostSide.visible {
+			state.setHostSideFolds(false)
 		}
 	case hitEditHost:
 		state.openEditHost()
@@ -123,8 +133,12 @@ func (state *State) clickHostManagement(id gfx.ID) bool {
 		state.hostFieldsMenu = false
 	case hitExportHosts:
 		state.exportHostCatalog()
+	case hitExportHostsExcel:
+		state.exportHostCatalogExcel()
 	case hitImportHostCatalog:
 		state.importHostCatalog()
+	case hitImportHostCatalogExcel:
+		state.importHostCatalogExcel()
 	default:
 		return false
 	}
@@ -209,6 +223,12 @@ func (state *State) captureHostActionIDs() {
 }
 
 func (state *State) openEditHost() {
+	// The page checks several hosts and the session manager's list can too, so
+	// both open the same dialog that edits the fields they have in common.
+	if len(state.hostSelections) > 1 {
+		state.openHostsPanelBatchEdit(slices.Clone(state.hostSelections))
+		return
+	}
 	host, ok := state.singleHostAction()
 	if !ok {
 		return
@@ -245,6 +265,7 @@ func (state *State) openEditHostID(id uint32) {
 	state.editor.advancedOpen = state.editor.advancedOpen || state.editor.otpSaved || state.editor.agentAccess
 	state.hostDialogMode = hostDialogEdit
 	state.hostDialogID = host.ID
+	state.hostDialogOriginal = &host
 	state.dialogError = ""
 	state.modal = modalNewHost
 	state.prefillHostSecrets()
@@ -276,6 +297,7 @@ func (state *State) openCopyHostID(id uint32) {
 	state.editor.label.Insert(fmt.Sprintf(state.messages.HostCopyLabelFmt, host.Label))
 	state.hostDialogMode = hostDialogCopy
 	state.hostDialogID = host.ID
+	state.hostDialogOriginal = nil
 	state.dialogError = ""
 	state.modal = modalNewHost
 	state.prefillHostSecrets()
@@ -292,6 +314,13 @@ func (state *State) singleHostAction() (Host, bool) {
 }
 
 func (state *State) submitHostDialog() {
+	if original := state.hostDialogOriginal; state.hostDialogMode == hostDialogEdit && original != nil {
+		current, found := state.hostByID(state.hostDialogID)
+		if !found || !reflect.DeepEqual(*original, current) {
+			state.dialogError = state.messages.HostEditConflict
+			return
+		}
+	}
 	if !state.commitHostGroupQuery() {
 		return
 	}
@@ -348,6 +377,7 @@ func (state *State) submitHostDialog() {
 				candidate.System = previous.System
 			}
 			candidate.ProbesAnswered = previous.ProbesAnswered
+			candidate.ProbesRefused = previous.ProbesRefused
 		}
 	} else {
 		used := make(map[string]struct{}, len(state.hosts))
@@ -425,14 +455,16 @@ func (state *State) submitHostDialog() {
 			commitErr = vaultFile.ApplyWithCommit(changes, func() error {
 				return state.saveEditedHost(candidate, *previous, false)
 			})
-			if commitErr != nil && errors.Is(commitErr, configstore.ErrConflict) {
-				if refreshErr := state.refreshShared(); refreshErr != nil {
-					commitErr = errors.Join(commitErr, fmt.Errorf("reload configuration after conflict: %w", refreshErr))
-				}
-			}
 		}
 		if commitErr != nil {
 			rollbackAgentAccess()
+			if errors.Is(commitErr, configstore.ErrConflict) {
+				// Roll back staged values and release any vault lock before reading
+				// the winning configuration. Leave the form and its draft open.
+				_ = state.refreshShared()
+				state.dialogError = state.messages.HostEditConflict
+				return
+			}
 			var saveErr *hostConfigCommitError
 			switch {
 			case errors.As(commitErr, &saveErr):
@@ -597,22 +629,17 @@ func (state *State) hostDialogCandidateIndex(candidate Host) int {
 // that refuses the write puts the host and everything that followed it back, so
 // that the dialog can stay open rather than claim an edit the next start would
 // not have.
-func (state *State) saveEditedHost(updated, previous Host, refreshConflict bool) error {
+func (state *State) saveEditedHost(updated, previous Host, notify bool) error {
 	index := state.hostIndex(previous.ID)
 	if index < 0 || state.hosts[index].CatalogID != previous.CatalogID {
 		return &hostConfigCommitError{err: errors.New(state.messages.HostSaveMissing)}
 	}
 	state.replaceHost(index, previous, updated)
-	save := state.saveWithResult
-	if !refreshConflict {
-		save = state.saveWithResultWithoutRefresh
-	}
-	if err := save(); err != nil {
-		// A conflict recovery may already have replaced this window with what
-		// reached the store first; only the staged host is put back.
-		if at := state.hostIndex(previous.ID); at >= 0 && state.hosts[at].CatalogID == updated.CatalogID && sameHost(state.hosts[at], updated) {
-			state.replaceHost(at, updated, previous)
-		}
+	// A host edit must not report success after dropping a conflicting shared
+	// change. Check the saved record in the same transaction, even for a no-op.
+	key := configstore.Key{Kind: kindHost, ID: previous.CatalogID}
+	if err := state.saveWithResultModeRecovery(notify, false, notify, key); err != nil {
+		state.replaceHost(index, updated, previous)
 		return &hostConfigCommitError{err: err}
 	}
 	state.status = state.messages.HostUpdated + updated.Label
@@ -630,12 +657,14 @@ func (state *State) replaceHost(index int, previous, updated Host) {
 		if session.HostID != updated.ID {
 			continue
 		}
-		session.host = updated
+		// A login the tab was asked for outlives the edit while the host
+		// still names none.
+		session.host = state.withAskedUser(session.host, updated)
 		if previous.Label != updated.Label {
 			state.renameSession(session, updated.Label)
 		}
 		if session.conn == nil {
-			session.Address = state.sessionAddress(updated)
+			session.Address = state.sessionAddress(session.host)
 		}
 	}
 	// A forward belongs to a destination, not to one host: while another host
@@ -678,7 +707,7 @@ func hostPasswordSecretName(host Host) (string, bool) {
 		if !host.Auth.usesPassword() {
 			return "", false
 		}
-	case protocolVNC, protocolRDP:
+	case protocolVNC, protocolRDP, protocolSPICE:
 	default:
 		return "", false
 	}
@@ -692,6 +721,12 @@ func hostPasswordPartFor(host Host) string {
 		return vncSystemPasswordPart(host.User)
 	}
 	return hostPasswordPart
+}
+
+// vncPasswordAccountChanged reports whether a VNC edit or copy targets a different password.
+func vncPasswordAccountChanged(source *Host, current Host) bool {
+	return source != nil && source.Protocol == protocolVNC && current.Protocol == protocolVNC &&
+		hostPasswordPartFor(*source) != hostPasswordPartFor(current)
 }
 
 // hostDialogPasswordChanges plans what the form's password field does to the
@@ -708,8 +743,7 @@ func (state *State) hostDialogPasswordChanges(host Host, source *Host) (changes 
 		// as it is, for the day the host goes back to it.
 		return nil, ""
 	}
-	if source != nil && source.Protocol == protocolVNC && host.Protocol == protocolVNC && state.editor.passwordSaved &&
-		hostPasswordPartFor(*source) != hostPasswordPartFor(host) {
+	if state.editor.passwordSaved && vncPasswordAccountChanged(source, host) {
 		previous, _ := hostPasswordSecretName(*source)
 		if typed == "" {
 			return nil, "" // changing the account must not delete another account's secret
@@ -828,6 +862,7 @@ func (state *State) openDeleteHosts() {
 
 func (state *State) openDeleteCapturedHosts() {
 	state.hostsPanel.batchDelete = false
+	state.hostDeleteEmptyGroups = false
 	if len(state.hostActionIDs) == 0 {
 		return
 	}
@@ -837,7 +872,22 @@ func (state *State) openDeleteCapturedHosts() {
 	}
 	state.dialogError = ""
 	state.hostDialogText = fmt.Sprintf(state.messages.DeleteHostDescriptionFmt, len(state.hostActionIDs))
+	if routes := state.hostProxyRouteCount(state.hostActionIDs); routes > 0 {
+		state.hostDialogText = fmt.Sprintf(state.messages.DeleteHostRoutesFmt, len(state.hostActionIDs), routes)
+	}
 	state.modal = modalDeleteHost
+}
+
+// hostProxyRouteCount is how many jump routes use one of the hosts, as either
+// end. Deleting a host removes those routes with it.
+func (state *State) hostProxyRouteCount(ids []uint32) int {
+	count := 0
+	for _, route := range state.proxies {
+		if containsHostID(ids, route.TargetID) || containsHostID(ids, route.JumpID) {
+			count++
+		}
+	}
+	return count
 }
 
 func (state *State) hostReferenceError(ids []uint32) string {
@@ -845,11 +895,6 @@ func (state *State) hostReferenceError(ids []uint32) string {
 		host, ok := state.hostByID(id)
 		if !ok {
 			continue
-		}
-		for _, route := range state.proxies {
-			if route.TargetID == id || route.JumpID == id {
-				return fmt.Sprintf(state.messages.HostDeleteBlockedProxyFmt, host.Label)
-			}
 		}
 		for _, forward := range state.forwards {
 			if forward.matchesHost(host) && !state.endpointShared(host, ids...) {
@@ -870,6 +915,11 @@ func (state *State) clickDeleteHostDialog(id gfx.ID) {
 	case hitHostDeleteDismiss, hitHostDeleteClose, hitHostDeleteCancel:
 		state.modal = modalNone
 		state.dialogError = ""
+		state.hostDeleteEmptyGroups = false
+	case hitHostDeleteEmptyGroups:
+		if len(state.emptiedHostGroups(state.hostActionIDs)) > 0 {
+			state.hostDeleteEmptyGroups = !state.hostDeleteEmptyGroups
+		}
 	case hitHostDeleteConfirm:
 		batch, count := state.hostsPanel.batchDelete, len(state.hostActionIDs)
 		state.confirmDeleteHosts()
@@ -908,11 +958,14 @@ func (state *State) confirmDeleteHosts() {
 			}
 			changes = append(changes,
 				vault.Change{Name: hostSecretName(host.CatalogID, hostPasswordPart), Delete: true},
+				vault.Change{Name: hostSecretName(host.CatalogID, hostPasswordClaimPart), Delete: true},
 				vault.Change{Name: hostSecretName(host.CatalogID, hostOTPPart), Delete: true},
 				vault.Change{Name: hostLoginPasswordName(host), Delete: true})
 			prefix := hostSecretName(host.CatalogID, "vnc-system-password:")
+			// The passwords of the logins its tabs were asked for (askedUserPasswordPart).
+			asked := hostSecretName(host.CatalogID, hostPasswordPart+":")
 			for _, name := range names {
-				if strings.HasPrefix(name, prefix) {
+				if strings.HasPrefix(name, prefix) || strings.HasPrefix(name, asked) {
 					changes = append(changes, vault.Change{Name: name, Delete: true})
 				}
 			}
@@ -941,6 +994,14 @@ func (state *State) confirmDeleteHosts() {
 	// path the deleted hosts named, and its ancestors, as a folder the catalog
 	// keeps even while it holds no host.
 	state.retainHostGroups(state.hostActionIDs)
+	var emptied []string
+	if state.hostDeleteEmptyGroups {
+		emptied = state.emptiedHostGroups(state.hostActionIDs)
+	}
+	// A jump route joins two catalog hosts. Deleting either end takes the route
+	// with it, as the confirmation says, so no route is left naming a host that
+	// no longer exists.
+	state.removeProxyRoutesUsingHosts(state.hostActionIDs)
 	count := len(state.hostActionIDs)
 	kept := state.hosts[:0]
 	for _, host := range state.hosts {
@@ -950,8 +1011,12 @@ func (state *State) confirmDeleteHosts() {
 	}
 	clear(state.hosts[len(kept):])
 	state.hosts = kept
+	if len(emptied) > 0 {
+		state.deleteEmptiedHostGroups(emptied)
+	}
 	state.hostSelections = state.hostSelections[:0]
 	state.hostActionIDs = state.hostActionIDs[:0]
+	state.hostDeleteEmptyGroups = false
 	state.modal = modalNone
 	state.dialogError = ""
 	state.hostDataChanged()
@@ -974,6 +1039,81 @@ func (state *State) retainHostGroups(ids []uint32) {
 				state.hostGroups[index].Explicit = true
 			}
 		}
+	}
+}
+
+// hostDeleteEmptyGroupsLabel names the groups the pending deletion would leave
+// empty, for the delete dialog's checkbox, or returns "" when none would.
+func (state *State) hostDeleteEmptyGroupsLabel() string {
+	groups := state.emptiedHostGroups(state.hostActionIDs)
+	if len(groups) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(state.messages.DeleteHostEmptyGroupsFmt, strings.Join(groups, state.messages.SettingsStartupJoiner))
+}
+
+// emptiedHostGroups lists the folders deleting ids would leave without a host.
+// Only the outermost folders that become empty are returned: removing one takes
+// its subtree with it, and folders that were already empty are not offered. The
+// unnamed bucket is never a folder the deletion removes.
+func (state *State) emptiedHostGroups(ids []uint32) []string {
+	deleted := make(map[uint32]bool, len(ids))
+	for _, id := range ids {
+		deleted[id] = true
+	}
+	emptied := make([]string, 0, len(state.hostGroups))
+	for _, group := range state.hostGroups {
+		if hostGroupIsBucket(group.Name) {
+			continue
+		}
+		had, remaining := false, false
+		for index := range state.hosts {
+			host := &state.hosts[index]
+			if !hostGroupWithin(strings.TrimSpace(host.Group), group.Name) {
+				continue
+			}
+			if !deleted[host.ID] {
+				remaining = true
+				break
+			}
+			had = true
+		}
+		if had && !remaining {
+			emptied = append(emptied, group.Name)
+		}
+	}
+	roots := make([]string, 0, len(emptied))
+	for _, path := range emptied {
+		covered := false
+		for _, root := range roots {
+			if hostGroupWithin(path, root) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			roots = append(roots, path)
+		}
+	}
+	return roots
+}
+
+// deleteEmptiedHostGroups removes the folders, and their subtrees, that the
+// chosen host deletion left empty, and lets notes forget the deleted group tags.
+func (state *State) deleteEmptiedHostGroups(paths []string) {
+	for _, path := range paths {
+		kept := state.hostGroups[:0]
+		for _, group := range state.hostGroups {
+			if !hostGroupWithin(group.Name, path) {
+				kept = append(kept, group)
+			}
+		}
+		clear(state.hostGroups[len(kept):])
+		state.hostGroups = kept
+		if state.hostFilterOn && hostGroupWithin(state.hostFilter, path) {
+			state.hostFilterOn = false
+		}
+		state.queueNoteGroupChange(path, "", true)
 	}
 }
 
@@ -1180,7 +1320,7 @@ func (state *State) hostDataChanged() {
 func (state *State) pruneHostSelections() {
 	kept := state.hostSelections[:0]
 	for _, id := range state.hostSelections {
-		if host, ok := state.hostByID(id); ok && state.inHostFilter(host) {
+		if host, ok := state.hostByID(id); ok && state.matchesSearchScope(host) {
 			kept = append(kept, id)
 		}
 	}

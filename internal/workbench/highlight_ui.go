@@ -3,8 +3,7 @@ package workbench
 import (
 	"errors"
 	"fmt"
-	"io"
-	"os"
+	"path/filepath"
 	"regexp/syntax"
 	"slices"
 	"strings"
@@ -204,6 +203,8 @@ func (state *State) highlightRuleName(rule highlightRule) string {
 func (state *State) presetName(id string) string {
 	m := state.messages.Tools
 	switch id {
+	case "prompt":
+		return m.HighlightPresetPrompt
 	case "url":
 		return m.HighlightPresetURL
 	case "error":
@@ -427,101 +428,85 @@ func (state *State) moveHighlightRules(rows []int, to int) {
 	state.save()
 }
 
-// importHighlightRules reads the rules of a text file the user picked, in the
-// format highlight.ParseRules documents, and appends the ones that parse to
-// the user's rules. What the file holds beyond the room left under the cap is
-// skipped, and the result is reported in a notice, as the warnings are; the
-// file itself is never kept.
+// importHighlightRules reads a JSON or legacy text file the user picked and
+// appends the rules that parse to the user's rules. Rules beyond the room left
+// under the cap are skipped, and a notice reports the result; the file itself
+// is never kept.
 func (state *State) importHighlightRules() {
 	m := state.messages.Tools
 	title := m.HighlightImportPickerTitle
-	paths, err := state.options.OpenFiles(app.OpenFileOptions{
-		Title:   title,
-		Filters: []app.FileFilter{{Name: "Highlight rules", Pattern: "*.txt"}},
-	})
-	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
-		return
-	}
-	if err != nil {
-		state.showActionFailure(title, err, state.messages.ActionFeedback.FilePickerFailed)
-		return
-	}
-	data, tooLarge, err := readHighlightRules(paths[0])
-	if err != nil {
-		state.showFileReadFailure(title, err, state.messages.ActionFeedback.ReadFailed)
-		return
-	}
-	if tooLarge {
-		state.showActionWarning(title, m.HighlightImportTooLarge)
-		return
-	}
-	parsed, skipped := highlight.ParseRules(string(data))
-	if len(parsed) == 0 {
-		if skipped == 0 {
-			state.showActionWarning(title, m.HighlightImportNothing+" "+m.HighlightImportFormat)
+	state.pickFileContentLimited(app.OpenFileOptions{
+		Title: title,
+		Filters: []app.FileFilter{
+			{Name: "Highlight rules (JSON)", Pattern: "*.json"},
+			{Name: "Highlight rules (text)", Pattern: "*.txt"},
+		},
+	}, maxHighlightImportBytes, func(name string, data []byte, tooLarge bool, err error) {
+		switch {
+		case errors.Is(err, app.ErrCanceled):
+			return
+		case isPickedFileReadError(err):
+			state.showFileReadFailure(title, err, state.messages.ActionFeedback.ReadFailed)
+			return
+		case err != nil:
+			state.showActionFailure(title, err, state.messages.ActionFeedback.FilePickerFailed)
+			return
+		case tooLarge:
+			state.showActionWarning(title, m.HighlightImportTooLarge)
+			return
+		}
+		parsed, skipped, err := parseHighlightRulesFile(data, strings.EqualFold(filepath.Ext(name), ".json"))
+		if err != nil {
+			state.showActionWarning(title, m.HighlightImportInvalidJSON+" "+m.HighlightImportFormat)
+			return
+		}
+		if len(parsed) == 0 {
+			if skipped == 0 {
+				state.showActionWarning(title, m.HighlightImportNothing+" "+m.HighlightImportFormat)
+			} else {
+				state.showActionWarning(title, fmt.Sprintf(m.HighlightImportAllSkippedFmt, skipped)+" "+m.HighlightImportFormat)
+			}
+			return
+		}
+		imported, full := 0, false
+		for _, candidate := range parsed {
+			if slices.ContainsFunc(state.highlighting.rules, func(existing highlightRule) bool {
+				return existing.Preset == "" && existing.sameMatch(candidate)
+			}) {
+				skipped++
+				continue
+			}
+			if state.customHighlightCount() >= maxCustomHighlightRules {
+				skipped++
+				full = true
+				continue
+			}
+			state.addCustomHighlight(candidate)
+			imported++
+		}
+		if imported == 0 {
+			message := fmt.Sprintf(m.HighlightImportAllSkippedFmt, skipped)
+			if full {
+				message = m.HighlightErrorTooMany
+			}
+			state.showActionWarning(title, message)
+			return
+		}
+		state.recompileHighlights()
+		state.save()
+		result := fmt.Sprintf(m.HighlightImportResultFmt, imported, skipped)
+		if skipped > 0 {
+			state.showActionWarning(title, result)
 		} else {
-			state.showActionWarning(title, fmt.Sprintf(m.HighlightImportAllSkippedFmt, skipped)+" "+m.HighlightImportFormat)
+			state.showActionInfo(title, result)
 		}
-		return
-	}
-	imported, full := 0, false
-	for _, rule := range parsed {
-		candidate := highlightRule{
-			Pattern: rule.Pattern, Regex: rule.Regex, CaseSensitive: rule.CaseSensitive, Color: rule.Color,
-		}
-		if slices.ContainsFunc(state.highlighting.rules, func(existing highlightRule) bool {
-			return existing.Preset == "" && existing.sameMatch(candidate)
-		}) {
-			skipped++
-			continue
-		}
-		if state.customHighlightCount() >= maxCustomHighlightRules {
-			skipped++
-			full = true
-			continue
-		}
-		state.addCustomHighlight(candidate)
-		imported++
-	}
-	if imported == 0 {
-		message := fmt.Sprintf(m.HighlightImportAllSkippedFmt, skipped)
-		if full {
-			message = m.HighlightErrorTooMany
-		}
-		state.showActionWarning(title, message)
-		return
-	}
-	state.recompileHighlights()
-	state.save()
-	result := fmt.Sprintf(m.HighlightImportResultFmt, imported, skipped)
-	if skipped > 0 {
-		state.showActionWarning(title, result)
-	} else {
-		state.showActionInfo(title, result)
-	}
+	})
 }
 
-// maxHighlightImportBytes bounds what an import reads: the file is picked by
-// hand and only its first rules matter, so a mis-picked log is refused rather
-// than read whole on the interface thread.
-const maxHighlightImportBytes = 1 << 20
-
-// readHighlightRules reads at most the bound and says when the file is larger.
-func readHighlightRules(path string) (data []byte, tooLarge bool, err error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, false, err
-	}
-	defer file.Close()
-	data, err = io.ReadAll(io.LimitReader(file, maxHighlightImportBytes+1))
-	if err != nil {
-		return nil, false, err
-	}
-	if len(data) > maxHighlightImportBytes {
-		return nil, true, nil
-	}
-	return data, false, nil
-}
+// maxHighlightImportBytes bounds what an import reads. Two MiB fits every
+// custom rule at its maximum pattern length even when JSON escapes each byte
+// as six bytes, so a valid export can always be read back.
+const maxHighlightImportBytes = 2 << 20
 
 // colorName is a color's word in the current language: a named color's, or an
 // explicit color's #rrggbb form.
@@ -557,42 +542,42 @@ func (state *State) ruleColor(color highlight.Color) gfx.Color {
 
 // declareHighlightDialog declares the rule editor as a dialog of the workbench
 // page.
-func (state *State) declareHighlightDialog(c ui.C) {
+func (state *State) declareHighlightDialog() {
 	m := state.messages.Tools
 	form := &state.highlighting
 	title, save := m.HighlightDialogTitle, m.HighlightSave
 	if form.isEditing {
 		title, save = state.messages.RuleManagement.HighlightEditTitle, state.messages.Autofill.Save
 	}
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 520, "", withError(148+2*dialogRowHeight(c.Theme()), form.dialogError)) // the pattern, the name, two boxes and the colors
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 520, "", withError(148+2*dialogRowHeight(ui.PageTheme()), form.dialogError)) // the pattern, the name, two boxes and the colors
 	// No scrim dismiss: a press beside the form must not discard its input.
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Width: 520, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitHighlightClose, InitialFocusID: hitHighlightPattern,
 	})
-	dialog.Body(func() { state.declareHighlightDialogBody(c) })
+	dialog.Body(func() { state.declareHighlightDialogBody() })
 	dialog.Footer(func() {
 		if preset, shipped := state.highlightFormShipped(); preset {
 			// The click reaches clickHighlightDialog by the button's identity.
-			dialogButton(c, m.HighlightRestoreDefault, components.ButtonOutline, shipped).Hit(hitHighlightReset, m.HighlightRestoreDefault)
-			ui.Spacer(c).Grow(1)
+			dialogButton(m.HighlightRestoreDefault, components.ButtonDefault, shipped).Hit(hitHighlightReset, m.HighlightRestoreDefault)
+			ui.Spacer().Grow(1)
 		}
-		if dialogButton(c, state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
-			c.After(func() { state.clickHighlightDialog(hitHighlightCancel) })
+		if dialogButton(state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
+			ui.After(func() { state.clickHighlightDialog(hitHighlightCancel) })
 		}
-		if dialogButton(c, save, components.ButtonDefault, false).Clicked() {
-			c.After(func() { state.clickHighlightDialog(hitHighlightSubmit) })
+		if dialogButton(save, components.ButtonPrimary, false).Clicked() {
+			ui.After(func() { state.clickHighlightDialog(hitHighlightSubmit) })
 		}
 	})
 }
 
 // declareHighlightDialogBody lays out the rule dialog: the pattern and name
 // fields, the two checkboxes, the colors and the error.
-func (state *State) declareHighlightDialogBody(c ui.C) {
+func (state *State) declareHighlightDialogBody() {
 	form, m, pal := &state.highlighting, state.messages.Tools, state.pal
 	colors := highlight.Colors()
-	column := ui.Column(c).Fill().PadSides(2, 4, 0, 4)
+	column := ui.Column().Fill().PadSides(2, 4, 0, 4)
 	column.Children(func() {
 		if !form.fieldsBound {
 			form.patternText.Bind(&form.pattern)
@@ -600,8 +585,8 @@ func (state *State) declareHighlightDialogBody(c ui.C) {
 			form.fieldsBound = true
 		}
 		form.patternText.Invalid = form.dialogError != ""
-		ui.FormField(c, &form.patternForm, m.HighlightPattern).FillWidth().Height(dialogRowHeight(c.Theme())).Children(func() {
-			ui.TextField(c, &form.patternText, m.HighlightPattern, m.HighlightPatternPlaceholder, ui.WithID(hitHighlightPattern))
+		ui.FormField(&form.patternForm, m.HighlightPattern).FillWidth().Height(dialogRowHeight(ui.PageTheme())).Children(func() {
+			ui.TextField(&form.patternText, m.HighlightPattern, m.HighlightPatternPlaceholder, ui.WithID(hitHighlightPattern))
 		})
 		// An unnamed rule is listed by its pattern, a preset by its shipped name,
 		// which the empty field shows.
@@ -609,23 +594,23 @@ func (state *State) declareHighlightDialogBody(c ui.C) {
 		if name := state.presetName(form.editRule.Preset); form.isEditing && name != "" {
 			namePlaceholder = name
 		}
-		ui.FormField(c, &form.nameForm, m.HighlightName).FillWidth().Height(dialogRowHeight(c.Theme())).MarginTop(12).Children(func() {
-			ui.TextField(c, &form.nameText, m.HighlightName, namePlaceholder, ui.WithID(hitHighlightName))
+		ui.FormField(&form.nameForm, m.HighlightName).FillWidth().Height(dialogRowHeight(ui.PageTheme())).MarginTop(12).Children(func() {
+			ui.TextField(&form.nameText, m.HighlightName, namePlaceholder, ui.WithID(hitHighlightName))
 		})
-		state.declareDialogCheck(c, hitHighlightRegex, m.HighlightRegex, form.regex, 11, 0)
-		state.declareDialogCheck(c, hitHighlightCase, m.HighlightCase, form.folded, 12, 0)
-		ui.Text(c, m.HighlightColor).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(18).MarginSides(19, 0, 4, 2)
-		ui.Row(c).Gap(8).Items(ui.Center).MarginSides(0, 0, 0, 2).Children(func() {
+		state.declareDialogCheck(hitHighlightRegex, m.HighlightRegex, form.regex, 11, 0)
+		state.declareDialogCheck(hitHighlightCase, m.HighlightCase, form.folded, 12, 0)
+		ui.Text(m.HighlightColor).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(18).MarginSides(19, 0, 4, 2)
+		ui.Row().Gap(8).Items(ui.Center).MarginSides(0, 0, 0, 2).Children(func() {
 			for index, color := range colors {
 				selected := form.color == color
 				label := state.colorName(color)
-				swatch := ui.ColorSwatch(c, state.ruleColor(color), selected, label).Size(30, 30).Hit(hitHighlightColorList.At(index), label)
+				swatch := ui.ColorSwatch(state.ruleColor(color), selected, label).Size(30, 30).Hit(hitHighlightColorList.At(index), label)
 				if swatch.Clicked() {
 					form.color = color
 					form.colorValue = state.ruleColor(color)
 				}
 			}
-			ui.ColorPicker(c, &form.colorPicker, &form.colorValue, m.HighlightCustomColor, ui.WithID(hitHighlightCustomColor)).
+			ui.ColorPicker(&form.colorPicker, &form.colorValue, m.HighlightCustomColor, ui.WithID(hitHighlightCustomColor)).
 				RoundTrigger().TriggerIcon(&icons.Pipette).NoColor(!form.color.IsCustom()).Size(30, 30).
 				PanelLabels(components.ColorPickerLabels{
 					Color: m.HighlightCustomColor, Saturation: state.messages.ColorPickerSV, Hue: state.messages.ColorPickerHue,
@@ -645,8 +630,8 @@ func (state *State) declareHighlightDialogBody(c ui.C) {
 			}
 		})
 		if form.dialogError != "" {
-			ui.TextSelectionArea(c, &form.dialogErrorSelection).Children(func() {
-				ui.Text(c, form.dialogError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.danger).LineHeight(18).MarginSides(12, 0, 0, 0)
+			ui.TextSelectionArea(&form.dialogErrorSelection).Children(func() {
+				ui.Text(form.dialogError).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.danger).LineHeight(18).MarginSides(12, 0, 0, 0)
 			})
 		}
 	})
@@ -670,7 +655,7 @@ func (state *State) paintHighlightSettings(page *settingsPage) {
 	page.group(m.HighlightGroup, func() {
 		page.toggleRow(m.HighlightEnabled, m.HighlightEnabledDescription, !state.highlighting.off, hitSettingsHighlightToggle)
 		page.actionRow(m.HighlightRules, fmt.Sprintf(state.messages.RuleManagement.CountFmt, len(state.highlighting.rules)), false,
-			components.ButtonAction{ID: hitSettingsHighlightManage, Label: state.messages.RuleManagement.Manage, Variant: components.ButtonOutline})
+			components.ButtonAction{ID: hitSettingsHighlightManage, Label: state.messages.RuleManagement.Manage, Variant: components.ButtonDefault})
 	})
 }
 
@@ -779,8 +764,18 @@ func (state *State) restoreTerminalTools(saved savedState) {
 	clear(state.snippets.list)
 	state.snippets.list = state.snippets.list[:0]
 	state.snippets.customGroups = state.snippets.customGroups[:0]
+	clear(state.snippets.groupColors)
 	for _, group := range saved.SnippetGroups {
-		if clean := restoreSnippetGroup(group.Name); clean != "" {
+		clean := restoreSnippetGroup(group.Name)
+		if clean == "" {
+			continue
+		}
+		if color, ok := normalizeHostColor(group.Color); ok && color != "" {
+			state.snippets.setGroupColor(clean, color)
+		}
+		// A record written before colors existed had no Explicit field, and
+		// every one of those was a folder the user made.
+		if group.Explicit == nil || *group.Explicit {
 			state.snippets.customGroups = append(state.snippets.customGroups, clean)
 		}
 	}
@@ -798,17 +793,23 @@ func (state *State) restoreTerminalTools(saved savedState) {
 		return 0
 	})
 	for _, entry := range saved.Snippets {
-		clean := snippet{Name: cleanSnippetText(entry.Name, maxSnippetName), Command: cleanSnippetCommand(entry.Command, maxSnippetCommand), Run: entry.Run, Lines: entry.Lines, Group: restoreSnippetGroup(entry.Group)}
+		clean := snippet{Name: cleanSnippetText(entry.Name, maxSnippetName), Command: cleanSnippetCommand(entry.Command, maxSnippetCommand), Run: entry.Run, Lines: entry.Lines, Group: restoreSnippetGroup(entry.Group), Icon: snippetIconFrom(entry.Icon)}
 		if clean.Name == "" || clean.Command == "" {
 			continue
 		}
+		// A chord a built-in action or an earlier snippet has is not given twice.
+		if chord, ok := entry.shortcut(); ok && validForSnippet(chord) && state.chordOwner(chord, len(state.snippets.list)) == "" {
+			clean.Shortcut = chord
+		}
 		state.snippets.list = append(state.snippets.list, clean)
 	}
+	// A shortcut kept by a build before it traveled with the snippet goes to the
+	// first snippet of that name that has none.
 	for _, entry := range saved.SnippetShortcuts {
-		if len(entry.Key) != 1 {
+		chord, ok := keymap.Parse(gfx.Modifiers(entry.Modifiers), entry.Key)
+		if !ok {
 			continue
 		}
-		chord := keymap.Chord{Modifiers: gfx.Modifiers(entry.Modifiers), Char: entry.Key[0]}
 		for index := range state.snippets.list {
 			// The first snippet of that name without a shortcut takes it; a chord
 			// that a built-in action or an earlier snippet has is not given twice.

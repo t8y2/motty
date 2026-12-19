@@ -293,6 +293,82 @@ func TestOpenCodeV2BuilderUsesPrivateServerAndNativeConfig(t *testing.T) {
 	}
 }
 
+func TestOpenCodeV2BuilderUsesConversationTitle(t *testing.T) {
+	dir := t.TempDir()
+	req := llm.Request{Model: "default", Title: "修复构建脚本", Tools: []llm.ToolSpec{{Name: "list_sessions"}}}
+	cmd, err := buildCommand("opencode-cli", command{program: "agent", flavor: openCodeV2}, req, dir,
+		"http://127.0.0.1:1234/mcp", "PRIVATE_TOKEN_123456789012345678901234", nil, "motty_session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Join(cmd.args, " ")
+	if !strings.Contains(args, "--title 修复构建脚本") || strings.Contains(args, "--title motty") {
+		t.Fatalf("conversation title not passed to OpenCode: %q", args)
+	}
+}
+
+func TestOpenCodeParserReportsSessionOnce(t *testing.T) {
+	p := newParser("opencode-cli")
+	events, err := p.line([]byte(`{"type":"text","sessionID":"ses_abc","part":{"text":"hello"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, event := range events {
+		if event.Kind == llm.EventSession && event.SessionID == "ses_abc" {
+			seen++
+		}
+	}
+	if seen != 1 {
+		t.Fatalf("session event = %+v", events)
+	}
+	events, err = p.line([]byte(`{"type":"step_finish","sessionID":"ses_abc","part":{"reason":"stop","tokens":{"input":3,"output":2}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		if event.Kind == llm.EventSession {
+			t.Fatalf("session reported twice: %+v", events)
+		}
+	}
+	if !p.done {
+		t.Fatal("step_finish did not complete")
+	}
+}
+
+func TestOpenCodeSessionRenameBuildsAPIUpdate(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd, err := buildRenameSessionCommand("opencode-cli", exe, "ses_abc", `新的 "标题"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(cmd.args, " ")
+	for _, want := range []string{"--standalone api session.update", "--param sessionID=ses_abc", "--data"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %q in %q", want, joined)
+		}
+	}
+	data := ""
+	for index, arg := range cmd.args {
+		if arg == "--data" && index+1 < len(cmd.args) {
+			data = cmd.args[index+1]
+		}
+	}
+	var payload map[string]string
+	if json.Unmarshal([]byte(data), &payload) != nil || payload["title"] != `新的 "标题"` {
+		t.Fatalf("rename payload %q", data)
+	}
+	if strings.Contains(strings.Join(cmd.env, " "), "OPENCODE_DB=") {
+		t.Fatal("rename redirected the session database")
+	}
+	if !SupportsSessionTitle("opencode-cli") || SupportsSessionTitle("codex-cli") {
+		t.Fatal("session title support classification")
+	}
+}
+
 func TestOpenCodeV2ProbeKeepsDatabaseOutOfTheWay(t *testing.T) {
 	env := strings.Join(openCodeV2ProbeEnv(openCodeV2ProbeConfig()), " ")
 	if !strings.Contains(env, "OPENCODE_DB=:memory:") {

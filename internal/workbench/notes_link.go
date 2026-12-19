@@ -480,7 +480,7 @@ func (s *State) noteLinkNotice(id string) (noteLinkNotice, bool) {
 		return noteLinkNotice{
 			text: s.noteText("Source file is missing: ", "源文件已丢失：") + path,
 			actions: []noteLinkAction{
-				{hitNoteLinkLocate, s.noteText("Locate…", "重新定位…")},
+				{hitNoteLinkLocate, s.noteText("Locate", "重新定位")},
 				{hitNoteLinkUnlink, s.noteText("Convert to library note", "转为库内笔记")},
 			},
 		}, true
@@ -498,15 +498,15 @@ func (s *State) noteLinkNotice(id string) (noteLinkNotice, bool) {
 
 // declareNoteLinkNotice shows what a linked note needs, with the choices, in
 // the page's flow: the sentence, then the actions that wrap under it.
-func (s *State) declareNoteLinkNotice(c ui.C, n *notesUI, width, left, right float32) {
+func (s *State) declareNoteLinkNotice(n *notesUI, width, left, right float32) {
 	notice, ok := s.noteLinkNotice(n.selected)
 	if !ok {
 		return
 	}
-	ui.Text(c, notice.text).FontSize(12).Color(s.pal.danger).MarginSides(0, right, 0, left)
-	ui.Flow(c).Gap(8).LineGap(4).FillWidth().MarginSides(4, right, 0, left).Children(func() {
+	ui.Text(notice.text).FontSize(12).Color(s.pal.danger).MarginSides(0, right, 0, left)
+	ui.Flow().Gap(8).LineGap(4).FillWidth().MarginSides(4, right, 0, left).Children(func() {
 		for _, action := range notice.actions {
-			ui.Button(c, action.label).Small().Outline().Shrink(0).Hit(action.id, action.label)
+			ui.Button(action.label).Small().Outline().Shrink(0).Hit(action.id, action.label)
 		}
 	})
 }

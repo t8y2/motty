@@ -37,6 +37,11 @@ var ErrAuthRequired = errors.New("rdp: a password is required")
 // may accept from other failures without importing the client package.
 var ErrTLSFailed = rdpcore.ErrTLSFailed
 
+// ErrStandardSecurityOnly is returned by Open when the server offers only
+// Standard RDP Security and the options do not allow it, so a caller can
+// offer to allow it (Options.AllowStandardSecurity).
+var ErrStandardSecurityOnly = rdpcore.ErrStandardSecurityOnly
+
 // Defaults of the picture a session asks for when the caller gives no size:
 // the client chooses the size when it connects. The workbench gives the size of
 // its pane and follows it through Resize; this is only for a caller that does
@@ -110,12 +115,17 @@ type Session struct {
 	// presentRects is the painting goroutine's copy of dirty for the Present in
 	// progress; it may keep its capacity between calls.
 	presentRects []desktop.Rect
+	// textures are the GPU layers of AVC surfaces, by surface id, and
+	// textureOrder their paint order (top last). Guarded by pictureMu.
+	textures     map[uint16]*textureLayer
+	textureOrder []uint16
 }
 
 var _ desktop.Session = (*Session)(nil)
 var _ desktop.FileReceiver = (*Session)(nil)
 var _ desktop.FileLister = (*Session)(nil)
 var _ desktop.ClipboardSharer = (*Session)(nil)
+var _ desktop.TextureSource = (*Session)(nil)
 
 func (session *Session) NetworkRTT() (time.Duration, time.Time) {
 	return session.client.NetworkRTT()
@@ -212,14 +222,23 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	// choice once the channel exists. Data only crosses while sharing is on.
 	config.Clipboard = true
 	config.ConsoleSession = opts.Console
+	config.TimeZone = opts.TimeZone
 	applySecurity(config, opts)
 	applyQuality(config, opts)
 	applyAudio(config, opts)
+	for _, folder := range opts.SharedFolders {
+		config.Drives = append(config.Drives, rdpcore.DriveRedirect{Name: folder.Name, LocalPath: folder.Path})
+	}
 	// H.264 is offered only where this machine has a decoder for it. Without
 	// one the capability is not advertised, and the server paints with
 	// RemoteFX or ClearCodec instead of sending pictures the client cannot show.
-	if !opts.NoH264 && h264Supported() {
-		config.H264DecoderFactory = newH264Decoder
+	if !opts.NoH264 {
+		if gpuH264Supported() {
+			config.H264TextureDecoderFactory = newH264TextureDecoder
+			config.H264DecoderFactory = newH264Decoder
+		} else if h264Supported() {
+			config.H264DecoderFactory = newH264Decoder
+		}
 	}
 	config.Dial = transport.dialConn
 	// The user is asked while the handshake waits, so its timeout is suspended
@@ -247,6 +266,10 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 			return err
 		})
 	}
+	// A server reached by falling back to Standard RDP Security presents its
+	// RSA key where a TLS server presents its certificate: VerifyCertificate
+	// above pins it, and asks for the password after it, the same way.
+	config.StandardSecurityFallback = opts.AllowStandardSecurity && config.Security == rdpcore.SecurityNegotiate
 	// Standard RDP security sends the account in the first client information
 	// PDU, with no certificate to check first and therefore no handshake step
 	// to ask at. Ask before connecting; the switch has already said that this
@@ -273,6 +296,8 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	session.closeTransport = transport.close
 	client.OnBitmap(session.onBitmap)
 	client.OnStridedBitmap(session.onStrided)
+	client.OnH264Texture(session.onH264Texture)
+	client.OnH264Drop(session.onH264TextureDrop)
 	client.OnResize(func(width, height int) {
 		session.syncSize()
 		_ = client.RefreshRect(0, 0, width, height)
@@ -366,8 +391,6 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	// channel exists. Turning it off also releases a clipboard lock the server
 	// may have taken.
 	client.SetClipboardEnabled(session.clipboardShared())
-	// Standard RDP Security is requested explicitly, so a connected session
-	// that asked for it has only RC4 under an unauthenticated server key.
 	session.info = desktop.Info{Protocol: "RDP", Name: host, Encrypted: config.Security != rdpcore.SecurityStandard}
 	return session, nil
 }
@@ -578,6 +601,7 @@ func (session *Session) syncSize() {
 	session.width, session.height = w, h
 	session.sized = true
 	session.dirty = append(session.dirty[:0], desktop.Rect{X: 0, Y: 0, Width: w, Height: h})
+	session.clearTextureLayersLocked()
 	session.pictureMu.Unlock()
 	session.wake()
 }
@@ -594,6 +618,7 @@ func (session *Session) markDirty(x, y, width, height int) {
 	// replaces them: repeated full-screen updates stay a single read.
 	for _, other := range session.dirty {
 		if other.Contains(rect) {
+			session.carveTextureLayersLocked(rect)
 			session.pictureMu.Unlock()
 			session.wake()
 			return
@@ -615,6 +640,7 @@ func (session *Session) markDirty(x, y, width, height int) {
 	} else {
 		session.dirty = append(session.dirty, rect)
 	}
+	session.carveTextureLayersLocked(rect)
 	session.pictureMu.Unlock()
 	session.wake()
 }
@@ -634,7 +660,16 @@ func (session *Session) onStrided(x, y, width, height int, data []byte, stride i
 	session.markDirty(x, y, width, height)
 }
 
-func (session *Session) Info() desktop.Info { return session.info }
+// Info describes the session. A connection on Standard RDP Security, asked for
+// or fallen back to, has only RC4 under a server key no authority vouches for,
+// and a reconnection may land on either layer, so that is read each time.
+func (session *Session) Info() desktop.Info {
+	info := session.info
+	if info.Encrypted && session.client != nil && session.client.StandardSecurity() {
+		info.Encrypted = false
+	}
+	return info
+}
 func (session *Session) Size() (width, height int) {
 	session.pictureMu.Lock()
 	defer session.pictureMu.Unlock()
@@ -1064,43 +1099,37 @@ func (session *Session) SendWheel(x, y int, wheel desktop.Wheel, _ desktop.Butto
 	return nil
 }
 
-// SendKey sends a key as a scancode. A character that has no key on a US
-// keyboard is sent as a Unicode event instead. The server does not repeat a key
-// it sees held, so a repeat of a key that is still down is sent again as such.
+// SendKey sends a key as a scancode, or a character that has no key on a US
+// keyboard as a Unicode event, carrying the character as it was typed
+// (routeKey). The server does not repeat a key it sees held, so a repeat of a
+// key that is still down is sent again as such.
 func (session *Session) SendKey(event desktop.KeyEvent) error {
-	if event.Rune == 0 {
-		code := keyCode(event.Key)
-		if code == 0 {
-			return nil
-		}
-		if event.Key == desktop.KeyShift {
-			session.mu.Lock()
-			session.shift = event.Down
-			session.mu.Unlock()
-		}
-		return session.client.SendKeyboard(code, event.Down, event.Repeat)
+	session.mu.Lock()
+	if event.Rune == 0 && event.Key == desktop.KeyShift {
+		session.shift = event.Down
 	}
-	if code, ok := runeCode(event.Rune); ok {
-		session.mu.Lock()
-		shift := session.shift
-		session.mu.Unlock()
-		// "!" arrives with Shift held when typed on a US keyboard; typed any other
-		// way (a layout where it is unshifted) Shift is not, and is added.
-		addShift := code.shift && !shift
-		if addShift && event.Down {
-			if err := session.client.SendKeyboard(0x2A, true, event.Repeat); err != nil {
-				return err
-			}
-		}
-		err := session.client.SendKeyboard(code.code, event.Down, event.Repeat)
-		if addShift && !event.Down {
-			if releaseErr := session.client.SendKeyboard(0x2A, false, false); err == nil {
-				err = releaseErr
-			}
-		}
-		return err
+	route := routeKey(event, session.shift)
+	session.mu.Unlock()
+	if route.unicode {
+		return session.typeRune(route.char, event.Down, event.Repeat)
 	}
-	return session.typeRune(event.Rune, event.Down, event.Repeat)
+	if route.code == 0 {
+		return nil
+	}
+	// "!" arrives with Shift held when typed on a US keyboard; typed any other
+	// way (a layout where it is unshifted) Shift is not, and is added.
+	if route.shift && event.Down {
+		if err := session.client.SendKeyboard(0x2A, true, event.Repeat); err != nil {
+			return err
+		}
+	}
+	err := session.client.SendKeyboard(route.code, event.Down, event.Repeat)
+	if route.shift && !event.Down {
+		if releaseErr := session.client.SendKeyboard(0x2A, false, false); err == nil {
+			err = releaseErr
+		}
+	}
+	return err
 }
 
 // typeRune sends one character as Unicode events (a surrogate pair above the

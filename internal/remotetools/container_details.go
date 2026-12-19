@@ -78,9 +78,12 @@ type inspectDocument struct {
 	Created         string                 `json:"Created"`
 	Image           string                 `json:"Image"`
 	Config          inspectConfig          `json:"Config"`
-	HostConfig      inspectHostConfig      `json:"HostConfig"`
 	Mounts          []inspectMount         `json:"Mounts"`
 	NetworkSettings inspectNetworkSettings `json:"NetworkSettings"`
+	// HostConfig is a pointer because an engine may not report it at all:
+	// nerdctl's Docker-compatible inspect leaves it out, and its absence means
+	// "not reported", which is not the same as "no restart policy".
+	HostConfig *inspectHostConfig `json:"HostConfig"`
 }
 
 type inspectConfig struct {
@@ -132,16 +135,13 @@ func ParseContainerDetails(output []byte) (ContainerDetails, error) {
 		return ContainerDetails{}, ErrMalformed
 	}
 	details := ContainerDetails{
-		ImageID:  document.Image,
-		Created:  created,
-		Command:  joinContainerCommand(document.Config.Entrypoint, document.Config.Cmd),
-		Ports:    containerPorts(document.NetworkSettings.Ports),
-		Mounts:   containerMounts(document.Mounts),
-		Networks: containerNetworks(document.NetworkSettings.Networks),
-		RestartPolicy: containerRestartPolicy(
-			document.HostConfig.RestartPolicy.Name,
-			document.HostConfig.RestartPolicy.MaximumRetryCount,
-		),
+		ImageID:       document.Image,
+		Created:       created,
+		Command:       joinContainerCommand(document.Config.Entrypoint, document.Config.Cmd),
+		Ports:         containerPorts(document.NetworkSettings.Ports),
+		Mounts:        containerMounts(document.Mounts),
+		Networks:      containerNetworks(document.NetworkSettings.Networks),
+		RestartPolicy: containerRestartPolicyFrom(document.HostConfig),
 	}
 	return details, nil
 }
@@ -258,6 +258,16 @@ func containerNetworks(networks map[string]inspectNetwork) []ContainerNetwork {
 	}
 	sort.Slice(list, func(a, b int) bool { return list[a].Name < list[b].Name })
 	return list
+}
+
+// containerRestartPolicyFrom reads the policy Docker keeps under HostConfig. An
+// engine that reports no HostConfig has not told us the policy, so it stays
+// empty instead of being shown as the default "no".
+func containerRestartPolicyFrom(config *inspectHostConfig) string {
+	if config == nil {
+		return ""
+	}
+	return containerRestartPolicy(config.RestartPolicy.Name, config.RestartPolicy.MaximumRetryCount)
 }
 
 func containerRestartPolicy(name string, maximumRetryCount int) string {

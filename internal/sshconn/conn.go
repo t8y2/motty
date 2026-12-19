@@ -55,12 +55,19 @@ var (
 	ErrAuthFailed       = errors.New("sshconn: authentication failed")
 	ErrDisconnected     = errors.New("sshconn: disconnected")
 	ErrKeepAliveTimeout = errors.New("sshconn: keepalive timed out")
+	// ErrHandshakeTimeout is a server that accepted the TCP connection but did
+	// not finish its version and key exchange within the dial timeout.
+	ErrHandshakeTimeout = errors.New("sshconn: handshake timed out")
 	// ErrTooManyAuthAttempts is the authentication failure of a server that
 	// ended the connection because the client offered too many keys. It is also
 	// ErrAuthFailed, so callers that only distinguish refused credentials keep
 	// working; a caller that can name the setting which avoids it tests this
 	// error first.
 	ErrTooManyAuthAttempts = errors.New("sshconn: too many authentication attempts")
+	// ErrInteractiveOnly reports that the connection is confined to its
+	// interactive session, so a service that needs another session channel on
+	// it (such as SFTP or SCP) is refused instead of sent.
+	ErrInteractiveOnly = errors.New("sshconn: interactive session only")
 )
 
 // maxPasswordAttempts is how many passwords the user may try per method.
@@ -203,6 +210,18 @@ type Status struct {
 	// keyboard-interactive exchange may ask several (for example, a forced
 	// password change).
 	Round int
+	// Exchange identifies one authentication exchange. A partial success starts
+	// another at attempt 1, round 1, so attempt and round alone do not: the
+	// next factor can ask the same question as the factor the server accepted.
+	// Rounds inside one exchange share it. Prompt numbers each published
+	// question, so the window can tell those rounds apart as well.
+	Exchange int
+	// Prompt numbers the questions this connection publishes, from the first
+	// it ever asked. A reader that has answered one prompt needs this number
+	// to recognize the next: a server may accept one method as a partial
+	// success and then ask its second factor through another, whose attempt
+	// and round both start again at 1. It names the question Phase asks.
+	Prompt uint64
 	// Questions are the prompts the server is waiting for, in order. The
 	// plain password method is one secret question with no wording.
 	Questions []Question
@@ -225,11 +244,18 @@ type Status struct {
 	// OpenSSH, so the guess may name the distribution the host was built from
 	// instead of the one it is: it fills a blank, and never more than that.
 	SystemProvisional bool
-	// ProbeRefused reports that the server ended an established connection on
-	// the client's own optional command probes: the pty and shell it permits
-	// were evidently not the whole of what it accepts. The owner should retry
-	// with Config.InteractiveOnly, which is what such a server requires.
+	// ProbeRefused reports that the server refused the client's optional command
+	// probes, by refusing a command channel or by ending the established
+	// connection on one. It withholds later command sessions on this transport;
+	// it does not prove file transports are unavailable, since a bastion may
+	// refuse exec requests while serving SFTP.
 	ProbeRefused bool
+	// ProbeRefusalEndedConnection reports that the server ended the established
+	// connection around a failed optional command probe, rather than merely
+	// refusing that probe on a live connection. Only this is evidence that
+	// extra session channels break the transport, so only this confines the
+	// host to Config.InteractiveOnly for a file transport as well.
+	ProbeRefusalEndedConnection bool
 	// ProbesAnswered reports that the server ran one of the client's optional
 	// command probes, so it permits command sessions. A close of such a
 	// connection is never a probe refusal, and neither is one of the host's
@@ -279,6 +305,11 @@ type Config struct {
 	// KnownHostsPath is the app-owned file that remembers trusted keys. It is
 	// created on first use.
 	KnownHostsPath string
+	// TrustTunnelHostKey accepts and saves the host key a server presents
+	// without asking, for a one-shot bastion tunnel on this computer whose
+	// ephemeral endpoint has no stable identity to compare against. It is set
+	// only by the .xsh open path (see ADR 0041) and never for a saved host.
+	TrustTunnelHostKey bool
 	// IdentityFiles lists private keys to try. Nil means ~/.ssh/id_ed25519,
 	// id_ecdsa, and id_rsa when they exist; an empty slice disables defaults.
 	IdentityFiles []string
@@ -352,6 +383,11 @@ type Config struct {
 	// consumes the user's login banner. With PrimaryShell the probes wait for
 	// OpenShell to accept its shell request (see ADR 0025).
 	PrimaryShell bool
+	// ProbesRefused says the server refused this host's optional command probes
+	// on an earlier connection, so no command session is sent on this one. It
+	// withholds probes, integration probes and commands but leaves file
+	// transports available: refusing exec does not imply refusing SFTP.
+	ProbesRefused bool
 	// NoProbes keeps optional command sessions off this connection entirely.
 	// It is for a connection that carries one service of its own — a file
 	// transport, say — where a server may allow only that channel and where a
@@ -363,17 +399,31 @@ type Config struct {
 	// Notify is called from the connection goroutine after every change of
 	// Status. It must be safe to call from any goroutine and must not block.
 	Notify func()
+	// DebugLog receives a redaction-safe trace of connection stages when it is
+	// set. It is called from the connection goroutine and must be safe to call
+	// from any goroutine and must not block. Secrets, terminal content and
+	// server-supplied prompt text are never passed to it.
+	DebugLog func(format string, args ...any)
+	// DebugEnabled is consulted before each trace line. A shared nil hook can
+	// then follow a switch that changes while connections are open. Nil means
+	// DebugLog alone decides.
+	DebugEnabled func() bool
 }
 
 // interactiveOnly reports whether the connection is confined to its interactive
 // session: by the owner's choice, or because that session is a device CLI.
 func (config *Config) interactiveOnly() bool { return config.InteractiveOnly || config.DeviceConsole }
 
-// interactiveOnlySession reports whether auxiliary exec channels must be
-// withheld on this connection, either by configuration or because the server's
-// banner identifies a device CLI or single-channel bastion.
-func (conn *Conn) interactiveOnlySession() bool {
-	return conn.config.interactiveOnly() || InteractiveOnlyBanner(conn.Status().ServerVersion)
+// commandSessionsDisabled reports whether auxiliary command sessions (exec)
+// must be withheld on this connection: the owner confined it to its interactive
+// session, the server's banner identifies a device CLI or single-channel
+// bastion, the host is known to refuse probes, or the server refused one on
+// this transport. File transports are governed only by the owner's explicit
+// confinement (Config.interactiveOnly): a banner or a refused command probe
+// does not prove that SFTP is unavailable.
+func (conn *Conn) commandSessionsDisabled() bool {
+	return conn.config.interactiveOnly() || InteractiveOnlyBanner(conn.Status().ServerVersion) ||
+		conn.config.ProbesRefused || conn.probeState().hasRefused()
 }
 
 // Conn is one SSH connection. Methods are safe for concurrent use.
@@ -390,10 +440,38 @@ type Conn struct {
 	// proxyJumpClient is the innermost authenticated jump, retained so a
 	// follow-up target connection can reuse its transport.
 	proxyJumpClient *ssh.Client
+	// route is every jump client of this connection, outermost first, so a
+	// handshake that runs out of time can end the path its channel runs on.
+	route []interface{ Close() error }
+	// handshakeDeadline bounds the handshake in progress, which the waits for
+	// the user pause; nil between handshakes.
+	handshakeDeadline *handshakeDeadline
 	// attempts counts password prompts across authentication methods.
-	attempts   int
+	attempts int
+	// exchange counts authentication exchanges. It advances for a new password
+	// prompt and for each keyboard-interactive method, including the one a
+	// partial success opens, and stays put across rounds of that method.
+	exchange int
+	// prompts counts every question this connection published, so a prompt
+	// can be told from the one before it even when both look the same.
+	prompts    uint64
 	lastMethod string
-	closers    []io.Closer
+	// debugVersion is the status Version the detailed trace last wrote, so a
+	// notify that follows no status change does not repeat a line.
+	debugVersion uint64
+	// debugWritten is the version whose trace was handed to the writer. It is
+	// set under mu, so two status changes cannot be written out of order by
+	// two concurrent notify calls.
+	debugWritten uint64
+	// debugTrace keeps the most recent trace lines for the connection's own
+	// exported log, under mu and bounded like the report's recent log.
+	debugTrace []string
+	// debugMu serializes the snapshot and its write. Status versions increment
+	// under mu, but two notify calls could otherwise capture versions in one
+	// order and call the writer in the other, putting an older round after a
+	// newer one in the log.
+	debugMu sync.Mutex
+	closers []io.Closer
 	// closersClosed is set by closeAuxiliary under mu: a closer registered
 	// afterwards is closed at once instead of waiting for a drain that already
 	// happened.
@@ -425,10 +503,14 @@ type Conn struct {
 
 	// agentClient is the local ssh-agent, dialed once for authentication;
 	// agentForwardClient is the client whose "auth-agent@openssh.com" channels
-	// are already being served, each over its own link to the agent.
-	agentmu            sync.Mutex
-	agentClient        agent.ExtendedAgent
-	agentForwardClient *ssh.Client
+	// are already being served, each over its own link to the agent;
+	// agentForwardAccepted records a client whose server already accepted
+	// auth-agent-req@openssh.com once (OpenSSH sshd rejects repeat requests on
+	// the same connection while keeping SSH_AUTH_SOCK active for every session).
+	agentmu              sync.Mutex
+	agentClient          agent.ExtendedAgent
+	agentForwardClient   *ssh.Client
+	agentForwardAccepted *ssh.Client
 
 	// A connection can carry several tabs (see Share). The Conn that dialed is
 	// the owner: it holds the client and the goroutine, and lives on, retired,
@@ -459,6 +541,19 @@ type Conn struct {
 	// that sshd prints nothing for.
 	primary     chan struct{}
 	primaryOnce sync.Once
+
+	// fileMu serializes the dedicated auxiliary SSH transport opened for file
+	// transfers so bulk uploads do not share the interactive shell's TCP send
+	// buffer. fileFallback latches after one failed dial/auth so later file
+	// operations reuse the primary connection without repeatedly timing out.
+	fileMu       sync.Mutex
+	fileEntry    *fileTransport
+	fileFallback bool
+	fileClosed   bool
+	fileStop     chan struct{}
+	fileStopOnce sync.Once
+	fileAuth     fileAuthSnapshot
+	hasShell     atomic.Bool
 }
 
 // finish closes the done channel once, whichever of the goroutine ending and
@@ -472,8 +567,9 @@ type prompt struct {
 }
 
 type reply struct {
-	accept bool
-	save   bool
+	accept   bool
+	save     bool
+	reusable bool
 	// answers are the replies to Questions, in order; a key passphrase is one.
 	answers []string
 }
@@ -482,7 +578,14 @@ type reply struct {
 func Dial(config Config) *Conn {
 	ctx, cancel := context.WithCancel(context.Background())
 	generation := nextConnectionGeneration.Add(1)
-	conn := &Conn{config: config, ctx: ctx, cancel: cancel, done: make(chan struct{}), probes: newAuxiliaryProbes()}
+	conn := &Conn{
+		config:   config,
+		ctx:      ctx,
+		cancel:   cancel,
+		done:     make(chan struct{}),
+		probes:   newAuxiliaryProbes(),
+		fileStop: make(chan struct{}),
+	}
 	if config.PrimaryShell {
 		conn.primary = make(chan struct{})
 	}
@@ -531,27 +634,51 @@ func (conn *Conn) waitPrimaryShell() {
 // drops it for anything but a shell (ADR 0025). It returns early, with the
 // error that ended the wait, when ctx or the connection is done.
 func (conn *Conn) SessionClient(ctx context.Context) (*ssh.Client, error) {
-	if gate := conn.transport(); gate.primary != nil {
-		// A tab sharing the transport also stops waiting when it lets go.
-		var own <-chan struct{}
-		if conn.ctx != nil {
-			own = conn.ctx.Done()
-		}
-		select {
-		case <-gate.primary:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-own:
-			return nil, ErrCanceled
-		case <-gate.ctx.Done():
-			return nil, ErrCanceled
-		}
+	if err := conn.CommandReady(ctx); err != nil {
+		return nil, err
 	}
 	client := conn.Client()
 	if client == nil {
 		return nil, errors.New("sshconn: not connected")
 	}
 	return client, nil
+}
+
+// CommandReady waits until a session that is not the interactive shell may
+// start: until the shell has been accepted, as SessionClient does. A server
+// slow to log a user in keeps every command waiting here, so a caller that
+// bounds how long its command may run starts that clock once this returns. It
+// returns ctx's error, or ErrCanceled when the connection or the tab sharing it
+// is done; a connection that never asked for a shell does not wait. Asked with
+// a context that is done already, it reports without waiting whether the shell
+// has been accepted.
+func (conn *Conn) CommandReady(ctx context.Context) error {
+	gate := conn.transport()
+	if gate.primary == nil {
+		return nil
+	}
+	// A shell accepted already answers at once, even to a context that is
+	// done: a caller may ask without waiting.
+	select {
+	case <-gate.primary:
+		return nil
+	default:
+	}
+	// A tab sharing the transport also stops waiting when it lets go.
+	var own <-chan struct{}
+	if conn.ctx != nil {
+		own = conn.ctx.Done()
+	}
+	select {
+	case <-gate.primary:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-own:
+		return ErrCanceled
+	case <-gate.ctx.Done():
+		return ErrCanceled
+	}
 }
 
 // Status returns the current snapshot.
@@ -645,9 +772,20 @@ func (conn *Conn) SubmitAnswers(answers []string) {
 	conn.answer(PhasePasswordPrompt, reply{accept: true, answers: append([]string(nil), answers...)})
 }
 
-// SubmitPassword answers a password prompt, which is one question.
+// SubmitPassword answers a password prompt, which is one question. Callers
+// that supply an interactive or potentially one-time credential (such as an OTP
+// or password+TOTP) use this method; it is never replayed on auxiliary
+// transports.
 func (conn *Conn) SubmitPassword(password string) {
 	conn.SubmitAnswers([]string{password})
+}
+
+// SubmitReusablePassword answers a password prompt with a static credential
+// known to be reusable (for example, a saved vault password without any OTP
+// combined), allowing FileClient to open a dedicated auxiliary file transport
+// without prompting again.
+func (conn *Conn) SubmitReusablePassword(password string) {
+	conn.answer(PhasePasswordPrompt, reply{accept: true, reusable: true, answers: []string{password}})
 }
 
 // SubmitKeyPassphrase answers an encrypted private-key prompt.
@@ -698,14 +836,19 @@ func (conn *Conn) ask(phase Phase, fill func(*Status)) (reply, error) {
 	open := &prompt{phase: phase, reply: make(chan reply, 1)}
 	conn.mu.Lock()
 	conn.pending = open
+	conn.prompts++
 	conn.status.Version++
 	conn.status.Phase = phase
+	conn.status.Prompt = conn.prompts
 	conn.status.Questions = nil
 	if fill != nil {
 		fill(&conn.status)
 	}
 	conn.mu.Unlock()
 	conn.notify()
+	// The user's time is not the network's: the handshake's bound waits.
+	resume := conn.pauseHandshake()
+	defer resume()
 
 	select {
 	case response := <-open.reply:
@@ -729,10 +872,130 @@ func (conn *Conn) update(change func(*Status)) {
 	conn.notify()
 }
 
+// connectionDebugStatus names one status change without printing credentials,
+// server-supplied prompt text, banners or terminal content.
+func connectionDebugStatus(status Status) string {
+	role := "target"
+	if status.EndpointRole == EndpointProxyJump {
+		role = "jump"
+	}
+	line := fmt.Sprintf("ssh status gen=%d phase=%s role=%s attempt=%d round=%d exchange=%d method=%s server=%s",
+		status.ConnectionGeneration, phaseName(status.Phase), role, status.Attempt, status.Round, status.Exchange, status.Method, status.ServerVersion)
+	if status.AgentErr != nil {
+		line += " agent=unavailable"
+	}
+	if len(status.Skipped) > 0 {
+		// Only the count: a skipped entry names a local key path and its
+		// reason, which the redacted export must not need.
+		line += fmt.Sprintf(" skipped=%d", len(status.Skipped))
+	}
+	if status.Negotiated != (Negotiated{}) {
+		line += " algorithms=" + status.Negotiated.String()
+	}
+	if status.Err != nil {
+		line += " error=" + errorKind(status.Err)
+	}
+	return line
+}
+
+func phaseName(phase Phase) string {
+	switch phase {
+	case PhaseConnecting:
+		return "connecting"
+	case PhaseHostKeyPrompt:
+		return "host-key-prompt"
+	case PhaseAuthenticating:
+		return "authenticating"
+	case PhaseKeyPassphrasePrompt:
+		return "key-passphrase-prompt"
+	case PhasePasswordPrompt:
+		return "password-prompt"
+	case PhaseConnected:
+		return "connected"
+	case PhaseFailed:
+		return "failed"
+	case PhaseClosed:
+		return "closed"
+	}
+	return fmt.Sprintf("phase-%d", phase)
+}
+
+// errorKind is the stable class of a failure. The detailed trace never writes
+// an error's free text: that text can carry a host, an account, a local path or
+// a server-supplied message.
+func errorKind(err error) string {
+	switch {
+	case errors.Is(err, ErrCanceled):
+		return "canceled"
+	case errors.Is(err, ErrHostKeyRejected):
+		return "host-key-rejected"
+	case errors.Is(err, ErrHostKeyChanged):
+		return "host-key-changed"
+	case errors.Is(err, ErrAuthFailed):
+		return "auth-failed"
+	case errors.Is(err, ErrDisconnected):
+		return "disconnected"
+	case errors.Is(err, ErrKeepAliveTimeout):
+		return "keepalive-timeout"
+	default:
+		return "other"
+	}
+}
+
 func (conn *Conn) notify() {
+	// The trace is written here, not in update, so every status change is
+	// covered: ask, beginEndpoint, a shared tab ending and a detected system
+	// all move the status without going through update.
+	if debug := conn.config.DebugLog; debug != nil {
+		conn.traceDebug(debug)
+	}
 	if conn.config.Notify != nil {
 		conn.config.Notify()
 	}
+}
+
+// traceDebug takes one status snapshot and writes it, with debugMu held so two
+// notify calls cannot hand their lines to the writer in the opposite order to
+// the versions they describe. The writer is called after conn.mu is released,
+// so it may read the connection again without deadlocking.
+func (conn *Conn) traceDebug(write func(format string, args ...any)) {
+	conn.debugMu.Lock()
+	defer conn.debugMu.Unlock()
+	enabled := conn.config.DebugEnabled == nil || conn.config.DebugEnabled()
+	conn.mu.Lock()
+	version := conn.status.Version
+	changed := version != conn.debugVersion
+	var line string
+	if changed {
+		conn.debugVersion = version
+		if enabled && version != conn.debugWritten {
+			conn.debugWritten = version
+			line = connectionDebugStatus(conn.status)
+			conn.debugTrace = append(conn.debugTrace, line)
+			if len(conn.debugTrace) > maxDebugTraceLines {
+				conn.debugTrace = conn.debugTrace[len(conn.debugTrace)-maxDebugTraceLines:]
+			}
+		}
+	}
+	conn.mu.Unlock()
+	if line != "" {
+		write("%s", line)
+	}
+}
+
+// maxDebugTraceLines bounds what one connection keeps for its own log. The
+// global diagnostic log and a connection's exported log are separate: a
+// session may be saved long after the global log had room for only its latest
+// lines.
+const maxDebugTraceLines = 200
+
+// DebugTrace returns the redacted connection stages kept for this connection,
+// oldest first. It is for an exported connection log; the global diagnostics
+// log holds the same lines as they happen.
+func (conn *Conn) DebugTrace() []string {
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	return append([]string(nil), conn.debugTrace...)
 }
 
 func (endpoint Endpoint) normalized() Endpoint {
@@ -778,14 +1041,19 @@ func (conn *Conn) run() {
 		// or the connection's own end is woken first is a race, so the reports
 		// get a bounded moment to name the cause. A client-initiated close
 		// (keepalive timeout or link change) aborts in-flight probes too, so it
-		// must not be mistaken for a server refusal.
-		probeRefused := closedErr != nil && !conn.isLocalDisconnect() && conn.probeState().settle(auxiliaryProbeSettle)
+		// must not be mistaken for a server refusal. A refusal already reported
+		// on the live connection does not make a later close probe-caused.
+		liveRefusal := conn.probeState().hasRefused()
+		endedByProbe := !liveRefusal && closedErr != nil && !conn.isLocalDisconnect() &&
+			conn.probeState().settle(auxiliaryProbeSettle)
+		probeRefused := liveRefusal || endedByProbe
 		conn.update(func(status *Status) {
 			status.Phase = PhaseClosed
 			status.Err = closedErr
 			status.ProbeRefused = probeRefused
+			status.ProbeRefusalEndedConnection = endedByProbe
 		})
-		conn.endShares(closedErr, probeRefused)
+		conn.endShares(closedErr, probeRefused, endedByProbe)
 		return
 	}
 	if conn.ctx.Err() != nil && !errors.Is(err, ErrHostKeyChanged) {
@@ -815,6 +1083,9 @@ func (conn *Conn) connect() error {
 		return err
 	}
 
+	conn.mu.Lock()
+	conn.route = nil
+	conn.mu.Unlock()
 	var previous *ssh.Client
 	var previousEndpoint Endpoint
 	for index, configured := range conn.config.ProxyJumps {
@@ -832,6 +1103,9 @@ func (conn *Conn) connect() error {
 			return fmt.Errorf("proxy jump %d %s: %w", index+1, jump.address(), err)
 		}
 		conn.addCloser(jumpClient)
+		conn.mu.Lock()
+		conn.route = append(conn.route, jumpClient)
+		conn.mu.Unlock()
 		previous = jumpClient
 		previousEndpoint = jump
 	}
@@ -879,7 +1153,7 @@ func (conn *Conn) connect() error {
 	// until the answer arrives, so a guess that is about to be checked is not
 	// published at all.
 	guess := classifyBanner(serverVersion)
-	ask := !conn.config.interactiveOnly() && !conn.config.NoProbes && standardImplementation(serverVersion) &&
+	ask := !conn.config.interactiveOnly() && !conn.config.ProbesRefused && !conn.config.NoProbes && standardImplementation(serverVersion) &&
 		(guess == SystemUnknown || guess == SystemUbuntu || guess == SystemDebian)
 	conn.update(func(status *Status) {
 		status.Phase = PhaseConnected
@@ -963,6 +1237,7 @@ func (conn *Conn) dialEndpointThrough(previous *ssh.Client, previousEndpoint, en
 func (conn *Conn) beginEndpoint(endpoint Endpoint, role EndpointRole) {
 	conn.mu.Lock()
 	conn.attempts = 0
+	conn.exchange = 0
 	conn.lastMethod = ""
 	conn.status.Version++
 	conn.status.Phase = PhaseConnecting
@@ -970,6 +1245,7 @@ func (conn *Conn) beginEndpoint(endpoint Endpoint, role EndpointRole) {
 	conn.status.EndpointRole = role
 	conn.status.Attempt = 0
 	conn.status.Round = 0
+	conn.status.Exchange = 0
 	conn.status.Questions = nil
 	conn.status.IdentityPath = ""
 	conn.status.HostKey = HostKeyInfo{}
@@ -1020,13 +1296,44 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 		socket.Close()
 		return nil, "", errors.New("Kerberos authentication is not available in this build")
 	}
-	auth, interactive := conn.authMethods(endpoint.Host, authentication)
+	isTarget := endpoint.normalized() == target
+	var capture *fileAuthCapture
+	if isTarget {
+		capture = &fileAuthCapture{}
+	}
+	auth, interactive := conn.authMethods(endpoint.Host, authentication, capture)
+	// The dial timeout bounds the TCP connect only. A path that accepted the
+	// connect and then went dark (a VPN still coming back after the machine
+	// woke) would leave the handshake waiting forever, and the tab stuck
+	// connecting with nothing to reconnect. The same bound covers the network
+	// waits of the handshake until authentication starts, each time from the
+	// server's last bytes; the host-key question pauses it (pauseHandshake),
+	// as the user must not be timed out.
+	handshakeSocket := socket
+	deadline := armHandshakeDeadline(conn.config.DialTimeout, func() {
+		conn.abandonHandshake(handshakeSocket)
+	})
+	socket = &boundSocket{Conn: socket, deadline: deadline}
+	conn.mu.Lock()
+	conn.handshakeDeadline = deadline
+	conn.mu.Unlock()
+	defer func() {
+		conn.mu.Lock()
+		if conn.handshakeDeadline == deadline {
+			conn.handshakeDeadline = nil
+		}
+		conn.mu.Unlock()
+	}()
 	clientConfig := &ssh.ClientConfig{
 		Config: ssh.Config{KeyExchanges: keyExchanges, Ciphers: wanted.Ciphers, MACs: wanted.MACs},
 		User:   endpoint.User,
 		Auth:   auth,
 		HostKeyCallback: func(hostname string, remote net.Addr, key ssh.PublicKey) error {
-			return conn.verifyHostKey(known, hostname, remote, key)
+			if err := conn.verifyHostKey(known, hostname, remote, key); err != nil {
+				return err
+			}
+			capture.recordHostKey(key)
+			return nil
 		},
 		BannerCallback: func(message string) error {
 			conn.update(func(status *Status) { status.Banner = message })
@@ -1036,26 +1343,55 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 		ClientVersion:     "SSH-2.0-Motty",
 	}
 
-	if authentication.RequirePublicKey || interactive != nil {
-		clientConfig.AuthCallback = func(authCtx *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
-			if authentication.RequirePublicKey {
-				if method, err := requirePublicKey(authCtx); method != nil || err != nil {
-					return method, err
-				}
-			}
-			return interactive.next(authCtx)
+	chooses := authentication.RequirePublicKey || interactive != nil || capture != nil
+	// The callback runs once the server has answered the "none" request, before
+	// every method after it. The bound has ended before then, when the "none"
+	// request was sent (boundSocket.Write); stop here only learns whether it
+	// ran out first. (nil, nil) keeps x/crypto's own choice from Auth.
+	clientConfig.AuthCallback = func(authCtx *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
+		if deadline.stop() {
+			return nil, ErrHandshakeTimeout
 		}
+		if !chooses {
+			return nil, nil
+		}
+		if len(authCtx.PartialSuccessMethods) > 0 {
+			capture.markPartialSuccess()
+		}
+		if authentication.RequirePublicKey {
+			if method, err := requirePublicKey(authCtx); method != nil || err != nil {
+				return method, err
+			}
+		}
+		return interactive.next(authCtx)
 	}
 
 	// Closing the socket is the only way to interrupt a handshake that is
-	// blocked on the network or on a prompt.
-	stop := context.AfterFunc(conn.ctx, func() { socket.Close() })
+	// blocked on the network or on a prompt. Through a jump host that socket
+	// is a channel on a path that may be stalled, so the route goes first.
+	stop := context.AfterFunc(conn.ctx, func() { conn.abandonHandshake(handshakeSocket) })
 	defer stop()
 
 	sshConn, channels, requests, err := ssh.NewClientConn(socket, address, clientConfig)
+	// A bound that expired just as the "none" request went out has already
+	// closed the route, even if the server then let "none" in: the client
+	// would be dead on arrival.
+	timedOut := deadline.stop()
+	if err == nil && timedOut {
+		sshConn.Close()
+		err = ErrHandshakeTimeout
+	}
 	if err != nil {
 		socket.Close()
+		if timedOut {
+			return nil, "", fmt.Errorf("%w: no SSH answer from %s within %s", ErrHandshakeTimeout, address, conn.config.DialTimeout)
+		}
 		return nil, "", conn.explain(err)
+	}
+	if capture != nil {
+		conn.mu.Lock()
+		conn.fileAuth = capture.finish(conn.lastMethod)
+		conn.mu.Unlock()
 	}
 	if negotiated, ok := negotiatedFrom(sshConn); ok {
 		conn.update(func(status *Status) { status.Negotiated = negotiated })
@@ -1141,7 +1477,9 @@ func (conn *Conn) closeAuxiliary() {
 	closers := conn.closers
 	conn.closers = nil
 	conn.closersClosed = true
+	conn.fileAuth = fileAuthSnapshot{}
 	conn.mu.Unlock()
+	conn.closeFileClient()
 	for index := len(closers) - 1; index >= 0; index-- {
 		closers[index].Close()
 	}

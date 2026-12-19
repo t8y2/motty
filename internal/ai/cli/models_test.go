@@ -49,7 +49,22 @@ func TestModelDiscoveryHelper(t *testing.T) {
 			fmt.Println("Usage: agent")
 			return
 		}
+		if kind == store.KindQoderCLI {
+			flags := adapters[store.KindQoderCLI].required
+			for _, flag := range flags {
+				if mode != "missing-isolation" || flag != "--strict-mcp-config" {
+					fmt.Println("  " + flag)
+				}
+			}
+		}
 		fmt.Println("  --input-format <format>\n  --list-models\n  --mode <mode>\n  app-server  Run server\n  models  List models")
+		return
+	}
+	if slices.Contains(args, "--list-models") && kind == store.KindCursorCLI {
+		if mode == "unsupported" {
+			os.Exit(3)
+		}
+		fmt.Println("Available models\n\nauto - Auto (default)\ncomposer-2.5 - Composer 2.5 (current)\nchat-one - Chat One\n\nTip: use --model <id> to switch.")
 		return
 	}
 	if slices.Contains(args, "list") && slices.Contains(args, "--json") {
@@ -132,7 +147,7 @@ func TestModelDiscoveryHelper(t *testing.T) {
 			if string(req["type"]) != `"control_request"` {
 				os.Exit(4)
 			}
-			fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"motty-models","response":{"models":[{"value":"chat-one"},{"value":"chat-two"},{"value":"chat-one"}]}}}`)
+			fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"motty-models","response":{"models":[{"value":"chat-one","displayName":"Chat One","description":"Chat One 5.5 · Example description · Example pricing"},{"value":"chat-two","displayName":"Chat Two"},{"value":"chat-one"}]}}}`)
 		case store.KindPiCLI:
 			if string(req["type"]) != `"get_available_models"` {
 				os.Exit(4)
@@ -142,6 +157,29 @@ func TestModelDiscoveryHelper(t *testing.T) {
 			} else {
 				fmt.Println(`{"type":"response","command":"get_available_models","id":"motty-models","success":true,"data":{"models":[{"provider":"vendor","id":"chat-one"},{"provider":"vendor","id":"chat-two"}]}}`)
 			}
+		}
+	}
+}
+
+func TestDiscoverCursorModels(t *testing.T) {
+	got, err := discoverModels(t.Context(), store.KindCursorCLI, modelHelper(t, store.KindCursorCLI, "ok"))
+	if err != nil || !slices.Equal(modelInfoIDs(got), []string{"default", "composer-2.5", "chat-one"}) {
+		t.Fatalf("cursor models = %v, %v", got, err)
+	}
+}
+
+func TestParseCursorModelsMapsAutoToDefault(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want []string
+	}{
+		{"Available models\n\nauto - Auto (default)\ncomposer-2.5 - Composer 2.5 (current)\n\nTip: use --model", []string{"default", "composer-2.5"}},
+		{"Available models\n", nil},
+		{"not a catalog", nil},
+	} {
+		got, err := parseCursorModels([]byte(tc.raw))
+		if !slices.Equal(got, tc.want) || (len(tc.want) > 0 && err != nil) {
+			t.Fatalf("parseCursorModels(%q) = %v, %v; want %v", tc.raw, got, err, tc.want)
 		}
 	}
 }
@@ -168,6 +206,14 @@ func TestQoderModelListingUsesIDsRatherThanDisplayLabels(t *testing.T) {
 	}
 }
 
+// TestQoderModelDiscoveryRequiresIsolation verifies that catalog lookup checks CLI capabilities itself.
+func TestQoderModelDiscoveryRequiresIsolation(t *testing.T) {
+	_, err := discoverModels(t.Context(), store.KindQoderCLI, modelHelper(t, store.KindQoderCLI, "missing-isolation"))
+	if err == nil || !strings.Contains(err.Error(), "--strict-mcp-config") {
+		t.Fatalf("Qoder discovery without --strict-mcp-config: %v", err)
+	}
+}
+
 func TestDiscoverOpenCodeV2UsesStandaloneProfile(t *testing.T) {
 	c := modelHelper(t, store.KindOpenCodeCLI, "v2")
 	c.flavor = openCodeV2
@@ -191,6 +237,9 @@ func TestDiscoverModelsForEveryCLI(t *testing.T) {
 			}
 			if err != nil || !slices.Equal(modelInfoIDs(got), want) {
 				t.Fatalf("models = %v, %v; want %v", got, err, want)
+			}
+			if kind == store.KindClaudeCLI && (got[1].DisplayName != "Chat One 5.5" || got[2].DisplayName != "") {
+				t.Fatalf("Claude display labels = %+v", got)
 			}
 		})
 	}

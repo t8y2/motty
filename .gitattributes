@@ -7,6 +7,10 @@ go.sum text eol=lf
 # corrupts it, so it is pinned as binary.
 internal/completion/data/catalog.bin binary
 
+# The catalog's manifest is generator output that a test parses line by line
+# and compares field for field; a CRLF checkout would leave a \r on every value.
+internal/completion/data/SOURCE.txt text eol=lf
+
 # Microsoft's signed ConPTY binaries are shipped byte-exact; a checkout with
 # core.autocrlf must not rewrite them either.
 internal/localshell/conpty/**/*.dll binary

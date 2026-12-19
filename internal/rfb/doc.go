@@ -13,12 +13,14 @@
 // format is requested from the server by default, so no pixel is converted.
 // Config.PixelFormat asks for 16 or 8 bits to save bandwidth, and the decoders
 // widen each pixel back to 32. Supported encodings are Raw, CopyRect, RRE,
-// Hextile, and ZRLE, with the DesktopSize and Cursor pseudo-encodings. Pointer,
-// key and clipboard messages are supported, with UTF-8 text through the
-// extended clipboard pseudo-encoding where the server speaks it and Latin-1
-// text otherwise. What it does not: anonymous TLS, bare Plain, unspecified
-// vendor security types, the extended clipboard's other formats (RTF, HTML,
-// images, files), Tight and the other encodings, audio.
+// Hextile, and ZRLE, with the DesktopSize, Cursor
+// and ExtendedDesktopSize pseudo-encodings, macOS Screen Sharing's DisplayInfo2
+// display list (as a pseudo-rectangle or the 0x51 server message) and its
+// SetDisplay client message; pointer, key and clipboard messages: UTF-8 text
+// through the extended clipboard pseudo-encoding where the server speaks it,
+// Latin-1 text otherwise. What it does not: anonymous TLS, bare Plain,
+// the extended clipboard's other formats (RTF, HTML, images,
+// files), Tight and the other encodings, audio.
 //
 // A server is not trusted. Every length it sends is checked against a limit
 // before memory is allocated for it, every rectangle against the framebuffer,

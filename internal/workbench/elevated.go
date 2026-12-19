@@ -61,16 +61,6 @@ func ParseElevatedTerminal(args []string) (shell string, ok bool) {
 	return shell, ok && shell != ""
 }
 
-// WindowTitle is the name the system gives this window in its taskbar and window
-// list. An elevated window says so, because the window itself has no title bar
-// to carry it.
-func (state *State) WindowTitle(product string) string {
-	if state.elevated {
-		return fmt.Sprintf("%s (%s)", product, state.messages.Administrator)
-	}
-	return product
-}
-
 // openProfile loads the profile for a window. An elevated window reads the
 // user's store without opening it for writing: no store comes back, so nothing
 // it does can reach the file.
@@ -98,7 +88,12 @@ func readElevatedProfile(path string) (savedState, *configBase) {
 		return fresh, newConfigBase()
 	}
 	// A window of its own, not the first: it has no window record to name.
-	return applyWindowState(saved, nil, 2), base
+	saved = applyWindowState(saved, nil, 2)
+	// An elevated window has no notes interface and never writes the profile, so
+	// it must not load the user's notes, restore note sidebars, or watch linked
+	// note files with administrator rights.
+	saved.Notes, saved.NoteFolders, saved.NoteSidebars, saved.NoteView = nil, nil, nil, savedNoteView{}
+	return saved, base
 }
 
 // limitToElevatedTerminals turns what a restored profile asked for into what an
@@ -125,7 +120,8 @@ func (state *State) limitToElevatedTerminals() {
 	// may choose what runs with the administrator's rights: the lines a shell types
 	// when it starts and the arguments it is launched with are dropped, and the
 	// default shell stands only when it is one the computer lists itself.
-	state.localStartupCommands, state.localShellArgs = nil, nil
+	state.localStartupCommands, state.localShellArgs, state.localShellEnv, state.localCustomShells = nil, nil, nil, nil
+	state.rebuildLocalShellMenu()
 	if state.elevatedShellChoice(state.localShell).Path == "" {
 		state.localShell = ""
 	}
@@ -152,7 +148,12 @@ func (state *State) elevatedShellChoice(shell string) localshell.Choice {
 	if !state.localShellMenu.loaded {
 		state.refreshLocalShells()
 	}
-	for _, choice := range state.localShellMenu.choices {
+	for _, choice := range state.localShellMenu.shells {
+		if strings.EqualFold(choice.Path, shell) {
+			return choice
+		}
+	}
+	for _, choice := range state.localShellMenu.distros {
 		if strings.EqualFold(choice.Path, shell) {
 			return choice
 		}
@@ -171,11 +172,11 @@ func (state *State) openElevatedShell(shell string) {
 }
 
 // elevatedHidesTool is the window-bar tools an elevated window leaves out: the
-// assistant, the settings (its changes would be kept nowhere), and the switch
-// to the full interface, which an elevated window does not have.
+// assistant, the settings (its changes would be kept nowhere), notes, and the
+// switch to the full interface, which an elevated window does not have.
 func elevatedHidesTool(id gfx.ID) bool {
 	switch id {
-	case hitAIToggle, hitWindowSettings, hitTerminalOnlyToggle:
+	case hitAIToggle, hitWindowSettings, hitTerminalOnlyToggle, hitNotesPanel:
 		return true
 	}
 	return false
@@ -184,15 +185,15 @@ func elevatedHidesTool(id gfx.ID) bool {
 // declareElevatedBadge says in the window bar that this window runs with
 // administrator rights. The window has no title bar of the system's to say it,
 // and what is typed here is not what is typed in a window of the user's.
-func (state *State) declareElevatedBadge(c ui.C) {
+func (state *State) declareElevatedBadge() {
 	if !state.elevated {
 		return
 	}
 	pal := state.pal
-	ui.Row(c).Height(barButtonSize).Shrink(0).Items(ui.Center).PadSides(0, 8, 0, 8).MarginSides(0, barGap+2, 0, 0).
+	ui.Row().Height(barButtonSize).Shrink(0).Items(ui.Center).PadSides(0, 8, 0, 8).MarginSides(0, barGap+2, 0, 0).
 		Radius(radius.item).Background(withAlpha(pal.warning, 0.16)).Children(func() {
-		ui.Icon(c, lucideIcons[iconShield]).Size(14, 14).Shrink(0).Color(pal.warning).MarginSides(0, 6, 0, 0)
-		ui.Text(c, state.messages.Administrator).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.warning).LineHeight(20).Shrink(0)
+		ui.Icon(lucideIcons[iconShield]).Size(14, 14).Shrink(0).Color(pal.warning).MarginSides(0, 6, 0, 0)
+		ui.Text(state.messages.Administrator).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.warning).LineHeight(20).Shrink(0)
 	})
 }
 
@@ -237,6 +238,9 @@ func (state *State) clickLocalShellPickerElevated(id gfx.ID) bool {
 		return false
 	}
 	choice := state.localShellMenu.choices[index]
+	if state.isCustomShellChoice(choice) {
+		return true
+	}
 	state.localShellPicker.open = false
 	state.startElevatedTerminal(choice.Path)
 	return true

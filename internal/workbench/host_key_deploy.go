@@ -173,6 +173,7 @@ func (state *State) startHostKeyDeployment(hostIDs []uint32, keyRef string, swit
 	if state.hostKeyDeploy.running || len(hostIDs) == 0 {
 		return
 	}
+	_ = state.loadVaultIdentities()
 	deploy := &state.hostKeyDeploy
 	*deploy = hostKeyDeployment{}
 	var identity identityRecord
@@ -223,7 +224,7 @@ func (state *State) startHostKeyDeployment(hostIDs []uint32, keyRef string, swit
 		}
 		seen[id] = true
 		host, ok := state.hostByID(id)
-		if !ok || !host.isSSH() || host.interactiveOnly() || host.bootTerminal() || host.tunnel || host.CatalogID == "" || host.System == sshconn.SystemWindows {
+		if !ok || !host.isSSH() || host.probesDisabled() || host.bootTerminal() || host.tunnel || host.CatalogID == "" || host.System == sshconn.SystemWindows {
 			deploy.results = append(deploy.results, hostKeyDeployResult{
 				HostID: id,
 				Error:  hostKeyDeployErrorUnsupportedHost,
@@ -520,8 +521,8 @@ func (state *State) switchHostAfterKeyVerification(result hostKeyDeployResult, r
 		return false, hostKeyDeployErrorRouteChanged, "Public key installed, but the connection route changed during verification. Login settings were kept."
 	}
 	after := before
-	after.Auth, after.Identity = authPrivateKey, fingerprint
-	if before.Auth == after.Auth && before.Identity == after.Identity {
+	after.Auth, after.Identity, after.AppendTOTP = authPrivateKey, fingerprint, false
+	if before.Auth == after.Auth && before.Identity == after.Identity && before.AppendTOTP == after.AppendTOTP {
 		return true, "", ""
 	}
 	state.replaceHost(index, before, after)

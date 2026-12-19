@@ -296,3 +296,10 @@ func TestKeyUpdateAt4096_Decrypt(t *testing.T) {
 		t.Error("decrypt key should have changed after update")
 	}
 }
+
+func TestFIPSIsRefusedNotMistakenForRC4(t *testing.T) {
+	random := make([]byte, 32)
+	if _, err := NewRDPCrypto(random, random, MethodFIPS, slog.New(slog.DiscardHandler)); err == nil {
+		t.Fatal("FIPS keys were derived as RC4")
+	}
+}

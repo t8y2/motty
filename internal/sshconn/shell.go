@@ -1,6 +1,7 @@
 package sshconn
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -10,7 +11,6 @@ import (
 	"sync/atomic"
 
 	"golang.org/x/crypto/ssh"
-	"golang.org/x/crypto/ssh/agent"
 
 	"motty/internal/buildinfo"
 	"motty/internal/shellkind"
@@ -66,6 +66,9 @@ type ShellConfig struct {
 	// called from any goroutine and must not block; the owner then calls Drain
 	// on its own thread.
 	Notify func()
+	// X11Builtin, when set, is the in-app X11 display server that receives
+	// forwarded X11 connections when no local DISPLAY was chosen explicitly.
+	X11Builtin x11fwd.Builtin
 	// X11, when set, asks the server to forward X11 connections of this
 	// session to the display it describes. Forwarding that cannot be set up
 	// never stops the shell; see Shell.X11Note.
@@ -123,6 +126,12 @@ type Shell struct {
 // on the first session of the connection. Shell integration is installed
 // afterwards, into the running shell; see UploadIntegration.
 func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
+	return conn.OpenShellContext(context.Background(), config)
+}
+
+// OpenShellContext bounds the SSH channel and PTY handshake. Once open the
+// caller owns the shell and closes it independently of the request context.
+func (conn *Conn) OpenShellContext(ctx context.Context, config ShellConfig) (*Shell, error) {
 	client := conn.Client()
 	if client == nil {
 		return nil, errors.New("sshconn: not connected")
@@ -130,6 +139,7 @@ func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 	// The optional probes wait for this: the login message belongs to the
 	// interactive session, not to a command session that sshd prints nothing
 	// for (ADR 0025).
+	conn.transport().hasShell.Store(true)
 	defer conn.releasePrimaryShell()
 	command := config.Command
 	if config.Sudo && command == "" {
@@ -146,10 +156,20 @@ func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 	// the vendor's own server; otherwise the family is learned after the shell
 	// starts, by ProbeShell.
 	kind := shellkind.Unknown
-	if command == "" && (conn.config.DeviceConsole || deviceBanner(conn.Status().ServerVersion)) {
+	if command == "" && (conn.config.DeviceConsole || DeviceBanner(conn.Status().ServerVersion)) {
 		kind = shellkind.Console
 	}
-	session, err := client.NewSession()
+	var session *ssh.Session
+	var err error
+	if ctx.Done() == nil {
+		session, err = client.NewSession()
+	} else {
+		session, err = openCommandSession(ctx, client)
+		if err == nil {
+			stop := context.AfterFunc(ctx, func() { _ = session.Close() })
+			defer stop()
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("open session: %w", err)
 	}
@@ -166,7 +186,7 @@ func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 	// says which terminal this is: a program that reaches the desktop only
 	// through the terminal, such as a multiplexer forwarding a notification,
 	// has to tell one terminal from another.
-	if !conn.config.interactiveOnly() && standardImplementation(conn.Status().ServerVersion) {
+	if !conn.commandSessionsDisabled() && standardImplementation(conn.Status().ServerVersion) {
 		setDefault := func(name, value string) {
 			if _, configured := config.SetEnv[name]; !configured {
 				_ = session.Setenv(name, value)
@@ -193,25 +213,23 @@ func (conn *Conn) OpenShell(config ShellConfig) (*Shell, error) {
 		term = "xterm-256color"
 	}
 	size := config.Size()
-	if err := requestPty(session, term, size, ptyModes(config.Erase)); err != nil {
+	if err := requestPty(session, term, size, ptyModes(config.Erase, !config.SkipUTF8Locale)); err != nil {
 		session.Close()
 		return nil, fmt.Errorf("request pty: %w", err)
 	}
 	shell := &Shell{session: session, notify: config.Notify, done: make(chan struct{}), kind: kind}
 	if config.X11 != nil {
-		shell.x11, shell.x11Err = conn.requestX11(session, *config.X11)
+		shell.x11, shell.x11Err = conn.requestX11(session, *config.X11, config.X11Builtin)
 	}
 	if config.AgentForward {
 		// The session request names this shell only; the channel handler on
 		// the client is shared by every forwarding session on the connection.
-		if err := conn.forwardAgent(); err != nil {
-			shell.agentForwardErr = err
-		} else if err := agent.RequestAgentForwarding(session); err != nil {
+		if err := conn.requestAgentForward(session); err != nil {
 			shell.agentForwardErr = err
 		}
 	}
 	shell.output.init(shell.wake)
-	shell.input.init()
+	shell.input.init(shell.wake)
 	stdin, err := session.StdinPipe()
 	if err != nil {
 		shell.releaseX11()
@@ -286,8 +304,8 @@ func (shell *Shell) wake() {
 	}
 }
 
-// WatchOutput hands output wakes to fn until it is called with nil. fn may run
-// on the reader goroutine and must not block. Bytes already waiting are
+// WatchOutput hands shell wakes to fn until it is called with nil. fn may run
+// on the reader or writer goroutine and must not block. Bytes already waiting are
 // reported before it returns.
 func (shell *Shell) WatchOutput(fn func()) {
 	if fn == nil {
@@ -461,19 +479,28 @@ type inputItem struct {
 
 // inputQueue carries input from the window thread to the sender goroutine.
 type inputQueue struct {
-	mu     sync.Mutex
-	ready  *sync.Cond
-	items  []inputItem
-	bytes  int
-	closed bool
+	mu      sync.Mutex
+	ready   *sync.Cond
+	wake    func()
+	blocked bool
+	items   []inputItem
+	bytes   int
+	closed  bool
 }
 
-func (queue *inputQueue) init() { queue.ready = sync.NewCond(&queue.mu) }
+func (queue *inputQueue) init(wake func()) {
+	queue.ready = sync.NewCond(&queue.mu)
+	queue.wake = wake
+}
 
 func (queue *inputQueue) put(item inputItem) bool {
 	queue.mu.Lock()
 	defer queue.mu.Unlock()
-	if queue.closed || queue.bytes+len(item.data) > maxPendingInput {
+	if queue.closed {
+		return false
+	}
+	if queue.bytes+len(item.data) > maxPendingInput {
+		queue.blocked = queue.blocked || len(item.data) <= maxPendingInput
 		return false
 	}
 	queue.items = append(queue.items, item)
@@ -501,12 +528,18 @@ func (queue *inputQueue) putResize(size termsize.Size) {
 // and empty.
 func (queue *inputQueue) take() (items []inputItem, ok bool) {
 	queue.mu.Lock()
-	defer queue.mu.Unlock()
 	for len(queue.items) == 0 && !queue.closed {
 		queue.ready.Wait()
 	}
 	items, queue.items, queue.bytes = queue.items, nil, 0
-	return items, !(queue.closed && len(items) == 0)
+	ok = !queue.closed || len(items) > 0
+	wake := queue.blocked && !queue.closed
+	queue.blocked = false
+	queue.mu.Unlock()
+	if wake && queue.wake != nil {
+		queue.wake()
+	}
+	return items, ok
 }
 
 func (queue *inputQueue) close() {
@@ -520,16 +553,33 @@ func (queue *inputQueue) close() {
 // Ctrl+H (term.EncodeKey).
 const deleteByte byte = 0x7f
 
+// ttyOpIUTF8 is RFC 8160's SSH PTY mode opcode for IUTF8 (opcode 42).
+// Enabling it lets the remote kernel line discipline (n_tty) erase whole
+// UTF-8 characters in canonical mode instead of single bytes, preventing
+// partial-byte leftovers or over-erasing into the shell prompt.
+const ttyOpIUTF8 uint8 = 42
+
 // ptyModes are the terminal modes a pty is asked for. They name the erase
 // character, as OpenSSH does from its own terminal: a system whose terminals
 // erase with Control+H by default, AIX and HP-UX among them, would otherwise
 // echo every Backspace as ^? instead of deleting. erase is the byte the
 // Backspace key sends, so the server erases what the key erases.
-func ptyModes(erase byte) ssh.TerminalModes {
+// When utf8 is true, IUTF8 is also requested; hosts configured for a legacy
+// non-UTF-8 remote charset leave it unset.
+func ptyModes(erase byte, utf8 bool) ssh.TerminalModes {
 	if erase == 0 {
 		erase = deleteByte
 	}
-	return ssh.TerminalModes{ssh.ECHO: 1, ssh.VERASE: uint32(erase), ssh.TTY_OP_ISPEED: 38400, ssh.TTY_OP_OSPEED: 38400}
+	modes := ssh.TerminalModes{
+		ssh.ECHO:          1,
+		ssh.VERASE:        uint32(erase),
+		ssh.TTY_OP_ISPEED: 38400,
+		ssh.TTY_OP_OSPEED: 38400,
+	}
+	if utf8 {
+		modes[ttyOpIUTF8] = 1
+	}
+	return modes
 }
 
 // requestPty sends RFC 4254's pty-req for the given terminal. ssh.Session's own

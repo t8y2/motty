@@ -28,6 +28,40 @@ func TestParseTmux(t *testing.T) {
 	}
 }
 
+// tmux in a non-UTF-8 locale replaces the tabs in its -F output and every
+// non-ASCII character with '_', so a listing run without tmux's UTF-8 mode
+// would report no sessions. The list command must ask for UTF-8 mode.
+func TestTmuxListKeepsTabsWithoutAUTF8Locale(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the commands run on a POSIX remote shell")
+	}
+	bin := t.TempDir()
+	body := "#!/bin/sh\n" +
+		"utf8=0\n" +
+		"for a in \"$@\"; do [ \"$a\" = -u ] && utf8=1; done\n" +
+		"if [ \"$utf8\" = 1 ]; then\n" +
+		"  printf '项目\\t2\\t1\\t1796026816\\tzsh\\n'\n" +
+		"else\n" +
+		"  printf '__\\t2\\t1\\t1796026816\\tzsh\\n' | tr '\\t' '_'\n" +
+		"fi\n"
+	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", "-c", Tmux.ListCommand())
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "LC_ALL=C", "LANG=")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	listing, err := ReadList(Tmux, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listing.Sessions) != 1 || listing.Sessions[0].Name != "项目" || listing.Sessions[0].Windows != 2 {
+		t.Fatalf("listing = %+v\noutput = %s", listing, out)
+	}
+}
+
 func TestParseZellij(t *testing.T) {
 	output := "dev [Created 2h 3m 5s ago]\n" +
 		"\x1b[32;1mold\x1b[m [Created 3days 1h ago] (EXITED - attach to resurrect)\n" +
@@ -150,6 +184,8 @@ func TestCommandsQuoteNames(t *testing.T) {
 	}
 }
 
+// Older tmux versions (< 2.1, such as tmux 1.8 on RHEL/CentOS 7) do not
+// support the '=' exact-match target prefix and fail with "session not found: =<name>".
 func TestSessionCapabilities(t *testing.T) {
 	if !Tmux.CanRename(Session{}) || Herdr.CanRename(Session{}) || Zellij.CanRename(Session{Exited: true}) || !Zellij.CanRename(Session{}) {
 		t.Fatal("rename capabilities do not match the programs")
@@ -157,5 +193,19 @@ func TestSessionCapabilities(t *testing.T) {
 	if !strings.Contains(Zellij.EndCommand(Session{Name: "a", Exited: true}), "delete-session") ||
 		!strings.Contains(Herdr.EndCommand(Session{Name: "a"}), "session stop") {
 		t.Fatal("ending a session does not distinguish a running one from an ended one")
+	}
+}
+
+// The listing tells a program that has no sessions from one that failed or was
+// cut short, for each program's own way of saying it has none.
+// A listing whose status line never came was cut short: it is not complete,
+// whatever it holds.
+func TestReadListWithoutItsStatusIsIncomplete(t *testing.T) {
+	listing, err := ReadList(Tmux, []byte("work\t1\t0\t1796026816\tzsh\n"))
+	if err != nil || listing.Complete || len(listing.Sessions) != 1 {
+		t.Fatalf("listing = %+v, %v", listing, err)
+	}
+	if _, err := ReadList(Tmux, []byte("motty:missing\n")); !errors.Is(err, ErrNotInstalled) {
+		t.Fatalf("missing program = %v", err)
 	}
 }

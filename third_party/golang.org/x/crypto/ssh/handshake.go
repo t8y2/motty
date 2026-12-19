@@ -6,6 +6,7 @@ package ssh
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -120,6 +121,12 @@ type handshakeTransport struct {
 	// ClientConfig. In that case it is called during the user authentication
 	// dance to handle a custom server's message.
 	bannerCallback BannerCallback
+
+	// lastGlobalReqSeq records the wire sequence number of the most recent
+	// outbound SSH_MSG_GLOBAL_REQUEST with want_reply=true so mux can match an
+	// SSH_MSG_UNIMPLEMENTED reply to the in-flight global request.
+	lastGlobalReqSeq atomic.Uint32
+	hasGlobalReqSeq  atomic.Bool
 
 	// Algorithms agreed in the last completed key exchange.
 	algorithms atomic.Pointer[NegotiatedAlgorithms]
@@ -266,9 +273,31 @@ func (t *handshakeTransport) readLoop() {
 	// Don't close t.requestKex; it's also written to from writePacket.
 }
 
+func isGlobalRequestWantReply(p []byte) bool {
+	if len(p) < 6 || p[0] != msgGlobalRequest {
+		return false
+	}
+	nameLen := binary.BigEndian.Uint32(p[1:5])
+	idx := uint64(5) + uint64(nameLen)
+	return idx < uint64(len(p)) && p[idx] != 0
+}
+
+func (t *handshakeTransport) lastGlobalRequestSeq() (uint32, bool) {
+	if !t.hasGlobalReqSeq.Load() {
+		return 0, false
+	}
+	return t.lastGlobalReqSeq.Load(), true
+}
+
 func (t *handshakeTransport) pushPacket(p []byte) error {
 	if debugHandshake {
 		t.printPacket(p, true)
+	}
+	if isGlobalRequestWantReply(p) {
+		if seqConn, ok := t.conn.(interface{ writeSeqNum() uint32 }); ok {
+			t.lastGlobalReqSeq.Store(seqConn.writeSeqNum())
+			t.hasGlobalReqSeq.Store(true)
+		}
 	}
 	return t.conn.writePacket(p)
 }

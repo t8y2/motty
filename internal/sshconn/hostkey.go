@@ -7,100 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os"
-	"path/filepath"
-	"slices"
 	"strings"
-	"sync"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 )
-
-// knownHostsWriteMu serializes this process's writes to known-hosts files. A
-// replacement reads, rewrites and renames the file, so an append that ran
-// between its read and its rename would otherwise be lost.
-var knownHostsWriteMu sync.Mutex
-
-// hostKeys is the app-owned known-hosts file, in OpenSSH format so the user
-// can read or edit it.
-type hostKeys struct {
-	path     string
-	callback ssh.HostKeyCallback
-}
-
-func newHostKeys(path string) (*hostKeys, error) {
-	if path == "" {
-		return nil, errors.New("sshconn: no known-hosts file configured")
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, fmt.Errorf("sshconn: known-hosts directory: %w", err)
-	}
-	// knownhosts.New needs the file to exist.
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("sshconn: known-hosts file: %w", err)
-	}
-	file.Close()
-	callback, err := knownhosts.New(path)
-	if err != nil {
-		return nil, fmt.Errorf("sshconn: read known hosts: %w", err)
-	}
-	return &hostKeys{path: path, callback: callback}, nil
-}
-
-// remember appends key as trusted for hostname.
-func (keys *hostKeys) remember(hostname string, key ssh.PublicKey) error {
-	knownHostsWriteMu.Lock()
-	defer knownHostsWriteMu.Unlock()
-	return keys.rememberLocked(hostname, key)
-}
-
-// rememberLocked appends key; the caller holds knownHostsWriteMu.
-func (keys *hostKeys) rememberLocked(hostname string, key ssh.PublicKey) error {
-	file, err := os.OpenFile(keys.path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o600)
-	if err != nil {
-		return err
-	}
-	line := knownhosts.Line([]string{knownhosts.Normalize(hostname)}, key)
-	if _, err := fmt.Fprintln(file, line); err != nil {
-		file.Close()
-		return err
-	}
-	return file.Close()
-}
-
-// rememberReplacing removes the plain records for hostname that hold a key of
-// key's type, then appends key. Records for other hosts, other key types and
-// the @cert-authority and @revoked markers stay. The file is replaced
-// atomically, so a reader never sees half a rewrite.
-func (keys *hostKeys) rememberReplacing(hostname string, key ssh.PublicKey) error {
-	knownHostsWriteMu.Lock()
-	defer knownHostsWriteMu.Unlock()
-
-	data, err := os.ReadFile(keys.path)
-	if err != nil {
-		return err
-	}
-	host := knownhosts.Normalize(hostname)
-	kept := make([]byte, 0, len(data)+128)
-	for _, line := range strings.SplitAfter(string(data), "\n") {
-		if line == "" {
-			continue
-		}
-		body := strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
-		if plainRecordFor(body, host, key.Type()) {
-			continue
-		}
-		kept = append(kept, line...)
-	}
-	if len(kept) > 0 && kept[len(kept)-1] != '\n' {
-		kept = append(kept, '\n')
-	}
-	kept = append(kept, knownhosts.Line([]string{host}, key)...)
-	kept = append(kept, '\n')
-	return writeFileAtomic(keys.path, kept)
-}
 
 // plainRecordFor is whether line is a trusted record, with no marker, for host
 // and a key of keyType. A hashed host pattern is matched the way OpenSSH
@@ -135,65 +46,6 @@ func hashedHostMatches(pattern, host string) bool {
 	mac := hmac.New(sha1.New, salt)
 	mac.Write([]byte(host))
 	return hmac.Equal(mac.Sum(nil), want)
-}
-
-// writeFileAtomic writes data to a temporary file beside path and renames it
-// over path, keeping the file's 0600 mode.
-func writeFileAtomic(path string, data []byte) error {
-	file, err := os.CreateTemp(filepath.Dir(path), ".known_hosts-*")
-	if err != nil {
-		return err
-	}
-	name := file.Name()
-	fail := func(err error) error {
-		file.Close()
-		os.Remove(name)
-		return err
-	}
-	if err := file.Chmod(0o600); err != nil {
-		return fail(err)
-	}
-	if _, err := file.Write(data); err != nil {
-		return fail(err)
-	}
-	if err := file.Close(); err != nil {
-		os.Remove(name)
-		return err
-	}
-	if err := os.Rename(name, path); err != nil {
-		os.Remove(name)
-		return err
-	}
-	return nil
-}
-
-// algorithms lists the host-key algorithms to offer for hostname: the types
-// already on file, so a server that also has other key types is checked
-// against the one the user trusted instead of looking changed. Nil means the
-// host is new and any algorithm is fine.
-func (keys *hostKeys) algorithms(hostname string) []string {
-	data, err := os.ReadFile(keys.path)
-	if err != nil {
-		return nil
-	}
-	want := knownhosts.Normalize(hostname)
-	var algorithms []string
-	for len(data) > 0 {
-		marker, hosts, key, _, rest, err := ssh.ParseKnownHosts(data)
-		if err != nil {
-			break // end of file or a line we cannot read
-		}
-		data = rest
-		if marker != "" || !slices.Contains(hosts, want) {
-			continue
-		}
-		for _, algorithm := range algorithmsFor(key.Type()) {
-			if !slices.Contains(algorithms, algorithm) {
-				algorithms = append(algorithms, algorithm)
-			}
-		}
-	}
-	return algorithms
 }
 
 // algorithmsFor maps a stored key type to the signature algorithms a server
@@ -260,6 +112,21 @@ func (conn *Conn) verifyHostKey(keys *hostKeys, hostname string, remote net.Addr
 		}
 		info.Changed = true
 		info.Known = append(info.Known, ssh.FingerprintSHA256(known.Key))
+	}
+
+	// A one-shot bastion tunnel is trusted here: its random loopback endpoint
+	// has no stable identity to verify, and this launch is the user's consent.
+	if conn.config.TrustTunnelHostKey {
+		if info.Changed {
+			err = keys.rememberReplacing(hostname, key)
+		} else {
+			err = keys.remember(hostname, key)
+		}
+		if err != nil {
+			return fmt.Errorf("sshconn: remember host key: %w", err)
+		}
+		conn.update(func(status *Status) { status.Phase = PhaseAuthenticating })
+		return nil
 	}
 
 	response, err := conn.ask(PhaseHostKeyPrompt, func(status *Status) { status.HostKey = info })

@@ -55,8 +55,10 @@ func (state *State) applyZoom(delta float32, reset bool) bool {
 	return changed
 }
 
-// terminalZoomSaveDelay is how long the font size holds still after the last
-// wheel notch before it is written to disk, so a burst of wheeling saves once.
+// terminalZoomSaveDelay is how long the wheel must be still after its last
+// notch for the gesture to be over. A zooming gesture's font size is written to
+// disk then, so a burst of wheeling saves once, and the next notch after it
+// starts a new gesture; see terminalWheelZoomGesture.
 const terminalZoomSaveDelay = 400 * time.Millisecond
 
 // scheduleTerminalZoomSave writes the wheel's font-size change once the gesture
@@ -185,10 +187,10 @@ func (edit *numberStepperEdit) bind(digits int) {
 
 // declare paints the number between a stepper's − and + buttons, showing the
 // stored value unless an edit is open.
-func (edit *numberStepperEdit) declare(c ui.C, id gfx.ID, label string, width float32, value, digits int) ui.Box {
+func (edit *numberStepperEdit) declare(id gfx.ID, label string, width float32, value, digits int) ui.Box {
 	edit.bind(digits)
 	focused := false
-	if canvas := c.Canvas(); canvas != nil {
+	if canvas := ui.Canvas(); canvas != nil {
 		focused = canvas.Focused() == id
 	}
 	if focused {
@@ -202,7 +204,7 @@ func (edit *numberStepperEdit) declare(c ui.C, id gfx.ID, label string, width fl
 			edit.input.Insert(stored)
 		}
 	}
-	return ui.TextField(c, &edit.field, label, "", ui.WithID(id)).Size(width, 32)
+	return ui.TextField(&edit.field, label, "", ui.WithID(id)).Size(width, 32)
 }
 
 // The scrollback setting is a count of lines a terminal keeps above its screen.
@@ -489,6 +491,10 @@ func (state *State) openSettings() {
 	if state.elevated {
 		return // its changes would be kept nowhere: the user's window is where they are made
 	}
+	if state.activeSection != sectionSettings {
+		// A fresh visit shows every shortcut.
+		state.clearShortcutFilter()
+	}
 	if localShellSettingVisible() && state.settingsCategory == settingsTerminal && !state.localShellMenu.loaded {
 		state.refreshLocalShells()
 	}
@@ -510,6 +516,7 @@ func (state *State) openSettings() {
 		state.settings.navScroll = 0
 		state.settings.aboutCopied = false
 		state.schemeBrowserOpen = false
+		state.closeSettingsDemo()
 		state.revealSettingsCategory()
 	}
 	state.aiSettingsOpened()
@@ -527,6 +534,12 @@ var settingsWheelMotion = gfx.Motion{Duration: 140 * time.Millisecond, Easing: g
 // of travel; a trackpad moves it by exactly what it reports.
 func (state *State) scrollSettings(event gfx.ScrollEvent) gfx.EventResult {
 	step := event.StepY(24)
+	if step != 0 && !state.schemeBrowserOpen {
+		// The reader's own scroll ends a focus being brought into view, from
+		// where the page is shown now rather than where the reveal was taking
+		// it. A sideways wheel moves nothing here and leaves it.
+		state.endSettingsReveal()
+	}
 	// The page keeps the target; the declaration eases the value it lays out.
 	motion := gfx.Motion{}
 	if !event.Precise {
@@ -575,7 +588,8 @@ const settingsKeyStep = float32(32)
 // a wheel notch glides. A text field keeps the page keys, as it does on the
 // dashboard.
 func (state *State) settingsScrollKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
-	if event.Release || event.Modifiers != 0 || state.schemeBrowserOpen {
+	// A sheet covers the page, which keeps its place for Back.
+	if event.Release || event.Modifiers != 0 || state.schemeBrowserOpen || state.settingsSheetShown() {
 		return gfx.EventResult{}, false
 	}
 	view := &state.settings
@@ -585,9 +599,13 @@ func (state *State) settingsScrollKey(event gfx.KeyEvent) (gfx.EventResult, bool
 	}
 	before := state.settingsScroll
 	scroll := before
+	// Home and End go to an end of the page; the other keys move by a step.
+	relative := true
 	switch event.Key {
 	case gfx.KeyPageDown, gfx.KeyPageUp:
-		if state.EditorFor(event.Target) != nil {
+		// A text field keeps the page keys, except the shortcut filter: one
+		// line, with the page it narrows under it.
+		if state.EditorFor(event.Target) != nil && event.Target != hitShortcutFilter {
 			return gfx.EventResult{}, false
 		}
 		if event.Key == gfx.KeyPageDown {
@@ -607,12 +625,21 @@ func (state *State) settingsScrollKey(event gfx.KeyEvent) (gfx.EventResult, bool
 		case gfx.KeyUp:
 			scroll -= settingsKeyStep
 		case gfx.KeyHome:
-			scroll = 0
+			scroll, relative = 0, false
 		case gfx.KeyEnd:
-			scroll = maxScroll
+			scroll, relative = maxScroll, false
 		}
 	default:
 		return gfx.EventResult{}, false
+	}
+	// Only a key that scrolls the page ends a focus being brought into view:
+	// the page then goes on from where it is shown, not from the reveal's aim.
+	if state.settings.revealing {
+		if relative {
+			scroll += view.pageShown - before
+		}
+		state.endSettingsReveal()
+		before = state.settingsScroll
 	}
 	state.settingsScroll = min(max(scroll, 0), maxScroll)
 	if state.settingsScroll == before {
@@ -673,12 +700,14 @@ func (state *State) applyLanguage() {
 	// The order is read in the new language, and an unchanged host set and
 	// query keep syncVisible from resorting it.
 	state.sortVisibleHosts()
+	state.sortHostTagChoices()
 	state.refreshHostGroups()
 	state.refreshIdentityCount()
 	state.refreshIdentityCells()
 	state.refreshForwards()
 	state.refreshProxies()
 	state.refreshSnippets()
+	state.refreshGlobalShortcutError()
 	for index := range state.sessions {
 		state.sessions[index].reconnectText = ""
 		state.describe(&state.sessions[index])
@@ -686,11 +715,17 @@ func (state *State) applyLanguage() {
 			state.refreshLocalCoverage(&view.lfolder)
 		}
 	}
-	for _, window := range state.sftpWindows {
-		state.refreshLocalCoverage(&window.view.lfolder)
-		window.view.invalidateDetached()
+	if w := state.sftpWorkspace; w != nil && !w.closed {
+		for _, tab := range w.allTabs() {
+			if tab.isLocal() && tab.view != nil {
+				state.refreshLocalCoverage(&tab.view.lfolder)
+			}
+		}
+		w.invalidate()
 	}
 	state.describeTerminalFinds()
+	state.syncAllWorkspaceAutoTitles()
+	state.rebuildTabOptions()
 	if state.modal == modalCommandPalette {
 		state.rebuildCommandPalette()
 	}
@@ -700,7 +735,7 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	if state.modal != modalNone || state.activeSection != sectionSettings {
 		return false
 	}
-	if state.clickLocalShell(id) || state.clickStartupHosts(id) {
+	if state.clickLocalShell(id) || state.clickStartupHosts(id) || state.clickSSHHostDefaults(id) {
 		return true
 	}
 	for group, hit := range hitToolbarSettingsOpen {
@@ -713,9 +748,14 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	switch id {
 	case hitSidebarSettingsOpen:
 		state.openSidebarSettings()
+	case hitModuleWindowsSettingsOpen:
+		state.openModuleWindowsSettings()
 		return true
 	case hitSettingsTabNumbers:
 		changed = state.setTabNumbers(!state.tabNumbers)
+	case hitSettingsNumberDuplicateTabs:
+		state.numberDuplicateTabs = !state.numberDuplicateTabs
+		changed = true
 	case hitSettingsSFTPRenameOnClick:
 		state.sftpRenameOnClick = !state.sftpRenameOnClick
 		changed = true
@@ -723,6 +763,8 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		state.backgroundOutputAlerts = !state.backgroundOutputAlerts
 		state.clearOutputAlerts()
 		changed = true
+	case hitSettingsJMSHandlerToggle:
+		changed = state.toggleJMSHandler()
 	case hitSettingsVerticalTabsAutoHide:
 		changed = state.setVerticalTabsAutoHide(!state.verticalTabs.autoHide)
 	case hitSettingsVerticalTabsGrouping:
@@ -737,6 +779,19 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		state.appearanceFollowTerminal = !state.appearanceFollowTerminal
 		state.rebuildTerminalLook()
 		state.invalidateRemoteToolsWindows()
+		changed = true
+	case hitSettingsAnimationsOff:
+		state.setAnimationsOff(!state.animationsOff)
+		changed = true
+	case hitTerminalBlur:
+		if !state.options.WindowBlur || state.options.WindowBlurRadius {
+			return false
+		}
+		if state.terminalBlur.Value > 0 {
+			state.terminalBlur.Value = 0
+		} else {
+			state.terminalBlur.Value = defaultTerminalBlur
+		}
 		changed = true
 	case hitD3D11LowMemoryUploads:
 		if !state.options.D3D11Renderer {
@@ -772,12 +827,27 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		state.beginWorkspacePanesEdit()
 	case hitSettingsSSHDefaultPort:
 		state.beginSSHPortEdit()
+	case hitSettingsX11Display:
+		state.beginX11DisplayEdit()
+	case hitSettingsX11ForgetAccess:
+		state.x11AllowedHosts = nil
+		state.applyX11RemoteAccess()
+		changed = true
 	case hitSettingsShareToggle:
 		if state.shareConnections == shareConnectionsOff {
 			changed = state.setShareConnections(shareConnectionsOn)
 		} else {
 			changed = state.setShareConnections(shareConnectionsOff)
 		}
+	case hitSettingsSSHDebugToggle:
+		state.setSSHDebugLog(!state.sshDebugLogEnabled())
+		changed = true
+	case hitSettingsMonitorAutoOpen:
+		state.monitorPanelAutoOpen = !state.monitorPanelAutoOpen
+		changed = true
+	case hitSettingsSSHPromptUsername:
+		state.sshPromptUsername = !state.sshPromptUsername
+		changed = true
 	case hitSettingsStartupHosts:
 		state.clickStartupHosts(id)
 	case hitSettingsSSHSyncToggle, hitSettingsSSHSyncFile, hitSettingsSSHSyncReset, hitSettingsSSHSyncNow:
@@ -817,7 +887,7 @@ func (state *State) applyTerminalScrollback() {
 		if terminal := state.sessions[index].term; terminal != nil {
 			terminal.screen.SetScrollbackLimit(state.terminalScrollback)
 			terminal.selection.trim(terminal.screen)
-			terminal.find.refreshIfChanged(terminal.screen, state.messages, 0)
+			terminal.find.refreshIfChanged(terminal, state.messages, 0)
 		}
 	}
 }
@@ -825,17 +895,19 @@ func (state *State) applyTerminalScrollback() {
 // The choices behind the General page's choice rows: a page Choice binds the
 // value itself, so these are the values it offers.
 var (
-	settingsLanguageChoices        = [...]i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese}
-	settingsAppearanceChoices      = [...]appearanceMode{appearanceFollowSystem, appearancePinnedDark, appearancePinnedLight, appearanceCustom}
-	settingsCornerChoices          = [...]cornerStyle{cornersRounded, cornersSquare}
-	settingsToolbarPositionChoices = [...]terminalToolbarPosition{terminalToolbarLeft, terminalToolbarRight}
-	settingsTabOrientationChoices  = [...]tabOrientation{tabsHorizontal, tabsVertical}
-	settingsInterfaceChoices       = [...]bool{false, true}
-	settingsTabDoubleClickChoices  = [...]tabDoubleClickAction{tabDoubleClickRename, tabDoubleClickDuplicate, tabDoubleClickClose, tabDoubleClickNone}
-	settingsCloseChoices           = [...]closeAction{closeToTray, closeQuits}
-	settingsKeepWindowsChoices     = [...]keepWindowsPolicy{keepWindowsAlways, keepWindowsNever, keepWindowsAsk}
-	settingsRelaunchChoices        = [...]relaunchAction{relaunchRaise, relaunchNewWindow}
-	settingsUpdateSourceChoices    = [...]update.Source{update.SourceOfficial, update.SourceCNB}
+	settingsLanguageChoices               = [...]i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese}
+	settingsAppearanceChoices             = [...]appearanceMode{appearanceFollowSystem, appearancePinnedDark, appearancePinnedLight, appearanceCustom}
+	settingsCornerChoices                 = [...]cornerStyle{cornersRounded, cornersSquare}
+	settingsWindowButtonChoices           = [...]windowButtonStyle{windowButtonsDesktop, windowButtonsTrafficLights}
+	settingsToolbarPositionChoices        = [...]terminalToolbarPosition{terminalToolbarLeft, terminalToolbarRight}
+	settingsTabOrientationChoices         = [...]tabOrientation{tabsHorizontal, tabsVertical}
+	settingsHorizontalTabWidthModeChoices = [...]horizontalTabWidthMode{tabWidthAdaptive, tabWidthUniform}
+	settingsInterfaceChoices              = [...]bool{false, true}
+	settingsTabDoubleClickChoices         = [...]tabDoubleClickAction{tabDoubleClickRename, tabDoubleClickDuplicate, tabDoubleClickTerminal, tabDoubleClickClose, tabDoubleClickNone}
+	settingsCloseChoices                  = [...]closeAction{closeToTray, closeQuits}
+	settingsKeepWindowsChoices            = [...]keepWindowsPolicy{keepWindowsAlways, keepWindowsNever, keepWindowsAsk}
+	settingsRelaunchChoices               = [...]relaunchAction{relaunchRaise, relaunchNewWindow}
+	settingsUpdateSourceChoices           = [...]update.Source{update.SourceOfficial, update.SourceCNB}
 )
 
 // settingsUpdateSourceLabel names an update source for its choice row.
@@ -875,6 +947,13 @@ func (state *State) settingsCornerLabel(style cornerStyle) string {
 	return state.messages.SettingsCornersRounded
 }
 
+func (state *State) settingsWindowButtonLabel(style windowButtonStyle) string {
+	if style == windowButtonsTrafficLights {
+		return state.messages.SettingsWindowButtonsTrafficLights
+	}
+	return state.messages.SettingsWindowButtonsDesktop
+}
+
 func (state *State) settingsToolbarPositionLabel(position terminalToolbarPosition) string {
 	if position == terminalToolbarLeft {
 		return state.messages.SettingsToolbarPositionLeft
@@ -896,12 +975,21 @@ func (state *State) settingsTabOrientationLabel(orientation tabOrientation) stri
 	return state.messages.SettingsTabsHorizontal
 }
 
+func (state *State) settingsHorizontalTabWidthModeLabel(mode horizontalTabWidthMode) string {
+	if mode == tabWidthUniform {
+		return state.messages.SettingsTabsWidthUniform
+	}
+	return state.messages.SettingsTabsWidthAdaptive
+}
+
 func (state *State) horizontalTabWidthLabel() string {
 	return strconv.Itoa(int(state.horizontalTabMaxWidth())) + " px"
 }
 
 func (state *State) settingsTabDoubleClickLabel(action tabDoubleClickAction) string {
 	switch action {
+	case tabDoubleClickTerminal:
+		return state.messages.ShortcutDuplicateTerminal
 	case tabDoubleClickRename:
 		return state.messages.MenuRenameTab
 	case tabDoubleClickClose:
@@ -943,7 +1031,9 @@ var (
 	settingsOptionChoices          = [...]terminalOptionMode{terminalOptionText, terminalOptionMeta}
 	settingsScrollbarSizeChoices   = [...]scrollbarSize{scrollbarThin, scrollbarMedium, scrollbarWide}
 	settingsPaddingChoices         = [...]terminalPad{padCompact, padNormal, padRoomy}
+	settingsTerminalBottomRows     = [...]int{0, 1, 2, 3, 5, 8}
 	settingsGutterChoices          = [...]terminalGutter{gutterOff, gutterNumbers, gutterTime, gutterBoth}
+	settingsOutputLogTimeChoices   = [...]outputLogTimeFormat{outputLogTimeOff, outputLogTimeSeconds, outputLogTimeMilliseconds}
 	settingsIntenseChoices         = [...]terminalIntense{intenseBoth, intenseBright, intenseBold, intensePlain}
 	settingsCursorThicknessChoices = [...]cursorThickness{cursorThin, cursorNormal, cursorThick}
 	settingsClipboardChoices       = [...]terminalClipboardPolicy{terminalClipboardBlock, terminalClipboardAsk, terminalClipboardAllow}
@@ -996,6 +1086,16 @@ func (state *State) settingsGutterLabel(gutter terminalGutter) string {
 		return m.GutterBoth
 	}
 	return m.GutterOff
+}
+
+func (state *State) settingsOutputLogTimeLabel(format outputLogTimeFormat) string {
+	switch format {
+	case outputLogTimeSeconds:
+		return state.messages.Tools.OutputLogSeconds
+	case outputLogTimeMilliseconds:
+		return state.messages.Tools.OutputLogMilliseconds
+	}
+	return state.messages.Tools.GutterOff
 }
 
 func (state *State) settingsIntenseLabel(style terminalIntense) string {
@@ -1096,6 +1196,12 @@ func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	if state.modal != modalNone || state.activeSection != sectionSettings {
 		return gfx.EventResult{}, false
 	}
+	if result, handled := state.settingsDemoKey(event); handled {
+		return result, true
+	}
+	if result, handled := state.settingsPictureKey(event); handled {
+		return result, true
+	}
 	if state.settingsCategory == settingsFiles {
 		if result, handled := state.stepperKey(event, &state.filePreviewEdit, hitSettingsPreviewValue, state.commitFilePreviewEdit); handled {
 			return result, true
@@ -1118,13 +1224,21 @@ func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		if result, handled := state.stepperKey(event, &state.sshPortEdit, hitSettingsSSHDefaultPort, state.commitSSHPortEdit); handled {
 			return result, true
 		}
+		if result, handled := state.stepperKey(event, &state.x11DisplayEdit, hitSettingsX11Display, state.commitX11DisplayEdit); handled {
+			return result, true
+		}
 	}
 	if event.Target == hitSettingsLocalShell && localShellSettingVisible() && !state.localShellMenu.open && (event.Key == gfx.KeyDown || event.Key == gfx.KeyUp) {
 		state.refreshLocalShells()
-		if len(state.localShellMenu.choices) == 0 {
-			return gfx.EventResult{}, false
-		}
 		state.localShellMenu.open = true
+		return gfx.EventResult{Handled: true, Repaint: true}, true
+	}
+	// The provider picker opens from its field as a select does: the keys that
+	// would open one on the platform, and Down as a menu opens.
+	if cfg := &state.ai.cfg; cfg.dialog == aiDialogProvider && !cfg.presetOpen &&
+		event.Target == hitAISetFormPreset && !event.Release &&
+		(event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace || event.Key == gfx.KeyDown) {
+		cfg.presetOpen, cfg.presetFocus = true, true
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
 	return state.settingsScrollKey(event)
@@ -1169,4 +1283,129 @@ func (state *State) saveDefaultSSHUsername(value string) {
 		state.defaultSSHUsername = username
 		state.save()
 	}
+}
+
+type containerShellMode uint8
+
+const (
+	containerShellAuto containerShellMode = iota
+	containerShellSh
+	containerShellBash
+	containerShellAsh
+	containerShellZsh
+	containerShellCustom
+)
+
+var settingsContainerShellChoices = [...]containerShellMode{
+	containerShellAuto,
+	containerShellSh,
+	containerShellBash,
+	containerShellAsh,
+	containerShellZsh,
+	containerShellCustom,
+}
+
+func (mode containerShellMode) String() string {
+	switch mode {
+	case containerShellSh:
+		return "sh"
+	case containerShellBash:
+		return "bash"
+	case containerShellAsh:
+		return "ash"
+	case containerShellZsh:
+		return "zsh"
+	case containerShellCustom:
+		return "custom"
+	default:
+		return ""
+	}
+}
+
+func parseContainerShellMode(value string, legacyPreferBash bool) containerShellMode {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "sh":
+		return containerShellSh
+	case "bash":
+		return containerShellBash
+	case "ash":
+		return containerShellAsh
+	case "zsh":
+		return containerShellZsh
+	case "custom":
+		return containerShellCustom
+	case "", "auto":
+		if legacyPreferBash {
+			return containerShellBash
+		}
+		return containerShellAuto
+	default:
+		return containerShellAuto
+	}
+}
+
+func (state *State) settingsContainerShellLabel(mode containerShellMode) string {
+	switch mode {
+	case containerShellSh:
+		return "sh"
+	case containerShellBash:
+		return "bash"
+	case containerShellAsh:
+		return "ash"
+	case containerShellZsh:
+		return "zsh"
+	case containerShellCustom:
+		return state.messages.Tools.ContainerShellCustom
+	default:
+		return state.messages.Tools.ContainerShellAuto
+	}
+}
+
+func (state *State) containerShellCommandInput(input *app.TextInput) *app.TextInput {
+	editor := input.Editor
+	tracked := *input
+	tracked.Editor = nil
+	tracked.State = app.TextStateOf(editor)
+	tracked.OnEvent = func(event app.TextEvent) (app.TextState, error) {
+		event.Apply(editor)
+		if !editor.CompositionActive() {
+			state.saveContainerShellCommand(editor.String())
+		}
+		return app.TextStateOf(editor), nil
+	}
+	return &tracked
+}
+
+func (state *State) saveContainerShellCommand(value string) {
+	if cmd := strings.TrimSpace(value); cmd != state.containerShellCommand {
+		state.containerShellCommand = cmd
+		state.save()
+	}
+}
+
+func (state *State) setAnimationsOff(off bool) {
+	if state.animationsOff == off {
+		return
+	}
+	state.animationsOff = off
+	if state.sftpWorkspace != nil && !state.sftpWorkspace.closed {
+		state.invalidateSFTPWindows()
+	}
+	state.invalidateRemoteToolsWindows()
+	for _, document := range state.fileWindows.documents {
+		document.invalidateWindows()
+	}
+}
+
+// endSettingsReveal stops bringing the keyboard's focus into view. A reveal
+// under way has already set the scrolls' targets past what the last paint
+// showed; the reader's own scroll goes from what they see instead.
+func (state *State) endSettingsReveal() {
+	view := &state.settings
+	if !view.revealing {
+		return
+	}
+	view.revealing = false
+	state.settingsScroll, view.pageMotion = view.pageShown, gfx.Motion{}
+	view.navScroll, view.navMotion = view.navShown, gfx.Motion{}
 }

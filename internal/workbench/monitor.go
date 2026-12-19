@@ -58,21 +58,23 @@ const monitorWidth = layoutcore.DefaultMonitorWidth
 // Activating a quiet pane must not depend on its terminal producing another
 // wake-up before the visible monitor starts following it.
 func (state *State) syncMonitorTarget() {
-	if state.monitorMenuSession != state.activeSessionID {
+	if state.monitorMenuSession != state.activeSessionID && !state.sidePanelDetachedForSession(sidePanelMonitor, state.monitorMenuSession) {
 		state.monitorMenu = false
 	}
 	// Details the monitor opened belong to the session whose rows they came
 	// from; another session's panel must not show them.
-	if state.remote.processDetails.fromMonitor && state.remote.session != state.activeSessionID {
+	if state.remote.processDetails.fromMonitor && state.remote.session != state.activeSessionID &&
+		!state.sidePanelDetachedForSession(sidePanelMonitor, state.remote.session) {
 		state.closeRemoteProcessDetails()
 	}
-	if state.monitorShown(state.deck.ActiveWorkspace()) {
+	if state.monitorShown(state.deck.ActiveWorkspace()) || state.sidePanelDetached(sidePanelMonitor) {
 		state.ensureMonitor(state.contextSession())
 	}
 }
 
 type monitorDiskText struct {
 	path, capacity, percent string
+	read, write             string
 	value                   float64
 	virtual                 bool
 }
@@ -141,7 +143,10 @@ type monitorView struct {
 	diskValue                                                 float64
 	diskAvailable                                             bool
 
-	worker                                                   *remotestats.DetailsWorker
+	worker *remotestats.DetailsWorker
+	// device marks a network device console: its page has only the overview and
+	// the interfaces, since it has no disks, processes or logins to show.
+	device                                                   bool
 	data                                                     remotestats.Details
 	sample                                                   remotestats.Sample
 	haveDetails, detailsFailed, paused                       bool
@@ -206,6 +211,9 @@ type monitorView struct {
 // Panel width is workspace state. Narrow windows use a drawer without
 // overwriting the preferred desktop width.
 func (state *State) monitorShown(workspace layoutcore.WorkspaceID) bool {
+	if w := state.moduleWindows.detachedOwner; w != nil && w.panel == sidePanelMonitor && !w.closed {
+		return true
+	}
 	c, ok := state.deck.Context(workspace)
 	return ok && c.MonitorOpen
 }
@@ -231,6 +239,9 @@ func (state *State) monitorAndAICanCoexist(workspace layoutcore.WorkspaceID, siz
 // panes, so it shows as a drawer over them.
 func (state *State) monitorDrawer(size gfx.Size) bool {
 	workspace := state.deck.ActiveWorkspace()
+	if state.sidePanelDetachedForWorkspace(sidePanelMonitor, workspace) {
+		return false
+	}
 	return state.monitorShown(workspace) && !state.workspaceDockPlan(workspace, size).docked(sidePanelMonitor)
 }
 
@@ -254,54 +265,119 @@ func (state *State) ensureMonitor(session *Session) {
 		v.state = remoteStatsUnsupported
 		return
 	}
-	if session.interactiveOnlySession() {
+	vendor := deviceVendorOf(session)
+	if deviceConsoleSession(session) {
+		if vendor == 0 {
+			v.state = remoteStatsUnsupported
+			return
+		}
+		if !v.panel.device {
+			v.panel.device = true
+			v.panel.page = 0
+			v.panel.noPerCore = true
+			v.panel.loginsUnsupported = true
+		}
+	} else if session.interactiveOnlySession() {
 		v.state = remoteStatsCommandRefused
 		return
 	}
 	if v.panel.paused {
 		return
 	}
+	if v.panel.device {
+		if v.worker == nil && v.state < remoteStatsUnsupported {
+			state.cancelRemoteStatsRetry(v)
+			if !state.startRemoteStatsWorker(session, v) {
+				v.state = remoteStatsUnsupported
+			}
+		}
+		return
+	}
 	v.panel.noPerCore = system == sshconn.SystemDarwin
 	runner := commandRunnerFor(session)
 	if v.worker == nil && v.state < remoteStatsUnsupported {
-		v.worker = startMonitorWorker(runner, state.notifyFor(session), system, v.panel.interval)
+		state.cancelRemoteStatsRetry(v)
+		state.startRemoteStatsWorker(session, v)
 	}
 	if v.panel.worker == nil && v.state < remoteStatsUnsupported {
 		v.panel.worker = startMonitorDetails(runner, state.notifyFor(session), system, 5)
 	}
 }
 
-func (state *State) showMonitor() {
-	session := state.contextSession()
-	if session == nil {
+// openMonitor shows the monitor beside one workspace. Only the workspace on
+// screen has a dock plan to refit and the assistant to make room with; a
+// background workspace starts sampling when it is activated.
+func (state *State) openMonitor(workspaceID layoutcore.WorkspaceID) {
+	c, ok := state.deck.Context(workspaceID)
+	if !ok {
 		return
 	}
-	id := state.deck.ActiveWorkspace()
-	if state.aiPanelVisible() && !state.monitorAndAICanCoexist(id, state.viewport) {
+	active := workspaceID == state.deck.ActiveWorkspace()
+	wsSessionID := state.workspaceActiveSessionID(workspaceID)
+	willDetach := active && (state.sidePanelDetachedForSession(sidePanelMonitor, wsSessionID) || state.moduleDefaultDetached(moduleMonitorPanel))
+	if active && !willDetach && state.aiPanelVisible() && !state.sidePanelDetached(sidePanelAssistant) && !state.monitorAndAICanCoexist(workspaceID, state.viewport) {
 		state.setAIPanelOpen(false)
 	}
-	c, _ := state.deck.Context(id)
 	c.MonitorOpen = true
 	if state.monitorWidth > 0 && (c.MonitorWidth <= 0 || c.MonitorWidth == layoutcore.DefaultMonitorWidth) {
 		c.MonitorWidth = state.monitorWidth
 	}
-	_ = state.deck.SetContext(id, c)
-	state.ensureMonitor(session)
-	state.monitorMenu = false
-	state.contextRect = gfx.Rect{}
-	state.fitWorkspaceTerminals(id)
-	state.fitSFTP(state.viewport)
+	_ = state.deck.SetContext(workspaceID, c)
+	if active {
+		state.ensureMonitor(state.contextSession())
+		state.monitorMenu = false
+		state.contextRect = gfx.Rect{}
+		if willDetach {
+			state.detachSidePanelForSessionAt(sidePanelMonitor, wsSessionID, nil)
+		}
+		state.fitWorkspaceTerminals(workspaceID)
+		state.fitSFTP(state.viewport)
+	}
 	state.save()
 }
 
+func (state *State) showMonitor() {
+	if state.contextSession() == nil {
+		return
+	}
+	state.openMonitor(state.deck.ActiveWorkspace())
+}
+
+// autoOpenMonitor opens the monitor beside a workspace whose session just
+// connected when the Connection setting asks for it. Like showMonitor it makes
+// room, refits the workspace and saves; checking on connection keeps a panel the
+// user closes during the connection closed, until the session connects again.
+func (state *State) autoOpenMonitor(session *Session) {
+	if !state.monitorPanelAutoOpen || state.terminalOnly || !monitorCapable(session) || session.phase != sshconn.PhaseConnected {
+		return
+	}
+	workspaceID, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
+	if !ok {
+		return
+	}
+	if c, ok := state.deck.Context(workspaceID); !ok || c.MonitorOpen {
+		return
+	}
+	state.openMonitor(workspaceID)
+}
+
 func (state *State) closeMonitor() {
-	id := state.deck.ActiveWorkspace()
+	targetSessionID := state.activeSessionID
+	if w := state.moduleWindows.detachedOwner; w != nil && w.panel == sidePanelMonitor {
+		targetSessionID = w.sessionID
+		state.closeDetachedPanelWindow(w)
+	} else {
+		state.closeDetachedSidePanel(sidePanelMonitor)
+	}
+	id := state.activePanelWorkspace()
 	c, _ := state.deck.Context(id)
 	c.MonitorOpen = false
 	_ = state.deck.SetContext(id, c)
 	state.stopRemoteStats(state.contextSession())
-	state.monitorMenu = false
-	if state.remote.processDetails.fromMonitor {
+	if state.monitorMenuSession == targetSessionID {
+		state.monitorMenu = false
+	}
+	if state.remote.processDetails.fromMonitor && state.remote.session == targetSessionID {
 		state.closeRemoteProcessDetails()
 	}
 	state.monitorRect = gfx.Rect{}
@@ -331,6 +407,7 @@ func (state *State) clickMonitor(id gfx.ID) bool {
 		v.panel.refreshReset = true
 		v.panel.paused = !v.panel.paused
 		if v.panel.paused {
+			state.cancelRemoteStatsRetry(v)
 			if v.worker != nil {
 				v.worker.Close()
 				v.worker = nil
@@ -344,7 +421,8 @@ func (state *State) clickMonitor(id gfx.ID) bool {
 			state.ensureMonitor(s)
 		}
 	case hitMonitorInterval:
-		state.monitorMenu = !state.monitorMenu
+		own := state.monitorMenu && state.monitorMenuSession == s.ID
+		state.monitorMenu = !own
 		state.monitorMenuSession = s.ID
 	case hitMonitorEvery1, hitMonitorEvery2, hitMonitorEvery5, hitMonitorEvery10:
 		if state.monitorMenuSession != s.ID {
@@ -540,6 +618,11 @@ func (state *State) formatMonitor(v *remoteStatsView) {
 	if p.haveDetails && !p.data.LoadUnavailable {
 		p.cpuNote += " · " + fmt.Sprintf(m.LoadShortFmt, p.data.Load[0])
 	}
+	if p.device {
+		// A device has no logical cores or load average to put under the CPU
+		// reading; the tile keeps the reading alone.
+		p.cpuNote = ""
+	}
 	p.cores = p.cores[:0]
 	singleGroup := true
 	for _, core := range p.sample.Cores {
@@ -578,7 +661,11 @@ func (state *State) formatMonitor(v *remoteStatsView) {
 	p.intervalText = fmt.Sprintf(m.IntervalFmt, p.interval)
 	p.disks = p.disks[:0]
 	for _, d := range p.data.Disks {
-		p.disks = append(p.disks, monitorDiskText{path: d.Path, capacity: monitorCapacity(d.Used, d.Total), percent: fmt.Sprintf("%.0f%%", d.Percent), value: d.Percent, virtual: d.Virtual})
+		read, write := "—", "—"
+		if d.HasIO {
+			read, write = monitorBytes(d.ReadBytesPerSecond)+"/s", monitorBytes(d.WriteBytesPerSecond)+"/s"
+		}
+		p.disks = append(p.disks, monitorDiskText{path: d.Path, capacity: monitorCapacity(d.Used, d.Total), percent: fmt.Sprintf("%.0f%%", d.Percent), read: read, write: write, value: d.Percent, virtual: d.Virtual})
 	}
 	diskIdentity := ""
 	p.diskAvailable = false

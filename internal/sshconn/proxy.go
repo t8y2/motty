@@ -102,7 +102,9 @@ func (proxy *Proxy) Configured() bool {
 	case ProxySOCKS5, ProxyHTTPConnect:
 		return proxy.Address != ""
 	case ProxyCommand:
-		return proxy.Command != ""
+		// An invalid command must still route through DialAs to report its
+		// error, even if the saved command line was empty.
+		return proxy.Command != "" || proxy.Err != nil
 	}
 	return false
 }

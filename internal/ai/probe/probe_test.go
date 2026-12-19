@@ -161,8 +161,9 @@ func TestProbeModelChatStreamFirstToken(t *testing.T) {
 	if res.Status != StatusSuccess {
 		t.Fatalf("expected StatusSuccess, got %v (err: %s)", res.Status, res.Error)
 	}
-	if res.Latency <= 0 {
-		t.Errorf("expected Latency > 0, got %v", res.Latency)
+	// An immediate mock response can arrive within the same clock tick.
+	if res.Latency < 0 {
+		t.Errorf("expected non-negative latency, got %v", res.Latency)
 	}
 }
 
@@ -186,6 +187,7 @@ func TestProbeCodexModel(t *testing.T) {
 	}{
 		{name: "reply", reply: "OK", want: StatusSuccess},
 		{name: "no reply", want: StatusFailed},
+		{name: "timeout", err: context.DeadlineExceeded, want: StatusFailed},
 		{name: "failed after reply", reply: "OK", err: errors.New("CLI failed"), want: StatusSuccess},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -198,6 +200,9 @@ func TestProbeCodexModel(t *testing.T) {
 				return tc.err
 			}}
 			res := ProbeModel(context.Background(), store.Provider{Kind: store.KindCodexCLI}, "selected-model", client, 0)
+			if res.TimedOut != (tc.err == context.DeadlineExceeded) {
+				t.Fatalf("unexpected timeout flag: %+v", res)
+			}
 			if res.Status != tc.want {
 				t.Fatalf("got %+v, want status %v", res, tc.want)
 			}

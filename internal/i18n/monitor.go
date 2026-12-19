@@ -10,7 +10,7 @@ type MonitorMessages struct {
 	IntervalLabels                                                                    [4]string
 	Title                                                                             string
 	CPU, Memory, Disks, Network                                                       string
-	LoadFmt, UptimeFmt, CPUCountFmt                                                   string
+	LoadFmt, UptimeFmt, CPUCountFmt, CPUPhysicalCountFmt                              string
 	MoreDisksFmt, AllNetworks, Hardware                                               string
 	HardwareSystem, HardwareSystemVersion, HardwareKernelVersion                      string
 	HardwareLogicalProcessors, HardwarePhysicalMemory                                 string
@@ -27,6 +27,7 @@ type MonitorMessages struct {
 	ProcessSearch, ProcessSearchPlaceholder, ProcessFullListHint                      string
 	MemoryInfoSection                                                                 string
 	MemoryTotal, MemoryFree, MemoryBuffers, MemoryCached, MemoryAvailable             string
+	Read, Write                                                                       string
 }
 
 var chineseMonitor = MonitorMessages{
@@ -39,12 +40,12 @@ var chineseMonitor = MonitorMessages{
 	IntervalLabels: [4]string{"1 秒", "2 秒", "5 秒", "10 秒"},
 	Title:          "监控",
 	CPU:            "CPU", Memory: "内存", Disks: "磁盘", Network: "网络",
-	LoadFmt: "%.2f / %.2f / %.2f", UptimeFmt: "%d天%d小时", CPUCountFmt: "%d 逻辑核",
+	LoadFmt: "%.2f / %.2f / %.2f", UptimeFmt: "%d天%d小时", CPUCountFmt: "%d 逻辑核", CPUPhysicalCountFmt: "%d 物理核",
 	MoreDisksFmt: "更多（%d）", AllNetworks: "总流量", Hardware: "硬件信息",
 	HardwareSystem: "系统", HardwareSystemVersion: "系统版本", HardwareKernelVersion: "内核版本",
 	HardwareLogicalProcessors: "逻辑处理器", HardwarePhysicalMemory: "物理内存",
 	GPUMemory: "显存", Utilization: "负载", Power: "功耗", Temperature: "温度", Processes: "GPU 计算进程 / 显存", NoProcesses: "当前没有 GPU 计算进程",
-	NoDisks: "没有可用的磁盘信息", WaitingDetails: "正在读取主机信息…", DetailsUnavailable: "部分主机信息暂不可用，稍后自动重试",
+	NoDisks: "没有可用的磁盘信息", WaitingDetails: "正在读取主机信息", DetailsUnavailable: "部分主机信息暂不可用，稍后自动重试",
 	Pause: "暂停监控", Resume: "继续监控", Paused: "已暂停", Updated: "自动刷新 · 刚刚更新", Interval: "刷新间隔", IntervalFmt: "%d 秒", Retry: "重试", NotConnected: "连接到服务器后可查看监控。",
 	GPU: "GPU", GPUMetricsUnavailable: "未获取到显卡指标",
 	Collapse:      "收起",
@@ -55,6 +56,7 @@ var chineseMonitor = MonitorMessages{
 	ProcessFullListHint: "完整进程请打开「容器和进程」查看",
 	MemoryInfoSection:   "内存信息",
 	MemoryTotal:         "总内存", MemoryFree: "空闲", MemoryBuffers: "缓冲区", MemoryCached: "页面缓存", MemoryAvailable: "可用",
+	Read: "读取", Write: "写入",
 }
 
 var englishMonitor = MonitorMessages{
@@ -67,12 +69,12 @@ var englishMonitor = MonitorMessages{
 	IntervalLabels: [4]string{"1s", "2s", "5s", "10s"},
 	Title:          "Monitor",
 	CPU:            "CPU", Memory: "Memory", Disks: "Disks", Network: "Network",
-	LoadFmt: "%.2f / %.2f / %.2f", UptimeFmt: "%dd %dh", CPUCountFmt: "%d vCPU",
+	LoadFmt: "%.2f / %.2f / %.2f", UptimeFmt: "%dd %dh", CPUCountFmt: "%d logical", CPUPhysicalCountFmt: "%d physical",
 	MoreDisksFmt: "More (%d)", AllNetworks: "Total traffic", Hardware: "Hardware",
 	HardwareSystem: "System", HardwareSystemVersion: "System version", HardwareKernelVersion: "Kernel version",
 	HardwareLogicalProcessors: "Logical processors", HardwarePhysicalMemory: "Physical memory",
 	GPUMemory: "VRAM", Utilization: "Load", Power: "Power", Temperature: "Temp", Processes: "GPU compute processes / VRAM", NoProcesses: "No GPU compute processes are running",
-	NoDisks: "No disk information available", WaitingDetails: "Reading host information…", DetailsUnavailable: "Some host information is unavailable. Retrying automatically.",
+	NoDisks: "No disk information available", WaitingDetails: "Reading host information", DetailsUnavailable: "Some host information is unavailable. Retrying automatically.",
 	Pause: "Pause monitoring", Resume: "Resume monitoring", Paused: "Paused", Updated: "Auto refresh · just updated", Interval: "Refresh interval", IntervalFmt: "%ds", Retry: "Retry", NotConnected: "Connect to a server to view monitoring.",
 	GPU: "GPU", GPUMetricsUnavailable: "No graphics adapter metrics available",
 	Collapse:      "Collapse",
@@ -83,4 +85,5 @@ var englishMonitor = MonitorMessages{
 	ProcessFullListHint: "Open Containers & processes for the full list",
 	MemoryInfoSection:   "Memory",
 	MemoryTotal:         "Total", MemoryFree: "Free", MemoryBuffers: "Buffers", MemoryCached: "Cached", MemoryAvailable: "Available",
+	Read: "Read", Write: "Write",
 }

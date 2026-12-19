@@ -133,10 +133,14 @@ func (state *State) paintSecretInputSlots(canvas *gfx.Canvas, bounds gfx.Rect, s
 		ID: snapshot.ID, Label: snapshot.Label, Value: snapshot.Value, DisplayValue: snapshot.DisplayValue,
 		Placeholder: snapshot.Placeholder, Hint: snapshot.Hint,
 		Disabled: snapshot.Disabled, ReadOnly: snapshot.ReadOnly, Invalid: snapshot.Invalid,
-		Secure: !revealed, Focused: snapshot.Focused, NativeEditing: snapshot.PlatformEditing,
+		// The group paints its own text, caret and selection; the platform editor
+		// behind it is only where typing, input methods and the clipboard arrive.
+		HideEditorText: true,
+		Secure:         !revealed, Focused: snapshot.Focused,
 		NavigationKeys: snapshot.NavigationKeys, ShowCaret: snapshot.ShowCaret, Caret: snapshot.Caret,
 		SelectionStart: snapshot.SelectionStart, SelectionEnd: snapshot.SelectionEnd,
 		CompositionStart: snapshot.CompositionStart, CompositionEnd: snapshot.CompositionEnd,
+		Blink: snapshot.Blink, Scroll: snapshot.Scroll,
 		InlineStart: start,
 		InlineEnd:   end,
 	})

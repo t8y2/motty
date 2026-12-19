@@ -13,7 +13,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
+
 	"motty/internal/ai/store"
+	"motty/internal/appconfig"
 	"motty/internal/buildinfo"
 	"motty/internal/configstore"
 	layoutcore "motty/internal/workspace"
@@ -94,7 +98,16 @@ import (
 // records, so an older writer would drop those fields and reorder the list.
 // Toolbar preferences use optional setting records. Older clients preserve
 // unknown setting IDs, so promoting them from local state needs no new epoch.
-const configFormat = 29
+// Version 30 permits command proxy profiles. Older builds discard the profile
+// and would connect a host referencing it directly.
+// Version 31 preserves a snippet's icon and a group's color: snippets and
+// snippet groups are array records, and an older writer could otherwise drop
+// the fields when it saved them.
+// Version 32 lets an identity keep a private key instead of a password: identities
+// are array records, so an older writer would drop the method and key fields
+// and turn a key identity back into a password one that asks for a secret it
+// does not have.
+const configFormat = appconfig.ConfigFormat
 
 const (
 	kindSetting             = "setting"
@@ -169,14 +182,34 @@ type recordPayload struct {
 // being kept in memory and lost at the next start. The largest ordinal the
 // record format can carry makes the envelope an upper bound rather than a guess.
 func snippetRecordFits(entry snippet, order int) bool {
-	data, err := json.Marshal(savedSnippet{
-		Name: entry.Name, Command: entry.Command, Run: entry.Run, Lines: entry.Lines, Group: entry.Group, Order: order,
-	})
+	data, err := json.Marshal(entry.saved(order))
 	if err != nil {
 		return false
 	}
 	payload, err := json.Marshal(recordPayload{Ord: 1 << 62, Data: data})
 	return err == nil && len(payload) <= configstore.MaxPayload
+}
+
+// saved is the snippet as a record or the state keeps it. The shortcut's
+// primary modifier is written as the primary one, not as the key it is on this
+// platform, so another platform reads it as its own.
+func (entry snippet) saved(order int) savedSnippet {
+	saved := savedSnippet{Name: entry.Name, Command: entry.Command, Run: entry.Run, Lines: entry.Lines, Group: entry.Group, Icon: entry.Icon.saved(), Order: order}
+	if entry.Shortcut.Valid() {
+		saved.Shortcut = entry.Shortcut.Name()
+		saved.ShortcutModifiers = uint8(entry.Shortcut.Modifiers &^ keymap.Primary)
+		saved.ShortcutPrimary = entry.Shortcut.Modifiers&keymap.Primary != 0
+	}
+	return saved
+}
+
+// shortcut is the saved shortcut bound for this platform.
+func (saved savedSnippet) shortcut() (keymap.Chord, bool) {
+	modifiers := gfx.Modifiers(saved.ShortcutModifiers)
+	if saved.ShortcutPrimary {
+		modifiers |= keymap.Primary
+	}
+	return keymap.Parse(modifiers, saved.Shortcut)
 }
 
 // entityField is a list in the state that is stored a record per item.
@@ -216,6 +249,7 @@ var entityFields = []entityField{
 		}
 		return joinKey(fieldText(fields, "pattern"), fieldText(fields, "regex"), fieldText(fields, "case_sensitive"))
 	}},
+	{field: "output_triggers", kind: "trigger", key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "id") }},
 	{field: "autofill_rules", kind: "autofill", key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "id") }},
 	{field: "credentials", kind: "credential", key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "id") }},
 	{field: "proxy_profiles", kind: "proxy-profile", key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "id") }},
@@ -260,19 +294,33 @@ var syncedSettings = map[string]bool{
 	"connection_timeout_seconds":   true,
 	"default_ssh_port":             true,
 	"default_ssh_username":         true,
+	"default_ssh_prompt_username":  true,
+	"default_ssh_forward_x11":      true,
+	"default_ssh_agent_forward":    true,
+	"default_ssh_share_tabs":       true,
+	"default_ssh_no_history":       true,
+	"default_ssh_auto_record":      true,
+	"default_ssh_idle_seconds":     true,
 	"connection_keepalive_seconds": true,
 	"connection_keepalive_off":     true,
 	"connection_reconnect":         true,
+	"monitor_panel_auto_open":      true,
 	"close_on_end":                 true,
 	"terminal_clipboard":           true,
 	"terminal_cursor_steady":       true,
 	"terminal_cursor_thickness":    true,
 	"terminal_copy_on_select":      true,
 	"terminal_shortcut_priority":   true,
+	"terminal_ctrl_w_close_tab":    true,
+	// How the editing chords reach a remote desktop is a preference about the
+	// keys, not about this computer: a second Mac wants the same choice. Where
+	// Command is not the primary modifier the field is never read.
+	"desktop_command_ctrl_off":     true,
 	"terminal_word_separators":     true,
 	"terminal_right_click_paste":   true,
 	"terminal_tab_title":           true, // read legacy shared preference
 	"tab_title_mode":               true,
+	"number_duplicate_tabs":        true,
 	"terminal_show_latency":        true,
 	"toolbars":                     true,
 	"toast_position":               true,
@@ -283,9 +331,14 @@ var syncedSettings = map[string]bool{
 	"terminal_scheme_dark":         true,
 	"terminal_scheme_light":        true,
 	"appearance_follow_terminal":   true,
+	"animations_off":               true,
 	"custom_schemes":               true,
 	"terminal_padding":             true,
+	"linux_ssh_bottom_rows":        true,
 	"terminal_gutter":              true,
+	"terminal_word_wrap_off":       true,
+	"output_save_time":             true,
+	"output_log_timestamp":         true,
 	"terminal_intense":             true,
 	"terminal_line_height":         true,
 	"terminal_line_height_percent": true,
@@ -293,33 +346,45 @@ var syncedSettings = map[string]bool{
 	"terminal_notifications":       true,
 	"terminal_paste_image":         true,
 	"container_prefer_bash":        true,
-	"terminal_password_hint":       true,
-	"terminal_close_confirm":       true,
-	"close_window_confirm":         true,
-	"sftp_parallel":                true,
-	"file_preview_mb":              true,
-	"sftp_keep_times":              true,
-	"sftp_follow":                  true,
-	"sftp_terminal_follow":         true,
-	"sftp_path_input":              true,
-	"sftp_panel_auto_open":         true,
-	"sftp_clear_uploads":           true,
-	"sftp_download_by_host_date":   true,
-	"sftp_transfer_auto_open_off":  true,
-	"sftp_panel_side":              true,
-	"sftp_window_order":            true,
-	"sftp_open_mode":               true,
-	"sftp_directory_tree":          true,
-	"sftp_rename_on_click":         true,
-	"sftp_hidden_off":              true,
-	"sftp_local_show_hidden":       true,
-	"sftp_columns":                 true,
-	"command_history":              true,
-	"command_completion_mode":      true,
-	"command_suggest_off":          true,
-	"command_inline_suggest_off":   true,
-	"command_accept_hint_off":      true,
-	"command_tab_cycle":            true,
+	// The container shell replaces container_prefer_bash, which every device
+	// shares: the choice it migrates from keeps travelling with the user.
+	"container_shell_mode":    true,
+	"container_shell_command": true,
+	// The host list's hidden columns are chosen like the file browser's
+	// (sftp_columns) and the host tags it hides (hidden_host_tags).
+	"hidden_host_fields":          true,
+	"host_column_widths":          true,
+	"host_column_fits":            true,
+	"terminal_password_hint":      true,
+	"terminal_close_confirm":      true,
+	"close_window_confirm":        true,
+	"copy_credential_confirm":     true,
+	"sftp_parallel":               true,
+	"file_preview_mb":             true,
+	"sftp_keep_times":             true,
+	"sftp_follow":                 true,
+	"sftp_terminal_follow":        true,
+	"sftp_path_input":             true,
+	"sftp_panel_auto_open":        true,
+	"sftp_clear_uploads":          true,
+	"sftp_download_by_host_date":  true,
+	"sftp_transfer_auto_open_off": true,
+	"sftp_panel_side":             true,
+	"sftp_default_sort":           true,
+	"sftp_window_order":           true,
+	"sftp_open_mode":              true,
+	"sftp_pinned_tab":             true,
+	"sftp_directory_tree":         true,
+	"sftp_rename_on_click":        true,
+	"sftp_hidden_off":             true,
+	"sftp_local_show_hidden":      true,
+	"sftp_columns":                true,
+	"command_history":             true,
+	"command_completion_mode":     true,
+	"command_suggest_off":         true,
+	"command_inline_suggest_off":  true,
+	"command_accept_hint_off":     true,
+	"command_tab_cycle":           true,
 }
 
 // stateVersionFields are written back as this build's own on every load.
@@ -467,7 +532,12 @@ type configBase struct {
 	payloads map[configstore.Key][]byte
 	ords     map[configstore.Key]int64
 	maxOrd   int64
-	local    []byte
+	// opaque holds the payloads of records the store has that this build cannot
+	// read. They stay out of the state and are never deleted, but a save that
+	// writes a record with the same key must replace the stored one under its
+	// current payload rather than expect the key to be empty.
+	opaque map[configstore.Key][]byte
+	local  []byte
 	// hostRecords is what the last save wrote for each host. The host list is
 	// the one large list in the state, and a save that edits a single host must
 	// not re-encode every other host; see appendHostEntries.
@@ -503,7 +573,7 @@ type hostRecord struct {
 }
 
 func newConfigBase() *configBase {
-	return &configBase{payloads: map[configstore.Key][]byte{}, ords: map[configstore.Key]int64{}}
+	return &configBase{payloads: map[configstore.Key][]byte{}, ords: map[configstore.Key]int64{}, opaque: map[configstore.Key][]byte{}}
 }
 
 // configDefaults are the data of the records a state with nothing in it would
@@ -706,6 +776,12 @@ func appendNoteEntries(entries []configstore.Entry, own map[string]json.RawMessa
 		for number := 2; used[unique]; number++ {
 			unique = fmt.Sprintf("%s#%d", id, number)
 		}
+		// The record key is the note's identity in the store. When a duplicate
+		// forces a suffixed key, carry that key into the note itself, so the two
+		// notes reload as two distinct notes instead of two rows that share one
+		// ID. The notes tree keys rows by ID, and the framework refuses two
+		// siblings with one key.
+		note.ID = unique
 		id = unique
 		used[id] = true
 		item, err := json.Marshal(note)
@@ -758,6 +834,9 @@ func appendNoteFolderEntries(entries []configstore.Entry, own map[string]json.Ra
 		for number := 2; used[unique]; number++ {
 			unique = fmt.Sprintf("%s#%d", id, number)
 		}
+		// Keep the folder's own ID equal to its record key for the same reason a
+		// note's is: a duplicated key must not load as two folders with one ID.
+		folder.ID = unique
 		id = unique
 		used[id] = true
 		item, err := json.Marshal(folder)
@@ -842,6 +921,32 @@ func mergeLinkedNotes(shared, linked json.RawMessage) json.RawMessage {
 	return merged
 }
 
+// noteRecordIdentity returns a note or note-folder payload whose ID is the
+// record's own key. The store keys items by ID; a payload whose ID drifted from
+// its key must not load as a second item carrying the first one's ID, which the
+// notes tree keys its rows by. Other kinds are returned unchanged.
+func noteRecordIdentity(kind, id string, data json.RawMessage) json.RawMessage {
+	switch kind {
+	case "note":
+		var n savedNote
+		if json.Unmarshal(data, &n) == nil && n.ID != id {
+			n.ID = id
+			if raw, err := json.Marshal(n); err == nil {
+				return raw
+			}
+		}
+	case "note-folder":
+		var f savedNoteFolder
+		if json.Unmarshal(data, &f) == nil && f.ID != id {
+			f.ID = id
+			if raw, err := json.Marshal(f); err == nil {
+				return raw
+			}
+		}
+	}
+	return data
+}
+
 // joinState builds a state from records and this device's own values, and the
 // base that describes them.
 func joinState(entries []configstore.Entry, local []byte) (savedState, *configBase, error) {
@@ -869,22 +974,26 @@ func joinState(entries []configstore.Entry, local []byte) (savedState, *configBa
 	}
 	lists := map[string][]item{}
 	for _, entry := range entries {
+		key := configstore.Key{Kind: entry.Kind, ID: entry.ID}
 		var payload recordPayload
 		if json.Unmarshal(entry.Payload, &payload) != nil || len(payload.Data) == 0 {
-			continue // a record this build cannot read is left out, not fatal
+			// A record this build cannot read is left out, not fatal.
+			base.opaque[key] = entry.Payload
+			continue
 		}
 		if known, ok := recordParses(entry.Kind, entry.ID, payload.Data); !known || !ok {
 			// One this build does not know or cannot read stays in the store as
 			// it is: not part of the state, so never taken for deleted.
+			base.opaque[key] = entry.Payload
 			continue
 		}
 		if entry.Kind == kindWorkspaceTemplate {
 			var template WorkspaceTemplate
 			if json.Unmarshal(payload.Data, &template) != nil || template.Validate() != nil || template.ID != entry.ID {
+				base.opaque[key] = entry.Payload
 				continue
 			}
 		}
-		key := configstore.Key{Kind: entry.Kind, ID: entry.ID}
 		base.payloads[key] = entry.Payload
 		base.ords[key] = payload.Ord
 		base.maxOrd = max(base.maxOrd, payload.Ord)
@@ -894,7 +1003,7 @@ func joinState(entries []configstore.Entry, local []byte) (savedState, *configBa
 			}
 			continue
 		}
-		lists[entry.Kind] = append(lists[entry.Kind], item{payload.Ord, entry.ID, payload.Data})
+		lists[entry.Kind] = append(lists[entry.Kind], item{payload.Ord, entry.ID, noteRecordIdentity(entry.Kind, entry.ID, payload.Data)})
 	}
 	for _, entity := range entityFields {
 		items := lists[entity.kind]
@@ -1075,6 +1184,15 @@ func (base *configBase) acceptLocal(entries []configstore.Entry, local localWrit
 			ords[key] = payload.Ord
 		}
 	}
+	if len(base.opaque) > 0 {
+		next := make(map[configstore.Key][]byte, len(base.opaque))
+		for key, payload := range base.opaque {
+			if _, written := payloads[key]; !written {
+				next[key] = payload
+			}
+		}
+		base.opaque = next
+	}
 	base.payloads, base.ords = payloads, ords
 	base.local = local.state
 	if local.windowName != "" {
@@ -1087,7 +1205,7 @@ func (base *configBase) acceptLocal(entries []configstore.Entry, local localWrit
 
 // writeConfig stores a state through a store and updates the base. It says
 // whether a shared record changed, which is what other computers will want.
-func writeConfig(store *configstore.Store, base *configBase, defaults configDefaults, saved savedState) (shared bool, err error) {
+func writeConfig(store *configstore.Store, base *configBase, defaults configDefaults, saved savedState, expected ...configstore.Key) (shared bool, err error) {
 	entries, local, window, err := splitState(saved, base, defaults)
 	if err != nil {
 		return false, err
@@ -1097,7 +1215,7 @@ func writeConfig(store *configstore.Store, base *configBase, defaults configDefa
 		return false, err
 	}
 	localValues.windowName, localValues.window = base.windowName, window
-	return writeEntries(store, base, entries, localValues)
+	return writeEntries(store, base, entries, localValues, expected...)
 }
 
 // localWrite is the local values a save can replace: this device's document, the
@@ -1241,18 +1359,110 @@ func mergeRecentConnectionTimes(current, next []byte) ([]byte, error) {
 	return json.Marshal(values)
 }
 
+// mergeSFTPLastDir combines one host's remembered folders from two windows.
+// Remote and local writes are merged independently by their own timestamps, so
+// a window that navigated remote while another stayed local cannot overwrite a
+// newer folder on the other side.
+func mergeSFTPLastDir(prev, cur savedSFTPLastDir) savedSFTPLastDir {
+	prev = normalizeSFTPLastDir(prev)
+	cur = normalizeSFTPLastDir(cur)
+	merged := savedSFTPLastDir{}
+	switch {
+	case cur.Remote == "":
+		merged.Remote, merged.RemoteUpdated, merged.Endpoint = prev.Remote, prev.RemoteUpdated, prev.Endpoint
+	case prev.Remote == "":
+		merged.Remote, merged.RemoteUpdated, merged.Endpoint = cur.Remote, cur.RemoteUpdated, cur.Endpoint
+	case prev.RemoteUpdated.After(cur.RemoteUpdated):
+		merged.Remote, merged.RemoteUpdated, merged.Endpoint = prev.Remote, prev.RemoteUpdated, prev.Endpoint
+		if merged.Endpoint == "" {
+			merged.Endpoint = cur.Endpoint
+		}
+	default:
+		merged.Remote, merged.RemoteUpdated, merged.Endpoint = cur.Remote, cur.RemoteUpdated, cur.Endpoint
+		if merged.Endpoint == "" {
+			merged.Endpoint = prev.Endpoint
+		}
+	}
+	if merged.Endpoint == "" {
+		if cur.Endpoint != "" {
+			merged.Endpoint = cur.Endpoint
+		} else {
+			merged.Endpoint = prev.Endpoint
+		}
+	}
+	switch {
+	case cur.Local == "":
+		merged.Local, merged.LocalUpdated = prev.Local, prev.LocalUpdated
+	case prev.Local == "":
+		merged.Local, merged.LocalUpdated = cur.Local, cur.LocalUpdated
+	case prev.LocalUpdated.After(cur.LocalUpdated):
+		merged.Local, merged.LocalUpdated = prev.Local, prev.LocalUpdated
+	default:
+		merged.Local, merged.LocalUpdated = cur.Local, cur.LocalUpdated
+	}
+	merged.Updated = laterSFTPLastDirTime(merged.RemoteUpdated, merged.LocalUpdated)
+	return merged
+}
+
+func mergeSFTPLastDirectories(current, next []byte) ([]byte, error) {
+	var previous struct {
+		SFTPLastDirectories map[string]savedSFTPLastDir `json:"sftp_last_directories"`
+	}
+	if len(current) == 0 {
+		return next, nil
+	}
+	if err := json.Unmarshal(current, &previous); err != nil {
+		return nil, err
+	}
+	if len(previous.SFTPLastDirectories) == 0 {
+		return next, nil
+	}
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal(next, &values); err != nil {
+		return nil, err
+	}
+	dirs := make(map[string]savedSFTPLastDir)
+	if raw := values["sftp_last_directories"]; len(raw) > 0 {
+		if err := json.Unmarshal(raw, &dirs); err != nil {
+			return nil, err
+		}
+	}
+	if dirs == nil {
+		dirs = make(map[string]savedSFTPLastDir)
+	}
+	for key, prev := range previous.SFTPLastDirectories {
+		cur := dirs[key]
+		dirs[key] = mergeSFTPLastDir(prev, cur)
+	}
+	pruneSFTPLastDirectories(dirs)
+	raw, err := json.Marshal(dirs)
+	if err != nil {
+		return nil, err
+	}
+	values["sftp_last_directories"] = raw
+	return json.Marshal(values)
+}
+
 // writeEntries commits the difference between entries and base, then makes the
 // base describe them. It is the second half of a save, shared by the full
 // encoder and the hosts-only shortcut.
-func writeEntries(store *configstore.Store, base *configBase, entries []configstore.Entry, local localWrite) (shared bool, err error) {
+func writeEntries(store *configstore.Store, base *configBase, entries []configstore.Entry, local localWrite, expected ...configstore.Key) (shared bool, err error) {
 	base.stored = false
 	puts, deletes := base.diff(entries)
 	change := configstore.Change{Writer: configWriter(), Delete: deletes, Expected: map[configstore.Key][]byte{}}
+	for _, key := range expected {
+		change.Expected[key] = base.payloads[key]
+	}
 	patchedPayloads := make(map[configstore.Key][]byte, len(puts))
 	for _, entry := range puts {
 		key := configstore.Key{Kind: entry.Kind, ID: entry.ID}
 		previous, held := base.payloads[key]
 		if !held {
+			if opaque, occupied := base.opaque[key]; occupied {
+				change.Put = append(change.Put, entry)
+				change.Expected[key] = opaque
+				continue
+			}
 			change.Put = append(change.Put, entry)
 			change.Expected[key] = nil
 			continue
@@ -1289,6 +1499,9 @@ func writeEntries(store *configstore.Store, base *configBase, entries []configst
 				localKey: func(current, next []byte) ([]byte, error) {
 					merged, err := mergeRecentConnectionTimes(desired, next)
 					if err == nil {
+						merged, err = mergeSFTPLastDirectories(current, merged)
+					}
+					if err == nil {
 						local.state = merged
 					}
 					return merged, err
@@ -1318,7 +1531,7 @@ func writeEntries(store *configstore.Store, base *configBase, entries []configst
 		}
 		change.LocalPatch[local.windowName] = patch
 	}
-	if len(puts) == 0 && len(deletes) == 0 && change.LocalPatch == nil {
+	if len(puts) == 0 && len(deletes) == 0 && change.LocalPatch == nil && len(expected) == 0 {
 		return false, nil
 	}
 	for key, patch := range change.LocalPatch {

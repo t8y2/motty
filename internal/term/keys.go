@@ -81,9 +81,10 @@ func EncodeKey(key gfx.Key, modifiers gfx.Modifiers, text string, appCursorKeys 
 
 	switch key {
 	case gfx.KeyEnter:
-		if parameter > 1 && (!alt || shift || control) {
-			return []byte("\x1b[13;" + strconv.Itoa(parameter) + "u")
-		}
+		// Without an active keyboard protocol (kitty or xterm modifyOtherKeys),
+		// modified Enter chords stay legacy carriage returns: shells that did
+		// not negotiate extended keys do not parse CSI 13;2u / 13;5u and leave
+		// ";2u" or ";5u" on the command line.
 		return prefix([]byte{'\r'})
 	case gfx.KeyTab:
 		if shift {

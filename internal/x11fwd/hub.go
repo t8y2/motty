@@ -26,8 +26,33 @@ const setupTimeout = 10 * time.Second
 type Hub struct {
 	slots chan struct{}
 
-	mu     sync.Mutex
-	grants []*Grant
+	mu      sync.Mutex
+	grants  []*Grant
+	builtin Builtin
+}
+
+// Builtin is an X server inside the application. When set, sessions whose
+// DISPLAY was not chosen explicitly forward to the computer's usual X server
+// when one is reachable, and fall back to this server otherwise.
+type Builtin interface {
+	// Display describes the virtual display for the forwarded session.
+	Display() Display
+	// Owns reports whether display is the built-in server's own TCP listener.
+	// A session naming it keeps using the in-process path: the listener would
+	// demand its own cookie and ask right back into this process.
+	Owns(display Display) bool
+	// Serve hands one validated client connection to the server. setup is the
+	// client's setup packet with the fake per-session cookie; the server owns
+	// conn and returns when the connection ends.
+	Serve(setup []byte, conn io.ReadWriteCloser)
+}
+
+// SetBuiltin installs the built-in display server for new grants. Passing nil
+// returns forwarding to the computer's own X server.
+func (hub *Hub) SetBuiltin(builtin Builtin) {
+	hub.mu.Lock()
+	hub.builtin = builtin
+	hub.mu.Unlock()
 }
 
 // NewHub returns a hub with no sessions.
@@ -36,14 +61,45 @@ func NewHub() *Hub { return &Hub{slots: make(chan struct{}, MaxChannels)} }
 // Grant is one session's forwarding: a fake cookie, valid until released, and
 // the real display it stands for.
 type Grant struct {
-	hub    *Hub
-	cookie [16]byte
-	local  Local
+	hub      *Hub
+	cookie   [16]byte
+	local    Local
+	internal bool
 }
 
 // Register creates a grant for the display in env. It fails when there is no
 // display to forward to or nothing is listening on it.
 func (hub *Hub) Register(env Environ) (*Grant, error) {
+	hub.mu.Lock()
+	builtin := hub.builtin
+	hub.mu.Unlock()
+	if builtin != nil {
+		local, resolveErr := Resolve(env)
+		if resolveErr == nil && builtin.Owns(local.Display) {
+			// The display named is the built-in server's own port, whether or
+			// not DISPLAY was chosen explicitly.
+			return hub.registerInternal(builtin)
+		}
+		switch env.Server {
+		case ServerBuiltin:
+			return hub.registerInternal(builtin)
+		case ServerExternal:
+			// Only the computer's own X server; never fall back to the
+			// built-in one.
+		default:
+			if !env.ExplicitDisplay {
+				// A session without an explicit DISPLAY keeps using the X server the
+				// platform already has running (VcXsrv, XQuartz, Xorg); the built-in
+				// server only stands in when none is reachable.
+				if resolveErr == nil && local.Display.Probe() == nil {
+					return hub.registerLocal(local)
+				}
+				return hub.registerInternal(builtin)
+			}
+		}
+	} else if env.Server == ServerBuiltin {
+		return nil, ErrNoBuiltin
+	}
 	local, err := Resolve(env)
 	if err != nil {
 		return nil, err
@@ -52,6 +108,17 @@ func (hub *Hub) Register(env Environ) (*Grant, error) {
 		return nil, err
 	}
 	return hub.registerLocal(local)
+}
+
+// registerInternal makes a grant that serves out of the built-in display
+// server rather than an external X server.
+func (hub *Hub) registerInternal(builtin Builtin) (*Grant, error) {
+	grant, err := hub.registerLocal(Local{Display: builtin.Display()})
+	if err != nil {
+		return nil, err
+	}
+	grant.internal = true
+	return grant, nil
 }
 
 func (hub *Hub) registerLocal(local Local) (*Grant, error) {
@@ -131,6 +198,17 @@ func (hub *Hub) handle(request ssh.NewChannel) {
 	}
 	grant := hub.match(setup)
 	if grant == nil {
+		return
+	}
+	if grant.internal {
+		hub.mu.Lock()
+		builtin := hub.builtin
+		hub.mu.Unlock()
+		if builtin == nil {
+			return
+		}
+		setup.AuthName, setup.AuthData = "", nil
+		builtin.Serve(setup.Marshal(), channel)
 		return
 	}
 	server, err := grant.local.Display.Dial()

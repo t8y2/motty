@@ -19,6 +19,7 @@ type hostPrivacyState struct {
 	maskName    bool
 	maskAddress bool
 	maskUser    bool
+	maskNotes   bool
 	menu        bool
 	button      gfx.Rect
 	blur        hostPrivacyBlurCache
@@ -53,6 +54,10 @@ func (privacy hostPrivacyState) userHidden() bool {
 	return privacy.enabled && privacy.maskUser
 }
 
+func (privacy hostPrivacyState) notesHidden() bool {
+	return privacy.enabled && privacy.maskNotes
+}
+
 func (state *State) hostPrivacySemanticLabel(host Host) string {
 	if state.hostPrivacy.nameHidden() {
 		return state.messages.Tools.HostPrivacyHiddenHost
@@ -62,18 +67,18 @@ func (state *State) hostPrivacySemanticLabel(host Host) string {
 
 // declareHostPrivacyMenu declares the privacy menu under its trigger: the
 // switch and the fields it masks, each a checkbox row.
-func (state *State) declareHostPrivacyMenu(c ui.C, anchor ui.Box) {
+func (state *State) declareHostPrivacyMenu(anchor ui.Box) {
 	privacy := &state.hostPrivacy
 	if !privacy.menu {
 		return
 	}
 	m := state.messages.Tools
-	ui.PopupLayer(c, dialogLayer)
-	ui.Menu(c, anchor, &privacy.menu, func(menu *ui.MenuItems) {
+	ui.PopupLayer(dialogLayer)
+	ui.Menu(anchor, &privacy.menu, func(menu *ui.MenuItems) {
 		menu.WidthRange(220, 220)
 		toggle := func(item ui.MenuItem, flag *bool) {
 			if item.Checked(*flag).Clicked() {
-				c.After(func() {
+				ui.After(func() {
 					*flag = !*flag
 					state.save()
 				})
@@ -85,6 +90,7 @@ func (state *State) declareHostPrivacyMenu(c ui.C, anchor ui.Box) {
 		toggle(menu.Item(m.HostPrivacyName), &privacy.maskName)
 		toggle(menu.Item(m.HostPrivacyAddress), &privacy.maskAddress)
 		toggle(menu.Item(m.HostPrivacyUser), &privacy.maskUser)
+		toggle(menu.Item(m.HostPrivacyNotes), &privacy.maskNotes)
 	})
 }
 
@@ -109,6 +115,9 @@ const (
 	// rasterized line so the Gaussian tail reaches zero before the bitmap edge.
 	hostPrivacyBlurPadding = float32(10)
 	hostPrivacyBlurSigma   = float32(2.9)
+	// A mask that gives way to visible text keeps at least this much room, so
+	// it still reads as a hidden field rather than vanishing.
+	hostPrivacyMinMaskWidth = 3 * hostPrivacyBlurPadding
 	// Privacy masks are deliberately low-frequency. Rasterizing them at logical
 	// 1x avoids paying Retina pixel cost for detail the Gaussian immediately
 	// removes; DrawBitmap scales the cached result to the same logical bounds.
@@ -196,10 +205,30 @@ func hostPrivacyMaskedWidth(canvas *gfx.Canvas, value string, style gfx.TextStyl
 	return min(canvas.TextWidthStyle(value, style)+1+hostPrivacyBlurPadding, available)
 }
 
+// hostPrivacyMaskThenVisibleWidths splits available between a mask and the
+// visible text painted after it. The mask stands for text nobody reads, so it
+// narrows first, down to hostPrivacyMinMaskWidth, before the text the user
+// chose to show is elided.
+func hostPrivacyMaskThenVisibleWidths(canvas *gfx.Canvas, hidden, visible string, style gfx.TextStyle, available float32) (float32, float32) {
+	maskWidth := hostPrivacyMaskedWidth(canvas, hidden, style, available)
+	if overflow := maskWidth + canvas.TextWidthStyle(visible, style) + 1 - available; overflow > 0 {
+		maskWidth = max(maskWidth-overflow, min(maskWidth, hostPrivacyMinMaskWidth))
+	}
+	return maskWidth, hostPrivacyVisibleWidth(canvas, visible, style, max(available-maskWidth, 0))
+}
+
 func (state *State) hostPrivacySubtitleIsUser(host Host) bool {
 	switch host.Protocol {
-	case protocolVNC, protocolRDP, protocolWSL:
+	case protocolVNC:
+		// A VNC host over SSH shows the SSH login even when no VNC user is set;
+		// a direct VNC host without a user shows its protocol (hostSubtitle).
+		return host.ViaSSH || host.User != ""
+	case protocolRDP, protocolWSL:
 		return host.User != ""
+	case protocolSPICE:
+		// A direct SPICE host's subtitle is its protocol; over SSH it is the
+		// SSH login (hostSubtitle).
+		return host.ViaSSH
 	default:
 		return true
 	}
@@ -215,10 +244,13 @@ func hostPrivacyVisibleWidth(canvas *gfx.Canvas, value string, style gfx.TextSty
 // hostPrivacyVNCTargetParts splits the one target that carries an account.
 // Direct VNC targets have no account in their address column.
 func hostPrivacyVNCTargetParts(host Host) (prefix, account, endpoint string, ok bool) {
-	if host.Protocol != protocolVNC || !host.ViaSSH || host.User == "" {
+	if (host.Protocol != protocolVNC && host.Protocol != protocolSPICE) || !host.ViaSSH || host.User == "" {
 		return "", "", "", false
 	}
 	prefix = "vnc+ssh://"
+	if host.Protocol == protocolSPICE {
+		prefix = "spice+ssh://"
+	}
 	account = host.User + "@"
 	rest, found := strings.CutPrefix(host.target, prefix)
 	if !found {
@@ -249,8 +281,7 @@ func (state *State) hostPrivacyTargetWidth(canvas *gfx.Canvas, host Host, style 
 	case state.hostPrivacy.userHidden() && state.hostPrivacy.addressHidden():
 		return min(prefixWidth+hostPrivacyMaskedWidth(canvas, account+endpoint, style, remaining), available)
 	case state.hostPrivacy.userHidden():
-		accountWidth := hostPrivacyMaskedWidth(canvas, account, style, remaining)
-		endpointWidth := hostPrivacyVisibleWidth(canvas, endpoint, style, max(remaining-accountWidth, 0))
+		accountWidth, endpointWidth := hostPrivacyMaskThenVisibleWidths(canvas, account, endpoint, style, remaining)
 		return min(prefixWidth+accountWidth+endpointWidth, available)
 	case state.hostPrivacy.addressHidden():
 		accountWidth := hostPrivacyVisibleWidth(canvas, account, style, remaining)
@@ -287,7 +318,7 @@ func (state *State) paintHostPrivacyTarget(canvas *gfx.Canvas, bounds gfx.Rect, 
 	case state.hostPrivacy.userHidden() && state.hostPrivacy.addressHidden():
 		state.paintHostPrivacyMask(canvas, gfx.Rect{X: x, Y: bounds.Y, Width: remaining, Height: bounds.Height}, account+endpoint, style)
 	case state.hostPrivacy.userHidden():
-		accountWidth := hostPrivacyMaskedWidth(canvas, account, style, remaining)
+		accountWidth, _ := hostPrivacyMaskThenVisibleWidths(canvas, account, endpoint, style, remaining)
 		state.paintHostPrivacyMask(canvas, gfx.Rect{X: x, Y: bounds.Y, Width: accountWidth, Height: bounds.Height}, account, style)
 		x += accountWidth
 		if x < bounds.X+bounds.Width {
@@ -310,10 +341,10 @@ func (state *State) hostPrivacyConnectionWidth(canvas *gfx.Canvas, host Host, av
 		return 0
 	}
 	style := gfx.TextStyle{Size: metrics.FontSizeS, Color: state.pal.muted}
-	if host.Protocol == protocolVNC {
+	if host.Protocol == protocolVNC || host.Protocol == protocolSPICE {
 		return state.hostPrivacyTargetWidth(canvas, host, style, available)
 	}
-	if host.Protocol == protocolSerial || host.Protocol == protocolADB || (host.Protocol == protocolRDP || host.isWSL()) && host.User == "" {
+	if host.Protocol == protocolSerial || host.Protocol == protocolADB || host.Protocol == protocolWeb || (host.Protocol == protocolRDP || host.isWSL()) && host.User == "" {
 		return state.hostPrivacyTargetWidth(canvas, host, style, available)
 	}
 
@@ -324,8 +355,7 @@ func (state *State) hostPrivacyConnectionWidth(canvas *gfx.Canvas, host Host, av
 	case userHidden && addressHidden:
 		return hostPrivacyMaskedWidth(canvas, user+" · "+host.target, style, available)
 	case userHidden:
-		hiddenWidth := hostPrivacyMaskedWidth(canvas, user+" · ", style, available)
-		targetWidth := canvas.TextWidthStyle(host.target, style) + 1
+		hiddenWidth, targetWidth := hostPrivacyMaskThenVisibleWidths(canvas, user+" · ", host.target, style, available)
 		return min(hiddenWidth+targetWidth, available)
 	case addressHidden:
 		userWidth := canvas.TextWidthStyle(user, style) + 1
@@ -341,11 +371,11 @@ func (state *State) paintHostPrivacyConnection(canvas *gfx.Canvas, bounds gfx.Re
 		return
 	}
 	style := gfx.TextStyle{Size: metrics.FontSizeS, Color: state.pal.muted}
-	if host.Protocol == protocolVNC {
+	if host.Protocol == protocolVNC || host.Protocol == protocolSPICE {
 		state.paintHostPrivacyTarget(canvas, bounds, host, 19, style)
 		return
 	}
-	if host.Protocol == protocolSerial || host.Protocol == protocolADB || (host.Protocol == protocolRDP || host.isWSL()) && host.User == "" {
+	if host.Protocol == protocolSerial || host.Protocol == protocolADB || host.Protocol == protocolWeb || (host.Protocol == protocolRDP || host.isWSL()) && host.User == "" {
 		state.paintHostPrivacyTarget(canvas, bounds, host, 19, style)
 		return
 	}
@@ -359,7 +389,7 @@ func (state *State) paintHostPrivacyConnection(canvas *gfx.Canvas, bounds gfx.Re
 		return
 	case userHidden:
 		hidden := user + " · "
-		hiddenWidth := hostPrivacyMaskedWidth(canvas, hidden, style, bounds.Width)
+		hiddenWidth, _ := hostPrivacyMaskThenVisibleWidths(canvas, hidden, host.target, style, bounds.Width)
 		state.paintHostPrivacyMask(canvas, gfx.Rect{X: bounds.X, Y: bounds.Y, Width: hiddenWidth, Height: bounds.Height}, hidden, style)
 		x := bounds.X + hiddenWidth
 		if x < bounds.X+bounds.Width {

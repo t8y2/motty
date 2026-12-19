@@ -7,7 +7,6 @@ import (
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/remotetools"
 	"motty/internal/sshconn"
 )
@@ -31,7 +30,7 @@ const monitorActionNotice = 12 * time.Second
 // is copied out now, so a reading that re-orders the list between the press
 // and the choice cannot point the menu at another process.
 func (state *State) openMonitorProcessMenu(target gfx.ID, at gfx.Point) bool {
-	if target.IsZero() || !state.monitorShown(state.deck.ActiveWorkspace()) {
+	if target.IsZero() || !state.monitorShown(state.activePanelWorkspace()) {
 		return false
 	}
 	session := state.contextSession()
@@ -54,7 +53,7 @@ func (state *State) openMonitorProcessMenu(target gfx.ID, at gfx.Point) bool {
 // declareMonitorProcessRowMenu declares the process actions the old tools tab
 // offered, over the row that was pressed. A signal first resolves the PID to
 // a verified instance and carries it through confirmation.
-func (state *State) declareMonitorProcessRowMenu(c ui.C, p *monitorView) {
+func (state *State) declareMonitorProcessRowMenu(p *monitorView) {
 	if !p.procMenu {
 		return
 	}
@@ -76,7 +75,7 @@ func (state *State) declareMonitorProcessRowMenu(c ui.C, p *monitorView) {
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitMonitorProcMenuTerminate, Label: m.RemoteTerminate, Icon: icon(iconStop), Disabled: blocked})
 	rows.add(components.ContextMenuItem{ID: hitMonitorProcMenuKill, Label: m.RemoteForceKill, Icon: icon(iconTrash), Variant: components.ContextMenuItemDestructive, Disabled: blocked})
-	state.declareRowsMenu(c, &p.procMenu, p.procMenuAt, hitMonitorProcMenuDismiss, &rows, state.chooseMonitorProcessMenu)
+	state.declareRowsMenu(&p.procMenu, p.procMenuAt, hitMonitorProcMenuDismiss, &rows, state.chooseMonitorProcessMenu)
 }
 
 func (state *State) chooseMonitorProcessMenu(id gfx.ID) {
@@ -273,21 +272,37 @@ func (state *State) openMonitorProcessDetails(session *Session, process remoteto
 	}
 }
 
+// monitorProcessDetailsOpen reports whether the process details dialog opened
+// from the resource monitor is currently open in the active surface (either
+// docked in the main window, or inside the owning detached Monitor window).
+func (state *State) monitorProcessDetailsOpen() bool {
+	if !state.remote.processDetails.open || !state.remote.processDetails.fromMonitor {
+		return false
+	}
+	if w := state.moduleWindows.detachedOwner; w != nil {
+		return w.panel == sidePanelMonitor && w.sessionID == state.remote.session
+	}
+	return !state.sidePanelDetachedForSession(sidePanelMonitor, state.remote.session)
+}
+
 // declareMonitorProcessDetails declares that dialog while the monitor is the
 // surface that opened it, and hands it the monitor's own actions: the footer
 // buttons must signal what the panel shows, not what a tools table selected.
-func (state *State) declareMonitorProcessDetails(c ui.C) {
+func (state *State) declareMonitorProcessDetails() {
 	details := &state.remote.processDetails
-	if !details.open || !details.fromMonitor {
+	if !state.monitorProcessDetailsOpen() {
 		return
 	}
 	session := state.contextSession()
-	if session == nil || session.ID != state.remote.session || !state.monitorShown(state.deck.ActiveWorkspace()) {
+	if session == nil || session.ID != state.remote.session {
+		return
+	}
+	if !state.monitorShown(state.activePanelWorkspace()) {
 		state.closeRemoteProcessDetails()
 		return
 	}
 	process, sessionID := details.process, session.ID
-	state.declareRemoteProcessDetailsDialog(c, func(id gfx.ID) {
+	state.declareRemoteProcessDetailsDialog(func(id gfx.ID) {
 		state.monitorProcessDetailAction(sessionID, process, id)
 	})
 }

@@ -16,10 +16,33 @@ import (
 	"motty/internal/sshconn"
 )
 
+func realVNCState(t *testing.T, user string, open func(context.Context, desktopRequest) (desktop.Session, error)) (*State, Host) {
+	t.Helper()
+	state := newTestState(t, testOptions(t))
+	state.options.Invalidate = func() {}
+	state.connectionReconnect = reconnectOff
+	state.dialDesktop = open
+	host := addStreamHost(state, Host{Label: "Pi", Address: "pi.example.com", User: user, Protocol: protocolVNC})
+	return state, host
+}
+
+func encryptedVNCSession() desktop.Session {
+	return &securityDesktop{Session: newFollowingDesktop(64, 32, false), info: desktop.Info{Protocol: "VNC", Encrypted: true, ProtocolEncrypted: true}}
+}
+
+func vaultValue(t *testing.T, state *State, name string) (string, bool) {
+	t.Helper()
+	value, found, err := state.secrets.vault.Get(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return value, found
+}
+
 func TestVNCAuthOnlyConsentIsExplicitSavedAndProtocolSpecific(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.openHostDialog()
-	clickHostChoice(t, state, state.messages.Desktop.ProtocolVNC)
+	state.editor.setProtocol(protocolVNC)
 	if state.editor.host(0).VNCAuthOnly {
 		t.Fatal("authentication-only encryption enabled by default")
 	}
@@ -56,7 +79,7 @@ func TestVNCAuthOnlyConsentIsExplicitSavedAndProtocolSpecific(t *testing.T) {
 		t.Fatal("editing/copying a VNC host lost its explicit permission")
 	}
 	state.editor.form.scrollTo(0)
-	clickHostChoice(t, state, state.messages.Desktop.ProtocolRDP)
+	state.editor.setProtocol(protocolRDP)
 	if state.editor.host(0).VNCAuthOnly || state.editor.host(0).transport().VNCAuthOnly {
 		t.Fatal("VNC encryption permission propagated to RDP")
 	}
@@ -68,7 +91,7 @@ func TestVNCAuthOnlyConsentIsExplicitSavedAndProtocolSpecific(t *testing.T) {
 		t.Fatal("RDP exposes a VNC-only setting")
 	}
 	state.editor.form.scrollTo(0)
-	clickHostChoice(t, state, state.messages.Desktop.ProtocolVNC)
+	state.editor.setProtocol(protocolVNC)
 	canvas = paintDesktopOptions()
 	if _, ok := hitByID(canvas, hitDialogVNCAuthOnly); !ok {
 		t.Fatal("returning to VNC lost its permission control")
@@ -86,7 +109,7 @@ func TestVNCExplicitEmptyUsernameKeepsItsPasswordSeparate(t *testing.T) {
 			return nil, err
 		}
 		answers <- [2]string{user, password}
-		return &encryptedVNC{newPictureOnly()}, nil
+		return encryptedVNCSession(), nil
 	})
 	legacy := hostSecretName(host.CatalogID, hostPasswordPart)
 	state.secrets.vault.Set(legacy, "legacy password")
@@ -134,7 +157,7 @@ func TestVNCEmptyPasswordKeepsPromptOpen(t *testing.T) {
 					return nil, err
 				}
 				answers <- password
-				return &encryptedVNC{newPictureOnly()}, nil
+				return encryptedVNCSession(), nil
 			})
 			openHost(state)
 			session, _ := state.sessionByIDPointer(state.activeSessionID)
@@ -165,7 +188,7 @@ func TestVNCTLSCertificatePinsAreProtocolScopedAndCanBeForgotten(t *testing.T) {
 		if err := request.Verify("pi.example.com:5900", certificate); err != nil {
 			return nil, err
 		}
-		return &encryptedVNC{newPictureOnly()}, nil
+		return encryptedVNCSession(), nil
 	})
 	path := filepath.Join(filepath.Dir(state.options.KnownHostsPath), rdpCertificatesFile)
 	store := pins.New(path)
@@ -225,5 +248,77 @@ func TestVNCTLSCertificatePinsAreProtocolScopedAndCanBeForgotten(t *testing.T) {
 	waitUntil(t, state, "replacement TLS desktop", func() bool { return session.desk != nil })
 	if got, err := store.Lookup(endpoint); err != nil || got != pins.Fingerprint(certificate) {
 		t.Fatalf("explicitly accepted replacement not saved: %q, %v", got, err)
+	}
+}
+
+func TestVNCSingleSavedSystemAccountOverTunnelKeepsSSHAccountSeparate(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.options.Invalidate = func() {}
+	state.connectionReconnect = reconnectOff
+	answers := make(chan [3]string, 1)
+	state.dialDesktop = func(ctx context.Context, request desktopRequest) (desktop.Session, error) {
+		if request.VNCUser != "pi" {
+			t.Errorf("VNC negotiation account = %q, want pi", request.VNCUser)
+		}
+		if request.Tunnel == nil {
+			return nil, errNoServer
+		}
+		if err := request.VerifyServerKey("pi.example.com:5900", []byte("server identity")); err != nil {
+			return nil, err
+		}
+		username, password, err := request.AskCredentials()
+		if err != nil {
+			return nil, err
+		}
+		answers <- [3]string{request.Host.User, username, password}
+		return encryptedVNCSession(), nil
+	}
+	host := addStreamHost(state, Host{Label: "Pi tunnel", Address: "pi.example.com", User: "ssh-user", Protocol: protocolVNC, ViaSSH: true})
+	for name, value := range map[string]string{
+		hostSecretName(host.CatalogID, vncSystemPasswordPart("pi")): "system password",
+		hostSecretName(host.CatalogID, hostPasswordPart):            "legacy password",
+	} {
+		if err := state.secrets.vault.Set(name, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	openHost(state)
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	conn := session.conn.(*desktopConn)
+	inner := conn.inner.(*fakeConn)
+	inner.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+	conn.innerChanged()
+	waitUntil(t, state, "VNC server identity over SSH", func() bool { return state.modal == modalHostKey })
+	state.Click(hitHostKeyTrust)
+	waitUntil(t, state, "VNC system account over SSH", func() bool { return session.desk != nil })
+	if got := <-answers; got != [3]string{"ssh-user", "pi", "system password"} {
+		t.Fatalf("mixed the SSH and VNC accounts: %q", got)
+	}
+	if state.modal == modalPassword || session.host.User != "ssh-user" {
+		t.Fatal("saved VNC login changed the tunnel's SSH account or needed confirmation")
+	}
+}
+
+func TestVNCJumpRouteUsesDesktopAccountLabel(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	host := addStreamHost(state, Host{Label: "Desk", Address: "10.0.0.9", User: "ops", Protocol: protocolVNC, Port: 5900, ViaSSH: true})
+	state.openEditHostID(host.ID)
+	size := gfx.Size{Width: 900, Height: 900}
+	canvas, _ := paintAt(state, size)
+	if user, ok := hitByID(canvas, hitDialogUser); !ok || user.Label != state.messages.Desktop.FieldSSHUser {
+		t.Fatalf("tunnel username field = %q, found=%v", user.Label, ok)
+	}
+	tunnelHeight := state.desktopRowsHeight()
+	state.Click(hitHostJumpConfigure)
+	state.Click(hitProxyDialogSubmit)
+	if !state.desktopRouteConfigured() {
+		t.Fatal("jump route not saved")
+	}
+	canvas, _ = paintAt(state, size)
+	if user, ok := hitByID(canvas, hitDialogUser); !ok || user.Label != state.messages.Desktop.FieldVNCUser {
+		t.Fatalf("routed VNC username field = %q, found=%v", user.Label, ok)
+	}
+	if state.desktopRowsHeight() >= tunnelHeight {
+		t.Fatal("the routed form still reserves room for the tunnel credential hint")
 	}
 }

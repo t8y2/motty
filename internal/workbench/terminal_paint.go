@@ -17,6 +17,15 @@ import (
 // spinnerStep is how long a spinner spoke stays lit.
 const spinnerStep = 125 * time.Millisecond
 
+func paintBusySpinner(canvas *gfx.Canvas, theme gfx.Theme, bounds gfx.Rect) {
+	var phase components.SpinnerPhase
+	if !canvas.ReduceMotion() {
+		phase = components.SpinnerPhase(canvas.Now() / spinnerStep)
+		canvas.RequestFrameIn(spinnerStep)
+	}
+	components.PaintSpinner(canvas, theme, bounds, phase)
+}
+
 // barTool is one icon button on the right of an active pane's bar.
 type barTool struct {
 	id       gfx.ID
@@ -60,15 +69,14 @@ func (state *State) paintTerminalPaneDetails(canvas *gfx.Canvas, session *Sessio
 	t := session.term
 	canvas.Clip(bounds)
 	defer canvas.Unclip()
+	defer state.paintADBStartupNotice(canvas, session, bounds)
 	switch {
 	case t.paintFinding:
 		state.paintFindBarSlots(canvas, session, t.paintFind)
 	case t.paintInSplit:
 		switch {
 		case session.busy:
-			phase := components.SpinnerPhase(canvas.Now() / spinnerStep)
-			components.PaintSpinner(canvas, state.Theme(), t.paintSpinner.Rect(), phase)
-			canvas.RequestFrameIn(spinnerStep)
+			paintBusySpinner(canvas, state.Theme(), t.paintSpinner.Rect())
 		case !t.paintInactive:
 			// Only the active pane declares the status-light slot. Calling Rect on
 			// the empty box used by an inactive pane would dereference nil.
@@ -145,6 +153,11 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	if tool, ok := state.muxRailTool(session); ok {
 		tools = append(tools, tool)
 	}
+	historyStyle := iconButtonQuiet
+	if state.historyPanelVisible() {
+		historyStyle = iconButtonActive
+	}
+	tools = append(tools, barTool{id: hitHistoryOpen, icon: iconHistory, hint: state.messages.History.Title, style: historyStyle})
 	inSplit := state.paneInSplit(session.ID)
 	if inSplit {
 		tools = append(tools, barTool{id: hitPaneClose, icon: iconClose, hint: state.messages.PaneClose, style: iconButtonQuiet, groupEnd: true})
@@ -155,16 +168,17 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	tools = append(tools, barTool{id: hitTerminalSnippets, icon: iconSnippets, hint: state.messages.Tools.SnippetTip, disabled: session.term.shell == nil, style: iconButtonQuiet})
 	tools = append(tools, barTool{id: hitPaneSplitVertical, icon: iconRows2, hint: state.messages.PaneSplitVertical, disabled: verticalDisabled, style: iconButtonQuiet, groupEnd: !inSplit})
 	tools = append(tools, barTool{id: hitPaneSplitHorizontal, icon: iconColumns2, hint: state.messages.PaneSplitHorizontal, disabled: horizontalDisabled, style: iconButtonQuiet})
-	if !managed {
-		hint, style := state.messages.Tools.BroadcastTip, iconButtonQuiet
-		tabReady, allReady := state.broadcastAvailable()
-		enabled := tabReady || allReady
-		if state.broadcasting(session.ID) {
-			hint, style = state.messages.Tools.BroadcastStop, iconButtonActive
-			enabled = true
-		}
-		tools = append(tools, barTool{id: hitBroadcast, icon: iconRadio, hint: hint, disabled: !enabled, style: style})
+	// The broadcast entry follows the toolbar settings in every tab, as the
+	// other entries do (#2921): a workspace's rail shows it where a standalone
+	// terminal's would, beside the switch of the workspace header.
+	hint, style := state.messages.Tools.BroadcastTip, iconButtonQuiet
+	tabReady, allReady := state.broadcastAvailable()
+	enabled := tabReady || allReady
+	if state.broadcastParticipates(session.ID) {
+		hint, style = state.messages.Tools.BroadcastStop, iconButtonActive
+		enabled = true
 	}
+	tools = append(tools, barTool{id: hitBroadcast, icon: iconRadio, hint: hint, disabled: !enabled, style: style})
 	ordered := state.orderToolbarTools(toolbarTerminal, tools, false)
 	if session.showLog && !session.term.live {
 		ordered = append(ordered, barTool{})
@@ -175,10 +189,20 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 		}
 	}
 	if managed {
+		// The rail keeps every enabled entry where the toolbar settings put it,
+		// as a standalone terminal's rail does; in a workspace the compaction
+		// only fills the pane-tools menu (#2921).
 		ordered = state.compactWorkspacePaneTools(ordered, session.ID, state.viewport.Width)
 	}
+	if !inSplit && state.broadcastParticipates(session.ID) {
+		glyph, hint, style := uint8(iconRadio), state.messages.Tools.BroadcastPause, iconButtonActive
+		if state.broadcastPausedSession(session.ID) {
+			glyph, hint, style = iconRadioOff, state.messages.Tools.BroadcastResume, iconButtonQuiet
+		}
+		ordered = append(ordered, barTool{id: hitBroadcastPause, icon: glyph, hint: hint, style: style})
+	}
 	// The latency readout is a status, not an action: it stays on the shared
-	// rail (compaction keeps it visible) and is placed by the toolbar layout.
+	// rail (the pane-tools menu never lists it) and is placed by the toolbar layout.
 	// The value is formatted by the badge's own paint, not here: this list is
 	// rebuilt several times per frame.
 	if state.latencyAvailable(session) {
@@ -376,8 +400,9 @@ func (state *State) scrollTerminalToolbar(session *Session, event gfx.ScrollEven
 // the assistant. It sits in the terminal's left padding, outside the grid, so it
 // is not part of the copied command or the emulator's screen cells.
 func (state *State) paintAIMarking(canvas *gfx.Canvas, geometry terminalGeometry, y, cellHeight float32) {
-	x := geometry.area.X + 4
-	canvas.Fill(gfx.Rect{X: x, Y: y, Width: 3, Height: cellHeight}, withAlpha(state.pal.accent, 0.85))
+	strip := gfx.Rect{X: geometry.area.X + 4, Y: y, Width: 3, Height: cellHeight}
+	canvas.Fill(strip, withAlpha(state.pal.accent, 0.85))
+	canvas.HoverHint(Tree().Feature(shellPageRoot), strip, state.messages.Tools.AIGutterHint)
 }
 
 // declarePaneBar identifies a pane that shares its workspace. The active pane
@@ -385,7 +410,7 @@ func (state *State) paintAIMarking(canvas *gfx.Canvas, geometry terminalGeometry
 // remains a reliable focus marker. Both show the name and connection state, and
 // the active bar is the only one that can carry a busy spinner in that slot.
 // Resource readings stay in the dedicated monitor surface.
-func (state *State) declarePaneBar(c ui.C, width float32, title, status string, session *Session, active bool) (spinner, light ui.Box) {
+func (state *State) declarePaneBar(width float32, title, status string, session *Session, active bool) (spinner, light ui.Box) {
 	pal := state.pal
 	readout := status
 	if state.workspaceManaged(state.deck.ActiveWorkspace()) && session.quietOK() {
@@ -403,39 +428,46 @@ func (state *State) declarePaneBar(c ui.C, width float32, title, status string, 
 			mark, tint = icon, pal.text
 		}
 	}
-	ui.Row(c).Fill().PadX(termPadX).Items(ui.Center).Children(func() {
+	ui.Row().Fill().PadX(termPadX).Items(ui.Center).Children(func() {
 		if active {
-			light = ui.Slot(c).Size(16, 16).Shrink(0).MarginSides(0, 7, 0, 0)
+			light = ui.Slot().Size(16, 16).Shrink(0).MarginSides(0, 7, 0, 0)
 		} else {
 			// The idle marker keeps the light's 16 point box, so the name and the
 			// reading beside it do not move when the pane gains or loses the
 			// keyboard.
-			ui.Row(c).Size(16, 16).Shrink(0).MarginSides(0, 7, 0, 0).Center().Children(func() {
-				ui.Icon(c, mark).Size(14, 14).Color(tint)
+			ui.Row().Size(16, 16).Shrink(0).MarginSides(0, 7, 0, 0).Center().Children(func() {
+				ui.Icon(mark).Size(14, 14).Color(tint)
 			})
 		}
 		titleColor := pal.muted
 		if active {
 			titleColor = pal.text
 		}
-		ui.Text(c, title).FontSize(barTitleSize).Weight(gfx.WeightSemibold).Color(titleColor).LineHeight(22).
+		ui.Text(title).FontSize(barTitleSize).Weight(gfx.WeightSemibold).Color(titleColor).LineHeight(22).
 			Ellipsis().Grow(1).Shrink(1).MinWidth(0).MarginSides(0, gap, 0, 0)
-		state.declareLatencyTag(c, session)
+		state.declareLatencyTag(session)
 		if session.busy {
-			spinner = ui.Slot(c).Size(14, 14).MarginSides(0, 9, 0, 0)
+			spinner = ui.Slot().Size(14, 14).MarginSides(0, 9, 0, 0)
 		}
 		readoutColor := pal.faint
 		if active {
 			readoutColor = pal.muted
 		}
-		ui.Text(c, readout).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(readoutColor).LineHeight(20).
+		ui.Text(readout).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(readoutColor).LineHeight(20).
 			MaxWidth(width * 0.42).Ellipsis().Shrink(0)
-		if state.broadcasting(session.ID) {
+		if state.broadcastParticipates(session.ID) {
 			// Typing goes to this pane too: the one mark an inactive bar carries.
-			ui.Icon(c, lucideIcons[iconRadio]).Size(14, 14).Color(pal.accent).MarginSides(0, 0, 0, 8)
+			// Pressing it pauses or resumes this connection without stopping the
+			// rest of the broadcast.
+			glyph, hint, style := uint8(iconRadio), state.messages.Tools.BroadcastPause, iconButtonActive
+			if state.broadcastPausedSession(session.ID) {
+				glyph, hint, style = iconRadioOff, state.messages.Tools.BroadcastResume, iconButtonQuiet
+			}
+			state.declareIconButtonWithOptions(hitPaneBroadcastPauseList.At(int(session.ID)), glyph, hint, false, style, 14, gfx.HitOptions{}).
+				Size(barToolSize, barToolSize).Shrink(0).MarginSides(0, 0, 0, 6)
 		}
-		state.declareSessionMaximizeButton(c, session)
-		state.declarePaneBarClose(c, session)
+		state.declareSessionMaximizeButton(session)
+		state.declarePaneBarClose(session)
 	})
 	return spinner, light
 }
@@ -445,9 +477,17 @@ func (state *State) declarePaneBar(c ui.C, width float32, title, status string, 
 // finding it in the shared rail first. The control closes the pane its bar
 // belongs to, not whichever pane has the keyboard; a press on it is a hit of its
 // own, so it neither switches panes nor starts a pane drag.
-func (state *State) declarePaneBarClose(c ui.C, session *Session) {
-	state.declareIconButtonWithOptions(c, hitPaneBarCloseList.At(int(session.ID)), iconClose, state.messages.PaneClose, false, iconButtonQuiet, 14, gfx.HitOptions{}).
-		Size(barToolSize, barToolSize).MarginSides(0, 0, 0, 6)
+func (state *State) declarePaneBarClose(session *Session) {
+	state.declarePaneBarCloseButton(hitPaneBarCloseList.At(int(session.ID)))
+}
+
+func (state *State) declareEmptyPaneBarClose(id layoutcore.PaneID) {
+	state.declarePaneBarCloseButton(hitEmptyPaneBarCloseList.At(int(id)))
+}
+
+func (state *State) declarePaneBarCloseButton(id gfx.ID) {
+	state.declareIconButtonWithOptions(id, iconClose, state.messages.PaneClose, false, iconButtonQuiet, 14, gfx.HitOptions{}).
+		Size(barToolSize, barToolSize).Shrink(0).MarginSides(0, 0, 0, 6)
 }
 
 // paintGrid draws a session's character grid: for each row its background
@@ -473,6 +513,12 @@ func (state *State) paintGridWithID(canvas *gfx.Canvas, session *Session, geomet
 
 func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry terminalGeometry, id gfx.ID, sensitive, focused, declareHit bool) {
 	t := session.term
+	if t != nil && t.find.open {
+		// Find continues to index the complete retained buffer. Revealing every
+		// folded block while its results are visible keeps result counts and
+		// navigation independent of which blocks happened to be closed.
+		state.expandTerminalCommands(t)
+	}
 	look := state.termPal
 	// 仅背景图实际显示时隐藏应用底色，反显、光标及选区仍独立绘制。
 	look.hideApplicationBackground = !sensitive && state.showsBackground() && state.bg.visibility.Value > 0 && state.bg.hideApplicationBackground
@@ -483,7 +529,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	cellWidth, cellHeight := state.cellWidth, state.cellHeight
 	cursor := t.presentedCursor()
 	composing := t.preedit.Composing
-	predictionText, predictionCells, predicting := t.prediction.overlay(state.now())
+	predCaretX, predicting := t.prediction.caretX(state.now())
 	predicting = predicting && !composing && cursor.Visible && t.sync == nil
 	if remaining, ok := t.prediction.expiry(state.now()); ok && predicting {
 		// A guess the server never echoes is taken back at its deadline, not at
@@ -493,12 +539,12 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	if t.sync != nil && t.clock != nil {
 		canvas.RequestFrameIn(t.syncRemaining())
 	}
-	// caretX is where the next character goes: past the text typed ahead of the
-	// echo, so every cursor shape keeps showing an insertion point while the
-	// server catches up. It is the emulator's own column once nothing is pending.
+	// caretX is where the next character goes: at the predicted cursor while
+	// local edits or cursor moves are ahead of the server, or the emulator's
+	// own column once nothing is pending.
 	caretX := cursor.X
 	if predicting {
-		caretX += predictionCells
+		caretX = predCaretX
 	}
 	// The cursor blinks while the terminal has the keyboard and something is
 	// happening; it is solid from the moment it moves or the pane is entered.
@@ -543,7 +589,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	t.cache.ligaturesOff = state.terminalLigaturesOff
 	t.cache.begin()
 	t.prepareLogicalLines()
-	if gutterShown && t.sync == nil {
+	if gutterShown && t.sync == nil && !t.commandBlocksActive() {
 		// The strip numbers logical lines, so it survives a resize's rewrap;
 		// see paintGutter. Synchronized updates reuse the snapshot taken in holdSync.
 		t.gutterNumbers, t.gutterHeads = t.screen.LogicalLineNumbers(
@@ -564,16 +610,35 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	}
 	selectionMatches := terminalSelectionMatches(t)
 	selectionBackground := withAlpha(pal.termFG, 0.25)
+	highlighting := t.historyHighlightLogical != 0 && t.historyHighlightGen == t.screen.BufferGeneration() && t.sync == nil
+	highlightColor := withAlpha(state.pal.accent, 0.16)
 	var predictedRow *rowEntry
 	if predicting && cursor.Y < rows {
 		cursorCol := -1
 		if block {
 			cursorCol = caretX
 		}
-		predictedRow = t.cache.predictedRow(t.presentedRow(cursor.Y), cols, cursorCol, coveredOn(covered, true), pal, inactive, cursor.X, predictionText)
+		predictedRow = t.cache.predictedRow(t.presentedRow(cursor.Y), cols, cursorCol, coveredOn(covered, true), pal, inactive, &t.prediction)
 	}
 	lastGutterRow := min(cursor.Y, rows-1)
-	for row := 0; row < rows; row++ {
+	t.layoutUnwrapped(cols, rows, cursor)
+	count := rows
+	grid := geometry
+	baseLine := t.screen.ViewLine(0)
+	if t.unwrapActive() {
+		count = len(t.unwrapped.fragments)
+		clip := grid.area
+		clip.X, clip.Width = grid.left, float32(cols)*cellWidth
+		canvas.Clip(clip)
+		clear(t.rowIDs)
+	}
+	for i := 0; i < count; i++ {
+		f := t.fragment(i)
+		row := f.source
+		geometry := t.fragmentGeometry(grid, f, cellWidth, cellHeight)
+		if t.unwrapActive() && (f.x >= t.unwrapped.offset+cols || f.x+f.width <= t.unwrapped.offset) {
+			continue
+		}
 		column := -1
 		if block && row == cursor.Y {
 			column = caretX
@@ -582,7 +647,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		if gutterShown && row > lastGutterRow && rowHasGutterContent(line) {
 			lastGutterRow = row
 		}
-		t.rowIDs[row] = line.ID
+		t.rowIDs[f.y] = line.ID
 		var entry *rowEntry
 		if predictedRow != nil && row == cursor.Y {
 			entry = predictedRow
@@ -590,6 +655,14 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			entry = t.cache.rowWithLogical(line, cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.presentedLogicalLine(row))
 		}
 		y := geometry.top + float32(row)*cellHeight
+		commandRow := t.presentedCommandRow(row)
+		if commandRow.block != 0 {
+			alpha := float32(0.025)
+			if commandRow.block%2 == 0 {
+				alpha = 0.055
+			}
+			canvas.Fill(gfx.Rect{X: geometry.left, Y: y, Width: float32(cols) * cellWidth, Height: cellHeight}, withAlpha(pal.termFG, alpha))
+		}
 		for _, span := range entry.spans {
 			// Viva snaps each rectangle to the device pixel grid (Fill), the
 			// same edge the cell glyphs and runs are placed on. Rounding to a
@@ -599,14 +672,25 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			canvas.Fill(gfx.Rect{X: from, Y: y, Width: to - from, Height: cellHeight}, span.color)
 		}
 		if finding {
-			firstMatch = state.paintTerminalMatches(canvas, t.find.matches, t.find.active, geometry, row, t.screen.ViewLine(row), firstMatch, findInk, findBackground, cellSpan{})
+			lineIndex := baseLine + row
+			if t.commandBlocksActive() {
+				lineIndex = commandRow.retained
+			}
+			firstMatch = state.paintTerminalMatches(canvas, t.find.matches, t.find.active, geometry, row, lineIndex, firstMatch, findInk, findBackground, cellSpan{})
 		} else if len(selectionMatches) > 0 {
-			from, to, _ := t.selection.span(t.screen.LineNumber(row), line, cols)
-			firstMatch = state.paintTerminalMatches(canvas, selectionMatches, -1, geometry, row, t.screen.ViewLine(row), firstMatch, gfx.Color{}, selectionBackground, cellSpan{from: from, to: to})
+			from, to, _ := t.selection.span(t.presentedLineNumber(row), line, cols)
+			lineIndex := baseLine + row
+			if t.commandBlocksActive() {
+				lineIndex = commandRow.retained
+			}
+			firstMatch = state.paintTerminalMatches(canvas, selectionMatches, -1, geometry, row, lineIndex, firstMatch, gfx.Color{}, selectionBackground, cellSpan{from: from, to: to})
 		}
 	}
 	if t.sync == nil {
 		state.paintTerminalImages(canvas, t, geometry, true, t.rowIDs)
+	}
+	if t.unwrapActive() {
+		canvas.Unclip()
 	}
 	if gutterShown {
 		// The strip sits on its own faintly lifted panel, edge to rule.
@@ -614,7 +698,14 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		canvas.Fill(gfx.Rect{X: geometry.area.X, Y: geometry.area.Y, Width: edge - geometry.area.X, Height: geometry.area.Height}, withAlpha(pal.termFG, 0.035))
 	}
 	firstMatch = 0
-	for row := 0; row < rows; row++ {
+	for i := 0; i < count; i++ {
+		f := t.fragment(i)
+		row := f.source
+		geometry := t.fragmentGeometry(grid, f, cellWidth, cellHeight)
+		if t.unwrapActive() && (f.x >= t.unwrapped.offset+cols || f.x+f.width <= t.unwrapped.offset) && !(gutterShown && f.x == 0) {
+			continue
+		}
+		line := t.presentedRow(row)
 		column := -1
 		if block && row == cursor.Y {
 			column = caretX
@@ -623,9 +714,24 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		if predictedRow != nil && row == cursor.Y {
 			entry = predictedRow
 		} else {
-			entry = t.cache.rowWithLogical(t.presentedRow(row), cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.presentedLogicalLine(row))
+			entry = t.cache.rowWithLogical(line, cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.presentedLogicalLine(row))
 		}
 		y := geometry.top + float32(row)*cellHeight
+		if gutterShown && row <= lastGutterRow && f.x == 0 {
+			state.paintGutter(canvas, entry, t, grid, row, y, gutterNumberStyle, gutterTimeStyle)
+		}
+		if t.unwrapActive() {
+			canvas.Clip(gfx.Rect{X: grid.left, Y: y, Width: float32(cols) * cellWidth, Height: cellHeight})
+		}
+		if highlighting {
+			if logical, ok := t.screen.LogicalAt(t.presentedLineNumber(row)); ok && logical == t.historyHighlightLogical {
+				widthCells := cols
+				if t.unwrapActive() {
+					widthCells = f.width
+				}
+				canvas.Fill(gfx.Rect{X: geometry.left, Y: y, Width: float32(widthCells) * cellWidth, Height: cellHeight}, highlightColor)
+			}
+		}
 		if selected := t.selectedRowBounds(geometry, row, cols, cellWidth, cellHeight); selected.Width > 0 {
 			selectionColor := withAlpha(pal.termFG, 0.50)
 			if pal.customSelection {
@@ -633,11 +739,8 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			}
 			canvas.Fill(selected, selectionColor)
 		}
-		if gutterShown && row <= lastGutterRow {
-			state.paintGutter(canvas, entry, t, geometry, row, y, gutterNumberStyle, gutterTimeStyle)
-		}
 		if !t.presentedAltScreen() && row <= cursor.Y {
-			if _, ok := t.aiRows[t.rowIDs[row]]; ok {
+			if _, ok := t.aiRows[line.ID]; ok {
 				state.paintAIMarking(canvas, geometry, y, cellHeight)
 			}
 		}
@@ -646,19 +749,23 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			rowCols := min(int(last.Column+last.Cells)+1, cols)
 			rowWidth := min(float32(math.Ceil(float64(float32(rowCols)*cellWidth)))+1, labelWidth)
 			identity := gfx.TextIdentity{}
-			if t.rowIDs[row] != 0 {
-				identity = gfx.TextIdentity{Owner: session.ID, Item: t.rowIDs[row]}
+			if line.ID != 0 {
+				identity = gfx.TextIdentity{Owner: session.ID, Item: line.ID}
 			}
 			runs := entry.runs
 			if finding {
-				t.find.paintRuns, firstMatch = terminalFindRuns(t.find.paintRuns, entry, &t.find, t.screen.ViewLine(row), cols, firstMatch, findInk)
+				lineIndex := baseLine + row
+				if t.commandBlocksActive() {
+					lineIndex = t.presentedRetainedIndex(row)
+				}
+				t.find.paintRuns, firstMatch = terminalFindRuns(t.find.paintRuns, entry, &t.find, lineIndex, cols, firstMatch, findInk)
 				if len(t.find.paintRuns) != 0 {
 					runs = t.find.paintRuns
 				}
 			}
 			canvas.LabelRunsWithIdentity(identity, entry.text, gfx.Rect{X: geometry.left, Y: y, Width: rowWidth, Height: cellHeight}, style, cellWidth, runs)
 			if pal.customSelection {
-				if from, to, selected := t.selection.span(t.screen.LineNumber(row), t.presentedRow(row), cols); selected {
+				if from, to, selected := t.selection.span(t.presentedLineNumber(row), t.presentedRow(row), cols); selected {
 					paintThemeSelectionText(canvas, entry, gfx.Rect{X: geometry.left, Y: y, Width: rowWidth, Height: cellHeight}, style, cellWidth, from, to, pal.selectionText)
 				}
 			}
@@ -666,7 +773,11 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		if t.sync == nil {
 			state.paintTerminalLink(canvas, t, geometry, row)
 		}
+		if t.unwrapActive() {
+			canvas.Unclip()
+		}
 	}
+	state.paintTerminalCommandRail(canvas, t, geometry, rows)
 	if gutterShown {
 		canvas.Fill(gfx.Rect{X: geometry.left - gutterRuleGap/2, Y: geometry.top, Width: 1, Height: float32(rows) * cellHeight}, withAlpha(pal.termFG, 0.08))
 	}
@@ -674,6 +785,10 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		state.paintTerminalImages(canvas, t, geometry, false, t.rowIDs)
 	}
 	t.cache.end(rows)
+	if t.unwrapActive() {
+		geometry = t.caretGeometry(grid, cursor.Y, cellWidth, cellHeight)
+		canvas.Clip(gfx.Rect{X: grid.left, Y: grid.area.Y, Width: float32(cols) * cellWidth, Height: grid.area.Height})
+	}
 
 	if cursor.Visible && cursor.Y < rows {
 		cursorColor := pal.cursor
@@ -718,6 +833,10 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			}
 		}
 	}
+	if t.unwrapActive() {
+		canvas.Unclip()
+		geometry = grid
+	}
 	canvas.Unclip()
 
 	if declareHit {
@@ -743,7 +862,7 @@ func (state *State) paintTerminalImages(canvas *gfx.Canvas, terminal *terminal, 
 			continue
 		}
 		row, ok := visibleRow(visible, placement.LineID)
-		if !ok {
+		if !ok || terminal.unwrapActive() {
 			// An image anchored off-screen may still reach into the viewport;
 			// resolving that rare case keeps its old cost.
 			row, ok = terminal.screen.ImageRow(placement.LineID)
@@ -755,16 +874,23 @@ func (state *State) paintTerminalImages(canvas *gfx.Canvas, terminal *terminal, 
 		if sourceWidth <= 0 || sourceHeight <= 0 {
 			continue
 		}
-		width, height := float32(sourceWidth), float32(sourceHeight)
+		// A protocol's pixels are the screen's device pixels, the units the
+		// size reports name and a program sizes a picture in; a HiDPI display
+		// shows them smaller than layout pixels.
+		scale := canvas.PixelScale()
+		if scale <= 0 {
+			scale = 1
+		}
+		width, height := float32(sourceWidth)/scale, float32(sourceHeight)/scale
 		if placement.WidthCells > 0 {
 			width = float32(placement.WidthCells) * state.cellWidth
 		} else if placement.WidthPixels > 0 {
-			width = float32(placement.WidthPixels)
+			width = float32(placement.WidthPixels) / scale
 		}
 		if placement.HeightCells > 0 {
 			height = float32(placement.HeightCells) * state.cellHeight
 		} else if placement.HeightPixels > 0 {
-			height = float32(placement.HeightPixels)
+			height = float32(placement.HeightPixels) / scale
 		}
 		if placement.WidthCells > 0 || placement.WidthPixels > 0 {
 			if placement.HeightCells == 0 && placement.HeightPixels == 0 {
@@ -773,9 +899,10 @@ func (state *State) paintTerminalImages(canvas *gfx.Canvas, terminal *terminal, 
 		} else if placement.HeightCells > 0 || placement.HeightPixels > 0 {
 			width = height * float32(sourceWidth) / float32(sourceHeight)
 		}
+		anchor := terminal.caretGeometry(geometry, row, state.cellWidth, state.cellHeight)
 		bounds := gfx.Rect{
-			X:     geometry.left + float32(placement.Column)*state.cellWidth,
-			Y:     geometry.top + float32(row)*state.cellHeight,
+			X:     anchor.left + float32(placement.Column)*state.cellWidth,
+			Y:     anchor.top + float32(row)*state.cellHeight,
 			Width: width, Height: height,
 		}
 		if bounds.Y+bounds.Height <= geometry.top || bounds.Y >= geometry.area.Y+geometry.area.Height {

@@ -16,11 +16,20 @@ import (
 )
 
 var (
-	kernel32         = windows.NewLazySystemDLL("kernel32.dll")
-	procGetCommState = kernel32.NewProc("GetCommState")
-	procSetCommState = kernel32.NewProc("SetCommState")
-	procSetTimeouts  = kernel32.NewProc("SetCommTimeouts")
-	procPurgeComm    = kernel32.NewProc("PurgeComm")
+	kernel32          = windows.NewLazySystemDLL("kernel32.dll")
+	procGetCommState  = kernel32.NewProc("GetCommState")
+	procSetCommState  = kernel32.NewProc("SetCommState")
+	procSetTimeouts   = kernel32.NewProc("SetCommTimeouts")
+	procPurgeComm     = kernel32.NewProc("PurgeComm")
+	procSetCommMask   = kernel32.NewProc("SetCommMask")
+	procWaitCommEvent = kernel32.NewProc("WaitCommEvent")
+)
+
+const (
+	// maxReadInterval makes ReadFile return the bytes already received instead
+	// of waiting for the whole buffer or a gap on the line; see configure.
+	maxReadInterval = 0xFFFFFFFF
+	evRxChar        = 0x0001
 )
 
 // dcb is the Windows DCB structure: the line state of a communications device.
@@ -105,10 +114,17 @@ func configure(handle windows.Handle, settings Settings) error {
 	if result, _, err := procSetCommState.Call(uintptr(handle), uintptr(unsafe.Pointer(&state))); result == 0 {
 		return err
 	}
-	// With only an interval timeout a read waits for the first byte for as long
-	// as it takes, then returns once the line has been quiet for a millisecond.
-	timeouts := commTimeouts{ReadIntervalTimeout: 1}
+	// A small interval timeout does not make a read return as data arrives: the
+	// driver completes ReadFile only once the line has been quiet for that long
+	// or the whole buffer is full, so a continuous stream would arrive in
+	// 16 KiB batches. With MAXDWORD and no total timeouts, ReadFile returns the
+	// bytes already received at once; Read waits for them with
+	// WaitCommEvent(EV_RXCHAR) first, so an idle line still costs no polling.
+	timeouts := commTimeouts{ReadIntervalTimeout: maxReadInterval}
 	if result, _, err := procSetTimeouts.Call(uintptr(handle), uintptr(unsafe.Pointer(&timeouts))); result == 0 {
+		return err
+	}
+	if result, _, err := procSetCommMask.Call(uintptr(handle), evRxChar); result == 0 {
 		return err
 	}
 	_, _, _ = procPurgeComm.Call(uintptr(handle), 0x0004|0x0008|0x0001|0x0002) // abort and clear both directions
@@ -210,11 +226,52 @@ func (p *port) Read(buffer []byte) (int, error) {
 	}
 	defer p.users.Done()
 	for {
+		if err := p.waitReadable(); err != nil {
+			return 0, err
+		}
 		n, err := p.transfer(buffer, false)
 		if n > 0 || err != nil {
 			return n, err
 		}
-		// An interval timeout with nothing read: wait again.
+		// Another request consumed the bytes the event reported: wait again.
+	}
+}
+
+// waitReadable waits until the port has at least one byte to read. The wait is
+// overlapped so Stop's CancelIoEx ends it as promptly as it ends a read.
+func (p *port) waitReadable() error {
+	if p.stopRequested() {
+		return io.EOF
+	}
+	event, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(event)
+	overlapped := windows.Overlapped{HEvent: event}
+	var mask uint32
+	for {
+		mask = 0
+		overlapped = windows.Overlapped{HEvent: event}
+		result, _, callErr := procWaitCommEvent.Call(uintptr(p.handle), uintptr(unsafe.Pointer(&mask)), uintptr(unsafe.Pointer(&overlapped)))
+		if result == 0 {
+			if !errors.Is(callErr, windows.ERROR_IO_PENDING) {
+				return callErr
+			}
+			if p.stopRequested() {
+				_ = windows.CancelIoEx(p.handle, &overlapped)
+			}
+			var count uint32
+			if err := windows.GetOverlappedResult(p.handle, &overlapped, &count, true); err != nil {
+				if errors.Is(err, windows.ERROR_OPERATION_ABORTED) {
+					return io.EOF
+				}
+				return err
+			}
+		}
+		if mask&evRxChar != 0 {
+			return nil
+		}
 	}
 }
 
@@ -276,19 +333,116 @@ func Ports() []Port {
 	if err != nil {
 		return nil
 	}
+	devices := friendlyNames()
 	var ports []Port
 	for _, name := range names {
-		if device, _, err := key.GetStringValue(name); err == nil && strings.HasPrefix(strings.ToUpper(device), "COM") {
-			ports = append(ports, Port{Device: device, Description: description(name)})
+		device, _, err := key.GetStringValue(name)
+		if err != nil || !strings.HasPrefix(strings.ToUpper(device), "COM") {
+			continue
 		}
+		// The ports class names the device; a port it does not cover keeps the
+		// name its driver path implies.
+		description := devices[device]
+		if description == "" {
+			description = descriptionOf(name)
+		}
+		ports = append(ports, Port{Device: device, Description: description})
 	}
 	sort.Slice(ports, func(i, j int) bool { return comNumber(ports[i].Device) < comNumber(ports[j].Device) })
 	return ports
 }
 
-// description names a port by its driver: \Device\Serial0 is a built-in port,
-// \Device\USBSER000 a USB one.
-func description(value string) string {
+// guidDevClassPorts is GUID_DEVCLASS_PORTS, the device class of COM ports.
+var guidDevClassPorts = windows.GUID{
+	Data1: 0x4D36E978,
+	Data2: 0xE325,
+	Data3: 0x11CE,
+	Data4: [8]byte{0xBF, 0xC1, 0x08, 0x00, 0x2B, 0xE1, 0x03, 0x18},
+}
+
+// friendlyNames maps each present COM port to the name Windows gives its
+// device, e.g. "WCH USB-SERIAL Ch B". The device's PortName value is what ties
+// it to the port SERIALCOMM lists; the friendly name (or the description when
+// it has none) is what a person recognizes.
+func friendlyNames() map[string]string {
+	names := map[string]string{}
+	set, err := windows.SetupDiGetClassDevsEx(&guidDevClassPorts, "", 0, windows.DIGCF_PRESENT, 0, "")
+	if err != nil {
+		return names
+	}
+	defer set.Close()
+	for index := 0; ; index++ {
+		info, err := windows.SetupDiEnumDeviceInfo(set, index)
+		if err != nil {
+			break // no more devices
+		}
+		port, ok := devicePort(set, info)
+		if !ok {
+			continue
+		}
+		if name, ok := deviceName(set, info); ok {
+			names[port] = name
+		}
+	}
+	return names
+}
+
+// devicePort reads the "COM3" name a ports-class device registers.
+func devicePort(set windows.DevInfo, info *windows.DevInfoData) (string, bool) {
+	handle, err := set.OpenDevRegKey(info, windows.DICS_FLAG_GLOBAL, 0, windows.DIREG_DEV, registry.QUERY_VALUE)
+	if err != nil {
+		return "", false
+	}
+	key := registry.Key(handle)
+	defer key.Close()
+	port, _, err := key.GetStringValue("PortName")
+	if err != nil || port == "" {
+		return "", false
+	}
+	return port, true
+}
+
+// deviceName is a device's friendly name, falling back to its description.
+// Windows appends the port as "(COM3)", which the picker already shows, so it
+// is dropped.
+func deviceName(set windows.DevInfo, info *windows.DevInfoData) (string, bool) {
+	for _, property := range []windows.SPDRP{windows.SPDRP_FRIENDLYNAME, windows.SPDRP_DEVICEDESC} {
+		value, err := set.DeviceRegistryProperty(info, property)
+		if err != nil {
+			continue
+		}
+		name, ok := value.(string)
+		if !ok {
+			continue
+		}
+		if name = trimPortSuffix(name); name != "" {
+			return name, true
+		}
+	}
+	return "", false
+}
+
+// trimPortSuffix drops a trailing " (COM12)" from a device name.
+func trimPortSuffix(name string) string {
+	open := strings.LastIndex(name, "(COM")
+	if open < 0 || !strings.HasSuffix(name, ")") {
+		return name
+	}
+	number := name[open+len("(COM") : len(name)-1]
+	if number == "" {
+		return name
+	}
+	for _, r := range number {
+		if r < '0' || r > '9' {
+			return name
+		}
+	}
+	return strings.TrimSpace(name[:open])
+}
+
+// descriptionOf names a port by its driver path when SetupAPI gave no name:
+// \Device\Serial0 is a built-in port, \Device\USBSER000 a USB one.
+func descriptionOf(value string) string {
 	switch {
 	case strings.Contains(value, "USB"):
 		return "USB"

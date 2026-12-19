@@ -835,3 +835,140 @@ func TestGeminiThoughtSignatureReachesTheNextTurn(t *testing.T) {
 		t.Fatalf("history lost the signature: %+v", msgs)
 	}
 }
+
+// In a multi-step task, a serving lane can intermittently leak an XML tool
+// call as plain text instead of structured tool calls. The agent must recover
+// and execute the tool, keep the XML out of both the UI stream and the next
+// request's history, and continue to completion rather than stopping mid-task.
+func TestRunContinuesWhenProviderLeaksXMLToolCallMidTask(t *testing.T) {
+	t.Run("openai-chat-qwen3-coder-xml", func(t *testing.T) {
+		var (
+			requests atomic.Int32
+			bodies   []string
+		)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			bodies = append(bodies, string(b))
+			w.Header().Set("Content-Type", "text/event-stream")
+			switch requests.Add(1) {
+			case 1:
+				fmt.Fprint(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"terminal_exec","arguments":"{\"command\":\"uname -a\"}"}}]}}]}`+"\n\n")
+				fmt.Fprint(w, `data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`+"\n\n")
+				fmt.Fprint(w, "data: [DONE]\n\n")
+			case 2:
+				leak := "Checking disk usage.\n<tool_call>\n<function=terminal_exec>\n<parameter=command>\ndf -h\n</parameter>\n</function>\n</tool_call>"
+				q, _ := json.Marshal(leak)
+				fmt.Fprintf(w, `data: {"choices":[{"delta":{"content":%s}}]}`+"\n\n", q)
+				fmt.Fprint(w, `data: {"choices":[{"delta":{},"finish_reason":"stop"}]}`+"\n\n")
+				fmt.Fprint(w, "data: [DONE]\n\n")
+			default:
+				fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"All checks complete."}}]}`+"\n\n")
+				fmt.Fprint(w, `data: {"choices":[{"delta":{},"finish_reason":"stop"}]}`+"\n\n")
+				fmt.Fprint(w, "data: [DONE]\n\n")
+			}
+		}))
+		defer srv.Close()
+
+		var streamed strings.Builder
+		var ran []string
+		cfg := Config{
+			Provider: llm.NewOpenAI(llm.Config{BaseURL: srv.URL}), Model: "qwen3-coder", System: "sys", Mode: ModeAgent,
+			Gate: gate.Gate{Backend: &fakeBackend{}, Policy: risk.Policy{Enabled: true, AutoUpTo: risk.Low},
+				Approver: func(context.Context, gate.Request) (bool, string, error) { return true, "", nil }},
+		}
+		msgs, err := Run(context.Background(), cfg, nil, "check host", func(ev Event) {
+			if ev.Kind == EventText {
+				streamed.WriteString(ev.Text)
+			}
+			if ev.Kind == EventToolStart {
+				ran = append(ran, ev.Call.Name+":"+ev.Call.Arguments)
+			}
+		})
+		if err != nil {
+			t.Fatalf("run: %v", err)
+		}
+		if requests.Load() != 3 {
+			t.Fatalf("requests = %d, want 3 (run stopped early on leaked XML)", requests.Load())
+		}
+		if len(ran) != 2 || !strings.Contains(ran[1], "df -h") {
+			t.Fatalf("ran = %#v, want second tool call recovered", ran)
+		}
+		if strings.Contains(streamed.String(), "<tool_call>") || strings.Contains(streamed.String(), "<function=") {
+			t.Fatalf("XML markup leaked to UI stream: %q", streamed.String())
+		}
+		if !strings.Contains(streamed.String(), "All checks complete.") {
+			t.Fatalf("missing final answer: %q", streamed.String())
+		}
+		if strings.Contains(bodies[2], "<tool_call>") || strings.Contains(bodies[2], "<function=") {
+			t.Fatalf("XML markup leaked into subsequent request history: %s", bodies[2])
+		}
+		if len(msgs) != 6 {
+			t.Fatalf("len(msgs) = %d, want 6", len(msgs))
+		}
+	})
+
+	t.Run("anthropic-minimax-xml", func(t *testing.T) {
+		var (
+			requests atomic.Int32
+			bodies   []string
+		)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			bodies = append(bodies, string(b))
+			w.Header().Set("Content-Type", "text/event-stream")
+			switch requests.Add(1) {
+			case 1:
+				leak := "Checking uptime.\n<minimax:tool_call>\n<invoke name=\"terminal_exec\">\n<parameter name=\"command\">uptime</parameter>\n</invoke>\n</minimax:tool_call>"
+				q, _ := json.Marshal(leak)
+				fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5}}}\n\n")
+				fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+				fmt.Fprintf(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":%s}}\n\n", q)
+				fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+				fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n")
+				fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+			default:
+				fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5}}}\n\n")
+				fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+				fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Host is healthy.\"}}\n\n")
+				fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+				fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n")
+				fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+			}
+		}))
+		defer srv.Close()
+
+		var streamed strings.Builder
+		var ran []string
+		cfg := Config{
+			Provider: llm.NewAnthropic(llm.Config{BaseURL: srv.URL, APIKey: "test"}), Model: "minimax-m2", System: "sys", Mode: ModeAgent,
+			Gate: gate.Gate{Backend: &fakeBackend{}, Policy: risk.Policy{Enabled: true, AutoUpTo: risk.Low},
+				Approver: func(context.Context, gate.Request) (bool, string, error) { return true, "", nil }},
+		}
+		_, err := Run(context.Background(), cfg, nil, "check uptime", func(ev Event) {
+			if ev.Kind == EventText {
+				streamed.WriteString(ev.Text)
+			}
+			if ev.Kind == EventToolStart {
+				ran = append(ran, ev.Call.Name+":"+ev.Call.Arguments)
+			}
+		})
+		if err != nil {
+			t.Fatalf("run: %v", err)
+		}
+		if requests.Load() != 2 {
+			t.Fatalf("requests = %d, want 2", requests.Load())
+		}
+		if len(ran) != 1 || !strings.Contains(ran[0], "uptime") {
+			t.Fatalf("ran = %#v, want uptime recovered", ran)
+		}
+		if strings.Contains(streamed.String(), "minimax:tool_call") || strings.Contains(streamed.String(), "<invoke") {
+			t.Fatalf("XML markup leaked to UI stream: %q", streamed.String())
+		}
+		if !strings.Contains(streamed.String(), "Host is healthy.") {
+			t.Fatalf("missing final answer: %q", streamed.String())
+		}
+		if strings.Contains(bodies[1], "minimax:tool_call") {
+			t.Fatalf("XML markup leaked into next Anthropic request: %s", bodies[1])
+		}
+	})
+}

@@ -121,12 +121,22 @@ type Port struct {
 	Description string
 }
 
+// Label names a port the way a picker shows it: the device and, when the
+// system knows the device's name, that name after it, as
+// "COM3 · USB Serial Port". Without a name it is just the device.
+func (port Port) Label() string {
+	if port.Description == "" {
+		return port.Device
+	}
+	return port.Device + " · " + port.Description
+}
+
 // Config describes the session to start.
 type Config struct {
 	Device   string
 	Settings Settings
-	// Notify is called after output arrives and when the session ends, from any
-	// goroutine; it must not block.
+	// Notify is called when output arrives, a full input queue gains space,
+	// or the session ends. It may run on any goroutine and must not block.
 	Notify func()
 }
 
@@ -161,8 +171,9 @@ type Session struct {
 	err      error
 	closed   bool
 
-	input   chan []byte
-	pending int
+	input        chan []byte
+	pending      int
+	inputBlocked bool
 
 	// watch, while set, receives output wakes instead of notify.
 	watch atomic.Pointer[func()]
@@ -362,7 +373,12 @@ func (session *Session) writeLoop() {
 		case data := <-session.input:
 			session.mu.Lock()
 			session.pending -= len(data)
+			wake := session.inputBlocked && !session.closed && !session.finished
+			session.inputBlocked = false
 			session.mu.Unlock()
+			if wake {
+				session.wake()
+			}
 			if _, err := session.port.Write(data); err != nil {
 				// A port that refuses a write cannot take the rest of them
 				// either. End the session with the reason instead of leaving a
@@ -417,7 +433,11 @@ func (session *Session) Write(p []byte) bool {
 	}
 	session.mu.Lock()
 	defer session.mu.Unlock()
-	if session.closed || session.finished || session.pending+len(p) > maxPendingInput {
+	if session.closed || session.finished || len(p) > maxPendingInput {
+		return false
+	}
+	if session.pending+len(p) > maxPendingInput {
+		session.inputBlocked = true
 		return false
 	}
 	select {
@@ -425,6 +445,7 @@ func (session *Session) Write(p []byte) bool {
 		session.pending += len(p)
 		return true
 	default:
+		session.inputBlocked = true
 		return false
 	}
 }

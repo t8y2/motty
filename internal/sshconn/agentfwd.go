@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
@@ -39,6 +40,30 @@ func (conn *Conn) agentLink() (agent.ExtendedAgent, error) {
 	owner.agentClient = client
 	owner.addCloser(link)
 	return client, nil
+}
+
+// AgentForwardAvailable reports whether this connection can actually forward
+// the local ssh-agent. The server-run copy authenticates to the destination
+// with the user's agent, so its route may only be chosen when the agent can be
+// dialed; without one the copy belongs on the relayed path, not on a direct
+// attempt that would fail with "connect to the ssh-agent". The probe is bounded
+// by agentProbeTimeout so a missing agent fails at once and a busy one is
+// reported unavailable rather than stalling the caller.
+func (conn *Conn) AgentForwardAvailable() bool {
+	owner := conn
+	if conn.owner != nil {
+		owner = conn.owner
+	}
+	address := agentAddress(owner.config.AgentAddress)
+	if address == "" {
+		return false
+	}
+	probe, err := dialAgentTimeout(address, agentProbeTimeout)
+	if err != nil {
+		return false
+	}
+	probe.Close()
+	return true
 }
 
 // forwardAgent serves the "auth-agent@openssh.com" channels of the
@@ -118,4 +143,39 @@ func (shell *Shell) AgentForwardNote() string {
 		return ""
 	}
 	return shell.agentForwardErr.Error()
+}
+
+// requestAgentForward makes the local ssh-agent reachable from one session.
+// The channel handler is registered once per client. OpenSSH sshd only accepts
+// auth-agent-req@openssh.com once per connection and keeps SSH_AUTH_SOCK active
+// for every subsequent session, rejecting repeat requests; once an OpenSSH
+// server has accepted forwarding on this client, subsequent sessions skip
+// re-sending the request. Non-OpenSSH servers that authorize agent forwarding
+// per session still receive a request on every session and any refusal is
+// surfaced directly.
+func (conn *Conn) requestAgentForward(session *ssh.Session) error {
+	if err := conn.forwardAgent(); err != nil {
+		return err
+	}
+	owner := conn
+	if conn.owner != nil {
+		owner = conn.owner
+	}
+	client := conn.Client()
+	isOpenSSH := client != nil && strings.Contains(string(client.ServerVersion()), "OpenSSH")
+	if isOpenSSH {
+		// Serialize check, request, and record so concurrent sessions on the
+		// same OpenSSH connection cannot race and send duplicate requests.
+		owner.agentmu.Lock()
+		defer owner.agentmu.Unlock()
+		if owner.agentForwardAccepted == client {
+			return nil
+		}
+		if err := agent.RequestAgentForwarding(session); err != nil {
+			return err
+		}
+		owner.agentForwardAccepted = client
+		return nil
+	}
+	return agent.RequestAgentForwarding(session)
 }

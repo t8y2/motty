@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,6 +29,9 @@ import (
 // secretsUI is the state of saving and using secrets.
 type secretsUI struct {
 	vault *vault.Vault
+	// identitiesLoaded is set once the stored keys and the key files named by
+	// saved passphrases have been read since the data key came into memory.
+	identitiesLoaded bool
 	// declined is set when the user dismissed the dialog that asks for the old
 	// master password, so the window does not ask again at every prompt until the
 	// next start; Settings can ask again.
@@ -80,6 +84,63 @@ const (
 )
 
 func hostSecretName(catalogID, part string) string { return "host:" + catalogID + ":" + part }
+
+// quickConnectCredentialName indexes the account of a temporary connection by
+// the address and protocol the user typed beside it. Its value is the account
+// and port, encoded by encodeQuickConnectCredential; the password itself stays
+// under the host secret name derived from the temporary host's catalog ID.
+func quickConnectCredentialName(protocol hostProtocol, address string) string {
+	kind := "ssh"
+	switch protocol {
+	case protocolTelnet:
+		kind = "telnet"
+	case protocolVNC:
+		kind = "vnc"
+	case protocolRDP:
+		kind = "rdp"
+	case protocolSPICE:
+		kind = "spice"
+	}
+	return "quick-connect:" + kind + ":" + strings.ToLower(strings.TrimSpace(address))
+}
+
+func encodeQuickConnectCredential(user string, port uint16) string {
+	return strconv.FormatUint(uint64(port), 10) + "\x00" + user
+}
+
+func decodeQuickConnectCredential(value string) (user string, port uint16, ok bool) {
+	portText, user, found := strings.Cut(value, "\x00")
+	if !found || user == "" {
+		return "", 0, false
+	}
+	parsed, err := strconv.ParseUint(portText, 10, 16)
+	if err != nil || parsed == 0 {
+		return "", 0, false
+	}
+	return user, uint16(parsed), true
+}
+
+// rememberedQuickConnectAccount returns the account and port saved for the
+// typed address and protocol. A query that names another port does not borrow
+// the saved account; the key is read only when the vault is already unlocked.
+func (state *State) rememberedQuickConnectAccount(protocol hostProtocol, address string, port uint16, explicitPort bool) (string, uint16, bool) {
+	vaultFile := state.secrets.vault
+	if vaultFile == nil || vaultFile.Len() == 0 || vaultFile.NeedsConversion() {
+		return "", 0, false
+	}
+	if !vaultFile.KeyLoaded() && vaultFile.PrepareIfUnlocked() != nil {
+		return "", 0, false
+	}
+	raw, found, err := vaultFile.GetIfKeyLoaded(quickConnectCredentialName(protocol, address))
+	if err != nil || !found {
+		return "", 0, false
+	}
+	user, savedPort, ok := decodeQuickConnectCredential(raw)
+	if !ok || (explicitPort && port != savedPort) {
+		return "", 0, false
+	}
+	return user, savedPort, true
+}
 
 // passwordName and otpSecretName are the secrets of the host the prompt of a
 // session is about (see hostCatalog.secretOwner).
@@ -203,7 +264,7 @@ func (session *Session) hasSentOTP(endpoint sshconn.Endpoint, role sshconn.Endpo
 	if endpoint.Host == "" {
 		endpoint, role = session.endpoint, session.role
 	}
-	return session.otpSent[otpEndpoint{endpoint, role}]
+	return session.freshOTP || session.otpSent[otpEndpoint{endpoint, role}]
 }
 
 func (session *Session) recordOTPSent() {
@@ -222,13 +283,16 @@ func (state *State) autofill(session *Session) autofillResult {
 		return state.autofillOTP(session)
 	}
 	totpName := state.promptPasswordTOTP(session, session.questions)
+	if session.freshOTP && totpName != "" {
+		return autofillNone
+	}
 	name, kind := state.promptSecret(session, totpName)
 	var value string
 	if kind == secretPassword && session.role == sshconn.EndpointTarget && session.host.linkPassword != "" {
 		value = session.host.linkPassword
 		session.host.linkPassword = ""
 		name = ""
-	} else if kind == secretPassword && session.inheritedPassword != "" {
+	} else if kind == secretPassword && session.role == sshconn.EndpointTarget && session.inheritedPassword != "" {
 		if session.inheritedPasswordName == name {
 			value = session.inheritedPassword
 			name = ""
@@ -240,7 +304,7 @@ func (state *State) autofill(session *Session) autofillResult {
 		if name == "" || vaultFile == nil || vaultFile.Len() == 0 {
 			return autofillNone
 		}
-		saved, found, err := vaultFile.Get(name)
+		saved, found, err := vaultFile.GetIfKeyLoaded(name)
 		if err != nil || !found {
 			return autofillNone
 		}
@@ -252,7 +316,11 @@ func (state *State) autofill(session *Session) autofillResult {
 		if !ok {
 			return autofillNone
 		}
-		session.conn.SubmitPassword(password)
+		if totpName == "" && !isCombinedOTPQuestion(session.questions) {
+			submitReusablePassword(session.conn, password)
+		} else {
+			session.conn.SubmitPassword(password)
+		}
 		session.typedPendingName, session.typedPendingValue = state.passwordName(session), value
 		if isCombinedOTPQuestion(session.questions) {
 			session.recordOTPSent()
@@ -264,14 +332,15 @@ func (state *State) autofill(session *Session) autofillResult {
 	case secretPassphrase:
 		session.conn.SubmitKeyPassphrase(value)
 	}
-	session.answered = promptKey(session.phase, session.attempt, session.round, session.identity, session.endpoint, session.role)
+	session.answered = promptKey(session.phase, session.prompt)
 	session.filledSecret = name
 	return autofillSent
 }
 
 // canAutofill reports whether the question a connection is about to ask is one
 // the vault answers with no one's help, as a restore needs to know before it
-// decides to give up on the tab.
+// decides to give up on the tab. It reads only a key that is already in memory:
+// a locked store must not show an unlock prompt for a restore.
 func (state *State) canAutofill(session *Session, status sshconn.Status) bool {
 	owner := state.secretOwner(session.host, status.Endpoint, status.EndpointRole)
 	vaultFile := state.secrets.vault
@@ -280,7 +349,7 @@ func (state *State) canAutofill(session *Session, status sshconn.Status) bool {
 		if session.hasSentOTP(status.Endpoint, status.EndpointRole) {
 			return false
 		}
-		_, found, err := vaultFile.Get(hostSecretName(owner, hostOTPPart))
+		_, found, err := vaultFile.GetIfKeyLoaded(hostSecretName(owner, hostOTPPart))
 		return err == nil && found
 	}
 	if vaultFile == nil || vaultFile.Len() == 0 || status.Attempt > 1 || status.Round > 1 {
@@ -292,7 +361,7 @@ func (state *State) canAutofill(session *Session, status sshconn.Status) bool {
 	case status.Phase == sshconn.PhasePasswordPrompt && isPasswordQuestion(status.Questions, totpName != ""):
 		name = state.passwordSecret(session.host, status.Endpoint, status.EndpointRole)
 		if totpName != "" {
-			if _, ok := state.savedPasswordTOTP(totpName); !ok {
+			if _, ok := state.savedPasswordTOTP(totpName); !ok || session.freshOTP {
 				return false
 			}
 		}
@@ -301,7 +370,7 @@ func (state *State) canAutofill(session *Session, status sshconn.Status) bool {
 	default:
 		return false
 	}
-	_, found, err := vaultFile.Get(name)
+	_, found, err := vaultFile.GetIfKeyLoaded(name)
 	return err == nil && found
 }
 
@@ -327,7 +396,9 @@ func (state *State) forgetRefusedSecret(session *Session, name string) bool {
 func (state *State) offerToSave() {
 	state.secrets.save = false
 	vaultFile := state.secrets.vault
-	state.secrets.canSave = vaultFile != nil && vaultFile.Prepare() == nil
+	// A password prompt can open from a background reconnect; deciding whether
+	// the dialog can save must not ask the system store to unlock.
+	state.secrets.canSave = vaultFile != nil && vaultFile.PrepareIfUnlocked() == nil
 }
 
 // stageSecret keeps what the user typed, if the box to save it is ticked, until the
@@ -393,6 +464,14 @@ func (state *State) rememberSecret(session *Session) {
 		state.showActionFailure(state.messages.PasswordSave, err, fmt.Sprintf(state.messages.VaultSaveFailedFmt, state.vaultErrorText(err)))
 		return
 	}
+	if session.host.quickConnect && session.host.User != "" && session.host.Port != 0 && name == state.passwordName(session) {
+		indexName := quickConnectCredentialName(session.host.Protocol, session.host.Address)
+		indexValue := encodeQuickConnectCredential(session.host.User, session.host.Port)
+		if err := state.secrets.vault.Set(indexName, indexValue); err != nil {
+			state.showActionFailure(state.messages.PasswordSave, err, fmt.Sprintf(state.messages.VaultSaveFailedFmt, state.vaultErrorText(err)))
+			return
+		}
+	}
 	state.showActionInfo(state.messages.PasswordSave, fmt.Sprintf(state.messages.VaultSavedFmt, session.endpoint.User+"@"+session.endpoint.Host))
 }
 
@@ -449,12 +528,7 @@ func (state *State) submitVaultUnlock() {
 		return
 	}
 	state.secrets.declined = false
-	state.migrateSecretsToHosts(false)
-	state.reloadStoredIdentities() // keys that came by sync while it was locked
-	if state.sync.waitingForVault {
-		state.sync.waitingForVault = false
-		state.scheduleSync()
-	}
+	state.afterVaultKeyLoaded() // keys and names that arrived while it was locked
 	after := state.secrets.after
 	state.secrets.after = nil
 	state.closeModal()
@@ -466,28 +540,28 @@ func (state *State) submitVaultUnlock() {
 
 // declareVaultUnlockDialog declares the unlock dialog as a dialog of the
 // workbench page.
-func (state *State) declareVaultUnlockDialog(c ui.C) {
+func (state *State) declareVaultUnlockDialog() {
 	m := state.messages
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 480, m.VaultConvertDescription, withError(dialogRowHeight(c.Theme())+4, state.secrets.dialogError))
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 480, m.VaultConvertDescription, withError(dialogRowHeight(ui.PageTheme())+4, state.secrets.dialogError))
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.VaultUnlockTitle, Description: m.VaultConvertDescription, Width: 480, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitVaultUnlockDismiss, CloseID: hitVaultUnlockClose, InitialFocusID: hitVaultUnlockField,
 	})
-	dialog.Body(func() { state.declareVaultUnlockBody(c) })
+	dialog.Body(func() { state.declareVaultUnlockBody() })
 	dialog.Footer(func() {
-		if dialogButton(c, m.Cancel, components.ButtonSecondary, false).Clicked() {
-			c.After(func() { state.clickVaultUnlock(hitVaultUnlockCancel) })
+		if dialogButton(m.Cancel, components.ButtonSecondary, false).Clicked() {
+			ui.After(func() { state.clickVaultUnlock(hitVaultUnlockCancel) })
 		}
-		if dialogButton(c, m.VaultUnlockButton, components.ButtonDefault, false).Clicked() {
-			c.After(func() { state.clickVaultUnlock(hitVaultUnlockSubmit) })
+		if dialogButton(m.VaultUnlockButton, components.ButtonPrimary, false).Clicked() {
+			ui.After(func() { state.clickVaultUnlock(hitVaultUnlockSubmit) })
 		}
 	})
 }
 
 // declareVaultUnlockBody lays out the unlock dialog: the master password field,
 // painted by paintSecretInput into the slot it reserves, and the error under it.
-func (state *State) declareVaultUnlockBody(c ui.C) {
+func (state *State) declareVaultUnlockBody() {
 	secrets := &state.secrets
 	m := state.messages
 	if !secrets.unlockBound {
@@ -496,9 +570,9 @@ func (state *State) declareVaultUnlockBody(c ui.C) {
 	}
 	secrets.unlockText.Secure = !secrets.unlockShown
 	secrets.unlockText.Invalid = secrets.dialogError != ""
-	ui.Column(c).Fill().PadSides(2, 4, 0, 4).Gap(12).Children(func() {
-		ui.FormField(c, &secrets.unlockForm, m.VaultUnlockLabel).FillWidth().Height(dialogRowHeight(c.Theme())).Children(func() {
-			box := ui.TextField(c, &secrets.unlockText, m.VaultUnlockLabel, "", ui.WithID(hitVaultUnlockField))
+	ui.Column().Fill().PadSides(2, 4, 0, 4).Gap(12).Children(func() {
+		ui.FormField(&secrets.unlockForm, m.VaultUnlockLabel).FillWidth().Height(dialogRowHeight(ui.PageTheme())).Children(func() {
+			box := ui.TextField(&secrets.unlockText, m.VaultUnlockLabel, "", ui.WithID(hitVaultUnlockField))
 			icon, label := lucideIcons[iconEye], m.ShowSecret
 			if secrets.unlockShown {
 				icon, label = lucideIcons[iconEyeOff], m.HideSecret
@@ -508,11 +582,11 @@ func (state *State) declareVaultUnlockBody(c ui.C) {
 				secrets.unlockShown = !secrets.unlockShown
 			}
 		})
-		state.problemLineC(c, secrets.dialogError)
+		state.problemLineC(secrets.dialogError)
 	})
 }
 
-func (state *State) openVaultForgetFromHostDialog() {
+func (state *State) openVaultForgetFromDialog() {
 	state.secrets.forgetReturn = state.modal
 	state.openVaultForget()
 }
@@ -523,7 +597,9 @@ func (state *State) openVaultForget() {
 }
 
 func (state *State) clickVaultForget(id gfx.ID) {
-	returningHost := state.secrets.forgetReturn == modalNewHost
+	returning := state.secrets.forgetReturn
+	returningHost := returning == modalNewHost
+	returningCredential := returning == modalCredential
 	state.secrets.forgetReturn = modalNone
 	switch id {
 	case hitVaultForgetConfirm:
@@ -537,11 +613,18 @@ func (state *State) clickVaultForget(id gfx.ID) {
 					state.editor.keyLostError = ""
 					return
 				}
+				if returningCredential {
+					state.modal = modalCredential
+					state.credentialForm.dialogError = state.status
+					state.credentialForm.keyLost = false
+					return
+				}
 				state.closeModal()
 				state.showNextPrompt()
 				return
 			}
 			state.status = state.messages.VaultCleared
+			state.secrets.identitiesLoaded = false
 			state.reloadStoredIdentities()
 		}
 		if returningHost {
@@ -551,11 +634,22 @@ func (state *State) clickVaultForget(id gfx.ID) {
 			state.submitHostDialog()
 			return
 		}
+		if returningCredential {
+			state.modal = modalCredential
+			state.credentialForm.dialogError = ""
+			state.credentialForm.keyLost = false
+			state.submitCredential()
+			return
+		}
 		state.closeModal()
 		state.showNextPrompt()
 	case hitVaultForgetCancel, hitVaultForgetClose, hitVaultForgetDismiss:
 		if returningHost {
 			state.modal = modalNewHost
+			return
+		}
+		if returningCredential {
+			state.modal = modalCredential
 			return
 		}
 		state.closeModal()
@@ -565,7 +659,7 @@ func (state *State) clickVaultForget(id gfx.ID) {
 
 // declareVaultForgetDialog declares the forget dialog as a dialog of the
 // workbench page.
-func (state *State) declareVaultForgetDialog(c ui.C) {
+func (state *State) declareVaultForgetDialog() {
 	m := state.messages
 	// The text is wrapped to the body's width: 540 less the dialog's padding.
 	description := m.VaultForgetDescription
@@ -573,29 +667,28 @@ func (state *State) declareVaultForgetDialog(c ui.C) {
 		description += " " + fmt.Sprintf(m.VaultForgetKeysFmt, stored)
 	}
 	var wrapped [5]string
-	lines := c.Canvas().WrapLines(wrapped[:0], description, metrics.FontSizeM, gfx.WeightRegular, 500, len(wrapped))
+	lines := ui.Canvas().WrapLines(wrapped[:0], description, metrics.FontSizeM, gfx.WeightRegular, 500, len(wrapped))
 	state.secrets.forgetText, state.secrets.forgetLines = description, len(wrapped)
 	bodyHeight := float32(len(lines))*21 - 1
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 540, "", bodyHeight)
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 540, "", bodyHeight)
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.VaultForgetTitle, Width: 540, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitVaultForgetDismiss, CloseID: hitVaultForgetClose, InitialFocusID: hitVaultForgetCancel,
 	})
-	dialog.Body(func() { state.declareVaultForgetBody(c) })
+	dialog.Body(func() { state.declareVaultForgetBody() })
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitVaultForgetCancel, Label: m.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitVaultForgetConfirm, Label: m.VaultForgetConfirm, Variant: components.ButtonDestructive},
+		state.dialogActionFooter(components.ButtonAction{ID: hitVaultForgetCancel, Label: m.Cancel, Variant: components.ButtonSecondary},
+			components.ButtonAction{ID: hitVaultForgetConfirm, Label: m.VaultForgetConfirm, Variant: components.ButtonDanger},
 		)
 	})
 }
 
 // declareVaultForgetBody lays out the forget dialog's explanation, wrapped to
 // the lines the dialog's height was worked out from.
-func (state *State) declareVaultForgetBody(c ui.C) {
+func (state *State) declareVaultForgetBody() {
 	secrets := &state.secrets
-	ui.Paragraph(c, secrets.forgetText, secrets.forgetLines).FontSize(metrics.FontSizeM).Color(state.pal.muted).LineHeight(21)
+	ui.Paragraph(secrets.forgetText, secrets.forgetLines).FontSize(metrics.FontSizeM).Color(state.pal.muted).LineHeight(21)
 }
 
 // clickVaultSettings handles the buttons of the Saved passwords group. It
@@ -643,7 +736,7 @@ func (state *State) paintSecuritySettings(page *settingsPage) {
 		if convert {
 			actions = append(actions, components.ButtonAction{ID: hitSettingsVaultConvert, Label: m.SettingsVaultConvert})
 		}
-		actions = append(actions, components.ButtonAction{ID: hitSettingsVaultForget, Label: m.SettingsVaultForgetAll, Variant: components.ButtonOutline})
+		actions = append(actions, components.ButtonAction{ID: hitSettingsVaultForget, Label: m.SettingsVaultForgetAll, Variant: components.ButtonDefault})
 		page.group(m.SettingsGroupSecurity, func() {
 			page.actionRow(m.SettingsVault, description, count == 0, actions...)
 		})
@@ -674,21 +767,18 @@ func (state *State) secretFieldBody(problem string) float32 {
 // its help icon takes. The checkbox keeps its application identity, so the
 // window's dispatcher still handles its click; the help icon is the one part the
 // page leaves to the window.
-func (state *State) declareSaveBox(c ui.C, id gfx.ID, label, hint string, hintID gfx.ID) {
+func (state *State) declareSaveBox(id gfx.ID, label, hint string, hintID gfx.ID) {
 	s := &state.secrets
 	s.saveBoxHint, s.saveBoxHintID = hint, hintID
-	row := ui.Row(c).Fill().PadX(0).Gap(2).Items(ui.Center)
+	row := ui.Row().Fill().PadX(0).Gap(6).Items(ui.Center)
 	row.Children(func() {
-		// The checkbox is its hit extent; the square is centered in it. Pull it
-		// left so the box starts where the password field border does.
-		ui.Checkbox(c, state.pageFlag(s.save), "").Hit(id, label).MarginSides(0, 0, 0, -8)
-		ui.Text(c, label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.text).LineHeight(20).MarginSides(0, 0, 0, -6)
+		ui.Checkbox(state.pageFlag(s.save), label).Hit(id, label).Color(state.pal.text).Shrink(0)
 		if hint != "" {
-			s.saveBoxHelp = ui.Slot(c).Size(16, 16).MarginSides(0, 6, 0, 0).Shrink(0)
+			s.saveBoxHelp = ui.Slot().Size(16, 16).Shrink(0)
 		}
 		// Keep the help icon beside the label; the rest of the row stays empty
 		// instead of pushing it to the far edge.
-		ui.Spacer(c).Grow(1)
+		ui.Spacer().Grow(1)
 	})
 	if s.saveBoxDraw == nil {
 		s.saveBoxDraw = state.paintSaveBoxHelp
@@ -712,9 +802,9 @@ func (state *State) paintSaveBoxHelp(d *ui.DrawContext) {
 
 // problemLineC declares the one-line error under a dialog's fields, when
 // there is one.
-func (state *State) problemLineC(c ui.C, problem string) {
+func (state *State) problemLineC(problem string) {
 	if problem != "" {
-		ui.Text(c, problem).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).LineHeight(18)
+		ui.Text(problem).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.danger).LineHeight(18)
 	}
 }
 
@@ -738,7 +828,7 @@ func (state *State) autofillOTP(session *Session) autofillResult {
 	}
 	session.conn.SubmitPassword(secret.Code(state.options.WallNow()))
 	session.recordOTPSent()
-	session.answered = promptKey(session.phase, session.attempt, session.round, session.identity, session.endpoint, session.role)
+	session.answered = promptKey(session.phase, session.prompt)
 	if secret.Kind == otp.HOTP {
 		// The counter moves with every code used, or the next one would repeat.
 		if err := vaultFile.Set(name, secret.Next().String()); err != nil {

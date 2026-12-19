@@ -14,21 +14,24 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/document"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/desktop"
 	"motty/internal/filecontent"
 	"motty/internal/sftpclient"
 )
 
 type fileWindowManager struct {
-	mu          sync.Mutex
-	closed      bool
-	events      []fileDocumentEvent
-	documents   map[string]*fileDocument // UI thread only
-	window      *app.ContentWindow       // UI thread only
-	windowEpoch uint64                   // UI thread only; rejects stale OnClosed callbacks
-	order       []string                 // open tabs, UI thread only
-	active      string                   // UI thread only
+	mu              sync.Mutex
+	closed          bool
+	events          []fileDocumentEvent
+	documents       map[string]*fileDocument // UI thread only
+	window          *app.ContentWindow       // UI thread only
+	nextWindowEpoch uint64                   // UI thread only; monotonic generation for popup windows
+	windowEpoch     uint64                   // UI thread only; active popup window generation (0 when closed)
+	order           []string                 // open tabs, UI thread only
+	active          string                   // UI thread only
 	// pending is the last document the user asked to open: a slow load that
 	// finishes after another one must not take the visible tab back.
 	pending  string // UI thread only
@@ -36,13 +39,19 @@ type fileWindowManager struct {
 	tabStrip tabStrip
 	tabs     fileWindowTabUI
 	// page is the window's page, made on the first paint.
-	page       *ui.Page // UI thread only
-	closingAll bool     // UI thread only
-	closeQueue []string // UI thread only
-	closeDone  func()   // UI thread only
+	page          *ui.Page // UI thread only
+	closingAll    bool     // UI thread only
+	closeQueue    []string // UI thread only
+	closeDone     func()   // UI thread only
+	chipDrag      detachedChipDrag
+	pendingOrigin *gfx.Point
 }
 type fileDocumentEvent struct {
-	document                     *fileDocument
+	document *fileDocument
+	// worker is the worker that answered, when the answer came from one. A
+	// document whose worker was replaced while the answer was in flight ignores
+	// it: the new worker is asked again, and its answer is the live one.
+	worker                       *sftpclient.Worker
 	data                         []byte
 	image                        *filecontent.Image
 	decoded                      filecontent.Text
@@ -83,6 +92,8 @@ type fileDocument struct {
 	note                             *noteWindow
 	cacheKey, location, name, source string
 	local                            bool
+	inMainTab                        bool
+	tabID                            uint32
 	worker                           *sftpclient.Worker
 	window                           *app.ContentWindow
 	raw                              []byte
@@ -106,9 +117,15 @@ type fileDocument struct {
 	confirmCloseAfter       bool
 	notices                 fileNotices
 	origin                  *sftpWindow
+	originTab               *sftpPaneTab
 	view                    *sftpView
-	ui                      fileDocumentUI
-	comparison              fileComparison
+	// hostEncoding is the remote charset of the host this document was opened
+	// from, mapped to an encoding the file window can decode; empty is local
+	// or unknown. It seeds the first decode until the user picks one.
+	hostEncoding string
+	ui           fileDocumentUI
+	markdown     fileMarkdownState
+	comparison   fileComparison
 }
 
 func (state *State) postFileEvent(event fileDocumentEvent) {
@@ -120,11 +137,29 @@ func (state *State) postFileEvent(event fileDocumentEvent) {
 	}
 	m.events = append(m.events, event)
 	m.mu.Unlock()
-	state.options.Invalidate()
+	// A comparison's debounce timer posts from its own goroutine, possibly
+	// into a state that was made without a redraw callback.
+	if state.options.Invalidate != nil {
+		state.options.Invalidate()
+	}
+}
+
+// fileDocumentContainer names the container a view shows, empty for the host.
+func (state *State) fileDocumentContainer(view *sftpView, session *Session) (string, string) {
+	if view == nil || !view.container {
+		return "", ""
+	}
+	if view.paneTab != nil && view.paneTab.container != nil {
+		return view.paneTab.container.id, view.paneTab.container.name
+	}
+	if session != nil && session.files == view && session.filesContainer != nil {
+		return session.filesContainer.id, session.filesContainer.name
+	}
+	return view.transferServer, view.transferServer
 }
 
 func (state *State) openFileWindow(view *sftpView, location string, local bool) {
-	if state.options.OpenContentWindow == nil {
+	if state.options.OpenContentWindow == nil && state.terminalOnly {
 		return
 	}
 	var session *Session
@@ -134,8 +169,8 @@ func (state *State) openFileWindow(view *sftpView, location string, local bool) 
 			break
 		}
 	}
-	if view.detached != nil {
-		session = &view.detached.session
+	if view.paneTab != nil {
+		session = &view.paneTab.session
 	}
 	if session == nil {
 		return
@@ -146,7 +181,18 @@ func (state *State) openFileWindow(view *sftpView, location string, local bool) 
 		return
 	}
 	key := fmt.Sprintf("%d:%t:%s", session.ID, local, location)
+	if view.paneTab != nil {
+		key = fmt.Sprintf("tab:%d:%t:%s", view.paneTab.id, local, location)
+	}
+	containerID, containerName := state.fileDocumentContainer(view, session)
+	if containerID != "" {
+		key = "container:" + containerID + ":" + key
+	}
 	if existing := state.fileWindows.documents[key]; existing != nil {
+		if existing.inMainTab {
+			state.activateDocumentTab(existing.tabID)
+			return
+		}
 		state.fileWindows.activate(existing.cacheKey)
 		return
 	}
@@ -159,12 +205,19 @@ func (state *State) openFileWindow(view *sftpView, location string, local bool) 
 	}
 	name := view.displayFilename(path.Base(location))
 	source := session.Title + " · " + session.Address
+	if containerName != "" {
+		source = session.Title + " · " + containerName + " · " + location
+	}
 	if local {
 		name = filepath.Base(location)
 		source = state.messages.FileWindow.Local
 	}
 	d := &fileDocument{owner: state, cacheKey: key, location: location, name: name, source: source, local: local, view: view, previewMB: state.filePreviewMB, status: state.messages.FileWindow.Loading}
+	if !local {
+		d.hostEncoding = fileEncodingForHost(session.host.Encoding)
+	}
 	d.origin = view.detached
+	d.originTab = view.paneTab
 	state.fileWindows.documents[key] = d
 	state.fileWindows.pending = key
 	if local {
@@ -194,24 +247,51 @@ func (d *fileDocument) openRemoteWorker(open func() (sftpclient.Remote, error)) 
 	go func() {
 		for result := range worker.Results() {
 			if result.Operation == sftpclient.OperationOpenDocument {
-				d.owner.postFileEvent(decodeFileEvent(d, result.Data, result.Err))
+				event := decodeFileEvent(d, result.Data, result.Err)
+				event.worker = worker
+				d.owner.postFileEvent(event)
 			}
 			if result.Operation == sftpclient.OperationSaveDocument {
-				d.owner.postFileEvent(fileDocumentEvent{document: d, data: result.Data, err: result.Err, saved: true})
+				d.owner.postFileEvent(fileDocumentEvent{document: d, worker: worker, data: result.Data, err: result.Err, saved: true})
 			}
 			if result.Operation == sftpclient.OperationReadDocument {
-				d.owner.postFileEvent(fileDocumentEvent{document: d, data: result.Data, err: result.Err, compared: true})
+				d.owner.postFileEvent(fileDocumentEvent{document: d, worker: worker, data: result.Data, err: result.Err, compared: true})
 			}
 		}
 	}()
 }
 
+// resetDocumentWorker points document at the worker open makes, and stops it
+// waiting for answers the old worker will not give: the old worker's events are
+// dropped, so a read it owed is asked of the new one, and a close the user asked
+// for while it was busy goes on.
+func (state *State) resetDocumentWorker(document *fileDocument, open func() (sftpclient.Remote, error)) {
+	wasBusy := document.busy
+	if document.worker != nil {
+		document.worker.Close()
+	}
+	document.openRemoteWorker(open)
+	document.busy = false
+	document.saveInFlight = false
+	document.comparison.loading = false
+	// A comparison upload the old worker was writing will not report back, so the
+	// comparison stops saying it is saving; its upload can be asked for again.
+	document.comparison.saving = false
+	if !document.ready {
+		document.reload()
+	} else if wasBusy {
+		document.status = ""
+	}
+	if wasBusy {
+		document.resumePendingClose()
+	}
+}
+
 func (state *State) forgetSFTPDocumentAccess(view *sftpView) {
+	message := state.messages.SFTPUnavailable
 	for _, document := range state.fileWindows.documents {
 		if document.view == view && !document.local && !document.closed && document.worker != nil {
-			document.worker.Close()
-			message := state.messages.SFTPUnavailable
-			document.openRemoteWorker(func() (sftpclient.Remote, error) { return nil, errors.New(message) })
+			state.resetDocumentWorker(document, func() (sftpclient.Remote, error) { return nil, errors.New(message) })
 		}
 	}
 }
@@ -235,7 +315,34 @@ func decodeFileEvent(document *fileDocument, data []byte, err error) fileDocumen
 		return event
 	}
 	event.decoded, event.err = filecontent.Decode(data, "", document.previewLimitBytes())
+	if errors.Is(event.err, filecontent.ErrChooseEncoding) && document.hostEncoding != "" {
+		// The host's remote charset is a better guess than asking the user:
+		// a GBK host's files are in GBK. A decode that still fails keeps the
+		// original error, so the manual choice is offered as before.
+		if decoded, err := filecontent.Decode(data, document.hostEncoding, document.previewLimitBytes()); err == nil {
+			event.decoded, event.err = decoded, nil
+		}
+	}
 	return event
+}
+
+// fileEncodingForHost maps a host's remote charset to an encoding the file
+// window can decode. GB2312 shares GBK's codec; UTF-8 is automatic already.
+// A charset the file window cannot decode returns "", leaving its files to the
+// automatic detection and the manual choice.
+func fileEncodingForHost(name string) string {
+	if name == "" || name == "UTF-8" {
+		return ""
+	}
+	if name == "GB2312" {
+		return "GBK"
+	}
+	for _, candidate := range filecontent.Encodings {
+		if candidate == name {
+			return name
+		}
+	}
+	return ""
 }
 
 func (state *State) pumpFileWindows() {
@@ -250,6 +357,12 @@ func (state *State) pumpFileWindows() {
 		if state.closed || d.closed {
 			continue
 		}
+		if event.worker != nil && event.worker != d.worker {
+			// The answer belongs to a worker the document no longer uses, as one
+			// a container view left behind when it was reopened. Applying it would
+			// report an old connection's result over the live one.
+			continue
+		}
 		if event.saved || event.reinterpret || event.compared || event.diffTick || event.diffReady {
 			d.apply(event)
 			d.invalidateWindows()
@@ -257,14 +370,14 @@ func (state *State) pumpFileWindows() {
 		}
 		// Reload keeps an explicitly selected BOM-less encoding. A server-side
 		// BOM is authoritative; undecodable replacement bytes require a new choice.
-		if d.window != nil && d.image == nil && event.image == nil && d.format.Encoding != "" && !event.decoded.Format.BOM && (event.err == nil || errors.Is(event.err, filecontent.ErrChooseEncoding)) {
+		if (d.window != nil || d.inMainTab) && d.image == nil && event.image == nil && d.format.Encoding != "" && !event.decoded.Format.BOM && (event.err == nil || errors.Is(event.err, filecontent.ErrChooseEncoding)) {
 			event.decoded, event.err = filecontent.Decode(event.data, d.format.Encoding, d.previewLimitBytes())
 			if errors.Is(event.err, filecontent.ErrEncoding) {
 				event.err = filecontent.ErrChooseEncoding
 			}
 		}
 		if event.err != nil && !errors.Is(event.err, filecontent.ErrChooseEncoding) {
-			if d.window != nil {
+			if d.window != nil || d.inMainTab {
 				failedClose := d.closeAfter
 				d.busy = false
 				d.closeAfter = false
@@ -287,8 +400,10 @@ func (state *State) pumpFileWindows() {
 		}
 		d.raw, d.revision, d.image = event.data, sftpclient.Revision(sha256.Sum256(event.data)), event.image
 		d.setText(event.decoded, event.err)
-		if !m.hasTab(d) {
-			if err := m.present(d); err != nil {
+		if !d.inMainTab && !m.hasTab(d) {
+			if !state.moduleDefaultDetached(moduleDocuments) && !state.terminalOnly {
+				state.openDocumentInMainTab(d)
+			} else if err := m.present(d); err != nil {
 				state.fileOpenNotice(d.origin, state.messages.FileWindow.CannotOpen, err.Error(), components.ToastError)
 				m.forgetDocument(d)
 				continue
@@ -301,7 +416,11 @@ func (state *State) pumpFileWindows() {
 			allow := d.allowClose
 			d.allowClose = nil
 			if allow == nil {
-				allow = d.window.Close
+				if d.inMainTab {
+					allow = func() { d.owner.removeDocumentTab(d) }
+				} else if d.window != nil {
+					allow = d.window.Close
+				}
 			}
 			d.requestClose(allow)
 		}
@@ -336,6 +455,7 @@ func (d *fileDocument) fileProblem(err error) string {
 }
 
 func (d *fileDocument) setText(decoded filecontent.Text, err error) {
+	d.resetMarkdown()
 	d.busy = false
 	d.problem = ""
 	d.ready = err == nil
@@ -566,6 +686,10 @@ func (d *fileDocument) chooseEncoding(name string) {
 	}()
 }
 
+func (d *fileDocument) closePending() bool {
+	return d != nil && (d.closeAfter || d.confirm == "close" || d.confirmCloseAfter || d.allowClose != nil || d.afterClosed != nil)
+}
+
 func (d *fileDocument) requestClose(allow func()) {
 	if d.note != nil {
 		d.owner.save()
@@ -618,6 +742,9 @@ func (d *fileDocument) dispose() {
 	}
 
 	d.closeCanceled = nil
+	d.markdown.selection.EndDrag()
+	d.markdown.scrollDragging = false
+	d.markdown.scrollHovered = false
 	d.stopComparison()
 	if d.worker != nil {
 		d.worker.Close()
@@ -625,8 +752,8 @@ func (d *fileDocument) dispose() {
 	if d.owner.fileWindows.documents[d.cacheKey] == d {
 		delete(d.owner.fileWindows.documents, d.cacheKey)
 	}
-	if d.origin != nil {
-		d.origin.releaseConnection()
+	if d.originTab != nil {
+		d.originTab.releaseConnection()
 	}
 	if d.afterClosed != nil {
 		next := d.afterClosed
@@ -780,12 +907,12 @@ func (d *fileDocument) openComparisonWindow() error {
 func (d *fileDocument) comparisonConfig() app.Config {
 	base := app.Config{
 		Title: fmt.Sprintf(d.owner.messages.FileWindow.CompareWindowTitle, d.name),
-		Icon:  AppIcon(), Width: 1120, Height: 720, MinWidth: fileWindowMinWidth, MinHeight: fileWindowMinHeight, WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight, ClearColor: windowClearColor(d.owner.Theme().Background), WindowBorderColor: func() app.Color { return windowClearColor(d.owner.pal.windowStroke) }, Tree: Tree(),
+		Icon:  d.owner.WindowIcon(), Width: 1120, Height: 720, MinWidth: fileWindowMinWidth, MinHeight: fileWindowMinHeight, WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight, WindowControls: d.owner.WindowControlsStyle, ClearColor: windowClearColor(d.owner.Theme().Background), WindowBorderColor: func() app.Color { return windowClearColor(d.owner.pal.windowStroke) }, Tree: Tree(),
 		Paint: d.paintComparison, TextInput: d.comparisonTextInput, OnPointer: d.comparisonPointer,
 		OnKey: d.comparisonKey, OnShortcut: d.comparisonShortcut, OnScroll: d.comparisonScroll,
 		OnCloseRequest: d.requestComparisonClose, OnClosed: d.onComparisonClosed,
 	}
-	config := ui.Configure(d.comparisonPage(), base)
+	config := desktop.Configure(d.comparisonPage(), base)
 	config.Paint = base.Paint
 	return config
 }
@@ -819,9 +946,22 @@ func (d *fileDocument) onComparisonClosed() {
 	d.invalidateWindows()
 }
 
+func (d *fileDocument) isActive() bool {
+	if d == nil || d.closed || d.owner == nil {
+		return false
+	}
+	if d.inMainTab {
+		return d.owner.activeDocumentTabWindow() == d
+	}
+	return d.owner.fileWindows.activeDocument() == d
+}
+
 func (d *fileDocument) invalidateWindows() {
 	if d.window != nil {
 		d.window.Invalidate()
+	}
+	if d.inMainTab && d.owner != nil && d.owner.options.Invalidate != nil {
+		d.owner.options.Invalidate()
 	}
 	if d.comparison.window != nil {
 		d.comparison.window.Invalidate()
@@ -1016,6 +1156,8 @@ func (state *State) closeFileWindows() {
 	m.closed = true
 	m.events = nil
 	m.mu.Unlock()
+	state.documentTabs = nil
+	state.activeDocumentTab = 0
 	m.forceClose()
 }
 
@@ -1077,6 +1219,29 @@ func (state *State) ConfirmDocumentClose(allow func()) bool {
 			return true
 		}
 	}
+	for _, d := range state.documentTabs {
+		if d == nil || d.closed || !d.inMainTab {
+			continue
+		}
+		if d.dirty() || d.busy {
+			state.activateDocumentTab(d.tabID)
+			d.afterClosed = func() {
+				if !state.ConfirmDocumentClose(allow) {
+					allow()
+				}
+			}
+			d.requestClose(func() {
+				state.removeDocumentTab(d)
+			})
+			d.closeCanceled = func() {
+				d.afterClosed = nil
+			}
+			if state.options.Raise != nil {
+				state.options.Raise()
+			}
+			return true
+		}
+	}
 	return state.confirmSFTPWindows(func() {
 		if !state.ConfirmDocumentClose(allow) {
 			allow()
@@ -1085,17 +1250,19 @@ func (state *State) ConfirmDocumentClose(allow func()) bool {
 }
 
 func (state *State) fileOpenNotice(origin *sftpWindow, title, detail string, kind components.ToastType) {
-	if origin != nil && !origin.closed && (origin.window != nil || state.sftpTabIndex(origin.session.ID) >= 0) {
+	if origin != nil && !origin.closed {
 		origin.notices.show(title, detail, kind)
 		origin.invalidate()
 		return
 	}
 	state.fileNotices.show(title, detail, kind)
-	state.options.Invalidate()
+	if state.options.Invalidate != nil {
+		state.options.Invalidate()
+	}
 }
 
 func (state *State) fileOpenPathReason(origin *sftpWindow, title, format, location, reason string, kind components.ToastType) {
-	if origin != nil && !origin.closed && (origin.window != nil || state.sftpTabIndex(origin.session.ID) >= 0) {
+	if origin != nil && !origin.closed {
 		origin.notices.showPathReason(title, format, location, reason, kind)
 		origin.invalidate()
 		return
@@ -1137,8 +1304,8 @@ func saveLocalDocument(location string, data []byte, revision sftpclient.Revisio
 // Paint stays the document's, which paints the editor and its overlays after
 // the page lays them out.
 func (d *fileDocument) config() app.Config {
-	base := app.Config{Title: d.name + " — " + d.source, Icon: AppIcon(), Width: 1000, Height: 760, MinWidth: fileWindowMinWidth, MinHeight: fileWindowMinHeight, WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight, ClearColor: windowClearColor(d.owner.Theme().Background), WindowBorderColor: func() app.Color { return windowClearColor(d.owner.pal.windowStroke) }, Tree: Tree(), Paint: d.paint, TextInput: d.textInput, OnPointer: d.pointer, OnKey: d.key, OnShortcut: d.shortcut, OnScroll: d.scroll, OnCloseRequest: d.requestClose, OnClosed: d.onClosed}
-	config := ui.Configure(d.windowPage(), base)
+	base := app.Config{Title: d.name + " — " + d.source, Icon: d.owner.WindowIcon(), Width: 1000, Height: 760, MinWidth: fileWindowMinWidth, MinHeight: fileWindowMinHeight, WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight, WindowControls: d.owner.WindowControlsStyle, ClearColor: windowClearColor(d.owner.Theme().Background), WindowBorderColor: func() app.Color { return windowClearColor(d.owner.pal.windowStroke) }, Tree: Tree(), Paint: d.paint, TextInput: d.textInput, OnPointer: d.pointer, OnKey: d.key, OnShortcut: d.shortcut, OnScroll: d.scroll, OnCloseRequest: d.requestClose, OnClosed: d.onClosed}
+	config := desktop.Configure(d.windowPage(), base)
 	config.Paint = base.Paint
 	return config
 }

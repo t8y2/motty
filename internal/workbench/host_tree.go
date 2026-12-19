@@ -32,7 +32,6 @@ type hostCatalogList struct {
 
 	// c is the declaration being used while the Tree asks content for its rows:
 	// ui.Tree calls content during the declaration it is part of.
-	c ui.C
 	// area is the Tree that paints the rows. Its rectangle is read after the
 	// page is laid out.
 	area ui.Box
@@ -61,12 +60,7 @@ type hostCatalogList struct {
 	// rowWidth is the width the Tree gives each row, as the declaration worked
 	// it out from the bar's reserved strip; the row content is laid out to it.
 	rowWidth float32
-	// showNotes says the rows reserve a notes column: the catalog has notes to
-	// show, the field is on, and this frame's width leaves the other columns
-	// their room. notesAvailable is the catalog half of that answer, kept for
-	// the row declaration.
-	showNotes      bool
-	notesAvailable bool
+	columns  hostListColumns
 	// drawers are reused row painters, one per row the Tree declares in a
 	// paint. They carry their own row index, so the Draw of each row reads the
 	// right row after the whole tree has been declared.
@@ -88,7 +82,9 @@ type hostRowDrawer struct {
 	name       ui.Box
 	subtitle   ui.Box
 	address    ui.Box
+	notes      ui.Box
 	groupCheck ui.Box
+	tip        hostTipCache
 }
 
 func (d *hostRowDrawer) paint(ctx *ui.DrawContext) { d.owner.paintHostListRow(ctx, d) }
@@ -101,6 +97,8 @@ func (state *State) hostListFns() *hostCatalogList {
 		return list
 	}
 	list.node = state.hostListNode
+	list.columns.handlers.Pointer = state.hostColumnPointer
+	list.columns.draw = state.paintHostColumnDividers
 	list.label = state.hostListLabel
 	list.key = state.hostListKey
 	list.canDrop = state.hostListCanDrop
@@ -182,6 +180,11 @@ func (state *State) hostListCanDrop(from, to int, where ui.TreeDrop) bool {
 		}
 		return false
 	}
+	if target.Kind == hostTreeHost {
+		// A group dropped above or below a host takes that host's gap, so it can
+		// sit between two hosts of one level rather than only beside another group.
+		return where != ui.TreeDropInside && state.hostGroupBesideHostAllowed(source.GroupIndex, target.HostIndex)
+	}
 	if target.Kind != hostTreeGroup {
 		return false
 	}
@@ -222,13 +225,10 @@ func (state *State) hostGroupMoveAllowed(source, parent int) bool {
 // declaration left. The painter is reused, so a paint allocates no closure per
 // row.
 func (state *State) hostListDeclareRow(i int) {
-	c := state.hostList.c
-	if c == nil {
-		return
-	}
+
 	d := state.hostList.drawer(state, i)
-	d.avatar, d.light, d.grip, d.check, d.name, d.subtitle, d.address, d.groupCheck = ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}
-	ui.Slot(c).Fill().Draw(d.fn).Children(func() { state.declareHostListRowContent(c, d) })
+	d.avatar, d.light, d.grip, d.check, d.name, d.subtitle, d.address, d.notes, d.groupCheck = ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}
+	ui.Slot().Fill().Draw(d.fn).Children(func() { state.declareHostListRowContent(d) })
 }
 
 // drawer returns a painter for the next row the Tree declares. The index of the
@@ -412,7 +412,7 @@ func (state *State) hostListPointer(event gfx.PointerEvent) (gfx.EventResult, bo
 // header the window paints by hand, and, in the list view, the Tree that paints
 // the rows. Both are placed by the workspace slot's edges, so their geometry is
 // the slot's and not a copy of it.
-func (state *State) declareHostsWorkspace(c ui.C) {
+func (state *State) declareHostsWorkspace() {
 	list := state.hostListFns()
 	state.hostSideFns()
 	if cap(state.groupActions.rows) < len(state.hostGroups) {
@@ -430,31 +430,31 @@ func (state *State) declareHostsWorkspace(c ui.C) {
 	layout := state.hostsLayout(width, height)
 	state.hostSide.visible = layout.sideVisible
 	state.hostSide.visibleWidth = layout.side.Width
-	state.chrome.headerPlan = state.hostsHeaderPlan(c.Canvas(), layout)
+	state.chrome.headerPlan = state.hostsHeaderPlan(ui.Canvas(), layout)
 	state.chrome.headerBoxes = hostsHeaderBoxes{}
 	if layout.sideVisible {
-		state.declareHostsSide(c, layout)
-		state.declareHostsSplit(c, layout)
+		state.declareHostsSide(layout)
+		state.declareHostsSplit(layout)
 	}
-	state.declareHostsRightHeader(c, layout, state.chrome.headerPlan)
+	state.declareHostsRightHeader(layout, state.chrome.headerPlan)
 	if len(state.hostTreeRows) == 0 {
 		// The page owns the empty state too: the window paints only its icon and
 		// action after the page has laid them out.
 		m := state.messages
 		switch {
 		case len(state.hosts) == 0:
-			state.declareEmptyPageRegion(c, layout.list, m.HostsEmpty, m.HostsEmptySub, m.NewHost, state.pal.muted, hitAddHostEmpty, iconHosts, true)
+			state.declareEmptyPageRegion(layout.list, m.HostsEmpty, m.HostsEmptySub, m.NewHost, state.pal.muted, hitAddHostEmpty, iconHosts, true)
 		case len(state.visible) == 0:
-			state.declareEmptyPageRegion(c, layout.list, m.NoMatches, m.NoMatchesSub, "", state.pal.muted, gfx.ID{}, 0, false)
+			state.declareEmptyPageRegion(layout.list, m.NoMatches, m.NoMatchesSub, "", state.pal.muted, gfx.ID{}, 0, false)
 		}
 		// The toolbar is declared after the rows so Tab walks them first, as it did
 		// when the window painted the toolbar by hand after the page.
-		state.declareHostsToolbar(c, width, state.chrome.headerPlan)
+		state.declareHostsToolbar(width, state.chrome.headerPlan)
 	}
 	if state.hostView == hostViewGrid && len(state.hostTreeRows) > 0 {
-		state.declareHostGrid(c, layout.list)
+		state.declareHostGrid(layout.list)
 		list.scrollLive = false
-		state.declareHostsToolbar(c, width, state.chrome.headerPlan)
+		state.declareHostsToolbar(width, state.chrome.headerPlan)
 		return
 	}
 	if len(state.hostTreeRows) == 0 {
@@ -471,10 +471,9 @@ func (state *State) declareHostsWorkspace(c ui.C) {
 		list.rowWidth = room.Width
 	}
 	right := width - room.X - list.rowWidth
-	state.applyHostListScroll(c.Canvas(), content)
+	state.applyHostListScroll(ui.Canvas(), content)
 	list.tree.RowHeight = hostRowHeight
-	list.notesAvailable = state.hostNotesColumnVisible()
-	list.showNotes = state.hostListNotesColumn()
+	state.declareHostColumns(room)
 	// The rows are not draggable while they are being sorted by hand: the sort
 	// overlay owns the pointer then.
 	if state.hostSort.enabled {
@@ -483,36 +482,18 @@ func (state *State) declareHostsWorkspace(c ui.C) {
 		list.tree.CanDrop = list.canDrop
 	}
 	list.next = 0
-	list.c = c
-	area := ui.Tree(c, &list.tree, len(state.hostTreeRows), list.label, list.content).
+
+	area := ui.Tree(&list.tree, len(state.hostTreeRows), list.label, list.content).
 		Absolute().Left(room.X).Right(right).Top(room.Y).Bottom(hostsBodyBottom).
 		Scrollbars().ScrollbarSize(hostListBarWidth)
-	list.c = nil
 	// The sort overlay is not a page element: it starts before the rows paint
 	// their handles and ends after them, as the list has always painted it.
 	area.Draw(list.sortUnder).DrawOver(list.sortOver)
 	list.area = area
 	list.scroll = area.ScrollState()
 	list.scrollLive = true
-	state.hostListChanges(c, list)
-	state.declareHostsToolbar(c, width, state.chrome.headerPlan)
-}
-
-// hostListNotesColumn reports whether this frame's rows reserve a notes column:
-// the catalog has notes, and the deepest visible row still leaves the other
-// columns their least widths. Deciding it for the whole list keeps every row's
-// columns in the same place, including rows nested in groups.
-func (state *State) hostListNotesColumn() bool {
-	if !state.hostNotesColumnVisible() || !state.hostFields.notesVisible() {
-		return false
-	}
-	indent := float32(0)
-	for _, entry := range state.hostTreeRows {
-		if entry.Kind == hostTreeHost {
-			indent = max(indent, float32(entry.Depth)*hostTreeIndent)
-		}
-	}
-	return hostRowColumnsFor(state.hostList.rowWidth, indent, state.hostFields, true).showNotes
+	state.hostListChanges(list)
+	state.declareHostsToolbar(width, state.chrome.headerPlan)
 }
 
 // drawHostSortUnder starts the reorder overlay in the Tree's room, and
@@ -539,7 +520,7 @@ func (state *State) beginHostsPaint() {
 // and border. declareShell lays the slot out from the same state; the size here
 // only decides the header's rows and the bar's strip.
 func (state *State) hostsWorkspaceSize() (width, height float32) {
-	width = state.viewport.Width - state.toolbarDockSideReserveFor(true, false) - navigationWidth - state.chrome.shellCardAssistant - state.chrome.shellCardRight - 2*workspaceBorder
+	width = state.viewport.Width - state.toolbarDockSideReserveFor(true, false) - state.sectionCardLeft() - state.chrome.shellCardAssistant - state.chrome.shellCardRight - 2*workspaceBorder
 	height = state.viewport.Height - windowBarHeight - state.toolbarDockBottomReserve(false) - state.sectionCardBottom() - 2*workspaceBorder
 	return max(width, 0), max(height, 0)
 }
@@ -595,17 +576,17 @@ func (state *State) applyHostListScroll(canvas *gfx.Canvas, content float32) {
 
 // hostListChanges applies what the user did to the Tree in this declaration: the
 // changes that rearrange the rows run after the paint that declared them.
-func (state *State) hostListChanges(c ui.C, list *hostCatalogList) {
+func (state *State) hostListChanges(list *hostCatalogList) {
 	rows := state.hostTreeRows
 	if i, ok := list.tree.Toggled(); ok && i >= 0 && i < len(rows) && rows[i].Kind == hostTreeGroup {
 		group := rows[i].GroupIndex
-		c.After(func() { state.toggleHostGroup(group) })
+		ui.After(func() { state.toggleHostGroup(group) })
 	}
 	if i, ok := list.tree.Chosen(); ok && i >= 0 && i < len(rows) {
 		entry := rows[i]
 		if entry.Kind == hostTreeGroup {
 			group := entry.GroupIndex
-			c.After(func() { state.toggleHostGroup(group) })
+			ui.After(func() { state.toggleHostGroup(group) })
 		} else {
 			host := state.hosts[entry.HostIndex]
 			state.selectedHostID = host.ID
@@ -619,7 +600,7 @@ func (state *State) hostListChanges(c ui.C, list *hostCatalogList) {
 			switch target.Kind {
 			case hostTreeGroup:
 				group := state.hostGroups[target.GroupIndex].Name
-				c.After(func() {
+				ui.After(func() {
 					if state.activeSection != sectionHosts || state.modal != modalNone {
 						return
 					}
@@ -628,7 +609,7 @@ func (state *State) hostListChanges(c ui.C, list *hostCatalogList) {
 			case hostTreeHost:
 				targetID := state.hosts[target.HostIndex].ID
 				after := move.Where == ui.TreeDropAfter
-				c.After(func() {
+				ui.After(func() {
 					if state.activeSection != sectionHosts || state.modal != modalNone {
 						return
 					}
@@ -637,13 +618,29 @@ func (state *State) hostListChanges(c ui.C, list *hostCatalogList) {
 			}
 			return
 		}
+		if source.Kind == hostTreeGroup && target.Kind == hostTreeHost {
+			path := state.hostGroups[source.GroupIndex].Name
+			hostID := state.hosts[target.HostIndex].ID
+			after := move.Where == ui.TreeDropAfter
+			ui.After(func() {
+				if state.activeSection != sectionHosts || state.modal != modalNone {
+					return
+				}
+				groupIndex := state.hostGroupIndex(path)
+				hostIndex := state.hostIndex(hostID)
+				if !state.placeHostGroupBesideHost(groupIndex, hostIndex, after) {
+					state.status, state.dialogError = state.dialogError, ""
+				}
+			})
+			return
+		}
 		if source.Kind == hostTreeGroup && target.Kind == hostTreeGroup {
 			path := state.hostGroups[source.GroupIndex].Name
 			parent := state.hostGroups[target.GroupIndex].Name
 			if path != "" {
 				switch move.Where {
 				case ui.TreeDropInside:
-					c.After(func() {
+					ui.After(func() {
 						if state.activeSection != sectionHosts || state.modal != modalNone {
 							return
 						}
@@ -653,7 +650,7 @@ func (state *State) hostListChanges(c ui.C, list *hostCatalogList) {
 					})
 				case ui.TreeDropBefore, ui.TreeDropAfter:
 					after := move.Where == ui.TreeDropAfter
-					c.After(func() {
+					ui.After(func() {
 						if state.activeSection != sectionHosts || state.modal != modalNone {
 							return
 						}

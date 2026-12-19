@@ -59,6 +59,14 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       alternates: { languages: languages('/changelog') },
     });
 
+    entries.push({
+      url: absolute(localePath(lang, '/contributors')),
+      lastModified: lastCommitDate('data/contributors.json'),
+      changeFrequency: 'weekly',
+      priority: 0.7,
+      alternates: { languages: languages('/contributors') },
+    });
+
     for (const page of source.getPages(lang)) {
       const path = docsPath(page.slugs);
       entries.push({

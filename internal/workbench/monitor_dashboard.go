@@ -155,7 +155,7 @@ func (d *dashboardState) panelDefinitions() []monitoring.Panel {
 }
 
 func dashboardHostEligible(h Host) bool {
-	return h.isSSH() && !h.bootTerminal() && !h.interactiveOnly() && h.ID != localHostID
+	return h.isSSH() && !h.bootTerminal() && !h.probesDisabled() && h.ID != localHostID
 }
 
 func (s *State) dashboardPanel() *monitoring.Panel {
@@ -251,6 +251,8 @@ func (s *State) connectDashboardSource(source *dashboardSource) {
 	v.otpSent = nil
 	v.attempt = 0
 	v.round = 0
+	v.prompt = 0
+	v.exchange, v.seenExchange, v.factorAccepted = 0, 0, false
 	v.passwordSaveChoice = false
 	v.questions = nil
 	v.err = nil
@@ -268,7 +270,7 @@ func (s *State) connectDashboardSource(source *dashboardSource) {
 	}
 	v.conn, v.shared = nil, false
 	if s.shareConnections == shareConnectionsOn {
-		if shared, _ := s.shareFrom(v, v.host); shared != nil {
+		if shared, _ := s.shareFrom(v, v.host, 0); shared != nil {
 			v.conn, v.shared = shared, true
 		}
 	}
@@ -338,7 +340,8 @@ func (s *State) pumpDashboard() {
 		}
 		status := v.conn.Status()
 		if status.Version != v.version || status.Phase != v.phase {
-			v.version, v.phase, v.attempt, v.round = status.Version, status.Phase, status.Attempt, status.Round
+			v.version, v.phase = status.Version, status.Phase
+			s.adoptAuthPrompt(v, status)
 			v.hostKey, v.questions, v.identity = status.HostKey, status.Questions, status.IdentityPath
 			v.role, v.err = status.EndpointRole, status.Err
 			if status.Endpoint.Host != "" {
@@ -651,6 +654,11 @@ func (s *State) clickDashboard(id gfx.ID) bool {
 	}
 	p := s.dashboardPanel()
 	switch {
+	case id.Scope() == hitDashboardGPULayoutList && p != nil:
+		if h, ok := s.hostByID(uint32(item(id))); ok {
+			r := s.dashboardRow(p, h.CatalogID, int(d.body.Width))
+			r.gpuAll = !r.gpuAll
+		}
 	case id.Scope() == hitDashboardGPUSelect && p != nil:
 		if h, ok := s.hostByID(uint32(item(id) / remotestats.MaxGPUs)); ok {
 			r := s.dashboardRow(p, h.CatalogID, int(d.body.Width))

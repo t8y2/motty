@@ -11,6 +11,15 @@ type sftpWindowSort struct {
 	descending bool
 }
 
+const sftpSortCreated = int(sftpColumnCount)
+
+var sftpDefaultOrders = [...]sftpWindowSort{
+	{column: int(sftpColumnName)},
+	{column: sftpSortCreated, descending: true}, {column: sftpSortCreated},
+	{column: int(sftpColumnModified), descending: true}, {column: int(sftpColumnModified)},
+	{column: int(sftpColumnSize)}, {column: int(sftpColumnSize), descending: true},
+}
+
 func (order *sftpWindowSort) toggle(column int) {
 	if order.column == column {
 		order.descending = !order.descending
@@ -19,9 +28,33 @@ func (order *sftpWindowSort) toggle(column int) {
 	}
 }
 
-func (w *sftpWindow) sortFolder(local bool) {
-	w.folder(local).sortRows(w.ui.sort[sideIndex(local)])
-	w.selectionChanged(local)
+func (w *sftpWindow) sortFolderOnSide(side int) {
+	tab := w.visibleTabOn(side)
+	if tab == nil {
+		return
+	}
+	w.sortTabFolder(tab)
+}
+
+func (w *sftpWindow) sortTabFolder(tab *sftpPaneTab) {
+	if tab == nil {
+		return
+	}
+	if folder := tab.folder(); folder != nil {
+		folder.sortRows(tab.sort)
+		w.markTabSelectionChanged(tab)
+	}
+}
+
+func (w *sftpWindow) sortFolderToTopOnSide(side int) {
+	tab := w.visibleTabOn(side)
+	if tab == nil {
+		return
+	}
+	w.sortTabFolder(tab)
+	if folder := tab.folder(); folder != nil {
+		folder.resetSFTPListToTop()
+	}
 }
 
 func (folder *sftpFolder) sortRows(order sftpWindowSort) {
@@ -50,7 +83,20 @@ func (folder *sftpFolder) sortRows(order sftpWindowSort) {
 		result := 0
 		switch sftpColumnKey(order.column) {
 		case sftpColumnSize:
-			result = cmp.Compare(a.entry.Size, b.entry.Size)
+			if !a.entry.IsDir() {
+				result = cmp.Compare(a.entry.Size, b.entry.Size)
+			}
+		case sftpColumnKey(sftpSortCreated):
+			if a.entry.CreatedTime.IsZero() != b.entry.CreatedTime.IsZero() {
+				if a.entry.CreatedTime.IsZero() {
+					return 1
+				}
+				return -1
+			}
+			if a.entry.CreatedTime.IsZero() {
+				return strings.Compare(a.sortName, b.sortName)
+			}
+			result = a.entry.CreatedTime.Compare(b.entry.CreatedTime)
 		case sftpColumnModified:
 			result = a.entry.ModTime.Compare(b.entry.ModTime)
 		case sftpColumnOwner:
@@ -88,24 +134,33 @@ func (folder *sftpFolder) sortRows(order sftpWindowSort) {
 	folder.listPendingFirst = folder.first
 }
 
-func (view *sftpView) sortFilteredFolder(local bool) {
-	if view.detached != nil {
-		view.detached.sortFolder(local)
-	} else {
-		folder := &view.sftpFolder
-		if local {
-			folder = &view.lfolder
-		}
-		if folder.sortChosen {
-			folder.sortRows(folder.sortOrder)
-		}
-	}
+func (folder *sftpFolder) resetSFTPListToTop() {
+	folder.first = 0
+	folder.scrollOffset = 0
+	folder.listNeedsSeed = true
+	folder.listPendingFirst = 0
 }
 
-// Resolve by owning browser, never by whichever tab happens to be active.
+func (view *sftpView) sortFilteredFolder(local bool) {
+	if view.detached != nil && view.paneTab != nil {
+		view.detached.sortTabFolder(view.paneTab)
+		return
+	}
+	folder := &view.sftpFolder
+	if local {
+		folder = &view.lfolder
+	}
+	folder.sortRows(folder.sortOrder)
+}
+
+// Resolve by owning browser tab or terminal session, never by whichever tab
+// happens to be active.
 func (state *State) sftpSession(view *sftpView) (*Session, bool) {
-	if view.detached != nil {
-		return &view.detached.session, !view.detached.closed
+	if view == nil {
+		return nil, false
+	}
+	if view.paneTab != nil {
+		return &view.paneTab.session, !view.paneTab.closed
 	}
 	for i := range state.sessions {
 		if state.sessions[i].files == view {

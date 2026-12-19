@@ -11,6 +11,7 @@ import (
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/cmdhistory"
 	"motty/internal/completion"
@@ -23,7 +24,8 @@ import (
 //
 // Ownership: the catalog and its matcher are UI-free (package completion); what
 // a terminal shows and what bytes reach the shell stay the application's. The
-// list itself is a Viva popover painted over the grid, anchored to the cursor.
+// list itself is a Viva popover painted over the grid, hanging from the start of
+// the input just past the prompt.
 //
 // The catalog is data: nothing in it is executed and no completion runs a
 // command, looks at files, or asks the shell what it supports. History is read
@@ -124,15 +126,18 @@ const (
 	completionHistoryRows = 5
 	// completionRowHeight is one candidate row.
 	completionRowHeight = float32(24)
-	// The width follows the widest row but never drops below the menus' own
-	// minimum, and leaves room for the leading icon before the text.
-	completionMinWidth  = float32(144)
-	completionMaxWidth  = float32(560)
-	completionIconSize  = float32(14)
-	completionIconInset = float32(6)
-	completionIconGap   = float32(7)
-	completionTextEnd   = float32(8)
-	completionTextInset = float32(8)
+	// The list has a fixed width for the terminal: a fraction of its width
+	// within the menus' own minimum and a maximum that leaves room for the
+	// leading icon and two columns of text. Following the widest candidate
+	// instead would resize the panel as the rows filter or change.
+	completionWidthFraction = float32(0.5)
+	completionMinWidth      = float32(144)
+	completionMaxWidth      = float32(560)
+	completionIconSize      = float32(14)
+	completionIconInset     = float32(6)
+	completionIconGap       = float32(7)
+	completionTextEnd       = float32(8)
+	completionTextInset     = float32(8)
 	// completionTextStart is where a row's text begins when the list has path
 	// rows and therefore a glyph column.
 	completionTextStart = completionIconInset + completionIconSize + completionIconGap
@@ -240,7 +245,6 @@ type completionPopup struct {
 	// between paints so its scope and presence stay stable. body/draw are
 	// stored so an open list allocates no closures.
 	open        bool
-	c           ui.C
 	body        func()
 	draw        func(*ui.DrawContext)
 	slotHeight  float32
@@ -260,8 +264,9 @@ type completionCycle struct {
 }
 
 // completionCycleLine is what typing one row leaves on the prompt. A send row
-// opens the quick command's send flow rather than typing into the shell, so it
-// keeps the line the user typed; a row that names a label replaces it whole.
+// holds a command that cannot be typed as one line, so a Tab preview keeps the
+// line the user typed rather than putting a line break there; Enter accepts the
+// row and pastes the command. A row that names a label replaces it whole.
 func completionCycleLine(base string, candidate completion.Candidate) string {
 	if candidate.SnippetSend {
 		return base
@@ -274,7 +279,7 @@ func completionCycleLine(base string, candidate completion.Candidate) string {
 
 // completionCycleRow reports whether a row can be stepped onto with Tab: either
 // it puts text on the line, or it is a quick-command send row that keeps the
-// typed line and opens the send flow on Enter.
+// typed line and pastes the command on Enter.
 func completionCycleRow(candidate completion.Candidate) bool {
 	return candidate.Insert != "" || candidate.SnippetSend
 }
@@ -672,7 +677,7 @@ func (state *State) openCompletionList(session *Session) {
 	if !ok || strings.TrimSpace(line) == "" {
 		return
 	}
-	candidates, loading := state.completionCandidates(session, line)
+	candidates, loading := state.completionCandidates(session, line, false)
 	if len(candidates) == 0 && !loading {
 		return
 	}
@@ -697,7 +702,7 @@ func (state *State) dismissCompletion(session *Session) {
 		if line, ok := session.term.recorder.LineAllowingSuggestion(cmdhistory.TermScreen{Term: session.term.screen}); ok {
 			if ctx, ok := pathcomp.Parse(line); ok {
 				key := ""
-				if ctx.Path {
+				if ctx.Path && !ctx.Separate {
 					if target, ok := state.completionPathTarget(session, ctx); ok {
 						key = target.key
 					}
@@ -733,15 +738,16 @@ func (state *State) completionRebuild(session *Session) {
 	var candidates []completion.Candidate
 	var loading bool
 	if list.auto {
-		// A path position keeps its own menu; every other position merges the
-		// catalog and history as the shortcut's list does.
-		if ctx, ok := pathcomp.Parse(line); ok && ctx.Path {
+		// Before the space in "cd ", the user is still typing a command.
+		// Keep history alongside paths until they start the argument.
+		ctx, ok := pathcomp.Parse(line)
+		if ok && ctx.Path && !ctx.Separate {
 			candidates, loading = state.completionPathCandidates(session, line)
 		} else {
-			candidates, loading = state.completionCandidates(session, line)
+			candidates, loading = state.completionCandidates(session, line, ctx.Separate)
 		}
 	} else {
-		candidates, loading = state.completionCandidates(session, line)
+		candidates, loading = state.completionCandidates(session, line, false)
 	}
 	if len(candidates) == 0 && !loading {
 		state.closeCompletionList()
@@ -858,7 +864,7 @@ func (state *State) completionMaybeAuto(session *Session) {
 	if !ok {
 		return
 	}
-	if ctx.Path {
+	if ctx.Path && !ctx.Separate {
 		target, ok := state.completionPathTarget(session, ctx)
 		if !ok {
 			return
@@ -886,8 +892,8 @@ func (state *State) completionMaybeAuto(session *Session) {
 	if state.completionDismissed(t, key) {
 		return
 	}
-	candidates, loading := state.completionCandidates(session, line)
-	if loading || len(candidates) == 0 {
+	candidates, loading := state.completionCandidates(session, line, ctx.Separate)
+	if loading && !ctx.Separate || len(candidates) == 0 {
 		return
 	}
 	state.completion.list = completionPopup{
@@ -918,7 +924,7 @@ func commandCompletionKey(ctx pathcomp.Context) string {
 // completionCandidates merges the paths of a path position with the host's
 // history, newest first, and the catalog's stable order. Duplicates are dropped
 // by what they would insert.
-func (state *State) completionCandidates(session *Session, line string) ([]completion.Candidate, bool) {
+func (state *State) completionCandidates(session *Session, line string, historyFirst bool) ([]completion.Candidate, bool) {
 	if cmdhistory.Secret(line) {
 		return nil, false
 	}
@@ -929,7 +935,8 @@ func (state *State) completionCandidates(session *Session, line string) ([]compl
 		if len(candidates) >= completion.MaxCandidates {
 			return
 		}
-		// A send row carries no text to insert: it opens the snippet send flow.
+		// A send row carries no text to insert: it names the quick command
+		// whose own text is pasted onto the prompt.
 		if candidate.Insert == "" && !candidate.SnippetSend {
 			return
 		}
@@ -950,10 +957,12 @@ func (state *State) completionCandidates(session *Session, line string) ([]compl
 		seen[key] = struct{}{}
 		candidates = append(candidates, candidate)
 	}
-	// Paths come first: where the line names a file, the user is most likely
-	// choosing one, and the shell's own candidate is the shortest.
-	for _, candidate := range pathRows {
-		add(candidate)
+	// A directory can fill the entire list. Give history the first rows
+	// while completing the command word, and paths priority in arguments.
+	if !historyFirst {
+		for _, candidate := range pathRows {
+			add(candidate)
+		}
 	}
 	if state.historySuggestionsAvailable(session) {
 		// The host's own commands come first; the merged history of every host
@@ -1003,6 +1012,11 @@ func (state *State) completionCandidates(session *Session, line string) ([]compl
 			add(completion.Candidate{Text: entry.Command, Insert: insertText, Desc: humanRelativeTime(now, entry.Used, state.messages.Completion), Kind: completion.KindCommand})
 		}
 	}
+	if historyFirst {
+		for _, candidate := range pathRows {
+			add(candidate)
+		}
+	}
 	state.addSnippetCandidates(line, add)
 	if catalog := state.completionCatalog(); catalog != nil {
 		if result := completion.Complete(catalog, line); !result.Suppressed {
@@ -1022,17 +1036,17 @@ func (state *State) completionCandidates(session *Session, line string) ([]compl
 // all named.
 //
 // A quick command is also offered when the line types its name rather than its
-// command (#2020), or a keyword from inside that name (#2156): the name is a
-// label, so accepting that row replaces the typed text with the command instead
-// of continuing it. A line that is a prefix of the command keeps the plain
-// continuation, which is the smaller change to the line and never rewrites what
-// the user typed.
+// command (#2020), a keyword from inside that name (#2156), or the name in
+// pinyin initials or syllables (#2913): the name is a label, so accepting that
+// row replaces the typed text with the command instead of continuing it. A line
+// that is a prefix of the command keeps the plain continuation, which is the
+// smaller change to the line and never rewrites what the user typed.
 //
-// A command that cannot be entered as one line cannot be typed into the prompt:
-// several lines would run as they are typed, and a template variable has no
-// value yet. Its name row is still offered, but as a send row that opens the
-// snippet flow, where the command is confirmed and sent the way the sidebar
-// sends it.
+// A command that cannot be typed as one line still has a name row: accepting it
+// pastes the command onto the prompt as text, so the code appears and waits for
+// the user's own Enter. A template variable has no value yet, so that row opens
+// the variables dialog; a line break the shell cannot paste safely opens the
+// snippet picker, which is the flow that asks before sending.
 func (state *State) addSnippetCandidates(line string, add func(completion.Candidate)) {
 	if !snippetHintLine(line) {
 		return
@@ -1040,51 +1054,69 @@ func (state *State) addSnippetCandidates(line string, add func(completion.Candid
 	for _, entry := range state.snippets.list {
 		if snippetHintCandidate(line, entry.Command) {
 			add(completion.Candidate{
-				Text:    entry.Command,
-				Insert:  entry.Command[len(line):],
-				Desc:    state.messages.Tools.SnippetsTitle,
-				Kind:    completion.KindCommand,
-				Snippet: true,
+				Text:         entry.Command,
+				Insert:       entry.Command[len(line):],
+				Desc:         state.messages.Tools.SnippetsTitle,
+				Kind:         completion.KindCommand,
+				Snippet:      true,
+				SnippetGroup: entry.Group,
+				SnippetIcon:  entry.Icon.saved(),
 			})
 		}
 	}
 	// Name matches come after every command suffix: continuing what the user
 	// typed is the smaller change. A prefix of the name is the stronger name
-	// match, so every prefix is listed before any keyword found inside a name.
-	for _, keyword := range []bool{false, true} {
+	// match, then a keyword found inside a name, then the name read in pinyin.
+	for tier := 0; tier < 3; tier++ {
 		for index := range state.snippets.list {
 			entry := &state.snippets.list[index]
 			if snippetHintCandidate(line, entry.Command) {
 				continue
 			}
-			matched := snippetNamePrefixCandidate(line, *entry)
-			if keyword {
+			var matched bool
+			switch tier {
+			case 0:
+				matched = snippetNamePrefixCandidate(line, *entry)
+			case 1:
 				matched = snippetNameKeywordCandidate(line, *entry)
+			case 2:
+				matched = snippetNamePinyinCandidate(line, *entry)
 			}
 			if !matched {
 				continue
 			}
-			if snippetTypable(entry.Command) {
-				add(completion.Candidate{
-					Text:        entry.Command,
-					Insert:      entry.Command,
-					Desc:        entry.Name,
-					Kind:        completion.KindCommand,
-					ReplaceLine: true,
-					Snippet:     true,
-				})
-				continue
-			}
-			add(completion.Candidate{
-				Text:         snippetPreview(entry.Command),
-				Desc:         entry.Name,
-				Kind:         completion.KindCommand,
-				Snippet:      true,
-				SnippetSend:  true,
-				SnippetIndex: index,
-			})
+			state.addSnippetNameCandidates(index, entry, add)
 		}
 	}
+}
+
+// addSnippetNameCandidates offers the row for a quick command the line named.
+// A command that can be typed on one line replaces the typed text with it; one
+// that cannot still has a row, which pastes the code or asks for its values.
+func (state *State) addSnippetNameCandidates(index int, entry *snippet, add func(completion.Candidate)) {
+	if snippetTypable(entry.Command) {
+		add(completion.Candidate{
+			Text:         entry.Command,
+			Insert:       entry.Command,
+			Desc:         entry.Name,
+			Kind:         completion.KindCommand,
+			ReplaceLine:  true,
+			Snippet:      true,
+			SnippetGroup: entry.Group,
+			SnippetIcon:  entry.Icon.saved(),
+		})
+		return
+	}
+	add(completion.Candidate{
+		Text:         snippetPreview(entry.Command),
+		Desc:         entry.Name,
+		Kind:         completion.KindCommand,
+		Snippet:      true,
+		SnippetSend:  true,
+		SnippetIndex: index,
+		SnippetGroup: entry.Group,
+		SnippetIcon:  entry.Icon.saved(),
+	})
 }
 
 // snippetPreview is the one-line command a send row shows: the first line of a
@@ -1120,6 +1152,13 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		}
 		return gfx.EventResult{}, false
 	}
+	// The accept-suggestion key takes the highlighted row, or the first row when
+	// none is highlighted, so the one "accept completion" key works in the list
+	// mode just as it does for the inline suggestion. The list's own keys keep
+	// their meaning even when one of them is bound as the accept key.
+	if state.acceptListSuggestion(event, session) {
+		return handled, true
+	}
 	if len(list.candidates) == 0 {
 		// A loading row has nothing to choose. Enter still runs the line; the
 		// other keys leave the terminal alone.
@@ -1151,7 +1190,7 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		if list.cycle.active {
 			if list.selected >= 0 && list.selected < len(list.candidates) && list.candidates[list.selected].SnippetSend {
 				session.term.noteAcceptedKey(event)
-				state.acceptCompletion(session)
+				state.acceptCompletionWith(session, true)
 				return handled, true
 			}
 			// Tab has already put a completion on the line (or queued a
@@ -1240,6 +1279,12 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		}
 		return handled, true
 	case gfx.KeyEnd:
+		if list.selected < 0 && state.acceptKeyIsRight() && state.shellSuggestionVisible(session) {
+			// End is the shipped accept key's alias on inline suggestions; when
+			// the shell draws one, it takes the key just as it does at a bare
+			// prompt instead of jumping to the last list row.
+			return gfx.EventResult{}, false
+		}
 		session.term.noteAcceptedKey(event)
 		list.selected = len(list.candidates) - 1
 		list.clamp()
@@ -1250,6 +1295,67 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return handled, true
 	}
 	return gfx.EventResult{}, false
+}
+
+// acceptKeyIsRight reports whether accept-suggestion is still the shipped
+// Right binding, the one for which End is an inline-suggestion alias.
+func (state *State) acceptKeyIsRight() bool {
+	return state.shortcuts.chords.Chord(shortcutAcceptSuggestion) == (keymap.Chord{Key: gfx.KeyRight})
+}
+
+// shellSuggestionVisible reports whether the shell itself paints an inline
+// suggestion after the cursor. Such a suggestion is visible text the user can
+// accept with the shell's own keys until they choose a row of Motty's list.
+func (state *State) shellSuggestionVisible(session *Session) bool {
+	if session == nil || session.term == nil {
+		return false
+	}
+	return session.term.recorder.ShellSuggestion(cmdhistory.TermScreen{Term: session.term.screen})
+}
+
+// acceptListSuggestion takes the highlighted candidate when the user presses the
+// accept-suggestion key (Right by default), or the list's first candidate when
+// none is highlighted, so the one "accept completion" key works in the list
+// mode as it does for the inline suggestion. A candidate that is not on the
+// first row is taken after the arrows or Tab have moved the selection to it.
+// The keys the list itself defines — Enter, Tab, the arrows, PageUp/PageDown,
+// Home/End and Escape — keep their meaning even when the user binds one of them
+// as the accept key, because those are the list's own controls.
+func (state *State) acceptListSuggestion(event gfx.KeyEvent, session *Session) bool {
+	if event.Release || event.Repeat {
+		return false
+	}
+	accept := state.shortcuts.chords.Chord(shortcutAcceptSuggestion)
+	if !accept.Valid() {
+		return false
+	}
+	chord, ok := keymap.FromEvent(event)
+	if !ok || chord != accept {
+		return false
+	}
+	switch event.Key {
+	case gfx.KeyEnter, gfx.KeyTab, gfx.KeyUp, gfx.KeyDown,
+		gfx.KeyPageUp, gfx.KeyPageDown, gfx.KeyHome, gfx.KeyEnd, gfx.KeyEscape:
+		return false
+	}
+	list := &state.completion.list
+	if len(list.candidates) == 0 {
+		return false
+	}
+	if list.selected < 0 && state.shellSuggestionVisible(session) {
+		// The automatic list opens beside a shell's own inline suggestion with
+		// no row highlighted. Until the user chooses a row, the accept key
+		// belongs to the suggestion already on screen: fish and
+		// zsh-autosuggestions take their suggestion with Right, and Motty's
+		// list must not silently type its first row instead.
+		return false
+	}
+	if list.selected < 0 || list.selected >= len(list.candidates) {
+		list.selected = 0
+	}
+	session.term.noteAcceptedKey(event)
+	state.acceptCompletion(session)
+	return true
 }
 
 func (list *completionPopup) clamp() {
@@ -1380,8 +1486,8 @@ func (state *State) completionStep(session *Session, delta int) bool {
 
 // completionFollowSelection keeps the prompt line aligned with the row the
 // arrows moved to once a Tab cycle is active: a typable row is written onto the
-// line, and a quick-command send row restores the typed base so Enter opens its
-// send flow. It reports whether the list may keep the key.
+// line, and a quick-command send row restores the typed base so Enter pastes
+// its command. It reports whether the list may keep the key.
 func (state *State) completionFollowSelection(session *Session, step int) bool {
 	list := &state.completion.list
 	if !list.cycle.active {
@@ -1530,6 +1636,10 @@ func (state *State) completionTypeRow(session *Session, list *completionPopup, i
 // the session, terminal, prompt version and line the list was built from; a
 // mismatch drops the acceptance silently.
 func (state *State) acceptCompletion(session *Session) {
+	state.acceptCompletionWith(session, false)
+}
+
+func (state *State) acceptCompletionWith(session *Session, runQuickCommand bool) {
 	list := state.completion.list
 	if !list.active {
 		return
@@ -1564,22 +1674,17 @@ func (state *State) acceptCompletion(session *Session) {
 		if state.completionCycleEchoing(session) {
 			owner := state.cycleInFlightOwner(list.suggestionSnapshot, list.cycle.line)
 			state.closeCompletionList()
-			if owner == nil || !state.clearPromptLine(owner) {
+			if owner == nil {
 				return
 			}
 			owner.term.suggestionPending = nil
-			candidate := list.candidates[list.selected]
-			if index := candidate.SnippetIndex; index >= 0 && index < len(state.snippets.list) &&
-				snippetHasVariables(state.snippets.list[index].Command) {
-				state.openSnippetVariablesDialog(index, owner.ID, false)
-			} else {
-				state.openSnippetPickerAt(candidate.SnippetIndex)
-			}
+			state.typeQuickCommand(owner, list.candidates[list.selected].SnippetIndex, runQuickCommand)
 			state.completionHold(owner, list.auto)
 			return
 		}
-		// A send row has no text of its own: the ordinary acceptance below
-		// clears the line and opens the quick command flow.
+		// A send row has no text of its own: the ordinary acceptance below puts
+		// the quick command on the prompt (and runs it when Enter finished a
+		// Tab cycle, matching a single-line quick command).
 	}
 	selected := list.selected
 	hasCandidate := selected >= 0 && selected < len(list.candidates)
@@ -1604,21 +1709,13 @@ func (state *State) acceptCompletion(session *Session) {
 	case candidate.Kind == completion.KindPath:
 		state.sendPathSuggestion(session, candidate.Insert)
 	case candidate.SnippetSend:
-		// The quick command cannot be typed into the prompt. Clear the label
-		// the row named, then hand the command to the flow that sends it: a
-		// template's dialog already shows the resolved preview and asks for its
-		// values, so it is the confirmation itself; several lines have no such
-		// dialog, and the snippet picker is where the user confirms them. The
-		// completion list never runs anything.
-		if !state.clearPromptLine(session) {
-			break
-		}
-		if index := candidate.SnippetIndex; index >= 0 && index < len(state.snippets.list) &&
-			snippetHasVariables(state.snippets.list[index].Command) {
-			state.openSnippetVariablesDialog(index, session.ID, false)
-			break
-		}
-		state.openSnippetPickerAt(candidate.SnippetIndex)
+		// The quick command cannot be typed into the prompt as the user's own
+		// keys, so it is pasted as text instead. When Enter finishes a Tab
+		// cycle, run it immediately so it matches a single-line quick command
+		// in the same cycle; arrow-selection, Right, and click only paste it.
+		// A template has no value yet and a line break may not be pasteable, so
+		// those stay with the flows that ask before sending.
+		state.typeQuickCommand(session, candidate.SnippetIndex, runQuickCommand)
 	case candidate.ReplaceLine:
 		state.sendReplacement(session, candidate.Insert)
 	default:
@@ -1672,9 +1769,10 @@ func (state *State) clickCompletion(id gfx.ID) bool {
 }
 
 // declareCompletionList declares the open list as a page Popover over the grid,
-// anchored to the cursor cell and flipped above it when the terminal has no room
-// below. The rows themselves stay hand-painted in the popover's body slot.
-func (state *State) declareCompletionList(c ui.C, session *Session, bounds gfx.Rect, geometry terminalGeometry) {
+// anchored to the input's first cell and flipped above it when the terminal has
+// no room below. The rows themselves stay hand-painted in the popover's body
+// slot.
+func (state *State) declareCompletionList(session *Session, bounds gfx.Rect, geometry terminalGeometry) {
 	list := &state.completion.list
 	if !list.active || list.sessionID != session.ID || state.modal != modalNone {
 		list.open = false
@@ -1686,7 +1784,16 @@ func (state *State) declareCompletionList(c ui.C, session *Session, bounds gfx.R
 	}
 	cursor := session.term.presentedCursor()
 	cellWidth, cellHeight := state.cellWidth, state.cellHeight
-	x := geometry.left + float32(cursor.X)*cellWidth
+	// The rows answer the whole command line, not the word at the cursor, so
+	// the list hangs from the input's first cell — just past the prompt — and
+	// its left edge stays put while typing or stepping through candidates moves
+	// the cursor. Its row is still the line being edited, so it opens under the
+	// line and flips above it only when the terminal has no room below.
+	column := cursor.X
+	if input, ok := session.term.recorder.InputColumn(cmdhistory.TermScreen{Term: session.term.screen}); ok {
+		column = input
+	}
+	x := geometry.left + float32(column)*cellWidth
 	y := geometry.top + float32(cursor.Y)*cellHeight
 	area := geometry.area
 	x = min(max(x, area.X+2), area.X+max(area.Width-2, 2))
@@ -1694,20 +1801,20 @@ func (state *State) declareCompletionList(c ui.C, session *Session, bounds gfx.R
 	anchorRect := gfx.Rect{X: x, Y: y, Width: max(cellWidth, 2), Height: max(cellHeight, 2)}
 
 	visible := min(len(list.candidates), completionRows)
-	width := state.completionWidth(c.Canvas())
+	width := completionWidth(area.Width)
 	// The page Popover reserves its border in the layout; the old card painted
 	// it inside. Shortening the slot by the two border pixels makes the surface
 	// and the body land where the old popover put them.
 	list.visibleRows = visible
 	list.slotHeight = float32(max(visible, 1))*completionRowHeight + 4 - 2
-	list.c = c
+
 	if list.body == nil {
 		list.body = state.declareCompletionListBody
 	}
 	if list.draw == nil {
 		list.draw = state.drawCompletionListBody
 	}
-	anchor := ui.Slot(c).Absolute().Left(anchorRect.X-bounds.X).Top(anchorRect.Y-bounds.Y).
+	anchor := ui.Slot().Absolute().Left(anchorRect.X-bounds.X).Top(anchorRect.Y-bounds.Y).
 		Size(anchorRect.Width, anchorRect.Height)
 	list.open = true
 	spec := ui.PopoverSpec{
@@ -1723,7 +1830,7 @@ func (state *State) declareCompletionList(c ui.C, session *Session, bounds gfx.R
 		// play its entrance.
 		Instant: true,
 	}
-	if ui.Popover(c, anchor, &list.open, spec, list.body) {
+	if ui.Popover(anchor, &list.open, spec, list.body) {
 		list.open = false
 	}
 }
@@ -1731,7 +1838,7 @@ func (state *State) declareCompletionList(c ui.C, session *Session, bounds gfx.R
 // declareCompletionListBody declares the one slot that paints the list's rows.
 func (state *State) declareCompletionListBody() {
 	list := &state.completion.list
-	ui.Slot(list.c).FillWidth().Height(list.slotHeight).Draw(list.draw)
+	ui.Slot().FillWidth().Height(list.slotHeight).Draw(list.draw)
 }
 
 // drawCompletionListBody paints the rows into the old popover's body box. The
@@ -1792,22 +1899,26 @@ func (state *State) paintCompletionRows(canvas *gfx.Canvas, body gfx.Rect, visib
 		})
 		if candidate.Kind == completion.KindPath || candidate.Snippet {
 			// A path and a quick command each carry the glyph their row stands
-			// for: the file or folder, or the lightning the sidebar uses for the
-			// user's quick commands. A command or option borrowed from history
-			// or the catalog gets no invented glyph, and the column they leave
-			// empty keeps every row's text on one line.
-			icon := lucideIcons[iconSnippets]
-			if candidate.Kind == completion.KindPath {
-				icon = lucideIcons[iconFile]
-				if candidate.Dir {
-					icon = lucideIcons[iconFolderOpen]
+			// for: the file or folder, or the icon the user gave the quick
+			// command (the lightning when it kept the automatic one). A command
+			// or option borrowed from history or the catalog gets no invented
+			// glyph, and the column they leave empty keeps every row's text on
+			// one line.
+			icon := state.completionRowIcon(candidate)
+			iconColor := state.pal.faint
+			tinted := false
+			if candidate.Snippet {
+				if accent := hostAccent(state.snippets.groupColor(candidate.SnippetGroup)); accent.Alpha > 0 {
+					// A quick command's glyph carries its group's colour, the same
+					// marking the Snippets page puts on the group's folder, so the
+					// row says which group it belongs to here as it does there.
+					iconColor, tinted = accent, true
 				}
 			}
-			iconColor := state.pal.faint
 			switch {
 			case selected:
 				iconColor = state.pal.onAccent
-			case hovered:
+			case hovered && !tinted:
 				iconColor = state.pal.text
 			}
 			iconRect := gfx.Rect{
@@ -1837,24 +1948,24 @@ func (state *State) paintCompletionRows(canvas *gfx.Canvas, body gfx.Rect, visib
 	}
 }
 
-// completionWidth measures the widest row, within the list's bounds.
-func (state *State) completionWidth(canvas *gfx.Canvas) float32 {
-	width := completionMinWidth
-	textStart := completionTextInset
-	if state.completionShowsIcons() {
-		textStart = completionTextStart
-	}
-	if len(state.completion.list.candidates) == 0 {
-		return min(max(width, canvas.TextWidth(state.messages.Completion.Loading, metrics.FontSizeS)+textStart+completionTextEnd), completionMaxWidth)
-	}
-	for _, candidate := range state.completion.list.candidates {
-		measured := canvas.TextWidth(candidate.Text, metrics.FontSizeS) + textStart + completionTextEnd
-		if candidate.Desc != "" {
-			measured += 10 + canvas.TextWidth(candidate.Desc, metrics.FontSizeS)
+// completionRowIcon is the glyph a row shows: a path's file or the folder it
+// opens, the icon the user gave a quick command, or the automatic command mark
+// for a quick command that kept it.
+func (state *State) completionRowIcon(candidate *completion.Candidate) gfx.Icon {
+	if candidate.Kind == completion.KindPath {
+		if candidate.Dir {
+			return lucideIcons[iconFolderOpen]
 		}
-		width = max(width, measured)
+		return lucideIcons[iconFile]
 	}
-	return min(width, completionMaxWidth)
+	return state.snippetIconArt(snippetIconFrom(candidate.SnippetIcon))
+}
+
+// completionWidth is the list's fixed width for a terminal area: a fraction of
+// the terminal's width within the list's bounds. It does not measure the rows,
+// so filtering candidates or stepping through them never resizes the panel.
+func completionWidth(areaWidth float32) float32 {
+	return min(max(areaWidth*completionWidthFraction, completionMinWidth), completionMaxWidth)
 }
 
 // completionShowsIcons reserves the glyph column when any row has one: a path,

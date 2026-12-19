@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -17,15 +16,14 @@ const (
 	lockVerifierVersion  = 1
 	lockSaltBytes        = 16
 	lockHashBytes        = 32
-	lockPasswordMinRunes = 6
 	lockPasswordMaxBytes = 1024
 )
 
 var (
-	errLockWrongPassword    = errors.New("incorrect application lock password")
-	errLockCorrupt          = errors.New("invalid application lock settings")
-	errLockPasswordTooShort = errors.New("application lock password is too short")
-	errLockPasswordTooLong  = errors.New("application lock password is too long")
+	errLockWrongPassword   = errors.New("incorrect application lock password")
+	errLockCorrupt         = errors.New("invalid application lock settings")
+	errLockPasswordEmpty   = errors.New("application lock password is empty")
+	errLockPasswordTooLong = errors.New("application lock password is too long")
 )
 
 type lockVerifier struct {
@@ -68,12 +66,16 @@ func deriveLockHash(password string, salt []byte) []byte {
 	return argon2.IDKey(passwordBytes, salt, 3, 64*1024, 4, lockHashBytes)
 }
 
+// validateNewLockPassword accepts any non-empty master password. The lock only
+// keeps the user out of their own windows; it does not encrypt the saved secrets
+// (their key lives in the system store), so a short password the user chooses on
+// purpose is allowed. Only an empty or oversized one is refused.
 func validateNewLockPassword(password string) error {
 	if len(password) > lockPasswordMaxBytes {
 		return errLockPasswordTooLong
 	}
-	if utf8.RuneCountInString(password) < lockPasswordMinRunes {
-		return errLockPasswordTooShort
+	if password == "" {
+		return errLockPasswordEmpty
 	}
 	return nil
 }

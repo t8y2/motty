@@ -127,6 +127,16 @@ func appendConnectionLog(dst []byte, session *Session) []byte {
 	for _, event := range session.connectionStory {
 		dst = fmt.Appendf(dst, "[%s] %s\n", clockText(int64(max(event.at-origin, 0)/time.Second)), connectionEventText(event))
 	}
+	if tracer, ok := session.conn.(debugTracer); ok {
+		if trace := tracer.DebugTrace(); len(trace) > 0 {
+			dst = append(dst, "\nDetailed SSH stages:\n"...)
+			for _, line := range trace {
+				dst = append(dst, "  "...)
+				dst = append(dst, line...)
+				dst = append(dst, '\n')
+			}
+		}
+	}
 	if trace := session.transferTrace(); len(trace) > 0 {
 		dst = append(dst, "\nLast ZMODEM transfer:\n"...)
 		for _, line := range trace {
@@ -176,25 +186,22 @@ func connectionEventText(event connectionEvent) string {
 }
 
 func (state *State) exportConnectionLog(session *Session) {
-	path, err := state.options.SaveFile(app.SaveFileOptions{
+	data := appendConnectionLog(nil, session)
+	state.saveFileContent(app.SaveFileOptions{
 		Title:            state.messages.ConnExportLog,
 		SuggestedName:    connectionLogName(session.Title, time.Now()),
 		DefaultExtension: "txt",
 		Filters:          []app.FileFilter{{Name: "Text", Pattern: "*.txt"}},
+	}, data, func(name string, err error) {
+		if err != nil {
+			state.reportConnectionExport(session, fmt.Sprintf(state.messages.ConnExportFailedFmt, err), true)
+			return
+		}
+		if name == "" {
+			return
+		}
+		state.reportConnectionExport(session, fmt.Sprintf(state.messages.ConnExportedFmt, name), false)
 	})
-	if errors.Is(err, app.ErrCanceled) || err == nil && path == "" {
-		return
-	}
-	if err != nil {
-		state.reportConnectionExport(session, fmt.Sprintf(state.messages.ConnExportFailedFmt, err), true)
-		return
-	}
-	data := appendConnectionLog(nil, session)
-	if err := writePrivateAtomic(path, data); err != nil {
-		state.reportConnectionExport(session, fmt.Sprintf(state.messages.ConnExportFailedFmt, err), true)
-		return
-	}
-	state.reportConnectionExport(session, fmt.Sprintf(state.messages.ConnExportedFmt, path), false)
 }
 
 // reportConnectionExport tells the user how an export ended. A live terminal is

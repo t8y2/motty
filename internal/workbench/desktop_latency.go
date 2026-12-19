@@ -74,9 +74,9 @@ func (state *State) paintDesktopLatency(canvas *gfx.Canvas, bounds gfx.Rect, bad
 // content along the edge keeps its clicks. The platform client reveals its
 // hidden bar from anywhere along the top edge; the marker trades that for
 // knowing where the bar is and what it will cover before it comes out.
-func (state *State) declareDesktopFullscreenControls(c ui.C, view *desktopView, session *Session) {
+func (state *State) declareDesktopFullscreenControls(view *desktopView, session *Session) {
 	m := state.messages.Desktop
-	canvas := c.Canvas()
+	canvas := ui.Canvas()
 	label := m.ExitFullscreen + " · " + desktopFullscreenChord
 	labelWidth := canvas.TextWidthWeight(label, metrics.FontSizeS, gfx.WeightMedium) + 24
 	latency, color, hint := "", gfx.Color{}, ""
@@ -124,7 +124,7 @@ func (state *State) declareDesktopFullscreenControls(c ui.C, view *desktopView, 
 	}
 	shown := canvas.Animate(dragID, desktopBarRevealSlot, target, desktopBarSlideMotion)
 	if state.desktopBar.autoHide && shown < 1 {
-		state.paintDesktopFullscreenMarker(c, session, marker, 1-shown)
+		state.paintDesktopFullscreenMarker(session, marker, 1-shown)
 	}
 	if shown <= 0 {
 		state.desktopBar.dragHit, state.desktopBar.labelHit = gfx.ID{}, gfx.ID{}
@@ -150,7 +150,7 @@ func (state *State) declareDesktopFullscreenControls(c ui.C, view *desktopView, 
 	if state.desktopBar.drag.active {
 		cursor = gfx.PointerCursorGrabbing
 	}
-	ui.Slot(c).Absolute().Left(bar.X).Top(bar.Y).Width(bar.Width).Height(bar.Height).
+	ui.Slot().Absolute().Left(bar.X).Top(bar.Y).Width(bar.Width).Height(bar.Height).
 		Opacity(fade).
 		HitWith(dragID, "", gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true, Cursor: cursor}).
 		Draw(s.fullscreenBarDraw)
@@ -159,33 +159,33 @@ func (state *State) declareDesktopFullscreenControls(c ui.C, view *desktopView, 
 	if state.desktopBar.autoHide {
 		pinHint, pinIcon = m.FullscreenBarPin, iconPinOff
 	}
-	state.declareIconButton(c, ids[0], pinIcon, pinHint, false, iconButtonQuiet).
+	state.declareIconButton(ids[0], pinIcon, pinHint, false, iconButtonQuiet).
 		Absolute().Left(at).Top(bar.Y+pad).Size(barToolSize, barToolSize)
 	at += barToolSize + barToolGap
-	ui.Row(c).Absolute().Left(at).Top(bar.Y + pad).Width(labelWidth).Height(barToolSize).Items(ui.Center).Justify(ui.End).Opacity(fade).Children(func() {
-		ui.Button(c, label).XSmall().Ghost().Hit(ids[1], label)
+	ui.Row().Absolute().Left(at).Top(bar.Y + pad).Width(labelWidth).Height(barToolSize).Items(ui.Center).Justify(ui.End).Opacity(fade).Children(func() {
+		ui.Button(label).XSmall().Ghost().Hit(ids[1], label)
 	})
 	at += labelWidth + barToolGap
 	captureHint, style := fmt.Sprintf(m.TipCapture, desktopEscapeChord), iconButtonActive
 	if view.released {
 		captureHint, style = fmt.Sprintf(m.TipRelease, desktopEscapeChord), iconButtonQuiet
 	}
-	state.declareIconButton(c, ids[2], iconKeyboard, captureHint, view.ended, style).
+	state.declareIconButton(ids[2], iconKeyboard, captureHint, view.ended, style).
 		Absolute().Left(at).Top(bar.Y+pad).Size(barToolSize, barToolSize).Opacity(fade)
 	at += barToolSize + barToolGap
 	if latency != "" {
 		s.fullscreenLatency = gfx.Rect{X: at, Y: bar.Y + pad, Width: latencyWidth, Height: barToolSize}
 		at += latencyWidth + barToolGap
 	}
-	dockButton := state.declareIconButton(c, ids[3], iconEllipsis, m.FullscreenBarDock, false, iconButtonQuiet).
+	dockButton := state.declareIconButton(ids[3], iconEllipsis, m.FullscreenBarDock, false, iconButtonQuiet).
 		Absolute().Left(at).Top(bar.Y+pad).Size(barToolSize, barToolSize).Opacity(fade)
-	state.declareDesktopBarDockMenu(c, view, dockButton)
+	state.declareDesktopBarDockMenu(view, dockButton)
 }
 
 // paintDesktopFullscreenMarker declares the tab a hidden bar leaves at its
 // place: the bar's translucent surface, with the session's connection light in
 // its middle. Its painter is bound to the session once, like the picture's.
-func (state *State) paintDesktopFullscreenMarker(c ui.C, session *Session, marker gfx.Rect, opacity float32) {
+func (state *State) paintDesktopFullscreenMarker(session *Session, marker gfx.Rect, opacity float32) {
 	s := state.paneBody(session)
 	s.fullscreenMarkerOpacity = opacity
 	if s.fullscreenMarkerDraw == nil {
@@ -196,7 +196,7 @@ func (state *State) paintDesktopFullscreenMarker(c ui.C, session *Session, marke
 			}
 		}
 	}
-	ui.Slot(c).Absolute().Left(marker.X).Top(marker.Y).Width(marker.Width).Height(marker.Height).Draw(s.fullscreenMarkerDraw)
+	ui.Slot().Absolute().Left(marker.X).Top(marker.Y).Width(marker.Width).Height(marker.Height).Draw(s.fullscreenMarkerDraw)
 }
 
 func (state *State) paintDesktopFullscreenMarkerSurface(d *ui.DrawContext, session *Session, opacity float32) {

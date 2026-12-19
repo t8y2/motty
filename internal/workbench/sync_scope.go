@@ -70,7 +70,7 @@ func recordSyncCategory(kind string) (syncCategory, bool) {
 		return syncCategorySettings, true
 	case kindAIProvider, kindAICLIProvider:
 		return syncCategoryAI, true
-	case "bookmark", "highlight", "autofill":
+	case "bookmark", "highlight", "autofill", "trigger":
 		return syncCategoryRules, true
 	}
 	return "", false
@@ -82,7 +82,7 @@ func recordSyncCategory(kind string) (syncCategory, bool) {
 // excluded before any category is looked at.
 func secretSyncCategory(name string) (syncCategory, bool) {
 	switch {
-	case strings.HasPrefix(name, "host:"), strings.HasPrefix(name, "host-proxy:"):
+	case strings.HasPrefix(name, "host:"), strings.HasPrefix(name, "host-proxy:"), strings.HasPrefix(name, "quick-connect:"):
 		return syncCategoryHosts, true
 	case name == proxyPasswordSecret:
 		return syncCategorySettings, true
@@ -94,7 +94,7 @@ func secretSyncCategory(name string) (syncCategory, bool) {
 		return syncCategoryKeys, true
 	case strings.HasPrefix(name, "aikey:"):
 		return syncCategoryAI, true
-	case strings.HasPrefix(name, "autofill:"):
+	case strings.HasPrefix(name, "autofill:"), strings.HasPrefix(name, "trigger:"):
 		return syncCategoryRules, true
 	}
 	return "", false

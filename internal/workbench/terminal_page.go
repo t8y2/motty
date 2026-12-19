@@ -36,6 +36,7 @@ const (
 const (
 	terminalPartScrollbar = iota
 	terminalPartGhostHint
+	terminalPartHorizontalScrollbar
 )
 
 // terminalPageRoot names one session's pane container in the window's identity
@@ -133,8 +134,32 @@ func (state *State) terminalControlPointer(session *Session, event gfx.PointerEv
 	if session.term == nil {
 		return gfx.EventResult{}
 	}
+	// The command rail sits beside the text grid but is painted by the terminal
+	// control. Resolve its coordinates before considering the target's part:
+	// native pointer routing may name the enclosing control or body rather than
+	// the child hit region, and either way this press belongs to the rail.
+	if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonPrimary {
+		if block := state.commandFoldAt(session, event.X, event.Y); block != 0 {
+			if state.toggleCommandBlock(session, block) {
+				session.term.links.clear()
+				return gfx.EventResult{Handled: true, Repaint: true}
+			}
+		}
+	}
+	if block := session.term.commandFoldTarget(event.Target); block != 0 {
+		switch {
+		case event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonPrimary:
+			if state.toggleCommandBlock(session, block) {
+				session.term.links.clear()
+				return gfx.EventResult{Handled: true, Repaint: true}
+			}
+		case event.Kind == gfx.PointerUp:
+			return gfx.EventResult{Handled: true}
+		}
+		return gfx.EventResult{Handled: true}
+	}
 	if part, ok := event.Target.In(session.term.parts); ok {
-		if part == terminalPartScrollbar {
+		if part == terminalPartScrollbar || part == terminalPartHorizontalScrollbar {
 			// The bar's press belongs to viva's scrollbar gesture, which runs while
 			// the grid is painted; the pointer routing leaves it to that paint.
 			return gfx.EventResult{}
@@ -187,7 +212,7 @@ func (state *State) terminalPageSession(target gfx.ID) *Session {
 		if target == session.term.controlID {
 			return session
 		}
-		if _, ok := target.In(session.term.parts); ok {
+		if tree.Within(target.Scope(), session.term.parts) {
 			return session
 		}
 	}
@@ -210,7 +235,7 @@ func (state *State) terminalSessionWithoutTerm(target gfx.ID) *Session {
 		if target == terminalControlHit(session.ID) {
 			return session
 		}
-		if _, ok := target.In(terminalControlParts(session.ID)); ok {
+		if tree.Within(target.Scope(), terminalControlParts(session.ID)) {
 			return session
 		}
 	}
@@ -222,10 +247,16 @@ func (state *State) terminalSessionWithoutTerm(target gfx.ID) *Session {
 // the page's control routing calls the same application chain, so a key acts
 // here once either way.
 func (state *State) terminalPageKey(session *Session, event gfx.KeyEvent) (gfx.EventResult, bool) {
-	if session.term == nil {
+	t := session.term
+	if t == nil {
 		return gfx.EventResult{}, false
 	}
-	return state.terminalKey(session, event), true
+	waitingPaste := t.pasteQueue.waitForPrompt
+	result := state.terminalKey(session, event)
+	if waitingPaste && !t.pasteQueue.active {
+		result.Repaint = true // The program may read the key without echoing it.
+	}
+	return result, true
 }
 
 // terminalPagePointer is terminalPageKey for the pointer.
@@ -256,7 +287,7 @@ func (state *State) terminalPageText(session *Session, context app.TextInputCont
 // control, laid out in the pane's rectangle. bounds is the pane as the window
 // paints it; the page is one window-sized tree now, so the view keeps window
 // coordinates rather than a pane-local canvas.
-func (state *State) declareTerminalPane(c ui.C, session *Session, bounds gfx.Rect) {
+func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 	t := session.term
 	if t == nil {
 		return
@@ -265,12 +296,7 @@ func (state *State) declareTerminalPane(c ui.C, session *Session, bounds gfx.Rec
 	if !ok {
 		chrome = terminalChrome{top: infoBarHeight}
 	}
-	geometry := terminalGeometryForArea(gfx.Rect{
-		X:      bounds.X,
-		Y:      bounds.Y + chrome.top,
-		Width:  bounds.Width,
-		Height: max(bounds.Height-chrome.top, 0),
-	}, state.cellWidth, state.cellHeight, state.paddingFor(t))
+	geometry := terminalPaneGeometry(bounds, state.cellWidth, state.cellHeight, chrome, state.paddingFor(t))
 	inactive := state.paneIsInactive(session.ID)
 	inSplit := state.paneInSplit(session.ID)
 	barBackground, barBorder := state.pal.workspace, state.pal.line
@@ -300,44 +326,52 @@ func (state *State) declareTerminalPane(c ui.C, session *Session, bounds gfx.Rec
 	// do not own the notice, so changing focus does not resize the terminal.
 	noticeReserved := state.terminalInputNoticeVisibleInWorkspace(session) && (inSplit || !finding)
 
-	c.Part(terminalPanePart)
-	ui.Column(c).Fill().Children(func() {
+	ui.Part(terminalPanePart)
+	ui.Column().Fill().Children(func() {
 		if inSplit || finding {
-			ui.Stack(c).Height(infoBarHeight).Shrink(0).Background(barBackground).Children(func() {
+			ui.Stack().Height(infoBarHeight).Shrink(0).Background(barBackground).Children(func() {
 				if finding {
-					t.paintFind = state.declareFindBar(c, session)
+					t.paintFind = state.declareFindBar(session)
 				} else {
-					t.paintSpinner, t.paintLight = state.declarePaneBar(c, bounds.Width, title, status, session, !inactive)
+					t.paintSpinner, t.paintLight = state.declarePaneBar(bounds.Width, title, status, session, !inactive)
 				}
-				ui.Row(c).FillWidth().Height(1).Self(ui.End).Background(barBorder)
+				ui.Row().FillWidth().Height(1).Self(ui.End).Background(barBorder)
 			})
 		}
-		c.Part(terminalBodyPart)
-		ui.Column(c).Grow(1).FillHeight().Children(func() {
+		ui.Part(terminalBodyPart)
+		ui.Column().Grow(1).FillHeight().Children(func() {
 			if t.paintCommandNoticeShown {
-				state.declareWorkspaceCommandNotice(c, session)
+				state.declareWorkspaceCommandNotice(session)
 			}
 			switch {
 			case showingInputNotice:
-				state.declareTerminalInputNotice(c, session, bounds.Width)
+				state.declareTerminalInputNotice(session, bounds.Width)
 			case noticeReserved:
-				ui.Slot(c).Height(inputNoticeHeight).FillWidth().Shrink(0).Background(state.terminalGround())
+				ui.Slot().Height(inputNoticeHeight).FillWidth().Shrink(0).Background(state.terminalGround())
 			}
-			c.Part(terminalControlPart)
+			ui.Part(terminalControlPart)
 			label := t.accessibleName(state.messages.LabelTerminalFmt, session.Address)
 			// The pointer follows what the program asked for, so it is read for
 			// each declaration, not once with the handlers.
 			t.handlers.Cursor = t.pointerCursor()
 			t.handlers.TextSelection = t.accessibleSelection(geometry, state.cellWidth, state.cellHeight, false)
-			terminal := ui.Control(c, label, &t.handlers)
+			terminal := ui.Control(label, &t.handlers)
 			if session.ID == state.activeSessionID && !t.find.open {
 				terminal.AutoFocus()
 			}
 			terminal.Grow(1).FillWidth().Background(state.terminalGround()).Draw(t.controlDraw)
+			if geometry.bottomGap > 0 {
+				ui.Slot().Height(geometry.bottomGap).FillWidth().Shrink(0).Background(state.terminalGround())
+			}
+			if chrome.bottom > 0 {
+				state.declareContainerBar(session, chrome.bottom)
+			}
 		})
+		state.declarePasteStop(session, bounds.Width, chrome.top)
+		state.declareTOTPWait(session, bounds.Width, chrome.top)
 	})
-	state.declareCompletionList(c, session, bounds, geometry)
-	state.declareAutofillPick(c, session, bounds, geometry)
+	state.declareCompletionList(session, bounds, geometry)
+	state.declareAutofillPick(session, bounds, geometry)
 }
 
 // drawTerminalControl paints the grid inside the control's rectangle.

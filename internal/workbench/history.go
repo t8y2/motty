@@ -1,9 +1,12 @@
 package workbench
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,7 +21,7 @@ import (
 //
 // Ownership: what a terminal shows and what keys are sent are the application's
 // (the emulator and the recorder read them); the list, its search field and the
-// dialog are Viva components used as the command palette uses them. Nothing here
+// panel are Viva components used as the command palette uses them. Nothing here
 // is reusable desktop machinery, so nothing moved into Viva.
 //
 // The history lives in its own file, history.db next to the state file. It is
@@ -31,23 +34,72 @@ var historyHits = tree.Feature("command-history")
 
 var (
 	hitHistoryOpen           = tree.ID(historyHits, "history-open")
-	hitHistoryDismiss        = tree.ID(historyHits, "history-dismiss")
-	hitHistoryClose          = tree.ID(historyHits, "history-close")
-	hitHistorySearch         = tree.ID(historyHits, "history-search")
-	hitHistoryItems          = tree.Sub(historyHits, tree.Name("history-items"))
 	hitSettingsHistoryToggle = tree.ID(historyHits, "settings-history")
 	hitSettingsHistoryClear  = tree.ID(historyHits, "settings-history-clear")
 )
 
+// historyPanelHits is the place of the history side panel's controls.
+var historyPanelHits = tree.Feature("history-panel")
+
+var (
+	hitHistoryPanelClose   = tree.ID(historyPanelHits, "close")
+	hitHistoryPanelSearch  = tree.ID(historyPanelHits, "search")
+	hitHistoryPanelDivider = tree.ID(historyPanelHits, "divider")
+)
+
 const (
-	// historyVisibleRows is how many results the picker lists at once.
-	historyVisibleRows = 10
-	// historyMaxResults bounds the ranked list; the picker scrolls through it.
+	historyPanelDefaultWidth = float32(300)
+	historyPanelMinWidth     = float32(240)
+	historyPanelMaxWidth     = float32(480)
+	historyPanelMaxShare     = float32(0.45)
+	// historyPanelMinFrame is the content width below which the panel is not shown.
+	historyPanelMinFrame = float32(760)
+	historyPanelHeader   = float32(40)
+	historyPanelSearch   = float32(36)
+	historyPanelScope    = float32(32)
+	historyPanelRow      = float32(46)
+	// historyPanelMaxEntries bounds what the panel keeps in memory, matching the
+	// history store's query cap.
+	historyPanelMaxEntries = 20000
+	// historyMaxResults bounds the ranked list; the panel scrolls through it.
 	historyMaxResults = 500
 )
 
+// historyAnchor ties one recorded run to the live session and terminal line it
+// was executed at. It lives only in memory: scrollback does not survive a
+// restart, so an old run has no position to scroll to.
+type historyAnchor struct {
+	owner     *State
+	sessionID uint32
+	logical   uint64
+}
+
+// historyPanelState is the command history side panel: the rows, the search and
+// scope controls.
+type historyPanelState struct {
+	open     bool
+	width    float32
+	resizing bool
+	all      bool
+
+	search     text.Editor
+	field      ui.Field
+	bound      bool
+	entries    []cmdhistory.Execution // every host, newest first
+	ranked     []int                  // indexes into entries, best first
+	query      string
+	rankKey    string
+	list       ui.ListState
+	rowScope   gfx.Scope
+	clickedRow int
+
+	bounds gfx.Rect
+	body   gfx.Rect
+	stale  bool
+}
+
 // historyUI is the command history's state: the switch, the file, and the
-// picker.
+// panel.
 type historyUI struct {
 	on bool
 
@@ -73,20 +125,8 @@ type historyUI struct {
 	tried bool
 	err   error
 
-	// The picker.
-	sessionID uint32
-	host      string // history key of the session it was opened for
-	all       bool   // every host, not only this one
-	search    text.Editor
-	// field is the page's handle on search; the platform types into the editor it
-	// binds.
-	field    ui.Field
-	bound    bool
-	entries  []cmdhistory.Entry
-	ranked   []int // indexes into entries, best first
-	query    string
-	selected int
-	top      int // first listed result
+	panel   historyPanelState
+	anchors map[string]historyAnchor
 }
 
 // historyKey is the key under which a session's commands are kept.
@@ -175,6 +215,14 @@ func (state *State) adoptHistoryClear() {
 		} else {
 			state.status = state.messages.History.StatusCleared
 		}
+		for _, peer := range state.historyPeers() {
+			if peer.history.panel.open {
+				peer.loadHistoryPanel()
+				if invalidate := peer.options.Invalidate; invalidate != nil {
+					invalidate()
+				}
+			}
+		}
 	default:
 	}
 }
@@ -189,22 +237,105 @@ func (state *State) closeHistory() {
 	}
 }
 
+// historyCommandAnchor is the logical line under the shell's input line at the
+// moment a command is sent. It is the line the command's echo lands on and the
+// one a later single click scrolls back to.
+func historyCommandAnchor(session *Session) (uint64, bool) {
+	if session == nil || session.term == nil {
+		return 0, false
+	}
+	screen := session.term.screen
+	if point, ok := screen.InputStart(); ok {
+		if logical, ok := screen.LogicalAt(point.Line); ok {
+			return logical, true
+		}
+	}
+	return screen.CurrentLogical()
+}
+
+// newHistoryExecutionID names one run. The random value keeps IDs unique across
+// windows sharing one history file.
+func newHistoryExecutionID() string {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err == nil {
+		return hex.EncodeToString(raw[:])
+	}
+	return strconv.FormatInt(time.Now().UnixNano(), 36)
+}
+
 // rememberCommand stores a line the recorder judged safe.
 func (state *State) rememberCommand(sessionID uint32, command string) {
 	session, ok := state.sessionByIDPointer(sessionID)
 	if !ok || !state.history.on || state.historyClearing() || !state.historyAvailable(session) || session.host.NoHistory {
 		return
 	}
-	if store := state.historyStore(); store != nil {
-		key := historyKey(session)
-		now := time.Now()
-		if err := store.Record(key, command, now); err != nil {
-			state.status = fmt.Sprintf(state.messages.History.StatusUnavailableFmt, err)
-		} else {
-			state.historyChanged(key, command, now)
-			if err := store.Error(); err != nil {
-				state.status = fmt.Sprintf(state.messages.History.StatusUnavailableFmt, err)
+	logical, hasAnchor := historyCommandAnchor(session)
+	state.recordHistoryExecution(session, command, logical, hasAnchor)
+}
+
+// recordHistoryExecution stores one run of command on the session's host and
+// ties it to the session's terminal line when one was captured.
+func (state *State) recordHistoryExecution(session *Session, command string, logical uint64, hasAnchor bool) {
+	if session == nil || !state.history.on || state.historyClearing() || !state.historyAvailable(session) || session.host.NoHistory {
+		return
+	}
+	store := state.historyStore()
+	if store == nil {
+		return
+	}
+	key := historyKey(session)
+	now := time.Now()
+	execution := cmdhistory.Execution{ID: newHistoryExecutionID(), Host: key, Command: command, At: now}
+	if err := store.RecordExecution(execution); err != nil {
+		state.status = fmt.Sprintf(state.messages.History.StatusUnavailableFmt, err)
+		return
+	}
+	if hasAnchor {
+		state.rememberHistoryAnchor(execution.ID, historyAnchor{owner: state, sessionID: session.ID, logical: logical})
+	}
+	state.historyChanged(key, command, now)
+	state.historyExecutionRecorded(execution)
+	if err := store.Error(); err != nil {
+		state.status = fmt.Sprintf(state.messages.History.StatusUnavailableFmt, err)
+	}
+}
+
+// rememberHistoryAnchor keeps the run's live position in every window sharing
+// the history file, so a click in any of them can reveal it.
+func (state *State) rememberHistoryAnchor(id string, anchor historyAnchor) {
+	for _, peer := range state.historyPeers() {
+		if peer.history.anchors == nil {
+			peer.history.anchors = map[string]historyAnchor{}
+		}
+		peer.history.anchors[id] = anchor
+	}
+}
+
+// historyExecutionRecorded prepends a newly recorded run to every open panel so
+// it shows without reading the file again.
+func (state *State) historyExecutionRecorded(execution cmdhistory.Execution) {
+	for _, peer := range state.historyPeers() {
+		panel := &peer.history.panel
+		if !panel.open {
+			continue
+		}
+		duplicate := false
+		for index := range panel.entries {
+			if panel.entries[index].ID == execution.ID {
+				duplicate = true
+				break
 			}
+		}
+		if !duplicate {
+			panel.entries = append([]cmdhistory.Execution{execution}, panel.entries...)
+			if len(panel.entries) > historyPanelMaxEntries {
+				panel.entries = panel.entries[:historyPanelMaxEntries]
+			}
+			panel.rankKey = ""
+		}
+		peer.rankHistoryPanel()
+		if invalidate := peer.options.Invalidate; invalidate != nil {
+			invalidate()
 		}
 	}
 }
@@ -248,255 +379,369 @@ func (state *State) askClearHistory() {
 }
 
 // ---------------------------------------------------------------------------
-// The picker
+// The side panel
 
-// openHistoryActive opens the picker for the terminal in front.
-func (state *State) openHistoryActive() {
-	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok {
-		state.showActionWarning(state.messages.History.Title, state.messages.History.StatusNoTerminal)
-		return
+// historyPanelWidth is the panel's width inside a content area of the given
+// width.
+func (state *State) historyPanelWidth(frameWidth float32) float32 {
+	width := state.history.panel.width
+	if width <= 0 {
+		width = historyPanelDefaultWidth
 	}
-	state.openHistory(session)
+	return min(max(width, historyPanelMinWidth), min(historyPanelMaxWidth, frameWidth*historyPanelMaxShare))
 }
 
-func (state *State) openHistory(session *Session) {
-	if state.historyClearing() {
-		state.status = state.messages.History.StatusClearing
-		return
-	}
-	h := &state.history
-	if session == nil || session.term == nil {
-		state.showActionWarning(state.messages.History.Title, state.messages.History.StatusNoTerminal)
-		return
-	}
-	h.sessionID, h.host = session.ID, historyKey(session)
-	h.all = !state.historyAvailable(session) || session.host.NoHistory
-	h.search = text.Editor{}
-	if !h.bound {
-		// The picker's search is a page field now: the page gives the platform the
-		// editor it edits, and this keeps the one the application already reads.
-		h.field.Bind(&h.search)
-		h.bound = true
-	}
-	h.query = "\x00" // never equal to a typed query, so the first refresh ranks
-	state.modal = modalHistory
-	state.loadHistory()
-	state.rankHistory()
+// historyPanelVisible reports whether the window shows the panel now.
+func (state *State) historyPanelVisible() bool {
+	return state.terminalPage() && state.workspaceDockPlan(state.deck.ActiveWorkspace(), state.viewport).docked(sidePanelHistory)
 }
 
-func (state *State) closeHistoryPicker() {
-	h := &state.history
-	h.entries, h.ranked = nil, nil
-	h.search = text.Editor{}
-	h.query = ""
-	h.selected, h.top = 0, 0
-	state.modal = modalNone
+func (state *State) toggleHistoryPanel() {
+	panel := &state.history.panel
+	panel.open = !panel.open
+	panel.resizing = false
+	state.refitForPanelEdge()
+	if panel.open {
+		state.loadHistoryPanel()
+	}
+	state.save()
 }
 
-// loadHistory reads the entries of the scope the picker shows.
-func (state *State) loadHistory() {
-	h := &state.history
-	h.entries, h.ranked = nil, nil
+// showHistoryPanel opens the panel if it is closed and refreshes its rows.
+func (state *State) showHistoryPanel() {
+	if !state.history.panel.open {
+		state.toggleHistoryPanel()
+		return
+	}
+	state.loadHistoryPanel()
+}
+
+// loadHistoryPanel reads every host's runs from the store and ranks them.
+func (state *State) loadHistoryPanel() {
+	panel := &state.history.panel
+	panel.stale = false
+	panel.entries, panel.ranked = nil, nil
+	panel.rankKey = ""
 	store := state.historyStore()
 	if store == nil {
 		return
 	}
-	scope := h.host
-	if h.all {
-		scope = ""
-	}
-	entries, err := store.List(scope)
+	executions, err := store.Executions("")
 	if err != nil {
 		state.status = fmt.Sprintf(state.messages.History.StatusUnavailableFmt, err)
 		return
 	}
-	h.entries = entries
-	h.query = "\x00"
+	panel.entries = executions
+	panel.list.Select(-1)
+	state.rankHistoryPanel()
 }
 
-// rankHistory orders the entries for the query in the search field: the better
-// the match the higher; ties go to the more recent, then the more used. An
-// empty query lists everything, most recent first.
-func (state *State) rankHistory() {
-	h := &state.history
-	query := strings.TrimSpace(h.search.String())
-	if query == h.query && h.ranked != nil {
+// historyPanelHost is the history key of the terminal in front and why it has
+// none: the message the panel shows for this-host scope when the key is empty.
+func (state *State) historyPanelHost() (string, string) {
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || session.term == nil {
+		return "", state.messages.History.StatusNoTerminal
+	}
+	if !state.historyAvailable(session) {
+		return "", state.messages.History.EmptyUnsupported
+	}
+	if session.host.NoHistory {
+		return "", state.messages.History.EmptyHostOff
+	}
+	return historyKey(session), ""
+}
+
+// historyPanelHostKey is the history key of the terminal in front, or empty
+// when the front session has no command history of its own.
+func (state *State) historyPanelHostKey() string {
+	key, _ := state.historyPanelHost()
+	return key
+}
+
+// historyHostLabel is how a run's host key reads on screen.
+func (state *State) historyHostLabel(key string) string {
+	if key == "local" {
+		return state.messages.LocalTerminalTitle
+	}
+	if host, ok := state.hostByCatalogID(key); ok && host.Label != "" {
+		return host.Label
+	}
+	for index := range state.hosts {
+		if state.hosts[index].Address == key && state.hosts[index].Label != "" {
+			return state.hosts[index].Label
+		}
+	}
+	return key
+}
+
+// rankHistoryPanel orders the runs for the query and the scope in the panel:
+// the better the match the higher; ties go to the more recent.
+func (state *State) rankHistoryPanel() {
+	panel := &state.history.panel
+	query := strings.TrimSpace(panel.search.String())
+	hostKey := state.historyPanelHostKey()
+	key := query + "\x00" + hostKey + "\x00" + strconv.FormatBool(panel.all)
+	if key == panel.rankKey {
 		return
 	}
-	h.query = query
+	panel.query, panel.rankKey = query, key
 	compiled := fuzzy.Compile(query)
 	type result struct{ index, score int }
-	found := make([]result, 0, min(len(h.entries), historyMaxResults*2))
-	for index, entry := range h.entries {
-		if score, ok := compiled.Score(entry.Command); ok {
+	found := make([]result, 0, min(len(panel.entries), historyMaxResults*2))
+	for index, execution := range panel.entries {
+		if !panel.all && execution.Host != hostKey {
+			continue
+		}
+		if score, ok := compiled.Score(execution.Command); ok {
 			found = append(found, result{index, score})
 		}
 	}
 	sort.SliceStable(found, func(i, j int) bool {
-		a, b := found[i], found[j]
-		if a.score != b.score {
-			return a.score > b.score
+		if found[i].score != found[j].score {
+			return found[i].score > found[j].score
 		}
-		ea, eb := h.entries[a.index], h.entries[b.index]
-		if !ea.Used.Equal(eb.Used) {
-			return ea.Used.After(eb.Used)
-		}
-		return ea.Count > eb.Count
+		return panel.entries[found[i].index].At.After(panel.entries[found[j].index].At)
 	})
-	h.ranked = make([]int, 0, min(len(found), historyMaxResults))
+	panel.ranked = panel.ranked[:0]
 	for _, result := range found {
-		if len(h.ranked) == historyMaxResults {
+		if len(panel.ranked) == historyMaxResults {
 			break
 		}
-		h.ranked = append(h.ranked, result.index)
+		panel.ranked = append(panel.ranked, result.index)
 	}
-	h.selected, h.top = 0, 0
-}
-
-// historySelection is the command the picker has selected.
-func (state *State) historySelection() (cmdhistory.Entry, bool) {
-	h := &state.history
-	if h.selected < 0 || h.selected >= len(h.ranked) {
-		return cmdhistory.Entry{}, false
-	}
-	return h.entries[h.ranked[h.selected]], true
-}
-
-func (state *State) moveHistorySelection(delta int) {
-	h := &state.history
-	if len(h.ranked) == 0 {
-		return
-	}
-	h.selected = min(max(h.selected+delta, 0), len(h.ranked)-1)
-	if h.selected < h.top {
-		h.top = h.selected
-	}
-	if h.selected >= h.top+historyVisibleRows {
-		h.top = h.selected - historyVisibleRows + 1
+	if selected := panel.list.Selected(); selected >= len(panel.ranked) {
+		panel.list.Select(-1)
 	}
 }
 
-// chooseHistory types the selected command into the terminal. It does not press
-// Enter unless run is set: the user can edit the line first. The text goes in as
-// typed bytes, so the shell's own line editor sees it as the user's.
-func (state *State) chooseHistory(run bool) {
-	h := &state.history
-	m := state.messages.History
-	entry, ok := state.historySelection()
-	if !ok {
-		return
+// historyPanelRow is the run under target, when target is a history row.
+func (state *State) historyPanelRow(target gfx.ID) (cmdhistory.Execution, bool) {
+	panel := &state.history.panel
+	slot, ok := target.In(panel.rowScope)
+	if !ok || panel.rowScope == 0 || slot < 0 || slot >= len(panel.ranked) {
+		return cmdhistory.Execution{}, false
 	}
-	session, found := state.sessionByIDPointer(h.sessionID)
-	key := h.host
-	state.closeHistoryPicker()
-	if !found || session.term == nil {
-		state.showActionWarning(m.Title, m.StatusNoTerminal)
-		return
+	return panel.entries[panel.ranked[slot]], true
+}
+
+// historyPanelKey handles the row actions Viva's List leaves to the page: Shift
+// and Enter copies onto the terminal line, and Delete removes the command from
+// history. Enter and double click are list submissions; Shift+F10 opens the row
+// menu through Viva's ContextMenu.
+func (state *State) historyPanelKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	panel := &state.history.panel
+	if event.Release || state.modal != modalNone || !panel.open || !state.terminalPage() || !state.historyPanelVisible() {
+		return gfx.EventResult{}, false
 	}
-	input := make([]byte, 0, len(entry.Command)+1)
-	input = append(input, entry.Command...)
-	if run {
-		input = append(input, '\r')
+	if event.Key == gfx.KeyEnter && event.Modifiers == gfx.ModifierShift && !event.Repeat {
+		execution, ok := state.historyPanelRow(event.Target)
+		if !ok {
+			return gfx.EventResult{}, false
+		}
+		result := state.copyHistoryExecutionToTerminal(execution)
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: result.Focus}, true
 	}
-	if !state.typed(session, input) {
-		state.showActionWarning(m.Title, m.StatusNotConnected)
-		return
+	if event.Key == gfx.KeyDelete {
+		execution, ok := state.historyPanelRow(event.Target)
+		if !ok {
+			return gfx.EventResult{}, false
+		}
+		state.deleteHistoryExecution(execution)
+		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
-	if run && state.history.on && !session.host.NoHistory {
-		// The recorder cannot see an echo that has not come back yet, so a line
-		// run from the picker is counted here. It came from the history, which
-		// only holds lines that were already cleared.
-		if store := state.historyStore(); store != nil {
-			now := time.Now()
-			if err := store.Record(key, entry.Command, now); err == nil {
-				state.historyChanged(key, entry.Command, now)
+	return gfx.EventResult{}, false
+}
+
+// revealHistoryExecution brings the run's session and terminal line into view.
+func (state *State) revealHistoryExecution(execution cmdhistory.Execution) gfx.EventResult {
+	result := gfx.EventResult{Handled: true, Repaint: true}
+	anchor, ok := state.history.anchors[execution.ID]
+	if !ok || anchor.owner == nil || anchor.owner.closed {
+		state.status = state.messages.History.StatusNoPosition
+		return result
+	}
+	if anchor.owner != state {
+		if raise := anchor.owner.options.Raise; raise != nil {
+			raise()
+		}
+		anchor.owner.revealHistoryAnchor(anchor)
+		if invalidate := anchor.owner.options.Invalidate; invalidate != nil {
+			invalidate()
+		}
+		return result
+	}
+	return state.revealHistoryAnchor(anchor)
+}
+
+// clearHistoryHighlights drops any command-history jump highlight in every
+// window sharing the history file, so a new jump lights only its own line.
+func (state *State) clearHistoryHighlights() {
+	for _, peer := range state.historyPeers() {
+		for index := range peer.sessions {
+			if t := peer.sessions[index].term; t != nil {
+				t.historyHighlightLogical, t.historyHighlightGen = 0, 0
 			}
 		}
 	}
 }
 
-// deleteHistorySelection forgets the selected command, on every host when the
-// picker shows all of them.
-func (state *State) deleteHistorySelection() {
-	h := &state.history
-	m := state.messages.History
-	entry, ok := state.historySelection()
+// revealHistoryAnchor switches to the session and scrolls its terminal to the
+// command's line.
+func (state *State) revealHistoryAnchor(anchor historyAnchor) gfx.EventResult {
+	result := gfx.EventResult{Handled: true, Repaint: true}
+	session, ok := state.sessionByIDPointer(anchor.sessionID)
+	if !ok || session.term == nil {
+		state.status = state.messages.History.StatusSessionClosed
+		return result
+	}
+	if !state.RevealSession(session.ID) {
+		state.status = state.messages.History.StatusSessionClosed
+		return result
+	}
+	t := session.term
+	screen := t.screen
+	line, ok := screen.FirstLineOfLogical(anchor.logical)
+	if !ok || screen.RetainedLines() == 0 {
+		state.status = state.messages.History.StatusScrollbackGone
+		return result
+	}
+	state.clearHistoryHighlights()
+	retained := int(line - screen.RetainedLine(0))
+	t.revealRetained(retained)
+	t.historyHighlightLogical, t.historyHighlightGen = anchor.logical, screen.BufferGeneration()
+	return result
+}
+
+// historyExecutionSession is the terminal an action on a run targets: the
+// session where the run executed when that session is still live here, else
+// the terminal in front. Switching to it first makes a double click and the row
+// menu run on the same terminal, and shows the output of what they run.
+func (state *State) historyExecutionSession(execution cmdhistory.Execution) (*Session, bool) {
+	if anchor, ok := state.history.anchors[execution.ID]; ok && anchor.owner == state && !state.closed {
+		if session, ok := state.sessionByIDPointer(anchor.sessionID); ok && session.term != nil {
+			if state.RevealSession(session.ID) {
+				state.clearHistoryHighlights()
+				return session, true
+			}
+		}
+	}
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if ok && session.term != nil {
+		state.clearHistoryHighlights()
+		return session, true
+	}
+	return nil, false
+}
+
+// executeHistoryExecution runs the command on the terminal the run belongs to.
+func (state *State) executeHistoryExecution(execution cmdhistory.Execution) gfx.EventResult {
+	result := gfx.EventResult{Handled: true, Repaint: true}
+	if anchor, ok := state.history.anchors[execution.ID]; ok && anchor.owner != nil && !anchor.owner.closed && anchor.owner != state {
+		if raise := anchor.owner.options.Raise; raise != nil {
+			raise()
+		}
+		ownerResult := anchor.owner.executeHistoryExecution(execution)
+		ownerResult.Focus = gfx.ID{}
+		if invalidate := anchor.owner.options.Invalidate; invalidate != nil {
+			invalidate()
+		}
+		return ownerResult
+	}
+	session, ok := state.historyExecutionSession(execution)
 	if !ok {
+		state.showActionWarning(state.messages.History.Title, state.messages.History.StatusNoTerminal)
+		return result
+	}
+	logical, hasAnchor := historyCommandAnchor(session)
+	input := make([]byte, 0, len(execution.Command)+1)
+	input = append(input, execution.Command...)
+	input = append(input, '\r')
+	if !state.typed(session, input) {
+		state.showActionWarning(state.messages.History.Title, state.messages.History.StatusNotConnected)
+		return result
+	}
+	state.recordHistoryExecution(session, execution.Command, logical, hasAnchor)
+	result.Focus = state.activeTerminalFocusHit()
+	return result
+}
+
+// copyHistoryExecution puts the command on the clipboard.
+func (state *State) copyHistoryExecution(execution cmdhistory.Execution) {
+	if state.options.SetClipboardText == nil {
 		return
 	}
+	if err := state.options.SetClipboardText(execution.Command); err != nil {
+		state.status = err.Error()
+	}
+}
+
+// copyHistoryExecutionToTerminal types the command onto the terminal line the
+// run belongs to without pressing Enter, so the user can edit it first.
+func (state *State) copyHistoryExecutionToTerminal(execution cmdhistory.Execution) gfx.EventResult {
+	result := gfx.EventResult{Handled: true, Repaint: true}
+	if anchor, ok := state.history.anchors[execution.ID]; ok && anchor.owner != nil && !anchor.owner.closed && anchor.owner != state {
+		if raise := anchor.owner.options.Raise; raise != nil {
+			raise()
+		}
+		ownerResult := anchor.owner.copyHistoryExecutionToTerminal(execution)
+		ownerResult.Focus = gfx.ID{}
+		if invalidate := anchor.owner.options.Invalidate; invalidate != nil {
+			invalidate()
+		}
+		return ownerResult
+	}
+	session, ok := state.historyExecutionSession(execution)
+	if !ok {
+		state.showActionWarning(state.messages.History.Title, state.messages.History.StatusNoTerminal)
+		return result
+	}
+	if !state.typed(session, []byte(execution.Command)) {
+		state.showActionWarning(state.messages.History.Title, state.messages.History.StatusNotConnected)
+		return result
+	}
+	result.Focus = state.activeTerminalFocusHit()
+	return result
+}
+
+// deleteHistoryExecution forgets the command on the host of the run and
+// refreshes the panels showing it.
+func (state *State) deleteHistoryExecution(execution cmdhistory.Execution) {
+	m := state.messages.History
 	store := state.historyStore()
 	if store == nil {
 		return
 	}
-	scope := h.host
-	if h.all {
-		scope = ""
-	}
-	if err := store.Delete(scope, entry.Command); err != nil {
+	if err := store.Delete(execution.Host, execution.Command); err != nil {
 		state.status = fmt.Sprintf(m.StatusRemoveFailedFmt, err)
 		return
 	}
-	state.historyChanged("", "", time.Time{})
-	selected, top := h.selected, h.top
-	state.loadHistory()
-	state.rankHistory()
-	if len(h.ranked) > 0 {
-		h.selected = min(selected, len(h.ranked)-1)
-		h.top = min(top, h.selected)
+	state.historyChanged(execution.Host, "", time.Time{})
+	for _, peer := range state.historyPeers() {
+		if peer.history.panel.open {
+			peer.loadHistoryPanel()
+			if invalidate := peer.options.Invalidate; invalidate != nil {
+				invalidate()
+			}
+		}
 	}
-	state.status = fmt.Sprintf(m.StatusRemovedFmt, entry.Command)
+	state.status = fmt.Sprintf(m.StatusRemovedFmt, execution.Command)
 }
 
-func (state *State) clickHistory(id gfx.ID) {
-	h := &state.history
-	switch id {
-	case hitHistoryDismiss, hitHistoryClose:
-		state.closeHistoryPicker()
-	default:
-		if slot, ok := id.In(hitHistoryItems); ok && h.top+slot < len(h.ranked) {
-			h.selected = h.top + slot
-			state.chooseHistory(false)
-		}
+// focusHistoryResult puts the keyboard on the terminal after an action on a
+// history row handed it there.
+func (state *State) focusHistoryResult(result gfx.EventResult) {
+	if !result.Focus.IsZero() {
+		state.pendingFocus = result.Focus
 	}
 }
 
-func (state *State) historyKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
-	if state.modal != modalHistory {
-		return gfx.EventResult{}, false
+// historyScopeChoices are the panel's switch values: this host, or every host.
+var historyScopeChoices = [...]bool{false, true}
+
+func (state *State) historyScopeLabel(all bool) string {
+	if all {
+		return state.messages.History.ScopeAll
 	}
-	state.rankHistory()
-	h := &state.history
-	handled := gfx.EventResult{Handled: true, Repaint: true, Focus: hitHistorySearch}
-	switch event.Key {
-	case gfx.KeyEscape:
-		state.closeHistoryPicker()
-		return gfx.EventResult{Handled: true, Repaint: true, Focus: state.activeTerminalFocusHit()}, true
-	case gfx.KeyUp:
-		state.moveHistorySelection(-1)
-		return handled, true
-	case gfx.KeyDown:
-		state.moveHistorySelection(1)
-		return handled, true
-	case gfx.KeyPageUp:
-		state.moveHistorySelection(-historyVisibleRows)
-		return handled, true
-	case gfx.KeyPageDown:
-		state.moveHistorySelection(historyVisibleRows)
-		return handled, true
-	case gfx.KeyEnter:
-		if event.Repeat {
-			return handled, true
-		}
-		state.chooseHistory(event.Modifiers&gfx.ModifierShift != 0)
-		return gfx.EventResult{Handled: true, Repaint: true, Focus: state.activeTerminalFocusHit()}, true
-	case gfx.KeyDelete:
-		// In the search field Delete is the text's own key; only an empty field
-		// has nothing for it to erase.
-		if _, inItems := event.Target.In(hitHistoryItems); inItems || h.search.String() == "" {
-			state.deleteHistorySelection()
-			return handled, true
-		}
-	}
-	return gfx.EventResult{}, false
+	return state.messages.History.ScopeHost
 }

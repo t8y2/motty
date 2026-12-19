@@ -24,20 +24,26 @@ type tabsClose struct {
 	quiet   bool
 }
 
-// sessionRunning reports whether closing the session would end something live: a
-// shell that has not ended and is not merely waiting at its prompt. The shell's
-// own command reports are the only trustworthy evidence, and they hold on Unix,
-// over SSH, and inside WSL. The tab is idle only when a prompt is on screen, no
-// key has been typed since it (a key can start a program the shell never reports,
-// such as an editor opened from a readline binding), and nothing has been
-// submitted (a command typed but not yet reported as started still counts as
-// running). A Windows native shell reports only its prompt, never a command start,
-// so it cannot be told apart from one that is running something and keeps the old,
-// safe answer. A background job left at the prompt is still treated as idle: no
-// terminal can tell it from a prompt without the shell saying so.
+// sessionRunning reports whether closing the session would end something live.
+// A remote session is a connection to another machine, so closing it ends that
+// connection even while its shell waits at a prompt; it counts as running as
+// long as its shell is alive. A local shell is only something to protect while
+// a command is in front of its prompt. The shell's own command reports are the
+// only trustworthy evidence, and they hold on Unix, over SSH, and inside WSL.
+// The local tab is idle only when a prompt is on screen, no key has been typed
+// since it (a key can start a program the shell never reports, such as an editor
+// opened from a readline binding), and nothing has been submitted (a command
+// typed but not yet reported as started still counts as running). A Windows
+// native shell reports only its prompt, never a command start, so it cannot be
+// told apart from one that is running something and keeps the old, safe answer.
+// A background job left at the prompt is still treated as idle: no terminal can
+// tell it from a prompt without the shell saying so.
 func sessionRunning(session *Session) bool {
 	if session == nil || session.term == nil || session.term.shell == nil || session.term.ended {
 		return false
+	}
+	if !session.isLocal() {
+		return true
 	}
 	term := session.term
 	if term.commandReporting {
@@ -133,8 +139,8 @@ func (state *State) tabMiddlePointer(event gfx.PointerEvent) (gfx.EventResult, b
 	switch event.Target.Scope() {
 	case hitTabList, hitTabCloseList:
 		state.closeWorkspace(layoutcore.WorkspaceID(item(event.Target)))
-	case fileTabList, fileTabCloseList:
-		state.requestCloseSFTPTab(state.sftpWindows[uint32(item(event.Target))])
+	case docTabList, docTabCloseList:
+		state.requestCloseDocumentTab(state.documentTabByID(uint32(item(event.Target))))
 	default:
 		if !settingsTabHit(event.Target) {
 			return gfx.EventResult{}, false
@@ -182,7 +188,7 @@ func (state *State) closeTabsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 
 // declareCloseTabsDialog declares the close-tab confirmation as a dialog of the
 // workbench page.
-func (state *State) declareCloseTabsDialog(c ui.C) {
+func (state *State) declareCloseTabsDialog() {
 	messages := state.messages
 	// A tab that asks because of its lock keeps that question; the running one
 	// lists what would stop and offers to stop asking.
@@ -203,9 +209,9 @@ func (state *State) declareCloseTabsDialog(c ui.C) {
 	if asking {
 		bodyHeight = float32(20*min(len(state.tabsClose.running), 6)) + 44
 	}
-	viewport := dialogViewport(c)
-	height := dialogContentHeight(c.Canvas(), *c.Theme(), viewport, 520, description, bodyHeight)
-	dialog := ui.Dialog(c, ui.DialogSpec{
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 520, description, bodyHeight)
+	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Description: description, Width: 520, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitTabsCloseDismiss, CloseID: hitTabsCloseClose, InitialFocusID: hitTabsCloseCancel,
 	})
@@ -213,29 +219,28 @@ func (state *State) declareCloseTabsDialog(c ui.C) {
 		if !asking {
 			return
 		}
-		ui.Column(c).Fill().Children(func() {
-			state.declareCloseTabsBody(c)
+		ui.Column().Fill().Children(func() {
+			state.declareCloseTabsBody()
 		})
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(c,
-			components.ButtonAction{ID: hitTabsCloseCancel, Label: messages.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitTabsCloseConfirm, Label: messages.CloseTabsConfirm, Variant: components.ButtonDestructive},
+		state.dialogActionFooter(components.ButtonAction{ID: hitTabsCloseCancel, Label: messages.Cancel, Variant: components.ButtonSecondary},
+			components.ButtonAction{ID: hitTabsCloseConfirm, Label: messages.CloseTabsConfirm, Variant: components.ButtonDanger},
 		)
 	})
 }
 
 // declareCloseTabsBody lays out the running sessions, at most six, and the box
 // that stops asking.
-func (state *State) declareCloseTabsBody(c ui.C) {
+func (state *State) declareCloseTabsBody() {
 	pending, messages := &state.tabsClose, state.messages
 	for index, name := range pending.running {
 		if index == 6 {
-			ui.Textf(c, "+%d", len(pending.running)-index).FontSize(metrics.FontSizeM).Color(state.pal.muted).LineHeight(20)
+			ui.Textf("+%d", len(pending.running)-index).FontSize(metrics.FontSizeM).Color(state.pal.muted).LineHeight(20)
 			break
 		}
-		ui.Text(c, name).FontSize(metrics.FontSizeM).Color(state.pal.text).LineHeight(20)
+		ui.Text(name).FontSize(metrics.FontSizeM).Color(state.pal.text).LineHeight(20)
 	}
-	ui.Spacer(c).Grow(1)
-	state.declareDialogCheck(c, hitTabsCloseQuiet, messages.CloseRunningAsk, pending.quiet, 0, 0)
+	ui.Spacer().Grow(1)
+	state.declareDialogCheck(hitTabsCloseQuiet, messages.CloseRunningAsk, pending.quiet, 0, 0)
 }

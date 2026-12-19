@@ -1,0 +1,47 @@
+# End to end: holding Command (Control on Windows and Linux) once the wheel is
+# already turning keeps scrolling the terminal instead of resizing its font
+# (#3419). Needs a headless build and a local shell only.
+#
+#   go build -tags vivahead -o /tmp/motty-head ./cmd/motty
+#   MOTTY_LANG=en MOTTY_DATA_DIR=$(mktemp -d) python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/wheel_zoom_mid_gesture_e2e.txt
+#
+# What to look for: the font size in Settings is 13 pt at first and 14 pt at the
+# end, one step for the one gesture that started with the modifier held, and
+# none for the two notches that came after the modifier went down mid-scroll.
+
+click "Settings"
+settle 600
+click "Terminal"
+settle 600
+expect text "13 pt"
+
+click "Local Terminal"
+settle 800
+type seq 1 400
+key enter
+settle 800
+
+# A gesture that starts with the modifier held resizes the font by one step. The
+# scroll is precise, so sixty pixels is one step.
+keydown cmd
+keydown ctrl
+scroll 200 400 0 -60
+keyup cmd
+keyup ctrl
+
+# The wheel has been still, so the next notch starts a gesture without the
+# modifier, and the modifier goes down while that gesture is still turning.
+settle 600
+scroll 200 400 0 60
+keydown cmd
+keydown ctrl
+scroll 200 400 0 -60
+scroll 200 400 0 -60
+keyup cmd
+keyup ctrl
+
+click "Settings"
+settle 600
+click "Terminal"
+settle 600
+expect text "14 pt"

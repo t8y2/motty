@@ -28,6 +28,26 @@ Motty はデスクトップの SSH クライアントです。ターミナル、
 ドキュメントは <https://motty.page/en/docs> にあります（サイトは英語と中国語のみ）。
 このファイルではプロジェクトそのもの、パッケージ、ビルド方法を扱います。
 
+## スポンサー
+
+<table>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://www.infistar.cc/register?aff=K5XPAUYA&ref_source=link"><img src="assets/sponsor-infistar-card.png" alt="Infistar（無限星河AI）" width="175" /></a>
+    </td>
+    <td>
+      Infistar（無限星河AI）は、Claude、GPT、Gemini、Grok、DeepSeek など 200 以上のモデルを 1 つのキーに
+      まとめたサービスです。公式チャネル・100 ％ 公式モデルを定価の 0.1 ％から利用でき、千本の回線を
+      自動で切り替え、100 以上のトップ OSS プロジェクトが推薦しています。このリンクから登録すると
+      Motty ユーザーは ¥5 分がもらえます。Motty では「設定 → AI アシスタント → プロバイダーを追加」で
+      「无限星河AI（Infistar）」を選ぶだけです。
+      <a href="https://www.infistar.cc/register?aff=K5XPAUYA&ref_source=link">Infistar を開く</a>
+    </td>
+  </tr>
+</table>
+
+## スクリーンショット
+
 <table>
   <tr>
     <td width="50%" valign="top">
@@ -69,7 +89,7 @@ Motty はデスクトップの SSH クライアントです。ターミナル、
   <tr>
     <td width="50%" valign="top">
       <p><strong>ホストが散らからない。</strong>グループ、タグ、色、アイコンを付けられ、
-      OpenSSH config、PuTTY、MobaXterm など 11 種類の取り込み元から読み込めます。パスワードは
+      OpenSSH config、PuTTY、MobaXterm など 15 種類の取り込み元から読み込めます。パスワードは
       AES-256-GCM の保管庫へ、鍵はシステムのシークレットストアへ。</p>
     </td>
     <td width="50%" valign="top">
@@ -106,7 +126,7 @@ Motty はデスクトップの SSH クライアントです。ターミナル、
 | --- | --- |
 | macOS (arm64, amd64) | `.dmg`、`.zip` |
 | Windows (amd64, arm64) | `.exe` インストーラー、ポータブル版 `.zip`（データは `motty.exe` の隣の `motty-data` に保存） |
-| Linux (amd64, arm64) | `.deb`、`.tar.gz` |
+| Linux (amd64, arm64) | `.deb`、`.rpm`、`.tar.gz` |
 
 Windows 版は Windows 8 または Windows Server 2012 以降が必要です。ローカルターミナルには Windows 10 バージョン 1809 以降が必要です。
 
@@ -129,6 +149,26 @@ cask は公証済みのディスクイメージをインストールし、自己
 インストールしたコピーは自動的に更新されます。Scoop はポータブル版をインストールします：その
 `motty-data` フォルダーはバージョンをまたいで保持され、更新には `scoop update motty` を
 使います。
+
+### Docker
+
+ブラウザー版はコンテナーで実行でき、ポート 8090 でページを配信します。
+`linux/amd64` と `linux/arm64` のイメージを Docker Hub の `t8y2/motty-web`
+と GitHub Container Registry の `ghcr.io/t8y2/motty` で公開しています。
+
+```sh
+docker run -d --name motty \
+  -p 8090:8090 \
+  -e MOTTY_PASSWORD='change-me' \
+  -v motty-data:/data \
+  t8y2/motty-web:latest
+```
+
+`http://localhost:8090` を開いてログインすると、ブラウザーでワークベンチを
+使えます。コンテナーが保存するデータはすべて `/data` ボリュームにあります。
+外部に公開する前に TLS を前段に置き、`MOTTY_SECURE_COOKIES=1` を設定
+してください。オプションと制限は
+[Docker](https://motty.page/en/docs/guides/docker) を参照してください。
 
 ## クイックスタート
 
@@ -164,6 +204,9 @@ PowerShell に `wsl` と入力するのではなく、ここでディストリ�
 `motty --reuse-window --dir "プロジェクト A"` のように `--reuse-window` を付けると、
 最後に開いた Motty ウィンドウに新しいタブを追加し、そのウィンドウを前面に表示します。
 Motty が起動していない場合は通常どおりウィンドウを開きます。
+`--command "adb devices"` を付けると、シェルの準備ができたときにユーザーが入力した
+ようにその 1 行を実行します。実行後も対話シェルは開いたままで、そのコマンドは
+このターミナルだけでシェルに保存された起動コマンドを置き換えます。
 
 | 操作 | macOS | Windows / Linux |
 | --- | --- | --- |
@@ -198,7 +241,7 @@ win32-input-mode を使えます。フォントの合字は、固定幅のグリ
 垂直のリストだけです。セッションが統合されたり切断されたりすることはなく、オフにするか水平モードに戻すと、
 元の順序に戻ります。
 
-ウィンドウとターミナルのツールバーのアイコンは、上部、左右どちらかの上側または下側のグループ、
+ウィンドウとターミナルのツールバーのアイコンは、上部のタブ列の左右、左右のサイドバーの上段または下段、
 下部バーのどちらかの端にドラッグできます。ドロップはマウスを離した時点で確定します。
 Escape を押すか、ドックの外にドロップすると、レイアウトは変わりません。アイコンを右クリックすると、
 移動や非表示、ツールバーのカスタマイズ、デフォルトのレイアウトへの復元ができます。
@@ -232,7 +275,7 @@ Kitty/iTerm2/SIXEL の画像の表示、スニペットの送信、分割タブ�
 デフォルトではオフです）。
 
 ホストは、グループ化、タグ付け、検索ができ、OpenSSH の設定、PuTTY、
-Xshell、MobaXterm、WindTerm、Electerm、Netcatty、SecureCRT、FinalShell、Xterminal、XPipe からインポートできます。TOTP/HOTP のシードは
+Xshell、MobaXterm、WindTerm、Electerm、Netcatty、SecureCRT、FinalShell、Xterminal、XPipe、Tabby、WinSCP、Remote Desktop Manager、UniTerm からインポートできます。TOTP/HOTP のシードは
 保管庫に保存して、自動で入力できます。保存したパスワードと鍵のパスフレーズは、
 AES-256-GCM の保管庫に、対応するホストの下に保存されます。保管庫の鍵は
 システムのシークレットストアに保存され、それがない場合は保管庫の隣の鍵ファイルに保存されます
@@ -240,6 +283,7 @@ AES-256-GCM の保管庫に、対応するホストの下に保存されます�
 Electerm と Netcatty からのインポートでは、明示的な同意のもとで、読み取り可能な SSH のパスワードを保存できます。
 再インポート時には、不足しているパスワードだけが補われます。
 SecureCRT、FinalShell、Xterminal、XPipe の保存済みパスワードは暗号化されているため、インポートされるのは接続情報だけです。
+UniTerm の暗号化されたエクスポートは、エクスポートパスワードで保存済みのログインパスワードを解除できます。
 
 ### 別のアプリなしでファイルを扱う
 

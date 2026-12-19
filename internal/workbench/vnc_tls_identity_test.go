@@ -18,7 +18,7 @@ func TestVNCTLSCertificateTrustSurvivesRestart(t *testing.T) {
 		if err := request.Verify("pi.example.com:5900", certificate); err != nil {
 			return nil, err
 		}
-		return &encryptedVNC{newPictureOnly()}, nil
+		return encryptedVNCSession(), nil
 	}
 	state, host := realVNCState(t, "alice", open)
 	if err := state.saveWithResult(); err != nil {
@@ -65,7 +65,7 @@ func TestVNCTLSCertificateTrustOnceDoesNotSurviveRestart(t *testing.T) {
 		if err := request.Verify("pi.example.com:5900", []byte("TLS certificate")); err != nil {
 			return nil, err
 		}
-		return &encryptedVNC{newPictureOnly()}, nil
+		return encryptedVNCSession(), nil
 	}
 	state, host := realVNCState(t, "alice", open)
 	if err := state.saveWithResult(); err != nil {
@@ -100,7 +100,7 @@ func TestVNCTLSCertificateSaveFailurePreventsAuthentication(t *testing.T) {
 					return nil, err
 				}
 				started <- struct{}{}
-				return &encryptedVNC{newPictureOnly()}, nil
+				return encryptedVNCSession(), nil
 			})
 			openHost(state)
 			session, _ := state.sessionByIDPointer(state.activeSessionID)

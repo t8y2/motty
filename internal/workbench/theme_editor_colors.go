@@ -62,19 +62,19 @@ func (state *State) themeColorLabel(index int) string {
 	return fmt.Sprintf("ANSI %d", index-5)
 }
 
-func (state *State) declareThemeColors(c ui.C) {
+func (state *State) declareThemeColors() {
 	e := &state.themeEditor
-	ui.Grid(c, 64).FillWidth().Gap(8).Children(func() {
+	ui.Grid(64).FillWidth().Gap(8).Children(func() {
 		for i := range e.colors {
 			label := state.themeColorLabel(i)
-			ui.Column(c).Gap(3).Items(ui.Center).Children(func() {
-				state.declareThemeColorPicker(c, i, label)
-				ui.Text(c, label).FontSize(10).Color(state.pal.muted).LineHeight(16)
+			ui.Column().Gap(3).Items(ui.Center).Children(func() {
+				state.declareThemeColorPicker(i, label)
+				ui.Text(label).FontSize(10).Color(state.pal.muted).LineHeight(16)
 			})
 		}
 	})
 
-	state.declareThemeColorFields(c)
+	state.declareThemeColorFields()
 }
 
 func (e *themeEditorState) useTemplate(look appearance) {

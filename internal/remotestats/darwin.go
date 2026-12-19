@@ -294,11 +294,12 @@ const detailsCommandDarwin = `# motty-monitor-details-darwin-v1
 LC_ALL=C
 export LC_ALL
 cores=$(sysctl -n hw.logicalcpu 2>/dev/null)
+physical=$(sysctl -n hw.physicalcpu 2>/dev/null)
 load=$(sysctl -n vm.loadavg 2>/dev/null | awk '{ printf "%s\t%s\t%s", $2, $3, $4 }')
 boot=$(sysctl -n kern.boottime 2>/dev/null | sed -n 's/.*{ sec = \([0-9]*\),.*/\1/p')
 [ -n "$cores" ] && [ -n "$boot" ] && [ -n "$load" ] || exit 1
 now=$(date +%s)
-printf 'info\t%s\t%s\t%s\t%s\n' "$cores" "$load" "$((now - boot))" "$(uname -r 2>/dev/null)"
+printf 'info\t%s\t%s\t%s\t%s\t%s\n' "$cores" "$load" "$((now - boot))" "$(uname -r 2>/dev/null)" "${physical:-0}"
 { mount 2>/dev/null; printf '__MOTTY_DF__\n'; df -Pk -l 2>/dev/null; } | awk '` + darwinDiskAwk + `'
 netstat -ibn 2>/dev/null | awk '` + darwinInterfaceAwk + `'
 # The addresses of those interfaces: ifconfig prints one block per interface,

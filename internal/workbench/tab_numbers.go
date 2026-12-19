@@ -6,13 +6,15 @@ import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/keymap"
+	layoutcore "motty/internal/workspace"
 )
 
 var (
-	hitSettingsTabNumbers        = tree.ID(settingsHits, "tab-numbers")
-	hitSettingsTabNumbersPrimary = tree.ID(settingsHits, "tab-numbers-primary")
-	hitSettingsTabNumbersAlt     = tree.ID(settingsHits, "tab-numbers-alt")
-	hitSettingsTabNumbersShift   = tree.ID(settingsHits, "tab-numbers-shift")
+	hitSettingsTabNumbers          = tree.ID(settingsHits, "tab-numbers")
+	hitSettingsNumberDuplicateTabs = tree.ID(settingsHits, "number-duplicate-tabs")
+	hitSettingsTabNumbersPrimary   = tree.ID(settingsHits, "tab-numbers-primary")
+	hitSettingsTabNumbersAlt       = tree.ID(settingsHits, "tab-numbers-alt")
+	hitSettingsTabNumbersShift     = tree.ID(settingsHits, "tab-numbers-shift")
 )
 
 const (
@@ -129,6 +131,13 @@ func (state *State) setTabNumberModifier(id gfx.ID) bool {
 	if state.shortcuts.chords.Chord(shortcutTabNumber) == chord {
 		return false
 	}
+	// The row claims every digit: one another action, a snippet or the
+	// global toggle holds leaves it where it was.
+	for digit := byte('1'); digit <= '9'; digit++ {
+		if state.tabNumberDigitTaken(keymap.Chord{Modifiers: modifiers, Char: digit}) {
+			return false
+		}
+	}
 	if _, bound := state.shortcuts.bind(shortcutTabNumber, chord); !bound {
 		return false
 	}
@@ -158,9 +167,35 @@ func tabNumber(number int) string {
 	return strconv.Itoa(number)
 }
 
+// workspaceTabNumber follows the horizontal bar's full order and the vertical
+// strip's workspace order, including tabs in collapsed groups.
+func (state *State) workspaceTabNumber(workspace layoutcore.WorkspaceID, visualTabs []layoutcore.WorkspaceInfo) string {
+	if state.tabOrientation != tabsVertical {
+		return tabNumber(state.windowTabIndex(windowTab{kind: windowTabWorkspace, id: uint32(workspace)}) + 1)
+	}
+	for index, tab := range visualTabs {
+		if tab.ID == workspace {
+			return tabNumber(index + 1)
+		}
+	}
+	return ""
+}
+
 // tabNumberColor is the tab's text color with less ink: the number names the
 // name, it does not compete with it.
 func tabNumberColor(foreground gfx.Color) gfx.Color {
 	foreground.Alpha *= .6
 	return foreground
+}
+
+// tabNumberDigitTaken says something other than the tab numbers runs on the
+// chord.
+func (state *State) tabNumberDigitTaken(chord keymap.Chord) bool {
+	if action := state.shortcuts.chords.Lookup(chord); action != shortcutNone && action != shortcutTabNumber {
+		return true
+	}
+	if state.snippetFor(chord, -1) >= 0 {
+		return true
+	}
+	return state.globalToggleChoice.Valid() && chord == state.globalToggleChoice
 }

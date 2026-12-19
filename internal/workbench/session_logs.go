@@ -858,6 +858,8 @@ func sessionLogProtocol(host Host) sessionlog.Protocol {
 		return sessionlog.ProtocolVNC
 	case protocolRDP:
 		return sessionlog.ProtocolRDP
+	case protocolSPICE:
+		return sessionlog.ProtocolSPICE
 	default:
 		return sessionlog.ProtocolSSH
 	}

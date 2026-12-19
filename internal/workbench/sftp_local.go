@@ -110,6 +110,9 @@ func (state *State) localPanelStart(session *Session) string {
 // toggleSFTPPane switches the panel between the server's files and this
 // computer's.
 func (state *State) toggleSFTPPane(view *sftpView) {
+	if view.container {
+		return
+	}
 	view.cancelPanelDrag()
 	view.local = !view.local
 	view.bookmarksOpen = false
@@ -123,6 +126,15 @@ func (state *State) toggleSFTPPane(view *sftpView) {
 		return
 	}
 	dir := view.lfolder.path
+	if dir == "" && view.startupLocal != "" {
+		startup := view.startupLocal
+		view.startupLocal = ""
+		if state.listLocal(view, startup) == nil {
+			return
+		}
+		view.lfolder.path = ""
+		view.errorText = ""
+	}
 	if dir == "" {
 		if session, ok := state.sftpSession(view); ok {
 			dir = session.fileHistory[0].path
@@ -154,22 +166,22 @@ func (state *State) refreshLocalDirectory(view *sftpView) error {
 
 func (state *State) invalidateLocalDirectoryTree(view *sftpView, dir string) {
 	if view.detached != nil && sameDirectoryTreeLocation(true, view.lfolder.path, dir) {
-		view.detached.invalidateDirectoryTree(true)
+		view.detached.invalidateDirectoryTreeForView(view)
 	}
 }
 
 func (state *State) listLocalNavigation(view *sftpView, dir string, kind sftpNavigationKind, index int, preservePlace bool) error {
 	dir = filepath.Clean(dir)
 	nav := state.beginSFTPNavigation(view, true, dir, kind, index)
-	if view.detached != nil {
-		view.detached.pendingLocal = dir
+	if view.paneTab != nil {
+		view.paneTab.pendingLocal = dir
 	}
 	succeeded := false
 	defer func() {
 		if !succeeded && view.lfolder.navigation.id == nav.id {
 			view.lfolder.navigation = sftpNavigation{}
-			if view.detached != nil {
-				view.detached.pendingLocal = ""
+			if view.paneTab != nil {
+				view.paneTab.pendingLocal = ""
 			}
 		}
 	}()
@@ -293,6 +305,7 @@ func scanLocalListing(dir string, items []os.DirEntry) localListing {
 			continue
 		}
 		entry := sftpclient.Entry{Name: item.Name(), Size: info.Size(), Mode: info.Mode(), ModTime: info.ModTime()}
+		entry.CreatedTime = localCreationTime(dir, info)
 		if target, isLink, err := sftpclient.ReadLocalLink(filepath.Join(dir, item.Name()), info); isLink {
 			entry.Mode |= os.ModeSymlink
 			if err == nil {
@@ -307,25 +320,7 @@ func scanLocalListing(dir string, items []os.DirEntry) localListing {
 		entries = append(entries, entry)
 		hidden = append(hidden, localFileHidden(item.Name(), info))
 	}
-	// Sort indices by a name folded once: lowering both names in every
-	// comparison allocated a string pair per comparison, which a large folder
-	// pays hundreds of thousands of times.
-	folded := make([]string, len(entries))
-	order := make([]int, len(entries))
-	for index := range entries {
-		folded[index] = strings.ToLower(entries[index].Name)
-		order[index] = index
-	}
-	slices.SortFunc(order, func(left, right int) int {
-		a, b := entries[left], entries[right]
-		if a.IsDir() != b.IsDir() {
-			if a.IsDir() {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(folded[left], folded[right])
-	})
+	order := sftpclient.SortOrder(entries)
 	sorted := make([]sftpclient.Entry, len(entries))
 	sortedHidden := make([]bool, len(entries))
 	for index, source := range order {
@@ -354,8 +349,8 @@ func (state *State) applyLocalListing(view *sftpView, listing localListing, seq 
 		return
 	}
 	defer state.settleReveal(view)
-	if view.detached != nil {
-		view.detached.pendingLocal = ""
+	if view.paneTab != nil {
+		view.paneTab.pendingLocal = ""
 	}
 	folder := &view.lfolder
 	changed := !sameDirectoryTreeLocation(true, folder.path, listing.dir)
@@ -365,10 +360,10 @@ func (state *State) applyLocalListing(view *sftpView, listing localListing, seq 
 	}
 	folder.path = listing.dir
 	if view.detached != nil && listing.navigation.kind == sftpNavigationManual && !state.sftpPathInput {
-		// The accepted path replaces the editor with breadcrumbs; hand the
-		// keyboard to the control that takes its place.
-		if folder.pathEditing {
-			view.detached.pendingFocus = sftpWindowPathEdit[0]
+		if folder.pathEditing && view.paneTab != nil {
+			if side, ok := view.detached.sideOfTab(view.paneTab); ok {
+				view.detached.pendingFocus = sftpWindowPathEdit[side]
+			}
 		}
 		folder.pathEditing = false
 	}
@@ -400,9 +395,9 @@ func (state *State) applyLocalListing(view *sftpView, listing localListing, seq 
 	folder.localCoverage = listing.coverage
 	folder.crumbs = prepareLocalCrumbs(folder.crumbs, listing.dir)
 	if view.detached != nil {
-		view.detached.observeDirectoryTreeListing(true, listing.dir, listing.entries)
-		if changed {
-			view.detached.syncDirectoryTreeToPath(true, listing.dir)
+		view.detached.observeDirectoryTreeListingForView(view, listing.dir, listing.entries)
+		if changed && view.paneTab != nil {
+			view.detached.syncDirectoryTreeToPathForTab(view.paneTab, listing.dir)
 		}
 	}
 	state.applySFTPFilter(view, folder, !keepPlace)
@@ -411,7 +406,16 @@ func (state *State) applyLocalListing(view *sftpView, listing localListing, seq 
 	view.errorText = ""
 	if view.detached != nil {
 		view.setItemCountStatus(state.messages.SFTPItemsFmt, len(folder.rows))
-		view.detached.browseListingCommitted(true, listing.dir)
+		if view.paneTab != nil {
+			if side, ok := view.detached.sideOfTab(view.paneTab); ok {
+				if other := view.detached.visibleTabOn(1 - side); other != nil && !other.isLocal() {
+					state.rememberSFTPLastLocal(other.session.host, other.session.Address, listing.dir)
+				}
+			}
+		}
+		view.detached.browseListingCommittedForView(view, listing.dir)
+	} else if session, ok := state.sftpSession(view); ok && session.hasServer() {
+		state.rememberSFTPLastLocal(session.host, session.Address, listing.dir)
 	}
 }
 
@@ -481,6 +485,13 @@ func (state *State) clickSFTPLocal(session *Session, view *sftpView, id gfx.ID) 
 		if !view.localBusy {
 			state.openSFTPDialog(view, sftpDialogDelete)
 		}
+	case id == hitSFTPCompress:
+		// The press belongs to the local side whatever its state: falling
+		// through would open the dialog from the server's handler, over a local
+		// delete or a pack already running.
+		if !view.localBusy && !view.extracting {
+			state.openSFTPCompressDialog(view)
+		}
 	case id == hitSFTPSend && !view.localOnly:
 		if !view.localBusy {
 			state.sendLocalSelection(view)
@@ -521,9 +532,54 @@ func (state *State) openLocalSelected(view *sftpView) {
 	state.navigateLocalDirectory(view, filepath.Join(view.lfolder.path, entry.Name))
 }
 
+const (
+	localDoubleClickSystem = "system"
+	localDoubleClickUpload = "upload"
+)
+
+// doubleClickLocalFile handles an explicit file action after the pointer
+// selected just the clicked row. Enter, Open and folders keep their behavior.
+func (state *State) doubleClickLocalFile(view *sftpView, entry sftpclient.Entry) bool {
+	if entry.IsDir() || entry.LinkBroken {
+		return false
+	}
+	switch state.sftpLocalDoubleClick {
+	case localDoubleClickSystem:
+		state.openLocalWith(view, state.options.OpenPath)
+	case localDoubleClickUpload:
+		if w := view.detached; w != nil && view.paneTab != nil {
+			if side, ok := w.sideOfTab(view.paneTab); ok {
+				if !w.canTransferFrom(side) {
+					view.errorText = state.messages.SFTPUnavailable
+					return true
+				}
+				w.queueSelectionFromSide(side)
+				return true
+			}
+		}
+		if view.localOnly {
+			return false
+		}
+		if view.worker == nil || view.localBusy || view.path == "" || view.lfolder.path == "" {
+			view.errorText = state.messages.SFTPUnavailable
+			return true
+		}
+		state.sendLocalSelection(view)
+	default:
+		return false
+	}
+	return true
+}
+
 // Local files already live at their final path. Opening one in the system's
 // application must not download a copy or start remote edit synchronization.
 func (state *State) openLocalExternal(view *sftpView) {
+	state.openLocalWith(view, func(path string) error {
+		return state.openWithConfiguredEditor(path, view.detached)
+	})
+}
+
+func (state *State) openLocalWith(view *sftpView, open func(string) error) {
 	count, entry := selectedSFTP(view)
 	if !view.local || count != 1 || entry.IsDir() || view.lfolder.path == "" {
 		return
@@ -534,7 +590,7 @@ func (state *State) openLocalExternal(view *sftpView) {
 		err = errors.New(state.messages.SFTPWindow.LocalEditNotFile)
 	}
 	if err == nil {
-		err = state.openWithConfiguredEditor(location, view.detached)
+		err = open(location)
 	}
 	if err != nil {
 		if isExecutablePathError(err) {
@@ -573,9 +629,13 @@ func (state *State) sendLocalSelection(view *sftpView) {
 	if remoteDir == "" {
 		return
 	}
+	var batch []uint64
 	for _, row := range selectedSFTPRows(view) {
-		state.queueSFTPUploadTo(view, filepath.Join(view.lfolder.path, row.entry.Name), row.entry.IsDir() && !row.entry.IsLink(), remoteDir)
+		if id := state.queueSFTPUploadTo(view, filepath.Join(view.lfolder.path, row.entry.Name), row.entry.IsDir() && !row.entry.IsLink(), remoteDir); id != 0 {
+			batch = append(batch, id)
+		}
 	}
+	view.recordUploadBatch(batch)
 }
 
 // downloadHere fetches the selected server items into the local folder on show
@@ -681,6 +741,12 @@ func (state *State) submitLocalRename(view *sftpView, edit *sftpInlineRename, na
 // the panel's words. What has no wording of its own keeps the system's.
 func (state *State) localFileError(err error) string {
 	switch {
+	case errors.Is(err, errLocalCopyInside):
+		return state.messages.SFTPErrCopyInside
+	case errors.Is(err, sftpclient.ErrSymbolicLink):
+		return state.messages.SFTPErrCopySymlink
+	case errors.Is(err, sftpclient.ErrNotRegularFile):
+		return state.messages.SFTPErrCopySpecialFile
 	case errors.Is(err, os.ErrExist), errors.Is(err, sftpclient.ErrDestinationExists):
 		return state.messages.SFTPErrDirectoryExists
 	case errors.Is(err, os.ErrPermission):

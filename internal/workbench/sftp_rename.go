@@ -38,21 +38,28 @@ type sftpInlineRename struct {
 }
 
 func (state *State) beginSFTPRename(view *sftpView) bool {
+	return state.beginSFTPRenameNow(view)
+}
+
+func (state *State) beginSFTPRenameNow(view *sftpView) bool {
 	folder, busy := &view.sftpFolder, view.busy
 	if view.local {
 		folder, busy = &view.lfolder, view.localBusy
 	} else if view.worker == nil {
 		return false
 	}
-	if view.rename != nil || busy || folder.path == "" || folder.searching() ||
+	if view.rename != nil || busy || view.compressionProtectsSelection(view.local) || folder.path == "" || folder.searching() ||
 		view.dialog != sftpDialogNone || view.editPath != "" {
 		return false
 	}
 	if w := view.detached; w != nil {
-		// A local side needs no server, so only the window's own state can
-		// keep it from renaming.
-		if w.closed || w.navigationBusy() || !view.local && !w.connected() {
+		if w.closed || w.browse.pending != nil {
 			return false
+		}
+		if tab := view.paneTab; tab != nil {
+			if tab.closed || (tab.isLocal() && tab.pendingLocal != "") || (!tab.isLocal() && !tab.connected()) {
+				return false
+			}
 		}
 		w.cancelDrag()
 	}
@@ -99,17 +106,17 @@ func (view *sftpView) reconcileSFTPRename(canvas *gfx.Canvas, blocked bool) {
 	}
 }
 
-func (state *State) declareSFTPRename(c ui.C, view *sftpView, row gfx.ID, entry sftpclient.Entry, local bool) bool {
+func (state *State) declareSFTPRename(view *sftpView, row gfx.ID, entry sftpclient.Entry, local bool) bool {
 	edit := view.rename
 	if edit == nil || edit.original != entry.Name || edit.local != local {
 		return false
 	}
 	edit.row = row
-	ui.Slot(c).Grow(1).Height(26).Draw(func(d *ui.DrawContext) {
+	ui.Slot().Grow(1).Height(26).Draw(func(d *ui.DrawContext) {
 		edit.paint(d, state.messages.SFTPNewName)
 	})
 	if edit.focus {
-		c.Canvas().RequestFocusOnce(hitSFTPInlineRename)
+		ui.Canvas().RequestFocusOnce(hitSFTPInlineRename)
 		edit.focus = false
 	}
 	return true
@@ -161,11 +168,18 @@ func (state *State) sftpRenameClick(w *sftpWindow, event gfx.PointerEvent) gfx.E
 		w = state.activeSFTPWindow()
 	}
 	var view *sftpView
+	var renameSide int
 	if w != nil {
 		if w.localListBlocked() {
 			return gfx.EventResult{}
 		}
-		view = w.view
+		for side := range 2 {
+			if tab := w.visibleTabOn(side); tab != nil && tab.view != nil && tab.view.rename != nil {
+				view = tab.view
+				renameSide = side
+				break
+			}
+		}
 	} else if session := state.contextSession(); session != nil && state.filesPanelShown() {
 		view = session.files
 	}
@@ -179,7 +193,7 @@ func (state *State) sftpRenameClick(w *sftpWindow, event gfx.PointerEvent) gfx.E
 	}
 	folder := view.active()
 	index, row := folder.listRow(event.Target)
-	blank := event.Target == hitSFTPListBackground || w != nil && event.Target == sftpWindowList[sideIndex(edit.local)]
+	blank := event.Target == hitSFTPListBackground || w != nil && event.Target == sftpWindowList[renameSide]
 	edit.keepSelection = blank || row && folder.rows[index].entry.Name != edit.original
 	// Select on the original list: a synchronous local rename can move the
 	// clicked entry to another index before the List receives this press.
@@ -201,8 +215,8 @@ func (state *State) sftpRenameClick(w *sftpWindow, event gfx.PointerEvent) gfx.E
 	}
 	view.rename = nil
 	if row || blank {
-		if w != nil {
-			w.selectionChanged(edit.local)
+		if w != nil && view.paneTab != nil {
+			w.markTabSelectionChanged(view.paneTab)
 		}
 		result := gfx.EventResult{Handled: true, Repaint: true}
 		if row && folder.selected >= 0 {
@@ -238,6 +252,10 @@ func (state *State) sftpRenameKey(view *sftpView, event gfx.KeyEvent) gfx.EventR
 // queue leave the draft available for correction. Only a server result can
 // announce a successful remote rename; a local one is done here and now.
 func (state *State) submitSFTPRename(view *sftpView, edit *sftpInlineRename) bool {
+	return state.submitSFTPRenameNow(view, edit)
+}
+
+func (state *State) submitSFTPRenameNow(view *sftpView, edit *sftpInlineRename) bool {
 	name := edit.editor.String()
 	var folder *sftpFolder
 	if edit.local {
@@ -263,6 +281,9 @@ func (state *State) submitSFTPRename(view *sftpView, edit *sftpInlineRename) boo
 	}
 	if folder.hasEntry(encoded) {
 		return fail(state.messages.SFTPErrDirectoryExists)
+	}
+	if view.compression.protects(edit.local, edit.directory, encoded) {
+		return fail(state.messages.Tools.CompressReserved)
 	}
 	if edit.local {
 		return state.submitLocalRename(view, edit, name, fail)

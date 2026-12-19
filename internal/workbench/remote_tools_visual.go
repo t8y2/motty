@@ -5,12 +5,13 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/vivaui/viva/components"
-	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/ui"
 	"motty/internal/i18n"
 	"motty/internal/remotetools"
 	"motty/internal/sshconn"
+
+	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
 )
 
 func (state *State) isRemoteChinese() bool {
@@ -139,8 +140,13 @@ func remoteTableActionsWidth(tab remoteTab) float32 {
 		return 124
 	case remoteProcesses:
 		return 98
-	case remoteVolumes, remoteNetworks:
+	case remoteVolumes:
 		return 52
+	case remoteNetworks:
+		// A resource row shows one icon, but an expanded row shows four: the
+		// strip is sized for the widest row so the members' icons never spill
+		// into the data columns.
+		return 124
 	}
 	return 0
 }
@@ -201,19 +207,44 @@ func paintRemotePill(
 	return pillW
 }
 
+// remoteStateColors is the fill, foreground and dot a state reads as: green
+// while it runs, amber while it is paused or partly running, muted otherwise.
+func remoteStateColors(rp remoteVisualColors, state string) (fill, fg, dot gfx.Color) {
+	switch state {
+	case "running", "all":
+		return rp.greenSoft, rp.green, rp.green
+	case "paused", "partial", "restarting":
+		return rp.amberSoft, rp.amber, rp.amber
+	}
+	return rp.card, rp.muted, rp.muted
+}
+
 // paintRemoteStatusPill draws the prototype's glowing-dot status pill for a
 // container or Compose group state.
 func paintRemoteStatusPill(canvas *gfx.Canvas, cell gfx.Rect, rp remoteVisualColors, state, label string) {
+	fill, fg, dot := remoteStateColors(rp, state)
+	pillH := float32(22)
+	y := cell.Y + (cell.Height-pillH)/2
+	style := gfx.TextStyle{Size: 11.5, Weight: gfx.WeightMedium, Color: fg}
+	paintRemotePill(canvas, cell.X+8, y, pillH, label, style, fill, gfx.Color{}, dot, true, max(cell.Width-14, 0))
+}
+
+// paintRemoteHealthPill draws the container's Docker health check as a badge:
+// green healthy, red unhealthy, amber starting, and a muted grey for a container
+// that defines no health check.
+func paintRemoteHealthPill(canvas *gfx.Canvas, cell gfx.Rect, rp remoteVisualColors, health, label string) {
 	var fill, fg, dot gfx.Color
-	switch state {
-	case "running", "all":
+	switch health {
+	case "healthy":
 		fill, fg, dot = rp.greenSoft, rp.green, rp.green
-	case "paused", "partial", "restarting":
+	case "unhealthy":
+		fill, fg, dot = rp.redSoft, rp.red, rp.red
+	case "starting":
 		fill, fg, dot = rp.amberSoft, rp.amber, rp.amber
 	default:
 		fill, fg, dot = rp.card, rp.muted, rp.muted
 	}
-	pillH := float32(22)
+	pillH := float32(20)
 	y := cell.Y + (cell.Height-pillH)/2
 	style := gfx.TextStyle{Size: 11.5, Weight: gfx.WeightMedium, Color: fg}
 	paintRemotePill(canvas, cell.X+8, y, pillH, label, style, fill, gfx.Color{}, dot, true, max(cell.Width-14, 0))
@@ -234,11 +265,14 @@ func paintRemoteTreeBranch(canvas *gfx.Canvas, cell gfx.Rect, rp remoteVisualCol
 
 // paintRemotePortPills draws compact monospace port badges (stripping leading
 // 0.0.0.0: or [::]:) or falls back to a muted short ID / dash.
-func paintRemotePortPills(canvas *gfx.Canvas, cell gfx.Rect, rp remoteVisualColors, ports, fallbackID string) {
+// paintRemotePortPills draws as many of a container's ports as the cell holds
+// and returns how many it had to leave behind: a row whose ports all fit shows
+// them all, and the caller decides what the ones beyond it offer.
+func paintRemotePortPills(canvas *gfx.Canvas, cell gfx.Rect, rp remoteVisualColors, ports, fallbackID string) int {
 	pad := float32(8)
 	avail := cell.Width - pad*2
 	if avail <= 10 {
-		return
+		return 0
 	}
 	if strings.TrimSpace(ports) == "" {
 		txt := fallbackID
@@ -251,51 +285,84 @@ func paintRemotePortPills(canvas *gfx.Canvas, cell gfx.Rect, rp remoteVisualColo
 		style := gfx.TextStyle{Size: 11.5, Color: rp.muted, Mono: true}
 		canvas.Label(canvas.FitLine(txt, style.Size, style.Weight, avail),
 			gfx.Rect{X: cell.X + pad, Y: cell.Y, Width: avail, Height: cell.Height}, style)
-		return
+		return 0
 	}
 	pillH := float32(20)
 	y := cell.Y + (cell.Height-pillH)/2
 	x := cell.X + pad
 	right := cell.X + cell.Width - pad
 	style := gfx.TextStyle{Size: 11, Color: rp.blue, Mono: true}
-	drawn := 0
-	extra := 0
-	rest := ports
-	for rest != "" {
-		var part string
-		if idx := strings.IndexByte(rest, ','); idx >= 0 {
-			part, rest = strings.TrimSpace(rest[:idx]), strings.TrimSpace(rest[idx+1:])
-		} else {
-			part, rest = strings.TrimSpace(rest), ""
+
+	// Pre-parse all parts so we know the total count before painting anything.
+	// A port published on every address is one pill for IPv4 and IPv6; one
+	// bound to a single address, such as 127.0.0.1 alone, keeps its address.
+	parts := remoteContainerPortList(ports)
+
+	// First pass: try to fit badges without reserving space for "+N".
+	// This lets rows where all ports fit display them all without truncation.
+	const overflowBadgeWidth = float32(30) // enough for "+99"
+	const gap = float32(4)
+	const pillPadX = float32(7)
+	const minRem = float32(44)
+
+	// measurePill estimates the pill width for a given label (mirrors paintRemotePill logic).
+	measurePill := func(label string, s gfx.TextStyle) float32 {
+		tw := canvas.TextWidthStyle(label, s)
+		return pillPadX*2 + tw
+	}
+
+	// Count how many parts fit into effectiveRight starting at x.
+	countFit := func(effectiveRight float32) int {
+		cx := x
+		count := 0
+		for _, part := range parts {
+			rem := effectiveRight - cx
+			if rem < minRem {
+				break
+			}
+			w := measurePill(part, style)
+			if w > rem {
+				w = rem
+			}
+			cx += w + gap
+			count++
 		}
-		if part == "" {
-			continue
+		return count
+	}
+
+	// Try without reserving overflow badge space.
+	drawn := countFit(right)
+	extra := len(parts) - drawn
+
+	// If not all fit, reserve space for "+N" and recount.
+	if extra > 0 {
+		drawn = countFit(right - overflowBadgeWidth - gap)
+		extra = len(parts) - drawn
+	}
+
+	// Single actual paint pass.
+	effectiveRight := right
+	if extra > 0 {
+		effectiveRight = right - overflowBadgeWidth - gap
+	}
+	cx := x
+	for i, part := range parts {
+		if i >= drawn {
+			break
 		}
-		part = strings.TrimPrefix(part, "0.0.0.0:")
-		part = strings.TrimPrefix(part, "[::]:")
-		part = strings.TrimPrefix(part, ":::")
-		part = strings.TrimPrefix(part, "127.0.0.1:")
-		if drawn >= 2 {
-			extra++
-			continue
-		}
-		rem := right - x
-		if rem < 44 {
-			extra++
-			continue
-		}
-		w := paintRemotePill(canvas, x, y, pillH, part, style, rp.card, rp.border, gfx.Color{}, false, rem)
+		rem := effectiveRight - cx
+		w := paintRemotePill(canvas, cx, y, pillH, part, style, rp.card, rp.border, gfx.Color{}, false, rem)
 		if w <= 0 {
 			break
 		}
-		x += w + 4
-		drawn++
+		cx += w + gap
 	}
-	if extra > 0 && right-x >= 26 {
+	if extra > 0 {
 		tag := "+" + strconv.Itoa(extra)
-		paintRemotePill(canvas, x, y, pillH, tag, gfx.TextStyle{Size: 11, Color: rp.muted, Mono: true},
-			rp.card, rp.border, gfx.Color{}, false, right-x)
+		paintRemotePill(canvas, cx, y, pillH, tag, gfx.TextStyle{Size: 11, Color: rp.muted, Mono: true},
+			rp.card, rp.border, gfx.Color{}, false, right-cx)
 	}
+	return extra
 }
 
 // paintRemoteMetricCard draws a Monitor-style rounded metric summary card used
@@ -331,15 +398,10 @@ func paintRemoteMetricCard(
 	}
 }
 
-// paintRemoteRowCells draws every data column of one visible table row on a
-// single gfx.Canvas pass (0 heap allocations in steady-state paint!).
-func (state *State) paintRemoteRowCells(d *ui.DrawContext) {
+// paintRemoteRowCells draws every data column of table row rowIdx on a single
+// gfx.Canvas pass.
+func (state *State) paintRemoteRowCells(d *ui.DrawContext, rowIdx int) {
 	view := &state.remote
-	if view.rowDrawCur >= len(view.rowDrawRows) {
-		return
-	}
-	rowIdx := view.rowDrawRows[view.rowDrawCur]
-	view.rowDrawCur++
 	if rowIdx < 0 || rowIdx >= len(view.rows) {
 		return
 	}
@@ -371,10 +433,16 @@ func (state *State) paintRemoteRowCells(d *ui.DrawContext) {
 		return
 	}
 
+	// A container under a resource is read as one line: its facts are laid out
+	// in order of importance rather than in the resource's own columns.
+	if record.kind == remoteRowContainerChild {
+		state.paintRemoteContainerChild(canvas, bounds, rp, record)
+		return
+	}
 	for col := 0; col < view.tableCount; col++ {
 		spec := view.tableColumns[col]
 		width := spec.Width
-		if col == 0 && record.kind == remoteRowComposeProject && width > 22 {
+		if col == 0 && record.kind.groupRow() && width > 22 {
 			width -= 22
 		}
 		if width <= 0 {
@@ -452,10 +520,27 @@ func (state *State) paintRemoteSingleCell(
 		case 4: // State -> glowing status pill!
 			paintRemoteStatusPill(canvas, cell, rp, record.state, state.remoteStatusLabel(record.state, textVal))
 			return
-		case 5: // Ports pills (or short ID fallback)
+		case 5: // Ports pills, the host network, or the short ID
+			if strings.TrimSpace(record.ports) == "" && remoteHostNetwork(record.networks) {
+				pad := float32(8)
+				pillH := float32(20)
+				paintRemotePill(canvas, cell.X+pad, cell.Y+(cell.Height-pillH)/2, pillH, m.RemoteContainerHostNetwork,
+					gfx.TextStyle{Size: 11, Color: rp.amber}, rp.amberSoft, rp.border, gfx.Color{}, false, cell.Width-2*pad)
+				return
+			}
 			paintRemotePortPills(canvas, cell, rp, record.ports, record.shortID)
 			return
-		case 6: // Human Status (muted)
+		case 6: // Network throughput (mono, right)
+			fg := rp.text
+			if textVal == "—" {
+				fg = rp.faint
+			}
+			paintRemoteCellText(canvas, cell, textVal, gfx.TextStyle{Size: 12, Color: fg, Mono: true}, align, pad)
+			return
+		case 7: // Health pill
+			paintRemoteHealthPill(canvas, cell, rp, record.health, textVal)
+			return
+		case 8: // Human Status (muted)
 			paintRemoteCellText(canvas, cell, textVal, gfx.TextStyle{Size: 12, Color: rp.muted}, align, pad)
 			return
 		}
@@ -478,25 +563,7 @@ func (state *State) paintRemoteSingleCell(
 			case 1: // Status summary pill
 				pillText := textVal
 				if record.memberCount > 0 {
-					if state.isRemoteChinese() {
-						switch record.state {
-						case "all":
-							pillText = fmt.Sprintf("全部运行 (%d/%d)", record.runningCount, record.memberCount)
-						case "partial":
-							pillText = fmt.Sprintf("部分运行 (%d/%d)", record.runningCount, record.memberCount)
-						default:
-							pillText = fmt.Sprintf("已停止 (0/%d)", record.memberCount)
-						}
-					} else {
-						switch record.state {
-						case "all":
-							pillText = fmt.Sprintf("All Running (%d/%d)", record.runningCount, record.memberCount)
-						case "partial":
-							pillText = fmt.Sprintf("Partial (%d/%d)", record.runningCount, record.memberCount)
-						default:
-							pillText = fmt.Sprintf("Stopped (0/%d)", record.memberCount)
-						}
-					}
+					pillText = state.groupUsageLabel(record)
 				}
 				paintRemoteStatusPill(canvas, cell, rp, record.state, pillText)
 				return
@@ -564,22 +631,25 @@ func (state *State) paintRemoteSingleCell(
 
 	case remoteImages:
 		switch col {
-		case 0: // Repository:Tag + amber dangling badge
+		case 0: // Repository:Tag or the dangling badge; the usage column carries the count
+			style := gfx.TextStyle{Size: 12.5, Weight: gfx.WeightMedium, Color: rp.text}
 			if record.dangling {
-				style := gfx.TextStyle{Size: 12.5, Weight: gfx.WeightMedium, Color: rp.amber, Mono: true}
-				avail := max(cell.Width-pad*2, 0)
-				fitted := canvas.FitLine(textVal, style.Size, style.Weight, avail)
-				nw := canvas.TextWidthStyle(fitted, style)
-				canvas.Label(fitted, gfx.Rect{X: cell.X + pad, Y: cell.Y, Width: nw, Height: cell.Height}, style)
-				badgeX := cell.X + pad + nw + 8
-				if badgeX+48 < cell.X+cell.Width-pad {
-					paintRemotePill(canvas, badgeX, cell.Y+(cell.Height-20)/2, 20, m.RemoteFilterDangling,
-						gfx.TextStyle{Size: 11, Weight: gfx.WeightMedium, Color: rp.amber},
-						rp.amberSoft, gfx.Color{}, gfx.Color{}, false, cell.X+cell.Width-badgeX-pad)
-				}
+				style.Color = rp.amber
+				style.Mono = true
+			}
+			avail := max(cell.Width-pad*2, 20)
+			fitted := canvas.FitLine(textVal, style.Size, style.Weight, avail)
+			nw := canvas.TextWidthStyle(fitted, style)
+			canvas.Label(fitted, gfx.Rect{X: cell.X + pad, Y: cell.Y, Width: nw, Height: cell.Height}, style)
+			if !record.dangling {
 				return
 			}
-			paintRemoteCellText(canvas, cell, textVal, gfx.TextStyle{Size: 12.5, Weight: gfx.WeightMedium, Color: rp.text}, align, pad)
+			badgeX := cell.X + pad + nw + 8
+			if badgeX+48 < cell.X+cell.Width-pad {
+				paintRemotePill(canvas, badgeX, cell.Y+(cell.Height-20)/2, 20, m.RemoteFilterDangling,
+					gfx.TextStyle{Size: 11, Weight: gfx.WeightMedium, Color: rp.amber},
+					rp.amberSoft, gfx.Color{}, gfx.Color{}, false, cell.X+cell.Width-pad-badgeX)
+			}
 			return
 		case 1: // Image ID (mono muted)
 			paintRemoteCellText(canvas, cell, textVal, gfx.TextStyle{Size: 12, Color: rp.muted, Mono: true}, align, pad)
@@ -590,22 +660,56 @@ func (state *State) paintRemoteSingleCell(
 		case 3: // Created (muted)
 			paintRemoteCellText(canvas, cell, textVal, gfx.TextStyle{Size: 12, Color: rp.muted}, align, pad)
 			return
+		case 4: // Usage: one status pill with a dot and how many containers use it
+			label, tone := m.RemoteUnused, "stopped"
+			if record.inUse {
+				label, tone = m.RemoteColInUse, "running"
+			}
+			if record.memberCount > 0 {
+				label = fmt.Sprintf("%s (%d)", label, record.memberCount)
+			}
+			paintRemoteStatusPill(canvas, cell, rp, tone, label)
+			return
 		}
 
-	case remoteVolumes, remoteNetworks:
+	case remoteVolumes:
 		switch col {
 		case 0:
 			paintRemoteCellText(canvas, cell, textVal, gfx.TextStyle{Size: 12.5, Weight: gfx.WeightMedium, Color: rp.text}, align, pad)
 			return
-		case 1:
-			if tab == remoteNetworks {
-				paintRemoteCellText(canvas, cell, textVal, gfx.TextStyle{Size: 12, Color: rp.muted, Mono: true}, align, pad)
-				return
+		case 3:
+			// Which containers use the volume: a pill, or the lookup's state.
+			label, fill, fg := m.RemoteUnused, rp.card, rp.muted
+			if record.usageUnknown {
+				label, fill, fg = textVal, rp.amberSoft, rp.amber
+			} else if record.inUse && textVal != "" {
+				label, fill, fg = textVal, rp.greenSoft, rp.green
 			}
-			paintRemoteCellText(canvas, cell, textVal, gfx.TextStyle{Size: 12, Color: rp.muted}, align, pad)
+			paintRemotePill(canvas, cell.X+pad, cell.Y+(cell.Height-20)/2, 20, label,
+				gfx.TextStyle{Size: 11.5, Weight: gfx.WeightMedium, Color: fg},
+				fill, gfx.Color{}, gfx.Color{}, false, max(cell.Width-pad*2, 0))
 			return
 		default:
-			mono := tab == remoteNetworks && col == 2
+			paintRemoteCellText(canvas, cell, textVal, gfx.TextStyle{Size: 12, Color: rp.muted}, align, pad)
+			return
+		}
+
+	case remoteNetworks:
+		switch col {
+		case 0: // Name; the usage column carries how many containers use it
+			style := gfx.TextStyle{Size: 12.5, Weight: gfx.WeightMedium, Color: rp.text}
+			avail := max(cell.Width-pad*2, 20)
+			canvas.Label(canvas.FitLine(textVal, style.Size, style.Weight, avail),
+				gfx.Rect{X: cell.X + pad, Y: cell.Y, Width: avail, Height: cell.Height}, style)
+			return
+		case 1: // Subnet
+			paintRemoteCellText(canvas, cell, textVal, gfx.TextStyle{Size: 12, Color: rp.muted, Mono: true}, align, pad)
+			return
+		case 2: // Usage: the members' running summary, or the unused badge
+			paintRemoteStatusPill(canvas, cell, rp, record.state, state.groupUsageLabel(record))
+			return
+		default: // ID (mono), driver and scope
+			mono := col == 3
 			paintRemoteCellText(canvas, cell, textVal, gfx.TextStyle{Size: 12, Color: rp.muted, Mono: mono}, align, pad)
 			return
 		}
@@ -663,6 +767,111 @@ func (state *State) paintRemoteSingleCell(
 	paintRemoteCellText(canvas, cell, textVal, gfx.TextStyle{Size: 12.5, Color: rp.text}, align, pad)
 }
 
+// paintRemoteContainerChild draws one container that uses a resource on a
+// single line: service badge, name, short ID, state, then the facts that
+// resource is about (addresses for a network, ports and image for both).
+func (state *State) paintRemoteContainerChild(canvas *gfx.Canvas, bounds gfx.Rect, rp remoteVisualColors, record *remoteRow) {
+	m := state.messages.Tools
+	canvas.Clip(bounds)
+	defer canvas.Unclip()
+	paintRemoteTreeBranch(canvas, bounds, rp, record.isLastChild)
+	nameStyle := gfx.TextStyle{Size: 12.5, Weight: gfx.WeightMedium, Color: rp.text}
+	idStyle := gfx.TextStyle{Size: 11, Color: rp.faint, Mono: true}
+	addressStyle := gfx.TextStyle{Size: 12, Color: rp.muted, Mono: true}
+	macStyle := gfx.TextStyle{Size: 11, Color: rp.faint, Mono: true}
+	imageStyle := gfx.TextStyle{Size: 11.5, Color: rp.muted}
+	cursor := bounds.X + 28
+	// The trailing quick-action strip is drawn over the row, so the member's
+	// facts must stop before it rather than run under the icons.
+	right := bounds.X + bounds.Width - 8 - remoteTableActionsWidth(state.remote.paintTab)
+	if right <= cursor {
+		return
+	}
+	if record.service != "" && right-cursor > 140 {
+		pw := paintRemotePill(canvas, cursor, bounds.Y+(bounds.Height-20)/2, 20, record.service,
+			gfx.TextStyle{Size: 11, Weight: gfx.WeightMedium, Color: rp.blue, Mono: true},
+			rp.blueSoft, gfx.Color{}, gfx.Color{}, false, min(right-cursor-80, 110))
+		if pw > 0 {
+			cursor += pw + 7
+		}
+	}
+	name := canvas.FitLine(record.cells[0], nameStyle.Size, nameStyle.Weight, max(right-cursor-40, 24))
+	nameW := canvas.TextWidthStyle(name, nameStyle)
+	canvas.Label(name, gfx.Rect{X: cursor, Y: bounds.Y, Width: nameW, Height: bounds.Height}, nameStyle)
+	cursor += nameW + 8
+	if record.shortID != "" && right-cursor > 60 {
+		w := min(canvas.TextWidthStyle(record.shortID, idStyle), right-cursor-40)
+		canvas.Label(record.shortID, gfx.Rect{X: cursor, Y: bounds.Y, Width: w, Height: bounds.Height}, idStyle)
+		cursor += w + 10
+	}
+	if record.listed && record.state != "" && right-cursor > 80 {
+		fill, fg, dot := remoteStateColors(rp, record.state)
+		pw := paintRemotePill(canvas, cursor, bounds.Y+(bounds.Height-20)/2, 20,
+			state.remoteStatusLabel(record.state, record.state),
+			gfx.TextStyle{Size: 11, Weight: gfx.WeightMedium, Color: fg},
+			fill, gfx.Color{}, dot, true, min(right-cursor-40, 96))
+		if pw > 0 {
+			cursor += pw + 10
+		}
+	}
+	switch state.remote.paintTab {
+	case remoteImages:
+		// The image names the row itself; the container's own facts follow.
+	default:
+		address := record.ipv4
+		if record.ipv6 != "" {
+			if address != "" {
+				address += " · "
+			}
+			address += record.ipv6
+		}
+		if address != "" && right-cursor > 100 {
+			w := min(canvas.TextWidthStyle(address, addressStyle), right-cursor-70)
+			canvas.Label(canvas.FitLine(address, addressStyle.Size, addressStyle.Weight, w),
+				gfx.Rect{X: cursor, Y: bounds.Y, Width: w, Height: bounds.Height}, addressStyle)
+			cursor += w + 10
+		}
+		if record.mac != "" && right-cursor > 120 {
+			w := min(canvas.TextWidthStyle(record.mac, macStyle), right-cursor-70)
+			canvas.Label(canvas.FitLine(record.mac, macStyle.Size, macStyle.Weight, w),
+				gfx.Rect{X: cursor, Y: bounds.Y, Width: w, Height: bounds.Height}, macStyle)
+			cursor += w + 10
+		}
+	}
+	if !record.listed {
+		// The engine keeps the endpoint after its container is gone, or the
+		// container listing failed: say so instead of leaving the line blank.
+		w := max(right-cursor, 0)
+		canvas.Label(canvas.FitLine(m.RemoteNetworkMemberUnlisted, 11.5, gfx.WeightRegular, w),
+			gfx.Rect{X: cursor, Y: bounds.Y, Width: w, Height: bounds.Height},
+			gfx.TextStyle{Size: 11.5, Color: rp.muted})
+		return
+	}
+	// The image is pinned to the right edge; the ports take what is between.
+	imageW := float32(0)
+	if record.cells[4] != "" && right-cursor > 200 {
+		imageW = min(canvas.TextWidthStyle(record.cells[4], imageStyle), 220)
+	}
+	if record.ports != "" && right-cursor > 110 {
+		portWidth := min(right-cursor-imageW-12, 210)
+		if portWidth > 60 {
+			hidden := paintRemotePortPills(canvas,
+				gfx.Rect{X: cursor, Y: bounds.Y, Width: portWidth, Height: bounds.Height},
+				rp, record.ports, record.shortID)
+			if hidden > 0 {
+				// The pills left behind are only a count; pointing at the member
+				// lists every port and the networks it is on, as the container
+				// tab's port column does.
+				canvas.HoverHint(0, bounds, state.remoteContainerPortsTip(record))
+			}
+		}
+	}
+	if imageW > 0 {
+		canvas.Label(canvas.FitLine(record.cells[4], imageStyle.Size, imageStyle.Weight, imageW),
+			gfx.Rect{X: right - imageW, Y: bounds.Y, Width: imageW, Height: bounds.Height}, imageStyle)
+	}
+}
+
 func paintRemoteCellText(canvas *gfx.Canvas, cell gfx.Rect, value string, style gfx.TextStyle, align components.TableAlignment, pad float32) {
 	avail := max(cell.Width-pad*2, 0)
 	if avail <= 0 || value == "" {
@@ -703,9 +912,9 @@ func (state *State) remoteStatusLabel(rawState, fallback string) string {
 // 1:1 Prototype Titlebar, Primary Tab Bar, Secondary Filter Bar & Footer Bar
 // =============================================================================
 
-func (w *remoteToolsWindow) declarePrototypeTitlebar(c ui.C) {
+func (w *remoteToolsWindow) declarePrototypeTitlebar() {
 	rp := w.ui.remoteColors()
-	leading, trailing := c.TitlebarInsets()
+	leading, trailing := ui.TitlebarInsets()
 
 	iconGlyph := lucideIcons[iconDocker]
 	iconColor := rp.blue
@@ -718,35 +927,41 @@ func (w *remoteToolsWindow) declarePrototypeTitlebar(c ui.C) {
 			badgeText = strings.ToUpper(sys[:1]) + sys[1:]
 		}
 	} else if w.ui.remote.runtimeKnown {
-		if w.ui.remote.runtime == remotetools.RuntimePodman {
+		switch w.ui.remote.runtime {
+		case remotetools.RuntimePodman:
 			iconGlyph = lucideIcons[iconPodman]
 			iconColor = rp.purple
 			badgeText = "Podman"
 			badgeBg, badgeFg = rp.purpleSoft, rp.purple
-		} else {
+		case remotetools.RuntimeContainerd:
+			iconGlyph = lucideIcons[iconContainerd]
+			iconColor = rp.green
+			badgeText = "containerd"
+			badgeBg, badgeFg = rp.greenSoft, rp.green
+		default:
 			badgeText = "Docker"
 			badgeBg, badgeFg = rp.blueSoft, rp.blue
 		}
 	}
 
-	ui.Row(c).Height(standaloneTitlebarHeight).Shrink(0).Background(rp.shell).
+	ui.Row().Height(standaloneTitlebarHeight).Shrink(0).Background(rp.shell).
 		PadSides(0, trailing+12, 0, leading+14).
 		Items(ui.Center).Gap(8).MovesWindow().Children(func() {
-		ui.Icon(c, iconGlyph).Size(16, 16).Color(iconColor).Shrink(0)
-		ui.Text(c, w.windowTitle()).FontSize(13).Weight(gfx.WeightSemibold).Color(rp.text).Shrink(0)
+		ui.Icon(iconGlyph).Size(16, 16).Color(iconColor).Shrink(0)
+		ui.Text(w.windowTitle()).FontSize(13).Weight(gfx.WeightSemibold).Color(rp.text).Shrink(0)
 		sub := "· " + w.session.Title
 		if w.session.Address != "" && w.session.Address != w.session.Title {
 			sub += " · " + w.session.Address
 		}
-		ui.Text(c, sub).FontSize(12).Color(rp.muted).Ellipsis().Shrink(1)
+		ui.Text(sub).FontSize(12).Color(rp.muted).Ellipsis().Shrink(1)
 		if badgeText != "" {
-			ui.Row(c).Height(20).PadSides(0, 7, 0, 7).Radius(5).Background(badgeBg).Items(ui.Center).Shrink(0).Children(func() {
-				ui.Text(c, badgeText).FontSize(11).Weight(gfx.WeightMedium).Color(badgeFg).Shrink(0)
+			ui.Row().Height(20).PadSides(0, 7, 0, 7).Radius(5).Background(badgeBg).Items(ui.Center).Shrink(0).Children(func() {
+				ui.Text(badgeText).FontSize(11).Weight(gfx.WeightMedium).Color(badgeFg).Shrink(0)
 			})
 		}
-		ui.Spacer(c)
+		ui.Spacer()
 	})
-	ui.Slot(c).Height(1).FillWidth().Shrink(0).Background(rp.border)
+	ui.Slot().Height(1).FillWidth().Shrink(0).Background(rp.border)
 }
 
 func (state *State) remoteTabItemCount(tab remoteTab) (int, bool) {
@@ -803,7 +1018,7 @@ func (state *State) remoteCachedDanglingCount() int {
 	return count
 }
 
-func (w *remoteToolsWindow) declarePrototypePrimaryToolbar(c ui.C) remoteTab {
+func (w *remoteToolsWindow) declarePrototypePrimaryToolbar() remoteTab {
 	view := &w.ui.remote
 	rp := w.ui.remoteColors()
 	m := w.ui.messages.Tools
@@ -816,60 +1031,75 @@ func (w *remoteToolsWindow) declarePrototypePrimaryToolbar(c ui.C) remoteTab {
 	inline := w.ui.viewport.Width >= inlineWidth
 
 	declareControls := func() {
-		ui.Row(c).Height(34).Grow(1).Shrink(0).Items(ui.Center).Gap(6).Children(func() {
-			ui.Spacer(c)
-			// Global controls right side (1:1 prototype): Disk & Prune, Refresh, Auto-refresh, Sudo.
+		ui.Row().Height(34).Grow(1).Shrink(0).Items(ui.Center).Gap(6).Children(func() {
+			ui.Spacer()
+			// Global controls right side (1:1 prototype): Context, Disk & Prune, Refresh, Auto-refresh, Sudo.
+			if w.mode == remoteModeContainers && len(view.dockerContexts) > 1 {
+				activeCtx := w.ui.activeDockerContext()
+				ctxTip := fmt.Sprintf(m.RemoteDockerContextFmt, activeCtx)
+				ctxBtn := ui.ButtonBase(ctxTip).Height(30).PadX(9).Gap(5).Radius(7).Outline().Shrink(0).
+					Disabled(view.loading).Tooltip(ctxTip).Hit(hitRemoteDockerContext, ctxTip)
+				ctxBtn.Children(func() {
+					ui.Icon(lucideIcons[iconHosts]).Size(13, 13).Color(rp.muted).Shrink(0)
+					ui.Text(activeCtx).FontSize(12).Weight(gfx.WeightMedium).Color(rp.text).Shrink(0)
+					ui.Icon(lucideIcons[iconChevronDown]).Size(12, 12).Color(rp.muted).Shrink(0)
+				})
+				if ctxBtn.Clicked() {
+					view.dockerContextMenuOpen = !view.dockerContextMenuOpen
+				}
+				ui.Menu(ctxBtn, &view.dockerContextMenuOpen, w.ui.declareRemoteDockerContextMenu)
+			}
 			if w.mode == remoteModeContainers {
 				diskDisabled := view.noDocker && view.collectedAt.IsZero()
-				diskBtn := ui.ButtonBase(c, m.RemoteDiskUsage).Height(30).PadX(10).Gap(6).Radius(7).Outline().Shrink(0).
+				diskBtn := ui.ButtonBase(m.RemoteDiskUsage).Height(30).PadX(10).Gap(6).Radius(7).Outline().Shrink(0).
 					Disabled(diskDisabled).Tooltip(m.RemoteDiskUsage).Hit(hitRemoteDiskUsage, m.RemoteDiskUsage)
 				diskBtn.Children(func() {
-					ui.Icon(c, lucideIcons[iconHardDrive]).Size(14, 14).Color(rp.green).Shrink(0)
-					ui.Text(c, m.RemoteDiskUsage).FontSize(12).Weight(gfx.WeightMedium).Color(rp.text).Shrink(0)
+					ui.Icon(lucideIcons[iconHardDrive]).Size(14, 14).Color(rp.green).Shrink(0)
+					ui.Text(m.RemoteDiskUsage).FontSize(12).Weight(gfx.WeightMedium).Color(rp.text).Shrink(0)
 					if dangling > 0 {
-						ui.Slot(c).Size(7, 7).Radius(3.5).Background(rp.amber).Shrink(0)
+						ui.Slot().Size(7, 7).Radius(3.5).Background(rp.amber).Shrink(0)
 					}
 				})
-				if diskBtn.Clicked() || c.Canvas().Clicked(hitRemoteDiskUsage) {
-					c.After(func() { w.act(hitRemoteDiskUsage) })
+				if diskBtn.Clicked() || ui.Canvas().Clicked(hitRemoteDiskUsage) {
+					ui.After(func() { w.act(hitRemoteDiskUsage) })
 				}
 			}
-			w.declareRefreshControls(c)
-			w.declarePrototypeSudo(c, rp)
+			w.declareRefreshControls()
+			w.declarePrototypeSudo(rp)
 		})
 	}
 
 	if inline {
-		ui.Row(c).Shrink(0).FillWidth().Background(rp.recessed).
+		ui.Row().Shrink(0).FillWidth().Background(rp.recessed).
 			PadSides(8, 16, 8, 16).Items(ui.Center).Gap(10).Children(func() {
 			if w.mode == remoteModeProcesses {
-				w.declareProcessScopeStrip(c, rp)
+				w.declareProcessScopeStrip(rp)
 			} else {
-				w.declareContainerTabStrip(c, rp, dangling)
+				w.declareContainerTabStrip(rp, dangling)
 			}
 			declareControls()
 		})
 	} else {
-		ui.Column(c).Shrink(0).FillWidth().Background(rp.recessed).
+		ui.Column().Shrink(0).FillWidth().Background(rp.recessed).
 			PadSides(8, 16, 8, 16).Gap(8).Children(func() {
-			ui.Row(c).FillWidth().Items(ui.Center).Children(func() {
+			ui.Row().FillWidth().Items(ui.Center).Children(func() {
 				if w.mode == remoteModeProcesses {
-					w.declareProcessScopeStrip(c, rp)
+					w.declareProcessScopeStrip(rp)
 				} else {
-					w.declareContainerTabStrip(c, rp, dangling)
+					w.declareContainerTabStrip(rp, dangling)
 				}
-				ui.Spacer(c)
+				ui.Spacer()
 			})
 			declareControls()
 		})
 	}
-	ui.Slot(c).Height(1).FillWidth().Shrink(0).Background(rp.border)
+	ui.Slot().Height(1).FillWidth().Shrink(0).Background(rp.border)
 	return tab
 }
 
-func (w *remoteToolsWindow) declareContainerTabStrip(c ui.C, rp remoteVisualColors, dangling int) {
+func (w *remoteToolsWindow) declareContainerTabStrip(rp remoteVisualColors, dangling int) {
 	view := &w.ui.remote
-	ui.Row(c).Height(34).PadSides(2, 3, 2, 3).Radius(9).Background(rp.shell).Items(ui.Center).Gap(2).Shrink(1).
+	ui.Row().Height(34).PadSides(2, 3, 2, 3).Radius(9).Background(rp.shell).Items(ui.Center).Gap(2).Shrink(1).
 		Draw(func(d *ui.DrawContext) {
 			d.Canvas.RoundedBorder(d.Rect, 9, 1, rp.border, rp.shell)
 		}).Children(func() {
@@ -878,7 +1108,7 @@ func (w *remoteToolsWindow) declareContainerTabStrip(c ui.C, rp remoteVisualColo
 			label := w.ui.remoteTabLabel(candidate)
 			count, hasCount := w.ui.remoteTabItemCount(candidate)
 			tabID := hitRemoteTabChoice.At(int(candidate))
-			btn := ui.ButtonBase(c, label).Height(30).PadX(10).Gap(5).Radius(6).Ghost().Shrink(0).
+			btn := ui.ButtonBase(label).Height(30).PadX(10).Gap(5).Radius(6).Ghost().Shrink(0).
 				HitWith(tabID, label, gfx.HitOptions{Role: gfx.RoleRadio, Checked: active})
 			if active {
 				btn = btn.Draw(func(d *ui.DrawContext) {
@@ -891,21 +1121,21 @@ func (w *remoteToolsWindow) declareContainerTabStrip(c ui.C, rp remoteVisualColo
 				if active {
 					fg, weight = rp.text, gfx.WeightSemibold
 				}
-				ui.Text(c, label).FontSize(12).Weight(weight).Color(fg).Shrink(0)
+				ui.Text(label).FontSize(12).Weight(weight).Color(fg).Shrink(0)
 				if hasCount {
-					ui.Text(c, strconv.Itoa(count)).FontSize(11).Color(rp.faint).Shrink(0)
+					ui.Text(strconv.Itoa(count)).FontSize(11).Color(rp.faint).Shrink(0)
 				}
 				if candidate == remoteImages && dangling > 0 {
 					warnTxt := fmt.Sprintf("%d dangling", dangling)
 					if w.ui.isRemoteChinese() {
 						warnTxt = fmt.Sprintf("%d 悬空", dangling)
 					}
-					ui.Row(c).Height(18).PadSides(0, 6, 0, 6).Radius(9).Background(rp.amberSoft).Items(ui.Center).Shrink(0).Children(func() {
-						ui.Text(c, warnTxt).FontSize(10.5).Weight(gfx.WeightMedium).Color(rp.amber).Shrink(0)
+					ui.Row().Height(18).PadSides(0, 6, 0, 6).Radius(9).Background(rp.amberSoft).Items(ui.Center).Shrink(0).Children(func() {
+						ui.Text(warnTxt).FontSize(10.5).Weight(gfx.WeightMedium).Color(rp.amber).Shrink(0)
 					})
 				}
 			})
-			if btn.Clicked() || c.Canvas().Clicked(tabID) {
+			if btn.Clicked() || ui.Canvas().Clicked(tabID) {
 				if w.ui.remote.tab != candidate {
 					w.ui.remote.tab = candidate
 					w.ui.applyRemoteTab()
@@ -915,14 +1145,14 @@ func (w *remoteToolsWindow) declareContainerTabStrip(c ui.C, rp remoteVisualColo
 	})
 }
 
-func (w *remoteToolsWindow) declareProcessScopeStrip(c ui.C, rp remoteVisualColors) {
+func (w *remoteToolsWindow) declareProcessScopeStrip(rp remoteVisualColors) {
 	view := &w.ui.remote
 	if !view.hasContainerEngine {
-		ui.Row(c).Height(32).Items(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, w.ui.messages.Tools.RemoteProcessesTitle).FontSize(13).Weight(gfx.WeightSemibold).Color(rp.text)
+		ui.Row().Height(32).Items(ui.Center).Gap(8).Children(func() {
+			ui.Text(w.ui.messages.Tools.RemoteProcessesTitle).FontSize(13).Weight(gfx.WeightSemibold).Color(rp.text)
 			if len(view.procs) > 0 {
-				ui.Row(c).Height(20).PadSides(0, 7, 0, 7).Radius(10).Background(rp.card).Items(ui.Center).Children(func() {
-					ui.Text(c, strconv.Itoa(len(view.procs))).FontSize(11).Color(rp.muted)
+				ui.Row().Height(20).PadSides(0, 7, 0, 7).Radius(10).Background(rp.card).Items(ui.Center).Children(func() {
+					ui.Text(strconv.Itoa(len(view.procs))).FontSize(11).Color(rp.muted)
 				})
 			}
 		})
@@ -938,14 +1168,14 @@ func (w *remoteToolsWindow) declareProcessScopeStrip(c ui.C, rp remoteVisualColo
 		}
 	}
 	counts := [3]int{total, hostCount, containerCount}
-	ui.Row(c).Height(34).PadSides(3, 4, 3, 4).Radius(8).Background(rp.shell).Items(ui.Center).Gap(2).Shrink(1).
+	ui.Row().Height(34).PadSides(3, 4, 3, 4).Radius(8).Background(rp.shell).Items(ui.Center).Gap(2).Shrink(1).
 		Draw(func(d *ui.DrawContext) {
 			d.Canvas.RoundedBorder(d.Rect, 8, 1, rp.border, rp.shell)
 		}).Children(func() {
 		for idx, scope := range remoteProcessScopeChoices {
 			active := view.processScope == scope
 			label := fmt.Sprintf("%s (%d)", w.ui.remoteProcessScopeLabel(scope), counts[idx])
-			btn := ui.ButtonBase(c, label).Height(26).PadX(10).Radius(6).Ghost().Shrink(0)
+			btn := ui.ButtonBase(label).Height(26).PadX(10).Radius(6).Ghost().Shrink(0)
 			fg := rp.muted
 			weight := gfx.WeightRegular
 			if active {
@@ -959,11 +1189,11 @@ func (w *remoteToolsWindow) declareProcessScopeStrip(c ui.C, rp remoteVisualColo
 				}
 			}
 			btn.Children(func() {
-				ui.Text(c, label).FontSize(12).Weight(weight).Color(fg).Shrink(0)
+				ui.Text(label).FontSize(12).Weight(weight).Color(fg).Shrink(0)
 			})
 			if btn.Clicked() {
 				next := scope
-				c.After(func() {
+				ui.After(func() {
 					view.processScope = next
 					view.resetScroll = true
 					w.ui.rebuildRemoteRows()
@@ -973,7 +1203,7 @@ func (w *remoteToolsWindow) declareProcessScopeStrip(c ui.C, rp remoteVisualColo
 	})
 }
 
-func (w *remoteToolsWindow) declarePrototypeSudo(c ui.C, rp remoteVisualColors) {
+func (w *remoteToolsWindow) declarePrototypeSudo(rp remoteVisualColors) {
 	session := &w.session
 	if commandSystem(session) == sshconn.SystemWindows || session.isLocal() {
 		return
@@ -983,9 +1213,8 @@ func (w *remoteToolsWindow) declarePrototypeSudo(c ui.C, rp remoteVisualColors) 
 	if active {
 		label = w.ui.messages.SudoCommandsDisable
 	}
-	tip := strings.TrimSuffix(label, "…")
-	btn := ui.ButtonBase(c, label).Height(32).PadX(9).Gap(5).Radius(7).Ghost().Shrink(0).
-		Tooltip(tip).Hit(hitRemoteSudo, label)
+	btn := ui.ButtonBase(label).Height(32).PadX(9).Gap(5).Radius(7).Ghost().Shrink(0).
+		Tooltip(label).Hit(hitRemoteSudo, label)
 	if active {
 		btn = btn.Draw(func(d *ui.DrawContext) {
 			d.Canvas.RoundedBorder(d.Rect, 7, 1, rp.amberBorder, rp.amberSoft)
@@ -998,13 +1227,13 @@ func (w *remoteToolsWindow) declarePrototypeSudo(c ui.C, rp remoteVisualColors) 
 		if active {
 			iconColor = rp.amber
 		}
-		ui.Icon(c, lucideIcons[iconLock]).Size(14, 14).Color(iconColor).Shrink(0)
+		ui.Icon(lucideIcons[iconLock]).Size(14, 14).Color(iconColor).Shrink(0)
 		if active {
-			ui.Text(c, "Sudo").FontSize(11.5).Weight(gfx.WeightSemibold).Color(rp.amber).Shrink(0)
+			ui.Text("Sudo").FontSize(11.5).Weight(gfx.WeightSemibold).Color(rp.amber).Shrink(0)
 		}
 	})
 	if btn.Clicked() {
-		c.After(func() { w.act(hitRemoteSudo) })
+		ui.After(func() { w.act(hitRemoteSudo) })
 	}
 }
 
@@ -1013,15 +1242,15 @@ func (state *State) remoteSearchPlaceholder(tab remoteTab) string {
 	if state.isRemoteChinese() {
 		switch tab {
 		case remoteContainers:
-			return "搜索容器名、镜像、端口、Compose 项目…"
+			return "搜索容器名、镜像、端口、Compose 项目"
 		case remoteCompose:
-			return "搜索 Compose 项目名、服务名、配置文件路径…"
+			return "搜索 Compose 项目名、服务名、配置文件路径"
 		case remoteImages:
-			return "搜索镜像仓库、标签、ID…"
+			return "搜索镜像仓库、标签、ID"
 		case remoteVolumes, remoteNetworks:
-			return "搜索名称、ID、网段或驱动…"
+			return "搜索名称、ID、网段或驱动"
 		case remoteProcesses:
-			return "搜索 PID、用户、命令行或所属容器…"
+			return "搜索 PID、用户、命令行或所属容器"
 		}
 	}
 	return m.RemoteSearchPlaceholder
@@ -1030,7 +1259,7 @@ func (state *State) remoteSearchPlaceholder(tab remoteTab) string {
 // declarePrototypeSecondaryBar renders the single sleek secondary toolbar strip
 // combining compact search, live-counted filter pills, and right-aligned context
 // actions (matching the prototype's secondary strip 1:1).
-func (w *remoteToolsWindow) declarePrototypeSecondaryBar(c ui.C, tab remoteTab) {
+func (w *remoteToolsWindow) declarePrototypeSecondaryBar(tab remoteTab) {
 	view := &w.ui.remote
 	rp := w.ui.remoteColors()
 	m := w.ui.messages.Tools
@@ -1041,10 +1270,10 @@ func (w *remoteToolsWindow) declarePrototypeSecondaryBar(c ui.C, tab remoteTab) 
 	}
 	query := search.queryEditor().String()
 
-	ui.Row(c).Height(46).Shrink(0).FillWidth().Background(rp.shell).
+	ui.Row().Height(46).Shrink(0).FillWidth().Background(rp.shell).
 		PadSides(0, 16, 0, 16).Items(ui.Center).Gap(10).Children(func() {
 		// Compact search field (260-340px)
-		field := ui.TextField(c, &search.field, m.RemoteSearch, w.ui.remoteSearchPlaceholder(tab), ui.WithID(hitRemoteSearch)).
+		field := ui.TextField(&search.field, m.RemoteSearch, w.ui.remoteSearchPlaceholder(tab), ui.WithID(hitRemoteSearch)).
 			Width(310).Height(30).Shrink(1).Icon(lucideIcons[iconSearch]).NavigationKeys()
 		if query != "" {
 			field = field.Action(lucideIcons[iconClose], m.RemoteSearchClear)
@@ -1068,14 +1297,14 @@ func (w *remoteToolsWindow) declarePrototypeSecondaryBar(c ui.C, tab remoteTab) 
 			}
 			stoppedCount := len(view.containers) - runningCount
 			counts := [3]int{len(view.containers), runningCount, stoppedCount}
-			ui.Row(c).Height(30).PadSides(2, 3, 2, 3).Radius(7).Background(rp.recessed).Items(ui.Center).Gap(2).Shrink(0).
+			ui.Row().Height(30).PadSides(2, 3, 2, 3).Radius(7).Background(rp.recessed).Items(ui.Center).Gap(2).Shrink(0).
 				Draw(func(d *ui.DrawContext) {
 					d.Canvas.RoundedBorder(d.Rect, 7, 1, rp.border, rp.recessed)
 				}).Children(func() {
 				for idx, f := range remoteContainerFilterChoices {
 					active := view.containerFilter == f
 					lbl := fmt.Sprintf("%s (%d)", w.ui.remoteContainerFilterLabel(f), counts[idx])
-					btn := ui.ButtonBase(c, lbl).Height(24).PadX(8).Radius(5).Ghost().Shrink(0)
+					btn := ui.ButtonBase(lbl).Height(24).PadX(8).Radius(5).Ghost().Shrink(0)
 					fg, weight := rp.muted, gfx.WeightRegular
 					if active {
 						weight = gfx.WeightMedium
@@ -1088,11 +1317,11 @@ func (w *remoteToolsWindow) declarePrototypeSecondaryBar(c ui.C, tab remoteTab) 
 						}
 					}
 					btn.Children(func() {
-						ui.Text(c, lbl).FontSize(11.5).Weight(weight).Color(fg).Shrink(0)
+						ui.Text(lbl).FontSize(11.5).Weight(weight).Color(fg).Shrink(0)
 					})
 					if btn.Clicked() {
 						next := f
-						c.After(func() {
+						ui.After(func() {
 							view.containerFilter = next
 							view.resetScroll = true
 							w.ui.rebuildRemoteRows()
@@ -1100,12 +1329,12 @@ func (w *remoteToolsWindow) declarePrototypeSecondaryBar(c ui.C, tab remoteTab) 
 					}
 				}
 			})
-			ui.Spacer(c)
+			ui.Spacer()
 			groupLabel := m.RemoteGroupByCompose
 			if view.containerGroupMode {
 				groupLabel = m.RemoteFlatList
 			}
-			grpBtn := ui.ButtonBase(c, groupLabel).Height(30).PadX(10).Gap(6).Radius(7).Ghost().Shrink(0)
+			grpBtn := ui.ButtonBase(groupLabel).Height(30).PadX(10).Gap(6).Radius(7).Ghost().Shrink(0)
 			grpColor := rp.muted
 			if view.containerGroupMode {
 				grpColor = rp.blue
@@ -1116,11 +1345,11 @@ func (w *remoteToolsWindow) declarePrototypeSecondaryBar(c ui.C, tab remoteTab) 
 				grpBtn = grpBtn.Outline()
 			}
 			grpBtn.Children(func() {
-				ui.Icon(c, lucideIcons[iconListTree]).Size(13, 13).Color(grpColor).Shrink(0)
-				ui.Text(c, groupLabel).FontSize(12).Weight(gfx.WeightMedium).Color(grpColor).Shrink(0)
+				ui.Icon(lucideIcons[iconListTree]).Size(13, 13).Color(grpColor).Shrink(0)
+				ui.Text(groupLabel).FontSize(12).Weight(gfx.WeightMedium).Color(grpColor).Shrink(0)
 			})
 			if grpBtn.Clicked() {
-				c.After(func() {
+				ui.After(func() {
 					view.containerGroupMode = !view.containerGroupMode
 					view.resetScroll = true
 					w.ui.rebuildRemoteRows()
@@ -1128,27 +1357,42 @@ func (w *remoteToolsWindow) declarePrototypeSecondaryBar(c ui.C, tab remoteTab) 
 			}
 
 		case remoteCompose:
-			ui.Spacer(c)
-			if ui.Button(c, m.RemoteComposeExpandAll).Icon(lucideIcons[iconChevronsExpand]).IconOnly().Outline().Size(30, 30).Shrink(0).
+			ui.Spacer()
+			if ui.Button(m.RemoteComposeExpandAll).Icon(lucideIcons[iconChevronsExpand]).IconOnly().Outline().Size(30, 30).Shrink(0).
 				Tooltip(m.RemoteComposeExpandAll).Hit(hitRemoteComposeExpandAll, m.RemoteComposeExpandAll).Clicked() {
-				c.After(func() { w.act(hitRemoteComposeExpandAll) })
+				ui.After(func() { w.act(hitRemoteComposeExpandAll) })
 			}
-			if ui.Button(c, m.RemoteComposeCollapseAll).Icon(lucideIcons[iconChevronsCollapse]).IconOnly().Outline().Size(30, 30).Shrink(0).
+			if ui.Button(m.RemoteComposeCollapseAll).Icon(lucideIcons[iconChevronsCollapse]).IconOnly().Outline().Size(30, 30).Shrink(0).
 				Tooltip(m.RemoteComposeCollapseAll).Hit(hitRemoteComposeCollapseAll, m.RemoteComposeCollapseAll).Clicked() {
-				c.After(func() { w.act(hitRemoteComposeCollapseAll) })
+				ui.After(func() { w.act(hitRemoteComposeCollapseAll) })
+			}
+
+		case remoteNetworks:
+			ui.Spacer()
+			if ui.Button(m.RemoteNetworkExpandAll).Icon(lucideIcons[iconChevronsExpand]).IconOnly().Outline().Size(30, 30).Shrink(0).
+				Tooltip(m.RemoteNetworkExpandAll).Hit(hitRemoteGroupExpandAll, m.RemoteNetworkExpandAll).Clicked() {
+				ui.After(func() { w.act(hitRemoteGroupExpandAll) })
+			}
+			if ui.Button(m.RemoteNetworkCollapseAll).Icon(lucideIcons[iconChevronsCollapse]).IconOnly().Outline().Size(30, 30).Shrink(0).
+				Tooltip(m.RemoteNetworkCollapseAll).Hit(hitRemoteGroupCollapseAll, m.RemoteNetworkCollapseAll).Clicked() {
+				ui.After(func() { w.act(hitRemoteGroupCollapseAll) })
+			}
+			if ui.Button(m.RemoteCreate).Primary().Icon(lucideIcons[iconPlus]).Small().Shrink(0).
+				Disabled(view.stale || view.collectedAt.IsZero() || view.actionPending(remoteCreatePendingKey(remoteNetworks))).Clicked() {
+				ui.After(func() { w.act(hitRemoteCreate) })
 			}
 
 		case remoteImages:
 			dangling := w.ui.danglingImageCount()
 			counts := [2]int{len(view.resources), dangling}
-			ui.Row(c).Height(30).PadSides(2, 3, 2, 3).Radius(7).Background(rp.recessed).Items(ui.Center).Gap(2).Shrink(0).
+			ui.Row().Height(30).PadSides(2, 3, 2, 3).Radius(7).Background(rp.recessed).Items(ui.Center).Gap(2).Shrink(0).
 				Draw(func(d *ui.DrawContext) {
 					d.Canvas.RoundedBorder(d.Rect, 7, 1, rp.border, rp.recessed)
 				}).Children(func() {
 				for idx, f := range remoteImageFilterChoices {
 					active := view.imageFilter == f
 					lbl := fmt.Sprintf("%s (%d)", w.ui.remoteImageFilterLabel(f), counts[idx])
-					btn := ui.ButtonBase(c, lbl).Height(24).PadX(8).Radius(5).Ghost().Shrink(0)
+					btn := ui.ButtonBase(lbl).Height(24).PadX(8).Radius(5).Ghost().Shrink(0)
 					fg, weight := rp.muted, gfx.WeightRegular
 					if active {
 						weight = gfx.WeightMedium
@@ -1161,11 +1405,11 @@ func (w *remoteToolsWindow) declarePrototypeSecondaryBar(c ui.C, tab remoteTab) 
 						}
 					}
 					btn.Children(func() {
-						ui.Text(c, lbl).FontSize(11.5).Weight(weight).Color(fg).Shrink(0)
+						ui.Text(lbl).FontSize(11.5).Weight(weight).Color(fg).Shrink(0)
 					})
 					if btn.Clicked() {
 						next := f
-						c.After(func() {
+						ui.After(func() {
 							view.imageFilter = next
 							view.resetScroll = true
 							w.ui.rebuildRemoteRows()
@@ -1173,33 +1417,41 @@ func (w *remoteToolsWindow) declarePrototypeSecondaryBar(c ui.C, tab remoteTab) 
 					}
 				}
 			})
-			ui.Spacer(c)
-			if ui.Button(c, m.RemotePull).Icon(lucideIcons[iconDownload]).Small().Shrink(0).
-				Disabled(view.loading || view.stale || view.collectedAt.IsZero()).Clicked() {
-				c.After(func() { w.act(hitRemotePull) })
+			ui.Spacer()
+			if ui.Button(m.RemoteImageExpandAll).Icon(lucideIcons[iconChevronsExpand]).IconOnly().Outline().Size(30, 30).Shrink(0).
+				Tooltip(m.RemoteImageExpandAll).Hit(hitRemoteGroupExpandAll, m.RemoteImageExpandAll).Clicked() {
+				ui.After(func() { w.act(hitRemoteGroupExpandAll) })
+			}
+			if ui.Button(m.RemoteImageCollapseAll).Icon(lucideIcons[iconChevronsCollapse]).IconOnly().Outline().Size(30, 30).Shrink(0).
+				Tooltip(m.RemoteImageCollapseAll).Hit(hitRemoteGroupCollapseAll, m.RemoteImageCollapseAll).Clicked() {
+				ui.After(func() { w.act(hitRemoteGroupCollapseAll) })
+			}
+			if ui.Button(m.RemotePull).Icon(lucideIcons[iconDownload]).Small().Shrink(0).
+				Disabled(view.stale || view.collectedAt.IsZero() || view.actionPending(remotePullPendingKey)).Clicked() {
+				ui.After(func() { w.act(hitRemotePull) })
 			}
 
-		case remoteVolumes, remoteNetworks:
-			ui.Spacer(c)
-			if ui.Button(c, m.RemoteCreate).Icon(lucideIcons[iconPlus]).Small().Shrink(0).
-				Disabled(view.loading || view.stale || view.collectedAt.IsZero()).Clicked() {
-				c.After(func() { w.act(hitRemoteCreate) })
+		case remoteVolumes:
+			ui.Spacer()
+			if ui.Button(m.RemoteCreate).Primary().Icon(lucideIcons[iconPlus]).Small().Shrink(0).
+				Disabled(view.stale || view.collectedAt.IsZero() || view.actionPending(remoteCreatePendingKey(remoteVolumes))).Clicked() {
+				ui.After(func() { w.act(hitRemoteCreate) })
 			}
 
 		case remoteProcesses:
-			ui.Spacer(c)
+			ui.Spacer()
 			if view.searchSummary != "" {
-				ui.Text(c, view.searchSummary).FontSize(11.5).Color(rp.muted).Ellipsis().Shrink(1).
+				ui.Text(view.searchSummary).FontSize(11.5).Color(rp.muted).Ellipsis().Shrink(1).
 					HitWith(hitRemoteSearchScope, view.searchSummary, gfx.HitOptions{Role: gfx.RoleStatus, SkipFocus: true, Hint: view.searchSummary})
 			}
 		}
 	})
-	ui.Slot(c).Height(1).FillWidth().Shrink(0).Background(rp.border)
+	ui.Slot().Height(1).FillWidth().Shrink(0).Background(rp.border)
 }
 
 // declareRemoteRowQuickActions renders the trailing compact inline icon/pill
 // buttons for a single row so common actions are 1 click away (1:1 prototype).
-func (state *State) declareRemoteRowQuickActions(c ui.C, record *remoteRow, height float32, tab remoteTab, act func(gfx.ID)) {
+func (state *State) declareRemoteRowQuickActions(record *remoteRow, height float32, tab remoteTab, act func(gfx.ID)) {
 	width := remoteTableActionsWidth(tab)
 	if width <= 0 || act == nil {
 		return
@@ -1207,23 +1459,25 @@ func (state *State) declareRemoteRowQuickActions(c ui.C, record *remoteRow, heig
 	view := &state.remote
 	rp := state.remoteColors()
 	m := state.messages.Tools
-	disabled := view.loading || view.stale || view.collectedAt.IsZero()
+	disabled := view.stale || view.collectedAt.IsZero()
+	rowPending := state.remoteRowActionPending(record, tab)
+	rowDisabled := disabled || rowPending
 
 	runOnRow := func(id gfx.ID) {
 		key := record.key
-		c.After(func() {
+		ui.After(func() {
 			state.remote.selected = key
 			act(id)
 		})
 	}
 	iconCustomAct := func(label string, glyph gfx.Icon, tint gfx.Color, dis bool, onClick func()) {
-		btn := ui.ButtonBase(c, label).Size(24, 24).Radius(5).Ghost().Shrink(0).Disabled(dis).Tooltip(label)
+		btn := ui.ButtonBase(label).Size(24, 24).Radius(5).Ghost().Shrink(0).Disabled(dis).Tooltip(label)
 		btn.Children(func() {
 			col := tint
 			if dis {
 				col.Alpha *= 0.4
 			}
-			ui.Icon(c, glyph).Size(13, 13).Color(col).Shrink(0)
+			ui.Icon(glyph).Size(13, 13).Color(col).Shrink(0)
 		})
 		if btn.Clicked() {
 			onClick()
@@ -1232,14 +1486,38 @@ func (state *State) declareRemoteRowQuickActions(c ui.C, record *remoteRow, heig
 	iconAct := func(label string, glyph gfx.Icon, tint gfx.Color, id gfx.ID, dis bool) {
 		iconCustomAct(label, glyph, tint, dis, func() { runOnRow(id) })
 	}
+	shellDisabled := rowDisabled || !state.remoteShellSupported()
 
-	ui.Row(c).Width(width).Height(height).Shrink(0).PadSides(0, 10, 0, 4).
+	ui.Row().Width(width).Height(height).Shrink(0).PadSides(0, 10, 0, 4).
 		Justify(ui.End).Items(ui.Center).Gap(3).Children(func() {
 		if record.kind == remoteRowGroupHeader {
 			projName := record.parentKey
 			iconCustomAct(m.RemoteComposeViewConfig, lucideIcons[iconCodeXml], rp.muted, false, func() {
-				c.After(func() { state.openRemoteComposeConfigByName(projName) })
+				ui.After(func() { state.openRemoteComposeConfigByName(projName) })
 			})
+			return
+		}
+		if record.kind == remoteRowContainerChild {
+			// A member row is a container, whatever resource it is listed
+			// under, so it offers the container's actions. Four icons fit the
+			// trailing strip; stop and restart stay in the footer and the
+			// context menu.
+			if record.state == "running" {
+				iconAct(m.RemoteEnterShell, lucideIcons[iconTerminal], rp.blue, hitRemoteShell, shellDisabled)
+			} else {
+				iconAct(m.RemoteStart, lucideIcons[iconPlay], rp.green, hitRemoteStart, rowDisabled)
+			}
+			iconAct(m.RemoteLogs, lucideIcons[iconFile], rp.muted, hitRemoteLogs, rowDisabled)
+			key := record.key
+			iconCustomAct(m.RemoteContainerDetails, lucideIcons[iconInfo], rp.muted, false, func() {
+				ui.After(func() {
+					state.remote.selected = key
+					if ct, ok := state.selectedContainer(); ok {
+						state.openRemoteContainerDetails(ct)
+					}
+				})
+			})
+			iconAct(m.RemoteRemove, lucideIcons[iconTrash], rp.red, hitRemoteRemove, rowDisabled)
 			return
 		}
 
@@ -1248,19 +1526,19 @@ func (state *State) declareRemoteRowQuickActions(c ui.C, record *remoteRow, heig
 			cid := record.containerID
 			switch record.state {
 			case "running":
-				iconAct(m.RemoteRestart, lucideIcons[iconRefresh], rp.muted, hitRemoteRestart, disabled)
-				iconAct(m.RemoteStop, lucideIcons[iconStop], rp.muted, hitRemoteStop, disabled)
-				iconAct(m.RemotePause, lucideIcons[iconPause], rp.muted, hitRemotePause, disabled)
-				iconAct(m.RemoteEnterShell, lucideIcons[iconTerminal], rp.blue, hitRemoteShell, disabled)
+				iconAct(m.RemoteRestart, lucideIcons[iconRefresh], rp.muted, hitRemoteRestart, rowDisabled)
+				iconAct(m.RemoteStop, lucideIcons[iconStop], rp.muted, hitRemoteStop, rowDisabled)
+				iconAct(m.RemotePause, lucideIcons[iconPause], rp.muted, hitRemotePause, rowDisabled)
+				iconAct(m.RemoteEnterShell, lucideIcons[iconTerminal], rp.blue, hitRemoteShell, shellDisabled)
 			case "paused":
-				iconAct(m.RemoteUnpause, lucideIcons[iconPlay], rp.green, hitRemoteUnpause, disabled)
-				iconAct(m.RemoteStop, lucideIcons[iconStop], rp.muted, hitRemoteStop, disabled)
+				iconAct(m.RemoteUnpause, lucideIcons[iconPlay], rp.green, hitRemoteUnpause, rowDisabled)
+				iconAct(m.RemoteStop, lucideIcons[iconStop], rp.muted, hitRemoteStop, rowDisabled)
 			default:
-				iconAct(m.RemoteStart, lucideIcons[iconPlay], rp.green, hitRemoteStart, disabled)
+				iconAct(m.RemoteStart, lucideIcons[iconPlay], rp.green, hitRemoteStart, rowDisabled)
 			}
-			iconAct(m.RemoteLogs, lucideIcons[iconFile], rp.muted, hitRemoteLogs, disabled)
+			iconAct(m.RemoteLogs, lucideIcons[iconFile], rp.muted, hitRemoteLogs, rowDisabled)
 			iconCustomAct(m.RemoteContainerProcesses, lucideIcons[iconProcess], rp.muted, false, func() {
-				c.After(func() {
+				ui.After(func() {
 					state.remote.selected = cid
 					if ct, ok := state.selectedContainer(); ok {
 						state.openRemoteContainerDetailsOnTab(ct, hitRemoteContainerDetailsProcesses)
@@ -1268,57 +1546,70 @@ func (state *State) declareRemoteRowQuickActions(c ui.C, record *remoteRow, heig
 				})
 			})
 			iconCustomAct(m.RemoteContainerDetails, lucideIcons[iconInfo], rp.muted, false, func() {
-				c.After(func() {
+				ui.After(func() {
 					state.remote.selected = cid
 					if ct, ok := state.selectedContainer(); ok {
 						state.openRemoteContainerDetails(ct)
 					}
 				})
 			})
-			iconAct(m.RemoteRemove, lucideIcons[iconTrash], rp.red, hitRemoteRemove, disabled)
+			iconAct(m.RemoteRemove, lucideIcons[iconTrash], rp.red, hitRemoteRemove, rowDisabled)
 
 		case remoteCompose:
 			if record.kind == remoteRowComposeProject {
 				iconAct(m.RemoteComposeViewConfig, lucideIcons[iconCodeXml], rp.muted, hitRemoteComposeViewConfig, strings.TrimSpace(record.cells[2]) == "")
-				iconAct(m.RemoteStart, lucideIcons[iconPlay], rp.green, hitRemoteStart, disabled)
-				iconAct(m.RemoteRestart, lucideIcons[iconRefresh], rp.muted, hitRemoteRestart, disabled)
-				iconAct(m.RemoteStop, lucideIcons[iconStop], rp.muted, hitRemoteStop, disabled)
-				iconAct(m.RemoteDown, lucideIcons[iconTrash], rp.red, hitRemoteDown, disabled)
+				iconAct(m.RemoteStart, lucideIcons[iconPlay], rp.green, hitRemoteStart, rowDisabled)
+				iconAct(m.RemoteRestart, lucideIcons[iconRefresh], rp.muted, hitRemoteRestart, rowDisabled)
+				iconAct(m.RemoteStop, lucideIcons[iconStop], rp.muted, hitRemoteStop, rowDisabled)
+				iconAct(m.RemoteDown, lucideIcons[iconTrash], rp.red, hitRemoteDown, rowDisabled)
 			} else if record.kind == remoteRowComposeChild {
 				if record.state == "running" {
-					iconAct(m.RemoteRestart, lucideIcons[iconRefresh], rp.muted, hitRemoteRestart, disabled)
-					iconAct(m.RemoteStop, lucideIcons[iconStop], rp.muted, hitRemoteStop, disabled)
-					iconAct(m.RemoteEnterShell, lucideIcons[iconTerminal], rp.blue, hitRemoteShell, disabled)
+					iconAct(m.RemoteRestart, lucideIcons[iconRefresh], rp.muted, hitRemoteRestart, rowDisabled)
+					iconAct(m.RemoteStop, lucideIcons[iconStop], rp.muted, hitRemoteStop, rowDisabled)
+					iconAct(m.RemoteEnterShell, lucideIcons[iconTerminal], rp.blue, hitRemoteShell, shellDisabled)
 				} else {
-					iconAct(m.RemoteStart, lucideIcons[iconPlay], rp.green, hitRemoteStart, disabled)
+					iconAct(m.RemoteStart, lucideIcons[iconPlay], rp.green, hitRemoteStart, rowDisabled)
 				}
-				iconAct(m.RemoteLogs, lucideIcons[iconFile], rp.muted, hitRemoteLogs, disabled)
+				iconAct(m.RemoteLogs, lucideIcons[iconFile], rp.muted, hitRemoteLogs, rowDisabled)
 				key := record.key
 				iconCustomAct(m.RemoteContainerDetails, lucideIcons[iconInfo], rp.muted, false, func() {
-					c.After(func() {
+					ui.After(func() {
 						state.remote.selected = key
 						if ct, ok := state.selectedContainer(); ok {
 							state.openRemoteContainerDetails(ct)
 						}
 					})
 				})
-				iconAct(m.RemoteRemove, lucideIcons[iconTrash], rp.red, hitRemoteRemove, disabled)
+				iconAct(m.RemoteRemove, lucideIcons[iconTrash], rp.red, hitRemoteRemove, rowDisabled)
 			}
 
 		case remoteImages:
 			iconAct(m.RemoteImageHistory, lucideIcons[iconHistory], rp.muted, hitRemoteImageHistory, false)
-			iconAct(m.RemoteImageTag, lucideIcons[iconTags], rp.muted, hitRemoteImageTag, disabled)
-			iconAct(m.RemoteExport, lucideIcons[iconFileDown], rp.muted, hitRemoteExport, disabled)
-			iconAct(m.RemoteRemove, lucideIcons[iconTrash], rp.red, hitRemoteRemove, disabled)
+			iconAct(m.RemoteImageTag, lucideIcons[iconTags], rp.muted, hitRemoteImageTag, rowDisabled)
+			iconAct(m.RemoteExport, lucideIcons[iconFileDown], rp.muted, hitRemoteExport, rowDisabled)
+			removeLabel := m.RemoteRemove
+			if record.inUse {
+				removeLabel = m.RemoteImageInUseRemove
+			}
+			iconAct(removeLabel, lucideIcons[iconTrash], rp.red, hitRemoteRemove, rowDisabled || record.inUse)
 
-		case remoteVolumes, remoteNetworks:
-			iconAct(m.RemoteRemove, lucideIcons[iconTrash], rp.red, hitRemoteRemove, disabled)
+		case remoteVolumes:
+			removeLabel := m.RemoteRemove
+			if record.inUse {
+				removeLabel = m.RemoteVolumeInUseRemove
+			} else if record.usageUnknown {
+				removeLabel = m.RemoteVolumeUsageUnknown
+			}
+			iconAct(removeLabel, lucideIcons[iconTrash], rp.red, hitRemoteRemove, rowDisabled || record.inUse || record.usageUnknown)
+
+		case remoteNetworks:
+			iconAct(m.RemoteRemove, lucideIcons[iconTrash], rp.red, hitRemoteRemove, rowDisabled)
 
 		case remoteProcesses:
-			procBlocked := disabled || !record.selectable
+			procBlocked := rowDisabled || !record.selectable
 			key := record.key
 			iconCustomAct(m.RemoteProcessDetails, lucideIcons[iconInfo], rp.muted, false, func() {
-				c.After(func() {
+				ui.After(func() {
 					state.remote.selected = key
 					if proc, ok := state.remoteProcessByKey(key); ok {
 						state.openRemoteProcessDetails(proc)
@@ -1333,7 +1624,7 @@ func (state *State) declareRemoteRowQuickActions(c ui.C, record *remoteRow, heig
 
 // declarePrototypeFooterBar renders either the highlighted blue Batch Action
 // Bar (when >=1 row is checked) or the calm status & freshness footer bar.
-func (w *remoteToolsWindow) declarePrototypeFooterBar(c ui.C, tab remoteTab) {
+func (w *remoteToolsWindow) declarePrototypeFooterBar(tab remoteTab) {
 	view := &w.ui.remote
 	rp := w.ui.remoteColors()
 	m := w.ui.messages.Tools
@@ -1341,27 +1632,27 @@ func (w *remoteToolsWindow) declarePrototypeFooterBar(c ui.C, tab remoteTab) {
 
 	if checked > 0 {
 		actions, count := w.ui.remoteToolActions()
-		ui.Slot(c).Height(1).FillWidth().Shrink(0).Background(rp.blueBorder)
-		ui.Row(c).Height(46).Shrink(0).FillWidth().Background(rp.blueSoft).
+		ui.Slot().Height(1).FillWidth().Shrink(0).Background(rp.blueBorder)
+		ui.Row().Height(46).Shrink(0).FillWidth().Background(rp.blueSoft).
 			PadSides(0, 16, 0, 16).Items(ui.Center).Gap(8).Children(func() {
 			// Primary solid pill: "已选 N 项"
-			ui.Row(c).Height(24).PadSides(0, 10, 0, 10).Radius(12).Background(rp.blue).Items(ui.Center).Shrink(0).Children(func() {
-				ui.Text(c, fmt.Sprintf(m.RemoteSelectedCountFmt, checked)).FontSize(11.5).Weight(gfx.WeightSemibold).Color(rp.onPrimary).Shrink(0)
+			ui.Row().Height(24).PadSides(0, 10, 0, 10).Radius(12).Background(rp.blue).Items(ui.Center).Shrink(0).Children(func() {
+				ui.Text(fmt.Sprintf(m.RemoteSelectedCountFmt, checked)).FontSize(11.5).Weight(gfx.WeightSemibold).Color(rp.onPrimary).Shrink(0)
 			})
-			if ui.Button(c, m.RemoteClearSelection).Ghost().Small().Shrink(0).Clicked() {
-				c.After(func() { w.act(hitRemoteClearSelection) })
+			if ui.Button(m.RemoteClearSelection).Ghost().Small().Shrink(0).Clicked() {
+				ui.After(func() { w.act(hitRemoteClearSelection) })
 			}
-			ui.Spacer(c)
+			ui.Spacer()
 			// Skip action 0 (clear selection), render the batch action buttons cleanly on the right.
 			for i := 1; i < count; i++ {
 				action := actions[i]
-				btn := ui.Button(c, action.Label).Small().Shrink(0).Variant(remoteToolsVariant(action.Variant))
+				btn := remoteToolsButton(ui.Button(action.Label).Small().Shrink(0), action.Variant)
 				if action.Disabled {
 					btn = btn.Disabled(true)
 				}
 				if btn.Clicked() {
 					id := action.ID
-					c.After(func() { w.act(id) })
+					ui.After(func() { w.act(id) })
 				}
 			}
 		})
@@ -1403,12 +1694,12 @@ func (w *remoteToolsWindow) declarePrototypeFooterBar(c ui.C, tab remoteTab) {
 		rightText = view.searchSummary + "  " + rightText
 	}
 
-	ui.Slot(c).Height(1).FillWidth().Shrink(0).Background(rp.border)
-	ui.Row(c).Height(36).Shrink(0).FillWidth().Background(rp.shell).
+	ui.Slot().Height(1).FillWidth().Shrink(0).Background(rp.border)
+	ui.Row().Height(36).Shrink(0).FillWidth().Background(rp.shell).
 		PadSides(0, 16, 0, 16).Items(ui.Center).Gap(12).Children(func() {
-		ui.Text(c, status).FontSize(11.5).Color(statusColor).Ellipsis().Grow(1).Shrink(1)
+		ui.Text(status).FontSize(11.5).Color(statusColor).Ellipsis().Grow(1).Shrink(1)
 		if rightText != "" {
-			ui.Text(c, rightText).FontSize(11.5).Color(rp.faint).Shrink(0).
+			ui.Text(rightText).FontSize(11.5).Color(rp.faint).Shrink(0).
 				HitWith(hitRemoteSnapshotStatus, rightText, gfx.HitOptions{Role: gfx.RoleStatus, SkipFocus: true, Hint: view.searchSummary})
 		}
 	})
