@@ -418,7 +418,13 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	state.paintToolbarDockBottom(canvas)
 	viewport := state.windowRect()
-	state.paintAITargetSelect(canvas)
+	if !state.sidePanelDetached(sidePanelAssistant) {
+		state.paintAITargetSelect(canvas, aiTargetSelectFrame{
+			window: viewport,
+			area:   gfx.Rect{Y: windowBarHeight, Width: state.viewport.Width, Height: max(state.viewport.Height-windowBarHeight, 0)},
+			drawer: !state.aiDocked(state.deck.ActiveWorkspace(), state.viewport),
+		}, &state.popups)
+	}
 	state.settleFindPreferences(canvas)
 	state.paintQueuedSFTPHeaderMenu(canvas)
 	state.paintHostMenus(canvas, viewport)
