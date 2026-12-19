@@ -18,6 +18,7 @@ var (
 	hitSettingsHorizontalTabWidthUp    = tree.ID(settingsHits, "horizontal-tab-width-up")
 	hitSettingsVerticalTabsAutoHide    = tree.ID(settingsHits, "vertical-tabs-auto-hide")
 	hitSettingsVerticalTabsGrouping    = tree.ID(settingsHits, "vertical-tabs-grouping")
+	hitSettingsTabIcons                = tree.ID(settingsHits, "tab-icons")
 	hitVerticalTabs                    = tree.ID(shellHits, "vertical-tabs")
 	hitVerticalTabsBar                 = tree.ID(shellHits, "vertical-tabs-scrollbar")
 	hitVerticalTabsResize              = tree.ID(shellHits, "vertical-tabs-resize")
@@ -727,21 +728,23 @@ func (state *State) paintWorkspaceTabParts(canvas *gfx.Canvas, strip gfx.Rect, t
 		if tab.output != outputAlertNone && !tab.compact && !editing {
 			state.paintOutputAlertTitle(canvas, tab, strip)
 		}
-		badge := tab.badge.Rect()
-		if tab.settings {
-			icon := gfx.Rect{X: badge.X + (badge.Width-16)/2, Y: badge.Y + (badge.Height-16)/2, Width: 16, Height: 16}
-			canvas.DrawIcon(lucideIcons[iconSettings], icon, tab.foreground)
-		} else if tab.document {
-			icon := icons.FilePenLine
-			if tab.documentNote {
-				icon = icons.StickyNote
+		if tab.compact || !state.tabIconsHidden {
+			badge := tab.badge.Rect()
+			if tab.settings {
+				icon := gfx.Rect{X: badge.X + (badge.Width-16)/2, Y: badge.Y + (badge.Height-16)/2, Width: 16, Height: 16}
+				canvas.DrawIcon(lucideIcons[iconSettings], icon, tab.foreground)
+			} else if tab.document {
+				icon := icons.FilePenLine
+				if tab.documentNote {
+					icon = icons.StickyNote
+				}
+				box := gfx.Rect{X: badge.X + (badge.Width-15)/2, Y: badge.Y + (badge.Height-15)/2, Width: 15, Height: 15}
+				canvas.DrawIcon(icon, box, tab.foreground)
+			} else if session != nil {
+				state.paintTabBadge(canvas, session, badge, tab.background)
+			} else if state.tabOrientation == tabsVertical {
+				canvas.DrawIcon(lucideIcons[iconTerminal], badge, state.pal.muted)
 			}
-			box := gfx.Rect{X: badge.X + (badge.Width-15)/2, Y: badge.Y + (badge.Height-15)/2, Width: 15, Height: 15}
-			canvas.DrawIcon(icon, box, tab.foreground)
-		} else if session != nil {
-			state.paintTabBadge(canvas, session, badge, tab.background)
-		} else if state.tabOrientation == tabsVertical {
-			canvas.DrawIcon(lucideIcons[iconTerminal], badge, state.pal.muted)
 		}
 		if editing {
 			// The name field takes the light's room while it is open.
@@ -750,6 +753,7 @@ func (state *State) paintWorkspaceTabParts(canvas *gfx.Canvas, strip gfx.Rect, t
 			kind, dot := state.sessionLight(session)
 			var light gfx.Rect
 			if tab.compact {
+				badge := tab.badge.Rect()
 				light = gfx.Rect{X: badge.X + badge.Width - 5, Y: badge.Y + badge.Height - 5, Width: 5, Height: 5}
 			} else {
 				light = tab.light.Rect()
