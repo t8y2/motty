@@ -217,11 +217,106 @@ func TestTerminalDropInUnreportedChild(t *testing.T) {
 	}
 }
 
+func checkTerminalFolderDrop(t *testing.T, state *State, session *Session, shell *fakeShell, remote *workbenchSFTPRemote, dir string) {
+	t.Helper()
+	local := filepath.Join(t.TempDir(), "drop.txt")
+	if err := os.WriteFile(local, []byte("payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := shell.typed()
+	event := terminalFileDropEvent(t, state, session, local)
+	event.Phase = gfx.FileDropOver
+	state.FileDrop(event)
+	_, texts := paintedTexts(state)
+	m := state.messages.Tools
+	want := fmt.Sprintf(m.DropTerminalUploadFmt, dir)
+	for _, text := range texts {
+		if text == want || strings.Contains(text, m.DropChooseSFTPFolder) || text == fmt.Sprintf(m.DropTerminalUploadFmt, m.DropShellFolder) {
+			t.Logf("hover: %s", text)
+		}
+	}
+	if !contains(texts, want) || contains(texts, m.DropChooseSFTPFolder) {
+		t.Errorf("expected hover %q", want)
+	}
+	event.Phase = gfx.FileDropDrop
+	handled := state.FileDrop(event).Handled
+	if job := session.rzsz; job != nil {
+		state.abortRZSZ(job, context.Canceled)
+		t.Fatal("drop typed rz into an unfinished line")
+	}
+	if !handled || shell.typed() != before || len(session.files.transfers) == 0 {
+		t.Fatalf("expected a file transfer without shell input, extra input %q", typedAfter(before, shell.typed()))
+	}
+	waitUntil(t, state, "dropped file in "+dir, func() bool {
+		return string(remoteFileContent(remote, dir+"/drop.txt")) == "payload"
+	})
+}
+
+func TestTerminalDropKeepsFolderWhileEditing(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		keys []string
+		rz   bool
+	}{
+		{"pending text", []string{"x"}, true},
+		{"erase", []string{"x", "\x7f"}, false},
+		{"cursor", []string{"\x1b[D"}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			const dir = "/home/test/docs"
+			state, session, shell, remote := terminalRZFixture(t, dir, test.rz)
+			now := time.Second
+			state.options.Now = func() time.Duration { return now }
+			for _, keys := range test.keys {
+				session.term.send([]byte(keys))
+			}
+			// A slow echo can leave an empty-looking prompt on the screen.
+			now += aiPromptQuiet + time.Second
+			checkTerminalFolderDrop(t, state, session, shell, remote, dir)
+		})
+	}
+}
+
+func TestTerminalDropFollowsADBPromptAfterCommand(t *testing.T) {
+	state, session, fake, remote := openTestSFTP(t)
+	session.host.Protocol = protocolADB
+	tr, shell := session.term, fake.shell(t)
+	tr.resetFolderSync()
+	report := func(id, dir string) {
+		shell.say(adbDirectoryReportPrefix + tr.folderToken + ";" + id + ";file://localhost" + dir + "\a")
+		state.Wake()
+	}
+	report("1", "/home/test")
+	tr.send([]byte("cd docs\r"))
+	report("1", "/home/test")
+	state.terminalDirectory(session.ID, tr.reportedDirectory)
+	event := terminalFileDropEvent(t, state, session)
+	event.Phase = gfx.FileDropOver
+	state.FileDrop(event)
+	_, texts := paintedTexts(state)
+	if state.terminalDrop.sftp || !contains(texts, state.messages.SFTPPickFolderTitle) || contains(texts, state.messages.Tools.DropChooseSFTPFolder) {
+		t.Error("a redraw or panel replay authorized an upload or showed SSH login guidance on ADB")
+	}
+	const dir = "/home/test/docs"
+	report("2", dir)
+	checkTerminalFolderDrop(t, state, session, shell, remote, dir)
+	seq := tr.followSeq
+	tr.send([]byte("pwd\r"))
+	report("3", dir)
+	state.FileDrop(event)
+	if !state.terminalDrop.sftp || state.terminalDrop.directory != dir || tr.followSeq == seq {
+		t.Error("same-directory command did not restore the ADB destination and following")
+	}
+}
+
 func TestTerminalDropRejectsUnconfirmedSFTPDirectory(t *testing.T) {
-	for _, scenario := range []string{"child", "new prompt without cwd", "panel only", "switched user", "login command"} {
+	for _, scenario := range []string{"submitted", "child", "new prompt without cwd", "panel only", "switched user", "login command"} {
 		t.Run(scenario, func(t *testing.T) {
 			state, session, shell, _ := terminalRZFixture(t, "/home/test", false)
 			switch scenario {
+			case "submitted":
+				session.term.send([]byte("cd docs\r"))
+				state.terminalDirectory(session.ID, session.term.reportedDirectory)
 			case "child":
 				shell.say(folderSyncMarker(session, "C") + "\r\ntest@host:/srv/app$ ")
 			case "new prompt without cwd":

@@ -152,7 +152,7 @@ type terminal struct {
 	followSeq             uint64           // names that report, so a kept one is applied once
 	reportedHome          string           // home reported by this shell, in the same path form as cwd
 	reportedDirectory     term.Cwd         // last report accepted from this shell, rather than a running program
-	directoryPrompt       uint64           // promptVersion when the shell last reported its directory
+	directoryConfirmed    bool             // reportedDirectory is still current while editing this prompt
 	promptReady           bool
 	promptStarted         bool
 	promptDirty           bool
@@ -764,16 +764,16 @@ func (state *State) configureTerminal(session *Session) {
 			if shell, ok := t.shell.(*adbStartupShell); ok && !shell.directoryFollowing() {
 				return
 			}
-			// A submitted line can return to the same directory after manual browsing.
 			if t.adbPromptID == promptID {
 				return
 			}
 			t.adbPromptID = promptID
-			replay := t.reportedDirectory.Path != "" && t.submittedLines > 0
-			if replay {
+			// A new device prompt is a fresh report, even when it returns
+			// to the same directory after manual browsing.
+			state.recordTerminalDirectory(sessionID, cwd, false)
+			if t.submittedLines > 0 {
 				t.submittedLines--
 			}
-			state.recordTerminalDirectory(sessionID, cwd, replay)
 		}
 	})
 	session.term.screen.SetHomeDirectory(func(home string) {
@@ -814,6 +814,7 @@ func (state *State) configureTerminal(session *Session) {
 			t.recorder.Reset()
 			t.inputGuard.start()
 			t.promptVersion++
+			t.directoryConfirmed = false
 			t.folderIntegrationSeen = true
 			t.promptStarted = true
 			t.promptReady = false
@@ -928,6 +929,7 @@ func (state *State) configureTerminal(session *Session) {
 			t.promptReady, t.promptStarted = false, false
 			t.inputLine = false
 			t.promptVersion++
+			t.directoryConfirmed = false
 			if t.submittedLines > 0 {
 				t.submittedLines--
 				if t.exec != nil && t.exec.countedSubmit {
@@ -967,6 +969,7 @@ func (t *terminal) resetFolderSync() {
 	t.folderIntegrationSeen, t.commandReporting = false, false
 	t.commandActive, t.sftpRefreshPending, t.syncCommandPending = false, false, false
 	t.reportedDirectory = term.Cwd{}
+	t.directoryConfirmed = false
 	t.reportedHome = ""
 	// followSeq is left alone: it names reports, and a reconnect must not make
 	// an old number look new to a panel that already took it.
@@ -1604,6 +1607,7 @@ func (t *terminal) noteShellInput(p []byte) {
 		switch b := p[i]; b {
 		case '\r', '\n':
 			t.screen.EndMultilineInput()
+			t.directoryConfirmed = false
 			if b == '\n' && i > 0 && p[i-1] == '\r' {
 				continue
 			}
@@ -1627,6 +1631,7 @@ func (t *terminal) noteShellInput(p []byte) {
 			t.execEditedAtPrompt, t.execRowEchoed = false, false
 			wasDirty, wasCleanEmpty, cleanStart = false, false, false
 		case 4:
+			t.directoryConfirmed = false // EOF can leave a nested shell
 			t.promptDirty = true
 			t.execEditedAtPrompt, t.execRowEchoed = false, false
 			wasDirty, cleanStart = true, false

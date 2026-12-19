@@ -342,7 +342,7 @@ func (state *State) paintTerminalDrop(canvas *gfx.Canvas) {
 		if drop.desktop {
 			label = state.messages.Tools.DropDesktopFiles
 		} else if !drop.rz && !drop.sftp {
-			label = state.messages.Tools.DropChooseSFTPFolder
+			label = state.dropFolderGuidance(drop)
 			if drop.directory != "" {
 				label = drop.directory + " · " + label
 			}
@@ -417,6 +417,13 @@ func (state *State) dropDirectoryLabel(drop terminalDrop) string {
 	return drop.directory
 }
 
+func (state *State) dropFolderGuidance(drop terminalDrop) string {
+	if session, ok := state.sessionByIDPointer(drop.session); ok && session.host.Protocol == protocolADB {
+		return state.messages.SFTPPickFolderTitle
+	}
+	return state.messages.Tools.DropChooseSFTPFolder
+}
+
 // A nested shell may be ready for rz without reporting any directories.
 // Neither its parent's last report nor the file panel says where it is.
 func (state *State) terminalUploadAt(x, y float32) (terminalDrop, bool) {
@@ -427,8 +434,7 @@ func (state *State) terminalUploadAt(x, y float32) (terminalDrop, bool) {
 	t := session.term
 	drop := terminalDrop{session: session.ID, bounds: bounds}
 	drop.rz = !state.sftpDropRZOff && session.shellRZProbed && session.shellRZAvailable && state.terminalDropShellReady(session, false)
-	if t.directoryPrompt == t.promptVersion && validSyncDirectory(t.reportedDirectory.Path) &&
-		(!t.folderIntegrationSeen || t.promptIdle() || t.injection.childDirectory) {
+	if t.directoryConfirmed && validSyncDirectory(t.reportedDirectory.Path) {
 		drop.directory = t.reportedDirectory.Path
 		// A manual child reports only folders, so a fresh parent prompt
 		// restores the login account. A configured login command can give a
@@ -475,7 +481,7 @@ func (state *State) probeShellRZ(session *Session) {
 // that prompt: its own hold and pending rz job are not a sign of other work.
 func (state *State) terminalDropShellReady(session *Session, armed bool) bool {
 	t := session.term
-	if t == nil || t.shell == nil || t.ended || session.containerCommand != "" ||
+	if t == nil || t.shell == nil || t.ended || t.promptDirty || session.containerCommand != "" ||
 		t.exec != nil || session.transfer.phase != transferNone ||
 		(!armed && (t.transferHoldsInput || session.rzsz != nil)) ||
 		t.injection.holding() || t.login.running || t.login.line != "" ||
@@ -485,7 +491,7 @@ func (state *State) terminalDropShellReady(session *Session, armed bool) bool {
 	if kind := t.shellKind(); kind != shellkind.POSIX && kind != shellkind.Unknown {
 		return false
 	}
-	if (t.commandReporting || t.folderIntegrationSeen) && t.promptIdle() && !t.promptDirty {
+	if (t.commandReporting || t.folderIntegrationSeen) && t.promptIdle() {
 		return true
 	}
 	return t.execQuiet(false) && t.idleNestedShellPrompt(state.now())
@@ -557,7 +563,7 @@ func (state *State) uploadToTerminalFolder(upload terminalDrop, paths []string) 
 		return false
 	}
 	if !upload.sftp {
-		state.fileOpenNotice(nil, session.Title, state.messages.Tools.DropChooseSFTPFolder, components.ToastWarning)
+		state.fileOpenNotice(nil, session.Title, state.dropFolderGuidance(upload), components.ToastWarning)
 		return true
 	}
 	if session.files == nil {
