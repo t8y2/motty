@@ -560,6 +560,10 @@ func panelDockName(panel sidePanel) string {
 		return "assistant"
 	case sidePanelMux:
 		return "mux"
+	case sidePanelProcesses:
+		return "processes"
+	case sidePanelContainers:
+		return "containers"
 	}
 	return ""
 }

@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -114,6 +115,35 @@ func TestRemoteToolsDefaultSeparateWindowAndLegacyConfig(t *testing.T) {
 			t.Fatalf("modal = %v, want modalRemoteTools when OpenContentWindow is nil", state.modal)
 		}
 	})
+}
+
+func TestRemoteToolsPanelStackPersistence(t *testing.T) {
+	state := &State{}
+	state.restorePanelDocks(&savedPanelDocks{
+		Processes: savedPanelDock{
+			Edge: "right", Stack: "containers", StackTop: true, StackShare: 0.4, Width: 640,
+		},
+		Containers: savedPanelDock{
+			Edge: "right", Stack: "processes", StackShare: 0.4,
+		},
+	})
+	data, err := json.Marshal(state.savedPanelDocks())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved savedPanelDocks
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := &State{}
+	reloaded.restorePanelDocks(&saved)
+	if partner, ok := reloaded.panelStackPartner(sidePanelProcesses); !ok || partner != sidePanelContainers {
+		t.Fatalf("processes/containers stack lost after reload: partner=%v valid=%v", partner, ok)
+	}
+	if reloaded.remotePanelWidth[remotePanelSlot(sidePanelProcesses)] != 640 ||
+		reloaded.panelStackShare(sidePanelProcesses) != 0.4 || !reloaded.panelDocks[sidePanelProcesses].top {
+		t.Fatal("reloading the stack must preserve its width, share and order")
+	}
 }
 
 func TestRemoteToolsSidePanelBidirectionalDockDragAndToggle(t *testing.T) {
