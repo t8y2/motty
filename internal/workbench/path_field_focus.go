@@ -27,8 +27,8 @@ type pathFieldFocus struct {
 
 // track selects the whole value of editor when the keyboard has entered id, the
 // field that holds it, and leaves it alone otherwise. canvas is the frame's
-// surface: its hovered, pressed and focused controls say what the pointer and
-// the keyboard are doing.
+// surface: its pressed and focused controls say what the pointer and the
+// keyboard are doing.
 func (focus *pathFieldFocus) track(canvas *gfx.Canvas, id gfx.ID, editor *text.Editor) {
 	focused := !id.IsZero() && canvas != nil && canvas.Focused() == id
 	if !focused {
@@ -43,11 +43,11 @@ func (focus *pathFieldFocus) track(canvas *gfx.Canvas, id gfx.ID, editor *text.E
 	switch {
 	case focus.entered != id:
 		// The keyboard has entered the field, from a press or from Tab: the whole
-		// path is selected. A field the pointer is on was entered by a press,
-		// which places its own caret after this paint, so the paint after the
-		// press selects the path again.
+		// path is selected. A press that entered the field places its own caret
+		// after this paint, so the paint after the press selects the path again;
+		// a field Tab entered is left as it is, even under the pointer.
 		focus.entered, focus.press = id, gfx.ID{}
-		if canvas.Hovered() == id {
+		if pressed {
 			focus.press = id
 		}
 		focus.selectAll(editor)
