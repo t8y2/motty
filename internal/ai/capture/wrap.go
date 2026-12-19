@@ -28,6 +28,12 @@ import (
 
 const markerPrefix = "GOPAI_"
 
+// HistoryTag marks the wrapper line so a shell integration can keep the
+// assistant's commands out of the user's shell history. It is a shell no-op
+// argument on the first line of the POSIX wrapper, so shells that only match
+// the first physical line against HISTIGNORE still see it.
+const HistoryTag = "__MOTTY_AI__"
+
 // NewNonce returns a fresh random nonce (16 hex digits) for one command.
 func NewNonce() string {
 	var b [8]byte
@@ -56,9 +62,13 @@ func cleanNonce(n string) string {
 // Wrap returns the exact bytes to type into the pty for one command. It ends
 // with a newline and has the form
 //
-//	{ <command>
+//	{ : __MOTTY_AI__; <command>
 //	}; printf '\n%s%s%d\n' GOPAI_ <nonce> $?
 //
+// The no-op argument carrying HistoryTag is on the first line so a shell
+// integration's history guard (HISTIGNORE or zshaddhistory) can recognize the
+// wrapper without keeping the whole multi-line command out of the user's shell
+// history.
 // Design notes:
 //   - The command is one brace group, so "$?" is the status of the whole
 //     command (lists, pipelines, subshells), and a command that ends with a
@@ -141,8 +151,10 @@ func wrapPowerShell(cmd, nonce string) []byte {
 
 func wrapPOSIX(cmd, nonce string) []byte {
 	var sb strings.Builder
-	sb.Grow(len(cmd) + 64)
-	sb.WriteString("{ ")
+	sb.Grow(len(cmd) + 96)
+	sb.WriteString("{ : ")
+	sb.WriteString(HistoryTag)
+	sb.WriteString("; ")
 	sb.WriteString(cmd)
 	sb.WriteString("\n}; printf '\\n%s%s%d\\n' ")
 	sb.WriteString(markerPrefix)

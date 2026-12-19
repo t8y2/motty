@@ -1031,7 +1031,7 @@ func (state *State) snapshot() savedState {
 	}
 	for index := range state.sessions {
 		session := &state.sessions[index]
-		if session.containerCommand != "" {
+		if session.containerCommand != "" || session.aiParentID != 0 {
 			continue
 		}
 		if session.HostID == localHostID {

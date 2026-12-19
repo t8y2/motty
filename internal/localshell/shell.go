@@ -75,6 +75,9 @@ type Config struct {
 	// builds the /bin/sh shim). Windows backends set this themselves when they
 	// wrap a supported shell.
 	Integrated bool
+	// PrivateHistory asks the shell integration to stop saving history. An
+	// assistant-owned terminal sets it.
+	PrivateHistory bool
 	// WSLScript is the sh program a WSL distribution runs to start its user's
 	// login shell with directory reports (Shell "wsl:<distribution>"). Empty
 	// starts the distribution's own login shell untouched.

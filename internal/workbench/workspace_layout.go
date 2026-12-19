@@ -571,7 +571,7 @@ func (state *State) savedWorkspaceDeck() layoutcore.DeckDTO {
 	persistedIDs := make(map[uint32]layoutcore.SessionID, len(state.sessions))
 	for index := range state.sessions {
 		session := &state.sessions[index]
-		if session.containerCommand == "" {
+		if session.containerCommand == "" && session.aiParentID == 0 {
 			persistedIDs[session.ID] = layoutcore.SessionID(len(persistedIDs) + 1)
 		}
 	}
