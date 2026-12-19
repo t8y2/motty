@@ -24,6 +24,7 @@ var (
 	hitSFTPMenuSend               = tree.ID(sftpMenuHits, "sftp-menu-send")
 	hitSFTPMenuInsertPath         = tree.ID(sftpMenuHits, "sftp-menu-insert-path")
 	hitSFTPMenuEdit               = tree.ID(sftpMenuHits, "sftp-menu-edit")
+	hitSFTPEditCopy               = tree.ID(sftpMenuHits, "sftp-edit-copy")
 	hitSFTPMenuReveal             = tree.ID(sftpMenuHits, "sftp-menu-reveal")
 	hitSFTPMenuOpenFolder         = tree.ID(sftpMenuHits, "sftp-menu-open-folder")
 	hitSFTPMenuRename             = tree.ID(sftpMenuHits, "sftp-menu-rename")
@@ -91,7 +92,7 @@ func sftpMenuAction(id gfx.ID) (gfx.ID, bool) {
 		return hitSFTPLocateFromTerminal, true
 	case hitSFTPMenuRefresh:
 		return hitSFTPRefresh, true
-	case hitSFTPNewFile, hitSFTPNewDirectory, hitSFTPUpload, hitSFTPUploadDirectory, hitSFTPNewLink, hitSFTPSaveLinkAs,
+	case hitSFTPNewFile, hitSFTPNewDirectory, hitSFTPUpload, hitSFTPUploadDirectory, hitSFTPNewLink, hitSFTPSaveLinkAs, hitSFTPEditCopy,
 		hitSFTPCopyName, hitSFTPCopyPath, hitSFTPCopyCurrentPath, hitSFTPProperties, hitSFTPCopyFiles, hitSFTPPasteFiles:
 		return id, true
 	}
@@ -260,6 +261,9 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 	if !local && count > 0 {
 		if !browserPlatform() && view.sftpFolder.selectedFilesOnly() {
 			rows.add(components.ContextMenuItem{ID: hitSFTPMenuEdit, Label: messages.Tools.ExtEditButton, Icon: icon(iconExternal), Disabled: busy || !state.externalEditReady()})
+			if one && selected.Mode.IsRegular() {
+				rows.add(components.ContextMenuItem{ID: hitSFTPEditCopy, Label: messages.Tools.ExtEditCopy, Icon: icon(iconCopy), Disabled: busy})
+			}
 		}
 		rows.separate()
 		if one {

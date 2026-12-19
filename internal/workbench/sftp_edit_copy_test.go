@@ -1,0 +1,161 @@
+package workbench
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
+)
+
+const editCopyLabel = "Edit a local copy…"
+
+func editCopyAction(t *testing.T, rows menuRows) gfx.ID {
+	t.Helper()
+	for i := range rows.count {
+		item := rows.entry(i).item
+		if item.Label == editCopyLabel && !item.Disabled {
+			return item.ID
+		}
+	}
+	t.Fatal("no enabled Edit a local copy action for a single remote file")
+	return gfx.ID{}
+}
+
+func TestSFTPEditCopyKeepsLocalChangesAndRemoteAppends(t *testing.T) {
+	state, session, _, remote := openTestSFTP(t)
+	view := session.files
+	clickSFTPRow(t, state, view, "notes.txt")
+	const source = "/home/test/notes.txt"
+	destination := filepath.Join(t.TempDir(), "saved.txt")
+	state.options.SaveFile = func(opts app.SaveFileOptions) (string, error) {
+		if !strings.Contains(opts.Title, "new filename") {
+			t.Errorf("save dialog does not request a new filename: %q", opts.Title)
+		}
+		if opts.SuggestedName != "notes.txt" {
+			t.Errorf("suggested name = %q", opts.SuggestedName)
+		}
+		return destination, nil
+	}
+	var opened string
+	state.options.OpenPath = func(path string) error { opened = path; return nil }
+	state.chooseSFTPMenu(editCopyAction(t, state.sftpMenuRows(session, view)))
+	waitSFTP(t, state, session, func(v *sftpView) bool { return opened != "" || v.errorText != "" })
+	if opened != destination || !strings.Contains(view.status, destination) || len(state.edits.list) != 0 {
+		t.Fatalf("opened %q, status %q, error %q, watched edits %d", opened, view.status, view.errorText, len(state.edits.list))
+	}
+	if data, err := os.ReadFile(opened); err != nil || string(data) != "hello world" {
+		t.Fatalf("initial copy = %q, %v", data, err)
+	}
+	for _, body := range []string{"first", "second"} {
+		remote.mu.Lock()
+		remote.files[source] = append(remote.files[source], '\n')
+		remote.mu.Unlock()
+		if err := os.WriteFile(opened, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		state.Wake()
+	}
+	state.dropExternalEdits(0)
+	if data, err := os.ReadFile(destination); err != nil || string(data) != "second" {
+		t.Fatalf("retained copy = %q, %v", data, err)
+	}
+	remote.mu.Lock()
+	defer remote.mu.Unlock()
+	if got := string(remote.files[source]); got != "hello world\n\n" {
+		t.Fatalf("remote file = %q", got)
+	}
+}
+
+func TestSFTPEditCopyCancelCollisionAndLaunchFailure(t *testing.T) {
+	state, _, w, _, tab, remote, dir := openSFTPWorkspaceFixture(t)
+	// The worker publishes its result before notifying the window. Let that
+	// notification finish before the fixture tears the window down.
+	worker := tab.view.worker
+	t.Cleanup(func() {
+		worker.Close()
+		<-worker.Done()
+	})
+	w.setActiveSide(1)
+	tab.folder().selectRow(rowIndexOnSide(t, w, 1, "notes.txt"), 0)
+	choose := func() { w.clickFileMenuAction(editCopyAction(t, w.windowMenuRows())) }
+	launches := 0
+	state.options.OpenPath = func(string) error { launches++; return errors.New("launch failed") }
+	state.options.SaveFile = func(app.SaveFileOptions) (string, error) { return "", app.ErrCanceled }
+	choose()
+	waitSFTPWorkspace(t, state, func() bool { return tab.view.status == state.messages.SFTPCanceled })
+	dst := filepath.Join(dir, "local.yml")
+	state.options.SaveFile = func(app.SaveFileOptions) (string, error) { return dst, nil }
+	choose()
+	waitSFTPWorkspace(t, state, func() bool { return tab.view.errorText != "" })
+	if b, err := os.ReadFile(dst); err != nil || string(b) != "name: local\n" || launches != 0 || !strings.Contains(tab.view.errorText, dst) {
+		t.Fatalf("collision = %q, %v, launches %d", b, err, launches)
+	}
+	if !strings.Contains(tab.view.errorText, "left unchanged") || !strings.Contains(tab.view.errorText, "new filename") {
+		t.Errorf("unclear collision message: %q", tab.view.errorText)
+	}
+	dst = filepath.Join(dir, "copy.txt")
+	choose()
+	waitSFTPWorkspace(t, state, func() bool { return launches != 0 })
+	if b, err := os.ReadFile(dst); err != nil || string(b) != "hello world" || !strings.Contains(tab.view.errorText, dst) || len(state.edits.list) != 0 {
+		t.Fatalf("launch failure lost copy or path: %q, %v, %q", b, err, tab.view.errorText)
+	}
+	remote.mu.Lock()
+	defer remote.mu.Unlock()
+	if got := string(remote.files["/home/test/notes.txt"]); got != "hello world" {
+		t.Fatalf("remote file = %q", got)
+	}
+}
+
+func TestSFTPEditCopyIsSeparateFromAnExistingSyncedEdit(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	view := session.files
+	clickSFTPRow(t, state, view, "notes.txt")
+	var opened []string
+	state.options.OpenPath = func(name string) error {
+		opened = append(opened, name)
+		return nil
+	}
+	state.chooseSFTPMenu(hitSFTPMenuEdit)
+	waitSFTP(t, state, session, func(*sftpView) bool { return len(state.edits.list) == 1 })
+	defer state.dropExternalEdits(0)
+	original := state.edits.list[0].local
+	dst := filepath.Join(filepath.Dir(original), "another.txt")
+	state.options.SaveFile = func(app.SaveFileOptions) (string, error) { return dst, nil }
+	choose := func() { state.chooseSFTPMenu(editCopyAction(t, state.sftpMenuRows(session, view))) }
+	choose()
+	waitSFTP(t, state, session, func(v *sftpView) bool { return v.errorText != "" })
+	if _, err := os.Stat(dst); !errors.Is(err, os.ErrNotExist) || len(opened) != 1 {
+		t.Fatalf("copy in a temporary editing folder: %v, opens %v", err, opened)
+	}
+	dst = filepath.Join(t.TempDir(), "notes.txt")
+	choose()
+	waitSFTP(t, state, session, func(*sftpView) bool { return len(opened) == 2 })
+	if opened[1] != dst || len(state.edits.list) != 1 || state.edits.list[0].local != original {
+		t.Fatalf("copy reused or replaced the synchronized edit: %v", opened)
+	}
+}
+
+func TestSFTPEditCopyRequiresOneRegularRemoteFile(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	view := session.files
+	absent := func() {
+		t.Helper()
+		rows := state.sftpMenuRows(session, view)
+		for i := range rows.count {
+			if rows.entry(i).item.Label == editCopyLabel {
+				t.Fatal("unexpected edit copy action")
+			}
+		}
+	}
+	clickSFTPRow(t, state, view, "docs")
+	absent()
+	clickSFTPRow(t, state, view, "notes.txt")
+	absent()
+	view.lfolder.rows = []sftpRow{view.rows[sftpRowIndex(t, view, "notes.txt")]}
+	view.local = true
+	absent()
+}

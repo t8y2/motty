@@ -900,6 +900,8 @@ func (state *State) clickSFTP(id gfx.ID) {
 		}
 	case id == hitSFTPEditExternal && !view.busy:
 		state.startExternalEdit(session, view)
+	case id == hitSFTPEditCopy && !view.busy:
+		state.startSFTPEditCopy(view)
 	case id == hitSFTPRename && !view.busy:
 		state.beginSFTPRename(view)
 	case id == hitSFTPMove && !view.busy:
@@ -3892,6 +3894,8 @@ func (state *State) pumpSFTP(session *Session) {
 				view.forgetListings()
 				view.refreshStatus = fmt.Sprintf(state.messages.SFTPOwnershipChangedFmt, result.Owner, result.Group, result.Path)
 				state.listSFTP(view, view.path)
+			case sftpclient.OperationOpenDocument:
+				state.saveSFTPEditCopy(view, result.Path, result.Data)
 			case sftpclient.OperationOpenText:
 				view.editPath = result.Path
 				view.editName = path.Base(result.Path)
