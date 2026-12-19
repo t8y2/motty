@@ -115,6 +115,11 @@ var (
 func (state *State) aiSession(handle string) (*Session, error) {
 	if handle == "" {
 		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {
+			if session.aiParentID != 0 {
+				if parent, ok := state.sessionByIDPointer(session.aiParentID); ok {
+					return parent, nil
+				}
+			}
 			return session, nil
 		}
 		for index := range state.sessions {

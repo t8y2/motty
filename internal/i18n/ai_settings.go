@@ -259,6 +259,10 @@ type AISettingsMessages struct {
 	AttachmentTextLimit     string
 	AttachmentTextLimitDesc string
 	SendKey                 string
+	TerminalMode            string
+	TerminalModeDesc        string
+	TerminalCurrent         string
+	TerminalIsolated        string
 	Redact                  string
 	RedactDesc              string
 	History                 string
