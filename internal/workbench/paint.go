@@ -882,16 +882,6 @@ func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
 		// The move picker and its backdrop own the wheel over the host list.
 		return state.Scroll(event)
 	}
-	// 模态弹窗中的浮动下拉选择框拥有最顶层视觉层级，滚轮事件必须优先处理，
-	// 避免穿透并触发底层页面或弹窗内的 ui.Scroll 列表。
-	if state.modal == modalNewHost && state.editor.groupPicker.control.Open {
-		p := &state.editor.groupPicker
-		return gfx.EventResult{Handled: true, Repaint: pointInRect(event.X, event.Y, p.popup) && p.control.Wheel(event)}
-	}
-	if state.modal == modalNewHost && state.editor.tagPicker.control.Open {
-		p := &state.editor.tagPicker
-		return gfx.EventResult{Handled: true, Repaint: pointInRect(event.X, event.Y, p.popup) && p.control.Wheel(event)}
-	}
 	if state.tabPickerOpen || state.aiMenuShown() {
 		// An open tab or chip menu is the page's popup and owns the wheel; its own
 		// scroll route (and its backdrop) decide where the event goes.

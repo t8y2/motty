@@ -109,6 +109,6 @@ func (state *State) paintHostGroupMenu(canvas *gfx.Canvas, bounds, viewport gfx.
 	components.PaintHierarchyMenu(canvas, state.Theme(), anchor, menu, components.HierarchyMenuOptions{
 		OptionIDs: hitHostGroupItemList, ScrollID: hitHostMoveGroupScroll, Scope: dialogScope, Layer: dialogLayer,
 		Label: label, Viewport: viewport, Overlay: true, DismissID: hitHostGroupDismiss,
-		Leading: leading, Trailing: trailing, Typeahead: true,
+		Leading: leading, Trailing: trailing, Typeahead: true, Open: &state.hostGroupMenu,
 	})
 }

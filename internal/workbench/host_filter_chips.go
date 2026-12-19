@@ -176,5 +176,6 @@ func (state *State) paintHostChipMenu(canvas *gfx.Canvas, viewport gfx.Rect) {
 	m.popup = components.PaintHierarchyMenu(canvas, state.Theme(), m.anchor, &m.tree, components.HierarchyMenuOptions{
 		OptionIDs: hitHostChipMenuList, ScrollID: hitHostChipMenuScroll, Scope: dialogScope, Layer: dialogLayer,
 		Label: m.root, EmptyLabel: state.messages.HostGroupsEmpty, Viewport: viewport, Overlay: true, DismissID: hitHostChipMenuDismiss,
+		Open: &m.open,
 	})
 }
