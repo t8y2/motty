@@ -90,6 +90,7 @@ type desktopView struct {
 	// format is offered replaces the other one on the remote side.
 	sentClip  string
 	sentImage imageDigest
+	clip      desktopClipboard
 	// ai is the assistant working the desktop, nil when it is not.
 	ai *desktopAI
 	// files is the transfer of files from this computer to the remote clipboard.
@@ -733,24 +734,35 @@ func (state *State) pumpDesktop(session *Session) {
 		}
 	}
 	view.session.Bells() // a bell has no sound to make here
-	state.finishFileOffers(view)
+	state.updateClipboardFocus(view)
+	// Resolve a local change before taking remote data or delayed results.
+	// A notification caused by our own last write leaves ownership intact,
+	// so a second remote copy arriving on this wake can still be received.
+	if state.clipboardTarget(view) && state.clipboardDirty.Swap(false) {
+		state.syncLocalClipboard(view)
+	}
 	if lister, ok := view.session.(desktop.FileLister); ok && view.clipboard && !view.ended {
 		state.pumpDesktopFileList(view, lister)
 	}
 	receivedFiles := false
 	if receiver, ok := view.session.(desktop.FileReceiver); ok {
 		state.pumpReceivingFiles(view, receiver)
-		if files, ok := receiver.RemoteFiles(); ok {
+		if files, ok := receiver.RemoteFiles(); ok && state.acceptRemoteClipboard(view) {
 			state.receiveDesktopFiles(view, files)
 			receivedFiles = len(files.Paths) > 0
 		}
 	}
-	if text, ok := view.session.RemoteClipboard(); ok && view.clipboard && !receivedFiles {
+	if text, ok := view.session.RemoteClipboard(); ok && !receivedFiles && state.acceptRemoteClipboard(view) {
+		view.remoteClipboardChanged()
 		view.sentClip = text // what the remote has: not to be sent back
 		state.dropPendingRemoteFiles(view)
 		if err := state.options.SetClipboardText(text); err != nil {
 			state.status = fmt.Sprintf(state.messages.StatusClipboardFailedFmt, err)
 		}
+	}
+	if state.clipboardTarget(view) {
+		state.finishFileOffers(view)
+		state.advanceClipboardPaste(view)
 	}
 }
 
@@ -764,50 +776,25 @@ func (state *State) ClipboardChanged() {
 	}
 }
 
-// offerClipboard gives a changed clipboard to the desktop session in front of
-// the user: the focused pane's, in a window that is showing. Other sessions,
-// on tabs behind or in a window hidden to the tray, are not told what is copied
-// elsewhere; they get it when the user comes to them and their own input
-// offers it (syncClipboard), and the change stays pending until a desktop
-// session is in front.
-func (state *State) offerClipboard() {
-	if !state.clipboardDirty.Load() || state.activeSection != sectionTerminal ||
-		state.winChrome.minimized || (state.windowVisible != nil && !state.windowVisible()) {
-		return
-	}
-	for index := range state.sessions {
-		session := &state.sessions[index]
-		if session.ID != state.activeSessionID || session.desk == nil {
-			continue
-		}
-		if state.clipboardDirty.CompareAndSwap(true, false) {
-			state.syncClipboard(session.desk)
-		}
-		return
-	}
-}
-
 // syncClipboard gives the remote the local clipboard if it changed since the
 // last time, for a host that shares it: its files, or its text, or the picture a
 // clipboard with no words holds.
 func (state *State) syncClipboard(view *desktopView) {
-	if !view.clipboard || view.ended {
+	if !state.clipboardDirty.Load() && view.serverOwnsClipboard() {
+		return
+	}
+	state.syncLocalClipboard(view)
+}
+
+func (state *State) syncLocalClipboard(view *desktopView) {
+	if !view.clipboard || !state.clipboardTarget(view) {
 		return
 	}
 	if view.files.remote != nil && state.syncClipboardFiles(view) {
 		return
 	}
 	if text, err := state.options.ClipboardText(); err == nil && text != "" {
-		if text == view.sentClip {
-			return
-		}
-		if err := view.session.SetClipboard(text); err != nil {
-			view.sentClip = ""
-			return
-		}
-		view.sentClip = text
-		view.sentImage = imageDigest{}
-		view.files.dropped = false
+		state.offerClipboardText(view, text)
 		return
 	}
 	// The clipboard holds no words, and some systems answer a text request on a
@@ -819,30 +806,38 @@ func (state *State) syncClipboard(view *desktopView) {
 // syncClipboardImage offers the picture on the system clipboard when it is what
 // the clipboard holds. A host whose protocol carries only text (VNC) is never
 // asked for it.
-func (state *State) syncClipboardImage(view *desktopView) {
+func (state *State) syncClipboardImage(view *desktopView) bool {
 	clipboard, ok := view.session.(desktop.ImageClipboard)
 	if !ok {
-		return
+		return false
 	}
 	png, digest, ok := state.clipboardImage()
+	if !view.clipboard || !state.clipboardTarget(view) {
+		return false
+	}
 	if !ok {
-		view.sentImage = imageDigest{}
-		return
+		if !view.files.dropped && !view.files.promised {
+			view.cancelClipboardPaste()
+			view.sentImage = imageDigest{}
+			view.sentClip = ""
+		}
+		return false
 	}
-	if digest == view.sentImage {
-		return
+	if digest == view.sentImage && view.currentClipboardOffer() {
+		return true
 	}
+	view.invalidateClipboardOffer()
+	state.dropPendingRemoteFiles(view)
 	if err := clipboard.SetClipboardImage(png); err != nil {
-		// The remote did not get the picture; leave sentImage empty so the
-		// caller does not paste what it held before.
-		view.sentImage = imageDigest{}
-		return
+		state.clipboardPasteFailed(view)
+		return false
 	}
 	view.sentImage = digest
 	// The picture replaces what the remote clipboard held, not only the words
 	// here: text it still had is not what was copied any more.
 	view.sentClip = ""
 	view.files.dropped = false
+	return true
 }
 
 // clipboardImage reads the picture on the system clipboard, if one is there.
@@ -941,6 +936,7 @@ func (view *desktopView) release(local gfx.Key, text string) {
 // first: a key or button left down by an interrupted gesture would stay down
 // there.
 func (view *desktopView) releaseInput() {
+	view.cancelClipboardPaste()
 	view.buttons = 0
 	for len(view.held) > 0 {
 		last := view.held[len(view.held)-1]
@@ -1027,18 +1023,14 @@ func (view *desktopView) releaseRemoteModifier(key desktop.Key) {
 // desktop took the keyboard.
 func (view *desktopView) remoteControlChord(r rune, shift bool) {
 	letter := desktop.KeyEvent{Rune: r}
-	mods := []desktop.Key{desktop.KeyControl}
+	var mods []desktop.Key
+	if !view.remoteHolds(desktop.KeyEvent{Key: desktop.KeyControl}, -1) {
+		mods = append(mods, desktop.KeyControl)
+	}
 	if shift && !view.remoteHolds(desktop.KeyEvent{Key: desktop.KeyShift}, -1) {
 		mods = append(mods, desktop.KeyShift)
 	}
-	if !view.remoteHolds(desktop.KeyEvent{Key: desktop.KeyMeta}, -1) {
-		view.tap(mods, letter)
-		return
-	}
-	// The mask, then the chord, as two whole presses of Control.
-	_ = view.session.SendKey(desktop.KeyEvent{Key: desktop.KeyControl, Down: true})
-	view.releaseRemoteModifier(desktop.KeyMeta)
-	_ = view.session.SendKey(desktop.KeyEvent{Key: desktop.KeyControl})
+	view.releaseMetaBeforeTyping()
 	view.tap(mods, letter)
 }
 
@@ -1139,6 +1131,7 @@ func isEscapeChord(event gfx.KeyEvent) bool {
 // toggleCapture hands the keyboard to the remote desktop, or back to Motty.
 func (state *State) toggleCapture(view *desktopView) {
 	view.released = !view.released
+	state.updateClipboardFocus(view)
 	if view.released {
 		view.releaseInput()
 		state.status = state.messages.Desktop.StatusReleased
@@ -1252,6 +1245,7 @@ func (state *State) desktopControlChord(view *desktopView, event gfx.KeyEvent) b
 		return false
 	}
 	if !event.Repeat {
+		view.cancelClipboardPaste()
 		view.remoteControlChord(r, shift)
 	}
 	return true
@@ -1266,26 +1260,8 @@ func (state *State) desktopShortcut(view *desktopView, event gfx.KeyEvent) gfx.E
 		}
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
-	// The paste shortcut of this computer, when what is to be pasted is files: the
-	// text system would paste text (and nothing at all from a clipboard that has
-	// none, as a file manager's copy on Windows is), so Motty presses the remote's
-	// own paste instead. Held until the files are offered, in an event of its own.
-	// Files are pasted by the remote's own Ctrl+V as well, so this comes before
-	// the chord below.
-	if !event.Release && event.Modifiers == primaryModifier && strings.EqualFold(event.Text, "v") {
-		if !event.Repeat && state.pasteFiles(view) {
-			return gfx.EventResult{Handled: true}
-		}
-		// What is to be pasted is on this computer's clipboard, which the remote
-		// has not seen unless it was shared: pressing its Ctrl+V alone would
-		// paste what it held before. So the chord takes the path of the Edit ->
-		// Paste menu entry, which syncs the clipboard first and types the text
-		// when it cannot. Only where Command chords are translated: elsewhere
-		// the chord is left as it was.
-		if !event.Repeat && event.Modifiers == gfx.ModifierMeta && state.desktopCommandAsCtrl(view) {
-			state.pasteDesktopFromClipboard(view)
-			return gfx.EventResult{Handled: true}
-		}
+	if state.desktopClipboardChord(view, event) {
+		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	// Standard editing and find Command chords translate to the remote desktop's
 	// Ctrl+<letter> so they do not fire as Win+<letter> (e.g. Win+A opening
@@ -1322,6 +1298,9 @@ func (state *State) desktopKey(session *Session, event gfx.KeyEvent) gfx.EventRe
 	if !event.Release {
 		// A key that goes to the remote is the user's hand on the desktop.
 		view.desktopUserInput()
+		if !event.Repeat {
+			view.cancelClipboardPaste()
+		}
 	}
 	if modifier, ok := remoteModifier(event.Key); ok {
 		if event.Release {
@@ -1335,8 +1314,11 @@ func (state *State) desktopKey(session *Session, event gfx.KeyEvent) gfx.EventRe
 		view.release(event.Key, event.Text)
 		return gfx.EventResult{Handled: true}
 	}
+	if state.desktopClipboardChord(view, event) {
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
 	if key, ok := desktopKeyEvent(event); ok {
-		if event.Modifiers&(gfx.ModifierControl|gfx.ModifierMeta) != 0 && key.Rune == 'v' {
+		if !view.isRDP() && event.Modifiers&(gfx.ModifierControl|gfx.ModifierMeta) != 0 && key.Rune == 'v' {
 			state.syncClipboard(view)
 		}
 		key.Repeat = event.Repeat
@@ -1379,6 +1361,7 @@ func (state *State) desktopPointer(session *Session, event gfx.PointerEvent) gfx
 	switch event.Kind {
 	case gfx.PointerDown:
 		view.desktopUserInput()
+		view.cancelClipboardPaste()
 		state.syncClipboard(view)
 		view.buttons |= button
 	case gfx.PointerUp:
@@ -1451,6 +1434,7 @@ func (state *State) desktopText(sessionID uint32, event app.TextEvent) app.TextS
 	case app.TextInsert:
 		t.preedit = app.TextState{}
 		if typing {
+			view.cancelClipboardPaste()
 			view.releaseMetaBeforeTyping()
 			_ = view.session.SendText(event.Text)
 		}
@@ -1471,54 +1455,49 @@ func (state *State) desktopText(sessionID uint32, event app.TextEvent) app.TextS
 	return t.preedit
 }
 
-// pasteDesktop pastes into a live remote desktop. Files on the clipboard (or
-// dropped on the picture) go through the remote's own Ctrl+V; on RDP with
-// clipboard sharing enabled, text and pictures do the same so multiline text,
-// formatting and images paste atomically instead of being typed a character at
-// a time. When clipboard sharing is off (or on VNC), text is typed after
-// releasing any held Meta/Command key so Enter is not turned into Win+Enter.
+// RDP uses the same paste operation for the keyboard, Edit menu and native
+// text input. Typing local text is a separate, explicit command.
 func (state *State) pasteDesktop(view *desktopView, event app.TextEvent) {
+	if !view.isRDP() {
+		if event.Kind == app.TextPaste && event.Text != "" {
+			view.releaseMetaBeforeTyping()
+			_ = view.session.SendText(event.Text)
+		}
+		return
+	}
+	if !state.clipboardTarget(view) {
+		return
+	}
+	view.desktopUserInput()
+	// Mask Command now, even when the acknowledgement comes after key-up.
+	view.releaseMetaBeforeTyping()
+	if state.useRemoteClipboard(view) && (event.Text == "" || event.Text == view.sentClip || !view.clipboard) {
+		view.pasteChord()
+		return
+	}
 	if state.pasteFiles(view) {
 		return
 	}
-	if view.clipboard && view.isRDP() {
-		if event.Kind == app.TextPaste {
-			if event.Text == "" {
-				return
-			}
-			if event.Text != view.sentClip || view.files.dropped {
-				if err := view.session.SetClipboard(event.Text); err != nil {
-					// The remote never received the text, so Ctrl+V would paste
-					// whatever it held before; type the text instead.
-					view.sentClip = ""
-					view.releaseMetaBeforeTyping()
-					_ = view.session.SendText(event.Text)
-					return
-				}
-				view.sentClip = event.Text
-				view.sentImage = imageDigest{}
-				view.files.dropped = false
-			}
-			view.pasteChord()
-			return
-		}
-		if event.Kind == app.TextPasteNoText {
-			state.syncClipboardImage(view)
-			if view.sentImage != (imageDigest{}) {
-				view.pasteChord()
-			}
-			return
-		}
-	}
 	if event.Kind == app.TextPaste && event.Text != "" {
-		view.releaseMetaBeforeTyping()
-		_ = view.session.SendText(event.Text)
+		if state.offerClipboardText(view, event.Text) {
+			state.pasteOfferedClipboard(view)
+		}
+		return
+	}
+	if view.files.promised && view.clip.remote && state.clipboardTarget(view) {
+		view.pasteChord()
+		return
+	}
+	if state.syncClipboardImage(view) {
+		state.pasteOfferedClipboard(view)
 	}
 }
 
-// pasteDesktopFromClipboard pastes the current system clipboard into a focused
-// remote desktop (used by the application Edit -> Paste menu entry).
 func (state *State) pasteDesktopFromClipboard(view *desktopView) {
+	if view.isRDP() && (!state.clipboardTarget(view) || state.useRemoteClipboard(view)) {
+		state.pasteDesktop(view, app.TextEvent{Kind: app.TextPasteNoText})
+		return
+	}
 	if text, err := state.options.ClipboardText(); err == nil && text != "" {
 		state.pasteDesktop(view, app.TextEvent{Kind: app.TextPaste, Text: text})
 		return
@@ -1599,12 +1578,17 @@ func (state *State) toggleDesktopClipboard(session *Session) {
 	view.clipboard = shared
 	// The same local clipboard is offered again once sharing comes back.
 	view.sentClip, view.sentImage = "", imageDigest{}
-	view.files.sentKey, view.files.dropped, view.files.pasteAfter = "", false, false
+	view.resetFileOffers()
+	view.cancelClipboardPaste()
+	view.clip = desktopClipboard{}
 	if !shared {
 		state.dropPendingRemoteFiles(view)
 	}
 	if sharer, ok := view.session.(desktop.ClipboardSharer); ok {
 		sharer.SetClipboardSharing(shared)
+	}
+	if shared && view.isRDP() {
+		state.ClipboardChanged()
 	}
 	if index := state.hostIndex(session.HostID); index >= 0 {
 		saved := state.hosts[index]
@@ -1984,6 +1968,9 @@ func (state *State) declareDesktopClipboardSwitch(session *Session, view *deskto
 	if view.clipboard {
 		label, colour = m.StripClipboard, pal.faint
 	}
+	if view.isRDP() {
+		label = state.clipboardLabel(view)
+	}
 	if view.ended {
 		colour = pal.faint
 	}
@@ -2326,13 +2313,14 @@ func (state *State) desktopStripFacts(view *desktopView, session *Session) strin
 // and, when the clipboard is shared, that state too.
 func (state *State) desktopStripLeft(view *desktopView, session *Session) string {
 	facts := state.desktopStripFacts(view, session)
-	if !view.clipboard {
+	if !view.clipboard && !view.isRDP() {
 		return facts
 	}
+	label := state.clipboardLabel(view)
 	if facts == "" {
-		return state.messages.Desktop.StripClipboard
+		return label
 	}
-	return facts + " · " + state.messages.Desktop.StripClipboard
+	return facts + " · " + label
 }
 
 // hostSubtitle is the line under a host's name in the list: the account it signs

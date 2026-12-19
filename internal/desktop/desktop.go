@@ -55,6 +55,10 @@ const (
 // content), positive X is right.
 type Wheel struct{ X, Y int }
 
+// MaxRDPTypedRunes bounds one RDP SendText call. Check the whole input before
+// sending any keys when typing the clipboard into a remote window.
+const MaxRDPTypedRunes = 16 << 10
+
 // Modifiers is a set of held modifier keys.
 type Modifiers uint8
 
@@ -284,6 +288,34 @@ type FileClipboard interface {
 	// Err values below or a failure of the connection; the FileOffer comes back
 	// with it so the path that caused it can be named.
 	SetClipboardFiles(paths []string) (FileOffer, error)
+}
+
+// ContextFileClipboard lets a caller abandon a folder walk when a newer copy
+// or a change of focus has superseded it. Cancelling after publication does
+// not interrupt a paste the server has already started reading.
+type ContextFileClipboard interface {
+	SetClipboardFilesContext(ctx context.Context, paths []string) (FileOffer, error)
+}
+
+// ClipboardStatus identifies the local copy advertised to the remote desktop.
+// Ready means the channel has completed its handshake. A pending paste needs a
+// nonzero Offered equal to both its own copy number and Accepted. An empty or
+// invalidated clipboard has no copy number.
+type ClipboardStatus struct {
+	Ready                       bool
+	Remote                      bool // a remote copy owns the clipboard, even before its data arrives
+	Offered, Accepted, Rejected uint64
+}
+
+// ClipboardReporter is a session that reports acceptance of clipboard formats.
+type ClipboardReporter interface {
+	ClipboardStatus() ClipboardStatus
+}
+
+// ClipboardInvalidator forgets pending work for a copy that is no longer
+// current. It leaves existing file reads alone.
+type ClipboardInvalidator interface {
+	InvalidateClipboard()
 }
 
 // ImageClipboard is a Session that can give the picture on this computer's

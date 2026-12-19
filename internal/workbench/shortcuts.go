@@ -1073,7 +1073,8 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 		}
 	case shortcutCopy:
 		if hasSession && session.desk != nil {
-			if state.desktopHoldsTheKeyboard() && state.desktopCommandAsCtrl(session.desk) {
+			if session.desk.isRDP() && state.clipboardTarget(session.desk) {
+				session.desk.cancelClipboardPaste()
 				session.desk.copyChord()
 			}
 			break

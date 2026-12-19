@@ -51,6 +51,7 @@ var (
 	hitTabMenuFit        = tree.ID(tabMenuHits, "tab-menu-fit")
 	hitTabMenuActual     = tree.ID(tabMenuHits, "tab-menu-actual")
 	hitTabMenuCtrlAltDel = tree.ID(tabMenuHits, "tab-menu-ctrl-alt-del")
+	hitTabMenuTypeText   = tree.ID(tabMenuHits, "tab-menu-type-clipboard-text")
 	hitTabMenuLogin      = tree.ID(tabMenuHits, "tab-menu-type-login-password")
 	hitTabMenuHideBars   = tree.ID(tabMenuHits, "tab-menu-hide-bars")
 	hitTabMenuFullscreen = tree.ID(tabMenuHits, "tab-menu-fullscreen")
@@ -193,6 +194,10 @@ func (state *State) declareTabMenu() {
 		rows.add(components.ContextMenuItem{ID: hitTabMenuFit, Label: desktop.Fit, Icon: icon(iconDesktop), Kind: components.ContextMenuRadio, Selected: session.desk.fit})
 		rows.add(components.ContextMenuItem{ID: hitTabMenuActual, Label: desktop.Actual, Icon: icon(iconGrid2x2), Kind: components.ContextMenuRadio, Selected: !session.desk.fit})
 		rows.add(components.ContextMenuItem{ID: hitTabMenuCtrlAltDel, Label: desktop.CtrlAltDel, Icon: icon(iconKeyboard), Disabled: session.desk.ended})
+		if session.desk.isRDP() {
+			rows.add(components.ContextMenuItem{ID: hitTabMenuTypeText, Label: desktop.TypeClipboardText, Icon: icon(iconPaste),
+				Disabled: !state.canTypeDesktopClipboard(session.ID, session.desk)})
+		}
 		if session.desk.account != nil {
 			rows.add(components.ContextMenuItem{ID: hitTabMenuLogin, Label: desktop.TypeLoginPassword, Icon: icon(iconKey), Disabled: session.desk.ended})
 		}
@@ -317,6 +322,11 @@ func (state *State) chooseTabMenu(id gfx.ID) {
 			if host, found := state.tabMenuHost(session); found {
 				state.openEditHostID(host.ID)
 			}
+		}
+	case hitTabMenuTypeText:
+		// Typing must never activate a background tab on the user's behalf.
+		if session, ok := state.tabMenuSessionFor(workspace); ok {
+			state.typeDesktopClipboard(session)
 		}
 	case hitTabMenuFit, hitTabMenuActual, hitTabMenuCtrlAltDel, hitTabMenuLogin, hitTabMenuCapture, hitTabMenuHideBars, hitTabMenuFullscreen, hitTabMenuLatency:
 		session, ok := state.tabMenuSessionFor(workspace)

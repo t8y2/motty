@@ -1005,6 +1005,7 @@ type State struct {
 	// desktopResolution is the popup that types a custom remote resolution for
 	// an open RDP session.
 	desktopResolution  desktopResolutionDialog
+	desktopTyping      desktopTypingConfirmation
 	localStart         localStartPolicy
 	lastLocalDirectory string // where a local shell last was; a new local terminal starts there when no local tab is in front
 	localShellMenu     localShellSelect
@@ -2499,6 +2500,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		return
 	case modalDesktopResolution:
 		state.clickDesktopResolutionDialog(id)
+		return
+	case modalDesktopTyping:
+		state.clickDesktopTyping(id)
 		return
 	case modalAIRename:
 		state.clickAIRenameDialog(id)
@@ -4169,6 +4173,9 @@ func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
 	if state.modal == modalForm && event.Key == gfx.KeyEscape && !event.Release && !event.Repeat {
 		state.clickForm(hitFormClose)
 		return gfx.EventResult{Handled: true, Repaint: true}
+	}
+	if state.modal == modalDesktopTyping {
+		return state.desktopTypingKey(event)
 	}
 	// The resource monitor's process details are layered over the terminal page
 	// without a modal behind them: take the keys the dialog owns, and nothing

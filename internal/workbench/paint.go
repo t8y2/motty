@@ -3912,6 +3912,8 @@ func (state *State) declareDialogs() {
 		state.declareLocalStartupCommandDialog()
 	case modalDesktopResolution:
 		state.declareDesktopResolutionDialog()
+	case modalDesktopTyping:
+		state.declareDesktopTypingDialog()
 	case modalAIRename:
 		state.declareAIRenameDialog()
 	case modalHostImportResult:

@@ -93,6 +93,8 @@ func (h *Handler) RequestRemoteFiles() error { return h.requestRemoteFiles(false
 func (h *Handler) RequestRemoteFileList() error { return h.requestRemoteFiles(true) }
 
 func (h *Handler) requestRemoteFiles(listOnly bool) error {
+	h.requestMu.Lock()
+	defer h.requestMu.Unlock()
 	h.mu.Lock()
 	enabled, hasFiles, id := h.enabled, h.remoteHasFiles, h.remoteFileListID
 	canLock := h.serverCaps&CBCanLockClipData != 0

@@ -58,7 +58,7 @@ const (
 	// security negotiation, authentication and the capability exchange.
 	handshakeTimeout = 45 * time.Second
 	// maxTyped bounds a SendText, which types a character at a time.
-	maxTyped = 16 << 10
+	maxTyped = desktop.MaxRDPTypedRunes
 )
 
 // Session is a desktop.Session on an RDP connection.
@@ -80,6 +80,9 @@ type Session struct {
 	sharing     bool
 	remoteFiles desktop.ReceivedFiles
 	hasFiles    bool
+	// awaitingText is cleared when the user leaves the session or copies
+	// something newer, even if the old response is already being decoded.
+	awaitingText bool
 	// remoteFileList is the server's file list when the caller reads it on
 	// demand instead of downloading it, and hasFileList says one arrived.
 	remoteFileList desktop.ClipboardFileList
@@ -125,6 +128,9 @@ var _ desktop.Session = (*Session)(nil)
 var _ desktop.FileReceiver = (*Session)(nil)
 var _ desktop.FileLister = (*Session)(nil)
 var _ desktop.ClipboardSharer = (*Session)(nil)
+var _ desktop.ClipboardReporter = (*Session)(nil)
+var _ desktop.ClipboardInvalidator = (*Session)(nil)
+var _ desktop.ContextFileClipboard = (*Session)(nil)
 var _ desktop.TextureSource = (*Session)(nil)
 
 func (session *Session) NetworkRTT() (time.Duration, time.Time) {
@@ -304,12 +310,18 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	})
 	client.OnPointer(session.onPointer)
 	client.OnNetworkRTTChanged(session.wake)
+	client.OnClipboardStatus(session.wake)
 	client.OnDisconnect(func(err error) { session.finish(err) })
 	// The clipboard channel is always joined, with the handler disabled when the
 	// host does not share. These callbacks are gated as well: the channel starts
 	// enabled until Connect returns and the handler is set to the host's choice.
 	client.OnClipboardUpdate(func(hasText, _, hasFiles bool) {
-		if !session.clipboardShared() {
+		session.mu.Lock()
+		shared := session.sharing
+		session.awaitingText = shared && hasText && !hasFiles
+		session.remote, session.hasText = "", false
+		session.mu.Unlock()
+		if !shared {
 			return
 		}
 		switch {
@@ -321,16 +333,7 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 			_ = client.RequestClipboard()
 		}
 	})
-	client.OnClipboardText(func(text string) {
-		session.mu.Lock()
-		if !session.sharing {
-			session.mu.Unlock()
-			return
-		}
-		session.remote, session.hasText = text, true
-		session.mu.Unlock()
-		session.wake()
-	})
+	client.OnClipboardText(session.onClipboardText)
 	client.OnClipboardFiles(func(files rdpcore.ClipboardFiles, err error) {
 		session.mu.Lock()
 		if !session.sharing {
@@ -759,6 +762,20 @@ func (session *Session) Refresh(rect desktop.Rect) error {
 	return session.client.RefreshRect(rect.X, rect.Y, rect.Width, rect.Height)
 }
 
+// The protocol rejects stale responses. Check again under the session lock in
+// case focus changed between decoding a response and invoking this callback.
+func (session *Session) onClipboardText(text string) {
+	session.mu.Lock()
+	if !session.sharing || !session.awaitingText {
+		session.mu.Unlock()
+		return
+	}
+	session.awaitingText = false
+	session.remote, session.hasText = text, true
+	session.mu.Unlock()
+	session.wake()
+}
+
 func (session *Session) RemoteClipboard() (string, bool) {
 	session.mu.Lock()
 	defer session.mu.Unlock()
@@ -862,6 +879,27 @@ func (session *Session) onFilesProgress(progress rdpcore.ClipboardFilesProgress)
 // Bells: RDP has no bell the client hears.
 func (session *Session) Bells() int { return 0 }
 
+// ClipboardStatus distinguishes a cached copy, an advertised format and its
+// acceptance by the server. The latter is what permits a remote paste.
+func (session *Session) ClipboardStatus() desktop.ClipboardStatus {
+	if !session.clipboardShared() {
+		return desktop.ClipboardStatus{}
+	}
+	return desktop.ClipboardStatus(session.client.ClipboardStatus())
+}
+
+// InvalidateClipboard also discards remote text already delivered to the
+// session but not yet taken by the window.
+func (session *Session) InvalidateClipboard() {
+	// Clear the session first. Invalidating the channel can wake the window
+	// and a fresh remote update may arrive before that call returns.
+	session.mu.Lock()
+	session.awaitingText = false
+	session.remote, session.hasText = "", false
+	session.mu.Unlock()
+	session.client.InvalidateClipboard()
+}
+
 func (session *Session) SetClipboard(text string) error {
 	if !session.clipboardShared() {
 		return nil
@@ -881,10 +919,14 @@ func (session *Session) SetClipboardImage(png []byte) error {
 // SetClipboardFiles offers files of this computer to the server's clipboard, as a
 // clipboard file transfer (see desktop.FileClipboard).
 func (session *Session) SetClipboardFiles(paths []string) (desktop.FileOffer, error) {
+	return session.SetClipboardFilesContext(context.Background(), paths)
+}
+
+func (session *Session) SetClipboardFilesContext(ctx context.Context, paths []string) (desktop.FileOffer, error) {
 	if !session.clipboardShared() {
 		return desktop.FileOffer{}, desktop.ErrClipboardOff
 	}
-	offer, err := session.client.SetClipboardFiles(paths)
+	offer, err := session.client.SetClipboardFilesContext(ctx, paths)
 	result := desktop.FileOffer{Files: offer.Files, Folders: offer.Folders, Bytes: offer.Bytes, Skipped: offer.Skipped, FirstSkipped: offer.FirstSkipped}
 	return result, translateClipboardError(err)
 }
@@ -896,17 +938,17 @@ func (session *Session) SetClipboardFiles(paths []string) (desktop.FileOffer, er
 func (session *Session) SetClipboardSharing(shared bool) {
 	session.mu.Lock()
 	session.sharing = shared
+	session.awaitingText = false
 	session.mu.Unlock()
-	if !shared {
+	if !shared && session.client.ClipboardStatus().Offered != 0 {
 		// Take the text this side last copied off the server's view before the
 		// channel stops, so a paste there cannot fetch it afterwards.
 		_ = session.client.SetClipboard("")
 	}
 	session.client.SetClipboardEnabled(shared)
 	if shared {
-		// What the remote copied while the exchange was off is still on its
-		// clipboard; ask for its text now instead of waiting for the next copy.
-		_ = session.client.RequestClipboard()
+		// Wait for the next remote copy. A speculative text request could
+		// replace a newer local copy with data from before sharing resumed.
 		return
 	}
 	session.mu.Lock()

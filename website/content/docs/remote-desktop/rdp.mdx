@@ -40,7 +40,20 @@ Works as for [VNC](/en/docs/remote-desktop/vnc#connect-through-ssh).
 
 ## Clipboard
 
-Text only, per host, off by default.
+Sharing is off by default for each host. With sharing off, copy and paste use
+the remote clipboard. With sharing on, only the focused RDP desktop holding the
+keyboard shares the clipboard. You can copy text in either direction and paste
+local images into the remote desktop. Clipboard file transfer requires server support.
+
+The status bar shows when the clipboard is connecting, preparing files or
+waiting for the server. On paste, Motty waits up to two seconds for the server
+to accept the copied formats, after preparing any files. Paste again after a
+timeout or rejection. Switching windows, releasing the keyboard or copying
+something else cancels a pending paste.
+
+To type local text directly, right-click the active RDP tab and choose
+**Type local clipboard text**. Motty asks before sending line breaks and tabs
+because Enter can run a command and Tab can change fields.
 
 ## Keyboard
 
@@ -99,7 +112,7 @@ empty to share nothing.
 Printer, smartcard and USB redirection, multiple monitors outside
 fullscreen, dynamic
 resolution change from the client, RD Gateway, Kerberos or certificate logon (NTLM
-only), file transfer, and clipboard formats other than text.
+only), and copying remote images to the local clipboard.
 
 Windows policy can disconnect a console session when the same user signs in
 remotely.

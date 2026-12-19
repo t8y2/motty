@@ -356,18 +356,18 @@ func TestResponsesAreMatchedToTheirRequests(t *testing.T) {
 	if err := h.RequestRemoteFiles(); err != nil {
 		t.Fatal(err)
 	}
-	var text string
+	var textCalled bool
 	var got RemoteFiles
 	var gotErr error
 	done := make(chan struct{})
-	h.OnTextData(func(value string) { text = value })
+	h.OnTextData(func(string) { textCalled = true })
 	h.OnRemoteFiles(func(files RemoteFiles, err error) {
 		got, gotErr = files, err
 		close(done)
 	})
 	h.ProcessPDU(encodeFormatDataResponse(true, textToWire("first answer")))
-	if text != "first answer" {
-		t.Fatalf("text = %q, want the first answer", text)
+	if textCalled {
+		t.Fatal("the old text was delivered over the newer file list")
 	}
 	if gotErr != nil || len(got.Paths) != 0 {
 		t.Fatalf("the text answer was read as files: %+v, %v", got, gotErr)

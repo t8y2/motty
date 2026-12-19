@@ -147,25 +147,27 @@ func TestAssistantTypePacesAcrossLines(t *testing.T) {
 	}
 }
 
-// Paste and the login password stay character-style text: they go through
+// Explicit typing and the login password stay character-style text: they go through
 // SendText unchanged, so on RDP they remain Unicode events and non-US layouts
 // and Caps Lock cannot alter the characters.
-func TestPasteAndLoginPasswordKeepCharacterInput(t *testing.T) {
+func TestClipboardTypingAndLoginPasswordKeepCharacterInput(t *testing.T) {
 	const text = "Pässwörd 中文 € @!"
 
 	remote := &typingDesktop{}
-	view := &desktopView{session: remote, clipboard: false}
-	state := &State{}
-	state.pasteDesktop(view, app.TextEvent{Kind: app.TextPaste, Text: text})
+	state, session := fileDesktopState(t, remote, false, Options{
+		ClipboardText:  func() (string, error) { return text, nil },
+		ClipboardFiles: func() ([]string, error) { return nil, app.ErrNoFiles },
+	})
+	state.typeDesktopClipboard(session)
 	if !reflect.DeepEqual(remote.texts, []string{text}) {
-		t.Errorf("paste sent text %q, want %q", remote.texts, text)
+		t.Errorf("explicit typing sent text %q, want %q", remote.texts, text)
 	}
 	if len(remote.keys) != 0 {
-		t.Errorf("paste sent %d key events, want character-style text only", len(remote.keys))
+		t.Errorf("explicit typing sent %d key events, want character-style text only", len(remote.keys))
 	}
 
 	remote = &typingDesktop{accountUser: "Administrator", accountPassword: text}
-	view = &desktopView{session: remote, account: remote}
+	view := &desktopView{session: remote, account: remote}
 	view.typeLoginPassword()
 	if !reflect.DeepEqual(remote.texts, []string{text}) {
 		t.Errorf("login password sent text %q, want %q", remote.texts, text)

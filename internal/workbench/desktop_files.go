@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -28,15 +29,13 @@ type desktopFiles struct {
 	// remote is the session when its protocol can take files, nil for one that
 	// cannot (VNC).
 	remote desktop.FileClipboard
-	// sentKey says what was last offered or refused, so the same copied files
-	// are not offered again by every click; it is empty while the clipboard holds
-	// no files, so copying them again offers them again.
+	// Only a successful offer can be reused by another paste. While a directory
+	// is being walked, its key and any paste belong to that particular request.
 	sentKey string
-	// dropped says the remote clipboard holds files the user dropped on the
-	// picture, which the local clipboard has not been changed since: a paste
-	// shortcut pastes those. pasteAfter says a paste was asked for while the files
-	// were still being offered, and goes to the remote once they are.
-	dropped, pasteAfter bool
+	// A drop takes precedence until the local clipboard changes. Remember the
+	// previous local content separately: it was never offered by the drop.
+	dropped    bool
+	beforeDrop dropClipboard
 
 	// receiving is how far the files the remote copied have been saved, while
 	// isReceiving; receiveText is its card's byte line.
@@ -60,33 +59,55 @@ type desktopFiles struct {
 	pending    pendingRemoteFiles
 	hasPending bool
 
+	// One worker at most. The window replaces current under mu; the worker
+	// checks its identity before publishing a result or starting the next walk.
 	mu      sync.Mutex
 	running bool
-	queued  *fileOfferRequest // the latest request made while another was running
-	results []fileOfferResult // finished, not yet shown
+	current *fileOfferRequest
+	result  *fileOfferResult
 }
 
-// fileOfferRequest is files to offer: the copied files the clipboard sync found
-// (key is their filesKey), or files the user dropped on the picture (no key), whose
-// outcome is told with a notice.
+type dropClipboard struct {
+	key   string
+	text  string
+	image imageDigest
+}
+
 type fileOfferRequest struct {
-	paths    []string
-	key      string
-	explicit bool
-	dropped  bool
+	ctx    context.Context
+	cancel context.CancelFunc
+	paths  []string
+	key    string // empty for files dropped on the picture
+	paste  bool   // only read and written on the window's thread
 }
 
 type fileOfferResult struct {
-	request fileOfferRequest
-	offer   desktop.FileOffer
-	err     error
+	offer desktop.FileOffer
+	err   error
 }
 
-// busy reports whether an offer is being made or its outcome is waiting to be shown.
-func (files *desktopFiles) busy() bool {
+func (view *desktopView) preparingFiles() bool {
+	return view.files.current != nil
+}
+
+// A slow walk may finish after the user has moved to another desktop. Cancel
+// its paste as well, even if the result is already waiting on the window.
+func (view *desktopView) cancelFileOffers() {
+	files := &view.files
 	files.mu.Lock()
-	defer files.mu.Unlock()
-	return files.running || len(files.results) > 0
+	request := files.current
+	files.current, files.result = nil, nil
+	files.mu.Unlock()
+	if request != nil {
+		request.cancel()
+		files.dropped, files.beforeDrop = false, dropClipboard{}
+	}
+}
+
+func (view *desktopView) resetFileOffers() {
+	view.cancelFileOffers()
+	view.files.sentKey = ""
+	view.files.dropped, view.files.beforeDrop = false, dropClipboard{}
 }
 
 // filesKey identifies a list of copied files by their paths and what the top
@@ -112,21 +133,44 @@ func filesKey(paths []string) string {
 // manager also leaves the files' names there as text, which must not be sent
 // instead of them.
 func (state *State) syncClipboardFiles(view *desktopView) bool {
+	files := &view.files
 	paths, err := state.options.ClipboardFiles()
-	if err != nil || len(paths) == 0 {
-		view.files.sentKey = ""
-		return false
+	if !view.clipboard || !state.clipboardTarget(view) {
+		return true // the clipboard read may have dispatched a focus change
+	}
+	if err != nil {
+		paths = nil
 	}
 	key := filesKey(paths)
-	if key == view.files.sentKey {
+	if files.dropped && state.clipboardAtDrop(key) == files.beforeDrop {
 		return true
 	}
-	view.files.sentKey, view.files.dropped = key, false
-	// The files replace what the remote clipboard held, so the next text or
-	// picture is offered again even when it is the same as before the files.
-	view.sentClip, view.sentImage = "", imageDigest{}
-	state.offerDesktopFiles(view, fileOfferRequest{paths: paths, key: key})
+	if key == "" {
+		if files.dropped || files.current != nil || files.sentKey != "" {
+			view.resetFileOffers()
+			view.invalidateClipboardOffer()
+		}
+		return false
+	}
+	if files.current != nil && files.current.key == key {
+		return true
+	}
+	if key == files.sentKey && view.currentClipboardOffer() {
+		return true
+	}
+	state.offerDesktopFiles(view, paths, key)
 	return true
+}
+
+func (state *State) clipboardAtDrop(key string) dropClipboard {
+	original := dropClipboard{key: key}
+	if key == "" {
+		original.text, _ = state.options.ClipboardText()
+		if original.text == "" {
+			_, original.image, _ = state.clipboardImage()
+		}
+	}
+	return original
 }
 
 // dropDesktopFiles offers files the user dropped on the picture. The local
@@ -134,24 +178,17 @@ func (state *State) syncClipboardFiles(view *desktopView) bool {
 // was just dropped with a clipboard the user copied before: that changes the
 // remote only once the user copies something new.
 func (state *State) dropDesktopFiles(view *desktopView, paths []string) {
-	if text, err := state.options.ClipboardText(); err == nil {
-		view.sentClip = text
+	if view.files.remote == nil || view.ended || !view.clipboard {
+		message := state.messages.Tools.DesktopFilesUnsupported
+		if view.files.remote != nil && !view.clipboard {
+			message = state.messages.Tools.DesktopFilesClipboardOff
+		}
+		state.fileOpenNotice(nil, state.messages.Tools.DesktopFilesTitle, message, components.ToastWarning)
+		return
 	}
-	if copied, err := state.options.ClipboardFiles(); err == nil {
-		view.files.sentKey = filesKey(copied)
-	} else {
-		view.files.sentKey = ""
+	if state.clipboardTarget(view) {
+		state.offerDesktopFiles(view, paths, "")
 	}
-	// A picture the clipboard holds is taken as already seen too: the text path
-	// above remembers the clipboard's words, but a clipboard of a picture and no
-	// words has none to remember.
-	if view.sentClip == "" {
-		_, view.sentImage, _ = state.clipboardImage()
-	}
-	view.files.dropped = false
-	// No key: what the clipboard sync last saw stays what it saw, so a click does
-	// not offer the clipboard's own files over the dropped ones.
-	state.offerDesktopFiles(view, fileOfferRequest{paths: paths, explicit: true, dropped: true})
 }
 
 // pasteFiles handles a paste shortcut when files are what should be pasted: the
@@ -160,34 +197,14 @@ func (state *State) dropDesktopFiles(view *desktopView, paths []string) {
 // remote's own: Ctrl+V, pressed once the files are on the remote clipboard. It
 // reports false when the paste is a paste of text.
 func (state *State) pasteFiles(view *desktopView) bool {
-	files := &view.files
-	if files.remote == nil || !view.clipboard || view.ended {
+	if view.files.remote == nil || !view.clipboard || view.ended || !state.syncClipboardFiles(view) {
 		return false
 	}
-	if paths, err := state.options.ClipboardFiles(); err == nil && len(paths) > 0 {
-		if key := filesKey(paths); key != files.sentKey {
-			files.sentKey, files.dropped = key, false
-			state.offerDesktopFiles(view, fileOfferRequest{paths: paths, key: key})
-		}
-		return state.pressPasteWhenOffered(view)
+	if request := view.files.current; request != nil {
+		request.paste = true
+	} else {
+		state.pasteOfferedClipboard(view)
 	}
-	if files.dropped {
-		if text, _ := state.options.ClipboardText(); text == view.sentClip {
-			return state.pressPasteWhenOffered(view)
-		}
-		files.dropped = false
-	}
-	return false
-}
-
-// pressPasteWhenOffered presses the remote's paste chord now, or after the offer
-// that is still being made.
-func (state *State) pressPasteWhenOffered(view *desktopView) bool {
-	if view.files.busy() {
-		view.files.pasteAfter = true
-		return true
-	}
-	view.pasteChord()
 	return true
 }
 
@@ -198,21 +215,25 @@ func (view *desktopView) pasteChord() {
 
 // offerDesktopFiles makes the list of files and gives it to the remote on a
 // goroutine of its own. A request made while one is running replaces any waiting.
-func (state *State) offerDesktopFiles(view *desktopView, request fileOfferRequest) {
+func (state *State) offerDesktopFiles(view *desktopView, paths []string, key string) {
 	files := &view.files
-	if files.remote == nil || view.ended || !view.clipboard {
-		if request.explicit {
-			message := state.messages.Tools.DesktopFilesUnsupported
-			if files.remote != nil && !view.clipboard {
-				message = state.messages.Tools.DesktopFilesClipboardOff
-			}
-			state.fileOpenNotice(nil, state.messages.Tools.DesktopFilesTitle, message, components.ToastWarning)
+	view.resetFileOffers()
+	view.invalidateClipboardOffer()
+	state.dropPendingRemoteFiles(view)
+	view.sentClip, view.sentImage = "", imageDigest{}
+	if key == "" {
+		copied, _ := state.options.ClipboardFiles()
+		files.dropped, files.beforeDrop = true, state.clipboardAtDrop(filesKey(copied))
+		if !view.clipboard || !state.clipboardTarget(view) {
+			view.resetFileOffers()
+			return
 		}
-		return
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	request := &fileOfferRequest{ctx: ctx, cancel: cancel, paths: paths, key: key}
 	files.mu.Lock()
+	files.current = request
 	if files.running {
-		files.queued = &request
 		files.mu.Unlock()
 		return
 	}
@@ -221,75 +242,64 @@ func (state *State) offerDesktopFiles(view *desktopView, request fileOfferReques
 	remote, invalidate := files.remote, state.options.Invalidate
 	go func() {
 		for {
-			offer, err := remote.SetClipboardFiles(request.paths)
+			var result fileOfferResult
+			if sender, ok := remote.(desktop.ContextFileClipboard); ok {
+				result.offer, result.err = sender.SetClipboardFilesContext(request.ctx, request.paths)
+			} else if request.ctx.Err() == nil {
+				result.offer, result.err = remote.SetClipboardFiles(request.paths)
+			}
 			files.mu.Lock()
-			files.results = append(files.results, fileOfferResult{request: request, offer: offer, err: err})
-			next := files.queued
-			files.queued = nil
-			if next == nil {
-				files.running = false
+			if files.current != nil && files.current != request {
+				request = files.current
+				files.mu.Unlock()
+				continue
+			}
+			files.running = false
+			if files.current == request {
+				files.result = &result
 			}
 			files.mu.Unlock()
 			if invalidate != nil {
 				invalidate()
 			}
-			if next == nil {
-				return
-			}
-			request = *next
+			return
 		}
 	}()
 }
 
-// finishFileOffers shows the outcome of the offers that have finished. A drop
-// says what happened with a notice; copied files that the clipboard sync offered
-// say it on the status line, and fail silently, since the user only copied.
+// Only an offer which is still current can trigger its paste. Even a completed
+// walk can be superseded between the worker's return and the next window wake.
 func (state *State) finishFileOffers(view *desktopView) {
 	files := &view.files
 	files.mu.Lock()
-	results := files.results
-	files.results = nil
-	files.mu.Unlock()
-	pasted := false
-	for _, result := range results {
-		retryable := errors.Is(result.err, desktop.ErrClipboardNotReady) || errors.Is(result.err, desktop.ErrClipboardOff)
-		if !view.clipboard {
-			files.sentKey, files.dropped = "", false
-		} else {
-			if result.request.key != "" && !retryable {
-				files.sentKey = result.request.key
-			}
-			if result.err == nil {
-				files.dropped = result.request.dropped
-				pasted = true
-			} else if result.request.dropped {
-				files.dropped = false
-			}
-			if retryable && !result.request.explicit {
-				files.sentKey = "" // the channel is still starting or was off: offer again at the next sync
-			}
-		}
-		if result.err != nil {
-			if result.request.explicit {
-				state.fileOpenNotice(nil, state.messages.Tools.DesktopFilesTitle, state.desktopFilesError(result.err, result.offer), components.ToastError)
-			}
-			continue
-		}
-		if !view.clipboard {
-			continue
-		}
-		text := state.desktopFilesOffered(result.offer)
-		if result.request.explicit {
-			state.fileOpenNotice(nil, state.messages.Tools.DesktopFilesTitle, text, components.ToastSuccess)
-		} else {
-			state.status = text
-		}
+	request, result := files.current, files.result
+	if result == nil {
+		files.mu.Unlock()
+		return
 	}
-	if files.pasteAfter && len(results) > 0 {
-		files.pasteAfter = false
-		if pasted && view.clipboard {
-			view.pasteChord()
+	files.current, files.result = nil, nil
+	files.mu.Unlock()
+	request.cancel()
+	if !view.clipboard || !state.clipboardTarget(view) {
+		view.resetFileOffers()
+		return
+	}
+	if result.err != nil {
+		if files.dropped {
+			state.fileOpenNotice(nil, state.messages.Tools.DesktopFilesTitle, state.desktopFilesError(result.err, result.offer), components.ToastError)
 		}
+		state.clipboardPasteFailed(view)
+		return
+	}
+	files.sentKey = request.key
+	text := state.desktopFilesOffered(result.offer)
+	if files.dropped {
+		state.fileOpenNotice(nil, state.messages.Tools.DesktopFilesTitle, text, components.ToastSuccess)
+	} else {
+		state.status = text
+	}
+	if request.paste {
+		state.pasteOfferedClipboard(view)
 	}
 }
 
@@ -361,14 +371,11 @@ func (state *State) receiveDesktopFiles(view *desktopView, files desktop.Receive
 	if state.options.SetClipboardFiles == nil {
 		return
 	}
-	previousKey := view.files.sentKey
-	view.files.sentKey = filesKey(files.Paths)
+	view.remoteClipboardChanged()
 	if err := state.options.SetClipboardFiles(files.Paths); err != nil {
-		view.files.sentKey = previousKey
 		state.status = fmt.Sprintf(m.DesktopFilesReceiveFailedFmt, err)
 		return
 	}
-	view.files.dropped = false
 	// Remember what the system clipboard now reports, not only the paths that
 	// were put there: a platform may normalize them (a resolved symlink, for
 	// one), and the next sync compares against that same report.
@@ -427,6 +434,11 @@ func (state *State) pumpDesktopFileList(view *desktopView, lister desktop.FileLi
 	if !ok {
 		return
 	}
+	if !state.acceptRemoteClipboard(view) {
+		lister.ReleaseRemoteFileList(list.Version)
+		return
+	}
+	view.remoteClipboardChanged()
 	files.hasPending = false
 	if list.Err != nil {
 		state.status = fmt.Sprintf(state.messages.Tools.DesktopFilesReceiveFailedFmt, list.Err)

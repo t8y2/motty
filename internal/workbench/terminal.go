@@ -2565,6 +2565,9 @@ func (state *State) syncTerminalFocus() {
 		}
 	}
 	for i := range state.sessions {
+		if view := state.sessions[i].desk; view != nil {
+			state.updateClipboardFocus(view)
+		}
 		session := &state.sessions[i]
 		t := session.term
 		if t == nil || t.shell == nil || t.ended {

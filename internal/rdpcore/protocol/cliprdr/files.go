@@ -137,6 +137,10 @@ type fileSnapshot struct {
 // into the paste. huge allows files of 4 GiB and more, which a server accepts
 // only when it said it supports them.
 func buildSnapshot(paths []string, huge bool) (*fileSnapshot, Offer, error) {
+	return buildSnapshotContext(context.Background(), paths, huge)
+}
+
+func buildSnapshotContext(ctx context.Context, paths []string, huge bool) (*fileSnapshot, Offer, error) {
 	snapshot := &fileSnapshot{}
 	var offer Offer
 	skip := func(path string) {
@@ -167,6 +171,9 @@ func buildSnapshot(paths []string, huge bool) (*fileSnapshot, Offer, error) {
 	}
 	var walk func(path, name string, info fs.FileInfo, depth int) error
 	walk = func(path, name string, info fs.FileInfo, depth int) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		switch {
 		case info.IsDir():
 			if depth > maxOfferDepth {
@@ -182,6 +189,9 @@ func buildSnapshot(paths []string, huge bool) (*fileSnapshot, Offer, error) {
 				return nil
 			}
 			for _, child := range children {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				childInfo, err := child.Info()
 				childPath := filepath.Join(path, child.Name())
 				if err != nil || !(childInfo.IsDir() || childInfo.Mode().IsRegular()) {
@@ -205,6 +215,9 @@ func buildSnapshot(paths []string, huge bool) (*fileSnapshot, Offer, error) {
 		return nil
 	}
 	for _, path := range paths {
+		if err := ctx.Err(); err != nil {
+			return nil, Offer{}, err
+		}
 		info, err := os.Stat(path)
 		if err != nil {
 			skip(path)
@@ -391,33 +404,59 @@ func (s *fileSnapshot) contents(request fileContentsRequest) ([]byte, bool) {
 // server did not negotiate it, sharing is off. What was left out of the list
 // is counted in the Offer.
 func (h *Handler) SetLocalFiles(paths []string) (Offer, error) {
+	return h.SetLocalFilesContext(context.Background(), paths)
+}
+
+// SetLocalFilesContext abandons work superseded during a slow directory walk.
+// Do not hold offerMu during the walk: a new copy must not wait for disk I/O.
+func (h *Handler) SetLocalFilesContext(ctx context.Context, paths []string) (Offer, error) {
 	h.mu.Lock()
-	enabled, ready, caps := h.enabled, h.ready, h.serverCaps
-	h.mu.Unlock()
 	switch {
-	case !enabled:
+	case ctx.Err() != nil:
+		h.mu.Unlock()
+		return Offer{}, ctx.Err()
+	case !h.enabled:
+		h.mu.Unlock()
 		return Offer{}, ErrClipboardDisabled
-	case !ready:
+	case !h.ready:
+		h.mu.Unlock()
 		return Offer{}, ErrNotReady
-	case caps&CBStreamFileclipEnabled == 0:
+	case h.serverCaps&CBStreamFileclipEnabled == 0:
+		h.mu.Unlock()
 		return Offer{}, ErrFileClipUnsupported
 	}
-	snapshot, offer, err := buildSnapshot(paths, caps&CBHugeFileSupportEnabled != 0)
-	if err != nil {
-		return offer, err
+	changed := h.status != (ClipboardStatus{})
+	h.invalidateLocked()
+	huge := h.serverCaps&CBHugeFileSupportEnabled != 0
+	version := h.copyVersion
+	scan, cancel := context.WithCancel(ctx)
+	h.cancelScan = cancel
+	h.mu.Unlock()
+	defer cancel()
+	if changed {
+		h.notifyClipboardStatus()
 	}
+
+	snapshot, offer, err := buildSnapshotContext(scan, paths, huge)
+	defer h.notifyClipboardStatus()
 	h.offerMu.Lock()
 	defer h.offerMu.Unlock()
 	h.mu.Lock()
-	if !h.enabled {
+	if h.copyVersion != version {
 		h.mu.Unlock()
-		return Offer{}, ErrClipboardDisabled
+		return Offer{}, context.Canceled
 	}
-	h.dropFilesLocked()
+	h.cancelScan = nil
+	if cancelled := scan.Err(); cancelled != nil {
+		h.mu.Unlock()
+		return Offer{}, cancelled
+	}
+	if err != nil {
+		h.mu.Unlock()
+		return offer, err
+	}
 	h.files = snapshot
-	pdu := h.encodeFormatListLocked(h.advertisedFormatsLocked())
-	h.mu.Unlock()
-	return offer, h.sendFn(pdu)
+	return offer, h.offerLocked(true)
 }
 
 // FileClipboardInForce reports whether the server negotiated file transfer, so a

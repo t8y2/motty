@@ -18,6 +18,26 @@ func TestSessionIsAnImageClipboard(t *testing.T) {
 	}
 }
 
+func TestClipboardInvalidationDiscardsDeliveredAndInFlightText(t *testing.T) {
+	session := &Session{client: &rdpcore.Client{}, sharing: true, awaitingText: true}
+	session.onClipboardText("already decoded")
+	session.InvalidateClipboard()
+	if _, ok := session.RemoteClipboard(); ok {
+		t.Fatal("an invalidated clipboard still held text")
+	}
+	session.awaitingText = true
+	session.InvalidateClipboard()
+	session.onClipboardText("late")
+	if _, ok := session.RemoteClipboard(); ok {
+		t.Fatal("a response that raced with invalidation delivered old text")
+	}
+	session.awaitingText = true
+	session.onClipboardText("current")
+	if text, ok := session.RemoteClipboard(); !ok || text != "current" {
+		t.Fatalf("the next copy was lost: %q, %v", text, ok)
+	}
+}
+
 func TestTranslateClipboardError(t *testing.T) {
 	cases := []struct {
 		name string

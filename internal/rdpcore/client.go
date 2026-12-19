@@ -210,7 +210,7 @@ type Client struct {
 	onDynChannel func(name string, ch *dvc.DynChannel)
 
 	// Clipboard (MS-RDPECLIP)
-	clipHandler *cliprdr.Handler
+	clipHandler atomic.Pointer[cliprdr.Handler]
 
 	// Audio output (MS-RDPEA). The static rdpsnd channel and the
 	// AUDIO_PLAYBACK_DVC dynamic channel carry the same PDUs; Windows 11 uses
@@ -326,6 +326,7 @@ type Client struct {
 	onDisconnect             func(error)
 	onReconnecting           func()
 	onReconnected            func()
+	onClipboardStatus        func()
 	onClipboardUpdate        func(hasText, hasImage, hasFiles bool)
 	onClipboardText          func(text string)
 	onClipboardImage         func(pngData []byte)
@@ -1510,30 +1511,38 @@ func (c *Client) mcsConnect() error {
 
 	// Initialize cliprdr handler on the "cliprdr" static channel
 	if c.opts.Clipboard {
-		c.clipHandler = cliprdr.NewHandler(func(data []byte) error {
+		handler := cliprdr.NewHandler(func(data []byte) error {
 			return c.sendChannelData("cliprdr", data)
 		}, c.log.With("component", "CLIPRDR"))
-		c.clipHandler.OnRemoteCopy(func(hasText, hasImage, hasFiles bool) {
+		handler.OnClipboardStatus(func() {
+			c.cbMu.RLock()
+			fn := c.onClipboardStatus
+			c.cbMu.RUnlock()
+			if fn != nil {
+				fn()
+			}
+		})
+		handler.OnRemoteCopy(func(hasText, hasImage, hasFiles bool) {
 			if fn := c.loadOnClipboardUpdate(); fn != nil {
 				fn(hasText, hasImage, hasFiles)
 			}
 		})
-		c.clipHandler.OnTextData(func(text string) {
+		handler.OnTextData(func(text string) {
 			if fn := c.loadOnClipboardText(); fn != nil {
 				fn(text)
 			}
 		})
-		c.clipHandler.OnImageData(func(pngData []byte) {
+		handler.OnImageData(func(pngData []byte) {
 			if fn := c.loadOnClipboardImage(); fn != nil {
 				fn(pngData)
 			}
 		})
-		c.clipHandler.OnRemoteFiles(func(files cliprdr.RemoteFiles, err error) {
+		handler.OnRemoteFiles(func(files cliprdr.RemoteFiles, err error) {
 			if fn := c.loadOnClipboardFiles(); fn != nil {
 				fn(files, err)
 			}
 		})
-		c.clipHandler.OnRemoteFilesProgress(func(progress cliprdr.RemoteFilesProgress) {
+		handler.OnRemoteFilesProgress(func(progress cliprdr.RemoteFilesProgress) {
 			c.cbMu.RLock()
 			fn := c.onClipboardFilesProgress
 			c.cbMu.RUnlock()
@@ -1541,7 +1550,7 @@ func (c *Client) mcsConnect() error {
 				fn(progress)
 			}
 		})
-		c.clipHandler.OnRemoteFileList(func(files []cliprdr.RemoteFile, version uint64, err error) {
+		handler.OnRemoteFileList(func(files []cliprdr.RemoteFile, version uint64, err error) {
 			c.cbMu.RLock()
 			fn := c.onClipboardFileList
 			c.cbMu.RUnlock()
@@ -1549,11 +1558,9 @@ func (c *Client) mcsConnect() error {
 				fn(files, version, err)
 			}
 		})
+		c.clipHandler.Store(handler)
 		c.registerChannelHandler("cliprdr", func(_ uint16, data []byte) {
-			if c.clipHandler == nil {
-				return
-			}
-			c.clipHandler.ProcessPDU(data)
+			handler.ProcessPDU(data)
 		})
 	}
 
@@ -3052,10 +3059,9 @@ func (c *Client) resetForReconnect() {
 		c.egfxHandler.Close()
 	}
 	c.egfxHandler = nil
-	if c.clipHandler != nil {
-		c.clipHandler.Close()
+	if handler := c.clipHandler.Swap(nil); handler != nil {
+		handler.Close()
 	}
-	c.clipHandler = nil
 	if c.soundHandler != nil {
 		c.soundHandler.Close()
 	}
@@ -6149,8 +6155,28 @@ func (c *Client) OnClipboardFilesProgress(fn func(ClipboardFilesProgress)) {
 // CancelClipboardFiles stops reading the files the server copied; nothing is
 // delivered for them (see OnClipboardFiles).
 func (c *Client) CancelClipboardFiles() {
-	if c.clipHandler != nil {
-		c.clipHandler.CancelRemoteFiles()
+	if handler := c.clipHandler.Load(); handler != nil {
+		handler.CancelRemoteFiles()
+	}
+}
+
+// OnClipboardStatus wakes the session for a handshake or format-list response.
+func (c *Client) OnClipboardStatus(fn func()) {
+	c.cbMu.Lock()
+	c.onClipboardStatus = fn
+	c.cbMu.Unlock()
+}
+
+func (c *Client) ClipboardStatus() cliprdr.ClipboardStatus {
+	if handler := c.clipHandler.Load(); handler != nil {
+		return handler.ClipboardStatus()
+	}
+	return cliprdr.ClipboardStatus{}
+}
+
+func (c *Client) InvalidateClipboard() {
+	if handler := c.clipHandler.Load(); handler != nil {
+		handler.InvalidateClipboard()
 	}
 }
 
@@ -6158,29 +6184,30 @@ func (c *Client) CancelClipboardFiles() {
 // the protocol channel stays alive but no data is exchanged. When re-enabled,
 // a fresh format list is sent to the server.
 func (c *Client) SetClipboardEnabled(enabled bool) {
-	if c.clipHandler == nil {
-		return
+	if handler := c.clipHandler.Load(); handler != nil {
+		handler.SetEnabled(enabled)
 	}
-	c.clipHandler.SetEnabled(enabled)
 }
 
 // SetClipboard updates the local clipboard content and notifies the server
 // that CF_UNICODETEXT is available. The server will request the data when
 // the user pastes.
 func (c *Client) SetClipboard(text string) error {
-	if c.clipHandler == nil {
+	handler := c.clipHandler.Load()
+	if handler == nil {
 		return ErrNotConnected
 	}
-	return c.clipHandler.SetLocalClipboard(text)
+	return handler.SetLocalClipboard(text)
 }
 
 // SetClipboardImage updates the local clipboard image (PNG-encoded) and
 // notifies the server. The server will request CF_DIB when the user pastes.
 func (c *Client) SetClipboardImage(pngData []byte) error {
-	if c.clipHandler == nil {
+	handler := c.clipHandler.Load()
+	if handler == nil {
 		return ErrNotConnected
 	}
-	return c.clipHandler.SetLocalImage(pngData)
+	return handler.SetLocalImage(pngData)
 }
 
 // ClipboardFileOffer says what SetClipboardFiles put on the clipboard.
@@ -6206,44 +6233,52 @@ var (
 // returns and walks the folders, so a caller does not call it from its UI
 // goroutine. It fails when the server did not negotiate file transfer.
 func (c *Client) SetClipboardFiles(paths []string) (ClipboardFileOffer, error) {
-	handler := c.clipHandler
+	return c.SetClipboardFilesContext(context.Background(), paths)
+}
+
+// SetClipboardFilesContext also lets the caller cancel the initial folder walk.
+func (c *Client) SetClipboardFilesContext(ctx context.Context, paths []string) (ClipboardFileOffer, error) {
+	handler := c.clipHandler.Load()
 	if handler == nil {
 		return ClipboardFileOffer{}, ErrNotConnected
 	}
-	return handler.SetLocalFiles(paths)
+	return handler.SetLocalFilesContext(ctx, paths)
 }
 
 // ClipboardFilesInForce reports whether the server negotiated file transfer.
 func (c *Client) ClipboardFilesInForce() bool {
-	handler := c.clipHandler
+	handler := c.clipHandler.Load()
 	return handler != nil && handler.FileClipboardInForce()
 }
 
 // RequestClipboard sends a request to the server for its clipboard text.
 // The result is delivered asynchronously via the OnClipboardText callback.
 func (c *Client) RequestClipboard() error {
-	if c.clipHandler == nil {
+	handler := c.clipHandler.Load()
+	if handler == nil {
 		return ErrNotConnected
 	}
-	return c.clipHandler.RequestRemoteText()
+	return handler.RequestRemoteText()
 }
 
 // RequestClipboardImage sends a request to the server for its clipboard image.
 // The result is delivered asynchronously via the OnClipboardImage callback as PNG.
 func (c *Client) RequestClipboardImage() error {
-	if c.clipHandler == nil {
+	handler := c.clipHandler.Load()
+	if handler == nil {
 		return ErrNotConnected
 	}
-	return c.clipHandler.RequestRemoteImage()
+	return handler.RequestRemoteImage()
 }
 
 // RequestClipboardFiles asks the server for its clipboard's file list, then
 // reads the files. OnClipboardFiles receives the result.
 func (c *Client) RequestClipboardFiles() error {
-	if c.clipHandler == nil {
+	handler := c.clipHandler.Load()
+	if handler == nil {
 		return ErrNotConnected
 	}
-	return c.clipHandler.RequestRemoteFiles()
+	return handler.RequestRemoteFiles()
 }
 
 // RequestClipboardFileList asks the server for its clipboard's file list alone.
@@ -6251,27 +6286,29 @@ func (c *Client) RequestClipboardFiles() error {
 // ReadClipboardFile while the caller holds them, and ReleaseClipboardFileList
 // lets the server's data go.
 func (c *Client) RequestClipboardFileList() error {
-	if c.clipHandler == nil {
+	handler := c.clipHandler.Load()
+	if handler == nil {
 		return ErrNotConnected
 	}
-	return c.clipHandler.RequestRemoteFileList()
+	return handler.RequestRemoteFileList()
 }
 
 // ReadClipboardFile reads up to length bytes at offset of the file at index of
 // the list the server's clipboard holds, blocking until it answers. A range
 // past the file's end yields nothing.
 func (c *Client) ReadClipboardFile(version uint64, index int, offset int64, length int) ([]byte, error) {
-	if c.clipHandler == nil {
+	handler := c.clipHandler.Load()
+	if handler == nil {
 		return nil, ErrNotConnected
 	}
-	return c.clipHandler.ReadRemoteFileRange(version, index, offset, length)
+	return handler.ReadRemoteFileRange(version, index, offset, length)
 }
 
 // ReleaseClipboardFileList drops the server's on-demand file list and lets its
 // clipboard data go.
 func (c *Client) ReleaseClipboardFileList(version uint64) {
-	if c.clipHandler != nil {
-		c.clipHandler.ReleaseRemoteFileList(version)
+	if handler := c.clipHandler.Load(); handler != nil {
+		handler.ReleaseRemoteFileList(version)
 	}
 }
 
@@ -6279,10 +6316,11 @@ func (c *Client) ReleaseClipboardFileList(version uint64) {
 // into a staging directory instead, delivering it through OnClipboardFiles,
 // for a caller that decided not to read it on demand.
 func (c *Client) DownloadClipboardFiles(version uint64) error {
-	if c.clipHandler == nil {
+	handler := c.clipHandler.Load()
+	if handler == nil {
 		return ErrNotConnected
 	}
-	return c.clipHandler.DownloadRemoteFiles(version)
+	return handler.DownloadRemoteFiles(version)
 }
 
 // Done returns a channel that is closed when the connection ends,
@@ -6612,10 +6650,10 @@ func (c *Client) ownerClosed() bool {
 // open keeps the whole client, framebuffer and decoder caches included, alive.
 // Each step may be repeated.
 func (c *Client) releaseConnection() {
-	if c.clipHandler != nil {
+	if handler := c.clipHandler.Swap(nil); handler != nil {
 		// Before the transport: it unlocks the server's clipboard data on the
 		// way out when the connection can still carry that.
-		c.clipHandler.Close()
+		handler.Close()
 	}
 	c.closeMu.Lock()
 	if c.tlsConn != nil {
