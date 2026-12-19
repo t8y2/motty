@@ -261,13 +261,24 @@ type injectionInput struct {
 	logical         []byte
 	typing, unknown bool
 	encoded         bool // bytes already have the encoding required by the shell
+	verbatim        bool // exact wire bytes: the host Enter line ending does not apply
 }
 
-// queue keeps raw input in order until the shell can take it.
+// queue keeps text input in order until the shell can take it.
 func (injection *terminalInjection) queue(p []byte) {
+	injection.queueBytes(p, false)
+}
+
+// queueVerbatim keeps exact wire bytes in order until the shell can take them.
+func (injection *terminalInjection) queueVerbatim(p []byte) {
+	injection.queueBytes(p, true)
+}
+
+func (injection *terminalInjection) queueBytes(p []byte, verbatim bool) {
 	injection.queued = append(injection.queued, injectionInput{
-		kind:  injectionInputBytes,
-		bytes: append([]byte(nil), p...),
+		kind:     injectionInputBytes,
+		bytes:    append([]byte(nil), p...),
+		verbatim: verbatim,
 	})
 }
 
@@ -796,7 +807,11 @@ func (t *terminal) flushInjectionInput() {
 		case injectionInputSecret:
 			t.sendSecret(entry.bytes)
 		default:
-			t.writeShellInput(entry.bytes)
+			if entry.verbatim {
+				t.writeShellVerbatim(entry.bytes)
+			} else {
+				t.writeShellInput(entry.bytes)
+			}
 		}
 	}
 }

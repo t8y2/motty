@@ -181,7 +181,10 @@ func (s *State) notesZIP() ([]byte, error) {
 	}
 	return buf.Bytes(), nil
 }
-func (s *State) exportNotes(all bool) {
+
+// exportNotesFor exports the note view n shows, or every note as a ZIP when
+// all is set.
+func (s *State) exportNotesFor(n *notesUI, all bool) {
 	if !s.flushNoteDraft() {
 		return
 	}
@@ -192,7 +195,7 @@ func (s *State) exportNotes(all bool) {
 	if all {
 		data, err = s.notesZIP()
 	} else {
-		i := s.noteIndex(s.notes.selected)
+		i := s.noteIndex(n.selected)
 		if i < 0 {
 			return
 		}
@@ -201,12 +204,12 @@ func (s *State) exportNotes(all bool) {
 		data = []byte(note.Body)
 	}
 	if err != nil {
-		s.notes.error = err.Error()
+		n.error = err.Error()
 		return
 	}
 	s.saveFileContent(app.SaveFileOptions{Title: s.noteText("Export notes", "导出笔记"), SuggestedName: name}, data, func(_ string, err error) {
 		if err != nil {
-			s.notes.error = err.Error()
+			n.error = err.Error()
 		}
 	})
 }

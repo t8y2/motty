@@ -36,7 +36,7 @@ type directCopyKey struct {
 // directCopier answers whether a view's server could run copies itself, and
 // which session represents it.
 func (state *State) directCopier(view *sftpView) (directCopyRunner, *Session, bool) {
-	if view == nil || view.transport == nil || view.local {
+	if view == nil || view.container || view.transport == nil || view.local {
 		return nil, nil, false
 	}
 	session, live := state.sftpSession(view)
@@ -60,6 +60,9 @@ func (state *State) directCopier(view *sftpView) (directCopyRunner, *Session, bo
 // directTarget is what another server dials to reach this view's server: the
 // user and address motty itself used, and the port beside it.
 func (state *State) directTarget(view *sftpView) (target string, host string, port int, ok bool) {
+	if view == nil || view.container {
+		return "", "", 0, false
+	}
 	session, live := state.sftpSession(view)
 	if !live || session.host.Protocol != protocolSSH {
 		return "", "", 0, false
@@ -104,8 +107,11 @@ func (state *State) directKnownHosts(host string, port int) string {
 // trusted key, a local or non-SSH view) and the caller should use the streamed
 // copy instead.
 func (state *State) queueDirectCopies(dest *sftpView, source remoteCopySource, sourceDir, targetDir string, entries []sftpclient.Entry) bool {
-	if dest == nil || dest.worker == nil || dest.busy || source.open == nil ||
+	if dest == nil || dest.container || dest.worker == nil || dest.busy || source.open == nil ||
 		sourceDir == "" || targetDir == "" || len(entries) == 0 {
+		return false
+	}
+	if source.view != nil && source.view.container {
 		return false
 	}
 	if sameRemoteCopyServer(state, source, dest) {
@@ -184,7 +190,7 @@ func (state *State) queueDirectCopies(dest *sftpView, source remoteCopySource, s
 }
 
 func sameRemoteCopyServer(state *State, source remoteCopySource, dest *sftpView) bool {
-	if dest == nil || dest.local || source.view == nil || source.view.local {
+	if dest == nil || dest.container || dest.local || source.view == nil || source.view.container || source.view.local {
 		return false
 	}
 	destSession, destLive := state.sftpSession(dest)
@@ -216,7 +222,7 @@ func sameRemoteCopyServer(state *State, source remoteCopySource, dest *sftpView)
 // when copying between two directories on the same SSH host, avoiding SFTP
 // download-and-reupload relay and avoiding ssh-agent self-dialing.
 func (state *State) queueSameServerCopies(dest *sftpView, source remoteCopySource, sourceDir, targetDir string, entries []sftpclient.Entry) bool {
-	if !path.IsAbs(sourceDir) || !path.IsAbs(targetDir) || dest == nil || dest.local || source.view == nil || source.view.local {
+	if !path.IsAbs(sourceDir) || !path.IsAbs(targetDir) || dest == nil || dest.container || dest.local || source.view == nil || source.view.container || source.view.local {
 		return false
 	}
 	// A sudo file session runs its commands through the sudo wrapper, and a

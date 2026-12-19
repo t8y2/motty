@@ -43,6 +43,7 @@ type sftpWindow struct {
 	subtabDrag        sftpSubtabDrag
 	subtabInline      sftpSubtabInline
 	subtabContextMenu sftpSubtabContextMenu
+	containerMenu     sftpContainerMenu
 	marquee           sftpMarquee
 	deferredListings  [2]func()
 	externalConflict  uint32
@@ -91,8 +92,29 @@ func (state *State) openSFTPWindow(source *Session) {
 		} else if existing.connected() && !existing.ownsConnection {
 			existing.syncBorrowedConnection()
 		}
-		if directory, ok := state.followedTerminalDirectory(source); ok && existing.ready() && existing.folder().path != directory {
-			w.navigateTab(existing, directory)
+		if source.files != nil && source.files.container && source.filesContainer != nil {
+			if existing.ready() {
+				w.showSessionContainerOnTab(existing, side, source)
+			} else {
+				location := source.filesContainer
+				existing.pendingContainer = &sftpPendingContainer{
+					id:     location.id,
+					name:   location.name,
+					engine: location.engine,
+					path:   sessionContainerDirectory(source.files),
+				}
+			}
+		} else if existing.ready() {
+			// A tab inside a container follows the terminal only when the terminal
+			// runs in that same container; a tab on the host follows the host
+			// folder. Entering a container stays the user's choice.
+			if existing.container != nil {
+				if directory, ok := state.containerTerminalDirectory(source, existing.container); ok && !state.sftpFollowOff && existing.folder().path != directory {
+					w.navigateTab(existing, directory)
+				}
+			} else if directory, ok := state.followedTerminalDirectory(source); ok && existing.folder().path != directory {
+				w.navigateTab(existing, directory)
+			}
 		}
 		state.presentSFTPWorkspace(useWindow)
 		state.save()

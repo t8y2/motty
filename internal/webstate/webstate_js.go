@@ -79,12 +79,12 @@ func Install() {
 		func() ([]byte, error) { return loadStoredFile("/rdp-pins", token) },
 		func(data []byte) error { return saveStoredFile("/rdp-pins", data, token) },
 	)
-	history, err := loadHistory(token)
+	history, executions, err := loadHistory(token)
 	if err != nil {
-		history = nil
+		history, executions = nil, nil
 	}
-	cmdhistory.SetWebHistory(history, func(op cmdhistory.WebOp, host, command string, used time.Time) error {
-		return applyHistory(op, host, command, used, token)
+	cmdhistory.SetWebHistory(history, executions, func(op cmdhistory.WebOp, host, command string, at time.Time, id string) error {
+		return applyHistory(op, host, command, at, id, token)
 	})
 	sessionlog.SetWebTransport(func(operation string, request any) ([]byte, error) {
 		return callSessionLog(operation, request, token)
@@ -276,10 +276,12 @@ func saveVaultFile(filePath string, data []byte, token string) error {
 // historyDocument is the relay's snapshot of the command history: every host's
 // commands, newest first.
 type historyDocument struct {
-	Hosts map[string][]cmdhistory.Entry `json:"hosts"`
+	Hosts      map[string][]cmdhistory.Entry     `json:"hosts"`
+	Executions map[string][]cmdhistory.Execution `json:"executions,omitempty"`
 }
 
 type historyRecord struct {
+	ID      string    `json:"id,omitempty"`
 	Host    string    `json:"host"`
 	Command string    `json:"command"`
 	Used    time.Time `json:"used"`
@@ -289,32 +291,32 @@ type historyBatch struct {
 	Records []historyRecord `json:"records"`
 }
 
-func loadHistory(token string) (map[string][]cmdhistory.Entry, error) {
+func loadHistory(token string) (map[string][]cmdhistory.Entry, map[string][]cmdhistory.Execution, error) {
 	result := fetchSync("GET", endpoint("/history", token), "application/json", nil)
 	if result.err != nil {
 		warn(fmt.Sprintf("reading the command history: %v", result.err))
-		return nil, result.err
+		return nil, nil, result.err
 	}
 	if result.status != 200 {
 		err := fmt.Errorf("history: HTTP %d", result.status)
 		warn(err.Error())
-		return nil, err
+		return nil, nil, err
 	}
 	var document historyDocument
 	if err := json.Unmarshal(result.body, &document); err != nil {
 		warn(fmt.Sprintf("reading the command history: %v", err))
-		return nil, err
+		return nil, nil, err
 	}
-	return document.Hosts, nil
+	return document.Hosts, document.Executions, nil
 }
 
 // applyHistory sends one mutation to the relay synchronously and reports
 // whether it is durable before the store changes its cache.
-func applyHistory(op cmdhistory.WebOp, host, command string, used time.Time, token string) error {
+func applyHistory(op cmdhistory.WebOp, host, command string, used time.Time, id string, token string) error {
 	var result fetchResult
 	switch op {
-	case cmdhistory.WebRecord:
-		body, err := json.Marshal(historyBatch{Records: []historyRecord{{Host: host, Command: command, Used: used}}})
+	case cmdhistory.WebRecord, cmdhistory.WebRecordExecution:
+		body, err := json.Marshal(historyBatch{Records: []historyRecord{{ID: id, Host: host, Command: command, Used: used}}})
 		if err != nil {
 			return err
 		}

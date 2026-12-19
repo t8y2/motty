@@ -225,7 +225,7 @@ func (s *State) resumeApplication(windows []*State) {
 		// was read; the profile now decides it, including whether it is bound at
 		// all, so the OS is told the chord that holds from here on.
 		if deferred && !shortcutApplied && w.options.SetGlobalToggleShortcut != nil {
-			w.applyGlobalToggleShortcut()
+			w.ApplyGlobalToggleShortcut()
 			shortcutApplied = true
 		}
 		w.syncPending = w.sync.configured() && !w.sync.manual

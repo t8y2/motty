@@ -540,7 +540,7 @@ func (state *State) paintAppLockSettings(page *settingsPage) {
 		if enabled {
 			description = m.SettingsDescription
 		}
-		page.lineFor(hitAppLockToggle, m.Protection, description, aiSwitchWidth, func() {
+		page.lineWith(m.Protection, description, aiSwitchWidth, func() {
 			page.switchSlot(hitAppLockToggle, enabled, busy, m.Protection)
 		})
 		page.actionRow(m.ChangePassword, "", busy || !enabled, components.ButtonAction{ID: hitAppLockChange, Label: m.ChangeAction, Variant: components.ButtonDefault})
@@ -554,7 +554,7 @@ func (state *State) paintAppLockSettings(page *settingsPage) {
 			description = m.SystemUnavailable
 		}
 		registered := state.appProtection.record.SystemID != ""
-		page.lineFor(hitAppLockSystemToggle, m.SystemTitle, description, aiSwitchWidth, func() {
+		page.lineWith(m.SystemTitle, description, aiSwitchWidth, func() {
 			page.switchSlot(hitAppLockSystemToggle, registered, busy || !enabled || !registered && !state.appSystemAvailable(), m.SystemTitle)
 		})
 		if message := state.lockUI.systemError; message != "" {

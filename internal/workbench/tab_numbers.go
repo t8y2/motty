@@ -197,5 +197,5 @@ func (state *State) tabNumberDigitTaken(chord keymap.Chord) bool {
 	if state.snippetFor(chord, -1) >= 0 {
 		return true
 	}
-	return state.globalToggleShortcut.Valid() && chord == state.globalToggleShortcut
+	return state.globalToggleChoice.Valid() && chord == state.globalToggleChoice
 }

@@ -119,6 +119,19 @@ func (conn realConn) Share(notify func()) (Connection, error) {
 	return realConn{child}, nil
 }
 
+// containerTransport is a Connection that reports the transport it shares with
+// the tabs borrowing its client. A tab of a split or a copied tab is a
+// Connection of its own on the same transport, so what the server counts per
+// connection is keyed on the transport, not on the wrapper.
+type containerTransport interface{ ContainerTransport() any }
+
+func (conn realConn) ContainerTransport() any {
+	if conn.Conn == nil {
+		return nil
+	}
+	return conn.Conn.Transport()
+}
+
 // reusablePasswordSubmitter is an optional Connection method for submitting a
 // static password known to be reusable (for example, a saved vault password
 // with no OTP combined).
@@ -335,6 +348,8 @@ type Options struct {
 	// SetGlobalToggleShortcut registers, replaces or clears the system-wide
 	// hotkey that brings Motty to the front or hides it. Nil hides the setting.
 	SetGlobalToggleShortcut func(shortcut app.GlobalShortcut, enabled bool) error
+	// GlobalShortcutPortal is present when binding may ask for desktop consent.
+	GlobalShortcutPortal *GlobalShortcutPortal
 	// CheckUpdate asks the release feed for the newest version using the given HTTP client (or default when nil).
 	CheckUpdate func(*http.Client) (update.Release, error)
 	// Updater installs a newer release over the running program. Nil, or a nil
@@ -752,7 +767,6 @@ const (
 	modalTriggerRule
 	modalTriggerAlert
 	modalAutofillConfirm
-	modalHistory
 	modalUpdate
 	modalUpdateProgress
 	modalFileProperties
@@ -776,6 +790,7 @@ const (
 	modalAppLock
 	modalRecordingPlayback
 	modalCopyCredentialConfirm
+	modalSSHUsername
 	modalX11Access
 )
 
@@ -793,8 +808,14 @@ const maxBannerLines = 8
 
 // startConnection dials host for session and shows progress on its connection
 // page. A tab that is dialed again keeps its terminal history. Dialing returns
-// at once; everything after happens on the connection's goroutine.
+// at once; everything after happens on the connection's goroutine. An SSH tab
+// whose host names no login may wait for one first (see waitForSSHUsername).
 func (state *State) startConnection(session *Session, host Host) {
+	host = state.withAskedUser(session.host, host)
+	if state.waitForSSHUsername(session, host) {
+		return
+	}
+	session.usernameAsked, session.usernameQueued = false, false
 	session.recordRecent = !session.autoRestore
 	state.cancelReconnect(session)
 	// A user dial is a new logical session; automatic retries and the
@@ -956,6 +977,9 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 		return
 	}
 	state.connectSSHTransport(session, avoidShare, borrow)
+	if session.duplicatePending && session.conn == nil {
+		return
+	}
 	state.finishStartingConnection(session, automatic)
 	if session.shared {
 		state.startBorrowedShell(session)
@@ -994,6 +1018,12 @@ func (state *State) connectSSHTransport(s *Session, avoidShare bool, borrow uint
 		}
 	}
 	s.shared = s.conn != nil
+	if s.duplicatePending && !s.shared {
+		if s.err == nil {
+			s.err = sshconn.ErrNotShareable
+		}
+		return
+	}
 	if !s.shared && s.waitingFor == nil {
 		s.conn = state.options.Dial(config)
 	}
@@ -1155,6 +1185,8 @@ func (state *State) shareFrom(session *Session, host Host, only uint32) (Connect
 		}
 		if shared, err := lender.Share(state.notifyFor(session)); err == nil {
 			return shared, other
+		} else if session.duplicatePending {
+			session.err = err
 		}
 	}
 	return nil, nil
@@ -1309,7 +1341,9 @@ func (state *State) Wake() {
 		}
 		// Collected rather than closed here: closing deletes the session this
 		// loop is walking.
-		if state.shouldCloseEndedSession(session) {
+		if session.duplicatePending && (session.shellFailed || session.phase == sshconn.PhaseClosed || session.phase == sshconn.PhaseFailed) {
+			endedTabs = append(endedTabs, session.ID)
+		} else if state.shouldCloseEndedSession(session) {
 			endedTabs = append(endedTabs, session.ID)
 		}
 	}
@@ -1317,7 +1351,11 @@ func (state *State) Wake() {
 		state.advanceTabShares()
 	}
 	for _, id := range endedTabs {
-		state.closeEndedSession(id)
+		if session, ok := state.sessionByIDPointer(id); ok && session.duplicatePending {
+			closeFailedDuplicate(state, session, true)
+		} else {
+			state.closeEndedSession(id)
+		}
 	}
 	state.refreshOutputAlerts(nil)
 	state.pumpForwardTunnels()
@@ -1592,6 +1630,7 @@ func (state *State) closeDisconnectedShell(session *Session) {
 	// As in shellEnded: the program that asked for mouse reports is gone.
 	terminal.screen.StopMouseReports()
 	terminal.stopIdleKeepAlive()
+	terminal.cancelTOTPWait()
 	state.abortLoginOnDisconnect(session)
 	terminal.login = loginCommand{}
 	terminal.recording.stop()
@@ -1932,6 +1971,9 @@ func (state *State) showNextPrompt() {
 			state.keyPassphraseDescription = fmt.Sprintf(state.messages.KeyPassphraseDescriptionFmt, state.identityLabel(session.identity))
 		}
 		state.raiseSFTPAuthentication(session)
+		return
+	}
+	if state.showSSHUsernamePrompt() {
 		return
 	}
 	if state.clipboardRequest.pending {

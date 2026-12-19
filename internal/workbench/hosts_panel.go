@@ -447,7 +447,7 @@ func (state *State) hostsPanelDeclareRow(i int) {
 	if entry.Kind == hostTreeGroup {
 		group := state.hostGroups[entry.GroupIndex]
 		label := group.Label
-		if group.Name == "" {
+		if hostGroupIsBucket(group.Name) {
 			label = state.messages.HostGroupDefault
 		}
 		ui.Row().Fill().Gap(6).Items(ui.Center).Children(func() {
@@ -670,9 +670,8 @@ func (state *State) declareHostsPanelBody(panel *hostsPanel) {
 
 // hostsPanelChanges applies what the user did to the tree in this declaration:
 // a chevron or a click on a group opens or closes it, and a click on a host
-// selects it. Connecting is a double click or Enter, handled with the pointer
-// and the keys, so a stray click never starts a connection. The changes that
-// rearrange the rows run after the paint that declared them.
+// selects it and visits its open terminal. Only a double click or Enter starts
+// a connection. Changes to the active pane or the rows wait until after paint.
 func (state *State) hostsPanelChanges(panel *hostsPanel) {
 	if i, ok := panel.tree.Toggled(); ok {
 		if entry, found := state.hostsPanelEntry(i); found && entry.Kind == hostTreeGroup {
@@ -686,12 +685,35 @@ func (state *State) hostsPanelChanges(panel *hostsPanel) {
 				group := entry.GroupIndex
 				ui.After(func() { state.toggleHostsPanelGroup(group) })
 			} else {
-				panel.chooseOne(state.hosts[entry.HostIndex].ID)
+				hostID := state.hosts[entry.HostIndex].ID
+				panel.chooseOne(hostID)
+				ui.After(func() { state.focusHostsPanelTerminal(hostID) })
 			}
 		}
 	}
 	if move, ok := panel.tree.Dropped(); ok {
 		state.hostsPanelDrop(panel, move)
+	}
+}
+
+// A single click only visits an existing shell. Keep the current pane when
+// several terminals belong to the same saved host, even with reuse turned off.
+func (state *State) focusHostsPanelTerminal(hostID uint32) {
+	if !state.hostsPanelLive() {
+		return
+	}
+	var target uint32
+	for i := range state.sessions {
+		session := &state.sessions[i]
+		if session.HostID != hostID || session.containerCommand != "" || session.term == nil || session.term.shell == nil || session.term.ended {
+			continue
+		}
+		if target == 0 || session.ID == state.activeSessionID {
+			target = session.ID
+		}
+	}
+	if target != 0 && state.ActivatePane(target) {
+		state.pendingFocus = state.activeTerminalFocusHit()
 	}
 }
 

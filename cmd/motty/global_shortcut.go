@@ -3,12 +3,21 @@
 package main
 
 import (
+	"context"
+	"os"
+	"os/exec"
+	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
+	"motty/internal/snippetimport"
+	"motty/internal/workbench"
 )
 
 // toggleWindow is the part of a window that the global show/hide hotkey
@@ -98,7 +107,8 @@ type toggleEntry struct {
 type globalToggle struct {
 	mu          sync.Mutex
 	post        func(func())
-	register    func(app.GlobalShortcut, func()) (func(), error)
+	register    func(app.GlobalShortcut, func(), func(app.GlobalShortcutResult)) (func(), error)
+	generation  uint64
 	onUnbind    func()
 	stop        func()
 	bound       app.GlobalShortcut
@@ -112,9 +122,57 @@ type globalToggle struct {
 func newGlobalToggle(post func(func()), onUnbind func()) *globalToggle {
 	return &globalToggle{
 		post:     post,
-		register: app.RegisterGlobalShortcut,
+		register: app.RegisterGlobalShortcutWithResult,
 		onUnbind: onUnbind,
 	}
+}
+
+// Match Viva's portal routing, including Wayland sessions running XWayland.
+func (g *globalToggle) portal() *workbench.GlobalShortcutPortal {
+	if g == nil || runtime.GOOS != "linux" {
+		return nil
+	}
+	session := os.Getenv("XDG_SESSION_TYPE")
+	wayland := strings.EqualFold(session, "wayland") || session == "" && os.Getenv("WAYLAND_DISPLAY") != ""
+	if !wayland && os.Getenv("DISPLAY") != "" {
+		return nil
+	}
+	return &workbench.GlobalShortcutPortal{Request: g.bind, Binding: gnomeToggleBinding}
+}
+
+// GNOME's trigger_description is localized. Read the accelerator GNOME
+// actually registered, which can differ from the requested one.
+func gnomeToggleBinding() (keymap.Chord, bool) {
+	if !slices.Contains(strings.Split(os.Getenv("XDG_CURRENT_DESKTOP"), ":"), "GNOME") {
+		return keymap.Chord{}, false
+	}
+	const schema = "org.gnome.settings-daemon.global-shortcuts"
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	// A different portal app ID would make this path return a default empty array.
+	apps, err := exec.CommandContext(ctx, "gsettings", "get", schema, "applications").Output()
+	if err != nil || !strings.Contains(string(apps), "'"+applicationID+"'") {
+		return keymap.Chord{}, false
+	}
+	const path = schema + ".application:/org/gnome/settings-daemon/global-shortcuts/" + applicationID + "/"
+	out, err := exec.CommandContext(ctx, "gsettings", "get", path, "shortcuts").Output()
+	if err != nil {
+		return keymap.Chord{}, false
+	}
+	return gnomeToggleChord(string(out)), true
+}
+
+func gnomeToggleChord(settings string) keymap.Chord {
+	_, entry, _ := strings.Cut(settings, "('global-shortcut', {")
+	entry, _, _ = strings.Cut(entry, "})")
+	_, values, ok := strings.Cut(entry, "'shortcuts': <['")
+	if !ok {
+		return keymap.Chord{}
+	}
+	// Use the first accelerator in the array, e.g. <Control><Alt>m.
+	accel, _, _ := strings.Cut(values, "'")
+	chord, _ := snippetimport.ParseChord(strings.NewReplacer("<", "", ">", "+").Replace(accel))
+	return chord
 }
 
 // OpenWindow wraps Viva's Application.OpenWindow boundary so activation,
@@ -384,24 +442,48 @@ func (g *globalToggle) Set(shortcut app.GlobalShortcut, enabled bool) error {
 		return nil
 	}
 
+	return g.bind(shortcut, nil)
+}
+
+func (g *globalToggle) bind(shortcut app.GlobalShortcut, completed func(app.GlobalShortcutResult)) error {
 	g.mu.Lock()
 	if g.hasBound && g.bound == shortcut {
 		g.mu.Unlock()
 		return nil
 	}
 	register := g.register
+	generation := g.generation + 1
 	g.mu.Unlock()
 
 	if register == nil {
 		return app.ErrUnsupported
 	}
-	stop, err := register(shortcut, g.handlePress)
+	var result func(app.GlobalShortcutResult)
+	if completed != nil {
+		result = func(r app.GlobalShortcutResult) {
+			g.post(func() {
+				// A late reply can belong to an earlier request for the same key.
+				g.mu.Lock()
+				current := g.hasBound && g.generation == generation
+				g.mu.Unlock()
+				if !current {
+					return
+				}
+				if r.Status != app.GlobalShortcutBound {
+					g.Close()
+				}
+				completed(r)
+			})
+		}
+	}
+	stop, err := register(shortcut, g.handlePress, result)
 	if err != nil {
 		return err
 	}
 
 	g.mu.Lock()
 	previous := g.stop
+	g.generation = generation
 	g.stop = stop
 	g.bound = shortcut
 	g.hasBound = true

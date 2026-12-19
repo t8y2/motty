@@ -10,8 +10,9 @@ import (
 	"motty/internal/ai/gate"
 )
 
-// TestAIGutterClear replays a shell without command-start markers, where a
-// second display erase reuses the screen rows instead of saving another frame.
+// TestAIGutterClear replays a shell without command-start markers: submitting
+// the command lets the next display erase move the screen it wipes into
+// history once, and marks stay on the AI rows wherever they land.
 func TestAIGutterClear(t *testing.T) {
 	const erase = "\x1b[H\x1b[2J"
 	const done = "\r\nGOPAI_test0\r\n"
@@ -20,16 +21,16 @@ func TestAIGutterClear(t *testing.T) {
 		want                        []int // zero-based retained rows, including history
 	}{
 		{"repeated clear", erase + "\x1b[3J", "cmd\r\nout\r\n" + done, erase + "\x1b[3J$ manual\r\nout", nil},
-		{"below cursor", erase + strings.Repeat("old\r\n", 7), "cmd\r\nout\r\n" + done, erase + strings.Repeat("manual\r\n", 10), nil},
+		{"below cursor", erase + strings.Repeat("old\r\n", 7), "cmd\r\nout\r\n" + done, erase + strings.Repeat("manual\r\n", 10), []int{7, 8}},
 		{"saved history", "", "cmd\r\nout\r\n" + done, "$ clear\r\n" + erase + "$ manual", []int{0, 1}},
-		{"during output", erase + "old\r\nold\r\n", "cmd\r\n" + erase + "new\r\nresult\r\n" + done, "$ manual", []int{0, 1}},
+		{"during output", erase + "old\r\nold\r\n", "cmd\r\n" + erase + "new\r\nresult\r\n" + done, "$ manual", []int{2, 3, 4}},
 		{"marker alone", "", "cmd\r\nout\r\n\x1b[0m", done, []int{0, 1}},
 		{"manual in same slice", "", "cmd\r\nout\r\n" + done + "$ manual\r\nresult", "", []int{0, 1}},
-		{"clear after marker", erase, "cmd\r\nout\r\n" + done + erase + "$ manual\r\nresult", "", nil},
+		{"clear after marker", erase, "cmd\r\nout\r\n" + done + erase + "$ manual\r\nresult", "", []int{0, 1}},
 		{"history in same slice", "", "cmd\r\nold\r\n" + erase + "new\r\n" + done, "$ manual", []int{0, 1, 2}},
-		{"erase then home", erase + "old\r\nold\r\n", "cmd\r\n\x1b[2J\x1b[Hnew\r\nresult\r\n" + done, "$ manual", []int{0, 1}},
-		{"home in next slice", erase + "old\r\nold\r\n", "cmd\r\n\x1b[2J", "\x1b[Hnew\r\nresult\r\n" + done, []int{0, 1}},
-		{"erase without home", erase + "old\r\n", "cmd\r\n\x1b[2Jnew\r\n" + done, "$ manual", []int{2}},
+		{"erase then home", erase + "old\r\nold\r\n", "cmd\r\n\x1b[2J\x1b[Hnew\r\nresult\r\n" + done, "$ manual", []int{2, 3, 4}},
+		{"home in next slice", erase + "old\r\nold\r\n", "cmd\r\n\x1b[2J", "\x1b[Hnew\r\nresult\r\n" + done, []int{2, 3, 4}},
+		{"erase without home", erase + "old\r\n", "cmd\r\n\x1b[2Jnew\r\n" + done, "$ manual", []int{1, 4}},
 		{"erase history", "", "cmd\r\nout\r\n" + done, erase + "\x1b[3J", nil},
 		{"alternate screen", "", "cmd\r\nout\r\n" + done, "\x1b[?1049h" + erase + "\x1b[?1049l", []int{0, 1}},
 	} {

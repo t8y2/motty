@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
+	"math/rand/v2"
 	"testing"
 )
 
@@ -86,6 +87,237 @@ func TestDecodeLZRGBA(t *testing.T) {
 	want := []byte{1, 2, 3, 0x40, 4, 5, 6, 0x80}
 	if !bytes.Equal(img.Pix, want) || !img.HasAlpha {
 		t.Fatalf("got %v alpha=%v", img.Pix, img.HasAlpha)
+	}
+}
+
+func TestDecodeLZRGBAReferences(t *testing.T) {
+	t.Run("rgb_and_alpha_runs", func(t *testing.T) {
+		// Two runs of eight pixels with constant alpha:
+		// RGB matches encode lengths 6 and 5 directly (bias 1 after len--).
+		// The alpha match encodes length 12 as 7-1+3+3 (bias 3 after len--).
+		stream := lzHeader(lzImageTypeRGBA, 16, 1, 64, true)
+		stream = append(stream,
+			1, 0x10, 0x20, 0x30, 0x10, 0x20, 0x30, 0xc0, 0,
+			0, 0x11, 0x20, 0x30, 0xa0, 0,
+			1, 0x11, 0x20, 0x30, 0x11, 0x20, 0x30,
+			1, 0x80, 0x80, 0xe0, 3, 0, 1, 0x80, 0x80,
+		)
+		img, err := decodeLZ(stream, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := bytes.Repeat([]byte{0x10, 0x20, 0x30, 0x80}, 8)
+		want = append(want, bytes.Repeat([]byte{0x11, 0x20, 0x30, 0x80}, 8)...)
+		if !img.HasAlpha || !bytes.Equal(img.Pix, want) {
+			t.Fatalf("got %x alpha=%v, want %x", img.Pix, img.HasAlpha, want)
+		}
+	})
+
+	t.Run("min_and_extended_lengths", func(t *testing.T) {
+		// 12x1 RGBA:
+		// RGB pass: 1 lit P0 + len-1 ref (0x20,0) + 1 lit P1 + len-7 extended ref (0xe0,0,0) + 2 lits P2,P3.
+		// Alpha pass: 1 lit 0x40 + len-9 extended ref (0xe0,0,0) + 2 lits 0x50,0x60.
+		stream := lzHeader(lzImageTypeRGBA, 12, 1, 48, true)
+		stream = append(stream,
+			0, 0x01, 0x02, 0x03,
+			0x20, 0,
+			0, 0x04, 0x05, 0x06,
+			0xe0, 0, 0,
+			1, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c,
+			0, 0x40,
+			0xe0, 0, 0,
+			1, 0x50, 0x60,
+		)
+		img, err := decodeLZ(stream, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := make([]byte, 0, 12*4)
+		want = append(want, 0x01, 0x02, 0x03, 0x40, 0x01, 0x02, 0x03, 0x40)
+		for range 8 {
+			want = append(want, 0x04, 0x05, 0x06, 0x40)
+		}
+		want = append(want, 0x07, 0x08, 0x09, 0x50, 0x0a, 0x0b, 0x0c, 0x60)
+		if !img.HasAlpha || !bytes.Equal(img.Pix, want) {
+			t.Fatalf("got %x alpha=%v, want %x", img.Pix, img.HasAlpha, want)
+		}
+	})
+
+	t.Run("bottom_up", func(t *testing.T) {
+		// 4x2 bottom-up RGBA:
+		// Wire row 0 (bottom): P0 + 3-pixel ref (0x60,0).
+		// Wire row 1 (top):    P1 + 3-pixel ref (0x60,0).
+		// Alpha: 0x20 + 3-pixel ref (0x20,0), then 0x90 + 3-pixel ref (0x20,0).
+		stream := lzHeader(lzImageTypeRGBA, 4, 2, 16, false)
+		stream = append(stream,
+			0, 1, 2, 3, 0x60, 0,
+			0, 4, 5, 6, 0x60, 0,
+			0, 0x20, 0x20, 0,
+			0, 0x90, 0x20, 0,
+		)
+		img, err := decodeLZ(stream, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := bytes.Repeat([]byte{4, 5, 6, 0x90}, 4)
+		want = append(want, bytes.Repeat([]byte{1, 2, 3, 0x20}, 4)...)
+		if !img.HasAlpha || !bytes.Equal(img.Pix, want) {
+			t.Fatalf("got %x alpha=%v, want %x", img.Pix, img.HasAlpha, want)
+		}
+	})
+}
+
+func TestDecodeLZRGBARejectsOversizedReferences(t *testing.T) {
+	// One literal leaves three pixels. A four-pixel match must fail in either pass.
+	for name, payload := range map[string][]byte{
+		"rgb":   {0, 1, 2, 3, 0x80, 0},
+		"alpha": {0, 1, 2, 3, 0x60, 0, 0, 0x80, 0x40, 0},
+	} {
+		stream := append(lzHeader(lzImageTypeRGBA, 4, 1, 16, true), payload...)
+		if _, err := decodeLZ(stream, nil); err == nil || err.Error() != "spice: LZ reference out of bounds" {
+			t.Errorf("%s overflow: got %v", name, err)
+		}
+	}
+}
+
+func encodeTestLZPass(rng *rand.Rand, n int, alphaOnly bool, writeLit func(i int, out *[]byte), equal func(i, j int) bool) []byte {
+	minMatch := 1
+	lengthBias := 1
+	if alphaOnly {
+		minMatch = 3
+		lengthBias = 3
+	}
+	var out []byte
+	var lits []int
+	flushLits := func() {
+		for len(lits) > 0 {
+			chunk := min(len(lits), lzMaxCopy)
+			out = append(out, byte(chunk-1))
+			for _, idx := range lits[:chunk] {
+				writeLit(idx, &out)
+			}
+			lits = lits[chunk:]
+		}
+	}
+	for i := 0; i < n; {
+		bestDist, bestLen := 0, 0
+		if i > 0 && rng.IntN(4) != 0 {
+			// Try a few candidate offsets including dist=1 (RLE) and recent pixels.
+			maxDist := min(i, lzMaxDistance+0xffff)
+			candidates := []int{1, 2, 3, 4}
+			if maxDist > 4 {
+				candidates = append(candidates, rng.IntN(maxDist)+1)
+			}
+			for _, d := range candidates {
+				if d > i {
+					continue
+				}
+				m := 0
+				for i+m < n && m < 300 && equal(i+m, i+m-d) {
+					m++
+				}
+				if m >= minMatch && m > bestLen {
+					bestDist, bestLen = d, m
+				}
+			}
+		}
+		if bestLen >= minMatch {
+			flushLits()
+			// Choose a valid sub-length >= minMatch to exercise short and extended lengths.
+			useLen := bestLen
+			if bestLen > minMatch && rng.IntN(2) == 0 {
+				useLen = minMatch + rng.IntN(bestLen-minMatch+1)
+			}
+			encodedLen := useLen - lengthBias // maps to (ctrl>>5) - 1 (+ extra bytes)
+			ofs := bestDist - 1
+			var ctrl byte
+			if encodedLen >= 6 {
+				ctrl = 7 << 5
+			} else {
+				ctrl = byte(encodedLen+1) << 5
+			}
+			if ofs >= lzMaxDistance {
+				ctrl |= 31
+				out = append(out, ctrl)
+				if encodedLen >= 6 {
+					rem := encodedLen - 6
+					for rem >= 255 {
+						out = append(out, 255)
+						rem -= 255
+					}
+					out = append(out, byte(rem))
+				}
+				ext := ofs - lzMaxDistance
+				out = append(out, 255, byte(ext>>8), byte(ext))
+			} else {
+				ctrl |= byte(ofs >> 8)
+				out = append(out, ctrl)
+				if encodedLen >= 6 {
+					rem := encodedLen - 6
+					for rem >= 255 {
+						out = append(out, 255)
+						rem -= 255
+					}
+					out = append(out, byte(rem))
+				}
+				out = append(out, byte(ofs))
+			}
+			i += useLen
+			continue
+		}
+		lits = append(lits, i)
+		i++
+	}
+	flushLits()
+	return out
+}
+
+func TestDecodeLZRGBARandomRoundTrip(t *testing.T) {
+	rng := rand.New(rand.NewPCG(0x5a17, 0xcafe))
+	for tc := range 150 {
+		w := rng.IntN(32) + 1
+		h := rng.IntN(16) + 1
+		topDown := tc%2 == 0
+		// Exercise 16-bit extended distance (>= 8192 pixels) on one case.
+		if tc == 0 {
+			w, h = 128, 70
+		}
+		n := w * h
+		// Small palette of RGBA pixels so both RGB and alpha passes produce frequent matches.
+		paletteSize := rng.IntN(5) + 1
+		pal := make([][4]byte, paletteSize)
+		for i := range pal {
+			pal[i] = [4]byte{byte(rng.IntN(256)), byte(rng.IntN(256)), byte(rng.IntN(256)), byte(rng.IntN(256))}
+		}
+		wirePix := make([]byte, n*4)
+		for i := range n {
+			p := pal[rng.IntN(paletteSize)]
+			copy(wirePix[i*4:], p[:])
+		}
+		stream := lzHeader(lzImageTypeRGBA, uint32(w), uint32(h), uint32(w*4), topDown)
+		stream = append(stream, encodeTestLZPass(
+			rng, n, false,
+			func(i int, out *[]byte) { *out = append(*out, wirePix[i*4], wirePix[i*4+1], wirePix[i*4+2]) },
+			func(i, j int) bool {
+				return wirePix[i*4] == wirePix[j*4] && wirePix[i*4+1] == wirePix[j*4+1] && wirePix[i*4+2] == wirePix[j*4+2]
+			},
+		)...)
+		stream = append(stream, encodeTestLZPass(
+			rng, n, true,
+			func(i int, out *[]byte) { *out = append(*out, wirePix[i*4+3]) },
+			func(i, j int) bool { return wirePix[i*4+3] == wirePix[j*4+3] },
+		)...)
+		img, err := decodeLZ(stream, nil)
+		if err != nil {
+			t.Fatalf("case %d (%dx%d topDown=%v): %v", tc, w, h, topDown, err)
+		}
+		want := append([]byte(nil), wirePix...)
+		if !topDown {
+			flipRows(want, w, h)
+		}
+		if !img.HasAlpha || !bytes.Equal(img.Pix, want) {
+			t.Fatalf("case %d (%dx%d topDown=%v): pixel mismatch", tc, w, h, topDown)
+		}
 	}
 }
 

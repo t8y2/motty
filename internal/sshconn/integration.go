@@ -193,9 +193,9 @@ func (conn *Conn) UploadIntegration(ctx context.Context, shellPath, token, direc
 	var body string
 	if name == "bash" {
 		body = "_motty_runtime=$(mktemp -d \"${TMPDIR:-/tmp}/motty-inject.XXXXXXXX\") || _motty_runtime=\n" +
-			start + bashWithoutAllexport(bashHooks(directoryReportFunction, false)+"\n"+firstPromptEraseBash) + "\n"
+			start + bashWithoutAllexport(bashHooks(directoryReportFunction(false), false)+"\n"+firstPromptEraseBash) + "\n"
 	} else {
-		body = start + zshIntegration(directoryReportFunction) + "\n" + firstPromptEraseZsh + "\n"
+		body = start + zshIntegration(directoryReportFunction(true)) + "\n" + firstPromptEraseZsh + "\n"
 	}
 	body = strings.ReplaceAll(body, "__MOTTY_INPUT_TOKEN__", token)
 	body = strings.ReplaceAll(body, "__MOTTY_SUFFIX__", integrationSuffix+token)
@@ -268,8 +268,8 @@ func integrationActivation(name, token, file, dir string) string {
 // It does not report the command/prompt markers, which the uploaded file adds;
 // a pty-only shell follows the folder but does not get their extra behaviour.
 const ptyDirectoryInstall = `__motty_encode_path() { local LC_ALL=C _motty_char _motty_hex _motty_i; _motty_path=; for ((_motty_i=0; _motty_i<${#1}; _motty_i++)); do _motty_char=${1:_motty_i:1}; case $_motty_char in [a-zA-Z0-9/._~-]) _motty_path=$_motty_path$_motty_char ;; *) printf -v _motty_hex '%%%02X' "'$_motty_char"; _motty_path=$_motty_path%${_motty_hex: -2} ;; esac; done; }
-__motty_oscdir() { local _motty_status=$?; local _motty_path=; __motty_encode_path "$PWD"; printf '\033]7;file://%s%s\007' "${HOSTNAME:-${HOST:-}}" "$_motty_path"; if [ -n "${_motty_first_prompt-}" ]; then PS1=$_motty_first_prompt_erase$PS1; unset _motty_first_prompt; elif [ -n "${_motty_first_prompt_erase-}" ]; then PS1=${PS1/"$_motty_first_prompt_erase"/}; fi; return "$_motty_status"; }
-if [ -n "${BASH_VERSION-}" ]; then _motty_first_prompt_erase='\[\e]7777;motty-first-prompt\a\r\e[2K\]'; case ${PROMPT_COMMAND-} in *__motty_oscdir*) ;; *) PROMPT_COMMAND="__motty_oscdir${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;; esac; elif [ -n "${ZSH_VERSION-}" ]; then _motty_first_prompt_erase=$'%{\e]7777;motty-first-prompt\a\r\033[2K%}'; typeset -ga precmd_functions; case " ${precmd_functions[*]} " in *"__motty_oscdir"*) ;; *) precmd_functions+=(__motty_oscdir) ;; esac; fi; _motty_first_prompt=1`
+__motty_oscdir() { local _motty_status=$?; local _motty_path=; __motty_encode_path "$PWD"; printf '\033]7;file://%s%s\007' "${HOSTNAME:-${HOST:-}}" "$_motty_path"; if [ -n "${_motty_first_prompt-}" ]; then PS1=$_motty_first_prompt_erase$PS1; unset _motty_first_prompt; __motty_theme_separator_hide; elif [ -n "${_motty_first_prompt_erase-}" ]; then PS1=${PS1/"$_motty_first_prompt_erase"/}; __motty_theme_separator_restore; fi; return "$_motty_status"; }
+if [ -n "${BASH_VERSION-}" ]; then __motty_theme_separator_hide() { :; }; __motty_theme_separator_restore() { :; }; _motty_first_prompt_erase='\[\e]7777;motty-first-prompt\a\r\e[2K\]'; case ${PROMPT_COMMAND-} in *__motty_oscdir*) ;; *) PROMPT_COMMAND="__motty_oscdir${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;; esac; elif [ -n "${ZSH_VERSION-}" ]; then ` + promptThemeSeparator + `_motty_first_prompt_erase=$'%{\e]7777;motty-first-prompt\a\r\033[2K%}'; typeset -ga precmd_functions; case " ${precmd_functions[*]} " in *"__motty_oscdir"*) ;; *) precmd_functions+=(__motty_oscdir) ;; esac; fi; _motty_first_prompt=1`
 
 // PtyDirectoryIntegration returns the line that installs folder reporting by
 // typing it into the running shell, for a server that will not open the command
@@ -384,7 +384,7 @@ func integrationScriptWith(shell string, forceTrap bool, tokens ...string) strin
 	if name != "bash" && name != "zsh" {
 		return ""
 	}
-	return startScript(name, directoryReportFunction, suffix, forceTrap)
+	return startScript(name, directoryReportFunction(name == "zsh"), suffix, forceTrap)
 }
 
 func validIntegrationToken(token string) bool {
@@ -602,6 +602,34 @@ const (
 	firstPromptEraseZsh  = `_motty_first_prompt_erase=$'%{\e]7777;motty-first-prompt\a\r\033[2K%}'; _motty_first_prompt=1; ` + firstPromptSPOffZsh
 )
 
+// promptThemeSeparator holds the helpers that keep a prompt theme from taking
+// the row Motty has to replace. Powerlevel10k prints the blank line that
+// separates the command output from the prompt while PS1 expands, before the
+// prompt text is written. Motty's erase is part of the prompt text, so that
+// line arrives first: it erases the right half of the first prompt, moves the
+// cursor to the next row, and the erase that follows clears that empty row
+// instead. Half of the first prompt is left on screen and a second one appears
+// below it (issue #3533).
+//
+// The theme prints that line from the index of its separator, and only when
+// the separator has content, so pointing the index at an empty element of the
+// theme's own array skips the line for the prompt that replaces the first one.
+// The index is put back with the prompt after it, which is the first one the
+// user sees with the theme's blank line again.
+//
+// This is Zsh-only: Powerlevel10k is a Zsh theme, and the helpers use Zsh
+// parameter syntax (${+name}) that Bash rejects with "bad substitution"
+// (issue #3552). Bash integration must not define or call them.
+const promptThemeSeparator = `__motty_theme_separator_hide() { if (( ${+_p9k_empty_line_idx} )) && [[ -z ${_p9k_t[3]-} ]]; then _motty_theme_separator_index=$_p9k_empty_line_idx
+        typeset -gi _p9k_empty_line_idx=3
+        _motty_theme_separator_hidden=1
+    fi; }
+__motty_theme_separator_restore() { if [[ -n ${_motty_theme_separator_hidden-} ]]; then unset _motty_theme_separator_hidden
+        typeset -gi _p9k_empty_line_idx=$_motty_theme_separator_index
+        unset _motty_theme_separator_index
+    fi; }
+`
+
 // firstPromptSPOffZsh keeps PROMPT_SP off for the next prompt only; the
 // __motty_prompt_sp precmd hook puts the user's setting back after it. A shell
 // the integration starts itself prints that prompt on a fresh line, so the mark
@@ -613,7 +641,16 @@ const firstPromptSPOffZsh = `_motty_prompt_sp_was=; [[ -o prompt_sp ]] && _motty
 
 // Encode bytes, not characters: file URI reserved characters and non-ASCII
 // paths must round-trip through the terminal parser without shell evaluation.
-const directoryReportFunction = `__motty_report() {
+// Only Zsh defines the prompt-theme helpers, so only its report calls them.
+// bashIntegration does not define promptThemeSeparator precisely so that this
+// hook can never reach a Bash prompt (issue #3552).
+func directoryReportFunction(zsh bool) string {
+	themeHide, themeRestore := "", ""
+	if zsh {
+		themeHide = "\n        __motty_theme_separator_hide"
+		themeRestore = "\n        __motty_theme_separator_restore"
+	}
+	return `__motty_report() {
     local _motty_status=$?
     ` + reportAllexportOff + `
     __motty_input_report
@@ -624,9 +661,9 @@ const directoryReportFunction = `__motty_report() {
     printf '\033]7;file://%s%s\007' "${HOSTNAME:-${HOST:-}}" "$_motty_path"
     if [[ -n ${_motty_first_prompt-} ]]; then
         PS1=$_motty_first_prompt_erase$PS1
-        unset _motty_first_prompt
+        unset _motty_first_prompt` + themeHide + `
     elif [[ -n ${_motty_first_prompt_erase-} ]]; then
-        PS1=${PS1/"$_motty_first_prompt_erase"/}
+        PS1=${PS1/"$_motty_first_prompt_erase"/}` + themeRestore + `
     fi
     case $PS1 in
         *"$_motty_prompt_marker") ;;
@@ -635,6 +672,7 @@ const directoryReportFunction = `__motty_report() {
     ` + reportAllexportRestore + `
     return "$_motty_status"
 }`
+}
 
 func bashIntegration(report string, forceTrap bool) string {
 	return bashIntegrationHead + bashWithoutAllexport(bashHooks(report, forceTrap))
@@ -794,7 +832,7 @@ command rm -rf -- "$_motty_runtime"
 unset _motty_runtime _motty_profile _motty_pc_flags _motty_ps1_flags`
 
 func zshIntegration(report string) string {
-	return inputEnvironmentFunction + homeReportFunction + commandFinishedFunction + report + zshIntegrationTail
+	return inputEnvironmentFunction + homeReportFunction + commandFinishedFunction + promptThemeSeparator + report + zshIntegrationTail
 }
 
 const zshIntegrationTail = `

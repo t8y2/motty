@@ -55,8 +55,10 @@ func (state *State) applyZoom(delta float32, reset bool) bool {
 	return changed
 }
 
-// terminalZoomSaveDelay is how long the font size holds still after the last
-// wheel notch before it is written to disk, so a burst of wheeling saves once.
+// terminalZoomSaveDelay is how long the wheel must be still after its last
+// notch for the gesture to be over. A zooming gesture's font size is written to
+// disk then, so a burst of wheeling saves once, and the next notch after it
+// starts a new gesture; see terminalWheelZoomGesture.
 const terminalZoomSaveDelay = 400 * time.Millisecond
 
 // scheduleTerminalZoomSave writes the wheel's font-size change once the gesture
@@ -843,6 +845,9 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	case hitSettingsMonitorAutoOpen:
 		state.monitorPanelAutoOpen = !state.monitorPanelAutoOpen
 		changed = true
+	case hitSettingsSSHPromptUsername:
+		state.sshPromptUsername = !state.sshPromptUsername
+		changed = true
 	case hitSettingsStartupHosts:
 		state.clickStartupHosts(id)
 	case hitSettingsSSHSyncToggle, hitSettingsSSHSyncFile, hitSettingsSSHSyncReset, hitSettingsSSHSyncNow:
@@ -898,7 +903,7 @@ var (
 	settingsTabOrientationChoices         = [...]tabOrientation{tabsHorizontal, tabsVertical}
 	settingsHorizontalTabWidthModeChoices = [...]horizontalTabWidthMode{tabWidthAdaptive, tabWidthUniform}
 	settingsInterfaceChoices              = [...]bool{false, true}
-	settingsTabDoubleClickChoices         = [...]tabDoubleClickAction{tabDoubleClickRename, tabDoubleClickDuplicate, tabDoubleClickClose, tabDoubleClickNone}
+	settingsTabDoubleClickChoices         = [...]tabDoubleClickAction{tabDoubleClickRename, tabDoubleClickDuplicate, tabDoubleClickTerminal, tabDoubleClickClose, tabDoubleClickNone}
 	settingsCloseChoices                  = [...]closeAction{closeToTray, closeQuits}
 	settingsKeepWindowsChoices            = [...]keepWindowsPolicy{keepWindowsAlways, keepWindowsNever, keepWindowsAsk}
 	settingsRelaunchChoices               = [...]relaunchAction{relaunchRaise, relaunchNewWindow}
@@ -983,6 +988,8 @@ func (state *State) horizontalTabWidthLabel() string {
 
 func (state *State) settingsTabDoubleClickLabel(action tabDoubleClickAction) string {
 	switch action {
+	case tabDoubleClickTerminal:
+		return state.messages.ShortcutDuplicateTerminal
 	case tabDoubleClickRename:
 		return state.messages.MenuRenameTab
 	case tabDoubleClickClose:

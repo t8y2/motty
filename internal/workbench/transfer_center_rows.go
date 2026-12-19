@@ -39,6 +39,9 @@ func (state *State) declareTransferCompactRow(row ui.ListRow) {
 			ui.Row().Height(20).Shrink(0).FillWidth().Gap(6).Items(ui.Center).Children(func() {
 				state.declareTransferDirection(transferDirectionOf(entry.snapshot.Operation), true)
 				ui.Text(entry.title).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.text).Grow(1).MinWidth(0).Ellipsis()
+				if entry.container {
+					state.declareTransferContainer()
+				}
 				if entry.percent != "—" {
 					ui.Text(entry.percent).FontSize(metrics.FontSizeS).Weight(gfx.WeightBold).Color(pal.text).Shrink(0)
 				}
@@ -104,7 +107,12 @@ func (state *State) declareTransferTaskRow(row ui.Box, rowID gfx.ID, index int, 
 				ui.Icon(*glyph).Size(20, 20).Color(tint).Shrink(0)
 			}
 			ui.Column().Grow(1).MinWidth(0).Children(func() {
-				ui.Text(entry.title).Color(pal.text).Weight(gfx.WeightSemibold).FontSize(metrics.FontSizeM).LineHeight(18).Ellipsis()
+				ui.Row().Height(18).Shrink(0).FillWidth().Gap(6).Items(ui.Center).Children(func() {
+					ui.Text(entry.title).Color(pal.text).Weight(gfx.WeightSemibold).FontSize(metrics.FontSizeM).LineHeight(18).Grow(1).MinWidth(0).Ellipsis()
+					if entry.container {
+						state.declareTransferContainer()
+					}
+				})
 				if entry.rowHost != "" {
 					ui.Text(entry.rowHost).Color(pal.muted).FontSize(metrics.FontSizeS).LineHeight(15).Ellipsis()
 				}
@@ -164,6 +172,17 @@ func (state *State) transferGroupLook(group int) (gfx.Icon, gfx.Color) {
 	default:
 		return lucideIcons[iconClock], pal.muted
 	}
+}
+
+// declareTransferContainer marks a transfer that works on a container's files,
+// so a row is never mistaken for work on the host's own filesystem.
+func (state *State) declareTransferContainer() {
+	label := state.messages.SFTPWindow.ContainerTransferBadge
+	ink := state.pal.warning
+	ui.Badge(label).Height(17).PadX(5).Items(ui.Center).Radius(radius.control).Shrink(0).
+		Background(withAlpha(ink, 0.16)).Children(func() {
+		ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(ink).Ellipsis()
+	})
 }
 
 func (state *State) declareTransferDirection(direction transferDirection, compact bool) {

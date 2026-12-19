@@ -301,6 +301,9 @@ func (state *State) declareRuleManagerRow(row ui.ListRow) {
 		if rule.Enter {
 			detail += " + " + m.WithEnter
 		}
+		if rule.WaitForTOTP {
+			detail += " · " + m.WaitForTOTP
+		}
 		if rule.SkipConfirm {
 			detail += " · " + m.SkipConfirm
 		}
@@ -367,7 +370,7 @@ func (state *State) declareRuleManagerRow(row ui.ListRow) {
 				}
 			}
 			width, height := components.SwitchExtent(*ui.PageTheme(), false)
-			ui.Switch(state.pageFlag(on), "").Absolute().Left(10).Top(7).Size(width, height).Hit(id, label)
+			state.switchBox(id, state.pageFlag(on), label).Absolute().Left(10).Top(7).Size(width, height)
 		})
 		state.declareIconButton(hitRuleManagerEdit.At(index), iconPencil, m.Edit+": "+name, false, iconButtonQuiet).Size(32, 32)
 	})

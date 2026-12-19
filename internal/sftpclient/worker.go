@@ -2286,10 +2286,26 @@ func (worker *Worker) listNames(client Remote, remotePath string, generation uin
 // describeOwners fills in the names of the owners and groups a listing carries
 // as numbers. It reads the account files once, on the first listing.
 func (worker *Worker) describeOwners(client Remote, entries []Entry) {
+	needsIDs := false
+	for index := range entries {
+		entry := &entries[index]
+		if entry.HasOwner && (entry.Owner == "" || entry.Group == "") {
+			needsIDs = true
+			break
+		}
+	}
+	if !needsIDs {
+		return
+	}
 	ids := worker.idNames(client)
 	for index := range entries {
 		if entry := &entries[index]; entry.HasOwner {
-			entry.Owner, entry.Group = ids.Users[entry.UID], ids.Groups[entry.GID]
+			if entry.Owner == "" {
+				entry.Owner = ids.Users[entry.UID]
+			}
+			if entry.Group == "" {
+				entry.Group = ids.Groups[entry.GID]
+			}
 		}
 	}
 }
@@ -2384,8 +2400,15 @@ func entriesFrom(infos []os.FileInfo) []Entry {
 			continue
 		}
 		entry := Entry{Name: info.Name(), Size: info.Size(), Mode: info.Mode(), ModTime: info.ModTime()}
-		if stat, ok := info.Sys().(*sftp.FileStat); ok && stat != nil {
-			entry.UID, entry.GID, entry.HasOwner = stat.UID, stat.GID, true
+		switch stat := info.Sys().(type) {
+		case *sftp.FileStat:
+			if stat != nil {
+				entry.UID, entry.GID, entry.HasOwner = stat.UID, stat.GID, true
+			}
+		case deviceInfo:
+			if stat.hasOwner {
+				entry.Owner, entry.Group, entry.HasOwner = stat.owner, stat.group, true
+			}
 		}
 		entries = append(entries, entry)
 	}
@@ -2702,6 +2725,23 @@ func (b *handleBudget) currentLimit() int {
 	return b.limit
 }
 
+// capAt keeps the budget within what the backend behind the worker can hold
+// open, so an open waits here, where a paused or canceled transfer is still
+// heard, instead of blocking inside the backend.
+func (b *handleBudget) capAt(capacity int) {
+	if b == nil || capacity <= 0 {
+		return
+	}
+	b.mu.Lock()
+	if capacity < b.limit {
+		b.limit = capacity
+	}
+	if capacity < b.maxLimit {
+		b.maxLimit = capacity
+	}
+	b.mu.Unlock()
+}
+
 func (b *handleBudget) acquire(worker *Worker, stop <-chan struct{}, generation, transferID uint64) (release func(success bool), active int, ok bool) {
 	if b == nil {
 		if transferID != 0 && !worker.holdWhilePaused(generation, transferID) {
@@ -2931,7 +2971,23 @@ func isHandleLimitError(err error) bool {
 	return false
 }
 
+// openCapacity reports how many files a backend can hold open at once. A
+// backend that streams through a bounded transport (the container backend)
+// answers, so the worker queues its opens instead of blocking inside it.
+type openCapacity interface {
+	OpenCapacity() int
+}
+
+func openCapacityOf(client transferRemote) int {
+	capacity, ok := client.(openCapacity)
+	if !ok {
+		return 0
+	}
+	return capacity.OpenCapacity()
+}
+
 func (worker *Worker) openRemoteTransferFile(client transferRemote, remotePath string, flags int, stop <-chan struct{}, generation, transferID uint64, onBackoff func()) (TransferFile, func(bool), error) {
+	worker.handles.capAt(openCapacityOf(client))
 	for attempt := 0; ; attempt++ {
 		release, active, ok := worker.handles.acquire(worker, stop, generation, transferID)
 		if !ok {
@@ -3773,12 +3829,17 @@ type uploadStreamOptions struct {
 	// may be applied to a newly created destination file. A remote source is
 	// always known; a local Windows source is not.
 	sourceModeKnown bool
-	finalInfo       os.FileInfo
-	finalExists     bool
-	finalKnown      bool
-	partialInfo     os.FileInfo
-	partialExists   bool
-	partialKnown    bool
+	// releaseSourceOnPause closes the source while the transfer waits, and opens
+	// it again from the offset it resumes at. A copy's source is a stream on the
+	// server it reads from, and a paused transfer must not keep holding one of
+	// the few handles that server allows.
+	releaseSourceOnPause bool
+	finalInfo            os.FileInfo
+	finalExists          bool
+	finalKnown           bool
+	partialInfo          os.FileInfo
+	partialExists        bool
+	partialKnown         bool
 }
 
 func (worker *Worker) uploadFileWithOptions(client transferRemote, localPath, remotePath string, sourceInfo os.FileInfo, policy ExistingPolicy, generation, transferID uint64, trusted int64, sink progressSink, opts uploadStreamOptions) (written, resumed int64, err error) {
@@ -3787,7 +3848,8 @@ func (worker *Worker) uploadFileWithOptions(client transferRemote, localPath, re
 }
 
 func (worker *Worker) uploadStream(client transferRemote, openSource func() (io.ReadCloser, error), sourceInfo os.FileInfo, sourceIdentity, remotePath string, policy ExistingPolicy, generation, transferID uint64, trusted int64, sink progressSink) (written, resumed int64, err error) {
-	return worker.uploadStreamWithOptions(client, openSource, sourceInfo, sourceIdentity, remotePath, policy, generation, transferID, trusted, sink, uploadStreamOptions{sourceModeKnown: true})
+	return worker.uploadStreamWithOptions(client, openSource, sourceInfo, sourceIdentity, remotePath, policy, generation, transferID, trusted, sink,
+		uploadStreamOptions{sourceModeKnown: true, releaseSourceOnPause: true})
 }
 
 // uploadStreamWithOptions writes sourceInfo's content into remotePath through a
@@ -3845,11 +3907,6 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 	if partialExists && (partialInfo.IsDir() || partialInfo.Mode()&os.ModeSymlink != 0) {
 		return 0, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, partial)
 	}
-	source, err := openSource()
-	if err != nil {
-		return 0, 0, err
-	}
-	defer func() { err = errors.Join(err, source.Close()) }()
 	// Only a resume keeps what a partial already holds. Every other upload
 	// starts from an empty file, which O_TRUNC gives in the open request itself
 	// instead of a separate truncate round trip per file. The partial is opened
@@ -3874,6 +3931,31 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 			releaseHandle(false)
 		}
 	}()
+	// The source is opened once the destination's handle is held: waiting for a
+	// place to write never holds a read stream, which is the next scarce thing on
+	// a server that allows only a few. It is still after the conflict rules, so a
+	// conflict costs no read.
+	source, err := openSource()
+	if err != nil {
+		// Nothing will be read, so the destination's handle goes back before the
+		// error does. A partial this upload emptied is not worth a resume, and an
+		// isolated upload's name is one no resume would ever find.
+		closeErr := destination.Close()
+		releaseHandle(closeErr == nil)
+		releaseHandle = nil
+		destination = nil
+		if opts.isolated || !resuming {
+			worker.removeRemotePartial(client, generation, partial)
+		}
+		return 0, 0, nameFailedRequest("open", err)
+	}
+	// A paused transfer closes the source and opens it again on resume, so this
+	// closes whichever one is live when the copy ends.
+	defer func() {
+		if source != nil {
+			err = errors.Join(err, source.Close())
+		}
+	}()
 	closed := false
 	// A partial file is only worth keeping for a resume. One the user gave up
 	// on, and that they did not ask to continue, is removed; one a failure or a
@@ -3886,6 +3968,12 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 		// when a finalization request timed out: the goroutine inside it still
 		// owns the handle until the discarded subsystem releases it.
 		if errors.Is(err, errUploadAbandoned) {
+			// The handle goes with the connection, but the place it holds in the
+			// container goes back now: a stream nobody can end must not keep every
+			// later open of that container waiting.
+			if holder, ok := destination.(openPlaceHolder); ok {
+				holder.releaseOpenPlace()
+			}
 			err = ErrCanceled
 			return
 		}
@@ -3922,8 +4010,14 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 		if trusted <= 0 || trusted > partialInfo.Size() {
 			// Nothing proves the partial continues this source: read it back
 			// and compare it with the source before going on from its end.
-			if err := worker.verifyPrefix(source, destination, partialInfo.Size(), generation, transferID); err != nil {
-				return 0, 0, fmt.Errorf("%w: %s: %v", ErrResumeMismatch, partial, err)
+			if verifyErr := worker.verifyPrefix(source, destination, partialInfo.Size(), generation, transferID); verifyErr != nil {
+				return 0, 0, resumeVerifyFailure(partial, verifyErr)
+			}
+			// The comparison read the destination through a second stream. A
+			// container lends only a few, so the stream goes back now instead of
+			// staying held for the rest of the upload.
+			if reader, ok := destination.(prefixReader); ok {
+				reader.releasePrefixReader()
 			}
 		} else {
 			// The first trusted bytes were written and acknowledged by an
@@ -3986,7 +4080,17 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 		}
 		// Pause: trim any unconfirmed writes past offset, close the remote
 		// handle, and release both handleBudget and largeUploadBudget slots so
-		// other transfers can make progress without exceeding server limits.
+		// other transfers can make progress without exceeding server limits. The
+		// source goes the same way: while the transfer waits on the user it must
+		// not hold a stream the server it reads from counts, or the transfers
+		// still running there can run out of handles waiting for it.
+		if opts.releaseSourceOnPause {
+			closing := source
+			source = nil
+			if sourceErr := closing.Close(); sourceErr != nil {
+				return written, resumed, nameFailedRequest("close", sourceErr)
+			}
+		}
 		if truncErr := destination.Truncate(offset); truncErr != nil {
 			return written, resumed, nameFailedRequest("truncate", truncErr)
 		}
@@ -4012,6 +4116,8 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 			}
 			return written, resumed, ErrCanceled
 		}
+		// The source paused with the transfer; it is opened again once the
+		// destination holds its place, so waiting for one never needs the other.
 		reopenInfo, reopenExists, statErr := remoteLstat(client, partial)
 		if statErr != nil {
 			return written, resumed, statErr
@@ -4028,6 +4134,20 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 			if truncErr := destination.Truncate(offset); truncErr != nil {
 				return written, resumed, nameFailedRequest("truncate", truncErr)
 			}
+		}
+		// The source comes back after the destination's handle is held: the
+		// handle budget is waited for without a source stream in hand, and the
+		// source stream is taken once the place to write it to is settled.
+		if source == nil {
+			source, err = openSource()
+			if err != nil {
+				return written, resumed, nameFailedRequest("open", err)
+			}
+			seeker, ok := source.(io.Seeker)
+			if !ok {
+				return written, resumed, fmt.Errorf("sftp: resume requires a seekable source: %s", remotePath)
+			}
+			sourceSeek = seeker
 		}
 		if pos, seekErr := sourceSeek.Seek(offset, io.SeekStart); seekErr != nil || pos != offset {
 			if seekErr == nil {
@@ -4964,8 +5084,8 @@ func (worker *Worker) downloadFile(client transferRemote, remotePath, localPath 
 		if partialInfo.Size() > size {
 			return 0, 0, fmt.Errorf("%w: %s", ErrResumeMismatch, partial)
 		}
-		if err := worker.verifyPrefix(source, destination, partialInfo.Size(), generation, transferID); err != nil {
-			return 0, 0, fmt.Errorf("%w: %s: %v", ErrResumeMismatch, partial, err)
+		if verifyErr := worker.verifyPrefix(source, destination, partialInfo.Size(), generation, transferID); verifyErr != nil {
+			return 0, 0, resumeVerifyFailure(partial, verifyErr)
 		}
 		resumed = partialInfo.Size()
 	} else {
@@ -5760,6 +5880,17 @@ func (worker *Worker) copyToPausable(destination io.Writer, source io.Reader, ge
 			return written, readErr
 		}
 	}
+}
+
+// resumeVerifyFailure reports why a partial could not be compared with its
+// source. Only a difference of bytes is a mismatch; a read that failed because the
+// server could not answer says so, instead of sending the user to the source of a
+// file that is probably fine.
+func resumeVerifyFailure(partial string, err error) error {
+	if errors.Is(err, ErrResumeMismatch) {
+		return fmt.Errorf("%w: %s: %v", ErrResumeMismatch, partial, err)
+	}
+	return err
 }
 
 func (worker *Worker) verifyPrefix(source, partial io.Reader, size int64, generation, transferID uint64) error {

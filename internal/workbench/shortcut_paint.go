@@ -305,7 +305,10 @@ func (state *State) declareShortcutCaptureDialog() {
 		count := 1
 		hasBinding := state.shortcuts.chords.Chord(state.shortcutCapture).Valid()
 		if state.globalShortcutCapture {
-			hasBinding = state.globalToggleShortcut.Valid()
+			hasBinding = state.globalToggleChoice.Valid()
+			if state.options.GlobalShortcutPortal != nil {
+				actions[0].Label = chordLabel(defaultGlobalToggleShortcut())
+			}
 		}
 		if hasBinding {
 			actions[count] = components.ButtonAction{ID: hitShortcutCaptureDelete, Label: messages.ShortcutsDelete, Variant: components.ButtonDefault}

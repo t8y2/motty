@@ -180,3 +180,24 @@ func TestSendNamesRoundTrip(t *testing.T) {
 		t.Fatal("an unknown answer name became a kind")
 	}
 }
+
+func TestHeldPromptNeedsUserInputAndADifferentPrompt(t *testing.T) {
+	rule := newRule(t, "^Code:")
+	other := newRule(t, ":")
+	other.ID = "fallback"
+	rules := []*Rule{rule, other}
+	var w Watcher
+	w.Fired(rule.ID, "Code: 20s")
+	w.HoldPrompt(rule.ID)
+	if w.Scan("Code: 19s", rules, all) != nil {
+		t.Fatal("countdown redraw retriggered a rule")
+	}
+	w.Scan("Try again", rules, all)
+	if w.Scan("Code: retry", rules, all) != nil {
+		t.Fatal("rejected code retriggered a rule")
+	}
+	w.Typed([]byte("login\r"))
+	if w.Scan("Code: 20s", rules, all) != rule {
+		t.Fatal("new login did not rearm the challenge")
+	}
+}

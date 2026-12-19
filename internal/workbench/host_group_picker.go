@@ -50,7 +50,7 @@ func (state *State) hostGroupPicker() *hostGroupPicker {
 		p.control.SetValidateCreate(validHostGroup)
 		options := make([]components.SingleSelectOption, 0, len(state.hostGroups))
 		for _, group := range state.hostGroups {
-			if group.Name != "" {
+			if !hostGroupIsBucket(group.Name) {
 				options = append(options, components.SingleSelectOption{Value: group.Name})
 			}
 		}

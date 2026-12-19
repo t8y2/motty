@@ -1,0 +1,208 @@
+package sshconn
+
+import (
+	"os/exec"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+// TestZshIntegrationSkipsTheThemeLineForTheFirstPrompt covers a prompt theme
+// that prints its separator line while PS1 expands, the way Powerlevel10k
+// does with PROMPT_ADD_NEWLINE (issue #3533). The line reaches the screen
+// before the prompt text, so the erase Motty puts in front of the prompt
+// clears the row the theme's line already moved to: half of the first prompt
+// stays on screen and a second one appears below it. The integration skips
+// that line for the prompt that replaces the first one and lets it back with
+// the prompt after it.
+func TestZshIntegrationSkipsTheThemeLineForTheFirstPrompt(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skipf("zsh unavailable: %v", err)
+	}
+	// A theme that keeps its separator line in an array of its own and prints
+	// it while PS1 expands.
+	theme := `
+setopt prompt_subst
+typeset -ga _p9k_t=('left' 'right' '' $'\n')
+typeset -gi _p9k_empty_line_idx=4
+_p9k_theme_expand() {
+    [[ -n $_p9k_t[_p9k_empty_line_idx] ]] && print -rn -- THEME-LINE
+    return 0
+}
+functions -M _p9k_theme_expand
+`
+	script := theme + zshIntegration(directoryReportFunction(true)) + "\n" + firstPromptEraseZsh + `
+precmd() { PS1='${$((_p9k_theme_expand()))+}PROMPT> ' }
+precmd
+__motty_report
+print -n -- '<<FIRST>>'
+print -P -- "$PS1"
+print -n -- '<<SECOND>>'
+precmd
+__motty_report
+print -n -- '<<SECOND>>'
+print -P -- "$PS1"
+print
+`
+	out, err := exec.Command(zsh, "-f", "-c", script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("zsh failed: %v\n%s", err, out)
+	}
+	text := string(out)
+	first, second, ok := strings.Cut(text, "<<SECOND>>")
+	if !ok {
+		t.Fatalf("zsh printed %q", text)
+	}
+	first = strings.TrimPrefix(first, "<<FIRST>>")
+	if strings.Contains(first, "THEME-LINE") {
+		t.Errorf("the theme's line reached the prompt that replaces the first one: %q", first)
+	}
+	if !strings.Contains(second, "THEME-LINE") {
+		t.Errorf("the theme's line did not come back with the next prompt: %q", second)
+	}
+}
+
+// TestBashIntegrationReportsPromptsWithoutZshThemeHelpers guards issue #3552:
+// the prompt-theme helpers use Zsh-only parameter syntax (${+name}), which
+// Bash rejects with "bad substitution". Bash runs __motty_report on every
+// prompt, so a helper left in the Bash path printed that error beside the
+// prompt. The first-prompt erase must still be applied and then removed.
+func TestBashIntegrationReportsPromptsWithoutZshThemeHelpers(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skipf("bash unavailable: %v", err)
+	}
+	runtimeDir := t.TempDir()
+	script := "_motty_runtime=" + shellQuote(runtimeDir) + "\n" +
+		bashHooks(directoryReportFunction(false), false) + "\n" + firstPromptEraseBash + `
+__motty_report
+printf '<<FIRST>>%s<<MID>>' "$PS1"
+__motty_report
+printf '<<SECOND>>%s\n' "$PS1"
+`
+	assertPromptRun(t, bash, script)
+}
+
+// TestPtyDirectoryIntegrationReportsPromptsWithoutZshThemeHelpers covers the
+// same leak in the shared pty-only hook, which is written to be parsed by both
+// Bash and Zsh and decides the shell at run time.
+func TestPtyDirectoryIntegrationReportsPromptsWithoutZshThemeHelpers(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skipf("bash unavailable: %v", err)
+	}
+	line := PtyDirectoryIntegration("issue3552", "")
+	if line == "" {
+		t.Fatal("PtyDirectoryIntegration returned an empty line")
+	}
+	script := line + `__motty_oscdir
+printf '<<FIRST>>%s<<MID>>' "$PS1"
+__motty_oscdir
+printf '<<SECOND>>%s\n' "$PS1"
+`
+	assertPromptRun(t, bash, script)
+}
+
+// TestPtyDirectoryIntegrationSkipsTheThemeLineForTheFirstPrompt keeps the
+// issue #3533 fix on the shared pty hook too: its Zsh branch defines the
+// separator helpers, while the Bash branch defines no-ops for them.
+func TestPtyDirectoryIntegrationSkipsTheThemeLineForTheFirstPrompt(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skipf("zsh unavailable: %v", err)
+	}
+	theme := `
+setopt prompt_subst
+typeset -ga _p9k_t=('left' 'right' '' $'\n')
+typeset -gi _p9k_empty_line_idx=4
+_p9k_theme_expand() {
+    [[ -n $_p9k_t[_p9k_empty_line_idx] ]] && print -rn -- THEME-LINE
+    return 0
+}
+functions -M _p9k_theme_expand
+`
+	line := PtyDirectoryIntegration("issue3533", "")
+	if line == "" {
+		t.Fatal("PtyDirectoryIntegration returned an empty line")
+	}
+	script := theme + line + `
+precmd() { PS1='${$((_p9k_theme_expand()))+}PROMPT> ' }
+precmd
+__motty_oscdir
+print -n -- '<<FIRST>>'
+print -P -- "$PS1"
+precmd
+__motty_oscdir
+print -n -- '<<SECOND>>'
+print -P -- "$PS1"
+print
+`
+	out, err := exec.Command(zsh, "-f", "-c", script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("zsh failed: %v\n%s", err, out)
+	}
+	text := string(out)
+	_, rest, ok := strings.Cut(text, "<<FIRST>>")
+	if !ok {
+		t.Fatalf("zsh printed %q", text)
+	}
+	first, second, ok := strings.Cut(rest, "<<SECOND>>")
+	if !ok {
+		t.Fatalf("zsh printed %q", text)
+	}
+	if strings.Contains(first, "THEME-LINE") {
+		t.Errorf("the theme's line reached the prompt that replaces the first one: %q", first)
+	}
+	if !strings.Contains(second, "THEME-LINE") {
+		t.Errorf("the theme's line did not come back with the next prompt: %q", second)
+	}
+}
+
+// assertPromptRun runs script in bash and checks that two prompts are reported
+// without a shell error, that the first prompt carries the replacement erase,
+// and that the second one no longer does.
+func assertPromptRun(t *testing.T, bash, script string) {
+	t.Helper()
+	var stderr strings.Builder
+	cmd := exec.Command(bash, "--noprofile", "--norc", "-c", script)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("bash failed: %v\nstdout: %s\nstderr: %s", err, out, stderr.String())
+	}
+	if stderr.Len() != 0 {
+		t.Errorf("bash wrote to stderr: %q", stderr.String())
+	}
+	text := string(out)
+	_, first, ok := strings.Cut(text, "<<FIRST>>")
+	if !ok {
+		t.Fatalf("bash printed %q", text)
+	}
+	first, second, ok := strings.Cut(first, "<<MID>>")
+	if !ok {
+		t.Fatalf("bash printed %q", text)
+	}
+	if !strings.Contains(first, "motty-first-prompt") {
+		t.Errorf("the first prompt did not carry the replacement erase: %q", first)
+	}
+	_, second, ok = strings.Cut(second, "<<SECOND>>")
+	if !ok {
+		t.Fatalf("bash printed %q", text)
+	}
+	if strings.Contains(second, "motty-first-prompt") {
+		t.Errorf("the replacement erase stayed on the second prompt: %q", second)
+	}
+}

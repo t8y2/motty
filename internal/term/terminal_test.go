@@ -249,6 +249,64 @@ func TestRepeatedEraseDisplayDoesNotGrowScrollbackWithRefreshFrames(t *testing.T
 	expectText(t, term, "")
 }
 
+func TestMainScreenClearBetweenProgramsWithoutCommandMarkers(t *testing.T) {
+	screen := New(20, 5, 100)
+	const start = "\x1b[?1h\x1b=\x1b[?25l\x1b[H\x1b[2J"
+	feed(screen, "$ top\r\n"+start+"first top")
+	// Enter goes to top while it is running. Its redraw stays out of history.
+	screen.AllowScrollbackOnClear()
+	feed(screen, "\x1b[H\x1b[2Jlast frame\x1b[?1l\x1b>\r\n\x1b[?25h$ top")
+	screen.AllowScrollbackOnClear()
+	feed(screen, "\r\n"+start+"second top")
+	screen.Scroll(5)
+	expectText(t, screen, "$ top\nlast frame\n$ top\nsecond top")
+}
+
+func TestMainScreenClearAfterTopEditsItsRefreshInterval(t *testing.T) {
+	screen := New(20, 6, 100)
+	const keypad, normal = "\x1b[?1h\x1b=", "\x1b[?1l\x1b>"
+	const clear = "\x1b[H\x1b[2J"
+	feed(screen, "$ top\r\n"+keypad+"\x1b[?25l"+clear+"top\x1b[?25h")
+	// top shows the cursor for the interval prompt, then clears for help.
+	screen.AllowScrollbackOnClear()
+	feed(screen, "\x1b[?25l"+clear+"help"+clear+"last frame"+normal+"\r\n\x1b[?25h")
+	// A line editor can enable the application keypad at its own prompt.
+	feed(screen, keypad+"$ top")
+	screen.AllowScrollbackOnClear()
+	feed(screen, normal+"\r\n"+keypad+"\x1b[?25l"+clear+"second top")
+	screen.Scroll(6)
+	expectText(t, screen, "$ top\nlast frame\n$ top\nsecond top")
+}
+
+func TestLocalInputDoesNotRestoreErasedHistoryOrSaveRedraws(t *testing.T) {
+	const clear = "\x1b[H\x1b[2J"
+	for _, test := range []struct{ name, output string }{
+		{"erased history", "discard\x1b[3J"},
+		{"mouse reporting", clear + "\x1b[?1000hmenu"},
+		{"hidden cursor", clear + "\x1b[?25lframe"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			screen := New(20, 5, 100)
+			feed(screen, test.output)
+			screen.AllowScrollbackOnClear()
+			feed(screen, clear+"new frame")
+			if got := screen.Scrollback(); got != 0 {
+				t.Fatalf("scrollback contains %d erased or redrawn rows", got)
+			}
+		})
+	}
+}
+
+func TestLocalInputDoesNotOverrideReportedCommandStart(t *testing.T) {
+	screen := New(20, 5, 100)
+	screen.SetPromptToken("t")
+	feed(screen, "$ docker stats\r\n\x1b]133;C;motty=t\x07\x1b[H\x1b[2Jframe one\r\nmore")
+	screen.AllowScrollbackOnClear()
+	feed(screen, "\x1b[H\x1b[2Jframe two")
+	screen.Scroll(5)
+	expectText(t, screen, "$ docker stats\nframe two")
+}
+
 func TestCommandStartAllowsANewMainScreenClearInScrollback(t *testing.T) {
 	term := New(12, 4, 100)
 	term.SetPromptToken("t")

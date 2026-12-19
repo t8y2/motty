@@ -62,8 +62,10 @@ func (state *State) historyClearing() bool {
 func (state *State) resetHistorySuggestions() {
 	state.forgetCompletionHistory()
 	state.closeCompletionList()
-	state.history.entries = nil
-	state.history.ranked = nil
+	state.history.panel.entries = nil
+	state.history.panel.ranked = nil
+	state.history.panel.rankKey = ""
+	state.history.anchors = nil
 	for index := range state.sessions {
 		if t := state.sessions[index].term; t != nil {
 			t.recorder.Reset()

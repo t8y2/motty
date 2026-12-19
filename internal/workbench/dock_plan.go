@@ -35,6 +35,15 @@ type panelDock struct {
 	set  bool
 	// height is the panel's height at the bottom, zero for the default.
 	height float32
+	// partner is the panel stacked with this one in the same left or right
+	// column, as sidePanel+1; zero when it stands alone. top and share say which
+	// of the pair is above and the top panel's fraction of the column height.
+	partner uint8
+	top     bool
+	share   float32
+	// anchor keeps the stacked column in this panel's place in the dock order;
+	// dropping another panel onto it keeps the target's column where it stood.
+	anchor bool
 }
 
 // panelEdge is the edge the panel is docked to.
@@ -48,6 +57,136 @@ func (state *State) panelEdge(panel sidePanel) components.DockEdge {
 	return components.DockRight
 }
 
+// panelStackPartner reports the panel stacked with panel in the same column.
+// A stack is valid only when both panels name each other and share a side edge.
+func (state *State) panelStackPartner(panel sidePanel) (sidePanel, bool) {
+	dock := state.panelDocks[panel]
+	if dock.partner == 0 {
+		return 0, false
+	}
+	other := sidePanel(dock.partner - 1)
+	if other == panel || int(other) >= int(sidePanelCount) {
+		return 0, false
+	}
+	if state.panelDocks[other].partner != uint8(panel)+1 {
+		return 0, false
+	}
+	edge := state.panelEdge(panel)
+	if edge == components.DockBottom || state.panelEdge(other) != edge {
+		return 0, false
+	}
+	return other, true
+}
+
+// panelStackShare is the top panel's fraction of its column, between the
+// limits that keep both halves usable.
+func (state *State) panelStackShare(panel sidePanel) float32 {
+	share := state.panelDocks[panel].share
+	if partner, ok := state.panelStackPartner(panel); ok {
+		if other := state.panelDocks[partner].share; other > 0 {
+			share = other
+		}
+	}
+	if share <= 0 {
+		return 0.5
+	}
+	return min(max(share, 0.15), 0.85)
+}
+
+func (state *State) setPanelStackShare(panel sidePanel, share float32) {
+	share = min(max(share, 0.15), 0.85)
+	state.panelDocks[panel].share = share
+	if partner, ok := state.panelStackPartner(panel); ok {
+		state.panelDocks[partner].share = share
+	}
+}
+
+// clearPanelStack breaks the stack panel stands in, keeping both panels' edges
+// and sizes.
+func (state *State) clearPanelStack(panel sidePanel) {
+	clearPanelStackIn(&state.panelDocks, panel)
+}
+
+func clearPanelStackIn(docks *[sidePanelCount]panelDock, panel sidePanel) {
+	dock := &docks[panel]
+	if dock.partner == 0 {
+		return
+	}
+	other := sidePanel(dock.partner - 1)
+	dock.partner, dock.top, dock.share, dock.anchor = 0, false, 0, false
+	if other != panel && int(other) < int(sidePanelCount) {
+		od := &docks[other]
+		if od.partner == uint8(panel)+1 {
+			od.partner, od.top, od.share, od.anchor = 0, false, 0, false
+		}
+	}
+}
+
+// setPanelStack stacks panel with target in target's column, panel above when
+// above is true. An existing stack either panel stood in is broken first.
+func (state *State) setPanelStack(panel, target sidePanel, above bool) {
+	if panel == target {
+		return
+	}
+	edge := state.panelEdge(target)
+	if edge == components.DockBottom {
+		return
+	}
+	state.clearPanelStack(panel)
+	state.clearPanelStack(target)
+	pd, td := &state.panelDocks[panel], &state.panelDocks[target]
+	pd.edge, pd.set = edge, true
+	td.edge, td.set = edge, true
+	pd.partner, pd.top, pd.share, pd.anchor = uint8(target)+1, above, 0.5, false
+	td.partner, td.top, td.share, td.anchor = uint8(panel)+1, !above, 0.5, true
+	state.reconcileWorkspacePanels(state.viewport, panel)
+	state.reconcileWorkspacePanels(state.viewport, target)
+	state.panelDockChanged()
+}
+
+// panelStackColumnRect is the whole column a panel stands in: its partner's
+// rect too when they share a stack.
+func (state *State) panelStackColumnRect(plan dockPlan, panel sidePanel) gfx.Rect {
+	rect := plan.rect(panel)
+	if partner, ok := state.panelStackPartner(panel); ok && plan.docked(partner) {
+		other := plan.rect(partner)
+		x, y := min(rect.X, other.X), min(rect.Y, other.Y)
+		right, bottom := max(rect.Right(), other.Right()), max(rect.Bottom(), other.Bottom())
+		return gfx.Rect{X: x, Y: y, Width: right - x, Height: bottom - y}
+	}
+	return rect
+}
+
+// panelStackOuterGrip reports whether at is in the outer strip of area where a
+// drag makes a new column instead of splitting a panel it is over.
+func panelStackOuterGrip(area gfx.Rect, at gfx.Point) bool {
+	const grip = float32(24)
+	return at.X-area.X <= grip || area.Right()-at.X <= grip
+}
+
+// panelStackDropAt reports the docked panel at the pointer the dragged panel
+// can stack with, and whether it would stand above it.
+func (state *State) panelStackDropAt(panel sidePanel, at gfx.Point) (sidePanel, bool, bool) {
+	if panel.windowLevel() && state.rdpWorkspaceHostsOverlay() {
+		return 0, false, false
+	}
+	plan, _ := state.panelPlan(panel, state.viewport)
+	for other := sidePanel(0); other < sidePanelCount; other++ {
+		if other == panel || !plan.docked(other) || state.panelEdge(other) == components.DockBottom {
+			continue
+		}
+		if other.windowLevel() != panel.windowLevel() {
+			continue
+		}
+		if !pointInRect(at.X, at.Y, plan.rect(other)) {
+			continue
+		}
+		column := state.panelStackColumnRect(plan, other)
+		return other, at.Y < column.Y+column.Height/2, true
+	}
+	return 0, false, false
+}
+
 // panelOnLeft reports whether the panel is docked at the left.
 func (state *State) panelOnLeft(panel sidePanel) bool {
 	return state.panelEdge(panel) == components.DockLeft
@@ -57,6 +196,9 @@ func (state *State) panelOnLeft(panel sidePanel) bool {
 type dockPlan struct {
 	content gfx.Rect
 	at      [sidePanelCount]components.DockPlacement
+	// stackAt is the horizontal gap between a stacked pair, stored on the lower
+	// panel; zero when the panel is not the lower half of a stack.
+	stackAt [sidePanelCount]gfx.Rect
 }
 
 // docked reports whether the panel has its place beside the content.
@@ -77,15 +219,122 @@ func (level *dockLevel) add(panel sidePanel, spec components.DockPanel) {
 	level.n++
 }
 
-// solve runs DockScaled over the level's panels inside bounds.
-func (level *dockLevel) solve(bounds gfx.Rect, minContent gfx.Size, scale float32) dockPlan {
+// solve runs DockScaled over the level's panels inside bounds. Panels stacked
+// in one column share a single Dock column: the top panel's width decides the
+// column, and the column's height is divided between the pair.
+func (level *dockLevel) solve(state *State, bounds gfx.Rect, minContent gfx.Size, scale float32) dockPlan {
 	var plan dockPlan
+	type dockGroup struct {
+		top, bottom sidePanel
+		stacked     bool
+	}
+	var specs [sidePanelCount]components.DockPanel
+	var groups [sidePanelCount]dockGroup
+	groupCount := 0
+	var used [sidePanelCount]bool
+	var present [sidePanelCount]bool
+	var order [sidePanelCount]int
+	specFor := func(panel sidePanel) components.DockPanel {
+		for i := 0; i < level.n; i++ {
+			if level.panels[i] == panel {
+				return level.specs[i]
+			}
+		}
+		return components.DockPanel{}
+	}
+	for i := 0; i < level.n; i++ {
+		present[level.panels[i]] = true
+		order[level.panels[i]] = i
+	}
+	for i := 0; i < level.n; i++ {
+		panel := level.panels[i]
+		if used[panel] {
+			continue
+		}
+		if partner, ok := state.panelStackPartner(panel); ok && present[partner] && !used[partner] {
+			anchor := panel
+			pa, pb := state.panelDocks[panel].anchor, state.panelDocks[partner].anchor
+			switch {
+			case pb && !pa:
+				anchor = partner
+			case pa && !pb:
+				anchor = panel
+			case order[partner] < order[panel]:
+				anchor = partner
+			}
+			if anchor == partner {
+				// The target's slot comes later in the level; leave both panels for
+				// that slot so the shared column stays where the target stood.
+				continue
+			}
+			used[panel] = true
+			used[partner] = true
+			top, bottom := panel, partner
+			if !state.panelDocks[panel].top {
+				top, bottom = partner, panel
+			}
+			specs[groupCount] = stackDockSpec(specFor(top), specFor(bottom))
+			groups[groupCount] = dockGroup{top: top, bottom: bottom, stacked: true}
+			groupCount++
+			continue
+		}
+		used[panel] = true
+		specs[groupCount] = specFor(panel)
+		groups[groupCount] = dockGroup{top: panel}
+		groupCount++
+	}
 	var placements [sidePanelCount]components.DockPlacement
-	plan.content = components.DockScaled(bounds, minContent, dockGap, scale, level.specs[:level.n], placements[:level.n])
-	for i := range level.n {
-		plan.at[level.panels[i]] = placements[i]
+	plan.content = components.DockScaled(bounds, minContent, dockGap, scale, specs[:groupCount], placements[:groupCount])
+	for i := 0; i < groupCount; i++ {
+		group, placement := groups[i], placements[i]
+		if !group.stacked {
+			plan.at[group.top] = placement
+			continue
+		}
+		if !placement.Docked {
+			plan.at[group.top] = placement
+			continue
+		}
+		column := placement.Panel
+		gap := dockGap
+		if scale > 0 {
+			gap = gfx.SnapBorderWidth(dockGap, scale)
+		}
+		usable := max(column.Height-gap, 0)
+		topHeight := usable * state.panelStackShare(group.top)
+		if scale > 0 {
+			topHeight = gfx.SnapEdge(topHeight, scale)
+		}
+		topHeight = min(max(topHeight, 0), usable)
+		topPlacement := placement
+		topPlacement.Panel = gfx.Rect{X: column.X, Y: column.Y, Width: column.Width, Height: topHeight}
+		bottomPlacement := components.DockPlacement{Docked: true}
+		bottomPlacement.Panel = gfx.Rect{X: column.X, Y: column.Y + topHeight + gap, Width: column.Width, Height: max(usable-topHeight, 0)}
+		plan.at[group.top] = topPlacement
+		plan.at[group.bottom] = bottomPlacement
+		plan.stackAt[group.bottom] = gfx.Rect{X: column.X, Y: column.Y + topHeight, Width: column.Width, Height: gap}
 	}
 	return plan
+}
+
+// stackDockSpec merges the dock constraints of two panels sharing one column:
+// the column is as wide as either asks for, as narrow as either may become,
+// keeps the stronger priority and the larger content reserve.
+func stackDockSpec(top, bottom components.DockPanel) components.DockPanel {
+	out := top
+	out.Extent = max(top.Extent, bottom.Extent)
+	out.Min = max(stackDockMin(top), stackDockMin(bottom))
+	out.Span = max(top.Span, bottom.Span)
+	out.Keep = max(top.Keep, bottom.Keep)
+	out.Rank = min(top.Rank, bottom.Rank)
+	return out
+}
+
+func stackDockMin(panel components.DockPanel) float32 {
+	if panel.Min > 0 {
+		return min(panel.Min, panel.Extent)
+	}
+	return panel.Extent
 }
 
 // dockSpec is the panel's declaration for Dock: the width its own state asks for
@@ -118,8 +367,17 @@ func (state *State) panelBottomHeight(panel sidePanel, room float32) float32 {
 func (state *State) setPanelEdge(panel sidePanel, edge components.DockEdge) {
 	dock := &state.panelDocks[panel]
 	if dock.set && dock.edge == edge {
+		if dock.partner != 0 {
+			state.clearPanelStack(panel)
+			state.reconcileWorkspacePanels(state.viewport, panel)
+			state.panelDockChanged()
+		}
 		return
 	}
+	if dock.partner != 0 {
+		state.clearPanelStack(panel)
+	}
+	dock = &state.panelDocks[panel]
 	dock.edge, dock.set = edge, true
 	state.reconcileWorkspacePanels(state.viewport, panel)
 	state.panelDockChanged()
@@ -142,22 +400,27 @@ func (state *State) windowDockPlan(size gfx.Size) dockPlan {
 	var level dockLevel
 	hosts := state.hostsPanel.open && frame.Width >= hostsPanelMinFrame
 	floating := hosts && state.rdpWorkspaceHostsOverlay()
-	if hosts && !floating {
+	hostsDocked := hosts && !floating
+	if hostsDocked {
 		level.add(sidePanelHosts, state.dockSpec(sidePanelHosts, state.hostsPanelWidth(frame.Width), frame))
 	}
+	stackedHostsMux := false
+	if partner, ok := state.panelStackPartner(sidePanelHosts); ok && partner == sidePanelMux {
+		stackedHostsMux = hostsDocked
+	}
 	muxFrame := frame.Width
-	if hosts && !floating {
+	if hostsDocked && !stackedHostsMux {
 		muxFrame -= state.hostsPanelWidth(frame.Width) + dockGap
 	}
-	if state.mux.open && !state.terminalOnly && muxFrame >= muxPanelMinFrame {
+	if state.mux.open && !state.terminalOnly && (stackedHostsMux || muxFrame >= muxPanelMinFrame) {
 		level.add(sidePanelMux, state.dockSpec(sidePanelMux, state.muxPanelWidth(muxFrame), frame))
 	}
-	plan := level.solve(frame, gfx.Size{Width: minPaneWidth, Height: minPaneHeight}, state.snapScale)
+	plan := level.solve(state, frame, gfx.Size{Width: minPaneWidth, Height: minPaneHeight}, state.snapScale)
 	if floating {
 		var overlay dockLevel
 		room := plan.content
 		overlay.add(sidePanelHosts, state.dockSpec(sidePanelHosts, state.hostsPanelWidth(room.Width), room))
-		plan.at[sidePanelHosts] = overlay.solve(room, gfx.Size{}, state.snapScale).at[sidePanelHosts]
+		plan.at[sidePanelHosts] = overlay.solve(state, room, gfx.Size{}, state.snapScale).at[sidePanelHosts]
 	}
 	return plan
 }
@@ -166,8 +429,12 @@ func (state *State) windowDockPlan(size gfx.Size) dockPlan {
 // "right" or "bottom"; empty while it stands at its default) and its height at
 // the bottom.
 type savedPanelDock struct {
-	Edge   string  `json:"edge,omitempty"`
-	Height float32 `json:"height,omitempty"`
+	Edge        string  `json:"edge,omitempty"`
+	Height      float32 `json:"height,omitempty"`
+	Stack       string  `json:"stack,omitempty"`
+	StackTop    bool    `json:"stack_top,omitempty"`
+	StackShare  float32 `json:"stack_share,omitempty"`
+	StackAnchor bool    `json:"stack_anchor,omitempty"`
 }
 
 // savedPanelDocks names the panels one by one, so a panel added later is a new
@@ -179,6 +446,7 @@ type savedPanelDocks struct {
 	Notes     savedPanelDock `json:"notes,omitzero"`
 	Assistant savedPanelDock `json:"assistant,omitzero"`
 	Mux       savedPanelDock `json:"mux,omitzero"`
+	History   savedPanelDock `json:"history,omitzero"`
 }
 
 func (docks *savedPanelDocks) panel(panel sidePanel) *savedPanelDock {
@@ -193,6 +461,10 @@ func (docks *savedPanelDocks) panel(panel sidePanel) *savedPanelDock {
 		return &docks.Notes
 	case sidePanelAssistant:
 		return &docks.Assistant
+	case sidePanelMux:
+		return &docks.Mux
+	case sidePanelHistory:
+		return &docks.History
 	}
 	return &docks.Mux
 }
@@ -208,6 +480,12 @@ func (state *State) savedPanelDocks() *savedPanelDocks {
 			out.Edge = dockEdgeNames[dock.edge]
 		}
 		out.Height = dock.height
+		if other, ok := state.panelStackPartner(panel); ok {
+			out.Stack = panelDockName(other)
+			out.StackTop = dock.top
+			out.StackShare = dock.share
+			out.StackAnchor = dock.anchor
+		}
 	}
 	return &docks
 }
@@ -224,8 +502,65 @@ func (state *State) restorePanelDocks(saved *savedPanelDocks) {
 				dock.edge, dock.set = components.DockEdge(edge), true
 			}
 		}
+		if in.Stack != "" {
+			if other, ok := panelFromDockName(in.Stack); ok && other != panel {
+				dock.partner = uint8(other) + 1
+				dock.top = in.StackTop
+				dock.share = in.StackShare
+			}
+		}
 		state.panelDocks[panel] = dock
 	}
+	for panel := sidePanel(0); panel < sidePanelCount; panel++ {
+		dock := &state.panelDocks[panel]
+		if dock.partner == 0 {
+			continue
+		}
+		other := sidePanel(dock.partner - 1)
+		if int(other) >= int(sidePanelCount) || other == panel || state.panelDocks[other].partner != uint8(panel)+1 ||
+			state.panelEdge(panel) == components.DockBottom || state.panelEdge(other) != state.panelEdge(panel) {
+			dock.partner, dock.top, dock.share, dock.anchor = 0, false, 0, false
+			continue
+		}
+		if panel < other {
+			od := &state.panelDocks[other]
+			od.top = !dock.top
+			if dock.anchor && od.anchor {
+				od.anchor = false
+			}
+			share := state.panelStackShare(panel)
+			dock.share, od.share = share, share
+		}
+	}
+}
+
+// panelDockName is the saved-state name of a panel, the reverse of
+// panelFromDockName.
+func panelDockName(panel sidePanel) string {
+	switch panel {
+	case sidePanelHosts:
+		return "hosts"
+	case sidePanelFiles:
+		return "files"
+	case sidePanelMonitor:
+		return "monitor"
+	case sidePanelNotes:
+		return "notes"
+	case sidePanelAssistant:
+		return "assistant"
+	case sidePanelMux:
+		return "mux"
+	}
+	return ""
+}
+
+func panelFromDockName(name string) (sidePanel, bool) {
+	for panel := sidePanel(0); panel < sidePanelCount; panel++ {
+		if panelDockName(panel) == name {
+			return panel, true
+		}
+	}
+	return 0, false
 }
 
 // dockDividerIDs are the identities of the dividers, by panel.
@@ -236,7 +571,12 @@ var dockDividerIDs = [sidePanelCount]gfx.ID{
 	sidePanelNotes:     hitNoteSidebarDivider,
 	sidePanelAssistant: hitAIDivider,
 	sidePanelMux:       hitMuxDivider,
+	sidePanelHistory:   hitHistoryPanelDivider,
 }
+
+// dockStackHits names the horizontal dividers between stacked panels.
+var dockStackHits = tree.Feature("dock-stack")
+var hitDockStackDivider = tree.Sub(dockStackHits, tree.Name("divider"))
 
 // dockPanelOfDivider is the panel whose divider the target is.
 func dockPanelOfDivider(target gfx.ID) (sidePanel, bool) {
@@ -325,7 +665,11 @@ func (state *State) setSidePanelWidth(panel sidePanel, width float32, room gfx.R
 		state.hostsPanel.width = width
 	case sidePanelMux:
 		inner := room.Width
-		if state.hostsPanel.open && room.Width >= hostsPanelMinFrame && !state.rdpWorkspaceHostsOverlay() {
+		stackedHosts := false
+		if partner, ok := state.panelStackPartner(sidePanelMux); ok && partner == sidePanelHosts {
+			stackedHosts = true
+		}
+		if state.hostsPanel.open && room.Width >= hostsPanelMinFrame && !state.rdpWorkspaceHostsOverlay() && !stackedHosts {
 			inner -= state.hostsPanelWidth(room.Width) + dockGap
 		}
 		width = fit(muxPanelMinWidth, min(muxPanelMaxWidth, inner*muxPanelMaxShare))
@@ -333,6 +677,12 @@ func (state *State) setSidePanelWidth(panel sidePanel, width float32, room gfx.R
 			return -1
 		}
 		state.mux.width = width
+	case sidePanelHistory:
+		width = fit(historyPanelMinWidth, min(historyPanelMaxWidth, room.Width*historyPanelMaxShare))
+		if width == state.history.panel.width {
+			return -1
+		}
+		state.history.panel.width = width
 	case sidePanelNotes:
 		v := state.noteSidebars[state.deck.ActiveWorkspace()]
 		if v == nil {
@@ -408,10 +758,22 @@ func (state *State) dockPanelShown(panel sidePanel) bool {
 func (state *State) dockDividerPointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
 	if state.modal != modalNone {
 		state.dockDragPanel = 0
+		state.dockStackDragPanel = 0
 		return gfx.EventResult{}, false
+	}
+	if state.dockStackDragPanel != 0 {
+		return state.dockStackDividerPointer(event)
 	}
 	primary := event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone
 	if event.Kind == gfx.PointerDown && primary {
+		if slot, ok := event.Target.In(hitDockStackDivider); ok && slot >= 0 && slot < int(sidePanelCount) {
+			panel := sidePanel(slot)
+			if _, stacked := state.panelStackPartner(panel); stacked && state.dockPanelShown(panel) {
+				state.dockStackDragPanel, state.dockStackDragWorkspace = uint8(panel)+1, state.deck.ActiveWorkspace()
+				state.dockStackDragFrom, state.dockStackDragStart = event.Y, state.panelStackShare(panel)
+				return gfx.EventResult{Handled: true}, true
+			}
+		}
 		if panel, ok := dockPanelOfDivider(event.Target); ok && state.dockPanelShown(panel) {
 			if state.panelExtent(panel, event.Viewport) <= 0 {
 				return gfx.EventResult{}, false
@@ -441,6 +803,46 @@ func (state *State) dockDividerPointer(event gfx.PointerEvent) (gfx.EventResult,
 	return gfx.EventResult{Handled: true, Repaint: true}, true
 }
 
+// dockStackDividerPointer follows the horizontal divider of a stacked column,
+// changing the top panel's share of the column as the pointer moves.
+func (state *State) dockStackDividerPointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
+	if state.dockStackDragPanel == 0 {
+		return gfx.EventResult{}, false
+	}
+	if state.dockStackDragWorkspace != state.deck.ActiveWorkspace() {
+		state.dockStackDragPanel = 0
+		return gfx.EventResult{}, false
+	}
+	panel := sidePanel(state.dockStackDragPanel - 1)
+	switch event.Kind {
+	case gfx.PointerMove, gfx.PointerUp:
+		plan, _ := state.panelPlan(panel, event.Viewport)
+		top, bottom := panel, panel
+		if partner, ok := state.panelStackPartner(panel); ok {
+			if state.panelDocks[panel].top {
+				top, bottom = panel, partner
+			} else {
+				top, bottom = partner, panel
+			}
+		}
+		gap := plan.stackAt[bottom].Height
+		usable := plan.at[top].Panel.Height + plan.at[bottom].Panel.Height
+		if usable > 0 {
+			share := state.dockStackDragStart + (event.Y-state.dockStackDragFrom)/usable
+			state.setPanelStackShare(panel, share)
+			state.chrome.geometry.valid = false
+			state.refitDockedPanels()
+		}
+		_ = gap
+	}
+	if event.Kind == gfx.PointerUp || event.Kind == gfx.PointerExit {
+		state.dockStackDragPanel = 0
+		state.save()
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: state.activeTerminalFocusHit()}, true
+	}
+	return gfx.EventResult{Handled: true, Repaint: true}, true
+}
+
 // dockAxis is the pointer's position along the direction in which dragging the
 // panel's divider makes it larger: toward the content.
 func (state *State) dockAxis(panel sidePanel, x, y float32) float32 {
@@ -458,6 +860,9 @@ func (state *State) dockAxis(panel sidePanel, x, y float32) float32 {
 func (state *State) dockDividerKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	if event.Release || event.Modifiers != 0 {
 		return gfx.EventResult{}, false
+	}
+	if slot, ok := event.Target.In(hitDockStackDivider); ok && slot >= 0 && slot < int(sidePanelCount) {
+		return state.dockStackDividerKey(sidePanel(slot), event)
 	}
 	panel, ok := dockPanelOfDivider(event.Target)
 	if !ok || !state.dockPanelShown(panel) {
@@ -494,6 +899,36 @@ func (state *State) dockDividerKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	return gfx.EventResult{Handled: true, Repaint: true}, true
 }
 
+// dockStackDividerKey resizes a stacked column from its horizontal divider:
+// Up moves the divider up (shrinking the top panel), Down moves it down, and
+// Home and End take the top panel to its least and its most.
+func (state *State) dockStackDividerKey(panel sidePanel, event gfx.KeyEvent) (gfx.EventResult, bool) {
+	if _, ok := state.panelStackPartner(panel); !ok || !state.dockPanelShown(panel) {
+		return gfx.EventResult{}, false
+	}
+	plan, _ := state.panelPlan(panel, state.viewport)
+	if plan.stackAt[panel].Height <= 0 {
+		return gfx.EventResult{}, false
+	}
+	share := state.panelStackShare(panel)
+	const step = float32(0.05)
+	switch event.Key {
+	case gfx.KeyUp:
+		share -= step
+	case gfx.KeyDown:
+		share += step
+	case gfx.KeyHome:
+		share = 0
+	case gfx.KeyEnd:
+		share = 1
+	default:
+		return gfx.EventResult{}, false
+	}
+	state.setPanelStackShare(panel, share)
+	state.panelDockChanged()
+	return gfx.EventResult{Handled: true, Repaint: true}, true
+}
+
 // dockShrinkKey is the arrow that makes a panel smaller when grow makes it larger.
 func dockShrinkKey(grow gfx.Key) gfx.Key {
 	switch grow {
@@ -512,10 +947,54 @@ const dockDividerHit = float32(8)
 // another panel stands to its right in the bottom band, the separator along the
 // seam Dock left between them.
 func (state *State) declareDockPlacement(panel sidePanel, label string, placement components.DockPlacement) {
-	state.declareDockDivider(panel, label, placement.Divider, gfx.Point{}, true)
+	if placement.Divider.Width > 0 && placement.Divider.Height > 0 {
+		state.declareDockDivider(panel, label, placement.Divider, gfx.Point{}, true)
+	}
 	if seam := placement.Seam; seam.Width > 0 && seam.Height > 0 {
 		ui.Slot().Absolute().Left(seam.X).Top(seam.Y).Width(seam.Width).Height(seam.Height).Background(state.pal.line)
 	}
+	plan, _ := state.panelPlan(panel, state.viewport)
+	if gap := plan.stackAt[panel]; gap.Width > 0 && gap.Height > 0 {
+		state.declareStackDivider(panel, label, gap)
+	}
+}
+
+// declareStackDivider declares the horizontal divider between two panels
+// stacked in one column: the strip the user drags to change their shares.
+func (state *State) declareStackDivider(panel sidePanel, label string, gap gfx.Rect) {
+	id := hitDockStackDivider.At(int(panel))
+	thickness := dockDividerHit
+	across := gap.Height
+	lead := (thickness - across) / 2
+	strip := gap
+	strip.Y, strip.Height = gap.Y-lead, thickness
+	canvas := ui.Canvas()
+	theme := state.Theme()
+	focused := canvas != nil && canvas.FocusVisible() == id
+	pressed := canvas != nil && canvas.Pressed() == id
+	hovered := canvas != nil && canvas.Hovered() == id
+	ui.Column().Absolute().Left(strip.X).Top(strip.Y).Width(strip.Width).Height(strip.Height).
+		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleSeparator, Cursor: gfx.PointerCursorResizeVertical}).Children(func() {
+		mark := func(offset, across, overshoot float32) (x, y, w, h float32) {
+			return -overshoot, offset, strip.Width + 2*overshoot, across
+		}
+		if focused {
+			ring := theme.Ring
+			ring.Alpha *= 0.50
+			x, y, w, h := mark(-1, thickness+2, 1)
+			ui.Slot().Absolute().Left(x).Top(y).Width(w).Height(h).Radius(2).Background(ring)
+		}
+		x, y, w, h := mark(lead, across, 0)
+		ui.Slot().Absolute().Left(x).Top(y).Width(w).Height(h).Background(state.pal.line)
+		if !focused && (hovered || pressed) {
+			accent := theme.Ring
+			if pressed {
+				accent = theme.Primary
+			}
+			x, y, w, h := mark(lead+(across-3)/2, 3, 1)
+			ui.Slot().Absolute().Left(x).Top(y).Width(w).Height(h).Radius(1).Background(accent)
+		}
+	})
 }
 
 // declareDockDivider declares the divider of a panel: the strip the user drags,
@@ -622,11 +1101,31 @@ func (state *State) panelOutermost(panel sidePanel, size gfx.Size) bool {
 		return true
 	}
 	plan := state.workspaceDockPlan(state.deck.ActiveWorkspace(), size)
-	for _, outer := range workspaceDockOrder {
-		if outer == panel {
-			return true
+	if edge == components.DockBottom {
+		for _, outer := range workspaceDockOrder {
+			if outer == panel {
+				return true
+			}
+			if plan.docked(outer) && state.panelEdge(outer) == edge {
+				return false
+			}
 		}
-		if plan.docked(outer) && state.panelEdge(outer) == edge {
+		return true
+	}
+	if !plan.docked(panel) {
+		return false
+	}
+	column := state.panelStackColumnRect(plan, panel)
+	partner, stacked := state.panelStackPartner(panel)
+	for _, other := range workspaceDockOrder {
+		if other == panel || !plan.docked(other) || state.panelEdge(other) != edge || (stacked && other == partner) {
+			continue
+		}
+		otherColumn := state.panelStackColumnRect(plan, other)
+		if edge == components.DockLeft && otherColumn.X < column.X-0.5 {
+			return false
+		}
+		if edge == components.DockRight && otherColumn.Right() > column.Right()+0.5 {
 			return false
 		}
 	}
@@ -635,7 +1134,7 @@ func (state *State) panelOutermost(panel sidePanel, size gfx.Size) bool {
 
 // workspaceDockOrder is the order the panels of a workspace stand in from their
 // edge inward.
-var workspaceDockOrder = [...]sidePanel{sidePanelAssistant, sidePanelMonitor, sidePanelFiles, sidePanelNotes}
+var workspaceDockOrder = [...]sidePanel{sidePanelAssistant, sidePanelMonitor, sidePanelFiles, sidePanelNotes, sidePanelHistory}
 
 // paintPanelOuterEdge draws a docked panel's 1px boundary on the side where a
 // rail of the window frame stands. The frame takes the panel's own workspace
@@ -671,10 +1170,11 @@ func (state *State) paintPanelOuterEdge(canvas *gfx.Canvas, panel sidePanel, rec
 }
 
 // workspaceDockPlan divides the room of the terminal page between the panels of
-// one workspace: the assistant, the monitor, the files panel and the notes, from
-// their edges inward in that order. Rank is who keeps a place in a narrow
-// window: the files panel, then the assistant, the monitor and the notes. What
-// the plan leaves is the room of the workspace's panes.
+// one workspace: the assistant, the monitor, the files panel, the notes and the
+// command history, from their edges inward in that order. Rank is who keeps a
+// place in a narrow window: the files panel, then the assistant, the monitor,
+// the notes and the history. What the plan leaves is the room of the
+// workspace's panes.
 func (state *State) workspaceDockPlan(workspace layoutcore.WorkspaceID, size gfx.Size) dockPlan {
 	return state.workspaceDockPlanIn(workspace, size, state.baseWorkspacePixelBounds(size))
 }
@@ -725,7 +1225,15 @@ func (state *State) workspaceDockPlanWith(workspace layoutcore.WorkspaceID, size
 		spec.Rank = 3
 		level.add(sidePanelNotes, spec)
 	}
-	return level.solve(bounds, gfx.Size{Width: minPaneWidth, Height: minPaneHeight}, state.snapScale)
+	if state.history.panel.open && !state.terminalOnly && fits(sidePanelHistory, bounds.Width >= historyPanelMinFrame) {
+		spec := state.dockSpec(sidePanelHistory, state.historyPanelWidth(bounds.Width), bounds)
+		if spec.Edge != components.DockBottom {
+			spec.Min = min(historyPanelMinWidth, spec.Extent)
+		}
+		spec.Rank = 4
+		level.add(sidePanelHistory, spec)
+	}
+	return level.solve(state, bounds, gfx.Size{Width: minPaneWidth, Height: minPaneHeight}, state.snapScale)
 }
 
 // monitorPreferredWidth is the width the workspace's monitor asks for: what it

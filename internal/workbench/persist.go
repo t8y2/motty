@@ -107,6 +107,7 @@ type savedState struct {
 	ConnectionTimeoutSeconds   int                     `json:"connection_timeout_seconds,omitempty"`
 	DefaultSSHPort             int                     `json:"default_ssh_port,omitempty"`
 	DefaultSSHUsername         string                  `json:"default_ssh_username,omitempty"`
+	DefaultSSHPromptUsername   bool                    `json:"default_ssh_prompt_username,omitempty"`
 	DefaultSSHForwardX11       bool                    `json:"default_ssh_forward_x11,omitempty"`
 	DefaultSSHAgentForward     bool                    `json:"default_ssh_agent_forward,omitempty"`
 	DefaultSSHShareTabs        bool                    `json:"default_ssh_share_tabs,omitempty"`
@@ -176,6 +177,7 @@ type savedState struct {
 	TerminalBellOff           bool         `json:"terminal_bell_off,omitempty"`
 	TerminalLigaturesOff      bool         `json:"terminal_ligatures_off,omitempty"`
 	TerminalCommandBlocks     bool         `json:"terminal_command_blocks,omitempty"`
+	ShellIntegrationOff       bool         `json:"shell_integration_off,omitempty"`
 	TerminalPasteConfirmOff   bool         `json:"terminal_paste_confirm_off,omitempty"`
 	TerminalPasteLineDelayMS  int          `json:"terminal_paste_line_delay_ms,omitempty"`
 	TerminalInputClickOff     bool         `json:"terminal_input_click_off,omitempty"`
@@ -346,6 +348,9 @@ type savedState struct {
 	HostsPanelDetailed bool             `json:"hosts_panel_detailed,omitempty"`
 	MuxPanelOpen       bool             `json:"mux_panel_open,omitempty"`
 	MuxPanelWidth      float32          `json:"mux_panel_width,omitempty"`
+	HistoryPanelOpen   bool             `json:"history_panel_open,omitempty"`
+	HistoryPanelWidth  float32          `json:"history_panel_width,omitempty"`
+	HistoryPanelAll    bool             `json:"history_panel_all,omitempty"`
 	MuxKind            uint8            `json:"mux_kind,omitempty"`
 	HiddenHostTags     []string         `json:"hidden_host_tags,omitempty"`
 	// SettingsTabs is the sub-page last chosen in each settings category that has them.
@@ -355,6 +360,7 @@ type savedState struct {
 	HostPrivacyShowName    bool              `json:"host_privacy_show_name,omitempty"`
 	HostPrivacyShowAddress bool              `json:"host_privacy_show_address,omitempty"`
 	HostPrivacyShowUser    bool              `json:"host_privacy_show_user,omitempty"`
+	HostPrivacyShowNotes   bool              `json:"host_privacy_show_notes,omitempty"`
 	Background             *savedBackground  `json:"background,omitempty"`
 	// Provider collections are nil while the assistant's database is unread.
 	AIProviders    *[]savedAIProvider `json:"ai_providers,omitempty"`
@@ -540,6 +546,9 @@ type savedSession struct {
 	// with a target behind it each); a tab saved before it existed is found by its
 	// destination.
 	CatalogID string `json:"catalog_id,omitempty"`
+	// QuickConnect marks a target typed into the search box or the new-tab
+	// picker (Host.quickConnect); a link's or a launcher's target is not one.
+	QuickConnect bool `json:"quick_connect,omitempty"`
 	// Local marks a shell on this computer: it has no address to dial.
 	Local bool `json:"local,omitempty"`
 	// LocalDirectory is the local shell's last trusted directory.
@@ -771,6 +780,7 @@ func (state *State) snapshot() savedState {
 		ConnectionTimeoutSeconds:   int(state.connectionTimeout / time.Second),
 		DefaultSSHPort:             state.defaultSSHPort,
 		DefaultSSHUsername:         state.defaultSSHUsername,
+		DefaultSSHPromptUsername:   state.sshPromptUsername,
 		DefaultSSHForwardX11:       state.sshHostDefaults.forwardX11,
 		DefaultSSHAgentForward:     state.sshHostDefaults.agentForward,
 		DefaultSSHShareTabs:        state.sshHostDefaults.shareTabs,
@@ -812,6 +822,7 @@ func (state *State) snapshot() savedState {
 		TerminalBellOff:            state.terminalBellOff,
 		TerminalLigaturesOff:       state.terminalLigaturesOff,
 		TerminalCommandBlocks:      state.terminalCommandBlocks,
+		ShellIntegrationOff:        state.shellIntegrationOff,
 		TerminalPasteConfirmOff:    state.pasteConfirmOff,
 		TerminalPasteLineDelayMS:   state.pasteLineDelayMS,
 		TerminalInputClickOff:      state.terminalInputClickOff,
@@ -890,7 +901,7 @@ func (state *State) snapshot() savedState {
 		ShortcutVersion:            shortcutSchemaVersion,
 		ShortcutDefaultsGeneration: shortcutDefaultsGeneration,
 		Shortcuts:                  make([]savedShortcut, 0, shortcutActionCount-1),
-		GlobalToggleShortcut:       savedGlobalToggleShortcut(state.globalToggleShortcut),
+		GlobalToggleShortcut:       state.savedGlobalToggleShortcut(),
 		Workspace:                  state.workspaceName(),
 		HostCatalogVersion:         hostCatalogSchemaVersion,
 		Hosts:                      make([]savedHost, 0, len(state.hosts)),
@@ -1032,7 +1043,7 @@ func (state *State) snapshot() savedState {
 		}
 		saved.Sessions = append(saved.Sessions, savedSession{
 			CustomTitle: savedCustomSessionTitle(session.customTitle), Label: session.Title, Mention: session.Mention, Address: session.host.Address, User: session.host.User,
-			Port: session.host.Port, System: session.host.System.String(), SavedHost: session.HostID != 0,
+			Port: session.host.Port, System: session.host.System.String(), SavedHost: session.HostID != 0, QuickConnect: session.HostID == 0 && session.host.quickConnect && session.usernameAsked,
 			CatalogID: session.savedCatalogID(), RemoteDirectory: session.startDirectory, LocalDirectory: session.localDirectory,
 			WorkspaceCommand: session.workspaceCommand,
 			savedTransport:   session.host.transport(),
@@ -1058,6 +1069,7 @@ func (state *State) snapshot() savedState {
 	saved.PanelDocks = state.savedPanelDocks()
 	saved.ModuleWindows = state.savedModuleWindows()
 	saved.MuxPanelOpen, saved.MuxPanelWidth, saved.MuxKind = state.mux.open, state.mux.width, uint8(state.mux.kind)
+	saved.HistoryPanelOpen, saved.HistoryPanelWidth, saved.HistoryPanelAll = state.history.panel.open, state.history.panel.width, state.history.panel.all
 	saved.HiddenHostTags = state.hiddenHostTags
 	saved.SettingsTabs = state.savedSettingsTabs()
 	saved.CustomHostTags = state.customHostTags
@@ -1065,6 +1077,7 @@ func (state *State) snapshot() savedState {
 	saved.HostPrivacyShowName = !state.hostPrivacy.maskName
 	saved.HostPrivacyShowAddress = !state.hostPrivacy.maskAddress
 	saved.HostPrivacyShowUser = !state.hostPrivacy.maskUser
+	saved.HostPrivacyShowNotes = !state.hostPrivacy.maskNotes
 	saved.Background = state.savedBackgroundValue()
 	if len(state.workspaceTabs) > 0 {
 		deck := state.savedWorkspaceDeck()
@@ -1491,6 +1504,12 @@ func (state *State) restoreLocal(saved savedState) {
 	state.restorePanelDocks(saved.PanelDocks)
 	state.restoreModuleWindows(saved.ModuleWindows)
 	state.mux.open = saved.MuxPanelOpen
+	if saved.HistoryPanelWidth >= historyPanelMinWidth && saved.HistoryPanelWidth <= historyPanelMaxWidth {
+		state.history.panel.width = saved.HistoryPanelWidth
+	}
+	state.history.panel.open = saved.HistoryPanelOpen
+	state.history.panel.all = saved.HistoryPanelAll
+	state.history.panel.stale = true
 	if saved.MuxPanelWidth >= muxPanelMinWidth && saved.MuxPanelWidth <= muxPanelMaxWidth {
 		state.mux.width = saved.MuxPanelWidth
 	}
@@ -1501,6 +1520,7 @@ func (state *State) restoreLocal(saved savedState) {
 	state.hostPrivacy.maskName = !saved.HostPrivacyShowName
 	state.hostPrivacy.maskAddress = !saved.HostPrivacyShowAddress
 	state.hostPrivacy.maskUser = !saved.HostPrivacyShowUser
+	state.hostPrivacy.maskNotes = !saved.HostPrivacyShowNotes
 	if !state.profileDeferred {
 		state.restoreWindowPlacement(saved)
 	}
@@ -1582,6 +1602,7 @@ func (state *State) restoreShared(saved savedState) {
 		state.defaultSSHUsername = username
 		state.sshUsernameField.SetText(username)
 	}
+	state.sshPromptUsername = saved.DefaultSSHPromptUsername
 	state.sshHostDefaults = newSSHHostDefaults{
 		forwardX11: saved.DefaultSSHForwardX11, agentForward: saved.DefaultSSHAgentForward, shareTabs: saved.DefaultSSHShareTabs,
 		noHistory: saved.DefaultSSHNoHistory, autoRecord: saved.DefaultSSHAutoRecord, idleKeepAlive: sshDefaultIdleKeepAlive(saved.DefaultSSHIdleSeconds),
@@ -1628,6 +1649,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalBellOff = saved.TerminalBellOff
 	state.terminalLigaturesOff = saved.TerminalLigaturesOff
 	state.terminalCommandBlocks = saved.TerminalCommandBlocks
+	state.shellIntegrationOff = saved.ShellIntegrationOff
 	state.pasteConfirmOff = saved.TerminalPasteConfirmOff
 	state.pasteLineDelayMS = saved.TerminalPasteLineDelayMS
 	if state.pasteLineDelayMS < 1 || state.pasteLineDelayMS > maxPasteLineDelayMS {
@@ -1948,6 +1970,11 @@ func (state *State) restoreSessions(entries []savedSession, active int) []uint32
 		if !ok {
 			continue
 		}
+		if entry.SavedHost && entry.User != "" && state.asksSSHUsername(host) {
+			// The login this tab was asked for comes back with it, so
+			// reconnecting the restored tab does not ask again.
+			host = hostWithAskedUser(host, entry.User)
+		}
 		title := entry.Label
 		if title == "" {
 			// A file without a label predates saved titles: name it as opening
@@ -2033,6 +2060,9 @@ func (state *State) restoreSessionHost(entry savedSession) (Host, bool) {
 		}
 		return Host{}, false
 	}
+	// A typed target that was still waiting for its login asks again; only
+	// such a tab is saved as one (see QuickConnect in save).
+	host.quickConnect = entry.QuickConnect
 	host.finish()
 	return host, true
 }

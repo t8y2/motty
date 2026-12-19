@@ -323,3 +323,56 @@ func TestDisplayCopyBottomUpBitmap(t *testing.T) {
 		t.Fatalf("bottom-right pixel = %#x, want 0x070605", got)
 	}
 }
+
+func TestDisplayDrawAlphaBlendLZRGBA(t *testing.T) {
+	d := testDisplay()
+	if err := d.handle(msgDisplayMode, modeMsg(4, 1)); err != nil {
+		t.Fatal(err)
+	}
+	// Fill background with white so blending a red semi-transparent LZ RGBA image is observable.
+	var fill []byte
+	fill = append(fill, baseBytes(0, 0, 0, 4, 1)...)
+	fill = append(fill, brushTypeSolid)
+	fill = le32(fill, 0x00ffffff)
+	fill = le16(fill, ropdOpPut)
+	fill = append(fill, maskNone()...)
+	if err := d.handle(msgDisplayDrawFill, fill); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4x1 LZ_IMAGE_TYPE_RGBA with a 3-pixel RGB back-reference (0x60, 0) and a
+	// 3-pixel alpha back-reference (0x20, 0), all B=0, G=0, R=255, A=128.
+	lzData := lzHeader(lzImageTypeRGBA, 4, 1, 16, true)
+	lzData = append(lzData,
+		0, 0, 0, 255, 0x60, 0, // RGB pass: 1 literal + 3-pixel ref
+		0, 128, 0x20, 0, // alpha pass: 1 literal + 3-pixel ref
+	)
+
+	const imageOff = 21 + 1 + 1 + 4 + 16
+	var msg []byte
+	msg = append(msg, baseBytes(0, 0, 0, 4, 1)...)
+	msg = append(msg, 0, 255) // flags, global alpha = 255 (use per-pixel alpha)
+	msg = le32(msg, imageOff)
+	msg = append(msg, rectBytes(0, 0, 4, 1)...)
+	var img []byte
+	img = le64(img, 11)
+	img = append(img, imageTypeLZRGB, 0)
+	img = le32(img, 4)
+	img = le32(img, 1)
+	img = le32(img, uint32(len(lzData)))
+	img = append(img, lzData...)
+	msg = append(msg, img...)
+	if len(msg) != imageOff+len(img) {
+		t.Fatalf("blend layout %d", len(msg))
+	}
+	if err := d.handle(msgDisplayDrawAlphaBlend, msg); err != nil {
+		t.Fatal(err)
+	}
+	for x := range 4 {
+		got := pixAt(d.pix, 4, x, 0)
+		b, g, r := got&0xff, (got>>8)&0xff, (got>>16)&0xff
+		if r != 0xff || b == 0xff || b == 0 || g != b {
+			t.Fatalf("pixel (%d,0) = %#x (B=%d G=%d R=%d), want blended red over white", x, got, b, g, r)
+		}
+	}
+}

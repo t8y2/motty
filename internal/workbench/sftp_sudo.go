@@ -38,7 +38,7 @@ type sudoSFTPDialog struct {
 func sudoDialogBody(theme *base.Theme) float32 { return dialogRowHeight(theme) + 48 }
 
 func sudoSFTPAvailable(session *Session, view *sftpView) bool {
-	return !view.localOnly && session.host.System != sshconn.SystemWindows && session.host.Transfer != transferSCP
+	return !view.localOnly && !view.container && session.host.System != sshconn.SystemWindows && session.host.Transfer != transferSCP
 }
 
 func (state *State) toggleSudoSFTP(session *Session, view *sftpView) {

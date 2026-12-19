@@ -11,9 +11,18 @@ import (
 	layoutcore "motty/internal/workspace"
 )
 
+// unfoldConnectPicker opens every group of the picker's host tree, which
+// starts folded, so the open picker lists each host it offers.
+func unfoldConnectPicker(state *State) {
+	for _, group := range state.hostGroups {
+		state.foldConnectGroup(connectPickerTreeGroupKey(group.Name), true)
+	}
+}
+
 // switchPickerRow is the visible row of the open picker that chooses target.
 func switchPickerRow(t *testing.T, state *State, target gfx.ID) int {
 	t.Helper()
+	unfoldConnectPicker(state)
 	for visible, entry := range state.commandPalette.visible {
 		if state.commandPalette.entries[entry].target == target {
 			return visible
@@ -287,29 +296,32 @@ func TestSwitchSessionDoesNotOutliveThePicker(t *testing.T) {
 }
 
 func TestSwitchConnectionLeavesWebHostsOut(t *testing.T) {
-	state, _, _, _ := liveSession(t)
-	oldID := state.activeSessionID
-	web := addStreamHost(state, Host{Label: "Panel", Address: "https://panel.example.com", Protocol: protocolWeb})
-	state.closeConfirmOff = true
-	state.Click(hitSwitchConnection)
-	for _, entry := range state.commandPalette.entries {
-		if entry.target == hitConnectPickList.At(int(web.ID)) {
-			t.Fatal("a web host is offered to replace a terminal")
+	for _, recent := range []bool{false, true} {
+		state, _, _, _ := liveSession(t)
+		state.recentConnectSort = recent
+		oldID := state.activeSessionID
+		web := addStreamHost(state, Host{Label: "Panel", Address: "https://panel.example.com", Protocol: protocolWeb})
+		state.closeConfirmOff = true
+		state.Click(hitSwitchConnection)
+		for _, entry := range state.commandPalette.entries {
+			if entry.target == hitConnectPickList.At(int(web.ID)) {
+				t.Fatalf("recent=%v: a web host is offered to replace a terminal", recent)
+			}
 		}
-	}
-	state.closeCommandPalette()
-	state.openConnectPicker()
-	found := false
-	for _, entry := range state.commandPalette.entries {
-		found = found || entry.target == hitConnectPickList.At(int(web.ID))
-	}
-	if !found {
-		t.Fatal("the new-tab picker lost the web host")
-	}
-	state.closeCommandPalette()
-	state.chooseSwitchConnection(oldID, hitConnectPickList.At(int(web.ID)))
-	if _, ok := state.sessionByIDPointer(oldID); !ok {
-		t.Fatal("choosing a web host closed the terminal")
+		state.closeCommandPalette()
+		state.openConnectPicker()
+		found := false
+		for _, entry := range state.commandPalette.entries {
+			found = found || entry.target == hitConnectPickList.At(int(web.ID))
+		}
+		if !found {
+			t.Fatalf("recent=%v: the new-tab picker lost the web host", recent)
+		}
+		state.closeCommandPalette()
+		state.chooseSwitchConnection(oldID, hitConnectPickList.At(int(web.ID)))
+		if _, ok := state.sessionByIDPointer(oldID); !ok {
+			t.Fatal("choosing a web host closed the terminal")
+		}
 	}
 }
 
@@ -478,6 +490,7 @@ func TestSwitchConnectionPickerHasNoEditPencil(t *testing.T) {
 		return count
 	}
 	state.openConnectPicker()
+	unfoldConnectPicker(state)
 	if pencils() == 0 {
 		t.Fatal("the new-tab picker lost its edit pencils")
 	}

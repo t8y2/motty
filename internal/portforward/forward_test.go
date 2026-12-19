@@ -391,6 +391,149 @@ func TestForwardUsesRemoteCloseWriteCapability(t *testing.T) {
 	}
 }
 
+func TestForwardClientAbortLeavesNoError(t *testing.T) {
+	accepted := make(chan struct{})
+	target, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { target.Close() })
+	go func() {
+		connection, acceptErr := target.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer connection.Close()
+		close(accepted)
+		// Keep writing after the client has reset its socket, as a server that
+		// only notices the reset when it next sends does.
+		buffer := make([]byte, 32*1024)
+		for range 64 {
+			if _, writeErr := connection.Write(buffer); writeErr != nil {
+				return
+			}
+		}
+	}()
+	forward, err := Start(Config{
+		ListenAddress: "127.0.0.1:0",
+		Destination:   target.Addr().String(),
+		Dial:          (&net.Dialer{}).DialContext,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer forward.Close()
+	client, err := net.Dial("tcp", forward.Status().ListenAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-accepted
+	if tcp, ok := client.(*net.TCPConn); ok {
+		if err := tcp.SetLinger(0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = client.Close()
+	waitFor(t, func(status Status) bool { return status.Active == 0 && status.Accepted == 1 }, forward)
+	if status := forward.Status(); status.LastError != nil {
+		t.Fatalf("a client reset was recorded as a forward failure: %v", status.LastError)
+	}
+}
+
+func TestForwardRemoteCloseLeavesNoError(t *testing.T) {
+	accepted := make(chan struct{})
+	target, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { target.Close() })
+	go func() {
+		connection, acceptErr := target.Accept()
+		if acceptErr != nil {
+			return
+		}
+		close(accepted)
+		_ = connection.Close()
+	}()
+	forward, err := Start(Config{
+		ListenAddress: "127.0.0.1:0",
+		Destination:   target.Addr().String(),
+		Dial:          (&net.Dialer{}).DialContext,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer forward.Close()
+	client, err := net.Dial("tcp", forward.Status().ListenAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-accepted
+	var buffer [1]byte
+	if _, err := client.Read(buffer[:]); err != io.EOF {
+		t.Fatalf("client read after the target closed = %v, want EOF", err)
+	}
+	_ = client.Close()
+	waitFor(t, func(status Status) bool { return status.Active == 0 && status.Accepted == 1 }, forward)
+	if status := forward.Status(); status.LastError != nil {
+		t.Fatalf("a target closing its connection was recorded as a forward failure: %v", status.LastError)
+	}
+}
+
+func TestForwardPropagatesRemoteHalfCloseAndKeepsUploading(t *testing.T) {
+	received := make(chan string, 1)
+	target, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { target.Close() })
+	go func() {
+		connection, acceptErr := target.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer connection.Close()
+		if tcp, ok := connection.(*net.TCPConn); ok {
+			_ = tcp.CloseWrite()
+		}
+		data, _ := io.ReadAll(connection)
+		received <- string(data)
+	}()
+	forward, err := Start(Config{
+		ListenAddress: "127.0.0.1:0",
+		Destination:   target.Addr().String(),
+		Dial:          (&net.Dialer{}).DialContext,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer forward.Close()
+	client, err := net.Dial("tcp", forward.Status().ListenAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buffer [1]byte
+	if _, err := client.Read(buffer[:]); err != io.EOF {
+		t.Fatalf("client read after the target half-closed = %v, want EOF", err)
+	}
+	if _, err := io.WriteString(client, "after half close"); err != nil {
+		t.Fatal(err)
+	}
+	_ = client.Close()
+	select {
+	case data := <-received:
+		if data != "after half close" {
+			t.Fatalf("target received %q after its half-close", data)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("target never received the bytes sent after its half-close")
+	}
+	waitFor(t, func(status Status) bool { return status.Active == 0 && status.Accepted == 1 }, forward)
+	if status := forward.Status(); status.LastError != nil {
+		t.Fatalf("a half-closed stream was recorded as a forward failure: %v", status.LastError)
+	}
+}
+
 func BenchmarkStatus(b *testing.B) {
 	target := echoServer(b)
 	forward, err := Start(Config{ListenAddress: "127.0.0.1:0", Destination: target.Addr().String(), Dial: (&net.Dialer{}).DialContext})

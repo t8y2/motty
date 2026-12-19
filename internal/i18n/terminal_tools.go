@@ -161,6 +161,7 @@ type ToolsMessages struct {
 	SnippetImportInvalid      string
 	SnippetJSONFilter         string
 	SnippetTextFilter         string
+	SnippetXshellFilter       string
 	SnippetImportAllSkipFmt   string
 	SnippetImportResultFmt    string
 	SnippetExportNothing      string
@@ -1434,8 +1435,10 @@ type ToolsMessages struct {
 	HostPrivacyName                   string
 	HostPrivacyAddress                string
 	HostPrivacyUser                   string
+	HostPrivacyNotes                  string
 	HostPrivacyHiddenHost             string
 	HostFields                        string
+	HostFieldName                     string
 	HostFieldAddress                  string
 	HostFieldProtocol                 string
 	HostFieldTags                     string

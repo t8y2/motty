@@ -281,6 +281,8 @@ func (state *State) paintSettingsDetails(canvas *gfx.Canvas) {
 		}
 		state.adoptSettingsBarDrag(canvas, page.navList, &view.navScroll, &view.navMotion)
 		state.paintSettingsControls(canvas)
+		// The ▶s are under the sheet: a hover on one has nothing to open.
+		view.demoHover.pending = settingsDemoNone
 		return
 	}
 	state.settingsContent = page.scroll.Content()
@@ -313,6 +315,7 @@ func (state *State) paintSettingsDetails(canvas *gfx.Canvas) {
 	state.adoptSettingsBarDrag(canvas, page.navList, &view.navScroll, &view.navMotion)
 	state.paintSettingsControls(canvas)
 	state.settingsDemoPlaced(canvas, page)
+	state.settingsDemoHovered(canvas)
 
 	if page.anchored {
 		// Asked to scroll to a setting: it is known where it is now that the page
@@ -536,7 +539,7 @@ func (page *settingsPage) header(title string) {
 			page.headerButtons(components.ButtonAction{ID: hitSettingsRestoreDefaults, Label: page.state.messages.SettingsRestoreDefaults, Variant: components.ButtonDefault})
 		case settingsShortcuts:
 			messages := page.state.messages
-			hasGlobal := page.state.options.SetGlobalToggleShortcut != nil && page.state.globalToggleShortcut.Valid()
+			hasGlobal := page.state.options.SetGlobalToggleShortcut != nil && page.state.globalToggleChoice.Valid()
 			page.headerButtons(
 				components.ButtonAction{ID: hitShortcutClearAll, Label: messages.ShortcutsClearAll, Variant: components.ButtonDefault, Disabled: !page.state.shortcuts.anyBound() && !hasGlobal},
 				components.ButtonAction{ID: hitShortcutReset, Label: messages.ShortcutsReset, Variant: components.ButtonDefault},
@@ -950,7 +953,10 @@ func (state *State) paintContainerShellSetting(page *settingsPage) {
 	}
 }
 
-var hitSettingsSSHDefaultUsername = tree.ID(settingsHits, "ssh-default-username")
+var (
+	hitSettingsSSHDefaultUsername = tree.ID(settingsHits, "ssh-default-username")
+	hitSettingsSSHPromptUsername  = tree.ID(settingsHits, "ssh-prompt-username")
+)
 
 func (state *State) paintConnectionSettings(page *settingsPage) {
 	// The page's edit menu can change the field during a click pass without
@@ -972,6 +978,7 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 				ui.TextField(&state.sshUsernameField, messages.SettingsDefaultSSHUsername, "", ui.WithID(hitSettingsSSHDefaultUsername)).
 					FillWidth().Height(32)
 			})
+			page.toggleRow(messages.SettingsPromptSSHUsername, messages.SettingsPromptSSHUsernameDescription, state.sshPromptUsername, hitSettingsSSHPromptUsername)
 			page.lineWith(messages.SettingsDefaultSSHPort, messages.SettingsDefaultSSHPortDescription, 84, func() {
 				state.sshPortEdit.declare(hitSettingsSSHDefaultPort, messages.SettingsDefaultSSHPort, 84, state.defaultSSHPort, 0)
 			})
@@ -1007,6 +1014,7 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 			state.paintSSHAgentRow(page)
 			state.paintSSHBrowserSetting(page)
 			state.paintSSHSyncSettings(page)
+			page.toggleRow(messages.SettingsShellIntegration, messages.SettingsShellIntegrationDescription, !state.shellIntegrationOff, hitSettingsShellIntegration)
 		})
 		page.group(state.messages.HostTags.Group, func() {
 			state.paintHostTagSettings(page)
@@ -1120,8 +1128,10 @@ func (page *settingsPage) lineWrap(label, description string, controlWidth float
 }
 
 // lineFor is lineWith whose words are the label of the control with that
-// identity, as a Field's label is: pressing them focuses and clicks it, which for
-// a switch flips it. A zero identity makes the words plain text.
+// identity, as a Field's label is: pressing them focuses and clicks it, as for
+// a field or a color picker. Switches do not label their rows this way: their
+// words are plain text (see lineWith and switchBox). A zero identity makes the
+// words plain text.
 func (page *settingsPage) lineFor(labelFor gfx.ID, label, description string, controlWidth float32, inside func()) ui.Box {
 	return page.lineForLines(labelFor, label, description, controlWidth, settingsDescLines, inside)
 }
@@ -1311,8 +1321,9 @@ func settingsSelectRow[T comparable](page *settingsPage, label, description stri
 // id stays the same in both states, so the keyboard's place in the page does not
 // move when it is pressed.
 func (page *settingsPage) toggleRow(label, description string, on bool, id gfx.ID) {
-	// The control is only a switch: the rest of the row is for the words.
-	page.lineFor(id, label, description, aiSwitchWidth, func() {
+	// The control is only a switch: the rest of the row is for the words, which
+	// are plain text and never flip the switch.
+	page.lineWith(label, description, aiSwitchWidth, func() {
 		page.switchSlot(id, on, false, label)
 	})
 }
@@ -1422,7 +1433,7 @@ func (page *settingsPage) smallButtons(disabled bool, actions []components.Butto
 
 // switchSlot declares a switch with the application's identity and returns it.
 func (page *settingsPage) switchSlot(id gfx.ID, on, disabled bool, label string) ui.Box {
-	return ui.Switch(page.state.pageFlag(on), "").Label(label).Hit(id, label).Disabled(disabled).Shrink(0)
+	return page.state.switchBox(id, page.state.pageFlag(on), label).Disabled(disabled)
 }
 
 // button declares a small button with the application's identity and returns it.

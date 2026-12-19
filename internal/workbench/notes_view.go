@@ -124,11 +124,11 @@ func (s *State) noteFolder(id string) (savedNoteFolder, bool) {
 	}
 	return savedNoteFolder{}, false
 }
-func (s *State) noteOpenAncestors(parent string) {
+func (s *State) noteOpenAncestors(n *notesUI, parent string) {
 	seen := map[string]bool{}
 	for parent != "" && !seen[parent] {
 		seen[parent] = true
-		s.notes.view.expanded[parent] = true
+		n.view.expanded[parent] = true
 		f, ok := s.noteFolder(parent)
 		if !ok {
 			break
@@ -136,18 +136,23 @@ func (s *State) noteOpenAncestors(parent string) {
 		parent = f.Parent
 	}
 }
-func (s *State) beginNoteInline(id string, folder, newItem bool) {
+
+// beginNoteInline starts renaming a folder or note in the tree of view n, or
+// naming a new one.
+func (s *State) beginNoteInline(n *notesUI, id string, folder, newItem bool) {
 	if !s.flushNoteDraft() {
 		return
 	}
-	v := &s.notes.view
+	v := &n.view
 	v.inline = text.Editor{}
 	v.inlineID = id
 	v.inlineFolder = folder
 	v.inlineNew = newItem
-	v.inlineParent = s.notes.folder
+	v.inlineParent = n.folder
 	v.searchOpen = false
-	s.notes.query = text.Editor{}
+	if n == &s.notes {
+		n.query = text.Editor{}
+	}
 	if !newItem {
 		if folder {
 			f, _ := s.noteFolder(id)
@@ -159,11 +164,14 @@ func (s *State) beginNoteInline(id string, folder, newItem bool) {
 		}
 	}
 	v.inline.SetSelection(text.Range{End: v.inline.RuneCount()})
-	s.noteOpenAncestors(v.inlineParent)
+	s.noteOpenAncestors(n, v.inlineParent)
 	v.focus = hitNoteInline
 }
-func (s *State) commitNoteInline() bool {
-	v := &s.notes.view
+
+// commitNoteInline applies the name of the folder or note being renamed in the
+// tree of view n.
+func (s *State) commitNoteInline(n *notesUI) bool {
+	v := &n.view
 	if v.inlineID == "" && !v.inlineNew {
 		return true
 	}
@@ -172,16 +180,16 @@ func (s *State) commitNoteInline() bool {
 	}
 	name := strings.TrimSpace(v.inline.String())
 	if name == "" {
-		s.notes.error = s.noteText("Name cannot be empty.", "名称不能为空。")
+		n.error = s.noteText("Name cannot be empty.", "名称不能为空。")
 		return false
 	}
 	if v.inlineFolder {
 		if v.inlineNew {
 			f := savedNoteFolder{ID: noteID(), Name: name, Parent: v.inlineParent, Order: len(s.notes.folders)}
 			s.notes.folders = append(s.notes.folders, f)
-			s.notes.folder = f.ID
+			n.folder = f.ID
 			v.treeFolderSelection = true
-			s.noteOpenAncestors(f.ID)
+			s.noteOpenAncestors(n, f.ID)
 		} else {
 			for i := range s.notes.folders {
 				if s.notes.folders[i].ID == v.inlineID {
@@ -190,17 +198,22 @@ func (s *State) commitNoteInline() bool {
 			}
 		}
 	} else if i := s.noteIndex(v.inlineID); i >= 0 {
-		if !s.selectNote(v.inlineID) {
+		if n == &s.notes {
+			if !s.selectNote(v.inlineID) {
+				return false
+			}
+		} else if !s.selectNoteSidebarContent(n, v.inlineID) {
 			return false
 		}
-		s.notes.title.SetSelection(text.Range{End: s.notes.title.RuneCount()})
-		s.notes.title.Insert(name)
-		s.flushNoteDraft()
+		buffer := s.noteBuffer(v.inlineID)
+		buffer.title.SetSelection(text.Range{End: buffer.title.RuneCount()})
+		buffer.title.Insert(name)
+		s.flushNoteBuffer(v.inlineID, buffer)
 	}
 	v.inlineID = ""
 	v.inlineNew = false
-	s.notes.error = ""
-	s.notes.saveDetail = ""
+	n.error = ""
+	n.saveDetail = ""
 	s.noteTokens()
 	s.save()
 	return true
@@ -290,7 +303,7 @@ func (s *State) noteViewClick(id gfx.ID) bool {
 		v.picker = text.Editor{}
 		v.focus = hitNotePicker
 	case hitNoteRename:
-		s.beginNoteInline(v.menuID, v.menuFolder, false)
+		s.beginNoteInline(n, v.menuID, v.menuFolder, false)
 	default:
 		if token, ok := id.In(hitNoteGroupSelect); ok {
 			if path, exists := v.tokenTags[token]; exists {

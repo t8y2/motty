@@ -21,6 +21,7 @@ const (
 	sidePanelNotes
 	sidePanelAssistant
 	sidePanelMux
+	sidePanelHistory
 	sidePanelCount
 )
 
@@ -37,6 +38,8 @@ func (panel sidePanel) tool() (toolbarGroup, string) {
 		return toolbarTerminal, "notes"
 	case sidePanelMux:
 		return toolbarTerminal, "mux"
+	case sidePanelHistory:
+		return toolbarTerminal, "history"
 	}
 	return toolbarWindow, "assistant"
 }

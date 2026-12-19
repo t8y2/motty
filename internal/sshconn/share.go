@@ -48,6 +48,33 @@ func (conn *Conn) Share(notify func()) (*Conn, error) {
 	return child, nil
 }
 
+// Transport is the connection whose client this one borrows, or this connection
+// when it dialed its own. Tabs on one transport share the server's session
+// limit, so anything counted against that limit belongs to the transport rather
+// than to the tab.
+func (conn *Conn) Transport() *Conn {
+	if conn == nil {
+		return nil
+	}
+	if conn.owner != nil {
+		return conn.owner
+	}
+	return conn
+}
+
+// Ended reports whether the connection has stopped for good: it ended, or its
+// client was released when the last tab let go. A connection that retired while
+// tabs still borrow its client has not ended; those tabs are still channels on
+// the same server connection.
+func (conn *Conn) Ended() bool {
+	if conn == nil {
+		return true
+	}
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	return conn.terminated || (conn.ctx != nil && conn.ctx.Err() != nil)
+}
+
 // Shared reports whether this Conn borrows another's client, or lends its own to
 // other tabs.
 func (conn *Conn) Shared() bool {

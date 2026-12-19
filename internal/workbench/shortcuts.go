@@ -931,7 +931,8 @@ func (state *State) captureShortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.
 		state.shortcutError = state.messages.ShortcutsAcceptInvalid
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
-	if state.globalToggleShortcut.Valid() && chord == state.globalToggleShortcut {
+	if state.globalToggleChoice.Valid() && (chord == state.globalToggleChoice ||
+		state.shortcutCapture == shortcutTabNumber && tabNumberFamily(chord, state.globalToggleChoice)) {
 		state.shortcutError = fmt.Sprintf(state.messages.ShortcutsConflictFmt, state.messages.ShortcutGlobalToggle)
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
@@ -1141,9 +1142,13 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 	case shortcutZoomReset:
 		state.zoomTerminal(0, true)
 	case shortcutHistory:
-		if hasSession && session.term != nil {
-			state.openHistory(session)
-			result.Focus = hitHistorySearch
+		if state.activeSection == sectionTerminal {
+			state.toggleHistoryPanel()
+			if state.historyPanelVisible() {
+				result.Focus = hitHistoryPanelSearch
+			} else {
+				result.Focus = state.activeTerminalFocusHit()
+			}
 		}
 	case shortcutClearScreen:
 		if hasSession && session.term != nil {

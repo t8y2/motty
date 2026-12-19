@@ -61,6 +61,7 @@ var (
 	sftpPaneConnectRetry        = [2]gfx.ID{tree.ID(sftpWindowLocal, "connect-retry"), tree.ID(sftpWindowRemote, "connect-retry")}
 	sftpPaneConnectAuth         = [2]gfx.ID{tree.ID(sftpWindowLocal, "connect-auth"), tree.ID(sftpWindowRemote, "connect-auth")}
 	sftpPaneConnectStart        = [2]gfx.ID{tree.ID(sftpWindowLocal, "connect-start"), tree.ID(sftpWindowRemote, "connect-start")}
+	sftpPaneContainer           = [2]gfx.ID{tree.ID(sftpWindowLocal, "container"), tree.ID(sftpWindowRemote, "container")}
 	sftpPaneSudoMode            = [2]gfx.ID{tree.ID(sftpWindowLocal, "sudo-mode"), tree.ID(sftpWindowRemote, "sudo-mode")}
 	sftpPanePlacesList          = [2]gfx.ID{tree.ID(sftpWindowLocal, "places-list"), tree.ID(sftpWindowRemote, "places-list")}
 	sftpPanePlacesStar          = [2]gfx.ID{tree.ID(sftpWindowLocal, "places-star"), tree.ID(sftpWindowRemote, "places-star")}
@@ -125,33 +126,44 @@ type sftpHostPicker struct {
 // sftpPaneTab represents one open local or remote file browser tab inside
 // either the left (side 0) or right (side 1) pane of the pinned SFTP workspace.
 type sftpPaneTab struct {
-	id              uint64
-	owner           *sftpWindow
-	kind            sftpPaneKind
-	hostID          uint32
-	session         Session
-	ownsConnection  bool
-	sourceSessionID uint32
-	sourceConn      Connection
-	boundConn       Connection
-	view            *sftpView
-	directoryTree   sftpDirectoryTree
-	sort            sftpWindowSort
-	selection       sftpWindowSelection
-	offset          float32
-	offsetSynced    float32
-	shownPath       string
-	pendingLocal    string
-	localRefresh    bool
-	localCopySeq    uint64
-	localCopies     map[uint64]context.CancelFunc
-	initialPath     string
-	customTitle     string
-	locked          bool
-	restoredPath    bool
-	pendingConnect  bool
-	closed          bool
-	closedSignal    atomic.Bool
+	id               uint64
+	owner            *sftpWindow
+	kind             sftpPaneKind
+	hostID           uint32
+	session          Session
+	ownsConnection   bool
+	sourceSessionID  uint32
+	sourceConn       Connection
+	boundConn        Connection
+	view             *sftpView
+	hostView         *sftpView // the host's own view, kept while a container is shown
+	container        *sftpContainerLocation
+	containers       map[string]*sftpContainerLocation
+	directoryTree    sftpDirectoryTree
+	sort             sftpWindowSort
+	selection        sftpWindowSelection
+	offset           float32
+	offsetSynced     float32
+	shownPath        string
+	pendingLocal     string
+	localRefresh     bool
+	localCopySeq     uint64
+	localCopies      map[uint64]context.CancelFunc
+	initialPath      string
+	customTitle      string
+	locked           bool
+	restoredPath     bool
+	pendingConnect   bool
+	pendingContainer *sftpPendingContainer
+	closed           bool
+	closedSignal     atomic.Bool
+}
+
+// sftpPendingContainer stores the container a tab should open in once its
+// pending connection is established.
+type sftpPendingContainer struct {
+	id, name, path string
+	engine         sftpContainerEngine
 }
 
 type sftpWorkspacePane struct {
@@ -248,6 +260,20 @@ func (tab *sftpPaneTab) defaultTitle() string {
 		}
 		return "Local"
 	}
+	if tab.container != nil {
+		name := tab.container.name
+		if name == "" {
+			name = tab.container.id
+		}
+		host := tab.session.Title
+		if host == "" {
+			host = tab.session.Address
+		}
+		if host == "" {
+			return name
+		}
+		return host + " · " + name
+	}
 	if tab.session.Title != "" {
 		return tab.session.Title
 	}
@@ -274,6 +300,18 @@ func (tab *sftpPaneTab) currentDirectory() string {
 	return tab.initialPath
 }
 
+// hostDirectory is the folder the tab shows on the host itself, which is where a
+// copy of a tab that is inside a container belongs.
+func (tab *sftpPaneTab) hostDirectory() string {
+	if tab == nil || tab.hostView == nil {
+		return ""
+	}
+	if tab.hostView.sftpFolder.path != "" {
+		return tab.hostView.sftpFolder.path
+	}
+	return tab.hostView.restorePath
+}
+
 func (tab *sftpPaneTab) address() string {
 	if tab == nil {
 		return ""
@@ -292,21 +330,26 @@ func (tab *sftpPaneTab) hasWork() bool {
 		return false
 	}
 	state := tab.owner.owner
-	if tab.view.extracting {
-		return true
-	}
-	if state.edits.opening.active && (state.edits.opening.originTab == tab || state.edits.opening.view == tab.view) {
-		return true
-	}
-	for i := range state.edits.list {
-		if state.edits.list[i].originTab == tab || state.edits.list[i].view == tab.view {
+	for _, view := range tab.locationViews() {
+		if view.extracting {
+			return true
+		}
+		if state.edits.opening.active && (state.edits.opening.originTab == tab || state.edits.opening.view == view) {
+			return true
+		}
+		for i := range state.edits.list {
+			if state.edits.list[i].originTab == tab || state.edits.list[i].view == view {
+				return true
+			}
+		}
+		if len(view.outgoingCopies) > 0 {
+			return true
+		}
+		if view.worker != nil && sftpTransfersActive(view.worker.Transfers(nil)) {
 			return true
 		}
 	}
-	if len(tab.view.outgoingCopies) > 0 {
-		return true
-	}
-	return tab.view.worker != nil && sftpTransfersActive(tab.view.worker.Transfers(nil))
+	return false
 }
 
 func (w *sftpWindow) activeTabOn(side int) *sftpPaneTab {
@@ -642,7 +685,8 @@ func (state *State) openPinnedSFTPTab() {
 		state.sftpWorkspace.detachedWindow.Invalidate()
 		return
 	}
-	if state.moduleDefaultDetached(moduleSFTPWorkspace) {
+	if state.moduleDefaultDetached(moduleSFTPWorkspace) &&
+		shouldOpenFileTransferWindow(state.sftpPinnedTab, state.windowTabCount(), state.sftpWorkspaceDetached(), fileTransferByUser) {
 		if state.detachSFTPWorkspaceAt(nil) {
 			return
 		}
@@ -757,6 +801,7 @@ func (w *sftpWindow) newRemotePaneTab(side int, source Session, ownsConnection b
 	view.transferHost = transferHostFor(&source)
 	view.selected, view.lfolder.selected = -1, -1
 	tab.view = view
+	tab.hostView = view
 	tab.session = Session{
 		ID:           source.ID,
 		HostID:       source.HostID,
@@ -814,10 +859,124 @@ func (w *sftpWindow) openRemoteTabFromSession(side int, source *Session, persist
 	if source.files != nil {
 		initialRemote = source.files.path
 	}
+	if source.files != nil && source.files.container && source.filesContainer != nil {
+		return w.openRemoteTabFromSessionInContainer(side, source, persist)
+	}
 	if directory, ok := w.owner.followedTerminalDirectory(source); ok {
 		initialRemote = directory
 	}
 	return w.openRemoteTabFromSessionAt(side, source, initialRemote, false, persist)
+}
+
+func sessionContainerDirectory(view *sftpView) string {
+	if view == nil {
+		return "/"
+	}
+	if directory := view.sftpFolder.path; directory != "" {
+		return directory
+	}
+	if directory := view.restorePath; directory != "" {
+		return directory
+	}
+	if directory := view.path; directory != "" {
+		return directory
+	}
+	return "/"
+}
+
+func (w *sftpWindow) openRemoteTabFromSessionInContainer(side int, source *Session, persist bool) *sftpPaneTab {
+	if source == nil || source.files == nil || source.filesContainer == nil {
+		return nil
+	}
+	if side < 0 || side > 1 {
+		side = 1
+	}
+	// The tab's host view is a host folder: the container's directory is what
+	// the seeded container view starts in, and must not become the path the
+	// host view (or a later Host Filesystem switch) lists.
+	tab := w.newRemotePaneTab(side, *source, false, source.ID, "")
+	w.seedTabContainer(tab, source.filesContainer, sessionContainerDirectory(source.files))
+	pane := &w.panes[side]
+	pane.tabs = append(pane.tabs, tab)
+	pane.activeTabID = tab.id
+	pane.subtabEnsureActive = true
+	pane.mode = sftpPaneTabs
+	w.activeSide = side
+	w.browse.enabled, w.browse.pending = false, nil
+	tab.startBrowser()
+	if persist {
+		w.owner.save()
+	}
+	w.invalidate()
+	return tab
+}
+
+// seedTabContainer makes the tab start in the given container instead of the
+// host's filesystem; startBrowser reads tab.container before opening a worker.
+func (w *sftpWindow) seedTabContainer(tab *sftpPaneTab, sourceLocation *sftpContainerLocation, directory string) {
+	if w == nil || tab == nil || sourceLocation == nil || tab.isLocal() || tab.view == nil {
+		return
+	}
+	if tab.containers == nil {
+		tab.containers = map[string]*sftpContainerLocation{}
+	}
+	location := &sftpContainerLocation{id: sourceLocation.id, name: sourceLocation.name, engine: sourceLocation.engine}
+	view := w.newContainerView(tab, location)
+	if directory != "" {
+		view.restorePath = directory
+	}
+	location.view = view
+	tab.containers[location.id] = location
+	tab.container = location
+	tab.view = view
+	tab.session.files = view
+}
+
+func (w *sftpWindow) prepareTabContainer(tab *sftpPaneTab, sourceLocation *sftpContainerLocation, directory string) {
+	if w == nil || tab == nil || sourceLocation == nil {
+		return
+	}
+	if tab.containers == nil {
+		tab.containers = map[string]*sftpContainerLocation{}
+	}
+	location := tab.containers[sourceLocation.id]
+	if location == nil {
+		location = &sftpContainerLocation{id: sourceLocation.id, name: sourceLocation.name, engine: sourceLocation.engine}
+		tab.containers[location.id] = location
+	} else {
+		location.name, location.engine = sourceLocation.name, sourceLocation.engine
+	}
+	if location.view == nil {
+		location.view = w.newContainerView(tab, location)
+		if directory != "" {
+			location.view.restorePath = directory
+		}
+	}
+}
+
+// showSessionContainerOnTab brings an already open tab to the container and
+// directory the docked session file panel is showing.
+func (w *sftpWindow) showSessionContainerOnTab(tab *sftpPaneTab, side int, source *Session) bool {
+	if w == nil || tab == nil || source == nil || source.files == nil || !source.files.container || source.filesContainer == nil {
+		return false
+	}
+	location := source.filesContainer
+	directory := sessionContainerDirectory(source.files)
+	sameContainer := tab.container != nil && tab.container.id == location.id && tab.view != nil && tab.view.container
+	if !sameContainer {
+		w.prepareTabContainer(tab, location, directory)
+		if !w.switchTabContainer(tab, side, &sftpContainerTarget{id: location.id, name: location.name, engine: location.engine}) {
+			return false
+		}
+	}
+	if tab.view == nil || !tab.view.container || tab.container == nil || tab.container.id != location.id {
+		return false
+	}
+	if tab.view.sftpFolder.path != directory {
+		w.startBrowseNavigationForTab(tab, directory, sftpNavigationManual, 0)
+	}
+	w.invalidate()
+	return true
 }
 
 func (w *sftpWindow) openRemoteTabFromSessionAt(side int, source *Session, initialRemote string, explicitPath bool, persist bool) *sftpPaneTab {
@@ -1031,6 +1190,7 @@ func (w *sftpWindow) selectPaneTab(side int, tabID uint64) {
 		return
 	}
 	changed := pane.activeTabID != tabID || pane.mode != sftpPaneTabs
+	w.closeContainerMenu()
 	pane.activeTabID = tabID
 	pane.subtabEnsureActive = true
 	pane.mode = sftpPaneTabs
@@ -1117,6 +1277,9 @@ func (w *sftpWindow) removePaneTab(tab *sftpPaneTab, persist bool) {
 	if w.subtabContextMenu.open && w.subtabContextMenu.tabID == tab.id {
 		w.closeSubtabContextMenu()
 	}
+	if w.containerMenu.open && w.containerMenu.tabID == tab.id {
+		w.closeContainerMenu()
+	}
 	side, ok := w.sideOfTab(tab)
 	if !ok {
 		return
@@ -1154,11 +1317,33 @@ func (w *sftpWindow) removePaneTab(tab *sftpPaneTab, persist bool) {
 }
 
 func (tab *sftpPaneTab) startBrowser() {
-	if tab == nil || tab.closed || tab.isLocal() || tab.view.worker != nil || !tab.connected() {
+	if tab != nil && !tab.closed && !tab.isLocal() && tab.connected() && tab.pendingContainer != nil && tab.view != nil && tab.view.worker == nil {
+		pending := tab.pendingContainer
+		tab.pendingContainer = nil
+		tab.owner.seedTabContainer(tab, &sftpContainerLocation{id: pending.id, name: pending.name, engine: pending.engine}, pending.path)
+	}
+	if tab == nil || tab.closed || tab.isLocal() || tab.view == nil || tab.view.worker != nil || !tab.connected() {
 		return
 	}
 	w := tab.owner
 	state := w.owner
+	if tab.container != nil && tab.container.view != nil {
+		tab.view = tab.container.view
+		tab.session.files = tab.view
+		w.startContainerWorker(tab, tab.container)
+		if tab.view.worker != nil {
+			target := tab.view.sftpFolder.path
+			if target == "" {
+				target = tab.view.restorePath
+			}
+			if target == "" {
+				target = "/"
+			}
+			state.listSFTP(tab.view, target)
+		}
+		w.invalidate()
+		return
+	}
 	connection, mode := tab.session.conn, tab.session.host.Transfer
 	tab.boundConn = connection
 	if !tab.ownsConnection {
@@ -1237,6 +1422,10 @@ func (tab *sftpPaneTab) syncBorrowedConnection() {
 
 func (tab *sftpPaneTab) reconnectBrowser(source *Session) {
 	if tab == nil || tab.closed || tab.isLocal() || source == nil || !tab.connected() {
+		return
+	}
+	if tab.container != nil && tab.view == tab.container.view {
+		tab.reconnectContainerBrowser(source)
 		return
 	}
 	w := tab.owner
@@ -1464,43 +1653,53 @@ func (tab *sftpPaneTab) onClosed() {
 	w := tab.owner
 	state := w.owner
 	state.cancelReconnect(&tab.session)
-	tab.view.sftpFolder.stopSizeCalculation()
-	tab.view.lfolder.stopSizeCalculation()
 	if tab.ownsConnection && state.modalSession == tab.session.ID {
 		state.closeModal()
 	}
-	tab.view.localSeq++
-	tab.view.remoteSeq++
+	views := tab.locationViews()
+	if len(views) == 0 && tab.view != nil {
+		views = []*sftpView{tab.view}
+	}
+	for _, view := range views {
+		if view == nil {
+			continue
+		}
+		view.sftpFolder.stopSizeCalculation()
+		view.lfolder.stopSizeCalculation()
+		view.localSeq++
+		view.remoteSeq++
+		if tab.ownsConnection {
+			state.clearSFTPRemoteClipboardFrom(view)
+		}
+		state.cancelRemoteCopiesFrom(view)
+		if view.cancelExtract != nil {
+			view.cancelExtract()
+		}
+		view.extracting = false
+		view.compression = nil
+		if view.sudo {
+			state.forgetSFTPDocumentAccess(view)
+		}
+		if view.worker != nil {
+			state.abandonSFTPDelete(view, false)
+			view.worker.Interrupt()
+			view.worker.Close()
+			state.refreshSFTPTransfers(view)
+			state.archiveTransfers(view)
+		}
+		view.openFiles = nil
+		view.worker = nil
+		view.sudo = false
+		view.rows = nil
+		view.lfolder.rows = nil
+		view.forgetListings()
+	}
 	tab.clearDirectoryTreeRequests()
-	if tab.ownsConnection {
-		state.clearSFTPRemoteClipboardFrom(tab.view)
-	}
-	state.cancelRemoteCopiesFrom(tab.view)
-	if tab.view.cancelExtract != nil {
-		tab.view.cancelExtract()
-	}
 	for id, cancel := range tab.localCopies {
 		cancel()
 		delete(tab.localCopies, id)
 	}
-	tab.view.extracting = false
-	tab.view.compression = nil
 	state.dropTabExternalEdits(tab)
-	if tab.view.sudo {
-		state.forgetSFTPDocumentAccess(tab.view)
-	}
-	if tab.view.worker != nil {
-		state.abandonSFTPDelete(tab.view, false)
-		tab.view.worker.Interrupt()
-		tab.view.worker.Close()
-		state.refreshSFTPTransfers(tab.view)
-		state.archiveTransfers(tab.view)
-	}
-	tab.view.openFiles = nil
-	tab.view.sudo = false
-	tab.view.rows = nil
-	tab.view.lfolder.rows = nil
-	tab.view.forgetListings()
 	tab.releaseConnection()
 	if state.options.Invalidate != nil {
 		state.options.Invalidate()
@@ -1511,13 +1710,21 @@ func (tab *sftpPaneTab) releaseConnection() {
 	if tab == nil || !tab.closed || tab.isLocal() {
 		return
 	}
-	if len(tab.view.outgoingCopies) > 0 {
+	if tab.hasOutgoingCopies() {
 		return
 	}
 	state := tab.owner.owner
 	for _, d := range state.fileWindows.documents {
-		if d != nil && (d.originTab == tab || d.view == tab.view) && !d.local && !d.closed {
+		if d == nil || d.local || d.closed {
+			continue
+		}
+		if d.originTab == tab {
 			return
+		}
+		for _, view := range tab.locationViews() {
+			if d.view == view {
+				return
+			}
 		}
 	}
 	if tab.ownsConnection {
@@ -1567,6 +1774,16 @@ func invalidateDirectoryTreeState(tree *sftpDirectoryTree) {
 // (server-run direct copy with streamed memory fallback), and Local -> Local.
 // Every remote transfer opens the unified Transfer Center automatically.
 func (w *sftpWindow) transferBetweenTabs(src, dst *sftpPaneTab, entries []sftpclient.Entry, sourceDir, targetDir string) {
+	if w == nil || src == nil || dst == nil || src == dst || len(entries) == 0 || sourceDir == "" || targetDir == "" {
+		return
+	}
+	if w.anyModalOpen() || !src.ready() || !dst.ready() || src.pendingLocal != "" || dst.pendingLocal != "" {
+		return
+	}
+	w.transferBetweenTabsNow(src, dst, entries, sourceDir, targetDir)
+}
+
+func (w *sftpWindow) transferBetweenTabsNow(src, dst *sftpPaneTab, entries []sftpclient.Entry, sourceDir, targetDir string) {
 	if w == nil || src == nil || dst == nil || src == dst || len(entries) == 0 || sourceDir == "" || targetDir == "" {
 		return
 	}
@@ -1635,8 +1852,16 @@ func (w *sftpWindow) transferBetweenTabs(src, dst *sftpPaneTab, entries []sftpcl
 		if !src.connected() || !dst.connected() || src.view.worker == nil || dst.view.worker == nil || (dst.view.busy && w.remoteNavigationAwayTab(dst, targetDir)) {
 			return
 		}
-		if sameRemoteServerTab(src, dst) && path.Clean(sourceDir) == path.Clean(targetDir) {
-			return
+		if path.Clean(sourceDir) == path.Clean(targetDir) && sameRemoteServerTab(src, dst) {
+			// Host views of the same server share one filesystem, but two
+			// containers (or a container and its host) do not, even when both
+			// show the same path such as "/".
+			if !src.view.container && !dst.view.container {
+				return
+			}
+			if src.view.container && dst.view.container && src.container != nil && dst.container != nil && src.container.id == dst.container.id {
+				return
+			}
 		}
 		queued, rejected := state.queueRemoteCopies(dst.view, copySourceFromView(src.view), sourceDir, targetDir, entries)
 		w.reportRemoteCopy(queued, rejected, targetDir)
@@ -1839,8 +2064,12 @@ func (state *State) savedSFTPWorkspace() *savedSFTPWorkspace {
 				}
 				entry.Kind = "remote"
 				entry.HostID = tab.hostID
-				if folder := tab.folder(); folder != nil && folder.path != "" {
-					entry.Path = folder.path
+				hostView := tab.hostView
+				if hostView == nil {
+					hostView = tab.view
+				}
+				if hostView != nil && hostView.sftpFolder.path != "" {
+					entry.Path = hostView.sftpFolder.path
 				} else {
 					entry.Path = tab.initialPath
 				}
