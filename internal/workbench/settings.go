@@ -756,6 +756,7 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	case hitSettingsTabIcons:
 		state.tabIconsHidden = !state.tabIconsHidden
 		state.chrome.geometry.valid = false
+		state.fileWindows.invalidate()
 		changed = true
 	case hitSettingsNumberDuplicateTabs:
 		state.numberDuplicateTabs = !state.numberDuplicateTabs
