@@ -479,6 +479,41 @@ func TestConnectPickerQuickConnectAlwaysOpensSeparateSessionWhenReusing(t *testi
 	}
 }
 
+func TestConnectPickerKeepsHostColorsAcrossViews(t *testing.T) {
+	state := &State{}
+	state.hosts = []Host{
+		{ID: 1, Label: "web-prod", Address: "192.0.2.1", Group: "web", Color: "#ef4444"},
+		{ID: 2, Label: "web-dev", Address: "192.0.2.2", Group: "web"},
+	}
+	state.hostGroups = []hostGroup{{Name: "web"}}
+	palette := &state.commandPalette
+	palette.connect = true
+	palette.connectExpanded = map[string]bool{"web": true}
+	state.rebuildConnectPicker()
+	check := func() {
+		t.Helper()
+		_, prod := connectPickerVisibleRowByLabel(t, state, "web-prod")
+		if prod.hostColor != "#ef4444" {
+			t.Fatalf("production host color = %q", prod.hostColor)
+		}
+		for _, entry := range connectPickerVisibleEntries(state) {
+			if entry.target != prod.target && entry.hostColor != "" {
+				t.Fatalf("unexpected color %q on %q", entry.hostColor, entry.label)
+			}
+		}
+	}
+	check()
+	palette.search.Insert("192.0.2.1")
+	state.refreshCommandPalette()
+	if connectPickerVisibleLabelShown(state, "web-dev") {
+		t.Fatal("search did not filter out the other host")
+	}
+	check()
+	state.recentConnectSort = true
+	state.rebuildRecentConnectPicker("")
+	check()
+}
+
 func TestConnectPickerQuickConnectRecentAndWorkspacesViews(t *testing.T) {
 	_, options := newWorld(t)
 	state := newTestState(t, options)

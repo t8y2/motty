@@ -216,6 +216,7 @@ func (state *State) appendConnectPickerTree(entries []commandPaletteEntry) []com
 type connectPickerCandidate struct {
 	label, detail string
 	hostHint      string
+	hostColor     string
 	target        gfx.ID
 	group         *hostGroup
 	key           string
@@ -227,7 +228,7 @@ type connectPickerCandidate struct {
 func (item connectPickerCandidate) entry() commandPaletteEntry {
 	return commandPaletteEntry{
 		label: item.label, detail: item.detail, search: strings.ToLower(item.label + " " + item.detail),
-		target: item.target, searchOnly: item.searchOnly, hostHint: item.hostHint,
+		target: item.target, searchOnly: item.searchOnly, hostHint: item.hostHint, hostColor: item.hostColor,
 	}
 }
 
@@ -249,7 +250,7 @@ func (state *State) eachConnectPickerLocalCandidate(add func(connectPickerCandid
 func (state *State) connectPickerHostCandidate(host Host, group *hostGroup) connectPickerCandidate {
 	return connectPickerCandidate{
 		label: host.Label, detail: state.sessionAddress(host), target: hitConnectPickList.At(int(host.ID)),
-		group: group, key: host.CatalogID,
+		group: group, key: host.CatalogID, hostColor: host.Color,
 		hostHint: hostTagsAndNotesTooltip(state.messages.FieldTags, strings.TrimSpace(host.Tags), state.hostNotesTooltip(host)),
 	}
 }
