@@ -327,6 +327,7 @@ type Client struct {
 	onDisconnect             func(error)
 	onReconnecting           func()
 	onReconnected            func()
+	onClipboardOfferChanged  func()
 	onClipboardUpdate        func(hasText, hasImage, hasFiles bool)
 	onClipboardText          func(text string)
 	onClipboardImage         func(pngData []byte)
@@ -1514,6 +1515,14 @@ func (c *Client) mcsConnect() error {
 		c.clipHandler = cliprdr.NewHandler(func(data []byte) error {
 			return c.sendChannelData("cliprdr", data)
 		}, c.log.With("component", "CLIPRDR"))
+		c.clipHandler.OnOfferChanged(func() {
+			c.cbMu.RLock()
+			fn := c.onClipboardOfferChanged
+			c.cbMu.RUnlock()
+			if fn != nil {
+				fn()
+			}
+		})
 		c.clipHandler.OnRemoteCopy(func(hasText, hasImage, hasFiles bool) {
 			if fn := c.loadOnClipboardUpdate(); fn != nil {
 				fn(hasText, hasImage, hasFiles)
@@ -6783,4 +6792,24 @@ func (c *Client) SetOutputSuppressed(suppressed bool) error {
 		return err
 	}
 	return nil
+}
+
+type ClipboardOfferStatus = cliprdr.OfferStatus
+
+func (c *Client) ClipboardOfferStatus() ClipboardOfferStatus {
+	if c.clipHandler == nil {
+		return ClipboardOfferStatus{}
+	}
+	return c.clipHandler.OfferStatus()
+}
+func (c *Client) OnClipboardOfferChanged(fn func()) {
+	c.cbMu.Lock()
+	c.onClipboardOfferChanged = fn
+	c.cbMu.Unlock()
+}
+
+func (c *Client) InvalidateClipboardReads() {
+	if c.clipHandler != nil {
+		c.clipHandler.InvalidateReads()
+	}
 }
