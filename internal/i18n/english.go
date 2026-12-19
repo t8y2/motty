@@ -1971,6 +1971,8 @@ var englishAIPanel = AIPanelMessages{
 	HideOutput:  "Hide output",
 	CopyCode:    "Copy code",
 	CopyAnswer:  "Copy answer",
+	CopyCommand: "Copy command",
+	CopyOutput:  "Copy output",
 	AnswerText:  "Answer text",
 
 	ToolListSessions:     "List sessions",
