@@ -1412,6 +1412,10 @@ type ToolsMessages struct {
 	RemoteImageHistoryTitle           string
 	RemoteImageHistoryLoading         string
 	ExtEditButton                     string
+	ExtEditCopy                       string
+	ExtEditCopySavedFmt               string
+	ExtEditCopyFailedFmt              string
+	ExtEditCopyNewFile                string
 	ExtEditOpenedFmt                  string
 	ExtEditSentFmt                    string
 	ExtEditUnsentFmt                  string
