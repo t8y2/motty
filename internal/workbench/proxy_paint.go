@@ -34,6 +34,7 @@ type proxySectionUI struct {
 // header, its open/empty body and its footer. The buttons, the table and the
 // empty state's icon are painted into the slots it leaves.
 func (state *State) declareProxiesWorkspace() {
+	state.syncProxyList()
 	canvas := ui.Canvas()
 	pal, messages := state.pal, state.messages
 	checkedCount := state.proxyCheckedCount()
@@ -147,7 +148,6 @@ func (state *State) declareProxiesWorkspace() {
 					}
 				})
 			}
-			state.syncProxyList()
 			maxHops := 2
 			count := state.visibleProxyCount()
 			for i := range count {
