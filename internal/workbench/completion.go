@@ -1501,7 +1501,12 @@ func (state *State) completionStep(session *Session, delta int) bool {
 // arrows moved to. A history row can start this cycle without Tab.
 func (state *State) completionFollowSelection(session *Session, step int) bool {
 	list := &state.completion.list
-	index := list.selected
+	// completionMove already ran against the pre-drain candidate list, so its
+	// highlight may point at a row the pending echo is about to replace. Remember
+	// it so a pending-rebuild path can undo the move and leave the list waiting
+	// unhighlighted instead of acting on a stale row.
+	moved := list.selected
+	index := moved
 	start := !list.cycle.active
 	if start && (index < 0 || index >= len(list.candidates) || !list.candidates[index].FromHistory) {
 		return true
@@ -1522,8 +1527,22 @@ func (state *State) completionFollowSelection(session *Session, step int) bool {
 		// The automatic list is rebuilt from the live line; if a typed char's
 		// echo has not landed yet, keep the key until the rebuild arrives, the
 		// same way Tab does in completionStep, instead of passing the arrow
-		// through to the shell.
+		// through to the shell. The move ran against the stale candidate list, so
+		// undo its highlight: an unselected list waiting for the rebuild cannot
+		// steer Enter into a stale accept path.
 		if list.auto && t.promptVersion != list.version {
+			list.selected = -1
+			list.top = 0
+			return true
+		}
+		// A drain that landed the echo rebuilt the list and reset selected; the
+		// move's row no longer names a candidate. Keep the key and wait unhighlighted
+		// rather than forwarding the arrow or accepting a rebuilt row the user never
+		// pointed at.
+		if list.selected != moved || moved < 0 || moved >= len(list.candidates) ||
+			!list.candidates[moved].FromHistory {
+			list.selected = -1
+			list.top = 0
 			return true
 		}
 		snapshot := list.suggestionSnapshot

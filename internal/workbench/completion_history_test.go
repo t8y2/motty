@@ -127,6 +127,55 @@ func TestHistoryCompletionArrowKeepsListUnderPendingEcho(t *testing.T) {
 	}
 }
 
+// TestHistoryCompletionArrowKeepsListWhenDrainRebuilds covers the case where
+// the arrow's drain lands the pending echo and rebuilds the candidate list. The
+// move ran against the pre-drain list, so its highlighted row no longer names a
+// candidate; the arrow must still keep the list open and off the shell instead
+// of failing the stale row check and forwarding the escape sequence.
+func TestHistoryCompletionArrowKeepsListWhenDrainRebuilds(t *testing.T) {
+	state, shell, advance := shellSuggestionSession(t)
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	state.history.on = true
+	const command = "motty-test status"
+	state.history.ghost = map[string][]cmdhistory.Entry{
+		historyKey(session): {{Command: command}},
+		"":                  nil,
+	}
+	echoShellWithSuggestion(shell, "", "")
+	advance(100 * time.Millisecond)
+	typeTerminalText(state, "motty-test")
+	state.Wake()
+	// Type one more char and hold its echo back so the list is stale when the
+	// arrow arrives, then let the echo land during the arrow's drain.
+	typeTerminalText(state, " ")
+	state.Wake()
+	rows := state.completion.list.candidates
+	var row int
+	for i, c := range rows {
+		if c.FromHistory {
+			row = i
+			break
+		}
+	}
+	if row >= len(rows) || !rows[row].FromHistory {
+		t.Fatalf("expected a history row, got %+v", rows)
+	}
+	list := &state.completion.list
+	list.selected = row
+	// Restore echoing so the arrow's takeOutput drains the queued echo and the
+	// rebuild resets the selection.
+	echoShellWithSuggestion(shell, "motty-test ", "")
+	before := len(shell.typed())
+	key(state, 0, gfx.KeyEvent{Key: gfx.KeyUp})
+	if got := shell.typed()[before:]; strings.Contains(got, "\x1b[A") {
+		t.Fatalf("Up was forwarded to the shell as %q; the list should keep it after the rebuild", got)
+	}
+	if !list.active {
+		t.Fatal("list was closed by the arrow after a rebuild; it should keep the key")
+	}
+	_ = session
+}
+
 // TestHistoryCompletionEnterFallsThroughAfterTypingOverRow reproduces the
 // second blocked flow: after an arrow recalls a history command, typing an edit
 // ends the cycle but leaves list.selected pointing at the history row. Enter
