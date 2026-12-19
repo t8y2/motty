@@ -1094,6 +1094,12 @@ type Messages struct {
 	PaneClose           string
 	PaneResize          string
 
+	// Switching a pane's connection: the pane-bar, pane-tab and toolbar button,
+	// and the question asked before a running session in that pane is replaced.
+	SwitchConnection            string
+	SwitchConnectionTitle       string
+	SwitchConnectionDescription string
+
 	// Saved-state problems, reported once at startup or after a failed save.
 	StatusSaveFailedFmt          string
 	StatusNewWindowFailedFmt     string

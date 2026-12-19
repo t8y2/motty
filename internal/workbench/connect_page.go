@@ -404,12 +404,31 @@ type sessionPaneUI struct {
 // connection, restored or desktop body, in the pane's container.
 func (state *State) declareSessionPane(session *Session, bounds gfx.Rect) {
 	state.declareSessionPaneBody(session, bounds)
-	if state.paneInSplit(session.ID) && (session.restored || state.showsProgress(session) || session.desk != nil && session.desk.chromeless && !session.desk.fullscreen) {
-		ui.Row().Absolute().Top(0).Right(termPadX).Height(infoBarHeight).Items(ui.Center).Children(func() {
+	if !session.restored && !state.showsProgress(session) && (session.desk == nil || !session.desk.chromeless || session.desk.fullscreen) {
+		return
+	}
+	inSplit := state.paneInSplit(session.ID)
+	if !inSplit && !state.sessionPaneOwnsSwitch(session) {
+		return
+	}
+	ui.Row().Absolute().Top(0).Right(termPadX).Height(infoBarHeight).Items(ui.Center).Children(func() {
+		state.declareSwitchConnectionButton(hitPaneSwitchConnectionList.At(int(session.ID))).MarginSides(0, 0, 0, 6)
+		if inSplit {
 			state.declareSessionMaximizeButton(session)
 			state.declarePaneBarClose(session)
-		})
+		}
+	})
+}
+
+// sessionPaneOwnsSwitch reports whether a pane alone in its tab that shows no
+// terminal carries the switch button itself. A connecting terminal has the
+// rail's button while the window shows the rail; a restored pane or a
+// chromeless desktop is never the rail's session.
+func (state *State) sessionPaneOwnsSwitch(session *Session) bool {
+	if session.restored || session.desk != nil {
+		return true
 	}
+	return !state.toolbarVisible(toolbarTerminal, hitSwitchConnection)
 }
 
 func (state *State) declareSessionPaneBody(session *Session, bounds gfx.Rect) {
