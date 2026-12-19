@@ -409,8 +409,8 @@ func modifierBit(keysym uint32) (uint16, bool) {
 }
 
 func (s *Server) deliverKeyLocked(topID uint32, code byte, down bool, state uint16) {
-	win := s.focusTargetLocked(topID)
-	if win == nil {
+	focus := s.keyFocusLocked(topID)
+	if focus == nil {
 		return
 	}
 	mask := uint32(maskKeyPress)
@@ -419,20 +419,13 @@ func (s *Server) deliverKeyLocked(topID uint32, code byte, down bool, state uint
 		mask = maskKeyRelease
 		evType = evKeyRelease
 	}
-	target := win
-	for cur := win; cur != nil; cur = cur.parent {
-		if cur.eventMaskAny(mask) {
-			target = cur
-			break
-		}
-		if cur.doNotPropagate&mask != 0 {
-			return
-		}
-		if cur.parent == s.root || cur.parent.isFrame {
-			target = nil
-			break
-		}
+	// X11 SetInputFocus permits normal delivery within the focus subtree.
+	// Outside it, the key starts at the focus itself, never at a sibling.
+	source := focus
+	if pointer := s.pointerWindowNowLocked(); windowIsAncestor(focus, pointer) {
+		source = pointer
 	}
+	target := s.inputTargetLocked(source, focus, mask)
 	if target == nil {
 		return
 	}
@@ -465,26 +458,20 @@ func (s *Server) deliverKeyLocked(topID uint32, code byte, down bool, state uint
 	})
 }
 
-// focusTargetLocked finds the window that receives key events for topID.
-func (s *Server) focusTargetLocked(topID uint32) *window {
+// keyFocusLocked bounds keyboard delivery to the presented top-level or
+// the client's explicit focus within it.
+func (s *Server) keyFocusLocked(topID uint32) *window {
 	if s.focus == focusNone {
 		return nil
 	}
 	if s.focus != focusPointerRoot && s.focus != rootWindowID {
-		if w, ok := s.windows[s.focus]; ok {
-			if topID == 0 || s.topLevelLocked(w).id == topID {
+		if w := s.windows[s.focus]; w != nil {
+			if top := s.topLevelLocked(w); top != nil && (topID == 0 || top.id == topID) {
 				return w
 			}
 		}
 	}
-	if top, ok := s.windows[topID]; ok && s.topLevelLocked(top) == top {
-		// Without an explicit focus, the deepest window under the pointer in
-		// this top-level takes the keyboard.
-		if s.pointerTop == topID {
-			if w := s.windowAtLocked(top, s.pointerTopX, s.pointerTopY); w != nil {
-				return w
-			}
-		}
+	if top := s.windows[topID]; top != nil && s.topLevelLocked(top) == top {
 		return top
 	}
 	return nil
@@ -654,7 +641,7 @@ func (s *Server) motionMaskLocked() uint32 {
 
 func (s *Server) sendMotionLocked(top *window, win *window, x, y int) {
 	mask := s.motionMaskLocked()
-	target := s.pointerTargetLocked(win, mask)
+	target := s.inputTargetLocked(win, nil, mask)
 	if target == nil {
 		return
 	}
@@ -664,9 +651,9 @@ func (s *Server) sendMotionLocked(top *window, win *window, x, y int) {
 	s.deliverPointerEventLocked(target, evMotionNotify, 0, top, x, y, evX, evY, mask, state)
 }
 
-// pointerTargetLocked finds the nearest window on the ancestor chain that has
-// selected any event in mask.
-func (s *Server) pointerTargetLocked(win *window, mask uint32) *window {
+// inputTargetLocked propagates up to the keyboard focus (if set) or the
+// presented top-level, stopping at the first interested window.
+func (s *Server) inputTargetLocked(win, focus *window, mask uint32) *window {
 	for cur := win; cur != nil; cur = cur.parent {
 		if cur.eventMaskAny(mask) {
 			return cur
@@ -674,7 +661,7 @@ func (s *Server) pointerTargetLocked(win *window, mask uint32) *window {
 		if cur.doNotPropagate&mask != 0 {
 			return nil
 		}
-		if cur.parent == s.root || cur.parent.isFrame {
+		if cur == focus || cur.parent == s.root || cur.parent.isFrame {
 			break
 		}
 	}
@@ -688,7 +675,7 @@ func (s *Server) sendButtonLocked(top, win *window, button byte, down bool, x, y
 		mask = maskButtonRelease
 		evType = evButtonRelease
 	}
-	target := s.pointerTargetLocked(win, mask)
+	target := s.inputTargetLocked(win, nil, mask)
 	if target == nil {
 		return
 	}
