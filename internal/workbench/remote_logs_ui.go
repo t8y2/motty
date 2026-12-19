@@ -481,6 +481,9 @@ func (view *remoteLogView) editPath(mode remoteLogForm, path remoteLogPath) {
 	view.formMode, view.formOriginal, view.formError = mode, path, ""
 	view.name.SetText(path.Name)
 	view.path = *text.NewEditor(path.Path)
+	// The dialog opens on the name field: the path is entered afresh, and selects
+	// its whole value when it does.
+	view.pathFocus.forget()
 }
 
 func (state *State) declareRemoteLogForm(session *Session, view *remoteLogView) {
@@ -508,6 +511,9 @@ func (state *State) declareRemoteLogForm(session *Session, view *remoteLogView) 
 				ui.Text(m.Name)
 				ui.TextField(&view.name, m.Name, "", ui.WithID(hitRemoteLogName)).Height(32)
 				ui.Text(m.Path)
+				// The field holds a path: the press that puts the keyboard in it
+				// selects the whole path, so a paste replaces it (#3549).
+				view.pathFocus.track(ui.Canvas(), hitRemoteLogPath, &view.path)
 				ui.Slot().FillWidth().Height(32).Draw(func(d *ui.DrawContext) {
 					value := view.path.String()
 					focused := d.Canvas.Focused() == hitRemoteLogPath

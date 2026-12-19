@@ -1017,7 +1017,7 @@ func (state *State) askExportImage() {
 			return ""
 		},
 		cancel: back,
-	}, formField{label: m.RemoteExportPathField})
+	}, formField{label: m.RemoteExportPathField, path: true})
 	form.set(0, remotetools.SaveFileName(image.Key))
 }
 

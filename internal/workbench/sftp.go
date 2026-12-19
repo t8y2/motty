@@ -122,6 +122,7 @@ type sftpFolder struct {
 	listScroll       *ui.ScrollState
 	listReady        bool
 	pathField        sftpPathField
+	pathFocus        pathFieldFocus
 	filterEditor     text.Editor
 	filterInput      app.TextInput
 	filterUI         ui.Field
@@ -217,6 +218,9 @@ type sftpView struct {
 	rename             *sftpInlineRename
 	dialogEditor       text.Editor
 	dialogEditor2      text.Editor
+	// dialogPathFocus selects the whole destination when the dialog's path field
+	// takes the keyboard; see pathFieldFocus.
+	dialogPathFocus pathFieldFocus
 
 	// rereadStatus is what refreshStatus is for a listing, for a re-read of the
 	// shown folder: the message it leaves on the status line when it lands.
@@ -2428,6 +2432,7 @@ func (state *State) openSFTPDialogNow(view *sftpView, dialog sftpDialogKind) {
 	view.rename = nil
 	view.cancelPanelDrag()
 	view.dialogEditor = text.Editor{}
+	view.dialogPathFocus.forget()
 	view.dialogEntry = sftpclient.Entry{}
 	view.dialogEntries = nil
 	view.chmodRecursive = false
