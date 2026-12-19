@@ -49,6 +49,7 @@ func TestClipboardPauseKeepsOnlyThePromisedFileList(t *testing.T) {
 		t.Fatal("paused sharing allowed a new transfer")
 	}
 	announceTextFormat(handler)
+	handler.ProcessPDU(encodeFormatListLong(nil))
 	if data, err := handler.ReadRemoteFileRange(version, 0, 1, 2); err != nil || string(data) != "bc" {
 		t.Fatalf("paste in another window could not read the promised range: %q, %v", data, err)
 	}
@@ -100,6 +101,41 @@ func TestClipboardEnablePreservesCopyMadeWithSharingOff(t *testing.T) {
 	server.h.SetEnabled(true)
 	if sent := server.take(); len(sent) != 0 || !server.h.OfferStatus().Remote {
 		t.Fatalf("enabling sharing displaced the server copy: %x, %+v", sent, server.h.OfferStatus())
+	}
+}
+
+func TestClipboardClearWhileDisabledReleasesRemoteOwnership(t *testing.T) {
+	for _, scenario := range []struct {
+		name       string
+		copyBefore bool
+	}{
+		{"copy before disabling", true},
+		{"copy while disabled", false},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			server := newFileServer(t, allFileCaps)
+			handler := server.h
+			if scenario.copyBefore {
+				announceTextFormat(handler)
+			}
+			handler.SetEnabled(false)
+			handler.OnRemoteCopy(func(bool, bool, bool) { t.Fatal("read a copy while sharing was off") })
+			if !scenario.copyBefore {
+				announceTextFormat(handler)
+			}
+			server.take()
+			handler.ProcessPDU(encodeFormatListLong(nil))
+			if kind, flags, _ := server.last(t); kind != CBFormatListResponse || flags != CBResponseOK {
+				t.Fatal("unacknowledged server clear")
+			}
+			handler.SetEnabled(true)
+			if status := handler.OfferStatus(); status.Remote {
+				t.Fatalf("cleared server clipboard still owns the next paste: %+v", status)
+			}
+			if kind, _, _ := server.last(t); kind != CBFormatList {
+				t.Fatal("sharing did not resume local announcements")
+			}
+		})
 	}
 }
 

@@ -722,10 +722,13 @@ func (h *Handler) handleFormatList(payload []byte) {
 	// An empty handshake list can cross the first local copy. Acknowledge
 	// it without invalidating the local offer or directory scan.
 	if !h.enabled || (!nonempty && (h.offerVersion != 0 || h.cancelScan != nil)) {
-		// Remember only that the server owns its clipboard. Do not store
-		// formats, request data or wake the window until sharing resumes.
-		if !h.enabled && nonempty {
-			h.copiedWhileDisabled = true
+		// Only the last list matters on resume. An empty list clears both
+		// a copy made while disabled and ownership retained across a pause.
+		if !h.enabled {
+			h.copiedWhileDisabled = nonempty
+			if !nonempty {
+				h.remoteOwner = false
+			}
 		}
 		// Without a server lock, an index would now address a different
 		// clipboard. A locked list keeps referring to its original files.

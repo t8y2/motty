@@ -1514,7 +1514,8 @@ func (state *State) pasteDesktop(view *desktopView, event app.TextEvent) {
 		}
 		return
 	}
-	if view.files.promised && view.clip.remote && state.clipboardTarget(view) {
+	// A locked file promise can outlive the server's clipboard.
+	if view.files.promised && view.serverOwnsClipboard() && state.clipboardTarget(view) {
 		view.pasteChord()
 		return
 	}

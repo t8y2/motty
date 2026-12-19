@@ -12,7 +12,14 @@ type pausingFileDesktop struct {
 	*promisingDesktop
 	paused   uint64
 	disabled bool
+	status   desktop.ClipboardOfferStatus
 }
+
+func (remote *pausingFileDesktop) ClipboardOfferStatus() desktop.ClipboardOfferStatus {
+	return remote.status
+}
+
+func (remote *pausingFileDesktop) InvalidateClipboardReads() {}
 
 func (remote *pausingFileDesktop) PauseClipboardSharing(version uint64) {
 	remote.paused = version
@@ -23,12 +30,17 @@ func (remote *pausingFileDesktop) SetClipboardSharing(shared bool) {
 	remote.promisingDesktop.SetClipboardSharing(shared)
 }
 
-func TestRDPClipboardPauseRetainsOnlyPromisedFiles(t *testing.T) {
+func pausedFileDesktopState(t *testing.T) (*State, *Session, *pausingFileDesktop) {
+	t.Helper()
 	remote := &pausingFileDesktop{promisingDesktop: newPromisingDesktop()}
 	state, session := fileDesktopState(t, remote, true, Options{
+		ClipboardFiles:           func() ([]string, error) { return nil, app.ErrNoFiles },
+		ClipboardText:            func() (string, error) { return "", nil },
+		ClipboardImagePNG:        func() ([]byte, error) { return nil, nil },
 		ClipboardFilePromises:    func() bool { return true },
 		SetClipboardFilePromises: func([]app.FilePromise, func()) error { return nil },
 	})
+	remote.status = desktop.ClipboardOfferStatus{Ready: true, Remote: true, RemoteVersion: 41}
 	remote.list = desktop.ClipboardFileList{
 		Version: 42,
 		Files:   []desktop.FileListing{{Name: "from-remote.txt", Size: 5}},
@@ -44,9 +56,38 @@ func TestRDPClipboardPauseRetainsOnlyPromisedFiles(t *testing.T) {
 	if remote.paused != 42 || remote.disabled || state.ownsDesktopClipboard(session.desk) {
 		t.Fatalf("pause = %d, disabled = %v", remote.paused, remote.disabled)
 	}
+	return state, session, remote
+}
+
+func TestRDPClipboardPauseRetainsOnlyPromisedFiles(t *testing.T) {
+	state, session, remote := pausedFileDesktopState(t)
 	state.toggleDesktopClipboard(session)
 	if !remote.disabled {
 		t.Fatal("explicitly disabling sharing must revoke the paused transfer")
+	}
+}
+
+func TestRDPClipboardPasteAfterFilePromisePause(t *testing.T) {
+	for _, test := range []struct {
+		name                string
+		remoteOwnsClipboard bool
+	}{
+		{"unchanged", true},
+		{"cleared", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			state, session, remote := pausedFileDesktopState(t)
+			// Explorer can still hold the locked file list after the server
+			// clears its clipboard. Only a current remote copy can be pasted.
+			remote.status.Remote = test.remoteOwnsClipboard
+			state.windowInactive = false
+			state.syncTerminalFocus()
+			state.Wake()
+			state.desktopText(session.ID, pasteEvent(app.TextPasteNoText, ""))
+			if remote.pasted() != test.remoteOwnsClipboard {
+				t.Fatalf("Ctrl+V sent = %v, remote owns clipboard = %v", remote.pasted(), test.remoteOwnsClipboard)
+			}
+		})
 	}
 }
 
