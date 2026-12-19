@@ -545,6 +545,7 @@ func (state *State) paintLoginSetting(page *settingsPage) {
 // paintTrayIconSetting is the status-area icon row, under start at login.
 func (state *State) paintTrayIconSetting(page *settingsPage) {
 	m := state.messages.Tools
+	page.editing("tray_icon_off")
 	page.toggleRow(m.GeneralTrayIcon, m.GeneralTrayIconDescription, !state.trayIconOff, hitSettingsTrayIconToggle)
 }
 

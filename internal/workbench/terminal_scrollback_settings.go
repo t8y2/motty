@@ -14,6 +14,7 @@ const (
 // stop at the bounds the history budget was sized for.
 func (state *State) paintScrollbackSetting(page *settingsPage) {
 	m := state.messages
+	page.editing("terminal_scrollback")
 	page.lineWith(m.SettingsTerminalScrollback, m.SettingsTerminalScrollbackDescription, scrollbackStepperWidth, func() {
 		ui.Row().Gap(6).Shrink(0).Items(ui.Center).Children(func() {
 			page.button(hitSettingsScrollbackMinus, "−", aiButtonOutline, state.terminalScrollback <= minTerminalScrollback)

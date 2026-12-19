@@ -131,11 +131,17 @@ func (state *State) paintSSHHostDefaultsSettings(page *settingsPage) {
 	defaults := &state.sshHostDefaults
 	page.group(m.SettingsSSHNewHostDefaults, func() {
 		page.hintRow(m.SettingsSSHNewHostDefaultsDescription)
+		page.editing("default_ssh_forward_x11")
 		page.toggleRow(tools.X11Forward, "", defaults.forwardX11, hitSettingsSSHDefaultX11)
+		page.editing("default_ssh_agent_forward")
 		page.toggleRow(tools.AgentForward, "", defaults.agentForward, hitSettingsSSHDefaultAgent)
+		page.editing("default_ssh_share_tabs")
 		page.toggleRow(tools.ShareTabs, "", defaults.shareTabs, hitSettingsSSHDefaultShareTabs)
+		page.editing("default_ssh_no_history")
 		page.toggleRow(m.History.HostNoRecord, "", defaults.noHistory, hitSettingsSSHDefaultNoHistory)
+		page.editing("default_ssh_auto_record")
 		page.toggleRow(tools.AutoRecord, "", defaults.autoRecord, hitSettingsSSHDefaultAutoRecord)
+		page.editing("default_ssh_idle_seconds")
 		settingsChoiceRow(page, tools.IdleKeepAliveField, "", &defaults.idleKeepAlive, sshDefaultIdleKeepAliveChoices, state.idleKeepAlivePresetLabel,
 			func() { state.save() }, nil)
 	})

@@ -75,6 +75,7 @@ func (state *State) paintSidebarSettingsRow(page *settingsPage) {
 		editor.summary = fmt.Sprintf(m.SettingsSidebarShownFmt, shown, total)
 		editor.summaryShown, editor.summaryTotal, editor.summaryFormat = shown, total, m.SettingsSidebarShownFmt
 	}
+	page.editing("hidden_nav")
 	page.actionRow(m.SettingsSidebar, editor.summary, false,
 		components.ButtonAction{ID: hitSidebarSettingsOpen, Label: m.Toolbars.Customize, Variant: components.ButtonDefault})
 }

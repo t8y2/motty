@@ -49,6 +49,7 @@ func settingsPictureRow[T comparable](page *settingsPage, scope gfx.Scope, label
 	view.pictures = append(view.pictures, settingsPictureGroup{scope: scope, count: len(choices)})
 	page.separator()
 	row := ui.Column().MinHeight(page.rowHeight).PadSides(12, 18, 12, 18).Gap(8)
+	page.markRow(row)
 	page.matchAnchor(label, row, 0)
 	row.Children(func() {
 		ui.Column().FillWidth().Children(func() {
