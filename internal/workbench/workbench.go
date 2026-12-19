@@ -644,6 +644,7 @@ type State struct {
 	tabOrientation         tabOrientation
 	horizontalTabWidth     int
 	horizontalTabWidthMode horizontalTabWidthMode
+	activeTabStyle         activeTabStyle
 	tabDoubleClick         tabDoubleClickAction
 	tabHoverDelayMS        int
 	tabHover               windowTabHover

@@ -318,6 +318,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsAppearance, m.SettingsTabOrientation, "")
 	row(settingsAppearance, m.SettingsTabIcons, "")
 	row(settingsAppearance, m.SettingsTabHover, "")
+	rowSearch(settingsAppearance, m.SettingsActiveTabStyle, "", "active tab style underline accent 当前标签样式 高亮")
 	if state.tabOrientation == tabsHorizontal {
 		row(settingsAppearance, m.SettingsHorizontalTabWidthMode, m.SettingsHorizontalTabWidthModeDescription)
 		row(settingsAppearance, m.SettingsHorizontalTabWidth, m.SettingsHorizontalTabWidthDescription)

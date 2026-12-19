@@ -343,9 +343,12 @@ func (state *State) declareDocumentBarTab(doc *fileDocument, probe bool, geometr
 	hovered := ui.Canvas().Hovered() == id || ui.Canvas().Hovered() == closeID
 	foreground := pal.muted
 	fill, edge := pal.tab, pal.line
+	border := float32(1)
+	var look activeTabLook
 	switch {
 	case active:
-		fill, edge, foreground = pal.tabActive, pal.windowStroke, pal.text
+		look = state.activeTabLook("")
+		fill, edge, foreground, border = look.fill, look.edge, look.foreground, look.border
 	case hovered:
 		fill, foreground = pal.tabHover, pal.text
 	}
@@ -359,8 +362,11 @@ func (state *State) declareDocumentBarTab(doc *fileDocument, probe bool, geometr
 		tabOptions.Hint = hint
 	}
 	entry.box = ui.Row().Size(geometry.widthAt(index), barTabHeight).Shrink(0).MarginSides(0, barGap, 0, first).
-		Glide(tabGlideMotion, gfx.Point{X: scroll}).HitOutset(barTabReach, 0, barTabReach, 0).PadSides(0, 3, 0, 4).Items(ui.Center).Radius(radius.item).Border(1, edge).Background(fill).
+		Glide(tabGlideMotion, gfx.Point{X: scroll}).HitOutset(barTabReach, 0, barTabReach, 0).PadSides(0, 3, 0, 4).Items(ui.Center).Radius(radius.item).Border(border, edge).Background(fill).
 		HitWith(id, label, tabOptions).Children(func() {
+		if active && look.mark {
+			tabActiveMark(look.foreground, false)
+		}
 		if !state.tabIconsHidden {
 			entry.badge = ui.Slot().Size(20, 20).MarginSides(0, 7, 0, 0)
 		}
@@ -378,6 +384,9 @@ func (state *State) declareDocumentBarTab(doc *fileDocument, probe bool, geometr
 			closeFill = pal.line
 			if active {
 				closeFill = pal.tabCloseHot
+				if look.accent {
+					closeFill = pal.accentHot
+				}
 			}
 		}
 		ui.Row().Size(20, 20).Shrink(0).Center().Radius(radius.item).Background(closeFill).

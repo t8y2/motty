@@ -335,6 +335,9 @@ type Messages struct {
 	SettingsTabDoubleClickNone                string
 	SettingsTabHover                          string
 	SettingsTabHoverOff                       string
+	SettingsActiveTabStyle                    string
+	SettingsActiveTabUnderline                string
+	SettingsActiveTabAccent                   string
 	SettingsTabsHorizontal                    string
 	SettingsTabsVertical                      string
 	SettingsTabNumbers                        string
