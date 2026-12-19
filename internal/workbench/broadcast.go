@@ -70,6 +70,9 @@ func (state *State) typed(session *Session, input []byte) bool {
 		state.completionFlushPendingCycle(session)
 	}
 	accepted := session.term.send(input)
+	if accepted {
+		state.wakeTypingBehindProbe(session)
+	}
 	if accepted && state.broadcasting(session.ID) {
 		state.broadcastInput(session.ID, input, input, true, false, false)
 	}
@@ -83,6 +86,9 @@ func (state *State) typedKey(session *Session, input []byte) bool {
 		state.completionFlushPendingCycle(session)
 	}
 	accepted := session.term.sendKey(input)
+	if accepted {
+		state.wakeTypingBehindProbe(session)
+	}
 	if accepted && state.broadcasting(session.ID) {
 		state.broadcastInput(session.ID, input, input, true, false, true)
 	}
@@ -109,6 +115,9 @@ func (state *State) typedWin32Key(session *Session, input, logical []byte, typin
 	}
 	unknown := typing && len(logical) == 0
 	accepted := session.term.sendLogicalInput(input, logical, true, typing, unknown, true)
+	if accepted && typing {
+		state.wakeTypingBehindProbe(session)
+	}
 	if accepted && state.broadcasting(session.ID) {
 		state.broadcastInput(session.ID, input, logical, typing, unknown, true)
 	}
@@ -151,6 +160,9 @@ func (state *State) broadcastOn() bool {
 func (state *State) broadcastInput(source uint32, input, logical []byte, typing, unknown, verbatim bool) {
 	state.forEachBroadcastPeer(source, func(peer *Session) {
 		peer.term.sendLogicalInput(input, logical, true, typing, unknown, verbatim)
+		if typing {
+			state.wakeTypingBehindProbe(peer)
+		}
 	})
 }
 

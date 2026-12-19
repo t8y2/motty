@@ -253,6 +253,20 @@ func (injection *terminalInjection) typingBehindProbe() bool {
 	return slices.ContainsFunc(injection.queued, func(input injectionInput) bool { return input.typing })
 }
 
+// wakeTypingBehindProbe asks the window for a frame when typing was just queued
+// behind the stalled initial probe. A held key changes nothing on screen, so
+// without this wake requestInjectionFrames would not run and the quiet
+// deadline would wait for an unrelated repaint, such as a cursor blink that a
+// steady cursor or Reduce Motion disables.
+func (state *State) wakeTypingBehindProbe(session *Session) {
+	if session.term == nil || !session.term.injection.typingBehindProbe() {
+		return
+	}
+	if state.options.Invalidate != nil {
+		state.options.Invalidate()
+	}
+}
+
 // injectionInputKind names how a queued input is delivered when released.
 type injectionInputKind uint8
 

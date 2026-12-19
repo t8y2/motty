@@ -6,6 +6,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 
 	"motty/internal/shellkind"
@@ -78,6 +79,52 @@ func TestSplitPaneTypingDoesNotWaitForStalledShellProbe(t *testing.T) {
 		state.applyOutput(session, sshconn.IntegrationReadyMarker(tr.folderToken))
 		if right.typed() != "install\rab" || left.typed() != "b" || state.activeSessionID != session.ID {
 			t.Fatalf("after release: left %q, right %q, focus %d", left.typed(), right.typed(), state.activeSessionID)
+		}
+	})
+}
+
+// Typing held behind the stalled probe must ask the window for a frame itself:
+// otherwise the quiet-deadline wake only rides on an unrelated repaint such as
+// the cursor blink, and a steady cursor leaves the keystroke stuck until the
+// probe's multi-second timeout.
+func TestTypingBehindStalledProbeWakesTheWindow(t *testing.T) {
+	state, left, right := twoLivePanes(t)
+	session := &state.sessions[1]
+	tr := session.term
+	tr.integrated = true
+	tr.shell = kindShell{fakeShell: right}
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		defer close(release)
+		session.conn = stalledShellProbe{session.conn, release}
+		now := time.Second
+		state.options.Now = func() time.Duration { return now }
+		wakes := 0
+		state.options.Invalidate = func() { wakes++ }
+		state.startInjection(session, tr.shell)
+		state.applyOutput(session, []byte("\r\nuser@host:~$ "))
+		synctest.Wait()
+		wakes = 0
+
+		state.terminalText(session.ID, app.TextEvent{Kind: app.TextInsert, Text: "a"})
+		if wakes == 0 {
+			t.Fatal("text typed behind the stalled probe did not wake the window")
+		}
+		wakes = 0
+		state.terminalKey(session, gfx.KeyEvent{Key: gfx.KeyEnter})
+		if wakes == 0 {
+			t.Fatal("key typed behind the stalled probe did not wake the window")
+		}
+
+		state.setTabBroadcast(state.deck.ActiveWorkspace(), true)
+		wakes = 0
+		other := &state.sessions[0]
+		state.terminalText(other.ID, app.TextEvent{Kind: app.TextInsert, Text: "b"})
+		if wakes == 0 {
+			t.Fatal("typing broadcast to a pane behind the stalled probe did not wake the window")
+		}
+		if left.typed() != "b" || right.typed() != "" {
+			t.Fatalf("while the probe is stalled: left %q, right %q", left.typed(), right.typed())
 		}
 	})
 }
