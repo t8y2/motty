@@ -27,15 +27,11 @@ func TestDuplicateTerminalTab(t *testing.T) {
 	session.host.ShareTabs = false
 	state.shareConnections = shareConnectionsOff
 	state.duplicateTerminalSession(session)
-	if state.status != state.messages.ConnShareDisabled {
-		t.Fatal(state.status)
+	if state.status != state.messages.ConnShareDisabled || len(state.workspaceTabs) != 1 || len(world.shared) != 0 || len(world.conns) != 1 {
+		t.Fatalf("disabled copy: status=%q tabs=%d shares=%d dials=%d", state.status, len(state.workspaceTabs), len(world.shared), len(world.conns))
 	}
 	state.shareConnections = shareConnectionsOn
-	state.duplicateTerminalSession(session)
-	if state.status != state.messages.ConnShareHostDisabled || len(state.workspaceTabs) != 1 {
-		t.Fatal(state.status)
-	}
-	session.host.ShareTabs = true
+	// Explicit copies work even when ordinary tabs must dial independently (#3605).
 	pointer(state, gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, ClickCount: 2, Target: hitTabList.At(int(source))})
 	if len(state.workspaceTabs) != 2 || state.workspaceTabs[0].ID != source || state.deck.ActiveWorkspace() == source || len(world.shared) != 1 || len(world.conns) != 1 {
 		t.Fatalf("tabs=%d shared=%d dials=%d", len(state.workspaceTabs), len(world.shared), len(world.conns))
@@ -54,6 +50,9 @@ func TestDuplicateTerminalTab(t *testing.T) {
 	waitUntil(t, state, "failed duplicate cleanup", func() bool { return len(state.workspaceTabs) == 2 })
 	if len(world.shared) != 2 || len(world.conns) != 1 || len(state.workspaceTabs) != 2 {
 		t.Fatalf("unexpected fallback: tabs=%d shared=%d dials=%d", len(state.workspaceTabs), len(world.shared), len(world.conns))
+	}
+	if !state.duplicateTab(source) || len(world.conns) != 2 || len(world.shared) != 2 {
+		t.Fatalf("ordinary tab copy: dials=%d shares=%d", len(world.conns), len(world.shared))
 	}
 }
 

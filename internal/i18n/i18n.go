@@ -560,7 +560,6 @@ type Messages struct {
 	SettingsShare                            string
 	SettingsShareDescription                 string
 	ConnShareDisabled                        string
-	ConnShareHostDisabled                    string
 	ConnShareUnavailable                     string
 	ConnDuplicateRefused                     string
 	ConnDuplicateFailed                      string
