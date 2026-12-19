@@ -742,8 +742,24 @@ func (state *State) configureTerminal(session *Session) {
 		}
 	})
 	session.term.screen.SetShellDirectory(func(cwd term.Cwd, promptID string) {
-		if current, ok := state.sessionByIDPointer(sessionID); ok && current.term != nil && current.host.Protocol == protocolADB {
-			t := current.term
+		current, ok := state.sessionByIDPointer(sessionID)
+		if !ok || current.term == nil {
+			return
+		}
+		t := current.term
+		if current.hasServer() && t.injection.childDirectory && promptID == "su" && validSyncDirectory(cwd.Path) {
+			// The child owns the file view, never the parent's reconnect path.
+			state.acceptTerminalDirectory(current, cwd, false)
+			// A child prompt accounts for one line, except the first one,
+			// which belongs to the hook and releases any queued typeahead.
+			if t.injection.awaitPrompt {
+				t.flushInjectionInput()
+			} else if t.submittedLines > 0 {
+				t.submittedLines--
+			}
+			return
+		}
+		if current.host.Protocol == protocolADB {
 			if shell, ok := t.shell.(*adbStartupShell); ok && !shell.directoryFollowing() {
 				return
 			}
@@ -771,6 +787,11 @@ func (state *State) configureTerminal(session *Session) {
 		if current, ok := state.sessionByIDPointer(sessionID); ok && current.term != nil {
 			t := current.term
 			t.injection.subshell = subshellInjection{}
+			if t.injection.childDirectory && t.submittedLines > 0 {
+				// exit returns directly to the parent without a child prompt.
+				t.submittedLines--
+			}
+			t.injection.childDirectory = false
 			t.login.notePromptStart(t)
 			// Without command reports a prompt that follows typing is the sign a
 			// command ran; one redrawn with nothing keyed is not.
@@ -877,6 +898,11 @@ func (state *State) configureTerminal(session *Session) {
 		if current, ok := state.sessionByIDPointer(sessionID); ok && current.term != nil {
 			t := current.term
 			t.login.noteCommandStart()
+			if sub := &t.injection.subshell; sub.manual {
+				// Only the integrated parent can confirm that Enter ran the line.
+				sub.started = true
+				sub.outputSeen = false
+			}
 			current.outputAlert.commandRunning = current.outputAlert.promptSeen
 			t.commandReporting = true
 			if t.folderIntegrationSeen {
@@ -1321,6 +1347,9 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 	}
 	if accepted {
 		if typing && !unknown {
+			if t.inputGuard.active && t.inputGuard.known && (string(logical) == "\r" || string(logical) == "\n") {
+				t.noteManualShellSwitch(t.inputGuard.prefix)
+			}
 			t.prediction.rememberInputStart(t, logical)
 		}
 		t.observePredictionInput()
@@ -1581,7 +1610,10 @@ func (t *terminal) noteShellInput(p []byte) {
 			if t.promptDirty {
 				t.allowScrollbackOnClear()
 			}
-			if t.promptDirty || !atPrompt {
+			// While a manual su is pending only password replies can
+			// reach this point. They will never get their own command marker.
+			sub := &t.injection.subshell
+			if (t.promptDirty || !atPrompt) && !(sub.manual && sub.started) {
 				t.submittedLines++
 			}
 			t.promptDirty, atPrompt = false, false

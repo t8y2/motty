@@ -268,7 +268,7 @@ func integrationActivation(name, token, file, dir string) string {
 // It does not report the command/prompt markers, which the uploaded file adds;
 // a pty-only shell follows the folder but does not get their extra behaviour.
 const ptyDirectoryInstall = `__motty_encode_path() { local LC_ALL=C _motty_char _motty_hex _motty_i; _motty_path=; for ((_motty_i=0; _motty_i<${#1}; _motty_i++)); do _motty_char=${1:_motty_i:1}; case $_motty_char in [a-zA-Z0-9/._~-]) _motty_path=$_motty_path$_motty_char ;; *) printf -v _motty_hex '%%%02X' "'$_motty_char"; _motty_path=$_motty_path%${_motty_hex: -2} ;; esac; done; }
-__motty_oscdir() { local _motty_status=$?; local _motty_path=; __motty_encode_path "$PWD"; printf '\033]7;file://%s%s\007' "${HOSTNAME:-${HOST:-}}" "$_motty_path"; if [ -n "${_motty_first_prompt-}" ]; then PS1=$_motty_first_prompt_erase$PS1; unset _motty_first_prompt; __motty_theme_separator_hide; elif [ -n "${_motty_first_prompt_erase-}" ]; then PS1=${PS1/"$_motty_first_prompt_erase"/}; __motty_theme_separator_restore; fi; return "$_motty_status"; }
+__motty_oscdir() { local _motty_status=$?; local _motty_path=; __motty_encode_path "$PWD"; printf '\033]__MOTTY_DIRECTORY__file://%s%s\007' "${HOSTNAME:-${HOST:-}}" "$_motty_path"; if [ -n "${_motty_first_prompt-}" ]; then PS1=$_motty_first_prompt_erase$PS1; unset _motty_first_prompt; __motty_theme_separator_hide; elif [ -n "${_motty_first_prompt_erase-}" ]; then PS1=${PS1/"$_motty_first_prompt_erase"/}; __motty_theme_separator_restore; fi; return "$_motty_status"; }
 if [ -n "${BASH_VERSION-}" ]; then __motty_theme_separator_hide() { :; }; __motty_theme_separator_restore() { :; }; _motty_first_prompt_erase='\[\e]7777;motty-first-prompt\a\r\e[2K\]'; case ${PROMPT_COMMAND-} in *__motty_oscdir*) ;; *) PROMPT_COMMAND="__motty_oscdir${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;; esac; elif [ -n "${ZSH_VERSION-}" ]; then ` + promptThemeSeparator + `_motty_first_prompt_erase=$'%{\e]7777;motty-first-prompt\a\r\033[2K%}'; typeset -ga precmd_functions; case " ${precmd_functions[*]} " in *"__motty_oscdir"*) ;; *) precmd_functions+=(__motty_oscdir) ;; esac; fi; _motty_first_prompt=1`
 
 // PtyDirectoryIntegration returns the line that installs folder reporting by
@@ -282,6 +282,20 @@ if [ -n "${BASH_VERSION-}" ]; then __motty_theme_separator_hide() { :; }; __mott
 // entered first, as the uploaded file does. It returns "" for a token that is
 // not accepted.
 func PtyDirectoryIntegration(token, directory string) string {
+	return ptyDirectoryIntegration(token, directory, "7;")
+}
+
+// SubshellDirectoryIntegration reports only this child shell's directory.
+// Never source a file owned by the SSH login account after switching users.
+// Unlike an ordinary OSC 7 this report is bound to the owning session.
+func SubshellDirectoryIntegration(token string) string {
+	if token == "" {
+		return ""
+	}
+	return ptyDirectoryIntegration(token, "", "777;motty-cwd;"+token+";su;")
+}
+
+func ptyDirectoryIntegration(token, directory, report string) string {
 	if !validIntegrationToken(token) {
 		return ""
 	}
@@ -301,7 +315,7 @@ func PtyDirectoryIntegration(token, directory string) string {
 	// buffered as typeahead, as it could reorder later lines of a multi-line
 	// paste; the hook's own semicolons keep the statements separate.
 	install := strings.ReplaceAll(ptyDirectoryInstall, "\n", "; ")
-	return guard + start + install + restore
+	return guard + start + strings.Replace(install, "__MOTTY_DIRECTORY__", report, 1) + restore
 }
 
 // PtyShellIntegration returns PtyDirectoryIntegration for this connection and
