@@ -103,6 +103,90 @@ func TestTypingACommandIsRatedAsTheCommand(t *testing.T) {
 	}
 }
 
+func TestSplitDesktopTypingIsRatedAsTheAssembledCommand(t *testing.T) {
+	criticalCases := []struct {
+		name string
+		raw  string
+	}{
+		{"two type steps", `{"actions":[{"type":"type","text":"rm -rf "},{"type":"type","text":"/"},{"type":"key","key":"Enter"}]}`},
+		{"wait before enter", `{"actions":[{"type":"type","text":"rm -rf /"},{"type":"wait","ms":50},{"type":"key","key":"Enter"}]}`},
+		{"backspace edit", `{"actions":[{"type":"type","text":"rmx"},{"type":"key","key":"Backspace"},{"type":"type","text":" -rf /"},{"type":"key","key":"Enter"}]}`},
+		{"carriage return submit", `{"actions":[{"type":"type","text":"echo ok\rrm -rf /\r"}]}`},
+		{"ctrl-m submit", `{"actions":[{"type":"type","text":"rm -rf /"},{"type":"key","key":"Ctrl+m"}]}`},
+		{"shift-enter submit", `{"actions":[{"type":"type","text":"rm -rf /"},{"type":"key","key":"Shift+Enter"}]}`},
+		{"ctrl-enter submit", `{"actions":[{"type":"type","text":"rm -rf /"},{"type":"key","key":"Ctrl+Enter"}]}`},
+		{"single keys", `{"actions":[{"type":"key","key":"r"},{"type":"key","key":"m"},{"type":"key","key":"Space"},{"type":"key","key":"-"},{"type":"key","key":"r"},{"type":"key","key":"f"},{"type":"key","key":"Space"},{"type":"key","key":"/"},{"type":"key","key":"Enter"}]}`},
+	}
+	for _, tc := range criticalCases {
+		t.Run(tc.name, func(t *testing.T) {
+			args, err := tools.DecodeDesktopAct([]byte(tc.raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if assessment, _ := DesktopActRisk(args.Actions); assessment.Level != risk.Critical {
+				t.Fatalf("%s rated %v (%v), want Critical", tc.name, assessment.Level, assessment.Reasons)
+			}
+		})
+	}
+	// Typing without submitting stays Medium.
+	unsubmitted, err := tools.DecodeDesktopAct([]byte(`{"actions":[{"type":"type","text":"rm -rf /"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if assessment, always := DesktopActRisk(unsubmitted.Actions); assessment.Level != risk.Medium || always {
+		t.Fatalf("unsubmitted typing rated %v (always %t), want Medium", assessment.Level, always)
+	}
+}
+
+func TestDesktopTypingPersistsAcrossCalls(t *testing.T) {
+	ctx := context.Background()
+	backend := &desktopBackend{fakeBackend: &fakeBackend{}}
+	var seen []Request
+	g := Gate{
+		Backend: backend,
+		Policy:  risk.Policy{Enabled: true, AutoUpTo: risk.Medium},
+		Mode:    ModeAuto,
+		Consent: NewConsent(),
+		Approver: func(_ context.Context, r Request) (bool, string, error) {
+			seen = append(seen, r)
+			return false, "", nil
+		},
+	}
+
+	// Call 1 types the first half of a critical command without pressing Enter.
+	res1 := g.Run(ctx, tools.NameDesktopAct, []byte(`{"session":"1","actions":[{"type":"type","text":"rm -rf "}]}`))
+	if res1.IsError || res1.Denied || backend.acts.Load() != 1 || len(seen) != 0 {
+		t.Fatalf("first call = %+v acts=%d seen=%d", res1, backend.acts.Load(), len(seen))
+	}
+
+	// Another desktop session has its own independent pending buffer.
+	resOther := g.Run(ctx, tools.NameDesktopAct, []byte(`{"session":"2","actions":[{"type":"type","text":"hello"},{"type":"key","key":"Enter"}]}`))
+	if resOther.IsError || resOther.Denied || backend.acts.Load() != 2 || len(seen) != 0 {
+		t.Fatalf("other session = %+v acts=%d seen=%d", resOther, backend.acts.Load(), len(seen))
+	}
+
+	// Call 2 completes and submits the command on session "1": must be rated Critical.
+	res2 := g.Run(ctx, tools.NameDesktopAct, []byte(`{"session":"1","actions":[{"type":"type","text":"/"},{"type":"key","key":"Enter"}]}`))
+	if !res2.Denied || backend.acts.Load() != 2 || len(seen) != 1 || !seen[0].NeedsText || seen[0].Assessment.Level != risk.Critical {
+		t.Fatalf("second call = %+v acts=%d seen=%+v", res2, backend.acts.Load(), seen)
+	}
+
+	// Pending buffer is bounded across repeated unsubmitted typing and flags High on submit.
+	chunk := strings.Repeat("a", 1500)
+	for range 7 {
+		if res := g.Run(ctx, tools.NameDesktopAct, []byte(`{"session":"3","actions":[{"type":"type","text":"`+chunk+`"}]}`)); res.IsError || res.Denied {
+			t.Fatalf("chunk call = %+v", res)
+		}
+	}
+	if got := len(g.Consent.pendingInput("3").text); got > maxDesktopPendingRunes {
+		t.Fatalf("pending buffer grew to %d runes, want <= %d", got, maxDesktopPendingRunes)
+	}
+	resSubmit := g.Run(ctx, tools.NameDesktopAct, []byte(`{"session":"3","actions":[{"type":"key","key":"Enter"}]}`))
+	if !resSubmit.Denied || len(seen) != 2 || seen[1].Assessment.Level < risk.High {
+		t.Fatalf("overflowed submit = %+v seen=%+v", resSubmit, seen)
+	}
+}
+
 func TestATerminalToolAimedAtADesktopNamesTheDesktopTools(t *testing.T) {
 	backend := &desktopBackend{fakeBackend: &fakeBackend{}}
 	target := SessionInfo{ID: "1", Desktop: "RDP", Ready: true}

@@ -69,7 +69,6 @@ const (
 // Classify assesses a shell command line without running it. It never panics
 // and its work is bounded by the input size.
 func Classify(command string) Assessment {
-	st := &state{budget: workBudget}
 	var a acc
 	src := command
 	if len(src) > maxInput {
@@ -77,15 +76,92 @@ func Classify(command string) Assessment {
 			"Split the work into several smaller commands")
 		src = src[:maxInput]
 	}
-	if strings.IndexByte(src, 0) >= 0 {
+	src = normalizeLineBreaks(src)
+	hasNUL, hasCtrl := scanControls(src)
+	if hasNUL {
 		a.add(High, "command contains a NUL byte", "")
 	}
-	if compact := strings.Join(strings.Fields(src), ""); strings.Contains(compact, "(){") && strings.Contains(compact, "|") &&
-		(strings.Contains(compact, ":(){:|:&};:") || strings.Contains(compact, ":(){:|:&}")) {
+	if hasCtrl {
+		a.add(High, "command contains control characters", "")
+	}
+	if hasNUL || hasCtrl {
+		// Terminal capture drops C0 controls (other than \n and \t) and DEL
+		// before typing the command, so analyze the stripped form as well to
+		// catch obfuscated critical commands such as "r\x07m -rf /".
+		cleaned := stripControls(src)
+		if isForkBomb(cleaned) {
+			a.add(Critical, "fork bomb", "")
+		}
+		a.merge((&state{budget: workBudget}).analyze(cleaned, 0))
+		if hasOddTrailingBackslash(cleaned) {
+			a.merge((&state{budget: workBudget}).analyze(cleaned[:len(cleaned)-1], 0))
+		}
+	}
+	if isForkBomb(src) {
 		a.add(Critical, "fork bomb", "")
 	}
-	a.merge(st.analyze(src, 0))
+	a.merge((&state{budget: workBudget}).analyze(src, 0))
+	if hasOddTrailingBackslash(src) {
+		a.merge((&state{budget: workBudget}).analyze(src[:len(src)-1], 0))
+	}
 	return a.assessment()
+}
+
+func hasOddTrailingBackslash(s string) bool {
+	n := 0
+	for n < len(s) && s[len(s)-1-n] == '\\' {
+		n++
+	}
+	return n%2 == 1
+}
+
+// normalizeLineBreaks turns CRLF and standalone CR into LF, matching how
+// terminal capture submits lines to the shell.
+func normalizeLineBreaks(s string) string {
+	if strings.IndexByte(s, '\r') < 0 {
+		return s
+	}
+	b := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\r' {
+			if i+1 < len(s) && s[i+1] == '\n' {
+				continue
+			}
+			b = append(b, '\n')
+			continue
+		}
+		b = append(b, s[i])
+	}
+	return string(b)
+}
+
+func scanControls(s string) (hasNUL, hasCtrl bool) {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == 0 {
+			hasNUL = true
+		} else if (c < 0x20 && c != '\n' && c != '\t') || c == 0x7f {
+			hasCtrl = true
+		}
+	}
+	return hasNUL, hasCtrl
+}
+
+func stripControls(s string) string {
+	b := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '\n' || c == '\t' || (c >= 0x20 && c != 0x7f) {
+			b = append(b, c)
+		}
+	}
+	return string(b)
+}
+
+func isForkBomb(s string) bool {
+	compact := strings.Join(strings.Fields(s), "")
+	return strings.Contains(compact, "(){") && strings.Contains(compact, "|") &&
+		(strings.Contains(compact, ":(){:|:&};:") || strings.Contains(compact, ":(){:|:&}"))
 }
 
 // Policy decides what the assistant may do without asking.

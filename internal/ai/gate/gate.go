@@ -496,7 +496,7 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 		// answer to a prompt the assistant cannot see. It is judged as a
 		// command and never below medium risk: with no prompt to wait for, the
 		// terminal cannot report what the bytes did.
-		assessment := risk.Classify(sendText(args.Data))
+		assessment := assessTerminalSend(args.Data)
 		if assessment.Level < risk.Medium {
 			// The bare keys carry no command to judge; the question is why the
 			// key is being sent, so the low-risk reason does not apply.
@@ -811,16 +811,367 @@ func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''
 // rawInputReason says why a tool that types into the terminal always asks.
 const rawInputReason = "sends raw input instead of a command line"
 
-// sendText is raw input with its control keys read as the keys they are, so a
-// bare Enter or Ctrl-C is not judged as a malformed command and a carried line
-// break still separates the commands around it.
-func sendText(data string) string {
-	return strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
-			return ' '
+const maxAppliedRunes = 16 << 10
+
+// assessTerminalSend classifies raw PTY input without losing command boundaries
+// or letting terminal line-editing keys and ANSI escape sequences disguise a
+// command. Bare control keys such as Ctrl-C, Enter, or arrow keys reduce to
+// whitespace so they stay at the medium floor rather than looking like malformed
+// shell syntax, while multi-line input and line-editing sequences (Ctrl-A/E/B/F,
+// Ctrl-K/U/W/T/Y, Backspace/DEL, ANSI cursor keys, or bracketed paste) are
+// judged at the highest risk of either the control-separated lines or the
+// edited line text. Unmodelled control bytes combined with printable text are
+// never downgraded below High.
+func assessTerminalSend(data string) risk.Assessment {
+	split := sendSplitLines(data)
+	assessment := risk.Classify(split)
+	applied, unmodelled := sendAppliedLines(data)
+	if applied != split {
+		other := risk.Classify(applied)
+		if other.Level > assessment.Level || (other.Level == assessment.Level && assessment.Safer == "" && other.Safer != "") {
+			assessment = other
 		}
-		return r
-	}, data)
+	}
+	if unmodelled && hasPrintableNonSpace(split) && assessment.Level < risk.High {
+		assessment.Level = risk.High
+		assessment.Reasons = append(assessment.Reasons, "raw input contains unmodelled terminal control sequences")
+	}
+	return assessment
+}
+
+func hasPrintableNonSpace(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] > ' ' && s[i] != 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// sendSplitLines keeps tabs and printable text, turns CRLF, CR, LF, ANSI
+// CSI/SS3 sequences, and other control bytes into line breaks so every command
+// separated by Enter or a line-interrupting control key is classified on its own.
+func sendSplitLines(data string) string {
+	var b strings.Builder
+	b.Grow(len(data))
+	for i := 0; i < len(data); {
+		c := data[i]
+		switch {
+		case c == '\r':
+			b.WriteByte('\n')
+			if i+1 < len(data) && data[i+1] == '\n' {
+				i += 2
+			} else {
+				i++
+			}
+		case c == '\n' || c == '\t':
+			b.WriteByte(c)
+			i++
+		case c == 0x1b:
+			b.WriteByte('\n')
+			i = skipTerminalEscape(data, i)
+		case c < 0x20 || c == 0x7f:
+			b.WriteByte('\n')
+			i++
+		default:
+			b.WriteByte(c)
+			i++
+		}
+	}
+	return b.String()
+}
+
+// sendAppliedLines simulates readline/zsh cursor motion and line-editing keys
+// (Ctrl-A/B/C/D/E/F/H/K/T/U/W/Y, DEL, ANSI arrows/Home/End/Delete, bracketed
+// paste) so edits anywhere in a line (such as "m -rf /\x01r\r" or
+// "rmx\x7f -rf /") are classified as the resulting command line. It reports
+// unmodelled=true when an unmodelled control byte or escape sequence is seen
+// or the line buffer exceeds maxAppliedRunes.
+func sendAppliedLines(data string) (string, bool) {
+	var lines []string
+	var line []rune
+	var killRing []rune
+	cursor := 0
+	unmodelled := false
+
+	insertRunes := func(rs ...rune) {
+		if len(line)+len(rs) > maxAppliedRunes {
+			unmodelled = true
+			return
+		}
+		line = append(line, rs...)
+		copy(line[cursor+len(rs):], line[cursor:])
+		copy(line[cursor:], rs)
+		cursor += len(rs)
+	}
+	flush := func() {
+		lines = append(lines, string(line))
+		line = line[:0]
+		cursor = 0
+	}
+
+	for i := 0; i < len(data); {
+		c := data[i]
+		switch {
+		case c == '\r':
+			flush()
+			if i+1 < len(data) && data[i+1] == '\n' {
+				i += 2
+			} else {
+				i++
+			}
+		case c == '\n':
+			flush()
+			i++
+		case c == '\t':
+			insertRunes('\t')
+			i++
+		case c == 0x01: // Ctrl-A: beginning of line
+			cursor = 0
+			i++
+		case c == 0x02: // Ctrl-B: backward char
+			if cursor > 0 {
+				cursor--
+			}
+			i++
+		case c == 0x03: // Ctrl-C: cancel current line
+			line = line[:0]
+			cursor = 0
+			i++
+		case c == 0x04: // Ctrl-D: delete char at cursor
+			if cursor < len(line) {
+				line = append(line[:cursor], line[cursor+1:]...)
+			}
+			i++
+		case c == 0x05: // Ctrl-E: end of line
+			cursor = len(line)
+			i++
+		case c == 0x06: // Ctrl-F: forward char
+			if cursor < len(line) {
+				cursor++
+			}
+			i++
+		case c == 0x07: // Ctrl-G / BEL: ignored inside token
+			i++
+		case c == 0x08 || c == 0x7f: // Backspace / DEL
+			if cursor > 0 {
+				line = append(line[:cursor-1], line[cursor:]...)
+				cursor--
+			}
+			i++
+		case c == 0x0b: // Ctrl-K: kill to end of line
+			killRing = append(killRing[:0], line[cursor:]...)
+			line = line[:cursor]
+			i++
+		case c == 0x14: // Ctrl-T: transpose chars
+			if len(line) >= 2 && cursor > 0 {
+				if cursor == len(line) {
+					line[cursor-2], line[cursor-1] = line[cursor-1], line[cursor-2]
+				} else {
+					line[cursor-1], line[cursor] = line[cursor], line[cursor-1]
+					cursor++
+				}
+			}
+			i++
+		case c == 0x15: // Ctrl-U: kill from start of line to cursor
+			killRing = append(killRing[:0], line[:cursor]...)
+			line = append(line[:0], line[cursor:]...)
+			cursor = 0
+			i++
+		case c == 0x17: // Ctrl-W: kill previous word before cursor
+			s := cursor
+			for s > 0 && (line[s-1] == ' ' || line[s-1] == '\t') {
+				s--
+			}
+			for s > 0 && line[s-1] != ' ' && line[s-1] != '\t' {
+				s--
+			}
+			killRing = append(killRing[:0], line[s:cursor]...)
+			line = append(line[:s], line[cursor:]...)
+			cursor = s
+			i++
+		case c == 0x19: // Ctrl-Y: yank kill ring at cursor
+			if len(killRing) > 0 {
+				insertRunes(killRing...)
+			}
+			i++
+		case c == 0x1b:
+			next, ok := applyTerminalEscape(data, i, &line, &cursor)
+			if !ok {
+				unmodelled = true
+			}
+			i = next
+		case c < 0x20:
+			unmodelled = true
+			i++
+		default:
+			r, size := utf8.DecodeRuneInString(data[i:])
+			insertRunes(r)
+			i += size
+		}
+	}
+	if len(line) > 0 || len(lines) == 0 {
+		lines = append(lines, string(line))
+	}
+	return strings.Join(lines, "\n"), unmodelled
+}
+
+// applyTerminalEscape applies modelled ANSI cursor/edit sequences at data[i]
+// and returns the next index and whether the sequence was modelled.
+func applyTerminalEscape(data string, i int, line *[]rune, cursor *int) (int, bool) {
+	if i+1 >= len(data) {
+		return i + 1, true // bare Escape
+	}
+	switch data[i+1] {
+	case '[':
+		j := i + 2
+		for j < len(data) && data[j] >= 0x20 && data[j] <= 0x3f {
+			j++
+		}
+		if j >= len(data) || data[j] < 0x40 || data[j] > 0x7e {
+			return j, false
+		}
+		params := data[i+2 : j]
+		final := data[j]
+		next := j + 1
+		switch final {
+		case 'A', 'B': // Up/Down arrows
+			return next, params == ""
+		case 'C': // Right arrow
+			n, ok := parseCSIRepeat(params)
+			if !ok {
+				return next, false
+			}
+			*cursor = min(len(*line), *cursor+n)
+			return next, true
+		case 'D': // Left arrow
+			n, ok := parseCSIRepeat(params)
+			if !ok {
+				return next, false
+			}
+			*cursor = max(0, *cursor-n)
+			return next, true
+		case 'H': // Home
+			if params != "" && params != "1" {
+				return next, false
+			}
+			*cursor = 0
+			return next, true
+		case 'F': // End
+			if params != "" && params != "1" {
+				return next, false
+			}
+			*cursor = len(*line)
+			return next, true
+		case '~':
+			switch params {
+			case "1", "7": // Home
+				*cursor = 0
+				return next, true
+			case "4", "8": // End
+				*cursor = len(*line)
+				return next, true
+			case "3": // Delete
+				if *cursor < len(*line) {
+					*line = append((*line)[:*cursor], (*line)[*cursor+1:]...)
+				}
+				return next, true
+			case "200", "201": // Bracketed paste markers
+				return next, true
+			}
+			return next, false
+		case 'K': // Erase in line (CSI 0K/1K/2K)
+			switch params {
+			case "", "0":
+				*line = (*line)[:*cursor]
+				return next, true
+			case "1":
+				*line = append((*line)[:0], (*line)[*cursor:]...)
+				*cursor = 0
+				return next, true
+			case "2":
+				*line = (*line)[:0]
+				*cursor = 0
+				return next, true
+			}
+			return next, false
+		}
+		return next, false
+	case 'O':
+		if i+2 >= len(data) || data[i+2] < 0x40 || data[i+2] > 0x7e {
+			return i + 1, false
+		}
+		switch data[i+2] {
+		case 'A', 'B':
+			return i + 3, true
+		case 'C':
+			if *cursor < len(*line) {
+				*cursor++
+			}
+			return i + 3, true
+		case 'D':
+			if *cursor > 0 {
+				*cursor--
+			}
+			return i + 3, true
+		case 'H':
+			*cursor = 0
+			return i + 3, true
+		case 'F':
+			*cursor = len(*line)
+			return i + 3, true
+		}
+		return i + 3, false
+	case 'b', 'f', 'd', 't', 'u', 'l', 'c', 'y', '.', '_', '<', '>', 0x08, 0x7f:
+		// Readline Meta/Alt editing chords (backward-word, kill-word, etc.).
+		return i + 2, false
+	}
+	// Plain Escape followed by non-CSI/SS3/Alt-edit input (e.g. Vim "\x1b:q!\r").
+	return i + 1, true
+}
+
+func parseCSIRepeat(params string) (int, bool) {
+	if params == "" {
+		return 1, true
+	}
+	n := 0
+	for i := 0; i < len(params); i++ {
+		if params[i] < '0' || params[i] > '9' {
+			return 0, false
+		}
+		n = n*10 + int(params[i]-'0')
+		if n > maxAppliedRunes {
+			return maxAppliedRunes, true
+		}
+	}
+	if n == 0 {
+		return 1, true
+	}
+	return n, true
+}
+
+// skipTerminalEscape advances past an ANSI CSI (\x1b[...final) or SS3 (\x1bO.)
+// sequence starting at i, or just the ESC byte for a plain Escape press.
+func skipTerminalEscape(data string, i int) int {
+	if i+1 >= len(data) {
+		return i + 1
+	}
+	switch data[i+1] {
+	case '[':
+		j := i + 2
+		for j < len(data) && data[j] >= 0x20 && data[j] <= 0x3f {
+			j++
+		}
+		if j < len(data) && data[j] >= 0x40 && data[j] <= 0x7e {
+			return j + 1
+		}
+		return j
+	case 'O':
+		if i+2 < len(data) && data[i+2] >= 0x40 && data[i+2] <= 0x7e {
+			return i + 3
+		}
+	}
+	return i + 1
 }
 
 func formatSessions(sessions []SessionInfo, tabNumberRouting bool) string {

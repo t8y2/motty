@@ -351,3 +351,78 @@ func TestAToolsCallNotificationIsNotAProgressCall(t *testing.T) {
 		t.Fatal("a tools/call without an id was treated as a progress call")
 	}
 }
+
+func TestBridgeRejectsNonLoopbackEndpoints(t *testing.T) {
+	bad := []string{
+		"",
+		"https://attacker.example/mcp",
+		"http://192.168.1.10:8080/mcp",
+		"http://0.0.0.0:8080/mcp",
+		"http://[::]:8080/mcp",
+		"http://127.0.0.1.attacker.example/mcp",
+		"http://localhost.attacker.example/mcp",
+		"http://user:pass@127.0.0.1:8080/mcp",
+		"file:///etc/passwd",
+		"ftp://127.0.0.1:21/mcp",
+	}
+	for _, ep := range bad {
+		if err := Bridge(context.Background(), strings.NewReader(""), io.Discard, ep, testToken, nil); err == nil {
+			t.Errorf("Bridge accepted unsafe endpoint %q", ep)
+		}
+	}
+	for in, want := range map[string]string{
+		"http://127.0.0.1:8080/mcp":  "http://127.0.0.1:8080/mcp",
+		"http://[::1]:8080/mcp":      "http://[::1]:8080/mcp",
+		"http://localhost:8080/mcp":  "http://127.0.0.1:8080/mcp",
+		"http://LOCALHOST/mcp":       "http://127.0.0.1/mcp",
+		"https://127.0.0.1:8080/mcp": "https://127.0.0.1:8080/mcp",
+	} {
+		got, err := normalizeBridgeEndpoint(in)
+		if err != nil || got != want {
+			t.Errorf("normalizeBridgeEndpoint(%q) = (%q, %v), want (%q, nil)", in, got, err, want)
+		}
+	}
+}
+
+func TestBridgeLocalhostNormalizesToLoopback(t *testing.T) {
+	_, ts := newServer(t, okGate(&fakeBackend{}), nil)
+	localhostURL := strings.Replace(ts.URL, "127.0.0.1", "localhost", 1)
+	if !strings.Contains(localhostURL, "localhost") {
+		t.Fatalf("unexpected test server URL: %q", ts.URL)
+	}
+	lines := runBridge(t, localhostURL, testToken, `{"jsonrpc":"2.0","id":11,"method":"ping"}`+"\n")
+	if len(lines) != 1 || !strings.Contains(lines[0], `"id":11`) || strings.Contains(lines[0], `"error"`) {
+		t.Fatalf("localhost bridge replies = %q", lines)
+	}
+}
+
+func TestBridgeRefusesRedirectsWithoutLeakingToken(t *testing.T) {
+	var leaked atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		leaked.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+Path, http.StatusTemporaryRedirect)
+	}))
+	defer redirector.Close()
+
+	callerClient := &http.Client{}
+	var out strings.Builder
+	err := Bridge(context.Background(), strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"ping"}`+"\n"), &out, redirector.URL+Path, testToken, callerClient)
+	if err != nil {
+		t.Fatalf("Bridge returned %v", err)
+	}
+	if leaked.Load() != 0 {
+		t.Fatalf("redirect target received %d request(s), want 0", leaked.Load())
+	}
+	if callerClient.CheckRedirect != nil {
+		t.Fatal("Bridge mutated caller's http.Client")
+	}
+	reply := out.String()
+	if !strings.Contains(reply, `"id":7`) || !strings.Contains(reply, "redirects are not allowed") || strings.Contains(reply, testToken) {
+		t.Fatalf("unexpected reply: %q", reply)
+	}
+}

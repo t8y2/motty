@@ -48,11 +48,42 @@ type DesktopBackend interface {
 	DesktopAct(ctx context.Context, args tools.DesktopActArgs) (DesktopActResult, error)
 }
 
+const (
+	maxDesktopPendingRunes    = 8 << 10
+	maxDesktopPendingSessions = 64
+)
+
+type desktopPending struct {
+	text       []rune
+	overflowed bool
+}
+
+func (p *desktopPending) clone() desktopPending {
+	if len(p.text) == 0 && !p.overflowed {
+		return desktopPending{}
+	}
+	return desktopPending{
+		text:       append([]rune(nil), p.text...),
+		overflowed: p.overflowed,
+	}
+}
+
+func (p *desktopPending) appendRunes(rs ...rune) {
+	p.text = append(p.text, rs...)
+	if len(p.text) > maxDesktopPendingRunes {
+		p.overflowed = true
+		p.text = append(p.text[:0], p.text[len(p.text)-maxDesktopPendingRunes:]...)
+	}
+}
+
 // Consent is the set of remote desktops whose screen the user agreed to send
-// to the model. The zero value is empty; a nil Consent remembers nothing.
+// to the model, and remembers bounded unsubmitted desktop typing per session
+// across desktop_act calls. The zero value is empty; a nil Consent remembers
+// nothing.
 type Consent struct {
 	mu       sync.Mutex
 	sessions map[string]bool
+	pending  map[string]desktopPending
 }
 
 // NewConsent returns an empty set.
@@ -79,6 +110,38 @@ func (c *Consent) add(session string) {
 		c.sessions = make(map[string]bool)
 	}
 	c.sessions[session] = true
+}
+
+func (c *Consent) pendingInput(session string) desktopPending {
+	if c == nil {
+		return desktopPending{}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p := c.pending[session]
+	return p.clone()
+}
+
+func (c *Consent) setPendingInput(session string, p desktopPending) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(p.text) == 0 && !p.overflowed {
+		delete(c.pending, session)
+		return
+	}
+	if c.pending == nil {
+		c.pending = make(map[string]desktopPending)
+	}
+	if _, exists := c.pending[session]; !exists && len(c.pending) >= maxDesktopPendingSessions {
+		for k := range c.pending {
+			delete(c.pending, k)
+			break
+		}
+	}
+	c.pending[session] = p.clone()
 }
 
 const desktopScreenReason = "The remote screen is sent to the model provider, with everything it shows"
@@ -117,7 +180,8 @@ func (g Gate) runDesktopTool(ctx context.Context, name string, raw []byte) Resul
 		if args.Session, err = g.targetSession(args.Session); err != nil {
 			return failure(err)
 		}
-		assessment, always := DesktopActRisk(args.Actions)
+		initial := g.Consent.pendingInput(args.Session)
+		assessment, always, nextPending := desktopActRisk(initial, args.Actions)
 		if args.Screenshot && !g.Consent.has(args.Session) {
 			assessment.Reasons = append(assessment.Reasons, desktopScreenReason)
 		}
@@ -130,6 +194,11 @@ func (g Gate) runDesktopTool(ctx context.Context, name string, raw []byte) Resul
 		if err != nil {
 			return failure(err)
 		}
+		if result.Completed < len(args.Actions) {
+			completed := max(0, result.Completed)
+			_, _, nextPending = desktopActRisk(initial, args.Actions[:completed])
+		}
+		g.Consent.setPendingInput(args.Session, nextPending)
 		var text strings.Builder
 		fmt.Fprintf(&text, "Ran %d of %d steps.", result.Completed, len(args.Actions))
 		if result.Stopped != "" {
@@ -167,6 +236,11 @@ func describeCapture(c DesktopCapture) string {
 // then entered is rated as the command it may be, when that is high or worse;
 // where it lands (a terminal, a search box) cannot be known.
 func DesktopActRisk(actions []tools.DesktopAction) (risk.Assessment, bool) {
+	assessment, always, _ := desktopActRisk(desktopPending{}, actions)
+	return assessment, always
+}
+
+func desktopActRisk(initial desktopPending, actions []tools.DesktopAction) (risk.Assessment, bool, desktopPending) {
 	assessment := risk.Assessment{Level: risk.Medium, Reasons: []string{"Works the remote desktop with the mouse and keyboard"}}
 	always := false
 	raise := func(level risk.Level, reasons ...string) {
@@ -175,30 +249,74 @@ func DesktopActRisk(actions []tools.DesktopAction) (risk.Assessment, bool) {
 		}
 		assessment.Reasons = append(assessment.Reasons, reasons...)
 	}
-	for index, action := range actions {
+	rateCommand := func(command string) {
+		command = strings.TrimRight(command, "\r\n")
+		if strings.TrimSpace(command) == "" {
+			return
+		}
+		if rated := risk.Classify(command); rated.Level >= risk.High {
+			raise(rated.Level, rated.Reasons...)
+			if rated.Safer != "" && assessment.Safer == "" {
+				assessment.Safer = rated.Safer
+			}
+		}
+	}
+	pending := initial.clone()
+	flushPending := func() {
+		if pending.overflowed {
+			raise(risk.High, "very long typed command cannot be reviewed reliably")
+		}
+		if len(pending.text) > 0 {
+			rateCommand(string(pending.text))
+		}
+		pending = desktopPending{}
+	}
+	for _, action := range actions {
 		switch action.Kind {
+		case tools.DesktopClick, tools.DesktopDrag:
+			// Focus may have moved to another control before anything was submitted.
+			pending = desktopPending{}
 		case tools.DesktopKeyPress:
 			if reason := tools.DesktopKeyRisk(action.Key); reason != "" {
 				raise(risk.High, reason)
 				always = true
 			}
-		case tools.DesktopType:
-			command, entered := action.Text, strings.HasSuffix(action.Text, "\n")
-			if next := index + 1; next < len(actions) && actions[next].Kind == tools.DesktopKeyPress && actions[next].Key == (tools.DesktopKey{Name: "Enter"}) {
-				entered = true
-			}
-			if !entered && !strings.Contains(command, "\n") {
-				continue
-			}
-			if rated := risk.Classify(strings.TrimRight(command, "\n")); rated.Level >= risk.High {
-				raise(rated.Level, rated.Reasons...)
-				if rated.Safer != "" && assessment.Safer == "" {
-					assessment.Safer = rated.Safer
+			key := action.Key
+			switch {
+			case key.Name == "Enter",
+				key == (tools.DesktopKey{Mods: tools.DesktopControl, Rune: 'm'}),
+				key == (tools.DesktopKey{Mods: tools.DesktopControl, Rune: 'j'}):
+				flushPending()
+			case key == (tools.DesktopKey{Name: "Backspace"}):
+				if len(pending.text) > 0 {
+					pending.text = pending.text[:len(pending.text)-1]
 				}
+			case key == (tools.DesktopKey{Name: "Tab"}):
+				pending.appendRunes('\t')
+			case key.Name == "" && (key.Mods == 0 || key.Mods == tools.DesktopShift):
+				pending.appendRunes(key.Rune)
+			default:
+				// Navigation keys or other chords edit or cancel the pending line.
+				pending = desktopPending{}
+			}
+		case tools.DesktopType:
+			normalized := strings.ReplaceAll(strings.ReplaceAll(action.Text, "\r\n", "\n"), "\r", "\n")
+			if idx := strings.LastIndexByte(normalized, '\n'); idx >= 0 {
+				if pending.overflowed {
+					raise(risk.High, "very long typed command cannot be reviewed reliably")
+				}
+				submitted := string(pending.text) + normalized[:idx]
+				pending = desktopPending{}
+				rateCommand(submitted)
+				if tail := normalized[idx+1:]; tail != "" {
+					pending.appendRunes([]rune(tail)...)
+				}
+			} else {
+				pending.appendRunes([]rune(normalized)...)
 			}
 		}
 	}
-	return assessment, always
+	return assessment, always, pending
 }
 
 // DesktopActSummary is the steps as the user approves them, one per line, with
