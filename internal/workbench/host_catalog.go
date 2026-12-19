@@ -437,6 +437,15 @@ func hostGroupWithin(path, parent string) bool {
 	return path == parent || parent != "" && strings.HasPrefix(path, parent+"/")
 }
 
+// hostGroupIsBucket reports whether a path names the unnamed bucket, the row
+// that stands for the hosts filed under no folder. The bucket is not a group
+// the user made: it is not counted as one, no action renames or moves it, and
+// the trees that list the groups alone leave it out. Only a view that lists the
+// hosts themselves keeps it, because it is where the ungrouped hosts live.
+func hostGroupIsBucket(name string) bool {
+	return strings.TrimSpace(name) == ""
+}
+
 // Compare one segment at a time so punctuation in a sibling cannot split a subtree.
 func hostGroupLess(collator *collation.Collator, left, right string) bool {
 	for {
@@ -470,7 +479,7 @@ func (state *State) hostGroupIndex(name string) int {
 func (state *State) namedHostGroups() int {
 	named := 0
 	for _, group := range state.hostGroups {
-		if group.Name != "" {
+		if !hostGroupIsBucket(group.Name) {
 			named++
 		}
 	}
@@ -543,8 +552,9 @@ func (state *State) rebuildHostTreeRows() {
 // appendHostTreeRows lists the group hierarchy over the hosts in visible. flat
 // leaves the group headers out; filterOn narrows the tree to the group named
 // filter, whose own header is not listed; open says whether a group shows what
-// is inside it. withHosts lists the hosts filed in each group below its header;
-// the group tree beside the list passes false.
+// is inside it. withHosts lists the hosts filed in each group below its header,
+// and keeps the unnamed bucket as the header the ungrouped hosts live under;
+// the group tree beside the list passes false and so lists named groups alone.
 //
 // mixed is the hosts page's Finder-style order: at every level the groups filed
 // there and the hosts filed directly there share one order instead of the tree's
@@ -552,8 +562,9 @@ func (state *State) rebuildHostTreeRows() {
 // ungrouped hosts are ordered among the top-level groups. The manual order places
 // each group at the gap group.HostGap names (how many of the level's hosts come
 // before it); the name order mixes the two by display name. A pinned group stays
-// above the hosts. The session panel, keychain and side tree pass false and keep
-// the tree's folders-before-files order and the bucket.
+// above the hosts. The session panel and keychain pass false and keep the
+// tree's folders-before-files order and the bucket; the side tree passes false
+// too, and its withHosts false leaves the bucket out of the order it keeps.
 func (state *State) appendHostTreeRows(rows []hostTreeRow, visible []int, search *hostSearchGroups, flat, filterOn bool, filter string, open func(hostGroup) bool, withHosts bool, mixed bool) []hostTreeRow {
 	var words []string
 	if search != nil {
@@ -588,7 +599,7 @@ func (state *State) appendHostTreeRows(rows []hostTreeRow, visible []int, search
 		groupIndex := state.hostGroupIndex(parent)
 		items := make([]item, 0, len(state.hostGroups))
 		for index, group := range state.hostGroups {
-			if group.Name == "" || hostGroupParent(group.Name) != parent || !inFilter(group.Name) {
+			if hostGroupIsBucket(group.Name) || hostGroupParent(group.Name) != parent || !inFilter(group.Name) {
 				continue
 			}
 			items = append(items, item{gi: index, hi: -1})
@@ -672,7 +683,7 @@ func (state *State) appendHostTreeRows(rows []hostTreeRow, visible []int, search
 		if !flat && !selected && !open(group) {
 			return
 		}
-		if group.Name == "" {
+		if hostGroupIsBucket(group.Name) {
 			// The unnamed bucket is no one's parent: its hosts are the level's own.
 			if withHosts {
 				for _, hostIndex := range visible {
@@ -697,6 +708,12 @@ func (state *State) appendHostTreeRows(rows []hostTreeRow, visible []int, search
 	}
 	for groupIndex, group := range state.hostGroups {
 		if !inFilter(group.Name) {
+			continue
+		}
+		// A tree that lists the groups alone is a list of the folders the user
+		// made, so it leaves the unnamed bucket out: its hosts are ungrouped,
+		// and a bucket row would show them inside a group of their own (#3526).
+		if !withHosts && hostGroupIsBucket(group.Name) {
 			continue
 		}
 		// A group whose parent is listed is reached from that parent's subtree.
@@ -811,7 +828,7 @@ func (state *State) toggleHostGroupForSearch(index int, search *hostSearchGroups
 }
 
 func (state *State) hostGroupLabel(group hostGroup) string {
-	if group.Name == "" {
+	if hostGroupIsBucket(group.Name) {
 		return state.messages.HostGroupDefault
 	}
 	return group.Name

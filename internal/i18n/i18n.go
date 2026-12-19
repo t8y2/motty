@@ -924,6 +924,7 @@ type Messages struct {
 	MoveGroupSubmit                      string
 	HostMovedFmt                         string
 	HostFilterAll                        string
+	HostFilterUngrouped                  string
 	HostFilterMore                       string
 	HostGroupDefault                     string
 	HostCatalogPickerTitle               string

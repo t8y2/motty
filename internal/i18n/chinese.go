@@ -1043,6 +1043,7 @@ var ChineseMessages = Messages{
 	HostMovedFmt:                         "已将 %d 台主机移动到 %s",
 	HostGroupDefault:                     "主机",
 	HostFilterAll:                        "全部",
+	HostFilterUngrouped:                  "未分组",
 	HostFilterMore:                       "更多",
 	HostCatalogPickerTitle:               "导入 Motty 主机目录",
 	HostCatalogImportFailedFmt:           "无法导入主机目录：%s",
