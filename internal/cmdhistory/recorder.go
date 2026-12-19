@@ -59,6 +59,16 @@ func (r *Recorder) Reset() {
 // Typed notes keys sent to the shell. It returns the command line they ended,
 // when there is one that may be remembered.
 func (r *Recorder) Typed(p []byte, screen Screen, now time.Duration) (command string, ok bool) {
+	return r.typedLine(p, screen, now, true)
+}
+
+// Submitted is Typed for callers that must observe every line the shell runs,
+// including a repeat of the previous one: the returned line is not suppressed.
+func (r *Recorder) Submitted(p []byte, screen Screen, now time.Duration) (command string, ok bool) {
+	return r.typedLine(p, screen, now, false)
+}
+
+func (r *Recorder) typedLine(p []byte, screen Screen, now time.Duration, dedupe bool) (command string, ok bool) {
 	if screen.Alt() {
 		r.Reset()
 		return "", false
@@ -97,10 +107,10 @@ func (r *Recorder) Typed(p []byte, screen Screen, now time.Duration) (command st
 			}
 			command, ok = r.finish(screen)
 			r.Reset()
-			if ok && command == r.last {
+			if ok && dedupe && command == r.last {
 				return "", false
 			}
-			if ok {
+			if ok && dedupe {
 				r.last = command
 			}
 			return command, ok

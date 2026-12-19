@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"path"
 	"regexp"
 	"strings"
 	"time"
@@ -52,6 +53,7 @@ const (
 type subshellIntegrationProber interface {
 	ProbeUserShell(context.Context, string) string
 	UploadIntegration(context.Context, string, string, string) (string, error)
+	PtyShellIntegration(string, string) (string, bool)
 }
 
 // subshellInjection tracks a post-login command that switches to a new
@@ -65,6 +67,7 @@ type subshellInjection struct {
 	parentShellPath  string
 	activeLine       string
 	beforePrompt     string
+	echoRow          string
 	armedAt          time.Duration
 	lastOutput       time.Duration
 	outputSeen       bool
@@ -152,16 +155,48 @@ type terminalInjection struct {
 	parentProbe    shellProbe
 }
 
-func canSubshellReinject(targetUser, hostUser string) bool {
-	if targetUser == "" || targetUser == "root" {
-		return true
+// subshellNeedsPtyDirectory reports whether the target account's shell cannot
+// read the integration file the login account's command session uploads. That
+// file is private to the login account, so only root (or the same account) can
+// read it; another account gets the pty-typed directory hook instead, which
+// needs no file and reports the folder with OSC 7 on every prompt.
+func subshellNeedsPtyDirectory(targetUser, loginUser string) bool {
+	return targetUser != "" && targetUser != "root" && targetUser != loginUser
+}
+
+// noteSubmittedShellSwitch arms subshell integration when the user submits a
+// command that switches to another interactive shell (su, sudo -i, sudo -s,
+// sudo su). It only trusts a line submitted at the shell's own prompt: the
+// prompt markers prove it for an integrated shell, and the pty directory
+// hook's own prompt shape proves it for that nested shell.
+func (state *State) noteSubmittedShellSwitch(session *Session, command string) {
+	t := session.term
+	if t == nil || session.isLocal() || session.host.bootTerminal() || t.ended || t.screen == nil {
+		return
 	}
-	return hostUser != "" && targetUser == hostUser
+	sw, ok := parseInteractiveShellSwitch(command)
+	if !ok {
+		return
+	}
+	row := strings.TrimSpace(t.screen.RowText(t.screen.Cursor().Y))
+	line := strings.TrimSpace(command)
+	beforePrompt := ""
+	if strings.HasSuffix(row, line) {
+		beforePrompt = strings.TrimSpace(strings.TrimSuffix(row, line))
+	}
+	owned := t.inputGuard.active || t.screen.AtPrompt()
+	if !owned && t.directoryOnlyShell {
+		owned = beforePrompt != "" && familiarShellPrompt.MatchString(beforePrompt)
+	}
+	if !owned {
+		return
+	}
+	state.armSubshellInjection(session, sw, line, beforePrompt)
 }
 
 // armSubshellInjection schedules a follow-up shell integration injection once
-// an interactive subshell launched by a host login command settles at its
-// prompt. Window thread.
+// a command that switches to an interactive subshell settles at its prompt.
+// Window thread.
 func (state *State) armSubshellInjection(session *Session, sw interactiveShellSwitch, line, beforePrompt string) {
 	if session == nil || session.term == nil || session.isLocal() || session.host.bootTerminal() {
 		return
@@ -170,14 +205,15 @@ func (state *State) armSubshellInjection(session *Session, sw interactiveShellSw
 	if t.folderToken == "" || (!t.integrated && !t.folderIntegrationSeen) {
 		return
 	}
-	if !canSubshellReinject(sw.targetUser, session.host.User) {
-		return
-	}
 	if _, ok := session.conn.(subshellIntegrationProber); !ok {
 		return
 	}
 	if t.injection.probe.kind != shellkind.POSIX && t.injection.probe.kind != shellkind.Unknown {
 		return
+	}
+	echoRow := ""
+	if t.screen != nil {
+		echoRow = strings.TrimSpace(t.screen.RowText(t.screen.Cursor().Y))
 	}
 	t.injection.subshell = subshellInjection{
 		pending:          true,
@@ -187,6 +223,7 @@ func (state *State) armSubshellInjection(session *Session, sw interactiveShellSw
 		parentShellPath:  t.injection.probe.path,
 		activeLine:       line,
 		beforePrompt:     beforePrompt,
+		echoRow:          echoRow,
 		armedAt:          state.now(),
 	}
 }
@@ -202,6 +239,7 @@ func (state *State) startSubshellInjection(session *Session, sub subshellInjecti
 	}
 	token := t.folderToken
 	parentProbe := t.injection.probe
+	loginUser := session.host.User
 	result := make(chan shellProbe, 1)
 	// Preserve lastOutput/outputSeen so once probe + upload finish,
 	// beginInjection runs immediately without an extra injectionQuiet wait.
@@ -227,7 +265,18 @@ func (state *State) startSubshellInjection(session *Session, sub subshellInjecti
 			shellPath = prober.ProbeUserShell(ctx, sub.targetUser)
 		}
 		probe := shellProbe{path: shellPath, kind: shellkind.POSIX}
-		if shellPath != "" {
+		switch name := path.Base(shellPath); {
+		case shellPath == "":
+		case name != "bash" && name != "zsh":
+			probe.err = sshconn.ErrIntegrationUnsupported
+		case subshellNeedsPtyDirectory(sub.targetUser, loginUser):
+			line, ok := prober.PtyShellIntegration(token, "")
+			if !ok {
+				probe.err = sshconn.ErrIntegrationUnsupported
+				break
+			}
+			probe.line, probe.directoryOnly = line, true
+		default:
 			probe.line, probe.err = prober.UploadIntegration(ctx, shellPath, token, "")
 		}
 		result <- probe
@@ -235,6 +284,19 @@ func (state *State) startSubshellInjection(session *Session, sub subshellInjecti
 			state.options.Invalidate()
 		}
 	}()
+}
+
+// startPendingSubshellInjection turns an armed subshell re-injection into an
+// active one when the user types at the new shell's prompt before the quiet
+// window elapsed. The typing key is queued behind the injection. Window thread.
+func (state *State) startPendingSubshellInjection(session *Session) {
+	t := session.term
+	if t == nil || !t.injection.subshell.pending {
+		return
+	}
+	sub := t.injection.subshell
+	t.injection.subshell = subshellInjection{}
+	state.startSubshellInjection(session, sub)
 }
 
 // holding reports whether input must wait for the injection to settle.
@@ -456,7 +518,7 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 			}
 			if sub.outputSeen && now-sub.lastOutput >= injectionQuiet {
 				rowText := strings.TrimSpace(t.screen.RowText(t.screen.Cursor().Y))
-				if rowText != "" && !cmdhistory.PasswordPrompt(rowText) && !isEchoOfLoginLine(rowText, sub.activeLine, sub.beforePrompt) {
+				if rowText != "" && !cmdhistory.PasswordPrompt(rowText) && rowText != sub.echoRow && !isEchoOfLoginLine(rowText, sub.activeLine, sub.beforePrompt) {
 					injection.subshell = subshellInjection{}
 					state.startSubshellInjection(session, sub)
 				}
@@ -488,7 +550,11 @@ func (state *State) beginInjection(session *Session) {
 		// can still open on an appliance's menu. The line is typed only into a
 		// shell's own prompt; anything else a login shows (a bastion's asset
 		// list, its help text) is left to the user, unintegrated.
-		if !screenShowsPOSIXPrompt(t.screen) {
+		// A subshell the user switched to with su/sudo has already been
+		// identified as Bash or Zsh by the shell probe; its prompt may be
+		// themed or wrapped in a way the generic prompt shapes do not name,
+		// so the quiet, non-secret prompt row that armed it is proof enough.
+		if !injection.subshellActive && !screenShowsPOSIXPrompt(t.screen) {
 			state.failInjection(session)
 			return
 		}
@@ -576,7 +642,9 @@ func (state *State) applyInjection(session *Session, data []byte) (rest []byte, 
 		injection.echoTag = nil
 		injection.lateEcho = false
 		injection.rejectedShell = shellkind.Unknown
-		if injection.subshellActive {
+		directoryOnly := injection.probe.directoryOnly
+		subshell := injection.subshellActive
+		if subshell {
 			t.screen.ForgetRunningCommand()
 			// A password line entered for sudo/su increments submittedLines
 			// without producing a parent OSC 133;C. The newly integrated shell
@@ -587,12 +655,16 @@ func (state *State) applyInjection(session *Session, data []byte) (rest []byte, 
 			injection.subshellActive = false
 			injection.parentProbe = shellProbe{}
 		}
+		// The directory hook reports only the folder, not prompt markers. Its
+		// reports are accepted while the owning integrated shell is hidden
+		// behind it, until that shell draws its next marker-carrying prompt.
+		t.directoryOnlyShell = subshell && directoryOnly
 		// The pty-only fallback hook does not report prompts, so a shell it
 		// installed into must not be taken as prompt-reporting: consumers such
 		// as the login command and the assistant would otherwise wait for an
 		// announcement that never comes. Folder following still works from its
 		// OSC 7 reports, which do not depend on this flag.
-		t.integrated = !injection.probe.directoryOnly
+		t.integrated = !directoryOnly
 		// The hidden echo ended the first prompt line, and the shell's next
 		// prompt clears and redraws that line itself (the first-prompt prefix
 		// the integration installs). Erasing here would paint a frame with the
@@ -602,7 +674,7 @@ func (state *State) applyInjection(session *Session, data []byte) (rest []byte, 
 		// 133 markers. Hold queued input until 133 B has been parsed, so the
 		// line is recorded at the integrated prompt instead of the old one, where
 		// the redraw's 133 A would reset it.
-		if t.integrated {
+		if !directoryOnly {
 			injection.awaitPrompt = true
 			injection.awaitSince = state.now()
 		} else {

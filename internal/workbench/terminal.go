@@ -184,11 +184,23 @@ type terminal struct {
 	execNewPrompt         bool          // OSC 133;A started a fresh prompt after a command ended
 	folderToken           string
 	folderIntegrationSeen bool
-	commandReporting      bool
-	commandActive         bool
-	sftpRefreshPending    bool
-	syncCommandPending    bool
-	submittedLines        int
+	// directoryOnlyShell is set while a subshell's pty-typed directory hook is
+	// the current reporter: it has no prompt markers of its own, so its OSC 7
+	// reports are accepted even though the prompt start has not been redrawn.
+	directoryOnlyShell bool
+	commandReporting   bool
+	commandActive      bool
+	sftpRefreshPending bool
+	syncCommandPending bool
+	submittedLines     int
+	// switchRecorder watches the lines the user submits so a manual su or sudo
+	// shell switch gets the same integration re-injection as a login command.
+	switchRecorder cmdhistory.Recorder
+	onCommandLine  func(string)
+	// onSubshellPromptInput turns an armed subshell re-injection into an
+	// active one as soon as the user types at the new shell's prompt, so the
+	// key is queued behind the injection instead of cancelling it.
+	onSubshellPromptInput func()
 	blink                 cursorBlink
 	wheelX                float32             // horizontal wheel travel not yet worth a whole cell
 	wheelY                float32             // vertical wheel travel not yet worth a whole cell
@@ -715,6 +727,16 @@ func (state *State) configureTerminal(session *Session) {
 	session.term.screen.SetCursorFromProgram(state.terminalCursorProgram)
 	sessionID := session.ID
 	session.term.openLink = func(target string) { state.openSessionLink(sessionID, target) }
+	session.term.onCommandLine = func(command string) {
+		if current, ok := state.sessionByIDPointer(sessionID); ok && current.term != nil {
+			state.noteSubmittedShellSwitch(current, command)
+		}
+	}
+	session.term.onSubshellPromptInput = func() {
+		if current, ok := state.sessionByIDPointer(sessionID); ok && current.term != nil {
+			state.startPendingSubshellInjection(current)
+		}
+	}
 	session.term.clock = state.now
 	session.term.adoptIdleClock()
 	// An image decoded off the window thread asks for the frame that shows it.
@@ -771,6 +793,13 @@ func (state *State) configureTerminal(session *Session) {
 		if current, ok := state.sessionByIDPointer(sessionID); ok && current.term != nil {
 			t := current.term
 			t.injection.subshell = subshellInjection{}
+			if t.directoryOnlyShell {
+				// The integrated parent shell has returned: its own marker-carrying
+				// prompt proves the terminal is back on a prompt-reporting shell.
+				t.directoryOnlyShell = false
+				t.integrated = true
+			}
+			t.switchRecorder.Reset()
 			t.login.notePromptStart(t)
 			// Without command reports a prompt that follows typing is the sign a
 			// command ran; one redrawn with nothing keyed is not.
@@ -854,6 +883,7 @@ func (state *State) configureTerminal(session *Session) {
 		if current, ok := state.sessionByIDPointer(sessionID); ok {
 			if current.term != nil {
 				current.term.recorder.Reset()
+				current.term.switchRecorder.Reset()
 				current.term.execCommandEnded = true
 				if current.term.commandActive {
 					current.term.commandActive = false
@@ -897,6 +927,7 @@ func (state *State) configureTerminal(session *Session) {
 			t.promptReturned = false
 			t.execInputSawText = false
 			t.recorder.Reset()
+			t.switchRecorder.Reset()
 			t.inputGuard.start()
 			t.promptReady, t.promptStarted = false, false
 			t.inputLine = false
@@ -920,6 +951,7 @@ func (t *terminal) resetFolderSync() {
 	t.login = loginCommand{}
 	t.injection = terminalInjection{}
 	t.recorder.Reset()
+	t.switchRecorder = cmdhistory.Recorder{}
 	t.inputGuard = terminalInputGuard{}
 	t.suggestionPending = nil
 	t.pasteQueue = terminalPasteQueue{}
@@ -938,6 +970,7 @@ func (t *terminal) resetFolderSync() {
 	t.inputLine = false
 	t.keyedSincePrompt = false
 	t.folderIntegrationSeen, t.commandReporting = false, false
+	t.directoryOnlyShell = false
 	t.commandActive, t.sftpRefreshPending, t.syncCommandPending = false, false, false
 	t.reportedDirectory = term.Cwd{}
 	t.reportedHome = ""
@@ -1255,9 +1288,18 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 	}
 	if typing && t.injection.subshell.pending {
 		rowText := strings.TrimSpace(t.screen.RowText(t.screen.Cursor().Y))
-		if bytes.ContainsAny(p, "\x03\x04") || bytes.ContainsAny(logical, "\x03\x04") || !cmdhistory.PasswordPrompt(rowText) {
+		switch {
+		case bytes.ContainsAny(p, "\x03\x04") || bytes.ContainsAny(logical, "\x03\x04"):
 			t.injection.subshell = subshellInjection{}
-		} else if bytes.ContainsAny(p, "\r\n") || bytes.ContainsAny(logical, "\r\n") {
+		case !cmdhistory.PasswordPrompt(rowText):
+			// The user is typing at the new shell's prompt before the quiet
+			// window elapsed. Begin the re-injection now and queue the key
+			// behind it; cancelling here would leave the new shell without
+			// folder reporting, and sending the key would corrupt the hook line.
+			if t.onSubshellPromptInput != nil {
+				t.onSubshellPromptInput()
+			}
+		case bytes.ContainsAny(p, "\r\n") || bytes.ContainsAny(logical, "\r\n"):
 			t.injection.subshell.outputSeen = false
 		}
 	}
@@ -1304,6 +1346,18 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 		}
 		if command, ok := t.recorder.Typed(logical, cmdhistory.TermScreen{Term: t.screen}, t.recordingNow()); ok && t.onCommand != nil {
 			t.onCommand(command)
+		}
+	}
+	if typing {
+		switch {
+		case unknown:
+			t.switchRecorder.UnknownInput(cmdhistory.TermScreen{Term: t.screen}, t.recordingNow())
+		case len(logical) > 0:
+			owned := t.inputGuard.active || (t.promptStarted && t.inputLine && !t.commandActive && !t.screen.Modes().AltScreen)
+			t.switchRecorder.SetPromptOwned(owned)
+			if command, ok := t.switchRecorder.Submitted(logical, cmdhistory.TermScreen{Term: t.screen}, t.recordingNow()); ok && t.onCommandLine != nil {
+				t.onCommandLine(command)
+			}
 		}
 	}
 	var accepted bool
@@ -2212,6 +2266,7 @@ func (state *State) applyOutputPart(session *Session, data []byte, wasExec, hidd
 	t.aiWriting = false
 	if t.screen.Modes().AltScreen != wasAlt {
 		t.recorder.Reset()
+		t.switchRecorder.Reset()
 		if wasAlt && !t.screen.Modes().AltScreen {
 			if t.execAltExit == altExitArmed {
 				t.execLeftAltAfterInput = true
@@ -2233,6 +2288,7 @@ func (state *State) applyOutputPart(session *Session, data []byte, wasExec, hidd
 		t.markAIBlock(t.exec == nil)
 	}
 	t.recorder.Output(state.now())
+	t.switchRecorder.Output(state.now())
 	if !hidden && (state.autofillRules.armed || state.passwordAssistOn() || t.loginPassword.open) {
 		t.autofill.Output(state.now())
 	}
