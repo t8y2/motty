@@ -49,105 +49,196 @@ func (worker *Worker) proceed(generation, id uint64) bool {
 	return !worker.canceled(generation)
 }
 
-type scpDownloader struct {
-	worker      *Worker
-	next        request
-	generation  uint64
-	files       int
-	bytes       int64
-	details     *TransferFiles
-	activeFile  int // -1 between files
-	directories []directoryMode
+type scpFileDownloader struct {
+	worker     *Worker
+	next       request
+	generation uint64
+	localPath  string
+	filesDone  int
+	bytesBase  int64
+	written    int64
+	skipped    bool
 }
 
 func (worker *Worker) scpDownload(remote *scpRemote, next request, generation uint64, skipped *UploadSkips) (files int, bytes int64, resumed int64, err error) {
-	symlinkMode := worker.getSymlinkMode()
-	if symlinkMode != SymlinkFollow {
-		if linfo, lerr := remote.Lstat(next.remote); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
-			switch symlinkMode {
-			case SymlinkSkip:
-				worker.setTotals(next.id, 1, 0)
-				if skipped != nil {
-					skipped.Files++
-				}
-				worker.setProgress(next.id, 1, 0, 0)
-				return 1, 0, 0, nil
-			case SymlinkPreserve:
-				target, readErr := remote.ReadLink(next.remote)
-				if readErr != nil {
-					return 0, 0, 0, readErr
-				}
-				worker.setTotals(next.id, 1, 0)
-				if err := putLocalLink(next.local, worker.localRelative(target), next.policy); err != nil {
-					return 0, 0, 0, err
-				}
-				worker.setProgress(next.id, 1, 0, 0)
-				return 1, 0, 0, nil
+	plan, totalBytes, err := worker.scanRemote(remote, next.remote, next.recursive, generation, next.id, false)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	if len(plan) == 1 && plan[0].relative == "." && plan[0].skipped {
+		worker.setTotals(next.id, 1, 0)
+		if skipped != nil {
+			skipped.Files++
+		}
+		worker.setProgress(next.id, 1, 0, 0)
+		return 1, 0, 0, nil
+	}
+	if len(plan) == 1 && plan[0].relative == "." && plan[0].link != "" {
+		worker.setTotals(next.id, 1, 0)
+		if err := putLocalLink(next.local, worker.localRelative(plan[0].link), next.policy); err != nil {
+			return 0, 0, 0, err
+		}
+		worker.setProgress(next.id, 1, 0, 0)
+		return 1, 0, 0, nil
+	}
+	rootIsDirectory := plan[0].directory
+	var paths []string
+	totalFiles := 1
+	if rootIsDirectory {
+		paths = worker.appendRemoteFilePaths(nil, plan, "")
+		totalFiles = len(paths)
+	}
+	worker.setTotals(next.id, totalFiles, totalBytes)
+	var details *TransferFiles
+	var dirModes []directoryMode
+	if rootIsDirectory {
+		details = worker.beginTransferFiles(next.id, paths)
+		existing, info, err := ensureLocalRoot(next.local, next.policy)
+		if err != nil {
+			return 0, 0, 0, err
+		}
+		mode := plan[0].mode
+		if existing {
+			mode = info.Mode()
+		}
+		dirModes = append(dirModes, directoryMode{path: next.local, mode: mode})
+	}
+	type deferredLocalLink struct {
+		localPath string
+		relative  string
+		target    string
+	}
+	var deferredLinks []deferredLocalLink
+	for _, item := range plan {
+		if worker.stopped(generation, next.id) {
+			return files, bytes, 0, ErrCanceled
+		}
+		if item.skipped {
+			if details != nil {
+				details.skipWithReason(files, item.skipReason)
+				worker.changed()
+			}
+			if skipped != nil {
+				skipped.Files++
+			}
+			files++
+			worker.setProgress(next.id, files, bytes, 0)
+			continue
+		}
+		localPath := next.local
+		if rootIsDirectory && item.relative != "." {
+			localPath, err = joinLocalWithin(next.local, worker.localRelative(item.relative))
+			if err != nil {
+				return files, bytes, 0, err
 			}
 		}
+		if item.directory {
+			existing, info, err := ensureLocalDirectory(localPath, item.mode)
+			if err != nil {
+				return files, bytes, 0, err
+			}
+			if item.relative != "." {
+				mode := item.mode
+				if existing {
+					mode = info.Mode()
+				}
+				dirModes = append(dirModes, directoryMode{path: localPath, mode: mode})
+			}
+			continue
+		}
+		if item.link != "" {
+			deferredLinks = append(deferredLinks, deferredLocalLink{
+				localPath: localPath,
+				relative:  worker.localRelative(item.relative),
+				target:    worker.localRelative(item.link),
+			})
+			continue
+		}
+		if details != nil {
+			details.start(files)
+			worker.changed()
+		}
+		written, fileSkipped, dlErr := worker.scpDownloadFile(remote, item, localPath, next, generation, files, bytes)
+		bytes += written
+		if fileSkipped {
+			if details != nil {
+				details.skip(files)
+				worker.changed()
+			}
+			if skipped != nil {
+				skipped.Files++
+				skipped.Bytes += written
+			}
+		} else if details != nil {
+			dlErr = worker.finishTransferFile(generation, next.id, details, files, dlErr)
+		}
+		if dlErr != nil {
+			return files, bytes, 0, dlErr
+		}
+		files++
+		worker.setProgress(next.id, files, bytes, 0)
 	}
-	downloader := &scpDownloader{worker: worker, next: next, generation: generation, activeFile: -1}
-	stats, err := remote.client.Download(next.remote, next.recursive, downloader)
-	if downloader.activeFile >= 0 {
-		err = worker.finishTransferFile(generation, next.id, downloader.details, downloader.activeFile, err)
+	for _, link := range deferredLinks {
+		if worker.stopped(generation, next.id) {
+			return files, bytes, 0, ErrCanceled
+		}
+		if err := putLocalLink(link.localPath, link.target, next.policy); err != nil {
+			if details != nil {
+				details.appendFailed(link.relative, err.Error())
+				worker.changed()
+			}
+			return files, bytes, 0, err
+		}
 	}
-	if err == nil {
-		// The tree is local now, so its folders take the source mode last: a
-		// read-only source folder would otherwise keep the download out of itself.
-		applyLocalDirectoryModes(downloader.directories)
-	}
-	return stats.Files, stats.Bytes, 0, err
+	// The tree is local now, so its folders take the source mode last: a
+	// read-only source folder would otherwise keep the download out of itself.
+	applyLocalDirectoryModes(dirModes)
+	return files, bytes, 0, nil
 }
 
-func (d *scpDownloader) Dir(relative string, mode fs.FileMode, _ time.Time) error {
-	if !d.worker.proceed(d.generation, d.next.id) {
-		return ErrCanceled
+func (worker *Worker) scpDownloadFile(remote *scpRemote, item remotePlanItem, localPath string, next request, generation uint64, filesDone int, bytesBefore int64) (written int64, fileSkipped bool, err error) {
+	if !worker.proceed(generation, next.id) {
+		return 0, false, ErrCanceled
 	}
-	if relative == "." {
-		d.details = d.worker.beginTransferFiles(d.next.id, nil)
-		existing, info, err := ensureLocalRoot(d.next.local, d.next.policy)
-		if err != nil {
-			return err
-		}
-		rootMode := mode
-		if existing {
-			rootMode = info.Mode()
-		}
-		d.directories = append(d.directories, directoryMode{path: d.next.local, mode: rootMode})
-		return nil
-	}
-	local, err := joinLocalWithin(d.next.local, d.worker.localRelative(relative))
+	finalInfo, finalExists, err := localLstat(localPath)
 	if err != nil {
-		return err
+		return 0, false, err
 	}
-	existing, info, err := ensureLocalDirectory(local, mode)
+	if finalExists {
+		switch {
+		case finalInfo.Mode()&os.ModeSymlink != 0:
+			return 0, false, fmt.Errorf("%w: %s", ErrSymbolicLink, localPath)
+		case finalInfo.IsDir() || next.policy == ExistingFail:
+			return 0, false, &ConflictError{Path: localPath}
+		case next.policy == ExistingSkip:
+			worker.setProgress(next.id, filesDone, bytesBefore+item.size, 0)
+			return item.size, true, nil
+		}
+	}
+	downloader := &scpFileDownloader{
+		worker:     worker,
+		next:       next,
+		generation: generation,
+		localPath:  localPath,
+		filesDone:  filesDone,
+		bytesBase:  bytesBefore,
+	}
+	stats, err := remote.client.Download(item.remote, false, downloader)
 	if err != nil {
-		return err
+		return downloader.written, false, err
 	}
-	finalMode := mode
-	if existing {
-		finalMode = info.Mode()
-	}
-	d.directories = append(d.directories, directoryMode{path: local, mode: finalMode})
-	return nil
+	return stats.Bytes, downloader.skipped, nil
 }
 
-func (d *scpDownloader) File(relative string, mode fs.FileMode, modTime time.Time, size int64) (scpclient.FileWriter, error) {
+func (d *scpFileDownloader) Dir(string, fs.FileMode, time.Time) error {
+	return fmt.Errorf("scp: unexpected directory while downloading file %s", d.localPath)
+}
+
+func (d *scpFileDownloader) File(_ string, mode fs.FileMode, modTime time.Time, size int64) (scpclient.FileWriter, error) {
 	if !d.worker.proceed(d.generation, d.next.id) {
 		return nil, ErrCanceled
 	}
-	local := d.next.local
-	if relative != "." {
-		relative = d.worker.localRelative(relative)
-		d.activeFile = d.details.appendRunning(relative)
-		d.worker.changed()
-		var err error
-		if local, err = joinLocalWithin(d.next.local, relative); err != nil {
-			return nil, err
-		}
-	} else {
-		d.worker.setTotals(d.next.id, 1, size)
-	}
+	local := d.localPath
 	finalInfo, finalExists, err := localLstat(local)
 	if err != nil {
 		return nil, err
@@ -171,6 +262,7 @@ func (d *scpDownloader) File(relative string, mode fs.FileMode, modTime time.Tim
 	}
 	if skip {
 		file.skipped = true
+		d.skipped = true
 		return file, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(local), 0o755); err != nil {
@@ -191,7 +283,7 @@ func (d *scpDownloader) File(relative string, mode fs.FileMode, modTime time.Tim
 }
 
 type scpLocalFile struct {
-	d       *scpDownloader
+	d       *scpFileDownloader
 	final   string
 	partial string
 	file    *os.File
@@ -214,23 +306,13 @@ func (f *scpLocalFile) Write(p []byte) (int, error) {
 		}
 	}
 	f.written += int64(count)
-	f.d.worker.setProgress(f.d.next.id, f.d.files, f.d.bytes+f.written, 0)
+	f.d.written = f.written
+	f.d.worker.setProgress(f.d.next.id, f.d.filesDone, f.d.bytesBase+f.written, 0)
 	return count, nil
 }
 
-func (f *scpLocalFile) Commit() (err error) {
+func (f *scpLocalFile) Commit() error {
 	d := f.d
-	defer func() {
-		if err == nil {
-			d.files++
-			d.bytes += f.size
-			if d.details != nil {
-				d.details.finish(d.activeFile, nil)
-				d.activeFile = -1
-			}
-			d.worker.setProgress(d.next.id, d.files, d.bytes, 0)
-		}
-	}()
 	if f.skipped {
 		return nil
 	}
@@ -431,7 +513,7 @@ func (worker *Worker) scpUpload(remote *scpRemote, next request, generation uint
 					default: // SymlinkFollow
 						resolved, targetInfo, resolveErr := resolveLocalTarget(local)
 						if resolveErr != nil {
-							if errors.Is(resolveErr, os.ErrNotExist) || errors.Is(resolveErr, ErrSymlinkLoop) {
+							if isLocalBrokenLinkError(resolveErr) || errors.Is(resolveErr, ErrSymlinkLoop) {
 								reason := ErrSymlinkBroken.Error()
 								if errors.Is(resolveErr, ErrSymlinkLoop) {
 									reason = ErrSymlinkLoop.Error()

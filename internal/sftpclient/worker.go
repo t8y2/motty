@@ -3891,7 +3891,7 @@ func planLocal(localPath string, recursive bool, symlinkMode SymlinkMode) (os.Fi
 				default: // SymlinkFollow
 					resolved, targetInfo, resolveErr := resolveLocalTarget(current)
 					if resolveErr != nil {
-						if errors.Is(resolveErr, os.ErrNotExist) || errors.Is(resolveErr, ErrSymlinkLoop) {
+						if isLocalBrokenLinkError(resolveErr) || errors.Is(resolveErr, ErrSymlinkLoop) {
 							reason := ErrSymlinkBroken.Error()
 							if errors.Is(resolveErr, ErrSymlinkLoop) {
 								reason = ErrSymlinkLoop.Error()
@@ -5067,7 +5067,7 @@ type remotePlanItem struct {
 	skipReason string
 }
 
-func (worker *Worker) scanRemote(client transferRemote, remotePath string, recursive bool, generation, transferID uint64, latchSerial bool) ([]remotePlanItem, int64, error) {
+func (worker *Worker) scanRemote(client remoteScanner, remotePath string, recursive bool, generation, transferID uint64, latchSerial bool) ([]remotePlanItem, int64, error) {
 	// latchSerial says the server scanned is the one this worker's subsystem is
 	// connected to, so its serial latch applies and a failed concurrent scan
 	// sets it. A server-to-server copy scans the source over its own client,
@@ -5095,7 +5095,7 @@ func (worker *Worker) scanRemote(client transferRemote, remotePath string, recur
 	return plan, bytes, err
 }
 
-func scanRemoteTree(client transferRemote, remotePath string, recursive bool, symlinkMode SymlinkMode, parallel int, proceed func() bool) ([]remotePlanItem, int64, error) {
+func scanRemoteTree(client remoteScanner, remotePath string, recursive bool, symlinkMode SymlinkMode, parallel int, proceed func() bool) ([]remotePlanItem, int64, error) {
 	if proceed != nil && !proceed() {
 		return nil, 0, ErrCanceled
 	}
@@ -5227,7 +5227,7 @@ func scanRemoteTree(client transferRemote, remotePath string, recursive bool, sy
 						default: // SymlinkFollow
 							resolved, targetInfo, resolveErr := resolveRemoteSymlink(client, childRemote)
 							if resolveErr != nil {
-								if errors.Is(resolveErr, os.ErrNotExist) || os.IsNotExist(resolveErr) || errors.Is(resolveErr, ErrSymlinkLoop) {
+								if isRemoteBrokenLinkError(resolveErr) || errors.Is(resolveErr, ErrSymlinkLoop) {
 									reason := ErrSymlinkBroken.Error()
 									if errors.Is(resolveErr, ErrSymlinkLoop) {
 										reason = ErrSymlinkLoop.Error()
@@ -6603,7 +6603,7 @@ func statRemote(client Remote, remotePath string) (os.FileInfo, error) {
 	return nil, fmt.Errorf("sftp: the remote cannot describe %s", remotePath)
 }
 
-func remoteLstat(client transferRemote, remotePath string) (os.FileInfo, bool, error) {
+func remoteLstat(client remoteScanner, remotePath string) (os.FileInfo, bool, error) {
 	info, err := client.Lstat(remotePath)
 	if err == nil {
 		return info, true, nil
@@ -7392,113 +7392,151 @@ type zipEntry struct {
 // copied; a stopped or failed copy returns an error and the page discards the
 // partial sink.
 func (worker *Worker) downloadZip(client Remote, next request, generation uint64) (files int, bytes int64, resumed int64, err error) {
-	rootInfo, err := statRemote(client, next.remote)
-	if err != nil {
-		return 0, 0, 0, err
-	}
-	if !rootInfo.IsDir() {
-		return 0, 0, 0, fmt.Errorf("sftp: %s is not a folder", next.remote)
-	}
+	symlinkMode := worker.getSymlinkMode()
+	scanner, _ := client.(remoteScanner)
+	rootPath := next.remote
 	rootName := path.Base(strings.TrimSuffix(next.remote, "/"))
 	if rootName == "" || rootName == "." || rootName == "/" {
 		rootName = "download"
 	}
-	symlinkMode := worker.getSymlinkMode()
-	advanced, _ := client.(transferRemote)
-	rootCanonical := path.Clean(next.remote)
-	if advanced != nil {
-		rootCanonical = canonicalRemotePath(advanced, next.remote)
-	}
+	var rootInfo os.FileInfo
 	var entries []zipEntry
-	root := zipEntry{path: next.remote, name: rootName + "/", info: rootInfo}
-	entries = append(entries, root)
-	var walk func(directory, relative string, depth int, ancestors []string) error
-	walk = func(directory, relative string, depth int, ancestors []string) error {
-		if depth > maxTransferDepth {
-			return fmt.Errorf("sftp: folder is nested deeper than %d levels", maxTransferDepth)
+	if scanner != nil {
+		linfo, exists, lerr := remoteLstat(scanner, next.remote)
+		if lerr != nil {
+			return 0, 0, 0, lerr
 		}
-		list, readErr := client.ReadDir(directory)
-		if readErr != nil {
-			return readErr
+		if !exists {
+			return 0, 0, 0, os.ErrNotExist
 		}
-		for _, info := range list {
-			name := info.Name()
-			if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") {
-				continue
-			}
-			childPath := path.Join(directory, name)
-			childName := relative + "/" + name
-			if info.Mode()&os.ModeSymlink != 0 {
-				switch symlinkMode {
-				case SymlinkSkip:
-					continue
-				case SymlinkPreserve:
-					links, ok := client.(interface{ ReadLink(string) (string, error) })
-					if !ok {
-						return fmt.Errorf("%w: %s", ErrSymbolicLink, childPath)
-					}
-					target, readErr := links.ReadLink(childPath)
-					if readErr != nil {
-						return readErr
-					}
-					entries = append(entries, zipEntry{path: childPath, name: childName, info: info, link: target})
-					continue
-				default: // SymlinkFollow
-					var (
-						resolved   string
-						targetInfo os.FileInfo
-						resolveErr error
-					)
-					if advanced != nil {
-						resolved, targetInfo, resolveErr = resolveRemoteSymlink(advanced, childPath)
-					} else {
-						targetInfo, resolveErr = statRemote(client, childPath)
-						resolved = childPath
-					}
-					if resolveErr != nil {
-						if errors.Is(resolveErr, os.ErrNotExist) || os.IsNotExist(resolveErr) || errors.Is(resolveErr, ErrSymlinkLoop) {
-							continue
-						}
-						return resolveErr
-					}
-					if targetInfo.IsDir() {
-						targetCanonical := path.Clean(resolved)
-						if advanced != nil {
-							targetCanonical = canonicalRemotePath(advanced, resolved)
-						}
-						if isRemoteCycleTarget(ancestors, targetCanonical) {
-							continue
-						}
-						entries = append(entries, zipEntry{path: resolved, name: childName + "/", info: targetInfo})
-						if err := walk(resolved, childName, depth+1, append(slices.Clone(ancestors), targetCanonical)); err != nil {
-							return err
-						}
-						continue
-					}
-					if !targetInfo.Mode().IsRegular() {
-						continue
-					}
-					entries = append(entries, zipEntry{path: resolved, name: childName, info: targetInfo})
-					continue
+		if linfo.Mode()&os.ModeSymlink != 0 {
+			switch symlinkMode {
+			case SymlinkSkip:
+				return 0, 0, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, next.remote)
+			case SymlinkPreserve:
+				links, ok := client.(interface{ ReadLink(string) (string, error) })
+				if !ok {
+					return 0, 0, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, next.remote)
 				}
-			}
-			if info.IsDir() {
-				entries = append(entries, zipEntry{path: childPath, name: childName + "/", info: info})
-				childCanonical := path.Join(ancestors[len(ancestors)-1], name)
-				if err := walk(childPath, childName, depth+1, append(slices.Clone(ancestors), childCanonical)); err != nil {
-					return err
+				target, readErr := links.ReadLink(next.remote)
+				if readErr != nil {
+					return 0, 0, 0, readErr
 				}
-				continue
+				entries = []zipEntry{{path: next.remote, name: rootName, info: linfo, link: target}}
+			default: // SymlinkFollow
+				resolved, targetInfo, resolveErr := resolveRemoteSymlink(scanner, next.remote)
+				if resolveErr != nil {
+					return 0, 0, 0, resolveErr
+				}
+				rootPath = resolved
+				rootInfo = targetInfo
 			}
-			if !info.Mode().IsRegular() {
-				continue
-			}
-			entries = append(entries, zipEntry{path: childPath, name: childName, info: info})
+		} else {
+			rootInfo = linfo
 		}
-		return nil
+	} else {
+		rootInfo, err = statRemote(client, next.remote)
+		if err != nil {
+			return 0, 0, 0, err
+		}
 	}
-	if err := walk(next.remote, rootName, 1, []string{rootCanonical}); err != nil {
-		return 0, 0, 0, err
+	if len(entries) == 0 {
+		if !rootInfo.IsDir() {
+			return 0, 0, 0, fmt.Errorf("sftp: %s is not a folder", next.remote)
+		}
+		rootCanonical := path.Clean(rootPath)
+		if scanner != nil {
+			rootCanonical = canonicalRemotePath(scanner, rootPath)
+		}
+		entries = append(entries, zipEntry{path: rootPath, name: rootName + "/", info: rootInfo})
+		var walk func(directory, relative string, depth int, ancestors []string) error
+		walk = func(directory, relative string, depth int, ancestors []string) error {
+			if depth > maxTransferDepth {
+				return fmt.Errorf("sftp: folder is nested deeper than %d levels", maxTransferDepth)
+			}
+			list, readErr := client.ReadDir(directory)
+			if readErr != nil {
+				return readErr
+			}
+			for _, info := range list {
+				name := info.Name()
+				if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") {
+					continue
+				}
+				childPath := path.Join(directory, name)
+				childName := relative + "/" + name
+				if info.Mode()&os.ModeSymlink != 0 {
+					switch symlinkMode {
+					case SymlinkSkip:
+						continue
+					case SymlinkPreserve:
+						links, ok := client.(interface{ ReadLink(string) (string, error) })
+						if !ok {
+							return fmt.Errorf("%w: %s", ErrSymbolicLink, childPath)
+						}
+						target, readErr := links.ReadLink(childPath)
+						if readErr != nil {
+							return readErr
+						}
+						entries = append(entries, zipEntry{path: childPath, name: childName, info: info, link: target})
+						continue
+					default: // SymlinkFollow
+						var (
+							resolved   string
+							targetInfo os.FileInfo
+							resolveErr error
+						)
+						if scanner != nil {
+							resolved, targetInfo, resolveErr = resolveRemoteSymlink(scanner, childPath)
+						} else {
+							targetInfo, resolveErr = statRemote(client, childPath)
+							resolved = childPath
+						}
+						if resolveErr != nil {
+							if isRemoteBrokenLinkError(resolveErr) || errors.Is(resolveErr, ErrSymlinkLoop) {
+								continue
+							}
+							return resolveErr
+						}
+						if targetInfo.IsDir() {
+							targetCanonical := path.Clean(resolved)
+							if scanner != nil {
+								targetCanonical = canonicalRemotePath(scanner, resolved)
+							}
+							if isRemoteCycleTarget(ancestors, targetCanonical) {
+								continue
+							}
+							entries = append(entries, zipEntry{path: resolved, name: childName + "/", info: targetInfo})
+							if err := walk(resolved, childName, depth+1, append(slices.Clone(ancestors), targetCanonical)); err != nil {
+								return err
+							}
+							continue
+						}
+						if !targetInfo.Mode().IsRegular() {
+							continue
+						}
+						entries = append(entries, zipEntry{path: resolved, name: childName, info: targetInfo})
+						continue
+					}
+				}
+				if info.IsDir() {
+					entries = append(entries, zipEntry{path: childPath, name: childName + "/", info: info})
+					childCanonical := path.Join(ancestors[len(ancestors)-1], name)
+					if err := walk(childPath, childName, depth+1, append(slices.Clone(ancestors), childCanonical)); err != nil {
+						return err
+					}
+					continue
+				}
+				if !info.Mode().IsRegular() {
+					continue
+				}
+				entries = append(entries, zipEntry{path: childPath, name: childName, info: info})
+			}
+			return nil
+		}
+		if err := walk(rootPath, rootName, 1, []string{rootCanonical}); err != nil {
+			return 0, 0, 0, err
+		}
 	}
 	var totalSize int64
 	fileCount := 0

@@ -306,6 +306,11 @@ func (b *agentBackend) runTransfer(ctx context.Context, task *agentTransfer, hos
 	}
 	worker := sftpclient.NewWorker(func() (sftpclient.Remote, error) { return remote, nil }, nil)
 	worker.SetParallel(1)
+	if b.options.StatePath != "" {
+		if saved, _, loadErr := loadState(b.options.StatePath); loadErr == nil {
+			worker.SetSymlinkMode(sftpclient.ParseSymlinkMode(saved.SFTPSymlinks))
+		}
+	}
 	defer func() { worker.Close(); <-worker.Done() }()
 	policy := sftpclient.ExistingFail
 	switch args.Existing {

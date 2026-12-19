@@ -75,6 +75,20 @@ func isLocalSymlinkLoopError(err error) bool {
 	return strings.Contains(lower, "too many links") || strings.Contains(lower, "too many levels of symbolic links")
 }
 
+func isLocalBrokenLinkError(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+}
+
+func isRemoteBrokenLinkError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, os.ErrNotExist) || os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "not a directory")
+}
+
 // resolveLocalTarget follows symbolic links and Windows junctions from
 // localPath to the target path and its FileInfo.
 func resolveLocalTarget(localPath string) (string, os.FileInfo, error) {
@@ -83,7 +97,7 @@ func resolveLocalTarget(localPath string) (string, os.FileInfo, error) {
 		if isLocalSymlinkLoopError(err) {
 			return "", nil, fmt.Errorf("%w: %s", ErrSymlinkLoop, localPath)
 		}
-		if errors.Is(err, os.ErrNotExist) {
+		if isLocalBrokenLinkError(err) {
 			return "", nil, err
 		}
 		if st, statErr := os.Stat(localPath); statErr == nil {
@@ -120,6 +134,9 @@ func isRemoteCycleTarget(ancestors []string, target string) bool {
 		if target == "/" && strings.HasPrefix(anc, "/") {
 			return true
 		}
+		if target == "." && !path.IsAbs(anc) && anc != ".." && !strings.HasPrefix(anc, "../") {
+			return true
+		}
 		if strings.HasPrefix(anc, target+"/") {
 			return true
 		}
@@ -152,20 +169,35 @@ func isLocalCycleTarget(ancestors []string, target string) bool {
 	return false
 }
 
+// remoteScanner is the read-only remote metadata surface needed to scan a
+// directory tree and resolve symbolic links. Both SFTP (transferRemote) and
+// SCP (*scpRemote) implement it.
+type remoteScanner interface {
+	Remote
+	Lstat(path string) (os.FileInfo, error)
+}
+
 // canonicalRemotePath resolves remotePath via RealPath when the remote supports
-// it, falling back to path.Clean for ancestor loop detection.
-func canonicalRemotePath(client transferRemote, remotePath string) string {
+// it, or joins relative paths with Getwd(), falling back to path.Clean for
+// ancestor loop detection.
+func canonicalRemotePath(client remoteScanner, remotePath string) string {
 	if rp, ok := client.(interface{ RealPath(string) (string, error) }); ok {
 		if real, err := rp.RealPath(remotePath); err == nil && real != "" {
 			return path.Clean(real)
 		}
 	}
-	return path.Clean(remotePath)
+	cleaned := path.Clean(remotePath)
+	if !path.IsAbs(cleaned) {
+		if cwd, err := client.Getwd(); err == nil && path.IsAbs(cwd) {
+			return path.Clean(path.Join(cwd, cleaned))
+		}
+	}
+	return cleaned
 }
 
 // resolveRemoteSymlink follows a remote symbolic link chain up to
 // maxSymlinkHops, returning the resolved target path and its FileInfo.
-func resolveRemoteSymlink(client transferRemote, linkPath string) (string, os.FileInfo, error) {
+func resolveRemoteSymlink(client remoteScanner, linkPath string) (string, os.FileInfo, error) {
 	current := path.Clean(linkPath)
 	links, hasReadLink := client.(interface {
 		ReadLink(string) (string, error)
