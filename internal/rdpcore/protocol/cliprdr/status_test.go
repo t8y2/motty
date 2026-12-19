@@ -12,85 +12,198 @@ func respondToFormatList(handler *Handler, flags uint16) {
 	handler.ProcessPDU(encodePDU(CBFormatListResponse, flags, nil))
 }
 
-func requirePendingOffer(t *testing.T, handler *Handler, previous uint64) uint64 {
-	t.Helper()
-	status := handler.ClipboardStatus()
-	if status.Offered <= previous || status.Accepted == status.Offered || status.Rejected == status.Offered {
-		t.Fatalf("clipboard status = %+v, want a new pending offer after %d", status, previous)
-	}
-	return status.Offered
-}
-
-func TestClipboardStatusWaitsForTheInitialListResponse(t *testing.T) {
+// Only the picture goes on the wire. A paste waiting for it must still be
+// able to recognize its version when the handshake finishes.
+func TestInitialClipboardListKeepsTheLastCachedVersion(t *testing.T) {
 	handler := NewHandler(func([]byte) error { return nil }, testLog)
-	wakes := 0
-	handler.OnClipboardStatus(func() { wakes++ })
 	if err := handler.SetLocalClipboard("first"); err != nil {
 		t.Fatal(err)
 	}
-	first := requirePendingOffer(t, handler, 0)
+	first := handler.OfferStatus()
 	if err := handler.SetLocalImage(createTestPNG(t, 2, 2)); err != nil {
 		t.Fatal(err)
 	}
-	picture := requirePendingOffer(t, handler, first)
-	if handler.ClipboardStatus().Ready {
-		t.Fatal("the clipboard was ready before the handshake")
+	picture := handler.OfferStatus()
+	if first.Version == 0 || picture.Version == 0 || first.Version == picture.Version || picture.Ready {
+		t.Fatalf("cached text = %+v, picture = %+v", first, picture)
 	}
-
-	// Only the picture made it onto the wire. A single response confirms it.
-	wakes = 0
 	handler.ProcessPDU(encodePDU(CBMonitorReady, 0, nil))
-	if status := handler.ClipboardStatus(); !status.Ready || status.Offered != picture || status.Accepted != 0 || wakes == 0 {
-		t.Fatalf("after handshake: status = %+v, wakes = %d", status, wakes)
+	if status := handler.OfferStatus(); !status.Ready || !status.Pending || status.Version != picture.Version {
+		t.Fatalf("after handshake: %+v, want pending version %d", status, picture.Version)
 	}
-	wakes = 0
 	respondToFormatList(handler, CBResponseOK)
-	if status := handler.ClipboardStatus(); status.Accepted != picture || wakes == 0 {
-		t.Fatalf("after acceptance: status = %+v, wakes = %d", status, wakes)
+	if status := handler.OfferStatus(); !status.Accepted || status.Version != picture.Version {
+		t.Fatalf("after first response: %+v, want accepted version %d", status, picture.Version)
 	}
 }
 
-// Format list responses carry no id. Every list on the wire, including the
-// empty handshake and re-enable lists, must account for exactly one response.
-func TestClipboardStatusMatchesRepliesToTheListsSent(t *testing.T) {
-	handler := newFileServer(t, allFileCaps).h
-	if status := handler.ClipboardStatus(); !status.Ready || status.Offered != 0 {
-		t.Fatalf("empty handshake list = %+v", status)
-	}
-	if err := handler.SetLocalClipboard("first"); err != nil {
+func TestInvalidatedCopyIsNotAnnouncedAtHandshake(t *testing.T) {
+	var sent [][]byte
+	handler := NewHandler(func(data []byte) error {
+		sent = append(sent, data)
+		return nil
+	}, testLog)
+	if err := handler.SetLocalClipboard("copied before focus changed"); err != nil {
 		t.Fatal(err)
 	}
-	first := requirePendingOffer(t, handler, 0)
-	if err := handler.SetLocalClipboard("second"); err != nil {
-		t.Fatal(err)
+	handler.InvalidateReads()
+	handler.ProcessPDU(encodePDU(CBMonitorReady, 0, nil))
+	if len(sent) != 2 {
+		t.Fatalf("sent %d PDUs, want capabilities and the initial format list", len(sent))
 	}
-	second := requirePendingOffer(t, handler, first)
-	respondToFormatList(handler, CBResponseOK) // empty handshake
-	respondToFormatList(handler, CBResponseOK) // first
-	if status := handler.ClipboardStatus(); status.Offered != second || status.Accepted == second {
-		t.Fatalf("an earlier response confirmed the second copy: %+v", status)
+	if kind, _, payload, err := decodePDU(sent[1]); err != nil || kind != CBFormatList || len(payload) != 0 {
+		t.Fatalf("initial list after invalidation: kind = %d, payload = %x, error = %v", kind, payload, err)
 	}
-	wakes := 0
-	handler.OnClipboardStatus(func() { wakes++ })
-	respondToFormatList(handler, CBResponseFail) // second
-	if status := handler.ClipboardStatus(); status.Rejected != second || status.Accepted == second || wakes == 0 {
-		t.Fatalf("after refusal: status = %+v, wakes = %d", status, wakes)
-	}
+}
 
-	handler.SetEnabled(false)
-	handler.SetEnabled(true)
-	if err := handler.SetLocalClipboard("third"); err != nil {
+func TestEmptyServerListCrossingTheFirstLocalOffer(t *testing.T) {
+	server := newFileServer(t, allFileCaps)
+	if err := server.h.SetLocalClipboard("first"); err != nil {
 		t.Fatal(err)
 	}
-	third := requirePendingOffer(t, handler, second)
-	respondToFormatList(handler, CBResponseOK)   // withdraw the local list
-	respondToFormatList(handler, CBResponseFail) // empty re-enable list
-	if status := handler.ClipboardStatus(); status.Rejected == third {
-		t.Fatalf("re-enable response rejected the third copy: %+v", status)
+	first := server.h.OfferStatus()
+	server.take()
+	server.h.ProcessPDU(encodeFormatListLong(nil))
+	if kind, flags, _ := server.last(t); kind != CBFormatListResponse || flags != CBResponseOK {
+		t.Fatal("the server's empty format list was not acknowledged")
+	}
+	respondToFormatList(server.h, CBResponseOK) // our empty handshake
+	if status := server.h.OfferStatus(); status.Remote || status.Version != first.Version || !status.Pending || status.Accepted {
+		t.Fatalf("empty handshake or list disturbed the pending copy: %+v", status)
+	}
+	respondToFormatList(server.h, CBResponseOK)
+	if status := server.h.OfferStatus(); !status.Accepted || status.Version != first.Version {
+		t.Fatalf("the first copy was never confirmed: %+v", status)
+	}
+}
+
+func TestFailedSendDoesNotConsumeTheNextOffersReply(t *testing.T) {
+	var sendError error
+	handler := NewHandler(func([]byte) error { return sendError }, testLog)
+	handler.ProcessPDU(encodePDU(CBMonitorReady, 0, nil))
+	sendError = errors.New("send failed")
+	if err := handler.SetLocalClipboard("lost"); !errors.Is(err, sendError) {
+		t.Fatalf("send failure = %v", err)
+	}
+	sendError = nil
+	if err := handler.SetLocalClipboard("delivered"); err != nil {
+		t.Fatal(err)
+	}
+	respondToFormatList(handler, CBResponseFail) // empty handshake
+	if status := handler.OfferStatus(); status.Rejected || !status.Pending {
+		t.Fatalf("earlier response rejected the current copy: %+v", status)
 	}
 	respondToFormatList(handler, CBResponseOK)
-	if status := handler.ClipboardStatus(); status.Accepted != third {
-		t.Fatalf("third copy was not accepted: %+v", status)
+	if status := handler.OfferStatus(); !status.Accepted {
+		t.Fatalf("failed send consumed the next response: %+v", status)
+	}
+}
+
+func TestInvalidatedOfferCannotConfirmTheSameTextAgain(t *testing.T) {
+	handler := newFileServer(t, allFileCaps).h
+	respondToFormatList(handler, CBResponseOK)
+	if err := handler.SetLocalClipboard("same text"); err != nil {
+		t.Fatal(err)
+	}
+	first := handler.OfferStatus()
+	handler.InvalidateReads()
+	if status := handler.OfferStatus(); status.Pending || status.Accepted {
+		t.Fatalf("invalidated copy still current: %+v", status)
+	}
+	if err := handler.SetLocalClipboard("same text"); err != nil {
+		t.Fatal(err)
+	}
+	respondToFormatList(handler, CBResponseOK)
+	if status := handler.OfferStatus(); status.Version == first.Version || status.Accepted || !status.Pending {
+		t.Fatalf("an old response confirmed a new copy of the same text: %+v", status)
+	}
+	respondToFormatList(handler, CBResponseOK)
+	if status := handler.OfferStatus(); !status.Accepted {
+		t.Fatalf("second response failed to confirm the new copy: %+v", status)
+	}
+	handler.InvalidateReads()
+	if status := handler.OfferStatus(); status.Accepted {
+		t.Fatalf("old confirmation survived invalidation: %+v", status)
+	}
+}
+
+func TestFastReplyIsMatchedBeforeSendReturns(t *testing.T) {
+	var handler *Handler
+	handler = NewHandler(func(data []byte) error {
+		if kind, _, _, _ := decodePDU(data); kind == CBFormatList {
+			respondToFormatList(handler, CBResponseOK)
+		}
+		return nil
+	}, testLog)
+	handler.OnOfferChanged(func() { _ = handler.OfferStatus() })
+	handler.ProcessPDU(encodePDU(CBMonitorReady, 0, nil))
+	if err := handler.SetLocalClipboard("ready"); err != nil {
+		t.Fatal(err)
+	}
+	if status := handler.OfferStatus(); status.Version == 0 || !status.Accepted || status.Pending {
+		t.Fatalf("reply during send = %+v", status)
+	}
+}
+
+func TestRemoteOwnershipStartsWithTheFormatList(t *testing.T) {
+	handler := newFileServer(t, allFileCaps).h
+	respondToFormatList(handler, CBResponseOK)
+	wakes := 0
+	handler.OnOfferChanged(func() { wakes++ })
+	var previous uint64
+	for _, format := range []FormatListEntry{
+		{FormatID: CFUnicodeText},
+		{FormatID: CFDIB},
+		{FormatID: 0xc010, FormatName: "Private"},
+	} {
+		if err := handler.SetLocalClipboard("old local copy"); err != nil {
+			t.Fatal(err)
+		}
+		if handler.OfferStatus().Remote {
+			t.Fatal("a new local copy left ownership with the server")
+		}
+		wakes = 0
+		handler.ProcessPDU(encodeFormatListLong([]FormatListEntry{format}))
+		current := handler.OfferStatus()
+		if !current.Remote || current.RemoteVersion == 0 || current.RemoteVersion == previous || wakes == 0 {
+			t.Fatalf("remote format %+v: status = %+v, wakes = %d", format, current, wakes)
+		}
+		respondToFormatList(handler, CBResponseOK) // late reply to the local copy
+		if status := handler.OfferStatus(); !status.Remote || status.RemoteVersion != current.RemoteVersion || status.Accepted || status.Pending {
+			t.Fatalf("old local confirmation displaced the remote copy: %+v", status)
+		}
+		// The next remote copy may have identical formats but different content.
+		handler.ProcessPDU(encodeFormatListLong([]FormatListEntry{format}))
+		next := handler.OfferStatus()
+		if !next.Remote || next.RemoteVersion == current.RemoteVersion || next.RemoteVersion == 0 {
+			t.Fatalf("repeated remote format reused a version: %+v -> %+v", current, next)
+		}
+		previous = next.RemoteVersion
+	}
+	handler.InvalidateReads()
+	if handler.OfferStatus().Remote {
+		t.Fatal("invalidation left the remote copy current")
+	}
+}
+
+func TestCancelledFileOfferLeavesTheCurrentCopyAlone(t *testing.T) {
+	server := newFileServer(t, allFileCaps)
+	respondToFormatList(server.h, CBResponseOK)
+	if err := server.h.SetLocalClipboard("newer text"); err != nil {
+		t.Fatal(err)
+	}
+	respondToFormatList(server.h, CBResponseOK)
+	before := server.h.OfferStatus()
+	server.take()
+	path := filepath.Join(t.TempDir(), "note.txt")
+	writeFile(t, path, "hello")
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := server.h.SetLocalFilesContext(cancelled, []string{path}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled file offer = %v", err)
+	}
+	if after := server.h.OfferStatus(); after != before || len(server.take()) != 0 {
+		t.Fatalf("cancelled file offer changed the clipboard: %+v -> %+v", before, after)
 	}
 }
 
@@ -109,224 +222,22 @@ func TestTurningOffOnlyWithdrawsALocalCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	server.h.ProcessPDU(encodeFormatListLong([]FormatListEntry{{FormatID: CFDIB}}))
+	remote := server.h.OfferStatus()
 	server.take()
 	server.h.SetEnabled(false)
 	if sent := server.take(); len(sent) != 0 {
 		t.Fatalf("switching off overwrote a remote copy: %x", sent)
 	}
-}
-
-func TestInvalidatingAnOfferKeepsItsPlaceInTheReplyOrder(t *testing.T) {
-	handler := newFileServer(t, allFileCaps).h
-	respondToFormatList(handler, CBResponseOK)
-	if err := handler.SetLocalClipboard("same text"); err != nil {
-		t.Fatal(err)
-	}
-	old := requirePendingOffer(t, handler, 0)
-	handler.InvalidateClipboard()
-	if status := handler.ClipboardStatus(); !status.Ready || status.Offered != 0 {
-		t.Fatalf("invalidated clipboard = %+v", status)
-	}
-	if err := handler.SetLocalClipboard("same text"); err != nil {
-		t.Fatal(err)
-	}
-	current := requirePendingOffer(t, handler, old)
-	respondToFormatList(handler, CBResponseOK)
-	if status := handler.ClipboardStatus(); status.Accepted != 0 {
-		t.Fatalf("accepted an invalidated offer: %+v", status)
-	}
-	respondToFormatList(handler, CBResponseOK)
-	if status := handler.ClipboardStatus(); status.Accepted != current {
-		t.Fatalf("current offer was not accepted: %+v", status)
-	}
-	handler.InvalidateClipboard()
-	if status := handler.ClipboardStatus(); status.Offered != 0 || status.Accepted != 0 || status.Rejected != 0 {
-		t.Fatalf("old confirmation survived invalidation: %+v", status)
-	}
-}
-
-func TestInvalidatedCopyIsNotAnnouncedAtHandshake(t *testing.T) {
-	var sent [][]byte
-	handler := NewHandler(func(data []byte) error {
-		sent = append(sent, data)
-		return nil
-	}, testLog)
-	if err := handler.SetLocalClipboard("copied before focus changed"); err != nil {
-		t.Fatal(err)
-	}
-	handler.InvalidateClipboard()
-	handler.ProcessPDU(encodePDU(CBMonitorReady, 0, nil))
-	if len(sent) != 2 {
-		t.Fatalf("sent %d PDUs, want capabilities and the initial format list", len(sent))
-	}
-	if kind, _, payload, err := decodePDU(sent[1]); err != nil || kind != CBFormatList || len(payload) != 0 {
-		t.Fatalf("initial list after invalidation: kind = %d, payload = %x, error = %v", kind, payload, err)
-	}
-}
-
-func TestFailedSendDoesNotConsumeAnotherOffersReply(t *testing.T) {
-	var sendError error
-	handler := NewHandler(func([]byte) error { return sendError }, testLog)
-	handler.ProcessPDU(encodePDU(CBMonitorReady, 0, nil))
-	sendError = errors.New("send failed")
-	if err := handler.SetLocalClipboard("lost"); !errors.Is(err, sendError) {
-		t.Fatalf("send failure = %v", err)
-	}
-	sendError = nil
-	if err := handler.SetLocalClipboard("delivered"); err != nil {
-		t.Fatal(err)
-	}
-	current := requirePendingOffer(t, handler, 0)
-	respondToFormatList(handler, CBResponseFail) // empty handshake
-	if status := handler.ClipboardStatus(); status.Rejected == current {
-		t.Fatalf("earlier response rejected the current copy: %+v", status)
-	}
-	respondToFormatList(handler, CBResponseOK)
-	if status := handler.ClipboardStatus(); status.Accepted != current {
-		t.Fatalf("failed send consumed the next response: %+v", status)
-	}
-}
-
-func TestClipboardInvalidationPreservesALockedFileRead(t *testing.T) {
-	server := newFileServer(t, allFileCaps)
-	respondToFormatList(server.h, CBResponseOK)
-	path := filepath.Join(t.TempDir(), "note.txt")
-	writeFile(t, path, "hello")
-	cancelled, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, err := server.h.SetLocalFilesContext(cancelled, []string{path}); !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancelled file offer = %v", err)
-	}
-	if len(server.take()) != 0 || server.h.ClipboardStatus().Offered != 0 {
-		t.Fatal("a cancelled file selection was announced")
-	}
-	if _, err := server.h.SetLocalFilesContext(context.Background(), []string{path}); err != nil {
-		t.Fatal(err)
-	}
-	files := requirePendingOffer(t, server.h, 0)
-	respondToFormatList(server.h, CBResponseOK)
-	if status := server.h.ClipboardStatus(); status.Accepted != files {
-		t.Fatalf("file offer was not accepted: %+v", status)
-	}
-	server.take()
-	id := uint32(45)
-	server.h.ProcessPDU(lockPDU(CBLockClipData, id))
-	server.h.InvalidateClipboard()
-	server.h.ProcessPDU(encodeFormatDataRequest(formatIDFileGroupDescriptorW))
-	if _, flags, _ := server.last(t); flags != CBResponseFail {
-		t.Fatal("the invalidated file list was still advertised")
-	}
-	fresh := id + 1
-	server.h.ProcessPDU(lockPDU(CBLockClipData, fresh))
-	for _, lock := range []*uint32{nil, &fresh} {
-		if ok, _, _ := fileContents(t, server, contentsRequest(1, 0, FileContentsRange, 0, 5, lock)); ok {
-			t.Fatal("a new read of the invalidated file succeeded")
-		}
-	}
-	ok, _, data := fileContents(t, server, contentsRequest(1, 0, FileContentsRange, 0, 5, &id))
-	if !ok || string(data) != "hello" {
-		t.Fatalf("locked file after invalidation: ok = %v, data = %q", ok, data)
-	}
-}
-
-func TestEmptyServerListCrossingTheFirstLocalOffer(t *testing.T) {
-	server := newFileServer(t, allFileCaps)
-	if err := server.h.SetLocalClipboard("first"); err != nil {
-		t.Fatal(err)
-	}
-	id := requirePendingOffer(t, server.h, 0)
-	server.take() // the local format list
-	server.h.ProcessPDU(encodeFormatListLong(nil))
+	server.h.ProcessPDU(encodeFormatListLong([]FormatListEntry{{FormatID: CFUnicodeText}}))
 	if kind, flags, _ := server.last(t); kind != CBFormatListResponse || flags != CBResponseOK {
-		t.Fatal("the server's empty format list was not acknowledged")
+		t.Fatal("the disabled channel did not acknowledge the server's format list")
 	}
-	respondToFormatList(server.h, CBResponseOK) // our empty handshake
-	if status := server.h.ClipboardStatus(); status.Remote || status.Offered != id || status.Accepted != 0 {
-		t.Fatalf("empty handshake or list disturbed the pending copy: %+v", status)
+	if status := server.h.OfferStatus(); status.RemoteVersion != remote.RemoteVersion {
+		t.Fatalf("disabled channel accepted another remote copy: %+v -> %+v", remote, status)
 	}
-	respondToFormatList(server.h, CBResponseOK)
-	if status := server.h.ClipboardStatus(); status.Accepted != id {
-		t.Fatalf("the first copy was never confirmed: %+v", status)
-	}
-}
-
-func TestFastReplyIsMatchedBeforeSendReturns(t *testing.T) {
-	var handler *Handler
-	handler = NewHandler(func(data []byte) error {
-		if kind, _, _, _ := decodePDU(data); kind == CBFormatList {
-			respondToFormatList(handler, CBResponseOK)
-		}
-		return nil
-	}, testLog)
-	handler.OnClipboardStatus(func() { _ = handler.ClipboardStatus() })
-	handler.ProcessPDU(encodePDU(CBMonitorReady, 0, nil))
-	if err := handler.SetLocalClipboard("ready"); err != nil {
-		t.Fatal(err)
-	}
-	status := handler.ClipboardStatus()
-	if status.Offered == 0 || status.Accepted != status.Offered {
-		t.Fatalf("reply during send = %+v", status)
-	}
-}
-
-func TestLocalInvalidationKeepsPromisedRemoteFilesReadable(t *testing.T) {
-	server := fileListServer(t, []fileEntry{{name: "a.txt", size: 3}}, map[string][]byte{"a.txt": []byte("abc")})
-	_, version := requestFileList(t, server)
-	defer server.handler.ReleaseRemoteFileList(version)
-	server.handler.InvalidateClipboard()
-	if err := server.handler.SetLocalClipboard("a newer local copy"); err != nil {
-		t.Fatal(err)
-	}
-	got, err := server.handler.ReadRemoteFileRange(version, 0, 0, 3)
-	if err != nil || string(got) != "abc" {
-		t.Fatalf("promised file after invalidation = %q, %v", got, err)
-	}
-}
-
-func TestRemoteOwnershipStartsWithTheFormatList(t *testing.T) {
-	handler := NewHandler(func([]byte) error { return nil }, testLog)
-	handler.ProcessPDU(encodePDU(CBMonitorReady, 0, nil))
-	respondToFormatList(handler, CBResponseOK)
-	wakes := 0
-	handler.OnClipboardStatus(func() { wakes++ })
-	for _, format := range []FormatListEntry{
-		{FormatID: CFUnicodeText},
-		{FormatID: CFDIB},
-		{FormatID: 0xc010, FormatName: "Private"},
-	} {
-		if err := handler.SetLocalClipboard("old local copy"); err != nil {
-			t.Fatal(err)
-		}
-		if handler.ClipboardStatus().Remote {
-			t.Fatal("a new local copy left ownership with the server")
-		}
-		wakes = 0
-		handler.ProcessPDU(encodeFormatListShort([]FormatListEntry{format}))
-		respondToFormatList(handler, CBResponseOK) // late reply to the local copy
-		if status := handler.ClipboardStatus(); !status.Remote || status.Offered != 0 || status.Accepted != 0 || wakes == 0 {
-			t.Fatalf("remote format %+v: status = %+v, wakes = %d", format, status, wakes)
-		}
-	}
-	handler.InvalidateClipboard()
-	if handler.ClipboardStatus().Remote {
-		t.Fatal("invalidation left the remote copy current")
-	}
-	announceTextFormat(handler)
-	handler.ProcessPDU(encodeFormatListShort(nil))
-	if handler.ClipboardStatus().Remote {
-		t.Fatal("the server's empty list claimed ownership")
-	}
-	announceTextFormat(handler)
-	handler.SetEnabled(false)
-	announceTextFormat(handler)
-	handler.SetEnabled(true)
-	if handler.ClipboardStatus().Remote {
-		t.Fatal("sharing resumed with an old remote copy")
-	}
-	announceTextFormat(handler)
-	handler.Close()
-	if handler.ClipboardStatus().Remote {
-		t.Fatal("a closed session still owned the clipboard")
+	server.h.SetEnabled(true)
+	if sent := server.take(); len(sent) != 0 {
+		t.Fatalf("switching on overwrote a remote copy: %x", sent)
 	}
 }
 
@@ -338,7 +249,7 @@ func TestSupersededFileScanDoesNotPublish(t *testing.T) {
 		change func(*Handler, context.CancelFunc)
 	}{
 		{"new text", func(h *Handler, _ context.CancelFunc) { _ = h.SetLocalClipboard("newer") }},
-		{"lost focus", func(h *Handler, _ context.CancelFunc) { h.InvalidateClipboard() }},
+		{"lost focus", func(h *Handler, _ context.CancelFunc) { h.InvalidateReads() }},
 		{"server copied", func(h *Handler, _ context.CancelFunc) { announceTextFormat(h) }},
 		{"sharing restarted", func(h *Handler, _ context.CancelFunc) { h.SetEnabled(false); h.SetEnabled(true) }},
 		{"closed", func(h *Handler, _ context.CancelFunc) { h.Close() }},
@@ -353,12 +264,11 @@ func TestSupersededFileScanDoesNotPublish(t *testing.T) {
 			server.take()
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			// Pause exactly when the file walk has replaced the old offer.
-			// Change the clipboard before the walk can publish its result.
+			// Pause while the file walk owns the clipboard, before it publishes.
 			started := make(chan struct{})
 			resume := make(chan struct{})
-			handler.OnClipboardStatus(func() {
-				handler.OnClipboardStatus(nil)
+			handler.OnOfferChanged(func() {
+				handler.OnOfferChanged(nil)
 				close(started)
 				<-resume
 			})
@@ -374,46 +284,51 @@ func TestSupersededFileScanDoesNotPublish(t *testing.T) {
 				t.Fatal("file walk did not start")
 			}
 			tc.change(handler, cancel)
-			before := handler.ClipboardStatus()
+			before := handler.OfferStatus()
 			server.take()
 			close(resume)
 			if err := <-done; !errors.Is(err, context.Canceled) {
 				t.Fatalf("superseded file offer returned %v", err)
 			}
-			if after := handler.ClipboardStatus(); before != after || len(server.take()) != 0 {
+			if after := handler.OfferStatus(); before != after || len(server.take()) != 0 {
 				t.Fatalf("the file walk overwrote the newer clipboard: %+v -> %+v", before, after)
 			}
 		})
 	}
 }
 
-func TestOldTextDoesNotReplaceANewerCopy(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		change func(*Handler)
-	}{
-		{"another remote copy", announceTextFormat},
-		{"new local copy", func(h *Handler) { _ = h.SetLocalClipboard("local") }},
-		{"lost focus", func(h *Handler) { h.InvalidateClipboard() }},
-		{"sharing restarted", func(h *Handler) { h.SetEnabled(false); h.SetEnabled(true) }},
-		{"late reply", func(h *Handler) { h.pendingData[0].sent = time.Now().Add(-2 * formatDataTimeout) }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			handler := NewHandler(func([]byte) error { return nil }, testLog)
-			var delivered []string
-			handler.OnTextData(func(text string) { delivered = append(delivered, text) })
-			if err := handler.RequestRemoteText(); err != nil {
-				t.Fatal(err)
-			}
-			tc.change(handler)
-			if err := handler.RequestRemoteText(); err != nil {
-				t.Fatal(err)
-			}
-			handler.ProcessPDU(encodeFormatDataResponse(true, textToWire("old")))
-			handler.ProcessPDU(encodeFormatDataResponse(true, textToWire("current")))
-			if len(delivered) != 1 || delivered[0] != "current" {
-				t.Fatalf("delivered %q", delivered)
-			}
-		})
+func TestLocalInvalidationKeepsPromisedRemoteFilesReadable(t *testing.T) {
+	server := fileListServer(t, []fileEntry{{name: "a.txt", size: 3}}, map[string][]byte{"a.txt": []byte("abc")})
+	_, version := requestFileList(t, server)
+	defer server.handler.ReleaseRemoteFileList(version)
+	server.handler.InvalidateReads()
+	if err := server.handler.SetLocalClipboard("a newer local copy"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := server.handler.ReadRemoteFileRange(version, 0, 0, 3)
+	if err != nil || string(got) != "abc" {
+		t.Fatalf("promised file after invalidation = %q, %v", got, err)
+	}
+}
+
+func TestClipboardInvalidationPreservesOnlyExistingLocks(t *testing.T) {
+	server, _, _ := copyTree(t)
+	id := uint32(45)
+	server.h.ProcessPDU(lockPDU(CBLockClipData, id))
+	server.h.InvalidateReads()
+	server.h.ProcessPDU(encodeFormatDataRequest(formatIDFileGroupDescriptorW))
+	if _, flags, _ := server.last(t); flags != CBResponseFail {
+		t.Fatal("the invalidated file list was still advertised")
+	}
+	fresh := id + 1
+	server.h.ProcessPDU(lockPDU(CBLockClipData, fresh))
+	for _, lock := range []*uint32{nil, &fresh} {
+		if ok, _, _ := fileContents(t, server, contentsRequest(1, 0, FileContentsRange, 0, 5, lock)); ok {
+			t.Fatal("a new read of the invalidated file succeeded")
+		}
+	}
+	ok, _, data := fileContents(t, server, contentsRequest(1, 0, FileContentsRange, 0, 5, &id))
+	if !ok || string(data) != "hello" {
+		t.Fatalf("locked file after invalidation: ok = %v, data = %q", ok, data)
 	}
 }

@@ -60,12 +60,12 @@ func TestRDPTypeClipboardFromTabMenu(t *testing.T) {
 func TestRDPTypeClipboardReleasesHeldKeys(t *testing.T) {
 	state, session, remote := desktopTypingState(t, " text 文 ")
 	view := session.desk
-	view.clip.pending = 7
+	view.pasteVersion = 7
 	view.press(gfx.KeyControlLeft, "", desktop.KeyEvent{Key: desktop.KeyControl})
 	view.press(gfx.KeyMetaLeft, "", desktop.KeyEvent{Key: desktop.KeyMeta})
 	view.press(gfx.KeyShiftLeft, "", desktop.KeyEvent{Key: desktop.KeyShift})
 	state.typeDesktopClipboard(session)
-	if view.clip.pending != 0 {
+	if view.pasteVersion != 0 {
 		t.Fatal("pending paste survived explicit typing")
 	}
 	if !slices.Equal(remote.typedTexts(), []string{remote.clipboard}) || len(view.held) != 0 {

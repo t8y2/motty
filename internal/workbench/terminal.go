@@ -1320,6 +1320,9 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 		accepted = t.writeShellInput(p)
 	}
 	if accepted {
+		if typing && !unknown {
+			t.prediction.rememberInputStart(t, logical)
+		}
 		t.observePredictionInput()
 		t.inputSent = true
 		if unknown {
@@ -2565,10 +2568,10 @@ func (state *State) syncTerminalFocus() {
 		}
 	}
 	for i := range state.sessions {
-		if view := state.sessions[i].desk; view != nil {
-			state.updateClipboardFocus(view)
-		}
 		session := &state.sessions[i]
+		if session.desk != nil {
+			state.syncDesktopSharing(session.desk)
+		}
 		t := session.term
 		if t == nil || t.shell == nil || t.ended {
 			continue
@@ -3314,7 +3317,11 @@ func (state *State) terminalEnter(source *Session, event gfx.KeyEvent) gfx.Event
 				state.completionFlushPendingCycle(source)
 			}
 		}
-		return t.sendLogicalInput(wire, logical, true, true, len(logical) == 0, false)
+		accepted := t.sendLogicalInput(wire, logical, true, true, len(logical) == 0, false)
+		if accepted {
+			state.wakeTypingBehindProbe(target)
+		}
+		return accepted
 	}
 	if send(source) && state.broadcasting(source.ID) {
 		state.forEachBroadcastPeer(source.ID, func(peer *Session) { send(peer) })

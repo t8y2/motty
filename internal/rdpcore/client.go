@@ -242,9 +242,10 @@ type Client struct {
 	pendingMonitors []disp.MonitorLayout // queued multi-monitor resize (nil = none)
 
 	// Share session
-	shareID    atomic.Uint32
-	serverCaps uint32 // bitfield of cap types advertised by server (bit N = type N)
-	serverBpp  int    // server's advertised color depth (15, 16, 24, 32)
+	shareID          atomic.Uint32
+	serverCaps       uint32        // bitfield of cap types advertised by server (bit N = type N)
+	serverInputFlags atomic.Uint32 // TS_INPUT_CAPABILITYSET; updated on each activation
+	serverBpp        int           // server's advertised color depth (15, 16, 24, 32)
 	// toggleFlags is which of the client's lock keys are on (pdu.SyncCapsLock and
 	// its kind), reported by every INPUT_SYNCHRONIZE the client sends.
 	toggleFlags atomic.Uint32
@@ -326,7 +327,7 @@ type Client struct {
 	onDisconnect             func(error)
 	onReconnecting           func()
 	onReconnected            func()
-	onClipboardStatus        func()
+	onClipboardOfferChanged  func()
 	onClipboardUpdate        func(hasText, hasImage, hasFiles bool)
 	onClipboardText          func(text string)
 	onClipboardImage         func(pngData []byte)
@@ -1514,39 +1515,41 @@ func (c *Client) mcsConnect() error {
 		handler := cliprdr.NewHandler(func(data []byte) error {
 			return c.sendChannelData("cliprdr", data)
 		}, c.log.With("component", "CLIPRDR"))
-		handler.OnClipboardStatus(func() {
+		handler.OnOfferChanged(func() {
 			c.cbMu.RLock()
-			fn := c.onClipboardStatus
+			fn := c.onClipboardOfferChanged
 			c.cbMu.RUnlock()
 			if fn != nil {
 				fn()
 			}
 		})
 		handler.OnRemoteCopy(func(hasText, hasImage, hasFiles bool) {
-			if fn := c.loadOnClipboardUpdate(); fn != nil {
+			if fn := c.loadOnClipboardUpdate(); fn != nil && c.clipHandler.Load() == handler {
 				fn(hasText, hasImage, hasFiles)
 			}
 		})
 		handler.OnTextData(func(text string) {
-			if fn := c.loadOnClipboardText(); fn != nil {
+			if fn := c.loadOnClipboardText(); fn != nil && c.clipHandler.Load() == handler {
 				fn(text)
 			}
 		})
 		handler.OnImageData(func(pngData []byte) {
-			if fn := c.loadOnClipboardImage(); fn != nil {
+			if fn := c.loadOnClipboardImage(); fn != nil && c.clipHandler.Load() == handler {
 				fn(pngData)
 			}
 		})
 		handler.OnRemoteFiles(func(files cliprdr.RemoteFiles, err error) {
-			if fn := c.loadOnClipboardFiles(); fn != nil {
+			if fn := c.loadOnClipboardFiles(); fn != nil && c.clipHandler.Load() == handler {
 				fn(files, err)
+			} else if files.Discard != nil {
+				files.Discard()
 			}
 		})
 		handler.OnRemoteFilesProgress(func(progress cliprdr.RemoteFilesProgress) {
 			c.cbMu.RLock()
 			fn := c.onClipboardFilesProgress
 			c.cbMu.RUnlock()
-			if fn != nil {
+			if fn != nil && c.clipHandler.Load() == handler {
 				fn(progress)
 			}
 		})
@@ -1554,13 +1557,20 @@ func (c *Client) mcsConnect() error {
 			c.cbMu.RLock()
 			fn := c.onClipboardFileList
 			c.cbMu.RUnlock()
+			if c.clipHandler.Load() != handler {
+				return
+			}
 			if fn != nil {
 				fn(files, version, err)
+			} else if version != 0 {
+				handler.ReleaseRemoteFileList(version)
 			}
 		})
 		c.clipHandler.Store(handler)
 		c.registerChannelHandler("cliprdr", func(_ uint16, data []byte) {
-			handler.ProcessPDU(data)
+			if c.clipHandler.Load() == handler {
+				handler.ProcessPDU(data)
+			}
 		})
 	}
 
@@ -2488,6 +2498,7 @@ func (c *Client) handleCapabilitiesExchange() error {
 
 	// Parse server capabilities and build a bitfield for conditional cap echo.
 	c.serverCaps = 0
+	c.serverInputFlags.Store(0)
 	if serverCaps, err := caps.DecodeCapabilitySets(c.logPdu, da.CapabilitySets, da.NumberCapabilities); err == nil {
 		for _, sc := range serverCaps {
 			if sc.Type < 32 {
@@ -2495,6 +2506,10 @@ func (c *Client) handleCapabilitiesExchange() error {
 			}
 			c.logPdu.LogAttrs(context.Background(), slog.LevelDebug, "server capability", util.Hex4("type", sc.Type), slog.Int("payloadLen", len(sc.Payload)))
 			switch sc.Type {
+			case caps.TypeInput:
+				if len(sc.Payload) >= 2 {
+					c.serverInputFlags.Store(uint32(binary.LittleEndian.Uint16(sc.Payload)))
+				}
 			case caps.TypeBitmap:
 				// MS-RDPBCGR 2.2.7.1.2: preferredBitsPerPixel at offset 0
 				if len(sc.Payload) >= 2 {
@@ -3086,6 +3101,7 @@ func (c *Client) resetForReconnect() {
 	c.crypto = nil
 	c.shareID.Store(0)
 	c.serverCaps = 0
+	c.serverInputFlags.Store(0)
 
 	c.fragBuf = c.fragBuf[:0]
 	c.fragCode = 0
@@ -6160,26 +6176,7 @@ func (c *Client) CancelClipboardFiles() {
 	}
 }
 
-// OnClipboardStatus wakes the session for a handshake or format-list response.
-func (c *Client) OnClipboardStatus(fn func()) {
-	c.cbMu.Lock()
-	c.onClipboardStatus = fn
-	c.cbMu.Unlock()
-}
-
-func (c *Client) ClipboardStatus() cliprdr.ClipboardStatus {
-	if handler := c.clipHandler.Load(); handler != nil {
-		return handler.ClipboardStatus()
-	}
-	return cliprdr.ClipboardStatus{}
-}
-
-func (c *Client) InvalidateClipboard() {
-	if handler := c.clipHandler.Load(); handler != nil {
-		handler.InvalidateClipboard()
-	}
-}
-
+// ClipboardFileVersions identifies the current download and deferred list.
 func (c *Client) ClipboardFileVersions() (generation, list uint64) {
 	if handler := c.clipHandler.Load(); handler != nil {
 		return handler.RemoteFileVersions()
@@ -6193,6 +6190,14 @@ func (c *Client) ClipboardFileVersions() (generation, list uint64) {
 func (c *Client) SetClipboardEnabled(enabled bool) {
 	if handler := c.clipHandler.Load(); handler != nil {
 		handler.SetEnabled(enabled)
+	}
+}
+
+// PauseClipboardSharing stops new exchanges but preserves the file list
+// currently promised to the local clipboard.
+func (c *Client) PauseClipboardSharing(version uint64) {
+	if handler := c.clipHandler.Load(); handler != nil {
+		handler.Pause(version)
 	}
 }
 
@@ -6418,6 +6423,11 @@ func (c *Client) SendMouseX(x, y int, flags uint16) error {
 func (c *Client) SendMouseWheel(x, y int, delta int, horizontal bool) error {
 	if c.State() != StateConnected {
 		return ErrNotConnected
+	}
+	// MS-RDPBCGR 2.2.8.1.1.3.1.1.3 forbids horizontal wheel events
+	// unless the server advertises TS_INPUT_FLAG_MOUSE_HWHEEL.
+	if horizontal && c.serverInputFlags.Load()&uint32(caps.InputFlagMouseHWheel) == 0 {
+		return nil
 	}
 	var flags uint16
 	if horizontal {
@@ -6816,4 +6826,25 @@ func (c *Client) SetOutputSuppressed(suppressed bool) error {
 		return err
 	}
 	return nil
+}
+
+type ClipboardOfferStatus = cliprdr.OfferStatus
+
+func (c *Client) ClipboardOfferStatus() ClipboardOfferStatus {
+	handler := c.clipHandler.Load()
+	if handler == nil {
+		return ClipboardOfferStatus{}
+	}
+	return handler.OfferStatus()
+}
+func (c *Client) OnClipboardOfferChanged(fn func()) {
+	c.cbMu.Lock()
+	c.onClipboardOfferChanged = fn
+	c.cbMu.Unlock()
+}
+
+func (c *Client) InvalidateClipboardReads() {
+	if handler := c.clipHandler.Load(); handler != nil {
+		handler.InvalidateReads()
+	}
 }

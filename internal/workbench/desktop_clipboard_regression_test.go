@@ -16,22 +16,29 @@ import (
 // The test decides when the server accepts or rejects each format list.
 type confirmingDesktop struct {
 	*fileDesktop
-	status  desktop.ClipboardStatus
+	status  desktop.ClipboardOfferStatus
 	sendErr error
 	text    string
 	image   []byte
 }
 
-func (remote *confirmingDesktop) ClipboardStatus() desktop.ClipboardStatus {
+func (remote *confirmingDesktop) ClipboardOfferStatus() desktop.ClipboardOfferStatus {
 	return remote.status
+}
+
+func (remote *confirmingDesktop) InvalidateClipboardReads() {}
+
+func (remote *confirmingDesktop) offer() {
+	remote.status = desktop.ClipboardOfferStatus{
+		Version: remote.status.Version + 1, Ready: remote.status.Ready, Pending: true,
+	}
 }
 
 func (remote *confirmingDesktop) SetClipboard(text string) error {
 	if remote.sendErr != nil {
 		return remote.sendErr
 	}
-	remote.status.Remote = false
-	remote.status.Offered++
+	remote.offer()
 	return remote.fileDesktop.SetClipboard(text)
 }
 
@@ -39,8 +46,7 @@ func (remote *confirmingDesktop) SetClipboardImage(image []byte) error {
 	if remote.sendErr != nil {
 		return remote.sendErr
 	}
-	remote.status.Remote = false
-	remote.status.Offered++
+	remote.offer()
 	return remote.fileDesktop.SetClipboardImage(image)
 }
 
@@ -49,12 +55,15 @@ func confirmingDesktopState(t *testing.T, shared bool) (*State, *Session, *confi
 	original := primaryModifier
 	primaryModifier = gfx.ModifierControl
 	t.Cleanup(func() { primaryModifier = original })
-	remote := &confirmingDesktop{fileDesktop: newFileDesktop(), text: "first\nsecond"}
+	remote := &confirmingDesktop{fileDesktop: newFileDesktop()}
 	state, session := fileDesktopState(t, remote, shared, Options{
 		ClipboardFiles:    func() ([]string, error) { return nil, app.ErrNoFiles },
 		ClipboardText:     func() (string, error) { return remote.text, nil },
 		ClipboardImagePNG: func() ([]byte, error) { return remote.image, nil },
 	})
+	// Opening the desktop synchronizes the clipboard once. Provide the test
+	// content after connection so a later copy is observable independently.
+	remote.text = "first\nsecond"
 	return state, session, remote
 }
 
@@ -139,7 +148,7 @@ func TestRDPPasteWaitsForFormatListAcceptance(t *testing.T) {
 			remote.status.Ready = true
 			state.Wake()
 			remote.checkChords(t, "")
-			remote.status.Accepted = remote.status.Offered
+			remote.status.Accepted = true
 			state.Wake()
 			state.Wake()
 			remote.checkChords(t, "v")
@@ -154,20 +163,20 @@ func TestRDPShiftInsertPreservesHeldShift(t *testing.T) {
 			remote.status.Ready = true
 			state.syncClipboard(session.desk)
 			if timing == "ready" {
-				remote.status.Accepted = remote.status.Offered
+				remote.status.Accepted = true
 			}
 			hit := state.activeTerminalFocusHit()
 			state.Key(gfx.KeyEvent{Target: hit, Key: gfx.KeyShiftLeft, Modifiers: gfx.ModifierShift})
 			state.Key(gfx.KeyEvent{Target: hit, Key: gfx.KeyInsert, Modifiers: gfx.ModifierShift})
 			state.Key(gfx.KeyEvent{Target: hit, Key: gfx.KeyInsert, Release: true})
 			if timing == "delayed" {
-				remote.status.Accepted = remote.status.Offered
+				remote.status.Accepted = true
 				state.Wake()
 			}
 			state.Key(gfx.KeyEvent{Target: hit, Key: gfx.KeyRight, Modifiers: gfx.ModifierShift})
 			state.Key(gfx.KeyEvent{Target: hit, Key: gfx.KeyRight, Release: true})
 			state.Key(gfx.KeyEvent{Target: hit, Key: gfx.KeyShiftLeft, Release: true})
-			remote.status.Accepted = remote.status.Offered
+			remote.status.Accepted = true
 			state.Wake()
 
 			want := "v"
@@ -200,15 +209,16 @@ func TestRDPRejectedPasteRetriesSameText(t *testing.T) {
 	state, _, remote := confirmingDesktopState(t, true)
 	remote.status.Ready = true
 	desktopClipboardChord(state, "v", true)
-	remote.status.Rejected = remote.status.Offered
+	first := remote.status.Version
+	remote.status.Rejected = true
 	state.Wake()
 	remote.checkChords(t, "")
 	desktopClipboardChord(state, "v", true)
-	if remote.status.Offered <= remote.status.Rejected {
+	if remote.status.Version <= first {
 		t.Fatal("second paste reused the rejected offer")
 	}
 	remote.checkChords(t, "")
-	remote.status.Accepted = remote.status.Offered
+	remote.status.Accepted = true
 	state.Wake()
 	remote.checkChords(t, "v")
 }
@@ -217,18 +227,18 @@ func TestRDPLateAcknowledgementCannotPasteNewCopy(t *testing.T) {
 	state, _, remote := confirmingDesktopState(t, true)
 	remote.status.Ready = true
 	desktopClipboardChord(state, "v", true)
-	first := remote.status.Offered
+	first := remote.status.Version
 	remote.text = "replacement"
 	state.ClipboardChanged()
 	state.Wake()
 	desktopClipboardChord(state, "v", true)
-	if first == 0 || remote.status.Offered <= first {
+	if first == 0 || remote.status.Version <= first {
 		t.Fatal("second copy did not replace the first offer")
 	}
-	remote.status.Accepted = first
+	// A reply for the first copy leaves the current offer pending.
 	state.Wake()
 	remote.checkChords(t, "")
-	remote.status.Accepted = remote.status.Offered
+	remote.status.Accepted = true
 	state.Wake()
 	remote.checkChords(t, "v")
 }
@@ -238,12 +248,12 @@ func TestRDPPasteRespectsNewerRemoteCopy(t *testing.T) {
 	remote.status.Ready = true
 	state.ClipboardChanged()
 	state.Wake()
-	remote.status.Accepted = remote.status.Offered
+	remote.status.Accepted = true
 	state.Wake()
 
 	// The server has a screenshot, or its text is still on the wire. A click
 	// and a paste must leave it there even though the local text is unchanged.
-	remote.status = desktop.ClipboardStatus{Ready: true, Remote: true}
+	remote.status = desktop.ClipboardOfferStatus{Ready: true, Remote: true}
 	state.Wake()
 	state.toggleCapture(session.desk)
 	state.toggleCapture(session.desk)
@@ -263,7 +273,7 @@ func TestRDPPasteRespectsNewerRemoteCopy(t *testing.T) {
 		t.Fatalf("new local copy not offered: %q", texts)
 	}
 	remote.checkChords(t, "v")
-	remote.status.Accepted = remote.status.Offered
+	remote.status.Accepted = true
 	state.Wake()
 	remote.checkChords(t, "vv")
 }
@@ -272,11 +282,9 @@ func TestRDPPasteCancelledBeforeAcceptance(t *testing.T) {
 	for _, reason := range []string{"new copy", "release keyboard", "disable sharing", "timeout", "Tab", "letter"} {
 		t.Run(reason, func(t *testing.T) {
 			state, session, remote := confirmingDesktopState(t, true)
-			now := time.Second
-			state.options.Now = func() time.Duration { return now }
 			remote.status.Ready = true
 			desktopClipboardChord(state, "v", true)
-			if remote.status.Offered == 0 {
+			if remote.status.Version == 0 {
 				t.Fatal("no pending offer")
 			}
 			remote.checkChords(t, "")
@@ -289,7 +297,7 @@ func TestRDPPasteCancelledBeforeAcceptance(t *testing.T) {
 			case "disable sharing":
 				state.toggleDesktopClipboard(session)
 			case "timeout":
-				now += 2*time.Second + time.Millisecond
+				session.desk.pasteDeadline = time.Now().Add(-time.Millisecond)
 			case "Tab", "letter":
 				key := gfx.KeyEvent{Target: state.activeTerminalFocusHit(), Key: gfx.KeyTab}
 				if reason == "letter" {
@@ -302,9 +310,9 @@ func TestRDPPasteCancelledBeforeAcceptance(t *testing.T) {
 			// The acknowledgement can arrive on the very wake that processes
 			// the new copy or timeout. Neither it nor a later one may paste.
 			before := len(remote.keys)
-			remote.status.Accepted = remote.status.Offered
+			remote.status.Accepted = true
 			state.Wake()
-			remote.status.Accepted = remote.status.Offered
+			remote.status.Accepted = true
 			state.Wake()
 			if len(remote.keys) != before || len(remote.typedTexts()) != 0 {
 				t.Fatalf("late input after %s: keys %+v, typed %q", reason, remote.keys, remote.typedTexts())
@@ -335,7 +343,7 @@ func TestRDPUnsharedClipboardKeepsEditingOnRemote(t *testing.T) {
 	primaryModifier = gfx.ModifierMeta
 	desktopClipboardChord(state, "v", true)
 	remote.checkChords(t, "cvvvv")
-	if remote.status.Offered != 0 {
+	if remote.status.Version != 0 {
 		t.Fatal("offered local data while sharing was disabled")
 	}
 }

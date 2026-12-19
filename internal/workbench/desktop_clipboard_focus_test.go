@@ -4,8 +4,51 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/vivaui/viva/app"
 	"motty/internal/desktop"
 )
+
+type pausingFileDesktop struct {
+	*promisingDesktop
+	paused   uint64
+	disabled bool
+}
+
+func (remote *pausingFileDesktop) PauseClipboardSharing(version uint64) {
+	remote.paused = version
+}
+
+func (remote *pausingFileDesktop) SetClipboardSharing(shared bool) {
+	remote.disabled = !shared
+	remote.promisingDesktop.SetClipboardSharing(shared)
+}
+
+func TestRDPClipboardPauseRetainsOnlyPromisedFiles(t *testing.T) {
+	remote := &pausingFileDesktop{promisingDesktop: newPromisingDesktop()}
+	state, session := fileDesktopState(t, remote, true, Options{
+		ClipboardFilePromises:    func() bool { return true },
+		SetClipboardFilePromises: func([]app.FilePromise, func()) error { return nil },
+	})
+	remote.list = desktop.ClipboardFileList{
+		Version: 42,
+		Files:   []desktop.FileListing{{Name: "from-remote.txt", Size: 5}},
+	}
+	remote.hasList = true
+	state.Wake()
+	if !session.desk.files.promised {
+		t.Fatal("expected a file promise on the local clipboard")
+	}
+	// Explorer receives focus before it asks for the bytes.
+	state.windowInactive = true
+	state.syncTerminalFocus()
+	if remote.paused != 42 || remote.disabled || state.ownsDesktopClipboard(session.desk) {
+		t.Fatalf("pause = %d, disabled = %v", remote.paused, remote.disabled)
+	}
+	state.toggleDesktopClipboard(session)
+	if !remote.disabled {
+		t.Fatal("explicitly disabling sharing must revoke the paused transfer")
+	}
+}
 
 func TestRDPClipboardFollowsWindowFocus(t *testing.T) {
 	first, _, front := confirmingDesktopState(t, true)
@@ -25,7 +68,7 @@ func TestRDPClipboardFollowsWindowFocus(t *testing.T) {
 	first.windowInactive = true
 	first.syncTerminalFocus()
 	front.status.Ready = true
-	front.status.Accepted = front.status.Offered
+	front.status.Accepted = true
 	second.windowInactive = false
 	second.Wake()
 	if !slices.Equal(other.sentTexts(), []string{other.text}) {
@@ -34,7 +77,7 @@ func TestRDPClipboardFollowsWindowFocus(t *testing.T) {
 	first.windowInactive = false
 	second.windowInactive = true
 	first.Wake()
-	front.status.Accepted = front.status.Offered
+	front.status.Accepted = true
 	first.Wake()
 	front.checkChords(t, "")
 }
@@ -126,15 +169,15 @@ func TestRDPClipboardStatusTracksTheOffer(t *testing.T) {
 	state.Wake()
 	remote.status.Ready = true
 	check(messages.StripClipboardWaiting)
-	remote.status.Accepted = remote.status.Offered
+	remote.status.Accepted = true
 	check(messages.StripClipboardReady)
 	remote.text = "another copy"
 	state.ClipboardChanged()
 	state.Wake()
-	remote.status.Rejected = remote.status.Offered
+	remote.status.Rejected = true
 	state.Wake()
 	check(messages.StripClipboardRejected)
-	remote.status = desktop.ClipboardStatus{Ready: true}
+	remote.status = desktop.ClipboardOfferStatus{Ready: true}
 	state.toggleDesktopClipboard(session)
 	check(messages.StripClipboardOff)
 }

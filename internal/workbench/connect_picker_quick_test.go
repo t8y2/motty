@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +15,135 @@ func connectPickerVisibleEntries(state *State) []commandPaletteEntry {
 		entries = append(entries, state.commandPalette.entries[index])
 	}
 	return entries
+}
+
+func workspacePickerWindows(t testing.TB) (*world, *State, *State) {
+	t.Helper()
+	world, options := newWorld(t)
+	options.Group = NewGroup()
+	state := newTestState(t, options)
+	options.WindowID = 2
+	other := newTestState(t, options)
+	launchTemporaryWorkspace(t, state, 0, 1)
+	return world, state, other
+}
+
+func TestConnectPickerFindsHostAddedInAnotherWindow(t *testing.T) {
+	for _, view := range []string{"default", "recent", "workspaces"} {
+		t.Run(view, func(t *testing.T) {
+			_, state, other := workspacePickerWindows(t)
+			if view == "recent" {
+				other.recentConnectSort = true
+				other.save()
+			}
+			state.Click(hitNewTab)
+			if view == "workspaces" {
+				state.commandPalette.workspaces = true
+				state.rebuildCommandPalette()
+			}
+			// The ungrouped newcomer sorts before the existing Production host.
+			setCommandPaletteQuery(state, "pRoD")
+
+			other.openHostDialog()
+			other.editor.label.Insert("Prod-QA")
+			other.editor.address.Insert("192.0.2.87")
+			other.editor.user.Insert("tester")
+			other.Click(hitDialogSubmit)
+			if other.modal != modalNone {
+				t.Fatalf("saving host: %s", other.dialogError)
+			}
+			host, ok := state.hostByCatalogID(other.hosts[len(other.hosts)-1].CatalogID)
+			if !ok || host.Label != "Prod-QA" {
+				t.Fatal("the workspace window did not receive the new host")
+			}
+
+			// An address can also offer quick connections. Count only saved hosts.
+			matches := func() []string {
+				var labels []string
+				for _, entry := range connectPickerVisibleEntries(state) {
+					if entry.target.Scope() == hitConnectPickList {
+						labels = append(labels, entry.label)
+					}
+				}
+				return labels
+			}
+			state.refreshCommandPalette()
+			if got := state.commandPalette.search.String(); got != "pRoD" {
+				t.Fatalf("search changed to %q", got)
+			}
+			if view == "workspaces" {
+				if got := matches(); len(got) != 0 {
+					t.Fatalf("template search listed hosts %v", got)
+				}
+				return
+			}
+			if got := matches(); len(got) != 2 || !slices.Contains(got, "Production") || !slices.Contains(got, host.Label) {
+				t.Errorf("name search found %v, want Production and %s", got, host.Label)
+			}
+			if got := connectPickerVisibleEntries(state)[state.commandPalette.selected].label; got != "Production" {
+				t.Errorf("selection moved to %q, want Production", got)
+			}
+			setCommandPaletteQuery(state, host.Address)
+			if got := matches(); len(got) != 1 || got[0] != host.Label {
+				t.Errorf("address search found %v, want only %s", got, host.Label)
+			}
+		})
+	}
+}
+
+func TestConnectPickerKeepsSelectionVisibleAcrossHostChanges(t *testing.T) {
+	world, state, other := workspacePickerWindows(t)
+	for i := 0; i < commandPaletteVisibleRows+5; i++ {
+		addStreamHost(other, Host{Label: fmt.Sprintf("Fleet-%02d", i), Address: fmt.Sprintf("192.0.2.%d", i+1), User: "tester", Group: "Servers"})
+	}
+	other.save()
+	state.Click(hitNewTab)
+	setCommandPaletteQuery(state, "Fleet")
+	paintedTexts(state)
+	state.Key(gfx.KeyEvent{Key: gfx.KeyPageDown, Target: hitCommandPaletteSearch})
+	palette := &state.commandPalette
+	selectedHost := func() Host {
+		t.Helper()
+		canvas, _ := paintedTexts(state)
+		if _, ok := hitByID(canvas, palette.rowID(palette.selected)); !ok {
+			t.Errorf("selected row %d is off screen at scroll %v", palette.selected, palette.scroll)
+		}
+		entry := palette.entries[palette.visible[palette.selected]]
+		host, ok := state.hostByID(uint32(item(entry.target)))
+		if !ok || entry.target.Scope() != hitConnectPickList {
+			t.Fatalf("selected %q instead of a saved host", entry.label)
+		}
+		return host
+	}
+	chosen := selectedHost()
+	if palette.scroll == 0 {
+		t.Fatal("expected the selection at the bottom of a scrolled list")
+	}
+
+	// Inserting before the bottom row pushes it below the old viewport.
+	addStreamHost(other, Host{Label: "Fleet-new", Address: "192.0.2.87", User: "tester"})
+	other.save()
+	if got := selectedHost(); got.CatalogID != chosen.CatalogID {
+		t.Fatalf("insertion moved the selection from %s to %s", chosen.Label, got.Label)
+	}
+
+	// If the old target disappears, Enter must act on a visible replacement.
+	toDelete, ok := other.hostByCatalogID(chosen.CatalogID)
+	if !ok {
+		t.Fatal("selected host missing in the other window")
+	}
+	other.selectedHostID = toDelete.ID
+	other.openDeleteHosts()
+	other.Click(hitHostDeleteConfirm)
+	replacement := selectedHost()
+	if replacement.CatalogID == chosen.CatalogID {
+		t.Fatal("the deleted host is still selected")
+	}
+	before := len(world.configs)
+	state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitCommandPaletteSearch})
+	if len(world.configs) != before+1 || world.configs[before].Host != replacement.Address {
+		t.Fatalf("Enter did not connect to the visible selection %s", replacement.Label)
+	}
 }
 
 func TestConnectPickerQuickConnectBareAddressProtocolsAndPorts(t *testing.T) {
@@ -477,6 +608,41 @@ func TestConnectPickerQuickConnectAlwaysOpensSeparateSessionWhenReusing(t *testi
 	if len(state.sessions) != 4 {
 		t.Fatalf("quick connect matching a saved host opened %d sessions total, want 4", len(state.sessions))
 	}
+}
+
+func TestConnectPickerKeepsHostColorsAcrossViews(t *testing.T) {
+	state := &State{}
+	state.hosts = []Host{
+		{ID: 1, Label: "web-prod", Address: "192.0.2.1", Group: "web", Color: "#ef4444"},
+		{ID: 2, Label: "web-dev", Address: "192.0.2.2", Group: "web"},
+	}
+	state.hostGroups = []hostGroup{{Name: "web"}}
+	palette := &state.commandPalette
+	palette.connect = true
+	palette.connectExpanded = map[string]bool{"web": true}
+	state.rebuildConnectPicker()
+	check := func() {
+		t.Helper()
+		_, prod := connectPickerVisibleRowByLabel(t, state, "web-prod")
+		if prod.hostColor != "#ef4444" {
+			t.Fatalf("production host color = %q", prod.hostColor)
+		}
+		for _, entry := range connectPickerVisibleEntries(state) {
+			if entry.target != prod.target && entry.hostColor != "" {
+				t.Fatalf("unexpected color %q on %q", entry.hostColor, entry.label)
+			}
+		}
+	}
+	check()
+	palette.search.Insert("192.0.2.1")
+	state.refreshCommandPalette()
+	if connectPickerVisibleLabelShown(state, "web-dev") {
+		t.Fatal("search did not filter out the other host")
+	}
+	check()
+	state.recentConnectSort = true
+	state.rebuildRecentConnectPicker("")
+	check()
 }
 
 func TestConnectPickerQuickConnectRecentAndWorkspacesViews(t *testing.T) {

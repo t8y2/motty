@@ -3,6 +3,7 @@ package i18n
 // The English catalog lives here, one file per language.
 
 var EnglishMessages = Messages{
+	ConnectionTimings: ConnectionTimingsMessages{IncludesPrompts: "Includes time waiting for confirmation and input.", Title: "Connection timings", Preparation: "Preparation", Transport: "Proxy / jump transport", KeyExchange: "Key exchange", Authentication: "Authentication", Running: "In progress", Completed: "Completed", Failed: "Failed"},
 	Themes: ThemeMessages{
 		Custom:                      "Custom",
 		InterfaceColors:             "Interface colors",
@@ -193,6 +194,7 @@ var EnglishMessages = Messages{
 		SummaryAllMain:     "All in main window",
 		SummaryDetachedFmt: "%d / %d in separate windows",
 		ResetAllMain:       "All in main window",
+		ResetDefaults:      "Restore defaults",
 		ModeMain:           "Main window",
 		ModeWindow:         "Separate window",
 		SFTPWorkspace:      "File transfer workspace",
@@ -462,6 +464,7 @@ var EnglishMessages = Messages{
 	SettingsTabsHorizontal:                    "Horizontal",
 	SettingsTabsVertical:                      "Vertical",
 	SettingsTabNumbers:                        "Tab numbers",
+	SettingsTabIcons:                          "Tab icons",
 	SettingsNumberDuplicateTabs:               "Number duplicate tab names",
 	SettingsNumberDuplicateTabsDescription:    "Only affects new tabs, not manually named tabs.",
 	HideAppNavigation:                         "Hide app navigation",
@@ -1971,6 +1974,8 @@ var englishAIPanel = AIPanelMessages{
 	HideOutput:  "Hide output",
 	CopyCode:    "Copy code",
 	CopyAnswer:  "Copy answer",
+	CopyCommand: "Copy command",
+	CopyOutput:  "Copy output",
 	AnswerText:  "Answer text",
 
 	ToolListSessions:     "List sessions",
@@ -4210,11 +4215,12 @@ var englishDesktop = DesktopMessages{
 	StripPlain:                "Not encrypted",
 	StripClipboard:            "Clipboard shared",
 	StripClipboardShare:       "Share clipboard",
-	StripClipboardOff:         "Clipboard sharing off",
 	StripClipboardConnecting:  "Clipboard connecting",
-	StripClipboardReady:       "Clipboard ready",
-	StripClipboardPreparing:   "Preparing clipboard",
+	StripClipboardPreparing:   "Preparing files",
 	StripClipboardRejected:    "Clipboard data rejected",
+	StripClipboardPaused:      "Clipboard not shared",
+	StripClipboardOff:         "Clipboard sharing off",
+	StripClipboardReady:       "Clipboard ready",
 	StripClipboardWaiting:     "Waiting for clipboard",
 	StripClipboardFailed:      "Clipboard sync failed",
 	StripClipboardTimeout:     "Timed out. Paste again.",

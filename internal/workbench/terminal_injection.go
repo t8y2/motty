@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -105,6 +106,9 @@ type terminalInjection struct {
 	result chan shellProbe
 	probe  shellProbe
 	probed bool
+	// Only the initial shell lookup can yield to typing. An upload may
+	// already have created the file its activation line will remove.
+	cancelProbe context.CancelFunc
 
 	// token binds the ready marker, the command-start reports and the
 	// activation line's echo tag to this shell.
@@ -242,6 +246,27 @@ func (injection *terminalInjection) holding() bool {
 	return injection.phase == injectionWaiting || injection.phase == injectionSuppressing || injection.awaitPrompt
 }
 
+func (injection *terminalInjection) typingBehindProbe() bool {
+	if injection.cancelProbe == nil || !injection.outputSeen {
+		return false
+	}
+	return slices.ContainsFunc(injection.queued, func(input injectionInput) bool { return input.typing })
+}
+
+// wakeTypingBehindProbe asks the window for a frame when typing was just queued
+// behind the stalled initial probe. A held key changes nothing on screen, so
+// without this wake requestInjectionFrames would not run and the quiet
+// deadline would wait for an unrelated repaint, such as a cursor blink that a
+// steady cursor or Reduce Motion disables.
+func (state *State) wakeTypingBehindProbe(session *Session) {
+	if session.term == nil || !session.term.injection.typingBehindProbe() {
+		return
+	}
+	if state.options.Invalidate != nil {
+		state.options.Invalidate()
+	}
+}
+
 // injectionInputKind names how a queued input is delivered when released.
 type injectionInputKind uint8
 
@@ -330,11 +355,16 @@ func (state *State) startInjection(session *Session, shell Shell) {
 	}
 	token, directory := t.folderToken, session.startDirectory
 	result := make(chan shellProbe, 1)
-	t.injection = terminalInjection{phase: injectionWaiting, result: result, token: token, directory: directory, since: state.now()}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	probeCtx, cancelProbe := context.WithCancel(ctx)
+	t.injection = terminalInjection{
+		phase: injectionWaiting, result: result, cancelProbe: cancelProbe,
+		token: token, directory: directory, since: state.now(),
+	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
-		path, kind, probeErr := prober.ProbeShellResult(ctx)
+		path, kind, probeErr := prober.ProbeShellResult(probeCtx)
+		cancelProbe()
 		probe := shellProbe{path: path, kind: kind}
 		probe.line, probe.err = activationLine(kind, path, token, directory, -1, func() (string, error) {
 			return prober.UploadIntegration(ctx, path, token, directory)
@@ -387,6 +417,7 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 		select {
 		case probe := <-injection.result:
 			injection.result = nil
+			injection.cancelProbe = nil
 			injection.probe, injection.probed = probe, true
 		default:
 		}
@@ -394,6 +425,14 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 	switch injection.phase {
 	case injectionWaiting:
 		if !injection.probed {
+			// A split can have a responsive pty while its separate exec
+			// request stalls. Once startup output has settled, let typing
+			// take the usual probe failure path, including the pty hook
+			// where safe. The activation still owns the input queue.
+			if injection.typingBehindProbe() && now-injection.lastOutput >= injectionQuiet {
+				injection.cancelProbe()
+				injection.cancelProbe = nil
+			}
 			return
 		}
 		if injection.outputSeen {
@@ -830,8 +869,10 @@ func (state *State) requestInjectionFrames(canvas *gfx.Canvas) {
 		switch injection.phase {
 		case injectionWaiting:
 			if !injection.probed {
-				// The probe's own goroutine asks for a frame when it answers;
-				// nothing here polls for it.
+				// Otherwise the probe wakes us when it answers.
+				if injection.typingBehindProbe() {
+					canvas.RequestFrameIn(max(injection.lastOutput+injectionQuiet-now, time.Millisecond))
+				}
 				continue
 			}
 			if injection.outputSeen {

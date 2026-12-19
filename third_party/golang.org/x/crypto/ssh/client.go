@@ -151,6 +151,9 @@ func (c *connection) clientHandshake(dialAddress string, config *ClientConfig) e
 	}
 
 	c.sessionID = c.transport.getSessionID()
+	if config.AuthenticationStarted != nil {
+		config.AuthenticationStarted()
+	}
 	return c.clientAuthenticate(config)
 }
 
@@ -323,6 +326,10 @@ type ClientAuthCallback func(ctx *ClientAuthContext) (AuthMethod, error)
 // A ClientConfig structure is used to configure a Client. It must not be
 // modified after having been passed to an SSH function.
 type ClientConfig struct {
+	// AuthenticationStarted observes completion of the initial key exchange,
+	// before the userauth service request. It does not run for rekeys.
+	AuthenticationStarted func()
+
 	// Config contains configuration that is shared between clients and
 	// servers.
 	Config

@@ -407,8 +407,8 @@ func (h *Handler) SetLocalFiles(paths []string) (Offer, error) {
 	return h.SetLocalFilesContext(context.Background(), paths)
 }
 
-// SetLocalFilesContext abandons work superseded during a slow directory walk.
-// Do not hold offerMu during the walk: a new copy must not wait for disk I/O.
+// SetLocalFilesContext cancels a superseded directory scan without blocking
+// a new copy on disk I/O. Only the current scan can publish its results.
 func (h *Handler) SetLocalFilesContext(ctx context.Context, paths []string) (Offer, error) {
 	h.mu.Lock()
 	switch {
@@ -425,24 +425,22 @@ func (h *Handler) SetLocalFilesContext(ctx context.Context, paths []string) (Off
 		h.mu.Unlock()
 		return Offer{}, ErrFileClipUnsupported
 	}
-	changed := h.status != (ClipboardStatus{})
-	h.invalidateLocked()
+	unlock := h.invalidateLocked(false)
+	epoch := h.shareEpoch
 	huge := h.serverCaps&CBHugeFileSupportEnabled != 0
-	version := h.copyVersion
 	scan, cancel := context.WithCancel(ctx)
 	h.cancelScan = cancel
 	h.mu.Unlock()
 	defer cancel()
-	if changed {
-		h.notifyClipboardStatus()
-	}
+	h.unlockRemote(unlock)
+	h.notifyOfferChanged()
 
 	snapshot, offer, err := buildSnapshotContext(scan, paths, huge)
-	defer h.notifyClipboardStatus()
+	defer h.notifyOfferChanged()
 	h.offerMu.Lock()
 	defer h.offerMu.Unlock()
 	h.mu.Lock()
-	if h.copyVersion != version {
+	if epoch != h.shareEpoch {
 		h.mu.Unlock()
 		return Offer{}, context.Canceled
 	}
@@ -456,7 +454,9 @@ func (h *Handler) SetLocalFilesContext(ctx context.Context, paths []string) (Off
 		return offer, err
 	}
 	h.files = snapshot
-	return offer, h.offerLocked(true)
+	h.offerVersion = epoch
+	h.offerPending = true
+	return offer, h.announceLocked()
 }
 
 // FileClipboardInForce reports whether the server negotiated file transfer, so a

@@ -239,6 +239,11 @@ func (state *State) afterEvent(result *gfx.EventResult) {
 	if state.runLaunches() {
 		result.Repaint = true
 	}
+	// A dialog or region picker can open and close between network wakes.
+	// Cancel a pending paste as soon as the desktop loses the keyboard.
+	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.desk != nil {
+		state.syncDesktopSharing(session.desk)
+	}
 	state.syncShortcutCapture()
 	state.syncDesktopFullscreen()
 	state.syncWindowTitle()

@@ -40,6 +40,7 @@ type commandPaletteEntry struct {
 	recencyHint    string
 	hostGroup      string // shown beside the name when a search hides the group headings
 	hostHint       string // tags and notes, with the login time in recent order
+	hostColor      string // saved host's color in the new-tab picker
 	detail         string // shown after the label, muted (a host's address)
 	command        string // snippet command text searched alongside label and detail
 	// pinyin is the snippet name searched by its pinyin initials or syllables,
@@ -633,7 +634,7 @@ func (palette *commandPalette) maxScroll() float32 {
 	return max(0, palette.contentHeight()-commandPaletteListHeight)
 }
 
-// follow reveals the selected row only when keyboard navigation asks for it.
+// follow scrolls just enough to reveal the selected row.
 func (palette *commandPalette) follow() {
 	top := float32(palette.selected) * commandPaletteRowStep
 	palette.scroll = min(max(palette.scroll, top+30-commandPaletteListHeight), top)

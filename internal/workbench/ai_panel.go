@@ -84,6 +84,12 @@ var (
 	hitAIMentions       = tree.Sub(aiPanelHits, tree.Name("ai-mentions"))         // sessions an @ can name
 )
 
+// The copy buttons inside a tool card: its command's, and its output's.
+var (
+	hitAIToolCommandCopy = tree.Sub(aiPanelHits, tree.Name("ai-tool-command-copy"))
+	hitAIToolOutputCopy  = tree.Sub(aiPanelHits, tree.Name("ai-tool-output-copy"))
+)
+
 // The terminal menu's two assistant items.
 var (
 	hitTerminalMenuAsk     = tree.ID(terminalMenuHits, "ask")
@@ -924,6 +930,10 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 				panel.copied, panel.copiedAt = panel.copyTargets[index], state.now()
 			}
 		}
+	case id.Scope() == hitAIToolCommandCopy || id.Scope() == hitAIToolOutputCopy:
+		if index, ok := id.In(id.Scope()); ok {
+			state.aiCopyToolPart(index, id.Scope() == hitAIToolOutputCopy)
+		}
 	}
 	return true
 }
@@ -971,6 +981,30 @@ func (state *State) toggleAIHistory() {
 	if panel.history {
 		state.aiPanelLoadHistory()
 	}
+}
+
+// aiCopyToolPart copies the command or the output of the tool card at row index.
+// What goes on the clipboard is the command the card ran or the output it got,
+// with the output's own line breaks: the card's words, its status and its
+// ellipses stay behind.
+func (state *State) aiCopyToolPart(index int, output bool) {
+	ai := &state.ai
+	if index < 0 || index >= len(ai.items) || ai.items[index].kind != aiTool {
+		return
+	}
+	command, result := aiToolCopyTexts(&ai.items[index])
+	value := command
+	if output {
+		value = result
+	}
+	if value == "" {
+		return
+	}
+	if err := state.options.SetClipboardText(value); err != nil {
+		ai.notice = err.Error()
+		return
+	}
+	ai.panel.copied, ai.panel.copiedAt = value, state.now()
 }
 
 // aiCopyAnswer copies the last assistant answer as Markdown.

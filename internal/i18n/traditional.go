@@ -3,6 +3,7 @@
 package i18n
 
 var TraditionalMessages = Messages{
+	ConnectionTimings: ConnectionTimingsMessages{IncludesPrompts: "包含等待確認和輸入的時間。", Title: "連線耗時", Preparation: "準備連線", Transport: "代理 / 跳板傳輸", KeyExchange: "金鑰交換", Authentication: "認證", Running: "進行中", Completed: "完成", Failed: "失敗"},
 	Themes: ThemeMessages{
 		Custom:                      "自訂",
 		InterfaceColors:             "介面色彩",
@@ -193,6 +194,7 @@ var TraditionalMessages = Messages{
 		SummaryAllMain:     "全部預設在主視窗內",
 		SummaryDetachedFmt: "%d / %d 項預設獨立視窗",
 		ResetAllMain:       "全部設為主視窗",
+		ResetDefaults:      "還原預設",
 		ModeMain:           "主視窗內",
 		ModeWindow:         "獨立視窗",
 		SFTPWorkspace:      "檔案傳輸工作區",
@@ -462,6 +464,7 @@ var TraditionalMessages = Messages{
 	SettingsTabsHorizontal:                    "水平",
 	SettingsTabsVertical:                      "垂直",
 	SettingsTabNumbers:                        "顯示標籤編號",
+	SettingsTabIcons:                          "顯示分頁圖示",
 	SettingsNumberDuplicateTabs:               "自動編號同名標籤",
 	SettingsNumberDuplicateTabsDescription:    "只影響新建標籤，手動命名不受影響。",
 	HideAppNavigation:                         "隱藏應用程式導覽列",
@@ -1971,6 +1974,8 @@ var traditionalAIPanel = AIPanelMessages{
 	HideOutput:  "隱藏輸出",
 	CopyCode:    "複製程式碼",
 	CopyAnswer:  "複製回答",
+	CopyCommand: "複製命令",
+	CopyOutput:  "複製輸出",
 	AnswerText:  "回答內容",
 
 	ToolListSessions:     "列出工作階段",
@@ -4209,11 +4214,12 @@ var traditionalDesktop = DesktopMessages{
 	StripPlain:                "未加密",
 	StripClipboard:            "剪貼簿已共享",
 	StripClipboardShare:       "共享剪貼簿",
-	StripClipboardOff:         "剪貼簿共享已關閉",
 	StripClipboardConnecting:  "剪貼簿連線中",
-	StripClipboardReady:       "剪貼簿已就緒",
-	StripClipboardPreparing:   "剪貼簿準備中",
+	StripClipboardPreparing:   "檔案準備中",
 	StripClipboardRejected:    "遠端拒絕剪貼簿內容",
+	StripClipboardPaused:      "剪貼簿未共享",
+	StripClipboardOff:         "剪貼簿共享已關閉",
+	StripClipboardReady:       "剪貼簿已就緒",
 	StripClipboardWaiting:     "等待剪貼簿回應",
 	StripClipboardFailed:      "剪貼簿同步失敗",
 	StripClipboardTimeout:     "貼上逾時，請重新貼上",

@@ -348,7 +348,8 @@ func TestResponsesAreMatchedToTheirRequests(t *testing.T) {
 		return nil
 	}, testLog)
 	// Text was requested first, then the clipboard came to hold files and their
-	// list was requested before the text answer arrived.
+	// list was requested before the text answer arrived. The old text must be
+	// discarded, while its response still consumes its own request slot.
 	if err := h.RequestRemoteText(); err != nil {
 		t.Fatal(err)
 	}
@@ -356,18 +357,18 @@ func TestResponsesAreMatchedToTheirRequests(t *testing.T) {
 	if err := h.RequestRemoteFiles(); err != nil {
 		t.Fatal(err)
 	}
-	var textCalled bool
+	var text string
 	var got RemoteFiles
 	var gotErr error
 	done := make(chan struct{})
-	h.OnTextData(func(string) { textCalled = true })
+	h.OnTextData(func(value string) { text = value })
 	h.OnRemoteFiles(func(files RemoteFiles, err error) {
 		got, gotErr = files, err
 		close(done)
 	})
 	h.ProcessPDU(encodeFormatDataResponse(true, textToWire("first answer")))
-	if textCalled {
-		t.Fatal("the old text was delivered over the newer file list")
+	if text != "" {
+		t.Fatalf("stale text response was delivered: %q", text)
 	}
 	if gotErr != nil || len(got.Paths) != 0 {
 		t.Fatalf("the text answer was read as files: %+v, %v", got, gotErr)

@@ -297,27 +297,6 @@ type ContextFileClipboard interface {
 	SetClipboardFilesContext(ctx context.Context, paths []string) (FileOffer, error)
 }
 
-// ClipboardStatus identifies the local copy advertised to the remote desktop.
-// Ready means the channel has completed its handshake. A pending paste needs a
-// nonzero Offered equal to both its own copy number and Accepted. An empty or
-// invalidated clipboard has no copy number.
-type ClipboardStatus struct {
-	Ready                       bool
-	Remote                      bool // a remote copy owns the clipboard, even before its data arrives
-	Offered, Accepted, Rejected uint64
-}
-
-// ClipboardReporter is a session that reports acceptance of clipboard formats.
-type ClipboardReporter interface {
-	ClipboardStatus() ClipboardStatus
-}
-
-// ClipboardInvalidator forgets pending work for a copy that is no longer
-// current. It leaves existing file reads alone.
-type ClipboardInvalidator interface {
-	InvalidateClipboard()
-}
-
 // ImageClipboard is a Session that can give the picture on this computer's
 // clipboard to the remote system's clipboard, so that its user pastes it: RDP
 // does; VNC carries text only.
@@ -326,6 +305,12 @@ type ImageClipboard interface {
 	// SetClipboardImage makes the PNG picture what the remote clipboard holds,
 	// replacing the text it held before.
 	SetClipboardImage(png []byte) error
+}
+
+// ClipboardPauser stops sharing new content on blur while allowing the OS to
+// finish reading a file list already placed on its clipboard.
+type ClipboardPauser interface {
+	PauseClipboardSharing(version uint64)
 }
 
 // ClipboardSharer is a Session whose clipboard exchange can be turned on and
@@ -408,6 +393,9 @@ type FileProgress struct {
 
 // ReceivedFiles is a remote file list saved on this computer.
 type ReceivedFiles struct {
+	// Discard removes the staged download if it cannot be handed to the
+	// system clipboard. Once published, another application may read it.
+	Discard func()
 	// Paths are the top-level files and folders, absolute and local.
 	Paths []string
 	// Files and Folders count what arrived; Bytes is their total size.
@@ -806,3 +794,15 @@ func DefaultEffects() Effects {
 // Dialer opens the byte stream to the server: a direct TCP connection, or a
 // channel through an SSH connection, or one through a proxy.
 type Dialer func(ctx context.Context, network, address string) (net.Conn, error)
+
+// ClipboardOfferStatus describes the current remote format announcement.
+type ClipboardOfferStatus struct {
+	Version                            uint64
+	Ready, Pending, Accepted, Rejected bool
+	Remote                             bool
+	RemoteVersion                      uint64
+}
+type ClipboardConfirmer interface {
+	ClipboardOfferStatus() ClipboardOfferStatus
+	InvalidateClipboardReads()
+}

@@ -39,10 +39,14 @@ func (state *State) wantLatencyProbe(session *Session, canvas *gfx.Canvas) {
 	if _, ok := session.conn.(pinger); !ok {
 		return
 	}
+	// The in-flight probe owns the next wake. Once its interval has elapsed,
+	// requesting an immediate frame here would spin until the reply or timeout.
+	// Broken connections stay idle until reconnect resets their probe state.
+	if atomic.LoadInt32(&session.rttMeasuring) != 0 || atomic.LoadInt32(&session.rttBroken) == 1 {
+		return
+	}
 	state.latencyProbe = append(state.latencyProbe, session.ID)
-	// A broken request cannot be canceled; stop waking for this connection
-	// instead of asking every few seconds for a sample that cannot come back.
-	if canvas == nil || atomic.LoadInt32(&session.rttBroken) == 1 {
+	if canvas == nil {
 		return
 	}
 	// Probe on the next frame when there is no sample yet, otherwise when the
@@ -97,6 +101,9 @@ func (state *State) maybeProbeLatency(session *Session) {
 		defer func() {
 			if atomic.LoadUint32(&session.rttGeneration) == generation {
 				atomic.StoreInt32(&session.rttMeasuring, 0)
+				// Wake after releasing the probe slot on every outcome, including
+				// a timeout with no sample. Paint can then schedule the next probe.
+				notify()
 			}
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), latencyProbeTimeout)
@@ -113,14 +120,12 @@ func (state *State) maybeProbeLatency(session *Session) {
 			if atomic.LoadInt32(&session.rttAvailable) == 1 &&
 				time.Since(time.Unix(0, atomic.LoadInt64(&session.rttSampledAt))) > latencyStaleAfter {
 				atomic.StoreInt32(&session.rttAvailable, 0)
-				notify()
 			}
 			return
 		}
 		if err != nil {
 			atomic.StoreInt32(&session.rttBroken, 1)
 			atomic.StoreInt32(&session.rttAvailable, 0)
-			notify()
 			return
 		}
 		ms := rtt.Milliseconds()
@@ -130,7 +135,6 @@ func (state *State) maybeProbeLatency(session *Session) {
 		atomic.StoreInt64(&session.rttMs, ms)
 		atomic.StoreInt64(&session.rttSampledAt, time.Now().UnixNano())
 		atomic.StoreInt32(&session.rttAvailable, 1)
-		notify()
 	}()
 }
 

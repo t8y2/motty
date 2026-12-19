@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"crypto/sha256"
 	"strings"
 	"time"
 
@@ -8,87 +9,72 @@ import (
 	"motty/internal/desktop"
 )
 
-// A clipboard offer is a list of formats. RDP fetches the bytes on demand,
-// so the point at which it is safe to press Ctrl+V is the server's acceptance
-// of the list for this particular copy.
-const clipboardPasteTimeout = 2 * time.Second
+// File preparation has its own progress indicator. This deadline starts when
+// the current offer is queued for confirmation, even during the handshake.
+const desktopPasteTimeout = 2 * time.Second
 
 type desktopClipboard struct {
-	suspended bool
-	remote    bool // the current content came from this session
-	pending   uint64
-	deadline  time.Duration
-	stopWake  func()
-	failure   string
+	remote         bool
+	remoteVersion  uint64
+	echoGeneration uint64 // only the first notification of our own clipboard write
+	echoText       [sha256.Size]byte
+	failure        string
 }
 
 func (state *State) clipboardTarget(view *desktopView) bool {
-	if view.ended || state.activeSection != sectionTerminal || state.winChrome.minimized || !state.WindowVisible() {
-		return false
-	}
-	if view.isRDP() && (state.windowInactive || view.released || view.picking || state.modal != modalNone || state.appAccessBlocked()) {
+	if state.windowInactive || view.ended || view.picking || state.appAccessBlocked() || !state.desktopHoldsTheKeyboard() {
 		return false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	return ok && session.desk == view && (!view.isRDP() || state.desktopVisible(session))
+	return ok && session.desk == view
 }
 
-func (state *State) acceptRemoteClipboard(view *desktopView) bool {
-	if !view.isRDP() {
-		return view.clipboard
-	}
-	if !view.clipboard || !state.clipboardTarget(view) || state.clipboardDirty.Load() {
-		return false
-	}
-	// A remote file list or download may have finished after a newer local
-	// copy was offered. Its wake need not coincide with the dirty bit.
-	reporter, ok := view.session.(desktop.ClipboardReporter)
-	return !ok || reporter.ClipboardStatus().Remote
+func (state *State) ownsDesktopClipboard(view *desktopView) bool {
+	return view.clipboard && state.clipboardTarget(view)
 }
 
-// The inactive window may still receive clipboard notifications. Keep the
-// dirty bit until focus returns, but never carry a keystroke across a switch.
-func (state *State) updateClipboardFocus(view *desktopView) {
-	if !view.clipboard || !view.isRDP() {
+func (state *State) syncDesktopSharing(view *desktopView) {
+	active := state.ownsDesktopClipboard(view)
+	if view.shareKnown && active == view.shareActive {
 		return
 	}
-	suspended := !state.clipboardTarget(view)
-	if suspended == view.clip.suspended {
-		return
-	}
-	// Focus changes alone must not overwrite a remote screenshot or private
-	// format with the last local text. Only a real local copy supersedes it.
-	remote := view.clip.remote || (suspended && view.serverOwnsClipboard())
-	view.clip.suspended = suspended
-	view.invalidateClipboardOffer()
-	view.clip.remote = remote
+	view.shareKnown = true
+	view.shareActive = active
+	view.cancelClipboardPaste()
 	view.resetFileOffers()
-	if !remote {
+	view.clip.failure = ""
+	if !view.serverOwnsClipboard() {
 		view.sentClip, view.sentImage = "", imageDigest{}
 	}
-	state.dropPendingRemoteFiles(view)
-	if !suspended && !remote {
-		state.ClipboardChanged()
+	// Explorer takes focus before it opens a promised file. Only an explicit
+	// switch-off should revoke that list while a paste is still possible.
+	if pauser, ok := view.session.(desktop.ClipboardPauser); ok && !active && view.clipboard && view.files.promised {
+		pauser.PauseClipboardSharing(view.files.promiseVersion)
+	} else if sharer, ok := view.session.(desktop.ClipboardSharer); ok {
+		sharer.SetClipboardSharing(active)
+	}
+	if active {
+		state.clipboardDirty.Store(true)
+	} else {
+		state.dropPendingRemoteFiles(view)
 	}
 }
 
 func (view *desktopView) cancelClipboardPaste() {
-	if view.clip.stopWake != nil {
-		view.clip.stopWake()
-		view.clip.stopWake = nil
+	view.files.pasteAfter = false
+	if view.pasteStop != nil {
+		view.pasteStop()
+		view.pasteStop = nil
 	}
-	view.clip.pending = 0
-	if request := view.files.current; request != nil {
-		request.paste = false
-	}
+	view.pasteDeadline = time.Time{}
+	view.pasteVersion = 0
 }
 
 func (view *desktopView) invalidateClipboardOffer() {
 	view.cancelClipboardPaste()
-	view.clip.remote = false
-	view.clip.failure = ""
-	if session, ok := view.session.(desktop.ClipboardInvalidator); ok {
-		session.InvalidateClipboard()
+	view.clip = desktopClipboard{}
+	if confirmer, ok := view.session.(desktop.ClipboardConfirmer); ok {
+		confirmer.InvalidateClipboardReads()
 	}
 }
 
@@ -100,38 +86,71 @@ func (view *desktopView) remoteClipboardChanged() {
 	view.clip.remote = true
 }
 
-func (view *desktopView) currentClipboardOffer() bool {
-	reporter, ok := view.session.(desktop.ClipboardReporter)
-	if !ok || view.clip.remote {
-		return true
-	}
-	status := reporter.ClipboardStatus()
-	return status.Offered != 0 && status.Offered != status.Rejected
+// Keep the fingerprint separate from sentClip. A newer remote format can
+// take ownership before the OS notifies us about the preceding write.
+func (state *State) expectClipboardEcho(view *desktopView, text string) {
+	view.clip.echoGeneration = state.clipboardGeneration.Load() + 1
+	view.clip.echoText = sha256.Sum256([]byte(text))
+	view.files.echoKey = ""
 }
 
-// An incoming format list is authoritative even before its text arrives.
-// Screenshots and private formats may never appear on the local clipboard.
+// A screenshot or a private format can change ownership without delivering
+// any text. Never use the stale text in a native paste event as a new copy.
+func (view *desktopView) observeRemoteCopy() {
+	if confirmer, ok := view.session.(desktop.ClipboardConfirmer); ok {
+		status := confirmer.ClipboardOfferStatus()
+		if status.Remote && (!view.clip.remote || view.clip.remoteVersion != status.RemoteVersion) {
+			view.remoteClipboardChanged()
+			view.clip.remoteVersion = status.RemoteVersion
+		}
+	}
+}
+
 func (view *desktopView) serverOwnsClipboard() bool {
-	if view.clip.remote {
-		return true
+	if confirmer, ok := view.session.(desktop.ClipboardConfirmer); ok {
+		return confirmer.ClipboardOfferStatus().Remote
 	}
-	reporter, ok := view.session.(desktop.ClipboardReporter)
-	if !ok {
-		return false
-	}
-	status := reporter.ClipboardStatus()
-	return status.Remote && status.Offered == 0
+	return view.clip.remote
 }
 
 func (state *State) useRemoteClipboard(view *desktopView) bool {
-	return !view.clipboard || (!state.clipboardDirty.Load() && view.serverOwnsClipboard())
+	if !view.clipboard {
+		return true
+	}
+	if !view.serverOwnsClipboard() {
+		return false
+	}
+	// A paste can precede the wake for a clipboard notification. Check for
+	// our own write before interpreting that notification as a local copy.
+	generation := state.clipboardGeneration.Load()
+	if generation != view.sharedGeneration && generation == view.clip.echoGeneration {
+		state.syncClipboard(view)
+	}
+	return view.sharedGeneration == state.clipboardGeneration.Load() && view.serverOwnsClipboard()
+}
+
+func (state *State) acceptRemoteClipboard(view *desktopView) bool {
+	if !state.ownsDesktopClipboard(view) || state.clipboardDirty.Load() || view.sharedGeneration != state.clipboardGeneration.Load() {
+		return false
+	}
+	confirmer, ok := view.session.(desktop.ClipboardConfirmer)
+	return !ok || confirmer.ClipboardOfferStatus().Remote
+}
+
+func (view *desktopView) currentClipboardOffer() bool {
+	confirmer, ok := view.session.(desktop.ClipboardConfirmer)
+	if !ok {
+		return true
+	}
+	status := confirmer.ClipboardOfferStatus()
+	return !status.Remote && status.Version != 0 && !status.Rejected
 }
 
 func (state *State) offerClipboardText(view *desktopView, text string) bool {
-	if !view.clipboard || !state.clipboardTarget(view) {
+	if !state.ownsDesktopClipboard(view) {
 		return false
 	}
-	if text == view.sentClip && !view.files.dropped && view.currentClipboardOffer() {
+	if text == view.sentClip && view.files.drop == nil && view.currentClipboardOffer() {
 		return true
 	}
 	view.invalidateClipboardOffer()
@@ -141,7 +160,6 @@ func (state *State) offerClipboardText(view *desktopView, text string) bool {
 		return false
 	}
 	view.sentClip, view.sentImage = text, imageDigest{}
-	view.files.dropped = false
 	return true
 }
 
@@ -151,58 +169,55 @@ func (state *State) clipboardPasteFailed(view *desktopView) {
 
 func (state *State) failClipboardOffer(view *desktopView, message string) {
 	view.cancelClipboardPaste()
-	view.resetFileOffers()
+	view.failFileOffer()
 	view.sentClip, view.sentImage = "", imageDigest{}
-	view.clip.remote = false
 	view.clip.failure = message
 	state.status = message
 }
 
-func (state *State) pasteOfferedClipboard(view *desktopView) {
-	if !view.clipboard || !state.clipboardTarget(view) {
+func (state *State) queueDesktopPaste(view *desktopView) {
+	if !state.ownsDesktopClipboard(view) {
 		return
 	}
-	reporter, ok := view.session.(desktop.ClipboardReporter)
-	if !ok || view.clip.remote {
+	confirmer, ok := view.session.(desktop.ClipboardConfirmer)
+	if !ok {
 		view.pasteChord()
 		return
 	}
-	status := reporter.ClipboardStatus()
-	if status.Offered == 0 {
-		state.clipboardPasteFailed(view)
+	status := confirmer.ClipboardOfferStatus()
+	if status.Rejected || status.Version == 0 {
+		state.failClipboardOffer(view, state.messages.Desktop.StripClipboardRejected)
 		return
 	}
-	if view.clip.pending != status.Offered {
+	if view.pasteVersion != status.Version {
 		view.cancelClipboardPaste()
-		view.clip.pending = status.Offered
-		view.clip.deadline = state.now() + clipboardPasteTimeout
-		view.clip.stopWake = state.scheduleWake(clipboardPasteTimeout)
+		view.pasteVersion = status.Version
+		view.pasteGeneration = state.clipboardGeneration.Load()
+		view.pasteDeadline = time.Now().Add(desktopPasteTimeout)
+		view.pasteStop = state.scheduleWake(desktopPasteTimeout)
 	}
-	state.advanceClipboardPaste(view)
+	state.finishDesktopPaste(view)
 }
 
-func (state *State) advanceClipboardPaste(view *desktopView) {
-	reporter, ok := view.session.(desktop.ClipboardReporter)
+func (state *State) finishDesktopPaste(view *desktopView) {
+	confirmer, ok := view.session.(desktop.ClipboardConfirmer)
 	if !ok || !view.clipboard {
 		return
 	}
-	status := reporter.ClipboardStatus()
-	if status.Offered != 0 && status.Rejected == status.Offered {
-		if view.clip.failure == "" {
-			state.failClipboardOffer(view, state.messages.Desktop.StripClipboardRejected)
-		}
+	status := confirmer.ClipboardOfferStatus()
+	if status.Rejected && view.clip.failure == "" {
+		state.failClipboardOffer(view, state.messages.Desktop.StripClipboardRejected)
 		return
 	}
-	pending := view.clip.pending
-	if pending == 0 {
+	if view.pasteDeadline.IsZero() {
 		return
 	}
 	switch {
-	case pending != status.Offered || !state.clipboardTarget(view):
+	case !state.ownsDesktopClipboard(view), view.pasteGeneration != state.clipboardGeneration.Load(), status.Version != view.pasteVersion, status.Remote:
 		view.cancelClipboardPaste()
-	case state.now() >= view.clip.deadline:
+	case !time.Now().Before(view.pasteDeadline):
 		state.failClipboardOffer(view, state.messages.Desktop.StripClipboardTimeout)
-	case status.Ready && status.Accepted == pending && !state.clipboardDirty.Load():
+	case status.Ready && status.Accepted && !status.Rejected:
 		view.cancelClipboardPaste()
 		view.pasteChord()
 	}
@@ -215,19 +230,21 @@ func (state *State) clipboardLabel(view *desktopView) string {
 		return m.StripClipboard
 	case !view.clipboard:
 		return m.StripClipboardOff
+	case !state.ownsDesktopClipboard(view):
+		return m.StripClipboardPaused
 	case view.clip.failure != "":
 		return view.clip.failure
-	case view.preparingFiles():
+	case view.files.busy():
 		return m.StripClipboardPreparing
 	}
-	if reporter, ok := view.session.(desktop.ClipboardReporter); ok {
-		status := reporter.ClipboardStatus()
+	if confirmer, ok := view.session.(desktop.ClipboardConfirmer); ok {
+		status := confirmer.ClipboardOfferStatus()
 		switch {
 		case !status.Ready:
 			return m.StripClipboardConnecting
-		case status.Offered != 0 && status.Rejected == status.Offered:
+		case status.Rejected:
 			return m.StripClipboardRejected
-		case status.Offered != status.Accepted:
+		case status.Pending && !status.Accepted:
 			return m.StripClipboardWaiting
 		}
 	}

@@ -87,6 +87,53 @@ func clickHostSideTreeRow(t *testing.T, state *State, row int) {
 	paintAt(state, hostSideFoldWindow)
 }
 
+// hostSideRowPoint is the middle of a row's painted hit, where a pointer press
+// on the row lands.
+func hostSideRowPoint(t *testing.T, state *State, row int) (gfx.ID, gfx.Point) {
+	t.Helper()
+	canvas, _ := paintAt(state, hostSideFoldWindow)
+	id := state.hostSide.tree.RowID(row)
+	if id.IsZero() {
+		t.Fatalf("tree row %d has no identity: %+v", row, state.hostSideRows)
+	}
+	hit, ok := hitByID(canvas, id)
+	if !ok {
+		t.Fatalf("tree row %d is not painted: %+v", row, state.hostSideRows)
+	}
+	return id, gfx.Point{X: hit.Bounds.X + hit.Bounds.Width/2, Y: hit.Bounds.Y + hit.Bounds.Height/2}
+}
+
+// countText counts the painted texts equal to value.
+func countText(canvas *gfx.Canvas, value string) int {
+	count := 0
+	for _, text := range canvas.Texts() {
+		if text.Value == value {
+			count++
+		}
+	}
+	return count
+}
+
+// dragHostSideTreeRow starts a primary drag on row and moves it dx to the right,
+// returning the canvas of the move paint, where the drag ghost is drawn.
+func dragHostSideTreeRow(t *testing.T, state *State, row int, dx float32) *gfx.Canvas {
+	t.Helper()
+	id, start := hostSideRowPoint(t, state, row)
+	canvas, _ := paintAt(state, hostSideFoldWindow)
+	canvas.DeliverPointer(gfx.PointerEvent{
+		Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, ClickCount: 1,
+		Target: id, X: start.X, Y: start.Y, Viewport: hostSideFoldWindow,
+	}, hostSideFoldWindow, state.Paint)
+	canvas.DeliverPointer(gfx.PointerEvent{
+		Kind: gfx.PointerMove, Button: gfx.PointerButtonPrimary, Captured: true,
+		Target: id, X: start.X + dx, Y: start.Y, Viewport: hostSideFoldWindow,
+	}, hostSideFoldWindow, state.Paint)
+	if !state.hostSide.tree.Dragging() {
+		t.Fatalf("row %d did not start dragging", row)
+	}
+	return canvas
+}
+
 // treePaintsText says whether a text equal to value is painted inside bounds.
 func treePaintsText(canvas *gfx.Canvas, bounds gfx.Rect, value string) bool {
 	for _, text := range canvas.Texts() {
@@ -442,5 +489,95 @@ func TestHostSideCanChooseUngroupedFromNamedGroup(t *testing.T) {
 		if hostRowOf(state, label) >= 0 {
 			t.Errorf("ungrouped destination retained %s", label)
 		}
+	}
+}
+
+// The ungrouped row is a filter destination, so a secondary press has no row
+// actions to open: the page leaves it unhandled, as it leaves the all-hosts row.
+func TestHostSidePointerLeavesFilterRowsUnhandled(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		row  func(*State) int
+	}{
+		{"all", func(*State) int { return 0 }},
+		{"ungrouped", hostSideUngroupedRow},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := ungroupedTreeState(t)
+			row := tc.row(state)
+			if row < 0 {
+				t.Fatalf("the tree has no %s row: %+v", tc.name, state.hostSideRows)
+			}
+			id, at := hostSideRowPoint(t, state, row)
+			result := state.Pointer(gfx.PointerEvent{
+				Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary, ClickCount: 1,
+				Target: id, X: at.X, Y: at.Y, Viewport: hostSideFoldWindow,
+			})
+			if result.Handled {
+				t.Fatalf("%s row secondary press result=%+v, want unhandled", tc.name, result)
+			}
+			if state.groupActions.open || state.hostBlankMenu.open || state.hostMenu.open {
+				t.Fatalf("%s row secondary press opened a menu: group=%v blank=%v host=%v", tc.name,
+					state.groupActions.open, state.hostBlankMenu.open, state.hostMenu.open)
+			}
+		})
+	}
+}
+
+// A group row keeps opening its actions on a secondary press.
+func TestHostSidePointerStillOpensGroupActions(t *testing.T) {
+	state := ungroupedTreeState(t)
+	row := hostSideRowOf(state, "A")
+	if row < 0 {
+		t.Fatal("missing named group")
+	}
+	id, at := hostSideRowPoint(t, state, row)
+	result := state.Pointer(gfx.PointerEvent{
+		Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary, ClickCount: 1,
+		Target: id, X: at.X, Y: at.Y, Viewport: hostSideFoldWindow,
+	})
+	if !result.Handled {
+		t.Fatalf("group secondary press result=%+v, want handled", result)
+	}
+	if !state.groupActions.open || state.groupActions.path != "A" {
+		t.Fatalf("group secondary press opened actions=%v path=%q, want A", state.groupActions.open, state.groupActions.path)
+	}
+}
+
+// Dragging the ungrouped row carries its own name, as the all-hosts row carries
+// All, and never paints the other row's label over it.
+func TestHostSideUngroupedDragGhostNamesItsRow(t *testing.T) {
+	state := ungroupedTreeState(t)
+	row := hostSideUngroupedRow(state)
+	if row < 0 {
+		t.Fatalf("the tree offers no ungrouped row: %+v", state.hostSideRows)
+	}
+	before, _ := paintAt(state, hostSideFoldWindow)
+	allBefore, ungroupedBefore := countText(before, state.messages.HostFilterAll), countText(before, state.messages.HostFilterUngrouped)
+	canvas := dragHostSideTreeRow(t, state, row, hostDragGhostOffsetX+8)
+	label, _, ok := state.hostDragGhostSource()
+	if !ok || label != state.messages.HostFilterUngrouped {
+		t.Fatalf("ungrouped drag ghost label = %q (ok=%v), want %q", label, ok, state.messages.HostFilterUngrouped)
+	}
+	if got := countText(canvas, state.messages.HostFilterUngrouped); got != ungroupedBefore+1 {
+		t.Fatalf("drag paints %d %q labels, want the row's %d plus the ghost", got, state.messages.HostFilterUngrouped, ungroupedBefore)
+	}
+	if got := countText(canvas, state.messages.HostFilterAll); got != allBefore {
+		t.Fatalf("drag paints %d %q labels, want the %d before the drag", got, state.messages.HostFilterAll, allBefore)
+	}
+}
+
+// Dragging a group row keeps its chip label.
+func TestHostSideGroupDragGhostKeepsItsLabel(t *testing.T) {
+	state := ungroupedTreeState(t)
+	row := hostSideRowOf(state, "A")
+	if row < 0 {
+		t.Fatal("missing named group")
+	}
+	dragHostSideTreeRow(t, state, row, hostDragGhostOffsetX+8)
+	want := state.hostGroupChipLabel(state.hostGroups[state.hostSideRows[row].GroupIndex])
+	label, _, ok := state.hostDragGhostSource()
+	if !ok || label != want {
+		t.Fatalf("group drag ghost label = %q (ok=%v), want %q", label, ok, want)
 	}
 }

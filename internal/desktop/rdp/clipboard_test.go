@@ -1,7 +1,9 @@
 package rdp
 
 import (
+	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"motty/internal/desktop"
@@ -18,15 +20,74 @@ func TestSessionIsAnImageClipboard(t *testing.T) {
 	}
 }
 
+func TestOversizedClipboardTextIsRejectedBeforeTyping(t *testing.T) {
+	// No client installed: typing even one character would panic.
+	session := &Session{}
+	if err := session.SendText(strings.Repeat("字", desktop.MaxRDPTypedRunes+1)); err == nil {
+		t.Fatal("oversized text was accepted")
+	}
+}
+
+func TestCancelledFilePreparationDoesNotReachTheClient(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	session := &Session{sharing: true}
+	if _, err := session.SetClipboardFilesContext(ctx, []string{"old.txt"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled file offer = %v", err)
+	}
+}
+
+func TestOnlyUnclaimedClipboardFilesAreDiscarded(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		change func(*Session)
+	}{
+		{"new copy", func(s *Session) { s.beginRemoteCopy(true, false) }},
+		{"invalidated", func(s *Session) { s.InvalidateClipboardReads() }},
+		{"paused", func(s *Session) { s.PauseClipboardSharing(42) }},
+		{"disabled", func(s *Session) { s.SetClipboardSharing(false) }},
+		{"closed", func(s *Session) { s.finish(nil) }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			session := &Session{
+				client: &rdpcore.Client{}, sharing: true,
+				done: make(chan struct{}), closeTransport: func() {},
+			}
+			discarded := 0
+			files := rdpcore.ClipboardFiles{Discard: func() { discarded++ }}
+			session.beginRemoteCopy(false, true)
+			session.onClipboardFiles(files, nil)
+			claimed, ok := session.RemoteFiles()
+			if !ok || claimed.Discard == nil {
+				t.Fatal("the window did not receive ownership of the staged files")
+			}
+			session.beginRemoteCopy(false, true)
+			if discarded != 0 {
+				t.Fatal("a file taken by the window was discarded")
+			}
+			session.onClipboardFiles(files, nil)
+			test.change(session)
+			session.InvalidateClipboardReads()
+			if discarded != 1 {
+				t.Fatalf("discard count = %d, want one for the unclaimed download", discarded)
+			}
+			session.onClipboardFiles(files, nil)
+			if discarded != 2 {
+				t.Fatal("a late download was not discarded")
+			}
+		})
+	}
+}
+
 func TestClipboardInvalidationDiscardsDeliveredAndInFlightText(t *testing.T) {
 	session := &Session{client: &rdpcore.Client{}, sharing: true, awaitingText: true}
 	session.onClipboardText("already decoded")
-	session.InvalidateClipboard()
+	session.InvalidateClipboardReads()
 	if _, ok := session.RemoteClipboard(); ok {
 		t.Fatal("an invalidated clipboard still held text")
 	}
 	session.awaitingText = true
-	session.InvalidateClipboard()
+	session.InvalidateClipboardReads()
 	session.onClipboardText("late")
 	if _, ok := session.RemoteClipboard(); ok {
 		t.Fatal("a response that raced with invalidation delivered old text")
@@ -73,6 +134,28 @@ func TestRemoteFilesFromAnEarlierCopyCannotReplaceTheCurrentOne(t *testing.T) {
 	session.onFileList([]rdpcore.ClipboardFile{{Name: "current.txt"}}, 0, nil)
 	if list, ok := session.RemoteFileList(); !ok || list.Files[0].Name != "current.txt" {
 		t.Fatalf("the current list was not delivered: %+v, %v", list, ok)
+	}
+}
+
+func TestClipboardFilesRecheckOwnershipWhenTakenByTheWindow(t *testing.T) {
+	// The channel has already replaced its clipboard. Its update callback
+	// has not yet cleared the previous session queues.
+	discarded := 0
+	session := &Session{
+		client: &rdpcore.Client{}, sharing: true,
+		remoteFiles: desktop.ReceivedFiles{Discard: func() { discarded++ }},
+		hasFiles:    true, remoteFilesGeneration: 42,
+		remoteFileList: desktop.ClipboardFileList{Version: 43}, hasFileList: true,
+	}
+	if _, ok := session.RemoteFiles(); ok {
+		t.Fatal("the previous download reached the window")
+	}
+	if _, ok := session.RemoteFileList(); ok {
+		t.Fatal("the previous file list reached the window")
+	}
+	session.beginRemoteCopy(true, false)
+	if discarded != 1 {
+		t.Fatalf("stale download discarded %d times, want once", discarded)
 	}
 }
 

@@ -71,7 +71,10 @@ type counters struct {
 // The host must provide /bin/sh; an Android/Termux-style system without one is
 // not a supported monitor target.
 func linuxShellCommand(script string) string {
-	return "exec /bin/sh -c '" + strings.ReplaceAll(script, "'", `'\''`) + "'"
+	// Fish consumes pairs of backslashes even inside single quotes, unlike
+	// POSIX shells. Quote backslashes outside the single-quoted segments so
+	// both kinds of login shell pass the script to /bin/sh byte for byte.
+	return "exec /bin/sh -c '" + strings.NewReplacer(`\`, `'\\'`, "'", `'\''`).Replace(script) + "'"
 }
 
 // The command has a version marker so the e2e server and diagnostics can
