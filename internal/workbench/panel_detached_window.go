@@ -59,6 +59,9 @@ type detachedPanelWindow struct {
 	docking        bool
 	onDockFn       func()
 	actionsFn      func()
+	// popups is the popup menus of this window's own page, such as the
+	// assistant's target selector list, kept apart from the main window's.
+	popups popupMenus
 }
 
 func panelIsPerSession(panel sidePanel) bool {
@@ -801,11 +804,19 @@ func (w *detachedPanelWindow) paint(canvas *gfx.Canvas, size gfx.Size) {
 		if w.panel == sidePanelAssistant {
 			state.ai.panel.targetBounds = gfx.Rect{}
 			state.aiPanelBeginPaint()
+			w.popups.begin()
 		}
 		w.ensurePage().Draw(canvas, full, w.declareView)
-		if w.panel == sidePanelAssistant && state.ai.panel.declared {
-			state.paintAIPanel(canvas, size)
-			state.ai.panel.declared = false
+		if w.panel == sidePanelAssistant {
+			if state.ai.panel.declared {
+				state.paintAIPanel(canvas, size)
+				state.paintAITargetSelect(canvas, aiTargetSelectFrame{
+					window: full,
+					area:   gfx.Rect{Y: standaloneTitlebarHeight, Width: size.Width, Height: max(size.Height-standaloneTitlebarHeight, 0)},
+				}, &w.popups)
+				state.ai.panel.declared = false
+			}
+			w.popups.end()
 		}
 	})
 }
@@ -974,6 +985,9 @@ func (w *detachedPanelWindow) bodyPointer(event gfx.PointerEvent) gfx.EventResul
 		var res gfx.EventResult
 		var handled bool
 		w.withDetachedContext(false, func() {
+			if res, handled = w.popups.pointer(event); handled {
+				return
+			}
 			if state.aiTrackPointer(event) {
 				res, handled = gfx.EventResult{Repaint: true}, true
 				return
@@ -1028,7 +1042,15 @@ func (w *detachedPanelWindow) bodyKey(event gfx.KeyEvent) gfx.EventResult {
 	case sidePanelAssistant:
 		var res gfx.EventResult
 		var handled bool
-		w.withDetachedContext(false, func() { res, handled = state.aiPanelKey(event) })
+		w.withDetachedContext(false, func() {
+			if res, handled = state.menuScrollKey(&w.popups, event); handled {
+				return
+			}
+			if res, handled = state.selectTypeaheadKey(event); handled {
+				return
+			}
+			res, handled = state.aiPanelKey(event)
+		})
 		if handled {
 			return res
 		}
@@ -1129,7 +1151,12 @@ func (w *detachedPanelWindow) bodyScroll(event gfx.ScrollEvent) gfx.EventResult 
 	case sidePanelAssistant:
 		var res gfx.EventResult
 		var handled bool
-		w.withDetachedContext(false, func() { res, handled = state.aiScroll(event) })
+		w.withDetachedContext(false, func() {
+			if res, handled = w.popups.wheel(event); handled {
+				return
+			}
+			res, handled = state.aiScroll(event)
+		})
 		if handled {
 			return res
 		}
