@@ -1614,6 +1614,7 @@ func (state *State) closeDisconnectedShell(session *Session) {
 	// As in shellEnded: the program that asked for mouse reports is gone.
 	terminal.screen.StopMouseReports()
 	terminal.stopIdleKeepAlive()
+	terminal.cancelTOTPWait()
 	state.abortLoginOnDisconnect(session)
 	terminal.login = loginCommand{}
 	terminal.recording.stop()
