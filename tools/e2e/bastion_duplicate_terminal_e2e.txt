@@ -1,12 +1,12 @@
 # 端到端：堡垒机已进入资产 alpha 后，复制当前终端必须沿用这条连接，
-# 不重新登录、不重新出现资产菜单；复制标签页仍然建立独立连接（#2164、#2263）。
+# 不重新登录、不重新出现资产菜单；本示例显式开启跨标签复用（#2164、#2263）。
 #
 #   (cd tools/e2esshd && go build -o /tmp/e2esshd .) && cd ../..
 #   E2E_BASTION_ASSETS=alpha,beta /tmp/e2esshd 2394 >/tmp/motty-2263-e2esshd.log 2>&1 &
 #   python3 tools/headless_drive.py --build "$(mktemp -d)" tools/e2e/bastion_duplicate_terminal_e2e.txt
 #
 # 跑完后 /tmp/motty-2263-e2sshd.log 应只有一行 connection 和一行 bastion asset=alpha，
-# 截图里两个窗格都停在 alpha>，证明复制没有重新登录或重新选择资产。
+# 截图里两个标签页都停在 alpha>，证明复制没有重新登录或重新选择资产。
 click "新建主机"
 settle 500
 click id:shell/dialog-label
@@ -21,6 +21,11 @@ key backspace
 type 2394
 click id:shell/dialog-password
 type secret
+click id:host-protocol-ui/dialog-advanced
+settle 400
+scroll 700 400 0 600
+settle 400
+click id:host-protocol-ui/dialog-share-tabs
 click "添加主机"
 settle 400
 dblclick 500 156

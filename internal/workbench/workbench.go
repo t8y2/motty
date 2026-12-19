@@ -1530,9 +1530,10 @@ type State struct {
 	// pendingMux is the multiplexer session the next command tab attaches to,
 	// and the tab it is opened from.
 	pendingMux pendingMuxTab
-	// pendingSplitFrom is the session the next session repeats: set by a split
-	// or a duplicated terminal, taken by the pane that opens beside it.
+	// pendingSplitFrom is the source session for the next split or terminal copy.
 	pendingSplitFrom uint32
+	// pendingDuplicateWorkspace is the workspace to return to if a terminal copy fails.
+	pendingDuplicateWorkspace layoutcore.WorkspaceID
 
 	// Prompt state, filled when a connection asks a question.
 	hostKeyDescription          string
@@ -1726,7 +1727,7 @@ func New(options Options) *State {
 		terminalLineHeight: ui.SliderState{Value: terminalLineHeightDefault},
 		terminalFindPrefs:  defaultTerminalFindPreferences,
 		tabTitleMode:       tabTitleConnection,
-		tabDoubleClick:     tabDoubleClickRename,
+		tabDoubleClick:     tabDoubleClickTerminal,
 		startupReuse:       false,
 		startupEnabled:     true,
 		// The defaults a fresh window starts from, before the saved state is
@@ -3283,7 +3284,7 @@ func (state *State) closeWorkspaceNow(id layoutcore.WorkspaceID) {
 // with its exec, and a session opened with no name cannot be found again: their
 // tabs are not dialed again.
 func (session *Session) redialable() bool {
-	return session.containerCommand == "" || session.muxName != ""
+	return !session.duplicatePending && (session.containerCommand == "" || session.muxName != "")
 }
 
 func (state *State) canReconnect(session *Session) bool {
@@ -4744,6 +4745,8 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	state.pendingMux = pendingMuxTab{}
 	splitFrom := state.pendingSplitFrom
 	state.pendingSplitFrom = 0
+	duplicateWorkspace := state.pendingDuplicateWorkspace
+	state.pendingDuplicateWorkspace = 0
 	if pane, ok := state.deck.Pane(workspaceID, paneID); !ok || pane.SessionID != 0 {
 		var err error
 		workspaceID, paneID, err = state.deck.Create(title)
@@ -4761,6 +4764,8 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	}
 	session.setStartDirectory(directory)
 	session.splitFrom = splitFrom
+	session.duplicatePending = duplicateWorkspace != 0
+	session.duplicateReturnWorkspace = duplicateWorkspace
 	session.localLaunchCommand = localCommand
 	if command != "" && sudo {
 		session.containerSudo, session.containerSudoPassword = true, sudoPassword

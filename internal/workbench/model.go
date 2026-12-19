@@ -11,6 +11,7 @@ import (
 	"motty/internal/sshconfig"
 	"motty/internal/sshconn"
 	"motty/internal/term"
+	layoutcore "motty/internal/workspace"
 )
 
 // Host is one saved destination: an SSH server unless Protocol says otherwise. CatalogID is stable across restarts and
@@ -521,8 +522,10 @@ type Session struct {
 	tabShare, waitingFor *tabShare
 	// Only a split can ask its source for the password on a refused shell.
 	sharedFrom uint32
-	// splitFrom is the pane this one was split or copied from.
-	splitFrom uint32
+	// splitFrom is the pane whose transport a split or terminal copy borrows.
+	splitFrom                uint32
+	duplicatePending         bool // the copied terminal has not opened its shell yet
+	duplicateReturnWorkspace layoutcore.WorkspaceID
 	// typedPassword is the account password this tab's connection was answered
 	// with, kept in memory for as long as the connection stands: typedPending*
 	// is the answer still waiting for the server's acceptance. inheritedPassword

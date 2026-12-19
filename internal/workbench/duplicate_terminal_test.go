@@ -1,0 +1,192 @@
+package workbench
+
+import (
+	"fmt"
+	"testing"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/vivaui/viva/gfx"
+	"motty/internal/muxsession"
+	"motty/internal/sshconn"
+)
+
+// TestDuplicateTerminalTab checks the default gesture, policy gates and strict reuse.
+func TestDuplicateTerminalTab(t *testing.T) {
+	world, options := newSharingWorld(t)
+	state := newTestState(t, options)
+	world.connectFirst(t, state)
+	source := state.deck.ActiveWorkspace()
+	session, ok := state.tabSessionForWorkspace(source)
+	if !ok {
+		t.Fatal("missing source")
+	}
+	if state.tabDoubleClick != tabDoubleClickTerminal || tabDoubleClickFromString("") != tabDoubleClickTerminal || tabDoubleClickFromString("rename") != tabDoubleClickRename {
+		t.Fatal("unexpected double-click default or saved choice")
+	}
+	session.host.ShareTabs = false
+	state.shareConnections = shareConnectionsOff
+	state.duplicateTerminalSession(session)
+	if state.status != state.messages.ConnShareDisabled {
+		t.Fatal(state.status)
+	}
+	state.shareConnections = shareConnectionsOn
+	state.duplicateTerminalSession(session)
+	if state.status != state.messages.ConnShareHostDisabled || len(state.workspaceTabs) != 1 {
+		t.Fatal(state.status)
+	}
+	session.host.ShareTabs = true
+	pointer(state, gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, ClickCount: 2, Target: hitTabList.At(int(source))})
+	if len(state.workspaceTabs) != 2 || state.workspaceTabs[0].ID != source || state.deck.ActiveWorkspace() == source || len(world.shared) != 1 || len(world.conns) != 1 {
+		t.Fatalf("tabs=%d shared=%d dials=%d", len(state.workspaceTabs), len(world.shared), len(world.conns))
+	}
+	world.refuse = true
+	session, _ = state.tabSessionForWorkspace(source)
+	state.duplicateTerminalSession(session)
+	if len(world.conns) != 1 || len(state.workspaceTabs) != 2 {
+		t.Fatal("failed Share opened an independent tab")
+	}
+	world.refuse = false
+	world.slowShells = true
+	world.lentShellErr = &ssh.OpenChannelError{Reason: ssh.ResourceShortage}
+	session, _ = state.tabSessionForWorkspace(source)
+	state.duplicateTerminalSession(session)
+	waitUntil(t, state, "failed duplicate cleanup", func() bool { return len(state.workspaceTabs) == 2 })
+	if len(world.shared) != 2 || len(world.conns) != 1 || len(state.workspaceTabs) != 2 {
+		t.Fatalf("unexpected fallback: tabs=%d shared=%d dials=%d", len(state.workspaceTabs), len(world.shared), len(world.conns))
+	}
+}
+
+// TestDuplicateTerminalUnsupportedSessions rejects sessions without a reusable terminal.
+func TestDuplicateTerminalUnsupportedSessions(t *testing.T) {
+	world, options := newSharingWorld(t)
+	state := newTestState(t, options)
+	world.connectFirst(t, state)
+	session, ok := state.tabSessionForWorkspace(state.deck.ActiveWorkspace())
+	if !ok {
+		t.Fatal("missing source")
+	}
+	host := session.host
+	for _, tc := range []struct {
+		name     string
+		protocol hostProtocol
+		terminal hostTerminal
+		command  string
+		muxName  string
+		muxKind  muxsession.Kind
+		share    bool
+		want     string
+	}{
+		{name: "serial", protocol: protocolSerial, want: state.messages.ConnDuplicateUnsupported},
+		{name: "desktop", protocol: protocolRDP, want: state.messages.ConnDuplicateUnsupported},
+		{name: "telnet", protocol: protocolTelnet, want: state.messages.ConnDuplicateUnsupported},
+		{name: "mosh", terminal: terminalMosh, want: state.messages.ConnDuplicateBootUnsupported},
+		{name: "et with sharing", terminal: terminalET, share: true, want: state.messages.ConnDuplicateBootUnsupported},
+		{name: "container", command: "docker exec -it app sh", share: true, want: state.messages.ConnDuplicateCommandUnsupported},
+		{name: "mux", muxName: "work", muxKind: muxsession.Zellij, share: true, want: state.messages.ConnDuplicateCommandUnsupported},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session.host = host
+			session.host.Protocol, session.host.Terminal, session.host.ShareTabs = tc.protocol, tc.terminal, tc.share
+			session.containerCommand, session.muxName, session.muxKind = tc.command, tc.muxName, tc.muxKind
+			state.duplicateTerminalSession(session)
+			if state.status != tc.want || len(state.workspaceTabs) != 1 || len(world.conns) != 1 || len(world.shared) != 0 {
+				t.Fatalf("status=%q tabs=%d dials=%d shares=%d", state.status, len(state.workspaceTabs), len(world.conns), len(world.shared))
+			}
+		})
+	}
+	session.host = host
+	session.containerCommand, session.muxName, session.muxKind = "", "", muxsession.Tmux
+	session.host.Protocol, session.host.Address = protocolWSL, ""
+	if !hasTerminalSource(session) || state.focusedShortcutTerminal(gfx.ID{}) != session {
+		t.Fatal("default WSL was not recognized as a terminal")
+	}
+}
+
+// TestDuplicateTerminalReconnectAndSplit checks that copies and splits retain distinct policies.
+func TestDuplicateTerminalReconnectAndSplit(t *testing.T) {
+	world, options := newSharingWorld(t)
+	state := newTestState(t, options)
+	world.connectFirst(t, state)
+	source := state.deck.ActiveWorkspace()
+	session, _ := state.tabSessionForWorkspace(source)
+	session.host.ShareTabs = true
+	state.renameSession(session, "Bastion target")
+	session.customTitle = true
+	session.term.reportedDirectory.Path = "/srv/app"
+	state.duplicateTerminalSession(session)
+	copied, ok := state.tabSessionForWorkspace(state.deck.ActiveWorkspace())
+	if !ok || copied.Title != "Bastion target" || !copied.customTitle || copied.startDirectory != "/srv/app" || copied.splitFrom != 0 {
+		t.Fatalf("copy did not preserve title, directory or tab policy: %+v", copied)
+	}
+	state.disconnect(copied)
+	copied.host.ShareTabs = false
+	state.reconnect(copied)
+	if len(world.conns) != 2 || len(world.shared) != 1 {
+		t.Fatalf("copy reused a disabled connection: dials=%d shares=%d", len(world.conns), len(world.shared))
+	}
+	state.activateWorkspace(source)
+	state.Click(hitPaneSplitHorizontal)
+	split, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || split.splitFrom == 0 || len(world.shared) != 2 {
+		t.Fatalf("split did not borrow its source: shares=%d", len(world.shared))
+	}
+	state.disconnect(split)
+	state.reconnect(split)
+	if split.splitFrom == 0 || len(world.conns) != 2 || len(world.shared) != 3 {
+		t.Fatalf("split lost its source: dials=%d shares=%d", len(world.conns), len(world.shared))
+	}
+}
+
+// TestFailedDuplicateRestoresOnlyItsOwnFocus checks synchronous and asynchronous cleanup.
+func TestFailedDuplicateRestoresOnlyItsOwnFocus(t *testing.T) {
+	world, options := newSharingWorld(t)
+	state := newTestState(t, options)
+	world.connectFirst(t, state)
+	source := state.deck.ActiveWorkspace()
+	session, _ := state.tabSessionForWorkspace(source)
+	session.host.ShareTabs = true
+	state.duplicateTerminalSession(session)
+	other := state.deck.ActiveWorkspace()
+	state.activateWorkspace(source)
+	session, _ = state.tabSessionForWorkspace(source)
+	world.refuse = true
+	state.duplicateTerminalSession(session)
+	if state.deck.ActiveWorkspace() != source || state.status != state.messages.ConnShareUnavailable {
+		t.Fatalf("synchronous failure lost focus or message: workspace=%v status=%q", state.deck.ActiveWorkspace(), state.status)
+	}
+	world.refuse, world.slowShells = false, true
+	world.lentShellErr = &ssh.OpenChannelError{Reason: ssh.ResourceShortage}
+	session, _ = state.tabSessionForWorkspace(source)
+	state.duplicateTerminalSession(session)
+	waitUntil(t, state, "failed copy restores source", func() bool { return len(state.workspaceTabs) == 2 })
+	if state.deck.ActiveWorkspace() != source || state.status != state.messages.ConnDuplicateRefused {
+		t.Fatalf("asynchronous failure lost focus or message: workspace=%v status=%q", state.deck.ActiveWorkspace(), state.status)
+	}
+	session, _ = state.tabSessionForWorkspace(source)
+	state.duplicateTerminalSession(session)
+	state.activateWorkspace(other)
+	waitUntil(t, state, "failed background copy", func() bool { return len(state.workspaceTabs) == 2 })
+	if state.deck.ActiveWorkspace() != other {
+		t.Fatalf("background failure changed focus to %v", state.deck.ActiveWorkspace())
+	}
+	session, _ = state.tabSessionForWorkspace(source)
+	state.duplicateTerminalSession(session)
+	locked := state.deck.ActiveWorkspace()
+	if err := state.deck.SetLocked(locked, true); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, state, "locked failed copy", func() bool {
+		copy, ok := state.tabSessionForWorkspace(locked)
+		return ok && !copy.duplicatePending
+	})
+	lockedCopy, _ := state.tabSessionForWorkspace(locked)
+	if !state.deck.Locked(locked) || len(state.workspaceTabs) != 3 || state.deck.ActiveWorkspace() != other ||
+		lockedCopy.conn != nil || !lockedCopy.disconnected || lockedCopy.reconnectPending {
+		t.Fatal("failed copy did not preserve the locked tab and original focus")
+	}
+	reportDuplicateFailure(state, fmt.Errorf("wrapped: %w", sshconn.ErrNotShareable))
+	if state.status != state.messages.ConnShareUnavailable {
+		t.Fatalf("unexpected unavailable message: %q", state.status)
+	}
+}

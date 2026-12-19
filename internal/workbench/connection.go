@@ -970,6 +970,9 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 		return
 	}
 	state.connectSSHTransport(session, avoidShare, borrow)
+	if session.duplicatePending && session.conn == nil {
+		return
+	}
 	state.finishStartingConnection(session, automatic)
 	if session.shared {
 		state.startBorrowedShell(session)
@@ -1008,6 +1011,12 @@ func (state *State) connectSSHTransport(s *Session, avoidShare bool, borrow uint
 		}
 	}
 	s.shared = s.conn != nil
+	if s.duplicatePending && !s.shared {
+		if s.err == nil {
+			s.err = sshconn.ErrNotShareable
+		}
+		return
+	}
 	if !s.shared && s.waitingFor == nil {
 		s.conn = state.options.Dial(config)
 	}
@@ -1169,6 +1178,8 @@ func (state *State) shareFrom(session *Session, host Host, only uint32) (Connect
 		}
 		if shared, err := lender.Share(state.notifyFor(session)); err == nil {
 			return shared, other
+		} else if session.duplicatePending {
+			session.err = err
 		}
 	}
 	return nil, nil
@@ -1323,7 +1334,9 @@ func (state *State) Wake() {
 		}
 		// Collected rather than closed here: closing deletes the session this
 		// loop is walking.
-		if state.shouldCloseEndedSession(session) {
+		if session.duplicatePending && (session.shellFailed || session.phase == sshconn.PhaseClosed || session.phase == sshconn.PhaseFailed) {
+			endedTabs = append(endedTabs, session.ID)
+		} else if state.shouldCloseEndedSession(session) {
 			endedTabs = append(endedTabs, session.ID)
 		}
 	}
@@ -1331,7 +1344,11 @@ func (state *State) Wake() {
 		state.advanceTabShares()
 	}
 	for _, id := range endedTabs {
-		state.closeEndedSession(id)
+		if session, ok := state.sessionByIDPointer(id); ok && session.duplicatePending {
+			closeFailedDuplicate(state, session, true)
+		} else {
+			state.closeEndedSession(id)
+		}
 	}
 	state.refreshOutputAlerts(nil)
 	state.pumpForwardTunnels()
