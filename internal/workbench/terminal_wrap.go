@@ -129,6 +129,10 @@ func (t *terminal) layoutUnwrapped(cols, rows int, cursor term.Cursor) {
 				if e := t.find.matches[t.find.active].End; e.Line == match.Line {
 					end = min(pos+cols, x+e.Column)
 				}
+			} else if x == 0 && !line.Wrapped {
+				// The whole line fits. Reveal its start too, or following a
+				// long command leaves the next prompt clipped at the caret.
+				pos = 0
 			}
 			v.offset = max(end-cols, min(v.offset, pos))
 		}

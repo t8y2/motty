@@ -143,6 +143,42 @@ func TestEraseInLineAndDisplay(t *testing.T) {
 	expectText(t, term, "")
 }
 
+func TestErasingRecalledInputEndsItsSoftWrap(t *testing.T) {
+	for _, erase := range []string{"\x1b[K\r\n\r\x1b[K\x1b[A\x1b[2C", "\x1b[J"} {
+		screen := newTerm(8, 4)
+		screen.SetPromptToken("t")
+		feed(screen, promptMarkStart+"$ "+promptMarkInput+"abcde中文")
+		if !screen.Row(0).Wrapped || screen.RowText(1) != "中文" {
+			t.Fatal("expected a wide character to wrap before the last column")
+		}
+		// Readline returns to the input start and clears the old buffer
+		// either row by row (EL) or to the end of the display (ED).
+		feed(screen, "\x1b[A\r\x1b[2C"+erase)
+		expectCursor(t, screen, 2, 0)
+		if screen.Row(0).Wrapped || !screen.InputEmpty() {
+			t.Errorf("after %q the empty prompt still wraps into the erased row", erase)
+		}
+		feed(screen, "\r\n"+promptMarkStart+"$ "+promptMarkInput)
+		if got := len(screen.LogicalLineRows(1)); got != 1 || screen.RetainedLogical(0) == screen.RetainedLogical(1) {
+			t.Errorf("after %q the next prompt shares the previous logical line", erase)
+		}
+	}
+}
+
+func TestEraseLineKeepsUnaffectedWraps(t *testing.T) {
+	screen := newTerm(5, 4)
+	feed(screen, "abcdefghijk\x1b[H\x1b[1K")
+	if !screen.Row(0).Wrapped {
+		t.Fatal("erasing the prefix broke the wrap at the right edge")
+	}
+	feed(screen, "\x1b[3G\x1b[K")
+	if screen.RetainedLogical(0) == screen.RetainedLogical(1) || screen.RetainedLogical(1) != screen.RetainedLogical(2) {
+		t.Fatal("the remaining wrapped text should be one separate logical line")
+	}
+	screen.Resize(12, 4)
+	expectText(t, screen, " b\nfghijk")
+}
+
 // A full-screen program on the main screen clears the screen before it draws
 // over it (top does this at startup). The cleared screen stays reachable in the
 // scrollback, as it does in Windows Terminal, VTE, Terminal.app and iTerm2, so
