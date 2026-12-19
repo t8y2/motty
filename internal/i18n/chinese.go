@@ -3816,6 +3816,8 @@ var chineseTools = ToolsMessages{
 	RemoteImageHistoryLoading:         "正在读取镜像分层",
 	ExtEditButton:                     "用系统编辑器打开",
 	ExtEditCopy:                       "只改本地副本…",
+	ExtEditCopySaveTitle:              "请为本地副本选择新文件名",
+	ExtEditCopyExistsFmt:              "“%s”已存在，未覆盖。请选择新文件名。",
 	ExtEditCopySavedFmt:               "副本已保存到 %s。修改只保存在本机，远程文件可继续更新。",
 	ExtEditCopyFailedFmt:              "无法保存 %s 的本地副本。%s",
 	ExtEditCopyNewFile:                "请在 Motty 的临时编辑目录以外选择一个新文件名。",

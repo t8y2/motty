@@ -34,7 +34,7 @@ func (state *State) saveSFTPEditCopy(view *sftpView, remote string, data []byte)
 	m := &state.messages.Tools
 	name := safeLocalName(remote)
 	local, err := state.options.SaveFile(app.SaveFileOptions{
-		Title: m.ExtEditCopy, SuggestedName: name, DefaultExtension: strings.TrimPrefix(filepath.Ext(name), "."),
+		Title: m.ExtEditCopySaveTitle, SuggestedName: name, DefaultExtension: strings.TrimPrefix(filepath.Ext(name), "."),
 	})
 	if errors.Is(err, app.ErrCanceled) || err == nil && local == "" {
 		view.status = state.messages.SFTPCanceled
@@ -69,7 +69,7 @@ func (state *State) saveSFTPEditCopy(view *sftpView, remote string, data []byte)
 		err := writeEditCopy(local, data)
 		state.aiPost(func(*State) {
 			if errors.Is(err, os.ErrExist) {
-				fail(fmt.Sprintf(m.ArchiveDestinationExistsFmt, local))
+				fail(fmt.Sprintf(m.ExtEditCopyExistsFmt, local))
 				return
 			}
 			if err != nil {

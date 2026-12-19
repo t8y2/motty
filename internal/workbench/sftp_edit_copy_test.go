@@ -32,6 +32,9 @@ func TestSFTPEditCopyKeepsLocalChangesAndRemoteAppends(t *testing.T) {
 	const source = "/home/test/notes.txt"
 	destination := filepath.Join(t.TempDir(), "saved.txt")
 	state.options.SaveFile = func(opts app.SaveFileOptions) (string, error) {
+		if !strings.Contains(opts.Title, "new filename") {
+			t.Errorf("save dialog does not request a new filename: %q", opts.Title)
+		}
 		if opts.SuggestedName != "notes.txt" {
 			t.Errorf("suggested name = %q", opts.SuggestedName)
 		}
@@ -90,6 +93,9 @@ func TestSFTPEditCopyCancelCollisionAndLaunchFailure(t *testing.T) {
 	waitSFTPWorkspace(t, state, func() bool { return tab.view.errorText != "" })
 	if b, err := os.ReadFile(dst); err != nil || string(b) != "name: local\n" || launches != 0 || !strings.Contains(tab.view.errorText, dst) {
 		t.Fatalf("collision = %q, %v, launches %d", b, err, launches)
+	}
+	if !strings.Contains(tab.view.errorText, "left unchanged") || !strings.Contains(tab.view.errorText, "new filename") {
+		t.Errorf("unclear collision message: %q", tab.view.errorText)
 	}
 	dst = filepath.Join(dir, "copy.txt")
 	choose()

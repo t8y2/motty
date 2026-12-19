@@ -3815,6 +3815,8 @@ var traditionalTools = ToolsMessages{
 	RemoteImageHistoryLoading:         "正在讀取映像分層",
 	ExtEditButton:                     "用系統編輯器開啟",
 	ExtEditCopy:                       "只改本機副本…",
+	ExtEditCopySaveTitle:              "請為本機副本選擇新檔名",
+	ExtEditCopyExistsFmt:              "「%s」已存在，未覆寫。請選擇新檔名。",
 	ExtEditCopySavedFmt:               "副本已儲存至 %s。修改只保留在本機，遠端檔案可繼續更新。",
 	ExtEditCopyFailedFmt:              "無法儲存 %s 的本機副本。%s",
 	ExtEditCopyNewFile:                "請在 Motty 的暫存編輯目錄以外選擇新的檔名。",

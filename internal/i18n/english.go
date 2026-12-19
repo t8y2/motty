@@ -3816,6 +3816,8 @@ var englishTools = ToolsMessages{
 	RemoteImageHistoryLoading:         "Reading image layers",
 	ExtEditButton:                     "Edit in the system editor",
 	ExtEditCopy:                       "Edit a local copy…",
+	ExtEditCopySaveTitle:              "Choose a new filename for the local copy",
+	ExtEditCopyExistsFmt:              "“%s” already exists and was left unchanged. Choose a new filename.",
 	ExtEditCopySavedFmt:               "Local copy saved to %s. Edits stay on this computer. The remote file can keep updating.",
 	ExtEditCopyFailedFmt:              "Could not save a local copy of %s. %s",
 	ExtEditCopyNewFile:                "Choose a new file outside Motty’s temporary editing folders.",
