@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 )
 
@@ -76,5 +77,22 @@ func TestTypingPulsesTheOpenTabLightAndThenSettles(t *testing.T) {
 	}
 	if _, ok := calm.NextFrame(); ok {
 		t.Fatal("reduced motion asks for pulse frames")
+	}
+}
+
+func TestTypingPulseRequestsItsOwnRepaint(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	now := time.Duration(0)
+	state.options.Now = func() time.Duration { return now }
+
+	if result := key(state, 0, gfx.KeyEvent{Text: "l"}); !result.Handled || !result.Repaint {
+		t.Fatalf("typed key result = %+v, want handled repaint for the pulse", result)
+	}
+	if result := key(state, 0, gfx.KeyEvent{Key: gfx.KeyEnter}); !result.Handled || !result.Repaint {
+		t.Fatalf("enter result = %+v, want handled repaint for the pulse", result)
+	}
+	session := &state.sessions[0]
+	if redraw := state.terminalText(session.ID, app.TextEvent{Kind: app.TextInsert, Text: "x"}); !redraw.Redraw {
+		t.Fatal("committed text did not ask for the pulse frame")
 	}
 }

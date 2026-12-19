@@ -88,14 +88,17 @@ func tabTypingPulse(elapsed time.Duration) float32 {
 	return remaining * remaining
 }
 
-// noteTabTyping starts the open tab light's pulse for a key the user typed.
-// Held-key repeats, releases and input the assistant sends do not call it.
-func (state *State) noteTabTyping(session *Session) {
+// noteTabTyping starts the open tab light's pulse for a key the user typed and
+// reports whether it did, so the caller can ask for the frame that paints it
+// even when the shell echoes nothing. Held-key repeats, releases and input the
+// assistant sends do not call it.
+func (state *State) noteTabTyping(session *Session) bool {
 	if session == nil || session.term == nil {
-		return
+		return false
 	}
 	session.term.tabTypedAt = state.now()
 	session.term.tabTypedSeen = true
+	return true
 }
 
 // tabTypingLightPulse is the strength of the open tab light's pulse for a

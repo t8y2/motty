@@ -2982,11 +2982,11 @@ func (state *State) terminalText(sessionID uint32, event app.TextEvent) app.Text
 		var scratch [16]byte
 		input := append(scratch[:0], event.Text...)
 		if state.typed(session, input) {
-			state.noteTabTyping(session)
+			pulse := state.noteTabTyping(session)
 			// The typed text is drawn at once, ahead of the server's echo; the
 			// event asks for that frame, which committed terminal text otherwise
 			// never gets.
-			redraw = t.prediction.input(t, input, state.now(), t.inputLine && !session.isLocal(), t.lastInputID)
+			redraw = t.prediction.input(t, input, state.now(), t.inputLine && !session.isLocal(), t.lastInputID) || pulse
 		}
 	case app.TextPaste:
 		if state.modal != modalNone {
@@ -3254,8 +3254,8 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 		}
 		if accepted {
 			handled.Repaint = t.applyTypedKeyPrediction(logical, state.now(), proof) || scrolled
-			if !event.Repeat {
-				state.noteTabTyping(session)
+			if !event.Repeat && state.noteTabTyping(session) {
+				handled.Repaint = true
 			}
 		} else {
 			handled.Repaint = scrolled
@@ -3322,8 +3322,8 @@ func (state *State) terminalEnter(source *Session, event gfx.KeyEvent) gfx.Event
 		return t.sendLogicalInput(wire, logical, true, true, len(logical) == 0, false)
 	}
 	if send(source) {
-		if !event.Release && !event.Repeat {
-			state.noteTabTyping(source)
+		if !event.Release && !event.Repeat && state.noteTabTyping(source) {
+			result.Repaint = true
 		}
 		if state.broadcasting(source.ID) {
 			state.forEachBroadcastPeer(source.ID, func(peer *Session) { send(peer) })
