@@ -79,6 +79,11 @@ func (state *State) recordTerminalDirectory(sessionID uint32, cwd term.Cwd, repl
 }
 
 func (state *State) acceptTerminalDirectory(session *Session, cwd term.Cwd, replay bool) {
+	// Even an unchanged path confirms the current prompt. Reopening the file
+	// panel only replays an old report and must not renew that confirmation.
+	if !replay {
+		session.term.directoryPrompt = session.term.promptVersion
+	}
 	// Deduplicate accepted reports, rather than the terminal's raw reports. A
 	// repeated prompt must not undo manual browsing, but its first trusted
 	// report still counts after a running program reported the same path.

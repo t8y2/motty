@@ -152,6 +152,7 @@ type terminal struct {
 	followSeq             uint64           // names that report, so a kept one is applied once
 	reportedHome          string           // home reported by this shell, in the same path form as cwd
 	reportedDirectory     term.Cwd         // last report accepted from this shell, rather than a running program
+	directoryPrompt       uint64           // promptVersion when the shell last reported its directory
 	promptReady           bool
 	promptStarted         bool
 	promptDirty           bool
