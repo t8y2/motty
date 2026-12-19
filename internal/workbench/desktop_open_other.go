@@ -54,6 +54,10 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 		AskPassword: request.Ask, Notify: request.Notify, Clipboard: host.Clipboard, Encrypted: request.Tunnel != nil,
 		ColorDepth: host.ColorDepth, LockKeys: request.LockKeys,
 	}
+	if request.Verify != nil {
+		typedAddress := net.JoinHostPort(host.Address, strconv.Itoa(int(host.Port)))
+		options.VerifyCertificate = func(_ string, der []byte) error { return request.Verify(typedAddress, der) }
+	}
 	if host.Protocol == protocolRDP {
 		options.Username, options.Domain = rdpAccount(host.User)
 		options.Audio = !host.NoAudio && desktopAudioOutputAvailable() // silent only when the host asked for it
@@ -73,10 +77,6 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 		options.Effects = &effects
 		options.DeferClipboardFiles = true
 		options.Width, options.Height, options.Scale = request.Width, request.Height, request.Scale
-		if request.Verify != nil {
-			typedAddress := net.JoinHostPort(host.Address, strconv.Itoa(int(host.Port)))
-			options.VerifyCertificate = func(_ string, der []byte) error { return request.Verify(typedAddress, der) }
-		}
 		// The certificate is pinned under the name the user typed, not the
 		// loopback address a tunneled connection dials.
 		session, err := rdp.Open(ctx, dial, address, options)
@@ -85,9 +85,7 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 		}
 		return session, nil
 	}
-	if !request.ViaSSH {
-		options.Username = host.User
-	}
+	options.Username = request.desktopUsername()
 	options.Encoding = host.PreferredEncoding
 	options.AskCredentials = request.AskCredentials
 	if request.VerifyServerKey != nil {
@@ -98,16 +96,14 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 	}
 	if host.Protocol == protocolSPICE {
 		options.TLS = host.SpiceTLS
-		if request.Verify != nil {
-			typedAddress := net.JoinHostPort(host.Address, strconv.Itoa(int(host.Port)))
-			options.VerifyCertificate = func(_ string, der []byte) error { return request.Verify(typedAddress, der) }
-		}
 		session, err := spicebackend.Open(ctx, dial, address, options)
 		if err != nil {
 			return nil, err
 		}
 		return session, nil
 	}
+	options.AllowUnencrypted = host.VNCAuthOnly
+	options.ServerName = host.Address
 	session, err := vnc.Open(ctx, dial, address, options)
 	if err != nil {
 		return nil, err // not the typed nil a Session would hold

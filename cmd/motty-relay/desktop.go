@@ -119,6 +119,8 @@ func openRelayDesktop(ctx context.Context, request desktopremote.Request, ask de
 	case "spice":
 		return spice.Open(ctx, dial, address, options)
 	default:
+		options.AllowUnencrypted = request.VNCAuthOnly
+		options.ServerName = request.VNCServerName
 		return vnc.Open(ctx, dial, address, options)
 	}
 }

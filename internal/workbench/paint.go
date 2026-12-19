@@ -310,6 +310,9 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 		bounds := gfx.Rect{Width: size.Width, Height: size.Height}
 		state.windowPage().Draw(canvas, bounds, state.declareShell)
 		state.paintDesktopDetails(canvas, session, bounds)
+		if state.modal == modalDesktopSecurity {
+			state.paintDesktopSecurity(canvas, bounds)
+		}
 		state.endMenus()
 		state.transfers.recordHoverPointer(canvas)
 		// The transfer tooltip is replaced by its hover preview. Keep the hit's
@@ -426,6 +429,9 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 		}, &state.popups)
 	}
 	state.settleFindPreferences(canvas)
+	if state.modal == modalDesktopSecurity {
+		state.paintDesktopSecurity(canvas, viewport)
+	}
 	state.paintQueuedSFTPHeaderMenu(canvas)
 	state.paintHostMenus(canvas, viewport)
 	state.endMenus()
@@ -988,6 +994,7 @@ func (state *State) declareShell() {
 	// and picture area in the same page, with no shell around them.
 	if session := state.fullscreenDesktop(); session != nil {
 		state.declareDesktopBody(session, gfx.Rect{Width: state.viewport.Width, Height: state.viewport.Height})
+		state.declareCommandPalette()
 		state.declareTransferProgressCards()
 		state.declareAIApprovalPopup()
 		state.declareDashboardDialog()

@@ -320,6 +320,7 @@ type savedTransport struct {
 	NoH264            bool   `json:"no_h264,omitempty"`
 	ReconnectOnResize bool   `json:"reconnect_on_resize,omitempty"`
 	Chromeless        bool   `json:"chromeless,omitempty"`
+	VNCAuthOnly       bool   `json:"vnc_auth_only,omitempty"`
 	// ColorDepth, DesktopEncoding and Effects are a desktop host's quality
 	// choices. They are written only when they differ from what a host that never
 	// chose has, so an older record stays byte-for-byte what it was.
@@ -381,6 +382,7 @@ func (host Host) transport() savedTransport {
 	case protocolVNC:
 		transport.Protocol, transport.ViaSSH, transport.Clipboard, transport.Chromeless = "vnc", host.ViaSSH, host.Clipboard, host.Chromeless
 		transport.ColorDepth, transport.DesktopEncoding = host.ColorDepth, host.PreferredEncoding
+		transport.VNCAuthOnly = host.VNCAuthOnly
 		transport.DesktopScreen = host.DesktopScreen
 		if region := host.DesktopRegion; !region.Empty() {
 			transport.DesktopRegion = &savedDesktopRegion{X: region.X, Y: region.Y, Width: region.Width, Height: region.Height}
@@ -555,6 +557,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		if !host.PreferredEncoding.Valid() {
 			host.PreferredEncoding = desktop.EncodingAuto
 		}
+		host.VNCAuthOnly = transport.VNCAuthOnly
 		host.DesktopScreen = transport.DesktopScreen
 		if region := transport.DesktopRegion; region != nil && host.DesktopScreen == 0 && region.Width > 0 && region.Height > 0 {
 			host.DesktopRegion = desktop.Rect{X: region.X, Y: region.Y, Width: region.Width, Height: region.Height}
@@ -974,7 +977,8 @@ func (host *Host) normalizeEndpoint() {
 // behind it is its own host. This is only the test for an accidental repeat, such
 // as adding or importing the same entry twice.
 func sameHost(a Host, b Host) bool {
-	return sameEndpoint(a, b) && strings.EqualFold(strings.TrimSpace(a.Label), strings.TrimSpace(b.Label))
+	return sameEndpoint(a, b) && strings.EqualFold(strings.TrimSpace(a.Label), strings.TrimSpace(b.Label)) &&
+		(a.Protocol != protocolVNC || a.VNCAuthOnly == b.VNCAuthOnly)
 }
 
 // sameHostGroup reports whether two hosts are filed under one group. A host may

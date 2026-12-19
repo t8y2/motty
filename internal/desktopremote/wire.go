@@ -37,6 +37,8 @@ type Request struct {
 	LegacyTLS             bool             `json:"legacy_tls,omitempty"`
 	RawNTLM               bool             `json:"raw_ntlm,omitempty"`
 	NoH264                bool             `json:"no_h264,omitempty"`
+	VNCAuthOnly           bool             `json:"vnc_auth_only,omitempty"`
+	VNCServerName         string           `json:"vnc_server_name,omitempty"`
 	SpiceTLS              bool             `json:"spice_tls,omitempty"`
 	Effects               *desktop.Effects `json:"effects,omitempty"`
 	LockKeys              desktop.LockKeys `json:"lock_keys,omitempty"`

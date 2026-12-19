@@ -28,6 +28,7 @@ var (
 	hitDialogRemoteAudio          = tree.ID(hostProtocolUiHits, "dialog-remote-audio")
 	hitDialogMicrophone           = tree.ID(hostProtocolUiHits, "dialog-microphone")
 	hitDialogAllMonitors          = tree.ID(hostProtocolUiHits, "dialog-all-monitors")
+	hitDialogVNCAuthOnly          = tree.ID(hostProtocolUiHits, "dialog-vnc-auth-only")
 	hitDialogStandardSecurity     = tree.ID(hostProtocolUiHits, "dialog-standard-security")
 	hitDialogStandardSecurityHelp = tree.ID(hostProtocolUiHits, "dialog-standard-security-help")
 	hitDialogSpiceTLS             = tree.ID(hostProtocolUiHits, "dialog-spice-tls")
@@ -414,7 +415,7 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 				slots.second = ui.Slot().Grow(1)
 				label := state.messages.Desktop.FieldVNCUser
 				hint := state.hostUserHint(state.messages.Desktop.VNCUserHint)
-				if editor.viaSSH {
+				if editor.viaSSH && !state.desktopRouteConfigured() {
 					label = state.messages.Desktop.FieldSSHUser
 					hint = state.hostUserHint(state.hostSystemUserHint())
 				}
@@ -810,6 +811,10 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 	case id == hitSharedFolderBrowse && editor.protocol == protocolRDP:
 		state.chooseSharedFolder()
 		return true
+	case id == hitDialogVNCAuthOnly:
+		if editor.protocol == protocolVNC {
+			editor.vncAuthOnly = !editor.vncAuthOnly
+		}
 	case id == hitDialogStandardSecurity:
 		editor.standardSecurity = !editor.standardSecurity
 		if editor.standardSecurity {
@@ -1405,7 +1410,11 @@ func (state *State) desktopRowsHeight() float32 {
 	if state.editor.protocol == protocolSPICE {
 		return spiceRowsHeight
 	}
-	return vncRowsHeight + desktopQualityRowsHeight(protocolVNC)
+	height := vncRowsHeight + desktopQualityRowsHeight(protocolVNC) + (12 + 20) + 12 + 54
+	if state.editor.viaSSH && !state.desktopRouteConfigured() {
+		height += 8 + 36
+	}
+	return height
 }
 
 // paintVNCRows paints the switches of a VNC or RDP host in the slots the host
@@ -1473,6 +1482,12 @@ func (state *State) declareHostVNCRows() {
 				}
 				_, box := state.declareDialogCheckHelp(row.id, label, row.checked(editor), 12, 0)
 				*row.help(b) = box
+			}
+		} else if editor.protocol == protocolVNC {
+			state.declareDialogCheck(hitDialogVNCAuthOnly, m.AllowVNCAuthOnly, editor.vncAuthOnly, 12, 0)
+			ui.Paragraph(m.VNCNegotiationHint, 3).FontSize(metrics.FontSizeS).LineHeight(18).Color(state.pal.muted).MarginSides(12, 0, 0, 0)
+			if editor.viaSSH && !routed {
+				ui.Paragraph(m.VNCTunnelCredentialsHint, 2).FontSize(metrics.FontSizeS).LineHeight(18).Color(state.pal.muted).MarginSides(8, 0, 0, 0)
 			}
 		}
 		ui.Slot().Height(16)
