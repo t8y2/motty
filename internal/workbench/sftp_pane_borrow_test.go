@@ -371,6 +371,51 @@ func mustSession(t *testing.T, state *State, id uint32) *Session {
 	return session
 }
 
+// remoteText is the file a server holds under name, as text.
+func remoteText(remote *workbenchSFTPRemote, name string) string {
+	remote.mu.Lock()
+	defer remote.mu.Unlock()
+	return string(remote.files[name])
+}
+
+func canvasHasText(canvas *gfx.Canvas, value string) bool {
+	for _, text := range canvas.Texts() {
+		if text.Value == value {
+			return true
+		}
+	}
+	return false
+}
+
+// holdSFTPRemovals keeps every removal on remote waiting until the returned
+// function is called.
+func holdSFTPRemovals(t *testing.T, remote *workbenchSFTPRemote) func() {
+	t.Helper()
+	gate := make(chan struct{})
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			close(gate)
+		}
+	}
+	t.Cleanup(release)
+	remote.mu.Lock()
+	remote.removeGate = gate
+	remote.mu.Unlock()
+	return release
+}
+
+// waitSFTPRemovalHeld waits until remote holds a removal at the gate.
+func waitSFTPRemovalHeld(t *testing.T, ready func(func() bool), remote *workbenchSFTPRemote) {
+	t.Helper()
+	ready(func() bool {
+		remote.mu.Lock()
+		defer remote.mu.Unlock()
+		return remote.removeHeld > 0
+	})
+}
+
 // secondServer opens another host's terminal and file panel in state, with its
 // own in-memory file server, and returns the session and that server.
 func secondServer(t *testing.T, state *State, world *world) (*Session, *workbenchSFTPRemote) {
