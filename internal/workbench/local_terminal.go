@@ -341,6 +341,9 @@ func (state *State) sessionAddress(host Host) string {
 		return host.Address
 	case host.Protocol == protocolTelnet || host.isDesktop():
 		return fmt.Sprintf("%s:%d", host.Address, host.Port)
+	case state.asksSSHUsername(host):
+		// The login is not known until the tab asks for it.
+		return fmt.Sprintf("%s:%d", host.Address, host.Port)
 	}
 	return fmt.Sprintf("%s@%s:%d", state.login(host), host.Address, host.Port)
 }

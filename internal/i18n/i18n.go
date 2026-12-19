@@ -510,6 +510,8 @@ type Messages struct {
 	SettingsDefaultSSHPortDescription        string
 	SettingsDefaultSSHUsername               string
 	SettingsDefaultSSHUsernameDescription    string
+	SettingsPromptSSHUsername                string
+	SettingsPromptSSHUsernameDescription     string
 	SettingsSSHNewHostDefaults               string
 	SettingsSSHNewHostDefaultsDescription    string
 	SettingsConnectionTimeoutDescription     string
@@ -624,6 +626,11 @@ type Messages struct {
 	SettingsLocalStartRemember               string
 	SettingsLocalStartHome                   string
 	SessionRestoreNeedsYou                   string
+	SSHUsernameNeededTitle                   string
+	SSHUsernameNeededBody                    string
+	SSHUsernamePromptDescription             string
+	SSHUsernamePromptTitleFmt                string
+	ErrSSHUsernameRequired                   string
 	TipSFTPClose                             string
 	TipFiles                                 string
 	TipFilesLocal                            string
@@ -810,6 +817,7 @@ type Messages struct {
 	FieldUser               string
 	FieldUserPlaceholder    string
 	FieldUserDefaultFmt     string
+	FieldUserAskedOnConnect string
 	FieldPassword           string
 	FieldPasswordHint       string
 	FieldPasswordKeepHint   string
@@ -903,6 +911,7 @@ type Messages struct {
 	HostTest                             string
 	HostTestRunning                      string
 	HostTestNoAddress                    string
+	HostTestNoUser                       string
 	HostTestBrokenRoute                  string
 	HostTestConnectedFmt                 string
 	HostTestHostKey                      string
