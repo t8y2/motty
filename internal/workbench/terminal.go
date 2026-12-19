@@ -3314,7 +3314,11 @@ func (state *State) terminalEnter(source *Session, event gfx.KeyEvent) gfx.Event
 				state.completionFlushPendingCycle(source)
 			}
 		}
-		return t.sendLogicalInput(wire, logical, true, true, len(logical) == 0, false)
+		accepted := t.sendLogicalInput(wire, logical, true, true, len(logical) == 0, false)
+		if accepted {
+			state.wakeTypingBehindProbe(target)
+		}
+		return accepted
 	}
 	if send(source) && state.broadcasting(source.ID) {
 		state.forEachBroadcastPeer(source.ID, func(peer *Session) { send(peer) })
