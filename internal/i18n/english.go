@@ -2043,6 +2043,7 @@ var englishAIPanel = AIPanelMessages{
 
 	MenuAskSelection:  "Ask the assistant about the selection",
 	MenuExplainOutput: "Explain recent output",
+	MenuAskFiles:      "Ask the assistant",
 	PromptSelectionFn: "About this part of the terminal:",
 	PromptExplain:     "Explain the recent output of this terminal and point out anything wrong.",
 }

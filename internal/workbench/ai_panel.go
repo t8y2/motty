@@ -370,6 +370,9 @@ type aiPanel struct {
 	// after the panel closed from inside itself, which a trapped drawer used to
 	// do for the user.
 	focusBack bool
+	// focusInput asks the next paint of the panel (docked, section, drawer, or
+	// detached window) to hand focus to the composer input once.
+	focusInput bool
 
 	// Geometry of the last paint, for the wheel and the text input.
 	rect      gfx.Rect // the whole panel; empty when it was not painted
@@ -639,6 +642,10 @@ func (state *State) aiPanelSync() {
 // setAIPanelOpen shows or hides the panel.
 func (state *State) setAIPanelOpen(open bool) {
 	ai := &state.ai
+	// Clear any pending one-shot composer focus request on both close and
+	// ordinary open so it never leaks across visibility transitions; only an
+	// explicit openAIPanelWith call arms focusInput after this returns.
+	ai.panel.focusInput = false
 	if !open {
 		state.closeDetachedSidePanel(sidePanelAssistant)
 	}
@@ -735,17 +742,38 @@ func (state *State) toggleAIPanel() {
 // openAIPanelWith shows the panel and puts prompt in the message box without
 // sending it, after whatever the user had already typed.
 func (state *State) openAIPanelWith(prompt string) {
+	if state.elevated {
+		return
+	}
 	ai := &state.ai
 	if !state.aiPanelVisible() {
 		state.toggleAIPanel()
+	} else if state.sidePanelDetached(sidePanelAssistant) {
+		state.detachSidePanelAt(sidePanelAssistant, nil)
 	}
 	ai.panel.history = false
+	ai.panel.focusInput = true
 	if existing := ai.input.String(); strings.TrimSpace(existing) != "" {
-		ai.input.Insert("\n\n" + prompt)
+		ai.input.MoveTo(utf8.RuneCountInString(existing), false)
+		sep := "\n\n"
+		if strings.HasSuffix(existing, "\n\n") {
+			sep = ""
+		} else if strings.HasSuffix(existing, "\n") {
+			sep = "\n"
+		}
+		ai.input.Insert(sep + prompt)
+	} else {
+		ai.input = text.Editor{}
+		ai.input.Insert(prompt)
+	}
+	if state.sidePanelDetached(sidePanelAssistant) {
+		if w := state.moduleWindows.panels[sidePanelAssistant]; w != nil && !w.closed && w.window != nil && !w.window.Closed() {
+			w.window.Show()
+			w.window.Invalidate()
+		}
 		return
 	}
-	ai.input = text.Editor{}
-	ai.input.Insert(prompt)
+	state.invalidateWindow()
 }
 
 // aiPanelReset forgets the layout of the conversation shown.
@@ -1823,10 +1851,135 @@ func (state *State) aiExplainOutput(session *Session) {
 	state.openAIPanelWith(state.aiReferencePrompt(session, state.messages.AIPanel.PromptExplain))
 }
 
-// A terminal-menu shortcut references its source without changing a locked
-// target. In particular, explaining B must not accidentally attach only A.
+// aiAskAboutSFTP opens and focuses the assistant composer with the full decoded
+// path(s) of the selected entries in view (or the current directory when no row
+// is selected), without sending the message or changing the Ask/Agent mode.
+func (state *State) aiAskAboutSFTP(session *Session, view *sftpView) {
+	if state.elevated || view == nil {
+		return
+	}
+	prompt := formatAIFilePrompt(sftpAskAIPaths(view))
+	if prompt == "" {
+		return
+	}
+	if ref := state.sftpAIReferenceSession(session, view); ref != nil {
+		prompt = state.aiReferencePrompt(ref, prompt)
+	}
+	if view.detached == nil && !state.sidePanelDetached(sidePanelFiles) && state.filesPanelShown() &&
+		state.viewport.Width > 0 && !state.workspaceDockPlan(state.deck.ActiveWorkspace(), state.viewport).docked(sidePanelFiles) {
+		// On a narrow window the files panel is a modal drawer whose focus trap
+		// would contend with focus; dismiss it first.
+		state.hideFilesPanel(session)
+	}
+	state.openAIPanelWith(prompt)
+	fromDetached := state.moduleWindows.detachedInput || (view.detached != nil && view.detached.detached)
+	if fromDetached && !state.sidePanelDetached(sidePanelAssistant) && state.options.Raise != nil {
+		state.options.Raise()
+	}
+}
+
+// sftpAskAIPaths returns the full decoded paths of the selected rows in view's
+// active folder, falling back to the folder's own path when nothing is selected.
+func sftpAskAIPaths(view *sftpView) []string {
+	if view == nil {
+		return nil
+	}
+	folder, local := view.active(), view.local
+	if folder == nil {
+		return nil
+	}
+	var paths []string
+	for index := range folder.rows {
+		row := &folder.rows[index]
+		if !row.selected {
+			continue
+		}
+		location := joinSFTPPath(local, folder.path, row.entry.Name)
+		if decoded := folder.displayFilename(location); decoded != "" {
+			paths = append(paths, decoded)
+		}
+	}
+	if len(paths) == 0 && folder.path != "" {
+		if decoded := folder.displayFilename(folder.path); decoded != "" {
+			paths = append(paths, decoded)
+		}
+	}
+	return paths
+}
+
+func aiInlineCodePath(location string) string {
+	if !strings.ContainsRune(location, '`') {
+		return "`" + location + "`"
+	}
+	longest, run := 0, 0
+	for _, r := range location {
+		if r == '`' {
+			run++
+			if run > longest {
+				longest = run
+			}
+		} else {
+			run = 0
+		}
+	}
+	fence := strings.Repeat("`", longest+1)
+	if strings.HasPrefix(location, "`") || strings.HasSuffix(location, "`") ||
+		strings.HasPrefix(location, " ") || strings.HasSuffix(location, " ") {
+		return fence + " " + location + " " + fence
+	}
+	return fence + location + fence
+}
+
+func formatAIFilePrompt(paths []string) string {
+	if len(paths) == 0 {
+		return ""
+	}
+	if len(paths) == 1 {
+		return aiInlineCodePath(paths[0]) + " "
+	}
+	var b strings.Builder
+	for _, p := range paths {
+		b.WriteString(aiInlineCodePath(p))
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+// sftpAIReferenceSession resolves the live terminal session that an SFTP path
+// belongs to for @mention tagging, returning nil for local panes of remote
+// sessions, dual-pane local tabs, and standalone SFTP connections without a
+// live terminal session.
+func (state *State) sftpAIReferenceSession(session *Session, view *sftpView) *Session {
+	if view == nil {
+		return nil
+	}
+	if view.local && !view.localOnly {
+		return nil
+	}
+	if view.paneTab != nil {
+		if view.paneTab.sourceSessionID == 0 {
+			return nil
+		}
+		ref, ok := state.sessionByIDPointer(view.paneTab.sourceSessionID)
+		if !ok {
+			return nil
+		}
+		return ref
+	}
+	if session == nil || session.ID == 0 {
+		return nil
+	}
+	if ref, ok := state.sessionByIDPointer(session.ID); ok {
+		return ref
+	}
+	return session
+}
+
+// A menu shortcut references its source without changing a locked target.
+// Compare against aiPersistentTarget so a detached Files sidebar for session B
+// still prefixes @B when the main window stays on session A.
 func (state *State) aiReferencePrompt(session *Session, prompt string) string {
-	if state.aiTarget().ID != sessionHandle(session.ID) {
+	if state.aiPersistentTarget().ID != sessionHandle(session.ID) {
 		for _, name := range state.mentionNames(nil) {
 			if name.session == session.ID {
 				return "@" + name.name + " " + prompt

@@ -2043,6 +2043,7 @@ var chineseAIPanel = AIPanelMessages{
 
 	MenuAskSelection:  "就所选内容询问助手",
 	MenuExplainOutput: "解释最近的输出",
+	MenuAskFiles:      "询问 AI 助手",
 	PromptSelectionFn: "关于终端中的这一段:",
 	PromptExplain:     "请解释这个终端最近的输出,并指出其中的问题。",
 }

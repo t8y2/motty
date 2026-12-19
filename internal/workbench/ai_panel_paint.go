@@ -865,6 +865,10 @@ func (state *State) declareAIPanelBody() {
 	// it there rather than through the window's central dispatcher. The action
 	// runs after the paint, as the central dispatcher did.
 	if canvas := ui.Canvas(); canvas != nil && !state.modalBlocksPanel() {
+		if panel.focusInput {
+			panel.focusInput = false
+			canvas.RequestFocusOnce(hitAIInput)
+		}
 		switch {
 		case canvas.Clicked(hitAIClose):
 			state.after(state.closeAIPanel)

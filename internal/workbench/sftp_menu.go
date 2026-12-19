@@ -41,6 +41,7 @@ var (
 	hitSFTPMenuGoToLink           = tree.ID(sftpMenuHits, "sftp-menu-go-to-link")
 	hitSFTPMenuLocateFromTerminal = tree.ID(sftpMenuHits, "sftp-menu-locate-from-terminal")
 	hitSFTPMenuRefresh            = tree.ID(sftpMenuHits, "sftp-menu-refresh")
+	hitSFTPMenuAskAI              = tree.ID(sftpMenuHits, "sftp-menu-ask-ai")
 )
 
 // sftpMenuAction is the button of the bar that a menu row stands for.
@@ -92,6 +93,8 @@ func sftpMenuAction(id gfx.ID) (gfx.ID, bool) {
 		return hitSFTPLocateFromTerminal, true
 	case hitSFTPMenuRefresh:
 		return hitSFTPRefresh, true
+	case hitSFTPMenuAskAI:
+		return hitSFTPMenuAskAI, true
 	case hitSFTPNewFile, hitSFTPNewDirectory, hitSFTPUpload, hitSFTPUploadDirectory, hitSFTPNewLink, hitSFTPSaveLinkAs, hitSFTPEditCopy,
 		hitSFTPCopyName, hitSFTPCopyPath, hitSFTPCopyCurrentPath, hitSFTPProperties, hitSFTPCopyFiles, hitSFTPPasteFiles:
 		return id, true
@@ -323,6 +326,9 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 		rows.add(components.ContextMenuItem{ID: hitSFTPCopyPath, Label: messages.SFTPWindow.CopyPath, Icon: icon(iconCopy)})
 	} else if view.active().path != "" {
 		rows.add(components.ContextMenuItem{ID: hitSFTPCopyCurrentPath, Label: messages.SFTPWindow.CopyCurrentPath, Icon: icon(iconCopy)})
+	}
+	if !state.elevated && (count > 0 || view.active().path != "") {
+		rows.add(components.ContextMenuItem{ID: hitSFTPMenuAskAI, Label: messages.AIPanel.MenuAskFiles, Icon: icon(iconBot)})
 	}
 	if count > 0 {
 		// The dialog describes one entry, or a whole selection by its counts and

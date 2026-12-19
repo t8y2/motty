@@ -2043,6 +2043,7 @@ var traditionalAIPanel = AIPanelMessages{
 
 	MenuAskSelection:  "就所選內容詢問助手",
 	MenuExplainOutput: "解釋最近的輸出",
+	MenuAskFiles:      "詢問 AI 助手",
 	PromptSelectionFn: "關於終端機中的這一段：",
 	PromptExplain:     "請解釋這個終端機最近的輸出，並指出其中的問題。",
 }
