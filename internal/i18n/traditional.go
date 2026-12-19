@@ -243,6 +243,10 @@ var TraditionalMessages = Messages{
 	},
 
 	Transfers: TransferCenterMessages{
+		NoHistory: "沒有保留的傳輸記錄", NoFailures: "沒有失敗項", UnfinishedFmt: " · 未結束 %d",
+		DownloadResults: "最近的下載", DownloadResultFmt: "共 %d 項 · 已完成 %d · 失敗 %d", NotQueuedFmt: " · 未加入佇列 %d",
+		ViewFailures: "查看失敗項", MissingFailuresFmt: "有 %d 項未保留失敗詳情",
+		HistoryLimitFmt: "傳輸歷史 · 最多保留 %d 筆，進行中的任務另計", DownloadBatch: "下載批次",
 		Pending: "待處理", ConflictTitle: "檔案已存在", ConflictPromptFmt: "%s 已存在，是否覆蓋？", ConflictBatchPromptFmt: "%s 已存在，是否覆蓋？同一批上傳還有 %d 個檔案可能發生衝突。",
 		Title: "傳輸中心", Description: "所有連線的上傳、下載與傳輸記錄", Close: "關閉傳輸中心",
 		Empty: "還沒有傳輸任務", EmptyFiltered: "暫無此類傳輸任務",
