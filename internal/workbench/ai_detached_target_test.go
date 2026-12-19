@@ -258,8 +258,18 @@ func TestDetachedAssistantTargetListClosesOnPressOutside(t *testing.T) {
 		if got := state.aiSelectedIDs(); !slices.Equal(got, beforeSelected) {
 			t.Fatalf("a press outside the host list changed the selection %v to %v", beforeSelected, got)
 		}
-		if again, ok := detachedHitByID(view, hitAITarget); !ok || again.Bounds.Width <= 0 {
+		again, ok := detachedHitByID(view, hitAITarget)
+		if !ok || again.Bounds.Width <= 0 {
 			t.Fatal("the target selector left the detached window after the list closed")
+		}
+		if err := view.Click(again.Bounds.X+again.Bounds.Width/2, again.Bounds.Y+again.Bounds.Height/2); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		if !state.ai.panel.targetOpen {
+			t.Fatal("the target selector did not open the list again after the press outside")
 		}
 	})
 }
