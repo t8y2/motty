@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -66,12 +67,22 @@ func (b *aiBackend) Sessions(ctx context.Context) ([]gate.SessionInfo, error) {
 		}
 		for index := range b.state.sessions {
 			session := &b.state.sessions[index]
-			if session.term == nil {
+			if session.term == nil || session.aiParentID != 0 {
 				continue
 			}
 			info := b.state.aiSessionInfo(session)
 			if info.Ready && info.Desktop == "" {
-				info.TerminalReady = desktopTerminalReady(session.term)
+				target := session
+				if b.state.ai.settings.terminalMode == aiTerminalIsolated {
+					if child := b.state.aiTerminalChild(session); child != nil && child.term != nil && !child.term.ended && !child.disconnected {
+						target = child
+					}
+				}
+				if aiSessionInfo(target).Ready {
+					info.TerminalReady = desktopTerminalReady(target.term)
+				} else {
+					info.TerminalReady = gate.TerminalBusy
+				}
 			}
 			info.Active = session.ID == b.state.activeSessionID
 			out = append(out, info)
@@ -89,6 +100,7 @@ func (b *aiBackend) ReadTerminal(ctx context.Context, args tools.TerminalReadArg
 		if protocol := desktopProtocol(session); protocol != "" {
 			return "", gate.DesktopSessionError(sessionHandle(session.ID), protocol)
 		}
+		session = b.state.aiReadSession(session)
 		if session.term == nil {
 			return "", errNoShell
 		}
@@ -126,13 +138,93 @@ func lastLines(text string, n int) string {
 	return strings.Join(lines, "\n")
 }
 
-func (b *aiBackend) Exec(ctx context.Context, args tools.TerminalExecArgs) (gate.ExecResult, error) {
-	exec, err := aiCall(b.state, ctx, func() (*aiExec, error) {
-		session, err := b.session(args.Session)
+// aiExecSessionTarget is the assistant terminal a shell command resolved to:
+// the logical session the model named and the terminal that actually runs the
+// command (the same session in current-terminal mode).
+type aiExecSessionTarget struct {
+	logical, target uint32
+	child           bool
+}
+
+// resolveExecTarget maps a tool call's session to the terminal the command
+// should run in, creating the paired assistant terminal when needed. Window
+// thread.
+func (b *aiBackend) resolveExecTarget(ctx context.Context, handle string) (aiExecSessionTarget, error) {
+	return aiCall(b.state, ctx, func() (aiExecSessionTarget, error) {
+		session, err := b.session(handle)
 		if err != nil {
-			return nil, err
+			return aiExecSessionTarget{}, err
 		}
-		args.Session = sessionHandle(session.ID)
+		if protocol := desktopProtocol(session); protocol != "" {
+			return aiExecSessionTarget{}, gate.DesktopSessionError(sessionHandle(session.ID), protocol)
+		}
+		target, err := b.state.aiExecSession(session, b.scoped)
+		if err != nil {
+			return aiExecSessionTarget{}, err
+		}
+		return aiExecSessionTarget{logical: session.ID, target: target.ID, child: target.ID != session.ID}, nil
+	})
+}
+
+// awaitExecTarget waits for a newly opened assistant terminal to have its
+// shell ready before the command is typed into it.
+func (b *aiBackend) awaitExecTarget(ctx context.Context, resolved aiExecSessionTarget) error {
+	if !resolved.child {
+		return nil
+	}
+	type check struct {
+		ready bool
+		err   error
+	}
+	deadline := time.NewTimer(aiTerminalStartWait)
+	defer deadline.Stop()
+	ticker := time.NewTicker(aiTerminalPollInterval)
+	defer ticker.Stop()
+	for {
+		result, err := aiCall(b.state, ctx, func() (check, error) {
+			session, ok := b.state.sessionByIDPointer(resolved.target)
+			if !ok {
+				return check{err: errNoShell}, nil
+			}
+			if failure := aiTerminalFailed(session); failure != nil {
+				return check{err: failure}, nil
+			}
+			t := session.term
+			if t == nil || t.shell == nil || !t.live || t.injection.holding() {
+				return check{}, nil
+			}
+			return check{ready: true}, nil
+		})
+		if err != nil {
+			return err
+		}
+		if result.ready {
+			return nil
+		}
+		if result.err != nil {
+			return fmt.Errorf("the assistant terminal could not start: %w", result.err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			return errors.New("the assistant terminal did not become ready in time")
+		case <-ticker.C:
+		}
+	}
+}
+
+func (b *aiBackend) Exec(ctx context.Context, args tools.TerminalExecArgs) (gate.ExecResult, error) {
+	resolved, err := b.resolveExecTarget(ctx, args.Session)
+	if err != nil {
+		return gate.ExecResult{}, err
+	}
+	if err := b.awaitExecTarget(ctx, resolved); err != nil {
+		return gate.ExecResult{}, err
+	}
+	targetHandle := sessionHandle(resolved.target)
+	exec, err := aiCall(b.state, ctx, func() (*aiExec, error) {
+		args.Session = targetHandle
 		return b.state.beginExec(args)
 	})
 	if err != nil {
@@ -181,12 +273,16 @@ func (b *aiBackend) Send(ctx context.Context, args tools.TerminalSendArgs) (int,
 func (b *aiBackend) JobStart(ctx context.Context, args tools.TerminalStartArgs) (gate.JobStatus, error) {
 	owner := gate.OutputOwner(ctx)
 	calls, _ := ctx.Value(hubCallsKey{}).(context.Context)
+	resolved, err := b.resolveExecTarget(ctx, args.Session)
+	if err != nil {
+		return gate.JobStatus{}, err
+	}
+	if err := b.awaitExecTarget(ctx, resolved); err != nil {
+		return gate.JobStatus{}, err
+	}
+	targetHandle := sessionHandle(resolved.target)
 	return aiCall(b.state, ctx, func() (gate.JobStatus, error) {
-		session, err := b.session(args.Session)
-		if err != nil {
-			return gate.JobStatus{}, err
-		}
-		return b.state.startJob(owner, tools.TerminalExecArgs{Session: sessionHandle(session.ID), Command: args.Command}, calls)
+		return b.state.startJob(owner, tools.TerminalExecArgs{Session: targetHandle, Command: args.Command}, calls)
 	})
 }
 

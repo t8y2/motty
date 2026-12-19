@@ -549,6 +549,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsAssistant, m.SettingsSecChat, m.SettingsSecChat, "")
 	row(settingsAssistant, ai.ContextLines, ai.ContextLinesDesc)
 	row(settingsAssistant, ai.SendKey, "")
+	rowSearch(settingsAssistant, ai.TerminalMode, ai.TerminalModeDesc, "ai terminal history 独立终端 命令执行终端 history pollution")
 	row(settingsAssistant, ai.Instructions, ai.InstructionsDesc)
 	group(settingsAssistant, m.SettingsSecHistory, m.SettingsSecHistory, "")
 	row(settingsAssistant, ai.History, ai.HistoryDesc)

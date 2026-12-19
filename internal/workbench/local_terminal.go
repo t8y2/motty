@@ -121,6 +121,7 @@ func (conn *localConn) shellConfig(config sshconn.ShellConfig, goos string) loca
 		Shell: conn.shell, FallbackShells: conn.fallbackShells, Args: localshell.ArgsFor(conn.shell), Cols: config.Cols, Rows: config.Rows,
 		PixelWidth: config.PixelWidth, PixelHeight: config.PixelHeight, Dir: conn.dir, Notify: config.Notify,
 		WSLUser: conn.wslUser, WSLDirectory: conn.wslDirectory, UserArgs: conn.args,
+		PrivateHistory: config.PrivateHistory,
 	}
 	shell.Env = append(conn.proxyEnvironment(), conn.env...)
 	if config.Command != "" {
@@ -158,7 +159,11 @@ func (conn *localConn) shellConfig(config sshconn.ShellConfig, goos string) loca
 		// the files panel can open and follow where the terminal is.
 		// Its startup script owns the shell's own arguments, so a shell the user
 		// gave arguments starts as itself with them and reports no folder.
-		if args := sshconn.IntegrationArgs(program, config.IntegrationToken); args != nil && len(conn.args) == 0 {
+		args := sshconn.IntegrationArgs(program, config.IntegrationToken)
+		if config.PrivateHistory {
+			args = sshconn.IntegrationArgsPrivateHistory(program, config.IntegrationToken)
+		}
+		if args != nil && len(conn.args) == 0 {
 			shell.Shell, shell.Args = "/bin/sh", args
 			shell.Integrated = true
 		}

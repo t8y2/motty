@@ -143,7 +143,17 @@ func (conn *Conn) ProbeRZ(ctx context.Context) bool {
 // prompt reporting: run them with sh. The result is nil for a shell that is not
 // a recognized absolute Bash or Zsh path, which then starts as itself.
 func IntegrationArgs(shell, token string) []string {
-	script := integrationScript(shell, token)
+	return integrationArgs(shell, token, false)
+}
+
+// IntegrationArgsPrivateHistory is IntegrationArgs for an assistant-owned
+// terminal whose shell must not keep the assistant's commands in history.
+func IntegrationArgsPrivateHistory(shell, token string) []string {
+	return integrationArgs(shell, token, true)
+}
+
+func integrationArgs(shell, token string, privateHistory bool) []string {
+	script := integrationScriptFor(shell, false, privateHistory, token)
 	if script == "" {
 		return nil
 	}
@@ -182,6 +192,17 @@ func IntegrationCommandStartMarker(token string) []byte {
 // The file starts the shell in directory when it names an existing absolute
 // path, and removes itself in the activation line.
 func (conn *Conn) UploadIntegration(ctx context.Context, shellPath, token, directory string) (string, error) {
+	return conn.uploadIntegration(ctx, shellPath, token, directory, false)
+}
+
+// UploadIntegrationPrivateHistory is UploadIntegration for an assistant-owned
+// terminal. The installed shell hooks stop recording history and discard the
+// assistant's commands from the in-memory history as well.
+func (conn *Conn) UploadIntegrationPrivateHistory(ctx context.Context, shellPath, token, directory string) (string, error) {
+	return conn.uploadIntegration(ctx, shellPath, token, directory, true)
+}
+
+func (conn *Conn) uploadIntegration(ctx context.Context, shellPath, token, directory string, privateHistory bool) (string, error) {
 	name := path.Base(shellPath)
 	if !validIntegrationToken(token) || (name != "bash" && name != "zsh") {
 		return "", ErrIntegrationUnsupported
@@ -193,9 +214,9 @@ func (conn *Conn) UploadIntegration(ctx context.Context, shellPath, token, direc
 	var body string
 	if name == "bash" {
 		body = "_motty_runtime=$(mktemp -d \"${TMPDIR:-/tmp}/motty-inject.XXXXXXXX\") || _motty_runtime=\n" +
-			start + bashWithoutAllexport(bashHooks(directoryReportFunction(false), false)+"\n"+firstPromptEraseBash) + "\n"
+			start + bashWithoutAllexport(bashHooks(directoryReportFunction(false), false, privateHistory)+"\n"+firstPromptEraseBash) + "\n"
 	} else {
-		body = start + zshIntegration(directoryReportFunction(true)) + "\n" + firstPromptEraseZsh + "\n"
+		body = start + zshIntegration(directoryReportFunction(true), privateHistory) + "\n" + firstPromptEraseZsh + "\n"
 	}
 	body = strings.ReplaceAll(body, "__MOTTY_INPUT_TOKEN__", token)
 	body = strings.ReplaceAll(body, "__MOTTY_SUFFIX__", integrationSuffix+token)
@@ -269,7 +290,7 @@ func integrationActivation(name, token, file, dir string) string {
 // a pty-only shell follows the folder but does not get their extra behaviour.
 const ptyDirectoryInstall = `__motty_encode_path() { local LC_ALL=C _motty_char _motty_hex _motty_i; _motty_path=; for ((_motty_i=0; _motty_i<${#1}; _motty_i++)); do _motty_char=${1:_motty_i:1}; case $_motty_char in [a-zA-Z0-9/._~-]) _motty_path=$_motty_path$_motty_char ;; *) printf -v _motty_hex '%%%02X' "'$_motty_char"; _motty_path=$_motty_path%${_motty_hex: -2} ;; esac; done; }
 __motty_oscdir() { local _motty_status=$?; local _motty_path=; __motty_encode_path "$PWD"; printf '\033]__MOTTY_DIRECTORY__file://%s%s\007' "${HOSTNAME:-${HOST:-}}" "$_motty_path"; if [ -n "${_motty_first_prompt-}" ]; then PS1=$_motty_first_prompt_erase$PS1; unset _motty_first_prompt; __motty_theme_separator_hide; elif [ -n "${_motty_first_prompt_erase-}" ]; then PS1=${PS1/"$_motty_first_prompt_erase"/}; __motty_theme_separator_restore; fi; return "$_motty_status"; }
-if [ -n "${BASH_VERSION-}" ]; then __motty_theme_separator_hide() { :; }; __motty_theme_separator_restore() { :; }; _motty_first_prompt_erase='\[\e]7777;motty-first-prompt\a\r\e[2K\]'; case ${PROMPT_COMMAND-} in *__motty_oscdir*) ;; *) PROMPT_COMMAND="__motty_oscdir${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;; esac; elif [ -n "${ZSH_VERSION-}" ]; then ` + promptThemeSeparator + `_motty_first_prompt_erase=$'%{\e]7777;motty-first-prompt\a\r\033[2K%}'; typeset -ga precmd_functions; case " ${precmd_functions[*]} " in *"__motty_oscdir"*) ;; *) precmd_functions+=(__motty_oscdir) ;; esac; fi; _motty_first_prompt=1`
+if [ -n "${BASH_VERSION-}" ]; then __motty_theme_separator_hide() { :; }; __motty_theme_separator_restore() { :; }; _motty_first_prompt_erase='\[\e]7777;motty-first-prompt\a\r\e[2K\]'; case ${PROMPT_COMMAND-} in *__motty_oscdir*) ;; *) PROMPT_COMMAND="__motty_oscdir${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;; esac; case ":${HISTIGNORE-}:" in *":*__MOTTY_AI__*:"*) ;; *) HISTIGNORE="${HISTIGNORE:+$HISTIGNORE:}*__MOTTY_AI__*" ;; esac; elif [ -n "${ZSH_VERSION-}" ]; then ` + promptThemeSeparator + `_motty_first_prompt_erase=$'%{\e]7777;motty-first-prompt\a\r\033[2K%}'; typeset -ga precmd_functions; case " ${precmd_functions[*]} " in *"__motty_oscdir"*) ;; *) precmd_functions+=(__motty_oscdir) ;; esac; if (( ! $+functions[__motty_ai_history_installed] )); then if (( $+functions[zshaddhistory] )); then functions -c zshaddhistory __motty_user_zshaddhistory; zshaddhistory() { if [[ $1 == *__MOTTY_AI__* ]]; then return 1; fi; __motty_user_zshaddhistory "$@"; return $?; }; else zshaddhistory() { if [[ $1 == *__MOTTY_AI__* ]]; then return 1; fi; return 0; }; fi; __motty_ai_history_installed() { :; }; fi; fi; _motty_first_prompt=1`
 
 // PtyDirectoryIntegration returns the line that installs folder reporting by
 // typing it into the running shell, for a server that will not open the command
@@ -384,6 +405,10 @@ func integrationScript(shell string, tokens ...string) string {
 // path for command-start reports that only Bash before 4.4 needs, so that it can
 // be tested on a current Bash.
 func integrationScriptWith(shell string, forceTrap bool, tokens ...string) string {
+	return integrationScriptFor(shell, forceTrap, false, tokens...)
+}
+
+func integrationScriptFor(shell string, forceTrap, privateHistory bool, tokens ...string) string {
 	suffix := ""
 	if len(tokens) > 0 && tokens[0] != "" {
 		if !validIntegrationToken(tokens[0]) {
@@ -398,7 +423,7 @@ func integrationScriptWith(shell string, forceTrap bool, tokens ...string) strin
 	if name != "bash" && name != "zsh" {
 		return ""
 	}
-	return startScript(name, directoryReportFunction(name == "zsh"), suffix, forceTrap)
+	return startScript(name, directoryReportFunction(name == "zsh"), suffix, forceTrap, privateHistory)
 }
 
 func validIntegrationToken(token string) bool {
@@ -413,7 +438,7 @@ func validIntegrationToken(token string) bool {
 // otherwise sh stays as the session leader waiting on its child, defers the
 // trapped SIGHUP when the PTY closes, and leaves foreground jobs orphaned
 // (issue #2742). Both shells remove $_motty_dir themselves once initialized.
-func startScript(name, report, suffix string, forceTrap bool) string {
+func startScript(name, report, suffix string, forceTrap, privateHistory bool) string {
 	script := `if [ -n "${2-}" ]; then cd -- "$2" 2>/dev/null; fi
 _motty_umask=$(umask)
 umask 077
@@ -424,7 +449,7 @@ trap 'exit 129' HUP
 trap 'exit 143' TERM
 `
 	if name == "bash" {
-		script += "cat > \"$_motty_dir/bashrc\" <<'MOTTY_BASH'\n" + bashIntegration(report, forceTrap) + "\nMOTTY_BASH\n" +
+		script += "cat > \"$_motty_dir/bashrc\" <<'MOTTY_BASH'\n" + bashIntegration(report, forceTrap, privateHistory) + "\nMOTTY_BASH\n" +
 			`umask "$_motty_umask"
 MOTTY_SHELL_DIR=$_motty_dir
 export MOTTY_SHELL_DIR
@@ -459,7 +484,7 @@ MOTTY_NEXT
 fi
 done
 cat >> "$_motty_dir/.zlogin" <<'MOTTY_ZSH'
-` + zshIntegration(report) + `
+` + zshIntegration(report, privateHistory) + `
 ` + firstPromptSPOffZsh + `
 if [[ -z $_motty_user_zdotdir_set && $ZDOTDIR == $HOME ]]; then unset ZDOTDIR; fi
 # command: the user's .zshrc may define an rm alias or function.
@@ -507,9 +532,9 @@ _motty_shell=$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f7)
 set -- "$_motty_shell"
 case ${_motty_shell##*/} in
 bash)
-` + startScript("bash", wslReportFunction, suffix, false) + `;;
+` + startScript("bash", wslReportFunction, suffix, false, false) + `;;
 zsh)
-` + startScript("zsh", wslReportFunction, suffix, false) + `;;
+` + startScript("zsh", wslReportFunction, suffix, false, false) + `;;
 *)
     exec "$_motty_shell" -l
     ;;
@@ -688,8 +713,8 @@ func directoryReportFunction(zsh bool) string {
 }`
 }
 
-func bashIntegration(report string, forceTrap bool) string {
-	return bashIntegrationHead + bashWithoutAllexport(bashHooks(report, forceTrap))
+func bashIntegration(report string, forceTrap bool, privateHistory ...bool) string {
+	return bashIntegrationHead + bashWithoutAllexport(bashHooks(report, forceTrap, privateHistory...))
 }
 
 // bashWithoutAllexport runs script with set -a (allexport) off and puts the
@@ -719,12 +744,16 @@ const (
 // current shell, without starting or sourcing anything. The startup wrapper
 // puts it in a private rcfile; an SSH shell receives it by injection after it
 // is already running (ADR 0025).
-func bashHooks(report string, forceTrap bool) string {
+func bashHooks(report string, forceTrap bool, privateHistory ...bool) string {
 	force := "0"
 	if forceTrap {
 		force = "1"
 	}
-	return inputEnvironmentFunction + homeReportFunction + commandFinishedFunction + report + strings.ReplaceAll(bashIntegrationTail, "__MOTTY_FORCE__", force)
+	script := inputEnvironmentFunction + homeReportFunction + commandFinishedFunction + report + strings.ReplaceAll(bashIntegrationTail, "__MOTTY_FORCE__", force)
+	if len(privateHistory) > 0 && privateHistory[0] {
+		script += bashPrivateHistory
+	}
+	return script
 }
 
 const bashIntegrationHead = `_motty_runtime=$MOTTY_SHELL_DIR
@@ -841,12 +870,32 @@ elif [[ $_motty_pc_flags != *r* ]]; then
             ;;
     esac
 fi
+# Keep the assistant's wrapper lines out of this shell's history. Bash checks
+# HISTIGNORE against the first physical line of a multi-line command, so the
+# wrapper's first line carries the tag.
+case ":${HISTIGNORE-}:" in
+    *":*__MOTTY_AI__*:"*) ;;
+    *) HISTIGNORE="${HISTIGNORE:+$HISTIGNORE:}*__MOTTY_AI__*" ;;
+esac
 # command: the user's startup files may define an rm alias or function.
 command rm -rf -- "$_motty_runtime"
 unset _motty_runtime _motty_profile _motty_pc_flags _motty_ps1_flags`
 
-func zshIntegration(report string) string {
-	return inputEnvironmentFunction + homeReportFunction + commandFinishedFunction + promptThemeSeparator + report + zshIntegrationTail
+const bashPrivateHistory = `
+# Motty assistant terminal: never load or save the user's shell history.
+# Clearing the activation line's flag keeps its cleanup from turning history
+# back on after this file turned it off.
+unset HISTFILE
+set +o history
+unset _motty_hist_on
+`
+
+func zshIntegration(report string, privateHistory ...bool) string {
+	script := inputEnvironmentFunction + homeReportFunction + commandFinishedFunction + promptThemeSeparator + report + zshIntegrationTail
+	if len(privateHistory) > 0 && privateHistory[0] {
+		script += zshPrivateHistory
+	}
+	return script
 }
 
 const zshIntegrationTail = `
@@ -944,4 +993,23 @@ __motty_emit_prompt_ready() {
 __motty_command_start() { printf '\033]133;C__MOTTY_SUFFIX__\007'; }
 typeset -ga preexec_functions
 preexec_functions=(__motty_command_start "${preexec_functions[@]}")
+# Keep the assistant's wrapper lines out of this shell's history.
+if (( ! $+functions[__motty_ai_history_installed] )); then
+    if (( $+functions[zshaddhistory] )); then
+        functions -c zshaddhistory __motty_user_zshaddhistory
+        zshaddhistory() {
+            [[ $1 == *__MOTTY_AI__* ]] && return 1
+            __motty_user_zshaddhistory "$@"
+        }
+    else
+        zshaddhistory() { [[ $1 == *__MOTTY_AI__* ]] && return 1; }
+    fi
+    __motty_ai_history_installed() { :; }
+fi
 __motty_command_start`
+
+const zshPrivateHistory = `
+# Motty assistant terminal: never load or save the user's shell history.
+unset HISTFILE
+zshaddhistory() { return 1; }
+`

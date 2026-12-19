@@ -58,6 +58,9 @@ type ShellConfig struct {
 	IntegrateShell bool
 	// IntegrationToken binds prompt readiness to this shell, not nested logins.
 	IntegrationToken string
+	// PrivateHistory asks the shell integration to keep this shell's commands
+	// out of the user's history. An assistant terminal sets it.
+	PrivateHistory bool
 	// StartDirectory is the absolute directory an integrated shell starts in. A
 	// shell that cannot be integrated, or a directory the server does not have,
 	// starts where it always does.

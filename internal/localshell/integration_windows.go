@@ -28,6 +28,11 @@ func integrateWindowsShell(config Config, program, inheritedPrompt string) Confi
 			return config // the user's arguments run something else; the report would replace it
 		}
 		script := strings.ReplaceAll(powerShellDirectoryIntegration, "__MOTTY_TOKEN__", token)
+		if config.PrivateHistory {
+			script += powerShellPrivateHistory
+		} else {
+			script += powerShellHistoryFilter
+		}
 		// No -NoLogo: the shell's own version banner is part of starting it, as
 		// in Windows Terminal, and the integration runs after it.
 		// The user's switches come first, so the integration is the command
@@ -80,4 +85,26 @@ if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') {
         return "$report$original$esc]133;B;motty=__MOTTY_TOKEN__$([char]7)"
     }
 }
+`
+
+// powerShellPrivateHistory stops the assistant terminal's PSReadLine from
+// adding commands to or saving the user's history file.
+const powerShellPrivateHistory = `
+try {
+    Set-PSReadLineOption -HistorySaveStyle SaveNothing -ErrorAction Stop
+    Set-PSReadLineOption -AddToHistoryHandler { param($line) return $false } -ErrorAction Stop
+} catch { }
+`
+
+// powerShellHistoryFilter keeps the assistant's wrapper line out of PSReadLine
+// history while preserving an existing user history handler.
+const powerShellHistoryFilter = `
+try {
+    $global:__MottyHistoryHandler = (Get-PSReadLineOption).AddToHistoryHandler
+    Set-PSReadLineOption -AddToHistoryHandler { param($line)
+        if ($line -like '*__motty_ok*') { return $false }
+        if ($global:__MottyHistoryHandler) { return & $global:__MottyHistoryHandler $line }
+        return $true
+    } -ErrorAction Stop
+} catch { }
 `

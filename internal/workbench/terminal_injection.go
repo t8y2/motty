@@ -55,6 +55,23 @@ type subshellIntegrationProber interface {
 	UploadIntegration(context.Context, string, string, string) (string, error)
 }
 
+// privateHistoryProber uploads a shell integration that also stops the shell
+// from recording history. An assistant-owned terminal uses it.
+type privateHistoryProber interface {
+	UploadIntegrationPrivateHistory(context.Context, string, string, string) (string, error)
+}
+
+func uploadShellIntegration(ctx context.Context, prober any, shellPath, token, directory string, privateHistory bool) (string, error) {
+	if privateHistory {
+		if private, ok := prober.(privateHistoryProber); ok {
+			return private.UploadIntegrationPrivateHistory(ctx, shellPath, token, directory)
+		}
+	}
+	return prober.(interface {
+		UploadIntegration(context.Context, string, string, string) (string, error)
+	}).UploadIntegration(ctx, shellPath, token, directory)
+}
+
 // subshellInjection tracks a command that switches to a new
 // interactive shell (such as sudo su, sudo -i, sudo -s, or su) so Motty can
 // re-inject shell integration once the new shell settles at its prompt.
@@ -240,6 +257,7 @@ func (state *State) startSubshellInjection(session *Session, sub subshellInjecti
 	}
 	token := t.folderToken
 	parentProbe := t.injection.probe
+	privateHistory := session.aiParentID != 0
 	result := make(chan shellProbe, 1)
 	// Preserve lastOutput/outputSeen so once probe + upload finish,
 	// beginInjection runs immediately without an extra injectionQuiet wait.
@@ -271,7 +289,7 @@ func (state *State) startSubshellInjection(session *Session, sub subshellInjecti
 				probe.directoryOnly = true
 			}
 		} else if shellPath != "" {
-			probe.line, probe.err = prober.UploadIntegration(ctx, shellPath, token, "")
+			probe.line, probe.err = uploadShellIntegration(ctx, prober, shellPath, token, "", privateHistory)
 		}
 		result <- probe
 		if state.options.Invalidate != nil {
@@ -405,8 +423,9 @@ func (state *State) startInjection(session *Session, shell Shell) {
 		path, kind, probeErr := prober.ProbeShellResult(probeCtx)
 		cancelProbe()
 		probe := shellProbe{path: path, kind: kind}
-		probe.line, probe.err = activationLine(kind, path, token, directory, -1, func() (string, error) {
-			return prober.UploadIntegration(ctx, path, token, directory)
+		privateHistory := session.aiParentID != 0
+		probe.line, probe.err = activationLine(kind, path, token, directory, -1, privateHistory, func() (string, error) {
+			return uploadShellIntegration(ctx, prober, path, token, directory, privateHistory)
 		})
 		// The uploaded integration needs a command session. A bastion that permits
 		// only the interactive shell refuses it (or the host is kept to that
@@ -435,9 +454,12 @@ func (state *State) startInjection(session *Session, shell Shell) {
 // would be subject to the host's execution policy; a Bash or Zsh reads a file
 // that upload writes to the server. Neither is available for any other shell,
 // which runs on without integration.
-func activationLine(kind shellkind.Kind, path, token, directory string, row int, upload func() (string, error)) (string, error) {
+func activationLine(kind shellkind.Kind, path, token, directory string, row int, privateHistory bool, upload func() (string, error)) (string, error) {
 	switch {
 	case kind == shellkind.PowerShell:
+		if privateHistory {
+			return sshconn.PowerShellActivationPrivateHistory(token, directory, row), nil
+		}
 		return sshconn.PowerShellActivation(token, directory, row), nil
 	case (kind == shellkind.POSIX || kind == shellkind.Unknown) && path != "":
 		return upload()
@@ -619,7 +641,11 @@ func (state *State) beginInjection(session *Session) {
 	if injection.probe.kind == shellkind.PowerShell {
 		// The line is built now, not when the shell was probed: it names the
 		// screen row the prompt is on, which the startup output has moved.
-		injection.probe.line = sshconn.PowerShellActivation(injection.token, injection.directory, t.screen.Cursor().Y)
+		if session.aiParentID != 0 {
+			injection.probe.line = sshconn.PowerShellActivationPrivateHistory(injection.token, injection.directory, t.screen.Cursor().Y)
+		} else {
+			injection.probe.line = sshconn.PowerShellActivation(injection.token, injection.directory, t.screen.Cursor().Y)
+		}
 	}
 	injection.marker = sshconn.IntegrationReadyMarker(injection.token)
 	injection.echoTag = sshconn.IntegrationEchoTag(injection.token)

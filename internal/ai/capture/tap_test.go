@@ -258,7 +258,7 @@ func TestDisplayReplacesAZshRedrawnEcho(t *testing.T) {
 func TestDisplayReplacesAHorizontallyScrolledEcho(t *testing.T) {
 	sent := Wrap("df -h", testNonce)
 	tail := "GOPAI_ " + testNonce + " $?"
-	scrolled := "{\b{ df -h" + "\x1b[?2004l\r\r\n" +
+	scrolled := "{\b{ : " + HistoryTag + "; df -h" + "\x1b[?2004l\r\r\n" +
 		"\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jcursh> \x1b[K\x1b[?2004h}\b}; printf '\\n%s%s%d\\n' " +
 		"\r\x1b[K" + tail + "\x1b[?2004l\r\r\n"
 	tp := NewTap(testNonce, 1000)
@@ -448,19 +448,19 @@ func TestLongLineBounded(t *testing.T) {
 
 func TestWrapShape(t *testing.T) {
 	cases := []struct{ in, want string }{
-		{"echo hi", "{ echo hi\n}; printf '\\n%s%s%d\\n' GOPAI_ n1 $?\n"},
-		{"echo hi # c\n\n", "{ echo hi # c\n}; printf '\\n%s%s%d\\n' GOPAI_ n1 $?\n"},
-		{"echo hi \\", "{ echo hi\n}; printf '\\n%s%s%d\\n' GOPAI_ n1 $?\n"},
-		{"echo hi \\\\", "{ echo hi \\\\\n}; printf '\\n%s%s%d\\n' GOPAI_ n1 $?\n"},
-		{"", "{ :\n}; printf '\\n%s%s%d\\n' GOPAI_ n1 $?\n"},
-		{"a\r\nb\rc\x15d\x03\x1b", "{ a\nb\ncd\n}; printf '\\n%s%s%d\\n' GOPAI_ n1 $?\n"},
-		{"a", "{ a\n}; printf '\\n%s%s%d\\n' GOPAI_ n-1;x $?\n"},
+		{"echo hi", "{ : __MOTTY_AI__; echo hi\n}; printf '\\n%s%s%d\\n' GOPAI_ n1 $?\n"},
+		{"echo hi # c\n\n", "{ : __MOTTY_AI__; echo hi # c\n}; printf '\\n%s%s%d\\n' GOPAI_ n1 $?\n"},
+		{"echo hi \\", "{ : __MOTTY_AI__; echo hi\n}; printf '\\n%s%s%d\\n' GOPAI_ n1 $?\n"},
+		{"echo hi \\\\", "{ : __MOTTY_AI__; echo hi \\\\\n}; printf '\\n%s%s%d\\n' GOPAI_ n1 $?\n"},
+		{"", "{ : __MOTTY_AI__; :\n}; printf '\\n%s%s%d\\n' GOPAI_ n1 $?\n"},
+		{"a\r\nb\rc\x15d\x03\x1b", "{ : __MOTTY_AI__; a\nb\ncd\n}; printf '\\n%s%s%d\\n' GOPAI_ n1 $?\n"},
+		{"a", "{ : __MOTTY_AI__; a\n}; printf '\\n%s%s%d\\n' GOPAI_ n-1;x $?\n"},
 	}
 	for i, c := range cases {
 		nonce := "n1"
 		if i == len(cases)-1 {
 			nonce = "n-1;x"
-			c.want = "{ a\n}; printf '\\n%s%s%d\\n' GOPAI_ n1x $?\n"
+			c.want = "{ : __MOTTY_AI__; a\n}; printf '\\n%s%s%d\\n' GOPAI_ n1x $?\n"
 		}
 		if got := string(Wrap(c.in, nonce)); got != c.want {
 			t.Errorf("%q: got %q want %q", c.in, got, c.want)
@@ -711,7 +711,7 @@ func TestDisplayToleratesPromptOutputBeforeTheWrapperEcho(t *testing.T) {
 func TestDisplayReplacesASyntaxHighlightedRedraw(t *testing.T) {
 	sent := Wrap("free -h", testNonce)
 	highlight := " \x1b[49D\x1b[33m}\x1b[39m\x1b[2C\x1b[32mp\x1b[32mr\x1b[32mi\x1b[32mn\x1b[32mt\x1b[32mf\x1b[39m \x1b[33m'\x1b[33m\\\x1b[33mn\x1b[33m%\x1b[33ms\x1b[33m%\x1b[33ms\x1b[33m%\x1b[33md\x1b[33m\\\x1b[33mn\x1b[33m'\x1b[39m\x1b[27C"
-	stream := "{\b{ free -h\x1b[?2004l\r\r\n" +
+	stream := "{\b{ : " + HistoryTag + "; free -h\x1b[?2004l\r\r\n" +
 		"\r\x1b[0m\x1b[27m\x1b[24m\x1b[Jcursh> \x1b[K\x1b[?2004h}\b}; printf '\\n%s%s%d\\n' GOPAI_ " + testNonce + " $?" + highlight + "\x1b[?2004l\r\r\n" +
 		"out\r\n\r\n" + marker(0) + "\r\nPROMPT% "
 	tp := NewTap(testNonce, 1000)

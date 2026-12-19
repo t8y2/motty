@@ -104,13 +104,22 @@ func (state *State) notePasswordPrompt(session *Session) {
 // handBackToTerminalForPassword gives the keyboard to the terminal showing an
 // assistant command's password prompt. It moves focus only when the
 // assistant panel could be holding it, the message box is empty (so a draft is
-// never interrupted), and the terminal is the one on screen.
+// never interrupted), and for an assistant-owned terminal it brings that
+// terminal's tab forward even if the user was viewing another one.
 func (state *State) handBackToTerminalForPassword(session *Session) {
-	if session == nil || session.ID != state.activeSessionID || state.activeSection != sectionTerminal {
+	if session == nil || state.modal != modalNone || !state.aiPanelVisible() || strings.TrimSpace(state.ai.input.String()) != "" {
 		return
 	}
-	if state.modal != modalNone || !state.aiPanelVisible() || strings.TrimSpace(state.ai.input.String()) != "" {
-		return
+	if session.ID != state.activeSessionID {
+		if session.aiParentID == 0 || !state.ActivatePane(session.ID) {
+			return
+		}
+		state.syncActiveSession()
+	} else if state.activeSection != sectionTerminal {
+		if session.aiParentID == 0 {
+			return
+		}
+		state.setActiveSection(sectionTerminal)
 	}
 	if focus := state.activeTerminalFocusHit(); !focus.IsZero() {
 		state.pendingFocus = focus

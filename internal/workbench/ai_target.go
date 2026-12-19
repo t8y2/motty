@@ -113,6 +113,11 @@ func (state *State) aiTarget() gate.SessionInfo {
 	}
 	if state.activeSection == sectionTerminal {
 		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.term != nil {
+			if session.aiParentID != 0 {
+				if parent, ok := state.sessionByIDPointer(session.aiParentID); ok {
+					session = parent
+				}
+			}
 			return state.aiSessionInfo(session)
 		}
 	}
