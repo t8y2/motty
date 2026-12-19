@@ -243,6 +243,10 @@ var ChineseMessages = Messages{
 	},
 
 	Transfers: TransferCenterMessages{
+		NoHistory: "没有保留的传输记录", NoFailures: "没有失败项", UnfinishedFmt: " · 未结束 %d",
+		DownloadResults: "最近的下载", DownloadResultFmt: "共 %d 项 · 已完成 %d · 失败 %d", NotQueuedFmt: " · 未入队 %d",
+		ViewFailures: "查看失败项", MissingFailuresFmt: "有 %d 项未保留失败详情",
+		HistoryLimitFmt: "传输历史 · 最多保留 %d 条，进行中的任务另计", DownloadBatch: "下载批次",
 		Pending: "待处理", ConflictTitle: "文件已存在", ConflictPromptFmt: "%s 已存在，是否覆盖？", ConflictBatchPromptFmt: "%s 已存在，是否覆盖？同一批上传还有 %d 个文件可能遇到冲突。",
 		Title: "传输中心", Description: "所有连接的上传、下载与传输记录", Close: "关闭传输中心",
 		Empty: "还没有传输任务", EmptyFiltered: "暂无此类传输任务",
