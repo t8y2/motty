@@ -178,8 +178,8 @@ func (b *aiBackend) awaitExecTarget(ctx context.Context, resolved aiExecSessionT
 	}
 	deadline := time.NewTimer(aiTerminalStartWait)
 	defer deadline.Stop()
-	ticker := time.NewTicker(aiTerminalPollInterval)
-	defer ticker.Stop()
+	poll := time.NewTimer(aiTerminalPollInterval)
+	defer poll.Stop()
 	for {
 		result, err := aiCall(b.state, ctx, func() (check, error) {
 			session, ok := b.state.sessionByIDPointer(resolved.target)
@@ -209,7 +209,8 @@ func (b *aiBackend) awaitExecTarget(ctx context.Context, resolved aiExecSessionT
 			return ctx.Err()
 		case <-deadline.C:
 			return errors.New("the assistant terminal did not become ready in time")
-		case <-ticker.C:
+		case <-poll.C:
+			poll.Reset(aiTerminalPollInterval)
 		}
 	}
 }
