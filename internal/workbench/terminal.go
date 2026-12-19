@@ -135,12 +135,16 @@ type terminal struct {
 	probeRefusalTold bool
 	// noShellTold records that a keystroke into a tab with no shell has already
 	// been explained, so the status line is not rewritten on every key.
-	noShellTold           bool
-	skippedEndpoint       sshconn.Endpoint
-	skippedRole           sshconn.EndpointRole
-	skipsTold             int
-	live                  bool             // the shell has spoken, or ended: the screen is the page to show
-	inputSent             bool             // the user, or an autofill answer, wrote to the shell: it did not end on its own
+	noShellTold     bool
+	skippedEndpoint sshconn.Endpoint
+	skippedRole     sshconn.EndpointRole
+	skipsTold       int
+	live            bool // the shell has spoken, or ended: the screen is the page to show
+	inputSent       bool // the user, or an autofill answer, wrote to the shell: it did not end on its own
+	// tabTypedAt and tabTypedSeen record the user's last accepted keystroke,
+	// which pulses the open tab's connection light; they are transient.
+	tabTypedAt            time.Duration
+	tabTypedSeen          bool
 	ended                 bool             // the shell finished, or never started
 	endedClean            bool             // it finished with no error: a clean exit, as an exit status of zero
 	shellOpened           time.Duration    // when the shell was asked for, to give a silent one up
@@ -2978,6 +2982,7 @@ func (state *State) terminalText(sessionID uint32, event app.TextEvent) app.Text
 		var scratch [16]byte
 		input := append(scratch[:0], event.Text...)
 		if state.typed(session, input) {
+			state.noteTabTyping(session)
 			// The typed text is drawn at once, ahead of the server's echo; the
 			// event asks for that frame, which committed terminal text otherwise
 			// never gets.
@@ -3249,6 +3254,9 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 		}
 		if accepted {
 			handled.Repaint = t.applyTypedKeyPrediction(logical, state.now(), proof) || scrolled
+			if !event.Repeat {
+				state.noteTabTyping(session)
+			}
 		} else {
 			handled.Repaint = scrolled
 		}
@@ -3313,8 +3321,13 @@ func (state *State) terminalEnter(source *Session, event gfx.KeyEvent) gfx.Event
 		}
 		return t.sendLogicalInput(wire, logical, true, true, len(logical) == 0, false)
 	}
-	if send(source) && state.broadcasting(source.ID) {
-		state.forEachBroadcastPeer(source.ID, func(peer *Session) { send(peer) })
+	if send(source) {
+		if !event.Release && !event.Repeat {
+			state.noteTabTyping(source)
+		}
+		if state.broadcasting(source.ID) {
+			state.forEachBroadcastPeer(source.ID, func(peer *Session) { send(peer) })
+		}
 	}
 	return result
 }

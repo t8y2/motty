@@ -754,7 +754,16 @@ func (state *State) paintWorkspaceTabParts(canvas *gfx.Canvas, strip gfx.Rect, t
 			} else {
 				light = tab.light.Rect()
 			}
-			paintLight(canvas, light.X+light.Width/2, light.Y+light.Height/2, kind, dot, tab.background)
+			pulse := float32(0)
+			halo := lightHalo
+			if tab.compact {
+				halo = compactLightHalo
+			}
+			active := state.activeSection == sectionTerminal && state.deck.ActiveWorkspace() == tab.workspace.ID
+			if active && kind == lightOn {
+				pulse = state.tabTypingLightPulse(canvas, session)
+			}
+			paintLightPulse(canvas, light.X+light.Width/2, light.Y+light.Height/2, kind, dot, tab.background, pulse, halo)
 		}
 		if tab.workspace.ID != 0 {
 			state.openTabMenuOn(canvas, tab.workspace.ID, tab.id, tab.closeID)

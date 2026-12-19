@@ -33,13 +33,21 @@ func tabColored(color string) bool {
 const (
 	// A coloured tab at rest or under the pointer keeps the palette's quiet fill
 	// with a faint wash of its colour, so the tab stays recessed. The open tab is
-	// the one tab that shows its colour at full strength: a solid fill with a
-	// border close to the pure colour. The two are far apart because the rest of
-	// the tabs are held back, not because the open one is pushed brighter, which
-	// a bright colour has no room for.
+	// the one tab that shows its colour: a soft tint of it in the fill with a
+	// clear border carrying the colour. Both stay gentle: a solid colour or a
+	// near-pure stroke reads as a bright block beside the calm greys around it.
 	tabColorWash       = float32(.12)
-	tabColorActiveTint = float32(.46)
-	tabColorBorderTint = float32(.55)
+	tabColorActiveTint = float32(.34)
+	tabColorBorderTint = float32(.60)
+
+	// An open tab without a colour takes the accent as its outline, and in the
+	// dark palette a wash of it in the fill, so it reads as the selected pill
+	// without a mark of its own. The light palette already has the brightest
+	// active fill, so mixing its accent there would dull it. The outline is
+	// mixed only part way to the accent, which keeps it a quiet line instead of
+	// a hard dark or white rim.
+	tabActiveBorderTint = float32(.50)
+	tabActiveAccentWash = float32(.12)
 
 	// tabColorInkFloor is the least contrast a tab's name may fall to over its
 	// fill. Painted names are small and medium weight, where 4.5:1 is the
@@ -57,6 +65,9 @@ const (
 // strongest form its name can be read over.
 func tabFill(pal *palette, base gfx.Color, color string, active bool) gfx.Color {
 	if !tabColored(color) {
+		if active && pal.dark {
+			return base.Mix(pal.accent, tabActiveAccentWash)
+		}
 		return base
 	}
 	if !active {
@@ -79,11 +90,23 @@ func tabBorderColor(pal *palette, color string, active bool) gfx.Color {
 	if !active {
 		return pal.line
 	}
+	if !tabColored(color) {
+		return pal.windowStroke.Mix(pal.accent, tabActiveBorderTint)
+	}
 	return tintHostSurface(pal.windowStroke, color, tabColorBorderTint)
 }
 
+// tabShadow is the elevation of a tab: the open tab is raised above the strip
+// with Viva's shadow-sm, which is the level meant for a selected tab.
+func tabShadow(active bool) gfx.ShadowLevel {
+	if active {
+		return gfx.ShadowSM
+	}
+	return gfx.ShadowNone
+}
+
 // tabNumberInk dims a tab's number beside its name. The open coloured tab has
-// no contrast to spare for that, so its number keeps the name's ink.
+// less contrast to spare for that, so its number keeps the name's ink.
 func tabNumberInk(foreground gfx.Color, color string, active bool) gfx.Color {
 	if active && tabColored(color) {
 		return foreground

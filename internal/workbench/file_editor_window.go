@@ -772,7 +772,7 @@ func (m *fileWindowManager) declareDocumentTabRows(activeDocument *fileDocument,
 		}
 		width := m.tabStrip.tabWidth
 		row := ui.Row().Size(width, barTabHeight).Shrink(0).MarginSides(0, barGap, 0, first).
-			PadSides(0, 3, 0, 4).Items(ui.Center).Radius(radius.item).Border(1, edge).Background(fill).
+			PadSides(0, 3, 0, 4).Items(ui.Center).Radius(radius.item).Border(1, edge).Background(fill).Shadow(tabShadow(active)).
 			HitWith(id, label, gfx.HitOptions{
 				Role: gfx.RoleTab, Selected: active, Hint: hint,
 			})

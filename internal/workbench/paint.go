@@ -1411,7 +1411,7 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 	row.Glide(tabGlideMotion, scroll)
 	entry.box, entry.glided, entry.glideScroll = row, true, scroll
 	row.
-		PadSides(0, 3, 0, 4).Items(ui.Center).Radius(radius.item).Border(1, edge).Background(fill).
+		PadSides(0, 3, 0, 4).Items(ui.Center).Radius(radius.item).Border(1, edge).Background(fill).Shadow(tabShadow(active)).
 		HitWith(id, label, tabOptions).Children(func() {
 		if compact {
 			ui.Spacer()
