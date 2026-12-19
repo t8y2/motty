@@ -429,6 +429,9 @@ type Messages struct {
 	SettingsTabBackupScope         string
 	SettingsTabBackupFile          string
 	SettingsRestoreDefaultsTabBody string
+	// SettingsRestoreDefaultsChangedFmt is the page's Restore button while some
+	// of its options are not the defaults: it names how many the press puts back.
+	SettingsRestoreDefaultsChangedFmt string
 	// Shorter names of the sub-pages, for a strip too narrow for the full ones.
 	SettingsTabTerminalInputShort  string
 	SettingsTabTerminalAssistShort string

@@ -1385,6 +1385,9 @@ func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notif
 		saveErr = errors.New("configuration store is unavailable")
 	default:
 		snapshot := state.snapshotWithHosts(state.lastSaved().Hosts)
+		// The marks are what the file will hold once this save lands: the pages
+		// read them from this snapshot, not from the last save.
+		state.refreshChangedSettings(snapshot)
 		result := state.persisted.commit(snapshot, expected...)
 		state.persist.catalog = savedCatalog{snapshot.Hosts, snapshot.LoginSteps}
 		saveErr = state.finishCommit(result, flushSync, notify)
@@ -1627,6 +1630,8 @@ func (state *State) reloadSettings() error {
 	language := state.language
 	state.restoreSettings(saved)
 	state.setBase(base)
+	// The marks are the store's, which this window has just read back.
+	state.refreshChangedSettings(saved)
 	// The next save compares against the base just read: the change is already
 	// in the store, and writing it back would only hand it round again.
 	state.forgetSaved()

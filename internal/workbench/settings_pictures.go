@@ -49,6 +49,7 @@ func settingsPictureRow[T comparable](page *settingsPage, scope gfx.Scope, label
 	view.pictures = append(view.pictures, settingsPictureGroup{scope: scope, count: len(choices)})
 	page.separator()
 	row := ui.Column().MinHeight(page.rowHeight).PadSides(12, settingsRowPadX, 12, settingsRowPadX).Gap(8)
+	page.markRow(row)
 	page.matchAnchor(label, row, 0)
 	row.Children(func() {
 		ui.Column().FillWidth().Children(func() {
@@ -225,6 +226,7 @@ func (page *settingsPage) pictureOption(box ui.Box, id gfx.ID, label string, cho
 // Appearance previews share the line equally. At narrow widths use two
 // complete pairs, keeping the original radio order across lines.
 func (state *State) paintAppearanceMode(page *settingsPage) {
+	page.editing("theme")
 	pal := state.pal
 	const gap = float32(16)
 	cols := len(settingsAppearanceChoices)

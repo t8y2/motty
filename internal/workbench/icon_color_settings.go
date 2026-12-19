@@ -16,6 +16,7 @@ func (state *State) paintIconColorSetting(page *settingsPage) {
 	)
 	view := &state.settings
 	view.pictures = append(view.pictures, settingsPictureGroup{scope: hitSettingsPictureIcon, count: len(settingsIconColorChoices)})
+	page.editing("icon_color")
 	page.lineSlot(gfx.ID{}, m.SettingsIconColor, "", pitch*float32(len(settingsIconColorChoices)), true, func() {
 		ui.Flow().FillWidth().Justify(ui.End).Children(func() {
 			for i, option := range settingsIconColorChoices {

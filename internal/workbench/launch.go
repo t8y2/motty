@@ -730,6 +730,7 @@ func (state *State) paintTrayIconSetting(page *settingsPage) {
 	if state.trayIconOff {
 		hint = m.GeneralTrayIconDescription
 	}
+	page.editing("tray_icon_off")
 	page.toggleRow(m.GeneralTrayIcon, hint, !state.trayIconOff, hitSettingsTrayIconToggle)
 }
 

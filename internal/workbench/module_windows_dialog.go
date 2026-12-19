@@ -67,6 +67,7 @@ func (state *State) paintModuleWindowsSettingsRow(page *settingsPage) {
 		editor.summaryFmt = mw.SummaryDetachedFmt
 		editor.summaryMain = mw.SummaryAllMain
 	}
+	page.editing("module_windows")
 	page.valueActionRow(mw.Group, "", editor.summary, false,
 		components.ButtonAction{ID: hitModuleWindowsSettingsOpen, Label: state.messages.Toolbars.Customize, Variant: components.ButtonDefault})
 }
