@@ -343,7 +343,7 @@ func (state *State) rebuildHostSideRows() {
 	rows = append(rows, hostSideRow{Kind: hostSideRowAll})
 	// The ungrouped hosts have no folder row, so their filter row is the way to
 	// them while the tree stands in for the chips. Like the group rows, it is
-	// listed only while the search and group filters leave a host to show; its
+	// listed only while the search, protocol and tag filters leave a host to show; its
 	// count is the ungrouped hosts the list beside it draws, so choosing the row
 	// never leads to an empty list.
 	if bucket := state.hostGroupIndex(""); bucket >= 0 {
@@ -362,8 +362,8 @@ func (state *State) rebuildHostSideRows() {
 	state.hostSideRows = rows
 }
 
-// visibleUngroupedHosts counts the hosts in no group that the search and group
-// filters leave in the list beside the tree.
+// visibleUngroupedHosts counts ungrouped hosts in the search, protocol and tag
+// scope. The selected group filters the list, never its navigation destinations.
 func (state *State) visibleUngroupedHosts() int {
 	count := 0
 	for _, index := range state.visible {
@@ -371,7 +371,7 @@ func (state *State) visibleUngroupedHosts() int {
 			continue
 		}
 		host := state.hosts[index]
-		if hostGroupIsBucket(host.Group) && state.inHostFilter(host) {
+		if hostGroupIsBucket(host.Group) {
 			count++
 		}
 	}

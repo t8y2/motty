@@ -305,6 +305,7 @@ func TestHostSideTreeOffersTheUngroupedFilter(t *testing.T) {
 // back when the filter lets the ungrouped hosts through.
 func TestHostSideUngroupedFilterFollowsAProtocolFilter(t *testing.T) {
 	state := ungroupedTreeState(t)
+	state.setHostFilter(true, "A")
 	// The one telnet host sits in a group, so the filter has a group to show
 	// while every ungrouped host stays out of it.
 	state.hosts[2].Protocol = protocolTelnet
@@ -336,6 +337,7 @@ func TestHostSideUngroupedFilterFollowsAProtocolFilter(t *testing.T) {
 // search shows, as the list beside the tree draws them.
 func TestHostSideUngroupedFilterFollowsASearch(t *testing.T) {
 	state := ungroupedTreeState(t)
+	state.setHostFilter(true, "A")
 	typeSearch(state, "a1")
 	paintAt(state, hostSideFoldWindow)
 	if row := hostSideUngroupedRow(state); row >= 0 {
@@ -405,5 +407,40 @@ func TestHostSideTreeHasNoUngroupedRowWithoutUngroupedHosts(t *testing.T) {
 	state := hostSideFoldState(t)
 	if row := hostSideUngroupedRow(state); row >= 0 {
 		t.Fatalf("the tree lists an ungrouped row %d with no ungrouped hosts: %+v", row, state.hostSideRows)
+	}
+}
+
+// Selecting a folder narrows the list, but keeps the other destinations in
+// the navigator available without a detour through All.
+func TestHostSideCanChooseUngroupedFromNamedGroup(t *testing.T) {
+	state := ungroupedTreeState(t)
+	group := hostSideRowOf(state, "A")
+	if group < 0 {
+		t.Fatal("missing named group")
+	}
+	clickHostSideTreeRow(t, state, group)
+	if !state.hostFilterOn || state.hostFilter != "A" {
+		t.Fatal("named group was not selected")
+	}
+	row := hostSideUngroupedRow(state)
+	if row < 0 {
+		t.Fatal("selecting a named group hid the ungrouped destination")
+	}
+	if count := state.hostSideRows[row].Count; count != 2 {
+		t.Fatalf("ungrouped count = %d, want 2", count)
+	}
+	clickHostSideTreeRow(t, state, row)
+	if !state.hostFilterOn || state.hostFilter != "" {
+		t.Fatal("could not navigate directly to ungrouped hosts")
+	}
+	for _, label := range []string{"IP1", "IP2"} {
+		if hostRowOf(state, label) < 0 {
+			t.Errorf("ungrouped destination lost %s", label)
+		}
+	}
+	for _, label := range []string{"a1", "b1", "c1"} {
+		if hostRowOf(state, label) >= 0 {
+			t.Errorf("ungrouped destination retained %s", label)
+		}
 	}
 }
