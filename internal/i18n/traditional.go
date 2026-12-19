@@ -3206,6 +3206,8 @@ var traditionalTools = ToolsMessages{
 	DropUploadingFmt:                "正在把拖入的 %d 項上傳到 %s",
 	DropUploadHint:                  "拖曳到此處上傳",
 	DropTerminalUploadFmt:           "鬆開即上傳到 %s",
+	DropShellFolder:                 "終端目前目錄",
+	DropChooseSFTPFolder:            "請在檔案面板選擇目錄，用登入帳戶透過 SFTP 上傳。",
 	DropTerminalDoneFmt:             "已上傳 %d 項到 %s",
 	DropTerminalFailedFmt:           "%d/%d 項上傳到 %s 失敗：%s",
 	DropRZNotStarted:                "rz 未能啟動，目前目錄可能無法存取或遠端未安裝 rz。",

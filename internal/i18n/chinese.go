@@ -3207,6 +3207,8 @@ var chineseTools = ToolsMessages{
 	DropUploadingFmt:                "正在把拖入的 %d 项上传到 %s",
 	DropUploadHint:                  "拖动到此处上传",
 	DropTerminalUploadFmt:           "松开即上传到 %s",
+	DropShellFolder:                 "终端当前目录",
+	DropChooseSFTPFolder:            "请在文件面板选择目录，用登录账户通过 SFTP 上传。",
 	DropTerminalDoneFmt:             "已上传 %d 项到 %s",
 	DropTerminalFailedFmt:           "%d/%d 项上传到 %s 失败:%s",
 	DropRZNotStarted:                "rz 未能启动，当前目录可能不可访问或远端未安装 rz。",

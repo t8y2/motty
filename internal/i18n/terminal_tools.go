@@ -802,6 +802,8 @@ type ToolsMessages struct {
 	DropUploadingFmt                string
 	DropUploadHint                  string
 	DropTerminalUploadFmt           string
+	DropShellFolder                 string
+	DropChooseSFTPFolder            string
 	DropTerminalDoneFmt             string
 	DropTerminalFailedFmt           string
 	DropRZNotStarted                string
