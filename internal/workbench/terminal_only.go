@@ -125,6 +125,11 @@ func (state *State) closeTerminalOnlyPanels() {
 	if state.monitorShown(state.deck.ActiveWorkspace()) {
 		state.closeMonitor()
 	}
+	for i := len(state.remoteWindows) - 1; i >= 0; i-- {
+		if w := state.remoteWindows[i]; w != nil && !w.closed && w.inMainPanel {
+			w.dispose()
+		}
+	}
 	for _, workspace := range state.deck.Workspaces(nil) {
 		if context, ok := state.deck.Context(workspace.ID); ok && (context.Open || context.MonitorOpen) {
 			if context.MonitorOpen {

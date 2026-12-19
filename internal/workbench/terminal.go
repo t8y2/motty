@@ -3614,6 +3614,12 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	if state.noteSidebarVisible() && pointInRect(event.X, event.Y, state.noteSidebarState().bounds) {
 		return gfx.EventResult{Handled: true}
 	}
+	// Docked Processes/Containers panels take scrollable wheels through the page;
+	// any leftover wheel over their header, toolbars, footer, or list bounds
+	// stays in the panel instead of leaking to the adjacent terminal.
+	if state.activeSection == sectionTerminal && state.dockedRemoteToolAtPoint(event.X, event.Y) != nil {
+		return gfx.EventResult{Handled: true}
+	}
 	if _, local, ok := state.decodePaneHit(event.Target); ok {
 		// The wheel scrolls the pane under the pointer and leaves the active
 		// pane where it is: activation is for a press. The bodies are part of the

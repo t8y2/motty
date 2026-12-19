@@ -18,6 +18,8 @@ const (
 	moduleNotesPanel
 	moduleAssistantPanel
 	moduleDocuments
+	moduleProcesses
+	moduleContainers
 	detachableModuleCount
 )
 
@@ -39,7 +41,8 @@ type savedModuleFrame struct {
 }
 
 // savedModuleWindows persists each detachable module's default opening mode
-// ("main" or "window"; omitted while "main") and its last floating window rect.
+// ("main" or "window"; omitted while matching m.defaultMode()) and its last
+// floating window rect.
 type savedModuleWindows struct {
 	SFTPWorkspace  string                      `json:"sftp_workspace,omitempty"`
 	FilesPanel     string                      `json:"files_panel,omitempty"`
@@ -47,6 +50,8 @@ type savedModuleWindows struct {
 	NotesPanel     string                      `json:"notes_panel,omitempty"`
 	AssistantPanel string                      `json:"assistant_panel,omitempty"`
 	Documents      string                      `json:"documents,omitempty"`
+	Processes      string                      `json:"processes,omitempty"`
+	Containers     string                      `json:"containers,omitempty"`
 	Frames         map[string]savedModuleFrame `json:"frames,omitempty"`
 }
 
@@ -105,8 +110,23 @@ func (m detachableModule) key() string {
 		return "assistant_panel"
 	case moduleDocuments:
 		return "documents"
+	case moduleProcesses:
+		return "processes"
+	case moduleContainers:
+		return "containers"
 	}
 	return ""
+}
+
+// defaultMode returns the built-in default opening host for m. Processes and
+// Containers default to standalone system windows to preserve existing UX; all
+// other workbench modules default to the main window.
+func (m detachableModule) defaultMode() moduleWindowMode {
+	switch m {
+	case moduleProcesses, moduleContainers:
+		return moduleModeWindow
+	}
+	return moduleModeMain
 }
 
 func (m detachableModule) sidePanel() (sidePanel, bool) {
@@ -119,6 +139,10 @@ func (m detachableModule) sidePanel() (sidePanel, bool) {
 		return sidePanelNotes, true
 	case moduleAssistantPanel:
 		return sidePanelAssistant, true
+	case moduleProcesses:
+		return sidePanelProcesses, true
+	case moduleContainers:
+		return sidePanelContainers, true
 	}
 	return 0, false
 }
@@ -133,6 +157,10 @@ func sidePanelDetachable(panel sidePanel) (detachableModule, bool) {
 		return moduleNotesPanel, true
 	case sidePanelAssistant:
 		return moduleAssistantPanel, true
+	case sidePanelProcesses:
+		return moduleProcesses, true
+	case sidePanelContainers:
+		return moduleContainers, true
 	}
 	return 0, false
 }
@@ -149,6 +177,10 @@ func (m detachableModule) icon() uint8 {
 		return iconBot
 	case moduleDocuments:
 		return iconFilePen
+	case moduleProcesses:
+		return iconProcess
+	case moduleContainers:
+		return iconDocker
 	}
 	return iconFolderOpen
 }
@@ -167,6 +199,8 @@ func (m detachableModule) defaultSize() (width, height int) {
 		return 480, 760
 	case moduleDocuments:
 		return 980, 720
+	case moduleProcesses, moduleContainers:
+		return 1240, 800
 	}
 	return 640, 640
 }
@@ -185,22 +219,30 @@ func (m detachableModule) minSize() (width, height int) {
 		return 340, 420
 	case moduleDocuments:
 		return 560, 420
+	case moduleProcesses, moduleContainers:
+		return remoteToolsMinWidth, remoteToolsMinHeight
 	}
 	return 320, 320
 }
 
-func (m moduleWindowMode) savedName() string {
+func (m moduleWindowMode) savedNameFor(mod detachableModule) string {
+	if m == mod.defaultMode() {
+		return ""
+	}
 	if m == moduleModeWindow {
 		return "window"
 	}
-	return ""
+	return "main"
 }
 
-func moduleWindowModeFromSaved(value string) moduleWindowMode {
-	if value == "window" {
+func moduleWindowModeFromSaved(mod detachableModule, value string) moduleWindowMode {
+	switch value {
+	case "window":
 		return moduleModeWindow
+	case "main":
+		return moduleModeMain
 	}
-	return moduleModeMain
+	return mod.defaultMode()
 }
 
 func (state *State) moduleLabel(m detachableModule) string {
@@ -218,6 +260,10 @@ func (state *State) moduleLabel(m detachableModule) string {
 		return mw.AssistantPanel
 	case moduleDocuments:
 		return mw.Documents
+	case moduleProcesses:
+		return mw.Processes
+	case moduleContainers:
+		return mw.Containers
 	}
 	return ""
 }
@@ -237,6 +283,10 @@ func (state *State) moduleDescription(m detachableModule) string {
 		return mw.AssistantPanelDesc
 	case moduleDocuments:
 		return mw.DocumentsDesc
+	case moduleProcesses:
+		return mw.ProcessesDesc
+	case moduleContainers:
+		return mw.ContainersDesc
 	}
 	return ""
 }
@@ -287,8 +337,18 @@ func (saved *savedModuleWindows) field(m detachableModule) *string {
 		return &saved.AssistantPanel
 	case moduleDocuments:
 		return &saved.Documents
+	case moduleProcesses:
+		return &saved.Processes
+	case moduleContainers:
+		return &saved.Containers
 	}
 	return nil
+}
+
+func (state *State) initModuleWindows() {
+	for m := detachableModule(0); m < detachableModuleCount; m++ {
+		state.moduleWindows.modes[m] = m.defaultMode()
+	}
 }
 
 // modalBlocksPanel reports whether an open main-window modal dialog should
@@ -349,7 +409,7 @@ func (state *State) savedModuleWindows() *savedModuleWindows {
 	var out savedModuleWindows
 	hasAny := false
 	for m := detachableModule(0); m < detachableModuleCount; m++ {
-		if name := state.moduleWindows.modes[m].savedName(); name != "" {
+		if name := state.moduleWindows.modes[m].savedNameFor(m); name != "" {
 			if slot := out.field(m); slot != nil {
 				*slot = name
 				hasAny = true
@@ -377,7 +437,7 @@ func (state *State) savedModuleWindows() *savedModuleWindows {
 }
 
 func (state *State) restoreModuleWindows(saved *savedModuleWindows) {
-	state.moduleWindows.modes = [detachableModuleCount]moduleWindowMode{}
+	state.initModuleWindows()
 	state.moduleWindows.frames = [detachableModuleCount]gfx.Rect{}
 	state.moduleWindows.hasFrame = [detachableModuleCount]bool{}
 	if saved == nil {
@@ -385,7 +445,7 @@ func (state *State) restoreModuleWindows(saved *savedModuleWindows) {
 	}
 	for m := detachableModule(0); m < detachableModuleCount; m++ {
 		if slot := saved.field(m); slot != nil {
-			state.moduleWindows.modes[m] = moduleWindowModeFromSaved(*slot)
+			state.moduleWindows.modes[m] = moduleWindowModeFromSaved(m, *slot)
 		}
 		if saved.Frames != nil {
 			if f, ok := saved.Frames[m.key()]; ok {
