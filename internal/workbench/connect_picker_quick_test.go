@@ -504,3 +504,271 @@ func TestConnectPickerQuickConnectRecentAndWorkspacesViews(t *testing.T) {
 		}
 	}
 }
+
+func newConnectPickerTreeState(t *testing.T) *State {
+	t.Helper()
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	state.hosts = []Host{
+		{ID: 1, Label: "dev-box", Address: "10.0.0.1", User: "root", Port: 22, Protocol: protocolSSH, Group: "dev"},
+		{ID: 2, Label: "prod-web-1", Address: "10.0.0.2", User: "root", Port: 22, Protocol: protocolSSH, Group: "prod/web"},
+		{ID: 3, Label: "prod-web-2", Address: "10.0.0.3", User: "root", Port: 22, Protocol: protocolSSH, Group: "prod/web"},
+		{ID: 4, Label: "prod-db", Address: "10.0.0.4", User: "root", Port: 22, Protocol: protocolSSH, Group: "prod/db"},
+		{ID: 5, Label: "ops-win", Address: "10.0.0.5", User: "root", Port: 22, Protocol: protocolSSH, Group: "ops/win"},
+	}
+	for index := range state.hosts {
+		state.hosts[index].finish()
+	}
+	state.refreshHostGroups()
+	state.openConnectPicker()
+	return state
+}
+
+func connectPickerVisibleRowByFoldKey(t *testing.T, state *State, key string) (int, commandPaletteEntry) {
+	t.Helper()
+	for row, index := range state.commandPalette.visible {
+		entry := state.commandPalette.entries[index]
+		if entry.foldKey == key {
+			return row, entry
+		}
+	}
+	t.Fatalf("connect picker fold row %q is not visible", key)
+	return -1, commandPaletteEntry{}
+}
+
+func connectPickerVisibleRowByLabel(t *testing.T, state *State, label string) (int, commandPaletteEntry) {
+	t.Helper()
+	for row, index := range state.commandPalette.visible {
+		entry := state.commandPalette.entries[index]
+		if !entry.header && entry.label == label {
+			return row, entry
+		}
+	}
+	t.Fatalf("connect picker host row %q is not visible", label)
+	return -1, commandPaletteEntry{}
+}
+
+func connectPickerVisibleLabelShown(state *State, label string) bool {
+	for _, entry := range connectPickerVisibleEntries(state) {
+		if !entry.header && entry.label == label {
+			return true
+		}
+	}
+	return false
+}
+
+func TestConnectPickerTreeGroupsNested(t *testing.T) {
+	state := newConnectPickerTreeState(t)
+	entries := connectPickerVisibleEntries(state)
+	if len(entries) == 0 || entries[0].target != hitConnectPickLocal {
+		t.Fatal("the picker should still start with the Local Terminal row")
+	}
+
+	prodRow, prod := connectPickerVisibleRowByFoldKey(t, state, "prod")
+	if !prod.header || !prod.folds() || prod.expanded || prod.depth != 0 || prod.label != "prod" || prod.detail != "(3)" {
+		t.Fatalf("prod row = %+v, want a closed top-level fold row with count (3)", prod)
+	}
+	opsRow, ops := connectPickerVisibleRowByFoldKey(t, state, "ops")
+	if ops.expanded || ops.depth != 0 || ops.label != "ops" {
+		t.Fatalf("ops row = %+v, want a closed top-level parent row for a group holding only subgroups", ops)
+	}
+	for _, entry := range entries {
+		if entry.foldKey == "prod/web" || entry.foldKey == "prod/db" || entry.foldKey == "ops/win" {
+			t.Fatalf("subgroup %q should begin hidden inside its closed parent", entry.foldKey)
+		}
+		if !entry.header && entry.target != hitConnectPickLocal && entry.label != state.messages.LocalTerminal {
+			t.Fatalf("host %q should begin hidden inside its closed group", entry.label)
+		}
+	}
+
+	state.foldConnectGroup("prod", true)
+	state.foldConnectGroup("ops", true)
+	prodRow, prod = connectPickerVisibleRowByFoldKey(t, state, "prod")
+	if !prod.expanded {
+		t.Fatal("prod group did not open")
+	}
+	webRow, web := connectPickerVisibleRowByFoldKey(t, state, "prod/web")
+	if web.label != "web" || web.depth != 1 || web.detail != "(2)" || web.expanded {
+		t.Fatalf("prod/web row = %+v, want an indented closed row labelled web with count (2)", web)
+	}
+	dbRow, db := connectPickerVisibleRowByFoldKey(t, state, "prod/db")
+	if db.label != "db" || db.depth != 1 || db.detail != "(1)" || db.expanded {
+		t.Fatalf("prod/db row = %+v, want an indented closed row labelled db with count (1)", db)
+	}
+	winRow, win := connectPickerVisibleRowByFoldKey(t, state, "ops/win")
+	if win.depth != 1 || win.label != "win" || win.expanded {
+		t.Fatalf("ops/win row = %+v, want an indented closed subgroup row", win)
+	}
+	if connectPickerVisibleLabelShown(state, "prod-web-1") {
+		t.Fatal("hosts should stay hidden while their group is closed")
+	}
+
+	state.foldConnectGroup("prod/web", true)
+	state.foldConnectGroup("prod/db", true)
+	state.foldConnectGroup("ops/win", true)
+	hostRow, host := connectPickerVisibleRowByLabel(t, state, "prod-web-1")
+	if hostRow <= webRow || host.depth != 2 || host.groupFolded || host.hostGroup != "prod/web" || host.target != hitConnectPickList.At(2) {
+		t.Fatalf("prod-web-1 row = %+v, want the host indented under prod/web", host)
+	}
+	if hostRow <= prodRow {
+		t.Fatalf("host row %d should follow its parent group row %d", hostRow, prodRow)
+	}
+	if webRow <= prodRow || dbRow <= prodRow {
+		t.Fatalf("subgroup rows should follow their parent: prod=%d web=%d db=%d", prodRow, webRow, dbRow)
+	}
+	dbHostRow, dbHost := connectPickerVisibleRowByLabel(t, state, "prod-db")
+	if dbHostRow <= dbRow || dbHost.depth != 2 || dbHost.hostGroup != "prod/db" {
+		t.Fatalf("prod-db row = %+v at %d, want depth 2 under prod/db (%d)", dbHost, dbHostRow, dbRow)
+	}
+	opsHostRow, opsHost := connectPickerVisibleRowByLabel(t, state, "ops-win")
+	if opsHostRow <= winRow || opsHostRow <= opsRow || opsHost.depth != 2 || opsHost.hostGroup != "ops/win" {
+		t.Fatalf("ops-win row = %+v at %d, want depth 2 under ops/win (%d)", opsHost, opsHostRow, winRow)
+	}
+}
+
+func TestConnectPickerTreeFoldSearchAndConnect(t *testing.T) {
+	state := newConnectPickerTreeState(t)
+
+	setCommandPaletteQuery(state, "prod-web-1")
+	row, found := connectPickerVisibleRowByLabel(t, state, "prod-web-1")
+	if found.hostGroup != "prod/web" || found.header || row < 0 {
+		t.Fatalf("search inside a closed group returned %+v", found)
+	}
+	if found.target != hitConnectPickList.At(2) {
+		t.Fatalf("search returned target %v, want the saved host", found.target)
+	}
+	setCommandPaletteQuery(state, "")
+	if connectPickerVisibleLabelShown(state, "prod-web-1") {
+		t.Fatal("search results reopened the closed group")
+	}
+
+	prodRow, _ := connectPickerVisibleRowByFoldKey(t, state, "prod")
+	state.commandPalette.selected = prodRow
+	state.Key(gfx.KeyEvent{Key: gfx.KeyRight, Target: hitCommandPaletteSearch})
+	_, prod := connectPickerVisibleRowByFoldKey(t, state, "prod")
+	if !prod.expanded {
+		t.Fatal("Right did not open the prod group")
+	}
+	if connectPickerVisibleLabelShown(state, "prod-web-1") {
+		t.Fatal("hosts should stay hidden until their own group opens")
+	}
+	_, web := connectPickerVisibleRowByFoldKey(t, state, "prod/web")
+	if web.expanded || !web.folds() {
+		t.Fatalf("prod/web should appear closed under its opened parent: %+v", web)
+	}
+
+	prodRow, _ = connectPickerVisibleRowByFoldKey(t, state, "prod")
+	state.commandPalette.selected = prodRow
+	state.Key(gfx.KeyEvent{Key: gfx.KeyLeft, Target: hitCommandPaletteSearch})
+	if state.modal != modalCommandPalette {
+		t.Fatal("folding a group closed the picker")
+	}
+	_, prod = connectPickerVisibleRowByFoldKey(t, state, "prod")
+	if prod.expanded {
+		t.Fatal("Left did not close the prod group")
+	}
+	for _, entry := range connectPickerVisibleEntries(state) {
+		if entry.foldKey == "prod/web" || entry.foldKey == "prod/db" {
+			t.Fatalf("child group %q stayed visible inside a closed parent", entry.foldKey)
+		}
+		if entry.label == "prod-web-1" || entry.label == "prod-db" {
+			t.Fatalf("host %q stayed visible inside a closed group", entry.label)
+		}
+	}
+}
+
+func TestConnectPickerTreeFoldPersistsAndHostConnects(t *testing.T) {
+	state := newConnectPickerTreeState(t)
+	prodRow, _ := connectPickerVisibleRowByFoldKey(t, state, "prod")
+	state.commandPalette.selected = prodRow
+	state.Key(gfx.KeyEvent{Key: gfx.KeyRight, Target: hitCommandPaletteSearch})
+	_, prod := connectPickerVisibleRowByFoldKey(t, state, "prod")
+	if !prod.expanded {
+		t.Fatal("Right did not open the prod group")
+	}
+
+	webRow, _ := connectPickerVisibleRowByFoldKey(t, state, "prod/web")
+	state.clickCommandPalette(hitCommandPaletteItems.At(webRow))
+	_, web := connectPickerVisibleRowByFoldKey(t, state, "prod/web")
+	if !web.expanded {
+		t.Fatal("clicking a closed group row did not open it")
+	}
+	if !connectPickerVisibleLabelShown(state, "prod-web-1") {
+		t.Fatal("opening prod/web did not show its hosts")
+	}
+	webRow, _ = connectPickerVisibleRowByFoldKey(t, state, "prod/web")
+	state.clickCommandPalette(hitCommandPaletteItems.At(webRow))
+	_, web = connectPickerVisibleRowByFoldKey(t, state, "prod/web")
+	if web.expanded {
+		t.Fatal("clicking an open group row did not close it")
+	}
+	if connectPickerVisibleLabelShown(state, "prod-web-1") {
+		t.Fatal("closing prod/web left its hosts visible")
+	}
+
+	webRow, _ = connectPickerVisibleRowByFoldKey(t, state, "prod/web")
+	state.commandPalette.selected = webRow
+	state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitCommandPaletteSearch})
+	_, web = connectPickerVisibleRowByFoldKey(t, state, "prod/web")
+	if !web.expanded {
+		t.Fatal("Enter on a group row did not open it")
+	}
+
+	hostRow, _ := connectPickerVisibleRowByLabel(t, state, "prod-web-1")
+	state.commandPalette.selected = hostRow
+	state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitCommandPaletteSearch})
+	if state.modal != modalNone {
+		t.Fatalf("choosing a host left the picker open (modal=%v)", state.modal)
+	}
+	if len(state.sessions) != 1 || state.sessions[0].host.Label != "prod-web-1" {
+		t.Fatalf("choosing a tree host opened sessions %+v", state.sessions)
+	}
+
+	state.openConnectPicker()
+	_, prod = connectPickerVisibleRowByFoldKey(t, state, "prod")
+	if !prod.expanded {
+		t.Fatal("reopening the picker during the run should keep the user's opened groups")
+	}
+	_, web = connectPickerVisibleRowByFoldKey(t, state, "prod/web")
+	if !web.expanded || !connectPickerVisibleLabelShown(state, "prod-web-1") {
+		t.Fatal("reopening the picker during the run should keep prod/web and its hosts open")
+	}
+}
+
+func TestConnectPickerTreeUngroupedBucketAndRecentFlat(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	state.hosts = []Host{
+		{ID: 1, Label: "grouped", Address: "10.0.0.1", User: "root", Port: 22, Protocol: protocolSSH, Group: "team"},
+		{ID: 2, Label: "loose", Address: "10.0.0.2", User: "root", Port: 22, Protocol: protocolSSH},
+	}
+	for index := range state.hosts {
+		state.hosts[index].finish()
+	}
+	state.refreshHostGroups()
+	state.openConnectPicker()
+	_, bucket := connectPickerVisibleRowByFoldKey(t, state, connectPickerUngroupedGroupKey)
+	if !bucket.folds() || bucket.expanded || bucket.label != state.messages.HostGroupDefault || bucket.depth != 0 {
+		t.Fatalf("unnamed bucket row = %+v, want a closed root row", bucket)
+	}
+	if connectPickerVisibleLabelShown(state, "loose") {
+		t.Fatal("the unnamed bucket should begin closed")
+	}
+	state.foldConnectGroup(connectPickerUngroupedGroupKey, true)
+	_, loose := connectPickerVisibleRowByLabel(t, state, "loose")
+	if loose.depth != 1 || loose.hostGroup != state.messages.HostGroupDefault {
+		t.Fatalf("loose host row = %+v", loose)
+	}
+	state.foldConnectGroup(connectPickerUngroupedGroupKey, false)
+	if connectPickerVisibleLabelShown(state, "loose") {
+		t.Fatal("folding the unnamed bucket left its host visible")
+	}
+
+	state.recentConnectSort = true
+	state.rebuildCommandPalette()
+	for _, entry := range connectPickerVisibleEntries(state) {
+		if entry.folds() {
+			t.Fatalf("the recent view should stay flat, found fold row %q", entry.label)
+		}
+	}
+}
