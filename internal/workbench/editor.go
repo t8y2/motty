@@ -140,6 +140,8 @@ type hostEditor struct {
 	agentAccessChanged bool
 	// noHistory is the host's "Don't record commands" switch.
 	noHistory bool
+	// noShellIntegration keeps the integration script out of this host's shell.
+	noShellIntegration bool
 	// autoRecord is the host's "Auto-start recording" switch.
 	autoRecord         bool
 	loginFailurePolicy loginFailurePolicy
@@ -566,6 +568,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.interactiveOnly = host.InteractiveOnly
 	editor.deviceConsole = host.DeviceConsole
 	editor.noHistory = host.NoHistory
+	editor.noShellIntegration = host.NoShellIntegration
 	editor.autoRecord = host.AutoRecord
 	editor.proxy, editor.proxyProfile, editor.proxyBypass = cloneOutboundProxy(host.Proxy), host.ProxyProfile, host.ProxyBypass
 	editor.proxyPassword = ""
@@ -578,7 +581,7 @@ func (editor *hostEditor) load(host Host) {
 		editor.sharedFolder.Insert(host.SharedFolder)
 	}
 	editor.remoteStart.Insert(host.SFTPRemoteStart)
-	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.ShareTabs || host.interactiveOnly() || host.NoHistory || host.AutoRecord || host.IdentitiesOnly || host.LoginCommand != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
+	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.ShareTabs || host.interactiveOnly() || host.NoHistory || host.NoShellIntegration || host.AutoRecord || host.IdentitiesOnly || host.LoginCommand != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
 	if idleKeepAliveProtocol(host.Protocol) && (host.IdleKeepAlive > 0 || host.IdleInput != idleInputProtocolDefault) {
 		editor.advancedOpen = true
 	}
@@ -749,6 +752,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.InteractiveOnly = editor.interactiveOnly
 		host.DeviceConsole = editor.deviceConsole
 		host.NoHistory = editor.noHistory
+		host.NoShellIntegration = editor.noShellIntegration
 		host.AutoRecord = editor.autoRecord
 		host.LoginCommand = editor.value(fieldLoginCommand)
 		host.LoginCommandPolicy = editor.loginFailurePolicy

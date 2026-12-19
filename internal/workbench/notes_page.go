@@ -226,11 +226,11 @@ func (s *State) declareNoteTreeRow(n *notesUI, i int) {
 		field := ui.TextField(&p.inline, s.noteText("Name", "名称"), s.noteText("Name", "名称"), ui.WithID(hitNoteInline)).
 			FillWidth().Height(noteTreeRowHeight-4).MarginSides(0, 4, 2, 0)
 		if n.view.focus == hitNoteInline {
-			ui.Canvas().RequestFocus(hitNoteInline)
+			ui.Canvas().RequestFocusOnce(hitNoteInline)
 			n.view.focus = gfx.ID{}
 		}
 		if field.Submitted() {
-			s.after(func() { s.commitNoteInline() })
+			s.after(func() { s.commitNoteInline(n) })
 		}
 		return
 	}
@@ -256,15 +256,25 @@ func (s *State) declareNoteTreeRow(n *notesUI, i int) {
 		}
 		switch p.kind {
 		case noteSurfaceSidebar:
+			if !e.folder {
+				openID := hitNoteSideRowOpen.At(n.view.noteTokens[e.id])
+				if hovered || focused || ui.Canvas().Hovered() == openID || ui.Canvas().FocusVisible() == openID {
+					s.noteIconButton(openID, icons.ExternalLink, s.noteText("Open in window", "在窗口中打开"), 28, false).
+						MarginSides(1, 0, 1, 0)
+				}
+			}
+			var moreID gfx.ID
 			if e.folder {
+				moreID = hitNoteFolderMore.At(n.view.folderTokens[e.id])
+			} else {
+				moreID = hitNoteRowMore.At(n.view.noteTokens[e.id])
+			}
+			menuOpen := (n.view.menu == "note" && !e.folder && n.view.menuID == e.id) || (n.view.menu == "folder" && e.folder && n.view.menuID == e.id)
+			if !hovered && !focused && !selectedNoteNode(n, e) && !menuOpen && ui.Canvas().Hovered() != moreID {
 				return
 			}
-			openID := hitNoteSideRowOpen.At(n.view.noteTokens[e.id])
-			if !hovered && !focused && ui.Canvas().Hovered() != openID && ui.Canvas().FocusVisible() != openID {
-				return
-			}
-			s.noteIconButton(openID, icons.ExternalLink, s.noteText("Open in window", "在窗口中打开"), 28, false).
-				MarginSides(1, -6, 1, 0)
+			p.captureAnchor(n, moreID, s.noteIconButton(moreID, icons.Ellipsis, s.noteText("More actions", "更多操作"), 28, false).
+				MarginSides(1, -6, 1, 0))
 		default:
 			var moreID gfx.ID
 			if e.folder {
@@ -509,7 +519,7 @@ func (s *State) dropNoteTreeRow(n *notesUI, move ui.TreeMove) {
 		return
 	}
 	if s.moveNote(from.id, parent, before, from.folder) {
-		s.noteOpenAncestors(parent)
+		s.noteOpenAncestors(n, parent)
 	}
 }
 

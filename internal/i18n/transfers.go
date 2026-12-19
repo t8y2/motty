@@ -4,7 +4,7 @@ package i18n
 type TransferCenterMessages struct {
 	FolderFiles, NotTransferred                                                                                           string
 	Skipped, UploadMixedFmt                                                                                               string
-	Pending, ConflictTitle, ConflictPromptFmt                                                                             string
+	Pending, ConflictTitle, ConflictPromptFmt, ConflictBatchPromptFmt                                                     string
 	Close                                                                                                                 string
 	Title, Description, Empty, EmptyFiltered                                                                              string
 	EmptyHint, EmptyFilteredHint                                                                                          string

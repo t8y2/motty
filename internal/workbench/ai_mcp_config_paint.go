@@ -10,25 +10,19 @@ import (
 )
 
 // Keep explanations and actions readable when the settings navigation leaves
-// too little room for a two-column row.
+// too little room for a two-column row. The words are plain text and never flip
+// a switch.
 func (page *settingsPage) mcpFrame(label, description string, color gfx.Color, control func()) {
-	page.mcpFrameFor(gfx.ID{}, label, description, color, control)
-}
-
-// mcpFrameFor is mcpFrame whose words are the label of the control with that
-// identity: pressing them clicks it, which for a switch flips it.
-func (page *settingsPage) mcpFrameFor(labelFor gfx.ID, label, description string, color gfx.Color, control func()) {
 	page.separator()
 
 	if page.width >= 500 {
 		row := ui.Row().FillWidth().MinHeight(settingsRowHeight).Pad(18).Gap(24).Items(ui.Center)
 		page.matchAnchor(label, row, 0)
 		row.Children(func() {
-			words := ui.Column().Grow(1).Gap(2).Children(func() {
+			ui.Column().Grow(1).Gap(2).Children(func() {
 				ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(page.state.pal.text)
 				ui.Wrap(description).FontSize(metrics.FontSizeS).LineHeight(18).Color(color)
 			})
-			page.labels(labelFor, words, label, false)
 			ui.Row().Shrink(0).Children(control)
 		})
 		return
@@ -36,11 +30,10 @@ func (page *settingsPage) mcpFrameFor(labelFor gfx.ID, label, description string
 	column := ui.Column().Pad(18).Gap(10)
 	page.matchAnchor(label, column, 0)
 	column.Children(func() {
-		words := ui.Column().Gap(2).Children(func() {
+		ui.Column().Gap(2).Children(func() {
 			ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(page.state.pal.text)
 			ui.Wrap(description).FontSize(metrics.FontSizeS).LineHeight(18).Color(color)
 		})
-		page.labels(labelFor, words, label, false)
 		ui.Row().Children(control)
 	})
 }

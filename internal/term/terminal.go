@@ -205,12 +205,21 @@ type Terminal struct {
 	// mainScreenCleared prevents repeated CSI 2J redraws from the same
 	// main-screen program from adding one copy of every frame to history.
 	mainScreenCleared bool
-	pen               pen
-	top, bot          int // scroll region, inclusive
-	tabs              []bool
-	charsets          [4]charset
-	gl                uint8
-	modes             Modes
+	// top temporarily shows the cursor for input. Remember its hidden-cursor
+	// clear until it releases the keypad, which a shell may then use too.
+	keypadRedraw bool
+	// scrollbackErased marks a CSI 3J that dropped the history, so the display
+	// erase belonging to the same clear erases in place instead of moving the
+	// rows it wipes back into the history the scrollback erase just emptied.
+	// Printing output, a reset and a screen switch drop the mark: it pairs the
+	// two erases of one clear, it is not a lasting mode.
+	scrollbackErased bool
+	pen              pen
+	top, bot         int // scroll region, inclusive
+	tabs             []bool
+	charsets         [4]charset
+	gl               uint8
+	modes            Modes
 	// modifyOtherKeys is xterm's terminal-wide XTMODKEYS level (0, 1 or 2),
 	// set by CSI > 4 ; N m, disabled by CSI > 4 n and queried by CSI ? 4 m.
 	// Unlike kitty's per-screen stacks, xterm keeps one negotiated mode across
@@ -455,6 +464,7 @@ func (t *Terminal) ClearScreen() bool {
 		return false
 	}
 	t.mainScreenCleared = false
+	t.scrollbackErased = false
 	inputOnRow := t.inputStartSet && int(t.inputStart.Line)-1-int(t.scrolled) == t.cy
 	if row := int(t.promptLine) - 1 - int(t.scrolled); t.promptActive && (row == t.cy || inputOnRow) {
 		t.promptLine = t.scrolled + 1
@@ -725,6 +735,8 @@ func (t *Terminal) SetCursorFromProgram(fromProgram bool) {
 func (t *Terminal) Reset() {
 	t.parser = parser{}
 	t.mainScreenCleared = false
+	t.keypadRedraw = false
+	t.scrollbackErased = false
 	t.kitty = nil
 	t.discardImageJobs()
 	if t.images != nil {

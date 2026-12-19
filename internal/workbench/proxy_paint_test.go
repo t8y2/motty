@@ -38,6 +38,17 @@ func TestProxyRowSwitchUsesPageSwitchLook(t *testing.T) {
 			if !ok {
 				t.Fatalf("proxy row switch hit %v not found", switchID)
 			}
+			for _, hit := range canvas.Hits() {
+				if hit.ID != switchID {
+					continue
+				}
+				if hit.Cursor != gfx.PointerCursorHand {
+					t.Errorf("%s theme: proxy switch cursor = %v, want the hand pointer", tc.name, hit.Cursor)
+				}
+				if hit.Bounds.Width != 24 || hit.Bounds.Height != 14 {
+					t.Errorf("%s theme: proxy switch hit is %vx%v, want its 24x14 track", tc.name, hit.Bounds.Width, hit.Bounds.Height)
+				}
+			}
 
 			var foundSuccess, foundPrimary bool
 			primary := state.Theme().Primary

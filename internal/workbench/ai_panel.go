@@ -573,7 +573,7 @@ func (state *State) aiSection(size gfx.Size) aiSectionGeometry {
 		spec.Extent = max(spec.Extent, aiPanelMin)
 	}
 	level.add(sidePanelAssistant, spec)
-	plan := level.solve(area, gfx.Size{Width: minPaneWidth, Height: minPaneHeight}, state.snapScale)
+	plan := level.solve(state, area, gfx.Size{Width: minPaneWidth, Height: minPaneHeight}, state.snapScale)
 	placement := plan.at[sidePanelAssistant]
 	if !placement.Docked {
 		return geometry
@@ -1189,12 +1189,12 @@ func (state *State) aiPanelPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 	if state.sidePanelDetached(sidePanelAssistant) && !state.moduleWindows.detachedInput {
 		return gfx.EventResult{}, false
 	}
-	// The panel and its menus are part of the workbench page now: WindowConfig
-	// gives its controls and the open menu's backdrop their presses first. The
+	// The panel and its menus are part of the page now: the window gives the
+	// page's controls and the open menu's backdrop their presses first. The
 	// identities this file paints by hand are outside the page, so a press on
 	// them falls through to the gestures below.
 	if state.aiMenuShown() {
-		if windowPageOwns(event.Target) {
+		if state.aiPageOwns(event.Target) {
 			// The page's menu rows take their choice in the click's event pass.
 			return gfx.EventResult{}, true
 		}
@@ -1202,6 +1202,17 @@ func (state *State) aiPanelPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 		return gfx.EventResult{Handled: true}, true
 	}
 	return state.aiPanelPointerGesture(event)
+}
+
+// aiPageOwns reports whether id is named by the page routing the assistant's
+// pointer: the workbench page in the main window, or the detached assistant
+// window's own page, whose popup menus take their presses and choices in its
+// event pass.
+func (state *State) aiPageOwns(id gfx.ID) bool {
+	if w := state.moduleWindows.detachedOwner; w != nil && w.panel == sidePanelAssistant && w.root != "" {
+		return !id.IsZero() && tree.Within(id.Scope(), tree.Feature(w.root))
+	}
+	return windowPageOwns(id)
 }
 
 // aiPanelPointerGesture is what the panel does with a pointer event after the

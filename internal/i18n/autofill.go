@@ -34,6 +34,11 @@ type AutofillMessages struct {
 	FixedText          string
 	FixedTextHint      string
 	Enter              string
+	SkipConfirm        string
+	WaitForTOTP        string
+	CancelTOTPWaitFmt  string
+	TOTPInUseFmt       string
+	StatusTOTPCanceled string
 	Scope              string
 	ScopePlaceholder   string
 	Enabled            string

@@ -71,7 +71,20 @@ func (state *State) typed(session *Session, input []byte) bool {
 	}
 	accepted := session.term.send(input)
 	if accepted && state.broadcasting(session.ID) {
-		state.broadcastInput(session.ID, input, input, true, false)
+		state.broadcastInput(session.ID, input, input, true, false, false)
+	}
+	return accepted
+}
+
+// typedKey sends bytes a key encoder produced for the session's program. They
+// go out as encoded, so a modified Enter chord keeps its bytes on a CR LF host.
+func (state *State) typedKey(session *Session, input []byte) bool {
+	if len(input) > 0 && !userInterrupts(input) {
+		state.completionFlushPendingCycle(session)
+	}
+	accepted := session.term.sendKey(input)
+	if accepted && state.broadcasting(session.ID) {
+		state.broadcastInput(session.ID, input, input, true, false, true)
 	}
 	return accepted
 }
@@ -82,7 +95,7 @@ func (state *State) typed(session *Session, input []byte) bool {
 func (state *State) typedKeyState(session *Session, input []byte) bool {
 	accepted := session.term.sendKeyState(input)
 	if accepted && state.broadcasting(session.ID) {
-		state.broadcastInput(session.ID, input, input, false, false)
+		state.broadcastInput(session.ID, input, input, false, false, true)
 	}
 	return accepted
 }
@@ -95,9 +108,9 @@ func (state *State) typedWin32Key(session *Session, input, logical []byte, typin
 		state.completionFlushPendingCycle(session)
 	}
 	unknown := typing && len(logical) == 0
-	accepted := session.term.sendLogicalInput(input, logical, true, typing, unknown)
+	accepted := session.term.sendLogicalInput(input, logical, true, typing, unknown, true)
 	if accepted && state.broadcasting(session.ID) {
-		state.broadcastInput(session.ID, input, logical, typing, unknown)
+		state.broadcastInput(session.ID, input, logical, typing, unknown, true)
 	}
 	return accepted
 }
@@ -135,9 +148,9 @@ func (state *State) broadcastOn() bool {
 	return state.broadcastAll || state.tabBroadcasting(state.deck.ActiveWorkspace())
 }
 
-func (state *State) broadcastInput(source uint32, input, logical []byte, typing, unknown bool) {
+func (state *State) broadcastInput(source uint32, input, logical []byte, typing, unknown, verbatim bool) {
 	state.forEachBroadcastPeer(source, func(peer *Session) {
-		peer.term.sendLogicalInput(input, logical, true, typing, unknown)
+		peer.term.sendLogicalInput(input, logical, true, typing, unknown, verbatim)
 	})
 }
 
@@ -672,6 +685,9 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 		state.save()
 	case id == hitSettingsCommandBlocks:
 		state.setTerminalCommandBlocks(!state.terminalCommandBlocks)
+	case id == hitSettingsShellIntegration:
+		state.shellIntegrationOff = !state.shellIntegrationOff
+		state.save()
 	case id == hitSettingsBellToggle:
 		state.terminalBellOff = !state.terminalBellOff
 		state.save()

@@ -1,12 +1,15 @@
 package workbench
 
 import (
+	"archive/zip"
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
@@ -101,9 +104,10 @@ func TestImportSnippetsFromTextFile(t *testing.T) {
 		return []string{path}, nil
 	}
 	state.importSnippets()
-	if len(requested.Filters) != 2 ||
+	if len(requested.Filters) != 3 ||
 		requested.Filters[0].Name != state.messages.Tools.SnippetJSONFilter || requested.Filters[0].Pattern != "*.json" ||
-		requested.Filters[1].Name != state.messages.Tools.SnippetTextFilter || requested.Filters[1].Pattern != "*.txt" {
+		requested.Filters[1].Name != state.messages.Tools.SnippetTextFilter || requested.Filters[1].Pattern != "*.txt" ||
+		requested.Filters[2].Name != state.messages.Tools.SnippetXshellFilter || requested.Filters[2].Pattern != "*.qblx;*.qbl" {
 		t.Fatalf("picker filters = %+v", requested.Filters)
 	}
 	if len(state.snippets.list) != 2 {
@@ -134,6 +138,70 @@ func TestImportSnippetsFromTextFile(t *testing.T) {
 	state.importSnippets()
 	if got := snippetIndexByName(state, "List"); got < 0 || state.snippets.list[got].Command != "ls" {
 		t.Fatalf("renamed JSON export was not imported: %+v", state.snippets.list)
+	}
+}
+
+func TestImportSnippetsFromXshellArchive(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	qbl := "[Info]\r\nVersion=8.2\r\nCount=3\r\n[QuickButton]\r\n" +
+		"Button_0_Name=List files\r\nButton_0_Type=1\r\nButton_0_Action=ls -l\\r\\n\r\n" +
+		"Button_1_Name=Disk usage\r\nButton_1_Type=1\r\nButton_1_Action=df -h\r\n" +
+		"Button_2_Name=Menu action\r\nButton_2_Type=0\r\nButton_2_Action=Copy\r\n"
+	units := utf16.Encode([]rune(qbl))
+	data := []byte{0xff, 0xfe}
+	for _, unit := range units {
+		data = append(data, byte(unit), byte(unit>>8))
+	}
+	var archive bytes.Buffer
+	writer := zip.NewWriter(&archive)
+	entry, err := writer.Create("/Ops/Web/commands.qbl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := entry.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "commands.qblx")
+	if err := os.WriteFile(path, archive.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var requested app.OpenFileOptions
+	state.options.OpenFiles = func(opts app.OpenFileOptions) ([]string, error) {
+		requested = opts
+		return []string{path}, nil
+	}
+	state.importSnippets()
+	if len(requested.Filters) != 3 {
+		t.Fatalf("picker filters = %+v", requested.Filters)
+	}
+	if len(state.snippets.list) != 2 {
+		t.Fatalf("snippets after Xshell import = %+v, want 2", state.snippets.list)
+	}
+	listFiles := state.snippets.list[0]
+	if listFiles.Name != "List files" || listFiles.Command != "ls -l" || listFiles.Group != "Ops/Web" || !listFiles.Run {
+		t.Fatalf("imported List files = %+v", listFiles)
+	}
+	diskUsage := state.snippets.list[1]
+	if diskUsage.Name != "Disk usage" || diskUsage.Command != "df -h" || diskUsage.Group != "Ops/Web" || diskUsage.Run {
+		t.Fatalf("imported Disk usage = %+v", diskUsage)
+	}
+	wantNotice := fmt.Sprintf(state.messages.Tools.SnippetImportResultFmt, 2, 1)
+	foundNotice := false
+	for _, notice := range state.fileNotices.items {
+		if notice.kind == components.ToastWarning && notice.detail == wantNotice {
+			foundNotice = true
+		}
+	}
+	if !foundNotice {
+		t.Fatalf("Xshell import showed no result notice %q: %+v", wantNotice, state.fileNotices.items)
+	}
+	restarted := newTestState(t, options)
+	if got := restarted.snippets.list[snippetIndexByName(restarted, "List files")].Group; got != "Ops/Web" {
+		t.Fatalf("restarted group = %q, want Ops/Web", got)
 	}
 }
 

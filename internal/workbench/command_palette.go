@@ -51,6 +51,10 @@ type commandPaletteEntry struct {
 	// list. The shells behind the Local Terminal row use this: one line until
 	// the user expands it, but typing "bash" still finds the shell.
 	searchOnly bool
+	// groupFolded rows are inside a closed host group of the new-tab picker's
+	// tree. The search still finds them, but the unfiltered list leaves them
+	// out even when the Local Terminal row's shells are expanded.
+	groupFolded bool
 	// header marks a group of the new-tab picker, not a choice in it. Putting
 	// the cursor on one shows nothing selected, and the keyboard steps over it.
 	header bool
@@ -110,6 +114,11 @@ type commandPalette struct {
 	// can run, inside the same searchable new-tab list. It is opened from the
 	// saved preference and written back through setLocalShellsExpanded.
 	localShells bool
+	// connectExpanded are the host groups the new-tab picker's tree shows open,
+	// by fold key. It starts empty, so every group begins closed at startup, and
+	// the user's later folds are kept for the rest of the run. It belongs to the
+	// picker, not to the hosts page's own folds.
+	connectExpanded map[string]bool
 	// snippets makes the list a picker of the saved snippets to send to the
 	// active terminal, opened from the terminal toolbar.
 	snippets bool
@@ -478,6 +487,9 @@ func (state *State) refreshCommandPalette() {
 		if entry.searchOnly && query == "" && !palette.localShells {
 			continue
 		}
+		if entry.groupFolded && query == "" {
+			continue
+		}
 		if query != "" {
 			if palette.connect {
 				if !matchesConnectWords(entry.search, entry.label, keywords) {
@@ -720,7 +732,11 @@ func (state *State) executeCommandPalette(visible int) {
 		return
 	}
 	if entry.folds() {
-		state.foldSnippetGroup(entry.foldKey, !entry.expanded)
+		if palette.connect {
+			state.foldConnectGroup(entry.foldKey, !entry.expanded)
+		} else {
+			state.foldSnippetGroup(entry.foldKey, !entry.expanded)
+		}
 		return
 	} else if entry.checkable {
 		state.toggleSendSession(uint32(item(entry.target)))
@@ -842,6 +858,24 @@ func (state *State) commandPaletteKey(event gfx.KeyEvent) (gfx.EventResult, bool
 			}
 		}
 	}
+	if palette.connect && !event.Repeat && row >= 0 && row < len(palette.visible) {
+		if entry := &palette.entries[palette.visible[row]]; entry.folds() && (inItems || inSearch && palette.search.String() == "") {
+			switch event.Key {
+			case gfx.KeyRight:
+				if !entry.expanded {
+					state.foldConnectGroup(entry.foldKey, true)
+					return gfx.EventResult{Handled: true, Repaint: true}, true
+				}
+				return gfx.EventResult{Handled: true}, true
+			case gfx.KeyLeft:
+				if entry.expanded {
+					state.foldConnectGroup(entry.foldKey, false)
+					return gfx.EventResult{Handled: true, Repaint: true}, true
+				}
+				return gfx.EventResult{Handled: true}, true
+			}
+		}
+	}
 	if inItems && palette.connect && !event.Repeat {
 		toggleShells := func(expand bool) (gfx.EventResult, bool) {
 			if palette.localShells == expand {
@@ -919,9 +953,6 @@ func (state *State) commandPaletteKey(event gfx.KeyEvent) (gfx.EventResult, bool
 // modalReturnFocus resolves where keyboard focus should land once a command
 // palette action or dismissal finishes.
 func (state *State) modalReturnFocus() gfx.ID {
-	if state.modal == modalHistory {
-		return hitHistorySearch
-	}
 	if state.modal == modalNone && state.terminalPage() {
 		return state.pendingFocus
 	}

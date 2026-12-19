@@ -163,7 +163,7 @@ func (state *State) releaseClosedSFTPConnections() {
 			continue
 		}
 		tab.releaseConnection()
-		if tab.ownsConnection || tab.sourceSessionID != 0 || (tab.view != nil && len(tab.view.outgoingCopies) > 0) {
+		if tab.ownsConnection || tab.sourceSessionID != 0 || tab.hasOutgoingCopies() {
 			kept = append(kept, tab)
 		}
 	}

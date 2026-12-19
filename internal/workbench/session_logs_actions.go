@@ -22,7 +22,23 @@ func (state *State) sessionLogHost(record sessionlog.Record) (Host, bool) {
 }
 
 func (state *State) sessionLogTargetChanged(record sessionlog.Record, host Host) bool {
-	return record.Protocol != sessionLogProtocol(host) || record.Address != host.Address || record.Account != state.login(host) || record.Port != sessionLogPort(host)
+	// A host without a login asks for one; the record's account is offered
+	// there (sessionLogUsername) rather than compared here.
+	accountChanged := record.Account != state.login(host) && !state.asksSSHUsername(host)
+	return record.Protocol != sessionLogProtocol(host) || record.Address != host.Address || accountChanged || record.Port != sessionLogPort(host)
+}
+
+// openSessionLogHost opens host for a record. When the host asks for its
+// login, the prompt starts with the record's account, which Enter accepts. The
+// record cannot tell an account typed at the prompt from the account of this
+// computer that was used before the prompt was turned on, so it is offered,
+// never used unasked.
+func (state *State) openSessionLogHost(record sessionlog.Record, host Host) {
+	if state.asksSSHUsername(host) {
+		state.pendingUsername = record.Account
+	}
+	state.newHostSession(host)
+	state.pendingUsername = ""
 }
 
 func (state *State) reopenSessionLogRecord(id string) {
@@ -44,7 +60,7 @@ func (state *State) reopenSessionLogRecord(id string) {
 		return
 	}
 	if !state.sessionLogTargetChanged(record, host) {
-		state.newHostSession(host)
+		state.openSessionLogHost(record, host)
 		return
 	}
 	m := &state.messages.SessionLogs
@@ -58,7 +74,7 @@ func (state *State) reopenSessionLogRecord(id string) {
 			if !ok || !sameSessionLogTarget(current, host) || state.login(current) != account {
 				return m.TargetChangedAgain
 			}
-			state.newHostSession(current)
+			state.openSessionLogHost(record, current)
 			return ""
 		},
 	})

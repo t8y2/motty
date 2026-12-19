@@ -80,11 +80,27 @@ const (
 	// RFB extension RealVNC and TigerVNC speak; the other is UltraVNC's.
 	encodingFence             int32 = -312
 	encodingUltraVNCKeepAlive int32 = -32767 // 0xFFFF8001
+	// encodingDisplayInfo2 is macOS Screen Sharing's DisplayInfo2 pseudo-encoding:
+	// the displays the Mac has, where each sits in the framebuffer when all are
+	// shown together, and the one it shows.
+	encodingDisplayInfo2 int32 = 1105
+	// messageSelectDisplay is macOS Screen Sharing's SetDisplay client message:
+	// it asks for one display alone, or every display together.
+	messageSelectDisplay byte = 0x0d
+	// messageDisplayInfo2 is macOS Screen Sharing's DisplayInfo2 server message,
+	// carrying the same payload as the pseudo-encoding outside a
+	// FramebufferUpdate.
+	messageDisplayInfo2 byte = 0x51
 )
+
+// AllDisplays is the display id macOS Screen Sharing reports in DisplayInfo2
+// when it draws every display together, and takes in SelectDisplay for that
+// picture.
+const AllDisplays uint32 = 0xFFFFFFFF
 
 // DefaultEncodings is the preference order sent to the server: the most
 // compact first, Raw last as what every server must support.
-var DefaultEncodings = []int32{EncodingZRLE, EncodingHextile, EncodingRRE, EncodingCopyRect, EncodingRaw, encodingExtendedDesktopSize, encodingDesktopSize, encodingExtendedClipboard, encodingCursor, encodingFence, encodingUltraVNCKeepAlive}
+var DefaultEncodings = []int32{EncodingZRLE, EncodingHextile, EncodingRRE, EncodingCopyRect, EncodingRaw, encodingExtendedDesktopSize, encodingDesktopSize, encodingDisplayInfo2, encodingExtendedClipboard, encodingCursor, encodingFence, encodingUltraVNCKeepAlive}
 
 // PreferEncoding is DefaultEncodings with encoding moved to the front, which is
 // how a client tells the server which one to use when it supports several. The
@@ -116,6 +132,24 @@ type Screen struct {
 	Width, Height int
 }
 
+// Display is one display macOS Screen Sharing describes in DisplayInfo2: its
+// id, the rectangle it covers in the framebuffer when every display is shown
+// together, and whether it is the main display.
+type Display struct {
+	ID            uint32
+	X, Y          int
+	Width, Height int
+	Main          bool
+}
+
+// DisplayInfo is the display layout macOS Screen Sharing sends in DisplayInfo2:
+// the displays it has and the one it shows, AllDisplays when it draws every
+// display together. The framebuffer's size arrives through Sink.Resize.
+type DisplayInfo struct {
+	Shown    uint32
+	Displays []Display
+}
+
 // Sink receives what the server draws. Calls come from the goroutine that runs
 // Client.Run, in the order of the protocol. Pixels are blue, green, red and one
 // unused byte, rows Stride bytes apart; pix is only valid during the call.
@@ -130,6 +164,11 @@ type Sink interface {
 	// layout changes, and after Resize when the size changed with it. screens is
 	// only valid during the call.
 	Screens(screens []Screen)
+	// DisplayInfo is the display layout macOS Screen Sharing describes
+	// (DisplayInfo2): the displays, the rectangle of each in the picture of all
+	// of them together, and the one shown. A server that does not speak the
+	// pseudo-encoding never calls it. Displays is only valid during the call.
+	DisplayInfo(info DisplayInfo)
 	Update(x, y, width, height int, pix []byte, stride int)
 	// Copy moves a rectangle already on the framebuffer; source and destination
 	// may overlap.
@@ -682,6 +721,21 @@ func (client *Client) request(incremental bool) error {
 	return client.write(message[:])
 }
 
+// SelectDisplay asks a macOS Screen Sharing server to show one of its displays
+// alone (an id from DisplayInfo), or every display together when id is
+// AllDisplays. The server answers with a DisplayInfo of the new picture, whose
+// size arrives through Resize.
+func (client *Client) SelectDisplay(id uint32) error {
+	var message [8]byte
+	message[0] = messageSelectDisplay
+	if id == AllDisplays {
+		message[1] = 1
+		id = 0
+	}
+	binary.BigEndian.PutUint32(message[4:], id)
+	return client.write(message[:])
+}
+
 // SendPointer reports the pointer at (x, y) of the framebuffer with the buttons
 // held: bit 0 left, 1 middle, 2 right, 3 and 4 wheel up and down, 5 and 6 wheel
 // left and right.
@@ -804,6 +858,13 @@ func (client *Client) Run(sink Sink) error {
 			err = client.cutText(sink)
 		case 13:
 			err = client.offerUltraVNCKeepAlive()
+		case messageDisplayInfo2:
+			err = client.decodeDisplayInfo(sink)
+			client.mu.Lock()
+			// The picture of the new display or size is asked for in full with
+			// the next request, once the one outstanding is answered.
+			client.refresh = true
+			client.mu.Unlock()
 		case 248:
 			err = client.serverFence()
 		default:
@@ -1006,6 +1067,14 @@ func (client *Client) update(sink Sink) error {
 			if err := client.decodeScreens(sink, width, height); err != nil {
 				return err
 			}
+			continue
+		case encodingDisplayInfo2:
+			if err := client.decodeDisplayInfo(sink); err != nil {
+				return err
+			}
+			// Apple's server may stop pushing until the whole new picture is
+			// asked for, whichever display or size it described.
+			resized = true
 			continue
 		case encodingCursor:
 			if err := client.decodeCursor(sink, x, y, width, height); err != nil {

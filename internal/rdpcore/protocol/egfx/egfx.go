@@ -172,6 +172,16 @@ type H264TextureUpdate struct {
 // named hundreds of AVC surfaces must not make the client open one for each.
 const maxH264Decoders = 8
 
+// maxTextureRuntimeErrors is how many GPU decode or readback failures in a row
+// a surface may have before it stays on the CPU decoder. One failure is
+// usually transient (a device reset, a slot readback that collided with a
+// frame): closing that decoder and opening a fresh one on the next picture
+// keeps the fast shared-texture path. Demoting the surface on the first
+// failure would leave a 4K desktop decoding on the CPU for the rest of the
+// session, and the fresh CPU decoder cannot read the mid-stream P-frames that
+// follow, so the picture stays black until the server sends a keyframe.
+const maxTextureRuntimeErrors = 3
+
 // H264Region describes a quality region for an H.264 frame (MS-RDPEGFX 2.2.4.4).
 type H264Region struct {
 	Left, Top, Right, Bottom uint16
@@ -222,6 +232,11 @@ const maxSurfaceBytes = 512 << 20
 // 512 MB of cache alone.
 const maxCacheBytes = 100 << 20
 
+// maxSmallCacheBytes is the ceiling of a client that asked for a small cache:
+// MS-RDPEGFX 2.2.3.1 constrains the bitmap cache to 16 MB when the client
+// advertises RDPGFX_CAPS_FLAG_SMALL_CACHE.
+const maxSmallCacheBytes = 16 << 20
+
 // maxCacheEntries bounds how many bitmaps the cache holds: the server picks the
 // slots, and each entry is a copy of a surface region.
 const maxCacheEntries = 8192
@@ -251,6 +266,7 @@ type Handler struct {
 	cache           map[uint16]*cacheEntry // slot → cached bitmap
 	surfaceBytes    int                    // surfaces, see maxSurfaceBytes
 	cacheBytes      int                    // cache entries, see maxCacheBytes
+	cacheLimit      int                    // cache ceiling, see maxCacheBytes
 	framesDecoded   uint32
 	curFrameID      uint32
 	onBitmap        func(surfID uint16, x, y, w, h int, data []byte)
@@ -275,6 +291,8 @@ type Handler struct {
 	h264TextureFactory  H264TextureDecoderFactory
 	h264TextureDecoders map[uint16]H264TextureDecoder
 	h264TextureFailed   map[uint16]struct{}
+	h264TextureErrors   map[uint16]int
+	h264ReadbackErrors  map[uint16]int
 	h264TextureActive   map[uint16]bool
 	h264Mu              sync.Mutex
 	h264Closed          bool
@@ -329,6 +347,7 @@ func NewHandler(sendFn func([]byte) error, log *slog.Logger) *Handler {
 		surfaces:              make(map[uint16]*Surface),
 		outputMap:             make(map[uint16][2]int),
 		cache:                 make(map[uint16]*cacheEntry),
+		cacheLimit:            maxCacheBytes,
 		h264TextureActive:     make(map[uint16]bool),
 		progressive:           rfx.NewDecoder(log),
 		remotefx:              rfx.NewRemoteFXDecoder(log),
@@ -374,6 +393,8 @@ func (h *Handler) Close() {
 		clear(h.h264Failed)
 		clear(h.h264TextureDecoders)
 		clear(h.h264TextureFailed)
+		clear(h.h264TextureErrors)
+		clear(h.h264ReadbackErrors)
 		clear(h.h264TextureActive)
 		h.clearAllTextureRegions()
 	}
@@ -405,7 +426,7 @@ func (h *Handler) giveSurfaceBytes(n int) {
 
 // fitsCacheBytes reports whether n more pixel bytes fit in the cache budget.
 func (h *Handler) fitsCacheBytes(n int) bool {
-	return n >= 0 && h.cacheBytes+n <= maxCacheBytes
+	return n >= 0 && h.cacheBytes+n <= h.cacheLimit
 }
 
 // giveCacheBytes returns a cache entry to the budget when it is dropped.
@@ -578,12 +599,7 @@ func (h *Handler) decodeAVC420Texture(surfID uint16, surf *Surface, left, top, r
 		delete(h.h264TextureActive, surfID)
 		h.clearTextureRegion(surfID)
 		cpu := h.h264Factory
-		if cpu != nil {
-			if h.h264TextureFailed == nil {
-				h.h264TextureFailed = make(map[uint16]struct{})
-			}
-			h.h264TextureFailed[surfID] = struct{}{}
-		}
+		h.noteTextureFailureLocked(surfID, &h.h264TextureErrors, cpu != nil)
 		h.h264Mu.Unlock()
 		if dropped && h.onH264Drop != nil {
 			h.onH264Drop(surfID)
@@ -602,6 +618,7 @@ func (h *Handler) decodeAVC420Texture(surfID uint16, surf *Surface, left, top, r
 		h.h264Mu.Unlock()
 		return
 	}
+	delete(h.h264TextureErrors, surfID)
 	h.h264TextureActive[surfID] = true
 	h.setTextureRegion(surfID, avcRect{updated.Min.X, updated.Min.Y, updated.Max.X, updated.Max.Y})
 	origin := h.outputMap[surfID]
@@ -843,6 +860,9 @@ func (h *Handler) syncSurfacePixels(surfID uint16, surf *Surface, rect avcRect) 
 	}
 	buf := h.textureReadBuf[:need]
 	err := reader.ReadPixels(buf, rect.left, rect.top, w, hh)
+	if err == nil {
+		delete(h.h264ReadbackErrors, surfID)
+	}
 	h.h264Mu.Unlock()
 	if err != nil {
 		h.log.LogAttrs(context.Background(), slog.LevelError, "cannot read back a GPU H.264 surface",
@@ -864,9 +884,32 @@ func (h *Handler) syncSurfacePixels(surfID uint16, surf *Surface, rect avcRect) 
 	return true
 }
 
-// abandonTextureLayer closes a surface's GPU decoder after ReadPixels failed,
-// falls it back to the CPU decoder on later pictures, and tells the display its
-// GPU layer is gone.
+// noteTextureFailureLocked counts one runtime GPU decode or readback failure
+// of surfID in counts and reports whether the surface has now failed often
+// enough in a row to stay on the CPU decoder. Decode and readback failures are
+// counted apart: a picture that decodes fine says nothing about whether the
+// next readback works. Each counter is cleared by a success of its own kind.
+// Without a CPU decoder there is nothing to fall back to, so the GPU path is
+// always retried. The caller holds h264Mu.
+func (h *Handler) noteTextureFailureLocked(surfID uint16, counts *map[uint16]int, cpu bool) bool {
+	if *counts == nil {
+		*counts = make(map[uint16]int)
+	}
+	(*counts)[surfID]++
+	if !cpu || (*counts)[surfID] < maxTextureRuntimeErrors {
+		return false
+	}
+	if h.h264TextureFailed == nil {
+		h.h264TextureFailed = make(map[uint16]struct{})
+	}
+	h.h264TextureFailed[surfID] = struct{}{}
+	return true
+}
+
+// abandonTextureLayer closes a surface's GPU decoder after ReadPixels failed
+// and tells the display its GPU layer is gone. The next picture opens a fresh
+// GPU decoder unless readback keeps failing; when it does, the surface moves to
+// the CPU decoder for good.
 func (h *Handler) abandonTextureLayer(surfID uint16) {
 	h.h264Mu.Lock()
 	if dec := h.h264TextureDecoders[surfID]; dec != nil {
@@ -875,12 +918,7 @@ func (h *Handler) abandonTextureLayer(surfID uint16) {
 	}
 	dropped := h.h264TextureActive[surfID]
 	delete(h.h264TextureActive, surfID)
-	if h.h264Factory != nil {
-		if h.h264TextureFailed == nil {
-			h.h264TextureFailed = make(map[uint16]struct{})
-		}
-		h.h264TextureFailed[surfID] = struct{}{}
-	}
+	h.noteTextureFailureLocked(surfID, &h.h264ReadbackErrors, h.h264Factory != nil)
 	h.clearTextureRegion(surfID)
 	h.h264Mu.Unlock()
 	if dropped && h.onH264Drop != nil {
@@ -1038,8 +1076,15 @@ func (h *Handler) SendCapsAdvertise() error {
 		// Advertising v10.x without CapsFlagAVCDisabled tells the server that
 		// AVC444/AVC444v2 is supported, whereas v8.1 with FlagAVC420Enabled
 		// (MS-RDPEGFX 2.2.3.2) negotiates AVC420 without AVC444.
+		//
+		// That version's flags must carry SMALL_CACHE or THINCLIENT next to
+		// AVC420_ENABLED (MS-RDPEGFX 2.2.3.2). A Windows server that sees
+		// AVC420_ENABLED alone confirms v8.0 instead of v8.1, which leaves the
+		// session on the older graphics pipeline. THINCLIENT is not an option:
+		// it requires the RemoteFX codec in place of the RemoteFX Progressive
+		// codec, and this client decodes the progressive one.
 		caps = []capEntry{
-			{CapVersion81, FlagAVC420Enabled},
+			{CapVersion81, FlagAVC420Enabled | FlagSmallCache},
 			{CapVersion8, 0},
 		}
 	} else {
@@ -1047,7 +1092,7 @@ func (h *Handler) SendCapsAdvertise() error {
 		v81flags := uint32(0)
 		if h.avcEnabled {
 			v10flags = 0 // omit AVC_DISABLED → server may send H.264 (AVC420/AVC444)
-			v81flags = FlagAVC420Enabled
+			v81flags = FlagAVC420Enabled | FlagSmallCache
 		}
 		caps = []capEntry{
 			{CapVersion107, v10flags},
@@ -1294,6 +1339,8 @@ func (h *Handler) closeSurfaceDecodersLocked(surfID uint16) bool {
 	}
 	delete(h.h264Failed, surfID)
 	delete(h.h264TextureFailed, surfID)
+	delete(h.h264TextureErrors, surfID)
+	delete(h.h264ReadbackErrors, surfID)
 	dropped := h.h264TextureActive[surfID]
 	delete(h.h264TextureActive, surfID)
 	h.clearTextureRegion(surfID)
@@ -2075,10 +2122,24 @@ func (h *Handler) handleCapsConfirm(data []byte) {
 		return
 	}
 	version := binary.LittleEndian.Uint32(data[0:4])
-	// capsDataLength := binary.LittleEndian.Uint32(data[4:8])
-	// capsData/flags := binary.LittleEndian.Uint32(data[8:12])
+	capsDataLength := binary.LittleEndian.Uint32(data[4:8])
 	h.negotiatedCapVersion = version
-	h.log.LogAttrs(context.Background(), slog.LevelInfo, "caps confirmed", sloghex.Hex8("version", version))
+	// The confirmed capability set says how large the server may keep its
+	// bitmap cache (MS-RDPEGFX 2.2.3.1): SMALL_CACHE and THINCLIENT constrain
+	// it to 16 MB, anything else leaves it at 100 MB. The client's own ceiling
+	// follows the declaration, so what the server may send is what the client
+	// is prepared to hold. The flags are the capability data of every version
+	// this client advertises; a set with other data carries none.
+	var flags uint32
+	if capsDataLength == 4 {
+		flags = binary.LittleEndian.Uint32(data[8:12])
+		h.cacheLimit = maxCacheBytes
+		if flags&(FlagSmallCache|FlagThinsClient) != 0 {
+			h.cacheLimit = maxSmallCacheBytes
+		}
+	}
+	h.log.LogAttrs(context.Background(), slog.LevelInfo, "caps confirmed", sloghex.Hex8("version", version),
+		sloghex.Hex8("flags", flags), slog.Int("cacheLimit", h.cacheLimit))
 }
 
 func (h *Handler) handleSolidFill(data []byte) {

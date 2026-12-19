@@ -187,6 +187,9 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 		}
 		page.group("", func() {
 			page.toggleRow(messages.ShortcutsTerminalPriority, messages.ShortcutsTerminalPriorityDescription, state.terminalShortcutPriority, hitShortcutPriority)
+			if state.closeTabCtrlW() {
+				page.toggleRow(messages.ShortcutsCtrlWCloseTab, messages.ShortcutsCtrlWCloseTabDescription, state.terminalCtrlWCloseTab, hitShortcutCtrlWCloseTab)
+			}
 		})
 		// The filter narrows the groups under it; a group with no match is not
 		// shown, and no group at all says so.
@@ -302,7 +305,10 @@ func (state *State) declareShortcutCaptureDialog() {
 		count := 1
 		hasBinding := state.shortcuts.chords.Chord(state.shortcutCapture).Valid()
 		if state.globalShortcutCapture {
-			hasBinding = state.globalToggleShortcut.Valid()
+			hasBinding = state.globalToggleChoice.Valid()
+			if state.options.GlobalShortcutPortal != nil {
+				actions[0].Label = chordLabel(defaultGlobalToggleShortcut())
+			}
 		}
 		if hasBinding {
 			actions[count] = components.ButtonAction{ID: hitShortcutCaptureDelete, Label: messages.ShortcutsDelete, Variant: components.ButtonDefault}

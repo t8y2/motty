@@ -1,112 +1,187 @@
 package workbench
 
 import (
-	"fmt"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+	"motty/internal/cmdhistory"
 )
 
-// declareHistory declares the command-history picker in the workbench page: its
-// search field, its host/all switch and its rows are page elements, so the page
-// owns their pointer and keyboard. The dialog is an overlay of the same page, as
-// the command palette is.
-func (state *State) declareHistory() {
-	if state.modal != modalHistory {
+// declareHistoryPanel declares the command history side panel in the workbench
+// page: its header, search box, scope switch and rows, then the divider the
+// user drags to size it.
+func (state *State) declareHistoryPanel() {
+	if !state.terminalPage() {
 		return
 	}
-	state.rankHistory()
-	m := state.messages.History
-	dialog := ui.Dialog(ui.DialogSpec{
-		Title: m.Title, Width: 680, Height: 480,
-		Layer: dialogLayer, Scope: dialogScope,
-		DismissID: hitHistoryDismiss, CloseID: hitHistoryClose,
-		InitialFocusID: hitHistorySearch,
-	})
-	dialog.Body(func() { state.declareHistoryBody() })
-	if dialog.Dismissed() {
-		state.closeHistoryPicker()
+	panel := &state.history.panel
+	placement := state.workspaceDockPlan(state.deck.ActiveWorkspace(), state.viewport).at[sidePanelHistory]
+	if !placement.Docked || placement.Panel.Width <= 0 || placement.Panel.Height <= 0 {
+		panel.bounds, panel.body = gfx.Rect{}, gfx.Rect{}
+		panel.rowScope = 0
+		panel.clickedRow = -1
+		return
 	}
-}
-
-// declareHistoryBody declares the picker: the search field and the host/all
-// switch over the visible results, with the hint under them.
-func (state *State) declareHistoryBody() {
-	h := &state.history
-	m := state.messages.History
-	ui.Column().Fill().Children(func() {
-		ui.Row().Height(36).Gap(8).Shrink(0).Children(func() {
-			ui.TextField(&h.field, m.Title, m.Placeholder, ui.WithID(hitHistorySearch)).
-				Grow(1).Height(36).NavigationKeys()
-			ui.Slot().Width(210).Height(36).Self(ui.Center).Children(func() {
-				if ui.Choice(&h.all, historyScopeChoices[:], state.historyScopeLabel).Fill().Changed() {
-					// The switch reloads the scope as it is declared, so read the
-					// rows after it, not before.
-					state.loadHistory()
-					state.rankHistory()
-				}
-			})
-		})
-		count := min(len(h.ranked)-h.top, historyVisibleRows)
-		count = max(count, 0)
-		// The pointer on a row makes it the current one, so the row the keyboard
-		// chose does not stay lit beside it.
-		current := -1
-		if canvas := ui.Canvas(); canvas != nil {
-			for slot := 0; slot < count; slot++ {
-				if canvas.Hovered() == hitHistoryItems.At(slot) {
-					current = h.top + slot
-				}
-			}
-		}
-		empty := m.Empty
-		switch {
-		case !h.on && len(h.entries) == 0:
-			empty = m.EmptyOff
-		case len(h.entries) == 0:
-			empty = m.EmptyNone
-		}
-		// The hint sits under the results, where it does not push them down.
-		defer func() {
-			ui.Text(m.Hint).FontSize(metrics.FontSizeS).Color(state.pal.faint).LineHeight(18).Ellipsis().Shrink(0)
-		}()
-		if count == 0 {
-			ui.Text(empty).FontSize(metrics.FontSizeM).Color(state.pal.muted).LineHeight(20).TextCenter().MarginSides(36, 0, 0, 0).Grow(1)
-			return
-		}
-		ui.Column().Gap(2).MarginSides(10, 0, 0, 0).Grow(1).Children(func() {
-			for slot := 0; slot < count; slot++ {
-				index := h.top + slot
-				entry := h.entries[h.ranked[index]]
-				id := hitHistoryItems.At(slot)
-				selected := current == index || current < 0 && h.selected == index
-				color, detailColor := state.pal.text, state.pal.faint
-				if selected {
-					color, detailColor = state.pal.onAccent, state.pal.onAccent
-				}
-				row := ui.Row().Height(30).PadX(10).Gap(12).Items(ui.Center).Shrink(0)
-				if selected {
-					row.Background(state.pal.accent).Radius(radius.item)
-				}
-				// The rows touch through the gap between them, so crossing it never
-				// takes the pointer off the list and flashes the keyboard's row.
-				row.HitOutset(1, 0, 1, 0).HitWith(id, entry.Command, gfx.HitOptions{Role: gfx.RoleButton}).Children(func() {
-					ui.Text(entry.Command).FontSize(metrics.FontSizeM).Color(color).Ellipsis().Grow(1)
-					if entry.Count > 1 {
-						ui.Text(fmt.Sprintf(m.UsedFmt, entry.Count)).FontSize(metrics.FontSizeS).Color(detailColor).Shrink(0)
-					}
+	if panel.stale {
+		state.loadHistoryPanel()
+		panel.stale = false
+	}
+	if !panel.bound {
+		panel.field.Bind(&panel.search)
+		panel.bound = true
+	}
+	state.rankHistoryPanel()
+	m, pal := state.messages.History, state.pal
+	x, y, width, height := placement.Panel.X, placement.Panel.Y, placement.Panel.Width, placement.Panel.Height
+	state.declareDockHandle(sidePanelHistory, placement.Panel, historyPanelHeader)
+	ui.Part("history-panel")
+	ui.Column().Absolute().Left(x).Top(y).Size(width, height).Clip().Background(pal.workspace).Children(func() {
+		ui.Row().Height(historyPanelHeader).Shrink(0).FillWidth().PadSides(0, 6, 0, 12).Gap(2).Items(ui.Center).Children(func() {
+			ui.Text(m.Title).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis().Grow(1).MinWidth(0)
+			if ui.Button(m.Close).Icon(lucideIcons[iconClose]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.Close).Clicked() {
+				canvas := ui.Canvas()
+				ui.After(func() {
+					state.toggleHistoryPanel()
+					canvas.RequestFocus(state.activeTerminalFocusHit())
 				})
 			}
 		})
+		ui.Row().Height(historyPanelSearch).Shrink(0).FillWidth().PadSides(0, 8, 6, 8).Gap(2).Items(ui.Center).Children(func() {
+			input := ui.TextField(&panel.field, m.Title, m.Placeholder, ui.WithID(hitHistoryPanelSearch)).
+				Icon(lucideIcons[iconSearch]).FontSize(metrics.FontSizeS).Height(28).Grow(1).MinWidth(0)
+			if panel.search.String() != "" {
+				input = input.Action(lucideIcons[iconClose], state.messages.SearchClear)
+				if input.ActionClicked() {
+					panel.field.SetText("")
+					panel.rankKey = ""
+				}
+			}
+			if input.Changed() {
+				panel.rankKey = ""
+			}
+		})
+		ui.Row().Height(historyPanelScope).Shrink(0).FillWidth().PadSides(0, 8, 6, 8).Items(ui.Center).Children(func() {
+			if ui.Choice(&panel.all, historyScopeChoices[:], state.historyScopeLabel).Fill().Height(28).Changed() {
+				panel.rankKey = ""
+			}
+		})
+		panel.bounds = placement.Panel
+		panel.body = gfx.Rect{
+			X: x, Y: y + historyPanelHeader + historyPanelSearch + historyPanelScope,
+			Width: width, Height: max(height-historyPanelHeader-historyPanelSearch-historyPanelScope, 0),
+		}
+		state.declareHistoryPanelBody(panel)
+	})
+	state.declareDockPlacement(sidePanelHistory, m.Resize, placement)
+}
+
+// declareHistoryPanelBody declares the rows, or what stands in their place while
+// the history is empty or the search finds nothing.
+func (state *State) declareHistoryPanelBody(panel *historyPanelState) {
+	m, pal := state.messages.History, state.pal
+	hostKey, hostEmpty := state.historyPanelHost()
+	empty := ""
+	switch {
+	case !state.history.on && len(panel.entries) == 0:
+		empty = m.EmptyOff
+	case !panel.all && hostKey == "":
+		empty = hostEmpty
+	case len(panel.entries) == 0:
+		empty = m.EmptyNone
+	case len(panel.ranked) == 0:
+		empty = m.Empty
+	}
+	panel.rowScope = 0
+	panel.clickedRow = -1
+	if empty != "" {
+		ui.Column().Grow(1).FillWidth().Items(ui.Center).PadSides(16, 24, 16, 24).Children(func() {
+			ui.Text(empty).FontSize(metrics.FontSizeS).Color(pal.muted).TextCenter()
+		})
+	} else {
+		ui.List(&panel.list, len(panel.ranked), state.declareHistoryPanelRow).
+			Grow(1).Basis(0).MinHeight(0).FillWidth().PadSides(4, 4, 4, 4).Scrollbars().Label(m.Title)
+		if index, submitted := panel.list.Submitted(); submitted && index >= 0 && index < len(panel.ranked) {
+			execution := panel.entries[panel.ranked[index]]
+			ui.After(func() { state.focusHistoryResult(state.executeHistoryExecution(execution)) })
+		}
+		if panel.clickedRow >= 0 && panel.clickedRow < len(panel.ranked) {
+			execution := panel.entries[panel.ranked[panel.clickedRow]]
+			ui.After(func() { state.revealHistoryExecution(execution) })
+		}
+	}
+	ui.Text(m.Hint).FontSize(metrics.FontSizeS).Color(pal.faint).LineHeight(18).Ellipsis().Shrink(0).PadSides(0, 10, 8, 10)
+}
+
+// declareHistoryPanelRow declares one run: its command above, and when and on
+// which host it ran below.
+func (state *State) declareHistoryPanelRow(row ui.ListRow) {
+	panel := &state.history.panel
+	index := row.Index
+	if index < 0 || index >= len(panel.ranked) {
+		return
+	}
+	panel.rowScope = row.ID.Scope()
+	if canvas := ui.Canvas(); canvas != nil && canvas.Clicked(row.ID) {
+		if info, ok := canvas.ClickInfo(); !ok || !info.DoubleClick() {
+			panel.clickedRow = index
+		}
+	}
+	execution := panel.entries[panel.ranked[index]]
+	pal := state.pal
+	selected := row.Selected()
+	label := execution.Command + ", " + state.historyExecutionDetail(execution)
+	row.Element.Height(historyPanelRow).PadX(8).Radius(radius.control).Label(label)
+	if selected {
+		row.Element.Background(pal.surfaceSoft)
+	}
+	row.Element.Children(func() {
+		ui.Column().Grow(1).MinWidth(0).Justify(ui.Center).Gap(2).Children(func() {
+			ui.Text(execution.Command).FontSize(metrics.FontSizeM).Color(pal.text).Ellipsis()
+			ui.Text(state.historyExecutionDetail(execution)).FontSize(metrics.FontSizeS).Color(pal.muted).Ellipsis()
+		})
+	})
+	state.declareHistoryPanelRowMenu(row.Element, execution)
+}
+
+// declareHistoryPanelRowMenu gives one run its context menu: a secondary press
+// opens it at the pointer and Shift+F10 opens it from the focused row, both
+// through Viva's ContextMenu.
+func (state *State) declareHistoryPanelRowMenu(target ui.Box, execution cmdhistory.Execution) {
+	m := state.messages.History
+	ui.ContextMenu(target, func(menu *ui.MenuItems) {
+		if menu.Item(m.Execute).Icon(lucideIcons[iconPlay]).Clicked() {
+			ui.After(func() { state.focusHistoryResult(state.executeHistoryExecution(execution)) })
+		}
+		if menu.Item(m.Copy).Icon(lucideIcons[iconCopy]).Clicked() {
+			ui.After(func() { state.copyHistoryExecution(execution) })
+		}
+		if menu.Item(m.CopyToTerminal).Icon(lucideIcons[iconTerminal]).Clicked() {
+			ui.After(func() { state.focusHistoryResult(state.copyHistoryExecutionToTerminal(execution)) })
+		}
+		menu.Separator()
+		if menu.Item(m.Remove).Icon(lucideIcons[iconTrash]).Destructive().Clicked() {
+			ui.After(func() { state.deleteHistoryExecution(execution) })
+		}
 	})
 }
 
-// historyScopeChoices are the picker's switch values: this host, or every host.
-var historyScopeChoices = [...]bool{false, true}
-
-func (state *State) historyScopeLabel(all bool) string {
-	if all {
-		return state.messages.History.ScopeAll
+// historyExecutionDetail is the second line of a run row: its time and host.
+func (state *State) historyExecutionDetail(execution cmdhistory.Execution) string {
+	when := execution.At.Local()
+	now := time.Now()
+	var stamp string
+	switch {
+	case when.Year() == now.Year() && when.YearDay() == now.YearDay():
+		stamp = when.Format("15:04:05")
+	case when.Year() == now.Year():
+		stamp = when.Format("01-02 15:04")
+	default:
+		stamp = when.Format("2006-01-02 15:04")
 	}
-	return state.messages.History.ScopeHost
+	host := state.historyHostLabel(execution.Host)
+	if host == "" {
+		return stamp
+	}
+	return stamp + " · " + host
 }

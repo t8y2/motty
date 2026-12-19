@@ -347,7 +347,7 @@ func (state *State) snippetNamed(chord keymap.Chord) string {
 // chordOwner says what already uses a chord: a built-in action, or a snippet
 // other than the one at skip. It is "" when the chord is free.
 func (state *State) chordOwner(chord keymap.Chord, skip int) string {
-	if state.globalToggleShortcut.Valid() && chord == state.globalToggleShortcut {
+	if state.globalToggleChoice.Valid() && chord == state.globalToggleChoice {
 		return state.messages.ShortcutGlobalToggle
 	}
 	if action := state.shortcuts.actionFor(chord); action != shortcutNone {
@@ -364,7 +364,7 @@ func (state *State) chordOwner(chord keymap.Chord, skip int) string {
 func (state *State) dropSnippetChordsTaken() {
 	for index := range state.snippets.list {
 		if chord := state.snippets.list[index].Shortcut; state.shortcuts.actionFor(chord) != shortcutNone ||
-			(state.globalToggleShortcut.Valid() && chord == state.globalToggleShortcut) {
+			(state.globalToggleChoice.Valid() && chord == state.globalToggleChoice) {
 			state.snippets.list[index].Shortcut = keymap.Chord{}
 		}
 	}

@@ -1,6 +1,7 @@
 package x11
 
 import (
+	"encoding/binary"
 	"unicode/utf8"
 )
 
@@ -51,10 +52,23 @@ const (
 	ksMenu      = 0xff67
 )
 
+// initKeymap installs the standard Xorg evdev (US) keycode layout. Clients
+// that read keysyms through the server's mapping work with any consistent
+// keymap, but clients that turn keycodes into PC scancodes themselves (VNC and
+// SPICE viewers such as remote-viewer, remote-desktop consoles, games) assume
+// the standard X11 keycodes, so every key must sit at its usual keycode.
 func (s *Server) initKeymap() {
 	set := func(code byte, syms ...uint32) {
 		for i := 0; i < 2 && i < len(syms); i++ {
 			s.keymap[code][i] = syms[i]
+		}
+	}
+	// letters lays one keyboard row's letters at consecutive keycodes, with
+	// each letter's capital as the shift level.
+	letters := func(first byte, row string) {
+		for i := 0; i < len(row); i++ {
+			lower := uint32(row[i])
+			set(first+byte(i), lower, lower-'a'+'A')
 		}
 	}
 	set(9, ksEscape)
@@ -72,32 +86,23 @@ func (s *Server) initKeymap() {
 	set(21, '=', '+')
 	set(22, ksBackSpace)
 	set(23, ksTab)
-	for i := 0; i < 10; i++ {
-		lower := uint32('q' + i)
-		set(byte(24+i), lower, lower-'a'+'A')
-	}
+	letters(24, "qwertyuiop")
 	set(34, '[', '{')
 	set(35, ']', '}')
 	set(36, ksReturn)
 	set(37, ksControlL)
-	for i := 0; i < 9; i++ {
-		lower := uint32('a' + i)
-		set(byte(38+i), lower, lower-'a'+'A')
-	}
+	letters(38, "asdfghjkl")
 	set(47, ';', ':')
 	set(48, '\'', '"')
 	set(49, '`', '~')
 	set(50, ksShiftL)
 	set(51, '\\', '|')
-	for i := 0; i < 7; i++ {
-		lower := uint32('z' + i)
-		set(byte(52+i), lower, lower-'a'+'A')
-	}
+	letters(52, "zxcvbnm")
 	set(59, ',', '<')
 	set(60, '.', '>')
 	set(61, '/', '?')
 	set(62, ksShiftR)
-	set(63, 0xffaa)
+	set(63, 0xffaa) // KP_Multiply
 	set(64, ksAltL)
 	set(65, ' ')
 	set(66, ksCapsLock)
@@ -105,31 +110,37 @@ func (s *Server) initKeymap() {
 		set(byte(67+i), ksF1+uint32(i))
 	}
 	set(77, ksNumLock)
-	set(78, 0xff14) // Scroll_Lock
-	for i := 0; i < 9; i++ {
-		set(byte(79+i), 0xffb1+uint32(i)) // KP_1 .. KP_9
-	}
-	set(88, 0xffb0)  // KP_0
-	set(89, 0xffae)  // KP_Decimal
-	set(90, 0xff9e)  // KP_Insert
-	set(91, 0xff9f)  // KP_Delete
-	set(92, 0xff8d)  // KP_Enter
+	set(78, 0xff14)  // Scroll_Lock
+	set(79, 0xffb7)  // KP_7
+	set(80, 0xffb8)  // KP_8
+	set(81, 0xffb9)  // KP_9
+	set(82, 0xffad)  // KP_Subtract
+	set(83, 0xffb4)  // KP_4
+	set(84, 0xffb5)  // KP_5
+	set(85, 0xffb6)  // KP_6
+	set(86, 0xffab)  // KP_Add
+	set(87, 0xffb1)  // KP_1
+	set(88, 0xffb2)  // KP_2
+	set(89, 0xffb3)  // KP_3
+	set(90, 0xffb0)  // KP_0
+	set(91, 0xffae)  // KP_Decimal
 	set(95, ksF1+10) // F11
 	set(96, ksF1+11) // F12
+	set(104, 0xff8d) // KP_Enter
 	set(105, ksControlR)
-	set(106, 0xffaf)
-	set(107, 0xff61)
+	set(106, 0xffaf) // KP_Divide
+	set(107, 0xff61) // Print
 	set(108, ksAltR)
 	set(110, ksHome)
 	set(111, ksUp)
 	set(112, ksPageUp)
 	set(113, ksLeft)
-	set(115, ksRight)
-	set(116, ksEnd)
-	set(117, ksDown)
-	set(118, ksPageDown)
-	set(119, ksInsert)
-	set(120, ksDelete)
+	set(114, ksRight)
+	set(115, ksEnd)
+	set(116, ksDown)
+	set(117, ksPageDown)
+	set(118, ksInsert)
+	set(119, ksDelete)
 	set(127, 0xff13) // Pause
 	set(133, ksSuperL)
 	set(134, ksSuperR)
@@ -162,7 +173,7 @@ func (s *Server) keySymLocked(keysym uint32) (byte, bool) {
 
 func (s *Server) broadcastMappingNotifyLocked(request, first, count byte) {
 	for c := range s.clients {
-		ev := eventPacket(c.order, evMappingNotify, s.currentSeq)
+		ev := eventPacket(c.order, evMappingNotify, c.seq)
 		ev[4] = request
 		ev[5] = first
 		ev[6] = count
@@ -216,6 +227,7 @@ func (s *Server) changeKeyboardMapping(c *client, seq uint16, r *requestReader) 
 			}
 		}
 	}
+	s.xkbNotifyMapLocked(xkbKeySymsMask, byte(first), byte(count), 0, 0)
 	s.broadcastMappingNotifyLocked(1, byte(first), byte(count))
 	_ = seq
 }
@@ -257,6 +269,7 @@ func (s *Server) setModifierMapping(c *client, seq uint16, r *requestReader) {
 		}
 		s.modMap[mod] = keys
 	}
+	s.xkbNotifyMapLocked(xkbModifierMapMask, 0, 0, xkbMinKeyCode, xkbKeyCount)
 	rep := newReply(c.order, 0)
 	rep.setType(1)
 	rep.setData(0) // MappingSuccess
@@ -296,7 +309,12 @@ func (s *Server) getKeyboardControl(c *client, seq uint16, r *requestReader) {
 }
 
 // setKeyStateLocked adjusts modifier state for a modifier keysym.
-func (s *Server) setKeyStateLocked(keysym uint32, down bool) {
+func (s *Server) setKeyStateLocked(keysym uint32, down bool, keycode, eventType byte) {
+	oldBase := uint8(s.keyState & 0xff)
+	oldLock := uint8(s.lockKeys & 0xff)
+	defer func() {
+		s.xkbNotifyModStateLocked(oldBase, oldLock, keycode, eventType, 0, 0)
+	}()
 	bit := uint16(0)
 	switch keysym {
 	case ksShiftL, ksShiftR:
@@ -346,7 +364,7 @@ func (s *Server) SendKey(topID uint32, keysym uint32, down, repeat bool) {
 		state |= shiftMask
 	}
 	if down {
-		s.setKeyStateLocked(keysym, true)
+		s.setKeyStateLocked(keysym, true, code, evKeyPress)
 		if repeat && s.keyDown[code] {
 			// The key is already down; X clients see repeated KeyPress events.
 		}
@@ -356,7 +374,7 @@ func (s *Server) SendKey(topID uint32, keysym uint32, down, repeat bool) {
 	}
 	s.deliverKeyLocked(topID, code, down, state)
 	if !down {
-		s.setKeyStateLocked(keysym, false)
+		s.setKeyStateLocked(keysym, false, code, evKeyRelease)
 	}
 }
 
@@ -582,14 +600,12 @@ func (s *Server) SendPointer(topID uint32, x, y int, buttons uint8) {
 	s.pointerTopX, s.pointerTopY = x, y
 	ox, oy := s.topLevelOriginLocked(top)
 	s.pointerX, s.pointerY = ox+x, oy+y
-	win := s.windowAtLocked(top, x, y)
-	if win == nil {
-		win = top
-	}
+	hitTop, hitX, hitY, win := s.pointerHitLocked(top, x, y)
 	// Motion is reported with the pointer state from before this update;
 	// button transitions that follow carry that same pre-event state.
 	if moved {
-		s.sendMotionLocked(top, win, x, y)
+		s.updatePointerCrossingLocked(notifyNormal)
+		s.sendMotionLocked(hitTop, win, hitX, hitY)
 	}
 	oldMask := buttonsToXButtons(oldButtons)
 	newMask := buttonsToXButtons(buttons)
@@ -601,7 +617,7 @@ func (s *Server) SendPointer(topID uint32, x, y int, buttons uint8) {
 		if was == is {
 			continue
 		}
-		s.sendButtonLocked(top, win, byte(btn), is, x, y, stateBefore)
+		s.sendButtonLocked(hitTop, win, byte(btn), is, hitX, hitY, stateBefore)
 	}
 	for _, extra := range []struct {
 		bit    uint8
@@ -609,7 +625,7 @@ func (s *Server) SendPointer(topID uint32, x, y int, buttons uint8) {
 	}{{8, 8}, {16, 9}} {
 		if oldButtons&extra.bit != buttons&extra.bit {
 			state := oldMask | s.keyState | s.lockKeys
-			s.sendButtonLocked(top, win, extra.button, buttons&extra.bit != 0, x, y, state)
+			s.sendButtonLocked(hitTop, win, extra.button, buttons&extra.bit != 0, hitX, hitY, state)
 		}
 	}
 	s.pointerButtons = buttons
@@ -685,7 +701,7 @@ func (s *Server) deliverPointerEventLocked(target *window, evType byte, detail b
 	if target == nil {
 		return
 	}
-	ox, oy := s.topLevelOriginLocked(top)
+	ox, oy := s.windowOriginForPointerLocked(top)
 	rootX, rootY := ox+topX, oy+topY
 	child := s.childAtLocked(target, evX, evY)
 	s.sendToSelectedLocked(target, mask, func(cl *client) []byte {
@@ -707,6 +723,24 @@ func (s *Server) deliverPointerEventLocked(target *window, evType byte, detail b
 
 // SendWheel emits wheel button press/release pairs at (x, y).
 func (s *Server) SendWheel(topID uint32, x, y, stepsX, stepsY int, buttons uint8) {
+	if stepsX == 0 && stepsY == 0 {
+		return
+	}
+	s.mu.Lock()
+	if top, ok := s.windows[topID]; ok && s.topLevelLocked(top) == top && top.width > 0 && top.height > 0 {
+		x = min(max(x, 0), top.width-1)
+		y = min(max(y, 0), top.height-1)
+		moved := topID != s.pointerTop || x != s.pointerTopX || y != s.pointerTopY
+		s.pointerTop, s.pointerTopX, s.pointerTopY = topID, x, y
+		ox, oy := s.topLevelOriginLocked(top)
+		s.pointerX, s.pointerY = ox+x, oy+y
+		s.pointerButtons = buttons
+		s.pointerState = buttonsToXButtons(buttons)
+		if moved {
+			s.updatePointerCrossingLocked(notifyNormal)
+		}
+	}
+	s.mu.Unlock()
 	press := func(button byte) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -719,18 +753,10 @@ func (s *Server) SendWheel(topID uint32, x, y, stepsX, stepsY int, buttons uint8
 		}
 		x = min(max(x, 0), top.width-1)
 		y = min(max(y, 0), top.height-1)
-		s.pointerTop, s.pointerTopX, s.pointerTopY = topID, x, y
-		ox, oy := s.topLevelOriginLocked(top)
-		s.pointerX, s.pointerY = ox+x, oy+y
-		s.pointerButtons = buttons
-		s.pointerState = buttonsToXButtons(buttons)
-		win := s.windowAtLocked(top, x, y)
-		if win == nil {
-			win = top
-		}
+		hitTop, hitX, hitY, win := s.pointerHitLocked(top, x, y)
 		state := s.pointerState | s.keyState | s.lockKeys
-		s.sendButtonLocked(top, win, button, true, x, y, state)
-		s.sendButtonLocked(top, win, button, false, x, y, state)
+		s.sendButtonLocked(hitTop, win, button, true, hitX, hitY, state)
+		s.sendButtonLocked(hitTop, win, button, false, hitX, hitY, state)
 	}
 	for i := 0; i < stepsY; i++ {
 		press(5)
@@ -746,6 +772,49 @@ func (s *Server) SendWheel(topID uint32, x, y, stepsX, stepsY int, buttons uint8
 	}
 }
 
+// SendPointerLeave moves the pointer out of topID's window to the root, as
+// when the host cursor leaves the content window. Crossing events are sent to
+// the windows the pointer leaves.
+func (s *Server) SendPointerLeave(topID uint32) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pointerTop != topID {
+		return
+	}
+	s.pointerTop = 0
+	s.pointerTopX, s.pointerTopY = 0, 0
+	s.updatePointerCrossingLocked(notifyNormal)
+}
+
+// pointerInsideWindowLocked reports whether the pointer is inside w's
+// rectangle on the virtual screen.
+func (s *Server) pointerInsideWindowLocked(w *window) bool {
+	if w == nil {
+		return false
+	}
+	pw := s.pointerWin
+	if w == s.root {
+		return s.pointerTop != 0 && pw != nil && pw != s.root
+	}
+	return pw != nil && pw != s.root && (pw == w || windowIsAncestor(w, pw))
+}
+
+// pointerChildLocked returns the direct child of w on the path to the window
+// containing the pointer, or 0 when the pointer is not inside w. Walking the
+// active pointer window avoids picking an overlapping top-level in the
+// rootless server's shared virtual root coordinates.
+func (s *Server) pointerChildLocked(w *window) uint32 {
+	if !s.pointerInsideWindowLocked(w) {
+		return 0
+	}
+	for cur := s.pointerWin; cur != nil; cur = cur.parent {
+		if cur.parent == w {
+			return cur.id
+		}
+	}
+	return 0
+}
+
 func (s *Server) queryPointer(c *client, seq uint16, r *requestReader) {
 	wid := r.u32()
 	w, ok := s.windows[wid]
@@ -753,33 +822,20 @@ func (s *Server) queryPointer(c *client, seq uint16, r *requestReader) {
 		s.sendErrorLocked(c, seq, errBadWindow, wid, 0, 0)
 		return
 	}
-	top := s.topLevelLocked(w)
-	rootX, rootY, winX, winY := 0, 0, 0, 0
-	inside := false
-	if top != nil && s.pointerTop == top.id {
-		inside = true
-		ox, oy := s.topLevelOriginLocked(top)
-		rootX = ox + s.pointerTopX
-		rootY = oy + s.pointerTopY
-		dx, dy := s.contentOffsetLocked(w, top)
-		winX = s.pointerTopX - dx
-		winY = s.pointerTopY - dy
-	}
-	child := uint32(0)
-	if inside {
-		child = s.childAtLocked(w, winX, winY)
-	}
+	rootX, rootY := s.pointerX, s.pointerY
+	ox, oy := s.windowOriginForPointerLocked(w)
+	winX, winY := rootX-ox, rootY-oy
+	child := s.pointerChildLocked(w)
 	rep := newReply(c.order, 0)
 	rep.setType(1)
-	if inside {
-		rep.setData(1)
-	}
-	rep.setU32(8, child)
-	rep.setU16(12, uint16(int16(rootX)))
-	rep.setU16(14, uint16(int16(rootY)))
-	rep.setU16(16, uint16(int16(winX)))
-	rep.setU16(18, uint16(int16(winY)))
-	rep.setU16(20, s.pointerState|s.keyState|s.lockKeys)
+	rep.setData(1) // same screen
+	rep.setU32(8, rootWindowID)
+	rep.setU32(12, child)
+	rep.setU16(16, uint16(int16(rootX)))
+	rep.setU16(18, uint16(int16(rootY)))
+	rep.setU16(20, uint16(int16(winX)))
+	rep.setU16(22, uint16(int16(winY)))
+	rep.setU16(24, s.pointerState|s.keyState|s.lockKeys)
 	s.reply(c, seq, rep)
 }
 
@@ -952,6 +1008,7 @@ func (s *Server) sendEventRequest(c *client, seq uint16, r *requestReader) {
 		ev := make([]byte, 32)
 		copy(ev, event)
 		ev[0] = evType | 0x80 // send_event
+		fixupSentEvent(ev, evType, c.order, target.order, target.seq)
 		target.send(ev)
 	}
 	if eventMask == 0 {
@@ -975,6 +1032,140 @@ func (s *Server) sendEventRequest(c *client, seq uint16, r *requestReader) {
 	_ = seq
 }
 
+// fixupSentEvent rewrites an XSendEvent payload for the receiving client: the
+// event is in the sender's byte order, so fields are swapped when the clients
+// disagree, and the sequence number is the receiver's last processed request,
+// which is what libX11/libXcb validate received events against.
+func fixupSentEvent(ev []byte, evType byte, from, to binary.ByteOrder, seq uint16) {
+	if from != to {
+		swap16 := func(off int) {
+			v := from.Uint16(ev[off:])
+			to.PutUint16(ev[off:], v)
+		}
+		swap32 := func(off int) {
+			v := from.Uint32(ev[off:])
+			to.PutUint32(ev[off:], v)
+		}
+		// Event layouts are fixed by the core protocol; swap only the
+		// fields present in each type so opaque padding stays untouched.
+		switch evType {
+		case evKeyPress, evKeyRelease, evButtonPress, evButtonRelease, evMotionNotify:
+			swap32(4)
+			swap32(8)
+			swap32(12)
+			swap32(16)
+			for off := 20; off <= 28; off += 2 {
+				swap16(off)
+			}
+		case evEnterNotify, evLeaveNotify:
+			swap32(4)
+			swap32(8)
+			swap32(12)
+			swap32(16)
+			for off := 20; off <= 28; off += 2 {
+				swap16(off)
+			}
+		case evFocusIn, evFocusOut:
+			swap32(4)
+		case evExpose:
+			swap32(4)
+			for off := 8; off <= 16; off += 2 {
+				swap16(off)
+			}
+		case evGraphicsExpose:
+			swap32(4)
+			for off := 8; off <= 18; off += 2 {
+				swap16(off)
+			}
+		case evNoExpose:
+			swap32(4)
+			swap16(8)
+			swap16(10)
+		case evVisibilityNotify:
+			swap32(4)
+		case evCreateNotify:
+			swap32(4)
+			swap32(8)
+			for off := 12; off <= 20; off += 2 {
+				swap16(off)
+			}
+		case evDestroyNotify, evUnmapNotify, evMapNotify, evMapRequest:
+			swap32(4)
+			swap32(8)
+		case evReparentNotify:
+			swap32(4)
+			swap32(8)
+			swap32(12)
+			swap16(16)
+			swap16(18)
+		case evConfigureNotify:
+			swap32(4)
+			swap32(8)
+			swap32(12)
+			for off := 16; off <= 24; off += 2 {
+				swap16(off)
+			}
+		case evConfigureRequest:
+			swap32(4)
+			swap32(8)
+			for off := 12; off <= 22; off += 2 {
+				swap16(off)
+			}
+		case evGravityNotify:
+			swap32(4)
+			swap32(8)
+			swap16(12)
+			swap16(14)
+		case evResizeRequest:
+			swap32(4)
+			swap16(8)
+			swap16(10)
+		case evCirculateNotify, evCirculateRequest:
+			swap32(4)
+			swap32(8)
+		case evPropertyNotify:
+			swap32(4)
+			swap32(8)
+			swap32(12)
+		case evSelectionClear:
+			swap32(4)
+			swap32(8)
+			swap32(12)
+		case evSelectionRequest:
+			for off := 4; off <= 24; off += 4 {
+				swap32(off)
+			}
+		case evSelectionNotify:
+			for off := 4; off <= 20; off += 4 {
+				swap32(off)
+			}
+		case evColormapNotify:
+			swap32(4)
+			swap32(8)
+		case evClientMessage:
+			swap32(4)
+			swap32(8)
+			if ev[1] == 32 {
+				for off := 12; off <= 28; off += 4 {
+					swap32(off)
+				}
+			} else if ev[1] == 16 {
+				for off := 12; off <= 30; off += 2 {
+					swap16(off)
+				}
+			}
+		case evMappingNotify:
+		default:
+			if evType == evGenericEvent {
+				swap32(4)
+				swap32(8)
+				swap16(12)
+			}
+		}
+	}
+	to.PutUint16(ev[2:], seq)
+}
+
 // SendFocus tells the server that topID is the active Motty window. It sends
 // FocusIn/FocusOut to the top-level windows when that changes; the client's own
 // input focus request still decides which subwindow receives keys.
@@ -986,6 +1177,7 @@ func (s *Server) SendFocus(topID uint32) {
 			s.sendFocusChangeLocked(old, evFocusOut, 3, 0)
 		}
 		s.activeTop = 0
+		s.rehostPopupsLocked()
 		return
 	}
 	top, ok := s.windows[topID]
@@ -1000,6 +1192,7 @@ func (s *Server) SendFocus(topID uint32) {
 	}
 	s.activeTop = topID
 	s.sendFocusChangeLocked(top, evFocusIn, 3, 0)
+	s.rehostPopupsLocked()
 }
 
 // resetPointer initialises pointer tracking.
@@ -1007,4 +1200,5 @@ func (s *Server) resetPointer() {
 	s.pointerTop = 0
 	s.pointerTopX, s.pointerTopY = 0, 0
 	s.pointerX, s.pointerY = 0, 0
+	s.pointerWin = s.root
 }

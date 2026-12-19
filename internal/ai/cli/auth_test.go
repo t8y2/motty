@@ -2,6 +2,7 @@ package cli
 
 import (
 	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 )
@@ -29,6 +30,34 @@ func TestOfficialLoginCommandsUseSelectedExecutableAndNoShell(t *testing.T) {
 		t.Fatal("unsupported device flow")
 	}
 }
+func TestOnlyCodexLoginClearsExistingCredentials(t *testing.T) {
+	if !LoginClearsCredentials("codex-cli") {
+		t.Fatal("Codex login must be treated as clearing existing credentials")
+	}
+	for _, kind := range []string{"claude-code-cli", "opencode-cli", "qoder-cli", "cursor-cli", "pi-cli"} {
+		if LoginClearsCredentials(kind) {
+			t.Fatalf("%s login does not clear credentials; asking before login would be noise", kind)
+		}
+	}
+}
+
+func TestHasStoredCredentialsChecksOnlyCodexAuthFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CODEX_HOME", dir)
+	if HasStoredCredentials("codex-cli") {
+		t.Fatal("empty CODEX_HOME reported credentials")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "auth.json"), []byte(`{"token":"present"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !HasStoredCredentials("codex-cli") {
+		t.Fatal("present auth.json was not detected")
+	}
+	if HasStoredCredentials("claude-code-cli") {
+		t.Fatal("only Codex credentials are checked")
+	}
+}
+
 func TestAuthStatusClassificationDoesNotExposeDetails(t *testing.T) {
 	tests := []struct {
 		kind           string

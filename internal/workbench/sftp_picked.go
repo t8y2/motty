@@ -114,6 +114,10 @@ func (state *State) queuePickedPageUploads(view *sftpView, files []app.FileRef, 
 		view.status = state.messages.SFTPUploadCanceled
 		return
 	}
+	state.queuePickedPageUploadsNow(view, files)
+}
+
+func (state *State) queuePickedPageUploadsNow(view *sftpView, files []app.FileRef) {
 	var firstError string
 	var batch []uint64
 	for _, file := range files {
@@ -306,6 +310,10 @@ func (state *State) queuePickedPageUploadTree(view *sftpView, files []app.FileRe
 		view.status = state.messages.SFTPUploadCanceled
 		return
 	}
+	state.queuePickedPageUploadTreeNow(view, files)
+}
+
+func (state *State) queuePickedPageUploadTreeNow(view *sftpView, files []app.FileRef) {
 	var firstError string
 	var batch []uint64
 	for _, file := range files {

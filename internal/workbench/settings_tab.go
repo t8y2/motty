@@ -128,14 +128,18 @@ func (state *State) declareSettingsTab(probe bool, geometry barGeometry, index i
 	label := m.NavSettings
 	entry.label = label
 	entry.glided, entry.glideScroll = true, gfx.Point{X: scroll}
+	tabOptions := gfx.HitOptions{Role: gfx.RoleTab, Selected: active}
+	if state.tabHintAllowed(hitSettingsTab) {
+		tabOptions.Hint = label
+	}
 	entry.box = ui.Row().Size(geometry.widthAt(index), barTabHeight).Shrink(0).MarginSides(0, barGap, 0, first).
 		Glide(tabGlideMotion, gfx.Point{X: scroll}).HitOutset(barTabReach, 0, barTabReach, 0).PadSides(0, 3, 0, 4).Items(ui.Center).Radius(radius.item).Border(1, edge).Background(fill).
-		HitWith(hitSettingsTab, label, gfx.HitOptions{Role: gfx.RoleTab, Selected: active, Hint: label}).Children(func() {
+		HitWith(hitSettingsTab, label, tabOptions).Children(func() {
 		entry.badge = ui.Slot().Size(20, 20).MarginSides(0, 7, 0, 0)
 		if entry.number != "" {
 			ui.Text(entry.number).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(20).Shrink(0).MarginSides(0, tabNumberGap, 0, 0)
 		}
-		ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(20).Ellipsis()
+		entry.title = ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(20).Ellipsis()
 		ui.Spacer()
 		if !active && !hovered {
 			ui.Slot().Size(20, 20)

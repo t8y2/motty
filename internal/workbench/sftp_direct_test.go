@@ -117,6 +117,11 @@ func TestSameServerDirectCopyFallsBackWhenExecRefused(t *testing.T) {
 		}
 		return false
 	})
+	for _, entry := range state.transfers.entries {
+		if entry.snapshot.Operation == sftpclient.OperationDirectCopy {
+			t.Fatalf("superseded direct copy left a card behind: %+v", entry.snapshot)
+		}
+	}
 }
 
 func TestSameServerDirectCopyGuardsSelfDescendantAndScriptShape(t *testing.T) {
@@ -185,18 +190,10 @@ func TestSameServerDirectCopyConflictHandsOffToRelayedReplace(t *testing.T) {
 	if target == nil || target.snapshot.Operation != sftpclient.OperationRemoteCopy {
 		t.Fatalf("conflict prompt target = %+v, want the relayed remote copy", target)
 	}
-	directCards := 0
 	for _, entry := range state.transfers.entries {
-		if entry.snapshot.Operation != sftpclient.OperationDirectCopy {
-			continue
+		if entry.snapshot.Operation == sftpclient.OperationDirectCopy {
+			t.Fatalf("superseded direct copy must leave no failed card behind: %+v conflict=%v", entry.snapshot, entry.conflict)
 		}
-		directCards++
-		if entry.snapshot.State != sftpclient.TransferFailed || entry.snapshot.Retryable || entry.conflict {
-			t.Fatalf("failed direct card must not own the conflict: %+v conflict=%v", entry.snapshot, entry.conflict)
-		}
-	}
-	if directCards != 1 {
-		t.Fatalf("direct cards = %d, want 1", directCards)
 	}
 	state.Click(hitTransferConflictReplace)
 	waitSFTP(t, state, session, func(view *sftpView) bool {
@@ -210,6 +207,11 @@ func TestSameServerDirectCopyConflictHandsOffToRelayedReplace(t *testing.T) {
 		}
 		return false
 	})
+	for _, entry := range state.transfers.entries {
+		if entry.snapshot.Operation == sftpclient.OperationDirectCopy {
+			t.Fatalf("completed replacement still shows the superseded direct card: %+v", entry.snapshot)
+		}
+	}
 	remote.mu.Lock()
 	got := string(remote.files["/home/test/target/docs/guide.md"])
 	remote.mu.Unlock()

@@ -120,7 +120,7 @@ func (state *State) declareHostColumns(room gfx.Rect) {
 	notes := state.hostNotesColumnVisible()
 	c.layout(list.rowWidth, lead+indent, state.hostFields, notes)
 	m := state.messages.Tools
-	labels := [hostColCount]string{m.FilesColumnName, m.HostFieldAddress, m.HostFieldProtocol, m.HostFieldTags, m.HostFieldNotes, m.HostFieldStatus}
+	labels := [hostColCount]string{m.HostFieldName, m.HostFieldAddress, m.HostFieldProtocol, m.HostFieldTags, m.HostFieldNotes, m.HostFieldStatus}
 	if c.fitPending {
 		c.fitPending = false
 		k := c.visible[c.divider]

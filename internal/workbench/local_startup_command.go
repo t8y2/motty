@@ -1,8 +1,10 @@
 package workbench
 
 import (
+	"fmt"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/vivaui/viva/components"
@@ -18,47 +20,82 @@ var (
 	hitLocalStartupClose        = tree.ID(settingsHits, "local-startup-close")
 	hitLocalStartupCancel       = tree.ID(settingsHits, "local-startup-cancel")
 	hitLocalStartupSubmit       = tree.ID(settingsHits, "local-startup-submit")
+	hitLocalStartupDelete       = tree.ID(settingsHits, "local-startup-delete")
+	hitLocalStartupDeleteCancel = tree.ID(settingsHits, "local-startup-delete-cancel")
+	hitLocalStartupDeleteOK     = tree.ID(settingsHits, "local-startup-delete-confirm")
 	hitLocalStartupField        = tree.ID(settingsHits, "local-startup-field")
 	hitLocalStartupArgsField    = tree.ID(settingsHits, "local-startup-args-field")
+	hitLocalStartupEnvField     = tree.ID(settingsHits, "local-startup-env-field")
+	hitLocalStartupNameField    = tree.ID(settingsHits, "local-startup-name-field")
+	hitLocalStartupProgramField = tree.ID(settingsHits, "local-startup-program-field")
 )
 
-// localStartupDialog edits how one shell starts: the arguments it is launched
-// with, and the line typed into a new or reconnected shell of that kind once it
-// is ready. It is a dialog rather than rows of the settings page so the page
-// stays short, and so both are changed in one place from either entry: the
-// terminal settings and the Local Terminal menu.
+// localShellEnvHeight is the room the environment variables area takes: its
+// label and a few lines of NAME=value pairs.
+const localShellEnvHeight = float32(104)
+
+// localStartupWrongField names the field the dialog's error belongs to.
+type localStartupWrongField uint8
+
+const (
+	localStartupWrongNone localStartupWrongField = iota
+	localStartupWrongName
+	localStartupWrongProgram
+	localStartupWrongArgs
+	localStartupWrongEnv
+	localStartupWrongCommand
+)
+
+// localStartupDialog edits how one shell starts and, for a custom shell,
+// what it is called, which program it runs and its icon. It is a dialog rather
+// than rows of the settings page so the page stays short, and so all of it is
+// changed in one place from either entry: the terminal settings and the Local
+// Terminal menu.
 type localStartupDialog struct {
-	shell localshell.Choice
-	// editor and args are the drafts. They are not restricted: an invalid line
-	// stays visible with an error instead of being silently rewritten, and Save
-	// refuses it.
-	editor text.Editor
-	form   ui.FormFieldState
-	input  ui.Field
-	bound  bool
-	// argsEditor is the arguments draft, shown in args.
-	argsEditor text.Editor
-	args       dialogField
-	// argsWrong says the dialog's error belongs to the arguments field.
-	argsWrong bool
+	shell    localshell.Choice
+	custom   bool // the shell is (or is becoming) one the user added
+	creating bool // the custom shell has not been saved yet
+	// confirmingDelete is the delete confirmation step of a saved custom shell.
+	confirmingDelete bool
+	// icon is the chosen icon of a custom shell; hostIconAuto follows the program.
+	icon        hostIcon
+	iconChoice  hostIcon
+	iconChoices []hostIcon
+	iconIcons   []gfx.Icon
+	iconField   ui.FormFieldState
+	// The drafts. They are not restricted: an invalid line stays visible with
+	// an error instead of being silently rewritten, and Save refuses it.
+	name          dialogField
+	nameEditor    text.Editor
+	program       dialogField
+	programEditor text.Editor
+	args          dialogField
+	argsEditor    text.Editor
+	env           dialogField
+	envEditor     text.Editor
+	command       dialogField
+	commandEditor text.Editor
+	wrong         localStartupWrongField
 }
 
 // takesArguments reports whether the dialog's shell is started as a program
-// with arguments. A WSL distribution is started by wsl.exe, which owns how its
-// login shell begins, so it has none to set.
+// with arguments and an environment. A WSL distribution is started by wsl.exe,
+// which owns how its login shell begins, so it has none to set.
 func (dialog *localStartupDialog) takesArguments() bool {
 	_, wsl := localshell.WSLDistro(dialog.shell.Path)
 	return !wsl
 }
 
-// localStartupKey names a shell's command in the saved map. Windows executable
-// paths and distribution names are case-insensitive; Unix paths keep their case
-// so distinct installed programs do not share a command.
+// localStartupKey names a shell's settings in the saved maps. Windows
+// executable paths and distribution names are case-insensitive; Unix paths
+// keep their case so distinct installed programs do not share a command.
 func localStartupKey(program string) string {
-	if runtime.GOOS == "windows" {
+	if program != "" {
 		if _, wsl := localshell.WSLDistro(program); !wsl {
 			program = filepath.Clean(program)
 		}
+	}
+	if runtime.GOOS == "windows" {
 		return strings.ToLower(program)
 	}
 	return program
@@ -187,6 +224,82 @@ func cleanLocalShellArgs(lines map[string]string) map[string]string {
 	return kept
 }
 
+// normalizeLocalShellEnv is an environment block as it is saved: one line per
+// variable, with no trailing carriage returns or surrounding blank lines.
+func normalizeLocalShellEnv(block string) string {
+	return strings.Trim(strings.ReplaceAll(block, "\r\n", "\n"), "\r\n")
+}
+
+// localShellEnvText is the environment block saved for program, or "".
+func (state *State) localShellEnvText(program string) string {
+	block := state.localShellEnv[localStartupKey(program)]
+	if _, err := localshell.ParseEnv(block); err != nil {
+		return ""
+	}
+	return normalizeLocalShellEnv(block)
+}
+
+// localShellEnvironment is the variables a new shell of program is launched
+// with on top of what it inherits. A WSL distribution gets none, for the same
+// reason it takes no arguments.
+func (state *State) localShellEnvironment(program string) []string {
+	if _, wsl := localshell.WSLDistro(program); wsl {
+		return nil
+	}
+	entries, err := localshell.ParseEnv(state.localShellEnvText(program))
+	if err != nil {
+		return nil
+	}
+	return entries
+}
+
+// setLocalShellEnv stores the environment block for program, or forgets it
+// when empty. A block that is not valid NAME=value lines, or a program that
+// cannot take one, changes nothing.
+func (state *State) setLocalShellEnv(program, block string) {
+	if _, wsl := localshell.WSLDistro(program); wsl || !validLocalShell(program) {
+		return
+	}
+	block = normalizeLocalShellEnv(block)
+	if _, err := localshell.ParseEnv(block); err != nil {
+		return
+	}
+	program = localStartupKey(program)
+	if state.localShellEnv[program] == block {
+		return
+	}
+	if block == "" {
+		delete(state.localShellEnv, program)
+	} else {
+		if state.localShellEnv == nil {
+			state.localShellEnv = make(map[string]string)
+		}
+		state.localShellEnv[program] = block
+	}
+	state.save()
+}
+
+// cleanLocalShellEnv keeps the environment blocks that could have come from
+// the dialog, for programs, not distributions. As with the arguments, a shell
+// this computer no longer lists is kept: it may be installed again.
+func cleanLocalShellEnv(blocks map[string]string) map[string]string {
+	var kept map[string]string
+	for program, block := range blocks {
+		if _, wsl := localshell.WSLDistro(program); wsl || !validLocalShell(program) {
+			continue
+		}
+		block = normalizeLocalShellEnv(block)
+		if _, err := localshell.ParseEnv(block); err != nil || block == "" {
+			continue
+		}
+		if kept == nil {
+			kept = make(map[string]string)
+		}
+		kept[localStartupKey(program)] = block
+	}
+	return kept
+}
+
 // localShellSettingChoice is the shell the Default local shell row shows: the
 // configured one when it is set, else this computer's detected default.
 func (state *State) localShellSettingChoice() localshell.Choice {
@@ -205,17 +318,39 @@ func (state *State) localShellSettingChoice() localshell.Choice {
 
 // shellListed reports whether this computer currently offers program.
 func (state *State) shellListed(program string) bool {
+	key := localStartupKey(program)
 	for _, choice := range state.localShellMenu.choices {
-		if choice.Path == program {
+		if localStartupKey(choice.Path) == key {
 			return true
 		}
 	}
 	return false
 }
 
-// openLocalStartupCommandDialog edits shell's command. An empty shell names the
-// last one edited, or the settings' default, so a row with no shell of its own
-// still opens on something useful.
+func insertAtEnd(editor *text.Editor, value string) {
+	editor.Insert(value)
+	editor.SetSelection(text.Range{End: editor.RuneCount()})
+}
+
+// beginLocalShellDialog resets the dialog for shell and opens it.
+func (state *State) beginLocalShellDialog(shell localshell.Choice, custom, creating bool, icon hostIcon) {
+	if !state.localShellMenu.loaded {
+		state.refreshLocalShells()
+	}
+	dialog := &state.localStartupDialog
+	*dialog = localStartupDialog{shell: shell, custom: custom, creating: creating, icon: icon, iconChoice: icon}
+	dialog.iconChoices = append(dialog.iconChoices[:0], hostIconChoices()...)
+	if !creating {
+		state.localShellMenu.startup = shell
+	}
+	state.localShellMenu.open = false
+	state.dialogError = ""
+	state.modal = modalLocalStartupCommand
+}
+
+// openLocalStartupCommandDialog edits shell's settings. An empty shell names
+// the last one edited, or the settings' default, so a row with no shell of its
+// own still opens on something useful.
 func (state *State) openLocalStartupCommandDialog(shell localshell.Choice) {
 	if state.modal != modalNone {
 		return
@@ -229,59 +364,294 @@ func (state *State) openLocalStartupCommandDialog(shell localshell.Choice) {
 		}
 		shell = state.defaultShellChoice()
 	}
-	state.localStartupDialog = localStartupDialog{shell: shell}
+	if custom, ok := state.localCustomShellFor(shell.Path); ok {
+		icon, valid := parseHostIcon(custom.Icon)
+		if !valid {
+			icon = hostIconAuto
+		}
+		state.beginLocalShellDialog(localshell.Choice{Name: custom.Name, Path: custom.Path}, true, false, icon)
+		dialog := &state.localStartupDialog
+		insertAtEnd(&dialog.nameEditor, custom.Name)
+		insertAtEnd(&dialog.programEditor, custom.Path)
+		insertAtEnd(&dialog.argsEditor, state.localShellArgsLine(custom.Path))
+		insertAtEnd(&dialog.envEditor, state.localShellEnvText(custom.Path))
+		insertAtEnd(&dialog.commandEditor, state.localStartupCommand(custom.Path))
+		return
+	}
+	state.beginLocalShellDialog(shell, false, false, hostIconAuto)
 	dialog := &state.localStartupDialog
-	dialog.editor.Insert(state.localStartupCommand(shell.Path))
-	dialog.editor.SetSelection(text.Range{End: dialog.editor.RuneCount()})
-	dialog.argsEditor.Insert(state.localShellArgsLine(shell.Path))
-	dialog.argsEditor.SetSelection(text.Range{End: dialog.argsEditor.RuneCount()})
-	state.localShellMenu.startup = shell
-	state.dialogError = ""
-	state.modal = modalLocalStartupCommand
+	insertAtEnd(&dialog.argsEditor, state.localShellArgsLine(shell.Path))
+	insertAtEnd(&dialog.envEditor, state.localShellEnvText(shell.Path))
+	insertAtEnd(&dialog.commandEditor, state.localStartupCommand(shell.Path))
 }
 
-// submitLocalStartupCommandDialog saves the draft and closes the dialog. A line
-// that cannot be typed as one command keeps the dialog open with the error; an
-// empty line clears the command.
+// openNewCustomShellDialog starts adding a shell Motty does not detect.
+func (state *State) openNewCustomShellDialog() {
+	if state.modal != modalNone {
+		return
+	}
+	state.beginLocalShellDialog(localshell.Choice{}, true, true, hostIconAuto)
+}
+
+// customShellIconValue is the icon as it is saved: empty for automatic.
+func customShellIconValue(icon hostIcon) string {
+	if icon == hostIconAuto {
+		return ""
+	}
+	return icon.String()
+}
+
+// submitLocalStartupCommandDialog saves the draft and closes the dialog. The
+// first field with a value that cannot be saved keeps the dialog open and
+// shows the error under that field.
 func (state *State) submitLocalStartupCommandDialog() {
 	dialog := &state.localStartupDialog
-	command := strings.TrimSpace(dialog.editor.String())
+	messages := state.messages
+	fail := func(field localStartupWrongField, message string) {
+		dialog.wrong = field
+		state.dialogError = message
+	}
+	ownPath := ""
+	if dialog.custom && !dialog.creating {
+		ownPath = dialog.shell.Path
+	}
+	name := strings.TrimSpace(dialog.nameEditor.String())
+	program := strings.TrimSpace(dialog.programEditor.String())
+	if dialog.custom {
+		if !validLocalCustomShellName(name) || state.shellNameTaken(name, ownPath) {
+			fail(localStartupWrongName, messages.SettingsLocalShellNameInvalid)
+			return
+		}
+		if _, wsl := localshell.WSLDistro(program); wsl || !validLocalShell(program) {
+			fail(localStartupWrongProgram, messages.SettingsLocalShellProgramInvalid)
+			return
+		}
+		program = filepath.Clean(program)
+		if state.shellPathTaken(program, ownPath) {
+			fail(localStartupWrongProgram, messages.SettingsLocalShellProgramInvalid)
+			return
+		}
+	}
 	args := strings.TrimSpace(dialog.argsEditor.String())
-	if _, err := localshell.ParseUserArgs(args); dialog.takesArguments() && err != nil {
-		dialog.argsWrong = true
-		state.dialogError = state.messages.SettingsLocalStartupArgsInvalid
-		return
-	}
-	if !validSingleLineCommand(command) {
-		dialog.argsWrong = false
-		state.dialogError = state.messages.SettingsLocalStartupInvalid
-		return
-	}
+	env := normalizeLocalShellEnv(dialog.envEditor.String())
 	if dialog.takesArguments() {
-		state.setLocalShellArgs(dialog.shell.Path, args)
+		if _, err := localshell.ParseUserArgs(args); err != nil {
+			fail(localStartupWrongArgs, messages.SettingsLocalStartupArgsInvalid)
+			return
+		}
+		if _, err := localshell.ParseEnv(env); err != nil {
+			fail(localStartupWrongEnv, messages.SettingsLocalShellEnvInvalid)
+			return
+		}
 	}
-	state.setLocalStartupCommand(dialog.shell.Path, command)
-	state.localShellMenu.startup = dialog.shell
-	state.modal = modalNone
+	command := strings.TrimSpace(dialog.commandEditor.String())
+	if !validSingleLineCommand(command) {
+		fail(localStartupWrongCommand, messages.SettingsLocalStartupInvalid)
+		return
+	}
+	dialog.wrong = localStartupWrongNone
 	state.dialogError = ""
+	if dialog.custom {
+		if dialog.creating {
+			state.localCustomShells = append(state.localCustomShells, localCustomShell{Name: name, Path: program, Icon: customShellIconValue(dialog.icon)})
+		} else {
+			state.updateCustomShell(dialog.shell.Path, localCustomShell{Name: name, Path: program, Icon: customShellIconValue(dialog.icon)})
+		}
+		state.setLocalShellArgs(program, args)
+		state.setLocalShellEnv(program, env)
+		state.setLocalStartupCommand(program, command)
+		state.rebuildLocalShellMenu()
+		state.save()
+		dialog.shell = localshell.Choice{Name: name, Path: program}
+		state.localShellMenu.startup = dialog.shell
+	} else {
+		if dialog.takesArguments() {
+			state.setLocalShellArgs(dialog.shell.Path, args)
+			state.setLocalShellEnv(dialog.shell.Path, env)
+		}
+		state.setLocalStartupCommand(dialog.shell.Path, command)
+		state.localShellMenu.startup = dialog.shell
+	}
+	state.modal = modalNone
+}
+
+// updateCustomShell replaces the saved custom shell whose path is old with
+// shell, carrying everything saved under old over to its new path: the
+// arguments, environment and command in the dialog replace them afterwards,
+// while the default choice, the startup choice and the hidden flag follow the
+// renamed program.
+func (state *State) updateCustomShell(old string, shell localCustomShell) {
+	oldKey, newKey := localStartupKey(old), localStartupKey(shell.Path)
+	index := -1
+	for i, saved := range state.localCustomShells {
+		if localStartupKey(saved.Path) == oldKey {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		state.localCustomShells = append(state.localCustomShells, shell)
+		return
+	}
+	state.localCustomShells[index] = shell
+	if oldKey == newKey {
+		return
+	}
+	delete(state.localShellArgs, oldKey)
+	delete(state.localShellEnv, oldKey)
+	delete(state.localStartupCommands, oldKey)
+	if localStartupKey(state.localShell) == oldKey {
+		state.localShell = shell.Path
+	}
+	if localStartupKey(state.startupShell) == oldKey {
+		state.startupShell = shell.Path
+	}
+	if state.localShellMenu.startup.Path != "" && localStartupKey(state.localShellMenu.startup.Path) == oldKey {
+		state.localShellMenu.startup = localshell.Choice{Name: shell.Name, Path: shell.Path}
+	}
+	hidden := false
+	kept := state.hiddenShells[:0]
+	for _, path := range state.hiddenShells {
+		switch localStartupKey(path) {
+		case oldKey:
+			hidden = true
+		case newKey:
+		default:
+			kept = append(kept, path)
+		}
+	}
+	state.hiddenShells = kept
+	if hidden {
+		state.hiddenShells = append(state.hiddenShells, shell.Path)
+	}
+}
+
+// requestDeleteCustomShell asks before deleting a saved custom shell.
+func (state *State) requestDeleteCustomShell() {
+	dialog := &state.localStartupDialog
+	if !dialog.custom || dialog.creating || dialog.confirmingDelete {
+		return
+	}
+	dialog.confirmingDelete = true
+	dialog.wrong = localStartupWrongNone
+	state.dialogError = ""
+}
+
+func (state *State) cancelDeleteCustomShell() {
+	state.localStartupDialog.confirmingDelete = false
+	state.dialogError = ""
+}
+
+// deleteCustomShell removes a saved custom shell and the settings kept under
+// its path. Tabs already open keep running; a new terminal no longer offers
+// it.
+func (state *State) deleteCustomShell() {
+	dialog := &state.localStartupDialog
+	if !dialog.custom || dialog.creating {
+		return
+	}
+	key := localStartupKey(dialog.shell.Path)
+	state.localCustomShells = slices.DeleteFunc(state.localCustomShells, func(shell localCustomShell) bool {
+		return localStartupKey(shell.Path) == key
+	})
+	delete(state.localShellArgs, key)
+	delete(state.localShellEnv, key)
+	delete(state.localStartupCommands, key)
+	state.hiddenShells = slices.DeleteFunc(state.hiddenShells, func(path string) bool {
+		return localStartupKey(path) == key
+	})
+	if localStartupKey(state.localShell) == key {
+		state.localShell = ""
+	}
+	if localStartupKey(state.startupShell) == key {
+		state.startupShell = ""
+	}
+	if state.localShellMenu.startup.Path != "" && localStartupKey(state.localShellMenu.startup.Path) == key {
+		state.localShellMenu.startup = localshell.Choice{}
+	}
+	state.rebuildLocalShellMenu()
+	state.save()
+	state.localStartupDialog = localStartupDialog{}
+	state.dialogError = ""
+	state.modal = modalNone
 }
 
 func (state *State) clickLocalStartupCommandDialog(id gfx.ID) {
 	switch id {
-	case hitLocalStartupClose, hitLocalStartupCancel:
+	case hitLocalStartupClose:
+		if state.localStartupDialog.confirmingDelete {
+			state.cancelDeleteCustomShell()
+			return
+		}
+		state.modal = modalNone
+		state.dialogError = ""
+	case hitLocalStartupCancel:
+		if state.localStartupDialog.confirmingDelete {
+			state.cancelDeleteCustomShell()
+			return
+		}
 		state.modal = modalNone
 		state.dialogError = ""
 	case hitLocalStartupSubmit:
-		state.submitLocalStartupCommandDialog()
+		if !state.localStartupDialog.confirmingDelete {
+			state.submitLocalStartupCommandDialog()
+		}
+	case hitLocalStartupDelete:
+		state.requestDeleteCustomShell()
+	case hitLocalStartupDeleteCancel:
+		state.cancelDeleteCustomShell()
+	case hitLocalStartupDeleteOK:
+		state.deleteCustomShell()
 	}
 }
 
-// localStartupCommandKey makes Enter in either field, or on the button, save.
+// localStartupCommandKey makes Enter in a single-line field, or on the button,
+// save. The environment area is not one: Enter there starts another variable.
+// The delete confirmation keeps its focus between Cancel and Delete and leaves
+// with Escape without closing the editor behind it.
 func (state *State) localStartupCommandKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
-	if state.modal != modalLocalStartupCommand || event.Key != gfx.KeyEnter || event.Repeat {
+	if state.modal != modalLocalStartupCommand || event.Repeat || event.Release {
 		return gfx.EventResult{}, false
 	}
-	if event.Target != hitLocalStartupField && event.Target != hitLocalStartupArgsField && event.Target != hitLocalStartupSubmit {
+	dialog := &state.localStartupDialog
+	if dialog.confirmingDelete {
+		switch event.Key {
+		case gfx.KeyEscape:
+			state.cancelDeleteCustomShell()
+			return gfx.EventResult{Handled: true, Repaint: true}, true
+		case gfx.KeyTab:
+			next := hitLocalStartupDeleteOK
+			if event.Target == hitLocalStartupDeleteOK {
+				next = hitLocalStartupDeleteCancel
+			}
+			if event.Modifiers&gfx.ModifierShift != 0 {
+				next = hitLocalStartupDeleteCancel
+				if event.Target == hitLocalStartupDeleteCancel {
+					next = hitLocalStartupDeleteOK
+				}
+			}
+			return gfx.EventResult{Handled: true, Repaint: true, Focus: next, FocusVisible: true}, true
+		case gfx.KeyEnter, gfx.KeySpace:
+			if event.Modifiers != 0 {
+				return gfx.EventResult{}, false
+			}
+			switch event.Target {
+			case hitLocalStartupDeleteCancel:
+				state.cancelDeleteCustomShell()
+				return gfx.EventResult{Handled: true, Repaint: true}, true
+			case hitLocalStartupDeleteOK:
+				state.deleteCustomShell()
+				return gfx.EventResult{Handled: true, Repaint: true}, true
+			}
+		}
+		return gfx.EventResult{}, false
+	}
+	if event.Key != gfx.KeyEnter {
+		return gfx.EventResult{}, false
+	}
+	switch event.Target {
+	case hitLocalStartupField, hitLocalStartupArgsField, hitLocalStartupNameField, hitLocalStartupProgramField, hitLocalStartupSubmit:
+	default:
 		return gfx.EventResult{}, false
 	}
 	state.clickLocalStartupCommandDialog(hitLocalStartupSubmit)
@@ -289,48 +659,134 @@ func (state *State) localStartupCommandKey(event gfx.KeyEvent) (gfx.EventResult,
 }
 
 func (state *State) declareLocalStartupCommandDialog() {
-	messages := state.messages
 	dialog := &state.localStartupDialog
+	if dialog.confirmingDelete {
+		state.declareLocalCustomShellDeleteDialog(dialog)
+		return
+	}
+	messages := state.messages
 	description := dialog.shell.Name
 	if description == "" {
 		description = dialog.shell.Path
 	}
-	rows, focus := float32(1), hitLocalStartupField
+	title, width := messages.SettingsLocalStartupCommands, float32(480)
+	if dialog.custom {
+		title, description, width = messages.SettingsLocalCustomShell, "", 520
+	}
+	fieldError := func(field localStartupWrongField) string {
+		if dialog.wrong == field {
+			return state.dialogError
+		}
+		return ""
+	}
+	pageTheme := ui.PageTheme()
+	theme := *pageTheme
+	row := dialogRowHeight(pageTheme)
+	bodyHeight := float32(0)
+	if dialog.custom {
+		bodyHeight += withError(row, fieldError(localStartupWrongName))
+		bodyHeight += withError(row, fieldError(localStartupWrongProgram))
+		bodyHeight += row // icon select
+	}
 	if dialog.takesArguments() {
-		rows, focus = 2, hitLocalStartupArgsField
+		bodyHeight += withError(row, fieldError(localStartupWrongArgs))
+		bodyHeight += withError(localShellEnvHeight, fieldError(localStartupWrongEnv))
+	}
+	bodyHeight += withError(row, fieldError(localStartupWrongCommand))
+	focus := hitLocalStartupField
+	if dialog.custom {
+		focus = hitLocalStartupNameField
+	} else if dialog.takesArguments() {
+		focus = hitLocalStartupArgsField
 	}
 	// No scrim dismiss: a press beside the form must not discard its input.
 	viewport := dialogViewport()
-	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 480, description, withError(rows*dialogRowHeight(ui.PageTheme()), state.dialogError))
+	height := dialogContentHeight(ui.Canvas(), theme, viewport, width, description, bodyHeight)
 	box := ui.Dialog(ui.DialogSpec{
-		Title: messages.SettingsLocalStartupCommands, Description: description,
-		Width: 480, Height: height, Layer: dialogLayer,
+		Title: title, Description: description,
+		Width: width, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitLocalStartupClose, InitialFocusID: focus,
 	})
 	box.Body(func() {
-		if !dialog.bound {
-			dialog.input.Bind(&dialog.editor)
-			dialog.bound = true
-		}
-		argsError, commandError := "", state.dialogError
-		if dialog.argsWrong {
-			argsError, commandError = state.dialogError, ""
-		}
-		if dialog.takesArguments() {
-			dialog.args.declare(state, &dialog.argsEditor, dialogFieldSpec{
-				ID: hitLocalStartupArgsField, Label: messages.SettingsLocalStartupArgs,
-				Placeholder: startupArgsExample(dialog.shell.Path), Error: argsError,
-				Height: withError(dialogRowHeight(ui.PageTheme()), argsError),
+		ui.Scroll().Grow(1).MinHeight(0).FillWidth().Scrollbars().Children(func() {
+			ui.Column().FillWidth().Children(func() {
+				if dialog.custom {
+					nameError := fieldError(localStartupWrongName)
+					dialog.name.declare(state, &dialog.nameEditor, dialogFieldSpec{
+						ID: hitLocalStartupNameField, Label: messages.SettingsLocalShellName,
+						Error: nameError, Height: withError(row, nameError),
+					})
+					programError := fieldError(localStartupWrongProgram)
+					dialog.program.declare(state, &dialog.programEditor, dialogFieldSpec{
+						ID: hitLocalStartupProgramField, Label: messages.SettingsLocalShellProgram,
+						Placeholder: customShellProgramPlaceholder(),
+						Error:       programError, Height: withError(row, programError),
+					})
+					dialog.iconChoice = dialog.icon
+					dialog.iconIcons = dialog.iconIcons[:0]
+					program := strings.TrimSpace(dialog.programEditor.String())
+					for _, choice := range dialog.iconChoices {
+						dialog.iconIcons = append(dialog.iconIcons, state.localShellIconArt(program, choice))
+					}
+					ui.FormField(&dialog.iconField, messages.FieldIcon).FillWidth().Height(row).Children(func() {
+						selector := ui.Select(&dialog.iconChoice, dialog.iconChoices, state.hostIconLabel).
+							Label(messages.FieldIcon).Icons(dialog.iconIcons)
+						if selector.Changed() {
+							dialog.icon = dialog.iconChoice
+						}
+					})
+				}
+				if dialog.takesArguments() {
+					argsError := fieldError(localStartupWrongArgs)
+					dialog.args.declare(state, &dialog.argsEditor, dialogFieldSpec{
+						ID: hitLocalStartupArgsField, Label: messages.SettingsLocalStartupArgs,
+						Placeholder: startupArgsExample(dialog.shell.Path), Error: argsError,
+						Height: withError(row, argsError),
+					})
+					envError := fieldError(localStartupWrongEnv)
+					dialog.env.declare(state, &dialog.envEditor, dialogFieldSpec{
+						ID: hitLocalStartupEnvField, Label: messages.SettingsLocalShellEnv,
+						Placeholder: messages.SettingsLocalShellEnvPlaceholder,
+						Multiline:   true, Error: envError, Height: withError(localShellEnvHeight, envError),
+					})
+				}
+				commandError := fieldError(localStartupWrongCommand)
+				dialog.command.declare(state, &dialog.commandEditor, dialogFieldSpec{
+					ID: hitLocalStartupField, Label: messages.SettingsLocalStartupCommand,
+					Placeholder: startupCommandExample(dialog.shell.Path),
+					Error:       commandError, Height: withError(row, commandError),
+				})
 			})
-		}
-		dialog.form.For, dialog.form.Error, dialog.form.Invalid = hitLocalStartupField, commandError, commandError != ""
-		ui.FormField(&dialog.form, messages.SettingsLocalStartupCommand).FillWidth().Height(withError(dialogRowHeight(ui.PageTheme()), commandError)).Children(func() {
-			ui.TextField(&dialog.input, messages.SettingsLocalStartupCommand, startupCommandExample(dialog.shell.Path), ui.WithID(hitLocalStartupField))
 		})
 	})
 	box.Footer(func() {
-		state.dialogActionFooter(components.ButtonAction{ID: hitLocalStartupCancel, Label: messages.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitLocalStartupSubmit, Label: messages.SettingsLocalStartupSave, Variant: components.ButtonPrimary},
+		cancel := components.ButtonAction{ID: hitLocalStartupCancel, Label: messages.Cancel, Variant: components.ButtonSecondary}
+		save := components.ButtonAction{ID: hitLocalStartupSubmit, Label: messages.SettingsLocalStartupSave, Variant: components.ButtonPrimary}
+		if dialog.custom && !dialog.creating {
+			remove := components.ButtonAction{ID: hitLocalStartupDelete, Label: messages.SettingsLocalShellDelete, Variant: components.ButtonDanger}
+			state.dialogActionFooter(remove, cancel, save)
+			return
+		}
+		state.dialogActionFooter(cancel, save)
+	})
+}
+
+// declareLocalCustomShellDeleteDialog asks before a saved custom shell and its
+// settings are deleted.
+func (state *State) declareLocalCustomShellDeleteDialog(dialog *localStartupDialog) {
+	messages := state.messages
+	description := fmt.Sprintf(messages.SettingsLocalCustomShellDeleteBodyFmt, dialog.shell.Name)
+	viewport := dialogViewport()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 480, description, 0)
+	box := ui.Dialog(ui.DialogSpec{
+		Title: messages.SettingsLocalCustomShellDeleteTitle, Description: description,
+		Width: 480, Height: height, Layer: dialogLayer,
+		Scope: dialogScope, CloseID: hitLocalStartupClose, InitialFocusID: hitLocalStartupDeleteCancel,
+	})
+	box.Footer(func() {
+		state.dialogActionFooter(
+			components.ButtonAction{ID: hitLocalStartupDeleteCancel, Label: messages.Cancel, Variant: components.ButtonSecondary},
+			components.ButtonAction{ID: hitLocalStartupDeleteOK, Label: messages.SettingsLocalShellDelete, Variant: components.ButtonDanger},
 		)
 	})
 }
@@ -367,6 +823,9 @@ func (state *State) paintLocalStartupGear(canvas *gfx.Canvas, id gfx.ID, slot gf
 // startupArgsExample is the placeholder of the arguments field: a switch of
 // that shell, so the field shows it takes the program's own options.
 func startupArgsExample(program string) string {
+	if ext := strings.ToLower(filepath.Ext(program)); ext == ".cmd" || ext == ".bat" {
+		return ""
+	}
 	switch shellkind.FromProgram(program) {
 	case shellkind.PowerShell:
 		return "-NoProfile"

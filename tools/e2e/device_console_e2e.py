@@ -115,7 +115,7 @@ run("""
     settle 300
     click "MCP"
     settle 300
-    click "允许外部代理（MCP）"
+    click "启用 HTTP MCP 服务"
     settle 500
     scroll 900 500 0 -3000
     scroll 900 500 0 600

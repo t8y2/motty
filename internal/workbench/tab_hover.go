@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
 )
 
 var settingsTabHoverDelayChoices = [...]int{0, 200, 400, 600, 800, 1000}
@@ -57,9 +58,52 @@ func (state *State) tabHoverAllowed() bool {
 	return !state.terminalPage() || !state.sftpFileDialogOpen()
 }
 
-// trackTabHover starts the delay on entry, so movement within a label keeps
-// the same deadline. A press or leaving the label cancels it.
+// The spacer after the tab's content still belongs to the tab for clicks and
+// drags. Crossing it changes the tooltip even though the hit ID stays the same.
 func (state *State) trackTabHover(event gfx.PointerEvent) bool {
+	bar := &state.chrome.bar
+	previous := bar.tooltipGapTab
+	switch {
+	case event.Kind == gfx.PointerExit:
+		bar.tooltipGapTab = gfx.ID{}
+	case event.Kind == gfx.PointerMove && event.Device == gfx.PointerMouse && state.tabOrientation == tabsHorizontal:
+		bar.tooltipGapTab = gfx.ID{}
+		for i := range bar.tabs {
+			tab := &bar.tabs[i]
+			if tab.id == event.Target && tab.inTooltipGap(event.X) {
+				bar.tooltipGapTab = event.Target
+				break
+			}
+		}
+	}
+	return state.trackTabSwitch(event) || previous != bar.tooltipGapTab
+}
+
+// inTooltipGap reports whether x is in the spacer after the tab's content and
+// before its close button, where the hover tooltip is hidden.
+func (tab *barTab) inTooltipGap(x float32) bool {
+	var content gfx.Rect
+	switch {
+	case tab.light.Valid():
+		content = tab.light.Rect()
+	case tab.title.Valid():
+		content = tab.title.Rect()
+	default:
+		return false
+	}
+	return x >= content.X+content.Width
+}
+
+// tabHintAllowed reports whether the tab's tooltip and accessibility hint are
+// declared. Keyboard focus keeps the hint even while the pointer is on the
+// spacer before close.
+func (state *State) tabHintAllowed(id gfx.ID) bool {
+	return state.chrome.bar.tooltipGapTab != id || ui.Canvas().FocusVisible() == id
+}
+
+// trackTabSwitch starts the delay on entry, so movement within a label keeps
+// the same deadline. A press or leaving the label cancels it.
+func (state *State) trackTabSwitch(event gfx.PointerEvent) bool {
 	if state.tabHoverDelayMS == 0 || event.Kind != gfx.PointerMove || event.Device != gfx.PointerMouse || event.Captured {
 		state.tabHover = windowTabHover{}
 		return false

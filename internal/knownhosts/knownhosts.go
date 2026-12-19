@@ -132,3 +132,45 @@ func entryMatches(entry Entry, query string) bool {
 	}
 	return false
 }
+
+// Read returns the complete document, including comments and unknown lines.
+func (file *File) Read() ([]byte, error) {
+	file.mu.Lock()
+	defer file.mu.Unlock()
+	return file.read()
+}
+
+// Merge adds missing lines without removing existing trust records or comments.
+// The storage layer rejects a concurrent rewrite rather than losing its changes.
+func (file *File) Merge(incoming string) error {
+	if strings.TrimSpace(incoming) == "" {
+		return nil
+	}
+	file.mu.Lock()
+	defer file.mu.Unlock()
+	current, err := file.read()
+	if err != nil {
+		return err
+	}
+	have := make(map[string]bool)
+	for _, line := range strings.Split(string(current), "\n") {
+		have[strings.TrimSpace(line)] = true
+	}
+	merged := strings.TrimRight(string(current), "\n")
+	added := false
+	for _, line := range strings.Split(incoming, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || have[line] {
+			continue
+		}
+		if merged != "" {
+			merged += "\n"
+		}
+		merged += line
+		have[line], added = true, true
+	}
+	if !added {
+		return nil
+	}
+	return replaceKnownHosts(file.path, current, []byte(merged+"\n"), os.Rename)
+}

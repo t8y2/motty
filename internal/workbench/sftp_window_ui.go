@@ -53,6 +53,14 @@ var (
 	hitSFTPWindowMenuDismiss     = tree.ID(sftpWindowHits, "menu-dismiss")
 	hitSFTPWindowMenuCopy        = tree.ID(sftpWindowHits, "menu-copy")
 	hitSFTPWindowMenuCopyName    = tree.ID(sftpWindowHits, "menu-copy-name")
+	sftpWindowContainerMenu      = tree.Sub(sftpWindowHits, tree.Name("container-menu"))
+	hitSFTPContainerCard         = tree.ID(sftpWindowContainerMenu, "card")
+	hitSFTPContainerSearch       = tree.ID(sftpWindowContainerMenu, "search")
+	hitSFTPContainerHost         = tree.ID(sftpWindowContainerMenu, "host")
+	hitSFTPContainerRefresh      = tree.ID(sftpWindowContainerMenu, "refresh")
+	hitSFTPContainerDetailCard   = tree.ID(sftpWindowHits, "container-detail-card")
+	sftpWindowContainerRows      = tree.Sub(sftpWindowContainerMenu, tree.Name("row"))
+	sftpWindowContainerDetails   = tree.Sub(sftpWindowContainerMenu, tree.Name("detail"))
 )
 
 type sftpWindowUI struct {
@@ -81,6 +89,7 @@ type sftpWindowUI struct {
 	menuAt           gfx.Point
 	headerAnchor     [2]ui.Box
 	placesAnchor     [2]ui.Box
+	containerAnchor  [2]ui.Box
 }
 
 type sftpWindowScratch struct {
@@ -186,6 +195,7 @@ func (w *sftpWindow) declareConfirmations() {
 }
 
 func (w *sftpWindow) declarePaneSide(side int, bounds gfx.Rect, part bool) {
+	w.ui.containerAnchor[side] = ui.Box{}
 	if bounds.Width <= 0 || bounds.Height <= 0 {
 		return
 	}
@@ -623,6 +633,17 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 				if !local && sudoSFTPAvailable(&tab.session, view) {
 					s.sudoMode = w.declareSudoToggle(side, tab)
 				}
+				if !local && w.containerFilesSupported(tab) {
+					containerStyle := iconButtonQuiet
+					if tab.container != nil {
+						containerStyle = iconButtonActive
+					}
+					containerDisabled := !tab.connected() || tab.pendingConnect
+					anchor := w.owner.declareIconButton(sftpPaneContainer[side], iconDocker, m.SFTPWindow.ContainerFiles, containerDisabled, containerStyle).Size(sftpButton, sftpButton)
+					w.ui.containerAnchor[side] = anchor
+					s.buttons[s.buttonCount] = sftpIconButton{box: anchor, id: sftpPaneContainer[side]}
+					s.buttonCount++
+				}
 				if bounds.Width >= sftpPaneTransferWidth {
 					transferGlyph := uint8(iconSFTPUpload)
 					if !local {
@@ -788,14 +809,14 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 		selection := w.sideSelection(side)
 		count := selection.count
 		format := m.SFTPItemsFmt
-		if !local && view.approximate {
-			format = m.SCPItemsFmt
+		if !local {
+			format = w.owner.sftpItemsFormat(view)
 		}
 		status := fmt.Sprintf(format, len(folder.rows))
 		if folder.filterInputEditor().String() != "" {
 			status = fmt.Sprintf(m.Tools.FilesFilterCountFmt, len(folder.rows), sftpVisibleRowCount(folder))
 			if !local && view.approximate {
-				status += " · " + fmt.Sprintf(m.SCPItemsFmt, len(folder.rows))
+				status += " · " + fmt.Sprintf(w.owner.sftpItemsFormat(view), len(folder.rows))
 			}
 		}
 		if count > 0 {

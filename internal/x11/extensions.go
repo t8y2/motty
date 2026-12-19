@@ -16,6 +16,7 @@ func (s *Server) registerExtensions() {
 	s.addExtension("BIG-REQUESTS", 0, 0, (*Server).bigReqRequest)
 	s.addExtension("SHAPE", 0, 0, (*Server).shapeRequest)
 	s.addExtension("RENDER", 0, 0, (*Server).renderRequest)
+	s.registerXKB()
 }
 
 func (s *Server) addExtension(name string, firstEvent, firstError byte, handle func(*Server, *client, uint16, *requestReader)) {

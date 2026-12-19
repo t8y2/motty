@@ -45,6 +45,13 @@ func (s *nullSink) Screens(screens []Screen) {
 		s.inside(screen.X, screen.Y, screen.Width, screen.Height)
 	}
 }
+func (s *nullSink) DisplayInfo(info DisplayInfo) {
+	for _, display := range info.Displays {
+		if display.Width <= 0 || display.Height <= 0 {
+			s.t.Fatalf("a %dx%d display", display.Width, display.Height)
+		}
+	}
+}
 
 type discardConn struct{ net.Conn }
 
