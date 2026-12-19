@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
@@ -34,18 +36,26 @@ func terminalRZFixture(t *testing.T, dir string, rzAvailable bool) (*State, *Ses
 	tr.folderIntegrationSeen = true
 	tr.promptStarted, tr.promptReady, tr.promptDirty, tr.submittedLines = false, false, false, 0
 	shell := fake.shell(t)
-	shell.say(folderSyncMarker(session, "C") + folderSyncMarker(session, "A") + "root@e2e:# " + folderSyncMarker(session, "B"))
+	shell.say(folderSyncMarker(session, "C") + folderSyncMarker(session, "A") +
+		"\x1b]7;file://host" + dir + "\a" + "root@e2e:# " + folderSyncMarker(session, "B"))
 	state.Wake()
 	if !tr.promptIdle() {
 		t.Fatalf("fixture did not reach promptIdle: ready=%v started=%v dirty=%v sub=%d", tr.promptReady, tr.promptStarted, tr.promptDirty, tr.submittedLines)
 	}
-	tr.reportedDirectory = term.Cwd{Path: dir}
+	if tr.reportedDirectory.Path != dir {
+		t.Fatalf("reported folder = %q, want %q", tr.reportedDirectory.Path, dir)
+	}
 	return state, session, shell, remote
 }
 
 // dropFilesOnTerminal sends a system file drop at the centre of the session's
 // terminal pane.
 func dropFilesOnTerminal(t *testing.T, state *State, session *Session, paths ...string) gfx.EventResult {
+	t.Helper()
+	return state.FileDrop(terminalFileDropEvent(t, state, session, paths...))
+}
+
+func terminalFileDropEvent(t *testing.T, state *State, session *Session, paths ...string) gfx.FileDropEvent {
 	t.Helper()
 	size := gfx.Size{Width: 1400, Height: 900}
 	state.Paint(&gfx.Canvas{}, size)
@@ -54,12 +64,12 @@ func dropFilesOnTerminal(t *testing.T, state *State, session *Session, paths ...
 		t.Fatalf("session %d has no pane", session.ID)
 	}
 	bounds := pixelBounds(state.workspacePixelBounds(size), pane.Bounds)
-	return state.FileDrop(gfx.FileDropEvent{
+	return gfx.FileDropEvent{
 		Phase: gfx.FileDropDrop,
 		X:     bounds.X + bounds.Width/2,
 		Y:     bounds.Y + bounds.Height/2,
 		Paths: paths,
-	})
+	}
 }
 
 func typedAfter(before, after string) string {
@@ -155,18 +165,258 @@ func TestDroppedFilesUseShellUserThroughRZ(t *testing.T) {
 	if notice.detail != wantNotice {
 		t.Fatalf("notice = %q, want %q", notice.detail, wantNotice)
 	}
-	command, err := rzszShellCommand(true, dir, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if extra := typedAfter(before, shell.typed()); !strings.Contains(extra, command+"\n") {
-		t.Fatalf("typed %q, want the rz command %q", extra, command)
+	if line, _, _ := strings.Cut(typedAfter(before, shell.typed()), "\n"); line != "rz -b -p" {
+		t.Fatalf("drop must leave the shell in its own directory, typed %q", line)
 	}
 	if got := target.files["root-note.txt"]; got == nil || !bytes.Equal(got.Bytes(), payload) {
 		t.Fatalf("the remote rz received %v", target.files)
 	}
 	if session.term.transferHoldsInput {
 		t.Fatal("the terminal stayed silent after the drop transfer")
+	}
+}
+
+// An ordinary child bash can stop reporting directories without switching
+// accounts. Its prompt permits rz, but its parent's last path is no target.
+func TestTerminalDropInUnreportedChild(t *testing.T) {
+	const stale = "/home/test"
+	state, session, shell, remote := terminalRZFixture(t, stale, true)
+	now := time.Second
+	state.options.Now = func() time.Duration { return now }
+	shell.say(folderSyncMarker(session, "C") + "\r\ntest@host:/srv/app$ ")
+	state.Wake()
+	now += aiPromptQuiet + time.Second
+	if !state.terminalDropShellReady(session, false) {
+		t.Fatal("child prompt did not settle")
+	}
+	local := filepath.Join(t.TempDir(), "child.txt")
+	if err := os.WriteFile(local, []byte("child"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target := &rzDropTarget{}
+	serveRZDrop(shell, zmodem.NewReceiver(target))
+	before := shell.typed()
+	event := terminalFileDropEvent(t, state, session, local)
+	event.Phase = gfx.FileDropOver
+	state.FileDrop(event)
+	_, texts := paintedTexts(state)
+	m := state.messages.Tools
+	if !contains(texts, fmt.Sprintf(m.DropTerminalUploadFmt, m.DropShellFolder)) {
+		t.Fatal("hover did not identify the shell's current folder")
+	}
+	event.Phase = gfx.FileDropDrop
+	if !state.FileDrop(event).Handled {
+		t.Fatal("child drop declined")
+	}
+	notice := waitRZDropNotice(t, state, session, components.ToastSuccess)
+	if line, _, _ := strings.Cut(typedAfter(before, shell.typed()), "\n"); line != "rz -b -p" || notice.detail != fmt.Sprintf(m.DropTerminalDoneFmt, 1, m.DropShellFolder) {
+		t.Fatalf("child input %q, notice %q", line, notice.detail)
+	}
+	if target.files["child.txt"] == nil || target.files["child.txt"].String() != "child" || len(remoteFileContent(remote, stale+"/child.txt")) != 0 {
+		t.Fatal("the child shell did not receive the file exclusively")
+	}
+}
+
+func checkTerminalFolderDrop(t *testing.T, state *State, session *Session, shell *fakeShell, remote *workbenchSFTPRemote, dir string) {
+	t.Helper()
+	local := filepath.Join(t.TempDir(), "drop.txt")
+	if err := os.WriteFile(local, []byte("payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := shell.typed()
+	event := terminalFileDropEvent(t, state, session, local)
+	event.Phase = gfx.FileDropOver
+	state.FileDrop(event)
+	_, texts := paintedTexts(state)
+	m := state.messages.Tools
+	want := fmt.Sprintf(m.DropTerminalUploadFmt, dir)
+	for _, text := range texts {
+		if text == want || strings.Contains(text, m.DropChooseSFTPFolder) || text == fmt.Sprintf(m.DropTerminalUploadFmt, m.DropShellFolder) {
+			t.Logf("hover: %s", text)
+		}
+	}
+	if !contains(texts, want) || contains(texts, m.DropChooseSFTPFolder) {
+		t.Errorf("expected hover %q", want)
+	}
+	event.Phase = gfx.FileDropDrop
+	handled := state.FileDrop(event).Handled
+	if job := session.rzsz; job != nil {
+		state.abortRZSZ(job, context.Canceled)
+		t.Fatal("drop typed rz into an unfinished line")
+	}
+	if !handled || shell.typed() != before || len(session.files.transfers) == 0 {
+		t.Fatalf("expected a file transfer without shell input, extra input %q", typedAfter(before, shell.typed()))
+	}
+	waitUntil(t, state, "dropped file in "+dir, func() bool {
+		return string(remoteFileContent(remote, dir+"/drop.txt")) == "payload"
+	})
+}
+
+func TestTerminalDropKeepsFolderWhileEditing(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		keys []string
+		rz   bool
+	}{
+		{"pending text", []string{"x"}, true},
+		{"erase", []string{"x", "\x7f"}, false},
+		{"cursor", []string{"\x1b[D"}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			const dir = "/home/test/docs"
+			state, session, shell, remote := terminalRZFixture(t, dir, test.rz)
+			now := time.Second
+			state.options.Now = func() time.Duration { return now }
+			for _, keys := range test.keys {
+				session.term.send([]byte(keys))
+			}
+			// A slow echo can leave an empty-looking prompt on the screen.
+			now += aiPromptQuiet + time.Second
+			checkTerminalFolderDrop(t, state, session, shell, remote, dir)
+		})
+	}
+}
+
+func TestTerminalDropFollowsADBPromptAfterCommand(t *testing.T) {
+	state, session, fake, remote := openTestSFTP(t)
+	session.host.Protocol = protocolADB
+	tr, shell := session.term, fake.shell(t)
+	tr.resetFolderSync()
+	report := func(id, dir string) {
+		shell.say(adbDirectoryReportPrefix + tr.folderToken + ";" + id + ";file://localhost" + dir + "\a")
+		state.Wake()
+	}
+	report("1", "/home/test")
+	tr.send([]byte("cd docs\r"))
+	report("1", "/home/test")
+	state.terminalDirectory(session.ID, tr.reportedDirectory)
+	event := terminalFileDropEvent(t, state, session)
+	event.Phase = gfx.FileDropOver
+	state.FileDrop(event)
+	_, texts := paintedTexts(state)
+	if state.terminalDrop.sftp || !contains(texts, state.messages.SFTPPickFolderTitle) || contains(texts, state.messages.Tools.DropChooseSFTPFolder) {
+		t.Error("a redraw or panel replay authorized an upload or showed SSH login guidance on ADB")
+	}
+	const dir = "/home/test/docs"
+	report("2", dir)
+	checkTerminalFolderDrop(t, state, session, shell, remote, dir)
+	seq := tr.followSeq
+	tr.send([]byte("pwd\r"))
+	report("3", dir)
+	state.FileDrop(event)
+	if !state.terminalDrop.sftp || state.terminalDrop.directory != dir || tr.followSeq == seq {
+		t.Error("same-directory command did not restore the ADB destination and following")
+	}
+}
+
+func TestTerminalDropRejectsUnconfirmedSFTPDirectory(t *testing.T) {
+	for _, scenario := range []string{"submitted", "child", "new prompt without cwd", "panel only", "switched user", "login command"} {
+		t.Run(scenario, func(t *testing.T) {
+			state, session, shell, _ := terminalRZFixture(t, "/home/test", false)
+			switch scenario {
+			case "submitted":
+				session.term.send([]byte("cd docs\r"))
+				state.terminalDirectory(session.ID, session.term.reportedDirectory)
+			case "child":
+				shell.say(folderSyncMarker(session, "C") + "\r\ntest@host:/srv/app$ ")
+			case "new prompt without cwd":
+				shell.say(folderSyncMarker(session, "C") + folderSyncMarker(session, "A") + "test@host:$ " + folderSyncMarker(session, "B"))
+			case "panel only":
+				session.term.reportedDirectory = term.Cwd{}
+			case "switched user":
+				session.term.injection.childDirectory = true
+			case "login command":
+				session.host.LoginCommand = "su -"
+				session.term.injection.sharedToken = true
+			}
+			state.Wake()
+			local := filepath.Join(t.TempDir(), "keep.txt")
+			if err := os.WriteFile(local, []byte("private"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			before := shell.typed()
+			if !dropFilesOnTerminal(t, state, session, local).Handled || len(state.fileNotices.items) == 0 ||
+				state.fileNotices.items[len(state.fileNotices.items)-1].detail != state.messages.Tools.DropChooseSFTPFolder {
+				t.Error("missing explicit guidance to choose a file panel destination")
+			}
+			if len(session.files.transfers) != 0 || shell.typed() != before {
+				t.Error("an unconfirmed SFTP destination must not start a transfer")
+			}
+		})
+	}
+}
+
+func TestTerminalDropUnmarkedDirectoryOnlyFollowsPanel(t *testing.T) {
+	state, session, shell, remote := terminalRZFixture(t, "/home/test", false)
+	tr := session.term
+	tr.resetFolderSync()
+	state.sftpFollowOff = false
+	shell.say("\x1b]7;file://nested/home/test/docs\a")
+	state.Wake()
+	if dir, ok := state.followedTerminalDirectory(session); !ok || dir != "/home/test/docs" {
+		t.Fatal("a bare directory report should still drive panel following")
+	}
+	event := terminalFileDropEvent(t, state, session)
+	event.Phase = gfx.FileDropOver
+	state.FileDrop(event)
+	if state.terminalDrop.sftp || state.terminalDrop.directory != "" {
+		t.Fatal("a nested shell's directory authorized a login-account upload")
+	}
+	// The same path becomes a valid destination on the login shell's prompt.
+	shell.say(folderSyncMarker(session, "A") + "\x1b]7;file://nested/home/test/docs\a" + "test@host:$ " + folderSyncMarker(session, "B"))
+	state.Wake()
+	checkTerminalFolderDrop(t, state, session, shell, remote, "/home/test/docs")
+}
+
+func TestTerminalDropResumesSFTPOnReturnFromManualChild(t *testing.T) {
+	state, session, shell, _ := terminalRZFixture(t, "/home/test", false)
+	session.term.injection.sharedToken = true
+	session.term.injection.childDirectory = true
+	shell.say(folderSyncMarker(session, "A") + "\x1b]7;file://host/home/test\a" + "test@host:~$ " + folderSyncMarker(session, "B"))
+	state.Wake()
+	event := terminalFileDropEvent(t, state, session)
+	event.Phase = gfx.FileDropOver
+	state.FileDrop(event)
+	if !state.terminalDrop.sftp || state.terminalDrop.directory != "/home/test" {
+		t.Fatal("the login shell's own prompt did not restore SFTP")
+	}
+}
+
+func TestTerminalDropRequiresFreshReportEvenForSameDirectory(t *testing.T) {
+	state, session, shell, _ := terminalRZFixture(t, "/home/test", false)
+	shell.say(folderSyncMarker(session, "C") + folderSyncMarker(session, "A") + "test@host:~$ " + folderSyncMarker(session, "B"))
+	state.Wake()
+	event := terminalFileDropEvent(t, state, session)
+	event.Phase = gfx.FileDropOver
+	state.terminalDirectory(session.ID, session.term.reportedDirectory)
+	state.FileDrop(event)
+	if state.terminalDrop.sftp {
+		t.Fatal("a panel replay renewed the old report")
+	}
+	shell.say("\x1b]7;file://host/home/test\a")
+	state.Wake()
+	state.FileDrop(event)
+	if !state.terminalDrop.sftp || state.terminalDrop.directory != "/home/test" {
+		t.Fatal("a fresh report of the same path did not restore SFTP")
+	}
+	state.FileDrop(gfx.FileDropEvent{Phase: gfx.FileDropLeave})
+	if state.terminalDrop.session != 0 || len(session.files.transfers) != 0 {
+		t.Fatal("leaving the terminal did not clear the hover")
+	}
+}
+
+func TestTerminalDropCancelDoesNotRetryOverSFTP(t *testing.T) {
+	state, session, _, _ := terminalRZFixture(t, "/home/test", true)
+	local := filepath.Join(t.TempDir(), "cancel.txt")
+	if err := os.WriteFile(local, []byte("cancel"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !dropFilesOnTerminal(t, state, session, local).Handled || session.rzsz == nil {
+		t.Fatal("drop did not arm rz")
+	}
+	state.abortRZSZ(session.rzsz, context.Canceled)
+	if session.rzsz != nil || session.term.transferHoldsInput || len(session.files.transfers) != 0 {
+		t.Fatal("cancel left a transfer active")
 	}
 }
 

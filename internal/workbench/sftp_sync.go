@@ -79,18 +79,28 @@ func (state *State) recordTerminalDirectory(sessionID uint32, cwd term.Cwd, repl
 }
 
 func (state *State) acceptTerminalDirectory(session *Session, cwd term.Cwd, replay bool) {
-	// Deduplicate accepted reports, rather than the terminal's raw reports. A
-	// repeated prompt must not undo manual browsing, but its first trusted
-	// report still counts after a running program reported the same path.
-	if !replay && cwd == session.term.reportedDirectory {
+	// Even an unchanged path confirms the current prompt. Reopening the file
+	// panel only replays an old report and must not renew that confirmation.
+	t := session.term
+	if !replay || cwd != t.reportedDirectory {
+		// Plain OSC 7 can come from a nested login. It can drive panel
+		// following, but only the owning prompt can authorize a drop.
+		// ADB and manual su reports are already bound to the shell token.
+		t.directoryConfirmed = !replay && (session.host.Protocol == protocolADB ||
+			t.injection.childDirectory || t.folderIntegrationSeen && t.promptStarted)
+	}
+	// A redraw must not undo manual browsing. A submitted ADB command,
+	// however, follows its next device prompt even at the same path.
+	adbCommand := session.host.Protocol == protocolADB && t.submittedLines > 0
+	if !replay && !adbCommand && cwd == t.reportedDirectory {
 		return
 	}
-	session.term.reportedDirectory = cwd
+	t.reportedDirectory = cwd
 	if !session.canBrowseFiles() || state.sftpFollowOff {
 		return
 	}
-	session.term.followPath = cwd.Path
-	session.term.followSeq++
+	t.followPath = cwd.Path
+	t.followSeq++
 }
 
 // followedTerminalDirectory is the remote folder a file view opened from this
