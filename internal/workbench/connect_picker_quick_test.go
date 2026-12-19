@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -16,15 +17,21 @@ func connectPickerVisibleEntries(state *State) []commandPaletteEntry {
 	return entries
 }
 
+func workspacePickerWindows(t testing.TB) (*world, *State, *State) {
+	t.Helper()
+	world, options := newWorld(t)
+	options.Group = NewGroup()
+	state := newTestState(t, options)
+	options.WindowID = 2
+	other := newTestState(t, options)
+	launchTemporaryWorkspace(t, state, 0, 1)
+	return world, state, other
+}
+
 func TestConnectPickerFindsHostAddedInAnotherWindow(t *testing.T) {
 	for _, view := range []string{"default", "recent", "workspaces"} {
 		t.Run(view, func(t *testing.T) {
-			options := testOptions(t)
-			options.Group = NewGroup()
-			state := newTestState(t, options)
-			options.WindowID = 2
-			other := newTestState(t, options)
-			launchTemporaryWorkspace(t, state, 0, 1)
+			_, state, other := workspacePickerWindows(t)
 			if view == "recent" {
 				other.recentConnectSort = true
 				other.save()
@@ -81,6 +88,61 @@ func TestConnectPickerFindsHostAddedInAnotherWindow(t *testing.T) {
 				t.Errorf("address search found %v, want only %s", got, host.Label)
 			}
 		})
+	}
+}
+
+func TestConnectPickerKeepsSelectionVisibleAcrossHostChanges(t *testing.T) {
+	world, state, other := workspacePickerWindows(t)
+	for i := 0; i < commandPaletteVisibleRows+5; i++ {
+		addStreamHost(other, Host{Label: fmt.Sprintf("Fleet-%02d", i), Address: fmt.Sprintf("192.0.2.%d", i+1), User: "tester", Group: "Servers"})
+	}
+	other.save()
+	state.Click(hitNewTab)
+	setCommandPaletteQuery(state, "Fleet")
+	paintedTexts(state)
+	state.Key(gfx.KeyEvent{Key: gfx.KeyPageDown, Target: hitCommandPaletteSearch})
+	palette := &state.commandPalette
+	selectedHost := func() Host {
+		t.Helper()
+		canvas, _ := paintedTexts(state)
+		if _, ok := hitByID(canvas, palette.rowID(palette.selected)); !ok {
+			t.Errorf("selected row %d is off screen at scroll %v", palette.selected, palette.scroll)
+		}
+		entry := palette.entries[palette.visible[palette.selected]]
+		host, ok := state.hostByID(uint32(item(entry.target)))
+		if !ok || entry.target.Scope() != hitConnectPickList {
+			t.Fatalf("selected %q instead of a saved host", entry.label)
+		}
+		return host
+	}
+	chosen := selectedHost()
+	if palette.scroll == 0 {
+		t.Fatal("expected the selection at the bottom of a scrolled list")
+	}
+
+	// Inserting before the bottom row pushes it below the old viewport.
+	addStreamHost(other, Host{Label: "Fleet-new", Address: "192.0.2.87", User: "tester"})
+	other.save()
+	if got := selectedHost(); got.CatalogID != chosen.CatalogID {
+		t.Fatalf("insertion moved the selection from %s to %s", chosen.Label, got.Label)
+	}
+
+	// If the old target disappears, Enter must act on a visible replacement.
+	toDelete, ok := other.hostByCatalogID(chosen.CatalogID)
+	if !ok {
+		t.Fatal("selected host missing in the other window")
+	}
+	other.selectedHostID = toDelete.ID
+	other.openDeleteHosts()
+	other.Click(hitHostDeleteConfirm)
+	replacement := selectedHost()
+	if replacement.CatalogID == chosen.CatalogID {
+		t.Fatal("the deleted host is still selected")
+	}
+	before := len(world.configs)
+	state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitCommandPaletteSearch})
+	if len(world.configs) != before+1 || world.configs[before].Host != replacement.Address {
+		t.Fatalf("Enter did not connect to the visible selection %s", replacement.Label)
 	}
 }
 

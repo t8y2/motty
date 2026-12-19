@@ -290,11 +290,14 @@ func matchesConnectWords(search, label string, keywords []string) bool {
 	return true
 }
 
-// refreshOpenConnectPicker rebuilds the host and shell choices behind the
-// current search. Filtering alone reuses the entries from when the picker opened.
-func (state *State) refreshOpenConnectPicker() {
+// refreshOpenHostPalette updates both the new-tab picker and the command
+// palette's Connect commands. Filtering alone reuses the old entries.
+func (state *State) refreshOpenHostPalette() {
 	palette := &state.commandPalette
-	if state.modal != modalCommandPalette || !palette.connect || palette.workspaces {
+	if state.modal != modalCommandPalette || palette.workspaces || palette.snippets {
+		return
+	}
+	if !palette.connect && state.terminalOnly {
 		return
 	}
 	// A new host can sort ahead of the row Enter would connect to.
@@ -309,14 +312,13 @@ func (state *State) refreshOpenConnectPicker() {
 		if !selected.target.IsZero() && entry.target == selected.target ||
 			selected.foldKey != "" && entry.foldKey == selected.foldKey ||
 			selected.quickConnect != nil && entry.quickConnect != nil && entry.quickConnect.protocol == selected.quickConnect.protocol {
-			palette.selected = row
+			palette.selected, palette.scroll = row, scroll
 			break
 		}
 	}
-	palette.scroll = min(scroll, palette.maxScroll())
-	if palette.scrollState != nil {
-		palette.scrollState.ScrollTo(palette.scroll)
-	}
+	// Enter acts on this row. Reveal it even if it moved past the viewport
+	// or the previous target disappeared and the first choice took its place.
+	palette.follow()
 }
 
 // connectPickEdit is the pencil of a host row, named by the host: zero for the
