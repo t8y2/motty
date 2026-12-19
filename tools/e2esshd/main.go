@@ -715,7 +715,7 @@ func gpuProbe(command string) string {
 	probe := command[begin:end]
 	if strings.HasPrefix(command, "exec /bin/sh -c '") {
 		// The monitor sent the script as a quoted shell argument.
-		probe = strings.ReplaceAll(probe, `'\''`, "'")
+		probe = strings.NewReplacer(`'\\'`, `\`, `'\''`, "'").Replace(probe)
 	}
 	return probe + "\ngpu_probe\n"
 }
