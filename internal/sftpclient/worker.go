@@ -4796,11 +4796,11 @@ func (worker *Worker) download(client Remote, next request, generation uint64) (
 			details.start(files)
 			worker.changed()
 		}
-		written, continued, err := worker.downloadFile(advanced, item.remote, localPath, item.mode, item.modTime, item.size, next.policy, generation, next.id, files, bytes)
+		written, continued, err := worker.downloadFile(advanced, item, localPath, next.policy, generation, next.id, files, bytes, !rootIsDirectory)
 		err = worker.retryOverlapped(generation, next.id, err, func() {
 			worker.setProgress(next.id, files, bytesBefore, resumedBefore)
 		}, func() error {
-			written, continued, err = worker.downloadFile(advanced, item.remote, localPath, item.mode, item.modTime, item.size, next.policy, generation, next.id, files, bytesBefore)
+			written, continued, err = worker.downloadFile(advanced, item, localPath, next.policy, generation, next.id, files, bytesBefore, false)
 			return err
 		})
 		bytes += written
@@ -5020,7 +5020,8 @@ func (worker *Worker) legacyDownload(client Remote, remotePath, localPath string
 	return written, nil
 }
 
-func (worker *Worker) downloadFile(client transferRemote, remotePath, localPath string, mode os.FileMode, modTime time.Time, size int64, policy ExistingPolicy, generation, transferID uint64, filesDone int, bytesBefore int64) (written, resumed int64, err error) {
+func (worker *Worker) downloadFile(client transferRemote, item remotePlanItem, localPath string, policy ExistingPolicy, generation, transferID uint64, filesDone int, bytesBefore int64, allowRecovery bool) (written, resumed int64, err error) {
+	remotePath, mode, modTime, size := item.remote, item.mode, item.modTime, item.size
 	finalInfo, finalExists, err := localLstat(localPath)
 	if err != nil {
 		return 0, 0, err
@@ -5100,32 +5101,77 @@ func (worker *Worker) downloadFile(client transferRemote, remotePath, localPath 
 	sink := newFileSink(worker, transferID, filesDone, bytesBefore)
 	sink.addResumed(resumed)
 	offset := resumed
+	sequential := false
 	for {
 		var newBytes int64
-		newBytes, err = worker.downloadCopyToPausable(destination, source, generation, transferID, sink, transferID != 0)
+		if sequential {
+			newBytes, err = worker.copyToPausable(destination, source, generation, transferID, sink, transferID != 0)
+		} else {
+			newBytes, err = worker.downloadCopyToPausable(destination, source, generation, transferID, sink, transferID != 0)
+		}
 		offset += newBytes
 		written = offset
 		if err == nil {
+			if sequential && offset != size {
+				return written, resumed, io.ErrUnexpectedEOF
+			}
 			break
 		}
-		if !errors.Is(err, errTransferPaused) {
+		// A gateway can close the SFTP subsystem under a burst of pipelined
+		// reads without ending SSH. Recover one partial file on a live
+		// transport, with only one read outstanding from here on (#3223).
+		plain, ok := client.(remote)
+		lost := allowRecovery && !sequential && offset > 0 && offset < size &&
+			errors.Is(err, sftp.ErrSSHFxConnectionLost) && ok && plain.transportAlive()
+		if !lost && !errors.Is(err, errTransferPaused) {
 			return written, resumed, err
 		}
-		// Pause: close the remote handle to release real handleBudget capacity,
-		// then reopen and seek to the confirmed local offset on resume.
 		closeErr := source.Close()
 		source = nil
 		releaseHandle(closeErr == nil)
 		releaseHandle = nil
-		if closeErr != nil {
+		if !lost && closeErr != nil {
 			return written, resumed, closeErr
 		}
 		if !worker.holdWhilePaused(generation, transferID) {
 			return written, resumed, ErrCanceled
 		}
+		if lost {
+			worker.dropClient(client)
+			fresh, openErr := worker.remote(generation)
+			if openErr != nil {
+				return written, resumed, errors.Join(err, openErr)
+			}
+			reopened, ok := fresh.(remote)
+			if !ok {
+				return written, resumed, err
+			}
+			client = reopened
+			info, statErr := client.Lstat(remotePath)
+			if statErr != nil {
+				return written, resumed, statErr
+			}
+			if !info.Mode().IsRegular() || info.Size() != size || !info.ModTime().Equal(modTime) {
+				return written, resumed, ErrResumeMismatch
+			}
+		}
 		source, releaseHandle, err = worker.openRemoteTransferFile(client, remotePath, os.O_RDONLY, nil, generation, transferID, nil)
 		if err != nil {
 			return written, resumed, err
+		}
+		if lost {
+			// Verify the bytes on disk against the newly opened source. Both
+			// handles end at the verified offset, ready to continue.
+			if _, err := destination.Seek(0, io.SeekStart); err != nil {
+				return written, resumed, err
+			}
+			if err := worker.verifyPrefixSequential(source, destination, offset, generation, transferID); err != nil {
+				return written, resumed, resumeVerifyFailure(partial, err)
+			}
+			sequential = true
+			resumed = offset
+			sink.resumed = offset
+			continue
 		}
 		if pos, seekErr := source.Seek(offset, io.SeekStart); seekErr != nil || pos != offset {
 			if seekErr == nil {
@@ -5930,6 +5976,10 @@ func (worker *Worker) verifyPrefixSequential(source, partial io.Reader, size int
 		}
 		count := min(int64(len(pair[0])), remaining)
 		sourceRead, sourceErr := io.ReadFull(source, pair[0][:count])
+		// A lost read cannot establish that the local prefix differs.
+		if sourceErr != nil && !errors.Is(sourceErr, io.EOF) && !errors.Is(sourceErr, io.ErrUnexpectedEOF) {
+			return sourceErr
+		}
 		partialRead, partialErr := io.ReadFull(partial, pair[1][:count])
 		if sourceRead != partialRead || !slices.Equal(pair[0][:sourceRead], pair[1][:partialRead]) {
 			return ErrResumeMismatch

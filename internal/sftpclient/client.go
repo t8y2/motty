@@ -115,6 +115,16 @@ func (client remote) Alive() bool {
 	return true
 }
 
+// A dead subsystem can still have a live SSH transport. Only its owner can
+// confirm that; a missing liveness check is not permission to reconnect.
+func (client remote) transportAlive() bool {
+	if client.liveness == nil {
+		return false
+	}
+	alive := client.liveness.alive.Load()
+	return alive != nil && (*alive)()
+}
+
 // Share returns a copy of this remote that releases pool instead of closing the
 // subsystem when it is closed.
 func (client remote) Share(pool *Shared) Remote {
