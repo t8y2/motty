@@ -657,12 +657,14 @@ func (state *State) replaceHost(index int, previous, updated Host) {
 		if session.HostID != updated.ID {
 			continue
 		}
-		session.host = updated
+		// A login the tab was asked for outlives the edit while the host
+		// still names none.
+		session.host = state.withAskedUser(session.host, updated)
 		if previous.Label != updated.Label {
 			state.renameSession(session, updated.Label)
 		}
 		if session.conn == nil {
-			session.Address = state.sessionAddress(updated)
+			session.Address = state.sessionAddress(session.host)
 		}
 	}
 	// A forward belongs to a destination, not to one host: while another host
@@ -956,11 +958,14 @@ func (state *State) confirmDeleteHosts() {
 			}
 			changes = append(changes,
 				vault.Change{Name: hostSecretName(host.CatalogID, hostPasswordPart), Delete: true},
+				vault.Change{Name: hostSecretName(host.CatalogID, hostPasswordClaimPart), Delete: true},
 				vault.Change{Name: hostSecretName(host.CatalogID, hostOTPPart), Delete: true},
 				vault.Change{Name: hostLoginPasswordName(host), Delete: true})
 			prefix := hostSecretName(host.CatalogID, "vnc-system-password:")
+			// The passwords of the logins its tabs were asked for (askedUserPasswordPart).
+			asked := hostSecretName(host.CatalogID, hostPasswordPart+":")
 			for _, name := range names {
-				if strings.HasPrefix(name, prefix) {
+				if strings.HasPrefix(name, prefix) || strings.HasPrefix(name, asked) {
 					changes = append(changes, vault.Change{Name: name, Delete: true})
 				}
 			}

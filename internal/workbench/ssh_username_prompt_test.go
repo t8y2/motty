@@ -1,0 +1,838 @@
+package workbench
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/vivaui/viva/gfx"
+	"motty/internal/sessionlog"
+	"motty/internal/sshconn"
+)
+
+// addUserlessHost saves an SSH host that names no login.
+func addUserlessHost(state *State, label, address string) Host {
+	return addStreamHost(state, Host{Label: label, Address: address, Port: 22, Protocol: protocolSSH})
+}
+
+// answerSSHUsername types user into the open username prompt and connects.
+func answerSSHUsername(t *testing.T, state *State, user string) {
+	t.Helper()
+	if state.modal != modalSSHUsername {
+		t.Fatalf("modal = %v, want the SSH username prompt", state.modal)
+	}
+	typeInto(state, hitSSHUsernameField, user)
+	state.Click(hitSSHUsernameSubmit)
+}
+
+func TestSSHUsernamePromptSettingIsSavedAndReset(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsConnection)
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 1800})
+	if _, ok := hitByID(&canvas, hitSettingsSSHPromptUsername); !ok {
+		t.Fatal("connection settings do not show the username prompt switch")
+	}
+	state.Click(hitSettingsSSHPromptUsername)
+	if !state.sshPromptUsername {
+		t.Fatal("the switch did not turn the prompt on")
+	}
+	if !syncedSettings["default_ssh_prompt_username"] {
+		t.Fatal("the prompt setting does not sync like the default SSH username")
+	}
+
+	reopened := newTestState(t, options)
+	if !reopened.sshPromptUsername {
+		t.Fatal("the prompt setting was not saved")
+	}
+	reopened.restoreSettingsDefaults(settingsConnection, settingsTabNone)
+	if reopened.sshPromptUsername {
+		t.Fatal("restoring the connection defaults left the prompt on")
+	}
+}
+
+// A saved SSH host without a login asks for one for the tab, never for the
+// host, and the tab keeps it: reconnecting, duplicating the terminal and an
+// edit of the host do not ask again.
+func TestSavedSSHHostWithoutUserAsksOncePerTab(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	state.sshPromptUsername = true
+	host := addUserlessHost(state, "Bare", "10.11.11.101")
+
+	session := state.openHostSession(host)
+	if state.modal != modalSSHUsername || len(world.configs) != 0 {
+		t.Fatalf("saved host connected without asking: modal=%v dials=%d", state.modal, len(world.configs))
+	}
+	if !session.restored || !session.usernameAsked || session.Address != "10.11.11.101:22" {
+		t.Fatalf("waiting tab = restored %v asked %v address %q", session.restored, session.usernameAsked, session.Address)
+	}
+	state.Click(hitSSHUsernameSubmit)
+	if state.sshUsernamePrompt.err != state.messages.ErrSSHUsernameRequired || len(world.configs) != 0 {
+		t.Fatalf("an empty username was accepted: err=%q dials=%d", state.sshUsernamePrompt.err, len(world.configs))
+	}
+	answerSSHUsername(t, state, "alice")
+	if state.modal != modalNone || len(world.configs) != 1 || world.configs[0].User != "alice" || world.configs[0].Host != "10.11.11.101" {
+		t.Fatalf("tab did not connect as alice: modal=%v dials=%+v", state.modal, world.configs)
+	}
+	if saved, _ := state.hostByID(host.ID); saved.User != "" {
+		t.Fatalf("the answer was saved to the host: %+v", saved)
+	}
+	session, _ = state.sessionByIDPointer(session.ID)
+	if session.restored || session.usernameAsked || session.Address != "alice@10.11.11.101:22" {
+		t.Fatalf("connected tab = restored %v asked %v address %q", session.restored, session.usernameAsked, session.Address)
+	}
+
+	// An edit of the host reaches the tab without taking its login.
+	index := state.hostDialogCandidateIndex(host)
+	updated := state.hosts[index]
+	updated.Label = "Renamed"
+	state.replaceHost(index, state.hosts[index], updated)
+	session, _ = state.sessionByIDPointer(session.ID)
+	if session.host.Label != "Renamed" || session.host.User != "alice" {
+		t.Fatalf("edit gave the tab %+v", session.host)
+	}
+
+	world.conns[0].set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseFailed })
+	state.Wake()
+	state.reconnect(session)
+	if state.modal != modalNone || len(world.configs) != 2 || world.configs[1].User != "alice" {
+		t.Fatalf("reconnect asked again or changed the login: modal=%v dials=%+v", state.modal, world.configs)
+	}
+
+	state.shareConnections = shareConnectionsOff
+	state.duplicateTerminalSession(session)
+	if state.modal != modalNone || len(world.configs) != 3 || world.configs[2].User != "alice" {
+		t.Fatalf("duplicate asked again or changed the login: modal=%v dials=%+v", state.modal, world.configs)
+	}
+
+	// Opening the host again from the list asks again: the answer is the tab's.
+	state.newHostSession(host)
+	if state.modal != modalSSHUsername || len(world.configs) != 3 {
+		t.Fatalf("a new tab borrowed another tab's login: modal=%v dials=%d", state.modal, len(world.configs))
+	}
+}
+
+// Canceling leaves the tab on its page; Connect there asks again.
+func TestCanceledSSHUsernamePromptWaitsOnThePage(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	state.sshPromptUsername = true
+	host := addUserlessHost(state, "Bare", "10.11.11.101")
+	session := state.openHostSession(host)
+	state.Click(hitSSHUsernameCancel)
+	if state.modal != modalNone || len(world.configs) != 0 {
+		t.Fatalf("cancel connected: modal=%v dials=%d", state.modal, len(world.configs))
+	}
+	_, texts := paintedTexts(state)
+	if !contains(texts, state.messages.SSHUsernameNeededTitle) || !contains(texts, state.messages.SSHUsernameNeededBody) {
+		t.Fatalf("the waiting page does not say what it needs: %q", texts)
+	}
+	state.Click(state.paneIdentity(session, hitConnRetry))
+	answerSSHUsername(t, state, "bob")
+	if len(world.configs) != 1 || world.configs[0].User != "bob" {
+		t.Fatalf("Connect on the page did not ask: %+v", world.configs)
+	}
+}
+
+// A host whose own login or identity names the account, a link and a
+// session with the setting off keep connecting as before.
+func TestSSHUsernamePromptOnlyForHostsWithoutLogin(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	state.sshPromptUsername = true
+	state.credentials = []credential{{ID: "cred_1", Name: "shared", User: "ops"}}
+	withIdentity := addStreamHost(state, Host{Label: "Identity", Address: "10.0.0.2", Port: 22, Protocol: protocolSSH, Credential: "cred_1"})
+
+	state.openHostSession(state.hosts[0]) // Production, user deploy
+	state.openHostSession(withIdentity)
+	if state.modal != modalNone || len(world.configs) != 2 || world.configs[0].User != "deploy" || world.configs[1].User != "ops" {
+		t.Fatalf("a host with a login was asked: modal=%v dials=%+v", state.modal, world.configs)
+	}
+	state.connectParsed(connection{target: target{host: "10.0.0.3", port: 22}, protocol: protocolSSH})
+	if state.modal != modalNone || len(world.configs) != 3 || world.configs[2].User != state.hostCatalog.systemUser {
+		t.Fatalf("a link was asked or lost the system account: modal=%v dials=%+v", state.modal, world.configs)
+	}
+
+	state.sshPromptUsername = false
+	state.openHostSession(addUserlessHost(state, "Bare", "10.0.0.4"))
+	if state.modal != modalNone || len(world.configs) != 4 || world.configs[3].User != state.hostCatalog.systemUser {
+		t.Fatalf("with the setting off a host without a login = modal %v dials %+v", state.modal, world.configs)
+	}
+}
+
+// Opening several hosts at once asks for one login at a time.
+func TestSelectedHostsAskForTheirUsernamesInTurn(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	state.sshPromptUsername = true
+	first := addUserlessHost(state, "First", "10.0.0.1")
+	second := addUserlessHost(state, "Second", "10.0.0.2")
+	state.Click(hitHostCheckList.At(int(first.ID)))
+	state.Click(hitHostCheckList.At(int(second.ID)))
+	state.Click(hitConnectSelectedHosts)
+	state.Click(hitWorkspaceDraftSubmit)
+	// The launch dialog was still up when the panes dialed; the wake that
+	// follows asks.
+	state.Wake()
+	if state.modal != modalSSHUsername || len(world.configs) != 0 {
+		t.Fatalf("workspace launch did not ask: modal=%v dials=%d", state.modal, len(world.configs))
+	}
+	asked := state.modalSession
+	answerSSHUsername(t, state, "alice")
+	if state.modal != modalSSHUsername || state.modalSession == asked || len(world.configs) != 1 {
+		t.Fatalf("second pane was not asked after the first: modal=%v session=%d dials=%d", state.modal, state.modalSession, len(world.configs))
+	}
+	answerSSHUsername(t, state, "bob")
+	if state.modal != modalNone || len(world.configs) != 2 || world.configs[0].User != "alice" || world.configs[1].User != "bob" {
+		t.Fatalf("panes did not connect with their own logins: modal=%v dials=%+v", state.modal, world.configs)
+	}
+}
+
+// A restore never raises the prompt: a tab that was given a login reconnects
+// with it, and one that was not waits on its page.
+func TestRestoredTabsReuseTheirLoginOrWait(t *testing.T) {
+	world, options := newWorld(t)
+	first := newTestState(t, options)
+	first.sshPromptUsername = true
+	first.restoreConnect = restoreConnectAll
+	asked := addUserlessHost(first, "Asked", "10.0.0.1")
+	waiting := addUserlessHost(first, "Waiting", "10.0.0.2")
+	first.openHostSession(asked)
+	answerSSHUsername(t, first, "alice")
+	first.openHostSession(waiting)
+	first.Click(hitSSHUsernameCancel)
+	first.save()
+	dials := len(world.configs)
+
+	state := newTestState(t, options)
+	state.Wake()
+	if state.modal != modalNone {
+		t.Fatalf("restore raised a dialog: %v", state.modal)
+	}
+	if len(world.configs) != dials+1 || world.configs[dials].User != "alice" || world.configs[dials].Host != "10.0.0.1" {
+		t.Fatalf("restore did not reconnect the asked tab as alice: %+v", world.configs[dials:])
+	}
+	var page *Session
+	for index := range state.sessions {
+		if state.sessions[index].host.Address == "10.0.0.2" {
+			page = &state.sessions[index]
+		}
+	}
+	if page == nil || !page.restored || !page.usernameAsked || page.usernameQueued {
+		t.Fatalf("the tab without a login did not wait on its page: %+v", page)
+	}
+	state.reconnect(page)
+	answerSSHUsername(t, state, "bob")
+	if len(world.configs) != dials+2 || world.configs[dials+1].User != "bob" {
+		t.Fatalf("Connect on the restored page did not ask: %+v", world.configs[dials:])
+	}
+}
+
+// A typed SSH target without an account asks instead of using root, unless
+// an account is remembered for it; the answer is the account a saved password
+// remembers.
+func TestQuickConnectAsksForSSHUsername(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	state.hosts = nil
+	state.sshPromptUsername = true
+	state.defaultSSHUsername = ""
+	if err := state.secrets.vault.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	typeSearch(state, "192.168.3.222")
+	state.Click(hitConnect)
+	if state.modal != modalSSHUsername || len(world.configs) != 0 {
+		t.Fatalf("quick connect did not ask: modal=%v dials=%d", state.modal, len(world.configs))
+	}
+	answerSSHUsername(t, state, "alice")
+	if len(world.configs) != 1 || world.configs[0].User != "alice" {
+		t.Fatalf("quick connect did not use the answer: %+v", world.configs)
+	}
+	if len(state.hosts) != 0 {
+		t.Fatalf("quick connect saved a host: %+v", state.hosts)
+	}
+	session := &state.sessions[0]
+	typed := Host{Address: "192.168.3.222", User: "alice", Port: 22, Protocol: protocolSSH}
+	if !session.host.quickConnect || session.host.CatalogID != catalogIDFor(typed) {
+		t.Fatalf("answered host %+v is not the host alice@192.168.3.222 would be", session.host)
+	}
+	state.secrets.canSave, state.secrets.save = true, true
+	state.stageSecret(session, state.passwordName(session), "hunter2")
+	state.rememberSecret(session)
+
+	state.connectParsedInNewTab(connection{
+		target: target{host: "192.168.3.222", port: defaultPort}, protocol: protocolSSH,
+		explicitProtocol: true, quickConnect: true,
+	})
+	if state.modal != modalNone || len(world.configs) != 2 || world.configs[1].User != "alice" {
+		t.Fatalf("a remembered account was asked for again: modal=%v dials=%+v", state.modal, world.configs)
+	}
+
+	// Other protocols keep their default account.
+	state.connectParsedInNewTab(connection{
+		target: target{host: "192.168.3.223", port: defaultRDPPort}, protocol: protocolRDP,
+		explicitProtocol: true, quickConnect: true,
+	})
+	if state.modal != modalNone || state.sessions[len(state.sessions)-1].host.User != "administrator" {
+		t.Fatalf("RDP quick connect = modal %v host %+v", state.modal, state.sessions[len(state.sessions)-1].host)
+	}
+}
+
+// With tab reuse on, opening the host again returns to the tab that was given
+// a login rather than asking for another.
+func TestReusedTabKeepsItsAskedLogin(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	state.sshPromptUsername = true
+	state.startupReuse = true
+	host := addUserlessHost(state, "Bare", "10.11.11.101")
+	first := state.openHostSession(host)
+	answerSSHUsername(t, state, "alice")
+	again := state.openHostSession(host)
+	if state.modal != modalNone || len(world.configs) != 1 || again == nil || again.ID != first.ID {
+		t.Fatalf("opening the host again did not reuse the tab: modal=%v dials=%d", state.modal, len(world.configs))
+	}
+
+	// A failed tab is dialed again from the saved host, under its login.
+	world.conns[0].set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseFailed })
+	state.Wake()
+	again = state.openHostSession(host)
+	if state.modal != modalNone || len(world.configs) != 2 || world.configs[1].User != "alice" || again == nil || again.ID != first.ID {
+		t.Fatalf("reopening the failed tab asked again or changed the login: modal=%v dials=%+v", state.modal, world.configs)
+	}
+}
+
+// Tabs of one saved host that were asked for different logins keep their
+// passwords apart: one account's saved password is never sent as another, and
+// deleting the host deletes them all. The one-time code seed stays the host's.
+func TestAskedLoginsKeepTheirOwnSecrets(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	state.sshPromptUsername = true
+	if err := state.secrets.vault.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	host := addStreamHost(state, Host{Label: "Bare", Address: "10.11.11.101", Port: 22, Protocol: protocolSSH, Auth: authPassword})
+	alice := state.newHostSession(host)
+	answerSSHUsername(t, state, "alice")
+	bob := state.newHostSession(host)
+	answerSSHUsername(t, state, "bob")
+	alice, _ = state.sessionByIDPointer(alice.ID)
+	bob, _ = state.sessionByIDPointer(bob.ID)
+
+	alicePassword, bobPassword := state.passwordName(alice), state.passwordName(bob)
+	aliceOTP, bobOTP := state.otpSecretName(alice), state.otpSecretName(bob)
+	shared := hostSecretName(host.CatalogID, hostPasswordPart)
+	if alicePassword == bobPassword || alicePassword == shared || !strings.HasPrefix(alicePassword, shared+":") {
+		t.Fatalf("password slots: alice %q bob %q", alicePassword, bobPassword)
+	}
+	if aliceOTP != otpName(host) || bobOTP != otpName(host) {
+		t.Fatalf("one-time code seed: alice %q bob %q, want the host's %q", aliceOTP, bobOTP, otpName(host))
+	}
+	if err := state.secrets.vault.Set(alicePassword, "alice-secret"); err != nil {
+		t.Fatal(err)
+	}
+
+	ask := func(conn *fakeConn, user string) {
+		conn.set(func(status *sshconn.Status) {
+			status.Phase, status.Attempt = sshconn.PhasePasswordPrompt, 1
+			status.Endpoint = sshconn.Endpoint{Host: "10.11.11.101", Port: 22, User: user}
+			status.Questions = []sshconn.Question{{Secret: true}}
+		})
+		state.Wake()
+	}
+	ask(world.conns[1], "bob")
+	if len(world.conns[1].passwords) != 0 || state.modal != modalPassword {
+		t.Fatalf("bob was sent a saved password: %q modal=%v", world.conns[1].passwords, state.modal)
+	}
+	state.Click(hitPasswordCancel)
+	ask(world.conns[0], "alice")
+	if len(world.conns[0].passwords) != 1 || world.conns[0].passwords[0] != "alice-secret" {
+		t.Fatalf("alice's saved password was not sent: %q", world.conns[0].passwords)
+	}
+
+	state.closeSession(bob.ID)
+	state.closeSession(alice.ID)
+	state.hostActionIDs = []uint32{host.ID}
+	state.openDeleteCapturedHosts()
+	state.Click(hitHostDeleteConfirm)
+	if _, ok := state.hostByID(host.ID); ok {
+		t.Fatalf("the host was not deleted: modal=%v error=%q status=%q", state.modal, state.dialogError, state.status)
+	}
+	for _, name := range []string{alicePassword} {
+		if _, found, err := state.secrets.vault.Get(name); err != nil || found {
+			t.Fatalf("deleting the host kept %q (err %v)", name, err)
+		}
+	}
+}
+
+// Reopening a session-log record of a host without a login asks for the
+// login, starting from the record's account, and never dials it unasked: a
+// record from before the prompt was turned on names this computer's account.
+func TestSessionLogReopenOffersTheRecordedLogin(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	state.sshPromptUsername = true
+	host := addUserlessHost(state, "Bare", "10.11.11.101")
+	record := func(id, account string) sessionlog.Record {
+		return sessionlog.Record{
+			ID: id, TargetKind: sessionlog.TargetSavedHost, CatalogID: host.CatalogID,
+			Protocol: sessionLogProtocol(host), Address: host.Address, Account: account, Port: sessionLogPort(host),
+		}
+	}
+	old, asked := record("old", state.hostCatalog.systemUser), record("asked", "alice")
+	state.sessionLogs.view.rows = []sessionlog.Record{old, asked}
+
+	state.reopenSessionLogRecord(old.ID)
+	if state.modal != modalSSHUsername || len(world.configs) != 0 || state.sshUsernamePrompt.editor.String() != state.hostCatalog.systemUser {
+		t.Fatalf("an old record = modal %v dials %d prompt %q", state.modal, len(world.configs), state.sshUsernamePrompt.editor.String())
+	}
+	state.Click(hitSSHUsernameCancel)
+
+	state.reopenSessionLogRecord(asked.ID)
+	if state.modal != modalSSHUsername || len(world.configs) != 0 || state.sshUsernamePrompt.editor.String() != "alice" {
+		t.Fatalf("reopen = modal %v dials %d prompt %q", state.modal, len(world.configs), state.sshUsernamePrompt.editor.String())
+	}
+	state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitSSHUsernameField})
+	if state.modal != modalNone || len(world.configs) != 1 || world.configs[0].User != "alice" {
+		t.Fatalf("Enter did not accept the offered login: modal %v dials %+v", state.modal, world.configs)
+	}
+}
+
+// Tabs that only wait for a login do not use up the restore's dial budget.
+func TestRestoreBudgetSkipsTabsWaitingForALogin(t *testing.T) {
+	world, options := newWorld(t)
+	first := newTestState(t, options)
+	first.restoreConnect = restoreConnectAll
+	for index := range maxAutoRestoreConnections {
+		first.openHostSession(addUserlessHost(first, "Bare", "10.0.0."+string(rune('1'+index))))
+	}
+	first.newHostSession(first.hosts[0]) // Production, user deploy
+	first.sshPromptUsername = true
+	first.save()
+	dials := len(world.configs)
+
+	state := newTestState(t, options)
+	state.Wake()
+	if len(world.configs) != dials+1 || world.configs[dials].User != "deploy" {
+		t.Fatalf("restore after waiting tabs dialed %+v", world.configs[dials:])
+	}
+	waiting := 0
+	for index := range state.sessions {
+		if state.sessions[index].usernameAsked {
+			waiting++
+		}
+	}
+	if waiting != maxAutoRestoreConnections {
+		t.Fatalf("%d restored tabs wait for a login, want %d", waiting, maxAutoRestoreConnections)
+	}
+}
+
+// Only a typed target still waiting for its login is restored as one: with
+// the setting off, a typed tab comes back as the account it dialed, as in main.
+func TestRestoredTypedTabIsQuickConnectOnlyWhileWaiting(t *testing.T) {
+	for _, prompt := range []bool{false, true} {
+		_, options := newWorld(t)
+		first := newTestState(t, options)
+		first.hosts = nil
+		first.sshPromptUsername, first.defaultSSHUsername = prompt, ""
+		typeSearch(first, "192.168.3.222")
+		first.Click(hitConnect)
+		first.save()
+
+		state := newTestState(t, options)
+		if len(state.sessions) != 1 {
+			t.Fatalf("prompt=%v: restored %d tabs", prompt, len(state.sessions))
+		}
+		if got := state.sessions[0].host.quickConnect; got != prompt {
+			t.Fatalf("prompt=%v: restored typed tab quickConnect=%v", prompt, got)
+		}
+	}
+}
+
+// A pending automatic retry does not dial behind the prompt.
+func TestUsernamePromptCancelsAPendingRetry(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	state.connectionReconnect = reconnectForever
+	session := state.openHostSession(addUserlessHost(state, "Bare", "10.11.11.101"))
+	world.conns[0].set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseFailed })
+	state.Wake()
+	session, _ = state.sessionByIDPointer(session.ID)
+	if !session.reconnectPending {
+		t.Fatal("the failed tab has no retry pending")
+	}
+	state.sshPromptUsername = true
+	state.reconnect(session)
+	if state.modal != modalSSHUsername || session.reconnectPending {
+		t.Fatalf("prompt = %v, retry pending = %v", state.modal, session.reconnectPending)
+	}
+}
+
+// When a merge drops a saved host, the secrets of its asked logins move to the
+// host that stays, never over that host's own, and none is left behind; a
+// surviving host whose identity names the login takes none of them.
+func TestMergedHostCarriesItsAskedLoginSecrets(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	if err := state.secrets.vault.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	state.credentials = []credential{{ID: "cred_1", Name: "shared", User: "ops"}}
+	kept := addStreamHost(state, Host{Label: "Bare", Address: "10.0.0.1", Port: 22, Protocol: protocolSSH, CatalogID: "host_kept"})
+	keptWithLogin := addStreamHost(state, Host{Label: "Ops", Address: "10.0.0.2", Port: 22, Protocol: protocolSSH, CatalogID: "host_ops", Credential: "cred_1"})
+	dropped := Host{Label: "Bare", Address: "10.0.0.1", Port: 22, Protocol: protocolSSH, CatalogID: "host_dropped"}
+	droppedOps := Host{Label: "Ops", Address: "10.0.0.2", Port: 22, Protocol: protocolSSH, CatalogID: "host_dropped_ops"}
+	set := func(name, value string) {
+		t.Helper()
+		if err := state.secrets.vault.Set(name, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(hostSecretName(dropped.CatalogID, "password:alice"), "alice-dropped")
+	set(hostSecretName(dropped.CatalogID, hostPasswordClaimPart), "claimed")
+	set(hostSecretName(dropped.CatalogID, "password:bob"), "bob-dropped")
+	set(hostSecretName(kept.CatalogID, "password:bob"), "bob-kept")
+	set(hostSecretName(droppedOps.CatalogID, "password:carol"), "carol-dropped")
+
+	merges := []hostMerge{{dropped: dropped, kept: kept}, {dropped: droppedOps, kept: keptWithLogin}}
+	state.merged = mergeAliases(merges)
+	if err := state.moveMergedSecrets(merges); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		hostSecretName(kept.CatalogID, "password:alice"):      "alice-dropped",
+		hostSecretName(kept.CatalogID, hostPasswordClaimPart): "claimed",
+		hostSecretName(kept.CatalogID, "password:bob"):        "bob-kept",
+	}
+	for name, value := range want {
+		if got, found, err := state.secrets.vault.Get(name); err != nil || !found || got != value {
+			t.Fatalf("%s = %q found=%v err=%v, want %q", name, got, found, err, value)
+		}
+	}
+	for _, name := range []string{
+		hostSecretName(dropped.CatalogID, "password:alice"),
+		hostSecretName(dropped.CatalogID, "password:bob"), hostSecretName(droppedOps.CatalogID, "password:carol"),
+		hostSecretName(keptWithLogin.CatalogID, "password:carol"),
+	} {
+		if _, found, err := state.secrets.vault.Get(name); err != nil || found {
+			t.Fatalf("%s is still in the vault (err %v)", name, err)
+		}
+	}
+}
+
+// A one-time code seed saved in the host form serves every login the host's
+// tabs are asked for: a password that ends in the code is still sent.
+func TestAskedLoginUsesTheHostOTPSeedSavedInTheForm(t *testing.T) {
+	world, options := newWorld(t)
+	options.WallNow = func() time.Time { return time.Unix(59, 0) }
+	state := newTestState(t, options)
+	state.sshPromptUsername = true
+	if err := state.secrets.vault.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	host := addStreamHost(state, Host{Label: "Bare", Address: "10.11.11.101", Port: 22, Protocol: protocolSSH, Auth: authPassword})
+	state.selectedHostID, state.hostSelections = host.ID, nil
+	state.openEditHost()
+	state.editor.appendTOTP = true
+	state.editor.field(fieldOTP).Insert(testOTPSeed)
+	state.Click(hitDialogSubmit)
+	if state.modal != modalNone {
+		t.Fatalf("saving the host form failed: modal=%v error=%q", state.modal, state.dialogError)
+	}
+	host, _ = state.hostByID(host.ID)
+	if !host.AppendTOTP {
+		t.Fatal("the host does not append the code")
+	}
+
+	session := state.openHostSession(host)
+	answerSSHUsername(t, state, "alice")
+	session, _ = state.sessionByIDPointer(session.ID)
+	if err := state.secrets.vault.Set(state.passwordName(session), "hunter2"); err != nil {
+		t.Fatal(err)
+	}
+	world.conns[0].set(func(status *sshconn.Status) {
+		status.Phase, status.Attempt = sshconn.PhasePasswordPrompt, 1
+		status.Endpoint = sshconn.Endpoint{Host: "10.11.11.101", Port: 22, User: "alice"}
+		status.Questions = []sshconn.Question{{Secret: true}}
+	})
+	state.Wake()
+	if got := world.conns[0].passwords; len(got) != 1 || got[0] != "hunter2"+testOTPCode {
+		t.Fatalf("password with code = %q, modal=%v error=%q", got, state.modal, state.passwordError)
+	}
+}
+
+// A typed target that was still waiting for its login when the app closed
+// waits again after a restore; a link's target keeps this computer's account.
+func TestRestoredQuickConnectTabStillAsks(t *testing.T) {
+	world, options := newWorld(t)
+	first := newTestState(t, options)
+	first.hosts = nil
+	first.sshPromptUsername = true
+	first.restoreConnect = restoreConnectAll
+	typeSearch(first, "192.168.3.222")
+	first.Click(hitConnect)
+	first.Click(hitSSHUsernameCancel)
+	first.connectParsed(connection{target: target{host: "10.0.0.3", port: 22}, protocol: protocolSSH})
+	first.save()
+	dials := len(world.configs)
+
+	state := newTestState(t, options)
+	state.Wake()
+	if state.modal != modalNone || len(world.configs) != dials+1 || world.configs[dials].Host != "10.0.0.3" {
+		t.Fatalf("restore = modal %v dials %+v", state.modal, world.configs[dials:])
+	}
+	var typed *Session
+	for index := range state.sessions {
+		if state.sessions[index].host.Address == "192.168.3.222" {
+			typed = &state.sessions[index]
+		}
+	}
+	if typed == nil || !typed.restored || !typed.usernameAsked || !typed.host.quickConnect {
+		t.Fatalf("the typed tab did not wait for its login: %+v", typed)
+	}
+	state.reconnect(typed)
+	answerSSHUsername(t, state, "alice")
+	if len(world.configs) != dials+2 || world.configs[dials+1].User != "alice" {
+		t.Fatalf("the restored typed tab did not ask: %+v", world.configs[dials:])
+	}
+}
+
+// A merge that folds a tab's host into another keeps the login the tab was
+// asked for.
+func TestMergedHostKeepsTheTabsAskedLogin(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	state.sshPromptUsername = true
+	kept := addUserlessHost(state, "Bare", "10.0.0.1")
+	dropped := addUserlessHost(state, "Bare", "10.0.0.1")
+	session := state.openHostSession(dropped)
+	answerSSHUsername(t, state, "alice")
+	state.hosts = state.hosts[:len(state.hosts)-1]
+	state.hostDataChanged()
+	if _, err := state.foldMergedHosts(savedState{}, []hostMerge{{dropped: dropped, kept: kept}}); err != nil {
+		t.Fatal(err)
+	}
+	session, _ = state.sessionByIDPointer(session.ID)
+	if session.HostID != kept.ID || session.host.User != "alice" || !session.host.askedUser {
+		t.Fatalf("merged tab = host %d %+v", session.HostID, session.host)
+	}
+	world.conns[0].set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseFailed })
+	state.Wake()
+	state.reconnect(session)
+	if state.modal != modalNone || len(world.configs) != 2 || world.configs[1].User != "alice" {
+		t.Fatalf("reconnect after the merge = modal %v dials %+v", state.modal, world.configs)
+	}
+}
+
+// A configured default username is used as before; only a blank one makes a
+// typed target ask, and with the setting off a blank one still means root.
+func TestQuickConnectUsesTheDefaultUsernameOrRoot(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		prompt   bool
+		username string
+		want     string
+	}{
+		{"prompt on, default set", true, "deploy", "deploy"},
+		{"prompt off, default blank", false, "", "root"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			world, options := newWorld(t)
+			state := newTestState(t, options)
+			state.hosts = nil
+			state.sshPromptUsername, state.defaultSSHUsername = tc.prompt, tc.username
+			typeSearch(state, "192.168.3.222")
+			state.Click(hitConnect)
+			if state.modal == modalSSHUsername || len(world.configs) != 1 || world.configs[0].User != tc.want {
+				t.Fatalf("modal=%v dials=%+v, want a dial as %q", state.modal, world.configs, tc.want)
+			}
+		})
+	}
+}
+
+// With the setting on and no default username, a new SSH host is not given
+// root: its login field says it is asked, the host is saved without one, and
+// connecting asks. With the setting off it is root, as before.
+func TestNewSSHHostIsAskedInsteadOfRoot(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	state.sshPromptUsername, state.defaultSSHUsername = true, ""
+	state.openHostDialog()
+	if got, want := state.hostSSHUserHint(), state.messages.FieldUserAskedOnConnect; got != want {
+		t.Fatalf("hint = %q, want %q", got, want)
+	}
+	state.editor.label.Insert("Asked")
+	state.editor.address.Insert("asked.example.com")
+	state.Click(hitDialogSubmit)
+	if state.modal != modalNone {
+		t.Fatalf("submit error = %q", state.dialogError)
+	}
+	host := state.hosts[len(state.hosts)-1]
+	if host.User != "" {
+		t.Fatalf("new SSH host user = %q, want none", host.User)
+	}
+	state.openHostSession(host)
+	answerSSHUsername(t, state, "alice")
+	if len(world.configs) != 1 || world.configs[0].User != "alice" {
+		t.Fatalf("new host did not dial as the answer: %+v", world.configs)
+	}
+
+	// A configured default still fills the form while the setting is on.
+	state.defaultSSHUsername = "ops"
+	state.openHostDialog()
+	if got, want := state.hostSSHUserHint(), fmt.Sprintf(state.messages.FieldUserDefaultFmt, "ops"); got != want {
+		t.Fatalf("hint with a default = %q, want %q", got, want)
+	}
+	state.closeModal()
+
+	off := newTestState(t, testOptions(t))
+	off.defaultSSHUsername = ""
+	off.openHostDialog()
+	if got, want := off.hostSSHUserHint(), fmt.Sprintf(off.messages.FieldUserDefaultFmt, defaultSSHHostUser); got != want {
+		t.Fatalf("hint with the setting off = %q, want %q", got, want)
+	}
+}
+
+// The password typed into the New Host form of a host that names no login
+// goes to the first login its prompt is answered with, and to no other; the
+// host keeps it as its own.
+func TestFormPasswordGoesToTheFirstAskedLogin(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	state.sshPromptUsername, state.defaultSSHUsername = true, ""
+	state.openHostDialog()
+	state.editor.label.Insert("Asked")
+	state.editor.address.Insert("10.11.11.102")
+	state.editor.password.Insert("form-secret")
+	state.Click(hitDialogSubmit)
+	if state.modal != modalNone {
+		t.Fatalf("submit error = %q", state.dialogError)
+	}
+	host := state.hosts[len(state.hosts)-1]
+	if host.User != "" {
+		t.Fatalf("new SSH host user = %q, want none", host.User)
+	}
+	ask := func(conn *fakeConn, user string) {
+		conn.set(func(status *sshconn.Status) {
+			status.Phase, status.Attempt = sshconn.PhasePasswordPrompt, 1
+			status.Endpoint = sshconn.Endpoint{Host: "10.11.11.102", Port: 22, User: user}
+			status.Questions = []sshconn.Question{{Secret: true}}
+		})
+		state.Wake()
+	}
+	alice := state.openHostSession(host)
+	answerSSHUsername(t, state, "alice")
+	ask(world.conns[0], "alice")
+	if got := world.conns[0].passwords; len(got) != 1 || got[0] != "form-secret" {
+		t.Fatalf("alice was sent %q, want the form's password (modal=%v)", got, state.modal)
+	}
+	alice, _ = state.sessionByIDPointer(alice.ID)
+	if value, found, _ := state.secrets.vault.Get(state.passwordName(alice)); !found || value != "form-secret" {
+		t.Fatalf("alice's slot holds %q (found %v)", value, found)
+	}
+	if value, found, _ := state.secrets.vault.Get(hostSecretName(host.CatalogID, hostPasswordPart)); !found || value != "form-secret" {
+		t.Fatalf("the host's own slot holds %q (found %v), want the form's password kept", value, found)
+	}
+
+	state.openHostSession(host)
+	answerSSHUsername(t, state, "bob")
+	ask(world.conns[1], "bob")
+	if len(world.conns[1].passwords) != 0 || state.modal != modalPassword {
+		t.Fatalf("bob was sent a saved password: %q modal=%v", world.conns[1].passwords, state.modal)
+	}
+}
+
+// With the prompt on, testing a host that names no login does not dial as the
+// account of this computer.
+func TestHostTestNeedsALoginWhenThePromptIsOn(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	state.sshPromptUsername, state.defaultSSHUsername = true, ""
+	state.openHostDialog()
+	state.editor.address.Insert("10.11.11.103")
+	state.startHostTest()
+	if state.hostTest.outcome != hostTestFailed || state.hostTest.message != state.messages.HostTestNoUser || len(world.configs) != 0 {
+		t.Fatalf("test outcome %v %q, dials %d; want a failure asking for the username", state.hostTest.outcome, state.hostTest.message, len(world.configs))
+	}
+	state.editor.user.Insert("alice")
+	state.startHostTest()
+	if len(world.configs) != 1 || world.configs[0].User != "alice" {
+		t.Fatalf("test with a username dialed %+v", world.configs)
+	}
+}
+
+func TestRefusedFormPasswordIsNeverClaimedAgain(t *testing.T) {
+	for _, nextUser := range []string{"alice", "bob"} {
+		t.Run(nextUser, func(t *testing.T) {
+			world, options := newWorld(t)
+			state := newTestState(t, options)
+			state.sshPromptUsername, state.defaultSSHUsername = true, ""
+			state.openHostDialog()
+			state.editor.label.Insert("Asked")
+			state.editor.address.Insert("10.11.11.102")
+			state.editor.password.Insert("form-secret")
+			state.Click(hitDialogSubmit)
+			if state.modal != modalNone {
+				t.Fatalf("save: %q", state.dialogError)
+			}
+			host := state.hosts[len(state.hosts)-1]
+			session := state.openHostSession(host)
+			answerSSHUsername(t, state, "alice")
+			session, _ = state.sessionByIDPointer(session.ID)
+			name := state.passwordName(session)
+			session.filledSecret = name
+			if !state.forgetRefusedSecret(session, name) {
+				t.Fatal("refused per-login password was not removed")
+			}
+			// A subsequent username answer must not resurrect the password,
+			// even for the original account after the refusal.
+			state.openHostSession(host)
+			answerSSHUsername(t, state, nextUser)
+			conn := world.conns[len(world.conns)-1]
+			conn.set(func(status *sshconn.Status) {
+				status.Phase, status.Attempt = sshconn.PhasePasswordPrompt, 1
+				status.Endpoint = sshconn.Endpoint{Host: host.Address, Port: host.Port, User: nextUser}
+				status.Questions = []sshconn.Question{{Secret: true}}
+			})
+			state.Wake()
+			if len(conn.passwords) != 0 || state.modal != modalPassword {
+				t.Fatalf("refused password offered again: %q modal=%v", conn.passwords, state.modal)
+			}
+			if value, found, err := state.secrets.vault.Get(hostSecretName(host.CatalogID, hostPasswordPart)); err != nil || !found || value != "form-secret" {
+				t.Fatalf("host password lost: %q %v %v", value, found, err)
+			}
+		})
+	}
+}
+
+func TestExistingAskedPasswordConsumesTheFormPasswordClaim(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	if err := state.secrets.vault.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	host := addUserlessHost(state, "Asked", "10.11.11.102")
+	plain := hostSecretName(host.CatalogID, hostPasswordPart)
+	alice := hostSecretName(host.CatalogID, "password:alice")
+	if err := state.secrets.vault.Set(plain, "form-secret"); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.secrets.vault.Set(alice, "saved-alice"); err != nil {
+		t.Fatal(err)
+	}
+	state.claimHostPassword(hostWithAskedUser(host, "bob"))
+	if value, _, err := state.secrets.vault.Get(alice); err != nil || value != "saved-alice" {
+		t.Fatalf("existing account overwritten: %q %v", value, err)
+	}
+	if err := state.secrets.vault.Delete(alice); err != nil {
+		t.Fatal(err)
+	}
+	state.claimHostPassword(hostWithAskedUser(host, "bob"))
+	if _, found, err := state.secrets.vault.Get(hostSecretName(host.CatalogID, "password:bob")); err != nil || found {
+		t.Fatalf("original password reassigned after deleting existing account: %v %v", found, err)
+	}
+}

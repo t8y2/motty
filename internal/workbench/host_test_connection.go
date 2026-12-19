@@ -146,6 +146,12 @@ func (state *State) startHostTest() {
 	state.editor.defaultSSHUsername = state.newSSHHostDefaultUser()
 	draft := state.editor.host(draftID)
 	draft.CatalogID = catalogID
+	// A host that names no login is asked for one when it connects; a test
+	// would otherwise sign in as the account of this computer.
+	if state.sshPromptUsername && state.storedLogin(draft) == "" {
+		test.finish(hostTestFailed, m.HostTestNoUser)
+		return
+	}
 	if state.connectionNeedsVaultIdentities(draft) {
 		_ = state.loadVaultIdentities()
 	}

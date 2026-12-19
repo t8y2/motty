@@ -482,6 +482,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsConnection, m.SettingsNetworkProxy, m.SettingsNetworkProxyDescription)
 	row(settingsConnection, tools.ProxyRow, tools.ProxyDescriptionNone)
 	row(settingsConnection, m.SettingsDefaultSSHUsername, m.SettingsDefaultSSHUsernameDescription)
+	row(settingsConnection, m.SettingsPromptSSHUsername, m.SettingsPromptSSHUsernameDescription)
 	// The profiles and the tags are each a row of their own that opens their
 	// list; the list's buttons are found by the row.
 	rowSearch(settingsConnection, state.messages.ProxyProfiles.Group, state.messages.ProxyProfiles.RowDescription,

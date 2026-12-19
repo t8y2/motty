@@ -129,7 +129,7 @@ func (catalog *hostCatalog) passwordSecret(target Host, endpoint sshconn.Endpoin
 	if catalog.usesPasswordCredential(owner) {
 		return credentialSecretName(owner.Credential)
 	}
-	return hostSecretName(catalog.secretOwner(target, endpoint, role), passwordPart(target, endpoint))
+	return hostSecretName(catalog.secretOwner(target, endpoint, role), askedUserPasswordPart(target, role, passwordPart(target, endpoint)))
 }
 
 // passwordShared reports whether the password a prompt would be answered with
@@ -764,6 +764,9 @@ const defaultSSHHostUser = "root"
 
 // newSSHHostDefaultUser supplies the fallback for a new SSH host's empty
 // username field. A username from its password credential takes precedence.
+// With the default username left blank the host gets root, unless the user
+// asked to be prompted for a missing username: the host then names none and
+// its tab asks when it connects.
 func (state *State) newSSHHostDefaultUser() string {
 	if state.hostDialogMode != hostDialogAdd || state.editor.protocol != protocolSSH {
 		return ""
@@ -774,6 +777,9 @@ func (state *State) newSSHHostDefaultUser() string {
 	if username := strings.TrimSpace(state.defaultSSHUsername); username != "" {
 		return username
 	}
+	if state.sshPromptUsername {
+		return ""
+	}
 	return defaultSSHHostUser
 }
 
@@ -783,6 +789,10 @@ func (state *State) hostSSHUserHint() string {
 	}
 	if username := state.newSSHHostDefaultUser(); username != "" {
 		return state.hostDefaultUserHint(username)
+	}
+	// A host left without a username is asked for one when it connects.
+	if state.sshPromptUsername && state.editor.protocol == protocolSSH {
+		return state.messages.FieldUserAskedOnConnect
 	}
 	return state.hostSystemUserHint()
 }
