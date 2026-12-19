@@ -843,10 +843,6 @@ func (state *State) restoreTerminalTools(saved savedState) {
 	}
 	state.commands.collapsedGroups = make(map[string]bool)
 	for _, group := range saved.CommandsCollapsedGroups {
-		if group == "" {
-			state.commands.collapsedGroups[""] = true
-			continue
-		}
 		if key := strings.ToLower(restoreSnippetGroup(group)); key != "" {
 			state.commands.collapsedGroups[key] = true
 		}

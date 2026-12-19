@@ -26,3 +26,16 @@ func TestSortEntriesFoldersFirstThenNameIgnoringCase(t *testing.T) {
 		t.Fatalf("order = %v, want %v", got, want)
 	}
 }
+
+func TestSortEntriesPreservesMetadataAcrossCycles(t *testing.T) {
+	entries := []Entry{
+		{Name: "z", Owner: "one", Size: 42}, {Name: "notes", Group: "dev"},
+		{Name: "a", LinkTarget: "subdir", LinkDir: true, Mode: fs.ModeSymlink},
+		{Name: "A", Mode: fs.ModeDir}, {Name: "m", LinkBroken: true},
+	}
+	want := []Entry{entries[3], entries[2], entries[4], entries[1], entries[0]}
+	SortEntries(entries)
+	if !slices.Equal(entries, want) {
+		t.Fatalf("sorting moved a name without its metadata: %+v", entries)
+	}
+}

@@ -435,6 +435,7 @@ type Conn struct {
 
 	mu      sync.Mutex
 	status  Status
+	timings []connectTiming
 	pending *prompt
 	client  *ssh.Client
 	// proxyJumpClient is the innermost authenticated jump, retained so a
@@ -1123,7 +1124,9 @@ func (conn *Conn) connect() error {
 			return fmt.Errorf("connect to %s through %s: %w", target.address(), previousEndpoint.address(), err)
 		}
 	} else if conn.config.TargetDialContext != nil {
+		timing := conn.startTiming(target, ConnectTransport)
 		socket, err = conn.config.TargetDialContext(conn.ctx, target)
+		conn.finishTiming(timing, err != nil || socket == nil)
 		if err != nil {
 			if socket != nil {
 				_ = socket.Close()
@@ -1199,10 +1202,16 @@ func tcpDialer(timeout time.Duration) net.Dialer {
 func (conn *Conn) dialTCP(endpoint Endpoint) (net.Conn, error) {
 	address := endpoint.address()
 	if conn.config.Proxy.Uses(address) {
-		return conn.config.Proxy.DialAs(conn.ctx, conn.config.DialTimeout, address, endpoint.User)
+		index := conn.startTiming(endpoint, ConnectTransport)
+		socket, err := conn.config.Proxy.DialAs(conn.ctx, conn.config.DialTimeout, address, endpoint.User)
+		conn.finishTiming(index, err != nil)
+		return socket, err
 	}
 	dialer := tcpDialer(conn.config.DialTimeout)
-	return dialer.DialContext(conn.ctx, "tcp", address)
+	ctx, finish := conn.dialTrace(conn.ctx, endpoint)
+	socket, err := dialer.DialContext(ctx, "tcp", address)
+	finish(err)
+	return socket, err
 }
 
 func (conn *Conn) dialEndpoint(endpoint Endpoint, role EndpointRole, known *hostKeys) (*ssh.Client, error) {
@@ -1217,7 +1226,9 @@ func (conn *Conn) dialEndpoint(endpoint Endpoint, role EndpointRole, known *host
 
 // dialHop opens the connection to next from the hop before it: a direct-tcpip
 // channel, or the relay the configuration names for next.
-func (conn *Conn) dialHop(previous *ssh.Client, previousEndpoint, next Endpoint) (net.Conn, error) {
+func (conn *Conn) dialHop(previous *ssh.Client, previousEndpoint, next Endpoint) (socket net.Conn, err error) {
+	index := conn.startTiming(next, ConnectTransport)
+	defer func() { conn.finishTiming(index, err != nil) }()
 	if relay, ok := conn.config.Relays[next]; ok {
 		return conn.dialRelay(previous, previousEndpoint, relay, next)
 	}
@@ -1260,7 +1271,9 @@ func (conn *Conn) beginEndpoint(endpoint Endpoint, role EndpointRole) {
 	conn.notify()
 }
 
-func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys) (*ssh.Client, string, error) {
+func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys) (result *ssh.Client, version string, resultErr error) {
+	timing := conn.startTiming(endpoint, ConnectPreparation)
+	defer func() { conn.finishTiming(timing, resultErr != nil) }()
 	keepAlive := conn.keepAliveFor(endpoint)
 	target := (Endpoint{Host: conn.config.Host, Port: conn.config.Port, User: conn.config.User}).normalized()
 	// Restricted gateways can end the transport on a global keepalive request;
@@ -1341,6 +1354,10 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 		},
 		HostKeyAlgorithms: hostKeyAlgorithms(known.algorithms(address), wanted.HostKeys),
 		ClientVersion:     "SSH-2.0-Motty",
+		AuthenticationStarted: func() {
+			conn.finishTiming(timing, false)
+			timing = conn.startTiming(endpoint, ConnectAuthentication)
+		},
 	}
 
 	chooses := authentication.RequirePublicKey || interactive != nil || capture != nil
@@ -1372,6 +1389,8 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 	stop := context.AfterFunc(conn.ctx, func() { conn.abandonHandshake(handshakeSocket) })
 	defer stop()
 
+	conn.finishTiming(timing, false)
+	timing = conn.startTiming(endpoint, ConnectKeyExchange)
 	sshConn, channels, requests, err := ssh.NewClientConn(socket, address, clientConfig)
 	// A bound that expired just as the "none" request went out has already
 	// closed the route, even if the server then let "none" in: the client

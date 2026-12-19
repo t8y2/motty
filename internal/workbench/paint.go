@@ -418,7 +418,13 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	state.paintToolbarDockBottom(canvas)
 	viewport := state.windowRect()
-	state.paintAITargetSelect(canvas)
+	if !state.sidePanelDetached(sidePanelAssistant) {
+		state.paintAITargetSelect(canvas, aiTargetSelectFrame{
+			window: viewport,
+			area:   gfx.Rect{Y: windowBarHeight, Width: state.viewport.Width, Height: max(state.viewport.Height-windowBarHeight, 0)},
+			drawer: !state.aiDocked(state.deck.ActiveWorkspace(), state.viewport),
+		}, &state.popups)
+	}
 	state.settleFindPreferences(canvas)
 	state.paintQueuedSFTPHeaderMenu(canvas)
 	state.paintHostMenus(canvas, viewport)
@@ -636,9 +642,13 @@ func (geometry barGeometry) contentWidth(count int) float32 {
 	return geometry.startAt(count)
 }
 
-func horizontalTabContentWidth(canvas *gfx.Canvas, label, number string, locked, light bool, maximum float32) float32 {
-	// Border, horizontal padding, badge and its gap, and the close button.
-	natural := canvas.TextWidthWeight(label, metrics.FontSizeS, gfx.WeightMedium) + 2 + 4 + 20 + 7 + 20 + 3
+func horizontalTabContentWidth(canvas *gfx.Canvas, label, number string, locked, light, icons bool, maximum float32) float32 {
+	// Border, horizontal padding, badge and its gap, and the close button. The
+	// badge and its gap are left out when the tab icons are hidden.
+	natural := canvas.TextWidthWeight(label, metrics.FontSizeS, gfx.WeightMedium) + 2 + 4 + 20 + 3
+	if icons {
+		natural += 20 + 7
+	}
 	minimum := barTabMin
 	if light {
 		natural += 9 + 7
@@ -693,7 +703,7 @@ func (state *State) windowTabRequestedWidths(canvas *gfx.Canvas) []float32 {
 		case windowTabSettings:
 			label, light = state.messages.NavSettings, false
 		}
-		buf = append(buf, horizontalTabContentWidth(canvas, label, number, locked, light, maximum))
+		buf = append(buf, horizontalTabContentWidth(canvas, label, number, locked, light, !state.tabIconsHidden, maximum))
 	}
 	state.chrome.tabWidthsScratch = buf
 	return buf
@@ -797,6 +807,11 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 		state.setMenuBarTerminalInput(false)
 		state.menuBarInactive = true
 		state.windowInactive = true
+		for i := range state.sessions {
+			if view := state.sessions[i].desk; view != nil {
+				state.syncDesktopSharing(view)
+			}
+		}
 		state.syncTerminalFocus()
 		state.discardBlurredStartupText(gfx.ID{})
 		if deactivate != nil {
@@ -875,16 +890,6 @@ func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
 	if state.hostGroupMenu {
 		// The move picker and its backdrop own the wheel over the host list.
 		return state.Scroll(event)
-	}
-	// 模态弹窗中的浮动下拉选择框拥有最顶层视觉层级，滚轮事件必须优先处理，
-	// 避免穿透并触发底层页面或弹窗内的 ui.Scroll 列表。
-	if state.modal == modalNewHost && state.editor.groupPicker.control.Open {
-		p := &state.editor.groupPicker
-		return gfx.EventResult{Handled: true, Repaint: pointInRect(event.X, event.Y, p.popup) && p.control.Wheel(event)}
-	}
-	if state.modal == modalNewHost && state.editor.tagPicker.control.Open {
-		p := &state.editor.tagPicker
-		return gfx.EventResult{Handled: true, Repaint: pointInRect(event.X, event.Y, p.popup) && p.control.Wheel(event)}
 	}
 	if state.tabPickerOpen || state.aiMenuShown() {
 		// An open tab or chip menu is the page's popup and owns the wheel; its own
@@ -1423,7 +1428,9 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 			ui.Spacer()
 			return
 		}
-		entry.badge = ui.Slot().Size(20, 20).MarginSides(0, 7, 0, 0)
+		if !state.tabIconsHidden {
+			entry.badge = ui.Slot().Size(20, 20).MarginSides(0, 7, 0, 0)
+		}
 		if state.tabNumbers && entry.number != "" {
 			// The number names the name beside it, so it carries less ink.
 			ui.Text(entry.number).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(tabNumberInk(foreground, color, active)).LineHeight(20).Shrink(0).MarginSides(0, tabNumberGap, 0, 0)
@@ -3908,6 +3915,8 @@ func (state *State) declareDialogs() {
 		state.declareWorkspaceTemplateDeleteDialog()
 	case modalKeyPassphrase:
 		state.declareKeyPassphraseDialog()
+	case modalSSHUsername:
+		state.declareSSHUsernameDialog()
 	case modalRenameTab:
 		state.declareTabRenameDialog()
 	case modalLocalStartupCommand:
@@ -3924,6 +3933,8 @@ func (state *State) declareDialogs() {
 		state.declareFileProperties()
 	case modalLocalProxy:
 		state.declareLocalProxyDialog()
+	case modalConnectionTimings:
+		state.declareConnectionTimings()
 	case modalSessionLink:
 		state.declareSessionLinkDialog()
 	case modalCopyCredentialConfirm:

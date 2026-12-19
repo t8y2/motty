@@ -1523,10 +1523,8 @@ func TestFailedRedirectionEndsTheSessionWithItsCause(t *testing.T) {
 					t.Errorf("error %q does not say %q", err, want)
 				}
 			}
-			// A peer that closes during X.224 is also tried with TLS alone.
-			// The session and both negotiation attempts must all have ended.
-			if got := server.accepted.Load(); got != 3 {
-				t.Errorf("the server saw %d connections, want the session and two refused negotiation attempts", got)
+			if got := server.accepted.Load(); got != 2 {
+				t.Errorf("the server saw %d connections, want the session and the refused one", got)
 			}
 		})
 	}

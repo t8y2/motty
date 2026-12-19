@@ -79,6 +79,15 @@ func main() {
 	if len(os.Args) > 1 {
 		port = os.Args[1]
 	}
+	// Delay replies to reproduce slow RTT probes without delaying shell input.
+	var keepAliveReplyDelay time.Duration
+	if value := os.Getenv("E2E_KEEPALIVE_DELAY"); value != "" {
+		var err error
+		keepAliveReplyDelay, err = time.ParseDuration(value)
+		if err != nil || keepAliveReplyDelay < 0 {
+			log.Fatal("E2E_KEEPALIVE_DELAY must be a non-negative duration")
+		}
+	}
 	private, err := hostPrivateKey()
 	if err != nil {
 		log.Fatal(err)
@@ -260,6 +269,7 @@ func main() {
 			// many connections the client made and which tabs shared one.
 			log.Printf("connection user=%s from=%s", conn.User(), conn.RemoteAddr())
 			remoteForwards := newRemoteForwardSet(conn)
+			remoteForwards.keepAliveReplyDelay = keepAliveReplyDelay
 			defer remoteForwards.Close()
 			go remoteForwards.Serve(requests)
 			// E2E_ONE_SESSION=1 serves one session channel per connection: the
@@ -715,7 +725,7 @@ func gpuProbe(command string) string {
 	probe := command[begin:end]
 	if strings.HasPrefix(command, "exec /bin/sh -c '") {
 		// The monitor sent the script as a quoted shell argument.
-		probe = strings.ReplaceAll(probe, `'\''`, "'")
+		probe = strings.NewReplacer(`'\\'`, `\`, `'\''`, "'").Replace(probe)
 	}
 	return probe + "\ngpu_probe\n"
 }

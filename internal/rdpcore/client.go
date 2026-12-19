@@ -242,9 +242,10 @@ type Client struct {
 	pendingMonitors []disp.MonitorLayout // queued multi-monitor resize (nil = none)
 
 	// Share session
-	shareID    atomic.Uint32
-	serverCaps uint32 // bitfield of cap types advertised by server (bit N = type N)
-	serverBpp  int    // server's advertised color depth (15, 16, 24, 32)
+	shareID          atomic.Uint32
+	serverCaps       uint32        // bitfield of cap types advertised by server (bit N = type N)
+	serverInputFlags atomic.Uint32 // TS_INPUT_CAPABILITYSET; updated on each activation
+	serverBpp        int           // server's advertised color depth (15, 16, 24, 32)
 	// toggleFlags is which of the client's lock keys are on (pdu.SyncCapsLock and
 	// its kind), reported by every INPUT_SYNCHRONIZE the client sends.
 	toggleFlags atomic.Uint32
@@ -326,6 +327,7 @@ type Client struct {
 	onDisconnect             func(error)
 	onReconnecting           func()
 	onReconnected            func()
+	onClipboardOfferChanged  func()
 	onClipboardUpdate        func(hasText, hasImage, hasFiles bool)
 	onClipboardText          func(text string)
 	onClipboardImage         func(pngData []byte)
@@ -999,7 +1001,7 @@ func (c *Client) negotiateX224(requestedProtos uint32) error {
 
 	crBytes := cr.Encode()
 	if err := c.tpktConn.Write(crBytes); err != nil {
-		if peerClosed(err) {
+		if c.redirection == nil && peerClosed(err) {
 			return fmt.Errorf("%w: failed to send X.224 CR: %w", ErrNegotiationFailed, err)
 		}
 		return fmt.Errorf("failed to send X.224 CR: %w", err)
@@ -1007,12 +1009,15 @@ func (c *Client) negotiateX224(requestedProtos uint32) error {
 
 	resp, err := c.tpktConn.Read()
 	if err != nil {
-		if peerClosed(err) {
+		if c.redirection == nil && peerClosed(err) {
 			// Some old servers reset the connection when the request offers a
 			// protocol they cannot speak (NLA on a TLS-only server, for one)
 			// instead of answering with a negotiation failure. Reporting it as
 			// a negotiation failure lets the caller retry with the next
 			// protocol set, which is how it learns what the server accepts.
+			// A redirected session does not retry: the server that redirected
+			// it already negotiated TLS, so a target that closes the request
+			// is refusing the session, and its cause is the failure to report.
 			return fmt.Errorf("%w: failed to read X.224 CC: %w", ErrNegotiationFailed, err)
 		}
 		return fmt.Errorf("failed to read X.224 CC: %w", err)
@@ -1537,6 +1542,14 @@ func (c *Client) mcsConnect() error {
 		c.clipHandler = cliprdr.NewHandler(func(data []byte) error {
 			return c.sendChannelData("cliprdr", data)
 		}, c.log.With("component", "CLIPRDR"))
+		c.clipHandler.OnOfferChanged(func() {
+			c.cbMu.RLock()
+			fn := c.onClipboardOfferChanged
+			c.cbMu.RUnlock()
+			if fn != nil {
+				fn()
+			}
+		})
 		c.clipHandler.OnRemoteCopy(func(hasText, hasImage, hasFiles bool) {
 			if fn := c.loadOnClipboardUpdate(); fn != nil {
 				fn(hasText, hasImage, hasFiles)
@@ -2505,6 +2518,7 @@ func (c *Client) handleCapabilitiesExchange() error {
 
 	// Parse server capabilities and build a bitfield for conditional cap echo.
 	c.serverCaps = 0
+	c.serverInputFlags.Store(0)
 	if serverCaps, err := caps.DecodeCapabilitySets(c.logPdu, da.CapabilitySets, da.NumberCapabilities); err == nil {
 		for _, sc := range serverCaps {
 			if sc.Type < 32 {
@@ -2512,6 +2526,10 @@ func (c *Client) handleCapabilitiesExchange() error {
 			}
 			c.logPdu.LogAttrs(context.Background(), slog.LevelDebug, "server capability", util.Hex4("type", sc.Type), slog.Int("payloadLen", len(sc.Payload)))
 			switch sc.Type {
+			case caps.TypeInput:
+				if len(sc.Payload) >= 2 {
+					c.serverInputFlags.Store(uint32(binary.LittleEndian.Uint16(sc.Payload)))
+				}
 			case caps.TypeBitmap:
 				// MS-RDPBCGR 2.2.7.1.2: preferredBitsPerPixel at offset 0
 				if len(sc.Payload) >= 2 {
@@ -3106,6 +3124,7 @@ func (c *Client) resetForReconnect() {
 	c.crypto = nil
 	c.shareID.Store(0)
 	c.serverCaps = 0
+	c.serverInputFlags.Store(0)
 
 	c.fragBuf = c.fragBuf[:0]
 	c.fragCode = 0
@@ -6400,6 +6419,11 @@ func (c *Client) SendMouseWheel(x, y int, delta int, horizontal bool) error {
 	if c.State() != StateConnected {
 		return ErrNotConnected
 	}
+	// MS-RDPBCGR 2.2.8.1.1.3.1.1.3 forbids horizontal wheel events
+	// unless the server advertises TS_INPUT_FLAG_MOUSE_HWHEEL.
+	if horizontal && c.serverInputFlags.Load()&uint32(caps.InputFlagMouseHWheel) == 0 {
+		return nil
+	}
 	var flags uint16
 	if horizontal {
 		flags = pdu.PtrFlagsHWheel
@@ -6590,7 +6614,8 @@ func (c *Client) Close() error { return c.shut(true) }
 func (c *Client) abandonAttempt() { _ = c.shut(false) }
 
 // shut ends the client for good. The owner's Close during a reconnection is
-// recorded for the reconnecting path to honor (see closeRequested).
+// recorded for the reconnecting path to honor (see closeRequested) and closes
+// the transport of the attempt in flight so that it returns without waiting.
 func (c *Client) shut(owner bool) error {
 	c.closeMu.Lock()
 	if c.reconnecting {
@@ -6598,8 +6623,10 @@ func (c *Client) shut(owner bool) error {
 			c.closeRequested = true
 			// Interrupt a handshake already in progress. A dial still in
 			// progress will be rejected by installConn when it returns.
-			if c.conn != nil {
-				_ = c.conn.Close()
+			if c.tlsConn != nil {
+				c.tlsConn.Close()
+			} else if c.conn != nil {
+				c.conn.Close()
 			}
 		}
 		c.closeMu.Unlock()
@@ -6796,4 +6823,24 @@ func (c *Client) SetOutputSuppressed(suppressed bool) error {
 		return err
 	}
 	return nil
+}
+
+type ClipboardOfferStatus = cliprdr.OfferStatus
+
+func (c *Client) ClipboardOfferStatus() ClipboardOfferStatus {
+	if c.clipHandler == nil {
+		return ClipboardOfferStatus{}
+	}
+	return c.clipHandler.OfferStatus()
+}
+func (c *Client) OnClipboardOfferChanged(fn func()) {
+	c.cbMu.Lock()
+	c.onClipboardOfferChanged = fn
+	c.cbMu.Unlock()
+}
+
+func (c *Client) InvalidateClipboardReads() {
+	if c.clipHandler != nil {
+		c.clipHandler.InvalidateReads()
+	}
 }

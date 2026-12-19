@@ -64,6 +64,12 @@ func TestEveryPixelOfASmallFormatIsDecodedAsItsMessageDeclares(t *testing.T) {
 			g := (value >> d.greenShift) & d.greenMax
 			b := (value >> d.blueShift) & d.blueMax
 			want := [3]byte{byte((b*255 + d.blueMax/2) / d.blueMax), byte((g*255 + d.greenMax/2) / d.greenMax), byte((r*255 + d.redMax/2) / d.redMax)}
+			var pixel [4]byte
+			pixel[3] = 255
+			format.expand(pixel[:], wire)
+			if pixel != [4]byte{want[0], want[1], want[2], 0} {
+				t.Fatalf("format %d bulk pixel %#x = %v, want %v plus zero padding", format, value, pixel, want)
+			}
 			blue, green, red := format.bgr(wire)
 			if got := [3]byte{blue, green, red}; got != want {
 				t.Fatalf("format %d pixel %#x = %v, want %v", format, value, got, want)

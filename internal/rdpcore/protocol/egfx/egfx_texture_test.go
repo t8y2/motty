@@ -379,8 +379,8 @@ func TestSendCapsAdvertiseTextureDecoderAdvertisesAVC420Only(t *testing.T) {
 	if got := binary.LittleEndian.Uint32(sent[10:14]); got != CapVersion81 {
 		t.Fatalf("first cap version = %#x, want %#x", got, CapVersion81)
 	}
-	if got := binary.LittleEndian.Uint32(sent[18:22]); got != FlagAVC420Enabled {
-		t.Fatalf("v8.1 flags = %#x, want %#x", got, FlagAVC420Enabled)
+	if got := binary.LittleEndian.Uint32(sent[18:22]); got != FlagAVC420Enabled|FlagSmallCache {
+		t.Fatalf("v8.1 flags = %#x, want %#x", got, FlagAVC420Enabled|FlagSmallCache)
 	}
 	if got := binary.LittleEndian.Uint32(sent[22:26]); got != CapVersion8 {
 		t.Fatalf("second cap version = %#x, want %#x", got, CapVersion8)

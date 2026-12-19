@@ -37,11 +37,23 @@ func TestSFTPSubtabDoubleClickFollowsGeneralSetting(t *testing.T) {
 		return localTab.folder().path == nestedLocal && remoteTab.folder().path == "/srv/logs" && !remoteTab.view.busy
 	})
 
+	// The terminal-copy default keeps SFTP sub-tabs on their rename behavior.
+	state.tabDoubleClick = tabDoubleClickFromString("")
+	paint()
+	res := state.Pointer(gfx.PointerEvent{
+		Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, ClickCount: 2,
+		Target: sftpPaneSubtabHits[0].At(0),
+	})
+	if !res.Handled || !w.subtabInlineEditing(localTab.id) || len(w.panes[0].tabs) != 1 {
+		t.Fatalf("default SFTP double-click did not rename: %+v", res)
+	}
+	state.Key(gfx.KeyEvent{Key: gfx.KeyEscape, Target: hitSFTPSubtabInline})
+
 	// 1. tabDoubleClickRename: double-click opens in-place rename, Enter commits,
 	// Escape cancels, outside click commits, blank restores default, persists.
 	state.tabDoubleClick = tabDoubleClickRename
 	paint()
-	res := state.Pointer(gfx.PointerEvent{
+	res = state.Pointer(gfx.PointerEvent{
 		Kind:       gfx.PointerDown,
 		Button:     gfx.PointerButtonPrimary,
 		ClickCount: 2,

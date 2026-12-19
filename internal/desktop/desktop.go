@@ -774,3 +774,13 @@ func DefaultEffects() Effects {
 // Dialer opens the byte stream to the server: a direct TCP connection, or a
 // channel through an SSH connection, or one through a proxy.
 type Dialer func(ctx context.Context, network, address string) (net.Conn, error)
+
+// ClipboardOfferStatus describes the current remote format announcement.
+type ClipboardOfferStatus struct {
+	Version                            uint64
+	Ready, Pending, Accepted, Rejected bool
+}
+type ClipboardConfirmer interface {
+	ClipboardOfferStatus() ClipboardOfferStatus
+	InvalidateClipboardReads()
+}

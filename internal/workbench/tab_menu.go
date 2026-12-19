@@ -36,20 +36,13 @@ var (
 
 var hitTabMenuDuplicateTerminal = tree.ID(tabMenuHits, "tab-menu-duplicate-terminal")
 
-// duplicateTabLabel and duplicateTerminalLabel name the menu's two copy
-// choices. Both otherwise read as "copy this tab", and on a bastion the
-// difference is a fresh login and asset pick: Duplicate Tab always dials a new
-// connection, while the terminal copy splits this tab and, with sharing on,
-// borrows this terminal's transport. The rows say which they will do.
+// duplicateTabLabel names the regular tab copy action.
 func (state *State) duplicateTabLabel() string {
 	return state.messages.MenuDuplicateTabNewConnection
 }
 
 func (state *State) duplicateTerminalLabel() string {
-	if state.shareConnections == shareConnectionsOn {
-		return state.messages.MenuDuplicateTerminalShared
-	}
-	return state.messages.MenuDuplicateTerminalNew
+	return state.messages.MenuDuplicateTerminalShared
 }
 
 // The desktop rows of the menu, below the tab's own: the controls a desktop
@@ -173,7 +166,7 @@ func (state *State) declareTabMenu() {
 		lockLabel = messages.MenuUnlockTab
 	}
 	rows.add(components.ContextMenuItem{ID: hitTabMenuLock, Label: lockLabel, Icon: icon(iconLock)})
-	rows.add(components.ContextMenuItem{ID: hitTabMenuDuplicateTerminal, Label: state.duplicateTerminalLabel(), Icon: icon(iconCopy), Disabled: !hasSession || session.term == nil || session.host.Address == ""})
+	rows.add(components.ContextMenuItem{ID: hitTabMenuDuplicateTerminal, Label: state.duplicateTerminalLabel(), Icon: icon(iconCopy), Disabled: !hasSession || !hasTerminalSource(session)})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuDuplicate, Label: state.duplicateTabLabel(), Icon: icon(iconCopy), Disabled: !hasSession})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuEditHost, Label: messages.EditHostTitle, Icon: icon(iconPencil), Disabled: !hasHost})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuNewWindow, Label: messages.MenuMoveTabToNewWindow, Icon: icon(iconExternal), Disabled: !state.canTearOffTab()})
@@ -181,6 +174,11 @@ func (state *State) declareTabMenu() {
 	rows.add(components.ContextMenuItem{ID: hitTabMenuCopyHost, Label: messages.CopyHostAddress, Icon: icon(iconCopy), Disabled: hostAddress == ""})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuCopyAddress, Label: messages.CopyAddressAndPort, Icon: icon(iconCopy), Disabled: address == ""})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuCopyName, Label: messages.CopyConnectionName, Icon: icon(iconCopy), Disabled: name == ""})
+	if hasSession {
+		if source, ok := session.conn.(connectionTimer); ok && len(source.ConnectionTimings()) > 0 {
+			rows.add(components.ContextMenuItem{ID: hitConnectionTimings, Label: messages.ConnectionTimings.Title, Icon: icon(iconLatency)})
+		}
+	}
 	if hasSession && state.hostSupportsPasswordCopy(copyHost) {
 		rows.add(components.ContextMenuItem{ID: hitTabMenuCopyInfo, Label: messages.CopyConnectionInfoWithPassword, Icon: icon(iconKey)})
 		rows.add(components.ContextMenuItem{ID: hitTabMenuCopyPassword, Label: messages.CopyPassword, Icon: icon(iconKey)})
@@ -306,6 +304,10 @@ func (state *State) chooseTabMenu(id gfx.ID) {
 			if state.hostSupportsPasswordCopy(copyHost) {
 				state.askCopyCredentialConfirm(copyHost, credentialCopyPassword)
 			}
+		}
+	case hitConnectionTimings:
+		if session, ok := state.tabMenuSessionFor(workspace); ok {
+			state.openConnectionTimings(session)
 		}
 	case hitTabMenuRename:
 		state.beginTabInline(workspace)

@@ -23,6 +23,9 @@ func readKnownHostsFile(path string) ([]byte, error) {
 // holds original: another writer's change is a conflict, not a lost update.
 func replaceKnownHosts(path string, original, replacement []byte, rename renameFile) (err error) {
 	directory := filepath.Dir(path)
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		return err
+	}
 	temporary, err := os.CreateTemp(directory, ".known_hosts-*")
 	if err != nil {
 		return fmt.Errorf("knownhosts: create temporary file: %w", err)

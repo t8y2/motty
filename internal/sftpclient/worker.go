@@ -2422,24 +2422,28 @@ func entriesFrom(infos []os.FileInfo) []Entry {
 // be one. Names are folded once rather than in every comparison, which a large
 // folder would pay hundreds of thousands of times.
 func SortOrder(entries []Entry) []int {
-	folded := make([]string, len(entries))
+	type sortKey struct {
+		name string
+		dir  bool
+	}
+	keys := make([]sortKey, len(entries))
 	order := make([]int, len(entries))
 	for index := range entries {
-		folded[index] = strings.ToLower(entries[index].Name)
+		keys[index] = sortKey{strings.ToLower(entries[index].Name), entries[index].IsDir()}
 		order[index] = index
 	}
 	slices.SortFunc(order, func(left, right int) int {
-		a, b := entries[left], entries[right]
-		if a.IsDir() != b.IsDir() {
-			if a.IsDir() {
+		a, b := keys[left], keys[right]
+		if a.dir != b.dir {
+			if a.dir {
 				return -1
 			}
 			return 1
 		}
-		if cmp := strings.Compare(folded[left], folded[right]); cmp != 0 {
+		if cmp := strings.Compare(a.name, b.name); cmp != 0 {
 			return cmp
 		}
-		return strings.Compare(a.Name, b.Name)
+		return strings.Compare(entries[left].Name, entries[right].Name)
 	})
 	return order
 }
@@ -2449,11 +2453,23 @@ func SortEntries(entries []Entry) {
 	if len(entries) < 2 {
 		return
 	}
-	sorted := make([]Entry, len(entries))
-	for index, source := range SortOrder(entries) {
-		sorted[index] = entries[source]
+	// order maps destinations to sources. Move each cycle through one
+	// saved entry, marking finished positions in the permutation itself.
+	order := SortOrder(entries)
+	for start, source := range order {
+		if start == source {
+			continue
+		}
+		saved := entries[start]
+		i := start
+		for order[i] != start {
+			next := order[i]
+			entries[i] = entries[next]
+			order[i] = i
+			i = next
+		}
+		entries[i], order[i] = saved, i
 	}
-	copy(entries, sorted)
 }
 
 func (worker *Worker) upload(client Remote, next request, generation uint64, skipped *UploadSkips) (files int, bytes, resumed int64, err error) {

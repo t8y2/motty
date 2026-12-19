@@ -34,6 +34,7 @@ type proxySectionUI struct {
 // header, its open/empty body and its footer. The buttons, the table and the
 // empty state's icon are painted into the slots it leaves.
 func (state *State) declareProxiesWorkspace() {
+	state.syncProxyList()
 	canvas := ui.Canvas()
 	pal, messages := state.pal, state.messages
 	checkedCount := state.proxyCheckedCount()
@@ -147,7 +148,6 @@ func (state *State) declareProxiesWorkspace() {
 					}
 				})
 			}
-			state.syncProxyList()
 			maxHops := 2
 			count := state.visibleProxyCount()
 			for i := range count {
@@ -332,9 +332,12 @@ func (state *State) declareProxyRow(row ui.ListRow) {
 
 	theme, pal, messages := state.Theme(), state.pal, state.messages
 	const height = float32(52)
-	// The route table never painted a row fill: selection and the pointer show in
-	// the details pane beside it, not on the row itself.
 	element := row.Element.Height(height).Shrink(0).FillWidth().Gap(0).Items(ui.Center)
+	if row.Selected() {
+		element = element.Background(theme.Muted)
+	} else {
+		element = element.Hover(ui.Look{}.Background(theme.Hover)).Pressed(ui.Look{}.Background(theme.Muted))
+	}
 	element.Children(func() {
 		ui.Row().Width(state.proxyColumns[0].Width).Height(height).Shrink(0).Items(ui.Center).Justify(ui.Center).Children(func() {
 			checked := state.proxyChecked != nil && state.proxyChecked[route.ID]

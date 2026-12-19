@@ -181,3 +181,42 @@ func BenchmarkFrameUpdateAndPresent(b *testing.B) {
 		frame.Present(&shown)
 	}
 }
+
+// A burst of tiles alternating between two distant regions should not
+// require uploading the unchanged screen between them.
+func BenchmarkFrameSparseBurst(b *testing.B) {
+	frame := NewFrame(nil)
+	frame.Resize(1920, 1080)
+	var shown mirror
+	frame.Present(&shown)
+	patch := make([]byte, 64*64*4)
+	b.ReportAllocs()
+	for b.Loop() {
+		for i := range 32 {
+			frame.Update((i%2)*1800, (i/2)*64, 64, 64, patch, 64*4)
+		}
+		shown.updates = shown.updates[:0]
+		frame.Present(&shown)
+	}
+}
+
+func TestSparseTileBurstsLeaveUnchangedMiddleAlone(t *testing.T) {
+	frame := NewFrame(nil)
+	frame.Resize(100, 40)
+	var shown mirror
+	frame.Present(&shown)
+	shown.updates = nil
+	for y := range 40 {
+		frame.Fill(0, y, 5, 1, byte(y+1), 0, 0)
+		frame.Fill(95, y, 5, 1, 0, byte(y+1), 0)
+	}
+	frame.Present(&shown)
+	for _, r := range shown.updates {
+		if r.X < 95 && r.X+r.Width > 5 {
+			t.Fatalf("uploaded the unchanged area between the strips: %v", shown.updates)
+		}
+	}
+	if !bytes.Equal(shown.pix, frame.pix) {
+		t.Fatal("coalescing lost pixels")
+	}
+}

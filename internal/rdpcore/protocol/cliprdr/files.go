@@ -393,6 +393,7 @@ func (s *fileSnapshot) contents(request fileContentsRequest) ([]byte, bool) {
 func (h *Handler) SetLocalFiles(paths []string) (Offer, error) {
 	h.mu.Lock()
 	enabled, ready, caps := h.enabled, h.ready, h.serverCaps
+	epoch := h.shareEpoch
 	h.mu.Unlock()
 	switch {
 	case !enabled:
@@ -409,15 +410,16 @@ func (h *Handler) SetLocalFiles(paths []string) (Offer, error) {
 	h.offerMu.Lock()
 	defer h.offerMu.Unlock()
 	h.mu.Lock()
-	if !h.enabled {
+	if !h.enabled || epoch != h.shareEpoch {
 		h.mu.Unlock()
 		return Offer{}, ErrClipboardDisabled
 	}
 	h.dropFilesLocked()
+	h.shareEpoch++
 	h.files = snapshot
 	pdu := h.encodeFormatListLocked(h.advertisedFormatsLocked())
 	h.mu.Unlock()
-	return offer, h.sendFn(pdu)
+	return offer, h.sendOffer(pdu)
 }
 
 // FileClipboardInForce reports whether the server negotiated file transfer, so a

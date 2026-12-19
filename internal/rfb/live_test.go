@@ -251,3 +251,24 @@ func TestLiveDesktopSizeChange(t *testing.T) {
 	x(t, "xdotool", "search", "--name", "Event Tester", "windowmove", "50", "50")
 	live.waitFor(t, "an update after the resize", func() bool { return live.sink.distinct() >= 2 })
 }
+
+// Real servers may send an empty local shape when they draw the cursor into
+// the framebuffer. Receiving it must leave the protocol and input operational.
+func TestLiveCursorUpdates(t *testing.T) {
+	live := liveConnect(t, os.Getenv("MOTTY_VNC_PASSWORD"), nil)
+	live.waitFor(t, "the desktop", func() bool { return live.sink.distinct() >= 2 })
+	if err := live.client.SendPointer(100, 100, 0); err != nil {
+		t.Fatal(err)
+	}
+	live.waitFor(t, "cursor negotiation", func() bool {
+		live.sink.mu.Lock()
+		defer live.sink.mu.Unlock()
+		return live.sink.cursorCalls > 0
+	})
+	live.sink.mu.Lock()
+	defer live.sink.mu.Unlock()
+	t.Logf("cursor %dx%d at %d,%d; %d updates", live.sink.cursorWidth, live.sink.cursorHeight, live.sink.cursorHotX, live.sink.cursorHotY, live.sink.cursorCalls)
+	if len(live.sink.cursorBGRA) != live.sink.cursorWidth*live.sink.cursorHeight*4 {
+		t.Fatal("cursor payload has inconsistent dimensions")
+	}
+}
