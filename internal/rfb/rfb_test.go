@@ -22,6 +22,7 @@ type canvas struct {
 	bells         int
 	text          string
 	updates       int
+	cursorCalls   int
 	cursorHotX    int
 	cursorHotY    int
 	cursorWidth   int
@@ -87,6 +88,7 @@ func (c *canvas) Flush()                 {}
 func (c *canvas) Cursor(hotX, hotY, width, height int, bgra []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.cursorCalls++
 	c.cursorHotX, c.cursorHotY = hotX, hotY
 	c.cursorWidth, c.cursorHeight = width, height
 	c.cursorBGRA = append([]byte(nil), bgra...)
