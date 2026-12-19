@@ -33,7 +33,7 @@ func (state *State) recordTerminalDirectory(sessionID uint32, cwd term.Cwd, repl
 	if inContainer && !validSyncDirectory(cwd.Path) {
 		return
 	}
-	if session.term.folderIntegrationSeen && !session.term.promptStarted {
+	if session.term.folderIntegrationSeen && !session.term.promptStarted && !session.term.directoryOnlyShell {
 		return // a running program or nested login is not this shell's prompt
 	}
 	if inContainer {
@@ -59,8 +59,10 @@ func (state *State) recordTerminalDirectory(sessionID uint32, cwd term.Cwd, repl
 			return
 		}
 		// Only the shell integration's prompt proves this is the shell's own
-		// directory, rather than a program or nested login reporting one.
-		if session.hasServer() && session.term.folderIntegrationSeen && session.term.promptStarted {
+		// directory, rather than a program or nested login reporting one. A
+		// subshell's pty directory hook has no prompt markers of its own, so
+		// its settled prompt is the proof while it is the current reporter.
+		if session.hasServer() && session.term.folderIntegrationSeen && (session.term.promptStarted || session.term.directoryOnlyShell) {
 			if directory := path.Clean(cwd.Path); directory != session.startDirectory {
 				session.startDirectory = directory
 				state.terminalDirectoryDirty = true
