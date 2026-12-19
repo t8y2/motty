@@ -27,6 +27,7 @@ func TestIsolatedAITerminalSharesConnectionAndKeepsFocus(t *testing.T) {
 	if !ok {
 		t.Fatal("missing parent session")
 	}
+	parent.term.integrated = true
 	parent.term.reportedDirectory.Path = "/srv/app"
 	state.ai.settings.terminalMode = aiTerminalIsolated
 	parentWorkspace := state.deck.ActiveWorkspace()
@@ -152,6 +153,7 @@ func TestIsolatedAITerminalExecRoutesToChild(t *testing.T) {
 	if !ok {
 		t.Fatal("missing parent session")
 	}
+	parent.term.integrated = true
 	parentShell := world.conns[0].shell(t)
 	child, err := state.aiExecSession(parent)
 	if err != nil {
@@ -219,4 +221,31 @@ func TestIsolatedAITerminalExecRoutesToChild(t *testing.T) {
 
 func aiExecArgsForTest(command string) tools.TerminalExecArgs {
 	return tools.TerminalExecArgs{Command: command, TimeoutSeconds: 5}
+}
+
+// TestIsolatedModeFallsBackWithoutShellIntegration keeps a shell whose
+// integration is unavailable on the current terminal instead of opening a
+// terminal whose history isolation could not be installed.
+func TestIsolatedModeFallsBackWithoutShellIntegration(t *testing.T) {
+	world, options := newSharingWorld(t)
+	options.Invalidate = func() {}
+	state := newTestState(t, options)
+	world.connectFirst(t, state)
+	parent, ok := state.tabSessionForWorkspace(state.deck.ActiveWorkspace())
+	if !ok {
+		t.Fatal("missing parent session")
+	}
+	parent.term.integrated = false
+	state.ai.settings.terminalMode = aiTerminalIsolated
+	tabsBefore := len(state.deck.Workspaces(nil))
+	target, err := state.aiExecSession(parent, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target.ID != parent.ID {
+		t.Fatalf("target = %d, want the current terminal %d when integration is off", target.ID, parent.ID)
+	}
+	if len(state.deck.Workspaces(nil)) != tabsBefore {
+		t.Fatal("fallback opened an assistant terminal")
+	}
 }

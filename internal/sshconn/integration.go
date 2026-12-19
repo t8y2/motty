@@ -512,6 +512,16 @@ exec "$1" -l
 // Windows one, when there is one and it exists. The result is empty for a
 // token or variable name that is not accepted.
 func WSLIntegrationScript(token, startDirectory string) string {
+	return wslIntegrationScript(token, startDirectory, false)
+}
+
+// WSLIntegrationScriptPrivateHistory is WSLIntegrationScript for an
+// assistant-owned terminal whose shell must not keep saved history.
+func WSLIntegrationScriptPrivateHistory(token, startDirectory string) string {
+	return wslIntegrationScript(token, startDirectory, true)
+}
+
+func wslIntegrationScript(token, startDirectory string, privateHistory bool) string {
 	if token == "" || !validIntegrationToken(token) || !validVariableName(startDirectory) {
 		return ""
 	}
@@ -532,9 +542,9 @@ _motty_shell=$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f7)
 set -- "$_motty_shell"
 case ${_motty_shell##*/} in
 bash)
-` + startScript("bash", wslReportFunction, suffix, false, false) + `;;
+` + startScript("bash", wslReportFunction, suffix, false, privateHistory) + `;;
 zsh)
-` + startScript("zsh", wslReportFunction, suffix, false, false) + `;;
+` + startScript("zsh", wslReportFunction, suffix, false, privateHistory) + `;;
 *)
     exec "$_motty_shell" -l
     ;;
@@ -998,11 +1008,15 @@ if (( ! $+functions[__motty_ai_history_installed] )); then
     if (( $+functions[zshaddhistory] )); then
         functions -c zshaddhistory __motty_user_zshaddhistory
         zshaddhistory() {
-            [[ $1 == *__MOTTY_AI__* ]] && return 1
+            if [[ $1 == *__MOTTY_AI__* ]]; then return 1; fi
             __motty_user_zshaddhistory "$@"
+            return $?
         }
     else
-        zshaddhistory() { [[ $1 == *__MOTTY_AI__* ]] && return 1; }
+        zshaddhistory() {
+            if [[ $1 == *__MOTTY_AI__* ]]; then return 1; fi
+            return 0
+        }
     fi
     __motty_ai_history_installed() { :; }
 fi

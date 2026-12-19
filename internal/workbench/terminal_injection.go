@@ -411,6 +411,7 @@ func (state *State) startInjection(session *Session, shell Shell) {
 		return
 	}
 	token, directory := t.folderToken, session.startDirectory
+	privateHistory := session.aiParentID != 0
 	result := make(chan shellProbe, 1)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	probeCtx, cancelProbe := context.WithCancel(ctx)
@@ -423,7 +424,6 @@ func (state *State) startInjection(session *Session, shell Shell) {
 		path, kind, probeErr := prober.ProbeShellResult(probeCtx)
 		cancelProbe()
 		probe := shellProbe{path: path, kind: kind}
-		privateHistory := session.aiParentID != 0
 		probe.line, probe.err = activationLine(kind, path, token, directory, -1, privateHistory, func() (string, error) {
 			return uploadShellIntegration(ctx, prober, path, token, directory, privateHistory)
 		})
