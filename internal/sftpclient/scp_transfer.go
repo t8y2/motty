@@ -60,7 +60,32 @@ type scpDownloader struct {
 	directories []directoryMode
 }
 
-func (worker *Worker) scpDownload(remote *scpRemote, next request, generation uint64) (files int, bytes int64, resumed int64, err error) {
+func (worker *Worker) scpDownload(remote *scpRemote, next request, generation uint64, skipped *UploadSkips) (files int, bytes int64, resumed int64, err error) {
+	symlinkMode := worker.getSymlinkMode()
+	if symlinkMode != SymlinkFollow {
+		if linfo, lerr := remote.Lstat(next.remote); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
+			switch symlinkMode {
+			case SymlinkSkip:
+				worker.setTotals(next.id, 1, 0)
+				if skipped != nil {
+					skipped.Files++
+				}
+				worker.setProgress(next.id, 1, 0, 0)
+				return 1, 0, 0, nil
+			case SymlinkPreserve:
+				target, readErr := remote.ReadLink(next.remote)
+				if readErr != nil {
+					return 0, 0, 0, readErr
+				}
+				worker.setTotals(next.id, 1, 0)
+				if err := putLocalLink(next.local, worker.localRelative(target), next.policy); err != nil {
+					return 0, 0, 0, err
+				}
+				worker.setProgress(next.id, 1, 0, 0)
+				return 1, 0, 0, nil
+			}
+		}
+	}
 	downloader := &scpDownloader{worker: worker, next: next, generation: generation, activeFile: -1}
 	stats, err := remote.client.Download(next.remote, next.recursive, downloader)
 	if downloader.activeFile >= 0 {
@@ -243,13 +268,39 @@ func (f *scpLocalFile) Abort() {
 	}
 }
 
-func (worker *Worker) scpUpload(remote *scpRemote, next request, generation uint64) (files int, bytes int64, resumed int64, err error) {
+func (worker *Worker) scpUpload(remote *scpRemote, next request, generation uint64, skipped *UploadSkips) (files int, bytes int64, resumed int64, err error) {
 	if next.local == "" || next.remote == "" {
 		return 0, 0, 0, fmt.Errorf("scp: upload requires local and remote paths")
 	}
-	info, plan, err := planLocal(next.local, next.recursive)
+	symlinkMode := worker.getSymlinkMode()
+	info, plan, err := planLocal(next.local, next.recursive, symlinkMode)
 	if err != nil {
 		return 0, 0, 0, err
+	}
+	if len(plan) == 1 && plan[0].relative == "." && plan[0].skipped {
+		worker.setTotals(next.id, 1, 0)
+		if skipped != nil {
+			skipped.Files++
+		}
+		worker.setProgress(next.id, 1, 0, 0)
+		return 1, 0, 0, nil
+	}
+	target := path.Clean(next.remote)
+	parent, name := path.Dir(target), path.Base(target)
+	if name == "/" || name == "." {
+		return 0, 0, 0, fmt.Errorf("scp: cannot upload to %s", next.remote)
+	}
+	if len(plan) == 1 && plan[0].relative == "." && plan[0].link != "" {
+		worker.setTotals(next.id, 1, 0)
+		remoteTarget, targetErr := worker.remoteRelative(plan[0].link)
+		if targetErr != nil {
+			return 0, 0, 0, targetErr
+		}
+		if err := putRemoteLink(remote, target, remoteTarget, next.policy); err != nil {
+			return 0, 0, 0, err
+		}
+		worker.setProgress(next.id, 1, 0, 0)
+		return 1, 0, 0, nil
 	}
 	totalFiles, totalBytes := planTotals(plan)
 	worker.setTotals(next.id, totalFiles, totalBytes)
@@ -262,11 +313,6 @@ func (worker *Worker) scpUpload(remote *scpRemote, next request, generation uint
 			fileIndexes[relative] = i
 		}
 		details = worker.beginTransferFiles(next.id, paths)
-	}
-	target := path.Clean(next.remote)
-	parent, name := path.Dir(target), path.Base(target)
-	if name == "/" || name == "." {
-		return 0, 0, 0, fmt.Errorf("scp: cannot upload to %s", next.remote)
 	}
 	// The remote scp sink applies the mode carried in each record when -p is
 	// on, so an existing file or folder would take the source's. Record what
@@ -320,9 +366,34 @@ func (worker *Worker) scpUpload(remote *scpRemote, next request, generation uint
 	if !sourceModes {
 		upload = remote.client.UploadWithoutAttributes
 	}
+	rootLocal := next.local
+	if len(plan) == 1 && plan[0].relative == "." && plan[0].local != "" {
+		rootLocal = plan[0].local
+	} else if info.IsDir() && symlinkMode == SymlinkFollow {
+		if linfo, lerr := os.Lstat(next.local); lerr == nil {
+			if _, isLink, _ := ReadLocalLink(next.local, linfo); isLink {
+				if resolved, _, resolveErr := resolveLocalTarget(next.local); resolveErr == nil {
+					rootLocal = resolved
+				}
+			}
+		}
+	}
+	markSkipped := func(relSlash, reason string) {
+		if details != nil && relSlash != "" {
+			if idx, ok := fileIndexes[relSlash]; ok {
+				details.skipWithReason(idx, reason)
+				worker.changed()
+			}
+		}
+		if skipped != nil {
+			skipped.Files++
+		}
+		files++
+		worker.setProgress(next.id, files, bytes, 0)
+	}
 	err = upload(parent, info.IsDir(), func(sender *scpclient.Sender) error {
-		var sendFile func(local, name string, info os.FileInfo) error
-		sendFile = func(local, name string, info os.FileInfo) error {
+		var sendFile func(local, relSlash, name string, info os.FileInfo, ancestors []string) error
+		sendFile = func(local, relSlash, name string, info os.FileInfo, ancestors []string) error {
 			if !worker.proceed(generation, next.id) {
 				return ErrCanceled
 			}
@@ -330,38 +401,69 @@ func (worker *Worker) scpUpload(remote *scpRemote, next request, generation uint
 			if worker.preserveTimes() {
 				modTime = info.ModTime()
 			}
-			if text, isLink, linkErr := ReadLocalLink(local, info); isLink {
-				if linkErr != nil {
-					return linkErr
+			if relSlash != "" {
+				if text, isLink, linkErr := ReadLocalLink(local, info); isLink {
+					switch symlinkMode {
+					case SymlinkSkip:
+						markSkipped(relSlash, "")
+						return nil
+					case SymlinkPreserve:
+						if linkErr != nil {
+							return linkErr
+						}
+						remoteRelative, err := worker.remoteRelative(relSlash)
+						if err != nil {
+							return err
+						}
+						destination, err := joinRemoteWithin(target, remoteRelative)
+						if err != nil {
+							return err
+						}
+						remoteTarget, err := remoteLinkTargetFromLocal(rootLocal, local, text, info)
+						if err != nil {
+							return err
+						}
+						if remoteTarget, err = worker.remoteRelative(remoteTarget); err != nil {
+							return err
+						}
+						links = append(links, scpLink{remote: destination, target: remoteTarget})
+						return nil
+					default: // SymlinkFollow
+						resolved, targetInfo, resolveErr := resolveLocalTarget(local)
+						if resolveErr != nil {
+							if errors.Is(resolveErr, os.ErrNotExist) || errors.Is(resolveErr, ErrSymlinkLoop) {
+								reason := ErrSymlinkBroken.Error()
+								if errors.Is(resolveErr, ErrSymlinkLoop) {
+									reason = ErrSymlinkLoop.Error()
+								}
+								markSkipped(relSlash, reason)
+								return nil
+							}
+							return resolveErr
+						}
+						if targetInfo.IsDir() {
+							if isLocalCycleTarget(ancestors, resolved) {
+								markSkipped(relSlash, ErrSymlinkLoop.Error())
+								return nil
+							}
+							local = resolved
+							info = targetInfo
+							ancestors = append(slices.Clone(ancestors), resolved)
+						} else if !targetInfo.Mode().IsRegular() {
+							markSkipped(relSlash, "")
+							return nil
+						} else {
+							local = resolved
+							info = targetInfo
+						}
+						if worker.preserveTimes() {
+							modTime = info.ModTime()
+						}
+					}
 				}
-				relative, err := filepath.Rel(next.local, local)
-				if err != nil {
-					return err
-				}
-				remoteRelative, err := worker.remoteRelative(filepath.ToSlash(relative))
-				if err != nil {
-					return err
-				}
-				destination, err := joinRemoteWithin(target, remoteRelative)
-				if err != nil {
-					return err
-				}
-				remoteTarget, err := remoteLinkTargetFromLocal(next.local, local, text, info)
-				if err != nil {
-					return err
-				}
-				if remoteTarget, err = worker.remoteRelative(remoteTarget); err != nil {
-					return err
-				}
-				links = append(links, scpLink{remote: destination, target: remoteTarget})
-				return nil
 			}
-			if sourceModes && local != next.local {
-				relative, err := filepath.Rel(next.local, local)
-				if err != nil {
-					return err
-				}
-				remoteRelative, err := worker.remoteRelative(filepath.ToSlash(relative))
+			if sourceModes && relSlash != "" {
+				remoteRelative, err := worker.remoteRelative(relSlash)
 				if err != nil {
 					return err
 				}
@@ -379,18 +481,13 @@ func (worker *Worker) scpUpload(remote *scpRemote, next request, generation uint
 				}
 				var index int
 				if details != nil {
-					relative, err := filepath.Rel(next.local, local)
-					if err != nil {
-						return err
-					}
-					relative = filepath.ToSlash(relative)
 					var known bool
-					index, known = fileIndexes[relative]
+					index, known = fileIndexes[relSlash]
 					if known {
 						details.start(index)
 					} else {
 						// The directory may have gained a file since the scan.
-						index = details.appendRunning(relative)
+						index = details.appendRunning(relSlash)
 					}
 					worker.changed()
 				}
@@ -422,17 +519,25 @@ func (worker *Worker) scpUpload(remote *scpRemote, next request, generation uint
 				if err != nil {
 					return err
 				}
-				name, err := worker.remoteRelative(entry.Name())
+				childName, err := worker.remoteRelative(entry.Name())
 				if err != nil {
 					return err
 				}
-				if err := sendFile(filepath.Join(local, entry.Name()), name, childInfo); err != nil {
+				childRel := entry.Name()
+				if relSlash != "" {
+					childRel = relSlash + "/" + entry.Name()
+				}
+				childAncestors := ancestors
+				if childInfo.IsDir() && childInfo.Mode()&os.ModeSymlink == 0 {
+					childAncestors = append(slices.Clone(ancestors), filepath.Join(ancestors[len(ancestors)-1], entry.Name()))
+				}
+				if err := sendFile(filepath.Join(local, entry.Name()), childRel, childName, childInfo, childAncestors); err != nil {
 					return err
 				}
 			}
 			return sender.LeaveDir()
 		}
-		return sendFile(next.local, name, info)
+		return sendFile(rootLocal, "", name, info, []string{canonicalLocalPath(rootLocal)})
 	})
 	if err != nil {
 		return files, bytes, 0, err

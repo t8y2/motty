@@ -433,7 +433,13 @@ func (w *sftpWindow) queueLocalPathsToTabNow(dst *sftpPaneTab, paths []string, t
 			w.notices.show(w.owner.messages.SFTPWindow.Title, w.owner.sftpNameEncodingError(dst.view, base), components.ToastError)
 			continue
 		}
-		if id, accepted := dst.view.worker.QueueUpload(location, path.Join(targetDir, name), info.IsDir() && info.Mode()&os.ModeSymlink == 0, sftpclient.ExistingFail); accepted {
+		recursive := info.IsDir()
+		if info.Mode()&os.ModeSymlink != 0 {
+			if st, statErr := os.Stat(location); statErr == nil && st.IsDir() {
+				recursive = true
+			}
+		}
+		if id, accepted := dst.view.worker.QueueUpload(location, path.Join(targetDir, name), recursive, sftpclient.ExistingFail); accepted {
 			queued++
 			batch = append(batch, id)
 		}

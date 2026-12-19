@@ -19,6 +19,7 @@ import (
 	"motty/internal/i18n"
 	"motty/internal/localshell"
 	"motty/internal/sessionlog"
+	"motty/internal/sftpclient"
 	"motty/internal/sshbrowser"
 	"motty/internal/sshconn"
 	"motty/internal/systemproxy"
@@ -1107,6 +1108,7 @@ type State struct {
 	// The file panel's settings and the folders kept for each host.
 	sftpParallel         int
 	sftpKeepTimesOff     bool
+	sftpSymlinkMode      sftpclient.SymlinkMode
 	sftpFollowOff        bool
 	sftpTerminalFollow   bool
 	sftpPathInput        bool
