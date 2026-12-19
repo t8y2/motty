@@ -76,6 +76,7 @@ func (state *State) paintEditorSetting(page *settingsPage) {
 	if state.editorSelected() >= 0 && !state.editorInstalled(state.defaultEditor) {
 		hint = m.FilesEditorNotFound
 	}
+	page.editing("default_editor")
 	settingsSelectRow(page, m.FilesEditor, state.settingsEditorDescription(), &state.defaultEditor, menu.choices, state.editorChoiceName,
 		func(selector ui.Box) ui.Box {
 			if state.editorSelected() < 0 {

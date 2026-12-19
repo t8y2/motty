@@ -597,6 +597,9 @@ type State struct {
 	// same bytes. hasSaved tells a zero value from no save yet.
 	lastSaved savedState
 	hasSaved  bool
+	// changedSettings are the settings pages' keys the saved state holds away
+	// from their defaults: what the pages mark as modified (settings_diff.go).
+	changedSettings []string
 	// syncDelay and syncRetryBase are how long a change and a failed sync wait
 	// before the next sync; syncPending says the start-up sync is still due.
 	syncDelay, syncRetryBase time.Duration
@@ -1736,7 +1739,10 @@ func New(options Options) *State {
 		startupReuse:       false,
 		startupEnabled:     true,
 		// The defaults a fresh window starts from, before the saved state is
-		// read: the same ones a state file that says nothing gets.
+		// read: the same ones a state file that says nothing gets. The body size
+		// is one of them, so a page that marks options away from the defaults
+		// reads the size the window opens with rather than zero.
+		interfaceTextSize:     interfaceTextSizeDefault,
 		hostCatalog:           hostCatalog{systemUser: systemLogin(), connectionTimeout: 10 * time.Second, connectionKeepAlive: defaultConnectionKeepAlive},
 		defaultSSHPort:        defaultPort,
 		sftpParallel:          DefaultSFTPParallel,
@@ -1858,6 +1864,9 @@ func (state *State) loadApplicationProfile() {
 	// against, so they are read before the saved state.
 	state.loadDirSchemes()
 	state.restore(saved)
+	// The pages mark what this file holds away from the defaults before the
+	// window is up, so a restart shows the marks the last run saved.
+	state.refreshChangedSettings(state.snapshot())
 	state.limitToElevatedTerminals()
 	state.migrateSecretsToHosts(false)
 	if report.outcome == loadOK && err == nil && !state.elevated {

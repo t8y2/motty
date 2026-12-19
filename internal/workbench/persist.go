@@ -1244,6 +1244,7 @@ func (state *State) persistSnapshot(flushSync, notify bool, expected ...configst
 		return errors.New("configuration store is unavailable")
 	}
 	snapshot := state.snapshot()
+	state.refreshChangedSettings(snapshot)
 	// Many actions save after changing only run-local UI state. Comparing the
 	// snapshot to the last saved one is tens of microseconds, where encoding and
 	// diffing it costs about a millisecond and 700 KB of garbage. The same
@@ -1382,6 +1383,10 @@ func (state *State) reloadSettings() error {
 	}
 	state.restoreSettings(saved)
 	state.configBase = base
+	// The marks are the store's, which this window has just read back: the state
+	// the file holds, not the saved record, which leaves the fields at their
+	// defaults out of what it carries.
+	state.refreshChangedSettings(state.snapshot())
 	// The next save compares against the base just read: the change is already
 	// in the store, and writing it back would only hand it round again.
 	state.hasSaved = false
