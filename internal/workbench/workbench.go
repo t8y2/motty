@@ -516,15 +516,16 @@ const (
 // Paint reads it synchronously and never starts work or allocates background
 // resources.
 type State struct {
-	lockUI             appLockUI
-	cancelLockAction   context.CancelFunc
-	cancelSync         context.CancelFunc
-	syncGeneration     uint64
-	appProtection      *applicationProtection
-	profileDeferred    bool
-	afterProfileUnlock func()
-	protectedChildren  []*app.ContentWindow
-	dashboard          dashboardState
+	lockUI              appLockUI
+	cancelLockAction    context.CancelFunc
+	cancelSync          context.CancelFunc
+	syncGeneration      uint64
+	appProtection       *applicationProtection
+	profileDeferred     bool
+	afterProfileUnlock  func()
+	protectedChildren   []*app.ContentWindow
+	dashboard           dashboardState
+	clipboardGeneration atomic.Uint64
 	// clipboardDirty says the system clipboard changed since the desktop
 	// sessions were last offered it. It is set from any goroutine
 	// (ClipboardChanged) and cleared on the window's thread (Wake).
@@ -1826,6 +1827,7 @@ func (state *State) loadApplicationProfile() {
 	state.keysRows.records = &state.identities
 	state.initForwardList()
 	state.initProxyList()
+	state.initModuleWindows()
 	state.pristine = state.snapshot()
 	// A locked startup may already have loaded the saved D3D11 preference.
 	state.pristine.D3D11LowMemoryUploads = false

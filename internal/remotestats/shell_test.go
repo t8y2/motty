@@ -1,0 +1,114 @@
+package remotestats
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+// Execute the SSH command through real login shells, including fish's distinct
+// single-quote rules. Missing optional shells do not skip the /bin/sh coverage.
+func monitorLoginShells(t *testing.T, check func(*testing.T, string, []string)) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("requires remote Unix shells")
+	}
+	for _, name := range []string{"/bin/sh", "bash", "zsh", "fish"} {
+		t.Run(filepath.Base(name), func(t *testing.T) {
+			shell, err := exec.LookPath(name)
+			if err != nil {
+				t.Skipf("%s unavailable", name)
+			}
+			var args []string
+			switch filepath.Base(name) {
+			case "bash":
+				args = []string{"--noprofile", "--norc"}
+			case "zsh":
+				args = []string{"-f", "-o", "nomatch"}
+			case "fish":
+				args = []string{"--no-config"}
+			}
+			check(t, shell, args)
+		})
+	}
+}
+
+func TestLinuxShellCommandPreservesScriptBytes(t *testing.T) {
+	monitorLoginShells(t, func(t *testing.T, shell string, args []string) {
+		for name, payload := range map[string]string{
+			"sampler":        command,
+			"details":        detailsCommand,
+			"metacharacters": "中文 ' \" \\ \\\\ \\\\' $HOME $(exit 9) `exit 8` * ? [abc]\n\\\n",
+		} {
+			t.Run(name, func(t *testing.T) {
+				// The inner POSIX script prints the payload literally. The outer shell
+				// must neither expand it nor consume any of its quoting or backslashes.
+				script := "printf '%s' '" + strings.ReplaceAll(payload, "'", `'\''`) + "'"
+				ctx, cancel := context.WithTimeout(context.Background(), statsWait())
+				defer cancel()
+				output, err := exec.CommandContext(ctx, shell, append(args, "-c", linuxShellCommand(script))...).CombinedOutput()
+				if err != nil {
+					t.Fatalf("command failed: %v: %s", err, output)
+				}
+				if string(output) != payload {
+					t.Fatalf("script changed through %s: got %q, want %q", shell, output, payload)
+				}
+			})
+		}
+	})
+}
+
+func TestLinuxDiskCollectionThroughLoginShells(t *testing.T) {
+	monitorLoginShells(t, func(t *testing.T, shell string, args []string) {
+		dir := t.TempDir()
+		for name, contents := range map[string]string{
+			"diskstats": "8 1 sda1 1 0 100062690 0 1 0 31164224 0\n8 16 sdb 1 0 107524570 0 1 0 124634976 0\n",
+			"mountinfo": "1 0 8:1 / / rw - ext4 /dev/sda1 rw\n2 0 8:16 / /mnt/ssd rw - ext4 /dev/sdb rw\n",
+			"df":        "#!/bin/sh\ncat <<'ROWS'\nFilesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 29614060 19273152 8811260 69% /\n/dev/sdb 245024372 125400036 107104700 54% /mnt/ssd\nROWS\n",
+		} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Keep the production awk intact, using deterministic kernel and df input.
+		start := strings.Index(detailsCommand, "$df_cmd 2>/dev/null")
+		end := strings.Index(detailsCommand, "\nawk 'NR>2")
+		if start < 0 || end <= start {
+			t.Fatal("disk collector boundaries missing")
+		}
+		script := "df_cmd='" + filepath.Join(dir, "df") + "'\n" + detailsCommand[start:end]
+		script = strings.NewReplacer("/proc/diskstats", filepath.Join(dir, "diskstats"), "/proc/self/mountinfo", filepath.Join(dir, "mountinfo")).Replace(script)
+		ctx, cancel := context.WithTimeout(context.Background(), statsWait())
+		defer cancel()
+		output, err := exec.CommandContext(ctx, shell, append(args, "-c", linuxShellCommand(script))...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("disk collector failed: %v: %s", err, output)
+		}
+		details, err := parseDetails(append([]byte("info\t1\t0\t0\t0\t1\ttest\n"), output...))
+		if err != nil || len(details.Disks) != 2 {
+			t.Fatalf("disks missing: %+v, %v; output: %s", details, err, output)
+		}
+		for i, want := range []struct {
+			path    string
+			percent float64
+			total   uint64
+		}{{"/", 69, 29614060 << 10}, {"/mnt/ssd", 54, 245024372 << 10}} {
+			disk := details.Disks[i]
+			if disk.Path != want.path || disk.Percent != want.percent || disk.Total != want.total || disk.Virtual || !disk.ioCounters {
+				t.Fatalf("disk %d = %+v, want %+v with physical device I/O", i, disk, want)
+			}
+		}
+	})
+}
+
+func TestLinuxMonitorSamplesThroughFishWithoutGPUFiles(t *testing.T) {
+	fish, err := exec.LookPath("fish")
+	if err != nil {
+		t.Skip("fish unavailable")
+	}
+	checkLinuxMonitorSamples(t, fish, "--no-config")
+}
