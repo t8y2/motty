@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"github.com/vivaui/viva/gfx"
-	"io/fs"
 	"motty/internal/configstore"
 	"os"
 	"strings"
@@ -19,6 +18,7 @@ import (
 	"motty/internal/cloudsync"
 	"motty/internal/gist"
 	"motty/internal/i18n"
+	"motty/internal/knownhosts"
 	"motty/internal/vault"
 	"motty/internal/webdav"
 )
@@ -254,9 +254,11 @@ func (state *State) backupDocument() (backup.Document, error) {
 	for _, entry := range snapshot.Shortcuts {
 		document.ShortcutPreferences.Shortcuts = append(document.ShortcutPreferences.Shortcuts, backup.Shortcut{Action: entry.Action, Key: entry.Key, Modifiers: entry.Modifiers})
 	}
-	if data, err := os.ReadFile(state.options.KnownHostsPath); err == nil {
-		document.KnownHosts = string(data)
+	data, err := knownhosts.New(state.options.KnownHostsPath).Read()
+	if err != nil {
+		return backup.Document{}, err
 	}
+	document.KnownHosts = string(data)
 	if opened := state.secrets.vault; opened != nil {
 		secrets, err := opened.Export()
 		if err != nil {
@@ -481,34 +483,7 @@ func keepBeforeRestore(statePath string, data []byte) error {
 // mergeKnownHosts adds the backup's trusted keys that this computer lacks;
 // what it already trusts stays.
 func (state *State) mergeKnownHosts(incoming string) error {
-	if strings.TrimSpace(incoming) == "" {
-		return nil
-	}
-	current, err := os.ReadFile(state.options.KnownHostsPath)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	have := map[string]bool{}
-	for _, line := range strings.Split(string(current), "\n") {
-		have[strings.TrimSpace(line)] = true
-	}
-	merged := strings.TrimRight(string(current), "\n")
-	added := false
-	for _, line := range strings.Split(incoming, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || have[line] {
-			continue
-		}
-		if merged != "" {
-			merged += "\n"
-		}
-		merged += line
-		have[line], added = true, true
-	}
-	if added {
-		return writeFileAtomic(state.options.KnownHostsPath, []byte(merged+"\n"))
-	}
-	return nil
+	return knownhosts.New(state.options.KnownHostsPath).Merge(incoming)
 }
 
 // --- file backup ---------------------------------------------------------
