@@ -3,10 +3,32 @@ package i18n
 // ThemeMessages 包含主题编辑器和自定义外观的文字。
 type ThemeMessages struct {
 	Custom                      string
+	CustomThemeSection          string
+	CustomMode                  string
+	CustomModeDescription       string
+	SwitchToCustomDark          string
+	SwitchToCustomLight         string
+	SwitchToCustomSystem        string
 	InterfaceColors             string
-	ThemeActions                string
+	InterfaceColorsDescription  string
+	ExpandColors                string
+	CollapseColors              string
+	PrimaryColors               string
+	ThemeCode                   string
+	ThemeCodeDescription        string
+	ThemeCodeCurrentFmt         string
+	ThemeCodePlaceholder        string
+	ThemeCodeImport             string
+	ThemeCodeImporting          string
+	ThemeCodeBrowse             string
+	ThemeCodeDirectRetry        string
+	ThemeCodeEmpty              string
+	ThemeCodeInvalid            string
+	ThemeCodeNotFoundFmt        string
+	ThemeCodePayloadInvalid     string
+	ThemeCodeImportFailedFmt    string
+	ThemeCodeImportedFmt        string
 	AdvancedColors              string
-	HideAdvancedColors          string
 	Reset                       string
 	LivePreview                 string
 	Expand                      string

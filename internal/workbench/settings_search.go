@@ -288,7 +288,8 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsAppearance, m.SettingsSecShape, m.SettingsSecShape, "")
 	group(settingsAppearance, m.SettingsSecText, m.SettingsSecText, "")
 	if state.appearanceMode == appearanceCustom {
-		group(settingsAppearance, m.Themes.InterfaceColors, m.Themes.InterfaceColors, "")
+		group(settingsAppearance, m.Themes.CustomThemeSection, m.Themes.CustomThemeSection, "")
+		rowSearch(settingsAppearance, m.Themes.InterfaceColors, m.Themes.InterfaceColorsDescription, "palette color colour hex accent border advanced dark light")
 		row(settingsAppearance, m.Themes.InterfaceBackgroundOpacity, m.Themes.InterfaceOpacityDescription)
 	}
 	if state.appearanceMode == appearanceCustom || state.terminalTransparent() || state.options.WindowControls {
@@ -299,6 +300,10 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	group(settingsAppearance, settingsAppearanceTabsAnchor, m.SettingsSecTabs, "")
 	row(settingsAppearance, m.SettingsAppearance, "")
+	if state.appearanceMode == appearanceCustom {
+		rowSearch(settingsAppearance, m.Themes.CustomMode, m.Themes.CustomModeDescription, "custom dark light system theme mode")
+		rowSearch(settingsAppearance, m.Themes.ThemeCode, m.Themes.ThemeCodeDescription, "theme code template import download nord catppuccin")
+	}
 	if state.terminalTransparent() {
 		rowSearch(settingsAppearance, m.SettingsTransparency, m.SettingsTransparencyDescription, "opacity transparency translucent")
 		if state.options.WindowBlur {
