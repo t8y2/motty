@@ -462,6 +462,7 @@ var ChineseMessages = Messages{
 	SettingsTabsHorizontal:                    "水平",
 	SettingsTabsVertical:                      "垂直",
 	SettingsTabNumbers:                        "显示标签编号",
+	SettingsTabIcons:                          "显示标签图标",
 	SettingsNumberDuplicateTabs:               "自动编号同名标签",
 	SettingsNumberDuplicateTabsDescription:    "只影响新建标签，手动命名不受影响。",
 	HideAppNavigation:                         "隐藏应用导航栏",
