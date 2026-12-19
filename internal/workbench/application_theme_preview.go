@@ -14,7 +14,6 @@ func (state *State) paintApplicationOpacity(page *settingsPage) {
 	slider := &state.applicationThemeUI.opacity
 	label := state.messages.Themes.InterfaceBackgroundOpacity
 	description := state.messages.Themes.InterfaceOpacityDescription
-	page.editing("application_theme")
 	page.lineFor(gfx.ID{}, label, description, 182, func() {
 		ui.Row().Grow(1).Gap(8).Items(ui.Center).Children(func() {
 			wasDragging := slider.Dragging()

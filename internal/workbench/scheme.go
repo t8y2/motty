@@ -458,7 +458,12 @@ func (state *State) paintSchemePicks(page *settingsPage) {
 	m, pal := state.messages.Tools, state.pal
 	page.group(m.SchemeGroup, func() {
 		page.separator()
-		ui.Column().PadSides(14, settingsRowPadX, 22, settingsRowPadX).EllipsisTooltip(true).Children(func() {
+		// A pick saves the scheme for the look it draws, beside the saved ids of
+		// the dark and light looks, so the block is the row of all three.
+		page.editing("terminal_scheme", "terminal_scheme_dark", "terminal_scheme_light")
+		picks := ui.Column().PadSides(14, settingsRowPadX, 22, settingsRowPadX).EllipsisTooltip(true)
+		page.markRow(picks)
+		picks.Children(func() {
 			look := m.SchemeLookDark
 			if state.terminalSchemeAppearance() == appearanceLight {
 				look = m.SchemeLookLight

@@ -1630,8 +1630,10 @@ func (state *State) reloadSettings() error {
 	language := state.language
 	state.restoreSettings(saved)
 	state.setBase(base)
-	// The marks are the store's, which this window has just read back.
-	state.refreshChangedSettings(saved)
+	// The marks are the store's, which this window has just read back: the state
+	// the file holds, not the saved record, which leaves the fields at their
+	// defaults out of what it carries.
+	state.refreshChangedSettings(state.snapshot())
 	// The next save compares against the base just read: the change is already
 	// in the store, and writing it back would only hand it round again.
 	state.forgetSaved()

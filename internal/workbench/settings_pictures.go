@@ -226,7 +226,9 @@ func (page *settingsPage) pictureOption(box ui.Box, id gfx.ID, label string, cho
 // Appearance previews share the line equally. At narrow widths use two
 // complete pairs, keeping the original radio order across lines.
 func (state *State) paintAppearanceMode(page *settingsPage) {
-	page.editing("theme")
+	// The custom colors a custom appearance edits are the same option, so a color
+	// changed further down the page marks the row that chose the appearance.
+	page.editing("theme", "application_theme")
 	pal := state.pal
 	const gap = float32(16)
 	cols := len(settingsAppearanceChoices)

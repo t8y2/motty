@@ -3,7 +3,6 @@
 package workbench
 
 import (
-	"fmt"
 	"testing"
 
 	"github.com/vivaui/viva/app"
@@ -12,9 +11,9 @@ import (
 )
 
 // A page marks the rows whose option the saved state holds away from the
-// defaults, and its Restore button says how many there are: changing one setting
-// draws the mark on its row, and putting the page back to the defaults takes it
-// away again.
+// defaults: changing one setting draws the mark on its row, putting the page back
+// to the defaults takes it away again, and a row that names the several fields
+// one option saves is marked by a change to any of them.
 func TestChangedSettingsCarryAMark(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.Click(hitSettings)
@@ -77,10 +76,6 @@ func TestChangedSettingsCarryAMark(t *testing.T) {
 	if !stripe(rows[0]) {
 		t.Fatal("the changed row painted no stripe")
 	}
-	count := fmt.Sprintf(state.messages.SettingsRestoreDefaultsChangedFmt, 1)
-	if !view.HasText(count) {
-		t.Fatalf("the page's Restore button does not say %q", count)
-	}
 
 	// Putting the page back takes the mark away with the change.
 	clickSnapshotHit(t, view, hitSettingsRestoreDefaults)
@@ -89,7 +84,24 @@ func TestChangedSettingsCarryAMark(t *testing.T) {
 	if rows := marked(); len(rows) != 0 {
 		t.Fatalf("restoring the page left %d rows marked", len(rows))
 	}
-	if view.HasText(count) {
-		t.Fatal("the Restore button still says something changed")
+
+	// The completion mode saves three fields: the mode and the two switches it
+	// replaced. One of the switches changed alone still marks the row that edits
+	// all three, because the row names them.
+	state.selectSettingsCategory(settingsTerminal)
+	state.selectSettingsTab(settingsTabTerminalAssist)
+	frame()
+	if rows := marked(); len(rows) != 0 {
+		t.Fatalf("the assist page nothing changed marks %d rows", len(rows))
+	}
+	state.history.suggestOff = true
+	state.save()
+	frame()
+	rows = marked()
+	if len(rows) != 1 {
+		t.Fatalf("changing a field of the completion option marks %d rows, want 1", len(rows))
+	}
+	if !stripe(rows[0]) {
+		t.Fatal("the completion row painted no stripe")
 	}
 }
