@@ -1177,6 +1177,18 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		}
 		return gfx.EventResult{}, false
 	}
+	// A key handed back to the shell must see the last selected edit, even
+	// if the echo from an earlier selection has not arrived yet.
+	passToShell := func() (gfx.EventResult, bool) {
+		flushed := !list.cycle.active || state.completionFlushCycle(session)
+		state.closeCompletionList()
+		if !flushed {
+			session.term.noteAcceptedKey(event)
+			return handled, true
+		}
+		return gfx.EventResult{}, false
+	}
+
 	switch event.Key {
 	case gfx.KeyEscape:
 		session.term.noteAcceptedKey(event)
@@ -1188,8 +1200,7 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 			return handled, true
 		}
 		if event.Modifiers != 0 {
-			state.closeCompletionList()
-			return gfx.EventResult{}, false
+			return passToShell()
 		}
 		if list.cycle.active {
 			if list.selected < 0 || list.selected >= len(list.candidates) {
@@ -1203,14 +1214,7 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 				state.acceptCompletionWith(session, !list.cycle.historySelection)
 				return handled, true
 			}
-			// Finish any edit queued behind an earlier echo before submitting.
-			flushed := state.completionFlushCycle(session)
-			state.closeCompletionList()
-			if !flushed {
-				session.term.noteAcceptedKey(event)
-				return handled, true
-			}
-			return gfx.EventResult{}, false
+			return passToShell()
 		}
 		if list.auto && list.selected < 0 {
 			// The automatic menu is a filter, not the line: Enter runs what was
@@ -1225,8 +1229,7 @@ func (state *State) completionKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		if !state.history.tabCycle {
 			// Tab belongs to the shell's own completion unless the user asked
 			// the list to take it.
-			state.closeCompletionList()
-			return gfx.EventResult{}, false
+			return passToShell()
 		}
 		if event.Modifiers&^gfx.ModifierShift != 0 {
 			return gfx.EventResult{}, false

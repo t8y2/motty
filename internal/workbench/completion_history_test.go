@@ -40,7 +40,23 @@ func TestHistoryCompletionShowsCommandBeforeEnter(t *testing.T) {
 	}
 }
 
-func TestHistoryCompletionArrowSelectionRunsOnEnter(t *testing.T) {
+func TestHistoryCompletionArrowSelectionFlushesBeforeShellKey(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		key     gfx.Key
+		encoded string
+	}{
+		{"Enter", gfx.KeyEnter, "\r"},
+		{"Tab", gfx.KeyTab, "\t"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkHistoryCompletionBeforeShellKey(t, tc.key, tc.encoded)
+		})
+	}
+}
+
+func checkHistoryCompletionBeforeShellKey(t *testing.T, shellKey gfx.Key, encoded string) {
+	t.Helper()
 	state, shell, advance := shellSuggestionSession(t)
 	session, _ := state.sessionByIDPointer(state.activeSessionID)
 	state.history.on = true
@@ -72,10 +88,10 @@ func TestHistoryCompletionArrowSelectionRunsOnEnter(t *testing.T) {
 		t.Fatalf("second Down sent %q before echo, want %q", got, first)
 	}
 	backspace := session.term.backspace.byte()
-	key(state, 0, gfx.KeyEvent{Key: gfx.KeyEnter})
-	want := first + strings.Repeat(string(backspace), len(first)) + second + "\r"
+	key(state, 0, gfx.KeyEvent{Key: shellKey})
+	want := first + strings.Repeat(string(backspace), len(first)) + second + encoded
 	if got := shell.typed()[before:]; got != want {
-		t.Fatalf("after Enter sent %q, want %q", got, want)
+		t.Fatalf("after shell key sent %q, want %q", got, want)
 	}
 }
 
