@@ -126,6 +126,10 @@ type aiRowView struct {
 
 	detail  string // the command or path a tool card shows
 	excerpt string // the first line of a tool's output
+	// What the card's copy buttons put on the clipboard: the command whole, and
+	// the output as it came, of which the card shows only the start.
+	copyCommand string
+	copyOutput  string
 }
 
 func (v *aiRowView) current(item *aiItem, width, cell float32, title string) bool {
@@ -201,8 +205,13 @@ func (state *State) aiWrap(canvas *gfx.Canvas, view *aiRowView, value string, si
 }
 
 // aiToolDetail is what a tool card shows under its name: the command, the
-// path, or the raw arguments.
-func aiToolDetail(item *aiItem) string {
+// path, or the raw arguments, cut to what the card has room for.
+func aiToolDetail(item *aiItem) string { return aiToolDetailCut(item, aiDetailArgs) }
+
+// aiToolDetailCut is aiToolDetail with a caller's own cut: zero takes the
+// arguments whole, which is what the card's copy button does, a card having no
+// room being no reason to copy less than the call was given.
+func aiToolDetailCut(item *aiItem, cut int) string {
 	arguments := item.call.Arguments
 	if arguments == "" || arguments == "{}" {
 		return ""
@@ -225,14 +234,24 @@ func aiToolDetail(item *aiItem) string {
 			return parsed.Path
 		}
 	}
-	if len(arguments) > 300 {
-		cut := 300
-		for cut > 0 && !utf8.RuneStart(arguments[cut]) {
-			cut--
+	if cut > 0 && len(arguments) > cut {
+		end := cut
+		for end > 0 && !utf8.RuneStart(arguments[end]) {
+			end--
 		}
-		return arguments[:cut] + "…"
+		return arguments[:end] + "…"
 	}
 	return arguments
+}
+
+// aiToolCopyTexts is what a tool card's copy buttons put on the clipboard: the
+// command it ran and the output it got, each on its own and both as they came,
+// without the words, the status or the ellipses of the card around them.
+func aiToolCopyTexts(item *aiItem) (command, output string) {
+	if item == nil {
+		return "", ""
+	}
+	return aiToolDetailCut(item, 0), item.result
 }
 
 // aiExcerpt is the first line with text in it, cut to a short length.
@@ -364,9 +383,18 @@ const (
 	aiToolAfterOut    = float32(4)  // under a tool's output
 	aiToolAfterTarget = float32(4)  // under the connection a cross-connection call ran on
 	aiToolHeader      = float32(22) // the name line and the output strip
+	aiDetailArgs      = 300         // how much of a card's other arguments the card shows
 	aiMaxDetail       = 6
 	aiMaxOutput       = 16
 	aiMaxOutBytes     = 8192
+)
+
+// The copy button of a tool's command or output: its size, the gap before it,
+// and the room a box's wrapped lines leave for both beside them.
+const (
+	aiCopyButton = float32(20) // as the approval card's copy button
+	aiCopyGap    = float32(6)  // between a box's lines and its copy button
+	aiCopyColumn = aiCopyButton + aiCopyGap
 )
 
 // aiBuild measures one message for the given width: the lines it wraps to and its
@@ -420,9 +448,10 @@ func (state *State) aiBuild(canvas *gfx.Canvas, view *aiRowView, item *aiItem, w
 	}
 }
 
-// aiBlockHeight is the height of a box around count lines of the terminal's font.
+// aiBlockHeight is the height of a box around count lines of the terminal's
+// font, at least as tall as the copy button in the box's first line.
 func aiBlockHeight(count int, cellHeight, pad float32) float32 {
-	return float32(count)*cellHeight + 2*pad
+	return max(float32(count)*cellHeight, aiCopyButton) + 2*pad
 }
 
 // aiLayoutTool measures a tool card: header, the command, and the output.
@@ -432,7 +461,9 @@ func (state *State) aiLayoutTool(view *aiRowView, item *aiItem, width, cell, cel
 	command, output := &view.plain[aiTextPrimary], &view.plain[aiTextOutput]
 	command.reset("")
 	output.reset("")
-	cols := max(int((width-2*aiToolPad-12)/cell), 8)
+	view.copyCommand, view.copyOutput = aiToolCopyTexts(item)
+	// A box's lines leave the room its copy button takes beside them.
+	cols := max(int((width-2*aiToolPad-2*aiBoxPad-aiCopyColumn)/cell), 8)
 	height := 2*aiToolPadY + aiToolHeader
 	if view.targetLabel != "" || view.detail != "" {
 		height += aiToolAfterHeader
@@ -1369,6 +1400,23 @@ func (state *State) aiMonoLines(f aiRowFrame, lines []string, color gfx.Color) {
 	}
 }
 
+// declareAIToolCopy declares a tool box's copy button beside the lines it
+// copies: the command the card ran, or the output it got. A button that worked
+// shows a check for a moment, as the card's own copy button does.
+func (state *State) declareAIToolCopy(scope gfx.Scope, index int, value, hint string) {
+	panel := &state.ai.panel
+	icon := iconCopy
+	if panel.copied == value {
+		if left := aiCopiedFor - (state.now() - panel.copiedAt); left > 0 {
+			icon = iconCheck
+			if canvas := ui.Canvas(); canvas != nil {
+				canvas.RequestFrameIn(left)
+			}
+		}
+	}
+	state.declareIconButton(scope.At(index), icon, hint, false, iconButtonQuiet).Size(aiCopyButton, aiCopyButton)
+}
+
 // declareAIRow declares one message's contents in the row the List gave it. Its
 // height is what its parts add up to, which is what aiBuild measured; the List
 // measures the declaration itself, so a row that came out otherwise would only
@@ -1512,14 +1560,15 @@ func (state *State) declareAIRow(root ui.Box, f aiRowFrame, index int, view *aiR
 						LineHeight(aiSizes.smallLine).Ellipsis().MarginSides(0, 0, aiToolAfterTarget, 0)
 				}
 				if view.commandLines > 0 {
-					f.Column().Pad(aiBoxPad).MarginSides(0, 0, aiToolAfterCmd, 0).Background(pal.terminal).Radius(radius.item).Children(func() {
-						text := f.Column().Children(func() {
+					f.Row().Gap(aiCopyGap).Pad(aiBoxPad).MarginSides(0, 0, aiToolAfterCmd, 0).Background(pal.terminal).Radius(radius.item).Children(func() {
+						text := f.Column().Grow(1).Children(func() {
 							state.aiMonoLines(f, view.lines[:view.commandLines], pal.text)
 						})
 						view.textSlots[aiTextPrimary] = text
 						view.textSlotSet[aiTextPrimary] = true
 						if index < aiMaxRowHits {
 							text.HitWith(hitAIAnswerText.At(index), view.detail, gfx.HitOptions{Role: gfx.RoleGroup, SkipTab: true})
+							state.declareAIToolCopy(hitAIToolCommandCopy, index, view.copyCommand, m.CopyCommand)
 						}
 					})
 				}
@@ -1544,14 +1593,15 @@ func (state *State) declareAIRow(root ui.Box, f aiRowFrame, index int, view *aiR
 					})
 				}
 				if view.expanded {
-					f.Column().Pad(aiBoxPad).MarginSides(0, 0, aiToolAfterOut, 0).Background(pal.terminal).Radius(radius.item).Children(func() {
-						text := f.Column().Children(func() {
+					f.Row().Gap(aiCopyGap).Pad(aiBoxPad).MarginSides(0, 0, aiToolAfterOut, 0).Background(pal.terminal).Radius(radius.item).Children(func() {
+						text := f.Column().Grow(1).Children(func() {
 							state.aiMonoLines(f, view.lines[view.commandLines:], pal.muted)
 						})
 						view.textSlots[aiTextOutput] = text
 						view.textSlotSet[aiTextOutput] = true
 						if index < aiMaxRowHits {
 							text.HitWith(hitAIToolOutputText.At(index), view.plain[aiTextOutput].source, gfx.HitOptions{Role: gfx.RoleGroup, SkipTab: true})
+							state.declareAIToolCopy(hitAIToolOutputCopy, index, view.copyOutput, m.CopyOutput)
 						}
 					})
 				}
