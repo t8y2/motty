@@ -33,7 +33,7 @@ func (state *State) documentTabHit(id gfx.ID) bool {
 }
 
 func (state *State) hasHostedTab() bool {
-	return state.activeSFTPWindow() != nil || state.activeDocumentTabWindow() != nil
+	return state.activeSection == sectionSFTP || state.activeDocumentTabWindow() != nil
 }
 
 func (state *State) documentTabIndex(id uint32) int {

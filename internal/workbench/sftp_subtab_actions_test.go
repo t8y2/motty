@@ -617,7 +617,7 @@ func TestSFTPSubtabReviewRegressions(t *testing.T) {
 	t.Run("LeaveSFTPSectionClearsTransientUIAndBatchCloseDoesNotWakePending", func(t *testing.T) {
 		state, _, w, localA, _, _, localDir := openSFTPWorkspaceFixture(t)
 		w.openSubtabContextMenu(0, localA.id, gfx.Point{X: 100, Y: 60})
-		state.setActiveSection(sectionTerminal)
+		state.setActiveSection(sectionHosts)
 		if w.subtabContextMenu.open {
 			t.Fatal("subtabContextMenu survived section switch")
 		}

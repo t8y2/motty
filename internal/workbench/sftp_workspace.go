@@ -665,9 +665,8 @@ func (state *State) presentSFTPWorkspace(useWindow bool) {
 	if useWindow && state.detachSFTPWorkspaceAt(nil) {
 		return
 	}
+	changed := state.activeSFTPWindow() == nil
 	state.revealPinnedSFTPTab()
-	changed := state.activeSection != sectionSFTP
-	state.setActiveSection(sectionSFTP)
 	if w := state.sftpWorkspace; w != nil && !w.closed && changed && state.modal == modalNone {
 		w.activate()
 	}
@@ -702,10 +701,9 @@ func (state *State) openPinnedSFTPTabInMain() {
 		return
 	}
 	w := state.ensureSFTPWorkspaceOnEntry(false)
-	state.revealPinnedSFTPTab()
-	changed := state.activeSection != sectionSFTP
+	changed := state.activeSFTPWindow() == nil
 	state.clearBroadcast()
-	state.setActiveSection(sectionSFTP)
+	state.revealPinnedSFTPTab()
 	for side := range 2 {
 		if tab := w.visibleTabOn(side); tab != nil && tab.pendingConnect {
 			w.connectPendingTab(tab, false)
@@ -731,7 +729,7 @@ func (state *State) openSFTPFromCommandPalette() {
 	}
 	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {
 		state.suspendIdleSFTP(session)
-		if !state.sftpPinnedTab && state.pinnedSFTPCount() == 0 &&
+		if state.pinnedSFTPCount() == 0 &&
 			session.conn != nil && session.hasServer() && session.phase == sshconn.PhaseConnected {
 			state.openSFTPWindow(session)
 			return
@@ -1306,9 +1304,13 @@ func (w *sftpWindow) removePaneTab(tab *sftpPaneTab, persist bool) {
 	if !tab.isLocal() && (tab.ownsConnection || tab.sourceSessionID != 0 || (tab.view != nil && len(tab.view.outgoingCopies) > 0)) {
 		w.retired = append(w.retired, tab)
 	}
-	if w.owner != nil && !w.owner.pinnedSFTPTabVisible() {
+	if w.owner != nil && w.totalTabCount() == 0 && !w.owner.pinnedSFTPTabVisible() {
 		w.owner.chrome.geometry.valid = false
-		w.owner.leaveHiddenPinnedSFTPTab()
+		if w.owner.sftpPanelOpen {
+			w.owner.hideSFTPPanel()
+		} else {
+			w.owner.leaveHiddenPinnedSFTPTab()
+		}
 	}
 	if persist {
 		w.owner.save()

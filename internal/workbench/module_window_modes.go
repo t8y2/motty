@@ -123,6 +123,8 @@ func (m detachableModule) sidePanel() (sidePanel, bool) {
 	switch m {
 	case moduleFilesPanel:
 		return sidePanelFiles, true
+	case moduleSFTPWorkspace:
+		return sidePanelSFTP, true
 	case moduleMonitorPanel:
 		return sidePanelMonitor, true
 	case moduleNotesPanel:
@@ -137,6 +139,8 @@ func sidePanelDetachable(panel sidePanel) (detachableModule, bool) {
 	switch panel {
 	case sidePanelFiles:
 		return moduleFilesPanel, true
+	case sidePanelSFTP:
+		return moduleSFTPWorkspace, true
 	case sidePanelMonitor:
 		return moduleMonitorPanel, true
 	case sidePanelNotes:

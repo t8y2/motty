@@ -640,6 +640,7 @@ type ToolsMessages struct {
 	// The file panel.
 	CatFiles                                       string
 	FilesPanelAutoOpen                             string
+	FilesPanelAutoOpenDescription                  string
 	FilesPinnedTab                                 string
 	FilesPinnedTabDescription                      string
 	FilesDirectoryTree                             string

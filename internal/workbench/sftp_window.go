@@ -252,7 +252,6 @@ func (state *State) confirmSFTPWindows(allow func()) bool {
 				w.detachedWindow.Show()
 			} else {
 				state.revealPinnedSFTPTab()
-				state.setActiveSection(sectionSFTP)
 			}
 			w.invalidate()
 			return true

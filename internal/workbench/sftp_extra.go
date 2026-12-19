@@ -520,15 +520,15 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 	sec := state.messages
 	page.groups(func() {
 		page.group(sec.SettingsSecSFTPPanel, func() {
-			page.toggleRow(m.FilesPanelAutoOpen, "", state.sftpPanelAutoOpen, hitSettingsPanelAutoOpen)
+			page.toggleRow(m.FilesPanelAutoOpen, m.FilesPanelAutoOpenDescription, state.sftpPanelAutoOpen, hitSettingsPanelAutoOpen)
 			page.demoToggleRow(settingsDemoFollow, m.FilesFollow, m.FilesFollowDescription, !state.sftpFollowOff, hitSettingsFollowToggle)
 			page.demoToggleRow(settingsDemoTerminalFollow, m.FilesTerminalFollow, m.FilesTerminalFollowDescription, state.sftpTerminalFollow, hitSettingsTerminalFollowToggle)
 			page.actionRow(m.FilesFollowSetup, m.FilesFollowSetupDescription, false,
 				components.ButtonAction{ID: hitSettingsFollowSetup, Label: m.FilesFollowSetupCopy, Variant: components.ButtonDefault})
 		})
 		page.group(sec.SettingsSecDualPane, func() {
-			page.toggleRow(m.FilesDirectoryTree, "", state.sftpDirectoryTree, hitSettingsDirectoryTree)
 			page.toggleRow(m.FilesPinnedTab, m.FilesPinnedTabDescription, state.sftpPinnedTab, hitSettingsPinnedSFTPTab)
+			page.toggleRow(m.FilesDirectoryTree, "", state.sftpDirectoryTree, hitSettingsDirectoryTree)
 		})
 		page.group(sec.SettingsSecFileList, func() {
 			settingsPictureRow(page, hitSettingsPicturePath, m.FilesPathStyle, m.FilesPathDescription, &state.sftpPathInput, settingsPathChoices[:], state.settingsPathLabel,
@@ -614,15 +614,7 @@ func (state *State) clickFilesSettings(id gfx.ID) bool {
 		state.sftpClearCompleted = !state.sftpClearCompleted
 		state.save()
 	case hitSettingsPinnedSFTPTab:
-		state.sftpPinnedTab = !state.sftpPinnedTab
-		state.sftpPinnedTabDismissed = false
-		if !state.sftpPinnedTab {
-			// Turning the setting off hides the tab now, even while sub-tabs are
-			// open; a later entry from a session, host or palette reveals it again.
-			state.sftpPinnedTabRevealed = false
-		}
-		state.chrome.geometry.valid = false
-		state.leaveHiddenPinnedSFTPTab()
+		state.setSFTPTabMode(!state.sftpPinnedTab)
 		state.save()
 	case hitSettingsDirectoryTree:
 		state.sftpDirectoryTree = !state.sftpDirectoryTree
@@ -797,12 +789,8 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 	state.sftpPanelAutoOpen = saved.SFTPPanelAutoOpen
 	state.sftpClearCompleted = saved.SFTPClearCompleted
 	state.sftpTransferAutoOpenOff = saved.SFTPTransferAutoOpenOff
-	state.sftpPinnedTab = saved.SFTPPinnedTab
-	state.sftpPinnedTabRevealed = false
-	state.sftpPinnedTabDismissed = false
+	state.setSFTPTabMode(saved.SFTPPinnedTab)
 	state.sftpDirectoryTree = saved.SFTPDirectoryTree
-	state.chrome.geometry.valid = false
-	state.leaveHiddenPinnedSFTPTab()
 	state.sftpRenameOnClick = saved.SFTPRenameOnClick
 	state.sftpShowHidden = !saved.SFTPHiddenOff
 	state.sftpLocalShowHidden = saved.SFTPLocalShowHidden
