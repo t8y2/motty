@@ -147,6 +147,55 @@ func TestRDPPasteWaitsForFormatListAcceptance(t *testing.T) {
 	}
 }
 
+func TestRDPShiftInsertPreservesHeldShift(t *testing.T) {
+	for _, timing := range []string{"ready", "delayed", "cancelled"} {
+		t.Run(timing, func(t *testing.T) {
+			state, session, remote := confirmingDesktopState(t, true)
+			remote.status.Ready = true
+			state.syncClipboard(session.desk)
+			if timing == "ready" {
+				remote.status.Accepted = remote.status.Offered
+			}
+			hit := state.activeTerminalFocusHit()
+			state.Key(gfx.KeyEvent{Target: hit, Key: gfx.KeyShiftLeft, Modifiers: gfx.ModifierShift})
+			state.Key(gfx.KeyEvent{Target: hit, Key: gfx.KeyInsert, Modifiers: gfx.ModifierShift})
+			state.Key(gfx.KeyEvent{Target: hit, Key: gfx.KeyInsert, Release: true})
+			if timing == "delayed" {
+				remote.status.Accepted = remote.status.Offered
+				state.Wake()
+			}
+			state.Key(gfx.KeyEvent{Target: hit, Key: gfx.KeyRight, Modifiers: gfx.ModifierShift})
+			state.Key(gfx.KeyEvent{Target: hit, Key: gfx.KeyRight, Release: true})
+			state.Key(gfx.KeyEvent{Target: hit, Key: gfx.KeyShiftLeft, Release: true})
+			remote.status.Accepted = remote.status.Offered
+			state.Wake()
+
+			want := "v"
+			if timing == "cancelled" {
+				want = ""
+			}
+			remote.checkChords(t, want)
+			var shift, selected bool
+			for _, key := range remote.keys {
+				switch key.Key {
+				case desktop.KeyShift:
+					shift = key.Down
+				case desktop.KeyRight:
+					if key.Down {
+						selected = shift
+					}
+				}
+				if key.Down && key.Rune == 'v' && shift {
+					t.Fatalf("sent Ctrl+Shift+V: %+v", remote.keys)
+				}
+			}
+			if !selected || shift {
+				t.Fatalf("expected Shift+Right then Shift up: %+v", remote.keys)
+			}
+		})
+	}
+}
+
 func TestRDPRejectedPasteRetriesSameText(t *testing.T) {
 	state, _, remote := confirmingDesktopState(t, true)
 	remote.status.Ready = true

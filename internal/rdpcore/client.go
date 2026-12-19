@@ -6180,6 +6180,13 @@ func (c *Client) InvalidateClipboard() {
 	}
 }
 
+func (c *Client) ClipboardFileVersions() (generation, list uint64) {
+	if handler := c.clipHandler.Load(); handler != nil {
+		return handler.RemoteFileVersions()
+	}
+	return 0, 0
+}
+
 // SetClipboardEnabled toggles clipboard forwarding at runtime. When disabled
 // the protocol channel stays alive but no data is exchanged. When re-enabled,
 // a fresh format list is sent to the server.

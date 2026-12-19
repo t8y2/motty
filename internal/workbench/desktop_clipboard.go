@@ -251,10 +251,6 @@ func (state *State) desktopClipboardChord(view *desktopView, event gfx.KeyEvent)
 	if !event.Repeat && state.clipboardTarget(view) {
 		view.desktopUserInput()
 		if paste {
-			if insert {
-				// The local Shift+Insert paste alias must not turn into Ctrl+Shift+V.
-				view.releaseRemoteModifier(desktop.KeyShift)
-			}
 			state.pasteDesktopFromClipboard(view)
 		} else {
 			view.cancelClipboardPaste()

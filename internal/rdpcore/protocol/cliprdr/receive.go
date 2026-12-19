@@ -34,9 +34,10 @@ type RemoteFile struct {
 
 // RemoteFiles are the files the server copied, saved on this computer under Dir.
 type RemoteFiles struct {
-	Dir   string
-	Paths []string // the top-level entries, to put on the local clipboard
-	Files int
+	Generation uint64 // the remote clipboard this download came from
+	Dir        string
+	Paths      []string // the top-level entries, to put on the local clipboard
+	Files      int
 	// Folders counts the folders in the list, Bytes the bytes of the files.
 	Folders int
 	Bytes   uint64
@@ -248,8 +249,17 @@ func (h *Handler) finishRemoteFiles(generation uint64, files RemoteFiles, err er
 		return
 	}
 	if callback != nil {
+		files.Generation = generation
 		callback(files, err)
 	}
+}
+
+// RemoteFileVersions lets a session validate an asynchronous callback under
+// its own lock. A new format list may have arrived since we dispatched it.
+func (h *Handler) RemoteFileVersions() (generation, list uint64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.downloadGeneration, h.lazyVersion
 }
 
 // startRemoteFiles saves the list on a goroutine of its own. A list arriving

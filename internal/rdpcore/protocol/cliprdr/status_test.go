@@ -83,6 +83,7 @@ func TestClipboardStatusMatchesRepliesToTheListsSent(t *testing.T) {
 		t.Fatal(err)
 	}
 	third := requirePendingOffer(t, handler, second)
+	respondToFormatList(handler, CBResponseOK)   // withdraw the local list
 	respondToFormatList(handler, CBResponseFail) // empty re-enable list
 	if status := handler.ClipboardStatus(); status.Rejected == third {
 		t.Fatalf("re-enable response rejected the third copy: %+v", status)
@@ -90,6 +91,28 @@ func TestClipboardStatusMatchesRepliesToTheListsSent(t *testing.T) {
 	respondToFormatList(handler, CBResponseOK)
 	if status := handler.ClipboardStatus(); status.Accepted != third {
 		t.Fatalf("third copy was not accepted: %+v", status)
+	}
+}
+
+func TestTurningOffOnlyWithdrawsALocalCopy(t *testing.T) {
+	server := newFileServer(t, allFileCaps)
+	if err := server.h.SetLocalClipboard("local"); err != nil {
+		t.Fatal(err)
+	}
+	server.take()
+	server.h.SetEnabled(false)
+	if kind, _, payload := server.last(t); kind != CBFormatList || len(payload) != 0 {
+		t.Fatalf("withdrawal = %d, %x", kind, payload)
+	}
+	server.h.SetEnabled(true)
+	if err := server.h.SetLocalClipboard("old"); err != nil {
+		t.Fatal(err)
+	}
+	server.h.ProcessPDU(encodeFormatListLong([]FormatListEntry{{FormatID: CFDIB}}))
+	server.take()
+	server.h.SetEnabled(false)
+	if sent := server.take(); len(sent) != 0 {
+		t.Fatalf("switching off overwrote a remote copy: %x", sent)
 	}
 }
 

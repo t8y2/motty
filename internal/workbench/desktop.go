@@ -752,12 +752,17 @@ func (state *State) pumpDesktop(session *Session) {
 			receivedFiles = len(files.Paths) > 0
 		}
 	}
-	if text, ok := view.session.RemoteClipboard(); ok && !receivedFiles && state.acceptRemoteClipboard(view) {
-		view.remoteClipboardChanged()
-		view.sentClip = text // what the remote has: not to be sent back
-		state.dropPendingRemoteFiles(view)
-		if err := state.options.SetClipboardText(text); err != nil {
-			state.status = fmt.Sprintf(state.messages.StatusClipboardFailedFmt, err)
+	// Writing files can dispatch a clipboard change and a newer remote copy.
+	// RemoteClipboard consumes the text, so leave it for the next wake until
+	// the window has resolved the change. Always drain an inactive desktop.
+	if !receivedFiles && (!state.clipboardDirty.Load() || !state.clipboardTarget(view)) {
+		if text, ok := view.session.RemoteClipboard(); ok && state.acceptRemoteClipboard(view) {
+			view.remoteClipboardChanged()
+			view.sentClip = text // what the remote has: not to be sent back
+			state.dropPendingRemoteFiles(view)
+			if err := state.options.SetClipboardText(text); err != nil {
+				state.status = fmt.Sprintf(state.messages.StatusClipboardFailedFmt, err)
+			}
 		}
 	}
 	if state.clipboardTarget(view) {

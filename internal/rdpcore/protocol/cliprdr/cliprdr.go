@@ -402,11 +402,16 @@ func (h *Handler) popDataRequestLocked() (formatDataRequest, bool) {
 // When re-enabled after being disabled, a fresh CB_FORMAT_LIST is sent to
 // re-announce available formats.
 func (h *Handler) SetEnabled(enabled bool) {
+	h.offerMu.Lock()
 	h.mu.Lock()
 	if h.closed || h.enabled == enabled {
 		h.mu.Unlock()
+		h.offerMu.Unlock()
 		return
 	}
+	// Withdraw only our own list. Test ownership under the same lock that
+	// records a remote copy, before switching off or clearing the offer.
+	announce := h.ready && (enabled || h.status.Offered != 0)
 	h.enabled = enabled
 	var cancel context.CancelFunc
 	var unlock uint32
@@ -427,16 +432,19 @@ func (h *Handler) SetEnabled(enabled bool) {
 		// Leave expired requests in wire order. A late answer after sharing
 		// resumes must consume its old slot, never the new copy's.
 	}
-	ready := h.ready
-	h.mu.Unlock()
+	if announce {
+		if err := h.announceLocked(); err != nil {
+			h.log.LogAttrs(context.Background(), slog.LevelError, "failed to send format list", slog.Any("error", err))
+		}
+	} else {
+		h.mu.Unlock()
+	}
+	h.offerMu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
 	if unlock != 0 {
 		h.sendResponse(encodeLockClipData(CBUnlockClipData, unlock))
-	}
-	if enabled && ready {
-		h.sendFormatList()
 	}
 	h.notifyClipboardStatus()
 }
@@ -633,23 +641,6 @@ func (h *Handler) advertisedFormatsLocked() []FormatListEntry {
 		formats = append(formats, FormatListEntry{FormatID: CFDIB})
 	}
 	return formats
-}
-
-// sendFormatList announces what the clipboard holds now, once the channel is
-// ready; before that the handshake's initial list carries it.
-func (h *Handler) sendFormatList() {
-	h.offerMu.Lock()
-	defer h.offerMu.Unlock()
-	h.mu.Lock()
-	// A concurrent local copy may already have sent the first list since
-	// sharing resumed. Do not announce it twice under one offer number.
-	if !h.ready || !h.enabled || h.status.Offered != 0 {
-		h.mu.Unlock()
-		return
-	}
-	if err := h.announceLocked(); err != nil {
-		h.log.LogAttrs(context.Background(), slog.LevelError, "failed to send format list", slog.Any("error", err))
-	}
 }
 
 // encodeFormatListLocked encodes using long or short format names based on negotiation.

@@ -210,7 +210,19 @@ func (state *State) pasteFiles(view *desktopView) bool {
 
 // pasteChord presses Ctrl+V on the remote side and lets go of it.
 func (view *desktopView) pasteChord() {
+	// Shift+Insert may still have Shift down when the server accepts the
+	// offer. Lift it just for Ctrl+V, keeping the physical key tracked so
+	// the next Shift+arrow or Shift+click still extends the selection.
+	shift := desktop.KeyEvent{Key: desktop.KeyShift}
+	held := view.remoteHolds(shift, -1)
+	if held {
+		_ = view.session.SendKey(shift)
+	}
 	view.remoteControlChord('v', false)
+	if held {
+		shift.Down = true
+		_ = view.session.SendKey(shift)
+	}
 }
 
 // offerDesktopFiles makes the list of files and gives it to the remote on a

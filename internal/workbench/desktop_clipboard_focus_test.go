@@ -83,6 +83,34 @@ func TestRDPLocalNotificationDoesNotSwallowNextRemoteCopy(t *testing.T) {
 	}
 }
 
+func TestRDPClipboardTextArrivingWhileWritingFiles(t *testing.T) {
+	remote := newPromisingDesktop()
+	var local string
+	var copied []string
+	var state *State
+	state, _ = fileDesktopState(t, remote, true, Options{
+		ClipboardFiles: func() ([]string, error) { return copied, nil },
+		ClipboardText:  func() (string, error) { return local, nil },
+		SetClipboardFiles: func(paths []string) error {
+			copied = paths
+			state.ClipboardChanged()
+			remote.text, remote.hasText = "newer", true
+			return nil
+		},
+		SetClipboardText: func(value string) error {
+			copied = nil
+			local = value
+			return nil
+		},
+	})
+	remote.received = []desktop.ReceivedFiles{{Paths: copiedFiles(t, "older.txt"), Files: 1}}
+	state.Wake()
+	state.Wake()
+	if local != "newer" || len(copied) != 0 || len(remote.offered()) != 0 {
+		t.Fatalf("clipboard text = %q, files = %v, echoed = %v", local, copied, remote.offered())
+	}
+}
+
 func TestRDPClipboardStatusTracksTheOffer(t *testing.T) {
 	state, session, remote := confirmingDesktopState(t, false)
 	view, messages := session.desk, state.messages.Desktop

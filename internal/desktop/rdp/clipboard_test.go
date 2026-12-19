@@ -38,6 +38,44 @@ func TestClipboardInvalidationDiscardsDeliveredAndInFlightText(t *testing.T) {
 	}
 }
 
+func TestNewRemoteCopySupersedesQueuedFilesBeforeWake(t *testing.T) {
+	session := &Session{client: &rdpcore.Client{}, sharing: true}
+	session.beginRemoteCopy(false, true)
+	session.onClipboardFiles(rdpcore.ClipboardFiles{Paths: []string{"old.txt"}}, nil)
+	session.beginRemoteCopy(true, false)
+	session.onClipboardText("new text")
+	if _, ok := session.RemoteFiles(); ok {
+		t.Fatal("an old download took priority over newer text")
+	}
+	if text, ok := session.RemoteClipboard(); !ok || text != "new text" {
+		t.Fatalf("new remote text = %q, %v", text, ok)
+	}
+
+	session.beginRemoteCopy(false, true)
+	session.onFileList([]rdpcore.ClipboardFile{{Name: "old.txt"}}, 0, nil)
+	session.beginRemoteCopy(false, false) // a private format or picture
+	if _, ok := session.RemoteFileList(); ok {
+		t.Fatal("the window would promise a superseded file list")
+	}
+}
+
+func TestRemoteFilesFromAnEarlierCopyCannotReplaceTheCurrentOne(t *testing.T) {
+	session := &Session{client: &rdpcore.Client{}, sharing: true}
+	session.beginRemoteCopy(false, true)
+	session.onClipboardFiles(rdpcore.ClipboardFiles{Generation: 42, Paths: []string{"old.txt"}}, nil)
+	session.onFileList([]rdpcore.ClipboardFile{{Name: "old.txt"}}, 42, nil)
+	if _, ok := session.RemoteFiles(); ok {
+		t.Fatal("a download from a previous generation was delivered")
+	}
+	if _, ok := session.RemoteFileList(); ok {
+		t.Fatal("a previous file list was delivered")
+	}
+	session.onFileList([]rdpcore.ClipboardFile{{Name: "current.txt"}}, 0, nil)
+	if list, ok := session.RemoteFileList(); !ok || list.Files[0].Name != "current.txt" {
+		t.Fatalf("the current list was not delivered: %+v, %v", list, ok)
+	}
+}
+
 func TestTranslateClipboardError(t *testing.T) {
 	cases := []struct {
 		name string
