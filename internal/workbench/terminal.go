@@ -3429,19 +3429,14 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 			return gfx.EventResult{Handled: true, Repaint: menu.Wheel(event)}
 		}
 	}
-	if state.modal == modalNewHost && state.editor.groupPicker.control.Open {
-		p := &state.editor.groupPicker
-		return gfx.EventResult{Handled: true, Repaint: pointInRect(event.X, event.Y, p.popup) && p.control.Wheel(event)}
+	if result, handled := state.scrollHostFormPicker(event); handled {
+		return result
 	}
 	if state.modal == modalModuleWindows {
 		return state.moduleWindowsDialogScroll(event)
 	}
 	if state.modal == modalSFTPColumns {
 		return state.sftpColumnSettingsScroll(event)
-	}
-	if state.modal == modalNewHost && state.editor.tagPicker.control.Open {
-		p := &state.editor.tagPicker
-		return gfx.EventResult{Handled: true, Repaint: pointInRect(event.X, event.Y, p.popup) && p.control.Wheel(event)}
 	}
 	if result, handled := state.remoteProcessWheel(event); handled {
 		return result
