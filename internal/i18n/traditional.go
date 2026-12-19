@@ -193,6 +193,7 @@ var TraditionalMessages = Messages{
 		SummaryAllMain:     "全部預設在主視窗內",
 		SummaryDetachedFmt: "%d / %d 項預設獨立視窗",
 		ResetAllMain:       "全部設為主視窗",
+		ResetDefaults:      "還原預設",
 		ModeMain:           "主視窗內",
 		ModeWindow:         "獨立視窗",
 		SFTPWorkspace:      "檔案傳輸工作區",
