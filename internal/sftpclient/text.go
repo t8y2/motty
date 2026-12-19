@@ -106,6 +106,9 @@ func (worker *Worker) replaceDocumentBytes(client Remote, remotePath string, con
 	if !exists || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("%w: %s", ErrRemoteChanged, remotePath)
 	}
+	if worker.directOverwriteMode() {
+		return worker.replaceDocumentInPlace(client, advanced, remotePath, content, revision, limit, generation)
+	}
 	err = worker.replaceDocumentAtomically(client, advanced, remotePath, content, revision, limit, info, generation)
 	if !errors.Is(err, errEditOwnerUnpreserved) && !errors.Is(err, os.ErrPermission) {
 		return err

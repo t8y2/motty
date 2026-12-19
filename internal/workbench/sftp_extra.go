@@ -47,6 +47,7 @@ var (
 	hitSettingsParallel2            = tree.ID(sftpHits, "settings-parallel2")
 	hitSettingsParallel4            = tree.ID(sftpHits, "settings-parallel4")
 	hitSettingsKeepTimesToggle      = tree.ID(sftpHits, "settings-keep-times")
+	hitSettingsDirectOverwrite      = tree.ID(sftpHits, "settings-direct-overwrite")
 	hitSettingsFollowToggle         = tree.ID(sftpHits, "settings-follow")
 	hitSettingsTerminalFollowToggle = tree.ID(sftpHits, "settings-terminal-follow")
 	hitSettingsPathBreadcrumbs      = tree.ID(sftpHits, "settings-path-breadcrumbs")
@@ -578,6 +579,7 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 			settingsChoiceRow(page, m.FilesParallel, "", &state.sftpParallel, settingsParallelChoices[:], state.settingsParallelLabel,
 				func() { state.applySFTPSettings(); state.save() }, nil)
 			page.toggleRow(m.FilesKeepTimes, m.FilesKeepTimesDescription, !state.sftpKeepTimesOff, hitSettingsKeepTimesToggle)
+			page.toggleRow(m.FilesDirectOverwrite, m.FilesDirectOverwriteDescription, state.sftpDirectOverwrite, hitSettingsDirectOverwrite)
 			page.toggleRow(m.FilesDropRZ, m.FilesDropRZDescription, !state.sftpDropRZOff, hitSettingsDropRZ)
 		})
 		page.group(sec.SettingsSecDownload, func() {
@@ -674,6 +676,10 @@ func (state *State) clickFilesSettings(id gfx.ID) bool {
 		state.sftpKeepTimesOff = !state.sftpKeepTimesOff
 		state.applySFTPSettings()
 		state.save()
+	case hitSettingsDirectOverwrite:
+		state.sftpDirectOverwrite = !state.sftpDirectOverwrite
+		state.applySFTPSettings()
+		state.save()
 	case hitSettingsFollowToggle:
 		session, _ := state.sessionByIDPointer(state.activeSessionID)
 		state.toggleSFTPFollow(session)
@@ -692,25 +698,108 @@ func (state *State) clickFilesSettings(id gfx.ID) bool {
 	return true
 }
 
-// applySFTPSettings gives every open file panel the current transfer settings.
+// applySFTPSettings gives every open file panel and remote document editor the
+// current transfer settings.
 func (state *State) applySFTPSettings() {
 	if w := state.sftpWorkspace; w != nil && !w.closed {
 		for _, tab := range w.allTabs() {
-			if !tab.isLocal() && tab.view != nil && tab.view.worker != nil {
-				state.configureSFTPWorker(tab.view)
+			if tab.isLocal() {
+				continue
+			}
+			if tab.view != nil {
+				state.configureSFTPWorkerForHost(tab.view, tab.session.host)
+			}
+			if tab.hostView != nil && tab.hostView != tab.view {
+				state.configureSFTPWorkerForHost(tab.hostView, tab.session.host)
 			}
 		}
 	}
 	for index := range state.sessions {
-		if view := state.sessions[index].files; view != nil && view.worker != nil {
-			state.configureSFTPWorker(view)
+		if view := state.sessions[index].files; view != nil {
+			state.configureSFTPWorkerForHost(view, state.sessions[index].host)
 		}
+	}
+	for _, document := range state.fileWindows.documents {
+		state.configureDocumentWorker(document)
 	}
 }
 
+func (catalog *hostCatalog) sftpDirectOverwriteFor(host Host) bool {
+	if catalog == nil {
+		return host.SFTPDirectOverwrite
+	}
+	return catalog.sftpDirectOverwrite || host.SFTPDirectOverwrite
+}
+
+func (state *State) sftpDirectOverwriteForView(view *sftpView) bool {
+	if view == nil || view.container {
+		return false
+	}
+	return state.sftpDirectOverwrite || view.hostDirectOverwrite
+}
+
+func (state *State) configureSFTPWorkerForHost(view *sftpView, host Host) {
+	if view == nil {
+		return
+	}
+	view.hostDirectOverwrite = host.SFTPDirectOverwrite
+	state.configureSFTPWorker(view)
+}
+
 func (state *State) configureSFTPWorker(view *sftpView) {
+	if view == nil || view.worker == nil {
+		return
+	}
 	view.worker.SetParallel(state.sftpParallel)
 	view.worker.SetPreserveTimes(!state.sftpKeepTimesOff)
+	view.worker.SetDirectOverwrite(state.sftpDirectOverwriteForView(view))
+}
+
+func (state *State) configureDocumentWorker(document *fileDocument) {
+	if document == nil || document.local || document.closed || document.worker == nil {
+		return
+	}
+	document.worker.SetDirectOverwrite(state.sftpDirectOverwriteForView(document.view))
+}
+
+func (state *State) catalogHostForSession(session *Session) (Host, bool) {
+	if session == nil {
+		return Host{}, false
+	}
+	if session.HostID != 0 {
+		if host, ok := state.hostByID(session.HostID); ok {
+			return host, true
+		}
+	}
+	if session.host.CatalogID != "" {
+		if host, ok := state.hostByCatalogID(session.host.CatalogID); ok {
+			return host, true
+		}
+	}
+	return Host{}, false
+}
+
+// syncOpenSFTPDirectOverwrite reconciles open sessions and dual-pane SFTP tabs
+// with the latest catalog host SFTPDirectOverwrite flags and pushes current
+// SFTP transfer settings to every live file and document worker.
+func (state *State) syncOpenSFTPDirectOverwrite() {
+	for index := range state.sessions {
+		session := &state.sessions[index]
+		if host, ok := state.catalogHostForSession(session); ok {
+			session.host.SFTPDirectOverwrite = host.SFTPDirectOverwrite
+		}
+	}
+	if w := state.sftpWorkspace; w != nil && !w.closed {
+		for _, tab := range w.allTabs() {
+			if tab.isLocal() {
+				continue
+			}
+			if host, ok := state.catalogHostForSession(&tab.session); ok {
+				tab.session.host.SFTPDirectOverwrite = host.SFTPDirectOverwrite
+			}
+		}
+	}
+	state.applySFTPSettings()
 }
 
 // ---- painting ----
@@ -786,6 +875,7 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 		state.sftpParallel = saved.SFTPParallel
 	}
 	state.sftpKeepTimesOff = saved.SFTPKeepTimes == "off"
+	state.sftpDirectOverwrite = saved.SFTPDirectOverwrite
 	state.sftpFollowOff = saved.SFTPFollow == "off"
 	state.sftpTerminalFollow = saved.SFTPTerminalFollow
 	state.sftpPathInput = saved.SFTPPathInput

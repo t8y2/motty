@@ -139,10 +139,10 @@ func (state *State) startSessionContainerWorker(session *Session, location *sftp
 		return sftpclient.OpenContainer(runner), nil
 	}
 	view.openFiles = openFiles
-	view.worker = sftpclient.NewWorker(openFiles, state.notifyForView(session, view))
-	state.configureSFTPWorker(view)
 	view.container = true
 	view.local = false
+	view.worker = sftpclient.NewWorker(openFiles, state.notifyForView(session, view))
+	state.configureSFTPWorker(view)
 	state.adoptContainerFiles(view)
 }
 

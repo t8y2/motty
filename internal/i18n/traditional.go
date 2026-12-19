@@ -3098,6 +3098,8 @@ var traditionalTools = ToolsMessages{
 	FilesRevealMissingFmt:           "此資料夾中沒有 %s",
 	FilesKeepTimes:                  "保留修改時間",
 	FilesKeepTimesDescription:       "傳輸後的檔案沿用原檔案的修改時間。權限始終保留。",
+	FilesDirectOverwrite:            "SFTP 上傳直接覆寫目標檔案",
+	FilesDirectOverwriteDescription: "預設關閉。略過暫存檔與重新命名，直接向目標檔案串流寫入（同時用於遠端編輯儲存），相容受限堡壘機並保留既有檔案 inode。中斷時寫入不具原子性且不支援斷點續傳。",
 	FilesFollow:                     "跟隨終端機所在目錄",
 	FilesLocateFromTerminal:         "定位到目前終端機目錄",
 	FilesLocateTerminal:             "定位終端機到目前目錄",

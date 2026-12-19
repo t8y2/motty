@@ -248,7 +248,7 @@ func (w *sftpWindow) resumeHostTab(tab *sftpPaneTab) {
 	view.openFiles = func() (sftpclient.Remote, error) { return openRemoteFiles(connection, mode) }
 	view.worker = sftpclient.NewWorker(view.openFiles, state.notifyForView(&tab.session, view))
 	view.adoptSFTPFilenameEncoding(tab.session.host.Encoding)
-	state.configureSFTPWorker(view)
+	state.configureSFTPWorkerForHost(view, tab.session.host)
 	// The pool and the open documents were reading through the connection the tab
 	// is no longer on, so they move to the one it is.
 	state.adoptContainerFiles(view)

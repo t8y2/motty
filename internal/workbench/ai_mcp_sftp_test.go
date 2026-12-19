@@ -411,6 +411,76 @@ func TestMCPHTTPBinarySFTP(t *testing.T) {
 		}
 	})
 
+	t.Run("revoke directory during upload write with direct overwrite enabled", func(t *testing.T) {
+		prevGlobal := state.sftpDirectOverwrite
+		session, ok := state.sessionByIDPointer(state.activeSessionID)
+		if !ok {
+			t.Fatal("active session missing")
+		}
+		prevHost := session.host.SFTPDirectOverwrite
+		state.sftpDirectOverwrite = true
+		session.host.SFTPDirectOverwrite = true
+		t.Cleanup(func() {
+			state.sftpDirectOverwrite = prevGlobal
+			session.host.SFTPDirectOverwrite = prevHost
+		})
+
+		blocked := revocableDesktopSFTPUploadRemote{
+			revocableDesktopSFTPRemote: &revocableDesktopSFTPRemote{
+				workbenchSFTPRemote: remote.workbenchSFTPRemote,
+				started:             make(chan struct{}), closed: make(chan struct{}),
+			},
+			opened: make(chan string, 1), stall: true,
+		}
+		t.Cleanup(func() { _ = blocked.Close() })
+		const target = "/direct-isolated-target.zip"
+		remote.mu.Lock()
+		remote.files[target] = []byte("keep-before-revocation")
+		remote.entries["/"] = append(remote.entries["/"], workbenchFileInfo{name: "direct-isolated-target.zip", size: 22, mode: 0o644, when: time.Unix(1_700_000_000, 0)})
+		remote.mu.Unlock()
+		conn.mu.Lock()
+		conn.sftp, conn.sftpErr = blocked, nil
+		conn.mu.Unlock()
+
+		replaceArgs := args(src, target)
+		replaceArgs["existing"] = "replace"
+		if r := call("sftp_upload", replaceArgs); r.IsError {
+			t.Fatal(r.Content[0].Text)
+		}
+		waitDesktopSFTPStarted(t, state, blocked.started)
+		state.Click(hitAISetMCPTransferClear)
+		state.Wake()
+		waitDesktopSFTPState(t, state, hub, "canceled")
+
+		remote.mu.Lock()
+		got := string(remote.files[target])
+		remote.mu.Unlock()
+		if got != "keep-before-revocation" {
+			t.Fatalf("revoked upload modified destination under direct overwrite: got %q", got)
+		}
+		oldStage := <-blocked.opened
+		if oldStage == target || !strings.Contains(oldStage, ".motty.") {
+			t.Fatalf("isolated upload bypassed staging under direct overwrite: opened %q", oldStage)
+		}
+
+		state.Click(hitAISetMCPTransferChoose)
+		state.Wake()
+		retry := blocked
+		retry.stall = false
+		conn.mu.Lock()
+		conn.sftp = retry
+		conn.mu.Unlock()
+		wait("sftp_upload", src, target, "completed", true)
+		select {
+		case stage := <-blocked.opened:
+			if stage == oldStage || stage == target {
+				t.Fatalf("retry upload reused canceled stage or bypassed staging: stage=%q oldStage=%q", stage, oldStage)
+			}
+		default:
+			t.Fatal("retry upload did not open an isolated staging file")
+		}
+	})
+
 	t.Run("revoke directory during transfer", func(t *testing.T) {
 		blocked := &revocableDesktopSFTPRemote{workbenchSFTPRemote: remote.workbenchSFTPRemote,
 			started: make(chan struct{}), closed: make(chan struct{})}

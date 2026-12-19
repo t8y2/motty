@@ -692,6 +692,14 @@ func (state *State) replaceHost(index int, previous, updated Host) {
 			tunnel.session.Address = state.sessionAddress(updated)
 		}
 	}
+	if w := state.sftpWorkspace; w != nil && !w.closed {
+		for _, tab := range w.allTabs() {
+			if !tab.isLocal() && (tab.session.HostID == updated.ID || (updated.CatalogID != "" && tab.session.host.CatalogID == updated.CatalogID)) {
+				tab.session.host.SFTPDirectOverwrite = updated.SFTPDirectOverwrite
+			}
+		}
+	}
+	state.applySFTPSettings()
 	state.rebuildTabOptions()
 	state.refreshForwards()
 	state.refreshProxies()

@@ -146,6 +146,11 @@ func (b *agentBackend) queueTransfer(ctx context.Context, args tools.TransferArg
 	if access := b.currentAccess(); !access.writes() || len(access.roots) == 0 {
 		return gate.Transfer{}, errors.New("transfers require full access and at least one allowed directory")
 	}
+	if b.stateKnown {
+		b.refreshMu.Lock()
+		b.refreshCatalog()
+		b.refreshMu.Unlock()
+	}
 	host, err := b.resolve(args.Session)
 	if err != nil {
 		return gate.Transfer{}, err
@@ -306,6 +311,7 @@ func (b *agentBackend) runTransfer(ctx context.Context, task *agentTransfer, hos
 	}
 	worker := sftpclient.NewWorker(func() (sftpclient.Remote, error) { return remote, nil }, nil)
 	worker.SetParallel(1)
+	worker.SetDirectOverwrite(b.view.Load().sftpDirectOverwriteFor(host))
 	defer func() { worker.Close(); <-worker.Done() }()
 	policy := sftpclient.ExistingFail
 	switch args.Existing {

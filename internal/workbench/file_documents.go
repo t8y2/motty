@@ -244,6 +244,9 @@ func (state *State) openFileWindow(view *sftpView, location string, local bool) 
 func (d *fileDocument) openRemoteWorker(open func() (sftpclient.Remote, error)) {
 	worker := sftpclient.NewWorker(open, func() {})
 	d.worker = worker
+	if d.owner != nil {
+		d.owner.configureDocumentWorker(d)
+	}
 	go func() {
 		for result := range worker.Results() {
 			if result.Operation == sftpclient.OperationOpenDocument {

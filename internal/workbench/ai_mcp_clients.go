@@ -307,6 +307,11 @@ func (c *httpAgentClients) refresh() {
 	defer c.mu.Unlock()
 	for _, client := range c.active {
 		_ = client.backend.refreshAccess()
+		if client.backend.stateKnown {
+			client.backend.refreshMu.Lock()
+			client.backend.refreshCatalog()
+			client.backend.refreshMu.Unlock()
+		}
 	}
 }
 

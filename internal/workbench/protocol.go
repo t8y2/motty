@@ -285,9 +285,10 @@ type savedTransport struct {
 	RemoteLogPaths       []remoteLogPath `json:"remote_log_paths,omitempty"`
 	// Transfer is "sftp" or "scp" for an SSH host whose file panel does not
 	// choose by itself.
-	Transfer        string `json:"transfer,omitempty"`
-	SFTPLocalStart  string `json:"sftp_local_start,omitempty"`
-	SFTPRemoteStart string `json:"sftp_remote_start,omitempty"`
+	Transfer            string `json:"transfer,omitempty"`
+	SFTPDirectOverwrite bool   `json:"sftp_direct_overwrite,omitempty"`
+	SFTPLocalStart      string `json:"sftp_local_start,omitempty"`
+	SFTPRemoteStart     string `json:"sftp_remote_start,omitempty"`
 	// ViaSSH and Clipboard are a remote desktop host's (VNC or RDP): reached
 	// through an SSH connection to the same machine, and sharing the clipboard
 	// with the remote desktop. Console is an RDP host's: connect to the server's
@@ -444,6 +445,7 @@ func (host Host) transport() savedTransport {
 	transport.SSHOptions = host.SSHOptions.Clone()
 	transport.IdentitiesOnly = host.IdentitiesOnly
 	transport.SFTPLocalStart, transport.SFTPRemoteStart = host.SFTPLocalStart, host.SFTPRemoteStart
+	transport.SFTPDirectOverwrite = host.SFTPDirectOverwrite && !host.bootTerminal()
 	transport.ShareTabs = host.ShareTabs && !host.bootTerminal()
 	transport.ForwardX11, transport.AgentForward, transport.NoHistory, transport.AutoRecord, transport.Transfer = host.ForwardX11, host.AgentForward, host.NoHistory, host.AutoRecord, host.savedTransfer()
 	transport.InteractiveOnly, transport.DeviceConsole = host.InteractiveOnly, host.DeviceConsole
@@ -544,6 +546,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 			host.Backspace = restoredBackspace(transport.Backspace)
 		}
 		host.SFTPLocalStart, host.SFTPRemoteStart = transport.SFTPLocalStart, transport.SFTPRemoteStart
+		host.SFTPDirectOverwrite = transport.SFTPDirectOverwrite && !host.bootTerminal()
 		return host.applyTransfer(transport.Transfer) && host.applyAlgo(transport.Algorithms, transport.AlgorithmList)
 	case "telnet":
 		host.Protocol, host.Credential = protocolTelnet, ""

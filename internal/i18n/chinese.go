@@ -3099,6 +3099,8 @@ var chineseTools = ToolsMessages{
 	FilesRevealMissingFmt:           "此文件夹中没有 %s",
 	FilesKeepTimes:                  "保留修改时间",
 	FilesKeepTimesDescription:       "传输后的文件沿用原文件的修改时间。权限始终保留。",
+	FilesDirectOverwrite:            "SFTP 上传直接覆写目标文件",
+	FilesDirectOverwriteDescription: "默认关闭。跳过临时文件与重命名，直接向目标文件流式写入（同时用于远程编辑保存），兼容受限堡垒机并保留已有文件 inode。中断时写入不具原子性且不支持断点续传。",
 	FilesFollow:                     "跟随终端所在目录",
 	FilesLocateFromTerminal:         "定位到当前终端目录",
 	FilesLocateTerminal:             "定位终端到当前目录",

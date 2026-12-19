@@ -70,6 +70,7 @@ type hostCatalog struct {
 	// sshAgent is the ssh-agent connections offer their keys to.
 	sshAgent            agentChoice
 	connectionKeepAlive time.Duration
+	sftpDirectOverwrite bool
 	// systemUser is the login used for a host that names none.
 	systemUser string
 	// agentHosts holds the catalog ids of the hosts an agent may use without a
@@ -954,6 +955,7 @@ func catalogFromSavedKeeping(saved savedState, systemUser string, messages keyMe
 		agentHostMode: agentHostModeFromSaved(saved.AgentHostMode),
 	}
 	catalog.connectionTimeout, catalog.connectionKeepAlive = connectionTimes(saved)
+	catalog.sftpDirectOverwrite = saved.SFTPDirectOverwrite
 	catalog.sshAgent = agentChoiceFromSaved(saved.SSHAgent, saved.SSHAgentPath)
 	catalog.indexHosts()
 	return catalog

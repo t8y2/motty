@@ -1353,7 +1353,7 @@ func (tab *sftpPaneTab) startBrowser() {
 	tab.view.openFiles = func() (sftpclient.Remote, error) { return openRemoteFiles(connection, mode) }
 	tab.view.worker = sftpclient.NewWorker(tab.view.openFiles, state.notifyForView(&tab.session, tab.view))
 	tab.view.adoptSFTPFilenameEncoding(tab.session.host.Encoding)
-	state.configureSFTPWorker(tab.view)
+	state.configureSFTPWorkerForHost(tab.view, tab.session.host)
 	remote := tab.initialPath
 	host := tab.session.host
 	_, remoteStart := hostStartupFolders(host)
@@ -1511,7 +1511,7 @@ func (tab *sftpPaneTab) reconnectBrowser(source *Session) {
 	tab.view.openFiles = func() (sftpclient.Remote, error) { return openRemoteFiles(connection, mode) }
 	tab.view.worker = sftpclient.NewWorker(tab.view.openFiles, state.notifyForView(&tab.session, tab.view))
 	tab.view.adoptSFTPFilenameEncoding(tab.session.host.Encoding)
-	state.configureSFTPWorker(tab.view)
+	state.configureSFTPWorkerForHost(tab.view, tab.session.host)
 
 	tab.view.resetSharedFiles()
 	for _, document := range state.fileWindows.documents {

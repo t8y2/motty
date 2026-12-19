@@ -51,8 +51,9 @@ func (backend *aiBackend) UploadSelected(ctx context.Context, args tools.Selecte
 		return gate.Transfer{}, errors.New("selected local file changed; select it again")
 	}
 	type connection struct {
-		conn     Connection
-		transfer transferMode
+		conn            Connection
+		transfer        transferMode
+		directOverwrite bool
 	}
 	target, err := aiCall(backend.state, ctx, func() (connection, error) {
 		session, err := backend.session(args.Session)
@@ -62,7 +63,11 @@ func (backend *aiBackend) UploadSelected(ctx context.Context, args tools.Selecte
 		if !session.hasServer() || session.conn == nil || session.phase != sshconn.PhaseConnected {
 			return connection{}, errors.New(errSFTPNeedsSSH)
 		}
-		return connection{conn: session.conn, transfer: session.host.Transfer}, nil
+		return connection{
+			conn:            session.conn,
+			transfer:        session.host.Transfer,
+			directOverwrite: backend.state.sftpDirectOverwriteFor(session.host),
+		}, nil
 	})
 	if err != nil {
 		return gate.Transfer{}, err
@@ -106,6 +111,7 @@ func (backend *aiBackend) UploadSelected(ctx context.Context, args tools.Selecte
 		}
 	})
 	defer worker.Close()
+	worker.SetDirectOverwrite(target.directOverwrite)
 	var queued bool
 	if file.picked != nil {
 		picked := &pickedFile{file: *file.picked}
