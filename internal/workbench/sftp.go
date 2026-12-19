@@ -2447,6 +2447,18 @@ func (state *State) abandonSFTPDelete(view *sftpView, notify bool) {
 	state.fileOpenNotice(view.detached, state.messages.SFTPDeleteSelectionTitle, state.messages.SFTPDeleteSelectionPartial, components.ToastWarning)
 }
 
+// abandonSFTPWork settles everything whose result only the worker being closed
+// could report: a remote deletion, an extraction and a compression. Both
+// reconnect paths call it before the old worker goes, so a pane keeps no
+// progress that nothing will ever finish.
+func (state *State) abandonSFTPWork(view *sftpView, notify bool) {
+	state.abandonSFTPDelete(view, notify)
+	if view.cancelExtract != nil {
+		view.cancelExtract()
+	}
+	view.extracting, view.compression, view.cancelExtract = false, nil, nil
+}
+
 // resetSFTPDelete forgets the bookkeeping of one removal. The confirmation's
 // entries are already gone by the time this runs.
 func (state *State) resetSFTPDelete(view *sftpView) {

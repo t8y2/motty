@@ -286,10 +286,11 @@ func (w *sftpWindow) declareWindowBody() {
 	if queue > 0 {
 		w.declareQueue(queueRect, gfx.Rect{})
 	}
-	if w.view.bookmark.open {
-		w.placeBrowser().declareBookmarkDialog()
+	view := w.dialogView()
+	if view.bookmark.open {
+		w.placeBrowserFor(view).declareBookmarkDialog()
 	}
-	if view := w.dialogView(); view.dialog != sftpDialogNone {
+	if view.dialog != sftpDialogNone {
 		w.owner.declareSFTPDialog(gfx.Rect{Width: size.Width, Height: size.Height}, view)
 	}
 	w.owner.declareSFTPFileProperties(gfx.Rect{Width: size.Width, Height: size.Height}, &w.fileProperties)
@@ -341,7 +342,9 @@ func (w *sftpWindow) declarePanes(body gfx.Rect, firstLocal bool, parts bool) {
 // raises. They are page dialogs, so their buttons are the application's identities.
 func (w *sftpWindow) declareConfirmations() {
 	m := w.owner.messages
-	w.owner.declareTransferConflict(w.view)
+	if view := w.conflictView(); view != nil {
+		w.owner.declareTransferConflict(view)
+	}
 	if w.closeConfirm {
 		dialog := ui.Dialog(ui.DialogSpec{
 			Title: m.SFTPWindow.CloseTitle, Description: w.closeDescription(), Width: 512,
@@ -357,7 +360,7 @@ func (w *sftpWindow) declareConfirmations() {
 	if w.sudoSFTPOpen && !w.closeConfirm {
 		w.owner.declareStyledSudoDialogActions(&w.sudoSFTP, w.submitSudoSFTP, w.cancelSudoSFTP)
 	}
-	if w.externalConflict != 0 && !w.closeConfirm && !w.sudoSFTPOpen && w.view.dialog == sftpDialogNone {
+	if w.externalConflict != 0 && !w.closeConfirm && !w.sudoSFTPOpen && !w.anyDialog() {
 		if edit := w.owner.editByID(w.externalConflict); edit != nil {
 			tools := m.Tools
 			dialog := ui.Dialog(ui.DialogSpec{
@@ -723,8 +726,10 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch) {
 				}
 				icon(hitSFTPBookmarkList, iconChevronDown, m.SFTPWindow.DirectoryFavorites, false, iconButtonQuiet)
 				// A favorite with a server folder is kept for its connection, which a
-				// host that was never saved cannot be identified by.
-				icon(hitSFTPBookmarkToggle, star, hint, folder.path == "" || view.busy || !w.paneConnected(local) || w.session.host.CatalogID == "", iconButtonQuiet)
+				// host that was never saved cannot be identified by. A pane borrowing
+				// another server keeps it for that server's connection.
+				session := w.paneSession(local)
+				icon(hitSFTPBookmarkToggle, star, hint, folder.path == "" || view.busy || !w.paneConnected(local) || session == nil || session.host.CatalogID == "", iconButtonQuiet)
 			}
 			if !remote && local {
 				star, hint := uint8(iconStar), m.SFTPWindow.FavoriteAdd
@@ -982,6 +987,13 @@ func (w *sftpWindow) windowMenuRows() menuRows {
 	}
 	remote, view := w.paneRemote(local), w.paneView(local)
 	rows := w.owner.sftpMenuRows(session, view)
+	if view != w.view || !remote {
+		// Sudo switches the window's own connection, so only the window's own
+		// server pane offers it: a borrowed pane and this computer's folder
+		// share the window's view, and the toolbar shows the switch on the
+		// window's own right pane only.
+		rows.drop(hitSFTPMenuSudo)
+	}
 	protected := view.compressionProtectsSelection(local)
 	for i := range rows.count {
 		entry := rows.entry(i)
@@ -1020,17 +1032,18 @@ func (w *sftpWindow) windowMenuRows() menuRows {
 // declarePlacesMenu declares the places menu under the trigger that opened it,
 // on the side that did.
 func (w *sftpWindow) declarePlacesMenu() {
-	if !w.view.bookmarksOpen {
+	view := w.placesView()
+	if view == nil {
 		return
 	}
-	side := sideIndex(w.view.places.local)
+	side := sideIndex(view.places.local)
 	if !w.ui.placesAnchor[side].Valid() {
 		return
 	}
 	// The menu hangs off the chevron at the pane's right end and never grows
 	// wider than its pane, so it stays over the side whose favorites it lists.
 	most := min(sftpPlacesMenuWidth, w.ui.panes[side].bounds.Width)
-	w.placeBrowser().declareDirectoryPlaces(w.ui.placesAnchor[side], ui.End, most)
+	w.placeBrowserFor(view).declareDirectoryPlaces(w.ui.placesAnchor[side], ui.End, most)
 }
 
 // declareWindowMenu declares the file list's right-click menu, open at the point
@@ -1044,7 +1057,7 @@ func (w *sftpWindow) declareWindowMenu() {
 }
 
 func (w *sftpWindow) paintDrag(canvas *gfx.Canvas) {
-	local, target, row, valid := w.dropTarget(w.drag.at.X, w.drag.at.Y, w.drag.fromLocal)
+	local, target, row, valid := w.dropTarget(w.drag.at.X, w.drag.at.Y, w.drag.fromLeft)
 	if valid {
 		bounds := w.ui.list[sideIndex(local)]
 		if row >= 0 {
@@ -1053,9 +1066,15 @@ func (w *sftpWindow) paintDrag(canvas *gfx.Canvas) {
 		}
 		canvas.Clip(w.ui.list[sideIndex(local)])
 		defer canvas.Unclip()
+		// The hint follows the two folders' kinds, not the panes' sides: a
+		// borrowed pane can put a server on the left and this computer on the
+		// right, and a drop between two servers is a copy.
 		label, glyph := w.owner.messages.SFTPWindow.DropDownloadHint, uint8(iconDownload)
-		if w.drag.fromLocal {
+		switch {
+		case !w.paneRemote(w.drag.fromLeft):
 			label, glyph = w.owner.messages.SFTPWindow.DropUploadHint, iconSFTPUpload
+		case w.paneRemote(local):
+			label, glyph = w.owner.messages.SFTPWindow.DropCopyHint, iconCopy
 		}
 		w.owner.paintSFTPTransferDrop(canvas, bounds, label, target, glyph)
 		return
@@ -1076,7 +1095,7 @@ func (w *sftpWindow) paintDrag(canvas *gfx.Canvas) {
 
 // paintForeignDrag paints the pane another window's file drag would land in.
 func (w *sftpWindow) paintForeignDrag(canvas *gfx.Canvas) {
-	side := sideIndex(w.foreign.local)
+	side := sideIndex(w.foreign.left)
 	if w.ui.list[side].Width <= 0 {
 		return
 	}
@@ -1087,9 +1106,9 @@ func (w *sftpWindow) paintForeignDrag(canvas *gfx.Canvas) {
 	}
 	label, glyph := w.owner.messages.SFTPWindow.DropUploadHint, uint8(iconSFTPUpload)
 	switch {
-	case !w.foreign.fromLocal && w.foreign.local:
+	case !w.foreign.fromLocal && !w.paneRemote(w.foreign.left):
 		label, glyph = w.owner.messages.SFTPWindow.DropDownloadHint, iconDownload
-	case !w.foreign.fromLocal && !w.foreign.local:
+	case !w.foreign.fromLocal && w.paneRemote(w.foreign.left):
 		label, glyph = w.owner.messages.SFTPWindow.DropCopyHint, iconCopy
 	}
 	canvas.Clip(w.ui.list[side])

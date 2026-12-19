@@ -16,7 +16,11 @@ func (w *sftpWindow) headerMenu() (int, bool) {
 }
 func (w *sftpWindow) headerMenuOpen() bool { _, ok := w.headerMenu(); return ok }
 func (w *sftpWindow) closeHeaderMenu() {
-	w.view.lfolder.headerMenuOpen, w.view.sftpFolder.headerMenuOpen = false, false
+	for _, view := range w.windowViews() {
+		if view != nil {
+			view.lfolder.headerMenuOpen, view.sftpFolder.headerMenuOpen = false, false
+		}
+	}
 }
 
 func (w *sftpWindow) targetSide(id gfx.ID) (bool, bool) {

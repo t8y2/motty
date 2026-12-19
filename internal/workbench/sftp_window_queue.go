@@ -192,7 +192,7 @@ func (w *sftpWindow) queueDetailsAllowed() bool {
 	return !w.drag.armed && !w.drag.active && !view.split.Dragging() &&
 		(view.queueScroll == nil || !view.queueScroll.Dragging()) &&
 		!view.menuOpen && !w.headerMenuOpen() &&
-		!w.view.bookmarksOpen && !w.view.bookmark.open && !w.fileProperties.open &&
+		!w.anyBookmarksOpen() && !w.anyBookmarkOpen() && !w.fileProperties.open &&
 		!w.anyDialog() && !w.closeConfirm && !w.sudoSFTPOpen && w.externalConflict == 0 && !w.transferConflictOpen() &&
 		!(w.window == nil && (state.transfers.open || !state.transferCenterAvailable()))
 }

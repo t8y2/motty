@@ -332,15 +332,15 @@ func (state *State) sftpClipboardShortcut(event gfx.KeyEvent, action shortcutAct
 // clipboard holds are uploaded, and on the local side the copied server files
 // are downloaded.
 func (w *sftpWindow) pasteClipboard() {
-	view := w.view
+	view := w.paneView(w.activeLocal)
 	clip := w.owner.sftpRemoteClipboard()
 	if view.local {
-		target := w.folder(true).path
+		target := w.folder(w.activeLocal).path
 		if target == "" {
 			return
 		}
 		if clip.local && clip.cut {
-			if w.owner.moveLocalEntries(w.view, clip.sourceDir, clip.entries, target) {
+			if w.owner.moveLocalEntries(view, clip.sourceDir, clip.entries, target) {
 				w.owner.setSFTPRemoteClipboard(sftpClipboard{})
 				w.localRefresh = true
 			}
@@ -349,12 +349,12 @@ func (w *sftpWindow) pasteClipboard() {
 		if clip.empty() {
 			return
 		}
-		if w.owner.pasteRemoteClipboardToLocal(w.view, clip, target) {
+		if w.owner.pasteRemoteClipboardToLocal(view, clip, target) {
 			w.localRefresh = true
 		}
 		return
 	}
-	target := w.folder(false).path
+	target := w.folder(w.activeLocal).path
 	if target == "" {
 		return
 	}

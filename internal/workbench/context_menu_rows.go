@@ -117,6 +117,23 @@ func (rows *menuRows) add(item components.ContextMenuItem) {
 	rows.append(menuEntry{item: item})
 }
 
+// drop removes the row with id, and a separator left dangling at the end by
+// removing it.
+func (rows *menuRows) drop(id gfx.ID) {
+	var kept menuRows
+	for index := range rows.count {
+		entry := *rows.entry(index)
+		if !entry.separator && entry.item.ID == id {
+			continue
+		}
+		kept.append(entry)
+	}
+	for kept.count > 0 && kept.entry(kept.count-1).separator {
+		kept.count--
+	}
+	*rows = kept
+}
+
 // addStay adds a row whose choice leaves the menu open.
 func (rows *menuRows) addStay(item components.ContextMenuItem) {
 	rows.add(item)

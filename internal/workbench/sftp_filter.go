@@ -197,8 +197,14 @@ func (state *State) sftpHeaderMenuOwns(id gfx.ID) bool {
 		return false
 	}
 	if w := state.activeSFTPWindow(); w != nil {
-		return state.modal == modalNone && !state.transfers.open && w.view != nil &&
-			w.view.dialog == sftpDialogNone && w.view.editPath == ""
+		// A borrowed pane's dialog or editor covers the page too, so every view
+		// the window shows must be free, not only the window's own.
+		for _, view := range w.windowViews() {
+			if !state.sftpHeaderMenuAvailable(view) {
+				return false
+			}
+		}
+		return true
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
 	return ok && state.sftpHeaderMenuAvailable(session.files)

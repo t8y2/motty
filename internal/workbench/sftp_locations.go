@@ -59,18 +59,54 @@ type sftpPlaceBrowser struct {
 	view    *sftpView
 }
 
+// placeBrowser is the places menu and favorite editor of the pane the user is
+// working in: a borrowed pane keeps its own view and server, so the window's
+// own view is not enough.
 func (w *sftpWindow) placeBrowser() sftpPlaceBrowser {
-	return sftpPlaceBrowser{owner: w.owner, session: &w.session, view: w.view}
+	return w.placeBrowserForSide(w.activeLocal)
+}
+
+// placeBrowserForSide is placeBrowser for one pane, whose server keeps the
+// favorites the menu lists and the editor saves.
+func (w *sftpWindow) placeBrowserForSide(local bool) sftpPlaceBrowser {
+	session := w.paneSession(local)
+	if session == nil {
+		session = &w.session
+	}
+	return sftpPlaceBrowser{owner: w.owner, session: session, view: w.paneView(local)}
+}
+
+// placeBrowserFor is placeBrowserForSide for a view already known: a dialog or
+// popup answers on the pane that opened it.
+func (w *sftpWindow) placeBrowserFor(view *sftpView) sftpPlaceBrowser {
+	session := &w.session
+	if view != nil {
+		for _, local := range [...]bool{true, false} {
+			if view != w.paneView(local) {
+				continue
+			}
+			if pane := w.paneSession(local); pane != nil {
+				session = pane
+				break
+			}
+		}
+	}
+	return sftpPlaceBrowser{owner: w.owner, session: session, view: view}
 }
 
 func (w *sftpWindow) directoryFavorite(local bool) bool {
-	return w.placeBrowser().directoryFavorite(local)
+	// The declaration asks about a side, not the pane the user last acted on.
+	return w.placeBrowserForSide(local).directoryFavorite(local)
 }
-func (w *sftpWindow) editFolderFavorite(local bool) { w.placeBrowser().editFolderFavorite(local) }
+func (w *sftpWindow) editFolderFavorite(local bool) {
+	w.activeLocal = local
+	w.placeBrowser().editFolderFavorite(local)
+}
 func (w *sftpWindow) openDirectoryPlaces(local bool) {
+	w.activeLocal = local
+	w.closeBookmarks()
 	w.placeBrowser().openDirectoryPlaces(local)
 }
-func (w *sftpWindow) clickDirectoryPlace(id gfx.ID) { w.placeBrowser().clickDirectoryPlace(id) }
 
 // sftpFavorite is one row of a side's favorites: a folder of this computer
 // kept on its own, or a favorite the connection keeps.
@@ -94,6 +130,11 @@ func (f sftpFavorite) folder(local bool) string {
 }
 
 func (w sftpPlaceBrowser) folder(local bool) *sftpFolder {
+	// A window's local side is always the window's own local folder, even when
+	// the menu belongs to a pane borrowing another server.
+	if window := w.view.detached; window != nil {
+		return window.folder(local)
+	}
 	if local {
 		return &w.view.lfolder
 	}
@@ -119,7 +160,7 @@ func (w sftpPlaceBrowser) cancelDrag() {
 	w.owner.sftpMenu.open = false
 }
 func (w sftpPlaceBrowser) closeHeaderMenu() {
-	w.view.headerMenuOpen, w.view.lfolder.headerMenuOpen = false, false
+	w.view.headerMenuOpen, w.view.lfolder.headerMenuOpen, w.view.sftpFolder.headerMenuOpen = false, false, false
 }
 func (w sftpPlaceBrowser) navigate(local bool, directory string) {
 	if w.view.detached != nil {

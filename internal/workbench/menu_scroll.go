@@ -109,8 +109,10 @@ func (state *State) menuKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	}
 	if state.sftpHeaderMenuOwns(state.popups.owner) {
 		if w := state.activeSFTPWindow(); w != nil {
-			if w.view == nil || w.view.dialog != sftpDialogNone || w.view.editPath != "" {
-				return gfx.EventResult{}, false
+			for _, view := range w.windowViews() {
+				if !state.sftpHeaderMenuAvailable(view) {
+					return gfx.EventResult{}, false
+				}
 			}
 		} else {
 			session, ok := state.sessionByIDPointer(state.activeSessionID)

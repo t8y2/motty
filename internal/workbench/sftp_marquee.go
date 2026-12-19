@@ -267,18 +267,19 @@ func (w *sftpWindow) marqueePointer(event gfx.PointerEvent) (gfx.EventResult, bo
 				continue
 			}
 			local := side == 0
+			view := w.paneView(local)
 			folder := w.folder(local)
-			if w.view.dialog != sftpDialogNone || folder.searching() || len(folder.rows) == 0 {
+			if view.dialog != sftpDialogNone || folder.searching() || len(folder.rows) == 0 {
 				return gfx.EventResult{}, false
 			}
-			if (!local && w.view.busy) || (local && w.view.localBusy) {
+			if (!local && view.busy) || (local && view.localBusy) {
 				return gfx.EventResult{}, false
 			}
 			if !pointInRect(event.X, event.Y, w.ui.list[side]) {
 				return gfx.EventResult{}, false
 			}
 			w.cancelDrag()
-			w.activeLocal, w.view.local = local, local
+			w.activeLocal, w.view.local = local, !w.paneRemote(local)
 			marquee.begin(folder, local, w.ui.listRows[side], gfx.Point{X: event.X, Y: event.Y}, event.Modifiers)
 			marquee.armed = true
 			return handled, true

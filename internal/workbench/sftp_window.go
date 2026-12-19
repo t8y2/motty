@@ -81,8 +81,8 @@ type sftpWindow struct {
 // window's pane. The highlight is cleared by the drag's source.
 type sftpForeignDrag struct {
 	active    bool
-	fromLocal bool // the source pane is this computer's
-	local     bool // the target pane is this computer's
+	fromLocal bool // the source folder is this computer's, answered by the source window
+	left      bool // the target pane's side, not its folder kind
 	target    string
 	row       int
 }
@@ -389,6 +389,10 @@ func (w *sftpWindow) reconnectPaneView(local bool, source *Session) {
 	}
 	view.transferServer, view.transferAddress = source.Title, source.Address
 	view.transferHost = transferHostFor(source)
+	// A deletion, extraction or compression running on the old worker would
+	// never report back to the view; it is stopped and settled before the
+	// worker goes, exactly as the window's own view does on a reconnect.
+	state.abandonSFTPWork(view, true)
 	if view.worker != nil {
 		view.worker.Interrupt()
 		view.worker.Close()
@@ -487,9 +491,10 @@ func (w *sftpWindow) reconnectBrowser(source *Session) {
 	}
 	endpointChanged := source.Address != "" && prevAddress != "" && source.Address != prevAddress
 
-	// A deletion running on the old worker would never report back to the
-	// view; it is stopped and settled before the worker goes.
-	state.abandonSFTPDelete(w.view, true)
+	// A deletion, extraction or compression running on the old worker would
+	// never report back to the view; it is stopped and settled before the
+	// worker goes.
+	state.abandonSFTPWork(w.view, true)
 	if w.view.worker != nil {
 		w.view.worker.Interrupt()
 		w.view.worker.Close()
@@ -870,27 +875,52 @@ func (w *sftpWindow) anyBookmarkOpen() bool {
 		w.right.view != nil && w.right.view.bookmark.open
 }
 
-// conflictView is the view a transfer conflict prompt hangs on: the pane view
-// that queued the transfer, else the window's own. Its buttons and keys must
-// answer on that view, not on the window's empty prompt.
+// conflictView is the view with a transfer conflict prompt waiting for a
+// choice: a borrowed pane queues its own transfers, so the window's own view is
+// not enough. Its buttons and keys must answer on that view, not on the
+// window's empty prompt. Panes are checked first so a live prompt wins over a
+// stale one on the window's own view.
 func (w *sftpWindow) conflictView() *sftpView {
-	for _, view := range []*sftpView{w.view, w.left.view, w.right.view} {
-		if view != nil && w.owner.transferConflictShowing(view) {
+	for _, view := range []*sftpView{w.left.view, w.right.view, w.view} {
+		if view != nil && len(view.conflictPrompt.targets) > 0 {
 			return view
 		}
 	}
 	return nil
 }
 
-// dialogView is the view whose dialog is open, so its fields and buttons read
-// the pane that opened it.
+// dialogView is the view whose dialog or favorite editor is open, so its
+// fields, buttons and popups read the pane that opened it.
 func (w *sftpWindow) dialogView() *sftpView {
 	for _, pane := range []*sftpPaneTabs{&w.left, &w.right} {
-		if pane.view != nil && (pane.view.dialog != sftpDialogNone || pane.view.rename != nil) {
+		if pane.view != nil && (pane.view.dialog != sftpDialogNone || pane.view.rename != nil || pane.view.bookmark.open) {
 			return pane.view
 		}
 	}
 	return w.view
+}
+
+// placesView is the view whose places menu is open. The menu belongs to the
+// pane that opened it, which may borrow another server's view.
+func (w *sftpWindow) placesView() *sftpView {
+	for _, view := range w.windowViews() {
+		if view != nil && view.bookmarksOpen {
+			return view
+		}
+	}
+	return nil
+}
+
+// anyBookmarksOpen reports a places menu open on any view of the window.
+func (w *sftpWindow) anyBookmarksOpen() bool { return w.placesView() != nil }
+
+// closeBookmarks closes the places menu on every view of the window.
+func (w *sftpWindow) closeBookmarks() {
+	for _, view := range w.windowViews() {
+		if view != nil {
+			view.bookmarksOpen = false
+		}
+	}
 }
 
 // statusView is the view whose status, error and deletion the status line
@@ -1100,7 +1130,7 @@ func (w *sftpWindow) queueEntriesFrom(sourceWindow *sftpWindow, sourceLocal bool
 			batch = append(batch, id)
 		}
 	}
-	w.view.recordUploadBatch(batch)
+	targetView.recordUploadBatch(batch)
 	if queued > 0 {
 		targetView.status = fmt.Sprintf(w.owner.messages.SFTPQueuedFmt, fmt.Sprintf("%d → %s", queued, targetView.displayFilename(targetDir)))
 		targetView.errorText = ""

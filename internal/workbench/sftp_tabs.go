@@ -651,7 +651,7 @@ func (state *State) activeSFTPWindow() *sftpWindow {
 // so the wheel belongs to that dialog and the page behind it must not move.
 func (state *State) sftpFileDialogOpen() bool {
 	if w := state.activeSFTPWindow(); w != nil && !w.closed {
-		return w.view != nil && w.view.dialog != sftpDialogNone
+		return w.view != nil && w.anyDialog()
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
 	return ok && session.files != nil && session.files.dialog != sftpDialogNone
@@ -1015,11 +1015,12 @@ func (state *State) declareSFTPTab() {
 		}
 		state.declareSFTPTabContent(w, bounds)
 	})
-	if w.view.bookmark.open && w.view.worker != nil {
-		w.placeBrowser().declareBookmarkDialog()
+	view := w.dialogView()
+	if view.bookmark.open {
+		w.placeBrowserFor(view).declareBookmarkDialog()
 	}
-	if w.view.worker != nil && w.view.dialog != sftpDialogNone {
-		state.declareSFTPDialog(bounds, w.view)
+	if view.dialog != sftpDialogNone {
+		state.declareSFTPDialog(bounds, view)
 	}
 	w.declareConfirmations()
 	w.declarePlacesMenu()

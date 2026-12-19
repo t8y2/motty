@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
@@ -213,6 +214,24 @@ func (remote *gatedSFTPRemote) OpenTransferFile(remotePath string, flags int) (s
 		remote.once.Do(func() { <-remote.gate })
 	}
 	return remote.workbenchSFTPRemote.OpenTransferFile(remotePath, flags)
+}
+
+// gatedRemoveRemote holds a deletion on the wire until the worker is closed or
+// the test releases it, so a reconnect meets a deletion still in flight.
+type gatedRemoveRemote struct {
+	*workbenchSFTPRemote
+	gate chan struct{}
+	once sync.Once
+}
+
+func (remote *gatedRemoveRemote) Remove(remotePath string) error {
+	<-remote.gate
+	return remote.workbenchSFTPRemote.Remove(remotePath)
+}
+
+func (remote *gatedRemoveRemote) Close() error {
+	remote.once.Do(func() { close(remote.gate) })
+	return remote.workbenchSFTPRemote.Close()
 }
 
 func noticeShown(w *sftpWindow, detail string) bool {
@@ -467,6 +486,57 @@ func waitSFTPTab(t *testing.T, state *State, w *sftpWindow, ready func() bool) {
 		w.view.busy, w.view.lfolder.path, w.view.path, w.view.errorText)
 }
 
+// A reconnect of the terminal a pane borrows must settle a deletion the old
+// worker was running: its result would never be read, so without settling the
+// pane would show a deletion in progress forever.
+func TestReconnectSettlesADeleteInTheBorrowedPane(t *testing.T) {
+	state, w, _, second, fake, secondRemote := paneBorrowFixture(t)
+	w.activateWorkspaceTab(true, paneWorkspace(t, state, second))
+	waitPaneSettled(t, w, func() bool { return w.left.view != nil && !w.left.view.busy })
+	view := w.left.view
+
+	gated := &gatedRemoveRemote{workbenchSFTPRemote: secondRemote, gate: make(chan struct{})}
+	fake.mu.Lock()
+	fake.sftp = gated
+	fake.mu.Unlock()
+	// A backstop only: the worker's Close releases the gate. A stuck worker must
+	// fail this test, not hang it.
+	time.AfterFunc(5*time.Second, func() { gated.once.Do(func() { close(gated.gate) }) })
+
+	view.dialogEntries = []sftpclient.Entry{view.rows[sftpRowIndex(t, view, "payload.txt")].entry}
+	state.startSFTPDelete(view, false)
+	if !view.deletingRemote() {
+		t.Fatal("the deletion did not start on the borrowed pane")
+	}
+
+	clock := time.Second
+	state.options.Now = func() time.Duration { return clock }
+	state.connectionReconnect = reconnectThree
+	fake.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseClosed
+		status.Err = sshconn.ErrDisconnected
+	})
+	state.Wake()
+
+	fresh := &fakeConn{sftp: secondRemote}
+	fresh.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseConnected
+		status.ServerVersion = "SSH-2.0-Test"
+		status.Method = "password"
+	})
+	state.options.Dial = func(sshconn.Config) Connection { return fresh }
+	clock += time.Second
+	state.Wake()
+
+	worker := view.worker
+	waitPaneSettled(t, w, func() bool {
+		return w.left.sourceConn == fresh && w.left.view == view && view.worker != nil && view.worker != worker
+	})
+	if view.deletingRemote() {
+		t.Fatal("the reconnect left the old worker's deletion marked in progress")
+	}
+}
+
 // The paths below are the ones a borrowed pane's own view has to answer for:
 // entering a rename, the history buttons, an upload's Skip all, the conflict
 // prompt's Enter, Save link as and the status line. Reading the window's own
@@ -678,4 +748,127 @@ func borrowedPaneUnderDelete(t *testing.T, name string) (*State, *sftpWindow, *s
 	state.startSFTPDelete(view, false)
 	waitSFTPRemovalHeld(t, func(ready func() bool) { waitSFTPTab(t, state, w, ready) }, secondRemote)
 	return state, w, view, release
+}
+
+// borrowRightPane borrows the second server into the right pane, which keeps
+// its own view and worker while the left pane stays on this computer.
+func borrowRightPane(t *testing.T) (*State, *sftpWindow, *Session, *workbenchSFTPRemote) {
+	t.Helper()
+	state, w, _, second, _, secondRemote := paneBorrowFixture(t)
+	w.activateWorkspaceTab(false, paneWorkspace(t, state, second))
+	waitPaneSettled(t, w, func() bool { return w.right.view != nil && !w.right.view.busy })
+	return state, w, second, secondRemote
+}
+
+// Ctrl+C and Ctrl+V in a borrowed pane belong to that pane: the copy reads its
+// selection and the paste writes through its own worker into its folder.
+func TestBorrowedPaneCopyPasteUsesItsOwnView(t *testing.T) {
+	state, w, _, secondRemote := borrowRightPane(t)
+	view := w.right.view
+	index := sftpRowIndex(t, view, "payload.txt")
+	view.sftpFolder.selectRow(index, 0)
+	if result := w.shortcut(gfx.KeyEvent{Target: w.rowID(1, index), Text: "c", Modifiers: keymap.Primary}); !result.Handled {
+		t.Fatal("Ctrl+C was not handled on the borrowed pane")
+	}
+	clip := state.sftpRemoteClipboard()
+	if clip.view != view || clip.sourceDir != "/home/test" {
+		t.Fatalf("the copy did not read the borrowed pane: view=%p source=%q", clip.view, clip.sourceDir)
+	}
+
+	w.navigate(false, "/home/test/docs")
+	waitPaneSettled(t, w, func() bool {
+		return w.right.view == view && !view.busy && view.sftpFolder.path == "/home/test/docs"
+	})
+	if result := w.shortcut(gfx.KeyEvent{Target: sftpWindowList[1], Text: "v", Modifiers: keymap.Primary}); !result.Handled {
+		t.Fatal("Ctrl+V was not handled on the borrowed pane")
+	}
+	waitPaneSettled(t, w, func() bool {
+		return remoteText(secondRemote, "/home/test/docs/payload.txt") == "hello"
+	})
+}
+
+// Escape closes the More menu the borrowed pane opened, and cancels the path
+// navigation that pane started.
+func TestBorrowedPaneEscapeClosesItsMenus(t *testing.T) {
+	_, w, _, _ := borrowRightPane(t)
+
+	w.click(sftpWindowMore[1])
+	if !w.folder(false).headerMenuOpen {
+		t.Fatal("the borrowed pane's More menu did not open")
+	}
+	if result := w.key(gfx.KeyEvent{Key: gfx.KeyEscape}); !result.Handled {
+		t.Fatal("Escape was not handled")
+	}
+	if w.headerMenuOpen() {
+		t.Fatal("Escape left the borrowed pane's More menu open")
+	}
+
+	view := w.right.view
+	view.pathRequest, view.busy = "/home/test/docs", true
+	view.operation = sftpclient.OperationList
+	if result := w.key(gfx.KeyEvent{Target: sftpWindowPath[1], Key: gfx.KeyEscape}); !result.Handled {
+		t.Fatal("Escape was not handled in the borrowed pane's path field")
+	}
+	if view.pathRequest != "" || view.busy {
+		t.Fatalf("Escape left the borrowed pane navigating: request=%q busy=%t", view.pathRequest, view.busy)
+	}
+}
+
+// The star, the places menu and the favorite editor of a borrowed pane follow
+// the server that pane shows, not the window's own server.
+func TestBorrowedPaneFavoriteFollowsItsServer(t *testing.T) {
+	state, w, second, _ := borrowRightPane(t)
+	view := w.right.view
+
+	w.editFolderFavorite(false)
+	if !view.bookmark.open {
+		t.Fatal("the star did not open the borrowed pane's favorite editor")
+	}
+	if w.view.bookmark.open {
+		t.Fatal("the star opened the window's own favorite editor")
+	}
+	if got := view.bookmark.fields[2].String(); got != "/home/test" {
+		t.Fatalf("the editor's server folder = %q, want the borrowed folder", got)
+	}
+	w.click(hitSFTPBookmarkSave)
+	if len(state.sftpBookmarks) != 1 {
+		t.Fatalf("saved %d favorites, want one", len(state.sftpBookmarks))
+	}
+	if got := state.sftpBookmarks[0].host; got != second.host.CatalogID {
+		t.Fatalf("the favorite was saved for host %q, want the borrowed server's %q", got, second.host.CatalogID)
+	}
+	if !w.directoryFavorite(false) {
+		t.Fatal("the star does not read the borrowed pane's saved favorite")
+	}
+}
+
+// Replace all on one upload conflict also answers the rest of that upload
+// batch, even the files still queued behind the one that asked.
+func TestBorrowedPaneUploadReplaceAllCoversItsBatch(t *testing.T) {
+	state, w, _, secondRemote := borrowRightPane(t)
+	secondRemote.mu.Lock()
+	secondRemote.entries["/home/test"] = append(secondRemote.entries["/home/test"],
+		workbenchFileInfo{name: "second.txt", size: 4, mode: 0o644, when: time.Unix(1_700_000_400, 0)})
+	secondRemote.files["/home/test/second.txt"] = []byte("old\n")
+	secondRemote.mu.Unlock()
+
+	view := w.right.view
+	// One upload at a time keeps the second file of the batch queued when the
+	// first asks, so only the batch itself can answer it.
+	view.worker.SetParallel(1)
+	local := t.TempDir()
+	for _, name := range []string{"payload.txt", "second.txt"} {
+		if err := os.WriteFile(filepath.Join(local, name), []byte("newer\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.queueEntries(true, []sftpclient.Entry{{Name: "payload.txt"}, {Name: "second.txt"}}, local, view.sftpFolder.path)
+	waitPaneSettled(t, w, func() bool { return state.transferConflictShowing(view) })
+
+	w.click(hitTransferConflictReplaceAll)
+	waitPaneSettled(t, w, func() bool {
+		return !state.transferConflictShowing(view) &&
+			remoteText(secondRemote, "/home/test/payload.txt") == "newer\n" &&
+			remoteText(secondRemote, "/home/test/second.txt") == "newer\n"
+	})
 }

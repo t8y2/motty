@@ -17,10 +17,12 @@ import (
 )
 
 type sftpWindowDrag struct {
-	armed, active, fromLocal bool
-	start, at                gfx.Point
-	sourceDir                string
-	entries                  []sftpclient.Entry
+	// fromLeft is the source pane's side, not its folder kind: a borrowed left
+	// pane browses a server. Ask paneRemote for the kind.
+	armed, active, fromLeft bool
+	start, at               gfx.Point
+	sourceDir               string
+	entries                 []sftpclient.Entry
 	// screen and outside place the pointer among this process's windows; target
 	// is where the release would land, and the highlights name what is lit.
 	screen              gfx.Point
@@ -39,7 +41,7 @@ type sftpWindowDrag struct {
 type sftpDragTarget struct {
 	kind    uint8 // sftpDragNone, sftpDragPeer, sftpDragTab, sftpDragMove, sftpDragTerminal
 	peer    *sftpWindow
-	local   bool // the target pane is this computer's
+	left    bool // the target pane's side, not its folder kind
 	dir     string
 	row     int
 	move    sftpMoveTarget
@@ -107,7 +109,7 @@ func (w *sftpWindow) trackFileDrag(event gfx.PointerEvent) {
 	// A terminal of another main window takes the rows' paths as text rather
 	// than moving their files.
 	if w.window == nil || w.drag.outside {
-		if state, session, bounds, ok := w.owner.terminalPaneAtScreen(w.drag.screen); ok && sftpPathDropAllowed(w.drag.fromLocal, session) {
+		if state, session, bounds, ok := w.owner.terminalPaneAtScreen(w.drag.screen); ok && sftpPathDropAllowed(!w.paneRemote(w.drag.fromLeft), session) {
 			w.setDragPeerHighlight(nil, false, false, "", -1)
 			w.setDragTerminalHighlight(state, session.ID, bounds)
 			w.drag.target = sftpDragTarget{kind: sftpDragTerminal, state: state, session: session.ID}
@@ -116,14 +118,14 @@ func (w *sftpWindow) trackFileDrag(event gfx.PointerEvent) {
 	}
 	w.setDragTerminalHighlight(nil, 0, gfx.Rect{})
 	if !w.drag.outside || event.Viewport.Width <= 0 {
-		if local, target, row, valid := w.dropTarget(event.X, event.Y, w.drag.fromLocal); valid {
+		if local, target, row, valid := w.dropTarget(event.X, event.Y, w.drag.fromLeft); valid {
 			w.setDragPeerHighlight(nil, false, false, "", -1)
-			w.drag.target = sftpDragTarget{kind: sftpDragPeer, peer: w, local: local, dir: target, row: row}
+			w.drag.target = sftpDragTarget{kind: sftpDragPeer, peer: w, left: local, dir: target, row: row}
 			return
 		}
 		if move := w.sameSideMoveTarget(event.X, event.Y); move.kind != sftpMoveTargetNone {
 			w.setDragPeerHighlight(nil, false, false, "", -1)
-			w.drag.target = sftpDragTarget{kind: sftpDragMove, peer: w, local: w.drag.fromLocal, dir: move.dir, row: move.row, move: move}
+			w.drag.target = sftpDragTarget{kind: sftpDragMove, peer: w, left: w.drag.fromLeft, dir: move.dir, row: move.row, move: move}
 			return
 		}
 	}
@@ -134,9 +136,11 @@ func (w *sftpWindow) trackFileDrag(event gfx.PointerEvent) {
 	}
 	if peer := w.owner.fileDropWindowAt(w.drag.screen, w); peer != nil {
 		if frame, ok := peer.frame(); ok {
-			if local, target, row, valid := peer.dropTargetAny(w.drag.screen.X-frame.X, w.drag.screen.Y-frame.Y); valid && !(w.drag.fromLocal && local) {
-				w.setDragPeerHighlight(peer, w.drag.fromLocal, local, target, row)
-				w.drag.target = sftpDragTarget{kind: sftpDragPeer, peer: peer, local: local, dir: target, row: row}
+			// Only a local-to-local drop has no server to move through; the pane
+			// sides say nothing about that when either pane borrows a server.
+			if local, target, row, valid := peer.dropTargetAny(w.drag.screen.X-frame.X, w.drag.screen.Y-frame.Y); valid && !(!w.paneRemote(w.drag.fromLeft) && !peer.paneRemote(local)) {
+				w.setDragPeerHighlight(peer, !w.paneRemote(w.drag.fromLeft), local, target, row)
+				w.drag.target = sftpDragTarget{kind: sftpDragPeer, peer: peer, left: local, dir: target, row: row}
 				return
 			}
 		}
@@ -147,9 +151,9 @@ func (w *sftpWindow) trackFileDrag(event gfx.PointerEvent) {
 	if event.Kind == gfx.PointerMove && !w.owner.ownWindowAt(w.drag.screen, w) {
 		entries := w.drag.entries
 		directory := w.drag.sourceDir
-		fromLocal := w.drag.fromLocal
+		fromLeft := w.drag.fromLeft
 		w.cancelDrag()
-		w.owner.dragFilesOut(w, w.paneView(fromLocal), entries, directory, fromLocal)
+		w.owner.dragFilesOut(w, w.paneView(fromLeft), entries, directory, !w.paneRemote(fromLeft))
 		return
 	}
 	w.setDragPeerHighlight(nil, false, false, "", -1)
@@ -157,7 +161,9 @@ func (w *sftpWindow) trackFileDrag(event gfx.PointerEvent) {
 }
 
 // setDragPeerHighlight lights the pane of the window a drop would land in. The
-// source window paints its own pane itself.
+// source window paints its own pane itself. fromLocal is the source folder's
+// kind, which the source window alone can answer; local is the target pane's
+// side here.
 func (w *sftpWindow) setDragPeerHighlight(peer *sftpWindow, fromLocal, local bool, target string, row int) {
 	if w.drag.highlighted != peer {
 		if old := w.drag.highlighted; old != nil {
@@ -169,7 +175,7 @@ func (w *sftpWindow) setDragPeerHighlight(peer *sftpWindow, fromLocal, local boo
 	if peer == nil || peer == w {
 		return
 	}
-	peer.foreign = sftpForeignDrag{active: true, fromLocal: fromLocal, local: local, target: target, row: row}
+	peer.foreign = sftpForeignDrag{active: true, fromLocal: fromLocal, left: local, target: target, row: row}
 	peer.invalidate()
 }
 
@@ -222,13 +228,13 @@ func (w *sftpWindow) dropFileDrag() {
 	switch target.kind {
 	case sftpDragPeer:
 		if target.peer == w {
-			w.queueEntries(w.drag.fromLocal, w.drag.entries, w.drag.sourceDir, target.dir)
+			w.queueEntries(w.drag.fromLeft, w.drag.entries, w.drag.sourceDir, target.dir)
 			return
 		}
 		w.dropOnPeer(target)
 	case sftpDragMove:
-		sourceView := w.paneView(w.drag.fromLocal)
-		if !w.paneRemote(w.drag.fromLocal) {
+		sourceView := w.paneView(w.drag.fromLeft)
+		if !w.paneRemote(w.drag.fromLeft) {
 			w.owner.moveLocalEntries(sourceView, w.drag.sourceDir, w.drag.entries, target.dir)
 		} else {
 			w.owner.moveSFTPEntries(sourceView, w.drag.sourceDir, w.drag.entries, target.dir)
@@ -248,10 +254,13 @@ func (w *sftpWindow) dropOnTerminal(target sftpDragTarget) {
 		return
 	}
 	session, ok := target.state.sessionByIDPointer(target.session)
-	if !ok || !sftpPathDropAllowed(w.drag.fromLocal, session) {
+	// The path text follows the folder's kind, not the pane's side: a borrowed
+	// left pane still types a server path.
+	local := !w.paneRemote(w.drag.fromLeft)
+	if !ok || !sftpPathDropAllowed(local, session) {
 		return
 	}
-	if target.state.insertSFTPPaths(session, w.drag.fromLocal, w.drag.sourceDir, w.drag.entries) {
+	if target.state.insertSFTPPaths(session, local, w.drag.sourceDir, w.drag.entries) {
 		if target.state.options.Raise != nil {
 			target.state.options.Raise()
 		}
@@ -259,7 +268,7 @@ func (w *sftpWindow) dropOnTerminal(target sftpDragTarget) {
 }
 
 func (w *sftpWindow) dropOnPeer(target sftpDragTarget) {
-	target.peer.queueEntriesFrom(w, w.drag.fromLocal, target.local, w.drag.entries, w.drag.sourceDir, target.dir)
+	target.peer.queueEntriesFrom(w, w.drag.fromLeft, target.left, w.drag.entries, w.drag.sourceDir, target.dir)
 }
 
 func (w *sftpWindow) dropOnTab(target sftpDragTarget) {
@@ -278,7 +287,7 @@ func (w *sftpWindow) dropOnTab(target sftpDragTarget) {
 	if dir == "" {
 		return
 	}
-	targetWindow.queueEntriesFrom(w, w.drag.fromLocal, false, w.drag.entries, w.drag.sourceDir, dir)
+	targetWindow.queueEntriesFrom(w, w.drag.fromLeft, false, w.drag.entries, w.drag.sourceDir, dir)
 }
 
 func (w *sftpWindow) reportRemoteCopy(queued, rejected int, target string) {
@@ -359,7 +368,7 @@ func (w *sftpWindow) listBlocked() bool {
 // worker of the server's to act.
 func (w *sftpWindow) localListBlocked() bool {
 	return w.fileProperties.open || w.anyBookmarkOpen() || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 ||
-		w.anyDialog() || w.transferConflictOpen() || w.ui.menuOpen || w.view.bookmarksOpen || w.headerMenuOpen()
+		w.anyDialog() || w.transferConflictOpen() || w.ui.menuOpen || w.anyBookmarksOpen() || w.headerMenuOpen()
 }
 
 // listTypeahead moves to the row whose name begins with the letters typed. The
@@ -434,9 +443,9 @@ func (w *sftpWindow) setListOffset(side int, offset float32) float32 {
 
 // Pointer capture retains the source hit during a drag. Resolve destinations
 // from current coordinates, never that captured hit or the active terminal tab.
-func (w *sftpWindow) dropTarget(x, y float32, fromLocal bool) (local bool, target string, row int, valid bool) {
-	target, row, valid = w.dropTargetSide(!fromLocal, x, y)
-	return !fromLocal, target, row, valid
+func (w *sftpWindow) dropTarget(x, y float32, fromLeft bool) (local bool, target string, row int, valid bool) {
+	target, row, valid = w.dropTargetSide(!fromLeft, x, y)
+	return !fromLeft, target, row, valid
 }
 
 // dropTargetAny is the destination from another window's drag: either pane of
@@ -457,7 +466,7 @@ func (w *sftpWindow) dropTargetSide(local bool, x, y float32) (target string, ro
 	side := sideIndex(local)
 	remote := w.paneRemote(local)
 	row = -1
-	if remote && !w.paneConnected(local) || w.navigationBusy() || w.anyBookmarkOpen() || w.anyDialog() || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() || w.view.bookmarksOpen || w.ui.menuOpen || w.headerMenuOpen() || !pointInRect(x, y, w.ui.list[side]) {
+	if remote && !w.paneConnected(local) || w.navigationBusy() || w.anyBookmarkOpen() || w.anyDialog() || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() || w.anyBookmarksOpen() || w.ui.menuOpen || w.headerMenuOpen() || !pointInRect(x, y, w.ui.list[side]) {
 		return
 	}
 	folder := w.folder(local)
@@ -485,9 +494,9 @@ func (w *sftpWindow) sameSideMoveTarget(x, y float32) sftpMoveTarget {
 	if !w.drag.active || len(w.drag.entries) == 0 {
 		return sftpMoveTarget{}
 	}
-	local := w.drag.fromLocal
+	local := w.drag.fromLeft
 	remote, view := w.paneRemote(local), w.paneView(local)
-	if w.navigationBusy() || w.anyBookmarkOpen() || w.anyDialog() || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() || w.view.bookmarksOpen || w.ui.menuOpen || w.headerMenuOpen() {
+	if w.navigationBusy() || w.anyBookmarkOpen() || w.anyDialog() || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() || w.anyBookmarksOpen() || w.ui.menuOpen || w.headerMenuOpen() {
 		return sftpMoveTarget{}
 	}
 	if !remote && w.view.localBusy {
@@ -576,11 +585,11 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 	if w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.anyDialog() || w.transferConflictOpen() {
 		return gfx.EventResult{}
 	}
-	if w.view.bookmark.open {
+	if w.anyBookmarkOpen() {
 		// The favorite editor's controls are the page's; the page owns the pointer.
 		return gfx.EventResult{}
 	}
-	if w.view.bookmarksOpen {
+	if w.anyBookmarksOpen() {
 		// The places menu is a page menu; the page owns its pointer.
 		return gfx.EventResult{}
 	}
@@ -628,7 +637,7 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 		case gfx.PointerMove:
 			if !w.drag.active && math.Hypot(float64(event.X-w.drag.start.X), float64(event.Y-w.drag.start.Y)) >= 6 {
 				w.drag.entries = w.drag.entries[:0]
-				for _, row := range w.folder(w.drag.fromLocal).rows {
+				for _, row := range w.folder(w.drag.fromLeft).rows {
 					if row.selected {
 						w.drag.entries = append(w.drag.entries, row.entry)
 					}
@@ -703,7 +712,7 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 	}
 	canDrag := remote && w.paneConnected(local) && !view.busy || !remote && !w.view.localBusy && w.pendingLocal == ""
 	if canDrag {
-		w.drag = sftpWindowDrag{armed: true, fromLocal: local, start: gfx.Point{X: event.X, Y: event.Y}, at: gfx.Point{X: event.X, Y: event.Y}, sourceDir: folder.path}
+		w.drag = sftpWindowDrag{armed: true, fromLeft: local, start: gfx.Point{X: event.X, Y: event.Y}, at: gfx.Point{X: event.X, Y: event.Y}, sourceDir: folder.path}
 	}
 	return handled
 }
@@ -741,8 +750,8 @@ func (w *sftpWindow) click(id gfx.ID) {
 		w.clickSudoSFTP(id)
 		return
 	}
-	if w.view.bookmark.open {
-		w.placeBrowser().clickBookmarkEditor(id)
+	if view := w.dialogView(); view.bookmark.open {
+		w.placeBrowserFor(view).clickBookmarkEditor(id)
 		return
 	}
 	if view := w.dialogView(); view.dialog != sftpDialogNone {
@@ -783,8 +792,8 @@ func (w *sftpWindow) click(id gfx.ID) {
 		w.clickFileMenuAction(id)
 		return
 	}
-	if w.view.bookmarksOpen {
-		w.clickDirectoryPlace(id)
+	if view := w.placesView(); view != nil {
+		w.placeBrowserFor(view).clickDirectoryPlace(id)
 		return
 	}
 	if id == hitSFTPWindowSudoMode {
@@ -932,9 +941,9 @@ func (w *sftpWindow) textInput(context app.TextInputContext) *app.TextInput {
 		}
 		return nil
 	}
-	if w.view.bookmark.open {
-		if index, ok := context.ID.In(hitSFTPBookmarkFields); ok && index < len(w.view.bookmark.fields) {
-			w.input = app.TextInput{Editor: &w.view.bookmark.fields[index]}
+	if view := w.dialogView(); view.bookmark.open {
+		if index, ok := context.ID.In(hitSFTPBookmarkFields); ok && index < len(view.bookmark.fields) {
+			w.input = app.TextInput{Editor: &view.bookmark.fields[index]}
 			return &w.input
 		}
 		return nil
@@ -957,7 +966,7 @@ func (w *sftpWindow) textInput(context app.TextInputContext) *app.TextInput {
 	}
 	for side, id := range sftpWindowFilter {
 		folder := w.folder(side == 0)
-		if context.ID == id && folder.filterOpen && !w.headerMenuOpen() && !w.ui.menuOpen && !w.view.bookmarksOpen {
+		if context.ID == id && folder.filterOpen && !w.headerMenuOpen() && !w.ui.menuOpen && !w.anyBookmarksOpen() {
 			w.setActivePane(side == 0)
 			input := &folder.filterInput
 			input.Editor = nil
@@ -1073,8 +1082,8 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 	if result, handled := w.filePropertiesKey(event); handled {
 		return result
 	}
-	if w.view.bookmark.open && !w.closeConfirm {
-		if result, handled := w.placeBrowser().bookmarkKey(event); handled {
+	if view := w.dialogView(); view.bookmark.open && !w.closeConfirm {
+		if result, handled := w.placeBrowserFor(view).bookmarkKey(event); handled {
 			return result
 		}
 		// The editor's fields, switches and scope menu are page controls; the
@@ -1105,16 +1114,21 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 		} else {
 			w.cancelDrag()
 			w.ui.menuOpen = false
-			w.view.bookmarksOpen = false
+			w.closeBookmarks()
 			for side, id := range sftpWindowPath {
 				if event.Target == id {
-					folder := w.folder(side == 0)
+					local := side == 0
+					folder := w.folder(local)
 					if _, composing := folder.pathInput().Composition(); !composing && !event.Repeat {
-						if side == 0 && folder.navigation.id != 0 {
-							w.owner.cancelSFTPLocalNavigation(w.view)
-						}
-						if side == 1 && w.view.pathRequest != "" {
-							w.owner.cancelSFTPNavigation(w.view)
+						view := w.paneView(local)
+						// A borrowed left pane browses a server, so its side says
+						// nothing about which navigation is in flight.
+						if w.paneRemote(local) {
+							if view.pathRequest != "" {
+								w.owner.cancelSFTPNavigation(view)
+							}
+						} else if folder.navigation.id != 0 {
+							w.owner.cancelSFTPLocalNavigation(view)
 						}
 						folder.resetPathInput()
 						if !w.owner.sftpPathInput {
@@ -1135,7 +1149,7 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 		// The page owns the keys of its open menus.
 		return gfx.EventResult{}
 	}
-	if w.view.bookmarksOpen {
+	if w.anyBookmarksOpen() {
 		// The places menu is a page menu; the page owns its keys.
 		return gfx.EventResult{}
 	}
@@ -1297,7 +1311,7 @@ func (w *sftpWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
 			return gfx.EventResult{}
 		}
 	}
-	if w.fileProperties.open || w.anyDialog() || w.anyBookmarkOpen() || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() || w.ui.menuOpen || w.view.bookmarksOpen || w.headerMenuOpen() {
+	if w.fileProperties.open || w.anyDialog() || w.anyBookmarkOpen() || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() || w.ui.menuOpen || w.anyBookmarksOpen() || w.headerMenuOpen() {
 		return gfx.EventResult{}
 	}
 	for _, id := range sftpWindowFilter {
@@ -1317,7 +1331,7 @@ func (w *sftpWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
 			if event.Repeat {
 				return handled
 			}
-			if _, err := w.owner.copySFTPSelection(w.view); err != nil {
+			if _, err := w.owner.copySFTPSelection(w.paneView(w.activeLocal)); err != nil {
 				w.notices.show(w.owner.messages.SFTPWindow.Title, err.Error(), components.ToastError)
 			}
 			return handled
@@ -1325,7 +1339,7 @@ func (w *sftpWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
 			if event.Repeat {
 				return handled
 			}
-			w.owner.cutSFTPSelection(w.view)
+			w.owner.cutSFTPSelection(w.paneView(w.activeLocal))
 			return handled
 		case shortcutPaste:
 			if event.Repeat {
@@ -1375,7 +1389,7 @@ func (w *sftpWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
 }
 
 func (w *sftpWindow) scroll(event gfx.ScrollEvent) gfx.EventResult {
-	if w.view.bookmark.open {
+	if w.anyBookmarkOpen() {
 		// The editor's fields and its scope menu are page controls; the page
 		// owns the wheel over them.
 		if result := w.bookmarkPage().Wheel(event); result.Handled {
@@ -1387,7 +1401,7 @@ func (w *sftpWindow) scroll(event gfx.ScrollEvent) gfx.EventResult {
 		// The page owns the wheel over its open menus (they are modal there).
 		return gfx.EventResult{}
 	}
-	if w.view.bookmarksOpen {
+	if w.anyBookmarksOpen() {
 		// The places menu is a page menu; the page owns its wheel.
 		return gfx.EventResult{}
 	}
@@ -1468,7 +1482,7 @@ func (w *sftpWindow) fileDrop(event gfx.FileDropEvent) gfx.EventResult {
 		return gfx.EventResult{Repaint: true}
 	}
 	if event.Phase == gfx.FileDropOver {
-		w.drag = sftpWindowDrag{active: true, fromLocal: true, at: gfx.Point{X: event.X, Y: event.Y}}
+		w.drag = sftpWindowDrag{active: true, fromLeft: true, at: gfx.Point{X: event.X, Y: event.Y}}
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	w.cancelDrag()
@@ -1502,12 +1516,12 @@ func (w *sftpWindow) clickFileMenuAction(id gfx.ID) {
 		}
 	}
 	if id == hitSFTPMenuCopyFiles {
-		if _, err := w.owner.copySFTPSelection(w.view); err != nil {
+		if _, err := w.owner.copySFTPSelection(w.paneView(w.activeLocal)); err != nil {
 			w.notices.show(w.owner.messages.SFTPWindow.Title, err.Error(), components.ToastError)
 		}
 	}
 	if id == hitSFTPMenuCutFiles {
-		w.owner.cutSFTPSelection(w.view)
+		w.owner.cutSFTPSelection(w.paneView(w.activeLocal))
 	}
 	if id == hitSFTPMenuPasteFiles {
 		w.pasteClipboard()

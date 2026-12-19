@@ -188,11 +188,13 @@ func (state *State) transferConflictView() *sftpView {
 	// A file tab declares its own prompt; prioritize it so another connection
 	// cannot declare a second dialog over that same page.
 	if w := state.activeSFTPWindow(); w != nil {
-		if !state.transferConflictAllowed(w.view) {
-			return nil
-		}
-		if state.pruneTransferConflict(w.view) {
-			return w.view
+		if view := w.conflictView(); view != nil {
+			if !state.transferConflictAllowed(view) {
+				return nil
+			}
+			if state.pruneTransferConflict(view) {
+				return view
+			}
 		}
 	}
 	if state.activeSection == sectionTerminal && state.filesPanelShown() {
@@ -202,7 +204,7 @@ func (state *State) transferConflictView() *sftpView {
 	}
 	for index := range state.transfers.entries {
 		view := state.transfers.entries[index].owner
-		if view == nil || view.detached != nil || len(view.conflictPrompt.targets) == 0 || !state.transferConflictAllowed(view) {
+		if view == nil || len(view.conflictPrompt.targets) == 0 || !state.transferConflictAllowed(view) {
 			continue
 		}
 		if state.pruneTransferConflict(view) {
@@ -221,7 +223,7 @@ func (state *State) transferConflictAllowed(view *sftpView) bool {
 	if (w == nil || w == state.activeSFTPWindow()) && state.transfers.open && len(state.transfers.batch.targets) > 0 {
 		return false
 	}
-	return w == nil || !w.closeConfirm && !w.sudoSFTPOpen && w.externalConflict == 0 && !w.view.bookmark.open && !w.fileProperties.open && len(w.ui.queueBatch.targets) == 0
+	return w == nil || !w.closeConfirm && !w.sudoSFTPOpen && w.externalConflict == 0 && !w.anyBookmarkOpen() && !w.fileProperties.open && len(w.ui.queueBatch.targets) == 0
 }
 
 func (state *State) transferConflictShowing(view *sftpView) bool {
