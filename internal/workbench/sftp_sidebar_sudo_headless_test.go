@@ -47,16 +47,22 @@ func TestSFTPPanelSudoToolbarOpensExistingPrompt(t *testing.T) {
 	t.Fatal("the remote file sidebar toolbar has no sudo button")
 }
 
-func TestSFTPPanelSudoToolbarHiddenForSCP(t *testing.T) {
-	state, session, _, _ := openTestSFTP(t)
-	session.host.Transfer = transferSCP
-	view := openSFTPColumnPreview(t, state)
-	if _, ok := hitByIDSnapshot(view.Snapshot().Hits, hitSFTPHeaderMore); !ok {
-		t.Fatal("file sidebar toolbar is not visible")
-	}
-	for _, hit := range view.Snapshot().Hits {
-		if hit.Label == state.messages.SFTPModeToggle {
-			t.Fatal("the sidebar must not offer sudo for SCP")
-		}
+func TestSFTPPanelSudoToolbarHiddenForUnsupportedTransfers(t *testing.T) {
+	for _, name := range []string{"SCP", "ADB"} {
+		t.Run(name, func(t *testing.T) {
+			state, session, _, _ := openTestSFTP(t)
+			if name == "ADB" {
+				session.host.Protocol = protocolADB
+			} else {
+				session.host.Transfer = transferSCP
+			}
+			view := openSFTPColumnPreview(t, state)
+			if _, ok := hitByIDSnapshot(view.Snapshot().Hits, hitSFTPHeaderMore); !ok {
+				t.Fatal("file sidebar toolbar is not visible")
+			}
+			if _, ok := hitByIDSnapshot(view.Snapshot().Hits, hitSFTPHeaderSudo); ok {
+				t.Fatal("the sidebar must not offer sudo for this transfer")
+			}
+		})
 	}
 }
