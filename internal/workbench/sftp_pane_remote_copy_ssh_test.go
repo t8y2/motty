@@ -71,9 +71,9 @@ func TestSFTPRemotePaneDragOverLoopbackSSH(t *testing.T) {
 	targetDir := target.sftpFolder.path
 	entry := source.rows[sftpRowIndex(t, source, name)].entry
 
-	w.drag = sftpWindowDrag{active: true, fromLocal: true, sourceDir: sourceDir,
+	w.drag = sftpWindowDrag{active: true, fromLeft: true, sourceDir: sourceDir,
 		entries: []sftpclient.Entry{entry}}
-	w.drag.target = sftpDragTarget{kind: sftpDragPeer, peer: w, local: false, dir: targetDir}
+	w.drag.target = sftpDragTarget{kind: sftpDragPeer, peer: w, left: false, dir: targetDir}
 	w.dropFileDrag()
 	w.drag = sftpWindowDrag{}
 	if len(source.outgoingCopies) == 0 {

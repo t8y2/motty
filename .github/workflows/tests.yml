@@ -101,6 +101,32 @@ jobs:
         working-directory: motty/third_party/golang.org/x/crypto
         run: go test ./ssh -count=1
 
+  sftp-pane:
+    name: SFTP pane tests (loopback SSH and headless)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: motty
+      - uses: actions/checkout@v7
+        with:
+          repository: vivaui/viva
+          ref: ${{ env.VIVA_REF }}
+          path: viva
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: motty/go.mod
+          cache-dependency-path: motty/go.sum
+      # The panes' remote-copy cases need two real SSH servers; the Make target
+      # starts them on ports 2232 and 2233 and points the tests at them.
+      - name: Test the panes over loopback SSH
+        working-directory: motty
+        run: make e2e-pane
+      - name: Test the panes' page declarations
+        working-directory: motty
+        run: go test ./internal/workbench -run '^TestSFTPPaneBorrowHeadless' -count=1 -timeout 5m
+
   windows:
     name: Go tests (Windows)
     runs-on: windows-latest

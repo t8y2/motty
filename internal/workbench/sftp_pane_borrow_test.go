@@ -351,6 +351,12 @@ func TestPastingAServersFolderOntoItselfQueuesNothing(t *testing.T) {
 	first := mustSession(t, state, w.session.ID)
 	w.activateWorkspaceTab(true, paneWorkspace(t, state, first))
 	waitPaneSettled(t, w, func() bool { return w.left.view != nil && !w.left.view.busy })
+	// The paste targets the borrowed pane's folder, so put the pane on the
+	// folder the clipboard's rows came from.
+	w.navigate(true, "/home/test")
+	waitPaneSettled(t, w, func() bool {
+		return w.left.view.sftpFolder.path == "/home/test" && !w.left.view.busy
+	})
 	gated := &gatedSFTPRemote{workbenchSFTPRemote: firstRemote, gate: make(chan struct{})}
 	defer close(gated.gate)
 	conn := w.session.conn.(*fakeConn)
@@ -583,6 +589,134 @@ func waitSFTPTab(t *testing.T, state *State, w *sftpWindow, ready func() bool) {
 	}
 	t.Fatalf("file tab did not settle: busy=%t local=%q remote=%q error=%q",
 		w.view.busy, w.view.lfolder.path, w.view.path, w.view.errorText)
+}
+
+func TestSwitchingTheSourcePaneDoesNotCancelARemoteCopy(t *testing.T) {
+	state, w, firstRemote, second, fake, secondRemote := paneBorrowFixture(t)
+	workspace := paneWorkspace(t, state, second)
+	w.activateWorkspaceTab(true, workspace)
+	waitPaneSettled(t, w, func() bool { return w.left.view != nil && !w.left.view.busy })
+	sourceView := w.left.view
+
+	gated := &gatedSFTPRemote{workbenchSFTPRemote: secondRemote, gate: make(chan struct{})}
+	fake.mu.Lock()
+	fake.sftp = gated
+	fake.mu.Unlock()
+
+	entry := sourceView.rows[sftpRowIndex(t, sourceView, "payload.txt")].entry
+	w.drag = sftpWindowDrag{active: true, fromLeft: true, sourceDir: "/home/test",
+		entries: []sftpclient.Entry{entry}}
+	w.drag.target = sftpDragTarget{kind: sftpDragPeer, peer: w, left: false, dir: "/home/test"}
+	w.dropFileDrag()
+	w.drag = sftpWindowDrag{}
+	if len(sourceView.outgoingCopies) == 0 {
+		t.Fatal("the drop did not queue a server-to-server copy")
+	}
+
+	w.activateWorkspaceTab(true, 0)
+	if w.left.view != nil {
+		t.Fatal("the source pane did not switch to this computer")
+	}
+	if len(w.retiring) != 1 || w.retiring[0] != sourceView {
+		t.Fatalf("the source view was released instead of retired: retiring=%d", len(w.retiring))
+	}
+	if len(sourceView.outgoingCopies) == 0 {
+		t.Fatal("switching the pane cancelled the copy")
+	}
+
+	close(gated.gate)
+	waitPaneSettled(t, w, func() bool {
+		firstRemote.mu.Lock()
+		body := string(firstRemote.files["/home/test/payload.txt"])
+		firstRemote.mu.Unlock()
+		return len(w.retiring) == 0 && body == "hello"
+	})
+
+	firstRemote.mu.Lock()
+	body := string(firstRemote.files["/home/test/payload.txt"])
+	partial := firstRemote.files["/home/test/.motty.payload.txt.part"]
+	firstRemote.mu.Unlock()
+	if body != "hello" || partial != nil {
+		t.Fatalf("destination file = %q, partial = %q", body, partial)
+	}
+	if sourceView.worker != nil || sourceView.openFiles != nil || sourceView.detached != nil {
+		t.Fatal("the retired view kept its worker after the copy settled")
+	}
+}
+
+// A copy into the borrowed pane runs on that pane's worker. When the link drops
+// and reconnects mid-copy, the pane must keep the connection the copy holds and
+// keep pumping its worker: only that pump settles the copy, and only then can
+// the pane follow the new connection.
+func TestReconnectWaitsForACopyIntoTheBorrowedPane(t *testing.T) {
+	state, w, firstRemote, second, fake, secondRemote := paneBorrowFixture(t)
+	workspace := paneWorkspace(t, state, second)
+	w.activateWorkspaceTab(true, workspace)
+	waitPaneSettled(t, w, func() bool { return w.left.view != nil && !w.left.view.busy })
+	dest := w.left.view
+
+	own := w.session.conn.(*fakeConn)
+	gated := &gatedSFTPRemote{workbenchSFTPRemote: firstRemote, gate: make(chan struct{})}
+	own.mu.Lock()
+	own.sftp = gated
+	own.mu.Unlock()
+
+	entry := w.view.rows[sftpRowIndex(t, w.view, "notes.txt")].entry
+	w.drag = sftpWindowDrag{active: true, fromLeft: false, sourceDir: "/home/test",
+		entries: []sftpclient.Entry{entry}}
+	w.drag.target = sftpDragTarget{kind: sftpDragPeer, peer: w, left: true, dir: "/home/test"}
+	w.dropFileDrag()
+	w.drag = sftpWindowDrag{}
+	if !dest.copiesInFlight() {
+		t.Fatal("the drop did not queue a copy into the borrowed pane")
+	}
+
+	clock := time.Second
+	state.options.Now = func() time.Duration { return clock }
+	state.connectionReconnect = reconnectThree
+	fake.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseClosed
+		status.Err = sshconn.ErrDisconnected
+	})
+	state.Wake()
+
+	fresh := &fakeConn{sftp: secondRemote}
+	fresh.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseConnected
+		status.ServerVersion = "SSH-2.0-Test"
+		status.Method = "password"
+	})
+	state.options.Dial = func(sshconn.Config) Connection { return fresh }
+	clock += time.Second
+	state.Wake()
+
+	w.pump() // a paint would pump the same way
+	if w.left.sourceConn != fake {
+		t.Fatal("the pane reconnected under a running copy")
+	}
+	if w.left.view != dest || w.left.view.worker == nil {
+		t.Fatal("the pane dropped the worker its copy was writing through")
+	}
+	if !dest.copiesInFlight() {
+		t.Fatal("the copy settled before the test released it")
+	}
+	worker := dest.worker
+
+	close(gated.gate)
+	waitPaneSettled(t, w, func() bool { return !dest.copiesInFlight() })
+	secondRemote.mu.Lock()
+	body := string(secondRemote.files["/home/test/notes.txt"])
+	secondRemote.mu.Unlock()
+	if body != "hello world" {
+		t.Fatalf("copied file = %q, want %q", body, "hello world")
+	}
+
+	waitPaneSettled(t, w, func() bool {
+		return w.left.sourceConn == fresh && w.left.view != nil && w.left.view.worker != nil && !w.left.view.busy
+	})
+	if w.left.view.worker == worker {
+		t.Fatal("the pane kept the worker of the connection the copy held")
+	}
 }
 
 // A reconnect of the terminal a pane borrows must settle a deletion the old
@@ -970,56 +1104,4 @@ func TestBorrowedPaneUploadReplaceAllCoversItsBatch(t *testing.T) {
 			remoteText(secondRemote, "/home/test/payload.txt") == "newer\n" &&
 			remoteText(secondRemote, "/home/test/second.txt") == "newer\n"
 	})
-}
-func TestSwitchingTheSourcePaneDoesNotCancelARemoteCopy(t *testing.T) {
-	state, w, firstRemote, second, fake, secondRemote := paneBorrowFixture(t)
-	workspace := paneWorkspace(t, state, second)
-	w.activateWorkspaceTab(true, workspace)
-	waitPaneSettled(t, w, func() bool { return w.left.view != nil && !w.left.view.busy })
-	sourceView := w.left.view
-
-	gated := &gatedSFTPRemote{workbenchSFTPRemote: secondRemote, gate: make(chan struct{})}
-	fake.mu.Lock()
-	fake.sftp = gated
-	fake.mu.Unlock()
-
-	entry := sourceView.rows[sftpRowIndex(t, sourceView, "payload.txt")].entry
-	w.drag = sftpWindowDrag{active: true, fromLeft: true, sourceDir: "/home/test",
-		entries: []sftpclient.Entry{entry}}
-	w.drag.target = sftpDragTarget{kind: sftpDragPeer, peer: w, left: false, dir: "/home/test"}
-	w.dropFileDrag()
-	w.drag = sftpWindowDrag{}
-	if len(sourceView.outgoingCopies) == 0 {
-		t.Fatal("the drop did not queue a server-to-server copy")
-	}
-
-	w.activateWorkspaceTab(true, 0)
-	if w.left.view != nil {
-		t.Fatal("the source pane did not switch to this computer")
-	}
-	if len(w.retiring) != 1 || w.retiring[0] != sourceView {
-		t.Fatalf("the source view was released instead of retired: retiring=%d", len(w.retiring))
-	}
-	if len(sourceView.outgoingCopies) == 0 {
-		t.Fatal("switching the pane cancelled the copy")
-	}
-
-	close(gated.gate)
-	waitPaneSettled(t, w, func() bool {
-		firstRemote.mu.Lock()
-		body := string(firstRemote.files["/home/test/payload.txt"])
-		firstRemote.mu.Unlock()
-		return len(w.retiring) == 0 && body == "hello"
-	})
-
-	firstRemote.mu.Lock()
-	body := string(firstRemote.files["/home/test/payload.txt"])
-	partial := firstRemote.files["/home/test/.motty.payload.txt.part"]
-	firstRemote.mu.Unlock()
-	if body != "hello" || partial != nil {
-		t.Fatalf("destination file = %q, partial = %q", body, partial)
-	}
-	if sourceView.worker != nil || sourceView.openFiles != nil || sourceView.detached != nil {
-		t.Fatal("the retired view kept its worker after the copy settled")
-	}
 }

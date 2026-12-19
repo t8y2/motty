@@ -360,10 +360,10 @@ func (w *sftpWindow) syncPaneConnection(local bool) bool {
 	}
 	if source.conn != pane.sourceConn || pane.view.worker == nil {
 		// A copy still reads from or writes into this view. Reconnecting now
-		// would end the connection it holds; the pane follows the new connection
-		// once the last copy settles.
-		if pane.view.copiesInFlight() {
-			return false
+		// would end the connection it holds; keep that connection and pump it so
+		// the copy can settle, then the pane follows the new connection.
+		if pane.view.copiesInFlight() && pane.view.worker != nil {
+			return true
 		}
 		pane.session.conn = source.conn
 		pane.session.phase = source.phase
