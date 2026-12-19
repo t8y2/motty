@@ -2677,7 +2677,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.clickHostGroupActions(id) || state.clickTabMenu(id) {
 		return
 	}
-	if state.clickPasteStop(id) || state.clickWorkspaceCommand(id) {
+	if state.clickCancelTOTPWait(id) || state.clickPasteStop(id) || state.clickWorkspaceCommand(id) {
 		return
 	}
 	if state.clickCommandsDrawer(id) {

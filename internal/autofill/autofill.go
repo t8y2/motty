@@ -83,6 +83,8 @@ type Rule struct {
 	Enter bool
 	// SkipConfirm lets this rule answer without asking on this device.
 	SkipConfirm bool
+	// WaitForTOTP delays a second use of the same time step across terminals.
+	WaitForTOTP bool
 	// Enabled is false until the user turns the rule on.
 	Enabled bool
 	// Scope lists the host labels and group names the rule is limited to; empty
@@ -128,7 +130,12 @@ func (rule *Rule) Compile() error {
 	rule.re = re
 	// Bind approval to the prompt and action. Renaming or toggling the rule
 	// does not change what it can send or where.
-	data, _ := json.Marshal([]any{rule.ID, rule.Pattern, rule.Send.String(), rule.Enter, rule.Scope})
+	fields := []any{rule.ID, rule.Pattern, rule.Send.String(), rule.Enter, rule.Scope}
+	// Keep approvals for existing rules, but require approval for delayed sends.
+	if rule.WaitForTOTP {
+		fields = append(fields, true)
+	}
+	data, _ := json.Marshal(fields)
 	sum := sha256.Sum256(data)
 	rule.approvalKey = hex.EncodeToString(sum[:])
 	return err
@@ -172,6 +179,7 @@ type Watcher struct {
 type firing struct {
 	rule   string
 	line   string
+	held   bool   // even a different matching line can be the same challenge
 	left   bool   // a line that is not the prompt has been seen since
 	enters uint32 // the user's Enters when it fired
 }
@@ -288,10 +296,21 @@ func (w *Watcher) leave(id string) {
 func (w *Watcher) mayFire(id, line string) bool {
 	for _, last := range w.fired {
 		if last.rule == id {
-			return last.line != line || last.left && w.enters != last.enters
+			return !last.held && last.line != line || last.left && w.enters != last.enters
 		}
 	}
 	return true
+}
+
+// HoldPrompt treats changing text (a countdown or a failed attempt) as the
+// same prompt until the user submits input and the terminal leaves the prompt.
+func (w *Watcher) HoldPrompt(id string) {
+	for i := range w.fired {
+		if w.fired[i].rule == id {
+			w.fired[i].held = true
+			return
+		}
+	}
 }
 
 // Fired records that the rule answers the line.

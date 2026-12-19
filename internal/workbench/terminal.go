@@ -315,6 +315,7 @@ type terminal struct {
 	keyedSincePrompt bool
 	// autofill is what the autofill rules need to know of this terminal.
 	autofill     autofill.Watcher
+	totpWait     *totpWait
 	triggers     trigger.Watcher
 	triggerTitle string
 	// loginPassword is the window in which a login command line may be answered
@@ -1238,6 +1239,7 @@ func (t *terminal) sendEncodedText(wire, text []byte) bool {
 }
 
 func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
+	t.cancelTOTPWait()
 	p, logical, typing, unknown := input.bytes, input.logical, input.typing, input.unknown
 	if input.encoded {
 		p = logical
@@ -1471,6 +1473,7 @@ func (t *terminal) allowScrollbackOnClear() {
 }
 
 func (t *terminal) noteShellInput(p []byte) {
+	t.cancelTOTPWait()
 	// Debt the shell has proved stale must not outlive the prompt it was
 	// proved at: the user's next line would otherwise be counted as typeahead
 	// too, and promptReady would never come back for this shell.
@@ -1794,6 +1797,7 @@ func (t *terminal) abandonShell() {
 	if t == nil {
 		return
 	}
+	t.cancelTOTPWait()
 	t.startupText = nil
 	if t.opening == nil {
 		return
@@ -1886,6 +1890,7 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 	// full-screen program is covered too.
 	t.screen.ReclaimApplicationModes()
 	t.screen.ForgetRunningCommand()
+	t.cancelTOTPWait()
 	t.autofill.Reset()
 	clear(t.acceptedKeys)
 	state.submitSessionLogEvent(session, sessionlog.EventShellOpened, 0)
@@ -1991,6 +1996,7 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 	// bytes it is waiting for.
 	if session.transfer.ownsRead {
 		if session.term != nil {
+			session.term.cancelTOTPWait()
 			session.term.triggers.ClearPending()
 		}
 		return
@@ -2062,7 +2068,17 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 	} else {
 		state.runTriggers(session)
 	}
-	if !hidden && (state.autofillRules.armed || state.passwordAssistOn() || t.loginPassword.open) {
+	// A partial drain says nothing about the prompt. The next wake will
+	// finish parsing before either resuming a wait or scanning a new line.
+	outputPending := consumed < len(data) || backlogged
+	if t.totpWait != nil {
+		if hidden || finished {
+			t.cancelTOTPWait()
+		} else if !outputPending {
+			state.advanceTOTPWait(session)
+		}
+	}
+	if !hidden && !outputPending && (state.autofillRules.armed || state.passwordAssistOn() || t.loginPassword.open) {
 		state.scanAutofill(session)
 	}
 	switch {
@@ -2293,6 +2309,7 @@ func (state *State) shellEnded(session *Session) {
 	// them now, so a drag selects the text it left on screen again.
 	t.screen.StopMouseReports()
 	t.stopIdleKeepAlive()
+	t.cancelTOTPWait()
 	state.abortLoginOnDisconnect(session)
 	t.login = loginCommand{}
 	t.injection = terminalInjection{}
