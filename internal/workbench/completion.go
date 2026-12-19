@@ -610,6 +610,11 @@ func (state *State) attachCompletion(session *Session) {
 		// what the user is typing now.
 		if list.cycle.active {
 			list.cycle = completionCycle{}
+			// The selected row no longer represents the line being typed. Leave
+			// it unhighlighted so Enter before the rebuild's echo lands runs what
+			// was typed (the automatic-menu pass-through) instead of taking the
+			// stale accept path, which fails the snapshot and swallows the key.
+			list.selected = -1
 			if owner, ok := state.sessionByIDPointer(sessionID); ok && owner.term != nil {
 				owner.term.suggestionPending = nil
 			}
@@ -1501,7 +1506,11 @@ func (state *State) completionFollowSelection(session *Session, step int) bool {
 	if start && (index < 0 || index >= len(list.candidates) || !list.candidates[index].FromHistory) {
 		return true
 	}
-	snapshot := list.suggestionSnapshot
+	// Drain queued output first: a typed char whose echo is still pending (or
+	// queued and unpumped) leaves the prompt version out of step with the
+	// snapshot recorded when the list opened. Validating that pre-drain
+	// snapshot rejects the row, closes the list, and forwards the arrow to the
+	// shell — letting readline walk its own history over the typed prefix.
 	if session != nil && session.term != nil && session.term.takeOutput != nil {
 		session.term.takeOutput()
 	}
@@ -1509,6 +1518,15 @@ func (state *State) completionFollowSelection(session *Session, step int) bool {
 		return false
 	}
 	if start {
+		t := session.term
+		// The automatic list is rebuilt from the live line; if a typed char's
+		// echo has not landed yet, keep the key until the rebuild arrives, the
+		// same way Tab does in completionStep, instead of passing the arrow
+		// through to the shell.
+		if list.auto && t.promptVersion != list.version {
+			return true
+		}
+		snapshot := list.suggestionSnapshot
 		if list.selected != index || index >= len(list.candidates) || !list.candidates[index].FromHistory ||
 			state.suggestionOwner(snapshot) == nil {
 			return false
