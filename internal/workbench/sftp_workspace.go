@@ -1830,11 +1830,13 @@ func (w *sftpWindow) transferBetweenTabsNow(src, dst *sftpPaneTab, entries []sft
 		}
 		requests := make([]sftpDownloadRequest, 0, len(entries))
 		for _, entry := range entries {
+			var rejection string
 			if entry.LinkBroken {
-				continue
+				rejection = state.messages.Tools.LinkBroken
 			}
 			requests = append(requests, sftpDownloadRequest{
 				view:      src.view,
+				rejection: rejection,
 				remoteDir: sourceDir,
 				entry:     entry,
 				localPath: filepath.Join(targetDir, safeLocalName(src.folder().displayFilename(entry.Name))),

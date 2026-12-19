@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"fmt"
+
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -73,7 +75,16 @@ func (state *State) declareTransferCenter() {
 // Size the history to its visible rows, reserving room for filters and recovery.
 // A long history scrolls within the capped popover.
 func (center *transferCenter) preferredHeight() float32 {
+	if center.downloads.reviewing {
+		return 480
+	}
 	height := float32(30 + 58 + 34 + 30 + 5*10)
+	if center.active > 0 && center.downloads.selected != nil {
+		height += 58 + 10
+	}
+	if center.downloads.selected != nil || center.historyTrimmed {
+		height += 19 + 10
+	}
 	if center.retryCount > 0 || center.conflictCount > 0 {
 		height += 29 + 10
 	}
@@ -200,7 +211,11 @@ func (state *State) declareTransferCompact(height float32) {
 		ui.Column().FillWidth().Grow(1).MinHeight(0).Pad(8).Gap(4).Radius(radius.surface).
 			Border(1, pal.line).Background(withAlpha(pal.surfaceHot, 0.28)).Children(func() {
 			if len(center.compactRows) == 0 {
-				ui.Text(m.Empty).FontSize(metrics.FontSizeS).Color(pal.muted).Ellipsis().FillWidth()
+				empty := m.Empty
+				if center.downloads.selected != nil {
+					empty = m.NoHistory
+				}
+				ui.Text(empty).FontSize(metrics.FontSizeS).Color(pal.muted).Ellipsis().FillWidth()
 				return
 			}
 			list := ui.List(&center.compactListState, len(center.compactRows), state.declareTransferCompactRow).
@@ -236,7 +251,21 @@ func (state *State) declareTransferBody(height float32) {
 			}
 			state.declareIconButton(hitTransfersClose, iconClose, m.Close, false, iconButtonQuiet).Size(28, 28)
 		})
-		state.declareTransferOverview(width)
+		if center.downloads.reviewing {
+			state.declareDownloadResult(width)
+			state.declareDownloadFailures()
+			return
+		}
+		if center.active > 0 || center.downloads.selected == nil {
+			state.declareTransferOverview(width)
+		}
+		if center.downloads.selected != nil {
+			state.declareDownloadResult(width)
+		}
+		if center.downloads.selected != nil || center.historyTrimmed {
+			ui.Text(fmt.Sprintf(m.HistoryLimitFmt, maxTransferHistory)).FontSize(metrics.FontSizeS).
+				Color(pal.muted).Height(19).Shrink(0).Ellipsis().FillWidth()
+		}
 		ui.Column().FillWidth().Shrink(0).Gap(4).Children(func() {
 			ui.Row().Height(29).FillWidth().Gap(4).Items(ui.Center).Children(func() {
 				labels := state.transferFilterLabels()
@@ -378,9 +407,9 @@ func (state *State) declareTransferFilters(width float32) {
 			}
 			ui.Spacer()
 			if width < 510 {
-				state.declareIconButton(hitTransfersClear, iconTrash, center.clearLabel, center.visibleEnded == 0, iconButtonQuiet).Size(28, 28)
+				state.declareIconButton(hitTransfersClear, iconTrash, center.clearLabel, !center.canClear(), iconButtonQuiet).Size(28, 28)
 			} else {
-				state.declareTransferAction(hitTransfersClear, iconTrash, center.clearLabel, center.visibleEnded == 0, false, false)
+				state.declareTransferAction(hitTransfersClear, iconTrash, center.clearLabel, !center.canClear(), false, false)
 			}
 		})
 }
@@ -428,6 +457,10 @@ func (state *State) paintTransferCenterBody(d *ui.DrawContext) {
 	center, theme := &state.transfers, *d.Theme
 	pad := theme.Metrics.PadSurface
 	center.surface = gfx.Rect{X: d.Rect.X - pad, Y: d.Rect.Y - pad, Width: d.Rect.Width + 2*pad, Height: d.Rect.Height + 2*pad}
+	if center.downloads.reviewing {
+		center.list = gfx.Rect{}
+		return
+	}
 	center.list = center.body.list.Rect()
 	if scroll := center.listBox.ScrollState(); scroll != nil {
 		// The List owns its offset while the user moves it; adopt that offset so
