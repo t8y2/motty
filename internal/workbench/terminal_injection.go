@@ -55,10 +55,11 @@ type subshellIntegrationProber interface {
 	UploadIntegration(context.Context, string, string, string) (string, error)
 }
 
-// subshellInjection tracks a post-login command that switches to a new
+// subshellInjection tracks a command that switches to a new
 // interactive shell (such as sudo su, sudo -i, sudo -s, or su) so Motty can
 // re-inject shell integration once the new shell settles at its prompt.
 type subshellInjection struct {
+	manual, started  bool
 	pending          bool
 	targetUser       string
 	explicitShell    string
@@ -147,14 +148,47 @@ type terminalInjection struct {
 	// past injectionTimeout the shell runs unintegrated instead.
 	promptWaitAt time.Duration
 
-	// subshell tracks a pending re-injection after a login command switches
+	// subshell tracks a pending re-injection after a command switches
 	// to an interactive subshell; subshellActive marks an in-flight re-injection
 	// and parentProbe preserves the parent shell's probe in case re-injection fails.
+	childDirectory bool // a manual su reports folders until the parent prompt returns
 	subshell       subshellInjection
 	subshellActive bool
 	sharedToken    bool // the parent and a re-injected shell can both report this token
 	parentProbe    shellProbe
 }
+
+// noteManualShellSwitch observes only an accepted Enter on a known user
+// input line. Never infer a command from output, history or a password prompt.
+// Restrict this to a plain login shell: su -c and compound lines can run any
+// program, including one that asks for input.
+func (t *terminal) noteManualShellSwitch(line string) {
+	if !t.integrated || t.folderToken == "" || t.commandActive || t.submittedLines != 0 ||
+		t.injection.probe.kind != shellkind.POSIX || t.screen.Modes().AltScreen {
+		return
+	}
+	line = strings.TrimSpace(line)
+	if !strings.HasPrefix(line, "su ") {
+		return
+	}
+	args := strings.Fields(line)
+	if len(args) < 2 || len(args) > 3 || (args[1] != "-" && args[1] != "--login" && args[1] != "-l") {
+		return
+	}
+	user := "root"
+	if len(args) == 3 {
+		user = args[2]
+		if !loginShellUser.MatchString(user) {
+			return
+		}
+	}
+	t.injection.subshell = subshellInjection{
+		manual: true, pending: true, targetUser: user, activeLine: line,
+		beforePrompt: t.knownPrompt, armedAt: t.recordingNow(),
+	}
+}
+
+var loginShellUser = regexp.MustCompile(`^[a-zA-Z0-9_.][a-zA-Z0-9_.-]{0,63}$`)
 
 func canSubshellReinject(targetUser, hostUser string) bool {
 	if targetUser == "" || targetUser == "root" {
@@ -231,7 +265,12 @@ func (state *State) startSubshellInjection(session *Session, sub subshellInjecti
 			shellPath = prober.ProbeUserShell(ctx, sub.targetUser)
 		}
 		probe := shellProbe{path: shellPath, kind: shellkind.POSIX}
-		if shellPath != "" {
+		if sub.manual {
+			if strings.HasSuffix(shellPath, "/bash") || strings.HasSuffix(shellPath, "/zsh") {
+				probe.line = sshconn.SubshellDirectoryIntegration(token)
+				probe.directoryOnly = true
+			}
+		} else if shellPath != "" {
 			probe.line, probe.err = prober.UploadIntegration(ctx, shellPath, token, "")
 		}
 		result <- probe
@@ -424,6 +463,13 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 	}
 	switch injection.phase {
 	case injectionWaiting:
+		// The parent may have returned while the SSH probe was in flight.
+		// Its own prompt must never receive the child's activation line.
+		if injection.subshellActive && t.promptStarted {
+			injection.result = nil
+			state.failInjection(session)
+			return
+		}
 		if !injection.probed {
 			// A split can have a responsive pty while its separate exec
 			// request stalls. Once startup output has settled, let typing
@@ -492,6 +538,15 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 			if t.shell == nil || t.ended || t.screen.Modes().AltScreen || now-sub.armedAt >= subshellInjectionTimeout {
 				injection.subshell = subshellInjection{}
 				return
+			}
+			if sub.manual {
+				if !session.hasServer() || session.containerCommand != "" || t.screen.KeyboardFlags() != 0 {
+					injection.subshell = subshellInjection{}
+					return
+				}
+				if !sub.started || !sub.outputSeen || now-sub.lastOutput < injectionQuiet || !screenShowsPOSIXPrompt(t.screen) {
+					return
+				}
 			}
 			if sub.outputSeen && now-sub.lastOutput >= injectionQuiet {
 				rowText := strings.TrimSpace(t.screen.RowText(t.screen.Cursor().Y))
@@ -615,6 +670,16 @@ func (state *State) applyInjection(session *Session, data []byte) (rest []byte, 
 		injection.echoTag = nil
 		injection.lateEcho = false
 		injection.rejectedShell = shellkind.Unknown
+		if injection.subshellActive && injection.probe.directoryOnly {
+			// The parent still owns prompt and command markers. Keep waiting
+			// for its return; the child emits only token-bound directory reports.
+			injection.childDirectory = true
+			injection.subshellActive = false
+			injection.probe, injection.parentProbe = injection.parentProbe, shellProbe{}
+			injection.awaitPrompt = true
+			injection.awaitSince = state.now()
+			return rest, true
+		}
 		if injection.subshellActive {
 			t.screen.ForgetRunningCommand()
 			// A password line entered for sudo/su increments submittedLines

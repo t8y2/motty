@@ -33,6 +33,14 @@ func (state *State) recordTerminalDirectory(sessionID uint32, cwd term.Cwd, repl
 	if inContainer && !validSyncDirectory(cwd.Path) {
 		return
 	}
+	if replay && session.term.injection.childDirectory {
+		// Opening the panel or turning following back on can replay a raw
+		// OSC 7 from a nested program. Use only the child's accepted report.
+		if accepted := session.term.reportedDirectory; validSyncDirectory(accepted.Path) {
+			state.acceptTerminalDirectory(session, accepted, true)
+		}
+		return
+	}
 	if session.term.folderIntegrationSeen && !session.term.promptStarted {
 		return // a running program or nested login is not this shell's prompt
 	}
@@ -67,6 +75,10 @@ func (state *State) recordTerminalDirectory(sessionID uint32, cwd term.Cwd, repl
 			}
 		}
 	}
+	state.acceptTerminalDirectory(session, cwd, replay)
+}
+
+func (state *State) acceptTerminalDirectory(session *Session, cwd term.Cwd, replay bool) {
 	// Deduplicate accepted reports, rather than the terminal's raw reports. A
 	// repeated prompt must not undo manual browsing, but its first trusted
 	// report still counts after a running program reported the same path.
