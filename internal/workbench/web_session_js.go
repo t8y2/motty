@@ -231,9 +231,9 @@ func (conn *webConn) ProbeUserShell(ctx context.Context, user string) string {
 	return result.Path
 }
 
-func (conn *webConn) UploadIntegration(ctx context.Context, shellPath, token, directory string) (string, error) {
+func (conn *webConn) UploadIntegration(ctx context.Context, shellPath, token, directory string, opts sshconn.IntegrationOptions) (string, error) {
 	raw, err := conn.call(ctx, "upload_integration", websession.UploadIntegrationArgs{
-		ShellPath: shellPath, Token: token, Directory: directory,
+		ShellPath: shellPath, Token: token, Directory: directory, PreserveHistory: opts.PreserveHistory,
 	})
 	if err != nil {
 		return "", err
@@ -245,10 +245,12 @@ func (conn *webConn) UploadIntegration(ctx context.Context, shellPath, token, di
 	return result.Line, nil
 }
 
-func (conn *webConn) PtyShellIntegration(token, directory string) (string, bool) {
+func (conn *webConn) PtyShellIntegration(token, directory string, opts sshconn.IntegrationOptions) (string, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	raw, err := conn.call(ctx, "pty_integration", websession.PtyIntegrationArgs{Token: token, Directory: directory})
+	raw, err := conn.call(ctx, "pty_integration", websession.PtyIntegrationArgs{
+		Token: token, Directory: directory, PreserveHistory: opts.PreserveHistory,
+	})
 	if err != nil {
 		return "", false
 	}

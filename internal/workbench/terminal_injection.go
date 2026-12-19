@@ -52,7 +52,7 @@ const (
 
 type subshellIntegrationProber interface {
 	ProbeUserShell(context.Context, string) string
-	UploadIntegration(context.Context, string, string, string) (string, error)
+	UploadIntegration(context.Context, string, string, string, sshconn.IntegrationOptions) (string, error)
 }
 
 // subshellInjection tracks a command that switches to a new
@@ -201,7 +201,7 @@ func canSubshellReinject(targetUser, hostUser string) bool {
 // an interactive subshell launched by a host login command settles at its
 // prompt. Window thread.
 func (state *State) armSubshellInjection(session *Session, sw interactiveShellSwitch, line, beforePrompt string) {
-	if session == nil || session.term == nil || session.isLocal() || session.host.bootTerminal() {
+	if session == nil || session.term == nil || session.isLocal() || session.host.bootTerminal() || state.effectiveShellIntegration(session.host) == shellIntegrationOff {
 		return
 	}
 	t := session.term
@@ -231,7 +231,7 @@ func (state *State) armSubshellInjection(session *Session, sw interactiveShellSw
 
 func (state *State) startSubshellInjection(session *Session, sub subshellInjection) {
 	t := session.term
-	if t == nil || t.shell == nil || t.ended || t.folderToken == "" {
+	if t == nil || t.shell == nil || t.ended || t.folderToken == "" || state.effectiveShellIntegration(session.host) == shellIntegrationOff {
 		return
 	}
 	prober, ok := session.conn.(subshellIntegrationProber)
@@ -239,6 +239,7 @@ func (state *State) startSubshellInjection(session *Session, sub subshellInjecti
 		return
 	}
 	token := t.folderToken
+	opts := state.shellIntegrationOptions(session.host)
 	parentProbe := t.injection.probe
 	result := make(chan shellProbe, 1)
 	// Preserve lastOutput/outputSeen so once probe + upload finish,
@@ -267,11 +268,11 @@ func (state *State) startSubshellInjection(session *Session, sub subshellInjecti
 		probe := shellProbe{path: shellPath, kind: shellkind.POSIX}
 		if sub.manual {
 			if strings.HasSuffix(shellPath, "/bash") || strings.HasSuffix(shellPath, "/zsh") {
-				probe.line = sshconn.SubshellDirectoryIntegration(token)
+				probe.line = sshconn.SubshellDirectoryIntegration(token, opts)
 				probe.directoryOnly = true
 			}
 		} else if shellPath != "" {
-			probe.line, probe.err = prober.UploadIntegration(ctx, shellPath, token, "")
+			probe.line, probe.err = prober.UploadIntegration(ctx, shellPath, token, "", opts)
 		}
 		result <- probe
 		if state.options.Invalidate != nil {
@@ -377,8 +378,8 @@ func (state *State) startInjection(session *Session, shell Shell) {
 	}
 	prober, ok := session.conn.(interface {
 		ProbeShellResult(context.Context) (string, shellkind.Kind, error)
-		UploadIntegration(context.Context, string, string, string) (string, error)
-		PtyShellIntegration(string, string) (string, bool)
+		UploadIntegration(context.Context, string, string, string, sshconn.IntegrationOptions) (string, error)
+		PtyShellIntegration(string, string, sshconn.IntegrationOptions) (string, bool)
 	})
 	if !ok {
 		return
@@ -393,6 +394,7 @@ func (state *State) startInjection(session *Session, shell Shell) {
 		return
 	}
 	token, directory := t.folderToken, session.startDirectory
+	opts := state.shellIntegrationOptions(session.host)
 	result := make(chan shellProbe, 1)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	probeCtx, cancelProbe := context.WithCancel(ctx)
@@ -406,7 +408,7 @@ func (state *State) startInjection(session *Session, shell Shell) {
 		cancelProbe()
 		probe := shellProbe{path: path, kind: kind}
 		probe.line, probe.err = activationLine(kind, path, token, directory, -1, func() (string, error) {
-			return prober.UploadIntegration(ctx, path, token, directory)
+			return prober.UploadIntegration(ctx, path, token, directory, opts)
 		})
 		// The uploaded integration needs a command session. A bastion that permits
 		// only the interactive shell refuses it (or the host is kept to that
@@ -418,7 +420,7 @@ func (state *State) startInjection(session *Session, shell Shell) {
 			fallback := probeErr != nil ||
 				(probe.err != nil && !errors.Is(probe.err, sshconn.ErrIntegrationUnsupported))
 			if fallback {
-				if line, ok := prober.PtyShellIntegration(token, directory); ok {
+				if line, ok := prober.PtyShellIntegration(token, directory, opts); ok {
 					probe = shellProbe{kind: shellkind.POSIX, line: line, directoryOnly: true}
 				}
 			}
@@ -535,7 +537,7 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 		}
 		if injection.subshell.pending {
 			sub := injection.subshell
-			if t.shell == nil || t.ended || t.screen.Modes().AltScreen || now-sub.armedAt >= subshellInjectionTimeout {
+			if t.shell == nil || t.ended || t.screen.Modes().AltScreen || now-sub.armedAt >= subshellInjectionTimeout || state.effectiveShellIntegration(session.host) == shellIntegrationOff {
 				injection.subshell = subshellInjection{}
 				return
 			}

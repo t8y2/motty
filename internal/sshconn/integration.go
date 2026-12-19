@@ -168,37 +168,40 @@ func IntegrationCommandStartMarker(token string) []byte {
 	return []byte("\x1b]133;C" + integrationSuffix + token + "\x07")
 }
 
+// IntegrationOptions configures how shell integration is activated in a remote
+// interactive shell.
+type IntegrationOptions struct {
+	// PreserveHistory leaves the remote shell's command history completely
+	// untouched: no set +o history, history -d, HIST* overrides, fc -p/-P, or
+	// leading-space evasion. The activation line stays in the remote shell's
+	// history for full audit compliance.
+	PreserveHistory bool
+}
+
 // UploadIntegration writes the shell integration to a private temporary file
 // on the server and returns the short line that activates it in the running
 // shell. The file goes over a command session, not the pty: a terminal's
 // canonical input buffer is a few kilobytes, and a script typed into it would
 // be truncated. The activation line is small enough for the pty and is history
-// guarded:
+// guarded by default:
 //
 //   - Bash turns history off before sourcing the file, restores it afterwards
 //     and removes the one line Bash recorded before the guard ran.
 //   - Zsh pushes an anonymous history list and pops it after the file.
 //
+// When opts.PreserveHistory is true, the activation line omits every history
+// operation and leading-space evasion so enterprise audit policies are not
+// triggered; the activation line remains in the shell's history as an ordinary
+// command.
+//
 // The file starts the shell in directory when it names an existing absolute
 // path, and removes itself in the activation line.
-func (conn *Conn) UploadIntegration(ctx context.Context, shellPath, token, directory string) (string, error) {
+func (conn *Conn) UploadIntegration(ctx context.Context, shellPath, token, directory string, opts IntegrationOptions) (string, error) {
 	name := path.Base(shellPath)
 	if !validIntegrationToken(token) || (name != "bash" && name != "zsh") {
 		return "", ErrIntegrationUnsupported
 	}
-	start := ""
-	if validStartDirectory(directory) {
-		start = "cd -- " + shellQuote(directory) + " 2>/dev/null\n"
-	}
-	var body string
-	if name == "bash" {
-		body = "_motty_runtime=$(mktemp -d \"${TMPDIR:-/tmp}/motty-inject.XXXXXXXX\") || _motty_runtime=\n" +
-			start + bashWithoutAllexport(bashHooks(directoryReportFunction(false), false)+"\n"+firstPromptEraseBash) + "\n"
-	} else {
-		body = start + zshIntegration(directoryReportFunction(true)) + "\n" + firstPromptEraseZsh + "\n"
-	}
-	body = strings.ReplaceAll(body, "__MOTTY_INPUT_TOKEN__", token)
-	body = strings.ReplaceAll(body, "__MOTTY_SUFFIX__", integrationSuffix+token)
+	body := uploadIntegrationBody(name, token, directory)
 	// One command: create a private directory, print its path, and write the
 	// script from stdin. The path is the only output.
 	upload := `d=$(mktemp -d "${TMPDIR:-/tmp}/motty-shell.XXXXXXXX") || exit 1; chmod 700 "$d"; printf '%s\n' "$d"; umask 077; cat > "$d/init"`
@@ -213,7 +216,23 @@ func (conn *Conn) UploadIntegration(ctx context.Context, shellPath, token, direc
 	if !validStartDirectory(dir) {
 		return "", errors.New("sshconn: integration upload returned no directory")
 	}
-	return integrationActivation(name, token, dir+"/init", dir), nil
+	return integrationActivation(name, token, dir+"/init", dir, opts.PreserveHistory), nil
+}
+
+func uploadIntegrationBody(name, token, directory string) string {
+	start := ""
+	if validStartDirectory(directory) {
+		start = "cd -- " + shellQuote(directory) + " 2>/dev/null\n"
+	}
+	var body string
+	if name == "bash" {
+		body = "_motty_runtime=$(mktemp -d \"${TMPDIR:-/tmp}/motty-inject.XXXXXXXX\") || _motty_runtime=\n" +
+			start + bashWithoutAllexport(bashHooks(directoryReportFunction(false), false)+"\n"+firstPromptEraseBash) + "\n"
+	} else {
+		body = start + zshIntegration(directoryReportFunction(true)) + "\n" + firstPromptEraseZsh + "\n"
+	}
+	body = strings.ReplaceAll(body, "__MOTTY_INPUT_TOKEN__", token)
+	return strings.ReplaceAll(body, "__MOTTY_SUFFIX__", integrationSuffix+token)
 }
 
 // integrationEchoTag starts the activation line, after its leading space. The
@@ -233,7 +252,7 @@ func IntegrationEchoTag(token string) []byte { return []byte(integrationEchoTag 
 // rm through command: the line runs in the user's shell, where an alias or a
 // function named rm would otherwise stand in for deleting the private
 // directory (issue #1814).
-func integrationActivation(name, token, file, dir string) string {
+func integrationActivation(name, token, file, dir string, preserveHistory bool) string {
 	ready := "printf '\\033]7777;motty-ready;" + token + "\\007'"
 	// One line, read while history is off: sourcing, cleanup, dropping the one
 	// guard line the shell recorded, restoring the user's history, and the ready
@@ -245,6 +264,9 @@ func integrationActivation(name, token, file, dir string) string {
 	tag := integrationEchoTag + token + "; "
 	switch name {
 	case "bash":
+		if preserveHistory {
+			return tag + install + "; " + ready + "\n"
+		}
 		// The first line turns history off; the shell records it before it
 		// runs. The last entry is deleted only when it is that line, so a shell
 		// that never recorded it (HISTCONTROL=ignorespace) keeps its history.
@@ -252,6 +274,9 @@ func integrationActivation(name, token, file, dir string) string {
 		return " " + tag + "_motty_hist_on=; if [[ -o history ]]; then _motty_hist_on=1; set +o history; fi\n" +
 			install + "; if [[ -n ${_motty_hist_on-} ]]; then " + prune + "; fi; unset _motty_hist_on; " + ready + "\n"
 	case "zsh":
+		if preserveHistory {
+			return tag + install + "; [[ -n ${ZSH_VERSION-} ]] && " + ready + "\n"
+		}
 		// The leading space lets a shell with HIST_IGNORE_SPACE keep the one
 		// line it records out of its history; Zsh offers no entry deletion.
 		return " " + tag + "fc -p 2>/dev/null\n" + install + "; [[ -n ${ZSH_VERSION-} ]] && " + ready + "; fc -P 2>/dev/null\n"
@@ -281,21 +306,21 @@ if [ -n "${BASH_VERSION-}" ]; then __motty_theme_separator_hide() { :; }; __mott
 // BASH_VERSION/ZSH_VERSION. A directory that names an existing absolute path is
 // entered first, as the uploaded file does. It returns "" for a token that is
 // not accepted.
-func PtyDirectoryIntegration(token, directory string) string {
-	return ptyDirectoryIntegration(token, directory, "7;")
+func PtyDirectoryIntegration(token, directory string, opts IntegrationOptions) string {
+	return ptyDirectoryIntegration(token, directory, "7;", opts)
 }
 
 // SubshellDirectoryIntegration reports only this child shell's directory.
 // Never source a file owned by the SSH login account after switching users.
 // Unlike an ordinary OSC 7 this report is bound to the owning session.
-func SubshellDirectoryIntegration(token string) string {
+func SubshellDirectoryIntegration(token string, opts IntegrationOptions) string {
 	if token == "" {
 		return ""
 	}
-	return ptyDirectoryIntegration(token, "", "777;motty-cwd;"+token+";su;")
+	return ptyDirectoryIntegration(token, "", "777;motty-cwd;"+token+";su;", opts)
 }
 
-func ptyDirectoryIntegration(token, directory, report string) string {
+func ptyDirectoryIntegration(token, directory, report string, opts IntegrationOptions) string {
 	if !validIntegrationToken(token) {
 		return ""
 	}
@@ -304,18 +329,21 @@ func ptyDirectoryIntegration(token, directory, report string) string {
 		start = "cd -- " + shellQuote(directory) + " 2>/dev/null; "
 	}
 	ready := "printf '\\033]7777;motty-ready;" + token + "\\007'"
+	// One physical line, terminated once at the end. An interactive line editor
+	// that changes history state cannot reorder the rest of a line it has already
+	// buffered as typeahead, as it could reorder later lines of a multi-line
+	// paste; the hook's own semicolons keep the statements separate.
+	install := strings.Replace(strings.ReplaceAll(ptyDirectoryInstall, "\n", "; "), "__MOTTY_DIRECTORY__", report, 1)
+	if opts.PreserveHistory {
+		return integrationEchoTag + token + "; " + start + install + "; " + ready + "\n"
+	}
 	prune := `_motty_hist=$(HISTTIMEFORMAT= history 1); case $_motty_hist in *"_motty_hist_on="*) history -d "$(printf '%s\n' "$_motty_hist" | awk '{print $1}')" 2>/dev/null ;; esac; set -o history; unset _motty_hist`
 	guard := " " + integrationEchoTag + token + "; _motty_hist_on=; " +
 		`if [ -n "${BASH_VERSION-}" ]; then if [[ -o history ]]; then _motty_hist_on=1; set +o history; fi; ` +
 		`elif [ -n "${ZSH_VERSION-}" ]; then fc -p 2>/dev/null; _motty_hist_on=z; fi; `
 	restore := `; if [ "${_motty_hist_on-}" = 1 ]; then ` + prune +
 		`; elif [ "${_motty_hist_on-}" = z ]; then fc -P 2>/dev/null; fi; unset _motty_hist_on; ` + ready + "\n"
-	// One physical line, terminated once at the end. An interactive line editor
-	// that changes history state cannot reorder the rest of a line it has already
-	// buffered as typeahead, as it could reorder later lines of a multi-line
-	// paste; the hook's own semicolons keep the statements separate.
-	install := strings.ReplaceAll(ptyDirectoryInstall, "\n", "; ")
-	return guard + start + strings.Replace(install, "__MOTTY_DIRECTORY__", report, 1) + restore
+	return guard + start + install + restore
 }
 
 // PtyShellIntegration returns PtyDirectoryIntegration for this connection and
@@ -334,13 +362,13 @@ func ptyDirectoryIntegration(token, directory, report string) string {
 // A Windows host is therefore never offered the hook and runs unintegrated when
 // its probe could not answer; a host whose probe answered PowerShell or cmd.exe
 // is integrated by the caller's own line, not this one.
-func (conn *Conn) PtyShellIntegration(token, directory string) (string, bool) {
+func (conn *Conn) PtyShellIntegration(token, directory string, opts IntegrationOptions) (string, bool) {
 	status := conn.Status()
 	if conn.commandSessionsDisabled() ||
 		!ptyShellImplementation(status.ServerVersion) || status.System == SystemWindows {
 		return "", false
 	}
-	line := PtyDirectoryIntegration(token, directory)
+	line := PtyDirectoryIntegration(token, directory, opts)
 	return line, line != ""
 }
 

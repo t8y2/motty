@@ -697,9 +697,6 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 		state.save()
 	case id == hitSettingsCommandBlocks:
 		state.setTerminalCommandBlocks(!state.terminalCommandBlocks)
-	case id == hitSettingsShellIntegration:
-		state.shellIntegrationOff = !state.shellIntegrationOff
-		state.save()
 	case id == hitSettingsBellToggle:
 		state.terminalBellOff = !state.terminalBellOff
 		state.save()

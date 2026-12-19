@@ -15,7 +15,7 @@ import (
 type suProbe struct{ Connection }
 
 func (suProbe) ProbeUserShell(context.Context, string) string { return "/bin/bash" }
-func (suProbe) UploadIntegration(context.Context, string, string, string) (string, error) {
+func (suProbe) UploadIntegration(context.Context, string, string, string, sshconn.IntegrationOptions) (string, error) {
 	panic("a manual user switch must not source a file uploaded by the login user")
 }
 
@@ -137,4 +137,85 @@ func TestManualSuAbandonsFailedLoginAndLateProbe(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestManualSuPreserveHistoryAndOffModes(t *testing.T) {
+	t.Run("preserve_history injects session-bound directory hook without history manipulation", func(t *testing.T) {
+		state, s, shell := manualSuSession(t)
+		state.shellIntegration = shellIntegrationPreserveHistory
+		synctest.Test(t, func(t *testing.T) {
+			now := time.Second
+			state.options.Now = func() time.Duration { return now }
+			tr := s.term
+			s.startDirectory = "/home/user"
+			state.typed(s, []byte("su -"))
+			state.typedKey(s, []byte("\r"))
+			state.applyOutput(s, []byte("su -\r\n"+folderSyncMarker(s, "C")+"Password: "))
+			state.typed(s, []byte("example"))
+			state.typedKey(s, []byte("\r"))
+			state.applyOutput(s, []byte("\r\nroot@server:~# "))
+			now += time.Second
+			state.advanceInjection(s, now)
+			synctest.Wait()
+			state.advanceInjection(s, now)
+
+			typed := shell.typed()
+			const prefix = "su -\rexample\r"
+			if !strings.HasPrefix(typed, prefix) {
+				t.Fatalf("unexpected typed stream: %q", typed)
+			}
+			hook := strings.TrimPrefix(typed, prefix)
+			if !strings.Contains(hook, "777;motty-cwd;"+tr.folderToken+";su;") {
+				t.Fatalf("manual su hook missing session-bound directory marker: %q", hook)
+			}
+			if strings.HasPrefix(hook, " ") {
+				t.Fatalf("preserve_history manual su hook must not start with leading space: %q", hook)
+			}
+			for _, forbidden := range []string{"set +o history", "set -o history", "history -d", "history 1", "HISTTIMEFORMAT", "HISTFILE", "HISTCONTROL", "fc -p", "fc -P", "_motty_hist"} {
+				if strings.Contains(hook, forbidden) {
+					t.Fatalf("preserve_history manual su hook contained %q: %q", forbidden, hook)
+				}
+			}
+
+			report := func(path string) string {
+				return "\x1b]777;motty-cwd;" + tr.folderToken + ";su;file://host" + path + "\a"
+			}
+			state.applyOutput(s, sshconn.IntegrationReadyMarker(tr.folderToken))
+			state.applyOutput(s, []byte(report("/srv/audit")))
+			if tr.followPath != "/srv/audit" || s.startDirectory != "/home/user" {
+				t.Fatalf("child follow=%q, parent startDirectory=%q", tr.followPath, s.startDirectory)
+			}
+		})
+	})
+
+	t.Run("off mode skips manual su injection completely", func(t *testing.T) {
+		for _, perHost := range []bool{false, true} {
+			state, s, shell := manualSuSession(t)
+			if perHost {
+				s.host.ShellIntegration = shellIntegrationOff
+			} else {
+				state.shellIntegration = shellIntegrationOff
+			}
+			synctest.Test(t, func(t *testing.T) {
+				now := time.Second
+				state.options.Now = func() time.Duration { return now }
+				state.typed(s, []byte("su -"))
+				state.typedKey(s, []byte("\r"))
+				state.applyOutput(s, []byte("su -\r\n"+folderSyncMarker(s, "C")+"Password: "))
+				state.typed(s, []byte("example"))
+				state.typedKey(s, []byte("\r"))
+				state.applyOutput(s, []byte("\r\nroot@server:~# "))
+				now += time.Second
+				state.advanceInjection(s, now)
+				synctest.Wait()
+				state.advanceInjection(s, now)
+				if s.term.injection.subshell.pending || s.term.injection.holding() {
+					t.Fatalf("off mode (perHost=%v) left subshell injection active: pending=%v phase=%v", perHost, s.term.injection.subshell.pending, s.term.injection.phase)
+				}
+				if got := shell.typed(); got != "su -\rexample\r" {
+					t.Fatalf("off mode (perHost=%v) injected into manual su shell: %q", perHost, got)
+				}
+			})
+		}
+	})
 }

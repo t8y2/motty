@@ -479,7 +479,14 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		agentAlias += " 金鑰 密碼管理器"
 	}
 	rowSearch(settingsConnection, m.SettingsSSHAgent, m.SettingsSSHAgentDescription, agentAlias)
-	row(settingsConnection, m.SettingsShellIntegration, m.SettingsShellIntegrationDescription)
+	shellIntegrationAlias := "compliance audit history preserve_history"
+	switch state.language {
+	case i18n.Chinese:
+		shellIntegrationAlias += " 合规 审计 历史 留痕"
+	case i18n.TraditionalChinese:
+		shellIntegrationAlias += " 合規 稽核 歷史 留痕"
+	}
+	rowSearch(settingsConnection, m.SettingsShellIntegration, m.SettingsShellIntegrationDescription, shellIntegrationAlias)
 	row(settingsConnection, m.SettingsNetworkProxy, m.SettingsNetworkProxyDescription)
 	row(settingsConnection, tools.ProxyRow, tools.ProxyDescriptionNone)
 	row(settingsConnection, m.SettingsDefaultSSHUsername, m.SettingsDefaultSSHUsernameDescription)

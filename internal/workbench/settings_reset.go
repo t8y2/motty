@@ -88,7 +88,7 @@ var (
 		"default_ssh_idle_seconds",
 		"connection_reconnect", "close_on_end", "restore_connect", "share_connections", "startup_local", "startup_shell",
 		"startup_hosts", "startup_disabled", "startup_reuse", "ssh_agent", "ssh_agent_path", "network_proxy",
-		"ssh_browser", "connection_debug_log", "monitor_panel_auto_open",
+		"ssh_browser", "shell_integration", "shell_integration_off", "connection_debug_log", "monitor_panel_auto_open",
 		"x11_server", "x11_remote_access", "x11_display", "x11_allowed_hosts",
 	}}
 	filesDefaults = settingsDefaults{fields: []string{

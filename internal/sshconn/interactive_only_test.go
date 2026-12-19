@@ -90,7 +90,7 @@ func TestRefusedCommandProbeKeepsFileTransport(t *testing.T) {
 	if got := server.sessionsAccepted(); got != accepted {
 		t.Fatalf("a later command request opened a session channel: accepted %d, then %d", accepted, got)
 	}
-	if _, ok := h.conn.PtyShellIntegration("token", ""); ok {
+	if _, ok := h.conn.PtyShellIntegration("token", "", IntegrationOptions{}); ok {
 		t.Fatal("a server that refused exec was offered the pty directory hook")
 	}
 	if status := h.conn.Status(); status.Phase != PhaseConnected || !status.ProbeRefused {
