@@ -797,7 +797,7 @@ func (state *State) clickSFTP(id gfx.ID) {
 		}
 		state.closePanelContainerMenu()
 	}
-	if id == hitSFTPMenuSudo {
+	if id == hitSFTPMenuSudo || id == hitSFTPHeaderSudo && !view.local {
 		state.toggleSudoSFTP(session, view)
 		return
 	}
