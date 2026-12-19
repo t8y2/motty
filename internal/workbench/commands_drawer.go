@@ -932,8 +932,7 @@ func (state *State) paintCommandChipsBar(canvas *gfx.Canvas, bar gfx.Rect, x, wi
 				return
 			}
 		}
-		// Separate the first root command just like a new folder, unless
-		// it wrapped to the start of a line.
+		// Separate the first root command just like a new folder.
 		group := sections[section]
 		startsSection := index < 0 || !group.hasHeading() && index == group.items[0]
 		if raw > 0 && startsSection {
@@ -996,6 +995,11 @@ func (state *State) layoutCommandFlow(canvas *gfx.Canvas, sections []commandSect
 			}
 			w := state.commandTagWidth(canvas, state.snippets.list[index].Name)
 			fit(w)
+			// A wrapped root section has no heading to distinguish it from
+			// a continuation of the last folder. Keep its divider if it fits.
+			if i == 0 && !section.hasHeading() && row > 0 && x == 0 && w+commandsSectionGapX <= wrapWidth {
+				x = commandsSectionGapX
+			}
 			if visit != nil {
 				visit(si, index, x, row, w)
 			}

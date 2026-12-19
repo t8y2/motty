@@ -14,8 +14,6 @@ func TestCommandBarRootCommands(t *testing.T) {
 		{Name: "df", Group: "ops/disk"},
 		{Name: "date"},
 	}
-	// Older versions could fold the synthetic heading for root commands.
-	state.commands.collapsedGroups = map[string]bool{"": true}
 	check := func(want ...string) {
 		t.Helper()
 		sections := state.commandSections()
@@ -44,10 +42,42 @@ func TestCommandBarRootCommands(t *testing.T) {
 	}
 	check("[ops]", "[disk]", "df", "pwd", "date")
 	state.commands.sort = commandsSortName
-	state.commands.collapsedGroups["ops"] = true
+	state.commands.collapsedGroups = map[string]bool{"ops": true}
 	check("[ops]", "date", "pwd")
 	state.commands.hiddenGroups = map[string]bool{"ops": true}
 	check("date", "pwd")
 	state.commands.hiddenGroups = map[string]bool{"": true}
 	check("[ops]")
+}
+
+func TestCommandBarRestoresFilterButNotRootFold(t *testing.T) {
+	state := &State{pal: &darkPalette, theme: darkPalette.theme()}
+	state.restoreTerminalTools(savedState{
+		CommandsCollapsedGroups: []string{"", "ops"},
+		CommandsHiddenGroups:    []string{""},
+	})
+	if state.commands.collapsedGroups[""] || !state.commands.collapsedGroups["ops"] {
+		t.Fatalf("restored folds = %v, want only ops", state.commands.collapsedGroups)
+	}
+	if state.commandGroupVisible("") || !state.commandGroupVisible("ops") {
+		t.Fatalf("restored filter = %v, want only root commands hidden", state.commands.hiddenGroups)
+	}
+}
+
+func TestCommandBarWrappedRootDivider(t *testing.T) {
+	state := &State{theme: darkPalette.theme()}
+	state.snippets.list = []snippet{{Name: "df", Group: "ops"}, {Name: "pwd"}}
+	sections := state.commandSections()
+	canvas := &gfx.Canvas{}
+	width, _ := state.layoutCommandFlow(canvas, sections[:1], 0, nil)
+	var left float32
+	line := -1
+	state.layoutCommandFlow(canvas, sections, width, func(_ int, index int, x float32, row int, _ float32) {
+		if index == 1 {
+			left, line = x, row
+		}
+	})
+	if line != 1 || left != commandsSectionGapX {
+		t.Fatalf("first root command at row %d, x %g, want a divider on the second row", line, left)
+	}
 }
