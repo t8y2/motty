@@ -62,6 +62,13 @@ Changed:
   password is kept: Windows Server 2012 and other old CredSSP peers close on
   handshake mismatches as well. Upstream made 14 logon attempts for one wrong
   password, which locks an account out.
+* A server redirection that names no password logs on with the user's own while
+  the account stays the user's (none named, or the same one), as FreeRDP does,
+  and for any other account with the password `Options.AskRedirectPassword`
+  returns. What a redirection leaves out comes from the account the hop before
+  it logged on as, with the password a redirection sent for that account. Upstream sent no user name or password in the first case and an
+  empty password in the second, where FreeRDP sends the user's own password to
+  whichever account the server names.
 * CredSSP can reconnect once with raw NTLM tokens when SPNEGO negotiation fails
   before credentials are sent, for older WinPR servers. Raw NTLM keeps TLS,
   NTLMv2 MIC/channel binding and public-key verification, but does not consume

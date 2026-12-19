@@ -41,6 +41,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -262,6 +263,26 @@ type Client struct {
 	// redirections counts how many redirections the current chain followed.
 	redirection  *pdu.RedirectInfo
 	redirections int
+	// redirectAnswers is what Options.AskRedirectPassword answered for each
+	// account, as DOMAIN\user, and redirectRefusals the error it ended with,
+	// so an account is asked about once however often its credentials are
+	// read: by every NLA probe, the TLS-only fallback, and the reconnections
+	// of a session that a redirection keeps sending there (Motty addition).
+	redirectAnswers  map[string]string
+	redirectRefusals map[string]error
+	// chainDomain and chainUser, when chained, are the account the connection
+	// a redirection came from logged on as: what a redirection leaves out
+	// comes from it, not from Options, as FreeRDP keeps the account an
+	// earlier hop set (Motty addition).
+	// chainPassword, when chainHasPassword, is the password a redirection
+	// sent for that account, which a later one that sends none goes on with.
+	chainDomain, chainUser string
+	chained                bool
+	chainPassword          string
+	chainHasPassword       bool
+	// askedPassword says the last credentials() gave a password the user was
+	// asked for a redirected account, so its refusal names that account.
+	askedPassword bool
 
 	// Reusable send buffer (zero allocs in steady state)
 	sendBuf []byte
@@ -405,6 +426,7 @@ const maxRoutingToken = 239
 // the system daemon to the user's session (MS-RDPBCGR 2.2.13.1, 3.2.5.2.2).
 func (c *Client) Connect() error {
 	c.redirections = 0
+	c.chained, c.chainHasPassword, c.chainPassword = false, false, ""
 	return c.connectFollowing()
 }
 
@@ -433,6 +455,7 @@ func (c *Client) connectFollowing() error {
 		}
 		c.logRedirection(redirect.Info)
 		c.resetForReconnect()
+		c.chainFrom()
 		c.redirection = redirect.Info
 	}
 }
@@ -453,24 +476,91 @@ func (c *Client) targetAddr() string {
 	return net.JoinHostPort(c.targetHost(), strconv.Itoa(c.opts.Port))
 }
 
-// credentials are the account the connection in flight authenticates with:
-// the ones the redirection supplies, else Options. A redirection without a
-// domain leaves the domain the user gave.
-func (c *Client) credentials() (domain, username, password string) {
-	if c.redirection == nil {
-		return c.opts.Domain, c.opts.Username, c.opts.Password
+// chainFrom records the account of the connection in flight, and the password
+// a redirection sent for it, for the redirection that connection is left for.
+func (c *Client) chainFrom() {
+	domain, username := c.account()
+	switch {
+	case c.redirection != nil && c.redirection.Flags&pdu.LBPassword != 0:
+		c.chainPassword = redirectPassword(c.redirection)
+		c.chainHasPassword = c.chainPassword != ""
+	case c.chained && c.chainHasPassword && domain == c.chainDomain && username == c.chainUser:
+		// The account goes on, and the password sent for it with it.
+	default:
+		c.chainHasPassword, c.chainPassword = false, ""
 	}
-	domain = c.opts.Domain
+	c.chainDomain, c.chainUser, c.chained = domain, username, true
+}
+
+// account is the account the connection in flight authenticates as: the
+// domain and user name the redirection supplies, and for those it leaves out
+// the account of the connection it came from, at first the user's own
+// (Motty: upstream sent no user name then).
+func (c *Client) account() (domain, username string) {
+	domain, username = c.opts.Domain, c.opts.Username
+	if c.redirection == nil {
+		return domain, username
+	}
+	if c.chained {
+		domain, username = c.chainDomain, c.chainUser
+	}
 	if c.redirection.Flags&pdu.LBDomain != 0 {
 		domain = c.redirection.Domain
 	}
 	if c.redirection.Flags&pdu.LBUsername != 0 {
 		username = c.redirection.Username
 	}
-	if c.redirection.Flags&pdu.LBPassword != 0 {
-		password = redirectPassword(c.redirection)
+	return domain, username
+}
+
+// credentials are account() and its password: the redirection's when it
+// sends one; the user's own while the account is still the user's, as a broker
+// that sends the client on after NLA usually names no password; and for an
+// account the redirection names instead, the one Options.AskRedirectPassword
+// gives, never the user's (Motty: upstream sent an empty password whenever the
+// redirection named none). Another spelling of the user's account (CORP\alice
+// for alice, a UPN for a NetBIOS name) counts as another account: whether it
+// is the same one cannot be told from the names, so the user is asked.
+func (c *Client) credentials() (domain, username, password string, err error) {
+	domain, username = c.account()
+	c.askedPassword = false
+	switch {
+	case c.redirection == nil:
+		return domain, username, c.opts.Password, nil
+	case c.redirection.Flags&pdu.LBPassword != 0:
+		return domain, username, redirectPassword(c.redirection), nil
+	case c.chained && c.chainHasPassword && domain == c.chainDomain && username == c.chainUser:
+		// An earlier redirection sent this account's password.
+		return domain, username, c.chainPassword, nil
+	case strings.EqualFold(domain, c.opts.Domain) && strings.EqualFold(username, c.opts.Username):
+		return domain, username, c.opts.Password, nil
+	case c.opts.AskRedirectPassword == nil:
+		return domain, username, "", nil
 	}
-	return domain, username, password
+	account := domain + `\` + username
+	if err := c.redirectRefusals[account]; err != nil {
+		return domain, username, "", err
+	}
+	answer, ok := c.redirectAnswers[account]
+	if !ok {
+		var err error
+		if answer, err = c.opts.AskRedirectPassword(domain, username); err != nil {
+			// Fatal: no NLA probe or TLS-only fallback runs, each of which
+			// would read the credentials, and so ask, again.
+			err = fmt.Errorf("%w: password for the redirected account: %w: %w", ErrAuthFailed, nla.ErrCredentialsFatal, err)
+			if c.redirectRefusals == nil {
+				c.redirectRefusals = map[string]error{}
+			}
+			c.redirectRefusals[account] = err
+			return domain, username, "", err
+		}
+		if c.redirectAnswers == nil {
+			c.redirectAnswers = map[string]string{}
+		}
+		c.redirectAnswers[account] = answer
+	}
+	c.askedPassword = true
+	return domain, username, answer, nil
 }
 
 // redirectionHoldsCookie reports whether the redirection in flight carries its
@@ -484,7 +574,7 @@ func (c *Client) redirectionHoldsCookie() bool {
 // reference clients do for a redirection that holds its password as a cookie.
 func (c *Client) rdstlsAuth() error {
 	c.logNla.LogAttrs(context.Background(), slog.LevelInfo, "RDSTLS authentication")
-	domain, username, _ := c.credentials()
+	domain, username := c.account()
 	err := rdstls.Authenticate(c.tlsConn, c.logNla, rdstls.Credentials{
 		RedirectionGUID: c.redirection.RedirectionGUID,
 		Username:        username,
@@ -785,6 +875,12 @@ func (c *Client) connect() error {
 	// redirection this connection followed is spent; under the lock, because
 	// the receive loop may hand over the next one from its own goroutine.
 	c.closeMu.Lock()
+	// A redirection during the session starts from the account it logged on as.
+	if c.redirection != nil {
+		c.chainFrom()
+	} else {
+		c.chained, c.chainHasPassword, c.chainPassword = false, false, ""
+	}
 	c.redirection = nil
 	c.reconnecting = false
 	if c.closeRequested {
@@ -1240,13 +1336,19 @@ func (c *Client) credsspAuth() error {
 	if c.rawNTLM {
 		authenticate = nla.AuthenticateRawNTLM
 	}
-	domain, username, password := c.credentials()
+	domain, username, password, err := c.credentials()
+	if err != nil {
+		return err
+	}
 	if err := authenticate(c.tlsConn, c.tlsCert, c.logNla, c.targetHost(), domain, username, password, ver); err != nil {
 		// Motty divergence: %w, so that nla.ErrCredentialsFatal survives and the
 		// caller stops at the first refusal. Upstream wrapped with %v, which hid it
 		// and made one wrong password into 14 logon attempts (an account lockout
 		// threshold of 10 is common).
 		if errors.Is(err, nla.ErrCredentialsFatal) {
+			if c.askedPassword {
+				return &RedirectedAccountError{Domain: domain, Username: username, Err: err}
+			}
 			return fmt.Errorf("%w: %w", ErrAuthFailed, err)
 		}
 		return fmt.Errorf("%w: CredSSP: %w", ErrNegotiationFailed, err)
@@ -2054,7 +2156,10 @@ func (c *Client) sendClientInfo() error {
 		perfFlags |= sec.PerfDisablePlaybackSounds
 	}
 
-	domain, username, password := c.credentials()
+	domain, username, password, err := c.credentials()
+	if err != nil {
+		return err
+	}
 	// The computer's time zone, which a server that redirects it
 	// shows the session's clock by (upstream said UTC).
 	zone := time.Local

@@ -593,6 +593,11 @@ type Options struct {
 	// Password is empty. It may block until the user has answered; the same
 	// connection then goes on. An error ends the attempt.
 	AskPassword func() (string, error)
+	// AskAccountPassword is called when an RDP server sends the connection on
+	// to another account (a domain and user name) without its password: the
+	// password of the account the user logged on with is never given to it. It
+	// may block like AskPassword. Nil sends that account an empty password.
+	AskAccountPassword func(domain, username string) (string, error)
 	// AskCredentials obtains a VNC RSA-AES account and its password, separately
 	// from a legacy VNC password.
 	AskCredentials func() (username, password string, err error)
