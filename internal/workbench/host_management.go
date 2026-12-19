@@ -23,6 +23,13 @@ const (
 	hostDialogCopy
 )
 
+var (
+	hitHostRowConnect = tree.Sub(shellHits, tree.Name("host-row-connect"))
+	hitHostRowEdit    = tree.Sub(shellHits, tree.Name("host-row-edit"))
+	hitHostRowCopy    = tree.Sub(shellHits, tree.Name("host-row-copy"))
+	hitHostRowDelete  = tree.Sub(shellHits, tree.Name("host-row-delete"))
+)
+
 func (state *State) clickHostManagement(id gfx.ID) bool {
 	if state.clickHostPrivacy(id) {
 		return true
@@ -71,6 +78,31 @@ func (state *State) clickHostManagement(id gfx.ID) bool {
 	}
 	if state.activeSection != sectionHosts || state.modal != modalNone {
 		return false
+	}
+	switch id.Scope() {
+	case hitHostRowConnect, hitHostRowEdit, hitHostRowCopy, hitHostRowDelete:
+		host, ok := state.hostByID(uint32(item(id)))
+		if !ok || state.hostView != hostViewList || state.hostSort.enabled {
+			return true
+		}
+		switch id.Scope() {
+		case hitHostRowConnect:
+			if _, busy := state.rdpHostMenuSessions(host); !busy {
+				state.selectedHostID = host.ID
+				state.openHostSession(host)
+			}
+		case hitHostRowEdit:
+			state.openEditHostID(host.ID)
+		case hitHostRowCopy:
+			if state.copyHostsToGroup([]uint32{host.ID}, host.Group) {
+				state.hostRevealID = state.selectedHostID
+			}
+		case hitHostRowDelete:
+			// A row action always targets just that row, even in a multi-selection.
+			state.hostActionIDs = append(state.hostActionIDs[:0], host.ID)
+			state.openDeleteCapturedHosts()
+		}
+		return true
 	}
 	if state.clickHostScopeSelection(id) {
 		return true
@@ -870,11 +902,24 @@ func (state *State) openDeleteCapturedHosts() {
 		state.showActionWarning(state.messages.DeleteHostTitle, message)
 		return
 	}
-	state.dialogError = ""
-	state.hostDialogText = fmt.Sprintf(state.messages.DeleteHostDescriptionFmt, len(state.hostActionIDs))
-	if routes := state.hostProxyRouteCount(state.hostActionIDs); routes > 0 {
-		state.hostDialogText = fmt.Sprintf(state.messages.DeleteHostRoutesFmt, len(state.hostActionIDs), routes)
+	count, routes := len(state.hostActionIDs), state.hostProxyRouteCount(state.hostActionIDs)
+	if count == 1 {
+		host, ok := state.hostCatalog.hostByID(state.hostActionIDs[0])
+		if !ok {
+			return
+		}
+		label := state.hostPrivacySemanticLabel(host)
+		if routes > 0 {
+			state.hostDialogText = fmt.Sprintf(state.messages.DeleteSingleHostRoutesFmt, label, routes)
+		} else {
+			state.hostDialogText = fmt.Sprintf(state.messages.DeleteSingleHostDescriptionFmt, label)
+		}
+	} else if routes > 0 {
+		state.hostDialogText = fmt.Sprintf(state.messages.DeleteHostRoutesFmt, count, routes)
+	} else {
+		state.hostDialogText = fmt.Sprintf(state.messages.DeleteHostDescriptionFmt, count)
 	}
+	state.dialogError = ""
 	state.modal = modalDeleteHost
 }
 

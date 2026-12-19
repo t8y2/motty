@@ -764,6 +764,7 @@ type Messages struct {
 	NewGroup         string
 	EditHost         string
 	CopyHost         string
+	QuickCopyHost    string
 	CopyHostTo       string
 	CopyHostAndEdit  string
 	PasteHost        string
@@ -923,6 +924,8 @@ type Messages struct {
 	HostTestFailedFmt                    string
 	HostTestTimeout                      string
 	DeleteHostTitle                      string
+	DeleteSingleHostDescriptionFmt       string
+	DeleteSingleHostRoutesFmt            string
 	DeleteHostDescriptionFmt             string
 	DeleteHostRoutesFmt                  string
 	DeleteHostEmptyGroupsFmt             string

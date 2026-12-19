@@ -823,6 +823,20 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 	// let a stale business control in the page consume that event before the
 	// workbench handler can check the profile lock.
 	key, shortcut, pointer, input := config.OnKey, config.OnShortcut, config.OnPointer, config.TextInput
+	// Viva routes tree navigation and type-ahead through key and shortcut handlers.
+	syncHostSelection := func(event gfx.KeyEvent, result gfx.EventResult) {
+		if event.Key == gfx.KeyTab || result.Focus.IsZero() || state.activeSection != sectionHosts || state.modal != modalNone {
+			return
+		}
+		if _, ok := state.hostListHitKey(event.Target); !ok {
+			return
+		}
+		if row, ok := state.hostListRowFromHit(result.Focus); ok && row.Kind == hostTreeHost {
+			host := state.hosts[row.HostIndex]
+			state.selectedHostID = host.ID
+			state.status = state.messages.StatusSelected + host.Label
+		}
+	}
 	config.OnKey = func(event gfx.KeyEvent) gfx.EventResult {
 		if state.modal == modalAppLock && state.appLockBusy() {
 			return gfx.EventResult{Handled: true}
@@ -838,6 +852,8 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 		result := key(event)
 		if state.appAccessBlocked() {
 			result.Handled = true
+		} else {
+			syncHostSelection(event, result)
 		}
 		return result
 	}
@@ -845,7 +861,9 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 		if state.appAccessBlocked() || state.modal == modalAppLock {
 			return state.Shortcut(event)
 		}
-		return shortcut(event)
+		result := shortcut(event)
+		syncHostSelection(event, result)
+		return result
 	}
 	config.OnPointer = func(event gfx.PointerEvent) gfx.EventResult {
 		if state.modal == modalAppLock && state.appLockBusy() {
@@ -2976,15 +2994,14 @@ func (state *State) paintHostFilterMenu(canvas *gfx.Canvas, viewport gfx.Rect) {
 }
 
 func (state *State) paintFlatHostGroupMenu(canvas *gfx.Canvas, bounds, viewport gfx.Rect) {
-	// The ungrouped bucket is in the list with an empty name; "No group" already
-	// says it, so it is not offered a second time as a blank row.
-	named := 0
-	for _, group := range state.hostGroups {
-		if group.Name != "" {
-			named++
-		}
+	showRemoveFromGroup := !state.hostGroupCopy && state.moveGroups.hasGroupedHosts
+	height := 32*float32(state.namedHostGroups()) + 2*components.DropdownMenuPadding
+	if !state.hostGroupCopy {
+		height += 32 + components.DropdownMenuSeparatorHeight
 	}
-	height := float32(32*(named+2) + 17)
+	if showRemoveFromGroup {
+		height += 32
+	}
 	// Under the button the action row painted, or, when a host's own menu handed
 	// over, where that menu was: it takes the menu's place, flipped back inside
 	// the window the same way.
@@ -2998,15 +3015,19 @@ func (state *State) paintFlatHostGroupMenu(canvas *gfx.Canvas, bounds, viewport 
 	menu := components.BeginDropdownMenu(canvas, state.Theme(), at,
 		components.DropdownMenuOptions{Layer: dialogLayer, Scope: dialogScope, DismissID: hitHostGroupDismiss, Viewport: viewport, Scroll: state.menuScrollFor(hitHostGroupDismiss)})
 	state.menuPlaced(menu.Bounds())
-	menu.AddItem(components.DropdownMenuItem{ID: hitHostGroupNone, Label: state.messages.MoveGroupNone})
+	if showRemoveFromGroup {
+		menu.AddItem(components.DropdownMenuItem{ID: hitHostGroupNone, Label: state.messages.MoveGroupNone})
+	}
 	for index, group := range state.hostGroups {
 		if group.Name == "" {
 			continue
 		}
 		menu.AddItem(components.DropdownMenuItem{ID: hitHostGroupItemList.At(index), Label: group.Name, Value: group.Name})
 	}
-	menu.AddSeparator()
-	menu.AddItem(components.DropdownMenuItem{ID: hitHostGroupNew, Label: state.messages.MoveGroupNew})
+	if !state.hostGroupCopy {
+		menu.AddSeparator()
+		menu.AddItem(components.DropdownMenuItem{ID: hitHostGroupNew, Label: state.messages.MoveGroupNew})
+	}
 	menu.End()
 }
 
@@ -3269,8 +3290,79 @@ func (state *State) declareHostListRowContent(d *hostRowDrawer) {
 	case hostTreeGroup:
 		state.declareHostGroupTreeRow(d, max(contentWidth-38, 0))
 	case hostTreeHost:
-		state.declareHostTreeRow(d, state.hostList.rowWidth, left, state.hosts[entry.HostIndex])
+		host := state.hosts[entry.HostIndex]
+		hover := ui.Canvas().Hovered()
+		id := int(host.ID)
+		d.hovered = hover == state.hostList.tree.RowID(d.index) || hover == state.hostList.tree.DisclosureID(d.index) ||
+			hover == hitHostCheckList.At(id) || hover == hitHostRowConnect.At(id) || hover == hitHostRowEdit.At(id) ||
+			hover == hitHostRowCopy.At(id) || hover == hitHostRowDelete.At(id)
+		width := state.hostList.dataWidth
+		state.declareHostTreeRow(d, width, left, host)
+		if width < state.hostList.rowWidth {
+			state.declareHostRowActions(host, state.hostList.rowWidth-width-hostActionInset, d.hovered)
+		}
 	}
+}
+
+const (
+	hostActionInset      = 16
+	hostActionPadding    = 4
+	hostActionGap        = 2
+	hostRowActionsHeight = 36
+)
+
+// declareHostRowActions anchors the controls to the tree's trailing edge,
+// independently of the group depth and the visible fields.
+func (state *State) declareHostRowActions(host Host, width float32, hovered bool) {
+	m, pal := state.messages, state.pal
+	fill, edge := withAlpha(pal.surface, 0.55), withAlpha(pal.line, 0.65)
+	if hovered {
+		fill, edge = pal.surface, mixColor(pal.line, pal.muted, 0.22)
+	}
+	_, busy := state.rdpHostMenuSessions(host)
+	connectLabel := m.Connect
+	if host.isWeb() {
+		connectLabel = m.OpenLink
+	}
+	id := int(host.ID)
+	buttonWidth := (width - 2*hostActionPadding - 3*hostActionGap) / 4
+	iconSize := min(max(buttonWidth/2, 16), 20)
+	actions := ui.Row().Absolute().Right(0).Top((hostRowHeight-hostRowActionsHeight)/2).Size(width, hostRowActionsHeight).
+		PadX(hostActionPadding).Gap(hostActionGap).Items(ui.Center)
+	actions.Children(func() {
+		for _, action := range [...]struct {
+			id           gfx.ID
+			label        string
+			icon         uint8
+			color, hover gfx.Color
+		}{
+			{hitHostRowConnect.At(id), connectLabel, iconPlug, pal.accent, pal.accent},
+			{hitHostRowEdit.At(id), m.EditHost, iconPencil, pal.muted, pal.text},
+			{hitHostRowCopy.At(id), m.QuickCopyHost, iconCopy, pal.muted, pal.text},
+			{hitHostRowDelete.At(id), m.DeleteHost, iconTrash, pal.muted, pal.danger},
+		} {
+			disabled := busy && action.id.Scope() == hitHostRowConnect
+			opts := gfx.HitOptions{Role: gfx.RoleButton, Disabled: disabled, Hint: action.label}
+			button := ui.ButtonBase(action.label).Size(buttonWidth, 28).Shrink(0).Radius(radius.control).
+				Background(fill).Border(1, edge).
+				HitWith(action.id, action.label, opts)
+			if disabled {
+				// Block the tree row underneath, before the disabled button registers its hint.
+				actions.Draw(func(d *ui.DrawContext) { d.Canvas.Block(button.Rect()) })
+				action.color = pal.faint
+			} else {
+				button.Hover(ui.Look{}.Background(mixColor(pal.surface, action.hover, 0.14)).Border(mixColor(edge, action.hover, 0.45))).
+					Pressed(ui.Look{}.Background(mixColor(pal.surface, action.hover, 0.22))).
+					Focus(ui.Look{}.Ring(1.5, withAlpha(pal.focus, 0.5)))
+			}
+			button.Children(func() {
+				content := ui.Icon(lucideIcons[action.icon]).Size(iconSize, iconSize).Color(action.color)
+				if !disabled {
+					content.StateFrom(button).Hover(ui.Look{}.Color(action.hover)).Pressed(ui.Look{}.Color(action.hover))
+				}
+			})
+		}
+	})
 }
 
 // declareHostGroupTreeRow declares a group row's content: the pin, the name and
@@ -3443,8 +3535,7 @@ func (state *State) paintHostListRow(ctx *ui.DrawContext, d *hostRowDrawer) {
 		if tip := d.tip.tooltip(state, host); tip != "" {
 			canvas.HintSince(gfx.Mark{}, list.tree.RowID(i), tip)
 		}
-		hovered := canvas.Hovered() == list.tree.RowID(i) || canvas.Hovered() == list.tree.DisclosureID(i)
-		background := state.paintHostTreeRow(canvas, row, content, host, hovered)
+		background := state.paintHostTreeRow(canvas, row, content, host, d.hovered)
 		state.paintHostTreeRowControls(canvas, row, host, d, background)
 	}
 }
@@ -3559,12 +3650,15 @@ func (state *State) paintHostTreeRow(canvas *gfx.Canvas, row, content gfx.Rect, 
 		rowBackground = pal.accentSoft
 	case state.hostSortTarget(host.ID):
 		rowBackground = pal.surfaceSoft
-	case host.ID == state.selectedHostID:
+	case host.ID == state.selectedHostID && !state.hostList.groupFocused:
 		rowBackground = pal.surfaceHot
 	case state.hostSortHovered(canvas, host.ID):
 		rowBackground = pal.accentSoft
 	case hovered:
 		rowBackground = pal.surfaceSoft
+		if pal.dark {
+			rowBackground = mixColor(pal.workspace, pal.surfaceSoft, 0.5)
+		}
 	}
 	hasColor := hostAccent(host.Color).Alpha > 0
 	if hasColor {

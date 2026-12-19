@@ -143,7 +143,7 @@ func (state *State) declareHostMenu() {
 	}
 	rows.add(components.ContextMenuItem{ID: hitHostMenuCopy, Label: messages.CopyHost, Icon: icon(iconCopy)})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuPaste, Label: messages.PasteHost, Icon: icon(iconPaste), Disabled: len(state.hostClipboard) == 0})
-	rows.add(components.ContextMenuItem{ID: hitHostMenuCopyTo, Label: messages.CopyHostTo, Icon: icon(iconFolderOpen)})
+	rows.add(components.ContextMenuItem{ID: hitHostMenuCopyTo, Label: messages.CopyHostTo, Icon: icon(iconFolderOpen), Disabled: state.namedHostGroups() == 0})
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitHostMenuEdit, Label: messages.EditHost, Icon: icon(iconPencil), Disabled: several})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuCopyEdit, Label: messages.CopyHostAndEdit, Icon: icon(iconPencil), Disabled: several})
