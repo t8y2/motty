@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +14,74 @@ func connectPickerVisibleEntries(state *State) []commandPaletteEntry {
 		entries = append(entries, state.commandPalette.entries[index])
 	}
 	return entries
+}
+
+func TestConnectPickerFindsHostAddedInAnotherWindow(t *testing.T) {
+	for _, view := range []string{"default", "recent", "workspaces"} {
+		t.Run(view, func(t *testing.T) {
+			options := testOptions(t)
+			options.Group = NewGroup()
+			state := newTestState(t, options)
+			options.WindowID = 2
+			other := newTestState(t, options)
+			launchTemporaryWorkspace(t, state, 0, 1)
+			if view == "recent" {
+				other.recentConnectSort = true
+				other.save()
+			}
+			state.Click(hitNewTab)
+			if view == "workspaces" {
+				state.commandPalette.workspaces = true
+				state.rebuildCommandPalette()
+			}
+			// The ungrouped newcomer sorts before the existing Production host.
+			setCommandPaletteQuery(state, "pRoD")
+
+			other.openHostDialog()
+			other.editor.label.Insert("Prod-QA")
+			other.editor.address.Insert("192.0.2.87")
+			other.editor.user.Insert("tester")
+			other.Click(hitDialogSubmit)
+			if other.modal != modalNone {
+				t.Fatalf("saving host: %s", other.dialogError)
+			}
+			host, ok := state.hostByCatalogID(other.hosts[len(other.hosts)-1].CatalogID)
+			if !ok || host.Label != "Prod-QA" {
+				t.Fatal("the workspace window did not receive the new host")
+			}
+
+			// An address can also offer quick connections. Count only saved hosts.
+			matches := func() []string {
+				var labels []string
+				for _, entry := range connectPickerVisibleEntries(state) {
+					if entry.target.Scope() == hitConnectPickList {
+						labels = append(labels, entry.label)
+					}
+				}
+				return labels
+			}
+			state.refreshCommandPalette()
+			if got := state.commandPalette.search.String(); got != "pRoD" {
+				t.Fatalf("search changed to %q", got)
+			}
+			if view == "workspaces" {
+				if got := matches(); len(got) != 0 {
+					t.Fatalf("template search listed hosts %v", got)
+				}
+				return
+			}
+			if got := matches(); len(got) != 2 || !slices.Contains(got, "Production") || !slices.Contains(got, host.Label) {
+				t.Errorf("name search found %v, want Production and %s", got, host.Label)
+			}
+			if got := connectPickerVisibleEntries(state)[state.commandPalette.selected].label; got != "Production" {
+				t.Errorf("selection moved to %q, want Production", got)
+			}
+			setCommandPaletteQuery(state, host.Address)
+			if got := matches(); len(got) != 1 || got[0] != host.Label {
+				t.Errorf("address search found %v, want only %s", got, host.Label)
+			}
+		})
+	}
 }
 
 func TestConnectPickerQuickConnectBareAddressProtocolsAndPorts(t *testing.T) {

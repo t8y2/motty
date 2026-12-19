@@ -131,7 +131,7 @@ func (state *State) adoptWSLDistros() {
 		if !slices.Equal(distros, menu.distros) {
 			menu.distros = distros
 			state.rebuildLocalShellMenu()
-			state.shellsListed()
+			state.refreshOpenConnectPicker()
 		}
 	default:
 	}
