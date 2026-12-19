@@ -635,7 +635,7 @@ func (state *State) hostSidePointer(event gfx.PointerEvent) (gfx.EventResult, bo
 	if !rowOK {
 		// A press on the tree's own ground starts a catalog at the top level;
 		// a menu's backdrop carries its own target and stays with it.
-		if event.Target.IsZero() {
+		if !event.OnSurface && event.Target.IsZero() {
 			if area := side.area.Rect(); pointInRect(event.X, event.Y, area) {
 				state.openHostBlankMenu(at)
 				return gfx.EventResult{Handled: true, Repaint: true}, true
