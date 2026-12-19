@@ -174,6 +174,11 @@ func (state *State) declareTabMenu() {
 	rows.add(components.ContextMenuItem{ID: hitTabMenuCopyHost, Label: messages.CopyHostAddress, Icon: icon(iconCopy), Disabled: hostAddress == ""})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuCopyAddress, Label: messages.CopyAddressAndPort, Icon: icon(iconCopy), Disabled: address == ""})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuCopyName, Label: messages.CopyConnectionName, Icon: icon(iconCopy), Disabled: name == ""})
+	if hasSession {
+		if source, ok := session.conn.(connectionTimer); ok && len(source.ConnectionTimings()) > 0 {
+			rows.add(components.ContextMenuItem{ID: hitConnectionTimings, Label: messages.ConnectionTimings.Title, Icon: icon(iconLatency)})
+		}
+	}
 	if hasSession && state.hostSupportsPasswordCopy(copyHost) {
 		rows.add(components.ContextMenuItem{ID: hitTabMenuCopyInfo, Label: messages.CopyConnectionInfoWithPassword, Icon: icon(iconKey)})
 		rows.add(components.ContextMenuItem{ID: hitTabMenuCopyPassword, Label: messages.CopyPassword, Icon: icon(iconKey)})
@@ -299,6 +304,10 @@ func (state *State) chooseTabMenu(id gfx.ID) {
 			if state.hostSupportsPasswordCopy(copyHost) {
 				state.askCopyCredentialConfirm(copyHost, credentialCopyPassword)
 			}
+		}
+	case hitConnectionTimings:
+		if session, ok := state.tabMenuSessionFor(workspace); ok {
+			state.openConnectionTimings(session)
 		}
 	case hitTabMenuRename:
 		state.beginTabInline(workspace)

@@ -3933,6 +3933,8 @@ func (state *State) declareDialogs() {
 		state.declareFileProperties()
 	case modalLocalProxy:
 		state.declareLocalProxyDialog()
+	case modalConnectionTimings:
+		state.declareConnectionTimings()
 	case modalSessionLink:
 		state.declareSessionLinkDialog()
 	case modalCopyCredentialConfirm:

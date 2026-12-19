@@ -3,6 +3,7 @@ package i18n
 // The English catalog lives here, one file per language.
 
 var EnglishMessages = Messages{
+	ConnectionTimings: ConnectionTimingsMessages{IncludesPrompts: "Includes time waiting for confirmation and input.", Title: "Connection timings", Preparation: "Preparation", Transport: "Proxy / jump transport", KeyExchange: "Key exchange", Authentication: "Authentication", Running: "In progress", Completed: "Completed", Failed: "Failed"},
 	Themes: ThemeMessages{
 		Custom:                      "Custom",
 		InterfaceColors:             "Interface colors",
