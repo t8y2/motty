@@ -180,6 +180,11 @@ type settingsUI struct {
 	pictures []settingsPictureGroup
 	actions  []components.ButtonAction
 	colors   []gfx.Color
+	// changedKeys are the shown page's options the saved state holds away from
+	// the defaults, and markedRows the rows the last declaration marked, reused
+	// between paints; see settings_diff.go.
+	changedKeys []string
+	markedRows  []ui.Box
 
 	// declared is what the last declaration laid out: its scrolling column, the
 	// navigation list and the search anchor, read once the page has ended.

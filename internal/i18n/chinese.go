@@ -500,6 +500,7 @@ var ChineseMessages = Messages{
 	SettingsInterfaceConfirmBody:              "将隐藏主机、文件、笔记和快捷命令，只保留本地终端和 AI 助手。已打开的 SSH 标签保持连接，已保存的数据不会删除。随时可用右上角的同一按钮切回。",
 	SettingsInterfaceConfirm:                  "切换",
 	SettingsRestoreDefaults:                   "恢复默认",
+	SettingsRestoreDefaultsChangedFmt:         "恢复默认（%d 项已修改）",
 	SettingsSecLanguage:                       "语言与界面",
 	SettingsSecStartExit:                      "启动与退出",
 	SettingsSecNotify:                         "通知",

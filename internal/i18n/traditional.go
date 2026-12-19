@@ -500,6 +500,7 @@ var TraditionalMessages = Messages{
 	SettingsInterfaceConfirmBody:              "將隱藏主機、檔案、筆記和快速指令，只保留本地終端和 AI 助手。已開啟的 SSH 分頁保持連線，已儲存的資料不會刪除。隨時可用右上角的同一按鈕切回。",
 	SettingsInterfaceConfirm:                  "切換",
 	SettingsRestoreDefaults:                   "恢復預設",
+	SettingsRestoreDefaultsChangedFmt:         "恢復預設（%d 項已修改）",
 	SettingsSecLanguage:                       "語言與介面",
 	SettingsSecStartExit:                      "啟動與結束",
 	SettingsSecNotify:                         "通知",

@@ -400,6 +400,10 @@ func (state *State) paintTerminalFindSettingsGroup(page *settingsPage) {
 			{findPreferenceOrigin, m.Origin, 192, hitFindSettingsOrigin},
 			{findPreferenceWrap, m.WrapAround, 192, gfx.ID{}},
 		} {
+			// The four rows are one setting, so the first one carries its mark.
+			if setting.which == findPreferenceForeground {
+				page.editing("terminal_find")
+			}
 			page.lineFor(setting.id, setting.label, "", setting.width, func() {
 				state.declareFindPreference(setting.which)
 			})

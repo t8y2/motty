@@ -46,6 +46,7 @@ var sshBrowserIcons = []gfx.Icon{icons.Globe, icons.BrowserChrome, icons.Browser
 // mark and the mark of each option.
 func (state *State) paintSSHBrowserSetting(page *settingsPage) {
 	m := state.messages
+	page.editing("ssh_browser")
 	page.lineWith(m.SettingsSSHBrowser, m.SettingsSSHBrowserDescription, 0, func() {
 		selector := ui.Select(&state.sshBrowser, sshBrowserChoices, state.settingsSSHBrowserLabel).
 			Label(m.SettingsSSHBrowser).Icons(sshBrowserIcons)
