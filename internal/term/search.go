@@ -172,7 +172,7 @@ func (t *Terminal) search(query string, options SearchOptions, first, last int, 
 	}
 	prefix := searchPrefix(needle)
 	starts := make([]BufferPosition, len(needle))
-	matched, emitted := 0, 0
+	matched, next := 0, 0
 
 	emit := func(value rune, start, end BufferPosition) {
 		if !matchCase {
@@ -184,21 +184,38 @@ func (t *Terminal) search(query string, options SearchOptions, first, last int, 
 		if needle[matched] == value {
 			matched++
 		}
-		starts[emitted%len(starts)] = start
-		emitted++
+		if matched == 0 {
+			return
+		}
+		// The last len(needle) positions are contiguous whenever KMP
+		// completes a match, even if we skipped an unmatched prefix.
+		starts[next] = start
+		next++
+		if next == len(starts) {
+			next = 0
+		}
 		if matched != len(needle) {
 			return
 		}
-		add(SearchMatch{Start: starts[(emitted-len(needle))%len(starts)], End: end})
+		add(SearchMatch{Start: starts[next], End: end})
 		matched = prefix[matched-1]
 	}
 
+	// Reject ordinary ASCII cells before constructing positions. A mark
+	// can start a match on a different base, and hidden text reads as space.
+	initial, alternate := needle[0], needle[0]
+	if !matchCase && initial >= 'a' && initial <= 'z' {
+		alternate = initial - ('a' - 'A')
+	}
 	for lineIndex := first; lineIndex < last; lineIndex++ {
 		line := t.bufferLine(lineIndex)
 		used := retainedLineUsedCells(line)
 		mark := 0
 		for column := 0; column < used; column++ {
 			cell := line.cells[column]
+			if matched == 0 && len(line.marks) == 0 && initial != ' ' && cell.R < utf8.RuneSelf && cell.R != initial && cell.R != alternate {
+				continue
+			}
 			if cell.Attr&WideTail != 0 {
 				continue
 			}
@@ -222,7 +239,7 @@ func (t *Terminal) search(query string, options SearchOptions, first, last int, 
 			}
 		}
 		if !line.wrapped {
-			matched, emitted = 0, 0
+			matched = 0
 		}
 	}
 }

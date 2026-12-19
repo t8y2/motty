@@ -131,11 +131,11 @@ func (t *terminal) commandLayout(rows int) *terminalCommandLayout {
 		return layout
 	}
 
-	blocks := t.screen.CommandBlocks()
+	blocks := t.screen.CommandBlockList()
 	total := t.screen.RetainedLines()
 	hiddenCount := 0
-	for index := range blocks {
-		block := &blocks[index]
+	for index := range blocks.Len() {
+		block := blocks.At(index)
 		if !block.Foldable || !view.collapsed[block.ID] {
 			delete(view.collapsed, block.ID)
 			continue
@@ -186,11 +186,11 @@ func (t *terminal) commandLayout(rows int) *terminalCommandLayout {
 		}
 		item := terminalCommandRow{row: row, retained: retained, line: t.screen.RetainedLine(retained)}
 		item.logicalNumber, item.logicalHead, _ = t.screen.LogicalLineNumberAt(retained)
-		for blockAt < len(blocks) && retained >= blocks[blockAt].End {
+		for blockAt < blocks.Len() && retained >= blocks.At(blockAt).End {
 			blockAt++
 		}
-		if blockAt < len(blocks) && retained >= blocks[blockAt].Start && retained < blocks[blockAt].End {
-			block := &blocks[blockAt]
+		if blockAt < blocks.Len() && retained >= blocks.At(blockAt).Start && retained < blocks.At(blockAt).End {
+			block := blocks.At(blockAt)
 			item.block = block.ID
 			item.blockStart = retained == block.Start
 			item.foldable = block.Foldable

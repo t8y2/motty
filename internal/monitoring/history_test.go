@@ -2,6 +2,7 @@ package monitoring
 
 import (
 	"math"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -215,5 +216,24 @@ func TestCancelledCollectorsCannotPublishIntoRestartedPanels(t *testing.T) {
 	e.PublishFrom("host", current, at, reading(24))
 	if !read(t, &e, "p").HasSample {
 		t.Fatal("rejected current collector")
+	}
+}
+
+func TestReductionKeepsIndependentGapEdgesInTimeOrder(t *testing.T) {
+	p := make([]Point, 64)
+	for i := range p {
+		p[i].At = time.Unix(int64(i), 0)
+		p[i].Values[4] = nan()
+	}
+	p[11].Values[0], p[12].Values[0] = nan(), nan()
+	p[12].Values[1], p[13].Values[1] = nan(), nan()
+	p[13].Values[2], p[44].Values[3] = -2, 9
+	var got []int64
+	for _, point := range reduce(len(p), func(i int) Point { return p[i] }, 1) {
+		got = append(got, point.At.Unix())
+	}
+	want := []int64{0, 11, 12, 13, 14, 44, 63}
+	if !slices.Equal(got, want) {
+		t.Fatalf("retained times = %v, want %v", got, want)
 	}
 }
