@@ -80,16 +80,19 @@ func (state *State) switchConnectionChoice(target gfx.ID) (connectionChoice, boo
 			return connectionChoice{local: true, shell: state.localShellMenu.choices[index]}, true
 		}
 	case target.Scope() == hitConnectPickList:
-		// A terminal-only window, an elevated one among them, reaches no saved
-		// host: only this computer's shells replace a session there.
-		if state.terminalOnly {
-			break
-		}
-		if host, ok := state.hostByID(uint32(item(target))); ok && !host.isWeb() {
+		if host, ok := state.hostByID(uint32(item(target))); ok && state.switchOffersHost(host) {
 			return connectionChoice{host: host.ID}, true
 		}
 	}
 	return connectionChoice{}, false
+}
+
+// switchOffersHost reports whether a saved host can replace a session. A
+// terminal-only window, an elevated one among them, reaches no saved host:
+// only this computer's shells replace a session there. A web host opens in
+// the browser and would leave the pane empty.
+func (state *State) switchOffersHost(host Host) bool {
+	return !state.terminalOnly && !host.isWeb()
 }
 
 // chooseSwitchConnection acts on the picker's choice. A running session is only

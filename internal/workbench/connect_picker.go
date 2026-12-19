@@ -198,9 +198,26 @@ func (state *State) appendConnectPickerTree(entries []commandPaletteEntry) []com
 			roots = append(roots, index)
 		}
 	}
+	// The switch picker leaves out a folder with nothing in it to switch to,
+	// as it leaves out the hosts that made it a folder.
+	var offersHosts func(name string) bool
+	offersHosts = func(name string) bool {
+		if len(hostsByGroup[name]) > 0 {
+			return true
+		}
+		for _, child := range children[name] {
+			if offersHosts(state.hostGroups[child].Name) {
+				return true
+			}
+		}
+		return false
+	}
 	var appendGroup func(groupIndex int, depth uint8, ancestorFolded bool)
 	appendGroup = func(groupIndex int, depth uint8, ancestorFolded bool) {
 		group := &state.hostGroups[groupIndex]
+		if palette.switching() && !offersHosts(group.Name) {
+			return
+		}
 		key := connectPickerTreeGroupKey(group.Name)
 		expanded := palette.connectGroupExpanded(key)
 		folded := ancestorFolded || !expanded
@@ -270,8 +287,7 @@ func (state *State) connectPickerOffersHost(host Host) bool {
 	if !state.commandPalette.switching() {
 		return true
 	}
-	_, ok := state.switchConnectionChoice(hitConnectPickList.At(int(host.ID)))
-	return ok
+	return state.switchOffersHost(host)
 }
 
 func (state *State) connectPickerHostCandidate(host Host, group *hostGroup) connectPickerCandidate {

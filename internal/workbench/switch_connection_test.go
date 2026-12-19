@@ -668,3 +668,41 @@ func TestSwitchConnectionStartsACustomShellWithItsSettings(t *testing.T) {
 		t.Fatalf("custom shell started with args %q env %q", conn.args, conn.env)
 	}
 }
+
+// An empty pane has nothing to switch: the toolbar's button is disabled there.
+func TestSwitchConnectionIsDisabledOnAnEmptyPane(t *testing.T) {
+	state := threeVisiblePaneState(t)
+	if !state.splitActivePane(layoutcore.Horizontal) || state.activeSessionID != 0 {
+		t.Fatalf("no empty active pane: active session %d", state.activeSessionID)
+	}
+	canvas, _ := paintAt(state, gfx.Size{Width: 1400, Height: 900})
+	if hit, ok := hitByID(canvas, hitSwitchConnection); ok && !hit.Disabled {
+		t.Fatal("the toolbar's switch is enabled on an empty pane")
+	}
+}
+
+// A folder whose hosts the switch picker leaves out is left out with them.
+func TestSwitchConnectionPickerLeavesOutFoldersWithNothingToSwitchTo(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	state.recentConnectSort = false
+	addStreamHost(state, Host{Label: "Panel", Group: "Web only", Address: "https://panel.example.com", Protocol: protocolWeb})
+	addStreamHost(state, Host{Label: "Box", Group: "Mixed", Address: "box.example.com", Protocol: protocolSSH})
+	headers := func() []string {
+		var labels []string
+		for _, entry := range state.commandPalette.entries {
+			if entry.header {
+				labels = append(labels, entry.label)
+			}
+		}
+		return labels
+	}
+	state.openConnectPicker()
+	if labels := headers(); !slices.Contains(labels, "Web only") || !slices.Contains(labels, "Mixed") {
+		t.Fatalf("new-tab picker folders = %q", labels)
+	}
+	state.closeCommandPalette()
+	state.openSwitchConnectionPicker(state.activeSessionID)
+	if labels := headers(); slices.Contains(labels, "Web only") || !slices.Contains(labels, "Mixed") {
+		t.Fatalf("switch picker folders = %q, want Mixed but not Web only", labels)
+	}
+}
