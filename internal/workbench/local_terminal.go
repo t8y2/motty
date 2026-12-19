@@ -141,7 +141,11 @@ func (conn *localConn) shellConfig(config sshconn.ShellConfig, goos string) loca
 		shell.DirectoryToken = config.IntegrationToken
 		if _, wsl := localshell.WSLDistro(conn.shell); wsl {
 			// A distribution's shell reports through a script it runs itself.
-			shell.WSLScript = sshconn.WSLIntegrationScript(config.IntegrationToken, localshell.WSLDirectoryVariable)
+			if config.PrivateHistory {
+				shell.WSLScript = sshconn.WSLIntegrationScriptPrivateHistory(config.IntegrationToken, localshell.WSLDirectoryVariable)
+			} else {
+				shell.WSLScript = sshconn.WSLIntegrationScript(config.IntegrationToken, localshell.WSLDirectoryVariable)
+			}
 		}
 	}
 	if conn.wslNoGUI && goos == "windows" {

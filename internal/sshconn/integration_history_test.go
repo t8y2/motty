@@ -104,8 +104,16 @@ func TestIntegrationHistoryGuardsMentionTheWrapperTag(t *testing.T) {
 	if !strings.Contains(bashHooks(directoryReportFunction(false), false), "*__MOTTY_AI__*") {
 		t.Fatal("bash integration has no assistant wrapper history guard")
 	}
-	if !strings.Contains(zshIntegration(directoryReportFunction(true)), "*__MOTTY_AI__*") {
-		t.Fatal("zsh integration has no assistant wrapper history guard")
+	zsh := zshIntegration(directoryReportFunction(true))
+	if !strings.Contains(zsh, "*__MOTTY_AI__*") || !strings.Contains(zsh, "return 0") {
+		t.Fatal("zsh integration has no assistant wrapper history guard that keeps ordinary commands")
+	}
+	wslPrivate := WSLIntegrationScriptPrivateHistory("tok", "MOTTY_WSL_DIR")
+	if !strings.Contains(wslPrivate, "unset HISTFILE") {
+		t.Fatal("private WSL integration does not turn history off")
+	}
+	if strings.Contains(WSLIntegrationScript("tok", "MOTTY_WSL_DIR"), "unset HISTFILE") {
+		t.Fatal("ordinary WSL integration unexpectedly turned history off")
 	}
 	if !strings.Contains(zshIntegration(directoryReportFunction(true), true), "zshaddhistory() { return 1; }") {
 		t.Fatal("private zsh integration does not discard history")

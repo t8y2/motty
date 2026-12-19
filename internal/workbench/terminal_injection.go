@@ -219,6 +219,7 @@ func (state *State) startSubshellInjection(session *Session, sub subshellInjecti
 	}
 	token := t.folderToken
 	parentProbe := t.injection.probe
+	privateHistory := session.aiParentID != 0
 	result := make(chan shellProbe, 1)
 	// Preserve lastOutput/outputSeen so once probe + upload finish,
 	// beginInjection runs immediately without an extra injectionQuiet wait.
@@ -245,7 +246,7 @@ func (state *State) startSubshellInjection(session *Session, sub subshellInjecti
 		}
 		probe := shellProbe{path: shellPath, kind: shellkind.POSIX}
 		if shellPath != "" {
-			probe.line, probe.err = uploadShellIntegration(ctx, prober, shellPath, token, "", session.aiParentID != 0)
+			probe.line, probe.err = uploadShellIntegration(ctx, prober, shellPath, token, "", privateHistory)
 		}
 		result <- probe
 		if state.options.Invalidate != nil {
@@ -346,6 +347,7 @@ func (state *State) startInjection(session *Session, shell Shell) {
 		return
 	}
 	token, directory := t.folderToken, session.startDirectory
+	privateHistory := session.aiParentID != 0
 	result := make(chan shellProbe, 1)
 	t.injection = terminalInjection{phase: injectionWaiting, result: result, token: token, directory: directory, since: state.now()}
 	go func() {
@@ -353,7 +355,6 @@ func (state *State) startInjection(session *Session, shell Shell) {
 		defer cancel()
 		path, kind, probeErr := prober.ProbeShellResult(ctx)
 		probe := shellProbe{path: path, kind: kind}
-		privateHistory := session.aiParentID != 0
 		probe.line, probe.err = activationLine(kind, path, token, directory, -1, privateHistory, func() (string, error) {
 			return uploadShellIntegration(ctx, prober, path, token, directory, privateHistory)
 		})

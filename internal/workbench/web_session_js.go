@@ -232,8 +232,16 @@ func (conn *webConn) ProbeUserShell(ctx context.Context, user string) string {
 }
 
 func (conn *webConn) UploadIntegration(ctx context.Context, shellPath, token, directory string) (string, error) {
+	return conn.uploadIntegration(ctx, shellPath, token, directory, false)
+}
+
+func (conn *webConn) UploadIntegrationPrivateHistory(ctx context.Context, shellPath, token, directory string) (string, error) {
+	return conn.uploadIntegration(ctx, shellPath, token, directory, true)
+}
+
+func (conn *webConn) uploadIntegration(ctx context.Context, shellPath, token, directory string, privateHistory bool) (string, error) {
 	raw, err := conn.call(ctx, "upload_integration", websession.UploadIntegrationArgs{
-		ShellPath: shellPath, Token: token, Directory: directory,
+		ShellPath: shellPath, Token: token, Directory: directory, PrivateHistory: privateHistory,
 	})
 	if err != nil {
 		return "", err

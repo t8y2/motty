@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"motty/internal/shellkind"
 	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
 )
@@ -93,6 +94,12 @@ func aiTerminalSupportsIsolation(session *Session) bool {
 	}
 	switch session.host.Protocol {
 	case protocolSerial, protocolTelnet, protocolADB:
+		return false
+	}
+	// Private history is installed by the shell integration. A session whose
+	// integration is off, failed or unsupported (fish, nushell, ksh, ...) must
+	// keep using the current terminal instead of promising an isolated history.
+	if !session.term.integrated || session.term.shellKind() == shellkind.Console {
 		return false
 	}
 	return session.isLocal() || session.host.isSSH()

@@ -290,7 +290,7 @@ func integrationActivation(name, token, file, dir string) string {
 // a pty-only shell follows the folder but does not get their extra behaviour.
 const ptyDirectoryInstall = `__motty_encode_path() { local LC_ALL=C _motty_char _motty_hex _motty_i; _motty_path=; for ((_motty_i=0; _motty_i<${#1}; _motty_i++)); do _motty_char=${1:_motty_i:1}; case $_motty_char in [a-zA-Z0-9/._~-]) _motty_path=$_motty_path$_motty_char ;; *) printf -v _motty_hex '%%%02X' "'$_motty_char"; _motty_path=$_motty_path%${_motty_hex: -2} ;; esac; done; }
 __motty_oscdir() { local _motty_status=$?; local _motty_path=; __motty_encode_path "$PWD"; printf '\033]7;file://%s%s\007' "${HOSTNAME:-${HOST:-}}" "$_motty_path"; if [ -n "${_motty_first_prompt-}" ]; then PS1=$_motty_first_prompt_erase$PS1; unset _motty_first_prompt; __motty_theme_separator_hide; elif [ -n "${_motty_first_prompt_erase-}" ]; then PS1=${PS1/"$_motty_first_prompt_erase"/}; __motty_theme_separator_restore; fi; return "$_motty_status"; }
-if [ -n "${BASH_VERSION-}" ]; then __motty_theme_separator_hide() { :; }; __motty_theme_separator_restore() { :; }; _motty_first_prompt_erase='\[\e]7777;motty-first-prompt\a\r\e[2K\]'; case ${PROMPT_COMMAND-} in *__motty_oscdir*) ;; *) PROMPT_COMMAND="__motty_oscdir${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;; esac; case ":${HISTIGNORE-}:" in *":*__MOTTY_AI__*:"*) ;; *) HISTIGNORE="${HISTIGNORE:+$HISTIGNORE:}*__MOTTY_AI__*" ;; esac; elif [ -n "${ZSH_VERSION-}" ]; then ` + promptThemeSeparator + `_motty_first_prompt_erase=$'%{\e]7777;motty-first-prompt\a\r\033[2K%}'; typeset -ga precmd_functions; case " ${precmd_functions[*]} " in *"__motty_oscdir"*) ;; *) precmd_functions+=(__motty_oscdir) ;; esac; if (( ! $+functions[__motty_ai_history_installed] )); then if (( $+functions[zshaddhistory] )); then functions -c zshaddhistory __motty_user_zshaddhistory; zshaddhistory() { [[ $1 == *__MOTTY_AI__* ]] && return 1; __motty_user_zshaddhistory "$@"; }; else zshaddhistory() { [[ $1 == *__MOTTY_AI__* ]] && return 1; }; fi; __motty_ai_history_installed() { :; }; fi; fi; _motty_first_prompt=1`
+if [ -n "${BASH_VERSION-}" ]; then __motty_theme_separator_hide() { :; }; __motty_theme_separator_restore() { :; }; _motty_first_prompt_erase='\[\e]7777;motty-first-prompt\a\r\e[2K\]'; case ${PROMPT_COMMAND-} in *__motty_oscdir*) ;; *) PROMPT_COMMAND="__motty_oscdir${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;; esac; case ":${HISTIGNORE-}:" in *":*__MOTTY_AI__*:"*) ;; *) HISTIGNORE="${HISTIGNORE:+$HISTIGNORE:}*__MOTTY_AI__*" ;; esac; elif [ -n "${ZSH_VERSION-}" ]; then ` + promptThemeSeparator + `_motty_first_prompt_erase=$'%{\e]7777;motty-first-prompt\a\r\033[2K%}'; typeset -ga precmd_functions; case " ${precmd_functions[*]} " in *"__motty_oscdir"*) ;; *) precmd_functions+=(__motty_oscdir) ;; esac; if (( ! $+functions[__motty_ai_history_installed] )); then if (( $+functions[zshaddhistory] )); then functions -c zshaddhistory __motty_user_zshaddhistory; zshaddhistory() { if [[ $1 == *__MOTTY_AI__* ]]; then return 1; fi; __motty_user_zshaddhistory "$@"; return $?; }; else zshaddhistory() { if [[ $1 == *__MOTTY_AI__* ]]; then return 1; fi; return 0; }; fi; __motty_ai_history_installed() { :; }; fi; fi; _motty_first_prompt=1`
 
 // PtyDirectoryIntegration returns the line that installs folder reporting by
 // typing it into the running shell, for a server that will not open the command
@@ -498,6 +498,16 @@ exec "$1" -l
 // Windows one, when there is one and it exists. The result is empty for a
 // token or variable name that is not accepted.
 func WSLIntegrationScript(token, startDirectory string) string {
+	return wslIntegrationScript(token, startDirectory, false)
+}
+
+// WSLIntegrationScriptPrivateHistory is WSLIntegrationScript for an
+// assistant-owned terminal whose shell must not keep saved history.
+func WSLIntegrationScriptPrivateHistory(token, startDirectory string) string {
+	return wslIntegrationScript(token, startDirectory, true)
+}
+
+func wslIntegrationScript(token, startDirectory string, privateHistory bool) string {
 	if token == "" || !validIntegrationToken(token) || !validVariableName(startDirectory) {
 		return ""
 	}
@@ -518,9 +528,9 @@ _motty_shell=$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f7)
 set -- "$_motty_shell"
 case ${_motty_shell##*/} in
 bash)
-` + startScript("bash", wslReportFunction, suffix, false, false) + `;;
+` + startScript("bash", wslReportFunction, suffix, false, privateHistory) + `;;
 zsh)
-` + startScript("zsh", wslReportFunction, suffix, false, false) + `;;
+` + startScript("zsh", wslReportFunction, suffix, false, privateHistory) + `;;
 *)
     exec "$_motty_shell" -l
     ;;
@@ -984,11 +994,15 @@ if (( ! $+functions[__motty_ai_history_installed] )); then
     if (( $+functions[zshaddhistory] )); then
         functions -c zshaddhistory __motty_user_zshaddhistory
         zshaddhistory() {
-            [[ $1 == *__MOTTY_AI__* ]] && return 1
+            if [[ $1 == *__MOTTY_AI__* ]]; then return 1; fi
             __motty_user_zshaddhistory "$@"
+            return $?
         }
     else
-        zshaddhistory() { [[ $1 == *__MOTTY_AI__* ]] && return 1; }
+        zshaddhistory() {
+            if [[ $1 == *__MOTTY_AI__* ]]; then return 1; fi
+            return 0
+        }
     fi
     __motty_ai_history_installed() { :; }
 fi
