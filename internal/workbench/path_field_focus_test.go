@@ -67,8 +67,8 @@ func TestAClickOnAPathFieldSelectsItAfterThePress(t *testing.T) {
 	field := gfx.Item(9)
 	var focus pathFieldFocus
 
-	// The pointer rests on the field and the keyboard enters it.
-	focus.track(pathFocusCanvas(field, gfx.ID{}, field), field, editor)
+	// The press enters the field and the keyboard arrives with it.
+	focus.track(pathFocusCanvas(field, field, field), field, editor)
 	if got := editor.Selection(); got != whole {
 		t.Fatalf("the entry paint selected %+v, want %+v", got, whole)
 	}
