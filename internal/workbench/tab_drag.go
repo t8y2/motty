@@ -146,6 +146,9 @@ func (state *State) tabDragPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 					return gfx.EventResult{}, false
 				}
 				switch state.tabDoubleClick {
+				case tabDoubleClickTerminal:
+					session, _ := state.tabSessionForWorkspace(id)
+					return state.duplicateTerminalSession(session), true
 				case tabDoubleClickRename:
 					// A double click names the tab in place, as it does on a
 					// split pane's bar below; the first click has already made
@@ -166,9 +169,6 @@ func (state *State) tabDragPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 				case tabDoubleClickNone:
 					return gfx.EventResult{Handled: true}, true
 				default:
-					// The default is a duplicate, the way Xshell and WindTerm
-					// open another session from a tab. The first click has
-					// already made the tab active; this event asks for the copy.
 					if state.duplicateTab(id) {
 						return gfx.EventResult{Handled: true, Repaint: true, Focus: state.activeTerminalFocusHit()}, true
 					}
