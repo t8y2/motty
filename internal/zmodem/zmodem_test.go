@@ -907,3 +907,43 @@ func TestATimeoutResyncKeepsTheFirstDataByteAfterAHeaderWithoutData(t *testing.T
 		t.Fatalf("got event %v data %q, want %q", got, p.data, payload)
 	}
 }
+
+func TestWindowTimeoutAsksForTheMissingAckWithoutSendingMoreFileData(t *testing.T) {
+	for _, drop := range []string{"ack", "window"} {
+		t.Run(drop, func(t *testing.T) {
+			random := rand.New(rand.NewSource(915))
+			files := testFiles(random, 100000)
+			target := &memTarget{}
+			sender, receiver := NewSender(files, SendOptions{}), NewReceiver(target)
+			sender.Feed(start())
+			receiver.Feed(sender.TakeOutput(nil))
+			sender.Feed(receiver.TakeOutput(nil))
+			window := sender.TakeOutput(nil)
+			if drop == "ack" {
+				receiver.Feed(window)
+				receiver.TakeOutput(nil)
+			}
+			sent, received := sender.Progress().Done, receiver.Progress().Done
+			if sent == 0 || sent >= files[0].Size {
+				t.Fatalf("expected an outstanding window, sent %d", sent)
+			}
+			sender.Timeout()
+			receiver.Feed(sender.TakeOutput(nil))
+			if sender.Progress().Done != sent || receiver.Progress().Done != received {
+				t.Fatal("timeout advanced the transfer without an acknowledgement")
+			}
+			reply := receiver.TakeOutput(nil)
+			if len(reply) == 0 {
+				t.Fatal("the peer was not asked for its position")
+			}
+			sender.Feed(reply)
+			if sender.Progress().Done == sent && drop == "ack" {
+				t.Fatal("repeated acknowledgement did not reopen the window")
+			}
+			(&link{random: random}).run(t, sender, receiver, nil)
+			if sender.Err() != nil || receiver.Err() != nil || !bytes.Equal(target.files[files[0].Name].Bytes(), contentOf(files[0])) {
+				t.Fatalf("recovery failed: sender %v, receiver %v", sender.Err(), receiver.Err())
+			}
+		})
+	}
+}
