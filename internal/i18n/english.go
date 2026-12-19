@@ -193,6 +193,7 @@ var EnglishMessages = Messages{
 		SummaryAllMain:     "All in main window",
 		SummaryDetachedFmt: "%d / %d in separate windows",
 		ResetAllMain:       "All in main window",
+		ResetDefaults:      "Restore defaults",
 		ModeMain:           "Main window",
 		ModeWindow:         "Separate window",
 		SFTPWorkspace:      "File transfer workspace",

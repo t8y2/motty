@@ -193,6 +193,7 @@ var ChineseMessages = Messages{
 		SummaryAllMain:     "全部默认在主窗口内",
 		SummaryDetachedFmt: "%d / %d 项默认独立窗口",
 		ResetAllMain:       "全部设为主窗口",
+		ResetDefaults:      "恢复默认",
 		ModeMain:           "主窗口内",
 		ModeWindow:         "独立窗口",
 		SFTPWorkspace:      "文件传输工作区",
