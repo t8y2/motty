@@ -290,19 +290,35 @@ func matchesConnectWords(search, label string, keywords []string) bool {
 	return true
 }
 
-// shellsListed rebuilds an open picker when the WSL distributions have been
-// named, keeping what was typed and where the selection was.
-func (state *State) shellsListed() {
-	if state.modal != modalCommandPalette || !state.commandPalette.connect {
+// refreshOpenHostPalette updates both the new-tab picker and the command
+// palette's Connect commands. Filtering alone reuses the old entries.
+func (state *State) refreshOpenHostPalette() {
+	palette := &state.commandPalette
+	if state.modal != modalCommandPalette || palette.workspaces || palette.snippets {
 		return
 	}
-	palette := &state.commandPalette
-	selected, scroll := palette.selected, palette.scroll
-	state.rebuildCommandPalette()
-	if len(palette.visible) > 0 {
-		palette.selected = min(selected, len(palette.visible)-1)
-		palette.scroll = min(scroll, palette.maxScroll())
+	if !palette.connect && state.terminalOnly {
+		return
 	}
+	// A new host can sort ahead of the row Enter would connect to.
+	var selected commandPaletteEntry
+	if row := palette.selected; row >= 0 && row < len(palette.visible) {
+		selected = palette.entries[palette.visible[row]]
+	}
+	scroll := palette.scroll
+	state.rebuildCommandPalette()
+	for row, index := range palette.visible {
+		entry := &palette.entries[index]
+		if !selected.target.IsZero() && entry.target == selected.target ||
+			selected.foldKey != "" && entry.foldKey == selected.foldKey ||
+			selected.quickConnect != nil && entry.quickConnect != nil && entry.quickConnect.protocol == selected.quickConnect.protocol {
+			palette.selected, palette.scroll = row, scroll
+			break
+		}
+	}
+	// Enter acts on this row. Reveal it even if it moved past the viewport
+	// or the previous target disappeared and the first choice took its place.
+	palette.follow()
 }
 
 // connectPickEdit is the pencil of a host row, named by the host: zero for the

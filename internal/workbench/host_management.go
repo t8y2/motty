@@ -1304,6 +1304,7 @@ func (state *State) hostDataChanged() {
 	state.visible = nil
 	state.workspaceViewCacheID = 0
 	state.refreshHostGroups()
+	state.refreshOpenHostPalette()
 	state.pruneHostSelections()
 	selected, ok := state.hostByID(state.selectedHostID)
 	if !ok {

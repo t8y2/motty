@@ -634,7 +634,7 @@ func (palette *commandPalette) maxScroll() float32 {
 	return max(0, palette.contentHeight()-commandPaletteListHeight)
 }
 
-// follow reveals the selected row only when keyboard navigation asks for it.
+// follow scrolls just enough to reveal the selected row.
 func (palette *commandPalette) follow() {
 	top := float32(palette.selected) * commandPaletteRowStep
 	palette.scroll = min(max(palette.scroll, top+30-commandPaletteListHeight), top)
