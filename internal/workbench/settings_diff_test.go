@@ -7,8 +7,9 @@ import (
 
 // A page compares what is saved for each option with what a state that never
 // saved anything holds, so the comparison has to read values by meaning: an
-// option's zero value, an empty list and a nil one are all "nothing set", and a
-// list the user only reordered is the list it was.
+// option's zero value, an empty list and a nil one are all "nothing set", while a
+// list keeps its order, because the order of a list a setting saves is part of
+// the setting (a font fallback's rank, the pages of the sidebar).
 func TestSettingsValueChangedReadsValuesByMeaning(t *testing.T) {
 	type record struct {
 		Name   string
@@ -30,7 +31,7 @@ func TestSettingsValueChangedReadsValuesByMeaning(t *testing.T) {
 		{name: "another kind for the same number", value: "13", def: 13, wantChanges: true},
 		{name: "a bool where the default is a word", value: true, def: "on", wantChanges: true},
 		{name: "the same list", value: []string{"a", "b"}, def: []string{"a", "b"}},
-		{name: "the same list reordered", value: []string{"b", "a"}, def: []string{"a", "b"}},
+		{name: "the same list reordered", value: []string{"b", "a"}, def: []string{"a", "b"}, wantChanges: true},
 		{name: "a list with another value", value: []string{"a", "c"}, def: []string{"a", "b"}, wantChanges: true},
 		{name: "a list with a repeat", value: []string{"a", "a"}, def: []string{"a", "b"}, wantChanges: true},
 		{name: "an empty list against a filled one", value: []string{}, def: []string{"a"}, wantChanges: true},
@@ -46,9 +47,10 @@ func TestSettingsValueChangedReadsValuesByMeaning(t *testing.T) {
 			def:   record{Name: "x", Count: 1, Nested: []string{"a"}},
 		},
 		{
-			name:  "a nested record reordered",
-			value: record{Name: "x", Nested: []string{"b", "a"}},
-			def:   record{Name: "x", Nested: []string{"a", "b"}},
+			name:        "a nested record reordered",
+			value:       record{Name: "x", Nested: []string{"b", "a"}},
+			def:         record{Name: "x", Nested: []string{"a", "b"}},
+			wantChanges: true,
 		},
 		{
 			name:  "a map with the same pairs",
@@ -86,7 +88,8 @@ func TestSettingsValueChangedReadsValuesByMeaning(t *testing.T) {
 
 // The keys a page marks come from the saved state, so a comparison has to name
 // them by the keys the file uses, skip the ones no field holds, and keep the
-// order the page names them in.
+// order the page names them in. A list the file ranks counts as changed when its
+// order changed, because the order of the list a setting saves is part of it.
 func TestSettingsChangedKeysNamesSavedFields(t *testing.T) {
 	current := savedState{
 		Language:              "zh-CN",
@@ -98,7 +101,7 @@ func TestSettingsChangedKeysNamesSavedFields(t *testing.T) {
 	defaults := savedState{TerminalFontFallbacks: []string{"sans", "mono"}}
 	keys := []string{"language", "tab_numbers", "terminal_font_size", "terminal_font_fallbacks", "terminal_scrollback", "not_a_field"}
 	got := settingsChangedKeys(current, defaults, keys, nil)
-	want := []string{"language", "tab_numbers", "terminal_font_size", "terminal_scrollback"}
+	want := []string{"language", "tab_numbers", "terminal_font_size", "terminal_font_fallbacks", "terminal_scrollback"}
 	if !slices.Equal(got, want) {
 		t.Errorf("changed keys = %v, want %v", got, want)
 	}

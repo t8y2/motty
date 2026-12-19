@@ -15,9 +15,9 @@ import (
 
 // settingsValueChanged reports whether a saved value differs from its default, by
 // what the value means rather than by how it was written: two absent values are
-// the same, an empty list is the same as no list, a list holds the same values in
-// any order, and scalars, maps and records compare by value. A value of another
-// kind than the default's is changed, because nothing about it is the default.
+// the same, an empty list is the same as no list, and scalars, maps, records and
+// lists compare by value in order. A value of another kind than the default's is
+// changed, because nothing about it is the default.
 func settingsValueChanged(value, def any) bool {
 	return !settingsValueSame(reflect.ValueOf(value), reflect.ValueOf(def))
 }
@@ -68,25 +68,17 @@ func settingsPresent(value reflect.Value) (reflect.Value, bool) {
 	return value, !value.IsValid()
 }
 
-// settingsListSame reports whether two lists hold the same values, in any order:
-// the lists the settings save are sets, so a reordered one is the value it was.
-// Both empty is the same however they were built; a repeated value needs a
-// matching repeat on the other side.
+// settingsListSame reports whether two lists hold the same values in the same
+// order: the lists the settings save are ranked lists as often as sets (a font
+// fallback's place is its priority, the sidebar's pages are ordered by the user),
+// so a reordered list is a changed setting. Both empty is the same however they
+// were built.
 func settingsListSame(a, b reflect.Value) bool {
 	if a.Len() != b.Len() {
 		return false
 	}
-	matched := make([]bool, b.Len())
-	for i := range a.Len() {
-		found := false
-		for j := range b.Len() {
-			if matched[j] || !settingsValueSame(a.Index(i), b.Index(j)) {
-				continue
-			}
-			matched[j], found = true, true
-			break
-		}
-		if !found {
+	for index := range a.Len() {
+		if !settingsValueSame(a.Index(index), b.Index(index)) {
 			return false
 		}
 	}

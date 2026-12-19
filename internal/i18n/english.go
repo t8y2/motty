@@ -500,7 +500,6 @@ var EnglishMessages = Messages{
 	SettingsInterfaceConfirmBody:              "Hosts, files, notes and snippets will be hidden, leaving local terminals and the assistant. Open SSH tabs stay connected and saved data is kept. Switch back any time with the same button at the top right.",
 	SettingsInterfaceConfirm:                  "Switch",
 	SettingsRestoreDefaults:                   "Restore defaults",
-	SettingsRestoreDefaultsChangedFmt:         "Restore defaults (%d changed)",
 	SettingsSecLanguage:                       "Language & interface",
 	SettingsSecStartExit:                      "Startup & exit",
 	SettingsSecNotify:                         "Notifications",

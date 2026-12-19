@@ -455,7 +455,12 @@ func (state *State) paintSchemePicks(page *settingsPage) {
 	m, pal := state.messages.Tools, state.pal
 	page.group(m.SchemeGroup, func() {
 		page.rows++
-		ui.Column().PadSides(14, 18, 22, 18).Children(func() {
+		// A pick saves the scheme for the look it draws, beside the saved ids of
+		// the dark and light looks, so the block is the row of all three.
+		page.editing("terminal_scheme", "terminal_scheme_dark", "terminal_scheme_light")
+		picks := ui.Column().PadSides(14, 18, 22, 18)
+		page.markRow(picks)
+		picks.Children(func() {
 			ui.Paragraph(m.SchemeDescription, 2).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(20).MarginSides(0, 0, 6, 0)
 			look := m.SchemeLookDark
 			if state.terminalSchemeAppearance() == appearanceLight {

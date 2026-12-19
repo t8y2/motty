@@ -113,7 +113,8 @@ func (state *State) settingsAgentKindLabel(kind agentKind) string {
 
 func (state *State) paintSSHAgentRow(page *settingsPage) {
 	m := state.messages
-	page.editing("ssh_agent")
+	// The custom agent saves the command beside its kind, so the row names both.
+	page.editing("ssh_agent", "ssh_agent_path")
 	kind := state.sshAgent.kind
 	settingsChoiceRow(page, m.SettingsSSHAgent, state.sshAgentRowDescription(), &kind, settingsAgentKindChoices[:], state.settingsAgentKindLabel,
 		func() {
