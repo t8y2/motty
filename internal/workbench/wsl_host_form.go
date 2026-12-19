@@ -62,7 +62,7 @@ func (state *State) declareWSLAdvanced(height float32) {
 	editor, m := &state.editor, state.messages.WSL
 	form := &editor.form
 	directory := ui.Slot().Height(height)
-	state.declareHostTextField(directory, &form.wslDirectoryField, hitDialogWSLDirectory, &editor.wslDirectory, m.Directory, m.DirectoryHint, false, height)
+	state.declareHostPathField(directory, &form.wslDirectoryField, hitDialogWSLDirectory, &editor.wslDirectory, m.Directory, m.DirectoryHint, height)
 	command := ui.Slot().Height(height)
 	state.declareHostTextField(command, &form.wslCommandField, hitDialogWSLCommand, &editor.wslCommand, m.StartupCommand, "", false, height)
 	state.declareDialogCheck(hitDialogWSLGraphics, m.Graphics, !editor.wslNoGUI, 6, 6)

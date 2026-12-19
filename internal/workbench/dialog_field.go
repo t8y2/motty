@@ -38,6 +38,9 @@ type dialogField struct {
 	box   ui.Box
 	bound bool
 	shown bool
+	// pathFocus selects the whole value when a field that holds a path takes the
+	// keyboard; see pathFieldFocus.
+	pathFocus pathFieldFocus
 }
 
 // dialogFieldSpec says what a dialogField shows: Description is the line under
@@ -48,14 +51,23 @@ type dialogFieldSpec struct {
 	ID                                     gfx.ID
 	Label, Description, Placeholder, Error string
 	Secret, Invalid, Disabled, Multiline   bool
-	Height                                 float32
-	Trailing                               func()
-	Anchor                                 *gfx.Rect
+	// Path marks a field whose value is a path: the paint that puts the
+	// keyboard in it selects the whole path.
+	Path     bool
+	Height   float32
+	Trailing func()
+	Anchor   *gfx.Rect
 }
 
 // declare declares the field over editor, the one the application reads, and
 // returns the text's box.
 func (f *dialogField) declare(state *State, editor *text.Editor, spec dialogFieldSpec) {
+	if spec.Path {
+		// A field the keyboard enters through a press on it, or the dialog's
+		// own first focus: the whole path is selected before the field paints,
+		// so the paste that follows replaces it.
+		f.pathFocus.track(ui.Canvas(), spec.ID, editor)
+	}
 	if !f.bound {
 		f.input.Bind(editor)
 		f.bound = true

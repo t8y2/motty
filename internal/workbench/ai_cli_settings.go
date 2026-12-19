@@ -147,6 +147,9 @@ func (state *State) declareAIProviderForm(height float32) {
 			if hint != "" {
 				pathHeight = row + line
 			}
+			// The CLI path is a path: the press that puts the keyboard in it
+			// selects the whole path, so a paste replaces it (#3549).
+			cfg.cliPathFocus.track(ui.Canvas(), hitAISetFormCLIPath, &cfg.cliPath)
 			state.aiFormField(hitAISetFormCLIPath, &cfg.formCLIPath, m.CLIPath, m.CLIPathDefault, hint, pathHeight, aiFormFocusCLIPath, aiFormHelp{})
 		} else {
 			cfg.formKind = kind

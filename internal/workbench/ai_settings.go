@@ -208,6 +208,7 @@ type aiSettingsUI struct {
 	proxyURL       text.Editor
 	apiKey         text.Editor
 	cliPath        text.Editor
+	cliPathFocus   pathFieldFocus // the CLI path field the keyboard was in
 	cliAutoPath    string
 	cliPathMissing bool
 	authStyle      string // Anthropic only; empty means the API key default
