@@ -5059,6 +5059,7 @@ func (worker *Worker) downloadFile(client transferRemote, item remotePlanItem, l
 	if err != nil {
 		return 0, 0, err
 	}
+	var replacement Remote
 	defer func() {
 		if source != nil {
 			closeErr := source.Close()
@@ -5068,6 +5069,11 @@ func (worker *Worker) downloadFile(client transferRemote, item remotePlanItem, l
 			err = errors.Join(err, closeErr)
 		} else if releaseHandle != nil {
 			releaseHandle(false)
+		}
+		// execute only knows the original subsystem. Retire the replacement
+		// on a second loss even if its Wait watcher hasn't run yet.
+		if replacement != nil && err != nil && isDeadRemote(replacement, err) {
+			worker.dropClient(replacement)
 		}
 	}()
 	flags := os.O_RDWR | os.O_CREATE
@@ -5147,6 +5153,7 @@ func (worker *Worker) downloadFile(client transferRemote, item remotePlanItem, l
 				return written, resumed, err
 			}
 			client = reopened
+			replacement = reopened
 			info, statErr := client.Lstat(remotePath)
 			if statErr != nil {
 				return written, resumed, statErr
@@ -5971,7 +5978,7 @@ func (worker *Worker) verifyPrefixSequential(source, partial io.Reader, size int
 	defer bufferPool.Put(pair)
 	remaining := size
 	for remaining > 0 {
-		if worker.stopped(generation, transferID) {
+		if !worker.holdWhilePaused(generation, transferID) {
 			return ErrCanceled
 		}
 		count := min(int64(len(pair[0])), remaining)

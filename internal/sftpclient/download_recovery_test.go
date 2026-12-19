@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -35,11 +36,14 @@ func (c *cutDownload) Write(p []byte) (int, error) {
 type downloadReadCounter struct {
 	net.Conn
 	reads *atomic.Int32
+	first <-chan struct{}
 }
 
 func (c downloadReadCounter) Write(p []byte) (int, error) {
 	if len(p) >= 5 && p[4] == 5 { // SSH_FXP_READ
-		c.reads.Add(1)
+		if c.reads.Add(1) == 1 && c.first != nil {
+			<-c.first
+		}
 	}
 	return c.Conn.Write(p)
 }
@@ -47,18 +51,21 @@ func (c downloadReadCounter) Write(p []byte) (int, error) {
 func TestDownloadLostSubsystem(t *testing.T) {
 	const block = 32 << 10
 	for _, tc := range []struct {
-		name         string
-		dead, change bool
-		secondCut    int
-		wantErr      error
+		name          string
+		dead, change  bool
+		pause, cancel bool
+		secondCut     int
+		wantErr       error
 	}{
 		{name: "live transport"},
+		{name: "resume during verification", pause: true},
+		{name: "cancel during verification", pause: true, cancel: true, wantErr: ErrCanceled},
 		{name: "lost transport", dead: true, wantErr: sftp.ErrSSHFxConnectionLost},
 		{name: "lost during verification", secondCut: 2, wantErr: sftp.ErrSSHFxConnectionLost},
-		{name: "lost after verification", secondCut: 4, wantErr: sftp.ErrSSHFxConnectionLost},
+		{name: "lost after verification", secondCut: 6, wantErr: sftp.ErrSSHFxConnectionLost},
 		{name: "changed prefix", change: true, wantErr: ErrResumeMismatch},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		run := func(t *testing.T) {
 			dir := t.TempDir()
 			_, data := randomFile(t, 12*block+17)
 			path := filepath.Join(dir, "file")
@@ -67,9 +74,13 @@ func TestDownloadLostSubsystem(t *testing.T) {
 			}
 			modTime := sourceModTime(t, path)
 			var opens, reads atomic.Int32
+			var first chan struct{}
+			if tc.pause {
+				first = make(chan struct{})
+			}
 			w := NewWorker(func() (Remote, error) {
 				n := opens.Add(1)
-				if n > 2 {
+				if n > 3 {
 					return nil, errors.New("too many opens")
 				}
 				if n == 2 && tc.change {
@@ -85,8 +96,8 @@ func TestDownloadLostSubsystem(t *testing.T) {
 				a, b := net.Pipe()
 				if n == 1 {
 					b = &cutDownload{Conn: b, replies: 4}
-				} else {
-					a = downloadReadCounter{a, &reads}
+				} else if n == 2 {
+					a = downloadReadCounter{a, &reads, first}
 					if tc.secondCut > 0 {
 						b = &cutDownload{Conn: b, replies: tc.secondCut}
 					}
@@ -101,13 +112,36 @@ func TestDownloadLostSubsystem(t *testing.T) {
 					a.Close()
 					return nil, err
 				}
+				if n == 2 && tc.secondCut > 0 {
+					// The next request can arrive before the asynchronous
+					// Wait watcher has marked the second subsystem dead.
+					r := remote{Client: client, liveness: &remoteLiveness{}}
+					return WithLiveness(r, func() bool { return true }), nil
+				}
 				r, err := openedRemote(context.Background(), client, nil, nil)
 				return WithLiveness(r, func() bool { return !tc.dead }), err
 			}, nil)
 			defer w.Close()
 			target := filepath.Join(t.TempDir(), "saved")
-			if !w.Download("file", target) {
+			id, ok := w.QueueDownload("file", target, false, ExistingReplace)
+			if !ok {
 				t.Fatal("download not queued")
+			}
+			if tc.pause {
+				synctest.Wait() // first prefix read in flight
+				paused := w.Pause(id)
+				close(first)
+				synctest.Wait()
+				if got := reads.Load(); !paused || got != 1 {
+					t.Errorf("paused=%v, issued %d reads, want only the in-flight read", paused, got)
+				}
+				if tc.cancel {
+					if !w.CancelTransfer(id) {
+						t.Fatal("cancel refused")
+					}
+				} else if !w.Resume(id) {
+					t.Fatal("resume refused")
+				}
 			}
 			result := resultWithin(t, w, 5*time.Second)
 			if tc.wantErr != nil {
@@ -119,7 +153,7 @@ func TestDownloadLostSubsystem(t *testing.T) {
 				}
 				requireExists(t, target, false)
 				partial, err := os.ReadFile(localPartialPath(target))
-				if err != nil || !bytes.Equal(partial, data[:4*block]) {
+				if err != nil || !bytes.Equal(partial, data[:max(4, tc.secondCut)*block]) {
 					t.Fatalf("partial %d bytes, err %v", len(partial), err)
 				}
 			} else {
@@ -143,6 +177,25 @@ func TestDownloadLostSubsystem(t *testing.T) {
 			}
 			if got := opens.Load(); got != wantOpens {
 				t.Fatalf("opened %d subsystems, want %d", got, wantOpens)
+			}
+			if tc.secondCut > 0 {
+				next := filepath.Join(t.TempDir(), "next")
+				if !w.Download("file", next) {
+					t.Fatal("next download not queued")
+				}
+				if result := resultWithin(t, w, 5*time.Second); result.Err != nil {
+					t.Fatalf("next download failed: %v", result.Err)
+				}
+				if got, err := os.ReadFile(next); err != nil || !bytes.Equal(got, data) || opens.Load() != 3 {
+					t.Fatalf("next download: %d bytes, %v, %d opens", len(got), err, opens.Load())
+				}
+			}
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.pause {
+				synctest.Test(t, run)
+			} else {
+				run(t)
 			}
 		})
 	}
