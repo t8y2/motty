@@ -242,6 +242,10 @@ var EnglishMessages = Messages{
 	},
 
 	Transfers: TransferCenterMessages{
+		NoHistory: "No transfer records retained", NoFailures: "No failed items", UnfinishedFmt: " · %d unfinished",
+		DownloadResults: "Recent downloads", DownloadResultFmt: "%d items · %d completed · %d failed", NotQueuedFmt: " · %d not queued",
+		ViewFailures: "View failures", MissingFailuresFmt: "Details unavailable for %d items",
+		HistoryLimitFmt: "Transfer history · Up to %d records, excluding active transfers", DownloadBatch: "Download batch",
 		Pending: "Pending", ConflictTitle: "File already exists", ConflictPromptFmt: "%s already exists. Replace it?", ConflictBatchPromptFmt: "%s already exists. Replace it? %d more in this upload may also conflict.",
 		Title: "Transfers", Description: "Uploads, downloads and history across all connections", Close: "Close transfers",
 		Empty: "No transfers yet", EmptyFiltered: "No transfers in this view",
