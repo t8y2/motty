@@ -494,6 +494,7 @@ func TestMergedHostCarriesItsAskedLoginSecrets(t *testing.T) {
 		}
 	}
 	set(hostSecretName(dropped.CatalogID, "password:alice"), "alice-dropped")
+	set(hostSecretName(dropped.CatalogID, hostPasswordClaimPart), "claimed")
 	set(hostSecretName(dropped.CatalogID, "password:bob"), "bob-dropped")
 	set(hostSecretName(kept.CatalogID, "password:bob"), "bob-kept")
 	set(hostSecretName(droppedOps.CatalogID, "password:carol"), "carol-dropped")
@@ -504,8 +505,9 @@ func TestMergedHostCarriesItsAskedLoginSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		hostSecretName(kept.CatalogID, "password:alice"): "alice-dropped",
-		hostSecretName(kept.CatalogID, "password:bob"):   "bob-kept",
+		hostSecretName(kept.CatalogID, "password:alice"):      "alice-dropped",
+		hostSecretName(kept.CatalogID, hostPasswordClaimPart): "claimed",
+		hostSecretName(kept.CatalogID, "password:bob"):        "bob-kept",
 	}
 	for name, value := range want {
 		if got, found, err := state.secrets.vault.Get(name); err != nil || !found || got != value {
@@ -761,5 +763,76 @@ func TestHostTestNeedsALoginWhenThePromptIsOn(t *testing.T) {
 	state.startHostTest()
 	if len(world.configs) != 1 || world.configs[0].User != "alice" {
 		t.Fatalf("test with a username dialed %+v", world.configs)
+	}
+}
+
+func TestRefusedFormPasswordIsNeverClaimedAgain(t *testing.T) {
+	for _, nextUser := range []string{"alice", "bob"} {
+		t.Run(nextUser, func(t *testing.T) {
+			world, options := newWorld(t)
+			state := newTestState(t, options)
+			state.sshPromptUsername, state.defaultSSHUsername = true, ""
+			state.openHostDialog()
+			state.editor.label.Insert("Asked")
+			state.editor.address.Insert("10.11.11.102")
+			state.editor.password.Insert("form-secret")
+			state.Click(hitDialogSubmit)
+			if state.modal != modalNone {
+				t.Fatalf("save: %q", state.dialogError)
+			}
+			host := state.hosts[len(state.hosts)-1]
+			session := state.openHostSession(host)
+			answerSSHUsername(t, state, "alice")
+			session, _ = state.sessionByIDPointer(session.ID)
+			name := state.passwordName(session)
+			session.filledSecret = name
+			if !state.forgetRefusedSecret(session, name) {
+				t.Fatal("refused per-login password was not removed")
+			}
+			// A subsequent username answer must not resurrect the password,
+			// even for the original account after the refusal.
+			state.openHostSession(host)
+			answerSSHUsername(t, state, nextUser)
+			conn := world.conns[len(world.conns)-1]
+			conn.set(func(status *sshconn.Status) {
+				status.Phase, status.Attempt = sshconn.PhasePasswordPrompt, 1
+				status.Endpoint = sshconn.Endpoint{Host: host.Address, Port: host.Port, User: nextUser}
+				status.Questions = []sshconn.Question{{Secret: true}}
+			})
+			state.Wake()
+			if len(conn.passwords) != 0 || state.modal != modalPassword {
+				t.Fatalf("refused password offered again: %q modal=%v", conn.passwords, state.modal)
+			}
+			if value, found, err := state.secrets.vault.Get(hostSecretName(host.CatalogID, hostPasswordPart)); err != nil || !found || value != "form-secret" {
+				t.Fatalf("host password lost: %q %v %v", value, found, err)
+			}
+		})
+	}
+}
+
+func TestExistingAskedPasswordConsumesTheFormPasswordClaim(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	if err := state.secrets.vault.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	host := addUserlessHost(state, "Asked", "10.11.11.102")
+	plain := hostSecretName(host.CatalogID, hostPasswordPart)
+	alice := hostSecretName(host.CatalogID, "password:alice")
+	if err := state.secrets.vault.Set(plain, "form-secret"); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.secrets.vault.Set(alice, "saved-alice"); err != nil {
+		t.Fatal(err)
+	}
+	state.claimHostPassword(hostWithAskedUser(host, "bob"))
+	if value, _, err := state.secrets.vault.Get(alice); err != nil || value != "saved-alice" {
+		t.Fatalf("existing account overwritten: %q %v", value, err)
+	}
+	if err := state.secrets.vault.Delete(alice); err != nil {
+		t.Fatal(err)
+	}
+	state.claimHostPassword(hostWithAskedUser(host, "bob"))
+	if _, found, err := state.secrets.vault.Get(hostSecretName(host.CatalogID, "password:bob")); err != nil || found {
+		t.Fatalf("original password reassigned after deleting existing account: %v %v", found, err)
 	}
 }

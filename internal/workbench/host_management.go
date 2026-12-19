@@ -958,6 +958,7 @@ func (state *State) confirmDeleteHosts() {
 			}
 			changes = append(changes,
 				vault.Change{Name: hostSecretName(host.CatalogID, hostPasswordPart), Delete: true},
+				vault.Change{Name: hostSecretName(host.CatalogID, hostPasswordClaimPart), Delete: true},
 				vault.Change{Name: hostSecretName(host.CatalogID, hostOTPPart), Delete: true},
 				vault.Change{Name: hostLoginPasswordName(host), Delete: true})
 			prefix := hostSecretName(host.CatalogID, "vnc-system-password:")

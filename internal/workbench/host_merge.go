@@ -146,7 +146,7 @@ func (state *State) moveMergedSecrets(merges []hostMerge) error {
 	}
 	for _, merge := range merges {
 		kept := state.resolveMerged(merge.dropped.CatalogID)
-		parts := []string{hostPasswordPart, hostOTPPart, hostLoginPasswordPart}
+		parts := []string{hostPasswordPart, hostOTPPart, hostLoginPasswordPart, hostPasswordClaimPart}
 		survivor, ok := state.hostByCatalogID(kept)
 		if !ok {
 			survivor = merge.kept

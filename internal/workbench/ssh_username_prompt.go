@@ -82,14 +82,15 @@ func askedUserPasswordPart(target Host, role sshconn.EndpointRole, part string) 
 	return part + ":" + target.User
 }
 
-// claimHostPassword gives the password saved with a host that names no login
-// to the first login its prompt is answered with. The host form saves it under
-// the host's own slot, while an asked login reads one of its own
-// (askedUserPasswordPart). It is copied there while no asked login has a
-// password yet, so it is offered to the first login answered and never to a
-// second; the host's own slot keeps it for the form and for what dials the
-// saved host itself. A vault that cannot be read now copies it at the next
-// answer.
+// hostPasswordClaimPart records that the host form's password has already
+// been assigned to an asked login. Unlike that login's password, this receipt
+// survives a refusal or deletion. It follows the host through export and merge.
+const hostPasswordClaimPart = "password-claim"
+
+// claimHostPassword copies the host form's password to its first asked login,
+// keeping the host's own password available to the form and other callers.
+// Copying and consuming the claim are atomic; deleting a refused per-login
+// password must never make the original password eligible for another account.
 func (state *State) claimHostPassword(host Host) {
 	vaultFile := state.secrets.vault
 	if host.ID == 0 || !host.askedUser || vaultFile == nil || vaultFile.Len() == 0 || vaultFile.NeedsConversion() ||
@@ -98,20 +99,7 @@ func (state *State) claimHostPassword(host Host) {
 	}
 	plain := hostSecretName(host.CatalogID, hostPasswordPart)
 	asked := hostSecretName(host.CatalogID, askedUserPasswordPart(host, sshconn.EndpointTarget, hostPasswordPart))
-	value, found, err := vaultFile.Get(plain)
-	if err != nil || !found {
-		return
-	}
-	names, err := vaultFile.Names()
-	if err != nil {
-		return
-	}
-	for _, name := range names {
-		if strings.HasPrefix(name, plain+":") {
-			return
-		}
-	}
-	if err := vaultFile.Set(asked, value); err != nil {
+	if err := vaultFile.CopyOnce(plain, asked, hostSecretName(host.CatalogID, hostPasswordClaimPart), plain+":"); err != nil {
 		state.status = fmt.Sprintf(state.messages.VaultSaveFailedFmt, state.vaultErrorText(err))
 	}
 }

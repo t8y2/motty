@@ -966,3 +966,98 @@ func TestRevisionTracksOnlyTheLiveEncryptedRecord(t *testing.T) {
 		t.Fatal("tombstone counted as a saved secret")
 	}
 }
+
+// Consuming a copy is durable independently of the copied secret's lifetime.
+func TestCopyOnceSurvivesTargetDeletionAndReopen(t *testing.T) {
+	keys := &memoryKeystore{}
+	v, path := openVault(t, keys)
+	if err := v.Set("source", "original"); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.CopyOnce("source", "alice", "receipt", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, found, err := v.Get("alice"); err != nil || !found || got != "original" {
+		t.Fatalf("first copy = %q, %v, %v", got, found, err)
+	}
+	if err := v.Delete("alice"); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Open(path, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"alice", "bob"} {
+		if err := again.CopyOnce("source", target, "receipt", ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, found, err := again.Get(target); err != nil || found {
+			t.Fatalf("copy recreated %s: found=%v err=%v", target, found, err)
+		}
+	}
+	if got, found, err := again.Get("source"); err != nil || !found || got != "original" {
+		t.Fatalf("source = %q, %v, %v", got, found, err)
+	}
+}
+
+func TestCopyOnceConcurrentClaimHasOneWinner(t *testing.T) {
+	v, _ := openVault(t, &memoryKeystore{})
+	if err := v.Set("source", "original"); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for _, target := range []string{"alice", "bob"} {
+		wg.Go(func() {
+			if err := v.CopyOnce("source", target, "receipt", ""); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	count := 0
+	for _, target := range []string{"alice", "bob"} {
+		if _, found, err := v.Get(target); err != nil {
+			t.Fatal(err)
+		} else if found {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("copied to %d accounts, want one", count)
+	}
+}
+
+func TestCopyOncePreservesExistingTargetAndCommitsAtomically(t *testing.T) {
+	v, _ := openVault(t, &memoryKeystore{})
+	if err := v.Apply([]Change{{Name: "source", Value: "original"}, {Name: "alice", Value: "saved"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.CopyOnce("source", "alice", "receipt", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := v.Get("alice"); err != nil || got != "saved" {
+		t.Fatalf("existing target = %q, %v", got, err)
+	}
+	if err := v.CopyOnce("source", "bob", "receipt", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, _ := v.Get("bob"); found {
+		t.Fatal("existing target did not consume receipt")
+	}
+	calls := 0
+	v.SetStamper(func() (string, error) {
+		calls++
+		if calls == 2 {
+			return "", errors.New("stamp failed")
+		}
+		return "one", nil
+	})
+	if err := v.CopyOnce("source", "carol", "other-receipt", ""); err == nil {
+		t.Fatal("copy succeeded after failed second write")
+	}
+	for _, name := range []string{"carol", "other-receipt"} {
+		if _, found, _ := v.Get(name); found {
+			t.Fatalf("partial copy left %s", name)
+		}
+	}
+}
