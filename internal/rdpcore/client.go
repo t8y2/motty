@@ -242,9 +242,10 @@ type Client struct {
 	pendingMonitors []disp.MonitorLayout // queued multi-monitor resize (nil = none)
 
 	// Share session
-	shareID    atomic.Uint32
-	serverCaps uint32 // bitfield of cap types advertised by server (bit N = type N)
-	serverBpp  int    // server's advertised color depth (15, 16, 24, 32)
+	shareID          atomic.Uint32
+	serverCaps       uint32        // bitfield of cap types advertised by server (bit N = type N)
+	serverInputFlags atomic.Uint32 // TS_INPUT_CAPABILITYSET; updated on each activation
+	serverBpp        int           // server's advertised color depth (15, 16, 24, 32)
 	// toggleFlags is which of the client's lock keys are on (pdu.SyncCapsLock and
 	// its kind), reported by every INPUT_SYNCHRONIZE the client sends.
 	toggleFlags atomic.Uint32
@@ -2481,6 +2482,7 @@ func (c *Client) handleCapabilitiesExchange() error {
 
 	// Parse server capabilities and build a bitfield for conditional cap echo.
 	c.serverCaps = 0
+	c.serverInputFlags.Store(0)
 	if serverCaps, err := caps.DecodeCapabilitySets(c.logPdu, da.CapabilitySets, da.NumberCapabilities); err == nil {
 		for _, sc := range serverCaps {
 			if sc.Type < 32 {
@@ -2488,6 +2490,10 @@ func (c *Client) handleCapabilitiesExchange() error {
 			}
 			c.logPdu.LogAttrs(context.Background(), slog.LevelDebug, "server capability", util.Hex4("type", sc.Type), slog.Int("payloadLen", len(sc.Payload)))
 			switch sc.Type {
+			case caps.TypeInput:
+				if len(sc.Payload) >= 2 {
+					c.serverInputFlags.Store(uint32(binary.LittleEndian.Uint16(sc.Payload)))
+				}
 			case caps.TypeBitmap:
 				// MS-RDPBCGR 2.2.7.1.2: preferredBitsPerPixel at offset 0
 				if len(sc.Payload) >= 2 {
@@ -3080,6 +3086,7 @@ func (c *Client) resetForReconnect() {
 	c.crypto = nil
 	c.shareID.Store(0)
 	c.serverCaps = 0
+	c.serverInputFlags.Store(0)
 
 	c.fragBuf = c.fragBuf[:0]
 	c.fragCode = 0
@@ -6373,6 +6380,11 @@ func (c *Client) SendMouseX(x, y int, flags uint16) error {
 func (c *Client) SendMouseWheel(x, y int, delta int, horizontal bool) error {
 	if c.State() != StateConnected {
 		return ErrNotConnected
+	}
+	// MS-RDPBCGR 2.2.8.1.1.3.1.1.3 forbids horizontal wheel events
+	// unless the server advertises TS_INPUT_FLAG_MOUSE_HWHEEL.
+	if horizontal && c.serverInputFlags.Load()&uint32(caps.InputFlagMouseHWheel) == 0 {
+		return nil
 	}
 	var flags uint16
 	if horizontal {
