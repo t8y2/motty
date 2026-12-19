@@ -414,13 +414,30 @@ func (block *commandBlock) functional() bool {
 // Resolving them is read-only: stale records are removed from the returned
 // set, while the buffer and the viewport are never changed.
 func (t *Terminal) CommandBlocks() []CommandBlockView {
+	return slices.Clone(t.commandBlocks())
+}
+
+// CommandBlockList is a read-only view valid until the next terminal change.
+// Layout uses it synchronously. Call CommandBlocks for a lasting snapshot.
+type CommandBlockList struct {
+	blocks []CommandBlockView
+}
+
+func (l CommandBlockList) Len() int                  { return len(l.blocks) }
+func (l CommandBlockList) At(i int) CommandBlockView { return l.blocks[i] }
+
+func (t *Terminal) CommandBlockList() CommandBlockList {
+	return CommandBlockList{t.commandBlocks()}
+}
+
+func (t *Terminal) commandBlocks() []CommandBlockView {
 	if t == nil || t.onAlt || len(t.commands.blocks) == 0 {
 		return nil
 	}
 	recorder := &t.commands
 	buffer := t.BufferVersion()
 	if recorder.cached && recorder.cacheBuffer == buffer && recorder.cacheRevision == recorder.revision {
-		return slices.Clone(recorder.resolvedBlocks)
+		return recorder.resolvedBlocks
 	}
 	base, haveBase := t.RetainedFrom()
 	generation, reflow := t.BufferGeneration(), t.ReflowEpoch()
@@ -440,7 +457,7 @@ func (t *Terminal) CommandBlocks() []CommandBlockView {
 			recorder.cacheBuffer = buffer
 			recorder.cacheRevision = recorder.revision
 			recorder.cached = true
-			return slices.Clone(views)
+			return views
 		}
 	}
 	spans := t.commandLineSpans()
@@ -500,5 +517,5 @@ func (t *Terminal) CommandBlocks() []CommandBlockView {
 	recorder.cacheBase = base
 	recorder.cacheGeneration = generation
 	recorder.cacheReflow = reflow
-	return slices.Clone(views)
+	return views
 }

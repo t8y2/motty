@@ -253,18 +253,25 @@ func Escape(name string) (string, bool) {
 		return "", false
 	}
 	var escaped strings.Builder
-	escaped.Grow(len(name))
-	for _, r := range name {
+	start := 0
+	for i, r := range name {
 		if unrepresentable(r) {
 			return "", false
 		}
 		if safeRune(r) {
-			escaped.WriteRune(r)
 			continue
 		}
+		if escaped.Len() == 0 {
+			escaped.Grow(len(name) + 1)
+		}
+		escaped.WriteString(name[start:i])
 		escaped.WriteByte('\\')
-		escaped.WriteRune(r)
+		start = i
 	}
+	if escaped.Len() == 0 {
+		return name, true
+	}
+	escaped.WriteString(name[start:])
 	return escaped.String(), true
 }
 
@@ -336,27 +343,30 @@ func Candidates(ctx Context, entries []Entry) []Candidate {
 		if entry.Name == ctx.Base && !entry.Dir {
 			continue // nothing would be added
 		}
+		rest := entry.Name[len(ctx.Base):]
 		suffix := ""
-		if rest := entry.Name[len(ctx.Base):]; rest != "" {
+		if rest != "" {
 			escaped, ok := Escape(rest)
 			if !ok {
 				continue
 			}
 			suffix = escaped
 		}
-		text := ctx.Dir + entry.Name
+		trailing := ""
 		if entry.Dir {
-			suffix += "/"
-			text += "/"
+			trailing = "/"
 		}
-		if suffix == "" {
-			continue
-		}
-		insert := suffix
-		if ctx.Separate {
-			// The user has typed the command, not an argument: joining the path
-			// needs the word separator the completion supplies.
-			insert = " " + suffix
+		text := ctx.Dir + entry.Name + trailing
+		// Without escaping the insertion is already the tail of the display
+		// path, including the slash of a directory.
+		var insert string
+		switch {
+		case ctx.Separate:
+			insert = " " + suffix + trailing
+		case suffix == rest:
+			insert = text[len(ctx.Dir)+len(ctx.Base):]
+		default:
+			insert = suffix + trailing
 		}
 		out = append(out, Candidate{Text: text, Insert: insert, Dir: entry.Dir})
 	}
