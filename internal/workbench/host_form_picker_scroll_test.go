@@ -267,3 +267,39 @@ func TestHostFormGroupPickerClosesOutOfSightAndKeepsItsText(t *testing.T) {
 		}
 	}
 }
+
+// A focused field is brought into view when it gets the focus, not on every
+// frame. A maximized window at 150% lays the form's scroll area out a fraction
+// away from where the dialog's computation puts it; that difference reset the
+// reveal each frame, so with the name field focused the wheel, Page Down and
+// the scroll bar were pulled back to it and the form shook (#3625).
+func TestHostFormScrollStaysWhereTheUserMovedItWithAFieldFocused(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.openHostDialog()
+	driver := modalEventDriverSize(t, state, 1000, 520)
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	label := paintedHit(t, driver, hitDialogLabel)
+	if err := driver.Click(label.Bounds.X+label.Bounds.Width/2, label.Bounds.Y+label.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	form := &state.editor.form
+	viewport := form.viewport
+	for i := 0; i < 3; i++ {
+		// As laid out in the real window: a fraction off the computed body.
+		form.viewport.Y += 0.33
+		if err := driver.Scroll(gfx.ScrollEvent{X: viewport.X + 20, Y: viewport.Y + 20, DeltaY: 120, Precise: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := min(float32(360), form.maxOffset); form.offset < want-1 {
+		t.Fatalf("the form came back to its focused field: offset %v, want %v", form.offset, want)
+	}
+}

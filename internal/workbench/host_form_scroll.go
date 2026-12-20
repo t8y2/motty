@@ -19,8 +19,10 @@ type hostFormScroll struct {
 	pageScroll *ui.ScrollState
 	// scroller is the body's page scroll area, read after layout for the
 	// viewport the pickers clip to and the tab ring reveals inside.
-	scroller          ui.Box
-	viewport          gfx.Rect
+	scroller ui.Box
+	viewport gfx.Rect
+	// layoutBody is the body rect the dialog's declaration computed last frame.
+	layoutBody        gfx.Rect
 	maxOffset         float32
 	dragging, clipped bool
 	lastFocus         gfx.ID

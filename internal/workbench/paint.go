@@ -4178,8 +4178,14 @@ func (state *State) declareHostFormBody(title string) {
 		chrome.hostFormViewportDraw = state.drawHostFormViewport
 		chrome.hostFormFieldsDraw = state.drawHostFormFields
 	}
+	// A focused field is brought into view again only when the dialog itself
+	// changed size. Compare with the size this computation gave last time: the
+	// scroll area's laid-out rect can differ from it by a fraction (a maximized
+	// window at 150% has a fractional size), and comparing the two re-revealed
+	// the field every frame, pulling the form back while it was scrolled (#3625).
 	body := state.hostFormBodyRect()
-	if form.viewport != body {
+	if form.layoutBody != body {
+		form.layoutBody = body
 		form.lastFocus = gfx.ID{}
 	}
 	viewport := ui.Column().Fill()
