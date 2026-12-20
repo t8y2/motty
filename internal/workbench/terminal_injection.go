@@ -160,27 +160,41 @@ type terminalInjection struct {
 
 // noteManualShellSwitch observes only an accepted Enter on a known user
 // input line. Never infer a command from output, history or a password prompt.
-// Restrict this to a plain login shell: su -c and compound lines can run any
-// program, including one that asks for input.
+// Restrict this to interactive su forms: su -c, su -s and compound lines can
+// run a program or ask for input without ever reaching a shell prompt.
 func (t *terminal) noteManualShellSwitch(line string) {
 	if !t.integrated || t.folderToken == "" || t.commandActive || t.submittedLines != 0 ||
 		t.injection.probe.kind != shellkind.POSIX || t.screen.Modes().AltScreen {
 		return
 	}
 	line = strings.TrimSpace(line)
-	if !strings.HasPrefix(line, "su ") {
+	// Interactive forms: su, su user, su -, su - user, su -l [user],
+	// su --login [user]. A plain su keeps the environment but still reaches
+	// a shell prompt, so it needs the same directory hook. Forms with other
+	// options can run a program (`su -c`) or change the shell (`su -s`).
+	if line != "su" && !strings.HasPrefix(line, "su ") {
 		return
 	}
 	args := strings.Fields(line)
-	if len(args) < 2 || len(args) > 3 || (args[1] != "-" && args[1] != "--login" && args[1] != "-l") {
+	if len(args) < 1 || len(args) > 3 {
 		return
 	}
 	user := "root"
-	if len(args) == 3 {
-		user = args[2]
-		if !loginShellUser.MatchString(user) {
+	switch {
+	case len(args) == 2 && !strings.HasPrefix(args[1], "-"):
+		user = args[1] // su user
+	case len(args) == 2:
+		if args[1] != "-" && args[1] != "-l" && args[1] != "--login" {
 			return
 		}
+	case len(args) == 3:
+		if args[1] != "-" && args[1] != "-l" && args[1] != "--login" {
+			return
+		}
+		user = args[2]
+	}
+	if !loginShellUser.MatchString(user) {
+		return
 	}
 	t.injection.subshell = subshellInjection{
 		manual: true, pending: true, targetUser: user, activeLine: line,

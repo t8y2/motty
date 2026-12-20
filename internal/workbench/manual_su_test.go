@@ -138,3 +138,90 @@ func TestManualSuAbandonsFailedLoginAndLateProbe(t *testing.T) {
 		})
 	}
 }
+
+// A bare su or su user reaches an interactive prompt without replacing the
+// environment. It needs the same directory hook as the login forms.
+func TestManualSuWithoutLoginFlagFollowsChildDirectory(t *testing.T) {
+	for _, line := range []string{"su", "su root"} {
+		t.Run(line, func(t *testing.T) {
+			state, s, shell := manualSuSession(t)
+			synctest.Test(t, func(t *testing.T) {
+				now := time.Second
+				state.options.Now = func() time.Duration { return now }
+				tr := s.term
+				s.startDirectory = "/home/user"
+
+				state.typed(s, []byte(line))
+				state.typedKey(s, []byte("\r"))
+				state.applyOutput(s, []byte(line+"\r\n"+folderSyncMarker(s, "C")+"Password: "))
+				now += time.Second
+				state.advanceInjection(s, now)
+				state.typed(s, []byte("example"))
+				state.typedKey(s, []byte("\r"))
+				state.applyOutput(s, []byte("\r\nroot@server:~# "))
+				now += time.Second
+				state.advanceInjection(s, now)
+				synctest.Wait()
+				state.advanceInjection(s, now)
+				if !strings.Contains(shell.typed(), "motty-cwd;") {
+					t.Fatalf("no directory hook for %q: phase=%v, pending=%+v, input=%q", line, tr.injection.phase, tr.injection.subshell, shell.typed())
+				}
+
+				state.applyOutput(s, sshconn.IntegrationReadyMarker(tr.folderToken))
+				state.applyOutput(s, []byte("\x1b]777;motty-cwd;"+tr.folderToken+";su;file://host/root\a"))
+				if tr.followPath != "/root" || s.startDirectory != "/home/user" {
+					t.Fatalf("child %q, parent reconnect %q", tr.followPath, s.startDirectory)
+				}
+			})
+		})
+	}
+}
+
+// A second plain su from a directory-only child installs its own hook. No
+// parent 133 C arrives for this line: the child's prompt is the only proof.
+func TestManualSuFromChildWithoutLoginFlagInstallsItsOwnHook(t *testing.T) {
+	state, s, shell := manualSuSession(t)
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Second
+		state.options.Now = func() time.Duration { return now }
+		tr := s.term
+		s.startDirectory = "/home/alice"
+
+		// alice --su--> root
+		state.typed(s, []byte("su"))
+		state.typedKey(s, []byte("\r"))
+		state.applyOutput(s, []byte("su\r\n"+folderSyncMarker(s, "C")+"Password: "))
+		now += time.Second
+		state.advanceInjection(s, now)
+		state.typed(s, []byte("example"))
+		state.typedKey(s, []byte("\r"))
+		state.applyOutput(s, []byte("\r\nroot@server:~# "))
+		now += time.Second
+		state.advanceInjection(s, now)
+		synctest.Wait()
+		state.advanceInjection(s, now)
+		state.applyOutput(s, sshconn.IntegrationReadyMarker(tr.folderToken))
+		state.applyOutput(s, []byte("\x1b]777;motty-cwd;"+tr.folderToken+";su;file://host/root\a"))
+
+		// root --su alice--> business user (plain su), then cd into the app dir.
+		shell.Drain(nil)
+		state.typed(s, []byte("su alice"))
+		state.typedKey(s, []byte("\r"))
+		state.applyOutput(s, []byte("\r\nalice@server:~$ "))
+		now += time.Second
+		state.advanceInjection(s, now)
+		synctest.Wait()
+		state.advanceInjection(s, now)
+		if !strings.Contains(shell.typed(), "motty-cwd;") {
+			t.Fatalf("second switch installed no hook: %q", shell.typed())
+		}
+		state.applyOutput(s, sshconn.IntegrationReadyMarker(tr.folderToken))
+		state.applyOutput(s, []byte("\x1b]777;motty-cwd;"+tr.folderToken+";su;file://host/opt/app\a"))
+		if tr.reportedDirectory.Path != "/opt/app" || tr.followPath != "/opt/app" {
+			t.Fatalf("reported %q, follow %q, want /opt/app", tr.reportedDirectory.Path, tr.followPath)
+		}
+		if s.startDirectory != "/home/alice" {
+			t.Fatalf("parent reconnect path changed to %q", s.startDirectory)
+		}
+	})
+}
