@@ -163,7 +163,12 @@ type terminalInjection struct {
 // Restrict this to interactive su forms: su -c, su -s and compound lines can
 // run a program or ask for input without ever reaching a shell prompt.
 func (t *terminal) noteManualShellSwitch(line string) {
-	if !t.integrated || t.folderToken == "" || t.commandActive || t.submittedLines != 0 ||
+	// A directory-only child owns its prompt without reporting command
+	// markers, so the parent's command debt is still outstanding when the
+	// user switches again. Its own prompt proves the line is a shell command.
+	childPrompt := t.injection.childDirectory && t.inputGuard.active && t.inputGuard.known
+	if !t.integrated || t.folderToken == "" ||
+		(!childPrompt && (t.commandActive || t.submittedLines != 0)) ||
 		t.injection.probe.kind != shellkind.POSIX || t.screen.Modes().AltScreen {
 		return
 	}
@@ -199,6 +204,9 @@ func (t *terminal) noteManualShellSwitch(line string) {
 	t.injection.subshell = subshellInjection{
 		manual: true, pending: true, targetUser: user, activeLine: line,
 		beforePrompt: t.knownPrompt, armedAt: t.recordingNow(),
+		// A directory-only child sends no 133 C for its commands: the
+		// prompt that owned this line is the proof Enter ran it.
+		started: childPrompt,
 	}
 }
 

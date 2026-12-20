@@ -55,6 +55,14 @@ func (g *terminalInputGuard) start() {
 	g.active, g.known, g.prefix, g.smartQuote = false, true, "", 0
 }
 
+// own marks a prompt that owns input even though its shell reports no markers.
+// A directory-only child shell draws such a prompt: its bounded OSC 7 reports
+// say where it is, but it cannot announce command start or finish.
+func (g *terminalInputGuard) own() {
+	g.start()
+	g.active = true
+}
+
 func (g *terminalInputGuard) observe(input []byte) {
 	// The epoch names the input line, so the key that ends one starts a new
 	// epoch even where no shell marker will announce the next prompt: a nested

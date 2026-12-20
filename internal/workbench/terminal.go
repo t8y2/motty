@@ -2280,6 +2280,14 @@ func (state *State) applyOutputPart(session *Session, data []byte, wasExec, hidd
 	// token-bound OSC 133 prompt acknowledgement may settle pending input.
 	afterID, afterVer := t.screen.LiveCursorStamp()
 	t.observePromptOutput(afterID != beforeID || afterVer != beforeVer, t.execPromptReadyChunk)
+	if !hidden && t.injection.childDirectory && !t.inputGuard.active && t.exec == nil &&
+		!t.login.running && t.screen.KeyboardFlags() == 0 && emptyShellPrompt(t.screen.LiveCursorRow()) {
+		// A directory-only child owns the terminal but reports no prompt
+		// markers, so SetCommandEnd never grants input ownership and the
+		// parent's command debt stays on the screen. Own the settled prompt
+		// to let a further manual su be recognized from its submitted line.
+		t.inputGuard.own()
+	}
 	if wasExec {
 		t.finishConsoleExec(state)
 		t.markAIBlock(t.exec == nil)

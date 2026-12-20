@@ -204,7 +204,7 @@ func TestManualSuFromChildWithoutLoginFlagInstallsItsOwnHook(t *testing.T) {
 		state.applyOutput(s, []byte("\x1b]777;motty-cwd;"+tr.folderToken+";su;file://host/root\a"))
 
 		// root --su alice--> business user (plain su), then cd into the app dir.
-		shell.Drain(nil)
+		before := shell.typed()
 		state.typed(s, []byte("su alice"))
 		state.typedKey(s, []byte("\r"))
 		state.applyOutput(s, []byte("\r\nalice@server:~$ "))
@@ -212,8 +212,9 @@ func TestManualSuFromChildWithoutLoginFlagInstallsItsOwnHook(t *testing.T) {
 		state.advanceInjection(s, now)
 		synctest.Wait()
 		state.advanceInjection(s, now)
-		if !strings.Contains(shell.typed(), "motty-cwd;") {
-			t.Fatalf("second switch installed no hook: %q", shell.typed())
+		added := strings.TrimPrefix(shell.typed(), before)
+		if !strings.Contains(added, "motty-cwd;") {
+			t.Fatalf("second switch installed no hook: added=%q", added)
 		}
 		state.applyOutput(s, sshconn.IntegrationReadyMarker(tr.folderToken))
 		state.applyOutput(s, []byte("\x1b]777;motty-cwd;"+tr.folderToken+";su;file://host/opt/app\a"))
