@@ -50,7 +50,12 @@ func TestInstallWaitsForConcurrentReads(t *testing.T) {
 		return nil
 	})
 	defer constructor.Release()
-	defer global.Set("XMLHttpRequest", global.Get("XMLHttpRequest"))
+	if global.Call("hasOwnProperty", "XMLHttpRequest").Bool() {
+		original := global.Get("XMLHttpRequest")
+		defer global.Set("XMLHttpRequest", original)
+	} else {
+		defer global.Delete("XMLHttpRequest")
+	}
 	global.Set("XMLHttpRequest", constructor)
 
 	Install()
