@@ -965,6 +965,7 @@ type State struct {
 	// as the platform reported when it opened: the setting means nothing without it.
 	windowComposited atomic.Bool
 	iconColor        iconColor
+	logoSize         logoSize
 	networkProxy     networkProxyMode
 	// sshBrowser is the Chromium-family browser the SSH tab's browser opens.
 	// Automatic takes the first one installed.
