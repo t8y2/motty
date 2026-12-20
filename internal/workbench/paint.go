@@ -4270,29 +4270,24 @@ func (state *State) declareHostFormBody(title string) {
 					state.declareHostStartFolders()
 				}
 				if terminalHost {
-					b.advanced = ui.Slot().Height(state.advancedSectionHeight())
+					b.advanced = ui.Column().FillWidth()
 					advanced := b.advanced
 					advanced.Children(func() {
 						b.advancedHeader, b.advancedHeaderIcon = state.declareHostSectionHeader(hitDialogAdvanced, state.messages.Tools.AdvancedOptions, editor.advancedOpen)
+						ui.Slot().Height(advancedHeaderGap)
 						if editor.advancedOpen {
 							if ssh {
-								// The rows and the choice are declared as the same overlay:
-								// the choice keeps its press for after the rows laid out.
-								ui.Column().Absolute().Left(0).Right(0).Top(advancedHeaderHeight).Children(func() {
-									state.declareHostAlgoRows()
-								})
+								// The rows set the scroll extent. The choice overlays its
+								// slot so its press still takes effect after the declaration.
+								state.declareHostAlgoRows()
 								ui.Column().Absolute().Left(0).Right(0).Top(advancedHeaderHeight).Height(rowHeight).Children(func() {
 									b.algo = state.declareHostAlgoChoice()
 								})
+							} else if wsl {
+								state.declareWSLAdvanced(rowHeight)
 							} else {
-								ui.Column().Absolute().Left(0).Right(0).Top(advancedHeaderHeight).Children(func() {
-									if wsl {
-										state.declareWSLAdvanced(rowHeight)
-										return
-									}
-									state.declareHostEnterKey()
-									state.declareHostIdleKeepAliveRows()
-								})
+								state.declareHostEnterKey()
+								state.declareHostIdleKeepAliveRows()
 							}
 						}
 					})
