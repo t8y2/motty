@@ -750,13 +750,17 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 	config := desktop.Configure(state.windowPage(), state.windowRendererConfig(base))
 	config.Paint = base.Paint
 	if state.options.TerminalTransparency {
-		// The terminal's default fill is translucent over the desktop, so the
-		// window itself must composite: nothing under the shell is opaque.
-		config.Transparent = true
-		config.ClearColor = app.Color{}
+		if state.options.DynamicWindowTransparency {
+			config.WindowTransparency = func() bool {
+				return state.terminalTransparency.Value > 0 && state.terminalPage()
+			}
+		} else {
+			// These platforms need the alpha surface at window creation.
+			config.Transparent = true
+			config.ClearColor = app.Color{}
+		}
 		config.OnTransparentChange = func(active bool) {
-			state.windowComposited.Store(active)
-			if state.options.Invalidate != nil {
+			if state.windowComposited.Swap(active) != active && state.options.Invalidate != nil {
 				state.options.Invalidate()
 			}
 		}

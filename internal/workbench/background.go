@@ -411,6 +411,12 @@ func (state *State) terminalTransparent() bool {
 	return state.options.TerminalTransparency && state.windowComposited.Load()
 }
 
+// canSetTerminalTransparency keeps the setting accessible while a window with
+// dynamic composition is opaque, including when it shows the settings page.
+func (state *State) canSetTerminalTransparency() bool {
+	return state.options.TerminalTransparency && (state.options.DynamicWindowTransparency || state.windowComposited.Load())
+}
+
 // desktopTransparency is the fraction of the desktop visible through the
 // default terminal background. Auxiliary windows and unsupported hosts stay solid.
 func (state *State) desktopTransparency() float32 {
