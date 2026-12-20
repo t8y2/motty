@@ -1356,7 +1356,8 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 			t.gatewayCommandInput(logical, typing && !unknown)
 		}
 		if typing && !unknown {
-			if t.inputGuard.active && t.inputGuard.known && (string(logical) == "\r" || string(logical) == "\n") {
+			if (t.inputGuard.active || t.inputGuard.trackChild) && t.inputGuard.known &&
+				(string(logical) == "\r" || string(logical) == "\n") {
 				t.noteManualShellSwitch(t.inputGuard.prefix)
 			}
 			t.prediction.rememberInputStart(t, logical)
@@ -2280,6 +2281,16 @@ func (state *State) applyOutputPart(session *Session, data []byte, wasExec, hidd
 	// token-bound OSC 133 prompt acknowledgement may settle pending input.
 	afterID, afterVer := t.screen.LiveCursorStamp()
 	t.observePromptOutput(afterID != beforeID || afterVer != beforeVer, t.execPromptReadyChunk)
+	if !hidden && t.injection.childDirectory && !t.inputGuard.trackChild && t.exec == nil &&
+		!t.login.running && t.screen.KeyboardFlags() == 0 && emptyShellPrompt(t.screen.LiveCursorRow()) {
+		// A directory-only child draws a prompt but reports no markers, so no
+		// one grants input ownership and the parent's command debt stays on
+		// the screen. Track the line here so a further manual su is visible;
+		// leave active false so nested-shell checks still see an owned child.
+		t.inputGuard.trackChild = true
+		before, _, _ := t.screen.LiveCursorRow()
+		t.inputGuard.childPrompt = strings.TrimSpace(before)
+	}
 	if wasExec {
 		t.finishConsoleExec(state)
 		t.markAIBlock(t.exec == nil)
@@ -2297,6 +2308,9 @@ func (state *State) applyOutputPart(session *Session, data []byte, wasExec, hidd
 	}
 	if t.injection.subshell.pending {
 		t.injection.subshell.lastOutput, t.injection.subshell.outputSeen = state.now(), true
+		if afterID != beforeID || afterVer != beforeVer {
+			state.observeManualSubshell(session)
+		}
 	}
 	state.goLive(session)
 }
