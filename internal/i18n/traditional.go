@@ -4459,6 +4459,9 @@ var traditionalLocalProxy = LocalProxyMessages{
 }
 
 var traditionalMonitor = MonitorMessages{
+	DeviceConsole: "監控控制檯", DevicePrompt: "裝置提示符", DevicePaging: "關閉分頁",
+	DeviceOpenFailed: "無法開啟工作階段", DeviceRefused: "裝置拒絕工作階段", DeviceTimeout: "等待回應逾時", DeviceEnded: "工作階段中斷",
+	DeviceOutputLimit: "輸出超出限制", DeviceEmpty: "未返回資料", DeviceUnrecognized: "無法識別返回內容",
 	AvailableMemory: "可用記憶體", LoadAverages: "負載 · 1 / 5 / 15 分鐘", Uptime: "執行時長",
 	UnsupportedPlatform: "目前監控支援 Linux、macOS 和 Windows，此主機暫不支援。",
 	PrimaryDisk:         "主磁碟",
