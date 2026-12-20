@@ -286,7 +286,8 @@ type terminal struct {
 	selectionMatches     []term.SearchMatch
 	// outputLog streams this terminal's output, stripped of control sequences,
 	// to a file the user picked; see terminal_output_log.go.
-	outputLog terminalOutputLog
+	outputLog      terminalOutputLog
+	autoLogStopped bool // explicit stop lasts across reconnects of this tab
 	// sync holds the screen as it looked when DECSET 2026 began. While it is
 	// set the grid paints the held screen, not the live one, so a program's
 	// full redraw appears in one frame.
@@ -1919,6 +1920,7 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 		t.decoder.Reset()
 	}
 	t.shell = shell
+	state.startAutoOutputLog(session)
 	if reporter, ok := shell.(interface{ Integrated() bool }); ok {
 		t.integrated = reporter.Integrated()
 	}

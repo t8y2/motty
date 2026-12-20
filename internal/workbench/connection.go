@@ -1253,6 +1253,7 @@ func (state *State) Wake() {
 	defer state.syncTerminalFocus()
 	state.drainAppLockResults()
 	state.drainTriggerCommands()
+	state.drainOutputLogs()
 	state.showNextTriggerAlert()
 	if state.appAccessBlocked() {
 		// Keep connected programs moving while their screens are concealed. The

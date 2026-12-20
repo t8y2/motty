@@ -1342,6 +1342,8 @@ type State struct {
 	wallClock          func() int64
 	outputSaveTime     bool
 	outputLogTimestamp outputLogTimeFormat
+	autoLog            autoLogSettings
+	finishingLogs      []*autoOutputWriter
 	notifyOff          bool
 	// pasteImageOff keeps a pasted clipboard image from being sent to a server.
 	pasteImageOff bool
@@ -1686,6 +1688,13 @@ func (state *State) Close() {
 			session.conn.Cancel()
 		}
 	}
+	for _, writer := range state.finishingLogs {
+		<-writer.done
+		if writer.err != nil && state.options.Log != nil {
+			fmt.Fprintf(state.options.Log, "terminal output log: %v\n", writer.err)
+		}
+	}
+	state.finishingLogs = nil
 	// A window that closes ends its sessions; their rows say so before the
 	// journal is flushed and closed.
 	for index := range state.sessions {

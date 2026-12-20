@@ -664,6 +664,14 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 		if state.setHighlighting(state.highlighting.off) {
 			state.save()
 		}
+	case id == hitAutoLog || id == hitAutoLogFolder:
+		state.changeAutoLog(id == hitAutoLog)
+	case id == hitAutoLogReveal:
+		if dir := state.autoLog.Directory; dir != "" {
+			if err := state.options.OpenFolder(dir); err != nil {
+				state.showFileReadFailure(state.messages.Tools.AutoLogFolder, err, state.messages.ActionFeedback.ReadFailed)
+			}
+		}
 	case id == hitSettingsOutputSaveTime:
 		state.outputSaveTime = !state.outputSaveTime
 		state.save()
