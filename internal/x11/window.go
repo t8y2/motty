@@ -578,6 +578,7 @@ func (s *Server) destroyWindowLocked(c *client, w *window, notify bool) {
 		parent.children = removeWindow(parent.children, w)
 	}
 	pointerTopGone := wasTop && s.pointerTop == w.id
+	w.mapped = false
 	if pointerTopGone {
 		// The content window is closing; the pointer returns to the root.
 		s.pointerTop = 0
