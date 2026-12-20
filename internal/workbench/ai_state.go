@@ -86,13 +86,15 @@ type aiAnswer struct {
 // aiRun is one model leg in flight. An Ask escalation and its retry share
 // request-level statistics across two legs.
 type aiRun struct {
-	stats      aiRunStats
-	usageBase  llm.Usage
-	target     gate.SessionInfo
-	extras     []gate.SessionInfo
-	references []gate.SessionInfo // the connections this request may act on, default excluded
-	targetKey  string
-	cancel     context.CancelFunc
+	routeCount  int
+	routeResend bool
+	stats       aiRunStats
+	usageBase   llm.Usage
+	target      gate.SessionInfo
+	extras      []gate.SessionInfo
+	references  []gate.SessionInfo // the connections this request may act on, default excluded
+	targetKey   string
+	cancel      context.CancelFunc
 	// backend is the run's own tool backend. The watchdog closes it when the
 	// transport never returns, so a stop that gives up on the request also
 	// releases the SFTP connections it opened instead of keeping them until the
@@ -170,6 +172,7 @@ func defaultAISettings() aiSettings {
 // aiState is everything the assistant keeps in a window. It costs nothing until
 // the panel is first opened: no database, no goroutine, no request.
 type aiState struct {
+	routes                aiRouting
 	desktopMCPHub         *AIHub
 	noteMentions          []aiNoteReference
 	requestNoteReferences []aiNoteReference
@@ -359,6 +362,7 @@ func (state *State) reloadAI() {
 	if ai.store == nil {
 		return
 	}
+	state.loadRoutes()
 	ai.providers, _ = ai.store.Providers()
 	state.aiAdoptKeys()
 	state.reloadAISettings()
