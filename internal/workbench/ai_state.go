@@ -976,6 +976,9 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 	if ai.run != nil {
 		return state.aiInterject()
 	}
+	if !retry && ai.routes.pending != nil {
+		state.routeCancel()
+	}
 	question := strings.TrimSpace(ai.input.String())
 	if retry {
 		question = ""
@@ -1202,7 +1205,12 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 		backend: backend, steerable: ai.mode == agent.ModeAgent && agent.Steerable(config.Provider),
 		scope: config.Gate.Scope,
 	}
+	run.routeResend = retry && pending == ai.routes.retry
+	if ai.routes.Policy.Fail != 0 && !store.IsCLIKind(provider.Kind) {
+		config.RetryModel = state.routeRetry(run, state.routeCurrent())
+	}
 	config.Steer = run.steers.take
+	ai.routes.retry = nil
 	ai.run = run
 	ai.requestNoteReferences = append([]aiNoteReference(nil), noteRefs...)
 	for _, ref := range noteRefs {
@@ -1474,6 +1482,10 @@ func (state *State) aiFinished(run *aiRun, messages []llm.Message, err error) {
 	} else {
 		state.aiRecordFinishedRun(&stats)
 	}
+	if err != nil && !errors.Is(err, context.Canceled) && (len(messages) > 0 || run.routeResend) && !store.IsCLIKind(run.providerKind) && run.backend != nil {
+		ai.routes.retry = &aiPendingRun{target: run.target, extras: run.extras, references: run.references, backend: &aiBackend{state: state, scoped: true, defaultID: run.target.ID, defaultDone: run.backend.defaultDone, bindings: run.backend.bindings}}
+	}
+	state.routeCancel()
 	ai.run = nil
 	run.cancel()
 	if err != nil {
@@ -1505,7 +1517,18 @@ func (state *State) aiFinished(run *aiRun, messages []llm.Message, err error) {
 		}
 	}
 	ai.history = append(ai.history, messages...)
+	beforeID := ai.conv
 	state.aiPersist(run, messages)
+	if ai.routes.session.Current.ID != "" || ai.routes.session.Locked {
+		if beforeID == 0 && ai.conv != 0 {
+			for i, l := range ai.routes.Log {
+				if l.Conversation == 0 {
+					ai.routes.Log[i].Conversation = ai.conv
+				}
+			}
+		}
+		state.saveRoutes()
+	}
 	state.aiFinishPending(pending, err == nil && !pendingApproval)
 	if ai.newAfterRun {
 		ai.newAfterRun = false
@@ -1668,6 +1691,9 @@ func (state *State) aiNewConversation() {
 func (state *State) aiResetConversation() {
 	ai := &state.ai
 	ai.replaceItems(nil)
+	state.routeCancel()
+	ai.routes.retry = nil
+	ai.routes.session = routeSession{}
 	ai.history, ai.conv, ai.convTitle, ai.session, ai.notice = nil, 0, "", "", ""
 	ai.requestNoteReferences = nil
 	ai.approvals = nil
@@ -1712,6 +1738,14 @@ func (state *State) aiOpenConversation(id int64) {
 	ai.autoUpTo = nil // another conversation's scope does not follow this one
 	ai.modelPinned = false
 	state.aiSyncModel()
+	state.routeCancel()
+	ai.routes.retry = nil
+	ai.routes.session = ai.routes.Sessions[id]
+	if m := ai.routes.session.Current; state.routeAvailable(m) {
+		state.routePin(m)
+	} else {
+		ai.routes.session = routeSession{}
+	}
 	ai.notice = ""
 	state.dropEscalationApprovals()
 	ai.lastUsage, ai.totalUsage = llm.Usage{}, llm.Usage{}

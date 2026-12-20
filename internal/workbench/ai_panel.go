@@ -526,6 +526,7 @@ type aiPanel struct {
 	// menusShown records whether the last paint declared one of them.
 	modelMenu            bool
 	modelPickerView      bool
+	routeOriginalView    bool
 	modelPickerFocus     bool
 	modelPickerIndex     int
 	modelPickerQuery     string
@@ -988,6 +989,8 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		panel.autoMenu = false
 		panel.addMenu = !panel.addMenu
 	case id == hitAIModelChip:
+		panel.routeOriginalView = false
+		state.routePause()
 		panel.targetOpen = false
 		panel.addMenu = false
 		panel.autoMenu = false
@@ -1019,6 +1022,17 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		panel.reasoningEffort = ""
 		state.aiSyncReasoningSliderValue()
 		panel.reasoningSlider.Burst()
+	case id == hitRouteOriginal:
+		panel.routeOriginalView = true
+	case id == hitRouteBack:
+		panel.routeOriginalView = false
+		panel.modelPickerFocus = true
+	case id == hitRouteRestore || id == hitRouteHistory || id == hitRouteLock:
+		panel.modelMenu = false
+		panel.modelPickerView = false
+		panel.routeOriginalView = false
+		panel.reasoningSlider.Reset()
+		state.routePickerAction(id)
 	case id == hitAIModelPickerSettings:
 		panel.modelMenu = false
 		panel.modelPickerView = false
@@ -1288,6 +1302,9 @@ func (state *State) aiTrackPointer(event gfx.PointerEvent) (repaint bool) {
 		return false
 	}
 	panel := &state.ai.panel
+	if event.Kind == gfx.PointerDown && event.Target != hitAISend && (event.Target == hitAIInput || event.Target == hitAIModelChip || event.Target == hitRouteTarget || pointInRect(event.X, event.Y, panel.composer)) {
+		state.routePause()
+	}
 	navigationChanged := false
 	previousPointer := panel.pointer
 	switch event.Kind {
