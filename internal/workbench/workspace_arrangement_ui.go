@@ -46,14 +46,13 @@ func (state *State) declareWorkspaceLayoutPanel(size gfx.Size, plan workspaceHea
 	scrollHeight := min(cards, max(float32(48), room-2*inset-titleHeight-descriptionHeight-2*gap-strip-errorHeight))
 	panelWidth := contentWidth + 2*inset
 	panelHeight := 2*inset + titleHeight + descriptionHeight + gap + strip + gap + scrollHeight + errorHeight
-	anchor := gfx.Rect{
-		X: plan.bounds.X + plan.bounds.Width - 10 - plan.layoutWidth,
-		Y: plan.bounds.Y + 4, Width: plan.layoutWidth, Height: 30,
-	}
-	x := min(max(anchor.X+anchor.Width-panelWidth, 8), max(size.Width-panelWidth-8, 8))
-	y := anchor.Y + anchor.Height + 6
+	// The layout action is always last, flush with the header's end inset.
+	right := plan.bounds.Right() - 10
+	top := plan.bounds.Y + (workspaceHeaderHeight-workspaceHeaderButtonHeight)/2
+	x := min(max(right-panelWidth, 8), max(size.Width-panelWidth-8, 8))
+	y := top + workspaceHeaderButtonHeight + 6
 	if y+panelHeight > size.Height-8 {
-		y = max(anchor.Y-6-panelHeight, 8)
+		y = max(top-6-panelHeight, 8)
 	}
 	window := gfx.Rect{Width: size.Width, Height: size.Height}
 	overlay := ui.Overlay(ui.OverlaySpec{Band: ui.LayerPaneChrome, Bounds: window})

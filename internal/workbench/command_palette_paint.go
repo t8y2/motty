@@ -193,7 +193,7 @@ func (state *State) declareCommandPaletteBody() {
 		ui.Row().Height(36).FillWidth().Shrink(0).Gap(8).MarginSides(12, 0, 0, 0).Children(func() {
 			palette.sendInputBox = ui.Slot().Height(36).Grow(1)
 			ui.Button(state.messages.Tools.SendCommandButton).Hit(hitSnippetSendButton, state.messages.Tools.SendCommandButton).
-				Size(84, 36).Shrink(0).Disabled(strings.TrimSpace(state.snippetSend.input.String()) == "")
+				MinWidth(84).Height(36).Shrink(0).Disabled(strings.TrimSpace(state.snippetSend.input.String()) == "")
 		})
 		ui.Row().Height(32).FillWidth().Shrink(0).Gap(12).Items(ui.Center).MarginSides(8, 0, 0, 0).Children(func() {
 			ui.Row().Size(270, 32).Shrink(0).Children(func() {

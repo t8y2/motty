@@ -118,8 +118,12 @@ func (state *State) declareStartupPicker(page *settingsPage) {
 	controlWidth = min(controlWidth, max(page.width-60, 0))
 	page.lineWith(m.SettingsStartupRow, m.SettingsStartupDescription, controlWidth, func() {
 		summary := state.startupSummary()
-		trigger := ui.Button(summary).Outline().Icon(lucideIcons[iconChevronDown]).Width(controlWidth).
-			HitWith(hitSettingsStartupHosts, m.SettingsStartupRow, gfx.HitOptions{Role: gfx.RoleCombobox, Value: summary, Expanded: picker.open})
+		trigger := ui.Button(summary).Outline().Width(controlWidth).Height(metrics.ControlHeight).
+			HitWith(hitSettingsStartupHosts, m.SettingsStartupRow, gfx.HitOptions{Role: gfx.RoleCombobox, Value: summary, Expanded: picker.open}).
+			Children(func() {
+				ui.Text(summary).Weight(gfx.WeightMedium).Ellipsis().Grow(1)
+				ui.Icon(lucideIcons[iconChevronDown]).Shrink(0)
+			})
 		if !picker.open {
 			return
 		}
