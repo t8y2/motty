@@ -122,6 +122,13 @@ func routeKey(event desktop.KeyEvent, shiftHeld bool) keyRoute {
 	if event.Rune == 0 {
 		return keyRoute{code: keyCode(event.Key)}
 	}
+	if event.Layout {
+		character := event.Rune
+		if event.Typed != 0 {
+			character = event.Typed
+		}
+		return keyRoute{unicode: true, char: character}
+	}
 	if code, ok := runeCode(event.Rune); ok {
 		return keyRoute{code: code.code, shift: code.shift && !shiftHeld}
 	}

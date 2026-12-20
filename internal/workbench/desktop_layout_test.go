@@ -8,6 +8,28 @@ import (
 	"github.com/vivaui/viva/gfx"
 )
 
+func TestDesktopAltGrKeepsTheResolvedCharacterAndDoesNotForwardRightAlt(t *testing.T) {
+	event, ok := desktopKeyEvent(gfx.KeyEvent{Text: "2", Typed: "@", AltGr: true})
+	if !ok || event.Rune != '2' || event.Typed != '@' || !event.Layout {
+		t.Fatalf("AltGr event = %+v, %v", event, ok)
+	}
+	state, remote, session, size := desktopNotesState(t)
+	driver := desktopNotesDriver(t, state, size)
+	hit := hitOf(t, driver, hitTerminalList.At(int(session.ID)))
+	if err := driver.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	remote.takeKeys()
+	state.desktopKey(session, gfx.KeyEvent{Key: gfx.KeyAltRight, AltGr: true})
+	state.desktopKey(session, gfx.KeyEvent{Text: "2", Typed: "@", AltGr: true})
+	state.desktopKey(session, gfx.KeyEvent{Text: "2", Release: true, AltGr: true})
+	state.desktopKey(session, gfx.KeyEvent{Key: gfx.KeyAltRight, Release: true, AltGr: true})
+	keys := remote.takeKeys()
+	if len(keys) != 2 || keys[0].Rune != '2' || keys[0].Typed != '@' || !keys[0].Layout || !keys[0].Down || keys[1].Down {
+		t.Fatalf("remote keys = %+v", keys)
+	}
+}
+
 // A key's scancode travels with the character the local layout names it by,
 // which stays as it was: RDP sends the scancode for a character a US keyboard
 // lacks, while VNC sends the character (a German "ü" must stay "ü" there).

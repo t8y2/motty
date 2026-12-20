@@ -131,6 +131,10 @@ const (
 // a character with no US key, so the remote layout decides what the key types
 // as it does for the letter keys; one that names characters (VNC) ignores it,
 // and SPICE, which names keys, does not read it yet.
+//
+// Layout means Typed was resolved by the local layout (for example AltGr).
+// A backend that supports Unicode input sends that character as it is, without
+// applying the remote layout or modifiers to the key's base Rune.
 type KeyEvent struct {
 	Key    Key
 	Rune   rune
@@ -138,6 +142,7 @@ type KeyEvent struct {
 	Scan   uint16
 	Down   bool
 	Repeat bool
+	Layout bool
 }
 
 // LockKeys is which of this computer's lock keys are on. A lock key stays on
