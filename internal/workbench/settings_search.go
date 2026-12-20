@@ -291,7 +291,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		group(settingsAppearance, m.Themes.InterfaceColors, m.Themes.InterfaceColors, "")
 		row(settingsAppearance, m.Themes.InterfaceBackgroundOpacity, m.Themes.InterfaceOpacityDescription)
 	}
-	if state.appearanceMode == appearanceCustom || state.terminalTransparent() || state.options.WindowControls {
+	if state.appearanceMode == appearanceCustom || state.canSetTerminalTransparency() || state.options.WindowControls {
 		group(settingsAppearance, m.SettingsSecWindow, m.SettingsSecWindow, "")
 	}
 	if state.options.WindowControls {
@@ -299,7 +299,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	group(settingsAppearance, settingsAppearanceTabsAnchor, m.SettingsSecTabs, "")
 	row(settingsAppearance, m.SettingsAppearance, "")
-	if state.terminalTransparent() {
+	if state.canSetTerminalTransparency() {
 		rowSearch(settingsAppearance, m.SettingsTransparency, m.SettingsTransparencyDescription, "opacity transparency translucent")
 		if state.options.WindowBlur {
 			rowSearch(settingsAppearance, m.SettingsTerminalBlur, m.SettingsTerminalBlurDescription, "blur frosted glass")
