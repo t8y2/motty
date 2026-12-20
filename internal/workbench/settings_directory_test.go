@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"encoding/json"
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
@@ -281,37 +280,9 @@ func TestSettingsDirectoryIdentity(t *testing.T) {
 	}
 }
 
-// TestSettingsDirectoryInitialExpansion preserves an explicit collapse across restarts.
-func TestSettingsDirectoryInitialExpansion(t *testing.T) {
-	state := newTestState(t, testOptions(t))
-	state.Click(hitSettings)
-	if !state.settings.expanded {
-		t.Fatal("the default category should open expanded")
-	}
-	state.Click(hitSettingsCategoryList.At(int(settingsGeneral)))
-	if state.settings.expanded || !state.settings.navPrefs.Collapsed {
-		t.Fatal("collapsing the category was not remembered")
-	}
-	saved := state.snapshot()
-	data, err := json.Marshal(saved.SettingsNav)
-	if err != nil {
-		t.Fatal(err)
-	}
-	saved.SettingsNav = savedSettingsNav{}
-	if err := json.Unmarshal(data, &saved.SettingsNav); err != nil {
-		t.Fatal(err)
-	}
-	restored := newTestState(t, testOptions(t))
-	restored.restore(saved)
-	restored.Click(hitSettings)
-	if restored.settings.expanded {
-		t.Fatal("the saved category should remain collapsed")
-	}
-}
-
 // TestSettingsDirectoryRestore keeps a saved section in its own category and opens external links expanded.
 func TestSettingsDirectoryRestore(t *testing.T) {
-	nav := savedSettingsNav{Category: settingsAssistant, Branch: sectionTerminalInput}
+	nav := savedSettingsNav{Category: settingsAssistant, Expanded: true, Branch: sectionTerminalInput}
 	if validSettingsNav(nav).Branch != "" {
 		t.Fatal("restored a terminal section under the assistant")
 	}

@@ -1322,8 +1322,8 @@ func (state *State) restore(saved savedState) {
 	nav := state.settings.navPrefs
 	state.settingsCategory = nav.Category
 	state.restoreWorkspace(saved.Workspace)
-	state.settings.expanded = state.settingsCategory != settingsAbout && !nav.Collapsed
-	if state.settings.expanded && state.settingsCategory == nav.Category {
+	state.settings.expanded = nav.Expanded
+	if nav.Expanded && state.settingsCategory == nav.Category {
 		state.settings.branch = nav.Branch
 	}
 	state.restoreSFTPWorkspace(saved.SFTPWorkspace)

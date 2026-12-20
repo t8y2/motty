@@ -610,10 +610,10 @@ func settingsDirectoryRow(page *settingsPage, pos, index int, label string, bran
 
 // savedSettingsNav keeps the user's last explicit choices independent of translations.
 type savedSettingsNav struct {
-	Width     float32          `json:"width,omitempty"`
-	Category  settingsCategory `json:"category,omitempty"`
-	Collapsed bool             `json:"collapsed,omitempty"`
-	Branch    string           `json:"branch,omitempty"`
+	Width    float32          `json:"width,omitempty"`
+	Category settingsCategory `json:"category,omitempty"`
+	Expanded bool             `json:"expanded,omitempty"`
+	Branch   string           `json:"branch,omitempty"`
 }
 
 // validSettingsNav drops a stale branch without changing another window's live selection.
@@ -622,7 +622,7 @@ func validSettingsNav(nav savedSettingsNav) savedSettingsNav {
 		nav.Category = settingsGeneral
 	}
 	if nav.Category == settingsAbout {
-		nav.Collapsed = false
+		nav.Expanded = false
 	}
 	switch nav.Branch {
 	case sectionTerminalDisplay, sectionTerminalInput, sectionTerminalBehavior, sectionTerminalAssist:
@@ -642,7 +642,7 @@ func validSettingsNav(nav savedSettingsNav) savedSettingsNav {
 // rememberSettingsNav records clicks without writing on every scroll frame.
 func rememberSettingsNav(state *State) {
 	v := &state.settings
-	next := savedSettingsNav{v.navPrefs.Width, state.settingsCategory, state.settingsCategory != settingsAbout && !v.expanded, v.branch}
+	next := savedSettingsNav{v.navPrefs.Width, state.settingsCategory, v.expanded, v.branch}
 	if next != v.navPrefs {
 		v.navPrefs = next
 		state.save()
