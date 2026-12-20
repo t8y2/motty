@@ -2102,6 +2102,7 @@ func (state *State) restoreWindowAppearance(saved savedState) {
 		state.language, state.languageChosen = state.systemLanguage(), false
 	}
 	state.messages = i18n.For(state.language)
+	state.applyTextLanguage()
 	state.refreshEditMenu()
 	state.appearanceMode = appearanceModeFromString(saved.Theme)
 	state.applicationTheme = applicationTheme{}

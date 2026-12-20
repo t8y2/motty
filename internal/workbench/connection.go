@@ -535,6 +535,12 @@ type Options struct {
 	// text are drawn at (0 for the platform's own); it reports whether the
 	// platform can follow a family at all. Nil uses the platform's own.
 	SetInterfaceFont func(family string, main, bold int) bool
+	// SetTextLanguage names the language the interface's text is shaped in, as
+	// a BCP 47 tag ("" follows the system's language). It decides the fonts the
+	// platform falls back to for characters the interface face lacks: a
+	// Traditional Chinese interface must not borrow Simplified Chinese glyphs
+	// from a system set to Simplified Chinese. Nil uses app.SetTextLanguage.
+	SetTextLanguage func(language string) bool
 	// MonoFamilies lists the installed fixed-pitch font families. Nil uses
 	// app.MonospaceFamilies.
 	MonoFamilies func() []string
@@ -710,6 +716,9 @@ func (options Options) withDefaults() Options {
 	}
 	if options.SetInterfaceFont == nil {
 		options.SetInterfaceFont = app.SetInterfaceFont
+	}
+	if options.SetTextLanguage == nil {
+		options.SetTextLanguage = app.SetTextLanguage
 	}
 	if options.WallNow == nil {
 		options.WallNow = time.Now
