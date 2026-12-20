@@ -188,7 +188,7 @@ func (s *Server) sendCrossingLocked(w *window, evType, mode, detail byte, child 
 	rootX, rootY := s.pointerX, s.pointerY
 	ox, oy := s.windowOriginForPointerLocked(w)
 	evX, evY := rootX-ox, rootY-oy
-	state := buttonsToXButtons(s.pointerButtons) | s.keyState | s.lockKeys
+	state := s.buttonStateLocked(s.pointerButtons) | s.keyState | s.lockKeys
 	var flags byte = crossingFlagSameScreen
 	if s.focusMatchesLocked(w) {
 		flags |= crossingFlagFocus

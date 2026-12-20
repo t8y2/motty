@@ -642,9 +642,13 @@ func (geometry barGeometry) contentWidth(count int) float32 {
 	return geometry.startAt(count)
 }
 
-func horizontalTabContentWidth(canvas *gfx.Canvas, label, number string, locked, light bool, maximum float32) float32 {
-	// Border, horizontal padding, badge and its gap, and the close button.
-	natural := canvas.TextWidthWeight(label, metrics.FontSizeS, gfx.WeightMedium) + 2 + 4 + 20 + 7 + 20 + 3
+func horizontalTabContentWidth(canvas *gfx.Canvas, label, number string, locked, light, icons bool, maximum float32) float32 {
+	// Border, horizontal padding, badge and its gap, and the close button. The
+	// badge and its gap are left out when the tab icons are hidden.
+	natural := canvas.TextWidthWeight(label, metrics.FontSizeS, gfx.WeightMedium) + 2 + 4 + 20 + 3
+	if icons {
+		natural += 20 + 7
+	}
 	minimum := barTabMin
 	if light {
 		natural += 9 + 7
@@ -699,7 +703,7 @@ func (state *State) windowTabRequestedWidths(canvas *gfx.Canvas) []float32 {
 		case windowTabSettings:
 			label, light = state.messages.NavSettings, false
 		}
-		buf = append(buf, horizontalTabContentWidth(canvas, label, number, locked, light, maximum))
+		buf = append(buf, horizontalTabContentWidth(canvas, label, number, locked, light, !state.tabIconsHidden, maximum))
 	}
 	state.chrome.tabWidthsScratch = buf
 	return buf
@@ -1424,7 +1428,9 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 			ui.Spacer()
 			return
 		}
-		entry.badge = ui.Slot().Size(20, 20).MarginSides(0, 7, 0, 0)
+		if !state.tabIconsHidden {
+			entry.badge = ui.Slot().Size(20, 20).MarginSides(0, 7, 0, 0)
+		}
 		if state.tabNumbers && entry.number != "" {
 			// The number names the name beside it, so it carries less ink.
 			ui.Text(entry.number).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(tabNumberInk(foreground, color, active)).LineHeight(20).Shrink(0).MarginSides(0, tabNumberGap, 0, 0)
@@ -2045,8 +2051,9 @@ func windowPageOwns(id gfx.ID) bool {
 type chromeLayout struct {
 	// headerPlan is what the hosts header's declaration worked out from the
 	// window, and headerBoxes the slots it left for the painter.
-	headerPlan  hostsHeaderPlan
-	headerBoxes hostsHeaderBoxes
+	headerPlan        hostsHeaderPlan
+	headerBoxes       hostsHeaderBoxes
+	hostProtocolWidth float32
 	// hostToggle is the view and sort controls of the hosts header, declared in
 	// the header's page.
 	hostToggle hostToggleBoxes
@@ -2169,7 +2176,6 @@ type hostsHeaderPlan struct {
 	newHostIcon                  uint8
 	anySelected                  bool
 	actions                      [7]hostsHeaderAction
-	actionWidths                 [7]float32
 	actionsCondensed             bool
 	showChips, showGroupControls bool
 	showGridSelectAll            bool
@@ -2392,7 +2398,6 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 	// Space can clear the selection while this checkbox still has keyboard focus.
 	plan.showGridSelectAll = state.hostView == hostViewGrid &&
 		(plan.anySelected || canvas.FocusVisible() == hitHostSelectAll)
-	const quietPadding = float32(12)
 	plan.actions = [...]hostsHeaderAction{
 		{hitExportHosts, m.ExportHosts, iconFileDown, len(state.hosts) > 0, false},
 		{hitConnectSelectedHosts, state.messages.WorkspaceDraftTemporary, iconPlug, false, false},
@@ -2431,18 +2436,11 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 			room -= checkWidth + 12
 		}
 		used := canvas.TextWidthWeight(state.hostSelectionText, metrics.FontSizeS, gfx.WeightMedium) + hostHeaderRowGap
+		measure := components.BeginButton(canvas, state.Theme(), gfx.ID{}, gfx.Rect{}).XSmall()
 		for _, action := range plan.actions {
-			used += canvas.TextWidthWeight(action.label, metrics.FontSizeS, gfx.WeightSemibold) + 4 + 2*quietPadding + actionGap
+			used += measure.SizeToFit(action.label).BoundsWidth() + actionGap
 		}
 		plan.actionsCondensed = used > room
-		for index, action := range plan.actions {
-			plan.actionWidths[index] = canvas.TextWidthWeight(action.label, metrics.FontSizeS, gfx.WeightSemibold) + 4 + 2*quietPadding
-		}
-		if plan.actionsCondensed {
-			for index := range plan.actionWidths {
-				plan.actionWidths[index] = actionIconSize
-			}
-		}
 	}
 	// The tree takes the group filter's place while it is shown; in a window
 	// too narrow for both panes the chips come back over the list.
@@ -2528,15 +2526,15 @@ func (state *State) declareHostsToolbar(width float32, plan hostsHeaderPlan) {
 }
 
 // declareHostBatchAction declares one of the batch actions over the checked
-// hosts: a ghost button of the width the header measured, or its icon alone in a
+// hosts: a ghost button sized to its label, or its icon alone in a
 // row too narrow for words.
-func (state *State) declareHostBatchAction(action hostsHeaderAction, width float32, condensed bool) ui.Box {
+func (state *State) declareHostBatchAction(action hostsHeaderAction, condensed bool) ui.Box {
 	var button ui.Box
 	if condensed {
 		button = ui.Button(action.label).Ghost().Icon(lucideIcons[action.icon]).IconOnly().
 			Size(actionIconSize, hostHeaderRowHeight)
 	} else {
-		button = ui.Button(action.label).Ghost().XSmall().Size(width, hostHeaderRowHeight)
+		button = ui.Button(action.label).Ghost().XSmall().Height(hostHeaderRowHeight).Shrink(0)
 	}
 	if action.danger {
 		button = button.ButtonRecipe(hostsDangerButtonRecipe)
@@ -2621,7 +2619,7 @@ func (state *State) declareHostBatchBar(plan hostsHeaderPlan) {
 	const actionGap = float32(4)
 	ui.Row().Gap(actionGap).Children(func() {
 		for index, action := range plan.actions {
-			state.chrome.headerBoxes.buttons[index] = state.declareHostBatchAction(action, plan.actionWidths[index], plan.actionsCondensed)
+			state.chrome.headerBoxes.buttons[index] = state.declareHostBatchAction(action, plan.actionsCondensed)
 		}
 	})
 	ui.Spacer()
@@ -3927,6 +3925,8 @@ func (state *State) declareDialogs() {
 		state.declareFileProperties()
 	case modalLocalProxy:
 		state.declareLocalProxyDialog()
+	case modalConnectionTimings:
+		state.declareConnectionTimings()
 	case modalSessionLink:
 		state.declareSessionLinkDialog()
 	case modalCopyCredentialConfirm:

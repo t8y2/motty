@@ -185,7 +185,9 @@ func (state *State) declareForwardRow(row ui.ListRow) {
 				if target := forward.listenerURL(); target != "" {
 					ui.Button(label).Link().TextStart().PadX(pad).Width(width).Height(height).Shrink(0).
 						HitWith(hitForwardListenerLinks.At(int(forward.ID)), label, gfx.HitOptions{Role: gfx.RoleLink, Cursor: gfx.PointerCursorHand}).
-						Tooltip(target)
+						Tooltip(target).Children(func() {
+						ui.Text(label).Weight(gfx.WeightMedium).Ellipsis().Grow(1)
+					})
 					continue
 				}
 			}

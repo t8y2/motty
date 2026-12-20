@@ -666,7 +666,7 @@ func (state *State) declareEmptyContextSFTP() {
 	s.canConnect = session != nil && (session.isLocal() || session.canBrowseFiles() && session.conn != nil && session.phase == sshconn.PhaseConnected)
 	// The message sits a little above the middle of the panel.
 	middle := bounds.Height * 0.38
-	buttonWidth := min(max(bounds.Width-2*sftpPad, 0), 160)
+	buttonMinWidth := min(max(bounds.Width-2*sftpPad, 0), 160)
 
 	ui.Stack().Fill().Background(pal.workspace).Children(func() {
 		if !state.sidePanelDetached(sidePanelFiles) {
@@ -685,7 +685,7 @@ func (state *State) declareEmptyContextSFTP() {
 		ui.Column().Fill().PadSides(0, sftpPad, 0, sftpPad).Children(func() {
 			if s.canConnect {
 				ui.Text(messages.SFTPFiles).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(22).TextCenter().MarginSides(middle-32, 0, 10, 0)
-				s.openButton = ui.Button(messages.SFTPOpen).Hit(hitSFTPOpen, messages.SFTPOpen).Size(buttonWidth, 34).Self(ui.Center)
+				s.openButton = ui.Button(messages.SFTPOpen).Hit(hitSFTPOpen, messages.SFTPOpen).MinWidth(buttonMinWidth).Height(34).Self(ui.Center)
 			} else {
 				ui.Text(messages.SFTPUnavailable).FontSize(metrics.FontSizeM).Color(pal.muted).LineHeight(24).TextCenter().MarginSides(middle-12, 0, 0, 0)
 			}

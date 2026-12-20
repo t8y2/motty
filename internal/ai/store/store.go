@@ -185,9 +185,8 @@ type Store struct {
 
 func (s *Store) init() error {
 	ctx := context.Background()
-	var res string
-	if err := s.db.QueryRowContext(ctx, `PRAGMA quick_check(1)`).Scan(&res); err != nil || res != "ok" {
-		return ErrCorrupt
+	if err := checkDatabase(ctx, s.db); err != nil {
+		return err
 	}
 	var ver int
 	if err := s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&ver); err != nil {

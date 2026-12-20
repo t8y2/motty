@@ -385,7 +385,7 @@ func (state *State) hostListPointer(event gfx.PointerEvent) (gfx.EventResult, bo
 		if !hostOK {
 			// A press on the list's own ground starts a catalog at the top level;
 			// an open menu's backdrop has its own target and is left to it.
-			if event.Target.IsZero() && pointInRect(event.X, event.Y, state.chrome.hostList) {
+			if !event.OnSurface && event.Target.IsZero() && pointInRect(event.X, event.Y, state.chrome.hostList) {
 				state.openHostBlankMenu(gfx.Point{X: event.X, Y: event.Y})
 				return gfx.EventResult{Handled: true, Repaint: true}, true
 			}
@@ -427,6 +427,7 @@ func (state *State) declareHostsWorkspace() {
 	if state.hostSide.split.Pos > 0 {
 		state.hostSide.width = state.hostSide.split.Pos
 	}
+	state.chrome.hostProtocolWidth = state.hostProtocolFilterWidth(ui.Canvas())
 	layout := state.hostsLayout(width, height)
 	state.hostSide.visible = layout.sideVisible
 	state.hostSide.visibleWidth = layout.side.Width

@@ -3,6 +3,7 @@
 package i18n
 
 var TraditionalMessages = Messages{
+	ConnectionTimings: ConnectionTimingsMessages{IncludesPrompts: "包含等待確認和輸入的時間。", Title: "連線耗時", Preparation: "準備連線", Transport: "代理 / 跳板傳輸", KeyExchange: "金鑰交換", Authentication: "認證", Running: "進行中", Completed: "完成", Failed: "失敗"},
 	Themes: ThemeMessages{
 		Custom:                      "自訂",
 		InterfaceColors:             "介面色彩",
@@ -193,6 +194,7 @@ var TraditionalMessages = Messages{
 		SummaryAllMain:     "全部預設在主視窗內",
 		SummaryDetachedFmt: "%d / %d 項預設獨立視窗",
 		ResetAllMain:       "全部設為主視窗",
+		ResetDefaults:      "還原預設",
 		ModeMain:           "主視窗內",
 		ModeWindow:         "獨立視窗",
 		SFTPWorkspace:      "檔案傳輸工作區",
@@ -241,6 +243,10 @@ var TraditionalMessages = Messages{
 	},
 
 	Transfers: TransferCenterMessages{
+		NoHistory: "沒有保留的傳輸記錄", NoFailures: "沒有失敗項", UnfinishedFmt: " · 未結束 %d",
+		DownloadResults: "最近的下載", DownloadResultFmt: "共 %d 項 · 已完成 %d · 失敗 %d", NotQueuedFmt: " · 未加入佇列 %d",
+		ViewFailures: "查看失敗項", MissingFailuresFmt: "有 %d 項未保留失敗詳情",
+		HistoryLimitFmt: "傳輸歷史 · 最多保留 %d 筆，進行中的任務另計", DownloadBatch: "下載批次",
 		Pending: "待處理", ConflictTitle: "檔案已存在", ConflictPromptFmt: "%s 已存在，是否覆蓋？", ConflictBatchPromptFmt: "%s 已存在，是否覆蓋？同一批上傳還有 %d 個檔案可能發生衝突。",
 		Title: "傳輸中心", Description: "所有連線的上傳、下載與傳輸記錄", Close: "關閉傳輸中心",
 		Empty: "還沒有傳輸任務", EmptyFiltered: "暫無此類傳輸任務",
@@ -462,6 +468,7 @@ var TraditionalMessages = Messages{
 	SettingsTabsHorizontal:                    "水平",
 	SettingsTabsVertical:                      "垂直",
 	SettingsTabNumbers:                        "顯示標籤編號",
+	SettingsTabIcons:                          "顯示分頁圖示",
 	SettingsNumberDuplicateTabs:               "自動編號同名標籤",
 	SettingsNumberDuplicateTabsDescription:    "只影響新建標籤，手動命名不受影響。",
 	HideAppNavigation:                         "隱藏應用程式導覽列",
@@ -678,9 +685,8 @@ var TraditionalMessages = Messages{
 	SettingsCloseOnEndClean:                   "正常退出時關閉",
 	SettingsCloseOnEndAlways:                  "總是關閉",
 	SettingsShare:                             "共享連線",
-	SettingsShareDescription:                  "分割畫面和複製目前終端機時重用 SSH 連線。複製目前終端機還需主機允許跨分頁重用。",
+	SettingsShareDescription:                  "分割畫面和複製目前終端機時重用 SSH 連線。",
 	ConnShareDisabled:                         "SSH 連線重用已被全域停用",
-	ConnShareHostDisabled:                     "目前主機禁止重用 SSH 連線",
 	ConnShareUnavailable:                      "目前的 SSH 連線無法使用",
 	ConnDuplicateRefused:                      "SSH 伺服器拒絕建立新的終端機工作階段",
 	ConnDuplicateFailed:                       "無法複製目前終端機，請查看記錄以瞭解詳情。",
@@ -1971,6 +1977,8 @@ var traditionalAIPanel = AIPanelMessages{
 	HideOutput:  "隱藏輸出",
 	CopyCode:    "複製程式碼",
 	CopyAnswer:  "複製回答",
+	CopyCommand: "複製命令",
+	CopyOutput:  "複製輸出",
 	AnswerText:  "回答內容",
 
 	ToolListSessions:     "列出工作階段",
@@ -3198,6 +3206,8 @@ var traditionalTools = ToolsMessages{
 	DropUploadingFmt:                "正在把拖入的 %d 項上傳到 %s",
 	DropUploadHint:                  "拖曳到此處上傳",
 	DropTerminalUploadFmt:           "鬆開即上傳到 %s",
+	DropShellFolder:                 "終端目前目錄",
+	DropChooseSFTPFolder:            "請在檔案面板選擇目錄，用登入帳戶透過 SFTP 上傳。",
 	DropTerminalDoneFmt:             "已上傳 %d 項到 %s",
 	DropTerminalFailedFmt:           "%d/%d 項上傳到 %s 失敗：%s",
 	DropRZNotStarted:                "rz 未能啟動，目前目錄可能無法存取或遠端未安裝 rz。",
@@ -3809,6 +3819,12 @@ var traditionalTools = ToolsMessages{
 	RemoteImageHistoryTitle:           "映像分層歷史",
 	RemoteImageHistoryLoading:         "正在讀取映像分層",
 	ExtEditButton:                     "用系統編輯器開啟",
+	ExtEditCopy:                       "只改本機副本…",
+	ExtEditCopySaveTitle:              "請為本機副本選擇新檔名",
+	ExtEditCopyExistsFmt:              "「%s」已存在，未覆寫。請選擇新檔名。",
+	ExtEditCopySavedFmt:               "副本已儲存至 %s。修改只保留在本機，遠端檔案可繼續更新。",
+	ExtEditCopyFailedFmt:              "無法儲存 %s 的本機副本。%s",
+	ExtEditCopyNewFile:                "請在 Motty 的暫存編輯目錄以外選擇新的檔名。",
 	ExtEditOpenedFmt:                  "已用系統編輯器開啟 %s。在那裡儲存後會自動傳回伺服器。",
 	ExtEditSentFmt:                    "已把 %s 傳回伺服器。",
 	ExtEditUnsentFmt:                  "%s 還有尚未傳回伺服器的修改。",

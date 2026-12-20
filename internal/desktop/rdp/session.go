@@ -915,9 +915,12 @@ func (session *Session) SetClipboardSharing(shared bool) {
 	session.sharing = shared
 	session.mu.Unlock()
 	if !shared {
-		// Take the text this side last copied off the server's view before the
-		// channel stops, so a paste there cannot fetch it afterwards.
-		_ = session.client.SetClipboard("")
+		// Take the text this side last offered off the server's view before
+		// the channel stops, so a paste there cannot fetch it afterwards. When
+		// the remote copied since, the clipboard is its own and stays.
+		if status := session.client.ClipboardOfferStatus(); status.Accepted || status.Pending {
+			_ = session.client.SetClipboard("")
+		}
 	}
 	session.client.SetClipboardEnabled(shared)
 	if shared {

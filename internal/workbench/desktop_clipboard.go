@@ -18,6 +18,10 @@ func (state *State) ownsDesktopClipboard(view *desktopView) bool {
 	return ok && session.desk == view
 }
 
+// syncDesktopSharing follows which desktop the user works in. Only that one
+// offers local copies and takes the remote's. The clipboard channel itself
+// stays as the host's sharing switch left it: the remote keeps whatever was
+// copied last, on either side, and losing focus must not replace it.
 func (state *State) syncDesktopSharing(view *desktopView) {
 	active := state.ownsDesktopClipboard(view)
 	if view.shareKnown && active == view.shareActive {
@@ -28,15 +32,14 @@ func (state *State) syncDesktopSharing(view *desktopView) {
 	view.sharedGeneration = state.clipboardGeneration.Load()
 	state.cancelDesktopPaste(view)
 	view.files.pasteAfter = false
+	if view.files.busy() {
+		// The offer being made is abandoned; make it again on return.
+		view.files.sentKey = ""
+	}
 	view.files.epoch.Add(1)
 	view.files.mu.Lock()
 	view.files.queued = nil
 	view.files.mu.Unlock()
-	view.sentClip, view.sentImage = "", imageDigest{}
-	view.files.sentKey, view.files.offeredKey, view.files.dropped = "", "", false
-	if sharer, ok := view.session.(desktop.ClipboardSharer); ok {
-		sharer.SetClipboardSharing(active)
-	}
 	if active {
 		state.clipboardDirty.Store(true)
 	} else {
@@ -64,10 +67,16 @@ func (state *State) queueDesktopPaste(view *desktopView) {
 		return
 	}
 	status := confirmer.ClipboardOfferStatus()
-	if !status.Ready || status.Rejected || status.Version == 0 {
+	if !status.Ready || status.Rejected {
 		return
 	}
 	state.cancelDesktopPaste(view)
+	if !status.Pending {
+		// Nothing of ours awaits the server: the remote clipboard holds what
+		// was offered and accepted, or what the remote copied since.
+		view.pasteChord()
+		return
+	}
 	view.pasteVersion = status.Version
 	view.pasteGeneration = state.clipboardGeneration.Load()
 	view.pasteDeadline = time.Now().Add(desktopPasteTimeout)
@@ -87,11 +96,17 @@ func (state *State) finishDesktopPaste(view *desktopView) {
 		return
 	}
 	status := view.session.(desktop.ClipboardConfirmer).ClipboardOfferStatus()
-	if !state.ownsDesktopClipboard(view) || view.pasteGeneration != state.clipboardGeneration.Load() ||
-		time.Now().After(view.pasteDeadline) || status.Version != view.pasteVersion || !status.Ready || status.Rejected {
+	if time.Now().After(view.pasteDeadline) || !status.Ready || status.Rejected {
+		// The remote may not hold the offer: the next paste makes it again.
 		state.cancelDesktopPaste(view)
 		view.sentClip, view.sentImage = "", imageDigest{}
 		view.files.sentKey, view.files.offeredKey = "", ""
+		return
+	}
+	// A newer copy on either side, or the user moving away, ends the wait. The
+	// remote's own copy is newer than ours, so ours is not offered again.
+	if !state.ownsDesktopClipboard(view) || view.pasteGeneration != state.clipboardGeneration.Load() || status.Version != view.pasteVersion {
+		state.cancelDesktopPaste(view)
 		return
 	}
 	if status.Accepted {

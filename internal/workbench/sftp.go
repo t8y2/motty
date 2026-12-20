@@ -797,7 +797,7 @@ func (state *State) clickSFTP(id gfx.ID) {
 		}
 		state.closePanelContainerMenu()
 	}
-	if id == hitSFTPMenuSudo {
+	if id == hitSFTPMenuSudo || id == hitSFTPHeaderSudo && !view.local {
 		state.toggleSudoSFTP(session, view)
 		return
 	}
@@ -900,6 +900,8 @@ func (state *State) clickSFTP(id gfx.ID) {
 		}
 	case id == hitSFTPEditExternal && !view.busy:
 		state.startExternalEdit(session, view)
+	case id == hitSFTPEditCopy && !view.busy:
+		state.startSFTPEditCopy(view)
 	case id == hitSFTPRename && !view.busy:
 		state.beginSFTPRename(view)
 	case id == hitSFTPMove && !view.busy:
@@ -1964,6 +1966,7 @@ func (state *State) queueSFTPDownload(view *sftpView, entry sftpclient.Entry, lo
 }
 
 type sftpDownloadRequest struct {
+	rejection string // selected but not eligible for download, e.g. a broken link
 	view      *sftpView
 	remoteDir string
 	entry     sftpclient.Entry
@@ -1975,14 +1978,7 @@ type sftpDownloadRequest struct {
 // queues anything. It returns how many transfers started now; a conflict opens
 // the dialog and starts none until the user chooses.
 func (state *State) queueSFTPDownloads(view *sftpView, requests []sftpDownloadRequest) int {
-	hadRequests := len(requests) > 0
-	requests = slices.DeleteFunc(requests, func(request sftpDownloadRequest) bool {
-		return request.view == nil || request.view.worker == nil
-	})
 	if len(requests) == 0 {
-		if hadRequests {
-			view.errorText = state.messages.SFTPUnavailable
-		}
 		return 0
 	}
 	if view.dialog != sftpDialogNone {
@@ -1991,6 +1987,9 @@ func (state *State) queueSFTPDownloads(view *sftpView, requests []sftpDownloadRe
 	conflicts := 0
 	first := ""
 	for _, request := range requests {
+		if request.rejection != "" || request.view == nil || request.view.worker == nil {
+			continue
+		}
 		if _, err := os.Lstat(request.localPath); err == nil {
 			conflicts++
 			if first == "" {
@@ -2009,15 +2008,59 @@ func (state *State) queueSFTPDownloads(view *sftpView, requests []sftpDownloadRe
 	return state.startSFTPDownloads(view, requests)
 }
 
+// Clipboard paste may originate in a sibling window. As with cross-window
+// drops, the source worker's window owns the queue and all future refreshes.
+// The destination view keeps its own conflict dialog and status line.
+func (state *State) downloadOwner(source *sftpView) *State {
+	if source != nil {
+		if source.detached != nil && source.detached.owner != nil {
+			return source.detached.owner
+		}
+		for _, member := range state.dropStates() {
+			if _, ok := member.sftpSession(source); ok {
+				return member
+			}
+		}
+	}
+	return state
+}
+
 func (state *State) startSFTPDownloads(view *sftpView, requests []sftpDownloadRequest) int {
+	owner := state
+	if len(requests) > 0 && requests[0].view != view {
+		owner = state.downloadOwner(requests[0].view)
+	}
 	queued := 0
-	refresh := make(map[*sftpView]bool, len(requests))
-	for _, request := range requests {
-		if request.view == nil || request.view.worker == nil {
+	var firstError string
+	refresh := make(map[*sftpView]bool)
+	report := owner.transfers.downloads.start(requests)
+	var items map[transferKey]downloadItem
+	if report != nil {
+		items = make(map[transferKey]downloadItem, len(requests))
+	}
+	for index, request := range requests {
+		source := path.Join(request.remoteDir, request.entry.Name)
+		var id uint64
+		var ok bool
+		if request.rejection == "" && request.view != nil && request.view.worker != nil {
+			id, ok = request.view.worker.QueueDownload(source, request.localPath, request.entry.IsDir(), request.policy)
+		}
+		if !ok {
+			reason := request.rejection
+			if reason == "" {
+				reason = state.messages.SFTPUnavailable
+			}
+			if firstError == "" {
+				firstError = reason
+			}
+			if report != nil {
+				report.rejected++
+				report.recordFailure(index, downloadFailure{source, request.localPath, reason})
+			}
 			continue
 		}
-		if _, ok := request.view.worker.QueueDownload(path.Join(request.remoteDir, request.entry.Name), request.localPath, request.entry.IsDir(), request.policy); !ok {
-			continue
+		if report != nil {
+			items[transferKey{request.view, id}] = downloadItem{report: report, index: index}
 		}
 		queued++
 		refresh[request.view] = true
@@ -2029,14 +2072,23 @@ func (state *State) startSFTPDownloads(view *sftpView, requests []sftpDownloadRe
 			view.status = fmt.Sprintf(state.messages.SFTPQueuedFmt, fmt.Sprintf("%d → %s", queued, filepath.Dir(requests[0].localPath)))
 		}
 		view.errorText = ""
-		state.transfers.host = nil
-		state.openTransferCenterForQueued()
+		owner.transfers.host = nil
+		owner.openTransferCenterForQueued()
 		for source := range refresh {
-			state.refreshSFTPTransfers(source)
+			// Bind the selection on the first scan. Fast downloads may already
+			// be finished and disappear during this very refresh.
+			source.transfers = source.worker.Transfers(source.transfers)
+			owner.syncQueuedTransfers(source, items)
 		}
 	}
-	if queued < len(requests) {
-		view.errorText = state.messages.SFTPUnavailable
+	if owner != state {
+		owner.invalidateWindow()
+	}
+	if queued == 0 && report != nil {
+		owner.transfers.trimDownloadReports()
+	}
+	if firstError != "" {
+		view.errorText = firstError
 	}
 	return queued
 }
@@ -2054,6 +2106,9 @@ func (state *State) resolveSFTPDownloadConflict(view *sftpView, replace bool) {
 	taken := make(map[string]bool, len(requests))
 	for index := range requests {
 		request := &requests[index]
+		if request.rejection != "" || request.view == nil || request.view.worker == nil {
+			continue
+		}
 		if replace {
 			request.policy = sftpclient.ExistingReplace
 			continue
@@ -3892,6 +3947,8 @@ func (state *State) pumpSFTP(session *Session) {
 				view.forgetListings()
 				view.refreshStatus = fmt.Sprintf(state.messages.SFTPOwnershipChangedFmt, result.Owner, result.Group, result.Path)
 				state.listSFTP(view, view.path)
+			case sftpclient.OperationOpenDocument:
+				state.saveSFTPEditCopy(view, result.Path, result.Data)
 			case sftpclient.OperationOpenText:
 				view.editPath = result.Path
 				view.editName = path.Base(result.Path)
@@ -4131,7 +4188,20 @@ func (state *State) formatSFTPError(err error) string {
 			return fmt.Sprintf(state.messages.SFTPErrorFmt, state.messages.SFTPErrPermissionDenied)
 		}
 	}
-	return fmt.Sprintf(state.messages.SFTPErrorFmt, err)
+	return fmt.Sprintf(state.messages.SFTPErrorFmt, state.sftpErrorText(err.Error()))
+}
+
+// Transfer snapshots keep only the error text. Some servers also return
+// SSH_FX_FAILURE with a permission message instead of SSH_FX_PERMISSION_DENIED.
+func (state *State) sftpErrorText(reason string) string {
+	switch {
+	case strings.EqualFold(reason, "permission denied"),
+		strings.HasSuffix(reason, ": permission denied"),
+		strings.HasSuffix(reason, " (SSH_FX_PERMISSION_DENIED)"),
+		strings.EqualFold(reason, `sftp: "permission denied" (SSH_FX_FAILURE)`):
+		return state.messages.SFTPErrPermissionDenied
+	}
+	return reason
 }
 
 func (state *State) sftpKey(event gfx.KeyEvent) (gfx.EventResult, bool) {

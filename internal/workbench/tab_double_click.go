@@ -66,13 +66,13 @@ func copySessionToTab(state *State, workspace layoutcore.WorkspaceID, session *S
 		}
 	}
 	if terminal && host.isSSH() && !session.isLocal() {
+		// An explicit copy borrows only its source, like a split. ShareTabs
+		// controls automatic matching when opening a host independently.
 		m := state.messages
 		var reason string
 		switch {
 		case state.shareConnections == shareConnectionsOff:
 			reason = m.ConnShareDisabled
-		case !host.ShareTabs:
-			reason = m.ConnShareHostDisabled
 		case session.disconnected || session.conn == nil || session.conn.Status().Phase != sshconn.PhaseConnected:
 			reason = m.ConnShareUnavailable
 		}

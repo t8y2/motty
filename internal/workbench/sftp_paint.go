@@ -213,7 +213,13 @@ func (state *State) declareSFTPPanel() {
 	// fitting actions. The hidden-files toggle keeps its slot too: a toggle
 	// stays where it was pressed, and its highlight is the state.
 	const gap = float32(4)
+	const sudoWidth = float32(60)
+	showSudo := !local && sudoSFTPAvailable(session, view)
 	width := max(s.bounds.Width-2*sftpPad, 0)
+	// Keep sudo visible beside More, even when the sidebar's other tools overflow.
+	if showSudo {
+		width -= sudoWidth + gap
+	}
 	showDocker := !local && session.hasServer() && commandSystem(session) != sshconn.SystemWindows
 	reserve := 1
 	if showDocker {
@@ -293,6 +299,9 @@ func (state *State) declareSFTPPanel() {
 				headerIcon(tool.id, tool.icon, tool.hint, tool.disabled, tool.style)
 			}
 			ui.Spacer()
+			if showSudo {
+				state.declareSFTPSudoToggle(hitSFTPHeaderSudo, view.sudo).Width(sudoWidth)
+			}
 			headerIcon(hitSFTPHeaderMore, iconEllipsis, messages.Tools.FilesMore, false, iconButtonQuiet)
 		})
 		s.headerButtonCount = s.buttonCount
@@ -553,8 +562,9 @@ func (state *State) declareSFTPPanel() {
 		} else {
 			statusRow = statusRow.Height(28)
 		}
+		opening := state.sftpOpeningDocument(view)
 		statusRow.Children(func() {
-			if view.busy || local && view.localBusy || deleting {
+			if view.busy || local && view.localBusy || deleting || opening {
 				ui.Spinner().Size(16, 16)
 			}
 			if view.errorText != "" {
@@ -568,6 +578,10 @@ func (state *State) declareSFTPPanel() {
 				cancel := ui.Button(messages.SFTPCancelTransfer).Small().Outline()
 				if cancel.Clicked() {
 					state.cancelSFTPOperation(view)
+				}
+			} else if opening {
+				if ui.Button(messages.SFTPCancelTransfer).Small().Outline().Clicked() {
+					state.cancelSFTPDocumentOpen(view)
 				}
 			}
 		})

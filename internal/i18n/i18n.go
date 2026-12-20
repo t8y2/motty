@@ -67,18 +67,19 @@ func ChineseVariant(tag string) Language {
 // Messages is the complete set of user-visible workbench strings. Adding a
 // language means adding one field initialization, not touching call sites.
 type Messages struct {
-	Themes         ThemeMessages
-	AppLock        AppLockMessages
-	RemoteLogs     RemoteLogMessages
-	Mux            MuxMessages
-	HostsPanel     HostsPanelMessages
-	ActionFeedback ActionFeedbackMessages
-	Monitor        MonitorMessages
-	Dashboard      DashboardMessages
-	FileWindow     FileWindowMessages
-	SFTPWindow     SFTPWindowMessages
-	ModuleWindows  ModuleWindowsMessages
-	Transfers      TransferCenterMessages
+	ConnectionTimings ConnectionTimingsMessages
+	Themes            ThemeMessages
+	AppLock           AppLockMessages
+	RemoteLogs        RemoteLogMessages
+	Mux               MuxMessages
+	HostsPanel        HostsPanelMessages
+	ActionFeedback    ActionFeedbackMessages
+	Monitor           MonitorMessages
+	Dashboard         DashboardMessages
+	FileWindow        FileWindowMessages
+	SFTPWindow        SFTPWindowMessages
+	ModuleWindows     ModuleWindowsMessages
+	Transfers         TransferCenterMessages
 	// LocalProxy holds the compact SSH reverse-proxy panel.
 	LocalProxy LocalProxyMessages
 	// CodeEditor holds the code editor of the file window: find, replace and the
@@ -337,6 +338,7 @@ type Messages struct {
 	SettingsTabsHorizontal                    string
 	SettingsTabsVertical                      string
 	SettingsTabNumbers                        string
+	SettingsTabIcons                          string
 	SettingsNumberDuplicateTabs               string
 	SettingsNumberDuplicateTabsDescription    string
 	SettingsTabNumberKeys                     string
@@ -558,7 +560,6 @@ type Messages struct {
 	SettingsShare                            string
 	SettingsShareDescription                 string
 	ConnShareDisabled                        string
-	ConnShareHostDisabled                    string
 	ConnShareUnavailable                     string
 	ConnDuplicateRefused                     string
 	ConnDuplicateFailed                      string

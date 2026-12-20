@@ -516,6 +516,7 @@ const (
 // Paint reads it synchronously and never starts work or allocates background
 // resources.
 type State struct {
+	connectionTimings   connectionTimingsDialog
 	lockUI              appLockUI
 	cancelLockAction    context.CancelFunc
 	cancelSync          context.CancelFunc
@@ -647,6 +648,7 @@ type State struct {
 	tabHoverDelayMS        int
 	tabHover               windowTabHover
 	tabNumbers             bool // each tab shows its place number next to the name
+	tabIconsHidden         bool // the tab icons are hidden, keeping the label and the connection light
 	numberDuplicateTabs    bool
 	// hiddenNav is the set of page rows the sidebar leaves out. Hiding is the
 	// entry only: the page keeps its section, shortcuts and command entry.
@@ -1397,8 +1399,8 @@ type State struct {
 	// turning the General setting off can put it back. It is this computer's own.
 	jmsHandlerPrevious string
 	sync               syncState
-	// syncScope is what this computer lets cloud sync exchange. It belongs to
-	// this device, so two computers may sync different sets of content.
+	// syncScope is what this installation lets cloud sync exchange. It is an
+	// installation setting, so two computers may sync different sets of content.
 	syncScope syncScope
 	sshSync   sshSyncState
 	remote    remoteToolsView
@@ -1827,6 +1829,7 @@ func (state *State) loadApplicationProfile() {
 	state.keysRows.records = &state.identities
 	state.initForwardList()
 	state.initProxyList()
+	state.initModuleWindows()
 	state.pristine = state.snapshot()
 	// A locked startup may already have loaded the saved D3D11 preference.
 	state.pristine.D3D11LowMemoryUploads = false
@@ -2509,6 +2512,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		return
 	case modalQuitKeepWindows:
 		state.clickQuitKeepWindows(id)
+		return
+	case modalConnectionTimings:
+		state.clickConnectionTimings(id)
 		return
 	case modalSessionLink:
 		state.clickSessionLinkDialog(id)
@@ -4458,6 +4464,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if result, handled := state.closeTabsKey(event); handled {
+		return result
+	}
+	if result, handled := state.connectionTimingsKey(event); handled {
 		return result
 	}
 	if result, handled := state.sessionLinkKey(event); handled {

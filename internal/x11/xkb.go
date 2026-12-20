@@ -212,6 +212,8 @@ func (s *Server) xkbRequest(c *client, seq uint16, r *requestReader) {
 		xkbReqSetGeometry, xkbReqSetDeviceInfo:
 		// State changes are not supported; accepting them keeps startup
 		// paths that configure the keyboard from failing.
+	default:
+		s.sendErrorLocked(c, seq, errBadRequest, 0, c.secondByte, c.majorOpcode)
 	}
 }
 

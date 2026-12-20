@@ -357,7 +357,7 @@ func (state *State) declareMonitorBody(session *Session, p *monitorView, width, 
 				line.MarginTop(16)
 			}
 			if retry {
-				ui.Button(m.Retry).Hit(hitMonitorRetry, m.Retry).Secondary().Size(min(width-32, 200), 32).MarginTop(12)
+				ui.Button(m.Retry).Hit(hitMonitorRetry, m.Retry).Secondary().MinWidth(min(width-32, 200)).Height(32).MarginTop(12)
 			}
 		})
 		return

@@ -346,7 +346,10 @@ func (s *State) declareNoteTagPopup(n *notesUI) {
 					if active {
 						label = "✓ " + label
 					}
-					button := ui.Button(label).Height(28).Hit(hitNoteTagRows.At(s.noteTagToken(item.tag)), item.tag)
+					button := ui.Button(label).Height(28).MaxWidthPercent(100).
+						Hit(hitNoteTagRows.At(s.noteTagToken(item.tag)), item.tag).Children(func() {
+						ui.Text(label).Weight(gfx.WeightMedium).Ellipsis()
+					})
 					if active {
 						button.Secondary()
 					} else {

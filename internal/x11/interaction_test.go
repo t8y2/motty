@@ -270,3 +270,60 @@ func FuzzConnectionInput(f *testing.F) {
 		_ = server.ServeConn(conn)
 	})
 }
+
+// A dialog may own the focus while only its child fields select key events.
+func TestKeyboardDeliveryWithinFocusSubtree(t *testing.T) {
+	server, c := startTestServer(t)
+	top, dialog, user, password := c.base|1, c.base|2, c.base|3, c.base|4
+	const keys = maskKeyPress | maskKeyRelease
+	c.createWindow(top, 0, 0, 200, 120, keys)
+	c.mapTestWindow(top)
+	c.createChildWindow(dialog, top, 10, 10, 180, 100, 0)
+	c.mapTestWindow(dialog)
+	c.createChildWindow(user, dialog, 5, 5, 150, 30, keys)
+	c.mapTestWindow(user)
+	c.createChildWindow(password, dialog, 5, 50, 150, 30, keys)
+	c.mapTestWindow(password)
+	c.sync()
+	setFocus := func(id uint32) {
+		t.Helper()
+		var payload []byte
+		put32(&payload, id)
+		put32(&payload, 0) // CurrentTime
+		c.send(opSetInputFocus, 1, payload)
+		c.sync()
+	}
+	checkKey := func(y int, want uint32) {
+		t.Helper()
+		server.SendPointer(top, 25, y, 0)
+		server.SendKey(top, 'a', true, false)
+		server.SendKey(top, 'a', false, false)
+		events := filterEvents(c.syncSkippingEvents(), evKeyPress, evKeyRelease)
+		if want == 0 {
+			if len(events) != 0 {
+				t.Fatalf("key escaped focus at y=%d: %v", y, events)
+			}
+			return
+		}
+		if len(events) != 2 {
+			t.Fatalf("at y=%d got %d key events, want press and release for %#x", y, len(events), want)
+		}
+		for i, typ := range []byte{evKeyPress, evKeyRelease} {
+			ev := events[i]
+			if ev[0] != typ || ev[1] != 38 || binary.LittleEndian.Uint32(ev[12:]) != want {
+				t.Fatalf("at y=%d got %v, want event %d for %#x", y, ev, typ, want)
+			}
+		}
+	}
+
+	setFocus(dialog)
+	checkKey(25, user)
+	checkKey(70, password)
+	checkKey(48, 0) // No selection in the dialog gap. Do not leak to top.
+	setFocus(user)
+	checkKey(70, user) // Hovering a sibling must not steal explicit focus.
+	setFocus(top)
+	checkKey(48, top) // Unselected descendants propagate up to the focus.
+	setFocus(focusNone)
+	checkKey(25, 0)
+}

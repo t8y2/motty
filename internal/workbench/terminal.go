@@ -152,6 +152,7 @@ type terminal struct {
 	followSeq             uint64           // names that report, so a kept one is applied once
 	reportedHome          string           // home reported by this shell, in the same path form as cwd
 	reportedDirectory     term.Cwd         // last report accepted from this shell, rather than a running program
+	directoryConfirmed    bool             // reportedDirectory is still current while editing this prompt
 	promptReady           bool
 	promptStarted         bool
 	promptDirty           bool
@@ -742,21 +743,37 @@ func (state *State) configureTerminal(session *Session) {
 		}
 	})
 	session.term.screen.SetShellDirectory(func(cwd term.Cwd, promptID string) {
-		if current, ok := state.sessionByIDPointer(sessionID); ok && current.term != nil && current.host.Protocol == protocolADB {
-			t := current.term
+		current, ok := state.sessionByIDPointer(sessionID)
+		if !ok || current.term == nil {
+			return
+		}
+		t := current.term
+		if current.hasServer() && t.injection.childDirectory && promptID == "su" && validSyncDirectory(cwd.Path) {
+			// The child owns the file view, never the parent's reconnect path.
+			state.acceptTerminalDirectory(current, cwd, false)
+			// A child prompt accounts for one line, except the first one,
+			// which belongs to the hook and releases any queued typeahead.
+			if t.injection.awaitPrompt {
+				t.flushInjectionInput()
+			} else if t.submittedLines > 0 {
+				t.submittedLines--
+			}
+			return
+		}
+		if current.host.Protocol == protocolADB {
 			if shell, ok := t.shell.(*adbStartupShell); ok && !shell.directoryFollowing() {
 				return
 			}
-			// A submitted line can return to the same directory after manual browsing.
 			if t.adbPromptID == promptID {
 				return
 			}
 			t.adbPromptID = promptID
-			replay := t.reportedDirectory.Path != "" && t.submittedLines > 0
-			if replay {
+			// A new device prompt is a fresh report, even when it returns
+			// to the same directory after manual browsing.
+			state.recordTerminalDirectory(sessionID, cwd, false)
+			if t.submittedLines > 0 {
 				t.submittedLines--
 			}
-			state.recordTerminalDirectory(sessionID, cwd, replay)
 		}
 	})
 	session.term.screen.SetHomeDirectory(func(home string) {
@@ -771,6 +788,11 @@ func (state *State) configureTerminal(session *Session) {
 		if current, ok := state.sessionByIDPointer(sessionID); ok && current.term != nil {
 			t := current.term
 			t.injection.subshell = subshellInjection{}
+			if t.injection.childDirectory && t.submittedLines > 0 {
+				// exit returns directly to the parent without a child prompt.
+				t.submittedLines--
+			}
+			t.injection.childDirectory = false
 			t.login.notePromptStart(t)
 			// Without command reports a prompt that follows typing is the sign a
 			// command ran; one redrawn with nothing keyed is not.
@@ -792,6 +814,7 @@ func (state *State) configureTerminal(session *Session) {
 			t.recorder.Reset()
 			t.inputGuard.start()
 			t.promptVersion++
+			t.directoryConfirmed = false
 			t.folderIntegrationSeen = true
 			t.promptStarted = true
 			t.promptReady = false
@@ -877,6 +900,11 @@ func (state *State) configureTerminal(session *Session) {
 		if current, ok := state.sessionByIDPointer(sessionID); ok && current.term != nil {
 			t := current.term
 			t.login.noteCommandStart()
+			if sub := &t.injection.subshell; sub.manual {
+				// Only the integrated parent can confirm that Enter ran the line.
+				sub.started = true
+				sub.outputSeen = false
+			}
 			current.outputAlert.commandRunning = current.outputAlert.promptSeen
 			t.commandReporting = true
 			if t.folderIntegrationSeen {
@@ -901,6 +929,7 @@ func (state *State) configureTerminal(session *Session) {
 			t.promptReady, t.promptStarted = false, false
 			t.inputLine = false
 			t.promptVersion++
+			t.directoryConfirmed = false
 			if t.submittedLines > 0 {
 				t.submittedLines--
 				if t.exec != nil && t.exec.countedSubmit {
@@ -940,6 +969,7 @@ func (t *terminal) resetFolderSync() {
 	t.folderIntegrationSeen, t.commandReporting = false, false
 	t.commandActive, t.sftpRefreshPending, t.syncCommandPending = false, false, false
 	t.reportedDirectory = term.Cwd{}
+	t.directoryConfirmed = false
 	t.reportedHome = ""
 	// followSeq is left alone: it names reports, and a reconnect must not make
 	// an old number look new to a panel that already took it.
@@ -1320,6 +1350,12 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 		accepted = t.writeShellInput(p)
 	}
 	if accepted {
+		if typing && !unknown {
+			if t.inputGuard.active && t.inputGuard.known && (string(logical) == "\r" || string(logical) == "\n") {
+				t.noteManualShellSwitch(t.inputGuard.prefix)
+			}
+			t.prediction.rememberInputStart(t, logical)
+		}
 		t.observePredictionInput()
 		t.inputSent = true
 		if unknown {
@@ -1571,6 +1607,7 @@ func (t *terminal) noteShellInput(p []byte) {
 		switch b := p[i]; b {
 		case '\r', '\n':
 			t.screen.EndMultilineInput()
+			t.directoryConfirmed = false
 			if b == '\n' && i > 0 && p[i-1] == '\r' {
 				continue
 			}
@@ -1578,7 +1615,10 @@ func (t *terminal) noteShellInput(p []byte) {
 			if t.promptDirty {
 				t.allowScrollbackOnClear()
 			}
-			if t.promptDirty || !atPrompt {
+			// While a manual su is pending only password replies can
+			// reach this point. They will never get their own command marker.
+			sub := &t.injection.subshell
+			if (t.promptDirty || !atPrompt) && !(sub.manual && sub.started) {
 				t.submittedLines++
 			}
 			t.promptDirty, atPrompt = false, false
@@ -1591,6 +1631,7 @@ func (t *terminal) noteShellInput(p []byte) {
 			t.execEditedAtPrompt, t.execRowEchoed = false, false
 			wasDirty, wasCleanEmpty, cleanStart = false, false, false
 		case 4:
+			t.directoryConfirmed = false // EOF can leave a nested shell
 			t.promptDirty = true
 			t.execEditedAtPrompt, t.execRowEchoed = false, false
 			wasDirty, cleanStart = true, false
@@ -3311,7 +3352,11 @@ func (state *State) terminalEnter(source *Session, event gfx.KeyEvent) gfx.Event
 				state.completionFlushPendingCycle(source)
 			}
 		}
-		return t.sendLogicalInput(wire, logical, true, true, len(logical) == 0, false)
+		accepted := t.sendLogicalInput(wire, logical, true, true, len(logical) == 0, false)
+		if accepted {
+			state.wakeTypingBehindProbe(target)
+		}
+		return accepted
 	}
 	if send(source) && state.broadcasting(source.ID) {
 		state.forEachBroadcastPeer(source.ID, func(peer *Session) { send(peer) })

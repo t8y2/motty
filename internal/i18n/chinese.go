@@ -3,6 +3,7 @@ package i18n
 // The Chinese catalog lives here, one file per language.
 
 var ChineseMessages = Messages{
+	ConnectionTimings: ConnectionTimingsMessages{IncludesPrompts: "包含等待确认和输入的时间。", Title: "连接耗时", Preparation: "准备连接", Transport: "代理 / 跳板传输", KeyExchange: "密钥交换", Authentication: "认证", Running: "进行中", Completed: "完成", Failed: "失败"},
 	Themes: ThemeMessages{
 		Custom:                      "自定义",
 		InterfaceColors:             "界面颜色",
@@ -193,6 +194,7 @@ var ChineseMessages = Messages{
 		SummaryAllMain:     "全部默认在主窗口内",
 		SummaryDetachedFmt: "%d / %d 项默认独立窗口",
 		ResetAllMain:       "全部设为主窗口",
+		ResetDefaults:      "恢复默认",
 		ModeMain:           "主窗口内",
 		ModeWindow:         "独立窗口",
 		SFTPWorkspace:      "文件传输工作区",
@@ -241,6 +243,10 @@ var ChineseMessages = Messages{
 	},
 
 	Transfers: TransferCenterMessages{
+		NoHistory: "没有保留的传输记录", NoFailures: "没有失败项", UnfinishedFmt: " · 未结束 %d",
+		DownloadResults: "最近的下载", DownloadResultFmt: "共 %d 项 · 已完成 %d · 失败 %d", NotQueuedFmt: " · 未入队 %d",
+		ViewFailures: "查看失败项", MissingFailuresFmt: "有 %d 项未保留失败详情",
+		HistoryLimitFmt: "传输历史 · 最多保留 %d 条，进行中的任务另计", DownloadBatch: "下载批次",
 		Pending: "待处理", ConflictTitle: "文件已存在", ConflictPromptFmt: "%s 已存在，是否覆盖？", ConflictBatchPromptFmt: "%s 已存在，是否覆盖？同一批上传还有 %d 个文件可能遇到冲突。",
 		Title: "传输中心", Description: "所有连接的上传、下载与传输记录", Close: "关闭传输中心",
 		Empty: "还没有传输任务", EmptyFiltered: "暂无此类传输任务",
@@ -462,6 +468,7 @@ var ChineseMessages = Messages{
 	SettingsTabsHorizontal:                    "水平",
 	SettingsTabsVertical:                      "垂直",
 	SettingsTabNumbers:                        "显示标签编号",
+	SettingsTabIcons:                          "显示标签图标",
 	SettingsNumberDuplicateTabs:               "自动编号同名标签",
 	SettingsNumberDuplicateTabsDescription:    "只影响新建标签，手动命名不受影响。",
 	HideAppNavigation:                         "隐藏应用导航栏",
@@ -678,9 +685,8 @@ var ChineseMessages = Messages{
 	SettingsCloseOnEndClean:                   "正常退出时关闭",
 	SettingsCloseOnEndAlways:                  "总是关闭",
 	SettingsShare:                             "共享连接",
-	SettingsShareDescription:                  "分屏和复制当前终端时复用 SSH 连接。复制当前终端还需主机允许跨标签复用。",
+	SettingsShareDescription:                  "分屏和复制当前终端时复用 SSH 连接。",
 	ConnShareDisabled:                         "SSH 连接复用已被全局禁用",
-	ConnShareHostDisabled:                     "当前主机禁止 SSH 连接复用",
 	ConnShareUnavailable:                      "当前 SSH 连接不可用",
 	ConnDuplicateRefused:                      "SSH 服务器拒绝创建新的终端会话",
 	ConnDuplicateFailed:                       "无法复制当前终端，请查看日志了解详情。",
@@ -1971,6 +1977,8 @@ var chineseAIPanel = AIPanelMessages{
 	HideOutput:  "隐藏输出",
 	CopyCode:    "复制代码",
 	CopyAnswer:  "复制回答",
+	CopyCommand: "复制命令",
+	CopyOutput:  "复制输出",
 	AnswerText:  "回答内容",
 
 	ToolListSessions:     "列出会话",
@@ -3199,6 +3207,8 @@ var chineseTools = ToolsMessages{
 	DropUploadingFmt:                "正在把拖入的 %d 项上传到 %s",
 	DropUploadHint:                  "拖动到此处上传",
 	DropTerminalUploadFmt:           "松开即上传到 %s",
+	DropShellFolder:                 "终端当前目录",
+	DropChooseSFTPFolder:            "请在文件面板选择目录，用登录账户通过 SFTP 上传。",
 	DropTerminalDoneFmt:             "已上传 %d 项到 %s",
 	DropTerminalFailedFmt:           "%d/%d 项上传到 %s 失败:%s",
 	DropRZNotStarted:                "rz 未能启动，当前目录可能不可访问或远端未安装 rz。",
@@ -3810,6 +3820,12 @@ var chineseTools = ToolsMessages{
 	RemoteImageHistoryTitle:           "镜像分层历史",
 	RemoteImageHistoryLoading:         "正在读取镜像分层",
 	ExtEditButton:                     "用系统编辑器打开",
+	ExtEditCopy:                       "只改本地副本…",
+	ExtEditCopySaveTitle:              "请为本地副本选择新文件名",
+	ExtEditCopyExistsFmt:              "“%s”已存在，未覆盖。请选择新文件名。",
+	ExtEditCopySavedFmt:               "副本已保存到 %s。修改只保存在本机，远程文件可继续更新。",
+	ExtEditCopyFailedFmt:              "无法保存 %s 的本地副本。%s",
+	ExtEditCopyNewFile:                "请在 Motty 的临时编辑目录以外选择一个新文件名。",
 	ExtEditOpenedFmt:                  "已用系统编辑器打开 %s。在那里保存后会自动传回服务器。",
 	ExtEditSentFmt:                    "已把 %s 传回服务器。",
 	ExtEditUnsentFmt:                  "%s 还有尚未传回服务器的修改。",

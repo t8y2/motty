@@ -293,6 +293,7 @@ func (w *sftpWindow) declareStatusLine() {
 	busy := false
 	var deletingTab *sftpPaneTab
 	var compressionTab *sftpPaneTab
+	var openingTab *sftpPaneTab
 	for _, candidate := range []*sftpPaneTab{activeTab, otherTab} {
 		if candidate == nil || candidate.view == nil {
 			continue
@@ -306,6 +307,12 @@ func (w *sftpWindow) declareStatusLine() {
 		}
 		if v.busy || v.localBusy {
 			busy = true
+		}
+		if w.owner.sftpOpeningDocument(v) {
+			busy = true
+			if openingTab == nil {
+				openingTab = candidate
+			}
 		}
 	}
 	if deletingTab != nil && !deletingTab.view.busy {
@@ -341,6 +348,15 @@ func (w *sftpWindow) declareStatusLine() {
 		status = w.browseDescription()
 	}
 
+	cancelOpen := func() {
+		if openingTab == nil || !w.owner.sftpOpeningDocument(openingTab.view) {
+			return
+		}
+		if ui.Button(m.SFTPCancelTransfer).XSmall().Ghost().Shrink(0).Clicked() {
+			w.owner.cancelSFTPDocumentOpen(openingTab.view)
+			w.invalidate()
+		}
+	}
 	cancelDelete := func() {
 		if deletingTab == nil || deletingTab.view == nil || !deletingTab.view.deletingRemote() {
 			return
@@ -365,6 +381,7 @@ func (w *sftpWindow) declareStatusLine() {
 				ui.Text(status).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).Ellipsis().Grow(1)
 			}
 			cancelDelete()
+			cancelOpen()
 			if compressionTab != nil && compressionTab.view != nil {
 				w.owner.declareSFTPCompression(compressionTab.view)
 			}
@@ -377,6 +394,7 @@ func (w *sftpWindow) declareStatusLine() {
 		}
 		ui.Text(status).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).Ellipsis().Grow(1).LineHeight(sftpWindowStatusHeight)
 		cancelDelete()
+		cancelOpen()
 		if compressionTab != nil && compressionTab.view != nil {
 			w.owner.declareSFTPCompression(compressionTab.view)
 		}
@@ -543,29 +561,6 @@ func (w *sftpWindow) paintPaneDetails(canvas *gfx.Canvas, s *sftpWindowScratch, 
 	}
 }
 
-func (w *sftpWindow) declareSudoToggle(side int, tab *sftpPaneTab) ui.Box {
-	pal, m := w.owner.pal, w.owner.messages
-	label := m.SFTPModeToggle
-	active := tab.view.sudo
-	hovered := ui.Canvas().Hovered() == sftpPaneSudoMode[side]
-	bg, border, fg := pal.tab, w.owner.sftpPaneDivider(), pal.muted
-	switch {
-	case active:
-		bg, border, fg = withAlpha(pal.warning, 0.16), withAlpha(pal.warning, 0.48), pal.warning
-	case hovered:
-		bg, fg = pal.tabHover, pal.text
-	}
-	toggle := ui.ToggleBase(w.owner.pageFlag(active), label).
-		Hit(sftpPaneSudoMode[side], label).Height(24).Shrink(0).
-		PadSides(0, 8, 0, 7).Gap(4).Items(ui.Center).Radius(cornerPx(6)).
-		Background(bg).Border(1, border)
-	toggle.Children(func() {
-		ui.Icon(lucideIcons[iconShield]).Size(12, 12).Color(fg).Shrink(0)
-		ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(fg).LineHeight(16).Shrink(0)
-	})
-	return toggle
-}
-
 func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTab) {
 	local := tab.isLocal()
 	view := tab.view
@@ -631,7 +626,7 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 				}
 				ui.Spacer()
 				if !local && sudoSFTPAvailable(&tab.session, view) {
-					s.sudoMode = w.declareSudoToggle(side, tab)
+					s.sudoMode = w.owner.declareSFTPSudoToggle(sftpPaneSudoMode[side], view.sudo)
 				}
 				if !local && w.containerFilesSupported(tab) {
 					containerStyle := iconButtonQuiet

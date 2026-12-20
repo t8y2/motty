@@ -3,6 +3,7 @@ package i18n
 // The English catalog lives here, one file per language.
 
 var EnglishMessages = Messages{
+	ConnectionTimings: ConnectionTimingsMessages{IncludesPrompts: "Includes time waiting for confirmation and input.", Title: "Connection timings", Preparation: "Preparation", Transport: "Proxy / jump transport", KeyExchange: "Key exchange", Authentication: "Authentication", Running: "In progress", Completed: "Completed", Failed: "Failed"},
 	Themes: ThemeMessages{
 		Custom:                      "Custom",
 		InterfaceColors:             "Interface colors",
@@ -193,6 +194,7 @@ var EnglishMessages = Messages{
 		SummaryAllMain:     "All in main window",
 		SummaryDetachedFmt: "%d / %d in separate windows",
 		ResetAllMain:       "All in main window",
+		ResetDefaults:      "Restore defaults",
 		ModeMain:           "Main window",
 		ModeWindow:         "Separate window",
 		SFTPWorkspace:      "File transfer workspace",
@@ -241,6 +243,10 @@ var EnglishMessages = Messages{
 	},
 
 	Transfers: TransferCenterMessages{
+		NoHistory: "No transfer records retained", NoFailures: "No failed items", UnfinishedFmt: " · %d unfinished",
+		DownloadResults: "Recent downloads", DownloadResultFmt: "%d items · %d completed · %d failed", NotQueuedFmt: " · %d not queued",
+		ViewFailures: "View failures", MissingFailuresFmt: "Details unavailable for %d items",
+		HistoryLimitFmt: "Transfer history · Up to %d records, excluding active transfers", DownloadBatch: "Download batch",
 		Pending: "Pending", ConflictTitle: "File already exists", ConflictPromptFmt: "%s already exists. Replace it?", ConflictBatchPromptFmt: "%s already exists. Replace it? %d more in this upload may also conflict.",
 		Title: "Transfers", Description: "Uploads, downloads and history across all connections", Close: "Close transfers",
 		Empty: "No transfers yet", EmptyFiltered: "No transfers in this view",
@@ -462,6 +468,7 @@ var EnglishMessages = Messages{
 	SettingsTabsHorizontal:                    "Horizontal",
 	SettingsTabsVertical:                      "Vertical",
 	SettingsTabNumbers:                        "Tab numbers",
+	SettingsTabIcons:                          "Tab icons",
 	SettingsNumberDuplicateTabs:               "Number duplicate tab names",
 	SettingsNumberDuplicateTabsDescription:    "Only affects new tabs, not manually named tabs.",
 	HideAppNavigation:                         "Hide app navigation",
@@ -678,9 +685,8 @@ var EnglishMessages = Messages{
 	SettingsCloseOnEndClean:                   "Close on clean exit",
 	SettingsCloseOnEndAlways:                  "Close always",
 	SettingsShare:                             "Share connections",
-	SettingsShareDescription:                  "Splits and terminal copies reuse the SSH connection. Terminal copies also require cross-tab reuse on the host.",
+	SettingsShareDescription:                  "Splits and terminal copies reuse the SSH connection.",
 	ConnShareDisabled:                         "SSH connection sharing is disabled globally.",
-	ConnShareHostDisabled:                     "This host does not allow SSH connection sharing across tabs.",
 	ConnShareUnavailable:                      "The current SSH connection is unavailable.",
 	ConnDuplicateRefused:                      "The SSH server refused to open a new terminal session.",
 	ConnDuplicateFailed:                       "Could not copy the terminal. See the log for details.",
@@ -1971,6 +1977,8 @@ var englishAIPanel = AIPanelMessages{
 	HideOutput:  "Hide output",
 	CopyCode:    "Copy code",
 	CopyAnswer:  "Copy answer",
+	CopyCommand: "Copy command",
+	CopyOutput:  "Copy output",
 	AnswerText:  "Answer text",
 
 	ToolListSessions:     "List sessions",
@@ -3199,6 +3207,8 @@ var englishTools = ToolsMessages{
 	DropUploadingFmt:                "Uploading %d dropped items to %s",
 	DropUploadHint:                  "Drop here to upload",
 	DropTerminalUploadFmt:           "Drop here to upload to %s",
+	DropShellFolder:                 "the shell's current folder",
+	DropChooseSFTPFolder:            "Choose a folder in Files to upload via SFTP as the login user.",
 	DropTerminalDoneFmt:             "Uploaded %d items to %s",
 	DropTerminalFailedFmt:           "%d of %d uploads to %s failed: %s",
 	DropRZNotStarted:                "rz did not start. Check that the current folder is reachable and rz is installed on the remote.",
@@ -3810,6 +3820,12 @@ var englishTools = ToolsMessages{
 	RemoteImageHistoryTitle:           "Image layer history",
 	RemoteImageHistoryLoading:         "Reading image layers",
 	ExtEditButton:                     "Edit in the system editor",
+	ExtEditCopy:                       "Edit a local copy…",
+	ExtEditCopySaveTitle:              "Choose a new filename for the local copy",
+	ExtEditCopyExistsFmt:              "“%s” already exists and was left unchanged. Choose a new filename.",
+	ExtEditCopySavedFmt:               "Local copy saved to %s. Edits stay on this computer. The remote file can keep updating.",
+	ExtEditCopyFailedFmt:              "Could not save a local copy of %s. %s",
+	ExtEditCopyNewFile:                "Choose a new file outside Motty’s temporary editing folders.",
 	ExtEditOpenedFmt:                  "Opened %s in the system editor. Save it there and it is sent back.",
 	ExtEditSentFmt:                    "Sent %s back to the server.",
 	ExtEditUnsentFmt:                  "%s still has changes that did not reach the server.",

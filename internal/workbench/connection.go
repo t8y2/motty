@@ -763,6 +763,7 @@ const (
 	modalCloseTabs
 	modalQuitKeepWindows
 	modalSessionLink
+	modalConnectionTimings
 	modalAutofillRule
 	modalTriggerRule
 	modalTriggerAlert
