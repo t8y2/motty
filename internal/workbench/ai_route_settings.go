@@ -19,6 +19,7 @@ type routeEditor struct {
 	draft   *routing.Policy
 	rule    routeRuleEditor
 	clocks  map[int]*routeTimeField
+	ranges  map[int]routeRange
 }
 
 func routeOrder[T any](a *[]T, i int, del string) func() {
@@ -131,6 +132,7 @@ func (s *State) routeHelp(v string) {
 var hitRouteTabSelect = tree.ID(settingsHits, "ai-route-tab-select")
 
 func (s *State) paintRoutes(page *settingsPage) {
+	s.refreshRoutes()
 	r := &s.ai.routes
 	ed := &r.editor
 	t := s.noteText

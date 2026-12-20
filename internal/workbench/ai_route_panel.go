@@ -159,6 +159,7 @@ func (s *State) routePickerAction(id gfx.ID) {
 	}
 }
 func (s *State) routeBanner() {
+	s.refreshRoutes()
 	a := &s.ai
 	r := &a.routes
 	t := s.noteText
@@ -172,7 +173,7 @@ func (s *State) routeBanner() {
 			if next := time.Until(r.session.Next); r.Policy.Probe && next > 0 && next < wait {
 				wait = next
 			}
-			r.wake = time.AfterFunc(wait, func() { s.aiPost(func(st *State) { st.ai.routes.wake = nil; st.routeIdle() }) })
+			r.wake = time.AfterFunc(wait, func() { s.aiPost(func(st *State) { st.ai.routes.wake = nil; st.loadRoutes(); st.routeIdle() }) })
 		}
 		s.routeIdle()
 	}

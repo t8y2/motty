@@ -87,6 +87,7 @@ type aiAnswer struct {
 // request-level statistics across two legs.
 type aiRun struct {
 	routeCount  int
+	routeStep   int // one-based index of the first streamed row since the last tool boundary
 	routeResend bool
 	stats       aiRunStats
 	usageBase   llm.Usage
@@ -968,6 +969,7 @@ func (state *State) aiSendIn(fresh bool) bool {
 }
 
 func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly bool) bool {
+	state.loadRoutes()
 	ai := &state.ai
 	retry := pending != nil
 	if retry && (ai.pendingRun != pending || ai.run != nil) {
@@ -1317,6 +1319,9 @@ func (state *State) aiEvent(run *aiRun, event agent.Event) {
 		// buffer the previous item's text still points into.
 		run.text = &strings.Builder{}
 		run.text.WriteString(delta)
+		if run.routeStep == 0 {
+			run.routeStep = len(ai.items) + 1
+		}
 		ai.appendItem(aiItem{kind: kind, text: run.text.String()})
 		run.open = len(ai.items) - 1
 	}
@@ -1332,6 +1337,7 @@ func (state *State) aiEvent(run *aiRun, event agent.Event) {
 		}
 		appendText(aiReasoning, event.Text)
 	case agent.EventToolStart:
+		run.routeStep = 0
 		if run.stats.phase != aiRunStopping {
 			run.stats.phase, run.stats.tool = aiRunUsingTool, event.Call.Name
 		}
@@ -1398,6 +1404,7 @@ func (state *State) aiEvent(run *aiRun, event agent.Event) {
 			run.externalSessions = append(run.externalSessions, event.SessionID)
 		}
 	case agent.EventSteer:
+		run.routeStep = 0
 		state.aiDeliverSteer(run)
 	case agent.EventError:
 		ai.appendItem(aiItem{kind: aiNotice, text: errorText(event.Text)})
@@ -1522,12 +1529,15 @@ func (state *State) aiFinished(run *aiRun, messages []llm.Message, err error) {
 	if ai.routes.session.Current.ID != "" || ai.routes.session.Locked {
 		if beforeID == 0 && ai.conv != 0 {
 			for i, l := range ai.routes.Log {
-				if l.Conversation == 0 {
+				if l.Conversation == 0 && ai.routes.unbound[l.At.UnixNano()] {
 					ai.routes.Log[i].Conversation = ai.conv
 				}
 			}
 		}
 		state.saveRoutes()
+	}
+	if ai.conv != 0 {
+		ai.routes.unbound = nil
 	}
 	state.aiFinishPending(pending, err == nil && !pendingApproval)
 	if ai.newAfterRun {
@@ -1693,6 +1703,7 @@ func (state *State) aiResetConversation() {
 	ai.replaceItems(nil)
 	state.routeCancel()
 	ai.routes.retry = nil
+	ai.routes.unbound = nil
 	ai.routes.session = routeSession{}
 	ai.history, ai.conv, ai.convTitle, ai.session, ai.notice = nil, 0, "", "", ""
 	ai.requestNoteReferences = nil
@@ -1710,6 +1721,7 @@ func (state *State) aiOpenConversation(id int64) {
 	if ai.run != nil || ai.store == nil {
 		return
 	}
+	state.loadRoutes()
 	conversation, err := ai.store.Conversation(id)
 	if err != nil {
 		ai.notice = err.Error()
@@ -1740,6 +1752,7 @@ func (state *State) aiOpenConversation(id int64) {
 	state.aiSyncModel()
 	state.routeCancel()
 	ai.routes.retry = nil
+	ai.routes.unbound = nil
 	ai.routes.session = ai.routes.Sessions[id]
 	if m := ai.routes.session.Current; state.routeAvailable(m) {
 		state.routePin(m)

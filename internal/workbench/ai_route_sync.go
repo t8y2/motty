@@ -1,0 +1,226 @@
+package workbench
+
+import (
+	"encoding/json"
+	"reflect"
+	"slices"
+	"sync/atomic"
+	"time"
+
+	"motty/internal/ai/routing"
+)
+
+// Windows have separate UI threads and database handles. Invalidate cached
+// snapshots without sharing mutable UI state or querying SQLite every frame.
+var routeRevision atomic.Uint64
+
+func (s *State) refreshRoutes() {
+	r := &s.ai.routes
+	// Other processes do not share the counter. Bound reads while painting.
+	if r.loaded && (r.revision != routeRevision.Load() || time.Now().After(r.nextRefresh)) {
+		s.loadRoutes()
+	}
+}
+
+func decodeRoutes(raw string) (routeData, error) {
+	d := routeData{Policy: routing.Default()}
+	if raw != "" {
+		if err := json.Unmarshal([]byte(raw), &d); err != nil {
+			return d, err
+		}
+	}
+	if d.Cooling == nil {
+		d.Cooling = make(map[string]time.Time)
+	}
+	if d.Sessions == nil {
+		d.Sessions = make(map[int64]routeSession)
+	}
+	return d, nil
+}
+
+func (s *State) loadRoutes() {
+	a := &s.ai
+	r := &a.routes
+	if a.store == nil {
+		return
+	}
+	r.nextRefresh = time.Now().Add(3 * time.Second)
+	revision := routeRevision.Load()
+	raw, _, err := a.store.Setting(routeKey)
+	if err != nil {
+		a.notice = err.Error()
+		return
+	}
+	if !r.loaded || r.raw != raw {
+		d, err := decodeRoutes(raw)
+		if err != nil {
+			a.notice = err.Error()
+			return
+		}
+		if !r.loaded {
+			r.probing = map[routeModel]bool{}
+			r.loaded = true
+			r.routeData = d
+		} else {
+			s.adoptRoutes(d)
+		}
+		r.raw = raw
+	}
+	r.revision = revision
+}
+
+func (s *State) adoptRoutes(d routeData) {
+	a := &s.ai
+	r := &a.routes
+	changed := !reflect.DeepEqual(r.Policy, d.Policy)
+	previous := r.Sessions[a.conv]
+	r.routeData = d
+	if changed {
+		r.probeGeneration++
+		if a.cfg.dialog == aiDialogRouteRule {
+			s.aiCloseDialog()
+			a.cfg.notice = s.noteText("Routing settings changed in another window", "其他窗口已修改路由设置，请重新打开规则")
+		}
+		r.editor = routeEditor{tab: r.editor.tab, only: r.editor.only}
+		if q := r.pending; q != nil {
+			if q.kind == "fail" && d.Policy.Fail != routing.Off {
+				s.routePause()
+			} else {
+				s.routeCancel()
+			}
+		}
+		if !r.canLock() {
+			r.session.Locked = false
+		}
+		if !d.Policy.Probe {
+			r.session.Recovered = false
+		}
+	}
+	if x, ok := d.Sessions[a.conv]; ok && a.conv != 0 && !reflect.DeepEqual(previous, x) {
+		r.session = x
+		if a.run == nil && s.routeAvailable(x.Current) && x.Current != s.routeCurrent() {
+			s.routeCancel()
+			s.routePin(x.Current)
+		}
+	}
+}
+
+// Apply only changes made since this window's last read. An unrelated event
+// must not roll back another window's settings, cooldowns or conversation.
+func mergeRouteMap[K comparable, V any](base, local, latest map[K]V) {
+	for k, v := range base {
+		if _, ok := local[k]; !ok && reflect.DeepEqual(latest[k], v) {
+			delete(latest, k)
+		}
+	}
+	for k, v := range local {
+		old, existed := base[k]
+		current, present := latest[k]
+		if existed == present && reflect.DeepEqual(current, old) && (!existed || !reflect.DeepEqual(old, v)) {
+			latest[k] = v
+		}
+	}
+}
+
+func mergeRoutes(base, local, latest routeData) routeData {
+	// Preserve independent setting edits. Lists remain ordered units, so
+	// concurrent edits cannot splice two different rule orders together.
+	b, l, d := reflect.ValueOf(base.Policy), reflect.ValueOf(local.Policy), reflect.ValueOf(&latest.Policy).Elem()
+	for i := 0; i < b.NumField(); i++ {
+		if !reflect.DeepEqual(b.Field(i).Interface(), l.Field(i).Interface()) && reflect.DeepEqual(b.Field(i).Interface(), d.Field(i).Interface()) {
+			d.Field(i).Set(l.Field(i))
+		}
+	}
+	if !latest.Policy.Probe {
+		latest.Policy.Return = false
+	}
+	mergeRouteMap(base.Sessions, local.Sessions, latest.Sessions)
+	mergeRouteMap(base.Cooling, local.Cooling, latest.Cooling)
+	if !latest.Policy.Cool {
+		clear(latest.Cooling)
+	}
+	// A clear removes only entries seen by that window, never a concurrent append.
+	logs := func(items []routeLog) map[int64]routeLog {
+		m := make(map[int64]routeLog, len(items))
+		for _, l := range items {
+			m[l.At.UnixNano()] = l
+		}
+		return m
+	}
+	merged := logs(latest.Log)
+	mergeRouteMap(logs(base.Log), logs(local.Log), merged)
+	latest.Log = nil
+	for _, l := range merged {
+		latest.Log = append(latest.Log, l)
+	}
+	slices.SortFunc(latest.Log, func(a, b routeLog) int { return a.At.Compare(b.At) })
+	return latest
+}
+
+func (s *State) saveRoutes() {
+	a := &s.ai
+	r := &a.routes
+	if !r.loaded || a.store == nil {
+		return
+	}
+	if a.conv != 0 && a.settings.keepHistory {
+		r.Sessions[a.conv] = r.session
+	}
+	d := r.routeData
+	old := r.raw
+	var base, local routeData
+	for attempt := 0; attempt < 4; attempt++ {
+		now := time.Now()
+		for k, v := range d.Cooling {
+			if !v.After(now) {
+				delete(d.Cooling, k)
+			}
+		}
+		d.Log = slices.DeleteFunc(d.Log, func(l routeLog) bool { return l.At.Before(now.AddDate(0, 0, -max(1, d.Policy.Days))) })
+		if len(d.Log) > 500 {
+			d.Log = slices.Clone(d.Log[len(d.Log)-500:])
+		}
+		b, err := json.Marshal(d)
+		if err != nil {
+			a.notice = err.Error()
+			return
+		}
+		ok, err := a.store.CompareAndSwapSetting(routeKey, old, string(b))
+		if err != nil {
+			a.notice = err.Error()
+			return
+		}
+		if ok {
+			if attempt == 0 {
+				r.routeData = d
+			} else {
+				s.adoptRoutes(d)
+			}
+			r.raw = string(b)
+			// Do not skip a concurrent write between the database update
+			// and invalidation. Refresh at the next UI boundary in that case.
+			if rev := routeRevision.Add(1); rev == r.revision+1 {
+				r.revision = rev
+			}
+			return
+		}
+		old, _, err = a.store.Setting(routeKey)
+		if err != nil {
+			a.notice = err.Error()
+			return
+		}
+		latest, err := decodeRoutes(old)
+		if err != nil {
+			a.notice = err.Error()
+			return
+		}
+		// Retry with the original delta, not changes adopted from a previous
+		// competing writer.
+		if attempt == 0 {
+			base, _ = decodeRoutes(r.raw)
+			local, _ = decodeRoutes(string(b))
+		}
+		d = mergeRoutes(base, local, latest)
+	}
+	a.notice = s.noteText("Routing changed in another window. Please retry.", "其他窗口正在修改路由，请重试。")
+}

@@ -49,6 +49,9 @@ func (s *State) predicateLabel(key string) string {
 }
 func (s *State) openRouteRule(i int) {
 	ed := &s.ai.routes.editor
+	if ed.draft == nil || i >= len(ed.draft.Rules) {
+		return
+	}
 	v := routing.Rule{Conditions: []routing.Condition{{Field: "http", Op: "is"}}}
 	if i >= 0 {
 		v = ed.draft.Rules[i]
@@ -325,6 +328,9 @@ func (s *State) routeRuleDialog() {
 		if ui.Button(t("Save", "保存")).Primary().Clicked() {
 			if d.result = s.routeRuleValid(*v); d.result == "" {
 				ui.After(func() {
+					if ed.draft == nil || d.index >= len(ed.draft.Rules) {
+						return
+					}
 					if d.index < 0 {
 						ed.draft.Rules = append(ed.draft.Rules, *v)
 					} else {

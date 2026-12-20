@@ -1,0 +1,311 @@
+package workbench
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"motty/internal/ai/agent"
+	"motty/internal/ai/llm"
+	"motty/internal/ai/routing"
+	"motty/internal/ai/store"
+)
+
+func routeTestWindow(t *testing.T) (*State, routeModel, routeModel) {
+	t.Helper()
+	s, _ := panelState(t, quietModel{"ok"})
+	withModel(t, s)
+	a, b := routeModel{ID: "p", Name: "gpt-x"}, routeModel{ID: "p", Name: "backup"}
+	if err := s.ai.store.SaveModels(a.ID, []store.Model{{Name: a.Name, Enabled: true}, {Name: b.Name, Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	s.reloadAI()
+	s.setAIPanelOpen(true)
+	s.routePin(a)
+	now := time.Now()
+	s.ai.routes.Policy.Schedule = routing.Auto
+	s.ai.routes.Policy.Slots = []routing.Slot{{Start: now.Add(-time.Hour).Format("15:04"), End: now.Add(time.Hour).Format("15:04"), Days: [7]bool{true, true, true, true, true, true, true}, Target: b}}
+	return s, a, b
+}
+
+func TestAIRouteScheduleWaitsForEligibility(t *testing.T) {
+	s, a, b := routeTestWindow(t)
+	r := &s.ai.routes
+	r.Cooling[b.ID] = time.Now().Add(time.Hour)
+	s.routeIdle()
+	if r.session.Period != "" || r.pending != nil || s.routeCurrent() != a {
+		t.Fatal("cooldown consumed window")
+	}
+	delete(r.Cooling, b.ID)
+	r.session = routeSession{Kind: "fail", Current: a, Since: time.Now()}
+	s.routeIdle()
+	if r.session.Period != "" || r.pending != nil || s.routeCurrent() != a {
+		t.Fatal("grace period consumed window")
+	}
+	r.session.Since = time.Now().Add(-2 * time.Minute)
+	s.routeIdle()
+	if r.session.Period == "" || s.routeCurrent() != b || len(r.Log) != 1 {
+		t.Fatalf("eligible slot skipped: %+v", r.session)
+	}
+	s.routeIdle()
+	if len(r.Log) != 1 {
+		t.Fatal("repeated switch")
+	}
+}
+
+func TestAIRouteScheduleExplainsManualConfirmation(t *testing.T) {
+	s, _, _ := routeTestWindow(t)
+	r := &s.ai.routes
+	r.session.Locked = true
+	s.routeIdle()
+	if r.pending == nil || r.pending.manualReason != s.noteText("Model locked", "当前模型已锁定") {
+		t.Fatalf("lock: %+v", r.pending)
+	}
+	s.routeCancel()
+	s.routeIdle()
+	if r.pending != nil {
+		t.Fatal("declined prompt repeated")
+	}
+	r.session = routeSession{Switches: []time.Time{time.Now()}}
+	r.Policy.Hourly = 1
+	s.routeIdle()
+	if r.pending == nil || r.pending.manualReason != s.noteText("Hourly limit reached", "本会话已达每小时自动切换上限") {
+		t.Fatalf("limit: %+v", r.pending)
+	}
+}
+
+func TestAIRouteRetryKeepsCompletedToolsAndQueuedInput(t *testing.T) {
+	s, a, b := routeTestWindow(t)
+	run := &aiRun{open: -1}
+	s.ai.run = run
+	defer func() { s.ai.run = nil }()
+	s.ai.replaceItems(nil)
+	s.aiEvent(run, agent.Event{Kind: agent.EventText, Text: "kept"})
+	call := llm.ToolCall{ID: "tool1", Name: "list_sessions"}
+	s.aiEvent(run, agent.Event{Kind: agent.EventToolStart, Call: call})
+	s.aiEvent(run, agent.Event{Kind: agent.EventToolDone, Call: call})
+	s.aiEvent(run, agent.Event{Kind: agent.EventReasoning, Text: "thinking"})
+	s.aiEvent(run, agent.Event{Kind: agent.EventText, Text: "partial"})
+	s.ai.appendItem(aiItem{kind: aiUser, text: "queued", pending: aiQueuePending})
+	run.open = -1
+	s.aiEvent(run, agent.Event{Kind: agent.EventText, Text: "tail"})
+	q := &routePrompt{kind: "fail", source: a, target: b, run: run, partial: true, reply: make(chan routeReply, 1)}
+	s.ai.routes.pending = q
+	s.routeAccept(q, false)
+	if len(q.reply) != 1 || run.open != -1 || run.text != nil {
+		t.Fatal("retry did not reset streaming state")
+	}
+	s.aiEvent(run, agent.Event{Kind: agent.EventText, Text: "replacement"})
+	rows := s.ai.items
+	if len(rows) != 4 || rows[0].text != "kept" || rows[1].status != aiToolDone || rows[2].pending != aiQueuePending || rows[3].text != "replacement" {
+		t.Fatalf("unexpected rows: %+v", rows)
+	}
+}
+
+func TestAIRouteRangeKeepsDraftUntilValid(t *testing.T) {
+	slot := routing.Slot{Start: "08:00", End: "18:00"}
+	var ed routeEditor
+	if ed.setRange(0, &slot, routeRange{"18:00", "18:00"}) || slot.Start != "08:00" {
+		t.Fatal("invalid pair committed")
+	}
+	pair := ed.ranges[0]
+	pair.end = "23:00"
+	if !ed.setRange(0, &slot, pair) || slot.Start != "18:00" || slot.End != "23:00" || len(ed.ranges) != 0 {
+		t.Fatal("lost first edit", slot)
+	}
+}
+
+func TestAIRouteSharedWindows(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ai.db")
+	open := func(id int64) *State {
+		db, err := store.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		s := &State{}
+		s.ai.store = db
+		s.ai.conv = id
+		s.ai.settings.keepHistory = true
+		s.loadRoutes()
+		return s
+	}
+	a, b := open(1), open(2)
+	x, y := &a.ai.routes, &b.ai.routes
+	x.Policy.Delay = 17
+	x.Cooling["a"] = time.Now().Add(time.Hour)
+	x.session.Period = "A"
+	a.routeRecord(routeModel{}, routeModel{}, "A")
+	// B still has the empty snapshot and races A's first insert.
+	y.Policy.Minutes = 55
+	y.Cooling["b"] = time.Now().Add(time.Hour)
+	y.session.Period = "B"
+	b.routeRecord(routeModel{}, routeModel{}, "B")
+	a.refreshRoutes()
+	for _, r := range []*aiRouting{x, y} {
+		if r.Policy.Delay != 17 || r.Policy.Minutes != 55 || len(r.Cooling) != 2 || len(r.Log) != 2 || r.Sessions[1].Period != "A" || r.Sessions[2].Period != "B" {
+			t.Fatalf("lost update %+v", r.routeData)
+		}
+	}
+	x.Policy.Delay = 28
+	a.routeRecord(routeModel{}, routeModel{}, "new")
+	y.Log = nil
+	b.saveRoutes()
+	c := open(3)
+	z := &c.ai.routes
+	if z.Policy.Delay != 28 || len(z.Log) != 1 || z.Log[0].Event != "new" {
+		t.Fatalf("stale clear: %+v", z.routeData)
+	}
+	x.session.Locked = true
+	a.saveRoutes()
+	b.ai.conv = 1
+	b.refreshRoutes()
+	if !y.session.Locked || len(y.Log) != 1 {
+		t.Fatal("stale conversation or log")
+	}
+}
+
+type routeInterruptedModel struct{ quietModel }
+
+func (routeInterruptedModel) Stream(_ context.Context, req llm.Request) (<-chan llm.Event, error) {
+	if req.Model == "backup" {
+		return quietModel{"complete"}.Stream(context.Background(), req)
+	}
+	out := make(chan llm.Event, 2)
+	out <- llm.Event{Kind: llm.EventText, Text: "interrupted"}
+	out <- llm.Event{Kind: llm.EventError, Err: &llm.HTTPError{StatusCode: 503}}
+	close(out)
+	return out, nil
+}
+
+func TestAIRoutePartialStreamAndReload(t *testing.T) {
+	s, _, b := routeTestWindow(t)
+	s.options.AIProvider = func(store.Provider) llm.Provider { return routeInterruptedModel{} }
+	r := &s.ai.routes
+	r.Policy.Schedule = routing.Off
+	r.Policy.Fail = routing.Auto
+	r.Policy.Backup = []routeModel{b}
+	s.ai.settings.keepHistory = true
+	s.ai.input.Insert("question")
+	if !s.aiSend() {
+		t.Fatal(s.ai.notice)
+	}
+	wait := func(done func() bool) {
+		t.Helper()
+		end := time.Now().Add(5 * time.Second)
+		for !done() {
+			s.Wake()
+			if time.Now().After(end) {
+				t.Fatalf("timed out: %s %+v", s.ai.notice, r.pending)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	wait(func() bool { return r.pending != nil })
+	if !r.pending.partial || r.pending.remaining != 0 || s.ai.items[len(s.ai.items)-1].text != "interrupted" {
+		t.Fatal("expected manual confirmation before removing partial reply")
+	}
+	s.routeAccept(r.pending, false)
+	wait(func() bool { return s.ai.run == nil })
+	check := func() {
+		t.Helper()
+		rows := s.ai.items
+		// The connected terminal may add a heading before the user question.
+		if len(rows) > 0 && rows[0].kind == aiTargetChange {
+			rows = rows[1:]
+		}
+		if len(rows) != 2 || rows[0].kind != aiUser || rows[0].text != "question" || rows[1].kind != aiAssistant || rows[1].text != "complete" || len(s.ai.history) != 2 || s.ai.history[1].Text != "complete" {
+			t.Fatalf("unexpected transcript: %+v", s.ai.items)
+		}
+	}
+	check()
+	id := s.ai.conv
+	if id == 0 {
+		t.Fatal("missing conversation")
+	}
+	s.aiNewConversation()
+	s.aiOpenConversation(id)
+	check()
+}
+
+// The scheduled target is the failed original. A cooling timer, an outstanding
+// probe and a failed probe must all leave the same window eligible for recovery.
+func TestAIRouteScheduledOriginalNeedsRecovery(t *testing.T) {
+	s, a, b := routeTestWindow(t)
+	r := &s.ai.routes
+	r.Policy.Fail = routing.Auto
+	r.session = routeSession{Kind: "fail", Current: a, Original: b, Since: time.Now().Add(-10 * time.Minute), Next: time.Now().Add(-time.Minute)}
+	unchanged := func() {
+		t.Helper()
+		if s.routeCurrent() != a || r.pending != nil || r.session.Period != "" {
+			t.Fatalf("premature return: %+v %+v", r.session, r.pending)
+		}
+	}
+	waitProbe := func() {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for r.probing[b] {
+			s.Wake()
+			if time.Now().After(deadline) {
+				t.Fatal("probe timed out")
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	r.Cooling[b.ID] = time.Now().Add(-time.Second)
+	s.routeIdle()
+	unchanged()
+	if r.probing[b] {
+		t.Fatal("probe while disabled")
+	}
+	r.Policy.Probe = true
+	s.options.AIProvider = func(store.Provider) llm.Provider { return quotaModel{} }
+	s.routeIdle()
+	unchanged()
+	if !r.probing[b] {
+		t.Fatal("missing first probe")
+	}
+	waitProbe()
+	s.routeIdle()
+	unchanged()
+	if r.session.Attempts != 1 || r.session.Recovered || r.probing[b] {
+		t.Fatal("failure did not back off")
+	}
+	s.options.AIProvider = func(store.Provider) llm.Provider { return quietModel{"ok"} }
+	r.session.Next = time.Now().Add(-time.Second)
+	s.routeIdle()
+	unchanged()
+	waitProbe()
+	s.routeIdle()
+	if r.pending == nil || r.pending.kind != "return" || r.pending.remaining != 0 || r.session.Period == "" || s.routeCurrent() != a {
+		t.Fatalf("expected one manual recovery prompt: %+v", r.pending)
+	}
+	s.routeCancel()
+	s.routeIdle()
+	if r.pending != nil || s.routeCurrent() != a {
+		t.Fatal("schedule overrode declined return")
+	}
+}
+
+func TestAIRouteScheduledOriginalManualCheck(t *testing.T) {
+	s, a, b := routeTestWindow(t)
+	r := &s.ai.routes
+	r.Policy.Schedule = routing.Suggest
+	r.Policy.Fail = routing.Auto
+	r.session = routeSession{Kind: "fail", Current: a, Original: b, Since: time.Now().Add(-10 * time.Minute), Attempts: 5}
+	s.routeIdle()
+	if r.pending != nil || r.session.Period != "" {
+		t.Fatal("suggested an unverified model")
+	}
+	r.session.Recovered = true
+	s.routeIdle()
+	if r.pending == nil || r.pending.kind != "return" {
+		t.Fatal("manual check did not offer recovery")
+	}
+	s.routeAccept(r.pending, false)
+	s.routeIdle()
+	if s.routeCurrent() != b || r.pending != nil || len(r.Log) != 1 {
+		t.Fatal("expected exactly one switch")
+	}
+}

@@ -57,6 +57,10 @@ type aiRouting struct {
 	retryAfter      time.Time
 	pending         *routePrompt
 	loaded          bool
+	raw             string
+	revision        uint64
+	nextRefresh     time.Time
+	unbound         map[int64]bool
 	probing         map[routeModel]bool
 	probeGeneration int
 	wake            *time.Timer
@@ -65,59 +69,17 @@ type aiRouting struct {
 
 const routeKey = "ai.routing.v1"
 
-func (s *State) loadRoutes() {
-	a := &s.ai
-	r := &a.routes
-	if r.loaded || a.store == nil {
-		return
-	}
-	r.Policy = routing.Default()
-	if raw, ok, _ := a.store.Setting(routeKey); ok {
-		var d routeData
-		if json.Unmarshal([]byte(raw), &d) == nil {
-			r.routeData = d
-		}
-	}
-	if r.Cooling == nil {
-		r.Cooling = map[string]time.Time{}
-	}
-	if r.Sessions == nil {
-		r.Sessions = map[int64]routeSession{}
-	}
-	r.probing = map[routeModel]bool{}
-	r.loaded = true
-}
-func (s *State) saveRoutes() {
-	a := &s.ai
-	r := &a.routes
-	if !r.loaded || a.store == nil {
-		return
-	}
-	if a.conv != 0 && a.settings.keepHistory {
-		r.Sessions[a.conv] = r.session
-	}
-	now := time.Now()
-	for k, v := range r.Cooling {
-		if !v.After(now) {
-			delete(r.Cooling, k)
-		}
-	}
-	r.Log = slices.DeleteFunc(r.Log, func(l routeLog) bool { return l.At.Before(now.AddDate(0, 0, -max(1, r.Policy.Days))) })
-	if len(r.Log) > 500 {
-		r.Log = slices.Clone(r.Log[len(r.Log)-500:])
-	}
-	b, err := json.Marshal(r.routeData)
-	if err == nil {
-		err = a.store.SetSetting(routeKey, string(b))
-	}
-	if err != nil {
-		a.notice = err.Error()
-	}
-}
 func (s *State) routeRecord(from, to routeModel, event string) {
 	r := &s.ai.routes
 	if r.Policy.Log {
-		r.Log = append(r.Log, routeLog{time.Now(), s.ai.conv, from, to, event})
+		now := time.Now()
+		if s.ai.conv == 0 {
+			if r.unbound == nil {
+				r.unbound = make(map[int64]bool)
+			}
+			r.unbound[now.UnixNano()] = true
+		}
+		r.Log = append(r.Log, routeLog{now, s.ai.conv, from, to, event})
 	}
 	s.saveRoutes()
 }
@@ -174,11 +136,17 @@ func (r *aiRouting) cooling(m routeModel) time.Time {
 	}
 	return b
 }
-func (r *aiRouting) automatic() bool {
-	p := r.Policy
+func (s *State) routeAutoBlock() string {
+	r := &s.ai.routes
+	if r.session.Locked {
+		return s.noteText("Model locked", "当前模型已锁定")
+	}
 	now := time.Now()
 	r.session.Switches = slices.DeleteFunc(r.session.Switches, func(t time.Time) bool { return now.Sub(t) >= time.Hour })
-	return !r.session.Locked && len(r.session.Switches) < p.Hourly
+	if len(r.session.Switches) >= r.Policy.Hourly {
+		return s.noteText("Hourly limit reached", "本会话已达每小时自动切换上限")
+	}
+	return ""
 }
 func (s *State) routeAccept(q *routePrompt, auto bool) {
 	a := &s.ai
@@ -186,9 +154,15 @@ func (s *State) routeAccept(q *routePrompt, auto bool) {
 	if q != r.pending || q.source != s.routeCurrent() || !s.routeAvailable(q.target) || q.run != a.run {
 		return
 	}
-	if auto && (!r.automatic() || r.cooling(q.target).After(time.Now())) {
-		q.remaining = 0
-		return
+	if auto {
+		q.manualReason = s.routeAutoBlock()
+		if q.manualReason == "" && r.cooling(q.target).After(time.Now()) {
+			q.manualReason = s.noteText("Target model cooling down", "目标模型冷却中")
+		}
+		if q.manualReason != "" {
+			q.remaining = 0
+			return
+		}
 	}
 	var client llm.Provider
 	if q.reply != nil {
@@ -239,6 +213,15 @@ func (s *State) routeAccept(q *routePrompt, auto bool) {
 	}
 	s.routeRecord(q.source, q.target, event)
 	if q.reply != nil {
+		// Drop only the failed inference. A queued user message may be
+		// interleaved with the streamed answer and must survive the retry.
+		if first := q.run.routeStep - 1; first >= 0 && first < len(a.items) {
+			tail := slices.DeleteFunc(a.items[first:], func(item aiItem) bool { return item.kind == aiAssistant || item.kind == aiReasoning })
+			a.replaceItems(a.items[:first+len(tail)])
+			a.panel.clearAITextSelection()
+		}
+		q.run.routeStep = 0
+		q.run.text = nil
 		q.run.open = -1
 		q.run.stats.phase = aiRunWaitingModel
 		q.reply <- routeReply{client, q.target.ID, q.target.Name, s.aiEffectiveReasoningEffort()}
@@ -289,6 +272,7 @@ func (s *State) routeRetry(run *aiRun, initial routeModel) func(context.Context,
 		f := routeFailure(err)
 		result := make(chan routeReply, 1)
 		if !s.aiPost(func(st *State) {
+			st.loadRoutes()
 			a := &st.ai
 			r := &a.routes
 			p := r.Policy
@@ -363,16 +347,10 @@ func (s *State) routeRetry(run *aiRun, initial routeModel) func(context.Context,
 }
 func (s *State) routeStartCountdown(q *routePrompt) {
 	a := &s.ai
-	r := &a.routes
-	switch {
-	case !a.open || a.panel.history:
+	if !a.open || a.panel.history {
 		q.manualReason = s.noteText("Panel not active", "对话面板未显示，请手动确认")
-	case r.session.Locked:
-		q.manualReason = s.noteText("Model locked", "当前模型已锁定")
-	case !r.automatic():
-		q.manualReason = s.noteText("Hourly limit reached", "本会话已达每小时自动切换上限")
-	default:
-		q.remaining = max(1, r.Policy.Delay)
+	} else if q.manualReason = s.routeAutoBlock(); q.manualReason == "" {
+		q.remaining = max(1, a.routes.Policy.Delay)
 		s.routeCountdown(q)
 	}
 }
@@ -380,6 +358,9 @@ func (s *State) routeStartCountdown(q *routePrompt) {
 func (s *State) routeCountdown(q *routePrompt) {
 	time.AfterFunc(time.Second, func() {
 		s.aiPost(func(st *State) {
+			if q.remaining == 1 {
+				st.loadRoutes()
+			}
 			if st.ai.routes.pending != q || q.remaining <= 0 {
 				return
 			}
@@ -414,6 +395,7 @@ func (s *State) routeProbe(m routeModel) {
 		res := probe.ProbeModel(context.Background(), provider, m.Name, client, timeout)
 		s.aiPost(func(st *State) {
 			r := &st.ai.routes
+			st.loadRoutes()
 			delete(r.probing, m)
 			if r.probeGeneration != generation || !st.routeAvailable(m) {
 				return
@@ -452,7 +434,22 @@ func (r *aiRouting) nextProbe() time.Time {
 	}
 	return x.Next
 }
+
+// Use the same highest-priority window for recovery and scheduled routing.
+func (s *State) activeRouteSlot(src routeModel, now time.Time) (routing.Slot, string) {
+	p := &s.ai.routes.Policy
+	if p.Schedule != routing.Off && p.Timed.Allows(src) {
+		for _, slot := range p.Slots {
+			if period := slot.Period(now); period != "" && s.routeAvailable(slot.Target) {
+				return slot, period
+			}
+		}
+	}
+	return routing.Slot{}, ""
+}
+
 func (s *State) routeIdle() {
+	s.refreshRoutes()
 	a := &s.ai
 	r := &a.routes
 	p := r.Policy
@@ -469,11 +466,17 @@ func (s *State) routeIdle() {
 		s.routeManual()
 		return
 	}
+	slot, period := s.activeRouteSlot(src, now)
 	if x.Kind == "fail" && !x.Dismissed && p.Fail != routing.Off && s.routeAvailable(x.Original) {
 		if x.Recovered && !r.cooling(x.Original).After(now) {
 			q := &routePrompt{kind: "return", source: src, target: x.Original, reason: s.noteText("Original model check passed", "原模型可用性检测已通过")}
 			r.pending = q
 			x.Dismissed = true
+			// One prompt covers both decisions. Declining recovery must not
+			// immediately trigger a second prompt or an automatic switch.
+			if period != "" && slot.Target == x.Original {
+				x.Period = period
+			}
 			if p.Probe && p.Return {
 				s.routeStartCountdown(q)
 			}
@@ -486,27 +489,28 @@ func (s *State) routeIdle() {
 			s.routeProbe(x.Original)
 		}
 	}
-	if p.Schedule == routing.Off || !p.Timed.Allows(src) {
+	if period == "" || period == x.Period {
 		return
 	}
-	for _, slot := range p.Slots {
-		period := slot.Period(now)
-		if period == "" || !s.routeAvailable(slot.Target) {
-			continue
-		}
-		if period == x.Period {
-			return
-		}
-		x.Period = period
-		s.saveRoutes()
-		if src == slot.Target || r.cooling(slot.Target).After(now) || x.Kind == "fail" && now.Sub(x.Since) < time.Minute {
-			return
-		}
-		q := &routePrompt{kind: "time", source: src, target: slot.Target, reason: slot.Start + " – " + slot.End}
-		r.pending = q
-		if p.Schedule == routing.Auto && r.automatic() {
-			s.routeAccept(q, true)
-		}
+	// Cooldown expiry only permits a probe. Never route back to the
+	// failed original while its recovery is unconfirmed, even in Auto.
+	if x.Kind == "fail" && slot.Target == x.Original && (!x.Recovered || r.probing[x.Original]) {
 		return
 	}
+	// A temporary block must not consume the entire window. Once offered,
+	// remember the period even if the user declines the suggestion.
+	if r.cooling(slot.Target).After(now) || x.Kind == "fail" && now.Sub(x.Since) < time.Minute {
+		return
+	}
+	x.Period = period
+	s.saveRoutes()
+	if src == slot.Target || r.Policy.Schedule != p.Schedule || src != s.routeCurrent() {
+		return
+	}
+	q := &routePrompt{kind: "time", source: src, target: slot.Target, reason: slot.Start + " – " + slot.End}
+	r.pending = q
+	if p.Schedule == routing.Auto {
+		s.routeAccept(q, true)
+	}
+	return
 }
