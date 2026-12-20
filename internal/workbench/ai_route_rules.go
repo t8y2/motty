@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -327,22 +328,40 @@ func (s *State) routeRuleDialog() {
 		}
 		if ui.Button(t("Save", "保存")).Primary().Clicked() {
 			if d.result = s.routeRuleValid(*v); d.result == "" {
-				ui.After(func() {
-					if ed.draft == nil || d.index >= len(ed.draft.Rules) {
-						return
-					}
-					if d.index < 0 {
-						ed.draft.Rules = append(ed.draft.Rules, *v)
-					} else {
-						ed.draft.Rules[d.index] = *v
-					}
-					s.applyRouteChanges()
-					s.aiCloseDialog()
-				})
+				ui.After(s.saveRouteRule)
 			}
 		}
 	})
 	if dialog.Dismissed() {
 		s.aiCloseDialog()
+	}
+}
+
+func (s *State) saveRouteRule() {
+	r := &s.ai.routes
+	ed := &r.editor
+	d := &ed.rule
+	if s.ai.cfg.dialog != aiDialogRouteRule || ed.draft == nil || d.index >= len(ed.draft.Rules) {
+		return
+	}
+	before := ed.draft.Rules
+	rules := slices.Clone(before)
+	if d.index < 0 {
+		rules = append(rules, d.value)
+	} else {
+		rules[d.index] = d.value
+	}
+	ed.draft.Rules = rules
+	if !s.applyRouteChanges() {
+		ed.draft.Rules = before
+		d.result = s.noteText("Could not save rule. Please retry.", "规则保存失败，请重试。")
+		return
+	}
+	// A competing writer may already have closed the dialog in adoptRoutes.
+	if s.ai.cfg.dialog == aiDialogRouteRule {
+		s.aiCloseDialog()
+	}
+	if !reflect.DeepEqual(r.Policy.Rules, rules) {
+		s.ai.cfg.notice = s.noteText("Another window changed the rules. Your edit was not saved. Please reopen the rule.", "其他窗口已修改规则，本次修改未保存，请重新打开规则。")
 	}
 }

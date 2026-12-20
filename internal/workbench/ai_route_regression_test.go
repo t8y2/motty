@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"testing"
 	"time"
@@ -133,6 +134,7 @@ func TestAIRouteSharedWindows(t *testing.T) {
 	}
 	a, b := open(1), open(2)
 	x, y := &a.ai.routes, &b.ai.routes
+	x.Policy.Fail = routing.Auto // Locking is available only with automatic routing.
 	x.Policy.Delay = 17
 	x.Cooling["a"] = time.Now().Add(time.Hour)
 	x.session.Period = "A"
@@ -332,5 +334,110 @@ func TestAIRouteScheduledOriginalManualCheck(t *testing.T) {
 	s.routeIdle()
 	if s.routeCurrent() != b || r.pending != nil || len(r.Log) != 1 {
 		t.Fatal("expected exactly one switch")
+	}
+}
+
+// Simulate a writer in a separate process (no shared revision counter)
+// between reading the settings and the conditional write.
+func competingRouteWrite(t *testing.T, s *State, edit func(*routeData)) {
+	t.Helper()
+	r := &s.ai.routes
+	d, err := decodeRoutes(r.raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit(&d)
+	b, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok, err := s.ai.store.CompareAndSwapSetting(routeKey, r.raw, string(b))
+	if err != nil || !ok {
+		t.Fatalf("competing write: %v %v", ok, err)
+	}
+	r.nextRefresh = time.Now().Add(time.Hour)
+	r.revision = routeRevision.Load()
+}
+
+func TestAIRouteRefreshPreservesLiveSession(t *testing.T) {
+	s, a, _ := routeTestWindow(t)
+	s.ai.conv = 42
+	s.ai.settings.keepHistory = true
+	r := &s.ai.routes
+	now := time.Now()
+	r.session = routeSession{Current: a, Since: now, Next: now.Add(time.Minute), Switches: []time.Time{now}}
+	if !s.saveRoutes() {
+		t.Fatal(s.ai.notice)
+	}
+	r.session.Dismissed = true
+	r.session.Period = "declined"
+	next := now.Add(time.Hour)
+	r.session.Next = next
+	competingRouteWrite(t, s, func(d *routeData) { d.Policy.Delay++ })
+	s.loadRoutes()
+	if !r.session.Dismissed || r.session.Period != "declined" || !r.session.Next.Equal(next) {
+		t.Fatalf("lost live state: %+v", r.session)
+	}
+	competingRouteWrite(t, s, func(d *routeData) { x := d.Sessions[42]; x.Period = "remote"; d.Sessions[42] = x })
+	s.loadRoutes()
+	if r.session.Period != "remote" {
+		t.Fatal("ignored real session update")
+	}
+}
+
+func TestAIRouteMergedPolicyResetsSession(t *testing.T) {
+	s, _, _ := routeTestWindow(t)
+	s.ai.conv = 42
+	s.ai.settings.keepHistory = true
+	r := &s.ai.routes
+	r.Policy.Probe = true
+	if !s.saveRoutes() {
+		t.Fatal(s.ai.notice)
+	}
+	competingRouteWrite(t, s, func(d *routeData) { d.Policy.Schedule = routing.Off; d.Policy.Probe = false })
+	r.session.Locked = true
+	r.session.Recovered = true
+	if !s.saveRoutes() {
+		t.Fatal(s.ai.notice)
+	}
+	if r.session.Locked || r.session.Recovered || r.Sessions[42].Locked || r.Sessions[42].Recovered {
+		t.Fatal("stale session flags after merge")
+	}
+}
+
+func TestAIRouteScheduleConflict(t *testing.T) {
+	for _, mode := range []routing.Mode{routing.Auto, routing.Suggest} {
+		s, a, _ := routeTestWindow(t)
+		r := &s.ai.routes
+		r.Policy.Schedule = mode
+		if !s.saveRoutes() {
+			t.Fatal(s.ai.notice)
+		}
+		competingRouteWrite(t, s, func(d *routeData) { d.Policy.Slots[0].Target = a })
+		s.routeIdle()
+		if r.pending != nil || s.routeCurrent() != a || r.session.Period != "" || len(r.Log) != 0 {
+			t.Fatal("acted on superseded slot")
+		}
+		s.routeIdle()
+		if r.pending != nil || s.routeCurrent() != a || r.session.Period != r.Policy.Slots[0].Period(time.Now()) {
+			t.Fatal("did not reevaluate updated slot")
+		}
+	}
+}
+
+func TestAIRouteRuleConflictNotice(t *testing.T) {
+	s, _, _ := routeTestWindow(t)
+	r := &s.ai.routes
+	if !s.saveRoutes() {
+		t.Fatal(s.ai.notice)
+	}
+	draft := r.Policy
+	r.editor.draft = &draft
+	s.openRouteRule(-1)
+	r.editor.rule.value.Name = "local"
+	competingRouteWrite(t, s, func(d *routeData) { d.Policy.Rules = []routing.Rule{{Name: "other"}} })
+	s.saveRouteRule()
+	if s.ai.cfg.dialog != aiDialogNone || s.ai.cfg.notice == "" || len(r.Policy.Rules) != 1 || r.Policy.Rules[0].Name != "other" {
+		t.Fatalf("missing conflict notice or stale rules: %q %+v", s.ai.cfg.notice, r.Policy.Rules)
 	}
 }

@@ -12,7 +12,10 @@ import (
 var hitRouteTarget = tree.ID(aiPanelHits, "route-target")
 
 func (r *aiRouting) canLock() bool {
-	return r.Policy.Fail == routing.Auto || r.Policy.Schedule == routing.Auto || r.Policy.Return && r.Policy.Fail != routing.Off
+	return routeCanLock(r.Policy)
+}
+func routeCanLock(p routing.Policy) bool {
+	return p.Fail == routing.Auto || p.Schedule == routing.Auto || p.Return && p.Fail != routing.Off
 }
 func (s *State) routeModels(groups bool) []routeModel {
 	var out []routeModel

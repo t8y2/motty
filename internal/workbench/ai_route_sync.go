@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"encoding/json"
+	"maps"
 	"reflect"
 	"slices"
 	"sync/atomic"
@@ -69,6 +70,25 @@ func (s *State) loadRoutes() {
 	r.revision = revision
 }
 
+// JSON drops monotonic readings and may change the location of a timestamp.
+// Compare instants before deciding whether to replace the live session.
+func sameRouteSession(a, b routeSession) bool {
+	if !a.Since.Equal(b.Since) || !a.Next.Equal(b.Next) || !slices.EqualFunc(a.Switches, b.Switches, time.Time.Equal) {
+		return false
+	}
+	a.Since, a.Next, a.Switches = b.Since, b.Next, b.Switches
+	return reflect.DeepEqual(a, b)
+}
+
+func normalizeRouteSession(p routing.Policy, x *routeSession) {
+	if !routeCanLock(p) {
+		x.Locked = false
+	}
+	if !p.Probe {
+		x.Recovered = false
+	}
+}
+
 func (s *State) adoptRoutes(d routeData) {
 	a := &s.ai
 	r := &a.routes
@@ -89,19 +109,16 @@ func (s *State) adoptRoutes(d routeData) {
 				s.routeCancel()
 			}
 		}
-		if !r.canLock() {
-			r.session.Locked = false
-		}
-		if !d.Policy.Probe {
-			r.session.Recovered = false
-		}
 	}
-	if x, ok := d.Sessions[a.conv]; ok && a.conv != 0 && !reflect.DeepEqual(previous, x) {
+	if x, ok := d.Sessions[a.conv]; ok && a.conv != 0 && !sameRouteSession(previous, x) {
 		r.session = x
 		if a.run == nil && s.routeAvailable(x.Current) && x.Current != s.routeCurrent() {
 			s.routeCancel()
 			s.routePin(x.Current)
 		}
+	}
+	if changed {
+		normalizeRouteSession(d.Policy, &r.session)
 	}
 }
 
@@ -135,6 +152,10 @@ func mergeRoutes(base, local, latest routeData) routeData {
 		latest.Policy.Return = false
 	}
 	mergeRouteMap(base.Sessions, local.Sessions, latest.Sessions)
+	for id, x := range latest.Sessions {
+		normalizeRouteSession(latest.Policy, &x)
+		latest.Sessions[id] = x
+	}
 	mergeRouteMap(base.Cooling, local.Cooling, latest.Cooling)
 	if !latest.Policy.Cool {
 		clear(latest.Cooling)
@@ -157,16 +178,21 @@ func mergeRoutes(base, local, latest routeData) routeData {
 	return latest
 }
 
-func (s *State) saveRoutes() {
+func (s *State) saveRoutes() bool { return s.persistRoutes(false) }
+
+// A schedule decision depends on the whole snapshot. On conflict discard
+// that decision instead of merging an obsolete period into the new policy.
+func (s *State) persistRoutes(schedule bool) bool {
 	a := &s.ai
 	r := &a.routes
 	if !r.loaded || a.store == nil {
-		return
-	}
-	if a.conv != 0 && a.settings.keepHistory {
-		r.Sessions[a.conv] = r.session
+		return false
 	}
 	d := r.routeData
+	if a.conv != 0 && a.settings.keepHistory {
+		d.Sessions = maps.Clone(r.Sessions)
+		d.Sessions[a.conv] = r.session
+	}
 	old := r.raw
 	var base, local routeData
 	for attempt := 0; attempt < 4; attempt++ {
@@ -183,12 +209,12 @@ func (s *State) saveRoutes() {
 		b, err := json.Marshal(d)
 		if err != nil {
 			a.notice = err.Error()
-			return
+			return false
 		}
 		ok, err := a.store.CompareAndSwapSetting(routeKey, old, string(b))
 		if err != nil {
 			a.notice = err.Error()
-			return
+			return false
 		}
 		if ok {
 			if attempt == 0 {
@@ -202,17 +228,20 @@ func (s *State) saveRoutes() {
 			if rev := routeRevision.Add(1); rev == r.revision+1 {
 				r.revision = rev
 			}
-			return
+			return true
+		}
+		if schedule {
+			return false
 		}
 		old, _, err = a.store.Setting(routeKey)
 		if err != nil {
 			a.notice = err.Error()
-			return
+			return false
 		}
 		latest, err := decodeRoutes(old)
 		if err != nil {
 			a.notice = err.Error()
-			return
+			return false
 		}
 		// Retry with the original delta, not changes adopted from a previous
 		// competing writer.
@@ -223,4 +252,5 @@ func (s *State) saveRoutes() {
 		d = mergeRoutes(base, local, latest)
 	}
 	a.notice = s.noteText("Routing changed in another window. Please retry.", "其他窗口正在修改路由，请重试。")
+	return false
 }

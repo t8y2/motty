@@ -244,11 +244,11 @@ func (s *State) paintRoutes(page *settingsPage) {
 		return
 	}
 }
-func (s *State) applyRouteChanges() {
+func (s *State) applyRouteChanges() bool {
 	r := &s.ai.routes
 	p := r.editor.draft
 	if p == nil || reflect.DeepEqual(*p, r.Policy) {
-		return
+		return true
 	}
 	if !p.Probe {
 		p.Return = false
@@ -262,20 +262,13 @@ func (s *State) applyRouteChanges() {
 	b, _ := json.Marshal(p)
 	var next routing.Policy
 	if json.Unmarshal(b, &next) != nil {
-		return
+		return false
 	}
+	previous := r.Policy
 	r.Policy = next
-	reset := func(x *routeSession) {
-		if !r.canLock() {
-			x.Locked = false
-		}
-		if !p.Probe {
-			x.Recovered = false
-		}
-	}
-	reset(&r.session)
+	normalizeRouteSession(next, &r.session)
 	for id, v := range r.Sessions {
-		reset(&v)
+		normalizeRouteSession(next, &v)
 		r.Sessions[id] = v
 	}
 	if q := r.pending; q != nil {
@@ -285,5 +278,9 @@ func (s *State) applyRouteChanges() {
 			s.routePause()
 		}
 	}
-	s.saveRoutes()
+	if !s.saveRoutes() {
+		r.Policy = previous
+		return false
+	}
+	return true
 }

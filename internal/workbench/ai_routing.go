@@ -492,8 +492,13 @@ func (s *State) routeIdle() {
 	if r.cooling(slot.Target).After(now) || x.Kind == "fail" && now.Sub(x.Since) < time.Minute {
 		return
 	}
+	oldPeriod := x.Period
 	x.Period = period
-	s.saveRoutes()
+	if !s.persistRoutes(true) {
+		x.Period = oldPeriod
+		s.loadRoutes()
+		return
+	}
 	if src == slot.Target || r.Policy.Schedule != p.Schedule || src != s.routeCurrent() {
 		return
 	}
