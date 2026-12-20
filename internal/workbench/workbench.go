@@ -4975,6 +4975,8 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 		}
 		if pendingGroup != 0 {
 			_ = state.deck.SetWorkspaceGroup(workspaceID, pendingGroup)
+			state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
+			state.chrome.geometry.valid = false
 		}
 	}
 	session := state.bindSessionToPane(workspaceID, paneID, host, address, title, conn, command, relay)

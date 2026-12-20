@@ -717,6 +717,8 @@ func (state *State) dropTab(drag tabDrag) {
 		}
 		newPlace, hasNewPlace := state.settingsPlaceAfterWorkspaceDrop(drag.drop, drag.workspace)
 		if state.deck.MoveWorkspace(drag.workspace, final) == nil {
+			state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
+			state.chrome.geometry.valid = false
 			if state.tabOrientation == tabsHorizontal && !drag.outside {
 				state.tabLanding = hitTabList.At(int(drag.workspace))
 			}

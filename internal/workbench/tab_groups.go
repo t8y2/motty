@@ -103,28 +103,11 @@ type horizontalBarItem struct {
 	deckIndex  int // index in state.workspaceTabs (for workspace/group start)
 }
 
-// horizontalSettingsPlace returns the settings tab's insertion gap among base
-// tabs, snapping past the end of any tab group so settings never splits a group.
-func (state *State) horizontalSettingsPlace() int {
-	place := state.settingsTabPlace()
-	if place <= 0 || place >= len(state.workspaceTabs) {
-		return place
-	}
-	left := state.workspaceTabs[place-1].GroupID
-	if left == 0 || left != state.workspaceTabs[place].GroupID {
-		return place
-	}
-	for place < len(state.workspaceTabs) && state.workspaceTabs[place].GroupID == left {
-		place++
-	}
-	return place
-}
-
 // horizontalBarItems builds the ordered list of visible items in the horizontal
 // tab bar, collapsing hidden group members behind their group pill.
 func (state *State) horizontalBarItems() []horizontalBarItem {
 	items := state.chrome.barItemsScratch[:0]
-	settingsPlace := state.horizontalSettingsPlace()
+	settingsPlace := state.settingsTabPlace()
 	settingsEmitted := false
 	if settingsPlace == 0 {
 		items = append(items, horizontalBarItem{kind: barItemSettings, tabIndex: 0})
@@ -538,13 +521,15 @@ func (state *State) newTabInGroup(groupID layoutcore.TabGroupID) {
 		state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
 		state.chrome.geometry.valid = false
 	}
-	state.pendingTabGroup = groupID
 	if state.terminalOnly {
+		state.pendingTabGroup = groupID
+		defer func() { state.pendingTabGroup = 0 }()
 		state.openLocalTerminal()
 		state.pendingFocus = state.activeTerminalFocusHit()
-	} else {
-		state.openConnectPicker()
+		return
 	}
+	state.openConnectPicker()
+	state.commandPalette.tabGroup = groupID
 }
 
 // groupedHorizontalTabDrop calculates the drop target on the horizontal tab bar

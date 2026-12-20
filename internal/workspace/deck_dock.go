@@ -23,6 +23,34 @@ func (deck *Deck) MoveWorkspace(id WorkspaceID, index int) error {
 		copy(deck.workspaces[from:index], deck.workspaces[from+1:index+1])
 	}
 	deck.workspaces[index] = moved
+	if len(deck.groups) > 0 {
+		deck.normalizeGroups()
+	}
+	return nil
+}
+
+// ReorderWorkspaces reorders all workspaces atomically to match order
+// (which must be a permutation of the deck's workspaces) and preserves
+// tab-group contiguity.
+func (deck *Deck) ReorderWorkspaces(order []WorkspaceID) error {
+	if len(order) != len(deck.workspaces) {
+		return ErrWorkspaceNotFound
+	}
+	reordered := make([]workspaceRecord, 0, len(order))
+	seen := make(map[WorkspaceID]bool, len(order))
+	for _, id := range order {
+		if seen[id] {
+			return ErrInvalidLayout
+		}
+		idx := deck.workspaceIndex(id)
+		if idx < 0 {
+			return ErrWorkspaceNotFound
+		}
+		seen[id] = true
+		reordered = append(reordered, deck.workspaces[idx])
+	}
+	deck.workspaces = reordered
+	deck.normalizeGroups()
 	return nil
 }
 

@@ -13,6 +13,7 @@ import (
 	"github.com/vivaui/viva/ui"
 
 	"motty/internal/fuzzy"
+	layoutcore "motty/internal/workspace"
 )
 
 // commandPaletteHits is the place of the controls this file paints.
@@ -114,6 +115,7 @@ type commandPalette struct {
 	// switchSession is the session the connect picker chooses a replacement
 	// for (see switch_connection.go); zero is the picker of a new tab.
 	switchSession uint32
+	tabGroup      layoutcore.TabGroupID
 	// localShells expands the Local Terminal row into the shells this computer
 	// can run, inside the same searchable new-tab list. It is opened from the
 	// saved preference and written back through setLocalShellsExpanded.
@@ -162,6 +164,7 @@ type commandPalette struct {
 func (state *State) openCommandPalette() {
 	state.commandPalette.connect, state.commandPalette.snippets, state.commandPalette.workspaces, state.commandPalette.localShells = false, false, false, false
 	state.commandPalette.switchSession = 0
+	state.commandPalette.tabGroup = 0
 	state.modal = modalCommandPalette
 	state.commandPalette.search = text.Editor{}
 	state.commandPalette.query = ""
@@ -181,6 +184,7 @@ func (state *State) closeCommandPalette() {
 	}
 	state.commandPalette.connect, state.commandPalette.snippets, state.commandPalette.workspaces, state.commandPalette.localShells = false, false, false, false
 	state.commandPalette.switchSession = 0
+	state.commandPalette.tabGroup = 0
 	state.modal = modalNone
 	state.commandPalette.search = text.Editor{}
 	state.commandPalette.query = ""
@@ -721,6 +725,7 @@ func (state *State) clickCommandPalette(id gfx.ID) {
 		// The pencil of a host row opens the host for editing instead of
 		// connecting: the palette closes and the edit dialog takes over.
 		if id.Scope() == hitConnectPickEdit {
+			state.commandPalette.tabGroup = 0
 			state.openEditHostID(uint32(item(id)))
 			return
 		}
@@ -744,8 +749,11 @@ func (state *State) executeCommandPalette(visible int) {
 	entry := &palette.entries[palette.visible[visible]]
 	if entry.quickConnect != nil {
 		conn := *entry.quickConnect
+		groupID := palette.tabGroup
 		state.closeCommandPalette()
 		state.pendingWorkspace, state.pendingPane = 0, 0
+		state.pendingTabGroup = groupID
+		defer func() { state.pendingTabGroup = 0 }()
 		state.connectParsedInNewTab(conn)
 		if state.modal == modalNone && state.terminalPage() && state.pendingFocus.IsZero() {
 			state.returnKeyboardToTerminal()
@@ -753,6 +761,7 @@ func (state *State) executeCommandPalette(visible int) {
 		return
 	}
 	if entry.newHost {
+		palette.tabGroup = 0
 		state.openNewHostFromTarget(palette.rawQuery)
 		return
 	}
@@ -772,11 +781,14 @@ func (state *State) executeCommandPalette(visible int) {
 		return
 	}
 	switching, switchSession := palette.switching(), palette.switchSession
+	groupID := palette.tabGroup
 	state.closeCommandPalette()
 	if switching {
 		state.chooseSwitchConnection(switchSession, target)
 		return
 	}
+	state.pendingTabGroup = groupID
+	defer func() { state.pendingTabGroup = 0 }()
 	// The entry stands for the row rather than being it, so the row's icon stays
 	// still: only a click on the row itself plays its motion.
 	state.click(target, false)

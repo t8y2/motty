@@ -91,16 +91,26 @@ func (state *State) settingsTabPlace() int {
 	if !state.settingsTabShown() {
 		return -1
 	}
+	place := state.baseTabCount()
 	switch state.settingsTabAnchor.kind {
 	case windowTabStart:
-		return 0
+		place = 0
 	case windowTabNone:
-		return state.baseTabCount()
+		place = state.baseTabCount()
+	default:
+		if index := state.baseTabIndex(state.settingsTabAnchor); index >= 0 {
+			place = index + 1
+		}
 	}
-	if index := state.baseTabIndex(state.settingsTabAnchor); index >= 0 {
-		return index + 1
+	if state.tabOrientation == tabsHorizontal && place > 0 && place < len(state.workspaceTabs) {
+		left := state.workspaceTabs[place-1].GroupID
+		if left != 0 && left == state.workspaceTabs[place].GroupID {
+			for place < len(state.workspaceTabs) && state.workspaceTabs[place].GroupID == left {
+				place++
+			}
+		}
 	}
-	return state.baseTabCount()
+	return place
 }
 
 // windowTabCount is how many tabs the bar shows in the current orientation.

@@ -72,6 +72,7 @@ func (state *State) openConnectPickerFor(switchSession uint32) {
 	}
 	state.commandPalette.connect, state.commandPalette.snippets = true, false
 	state.commandPalette.workspaces, state.commandPalette.switchSession = false, switchSession
+	state.commandPalette.tabGroup = 0
 	// The shells list opens the way the user left it: expanding it is a choice
 	// that outlives one opening of the picker.
 	state.commandPalette.localShells = state.localShellsExpanded

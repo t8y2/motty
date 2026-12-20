@@ -119,7 +119,12 @@ func copySessionToTab(state *State, workspace layoutcore.WorkspaceID, session *S
 		copied.customTitle = true
 	}
 	if duplicate := state.deck.ActiveWorkspace(); duplicate != 0 {
-		_ = state.deck.MoveWorkspace(duplicate, index+1)
+		sourceGroup := state.deck.WorkspaceGroup(workspace)
+		if err := state.deck.MoveWorkspaceToSlot(duplicate, index+1, sourceGroup); err != nil {
+			_ = state.deck.MoveWorkspace(duplicate, index+1)
+		}
+		state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
+		state.chrome.geometry.valid = false
 		state.rebuildTabOptions()
 		state.save()
 	}

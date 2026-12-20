@@ -207,6 +207,60 @@ func TestDeckTabGroupDTORoundTripAndNormalization(t *testing.T) {
 	}
 }
 
+func TestDeckMoveWorkspaceAndReorderPreserveGroupContiguity(t *testing.T) {
+	var deck Deck
+	w1, _, _ := deck.Create("one")
+	w2, _, _ := deck.Create("two")
+	w3, _, _ := deck.Create("three")
+	w4, _, _ := deck.Create("four")
+
+	g1, err := deck.CreateTabGroup("G1", "#2aa198", w1, w2)
+	if err != nil {
+		t.Fatalf("CreateTabGroup: %v", err)
+	}
+
+	// Moving an ungrouped tab into the middle of g1 must preserve contiguity.
+	if err := deck.MoveWorkspace(w3, 1); err != nil {
+		t.Fatalf("MoveWorkspace w3->1: %v", err)
+	}
+	if err := deck.Validate(); err != nil {
+		t.Fatalf("Validate after MoveWorkspace w3->1: %v", err)
+	}
+	if restored, err := RestoreDeck(deck.DTO()); err != nil || restored.Validate() != nil {
+		t.Fatalf("RestoreDeck after MoveWorkspace w3->1: err=%v validate=%v", err, restored.Validate())
+	}
+
+	// Moving a grouped tab away from its group must also preserve contiguity.
+	if err := deck.MoveWorkspace(w1, 3); err != nil {
+		t.Fatalf("MoveWorkspace w1->3: %v", err)
+	}
+	if err := deck.Validate(); err != nil {
+		t.Fatalf("Validate after MoveWorkspace w1->3: %v", err)
+	}
+
+	// Atomic ReorderWorkspaces with a split group permutation must normalize cleanly.
+	if err := deck.ReorderWorkspaces([]WorkspaceID{w1, w3, w2, w4}); err != nil {
+		t.Fatalf("ReorderWorkspaces: %v", err)
+	}
+	if err := deck.Validate(); err != nil {
+		t.Fatalf("Validate after ReorderWorkspaces: %v", err)
+	}
+	if members := deck.TabGroupMembers(g1, nil); !slices.Equal(members, []WorkspaceID{w1, w2}) {
+		t.Fatalf("g1 members after ReorderWorkspaces = %v, want [%d %d]", members, w1, w2)
+	}
+	if restored, err := RestoreDeck(deck.DTO()); err != nil || restored.Validate() != nil {
+		t.Fatalf("RestoreDeck after ReorderWorkspaces: err=%v validate=%v", err, restored.Validate())
+	}
+
+	// Invalid permutations are rejected.
+	if err := deck.ReorderWorkspaces([]WorkspaceID{w1, w2}); err != ErrWorkspaceNotFound {
+		t.Fatalf("ReorderWorkspaces short slice err = %v, want ErrWorkspaceNotFound", err)
+	}
+	if err := deck.ReorderWorkspaces([]WorkspaceID{w1, w1, w3, w4}); err != ErrInvalidLayout {
+		t.Fatalf("ReorderWorkspaces duplicate err = %v, want ErrInvalidLayout", err)
+	}
+}
+
 func workspaceOrderIDs(deck *Deck) []WorkspaceID {
 	tabs := deck.Workspaces(nil)
 	ids := make([]WorkspaceID, len(tabs))

@@ -429,3 +429,315 @@ func TestHorizontalTabGroupPersistsAcrossRestart(t *testing.T) {
 		t.Fatalf("reloaded group member count = %d, want 2", len(members))
 	}
 }
+
+func TestDuplicateGroupedTabPreservesContiguityAndRestore(t *testing.T) {
+	_, options := newWorld(t)
+	options.Invalidate = func() {}
+	state := New(options)
+
+	host := state.hosts[0]
+	if state.newHostSession(host) == nil {
+		t.Fatal("failed to open first host session")
+	}
+	w1 := state.deck.ActiveWorkspace()
+	if state.newHostSession(host) == nil {
+		t.Fatal("failed to open second host session")
+	}
+	w2 := state.deck.ActiveWorkspace()
+
+	gid, err := state.deck.CreateTabGroup("Cluster", tabGroupColors[0], w1, w2)
+	if err != nil {
+		t.Fatalf("CreateTabGroup: %v", err)
+	}
+	state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
+
+	if !state.duplicateTab(w1) {
+		t.Fatal("duplicateTab(w1) returned false")
+	}
+	dup := state.deck.ActiveWorkspace()
+	if dup == 0 || dup == w1 || dup == w2 {
+		t.Fatalf("unexpected duplicated workspace id = %d", dup)
+	}
+	if err := state.deck.Validate(); err != nil {
+		t.Fatalf("deck.Validate after duplicateTab: %v", err)
+	}
+	gotOrder := make([]layoutcore.WorkspaceID, len(state.workspaceTabs))
+	for i, tab := range state.workspaceTabs {
+		gotOrder[i] = tab.ID
+	}
+	wantOrder := []layoutcore.WorkspaceID{w1, dup, w2}
+	if !slices.Equal(gotOrder, wantOrder) {
+		t.Fatalf("workspace order = %v, want %v", gotOrder, wantOrder)
+	}
+	if state.deck.WorkspaceGroup(dup) != gid {
+		t.Fatalf("duplicated tab group = %d, want %d", state.deck.WorkspaceGroup(dup), gid)
+	}
+	state.save()
+	state.Close()
+
+	reloaded := New(options)
+	defer reloaded.Close()
+	if err := reloaded.deck.Validate(); err != nil {
+		t.Fatalf("reloaded deck.Validate: %v", err)
+	}
+	groups := reloaded.deck.TabGroups(nil)
+	if len(groups) != 1 || groups[0].Title != "Cluster" {
+		t.Fatalf("reloaded groups = %+v, want Cluster", groups)
+	}
+	if members := reloaded.deck.TabGroupMembers(groups[0].ID, nil); len(members) != 3 {
+		t.Fatalf("reloaded group members = %v, want 3", members)
+	}
+}
+
+func TestVerticalReorderPreservesHorizontalGroupContiguity(t *testing.T) {
+	_, options := newWorld(t)
+	options.Invalidate = func() {}
+	state := New(options)
+
+	hostA := state.hosts[0]
+	hostB := addStreamHost(state, Host{Label: "Host B", Address: "10.0.0.2", Port: 22, User: "root", Protocol: protocolSSH})
+	if state.newHostSession(hostA) == nil {
+		t.Fatal("open hostA #1")
+	}
+	w1 := state.deck.ActiveWorkspace()
+	if state.newHostSession(hostA) == nil {
+		t.Fatal("open hostA #2")
+	}
+	w2 := state.deck.ActiveWorkspace()
+	if state.newHostSession(hostB) == nil {
+		t.Fatal("open hostB")
+	}
+	w3 := state.deck.ActiveWorkspace()
+
+	gid, err := state.deck.CreateTabGroup("Prod", tabGroupColors[1], w1, w2)
+	if err != nil {
+		t.Fatalf("CreateTabGroup: %v", err)
+	}
+	state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
+
+	// Switch to vertical tabs and drag ungrouped w3 into boundary 1 (between w1 and w2).
+	state.setTabOrientation(tabsVertical)
+	state.dropTab(tabDrag{
+		workspace: w3,
+		drop:      tabDrop{kind: dropReorder, boundary: 1},
+	})
+	if err := state.deck.Validate(); err != nil {
+		t.Fatalf("Validate after ungrouped vertical drop: %v", err)
+	}
+
+	// Enable vertical host grouping and exercise moveWorkspaceUnit & reorderVerticalTabGroup.
+	state.setVerticalTabsGrouping(true)
+	state.rebuildVerticalTabGroups(false)
+	state.moveWorkspaceUnit([]layoutcore.WorkspaceID{w3}, 1)
+	if err := state.deck.Validate(); err != nil {
+		t.Fatalf("Validate after moveWorkspaceUnit: %v", err)
+	}
+	state.rebuildVerticalTabGroups(false)
+	state.reorderVerticalTabGroup(w2, 0)
+	if err := state.deck.Validate(); err != nil {
+		t.Fatalf("Validate after reorderVerticalTabGroup: %v", err)
+	}
+
+	state.save()
+	state.Close()
+
+	reloaded := New(options)
+	defer reloaded.Close()
+	if err := reloaded.deck.Validate(); err != nil {
+		t.Fatalf("reloaded deck.Validate: %v", err)
+	}
+	reloaded.setTabOrientation(tabsHorizontal)
+	groups := reloaded.deck.TabGroups(nil)
+	if len(groups) != 1 || groups[0].Title != "Prod" || groups[0].ID != gid {
+		t.Fatalf("reloaded groups = %+v, want Prod (%d)", groups, gid)
+	}
+	if members := reloaded.deck.TabGroupMembers(groups[0].ID, nil); len(members) != 2 {
+		t.Fatalf("reloaded group members = %v, want 2", members)
+	}
+}
+
+func TestNewTabInGroupCanceledPickerDoesNotCaptureLaterConnection(t *testing.T) {
+	_, options := newWorld(t)
+	options.Invalidate = func() {}
+	state := New(options)
+	defer state.Close()
+
+	host := state.hosts[0]
+	if state.newHostSession(host) == nil {
+		t.Fatal("open initial host")
+	}
+	w1 := state.deck.ActiveWorkspace()
+	gid, err := state.deck.CreateTabGroup("Dev", tabGroupColors[2], w1)
+	if err != nil {
+		t.Fatalf("CreateTabGroup: %v", err)
+	}
+	state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
+
+	// Open "New Tab in Group" connect picker, then cancel it.
+	state.newTabInGroup(gid)
+	if state.modal != modalCommandPalette || state.commandPalette.tabGroup != gid {
+		t.Fatalf("picker state = modal:%v tabGroup:%d, want commandPalette & %d", state.modal, state.commandPalette.tabGroup, gid)
+	}
+	state.dismissCommandPalette()
+	if state.commandPalette.tabGroup != 0 || state.pendingTabGroup != 0 {
+		t.Fatalf("after dismiss: palette.tabGroup=%d pendingTabGroup=%d, want 0/0", state.commandPalette.tabGroup, state.pendingTabGroup)
+	}
+
+	// Opening an unrelated host later must NOT join gid.
+	if state.newHostSession(host) == nil {
+		t.Fatal("open unrelated host after cancel")
+	}
+	unrelated := state.deck.ActiveWorkspace()
+	if got := state.deck.WorkspaceGroup(unrelated); got != 0 {
+		t.Fatalf("unrelated host after canceled picker joined group %d, want 0", got)
+	}
+
+	// Normal selection path: pick the saved host inside the picker -> joins gid.
+	state.newTabInGroup(gid)
+	state.refreshCommandPalette()
+	hostTarget := hitConnectPickList.At(int(host.ID))
+	findHostInPicker := func() int {
+		for i, entryIdx := range state.commandPalette.visible {
+			if state.commandPalette.entries[entryIdx].target == hostTarget {
+				return i
+			}
+		}
+		return -1
+	}
+	pickIndex := findHostInPicker()
+	for attempts := 0; pickIndex < 0 && attempts < 16; attempts++ {
+		expanded := false
+		for i, entryIdx := range state.commandPalette.visible {
+			entry := state.commandPalette.entries[entryIdx]
+			if entry.folds() && !entry.expanded {
+				state.executeCommandPalette(i)
+				if state.commandPalette.tabGroup != gid {
+					t.Fatalf("expanding folder in picker cleared tabGroup: got %d, want %d", state.commandPalette.tabGroup, gid)
+				}
+				expanded = true
+				break
+			}
+		}
+		if !expanded {
+			break
+		}
+		state.refreshCommandPalette()
+		pickIndex = findHostInPicker()
+	}
+	if pickIndex < 0 {
+		t.Fatalf("saved host %d not found in connect picker", host.ID)
+	}
+	state.executeCommandPalette(pickIndex)
+	grouped := state.deck.ActiveWorkspace()
+	if got := state.deck.WorkspaceGroup(grouped); got != gid {
+		t.Fatalf("picked host group = %d, want %d", got, gid)
+	}
+	if state.pendingTabGroup != 0 || state.commandPalette.tabGroup != 0 {
+		t.Fatalf("after pick: pendingTabGroup=%d palette.tabGroup=%d, want 0/0", state.pendingTabGroup, state.commandPalette.tabGroup)
+	}
+
+	// A subsequent unrelated connection still stays ungrouped.
+	if state.newHostSession(host) == nil {
+		t.Fatal("open second unrelated host")
+	}
+	if got := state.deck.WorkspaceGroup(state.deck.ActiveWorkspace()); got != 0 {
+		t.Fatalf("subsequent unrelated host joined group %d, want 0", got)
+	}
+}
+
+func TestTabNumbersAndShortcutsMatchAcrossExpandedAndCollapsedGroups(t *testing.T) {
+	options := freshOptions(t)
+	options.Invalidate = func() {}
+	state := New(options)
+	defer state.Close()
+
+	state.setTabNumbers(true)
+	w1 := addTestWorkspaceTab(t, state, "alpha")
+	w2 := addTestWorkspaceTab(t, state, "beta")
+	gid, err := state.deck.CreateTabGroup("Ops", tabGroupColors[0], w1, w2)
+	if err != nil {
+		t.Fatalf("CreateTabGroup: %v", err)
+	}
+	state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
+	state.Click(hitSettings)
+
+	var canvas gfx.Canvas
+	paint := func() {
+		canvas = gfx.Canvas{}
+		state.Paint(&canvas, gfx.Size{Width: 1200, Height: 800})
+	}
+	tabNumFor := func(id gfx.ID) string {
+		for _, tab := range state.chrome.bar.tabs {
+			if tab.id == id {
+				return tab.number
+			}
+		}
+		return ""
+	}
+
+	// Expanded group [w1, w2] + Settings -> numbers must be 1, 2, 3 (not 4 for Settings).
+	paint()
+	if got := tabNumFor(hitTabList.At(int(w1))); got != "1" {
+		t.Fatalf("w1 number = %q, want 1", got)
+	}
+	if got := tabNumFor(hitTabList.At(int(w2))); got != "2" {
+		t.Fatalf("w2 number = %q, want 2", got)
+	}
+	if got := tabNumFor(hitSettingsTab); got != "3" {
+		t.Fatalf("settings number after 2-tab expanded group = %q, want 3", got)
+	}
+	state.activateWorkspace(w1)
+	if !state.activateTopTab(2) || !state.settingsTabActive() {
+		t.Fatal("shortcut 3 (index 2) did not activate settings tab")
+	}
+
+	// Add ungrouped w3 and anchor settings at the end: [w1(1), w2(2), w3(3), Settings(4)].
+	w3 := addTestWorkspaceTab(t, state, "gamma")
+	state.settingsTabAnchor = windowTab{kind: windowTabNone}
+	paint()
+	if got := tabNumFor(hitTabList.At(int(w3))); got != "3" {
+		t.Fatalf("w3 number (expanded) = %q, want 3", got)
+	}
+	if got := tabNumFor(hitSettingsTab); got != "4" {
+		t.Fatalf("settings number (expanded) = %q, want 4", got)
+	}
+
+	// Collapse g1: visible w3 still displays 3, Settings still displays 4.
+	state.activateWorkspace(w3)
+	_ = state.deck.SetTabGroupCollapsed(gid, true)
+	state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
+	state.chrome.geometry.valid = false
+	paint()
+	if got := tabNumFor(hitTabList.At(int(w3))); got != "3" {
+		t.Fatalf("w3 number (collapsed) = %q, want 3", got)
+	}
+	if got := tabNumFor(hitSettingsTab); got != "4" {
+		t.Fatalf("settings number (collapsed) = %q, want 4", got)
+	}
+	if !state.activateTopTab(3) || !state.settingsTabActive() {
+		t.Fatal("shortcut 4 (index 3) did not activate settings tab with collapsed group")
+	}
+	if !state.activateTopTab(2) || state.deck.ActiveWorkspace() != w3 {
+		t.Fatal("shortcut 3 (index 2) did not activate w3 with collapsed group")
+	}
+	if !state.activateTopTab(0) || state.deck.ActiveWorkspace() != w1 {
+		t.Fatal("shortcut 1 (index 0) did not activate w1 inside collapsed group")
+	}
+	if g, ok := state.deck.TabGroup(gid); !ok || g.Collapsed {
+		t.Fatalf("activating w1 via shortcut 1 did not auto-expand group: %+v ok=%v", g, ok)
+	}
+
+	// Settings anchored after w1 (inside [w1, w2]) snaps past w2 consistently across
+	// settingsTabPlace(), horizontalBarItems(), and activateTopTab().
+	state.settingsTabAnchor = windowTab{kind: windowTabWorkspace, id: uint32(w1)}
+	if got := state.settingsTabPlace(); got != 2 {
+		t.Fatalf("settingsTabPlace anchored at w1 = %d, want 2 (snapped past w2)", got)
+	}
+	paint()
+	if got := tabNumFor(hitSettingsTab); got != "3" {
+		t.Fatalf("settings number anchored inside group = %q, want 3", got)
+	}
+	if !state.activateTopTab(2) || !state.settingsTabActive() {
+		t.Fatal("shortcut 3 did not activate snapped settings tab")
+	}
+}

@@ -542,9 +542,9 @@ func (state *State) moveWorkspaceUnit(unit []layoutcore.WorkspaceID, before int)
 		insertAt = len(order)
 	}
 	order = slices.Insert(order, insertAt, unit...)
-	for index, id := range order {
-		_ = state.deck.MoveWorkspace(id, index)
-	}
+	_ = state.deck.ReorderWorkspaces(order)
+	state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
+	state.chrome.geometry.valid = false
 }
 
 func (state *State) visualWorkspaceTabs() []layoutcore.WorkspaceInfo {
@@ -590,9 +590,9 @@ func (state *State) reorderVerticalTabGroup(source layoutcore.WorkspaceID, bound
 		for index, slot := range group.members[:group.count] {
 			order[slot] = members[index]
 		}
-		for index, id := range order[:len(state.workspaceTabs)] {
-			_ = state.deck.MoveWorkspace(id, index)
-		}
+		_ = state.deck.ReorderWorkspaces(order[:len(state.workspaceTabs)])
+		state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
+		state.chrome.geometry.valid = false
 		return true
 	}
 	return false
