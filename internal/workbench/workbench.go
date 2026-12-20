@@ -20,6 +20,7 @@ import (
 	"motty/internal/i18n"
 	"motty/internal/localshell"
 	"motty/internal/sessionlog"
+	"motty/internal/sftpclient"
 	"motty/internal/sshbrowser"
 	"motty/internal/sshconn"
 	"motty/internal/systemproxy"
@@ -1414,6 +1415,7 @@ type State struct {
 	// a surface keeps the sizes for the session.
 	remoteColumnWidths [6]remoteTableColumnWidths
 	edits              externalEdits
+	editCopyNames      sftpclient.LocalCopyNames
 	// fontSizeText is the font size as the settings page shows it, for fontSizeShown.
 	fontSizeText         string
 	fontSizeShown        float32

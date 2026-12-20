@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -35,6 +37,35 @@ func SafeLocalName(remote string) string {
 // SafeLocalComponent makes the entire name a single local path component,
 // including when it contains separators.
 func SafeLocalComponent(name string) string {
+	base, extension := safeLocalParts(name, localNameLimit)
+	return base + extension
+}
+
+// LocalCopyNames suggests distinct names for snapshots requested from one
+// window, including repeated saves in the same second. The destination still
+// needs exclusive creation: it may already exist or the user may rename it.
+type LocalCopyNames struct {
+	stamp    string
+	sequence int
+}
+
+// Suggest returns the file name and the save dialog's extension without a dot.
+func (names *LocalCopyNames) Suggest(remote string, at time.Time) (string, string) {
+	stamp := at.Format("_20060102_150405")
+	if stamp != names.stamp {
+		names.stamp, names.sequence = stamp, 0
+	}
+	names.sequence++
+	if names.sequence > 1 {
+		stamp += "_" + strconv.Itoa(names.sequence)
+	}
+	base, extension := safeLocalParts(path.Base(remote), localNameLimit-len(stamp))
+	return base + stamp + extension, strings.TrimPrefix(extension, ".")
+}
+
+// Reserve room for any suffix before truncating the stem. Keep the original
+// extension separate so a dotfile such as .env has no default extension.
+func safeLocalParts(name string, limit int) (string, string) {
 	var out strings.Builder
 	for _, r := range name {
 		switch {
@@ -56,22 +87,22 @@ func SafeLocalComponent(name string) string {
 	// application: a_b_c~1a2b3c.txt, not a_b_c.txt~1a2b3c.
 	extension := path.Ext(clean)
 	base := strings.TrimSuffix(clean, extension)
-	if base == "" || len(extension) >= localNameLimit {
+	if base == "" || len(extension) >= limit {
 		base, extension = clean, ""
 	}
-	if truncated := truncateLocalName(base, localNameLimit-len(extension)); truncated != base {
+	if truncated := truncateLocalName(base, limit-len(extension)); truncated != base {
 		base, changed = truncated, true
 	}
 	if !changed {
-		return base + extension
+		return base, extension
 	}
 	digest := sha256.Sum256([]byte(name))
 	suffix := "~" + hex.EncodeToString(digest[:3])
-	if len(extension) >= localNameLimit-len(suffix) {
+	if len(extension) >= limit-len(suffix) {
 		base, extension = clean, ""
 	}
-	base = truncateLocalName(base, localNameLimit-len(suffix)-len(extension))
-	return base + suffix + extension
+	base = truncateLocalName(base, limit-len(suffix)-len(extension))
+	return base + suffix, extension
 }
 
 // reservedLocalName reports whether Windows would treat the name as a device
