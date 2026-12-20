@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/vivaui/viva/app"
@@ -124,6 +125,213 @@ func TestMainWindowTargetSelectorPaintsInMainWindow(t *testing.T) {
 			t.Fatal("clicking the main window's target selector did not open its list")
 		}
 	})
+}
+
+// A detached assistant can be narrow, 520 by 720 here. The target selector
+// keeps its own chip inside the message box rather than stretching over it, and
+// its hit area lies wholly in the window so a click there opens the host list:
+// the same paint path #3550 fixed, at the size where the composer is smallest.
+func TestDetachedAssistantTargetSelectorInNarrowWindow(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, _ *remoteWindowHost) {
+		state, _, _ := newModuleWindowTestState(t, application)
+		withModel(t, state)
+		addReadyTargetSession(t, state, 1, "alpha", "10.0.0.1")
+		addReadyTargetSession(t, state, 2, "beta", "10.0.0.2")
+		state.setAIPanelOpen(true)
+		if !state.detachSidePanelAt(sidePanelAssistant, nil) {
+			t.Fatal("the assistant panel did not detach")
+		}
+		win := state.moduleWindows.panels[sidePanelAssistant]
+		if win == nil || win.closed {
+			t.Fatal("the detached assistant window was not recorded")
+		}
+		size := gfx.Size{Width: 520, Height: 720}
+		view, err := headless.Open(win.config(520, 720, nil), nil, headless.Options{Scale: 1})
+		if err != nil {
+			t.Fatalf("headless.Open detached assistant: %v", err)
+		}
+		defer view.Close()
+		if err := view.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		composer := state.ai.panel.composer
+		trigger, ok := detachedHitByID(view, hitAITarget)
+		if !ok || trigger.Bounds.Width <= 0 {
+			t.Fatal("the narrow detached assistant has no target selector")
+		}
+		if !rectContains(composer, trigger.Bounds) {
+			t.Fatalf("the target selector is at %v, outside the message box %v", trigger.Bounds, composer)
+		}
+		if window := (gfx.Rect{Width: size.Width, Height: size.Height}); !rectContains(window, trigger.Bounds) {
+			t.Fatalf("the target selector is at %v, outside the narrow window %v", trigger.Bounds, size)
+		}
+		if trigger.Bounds.Width >= composer.Width {
+			t.Fatalf("the target selector spans the narrow message box: %v in %v", trigger.Bounds, composer)
+		}
+		if err := view.Click(trigger.Bounds.X+trigger.Bounds.Width/2, trigger.Bounds.Y+trigger.Bounds.Height/2); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		if !state.ai.panel.targetOpen {
+			t.Fatal("clicking the narrow window's target selector did not open its list")
+		}
+		row, ok := detachedHitByID(view, hitAITargets.At(1))
+		if !ok || row.Bounds.Width <= 0 {
+			t.Fatal("the narrow window's target list has no alpha row")
+		}
+		if window := (gfx.Rect{Width: size.Width, Height: size.Height}); !rectContains(window, row.Bounds) {
+			t.Fatalf("the alpha row is at %v, outside the narrow window %v", row.Bounds, size)
+		}
+		if err := view.Click(row.Bounds.X+row.Bounds.Width/2, row.Bounds.Y+row.Bounds.Height/2); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		if !containsSessionID(state.aiSelectedIDs(), 1) {
+			t.Fatalf("clicking alpha in the narrow window selected %v", state.aiSelectedIDs())
+		}
+	})
+}
+
+// The host list of a detached assistant opens on that window, so a press
+// elsewhere in the window dismisses it and leaves the window itself alone, with
+// its selector ready to open the list again. Before #3550 the backdrop belonged
+// to the main window while the selector was painted there instead.
+func TestDetachedAssistantTargetListClosesOnPressOutside(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, _ *remoteWindowHost) {
+		state, _, _ := newModuleWindowTestState(t, application)
+		withModel(t, state)
+		addReadyTargetSession(t, state, 1, "alpha", "10.0.0.1")
+		state.setAIPanelOpen(true)
+		if !state.detachSidePanelAt(sidePanelAssistant, nil) {
+			t.Fatal("the assistant panel did not detach")
+		}
+		win := state.moduleWindows.panels[sidePanelAssistant]
+		if win == nil || win.closed {
+			t.Fatal("the detached assistant window was not recorded")
+		}
+		size := gfx.Size{Width: 520, Height: 720}
+		view, err := headless.Open(win.config(520, 720, nil), nil, headless.Options{Scale: 1})
+		if err != nil {
+			t.Fatalf("headless.Open detached assistant: %v", err)
+		}
+		defer view.Close()
+		if err := view.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		trigger, ok := detachedHitByID(view, hitAITarget)
+		if !ok || trigger.Bounds.Width <= 0 {
+			t.Fatal("the detached assistant has no target selector")
+		}
+		if err := view.Click(trigger.Bounds.X+trigger.Bounds.Width/2, trigger.Bounds.Y+trigger.Bounds.Height/2); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		if !state.ai.panel.targetOpen {
+			t.Fatal("clicking the target selector did not open its list")
+		}
+		if _, ok := detachedHitByID(view, hitAITargets.At(1)); !ok {
+			t.Fatal("the open target list has no alpha row")
+		}
+		before, beforeSelected := state.aiTarget().ID, state.aiSelectedIDs()
+		// Press the message history, away from the list and the selector.
+		if err := view.Click(size.Width/2, 120); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		if state.ai.panel.targetOpen {
+			t.Fatal("a press outside the host list left it open in the detached assistant")
+		}
+		if win.closed {
+			t.Fatal("a press outside the host list closed the detached window")
+		}
+		if got := state.aiTarget().ID; got != before {
+			t.Fatalf("a press outside the host list changed target %q to %q", before, got)
+		}
+		if got := state.aiSelectedIDs(); !slices.Equal(got, beforeSelected) {
+			t.Fatalf("a press outside the host list changed the selection %v to %v", beforeSelected, got)
+		}
+		again, ok := detachedHitByID(view, hitAITarget)
+		if !ok || again.Bounds.Width <= 0 {
+			t.Fatal("the target selector left the detached window after the list closed")
+		}
+		if err := view.Click(again.Bounds.X+again.Bounds.Width/2, again.Bounds.Y+again.Bounds.Height/2); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		if !state.ai.panel.targetOpen {
+			t.Fatal("the target selector did not open the list again after the press outside")
+		}
+	})
+}
+
+// A workbench window narrower than the dock threshold shows the assistant as a
+// drawer. Its selector stays in the drawer's message box, and a click there
+// opens the host list above the drawer's own layer, where the rows are reachable
+// and choosing one selects it.
+func TestAITargetSelectorInNarrowWindowDrawer(t *testing.T) {
+	state, _ := panelState(t, quietModel{})
+	withModel(t, state)
+	addReadyTargetSession(t, state, 2, "alpha", "10.0.0.1")
+	state.setAIPanelOpen(true)
+	view := openWorkbenchHeadless(t, state)
+	if err := view.Resize(800, 600); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	panel := &state.ai.panel
+	if panel.mode != aiPanelDrawer {
+		t.Fatalf("the assistant is mode %v in a narrow window, want the drawer", panel.mode)
+	}
+	trigger, ok := hitByIDSnapshot(view.Snapshot().Hits, hitAITarget)
+	if !ok || trigger.Bounds.Width <= 0 {
+		t.Fatal("the drawer assistant has no target selector")
+	}
+	if !rectContains(panel.composer, trigger.Bounds) {
+		t.Fatalf("the drawer's target selector is at %v, outside the message box %v", trigger.Bounds, panel.composer)
+	}
+	window := gfx.Rect{Width: 800, Height: 600}
+	if !rectContains(window, trigger.Bounds) {
+		t.Fatalf("the drawer's target selector is at %v, outside the window %v", trigger.Bounds, window)
+	}
+	clickSnapshotHit(t, view, hitAITarget)
+	if !panel.targetOpen {
+		t.Fatal("clicking the drawer's target selector did not open its list")
+	}
+	none, ok := hitByIDSnapshot(view.Snapshot().Hits, hitAITargets.At(0))
+	if !ok || none.Bounds.Width <= 0 {
+		t.Fatal("the drawer's target list has no none row")
+	}
+	if !rectContains(window, none.Bounds) {
+		t.Fatalf("the none row is at %v, outside the drawer's window %v", none.Bounds, window)
+	}
+	clickSnapshotHit(t, view, hitAITargets.At(0))
+	if panel.targetOpen {
+		t.Fatal("choosing none left the drawer's host list open")
+	}
+	clickSnapshotHit(t, view, hitAITarget)
+	row, ok := hitByIDSnapshot(view.Snapshot().Hits, hitAITargets.At(2))
+	if !ok || row.Bounds.Width <= 0 {
+		t.Fatal("the drawer's target list has no alpha row")
+	}
+	if !rectContains(window, row.Bounds) {
+		t.Fatalf("the alpha row is at %v, outside the drawer's window %v", row.Bounds, window)
+	}
+	clickSnapshotHit(t, view, hitAITargets.At(2))
+	if !containsSessionID(state.aiSelectedIDs(), 2) {
+		t.Fatalf("clicking alpha in the drawer's list selected %v", state.aiSelectedIDs())
+	}
 }
 
 func addReadyTargetSession(t *testing.T, state *State, id uint32, title, address string) {
