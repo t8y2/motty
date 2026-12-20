@@ -1469,6 +1469,7 @@ func (state *State) applyInlineSnippetEdits() {
 	}
 	inline.error = ""
 	if inline.draft {
+		candidate.recordID = rand.Text()
 		candidate.inlineDraft = nil
 		form.list = append(form.list, candidate)
 		form.selected = len(form.list) - 1
