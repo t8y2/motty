@@ -178,9 +178,12 @@ func DecodeNoteEdit(raw []byte) (NoteEditArgs, error) {
 	return a, nil
 }
 
-// InApp adds the note tools to the composer's catalog. The external servers
-// compose their own catalog through ExternalNotes.
-func InApp() []Spec { return append(Targeted(), noteSpecs...) }
+// InApp adds the composer's note and native web tools. External MCP servers
+// compose their own catalog through ExternalNotes and never get web access.
+func InApp() []Spec {
+	out := append(Targeted(), noteSpecs...)
+	return append(out, webSpecs...)
+}
 
 // ExternalNotes returns the note tools an MCP server without a composer
 // offers. The names, arguments and result shapes match the in-app tools; the
