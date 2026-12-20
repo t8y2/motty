@@ -242,6 +242,9 @@ func appendEntityEntries(entries []configstore.Entry, base *configBase, defaults
 			return appendHostEntries(entries, base, defaults, hosts, nextOrd)
 		}
 	}
+	if snippets, ok := value.([]savedSnippet); entity.kind == kindSnippet && ok {
+		return appendSnippetEntries(entries, base, defaults, snippets, nextOrd)
+	}
 	if entity.kind == "note" {
 		if notes, ok := value.([]savedNote); ok {
 			return appendNoteEntries(entries, nil, base, defaults, notes, nextOrd)
