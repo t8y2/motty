@@ -76,12 +76,11 @@ func (s *Server) updatePointerCrossingLocked(mode byte) {
 		from = s.root
 	}
 	to := s.pointerWindowNowLocked()
-	if from == to {
-		s.pointerWin = to
-		return
-	}
 	s.pointerWin = to
 	s.emitCrossingLocked(from, to, mode)
+	if s.pointerGrab != nil && !s.viewableLocked(s.pointerGrab.window) {
+		s.releasePointerLocked()
+	}
 }
 
 // emitCrossingLocked sends the core protocol crossing events for the pointer
@@ -182,7 +181,13 @@ func (s *Server) sendCrossingLocked(w *window, evType, mode, detail byte, child 
 	if evType == evLeaveNotify {
 		mask = maskLeaveWindow
 	}
-	if !w.eventMaskAny(mask) {
+	g := s.pointerGrab
+	if g != nil {
+		// Crossings are never redirected to a different window.
+		if !g.deliverNormally(w, mask) && (w != g.window || g.mask&mask == 0) {
+			return
+		}
+	} else if !w.eventMaskAny(mask) {
 		return
 	}
 	rootX, rootY := s.pointerX, s.pointerY
@@ -193,7 +198,7 @@ func (s *Server) sendCrossingLocked(w *window, evType, mode, detail byte, child 
 	if s.focusMatchesLocked(w) {
 		flags |= crossingFlagFocus
 	}
-	s.sendToSelectedLocked(w, mask, func(cl *client) []byte {
+	build := func(cl *client) []byte {
 		ev := eventPacket(cl.order, evType, cl.seq)
 		ev[1] = detail
 		cl.order.PutUint32(ev[4:], s.nowLocked())
@@ -208,5 +213,10 @@ func (s *Server) sendCrossingLocked(w *window, evType, mode, detail byte, child 
 		ev[30] = mode
 		ev[31] = flags
 		return ev
-	})
+	}
+	if g != nil {
+		g.client.send(build(g.client))
+	} else {
+		s.sendToSelectedLocked(w, mask, build)
+	}
 }
