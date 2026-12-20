@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"motty/internal/sqlitefile"
@@ -53,4 +54,17 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+// openReadOnly opens an existing store without creating or migrating it.
+func openReadOnly(path string) (*Store, error) {
+	if path == "" || strings.ContainsAny(path, "?#") {
+		return nil, fmt.Errorf("%w: bad database path", ErrInvalid)
+	}
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return nil, fmt.Errorf("ai store: open read-only: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	return &Store{db: db}, nil
 }

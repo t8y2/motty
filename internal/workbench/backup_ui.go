@@ -1019,15 +1019,19 @@ func (state *State) clickBackupSettings(id gfx.ID) bool {
 // toggleSyncCategory opens or closes one kind of content for this computer. The
 // choice is local: closing never deletes anything here or on the server, and
 // opening asks for a sync so that what was held back is exchanged soon.
-func (state *State) toggleSyncCategory(category syncCategory) {
+func (state *State) toggleSyncCategory(category syncCategory) bool {
 	state.syncScope = state.syncScope.toggled(category)
 	if state.syncScope.allows(category) {
 		state.sync.err, state.sync.retries, state.sync.runText = "", 0, ""
 	}
-	state.save()
+	if !state.saveResult() {
+		state.syncScope = state.syncScope.toggled(category)
+		return false
+	}
 	if state.syncScope.allows(category) {
 		state.scheduleSync()
 	}
+	return true
 }
 
 // syncTexts keeps the two descriptions of the cloud rows up to date; they are

@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -66,9 +67,14 @@ func (state *State) applyAutoLog(cfg autoLogSettings) {
 	}
 }
 
-func (state *State) changeAutoLog(toggle bool) {
+func (state *State) changeAutoLog(toggle bool) bool {
+	return changeAutoLogContext(state, toggle, context.Background())
+}
+
+// changeAutoLogContext ignores a folder chosen after the requesting call ends.
+func changeAutoLogContext(state *State, toggle bool, ctx context.Context) bool {
 	if browserPlatform() {
-		return
+		return false
 	}
 	cfg := state.autoLog
 	if toggle {
@@ -77,16 +83,26 @@ func (state *State) changeAutoLog(toggle bool) {
 	if !toggle || cfg.Enabled && cfg.Directory == "" {
 		dir, err := state.options.OpenDirectory(app.OpenDirectoryOptions{Title: state.messages.Tools.AutoLogFolder, InitialDirectory: cfg.Directory})
 		if errors.Is(err, app.ErrCanceled) || err == nil && dir == "" {
-			return
+			return false
 		}
 		if err != nil || !filepath.IsAbs(dir) {
 			state.showActionFailure(state.messages.Tools.AutoLogFolder, err, state.messages.ActionFeedback.FilePickerFailed)
-			return
+			return false
 		}
 		cfg.Directory = filepath.Clean(dir)
 	}
+	if callEnded(ctx) {
+		return false
+	}
+	previous := state.autoLog
+	state.autoLog = cfg
+	if !state.saveResult() {
+		state.autoLog = previous
+		return false
+	}
+	state.autoLog = previous
 	state.applyAutoLog(cfg)
-	state.save()
+	return true
 }
 
 func (state *State) paintAutoLog(page *settingsPage) {

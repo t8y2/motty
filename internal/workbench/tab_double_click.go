@@ -52,6 +52,19 @@ func (state *State) duplicateTab(workspace layoutcore.WorkspaceID) bool {
 	return copySessionToTab(state, workspace, session, false)
 }
 
+// duplicateSSHRestriction checks whether an explicit SSH copy can be attempted.
+func duplicateSSHRestriction(state *State, session *Session) string {
+	m := state.messages
+	var reason string
+	switch {
+	case state.shareConnections == shareConnectionsOff:
+		reason = m.ConnShareDisabled
+	case session.disconnected || session.conn == nil || session.conn.Status().Phase != sshconn.PhaseConnected:
+		reason = m.ConnShareUnavailable
+	}
+	return reason
+}
+
 // copySessionToTab puts either copy next to its source. Only a terminal copy
 // requests the source transport and inherits a custom terminal title.
 func copySessionToTab(state *State, workspace layoutcore.WorkspaceID, session *Session, terminal bool) bool {
@@ -68,16 +81,9 @@ func copySessionToTab(state *State, workspace layoutcore.WorkspaceID, session *S
 	if terminal && host.isSSH() && !session.isLocal() {
 		// An explicit copy borrows only its source, like a split. ShareTabs
 		// controls automatic matching when opening a host independently.
-		m := state.messages
-		var reason string
-		switch {
-		case state.shareConnections == shareConnectionsOff:
-			reason = m.ConnShareDisabled
-		case session.disconnected || session.conn == nil || session.conn.Status().Phase != sshconn.PhaseConnected:
-			reason = m.ConnShareUnavailable
-		}
+		reason := duplicateSSHRestriction(state, session)
 		if reason != "" {
-			state.showActionError(m.ShortcutDuplicateTerminal, reason)
+			state.showActionError(state.messages.ShortcutDuplicateTerminal, reason)
 			return false
 		}
 		state.pendingSplitFrom = session.ID

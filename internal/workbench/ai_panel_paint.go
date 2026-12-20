@@ -233,7 +233,7 @@ func aiToolDetailCut(item *aiItem, cut int) string {
 			return parsed.Command
 		case parsed.Path != "":
 			return parsed.Path
-		case item.call.Name == tools.NameWebSearch && parsed.Query != "":
+		case (item.call.Name == tools.NameWebSearch || item.call.Name == tools.NameSettingsSearch) && parsed.Query != "":
 			return parsed.Query
 		case item.call.Name == tools.NameWebFetch && parsed.URL != "":
 			return parsed.URL
@@ -281,6 +281,10 @@ func aiToolTitle(m i18n.AIPanelMessages, name string) string {
 		return m.ToolHostsQuery
 	case tools.NameHostEdit:
 		return m.ToolHostsEdit
+	case tools.NameSettingsSearch:
+		return m.ToolSettingsSearch
+	case tools.NameSettingsSet:
+		return m.ToolSettingsSet
 	case tools.NameNoteQuery:
 		return m.ToolNotesQuery
 	case tools.NameNoteEdit:
@@ -323,7 +327,9 @@ func aiToolIcon(name string) uint8 {
 		return iconHosts
 	case tools.NameDesktopScreenshot, tools.NameDesktopAct:
 		return iconDesktop
-	case tools.NameWebSearch:
+	case tools.NameSettingsSet:
+		return iconSettings
+	case tools.NameWebSearch, tools.NameSettingsSearch:
 		return iconSearch
 	case tools.NameWebFetch:
 		return iconGlobe

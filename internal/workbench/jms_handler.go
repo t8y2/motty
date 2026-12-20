@@ -92,8 +92,8 @@ func (state *State) toggleJMSHandler() bool {
 		}
 		state.jmsHandlerPrevious = previous
 	}
-	state.save()
+	saved := state.saveResult()
 	state.jmsHandlerQueried = false
 	state.refreshJMSHandler()
-	return true
+	return saved
 }

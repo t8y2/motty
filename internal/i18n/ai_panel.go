@@ -151,6 +151,16 @@ type AIPanelMessages struct {
 	ToolHostsEdit        string
 	ToolNotesQuery       string
 	ToolNotesEdit        string
+	ToolSettingsSearch   string
+	ToolSettingsSet      string
+	SettingsChangeFmt    string
+	SettingsOn           string
+	SettingsOff          string
+	SettingsPrivacy      string
+	SettingsAccess       string
+	SettingsHosts        string
+	SettingsLoss         string
+	SettingsSync         string
 	ToolWebSearch        string
 	ToolWebFetch         string
 	WebApprovalReason    string

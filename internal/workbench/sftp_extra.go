@@ -421,11 +421,14 @@ func firstLines(s string, n int) string {
 
 // ---- following the terminal's folder ----
 
-func (state *State) toggleSFTPFollow(session *Session) {
+func (state *State) toggleSFTPFollow(session *Session) bool {
 	state.sftpFollowOff = !state.sftpFollowOff
-	state.save()
+	if !state.saveResult() {
+		state.sftpFollowOff = !state.sftpFollowOff
+		return false
+	}
 	if state.sftpFollowOff {
-		return
+		return true
 	}
 	if session == nil {
 		session = state.chrome.sftpPanel.session
@@ -442,6 +445,7 @@ func (state *State) toggleSFTPFollow(session *Session) {
 			state.followTerminalDirectory(session)
 		}
 	}
+	return true
 }
 
 // followSetupCommand is what a shell is given to report its folder at every

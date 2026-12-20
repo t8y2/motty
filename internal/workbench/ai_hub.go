@@ -249,6 +249,7 @@ func mcpModeFromSetting(value string) gate.Mode {
 // can be edited only with full access.
 func (hub *AIHub) catalog(mode gate.Mode) []tools.Spec {
 	catalog := append(tools.All(), tools.ExternalNotes(mode == gate.ModeAllowAll)...)
+	catalog = append(catalog, tools.SettingsSpecs(mode != gate.ModeObserve)...)
 	catalog = append(catalog, desktopHostTools()...)
 	catalog = append(catalog, tools.ForwardSpecs()...)
 	catalog = append(catalog, desktopForwardRuntimeTools()...)
@@ -604,7 +605,15 @@ func (hub *AIHub) dispatch(ctx context.Context, name string, raw []byte) gate.Re
 	if isDesktopSFTPTool(name) {
 		return hub.runDesktopSFTPTool(ctx, name, raw)
 	}
-	return hub.gate().Run(ctx, name, raw)
+	access := hub.gate()
+	if name == tools.NameSettingsSearch || name == tools.NameSettingsSet {
+		window, _, err := hub.resolve(ctx, "")
+		if err != nil {
+			return gate.Result{Text: "no settings window", IsError: true, Denied: true}
+		}
+		access.Settings = desktopSettings(window.state, nil, window, access.Mode != gate.ModeObserve, true)
+	}
+	return access.Run(ctx, name, raw)
 }
 
 // gate is the Gate for the next request: the hub's backend over all windows, an

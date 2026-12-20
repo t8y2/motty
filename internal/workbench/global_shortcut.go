@@ -10,6 +10,9 @@ import (
 	"motty/internal/snippetimport"
 )
 
+// ErrGlobalShortcutSuperseded indicates that a newer request replaced a pending binding.
+var ErrGlobalShortcutSuperseded = errors.New("global shortcut request superseded")
+
 // GlobalShortcutPortal requests a user-selected binding. Request reports
 // the desktop's decision on the UI thread after it returns.
 type GlobalShortcutPortal struct {
@@ -330,17 +333,45 @@ const (
 )
 
 func (state *State) bindGlobalToggleShortcut(chord keymap.Chord, global app.GlobalShortcut, request toggleRequest) error {
+	return bindGlobalToggleShortcutChecked(state, chord, global, request, nil, nil)
+}
+
+// bindGlobalToggleShortcutChecked optionally checks an asynchronous edit before accepting it.
+func bindGlobalToggleShortcutChecked(state *State, chord keymap.Chord, global app.GlobalShortcut, request toggleRequest, accept func() bool, complete func(bool)) error {
 	portal := state.options.GlobalShortcutPortal
 	if portal == nil {
 		return state.options.SetGlobalToggleShortcut(global, true)
 	}
+	origin := state
 	return portal.Request(global, func(result app.GlobalShortcutResult) {
+		if errors.Is(result.Err, ErrGlobalShortcutSuperseded) {
+			if complete != nil {
+				complete(false)
+			}
+			return
+		}
 		if state.closed && state.options.Group != nil {
 			state = state.options.Group.first()
 		}
 		if state == nil || state.closed {
+			if result.Status == app.GlobalShortcutBound && accept != nil && origin.options.SetGlobalToggleShortcut != nil {
+				_ = origin.options.SetGlobalToggleShortcut(app.GlobalShortcut{}, false)
+			}
+			if complete != nil {
+				complete(false)
+			}
 			return
 		}
+		if result.Status == app.GlobalShortcutBound && accept != nil && !accept() {
+			if state.globalToggleShortcut.Valid() {
+				state.applyGlobalToggleShortcut(toggleResume)
+			} else {
+				_ = state.options.SetGlobalToggleShortcut(app.GlobalShortcut{}, false)
+			}
+			complete(false)
+			return
+		}
+		accepted := false
 		if result.Status == app.GlobalShortcutBound {
 			actual, known := portal.Binding()
 			if !known {
@@ -351,7 +382,7 @@ func (state *State) bindGlobalToggleShortcut(chord keymap.Chord, global app.Glob
 					actual = chord
 				}
 			}
-			state.acceptGlobalToggleShortcut(chord, actual)
+			accepted = state.acceptGlobalToggleShortcut(chord, actual)
 		} else if request == toggleEdit && state.globalToggleShortcut.Valid() {
 			// Resume the suspended key once, even for a same-key edit.
 			state.applyGlobalToggleShortcut(toggleResume)
@@ -363,11 +394,14 @@ func (state *State) bindGlobalToggleShortcut(chord keymap.Chord, global app.Glob
 			state.NoteGlobalShortcutError(result.Err)
 		}
 		state.invalidateWindow()
+		if complete != nil {
+			complete(accepted && state.globalToggleShortcut == chord)
+		}
 	})
 }
 
-func (state *State) acceptGlobalToggleShortcut(requested, actual keymap.Chord) {
-	if _, ok := chordToGlobalShortcut(actual); !ok || actual != requested && (state.shortcuts.boundAction(actual) != shortcutNone || state.snippetNamed(actual) != "") {
+func (state *State) acceptGlobalToggleShortcut(requested, actual keymap.Chord) bool {
+	if _, ok := chordToGlobalShortcut(actual); !ok || state.shortcuts.boundAction(actual) != shortcutNone || state.snippetNamed(actual) != "" {
 		// Release a binding we cannot represent safely. Keep any dormant
 		// X11 choice, but do not present it as active on Wayland.
 		choice, approved := state.globalToggleChoice, state.globalToggleApproved
@@ -377,17 +411,20 @@ func (state *State) acceptGlobalToggleShortcut(requested, actual keymap.Chord) {
 			state.save()
 		}
 		state.showActionWarning(state.messages.ShortcutGlobalToggle, state.messages.ShortcutsGlobalUnverified)
-		return
+		return false
 	}
 	state.clearGlobalShortcutError()
 	if state.globalToggleShortcut != actual || !state.globalToggleApproved {
 		state.setGlobalToggleChord(actual)
 		state.globalToggleApproved = true
-		state.save()
+		if !state.saveResult() {
+			return false
+		}
 	}
 	if actual != requested {
 		state.showActionInfo(state.messages.ShortcutGlobalToggle, fmt.Sprintf(state.messages.ShortcutsGlobalRemappedFmt, chordLabel(actual)))
 	}
+	return true
 }
 
 func (state *State) clearGlobalToggleShortcut() {

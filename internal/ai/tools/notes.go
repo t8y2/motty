@@ -178,12 +178,13 @@ func DecodeNoteEdit(raw []byte) (NoteEditArgs, error) {
 	return a, nil
 }
 
-// InApp adds the saved host catalog, composer notes and native web tools.
+// InApp adds the saved host catalog, composer notes, settings and native web tools.
 // External MCP servers compose their own catalog through ExternalNotes and
 // never get web access.
 func InApp() []Spec {
 	out := append(Targeted(), hostSpecs...)
 	out = append(out, noteSpecs...)
+	out = append(out, SettingsSpecs(true)...)
 	return append(out, webSpecs...)
 }
 

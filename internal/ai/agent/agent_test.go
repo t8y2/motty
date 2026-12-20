@@ -800,7 +800,7 @@ func TestAskNoteQueryExecutesAndCannotEdit(t *testing.T) {
 				}
 			})
 			for _, s := range p.reqs[0].Tools {
-				if s.Name != tools.NameNoteQuery && s.Name != tools.NameRequestAgentMode {
+				if s.Name != tools.NameNoteQuery && s.Name != tools.NameSettingsSearch && s.Name != tools.NameRequestAgentMode {
 					t.Fatalf("unexpected Ask tool: %s", s.Name)
 				}
 			}

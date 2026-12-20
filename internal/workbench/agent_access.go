@@ -184,6 +184,9 @@ func (b *agentBackend) applyAccessLocked(next *agentAccess) {
 	next.catalog = previous.catalog
 	if changed {
 		next.catalog = tools.Headless(next.offers(b.options))
+		if len(b.options.HostSelectors) == 0 {
+			next.catalog = append(next.catalog, tools.SettingsSpecs(false)...)
+		}
 		if allowed := b.options.AllowedTools; len(allowed) > 0 {
 			next.catalog = slices.DeleteFunc(next.catalog, func(spec tools.Spec) bool {
 				return !slices.Contains(allowed, spec.Name)
