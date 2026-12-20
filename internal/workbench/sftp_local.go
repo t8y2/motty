@@ -519,17 +519,34 @@ func (state *State) clickSFTPLocal(session *Session, view *sftpView, id gfx.ID) 
 	return true
 }
 
-// openLocalSelected goes into the selected local folder.
 func (state *State) openLocalSelected(view *sftpView) {
 	entry, ok := state.selectedSFTPEntry(view)
-	if !ok {
+	if ok {
+		state.activateLocalEntry(view, entry, false)
+	}
+}
+
+// Only an open action may follow a folder shortcut. Keep the original row
+// and path for file operations, including a double-click set to upload.
+func (state *State) activateLocalEntry(view *sftpView, entry sftpclient.Entry, doubleClick bool) {
+	location := filepath.Join(view.lfolder.path, entry.Name)
+	directory := entry.IsDir()
+	if entry.Mode.IsRegular() && (!doubleClick || state.sftpLocalDoubleClick != localDoubleClickUpload) {
+		if target := localShortcutDirectory(location); target != "" {
+			location, directory = target, true
+		}
+	}
+	if !directory {
+		if !doubleClick || !state.doubleClickLocalFile(view, entry) {
+			state.openFileWindow(view, location, true)
+		}
 		return
 	}
-	if !entry.IsDir() {
-		state.openFileWindow(view, filepath.Join(view.lfolder.path, entry.Name), true)
-		return
+	if view.paneTab != nil {
+		view.detached.navigateTab(view.paneTab, location)
+	} else {
+		state.navigateLocalDirectory(view, location)
 	}
-	state.navigateLocalDirectory(view, filepath.Join(view.lfolder.path, entry.Name))
 }
 
 const (
