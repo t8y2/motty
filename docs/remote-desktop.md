@@ -391,8 +391,13 @@ pipeline (RemoteFX, ClearCodec, progressive RemoteFX, uncompressed; H.264/AVC420
 through the operating system's decoder, see below), fast-path updates, 32-bit
 colour. Input: keys as scancodes of a US keyboard (the
 remote layout decides characters; Shift is added where the character needs it,
-`internal/desktop/rdp/scancode.go`), a character with no key there (a letter of
-another alphabet) as a Unicode event carrying the character as it was typed,
+`internal/desktop/rdp/scancode.go`), a character with no US key there (a
+letter of another alphabet, or an accented letter or symbol a non-US layout
+puts on a digit or symbol key) as the scancode of the key that made it where
+the system names that key (Windows, `KeyEvent.Scan`), so the remote layout
+decides it as it does for the letter keys: the 1 key of a Thai layout types 1
+on an English remote, and a German ü types `[`, and otherwise as a Unicode
+event carrying the character as it was typed,
 since the remote applies none of its modifiers to a Unicode event, the committed
 text of an input method and
 pastes as Unicode events (UTF-16 pairs; a server application that ignores Unicode

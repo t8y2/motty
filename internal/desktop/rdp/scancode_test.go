@@ -76,3 +76,31 @@ func TestACharacterWithAUSKeyKeepsItsScancode(t *testing.T) {
 		})
 	}
 }
+
+// A character a US keyboard lacks, from a key whose scancode the system named,
+// goes as that scancode alone: the remote layout decides what it types, as it
+// does for the letter keys, and applies the modifiers it holds. With a Thai
+// layout here and an English one there, the 1 key types 1, not "ๅ". The same
+// holds for a non-US Latin layout: a German ü on an English remote types "[".
+func TestACharacterWithoutAUSKeyGoesByItsKeysPlace(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		key  desktop.KeyEvent
+		want keyRoute
+	}{
+		{"Thai 1 key", desktop.KeyEvent{Rune: 'ๅ', Scan: 0x02, Down: true}, keyRoute{code: 0x02}},
+		{"Thai 1 key with Shift", desktop.KeyEvent{Rune: 'ๅ', Typed: '+', Scan: 0x02, Down: true}, keyRoute{code: 0x02}},
+		{"Thai slash key", desktop.KeyEvent{Rune: 'ฝ', Scan: 0x35}, keyRoute{code: 0x35}},
+		{"Russian б", desktop.KeyEvent{Rune: 'б', Typed: 'Б', Scan: 0x33, Down: true}, keyRoute{code: 0x33}},
+		{"German ü", desktop.KeyEvent{Rune: 'ü', Typed: 'Ü', Scan: 0x1A, Down: true}, keyRoute{code: 0x1A}},
+		{"French é", desktop.KeyEvent{Rune: 'é', Typed: 'É', Scan: 0x03, Down: true}, keyRoute{code: 0x03}},
+		{"a scan outside the US main block", desktop.KeyEvent{Rune: '☃', Scan: 0x56, Down: true}, keyRoute{unicode: true, char: '☃'}},
+		{"no scancode", desktop.KeyEvent{Rune: 'ๅ', Down: true}, keyRoute{unicode: true, char: 'ๅ'}},
+	} {
+		for _, shiftHeld := range []bool{false, true} {
+			if got := routeKey(test.key, shiftHeld); got != test.want {
+				t.Errorf("%s with Shift held %v goes as %+v, want %+v", test.name, shiftHeld, got, test.want)
+			}
+		}
+	}
+}

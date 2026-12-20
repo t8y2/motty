@@ -1135,7 +1135,7 @@ func desktopKeyEvent(event gfx.KeyEvent) (desktop.KeyEvent, bool) {
 	if r == utf8.RuneError || r == 0 {
 		return desktop.KeyEvent{}, false
 	}
-	key := desktop.KeyEvent{Rune: unicode.ToLower(r)}
+	key := desktop.KeyEvent{Rune: unicode.ToLower(r), Scan: event.Win32.ScanCode}
 	if typed, _ := utf8.DecodeRuneInString(event.Typed); typed != utf8.RuneError && typed != key.Rune {
 		key.Typed = typed
 	}
