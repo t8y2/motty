@@ -20,8 +20,9 @@ import (
 // are managed on their own page of the sidebar.
 
 type snippet struct {
-	Name    string
-	Command string
+	recordID string
+	Name     string
+	Command  string
 	// Group names the group the snippet is listed under; "" is none.
 	Group string
 	// Run presses Enter after sending, so the command runs at once.
@@ -519,7 +520,7 @@ func (state *State) sendSnippetFromPage(index int, at gfx.Point) {
 	case terminals == 1:
 		state.sendSnippetPicked(index, only)
 	default:
-		state.snippetMenu = snippetMenu{open: true, pick: true, index: index, name: state.snippets.list[index].Name, at: at}
+		state.snippetMenu = snippetMenu{open: true, pick: true, index: index, recordID: state.snippets.list[index].recordID, at: at}
 	}
 }
 

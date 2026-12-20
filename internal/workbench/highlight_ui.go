@@ -793,7 +793,7 @@ func (state *State) restoreTerminalTools(saved savedState) {
 		return 0
 	})
 	for _, entry := range saved.Snippets {
-		clean := snippet{Name: cleanSnippetText(entry.Name, maxSnippetName), Command: cleanSnippetCommand(entry.Command, maxSnippetCommand), Run: entry.Run, Lines: entry.Lines, Group: restoreSnippetGroup(entry.Group), Icon: snippetIconFrom(entry.Icon)}
+		clean := snippet{recordID: entry.RecordID, Name: cleanSnippetText(entry.Name, maxSnippetName), Command: cleanSnippetCommand(entry.Command, maxSnippetCommand), Run: entry.Run, Lines: entry.Lines, Group: restoreSnippetGroup(entry.Group), Icon: snippetIconFrom(entry.Icon)}
 		if clean.Name == "" || clean.Command == "" {
 			continue
 		}
