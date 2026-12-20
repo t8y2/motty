@@ -1671,6 +1671,7 @@ func (state *State) Close() {
 	state.dropExternalEdits(0)
 	for index := range state.sessions {
 		session := &state.sessions[index]
+		session.stopLatency()
 		session.closeSSHBrowser()
 		session.stopRemoteLogs()
 		state.cancelReconnect(session)
@@ -3075,6 +3076,7 @@ func (state *State) closeSession(id uint32) {
 	defer state.save()
 	defer memoryTrim.request()
 	session := &state.sessions[index]
+	session.stopLatency()
 	if session.term != nil {
 		state.releaseTerminalPrimary(session.term)
 	}
