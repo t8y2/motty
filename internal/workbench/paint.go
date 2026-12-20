@@ -3592,7 +3592,10 @@ func (state *State) paintHostTreeRowControls(canvas *gfx.Canvas, row gfx.Rect, h
 			paintHostGridLine(canvas, host.Label, name, hostNameLeading, gfx.TextStyle{Size: metrics.FontSizeM, Weight: gfx.WeightSemibold, Color: state.pal.text})
 		}
 		subtitle := d.subtitle.Rect()
-		if state.hostPrivacy.userHidden() && state.hostPrivacySubtitleIsUser(host) {
+		// The subtitle is the account, or a protocol name when the host signs
+		// in to nothing; the user mask covers the whole line so a protocol
+		// fallback does not stay readable beside blurred neighbours.
+		if state.hostPrivacy.userHidden() {
 			state.paintHostPrivacyMask(canvas, subtitle, state.hostSubtitle(host), gfx.TextStyle{Size: metrics.FontSizeS, Color: state.pal.muted})
 		} else {
 			paintHostGridLine(canvas, state.hostSubtitle(host), subtitle, hostSubtitleLeading, gfx.TextStyle{Size: metrics.FontSizeS, Color: state.pal.muted})

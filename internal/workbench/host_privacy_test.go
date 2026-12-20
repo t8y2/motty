@@ -16,20 +16,23 @@ func canvasTextContains(canvas *gfx.Canvas, value string) bool {
 	return false
 }
 
-// A SPICE or VNC host reached over SSH shows the SSH login under its name, so
-// the privacy mode's user mask must cover it, as it does any other account. A
-// direct SPICE or VNC host shows only its protocol there, and keeps it visible
-// like RDP hosts that sign in to nothing.
-func TestHostPrivacyMasksSpiceTunnelLogin(t *testing.T) {
+// The list subtitle is the account a host signs in as, or a protocol name when
+// a host signs in to nothing (RDP/SPICE/VNC without a user, ADB, Web). The
+// privacy mode's user mask covers the whole subtitle line, so no host keeps a
+// readable subtitle while its neighbours are blurred.
+func TestHostPrivacyMasksHostSubtitles(t *testing.T) {
 	state := newTestState(t, Options{})
+	// Hide the protocol column so protocol names can only come from the
+	// subtitle line this test guards.
+	state.hostFields.hideProtocol = true
 	state.systemUser = "fallbackuser"
-	addStreamHost(state, Host{Label: "Demo SPICE", Address: "198.51.100.12", Port: 5900, Protocol: protocolSPICE})
-	addStreamHost(state, Host{Label: "Demo SPICE tunnel", Address: "198.51.100.13", Port: 5900, Protocol: protocolSPICE, ViaSSH: true, User: "tunneluser"})
-	addStreamHost(state, Host{Label: "Demo SPICE default login", Address: "198.51.100.14", Port: 5900, Protocol: protocolSPICE, ViaSSH: true})
-	addStreamHost(state, Host{Label: "Demo RDP", Address: "198.51.100.10", User: "rdpuser", Protocol: protocolRDP})
-	addStreamHost(state, Host{Label: "Demo RDP bare", Address: "198.51.100.11", Protocol: protocolRDP})
-	addStreamHost(state, Host{Label: "Demo VNC", Address: "198.51.100.15", Port: 5900, Protocol: protocolVNC})
-	addStreamHost(state, Host{Label: "Demo VNC default login", Address: "198.51.100.16", Port: 5900, Protocol: protocolVNC, ViaSSH: true})
+	addStreamHost(state, Host{Label: "Alpha", Address: "198.51.100.12", Port: 5900, Protocol: protocolSPICE})
+	addStreamHost(state, Host{Label: "Bravo", Address: "198.51.100.13", Port: 5900, Protocol: protocolSPICE, ViaSSH: true, User: "tunneluser"})
+	addStreamHost(state, Host{Label: "Charlie", Address: "198.51.100.14", Port: 5900, Protocol: protocolSPICE, ViaSSH: true})
+	addStreamHost(state, Host{Label: "Delta", Address: "198.51.100.10", User: "rdpuser", Protocol: protocolRDP})
+	addStreamHost(state, Host{Label: "Echo", Address: "198.51.100.11", Protocol: protocolRDP})
+	addStreamHost(state, Host{Label: "Foxtrot", Address: "198.51.100.15", Port: 5900, Protocol: protocolVNC})
+	addStreamHost(state, Host{Label: "Golf", Address: "198.51.100.16", Port: 5900, Protocol: protocolVNC, ViaSSH: true})
 	spice := state.messages.Desktop.ProtocolSPICE
 	protocols := []string{spice, state.messages.Desktop.ProtocolRDP, state.messages.Desktop.ProtocolVNC}
 	accounts := []string{"tunneluser", "fallbackuser", "rdpuser"}
@@ -62,8 +65,8 @@ func TestHostPrivacyMasksSpiceTunnelLogin(t *testing.T) {
 			continue
 		}
 		for _, protocol := range protocols {
-			if !containsCanvasText(canvas, protocol) {
-				t.Errorf("list: protocol subtitle %q is hidden", protocol)
+			if canvasTextContains(canvas, protocol) {
+				t.Errorf("list: masked protocol subtitle %q is painted as text", protocol)
 			}
 		}
 	}
