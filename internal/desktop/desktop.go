@@ -125,10 +125,16 @@ const (
 // local system's auto-repeat. A backend whose server repeats a held key by
 // itself ignores it; one whose server waits for the client (RDP) sends the key
 // down again and says that it was already down.
+//
+// Scan is the set-1 scancode of the key that made a Rune, zero where the system
+// does not say (only Windows does). A backend that names keys (RDP) sends it for
+// a character with no US key, so the remote layout decides what the key types
+// as it does for the letter keys; one that names characters (VNC) ignores it.
 type KeyEvent struct {
 	Key    Key
 	Rune   rune
 	Typed  rune
+	Scan   uint16
 	Down   bool
 	Repeat bool
 }

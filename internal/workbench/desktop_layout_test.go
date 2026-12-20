@@ -3,33 +3,28 @@ package workbench
 import (
 	"testing"
 
+	"motty/internal/desktop"
+
 	"github.com/vivaui/viva/gfx"
 )
 
-// A Thai host layout names the digit row by Thai characters; the remote must
-// get the key's place (scancode), so its own layout decides what it types.
-func TestDesktopKeyEventNonLatinHostLayoutSendsKeyPlace(t *testing.T) {
+// A key's scancode travels with the character the local layout names it by,
+// which stays as it was: RDP sends the scancode for a character a US keyboard
+// lacks, while VNC sends the character (a German "ü" must stay "ü" there).
+func TestDesktopKeyEventCarriesTheScancodeAndKeepsTheCharacter(t *testing.T) {
 	for _, c := range []struct {
-		text string
-		scan uint16
-		want rune
+		text, typed string
+		scan        uint16
+		want        desktop.KeyEvent
 	}{
-		{"ๅ", 0x02, '1'}, // the 1 key
-		{"จ", 0x0A, '9'}, // the 9 key
-		{"ข", 0x0C, '-'},
-		{"ฝ", 0x35, '/'},
+		{"ๅ", "ๅ", 0x02, desktop.KeyEvent{Rune: 'ๅ', Scan: 0x02}},             // Thai 1 key
+		{"ๅ", "+", 0x02, desktop.KeyEvent{Rune: 'ๅ', Typed: '+', Scan: 0x02}}, // with Shift
+		{"ü", "Ü", 0x1A, desktop.KeyEvent{Rune: 'ü', Typed: 'Ü', Scan: 0x1A}}, // German
+		{"ๅ", "ๅ", 0, desktop.KeyEvent{Rune: 'ๅ'}},                            // no scancode (macOS, Linux)
 	} {
-		key, ok := desktopKeyEvent(gfx.KeyEvent{Text: c.text, Typed: c.text, Win32: gfx.Win32Key{ScanCode: c.scan}})
-		if !ok || key.Rune != c.want || key.Typed != 0 {
-			t.Fatalf("%q scan %#x = %+v, %v; want Rune %q", c.text, c.scan, key, ok, c.want)
+		got, ok := desktopKeyEvent(gfx.KeyEvent{Text: c.text, Typed: c.typed, Win32: gfx.Win32Key{ScanCode: c.scan}})
+		if !ok || got != c.want {
+			t.Errorf("%q/%q scan %#x = %+v, %v; want %+v", c.text, c.typed, c.scan, got, ok, c.want)
 		}
-	}
-	// No scancode (macOS, Linux): the character stays, sent as a Unicode event.
-	if key, _ := desktopKeyEvent(gfx.KeyEvent{Text: "ๅ"}); key.Rune != 'ๅ' {
-		t.Fatalf("no scancode: %+v", key)
-	}
-	// A Latin layout is unchanged.
-	if key, _ := desktopKeyEvent(gfx.KeyEvent{Text: "1", Typed: "!", Win32: gfx.Win32Key{ScanCode: 0x02}}); key.Rune != '1' || key.Typed != '!' {
-		t.Fatalf("latin: %+v", key)
 	}
 }
