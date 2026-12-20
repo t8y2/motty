@@ -1138,6 +1138,7 @@ func desktopKeyEvent(event gfx.KeyEvent) (desktop.KeyEvent, bool) {
 	key := desktop.KeyEvent{Rune: unicode.ToLower(r), Scan: event.Win32.ScanCode}
 	if typed, _ := utf8.DecodeRuneInString(event.Typed); typed != utf8.RuneError && typed != key.Rune {
 		key.Typed = typed
+		key.Layout = event.AltGr && typed != 0
 	}
 	return key, true
 }
@@ -1334,6 +1335,11 @@ func (state *State) desktopKey(session *Session, event gfx.KeyEvent) gfx.EventRe
 	if !event.Release {
 		// A key that goes to the remote is the user's hand on the desktop.
 		view.desktopUserInput()
+	}
+	if event.AltGr && event.Key == gfx.KeyAltRight {
+		// ISO_Level3_Shift selects the local character. Forwarding it as a
+		// remote Alt would turn AltGr+2 into Alt+2, not the resolved @.
+		return gfx.EventResult{Handled: true}
 	}
 	if modifier, ok := remoteModifier(event.Key); ok {
 		if event.Release {

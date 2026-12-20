@@ -104,3 +104,20 @@ func TestACharacterWithoutAUSKeyGoesByItsKeysPlace(t *testing.T) {
 		}
 	}
 }
+
+func TestAltGrResolvedCharactersReachRDPAsUnicode(t *testing.T) {
+	for _, test := range []struct {
+		base, typed rune
+	}{
+		{'2', '@'}, {'q', '\\'}, {'e', '€'},
+	} {
+		for _, down := range []bool{true, false} {
+			for _, shift := range []bool{true, false} {
+				event := desktop.KeyEvent{Rune: test.base, Typed: test.typed, Layout: true, Down: down}
+				if got := routeKey(event, shift); got != (keyRoute{unicode: true, char: test.typed}) {
+					t.Fatalf("%+v shift=%v: %+v", event, shift, got)
+				}
+			}
+		}
+	}
+}

@@ -63,7 +63,9 @@ type Session interface {
   window loses focus, the tab is hidden, the keyboard is released with
   `Ctrl+Alt+G` or the connection ends is released first. A backend maps `Key`/`Rune` to its own vocabulary (VNC: X11
   keysyms, `internal/desktop/vnc/keysym.go`; RDP: scancodes or Unicode events).
-  `SendText` types characters that are not keys.
+  `SendText` types characters that are not keys. On Linux, a printable AltGr
+  combination is resolved by the local XKB layout; RDP receives that character
+  as Unicode, not the base key with a remote Alt held.
 * A backend that can receive files through the clipboard implements
   `desktop.FileReceiver`. The workbench puts the received paths on the system
   clipboard and remembers them as what the clipboard holds, so the next sync
