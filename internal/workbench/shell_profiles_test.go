@@ -3,6 +3,7 @@ package workbench
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -730,6 +731,27 @@ func TestShellEnvHotReloadEdgeCases(t *testing.T) {
 	}
 	s.term.login.line = ""
 
+	// An active line-by-line paste queue (prompt-wait or timed) makes the session busy.
+	for _, waitForPrompt := range []bool{true, false} {
+		s.term.pasteQueue = terminalPasteQueue{
+			active:       true,
+			token:        token,
+			lines:        []string{"echo 1", "echo 2"},
+			pasteOptions: pasteOptions{submitLast: true, waitForPrompt: waitForPrompt},
+			next:         1,
+		}
+		if res := state.reloadSessionShellEnv(s, true); res != shellEnvReloadBusy || state.status != state.messages.ShellProfiles.ReloadSkippedBusy {
+			t.Fatalf("reload during paste queue (waitForPrompt=%v) = (%v, %q), want busy", waitForPrompt, res, state.status)
+		}
+		if !s.term.pasteQueue.active {
+			t.Fatalf("paste queue (waitForPrompt=%v) was cleared by busy reload", waitForPrompt)
+		}
+	}
+	s.term.pasteQueue = terminalPasteQueue{}
+	if len(conn.reloaded()) != 0 {
+		t.Fatalf("busy reloads should not call UploadUserRC, got %d", len(conn.reloaded()))
+	}
+
 	s.term.commandReporting = false
 	s.term.screen.Write([]byte("\r\nrunning foreground job"))
 	if res := state.reloadSessionShellEnv(s, true); res != shellEnvReloadBusy {
@@ -846,6 +868,27 @@ func TestShellEnvHotReloadEdgeCases(t *testing.T) {
 		t.Fatalf("late echo from unintegrated reload must promote integrated=true and preserve path, got integrated=%v probe=%+v", sLate.term.integrated, sLate.term.injection.probe)
 	}
 
+	// Disabling shell integration globally or per host disables hot reload and injection.
+	state.shellIntegrationOff = true
+	if state.canReloadShellEnv(s) || state.wantsShellEnvInjection(s) {
+		t.Fatal("global shellIntegrationOff must disable shell env reload and injection")
+	}
+	if res := state.reloadSessionShellEnv(s, true); res != shellEnvReloadUnavailable {
+		t.Fatalf("reload with shellIntegrationOff = %v, want unavailable", res)
+	}
+	state.shellIntegrationOff = false
+
+	disabledHost := host
+	disabledHost.NoShellIntegration = true
+	state.hosts[0] = disabledHost
+	if state.canReloadShellEnv(s) || state.wantsShellEnvInjection(s) {
+		t.Fatal("host NoShellIntegration must disable shell env reload and injection")
+	}
+	if res := state.reloadSessionShellEnv(s, true); res != shellEnvReloadUnavailable {
+		t.Fatalf("reload with host NoShellIntegration = %v, want unavailable", res)
+	}
+	state.hosts[0] = host
+
 	// wantsShellEnvInjection reads updated host from state.hosts even if session.host is stale.
 	staleHost := host
 	staleHost.ShellProfiles = nil
@@ -906,8 +949,37 @@ func TestHostCatalogCarriesShellProfiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if encrypted.Version != hostCatalogShellProfileVersion {
+		t.Fatalf("encrypted export version = %d, want %d", encrypted.Version, hostCatalogShellProfileVersion)
+	}
 	if len(encrypted.ShellProfiles) != 1 || encrypted.ShellProfiles[0].Script != "export CAT=1" {
 		t.Fatalf("encrypted export shell profiles = %+v", encrypted.ShellProfiles)
+	}
+	rawEncrypted, err := json.Marshal(encrypted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := parseHostCatalogDocument(rawEncrypted)
+	if err != nil || len(parsed.ShellProfiles) != 1 {
+		t.Fatalf("parseHostCatalogDocument(v%d) = (%d profiles, %v)", encrypted.Version, len(parsed.ShellProfiles), err)
+	}
+	tooNew := encrypted
+	tooNew.Version = hostCatalogShellProfileVersion + 1
+	rawTooNew, err := json.Marshal(tooNew)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseHostCatalogDocument(rawTooNew); !errors.Is(err, errHostCatalogTooNew) {
+		t.Fatalf("parseHostCatalogDocument(v%d) err = %v, want errHostCatalogTooNew", tooNew.Version, err)
+	}
+	hostNoProfile := host
+	hostNoProfile.ShellProfiles = nil
+	encryptedNoProfile, err := source.buildHostCatalogDocument([]Host{hostNoProfile}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if encryptedNoProfile.Version != hostCatalogSchemaVersion {
+		t.Fatalf("encrypted export without shell profiles version = %d, want %d", encryptedNoProfile.Version, hostCatalogSchemaVersion)
 	}
 	target := newTestState(t, freshOptions(t))
 	if added, _, err := target.applyHostCatalogWithSecrets(encrypted); err != nil || added != 1 {
@@ -921,6 +993,9 @@ func TestHostCatalogCarriesShellProfiles(t *testing.T) {
 	plain, err := source.buildHostCatalogDocument(source.hosts, false)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if plain.Version != hostCatalogSchemaVersion {
+		t.Fatalf("plain export version = %d, want %d", plain.Version, hostCatalogSchemaVersion)
 	}
 	fresh := newTestState(t, freshOptions(t))
 	if added, _ := fresh.applyHostCatalog(plain); added != 1 {
@@ -1269,5 +1344,151 @@ func TestShellProfileExact128KiBFileAndEnvBudgetConsistency(t *testing.T) {
 	state.Click(hitShellProfileSubmit)
 	if state.modal != modalShellProfile || state.shellProfileForm.dialogError != state.messages.ShellProfiles.ErrorTooLarge {
 		t.Fatalf("oversize local file+env (modal=%v, err=%q), want ErrorTooLarge", state.modal, state.shellProfileForm.dialogError)
+	}
+}
+
+func TestHostDialogShellProfilesTabRing(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	p := shellProfile{ID: "sprof_tab", Name: "TabProfile", Source: shellProfileInline, Script: "export T=1", confirmed: true}
+	state.shellProfiles = []shellProfile{p}
+	host := Host{
+		ID: 1, CatalogID: "h_tab", Label: "TabBox", Address: "tab.example.com", User: "ops", Port: 22,
+		Protocol: protocolSSH, ShellProfiles: []string{p.ID},
+	}
+	host.finish()
+	state.hosts = []Host{host}
+	state.selectedHostID = host.ID
+
+	state.openEditHostID(host.ID)
+	state.editor.advancedOpen = true
+	driver := modalEventDriverSize(t, state, 1400, 700)
+	if state.editor.form.maxOffset <= 0 || state.editor.form.offset != 0 {
+		t.Fatalf("expected scrollable host form at offset 0, offset=%v maxOffset=%v", state.editor.form.offset, state.editor.form.maxOffset)
+	}
+
+	stopIndex := func(id gfx.ID) int {
+		f := &state.editor.form
+		for i := 0; i < f.count; i++ {
+			if f.stops[i].id == id {
+				return i
+			}
+		}
+		return -1
+	}
+	setEnvIdx := stopIndex(hitDialogSetEnv)
+	pickerIdx := stopIndex(hitDialogShellProfiles)
+	if setEnvIdx < 0 || pickerIdx != setEnvIdx+1 {
+		t.Fatalf("expected hitDialogShellProfiles immediately after hitDialogSetEnv, setEnv=%d picker=%d", setEnvIdx, pickerIdx)
+	}
+
+	// Confirm Tab from hitDialogSetEnv scrolls Shell profiles into view and hands
+	// focus to the picker's inner RoleCombobox hit.
+	var setEnvHit gfx.Hit
+	var foundSetEnv bool
+	for step := float32(0); step <= state.editor.form.maxOffset; step += 80 {
+		state.editor.form.pageScroll.ScrollTo(step)
+		if err := driver.Paint(); err != nil {
+			t.Fatal(err)
+		}
+		for _, hit := range driver.Snapshot().Hits {
+			if hit.ID == hitDialogSetEnv && !hit.IsLabel && !hit.Offscreen && hit.Bounds.Width > 0 && hit.Bounds.Height > 0 {
+				setEnvHit, foundSetEnv = hit, true
+				break
+			}
+		}
+		if foundSetEnv {
+			break
+		}
+	}
+	if !foundSetEnv {
+		t.Fatal("hitDialogSetEnv not found after scrolling host dialog")
+	}
+	if err := driver.Click(setEnvHit.Bounds.X+setEnvHit.Bounds.Width/2, setEnvHit.Bounds.Y+setEnvHit.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	focusedAfterClick := driver.Snapshot().Focused
+	if focusedAfterClick != hitDialogSetEnv {
+		t.Fatalf("focus after clicking SetEnv = %v, want %v", focusedAfterClick, hitDialogSetEnv)
+	}
+	beforeTabOffset := state.editor.form.offset
+	if err := driver.Key(gfx.KeyTab, 0); err != nil {
+		t.Fatal(err)
+	}
+	focusedAfterTab := driver.Snapshot().Focused
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+
+	pickerRect := state.editor.form.algoBody.shellProfiles.Rect()
+	var comboHit gfx.Hit
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.Role == gfx.RoleCombobox &&
+			hit.Bounds.X >= pickerRect.X && hit.Bounds.Y >= pickerRect.Y &&
+			hit.Bounds.X < pickerRect.X+pickerRect.Width && hit.Bounds.Y < pickerRect.Y+pickerRect.Height {
+			comboHit = hit
+			break
+		}
+	}
+	if state.editor.form.offset <= beforeTabOffset {
+		t.Fatalf("expected Tab to scroll Shell profiles into view, offset before=%v after=%v", beforeTabOffset, state.editor.form.offset)
+	}
+	if comboHit.ID.IsZero() {
+		t.Fatalf("RoleCombobox hit not found inside shellProfiles rect %+v", pickerRect)
+	}
+	if got := driver.Snapshot().Focused; got != comboHit.ID {
+		t.Fatalf("focus after Tab from SetEnv = %v, want picker combobox %v (focusAfterTab=%v)", got, comboHit.ID, focusedAfterTab)
+	}
+	// Confirm pressing Tab again moves focus away from the picker (not trapped).
+	if err := driver.Key(gfx.KeyTab, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if got := driver.Snapshot().Focused; got == comboHit.ID {
+		t.Fatalf("Tab trapped focus inside picker combobox %v", comboHit.ID)
+	}
+	// Verify Shift+Tab/Tab still navigates back when starting from offset 0 (clipped below viewport).
+	state.editor.form.pageScroll.ScrollTo(0)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	res := state.hostFormKey(gfx.KeyEvent{Key: gfx.KeyTab, Target: hitDialogSetEnv})
+	if !res.Handled || res.Focus != hitDialogShellProfiles || state.editor.form.offset <= 0 {
+		t.Fatalf("hostFormKey(Tab from SetEnv at offset 0) = %+v offset=%v, want Handled Focus=%v offset>0", res, state.editor.form.offset, hitDialogShellProfiles)
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	hasChipStop := false
+	f := &state.editor.form
+	for i := 0; i < f.count; i++ {
+		if f.stops[i].id.Scope() == hitDialogShellProfileRemoves {
+			hasChipStop = true
+			break
+		}
+	}
+	if !hasChipStop {
+		t.Fatal("expected chip remove button hitDialogShellProfileRemoves in host form tab ring")
+	}
+
+	// Disabling the picker removes both the picker and its remove chips from the tab ring.
+	state.editor.interactiveOnly = true
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if stopIndex(hitDialogShellProfiles) >= 0 {
+		t.Fatal("disabled Shell profiles picker must not appear in host form tab ring")
+	}
+	for i := 0; i < state.editor.form.count; i++ {
+		if state.editor.form.stops[i].id.Scope() == hitDialogShellProfileRemoves {
+			t.Fatal("disabled Shell profiles remove chip must not appear in host form tab ring")
+		}
 	}
 }

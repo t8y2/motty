@@ -494,7 +494,9 @@ func (state *State) wantsShellEnvInjection(session *Session) bool {
 		return false
 	}
 	host := state.sessionEffectiveHost(session)
-	return host.isSSH() &&
+	return !state.shellIntegrationOff &&
+		!host.NoShellIntegration &&
+		host.isSSH() &&
 		!host.bootTerminal() &&
 		!host.interactiveOnly() &&
 		len(host.ShellProfiles) > 0

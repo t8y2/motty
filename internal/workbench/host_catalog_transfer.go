@@ -21,6 +21,8 @@ const (
 	hostCatalogEncryptedVersion = 1
 	// Older readers discard command profiles and look up proxy passwords by ID alone.
 	hostCatalogProxyProfileVersion = 5
+	// Older readers discard shell_profiles on import and silently drop host bindings.
+	hostCatalogShellProfileVersion = 6
 	// The two exports are saved under different names, so the files are told
 	// apart on disk: only the encrypted one holds saved passwords.
 	plainHostCatalogName     = "motty-hosts.json"
@@ -203,6 +205,9 @@ func (state *State) buildHostCatalogDocument(hosts []Host, includeSecrets bool) 
 			document.Version = hostCatalogProxyProfileVersion
 			break
 		}
+	}
+	if len(document.ShellProfiles) > 0 {
+		document.Version = hostCatalogShellProfileVersion
 	}
 	return document, nil
 }
@@ -456,7 +461,7 @@ func parseHostCatalogDocument(data []byte) (hostCatalogDocument, error) {
 	if document.Format != hostCatalogFormat {
 		return hostCatalogDocument{}, fmt.Errorf("unsupported format %q", document.Format)
 	}
-	if document.Version > hostCatalogProxyProfileVersion {
+	if document.Version > hostCatalogShellProfileVersion {
 		return hostCatalogDocument{}, fmt.Errorf("%w %d", errHostCatalogTooNew, document.Version)
 	}
 	if document.Version < 1 {

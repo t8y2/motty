@@ -34,6 +34,7 @@ var (
 	hitReloadShellEnv             = tree.ID(shellProfileHits, "reload-shell-env")
 	hitReloadAllShellEnv          = tree.ID(shellProfileHits, "reload-all-shell-env")
 	hitDialogShellProfileHelp     = tree.ID(shellProfileHits, "dialog-shell-profile-help")
+	hitDialogShellProfiles        = tree.ID(shellProfileHits, "dialog-shell-profiles")
 	hitDialogShellProfileOptions  = tree.Sub(shellProfileHits, tree.Name("dialog-shell-profile-options"))
 	hitDialogShellProfileRemoves  = tree.Sub(shellProfileHits, tree.Name("dialog-shell-profile-removes"))
 	hitBatchShellProfileOptions   = tree.Sub(shellProfileHits, tree.Name("batch-shell-profile-options"))
@@ -362,6 +363,8 @@ func (state *State) paintShellProfileSettings(page *settingsPage) {
 func (state *State) declareShellProfileRows(page *settingsPage) {
 	m := state.messages.ShellProfiles
 	page.group("", func() {
+		// The profiles are the user's own names, not settings to find.
+		page.unanchored = true
 		for index, entry := range state.shellProfiles {
 			editLabel := m.Edit
 			if !entry.confirmed {
@@ -371,6 +374,7 @@ func (state *State) declareShellProfileRows(page *settingsPage) {
 				components.ButtonAction{ID: hitShellProfileEditList.At(index), Label: editLabel, Variant: components.ButtonDefault},
 				components.ButtonAction{ID: hitShellProfileDeleteList.At(index), Label: m.Delete, Variant: components.ButtonDefault})
 		}
+		page.unanchored = false
 		page.actionRow(m.Add, m.RowDescription, len(state.shellProfiles) >= maxShellProfiles,
 			components.ButtonAction{ID: hitShellProfileAdd, Label: m.Add, Variant: components.ButtonDefault})
 	})

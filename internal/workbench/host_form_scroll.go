@@ -122,11 +122,12 @@ type hostFormScroll struct {
 	// layoutAdvancedOpen is whether the advanced rows were laid out this frame,
 	// before a page control can change the open state.
 	layoutAdvancedOpen bool
-	// algoBootTerminal and algoAuthAutomatic are the
+	// algoBootTerminal, algoAuthAutomatic and algoShellProfilesDisabled are the
 	// conditions the advanced rows were laid out under, captured before the
 	// connection choice can change the protocol or authentication mid-frame.
-	algoBootTerminal  bool
-	algoAuthAutomatic bool
+	algoBootTerminal          bool
+	algoAuthAutomatic         bool
+	algoShellProfilesDisabled bool
 	// choiceIDs are the last painted option of each page Choice, kept so the
 	// form's tab ring can reach a choice while it lies outside the viewport.
 	choiceIDs hostFormChoiceIDs

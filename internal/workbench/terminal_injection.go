@@ -1201,7 +1201,7 @@ func (state *State) canReloadShellEnv(session *Session) bool {
 		return false
 	}
 	host := state.sessionEffectiveHost(session)
-	if !host.isSSH() || host.bootTerminal() || host.interactiveOnly() {
+	if state.shellIntegrationOff || host.NoShellIntegration || !host.isSSH() || host.bootTerminal() || host.interactiveOnly() {
 		return false
 	}
 	return len(host.ShellProfiles) > 0
@@ -1214,7 +1214,7 @@ func (state *State) sessionIdleForShellEnvReload(session *Session) bool {
 	t := session.term
 	// A login command's subshell is still settling: reloading the parent now
 	// would cancel its pending re-injection.
-	if t.shell == nil || t.ended || t.injection.holding() || t.injection.subshell.pending || t.screen == nil || t.screen.Modes().AltScreen || t.exec != nil || session.transferBusy() || t.login.hasPendingOrRunningLogin() {
+	if t.shell == nil || t.ended || t.injection.holding() || t.injection.subshell.pending || t.pasteQueue.active || t.screen == nil || t.screen.Modes().AltScreen || t.exec != nil || session.transferBusy() || t.login.hasPendingOrRunningLogin() {
 		return false
 	}
 	if t.integrated {
@@ -1229,7 +1229,7 @@ func (state *State) sessionIdleForShellEnvReload(session *Session) bool {
 		return false
 	}
 	row := t.screen.RowText(t.screen.Cursor().Y)
-	return screenShowsPOSIXPrompt(t.screen) && !shellAwaitsAnswer(row)
+	return screenShowsPOSIXPrompt(t.screen, "") && !shellAwaitsAnswer(row)
 }
 
 func (state *State) reloadSessionShellEnv(session *Session, notifyStatus bool) shellEnvReloadResult {
@@ -1241,7 +1241,7 @@ func (state *State) reloadSessionShellEnv(session *Session, notifyStatus bool) s
 		return shellEnvReloadUnavailable
 	}
 	host := state.sessionEffectiveHost(session)
-	if session.isLocal() || session.containerCommand != "" || session.mcpOwner != "" || !host.isSSH() || host.bootTerminal() || host.interactiveOnly() {
+	if session.isLocal() || session.containerCommand != "" || session.mcpOwner != "" || state.shellIntegrationOff || host.NoShellIntegration || !host.isSSH() || host.bootTerminal() || host.interactiveOnly() {
 		if notifyStatus {
 			state.status = m.WarnUnavailable
 		}
