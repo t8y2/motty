@@ -1136,10 +1136,41 @@ func desktopKeyEvent(event gfx.KeyEvent) (desktop.KeyEvent, bool) {
 		return desktop.KeyEvent{}, false
 	}
 	key := desktop.KeyEvent{Rune: unicode.ToLower(r)}
+	if key.Rune > unicode.MaxASCII {
+		// A non-Latin host layout (Thai: the 1 key is "ๅ") would reach the remote
+		// as that character; send the key's place instead, as mstsc does, so the
+		// remote's own layout decides what it types.
+		if us := usKeyRune(event.Win32.ScanCode); us != 0 {
+			return desktop.KeyEvent{Rune: us}, true
+		}
+	}
 	if typed, _ := utf8.DecodeRuneInString(event.Typed); typed != utf8.RuneError && typed != key.Rune {
 		key.Typed = typed
 	}
 	return key, true
+}
+
+// usKeyRows are the character keys of a US keyboard by set-1 scancode, each row
+// from the scancode it starts at.
+var usKeyRows = [...]struct {
+	first uint16
+	keys  string
+}{
+	{0x02, "1234567890-="},
+	{0x10, "qwertyuiop[]"},
+	{0x1E, "asdfghjkl;'`"},
+	{0x2B, `\zxcvbnm,./`},
+}
+
+// usKeyRune is the unshifted US character of a scancode, 0 for none (and for
+// the zero scancode of platforms that do not report one).
+func usKeyRune(scan uint16) rune {
+	for _, row := range usKeyRows {
+		if scan >= row.first && int(scan-row.first) < len(row.keys) {
+			return rune(row.keys[scan-row.first])
+		}
+	}
+	return 0
 }
 
 // focusedDesktop is the live desktop a keyboard event is for: the session whose
