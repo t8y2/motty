@@ -303,3 +303,34 @@ func TestHostFormScrollStaysWhereTheUserMovedItWithAFieldFocused(t *testing.T) {
 		t.Fatalf("the form came back to its focused field: offset %v, want %v", form.offset, want)
 	}
 }
+
+func TestHostFormScrollRevealsTheWholeLastKeepAliveControl(t *testing.T) {
+	for _, transport := range []struct {
+		name string
+		kind hostTerminal
+	}{{"SSH", terminalSSH}, {"Mosh", terminalMosh}, {"ET", terminalET}} {
+		t.Run(transport.name, func(t *testing.T) {
+			state := newTestState(t, testOptions(t))
+			state.hosts = append(state.hosts, Host{ID: 1234, CatalogID: "keepalive", Label: "Host", Protocol: protocolSSH, Terminal: transport.kind, Address: "host.example", Port: 22})
+			state.openEditHostID(1234)
+			state.editor.advancedOpen = true
+			driver := modalEventDriverSize(t, state, 1000, 520)
+			if err := driver.Pump(); err != nil {
+				t.Fatal(err)
+			}
+			form := &state.editor.form
+			view := form.viewport
+			if err := driver.Scroll(gfx.ScrollEvent{X: view.X + 20, Y: view.Y + 20, DeltaY: form.maxOffset + view.Height, Precise: true}); err != nil {
+				t.Fatal(err)
+			}
+			if err := driver.Pump(); err != nil {
+				t.Fatal(err)
+			}
+			control := form.idleIntervalBox.Rect()
+			view = form.viewport
+			if control.Height <= 0 || control.Y < view.Y || control.Y+control.Height > view.Y+view.Height {
+				t.Fatalf("keepalive at %v is clipped by the viewport %v at the end of scrolling", control, view)
+			}
+		})
+	}
+}
