@@ -123,9 +123,12 @@ type fileDocument struct {
 	// from, mapped to an encoding the file window can decode; empty is local
 	// or unknown. It seeds the first decode until the user picks one.
 	hostEncoding string
-	ui           fileDocumentUI
-	markdown     fileMarkdownState
-	comparison   fileComparison
+	// openingStatus is the panel status shown while the first read is on its
+	// way: the window opens only once the file has arrived.
+	openingStatus string
+	ui            fileDocumentUI
+	markdown      fileMarkdownState
+	comparison    fileComparison
 }
 
 func (state *State) postFileEvent(event fileDocumentEvent) {
@@ -221,6 +224,7 @@ func (state *State) openFileWindow(view *sftpView, location string, local bool) 
 	state.fileWindows.documents[key] = d
 	state.fileWindows.pending = key
 	if local {
+		d.beginOpening()
 		go func() {
 			data, err := readLocalDocument(location, d.previewLimitBytes())
 			event := decodeFileEvent(d, data, err)
@@ -238,6 +242,46 @@ func (state *State) openFileWindow(view *sftpView, location string, local bool) 
 		delete(state.fileWindows.documents, key)
 		d.worker.Close()
 		state.fileOpenNotice(view.detached, state.messages.FileWindow.CannotOpen, state.messages.SFTPUnavailable, components.ToastError)
+		return
+	}
+	d.beginOpening()
+}
+
+// beginOpening tells the panel the file is being read, as opening it in an
+// external editor does.
+func (d *fileDocument) beginOpening() {
+	d.openingStatus = fmt.Sprintf(d.owner.messages.SFTPEditOpeningFmt, d.name)
+	d.view.status = d.openingStatus
+	d.view.errorText = ""
+}
+
+// endOpening takes that status away once the read has answered, unless the
+// panel has said something else since.
+func (d *fileDocument) endOpening() {
+	if d.openingStatus != "" && d.view != nil && d.view.status == d.openingStatus {
+		d.view.status = ""
+	}
+	d.openingStatus = ""
+}
+
+// sftpOpeningDocument reports whether a file view is still reading a file it
+// asked the file window to open.
+func (state *State) sftpOpeningDocument(view *sftpView) bool {
+	for _, d := range state.fileWindows.documents {
+		if d.view == view && d.openingStatus != "" && !d.closed {
+			return true
+		}
+	}
+	return false
+}
+
+// cancelSFTPDocumentOpen stops the reads a file view started for the file
+// window; nothing opens when they would have answered.
+func (state *State) cancelSFTPDocumentOpen(view *sftpView) {
+	for _, d := range state.fileWindows.documents {
+		if d.view == view && d.openingStatus != "" && !d.closed {
+			state.fileWindows.forgetDocument(d)
+		}
 	}
 }
 
@@ -368,6 +412,7 @@ func (state *State) pumpFileWindows() {
 			d.invalidateWindows()
 			continue
 		}
+		d.endOpening()
 		// Reload keeps an explicitly selected BOM-less encoding. A server-side
 		// BOM is authoritative; undecodable replacement bytes require a new choice.
 		if (d.window != nil || d.inMainTab) && d.image == nil && event.image == nil && d.format.Encoding != "" && !event.decoded.Format.BOM && (event.err == nil || errors.Is(event.err, filecontent.ErrChooseEncoding)) {
@@ -726,6 +771,7 @@ func (d *fileDocument) dispose() {
 		return
 	}
 	d.closed = true
+	d.endOpening()
 	if d.note != nil {
 		n := &d.note.content
 		n.captureNoteSelection()

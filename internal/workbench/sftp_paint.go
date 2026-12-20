@@ -562,8 +562,9 @@ func (state *State) declareSFTPPanel() {
 		} else {
 			statusRow = statusRow.Height(28)
 		}
+		opening := state.sftpOpeningDocument(view)
 		statusRow.Children(func() {
-			if view.busy || local && view.localBusy || deleting {
+			if view.busy || local && view.localBusy || deleting || opening {
 				ui.Spinner().Size(16, 16)
 			}
 			if view.errorText != "" {
@@ -577,6 +578,10 @@ func (state *State) declareSFTPPanel() {
 				cancel := ui.Button(messages.SFTPCancelTransfer).Small().Outline()
 				if cancel.Clicked() {
 					state.cancelSFTPOperation(view)
+				}
+			} else if opening {
+				if ui.Button(messages.SFTPCancelTransfer).Small().Outline().Clicked() {
+					state.cancelSFTPDocumentOpen(view)
 				}
 			}
 		})
