@@ -60,6 +60,7 @@ type subshellIntegrationProber interface {
 // re-inject shell integration once the new shell settles at its prompt.
 type subshellInjection struct {
 	manual, started  bool
+	fromChild        bool
 	pending          bool
 	targetUser       string
 	explicitShell    string
@@ -166,7 +167,7 @@ func (t *terminal) noteManualShellSwitch(line string) {
 	// A directory-only child owns its prompt without reporting command
 	// markers, so the parent's command debt is still outstanding when the
 	// user switches again. Its own prompt proves the line is a shell command.
-	childPrompt := t.injection.childDirectory && t.inputGuard.active && t.inputGuard.known
+	childPrompt := t.injection.childDirectory && t.inputGuard.trackChild && t.inputGuard.known
 	if !t.integrated || t.folderToken == "" ||
 		(!childPrompt && (t.commandActive || t.submittedLines != 0)) ||
 		t.injection.probe.kind != shellkind.POSIX || t.screen.Modes().AltScreen {
@@ -206,7 +207,8 @@ func (t *terminal) noteManualShellSwitch(line string) {
 		beforePrompt: t.knownPrompt, armedAt: t.recordingNow(),
 		// A directory-only child sends no 133 C for its commands: the
 		// prompt that owned this line is the proof Enter ran it.
-		started: childPrompt,
+		started:   childPrompt,
+		fromChild: childPrompt,
 	}
 }
 
@@ -275,6 +277,7 @@ func (state *State) startSubshellInjection(session *Session, sub subshellInjecti
 		subshellActive: true,
 		sharedToken:    t.injection.sharedToken,
 		parentProbe:    parentProbe,
+		childDirectory: sub.fromChild,
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)

@@ -202,6 +202,9 @@ func TestManualSuFromChildWithoutLoginFlagInstallsItsOwnHook(t *testing.T) {
 		state.advanceInjection(s, now)
 		state.applyOutput(s, sshconn.IntegrationReadyMarker(tr.folderToken))
 		state.applyOutput(s, []byte("\x1b]777;motty-cwd;"+tr.folderToken+";su;file://host/root\a"))
+		if !tr.atCleanNestedPrompt() {
+			t.Fatal("child prompt is not recognized as a nested shell prompt")
+		}
 
 		// root --su alice--> business user (plain su), then cd into the app dir.
 		before := shell.typed()
@@ -223,6 +226,60 @@ func TestManualSuFromChildWithoutLoginFlagInstallsItsOwnHook(t *testing.T) {
 		}
 		if s.startDirectory != "/home/alice" {
 			t.Fatalf("parent reconnect path changed to %q", s.startDirectory)
+		}
+	})
+}
+
+// emptyPathSuProbe fails the re-injection after a manual switch has been
+// armed: no user shell is found, so the hook line is never typed.
+type emptyPathSuProbe struct{ suProbe }
+
+func (emptyPathSuProbe) ProbeUserShell(context.Context, string) string { return "" }
+
+// A failed switch from a directory-only child must not lose the child's
+// token-bound directory reports: the child shell still owns the terminal.
+func TestManualSuFromChildFailedSwitchKeepsChildDirectory(t *testing.T) {
+	state, s, _ := manualSuSession(t)
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Second
+		state.options.Now = func() time.Duration { return now }
+		tr := s.term
+		s.startDirectory = "/home/alice"
+
+		state.typed(s, []byte("su"))
+		state.typedKey(s, []byte("\r"))
+		state.applyOutput(s, []byte("su\r\n"+folderSyncMarker(s, "C")+"Password: "))
+		now += time.Second
+		state.advanceInjection(s, now)
+		state.typed(s, []byte("example"))
+		state.typedKey(s, []byte("\r"))
+		state.applyOutput(s, []byte("\r\nroot@server:~# "))
+		now += time.Second
+		state.advanceInjection(s, now)
+		synctest.Wait()
+		state.advanceInjection(s, now)
+		state.applyOutput(s, sshconn.IntegrationReadyMarker(tr.folderToken))
+		state.applyOutput(s, []byte("\x1b]777;motty-cwd;"+tr.folderToken+";su;file://host/root\a"))
+
+		s.conn = emptyPathSuProbe{suProbe{s.conn}}
+		state.typed(s, []byte("su alice"))
+		state.typedKey(s, []byte("\r"))
+		state.applyOutput(s, []byte("\r\nalice@server's password: "))
+		now += time.Second
+		state.advanceInjection(s, now)
+		state.typed(s, []byte("wrong"))
+		state.typedKey(s, []byte("\r"))
+		state.applyOutput(s, []byte("\r\nPermission denied.\r\nalice@server:~$ "))
+		now += time.Second
+		state.advanceInjection(s, now)
+		synctest.Wait()
+		state.advanceInjection(s, now)
+		if !tr.injection.childDirectory {
+			t.Fatalf("failed switch dropped the child directory state: phase=%v, probe=%+v", tr.injection.phase, tr.injection.probe)
+		}
+		state.applyOutput(s, []byte("\x1b]777;motty-cwd;"+tr.folderToken+";su;file://host/opt/app\a"))
+		if tr.followPath != "/opt/app" || s.startDirectory != "/home/alice" {
+			t.Fatalf("child %q, parent reconnect %q", tr.followPath, s.startDirectory)
 		}
 	})
 }

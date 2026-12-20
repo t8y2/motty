@@ -34,6 +34,10 @@ type terminalInputGuard struct {
 	smartQuote  rune
 	dismissed   bool
 	repairing   bool
+	// trackChild records the typed line in a directory-only child shell
+	// without claiming input ownership. The prompt there has no markers,
+	// but nested-shell checks must still see the guard as inactive.
+	trackChild bool
 }
 
 type terminalInputConfirmation struct {
@@ -52,15 +56,7 @@ type terminalInputConfirmation struct {
 
 func (g *terminalInputGuard) start() {
 	g.epoch++
-	g.active, g.known, g.prefix, g.smartQuote = false, true, "", 0
-}
-
-// own marks a prompt that owns input even though its shell reports no markers.
-// A directory-only child shell draws such a prompt: its bounded OSC 7 reports
-// say where it is, but it cannot announce command start or finish.
-func (g *terminalInputGuard) own() {
-	g.start()
-	g.active = true
+	g.active, g.known, g.prefix, g.smartQuote, g.trackChild = false, true, "", 0, false
 }
 
 func (g *terminalInputGuard) observe(input []byte) {
@@ -72,7 +68,7 @@ func (g *terminalInputGuard) observe(input []byte) {
 		g.start()
 		return
 	}
-	if !g.active {
+	if !g.active && !g.trackChild {
 		return
 	}
 	if len(input) >= 12 && bytes.HasPrefix(input, []byte("\x1b[200~")) && bytes.HasSuffix(input, []byte("\x1b[201~")) {
