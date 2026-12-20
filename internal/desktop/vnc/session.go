@@ -491,10 +491,12 @@ func (session *Session) SetClipboardSharing(shared bool) {
 	session.client.ClearClipboard()
 }
 
-// ShareNextClipboardCopy accepts new copies without fetching an older one.
+// ShareNextClipboardCopy drops queued text and accepts new copies without
+// fetching an older one.
 func (session *Session) ShareNextClipboardCopy() {
 	session.mu.Lock()
 	session.sharing = true
+	session.remote, session.hasText = "", false
 	session.mu.Unlock()
 }
 

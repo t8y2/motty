@@ -91,12 +91,15 @@ type desktopView struct {
 	shareActive      bool
 	shareKnown       bool
 	sharedGeneration uint64
-	pasteVersion     uint64
-	pasteGeneration  uint64
-	pasteDeadline    time.Time
-	pasteStop        func()
-	sentClip         string
-	sentImage        imageDigest
+	// A VNC can detect local edits while inactive even without a watcher.
+	inactiveClipboard      desktopClipboardHold
+	inactiveClipboardKnown bool
+	pasteVersion           uint64
+	pasteGeneration        uint64
+	pasteDeadline          time.Time
+	pasteStop              func()
+	sentClip               string
+	sentImage              imageDigest
 	// ai is the assistant working the desktop, nil when it is not.
 	ai *desktopAI
 	// files is the transfer of files from this computer to the remote clipboard.

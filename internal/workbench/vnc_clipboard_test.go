@@ -17,14 +17,18 @@ type clipboardVNC struct {
 	*followingDesktop
 	copied    string
 	onRequest string
+	requests  int
 	given     []string
 	typed     []string
 }
 
 func (s *clipboardVNC) SetClipboardSharing(shared bool) {
 	s.followingDesktop.SetClipboardSharing(shared)
-	if shared && s.onRequest != "" {
-		s.copied = s.onRequest
+	if shared {
+		s.requests++
+		if s.onRequest != "" {
+			s.copied = s.onRequest
+		}
 	}
 }
 
@@ -196,6 +200,7 @@ func TestVNCClipboardPendingLocalCopy(t *testing.T) {
 	if len(remote.given) != 0 || systemText != "local" {
 		t.Fatalf("inactive or hidden window exchanged %q / %q", remote.given, systemText)
 	}
+
 	visible = true
 	state.Wake()
 	if !slices.Equal(remote.given, []string{"local"}) {
@@ -240,6 +245,61 @@ func TestVNCClipboardPendingLocalCopy(t *testing.T) {
 	state.Wake()
 	if systemText != "copied after enabling" {
 		t.Fatalf("ended session wrote %q", systemText)
+	}
+}
+
+func TestVNCClipboardReactivationPreservesLocalCopyWithoutHold(t *testing.T) {
+	for _, mode := range []string{"notification", "text without notification", "sequence without notification"} {
+		t.Run(mode, func(t *testing.T) {
+			text, sequence := "initial", uint32(42)
+			state := newTestState(t, Options{
+				ClipboardText:     func() (string, error) { return text, nil },
+				SetClipboardText:  func(value string) error { text = value; return nil },
+				ClipboardSequence: func() uint32 { return sequence },
+			})
+			remote, workspace := addClipboardVNC(t, state, 1)
+			state.deck.ActivateWorkspace(workspace)
+			state.activeSessionID = 1
+			state.Wake()
+			view := state.sessions[0].desk
+			remote.onRequest = "old remote copy"
+			remote.given = nil
+			window := state.WindowConfig(app.Config{})
+			window.OnDeactivate()
+			if !view.inactiveClipboardKnown {
+				t.Fatal("active clipboard baseline was not captured while inactive")
+			}
+			if *state.desktopTextHold() != (desktopClipboardHold{}) {
+				t.Fatalf("unexpected initial hold: %+v", state.desktopTextHold())
+			}
+			if mode != "sequence without notification" {
+				text = "new local copy"
+			}
+			sequence++
+			if mode == "notification" {
+				state.ClipboardChanged()
+			}
+			if mode == "text without notification" {
+				sequence--
+			}
+			window.OnActivate()
+			state.Wake()
+			if remote.requests != 1 {
+				t.Fatalf("requests = %d, want only the initial request", remote.requests)
+			}
+			want := "new local copy"
+			if mode == "sequence without notification" {
+				want = "initial"
+			}
+			if text != want || !slices.Equal(remote.given, []string{want}) {
+				t.Fatalf("clipboard = %q, offered %q, want %q", text, remote.given, want)
+			}
+			remote.copied = "fresh remote copy"
+			state.Wake()
+			if text != "fresh remote copy" {
+				t.Fatalf("fresh remote copy = %q", text)
+			}
+		})
 	}
 }
 

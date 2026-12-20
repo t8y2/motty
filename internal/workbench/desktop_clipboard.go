@@ -129,9 +129,23 @@ func (state *State) syncDesktopSharing(view *desktopView) {
 	if view.shareKnown && active == view.shareActive {
 		return
 	}
+	generation := state.clipboardGeneration.Load()
+	hold := state.desktopTextHold()
+	protected := *hold != (desktopClipboardHold{})
+	changed := view.shareKnown && view.sharedGeneration != generation
+	if !active && view.shareKnown && view.shareActive && !protected && view.isVNC() {
+		view.inactiveClipboard = desktopClipboardHold{}
+		view.inactiveClipboardKnown = false
+		if state.options.ClipboardSequence != nil {
+			view.inactiveClipboard.sequence = state.options.ClipboardSequence()
+		}
+		if text, err := state.options.ClipboardText(); err == nil {
+			view.inactiveClipboard.digest = clipboardTextDigest(text)
+			view.inactiveClipboardKnown = true
+		}
+	}
 	view.shareKnown = true
 	view.shareActive = active
-	view.sharedGeneration = state.clipboardGeneration.Load()
 	state.cancelDesktopPaste(view)
 	view.files.pasteAfter = false
 	if view.files.busy() {
@@ -143,21 +157,35 @@ func (state *State) syncDesktopSharing(view *desktopView) {
 	view.files.queued = nil
 	view.files.mu.Unlock()
 	held := false
+	localPending := false
 	if view.isVNC() {
 		view.sentClip = ""
 		// When a local copy is protected or has just changed, do not
 		// request the server's old clipboard on activation.
 		keepLocal := false
-		if active && *state.desktopTextHold() != (desktopClipboardHold{}) {
+		if active {
 			var text string
 			text, held = state.desktopTextForOffer()
-			keepLocal = text != "" || *state.desktopTextHold() != (desktopClipboardHold{})
+			if view.inactiveClipboardKnown {
+				changed = changed || clipboardTextDigest(text) != view.inactiveClipboard.digest ||
+					view.inactiveClipboard.sequence != 0 && state.options.ClipboardSequence != nil &&
+						state.options.ClipboardSequence() != view.inactiveClipboard.sequence
+			}
+			localPending = (changed || protected) && text != "" && !held
+			keepLocal = localPending || text != "" && held || *hold != (desktopClipboardHold{})
 		}
 		desktop.SetClipboardSharing(view.session, active, keepLocal)
 	}
+	if !localPending {
+		view.sharedGeneration = generation
+	}
+	if active {
+		view.inactiveClipboard = desktopClipboardHold{}
+		view.inactiveClipboardKnown = false
+	}
 	if !active {
 		state.dropPendingRemoteFiles(view)
-	} else if !held {
+	} else if !held || localPending {
 		state.clipboardDirty.Store(true)
 	}
 }

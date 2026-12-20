@@ -392,7 +392,7 @@ func (session *webDesktopSession) ShareNextClipboardCopy() {
 func (session *webDesktopSession) setClipboardSharing(shared, keepLocal bool) {
 	session.mu.Lock()
 	session.sharing = shared
-	if !shared {
+	if !shared || keepLocal {
 		session.clipboard, session.hasClipboard = "", false
 	}
 	session.mu.Unlock()

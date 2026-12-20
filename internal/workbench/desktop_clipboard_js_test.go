@@ -21,6 +21,11 @@ func TestWebDesktopClipboardDropsCopiesWhileDisabled(t *testing.T) {
 	if text, ok := session.RemoteClipboard(); ok {
 		t.Fatalf("old clipboard returned after resume: %q", text)
 	}
+	copyText("queued while sharing")
+	session.ShareNextClipboardCopy()
+	if text, ok := session.RemoteClipboard(); ok {
+		t.Fatalf("protection kept queued clipboard %q", text)
+	}
 	copyText("fresh")
 	if text, ok := session.RemoteClipboard(); !ok || text != "fresh" {
 		t.Fatalf("new clipboard = %q, %v", text, ok)

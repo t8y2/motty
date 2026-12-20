@@ -549,7 +549,13 @@ func TestClipboardSharingCanWaitForTheNextCopy(t *testing.T) {
 
 	// The key is a barrier: a Peek before it would fetch an old copy
 	// and overwrite the local clipboard the user is about to paste.
+	session.mu.Lock()
+	session.remote, session.hasText = "queued before protection", true
+	session.mu.Unlock()
 	desktop.SetClipboardSharing(session, true, true)
+	if text, ok := session.RemoteClipboard(); ok {
+		t.Fatalf("protection kept queued clipboard %q", text)
+	}
 	if err := session.SendKey(desktop.KeyEvent{Rune: 'x', Down: true}); err != nil {
 		t.Fatal(err)
 	}
