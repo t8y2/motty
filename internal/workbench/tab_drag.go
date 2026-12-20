@@ -146,6 +146,9 @@ func (state *State) tabDragPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 					return gfx.EventResult{}, false
 				}
 				switch state.tabDoubleClick {
+				case tabDoubleClickTerminal:
+					session, _ := state.tabSessionForWorkspace(id)
+					return state.duplicateTerminalSession(session), true
 				case tabDoubleClickRename:
 					// A double click names the tab in place, as it does on a
 					// split pane's bar below; the first click has already made
@@ -166,9 +169,6 @@ func (state *State) tabDragPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 				case tabDoubleClickNone:
 					return gfx.EventResult{Handled: true}, true
 				default:
-					// The default is a duplicate, the way Xshell and WindTerm
-					// open another session from a tab. The first click has
-					// already made the tab active; this event asks for the copy.
 					if state.duplicateTab(id) {
 						return gfx.EventResult{Handled: true, Repaint: true, Focus: state.activeTerminalFocusHit()}, true
 					}
@@ -1024,8 +1024,10 @@ func (state *State) drawTabDragEdge(d *ui.DrawContext) {
 	canvas.DrawPath(tearOffCorners[3], gfx.Rect{X: right - r, Y: bottom - r, Width: r, Height: r}, style)
 }
 
-// tearOffEdge is the thickness of the line round a window a tab is dragged out of.
-const tearOffEdge = float32(2)
+const (
+	tearOffEdge        = float32(2)
+	windowCornerRadius = float32(10)
+)
 
 // tearOffCorners are the arcs that carry that line round the window's four
 // corners (top-left, top-right, bottom-left, bottom-right), as strokes whose

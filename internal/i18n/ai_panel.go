@@ -133,6 +133,8 @@ type AIPanelMessages struct {
 	HideOutput  string
 	CopyCode    string
 	CopyAnswer  string
+	CopyCommand string // copies a tool card's command
+	CopyOutput  string // copies a tool card's output
 	AnswerText  string // the selectable body of an assistant answer
 
 	ToolListSessions     string
@@ -147,6 +149,9 @@ type AIPanelMessages struct {
 	ToolDesktopAct       string
 	ToolNotesQuery       string
 	ToolNotesEdit        string
+	ToolWebSearch        string
+	ToolWebFetch         string
+	WebApprovalReason    string
 
 	StatusRunning string
 	StatusWaiting string

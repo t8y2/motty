@@ -224,6 +224,31 @@ func (recorder *commandBlockRecorder) discardPrompt() {
 	}
 }
 
+// commandOutputOnErasedRows finds a running command whose output boundary is
+// in the blank tail that a screen clear will leave behind. A program that
+// starts by clearing the main display writes its first frame at row zero.
+// An output boundary already preserved in scrollback still includes that
+// earlier output and stays where it is.
+func (t *Terminal) commandOutputOnErasedRows(lastRetainedRow int) *commandBlock {
+	blocks := t.commands.blocks
+	if len(blocks) == 0 {
+		return nil
+	}
+	block := &blocks[len(blocks)-1]
+	if block.finished || block.output == t.RetainedLogical(t.histCount-1) {
+		return nil
+	}
+	for row, line := range t.scr.lines {
+		if line.logical == block.output {
+			if row > lastRetainedRow {
+				return block
+			}
+			break
+		}
+	}
+	return nil
+}
+
 func (t *Terminal) commandLineIndex(logical uint64) int {
 	for index := 0; index < t.bufferLineCount(); index++ {
 		if t.bufferLine(index) != nil && t.bufferLine(index).logical == logical {
@@ -414,13 +439,30 @@ func (block *commandBlock) functional() bool {
 // Resolving them is read-only: stale records are removed from the returned
 // set, while the buffer and the viewport are never changed.
 func (t *Terminal) CommandBlocks() []CommandBlockView {
+	return slices.Clone(t.commandBlocks())
+}
+
+// CommandBlockList is a read-only view valid until the next terminal change.
+// Layout uses it synchronously. Call CommandBlocks for a lasting snapshot.
+type CommandBlockList struct {
+	blocks []CommandBlockView
+}
+
+func (l CommandBlockList) Len() int                  { return len(l.blocks) }
+func (l CommandBlockList) At(i int) CommandBlockView { return l.blocks[i] }
+
+func (t *Terminal) CommandBlockList() CommandBlockList {
+	return CommandBlockList{t.commandBlocks()}
+}
+
+func (t *Terminal) commandBlocks() []CommandBlockView {
 	if t == nil || t.onAlt || len(t.commands.blocks) == 0 {
 		return nil
 	}
 	recorder := &t.commands
 	buffer := t.BufferVersion()
 	if recorder.cached && recorder.cacheBuffer == buffer && recorder.cacheRevision == recorder.revision {
-		return slices.Clone(recorder.resolvedBlocks)
+		return recorder.resolvedBlocks
 	}
 	base, haveBase := t.RetainedFrom()
 	generation, reflow := t.BufferGeneration(), t.ReflowEpoch()
@@ -440,7 +482,7 @@ func (t *Terminal) CommandBlocks() []CommandBlockView {
 			recorder.cacheBuffer = buffer
 			recorder.cacheRevision = recorder.revision
 			recorder.cached = true
-			return slices.Clone(views)
+			return views
 		}
 	}
 	spans := t.commandLineSpans()
@@ -500,5 +542,43 @@ func (t *Terminal) CommandBlocks() []CommandBlockView {
 	recorder.cacheBase = base
 	recorder.cacheGeneration = generation
 	recorder.cacheReflow = reflow
-	return slices.Clone(views)
+	return views
+}
+
+// RecordPromptBlock decorates an echoed command between two observed prompts.
+// It never synthesizes a shell marker or changes prompt ownership. The prompt
+// must still be at the original buffer point, with an echo past that point.
+// Omit ambiguous ranges (trimmed, redrawn or running under trusted markers).
+func (t *Terminal) RecordPromptBlock(prompt Point, logical uint64) bool {
+	r := &t.commands
+	if !r.enabled || len(r.stack) != 0 || t.onAlt || t.pend || t.promptActive || logical == 0 {
+		return false
+	}
+	if current, ok := t.LogicalAt(prompt.Line); !ok || current != logical {
+		return false
+	}
+	start := int(prompt.Line - t.lineBase())
+	end := t.histCount + t.cy
+	if start+1 >= end || t.RetainedLogical(start-1) == logical || t.RetainedLogical(end-1) == t.RetainedLogical(end) {
+		return false
+	}
+	output := start + 1
+	for output < end && t.RetainedLogical(output) == logical {
+		output++
+	}
+	if output >= end || t.bufferLine(start).used <= prompt.Column {
+		return false
+	}
+	block := commandBlock{
+		id: r.nextID + 1, start: logical, output: t.RetainedLogical(output), lastOutput: t.RetainedLogical(end - 1),
+		finished: true, resolved: true, resolvedStart: start, resolvedOutput: output, resolvedEnd: end,
+	}
+	if !t.captureCommandStampRange(&block, start, output, end) {
+		return false
+	}
+	block.foldable = true
+	r.nextID++
+	r.blocks = append(r.blocks, block)
+	r.changed()
+	return true
 }

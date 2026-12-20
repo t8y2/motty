@@ -300,9 +300,9 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 	inactive := state.paneIsInactive(session.ID)
 	inSplit := state.paneInSplit(session.ID)
 	barBackground, barBorder := state.pal.workspace, state.pal.line
-	if state.workspaceManaged(state.deck.ActiveWorkspace()) && !inactive {
+	if inSplit && !inactive {
 		barBackground = barBackground.Mix(state.pal.accent, .045)
-		barBorder = state.activePaneRimColor()
+		barBorder = state.activePaneAccent()
 	}
 	finding := !inactive && session.term.find.open
 	showingInputNotice := !inactive && !finding && state.terminalInputNoticeVisible(session)
@@ -368,6 +368,7 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 			}
 		})
 		state.declarePasteStop(session, bounds.Width, chrome.top)
+		state.declareTOTPWait(session, bounds.Width, chrome.top)
 	})
 	state.declareCompletionList(session, bounds, geometry)
 	state.declareAutofillPick(session, bounds, geometry)

@@ -68,6 +68,7 @@ var (
 	hitDialogInteractiveOnly      = tree.ID(hostProtocolUiHits, "dialog-interactive-only")
 	hitDialogDeviceConsole        = tree.ID(hostProtocolUiHits, "dialog-device-console")
 	hitDialogNoHistory            = tree.ID(hostProtocolUiHits, "dialog-no-history")
+	hitDialogNoShellIntegration   = tree.ID(hostProtocolUiHits, "dialog-no-shell-integration")
 	hitDialogAutoRecord           = tree.ID(hostProtocolUiHits, "dialog-auto-record")
 	hitDialogIdentitiesOnly       = tree.ID(hostProtocolUiHits, "dialog-identities-only")
 	hitDialogIdentitiesOnlyHelp   = tree.ID(hostProtocolUiHits, "dialog-identities-only-help")
@@ -393,7 +394,7 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 				slots.address = ui.Slot().Grow(1)
 				state.declareHostTextField(slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, tools.ADBDevice, tools.ADBDevicePlaceholder, false, rowHeight)
 				ui.Button(detectLabel).Small().Outline().Hit(hitDialogADBDetect, detectLabel).
-					Size(92, 30).Self(ui.Center).Disabled(editor.adbScanning)
+					MinWidth(92).Height(30).Shrink(0).Self(ui.Center).Disabled(editor.adbScanning)
 			})
 			slots.second = ui.Slot().Grow(1)
 			state.declareHostADBDevicesSelect(slots.second, rowHeight)
@@ -863,6 +864,8 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		editor.identitiesOnly = !editor.identitiesOnly
 	case id == hitDialogNoHistory:
 		editor.noHistory, editor.sshOverrides.noHistory = !editor.noHistory, true
+	case id == hitDialogNoShellIntegration:
+		editor.noShellIntegration = !editor.noShellIntegration
 	case id == hitDialogAutoRecord:
 		editor.autoRecord, editor.sshOverrides.autoRecord = !editor.autoRecord, true
 	case id == hitDialogLoginCommandPolicy:
@@ -1175,7 +1178,7 @@ func (state *State) paintHostSectionHeader(canvas *gfx.Canvas, id gfx.ID, header
 // The desktop switches and the SSH algorithm rows are slots of the host form's
 // own page.
 const (
-	// The widths of the one-time code row's buttons.
+	// The minimum widths of the one-time code row's buttons.
 	algoRemoveWidth, algoScanWidth, algoPasteWidth = 84, 132, 96
 )
 
@@ -1278,6 +1281,7 @@ func (state *State) declareHostAlgoRows() {
 			_, b.shareTabsHelp = state.declareDialogCheckHelp(hitDialogShareTabs, m.ShareTabs, editor.shareTabs, 12, 0)
 		}
 		state.declareDialogCheck(hitDialogNoHistory, state.messages.History.HostNoRecord, editor.noHistory, 12, 0)
+		state.declareDialogCheck(hitDialogNoShellIntegration, state.messages.SettingsNoShellIntegration, editor.noShellIntegration, 12, 0)
 		state.declareDialogCheck(hitDialogAutoRecord, state.messages.Tools.AutoRecord, editor.autoRecord, 12, 0)
 		// A device CLI is reached only interactively, so its switch implies
 		// this one, which then shows checked and cannot be turned off.
@@ -1313,14 +1317,14 @@ func (state *State) declareHostOTPRows() {
 		state.declareHostTextField(field, &form.fieldOTP, hitDialogOTP, &editor.otp, m.OTPField, placeholder, false, otpFieldHeight)
 	})
 	ui.Row().Height(otpButtonsRow).Gap(8).Children(func() {
-		b.scan = ui.Button(m.OTPScan).Small().Outline().Hit(hitDialogOTPScan, m.OTPScan).Size(algoScanWidth, 30).Self(ui.Start)
-		b.paste = ui.Button(m.OTPPaste).Small().Outline().Hit(hitDialogOTPPaste, m.OTPPaste).Size(algoPasteWidth, 30).Self(ui.Start)
+		b.scan = ui.Button(m.OTPScan).Small().Outline().Hit(hitDialogOTPScan, m.OTPScan).MinWidth(algoScanWidth).Height(30).Shrink(0).Self(ui.Start)
+		b.paste = ui.Button(m.OTPPaste).Small().Outline().Hit(hitDialogOTPPaste, m.OTPPaste).MinWidth(algoPasteWidth).Height(30).Shrink(0).Self(ui.Start)
 		if editor.otpSaved {
 			label := m.OTPRemove
 			if editor.otpRemove {
 				label = m.OTPKeep
 			}
-			b.remove = ui.Button(label).Small().Outline().Hit(hitDialogOTPRemove, label).Size(algoRemoveWidth, 30).Self(ui.Start)
+			b.remove = ui.Button(label).Small().Outline().Hit(hitDialogOTPRemove, label).MinWidth(algoRemoveWidth).Height(30).Shrink(0).Self(ui.Start)
 		}
 	})
 }

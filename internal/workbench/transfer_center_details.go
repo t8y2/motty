@@ -222,6 +222,9 @@ func (state *State) prepareTransferDetailBody(canvas *gfx.Canvas, entry *transfe
 			host = source + " → " + host
 		}
 	}
+	if entry.container {
+		host = shell.ContainerTransferBadge + " · " + host
+	}
 	details.fieldCount = 0
 	add := func(name, value string, icon gfx.Icon) {
 		if value == "" {

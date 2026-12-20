@@ -287,7 +287,7 @@ func (state *State) declareFloatingHostsSetting(height float32) {
 			ui.Text(m.FloatRDP).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).Ellipsis()
 			ui.Paragraph(m.FloatRDPDescription, 2).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).LineHeight(16)
 		})
-		ui.Switch(state.pageFlag(state.rdpFloatingHosts), "").Hit(hitSettingsRDPFloatingHosts, m.FloatRDP).Shrink(0)
+		state.switchBox(hitSettingsRDPFloatingHosts, state.pageFlag(state.rdpFloatingHosts), m.FloatRDP)
 	})
 }
 
@@ -324,7 +324,7 @@ func (state *State) declareToolbarEntry(row ui.ListRow) {
 					// This switch is the same preference as Settings > Show latency.
 					checked = state.terminalShowLatency
 				}
-				ui.Switch(state.pageFlag(checked), "").Hit(hitToolbarToggles.At(index), label).Shrink(0)
+				state.switchBox(hitToolbarToggles.At(index), state.pageFlag(checked), label)
 			})
 		})
 	})

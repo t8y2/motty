@@ -36,11 +36,18 @@ var (
 )
 
 func (state *State) openConnectPicker() {
+	state.openConnectPickerFor(0)
+}
+
+// openConnectPickerFor opens the picker; a non-zero switchSession makes it
+// choose what replaces that session (see switch_connection.go) instead of
+// what a new tab connects to.
+func (state *State) openConnectPickerFor(switchSession uint32) {
 	if localShellSettingVisible() {
 		state.refreshLocalShells()
 	}
 	state.commandPalette.connect, state.commandPalette.snippets = true, false
-	state.commandPalette.workspaces = false
+	state.commandPalette.workspaces, state.commandPalette.switchSession = false, switchSession
 	// The shells list opens the way the user left it: expanding it is a choice
 	// that outlives one opening of the picker.
 	state.commandPalette.localShells = state.localShellsExpanded
@@ -60,6 +67,53 @@ func (state *State) setLocalShellsExpanded(expanded bool) {
 	state.save()
 }
 
+// connectPickerTreeGroupKey names a tree group in the picker's fold state. The
+// unnamed bucket has no path of its own, so it gets a key no folder can spell.
+const connectPickerUngroupedGroupKey = "\x00connect-picker-ungrouped"
+
+func connectPickerTreeGroupKey(name string) string {
+	if name == "" {
+		return connectPickerUngroupedGroupKey
+	}
+	return name
+}
+
+// connectGroupExpanded says whether the new-tab picker shows what is inside a
+// host group. Groups begin closed; the picker keeps its own folds across
+// openings for the rest of the run so it leaves the hosts page the way it was.
+func (palette *commandPalette) connectGroupExpanded(key string) bool {
+	return palette.connectExpanded[key]
+}
+
+// foldConnectGroup opens or closes one group of the new-tab picker's tree and
+// keeps the list where it was, with the group's row still selected.
+func (state *State) foldConnectGroup(key string, expand bool) {
+	palette := &state.commandPalette
+	if palette.connectGroupExpanded(key) == expand {
+		return
+	}
+	if expand {
+		if palette.connectExpanded == nil {
+			palette.connectExpanded = make(map[string]bool)
+		}
+		palette.connectExpanded[key] = true
+	} else {
+		delete(palette.connectExpanded, key)
+	}
+	scroll := palette.scroll
+	state.rebuildCommandPalette()
+	for row, index := range palette.visible {
+		if palette.entries[index].foldKey == key {
+			palette.selected = row
+			break
+		}
+	}
+	palette.scroll = min(max(scroll, 0), palette.maxScroll())
+	if palette.scrollState != nil {
+		palette.scrollState.ScrollTo(palette.scroll)
+	}
+}
+
 func (state *State) rebuildConnectPicker() {
 	palette := &state.commandPalette
 	if palette.workspaces {
@@ -76,22 +130,120 @@ func (state *State) rebuildConnectPicker() {
 		state.refreshCommandPalette()
 		return
 	}
-	var previousGroup *hostGroup
-	state.eachConnectPickerCandidate(func(item connectPickerCandidate) {
-		entry := item.entry()
-		if item.group != nil {
-			entry.hostGroup = state.hostGroupLabel(*item.group)
-		}
-		if item.group != nil && item.group != previousGroup {
-			palette.addHeader(entry.hostGroup, item.group.Count)
-		}
-		previousGroup = item.group
-		palette.entries = append(palette.entries, entry)
+	state.eachConnectPickerLocalCandidate(func(item connectPickerCandidate) {
+		palette.entries = append(palette.entries, item.entry())
 	})
+	palette.entries = state.appendConnectPickerTree(palette.entries)
 	palette.rawQuery = ""
 	palette.query = ""
 	palette.filtered = false
 	state.refreshCommandPalette()
+}
+
+// connectPickerGroupLabel names a tree row by the folder it is: its own leaf,
+// not the whole path, since the tree's indentation already shows the path.
+func (state *State) connectPickerGroupLabel(group hostGroup) string {
+	if group.Name == "" {
+		return state.messages.HostGroupDefault
+	}
+	if group.Label != "" {
+		return group.Label
+	}
+	return hostGroupLeaf(group.Name)
+}
+
+// appendConnectPickerTree appends the saved hosts as a collapsible directory
+// tree, with the unnamed bucket and top-level folders at the root. The list is
+// in pre-order; rows inside a closed group stay in entries for the search but
+// are marked so the unfiltered list leaves them out.
+func (state *State) appendConnectPickerTree(entries []commandPaletteEntry) []commandPaletteEntry {
+	palette := &state.commandPalette
+	addHost := func(host Host, group *hostGroup, depth uint8, folded bool) {
+		entry := state.connectPickerHostCandidate(host, group).entry()
+		if group != nil {
+			entry.hostGroup = state.hostGroupLabel(*group)
+		}
+		entry.depth = depth
+		entry.groupFolded = folded
+		entries = append(entries, entry)
+	}
+	if state.namedHostGroups() == 0 {
+		for _, host := range state.hosts {
+			if state.connectPickerOffersHost(host) {
+				addHost(host, nil, 0, false)
+			}
+		}
+		return entries
+	}
+	hostsByGroup := make(map[string][]int)
+	for index, host := range state.hosts {
+		if !state.connectPickerOffersHost(host) {
+			continue
+		}
+		path := strings.TrimSpace(host.Group)
+		hostsByGroup[path] = append(hostsByGroup[path], index)
+	}
+	var roots []int
+	children := make(map[string][]int)
+	for index, group := range state.hostGroups {
+		if group.Name == "" {
+			if len(hostsByGroup[""]) > 0 {
+				roots = append(roots, index)
+			}
+			continue
+		}
+		if parent := hostGroupParent(group.Name); parent != "" {
+			children[parent] = append(children[parent], index)
+		} else {
+			roots = append(roots, index)
+		}
+	}
+	// The switch picker leaves out a folder with nothing in it to switch to,
+	// as it leaves out the hosts that made it a folder.
+	var offersHosts func(name string) bool
+	offersHosts = func(name string) bool {
+		if len(hostsByGroup[name]) > 0 {
+			return true
+		}
+		for _, child := range children[name] {
+			if offersHosts(state.hostGroups[child].Name) {
+				return true
+			}
+		}
+		return false
+	}
+	var appendGroup func(groupIndex int, depth uint8, ancestorFolded bool)
+	appendGroup = func(groupIndex int, depth uint8, ancestorFolded bool) {
+		group := &state.hostGroups[groupIndex]
+		if palette.switching() && !offersHosts(group.Name) {
+			return
+		}
+		key := connectPickerTreeGroupKey(group.Name)
+		expanded := palette.connectGroupExpanded(key)
+		folded := ancestorFolded || !expanded
+		if !ancestorFolded {
+			// A group's count is every host filed in it; the switch picker
+			// leaves some out, so it shows none, as the recent list does.
+			count := group.Count
+			if palette.switching() {
+				count = ""
+			}
+			entries = append(entries, commandPaletteEntry{
+				label: state.connectPickerGroupLabel(*group), detail: count,
+				header: true, foldKey: key, expanded: expanded, depth: depth,
+			})
+		}
+		for _, hostIndex := range hostsByGroup[group.Name] {
+			addHost(state.hosts[hostIndex], group, depth+1, folded)
+		}
+		for _, childIndex := range children[group.Name] {
+			appendGroup(childIndex, depth+1, folded)
+		}
+	}
+	for _, root := range roots {
+		appendGroup(root, 0, false)
+	}
+	return entries
 }
 
 // connectPickerCandidate is a selectable row in default order; group is nil
@@ -99,6 +251,7 @@ func (state *State) rebuildConnectPicker() {
 type connectPickerCandidate struct {
 	label, detail string
 	hostHint      string
+	hostColor     string
 	target        gfx.ID
 	group         *hostGroup
 	key           string
@@ -110,13 +263,13 @@ type connectPickerCandidate struct {
 func (item connectPickerCandidate) entry() commandPaletteEntry {
 	return commandPaletteEntry{
 		label: item.label, detail: item.detail, search: strings.ToLower(item.label + " " + item.detail),
-		target: item.target, searchOnly: item.searchOnly, hostHint: item.hostHint,
+		target: item.target, searchOnly: item.searchOnly, hostHint: item.hostHint, hostColor: item.hostColor,
 	}
 }
 
-// eachConnectPickerCandidate keeps both modes' labels, targets and default
-// ordering together. Each mode decides how to filter, sort and head its rows.
-func (state *State) eachConnectPickerCandidate(add func(connectPickerCandidate)) {
+// eachConnectPickerLocalCandidate keeps the Local Terminal row and the shells
+// behind it together for both views of the picker.
+func (state *State) eachConnectPickerLocalCandidate(add func(connectPickerCandidate)) {
 	local := localHost(state.messages.LocalTerminalTitle)
 	add(connectPickerCandidate{label: state.messages.LocalTerminal, detail: local.Address, target: hitConnectPickLocal, key: "local-terminal"})
 	if choices := state.localShellMenu.choices; localShellSettingVisible() && state.visibleShellCount() > 1 {
@@ -127,12 +280,34 @@ func (state *State) eachConnectPickerCandidate(add func(connectPickerCandidate))
 			add(connectPickerCandidate{label: state.messages.LocalTerminal + " · " + choice.Name, detail: local.Address, target: hitConnectPickShells.At(index), key: "local-terminal", searchOnly: true})
 		}
 	}
+}
+
+// connectPickerOffersHost reports whether the picker lists host: every host
+// for a new tab, and only one that can take a pane's place when switching.
+func (state *State) connectPickerOffersHost(host Host) bool {
+	if !state.commandPalette.switching() {
+		return true
+	}
+	return state.switchOffersHost(host)
+}
+
+func (state *State) connectPickerHostCandidate(host Host, group *hostGroup) connectPickerCandidate {
+	return connectPickerCandidate{
+		label: host.Label, detail: state.sessionAddress(host), target: hitConnectPickList.At(int(host.ID)),
+		group: group, key: host.CatalogID, hostColor: host.Color,
+		hostHint: hostTagsAndNotesTooltip(state.messages.FieldTags, strings.TrimSpace(host.Tags), state.hostNotesTooltip(host)),
+	}
+}
+
+// eachConnectPickerCandidate keeps both modes' labels, targets and default
+// ordering together. Each mode decides how to filter, sort and head its rows.
+func (state *State) eachConnectPickerCandidate(add func(connectPickerCandidate)) {
+	state.eachConnectPickerLocalCandidate(add)
 	addHost := func(host Host, group *hostGroup) {
-		add(connectPickerCandidate{
-			label: host.Label, detail: state.sessionAddress(host), target: hitConnectPickList.At(int(host.ID)),
-			group: group, key: host.CatalogID,
-			hostHint: hostTagsAndNotesTooltip(state.messages.FieldTags, strings.TrimSpace(host.Tags), state.hostNotesTooltip(host)),
-		})
+		if !state.connectPickerOffersHost(host) {
+			return
+		}
+		add(state.connectPickerHostCandidate(host, group))
 	}
 	if state.namedHostGroups() == 0 {
 		for _, host := range state.hosts {
@@ -162,19 +337,35 @@ func matchesConnectWords(search, label string, keywords []string) bool {
 	return true
 }
 
-// shellsListed rebuilds an open picker when the WSL distributions have been
-// named, keeping what was typed and where the selection was.
-func (state *State) shellsListed() {
-	if state.modal != modalCommandPalette || !state.commandPalette.connect {
+// refreshOpenHostPalette updates both the new-tab picker and the command
+// palette's Connect commands. Filtering alone reuses the old entries.
+func (state *State) refreshOpenHostPalette() {
+	palette := &state.commandPalette
+	if state.modal != modalCommandPalette || palette.workspaces || palette.snippets {
 		return
 	}
-	palette := &state.commandPalette
-	selected, scroll := palette.selected, palette.scroll
-	state.rebuildCommandPalette()
-	if len(palette.visible) > 0 {
-		palette.selected = min(selected, len(palette.visible)-1)
-		palette.scroll = min(scroll, palette.maxScroll())
+	if !palette.connect && state.terminalOnly {
+		return
 	}
+	// A new host can sort ahead of the row Enter would connect to.
+	var selected commandPaletteEntry
+	if row := palette.selected; row >= 0 && row < len(palette.visible) {
+		selected = palette.entries[palette.visible[row]]
+	}
+	scroll := palette.scroll
+	state.rebuildCommandPalette()
+	for row, index := range palette.visible {
+		entry := &palette.entries[index]
+		if !selected.target.IsZero() && entry.target == selected.target ||
+			selected.foldKey != "" && entry.foldKey == selected.foldKey ||
+			selected.quickConnect != nil && entry.quickConnect != nil && entry.quickConnect.protocol == selected.quickConnect.protocol {
+			palette.selected, palette.scroll = row, scroll
+			break
+		}
+	}
+	// Enter acts on this row. Reveal it even if it moved past the viewport
+	// or the previous target disappeared and the first choice took its place.
+	palette.follow()
 }
 
 // connectPickEdit is the pencil of a host row, named by the host: zero for the
@@ -188,11 +379,14 @@ func connectPickEdit(target gfx.ID) gfx.ID {
 
 // connectPickElevated is the shield of a row that starts a local shell: zero for
 // the rows that do not.
-func connectPickElevated(target gfx.ID) gfx.ID {
+func (state *State) connectPickElevated(target gfx.ID) gfx.ID {
 	switch {
 	case target == hitConnectPickLocal:
 		return hitConnectPickLocalElevated
 	case target.Scope() == hitConnectPickShells:
+		if index := item(target); index >= 0 && index < len(state.localShellMenu.choices) && state.isCustomShellChoice(state.localShellMenu.choices[index]) {
+			return gfx.ID{}
+		}
 		return hitConnectPickShellElevated.At(item(target))
 	}
 	return gfx.ID{}
@@ -218,7 +412,10 @@ func (state *State) connectPickShell(id gfx.ID) (path string, ok bool) {
 // choosing a row closes it and opens the tab.
 func (state *State) startElevatedFromPicker(id gfx.ID) bool {
 	shell, ok := state.connectPickShell(id)
-	if !ok || !state.canStartElevated() {
+	if !ok || !state.canStartElevated() || state.commandPalette.switching() {
+		return false
+	}
+	if _, custom := state.localCustomShellFor(shell); custom {
 		return false
 	}
 	state.closeCommandPalette()

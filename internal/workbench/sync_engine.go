@@ -218,6 +218,9 @@ func (state *State) mergeRemote(remote backup.Document, missing bool) (*backup.D
 	// The same for the records of a closed category: they are not merged, but
 	// their versions are seen and the next edit here must outrank them.
 	for _, record := range remote.Records {
+		if record.Kind == kindDeviceSetting {
+			continue
+		}
 		if !scope.allowsRecord(record.Kind) {
 			stamps = append(stamps, record.Stamp)
 		}
@@ -365,6 +368,9 @@ func passedOn(local, remote, holdable []configstore.Record) []configstore.Record
 	}
 	var passed []configstore.Record
 	for _, record := range remote {
+		if record.Kind == kindDeviceSetting {
+			continue
+		}
 		key := configstore.Key{Kind: record.Kind, ID: record.ID}
 		if !held[key] && !have[key] {
 			passed = append(passed, record)

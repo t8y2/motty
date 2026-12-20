@@ -19,6 +19,7 @@ import (
 // Group is the windows of a process.
 type Group struct {
 	protection    *applicationProtection
+	totp          totpWindows
 	sshDebugLog   atomic.Bool
 	mu            sync.Mutex
 	members       []*State
@@ -27,7 +28,8 @@ type Group struct {
 	shares        *localProxyManager
 	// remoteClip is the server files the user copied, from any window. The
 	// system clipboard cannot name a server path, so the process keeps them.
-	remoteClip sftpClipboard
+	remoteClip    sftpClipboard
+	clipboardHold desktopClipboardHold
 	// primaryOwner is the terminal that last claimed the process-wide selection.
 	primaryOwner terminalPrimaryOwner
 	// reportProgress is what the desktop is told about the work the windows are
@@ -359,6 +361,7 @@ func (state *State) SetShortcutCapture(capture func(bool) error) {
 // and the live sessions in them. Nothing in it is closed or copied; the sessions
 // are the ones the user was working in.
 type tabPayload struct {
+	totpCanceled    bool
 	title           string
 	dto             layoutcore.WorkspaceDTO
 	sessions        []Session
@@ -406,6 +409,11 @@ func (state *State) detachWorkspace(id layoutcore.WorkspaceID) (*tabPayload, boo
 		// reconnect timer, the port forwards that were opened through it, the
 		// files open in an outside editor, and a dialog about it.
 		state.cancelReconnect(session)
+		// The wake callback and monotonic deadline belong to this window.
+		if session.term != nil && session.term.totpWait != nil {
+			session.term.cancelTOTPWait()
+			payload.totpCanceled = true
+		}
 		state.stopSessionForwards(session.ID, false)
 		state.dropExternalEdits(session.ID)
 		if state.modalSession == session.ID {
@@ -598,6 +606,9 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 	}
 	for _, sessionID := range added {
 		if moved, ok := state.sessionByIDPointer(sessionID); ok {
+			if moved.term != nil && moved.term.outputLog.auto != nil {
+				moved.term.outputLog.auto.owner.Store(state)
+			}
 			state.renameSession(moved, moved.Title)
 		}
 	}
@@ -611,6 +622,9 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 	state.refreshWorkspaceViews()
 	state.fitWorkspaceTerminals(id)
 	state.fitSFTP(state.viewport)
+	if payload.totpCanceled {
+		state.status = state.messages.Autofill.StatusTOTPCanceled
+	}
 	state.save()
 	if state.options.Invalidate != nil {
 		state.options.Invalidate()

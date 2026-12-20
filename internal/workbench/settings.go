@@ -55,8 +55,10 @@ func (state *State) applyZoom(delta float32, reset bool) bool {
 	return changed
 }
 
-// terminalZoomSaveDelay is how long the font size holds still after the last
-// wheel notch before it is written to disk, so a burst of wheeling saves once.
+// terminalZoomSaveDelay is how long the wheel must be still after its last
+// notch for the gesture to be over. A zooming gesture's font size is written to
+// disk then, so a burst of wheeling saves once, and the next notch after it
+// starts a new gesture; see terminalWheelZoomGesture.
 const terminalZoomSaveDelay = 400 * time.Millisecond
 
 // scheduleTerminalZoomSave writes the wheel's font-size change once the gesture
@@ -686,10 +688,21 @@ func (state *State) refreshEditMenu() {
 	state.editMenu = ui.EditMenuLabels{Cut: m.MenuCut, Copy: m.MenuCopy, Paste: m.MenuPaste, SelectAll: m.MenuSelectAll}
 }
 
+// applyTextLanguage tells the text engine which language the interface is in,
+// so glyphs its chosen face lacks come from that language's fonts rather than
+// the system's. The engine holds one language per process; every window keeps
+// it in step with the shared catalog choice.
+func (state *State) applyTextLanguage() {
+	if state.options.SetTextLanguage != nil {
+		state.options.SetTextLanguage(state.language.String())
+	}
+}
+
 // applyLanguage applies the language the page's choice already wrote: the
 // catalog and everything built from it.
 func (state *State) applyLanguage() {
 	state.messages = i18n.For(state.language)
+	state.applyTextLanguage()
 	state.refreshEditMenu()
 	state.invalidateRemoteToolsWindows()
 	state.rebuildTransferCenter()
@@ -763,6 +776,11 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		changed = true
 	case hitSettingsTabNumbers:
 		changed = state.setTabNumbers(!state.tabNumbers)
+	case hitSettingsTabIcons:
+		state.tabIconsHidden = !state.tabIconsHidden
+		state.chrome.geometry.valid = false
+		state.fileWindows.invalidate()
+		changed = true
 	case hitSettingsNumberDuplicateTabs:
 		state.numberDuplicateTabs = !state.numberDuplicateTabs
 		changed = true
@@ -855,6 +873,9 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	case hitSettingsMonitorAutoOpen:
 		state.monitorPanelAutoOpen = !state.monitorPanelAutoOpen
 		changed = true
+	case hitSettingsSSHPromptUsername:
+		state.sshPromptUsername = !state.sshPromptUsername
+		changed = true
 	case hitSettingsStartupHosts:
 		state.clickStartupHosts(id)
 	case hitSettingsSSHSyncToggle, hitSettingsSSHSyncFile, hitSettingsSSHSyncReset, hitSettingsSSHSyncNow:
@@ -910,7 +931,7 @@ var (
 	settingsTabOrientationChoices         = [...]tabOrientation{tabsHorizontal, tabsVertical}
 	settingsHorizontalTabWidthModeChoices = [...]horizontalTabWidthMode{tabWidthAdaptive, tabWidthUniform}
 	settingsInterfaceChoices              = [...]bool{false, true}
-	settingsTabDoubleClickChoices         = [...]tabDoubleClickAction{tabDoubleClickRename, tabDoubleClickDuplicate, tabDoubleClickClose, tabDoubleClickNone}
+	settingsTabDoubleClickChoices         = [...]tabDoubleClickAction{tabDoubleClickRename, tabDoubleClickDuplicate, tabDoubleClickTerminal, tabDoubleClickClose, tabDoubleClickNone}
 	settingsCloseChoices                  = [...]closeAction{closeToTray, closeQuits}
 	settingsKeepWindowsChoices            = [...]keepWindowsPolicy{keepWindowsAlways, keepWindowsNever, keepWindowsAsk}
 	settingsRelaunchChoices               = [...]relaunchAction{relaunchRaise, relaunchNewWindow}
@@ -961,6 +982,17 @@ func (state *State) settingsWindowButtonLabel(style windowButtonStyle) string {
 	return state.messages.SettingsWindowButtonsDesktop
 }
 
+func (state *State) logoSizeLabel(size logoSize) string {
+	switch size.normalized() {
+	case logoSizeSmall:
+		return state.messages.SettingsLogoSizeSmall
+	case logoSizeLarge:
+		return state.messages.SettingsLogoSizeLarge
+	default:
+		return state.messages.SettingsLogoSizeStandard
+	}
+}
+
 func (state *State) settingsToolbarPositionLabel(position terminalToolbarPosition) string {
 	if position == terminalToolbarLeft {
 		return state.messages.SettingsToolbarPositionLeft
@@ -995,6 +1027,8 @@ func (state *State) horizontalTabWidthLabel() string {
 
 func (state *State) settingsTabDoubleClickLabel(action tabDoubleClickAction) string {
 	switch action {
+	case tabDoubleClickTerminal:
+		return state.messages.ShortcutDuplicateTerminal
 	case tabDoubleClickRename:
 		return state.messages.MenuRenameTab
 	case tabDoubleClickClose:
@@ -1235,9 +1269,6 @@ func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	}
 	if event.Target == hitSettingsLocalShell && localShellSettingVisible() && !state.localShellMenu.open && (event.Key == gfx.KeyDown || event.Key == gfx.KeyUp) {
 		state.refreshLocalShells()
-		if len(state.localShellMenu.choices) == 0 {
-			return gfx.EventResult{}, false
-		}
 		state.localShellMenu.open = true
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}

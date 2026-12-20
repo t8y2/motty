@@ -125,12 +125,24 @@ const (
 // local system's auto-repeat. A backend whose server repeats a held key by
 // itself ignores it; one whose server waits for the client (RDP) sends the key
 // down again and says that it was already down.
+//
+// Scan is the set-1 scancode of the key that made a Rune, zero where the system
+// does not say (only Windows does). A backend that names keys (RDP) sends it for
+// a character with no US key, so the remote layout decides what the key types
+// as it does for the letter keys; one that names characters (VNC) ignores it,
+// and SPICE, which names keys, does not read it yet.
+//
+// Layout means Typed was resolved by the local layout (for example AltGr).
+// A backend that supports Unicode input sends that character as it is, without
+// applying the remote layout or modifiers to the key's base Rune.
 type KeyEvent struct {
 	Key    Key
 	Rune   rune
 	Typed  rune
+	Scan   uint16
 	Down   bool
 	Repeat bool
+	Layout bool
 }
 
 // LockKeys is which of this computer's lock keys are on. A lock key stays on
@@ -307,6 +319,20 @@ type ClipboardSharer interface {
 	SetClipboardSharing(shared bool)
 }
 
+// SetClipboardSharing resumes VNC without asking for the server's previous
+// copy when that answer would overwrite text the user has kept locally.
+func SetClipboardSharing(session Session, shared, keepLocal bool) {
+	if shared && keepLocal {
+		if next, ok := session.(interface{ ShareNextClipboardCopy() }); ok {
+			next.ShareNextClipboardCopy()
+			return
+		}
+	}
+	if sharer, ok := session.(ClipboardSharer); ok {
+		sharer.SetClipboardSharing(shared)
+	}
+}
+
 // FileReceiver is a Session that can take files the remote system put on its
 // clipboard. The files are saved beside this computer's own clipboard, so the
 // user can paste them where they are working.
@@ -447,16 +473,29 @@ type Screen struct {
 	Rect
 }
 
-// ScreenSource is a Session whose server describes its desktop as screens
-// (VNC's ExtendedDesktopSize pseudo-encoding). A server that describes none,
-// such as macOS Screen Sharing, which draws every display into one picture,
-// has no list.
+// ScreenSource is a Session whose server describes its desktop as screens:
+// VNC's ExtendedDesktopSize pseudo-encoding or macOS Screen Sharing's
+// DisplayInfo2. A server that describes none has no list.
 type ScreenSource interface {
 	Session
 	// Screens returns the screens the server last described, in the order it
 	// named them, and a version that changes whenever the list does. The list is
 	// empty until the server has described it.
 	Screens() (screens []Screen, version uint64)
+}
+
+// ScreenSelector is a ScreenSource that can show one of the screens it names
+// alone. For VNC that is a macOS Screen Sharing server switched with
+// SetDisplay, or a server whose desktop is one picture whose part the session
+// asks for and shows; either way the caller names the screen by its id.
+type ScreenSelector interface {
+	ScreenSource
+	// SelectScreen shows the screen with id alone, or all screens together
+	// when id is zero. The picture the server draws arrives through Present.
+	SelectScreen(id uint32) error
+	// ShownScreen is the id of the screen shown alone, or zero when all of them
+	// are shown together (or a region that is not one of the screens).
+	ShownScreen() uint32
 }
 
 // RegionViewer is a Session that can show part of the remote desktop instead of
@@ -518,8 +557,8 @@ type QualityAdjuster interface {
 	SetQuality(colorDepth int, encoding Encoding) error
 }
 
-// LatencySource reports the remote server's last network RTT measurement.
-// A zero timestamp means the server has not supplied a measurement.
+// LatencySource reports the latest network RTT measurement.
+// A zero timestamp means no measurement is available.
 type LatencySource interface {
 	NetworkRTT() (time.Duration, time.Time)
 }
@@ -610,6 +649,9 @@ type Options struct {
 	// server for no microphone redirection. A machine whose input device cannot
 	// be opened simply sends no microphone audio; the connection is unaffected.
 	Microphone bool
+	// DirectTCP permits measuring the socket RTT. A relay or proxy socket
+	// measures only the first hop and must leave this false.
+	DirectTCP bool
 	// SharedFolders are local directories the remote system sees as drives
 	// (RDP drive redirection). The server reads and writes them with this
 	// user's rights, confined to each directory. Backends without drive
@@ -761,3 +803,13 @@ func DefaultEffects() Effects {
 // Dialer opens the byte stream to the server: a direct TCP connection, or a
 // channel through an SSH connection, or one through a proxy.
 type Dialer func(ctx context.Context, network, address string) (net.Conn, error)
+
+// ClipboardOfferStatus describes the current remote format announcement.
+type ClipboardOfferStatus struct {
+	Version                            uint64
+	Ready, Pending, Accepted, Rejected bool
+}
+type ClipboardConfirmer interface {
+	ClipboardOfferStatus() ClipboardOfferStatus
+	InvalidateClipboardReads()
+}

@@ -192,70 +192,7 @@ func main() {
 		serveForward(conn, r.RemoteAddr)
 	})
 
-	http.HandleFunc("/state", func(w http.ResponseWriter, r *http.Request) {
-		if !authorize(w, r, tokenValue) {
-			return
-		}
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", "GET")
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		records, err := state.Records()
-		if err != nil {
-			log.Printf("state: read: %v", err)
-			http.Error(w, "cannot read state", http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(stateDocument{Records: records})
-	})
-
-	// /state/commit applies one change from the browser workbench to the
-	// relay's SQLite database and answers with the records after the commit.
-	// The browser keeps only a read-through cache; every edit is durable here
-	// before the page is told it succeeded.
-	http.HandleFunc("/state/commit", func(w http.ResponseWriter, r *http.Request) {
-		if !authorize(w, r, tokenValue) {
-			return
-		}
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", "POST")
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		body := http.MaxBytesReader(w, r.Body, 16<<20)
-		var document configstore.ChangeDocument
-		if err := json.NewDecoder(body).Decode(&document); err != nil {
-			http.Error(w, "bad state change", http.StatusBadRequest)
-			return
-		}
-		if err := document.ValidateBasic(); err != nil {
-			http.Error(w, "bad state change", http.StatusBadRequest)
-			return
-		}
-		written, err := state.Commit(document.Change())
-		if err != nil {
-			log.Printf("state: commit: %v", err)
-			switch {
-			case errors.Is(err, configstore.ErrConflict):
-				http.Error(w, "conflict", http.StatusConflict)
-			case errors.Is(err, configstore.ErrBusy):
-				http.Error(w, "busy", http.StatusServiceUnavailable)
-			default:
-				http.Error(w, "cannot commit state", http.StatusInternalServerError)
-			}
-			return
-		}
-		records, err := state.Records()
-		if err != nil {
-			log.Printf("state: read after commit: %v", err)
-			http.Error(w, "cannot read state", http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(stateCommitDocument{Written: written, Records: records})
-	})
+	registerState(http.DefaultServeMux, state, tokenValue)
 
 	http.HandleFunc("/known-hosts", func(w http.ResponseWriter, r *http.Request) {
 		if !authorize(w, r, tokenValue) {
@@ -331,8 +268,14 @@ func main() {
 				http.Error(w, "cannot read the command history", http.StatusInternalServerError)
 				return
 			}
+			executions, err := history.AllExecutions()
+			if err != nil {
+				log.Printf("history: read: %v", err)
+				http.Error(w, "cannot read the command history", http.StatusInternalServerError)
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(historyDocument{Hosts: all})
+			_ = json.NewEncoder(w).Encode(historyDocument{Hosts: all, Executions: executions})
 		case http.MethodPost:
 			body := http.MaxBytesReader(w, r.Body, 8<<20)
 			var document historyBatchDocument
@@ -345,7 +288,13 @@ func main() {
 					http.Error(w, "bad command history", http.StatusBadRequest)
 					return
 				}
-				if err := history.Record(record.Host, record.Command, record.Used); err != nil {
+				var err error
+				if record.ID != "" {
+					err = history.RecordExecution(cmdhistory.Execution{ID: record.ID, Host: record.Host, Command: record.Command, At: record.Used})
+				} else {
+					err = history.Record(record.Host, record.Command, record.Used)
+				}
+				if err != nil {
 					log.Printf("history: record: %v", err)
 					http.Error(w, "cannot save the command history", http.StatusInternalServerError)
 					return
@@ -430,20 +379,10 @@ func serveStoredFile(filename string, limit int64, token string) http.HandlerFun
 	}
 }
 
-// stateDocument is the body of GET /state.
-type stateDocument struct {
-	Records []configstore.Record `json:"records"`
-}
-
-// stateCommitDocument is the answer of POST /state/commit.
-type stateCommitDocument struct {
-	Written int                  `json:"written"`
-	Records []configstore.Record `json:"records"`
-}
-
 // historyDocument is GET /history: every host's commands, newest first.
 type historyDocument struct {
-	Hosts map[string][]cmdhistory.Entry `json:"hosts"`
+	Hosts      map[string][]cmdhistory.Entry     `json:"hosts"`
+	Executions map[string][]cmdhistory.Execution `json:"executions,omitempty"`
 }
 
 // historyBatchDocument is POST /history: the commands typed since the last
@@ -453,6 +392,7 @@ type historyBatchDocument struct {
 }
 
 type historyRecord struct {
+	ID      string    `json:"id,omitempty"`
 	Host    string    `json:"host"`
 	Command string    `json:"command"`
 	Used    time.Time `json:"used"`

@@ -1,0 +1,58 @@
+# Run only inside a fresh disposable Debian 12 container, network disabled.
+# Use the Linux vivahead,dev binary and tools/e2esshd, no rz installed.
+# Run as root so both actual su logins work without an interactive password.
+#   mkdir /srv/child
+#   useradd -m -s /bin/bash testerchild
+#   echo issue1961 > /tmp/probe.txt
+#   E2E_LOGIN_SHELL=/bin/bash E2E_ALLOW_EXEC=1 E2ESSHD_BANNER=SSH-2.0-OpenSSH_9.0 /sshd 2267 &
+#   MOTTY_HEAD=/head python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/manual_su_directory_e2e.txt
+#   test ! -e /srv/child/probe.txt
+# The child reports its folder, but without rz a drop must not silently
+# upload there as the SSH login. Exiting restores the login's SFTP target.
+# lang: zh-CN
+resize 1400 900
+settle 400
+click "搜索"
+type tester@127.0.0.1:2267
+settle 300
+click "连接"
+waitfor "信任此主机" 5000
+click "信任并保存"
+waitfor "需要密码" 5000
+type secret
+key enter
+waitfor "#" 10000
+settle 2000
+type cd /tmp
+key enter
+settle 1000
+type su -
+key enter
+settle 3000
+type cd /srv/child
+key enter
+settle 1200
+dragover 400 300 /tmp/probe.txt
+settle 300
+expect text "/srv/child · 请在文件面板选择目录" within 2000
+dragleave
+type exit
+key enter
+settle 1200
+dragover 400 300 /tmp/probe.txt
+settle 300
+expect text "松开即上传到 /tmp" within 2000
+dragleave
+type su - testerchild
+key enter
+settle 3000
+type cd /srv/child
+key enter
+settle 1200
+dragover 400 300 /tmp/probe.txt
+settle 300
+expect text "/srv/child · 请在文件面板选择目录" within 2000
+drop 400 300 /tmp/probe.txt
+waitfor "请在文件面板选择目录" 10000
+settle 300
+expect layout clean

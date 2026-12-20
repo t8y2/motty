@@ -97,6 +97,7 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 		notesStyle = iconButtonActive
 	}
 	tools = append(tools, barTool{id: hitNotesPanel, icon: iconNotebook, hint: state.noteText("Notes", "笔记"), style: notesStyle})
+	tools = append(tools, barTool{id: hitSwitchConnection, icon: iconSwitchConnection, hint: state.messages.SwitchConnection, style: iconButtonQuiet})
 	if session.hasServer() {
 		tools = append(tools, barTool{id: hitSFTPDetach, icon: iconSFTPTransfer, hint: state.messages.SFTPWindow.Open, disabled: !session.hasServer() || session.phase != sshconn.PhaseConnected || !state.sftpManagersAvailable(), style: iconButtonQuiet})
 	}
@@ -153,6 +154,11 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	if tool, ok := state.muxRailTool(session); ok {
 		tools = append(tools, tool)
 	}
+	historyStyle := iconButtonQuiet
+	if state.historyPanelVisible() {
+		historyStyle = iconButtonActive
+	}
+	tools = append(tools, barTool{id: hitHistoryOpen, icon: iconHistory, hint: state.messages.History.Title, style: historyStyle})
 	inSplit := state.paneInSplit(session.ID)
 	if inSplit {
 		tools = append(tools, barTool{id: hitPaneClose, icon: iconClose, hint: state.messages.PaneClose, style: iconButtonQuiet, groupEnd: true})
@@ -461,6 +467,7 @@ func (state *State) declarePaneBar(width float32, title, status string, session 
 			state.declareIconButtonWithOptions(hitPaneBroadcastPauseList.At(int(session.ID)), glyph, hint, false, style, 14, gfx.HitOptions{}).
 				Size(barToolSize, barToolSize).Shrink(0).MarginSides(0, 0, 0, 6)
 		}
+		state.declareSwitchConnectionButton(hitPaneSwitchConnectionList.At(int(session.ID))).MarginSides(0, 0, 0, 6)
 		state.declareSessionMaximizeButton(session)
 		state.declarePaneBarClose(session)
 	})
@@ -605,6 +612,8 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	}
 	selectionMatches := terminalSelectionMatches(t)
 	selectionBackground := withAlpha(pal.termFG, 0.25)
+	highlighting := t.historyHighlightLogical != 0 && t.historyHighlightGen == t.screen.BufferGeneration() && t.sync == nil
+	highlightColor := withAlpha(state.pal.accent, 0.16)
 	var predictedRow *rowEntry
 	if predicting && cursor.Y < rows {
 		cursorCol := -1
@@ -715,6 +724,15 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		}
 		if t.unwrapActive() {
 			canvas.Clip(gfx.Rect{X: grid.left, Y: y, Width: float32(cols) * cellWidth, Height: cellHeight})
+		}
+		if highlighting {
+			if logical, ok := t.screen.LogicalAt(t.presentedLineNumber(row)); ok && logical == t.historyHighlightLogical {
+				widthCells := cols
+				if t.unwrapActive() {
+					widthCells = f.width
+				}
+				canvas.Fill(gfx.Rect{X: geometry.left, Y: y, Width: float32(widthCells) * cellWidth, Height: cellHeight}, highlightColor)
+			}
 		}
 		if selected := t.selectedRowBounds(geometry, row, cols, cellWidth, cellHeight); selected.Width > 0 {
 			selectionColor := withAlpha(pal.termFG, 0.50)

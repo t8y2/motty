@@ -66,6 +66,9 @@ func (folder *sftpFolder) selectFilterQuery() {
 // SFTPInput resolves the sidebar's inline name and filter editors.
 // The filter callback derives visible rows after each text-system mutation.
 func (state *State) SFTPInput(context app.TextInputContext) *app.TextInput {
+	if input := state.panelContainerInput(context); input != nil {
+		return input
+	}
 	session, localID, ok := state.decodePaneHit(context.ID)
 	if ok {
 		context.ID = localID
@@ -410,11 +413,7 @@ func sftpRowNameIndex(rows []sftpRow, name string) int {
 
 func (state *State) refreshSFTPFilterStatus(view *sftpView, folder *sftpFolder) {
 	if view.detached != nil {
-		if folder == &view.sftpFolder && view.approximate {
-			view.setItemCountStatus(state.messages.SCPItemsFmt, len(folder.rows))
-		} else {
-			view.setItemCountStatus(state.messages.SFTPItemsFmt, len(folder.rows))
-		}
+		view.setItemCountStatus(state.sftpItemsFormat(view), len(folder.rows))
 		return
 	}
 	if folder.searching() {
@@ -427,11 +426,7 @@ func (state *State) refreshSFTPFilterStatus(view *sftpView, folder *sftpFolder) 
 		view.status = fmt.Sprintf(state.messages.Tools.FilesFilterCountFmt, len(folder.rows), sftpVisibleRowCount(folder))
 		return
 	}
-	if folder == &view.sftpFolder && view.approximate {
-		view.status = fmt.Sprintf(state.messages.SCPItemsFmt, len(folder.rows))
-		return
-	}
-	view.status = fmt.Sprintf(state.messages.SFTPItemsFmt, len(folder.rows))
+	view.status = fmt.Sprintf(state.sftpItemsFormat(view), len(folder.rows))
 }
 
 func sftpVisibleRowCount(folder *sftpFolder) int {

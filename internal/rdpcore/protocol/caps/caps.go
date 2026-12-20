@@ -165,6 +165,9 @@ func putPointer(buf []byte, off int) {
 	binary.LittleEndian.PutUint16(buf[off+8:], 20) // pointerCacheSize
 }
 
+// InputFlagMouseHWheel advertises horizontal mouse wheel support (MS-RDPBCGR 2.2.7.1.6).
+const InputFlagMouseHWheel uint16 = 0x0100
+
 func putInput(buf []byte, off int) {
 	putCapHeader(buf, off, TypeInput, inputSize)
 	// INPUT_FLAG_SCANCODES | INPUT_FLAG_MOUSEX | INPUT_FLAG_UNICODE: the client

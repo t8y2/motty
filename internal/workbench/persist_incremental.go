@@ -153,8 +153,14 @@ func writeChangedFields(store *configstore.Store, base *configBase, defaults con
 				releaseChanged = releaseChanged || changed
 			}
 		case syncedSettings[change.name]:
-			entries = withoutSetting(entries, change.name)
-			entries, err = appendSettingEntry(entries, base, defaults, change.name, change.value)
+			entries = withoutEntry(entries, configstore.Key{Kind: kindSetting, ID: change.name})
+			entries, err = appendSettingEntry(entries, base, defaults, kindSetting, change.name, change.value)
+			if err != nil {
+				return false, true, err
+			}
+		case deviceSettings[change.name]:
+			entries = withoutEntry(entries, configstore.Key{Kind: kindDeviceSetting, ID: change.name})
+			entries, err = appendSettingEntry(entries, base, defaults, kindDeviceSetting, change.name, change.value)
 			if err != nil {
 				return false, true, err
 			}
@@ -235,6 +241,9 @@ func appendEntityEntries(entries []configstore.Entry, base *configBase, defaults
 		if hosts, ok := value.([]savedHost); ok && uniqueHostIDs(hosts) {
 			return appendHostEntries(entries, base, defaults, hosts, nextOrd)
 		}
+	}
+	if snippets, ok := value.([]savedSnippet); entity.kind == kindSnippet && ok {
+		return appendSnippetEntries(entries, base, defaults, snippets, nextOrd)
 	}
 	if entity.kind == "note" {
 		if notes, ok := value.([]savedNote); ok {
@@ -317,7 +326,8 @@ func sameSavedHost(left, right savedHost) bool {
 		left.SSHOptions.Equal(right.SSHOptions) && left.IdentitiesOnly == right.IdentitiesOnly &&
 		left.ForwardX11 == right.ForwardX11 && left.AgentForward == right.AgentForward && left.ShareTabs == right.ShareTabs &&
 		left.InteractiveOnly == right.InteractiveOnly && left.DeviceConsole == right.DeviceConsole &&
-		left.NoHistory == right.NoHistory && left.AutoRecord == right.AutoRecord && left.LoginCommand == right.LoginCommand && left.SetEnv == right.SetEnv &&
+		left.NoHistory == right.NoHistory && left.NoShellIntegration == right.NoShellIntegration &&
+		left.AutoRecord == right.AutoRecord && left.LoginCommand == right.LoginCommand && left.SetEnv == right.SetEnv &&
 		left.LoginCommandPolicy == right.LoginCommandPolicy && left.LoginPrompt == right.LoginPrompt && left.Transfer == right.Transfer &&
 		left.SFTPLocalStart == right.SFTPLocalStart && left.SFTPRemoteStart == right.SFTPRemoteStart &&
 		left.IdleKeepAliveSeconds == right.IdleKeepAliveSeconds && left.IdleInput == right.IdleInput &&
@@ -452,7 +462,7 @@ func appendHostEntries(entries []configstore.Entry, base *configBase, defaults c
 // appendSettingEntry appends one changed shared setting. A setting left at its
 // zero value has no record, exactly as the omitted field in splitState's JSON
 // has none, so no entry is added and the base's old record is deleted.
-func appendSettingEntry(entries []configstore.Entry, base *configBase, defaults configDefaults, name string, value any) ([]configstore.Entry, error) {
+func appendSettingEntry(entries []configstore.Entry, base *configBase, defaults configDefaults, kind, name string, value any) ([]configstore.Entry, error) {
 	omitted := reflect.ValueOf(value).IsZero()
 	if v := reflect.ValueOf(value); v.Kind() == reflect.Slice || v.Kind() == reflect.Map {
 		omitted = v.Len() == 0
@@ -464,7 +474,7 @@ func appendSettingEntry(entries []configstore.Entry, base *configBase, defaults 
 	if err != nil {
 		return nil, err
 	}
-	key := configstore.Key{Kind: kindSetting, ID: name}
+	key := configstore.Key{Kind: kind, ID: name}
 	if _, held := base.payloads[key]; !held && defaults[key] == string(data) {
 		return entries, nil
 	}
@@ -510,10 +520,10 @@ func withoutKind(entries []configstore.Entry, kind string) []configstore.Entry {
 	return kept
 }
 
-func withoutSetting(entries []configstore.Entry, name string) []configstore.Entry {
+func withoutEntry(entries []configstore.Entry, key configstore.Key) []configstore.Entry {
 	kept := entries[:0]
 	for _, entry := range entries {
-		if entry.Kind != kindSetting || entry.ID != name {
+		if entry.Kind != key.Kind || entry.ID != key.ID {
 			kept = append(kept, entry)
 		}
 	}

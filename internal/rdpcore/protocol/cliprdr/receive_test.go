@@ -348,7 +348,8 @@ func TestResponsesAreMatchedToTheirRequests(t *testing.T) {
 		return nil
 	}, testLog)
 	// Text was requested first, then the clipboard came to hold files and their
-	// list was requested before the text answer arrived.
+	// list was requested before the text answer arrived. The old text must be
+	// discarded, while its response still consumes its own request slot.
 	if err := h.RequestRemoteText(); err != nil {
 		t.Fatal(err)
 	}
@@ -366,8 +367,8 @@ func TestResponsesAreMatchedToTheirRequests(t *testing.T) {
 		close(done)
 	})
 	h.ProcessPDU(encodeFormatDataResponse(true, textToWire("first answer")))
-	if text != "first answer" {
-		t.Fatalf("text = %q, want the first answer", text)
+	if text != "" {
+		t.Fatalf("stale text response was delivered: %q", text)
 	}
 	if gotErr != nil || len(got.Paths) != 0 {
 		t.Fatalf("the text answer was read as files: %+v, %v", got, gotErr)

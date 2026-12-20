@@ -42,20 +42,25 @@ func (s *State) declareNoteMenu(n *notesUI) {
 		add(hitNoteExportAll, s.noteText("Export ZIP", "导出 ZIP"))
 		rows.add(components.ContextMenuItem{ID: hitNoteExpandAll, Label: s.noteExpandLabel(), Disabled: len(n.folders) == 0})
 	case "folder":
-		add(hitNoteAdd, s.noteText("New note", "新建笔记"))
-		add(hitNoteFolderAdd, s.noteText("New folder", "新建文件夹"))
+		if n.page.kind != noteSurfaceSidebar {
+			add(hitNoteAdd, s.noteText("New note", "新建笔记"))
+			add(hitNoteFolderAdd, s.noteText("New folder", "新建文件夹"))
+		}
 		add(hitNoteRename, s.noteText("Rename", "重命名"))
-		add(hitNoteImport, s.noteText("Import Markdown", "导入 Markdown"))
-		if !browserPlatform() {
-			add(hitNoteLinkFile, s.noteText("Link Markdown file", "链接 Markdown 文件"))
-			add(hitNoteLinkFolder, s.noteText("Link Markdown folder", "链接 Markdown 文件夹"))
+		if n.page.kind != noteSurfaceSidebar {
+			add(hitNoteImport, s.noteText("Import Markdown", "导入 Markdown"))
+			if !browserPlatform() {
+				// A page has no local file to keep a note linked to.
+				add(hitNoteLinkFile, s.noteText("Link Markdown file", "链接 Markdown 文件"))
+				add(hitNoteLinkFolder, s.noteText("Link Markdown folder", "链接 Markdown 文件夹"))
+			}
 		}
 		if s.noteFolderRoot2(v.menuID) != "" {
 			add(hitNoteFolderUnlink, s.noteText("Unlink folder (keep as notes)", "取消文件夹链接（保留为笔记）"))
 		}
 		add(hitNoteFolderRemove, s.noteText("Delete folder", "删除文件夹"))
 	default:
-		if s.activeSection == sectionTerminal {
+		if s.activeSection == sectionTerminal && !s.sidePanelDetached(sidePanelNotes) {
 			add(hitNotes, s.noteText("Open library", "打开笔记库"))
 		}
 		add(hitNoteRename, s.noteText("Rename", "重命名"))
@@ -91,7 +96,7 @@ func (s *State) declareNoteConfirm(n *notesUI) {
 	if n.confirm == "folder" {
 		description = s.noteText("Contents move to the parent folder unless you choose Delete all contents.", "默认将内容移至上一级；也可选择删除全部内容。")
 	}
-	if s.noteConfirmTouchesFiles() {
+	if s.noteConfirmTouchesFiles(n) {
 		description += s.noteText(" Files on disk are not deleted.", "磁盘上的文件不会被删除。")
 	}
 	open := true

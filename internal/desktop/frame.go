@@ -122,6 +122,23 @@ func (frame *Frame) mark(rect Rect) {
 	if rect.Empty() {
 		return
 	}
+	// Consecutive tiles and scan bands often form strips. Merge only
+	// when the union adds no unchanged pixels, before the bounded list
+	// would collapse distant updates into a single large upload.
+	for i := len(frame.dirty) - 1; i >= 0; i-- {
+		prev := frame.dirty[i]
+		if prev.Contains(rect) {
+			return
+		}
+		vertical := prev.X == rect.X && prev.Width == rect.Width &&
+			prev.Y <= rect.Y+rect.Height && rect.Y <= prev.Y+prev.Height
+		horizontal := prev.Y == rect.Y && prev.Height == rect.Height &&
+			prev.X <= rect.X+rect.Width && rect.X <= prev.X+prev.Width
+		if vertical || horizontal || rect.Contains(prev) {
+			frame.dirty[i] = prev.Union(rect)
+			return
+		}
+	}
 	if len(frame.dirty) >= maxDirty {
 		union := rect
 		for _, other := range frame.dirty {

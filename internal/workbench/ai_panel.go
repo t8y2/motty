@@ -84,6 +84,12 @@ var (
 	hitAIMentions       = tree.Sub(aiPanelHits, tree.Name("ai-mentions"))         // sessions an @ can name
 )
 
+// The copy buttons inside a tool card: its command's, and its output's.
+var (
+	hitAIToolCommandCopy = tree.Sub(aiPanelHits, tree.Name("ai-tool-command-copy"))
+	hitAIToolOutputCopy  = tree.Sub(aiPanelHits, tree.Name("ai-tool-output-copy"))
+)
+
 // The terminal menu's two assistant items.
 var (
 	hitTerminalMenuAsk     = tree.ID(terminalMenuHits, "ask")
@@ -332,9 +338,8 @@ type aiPanel struct {
 	// a reader comes back to after the history replaced the conversation.
 	messageList ui.ListState
 	historyList ui.ListState
-	// messageScroll and historyScroll are the Lists' scroll states of the paint
-	// in progress. They are only valid in the paint that declared them.
-	messageScroll, historyScroll *ui.ScrollState
+	// Only the current paint owns the list or empty-state scroll area.
+	messageScroll, historyScroll, emptyScroll *ui.ScrollState
 	// messageRow, historyRow, messageChrome and historyChrome are kept so a paint
 	// makes no closures: the Lists declare their rows with them.
 	messageRow, historyRow       func(ui.ListRow)
@@ -579,7 +584,7 @@ func (state *State) aiSection(size gfx.Size) aiSectionGeometry {
 		spec.Extent = max(spec.Extent, aiPanelMin)
 	}
 	level.add(sidePanelAssistant, spec)
-	plan := level.solve(area, gfx.Size{Width: minPaneWidth, Height: minPaneHeight}, state.snapScale)
+	plan := level.solve(state, area, gfx.Size{Width: minPaneWidth, Height: minPaneHeight}, state.snapScale)
 	placement := plan.at[sidePanelAssistant]
 	if !placement.Docked {
 		return geometry
@@ -952,6 +957,10 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 				panel.copied, panel.copiedAt = panel.copyTargets[index], state.now()
 			}
 		}
+	case id.Scope() == hitAIToolCommandCopy || id.Scope() == hitAIToolOutputCopy:
+		if index, ok := id.In(id.Scope()); ok {
+			state.aiCopyToolPart(index, id.Scope() == hitAIToolOutputCopy)
+		}
 	}
 	return true
 }
@@ -999,6 +1008,30 @@ func (state *State) toggleAIHistory() {
 	if panel.history {
 		state.aiPanelLoadHistory()
 	}
+}
+
+// aiCopyToolPart copies the command or the output of the tool card at row index.
+// What goes on the clipboard is the command the card ran or the output it got,
+// with the output's own line breaks: the card's words, its status and its
+// ellipses stay behind.
+func (state *State) aiCopyToolPart(index int, output bool) {
+	ai := &state.ai
+	if index < 0 || index >= len(ai.items) || ai.items[index].kind != aiTool {
+		return
+	}
+	command, result := aiToolCopyTexts(&ai.items[index])
+	value := command
+	if output {
+		value = result
+	}
+	if value == "" {
+		return
+	}
+	if err := state.options.SetClipboardText(value); err != nil {
+		ai.notice = err.Error()
+		return
+	}
+	ai.panel.copied, ai.panel.copiedAt = value, state.now()
 }
 
 // aiCopyAnswer copies the last assistant answer as Markdown.
@@ -1217,12 +1250,12 @@ func (state *State) aiPanelPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 	if state.sidePanelDetached(sidePanelAssistant) && !state.moduleWindows.detachedInput {
 		return gfx.EventResult{}, false
 	}
-	// The panel and its menus are part of the workbench page now: WindowConfig
-	// gives its controls and the open menu's backdrop their presses first. The
+	// The panel and its menus are part of the page now: the window gives the
+	// page's controls and the open menu's backdrop their presses first. The
 	// identities this file paints by hand are outside the page, so a press on
 	// them falls through to the gestures below.
 	if state.aiMenuShown() {
-		if windowPageOwns(event.Target) {
+		if state.aiPageOwns(event.Target) {
 			// The page's menu rows take their choice in the click's event pass.
 			return gfx.EventResult{}, true
 		}
@@ -1230,6 +1263,17 @@ func (state *State) aiPanelPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 		return gfx.EventResult{Handled: true}, true
 	}
 	return state.aiPanelPointerGesture(event)
+}
+
+// aiPageOwns reports whether id is named by the page routing the assistant's
+// pointer: the workbench page in the main window, or the detached assistant
+// window's own page, whose popup menus take their presses and choices in its
+// event pass.
+func (state *State) aiPageOwns(id gfx.ID) bool {
+	if w := state.moduleWindows.detachedOwner; w != nil && w.panel == sidePanelAssistant && w.root != "" {
+		return !id.IsZero() && tree.Within(id.Scope(), tree.Feature(w.root))
+	}
+	return windowPageOwns(id)
 }
 
 // aiPanelPointerGesture is what the panel does with a pointer event after the
@@ -1421,6 +1465,9 @@ func (state *State) aiActiveScroll() (scroll *ui.ScrollState, history bool) {
 	if panel.listing {
 		return panel.historyScroll, true
 	}
+	if panel.emptyScroll != nil {
+		return panel.emptyScroll, false
+	}
 	return panel.messageScroll, false
 }
 
@@ -1435,7 +1482,7 @@ func (state *State) aiPanelScrollTo(offset float32) gfx.EventResult {
 	scroll.ScrollTo(min(max(offset, 0), scroll.Max()))
 	if history {
 		panel.historyTop = scroll.Offset
-	} else {
+	} else if scroll == panel.messageScroll {
 		panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
 		if scroll.AtEnd() {
 			panel.followSuppressed = false
@@ -1462,7 +1509,7 @@ func (state *State) aiPanelScrollbarKey(event gfx.KeyEvent) (gfx.EventResult, bo
 	}
 	if history {
 		panel.historyTop = scroll.Offset
-	} else {
+	} else if scroll == panel.messageScroll {
 		panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
 		if scroll.AtEnd() {
 			panel.followSuppressed = false
@@ -1483,7 +1530,7 @@ func (state *State) aiPanelScrollBy(step float32) gfx.EventResult {
 	scroll.ScrollTo(min(max(before+step, 0), scroll.Max()))
 	if history {
 		panel.historyTop = scroll.Offset
-	} else {
+	} else if scroll == panel.messageScroll {
 		panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
 		if scroll.AtEnd() {
 			panel.followSuppressed = false

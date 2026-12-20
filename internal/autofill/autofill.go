@@ -9,6 +9,9 @@
 package autofill
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"regexp/syntax"
@@ -78,13 +81,18 @@ type Rule struct {
 	Send    Send
 	// Enter presses Enter after the answer.
 	Enter bool
+	// SkipConfirm lets this rule answer without asking on this device.
+	SkipConfirm bool
+	// WaitForTOTP delays a second use of the same time step across terminals.
+	WaitForTOTP bool
 	// Enabled is false until the user turns the rule on.
 	Enabled bool
 	// Scope lists the host labels and group names the rule is limited to; empty
 	// means every host.
 	Scope []string
 
-	re *regexp.Regexp
+	re          *regexp.Regexp
+	approvalKey string
 }
 
 // Validate checks a pattern and returns it compiled. RE2 matches in time linear
@@ -120,8 +128,21 @@ func IsSyntax(err error) (string, bool) {
 func (rule *Rule) Compile() error {
 	re, err := Validate(rule.Pattern)
 	rule.re = re
+	// Bind approval to the prompt and action. Renaming or toggling the rule
+	// does not change what it can send or where.
+	fields := []any{rule.ID, rule.Pattern, rule.Send.String(), rule.Enter, rule.Scope}
+	// Keep approvals for existing rules, but require approval for delayed sends.
+	if rule.WaitForTOTP {
+		fields = append(fields, true)
+	}
+	data, _ := json.Marshal(fields)
+	sum := sha256.Sum256(data)
+	rule.approvalKey = hex.EncodeToString(sum[:])
 	return err
 }
+
+// ApprovalKey identifies the compiled rule for device and session approvals.
+func (rule *Rule) ApprovalKey() string { return rule.approvalKey }
 
 // Matches reports whether the line is the prompt this rule answers.
 func (rule *Rule) Matches(line string) bool {
@@ -158,6 +179,7 @@ type Watcher struct {
 type firing struct {
 	rule   string
 	line   string
+	held   bool   // even a different matching line can be the same challenge
 	left   bool   // a line that is not the prompt has been seen since
 	enters uint32 // the user's Enters when it fired
 }
@@ -247,9 +269,14 @@ func (w *Watcher) Scan(line string, rules []*Rule, usable func(*Rule) bool) *Rul
 			w.leave(rule.ID)
 			continue
 		}
-		if found == nil && w.mayFire(rule.ID, line) {
+		if found == nil {
 			found = rule
 		}
+	}
+	// A redraw belongs to the first matching rule even while it awaits
+	// confirmation. Never let an overlapping rule answer it instead.
+	if found != nil && !w.mayFire(found.ID, line) {
+		return nil
 	}
 	return found
 }
@@ -269,10 +296,21 @@ func (w *Watcher) leave(id string) {
 func (w *Watcher) mayFire(id, line string) bool {
 	for _, last := range w.fired {
 		if last.rule == id {
-			return last.line != line || last.left && w.enters != last.enters
+			return !last.held && last.line != line || last.left && w.enters != last.enters
 		}
 	}
 	return true
+}
+
+// HoldPrompt treats changing text (a countdown or a failed attempt) as the
+// same prompt until the user submits input and the terminal leaves the prompt.
+func (w *Watcher) HoldPrompt(id string) {
+	for i := range w.fired {
+		if w.fired[i].rule == id {
+			w.fired[i].held = true
+			return
+		}
+	}
 }
 
 // Fired records that the rule answers the line.

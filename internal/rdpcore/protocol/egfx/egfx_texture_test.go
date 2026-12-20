@@ -177,13 +177,27 @@ func TestAVC420TextureDecoderFallsBackToCPUOnFailure(t *testing.T) {
 func TestAVC420TextureDecoderDecodeErrorDropsLayerAndFallsBack(t *testing.T) {
 	h := NewHandler(func([]byte) error { return nil }, slog.New(slog.DiscardHandler))
 	defer h.Close()
-	decoder := &fakeH264TextureDecoder{
+	flaky := fakeH264TextureDecoder{
 		texture: H264Texture{ID: 9, Handle: 0x1234, Width: 100, Height: 100, Version: 1},
 		updated: image.Rect(10, 20, 12, 22),
 		err:     errors.New("decoder failed"),
 		failAt:  2,
 	}
-	h.SetH264TextureDecoderFactory(func(w, hh int) (H264TextureDecoder, error) { return decoder, nil })
+	good := fakeH264TextureDecoder{
+		texture: H264Texture{ID: 9, Handle: 0x1234, Width: 100, Height: 100, Version: 1},
+		updated: image.Rect(10, 20, 12, 22),
+	}
+	var gpuCreated int
+	var decoders []*fakeH264TextureDecoder
+	h.SetH264TextureDecoderFactory(func(w, hh int) (H264TextureDecoder, error) {
+		gpuCreated++
+		decoder := &good
+		if gpuCreated == 1 {
+			decoder = &flaky
+		}
+		decoders = append(decoders, decoder)
+		return decoder, nil
+	})
 	cpu := &fakeH264Decoder{pix: []byte{1, 2, 3, 255}, stride: 4, width: 1, height: 1}
 	var cpuCreated int
 	h.SetH264DecoderFactory(func() (H264Decoder, error) {
@@ -202,17 +216,51 @@ func TestAVC420TextureDecoderDecodeErrorDropsLayerAndFallsBack(t *testing.T) {
 	h.handleWireToSurface1(wire)
 	h.handleWireToSurface1(wire)
 
-	if updates != 1 {
-		t.Fatalf("texture updates = %d, want 1 before the failure", updates)
+	if updates != 2 {
+		t.Fatalf("texture updates = %d, want 2: the picture before and the one after the failure", updates)
 	}
 	if len(drops) != 1 || drops[0] != 1 {
 		t.Fatalf("drops = %v, want [1]", drops)
 	}
-	if !decoder.closed {
+	if !decoders[0].closed {
 		t.Fatal("the failed GPU decoder was not closed")
 	}
-	if cpuCreated != 1 || bitmaps != 2 {
-		t.Fatalf("CPU fallback: factory=%d bitmaps=%d, want 1 and 2", cpuCreated, bitmaps)
+	if gpuCreated != 2 {
+		t.Fatalf("GPU factory calls = %d, want 2 (a transient failure is retried)", gpuCreated)
+	}
+	if cpuCreated != 1 || bitmaps != 1 {
+		t.Fatalf("CPU fallback for the failed picture: factory=%d bitmaps=%d, want 1 and 1", cpuCreated, bitmaps)
+	}
+}
+
+func TestAVC420TextureDecoderStaysOnCPUAfterRepeatedDecodeErrors(t *testing.T) {
+	h := NewHandler(func([]byte) error { return nil }, slog.New(slog.DiscardHandler))
+	defer h.Close()
+	var gpuCreated int
+	h.SetH264TextureDecoderFactory(func(w, hh int) (H264TextureDecoder, error) {
+		gpuCreated++
+		return &fakeH264TextureDecoder{err: errors.New("decoder failed")}, nil
+	})
+	cpu := &fakeH264Decoder{pix: []byte{1, 2, 3, 255}, stride: 4, width: 1, height: 1}
+	var cpuCreated int
+	h.SetH264DecoderFactory(func() (H264Decoder, error) {
+		cpuCreated++
+		return cpu, nil
+	})
+	var updates, bitmaps int
+	h.OnH264Texture(func(H264TextureUpdate) { updates++ })
+	h.OnStridedBitmap(func(id uint16, x, y, w, hh int, data []byte, stride int) { bitmaps++ })
+
+	createTestSurface(h, 1, 100, 100)
+	wire := avc420Wire(1, 10, 20, 12, 22, []byte{0, 0, 0, 1, 0x65, 0xAA})
+	for range maxTextureRuntimeErrors + 1 {
+		h.handleWireToSurface1(wire)
+	}
+	if gpuCreated != maxTextureRuntimeErrors {
+		t.Fatalf("GPU factory calls = %d, want %d (continuous failures stop retrying)", gpuCreated, maxTextureRuntimeErrors)
+	}
+	if cpuCreated != 1 || bitmaps != maxTextureRuntimeErrors+1 || updates != 0 {
+		t.Fatalf("CPU fallback: factory=%d bitmaps=%d updates=%d, want 1, %d and 0", cpuCreated, bitmaps, updates, maxTextureRuntimeErrors+1)
 	}
 }
 
@@ -331,8 +379,8 @@ func TestSendCapsAdvertiseTextureDecoderAdvertisesAVC420Only(t *testing.T) {
 	if got := binary.LittleEndian.Uint32(sent[10:14]); got != CapVersion81 {
 		t.Fatalf("first cap version = %#x, want %#x", got, CapVersion81)
 	}
-	if got := binary.LittleEndian.Uint32(sent[18:22]); got != FlagAVC420Enabled {
-		t.Fatalf("v8.1 flags = %#x, want %#x", got, FlagAVC420Enabled)
+	if got := binary.LittleEndian.Uint32(sent[18:22]); got != FlagAVC420Enabled|FlagSmallCache {
+		t.Fatalf("v8.1 flags = %#x, want %#x", got, FlagAVC420Enabled|FlagSmallCache)
 	}
 	if got := binary.LittleEndian.Uint32(sent[22:26]); got != CapVersion8 {
 		t.Fatalf("second cap version = %#x, want %#x", got, CapVersion8)
@@ -476,7 +524,11 @@ func TestReadbackFailureAbandonsTextureLayerAndFallsBack(t *testing.T) {
 		updated: image.Rect(0, 0, 100, 100),
 	}
 	reader := &fakeH264TextureReader{fakeH264TextureDecoder: base, readErr: errors.New("surface busy")}
-	h.SetH264TextureDecoderFactory(func(w, hh int) (H264TextureDecoder, error) { return reader, nil })
+	var gpuCreated int
+	h.SetH264TextureDecoderFactory(func(w, hh int) (H264TextureDecoder, error) {
+		gpuCreated++
+		return reader, nil
+	})
 	cpu := &fakeH264Decoder{pix: []byte{1, 2, 3, 255}, stride: 4, width: 1, height: 1}
 	var cpuCreated int
 	h.SetH264DecoderFactory(func() (H264Decoder, error) {
@@ -485,7 +537,8 @@ func TestReadbackFailureAbandonsTextureLayerAndFallsBack(t *testing.T) {
 	})
 	var drops []uint16
 	h.OnH264Drop(func(id uint16) { drops = append(drops, id) })
-	var bitmaps int
+	var updates, bitmaps int
+	h.OnH264Texture(func(H264TextureUpdate) { updates++ })
 	h.OnStridedBitmap(func(id uint16, x, y, w, hh int, data []byte, stride int) { bitmaps++ })
 	createTestSurface(h, 1, 100, 100)
 	wire := avc420Wire(1, 0, 0, 100, 100, []byte{0, 0, 0, 1, 0x65, 0xAA})
@@ -506,7 +559,50 @@ func TestReadbackFailureAbandonsTextureLayerAndFallsBack(t *testing.T) {
 	if h.cache[3] != nil {
 		t.Fatal("failed readback still cached pixels")
 	}
+	// One failed readback does not end the GPU path: the next picture opens a
+	// fresh decoder and draws through the shared texture again.
 	h.handleWireToSurface1(wire)
+	if gpuCreated != 2 || updates != 2 || cpuCreated != 0 || bitmaps != 0 {
+		t.Fatalf("after one readback failure: factory=%d updates=%d cpu=%d bitmaps=%d, want 2, 2, 0, 0", gpuCreated, updates, cpuCreated, bitmaps)
+	}
+}
+
+func TestReadbackFailureStaysOnCPUAfterRepeatedFailures(t *testing.T) {
+	h := NewHandler(func([]byte) error { return nil }, slog.New(slog.DiscardHandler))
+	defer h.Close()
+	var gpuCreated int
+	h.SetH264TextureDecoderFactory(func(w, hh int) (H264TextureDecoder, error) {
+		gpuCreated++
+		base := &fakeH264TextureDecoder{
+			texture: H264Texture{ID: 9, Handle: 0x1234, Width: 100, Height: 100, Version: uint32(gpuCreated)},
+			updated: image.Rect(0, 0, 100, 100),
+		}
+		return &fakeH264TextureReader{fakeH264TextureDecoder: base, readErr: errors.New("surface busy")}, nil
+	})
+	cpu := &fakeH264Decoder{pix: []byte{1, 2, 3, 255}, stride: 4, width: 1, height: 1}
+	var cpuCreated int
+	h.SetH264DecoderFactory(func() (H264Decoder, error) {
+		cpuCreated++
+		return cpu, nil
+	})
+	var bitmaps int
+	h.OnStridedBitmap(func(id uint16, x, y, w, hh int, data []byte, stride int) { bitmaps++ })
+	createTestSurface(h, 1, 100, 100)
+	wire := avc420Wire(1, 0, 0, 100, 100, []byte{0, 0, 0, 1, 0x65, 0xAA})
+	toCache := make([]byte, 20)
+	binary.LittleEndian.PutUint16(toCache[0:2], 1)
+	binary.LittleEndian.PutUint16(toCache[10:12], 3)
+	binary.LittleEndian.PutUint16(toCache[16:18], 10)
+	binary.LittleEndian.PutUint16(toCache[18:20], 10)
+	for range maxTextureRuntimeErrors {
+		h.handleWireToSurface1(wire)
+		h.handleSurfaceToCache(toCache)
+	}
+	bitmaps = 0
+	h.handleWireToSurface1(wire)
+	if gpuCreated != maxTextureRuntimeErrors {
+		t.Fatalf("GPU factory calls = %d, want %d", gpuCreated, maxTextureRuntimeErrors)
+	}
 	if cpuCreated != 1 || bitmaps != 1 {
 		t.Fatalf("CPU fallback: factory=%d bitmaps=%d, want 1 and 1", cpuCreated, bitmaps)
 	}

@@ -5,6 +5,7 @@ import (
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 	"motty/internal/sftpclient"
 )
 
@@ -23,6 +24,7 @@ var (
 	hitSFTPMenuSend               = tree.ID(sftpMenuHits, "sftp-menu-send")
 	hitSFTPMenuInsertPath         = tree.ID(sftpMenuHits, "sftp-menu-insert-path")
 	hitSFTPMenuEdit               = tree.ID(sftpMenuHits, "sftp-menu-edit")
+	hitSFTPEditCopy               = tree.ID(sftpMenuHits, "sftp-edit-copy")
 	hitSFTPMenuReveal             = tree.ID(sftpMenuHits, "sftp-menu-reveal")
 	hitSFTPMenuOpenFolder         = tree.ID(sftpMenuHits, "sftp-menu-open-folder")
 	hitSFTPMenuRename             = tree.ID(sftpMenuHits, "sftp-menu-rename")
@@ -38,6 +40,7 @@ var (
 	hitSFTPMenuPasteFiles         = tree.ID(sftpMenuHits, "sftp-menu-paste-files")
 	hitSFTPMenuGoToLink           = tree.ID(sftpMenuHits, "sftp-menu-go-to-link")
 	hitSFTPMenuLocateFromTerminal = tree.ID(sftpMenuHits, "sftp-menu-locate-from-terminal")
+	hitSFTPMenuLocateTerminal     = tree.ID(sftpMenuHits, "sftp-menu-locate-terminal")
 	hitSFTPMenuRefresh            = tree.ID(sftpMenuHits, "sftp-menu-refresh")
 )
 
@@ -88,9 +91,11 @@ func sftpMenuAction(id gfx.ID) (gfx.ID, bool) {
 		return hitSFTPPasteFiles, true
 	case hitSFTPMenuLocateFromTerminal:
 		return hitSFTPLocateFromTerminal, true
+	case hitSFTPMenuLocateTerminal:
+		return hitSFTPLocateTerminal, true
 	case hitSFTPMenuRefresh:
 		return hitSFTPRefresh, true
-	case hitSFTPNewFile, hitSFTPNewDirectory, hitSFTPUpload, hitSFTPUploadDirectory, hitSFTPNewLink, hitSFTPSaveLinkAs,
+	case hitSFTPNewFile, hitSFTPNewDirectory, hitSFTPUpload, hitSFTPUploadDirectory, hitSFTPNewLink, hitSFTPSaveLinkAs, hitSFTPEditCopy,
 		hitSFTPCopyName, hitSFTPCopyPath, hitSFTPCopyCurrentPath, hitSFTPProperties, hitSFTPCopyFiles, hitSFTPPasteFiles:
 		return id, true
 	}
@@ -259,6 +264,9 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 	if !local && count > 0 {
 		if !browserPlatform() && view.sftpFolder.selectedFilesOnly() {
 			rows.add(components.ContextMenuItem{ID: hitSFTPMenuEdit, Label: messages.Tools.ExtEditButton, Icon: icon(iconExternal), Disabled: busy || !state.externalEditReady()})
+			if one && selected.Mode.IsRegular() {
+				rows.add(components.ContextMenuItem{ID: hitSFTPEditCopy, Label: messages.Tools.ExtEditCopy, Icon: icon(iconCopy), Disabled: busy})
+			}
 		}
 		rows.separate()
 		if one {
@@ -333,7 +341,21 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 			Disabled: !state.canLocateSFTPFromTerminal(view),
 		})
 	}
+	if count == 0 && view.detached == nil && !local && !view.localOnly {
+		rows.add(components.ContextMenuItem{
+			ID:       hitSFTPMenuLocateTerminal,
+			Label:    messages.Tools.FilesLocateTerminal,
+			Icon:     icon(iconTerminal),
+			Disabled: !state.canLocateSFTPTerminal(view),
+		})
+	}
 	rows.add(components.ContextMenuItem{ID: hitSFTPMenuRefresh, Label: messages.SFTPRefresh, Icon: icon(iconRefresh), Disabled: busy})
+	// The dual-pane manager uses F5 for transfers. In the main window,
+	// application and snippet bindings get the key before the file panel.
+	refresh := keymap.Chord{Key: gfx.KeyF5}
+	if view.detached == nil && (state.moduleWindows.detachedInput || state.chordOwner(refresh, -1) == "") {
+		rows.chord(refresh)
+	}
 	if sudoSFTPAvailable(session, view) {
 		label := messages.SFTPSudoEnable
 		if view.sudo {

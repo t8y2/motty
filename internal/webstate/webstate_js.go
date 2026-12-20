@@ -43,12 +43,7 @@ type stateCommitDocument struct {
 // it opens its configuration.
 func Install() {
 	token := js.Global().Get("mottyRelayToken").String()
-	configstore.SetWebSync(
-		func() ([]configstore.Record, error) { return loadRecords(token) },
-		func(change configstore.ChangeDocument) (int, []configstore.Record, error) {
-			return commitRecords(change, token)
-		},
-	)
+	configstore.SetWebSync(relaySync{token: token})
 	sshconn.SetWebKnownHosts(
 		func() ([]string, error) { return loadKnownHosts(token) },
 		func(lines []string) error {
@@ -79,12 +74,12 @@ func Install() {
 		func() ([]byte, error) { return loadStoredFile("/rdp-pins", token) },
 		func(data []byte) error { return saveStoredFile("/rdp-pins", data, token) },
 	)
-	history, err := loadHistory(token)
+	history, executions, err := loadHistory(token)
 	if err != nil {
-		history = nil
+		history, executions = nil, nil
 	}
-	cmdhistory.SetWebHistory(history, func(op cmdhistory.WebOp, host, command string, used time.Time) error {
-		return applyHistory(op, host, command, used, token)
+	cmdhistory.SetWebHistory(history, executions, func(op cmdhistory.WebOp, host, command string, at time.Time, id string) error {
+		return applyHistory(op, host, command, at, id, token)
 	})
 	sessionlog.SetWebTransport(func(operation string, request any) ([]byte, error) {
 		return callSessionLog(operation, request, token)
@@ -92,6 +87,129 @@ func Install() {
 	store.SetWebTransport(func(request store.SQLRequest) (store.SQLResult, error) {
 		return callAISQL(request, token)
 	})
+}
+
+// relaySync is the relay behind a browser store: its SQLite database owns the
+// records, the stamps and the clock. Every method makes one synchronous request
+// and reports the relay's answer.
+type relaySync struct{ token string }
+
+type stateMergeDocument struct {
+	Records []configstore.Record `json:"records"`
+}
+
+type stateMergeReply struct {
+	Applied []configstore.Record `json:"applied,omitempty"`
+	Refused int                  `json:"refused,omitempty"`
+	Records []configstore.Record `json:"records"`
+}
+
+type stateObserveDocument struct {
+	Stamps []configstore.Stamp `json:"stamps"`
+}
+
+type statePruneDocument struct {
+	KeepMillis int64 `json:"keep_millis"`
+}
+
+type statePruneReply struct {
+	Pruned int `json:"pruned"`
+}
+
+type stateStampReply struct {
+	Stamp configstore.Stamp `json:"stamp"`
+}
+
+func (relay relaySync) Load() ([]configstore.Record, error) {
+	return loadRecords(relay.token)
+}
+
+func (relay relaySync) Commit(change configstore.ChangeDocument) (int, []configstore.Record, error) {
+	return commitRecords(change, relay.token)
+}
+
+func (relay relaySync) Merge(received []configstore.Record) (configstore.MergeResult, []configstore.Record, error) {
+	body, err := json.Marshal(stateMergeDocument{Records: received})
+	if err != nil {
+		return configstore.MergeResult{}, nil, err
+	}
+	result := fetchSync("POST", endpoint("/state/merge", relay.token), "application/json", body)
+	if result.err != nil {
+		return configstore.MergeResult{}, nil, fmt.Errorf("merging the configuration: %w", result.err)
+	}
+	switch result.status {
+	case 200:
+	case 503:
+		return configstore.MergeResult{}, nil, configstore.ErrBusy
+	default:
+		return configstore.MergeResult{}, nil, fmt.Errorf("merging the configuration: HTTP %d", result.status)
+	}
+	var reply stateMergeReply
+	if err := json.Unmarshal(result.body, &reply); err != nil {
+		return configstore.MergeResult{}, nil, fmt.Errorf("merging the configuration: %w", err)
+	}
+	return configstore.MergeResult{Applied: reply.Applied, Refused: reply.Refused}, reply.Records, nil
+}
+
+func (relay relaySync) Observe(stamps []configstore.Stamp) error {
+	body, err := json.Marshal(stateObserveDocument{Stamps: stamps})
+	if err != nil {
+		return err
+	}
+	result := fetchSync("POST", endpoint("/state/observe", relay.token), "application/json", body)
+	if result.err != nil {
+		return fmt.Errorf("observing configuration stamps: %w", result.err)
+	}
+	switch result.status {
+	case 200, 204:
+		return nil
+	case 503:
+		return configstore.ErrBusy
+	default:
+		return fmt.Errorf("observing configuration stamps: HTTP %d", result.status)
+	}
+}
+
+func (relay relaySync) Prune(keep time.Duration) (int, error) {
+	body, err := json.Marshal(statePruneDocument{KeepMillis: keep.Milliseconds()})
+	if err != nil {
+		return 0, err
+	}
+	result := fetchSync("POST", endpoint("/state/prune", relay.token), "application/json", body)
+	if result.err != nil {
+		return 0, fmt.Errorf("pruning deleted configuration records: %w", result.err)
+	}
+	switch result.status {
+	case 200:
+	case 503:
+		return 0, configstore.ErrBusy
+	default:
+		return 0, fmt.Errorf("pruning deleted configuration records: HTTP %d", result.status)
+	}
+	var reply statePruneReply
+	if err := json.Unmarshal(result.body, &reply); err != nil {
+		return 0, fmt.Errorf("pruning deleted configuration records: %w", err)
+	}
+	return reply.Pruned, nil
+}
+
+func (relay relaySync) NextStamp() (configstore.Stamp, error) {
+	result := fetchSync("POST", endpoint("/state/stamp", relay.token), "application/json", nil)
+	if result.err != nil {
+		return "", fmt.Errorf("issuing a configuration stamp: %w", result.err)
+	}
+	switch result.status {
+	case 200:
+	case 503:
+		return "", configstore.ErrBusy
+	default:
+		return "", fmt.Errorf("issuing a configuration stamp: HTTP %d", result.status)
+	}
+	var reply stateStampReply
+	if err := json.Unmarshal(result.body, &reply); err != nil {
+		return "", fmt.Errorf("issuing a configuration stamp: %w", err)
+	}
+	return reply.Stamp, nil
 }
 
 func loadRecords(token string) ([]configstore.Record, error) {
@@ -276,10 +394,12 @@ func saveVaultFile(filePath string, data []byte, token string) error {
 // historyDocument is the relay's snapshot of the command history: every host's
 // commands, newest first.
 type historyDocument struct {
-	Hosts map[string][]cmdhistory.Entry `json:"hosts"`
+	Hosts      map[string][]cmdhistory.Entry     `json:"hosts"`
+	Executions map[string][]cmdhistory.Execution `json:"executions,omitempty"`
 }
 
 type historyRecord struct {
+	ID      string    `json:"id,omitempty"`
 	Host    string    `json:"host"`
 	Command string    `json:"command"`
 	Used    time.Time `json:"used"`
@@ -289,32 +409,32 @@ type historyBatch struct {
 	Records []historyRecord `json:"records"`
 }
 
-func loadHistory(token string) (map[string][]cmdhistory.Entry, error) {
+func loadHistory(token string) (map[string][]cmdhistory.Entry, map[string][]cmdhistory.Execution, error) {
 	result := fetchSync("GET", endpoint("/history", token), "application/json", nil)
 	if result.err != nil {
 		warn(fmt.Sprintf("reading the command history: %v", result.err))
-		return nil, result.err
+		return nil, nil, result.err
 	}
 	if result.status != 200 {
 		err := fmt.Errorf("history: HTTP %d", result.status)
 		warn(err.Error())
-		return nil, err
+		return nil, nil, err
 	}
 	var document historyDocument
 	if err := json.Unmarshal(result.body, &document); err != nil {
 		warn(fmt.Sprintf("reading the command history: %v", err))
-		return nil, err
+		return nil, nil, err
 	}
-	return document.Hosts, nil
+	return document.Hosts, document.Executions, nil
 }
 
 // applyHistory sends one mutation to the relay synchronously and reports
 // whether it is durable before the store changes its cache.
-func applyHistory(op cmdhistory.WebOp, host, command string, used time.Time, token string) error {
+func applyHistory(op cmdhistory.WebOp, host, command string, used time.Time, id string, token string) error {
 	var result fetchResult
 	switch op {
-	case cmdhistory.WebRecord:
-		body, err := json.Marshal(historyBatch{Records: []historyRecord{{Host: host, Command: command, Used: used}}})
+	case cmdhistory.WebRecord, cmdhistory.WebRecordExecution:
+		body, err := json.Marshal(historyBatch{Records: []historyRecord{{ID: id, Host: host, Command: command, Used: used}}})
 		if err != nil {
 			return err
 		}

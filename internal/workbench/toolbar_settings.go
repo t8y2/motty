@@ -39,6 +39,7 @@ var toolbarCatalog = [3][]toolbarSpec{
 		// Show latency switch and only its dock position and order are saved here.
 		{"latency", hitToolbarLatency, iconLatency},
 		{"notes", hitNotesPanel, iconNotebook},
+		{"switch-connection", hitSwitchConnection, iconSwitchConnection},
 		{"close-pane", hitPaneClose, iconClose}, {"broadcast", hitBroadcast, iconRadio},
 		{"snippets", hitTerminalSnippets, iconSnippets},
 		{"split-horizontal", hitPaneSplitHorizontal, iconColumns2}, {"split-vertical", hitPaneSplitVertical, iconRows2},
@@ -51,7 +52,7 @@ var toolbarCatalog = [3][]toolbarSpec{
 		{"containers", hitContainerToolsOpen, iconDocker},
 		{"processes", hitProcessToolsOpen, iconProcess},
 		{"remote-logs", hitServerLogs, iconFileClock},
-		{"mux", hitMuxToggle, iconPanelsTopLeft},
+		{"mux", hitMuxToggle, iconPanelsTopLeft}, {"history", hitHistoryOpen, iconHistory},
 	},
 	toolbarSFTP: {
 		{"upload-file", hitSFTPUpload, iconSFTPUpload}, {"upload-folder", hitSFTPUploadDirectory, iconSFTPUploadDirectory},
@@ -264,6 +265,8 @@ func (state *State) toolbarLabel(id gfx.ID) string {
 		return m.Transfers.Title
 	case hitHostsPanel:
 		return m.HostsPanel.Toggle
+	case hitHistoryOpen:
+		return m.History.Title
 	case hitAIToggle:
 		return m.AIPanel.ToggleTip
 	case hitWindowLocalTerminal:
@@ -290,6 +293,8 @@ func (state *State) toolbarLabel(id gfx.ID) string {
 		return m.PaneSplitVertical
 	case hitPaneClose:
 		return m.PaneClose
+	case hitSwitchConnection:
+		return m.SwitchConnection
 	case hitRemoteStats:
 		return m.TipStatsStart
 	case hitRemoteToolsOpen:

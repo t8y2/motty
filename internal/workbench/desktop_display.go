@@ -33,13 +33,22 @@ func (view *desktopView) syncScreens() {
 		return
 	}
 	rect := desktop.Rect{}
+	found := false
 	for _, screen := range screens {
 		if screen.ID == view.screenID {
-			rect = screen.Rect
+			rect, found = screen.Rect, true
 			break
 		}
 	}
 	// A screen the server no longer names shows the whole desktop until it does.
+	if selector, ok := view.session.(desktop.ScreenSelector); ok {
+		target := view.screenID
+		if !found {
+			target = 0
+		}
+		_ = selector.SelectScreen(target)
+		return
+	}
 	if viewer, ok := view.session.(desktop.RegionViewer); ok && viewer.ViewRegion() != rect {
 		_ = viewer.SetViewRegion(rect)
 	}
@@ -82,10 +91,15 @@ func (state *State) declareDesktopDisplayMenu(session *Session, view *desktopVie
 	view.syncScreens()
 	m := state.messages.Desktop
 	current := viewer.ViewRegion()
+	selector, selectable := view.session.(desktop.ScreenSelector)
+	shown := uint32(0)
+	if selectable {
+		shown = selector.ShownScreen()
+	}
 	ui.PopupLayer(dialogLayer)
 	ui.Menu(anchor, &view.screenMenu, func(menu *ui.MenuItems) {
 		menu.WidthRange(240, 240)
-		if menu.Item(m.DisplayAll).Chosen(current.Empty()).Clicked() {
+		if menu.Item(m.DisplayAll).Chosen(current.Empty() && shown == 0).Clicked() {
 			ui.After(func() { state.setDesktopDisplay(session, 0, desktop.Rect{}) })
 		}
 		if len(view.screens) == 0 {
@@ -97,7 +111,11 @@ func (state *State) declareDesktopDisplayMenu(session *Session, view *desktopVie
 		}
 		menu.Separator()
 		for index, screen := range view.screens {
-			if menu.Item(fmt.Sprintf(m.DisplayFmt, index+1)).Chosen(current == screen.Rect).Clicked() {
+			chosen := current == screen.Rect
+			if selectable {
+				chosen = shown == screen.ID
+			}
+			if menu.Item(fmt.Sprintf(m.DisplayFmt, index+1)).Chosen(chosen).Clicked() {
 				ui.After(func() { state.setDesktopDisplay(session, screen.ID, screen.Rect) })
 			}
 		}
@@ -109,11 +127,15 @@ func (state *State) declareDesktopDisplayMenu(session *Session, view *desktopVie
 // with the host.
 func (state *State) setDesktopDisplay(session *Session, screenID uint32, rect desktop.Rect) {
 	view := session.desk
-	viewer, ok := view.session.(desktop.RegionViewer)
-	if !ok {
+	var err error
+	if selector, ok := view.session.(desktop.ScreenSelector); ok && (screenID != 0 || rect.Empty()) {
+		err = selector.SelectScreen(screenID)
+	} else if viewer, ok := view.session.(desktop.RegionViewer); ok {
+		err = viewer.SetViewRegion(rect)
+	} else {
 		return
 	}
-	if err := viewer.SetViewRegion(rect); err != nil {
+	if err != nil {
 		state.showActionFailure(state.messages.Desktop.Display, err, err.Error())
 		return
 	}

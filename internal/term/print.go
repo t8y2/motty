@@ -4,6 +4,7 @@ package term
 // the hot path for ordinary output and does the same as print without the
 // per-character width and charset work.
 func (t *Terminal) printASCII(run []byte) {
+	t.scrollbackErased = false
 	if !t.pend && len(run) > 0 {
 		t.notePromptWrite()
 	}
@@ -13,10 +14,14 @@ func (t *Terminal) printASCII(run []byte) {
 	}
 	l := t.scr.lines[t.cy]
 	t.stamp(l)
-	if t.fillASCII(l, run) {
+	if t.cx+len(run) <= t.cols && t.canWrite(l) {
+		if t.cx == 0 {
+			t.startHardLine()
+		}
+		t.writeASCII(l, run)
 		return
 	}
-	for _, b := range run {
+	for len(run) > 0 {
 		wrapped := false
 		if t.pend {
 			t.wrap()
@@ -28,6 +33,17 @@ func (t *Terminal) printASCII(run []byte) {
 		if !wrapped && t.cx == 0 {
 			t.startHardLine()
 		}
+		// A single write can span many rows. Batch the part that fits
+		// after handling the wrap, without severing its logical line.
+		// Prompt tracking needs the exact first non-space column here.
+		if t.modes.Autowrap && !t.promptActive && t.canWrite(l) {
+			n := min(len(run), t.cols-t.cx)
+			t.writeASCII(l, run[:n])
+			run = run[n:]
+			continue
+		}
+		b := run[0]
+		run = run[1:]
 		x := t.cx
 		if t.modes.Insert {
 			t.insertCells(l, x, 1)
@@ -55,24 +71,13 @@ func (t *Terminal) printASCII(run []byte) {
 		} else {
 			t.cx = x + 1
 		}
+		t.lastRune = rune(b)
 	}
-	t.lastRune = rune(run[len(run)-1])
 }
 
-// fillASCII writes a whole run of printable ASCII in one pass when nothing in
-// its way needs per-cell handling: no pending wrap, insert mode, marks or
-// hyperlink. It returns false when the caller must take the general path.
-func (t *Terminal) fillASCII(l *line, run []byte) bool {
-	if len(run) == 0 || !t.canWrite(l) {
-		return false
-	}
+// writeASCII writes a run known to fit on this row.
+func (t *Terminal) writeASCII(l *line, run []byte) {
 	end := t.cx + len(run)
-	if end > t.cols {
-		return false
-	}
-	if t.cx == 0 {
-		t.startHardLine()
-	}
 	cell := t.pen.cell()
 	cells := l.span(t.cx, len(run))
 	for index, value := range run {
@@ -90,7 +95,6 @@ func (t *Terminal) fillASCII(l *line, run []byte) bool {
 		}
 	}
 	t.advance(l, end, rune(run[len(run)-1]))
-	return true
 }
 
 // printRunes writes a run of decoded text at the cursor. The caller has checked
@@ -98,6 +102,7 @@ func (t *Terminal) fillASCII(l *line, run []byte) bool {
 // one width class is written in one pass; anything else goes to print, which
 // handles width, wrapping, marks and the character set.
 func (t *Terminal) printRunes(runes []rune) {
+	t.scrollbackErased = false
 	t.clearStalePrompt()
 	t.noteEditedWrite()
 	for len(runes) > 0 {
@@ -210,6 +215,7 @@ func (t *Terminal) advance(l *line, to int, last rune) {
 // print writes one character at the cursor, handling width, wrapping,
 // combining marks and the active character set.
 func (t *Terminal) print(r rune) {
+	t.scrollbackErased = false
 	t.clearStalePrompt()
 	if t.charsets[t.gl] == charsetGraphics {
 		r = graphicsRune(r)

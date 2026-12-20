@@ -463,9 +463,18 @@ func (s *Store) Device() string { return s.clock.device }
 // Format is the reader/writer compatibility epoch the store was opened with.
 func (s *Store) Format() int { return s.format }
 
-// Load returns every live record and this device's own values.
+// Load returns every live record and this device's own values. A browser store
+// reads the relay's database again instead of trusting its cache, so another
+// browser's commit or a merge made elsewhere is seen before this page writes.
 func (s *Store) Load() (entries []Entry, local map[string][]byte, err error) {
 	if s.mem != nil {
+		if memoryRelay != nil {
+			records, err := memoryRelay.Load()
+			if err != nil {
+				return nil, nil, err
+			}
+			s.mem.replaceRecords(records)
+		}
 		return s.mem.load()
 	}
 	return load(context.Background(), s.db)
@@ -896,10 +905,20 @@ type MergeResult struct {
 
 // Merge takes records received from another device. For each, the version with
 // the later stamp is kept; a received record with the same stamp as the stored
-// one is the same version.
+// one is the same version. A browser store sends them to the relay, which owns
+// the database and clock, and replaces its cache with the result.
 func (s *Store) Merge(received []Record) (result MergeResult, err error) {
 	if s.mem != nil {
-		return s.mem.merge(received)
+		if memoryRelay == nil {
+			return MergeResult{}, errors.New("config store: no relay is connected")
+		}
+		var records []Record
+		result, records, err = memoryRelay.Merge(received)
+		if err != nil {
+			return MergeResult{}, err
+		}
+		s.mem.replaceRecords(records)
+		return result, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -979,9 +998,18 @@ func (s *Store) Newer(received []Record) ([]Record, error) {
 
 // Prune forgets tombstones older than keep, once every device has had time to
 // hear of the deletion. A device that stays away longer than that may bring a
-// deleted record back.
+// deleted record back. A browser store prunes the relay's database and its
+// cache together.
 func (s *Store) Prune(keep time.Duration) (int, error) {
 	if s.mem != nil {
+		if memoryRelay != nil {
+			count, err := memoryRelay.Prune(keep)
+			if err != nil {
+				return 0, err
+			}
+			s.mem.prune(keep)
+			return count, nil
+		}
 		return s.mem.prune(keep), nil
 	}
 	s.mu.Lock()
@@ -1006,9 +1034,13 @@ func (s *Store) Prune(keep time.Duration) (int, error) {
 
 // NextStamp issues a stamp later than every one this store has issued or seen,
 // for a version that is kept somewhere else (the saved passwords) and compared
-// with the records' stamps by the same rule.
+// with the records' stamps by the same rule. A browser store asks the relay,
+// whose clock also stamps the records and commits.
 func (s *Store) NextStamp() (Stamp, error) {
 	if s.mem != nil {
+		if memoryRelay != nil {
+			return memoryRelay.NextStamp()
+		}
 		s.mem.mu.Lock()
 		defer s.mem.mu.Unlock()
 		return s.mem.stamp(), nil
@@ -1046,9 +1078,15 @@ func (s *Store) Acceptable(stamp Stamp) bool {
 
 // Observe moves the clock past stamps received from another device, so an edit
 // made here afterwards is later than what was received. Stamps that are not
-// Acceptable are ignored.
+// Acceptable are ignored. A browser store moves the relay's clock, which stamps
+// its commits, and its own clock for stamps it issues itself.
 func (s *Store) Observe(stamps ...Stamp) error {
 	if s.mem != nil {
+		if memoryRelay != nil {
+			if err := memoryRelay.Observe(stamps); err != nil {
+				return err
+			}
+		}
 		s.mem.observe(stamps...)
 		return nil
 	}

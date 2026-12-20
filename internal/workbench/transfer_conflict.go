@@ -252,9 +252,17 @@ func (state *State) declareTransferConflict(view *sftpView) {
 	if details != nil && entry.snapshot.Recursive {
 		name = view.displayFilename(details.RemotePath)
 	}
+	// Bulk answers only exist when the prompt speaks for more than one file of
+	// the same upload batch; a lone conflict offers the same three choices as
+	// the download conflict dialog.
+	others := len(prompt.targets) + len(prompt.pending) - 1
+	description := fmt.Sprintf(m.ConflictPromptFmt, name)
+	if others > 0 {
+		description = fmt.Sprintf(m.ConflictBatchPromptFmt, name, others)
+	}
 	dialog := ui.Dialog(ui.DialogSpec{
 		Title:       m.ConflictTitle,
-		Description: fmt.Sprintf(m.ConflictPromptFmt, name, len(prompt.targets)),
+		Description: description,
 		Width:       560, Layer: dialogLayer + 2, Scope: dialogScope,
 		Header:  components.AlertDialogHeader(ui.PageTheme().Metrics),
 		CloseID: hitTransferConflictCancel, InitialFocusID: hitTransferConflictCancel, NoClose: true,
@@ -283,16 +291,18 @@ func (state *State) declareTransferConflict(view *sftpView) {
 	}
 	dialog.Footer(func() {
 		actions := []components.ButtonAction{
-			{ID: hitTransferConflictCancel, Label: state.messages.Cancel, Variant: components.ButtonDefault},
-			{ID: hitTransferConflictSkipAll, Label: m.SkipAll, Variant: components.ButtonDefault},
+			{ID: hitTransferConflictCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
 		}
+		if others > 0 {
+			actions = append(actions,
+				components.ButtonAction{ID: hitTransferConflictSkipAll, Label: m.SkipAll, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitTransferConflictReplaceAll, Label: m.ReplaceAll, Variant: components.ButtonDefault},
+			)
+		}
+		actions = append(actions, components.ButtonAction{ID: hitTransferConflictReplace, Label: m.Replace, Variant: components.ButtonDanger})
 		if canKeepBoth(entry) {
-			actions = append(actions, components.ButtonAction{ID: hitTransferConflictKeepBoth, Label: state.messages.SFTPDownloadKeepBoth, Variant: components.ButtonDefault})
+			actions = append(actions, components.ButtonAction{ID: hitTransferConflictKeepBoth, Label: state.messages.SFTPDownloadKeepBoth, Variant: components.ButtonPrimary})
 		}
-		actions = append(actions,
-			components.ButtonAction{ID: hitTransferConflictReplaceAll, Label: m.ReplaceAll, Variant: components.ButtonDefault},
-			components.ButtonAction{ID: hitTransferConflictReplace, Label: m.Replace, Variant: components.ButtonPrimary},
-		)
 		state.dialogActionFooterSmall(actions...)
 	})
 }

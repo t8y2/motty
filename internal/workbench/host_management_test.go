@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"motty/internal/configstore"
+	"motty/internal/i18n"
 	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
 
@@ -38,6 +39,42 @@ func TestHostListKeepsTagsWhenShowingStatus(t *testing.T) {
 		if slices.Contains(labels, state.messages.HostStateIdle) == hideStatus {
 			t.Fatalf("hideStatus=%v: unexpected connection status visibility", hideStatus)
 		}
+	}
+}
+
+func TestHostListMasksNotesInPlaceUnderPrivacyMode(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.Chinese)
+	state.hosts[1].Notes = "deployment notes"
+	state.syncVisible()
+	state.hostPrivacy = hostPrivacyState{enabled: true, maskName: true, maskAddress: true, maskUser: true, maskNotes: true}
+	var canvas gfx.Canvas
+	size := gfx.Size{Width: 2000, Height: 900}
+	labels := func() []string {
+		canvas.Reset()
+		state.Paint(&canvas, size)
+		canvas.RunAfterPaint()
+		var texts []string
+		for _, text := range canvas.Texts() {
+			texts = append(texts, text.Value)
+		}
+		return texts
+	}
+	texts := labels()
+	for _, want := range []string{state.messages.Tools.HostFieldName, state.messages.Tools.HostFieldNotes} {
+		if !slices.Contains(texts, want) {
+			t.Fatalf("missing column header %q in %q", want, texts)
+		}
+	}
+	if slices.Contains(texts, state.messages.Tools.FilesColumnName) {
+		t.Fatalf("host list reused the file column header: %q", texts)
+	}
+	if slices.Contains(texts, "deployment notes") {
+		t.Fatalf("privacy mode left notes readable: %q", texts)
+	}
+	state.hostPrivacy.maskNotes = false
+	if texts = labels(); !slices.Contains(texts, "deployment notes") {
+		t.Fatalf("unmasked notes stayed hidden: %q", texts)
 	}
 }
 

@@ -171,3 +171,36 @@ func TestHostDetailCardFields(t *testing.T) {
 		t.Fatalf("card body height = %v", details.bodyHeight)
 	}
 }
+
+// A group header names the group in its own text and accessible label, so
+// hovering it must not open a hint: in the card grid that bubble hangs over
+// the host cards below and covers their names and tags.
+func TestHostGroupHeaderHasNoHoverHint(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	addStreamHost(state, Host{
+		Label: "alpha", Group: "192.168", Address: "192.168.11.65", Port: 22, User: "henry", Protocol: protocolSSH,
+	})
+	group := state.hostGroupIndex("192.168")
+	if group < 0 {
+		t.Fatal("host group not found")
+	}
+
+	state.hostView = hostViewGrid
+	grid, _ := paintedTexts(state)
+	if hint := canvasHint(grid, hitHostGroupOpenList.At(group)); hint != "" {
+		t.Fatalf("grid group header hover hint = %q, want none", hint)
+	}
+
+	state.hostView = hostViewList
+	list, _ := paintedTexts(state)
+	for row, entry := range state.hostTreeRows {
+		if entry.Kind == hostTreeGroup && entry.GroupIndex == group {
+			if hint := canvasHint(list, state.hostList.tree.RowID(row)); hint != "" {
+				t.Fatalf("list group row hover hint = %q, want none", hint)
+			}
+			return
+		}
+	}
+	t.Fatal("group row not found in the list view")
+}

@@ -1040,3 +1040,146 @@ func TestVisibilityNotifyReportsObscuringSiblings(t *testing.T) {
 		t.Fatalf("uncovered child visibility = %v; want [%d]", got, visibilityUnobscured)
 	}
 }
+
+// coreRepliesUntilSync sends one request and an InternAtom sync, then counts
+// the replies and errors carrying the request's sequence number. A request
+// that is answered with neither shows up as 0/0 instead of a hang.
+func (c *testClient) coreRepliesUntilSync(seq *uint16, opcode, data byte, payload []byte) (replies, errs int, codes []byte) {
+	c.t.Helper()
+	c.send(opcode, data, payload)
+	*seq++
+	want := *seq
+	var name []byte
+	put16(&name, uint16(len("PRIMARY")))
+	put16(&name, 0)
+	name = append(name, "PRIMARY"...)
+	c.send(opInternAtom, 1, name)
+	*seq++
+	for {
+		head := c.read(32)
+		got := binary.LittleEndian.Uint16(head[2:])
+		switch head[0] {
+		case 0:
+			if got == want {
+				errs++
+				codes = append(codes, head[1])
+			}
+		case 1:
+			if length := int(binary.LittleEndian.Uint32(head[4:])); length > 0 {
+				c.read(length * 4)
+			}
+			if got == *seq {
+				return replies, errs, codes
+			}
+			if got == want {
+				replies++
+			}
+		}
+	}
+}
+
+// Xlib and xcb block in a synchronous call until its reply or error arrives,
+// and match replies to requests by sequence number. Every core request that
+// has a reply must get exactly one answer, and no other request may get a
+// reply. Chromium hung at startup on an unanswered GetPointerMapping (#3611).
+func TestCoreRequestsAnswerAsProtocolSpecifies(t *testing.T) {
+	_, c := startTestServer(t)
+	hasReply := map[byte]bool{
+		opGetWindowAttributes: true, opGetGeometry: true, opQueryTree: true,
+		opInternAtom: true, opGetAtomName: true, opGetProperty: true,
+		opListProperties: true, opGetSelectionOwner: true, opGrabPointer: true,
+		opGrabKeyboard: true, opQueryPointer: true, opGetMotionEvents: true,
+		opTranslateCoordinates: true, opGetInputFocus: true, opQueryKeymap: true,
+		opQueryFont: true, opQueryTextExtents: true, opListFonts: true,
+		opListFontsWithInfo: true, opGetFontPath: true, opGetImage: true,
+		opListInstalledColormaps: true, opAllocColor: true, opAllocNamedColor: true,
+		opAllocColorCells: true, opAllocColorPlanes: true, opQueryColors: true,
+		opLookupColor: true, opQueryBestSize: true, opQueryExtension: true,
+		opListExtensions: true, opGetKeyboardMapping: true, opGetKeyboardControl: true,
+		opGetPointerControl: true, opGetScreenSaver: true, opListHosts: true,
+		opSetPointerMapping: true, opGetPointerMapping: true,
+		opSetModifierMapping: true, opGetModifierMapping: true,
+	}
+	var seq uint16
+	payload := make([]byte, 28)
+	for op := 1; op <= opNoOperation; op++ {
+		opcode := byte(op)
+		replies, errs, codes := c.coreRepliesUntilSync(&seq, opcode, 0, payload)
+		switch {
+		case op > opGetModifierMapping && op < opNoOperation:
+			if replies != 0 || errs != 1 || codes[0] != errBadRequest {
+				t.Errorf("unassigned opcode %d: replies=%d errors=%v; want one BadRequest", op, replies, codes)
+			}
+		case hasReply[opcode]:
+			// ListFontsWithInfo answers with one reply per font plus a terminator.
+			if errs > 1 || (errs == 0 && replies == 0) || (errs == 1 && replies != 0) ||
+				(opcode != opListFontsWithInfo && replies > 1) {
+				t.Errorf("opcode %d: replies=%d errors=%v; want exactly one reply or error", op, replies, codes)
+			}
+		default:
+			if replies != 0 || errs > 1 {
+				t.Errorf("opcode %d has no reply but got replies=%d errors=%v", op, replies, codes)
+			}
+		}
+	}
+}
+
+func (c *testClient) setPointerMapping(m []byte) byte {
+	c.t.Helper()
+	c.send(opSetPointerMapping, byte(len(m)), m)
+	rep, _ := c.replySkipEvents()
+	return rep[1]
+}
+
+func (c *testClient) pointerMapping() []byte {
+	c.t.Helper()
+	c.send(opGetPointerMapping, 0, nil)
+	rep, _ := c.replySkipEvents()
+	return rep[32 : 32+int(rep[1])]
+}
+
+// A left-handed `xmodmap -e "pointer = 3 2 1"` swaps the buttons reported to
+// clients, and a remap of a button that is held down is refused as Busy.
+func TestSetPointerMappingRemapsDeliveredButtons(t *testing.T) {
+	server, c := startTestServer(t)
+	id := c.base | 1
+	c.createWindow(id, 0, 0, 100, 100, maskButtonPress|maskButtonRelease|maskStructureNotify)
+	var payload []byte
+	put32(&payload, id)
+	c.send(opMapWindow, 0, payload)
+	c.nextEvent(evMapNotify)
+
+	identity := c.pointerMapping()
+	if len(identity) < 3 {
+		t.Fatalf("pointer mapping has %d buttons", len(identity))
+	}
+	for i, b := range identity {
+		if int(b) != i+1 {
+			t.Fatalf("default pointer mapping = %v; want identity", identity)
+		}
+	}
+
+	swapped := append([]byte(nil), identity...)
+	swapped[0], swapped[2] = 3, 1
+	if status := c.setPointerMapping(swapped); status != 0 {
+		t.Fatalf("SetPointerMapping status = %d", status)
+	}
+	if ev := c.nextEvent(evMappingNotify); ev[4] != 2 {
+		t.Fatalf("MappingNotify request = %d; want MappingPointer", ev[4])
+	}
+	server.SendPointer(id, 10, 10, 1) // physical left
+	if ev := c.nextEvent(evButtonPress); ev[1] != 3 {
+		t.Fatalf("left button delivered as %d; want 3", ev[1])
+	}
+
+	if status := c.setPointerMapping(identity); status != 1 {
+		t.Fatalf("remapping a held button: status = %d; want MappingBusy", status)
+	}
+	if got := c.pointerMapping(); got[0] != 3 {
+		t.Fatalf("busy remap changed the mapping to %v", got)
+	}
+	server.SendPointer(id, 10, 10, 0)
+	if ev := c.nextEvent(evButtonRelease); ev[1] != 3 || binary.LittleEndian.Uint16(ev[28:]) != 1<<10 {
+		t.Fatalf("release detail=%d state=%#x; want button 3 with Button3Mask", ev[1], binary.LittleEndian.Uint16(ev[28:]))
+	}
+}

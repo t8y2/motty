@@ -78,6 +78,16 @@ func clipboardWire(text string) []byte {
 }
 
 // provideMessage is the Provide of one text in wire form.
+//
+// The compressed body ends with a Z_SYNC_FLUSH and no final block, the way
+// TigerVNC's own ZlibOutStream ends one. The server's ZlibInStream keeps a
+// single inflate() stream for the whole connection and, when it wants more
+// bytes than this message holds, reads on past the message's end into
+// whatever follows. A final block and the Adler-32 trailer there make that
+// inflate() fail, and the server drops the connection with
+// "ZlibInStream: inflate failed". A sync flush leaves the stream open and
+// byte-aligned, as the server expects here and at every later Provide of
+// the same connection.
 func provideMessage(wire []byte) ([]byte, error) {
 	var compressed bytes.Buffer
 	writer := zlib.NewWriter(&compressed)
@@ -86,7 +96,10 @@ func provideMessage(wire []byte) ([]byte, error) {
 		_, err = writer.Write(wire)
 	}
 	if err == nil {
-		err = writer.Close()
+		// Flush, not Close: Close appends a final block and the Adler-32
+		// checksum, which the server's inflate() stream cannot take (see
+		// the comment on this function).
+		err = writer.Flush()
 	}
 	if err != nil {
 		return nil, err

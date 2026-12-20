@@ -777,8 +777,8 @@ func TestSideDrawerScriptsRightClickMenuPreservesEditAndDeleteWhenBottomBarHidde
 	state := newTestState(t, freshOptions(t))
 	state.openLocalTerminal()
 	state.snippets.list = []snippet{
-		{Name: "First", Command: "echo first", Run: true},
-		{Name: "Second", Command: "echo second", Run: true},
+		{recordID: "snip-1", Name: "First", Command: "echo first", Run: true},
+		{recordID: "snip-2", Name: "Second", Command: "echo second", Run: true},
 	}
 	state.commands.placement = commandsPlacementBottom
 	state.commands.shown = false
@@ -844,7 +844,7 @@ func TestSideDrawerScriptsRightClickMenuPreservesEditAndDeleteWhenBottomBarHidde
 	if got := pointer(state, bottomClick); !got.Handled || !state.snippetMenu.open || state.snippetMenu.fromDrawer {
 		t.Fatalf("bottom-bar right-click was stolen by embedded drawer: handled=%v menu=%+v", got.Handled, state.snippetMenu)
 	}
-	state.snippetMenu = snippetMenu{open: true, fromBar: true, fromDrawer: true, index: 0, name: "First", at: gfx.Point{X: 900, Y: 200}}
+	state.snippetMenu = snippetMenu{open: true, fromBar: true, fromDrawer: true, index: 0, recordID: state.snippets.list[0].recordID, at: gfx.Point{X: 900, Y: 200}}
 	state.openSideDrawer(drawerTabNotes)
 	paintAt(state, size)
 	if state.snippetMenu.open {

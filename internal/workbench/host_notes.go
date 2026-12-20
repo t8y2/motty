@@ -135,13 +135,11 @@ func (c *hostTipCache) tooltip(state *State, host Host) string {
 }
 
 // hostNotesColumnVisible reports whether the hosts list has a note to show as a
-// column: some host in the catalog carries notes and privacy mode is not hiding
-// them. The list keeps its old columns while no host has notes, so a catalog
-// that never used them loses no room.
+// column: some host in the catalog carries notes. The list keeps its old
+// columns while no host has notes, so a catalog that never used them loses no
+// room. Privacy mode masks the column's text in place rather than dropping the
+// column, so the row layout stays put.
 func (state *State) hostNotesColumnVisible() bool {
-	if state.hostPrivacy.enabled {
-		return false
-	}
 	for i := range state.hosts {
 		if strings.TrimSpace(state.hosts[i].Notes) != "" {
 			return true

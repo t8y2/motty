@@ -210,6 +210,19 @@ func TestNetworkAutodetectInterleavedBeforeLicensing(t *testing.T) {
 	}
 }
 
+func TestNetworkAutodetectDoesNotCarryMeasurementsAcrossReconnect(t *testing.T) {
+	c := &Client{opts: DefaultOptions(), messageChannelID: 1005}
+	for _, request := range [][]byte{autoRequest(0x0840, 10, 85), autoRequest(0x0014)} {
+		if _, err := c.autodetect.request(request, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.resetForReconnect()
+	if rtt, at := c.NetworkRTT(); rtt != 0 || !at.IsZero() || c.messageChannelID != 0 || c.autodetect.continuous || !c.autodetect.started.IsZero() {
+		t.Fatal("reconnect retained the previous server's measurements")
+	}
+}
+
 func FuzzNetworkAutodetect(f *testing.F) {
 	f.Add(autoRequest(0x1001))
 	f.Add(autoRequest(0x0840, 10, 85))

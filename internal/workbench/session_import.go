@@ -5,10 +5,12 @@ package workbench
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/sessionimport"
@@ -19,8 +21,8 @@ import (
 )
 
 // Importing the saved sessions of PuTTY, Xshell, MobaXterm, WindTerm, Electerm,
-// Netcatty, SecureCRT, FinalShell, Xterminal, XPipe, Tabby and UniTerm. The
-// files are read by internal/sessionimport; this file picks them, turns their
+// Netcatty, SecureCRT, FinalShell, Xterminal, XPipe, Tabby, UniTerm and mRemoteNG.
+// The files are read by internal/sessionimport; this file picks them, turns their
 // sessions into hosts and shows what came of it in the same result dialog as
 // an OpenSSH config. SecureCRT keeps its sessions as a tree of .ini files, and
 // FinalShell, Xterminal and XPipe keep their data in a folder, so they ask for
@@ -53,6 +55,7 @@ var (
 	hitImportWinSCP          = tree.ID(sessionImportHits, "import-winscp")
 	hitImportRDM             = tree.ID(sessionImportHits, "import-rdm")
 	hitImportUniTerm         = tree.ID(sessionImportHits, "import-uni-term")
+	hitImportMRemoteNG       = tree.ID(sessionImportHits, "import-mremote-ng")
 	hitImportGuide           = tree.ID(sessionImportHits, "import-guide")
 	hitImportPreviewCancel   = tree.ID(sessionImportHits, "import-preview-cancel")
 	hitImportPreviewClose    = tree.ID(sessionImportHits, "import-preview-close")
@@ -111,6 +114,8 @@ func importClientName(client sessionimport.Client) string {
 		return "Remote Desktop Manager"
 	case sessionimport.UniTerm:
 		return "UniTerm"
+	case sessionimport.MRemoteNG:
+		return "mRemoteNG"
 	}
 	return "MobaXterm"
 }
@@ -147,6 +152,8 @@ func (state *State) clickImportSessions(id gfx.ID) {
 		state.importSessions(sessionimport.RDM)
 	case hitImportUniTerm:
 		state.importUniterm()
+	case hitImportMRemoteNG:
+		state.importSessions(sessionimport.MRemoteNG)
 	case hitImportGuide:
 		state.openExternal(state.messages.Tools.ImportGuideURL)
 	case hitImportSessionsCancel, hitImportSessionsClose, hitImportSessionsDismiss:
@@ -407,39 +414,38 @@ func (state *State) declareImportSessions() {
 		{hitImportWinSCP, "WinSCP"},
 		{hitImportRDM, "Remote Desktop Manager"},
 		{hitImportUniTerm, "UniTerm"},
+		{hitImportMRemoteNG, "mRemoteNG"},
 	}
-	const columns = 2
+	// Keep equal columns, letting the longest client name set their minimum.
+	// The dialog may be narrower than requested on a small screen.
 	gap := theme.Metrics.GapItem
-	rows := (len(choices) + columns - 1) / columns
-	const width float32 = 480
+	measure := components.BeginButton(ui.Canvas(), theme, gfx.ID{}, gfx.Rect{}).Large()
+	var cell float32
+	for _, choice := range choices {
+		cell = max(cell, measure.SizeToFit(choice.label).BoundsWidth())
+	}
+	cell = float32(math.Ceil(float64(cell)))
+	layout := dialogContentRect(ui.Canvas(), theme, dialogViewport(), 480, m.ImportChooserBody, 0)
+	insets := layout.Content.Width - layout.Body.Width
+	width := max(480, 2*cell+gap+insets)
 	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.ImportChooserTitle, Description: m.ImportChooserBody,
 		Width: width, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitImportSessionsDismiss, CloseID: hitImportSessionsClose,
 	})
 	dialog.Body(func() {
-		// The buttons' own Large height and the gap size the grid; the dialog
-		// fits itself to the body rather than taking a height measured beforehand.
-		ui.Column().Gap(gap).Children(func() {
-			for row := 0; row < rows; row++ {
-				ui.Row().Gap(gap).Children(func() {
-					for column := 0; column < columns; column++ {
-						index := row*columns + column
-						if index >= len(choices) {
-							ui.Spacer().Grow(1)
-							continue
-						}
-						choice := choices[index]
-						button := ui.Button(choice.label).Large().Outline().Basis(0).Grow(1).Shrink(0)
-						if index == 0 {
-							button = button.AutoFocus()
-						}
-						if button.Clicked() {
-							ui.After(func() { state.clickImportSessions(choice.id) })
-						}
+		ui.Scroll().MaxHeight(dialogViewport().Height).Shrink(1).Scrollbars().Children(func() {
+			ui.Grid(cell).FillWidth().Gap(gap).Children(func() {
+				for index, choice := range choices {
+					button := ui.Button(choice.label).Large().Outline().FillWidth()
+					if index == 0 {
+						button.AutoFocus()
 					}
-				})
-			}
+					if button.Clicked() {
+						ui.After(func() { state.clickImportSessions(choice.id) })
+					}
+				}
+			})
 		})
 	})
 	dialog.Footer(func() {

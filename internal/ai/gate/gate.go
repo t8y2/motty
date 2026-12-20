@@ -145,6 +145,9 @@ type Gate struct {
 	// implements NotesBackend: the in-app agent and the external servers that
 	// offer the library.
 	NotesEnabled bool
+	// WebEnabled is reserved for the in-app agent's native computer. External
+	// MCP callers never receive this capability.
+	WebEnabled bool
 	// NotesWriteFullAccess refuses note_edit outside ModeAllowAll. The external
 	// doors set it; the in-app agent leaves it false because its edits follow
 	// the user's explicit request, not the MCP access level.
@@ -278,6 +281,9 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 	}
 	if name == tools.NameNoteQuery || name == tools.NameNoteEdit {
 		return g.runNotesTool(ctx, name, raw)
+	}
+	if name == tools.NameWebSearch || name == tools.NameWebFetch {
+		return g.runWebTool(ctx, name, raw)
 	}
 	if name == tools.NameHostQuery || name == tools.NameHostEdit {
 		return g.runHostManageTool(ctx, name, raw)

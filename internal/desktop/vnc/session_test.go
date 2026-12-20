@@ -523,6 +523,55 @@ func TestClipboardSharingCanBeTurnedOffAndOn(t *testing.T) {
 	}
 }
 
+func TestClipboardSharingCanWaitForTheNextCopy(t *testing.T) {
+	session, server := open(t, desktop.Options{})
+	defer session.Close()
+	if err := server.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	read := func(n int) []byte {
+		t.Helper()
+		data := make([]byte, n)
+		if _, err := io.ReadFull(server, data); err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	read(10) // first update request
+	// ServerCutText with an eight-byte Extended Clipboard Caps message.
+	caps := []byte{3, 0, 0, 0, 0xff, 0xff, 0xff, 0xf8, 0x1f, 0, 0, 1, 0, 0, 0, 0}
+	if _, err := server.Write(caps); err != nil {
+		t.Fatal(err)
+	}
+	if reply := read(16); reply[0] != 6 || reply[8]&1 == 0 {
+		t.Fatalf("expected client capabilities, got %x", reply)
+	}
+
+	// The key is a barrier: a Peek before it would fetch an old copy
+	// and overwrite the local clipboard the user is about to paste.
+	session.mu.Lock()
+	session.remote, session.hasText = "queued before protection", true
+	session.mu.Unlock()
+	desktop.SetClipboardSharing(session, true, true)
+	if text, ok := session.RemoteClipboard(); ok {
+		t.Fatalf("protection kept queued clipboard %q", text)
+	}
+	if err := session.SendKey(desktop.KeyEvent{Rune: 'x', Down: true}); err != nil {
+		t.Fatal(err)
+	}
+	if key := read(8); key[0] != 4 || !session.clipboardShared() {
+		t.Fatalf("protected resume sent %x, sharing %v", key, session.clipboardShared())
+	}
+	desktop.SetClipboardSharing(session, false, true)
+	if session.clipboardShared() {
+		t.Fatal("turning sharing off did not take effect")
+	}
+	desktop.SetClipboardSharing(session, true, false)
+	if peek := read(12); peek[0] != 6 || binary.BigEndian.Uint32(peek[8:]) != 1<<26 {
+		t.Fatalf("ordinary resume must still ask for the clipboard, got %x", peek)
+	}
+}
+
 // mirrorPresenter is a Presenter that keeps the picture it was given.
 type mirrorPresenter struct {
 	width, height int
@@ -597,6 +646,9 @@ func TestServerScreensAndViewRegion(t *testing.T) {
 	if got := session.ViewRegion(); got != screens[1].Rect {
 		t.Fatalf("view = %v", got)
 	}
+	if shown := session.ShownScreen(); shown != 20 {
+		t.Fatalf("shown screen = %d, want 20", shown)
+	}
 	if !session.Present(&shown) || shown.width != 2 || shown.height != 2 {
 		t.Fatalf("picture = %dx%d, want the screen's 2x2", shown.width, shown.height)
 	}
@@ -630,6 +682,9 @@ func TestServerScreensAndViewRegion(t *testing.T) {
 	if session.ViewRegion() != (desktop.Rect{}) {
 		t.Fatalf("view = %v, want all of the desktop", session.ViewRegion())
 	}
+	if shown := session.ShownScreen(); shown != 0 {
+		t.Fatalf("shown screen = %d, want all of the desktop", shown)
+	}
 	if !session.Present(&shown) || shown.width != 4 || shown.height != 2 || shown.pix[0] != 1 || shown.pix[2*4] != 2 {
 		t.Fatalf("picture = %dx%d %v", shown.width, shown.height, shown.pix[:12])
 	}
@@ -637,6 +692,114 @@ func TestServerScreensAndViewRegion(t *testing.T) {
 	request = read(10)
 	if request[1] != 0 || binary.BigEndian.Uint16(request[6:]) != 4 || binary.BigEndian.Uint16(request[8:]) != 2 {
 		t.Fatalf("request = %v, want a full one for the whole desktop", request)
+	}
+}
+
+// appleDisplay is one display of a DisplayInfo2 sent to a Session.
+type appleDisplay struct {
+	id         uint32
+	x, y, w, h int
+	main       bool
+}
+
+// appleDisplayInfoUpdate is a FramebufferUpdate carrying only a macOS Screen
+// Sharing DisplayInfo2 rectangle.
+func appleDisplayInfoUpdate(width, height int, shown uint32, displays ...appleDisplay) []byte {
+	body := make([]byte, 20, 20+56*len(displays))
+	binary.BigEndian.PutUint16(body[0:], 1)
+	binary.BigEndian.PutUint16(body[6:], uint16(width))
+	binary.BigEndian.PutUint16(body[8:], uint16(height))
+	binary.BigEndian.PutUint32(body[10:], shown)
+	binary.BigEndian.PutUint16(body[18:], uint16(len(displays)))
+	for _, display := range displays {
+		var entry [56]byte
+		binary.BigEndian.PutUint32(entry[16:], display.id)
+		binary.BigEndian.PutUint16(entry[20:], uint16(display.h))
+		binary.BigEndian.PutUint16(entry[22:], uint16(display.w))
+		binary.BigEndian.PutUint16(entry[28:], uint16(display.y))
+		binary.BigEndian.PutUint16(entry[30:], uint16(display.x))
+		binary.BigEndian.PutUint16(entry[32:], uint16(display.y+display.h))
+		binary.BigEndian.PutUint16(entry[34:], uint16(display.x+display.w))
+		if display.main {
+			binary.BigEndian.PutUint32(entry[36:], 1)
+		}
+		body = append(body, entry[:]...)
+	}
+	update := []byte{0, 0, 0, 1, 0, 0, 0, 0, byte(width >> 8), byte(width), byte(height >> 8), byte(height), 0, 0, 0x04, 0x51}
+	update = binary.BigEndian.AppendUint16(update, uint16(len(body)))
+	return append(update, body...)
+}
+
+// A Mac that names its displays in DisplayInfo2 lets the session list them and
+// switch between them on the server: SetDisplay is sent, the picture becomes
+// the chosen display's, and the view is all of it.
+func TestAppleDisplaySelection(t *testing.T) {
+	session, server := open(t, desktop.Options{})
+	defer session.Close()
+	read := func(n int) []byte {
+		buffer := make([]byte, n)
+		server.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if _, err := io.ReadFull(server, buffer); err != nil {
+			t.Fatal(err)
+		}
+		return buffer
+	}
+	read(10) // the first request, for the whole 4x2 desktop
+	// Two 2x2 displays side by side, drawn together.
+	displays := []appleDisplay{{id: 10, w: 2, h: 2, main: true}, {id: 20, x: 2, w: 2, h: 2}}
+	server.Write(appleDisplayInfoUpdate(4, 2, rfb.AllDisplays, displays...))
+	request := read(10)
+	if request[1] != 0 || binary.BigEndian.Uint16(request[6:]) != 4 || binary.BigEndian.Uint16(request[8:]) != 2 {
+		t.Fatalf("request after DisplayInfo2 = %v, want a full 4x2 request", request)
+	}
+	screens, version := session.Screens()
+	if version != 1 || len(screens) != 2 || screens[0] != (desktop.Screen{ID: 10, Rect: desktop.Rect{Width: 2, Height: 2}}) ||
+		screens[1] != (desktop.Screen{ID: 20, Rect: desktop.Rect{X: 2, Width: 2, Height: 2}}) {
+		t.Fatalf("screens = %v, version %d", screens, version)
+	}
+	if session.ShownScreen() != 0 || !session.ViewRegion().Empty() {
+		t.Fatalf("shown = %d, view = %v, want all displays together", session.ShownScreen(), session.ViewRegion())
+	}
+	// Choosing the second display asks the Mac for it alone.
+	if err := session.SelectScreen(20); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(8); got[0] != 0x0d || got[1] != 0 || binary.BigEndian.Uint32(got[4:]) != 20 {
+		t.Fatalf("SetDisplay = %v, want display 20", got)
+	}
+	// The Mac answers with the display's own 2x2 picture.
+	server.Write(appleDisplayInfoUpdate(2, 2, 20, displays...))
+	request = read(10)
+	if request[1] != 0 || binary.BigEndian.Uint16(request[6:]) != 2 || binary.BigEndian.Uint16(request[8:]) != 2 {
+		t.Fatalf("request after switching display = %v, want a full 2x2 request", request)
+	}
+	if width, height := session.Size(); width != 2 || height != 2 {
+		t.Fatalf("size = %dx%d", width, height)
+	}
+	if session.ShownScreen() != 20 || !session.ViewRegion().Empty() {
+		t.Fatalf("shown = %d, view = %v, want display 20 alone", session.ShownScreen(), session.ViewRegion())
+	}
+	// A second choice of the same display sends nothing.
+	if err := session.SelectScreen(20); err != nil {
+		t.Fatal(err)
+	}
+	// Choosing all of them asks the Mac for the combined picture again.
+	if err := session.SelectScreen(0); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(8); got[0] != 0x0d || got[1] != 1 || binary.BigEndian.Uint32(got[4:]) != 0 {
+		t.Fatalf("SetDisplay all = %v, want every display together", got)
+	}
+	server.Write(appleDisplayInfoUpdate(4, 2, rfb.AllDisplays, displays...))
+	request = read(10)
+	if request[1] != 0 || binary.BigEndian.Uint16(request[6:]) != 4 || binary.BigEndian.Uint16(request[8:]) != 2 {
+		t.Fatalf("request after showing all = %v, want a full 4x2 request", request)
+	}
+	if session.ShownScreen() != 0 || !session.ViewRegion().Empty() {
+		t.Fatalf("shown = %d, view = %v, want all displays together", session.ShownScreen(), session.ViewRegion())
+	}
+	if err := session.SelectScreen(99); err == nil {
+		t.Fatal("selecting a display the Mac did not name succeeded")
 	}
 }
 

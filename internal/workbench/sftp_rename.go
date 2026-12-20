@@ -38,6 +38,10 @@ type sftpInlineRename struct {
 }
 
 func (state *State) beginSFTPRename(view *sftpView) bool {
+	return state.beginSFTPRenameNow(view)
+}
+
+func (state *State) beginSFTPRenameNow(view *sftpView) bool {
 	folder, busy := &view.sftpFolder, view.busy
 	if view.local {
 		folder, busy = &view.lfolder, view.localBusy
@@ -248,6 +252,10 @@ func (state *State) sftpRenameKey(view *sftpView, event gfx.KeyEvent) gfx.EventR
 // queue leave the draft available for correction. Only a server result can
 // announce a successful remote rename; a local one is done here and now.
 func (state *State) submitSFTPRename(view *sftpView, edit *sftpInlineRename) bool {
+	return state.submitSFTPRenameNow(view, edit)
+}
+
+func (state *State) submitSFTPRenameNow(view *sftpView, edit *sftpInlineRename) bool {
 	name := edit.editor.String()
 	var folder *sftpFolder
 	if edit.local {

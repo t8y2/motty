@@ -266,6 +266,8 @@ type savedTransport struct {
 	DeviceConsole bool `json:"device_console,omitempty"`
 	// NoHistory is set for an SSH host whose commands are not remembered.
 	NoHistory bool `json:"no_history,omitempty"`
+	// NoShellIntegration is set for an SSH host whose shell gets no script.
+	NoShellIntegration bool `json:"no_shell_integration,omitempty"`
 	// AutoRecord starts recording automatically when a new tab opens for this host.
 	AutoRecord bool `json:"auto_record,omitempty"`
 	// LoginCommand is the command lines an SSH host types into its shell after login.
