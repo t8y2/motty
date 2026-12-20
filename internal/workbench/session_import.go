@@ -21,8 +21,8 @@ import (
 )
 
 // Importing the saved sessions of PuTTY, Xshell, MobaXterm, WindTerm, Electerm,
-// Netcatty, SecureCRT, FinalShell, Xterminal, XPipe, Tabby and UniTerm. The
-// files are read by internal/sessionimport; this file picks them, turns their
+// Netcatty, SecureCRT, FinalShell, Xterminal, XPipe, Tabby, UniTerm and mRemoteNG.
+// The files are read by internal/sessionimport; this file picks them, turns their
 // sessions into hosts and shows what came of it in the same result dialog as
 // an OpenSSH config. SecureCRT keeps its sessions as a tree of .ini files, and
 // FinalShell, Xterminal and XPipe keep their data in a folder, so they ask for
@@ -55,6 +55,7 @@ var (
 	hitImportWinSCP          = tree.ID(sessionImportHits, "import-winscp")
 	hitImportRDM             = tree.ID(sessionImportHits, "import-rdm")
 	hitImportUniTerm         = tree.ID(sessionImportHits, "import-uni-term")
+	hitImportMRemoteNG       = tree.ID(sessionImportHits, "import-mremote-ng")
 	hitImportGuide           = tree.ID(sessionImportHits, "import-guide")
 	hitImportPreviewCancel   = tree.ID(sessionImportHits, "import-preview-cancel")
 	hitImportPreviewClose    = tree.ID(sessionImportHits, "import-preview-close")
@@ -113,6 +114,8 @@ func importClientName(client sessionimport.Client) string {
 		return "Remote Desktop Manager"
 	case sessionimport.UniTerm:
 		return "UniTerm"
+	case sessionimport.MRemoteNG:
+		return "mRemoteNG"
 	}
 	return "MobaXterm"
 }
@@ -149,6 +152,8 @@ func (state *State) clickImportSessions(id gfx.ID) {
 		state.importSessions(sessionimport.RDM)
 	case hitImportUniTerm:
 		state.importUniterm()
+	case hitImportMRemoteNG:
+		state.importSessions(sessionimport.MRemoteNG)
 	case hitImportGuide:
 		state.openExternal(state.messages.Tools.ImportGuideURL)
 	case hitImportSessionsCancel, hitImportSessionsClose, hitImportSessionsDismiss:
@@ -409,6 +414,7 @@ func (state *State) declareImportSessions() {
 		{hitImportWinSCP, "WinSCP"},
 		{hitImportRDM, "Remote Desktop Manager"},
 		{hitImportUniTerm, "UniTerm"},
+		{hitImportMRemoteNG, "mRemoteNG"},
 	}
 	// Keep equal columns, letting the longest client name set their minimum.
 	// The dialog may be narrower than requested on a small screen.
