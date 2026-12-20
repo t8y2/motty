@@ -959,6 +959,17 @@ func (state *State) settingsWindowButtonLabel(style windowButtonStyle) string {
 	return state.messages.SettingsWindowButtonsDesktop
 }
 
+func (state *State) logoSizeLabel(size logoSize) string {
+	switch size.normalized() {
+	case logoSizeSmall:
+		return state.messages.SettingsLogoSizeSmall
+	case logoSizeLarge:
+		return state.messages.SettingsLogoSizeLarge
+	default:
+		return state.messages.SettingsLogoSizeStandard
+	}
+}
+
 func (state *State) settingsToolbarPositionLabel(position terminalToolbarPosition) string {
 	if position == terminalToolbarLeft {
 		return state.messages.SettingsToolbarPositionLeft
