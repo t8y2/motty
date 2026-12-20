@@ -4,6 +4,7 @@ package store
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/binary"
 	"errors"
@@ -15,6 +16,16 @@ import (
 )
 
 const sqliteMagic = "SQLite format 3\x00"
+
+// checkDatabase scans the database for corruption before it is used. The local
+// store owns its file, so it checks it on every open.
+func checkDatabase(ctx context.Context, db *sql.DB) error {
+	var result string
+	if err := db.QueryRowContext(ctx, `PRAGMA quick_check(1)`).Scan(&result); err != nil || result != "ok" {
+		return ErrCorrupt
+	}
+	return nil
+}
 
 // Open opens or creates the store at path, migrating it forward.
 func Open(path string) (*Store, error) {

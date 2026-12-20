@@ -70,13 +70,11 @@ var webStores struct {
 	byPath map[string]*Store
 }
 
-// SetWebSync installs where a browser store's records come from and where its
-// changes are committed. The page calls it before the workbench opens the
-// store. A nil seed starts empty. commit sends the shared-record part of a
-// change to the relay and returns the records after the commit.
-func SetWebSync(seed func() ([]Record, error), commit func(ChangeDocument) (int, []Record, error)) {
+// SetWebSync installs the relay that owns a browser store's records and clock.
+// The page calls it before the workbench opens the store.
+func SetWebSync(relay WebSync) {
 	webStores.mu.Lock()
-	memorySeed, memoryCommit = seed, commit
+	memoryRelay = relay
 	webStores.mu.Unlock()
 }
 
@@ -95,29 +93,20 @@ func init() {
 			webStores.mu.Unlock()
 			return store, nil
 		}
-		seed := memorySeed
 		webStores.mu.Unlock()
 		mem, err := newMemoryStore(format)
 		if err != nil {
 			return nil, err
 		}
 		// Device-local values are this browser's own; they come back from its
-		// storage, not from the relay.
+		// storage, not from the relay. Shared records are read on the store's
+		// first Load, which refreshes the cache from the relay.
 		if values := loadWebLocals(); len(values) > 0 {
 			for key, value := range values {
 				mem.locals[key] = append([]byte(nil), value...)
 			}
 		}
 		store := &Store{mem: mem, format: format, now: time.Now}
-		if seed != nil {
-			// The first open of a page's store happens before the workbench
-			// reads anything, so this is where the saved configuration rejoins
-			// the new page. A relay that cannot be reached leaves an empty
-			// cache rather than failing to start.
-			if records, err := seed(); err == nil {
-				mem.replaceRecords(records)
-			}
-		}
 		webStores.mu.Lock()
 		defer webStores.mu.Unlock()
 		if existing, ok := webStores.byPath[path]; ok {
