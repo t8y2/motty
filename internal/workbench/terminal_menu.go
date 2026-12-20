@@ -29,6 +29,7 @@ var (
 	hitTerminalMenuSearch  = tree.ID(terminalMenuHits, "terminal-menu-search")
 	hitTerminalMenuHistory = tree.ID(terminalMenuHits, "terminal-menu-history")
 	hitTerminalMenuRename  = tree.ID(terminalMenuHits, "terminal-menu-rename")
+	hitTerminalMenuSwitch  = tree.ID(terminalMenuHits, "terminal-menu-switch-connection")
 	// hits of the gutter the terminal paints beside its columns.
 	hitTerminalMenuGutterNumbers  = tree.ID(terminalMenuHits, "terminal-menu-gutter-numbers")
 	hitTerminalMenuGutterTime     = tree.ID(terminalMenuHits, "terminal-menu-gutter-time")
@@ -374,6 +375,9 @@ func (state *State) declareTerminalMenu() {
 			}
 		})
 	}
+	// The terminal-only window has no rail, so this row is its way to switch;
+	// there it offers local shells only, like the window's other pickers.
+	rows.add(components.ContextMenuItem{ID: hitTerminalMenuSwitch, Label: messages.SwitchConnection, Icon: icon(iconSwitchConnection)})
 	// A tab of one pane closes as a tab, which this menu does not offer: closing
 	// its only pane would look like the same thing under a narrower name.
 	if state.terminalMenuSplits(session) {
@@ -505,6 +509,8 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 		state.Click(hitPaneSplitVertical)
 	case hitTerminalMenuRename:
 		state.openTerminalRename(session)
+	case hitTerminalMenuSwitch:
+		state.openSwitchConnectionPicker(session.ID)
 	case hitTerminalMenuClosePane:
 		// The session the menu was opened on, not whichever pane has the
 		// keyboard: a right click does not move focus.
