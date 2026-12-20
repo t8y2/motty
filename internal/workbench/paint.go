@@ -131,6 +131,9 @@ const (
 	iconLocateFromTerminal
 	// iconArrowUpDown is the command bar's order button.
 	iconArrowUpDown
+	// iconSwitchConnection puts another connection in a pane; it is not the
+	// reconnect arrow, which dials the same one again.
+	iconSwitchConnection
 	iconLocalProxy
 	// The solid folders mark a group in the host trees, open or closed.
 	iconFolderSolid
@@ -750,13 +753,17 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 	config := desktop.Configure(state.windowPage(), state.windowRendererConfig(base))
 	config.Paint = base.Paint
 	if state.options.TerminalTransparency {
-		// The terminal's default fill is translucent over the desktop, so the
-		// window itself must composite: nothing under the shell is opaque.
-		config.Transparent = true
-		config.ClearColor = app.Color{}
+		if state.options.DynamicWindowTransparency {
+			config.WindowTransparency = func() bool {
+				return state.terminalTransparency.Value > 0 && state.terminalPage()
+			}
+		} else {
+			// These platforms need the alpha surface at window creation.
+			config.Transparent = true
+			config.ClearColor = app.Color{}
+		}
 		config.OnTransparentChange = func(active bool) {
-			state.windowComposited.Store(active)
-			if state.options.Invalidate != nil {
+			if state.windowComposited.Swap(active) != active && state.options.Invalidate != nil {
 				state.options.Invalidate()
 			}
 		}
@@ -2211,7 +2218,8 @@ func (state *State) declareNavigation() {
 	ui.Column().Width(navigationWidth).Shrink(0).Children(func() {
 		// The logo with the name beside it, painted into this slot after layout.
 		if !state.appNavigationPagesHidden() {
-			state.chrome.lockup = ui.Slot().Size(lockupWidth, lockupHeight).MarginSides(15, 0, 20, 0).Self(ui.Center)
+			width, height := state.lockupDimensions()
+			state.chrome.lockup = ui.Slot().Size(width, height).MarginSides(15, 0, 20, 0).Self(ui.Center)
 		}
 		if !state.verticalTabsInRail() {
 			state.declareNavigationPages()
@@ -3784,6 +3792,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconListTree:            icons.ListTree,
 	iconWrapText:            icons.WrapText,
 	iconArrowUpDown:         icons.ArrowUpDown,
+	iconSwitchConnection:    icons.ArrowRightLeft,
 	iconCloseOthers:         icons.ListX,
 	iconCloseRight:          icons.ArrowRightToLine,
 	iconSparkles:            icons.Sparkles,

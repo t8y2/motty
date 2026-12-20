@@ -241,12 +241,20 @@ DesktopSize and ExtendedDesktopSize; pointer, key and cut-text messages.
 * The remote cursor is drawn by the server into the framebuffer (the cursor
   pseudo-encoding is not requested). The local pointer over the picture is a
   crosshair.
-* Clipboard: per host, default off, text only. Remote to local is applied at
-  once; local to remote is sent when the pointer is pressed or a paste chord is
-  typed, if it changed. Servers that speak the Extended Clipboard
-  pseudo-encoding (TigerVNC, libvncserver and compatible) get UTF-8; for any
-  other, RFB carries only Latin-1 and other characters go as `?`. Pasting with
-  the system paste shortcut types the clipboard on the remote instead.
+* Clipboard sharing is per host and carries text only. Only the selected
+  VNC pane in the active, visible window shares text. The system paste
+  shortcut types the text directly on the remote desktop.
+  When you turn sharing back on or go directly from a desktop with
+  sharing turned off to another desktop, the current text stays local.
+  While it is protected, Motty waits for a new remote copy. Switching
+  tabs or windows and clicking a desktop also leave text copied from
+  another VNC session alone.
+  The windows share a digest of the protected text. A different or empty
+  clipboard clears it. On Windows a new clipboard sequence also identifies
+  a new copy of the same text. When that signal is unavailable, use Paste.
+  Servers that support Extended Clipboard (TigerVNC, libvncserver and
+  compatible servers) exchange UTF-8. Other servers use Latin-1 and receive
+  `?` for characters outside that range.
 * Quality and bandwidth (host editor, **Quality and bandwidth**): the colour
   depth asked from the server (32 bits by default, or 16 as 5-6-5, or 8 as
   3-3-2; every decoder widens the pixels back to 32 bits, so a smaller format

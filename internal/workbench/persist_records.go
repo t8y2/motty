@@ -201,7 +201,7 @@ func snippetRecordFits(entry snippet, order int) bool {
 // primary modifier is written as the primary one, not as the key it is on this
 // platform, so another platform reads it as its own.
 func (entry snippet) saved(order int) savedSnippet {
-	saved := savedSnippet{Name: entry.Name, Command: entry.Command, Run: entry.Run, Lines: entry.Lines, Group: entry.Group, Icon: entry.Icon.saved(), Order: order}
+	saved := savedSnippet{RecordID: entry.recordID, Name: entry.Name, Command: entry.Command, Run: entry.Run, Lines: entry.Lines, Group: entry.Group, Icon: entry.Icon.saved(), Order: order}
 	if entry.Shortcut.Valid() {
 		saved.Shortcut = entry.Shortcut.Name()
 		saved.ShortcutModifiers = uint8(entry.Shortcut.Modifiers &^ keymap.Primary)
@@ -248,7 +248,7 @@ var entityFields = []entityField{
 			fieldText(fields, "local_port"), fieldText(fields, "destination_host"), fieldText(fields, "destination_port"))
 	}},
 	{field: "proxies", kind: "proxy", key: proxyRecordKey},
-	{field: "snippets", kind: "snippet", key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "name") }},
+	{field: "snippets", kind: kindSnippet, key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "name") }},
 	{field: "snippet_groups", kind: "snippet-group", key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "name") }},
 	{field: "highlights", kind: "highlight", key: func(fields map[string]json.RawMessage) string {
 		if preset := fieldText(fields, "preset"); preset != "" {
@@ -694,6 +694,13 @@ func splitState(saved savedState, base *configBase, defaults configDefaults) (en
 			}
 			continue
 		}
+		if entity.kind == kindSnippet {
+			entries, base.maxOrd, err = appendSnippetEntries(entries, base, defaults, saved.Snippets, base.maxOrd)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			continue
+		}
 		if entity.kind == "note" {
 			entries, base.maxOrd, err = appendNoteEntries(entries, own, base, defaults, notes, base.maxOrd)
 			if err != nil {
@@ -778,6 +785,59 @@ func splitState(saved savedState, base *configBase, defaults configDefaults) (en
 		return nil, nil, nil, err
 	}
 	return entries, local, window, nil
+}
+
+const kindSnippet = "snippet"
+
+// Existing snippets keep their record keys even after a rename or reorder.
+// A legacy state file has only names, so use its original key assignment on import.
+func appendSnippetEntries(entries []configstore.Entry, base *configBase, defaults configDefaults, snippets []savedSnippet, nextOrd int64) ([]configstore.Entry, int64, error) {
+	used := make(map[string]struct{}, len(snippets))
+	for _, snippet := range snippets {
+		if snippet.RecordID == "" {
+			continue
+		}
+		if _, duplicate := used[snippet.RecordID]; duplicate {
+			return nil, nextOrd, fmt.Errorf("duplicate snippet record ID %q", snippet.RecordID)
+		}
+		used[snippet.RecordID] = struct{}{}
+	}
+	for _, snippet := range snippets {
+		id := snippet.RecordID
+		if id == "" {
+			name := boundKey(snippet.Name)
+			if name == "" {
+				continue
+			}
+			id = name
+			for number := 2; ; number++ {
+				if _, exists := used[id]; !exists {
+					break
+				}
+				id = fmt.Sprintf("%s#%d", name, number)
+			}
+			used[id] = struct{}{}
+		}
+		key := configstore.Key{Kind: kindSnippet, ID: id}
+		data, err := json.Marshal(snippet)
+		if err != nil {
+			return nil, nextOrd, err
+		}
+		if _, held := base.payloads[key]; !held && defaults[key] == string(data) {
+			continue
+		}
+		ord, known := base.ords[key]
+		if !known {
+			nextOrd++
+			ord = nextOrd
+		}
+		payload, err := json.Marshal(recordPayload{Ord: ord, Data: data})
+		if err != nil {
+			return nil, nextOrd, err
+		}
+		entries = append(entries, configstore.Entry{Kind: kindSnippet, ID: id, Payload: payload})
+	}
+	return entries, nextOrd, nil
 }
 
 // isLinkedNote reports whether a note's fields name the file it lives in.
@@ -1085,6 +1145,9 @@ func joinState(entries []configstore.Entry, local []byte) (savedState, *configBa
 	if err := json.Unmarshal(whole, &saved); err != nil {
 		return savedState{}, nil, err
 	}
+	for index, item := range lists[kindSnippet] {
+		saved.Snippets[index].RecordID = item.id
+	}
 	if hasLinkedNotes {
 		var linked []savedNote
 		if json.Unmarshal(linkedNotesRaw, &linked) == nil && len(linked) > 0 {
@@ -1172,6 +1235,7 @@ func applyWindowState(saved savedState, window []byte, id int) savedState {
 	if err := json.Unmarshal(whole, &merged); err != nil {
 		return saved
 	}
+	merged.Snippets = saved.Snippets
 	return merged
 }
 

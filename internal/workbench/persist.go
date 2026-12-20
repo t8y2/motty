@@ -50,6 +50,7 @@ type savedState struct {
 	ApplicationTheme           *applicationTheme       `json:"application_theme,omitempty"`
 	CustomSchemes              []savedCustomScheme     `json:"custom_schemes,omitempty"`
 	IconColor                  string                  `json:"icon_color,omitempty"`
+	LogoSize                   string                  `json:"logo_size,omitempty"`
 	TerminalTransparency       int                     `json:"terminal_transparency,omitempty"`
 	TerminalBlur               int                     `json:"terminal_blur,omitempty"`
 	D3D11LowMemoryUploads      bool                    `json:"d3d11_low_memory_uploads,omitempty"`
@@ -414,13 +415,14 @@ type savedHighlight struct {
 }
 
 type savedSnippet struct {
-	Name    string `json:"name"`
-	Command string `json:"command"`
-	Run     bool   `json:"run,omitempty"`
-	Lines   bool   `json:"lines,omitempty"`
-	Group   string `json:"group,omitempty"`
-	Icon    string `json:"icon,omitempty"`
-	Order   int    `json:"order,omitempty"`
+	RecordID string `json:"-"` // stored as the configuration record key
+	Name     string `json:"name"`
+	Command  string `json:"command"`
+	Run      bool   `json:"run,omitempty"`
+	Lines    bool   `json:"lines,omitempty"`
+	Group    string `json:"group,omitempty"`
+	Icon     string `json:"icon,omitempty"`
+	Order    int    `json:"order,omitempty"`
 	// Shortcut, ShortcutModifiers and ShortcutPrimary are the snippet's
 	// shortcut. They travel with the snippet, so the key is named as every
 	// platform names it and the primary modifier is recorded as "the primary
@@ -722,6 +724,7 @@ func (state *State) snapshot() savedState {
 		ApplicationTheme:           state.applicationTheme.snapshot(),
 		CustomSchemes:              state.savedCustomSchemes(),
 		IconColor:                  state.iconColor.saved(),
+		LogoSize:                   state.logoSize.saved(),
 		Corners:                    state.cornerStyle.saved(),
 		WindowButtons:              state.windowButtons.saved(),
 		TerminalTransparency:       int(state.terminalTransparency.Value),
@@ -2110,6 +2113,7 @@ func (state *State) restoreWindowAppearance(saved savedState) {
 	state.applicationThemeUI.opacity.Value = float32(state.applicationOpacity())
 	state.d3d11LowMemoryUploads = saved.D3D11LowMemoryUploads
 	state.setIconColor(iconColorFromString(saved.IconColor))
+	state.logoSize = logoSizeFromString(saved.LogoSize)
 	state.syncNativeAppearance()
 	// The theme setAppearance builds copies the metrics by value, so the saved
 	// text size must be in effect before it runs.

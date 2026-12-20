@@ -156,9 +156,9 @@ type terminalInjection struct {
 	childDirectory bool // a manual su reports folders until the parent prompt returns
 	subshell       subshellInjection
 	subshellActive bool
-	sharedToken    bool // the parent and a re-injected shell can both report this token
+	promptUser     string // target account for the in-flight subshell prompt check
+	sharedToken    bool   // the parent and a re-injected shell can both report this token
 	parentProbe    shellProbe
-	promptUser     string
 	manual         bool
 	sourcePrompt   string
 }
@@ -283,10 +283,10 @@ func (state *State) startSubshellInjection(session *Session, sub subshellInjecti
 		lastOutput:     sub.lastOutput,
 		outputSeen:     true,
 		subshellActive: true,
+		promptUser:     sub.targetUser,
 		sharedToken:    t.injection.sharedToken,
 		parentProbe:    parentProbe,
 		childDirectory: sub.fromChild,
-		promptUser:     sub.targetUser,
 		manual:         sub.manual,
 		sourcePrompt:   sub.sourcePrompt,
 	}
@@ -629,7 +629,7 @@ func (state *State) beginInjection(session *Session) {
 				state.failInjection(session)
 				return
 			}
-		} else if !screenShowsPOSIXPrompt(t.screen) {
+		} else if !screenShowsPOSIXPrompt(t.screen, injection.promptUser) {
 			state.failInjection(session)
 			return
 		}
@@ -853,7 +853,6 @@ var posixShellPrompt = regexp.MustCompile(`^\s*(?:(?:` + strings.Join([]string{
 	``, // bare $ # %
 }, "|") + `)[$#%]|[\w.-]+%)\s*$`) // the second alternative: Zsh's %m%#, a host and %
 
-var shellPromptContext = regexp.MustCompile(`^\s*(?:\([\w.-]+(?:[ \t]+[\w.-]+)*\)[ \t]*)+`)
 var shellPromptUser = regexp.MustCompile(`^([\w.-]+)@`)
 
 func manualSuTargetPrompt(screen *term.Terminal, target string) bool {
@@ -865,16 +864,7 @@ func manualSuTargetPrompt(screen *term.Terminal, target string) bool {
 		cmdhistory.PasswordPrompt(full) || cmdhistory.ProgramPrompt(full) {
 		return false
 	}
-	prompt := strings.TrimSpace(before)
-	if screenShowsPOSIXPrompt(screen) {
-		return true
-	}
-	context := shellPromptContext.FindString(prompt)
-	if context == "" {
-		return false
-	}
-	prompt = strings.TrimPrefix(prompt, context)
-	return strings.HasPrefix(prompt, target+"@") && posixShellPrompt.MatchString(prompt)
+	return screenShowsPOSIXPrompt(screen, target)
 }
 
 func (sub *subshellInjection) atTargetPrompt(screen *term.Terminal) bool {
@@ -931,9 +921,12 @@ func (state *State) observeManualSubshell(session *Session) {
 	state.startSubshellInjection(session, armed)
 }
 
-// screenShowsPOSIXPrompt reports whether the cursor sits at the command prompt
-// of a POSIX login shell: the cells before it on its line are such a prompt.
-func screenShowsPOSIXPrompt(screen *term.Terminal) bool {
+// A login profile may prepend a chroot or a virtual environment name to PS1.
+var shellPromptContext = regexp.MustCompile(`^\s*(?:\([\w.-]+(?:[ \t]+[\w.-]+)*\)[ \t]*)+`)
+
+// screenShowsPOSIXPrompt reads the cells before the cursor. For a manual su,
+// a parenthesized context is allowed before the target account's shell prompt.
+func screenShowsPOSIXPrompt(screen *term.Terminal, switchedUser string) bool {
 	if screen == nil {
 		return false
 	}
@@ -941,7 +934,21 @@ func screenShowsPOSIXPrompt(screen *term.Terminal) bool {
 	// By cells, not by bytes of RowText: a wide character before the cursor
 	// takes two of the former and three of the latter.
 	before, ok := screen.AppendCellText(nil, cursor.Y, 0, cursor.X)
-	return ok && posixShellPrompt.MatchString(string(before))
+	if !ok {
+		return false
+	}
+	if posixShellPrompt.Match(before) {
+		return true
+	}
+	if switchedUser == "" {
+		return false
+	}
+	context := shellPromptContext.FindIndex(before)
+	if context == nil {
+		return false
+	}
+	prompt := before[context[1]:]
+	return bytes.HasPrefix(prompt, []byte(switchedUser+"@")) && posixShellPrompt.Match(prompt)
 }
 
 // outputShowsUnsupportedShellError reports the shell family that rejected the
