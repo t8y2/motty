@@ -744,7 +744,7 @@ func (state *State) declareAutofillConfirmBody() {
 func (state *State) paintAutofillSettings(page *settingsPage) {
 	m := state.messages.Autofill
 	rules := state.autofillRules.rules
-	page.group(m.Group, func() {
+	page.group("autofill", m.Group, func() {
 		page.actionRow(m.Row, fmt.Sprintf(state.messages.RuleManagement.CountFmt, len(rules)), false,
 			components.ButtonAction{ID: hitSettingsAutofillManage, Label: state.messages.RuleManagement.Manage, Variant: components.ButtonDefault})
 		full := len(rules) >= autofill.MaxRules

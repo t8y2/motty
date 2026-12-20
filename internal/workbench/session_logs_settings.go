@@ -41,7 +41,7 @@ func (state *State) paintSessionLogSettingsGroup(page *settingsPage) {
 		{ID: hitSessionLogsSettingsClear, Label: m.ClearUnfavorited, Variant: components.ButtonDefault},
 		{ID: hitSessionLogsSettingsClearAll, Label: m.ClearAll, Variant: components.ButtonDefault},
 	}
-	page.group(m.SettingsGroup, func() {
+	page.group("sessionLogs", m.SettingsGroup, func() {
 		page.toggleRow(m.SettingsCaptureRow, m.SettingsCaptureDescription, !state.sessionLogsOff, hitSessionLogsSettingsToggle)
 		page.actionRow(m.SettingsStorageRow, state.sessionLogs.settings.text, state.sessionLogs.store == nil, actions...)
 	})

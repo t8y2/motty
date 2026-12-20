@@ -116,7 +116,7 @@ func (state *State) restoreTriggers(saved savedState) {
 
 func (state *State) paintTriggerSettings(page *settingsPage) {
 	m := state.messages.Triggers
-	page.group(m.Group, func() {
+	page.group("trigger", m.Group, func() {
 		page.actionRow(m.Group, m.Description, false,
 			components.ButtonAction{ID: hitSettingsTriggerManage, Label: state.messages.RuleManagement.Manage, Variant: components.ButtonDefault})
 	})

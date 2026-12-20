@@ -453,7 +453,7 @@ func (state *State) paintSchemeSettings(page *settingsPage) {
 // the bundled collection and the active scheme when it is not one of those.
 func (state *State) paintSchemePicks(page *settingsPage) {
 	m, pal := state.messages.Tools, state.pal
-	page.group(m.SchemeGroup, func() {
+	page.group("scheme", m.SchemeGroup, func() {
 		page.rows++
 		ui.Column().PadSides(14, 18, 22, 18).Children(func() {
 			ui.Paragraph(m.SchemeDescription, 2).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(20).MarginSides(0, 0, 6, 0)

@@ -163,7 +163,7 @@ func TestSettingsPictureRowsKeys(t *testing.T) {
 
 // settingsTestPageHeight is tall enough for the longest settings page with
 // every platform's rows: the Terminal page on Linux.
-const settingsTestPageHeight = 5000
+const settingsTestPageHeight = 10000
 
 // In a window of ordinary height the chosen card of a row below the view is
 // still a stop of the keyboard, which brings it into view when Tab reaches it.

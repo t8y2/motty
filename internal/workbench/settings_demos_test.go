@@ -30,38 +30,31 @@ func TestSettingsDemoRowsShowTheirButtonInsteadOfADescription(t *testing.T) {
 	state.setLanguage(i18n.English)
 	state.Click(hitSettings)
 	m := state.messages
-	size := gfx.Size{Width: 1400, Height: 5000}
+	size := gfx.Size{Width: 1400, Height: 10000}
 	pages := []struct {
 		category settingsCategory
-		tab      settingsTab
 		rows     map[string]string
 	}{
-		{settingsGeneral, settingsTabNone, map[string]string{m.SettingsOutputAlerts: m.SettingsOutputAlertsDescription}},
-		{settingsTerminal, settingsTabTerminalDisplay, map[string]string{m.SettingsTerminalLigatures: m.SettingsTerminalLigaturesDescription}},
-		{settingsTerminal, settingsTabTerminalInput, map[string]string{
+		{settingsGeneral, map[string]string{m.SettingsOutputAlerts: m.SettingsOutputAlertsDescription}},
+		{settingsTerminal, map[string]string{m.SettingsTerminalLigatures: m.SettingsTerminalLigaturesDescription,
 			m.Tools.InputClickRow: m.Tools.InputClickDescription, m.Tools.RightClickPasteRow: m.Tools.RightClickPasteDescription,
 			m.Tools.LinkPlainClickRow: m.Tools.LinkPlainClickDescription, m.Tools.CopyOnSelectRow: "",
 			m.SettingsTerminalClipboard: m.SettingsTerminalClipboardDescription, m.Tools.PasteConfirmRow: m.Tools.PasteConfirmDescription,
 			m.Tools.PasteImageRow: m.Tools.PasteImageDescription,
-		}},
-		{settingsTerminal, settingsTabTerminalAssist, map[string]string{
-			m.History.SuggestRow: m.History.SuggestDescription, m.Completion.TabCycleRow: m.Completion.TabCycleDescription,
+			m.History.SuggestRow:  m.History.SuggestDescription, m.Completion.TabCycleRow: m.Completion.TabCycleDescription,
 			m.Tools.PasswordHintRow: m.Tools.PasswordHintDescription,
 		}},
-		{settingsConnection, settingsTabNone, map[string]string{
+		{settingsConnection, map[string]string{
 			m.SettingsShare: m.SettingsShareDescription, m.SettingsCloseOnEnd: "",
 			m.SettingsRestore: m.SettingsRestoreDescription, m.SettingsConnectionReconnect: m.SettingsConnectionReconnectDescription,
 		}},
-		{settingsFiles, settingsTabNone, map[string]string{
+		{settingsFiles, map[string]string{
 			m.Tools.FilesFollow: m.Tools.FilesFollowDescription, m.Tools.FilesTerminalFollow: m.Tools.FilesTerminalFollowDescription,
 		}},
 	}
 	seen := 0
 	for _, page := range pages {
 		state.selectSettingsCategory(page.category)
-		if page.tab != settingsTabNone {
-			state.selectSettingsTab(page.tab)
-		}
 		var canvas gfx.Canvas
 		demoPaint(state, &canvas, size)
 		texts := demoTexts(&canvas)
@@ -88,6 +81,9 @@ func TestSettingsDemoRowsShowTheirButtonInsteadOfADescription(t *testing.T) {
 // and keys as a reader drives it.
 func demoWindow(t *testing.T, state *State) *headless.Session {
 	t.Helper()
+	if state.settingsCategory == settingsTerminal {
+		state.settings.jump = state.messages.SettingsSecMouse
+	}
 	view, err := headless.Open(state.WindowConfig(app.Config{
 		Title: "Settings", Width: 1280, Height: 900, Tree: Tree(),
 		Paint: state.Paint, OnKey: state.Key, OnPointer: state.Pointer, OnScroll: state.Scroll, OnResize: state.Resize,
@@ -96,6 +92,9 @@ func demoWindow(t *testing.T, state *State) *headless.Session {
 		t.Fatal(err)
 	}
 	t.Cleanup(view.Close)
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
 	return view
 }
 
@@ -132,13 +131,12 @@ func demoKey(t *testing.T, view *headless.Session, key gfx.Key) {
 
 // One demo is open at a time; it plays the value now, stays open when the
 // row's switch is pressed, and closes with Escape, a press elsewhere, its own
-// ▶ or another sub-page.
+// ▶ or another category.
 func TestSettingsDemoOpensOneAtATimeAndFollowsTheValue(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.setLanguage(i18n.English)
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsTerminal)
-	state.selectSettingsTab(settingsTabTerminalInput)
 	state.terminalRightClickPaste = false
 	view := demoWindow(t, state)
 	rightPaste := hitSettingsDemos.At(int(settingsDemoRightPaste))
@@ -194,11 +192,11 @@ func TestSettingsDemoOpensOneAtATimeAndFollowsTheValue(t *testing.T) {
 	if state.settings.demo.open != settingsDemoNone {
 		t.Fatal("Tab out of the row left the demo over the next one")
 	}
-	// Another sub-page closes it.
+	// Another category closes it.
 	demoPress(t, view, rightPaste)
-	state.selectSettingsTab(settingsTabTerminalAssist)
+	state.selectSettingsCategory(settingsGeneral)
 	if state.settings.demo.open != settingsDemoNone {
-		t.Fatal("another sub-page left the demo open")
+		t.Fatal("another category left the demo open")
 	}
 }
 
@@ -210,7 +208,7 @@ func TestSettingsDemoFollowsTheSettingNotItsName(t *testing.T) {
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsConnection)
 	var canvas gfx.Canvas
-	demoPaint(state, &canvas, gfx.Size{Width: 1400, Height: 5000})
+	demoPaint(state, &canvas, gfx.Size{Width: 1400, Height: 10000})
 	count := 0
 	for _, hit := range canvas.Hits() {
 		if _, ok := hit.ID.In(hitSettingsDemos); ok {
@@ -272,7 +270,7 @@ func TestSettingsSearchOpensTheDemoOfItsRow(t *testing.T) {
 	view := demoWindow(t, state)
 	// The keyboard reaches the box, as it does for one who never takes the
 	// mouse: its focus is then a visible one.
-	for range 40 {
+	for range 120 {
 		if view.Snapshot().Focused == hitSettingsSearch {
 			break
 		}
@@ -307,7 +305,6 @@ func TestSettingsDemoClosesOnAPressPastItsEdge(t *testing.T) {
 	state.setLanguage(i18n.English)
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsTerminal)
-	state.selectSettingsTab(settingsTabTerminalInput)
 	view := demoWindow(t, state)
 	demoPress(t, view, hitSettingsDemos.At(int(settingsDemoRightPaste)))
 	scene, ok := hitByIDSnapshot(view.Snapshot().Hits, hitSettingsDemoScene)
@@ -341,10 +338,9 @@ func TestSettingsDemoEscapeClosesAKeyboardOpenedDemo(t *testing.T) {
 	state.setLanguage(i18n.English)
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsTerminal)
-	state.selectSettingsTab(settingsTabTerminalInput)
 	view := demoWindow(t, state)
 	id := hitSettingsDemos.At(int(settingsDemoRightPaste))
-	for range 40 {
+	for range 120 {
 		if view.Snapshot().Focused == id {
 			break
 		}
@@ -417,7 +413,6 @@ func TestSettingsDemoOpensWhenTheMouseRestsOnItsButton(t *testing.T) {
 	state.setLanguage(i18n.English)
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsTerminal)
-	state.selectSettingsTab(settingsTabTerminalInput)
 	state.terminalRightClickPaste = false
 	view := demoWindow(t, state)
 	rightPaste := hitSettingsDemos.At(int(settingsDemoRightPaste))
@@ -481,7 +476,6 @@ func TestSettingsDemoPressedStaysWhenThePointerLeaves(t *testing.T) {
 	state.setLanguage(i18n.English)
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsTerminal)
-	state.selectSettingsTab(settingsTabTerminalInput)
 	view := demoWindow(t, state)
 	rightPaste := hitSettingsDemos.At(int(settingsDemoRightPaste))
 	clickMove := hitSettingsDemos.At(int(settingsDemoClickMove))
@@ -551,7 +545,6 @@ func TestSettingsDemoButtonHasNoTooltip(t *testing.T) {
 	state.setLanguage(i18n.English)
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsTerminal)
-	state.selectSettingsTab(settingsTabTerminalInput)
 	view := demoWindow(t, state)
 	rightPaste := hitSettingsDemos.At(int(settingsDemoRightPaste))
 	if err := view.Move(4, 4); err != nil {
@@ -574,7 +567,6 @@ func TestSettingsDemoHoverWithTheKeyboardElsewhere(t *testing.T) {
 	state.setLanguage(i18n.English)
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsTerminal)
-	state.selectSettingsTab(settingsTabTerminalInput)
 	view := demoWindow(t, state)
 	rightPaste := hitSettingsDemos.At(int(settingsDemoRightPaste))
 	demoPress(t, view, hitSettingsPasteConfirmToggle)
@@ -605,7 +597,6 @@ func TestSettingsDemoHoverTimerEndsWithAKeyOrThePage(t *testing.T) {
 	state.setLanguage(i18n.English)
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsTerminal)
-	state.selectSettingsTab(settingsTabTerminalInput)
 	view := demoWindow(t, state)
 	rightPaste := hitSettingsDemos.At(int(settingsDemoRightPaste))
 	demoMove(t, view, rightPaste)
@@ -646,7 +637,6 @@ func TestSettingsDemoHoverWaitsForThePointerToMove(t *testing.T) {
 	state.setLanguage(i18n.English)
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsTerminal)
-	state.selectSettingsTab(settingsTabTerminalInput)
 	view := demoWindow(t, state)
 	paste := hitSettingsDemos.At(int(settingsDemoPasteConfirm))
 	before := demoHit(t, view, paste)

@@ -494,7 +494,7 @@ func (state *State) paintBackgroundSettings(page *settingsPage) {
 		}
 	}
 	description := bg.text
-	page.group(m.BgGroup, func() {
+	page.group("background", m.BgGroup, func() {
 		page.toggleRow(m.BgEnabled, "", bg.set && !bg.disabled, hitBgEnabled)
 		page.actionRow(m.BgRow, description, false,
 			components.ButtonAction{ID: hitBgChoose, Label: m.BgChoose, Variant: components.ButtonDefault},

@@ -581,7 +581,7 @@ func (state *State) paintUpdateRows(page *settingsPage) {
 // among the other General page rows about how the application runs.
 func (state *State) paintDiagnosticsSetting(page *settingsPage) {
 	m := state.messages.Tools
-	page.group("", func() {
+	page.group("", "", func() {
 		page.actionRow(m.DiagnosticsRow, m.DiagnosticsDescription, false, components.ButtonAction{ID: hitSettingsDiagnostics, Label: m.DiagnosticsExport, Variant: components.ButtonDefault})
 	})
 }

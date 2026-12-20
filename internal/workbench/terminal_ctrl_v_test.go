@@ -54,7 +54,7 @@ func TestCtrlVPasteSettingSendsCtrlVToProgramAndPersists(t *testing.T) {
 	if !restored.terminalCtrlVPasteOff {
 		t.Fatal("Ctrl+V paste setting was not saved")
 	}
-	restored.restoreSettingsDefaults(settingsTerminal, settingsTabTerminalInput)
+	restored.restoreSettingsDefaults(settingsTerminal)
 	if restored.terminalCtrlVPasteOff {
 		t.Fatal("restore defaults left Ctrl+V sent to the program")
 	}

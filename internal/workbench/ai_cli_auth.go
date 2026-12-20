@@ -425,7 +425,7 @@ func (s *State) paintAICLIAuth(page *settingsPage) {
 			status = m.CLIAuthCanceled
 		}
 	}
-	page.group(m.CLIAuthTitle, func() {
+	page.group("cliAuth", m.CLIAuthTitle, func() {
 		page.aiFrame(settingsRowHeight, p.Name, status, s.pal.muted, func() {
 			// The authentication controls are actions, not flexible labels. If
 			// they shrink with the card, the primary Sign in button disappears on

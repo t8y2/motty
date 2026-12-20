@@ -169,7 +169,7 @@ func TestModuleWindowsSettingsPersistReloadResetAndSearch(t *testing.T) {
 
 	// General settings reset restores the editor's standalone default too.
 	state.openSettingsCategory(settingsGeneral)
-	state.restoreSettingsDefaults(settingsGeneral, settingsTabNone)
+	state.restoreSettingsDefaults(settingsGeneral)
 	for m := detachableModule(0); m < detachableModuleCount; m++ {
 		want := moduleModeMain
 		if m == moduleDocuments {

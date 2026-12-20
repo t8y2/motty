@@ -737,7 +737,7 @@ func (state *State) paintSecuritySettings(page *settingsPage) {
 			actions = append(actions, components.ButtonAction{ID: hitSettingsVaultConvert, Label: m.SettingsVaultConvert})
 		}
 		actions = append(actions, components.ButtonAction{ID: hitSettingsVaultForget, Label: m.SettingsVaultForgetAll, Variant: components.ButtonDefault})
-		page.group(m.SettingsGroupSecurity, func() {
+		page.group("security", m.SettingsGroupSecurity, func() {
 			page.actionRow(m.SettingsVault, description, count == 0, actions...)
 		})
 	})

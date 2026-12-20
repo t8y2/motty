@@ -48,7 +48,7 @@ func TestSSHUsernamePromptSettingIsSavedAndReset(t *testing.T) {
 	if !reopened.sshPromptUsername {
 		t.Fatal("the prompt setting was not saved")
 	}
-	reopened.restoreSettingsDefaults(settingsConnection, settingsTabNone)
+	reopened.restoreSettingsDefaults(settingsConnection)
 	if reopened.sshPromptUsername {
 		t.Fatal("restoring the connection defaults left the prompt on")
 	}

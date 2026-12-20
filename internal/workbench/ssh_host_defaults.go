@@ -129,7 +129,7 @@ func (editor *hostEditor) chooseIdleKeepAlive(preset idleKeepAlivePreset) {
 func (state *State) paintSSHHostDefaultsSettings(page *settingsPage) {
 	m, tools := state.messages, state.messages.Tools
 	defaults := &state.sshHostDefaults
-	page.group(m.SettingsSSHNewHostDefaults, func() {
+	page.group("newHostDefaults", m.SettingsSSHNewHostDefaults, func() {
 		page.hintRow(m.SettingsSSHNewHostDefaultsDescription)
 		page.toggleRow(tools.X11Forward, "", defaults.forwardX11, hitSettingsSSHDefaultX11)
 		page.toggleRow(tools.AgentForward, "", defaults.agentForward, hitSettingsSSHDefaultAgent)

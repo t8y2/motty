@@ -297,7 +297,7 @@ func (state *State) paintHostTagSettings(page *settingsPage) {
 func (state *State) declareHostTagRows(page *settingsPage) {
 	m := state.messages.HostTags
 	entries := state.hostTagInventory()
-	page.group("", func() {
+	page.group("", "", func() {
 		for index, entry := range entries {
 			uses := m.UsedByNone
 			if entry.hosts > 0 {

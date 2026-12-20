@@ -235,7 +235,7 @@ func (state *State) paintAIAgentActivity(page *settingsPage) {
 	if len(entries) > 0 {
 		activity = m.AgentActivityDesc
 	}
-	page.group(m.MCPSecActivity, func() {
+	page.group("mcpActivity", m.MCPSecActivity, func() {
 		page.mcpFrame(m.AgentActivity, activity, pal.muted, func() {
 			page.button(hitAISetAgentClear, m.AgentActivityClear, aiButtonOutline, len(entries) == 0)
 		})

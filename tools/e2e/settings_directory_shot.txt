@@ -1,0 +1,40 @@
+# lang: zh-CN
+# Expand sections, jump to a group, and switch to a two-level category.
+resize 1280 800
+click "本地终端"
+settle 800
+click id:shell/window-settings
+settle 600
+click "终端"
+settle 400
+expect text "输入与剪贴板"
+click "输入与剪贴板"
+settle 200
+expect text "单击移动输入光标"
+expect text "剪贴板与粘贴"
+click "输入与剪贴板"
+settle 200
+expect text "单击移动输入光标"
+click "输入与剪贴板"
+settle 300
+expect text "单击移动输入光标"
+shot /tmp/settings-tree-terminal.png
+click "剪贴板与粘贴"
+settle 240
+expect text "粘贴多行前确认"
+shot /tmp/settings-tree-jump.png
+click "终端"
+settle 300
+click "备份与同步"
+settle 300
+click "同步内容"
+settle 240
+expect text "主机与分组"
+shot /tmp/settings-tree-backup.png
+click "AI 助手"
+settle 300
+click "服务商与模型"
+settle 240
+expect text "默认回答模型"
+shot /tmp/settings-tree-ai.png
+layout

@@ -365,7 +365,7 @@ func (state *State) clickFindPreferences(id gfx.ID) bool {
 
 func (state *State) paintTerminalFindSettingsGroup(page *settingsPage) {
 	m := state.messages.FindSettings
-	page.group(m.Title, func() {
+	page.group("find", m.Title, func() {
 
 		for _, setting := range [...]struct {
 			which findPreference

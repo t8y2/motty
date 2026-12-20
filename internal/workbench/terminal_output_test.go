@@ -45,13 +45,12 @@ func TestSaveTerminalOutputTimeSettingPersists(t *testing.T) {
 	state := newTestState(t, options)
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsTerminal)
-	state.selectSettingsTab(settingsTabTerminalBehavior)
 	state.Click(hitSettingsOutputSaveTime)
 	restored := newTestState(t, options)
 	if !restored.outputSaveTime {
 		t.Fatal("save output timestamps setting did not persist")
 	}
-	restored.restoreSettingsDefaults(settingsTerminal, settingsTabTerminalBehavior)
+	restored.restoreSettingsDefaults(settingsTerminal)
 	if restored.outputSaveTime {
 		t.Fatal("restore defaults kept save output timestamps enabled")
 	}

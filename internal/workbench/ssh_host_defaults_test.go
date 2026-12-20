@@ -73,7 +73,7 @@ func TestNewSSHHostDefaultsSeedOnlyNewHosts(t *testing.T) {
 	if again.sshHostDefaults != everySSHHostDefault() {
 		t.Fatalf("reloaded defaults = %+v", again.sshHostDefaults)
 	}
-	again.restoreSettingsDefaults(settingsConnection, settingsTabNone)
+	again.restoreSettingsDefaults(settingsConnection)
 	if again.sshHostDefaults != (newSSHHostDefaults{}) {
 		t.Fatalf("restoring connection defaults kept %+v", again.sshHostDefaults)
 	}
