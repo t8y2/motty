@@ -762,11 +762,15 @@ func (state *State) pumpDesktop(session *Session) {
 			receivedFiles = len(files.Paths) > 0
 		}
 	}
-	if text, ok := view.session.RemoteClipboard(); ok && state.ownsDesktopClipboard(view) && view.sharedGeneration == state.clipboardGeneration.Load() && !receivedFiles {
+	if text, ok := view.session.RemoteClipboard(); ok && !receivedFiles && state.canReceiveDesktopText(view) {
 		view.sentClip = text // what the remote has: not to be sent back
 		state.dropPendingRemoteFiles(view)
 		if err := state.options.SetClipboardText(text); err != nil {
 			state.status = fmt.Sprintf(state.messages.StatusClipboardFailedFmt, err)
+		} else if view.isVNC() {
+			state.holdDesktopText(text, nil)
+		} else {
+			*state.desktopTextHold() = desktopClipboardHold{}
 		}
 	}
 }
@@ -823,7 +827,11 @@ func (state *State) syncClipboard(view *desktopView) {
 	if view.files.remote != nil && state.syncClipboardFiles(view) {
 		return
 	}
-	if text, err := state.options.ClipboardText(); err == nil && text != "" {
+	text, held := state.desktopTextForOffer()
+	if held {
+		return
+	}
+	if text != "" {
 		if text == view.sentClip {
 			return
 		}
@@ -986,6 +994,10 @@ func (view *desktopView) tap(mods []desktop.Key, event desktop.KeyEvent) {
 	for index := len(mods) - 1; index >= 0; index-- {
 		_ = view.session.SendKey(desktop.KeyEvent{Key: mods[index]})
 	}
+}
+
+func (view *desktopView) isVNC() bool {
+	return view != nil && view.session != nil && view.session.Info().Protocol == "VNC"
 }
 
 // isRDP reports whether view is backed by an RDP session.
@@ -1617,15 +1629,31 @@ func (state *State) toggleDesktopClipboard(session *Session) {
 	state.cancelDesktopPaste(view)
 	shared := !view.clipboard
 	view.clipboard = shared
-	// The same local clipboard is offered again once sharing comes back.
+	keepLocal := false
+	if view.isVNC() {
+		if shared {
+			// Pending notifications from before the switch belong to the
+			// snapshot, not to the next copy made by the remote.
+			view.sharedGeneration = state.clipboardGeneration.Load()
+			state.holdDesktopText(state.options.ClipboardText())
+			keepLocal = *state.desktopTextHold() != (desktopClipboardHold{})
+		} else {
+			// The user may switch straight to another desktop. Leave its
+			// first copy local without reading the clipboard while off.
+			*state.desktopTextHold() = desktopClipboardHold{unread: true}
+		}
+	}
 	view.sentClip, view.sentImage = "", imageDigest{}
 	view.files.sentKey, view.files.offeredKey, view.files.dropped, view.files.pasteAfter = "", "", false, false
 	if !shared {
 		state.dropPendingRemoteFiles(view)
 	}
-	if sharer, ok := view.session.(desktop.ClipboardSharer); ok {
+	view.shareActive = state.ownsDesktopClipboard(view)
+	if view.isVNC() {
+		view.shareKnown = true
+		desktop.SetClipboardSharing(view.session, view.shareActive, keepLocal)
+	} else if sharer, ok := view.session.(desktop.ClipboardSharer); ok {
 		sharer.SetClipboardSharing(shared)
-		view.shareActive = shared && state.ownsDesktopClipboard(view)
 	}
 	if index := state.hostIndex(session.HostID); index >= 0 {
 		saved := state.hosts[index]
