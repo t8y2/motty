@@ -78,7 +78,7 @@ func projectRecord(key configstore.Key, raw []byte) ([]byte, error) {
 		return nil, err
 	}
 	name, single := key.ID, true
-	if key.Kind != kindSetting {
+	if key.Kind != kindSetting && key.Kind != kindDeviceSetting {
 		found := false
 		for _, entity := range entityFields {
 			if entity.kind == key.Kind {

@@ -1399,8 +1399,8 @@ type State struct {
 	// turning the General setting off can put it back. It is this computer's own.
 	jmsHandlerPrevious string
 	sync               syncState
-	// syncScope is what this computer lets cloud sync exchange. It belongs to
-	// this device, so two computers may sync different sets of content.
+	// syncScope is what this installation lets cloud sync exchange. It is an
+	// installation setting, so two computers may sync different sets of content.
 	syncScope syncScope
 	sshSync   sshSyncState
 	remote    remoteToolsView
