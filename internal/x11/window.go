@@ -167,7 +167,7 @@ type pixmap struct {
 func (s *Server) newRootWindow() *window {
 	root := &window{
 		id: rootWindowID, width: s.width, height: s.height, depth: defaultDepth,
-		class: 1, visual: rootVisualID, mapped: true, colormap: 0x20,
+		class: 1, visual: rootVisualID, mapped: true, colormap: defaultColormapID,
 		props: make(map[uint32]property), eventMasks: make(map[*client]uint32),
 	}
 	root.surf = newSurface(s.width, s.height, 0xff000000)

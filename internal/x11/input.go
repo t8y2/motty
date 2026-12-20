@@ -594,36 +594,36 @@ func (s *Server) SendPointer(topID uint32, x, y int, buttons uint8) {
 		s.updatePointerCrossingLocked(notifyNormal)
 		s.sendMotionLocked(hitTop, win, hitX, hitY)
 	}
-	oldMask := buttonsToXButtons(oldButtons)
-	newMask := buttonsToXButtons(buttons)
-	stateBefore := oldMask | s.keyState | s.lockKeys
-	for btn := uint(1); btn <= 3; btn++ {
-		bit := uint16(1 << (btn + 7))
-		was := oldMask&bit != 0
-		is := newMask&bit != 0
-		if was == is {
-			continue
-		}
-		s.sendButtonLocked(hitTop, win, byte(btn), is, hitX, hitY, stateBefore)
-	}
-	for _, extra := range []struct {
-		bit    uint8
-		button byte
-	}{{8, 8}, {16, 9}} {
-		if oldButtons&extra.bit != buttons&extra.bit {
-			state := oldMask | s.keyState | s.lockKeys
-			s.sendButtonLocked(hitTop, win, extra.button, buttons&extra.bit != 0, hitX, hitY, state)
+	stateBefore := s.buttonStateLocked(oldButtons) | s.keyState | s.lockKeys
+	for _, held := range heldButtons {
+		if oldButtons&held.bit != buttons&held.bit {
+			s.sendButtonLocked(hitTop, win, held.button, buttons&held.bit != 0, hitX, hitY, stateBefore)
 		}
 	}
 	s.pointerButtons = buttons
-	s.pointerState = newMask
+	s.pointerState = s.buttonStateLocked(buttons)
 }
 
-func buttonsToXButtons(b uint8) uint16 {
+// pointerButtonCount is the number of physical buttons: left, middle,
+// right, the four wheel directions (4-7) and back/forward (8, 9).
+const pointerButtonCount = 9
+
+// heldButtons pairs the SendPointer button bits with their physical button.
+var heldButtons = [...]struct {
+	bit    uint8
+	button byte
+}{{1, 1}, {2, 2}, {4, 3}, {8, 8}, {16, 9}}
+
+// buttonStateLocked returns the core Button1-5 state mask for the held
+// physical buttons after the pointer mapping.
+func (s *Server) buttonStateLocked(buttons uint8) uint16 {
 	var mask uint16
-	for i := uint(0); i < 3; i++ {
-		if b&(1<<i) != 0 {
-			mask |= 1 << (8 + i)
+	for _, held := range heldButtons {
+		if buttons&held.bit == 0 {
+			continue
+		}
+		if logical := s.pointerMap[held.button-1]; logical >= 1 && logical <= 5 {
+			mask |= 1 << (7 + logical)
 		}
 	}
 	return mask
@@ -631,12 +631,123 @@ func buttonsToXButtons(b uint8) uint16 {
 
 func (s *Server) motionMaskLocked() uint32 {
 	mask := uint32(maskPointerMotion)
-	for i := uint(0); i < 3; i++ {
-		if s.pointerButtons&(1<<i) != 0 {
-			mask |= maskButton1Motion << i
+	state := s.buttonStateLocked(s.pointerButtons)
+	for logical := uint(1); logical <= 5; logical++ {
+		if state&(1<<(7+logical)) != 0 {
+			mask |= maskButton1Motion << (logical - 1)
 		}
 	}
 	return mask
+}
+
+type pointerControl struct {
+	accelNumerator, accelDenominator, threshold int16
+}
+
+// Xorg's default pointer acceleration: 2/1 above a threshold of 4.
+var defaultPointerControl = pointerControl{accelNumerator: 2, accelDenominator: 1, threshold: 4}
+
+func (s *Server) resetDeviceSettings() {
+	for i := range s.pointerMap {
+		s.pointerMap[i] = byte(i + 1)
+	}
+	s.pointerControl = defaultPointerControl
+	s.screenSaver = defaultScreenSaver
+	s.fontPath = defaultFontPath
+}
+
+func (s *Server) getPointerMapping(c *client, seq uint16, r *requestReader) {
+	rep := newReply(c.order, len(s.pointerMap))
+	rep.setType(1)
+	rep.setData(byte(len(s.pointerMap)))
+	rep.setU32(4, uint32(pad4(len(s.pointerMap))/4))
+	copy(rep.extra(), s.pointerMap[:])
+	s.reply(c, seq, rep)
+}
+
+func (s *Server) setPointerMapping(c *client, seq uint16, r *requestReader) {
+	n := int(c.dataByte)
+	if n != len(s.pointerMap) {
+		s.sendErrorLocked(c, seq, errBadValue, uint32(n), 0, 0)
+		return
+	}
+	next := r.take(n)
+	if next == nil {
+		s.sendErrorLocked(c, seq, errBadLength, 0, 0, 0)
+		return
+	}
+	var seen [256]bool
+	for _, logical := range next {
+		if logical == 0 {
+			continue
+		}
+		if seen[logical] {
+			s.sendErrorLocked(c, seq, errBadValue, uint32(logical), 0, 0)
+			return
+		}
+		seen[logical] = true
+	}
+	status := byte(0) // MappingSuccess
+	for _, held := range heldButtons {
+		if s.pointerButtons&held.bit != 0 && next[held.button-1] != s.pointerMap[held.button-1] {
+			status = 1 // MappingBusy: a button being remapped is down
+			break
+		}
+	}
+	if status == 0 {
+		copy(s.pointerMap[:], next)
+		s.pointerState = s.buttonStateLocked(s.pointerButtons)
+	}
+	rep := newReply(c.order, 0)
+	rep.setType(1)
+	rep.setData(status)
+	s.reply(c, seq, rep)
+	if status == 0 {
+		s.broadcastMappingNotifyLocked(2, 0, 0) // MappingPointer
+	}
+}
+
+func (s *Server) changePointerControl(c *client, seq uint16, r *requestReader) {
+	numerator, denominator, threshold := r.i16(), r.i16(), r.i16()
+	doAccel, doThreshold := r.u8(), r.u8()
+	next := s.pointerControl
+	if doAccel != 0 {
+		switch {
+		case numerator < -1:
+			s.sendErrorLocked(c, seq, errBadValue, uint32(uint16(numerator)), 0, 0)
+			return
+		case denominator == 0 || denominator < -1:
+			s.sendErrorLocked(c, seq, errBadValue, uint32(uint16(denominator)), 0, 0)
+			return
+		}
+		next.accelNumerator, next.accelDenominator = numerator, denominator
+		if numerator == -1 {
+			next.accelNumerator = defaultPointerControl.accelNumerator
+		}
+		if denominator == -1 {
+			next.accelDenominator = defaultPointerControl.accelDenominator
+		}
+	}
+	if doThreshold != 0 {
+		if threshold < -1 {
+			s.sendErrorLocked(c, seq, errBadValue, uint32(uint16(threshold)), 0, 0)
+			return
+		}
+		next.threshold = threshold
+		if threshold == -1 {
+			next.threshold = defaultPointerControl.threshold
+		}
+	}
+	s.pointerControl = next
+}
+
+func (s *Server) getPointerControl(c *client, seq uint16, r *requestReader) {
+	rep := newReply(c.order, 0)
+	rep.setType(1)
+	rep.setU16(8, uint16(s.pointerControl.accelNumerator))
+	rep.setU16(10, uint16(s.pointerControl.accelDenominator))
+	rep.setU16(12, uint16(s.pointerControl.threshold))
+	s.reply(c, seq, rep)
 }
 
 func (s *Server) sendMotionLocked(top *window, win *window, x, y int) {
@@ -647,7 +758,7 @@ func (s *Server) sendMotionLocked(top *window, win *window, x, y int) {
 	}
 	dx, dy := s.contentOffsetLocked(target, top)
 	evX, evY := x-dx, y-dy
-	state := buttonsToXButtons(s.pointerButtons) | s.keyState | s.lockKeys
+	state := s.buttonStateLocked(s.pointerButtons) | s.keyState | s.lockKeys
 	s.deliverPointerEventLocked(target, evMotionNotify, 0, top, x, y, evX, evY, mask, state)
 }
 
@@ -668,7 +779,16 @@ func (s *Server) inputTargetLocked(win, focus *window, mask uint32) *window {
 	return nil
 }
 
+// sendButtonLocked delivers physical button through the pointer mapping; a
+// button mapped to zero is disabled.
 func (s *Server) sendButtonLocked(top, win *window, button byte, down bool, x, y int, state uint16) {
+	if button == 0 || int(button) > len(s.pointerMap) {
+		return
+	}
+	button = s.pointerMap[button-1]
+	if button == 0 {
+		return
+	}
 	mask := uint32(maskButtonPress)
 	evType := byte(evButtonPress)
 	if !down {
@@ -722,7 +842,7 @@ func (s *Server) SendWheel(topID uint32, x, y, stepsX, stepsY int, buttons uint8
 		ox, oy := s.topLevelOriginLocked(top)
 		s.pointerX, s.pointerY = ox+x, oy+y
 		s.pointerButtons = buttons
-		s.pointerState = buttonsToXButtons(buttons)
+		s.pointerState = s.buttonStateLocked(buttons)
 		if moved {
 			s.updatePointerCrossingLocked(notifyNormal)
 		}
