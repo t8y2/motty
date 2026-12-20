@@ -17,6 +17,15 @@ import (
 	"motty/internal/ai/store"
 )
 
+func aiRemoteProvider(provider store.Provider) agent.RemoteProvider {
+	return agent.RemoteProvider{
+		ID: provider.ID, Kind: provider.Kind, BaseURL: provider.BaseURL,
+		ModelsURL: provider.ModelsURL, APIKey: provider.APIKey,
+		ProxyURL: provider.ProxyURL, ProxyPassword: provider.ProxyPassword,
+		AuthStyle: provider.AuthStyle, APIFormat: provider.APIFormat,
+	}
+}
+
 func aiRemoteTools(config agent.Config) []string {
 	if config.Tools == nil {
 		return nil
@@ -72,13 +81,9 @@ func (state *State) aiRunAgent(ctx context.Context, config agent.Config, history
 	var onOpen, onMessage, onClose, onError js.Func
 	onOpen = js.FuncOf(func(js.Value, []js.Value) any {
 		start := agent.RemoteStart{
-			Provider: agent.RemoteProvider{
-				ID: provider.ID, Kind: provider.Kind, BaseURL: provider.BaseURL,
-				ModelsURL: provider.ModelsURL, APIKey: provider.APIKey,
-				ProxyURL: provider.ProxyURL, ProxyPassword: provider.ProxyPassword,
-				AuthStyle: provider.AuthStyle, APIFormat: provider.APIFormat,
-			},
-			Model: config.Model, System: config.System, Mode: config.Mode,
+			Provider:   aiRemoteProvider(provider),
+			RetryModel: run.decideRoute != nil,
+			Model:      config.Model, System: config.System, Mode: config.Mode,
 			History: agent.EncodeMessages(history), UserText: sent, UserImages: config.UserImages,
 			UserInHistory: config.UserInHistory, NoTools: config.NoTools, MaxSteps: config.MaxSteps,
 			StepTimeoutMS: config.StepTimeout.Milliseconds(), MaxTokens: config.MaxTokens,
@@ -109,6 +114,20 @@ func (state *State) aiRunAgent(ctx context.Context, config agent.Config, history
 			if message.Event != nil {
 				emit(*message.Event)
 			}
+		case "retry":
+			// The UI may wait for manual confirmation. Keep the socket responsive.
+			go func() {
+				reply := agent.RemoteClientMessage{Type: "retry_result", ID: message.ID}
+				if run.decideRoute != nil && message.Failure != nil {
+					v := run.decideRoute(ctx, *message.Failure, message.Partial)
+					if v.provider != nil {
+						reply.Retry = &agent.RemoteRetry{Provider: aiRemoteProvider(v.keyed), Model: v.model, ReasoningEffort: v.effort}
+					}
+				}
+				if err := send(reply); err != nil {
+					signal(outcome{err: err})
+				}
+			}()
 		case "tool":
 			go func(id int64, name, raw string) {
 				timeout := config.StepTimeout

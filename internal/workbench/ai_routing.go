@@ -2,16 +2,13 @@ package workbench
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/probe"
 	"motty/internal/ai/routing"
 	"motty/internal/ai/store"
-	"net"
 	"slices"
-	"strings"
 	"time"
 )
 
@@ -36,7 +33,10 @@ type routeData struct {
 	Cooling  map[string]time.Time
 	Log      []routeLog
 }
+type routeDecision func(context.Context, routing.Failure, bool) routeReply
+
 type routeReply struct {
+	keyed             store.Provider
 	provider          llm.Provider
 	id, model, effort string
 }
@@ -165,9 +165,11 @@ func (s *State) routeAccept(q *routePrompt, auto bool) {
 		}
 	}
 	var client llm.Provider
+	var keyed store.Provider
 	if q.reply != nil {
 		p, _ := s.aiProviderByID(q.target.ID)
-		keyed, ok := s.aiKeyedProvider(p, nil)
+		var ok bool
+		keyed, ok = s.aiKeyedProvider(p, nil)
 		if !ok {
 			q.remaining = 0
 			a.notice = s.noteText("Unlock credentials first", "请先解锁凭据")
@@ -224,38 +226,8 @@ func (s *State) routeAccept(q *routePrompt, auto bool) {
 		q.run.text = nil
 		q.run.open = -1
 		q.run.stats.phase = aiRunWaitingModel
-		q.reply <- routeReply{client, q.target.ID, q.target.Name, s.aiEffectiveReasoningEffort()}
+		q.reply <- routeReply{keyed: keyed, provider: client, id: q.target.ID, model: q.target.Name, effort: s.aiEffectiveReasoningEffort()}
 	}
-}
-func routeFailure(err error) routing.Failure {
-	f := routing.Failure{Message: err.Error()}
-	var h *llm.HTTPError
-	var n net.Error
-	if errors.As(err, &h) {
-		f.HTTP = h.StatusCode
-		f.Message = h.Body
-		var v struct {
-			Error struct {
-				Code any
-				Type string
-			}
-		}
-		if json.Unmarshal([]byte(h.Body), &v) == nil {
-			f.Code = v.Error.Type
-			if v.Error.Code != nil {
-				f.Code = fmt.Sprint(v.Error.Code)
-			}
-		}
-	} else if errors.As(err, &n) && n.Timeout() {
-		f.Network = "timeout"
-	} else if strings.Contains(err.Error(), "reset") {
-		f.Network = "reset"
-	} else if errors.As(err, &n) {
-		f.Network = "connect"
-	} else {
-		f.Network = "stream"
-	}
-	return f
 }
 
 // The worker waits only at an inference boundary. All session decisions happen on the UI thread.
@@ -264,12 +236,12 @@ func (s *State) routeRetry(run *aiRun, initial routeModel) func(context.Context,
 	// Preserve remaining advanced targets across consecutive failed attempts.
 	var chain []routeModel
 	current := initial
-	return func(ctx context.Context, err error, partial bool) (llm.Provider, string, string, bool) {
-		if errors.Is(err, context.Canceled) {
-			return nil, "", "", false
+	run.decideRoute = func(ctx context.Context, f routing.Failure, partial bool) routeReply {
+		if ctx.Err() != nil {
+			return routeReply{}
 		}
 		src := current
-		f := routeFailure(err)
+
 		result := make(chan routeReply, 1)
 		if !s.aiPost(func(st *State) {
 			st.loadRoutes()
@@ -332,17 +304,24 @@ func (s *State) routeRetry(run *aiRun, initial routeModel) func(context.Context,
 				}
 			}
 		}) {
-			return nil, "", "", false
+			return routeReply{}
 		}
 		select {
 		case <-ctx.Done():
-			return nil, "", "", false
+			return routeReply{}
 		case v := <-result:
 			if v.provider != nil {
 				current = routeModel{ID: v.id, Name: v.model}
 			}
-			return v.provider, v.model, v.effort, v.provider != nil
+			return v
 		}
+	}
+	return func(ctx context.Context, err error, partial bool) (llm.Provider, string, string, bool) {
+		if errors.Is(err, context.Canceled) {
+			return nil, "", "", false
+		}
+		v := run.decideRoute(ctx, routing.Classify(err), partial)
+		return v.provider, v.model, v.effort, v.provider != nil
 	}
 }
 func (s *State) routeStartCountdown(q *routePrompt) {

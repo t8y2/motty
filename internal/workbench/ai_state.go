@@ -86,6 +86,7 @@ type aiAnswer struct {
 // aiRun is one model leg in flight. An Ask escalation and its retry share
 // request-level statistics across two legs.
 type aiRun struct {
+	decideRoute routeDecision
 	routeCount  int
 	routeStep   int // one-based index of the first streamed row since the last tool boundary
 	routeResend bool
