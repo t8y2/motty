@@ -100,19 +100,18 @@ type Session interface {
   fullscreen frame is not saved as the next launch's window placement.
 * RDP tabs offer **Show network latency (RTT)** in the tab menu, sharing the
   existing latency display preference with SSH terminals (off by default).
-  The status line or the fullscreen bar shows the latest average TCP RTT
-  reported by the RDP server through MS-RDPBCGR network characteristics
-  auto-detection. Its tooltip names the sample time:
-  this is not input-to-display latency, and refresh frequency is controlled by
-  the server. Before a measurement, or on a server without auto-detection,
-  `RTT —` explicitly means unavailable. No ping, artificial frame refresh or
-  client polling is used for this display.
+  The status line and fullscreen bar prefer the average TCP RTT reported by
+  the server through MS-RDPBCGR network characteristics auto-detection.
+  When a direct connection has no report, the badge reads the existing TCP
+  socket's smoothed RTT on demand, at most once per second. Proxy and tunnel
+  sockets are excluded because they measure only the first hop. The tooltip
+  gives the sample time. This measures network latency, not input-to-display
+  latency. Without a measurement the badge shows `RTT —`. No extra packets,
+  artificial frame refreshes or background timers are needed.
   Headless acceptance covers focus handoff, keyboard input, exiting for dialogs,
   restoring the normal layout and idle frame scheduling. A loopback xrdp
   session also verifies real rendering and resizing to 3840x2160. Native Win11
-  fullscreen, physical keyboards, and a live Windows server's RTT reports still
-  need platform verification; xrdp without auto-detection shows the unavailable
-  indicator rather than a fabricated measurement.
+  fullscreen and physical keyboards still need platform verification.
 * A backend whose server can change its desktop's size while it runs implements
   `desktop.Resizer` (RDP, once the server has opened its display control
   channel). The workbench then asks for a desktop the size of the pane when it
