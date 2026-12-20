@@ -470,9 +470,12 @@ type Options struct {
 	// secret out of clipboard history and sync on this platform; without it a
 	// password is never offered for copying. Nil asks Viva for the capability.
 	SensitiveClipboard func() bool
-	// ClipboardText reads the system clipboard for an explicit paste shortcut.
+	// ClipboardText reads the system clipboard for sharing and explicit paste.
 	// Nil uses app.ClipboardText.
 	ClipboardText func() (string, error)
+	// ClipboardSequence distinguishes a fresh copy of the same text from a
+	// delayed notification. Nil or zero means only content changes are known.
+	ClipboardSequence func() uint32
 	// SetPrimarySelection updates X11 PRIMARY as terminal text is selected. Nil
 	// uses app.SetPrimarySelection; unsupported platforms ignore the error.
 	SetPrimarySelection func(string) error
@@ -662,6 +665,9 @@ func (options Options) withDefaults() Options {
 	}
 	if options.ClipboardText == nil {
 		options.ClipboardText = app.ClipboardText
+		if options.ClipboardSequence == nil {
+			options.ClipboardSequence = systemClipboardSequence
+		}
 	}
 	if options.SetPrimarySelection == nil {
 		options.SetPrimarySelection = app.SetPrimarySelection

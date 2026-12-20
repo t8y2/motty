@@ -319,6 +319,20 @@ type ClipboardSharer interface {
 	SetClipboardSharing(shared bool)
 }
 
+// SetClipboardSharing resumes VNC without asking for the server's previous
+// copy when that answer would overwrite text the user has kept locally.
+func SetClipboardSharing(session Session, shared, keepLocal bool) {
+	if shared && keepLocal {
+		if next, ok := session.(interface{ ShareNextClipboardCopy() }); ok {
+			next.ShareNextClipboardCopy()
+			return
+		}
+	}
+	if sharer, ok := session.(ClipboardSharer); ok {
+		sharer.SetClipboardSharing(shared)
+	}
+}
+
 // FileReceiver is a Session that can take files the remote system put on its
 // clipboard. The files are saved beside this computer's own clipboard, so the
 // user can paste them where they are working.
