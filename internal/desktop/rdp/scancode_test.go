@@ -100,6 +100,7 @@ func TestACharacterWithoutAUSKeyGoesByItsKeysPlace(t *testing.T) {
 		// the top-row key, which types & there without Shift.
 		{"keypad 1", desktop.KeyEvent{Rune: '1', Scan: 0x4F, Down: true}, keyRoute{code: 0x4F}},
 		{"keypad *", desktop.KeyEvent{Rune: '*', Scan: 0x37, Down: true}, keyRoute{code: 0x37}},
+		{"keypad +", desktop.KeyEvent{Rune: '+', Scan: 0x4E, Down: true}, keyRoute{code: 0x4E}},
 		{"German keypad , (decimal)", desktop.KeyEvent{Rune: ',', Scan: 0x53, Down: true}, keyRoute{code: 0x53}},
 		{"German <, the ISO key", desktop.KeyEvent{Rune: '<', Scan: 0x56, Down: true}, keyRoute{code: 0x56}},
 		{"Russian б", desktop.KeyEvent{Rune: 'б', Typed: 'Б', Scan: 0x33, Down: true}, keyRoute{code: 0x33}},

@@ -1045,6 +1045,12 @@ func toggleFlags(keys desktop.LockKeys) uint32 {
 	return flags
 }
 
+// numLockKey reports whether code is a keypad key that Num Lock makes a digit
+// or the decimal point; with it off the remote takes the key as navigation.
+func numLockKey(code uint16) bool {
+	return code >= 0x47 && code <= 0x53 && code != 0x4A && code != 0x4E
+}
+
 var _ desktop.LockKeySynchronizer = (*Session)(nil)
 
 // SyncLockKeys tells the server which of this computer's lock keys are on now,
@@ -1124,6 +1130,15 @@ func (session *Session) SendKey(event desktop.KeyEvent) error {
 	}
 	if route.code == 0 {
 		return nil
+	}
+	if flags := session.client.ToggleFlags(); event.Down && numLockKey(route.code) && flags&pdu.SyncNumLock == 0 {
+		// A keypad digit here means Num Lock is on here. Viva reports no Num Lock
+		// key, so a toggle made while the desktop holds the keyboard reaches the
+		// remote only now, before the key it changes.
+		session.client.SetToggleFlags(flags | pdu.SyncNumLock)
+		if err := session.client.SynchronizeInput(); err != nil {
+			return err
+		}
 	}
 	// "!" arrives with Shift held when typed on a US keyboard; typed any other
 	// way (a layout where it is unshifted) Shift is not, and is added.

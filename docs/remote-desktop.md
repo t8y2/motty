@@ -404,7 +404,9 @@ the system names that key (Windows, `KeyEvent.Scan`), as `mstsc` sends it, so
 the remote layout decides the character whatever this computer's layout is: the
 1 key of a Thai layout types 1 on an English remote and ๅ on a Thai one, its 2
 key (`/` here) types 2 and `/`, a German z or ü types y or `[` on an English
-remote, and the keypad types digits under the synchronized Num Lock. The keypad's
+remote, and the keypad types digits under the synchronized Num Lock (a keypad
+digit means Num Lock is on here, so a remote last told it is off is told it is on
+before the key: a Num Lock toggle made in the session arrives as no key). The keypad's
 `/` goes as the main `/` key, since the scancode reported carries no extended
 bit, and the extra keys of Japanese and Brazilian keyboards go by character;
 elsewhere keys as scancodes of a US keyboard (the
