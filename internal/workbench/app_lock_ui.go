@@ -535,7 +535,7 @@ func (state *State) declareAppLockDialog() {
 func (state *State) paintAppLockSettings(page *settingsPage) {
 	m := state.messages.AppLock
 	enabled, busy := state.appLockEnabled(), state.appLockBusy()
-	page.group(m.SettingsTitle, func() {
+	page.group("appLock", m.SettingsTitle, func() {
 		description := m.DisabledDescription
 		if enabled {
 			description = m.SettingsDescription

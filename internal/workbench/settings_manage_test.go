@@ -83,27 +83,13 @@ func TestSettingsConnectionAndFilesAreInSections(t *testing.T) {
 			titles = append(titles, title)
 			rows = append(rows, of...)
 		}
-		state.selectSettingsCategory(category)
-		var canvas gfx.Canvas
-		state.Paint(&canvas, gfx.Size{Width: 1400, Height: 8000})
-		at := map[string]float32{}
-		for _, text := range canvas.Texts() {
-			if _, ok := at[text.Value]; !ok {
-				at[text.Value] = text.Bounds.Y
-			}
-		}
+		under := settingsRowsUnder(state, category, titles, rows)
 		for title, of := range sections {
 			for _, row := range of {
-				y, ok := at[row]
+				best, ok := under[row]
 				if !ok {
 					t.Errorf("%q is not painted", row)
 					continue
-				}
-				best, bestY := "", float32(-1)
-				for _, other := range titles {
-					if ty, ok := at[other]; ok && ty < y && ty > bestY {
-						best, bestY = other, ty
-					}
 				}
 				if best != title {
 					t.Errorf("%q is under %q, want %q", row, best, title)

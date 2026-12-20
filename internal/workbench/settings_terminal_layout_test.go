@@ -16,13 +16,10 @@ func TestSettingsTerminalHoldsTheTabAndPromptRows(t *testing.T) {
 	state.setLanguage(i18n.English)
 	state.Click(hitSettings)
 	m := state.messages
-	texts := func(category settingsCategory, tab settingsTab) []string {
+	texts := func(category settingsCategory) []string {
 		state.selectSettingsCategory(category)
-		if tab != settingsTabNone {
-			state.selectSettingsTab(tab)
-		}
 		var canvas gfx.Canvas
-		state.Paint(&canvas, gfx.Size{Width: 1400, Height: 5000})
+		state.Paint(&canvas, gfx.Size{Width: 1400, Height: 10000})
 		var out []string
 		for _, text := range canvas.Texts() {
 			out = append(out, text.Value)
@@ -30,8 +27,8 @@ func TestSettingsTerminalHoldsTheTabAndPromptRows(t *testing.T) {
 		return out
 	}
 	moved := []string{m.SettingsTabDoubleClick, m.SettingsTabNumbers, m.SettingsNumberDuplicateTabs, m.SettingsTabNumberKeys}
-	general := texts(settingsGeneral, settingsTabNone)
-	behavior := texts(settingsTerminal, settingsTabTerminalBehavior)
+	general := texts(settingsGeneral)
+	behavior := texts(settingsTerminal)
 	for _, label := range moved {
 		if contains(general, label) {
 			t.Errorf("General still shows %q", label)
@@ -42,9 +39,8 @@ func TestSettingsTerminalHoldsTheTabAndPromptRows(t *testing.T) {
 	}
 	// The hint is the row right after the autofill rules' own, in their card:
 	// nothing else's title stands between them.
-	state.selectSettingsTab(settingsTabTerminalAssist)
 	var canvas gfx.Canvas
-	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 5000})
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 10000})
 	var groupY, hintY float32
 	for _, text := range canvas.Texts() {
 		switch text.Value {
@@ -67,9 +63,8 @@ func TestSettingsTerminalHoldsTheTabAndPromptRows(t *testing.T) {
 		}
 	}
 	// Restore defaults on Behavior brings the number keys back too.
-	state.selectSettingsTab(settingsTabTerminalBehavior)
 	state.setTabNumberModifier(hitSettingsTabNumbersAlt)
-	state.restoreSettingsDefaults(settingsTerminal, settingsTabTerminalBehavior)
+	state.restoreSettingsDefaults(settingsTerminal)
 	if got := state.tabNumberModifierID(); got != hitSettingsTabNumbersPrimary {
 		t.Fatalf("after Restore defaults the number keys are %v", got)
 	}
@@ -80,7 +75,7 @@ func TestSettingsTerminalHoldsTheTabAndPromptRows(t *testing.T) {
 	if _, ok := state.shortcuts.bind(shortcutZoomIn, taken); !ok {
 		t.Fatal("could not bind the zoom to a digit")
 	}
-	state.restoreSettingsDefaults(settingsTerminal, settingsTabTerminalBehavior)
+	state.restoreSettingsDefaults(settingsTerminal)
 	if got := state.shortcuts.chords.Chord(shortcutZoomIn); got != taken {
 		t.Fatalf("Restore defaults took the zoom's chord: %+v", got)
 	}
@@ -88,8 +83,8 @@ func TestSettingsTerminalHoldsTheTabAndPromptRows(t *testing.T) {
 		t.Fatalf("the number keys moved onto a taken digit: %v", got)
 	}
 	// Restore defaults follows the rows: Behavior resets them, General does not.
-	general2, _ := settingsDefaultsFor(settingsGeneral, settingsTabNone)
-	behavior2, _ := settingsDefaultsFor(settingsTerminal, settingsTabTerminalBehavior)
+	general2, _ := settingsDefaultsFor(settingsGeneral)
+	behavior2, _ := settingsDefaultsFor(settingsTerminal)
 	for _, field := range []string{"tab_double_click", "tab_numbers", "number_duplicate_tabs"} {
 		inGeneral, inBehavior := false, false
 		for _, f := range general2.fields {

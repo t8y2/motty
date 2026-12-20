@@ -16,7 +16,7 @@ func settingsRowsUnder(state *State, category settingsCategory, titles, rows []s
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 8000})
 	at := map[string]float32{}
 	for _, text := range canvas.Texts() {
-		if _, ok := at[text.Value]; !ok {
+		if _, ok := at[text.Value]; !ok && text.Bounds.X >= state.settings.declared.scroll.Rect().X {
 			at[text.Value] = text.Bounds.Y
 		}
 	}
@@ -102,11 +102,11 @@ func TestSettingsRowsThatMovedPageAreResetByTheirNewPage(t *testing.T) {
 	if state.toastPlacement == pristineToast {
 		state.toastPlacement = settingsToastPlacementChoices[0]
 	}
-	state.restoreSettingsDefaults(settingsGeneral, settingsTabNone)
+	state.restoreSettingsDefaults(settingsGeneral)
 	if state.toastPlacement != pristineToast || state.tabHoverDelayMS != changedHover {
 		t.Fatalf("General's defaults: toast %v (want %v), hover %v (want kept)", state.toastPlacement, pristineToast, state.tabHoverDelayMS)
 	}
-	state.restoreSettingsDefaults(settingsAppearance, settingsTabNone)
+	state.restoreSettingsDefaults(settingsAppearance)
 	if state.tabHoverDelayMS != pristineHover {
 		t.Fatalf("Appearance's defaults left the hover delay at %v", state.tabHoverDelayMS)
 	}

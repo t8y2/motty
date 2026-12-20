@@ -266,7 +266,7 @@ func (state *State) paintAboutSettings(page *settingsPage) {
 	}
 
 	page.groups(func() {
-		page.group("", func() {
+		page.group("", "", func() {
 			// The wordmark is a picture, so it keeps a slot the page paints
 			// once it is laid out, as the sidebar header does.
 			// A narrow page puts the copy button under the wordmark.
@@ -288,7 +288,7 @@ func (state *State) paintAboutSettings(page *settingsPage) {
 				page.button(hitAboutCopyInfo, copyAction, aiButtonOutline, false).Shrink(0)
 			})
 		})
-		page.group(m.About.InfoTitle, func() {
+		page.group("infoTitle", m.About.InfoTitle, func() {
 			page.tileBox(func() {
 				ui.TextSelectionArea(&state.settings.aboutSelection).FillWidth().Gap(10).Children(func() {
 					page.pair(func() {
@@ -306,10 +306,10 @@ func (state *State) paintAboutSettings(page *settingsPage) {
 		})
 		// The update controls change the copy the facts above describe, so they
 		// sit with it rather than among the application's other preferences.
-		page.group(m.About.UpdateTitle, func() {
+		page.group("updateTitle", m.About.UpdateTitle, func() {
 			state.paintUpdateRows(page)
 		})
-		page.group(m.About.CommunityTitle, func() {
+		page.group("communityTitle", m.About.CommunityTitle, func() {
 			page.tileBox(func() {
 				page.pair(func() {
 					page.linkCard(hitAboutQQ, aboutQQMark, m.About.QQ, m.About.QQDescription)
@@ -323,7 +323,7 @@ func (state *State) paintAboutSettings(page *settingsPage) {
 				})
 			})
 		})
-		page.group(m.About.ProjectTitle, func() {
+		page.group("projectTitle", m.About.ProjectTitle, func() {
 			page.tileBox(func() {
 				page.pair(func() {
 					page.linkCard(hitAboutRepo, aboutRepoMark, m.About.Repo, "")

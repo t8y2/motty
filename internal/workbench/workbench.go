@@ -1263,11 +1263,6 @@ type State struct {
 	// settingsManage is the dialog that lists a page's records, such as the
 	// proxy profiles.
 	settingsManage settingsManageUI
-	// settingsSubTabs is the sub-page this window shows in each category that
-	// has them; settingsSubTabsSaved is what the store holds, with the other
-	// windows' choices read back, and what a save writes.
-	settingsSubTabs      map[settingsCategory]settingsTab
-	settingsSubTabsSaved map[settingsCategory]settingsTab
 	// mcpViaShort says the MCP page is narrow, so the ways a client connects
 	// are named only HTTP and stdio.
 	mcpViaShort      bool

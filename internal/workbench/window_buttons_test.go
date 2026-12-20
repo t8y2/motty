@@ -30,7 +30,7 @@ func TestWindowButtonStyleStylesTheButtonsPersistsAndResets(t *testing.T) {
 	if got := reloaded.WindowControlsStyle().Appearance; got != app.WindowControlsAppearanceTrafficLights {
 		t.Fatalf("reloaded appearance = %v, want the traffic lights", got)
 	}
-	reloaded.restoreSettingsDefaults(settingsAppearance, settingsTabNone)
+	reloaded.restoreSettingsDefaults(settingsAppearance)
 	if reloaded.windowButtons != windowButtonsDesktop {
 		t.Fatalf("restoring Appearance's defaults left the window buttons at %v", reloaded.windowButtons)
 	}

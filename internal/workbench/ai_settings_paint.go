@@ -327,7 +327,7 @@ func (state *State) paintAIDefaultModelCard(page *settingsPage) {
 	}
 	cfg.defaultModelOptions = options
 	cfg.defaultModelKeys = keys
-	page.group(m.AIDefaultModelGroup, func() {
+	page.group("defaultModel", m.AIDefaultModelGroup, func() {
 		controlWidth := min(float32(320), max(float32(210), page.width*0.44), max(page.width-60, 0))
 		if len(options) == 0 {
 			page.lineWith(m.AIDefaultModelRow, m.AIDefaultModelDesc, controlWidth, func() {
@@ -360,19 +360,17 @@ func (state *State) paintAIDefaultModelCard(page *settingsPage) {
 func (state *State) paintAISettings(page *settingsPage) {
 	state.paintAISettingsHead(page)
 	page.groups(func() {
-		switch state.settingsSubTab() {
-		case settingsTabAIBehavior:
-			state.paintAIBehaviour(page)
-			state.paintAIInstructions(page)
-			state.paintAIHistory(page)
-		case settingsTabAISafety:
-			state.paintAISafety(page)
-		default:
-			state.paintAIDefaultModelCard(page)
-			state.paintAIProviders(page)
-			state.paintAICLIAuth(page)
-			state.paintAIModels(page)
-		}
+		page.section = sectionAIProviders
+		state.paintAIDefaultModelCard(page)
+		state.paintAIProviders(page)
+		state.paintAICLIAuth(page)
+		state.paintAIModels(page)
+		page.section = sectionAIBehavior
+		state.paintAIBehaviour(page)
+		state.paintAIInstructions(page)
+		state.paintAIHistory(page)
+		page.section = sectionAISafety
+		state.paintAISafety(page)
 	})
 }
 
@@ -380,7 +378,7 @@ func (state *State) paintAISettings(page *settingsPage) {
 // assistant.
 func (state *State) paintAIInstructions(page *settingsPage) {
 	m, cfg := state.messages.AISettings, &state.ai.cfg
-	page.group(m.Instructions, func() {
+	page.group("instructions", m.Instructions, func() {
 		ui.Column().Pad(18).Gap(10).Children(func() {
 			ui.Wrap(m.InstructionsDesc).FontSize(metrics.FontSizeS).LineHeight(18).Color(state.pal.muted)
 			ui.TextArea(&cfg.instructions, m.Instructions, m.InstructionsPH, ui.WithID(hitAIInstructions)).FillWidth().Height(144)
@@ -427,7 +425,7 @@ func (state *State) paintAIProviders(page *settingsPage) {
 	pal, m := state.pal, state.messages.AISettings
 	providers := state.ai.providers
 	if state.ai.storeErr != nil {
-		page.group(m.ProvidersTitle, func() {
+		page.group("providers", m.ProvidersTitle, func() {
 			page.aiText(settingsRowHeight, fmt.Sprintf(m.StoreErrorFmt, state.ai.storeErr.Error()), metrics.FontSizeS, gfx.WeightRegular, pal.danger)
 		})
 		return
@@ -435,7 +433,7 @@ func (state *State) paintAIProviders(page *settingsPage) {
 	count := min(len(providers), aiMaxProviderRows)
 	selected, hasSelected := state.aiSelectedProvider()
 	activeProvider, _ := state.aiDefaultModel()
-	page.group(m.ProvidersTitle, func() {
+	page.group("providers", m.ProvidersTitle, func() {
 		for index := 0; index < count; index++ {
 			provider := providers[index]
 			isSelected := hasSelected && provider.ID == selected.ID
@@ -570,14 +568,14 @@ func (state *State) paintAIModels(page *settingsPage) {
 	cfg := &state.ai.cfg
 	provider, ok := state.aiSelectedProvider()
 	if state.ai.storeErr != nil || !ok {
-		page.group(m.ModelsTitle, func() {
+		page.group("models", m.ModelsTitle, func() {
 			page.aiText(settingsRowHeight, m.ModelsNoProvider, metrics.FontSizeS, gfx.WeightRegular, pal.muted)
 		})
 		return
 	}
 	total, enabled := state.aiModelsOf(provider.ID)
 	status, failed := state.aiModelsStatus()
-	page.group(m.ModelsTitle, func() {
+	page.group("models", m.ModelsTitle, func() {
 		// Which provider, what it holds, and the probe & fetch buttons.
 		fetchLabel := m.ModelsRefresh
 		description := fmt.Sprintf(m.ModelsDescFmt, total, enabled)
@@ -940,7 +938,7 @@ func (state *State) declareAIMCPPortField() ui.Box {
 func (state *State) paintAIBehaviour(page *settingsPage) {
 	m := state.messages.AISettings
 	settings := &state.ai.settings
-	page.group(state.messages.SettingsSecChat, func() {
+	page.group("chat", state.messages.SettingsSecChat, func() {
 		lines := settings.contextLines
 		settingsChoiceRow(page, m.ContextLines, m.ContextLinesDesc, &lines, aiContextChoices[:], state.aiContextLabel,
 			func() { state.aiPut("ai.context_lines", strconv.Itoa(lines)) }, nil)
@@ -966,7 +964,7 @@ func (state *State) paintAIHistory(page *settingsPage) {
 	case state.ai.cfg.clearedDone:
 		description, color = m.ClearHistoryDone, pal.success
 	}
-	page.group(state.messages.SettingsSecHistory, func() {
+	page.group("history", state.messages.SettingsSecHistory, func() {
 		page.aiFrame(settingsRowHeight, m.History, m.HistoryDesc, pal.muted, func() { page.switchSlot(hitAISetHistory, settings.keepHistory, false, m.History) })
 		page.aiFrame(settingsRowHeight, m.ClearHistory, description, color, func() {
 			page.button(hitAISetClearHistory, m.ClearHistory, aiButtonDanger, state.ai.run != nil)
@@ -979,7 +977,7 @@ func (state *State) paintAIHistory(page *settingsPage) {
 func (state *State) paintAISafety(page *settingsPage) {
 	pal, m := state.pal, state.messages.AISettings
 	settings := &state.ai.settings
-	page.group(state.messages.SettingsSecRun, func() {
+	page.group("run", state.messages.SettingsSecRun, func() {
 		risk := settings.autoUpTo
 		settingsChoiceRow(page, m.AutoRun, m.AutoRunDesc, &risk, aiRiskChoices[:], state.aiRiskLabel,
 			func() { state.aiPut("ai.auto_up_to", aiRiskSetting(risk)) }, nil)
@@ -993,7 +991,7 @@ func (state *State) paintAISafety(page *settingsPage) {
 		})
 		state.paintAITargetLimit(page)
 	})
-	page.group(state.messages.SettingsSecPrivacy, func() {
+	page.group("privacy", state.messages.SettingsSecPrivacy, func() {
 		page.aiFrame(settingsRowHeight, m.Redact, m.RedactDesc, pal.muted, func() { page.switchSlot(hitAISetRedact, settings.redact, false, m.Redact) })
 	})
 }
@@ -1022,7 +1020,7 @@ func (state *State) paintAIMCP(page *settingsPage) {
 	// The switch is the HTTP service's, and says what it is doing now: off,
 	// running at its address, or why it could not start. The standalone server
 	// a client starts needs no switch here. The status takes the lines it needs.
-	page.group(m.MCPHTTPTitle, func() {
+	page.group("mcpHTTP", m.MCPHTTPTitle, func() {
 		status := m.MCPOff
 		if settings.mcpEnabled {
 			status = endpoint
@@ -1037,7 +1035,7 @@ func (state *State) paintAIMCP(page *settingsPage) {
 
 	// One client configuration at a time: through the running Motty's HTTP
 	// service, or a server the client starts itself.
-	page.group(m.MCPSecConnect, func() {
+	page.group("mcpConnect", m.MCPSecConnect, func() {
 		via := &state.ai.cfg.mcpVia
 		// The long names fit a wide page; a narrow one says only HTTP and stdio.
 		state.mcpViaShort = page.width < 640
@@ -1067,7 +1065,7 @@ func (state *State) paintAIMCP(page *settingsPage) {
 
 	// The two ways in have their own permissions, side by side so neither is
 	// taken for the other.
-	page.group(m.MCPSecPermissions, func() {
+	page.group("mcpPermissions", m.MCPSecPermissions, func() {
 		mode := settings.mcpMode
 		settingsChoiceRow(page, m.MCPMode, m.MCPModeDesc, &mode, aiMCPModeChoices[:], state.aiMCPModeLabel,
 			func() { state.applyAIMCPMode(mode) }, nil)
@@ -1083,7 +1081,7 @@ func (state *State) paintAIMCP(page *settingsPage) {
 		page.mcpHostTerminals(ready)
 	})
 
-	page.group(m.MCPSecScope, func() {
+	page.group("mcpScope", m.MCPSecScope, func() {
 		choices := agentHostModeChoices[:]
 		controlWidth := max(min(float32(300), max(float32(190), page.width*0.40)), settingsChoiceWidth(page, choices, state.agentHostModeLabel))
 		controlWidth = min(controlWidth, max(page.width-60, 0))
@@ -1091,7 +1089,7 @@ func (state *State) paintAIMCP(page *settingsPage) {
 		state.paintAgentTransferRoots(page)
 	})
 
-	page.group(m.MCPSecService, func() {
+	page.group("mcpService", m.MCPSecService, func() {
 		portDescription, portColor := m.MCPPortDesc, pal.muted
 		if state.ai.cfg.mcpPortError {
 			portDescription, portColor = m.MCPPortInvalidRow, pal.danger

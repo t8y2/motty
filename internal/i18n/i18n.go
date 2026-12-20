@@ -377,28 +377,19 @@ type Messages struct {
 	SettingsSecTransfer     string
 	SettingsSecDownload     string
 	// The page row of a list of the user's records, and its dialog.
-	SettingsManage         string
-	SettingsManageDone     string
-	SettingsManageNone     string
-	SettingsManageCountFmt string
-	// The sub-pages of the settings categories that have them.
-	SettingsTabTerminalDisplay     string
-	SettingsTabTerminalInput       string
-	SettingsTabTerminalBehavior    string
-	SettingsTabTerminalAssist      string
-	SettingsTabAIProviders         string
-	SettingsTabAIBehavior          string
-	SettingsTabAISafety            string
-	SettingsTabBackupSync          string
-	SettingsTabBackupScope         string
-	SettingsTabBackupFile          string
-	SettingsRestoreDefaultsTabBody string
-	// Shorter names of the sub-pages, for a strip too narrow for the full ones.
-	SettingsTabTerminalInputShort  string
-	SettingsTabTerminalAssistShort string
-	SettingsTabAIProvidersShort    string
-	SettingsTabAISafetyShort       string
-	// Section titles of the sub-pages.
+	SettingsManage                  string
+	SettingsManageDone              string
+	SettingsManageNone              string
+	SettingsManageCountFmt          string
+	SettingsNavResize               string
+	SettingsSectionTerminalDisplay  string
+	SettingsSectionTerminalInput    string
+	SettingsSectionTerminalBehavior string
+	SettingsSectionTerminalAssist   string
+	SettingsSectionAIProviders      string
+	SettingsSectionAIBehavior       string
+	SettingsSectionAISafety         string
+	// Settings section titles.
 	SettingsSecFont                          string
 	SettingsSecCursor                        string
 	SettingsSecLayout                        string

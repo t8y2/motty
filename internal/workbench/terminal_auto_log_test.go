@@ -18,7 +18,6 @@ func TestAutoOutputLogDeviceOptIn(t *testing.T) {
 	state := newTestState(t, options)
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsTerminal)
-	state.selectSettingsTab(settingsTabTerminalBehavior)
 	state.Click(hitAutoLog)
 	if state.autoLog.Enabled {
 		t.Fatal("cancel enabled logging")
@@ -39,7 +38,7 @@ func TestAutoOutputLogDeviceOptIn(t *testing.T) {
 	if !restored.autoLog.Enabled || restored.autoLog.Directory != dir {
 		t.Fatal("opt-in did not survive restart")
 	}
-	restored.restoreSettingsDefaults(settingsTerminal, settingsTabTerminalBehavior)
+	restored.restoreSettingsDefaults(settingsTerminal)
 	if restored.autoLog.Enabled || restored.autoLog.Directory != "" {
 		t.Fatal("reset kept logging enabled")
 	}

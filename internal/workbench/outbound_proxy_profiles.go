@@ -457,7 +457,7 @@ func (state *State) paintProxyProfileSettings(page *settingsPage) {
 // with Edit and Delete, and the way to add one.
 func (state *State) declareProxyProfileRows(page *settingsPage) {
 	m := state.messages.ProxyProfiles
-	page.group("", func() {
+	page.group("", "", func() {
 		for index, entry := range state.proxyProfiles {
 			uses := m.UsedByNone
 			if count := state.proxyProfileUses(entry.ID); count > 0 {

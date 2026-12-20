@@ -22,7 +22,7 @@ func (state *State) paintApplicationThemeSettings(page *settingsPage) {
 	if state.appearanceMode != appearanceCustom {
 		return
 	}
-	page.group(state.messages.Themes.InterfaceColors, func() {
+	page.group("interfaceColors", state.messages.Themes.InterfaceColors, func() {
 		for index := range applicationPrimaryColors {
 			state.paintApplicationColor(page, index)
 		}

@@ -568,6 +568,10 @@ func (state *State) scrollSettings(event gfx.ScrollEvent) gfx.EventResult {
 	if event.Pages != 0 {
 		step = event.StepYIn(1, view.pageView)
 	}
+	if step != 0 && view.jumpLocked {
+		state.settingsScroll = view.pageShown
+		setSettingsTarget(view, "", false, false)
+	}
 	before := state.settingsScroll
 	state.settingsScroll = min(max(before+step, 0), max(state.settingsContent-view.pageView, 0))
 	if state.settingsScroll != before {
@@ -632,17 +636,19 @@ func (state *State) settingsScrollKey(event gfx.KeyEvent) (gfx.EventResult, bool
 	default:
 		return gfx.EventResult{}, false
 	}
-	// Only a key that scrolls the page ends a focus being brought into view:
-	// the page then goes on from where it is shown, not from the reveal's aim.
-	if state.settings.revealing {
+	// A key interrupts both a jump and a focus reveal at the same visible offset.
+	interrupted := view.jumpLocked || view.revealing
+	if interrupted {
 		if relative {
 			scroll += view.pageShown - before
 		}
+		if view.jumpLocked {
+			setSettingsTarget(view, "", false, false)
+		}
 		state.endSettingsReveal()
-		before = state.settingsScroll
 	}
 	state.settingsScroll = min(max(scroll, 0), maxScroll)
-	if state.settingsScroll == before {
+	if !interrupted && state.settingsScroll == before {
 		return gfx.EventResult{Handled: true}, true
 	}
 	view.pageMotion = gfx.Motion{}
@@ -1200,6 +1206,9 @@ func (state *State) settingsNetworkProxyLabel(mode networkProxyMode) string {
 func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	if state.modal != modalNone || state.activeSection != sectionSettings {
 		return gfx.EventResult{}, false
+	}
+	if result, handled := settingsNavigationKey(state, event); handled {
+		return result, true
 	}
 	if result, handled := state.settingsDemoKey(event); handled {
 		return result, true

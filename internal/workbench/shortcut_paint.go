@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"strconv"
+
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -163,13 +165,13 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 			if state.globalToggleError != "" {
 				description = state.globalToggleError
 			}
-			page.group(messages.ShortcutsGlobalGroup, func() {
+			page.group("global", messages.ShortcutsGlobalGroup, func() {
 				page.actionRow(messages.ShortcutGlobalToggle, description, false,
 					components.ButtonAction{ID: hitShortcutGlobalToggle, Label: state.globalToggleLabel(), Variant: components.ButtonDefault})
 			})
 		}
 		if primaryModifier == gfx.ModifierMeta {
-			page.group(messages.ShortcutsDesktopGroup, func() {
+			page.group("desktop", messages.ShortcutsDesktopGroup, func() {
 				page.toggleRow(messages.ShortcutsDesktopCommandCtrl, messages.ShortcutsDesktopCommandCtrlDesc, !state.desktopCommandCtrlOff, hitShortcutDesktopCtrl)
 				// What Command+C and the like reach the remote as, one chord a
 				// row, as the completion keys are listed below. The keys are key
@@ -185,7 +187,7 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 				}
 			})
 		}
-		page.group("", func() {
+		page.group("", "", func() {
 			page.toggleRow(messages.ShortcutsTerminalPriority, messages.ShortcutsTerminalPriorityDescription, state.terminalShortcutPriority, hitShortcutPriority)
 			if state.closeTabCtrlW() {
 				page.toggleRow(messages.ShortcutsCtrlWCloseTab, messages.ShortcutsCtrlWCloseTabDescription, state.terminalCtrlWCloseTab, hitShortcutCtrlWCloseTab)
@@ -209,7 +211,7 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 			}
 		}
 		filter, shown := state.shortcutFilterText(), false
-		for _, group := range shortcutGroups {
+		for i, group := range shortcutGroups {
 			any := false
 			for _, action := range group.actions {
 				if state.shortcutMatches(action, filter) {
@@ -221,7 +223,7 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 				continue
 			}
 			shown = true
-			page.groupAt("\x00shortcuts-"+group.title(state), group.title(state), func() {
+			page.groupAt("shortcut-"+strconv.Itoa(i), "", group.title(state), func() {
 				for _, action := range group.actions {
 					if !state.shortcutMatches(action, filter) {
 						continue
@@ -234,7 +236,7 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 		if !shown {
 			ui.Text(messages.ShortcutsFilterNone).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(18).MarginSides(0, 0, 16, 0)
 		}
-		page.group(messages.Completion.KeysGroup, func() {
+		page.group("completionKeys", messages.Completion.KeysGroup, func() {
 			for _, help := range state.completionKeys() {
 				page.line(help.label, help.description, 180).Children(func() {
 					ui.Text(help.keys).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(21)

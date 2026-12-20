@@ -54,16 +54,24 @@ type settingsEntry struct {
 	// anchor is the text the page paints where the entry lives (a row's name or
 	// a group's title), which is what a result scrolls to.
 	anchor string
-	// tab is the sub-page of the category the entry lives on, for a category
-	// that has them.
-	tab settingsTab
 }
 
 // settingsUI is the state of searching, and of scrolling to a result.
 type settingsUI struct {
-	search text.Editor
-	// tabChoice is what the strip of the shown category's sub-pages binds to.
-	tabChoice settingsTab
+	search           text.Editor
+	expanded         bool
+	branch, groupKey string
+	// Only explicit navigation choices are saved. Scrolling follows the visible card.
+	navPrefs       savedSettingsNav
+	navTokens      map[string]int
+	split          ui.SplitterState
+	splitShown     float32
+	splitDirty     bool
+	folded         string
+	revealGroup    bool
+	lastPageOffset float32
+	visibleGroup   string
+	jumpLocked     bool
 	// searchField is the page text field over search, bound when first declared.
 	// searchKey is its key handler, kept so the field gets the same function on
 	// every paint.
@@ -83,13 +91,12 @@ type settingsUI struct {
 	// the search has not moved into the list yet.
 	selected int
 
-	// jump is the anchor the next paint scrolls to; jumped says it has, so one
-	// more paint follows. locate is the anchor the page rings as the result it
+	// jump is the anchor the next paint scrolls to. locate is the anchor the page rings as the result it
 	// reached: it stays while the results are up and becomes a timed flash once
 	// one opens. locateUntil is when that flash ends and locateArmed that its
 	// frame has been asked for.
 	jump         string
-	jumped       bool
+	targetGroup  bool
 	locate       string
 	locateSticky bool
 	locateArmed  bool
@@ -176,8 +183,7 @@ func (state *State) settingsSearching() bool {
 		view.built, view.count, view.raw = false, 0, ""
 		if was {
 			view.selected = -1
-			view.jump, view.locate = "", ""
-			view.locateSticky, view.locateArmed, view.locateUntil = false, false, 0
+			setSettingsTarget(view, "", false, false)
 			view.navScroll, view.navMotion = 0, gfx.Motion{}
 			state.revealSettingsCategory()
 		}
@@ -187,8 +193,7 @@ func (state *State) settingsSearching() bool {
 	// A new query starts the list over: no row is chosen, the page keeps the
 	// setting it was on, and the list shows the first matches.
 	view.selected = -1
-	view.jump, view.locate = "", ""
-	view.locateSticky, view.locateArmed, view.locateUntil = false, false, 0
+	setSettingsTarget(view, "", false, false)
 	view.navScroll = 0
 	view.navMotion = gfx.Motion{}
 	terms := strings.Fields(query)
@@ -214,16 +219,6 @@ func (state *State) settingsSearching() bool {
 func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	m, tools, ai := state.messages, state.messages.Tools, state.messages.AISettings
 	m2 := state.messages.Autofill
-	// tab is the sub-page the entries added next live on; it is set before
-	// the entries of a category that has sub-pages, and put back after.
-	tab := settingsTabNone
-	inner := add
-	add = func(entry settingsEntry) {
-		if entry.tab == settingsTabNone {
-			entry.tab = tab
-		}
-		inner(entry)
-	}
 	row := func(category settingsCategory, label, description string) {
 		add(settingsEntry{category: category, label: label, description: description, anchor: label})
 	}
@@ -342,8 +337,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	for _, help := range state.completionKeys() {
 		row(settingsShortcuts, help.label, help.keys+" "+help.description)
 	}
-	// Terminal, in the order and on the sub-pages its page shows them.
-	tab = settingsTabTerminalDisplay
+	// Terminal, in page order.
 	group(settingsTerminal, tools.SchemeGroup, tools.SchemeGroup, tools.SchemeDescription)
 	group(settingsTerminal, m.SettingsSecFont, m.SettingsSecFont, "")
 	row(settingsTerminal, m.SettingsTerminalFontSize, "")
@@ -367,8 +361,6 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.BgEnabled, "")
 	row(settingsTerminal, tools.BgHideApplication, tools.BgHideApplicationDescription)
 	row(settingsTerminal, tools.BgVisibility, "")
-
-	tab = settingsTabTerminalInput
 	group(settingsTerminal, m.SettingsSecKeyboard, m.SettingsSecKeyboard, "")
 	row(settingsTerminal, m.SettingsTerminalOption, m.SettingsTerminalOptionDescription)
 	if platformPastesOnCtrlV() {
@@ -385,8 +377,6 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.PasteConfirmRow, tools.PasteConfirmDescription)
 	row(settingsTerminal, m.PasteReview.Interval, m.PasteReview.IntervalDescription)
 	row(settingsTerminal, tools.PasteImageRow, tools.PasteImageDescription)
-
-	tab = settingsTabTerminalBehavior
 	group(settingsTerminal, m.SettingsSecTabs, m.SettingsSecTabs, "")
 	row(settingsTerminal, tools.TabTitleRow, tools.TabTitleDescription)
 	row(settingsTerminal, m.SettingsTabDoubleClick, "")
@@ -423,8 +413,6 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, m.FindSettings.Background, "")
 	row(settingsTerminal, m.FindSettings.Opacity, "")
 	row(settingsTerminal, m.FindSettings.Origin, "")
-
-	tab = settingsTabTerminalAssist
 	group(settingsTerminal, m.Completion.Group, m.Completion.Group, "")
 	row(settingsTerminal, state.messages.History.SuggestRow, state.messages.History.SuggestDescription)
 	row(settingsTerminal, m.Completion.TabCycleRow, m.Completion.TabCycleDescription)
@@ -437,7 +425,6 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, m2.Row, m2.RowDescription)
 	rowSearch(settingsTerminal, m.Triggers.Group, m.Triggers.Description, "trigger triggers iTerm2")
 	row(settingsTerminal, tools.PasswordHintRow, tools.PasswordHintDescription)
-	tab = settingsTabNone
 
 	for _, title := range []string{m.SettingsSecHostDefaults, m.SettingsSecReliability, m.SettingsSecLifecycle, m.SettingsSecProxy, m.SettingsSecSSH, m.SettingsSecX11} {
 		group(settingsConnection, title, title, "")
@@ -545,12 +532,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsFiles, tools.FilesParallel, "")
 	row(settingsFiles, tools.FilesKeepTimes, tools.FilesKeepTimesDescription)
 	row(settingsFiles, tools.FilesLocalDoubleClick, tools.FilesOpenInMotty+" "+tools.FilesOpenLocally+" "+tools.FilesDoubleClickUpload)
-
-	tab = settingsTabAIProviders
 	rowSearch(settingsAssistant, ai.AIDefaultModelRow, ai.AIDefaultModelDesc, ai.AIDefaultModelGroup)
 	row(settingsAssistant, ai.ProvidersTitle, ai.Description)
 	row(settingsAssistant, ai.ModelsTitle, "")
-	tab = settingsTabAIBehavior
 	group(settingsAssistant, m.SettingsSecChat, m.SettingsSecChat, "")
 	row(settingsAssistant, ai.ContextLines, ai.ContextLinesDesc)
 	row(settingsAssistant, ai.SendKey, "")
@@ -558,14 +542,12 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsAssistant, m.SettingsSecHistory, m.SettingsSecHistory, "")
 	row(settingsAssistant, ai.History, ai.HistoryDesc)
 	row(settingsAssistant, ai.ClearHistory, ai.ClearHistoryDesc)
-	tab = settingsTabAISafety
 	group(settingsAssistant, m.SettingsSecRun, m.SettingsSecRun, "")
 	row(settingsAssistant, ai.AutoRun, ai.AutoRunDesc)
 	row(settingsAssistant, ai.MaxSteps, ai.MaxStepsDesc)
 	row(settingsAssistant, ai.TargetLimit, ai.TargetLimitDesc)
 	group(settingsAssistant, m.SettingsSecPrivacy, m.SettingsSecPrivacy, "")
 	row(settingsAssistant, ai.Redact, ai.RedactDesc)
-	tab = settingsTabNone
 
 	group(settingsMCP, ai.MCPHTTPTitle, ai.MCPHTTPTitle, "")
 	row(settingsMCP, ai.MCPEnable, ai.MCPEnableDesc)
@@ -595,16 +577,11 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsSecurity, m.SessionLogs.ClearAll, m.SessionLogs.ClearAllPrompt)
 	row(settingsSecurity, m.SettingsVault, m.SettingsVaultEmpty)
 
-	tab = settingsTabBackupSync
 	group(settingsBackup, tools.BackupGroupSync, tools.BackupGroupSync, "")
 	row(settingsBackup, tools.SyncRow, tools.SyncRowNone)
 	group(settingsBackup, m.SettingsSecSyncStatus, m.SettingsSecSyncStatus, "")
 	row(settingsBackup, tools.SyncAuto, tools.SyncAutoDescription)
 	row(settingsBackup, tools.SyncRunRow, tools.SyncRunNever)
-	tab = settingsTabBackupFile
-	group(settingsBackup, tools.BackupGroupFile, tools.BackupGroupFile, "")
-	row(settingsBackup, tools.BackupExportRow, tools.BackupExportDescription)
-	tab = settingsTabBackupScope
 	group(settingsBackup, tools.SyncScopeGroup, tools.SyncScopeGroup, tools.SyncScopeDescription)
 	for _, entry := range [...]struct{ label, description string }{
 		{tools.SyncScopeHosts, tools.SyncScopeHostsDescription},
@@ -622,7 +599,8 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	} {
 		row(settingsBackup, entry.label, entry.description)
 	}
-	tab = settingsTabNone
+	group(settingsBackup, tools.BackupGroupFile, tools.BackupGroupFile, "")
+	row(settingsBackup, tools.BackupExportRow, tools.BackupExportDescription)
 
 	about := m.About
 	facts := aboutFacts()
@@ -661,15 +639,11 @@ func (state *State) previewSettingsResult(index int) {
 	// page's own filter would hide the row the result names.
 	state.closeSettingsSheet()
 	state.clearShortcutFilter()
-	if state.settingsCategory != entry.category || state.settingsSubTab() != entry.tab {
+	if state.settingsCategory != entry.category {
 		state.selectSettingsCategory(entry.category)
-		state.previewSettingsTab(entry.tab)
 		state.settingsScroll = previous
 	}
-	view.jump = entry.anchor
-	view.locate = entry.anchor
-	view.locateSticky = true
-	view.locateArmed, view.locateUntil = false, 0
+	setSettingsTarget(view, entry.anchor, false, true)
 	state.revealSettingsResult()
 }
 
@@ -690,7 +664,7 @@ func (state *State) openSettingsResult() {
 	state.closeSettingsSheet()
 	state.clearShortcutFilter()
 	state.selectSettingsCategory(entry.category)
-	state.selectSettingsTab(entry.tab)
+
 	// A setting with a demo opens with it playing: what the search found is
 	// shown, not only named. Any other result closes the demo that was open.
 	state.closeSettingsDemo()
@@ -700,10 +674,15 @@ func (state *State) openSettingsResult() {
 		// moving it from there closes the demo.
 		state.settings.demo.focus = hitSettingsSearch
 	}
-	view.jump = entry.anchor
-	view.locate = entry.anchor
-	view.locateSticky = false
+	setSettingsTarget(view, entry.anchor, false, false)
+}
+
+// setSettingsTarget replaces the pending jump and highlight, or clears both for an empty anchor.
+func setSettingsTarget(view *settingsUI, anchor string, group, sticky bool) {
+	view.jump, view.locate = anchor, anchor
+	view.targetGroup, view.locateSticky = group, sticky
 	view.locateArmed, view.locateUntil = false, 0
+	view.jumpLocked, view.revealGroup = false, false
 }
 
 // clearSettingsSearch empties the box and puts the category list back, leaving
@@ -714,8 +693,7 @@ func (state *State) clearSettingsSearch() {
 	view.built, view.count, view.raw = false, 0, ""
 	view.selected = -1
 	view.empty = ""
-	view.jump, view.locate = "", ""
-	view.locateSticky, view.locateArmed, view.locateUntil = false, false, 0
+	setSettingsTarget(view, "", false, false)
 	view.navScroll, view.navMotion = 0, gfx.Motion{}
 	state.revealSettingsCategory()
 }
@@ -766,7 +744,26 @@ func (state *State) clickSettingsCategory(id gfx.ID) bool {
 	case id == hitSettingsSearch:
 		return true // pressing the box only focuses it
 	case id.Scope() == hitSettingsResultList:
-		state.previewSettingsResult(item(id))
+		state.settings.selected = item(id)
+		state.openSettingsResult()
+		return true
+	case id.Scope() == hitSettingsGroup || id.Scope() == hitSettingsBranch:
+		view := &state.settings
+		index := settingsNavIndex(view.declared.navRows, id)
+		if index < 0 {
+			return true
+		}
+		group := view.declared.navRows[index].group
+		if id.Scope() == hitSettingsBranch && view.branch == group.section {
+			view.branch, view.folded = "", group.section
+			rememberSettingsNav(state)
+			return true
+		}
+		view.folded = ""
+		selectSettingsGroup(view, group)
+		rememberSettingsNav(state)
+		state.closeSettingsDemo()
+		setSettingsTarget(view, group.key, true, false)
 		return true
 	case id.Scope() == hitSettingsCategoryList:
 		// Choosing a category leaves the search. The category a sheet covers
@@ -776,8 +773,15 @@ func (state *State) clickSettingsCategory(id gfx.ID) bool {
 			state.closeSettingsSheet()
 			return true
 		}
+		if category == state.settingsCategory && !state.settingsSearching() && category != settingsAbout {
+			state.settings.expanded = !state.settings.expanded
+			state.settings.revealGroup = state.settings.expanded
+			rememberSettingsNav(state)
+			return true
+		}
 		state.clearSettingsSearch()
 		state.selectSettingsCategory(category)
+		rememberSettingsNav(state)
 		state.settingsScroll = 0
 		state.settings.pageMotion = gfx.Motion{}
 		return true
@@ -860,9 +864,6 @@ func (page *settingsPage) searchResultRow(index int, id gfx.ID, entry settingsEn
 	row := ui.Row().Height(settingsNavResultHeight).Shrink(0).MarginX(12).
 		PadSides(0, 10, 0, 12).Gap(12).Items(ui.Center).Radius(radius.control).Background(background)
 	category := page.state.settingsCategoryName(entry.category)
-	if entry.tab != settingsTabNone {
-		category += " › " + page.state.settingsTabLabel(entry.tab)
-	}
 	page.hitOn(row, id, entry.label, gfx.HitOptions{
 		Role: gfx.RoleMenuItem, Selected: selected, SkipTab: true, SkipFocus: true,
 		Description: category, PosInSet: int32(index + 1), SetSize: int32(page.state.settings.count),
@@ -898,8 +899,7 @@ func (state *State) paintSettingsLocate(canvas *gfx.Canvas, page *settingsPage) 
 			canvas.RequestFrameIn(settingsLocateHold)
 		}
 		if now >= view.locateUntil {
-			view.locate = ""
-			view.locateArmed, view.locateUntil = false, 0
+			setSettingsTarget(view, "", false, false)
 			return
 		}
 	}

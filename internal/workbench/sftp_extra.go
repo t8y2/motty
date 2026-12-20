@@ -519,18 +519,18 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 	downloadDescription, downloadActions := state.sftpFilesDownloadSetting()
 	sec := state.messages
 	page.groups(func() {
-		page.group(sec.SettingsSecSFTPPanel, func() {
+		page.group("sftpPanel", sec.SettingsSecSFTPPanel, func() {
 			page.toggleRow(m.FilesPanelAutoOpen, "", state.sftpPanelAutoOpen, hitSettingsPanelAutoOpen)
 			page.demoToggleRow(settingsDemoFollow, m.FilesFollow, m.FilesFollowDescription, !state.sftpFollowOff, hitSettingsFollowToggle)
 			page.demoToggleRow(settingsDemoTerminalFollow, m.FilesTerminalFollow, m.FilesTerminalFollowDescription, state.sftpTerminalFollow, hitSettingsTerminalFollowToggle)
 			page.actionRow(m.FilesFollowSetup, m.FilesFollowSetupDescription, false,
 				components.ButtonAction{ID: hitSettingsFollowSetup, Label: m.FilesFollowSetupCopy, Variant: components.ButtonDefault})
 		})
-		page.group(sec.SettingsSecDualPane, func() {
+		page.group("dualPane", sec.SettingsSecDualPane, func() {
 			page.toggleRow(m.FilesDirectoryTree, "", state.sftpDirectoryTree, hitSettingsDirectoryTree)
 			page.toggleRow(m.FilesPinnedTab, m.FilesPinnedTabDescription, state.sftpPinnedTab, hitSettingsPinnedSFTPTab)
 		})
-		page.group(sec.SettingsSecFileList, func() {
+		page.group("fileList", sec.SettingsSecFileList, func() {
 			settingsPictureRow(page, hitSettingsPicturePath, m.FilesPathStyle, m.FilesPathDescription, &state.sftpPathInput, settingsPathChoices[:], state.settingsPathLabel,
 				settingsPictureCard, state.picturePath, func() { state.save() })
 			page.actionRow(m.FilesColumns, state.sftpFilesColumnsSummary(), false,
@@ -547,7 +547,7 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 				})
 			})
 		})
-		page.group(sec.SettingsSecEditor, func() {
+		page.group("editor", sec.SettingsSecEditor, func() {
 			state.paintEditorSetting(page)
 			if state.customEditorSettingVisible() {
 				path := state.customEditorPath
@@ -572,7 +572,7 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 				page.actionRow(m.FilesCustomEditor, description, false, actions...)
 			}
 		})
-		page.group(sec.SettingsSecTransfer, func() {
+		page.group("transfer", sec.SettingsSecTransfer, func() {
 			page.toggleRow(m.FilesTransferAutoOpen, "", !state.sftpTransferAutoOpenOff, hitSettingsTransferAutoOpen)
 			page.toggleRow(m.FilesClearCompleted, m.FilesClearCompletedDescription, state.sftpClearCompleted, hitSettingsClearCompleted)
 			settingsChoiceRow(page, m.FilesParallel, "", &state.sftpParallel, settingsParallelChoices[:], state.settingsParallelLabel,
@@ -580,7 +580,7 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 			page.toggleRow(m.FilesKeepTimes, m.FilesKeepTimesDescription, !state.sftpKeepTimesOff, hitSettingsKeepTimesToggle)
 			page.toggleRow(m.FilesDropRZ, m.FilesDropRZDescription, !state.sftpDropRZOff, hitSettingsDropRZ)
 		})
-		page.group(sec.SettingsSecDownload, func() {
+		page.group("download", sec.SettingsSecDownload, func() {
 			page.actionRow(m.FilesDownloadDirectory, downloadDescription, false, downloadActions...)
 			if state.sftpDownloadDirectory != "" {
 				page.toggleRow(m.FilesReceiveQuiet, m.FilesReceiveQuietDescription, state.terminalReceiveQuiet, hitSettingsReceiveQuiet)
