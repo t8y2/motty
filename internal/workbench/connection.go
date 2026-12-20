@@ -793,6 +793,7 @@ const (
 	modalCopyCredentialConfirm
 	modalSSHUsername
 	modalX11Access
+	modalDesktopSecurity
 )
 
 // tone colors a session's headline.
@@ -1832,6 +1833,8 @@ func (state *State) tellFailure(session *Session, status sshconn.Status) {
 			t.say("", state.vncKeyDescription(status.HostKey))
 		} else if status.HostKey.Type == spiceCertificateType {
 			t.say("", state.spiceCertificateDescription(status.HostKey))
+		} else if status.HostKey.Type == vncCertificateType {
+			t.say("", state.vncCertificateDescription(status.HostKey))
 		} else {
 			t.say("", fmt.Sprintf(m.ConnChangedBodyFmt, status.HostKey.Address))
 		}
@@ -1841,7 +1844,7 @@ func (state *State) tellFailure(session *Session, status sshconn.Status) {
 		}
 		t.say("", fmt.Sprintf(m.ConnChangedPresented, status.HostKey.Fingerprint))
 		t.say("", "")
-		if status.HostKey.Type == vncServerKeyType || status.HostKey.Type == rdpCertificateType || status.HostKey.Type == spiceCertificateType {
+		if vncIdentityKind(status.HostKey.Type) || status.HostKey.Type == rdpCertificateType || status.HostKey.Type == spiceCertificateType {
 			t.say(sgrMuted, m.HostKeyForgetHint)
 		} else {
 			t.say(sgrMuted, fmt.Sprintf(m.ConnChangedHintFmt, status.HostKey.File))
@@ -1862,7 +1865,11 @@ func (state *State) tellFailure(session *Session, status sshconn.Status) {
 		}
 		state.sayEndSummary(session, sgrFail, m.ConnAuthFailed)
 	default:
-		state.sayEndSummary(session, sgrFail, fmt.Sprintf(m.ConnFailedFmt, status.Err))
+		if description := state.vncFailureDescription(status.Err); description != "" {
+			state.sayEndSummary(session, sgrFail, fmt.Sprintf(m.ConnFailedFmt, description))
+		} else {
+			state.sayEndSummary(session, sgrFail, fmt.Sprintf(m.ConnFailedFmt, status.Err))
+		}
 	}
 	if status.ProbeRefused && session.host.interactiveOnly() && !t.probeRefusalTold {
 		t.say(sgrWarn, m.ConnProbeRefused)
@@ -1954,6 +1961,8 @@ func (state *State) showNextPrompt() {
 				state.hostKeyDescription = state.spiceCertificateDescription(session.hostKey)
 			} else if session.hostKey.Type == vncServerKeyType {
 				state.hostKeyDescription = state.vncKeyDescription(session.hostKey)
+			} else if session.hostKey.Type == vncCertificateType {
+				state.hostKeyDescription = state.vncCertificateDescription(session.hostKey)
 			} else if session.hostKey.Changed {
 				state.hostKeyDescription = fmt.Sprintf(state.messages.HostKeyChangedDescriptionFmt, session.hostKey.Address)
 			}

@@ -239,6 +239,8 @@ type mergeKey struct {
 	viaSSH   bool
 	label    string
 	group    string
+
+	vncAuthOnly bool
 }
 
 func mergeKeyOf(host Host) mergeKey {
@@ -248,6 +250,9 @@ func mergeKeyOf(host Host) mergeKey {
 	}
 	if host.Protocol != protocolSerial {
 		key.user, key.port, key.viaSSH = host.User, host.Port, host.ViaSSH
+	}
+	if host.Protocol == protocolVNC {
+		key.vncAuthOnly = host.VNCAuthOnly
 	}
 	return key
 }

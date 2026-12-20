@@ -73,6 +73,8 @@ type desktopRequest struct {
 	// server reached on that gateway's loopback. A jump route leaves it false:
 	// the account is the desktop's there.
 	ViaSSH bool
+	// VNCUser is the saved desktop account, separate from any SSH login.
+	VNCUser string
 	// Ask is called when the server wants a password; see desktop.Options.
 	Ask            func() (string, error)
 	Notify         func()
@@ -84,10 +86,21 @@ type desktopRequest struct {
 	// LockKeys is which of this computer's lock keys are on when the connection
 	// opens; see desktop.Options.LockKeys.
 	LockKeys desktop.LockKeys
-	// Verify decides on the certificate an RDP server presents; see
+	// Verify decides on the certificate a desktop server presents; see
 	// desktop.Options.VerifyCertificate.
 	Verify          func(address string, der []byte) error
 	VerifyServerKey func(address string, publicKeyDER []byte) error
+}
+
+// A same-machine tunnel owns Host.User. A jump route leaves it to the desktop.
+func (request *desktopRequest) desktopUsername() string {
+	if request.VNCUser != "" {
+		return request.VNCUser
+	}
+	if request.ViaSSH {
+		return ""
+	}
+	return request.Host.User
 }
 
 // desktopKeepAliveConfig translates the configured idle duration into
@@ -138,6 +151,7 @@ type desktopConn struct {
 	certs        *pins.Store
 	identityFile string
 	trusted      map[string]bool
+	verifiedKey  sshconn.HostKeyInfo
 	certAnswers  chan certReply
 	certAsking   bool
 	certAsked    int
@@ -187,7 +201,7 @@ func (conn *desktopConn) endpoint() sshconn.Endpoint {
 // certReply is the user's answer to a certificate question.
 type certReply struct{ accept, save bool }
 
-// verifyCertificate is the question an RDP server's certificate raises
+// verifyCertificate is the question a desktop server's certificate raises
 // mid-handshake. A certificate the user trusted before, as the same server,
 // passes; a new one, or a changed one, waits for the user, and a refusal ends
 // the connection. It blocks until the question is answered or the connection
@@ -195,6 +209,9 @@ type certReply struct{ accept, save bool }
 func (conn *desktopConn) verifyCertificate(address string, der []byte) error {
 	if conn.request.Host.Protocol == protocolSPICE {
 		return conn.verifyIdentity(pins.Endpoint{Protocol: pins.SPICE, Address: address}, spiceCertificateType, der)
+	}
+	if conn.request.Host.Protocol == protocolVNC {
+		return conn.verifyIdentity(pins.Endpoint{Protocol: pins.VNC, Address: address}, vncCertificateType, der)
 	}
 	return conn.verifyIdentity(pins.Endpoint{Protocol: pins.RDP, Address: address}, rdpCertificateType, der)
 }
@@ -206,12 +223,14 @@ func (conn *desktopConn) verifyServerKey(address string, publicKeyDER []byte) er
 func (conn *desktopConn) verifyIdentity(endpoint pins.Endpoint, keyType string, der []byte) error {
 	fingerprint := pins.Fingerprint(der)
 	trustedName := endpoint.String() + "\x00" + fingerprint
+	info := sshconn.HostKeyInfo{Address: endpoint.Address, Type: keyType, Fingerprint: fingerprint, File: conn.identityFile}
 	conn.mu.Lock()
-	known := conn.trusted[trustedName]
-	conn.mu.Unlock()
-	if known {
+	if conn.trusted[trustedName] {
+		conn.verifiedKey = info
+		conn.mu.Unlock()
 		return nil
 	}
+	conn.mu.Unlock()
 	var previous string
 	if conn.certs != nil {
 		pinned, err := conn.certs.Lookup(endpoint)
@@ -221,12 +240,12 @@ func (conn *desktopConn) verifyIdentity(endpoint pins.Endpoint, keyType string, 
 		if pinned == fingerprint {
 			conn.mu.Lock()
 			conn.trusted[trustedName] = true
+			conn.verifiedKey = info
 			conn.mu.Unlock()
 			return nil
 		}
 		previous = pinned
 	}
-	info := sshconn.HostKeyInfo{Address: endpoint.Address, Type: keyType, Fingerprint: fingerprint, File: conn.identityFile}
 	if previous != "" {
 		info.Known = []string{previous}
 		if conn.request.Host.Protocol == protocolVNC {
@@ -272,8 +291,15 @@ func (conn *desktopConn) verifyIdentity(endpoint pins.Endpoint, keyType string, 
 	}
 	conn.mu.Lock()
 	conn.trusted[trustedName] = true
+	conn.verifiedKey = info
 	conn.mu.Unlock()
 	return nil
+}
+
+func (conn *desktopConn) verifiedServerIdentity() sshconn.HostKeyInfo {
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	return conn.verifiedKey
 }
 
 // rdpCertificateType is what the host-key dialog calls an RDP server's key.
@@ -283,6 +309,12 @@ const rdpCertificateType = "RDP certificate (X.509)"
 const spiceCertificateType = "SPICE certificate (X.509)"
 
 const vncServerKeyType = "VNC server key (RSA)"
+
+const vncCertificateType = "VNC certificate (X.509)"
+
+func vncIdentityKind(kind string) bool {
+	return kind == vncServerKeyType || kind == vncCertificateType
+}
 
 // startDirect begins dialing the VNC server.
 func (conn *desktopConn) startDirect() { go conn.run() }
@@ -366,6 +398,11 @@ func (conn *desktopConn) run() {
 	var session desktop.Session
 	var err error
 	for {
+		// Trust survives an authentication retry, but the displayed identity
+		// must come from this handshake, which may use a different security mode.
+		conn.mu.Lock()
+		conn.verifiedKey = sshconn.HostKeyInfo{}
+		conn.mu.Unlock()
 		session, err = conn.open(conn.ctx, conn.request)
 		if !isDesktopAuthFailure(err) || conn.ctx.Err() != nil {
 			break
@@ -696,6 +733,7 @@ func (state *State) newDesktopConn(session *Session, host Host, target desktopTa
 				// an SSH tunnel, and password-only VNC still uses its legacy secret.
 				// The password is requested after server identity verification.
 				conn.credentialUser = account
+				conn.request.VNCUser = account
 			}
 		}
 	}

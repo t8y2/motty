@@ -165,6 +165,18 @@ type Info struct {
 	// server: false for a plain VNC connection, true through an SSH tunnel's or
 	// RDP's own encryption.
 	Encrypted bool
+	// ProtocolEncrypted excludes protection supplied by an outer SSH tunnel.
+	ProtocolEncrypted bool
+	// Security and Authentication describe the negotiated protocol mode and
+	// authentication (none, vnc-password or user-password for VNC).
+	Security, Authentication string
+	// Cipher names the negotiated TLS suite or authentication cipher. An
+	// authentication-only cipher does not imply an encrypted desktop session.
+	Cipher, TLSVersion string
+	// SecurityTypes lists the modes offered in this connection. SecuritySubtypes
+	// lists only VeNCrypt subtypes actually obtained after selecting VeNCrypt.
+	// The backend prepares these strings during connection, before painting.
+	SecurityTypes, SecuritySubtypes string
 }
 
 // Texture is a picture decoded on the GPU and shared with the window's
@@ -605,9 +617,15 @@ type Options struct {
 	// Password is empty. It may block until the user has answered; the same
 	// connection then goes on. An error ends the attempt.
 	AskPassword func() (string, error)
-	// AskCredentials obtains a VNC RSA-AES account and its password, separately
-	// from a legacy VNC password.
+	// AskCredentials obtains an account and its password for VNC RSA-AES,
+	// VeNCrypt or ARD authentication. It is distinct from a legacy VNC password.
 	AskCredentials func() (username, password string, err error)
+	// AllowUnencrypted permits VNC's explicitly requested authentication-only
+	// encryption modes; the session itself is not protected by those modes.
+	AllowUnencrypted bool
+	// ServerName is the user-entered VNC host for TLS verification when the
+	// actual connection goes through a tunnel or proxy.
+	ServerName string
 	// Notify is called, from any goroutine, when the session has something new:
 	// a changed picture, a clipboard, the end of the connection. It must not
 	// block.
@@ -721,9 +739,10 @@ type Options struct {
 	// bytes, rather than upgrading a plaintext connection. VNC and RDP choose
 	// their security from the protocol and ignore this.
 	TLS bool
-	// VerifyCertificate checks a SPICE or RDP server's DER certificate before
+	// VerifyCertificate checks a VNC, SPICE or RDP server's DER certificate before
 	// any secret is sent. address is the user-entered name used for pinning.
-	// A callback error ends the connection. Nil is only used by tests for
+	// A callback error ends the connection. VNC uses CA and hostname verification when nil.
+	// Nil is only used by tests for
 	// SPICE (and never for RDP, which verifies against the server's identity).
 	VerifyCertificate func(address string, der []byte) error
 	// VerifyServerKey checks a RealVNC server's canonical PKIX RSA public key
