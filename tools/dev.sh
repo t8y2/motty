@@ -40,9 +40,18 @@ stop() {
 }
 
 build_sign_launch() {
+	local link_flags='' cc
 	say building "building motty-dev from $PWD"
 	SECONDS=0
-	if ! go build -tags dev -o "$bin" ./cmd/motty; then {
+	# An explicit -ldflags replaces the user's entire Go linker configuration.
+	# Leave custom link flags intact and let Go parse the compiler command.
+	if [[ $(uname -s) == Darwin && $(go env GOFLAGS) != *-ldflags* ]]; then
+		cc=$(go env CC) || return 1
+		if [[ $cc != *"'"* ]]; then
+			link_flags="-ldflags=-extld 'tools/dev_link_darwin.sh $cc'"
+		fi
+	fi
+	if ! go build -tags dev ${link_flags:+"$link_flags"} -o "$bin" ./cmd/motty; then {
 		say fail "build failed" >&2
 		return 1
 	}; fi

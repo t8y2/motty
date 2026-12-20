@@ -229,3 +229,20 @@ func BenchmarkWalkHugeFolder(b *testing.B) {
 		Walk(context.Background(), reader, "/big", options, func([]Found) {})
 	}
 }
+
+func BenchmarkWalkLimitedFolder(b *testing.B) {
+	reader := hugeFolder(20000)
+	options := WalkOptions{Join: joinSlash, MaxEntries: 100, MaxDepth: 4}
+	b.ReportAllocs()
+	for b.Loop() {
+		Walk(context.Background(), reader, "/big", options, func([]Found) {})
+	}
+}
+
+func BenchmarkLargeListing(b *testing.B) {
+	infos := hugeFolder(20000).folders["/big"]
+	b.ReportAllocs()
+	for b.Loop() {
+		entriesFrom(infos)
+	}
+}

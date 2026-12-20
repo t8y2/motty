@@ -136,9 +136,13 @@ func (s *Sender) Timeout() {
 		// The receiver drives recovery of lost data, but an acknowledgement
 		// that was lost is the sender's to ask for again.
 		if s.waitAck {
-			s.trace.note("tx continue", s.position)
-			s.waitAck = false
-			s.fill()
+			// Ask at the same offset with an empty, acknowledged data
+			// frame. A peer that has the window repeats its ZACK; one
+			// missing bytes can send ZRPOS. Silence never opens a window.
+			s.out = appendBinaryHeader(s.out, zDATA, positionBytes(s.ackPos), s.wide, s.control)
+			s.out = appendSubpacket(s.out, nil, zcrcw, s.wide, s.control)
+			s.trace.tx(zDATA, s.ackPos)
+			s.trace.txData(zcrcw, s.ackPos)
 		}
 	}
 }

@@ -103,4 +103,5 @@ func TestAutofillApprovalStaysLocal(t *testing.T) {
 	check(local, false, func(r *savedAutofill) { r.Send = "password" })
 	check(local, false, func(r *savedAutofill) { r.Enter = true })
 	check(local, false, func(r *savedAutofill) { r.Scope = nil })
+	check(local, false, func(r *savedAutofill) { r.WaitForTOTP = true })
 }

@@ -206,3 +206,33 @@ func assertPromptRun(t *testing.T, bash, script string) {
 		t.Errorf("the replacement erase stayed on the second prompt: %q", second)
 	}
 }
+
+func TestSubshellDirectoryIntegration(t *testing.T) {
+	for _, invalid := range []string{"", "a;b", "one\nmore"} {
+		if SubshellDirectoryIntegration(invalid) != "" {
+			t.Fatal("accepted invalid session token")
+		}
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	for _, name := range []string{"bash", "zsh"} {
+		t.Run(name, func(t *testing.T) {
+			shell, err := exec.LookPath(name)
+			if err != nil {
+				t.Skip(err)
+			}
+			line := SubshellDirectoryIntegration("issue1961")
+			if len(line) >= 4096 || strings.Count(line, "\n") != 1 {
+				t.Fatalf("expected one canonical input line, got %d bytes", len(line))
+			}
+			cmd := exec.Command(shell, "-f", "-c", line+"__motty_oscdir\n")
+			cmd.Dir = "/"
+			cmd.Env = append(cmd.Environ(), "HOSTNAME=host")
+			out, err := cmd.CombinedOutput()
+			if err != nil || !strings.Contains(string(out), "\x1b]777;motty-cwd;issue1961;su;file://host/\a") || strings.Contains(string(out), "\x1b]7;") {
+				t.Fatalf("directory report: %v %q", err, out)
+			}
+		})
+	}
+}

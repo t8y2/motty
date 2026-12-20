@@ -368,6 +368,7 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 			}
 		})
 		state.declarePasteStop(session, bounds.Width, chrome.top)
+		state.declareTOTPWait(session, bounds.Width, chrome.top)
 	})
 	state.declareCompletionList(session, bounds, geometry)
 	state.declareAutofillPick(session, bounds, geometry)

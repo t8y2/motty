@@ -221,7 +221,7 @@ func (state *State) measureCommandRows(canvas *gfx.Canvas) {
 		bar := state.commandsBarRect()
 		if _, width := commandsStripContent(bar); width > 0 {
 			sections := state.commandSections()
-			_, need = state.layoutCommandFlow(canvas, sections, commandSectionsGrouped(sections), width, nil)
+			_, need = state.layoutCommandFlow(canvas, sections, width, nil)
 		}
 	}
 	if need == state.commands.needRows {
@@ -424,13 +424,12 @@ func (state *State) commandGroups() (groups []string, hasUngrouped bool) {
 	return
 }
 
-// commandSection is one group of the bar: its heading and the snippets listed
-// under it, as indices into state.snippets.list.
+// commandSection holds the commands of one folder or the loose commands
+// at the root, as indices into state.snippets.list.
 type commandSection struct {
 	// key is the group's commandGroupKey; "" is the ungrouped commands.
 	key string
-	// label is the heading: the leaf folder name in the spelling of its first
-	// snippet, or the language's word for ungrouped.
+	// label is the leaf folder name. Root commands have no heading.
 	label string
 	// depth is the folder nesting level (0 for top-level and ungrouped).
 	depth uint8
@@ -442,6 +441,8 @@ type commandSection struct {
 	ancestorCollapsed bool
 	items             []int
 }
+
+func (section commandSection) hasHeading() bool { return section.key != "" }
 
 func commandSectionAncestorCollapsed(collapsed map[string]bool, key string) bool {
 	if len(collapsed) == 0 || key == "" {
@@ -501,15 +502,11 @@ func (state *State) commandSections() []commandSection {
 		n := len(sections)
 		at[key] = n
 		firstSeen[key] = order
-		label := snippetGroupLeaf(path)
-		if key == "" {
-			label = state.messages.Tools.CommandsUngrouped
-		}
 		sections = append(sections, commandSection{
 			key:               key,
-			label:             label,
+			label:             snippetGroupLeaf(path),
 			depth:             snippetGroupDepth(key),
-			collapsed:         state.commands.collapsedGroups[key],
+			collapsed:         key != "" && state.commands.collapsedGroups[key],
 			ancestorCollapsed: commandSectionAncestorCollapsed(state.commands.collapsedGroups, key),
 		})
 		return n
@@ -550,13 +547,6 @@ func (state *State) commandSections() []commandSection {
 		}
 	}
 	return sections
-}
-
-// commandSectionsGrouped reports whether the bar shows group headings. Commands
-// that all lack a group form one section that needs no name, so a list nobody
-// has grouped keeps looking like a plain row of buttons.
-func commandSectionsGrouped(sections []commandSection) bool {
-	return len(sections) > 1 || len(sections) == 1 && sections[0].key != ""
 }
 
 // commandDisplayOrder returns the snippet indices the bar lists, in the order it
@@ -764,19 +754,22 @@ func (state *State) paintCommandChips(canvas *gfx.Canvas, bounds gfx.Rect) {
 		state.commands.offset = 0
 		return
 	}
-	grouped := commandSectionsGrouped(sections)
 	// Lay the rows out twice: once to learn how far the list scrolls, once to
 	// paint what the scroll leaves in view.
-	extent := state.layoutCommandRows(sections, grouped, nil)
+	extent := state.layoutCommandRows(sections, nil)
 	state.commands.maxOffset = max(extent-bounds.Height, 0)
 	state.commands.offset = min(max(state.commands.offset, 0), state.commands.maxOffset)
 	canvas.Clip(bounds)
-	state.layoutCommandRows(sections, grouped, func(section, index int, top, height float32) {
+	state.layoutCommandRows(sections, func(section, index int, top, height float32) {
 		y := bounds.Y + top - state.commands.offset
 		if y >= bounds.Y+bounds.Height || y+height <= bounds.Y {
 			return
 		}
-		indent := float32(min(int(sections[section].depth), 6)) * 12
+		depth := sections[section].depth
+		if index >= 0 && sections[section].hasHeading() {
+			depth++
+		}
+		indent := float32(min(depth, 6)) * 12
 		rect := gfx.Rect{X: bounds.X + indent, Y: y, Width: max(bounds.Width-indent, 40), Height: height}
 		if index < 0 {
 			state.paintCommandHeading(canvas, rect, sections[section], hitCommandsGroupHeading.At(section), true)
@@ -793,24 +786,22 @@ func (state *State) paintCommandChips(canvas *gfx.Canvas, bounds gfx.Rect) {
 // height they add up to. visit, when given, is called for each row with its
 // section, the snippet index (-1 for the group's heading), its top within the list
 // and its height.
-func (state *State) layoutCommandRows(sections []commandSection, grouped bool, visit func(section, index int, top, height float32)) float32 {
+func (state *State) layoutCommandRows(sections []commandSection, visit func(section, index int, top, height float32)) float32 {
 	y := float32(0)
-	shown := 0
 	for si, section := range sections {
-		if grouped && section.ancestorCollapsed {
+		if section.ancestorCollapsed {
 			continue
 		}
-		if grouped {
-			if shown > 0 && section.depth == 0 {
-				y += commandsSectionGap
-			}
+		if y > 0 && section.depth == 0 {
+			y += commandsSectionGap
+		}
+		if section.hasHeading() {
 			if visit != nil {
 				visit(si, -1, y, commandsHeadingHeight)
 			}
 			y += commandsHeadingHeight + commandsTagGap
-			shown++
 		}
-		if grouped && section.collapsed {
+		if section.collapsed {
 			continue
 		}
 		for _, index := range section.items {
@@ -848,7 +839,7 @@ func (state *State) commandGroupInk(group string, ground gfx.Color) gfx.Color {
 func (state *State) paintCommandHeading(canvas *gfx.Canvas, rect gfx.Rect, section commandSection, id gfx.ID, hoverFill bool) {
 	theme := state.Theme()
 	// The group's colour is the folder colour the Snippets page paints, so the
-	// same group reads as the same group in the bar; ungrouped keeps the muted ink.
+	// same group reads as the same group in the bar.
 	color := state.commandGroupInk(section.key, state.workspaceStripGround())
 	if canvas.Hovered() == id {
 		color = state.pal.text
@@ -904,14 +895,13 @@ func commandHeadingCount(section commandSection) string {
 // half-scrolled chip from running under the buttons at either end.
 func (state *State) paintCommandChipsBar(canvas *gfx.Canvas, bar gfx.Rect, x, width float32) {
 	sections := state.commandSections()
-	grouped := commandSectionsGrouped(sections)
 	wrapped := state.commandsBottomRows() > 1
 	state.commands.wrapped = wrapped
 	wrapWidth := float32(0)
 	if wrapped {
 		wrapWidth = width
 	}
-	extent, rows := state.layoutCommandFlow(canvas, sections, grouped, wrapWidth, nil)
+	extent, rows := state.layoutCommandFlow(canvas, sections, wrapWidth, nil)
 	maxOffset := max(extent-width, 0)
 	if wrapped {
 		maxOffset = max(float32(rows)*commandsRowPitch-commandsTagGap-(bar.Height-commandsChipInset*2), 0)
@@ -927,7 +917,7 @@ func (state *State) paintCommandChipsBar(canvas *gfx.Canvas, bar gfx.Rect, x, wi
 	}
 	chipH := commandsStripChipHeight
 	canvas.Clip(gfx.Rect{X: x, Y: bar.Y + 2, Width: width, Height: bar.Height - 2})
-	state.layoutCommandFlow(canvas, sections, grouped, wrapWidth, func(section, index int, left float32, row int, w float32) {
+	state.layoutCommandFlow(canvas, sections, wrapWidth, func(section, index int, left float32, row int, w float32) {
 		raw := left
 		left += x
 		y := bar.Y + commandsChipInset + float32(row)*commandsRowPitch
@@ -942,13 +932,15 @@ func (state *State) paintCommandChipsBar(canvas *gfx.Canvas, bar gfx.Rect, x, wi
 				return
 			}
 		}
+		// Separate the first root command just like a new folder.
+		group := sections[section]
+		startsSection := index < 0 || !group.hasHeading() && index == group.items[0]
+		if raw > 0 && startsSection {
+			mid := left - commandsSectionGapX/2
+			canvas.Fill(gfx.Rect{X: mid, Y: y + 4, Width: 1, Height: chipH - 8}, withAlpha(state.pal.line, 0.8))
+		}
 		if index < 0 {
-			// A hairline sets a group off from the chips before it.
-			if raw > 0 {
-				mid := left - commandsSectionGapX/2
-				canvas.Fill(gfx.Rect{X: mid, Y: y + 4, Width: 1, Height: chipH - 8}, withAlpha(state.pal.line, 0.8))
-			}
-			state.paintCommandHeading(canvas, gfx.Rect{X: left, Y: y, Width: w, Height: chipH}, sections[section], hitCommandsGroupHeading.At(section), false)
+			state.paintCommandHeading(canvas, gfx.Rect{X: left, Y: y, Width: w, Height: chipH}, group, hitCommandsGroupHeading.At(section), false)
 			return
 		}
 		id := hitCommandsTag.At(index)
@@ -964,10 +956,9 @@ func (state *State) paintCommandChipsBar(canvas *gfx.Canvas, bar gfx.Rect, x, wi
 // sidebar. A wrapWidth above zero breaks to a new row where the next item would
 // cross it, and keeps a group's name with its first command; zero is the single
 // scrolling row.
-func (state *State) layoutCommandFlow(canvas *gfx.Canvas, sections []commandSection, grouped bool, wrapWidth float32, visit func(section, index int, left float32, row int, width float32)) (float32, int) {
+func (state *State) layoutCommandFlow(canvas *gfx.Canvas, sections []commandSection, wrapWidth float32, visit func(section, index int, left float32, row int, width float32)) (float32, int) {
 	x := float32(0)
 	row := 0
-	shown := 0
 	fit := func(need float32) {
 		if wrapWidth > 0 && x > 0 && x+need > wrapWidth {
 			row++
@@ -975,14 +966,14 @@ func (state *State) layoutCommandFlow(canvas *gfx.Canvas, sections []commandSect
 		}
 	}
 	for si, section := range sections {
-		if grouped && section.ancestorCollapsed {
+		if section.ancestorCollapsed {
 			continue
 		}
-		if shown > 0 {
+		if x > 0 {
 			x += commandsSectionGapX
 		}
-		folded := section.collapsed || len(section.items) == 0
-		if grouped {
+		if section.hasHeading() {
+			folded := section.collapsed || len(section.items) == 0
 			w := state.commandHeadingWidth(canvas, section)
 			need := w
 			if !folded {
@@ -993,7 +984,6 @@ func (state *State) layoutCommandFlow(canvas *gfx.Canvas, sections []commandSect
 				visit(si, -1, x, row, w)
 			}
 			x += w
-			shown++
 			if folded {
 				continue
 			}
@@ -1005,6 +995,11 @@ func (state *State) layoutCommandFlow(canvas *gfx.Canvas, sections []commandSect
 			}
 			w := state.commandTagWidth(canvas, state.snippets.list[index].Name)
 			fit(w)
+			// A wrapped root section has no heading to distinguish it from
+			// a continuation of the last folder. Keep its divider if it fits.
+			if i == 0 && !section.hasHeading() && row > 0 && x == 0 && w+commandsSectionGapX <= wrapWidth {
+				x = commandsSectionGapX
+			}
 			if visit != nil {
 				visit(si, index, x, row, w)
 			}
@@ -1388,7 +1383,7 @@ func (state *State) clickCommandsDrawer(id gfx.ID) bool {
 		}
 	case id.Scope() == hitCommandsGroupHeading:
 		sections := state.commandSections()
-		if index := item(id); index >= 0 && index < len(sections) {
+		if index := item(id); index >= 0 && index < len(sections) && sections[index].hasHeading() {
 			key := sections[index].key
 			if state.commands.collapsedGroups[key] {
 				delete(state.commands.collapsedGroups, key)

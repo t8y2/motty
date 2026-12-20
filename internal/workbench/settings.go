@@ -753,6 +753,11 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		return true
 	case hitSettingsTabNumbers:
 		changed = state.setTabNumbers(!state.tabNumbers)
+	case hitSettingsTabIcons:
+		state.tabIconsHidden = !state.tabIconsHidden
+		state.chrome.geometry.valid = false
+		state.fileWindows.invalidate()
+		changed = true
 	case hitSettingsNumberDuplicateTabs:
 		state.numberDuplicateTabs = !state.numberDuplicateTabs
 		changed = true
@@ -845,6 +850,9 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	case hitSettingsMonitorAutoOpen:
 		state.monitorPanelAutoOpen = !state.monitorPanelAutoOpen
 		changed = true
+	case hitSettingsSSHPromptUsername:
+		state.sshPromptUsername = !state.sshPromptUsername
+		changed = true
 	case hitSettingsStartupHosts:
 		state.clickStartupHosts(id)
 	case hitSettingsSSHSyncToggle, hitSettingsSSHSyncFile, hitSettingsSSHSyncReset, hitSettingsSSHSyncNow:
@@ -900,7 +908,7 @@ var (
 	settingsTabOrientationChoices         = [...]tabOrientation{tabsHorizontal, tabsVertical}
 	settingsHorizontalTabWidthModeChoices = [...]horizontalTabWidthMode{tabWidthAdaptive, tabWidthUniform}
 	settingsInterfaceChoices              = [...]bool{false, true}
-	settingsTabDoubleClickChoices         = [...]tabDoubleClickAction{tabDoubleClickRename, tabDoubleClickDuplicate, tabDoubleClickClose, tabDoubleClickNone}
+	settingsTabDoubleClickChoices         = [...]tabDoubleClickAction{tabDoubleClickRename, tabDoubleClickDuplicate, tabDoubleClickTerminal, tabDoubleClickClose, tabDoubleClickNone}
 	settingsCloseChoices                  = [...]closeAction{closeToTray, closeQuits}
 	settingsKeepWindowsChoices            = [...]keepWindowsPolicy{keepWindowsAlways, keepWindowsNever, keepWindowsAsk}
 	settingsRelaunchChoices               = [...]relaunchAction{relaunchRaise, relaunchNewWindow}
@@ -985,6 +993,8 @@ func (state *State) horizontalTabWidthLabel() string {
 
 func (state *State) settingsTabDoubleClickLabel(action tabDoubleClickAction) string {
 	switch action {
+	case tabDoubleClickTerminal:
+		return state.messages.ShortcutDuplicateTerminal
 	case tabDoubleClickRename:
 		return state.messages.MenuRenameTab
 	case tabDoubleClickClose:

@@ -808,6 +808,8 @@ type ToolsMessages struct {
 	DropUploadingFmt                string
 	DropUploadHint                  string
 	DropTerminalUploadFmt           string
+	DropShellFolder                 string
+	DropChooseSFTPFolder            string
 	DropTerminalDoneFmt             string
 	DropTerminalFailedFmt           string
 	DropRZNotStarted                string
@@ -1418,6 +1420,12 @@ type ToolsMessages struct {
 	RemoteImageHistoryTitle           string
 	RemoteImageHistoryLoading         string
 	ExtEditButton                     string
+	ExtEditCopy                       string
+	ExtEditCopySaveTitle              string
+	ExtEditCopyExistsFmt              string
+	ExtEditCopySavedFmt               string
+	ExtEditCopyFailedFmt              string
+	ExtEditCopyNewFile                string
 	ExtEditOpenedFmt                  string
 	ExtEditSentFmt                    string
 	ExtEditUnsentFmt                  string

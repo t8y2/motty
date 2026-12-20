@@ -41,6 +41,8 @@ var (
 	hitAutofillPassword     = tree.ID(autofillHits, "autofill-send-password")
 	hitAutofillOTP          = tree.ID(autofillHits, "autofill-send-otp")
 	hitAutofillText         = tree.ID(autofillHits, "autofill-send-text")
+	hitAutofillWaitForTOTP  = tree.ID(autofillHits, "autofill-wait-totp")
+	hitCancelTOTPWait       = tree.Sub(autofillHits, tree.Name("cancel-totp-wait"))
 	hitAutofillEnter        = tree.ID(autofillHits, "autofill-enter")
 	hitAutofillSkipConfirm  = tree.ID(autofillHits, "autofill-skip-confirm")
 	hitAutofillSubmit       = tree.ID(autofillHits, "autofill-submit")
@@ -72,6 +74,8 @@ type autofillUI struct {
 	send                        autofill.Send
 	enter                       bool
 	skipConfirm                 bool
+	waitForTOTP                 bool
+	totp                        totpWindows
 	dialogError                 string
 	dialogErrorSelection        ui.TextSelectionState // what the user selected of dialogError, to copy it
 	// The dialog's fields are page fields: a row and a text for each, the text bound to the
@@ -103,6 +107,13 @@ type autofillAsk struct {
 func autofillSecretName(rule *autofill.Rule) string { return "autofill:" + rule.ID }
 
 func (state *State) refreshAutofillArmed() {
+	for i := range state.sessions {
+		session := &state.sessions[i]
+		if t := session.term; t != nil && t.totpWait != nil && state.currentTOTPRule(session, t.totpWait.rule) == nil {
+			t.cancelTOTPWait()
+			state.status = state.messages.Autofill.StatusTOTPCanceled
+		}
+	}
 	state.autofillRules.armed = false
 	for _, rule := range state.autofillRules.rules {
 		if rule.Enabled {
@@ -139,6 +150,11 @@ func (state *State) scanAutofill(session *Session) {
 	if rule == nil {
 		state.scanPasswordAssist(session, line)
 		return
+	}
+	// A gateway may start directly at the asset menu. Protect the pending
+	// login command even while the user is deciding whether to answer.
+	if t.login.line != "" {
+		t.login.autofillPrompt = rule
 	}
 	if rule.SkipConfirm || t.autofill.Allowed(rule.ApprovalKey()) {
 		t.autofill.Fired(rule.ID, line)
@@ -258,7 +274,16 @@ func (state *State) sendAutofill(session *Session, rule *autofill.Rule) {
 		if session.endpoint.Host == "" {
 			result = vaultMissing
 		} else {
-			value, result = state.takeOTP(session)
+			var secret otp.Secret
+			secret, result = state.autofillSecret(session)
+			if result == vaultFound {
+				if secret.Kind == otp.TOTP && rule.WaitForTOTP {
+					session.term.autofill.HoldPrompt(rule.ID)
+					state.sendTOTP(session, rule, secret)
+					return
+				}
+				value = secret.Code(state.options.WallNow())
+			}
 		}
 	case autofill.SendText:
 		value, result = state.vaultSecret(autofillSecretName(rule))
@@ -272,13 +297,19 @@ func (state *State) sendAutofill(session *Session, rule *autofill.Rule) {
 		state.status = fmt.Sprintf(m.StatusNoSecret, rule.Name)
 		return
 	}
+	state.writeAutofill(session, rule, value)
+}
+
+func (state *State) writeAutofill(session *Session, rule *autofill.Rule, value string) bool {
 	payload := []byte(value)
 	if rule.Enter {
 		payload = append(payload, '\r')
 	}
 	if session.term.sendSecret(payload) {
-		state.status = fmt.Sprintf(m.StatusFiredFmt, rule.Name)
+		state.status = fmt.Sprintf(state.messages.Autofill.StatusFiredFmt, rule.Name)
+		return true
 	}
+	return false
 }
 
 type vaultResult uint8
@@ -309,25 +340,24 @@ func (state *State) vaultSecret(name string) (string, vaultResult) {
 	return value, vaultFound
 }
 
-// takeOTP is the current code of an account's secret. A counter-based secret
+// autofillSecret reads the OTP settings. A counter-based secret
 // moves on with every code used, or the next one would repeat.
-func (state *State) takeOTP(session *Session) (string, vaultResult) {
+func (state *State) autofillSecret(session *Session) (otp.Secret, vaultResult) {
 	name := state.otpSecretName(session)
 	value, result := state.vaultSecret(name)
 	if result != vaultFound {
-		return "", result
+		return otp.Secret{}, result
 	}
 	secret, err := otp.Parse(value)
 	if err != nil {
-		return "", vaultMissing
+		return otp.Secret{}, vaultMissing
 	}
-	code := secret.Code(state.options.WallNow())
 	if secret.Kind == otp.HOTP {
 		if err := state.secrets.vault.Set(name, secret.Next().String()); err != nil {
 			state.status = fmt.Sprintf(state.messages.VaultSaveFailedFmt, state.vaultErrorText(err))
 		}
 	}
-	return code, vaultFound
+	return secret, vaultFound
 }
 
 // ---------------------------------------------------------------------------
@@ -338,6 +368,7 @@ func (state *State) openAutofillDialog(rule *autofill.Rule) {
 	form.editing = rule
 	form.name, form.pattern, form.fixed, form.scope = text.Editor{}, text.Editor{}, text.Editor{}, text.Editor{}
 	form.send, form.enter, form.skipConfirm = autofill.SendPassword, true, false
+	form.waitForTOTP = rule != nil && rule.WaitForTOTP
 	form.dialogError, form.fixedShown = "", false
 	if rule != nil {
 		form.name.Insert(rule.Name)
@@ -382,6 +413,8 @@ func (state *State) clickAutofillDialog(id gfx.ID) {
 		form.send = autofill.SendText
 	case hitAutofillEnter:
 		form.enter = !form.enter
+	case hitAutofillWaitForTOTP:
+		form.waitForTOTP = !form.waitForTOTP
 	case hitAutofillSkipConfirm:
 		form.skipConfirm = !form.skipConfirm
 	}
@@ -426,7 +459,7 @@ func (state *State) submitAutofillRule() {
 	}
 	rule := &autofill.Rule{
 		Name: name, Pattern: pattern, Send: form.send, Scope: scope,
-		Enter: form.enter, SkipConfirm: form.skipConfirm,
+		Enter: form.enter, SkipConfirm: form.skipConfirm, WaitForTOTP: form.send == autofill.SendOTP && form.waitForTOTP,
 	}
 	if edited := form.editing; edited != nil {
 		rule.ID, rule.Enabled = edited.ID, edited.Enabled
@@ -563,6 +596,8 @@ func (state *State) declareAutofillDialog() {
 	body := 3*row + 58 + 2*dialogCheckRowHeight // name, pattern and scope; the sending choice; two boxes
 	if form.send == autofill.SendText {
 		body += row
+	} else if form.send == autofill.SendOTP {
+		body += dialogCheckRowHeight
 	}
 	viewport := dialogViewport()
 	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 600, "", withError(body, form.dialogError))
@@ -613,6 +648,9 @@ func (state *State) declareAutofillBody() {
 		}
 		state.declareAutofillField(3, hitAutofillScope, m.Scope, m.ScopePlaceholder, false)
 		state.declareDialogCheck(hitAutofillEnter, m.Enter, form.enter, dialogCheckGapAbove, dialogCheckGapBelow)
+		if form.send == autofill.SendOTP {
+			state.declareDialogCheck(hitAutofillWaitForTOTP, m.WaitForTOTP, form.waitForTOTP, dialogCheckGapAbove, dialogCheckGapBelow)
+		}
 		state.declareDialogCheck(hitAutofillSkipConfirm, m.SkipConfirm, form.skipConfirm, dialogCheckGapAbove, dialogCheckGapBelow)
 		if form.dialogError != "" {
 			ui.TextSelectionArea(&form.dialogErrorSelection).Children(func() {
@@ -722,20 +760,21 @@ func (state *State) paintAutofillSettings(page *settingsPage) {
 // The state file
 
 type savedAutofill struct {
-	ID      string   `json:"id"`
-	Name    string   `json:"name"`
-	Pattern string   `json:"pattern"`
-	Send    string   `json:"send"`
-	Enter   bool     `json:"enter,omitempty"`
-	Enabled bool     `json:"enabled,omitempty"`
-	Scope   []string `json:"scope,omitempty"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Pattern     string   `json:"pattern"`
+	Send        string   `json:"send"`
+	Enter       bool     `json:"enter,omitempty"`
+	Enabled     bool     `json:"enabled,omitempty"`
+	Scope       []string `json:"scope,omitempty"`
+	WaitForTOTP bool     `json:"wait_for_totp,omitempty"`
 }
 
 func (state *State) saveAutofillRules(saved *savedState) {
 	for _, rule := range state.autofillRules.rules {
 		saved.Autofill = append(saved.Autofill, savedAutofill{
 			ID: rule.ID, Name: rule.Name, Pattern: rule.Pattern, Send: rule.Send.String(),
-			Enter: rule.Enter, Enabled: rule.Enabled, Scope: rule.Scope,
+			Enter: rule.Enter, Enabled: rule.Enabled, Scope: rule.Scope, WaitForTOTP: rule.WaitForTOTP,
 		})
 		if rule.SkipConfirm {
 			if saved.AutofillApprovals == nil {
@@ -756,7 +795,7 @@ func (state *State) restoreAutofill(saved savedState) {
 	for _, entry := range saved.Autofill {
 		rule := &autofill.Rule{
 			ID: entry.ID, Name: cleanSnippetText(entry.Name, maxAutofillName), Pattern: entry.Pattern,
-			Send: autofill.SendFromString(entry.Send), Enter: entry.Enter, Enabled: entry.Enabled, Scope: entry.Scope,
+			Send: autofill.SendFromString(entry.Send), Enter: entry.Enter, Enabled: entry.Enabled, Scope: entry.Scope, WaitForTOTP: entry.Send == "otp" && entry.WaitForTOTP,
 		}
 		if rule.ID == "" || seen[rule.ID] || rule.Name == "" || rule.Send == 0 ||
 			len(state.autofillRules.rules) >= autofill.MaxRules || rule.Compile() != nil {

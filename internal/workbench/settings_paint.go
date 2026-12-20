@@ -696,6 +696,7 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 		page.groupAt(settingsAppearanceTabsAnchor, messages.SettingsSecTabs, func() {
 			settingsPictureRow(page, hitSettingsPictureTabs, messages.SettingsTabOrientation, "", &state.tabOrientation, settingsTabOrientationChoices[:], state.settingsTabOrientationLabel,
 				settingsPictureCard, state.pictureTabOrientation, func() { state.applyTabOrientation(); state.save() })
+			page.toggleRow(messages.SettingsTabIcons, "", !state.tabIconsHidden, hitSettingsTabIcons)
 			settingsSelectRow(page, messages.SettingsTabHover, "", &state.tabHoverDelayMS, settingsTabHoverDelayChoices[:], state.settingsTabHoverDelayLabel, nil,
 				func() {
 					state.tabHover = windowTabHover{}
@@ -953,7 +954,10 @@ func (state *State) paintContainerShellSetting(page *settingsPage) {
 	}
 }
 
-var hitSettingsSSHDefaultUsername = tree.ID(settingsHits, "ssh-default-username")
+var (
+	hitSettingsSSHDefaultUsername = tree.ID(settingsHits, "ssh-default-username")
+	hitSettingsSSHPromptUsername  = tree.ID(settingsHits, "ssh-prompt-username")
+)
 
 func (state *State) paintConnectionSettings(page *settingsPage) {
 	// The page's edit menu can change the field during a click pass without
@@ -975,6 +979,7 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 				ui.TextField(&state.sshUsernameField, messages.SettingsDefaultSSHUsername, "", ui.WithID(hitSettingsSSHDefaultUsername)).
 					FillWidth().Height(32)
 			})
+			page.toggleRow(messages.SettingsPromptSSHUsername, messages.SettingsPromptSSHUsernameDescription, state.sshPromptUsername, hitSettingsSSHPromptUsername)
 			page.lineWith(messages.SettingsDefaultSSHPort, messages.SettingsDefaultSSHPortDescription, 84, func() {
 				state.sshPortEdit.declare(hitSettingsSSHDefaultPort, messages.SettingsDefaultSSHPort, 84, state.defaultSSHPort, 0)
 			})

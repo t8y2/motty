@@ -1,0 +1,76 @@
+# lang: zh-CN
+# Run tools/e2esshd on 2297. A nested Bash has no prompt integration, like an
+# interactive shell entered through a container exec. This uses a real PTY;
+# terminal_paste_boundary_test.go additionally checks slow echo predictions.
+click "搜索"
+type tester@localhost:2297
+click "连接"
+waitfor "信任" 5000
+click "信任并保存"
+waitfor "密码" 5000
+type secret
+key enter
+waitfor "tester@e2e" 8000
+type PS1='root@container:/# ' bash --noprofile --norc
+key enter
+waitfor "root@container:/#" 5000
+settle 700
+type printf '\033[3J\033[2J\033[H'
+key enter
+settle 300
+clip 2bd2507a-b286-428d-acfa-b2d1d72b4276
+key cmd+v
+settle 200
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+settle 200
+texts
+expect layout clean

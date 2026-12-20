@@ -7,6 +7,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -31,7 +32,8 @@ type remoteListener struct {
 }
 
 type remoteForwardSet struct {
-	conn *ssh.ServerConn
+	conn                *ssh.ServerConn
+	keepAliveReplyDelay time.Duration
 
 	mu        sync.Mutex
 	listeners map[string]*remoteListener
@@ -46,6 +48,9 @@ func (forwards *remoteForwardSet) Serve(requests <-chan *ssh.Request) {
 	defer forwards.Close()
 	for request := range requests {
 		switch request.Type {
+		case "keepalive@openssh.com":
+			time.Sleep(forwards.keepAliveReplyDelay)
+			_ = request.Reply(false, nil)
 		case "tcpip-forward":
 			listener, reply, err := openRemoteListener(request.Payload)
 			if err != nil || !forwards.add(listener) {

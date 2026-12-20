@@ -651,6 +651,9 @@ func (state *State) declareConnectionBody(session *Session, frame gfx.Rect) {
 					ui.Column().Height(1).Background(pal.line)
 					ui.Row().Fill().Items(ui.Center).Gap(state.theme.Metrics.GapItem).Children(func() {
 						ui.Text(footerText).FontSize(metrics.FontSizeS).Color(pal.muted).Ellipsis().Grow(1)
+						if source, ok := session.conn.(connectionTimer); ok && len(source.ConnectionTimings()) > 0 {
+							addButton(hitConnectionTimings, m.ConnectionTimings.Title, components.ButtonGhost)
+						}
 						addButton(hitConnLog, m.ConnShowLog, components.ButtonGhost)
 						if session.reconnectPending {
 							addButton(hitConnExport, m.ConnExportLog, components.ButtonGhost)
@@ -899,9 +902,12 @@ func (state *State) declareRestoredSessionBody(session *Session, area gfx.Rect) 
 	labelMax := max(area.Width-avatarSize-48, 120)
 	title := elide(canvas, session.Title, 18, gfx.WeightSemibold, labelMax)
 	address := elide(canvas, session.Address, metrics.FontSizeS, gfx.WeightRegular, labelMax)
-	body := messages.SessionRestoredBody
+	heading, body := messages.SessionRestoredTitle, messages.SessionRestoredBody
 	if session.restoreNote != "" {
 		body = session.restoreNote
+	}
+	if session.usernameAsked {
+		heading = messages.SSHUsernameNeededTitle
 	}
 	textWidth := min(max(area.Width-64, 200), 440)
 	lines := canvas.WrapLines(state.wrapped[:0], body, metrics.FontSizeM, gfx.WeightRegular, textWidth, 3)
@@ -924,7 +930,7 @@ func (state *State) declareRestoredSessionBody(session *Session, area gfx.Rect) 
 			})
 		})
 		ui.Column().Width(textWidth).MarginSides(28, 0, 0, 0).Children(func() {
-			ui.Text(messages.SessionRestoredTitle).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).TextCenter().MarginSides(0, 0, 4, 0)
+			ui.Text(heading).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).TextCenter().MarginSides(0, 0, 4, 0)
 			for _, line := range lines {
 				ui.Text(line).Color(pal.muted).TextCenter()
 			}
@@ -982,6 +988,8 @@ func (state *State) clickConnection(id gfx.ID) {
 		return
 	}
 	switch id {
+	case hitConnectionTimings:
+		state.openConnectionTimings(session)
 	case hitConnLog:
 		session.showLog = true
 	case hitConnProgress:

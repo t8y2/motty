@@ -3,18 +3,26 @@
 # window. These checks cover one-shot dependency handling, signing failure, and
 # watch-mode process ownership.
 set -eu
+unset BASH_ENV
 cd "$(dirname "$0")/.."
 
 root=$(mktemp -d)
 trap 'status=$?; if [ "${MOTTY_TEST_KEEP:-0}" = 1 ]; then printf "kept test directory: %s\n" "$root"; else rm -rf "$root"; fi; exit "$status"' EXIT
 case_dir=$root/stub-case
 stub_dir=$root/stubs
-mkdir -p "$stub_dir" "$case_dir"
+mkdir -p "$stub_dir" "$case_dir/tools"
+# Run outside the checkout so even a misconfigured PATH cannot build Motty.
+cp tools/{dev,dev_launch,dev_link_darwin,macos_dev_signing}.sh "$case_dir/tools/"
+cd "$case_dir"
 
 cat >"$stub_dir/go" <<'EOF'
 #!/usr/bin/env bash
 set -eu
 printf 'go %s\n' "$*" >>"$MOTTY_TEST_LOG"
+case "$*" in
+"env GOFLAGS") printf '%s\n' "${GOFLAGS:-}"; exit 0 ;;
+"env CC") printf '%s\n' "clang -arch arm64"; exit 0 ;;
+esac
 while [ "$#" -gt 0 ]; do
 	if [ "$1" = -o ]; then
 		cat >"$2" <<'SCRIPT'
@@ -42,7 +50,7 @@ EOF
 
 cat >"$stub_dir/uname" <<'EOF'
 #!/usr/bin/env bash
-printf 'Darwin\n'
+printf '%s\n' "${MOTTY_TEST_OS:-Darwin}"
 EOF
 
 cat >"$stub_dir/codesign" <<'EOF'
@@ -78,6 +86,7 @@ export MOTTY_DEV_SIGN_UNAME=$stub_dir/uname
 export MOTTY_DEV_SIGN_CODESIGN=$stub_dir/codesign
 export MOTTY_TEST_LOG=$case_dir/operations.log
 export MOTTY_TEST_CHILD_LOG=$case_dir/children.log
+unset GOFLAGS
 : >"$MOTTY_TEST_LOG"
 : >"$MOTTY_TEST_CHILD_LOG"
 
@@ -114,9 +123,32 @@ set -e
 assert_eq "$once_rc" 0 "one-shot result"
 assert_contains "$(cat "$case_dir/once.log")" "motty-dev reported a window" "one-shot startup report"
 assert_contains "$(cat "$MOTTY_TEST_LOG")" "go build -tags dev" "one-shot build"
+assert_contains "$(cat "$MOTTY_TEST_LOG")" "-extld 'tools/dev_link_darwin.sh clang -arch arm64'" "Darwin compiler and flags"
 assert_contains "$(cat "$MOTTY_TEST_LOG")" "codesign --force" "one-shot signing"
 assert_not_contains "$(cat "$MOTTY_TEST_LOG")" "fswatch" "one-shot fswatch"
 assert_eq "$(wc -l <"$MOTTY_TEST_CHILD_LOG" | tr -d ' ')" 1 "one-shot child launches"
+
+# Only the Objective-C runtime is redundant. Preserve argument boundaries,
+# repeated archives, compiler options, diagnostics and the driver's exit code.
+cat >"$stub_dir/driver" <<'EOF'
+#!/usr/bin/env bash
+printf '<%s>\n' "$@"
+echo 'driver diagnostic' >&2
+exit 9
+EOF
+chmod +x "$stub_dir/driver"
+rc=0
+tools/dev_link_darwin.sh "$stub_dir/driver" -arch arm64 -lobjc 'path with spaces' -lz -lobjc -lz -lobjc \
+	>"$case_dir/args" 2>"$case_dir/diagnostics" || rc=$?
+assert_eq "$rc" 9 "linker failure"
+assert_eq "$(cat "$case_dir/args")" "$(printf '<%s>\n' -arch arm64 -lobjc 'path with spaces' -lz -lz)" "linker arguments"
+assert_eq "$(cat "$case_dir/diagnostics")" "driver diagnostic" "linker diagnostics"
+
+for config in 'GOFLAGS=-ldflags=-s' 'MOTTY_TEST_OS=Linux'; do
+	: >"$MOTTY_TEST_LOG"
+	env "$config" tools/dev.sh --once >"$case_dir/custom.log" 2>&1
+	assert_not_contains "$(cat "$MOTTY_TEST_LOG")" '-extld' "$config keeps the original linker"
+done
 
 # A successful launch marker does not make a later child failure a successful
 # one-shot run: automation must see the child's real exit status.
