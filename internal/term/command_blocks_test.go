@@ -3,6 +3,7 @@ package term
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -221,4 +222,36 @@ func BenchmarkCommandBlocksResolution(b *testing.B) {
 			terminal.CommandBlocks()
 		}
 	})
+}
+
+func TestRecordPromptBlockRequiresRetainedUntouchedRows(t *testing.T) {
+	for _, tc := range []struct {
+		name, output string
+		want         bool
+	}{
+		{"ordinary", "cmd\r\nresult\r\n", true},
+		{"evicted", "cmd\r\n" + strings.Repeat("result\r\n", 16), false},
+		{"untrusted echo absent", "\r\nresult\r\n", false},
+		{"marker owns prompt", "cmd\r\nresult\r\n" + testBlockA, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			screen := New(32, 6, 2)
+			screen.SetPromptToken("t")
+			screen.SetCommandBlocks(true)
+			screen.Write([]byte("$ "))
+			prompt, _ := screen.CursorPoint()
+			logical, _ := screen.CurrentLogical()
+			screen.Write([]byte(tc.output + "$ "))
+			if got := screen.RecordPromptBlock(prompt, logical); got != tc.want {
+				t.Fatalf("recorded=%v", got)
+			}
+			if !tc.want {
+				return
+			}
+			screen.Write([]byte("\x1b[2;1Hchanged"))
+			if blocks := screen.CommandBlocks(); len(blocks) > 0 && blocks[0].Foldable {
+				t.Fatal("a rewritten row remained foldable")
+			}
+		})
+	}
 }
