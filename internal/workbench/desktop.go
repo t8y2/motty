@@ -1531,6 +1531,20 @@ func (state *State) pasteDesktop(view *desktopView, event app.TextEvent) {
 	}
 	if event.Kind == app.TextPaste && event.Text != "" {
 		view.releaseMetaBeforeTyping()
+		// VNC types the paste as key events. Ctrl+V and Shift+Insert
+		// may already have sent their modifier to the server. Keep it
+		// in view.held for the next chord and the physical key-up.
+		if view.session.Info().Protocol == "VNC" {
+			for _, key := range []desktop.Key{desktop.KeyControl, desktop.KeyShift} {
+				if !view.remoteHolds(desktop.KeyEvent{Key: key}, -1) {
+					continue
+				}
+				if err := view.session.SendKey(desktop.KeyEvent{Key: key}); err != nil {
+					return
+				}
+				defer view.session.SendKey(desktop.KeyEvent{Key: key, Down: true})
+			}
+		}
 		_ = view.session.SendText(event.Text)
 	}
 }
