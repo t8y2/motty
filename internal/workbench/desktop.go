@@ -1499,7 +1499,10 @@ func (state *State) pasteDesktop(view *desktopView, event app.TextEvent) {
 		}
 		state.syncDesktopSharing(view)
 		state.cancelDesktopPaste(view)
-		if confirmer, ok := view.session.(desktop.ClipboardConfirmer); ok && !confirmer.ClipboardOfferStatus().Accepted {
+		// A refused offer never reached the remote, so it is made again. An
+		// offer that is not accepted because the remote copied since is not:
+		// the remote's newer copy is what Ctrl+V pastes there.
+		if confirmer, ok := view.session.(desktop.ClipboardConfirmer); ok && confirmer.ClipboardOfferStatus().Rejected {
 			view.sentClip, view.sentImage = "", imageDigest{}
 			view.files.sentKey, view.files.offeredKey = "", ""
 		}
@@ -1514,13 +1517,10 @@ func (state *State) pasteDesktop(view *desktopView, event app.TextEvent) {
 				}
 				view.sentClip, view.sentImage, view.files.dropped = event.Text, imageDigest{}, false
 			}
-			state.queueDesktopPaste(view)
 		} else if event.Kind == app.TextPasteNoText {
 			state.syncClipboardImage(view)
-			if view.sentImage != (imageDigest{}) {
-				state.queueDesktopPaste(view)
-			}
 		}
+		state.queueDesktopPaste(view)
 		return
 	}
 	if event.Kind == app.TextPaste && event.Text != "" {
@@ -1618,7 +1618,7 @@ func (state *State) toggleDesktopClipboard(session *Session) {
 		state.dropPendingRemoteFiles(view)
 	}
 	if sharer, ok := view.session.(desktop.ClipboardSharer); ok {
-		sharer.SetClipboardSharing(shared && state.ownsDesktopClipboard(view))
+		sharer.SetClipboardSharing(shared)
 		view.shareActive = shared && state.ownsDesktopClipboard(view)
 	}
 	if index := state.hostIndex(session.HostID); index >= 0 {
