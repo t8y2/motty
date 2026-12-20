@@ -538,8 +538,8 @@ type QualityAdjuster interface {
 	SetQuality(colorDepth int, encoding Encoding) error
 }
 
-// LatencySource reports the remote server's last network RTT measurement.
-// A zero timestamp means the server has not supplied a measurement.
+// LatencySource reports the latest network RTT measurement.
+// A zero timestamp means no measurement is available.
 type LatencySource interface {
 	NetworkRTT() (time.Duration, time.Time)
 }
@@ -630,6 +630,9 @@ type Options struct {
 	// server for no microphone redirection. A machine whose input device cannot
 	// be opened simply sends no microphone audio; the connection is unaffected.
 	Microphone bool
+	// DirectTCP permits measuring the socket RTT. A relay or proxy socket
+	// measures only the first hop and must leave this false.
+	DirectTCP bool
 	// SharedFolders are local directories the remote system sees as drives
 	// (RDP drive redirection). The server reads and writes them with this
 	// user's rights, confined to each directory. Backends without drive

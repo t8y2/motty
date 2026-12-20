@@ -57,6 +57,7 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 		ColorDepth: host.ColorDepth, LockKeys: request.LockKeys,
 	}
 	if host.Protocol == protocolRDP {
+		options.DirectTCP = request.Tunnel == nil && request.Direct == nil && !request.Proxy.Uses(address)
 		options.Username, options.Domain = rdpAccount(host.User)
 		options.Audio = !host.NoAudio && desktopAudioOutputAvailable() // silent only when the host asked for it
 		options.Microphone = host.Microphone && desktopMicrophoneAvailable()
