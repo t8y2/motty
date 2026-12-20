@@ -190,3 +190,86 @@ func TestPointerDragChangeActiveMask(t *testing.T) {
 		dragEvent{evMotionNotify, 0, a, 90, 10, 100, 20, 1 << 8},
 		dragEvent{evButtonRelease, 1, a, 90, 10, 100, 20, 1 << 8})
 }
+
+func TestPointerGrabAfterPropagatedPress(t *testing.T) {
+	s, c := startTestServer(t)
+	top, child := c.base|1, c.base|2
+	const crossings = maskEnterWindow | maskLeaveWindow
+	c.createWindow(top, 20, 30, 200, 100, crossings|maskButtonPress|maskButtonRelease)
+	c.createChildWindow(child, top, 10, 10, 50, 50, crossings)
+	c.mapTestWindow(top)
+	c.mapTestWindow(child)
+	c.sync()
+	s.SendPointer(top, 20, 20, 0)
+	c.syncSkippingEvents()
+
+	// The automatic grab takes effect after the press has propagated.
+	// The crossings and release see the mapped button down, including
+	// for a wheel step synthesized as a press/release pair.
+	for _, button := range []byte{1, 4} {
+		if button == 1 {
+			s.SendPointer(top, 20, 20, 1)
+			s.SendPointer(top, 20, 20, 0)
+		} else {
+			s.SendWheel(top, 20, 20, 0, -1, 0)
+		}
+		events := c.syncSkippingEvents()
+		if len(events) != 6 || events[0][0] != evButtonPress || events[3][0] != evButtonRelease {
+			t.Fatalf("button %d: want press, grab crossings, release, ungrab crossings, got %v", button, events)
+		}
+		held := uint16(1) << (7 + button)
+		if e := parseCrossing(events[0]); e.window != top || e.child != child || e.detail != button || e.state != 0 {
+			t.Fatalf("propagated press = %+v", e)
+		}
+		if e := parseCrossing(events[3]); e.window != top || e.child != child || e.detail != button || e.state != held {
+			t.Fatalf("grabbed release = %+v", e)
+		}
+		const flags = crossingFlagFocus | crossingFlagSameScreen
+		requireCrossings(t, events,
+			crossingEvent{evLeaveNotify, notifyAncestor, rootWindowID, child, 0, 40, 50, 10, 10, held, notifyGrab, flags},
+			crossingEvent{evEnterNotify, notifyInferior, rootWindowID, top, 0, 40, 50, 20, 20, held, notifyGrab, flags},
+			crossingEvent{evLeaveNotify, notifyInferior, rootWindowID, top, 0, 40, 50, 20, 20, 0, notifyUngrab, flags},
+			crossingEvent{evEnterNotify, notifyAncestor, rootWindowID, child, 0, 40, 50, 10, 10, 0, notifyUngrab, flags})
+	}
+}
+
+func TestPointerGrabUnmapCrossings(t *testing.T) {
+	for _, overSibling := range []bool{false, true} {
+		s, c := startTestServer(t)
+		top, a, b := c.base|1, c.base|2, c.base|3
+		const mask = maskButtonPress | maskButtonRelease | maskEnterWindow | maskLeaveWindow
+		c.createWindow(top, 20, 30, 200, 100, mask)
+		c.createChildWindow(a, top, 10, 10, 50, 50, mask)
+		c.createChildWindow(b, top, 90, 10, 50, 50, mask)
+		c.mapTestWindow(top)
+		c.mapTestWindow(a)
+		c.mapTestWindow(b)
+		c.sync()
+		s.SendPointer(top, 20, 20, 1)
+		if overSibling {
+			s.SendPointer(top, 100, 20, 1)
+		}
+		c.syncSkippingEvents()
+		c.unmapTestWindow(a)
+		events := c.syncSkippingEvents()
+		const flags = crossingFlagFocus | crossingFlagSameScreen
+		if overSibling {
+			// The physical pointer stays over B. Only the grab changes.
+			requireCrossings(t, events,
+				crossingEvent{evLeaveNotify, notifyNonlinear, rootWindowID, a, 0, 120, 50, 90, 10, 1 << 8, notifyUngrab, flags},
+				crossingEvent{evEnterNotify, notifyNonlinear, rootWindowID, b, 0, 120, 50, 10, 10, 1 << 8, notifyUngrab, flags})
+		} else {
+			// Uncovering the parent causes a single normal crossing.
+			requireCrossings(t, events,
+				crossingEvent{evLeaveNotify, notifyAncestor, rootWindowID, a, 0, 40, 50, 10, 10, 1 << 8, notifyNormal, flags},
+				crossingEvent{evEnterNotify, notifyInferior, rootWindowID, top, 0, 40, 50, 20, 20, 1 << 8, notifyNormal, flags})
+		}
+		s.SendPointer(top, 100, 20, 0)
+		s.SendPointer(top, 100, 20, 1)
+		s.SendPointer(top, 100, 20, 0)
+		requireDragEvents(t, c.syncSkippingEvents(),
+			dragEvent{evButtonRelease, 1, b, 10, 10, 120, 50, 1 << 8},
+			dragEvent{evButtonPress, 1, b, 10, 10, 120, 50, 0},
+			dragEvent{evButtonRelease, 1, b, 10, 10, 120, 50, 1 << 8})
+	}
+}

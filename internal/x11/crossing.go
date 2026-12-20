@@ -71,6 +71,11 @@ func (s *Server) pointerWindowNowLocked() *window {
 // sends LeaveNotify/EnterNotify events when it changed. The pointer position
 // and top-level fields must already describe the new position.
 func (s *Server) updatePointerCrossingLocked(mode byte) {
+	// Ungrab against the old hit window before reporting the normal
+	// crossing to whatever the unmap uncovered.
+	if s.pointerGrab != nil && !s.viewableLocked(s.pointerGrab.window) {
+		s.releasePointerLocked()
+	}
 	from := s.pointerWin
 	if from == nil {
 		from = s.root
@@ -78,9 +83,6 @@ func (s *Server) updatePointerCrossingLocked(mode byte) {
 	to := s.pointerWindowNowLocked()
 	s.pointerWin = to
 	s.emitCrossingLocked(from, to, mode)
-	if s.pointerGrab != nil && !s.viewableLocked(s.pointerGrab.window) {
-		s.releasePointerLocked()
-	}
 }
 
 // emitCrossingLocked sends the core protocol crossing events for the pointer
@@ -193,7 +195,7 @@ func (s *Server) sendCrossingLocked(w *window, evType, mode, detail byte, child 
 	rootX, rootY := s.pointerX, s.pointerY
 	ox, oy := s.windowOriginForPointerLocked(w)
 	evX, evY := rootX-ox, rootY-oy
-	state := s.buttonStateLocked(s.pointerButtons) | s.keyState | s.lockKeys
+	state := s.pointerState | s.keyState | s.lockKeys
 	var flags byte = crossingFlagSameScreen
 	if s.focusMatchesLocked(w) {
 		flags |= crossingFlagFocus

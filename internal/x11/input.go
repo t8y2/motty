@@ -578,7 +578,6 @@ func (s *Server) SendPointer(topID uint32, x, y int, buttons uint8) {
 		}
 	}
 	s.pointerButtons = buttons
-	s.pointerState = s.buttonStateLocked(buttons)
 	s.finishButtonGrabLocked()
 }
 
@@ -613,11 +612,16 @@ func (s *Server) buttonStateLocked(buttons uint8) uint16 {
 		if buttons&held.bit == 0 {
 			continue
 		}
-		if logical := s.pointerMap[held.button-1]; logical >= 1 && logical <= 5 {
-			mask |= 1 << (7 + logical)
-		}
+		mask |= buttonStateMask(s.pointerMap[held.button-1])
 	}
 	return mask
+}
+
+func buttonStateMask(logical byte) uint16 {
+	if logical < 1 || logical > 5 {
+		return 0
+	}
+	return 1 << (7 + logical)
 }
 
 func (s *Server) motionMaskLocked() uint32 {
@@ -774,7 +778,12 @@ func (s *Server) sendButtonLocked(button byte, down bool, state uint16) {
 	}
 	mask := uint32(maskButtonPress)
 	evType := byte(evButtonPress)
-	if !down {
+	// The button event keeps its pre-event state. Crossings caused by
+	// the grab see the new state, even for a synthetic wheel button.
+	if down {
+		s.pointerState |= buttonStateMask(button)
+	} else {
+		s.pointerState &^= buttonStateMask(button)
 		mask = maskButtonRelease
 		evType = evButtonRelease
 	}
@@ -824,9 +833,9 @@ func (s *Server) deliverPointerEventLocked(evType, detail byte, mask uint32, sta
 		// grab with the pointer events selected at the time of the press.
 		for cl, selected := range target.eventMasks {
 			if selected&maskButtonPress != 0 {
+				cl.send(build(cl))
 				s.setPointerGrabLocked(&pointerGrab{client: cl, window: target, mask: selected,
 					ownerEvents: selected&maskOwnerGrabButton != 0, implicit: true}, now)
-				cl.send(build(cl))
 				return
 			}
 		}
@@ -849,9 +858,8 @@ func (s *Server) SendWheel(topID uint32, x, y, stepsX, stepsY int, buttons uint8
 	s.pointerState = s.buttonStateLocked(buttons)
 	s.movePointerLocked(top, x, y)
 	press := func(button byte) {
-		state := s.pointerState | s.keyState | s.lockKeys
-		s.sendButtonLocked(button, true, state)
-		s.sendButtonLocked(button, false, state)
+		s.sendButtonLocked(button, true, s.pointerState|s.keyState|s.lockKeys)
+		s.sendButtonLocked(button, false, s.pointerState|s.keyState|s.lockKeys)
 		s.finishButtonGrabLocked()
 	}
 	for i := 0; i < stepsY; i++ {
