@@ -55,3 +55,13 @@ func TestDeviceMonitorExplainsMissingReadings(t *testing.T) {
 		t.Errorf("unsupported host: %q", got)
 	}
 }
+
+func TestDeviceMonitorOverviewEndsAfterNetworkTile(t *testing.T) {
+	// Remote sessions start with the hardware section open, but a device
+	// paints only the CPU/memory row and the network tile.
+	p := &monitorView{device: true, hardwareOpen: true, loginsUnsupported: true}
+	want := 8 + monitorTileHeight + monitorGap + 142 + monitorBottomPadding
+	if got := monitorContentHeight(p, ""); got != want {
+		t.Fatalf("device overview height = %v, want %v", got, want)
+	}
+}
