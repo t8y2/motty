@@ -68,6 +68,7 @@ type subshellInjection struct {
 	parentShellPath  string
 	activeLine       string
 	beforePrompt     string
+	sourcePrompt     string
 	armedAt          time.Duration
 	lastOutput       time.Duration
 	outputSeen       bool
@@ -157,6 +158,9 @@ type terminalInjection struct {
 	subshellActive bool
 	sharedToken    bool // the parent and a re-injected shell can both report this token
 	parentProbe    shellProbe
+	promptUser     string
+	manual         bool
+	sourcePrompt   string
 }
 
 // noteManualShellSwitch observes only an accepted Enter on a known user
@@ -172,6 +176,10 @@ func (t *terminal) noteManualShellSwitch(line string) {
 		(!childPrompt && (t.commandActive || t.submittedLines != 0)) ||
 		t.injection.probe.kind != shellkind.POSIX || t.screen.Modes().AltScreen {
 		return
+	}
+	sourcePrompt := t.knownPrompt
+	if childPrompt {
+		sourcePrompt = t.inputGuard.childPrompt
 	}
 	line = strings.TrimSpace(line)
 	// Interactive forms: su, su user, su -, su - user, su -l [user],
@@ -204,7 +212,7 @@ func (t *terminal) noteManualShellSwitch(line string) {
 	}
 	t.injection.subshell = subshellInjection{
 		manual: true, pending: true, targetUser: user, activeLine: line,
-		beforePrompt: t.knownPrompt, armedAt: t.recordingNow(),
+		beforePrompt: sourcePrompt, sourcePrompt: sourcePrompt, armedAt: t.recordingNow(),
 		// A directory-only child sends no 133 C for its commands: the
 		// prompt that owned this line is the proof Enter ran it.
 		started:   childPrompt,
@@ -278,6 +286,9 @@ func (state *State) startSubshellInjection(session *Session, sub subshellInjecti
 		sharedToken:    t.injection.sharedToken,
 		parentProbe:    parentProbe,
 		childDirectory: sub.fromChild,
+		promptUser:     sub.targetUser,
+		manual:         sub.manual,
+		sourcePrompt:   sub.sourcePrompt,
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
@@ -506,11 +517,11 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 			}
 			return
 		}
-		if injection.outputSeen {
+		if injection.outputSeen && !injection.manual {
 			if now-injection.lastOutput < injectionQuiet {
 				return
 			}
-		} else if now-injection.since < injectionGrace {
+		} else if !injection.outputSeen && now-injection.since < injectionGrace {
 			return
 		}
 		row := t.screen.RowText(t.screen.Cursor().Y)
@@ -569,7 +580,12 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 					injection.subshell = subshellInjection{}
 					return
 				}
-				if !sub.started || !sub.outputSeen || now-sub.lastOutput < injectionQuiet || !screenShowsPOSIXPrompt(t.screen) {
+				// A manual switch is started as soon as output proves a new
+				// empty prompt, not after a timer that typing can race.
+				if !sub.started || !sub.outputSeen || now-sub.lastOutput < injectionQuiet {
+					return
+				}
+				if !sub.atTargetPrompt(t.screen) {
 					return
 				}
 			}
@@ -607,7 +623,13 @@ func (state *State) beginInjection(session *Session) {
 		// can still open on an appliance's menu. The line is typed only into a
 		// shell's own prompt; anything else a login shows (a bastion's asset
 		// list, its help text) is left to the user, unintegrated.
-		if !screenShowsPOSIXPrompt(t.screen) {
+		if injection.manual {
+			sub := subshellInjection{manual: true, started: true, targetUser: injection.promptUser, sourcePrompt: injection.sourcePrompt}
+			if !sub.atTargetPrompt(t.screen) {
+				state.failInjection(session)
+				return
+			}
+		} else if !screenShowsPOSIXPrompt(t.screen) {
 			state.failInjection(session)
 			return
 		}
@@ -831,6 +853,84 @@ var posixShellPrompt = regexp.MustCompile(`^\s*(?:(?:` + strings.Join([]string{
 	``, // bare $ # %
 }, "|") + `)[$#%]|[\w.-]+%)\s*$`) // the second alternative: Zsh's %m%#, a host and %
 
+var shellPromptContext = regexp.MustCompile(`^\s*(?:\([\w.-]+(?:[ \t]+[\w.-]+)*\)[ \t]*)+`)
+var shellPromptUser = regexp.MustCompile(`^([\w.-]+)@`)
+
+func manualSuTargetPrompt(screen *term.Terminal, target string) bool {
+	if screen == nil || target == "" {
+		return false
+	}
+	before, full, ok := screen.LiveCursorRow()
+	if !ok || strings.TrimSpace(before) == "" || strings.TrimSpace(full) != strings.TrimSpace(before) ||
+		cmdhistory.PasswordPrompt(full) || cmdhistory.ProgramPrompt(full) {
+		return false
+	}
+	prompt := strings.TrimSpace(before)
+	if screenShowsPOSIXPrompt(screen) {
+		return true
+	}
+	context := shellPromptContext.FindString(prompt)
+	if context == "" {
+		return false
+	}
+	prompt = strings.TrimPrefix(prompt, context)
+	return strings.HasPrefix(prompt, target+"@") && posixShellPrompt.MatchString(prompt)
+}
+
+func (sub *subshellInjection) atTargetPrompt(screen *term.Terminal) bool {
+	if !sub.manual || !sub.started || !manualSuTargetPrompt(screen, sub.targetUser) {
+		return false
+	}
+	before, _, _ := screen.LiveCursorRow()
+	prompt := strings.TrimSpace(before)
+	if isEchoOfLoginLine(prompt, sub.activeLine, sub.beforePrompt) {
+		return false
+	}
+	user := shellPromptUser.FindStringSubmatch(strings.TrimPrefix(prompt, shellPromptContext.FindString(prompt)))
+	if len(user) > 1 && user[1] != sub.targetUser {
+		return false
+	}
+	// A directory-only child cannot send a parent command marker when su
+	// returns. Its original prompt is not the target, even though it is a
+	// valid POSIX prompt. Identical prompts are ambiguous only when the
+	// source and target are the same account (or the prompt names no user).
+	if sub.sourcePrompt != "" && prompt == sub.sourcePrompt {
+		return len(user) > 1 && user[1] == sub.targetUser
+	}
+	return true
+}
+
+func (state *State) observeManualSubshell(session *Session) {
+	t := session.term
+	sub := &t.injection.subshell
+	if !sub.pending || !sub.manual || !sub.started {
+		return
+	}
+	if t.shell == nil || t.ended || t.screen.Modes().AltScreen || !session.hasServer() ||
+		session.containerCommand != "" || t.screen.KeyboardFlags() != 0 {
+		t.injection.subshell = subshellInjection{}
+		return
+	}
+	if !sub.atTargetPrompt(t.screen) {
+		if sub.sourcePrompt != "" {
+			before, full, ok := t.screen.LiveCursorRow()
+			if ok && strings.TrimSpace(before) == sub.sourcePrompt && strings.TrimSpace(full) == sub.sourcePrompt {
+				t.injection.subshell = subshellInjection{}
+			}
+		}
+		return
+	}
+	if _, ok := session.conn.(subshellIntegrationProber); !ok {
+		t.injection.subshell = subshellInjection{}
+		return
+	}
+	// Start the probe before another key can race the quiet deadline. Its
+	// waiting phase owns and queues that key until the hook is ready.
+	armed := *sub
+	t.injection.subshell = subshellInjection{}
+	state.startSubshellInjection(session, armed)
+}
+
 // screenShowsPOSIXPrompt reports whether the cursor sits at the command prompt
 // of a POSIX login shell: the cells before it on its line are such a prompt.
 func screenShowsPOSIXPrompt(screen *term.Terminal) bool {
@@ -966,7 +1066,7 @@ func (state *State) requestInjectionFrames(canvas *gfx.Canvas) {
 				continue
 			}
 			if injection.outputSeen {
-				if now-injection.lastOutput < injectionQuiet {
+				if !injection.manual && now-injection.lastOutput < injectionQuiet {
 					canvas.RequestFrameIn(max(injection.lastOutput+injectionQuiet-now, time.Millisecond))
 					continue
 				}

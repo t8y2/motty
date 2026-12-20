@@ -37,7 +37,8 @@ type terminalInputGuard struct {
 	// trackChild records the typed line in a directory-only child shell
 	// without claiming input ownership. The prompt there has no markers,
 	// but nested-shell checks must still see the guard as inactive.
-	trackChild bool
+	trackChild  bool
+	childPrompt string
 }
 
 type terminalInputConfirmation struct {
@@ -57,6 +58,7 @@ type terminalInputConfirmation struct {
 func (g *terminalInputGuard) start() {
 	g.epoch++
 	g.active, g.known, g.prefix, g.smartQuote, g.trackChild = false, true, "", 0, false
+	g.childPrompt = ""
 }
 
 func (g *terminalInputGuard) observe(input []byte) {

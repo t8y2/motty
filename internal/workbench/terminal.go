@@ -2288,6 +2288,8 @@ func (state *State) applyOutputPart(session *Session, data []byte, wasExec, hidd
 		// the screen. Track the line here so a further manual su is visible;
 		// leave active false so nested-shell checks still see an owned child.
 		t.inputGuard.trackChild = true
+		before, _, _ := t.screen.LiveCursorRow()
+		t.inputGuard.childPrompt = strings.TrimSpace(before)
 	}
 	if wasExec {
 		t.finishConsoleExec(state)
@@ -2306,6 +2308,9 @@ func (state *State) applyOutputPart(session *Session, data []byte, wasExec, hidd
 	}
 	if t.injection.subshell.pending {
 		t.injection.subshell.lastOutput, t.injection.subshell.outputSeen = state.now(), true
+		if afterID != beforeID || afterVer != beforeVer {
+			state.observeManualSubshell(session)
+		}
 	}
 	state.goLive(session)
 }
