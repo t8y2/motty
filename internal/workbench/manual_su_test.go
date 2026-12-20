@@ -94,9 +94,36 @@ func TestManualSuFollowsChildDirectoryUntilTheParentReturns(t *testing.T) {
 	})
 }
 
+func TestManualSuRecognizesChildPromptWithShellContext(t *testing.T) {
+	state, s, shell := manualSuSession(t)
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Second
+		state.options.Now = func() time.Duration { return now }
+		state.typed(s, []byte("su - alice"))
+		state.typedKey(s, []byte("\r"))
+		state.applyOutput(s, []byte("\r\n"+folderSyncMarker(s, "C")+"\x1b[32m(chroot)(work env)\x1b[0m alice@host:~$ "))
+		if screenShowsPOSIXPrompt(s.term.screen, "") {
+			t.Fatal("initial login accepted a prefixed prompt without a target account")
+		}
+		now += time.Second
+		state.advanceInjection(s, now)
+		synctest.Wait()
+		state.advanceInjection(s, now)
+		if !strings.Contains(shell.typed(), "motty-cwd;") {
+			t.Fatalf("missing directory hook at the child prompt: %q", shell.typed())
+		}
+		state.applyOutput(s, sshconn.IntegrationReadyMarker(s.term.folderToken))
+		state.applyOutput(s, []byte("\x1b]777;motty-cwd;"+s.term.folderToken+";su;file://host/home/alice\a"))
+		if got := s.term.followPath; got != "/home/alice" {
+			t.Fatalf("followed %q instead of the child's home", got)
+		}
+	})
+}
+
 func TestManualSuNeverTypesIntoAnUnconfirmedShell(t *testing.T) {
 	for _, tc := range []struct{ line, output string }{
 		{"su -c whoami", "root@host:~# "}, {"su -; cat", "root@host:~# "}, {"su -", "Continue? [y/N] "}, {"su -", "Password: "}, {"su -", "\x1b[?1049hroot@host:~# "},
+		{"su - alice", "(work) bob@host:~$ "}, {"su - alice", "(work) [usmshell]$ "}, {"su - alice", "(work) alice@host: Continue? [y/N] "},
 	} {
 		state, s, shell := manualSuSession(t)
 		state.typed(s, []byte(tc.line))
