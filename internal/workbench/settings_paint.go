@@ -841,6 +841,7 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 			page.editing("tab_orientation")
 			settingsPictureRow(page, hitSettingsPictureTabs, messages.SettingsTabOrientation, "", &state.tabOrientation, settingsTabOrientationChoices[:], state.settingsTabOrientationLabel,
 				settingsPictureCard, state.pictureTabOrientation, func() { state.applyTabOrientation(); state.save() })
+			page.editing("tab_icons_hidden")
 			page.toggleRow(messages.SettingsTabIcons, "", !state.tabIconsHidden, hitSettingsTabIcons)
 			page.editing("tab_hover_delay_ms")
 			settingsSelectRow(page, messages.SettingsTabHover, "", &state.tabHoverDelayMS, settingsTabHoverDelayChoices[:], state.settingsTabHoverDelayLabel, nil,

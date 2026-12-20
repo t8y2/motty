@@ -202,13 +202,18 @@ func (state *State) paintAutoLog(page *settingsPage) {
 	}
 	m := state.messages.Tools
 	cfg := &state.autoLog
+	// The switch, the folder and the retention are one saved record, so a change
+	// to whichever of the three the rows write marks the row that edits it.
+	page.editing("auto_output_log")
 	page.toggleRow(m.AutoLogRow, m.AutoLogNotice, cfg.Enabled, hitAutoLog)
 	actions := []components.ButtonAction{{ID: hitAutoLogFolder, Label: m.FilesDownloadChoose, Variant: components.ButtonDefault}}
 	if cfg.Directory != "" {
 		actions = append(actions, components.ButtonAction{ID: hitAutoLogReveal, Label: m.AutoLogReveal, Variant: components.ButtonGhost})
 	}
+	page.editing("auto_output_log")
 	page.actionRow(m.AutoLogFolder, elideMiddleRunes(cfg.Directory, 64), false, actions...)
 	days := cfg.retention()
+	page.editing("auto_output_log")
 	settingsSelectRow(page, m.AutoLogRetention, m.AutoLogLimit, &days, []int{7, 30, 90, -1}, func(n int) string {
 		if n < 0 {
 			return m.AutoLogForever
