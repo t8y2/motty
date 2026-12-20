@@ -24,7 +24,7 @@ func init() {
 		hitSnippetMenuSend, hitSnippetMenuUp, hitSnippetMenuDown, hitSnippetMenuEdit, hitSnippetMenuDelete, hitWorkspaceTemplateMenuEdit, hitWorkspaceTemplateMenuDelete,
 		hitToolbarDockTop, hitToolbarDockSideTop, hitToolbarDockSideBottom, hitToolbarDockLeftTop, hitToolbarDockLeftBottom, hitToolbarDockBottom, hitToolbarDockBottomRight, hitToolbarDockHide, hitToolbarDockCustomize, hitToolbarDockReset,
 		hitTabMenuRename, hitTabMenuDuplicate, hitTabMenuDuplicateTerminal, hitTabMenuEditHost, hitTabMenuNewWindow, hitTabMenuCopyHost, hitTabMenuCopyAddress, hitTabMenuCopyName, hitTabMenuCopyInfo, hitTabMenuCopyPassword, hitTabMenuBrowserClose, hitTabMenuBrowserOpen, hitTabMenuFit, hitTabMenuActual, hitTabMenuCtrlAltDel, hitTabMenuLogin, hitTabMenuCapture, hitTabMenuHideBars, hitTabMenuFullscreen, hitTabMenuLatency, hitTabMenuClose, hitTabMenuCloseOthers, hitTabMenuReconnect, hitTabMenuRestart, hitTabMenuDisconnect, hitTabMenuSaveWorkspace, hitTabMenuLock, hitTabMenuCloseRight,
-		hitSFTPMenuOpen, hitSFTPMenuExecute, hitSFTPMenuDownload, hitSFTPMenuDownloadHere, hitSFTPMenuSend, hitSFTPMenuInsertPath, hitSFTPMenuEdit, hitSFTPMenuReveal, hitSFTPMenuOpenFolder, hitSFTPMenuRename, hitSFTPMenuMove, hitSFTPMenuChmod, hitSFTPMenuChown, hitSFTPMenuExtract, hitSFTPMenuCompress, hitSFTPMenuDelete, hitSFTPMenuSudo, hitSFTPMenuCopyFiles, hitSFTPMenuCutFiles, hitSFTPMenuPasteFiles, hitSFTPMenuRefresh,
+		hitSFTPMenuOpen, hitSFTPMenuExecute, hitSFTPMenuDownload, hitSFTPMenuDownloadHere, hitSFTPMenuSend, hitSFTPMenuInsertPath, hitSFTPMenuEdit, hitSFTPMenuReveal, hitSFTPMenuOpenFolder, hitSFTPMenuRename, hitSFTPMenuMove, hitSFTPMenuChmod, hitSFTPMenuChown, hitSFTPMenuExtract, hitSFTPMenuCompress, hitSFTPMenuDelete, hitSFTPMenuSudo, hitSFTPMenuCopyFiles, hitSFTPMenuCutFiles, hitSFTPMenuPasteFiles, hitSFTPMenuLocateTerminal, hitSFTPMenuRefresh,
 	} {
 		menuRowIDs[id] = true
 	}
@@ -326,6 +326,8 @@ func menuLabelOf(state *State, id gfx.ID) string {
 		return w.CutFiles
 	case hitSFTPMenuPasteFiles:
 		return w.PasteFiles
+	case hitSFTPMenuLocateTerminal:
+		return t.FilesLocateTerminal
 	case hitSFTPMenuRefresh:
 		return m.SFTPRefresh
 	case hitSFTPNewFile:

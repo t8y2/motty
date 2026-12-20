@@ -3,6 +3,7 @@
 package workbench
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
+	"motty/internal/i18n"
 )
 
 func openSFTPColumnPreview(t *testing.T, state *State) *headless.Session {
@@ -35,6 +37,45 @@ func openSFTPColumnPreview(t *testing.T, state *State) *headless.Session {
 		t.Fatal(err)
 	}
 	return view
+}
+
+func TestSFTPBackgroundMenuLocateTerminalFromRightClick(t *testing.T) {
+	state, session, fake, _ := openTestSFTP(t)
+	state.setLanguage(i18n.Chinese)
+	shell := fake.shell(t)
+	shell.say("tester@prod:~$ ")
+	state.Wake()
+	preview := openSFTPColumnPreview(t, state)
+	list, ok := hitByIDSnapshot(preview.Snapshot().Hits, hitSFTPListBackground)
+	if !ok {
+		t.Fatal("file list background is not painted")
+	}
+	if err := preview.RightClick(list.Bounds.X+100, 400); err != nil {
+		t.Fatal(err)
+	}
+	if err := preview.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	row, ok := snapshotMenuHit(preview, state.messages.Tools.FilesLocateTerminal)
+	if !ok || row.Disabled {
+		t.Fatalf("remote list context menu did not offer locate: %+v, present %v", row, ok)
+	}
+	if filename := os.Getenv("MOTTY_SFTP_MENU_SCREENSHOT"); filename != "" {
+		if err := preview.Screenshot(filename); err != nil {
+			t.Fatal(err)
+		}
+	}
+	session.term.send([]byte("unfinished"))
+	before := folderSyncInput(shell)
+	if err := preview.Click(row.Bounds.X+row.Bounds.Width/2, row.Bounds.Y+row.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if state.sftpMenu.open || session.files.terminalPath != "" {
+		t.Fatalf("unsafe prompt should close the menu and skip locate: menu=%v target=%q", state.sftpMenu.open, session.files.terminalPath)
+	}
+	if got := folderSyncInput(shell); got != before {
+		t.Fatalf("unsafe prompt received %q, before %q", got, before)
+	}
 }
 
 func TestSFTPPanelNameDividerResizesAndFitsWhileOverflowing(t *testing.T) {
