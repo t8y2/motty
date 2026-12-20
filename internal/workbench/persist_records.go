@@ -1617,7 +1617,24 @@ func writeEntries(store *configstore.Store, base *configBase, entries []configst
 	}
 	base.acceptLocal(entries, local)
 	base.developmentDamaged = false
-	return len(puts) > 0 || len(deletes) > 0, nil
+	return changesSyncedRecords(puts, deletes), nil
+}
+
+// changesSyncedRecords says whether a write touched a record cloud sync
+// exchanges. Installation records stay out: a sync saves its own progress in
+// one, and that save must not ask for another sync.
+func changesSyncedRecords(puts []configstore.Entry, deletes []configstore.Key) bool {
+	for _, entry := range puts {
+		if entry.Kind != kindDeviceSetting {
+			return true
+		}
+	}
+	for _, key := range deletes {
+		if key.Kind != kindDeviceSetting {
+			return true
+		}
+	}
+	return false
 }
 
 // migrateLocalDeviceSettings moves installation settings an older build kept in
