@@ -109,11 +109,12 @@ type keyRoute struct {
 	shift   bool
 }
 
-// routeKey is what the remote is sent for a key. A character with a key on a US
-// keyboard goes as that key's scancode: the remote applies the modifiers it
-// holds itself, so the Shift a US keyboard needs for the character is added
-// when it is not down. Any other character goes as the scancode of the key that
-// made it when the system says which (Scan), and otherwise as a Unicode event, which is
+// routeKey is what the remote is sent for a key. A key whose place the system
+// names (Scan) goes as that scancode, as mstsc sends it: the remote layout
+// decides the character and applies the modifiers it holds. Otherwise a
+// character with a key on a US keyboard goes as that key's scancode, with the
+// Shift a US keyboard needs for the character added when it is not down, and
+// any other character as a Unicode event, which is
 // the character itself: the remote types it as it is, with none of the
 // modifiers it holds applied, Shift and Caps Lock included. So the event
 // carries the character the key types here (Typed, where the layout and the
@@ -129,14 +130,14 @@ func routeKey(event desktop.KeyEvent, shiftHeld bool) keyRoute {
 		}
 		return keyRoute{unicode: true, char: character}
 	}
+	if usCharacterKey(event.Scan) {
+		// The place, not the character the local layout names: a Thai layout
+		// puts "/" on the 2 key, which as the US "/" key would type "ฝ" on a Thai
+		// remote and "/" on an English one instead of "/" and "2".
+		return keyRoute{code: event.Scan}
+	}
 	if code, ok := runeCode(event.Rune); ok {
 		return keyRoute{code: code.code, shift: code.shift && !shiftHeld}
-	}
-	if usCharacterKey(event.Scan) {
-		// The local layout names the key by a character a US keyboard lacks (the
-		// 1 key of a Thai layout is "ๅ"): send its place, as mstsc does, so the
-		// remote layout types what that key types there.
-		return keyRoute{code: event.Scan}
 	}
 	if event.Typed != 0 {
 		event.Rune = event.Typed
