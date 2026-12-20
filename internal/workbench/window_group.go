@@ -605,6 +605,9 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 	}
 	for _, sessionID := range added {
 		if moved, ok := state.sessionByIDPointer(sessionID); ok {
+			if moved.term != nil && moved.term.outputLog.auto != nil {
+				moved.term.outputLog.auto.owner.Store(state)
+			}
 			state.renameSession(moved, moved.Title)
 		}
 	}

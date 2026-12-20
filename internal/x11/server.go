@@ -113,8 +113,10 @@ type Server struct {
 	// pointerWin is the deepest window the pointer is in; the root window
 	// when it is not inside a presented top-level window. It drives
 	// LeaveNotify/EnterNotify events as the pointer moves or windows change.
-	pointerWin *window
-	modHeld    map[uint16]int
+	pointerWin      *window
+	pointerGrab     *pointerGrab
+	lastPointerGrab uint32
+	modHeld         map[uint16]int
 	// pointerMap maps each physical button to the logical button reported
 	// to clients (SetPointerMapping); zero disables the button.
 	pointerMap     [pointerButtonCount]byte
@@ -679,6 +681,9 @@ func (s *Server) allocIDLocked(c *client, requested uint32) (uint32, bool) {
 // destroyClientResourcesLocked releases everything a disconnected client owned.
 func (s *Server) destroyClientResourcesLocked(c *client) {
 	c.closed = true
+	if s.pointerGrab != nil && s.pointerGrab.client == c {
+		s.releasePointerLocked()
+	}
 	var windows []*window
 	for _, w := range s.windows {
 		if w.client == c {
@@ -800,7 +805,7 @@ func (s *Server) dispatch(opcode byte) func(*Server, *client, uint16, *requestRe
 	case opGrabButton, opUngrabButton:
 		return (*Server).ignoreRequest
 	case opChangeActivePointerGrab:
-		return (*Server).ignoreRequest
+		return (*Server).changeActivePointerGrab
 	case opGrabKeyboard:
 		return (*Server).grabKeyboard
 	case opUngrabKeyboard:

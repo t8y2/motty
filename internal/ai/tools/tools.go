@@ -454,6 +454,11 @@ func Lookup(name string) (Spec, bool) {
 			return spec, true
 		}
 	}
+	for _, spec := range webSpecs {
+		if spec.Name == name {
+			return spec, true
+		}
+	}
 	if name == NameUploadSelected {
 		return selectedUploadSpec, true
 	}

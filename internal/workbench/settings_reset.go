@@ -70,7 +70,7 @@ var (
 		"terminal_bell_off", "terminal_notifications", "terminal_show_latency",
 		"terminal_close_confirm", "close_window_confirm", "copy_credential_confirm",
 		"local_shell", "local_start", "container_prefer_bash",
-		"output_save_time", "output_log_timestamp", "terminal_find",
+		"output_save_time", "output_log_timestamp", "auto_output_log", "terminal_find",
 		"command_history", "command_suggest_off", "command_inline_suggest_off", "command_accept_hint_off", "command_completion_mode", "command_tab_cycle",
 		"terminal_password_hint",
 	}}

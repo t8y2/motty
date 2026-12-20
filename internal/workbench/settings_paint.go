@@ -942,6 +942,7 @@ func (state *State) paintTerminalBehaviorSection(page *settingsPage) {
 		state.paintContainerShellSetting(page)
 	})
 	page.group("outputLog", messages.SettingsSecOutputLog, func() {
+		state.paintAutoLog(page)
 		page.toggleRow(messages.Tools.OutputSaveTimeRow, messages.Tools.OutputSaveTimeDescription, state.outputSaveTime, hitSettingsOutputSaveTime)
 		settingsChoiceRow(page, state.messages.Tools.OutputLogTimeRow, state.messages.Tools.OutputLogTimeDescription, &state.outputLogTimestamp, settingsOutputLogTimeChoices[:], state.settingsOutputLogTimeLabel,
 			func() { state.save() }, nil)

@@ -1,6 +1,9 @@
 package i18n
 
 type MonitorMessages struct {
+	DeviceConsole, DevicePrompt, DevicePaging                                         string
+	DeviceOpenFailed, DeviceRefused, DeviceTimeout, DeviceEnded                       string
+	DeviceOutputLimit, DeviceEmpty, DeviceUnrecognized                                string
 	AvailableMemory, LoadAverages, Uptime                                             string
 	UnsupportedPlatform                                                               string
 	PrimaryDisk                                                                       string
@@ -31,6 +34,9 @@ type MonitorMessages struct {
 }
 
 var chineseMonitor = MonitorMessages{
+	DeviceConsole: "监控控制台", DevicePrompt: "设备提示符", DevicePaging: "关闭分页",
+	DeviceOpenFailed: "无法打开会话", DeviceRefused: "设备拒绝会话", DeviceTimeout: "等待响应超时", DeviceEnded: "会话中断",
+	DeviceOutputLimit: "输出超出限制", DeviceEmpty: "未返回数据", DeviceUnrecognized: "无法识别返回内容",
 	AvailableMemory: "可用内存", LoadAverages: "负载 · 1 / 5 / 15 分钟", Uptime: "运行时长",
 	UnsupportedPlatform: "当前监控支持 Linux、macOS 和 Windows，此主机暂不支持。",
 	PrimaryDisk:         "主磁盘",
@@ -60,6 +66,9 @@ var chineseMonitor = MonitorMessages{
 }
 
 var englishMonitor = MonitorMessages{
+	DeviceConsole: "Monitor console", DevicePrompt: "Device prompt", DevicePaging: "Disable paging",
+	DeviceOpenFailed: "Could not open session", DeviceRefused: "Session refused", DeviceTimeout: "Timed out", DeviceEnded: "Session ended",
+	DeviceOutputLimit: "Output limit exceeded", DeviceEmpty: "No data returned", DeviceUnrecognized: "Unrecognized output",
 	AvailableMemory: "Available memory", LoadAverages: "Load · 1 / 5 / 15 min", Uptime: "Uptime",
 	UnsupportedPlatform: "Monitoring supports Linux, macOS and Windows. This host is not supported yet.",
 	PrimaryDisk:         "System disk",

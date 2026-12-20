@@ -30,6 +30,18 @@ const latencyProbeTimeout = 3500 * time.Millisecond
 // would claim a round trip the connection no longer has.
 const latencyStaleAfter = 4 * latencyProbeInterval
 
+// A Session moves when the window grows or compacts its slice of tabs. A ping
+// must publish to the same connection even if another tab now occupies its slot.
+type sessionLatency struct {
+	rttMs        int64
+	rttSampledAt int64 // Unix nanoseconds of the last successful sample
+	rttAvailable int32
+	rttMeasuring int32
+	rttBroken    int32
+	retired      atomic.Bool
+	cancelPing   context.CancelFunc // owned by the window thread
+}
+
 // wantLatencyProbe records a session Paint saw that may need a sample and
 // keeps the refresh frame coming; the request itself is sent from Wake.
 func (state *State) wantLatencyProbe(session *Session, canvas *gfx.Canvas) {
@@ -42,7 +54,8 @@ func (state *State) wantLatencyProbe(session *Session, canvas *gfx.Canvas) {
 	// The in-flight probe owns the next wake. Once its interval has elapsed,
 	// requesting an immediate frame here would spin until the reply or timeout.
 	// Broken connections stay idle until reconnect resets their probe state.
-	if atomic.LoadInt32(&session.rttMeasuring) != 0 || atomic.LoadInt32(&session.rttBroken) == 1 {
+	if latency := session.sessionLatency; latency != nil &&
+		(atomic.LoadInt32(&latency.rttMeasuring) != 0 || atomic.LoadInt32(&latency.rttBroken) == 1) {
 		return
 	}
 	state.latencyProbe = append(state.latencyProbe, session.ID)
@@ -80,36 +93,36 @@ func (state *State) maybeProbeLatency(session *Session) {
 	if !ok {
 		return
 	}
-	// A failed request cannot be canceled: its goroutine stays inside the SSH
-	// client until the reply or the connection close. Stop probing this
-	// connection instead of stacking another request every few seconds; the
-	// next reconnect clears the flags.
-	if atomic.LoadInt32(&session.rttBroken) == 1 {
+	if session.sessionLatency == nil {
+		session.sessionLatency = &sessionLatency{}
+	}
+	latency := session.sessionLatency
+	if atomic.LoadInt32(&latency.rttBroken) == 1 {
 		return
 	}
 	now := time.Now()
 	if now.Sub(session.rttLastPing) < latencyProbeInterval {
 		return
 	}
-	if !atomic.CompareAndSwapInt32(&session.rttMeasuring, 0, 1) {
+	if !atomic.CompareAndSwapInt32(&latency.rttMeasuring, 0, 1) {
 		return
 	}
 	session.rttLastPing = now
-	generation := atomic.LoadUint32(&session.rttGeneration)
+	ctx, cancel := context.WithTimeout(context.Background(), latencyProbeTimeout)
+	latency.cancelPing = cancel
 	notify := state.notifyFor(session)
 	go func() {
+		defer cancel()
 		defer func() {
-			if atomic.LoadUint32(&session.rttGeneration) == generation {
-				atomic.StoreInt32(&session.rttMeasuring, 0)
+			atomic.StoreInt32(&latency.rttMeasuring, 0)
+			if !latency.retired.Load() {
 				// Wake after releasing the probe slot on every outcome, including
 				// a timeout with no sample. Paint can then schedule the next probe.
 				notify()
 			}
 		}()
-		ctx, cancel := context.WithTimeout(context.Background(), latencyProbeTimeout)
-		defer cancel()
 		rtt, err := pinger.Ping(ctx)
-		if atomic.LoadUint32(&session.rttGeneration) != generation {
+		if latency.retired.Load() {
 			return
 		}
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, sshconn.ErrPingPending) {
@@ -117,36 +130,42 @@ func (state *State) maybeProbeLatency(session *Session) {
 			// sends no second one until it is answered, so the next interval
 			// probes again without piling anything up. Drop a reading that has
 			// gone stale rather than keep showing it.
-			if atomic.LoadInt32(&session.rttAvailable) == 1 &&
-				time.Since(time.Unix(0, atomic.LoadInt64(&session.rttSampledAt))) > latencyStaleAfter {
-				atomic.StoreInt32(&session.rttAvailable, 0)
+			if atomic.LoadInt32(&latency.rttAvailable) == 1 &&
+				time.Since(time.Unix(0, atomic.LoadInt64(&latency.rttSampledAt))) > latencyStaleAfter {
+				atomic.StoreInt32(&latency.rttAvailable, 0)
 			}
 			return
 		}
 		if err != nil {
-			atomic.StoreInt32(&session.rttBroken, 1)
-			atomic.StoreInt32(&session.rttAvailable, 0)
+			atomic.StoreInt32(&latency.rttBroken, 1)
+			atomic.StoreInt32(&latency.rttAvailable, 0)
 			return
 		}
 		ms := rtt.Milliseconds()
 		if ms < 1 && rtt > 0 {
 			ms = 1
 		}
-		atomic.StoreInt64(&session.rttMs, ms)
-		atomic.StoreInt64(&session.rttSampledAt, time.Now().UnixNano())
-		atomic.StoreInt32(&session.rttAvailable, 1)
+		atomic.StoreInt64(&latency.rttMs, ms)
+		atomic.StoreInt64(&latency.rttSampledAt, time.Now().UnixNano())
+		atomic.StoreInt32(&latency.rttAvailable, 1)
 	}()
 }
 
-// resetLatency discards the samples of the previous connection. A probe still
-// in flight sees the new generation and drops its result.
+// stopLatency releases this tab's wait. The SSH client still owns any global
+// request on the wire until its reply arrives or the transport closes.
+func (session *Session) stopLatency() {
+	if session.sessionLatency != nil && session.cancelPing != nil {
+		session.retired.Store(true)
+		session.cancelPing()
+	}
+}
+
+// resetLatency leaves any late reply with the previous connection's state.
 func (session *Session) resetLatency() {
-	atomic.AddUint32(&session.rttGeneration, 1)
-	atomic.StoreInt32(&session.rttMeasuring, 0)
-	atomic.StoreInt32(&session.rttBroken, 0)
-	atomic.StoreInt32(&session.rttAvailable, 0)
-	atomic.StoreInt64(&session.rttMs, 0)
-	atomic.StoreInt64(&session.rttSampledAt, 0)
+	session.stopLatency()
+	if session.sessionLatency != nil {
+		session.sessionLatency = &sessionLatency{}
+	}
 	session.rttLastPing = time.Time{}
 }
 
@@ -164,7 +183,7 @@ func (state *State) latencyInfo(session *Session) (text string, color gfx.Color,
 // whether the shared side rail needs to reserve space.
 func (state *State) latencyAvailable(session *Session) bool {
 	return state.terminalShowLatency && session != nil && !session.isLocal() &&
-		session.phase == sshconn.PhaseConnected &&
+		session.phase == sshconn.PhaseConnected && session.sessionLatency != nil &&
 		atomic.LoadInt32(&session.rttAvailable) == 1 &&
 		atomic.LoadInt64(&session.rttMs) >= 0
 }

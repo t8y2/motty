@@ -224,6 +224,8 @@ func aiToolDetailCut(item *aiItem, cut int) string {
 	var parsed struct {
 		Command string `json:"command"`
 		Path    string `json:"path"`
+		Query   string `json:"query"`
+		URL     string `json:"url"`
 	}
 	if json.Unmarshal([]byte(arguments), &parsed) == nil {
 		switch {
@@ -231,6 +233,10 @@ func aiToolDetailCut(item *aiItem, cut int) string {
 			return parsed.Command
 		case parsed.Path != "":
 			return parsed.Path
+		case item.call.Name == tools.NameWebSearch && parsed.Query != "":
+			return parsed.Query
+		case item.call.Name == tools.NameWebFetch && parsed.URL != "":
+			return parsed.URL
 		}
 	}
 	if cut > 0 && len(arguments) > cut {
@@ -275,6 +281,10 @@ func aiToolTitle(m i18n.AIPanelMessages, name string) string {
 		return m.ToolNotesQuery
 	case tools.NameNoteEdit:
 		return m.ToolNotesEdit
+	case tools.NameWebSearch:
+		return m.ToolWebSearch
+	case tools.NameWebFetch:
+		return m.ToolWebFetch
 	case tools.NameListSessions:
 		return m.ToolListSessions
 	case tools.NameTerminalRead:
@@ -309,6 +319,10 @@ func aiToolIcon(name string) uint8 {
 		return iconHosts
 	case tools.NameDesktopScreenshot, tools.NameDesktopAct:
 		return iconDesktop
+	case tools.NameWebSearch:
+		return iconSearch
+	case tools.NameWebFetch:
+		return iconGlobe
 	}
 	return iconFile
 }
@@ -432,6 +446,7 @@ func (state *State) aiBuild(canvas *gfx.Canvas, view *aiRowView, item *aiItem, w
 		// but the text did.
 		view.height = view.md.LayoutAppend(canvas, components.MarkdownStyle{
 			Size: aiSizes.body, LineHeight: aiSizes.bodyLine, MonoFace: state.terminalFontFace, CodeInset: 28, Highlight: highlightCode,
+			FillTables: true,
 		}, &view.doc, width)
 	case aiReasoning:
 		view.height = aiReasonHeader
@@ -1561,7 +1576,8 @@ func (state *State) declareAIRow(root ui.Box, f aiRowFrame, index int, view *aiR
 		}
 		statusText, statusColor := state.aiStatusText(item.status)
 		root.Children(func() {
-			f.Column().Border(1, border).PadSides(aiToolPadY-1, aiToolPad-1, aiToolPadY-1, aiToolPad-1).Background(pal.surface).Radius(radius.control).Children(func() {
+			// The tool card uses the conversation width, not its longest line.
+			f.Column().FillWidth().Border(1, border).PadSides(aiToolPadY-1, aiToolPad-1, aiToolPadY-1, aiToolPad-1).Background(pal.surface).Radius(radius.control).Children(func() {
 				// The name and the risk at the left, the status at the right.
 				afterHeader := float32(0)
 				if view.targetLabel != "" || view.detail != "" {
@@ -1624,7 +1640,7 @@ func (state *State) declareAIRow(root ui.Box, f aiRowFrame, index int, view *aiR
 					f.Icon(lucideIcons[icon]).Size(12, 12).Color(pal.muted)
 					f.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(16).Shrink(0).MarginSides(0, 4, 0, 0)
 					if !view.expanded && view.excerpt != "" {
-						f.Text(view.excerpt).FontSize(metrics.FontSizeS).MonoFace(state.terminalFontFace).Color(pal.faint)
+						f.Text(view.excerpt).FontSize(metrics.FontSizeS).MonoFace(state.terminalFontFace).Color(pal.faint).Ellipsis().Shrink(1)
 					}
 				})
 				if index < aiMaxRowHits {

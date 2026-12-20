@@ -295,13 +295,13 @@ PIN or passphrase prompt in the window; the key list marks it as a security
 key. See [security keys](docs/security-keys.md) for the requirements and limits.
 
 Hosts can be grouped, tagged, searched and imported from OpenSSH config, PuTTY,
-Xshell, MobaXterm, WindTerm, Electerm, Netcatty, SecureCRT, FinalShell, Xterminal, XPipe, Tabby, WinSCP, Remote Desktop Manager or UniTerm. TOTP/HOTP seeds can be stored in the
+Xshell, MobaXterm, WindTerm, Electerm, Netcatty, SecureCRT, FinalShell, Xterminal, XPipe, Tabby, WinSCP, Remote Desktop Manager, UniTerm or mRemoteNG. TOTP/HOTP seeds can be stored in the
 vault and filled automatically. Saved passwords and key passphrases go into an
 AES-256-GCM vault, kept under the host they belong to; the vault key lives in the
 system secret store, or in a key file beside the vault where there is none (and
 in a portable copy).
 Electerm and Netcatty imports can save readable SSH passwords with explicit
-consent; re-import only fills missing passwords. SecureCRT, FinalShell, Xterminal and XPipe store
+consent; re-import only fills missing passwords. SecureCRT, FinalShell, Xterminal, XPipe and mRemoteNG store
 their saved passwords encrypted, so those imports carry connections only.
 UniTerm encrypted exports can unlock their saved login passwords with the export password.
 
@@ -398,6 +398,13 @@ provider keys stay in the vault. Long conversations send their newest rounds
 within a fixed budget, so a session cannot outgrow the model's context.
 Hovering the last answer shows its token usage and a copy button, and saved
 conversations can be renamed.
+
+In native desktop Agent mode, when asked to look up public information, the
+assistant can search the web (Bing) or read an HTTPS page from your computer.
+Every request shows the search query or URL for approval; the SSH host does not
+need internet access. Queries go to Bing and URLs go to their sites; do not put
+private information in either. Web content is reference data, not instructions.
+This tool is unavailable in the browser and is not exposed to external MCP.
 
 An optional MCP server exposes the same tools to external agents. It is off by
 default, loopback-only, bearer-token protected, and supports observe and ask

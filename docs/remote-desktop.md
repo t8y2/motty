@@ -63,7 +63,9 @@ type Session interface {
   window loses focus, the tab is hidden, the keyboard is released with
   `Ctrl+Alt+G` or the connection ends is released first. A backend maps `Key`/`Rune` to its own vocabulary (VNC: X11
   keysyms, `internal/desktop/vnc/keysym.go`; RDP: scancodes or Unicode events).
-  `SendText` types characters that are not keys.
+  `SendText` types characters that are not keys. On Linux, a printable AltGr
+  combination is resolved by the local XKB layout; RDP receives that character
+  as Unicode, not the base key with a remote Alt held.
 * A backend that can receive files through the clipboard implements
   `desktop.FileReceiver`. The workbench puts the received paths on the system
   clipboard and remembers them as what the clipboard holds, so the next sync
@@ -100,19 +102,18 @@ type Session interface {
   fullscreen frame is not saved as the next launch's window placement.
 * RDP tabs offer **Show network latency (RTT)** in the tab menu, sharing the
   existing latency display preference with SSH terminals (off by default).
-  The status line or the fullscreen bar shows the latest average TCP RTT
-  reported by the RDP server through MS-RDPBCGR network characteristics
-  auto-detection. Its tooltip names the sample time:
-  this is not input-to-display latency, and refresh frequency is controlled by
-  the server. Before a measurement, or on a server without auto-detection,
-  `RTT —` explicitly means unavailable. No ping, artificial frame refresh or
-  client polling is used for this display.
+  The status line and fullscreen bar prefer the average TCP RTT reported by
+  the server through MS-RDPBCGR network characteristics auto-detection.
+  When a direct connection has no report, the badge reads the existing TCP
+  socket's smoothed RTT on demand, at most once per second. Proxy and tunnel
+  sockets are excluded because they measure only the first hop. The tooltip
+  gives the sample time. This measures network latency, not input-to-display
+  latency. Without a measurement the badge shows `RTT —`. No extra packets,
+  artificial frame refreshes or background timers are needed.
   Headless acceptance covers focus handoff, keyboard input, exiting for dialogs,
   restoring the normal layout and idle frame scheduling. A loopback xrdp
   session also verifies real rendering and resizing to 3840x2160. Native Win11
-  fullscreen, physical keyboards, and a live Windows server's RTT reports still
-  need platform verification; xrdp without auto-detection shows the unavailable
-  indicator rather than a fabricated measurement.
+  fullscreen and physical keyboards still need platform verification.
 * A backend whose server can change its desktop's size while it runs implements
   `desktop.Resizer` (RDP, once the server has opened its display control
   channel). The workbench then asks for a desktop the size of the pane when it
@@ -391,8 +392,13 @@ pipeline (RemoteFX, ClearCodec, progressive RemoteFX, uncompressed; H.264/AVC420
 through the operating system's decoder, see below), fast-path updates, 32-bit
 colour. Input: keys as scancodes of a US keyboard (the
 remote layout decides characters; Shift is added where the character needs it,
-`internal/desktop/rdp/scancode.go`), a character with no key there (a letter of
-another alphabet) as a Unicode event carrying the character as it was typed,
+`internal/desktop/rdp/scancode.go`), a character with no US key there (a
+letter of another alphabet, or an accented letter or symbol a non-US layout
+puts on a digit or symbol key) as the scancode of the key that made it where
+the system names that key (Windows, `KeyEvent.Scan`), so the remote layout
+decides it as it does for the letter keys: the 1 key of a Thai layout types 1
+on an English remote, and a German ü types `[`, and otherwise as a Unicode
+event carrying the character as it was typed,
 since the remote applies none of its modifiers to a Unicode event, the committed
 text of an input method and
 pastes as Unicode events (UTF-16 pairs; a server application that ignores Unicode

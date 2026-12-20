@@ -478,6 +478,11 @@ func (state *State) clickUpdateDialog(id gfx.ID) {
 		return
 	}
 	switch id {
+	case hitSettingsUpdateDirectRetry:
+		if !state.update.available {
+			state.retryUpdateDirect()
+		}
+		return
 	case hitUpdateDismiss, hitUpdateClose, hitUpdateLater:
 	case hitUpdateSkip:
 		state.update.skipped = state.update.release.Version
@@ -616,7 +621,7 @@ func (state *State) clickLaunchSettings(id gfx.ID) bool {
 	case hitSettingsUpdateCheck:
 		state.checkForUpdates(true)
 	case hitSettingsUpdateDirectRetry:
-		state.checkForUpdatesDirect(true)
+		state.retryUpdateDirect()
 	case hitSettingsDiagnostics:
 		state.openExportDiagnostics()
 	case hitUpdateNoticeAction, hitUpdateToolbar:
@@ -691,8 +696,12 @@ func (state *State) checkForUpdates(asked bool) {
 	state.checkForUpdatesWithClient(asked, false)
 }
 
-func (state *State) checkForUpdatesDirect(asked bool) {
-	state.checkForUpdatesWithClient(asked, true)
+func (state *State) retryUpdateDirect() {
+	// A stale click after a source change must never bypass the new policy.
+	if state.update.proxyFailed && !state.update.checking {
+		state.update.proxyFailed = false
+		state.checkForUpdatesWithClient(true, true)
+	}
 }
 
 func (state *State) checkForUpdatesWithClient(asked bool, direct bool) {
@@ -743,7 +752,7 @@ func (state *State) checkForUpdatesWithClient(asked bool, direct bool) {
 				// failure the user asked about and can read, never after a
 				// silent startup check.
 				state.update.direct = false
-				state.update.proxyFailed = asked && netclient.IsProxyFailure(err)
+				state.update.proxyFailed = asked && !direct && netclient.IsProxyFailure(err)
 				if asked {
 					state.update.text = fmt.Sprintf(m.UpdateFailedFmt, err)
 					if state.update.proxyFailed {

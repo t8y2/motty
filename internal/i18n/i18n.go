@@ -490,6 +490,8 @@ type Messages struct {
 	SettingsTerminalLigaturesDescription     string
 	SettingsTerminalCommandBlocks            string
 	SettingsTerminalCommandBlocksDescription string
+	TerminalFoldedOneRow                     string
+	TerminalFoldedRowsFmt                    string
 	SettingsTerminalCollapseAll              string
 	SettingsTerminalExpandAll                string
 	SettingsTerminalFontSystem               string

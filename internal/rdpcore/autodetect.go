@@ -26,6 +26,14 @@ type networkAutodetect struct {
 	sampled    time.Time
 }
 
+// reset runs between receive loops. NetworkRTT can still be read by the UI.
+func (a *networkAutodetect) reset() {
+	a.started, a.bytes, a.continuous = time.Time{}, 0, false
+	a.mu.Lock()
+	a.rtt, a.sampled = 0, time.Time{}
+	a.mu.Unlock()
+}
+
 // received counts the PDU data after its security header, before compression
 // expands it. Connect-time detection counts only explicit measurement payloads.
 func (a *networkAutodetect) received(size int) error {

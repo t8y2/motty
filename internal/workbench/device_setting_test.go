@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"motty/internal/configstore"
 )
@@ -193,5 +194,32 @@ func TestOpenConfigPublishesLegacyLocalSyncAccount(t *testing.T) {
 		if _, present := fields[name]; present {
 			t.Fatalf("local state still holds %q after migration: %s", name, local[localKey])
 		}
+	}
+}
+
+// TestSyncProgressDoesNotScheduleAnotherSync guards against a sync loop: each
+// sync saves its new version and time in the installation record, and that
+// save must not start the next sync. A change to synced content still does.
+func TestSyncProgressDoesNotScheduleAnotherSync(t *testing.T) {
+	options := freshOptions(t)
+	options.StatePath = filepath.Join(filepath.Dir(options.KnownHostsPath), "state.json")
+	state := newTestState(t, options)
+	state.syncDelay = time.Hour
+	t.Cleanup(state.stopSyncTimer)
+	state.sync.url = "https://dav.example.com/backups"
+	state.save()
+	state.stopSyncTimer()
+
+	state.sync.etag, state.sync.last = `"v2"`, time.Now()
+	state.save()
+	if state.sync.timer != nil {
+		t.Fatal("saving the sync's own progress scheduled another sync")
+	}
+
+	state.hosts = append(state.hosts, Host{ID: state.nextHostID, CatalogID: "host_loop", Label: "loop", Address: "loop.example.com", User: "me", Port: 22})
+	state.nextHostID++
+	state.save()
+	if state.sync.timer == nil {
+		t.Fatal("a host change did not schedule a sync")
 	}
 }

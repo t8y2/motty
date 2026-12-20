@@ -372,7 +372,10 @@ func (t *terminal) idleNestedShellPrompt(now time.Duration) bool {
 // the shell-prompt shape, and a running command leaves the cursor on its own
 // output, so neither receives the probe.
 func (t *terminal) idleShellPrompt() bool {
-	before, full, ok := t.screen.LiveCursorRow()
+	return emptyShellPrompt(t.screen.LiveCursorRow())
+}
+
+func emptyShellPrompt(before, full string, ok bool) bool {
 	if !ok {
 		return false
 	}

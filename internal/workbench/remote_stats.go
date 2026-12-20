@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/vivaui/viva/gfx"
+	"golang.org/x/crypto/ssh"
 
 	"motty/internal/remotestats"
 	"motty/internal/sshconn"
@@ -34,11 +36,12 @@ const (
 // remoteStatsView holds the monitor and its latest reading. The reading is kept
 // as preformatted metric and GPU pieces so monitor sections do not reformat it.
 type remoteStatsView struct {
-	panel  monitorView
-	worker *remotestats.Worker
-	state  remoteStatsState
-	text   string   // the whole reading as one line, for accessibility and tests
-	parts  []string // the four metrics, then one piece per GPU when the server has any
+	panel       monitorView
+	worker      *remotestats.Worker
+	state       remoteStatsState
+	text        string   // the whole reading as one line, for accessibility and tests
+	parts       []string // the four metrics, then one piece per GPU when the server has any
+	diagnostics remotestats.DeviceDiagnostics
 	// retryStop cancels the scheduled restart, retryAt is when it comes due on
 	// the workbench clock, and retryWait is the last backoff used.
 	retryStop func()
@@ -215,7 +218,12 @@ func (state *State) pumpRemoteStats(session *Session) {
 				}
 				return
 			}
+			view.diagnostics = result.Device
 			if result.Err != nil {
+				var refused *ssh.OpenChannelError
+				if view.diagnostics.Console != 0 && (errors.As(result.Err, &refused) || errors.Is(result.Err, sshconn.ErrCommandRefused)) {
+					view.diagnostics.Console = remotestats.DeviceRefused
+				}
 				gatewayRefused := session.unprobedGateway() && view.panel.count == 0 &&
 					(errors.Is(result.Err, remotestats.ErrMalformed) || errors.Is(result.Err, remotestats.ErrStalled) || errors.Is(result.Err, remotestats.ErrEnded))
 				terminal := true
@@ -262,6 +270,11 @@ func (state *State) remoteStatsText(view *remoteStatsView) string {
 	if view == nil {
 		return ""
 	}
+	if view.state >= remoteStatsUnsupported {
+		if reason := state.deviceDiagnosticsText(view.diagnostics); reason != "" {
+			return reason
+		}
+	}
 	switch view.state {
 	case remoteStatsReady:
 		return view.text
@@ -274,6 +287,42 @@ func (state *State) remoteStatsText(view *remoteStatsView) string {
 	default:
 		return state.messages.StatsMeasuring
 	}
+}
+
+// Format only the sampler's fixed categories. Neither a device reply nor an
+// SSH error message is suitable for display, even on the retry screen.
+func (state *State) deviceDiagnosticsText(d remotestats.DeviceDiagnostics) string {
+	m := state.messages.Monitor
+	var lines []string
+	add := func(stage string, failure remotestats.DeviceFailure) {
+		var reason string
+		switch failure {
+		case remotestats.DeviceOpenFailed:
+			reason = m.DeviceOpenFailed
+		case remotestats.DeviceRefused:
+			reason = m.DeviceRefused
+		case remotestats.DeviceTimeout:
+			reason = m.DeviceTimeout
+		case remotestats.DeviceEnded:
+			reason = m.DeviceEnded
+		case remotestats.DeviceOutputLimit:
+			reason = m.DeviceOutputLimit
+		case remotestats.DeviceEmpty:
+			reason = m.DeviceEmpty
+		case remotestats.DeviceUnrecognized:
+			reason = m.DeviceUnrecognized
+		default:
+			return
+		}
+		lines = append(lines, stage+" · "+reason)
+	}
+	add(m.DeviceConsole, d.Console)
+	add(m.DevicePrompt, d.Prompt)
+	add(m.DevicePaging, d.Paging)
+	add(m.CPU, d.CPU)
+	add(m.Memory, d.Memory)
+	add(m.NetworkSection, d.Interfaces)
+	return strings.Join(lines, "\n")
 }
 
 // remoteStatsToggle describes the explicit opt-in beside Files: whether it is
