@@ -178,6 +178,17 @@ func savedForwardBindKey(entry savedForward) string {
 	return forwardBindKey(forward)
 }
 
+// savedForwardBindKeyLegacy names the entry an address for this forward was
+// kept under before records carried a uid; forwardBindAddressFrom still reads
+// it, so a change to the forward must move or drop it too.
+func savedForwardBindKeyLegacy(entry savedForward) string {
+	forward, ok := forwardRecordFromSaved(entry, 0)
+	if !ok {
+		return ""
+	}
+	return forwardBindKeyLegacy(forward)
+}
+
 // applyForwardDestination applies a destination change to forward. It reports
 // changed=false when the requested destination is the one the forward already
 // has, and refuses forwards whose clients choose the destination.

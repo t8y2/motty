@@ -230,3 +230,89 @@ func TestForwardEditKeepsPortRowOrder(t *testing.T) {
 		}
 	}
 }
+
+// TestForwardEditRefusesARuleThatChangedMeanwhile checks a rule edited while one
+// of its ports is removed elsewhere (MCP, sync): saving would bring the removed
+// port back as a new record, so the dialog refuses and keeps the list as it is.
+// MCP itself refuses to touch any port of the rule while the dialog is open.
+func TestForwardEditRefusesARuleThatChangedMeanwhile(t *testing.T) {
+	state, _, _, _ := reconnectingSession(t, reconnectOff)
+	state.Click(hitPortForwarding)
+	addForwardRuleWithPorts(t, state, "Web", fmt.Sprintf("%d,%d", freePort(t), freePort(t)), "web.internal", "80")
+	if len(state.forwards) != 2 {
+		t.Fatalf("forwards = %d, want two ports", len(state.forwards))
+	}
+	first, second := state.forwards[0], state.forwards[1]
+	state.Click(hitForwardRowEditList.At(int(first.ID)))
+	if !state.forwardDialogEdits(second.ID) {
+		t.Fatal("the dialog does not claim the rule's second port")
+	}
+	if _, err := state.desktopMCPRemoveForward(second); err == nil {
+		t.Fatal("MCP removed a port of the rule the dialog is editing")
+	}
+
+	// A removal that reached the list anyway (a sync reload) is not undone.
+	state.forwards = state.forwards[:1]
+	state.Click(hitForwardDialogSubmit)
+	if state.forwardDialogError != state.messages.ErrForwardEditChanged {
+		t.Fatalf("submit error = %q, want the changed-rule error", state.forwardDialogError)
+	}
+	if len(state.forwards) != 1 || state.forwards[0].ID != first.ID {
+		t.Fatalf("forwards = %+v, want the one port left", state.forwards)
+	}
+}
+
+// TestForwardHostSwitchUsesTheCurrentRecords checks the host row's switch after
+// the records were replaced since the page was declared (a sync reload does
+// that): the switch must act on the records in the list, not on the ones the
+// page captured.
+func TestForwardHostSwitchUsesTheCurrentRecords(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	state.activeSection = sectionForwards
+	state.forwards = []forwardRecord{
+		{ID: 1, Label: "Web", Mode: portforward.ModeLocal, HostLabel: "Staging", HostAddress: "staging.example.com",
+			HostUser: "deploy", HostPort: 22, LocalPort: 8080, DestinationHost: "web.internal", DestinationPort: 80},
+	}
+	state.rebuildForwardRows()
+	// The list is replaced after the declare; the new record is pending.
+	state.forwards = []forwardRecord{state.forwards[0]}
+	state.forwards[0].pending = true
+	state.toggleForwardHost(0)
+	if state.forwards[0].pending {
+		t.Fatal("the host switch stopped a captured copy instead of the record in the list")
+	}
+}
+
+// TestForwardCopyNameCountsOn checks that copying a rule whose name already ends
+// in a number counts on from it.
+func TestForwardCopyNameCountsOn(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	state.forwards = []forwardRecord{{ID: 1, Label: "Web"}, {ID: 2, Label: "Web 2"}}
+	for base, want := range map[string]string{"Web": "Web 3", "Web 2": "Web 3", "Web 9": "Web 10", "2": "2 2"} {
+		if got := state.freeForwardLabel(base); got != want {
+			t.Fatalf("copy of %q = %q, want %q", base, got, want)
+		}
+	}
+}
+
+// TestForwardSyncRestoreReleasesTheTunnel checks a reload that drops a forward
+// running over its own tunnel: the forward stops and the tunnel closes, instead
+// of the connection staying open with nothing on it.
+func TestForwardSyncRestoreReleasesTheTunnel(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	tunnel := &forwardTunnel{id: 4243, connected: true}
+	state.forwardTunnels = append(state.forwardTunnels, tunnel)
+	state.forwards = []forwardRecord{{ID: 1, UID: "web", Label: "Web", Mode: portforward.ModeLocal,
+		HostAddress: "staging.example.com", HostUser: "deploy", HostPort: 22, LocalPort: 8080,
+		DestinationHost: "web.internal", DestinationPort: 80, sessionID: tunnel.id, pending: true}}
+	state.restoreForwardsWithBindAddresses(nil, nil)
+	if len(state.forwards) != 0 {
+		t.Fatalf("forwards = %d, want none", len(state.forwards))
+	}
+	if !tunnel.closed {
+		t.Fatal("the dropped forward's tunnel is still open")
+	}
+}

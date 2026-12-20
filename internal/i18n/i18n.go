@@ -1523,6 +1523,7 @@ type Messages struct {
 	ErrForwardLocalTaken          string
 	ErrForwardRemoteTaken         string
 	ErrForwardEditMissing         string
+	ErrForwardEditChanged         string
 	ErrForwardHostMissing         string
 
 	// SSH jump-host routing.

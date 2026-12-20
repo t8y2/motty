@@ -329,7 +329,8 @@ func (state *State) duplicateForwardRuleByID(id uint32) {
 
 // freeForwardLabel is the name a copy of a rule takes: the rule's own name with
 // the first number that no rule uses, since a rule's name is what tells it from
-// the others.
+// the others. A name that already ends in a number counts on from it, so a copy
+// of "Web 2" is "Web 3" rather than "Web 2 2".
 func (state *State) freeForwardLabel(base string) string {
 	taken := func(name string) bool {
 		for _, forward := range state.forwards {
@@ -339,7 +340,13 @@ func (state *State) freeForwardLabel(base string) string {
 		}
 		return false
 	}
-	for number := 2; ; number++ {
+	first := 2
+	if cut := strings.LastIndexByte(base, ' '); cut > 0 {
+		if number, err := strconv.Atoi(base[cut+1:]); err == nil && number > 0 && strings.TrimSpace(base[:cut]) != "" {
+			base, first = base[:cut], number+1
+		}
+	}
+	for number := first; ; number++ {
 		candidate := fmt.Sprintf("%s %d", base, number)
 		if !taken(candidate) {
 			return candidate

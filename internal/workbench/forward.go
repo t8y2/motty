@@ -400,6 +400,11 @@ type forwardEditor struct {
 	// forwardID is the record the dialog was opened on, so the page selects a
 	// port of this rule after saving.
 	forwardID uint32
+	// recordIDs are the records of the rule the dialog was opened on. Saving
+	// refuses when the rule no longer holds exactly these (an MCP edit or a sync
+	// added or removed a port meanwhile), and MCP refuses to change any of them
+	// while the dialog is open.
+	recordIDs []uint32
 	// modeHelpOpen is the type's explanation: a press on the help icon opens it,
 	// a press anywhere else closes it.
 	modeHelpOpen bool
@@ -549,10 +554,12 @@ func (editor *forwardEditor) load(forward forwardRecord, entries []*forwardRecor
 	editor.bindAddress.Insert(forward.listenHost())
 	editor.relay.Insert(forward.relayCommand())
 	editor.ports = make([]*forwardPortEditor, 0, len(entries))
+	editor.recordIDs = make([]uint32, 0, len(entries))
 	for _, entry := range entries {
 		row := editor.newPortRow(strconv.Itoa(int(entry.LocalPort)), entry.DestinationHost, entry.DestinationPort)
 		row.uid = entry.UID
 		editor.ports = append(editor.ports, row)
+		editor.recordIDs = append(editor.recordIDs, entry.ID)
 	}
 	if len(editor.ports) == 0 {
 		editor.ports = append(editor.ports, editor.newPortRow("8080", "", 80))
@@ -881,6 +888,13 @@ func (state *State) submitEditedForwardRule(host Host) {
 		state.forwardDialogError = state.messages.ErrForwardEditMissing
 		return
 	}
+	// The rows describe the records the dialog was opened on. A port that went
+	// away meanwhile would come back as a new record, and one that arrived would
+	// be dropped, so a rule whose records changed is not saved over.
+	if !state.forwardRuleHoldsExactly(positions, editor.recordIDs) {
+		state.forwardDialogError = state.messages.ErrForwardEditChanged
+		return
+	}
 	// A row names the record it was opened from; the first listener it asks for
 	// keeps that record. Rows without one (added, duplicated, or expanded from a
 	// range) leave their listeners unclaimed.
@@ -988,6 +1002,28 @@ func (state *State) closeForwardDialog() {
 	state.modal = modalNone
 	state.forwardDialogError = ""
 	state.forwardEditor = forwardEditor{}
+}
+
+// forwardRuleHoldsExactly reports whether the records at these positions are
+// the records ids names, no more and no fewer.
+func (state *State) forwardRuleHoldsExactly(positions []int, ids []uint32) bool {
+	if len(positions) != len(ids) {
+		return false
+	}
+	for _, position := range positions {
+		if !slices.Contains(ids, state.forwards[position].ID) {
+			return false
+		}
+	}
+	return true
+}
+
+// forwardDialogEdits reports whether the open dialog edits the rule this record
+// belongs to, which is when MCP must leave the record alone: the dialog saves
+// every port of the rule back from what it loaded.
+func (state *State) forwardDialogEdits(id uint32) bool {
+	editor := &state.forwardEditor
+	return state.modal == modalNewForward && editor.editing && slices.Contains(editor.recordIDs, id)
 }
 
 func (state *State) clickForwards(id gfx.ID) {
@@ -1486,6 +1522,15 @@ func (state *State) restoreForwards(saved []savedForward) {
 func (state *State) restoreForwardsWithBindAddresses(saved []savedForward, addresses map[string]string) {
 	previous := state.forwards
 	state.forwards = nil
+	// The tunnels of the forwards this stops, released once the new list is in
+	// place: release looks among the records for one still using a tunnel.
+	var released []uint32
+	stop := func(forward *forwardRecord) {
+		if forward.sessionID != 0 {
+			released = append(released, forward.sessionID)
+		}
+		forward.stop()
+	}
 	numbers := savedForwardNumbers(saved)
 	for index, entry := range saved {
 		forward, ok := forwardRecordFromSaved(entry, numbers[index])
@@ -1513,7 +1558,7 @@ func (state *State) restoreForwardsWithBindAddresses(saved []savedForward, addre
 				kept.Label, kept.HostLabel, kept.Resume, kept.AutoStart = forward.Label, forward.HostLabel, forward.Resume, forward.AutoStart
 				forward = kept
 			} else {
-				kept.stop()
+				stop(&kept)
 			}
 		}
 		forward.refresh(state.messages, state.forwardHostAvailable(forward))
@@ -1521,7 +1566,13 @@ func (state *State) restoreForwardsWithBindAddresses(saved []savedForward, addre
 	}
 	state.nextForwardID = max(state.nextForwardID, highestRecordNumber(state.forwards))
 	for index := range previous {
-		previous[index].stop()
+		stop(&previous[index])
+	}
+	if len(released) > 0 {
+		for _, id := range released {
+			state.releaseForwardTunnel(id)
+		}
+		state.syncLinkWatch()
 	}
 	if _, ok := state.forwardByID(state.selectedForwardID); !ok {
 		state.selectedForwardID = 0

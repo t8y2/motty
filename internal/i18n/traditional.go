@@ -1595,6 +1595,7 @@ var TraditionalMessages = Messages{
 	ErrForwardLocalTaken:          "已有轉發使用該本機連接埠",
 	ErrForwardRemoteTaken:         "該 SSH 主機已使用此遠端連接埠",
 	ErrForwardEditMissing:         "要編輯的轉發已不存在，請取消後重試。",
+	ErrForwardEditChanged:         "編輯期間這條規則的連接埠已被修改，請取消後重新開啟。",
 	ErrForwardHostMissing:         "這條轉發所用的 SSH 主機已不存在，請重新選擇一台主機來承載它。",
 
 	ProxyTitle:                       "跳板路由",

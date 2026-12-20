@@ -346,11 +346,17 @@ func (state *State) toggleForwardRow(row int) {
 
 // toggleForwardHost starts every port of every rule that travels through the
 // host, or stops them all when any of them runs: the host row's own switch.
+// The row names the host by its place in the page's last declare; its rules
+// are gathered again here, since a sync reload or an MCP edit may have replaced
+// the records the page captured.
 func (state *State) toggleForwardHost(index int) {
 	if index < 0 || index >= len(state.forwardHosts) {
 		return
 	}
-	host := state.forwardHosts[index]
+	host, ok := state.forwardHostByKey(state.forwardHosts[index].Key)
+	if !ok {
+		return
+	}
 	if host.active() {
 		for _, rule := range host.Rules {
 			for _, forward := range rule.Entries {
@@ -371,6 +377,23 @@ func (state *State) toggleForwardHost(index int) {
 	if started {
 		state.save()
 	}
+}
+
+// forwardHostByKey gathers the rules the page lists under the host key names,
+// from the records as they are now: the rules the search leaves on screen.
+func (state *State) forwardHostByKey(key string) (forwardHost, bool) {
+	query := state.forwardSearchQuery()
+	host := forwardHost{Key: key}
+	for _, rule := range state.forwardRules() {
+		if rule.Share.hostKey() != key || !rule.matchesSearch(query) {
+			continue
+		}
+		if len(host.Rules) == 0 {
+			host.Label, host.Share = rule.Share.HostLabel, rule.Share
+		}
+		host.Rules = append(host.Rules, rule)
+	}
+	return host, len(host.Rules) > 0
 }
 
 // primary is the port whose number names the rule's row.
@@ -532,54 +555,6 @@ func (rule forwardRule) detail() string {
 		}
 	}
 	return ""
-}
-
-// removeForwardRuleByID removes every port of the rule the record belongs to.
-// A rule that is not the selected one leaves the selection where it is.
-func (state *State) removeForwardRuleByID(id uint32) {
-	rule, ok := state.forwardRuleByID(id)
-	if !ok {
-		return
-	}
-	key := forwardRuleKey(*rule.primary())
-	selected := false
-	for _, forward := range rule.Entries {
-		if forward.ID == state.selectedForwardID {
-			selected = true
-		}
-	}
-	firstGone := len(state.forwards)
-	for index := range state.forwards {
-		if forwardRuleKey(state.forwards[index]) == key && index < firstGone {
-			firstGone = index
-		}
-	}
-	kept := make([]forwardRecord, 0, len(state.forwards))
-	fallbackID := uint32(0)
-	for index := range state.forwards {
-		record := &state.forwards[index]
-		if forwardRuleKey(*record) != key {
-			kept = append(kept, *record)
-			if fallbackID == 0 && index >= firstGone {
-				fallbackID = record.ID
-			}
-			continue
-		}
-		// Stop the record where it sits so its tunnel is released against the
-		// list that still names it.
-		state.stopForwardRecord(record)
-	}
-	if fallbackID == 0 && len(kept) > 0 {
-		fallbackID = kept[len(kept)-1].ID
-	}
-	state.forwards = kept
-	state.rebuildForwardRows()
-	if selected {
-		state.selectedForwardID = fallbackID
-	}
-	state.refreshForwardCount()
-	state.status = state.messages.ForwardRemoved + rule.Label
-	state.save()
 }
 
 // toggleForwardEntryByID starts one port of a rule, or stops it when it runs,

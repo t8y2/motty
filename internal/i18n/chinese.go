@@ -1595,6 +1595,7 @@ var ChineseMessages = Messages{
 	ErrForwardLocalTaken:          "已有转发使用该本地端口",
 	ErrForwardRemoteTaken:         "该 SSH 主机已使用此远程端口",
 	ErrForwardEditMissing:         "要编辑的转发已不存在，请取消后重试。",
+	ErrForwardEditChanged:         "编辑期间这条规则的端口已被修改，请取消后重新打开。",
 	ErrForwardHostMissing:         "这条转发所用的 SSH 主机已不存在，请重新选择一台主机来承载它。",
 
 	ProxyTitle:                       "跳板路由",

@@ -171,8 +171,21 @@ func applySavedForwardUpdate(saved *savedState, a tools.ForwardUpdateArgs) forwa
 			updated.ID = forward.ID
 		}
 		oldKey, newKey := savedForwardBindKey(entry), savedForwardBindKey(updated)
-		if oldKey != newKey && saved.ForwardBindAddresses != nil {
-			if address, present := saved.ForwardBindAddresses[oldKey]; present {
+		if saved.ForwardBindAddresses != nil {
+			address, present := saved.ForwardBindAddresses[oldKey]
+			// A record that took a uid on another device may still have this
+			// device's address under its old key. The destination is part of
+			// that key, so the entry is moved to the uid key or it is lost.
+			if entry.UID != "" {
+				legacy := savedForwardBindKeyLegacy(entry)
+				if old, found := saved.ForwardBindAddresses[legacy]; found {
+					delete(saved.ForwardBindAddresses, legacy)
+					if !present {
+						address, present = old, true
+					}
+				}
+			}
+			if present {
 				delete(saved.ForwardBindAddresses, oldKey)
 				saved.ForwardBindAddresses[newKey] = address
 			}
@@ -266,6 +279,11 @@ func (h *headlessForwards) Remove(a tools.ForwardRemoveArgs) (string, error) {
 		saved.Forwards = slices.Delete(saved.Forwards, index, index+1)
 		if saved.ForwardBindAddresses != nil {
 			delete(saved.ForwardBindAddresses, savedForwardBindKey(entry))
+			// An address still under the key used before uids would otherwise
+			// pass to the next forward with the same connection settings.
+			if entry.UID != "" {
+				delete(saved.ForwardBindAddresses, savedForwardBindKeyLegacy(entry))
+			}
 			if len(saved.ForwardBindAddresses) == 0 {
 				saved.ForwardBindAddresses = nil
 			}

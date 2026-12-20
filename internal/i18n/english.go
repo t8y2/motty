@@ -1595,6 +1595,7 @@ var EnglishMessages = Messages{
 	ErrForwardLocalTaken:          "A forward already uses that local port",
 	ErrForwardRemoteTaken:         "That SSH host already uses the remote port",
 	ErrForwardEditMissing:         "This forward no longer exists. Cancel and try again.",
+	ErrForwardEditChanged:         "This rule's ports changed while it was open here. Cancel and open it again.",
 	ErrForwardHostMissing:         "The SSH host this forward used is gone. Choose a host to carry it.",
 
 	ProxyTitle:                       "Jump Routes",

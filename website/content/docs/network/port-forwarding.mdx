@@ -42,13 +42,14 @@ port, or as many values, paired in order.
 Saving reconciles the rows with the saved ports: a port whose number and
 destination stay the same keeps its record and its listener, so renaming the rule
 or switching **Resume after reconnect** leaves running ports running, while typing
-another number restarts that one port.
+another number or destination stops that one port until you start it again.
+Changing the host, the type or the listen address stops every port of the rule.
 
 The list shows a rule of several ports as one row: its name, how many ports it
 holds and its status across them. Opening the row lists each port with its own
 state and start/stop button, while the rule's buttons start or stop every port at
-once and remove the whole rule. Only the listener of a single-port rule opens in
-the browser.
+once and remove the whole rule. A running listener opens in the browser from its
+own row: the row of a single-port rule, or a port's row under an open rule.
 
 ## Rules grouped by host
 
