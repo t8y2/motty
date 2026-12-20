@@ -3,6 +3,7 @@
 package workbench
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/vivaui/viva/app"
@@ -103,5 +104,21 @@ func TestChangedSettingsCarryAMark(t *testing.T) {
 	}
 	if !stripe(rows[0]) {
 		t.Fatal("the completion row painted no stripe")
+	}
+
+	// The rows the pages gained after this branch was cut are marked the same
+	// way: a setting the build hides the tab icons with is a setting like any
+	// other, and its row names the field. The row sits below the fold, where the
+	// stripe is cut, so this reads the mark and not the ink.
+	state.selectSettingsCategory(settingsAppearance)
+	state.tabIconsHidden = true
+	state.save()
+	frame()
+	rows = marked()
+	if len(rows) != 1 {
+		t.Fatalf("hiding the tab icons marks %d rows, want 1", len(rows))
+	}
+	if !slices.Contains(state.settings.declared.changed, "tab_icons_hidden") {
+		t.Fatal("the tab icons row names no changed field")
 	}
 }
