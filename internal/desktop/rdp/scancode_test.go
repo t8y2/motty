@@ -96,11 +96,16 @@ func TestACharacterWithoutAUSKeyGoesByItsKeysPlace(t *testing.T) {
 		{"Thai 3 key, which types -", desktop.KeyEvent{Rune: '-', Scan: 0x04, Down: true}, keyRoute{code: 0x04}},
 		{"German z, the US y key", desktop.KeyEvent{Rune: 'z', Scan: 0x15, Down: true}, keyRoute{code: 0x15}},
 		{"German #, no Shift added", desktop.KeyEvent{Rune: '#', Scan: 0x2B, Down: true}, keyRoute{code: 0x2B}},
-		{"a US key outside the main block (keypad 1)", desktop.KeyEvent{Rune: '1', Scan: 0x4F, Down: true}, keyRoute{code: 0x02}},
+		// The keypad and the ISO key go by place too: an AZERTY keypad 1 is not
+		// the top-row key, which types & there without Shift.
+		{"keypad 1", desktop.KeyEvent{Rune: '1', Scan: 0x4F, Down: true}, keyRoute{code: 0x4F}},
+		{"keypad *", desktop.KeyEvent{Rune: '*', Scan: 0x37, Down: true}, keyRoute{code: 0x37}},
+		{"German keypad , (decimal)", desktop.KeyEvent{Rune: ',', Scan: 0x53, Down: true}, keyRoute{code: 0x53}},
+		{"German <, the ISO key", desktop.KeyEvent{Rune: '<', Scan: 0x56, Down: true}, keyRoute{code: 0x56}},
 		{"Russian б", desktop.KeyEvent{Rune: 'б', Typed: 'Б', Scan: 0x33, Down: true}, keyRoute{code: 0x33}},
 		{"German ü", desktop.KeyEvent{Rune: 'ü', Typed: 'Ü', Scan: 0x1A, Down: true}, keyRoute{code: 0x1A}},
 		{"French é", desktop.KeyEvent{Rune: 'é', Typed: 'É', Scan: 0x03, Down: true}, keyRoute{code: 0x03}},
-		{"a scan outside the US main block", desktop.KeyEvent{Rune: '☃', Scan: 0x56, Down: true}, keyRoute{unicode: true, char: '☃'}},
+		{"a scan that is no character key", desktop.KeyEvent{Rune: '☃', Scan: 0x3B, Down: true}, keyRoute{unicode: true, char: '☃'}},
 		{"no scancode", desktop.KeyEvent{Rune: 'ๅ', Down: true}, keyRoute{unicode: true, char: 'ๅ'}},
 	} {
 		for _, shiftHeld := range []bool{false, true} {

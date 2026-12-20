@@ -83,8 +83,14 @@ var runeCodes = func() map[rune]scancode {
 	return table
 }()
 
-// usCharacterKey reports whether scan is a character key of a US keyboard.
-func usCharacterKey(scan uint16) bool {
+// characterKey reports whether scan is a key that types a character: the main
+// block of a US keyboard, the ISO key beside Left Shift (0x56) or the keypad,
+// whose digits the remote types under the Num Lock state it is synchronized to.
+// The keypad's / shares 0x35 with the main /, since Scan carries no extended bit.
+func characterKey(scan uint16) bool {
+	if scan == 0x56 || scan == 0x37 || scan >= 0x47 && scan <= 0x53 {
+		return true
+	}
 	for _, row := range usRows {
 		if scan >= row.first && int(scan-row.first) < len(row.plain) {
 			return true
@@ -130,7 +136,7 @@ func routeKey(event desktop.KeyEvent, shiftHeld bool) keyRoute {
 		}
 		return keyRoute{unicode: true, char: character}
 	}
-	if usCharacterKey(event.Scan) {
+	if characterKey(event.Scan) {
 		// The place, not the character the local layout names: a Thai layout
 		// puts "/" on the 2 key, which as the US "/" key would type "ฝ" on a Thai
 		// remote and "/" on an English one instead of "/" and "2".
