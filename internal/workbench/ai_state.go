@@ -133,11 +133,12 @@ type aiRun struct {
 
 // aiPendingRun holds the request while Ask waits for a switch to Agent.
 type aiPendingRun struct {
-	stats      aiRunStats
-	target     gate.SessionInfo
-	extras     []gate.SessionInfo
-	references []gate.SessionInfo
-	backend    *aiBackend // original connection bindings with fresh tool state
+	routeStep, routeError int // one-based failed inference and error rows for a manual resend
+	stats                 aiRunStats
+	target                gate.SessionInfo
+	extras                []gate.SessionInfo
+	references            []gate.SessionInfo
+	backend               *aiBackend // original connection bindings with fresh tool state
 }
 
 // aiSettings are the assistant's choices, kept in the AI database.
@@ -1209,6 +1210,9 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 		scope: config.Gate.Scope,
 	}
 	run.routeResend = retry && pending == ai.routes.retry
+	if run.routeResend {
+		ai.clearRouteStep(pending.routeStep, pending.routeError)
+	}
 	if ai.routes.Policy.Fail != 0 && !store.IsCLIKind(provider.Kind) {
 		config.RetryModel = state.routeRetry(run, state.routeCurrent())
 	}
@@ -1491,7 +1495,7 @@ func (state *State) aiFinished(run *aiRun, messages []llm.Message, err error) {
 		state.aiRecordFinishedRun(&stats)
 	}
 	if err != nil && !errors.Is(err, context.Canceled) && (len(messages) > 0 || run.routeResend) && !store.IsCLIKind(run.providerKind) && run.backend != nil {
-		ai.routes.retry = &aiPendingRun{target: run.target, extras: run.extras, references: run.references, backend: &aiBackend{state: state, scoped: true, defaultID: run.target.ID, defaultDone: run.backend.defaultDone, bindings: run.backend.bindings}}
+		ai.routes.retry = &aiPendingRun{routeStep: run.routeStep, target: run.target, extras: run.extras, references: run.references, backend: &aiBackend{state: state, scoped: true, defaultID: run.target.ID, defaultDone: run.backend.defaultDone, bindings: run.backend.bindings}}
 	}
 	state.routeCancel()
 	ai.run = nil
@@ -1522,6 +1526,9 @@ func (state *State) aiFinished(run *aiRun, messages []llm.Message, err error) {
 	if err != nil && !errors.Is(err, context.Canceled) {
 		if n := len(ai.items); n == 0 || ai.items[n-1].kind != aiNotice {
 			ai.appendItem(aiItem{kind: aiNotice, text: state.aiCLIError(err.Error())})
+		}
+		if retry := ai.routes.retry; retry != nil {
+			retry.routeError = len(ai.items)
 		}
 	}
 	ai.history = append(ai.history, messages...)

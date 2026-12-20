@@ -180,12 +180,19 @@ func (routeInterruptedModel) Stream(_ context.Context, req llm.Request) (<-chan 
 }
 
 func TestAIRoutePartialStreamAndReload(t *testing.T) {
+	for _, mode := range []string{"switch", "decline", "no backup"} {
+		t.Run(mode, func(t *testing.T) { testRoutePartialStream(t, mode) })
+	}
+}
+func testRoutePartialStream(t *testing.T, mode string) {
 	s, _, b := routeTestWindow(t)
 	s.options.AIProvider = func(store.Provider) llm.Provider { return routeInterruptedModel{} }
 	r := &s.ai.routes
 	r.Policy.Schedule = routing.Off
 	r.Policy.Fail = routing.Auto
-	r.Policy.Backup = []routeModel{b}
+	if mode != "no backup" {
+		r.Policy.Backup = []routeModel{b}
+	}
 	s.ai.settings.keepHistory = true
 	s.ai.input.Insert("question")
 	if !s.aiSend() {
@@ -202,11 +209,29 @@ func TestAIRoutePartialStreamAndReload(t *testing.T) {
 			time.Sleep(time.Millisecond)
 		}
 	}
-	wait(func() bool { return r.pending != nil })
-	if !r.pending.partial || r.pending.remaining != 0 || s.ai.items[len(s.ai.items)-1].text != "interrupted" {
-		t.Fatal("expected manual confirmation before removing partial reply")
+	if mode != "no backup" {
+		wait(func() bool { return r.pending != nil })
+		if !r.pending.partial || r.pending.remaining != 0 || s.ai.items[len(s.ai.items)-1].text != "interrupted" {
+			t.Fatal("expected manual confirmation before removing partial reply")
+		}
+		if mode == "switch" {
+			s.routeAccept(r.pending, false)
+		} else {
+			s.routeCancel()
+		}
 	}
-	s.routeAccept(r.pending, false)
+	if mode != "switch" {
+		wait(func() bool { return s.ai.run == nil })
+		retry := r.retry
+		if retry == nil || retry.routeStep == 0 {
+			t.Fatal("missing failed step")
+		}
+		s.options.AIProvider = func(store.Provider) llm.Provider { return quietModel{"complete"} }
+		s.ai.pendingRun = retry
+		if !s.aiSendRequest(false, retry, false) {
+			t.Fatal(s.ai.notice)
+		}
+	}
 	wait(func() bool { return s.ai.run == nil })
 	check := func() {
 		t.Helper()

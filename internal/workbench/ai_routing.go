@@ -215,18 +215,29 @@ func (s *State) routeAccept(q *routePrompt, auto bool) {
 	}
 	s.routeRecord(q.source, q.target, event)
 	if q.reply != nil {
-		// Drop only the failed inference. A queued user message may be
-		// interleaved with the streamed answer and must survive the retry.
-		if first := q.run.routeStep - 1; first >= 0 && first < len(a.items) {
-			tail := slices.DeleteFunc(a.items[first:], func(item aiItem) bool { return item.kind == aiAssistant || item.kind == aiReasoning })
-			a.replaceItems(a.items[:first+len(tail)])
-			a.panel.clearAITextSelection()
-		}
+		a.clearRouteStep(q.run.routeStep, 0)
 		q.run.routeStep = 0
 		q.run.text = nil
 		q.run.open = -1
 		q.run.stats.phase = aiRunWaitingModel
 		q.reply <- routeReply{keyed: keyed, provider: client, id: q.target.ID, model: q.target.Name, effort: s.aiEffectiveReasoningEffort()}
+	}
+}
+
+// Only remove the interrupted inference and its error. Completed tools,
+// earlier answers and interleaved user input belong to the conversation.
+func (a *aiState) clearRouteStep(step, failure int) {
+	rows := a.items
+	if i := failure - 1; i >= 0 && i < len(rows) && rows[i].kind == aiNotice {
+		rows = slices.Delete(rows, i, i+1)
+	}
+	if first := step - 1; first >= 0 && first < len(rows) {
+		tail := slices.DeleteFunc(rows[first:], func(item aiItem) bool { return item.kind == aiAssistant || item.kind == aiReasoning })
+		rows = rows[:first+len(tail)]
+	}
+	if len(rows) != len(a.items) {
+		a.replaceItems(rows)
+		a.panel.clearAITextSelection()
 	}
 }
 
