@@ -32,6 +32,11 @@ func (t *terminal) gatewayPrompt() bool {
 
 func (t *terminal) gatewayCommandInput(p []byte, typing bool) {
 	cmd := &t.commandView.gateway
+	if cmd.submitted && t.screen.MainScreenKeypadRedraw() {
+		// Keys in a main-screen application belong to the submitted command.
+		// Keep its anchor until the application restores the shell's screen.
+		return
+	}
 	if !t.commandView.enabled || t.commandReporting || t.screen.Modes().AltScreen ||
 		!typing || len(p) == 0 || bytes.ContainsAny(p, "\x03\x04") {
 		*cmd = gatewayCommand{}
@@ -67,6 +72,9 @@ func (t *terminal) gatewayCommandOutput() {
 	}
 	if t.commandReporting || t.screen.Modes().AltScreen || t.screen.AtPrompt() {
 		*cmd = gatewayCommand{}
+		return
+	}
+	if t.screen.MainScreenKeypadRedraw() {
 		return
 	}
 	logical, ok := t.screen.CurrentLogical()

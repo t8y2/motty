@@ -46,6 +46,31 @@ func TestCommandBlocksCaptureTheOutputButNotTheNextPrompt(t *testing.T) {
 	}
 }
 
+func TestCommandBlockIncludesTheWholeFrameAfterAMainScreenClear(t *testing.T) {
+	for _, earlierOutput := range []string{"", "before the clear\r\n"} {
+		terminal := commandTerminal()
+		terminal.Write([]byte("older output\r\n" + testBlockA + "$ " + testBlockB + "top\r\n" + testBlockC +
+			earlierOutput + "\x1b=\x1b[?25l\x1b[H\x1b[2Jtop - first row\r\nTasks: 2\r\n\x1b>\x1b[?25h" +
+			testBlockD + testBlockA + "$ " + testBlockB))
+		blocks := terminal.CommandBlocks()
+		if len(blocks) != 1 || !blocks[0].Foldable {
+			t.Fatalf("expected a foldable block, got %+v", blocks)
+		}
+		block := blocks[0]
+		want := []string{"top - first row", "Tasks: 2"}
+		if earlierOutput != "" {
+			want = append([]string{"before the clear"}, want...)
+		}
+		var hidden []string
+		for row := block.HiddenStart; row < block.End; row++ {
+			hidden = append(hidden, terminal.bufferLine(row).text(terminal.cols))
+		}
+		if !slices.Equal(hidden, want) {
+			t.Fatalf("fold hides %q, want %q", hidden, want)
+		}
+	}
+}
+
 func TestCommandBlocksAllocateNothingWhileDisabled(t *testing.T) {
 	terminal := New(40, 8, 100)
 	terminal.SetPromptToken("t")
