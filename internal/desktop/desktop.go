@@ -129,7 +129,8 @@ const (
 // Scan is the set-1 scancode of the key that made a Rune, zero where the system
 // does not say (only Windows does). A backend that names keys (RDP) sends it for
 // a character with no US key, so the remote layout decides what the key types
-// as it does for the letter keys; one that names characters (VNC) ignores it.
+// as it does for the letter keys; one that names characters (VNC) ignores it,
+// and SPICE, which names keys, does not read it yet.
 type KeyEvent struct {
 	Key    Key
 	Rune   rune
