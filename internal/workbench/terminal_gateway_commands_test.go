@@ -62,6 +62,30 @@ func TestGatewayCommandBlockRequiresAnEchoAndFollowingPrompt(t *testing.T) {
 	}
 }
 
+func TestGatewayCommandBlockIncludesMainScreenApplication(t *testing.T) {
+	tr := commandTestTerminal(t, 40, 8)
+	tr.gatewayBlocks = true
+	shell := &fakeShell{}
+	tr.shell = shell
+	receive := func(s string) { tr.screen.Write([]byte(s)); tr.gatewayCommandOutput() }
+	receive("root@host:~# ")
+	tr.send([]byte("top\r"))
+	receive("top\r\n\x1b[?1h\x1b=\x1b[?25l\x1b[H\x1b[2Jtop - first frame\r\n")
+	receive("root@host:~# ") // A prompt-shaped row still belongs to the program.
+	if tr.screen.CommandBlockList().Len() != 0 {
+		t.Fatal("finished the command before the application exited")
+	}
+	tr.sendKey([]byte("q"))
+	receive("\x1b[?1l\x1b>\x1b[?25h\r\nroot@host:~# ")
+	blocks := tr.screen.CommandBlocks()
+	if len(blocks) != 1 || !blocks[0].Foldable || blocks[0].End-blocks[0].HiddenStart != 2 {
+		t.Fatalf("main-screen application output was not captured: %+v", blocks)
+	}
+	if got := string(shell.input); got != "top\rq" {
+		t.Fatalf("gateway received unexpected input %q", got)
+	}
+}
+
 func TestGatewayCommandRejectsAmbiguousInput(t *testing.T) {
 	for _, tc := range []struct{ name, prompt, input, output string }{
 		{"menu", "# ", "1\r", "1\r\nlogin\r\n"},

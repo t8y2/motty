@@ -224,6 +224,31 @@ func (recorder *commandBlockRecorder) discardPrompt() {
 	}
 }
 
+// commandOutputOnErasedRows finds a running command whose output boundary is
+// in the blank tail that a screen clear will leave behind. A program that
+// starts by clearing the main display writes its first frame at row zero.
+// An output boundary already preserved in scrollback still includes that
+// earlier output and stays where it is.
+func (t *Terminal) commandOutputOnErasedRows(lastRetainedRow int) *commandBlock {
+	blocks := t.commands.blocks
+	if len(blocks) == 0 {
+		return nil
+	}
+	block := &blocks[len(blocks)-1]
+	if block.finished || block.output == t.RetainedLogical(t.histCount-1) {
+		return nil
+	}
+	for row, line := range t.scr.lines {
+		if line.logical == block.output {
+			if row > lastRetainedRow {
+				return block
+			}
+			break
+		}
+	}
+	return nil
+}
+
 func (t *Terminal) commandLineIndex(logical uint64) int {
 	for index := 0; index < t.bufferLineCount(); index++ {
 		if t.bufferLine(index) != nil && t.bufferLine(index).logical == logical {
