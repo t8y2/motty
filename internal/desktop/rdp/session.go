@@ -1051,6 +1051,26 @@ func numLockKey(code uint16) bool {
 	return code >= 0x47 && code <= 0x53 && code != 0x4A && code != 0x4E
 }
 
+// keyToggles is the lock-key state the remote has once it gets a key, from the
+// state it was last told (flags), and whether it must be told the new state
+// before the key. A Caps Lock press toggles the remote's Caps Lock itself, so
+// the record follows it and a later synchronize does not undo it. A keypad
+// digit here means Num Lock is on here; Viva reports no Num Lock key, so a
+// toggle made while the desktop holds the keyboard reaches the remote only
+// then, before the key it changes. Scroll Lock is never sent as a key, so the
+// remote keeps the state it was told.
+func keyToggles(flags uint32, code uint16, down, repeat bool) (uint32, bool) {
+	switch {
+	case !down:
+		return flags, false
+	case code == 0x3A && !repeat:
+		return flags ^ pdu.SyncCapsLock, false
+	case numLockKey(code) && flags&pdu.SyncNumLock == 0:
+		return flags | pdu.SyncNumLock, true
+	}
+	return flags, false
+}
+
 var _ desktop.LockKeySynchronizer = (*Session)(nil)
 
 // SyncLockKeys tells the server which of this computer's lock keys are on now,
@@ -1131,11 +1151,9 @@ func (session *Session) SendKey(event desktop.KeyEvent) error {
 	if route.code == 0 {
 		return nil
 	}
-	if flags := session.client.ToggleFlags(); event.Down && numLockKey(route.code) && flags&pdu.SyncNumLock == 0 {
-		// A keypad digit here means Num Lock is on here. Viva reports no Num Lock
-		// key, so a toggle made while the desktop holds the keyboard reaches the
-		// remote only now, before the key it changes.
-		session.client.SetToggleFlags(flags | pdu.SyncNumLock)
+	flags, sync := keyToggles(session.client.ToggleFlags(), route.code, event.Down, event.Repeat)
+	session.client.SetToggleFlags(flags)
+	if sync {
 		if err := session.client.SynchronizeInput(); err != nil {
 			return err
 		}

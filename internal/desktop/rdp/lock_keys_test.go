@@ -50,3 +50,33 @@ func TestOnlyKeypadDigitsNeedNumLock(t *testing.T) {
 		}
 	}
 }
+
+// The record of the remote's lock keys follows the keys it is sent, so the
+// synchronize a keypad digit sends restores none of them: Caps Lock pressed in
+// the session, then Num Lock turned on here and a keypad digit pressed, leaves
+// the remote with both on.
+func TestKeysKeepTheRemoteLockRecord(t *testing.T) {
+	caps, num := uint32(pdu.SyncCapsLock), uint32(pdu.SyncNumLock)
+	for _, test := range []struct {
+		name         string
+		flags        uint32
+		code         uint16
+		down, repeat bool
+		want         uint32
+		sync         bool
+	}{
+		{"Caps Lock on", 0, 0x3A, true, false, caps, false},
+		{"Caps Lock off", caps | num, 0x3A, true, false, num, false},
+		{"Caps Lock held", caps, 0x3A, true, true, caps, false},
+		{"Caps Lock released", caps, 0x3A, false, false, caps, false},
+		{"keypad 1, Num Lock off there", caps, 0x4F, true, false, caps | num, true},
+		{"keypad 1, Num Lock on there", caps | num, 0x4F, true, false, caps | num, false},
+		{"keypad 1 released", 0, 0x4F, false, false, 0, false},
+		{"a letter", caps, 0x1E, true, false, caps, false},
+	} {
+		flags, sync := keyToggles(test.flags, test.code, test.down, test.repeat)
+		if flags != test.want || sync != test.sync {
+			t.Errorf("%s: flags %#x, sync %v; want %#x, %v", test.name, flags, sync, test.want, test.sync)
+		}
+	}
+}
