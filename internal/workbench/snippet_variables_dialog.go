@@ -300,7 +300,7 @@ func (state *State) submitSnippetVariables() {
 		// Ask for the target terminal's focus after any pane switch, so the
 		// keyboard lands on the session the command went to, not the one that
 		// happened to be active when the dialog opened.
-		if !entry.Background {
+		if !fromPage || !entry.Background {
 			state.returnKeyboardToTerminal()
 		}
 	} else if !fromPage {

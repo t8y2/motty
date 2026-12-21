@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"motty/internal/configstore"
@@ -66,6 +67,8 @@ const (
 
 // snippetsHits is the place of the controls this file paints.
 var snippetsHits = tree.Feature("snippets")
+
+var backgroundSnippetRunID atomic.Uint64
 
 var (
 	hitSnippetAdd      = tree.ID(snippetsHits, "snippet-add")
@@ -505,39 +508,66 @@ func (state *State) sendResolvedSnippet(entry snippet, command string, session *
 // return their normal unsupported-operation error.
 func (state *State) startBackgroundSnippet(conn Connection, name, title, command string) {
 	m := state.messages.Tools
-	noticeTitle := m.SnippetsTitle + " · " + name
-	state.fileNotices.update(noticeTitle, fmt.Sprintf(m.SnippetBGRunFmt, name, title), components.ToastInfo)
+	runID := backgroundSnippetRunID.Add(1)
+	noticeTitle := fmt.Sprintf("%s · %s · %s · %d", m.SnippetsTitle, name, title, runID)
+	runSummary := fmt.Sprintf(m.SnippetBGRunFmt, name, title)
+	state.fileNotices.update(noticeTitle, snippetBackgroundNotice(runSummary, nil), components.ToastInfo)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-		defer cancel()
+		ctx := context.Background()
 		tail := make([]string, 0, 4)
-		err := conn.StreamCommand(ctx, command, 16<<10, func(line []byte) bool {
+		lastPublished := time.Time{}
+		publish := func(force bool) {
+			now := time.Now()
+			if !force && !lastPublished.IsZero() && now.Sub(lastPublished) < 250*time.Millisecond {
+				return
+			}
+			lastPublished = now
+			detail := snippetBackgroundNotice(runSummary, tail)
+			state.aiPost(func(state *State) {
+				state.fileNotices.update(noticeTitle, detail, components.ToastInfo)
+			})
+		}
+		stream := conn.StreamCommand
+		if tolerant, ok := conn.(interface {
+			StreamCommandSkippingLongLines(context.Context, string, int, func([]byte) bool) error
+		}); ok {
+			stream = tolerant.StreamCommandSkippingLongLines
+		}
+		err := stream(ctx, command, 16<<10, func(line []byte) bool {
 			value := strings.TrimSpace(string(line))
 			if value == "" {
 				return true
 			}
 			runes := []rune(value)
-			if len(runes) > 48 {
-				value = string(runes[:48]) + "…"
+			if len(runes) > 32 {
+				value = string(runes[:32]) + "…"
 			}
 			if len(tail) == 4 {
 				tail = tail[1:]
 			}
 			tail = append(tail, value)
-			log := strings.Join(tail, "\n")
-			state.aiPost(func(state *State) {
-				state.fileNotices.update(noticeTitle, fmt.Sprintf(state.messages.Tools.SnippetBGRunFmt, name, title)+"\n"+log, components.ToastInfo)
-			})
+			publish(false)
 			return true
 		})
+		publish(true)
 		state.aiPost(func(state *State) {
 			if err != nil {
-				state.fileNotices.update(noticeTitle, fmt.Sprintf(state.messages.Tools.SnippetBGFailedFmt, name, err), components.ToastError)
+				state.fileNotices.update(noticeTitle, snippetBackgroundNotice(fmt.Sprintf(state.messages.Tools.SnippetBGFailedFmt, name, err), tail), components.ToastError)
 				return
 			}
-			state.fileNotices.update(noticeTitle, fmt.Sprintf(state.messages.Tools.SnippetBGDoneFmt, name, title), components.ToastSuccess)
+			state.fileNotices.update(noticeTitle, snippetBackgroundNotice(fmt.Sprintf(state.messages.Tools.SnippetBGDoneFmt, name, title), tail), components.ToastSuccess)
 		})
 	}()
+}
+
+func snippetBackgroundNotice(summary string, tail []string) string {
+	if runes := []rune(summary); len(runes) > 80 {
+		summary = string(runes[:79]) + "…"
+	}
+	if len(tail) == 0 {
+		return summary
+	}
+	return summary + "\n" + strings.Join(tail, "\n")
 }
 
 // sendSnippetTo types a snippet into session, and into the other panes of its tab
