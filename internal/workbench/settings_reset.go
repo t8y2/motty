@@ -45,7 +45,7 @@ var (
 	}
 	appearanceDefaults = settingsDefaults{
 		fields: []string{
-			"theme", "application_theme", "appearance_follow_terminal", "animations_off", "terminal_transparency", "terminal_blur", "corners", "window_buttons", "icon_color",
+			"theme", "application_theme", "appearance_follow_terminal", "animations_off", "terminal_transparency", "terminal_blur", "corners", "window_buttons", "icon_color", "logo_size",
 			"interface_text_size", "interface_font", "interface_font_main_weight", "interface_font_bold_weight",
 			"terminal_toolbar_position", "tab_orientation", "tab_icons_hidden", "horizontal_tab_width", "tab_hover_delay_ms",
 			"vertical_tabs_auto_hide", "vertical_tabs_grouping",
@@ -76,7 +76,7 @@ var (
 		"terminal_bell_off", "terminal_notifications", "terminal_show_latency",
 		"terminal_close_confirm", "close_window_confirm", "copy_credential_confirm",
 		"local_shell", "local_start", "container_prefer_bash",
-		"output_save_time", "output_log_timestamp", "terminal_find",
+		"output_save_time", "output_log_timestamp", "auto_output_log", "terminal_find",
 	}}
 	terminalAssistDefaults = settingsDefaults{fields: []string{
 		"command_history", "command_suggest_off", "command_inline_suggest_off", "command_accept_hint_off", "command_completion_mode", "command_tab_cycle",
@@ -86,6 +86,7 @@ var (
 		"connection_timeout_seconds", "default_ssh_port", "default_ssh_username", "default_ssh_prompt_username", "connection_keepalive_seconds", "connection_keepalive_off",
 		"default_ssh_forward_x11", "default_ssh_agent_forward", "default_ssh_share_tabs", "default_ssh_no_history", "default_ssh_auto_record",
 		"default_ssh_idle_seconds",
+		"ssh_save_password_by_default",
 		"connection_reconnect", "close_on_end", "restore_connect", "share_connections", "startup_local", "startup_shell",
 		"startup_hosts", "startup_disabled", "startup_reuse", "ssh_agent", "ssh_agent_path", "network_proxy",
 		"ssh_browser", "connection_debug_log", "monitor_panel_auto_open",

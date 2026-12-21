@@ -77,6 +77,40 @@ func TestTransferCenterRecentAcrossHosts(t *testing.T) {
 	}
 }
 
+func TestCompactTransferHistoryCleanup(t *testing.T) {
+	state := newTestState(t, Options{})
+	center := &state.transfers
+	center.entries = []transferEntry{
+		{id: 1, snapshot: sftpclient.TransferSnapshot{State: sftpclient.TransferRunning}},
+		{id: 2, snapshot: sftpclient.TransferSnapshot{State: sftpclient.TransferQueued}},
+		{id: 3, snapshot: sftpclient.TransferSnapshot{State: sftpclient.TransferPaused}},
+		{id: 4, snapshot: sftpclient.TransferSnapshot{State: sftpclient.TransferFailed}},
+		{id: 5, snapshot: sftpclient.TransferSnapshot{State: sftpclient.TransferCompleted}},
+		{id: 6, snapshot: sftpclient.TransferSnapshot{State: sftpclient.TransferFailed}},
+	}
+	center.open, center.compact = true, true
+	center.filter = transferFilterRunning
+	state.rebuildTransferCenter()
+	// A pending overwrite is a failed snapshot with an unresolved decision.
+	center.entries[3].conflict = true
+	state.describeTransferSummary()
+	if center.canClear() || center.ended != 2 {
+		t.Fatal("the saved full-center filter should hide ended work only in the full center")
+	}
+	state.clickTransferCenter(hitTransfersRemove.At(5))
+	if len(center.entries) != 5 || center.entries[4].id != 6 || len(center.compactRows) != 5 {
+		t.Fatal("the compact row action should remove only the selected record")
+	}
+	state.clickTransferCenter(hitTransfersRemove.At(4))
+	state.clickTransferCenter(hitTransfersCompactClear)
+	if len(center.entries) != 4 || center.active != 3 || center.pending != 1 || center.ended != 0 {
+		t.Fatal("compact clear should remove ended work across filters and retain the live queue and pending decision")
+	}
+	if center.filter != transferFilterRunning || len(center.compactRows) != 4 {
+		t.Fatal("compact cleanup should refresh its own rows and preserve the full-center filter")
+	}
+}
+
 func TestTransferCenterRowHost(t *testing.T) {
 	state := recentDownloads(t)
 	c := &state.transfers
@@ -230,7 +264,7 @@ func TestTransferCenterFinishedTime(t *testing.T) {
 	}
 	entry.owner = &sftpView{}
 	entry.snapshot.Retryable = true
-	entry.snapshot.Error = sftpclient.ErrDestinationExists.Error()
+	entry.snapshot.Conflict = sftpclient.DestinationExists
 	for _, phase := range []sftpclient.TransferState{
 		sftpclient.TransferFailed, sftpclient.TransferQueued, sftpclient.TransferPaused, sftpclient.TransferRunning,
 	} {

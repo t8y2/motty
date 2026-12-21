@@ -57,6 +57,10 @@ func authenticodeSubject(path string) (string, error) {
 	if code, _ := call(); code != 0 {
 		return "", errors.Join(err, fmt.Errorf("WinVerifyTrust close (0x%08x): %w", uint32(code), code))
 	}
+	// Only the verification verdict qualifies, never GetLastError or a close failure.
+	if status == syscall.Errno(windows.CERT_E_UNTRUSTEDROOT) {
+		return "", fmt.Errorf("%w: %w", errUntrustedRoot, err)
+	}
 	if status == syscall.Errno(windows.TRUST_E_NOSIGNATURE) && last == status {
 		if check := checkUnsignedPE(path); check != nil {
 			return "", errors.Join(err, check)

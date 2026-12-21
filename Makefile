@@ -74,11 +74,8 @@ run:
 head:
 	go build -tags vivahead,dev -o /tmp/motty-head ./cmd/motty
 
-# Viva's only GTK shell is GTK 3, selected by the upstream tag vivagtk; there
-# is no GTK 1 or 2 backend and the tag carries no version suffix. That shell is
-# what gives Linux the GtkIMContext path, so GTK immodules such as fcitx 4 can
-# compose; the default build stays on XCB + Vulkan. GTK 3 must be installed at
-# run time.
+# Force GTK 3 on both X11 and Wayland to exercise GtkIMContext.
+# The default build selects XCB on X11 and GTK 3 on Wayland.
 gtk:
 	@test "$$(go env GOOS)" = linux || { echo "make gtk: the GTK shell is Linux only"; exit 2; }
 	go build -tags vivagtk -o /tmp/motty-gtk ./cmd/motty

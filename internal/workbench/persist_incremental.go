@@ -242,6 +242,9 @@ func appendEntityEntries(entries []configstore.Entry, base *configBase, defaults
 			return appendHostEntries(entries, base, defaults, hosts, nextOrd)
 		}
 	}
+	if snippets, ok := value.([]savedSnippet); entity.kind == kindSnippet && ok {
+		return appendSnippetEntries(entries, base, defaults, snippets, nextOrd)
+	}
 	if entity.kind == "note" {
 		if notes, ok := value.([]savedNote); ok {
 			return appendNoteEntries(entries, nil, base, defaults, notes, nextOrd)
@@ -331,7 +334,7 @@ func sameSavedHost(left, right savedHost) bool {
 		left.IdleInputCustom == right.IdleInputCustom &&
 		slices.Equal(left.RemoteLogPaths, right.RemoteLogPaths) &&
 		left.ViaSSH == right.ViaSSH && left.Clipboard == right.Clipboard && left.Console == right.Console &&
-		left.NoAudio == right.NoAudio && left.Microphone == right.Microphone && left.AllMonitors == right.AllMonitors && left.SharedFolder == right.SharedFolder &&
+		left.NoAudio == right.NoAudio && left.Microphone == right.Microphone && left.AllMonitors == right.AllMonitors && left.SharedFolder == right.SharedFolder && left.AlternateShell == right.AlternateShell &&
 		left.StandardSecurity == right.StandardSecurity && left.StandardFallback == right.StandardFallback && left.TLSOnly == right.TLSOnly && left.LegacyTLS == right.LegacyTLS &&
 		left.RawNTLM == right.RawNTLM && left.NoH264 == right.NoH264 &&
 		left.ReconnectOnResize == right.ReconnectOnResize &&

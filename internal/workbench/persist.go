@@ -50,6 +50,7 @@ type savedState struct {
 	ApplicationTheme           *applicationTheme       `json:"application_theme,omitempty"`
 	CustomSchemes              []savedCustomScheme     `json:"custom_schemes,omitempty"`
 	IconColor                  string                  `json:"icon_color,omitempty"`
+	LogoSize                   string                  `json:"logo_size,omitempty"`
 	TerminalTransparency       int                     `json:"terminal_transparency,omitempty"`
 	TerminalBlur               int                     `json:"terminal_blur,omitempty"`
 	D3D11LowMemoryUploads      bool                    `json:"d3d11_low_memory_uploads,omitempty"`
@@ -109,6 +110,7 @@ type savedState struct {
 	DefaultSSHPort             int                     `json:"default_ssh_port,omitempty"`
 	DefaultSSHUsername         string                  `json:"default_ssh_username,omitempty"`
 	DefaultSSHPromptUsername   bool                    `json:"default_ssh_prompt_username,omitempty"`
+	SSHSavePasswordByDefault   bool                    `json:"ssh_save_password_by_default,omitempty"`
 	DefaultSSHForwardX11       bool                    `json:"default_ssh_forward_x11,omitempty"`
 	DefaultSSHAgentForward     bool                    `json:"default_ssh_agent_forward,omitempty"`
 	DefaultSSHShareTabs        bool                    `json:"default_ssh_share_tabs,omitempty"`
@@ -294,6 +296,8 @@ type savedState struct {
 	NoteView              savedNoteView      `json:"notes_view,omitempty"`
 	Notes                 []savedNote        `json:"notes,omitempty"`
 	NoteFolders           []savedNoteFolder  `json:"note_folders,omitempty"`
+	// AutoLog is opt-in, local to this installation and separate from the session journal.
+	AutoLog autoLogSettings `json:"auto_output_log,omitzero"`
 	// SessionLogsOff stops the local session journal. Unset means capture is on;
 	// it belongs to this computer and is never synced.
 	SessionLogsOff          bool                  `json:"session_logs_off,omitempty"`
@@ -412,13 +416,14 @@ type savedHighlight struct {
 }
 
 type savedSnippet struct {
-	Name    string `json:"name"`
-	Command string `json:"command"`
-	Run     bool   `json:"run,omitempty"`
-	Lines   bool   `json:"lines,omitempty"`
-	Group   string `json:"group,omitempty"`
-	Icon    string `json:"icon,omitempty"`
-	Order   int    `json:"order,omitempty"`
+	RecordID string `json:"-"` // stored as the configuration record key
+	Name     string `json:"name"`
+	Command  string `json:"command"`
+	Run      bool   `json:"run,omitempty"`
+	Lines    bool   `json:"lines,omitempty"`
+	Group    string `json:"group,omitempty"`
+	Icon     string `json:"icon,omitempty"`
+	Order    int    `json:"order,omitempty"`
 	// Shortcut, ShortcutModifiers and ShortcutPrimary are the snippet's
 	// shortcut. They travel with the snippet, so the key is named as every
 	// platform names it and the primary modifier is recorded as "the primary
@@ -637,14 +642,14 @@ func setAside(path string) (string, error) {
 	return kept, os.Rename(path, kept)
 }
 
-// backupState copies the file that was just loaded to path.bak, so a state that
-// later goes wrong has the last good one beside it. An empty catalog is not
-// worth keeping and never replaces a backup that has hosts in it.
-func backupState(path string, saved savedState) {
-	if len(saved.Hosts) == 0 {
+// Snapshot the committed database through SQLite. A direct read could
+// both copy a partial transaction and release this process's writer lock.
+// Never replace a useful backup with an empty catalog.
+func backupState(path string, store *configstore.Store, saved savedState) {
+	if store == nil || len(saved.Hosts) == 0 || browserPlatform() {
 		return
 	}
-	data, err := os.ReadFile(path)
+	data, err := store.Snapshot()
 	if err != nil {
 		return
 	}
@@ -720,6 +725,7 @@ func (state *State) snapshot() savedState {
 		ApplicationTheme:           state.applicationTheme.snapshot(),
 		CustomSchemes:              state.savedCustomSchemes(),
 		IconColor:                  state.iconColor.saved(),
+		LogoSize:                   state.logoSize.saved(),
 		Corners:                    state.cornerStyle.saved(),
 		WindowButtons:              state.windowButtons.saved(),
 		TerminalTransparency:       int(state.terminalTransparency.Value),
@@ -783,6 +789,7 @@ func (state *State) snapshot() savedState {
 		DefaultSSHPort:             state.defaultSSHPort,
 		DefaultSSHUsername:         state.defaultSSHUsername,
 		DefaultSSHPromptUsername:   state.sshPromptUsername,
+		SSHSavePasswordByDefault:   state.sshSavePasswordByDefault,
 		DefaultSSHForwardX11:       state.sshHostDefaults.forwardX11,
 		DefaultSSHAgentForward:     state.sshHostDefaults.agentForward,
 		DefaultSSHShareTabs:        state.sshHostDefaults.shareTabs,
@@ -841,6 +848,7 @@ func (state *State) snapshot() savedState {
 		TerminalGutter:             state.terminalGutter.String(),
 		TerminalWordWrapOff:        state.terminalWordWrapOff,
 		OutputSaveTime:             state.outputSaveTime,
+		AutoLog:                    state.autoLog,
 		OutputLogTimestamp:         string(state.outputLogTimestamp),
 		TerminalIntense:            state.terminalIntense.String(),
 		TerminalLineHeightPercent:  int(state.terminalLineHeight.Value),
@@ -1440,6 +1448,7 @@ func (state *State) restoreLocal(saved savedState) {
 	state.localShellsExpanded = saved.LocalShellsExpanded
 	state.recentConnections = maps.Clone(saved.RecentConnections)
 	state.sftpLastDirs = cleanSFTPLastDirectories(saved.SFTPLastDirectories)
+	state.applyAutoLog(saved.AutoLog)
 	state.sessionLogsOff = saved.SessionLogsOff
 	state.restoreSessionLogsView(saved.SessionLogsView)
 	state.localProxyPort = defaultLocalProxyPort
@@ -1606,6 +1615,7 @@ func (state *State) restoreShared(saved savedState) {
 		state.sshUsernameField.SetText(username)
 	}
 	state.sshPromptUsername = saved.DefaultSSHPromptUsername
+	state.sshSavePasswordByDefault = saved.SSHSavePasswordByDefault
 	state.sshHostDefaults = newSSHHostDefaults{
 		forwardX11: saved.DefaultSSHForwardX11, agentForward: saved.DefaultSSHAgentForward, shareTabs: saved.DefaultSSHShareTabs,
 		noHistory: saved.DefaultSSHNoHistory, autoRecord: saved.DefaultSSHAutoRecord, idleKeepAlive: sshDefaultIdleKeepAlive(saved.DefaultSSHIdleSeconds),
@@ -2095,6 +2105,7 @@ func (state *State) restoreWindowAppearance(saved savedState) {
 		state.language, state.languageChosen = state.systemLanguage(), false
 	}
 	state.messages = i18n.For(state.language)
+	state.applyTextLanguage()
 	state.refreshEditMenu()
 	state.appearanceMode = appearanceModeFromString(saved.Theme)
 	state.applicationTheme = applicationTheme{}
@@ -2106,6 +2117,7 @@ func (state *State) restoreWindowAppearance(saved savedState) {
 	state.applicationThemeUI.opacity.Value = float32(state.applicationOpacity())
 	state.d3d11LowMemoryUploads = saved.D3D11LowMemoryUploads
 	state.setIconColor(iconColorFromString(saved.IconColor))
+	state.logoSize = logoSizeFromString(saved.LogoSize)
 	state.syncNativeAppearance()
 	// The theme setAppearance builds copies the metrics by value, so the saved
 	// text size must be in effect before it runs.

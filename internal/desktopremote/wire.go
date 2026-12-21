@@ -31,6 +31,7 @@ type Request struct {
 	Height                int              `json:"height,omitempty"`
 	Scale                 float32          `json:"scale,omitempty"`
 	Console               bool             `json:"console,omitempty"`
+	AlternateShell        string           `json:"alternate_shell,omitempty"`
 	StandardSecurity      bool             `json:"standard_security,omitempty"`
 	AllowStandardSecurity bool             `json:"allow_standard_security,omitempty"`
 	TLSOnly               bool             `json:"tls_only,omitempty"`
@@ -98,6 +99,7 @@ type Message struct {
 	Text       string            `json:"text,omitempty"`
 	Active     bool              `json:"active,omitempty"`
 	Shared     bool              `json:"shared,omitempty"`
+	KeepLocal  bool              `json:"keep_local,omitempty"`
 	ColorDepth int               `json:"color_depth,omitempty"`
 	Encoding   desktop.Encoding  `json:"encoding,omitempty"`
 	LockKeys   desktop.LockKeys  `json:"lock_keys,omitempty"`

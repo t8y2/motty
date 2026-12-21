@@ -616,6 +616,7 @@ func (state *State) ensureSFTPWorkspace() *sftpWindow {
 	}
 	w := &sftpWindow{
 		owner:      state,
+		notices:    fileNotices{mount: sftpWindowHits},
 		activeSide: 0,
 		language:   state.language,
 		pal:        state.pal,

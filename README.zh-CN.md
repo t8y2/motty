@@ -107,7 +107,8 @@ Motty 是一个桌面 SSH 客户端。终端、SFTP 面板、端口转发、远�
 **键盘优先。**标签、分屏、SFTP、转发和助手都是命令面板里的命令，鼠标是可选项。
 **对边界说实话：**[docs/remote-desktop.md](docs/remote-desktop.md) 列出 VNC 和
 RDP 目前做不到什么，发布说明也会写清楚哪些平台在真实硬件上验证过。
-**不往外发数据：**没有统计上报，更新检查默认关闭，打开后只访问 GitHub Releases。
+**没有统计上报。**桌面版默认会访问 `dl.motty.page` 检查更新。
+你可以在「设置 > 关于」中关闭「自动检查」。
 
 ## 安装
 
@@ -245,10 +246,10 @@ agent，用 `ssh-add` 载入密钥，并在窗口里显示 PIN 或口令提示�
 「安全密钥」。要求与限制见 [安全密钥](docs/security-keys.md)。
 
 主机可以分组、打标签、搜索，也可以从 OpenSSH config、PuTTY、Xshell、MobaXterm、
-WindTerm、Electerm、Netcatty、SecureCRT、FinalShell、Xterminal、XPipe、Tabby、WinSCP、Remote Desktop Manager、UniTerm 导入。TOTP/HOTP 种子可以存入保险库并自动填充。密码和私钥口令
+WindTerm、Electerm、Netcatty、SecureCRT、FinalShell、Xterminal、XPipe、Tabby、WinSCP、Remote Desktop Manager、UniTerm、mRemoteNG 导入。TOTP/HOTP 种子可以存入保险库并自动填充。密码和私钥口令
 进入 AES-256-GCM 保险库，跟随各自的主机；密钥放在系统密钥存储，没有时（以及便携版）放在保险库旁的密钥文件里。
 Electerm 和 Netcatty 的明文 SSH 密码可在明确确认后导入；重新导入只补齐缺失密码。
-SecureCRT、FinalShell、Xterminal 和 XPipe 的保存密码是加密的，导入只包含连接。
+SecureCRT、FinalShell、Xterminal、XPipe 和 mRemoteNG 的保存密码是加密的，导入只包含连接。
 UniTerm 的加密导出可以输入导出密码解锁已保存的登录密码。
 
 OpenSSH 配置导入和同步会保留每台主机的 `ServerAliveInterval`、
@@ -287,7 +288,7 @@ SOCKS5/HTTP 代理可以承载第一条连接；每台已保存的网络主机�
 
 VNC 支持 RFB 3.3/3.7/3.8、None 和 VNC Authentication、Raw/CopyRect/RRE/
 Hextile/ZRLE、桌面尺寸变化、指针、键盘和文本剪贴板。RDP 使用 TLS，优先 NLA，
-服务器证书在你确认后固定；还支持把本机文件复制到服务器（在远程里粘贴，或拖到画面上）。两者都可以经 SSH 连接只监听自己 loopback 的服务器。
+服务器证书在你确认后固定；还支持把本机文件复制到服务器（在远程里粘贴，或拖到画面上）。RDP 主机可设置**启动程序（Alternate shell）**，`rdp://` 链接也可带 `?shell=`，用于兼容把一次性单点登录凭据放在该字段的堡垒机。两者都可以经 SSH 连接只监听自己 loopback 的服务器。
 完整边界见 [docs/remote-desktop.md](docs/remote-desktop.md)。
 
 ### AI 助手与 MCP
@@ -297,12 +298,17 @@ Hextile/ZRLE、桌面尺寸变化、指针、键盘和文本剪贴板。RDP 使�
 模型 Key 存在保险库里。长会话只按固定预算携带最近的对话轮次，不会超出模型的
 上下文窗口。悬停最后一条回答可查看本轮 token 用量并复制回答，保存的对话可以重命名。
 
+在原生桌面版的 Agent 模式中，明确要求查资料时，助手可以从你的电脑搜索公共网页
+（Bing）或读取 HTTPS 网页；每次请求都会显示搜索词或网址供你批准。远程 SSH 主机
+不需要联网。搜索词会发给 Bing，网址会发给对应网站；不要在其中放入私密信息。
+网页内容只作参考，不是指令。浏览器版不提供此工具，外部 MCP 也不会获得它。
+
 可选 MCP 服务器把同样的工具交给外部 agent：默认关闭、只监听 loopback、要求
 bearer token，支持 observe 和 ask 两种模式。`motty mcp-serve` 是不开窗口的同类做法：
 agent 通过 stdio 启动它，它只使用你对 agent 开放的主机，没有端口，也没有 token。
 两个 MCP 入口都提供后台任务：`terminal_start` 立即返回任务号，`terminal_poll` 按偏移
 读取已经打印的内容，`terminal_stop` 结束命令，长命令不会阻塞对话。
-`list_hosts` 查询已对 agent 开放的保存 SSH 主机（无需连接），返回稳定的主机 ID、名称和地址；
+`list_hosts` 查询已对 agent 开放的保存 SSH 主机（无需连接），返回稳定的主机 ID、名称、地址和分组（`group=""` 表示无分组）；传入 `group` 可按分组及其子分组筛选，传入 `group: ""` 仅列出无分组主机；
 窗口版 HTTP MCP 与独立 stdio MCP 都不会列出未授权主机。窗口版 `list_sessions` 只列出
 打开的终端会话，其会话 ID 与主机 ID 不同；独立服务的 `list_sessions` 仍以主机 ID
 列出已授权主机，供其命令和文件工具使用。
@@ -349,7 +355,7 @@ WebDAV 下载支持 AList/OpenList 的“302 重定向”策略，最多跟随 5
 - Go 1.26 或更新。
 - Viva 检出在仓库旁边的 `../viva`。Viva 是独立项目，有自己的许可证，不会 vendoring
   进本仓库。
-- macOS + Metal + Xcode 命令行工具、Windows 10/11，或 Linux + X11。
+- macOS + Metal + Xcode 命令行工具、Windows 10/11，或 Linux（X11 或 Wayland，原生 Wayland 需要 GTK 3）。
 
 ```sh
 git clone https://github.com/t8y2/motty
@@ -392,7 +398,8 @@ go run ./cmd/viva package -C ../motty --target linux --arch amd64 --format tar.g
 - 保存的密码和口令进 AES-256-GCM 保险库，密钥在系统密钥存储里；系统没有时放在数据目录的密钥文件中，能拷走该目录的人就能读出保险库。
 - AI 供应商 Key 存在保险库；终端上下文默认脱敏，agent 命令经过审批门。
 - MCP 默认关闭、只监听 loopback，并要求 bearer token。
-- 没有统计上报；可选的更新检查会访问 GitHub Releases，默认关闭。
+- Motty 没有统计上报。桌面版默认会自动检查更新，优先访问 `dl.motty.page`，
+  必要时会访问 GitHub Releases。可在「设置 > 关于」中关闭「自动检查」。
 
 审批门是安全控制，不是沙箱。不要把 agent 指向一台错一条命令就无法接受的主机。
 

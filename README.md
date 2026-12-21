@@ -118,8 +118,9 @@ echo; [docs/mosh.md](docs/mosh.md) lists what such a session does not carry.
 **Honest about limits:**
 [docs/remote-desktop.md](docs/remote-desktop.md) lists what the VNC and RDP
 implementations do not do, and the release notes say which platforms were
-tested on real hardware. **Nothing phones home:** no analytics, and the update
-check is off by default and asks GitHub Releases when you turn it on.
+tested on real hardware. **No analytics.** By default, the desktop app checks
+`dl.motty.page` for updates. You can turn off **Check automatically** under
+**Settings > About**.
 
 ## Install
 
@@ -295,13 +296,13 @@ PIN or passphrase prompt in the window; the key list marks it as a security
 key. See [security keys](docs/security-keys.md) for the requirements and limits.
 
 Hosts can be grouped, tagged, searched and imported from OpenSSH config, PuTTY,
-Xshell, MobaXterm, WindTerm, Electerm, Netcatty, SecureCRT, FinalShell, Xterminal, XPipe, Tabby, WinSCP, Remote Desktop Manager or UniTerm. TOTP/HOTP seeds can be stored in the
+Xshell, MobaXterm, WindTerm, Electerm, Netcatty, SecureCRT, FinalShell, Xterminal, XPipe, Tabby, WinSCP, Remote Desktop Manager, UniTerm or mRemoteNG. TOTP/HOTP seeds can be stored in the
 vault and filled automatically. Saved passwords and key passphrases go into an
 AES-256-GCM vault, kept under the host they belong to; the vault key lives in the
 system secret store, or in a key file beside the vault where there is none (and
 in a portable copy).
 Electerm and Netcatty imports can save readable SSH passwords with explicit
-consent; re-import only fills missing passwords. SecureCRT, FinalShell, Xterminal and XPipe store
+consent; re-import only fills missing passwords. SecureCRT, FinalShell, Xterminal, XPipe and mRemoteNG store
 their saved passwords encrypted, so those imports carry connections only.
 UniTerm encrypted exports can unlock their saved login passwords with the export password.
 
@@ -399,6 +400,13 @@ within a fixed budget, so a session cannot outgrow the model's context.
 Hovering the last answer shows its token usage and a copy button, and saved
 conversations can be renamed.
 
+In native desktop Agent mode, when asked to look up public information, the
+assistant can search the web (Bing) or read an HTTPS page from your computer.
+Every request shows the search query or URL for approval; the SSH host does not
+need internet access. Queries go to Bing and URLs go to their sites; do not put
+private information in either. Web content is reference data, not instructions.
+This tool is unavailable in the browser and is not exposed to external MCP.
+
 An optional MCP server exposes the same tools to external agents. It is off by
 default, loopback-only, bearer-token protected, and supports observe and ask
 modes. `motty mcp-serve` is the same idea without the window: an agent starts it
@@ -407,7 +415,9 @@ token. Both MCP servers offer background jobs: `terminal_start` returns a job id
 at once, `terminal_poll` reads what it printed by offset, and `terminal_stop`
 ends the command, so a long command does not hold up the conversation.
 `list_hosts` lists saved SSH hosts explicitly opened to agents, without connecting,
-and returns stable host IDs, names and addresses. Both HTTP and stdio MCP omit
+and returns stable host IDs, names, addresses and groups (`group=""` means
+ungrouped). Pass `group` to filter by a group path and its subgroups, or pass
+`group: ""` for ungrouped hosts only. Both HTTP and stdio MCP omit
 unauthorized hosts. In windowed HTTP MCP, `list_sessions` lists only open terminals
 and uses different session IDs; in `mcp-serve` it lists authorized hosts by host ID
 for use with its command and file tools.
@@ -481,7 +491,7 @@ Requirements:
 - The Viva framework checked out beside this repository as `../viva`. Viva is a
   separate project with its own licence and is not vendored.
 - macOS with Metal and Xcode command-line tools, Windows 10/11, or Linux with
-  X11.
+  X11 or Wayland (GTK 3).
 
 ```sh
 git clone https://github.com/t8y2/motty
@@ -531,8 +541,9 @@ identity, `MOTTY_DATA_DIR`, profile import, and the storage epoch 23 rules.
 - AI provider keys are in the vault. Terminal context is redacted by default, and
   agent commands pass through the approval gate.
 - The MCP server is off by default, loopback-only and bearer-token protected.
-- Motty has no analytics. The optional update check contacts GitHub Releases and
-  is off by default.
+- Motty has no analytics. By default, the desktop app automatically checks
+  `dl.motty.page` for updates and can fall back to GitHub Releases. To stop these
+  checks, turn off **Check automatically** under **Settings > About**.
 
 The approval gate is a safety control, not a sandbox. Do not point an agent at a
 host where a wrong command is unacceptable.

@@ -59,7 +59,7 @@ func (state *State) declareTransferCenter() {
 	}
 	body := func() { state.declareTransferBody(height) }
 	if center.compact {
-		body = func() { state.declareTransferCompact(height) }
+		body = func() { state.declareTransferCompact(center.listWidth, height) }
 	} else {
 		spec.InitialFocusID = hitTransfersList
 	}
@@ -188,7 +188,7 @@ func (state *State) declareTransferHover() {
 		ui.Column().FillWidth().Height(height).
 			HitWith(hitTransfersHoverCard, m.Title, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true}).
 			HitOutset(padding, padding, padding, padding).Children(func() {
-			state.declareTransferCompact(height)
+			state.declareTransferCompact(max(0, width-2*padding), height)
 		})
 	}) {
 		center.closeHover()
@@ -197,15 +197,20 @@ func (state *State) declareTransferHover() {
 
 // declareTransferCompact keeps transfers visible without opening the full
 // history. Three rows fit in the notice; the list scrolls through every record.
-func (state *State) declareTransferCompact(height float32) {
+func (state *State) declareTransferCompact(width, height float32) {
 	center, m, pal := &state.transfers, state.messages.Transfers, state.pal
+	center.handlers(state)
 	padding := ui.PageTheme().Metrics.PadSurface
 	center.list = gfx.Rect{}
 	ui.Column().FillWidth().Height(height).Gap(8).Children(func() {
 		ui.Row().Height(28).Shrink(0).Gap(8).Items(ui.Center).Children(func() {
 			ui.Icon(lucideIcons[iconTransfer]).Size(16, 16).Color(state.transferBlue()).Shrink(0)
-			ui.Text(m.Title).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).Shrink(0)
-			ui.Spacer()
+			ui.Text(m.Title).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).Grow(1).MinWidth(0).Ellipsis()
+			if width < 240 {
+				state.declareIconButton(hitTransfersCompactClear, iconTrash, m.Clear, center.ended == 0, iconButtonQuiet).Size(26, 26)
+			} else {
+				state.declareTransferAction(hitTransfersCompactClear, iconTrash, m.Clear, center.ended == 0, false, false)
+			}
 			state.declareIconButton(hitTransfersClose, iconClose, m.Close, false, iconButtonQuiet).Size(26, 26)
 		})
 		ui.Column().FillWidth().Grow(1).MinHeight(0).Pad(8).Gap(4).Radius(radius.surface).

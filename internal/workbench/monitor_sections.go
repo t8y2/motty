@@ -243,7 +243,7 @@ func monitorContentHeight(p *monitorView, currentSSHUser string) float32 {
 		h += 142 + monitorGap + 32 + float32(max(1, len(p.networks)))*monitorNetworkRowHeight + 8
 		h += monitorGap + monitorListensHeight(p)
 	}
-	if p.page == 0 {
+	if p.page == 0 && !p.device {
 		h += monitorGap + monitorHardwareHeight(p)
 		if !p.loginsUnsupported {
 			h += monitorGap + monitorLoginsHeight(p, currentSSHUser)

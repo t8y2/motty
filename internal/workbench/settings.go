@@ -514,6 +514,10 @@ func (state *State) openSettings() {
 	if reopen {
 		state.settingsScroll = 0
 		state.settings.navScroll = 0
+		// The search the tab was closed on goes with it: its words, the
+		// result chosen and the row it opened. The page opens at its top.
+		state.clearSettingsSearch()
+		state.settings.locateFollow = false
 		state.settings.aboutCopied = false
 		state.schemeBrowserOpen = false
 		state.closeSettingsDemo()
@@ -572,6 +576,7 @@ func (state *State) scrollSettings(event gfx.ScrollEvent) gfx.EventResult {
 	state.settingsScroll = min(max(before+step, 0), max(state.settingsContent-view.pageView, 0))
 	if state.settingsScroll != before {
 		view.pageMotion = motion
+		view.locateFollow = false // the reader moved the page off the preview
 	}
 	return gfx.EventResult{Handled: true, Repaint: state.settingsScroll != before}
 }
@@ -646,6 +651,7 @@ func (state *State) settingsScrollKey(event gfx.KeyEvent) (gfx.EventResult, bool
 		return gfx.EventResult{Handled: true}, true
 	}
 	view.pageMotion = gfx.Motion{}
+	view.locateFollow = false // the reader moved the page off the preview
 	return gfx.EventResult{Handled: true, Repaint: true}, true
 }
 
@@ -688,10 +694,21 @@ func (state *State) refreshEditMenu() {
 	state.editMenu = ui.EditMenuLabels{Cut: m.MenuCut, Copy: m.MenuCopy, Paste: m.MenuPaste, SelectAll: m.MenuSelectAll}
 }
 
+// applyTextLanguage tells the text engine which language the interface is in,
+// so glyphs its chosen face lacks come from that language's fonts rather than
+// the system's. The engine holds one language per process; every window keeps
+// it in step with the shared catalog choice.
+func (state *State) applyTextLanguage() {
+	if state.options.SetTextLanguage != nil {
+		state.options.SetTextLanguage(state.language.String())
+	}
+}
+
 // applyLanguage applies the language the page's choice already wrote: the
 // catalog and everything built from it.
 func (state *State) applyLanguage() {
 	state.messages = i18n.For(state.language)
+	state.applyTextLanguage()
 	state.refreshEditMenu()
 	state.invalidateRemoteToolsWindows()
 	state.rebuildTransferCenter()
@@ -853,6 +870,9 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	case hitSettingsSSHPromptUsername:
 		state.sshPromptUsername = !state.sshPromptUsername
 		changed = true
+	case hitSettingsSSHSavePasswordByDefault:
+		state.sshSavePasswordByDefault = !state.sshSavePasswordByDefault
+		changed = true
 	case hitSettingsStartupHosts:
 		state.clickStartupHosts(id)
 	case hitSettingsSSHSyncToggle, hitSettingsSSHSyncFile, hitSettingsSSHSyncReset, hitSettingsSSHSyncNow:
@@ -957,6 +977,17 @@ func (state *State) settingsWindowButtonLabel(style windowButtonStyle) string {
 		return state.messages.SettingsWindowButtonsTrafficLights
 	}
 	return state.messages.SettingsWindowButtonsDesktop
+}
+
+func (state *State) logoSizeLabel(size logoSize) string {
+	switch size.normalized() {
+	case logoSizeSmall:
+		return state.messages.SettingsLogoSizeSmall
+	case logoSizeLarge:
+		return state.messages.SettingsLogoSizeLarge
+	default:
+		return state.messages.SettingsLogoSizeStandard
+	}
 }
 
 func (state *State) settingsToolbarPositionLabel(position terminalToolbarPosition) string {

@@ -131,6 +131,9 @@ const (
 	iconLocateFromTerminal
 	// iconArrowUpDown is the command bar's order button.
 	iconArrowUpDown
+	// iconSwitchConnection puts another connection in a pane; it is not the
+	// reconnect arrow, which dials the same one again.
+	iconSwitchConnection
 	iconLocalProxy
 	// The solid folders mark a group in the host trees, open or closed.
 	iconFolderSolid
@@ -162,6 +165,9 @@ const (
 	iconContainerd
 	iconCodeXml
 	iconTags
+	// iconLocateHost marks the tab menu's choice that reveals the tab's host
+	// in the host tree.
+	iconLocateHost
 )
 
 // terminalPage reports whether the window shows the panes of a workspace rather
@@ -750,13 +756,17 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 	config := desktop.Configure(state.windowPage(), state.windowRendererConfig(base))
 	config.Paint = base.Paint
 	if state.options.TerminalTransparency {
-		// The terminal's default fill is translucent over the desktop, so the
-		// window itself must composite: nothing under the shell is opaque.
-		config.Transparent = true
-		config.ClearColor = app.Color{}
+		if state.options.DynamicWindowTransparency {
+			config.WindowTransparency = func() bool {
+				return state.terminalTransparency.Value > 0 && state.terminalPage()
+			}
+		} else {
+			// These platforms need the alpha surface at window creation.
+			config.Transparent = true
+			config.ClearColor = app.Color{}
+		}
 		config.OnTransparentChange = func(active bool) {
-			state.windowComposited.Store(active)
-			if state.options.Invalidate != nil {
+			if state.windowComposited.Swap(active) != active && state.options.Invalidate != nil {
 				state.options.Invalidate()
 			}
 		}
@@ -1119,7 +1129,7 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 	chrome := &state.chrome
 	leading, trailing := state.windowTitlebarInsets()
 	padLeft, padRight := state.windowBarLeftPad(), state.windowBarRightPad()
-	state.prepareToolbarDockTop()
+	state.prepareToolbarDockTop(canvas)
 	buttons := state.windowBarButtons()
 	leftButtons := state.toolbarDock.topLeft.visible
 	var broadcastLabel string
@@ -1729,6 +1739,14 @@ func (state *State) pinnedSFTPSlotWidth(canvas *gfx.Canvas, count int) float32 {
 	return pinnedSFTPCloseSize
 }
 
+const (
+	pinnedSFTPTabMarginLeft   = float32(6)
+	pinnedSFTPTabMarginRight  = float32(6)
+	pinnedSFTPTabDividerWidth = float32(1)
+	pinnedSFTPTabDividerLeft  = float32(4)
+	pinnedSFTPTabDividerRight = float32(8)
+)
+
 func (state *State) pinnedSFTPWidth(canvas *gfx.Canvas, count int) float32 {
 	m := state.messages.SFTPWindow
 	const padX = float32(10)
@@ -1760,9 +1778,9 @@ func (state *State) declarePinnedSFTPTab(bar *windowBar, probe bool) {
 	slotW := state.pinnedSFTPSlotWidth(ui.Canvas(), count)
 	width := state.pinnedSFTPWidth(ui.Canvas(), count)
 	if probe {
-		ui.Slot().Size(width, barTabHeight).Shrink(0).MarginSides(0, 6, 0, 6)
+		ui.Slot().Size(width, barTabHeight).Shrink(0).MarginSides(0, pinnedSFTPTabMarginRight, 0, pinnedSFTPTabMarginLeft)
 		if showDivider {
-			ui.Slot().Size(1, 14).Shrink(0).MarginSides(0, 8, 0, 4)
+			ui.Slot().Size(pinnedSFTPTabDividerWidth, 14).Shrink(0).MarginSides(0, pinnedSFTPTabDividerRight, 0, pinnedSFTPTabDividerLeft)
 		}
 		return
 	}
@@ -1780,7 +1798,7 @@ func (state *State) declarePinnedSFTPTab(bar *windowBar, probe bool) {
 
 	if active {
 		topInset := max((windowBarHeight-barTabHeight)/2, 4)
-		ui.Column().Height(windowBarHeight).Shrink(0).MarginSides(0, 6, 0, 6).Children(func() {
+		ui.Column().Height(windowBarHeight).Shrink(0).MarginSides(0, pinnedSFTPTabMarginRight, 0, pinnedSFTPTabMarginLeft).Children(func() {
 			ui.Slot().Height(topInset).Shrink(0)
 			bar.pinnedSFTP = ui.Row().Size(width, max(windowBarHeight-topInset, barTabHeight)).Shrink(0).
 				PadSides(0, 10, topInset, 10).Items(ui.Center).
@@ -1799,7 +1817,7 @@ func (state *State) declarePinnedSFTPTab(bar *windowBar, probe bool) {
 		if hovered {
 			fill, fg = pal.tabHover, pal.text
 		}
-		ui.Row().Height(barTabHeight).Shrink(0).MarginSides(0, 6, 0, 6).
+		ui.Row().Height(barTabHeight).Shrink(0).MarginSides(0, pinnedSFTPTabMarginRight, 0, pinnedSFTPTabMarginLeft).
 			PadSides(0, 10, 0, 10).Gap(6).Items(ui.Center).Radius(radius.item).Background(fill).
 			HitWith(hitPinnedSFTP, m.Title, gfx.HitOptions{Role: gfx.RoleTab, Selected: false, Hint: m.Title}).Children(func() {
 			ui.Icon(lucideIcons[iconFolderOpen]).Size(14, 14).Color(fg).Shrink(0)
@@ -1832,7 +1850,7 @@ func (state *State) declarePinnedSFTPTab(bar *windowBar, probe bool) {
 		if pal.dark {
 			divider = pal.line.Mix(pal.muted, 0.15)
 		}
-		ui.Slot().Width(1).Height(14).Shrink(0).MarginSides(0, 8, 0, 4).Background(divider)
+		ui.Slot().Width(pinnedSFTPTabDividerWidth).Height(14).Shrink(0).MarginSides(0, pinnedSFTPTabDividerRight, 0, pinnedSFTPTabDividerLeft).Background(divider)
 	}
 }
 
@@ -2211,15 +2229,16 @@ func (state *State) declareNavigation() {
 	ui.Column().Width(navigationWidth).Shrink(0).Children(func() {
 		// The logo with the name beside it, painted into this slot after layout.
 		if !state.appNavigationPagesHidden() {
-			state.chrome.lockup = ui.Slot().Size(lockupWidth, lockupHeight).MarginSides(15, 0, 20, 0).Self(ui.Center)
-		}
-		if !state.verticalTabsInRail() {
-			state.declareNavigationPages()
+			width, height := state.lockupDimensions()
+			state.chrome.lockup = ui.Slot().Size(width, height).MarginSides(15, 0, 20, 0).Self(ui.Center)
 		}
 		if state.verticalTabsInRail() {
 			state.declareVerticalTabsNav()
 		} else {
-			ui.Spacer()
+			// A window shorter than every page row shows the rows it has room
+			// for and scrolls to the rest, leaving the logo above and Settings
+			// below in place.
+			ui.Scroll().Grow(1).Basis(0).MinHeight(0).FillWidth().Scrollbars().Children(state.declareNavigationPages)
 		}
 		// Above the Settings, at the bottom of the sidebar, the lock when the
 		// application has one. A dev build also puts the component gallery there
@@ -3242,6 +3261,14 @@ func (state *State) paintHostListTable(canvas *gfx.Canvas, treeBounds gfx.Rect) 
 	viewport := list.area.Rect()
 	list.viewport = viewport
 	if state.hostRevealID != 0 {
+		if row := state.hostListRowIndex(state.hostRevealID); row >= 0 {
+			// Ask for the row after the tree declared the rows a cleared search
+			// or filter brought back: a request made before the declaration is
+			// clamped to the shorter content the list had before. The frame
+			// request carries the scroll to the paint that can apply it.
+			list.tree.ScrollIntoView(row)
+			canvas.RequestFrame()
+		}
 		state.focusHostListRow(canvas, state.hostRevealID)
 		state.hostRevealID = 0
 	}
@@ -3592,7 +3619,10 @@ func (state *State) paintHostTreeRowControls(canvas *gfx.Canvas, row gfx.Rect, h
 			paintHostGridLine(canvas, host.Label, name, hostNameLeading, gfx.TextStyle{Size: metrics.FontSizeM, Weight: gfx.WeightSemibold, Color: state.pal.text})
 		}
 		subtitle := d.subtitle.Rect()
-		if state.hostPrivacy.userHidden() && state.hostPrivacySubtitleIsUser(host) {
+		// The subtitle is the account, or a protocol name when the host signs
+		// in to nothing; the user mask covers the whole line so a protocol
+		// fallback does not stay readable beside blurred neighbours.
+		if state.hostPrivacy.userHidden() {
 			state.paintHostPrivacyMask(canvas, subtitle, state.hostSubtitle(host), gfx.TextStyle{Size: metrics.FontSizeS, Color: state.pal.muted})
 		} else {
 			paintHostGridLine(canvas, state.hostSubtitle(host), subtitle, hostSubtitleLeading, gfx.TextStyle{Size: metrics.FontSizeS, Color: state.pal.muted})
@@ -3781,6 +3811,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconListTree:            icons.ListTree,
 	iconWrapText:            icons.WrapText,
 	iconArrowUpDown:         icons.ArrowUpDown,
+	iconSwitchConnection:    icons.ArrowRightLeft,
 	iconCloseOthers:         icons.ListX,
 	iconCloseRight:          icons.ArrowRightToLine,
 	iconSparkles:            icons.Sparkles,
@@ -3813,6 +3844,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconContainerd:          icons.Containerd,
 	iconCodeXml:             icons.CodeXml,
 	iconTags:                icons.Tags,
+	iconLocateHost:          icons.LocateFixed,
 }
 
 func paintIcon(canvas *gfx.Canvas, kind uint8, bounds gfx.Rect, foreground gfx.Color) {
@@ -4178,8 +4210,14 @@ func (state *State) declareHostFormBody(title string) {
 		chrome.hostFormViewportDraw = state.drawHostFormViewport
 		chrome.hostFormFieldsDraw = state.drawHostFormFields
 	}
+	// A focused field is brought into view again only when the dialog itself
+	// changed size. Compare with the size this computation gave last time: the
+	// scroll area's laid-out rect can differ from it by a fraction (a maximized
+	// window at 150% has a fractional size), and comparing the two re-revealed
+	// the field every frame, pulling the form back while it was scrolled (#3625).
 	body := state.hostFormBodyRect()
-	if form.viewport != body {
+	if form.layoutBody != body {
+		form.layoutBody = body
 		form.lastFocus = gfx.ID{}
 	}
 	viewport := ui.Column().Fill()
@@ -4252,29 +4290,24 @@ func (state *State) declareHostFormBody(title string) {
 					state.declareHostStartFolders()
 				}
 				if terminalHost {
-					b.advanced = ui.Slot().Height(state.advancedSectionHeight())
+					b.advanced = ui.Column().FillWidth()
 					advanced := b.advanced
 					advanced.Children(func() {
 						b.advancedHeader, b.advancedHeaderIcon = state.declareHostSectionHeader(hitDialogAdvanced, state.messages.Tools.AdvancedOptions, editor.advancedOpen)
+						ui.Slot().Height(advancedHeaderGap)
 						if editor.advancedOpen {
 							if ssh {
-								// The rows and the choice are declared as the same overlay:
-								// the choice keeps its press for after the rows laid out.
-								ui.Column().Absolute().Left(0).Right(0).Top(advancedHeaderHeight).Children(func() {
-									state.declareHostAlgoRows()
-								})
+								// The rows set the scroll extent. The choice overlays its
+								// slot so its press still takes effect after the declaration.
+								state.declareHostAlgoRows()
 								ui.Column().Absolute().Left(0).Right(0).Top(advancedHeaderHeight).Height(rowHeight).Children(func() {
 									b.algo = state.declareHostAlgoChoice()
 								})
+							} else if wsl {
+								state.declareWSLAdvanced(rowHeight)
 							} else {
-								ui.Column().Absolute().Left(0).Right(0).Top(advancedHeaderHeight).Children(func() {
-									if wsl {
-										state.declareWSLAdvanced(rowHeight)
-										return
-									}
-									state.declareHostEnterKey()
-									state.declareHostIdleKeepAliveRows()
-								})
+								state.declareHostEnterKey()
+								state.declareHostIdleKeepAliveRows()
 							}
 						}
 					})

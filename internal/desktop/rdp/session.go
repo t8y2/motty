@@ -67,12 +67,10 @@ const (
 
 // Session is a desktop.Session on an RDP connection.
 type Session struct {
-	client *rdpcore.Client
-	// closeTransport closes the connection the library last dialed: when the
-	// library ends a connection on its own account it leaves the socket open.
-	closeTransport func()
-	opts           desktop.Options
-	info           desktop.Info
+	client    *rdpcore.Client
+	transport *sessionTransport
+	opts      desktop.Options
+	info      desktop.Info
 
 	done chan struct{}
 
@@ -132,7 +130,11 @@ var _ desktop.ClipboardSharer = (*Session)(nil)
 var _ desktop.TextureSource = (*Session)(nil)
 
 func (session *Session) NetworkRTT() (time.Duration, time.Time) {
-	return session.client.NetworkRTT()
+	rtt, sampled := session.client.NetworkRTT()
+	if !sampled.IsZero() || !session.opts.DirectTCP {
+		return rtt, sampled
+	}
+	return session.transport.tcpRTT(time.Now())
 }
 
 // applySecurity sets the protocol and the compatibility switches an RDP host
@@ -226,6 +228,7 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	// choice once the channel exists. Data only crosses while sharing is on.
 	config.Clipboard = true
 	config.ConsoleSession = opts.Console
+	config.AlternateShell = opts.AlternateShell
 	config.TimeZone = opts.TimeZone
 	applySecurity(config, opts)
 	applyQuality(config, opts)
@@ -306,7 +309,7 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	// opened with Caps Lock on types capitals on both sides from the first key.
 	client.SetToggleFlags(toggleFlags(opts.LockKeys))
 	session.client = client
-	session.closeTransport = transport.close
+	session.transport = transport
 	client.OnBitmap(session.onBitmap)
 	client.OnStridedBitmap(session.onStrided)
 	client.OnH264Texture(session.onH264Texture)
@@ -421,6 +424,8 @@ type sessionTransport struct {
 
 	mu       sync.Mutex
 	current  net.Conn
+	rtt      time.Duration
+	measured time.Time
 	deadline time.Time // when the handshake in flight must be done; zero once the window ended
 	opened   bool      // the first handshake is over
 }
@@ -444,6 +449,7 @@ func (t *sessionTransport) dialConn(ctx context.Context, network, _ string) (net
 	}
 	conn.SetDeadline(deadline)
 	t.current, t.deadline = conn, deadline
+	t.rtt, t.measured = 0, time.Time{}
 	return conn, nil
 }
 
@@ -494,6 +500,12 @@ func clampSize(width, height int) (int, int) {
 // ValidSize reports whether a width x height desktop is one a caller may ask
 // for: each side within what the display channel accepts. Session rounds an
 // odd width down.
+// ValidAlternateShell reports whether shell can be sent as an RDP client's
+// alternate shell: one line of at most 32767 UTF-16 code units.
+func ValidAlternateShell(shell string) bool {
+	return rdpcore.ValidAlternateShell(shell)
+}
+
 func ValidSize(width, height int) bool {
 	return width >= minSize && width <= maxSize && height >= minSize && height <= maxSize
 }
@@ -591,7 +603,7 @@ func (session *Session) finish(err error) {
 	session.pointerVersion++
 	close(session.done)
 	session.mu.Unlock()
-	session.closeTransport()
+	session.transport.close()
 	session.wake()
 }
 

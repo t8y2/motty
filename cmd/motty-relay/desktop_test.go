@@ -31,6 +31,7 @@ type fakeDesktop struct {
 	quality   int
 	encoding  desktop.Encoding
 	shared    *bool
+	nextCopy  bool
 	lockKeys  desktop.LockKeys
 	bells     int
 }
@@ -114,11 +115,23 @@ func (s *fakeDesktop) SetClipboardSharing(shared bool) {
 	s.shared = &shared
 	s.mu.Unlock()
 }
+func (s *fakeDesktop) ShareNextClipboardCopy() {
+	s.mu.Lock()
+	s.nextCopy = true
+	s.mu.Unlock()
+}
 func (s *fakeDesktop) SyncLockKeys(keys desktop.LockKeys) error {
 	s.mu.Lock()
 	s.lockKeys = keys
 	s.mu.Unlock()
 	return nil
+}
+
+func TestRelayDesktopOptionsCarryAlternateShell(t *testing.T) {
+	options := relayDesktopOptions(desktopremote.Request{Protocol: "rdp", AlternateShell: "sso OTP:123456"}, desktopremote.AskFuncs{}, nil)
+	if options.AlternateShell != "sso OTP:123456" {
+		t.Fatalf("relay alternate shell = %q, want %q", options.AlternateShell, "sso OTP:123456")
+	}
 }
 
 func TestDesktopServiceRunsProtocolOnRelay(t *testing.T) {
@@ -218,6 +231,7 @@ func TestDesktopServiceRunsProtocolOnRelay(t *testing.T) {
 	send(desktopremote.Message{Op: desktopremote.OpActive, Active: true})
 	send(desktopremote.Message{Op: desktopremote.OpQuality, ColorDepth: 16, Encoding: desktop.EncodingHextile})
 	send(desktopremote.Message{Op: desktopremote.OpShared, Shared: true})
+	send(desktopremote.Message{Op: desktopremote.OpShared, Shared: true, KeepLocal: true})
 	send(desktopremote.Message{Op: desktopremote.OpLockKeys, LockKeys: desktop.LockKeys{CapsLock: true}})
 
 	deadline := time.Now().Add(5 * time.Second)
@@ -227,7 +241,7 @@ func TestDesktopServiceRunsProtocolOnRelay(t *testing.T) {
 			opened.wheel == (desktop.Wheel{Y: 3}) && opened.key != nil && opened.key.Key == desktop.KeyEnter &&
 			opened.text == "typed" && opened.clipboard == "copied" && opened.active &&
 			opened.quality == 16 && opened.encoding == desktop.EncodingHextile &&
-			opened.shared != nil && *opened.shared && opened.lockKeys.CapsLock
+			opened.shared != nil && *opened.shared && opened.nextCopy && opened.lockKeys.CapsLock
 		opened.mu.Unlock()
 		if done {
 			break

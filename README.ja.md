@@ -114,8 +114,8 @@ Motty はデスクトップの SSH クライアントです。ターミナル、
 コマンドパレットのコマンドで、マウスは必須ではありません。**限界も正直に：**
 [docs/remote-desktop.md](docs/remote-desktop.md) に VNC と RDP がまだできないことを
 列挙し、リリースノートには実機で検証したプラットフォームを書いています。
-**外へ何も送らない：**利用状況の収集はなく、更新確認は既定でオフで、有効にした
-ときだけ GitHub Releases を参照します。
+**利用状況は収集しません。** デスクトップ版は既定で `dl.motty.page` にアクセスして
+更新を確認します。**Settings > About** で **Check automatically** をオフにできます。
 
 ## インストール
 
@@ -275,14 +275,14 @@ Kitty/iTerm2/SIXEL の画像の表示、スニペットの送信、分割タブ�
 デフォルトではオフです）。
 
 ホストは、グループ化、タグ付け、検索ができ、OpenSSH の設定、PuTTY、
-Xshell、MobaXterm、WindTerm、Electerm、Netcatty、SecureCRT、FinalShell、Xterminal、XPipe、Tabby、WinSCP、Remote Desktop Manager、UniTerm からインポートできます。TOTP/HOTP のシードは
+Xshell、MobaXterm、WindTerm、Electerm、Netcatty、SecureCRT、FinalShell、Xterminal、XPipe、Tabby、WinSCP、Remote Desktop Manager、UniTerm、mRemoteNG からインポートできます。TOTP/HOTP のシードは
 保管庫に保存して、自動で入力できます。保存したパスワードと鍵のパスフレーズは、
 AES-256-GCM の保管庫に、対応するホストの下に保存されます。保管庫の鍵は
 システムのシークレットストアに保存され、それがない場合は保管庫の隣の鍵ファイルに保存されます
 （ポータブル版でも同様です）。
 Electerm と Netcatty からのインポートでは、明示的な同意のもとで、読み取り可能な SSH のパスワードを保存できます。
 再インポート時には、不足しているパスワードだけが補われます。
-SecureCRT、FinalShell、Xterminal、XPipe の保存済みパスワードは暗号化されているため、インポートされるのは接続情報だけです。
+SecureCRT、FinalShell、Xterminal、XPipe、mRemoteNG の保存済みパスワードは暗号化されているため、インポートされるのは接続情報だけです。
 UniTerm の暗号化されたエクスポートは、エクスポートパスワードで保存済みのログインパスワードを解除できます。
 
 ### 別のアプリなしでファイルを扱う
@@ -372,7 +372,7 @@ S3 互換のストレージ、GitHub Gist を通じたレコード単位の同�
 - このリポジトリの隣に `../viva` としてチェックアウトした Viva フレームワーク。Viva は
   独自のライセンスを持つ別のプロジェクトで、同梱はしていません。
 - Metal と Xcode のコマンドラインツールを備えた macOS、Windows 10/11、または
-  X11 を備えた Linux。
+  X11 または Wayland（GTK 3）を備えた Linux。
 
 ```sh
 git clone https://github.com/t8y2/motty
@@ -422,8 +422,9 @@ go run ./cmd/viva package -C ../motty --target linux --arch amd64 --format tar.g
 - AI プロバイダーのキーは保管庫に保存されます。ターミナルのコンテキストはデフォルトで伏せられ、
   エージェントのコマンドは承認のゲートを通ります。
 - MCP サーバーはデフォルトでオフで、ループバックのみ、Bearer トークンで保護されています。
-- Motty にはアナリティクスはありません。オプションのアップデートの確認は GitHub Releases に接続し、
-  デフォルトではオフです。
+- Motty は利用状況を収集しません。デスクトップ版は既定で `dl.motty.page` にアクセスして
+  更新を自動で確認し、必要に応じて GitHub Releases を参照します。
+  自動確認を止めるには、**Settings > About** で **Check automatically** をオフにします。
 
 承認のゲートは安全のための制御であり、サンドボックスではありません。誤ったコマンドが許されない
 ホストにエージェントを向けないでください。

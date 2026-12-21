@@ -29,6 +29,9 @@ var (
 	// refusal of a password Options.AskRedirectPassword gave: it was that
 	// account, not the user's own, that the server refused (Motty addition).
 	ErrRedirectedAccountRefused = errors.New("the server refused the account it redirected to")
+	// ErrInvalidAlternateShell rejects an alternate shell that cannot be sent
+	// in the Client Info PDU: more than 32767 UTF-16 code units or a line break.
+	ErrInvalidAlternateShell = errors.New("alternate shell must be a single line of at most 32767 characters")
 	// ErrStandardSecurityOnly is the negotiation failure of a server that
 	// offers only Standard RDP Security while the client refuses it. It is
 	// wrapped with ErrNegotiationFailed.

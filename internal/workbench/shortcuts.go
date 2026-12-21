@@ -54,6 +54,7 @@ const (
 	shortcutBroadcastAll
 	shortcutAppLock
 	shortcutSelectAll
+	shortcutWordWrap
 	shortcutActionCount
 )
 
@@ -457,6 +458,8 @@ func (action shortcutAction) String() string {
 		return "command_history"
 	case shortcutClearScreen:
 		return "clear_screen"
+	case shortcutWordWrap:
+		return "word_wrap"
 	case shortcutCompletion:
 		return "command_completion"
 	case shortcutSnippetPicker:
@@ -611,6 +614,11 @@ func (state *State) popupTypeaheadShortcut(event gfx.KeyEvent, chord keymap.Chor
 	return state.selectTypeaheadKey(event)
 }
 
+func (state *State) canToggleWordWrap(target gfx.ID) bool {
+	session := state.focusedShortcutTerminal(target)
+	return session != nil && !session.term.programOwnsGrid()
+}
+
 // shortcut shares contextual routing between printable and named bindings.
 func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventResult {
 	action := state.workspaceShortcut(chord)
@@ -658,6 +666,11 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 			return gfx.EventResult{}
 		}
 		return gfx.EventResult{Handled: true}
+	}
+	// A program that owns the grid gets the whole chord, including repeats
+	// and releases, just as the terminal menu disables wrapping for it.
+	if action == shortcutWordWrap && state.modal == modalNone && !state.canToggleWordWrap(event.Target) {
+		return gfx.EventResult{}
 	}
 	if event.Release {
 		if action == shortcutSelectAll && state.selectAllTerminalSession(event.Target) == nil {
@@ -1154,6 +1167,8 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 		if hasSession && session.term != nil {
 			session.term.clearScreen(state.messages)
 		}
+	case shortcutWordWrap:
+		state.toggleTerminalWordWrap()
 	case shortcutCompletion:
 		state.openCompletions()
 	case shortcutHostsPanel:

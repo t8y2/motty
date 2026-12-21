@@ -68,29 +68,51 @@ func TestAutowrapIsDelayedUntilTheNextCharacter(t *testing.T) {
 // Filling a row leaves the cursor in its last column with the wrap pending.
 // Erasing, inserting or deleting cells there clears the pending wrap, as in
 // xterm, so the next character is written in that column instead of opening
-// a new row.
+// a new row. Erasing to the end of the line is the exception: the erase
+// starts after the printed character, leaves the row and its pending wrap
+// untouched, and the next character wraps.
 func TestEditingTheRowClearsAPendingWrap(t *testing.T) {
-	for _, test := range []struct{ sequence, want string }{
-		{"\x1b[K", "abcdX"},
-		{"\x1b[1K", "    X"},
-		{"\x1b[2K", "    X"},
-		{"\x1b[?K", "abcdX"},
-		{"\x1b[J", "abcdX"},
-		{"\x1b[1J", "    X"},
-		{"\x1b[2J", "    X"},
-		{"\x1b[X", "abcdX"},
-		{"\x1b[@", "abcdX"},
-		{"\x1b[P", "abcdX"},
+	for _, test := range []struct {
+		sequence, want string
+		x, y           int
+	}{
+		{"\x1b[K", "abcde\nX", 1, 1},
+		{"\x1b[1K", "    X", 4, 0},
+		{"\x1b[2K", "    X", 4, 0},
+		{"\x1b[?K", "abcde\nX", 1, 1},
+		{"\x1b[J", "abcdX", 4, 0},
+		{"\x1b[1J", "    X", 4, 0},
+		{"\x1b[2J", "    X", 4, 0},
+		{"\x1b[X", "abcdX", 4, 0},
+		{"\x1b[@", "abcdX", 4, 0},
+		{"\x1b[P", "abcdX", 4, 0},
 	} {
 		term := newTerm(5, 3)
 		feed(term, "abcde"+test.sequence+"X")
 		if got := term.Text(); got != test.want {
 			t.Errorf("%q: screen =\n%s\nwant\n%s", test.sequence, visible(got), visible(test.want))
 		}
-		if c := term.Cursor(); c.X != 4 || c.Y != 0 {
-			t.Errorf("%q: cursor = (%d,%d), want (4,0)", test.sequence, c.X, c.Y)
+		if c := term.Cursor(); c.X != test.x || c.Y != test.y {
+			t.Errorf("%q: cursor = (%d,%d), want (%d,%d)", test.sequence, c.X, c.Y, test.x, test.y)
 		}
 	}
+}
+
+// A colored match that ends at the right margin is followed by the reset and
+// EL (erase in line) every colorized grep and ls writes, then the rest of the
+// line. EL must keep the match's last character and let the punctuation wrap
+// as the line's next character instead of replacing it.
+func TestEraseLineKeepsAMatchAtTheRightMargin(t *testing.T) {
+	term := newTerm(5, 3)
+	feed(term, "abcde\x1b[01;31m\x1b[K\x1b[m\x1b[K,")
+	expectText(t, term, "abcde\n,")
+	if c := term.Cursor(); c.X != 1 || c.Y != 1 {
+		t.Errorf("cursor = (%d,%d), want (1,1)", c.X, c.Y)
+	}
+
+	term = newTerm(5, 3)
+	feed(term, "abcde\x1b[K")
+	expectText(t, term, "abcde")
 }
 
 func TestCursorMovement(t *testing.T) {

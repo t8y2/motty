@@ -40,6 +40,7 @@ var (
 	hitSFTPMenuPasteFiles         = tree.ID(sftpMenuHits, "sftp-menu-paste-files")
 	hitSFTPMenuGoToLink           = tree.ID(sftpMenuHits, "sftp-menu-go-to-link")
 	hitSFTPMenuLocateFromTerminal = tree.ID(sftpMenuHits, "sftp-menu-locate-from-terminal")
+	hitSFTPMenuLocateTerminal     = tree.ID(sftpMenuHits, "sftp-menu-locate-terminal")
 	hitSFTPMenuRefresh            = tree.ID(sftpMenuHits, "sftp-menu-refresh")
 )
 
@@ -90,6 +91,8 @@ func sftpMenuAction(id gfx.ID) (gfx.ID, bool) {
 		return hitSFTPPasteFiles, true
 	case hitSFTPMenuLocateFromTerminal:
 		return hitSFTPLocateFromTerminal, true
+	case hitSFTPMenuLocateTerminal:
+		return hitSFTPLocateTerminal, true
 	case hitSFTPMenuRefresh:
 		return hitSFTPRefresh, true
 	case hitSFTPNewFile, hitSFTPNewDirectory, hitSFTPUpload, hitSFTPUploadDirectory, hitSFTPNewLink, hitSFTPSaveLinkAs, hitSFTPEditCopy,
@@ -336,6 +339,14 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 			Label:    messages.Tools.FilesLocateFromTerminal,
 			Icon:     icon(iconLocateFromTerminal),
 			Disabled: !state.canLocateSFTPFromTerminal(view),
+		})
+	}
+	if count == 0 && view.detached == nil && !local && !view.localOnly {
+		rows.add(components.ContextMenuItem{
+			ID:       hitSFTPMenuLocateTerminal,
+			Label:    messages.Tools.FilesLocateTerminal,
+			Icon:     icon(iconTerminal),
+			Disabled: !state.canLocateSFTPTerminal(view),
 		})
 	}
 	rows.add(components.ContextMenuItem{ID: hitSFTPMenuRefresh, Label: messages.SFTPRefresh, Icon: icon(iconRefresh), Disabled: busy})

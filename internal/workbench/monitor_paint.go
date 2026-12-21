@@ -362,6 +362,12 @@ func (state *State) declareMonitorBody(session *Session, p *monitorView, width, 
 		})
 		return
 	}
+	if p.device && session.stats.state == remoteStatsReady {
+		if reason := state.deviceDiagnosticsText(session.stats.diagnostics); reason != "" {
+			ui.Paragraph(reason, 4).FontSize(13).LineHeight(18).Width(max(width-24, 0)).
+				MarginLeft(12).MarginTop(6).Color(state.monitorColors().muted)
+		}
+	}
 	// The rows the list draws are the reading narrowed by the search box; it is
 	// rebuilt here, once per frame, so a reading or a query that changed since
 	// the last paint can never leave the card at the wrong height.
