@@ -2232,13 +2232,13 @@ func (state *State) declareNavigation() {
 			width, height := state.lockupDimensions()
 			state.chrome.lockup = ui.Slot().Size(width, height).MarginSides(15, 0, 20, 0).Self(ui.Center)
 		}
-		if !state.verticalTabsInRail() {
-			state.declareNavigationPages()
-		}
 		if state.verticalTabsInRail() {
 			state.declareVerticalTabsNav()
 		} else {
-			ui.Spacer()
+			// A window shorter than every page row shows the rows it has room
+			// for and scrolls to the rest, leaving the logo above and Settings
+			// below in place.
+			ui.Scroll().Grow(1).Basis(0).MinHeight(0).FillWidth().Scrollbars().Children(state.declareNavigationPages)
 		}
 		// Above the Settings, at the bottom of the sidebar, the lock when the
 		// application has one. A dev build also puts the component gallery there
