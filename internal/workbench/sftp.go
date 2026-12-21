@@ -827,6 +827,10 @@ func (state *State) clickSFTP(id gfx.ID) {
 		state.copySFTPCurrentPath(view)
 		return
 	}
+	if id == hitSFTPMenuAskAI {
+		state.aiAskAboutSFTP(session, view)
+		return
+	}
 	if id == hitSFTPCopyFiles {
 		if _, err := state.copySFTPSelection(view); err != nil {
 			state.showActionError(state.messages.SFTPWindow.Title, err.Error())
