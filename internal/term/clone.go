@@ -64,6 +64,8 @@ func (t *Terminal) Clone() *Terminal {
 	clone.parser.dcs = append([]byte(nil), t.parser.dcs...)
 	clone.parser.apc = append([]byte(nil), t.parser.apc...)
 	clone.parser.scratch = nil
+	clone.promptRedraw, clone.promptRedrawTail, clone.promptRedrawTracking = false, false, false
+	clone.promptRedrawWrite, clone.promptRedrawPrinted, clone.promptRedrawReady, clone.promptRedrawCommand, clone.promptRedrawn = false, false, false, false, false
 	return &clone
 }
 
