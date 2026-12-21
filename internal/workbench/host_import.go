@@ -64,6 +64,9 @@ type hostImportBuilder struct {
 	usedIDs     map[string]struct{}
 	identitySet map[string]struct{}
 	routes      map[uint32]uint32
+	// hostKeyChecking are the aliases whose StrictHostKeyChecking the import
+	// does not keep.
+	hostKeyChecking []string
 }
 
 func (state *State) importSSHConfig() {
@@ -147,6 +150,11 @@ func (builder *hostImportBuilder) build(sources []sshconfig.Host) hostImportPlan
 			builder.addProxyChain(source)
 		}
 	}
+	// One note for every host whose StrictHostKeyChecking is left behind, last,
+	// so the notes that ask something of the user come first.
+	if len(builder.hostKeyChecking) > 0 {
+		builder.warn(fmt.Sprintf(builder.state.messages.SSHConfigWarningHostKeyCheckingFmt, strings.Join(builder.hostKeyChecking, ", ")))
+	}
 	return builder.plan
 }
 
@@ -166,6 +174,9 @@ func (builder *hostImportBuilder) addSourceHost(source sshconfig.Host) {
 		return
 	}
 	builder.plan.hosts[len(builder.plan.hosts)-1].SSHOptions = importedSSHOptions(source.Options)
+	if source.HostKeyCheckingSet {
+		builder.hostKeyChecking = append(builder.hostKeyChecking, source.Alias)
+	}
 	if source.ProxyCommand != "" {
 		builder.addProxyCommand(source)
 	}

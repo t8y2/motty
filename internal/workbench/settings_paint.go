@@ -1035,6 +1035,7 @@ var (
 	hitSettingsSSHDefaultUsername       = tree.ID(settingsHits, "ssh-default-username")
 	hitSettingsSSHPromptUsername        = tree.ID(settingsHits, "ssh-prompt-username")
 	hitSettingsSSHSavePasswordByDefault = tree.ID(settingsHits, "ssh-save-password-by-default")
+	hitSettingsSSHAcceptNewHostKeys     = tree.ID(settingsHits, "ssh-accept-new-host-keys")
 )
 
 func (state *State) paintConnectionSettings(page *settingsPage) {
@@ -1092,6 +1093,7 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 		})
 		page.group(messages.SettingsSecSSH, func() {
 			page.toggleRow(messages.SettingsSSHSavePasswordByDefault, "", state.sshSavePasswordByDefault, hitSettingsSSHSavePasswordByDefault)
+			page.toggleRow(messages.SettingsSSHAcceptNewHostKeys, messages.SettingsSSHAcceptNewHostKeysDescription, state.acceptNewHostKeys, hitSettingsSSHAcceptNewHostKeys)
 			state.paintSSHAgentRow(page)
 			state.paintSSHBrowserSetting(page)
 			state.paintSSHSyncSettings(page)

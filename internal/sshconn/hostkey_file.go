@@ -5,8 +5,10 @@ package sshconn
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -52,6 +54,143 @@ func (keys *hostKeys) remember(hostname string, key ssh.PublicKey) error {
 	knownHostsWriteMu.Lock()
 	defer knownHostsWriteMu.Unlock()
 	return keys.rememberLocked(hostname, key)
+}
+
+// rememberNew appends key for hostname if the file, read again now, still
+// holds no key of any type for it, and reports whether key is trusted: it was
+// added, or another connection added the same key meanwhile.
+func (keys *hostKeys) rememberNew(hostname string, remote net.Addr, key ssh.PublicKey) (bool, error) {
+	knownHostsWriteMu.Lock()
+	defer knownHostsWriteMu.Unlock()
+	callback, err := knownhosts.NewStrict(keys.path)
+	if err != nil {
+		return false, err
+	}
+	err = callback(hostname, knownHostsRemote(remote), key)
+	if err == nil {
+		return true, nil
+	}
+	var mismatch *knownhosts.KeyError
+	if !errors.As(err, &mismatch) || len(mismatch.Want) > 0 {
+		return false, nil
+	}
+	if err := keys.rememberLocked(hostname, key); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// OpenSSHKnownHostsFiles are the known_hosts files OpenSSH reads by default:
+// the user's and the system's.
+func OpenSSHKnownHostsFiles() []string {
+	var paths []string
+	if home, err := os.UserHomeDir(); err == nil {
+		paths = append(paths, filepath.Join(home, ".ssh", "known_hosts"), filepath.Join(home, ".ssh", "known_hosts2"))
+	}
+	system := "/etc/ssh"
+	if runtime.GOOS == "windows" {
+		data := os.Getenv("ProgramData")
+		if !filepath.IsAbs(data) {
+			return paths
+		}
+		system = filepath.Join(data, "ssh")
+	}
+	return append(paths, filepath.Join(system, "ssh_known_hosts"), filepath.Join(system, "ssh_known_hosts2"))
+}
+
+// newToOpenSSH reports whether the OpenSSH known_hosts files at paths hold
+// nothing against key for hostname: each is absent, has no record for the
+// host, or has this very key. A host one knows by another key, a key one
+// revokes, or a file that cannot be read, is not new.
+func newToOpenSSH(paths []string, hostname string, remote net.Addr, key ssh.PublicKey) bool {
+	for _, path := range paths {
+		if _, err := os.Stat(path); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return false
+		}
+		callback, err := knownhosts.NewStrict(path)
+		if err != nil {
+			return false
+		}
+		// OpenSSH writes and looks names up in lower case.
+		err = callback(strings.ToLower(hostname), knownHostsRemote(remote), key)
+		var mismatch *knownhosts.KeyError
+		if err != nil && !(errors.As(err, &mismatch) && len(mismatch.Want) == 0) {
+			return false
+		}
+	}
+	return true
+}
+
+// openSSHAlgorithms lists the host key types OpenSSH's files at paths hold
+// for hostname, hashed and pattern entries included: knownhosts lists every
+// type it has for a host when shown a key it has not.
+func openSSHAlgorithms(paths []string, hostname string) []string {
+	var algorithms []string
+	for _, path := range paths {
+		if _, err := os.Stat(path); err != nil {
+			continue
+		}
+		callback, err := knownhosts.New(path)
+		if err != nil {
+			continue
+		}
+		for _, algorithm := range knownHostAlgorithms(callback, strings.ToLower(hostname)) {
+			if !slices.Contains(algorithms, algorithm) {
+				algorithms = append(algorithms, algorithm)
+			}
+		}
+	}
+	return algorithms
+}
+
+// hostKeyProbe is a key no file holds, shown to a known_hosts check to learn
+// what it does hold. Its empty wire encoding cannot occur in a parsed key.
+type hostKeyProbe struct{}
+
+func (hostKeyProbe) Type() string                        { return "sshconn-probe" }
+func (hostKeyProbe) Marshal() []byte                     { return nil }
+func (hostKeyProbe) Verify([]byte, *ssh.Signature) error { return errors.New("sshconn: probe key") }
+
+func knownHostAlgorithms(callback ssh.HostKeyCallback, hostname string) []string {
+	if _, _, err := net.SplitHostPort(hostname); err != nil {
+		hostname = net.JoinHostPort(strings.Trim(hostname, "[]"), "22")
+	}
+	var mismatch *knownhosts.KeyError
+	if !errors.As(callback(hostname, &net.TCPAddr{IP: net.IPv4zero}, hostKeyProbe{}), &mismatch) {
+		return nil
+	}
+	var algorithms []string
+	for _, known := range mismatch.Want {
+		for _, algorithm := range algorithmsFor(known.Key.Type()) {
+			if !slices.Contains(algorithms, algorithm) {
+				algorithms = append(algorithms, algorithm)
+			}
+		}
+	}
+	return algorithms
+}
+
+// sameTypeKeys reads the file again and returns the keys of key's type on file
+// for hostname that are not key.
+func (keys *hostKeys) sameTypeKeys(hostname string, remote net.Addr, key ssh.PublicKey) []knownhosts.KnownKey {
+	callback, err := knownhosts.New(keys.path)
+	if err != nil {
+		return nil
+	}
+	var mismatch *knownhosts.KeyError
+	if !errors.As(callback(hostname, knownHostsRemote(remote), key), &mismatch) {
+		return nil
+	}
+	var same []knownhosts.KnownKey
+	for _, known := range mismatch.Want {
+		if known.Key.Type() == key.Type() {
+			same = append(same, known)
+		}
+	}
+	return same
 }
 
 // rememberLocked appends key; the caller holds knownHostsWriteMu.
@@ -105,28 +244,11 @@ func (keys *hostKeys) rememberReplacing(hostname string, key ssh.PublicKey) erro
 // against the one the user trusted instead of looking changed. Nil means the
 // host is new and any algorithm is fine.
 func (keys *hostKeys) algorithms(hostname string) []string {
-	data, err := os.ReadFile(keys.path)
+	callback, err := knownhosts.New(keys.path)
 	if err != nil {
 		return nil
 	}
-	want := knownhosts.Normalize(hostname)
-	var algorithms []string
-	for len(data) > 0 {
-		marker, hosts, key, _, rest, err := ssh.ParseKnownHosts(data)
-		if err != nil {
-			break // end of file or a line we cannot read
-		}
-		data = rest
-		if marker != "" || !slices.Contains(hosts, want) {
-			continue
-		}
-		for _, algorithm := range algorithmsFor(key.Type()) {
-			if !slices.Contains(algorithms, algorithm) {
-				algorithms = append(algorithms, algorithm)
-			}
-		}
-	}
-	return algorithms
+	return knownHostAlgorithms(callback, hostname)
 }
 
 // writeFileAtomic writes data to a temporary file beside path and renames it

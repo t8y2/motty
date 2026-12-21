@@ -257,7 +257,10 @@ func readAgentCatalogKeeping(statePath string, previous []Host) (hostCatalog, er
 	if err != nil {
 		return hostCatalog{}, fmt.Errorf("the saved hosts are damaged: %w", err)
 	}
-	return catalogFromSavedKeeping(saved, systemLogin(), keyMessagesIn(i18n.For(i18n.English)), previous), nil
+	catalog := catalogFromSavedKeeping(saved, systemLogin(), keyMessagesIn(i18n.For(i18n.English)), previous)
+	syncPath := filepath.Join(filepath.Dir(statePath), "ssh-config-sync.json")
+	catalog.syncedHostKeys = func() syncedHostKeys { return readSyncedHostKeys(syncPath) }
+	return catalog, nil
 }
 
 // agentBackend is gate.Backend over the hosts opened to agents. A host connects
