@@ -6,12 +6,46 @@ import (
 )
 
 // Link is one explicit OSC 8 or detected HTTP/HTTPS target in the retained
-// terminal buffer. End is exclusive. A link may cross rows only where the
-// terminal soft-wrapped them.
+// terminal buffer. End is exclusive. A link may cross rows where the terminal
+// soft-wrapped them, and LinksAt also follows one across the hard breaks a
+// multiplexer or full-screen program draws when its text reaches the edge of
+// a pane. Such a link set in a pane narrower than the terminal has Right
+// above zero and covers only columns [Left, Right) of every row it crosses;
+// the cells beside them belong to other panes.
 type Link struct {
 	Start  BufferPosition
 	End    BufferPosition
 	Target string
+	Left   int
+	Right  int
+}
+
+// Contains reports whether the link covers position.
+func (link Link) Contains(position BufferPosition) bool {
+	if linkPositionLess(position, link.Start) || !linkPositionLess(position, link.End) {
+		return false
+	}
+	return link.Right <= 0 || position.Column >= link.Left && position.Column < link.Right
+}
+
+// RowSpan returns the columns [from, to) the link covers on buffer line, in a
+// terminal cols wide, and whether it covers any.
+func (link Link) RowSpan(line, cols int) (int, int, bool) {
+	if line < link.Start.Line || line > link.End.Line {
+		return 0, 0, false
+	}
+	from, to := 0, cols
+	if link.Right > 0 {
+		from, to = link.Left, link.Right
+	}
+	if line == link.Start.Line {
+		from = link.Start.Column
+	}
+	if line == link.End.Line {
+		to = link.End.Column
+	}
+	from, to = max(from, 0), min(to, cols)
+	return from, to, from < to
 }
 
 // Links returns explicit OSC 8 links and finds HTTP/HTTPS targets in unlinked
@@ -22,7 +56,7 @@ func (t *Terminal) Links(dst []Link, limit int) ([]Link, bool) {
 		return dst[:0], false
 	}
 	scanner := linkScanner{dst: dst[:0], limit: limit}
-	stopped := t.scanLinks(&scanner, 0, t.bufferLineCount())
+	stopped := t.scanLinks(&scanner, 0, t.bufferLineCount(), linkPane{})
 	return scanner.dst, stopped
 }
 
@@ -44,31 +78,255 @@ func (t *Terminal) linkGroupEnd(line int) int {
 }
 
 // LinksAt returns the link covering position, if one exists, and whether the
-// soft-wrapped line group that holds the position has any link at all. It
-// scans only that group, so moving the pointer over a terminal with thousands
-// of lines of history does not rescan them, and the last result lets the
-// caller remember a linkless line without treating every cell outside a link
-// on the same line as linkless.
+// line that holds the position may hold any link at all. It scans only the
+// soft-wrapped group under the position, so moving the pointer over a
+// terminal with thousands of lines of history does not rescan them, and the
+// last result lets the caller remember a linkless line without treating every
+// cell outside a link on the same line as linkless.
+//
+// Unlike Links, it also follows a link across a hard break where the text of
+// the pane under the position runs to the pane's right edge and the next row
+// of that pane goes on with link text: a multiplexer such as tmux or Zellij
+// draws a long line in a split pane as separate rows, as does a full-screen
+// program that positions the cursor itself. A pane is bounded by the vertical
+// box-drawing borders on the row, or by the terminal's edges. Only the
+// alternate screen, where such programs draw, has panes: ordinary output on
+// the main screen keeps its hard breaks even beside aligned table dividers.
 func (t *Terminal) LinksAt(position BufferPosition) (Link, bool, bool) {
 	if position.Line < 0 || position.Line >= t.bufferLineCount() {
 		return Link{}, false, false
 	}
-	scanner := linkScanner{want: position, hasWant: true, limit: linksAtLimit}
-	t.scanLinks(&scanner, t.linkGroupStart(position.Line), t.linkGroupEnd(position.Line))
+	pane, bordered := t.linkPaneAt(position)
+	first, last, capped := t.linkChain(position.Line, pane)
+	scanner := linkScanner{want: position, hasWant: true, limit: linksAtLimit, left: pane.left, right: pane.right}
+	t.scanLinks(&scanner, first, last, pane)
 	if scanner.found {
-		return scanner.target, true, true
+		link := scanner.target
+		// A link the cap cut off at either end is not one to open.
+		if capped && (link.Start.Line == first && first > 0 && t.linkJoins(first-1, pane) || link.End.Line == last-1 && t.linkJoins(last-1, pane)) {
+			return Link{}, false, true
+		}
+		return link, true, true
 	}
-	return Link{}, false, len(scanner.dst) > 0
+	// Other panes on a bordered row were not scanned, so such a row is never
+	// reported linkless.
+	if bordered {
+		return Link{}, false, true
+	}
+	groupFirst, groupLast := t.linkGroupStart(position.Line), t.linkGroupEnd(position.Line)
+	for _, link := range scanner.dst {
+		if link.Start.Line < groupLast && link.End.Line >= groupFirst {
+			return Link{}, false, true
+		}
+	}
+	return Link{}, false, false
+}
+
+// linkPane is the columns [left, right) of the pane a scan reads; right zero
+// means the terminal's full width. follow joins rows across hard breaks where
+// the pane's text runs on.
+type linkPane struct {
+	left, right int
+	follow      bool
+}
+
+// linkPaneLines bounds how many hard breaks LinksAt follows each way, and so
+// the rows one pointer move over a pane scans: enough for a presigned URL of
+// thousands of characters in a narrow pane.
+var linkPaneLines = 256
+
+// linkPaneAt finds the pane that holds position from the vertical borders on
+// its row, and reports whether the row has any border. A row the terminal
+// soft-wrapped, or wrapped onto, holds no panes: a multiplexer positions every
+// row of a split pane itself, so a border on such a row is the output's own
+// drawing, as in tree. Without a border the scan reads whole rows and follows
+// only soft wraps: a shell line that exactly fills the width is still a line
+// of its own.
+func (t *Terminal) linkPaneAt(position BufferPosition) (linkPane, bool) {
+	line := t.bufferLine(position.Line)
+	if line.wrapped || position.Line > 0 && t.bufferLine(position.Line-1).wrapped {
+		return linkPane{}, false
+	}
+	if linkPaneBorder(linkCellRune(line, position.Column)) {
+		return linkPane{}, true
+	}
+	left, right := 0, t.cols
+	for column := position.Column - 1; column >= 0; column-- {
+		if t.linkPaneBorderAt(position.Line, column) {
+			left = column + 1
+			break
+		}
+	}
+	for column := position.Column + 1; column < t.cols; column++ {
+		if t.linkPaneBorderAt(position.Line, column) {
+			right = column
+			break
+		}
+	}
+	if left == 0 && right == t.cols {
+		return linkPane{}, false
+	}
+	return linkPane{left: left, right: right, follow: true}, true
+}
+
+// linkPaneBorderAt reports whether column of buffer line index is a pane
+// border. Multiplexers draw on the alternate screen, and a pane border runs
+// down the whole height of the panes beside it: the run of border glyphs in
+// the column starts within the screen's first two rows (below a status line
+// or tab bar) and ends within its last four (above an editor's status and
+// command lines and a multiplexer's status bar), or meets
+// the box drawing of a horizontal border or a pane frame's corner at either
+// end. A lone glyph, or a short run among ordinary rows, is the output's own,
+// such as a mark in git log --graph or a table's dividers; on the main screen
+// every such glyph is.
+func (t *Terminal) linkPaneBorderAt(index, column int) bool {
+	if !t.onAlt || !linkPaneBorder(linkCellRune(t.bufferLine(index), column)) {
+		return false
+	}
+	top, bottom := index, index
+	for top > 0 && linkPaneBorder(linkCellRune(t.bufferLine(top-1), column)) {
+		top--
+	}
+	total := t.bufferLineCount()
+	for bottom+1 < total && linkPaneBorder(linkCellRune(t.bufferLine(bottom+1), column)) {
+		bottom++
+	}
+	return top < bottom &&
+		(top <= 1 || linkBoxDrawing(linkCellRune(t.bufferLine(top-1), column))) &&
+		(bottom >= total-4 || linkBoxDrawing(linkCellRune(t.bufferLine(bottom+1), column)))
+}
+
+func linkBoxDrawing(value rune) bool { return value >= 0x2500 && value <= 0x257f }
+
+// linkChain returns the lines [first, last) a scan for a link on line reads:
+// the soft-wrapped group, extended across the hard breaks the pane's text
+// runs on over.
+func (t *Terminal) linkChain(line int, pane linkPane) (int, int, bool) {
+	capped := false
+	first := line
+	for hard := 0; first > 0 && t.linkJoins(first-1, pane); first-- {
+		if !t.bufferLine(first - 1).wrapped {
+			if hard++; hard > linkPaneLines {
+				capped = true
+				break
+			}
+		}
+	}
+	last := line
+	total := t.bufferLineCount()
+	for hard := 0; last+1 < total && t.linkJoins(last, pane); last++ {
+		if !t.bufferLine(last).wrapped {
+			if hard++; hard > linkPaneLines {
+				capped = true
+				break
+			}
+		}
+	}
+	return first, last + 1, capped
+}
+
+// linkJoins reports whether a scan of pane carries text from buffer line
+// index on to the next line: the terminal soft-wrapped a full-width line, or
+// the pane follows hard breaks and its text runs from the right edge of this
+// row to the left edge of the next, with the pane's borders on both rows. A
+// next row that opens with a scheme starts a link of its own.
+//
+// The multiplexer draws a row its pane wrapped and a line that ended exactly
+// at the pane's edge the same way, so inside a pane a link that happens to
+// fill its last row takes the start of an unrelated next row with it. Not
+// joining would cut every link a pane wraps instead, which is far more common.
+// A full-screen program's own table whose dividers run the screen's height
+// reads as panes the same way; ordinary output on the main screen never does.
+func (t *Terminal) linkJoins(index int, pane linkPane) bool {
+	line := t.bufferLine(index)
+	if pane.right == 0 && line.wrapped {
+		return true
+	}
+	if !pane.follow || index+1 >= t.bufferLineCount() {
+		return false
+	}
+	next := t.bufferLine(index + 1)
+	left, right := pane.left, pane.right
+	if right == 0 {
+		right = t.cols
+	}
+	return t.linkPaneEdges(line, left, right) && t.linkPaneEdges(next, left, right) &&
+		linkContinues(linkCellRune(line, right-1)) && linkContinues(linkCellRune(next, left)) &&
+		!linkRowOpensScheme(next, left, right)
+}
+
+// linkRowOpensScheme reports whether columns [left, right) of line begin with
+// http:// or https://.
+func linkRowOpensScheme(line *line, left, right int) bool {
+	var scheme linkScanner
+	for column := left; column < right && column < left+len("https://"); column++ {
+		value := linkCellRune(line, column)
+		if scheme.matched == 0 {
+			if value != 'h' && value != 'H' {
+				return false
+			}
+			scheme.matched = 1
+			continue
+		}
+		if !scheme.matchScheme(value) {
+			return false
+		}
+		scheme.matched++
+		if scheme.schemeComplete() {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *Terminal) linkPaneEdges(line *line, left, right int) bool {
+	return (left == 0 || linkPaneBorder(linkCellRune(line, left-1))) &&
+		(right >= t.cols || linkPaneBorder(linkCellRune(line, right)))
+}
+
+// linkCellRune is the character shown at column, the wide character for the
+// second cell of one; hidden and empty cells read as a space.
+func linkCellRune(line *line, column int) rune {
+	if column < 0 || column >= len(line.cells) {
+		return ' '
+	}
+	cell := line.cells[column]
+	if cell.Attr&WideTail != 0 && column > 0 {
+		cell = line.cells[column-1]
+	}
+	if cell.R == 0 || cell.Attr&Hidden != 0 {
+		return ' '
+	}
+	return cell.R
+}
+
+// linkContinues reports whether a cell at a pane's edge may be link text.
+func linkContinues(value rune) bool {
+	return !linkTerminator(value) && value >= 0x20 && !(value >= 0x7f && value < 0xa0)
+}
+
+// linkPaneBorder reports whether value draws a vertical pane border, as tmux
+// and Zellij do between side-by-side panes, including the junction where a
+// horizontal border between the panes on one side meets it.
+func linkPaneBorder(value rune) bool {
+	switch value {
+	case '│', '┃', '║', '┆', '┇', '┊', '┋', '╎', '╏',
+		'├', '┝', '┠', '┣', '┤', '┥', '┨', '┫', '┼', '┿', '╂', '╋',
+		'╞', '╟', '╠', '╡', '╢', '╣', '╪', '╫', '╬':
+		return true
+	default:
+		return false
+	}
 }
 
 // linksAtLimit bounds what one wrapped group may collect before the pointer's
 // link when LinksAt scans it. A group of ordinary width holds far fewer.
 const linksAtLimit = 16 << 10
 
-// scanLinks runs the scanner over buffer lines [first, last). It reports
-// whether the scan stopped early: the limit was reached, or a link covered the
-// position the scanner wants.
-func (t *Terminal) scanLinks(scanner *linkScanner, first, last int) bool {
+// scanLinks runs the scanner over the pane's columns of buffer lines [first,
+// last). It reports whether the scan stopped early: the limit was reached, or
+// a link covered the position the scanner wants.
+func (t *Terminal) scanLinks(scanner *linkScanner, first, last int, pane linkPane) bool {
 	if scanner == nil || last <= first || scanner.limit <= 0 && !scanner.hasWant {
 		return false
 	}
@@ -83,7 +341,7 @@ func (t *Terminal) scanLinks(scanner *linkScanner, first, last int) bool {
 		if target == "" {
 			return false
 		}
-		link := Link{Start: explicitStart, End: explicitEnd, Target: target}
+		link := scanner.clip(Link{Start: explicitStart, End: explicitEnd, Target: target})
 		if scanner.accept(link) {
 			return true
 		}
@@ -92,8 +350,13 @@ func (t *Terminal) scanLinks(scanner *linkScanner, first, last int) bool {
 	for lineIndex := first; lineIndex < last; lineIndex++ {
 		line := t.bufferLine(lineIndex)
 		used := retainedLineUsedCells(line)
+		from, right := 0, t.cols
+		if pane.right > 0 {
+			from, right = pane.left, pane.right
+			used = min(used, right)
+		}
 		mark := 0
-		for column := 0; column < used; column++ {
+		for column := from; column < used; column++ {
 			cell := line.cells[column]
 			if cell.Attr&WideTail != 0 {
 				continue
@@ -107,7 +370,7 @@ func (t *Terminal) scanLinks(scanner *linkScanner, first, last int) bool {
 				value = ' '
 			}
 			start := BufferPosition{Line: lineIndex, Column: column}
-			end := BufferPosition{Line: lineIndex, Column: min(column+width, t.cols)}
+			end := BufferPosition{Line: lineIndex, Column: min(column+width, right)}
 			hyperlink := line.hyperlinkAt(column)
 			if hyperlink != explicitID {
 				if finishExplicit() {
@@ -138,10 +401,15 @@ func (t *Terminal) scanLinks(scanner *linkScanner, first, last int) bool {
 				mark++
 			}
 		}
-		if !line.wrapped {
+		if !t.linkJoins(lineIndex, pane) {
 			if finishExplicit() || scanner.breakLine() {
 				return true
 			}
+		} else if pane.right > 0 && !scanner.active && scanner.matched == 0 {
+			// A hard break joins only the link, or the scheme, that runs
+			// over it: other text before the break does not touch a scheme
+			// after it.
+			scanner.breakLine()
 		}
 	}
 	if finishExplicit() {
@@ -159,6 +427,9 @@ type linkScanner struct {
 	hasWant bool
 	found   bool
 	target  Link
+	// left and right are the pane's columns a link crossing rows is clipped
+	// to; right zero means the full width.
+	left, right int
 
 	previous rune
 	start    BufferPosition
@@ -313,7 +584,7 @@ func (s *linkScanner) finish() bool {
 	text := s.text.String()[:s.safeBytes]
 	stopped := false
 	if validLinkTarget(text, s.schemeLength()) {
-		link := Link{Start: s.start, End: s.safeEnd, Target: text}
+		link := s.clip(Link{Start: s.start, End: s.safeEnd, Target: text})
 		if s.accept(link) {
 			stopped = true
 		} else if len(s.dst) >= s.limit {
@@ -329,9 +600,17 @@ func linkPositionLess(left, right BufferPosition) bool {
 	return left.Line < right.Line || left.Line == right.Line && left.Column < right.Column
 }
 
+// clip confines a link that crosses rows to the scanned pane's columns.
+func (s *linkScanner) clip(link Link) Link {
+	if s.right > 0 && link.Start.Line != link.End.Line {
+		link.Left, link.Right = s.left, s.right
+	}
+	return link
+}
+
 // accept records a link, or stops the scan when it covers the wanted position.
 func (s *linkScanner) accept(link Link) bool {
-	if s.hasWant && !linkPositionLess(s.want, link.Start) && linkPositionLess(s.want, link.End) {
+	if s.hasWant && link.Contains(s.want) {
 		s.found, s.target = true, link
 		return true
 	}
@@ -408,6 +687,10 @@ func isASCIIAlphaNumeric(value rune) bool {
 
 func linkTerminator(value rune) bool {
 	if unicode.IsSpace(value) || unicode.IsControl(value) {
+		return true
+	}
+	// Box drawing: pane borders and table rules are never part of a target.
+	if value >= 0x2500 && value <= 0x257f {
 		return true
 	}
 	switch value {
