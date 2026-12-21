@@ -354,7 +354,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 		}
 		return values
 	}
-	add("connection_timeout_seconds", m.SettingsConnectionTimeout, int(s.connectionTimeout/time.Second), int(timeout/time.Second), seconds(settingsTimeoutChoices[:]))
+	add("connection_timeout_seconds", m.SettingsConnectionTimeout, int(s.connectionTimeout/time.Second), int(timeout/time.Second))
 	add("connection_keepalive_seconds", m.SettingsConnectionKeepAlive, int(s.connectionKeepAlive/time.Second), int(keepAlive/time.Second), seconds(settingsKeepAliveChoices[:]))
 	add("connection_reconnect", m.SettingsConnectionReconnect, s.settingsReconnectLabel(s.connectionReconnect), s.settingsReconnectLabel(reconnectPolicyFromString(p.ConnectionReconnect)), aiChoiceLabels(settingsReconnectChoices[:], s.settingsReconnectLabel))
 	add("share_connections", m.SettingsShare, s.shareConnections != shareConnectionsOff, shareConnectionsPolicyFromString(p.ShareConnections) != shareConnectionsOff)

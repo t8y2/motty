@@ -543,3 +543,18 @@ func TestAISettingsMCPProtectsOwnConnection(t *testing.T) {
 		}
 	}
 }
+
+// TestAISettingsConnectionTimeout checks the native timeout bounds.
+func TestAISettingsConnectionTimeout(t *testing.T) {
+	s := newTestState(t, roundTripOptions(t))
+	row, ok := roundTripRow(s, "connection_timeout_seconds")
+	if !ok || row.choices != nil {
+		t.Fatal("connection timeout must accept a numeric range")
+	}
+	for _, value := range []int{0, 1, 17, 120, 121} {
+		apply, err := preparePreference(s, row, float64(value), t.Context())
+		if valid := validConnectionTimeoutSeconds(value); valid != (err == nil && apply != nil) {
+			t.Errorf("timeout %d: valid %v, error %v", value, valid, err)
+		}
+	}
+}

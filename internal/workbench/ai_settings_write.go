@@ -663,6 +663,9 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		}
 		change = func() { s.defaultSSHPort = num }
 	case "connection_timeout_seconds":
+		if !validConnectionTimeoutSeconds(num) {
+			return nil, invalid
+		}
 		change = func() { s.connectionTimeout = time.Duration(num) * time.Second }
 	case "connection_keepalive_seconds":
 		change = func() { s.connectionKeepAlive = time.Duration(num) * time.Second }

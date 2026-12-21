@@ -121,7 +121,7 @@ func roundTripTarget(s *State, row aiPreference) (any, error) {
 			return 80, nil
 		case "terminal_font_size", "interface_text_size", "horizontal_tab_width",
 			"terminal_blur", "terminal_transparency", "default_ssh_port", "x11_display",
-			"file_preview_mb", "ai_max_steps", "ai_target_limit", "mcp_port",
+			"file_preview_mb", "ai_max_steps", "ai_target_limit", "mcp_port", "connection_timeout_seconds",
 			"terminal_paste_line_delay_ms", "background_blur", "background_visibility":
 			return v + 1, nil
 		}
