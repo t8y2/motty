@@ -649,6 +649,7 @@ var TraditionalMessages = Messages{
 	SettingsDefaultSSHUsername:                "預設 SSH 使用者名稱",
 	SettingsDefaultSSHUsernameDescription:     "新增 SSH 主機時使用。留空時使用 root。",
 	SettingsPromptSSHUsername:                 "SSH 使用者名稱為空時提示輸入",
+	SettingsSSHSavePasswordByDefault:          "預設勾選儲存 SSH 密碼",
 	SettingsPromptSSHUsernameDescription:      "上方預設使用者名稱留空時，新增的 SSH 主機和輸入的位址在連線時詢問使用者名稱，不再使用 root；沒有使用者名稱的已儲存 SSH 主機也會詢問。輸入的使用者名稱只用於該分頁，不會儲存到主機。",
 	SettingsSSHNewHostDefaults:                "新增 SSH 主機的進階選項",
 	SettingsSSHNewHostDefaultsDescription:     "新增 SSH 主機以這些選項開始，在 Motty 中輸入後直接連線的臨時連線也會使用。已儲存的主機保持各自的設定；從外部開啟的連結不會使用這些選項。",

@@ -688,6 +688,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	rowSearch(settingsConnection, state.messages.ProxyProfiles.Group, state.messages.ProxyProfiles.RowDescription,
 		state.messages.SettingsManage+" "+state.messages.ProxyProfiles.Add)
 	group(settingsConnection, m.SettingsSecSSH, m.SettingsSecSSH, "")
+	row(settingsConnection, m.SettingsSSHSavePasswordByDefault, "")
 	// The agent row is found by the password managers whose keys it offers,
 	// which its label never names.
 	agentAlias := "1Password Bitwarden ssh-agent SSH_AUTH_SOCK"

@@ -649,6 +649,7 @@ var ChineseMessages = Messages{
 	SettingsDefaultSSHUsername:                "默认 SSH 用户名",
 	SettingsDefaultSSHUsernameDescription:     "新建 SSH 主机时使用。留空时使用 root。",
 	SettingsPromptSSHUsername:                 "SSH 用户名为空时提示输入",
+	SettingsSSHSavePasswordByDefault:          "默认勾选保存 SSH 密码",
 	SettingsPromptSSHUsernameDescription:      "上方默认用户名留空时，新建的 SSH 主机和输入的地址在连接时询问用户名，不再使用 root；没有用户名的已保存 SSH 主机也会询问。输入的用户名只用于该标签页，不会保存到主机。",
 	SettingsSSHNewHostDefaults:                "新建 SSH 主机的高级选项",
 	SettingsSSHNewHostDefaultsDescription:     "新建 SSH 主机以这些选项开始，在 Motty 中输入后直接连接的临时连接也会使用。已保存的主机保持各自的设置；从外部打开的链接不会使用这些选项。",

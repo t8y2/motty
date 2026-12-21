@@ -1032,8 +1032,9 @@ func (state *State) paintContainerShellSetting(page *settingsPage) {
 }
 
 var (
-	hitSettingsSSHDefaultUsername = tree.ID(settingsHits, "ssh-default-username")
-	hitSettingsSSHPromptUsername  = tree.ID(settingsHits, "ssh-prompt-username")
+	hitSettingsSSHDefaultUsername       = tree.ID(settingsHits, "ssh-default-username")
+	hitSettingsSSHPromptUsername        = tree.ID(settingsHits, "ssh-prompt-username")
+	hitSettingsSSHSavePasswordByDefault = tree.ID(settingsHits, "ssh-save-password-by-default")
 )
 
 func (state *State) paintConnectionSettings(page *settingsPage) {
@@ -1089,6 +1090,7 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 			state.paintProxyProfileSettings(page)
 		})
 		page.group(messages.SettingsSecSSH, func() {
+			page.toggleRow(messages.SettingsSSHSavePasswordByDefault, "", state.sshSavePasswordByDefault, hitSettingsSSHSavePasswordByDefault)
 			state.paintSSHAgentRow(page)
 			state.paintSSHBrowserSetting(page)
 			state.paintSSHSyncSettings(page)
