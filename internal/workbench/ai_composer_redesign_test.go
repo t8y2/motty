@@ -599,3 +599,203 @@ func TestDetachedAssistantAutonomyPopoverIgnoresMainWindowKeys(t *testing.T) {
 		}
 	})
 }
+
+func TestAIComposerAutonomyTabAndShiftTabActivatesFocusedRow(t *testing.T) {
+	state, _ := panelState(t, quietModel{})
+	withReasoningAndStandardModels(t, state)
+	state.setAIMode(agent.ModeAgent)
+	state.aiSetAutoUpTo(risk.High)
+	state.setAIPanelOpen(true)
+
+	view := openWorkbenchHeadless(t, state)
+	openAutonomy := func() {
+		t.Helper()
+		for _, hit := range view.Snapshot().Hits {
+			if hit.ID == hitAIAutoScope && hit.Bounds.Width > 0 {
+				if err := view.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+					t.Fatal(err)
+				}
+				if err := view.Frame(); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+		}
+		t.Fatal("autonomy trigger not found")
+	}
+
+	// Open at High risk -> Shift+Tab moves focus to Medium -> Enter must activate Medium, not High.
+	openAutonomy()
+	if got := view.Snapshot().Focused; got != hitAIAutoChoiceHigh {
+		t.Fatalf("initial focused autonomy row = %v, want High (%v)", got, hitAIAutoChoiceHigh)
+	}
+	if err := view.Driver().Key(gfx.KeyTab, gfx.ModifierShift); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if got := view.Snapshot().Focused; got != hitAIAutoChoiceMedium {
+		t.Fatalf("focused row after Shift+Tab = %v, want Medium (%v)", got, hitAIAutoChoiceMedium)
+	}
+	if err := view.Driver().Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if state.ai.mode != agent.ModeAgent || state.aiAutoUpTo() != risk.Medium || state.ai.panel.autoMenu {
+		t.Fatalf("after Shift+Tab+Enter: mode=%v scope=%v open=%v, want Agent + Medium + closed",
+			state.ai.mode, state.aiAutoUpTo(), state.ai.panel.autoMenu)
+	}
+
+	// Re-open at Medium risk -> Tab moves focus to High -> Space must activate High.
+	openAutonomy()
+	if got := view.Snapshot().Focused; got != hitAIAutoChoiceMedium {
+		t.Fatalf("reopened focused autonomy row = %v, want Medium (%v)", got, hitAIAutoChoiceMedium)
+	}
+	if err := view.Driver().Key(gfx.KeyTab, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if got := view.Snapshot().Focused; got != hitAIAutoChoiceHigh {
+		t.Fatalf("focused row after Tab = %v, want High (%v)", got, hitAIAutoChoiceHigh)
+	}
+	if err := view.Driver().Key(gfx.KeySpace, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if state.ai.mode != agent.ModeAgent || state.aiAutoUpTo() != risk.High || state.ai.panel.autoMenu {
+		t.Fatalf("after Tab+Space: mode=%v scope=%v open=%v, want Agent + High + closed",
+			state.ai.mode, state.aiAutoUpTo(), state.ai.panel.autoMenu)
+	}
+}
+
+func TestAIComposerModelPickerEnterActivatesFocusedControl(t *testing.T) {
+	state, _ := panelState(t, quietModel{})
+	withReasoningAndStandardModels(t, state)
+	state.setAIPanelOpen(true)
+
+	view := openWorkbenchHeadless(t, state)
+	findHit := func(id gfx.ID) (gfx.Hit, bool) {
+		for _, hit := range view.Snapshot().Hits {
+			if hit.ID == id && hit.Bounds.Width > 0 {
+				return hit, true
+			}
+		}
+		return gfx.Hit{}, false
+	}
+	openModelPicker := func() {
+		t.Helper()
+		chip, ok := findHit(hitAIModelChip)
+		if !ok {
+			t.Fatal("model chip not found")
+		}
+		if err := view.Click(chip.Bounds.X+chip.Bounds.Width/2, chip.Bounds.Y+chip.Bounds.Height/2); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		if !state.ai.panel.modelPickerView {
+			openPicker, ok := findHit(hitAIModelPickerOpen)
+			if !ok {
+				t.Fatal("model picker trigger not found")
+			}
+			if err := view.Click(openPicker.Bounds.X+openPicker.Bounds.Width/2, openPicker.Bounds.Y+openPicker.Bounds.Height/2); err != nil {
+				t.Fatal(err)
+			}
+			if err := view.Frame(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// 1. Shift+Tab from search box focuses Back -> Enter returns to reasoning slider view.
+	openModelPicker()
+	if err := view.Driver().Key(gfx.KeyTab, gfx.ModifierShift); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if got := view.Snapshot().Focused; got != hitAIModelPickerBack {
+		t.Fatalf("focused after Shift+Tab from search = %v, want Back (%v)", got, hitAIModelPickerBack)
+	}
+	if err := view.Driver().Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if !state.ai.panel.modelMenu || state.ai.panel.modelPickerView {
+		t.Fatalf("Enter on Back left modelMenu=%v modelPickerView=%v, want (true, false)",
+			state.ai.panel.modelMenu, state.ai.panel.modelPickerView)
+	}
+
+	// 2. Tab to the second model row (gpt-4o-mini) while search index stays 0 -> Enter selects gpt-4o-mini.
+	openPicker, ok := findHit(hitAIModelPickerOpen)
+	if !ok {
+		t.Fatal("model picker trigger not found")
+	}
+	if err := view.Click(openPicker.Bounds.X+openPicker.Bounds.Width/2, openPicker.Bounds.Y+openPicker.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	// Tab from search -> row 0 (deepseek-v4.1-flash) -> row 1 (gpt-4o-mini).
+	for range 2 {
+		if err := view.Driver().Key(gfx.KeyTab, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Frame(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := view.Snapshot().Focused; got != hitAIModelPickerRow.At(1) {
+		t.Fatalf("focused after two Tabs from search = %v, want row 1 (%v)", got, hitAIModelPickerRow.At(1))
+	}
+	if err := view.Driver().Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if state.ai.modelName != "gpt-4o-mini" || state.ai.panel.modelMenu {
+		t.Fatalf("Enter on focused row 1 gave model=%q open=%v, want gpt-4o-mini + closed",
+			state.ai.modelName, state.ai.panel.modelMenu)
+	}
+
+	// 3. Re-open picker (standard model opens directly in picker) -> Tab to Manage models -> Enter opens settings.
+	openModelPicker()
+	// Tab from search -> row 0 -> row 1 -> Manage models.
+	for range 3 {
+		if err := view.Driver().Key(gfx.KeyTab, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Frame(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := view.Snapshot().Focused; got != hitAIModelPickerSettings {
+		t.Fatalf("focused after three Tabs = %v, want Manage models (%v)", got, hitAIModelPickerSettings)
+	}
+	if err := view.Driver().Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if state.ai.panel.modelMenu {
+		t.Fatal("Enter on Manage models left popover open")
+	}
+	if state.activeSection != sectionSettings || state.settingsCategory != settingsAssistant || state.settingsSubTab() != settingsTabAIProviders {
+		t.Fatalf("Enter on Manage models opened section=%v category=%v subtab=%v",
+			state.activeSection, state.settingsCategory, state.settingsSubTab())
+	}
+}

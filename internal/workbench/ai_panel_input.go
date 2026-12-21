@@ -1104,7 +1104,7 @@ func (state *State) declareAIModelPickerPopoverView(hasBack bool) {
 			if hasBack {
 				var backFill gfx.Color
 				backColor := pal.muted
-				if canvas := ui.Canvas(); canvas != nil && (canvas.Hovered() == hitAIModelPickerBack || canvas.Pressed() == hitAIModelPickerBack) {
+				if canvas := ui.Canvas(); canvas != nil && (canvas.Hovered() == hitAIModelPickerBack || canvas.Pressed() == hitAIModelPickerBack || canvas.Focused() == hitAIModelPickerBack) {
 					backFill, backColor = pal.surfaceSoft, pal.text
 				}
 				ui.Column().Size(24, 24).Shrink(0).Center().Background(backFill).Radius(6).
@@ -1138,10 +1138,15 @@ func (state *State) declareAIModelPickerPopoverView(hasBack bool) {
 					}
 					rowID := hitAIModelPickerRow.At(rowIndex)
 					hovered := false
-					if canvas := ui.Canvas(); canvas != nil && (canvas.Hovered() == rowID || canvas.Pressed() == rowID) {
-						hovered = true
+					focused := false
+					if canvas := ui.Canvas(); canvas != nil {
+						hovered = canvas.Hovered() == rowID || canvas.Pressed() == rowID
+						if canvas.Focused() == hitAIModelPickerSearch {
+							focused = rowIndex == panel.modelPickerIndex
+						} else {
+							focused = canvas.Focused() == rowID
+						}
 					}
-					focused := rowIndex == panel.modelPickerIndex
 					var rowFill gfx.Color
 					labelColor := pal.text
 					metaColor := pal.faint
@@ -1178,7 +1183,7 @@ func (state *State) declareAIModelPickerPopoverView(hasBack bool) {
 
 		var settingsFill gfx.Color
 		settingsColor := pal.muted
-		if canvas := ui.Canvas(); canvas != nil && (canvas.Hovered() == hitAIModelPickerSettings || canvas.Pressed() == hitAIModelPickerSettings) {
+		if canvas := ui.Canvas(); canvas != nil && (canvas.Hovered() == hitAIModelPickerSettings || canvas.Pressed() == hitAIModelPickerSettings || canvas.Focused() == hitAIModelPickerSettings) {
 			settingsFill, settingsColor = pal.surfaceSoft, pal.text
 		}
 		ui.Row().FillWidth().Height(26).PadX(7).Gap(6).Items(ui.Center).Background(settingsFill).Radius(7).
@@ -1222,6 +1227,23 @@ func (state *State) aiModelPickerKey(event gfx.KeyEvent) (gfx.EventResult, bool)
 	return gfx.EventResult{}, false
 }
 
+func (state *State) aiModelPickerRowArrowKey(rowIdx int, key gfx.Key) gfx.EventResult {
+	panel := &state.ai.panel
+	count := len(panel.modelPickerRows)
+	if count == 0 {
+		return gfx.EventResult{Handled: true}
+	}
+	next := rowIdx
+	if key == gfx.KeyDown {
+		next = (rowIdx + 1) % count
+	} else {
+		next = (rowIdx - 1 + count) % count
+	}
+	panel.modelPickerIndex = next
+	state.aiModelPickerEnsureVisible(next)
+	return gfx.EventResult{Handled: true, Repaint: true, Focus: hitAIModelPickerRow.At(next), FocusVisible: true}
+}
+
 func (state *State) aiModelPickerEnsureVisible(index int) {
 	panel := &state.ai.panel
 	if panel.modelPickerScroll == nil || index < 0 || index >= len(panel.modelPickerRows) {
@@ -1263,24 +1285,47 @@ func aiAutoChoiceHit(index int) gfx.ID {
 	}
 }
 
+func aiAutoChoiceIndex(id gfx.ID) (int, bool) {
+	switch id {
+	case hitAIAutoChoiceAsk:
+		return 0, true
+	case hitAIAutoChoiceLow:
+		return 1, true
+	case hitAIAutoChoiceMedium:
+		return 2, true
+	case hitAIAutoChoiceHigh:
+		return 3, true
+	}
+	return -1, false
+}
+
 func (state *State) aiAutoPopoverKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	panel := &state.ai.panel
 	const count = 4
+	cur := panel.autoIndex
+	if idx, ok := aiAutoChoiceIndex(event.Target); ok {
+		cur = idx
+	}
 	switch event.Key {
 	case gfx.KeyDown:
-		panel.autoIndex = (panel.autoIndex + 1) % count
-		return gfx.EventResult{Handled: true, Repaint: true, Focus: aiAutoChoiceHit(panel.autoIndex)}, true
+		panel.autoIndex = (cur + 1) % count
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: aiAutoChoiceHit(panel.autoIndex), FocusVisible: true}, true
 	case gfx.KeyUp:
-		panel.autoIndex = (panel.autoIndex - 1 + count) % count
-		return gfx.EventResult{Handled: true, Repaint: true, Focus: aiAutoChoiceHit(panel.autoIndex)}, true
+		panel.autoIndex = (cur - 1 + count) % count
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: aiAutoChoiceHit(panel.autoIndex), FocusVisible: true}, true
 	case gfx.KeyHome:
 		panel.autoIndex = 0
-		return gfx.EventResult{Handled: true, Repaint: true, Focus: aiAutoChoiceHit(panel.autoIndex)}, true
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: aiAutoChoiceHit(panel.autoIndex), FocusVisible: true}, true
 	case gfx.KeyEnd:
 		panel.autoIndex = count - 1
-		return gfx.EventResult{Handled: true, Repaint: true, Focus: aiAutoChoiceHit(panel.autoIndex)}, true
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: aiAutoChoiceHit(panel.autoIndex), FocusVisible: true}, true
 	case gfx.KeyEnter, gfx.KeySpace:
-		switch panel.autoIndex {
+		idx, ok := aiAutoChoiceIndex(event.Target)
+		if !ok {
+			return gfx.EventResult{}, false
+		}
+		panel.autoIndex = idx
+		switch idx {
 		case 0:
 			panel.autoMenu = false
 			state.dropEscalationApprovals()
@@ -1408,10 +1453,15 @@ func (state *State) declareAIAutoScopeMenu(anchor ui.Box) {
 func (state *State) declareAIAutoChoiceRow(id gfx.ID, idx int, icon uint8, title, desc string, accent, titleColor gfx.Color, selected, warn bool) {
 	pal := state.pal
 	hovered := false
-	if canvas := ui.Canvas(); canvas != nil && (canvas.Hovered() == id || canvas.Pressed() == id) {
-		hovered = true
+	focused := false
+	if canvas := ui.Canvas(); canvas != nil {
+		hovered = canvas.Hovered() == id || canvas.Pressed() == id
+		if _, onChoice := aiAutoChoiceIndex(canvas.Focused()); onChoice {
+			focused = canvas.Focused() == id
+		} else {
+			focused = state.ai.panel.autoIndex == idx
+		}
 	}
-	focused := state.ai.panel.autoIndex == idx
 	var fill gfx.Color
 	switch {
 	case selected && warn:

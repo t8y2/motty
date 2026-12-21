@@ -1674,14 +1674,20 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 			}
 		}
 		if panel.modelMenu && panel.modelPickerView && (event.Target == hitAIModelChip || aiModelPopoverHit(event.Target)) {
-			if result, handled := state.aiModelPickerKey(event); handled {
-				return result, true
-			}
 			if event.Target == hitAIModelPickerSearch {
+				if result, handled := state.aiModelPickerKey(event); handled {
+					return result, true
+				}
 				if event.Key == gfx.KeyEscape {
 					return gfx.EventResult{}, true
 				}
 				return gfx.EventResult{}, false
+			}
+			// Only the search box uses Enter to accept the highlighted search
+			// result; Back, Manage models, and focused model rows activate
+			// themselves via Viva's standard Enter/Space click delivery.
+			if rowIdx, ok := event.Target.In(hitAIModelPickerRow); ok && (event.Key == gfx.KeyDown || event.Key == gfx.KeyUp) {
+				return state.aiModelPickerRowArrowKey(rowIdx, event.Key), true
 			}
 		}
 		switch event.Key {
