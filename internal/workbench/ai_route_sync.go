@@ -183,15 +183,22 @@ func (s *State) saveRoutes() bool { return s.persistRoutes(false) }
 // A schedule decision depends on the whole snapshot. On conflict discard
 // that decision instead of merging an obsolete period into the new policy.
 func (s *State) persistRoutes(schedule bool) bool {
+	r := &s.ai.routes
+	return s.writeRoutes(r.routeData, r.session, schedule)
+}
+func (s *State) writeRoutes(d routeData, session routeSession, schedule bool) bool {
 	a := &s.ai
 	r := &a.routes
 	if !r.loaded || a.store == nil {
 		return false
 	}
-	d := r.routeData
+	// Pruning also mutates maps and slice backing arrays.
+	d.Cooling = maps.Clone(d.Cooling)
+	d.Log = slices.Clone(d.Log)
+	requested := d.Policy
 	if a.conv != 0 && a.settings.keepHistory {
-		d.Sessions = maps.Clone(r.Sessions)
-		d.Sessions[a.conv] = r.session
+		d.Sessions = maps.Clone(d.Sessions)
+		d.Sessions[a.conv] = session
 	}
 	old := r.raw
 	var base, local routeData
@@ -220,6 +227,8 @@ func (s *State) persistRoutes(schedule bool) bool {
 			if attempt == 0 {
 				r.routeData = d
 			} else {
+				// Only changes relative to the submitted policy came from another window.
+				r.Policy = requested
 				s.adoptRoutes(d)
 			}
 			r.raw = string(b)

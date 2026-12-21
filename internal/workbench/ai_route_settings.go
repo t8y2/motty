@@ -6,10 +6,12 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+	"maps"
 	"motty/internal/ai/routing"
 	"reflect"
 	"slices"
 	"strconv"
+	"time"
 )
 
 type routeEditor struct {
@@ -250,37 +252,50 @@ func (s *State) applyRouteChanges() bool {
 	if p == nil || reflect.DeepEqual(*p, r.Policy) {
 		return true
 	}
-	if !p.Probe {
-		p.Return = false
+	// Stage all policy-dependent changes. A failed write must not cancel
+	// a pending decision, invalidate an in-flight probe or discard cooldowns.
+	d := r.routeData
+	b, err := json.Marshal(p)
+	if err != nil {
+		return false
 	}
-	if !p.Cool {
-		clear(r.Cooling)
-	}
-	if r.Policy.Probe != p.Probe || r.Policy.Fail != p.Fail {
-		r.probeGeneration++
-	}
-	b, _ := json.Marshal(p)
 	var next routing.Policy
 	if json.Unmarshal(b, &next) != nil {
 		return false
 	}
-	previous := r.Policy
-	r.Policy = next
-	normalizeRouteSession(next, &r.session)
-	for id, v := range r.Sessions {
+	if !next.Probe {
+		next.Return = false
+	}
+	d.Policy = next
+	if !next.Cool {
+		d.Cooling = make(map[string]time.Time)
+	}
+	d.Sessions = maps.Clone(r.Sessions)
+	for id, v := range d.Sessions {
 		normalizeRouteSession(next, &v)
-		r.Sessions[id] = v
+		d.Sessions[id] = v
+	}
+	previous := r.Policy
+	session := r.session
+	normalizeRouteSession(next, &session)
+	if !s.writeRoutes(d, session, false) {
+		return false
+	}
+	normalizeRouteSession(r.Policy, &r.session)
+	if !reflect.DeepEqual(next, r.Policy) {
+		// adoptRoutes already reconciled prompts and probes with the merged policy.
+		return true
+	}
+	p.Return = next.Return
+	if previous.Probe != next.Probe || previous.Fail != next.Fail {
+		r.probeGeneration++
 	}
 	if q := r.pending; q != nil {
-		if q.kind == "return" && !p.Probe || q.kind == "time" || q.kind == "fail" && p.Fail == routing.Off {
+		if q.kind == "return" && !next.Probe || q.kind == "time" || q.kind == "fail" && next.Fail == routing.Off {
 			s.routeCancel()
 		} else {
 			s.routePause()
 		}
-	}
-	if !s.saveRoutes() {
-		r.Policy = previous
-		return false
 	}
 	return true
 }

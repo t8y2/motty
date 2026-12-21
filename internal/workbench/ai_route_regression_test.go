@@ -3,7 +3,9 @@ package workbench
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -439,5 +441,105 @@ func TestAIRouteRuleConflictNotice(t *testing.T) {
 	s.saveRouteRule()
 	if s.ai.cfg.dialog != aiDialogNone || s.ai.cfg.notice == "" || len(r.Policy.Rules) != 1 || r.Policy.Rules[0].Name != "other" {
 		t.Fatalf("missing conflict notice or stale rules: %q %+v", s.ai.cfg.notice, r.Policy.Rules)
+	}
+}
+
+func TestAIRouteRelayStopDuringRetry(t *testing.T) {
+	closed := errors.New("the relay connection is closed")
+	for _, tc := range []struct {
+		name                   string
+		stopDecision, stopSend bool
+		wantErr                error
+	}{
+		{"stop waiting", true, false, nil},
+		{"stop during send", false, true, nil},
+		{"decline with genuine connection error", false, false, closed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			run := &aiRun{decideRoute: func(context.Context, routing.Failure, bool) routeReply {
+				if tc.stopDecision {
+					cancel()
+				}
+				return routeReply{}
+			}}
+			sent := false
+			err := run.replyToRelayRetry(ctx, agent.RemoteServerMessage{ID: 7, Failure: &routing.Failure{HTTP: 429}}, func(reply agent.RemoteClientMessage) error {
+				sent = true
+				if reply.ID != 7 || reply.Type != "retry_result" || reply.Retry != nil {
+					t.Fatalf("bad decline: %+v", reply)
+				}
+				if tc.stopSend {
+					cancel()
+				}
+				return closed
+			})
+			if sent == tc.stopDecision || err != tc.wantErr {
+				t.Fatalf("sent=%t err=%v", sent, err)
+			}
+		})
+	}
+}
+
+func TestAIRouteFailedPolicySaveKeepsLiveState(t *testing.T) {
+	for _, disable := range []bool{true, false} {
+		name := "pause"
+		if disable {
+			name = "cancel"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, _, _ := routeTestWindow(t)
+			r := &s.ai.routes
+			s.ai.conv = 17
+			s.ai.settings.keepHistory = true
+			r.Policy.Fail = routing.Auto
+			r.Policy.Probe = true
+			r.Policy.Return = true
+			r.Policy.Cool = true
+			r.session = routeSession{Locked: true, Recovered: true}
+			r.Sessions[18] = r.session
+			until := time.Now().Add(time.Hour)
+			r.Cooling["p"] = until
+			if !s.saveRoutes() {
+				t.Fatal(s.ai.notice)
+			}
+			old, session, raw, generation := r.Policy, r.session, r.raw, r.probeGeneration
+			prompt := &routePrompt{kind: "fail", remaining: 4, reply: make(chan routeReply, 1)}
+			r.pending = prompt
+			draft := old
+			draft.Probe = false
+			draft.Cool = false
+			draft.Schedule = routing.Off
+			if disable {
+				draft.Fail = routing.Off
+			}
+			r.editor.draft = &draft
+			// Exercise a real database write error, then retry with the live store.
+			db, err := store.Open(filepath.Join(t.TempDir(), "closed.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			live := s.ai.store
+			s.ai.store = db
+			ok := s.applyRouteChanges()
+			s.ai.store = live
+			if ok || s.ai.notice == "" || !reflect.DeepEqual(old, r.Policy) || r.raw != raw || r.probeGeneration != generation || r.Cooling["p"] != until || !reflect.DeepEqual(r.session, session) || !reflect.DeepEqual(r.Sessions[17], session) || !reflect.DeepEqual(r.Sessions[18], session) || r.pending != prompt || prompt.remaining != 4 || len(prompt.reply) != 0 {
+				t.Fatal("failed write changed live routing state")
+			}
+			if !s.applyRouteChanges() || r.Policy.Probe || r.Policy.Return || r.Policy.Cool || len(r.Cooling) != 0 || r.session.Recovered || r.Sessions[18].Recovered || r.probeGeneration != generation+1 {
+				t.Fatal("successful retry did not apply policy")
+			}
+			if disable {
+				if r.pending != nil || len(prompt.reply) != 1 || r.session.Locked || r.Sessions[18].Locked {
+					t.Fatal("expected cancellation and unlock")
+				}
+			} else if r.pending != prompt || prompt.remaining != 0 || len(prompt.reply) != 0 || !r.session.Locked {
+				t.Fatal("expected pause without cancellation")
+			}
+		})
 	}
 }

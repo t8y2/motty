@@ -17,15 +17,6 @@ import (
 	"motty/internal/ai/store"
 )
 
-func aiRemoteProvider(provider store.Provider) agent.RemoteProvider {
-	return agent.RemoteProvider{
-		ID: provider.ID, Kind: provider.Kind, BaseURL: provider.BaseURL,
-		ModelsURL: provider.ModelsURL, APIKey: provider.APIKey,
-		ProxyURL: provider.ProxyURL, ProxyPassword: provider.ProxyPassword,
-		AuthStyle: provider.AuthStyle, APIFormat: provider.APIFormat,
-	}
-}
-
 func aiRemoteTools(config agent.Config) []string {
 	if config.Tools == nil {
 		return nil
@@ -59,7 +50,12 @@ func (state *State) aiRunAgent(ctx context.Context, config agent.Config, history
 	doneOnce := sync.Once{}
 	closedOnce := sync.Once{}
 	signal := func(result outcome) {
-		doneOnce.Do(func() { results <- result })
+		doneOnce.Do(func() {
+			if ctx.Err() != nil {
+				result.err = ctx.Err()
+			}
+			results <- result
+		})
 	}
 
 	var sendMu sync.Mutex
@@ -67,6 +63,9 @@ func (state *State) aiRunAgent(ctx context.Context, config agent.Config, history
 	send := func(message agent.RemoteClientMessage) error {
 		sendMu.Lock()
 		defer sendMu.Unlock()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if !open {
 			return errors.New("the relay connection is closed")
 		}
@@ -117,14 +116,7 @@ func (state *State) aiRunAgent(ctx context.Context, config agent.Config, history
 		case "retry":
 			// The UI may wait for manual confirmation. Keep the socket responsive.
 			go func() {
-				reply := agent.RemoteClientMessage{Type: "retry_result", ID: message.ID}
-				if run.decideRoute != nil && message.Failure != nil {
-					v := run.decideRoute(ctx, *message.Failure, message.Partial)
-					if v.provider != nil {
-						reply.Retry = &agent.RemoteRetry{Provider: aiRemoteProvider(v.keyed), Model: v.model, ReasoningEffort: v.effort}
-					}
-				}
-				if err := send(reply); err != nil {
+				if err := run.replyToRelayRetry(ctx, message, send); err != nil {
 					signal(outcome{err: err})
 				}
 			}()
