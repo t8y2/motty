@@ -19,7 +19,6 @@ const (
 	settingsColumnMax = float32(760)
 	settingsRowHeight = float32(64)
 	settingsGroupGap  = float32(24)
-	settingsDescLines = 2
 	// settingsValueMax caps how wide the value a row names is drawn before it is
 	// cut: a long font family must not push the row's own name out of the card.
 	settingsValueMax = float32(180)
@@ -314,9 +313,9 @@ func (state *State) paintSettingsDetails(canvas *gfx.Canvas) {
 	if shorter := view.navView < view.navShownView; shorter && view.selected >= 0 && state.settingsSearching() {
 		// A window that got shorter may have hidden the chosen result that was
 		// in view; one the reader scrolled away from stays away.
-		top := float32(view.selected) * settingsNavResultStep
-		wasShown := top >= view.navScroll && top+settingsNavResultHeight <= view.navScroll+view.navShownView
-		if wasShown && top+settingsNavResultHeight > view.navScroll+view.navView {
+		top := float32(view.selected) * settingsNavResultStep()
+		wasShown := top >= view.navScroll && top+settingsNavResultHeight() <= view.navScroll+view.navShownView
+		if wasShown && top+settingsNavResultHeight() > view.navScroll+view.navView {
 			view.reveal = true
 		}
 	}
@@ -819,7 +818,7 @@ func (state *State) paintTerminalTransparencySetting(page *settingsPage) {
 			if !slider.Dragging() && (wasDragging || changed) {
 				state.save()
 			}
-			ui.Text(strconv.Itoa(int(slider.Value)) + "%").FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(36).Shrink(0).TextEnd()
+			ui.Text(strconv.Itoa(int(slider.Value)) + "%").FontSize(metrics.FontSizeS).Color(state.pal.muted).MinWidth(metrics.ScaledText(36)).Shrink(0).TextEnd()
 		})
 	})
 }
@@ -848,7 +847,7 @@ func (state *State) paintTerminalBlurSetting(page *settingsPage) {
 				if !slider.Dragging() && (wasDragging || changed) {
 					state.save()
 				}
-				ui.Text(strconv.Itoa(int(slider.Value))).FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(36).Shrink(0).TextEnd()
+				ui.Text(strconv.Itoa(int(slider.Value))).FontSize(metrics.FontSizeS).Color(state.pal.muted).MinWidth(metrics.ScaledText(36)).Shrink(0).TextEnd()
 			})
 		})
 		return
@@ -1198,7 +1197,7 @@ func (page *settingsPage) growRow() ui.Box {
 // own. It grows with the text rather than clipping it.
 func (page *settingsPage) hintRow(description string) {
 	page.growRow().PadX(18).Children(func() {
-		ui.Paragraph(description, 0).FontSize(metrics.FontSizeS).Color(page.state.pal.muted).LineHeight(15)
+		ui.Paragraph(description, 0).FontSize(metrics.FontSizeS).Color(page.state.pal.muted)
 	})
 }
 
@@ -1216,40 +1215,18 @@ func (page *settingsPage) lineWith(label, description string, controlWidth float
 	return page.lineFor(gfx.ID{}, label, description, controlWidth, inside)
 }
 
-// lineWrap is line whose description takes as many lines as its room needs and
-// whose row grows to hold them.
-func (page *settingsPage) lineWrap(label, description string, controlWidth float32) ui.Box {
-	return page.lineWrapFor(gfx.ID{}, label, description, controlWidth, nil)
-}
-
 // lineFor is lineWith whose words are the label of the control with that
 // identity, as a Field's label is: pressing them focuses and clicks it, as for
 // a field or a color picker. Switches do not label their rows this way: their
 // words are plain text (see lineWith and switchBox). A zero identity makes the
 // words plain text.
 func (page *settingsPage) lineFor(labelFor gfx.ID, label, description string, controlWidth float32, inside func()) ui.Box {
-	return page.lineForLines(labelFor, label, description, controlWidth, settingsDescLines, inside)
+	return page.lineSlot(labelFor, label, description, controlWidth, false, inside)
 }
 
-// lineWrapFor is lineFor whose description takes as many lines as its room
-// needs, and whose row grows to hold them: for a status whose words the
-// application does not write, such as why the last sync failed.
-func (page *settingsPage) lineWrapFor(labelFor gfx.ID, label, description string, controlWidth float32, inside func()) ui.Box {
-	return page.lineForLines(labelFor, label, description, controlWidth, 0, inside)
-}
-
-// lineForLines is lineFor with a limit on the description's lines: a positive
-// count ends a longer text with an ellipsis in a row of the card's normal
-// height, and zero takes as many lines as the words need, growing the row.
-func (page *settingsPage) lineForLines(labelFor gfx.ID, label, description string, controlWidth float32, descLines int, inside func()) ui.Box {
-	return page.lineSlot(labelFor, label, description, controlWidth, descLines, false, inside)
-}
-
-// lineSlot is lineForLines whose control may be more than one line tall when
-// wrapping is set (page.flowButtons): the slot is as tall as the lines the
-// control takes, and the row grows with it. The slot keeps its width, which is
-// what a wrapping control measures itself against.
-func (page *settingsPage) lineSlot(labelFor gfx.ID, label, description string, controlWidth float32, descLines int, wrapping bool, inside func()) ui.Box {
+// lineSlot lets the description grow to its full height. A wrapping
+// control also measures its height at the width reserved for the slot.
+func (page *settingsPage) lineSlot(labelFor gfx.ID, label, description string, controlWidth float32, wrapping bool, inside func()) ui.Box {
 	pal := page.state.pal
 	const padX, gap = float32(18), float32(24)
 	inner := max(page.width-2*padX, 0)
@@ -1277,13 +1254,13 @@ func (page *settingsPage) lineSlot(labelFor gfx.ID, label, description string, c
 	var name ui.Box
 	words := func() {
 		if demo == settingsDemoNone {
-			ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(21)
-			ui.Paragraph(description, descLines).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(15).MarginSides(1, 0, 0, 0)
+			ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
+			ui.Paragraph(description, 0).FontSize(metrics.FontSizeS).Color(pal.muted).MarginSides(1, 0, 0, 0)
 			return
 		}
 		ui.Row().Items(ui.Center).Children(func() {
 			// The name wraps in a narrow card rather than being cut by the ▶.
-			name = ui.Paragraph(label, 2).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(21).Shrink(1)
+			name = ui.Paragraph(label, 2).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).Shrink(1)
 			page.settingsDemoButton(demo, label)
 		})
 	}
@@ -1325,11 +1302,7 @@ func (page *settingsPage) lineSlot(labelFor gfx.ID, label, description string, c
 		return control
 	}
 	controlWidth = min(controlWidth, max(page.width-60, 0))
-	if descLines == 0 || wrapping {
-		row = page.growRow()
-	} else {
-		row = page.rowOf(page.rowHeight)
-	}
+	row = page.growRow()
 	page.matchAnchor(label, row, 0)
 	row.PadX(padX).Gap(gap).Children(func() {
 		text := ui.Column().Grow(1).Children(words)
@@ -1434,19 +1407,12 @@ func (page *settingsPage) actionRow(label, description string, disabled bool, ac
 	page.buttons(page.line(label, description, page.actionWidth()), disabled, actions...)
 }
 
-// actionRowWrap is actionRow whose description takes as many lines as its room
-// needs: for a row that reports words the application does not write, such as
-// why the last sync failed, the whole of them stays readable.
-func (page *settingsPage) actionRowWrap(label, description string, disabled bool, actions ...components.ButtonAction) {
-	page.buttons(page.lineWrap(label, description, page.actionWidth()), disabled, actions...)
-}
-
 // actionRowFlow is actionRow whose buttons fold onto a line under the first
 // when the card is too narrow for all of them, the row growing to hold them:
 // for a row of more choices than a narrow window puts side by side. Each line
 // keeps to the right edge, so the last button still sits at the corner.
 func (page *settingsPage) actionRowFlow(label, description string, disabled bool, actions ...components.ButtonAction) {
-	slot := page.lineSlot(gfx.ID{}, label, description, page.actionWidth(), settingsDescLines, true, nil)
+	slot := page.lineSlot(gfx.ID{}, label, description, page.actionWidth(), true, nil)
 	page.flowButtons(slot, disabled, actions...)
 }
 
