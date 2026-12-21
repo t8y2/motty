@@ -191,12 +191,12 @@ func (state *State) registerToolbarDockTool(canvas *gfx.Canvas, tool barTool, zo
 
 // Both ends share the titlebar budget and one overflow menu. Give any slots
 // unused by the shorter group to the longer one.
-func (state *State) prepareToolbarDockTop() {
+func (state *State) prepareToolbarDockTop(canvas *gfx.Canvas) {
 	dock := &state.toolbarDock
 	left, right := &dock.topLeft, &dock.topRight
 	left.tools = state.toolbarDockTools(toolbarDockTopLeft, &left.buffer)
 	right.tools = state.toolbarDockTools(toolbarDockTop, &right.buffer)
-	limit := state.toolbarTopLimit()
+	limit := state.toolbarTopLimit(canvas)
 	dock.topOverflow = len(left.tools)+len(right.tools) > limit
 	if dock.topOverflow {
 		limit--
@@ -213,10 +213,10 @@ func (state *State) prepareToolbarDockTop() {
 func (state *State) declareToolbarDockTop(probe bool, zone toolbarDockZone) {
 	dock := &state.toolbarDock
 	group := &dock.topRight
-	marginLeft, marginRight := float32(10), float32(0)
+	marginLeft, marginRight := toolbarDockTopOuterMargin, float32(0)
 	if zone == toolbarDockTopLeft {
 		group = &dock.topLeft
-		marginLeft, marginRight = 0, 10
+		marginLeft, marginRight = 0, toolbarDockTopOuterMargin
 	}
 	tools := group.tools[:group.visible]
 	overflow := zone == toolbarDockTop && dock.topOverflow
