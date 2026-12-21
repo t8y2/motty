@@ -749,6 +749,14 @@ func TestDetachedAssistantAutonomyPopoverIgnoresMainWindowKeys(t *testing.T) {
 		if !state.ai.panel.autoMenu {
 			t.Fatal("autonomy popover did not open in detached assistant")
 		}
+		if state.aiMenuShown() {
+			t.Fatal("main window reports the detached assistant's menu as its own")
+		}
+		win.withDetachedContext(false, func() {
+			if !state.aiMenuShown() {
+				t.Fatal("detached assistant does not report its open menu")
+			}
+		})
 
 		// Neither printable menu shortcuts nor End/Enter in the main window may
 		// touch the detached assistant's permission or typeahead state.

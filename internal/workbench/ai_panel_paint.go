@@ -729,8 +729,11 @@ func (state *State) aiMenuOpen() bool {
 // Only a menu shown in this window owns its pointer and keys. A chip
 // menu requested with no models or levels paints no popup.
 func (state *State) aiMenuShown() bool {
+	if state.sidePanelDetached(sidePanelAssistant) && !state.moduleWindows.detachedInput {
+		return false
+	}
 	if state.ai.panel.selectionMenu {
-		return !state.modalBlocksPanel() && (!state.sidePanelDetached(sidePanelAssistant) || state.moduleWindows.detachedInput)
+		return !state.modalBlocksPanel()
 	}
 	return state.aiMenuOpen() && state.ai.panel.menusShown
 }
