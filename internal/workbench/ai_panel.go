@@ -35,6 +35,9 @@ var (
 	hitAIMode                     = tree.ID(aiPanelHits, "ai-mode")
 	hitAISetup                    = tree.ID(aiPanelHits, "ai-setup")
 	hitAISend                     = tree.ID(aiPanelHits, "ai-send")
+	hitAISelectionDismiss         = tree.ID(aiPanelHits, "selection-dismiss")
+	hitAISelectionCopy            = tree.ID(aiPanelHits, "selection-copy")
+	hitAISelectionAdd             = tree.ID(aiPanelHits, "selection-add")
 	hitAIInput                    = tree.ID(aiPanelHits, "ai-input")
 	hitAIConfirm                  = tree.ID(aiPanelHits, "ai-confirm")
 	hitAIApprove                  = tree.ID(aiPanelHits, "ai-approve")
@@ -90,8 +93,9 @@ var (
 	hitAIToolOutputCopy  = tree.Sub(aiPanelHits, tree.Name("ai-tool-output-copy"))
 )
 
-// The terminal menu's two assistant items.
+// The terminal menu's assistant items.
 var (
+	hitTerminalMenuAddToAI = tree.ID(terminalMenuHits, "add-to-ai")
 	hitTerminalMenuAsk     = tree.ID(terminalMenuHits, "ask")
 	hitTerminalMenuExplain = tree.ID(terminalMenuHits, "explain")
 )
@@ -193,6 +197,7 @@ func (panel *aiPanel) textOf(surface int) string {
 
 // clearAITextSelection drops the selection, a drag in progress included.
 func (panel *aiPanel) clearAITextSelection() {
+	panel.selectionMenu = false
 	panel.textSelect.Clear()
 }
 
@@ -205,6 +210,22 @@ func (panel *aiPanel) selectionFor(index int) ui.TextRange {
 // hasAITextSelection reports whether there is text to copy.
 func (panel *aiPanel) hasAITextSelection() bool {
 	return !panel.textSelect.Empty()
+}
+
+// A context click belongs to the block it hit. Unlike a drag, it must
+// not extend to the nearest block across the gap between messages.
+func (panel *aiPanel) onSelectedText(event gfx.PointerEvent) bool {
+	row, part, ok := aiTextTarget(event.Target)
+	if !ok || row >= len(panel.rows) {
+		return false
+	}
+	span := panel.textSelect.In(aiTextSurface(row, part))
+	layout := panel.rows[row].textLayout(part)
+	if span.Anchor == span.Focus || layout == nil {
+		return false
+	}
+	at, ok := layout.OffsetAt(gfx.Point{X: event.X, Y: event.Y})
+	return ok && at >= min(span.Anchor, span.Focus) && at <= max(span.Anchor, span.Focus)
 }
 
 // aiTextSelectionText is the selected source text, when it is still there. A
@@ -428,6 +449,9 @@ type aiPanel struct {
 	// saved. textFirst and textLast are the rows the last paint put on screen,
 	// the ones a drag can reach; -1 when none was painted.
 	textSelect          ui.TextSelection
+	selectionMenu       bool
+	selectionAt         gfx.Point
+	focusInput          bool
 	textFirst, textLast int
 
 	// The active message or history scrollbar's geometry and pointer drag.
@@ -681,6 +705,7 @@ func (state *State) setAIPanelOpen(open bool) {
 		ai.panel.history = false
 		ai.panel.modelMenu = false
 		ai.panel.autoMenu = false
+		ai.panel.focusInput = false
 		ai.panel.clearAITextSelection()
 	}
 	state.aiPanelSync()
@@ -1174,7 +1199,7 @@ func (state *State) aiTrackPointer(event gfx.PointerEvent) (repaint bool) {
 		navigationChanged = waveChanged || wasHovering != panel.navHovering || wasIndex != panel.navHoverIndex
 	}
 	if event.Kind == gfx.PointerDown && (event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone) &&
-		panel.hasAITextSelection() {
+		!panel.selectionMenu && panel.hasAITextSelection() {
 		if _, _, onText := aiTextTarget(event.Target); !onText {
 			panel.clearAITextSelection()
 			changed = true
@@ -1286,6 +1311,11 @@ func (state *State) aiPanelPointerGesture(event gfx.PointerEvent) (gfx.EventResu
 		// Called by the page for a press while a chip menu is open: the menu owns
 		// the window and the press goes nowhere.
 		return gfx.EventResult{Handled: true}, true
+	}
+	if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonSecondary && panel.onSelectedText(event) {
+		panel.selectionAt = gfx.Point{X: event.X, Y: event.Y}
+		panel.selectionMenu = true
+		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
 	primary := event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone
 	if event.Kind == gfx.PointerDown && primary {
@@ -1823,8 +1853,29 @@ func (state *State) aiPanelText(event app.TextEvent) app.TextState {
 	return app.TextStateOf(&ai.input)
 }
 
-// aiPanelSelection is the quoted text that "ask about the selection" puts in
-// the message box.
+// addAISelection appends the selected text without replacing a draft selection,
+// switching mode or changing which connection the user has chosen.
+func (state *State) addAISelection(value string) {
+	if state.elevated || strings.TrimSpace(value) == "" {
+		return
+	}
+	ai := &state.ai
+	state.setAIPanelOpen(true)
+	ai.panel.history = false
+	ai.panel.focusInput = true
+	if isLongAIText(value) {
+		state.aiPasteText(value)
+		return
+	}
+	end := ai.input.RuneCount()
+	ai.input.MoveTo(end, false)
+	if end != 0 {
+		value = "\n\n" + value
+	}
+	ai.input.Insert(value)
+}
+
+// aiAskAboutSelection prepares a question about the selected terminal output.
 func (state *State) aiAskAboutSelection(session *Session) {
 	if session.term == nil || !session.term.selection.selected {
 		return

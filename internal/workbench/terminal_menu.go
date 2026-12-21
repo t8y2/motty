@@ -337,6 +337,7 @@ func (state *State) declareTerminalMenu() {
 		ID: hitTerminalMenuWordWrap, Label: messages.Tools.MenuWordWrap, Icon: icon(iconWrapText), Kind: components.ContextMenuCheckbox,
 		Checked: !session.term.unwrapped.enabled, Disabled: session.term.programOwnsGrid(),
 	})
+	rows.chord(chord(shortcutWordWrap))
 	// The gutter beside the columns is one window-wide choice, so its two halves
 	// are checkboxes that keep whatever the other half asks for.
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuGutterNumbers, Label: messages.Tools.MenuGutterNumbers, Icon: icon(iconListTree), Kind: components.ContextMenuCheckbox, Checked: state.terminalGutter.numbers()})
@@ -399,6 +400,9 @@ func (state *State) declareTerminalMenu() {
 		rows.add(components.ContextMenuItem{ID: hitTerminalMenuTransfer, Label: messages.Tools.XYMenu, Icon: icon(iconTransfer), Disabled: !live || session.transferBusy()})
 	}
 	rows.separate()
+	if hasSelection && !state.elevated {
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuAddToAI, Label: messages.AIPanel.MenuAddSelection, Icon: icon(iconBot)})
+	}
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuAsk, Label: messages.AIPanel.MenuAskSelection, Icon: icon(iconBot), Disabled: !hasSelection})
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuExplain, Label: messages.AIPanel.MenuExplainOutput, Icon: icon(iconSparkles)})
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuHistory, Label: messages.History.Title, Icon: icon(iconHistory), Disabled: !state.historyAvailable(session)})
@@ -519,6 +523,10 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 		state.openSessionFolder(session)
 	case hitTerminalMenuFiles:
 		state.Click(hitSFTPOpen)
+	case hitTerminalMenuAddToAI:
+		if selection := session.term.selection; selection.selected {
+			state.addAISelection(selection.visibleText(session.term))
+		}
 	case hitTerminalMenuAsk:
 		state.aiAskAboutSelection(session)
 	case hitTerminalMenuExplain:

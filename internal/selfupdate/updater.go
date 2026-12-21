@@ -118,20 +118,18 @@ func (updater *Updater) Prepare(ctx context.Context, client *http.Client, releas
 		client = updater.Client
 	}
 	install := updater.install
-	// Who signed the running program decides who may sign its replacement, and
-	// a program with no such signature cannot be updated safely: ask before
-	// downloading anything.
+	// Determine the expected publisher before downloading a patch or full package.
 	var want Identity
 	var err error
 	switch install.Kind {
 	case KindMacApp:
 		want, err = macIdentity(ctx, install.Root)
 	case KindWindowsSetup, KindWindowsPortable:
-		// A Windows installer may be unsigned: the release signature is what
-		// decides whether it can be installed. If this copy is signed, the new
-		// installer still has to be signed by the same subject.
+		// Rely on release verification alone when the running copy is unsigned
+		// or Windows does not trust its root. A trusted current signer still
+		// requires a trusted replacement from the same publisher.
 		want, err = windowsIdentity(ctx, install.Exe)
-		if errors.Is(err, ErrUnsigned) {
+		if errors.Is(err, ErrUnsigned) || errors.Is(err, errUntrustedRoot) {
 			want, err = Identity{}, nil
 		}
 	}

@@ -15,8 +15,10 @@ description: What Motty protects, what it does not, and how to report a problem.
   **Allow all** also lets them edit notes and write Markdown files already linked
   as notes.
 - RDP certificates are pinned only after an explicit trust decision.
-- Motty has no analytics. The optional update check contacts GitHub Releases and is
-  off by default.
+- Motty has no analytics. By default, the desktop app automatically checks
+  `dl.motty.page` for updates and can fall back to GitHub Releases. Each server
+  that receives a request can see your IP address. To stop automatic checks,
+  turn off **Check automatically** under **Settings → About**.
 
 ## Application lock
 
