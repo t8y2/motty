@@ -32,10 +32,6 @@ type forwardEntry struct {
 	DestinationPort uint16
 }
 
-func (entry forwardEntry) key() string {
-	return forwardEntryKey(entry.LocalPort, entry.DestinationHost, entry.DestinationPort)
-}
-
 // parseForwardPortList reads what a port field offers: one port, ports separated
 // by commas, an inclusive range, or both ("8080,8081,9000-9002"). Repeats are
 // dropped, which is what a listener list wants.

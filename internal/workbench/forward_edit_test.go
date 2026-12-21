@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/vivaui/viva/gfx"
+
 	"motty/internal/portforward"
 )
 
@@ -209,8 +211,8 @@ func TestForwardEditKeepsPortRowOrder(t *testing.T) {
 		t.Fatalf("editor rows = %d, want one per record", got)
 	}
 	for index, row := range state.forwardEditor.ports {
-		if row.uid != before[index].UID {
-			t.Fatalf("row %d remembers %q, want the record's uid", index, row.uid)
+		if row.recordID != before[index].ID {
+			t.Fatalf("row %d remembers record %d, want %d", index, row.recordID, before[index].ID)
 		}
 	}
 	state.Click(hitForwardDialogSubmit)
@@ -314,5 +316,126 @@ func TestForwardSyncRestoreReleasesTheTunnel(t *testing.T) {
 	}
 	if !tunnel.closed {
 		t.Fatal("the dropped forward's tunnel is still open")
+	}
+}
+
+// TestForwardSearchTakesTypedText checks the search box through the path the
+// desktop and web input resolvers take: they ask EditorFor which editor backs
+// the focused field, so a field it does not name takes no keys at all.
+func TestForwardSearchTakesTypedText(t *testing.T) {
+	state, _, _, _ := reconnectingSession(t, reconnectOff)
+	state.Click(hitPortForwarding)
+	addForwardRuleWithPorts(t, state, "Web", fmt.Sprint(freePort(t)), "web.internal", "80")
+	addForwardRuleWithPorts(t, state, "Data", fmt.Sprint(freePort(t)), "db.internal", "5432")
+	visibleRules := func() []string {
+		state.rebuildForwardRows()
+		var labels []string
+		for _, row := range state.forwardRows {
+			if row.Kind == forwardRowRule {
+				labels = append(labels, row.Rule.Label)
+			}
+		}
+		return labels
+	}
+
+	state.Click(hitForwardSearch)
+	if state.EditorFor(hitForwardSearch) == nil {
+		t.Fatal("the search box has no editor, so typed text never reaches it")
+	}
+	typeInto(state, hitForwardSearch, "db.int")
+	if got := visibleRules(); len(got) != 1 || got[0] != "Data" {
+		t.Fatalf("rules after typing = %v, want only Data", got)
+	}
+	state.Key(gfx.KeyEvent{Target: hitForwardSearch, Key: gfx.KeyEscape})
+	if got := visibleRules(); len(got) != 2 {
+		t.Fatalf("rules after Esc = %v, want both", got)
+	}
+	state.activeSection = sectionHosts
+	if state.EditorFor(hitForwardSearch) != nil {
+		t.Fatal("the search box takes text while another page is shown")
+	}
+}
+
+// TestForwardEditRefusesASyncChangeUnderTheSameNumber checks a port changed by a
+// sync while the dialog is open, keeping its number: saving would write the
+// value the dialog loaded back over it, so the save is refused.
+func TestForwardEditRefusesASyncChangeUnderTheSameNumber(t *testing.T) {
+	state, _, _, _ := reconnectingSession(t, reconnectOff)
+	state.Click(hitPortForwarding)
+	addForwardRuleWithPorts(t, state, "Web", fmt.Sprint(freePort(t)), "web.internal", "80")
+	id := state.forwards[0].ID
+	state.Click(hitForwardRowEditList.At(int(id)))
+	state.forwards[0].DestinationPort = 8081
+	state.Click(hitForwardDialogSubmit)
+	if state.forwardDialogError != state.messages.ErrForwardEditChanged {
+		t.Fatalf("submit error = %q, want the changed-rule error", state.forwardDialogError)
+	}
+	if got := state.forwards[0].DestinationPort; got != 8081 {
+		t.Fatalf("destination port = %d, want the synced 8081 kept", got)
+	}
+
+	// Another uid under the same number is another record: refused too.
+	state.closeForwardDialog()
+	state.Click(hitForwardRowEditList.At(int(id)))
+	state.forwards[0].UID = "replaced-elsewhere"
+	state.Click(hitForwardDialogSubmit)
+	if state.forwardDialogError != state.messages.ErrForwardEditChanged {
+		t.Fatalf("submit error after a uid change = %q, want the changed-rule error", state.forwardDialogError)
+	}
+}
+
+// TestForwardEditKeepsALegacyRecordGivenAUID checks a record saved before uids
+// that a sync gives one while the dialog is open: it is the same record, so
+// saving keeps its number, the uid it was given and its running listener.
+func TestForwardEditKeepsALegacyRecordGivenAUID(t *testing.T) {
+	state, _, _, _ := reconnectingSession(t, reconnectOff)
+	state.Click(hitPortForwarding)
+	addForwardRuleWithPorts(t, state, "Web", fmt.Sprint(freePort(t)), "web.internal", "80")
+	id := state.forwards[0].ID
+	state.forwards[0].UID = ""
+	state.Click(hitForwardRowToggleList.At(int(id)))
+	if state.forwards[0].runner == nil {
+		t.Fatal("the rule did not start")
+	}
+	state.Click(hitForwardRowEditList.At(int(id)))
+	state.forwards[0].UID = "given-by-sync"
+	replaceForwardField(state, hitForwardDialogLabel, "Web secure")
+	state.Click(hitForwardDialogSubmit)
+	if state.modal != modalNone || state.forwardDialogError != "" {
+		t.Fatalf("submit modal=%d error=%q", state.modal, state.forwardDialogError)
+	}
+	if len(state.forwards) != 1 {
+		t.Fatalf("forwards = %d, want the one record", len(state.forwards))
+	}
+	got := state.forwards[0]
+	if got.ID != id || got.UID != "given-by-sync" || got.Label != "Web secure" {
+		t.Fatalf("record = %d/%q/%q, want %d/%q renamed", got.ID, got.UID, got.Label, id, "given-by-sync")
+	}
+	if got.runner == nil {
+		t.Fatal("saving a rename stopped the listener")
+	}
+}
+
+// TestForwardDuplicateRowKeepsPortExpressions checks that duplicating a row
+// copies its fields as typed: a destination list such as 80,443 is not read as
+// one number and dropped.
+func TestForwardDuplicateRowKeepsPortExpressions(t *testing.T) {
+	state, _, _, _ := reconnectingSession(t, reconnectOff)
+	state.Click(hitPortForwarding)
+	openForwardEditor(t, state)
+	replaceForwardField(state, hitForwardPortLocal.At(0), "18092,18093")
+	replaceForwardField(state, hitForwardPortDestination.At(0), "web.internal")
+	replaceForwardField(state, hitForwardPortDestinationPort.At(0), "80,443")
+	state.Click(hitForwardPortDuplicate.At(0))
+	if len(state.forwardEditor.ports) != 2 {
+		t.Fatalf("rows = %d, want the copy under the first", len(state.forwardEditor.ports))
+	}
+	copied := state.forwardEditor.ports[1]
+	for field, want := range map[forwardPortField]string{
+		forwardPortFieldLocal: "18092,18093", forwardPortFieldDestination: "web.internal", forwardPortFieldDestinationPort: "80,443",
+	} {
+		if got := copied.value(field); got != want {
+			t.Fatalf("copied field %d = %q, want %q", field, got, want)
+		}
 	}
 }

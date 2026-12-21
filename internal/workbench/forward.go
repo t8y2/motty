@@ -400,11 +400,13 @@ type forwardEditor struct {
 	// forwardID is the record the dialog was opened on, so the page selects a
 	// port of this rule after saving.
 	forwardID uint32
-	// recordIDs are the records of the rule the dialog was opened on. Saving
-	// refuses when the rule no longer holds exactly these (an MCP edit or a sync
-	// added or removed a port meanwhile), and MCP refuses to change any of them
-	// while the dialog is open.
+	// recordIDs are the records of the rule the dialog was opened on, in the
+	// order it listed them, and loaded what each held then. Saving refuses when
+	// the rule no longer holds those records as they were (an MCP edit or a
+	// sync changed, added or removed a port meanwhile), and MCP refuses to
+	// change any of them while the dialog is open.
 	recordIDs []uint32
+	loaded    []forwardLoadedRecord
 	// modeHelpOpen is the type's explanation: a press on the help icon opens it,
 	// a press anywhere else closes it.
 	modeHelpOpen bool
@@ -448,11 +450,28 @@ type forwardPortEditor struct {
 	rows   [forwardPortFieldCount]ui.FormFieldState
 	texts  [forwardPortFieldCount]ui.Field
 	bound  bool
-	// uid names the saved record this row was opened from, so saving an edit
-	// keeps that record (and its identity in sync) when its port changes. Rows
-	// added, duplicated or expanded from a range carry none and become records
-	// of their own.
-	uid string
+	// recordID names the saved record this row was opened from, so saving an
+	// edit keeps that record (its number, its uid and its place in the sync
+	// stream) when its port changes, including a record saved before uids that
+	// was given one meanwhile. Rows added, duplicated or expanded from a range
+	// carry none and become records of their own.
+	recordID uint32
+}
+
+// forwardLoadedRecord is a record of the edited rule as the dialog loaded it:
+// its uid, and what the dialog would write back over.
+type forwardLoadedRecord struct {
+	UID      string
+	contents string
+}
+
+// forwardEditContents names what the dialog loads from a record and saves back
+// onto it: the rule's name and shared settings, the listener port and where it
+// goes. The host's label is not part of it, since saving takes the label the
+// host catalog has now.
+func forwardEditContents(forward forwardRecord) string {
+	return joinKey(forward.Label, forwardShareOf(forward).key(), strconv.Itoa(int(forward.LocalPort)),
+		forward.DestinationHost, strconv.Itoa(int(forward.DestinationPort)))
 }
 
 const (
@@ -510,16 +529,16 @@ func (editor *forwardEditor) addPortRow() {
 	editor.ports = append(editor.ports, editor.newPortRow("", "", 0))
 }
 
-// duplicatePortRow inserts a copy of a row under it. The copy keeps the local
-// port it copies, so the dialog's validation says which row must change before
-// the rule can be saved.
+// duplicatePortRow inserts a copy of a row under it. The copy keeps the fields
+// as typed, lists and ranges included, so the dialog's validation says which
+// row must change before the rule can be saved.
 func (editor *forwardEditor) duplicatePortRow(index int) {
 	if index < 0 || index >= len(editor.ports) {
 		return
 	}
 	source := editor.ports[index]
-	destinationPort, _ := source.port(forwardPortFieldDestinationPort)
-	row := editor.newPortRow(source.value(forwardPortFieldLocal), source.value(forwardPortFieldDestination), destinationPort)
+	row := editor.newPortRow(source.value(forwardPortFieldLocal), source.value(forwardPortFieldDestination), 0)
+	row.values[forwardPortFieldDestinationPort].Insert(source.value(forwardPortFieldDestinationPort))
 	editor.ports = slices.Insert(editor.ports, index+1, row)
 }
 
@@ -555,11 +574,13 @@ func (editor *forwardEditor) load(forward forwardRecord, entries []*forwardRecor
 	editor.relay.Insert(forward.relayCommand())
 	editor.ports = make([]*forwardPortEditor, 0, len(entries))
 	editor.recordIDs = make([]uint32, 0, len(entries))
+	editor.loaded = make([]forwardLoadedRecord, 0, len(entries))
 	for _, entry := range entries {
 		row := editor.newPortRow(strconv.Itoa(int(entry.LocalPort)), entry.DestinationHost, entry.DestinationPort)
-		row.uid = entry.UID
+		row.recordID = entry.ID
 		editor.ports = append(editor.ports, row)
 		editor.recordIDs = append(editor.recordIDs, entry.ID)
+		editor.loaded = append(editor.loaded, forwardLoadedRecord{UID: entry.UID, contents: forwardEditContents(*entry)})
 	}
 	if len(editor.ports) == 0 {
 		editor.ports = append(editor.ports, editor.newPortRow("8080", "", 80))
@@ -700,16 +721,6 @@ func (editor *forwardEditor) applyShare(forward *forwardRecord, share forwardSha
 	forward.BindAddress = share.BindAddress
 	forward.Resume, forward.AutoStart = share.Resume, share.AutoStart
 	forward.ViaShell, forward.Relay = share.ViaShell, share.Relay
-}
-
-// forwardEntryKey names a port row by what it listens on and where it goes, the
-// values the dialog keeps a saved record by when a rule is saved again.
-func forwardEntryKey(localPort uint16, destinationHost string, destinationPort uint16) string {
-	return joinKey(strconv.Itoa(int(localPort)), strings.ToLower(destinationHost), strconv.Itoa(int(destinationPort)))
-}
-
-func forwardRecordEntryKey(forward forwardRecord) string {
-	return forwardEntryKey(forward.LocalPort, forward.DestinationHost, forward.DestinationPort)
 }
 
 // forwardHostChoices are the hosts a forward can travel through: the SSH hosts
@@ -888,52 +899,32 @@ func (state *State) submitEditedForwardRule(host Host) {
 		state.forwardDialogError = state.messages.ErrForwardEditMissing
 		return
 	}
-	// The rows describe the records the dialog was opened on. A port that went
-	// away meanwhile would come back as a new record, and one that arrived would
-	// be dropped, so a rule whose records changed is not saved over.
-	if !state.forwardRuleHoldsExactly(positions, editor.recordIDs) {
+	// The rows describe the records the dialog was opened on, as they were. A
+	// port that went away meanwhile would come back as a new record, one that
+	// arrived would be dropped, and one whose settings changed would be written
+	// back to what the dialog loaded, so a rule that changed is not saved over.
+	if !state.forwardRuleUnchanged(positions, editor) {
 		state.forwardDialogError = state.messages.ErrForwardEditChanged
 		return
 	}
-	// A row names the record it was opened from; the first listener it asks for
-	// keeps that record. Rows without one (added, duplicated, or expanded from a
-	// range) leave their listeners unclaimed.
+	// A row names the record it was opened from by its number; the first
+	// listener it asks for keeps that record. Rows without one (added,
+	// duplicated, or expanded from a range) leave their listeners unclaimed.
 	claimedBy := make(map[int]int, len(positions)) // position -> entry index
 	claimed := make([]bool, len(entries))
 	for index := range entries {
-		uid := editor.ports[entryRows[index]].uid
-		if uid == "" {
+		recordID := editor.ports[entryRows[index]].recordID
+		if recordID == 0 {
 			continue
 		}
 		for _, position := range positions {
-			record := &state.forwards[position]
-			if record.UID != uid {
+			if state.forwards[position].ID != recordID {
 				continue
 			}
 			if _, taken := claimedBy[position]; !taken {
 				claimedBy[position] = index
 				claimed[index] = true
 			}
-			break
-		}
-	}
-	// Records saved before uids existed have no row uid to match: the listener
-	// they already open, unchanged, is theirs.
-	for _, position := range positions {
-		if _, taken := claimedBy[position]; taken {
-			continue
-		}
-		record := &state.forwards[position]
-		if record.UID != "" {
-			continue
-		}
-		key := forwardRecordEntryKey(*record)
-		for index := range entries {
-			if claimed[index] || entries[index].key() != key {
-				continue
-			}
-			claimedBy[position] = index
-			claimed[index] = true
 			break
 		}
 	}
@@ -1004,14 +995,25 @@ func (state *State) closeForwardDialog() {
 	state.forwardEditor = forwardEditor{}
 }
 
-// forwardRuleHoldsExactly reports whether the records at these positions are
-// the records ids names, no more and no fewer.
-func (state *State) forwardRuleHoldsExactly(positions []int, ids []uint32) bool {
-	if len(positions) != len(ids) {
+// forwardRuleUnchanged reports whether the records at these positions are the
+// records the dialog loaded, no more and no fewer, each still holding what the
+// dialog loaded from it. A record saved before uids that was given one meanwhile
+// is the same record: the save keeps that uid.
+func (state *State) forwardRuleUnchanged(positions []int, editor *forwardEditor) bool {
+	if len(positions) != len(editor.recordIDs) || len(editor.loaded) != len(editor.recordIDs) {
 		return false
 	}
 	for _, position := range positions {
-		if !slices.Contains(ids, state.forwards[position].ID) {
+		record := &state.forwards[position]
+		at := slices.Index(editor.recordIDs, record.ID)
+		if at < 0 {
+			return false
+		}
+		loaded := editor.loaded[at]
+		if loaded.UID != "" && record.UID != loaded.UID {
+			return false
+		}
+		if forwardEditContents(*record) != loaded.contents {
 			return false
 		}
 	}

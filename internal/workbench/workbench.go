@@ -2163,6 +2163,9 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		if hit == hitSessionLogsSearch && state.activeSection == sectionSessionLogs {
 			return &state.sessionLogs.view.search
 		}
+		if hit == hitForwardSearch && state.activeSection == sectionForwards {
+			return &state.forwardSearch
+		}
 		if state.activeSection == sectionSnippets {
 			switch hit {
 			case hitSnippetTreeSearch:
