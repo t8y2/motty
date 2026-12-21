@@ -234,13 +234,11 @@ func IntegrationEchoTag(token string) []byte { return []byte(integrationEchoTag 
 // and re-enabling it later makes Bash duplicate existing entries in memory.
 // On Bash 3.2 (macOS default), history -d does not decrement the pending
 // append counter, so the next history -a would re-append the previous entry;
-// flushing the stale counter to /dev/null prevents that duplicate. Bash 3.2
-// only flushes while the session's new entries are fewer than the list, which
-// a history file with exactly one entry defeats: after the delete the counter
-// equals the list length, so exit's history -a re-appends that one entry. The
-// one-entry boundary re-reads the file, making the list longer than the
-// counter again, flushes to /dev/null, and drops the re-read copy.
-const bashHistoryPrune = `_motty_hist=$(HISTTIMEFORMAT= history 1); case $_motty_hist in *"_motty_hist_on="*) history -d "$(printf '%s\n' "$_motty_hist" | awk '{print $1}')" 2>/dev/null; case ${BASH_VERSINFO[0]-} in [0-3]) history -a /dev/null 2>/dev/null; case $(history | wc -l) in 1) history -r "${HISTFILE:-$HOME/.bash_history}" 2>/dev/null; history -a /dev/null 2>/dev/null; history -d "$(HISTTIMEFORMAT= history 1 | awk '{print $1}')" 2>/dev/null ;; esac ;; esac ;; esac; unset _motty_hist`
+// flush before deleting, while the counter is still below the list length.
+// Capture pending commands separately so flushing does not discard user input
+// that had not reached HISTFILE yet. The guard is the last line in that capture;
+// discard its optional timestamp too, but preserve every preceding command.
+const bashHistoryPrune = `_motty_hist=$(HISTTIMEFORMAT= history 1 | awk 'END {print}'); case $_motty_hist in *"_motty_hist_on="*) case ${BASH_VERSINFO[0]-} in [0-3]) _motty_hist_tmp=$(mktemp -d "${TMPDIR:-/tmp}/motty-history.XXXXXXXX" 2>/dev/null) && { history -a "$_motty_hist_tmp/pending" 2>/dev/null; awk 'function emit(){if(have) print prev; have=0} /^[[:space:]]*: motty-.*_motty_hist_on=/ {if (prev ~ /^#[0-9]+$/) have=0; emit(); next} {emit(); prev=$0; have=1} END {if (prev !~ /^[[:space:]]*: motty-.*_motty_hist_on=/) emit()}' "$_motty_hist_tmp/pending" > "$_motty_hist_tmp/keep" 2>/dev/null; if [ -s "$_motty_hist_tmp/keep" ] && [ -n "${HISTFILE-}" ]; then cat "$_motty_hist_tmp/keep" >> "$HISTFILE" 2>/dev/null; fi; command rm -rf -- "$_motty_hist_tmp" 2>/dev/null; }; unset _motty_hist_tmp ;; esac; history -d "$(printf '%s\n' "$_motty_hist" | awk '{print $1}')" 2>/dev/null ;; esac; unset _motty_hist`
 
 // integrationActivation is the short, history-guarded line written into the
 // running shell. The ready marker runs on the guarded line, before any prompt,

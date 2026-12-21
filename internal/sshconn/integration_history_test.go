@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -49,10 +50,13 @@ func TestBashIntegrationLeavesHistoryUntouched(t *testing.T) {
 			// delete the pending-append counter equals the list length, so
 			// the stale counter survives and a later history -a re-appends
 			// the sole entry (the macOS bundled bash reproduces this).
-			for _, seed := range []string{"echo old\necho old2\n", "echo old\n"} {
+			for _, seed := range []string{"echo old\necho old2\n", "echo old\n", ""} {
 				seedName := "two-entries"
-				if seed == "echo old\n" {
+				switch seed {
+				case "echo old\n":
 					seedName = "one-entry"
+				case "":
+					seedName = "empty"
 				}
 				t.Run(name+"/"+seedName, func(t *testing.T) {
 					dir := t.TempDir()
@@ -108,7 +112,7 @@ func TestBashIntegrationLeavesHistoryUntouched(t *testing.T) {
 						}
 					}
 					if historyOff {
-						if strings.Contains(gotDump, "echo after") || gotHist != "echo old\necho old2\n" {
+						if strings.Contains(gotDump, "echo after") || gotHist != seed {
 							t.Errorf("history changed while off: in-memory %q, file %q", gotDump, gotHist)
 						}
 					} else {
@@ -118,6 +122,76 @@ func TestBashIntegrationLeavesHistoryUntouched(t *testing.T) {
 					}
 				})
 			}
+		}
+	}
+}
+
+func TestBashIntegrationPreservesUnflushedHistory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skipf("bash unavailable: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		line func(dir string) string
+	}{
+		{"activation", func(dir string) string {
+			return integrationActivation("bash", "issue3673", filepath.Join(dir, "init"), filepath.Join(dir, "removed"))
+		}},
+		{"pty-hook", func(string) string { return PtyDirectoryIntegration("issue3673", "") }},
+	} {
+		for _, timestamps := range []bool{false, true} {
+			name := tc.name
+			if timestamps {
+				name += "/timestamps"
+			}
+			t.Run(name, func(t *testing.T) {
+				dir := t.TempDir()
+				hist := filepath.Join(dir, ".bash_history")
+				if err := os.WriteFile(hist, []byte("echo old\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "init"), []byte("# stub integration\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				rc := filepath.Join(dir, "rc")
+				config := "shopt -s histappend\nHISTFILE=" + shellQuote(hist) + "\n"
+				if timestamps {
+					config += "HISTTIMEFORMAT='%F %T '\n"
+				}
+				if err := os.WriteFile(rc, []byte(config), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				dump := filepath.Join(dir, "history.txt")
+				input := "echo pending\n" + strings.TrimSuffix(tc.line(dir), "\n") + "\nhistory -a\necho after\nhistory > " + shellQuote(dump) + "\nexit\n"
+				cmd := exec.Command(bash, "--noprofile", "--rcfile", rc, "-i")
+				cmd.Dir, cmd.Stdin, cmd.Stdout = dir, strings.NewReader(input), io.Discard
+				var stderr strings.Builder
+				cmd.Stderr = &stderr
+				cmd.Env = historyTestEnv(dir, hist)
+				if err := cmd.Run(); err != nil {
+					t.Fatalf("bash failed: %v\nstderr: %s", err, stderr.String())
+				}
+				data, err := os.ReadFile(hist)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := string(data)
+				for _, want := range []string{"echo old\n", "echo pending\n", "echo after\n"} {
+					if strings.Count(got, want) != 1 {
+						t.Errorf("history file contains %q %d times: %q", want, strings.Count(got, want), got)
+					}
+				}
+				if strings.Contains(got, "issue3673") || strings.Contains(got, "_motty_hist") {
+					t.Errorf("history file contains the integration: %q", got)
+				}
+				if timestamps && !regexp.MustCompile(`(?m)^#[0-9]+\necho pending\n`).MatchString(got) {
+					t.Errorf("pending command lost its timestamp: %q", got)
+				}
+			})
 		}
 	}
 }
