@@ -660,7 +660,10 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 		return gfx.EventResult{Handled: true}
 	}
 	if event.Release {
-		if action == shortcutSelectAll && state.selectAllTerminalSession(event.Target) == nil {
+		if chord.Modifiers == keymap.Primary && chord.Char == 'a' && state.sftpSelectAllTarget(event.Target) {
+			return gfx.EventResult{Handled: true}
+		}
+		if action == shortcutSelectAll && state.selectAllTerminalSession(event.Target) == nil && !state.sftpSelectAllTarget(event.Target) {
 			return gfx.EventResult{}
 		}
 		// Swallow the release of every press this routing consumed, a snippet
@@ -748,8 +751,13 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	if result, handled := state.sftpEditorClipboardShortcut(event, action); handled {
 		return result
 	}
-	if action == shortcutSelectAll {
-		return state.runSelectAllShortcut(event)
+	if action == shortcutSelectAll || chord.Modifiers == keymap.Primary && chord.Char == 'a' {
+		if result, handled := state.sftpSelectAllShortcut(event); handled {
+			return result
+		}
+		if action == shortcutSelectAll {
+			return state.runSelectAllShortcut(event)
+		}
 	}
 	if action == shortcutCut {
 		// Only file rows cut. Anywhere else the chord belongs to what has the

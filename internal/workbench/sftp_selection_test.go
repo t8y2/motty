@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 )
 
 // press delivers a primary press on a row as the runtime does, then the click on
@@ -36,6 +37,26 @@ func selectedRows(view *sftpView) []int {
 		}
 	}
 	return rows
+}
+
+func TestSFTPSelectAllShortcutFromListBackground(t *testing.T) {
+	state, view := openThreeRowSFTP(t)
+	view.active().selectRow(0, 0)
+
+	result := state.Shortcut(gfx.KeyEvent{
+		Target: hitSFTPListBackground, Text: "a", Modifiers: keymap.Primary,
+	})
+	if !result.Handled || !result.Repaint {
+		t.Fatalf("Ctrl+A on list background = %+v", result)
+	}
+	if got := selectedRows(view); len(got) != len(view.rows) {
+		t.Fatalf("selected rows = %v, want all %d rows", got, len(view.rows))
+	}
+	for index, selected := range selectedRows(view) {
+		if selected != index {
+			t.Fatalf("selected rows = %v, want every row", selectedRows(view))
+		}
+	}
 }
 
 func rightClickSFTPRow(state *State, view *sftpView, index int) gfx.EventResult {

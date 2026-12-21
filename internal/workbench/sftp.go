@@ -4204,6 +4204,42 @@ func (state *State) sftpErrorText(reason string) string {
 	return reason
 }
 
+func (state *State) sftpSelectAllTarget(target gfx.ID) bool {
+	if state.activeSection != sectionTerminal || state.modalBlocksPanel() || !state.filesPanelShown() {
+		return false
+	}
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || session.files == nil {
+		return false
+	}
+	view := session.files
+	folder := view.active()
+	return folder.onListSurface(target) && !view.dialogOpen() && !view.bookmarksOpen && view.editPath == "" &&
+		view.rename == nil && !folder.headerMenuOpen
+}
+
+func (state *State) sftpSelectAllShortcut(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	if !state.sftpSelectAllTarget(event.Target) {
+		return gfx.EventResult{}, false
+	}
+	handled := gfx.EventResult{Handled: true}
+	if event.Release || event.Repeat {
+		return handled, true
+	}
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	view := session.files
+	folder := view.active()
+	rows := folder.shownRows()
+	for index := range rows {
+		rows[index].selected = true
+		rows[index].cells[0] = sftpSelectionCell(true)
+	}
+	folder.listNeedsSeed = true
+	state.afterSFTPListChoice(view, folder)
+	handled.Repaint = true
+	return handled, true
+}
+
 func (state *State) sftpKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	if state.panelContainerMenu.open && !event.Release && !event.Repeat && event.Modifiers == 0 && event.Key == gfx.KeyEscape {
 		state.closePanelContainerMenu()
