@@ -67,6 +67,13 @@ type hostCatalog struct {
 	// proxy is the outbound proxy every host inherits unless it names its own.
 	proxy             outboundProxy
 	connectionTimeout time.Duration
+	// acceptNewHostKeys saves a first connection's host key without asking,
+	// for every host whose ssh_config entry does not say otherwise.
+	acceptNewHostKeys bool
+	// syncedHostKeys reads, at each connection, the StrictHostKeyChecking of
+	// the hosts that follow the synced SSH config on this computer. Nil when
+	// none do.
+	syncedHostKeys func() syncedHostKeys
 	// sshAgent is the ssh-agent connections offer their keys to.
 	sshAgent            agentChoice
 	connectionKeepAlive time.Duration
@@ -623,6 +630,12 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 	targetEndpoint := sshconn.Endpoint{Host: host.Address, Port: host.Port, User: catalog.login(host)}
 	config.Authentication[targetEndpoint] = catalog.authenticationFor(host)
 	config.KeepAlive = catalog.keepAliveFor(host)
+	var synced syncedHostKeys
+	if catalog.syncedHostKeys != nil {
+		synced = catalog.syncedHostKeys()
+	}
+	config.AcceptNewHostKeys = catalog.acceptNewHostKeysFor(host, synced)
+	config.OpenSSHKnownHosts = sshconn.OpenSSHKnownHostsFiles()
 	chain, valid := catalog.proxyChainFor(host)
 	config.Algorithms = catalog.algorithmsFor(host, chain)
 	disableKeepAliveForTunnel(host, &config)
@@ -633,6 +646,7 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 		config.ProxyJumps = make([]sshconn.Endpoint, len(chain))
 		config.Authentication = make(map[sshconn.Endpoint]sshconn.Authentication, len(chain)+1)
 		config.EndpointKeepAlive = make(map[sshconn.Endpoint]sshconn.KeepAliveConfig, len(chain))
+		config.EndpointAcceptNewHostKeys = make(map[sshconn.Endpoint]bool, len(chain))
 		config.Authentication[targetEndpoint] = catalog.authenticationFor(host)
 		var path strings.Builder
 		for source := len(chain) - 1; source >= 0; source-- {
@@ -647,6 +661,7 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 			config.ProxyJumps[len(chain)-1-source] = endpoint
 			config.Authentication[endpoint] = catalog.authenticationFor(jump)
 			config.EndpointKeepAlive[endpoint] = catalog.keepAliveFor(jump)
+			config.EndpointAcceptNewHostKeys[endpoint] = catalog.acceptNewHostKeysFor(jump, synced)
 			if path.Len() > 0 {
 				path.WriteString(" → ")
 			}
@@ -656,6 +671,19 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 		catalog.addRelays(&config, &route, host, chain)
 	}
 	return config, route, valid
+}
+
+// acceptNewHostKeysFor says whether a first connection to host saves its key
+// without asking: the host's StrictHostKeyChecking from ssh_config when it
+// set one, and the application's setting otherwise.
+func (catalog *hostCatalog) acceptNewHostKeysFor(host Host, synced syncedHostKeys) bool {
+	if synced.askAll {
+		return false
+	}
+	if accept, ok := synced.accept[host.CatalogID]; ok && host.CatalogID != "" {
+		return accept
+	}
+	return catalog.acceptNewHostKeys
 }
 
 func (catalog *hostCatalog) keepAliveFor(host Host) sshconn.KeepAliveConfig {
@@ -954,6 +982,7 @@ func catalogFromSavedKeeping(saved savedState, systemUser string, messages keyMe
 		agentHostMode: agentHostModeFromSaved(saved.AgentHostMode),
 	}
 	catalog.connectionTimeout, catalog.connectionKeepAlive = connectionTimes(saved)
+	catalog.acceptNewHostKeys = saved.SSHAcceptNewHostKeys
 	catalog.sshAgent = agentChoiceFromSaved(saved.SSHAgent, saved.SSHAgentPath)
 	catalog.indexHosts()
 	return catalog

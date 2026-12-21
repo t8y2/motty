@@ -522,6 +522,8 @@ type Messages struct {
 	SettingsPromptSSHUsername                string
 	SettingsPromptSSHUsernameDescription     string
 	SettingsSSHSavePasswordByDefault         string
+	SettingsSSHAcceptNewHostKeys             string
+	SettingsSSHAcceptNewHostKeysDescription  string
 	SettingsSSHNewHostDefaults               string
 	SettingsSSHNewHostDefaultsDescription    string
 	SettingsConnectionTimeoutDescription     string
@@ -812,6 +814,9 @@ type Messages struct {
 	// would run on this computer, so it waits for the user to confirm it.
 	SSHConfigProxyCommandFmt        string
 	SSHConfigWarningProxyCommandFmt string
+	// SSHConfigWarningHostKeyCheckingFmt notes the hosts whose StrictHostKeyChecking
+	// a one-time import does not keep: only synced hosts follow it.
+	SSHConfigWarningHostKeyCheckingFmt string
 
 	// New Host dialog.
 	DialogTitle             string

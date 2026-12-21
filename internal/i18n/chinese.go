@@ -650,6 +650,8 @@ var ChineseMessages = Messages{
 	SettingsDefaultSSHUsernameDescription:     "新建 SSH 主机时使用。留空时使用 root。",
 	SettingsPromptSSHUsername:                 "SSH 用户名为空时提示输入",
 	SettingsSSHSavePasswordByDefault:          "默认勾选保存 SSH 密码",
+	SettingsSSHAcceptNewHostKeys:              "首次连接时自动信任主机密钥",
+	SettingsSSHAcceptNewHostKeysDescription:   "不再询问，直接保存新主机的密钥（同 OpenSSH 的 StrictHostKeyChecking accept-new）。已保存的密钥变化时仍会警告。从 SSH 配置文件同步的主机以其中的 StrictHostKeyChecking 为准（只读同步的那个文件，不读系统的 ssh_config）。你的 OpenSSH known_hosts 里已有其他密钥的主机也会询问。",
 	SettingsPromptSSHUsernameDescription:      "上方默认用户名留空时，新建的 SSH 主机和输入的地址在连接时询问用户名，不再使用 root；没有用户名的已保存 SSH 主机也会询问。输入的用户名只用于该标签页，不会保存到主机。",
 	SettingsSSHNewHostDefaults:                "新建 SSH 主机的高级选项",
 	SettingsSSHNewHostDefaultsDescription:     "新建 SSH 主机以这些选项开始，在 Motty 中输入后直接连接的临时连接也会使用。已保存的主机保持各自的设置；从外部打开的链接不会使用这些选项。",
@@ -942,8 +944,9 @@ var ChineseMessages = Messages{
 	SSHConfigWarningProxyFmt:    "无法安全映射 %s 的 ProxyJump。",
 	SSHConfigWarningMoreFmt:     "另有 %d 条警告",
 
-	SSHConfigProxyCommandFmt:        "已导入 %s 的 ProxyCommand，但它会在本机运行：请在 编辑主机 › 出站代理 中确认后再连接。",
-	SSHConfigWarningProxyCommandFmt: "已跳过 %s 的 ProxyCommand：只能替换 %%h、%%p、%%r 和 %%%%。",
+	SSHConfigProxyCommandFmt:           "已导入 %s 的 ProxyCommand，但它会在本机运行：请在 编辑主机 › 出站代理 中确认后再连接。",
+	SSHConfigWarningProxyCommandFmt:    "已跳过 %s 的 ProxyCommand：只能替换 %%h、%%p、%%r 和 %%%%。",
+	SSHConfigWarningHostKeyCheckingFmt: "未导入 %s 的 StrictHostKeyChecking：只有同步的主机会遵循它，导入的主机按“首次连接时自动信任主机密钥”设置处理。",
 
 	DialogTitle:                          "新建主机",
 	EditHostTitle:                        "编辑主机",

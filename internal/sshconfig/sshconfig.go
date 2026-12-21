@@ -58,7 +58,14 @@ type Host struct {
 	Port         uint16
 	IdentityFile string
 	Options      *ConnectionOptions
-	ProxyJump    []JumpHost
+	// AcceptNewHostKeys is StrictHostKeyChecking: true for accept-new (and
+	// for no or off, which are read as accept-new so that a changed key still
+	// asks), false for yes or ask, nil when the file does not say.
+	AcceptNewHostKeys *bool
+	// HostKeyCheckingSet says the file itself sets StrictHostKeyChecking for
+	// the host, rather than the value being made to ask.
+	HostKeyCheckingSet bool
+	ProxyJump          []JumpHost
 	// ProxyCommand is the command line as written, its %-tokens left for the
 	// connection to fill in. Empty when none applies, or when it is "none".
 	ProxyCommand string
@@ -94,14 +101,22 @@ type parser struct {
 	includeDir string
 	// docs holds every file read, by canonical path, in the order they were met.
 	// A caller that edits them re-evaluates over the same documents.
-	docs        map[string]*doc
-	order       *[]string
-	directives  []directive
-	warnings    []Warning
-	warningSeen map[warningKey]struct{}
-	aliases     []string
-	aliasSeen   map[string]struct{}
-	stack       map[string]struct{}
+	docs       map[string]*doc
+	order      *[]string
+	directives []directive
+	// matchHostKeyChecking says a skipped Match section sets, or may set,
+	// StrictHostKeyChecking or where host keys are looked up. It may apply to
+	// any host and would come first, so no host is given accept-new: each one
+	// asks.
+	matchHostKeyChecking bool
+	// unreadInclude says an Include was skipped: what it would set is not
+	// known, so no host is given accept-new either.
+	unreadInclude bool
+	warnings      []Warning
+	warningSeen   map[warningKey]struct{}
+	aliases       []string
+	aliasSeen     map[string]struct{}
+	stack         map[string]struct{}
 }
 
 type warningKey struct {
@@ -251,7 +266,15 @@ func (p *parser) readFile(path string, depth int, outer [][]string) error {
 			continue
 		}
 		if inMatch {
+			// An Include here is not read, and may set it too.
+			if name == "stricthostkeychecking" || name == "include" || hostKeyFileDirective(name) {
+				p.matchHostKeyChecking = true
+			}
 			continue
+		}
+		if hostKeyFileDirective(name) {
+			// Not read, but the hosts it applies to must not save keys unasked.
+			p.directives = append(p.directives, directive{path: canonical, line: lineNumber, name: name, args: args})
 		}
 		if name == "include" {
 			p.readIncludes(canonical, lineNumber, args, depth, scope)
@@ -280,16 +303,19 @@ func (p *parser) readIncludes(source string, line int, patterns []string, depth 
 		return
 	}
 	if depth >= maxIncludeDepth {
+		p.unreadInclude = true
 		p.warn(WarningIncludeDepth, source, line, "include", fmt.Sprintf("maximum include depth %d reached", maxIncludeDepth))
 		return
 	}
 	for _, pattern := range patterns {
 		if hasDynamicValue(pattern) {
+			p.unreadInclude = true
 			p.warn(WarningDynamicValue, source, line, "include", "dynamic Include path was skipped")
 			continue
 		}
 		expanded, ok := expandTilde(pattern, p.home)
 		if !ok {
+			p.unreadInclude = true
 			p.warn(WarningDynamicValue, source, line, "include", "Include path uses an unsupported home expansion")
 			continue
 		}
@@ -298,6 +324,7 @@ func (p *parser) readIncludes(source string, line int, patterns []string, depth 
 		}
 		matches, err := filepath.Glob(filepath.Clean(expanded))
 		if err != nil {
+			p.unreadInclude = true
 			p.warn(WarningInvalidSyntax, source, line, "include", err.Error())
 			continue
 		}
@@ -316,6 +343,7 @@ func (p *parser) readIncludes(source string, line int, patterns []string, depth 
 				if strings.Contains(err.Error(), "include depth") {
 					code = WarningIncludeDepth
 				}
+				p.unreadInclude = true
 				p.warn(code, source, line, "include", err.Error())
 			}
 			// The lines after the Include are back in the block that holds it.
@@ -346,7 +374,10 @@ func (p *parser) evaluate(alias string) Host {
 	// ProxyJump and ProxyCommand compete: whichever comes first decides, as in
 	// OpenSSH.
 	var hostNameSet, userSet, portSet, identitySet, proxySet bool
-	var intervalSet, countSet, identitiesOnlySet bool
+	var intervalSet, countSet, identitiesOnlySet, hostKeyCheckingSet bool
+	// hostKeyFiles says the host's keys are looked up in files, or under a
+	// name, of its own, which a check for an unknown host would have to read.
+	var hostKeyFiles bool
 	for _, d := range p.directives {
 		if d.name == "host" {
 			active = true
@@ -356,6 +387,10 @@ func (p *parser) evaluate(alias string) Host {
 			continue
 		}
 		if !active {
+			continue
+		}
+		if hostKeyFileDirective(d.name) {
+			hostKeyFiles = true
 			continue
 		}
 		switch d.name {
@@ -452,6 +487,25 @@ func (p *parser) evaluate(alias string) Host {
 			} else {
 				host.Options.ServerAliveCountMax = &number
 			}
+		case "stricthostkeychecking":
+			if hostKeyCheckingSet {
+				continue
+			}
+			hostKeyCheckingSet, host.HostKeyCheckingSet = true, true
+			// A value OpenSSH would read some other way, or not at all, asks.
+			value, ok := p.singleValue(d)
+			if !ok {
+				value = "ask"
+			}
+			var accept bool
+			switch strings.ToLower(value) {
+			case "accept-new", "no", "off", "false":
+				accept = true
+			case "yes", "ask", "true":
+			default:
+				p.warn(WarningInvalidSyntax, d.path, d.line, d.name, "expected yes, ask, accept-new, no or off")
+			}
+			host.AcceptNewHostKeys = &accept
 		case "proxycommand":
 			if proxySet {
 				continue
@@ -480,6 +534,10 @@ func (p *parser) evaluate(alias string) Host {
 			}
 			host.ProxyJump = jumps
 		}
+	}
+	if p.matchHostKeyChecking || hostKeyFiles || p.unreadInclude {
+		ask := false
+		host.AcceptNewHostKeys = &ask
 	}
 	if !hostNameSet {
 		host.HostName = alias
@@ -666,9 +724,21 @@ func hasProxyJumpDynamicValue(value string) bool {
 	return false
 }
 
+// hostKeyFileDirective reports whether name says where, or under which name,
+// OpenSSH looks a host's key up.
+func hostKeyFileDirective(name string) bool {
+	switch name {
+	case "userknownhostsfile", "globalknownhostsfile", "hostkeyalias", "knownhostscommand":
+		return true
+	default:
+		return false
+	}
+}
+
 func isSupportedDirective(name string) bool {
 	switch name {
-	case "hostname", "user", "port", "identityfile", "proxyjump", "proxycommand", "serveraliveinterval", "serveralivecountmax", "identitiesonly":
+	case "hostname", "user", "port", "identityfile", "proxyjump", "proxycommand", "serveraliveinterval", "serveralivecountmax", "identitiesonly",
+		"stricthostkeychecking":
 		return true
 	default:
 		return false
