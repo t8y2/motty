@@ -180,6 +180,85 @@ func TestTabMenuLocateHostIsDisabledForUnsavedConnections(t *testing.T) {
 	}
 }
 
+func TestTabMenuLocateHostDistinguishesTypedAndSavedAcrossWindows(t *testing.T) {
+	source := newTestState(t, testOptions(t))
+	dest := newTestState(t, testOptions(t))
+	// Editing a saved address keeps the catalog ID derived from the old
+	// address. Typing that old address now opens an unrelated session.
+	for i, state := range []*State{source, dest} {
+		state.hosts, state.nextHostID = decodeHosts(sampleHosts, nil, uint32(1+i))
+		before := state.hosts[0]
+		after := before
+		after.Address = "moved.example.com"
+		after.finish()
+		state.replaceHost(0, before, after)
+		state.hostDataChanged()
+	}
+	old := sampleHosts[0]
+	source.connectParsedInNewTab(connection{target: target{host: old.Address, port: old.Port, user: old.User}})
+	checkTyped := func(state *State) {
+		t.Helper()
+		session, ok := state.sessionByIDPointer(state.activeSessionID)
+		if !ok || session.host.ID != 0 || session.host.CatalogID != state.hosts[0].CatalogID {
+			t.Fatal("expected a typed target sharing the moved host's catalog ID")
+		}
+		if !locateHostTabMenu(t, state).Disabled {
+			t.Error("locate-host offered the moved host for a typed target")
+		}
+		state.chooseTabMenu(hitTabMenuLocateHost)
+		if state.hostsPanel.open || state.activeSection != sectionTerminal {
+			t.Error("locating a typed target opened host management")
+		}
+	}
+	move := func() {
+		t.Helper()
+		payload, ok := source.detachWorkspace(source.deck.ActiveWorkspace())
+		if !ok || !dest.attachPayload(payload, tabDrop{kind: dropReorder}) {
+			t.Fatal("the tab did not move")
+		}
+	}
+	checkTyped(source)
+	move()
+	checkTyped(dest)
+
+	// A real saved session must still locate the destination window's row,
+	// even though the windows number the same host differently.
+	source.newHostSession(source.hosts[0])
+	move()
+	if locateHostTabMenu(t, dest).Disabled {
+		t.Fatal("locate-host disabled for the moved saved tab")
+	}
+	dest.chooseTabMenu(hitTabMenuLocateHost)
+	if dest.hostsPanel.selected != dest.hosts[0].ID {
+		t.Fatalf("located host %d, want %d", dest.hostsPanel.selected, dest.hosts[0].ID)
+	}
+}
+
+func TestTabMenuLocateHostRespectsTerminalOnly(t *testing.T) {
+	for _, width := range []float32{1400, 600} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			state := newTestState(t, testOptions(t))
+			state.openHostSession(state.hosts[0])
+			state.search.Insert("Router")
+			state.hostsPanel.search.SetText("Router")
+			state.setTerminalOnly(true)
+			state.tabMenu = tabMenu{open: true, workspace: state.deck.ActiveWorkspace()}
+			var canvas gfx.Canvas
+			state.Paint(&canvas, gfx.Size{Width: width, Height: 900})
+			if _, ok := hitByID(&canvas, hitTabMenuRename); !ok {
+				t.Fatal("missing tab menu")
+			}
+			if _, ok := hitByID(&canvas, hitTabMenuLocateHost); ok {
+				t.Error("terminal-only menu offers locate-host")
+			}
+			state.chooseTabMenu(hitTabMenuLocateHost)
+			if state.hostsPanel.open || state.hostsPanel.search.Text() != "Router" || state.search.String() != "Router" || state.hostRevealID != 0 {
+				t.Fatal("locate-host changed hidden host management in terminal-only mode")
+			}
+		})
+	}
+}
+
 // locateHostScrollState is a catalog with more hosts and folders than a short
 // window shows, so revealing a host below the fold has to scroll to it.
 func locateHostScrollState(t *testing.T) (*State, Host) {
