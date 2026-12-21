@@ -453,8 +453,13 @@ func (state *State) syncQueuedTransfers(view *sftpView, items map[transferKey]do
 	}
 	changed := false
 	for _, snapshot := range view.transfers {
-		if snapshot.Operation == sftpclient.OperationDownload && snapshot.Error == sftpclient.ErrDownloadDirectory.Error() {
-			snapshot.Error = state.messages.SFTPErrDownloadDirectory
+		if snapshot.Operation == sftpclient.OperationDownload {
+			switch snapshot.Error {
+			case sftpclient.ErrDownloadDirectory.Error():
+				snapshot.Error = state.messages.SFTPErrDownloadDirectory
+			case sftpclient.ErrDownloadSymlink.Error():
+				snapshot.Error = state.messages.SFTPErrDownloadSymlink
+			}
 		}
 		key := transferKey{view, snapshot.ID}
 		index, exists := center.byTask[key]

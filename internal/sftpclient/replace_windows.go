@@ -20,7 +20,15 @@ var moveFileEx = syscall.NewLazyDLL("kernel32.dll").NewProc("MoveFileExW")
 
 // Lstat resolves the file ID lazily on Windows. Get the identity and change
 // time from one handle now, including edits that restored the write time.
-func downloadFileInfo(path string, _ os.FileInfo) (os.FileInfo, int64, error) {
+func downloadFileInfo(path string, selected os.FileInfo) (os.FileInfo, int64, error) {
+	if selected.Mode()&os.ModeSymlink != 0 {
+		// With winsymlink=0 Lstat also reports junctions as symlinks.
+		// The directory bit still describes the link itself.
+		if data, ok := selected.Sys().(*syscall.Win32FileAttributeData); ok && data.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
+			return nil, 0, ErrDownloadDirectory
+		}
+		return nil, 0, ErrDownloadSymlink
+	}
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, 0, err
@@ -55,11 +63,25 @@ func downloadFileInfo(path string, _ os.FileInfo) (os.FileInfo, int64, error) {
 		if err := windows.GetFileInformationByHandleEx(h, windows.FileAttributeTagInfo, (*byte)(unsafe.Pointer(&tag)), uint32(unsafe.Sizeof(tag))); err != nil {
 			return nil, 0, err
 		}
-		if info.Mode().Type() != os.ModeIrregular || tag.attributes&windows.FILE_ATTRIBUTE_REPARSE_POINT == 0 || !downloadDataTag(tag.value) {
-			return nil, 0, fmt.Errorf("sftp: %s is not a regular file", path)
+		if err := checkDownloadReparse(path, info.Mode(), tag.attributes, tag.value); err != nil {
+			return nil, 0, err
 		}
 	}
 	return info, basic.changed, nil
+}
+
+func checkDownloadReparse(path string, mode os.FileMode, attributes, tag uint32) error {
+	if mode.Type() == os.ModeIrregular && attributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		// Windows reports a WSL symlink as an irregular file.
+		const lxSymlink = 0xa000001d // IO_REPARSE_TAG_LX_SYMLINK
+		if tag == lxSymlink {
+			return ErrDownloadSymlink
+		}
+		if downloadDataTag(tag) {
+			return nil
+		}
+	}
+	return fmt.Errorf("sftp: %s is not a regular file", path)
 }
 
 // WOF and CLOUD through CLOUD_F can represent data files even when Go

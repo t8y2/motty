@@ -1706,6 +1706,7 @@ var EnglishMessages = Messages{
 	SFTPErrDirectoryRequired:    "Enter a folder name",
 	SFTPErrDirectoryExists:      "An item with this name already exists",
 	SFTPErrDownloadDirectory:    "Choose another file name. The destination is a directory.",
+	SFTPErrDownloadSymlink:      "Choose another file name. A symbolic link cannot be replaced.",
 	SFTPErrPermissionDenied:     "Permission denied",
 	SFTPErrInteractiveOnly:      "Interactive-session-only mode does not open the file panel",
 	SFTPErrReadOnlyLocation:     "This location is read-only",
