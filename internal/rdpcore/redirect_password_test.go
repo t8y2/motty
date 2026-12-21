@@ -29,7 +29,8 @@ func TestRedirectedAccountsGetTheirOwnPassword(t *testing.T) {
 		{name: "no account named", redirection: &pdu.RedirectInfo{Flags: pdu.LBTargetNetAddress}, want: [3]string{"CORP", "alice", "own"}},
 		{name: "the same account", redirection: &pdu.RedirectInfo{Flags: pdu.LBUsername | pdu.LBDomain, Username: "ALICE", Domain: "corp"}, want: [3]string{"corp", "ALICE", "own"}},
 		{name: "a password sent", redirection: &pdu.RedirectInfo{Flags: pdu.LBUsername | pdu.LBPassword, Username: "bob", Password: []byte{'p', 0, 'w', 0, 0, 0}}, ask: true, want: [3]string{"CORP", "bob", "pw"}},
-		{name: "the user's password sent back", redirection: &pdu.RedirectInfo{Flags: pdu.LBUsername | pdu.LBPassword, Username: "alice", Password: []byte{'p', 0, 'w', 0, 0, 0}}, want: [3]string{"CORP", "alice", "pw"}, own: true},
+		{name: "the user's password sent back", redirection: &pdu.RedirectInfo{Flags: pdu.LBUsername | pdu.LBPassword, Username: "alice", Password: []byte{'o', 0, 'w', 0, 'n', 0, 0, 0}}, want: [3]string{"CORP", "alice", "own"}, own: true},
+		{name: "another password for the user's account", redirection: &pdu.RedirectInfo{Flags: pdu.LBUsername | pdu.LBPassword, Username: "alice", Password: []byte{'p', 0, 'w', 0, 0, 0}}, want: [3]string{"CORP", "alice", "pw"}},
 		{name: "another user", redirection: username("bob"), ask: true, want: [3]string{"CORP", "bob", "asked"}, asked: `CORP\bob`},
 		{name: "another spelling", redirection: username("alice@corp.example"), ask: true, want: [3]string{"CORP", "alice@corp.example", "asked"}, asked: `CORP\alice@corp.example`},
 		{name: "another domain", redirection: &pdu.RedirectInfo{Flags: pdu.LBDomain, Domain: "OTHER"}, ask: true, want: [3]string{"OTHER", "alice", "asked"}, asked: `OTHER\alice`},
@@ -133,6 +134,12 @@ func TestARedirectionChainKeepsTheAccountAnEarlierHopNamed(t *testing.T) {
 	}
 	if asks != 1 {
 		t.Fatalf("asked %d times, want once", asks)
+	}
+	// bob's answer sent back is still the user's answer: its refusal asks for
+	// bob's password again.
+	follow(&pdu.RedirectInfo{Flags: pdu.LBUsername | pdu.LBPassword, Username: "bob", Password: []byte{'b', 0, 'o', 0, 'b', 0, '-', 0, 'p', 0, 'w', 0, 0, 0}})
+	if _, _, password, err := client.credentials(); err != nil || password != "bob-pw" || !client.askedPassword || client.sentPassword {
+		t.Fatalf("bob's answer sent back = %q %v, asked %v, sent %v; want the user's answer", password, err, client.askedPassword, client.sentPassword)
 	}
 	// A password an earlier hop sent goes on with its account, unasked.
 	follow(&pdu.RedirectInfo{Flags: pdu.LBUsername | pdu.LBPassword, Username: "carol", Password: []byte{'c', 0, 'p', 0, 0, 0}})

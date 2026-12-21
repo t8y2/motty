@@ -229,14 +229,14 @@ func TestARefusedRedirectionPasswordDoesNotAskTheUserAgain(t *testing.T) {
 	defer conn.cancel()
 	conn.startDirect()
 	deadline := time.Now().Add(5 * time.Second)
-	answered := false
+	var answered uint64
 	for {
 		status := conn.Status()
-		if status.Phase == sshconn.PhasePasswordPrompt {
-			if answered {
+		if status.Phase == sshconn.PhasePasswordPrompt && status.Prompt > answered {
+			if answered != 0 {
 				t.Fatalf("asked again: attempt %d", status.Attempt)
 			}
-			answered = true
+			answered = status.Prompt
 			conn.SubmitPassword("alice-pw")
 		}
 		if status.Phase == sshconn.PhaseFailed {

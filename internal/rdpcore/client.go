@@ -284,9 +284,8 @@ type Client struct {
 	// asked for a redirected account, so its refusal names that account.
 	askedPassword bool
 	// sentPassword says the last credentials() gave a password a redirection
-	// sent for an account other than the user's own, so its refusal is not the
-	// user's. Sent back for the user's own account it is the user's password,
-	// whose refusal the user can correct.
+	// sent that is neither the user's own nor an answer the user gave, so its
+	// refusal is not the user's (see ownerOfSent).
 	sentPassword bool
 
 	// Reusable send buffer (zero allocs in steady state)
@@ -526,6 +525,21 @@ func (c *Client) account() (domain, username string) {
 // redirection named none). Another spelling of the user's account (CORP\alice
 // for alice, a UPN for a NetBIOS name) counts as another account: whether it
 // is the same one cannot be told from the names, so the user is asked.
+// ownerOfSent records whose password a redirection sent for domain\username,
+// so that its refusal is put to the right one: the user's own password sent
+// back for the user's own account is the user's, an answer the user gave for
+// the account sent back is that answer, and anything else is the
+// redirection's, which asking the user again cannot fix.
+func (c *Client) ownerOfSent(domain, username, password string) {
+	switch answer, asked := c.redirectAnswers[domain+`\`+username]; {
+	case c.ownAccount(domain, username) && password == c.opts.Password:
+	case asked && password == answer:
+		c.askedPassword = true
+	default:
+		c.sentPassword = true
+	}
+}
+
 // ownAccount reports whether domain\username is the user's own account, as
 // Options names it.
 func (c *Client) ownAccount(domain, username string) bool {
@@ -539,11 +553,12 @@ func (c *Client) credentials() (domain, username, password string, err error) {
 	case c.redirection == nil:
 		return domain, username, c.opts.Password, nil
 	case c.redirection.Flags&pdu.LBPassword != 0:
-		c.sentPassword = !c.ownAccount(domain, username)
-		return domain, username, redirectPassword(c.redirection), nil
+		password = redirectPassword(c.redirection)
+		c.ownerOfSent(domain, username, password)
+		return domain, username, password, nil
 	case c.chained && c.chainHasPassword && domain == c.chainDomain && username == c.chainUser:
 		// An earlier redirection sent this account's password.
-		c.sentPassword = !c.ownAccount(domain, username)
+		c.ownerOfSent(domain, username, c.chainPassword)
 		return domain, username, c.chainPassword, nil
 	case c.ownAccount(domain, username):
 		return domain, username, c.opts.Password, nil
