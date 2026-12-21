@@ -727,7 +727,7 @@ func (state *State) pumpDesktop(session *Session) {
 	if view.resizeReady {
 		conn, desktopConnLive := session.conn.(*desktopConn)
 		if desktopConnLive && view.fit && !view.ended && state.modal == modalNone && state.desktopVisible(session) && state.canReconnectLive(session) &&
-			state.desktopTargetFor(session) == view.pending && state.canRedialDesktopAtSize(session, conn.request.Host) {
+			state.desktopTargetFor(session, view.chromeless) == view.pending && state.canRedialDesktopAtSize(session, conn.request.Host) {
 			state.startConnectionWithSize(session, session.host, true, &view.pending)
 			return
 		}
@@ -2253,17 +2253,13 @@ func (state *State) claimDesktopFocus(canvas *gfx.Canvas) {
 
 // desktopTargetFor is the desktop a session's pane asks for when it connects:
 // the picture area of the page it is on, at the interface scale its host asks
-// for on the display last painted. followDesktop asks for later sizes by the
-// same rule.
-func (state *State) desktopTargetFor(session *Session) desktopTarget {
+// for on the display last painted. A new dial uses the saved bar setting,
+// which may have changed since the current view opened.
+func (state *State) desktopTargetFor(session *Session, chromeless bool) desktopTarget {
 	bounds := state.desktopBounds(session)
 	scale := session.host.remoteScale(state.pixelScale)
 	if session.desk != nil && session.desk.fullscreen {
 		return desktopTargetFor(gfx.Rect{Width: bounds.Width, Height: bounds.Height}, scale)
-	}
-	chromeless := session.host.Chromeless
-	if session.desk != nil {
-		chromeless = session.desk.chromeless
 	}
 	return desktopTargetFor(desktopGeometryAt(bounds, chromeless).area, scale)
 }
