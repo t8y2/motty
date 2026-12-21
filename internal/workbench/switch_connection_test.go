@@ -622,6 +622,73 @@ func TestSwitchConnectionButtonOnASingleDesktopPane(t *testing.T) {
 	expectSwitchPicker(t, state, desk.ID, "the desktop's button")
 }
 
+func TestSwitchConnectionDesktopToolbarVisibility(t *testing.T) {
+	state, session, _, _, _ := followState(t, 1, false, gfx.Size{Width: 1400, Height: 900})
+	driver := desktopDriver(t, state)
+	switchID := hitPaneSwitchConnectionList.At(int(session.ID))
+	hitOf(t, driver, switchID)
+
+	state.toolbarEditor.group = toolbarTerminal
+	state.clickToolbarSettings(hitToolbarToggles.At(toolbarEntryIndex(toolbarTerminal, "switch-connection")))
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := hitByIDInSnapshot(driver.Snapshot(), switchID); ok {
+		t.Error("the desktop info bar still shows the hidden switch button")
+	}
+
+	clickDesktopBar(t, driver, state, hitDesktopFullscreen)
+	hitOf(t, driver, switchID)
+	unpinDesktopBar(t, driver, state)
+	moveDesktopPointer(t, driver, state, state.viewport.Width/2, state.viewport.Height/2)
+	if _, ok := hitByIDInSnapshot(driver.Snapshot(), switchID); ok {
+		t.Fatal("the switch button stayed over the picture after the fullscreen bar retracted")
+	}
+}
+
+func TestSwitchConnectionLeavesDesktopPictureClear(t *testing.T) {
+	state, session, remote, _, _ := followState(t, 1, false, gfx.Size{Width: 1400, Height: 900})
+	driver := desktopDriver(t, state)
+	switchID := hitPaneSwitchConnectionList.At(int(session.ID))
+	button := hitOf(t, driver, switchID).Bounds
+	state.setDesktopChromeless(session, true)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := hitByIDInSnapshot(driver.Snapshot(), switchID); ok {
+		t.Error("a switch button covers the desktop picture")
+	}
+	x, y := button.X+button.Width/2, button.Y+button.Height/2
+	if target, ok := driver.HitTest(x, y); !ok || target != hitTerminalList.At(int(session.ID)) {
+		t.Fatalf("expected the remote desktop at the former switch button location, got %v", target)
+	}
+	if err := driver.Click(x, y); err != nil {
+		t.Fatal(err)
+	}
+	if state.modal != modalNone {
+		t.Fatalf("clicking the picture opened local modal %v", state.modal)
+	}
+	remote.mu.Lock()
+	defer remote.mu.Unlock()
+	if len(remote.pointer) == 0 {
+		t.Fatal("clicking the former switch button location did not reach the remote desktop")
+	}
+}
+
+func TestSwitchConnectionKeepsDesktopSplitControls(t *testing.T) {
+	state, _, session, size := desktopNotesState(t)
+	state.setDesktopChromeless(session, true)
+	id := session.ID
+	openHostInSplit(t, state, 2, layoutcore.Horizontal)
+	canvas, _ := paintAt(state, size)
+	if _, ok := hitByID(canvas, hitPaneSwitchConnectionList.At(int(id))); ok {
+		t.Fatal("a switch button covers the split desktop picture")
+	}
+	_, pane, _ := state.deck.PaneForSession(layoutcore.SessionID(id))
+	panelHit(t, canvas, hitPaneMaximizeList.At(int(pane)))
+	panelHit(t, canvas, hitPaneBarCloseList.At(int(id)))
+}
+
 func TestSwitchConnectionButtonOnAFullscreenDesktop(t *testing.T) {
 	state, session, driver := openFullscreenDesktop(t)
 	if !session.desk.fullscreen {
