@@ -1563,6 +1563,10 @@ type Messages struct {
 	// a browser cannot move a folder through the system's file dialogs.
 	SFTPUploadOptions              string
 	SFTPUploadFile                 string
+	SFTPCompressedDownload         string
+	SFTPDownloading                string
+	SFTPArchivePackingUnavailable  string
+	SFTPArchiveMismatch            string
 	SFTPCompressedUpload           string
 	SFTPCompressedFile             string
 	SFTPCompressedFolder           string

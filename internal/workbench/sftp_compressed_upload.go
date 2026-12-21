@@ -8,22 +8,23 @@ import (
 )
 
 var (
-	hitSFTPUploadMenu       = tree.ID(sftpHits, "sftp-upload-menu")
-	hitSFTPCompressedFile   = tree.ID(sftpHits, "sftp-compressed-file")
-	hitSFTPCompressedFolder = tree.ID(sftpHits, "sftp-compressed-folder")
-	hitSFTPCompressedSend   = tree.ID(sftpHits, "sftp-compressed-send")
+	hitSFTPUploadMenu         = tree.ID(sftpHits, "sftp-upload-menu")
+	hitSFTPCompressedFile     = tree.ID(sftpHits, "sftp-compressed-file")
+	hitSFTPCompressedFolder   = tree.ID(sftpHits, "sftp-compressed-folder")
+	hitSFTPCompressedDownload = tree.ID(sftpHits, "sftp-compressed-download")
+	hitSFTPCompressedSend     = tree.ID(sftpHits, "sftp-compressed-send")
 )
 
 // The command and SFTP sessions must address the same filesystem as the
 // same user. A browser picker also has no native path to pack.
-func (state *State) canCompressUpload(session *Session, view *sftpView) bool {
+func (state *State) canTransferArchive(session *Session, view *sftpView) bool {
 	return session != nil && view != nil && session.hasServer() && !view.localOnly && !view.container && !view.sudo &&
 		session.host.System != sshconn.SystemWindows && session.host.Transfer != transferSCP &&
-		state.options.PickFiles == nil && state.options.PickDirectoryFiles == nil
+		state.options.SaveTo == nil && state.options.PickFiles == nil && state.options.PickDirectoryFiles == nil
 }
 
-func (state *State) compressedUploadCommand(session *Session, view *sftpView) sftpclient.ArchiveCommand {
-	if state.canCompressUpload(session, view) && view.worker != nil {
+func (state *State) archiveTransferCommand(session *Session, view *sftpView) sftpclient.ArchiveCommand {
+	if state.canTransferArchive(session, view) && view.worker != nil {
 		if conn := view.fileConnection(session); conn != nil {
 			return conn.RunCommand
 		}
@@ -32,7 +33,7 @@ func (state *State) compressedUploadCommand(session *Session, view *sftpView) sf
 }
 
 func (state *State) pickCompressedUpload(session *Session, view *sftpView, directory bool) {
-	run := state.compressedUploadCommand(session, view)
+	run := state.archiveTransferCommand(session, view)
 	if run == nil {
 		view.errorText = state.messages.SFTPUnavailable
 		return

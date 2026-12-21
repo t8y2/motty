@@ -493,7 +493,7 @@ func (state *State) clickSFTPLocal(session *Session, view *sftpView, id gfx.ID) 
 			state.openSFTPCompressDialog(view)
 		}
 	case id == hitSFTPCompressedSend && !view.localOnly:
-		if run := state.compressedUploadCommand(session, view); !view.localBusy && run != nil {
+		if run := state.archiveTransferCommand(session, view); !view.localBusy && run != nil {
 			state.sendLocalSelectionWith(view, run)
 		}
 	case id == hitSFTPSend && !view.localOnly:

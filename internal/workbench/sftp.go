@@ -888,6 +888,12 @@ func (state *State) clickSFTP(id gfx.ID) {
 		state.listSFTP(view, view.path)
 	case id == hitSFTPUp && !view.busy:
 		state.navigateSFTPDirectory(view, path.Dir(view.path))
+	case id == hitSFTPCompressedDownload && !view.local && !view.busy:
+		if run := state.archiveTransferCommand(session, view); run != nil {
+			state.downloadSFTPWith(view, run)
+		} else {
+			view.errorText = state.messages.SFTPUnavailable
+		}
 	case id == hitSFTPDownload && !view.busy:
 		state.downloadSFTP(view)
 	case (id == hitSFTPCompressedFile || id == hitSFTPCompressedFolder) && !view.local && !view.busy:
@@ -1863,6 +1869,10 @@ func (state *State) sftpListingQueued(view *sftpView, queued bool) {
 }
 
 func (state *State) downloadSFTP(view *sftpView) {
+	state.downloadSFTPWith(view, nil)
+}
+
+func (state *State) downloadSFTPWith(view *sftpView, run sftpclient.ArchiveCommand) {
 	selected := selectedSFTPRows(view)
 	if len(selected) == 0 {
 		return
@@ -1889,7 +1899,7 @@ func (state *State) downloadSFTP(view *sftpView) {
 		if configuredDirectory != "" {
 			state.rememberSFTPDownloadDirectory(filepath.Dir(localPath))
 		}
-		request := sftpDownloadRequest{view: view, remoteDir: view.path, entry: entry, localPath: localPath}
+		request := sftpDownloadRequest{view: view, remoteDir: view.path, entry: entry, localPath: localPath, archiveCommand: run}
 		if options.ApplicationHandlesOverwrite {
 			request.target = &sftpclient.DownloadTarget{}
 		}
@@ -1917,7 +1927,7 @@ func (state *State) downloadSFTP(view *sftpView) {
 	requests := make([]sftpDownloadRequest, 0, len(selected))
 	for index := range selected {
 		requests = append(requests, sftpDownloadRequest{
-			view: view, remoteDir: view.path, entry: selected[index].entry,
+			view: view, remoteDir: view.path, entry: selected[index].entry, archiveCommand: run,
 			localPath: filepath.Join(directory, safeLocalName(selected[index].filenameLabel())),
 		})
 	}
@@ -1983,14 +1993,15 @@ func (state *State) handleSFTPPickerError(view *sftpView, err error, canceled st
 }
 
 type sftpDownloadRequest struct {
-	rejection string // selected but not eligible for download, e.g. a broken link
-	view      *sftpView
-	remoteDir string
-	entry     sftpclient.Entry
-	localPath string
-	policy    sftpclient.ExistingPolicy
-	target    *sftpclient.DownloadTarget
-	localLink bool // A picked link permits a numbered copy only.
+	archiveCommand sftpclient.ArchiveCommand
+	rejection      string // selected but not eligible for download, e.g. a broken link
+	view           *sftpView
+	remoteDir      string
+	entry          sftpclient.Entry
+	localPath      string
+	policy         sftpclient.ExistingPolicy
+	target         *sftpclient.DownloadTarget
+	localLink      bool // A picked link permits a numbered copy only.
 }
 
 // queueSFTPDownloads asks about every destination already on disk before it
@@ -2078,7 +2089,9 @@ func (state *State) startSFTPDownloads(view *sftpView, requests []sftpDownloadRe
 		var id uint64
 		var ok bool
 		if request.rejection == "" && request.view != nil && request.view.worker != nil {
-			if request.target != nil {
+			if request.archiveCommand != nil {
+				id, ok = request.view.worker.QueueCompressedDownload(source, request.localPath, request.entry.IsDir(), request.policy, request.target, request.archiveCommand)
+			} else if request.target != nil {
 				id, ok = request.view.worker.QueuePickedDownload(source, request.localPath, request.policy, request.target)
 			} else {
 				id, ok = request.view.worker.QueueDownload(source, request.localPath, request.entry.IsDir(), request.policy)
@@ -4236,6 +4249,10 @@ func (state *State) formatSFTPError(err error) string {
 // SSH_FX_FAILURE with a permission message instead of SSH_FX_PERMISSION_DENIED.
 func (state *State) sftpErrorText(reason string) string {
 	switch {
+	case reason == sftpclient.ErrArchivePacking.Error():
+		return state.messages.SFTPArchivePackingUnavailable
+	case reason == sftpclient.ErrArchiveMismatch.Error():
+		return state.messages.SFTPArchiveMismatch
 	case reason == sftpclient.ErrArchiveUnavailable.Error():
 		return state.messages.SFTPArchiveUnavailable
 	case strings.EqualFold(reason, "permission denied"),

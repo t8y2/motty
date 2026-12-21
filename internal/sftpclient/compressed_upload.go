@@ -15,18 +15,6 @@ import (
 	"motty/internal/scpclient"
 )
 
-// ArchiveStage is nonzero only for a compressed upload. The archive is private
-// to an attempt, so its acknowledged bytes never describe a resumable source.
-type ArchiveStage uint8
-
-const (
-	ArchivePacking ArchiveStage = iota + 1
-	ArchiveUploading
-	ArchiveExtracting
-)
-
-type ArchiveCommand func(context.Context, string, int) ([]byte, error)
-
 var ErrArchiveUnavailable = errors.New("sftp: remote tar.gz extraction unavailable")
 
 func (worker *Worker) QueueCompressedUpload(local, remote string, recursive bool, run ArchiveCommand) (uint64, bool) {
@@ -38,7 +26,7 @@ func (worker *Worker) QueueCompressedUpload(local, remote string, recursive bool
 }
 
 func (worker *Worker) ContinueCompressedUpload(snapshot TransferSnapshot, run ArchiveCommand) (uint64, bool) {
-	if run == nil || snapshot.ArchiveStage == 0 {
+	if run == nil || snapshot.Operation != OperationUpload || snapshot.ArchiveStage == 0 {
 		return 0, false
 	}
 	if snapshot.keepBothBase != "" {
@@ -46,16 +34,6 @@ func (worker *Worker) ContinueCompressedUpload(snapshot TransferSnapshot, run Ar
 			remote: snapshot.keepBothBase, policy: ExistingKeepBoth, archiveCommand: run})
 	}
 	return worker.QueueCompressedUpload(snapshot.Source, snapshot.Destination, snapshot.Recursive, run)
-}
-
-func (worker *Worker) setArchiveStage(id uint64, stage ArchiveStage) {
-	worker.mu.Lock()
-	if record := worker.transferLocked(id); record != nil {
-		record.snapshot.ArchiveStage = stage
-		record.snapshot.BytesPerSecond = 0
-	}
-	worker.mu.Unlock()
-	worker.changed()
 }
 
 func (worker *Worker) uploadCompressed(remote Remote, next request, generation uint64, skipped *UploadSkips) (files int, bytes, resumed int64, err error) {
@@ -266,18 +244,6 @@ func packRegularFile(out io.Writer, item *localPlanItem, active func() bool, buf
 		return fmt.Errorf("sftp: source changed: %s", item.local)
 	}
 	return err
-}
-
-type archiveReader struct {
-	file   *os.File
-	active func() bool
-}
-
-func (r archiveReader) Read(p []byte) (int, error) {
-	if !r.active() {
-		return 0, ErrCanceled
-	}
-	return r.file.Read(p)
 }
 
 // Check before packing and again at publication. Never follow an existing
