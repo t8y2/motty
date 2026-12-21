@@ -1467,6 +1467,7 @@ var EnglishMessages = Messages{
 	ForwardRemove:                 "Remove",
 	ForwardStart:                  "Start",
 	ForwardStop:                   "Stop",
+	ForwardSSHBrowser:             "SSH browser",
 	ForwardColumnName:             "NAME",
 	ForwardColumnHost:             "SSH HOST",
 	ForwardColumnListener:         "LISTENER",

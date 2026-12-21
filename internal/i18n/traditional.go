@@ -1467,6 +1467,7 @@ var TraditionalMessages = Messages{
 	ForwardRemove:                 "移除",
 	ForwardStart:                  "啟動",
 	ForwardStop:                   "停止",
+	ForwardSSHBrowser:             "SSH 瀏覽器",
 	ForwardColumnName:             "名稱",
 	ForwardColumnHost:             "SSH 主機",
 	ForwardColumnListener:         "監聽位址",

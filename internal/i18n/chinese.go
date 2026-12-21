@@ -1467,6 +1467,7 @@ var ChineseMessages = Messages{
 	ForwardRemove:                 "移除",
 	ForwardStart:                  "启动",
 	ForwardStop:                   "停止",
+	ForwardSSHBrowser:             "SSH 浏览器",
 	ForwardColumnName:             "名称",
 	ForwardColumnHost:             "SSH 主机",
 	ForwardColumnListener:         "监听地址",

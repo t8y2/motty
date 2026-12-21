@@ -7,7 +7,6 @@ import (
 	"motty/internal/desktop"
 	"motty/internal/serial"
 	"motty/internal/sessionlog"
-	"motty/internal/sshbrowser"
 	"motty/internal/sshconfig"
 	"motty/internal/sshconn"
 	"motty/internal/term"
@@ -463,7 +462,7 @@ type Session struct {
 	endpoint      sshconn.Endpoint
 	role          sshconn.EndpointRole
 	conn          Connection
-	browser       *sshbrowser.Browser
+	browser       sshBrowser
 	sudoCommands  bool
 	sudoPassword  string
 	recordRecent  bool // this user dial may update its recent success once
