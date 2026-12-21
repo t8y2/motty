@@ -27,8 +27,6 @@ import (
 // conversation remembers only the names.
 
 var (
-	hitAIAttach       = tree.ID(aiPanelHits, "ai-attach")
-	hitAIUpload       = tree.ID(aiPanelHits, "ai-upload")
 	hitAIAttachRemove = tree.Sub(aiPanelHits, tree.Name("ai-attach-remove"))
 )
 

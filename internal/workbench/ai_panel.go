@@ -33,7 +33,6 @@ var (
 	hitAIClose                    = tree.ID(aiPanelHits, "ai-close")
 	hitAINew                      = tree.ID(aiPanelHits, "ai-new")
 	hitAIHistory                  = tree.ID(aiPanelHits, "ai-history")
-	hitAIMode                     = tree.ID(aiPanelHits, "ai-mode")
 	hitAISetup                    = tree.ID(aiPanelHits, "ai-setup")
 	hitAISend                     = tree.ID(aiPanelHits, "ai-send")
 	hitAISelectionDismiss         = tree.ID(aiPanelHits, "selection-dismiss")
@@ -63,7 +62,6 @@ var (
 	hitAIAutoChoiceLow            = tree.ID(aiPanelHits, "ai-auto-choice-low")
 	hitAIAutoChoiceMedium         = tree.ID(aiPanelHits, "ai-auto-choice-medium")
 	hitAIAutoChoiceHigh           = tree.ID(aiPanelHits, "ai-auto-choice-high")
-	hitAIReasoningChip            = tree.ID(aiPanelHits, "ai-reasoning-chip")
 	hitAIComposerAdd              = tree.ID(aiPanelHits, "ai-composer-add")
 	hitAIModelPopover             = tree.ID(aiPanelHits, "ai-model-popover")
 	hitAIModelPopoverDismiss      = tree.ID(aiPanelHits, "ai-model-popover-dismiss")
@@ -903,20 +901,9 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		state.toggleAIPanel()
 	case id == hitAIDrawerDismiss:
 		state.closeAIPanel()
-	case id == hitAIAttach:
-		state.aiPickAttachments()
-	case id == hitAIUpload:
-		state.aiPickUploads()
 	case id.Scope() == hitAIAttachRemove:
 		if index, ok := id.In(hitAIAttachRemove); ok {
 			state.aiRemoveAttachment(index)
-		}
-	case id == hitAIMode:
-		state.dropEscalationApprovals()
-		if ai.mode == agent.ModeAsk {
-			state.setAIMode(agent.ModeAgent)
-		} else {
-			state.setAIMode(agent.ModeAsk)
 		}
 	case id == hitAISetup:
 		state.openAIModelSettings()
