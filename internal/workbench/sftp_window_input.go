@@ -910,7 +910,7 @@ func (w *sftpWindow) refreshSide(side int) {
 		w.owner.refreshLocalDirectory(tab.view)
 	} else if tab.pendingConnect {
 		w.connectPendingTab(tab, true)
-	} else if tab.canReconnectOwned() && !tab.view.busy {
+	} else if tab.canReconnectOwned() {
 		tab.dialOwned(false)
 	} else if !tab.view.busy && tab.connected() {
 		tab.view.forgetListings()

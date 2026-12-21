@@ -1535,10 +1535,15 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		if previousPhase != sshconn.PhaseConnected {
 			state.autoOpenMonitor(session)
 		}
+		hasSSH := session.hasServer()
+		reconnectedSSH := hasSSH && session.hasConnectedSSH && previousPhase != sshconn.PhaseConnected
+		session.hasConnectedSSH = hasSSH
 		if w := state.sftpWorkspace; w != nil && !w.closed {
 			for _, tab := range w.allTabs() {
 				if !tab.isLocal() && !tab.ownsConnection && tab.sourceSessionID == session.ID {
 					tab.syncBorrowedConnection()
+				} else if reconnectedSSH {
+					tab.recoverOwnedFrom(session)
 				}
 			}
 		}
