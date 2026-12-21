@@ -614,6 +614,11 @@ func (state *State) popupTypeaheadShortcut(event gfx.KeyEvent, chord keymap.Chor
 	return state.selectTypeaheadKey(event)
 }
 
+func (state *State) canToggleWordWrap(target gfx.ID) bool {
+	session := state.focusedShortcutTerminal(target)
+	return session != nil && !session.term.programOwnsGrid()
+}
+
 // shortcut shares contextual routing between printable and named bindings.
 func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventResult {
 	action := state.workspaceShortcut(chord)
@@ -664,11 +669,8 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	}
 	// A program that owns the grid gets the whole chord, including repeats
 	// and releases, just as the terminal menu disables wrapping for it.
-	if action == shortcutWordWrap && state.modal == modalNone {
-		session := state.focusedShortcutTerminal(event.Target)
-		if session == nil || session.term.programOwnsGrid() {
-			return gfx.EventResult{}
-		}
+	if action == shortcutWordWrap && state.modal == modalNone && !state.canToggleWordWrap(event.Target) {
+		return gfx.EventResult{}
 	}
 	if event.Release {
 		if action == shortcutSelectAll && state.selectAllTerminalSession(event.Target) == nil {

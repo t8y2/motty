@@ -929,3 +929,45 @@ func TestWordWrapShortcut(t *testing.T) {
 		t.Fatal("shortcut consumed the alternate screen's key release")
 	}
 }
+
+func TestWordWrapShortcutResetRestoresUnboundDefault(t *testing.T) {
+	options := freshOptions(t)
+	state := newTestState(t, options)
+	state.openShortcutCapture(shortcutWordWrap)
+	state.Key(gfx.KeyEvent{Key: gfx.KeyF8})
+	if !state.shortcuts.chords.Chord(shortcutWordWrap).Valid() {
+		t.Fatal("could not assign word wrap")
+	}
+	state.openShortcutCapture(shortcutWordWrap)
+	state.Click(hitShortcutCaptureReset)
+	if state.modal != modalNone || state.shortcutError != "" || state.shortcuts.chords.Chord(shortcutWordWrap).Valid() {
+		t.Fatalf("reset did not clear word wrap: %q", state.shortcutError)
+	}
+	if newTestState(t, options).shortcuts.chords.Chord(shortcutWordWrap).Valid() {
+		t.Fatal("word wrap binding returned after restart")
+	}
+}
+
+func TestWordWrapLeavesSuperChordToAlternateScreen(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	shell.say("\x1b[?1049h\x1b[=3u")
+	state.Wake()
+	chord := keymap.Chord{Modifiers: gfx.ModifierMeta | gfx.ModifierShift, Char: 'k'}
+	send := func() string {
+		shell.input = nil
+		for _, release := range []bool{false, true} {
+			key(state, 0, gfx.KeyEvent{Text: "k", Modifiers: chord.Modifiers, Release: release})
+		}
+		return string(shell.input)
+	}
+	want := send()
+	if want == "" {
+		t.Fatal("unbound Super chord did not reach the program")
+	}
+	if _, ok := state.shortcuts.bind(shortcutWordWrap, chord); !ok {
+		t.Fatal("could not bind word wrap")
+	}
+	if got := send(); got != want {
+		t.Fatalf("word wrap changed the program's input from %q to %q", want, got)
+	}
+}
