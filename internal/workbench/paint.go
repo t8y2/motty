@@ -805,6 +805,7 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 			base.OnActivate()
 		}
 		state.windowInactive = false
+		state.activateFileClipboard()
 		state.syncTerminalFocus()
 		if w := state.activeSFTPWindow(); w != nil && state.modal == modalNone {
 			w.activate()
