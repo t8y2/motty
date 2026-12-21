@@ -563,24 +563,17 @@ type Session struct {
 	pendingSecretValue      string
 	pendingCredentialHostID uint32
 	pendingCredentialID     string
-	// passwordSaveChoice keeps the user's "save password" tick across follow-up
-	// rounds of the same keyboard-interactive exchange (e.g. a forced password
-	// change), scoped to the endpoint, role, and attempt.
-	passwordSaveChoice   bool
-	passwordSaveEndpoint sshconn.Endpoint
-	passwordSaveRole     sshconn.EndpointRole
-	passwordSaveAttempt  int
-	term                 *terminal
+	passwordSaveChoice      passwordSaveChoice
+	term                    *terminal
 	// transfer is this terminal's ZMODEM or X/YMODEM transfer. Each session has
 	// its own: the protocol uses that shell's bytes, so another tab can transfer
 	// at the same time. rzsz is an assistant transfer armed here, waiting for
 	// the remote rz or sz.
 	transfer fileTransfer
 	rzsz     *rzszJob
-	// shellRZAvailable is whether the host can run rz, probed once when the
-	// shell opens; shellRZProbed says the probe has answered.
-	shellRZAvailable bool
-	shellRZProbed    bool
+	// shellRZ records the login account's availability, probed when the shell
+	// opens. If unknown, a drop can try rz at a proven prompt in the live shell.
+	shellRZ sshconn.RZAvailability
 	// desk is the remote desktop a VNC tab shows; nil for every other kind.
 	desk    *desktopView
 	version uint64
@@ -654,6 +647,7 @@ type Session struct {
 	railStart     time.Duration // when it set out
 
 	established        bool
+	hasConnectedSSH    bool          // a later successful dial can also recover this host's file workspace
 	establishedAt      time.Duration // when the current connection reached PhaseConnected, to tell a stable link from one that drops at once
 	endedAt            time.Time     // wall-clock time this attempt ended, shown once on the terminal summary line
 	disconnected       bool          // the user ended the connection on purpose; the closed status that follows is not a failure

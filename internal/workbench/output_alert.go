@@ -38,11 +38,18 @@ type terminalOutputAlert struct {
 	promptSeen bool
 }
 
+// terminalOnScreen reports whether the terminal pane is painted this frame:
+// all panes of the active workspace count, including unfocused ones, while
+// connection pages, fullscreen desktops and the settings page cover the rest.
+func (state *State) terminalOnScreen(session *Session) bool {
+	return state.desktopVisible(session) && session.term != nil &&
+		!session.restored && !state.showsProgress(session) && session.desk == nil
+}
+
 // All panes of the active workspace count as viewed, including unfocused ones.
 // Connection pages and fullscreen desktops do not expose the terminal underneath.
 func (state *State) outputTerminalVisible(session *Session) bool {
-	return state.desktopVisible(session) && session.term != nil && session.term.live &&
-		!session.restored && !state.showsProgress(session) && session.desk == nil
+	return state.terminalOnScreen(session) && session.term.live
 }
 
 func (state *State) clearOutputAlerts() {

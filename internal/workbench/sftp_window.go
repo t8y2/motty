@@ -418,22 +418,15 @@ func (w *sftpWindow) activateEntry(side, index int, doubleClick bool) {
 	w.setActiveSide(side)
 	folder.selectRow(index, 0)
 	w.markSideSelectionChanged(side)
-	local := tab.isLocal()
-	if local && doubleClick && w.owner.doubleClickLocalFile(tab.view, entry) {
+	if tab.isLocal() {
+		w.owner.activateLocalEntry(tab.view, entry, doubleClick)
 		return
 	}
+	location := path.Join(folder.path, entry.Name)
 	if entry.IsDir() {
-		location := path.Join(folder.path, entry.Name)
-		if local {
-			location = filepath.Join(folder.path, entry.Name)
-		}
 		w.navigateTab(tab, location)
 	} else {
-		location := path.Join(folder.path, entry.Name)
-		if local {
-			location = filepath.Join(folder.path, entry.Name)
-		}
-		w.owner.openFileWindow(tab.view, location, local)
+		w.owner.openFileWindow(tab.view, location, false)
 	}
 }
 

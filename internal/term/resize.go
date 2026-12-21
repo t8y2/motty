@@ -245,6 +245,60 @@ func (t *Terminal) clearStalePrompt() {
 	t.dropPromptRows()
 }
 
+// notePrintableWrite classifies the first printable text of a Write while a
+// resize is waiting for the shell's prompt repaint. The repaint starts by
+// returning to the prompt's first cell, so text that starts anywhere else is
+// ordinary output and cancels the wait.
+func (t *Terminal) notePrintableWrite() {
+	if !t.promptRedrawTracking {
+		return
+	}
+	t.promptRedrawPrinted = true
+	if !t.promptRedraw || t.promptRedrawWrite {
+		return
+	}
+	row := int(t.promptLine) - 1 - int(t.scrolled)
+	start := t.promptStart
+	if t.promptCol > start && t.cols >= 2 {
+		start = min(start, t.cols-2)
+	}
+	if row < 0 || row >= len(t.main.lines) || t.cy != row || t.pend || t.cx > start {
+		t.promptRedraw = false
+		t.promptRedrawTracking = false
+		return
+	}
+	t.promptRedrawWrite = true
+}
+
+// finishPromptRedraw decides whether the Write that just finished was the
+// shell's repaint of a resized prompt. Control-only Writes before the text are
+// part of that repaint; a later OSC 133 B tail is kept across the boundary.
+func (t *Terminal) finishPromptRedraw(tail bool) {
+	t.promptRedrawTracking = false
+	switch {
+	case t.promptRedrawCommand:
+		t.promptRedraw, t.promptRedrawTail = false, false
+	case t.promptRedraw:
+		switch {
+		case t.promptRedrawWrite || t.promptRedrawReady:
+			t.promptRedrawn = true
+			t.promptRedraw = false
+			t.promptRedrawTail = !t.promptRedrawReady
+		case !t.promptRedrawPrinted:
+			t.promptRedrawn = true
+		default:
+			t.promptRedraw = false
+		}
+	case tail:
+		if t.promptRedrawReady {
+			t.promptRedrawn = true
+		} else if !t.promptRedrawPrinted {
+			t.promptRedrawn = true
+			t.promptRedrawTail = true
+		}
+	}
+}
+
 // capturePromptRows keeps the rows from the prompt at row as the shell drew
 // them and puts display copies in their place. A resize then rebuilds those
 // copies at the new width from the saved rows, so a drag that narrows and

@@ -2007,7 +2007,7 @@ func (state *State) queueSFTPDownloads(view *sftpView, requests []sftpDownloadRe
 				request.target, err = sftpclient.CaptureDownloadTarget(request.localPath, info)
 			}
 			if err != nil {
-				view.errorText = fmt.Sprintf(state.messages.SFTPErrorFmt, err)
+				view.errorText = state.formatSFTPError(err)
 				return 0
 			}
 		}
@@ -3740,11 +3740,13 @@ func (state *State) pumpSFTP(session *Session) {
 						view.recordTransferTargetDir(dir)
 						noteBatchDir(dir)
 					}
+				} else if result.Skipped.Files > 0 {
+					view.status = state.messages.Transfers.Skipped
 				} else {
 					view.status = fmt.Sprintf(state.messages.SFTPDownloadedFmt, formatBytes(result.Bytes), result.LocalPath)
 				}
 				state.refreshSFTPTransfers(view)
-				if result.Operation == sftpclient.OperationDownload && result.Err == nil {
+				if result.Operation == sftpclient.OperationDownload && result.Err == nil && result.Skipped.Files == 0 {
 					state.refreshLocalViewsForDownload(result.LocalPath)
 				}
 				state.applyPendingTransferConflicts(view, 0)
@@ -4200,6 +4202,9 @@ func (state *State) formatSFTPError(err error) string {
 	if err == nil {
 		return ""
 	}
+	if errors.Is(err, sftpclient.ErrDownloadDirectory) {
+		return fmt.Sprintf(state.messages.SFTPErrorFmt, state.messages.SFTPErrDownloadDirectory)
+	}
 	if errors.Is(err, sftpclient.ErrDestinationExists) || errors.Is(err, os.ErrExist) {
 		return fmt.Sprintf(state.messages.SFTPErrorFmt, state.messages.SFTPErrDirectoryExists)
 	}
@@ -4555,9 +4560,7 @@ func (state *State) sftpRowPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 	view.cancelPanelDrag()
 	folder.selectRow(index, 0)
 	if view.local {
-		if !state.doubleClickLocalFile(view, folder.rows[index].entry) {
-			state.openLocalSelected(view)
-		}
+		state.activateLocalEntry(view, folder.rows[index].entry, true)
 	} else {
 		state.openSelectedSFTP(view)
 	}
