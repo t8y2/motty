@@ -58,8 +58,10 @@ type AIPanelMessages struct {
 	RunUsageIncomplete      string
 	RunUsageConversationFmt string
 
-	ModeAsk   string
-	ModeAgent string
+	ModeAsk     string
+	ModeAskOnly string
+	ModeAskDesc string
+	ModeAgent   string
 	// What the mode switch in the message box does when clicked, for each state.
 	ModeHintAsk   string
 	ModeHintAgent string
@@ -67,10 +69,14 @@ type AIPanelMessages struct {
 	SetupModel   string
 	SetupSummary string
 
-	ModelChooseFmt string // the model chip: the model and what pressing it does
-	ModelSettings  string // the chip menu's shortcut to the settings' model page
-	ResizePanel    string // the name of the edge that changes the panel's width
-	ResizeComposer string // and of the one that changes the message box's height
+	ModelChooseFmt    string // the model chip: the model and what pressing it does
+	ModelSettings     string // the chip menu's shortcut to the settings' model page
+	ModelSearchPH     string
+	ModelReasoningTag string
+	ModelStandardTag  string
+	ModelPickerBack   string
+	ResizePanel       string // the name of the edge that changes the panel's width
+	ResizeComposer    string // and of the one that changes the message box's height
 
 	InputLabel          string
 	InputPlaceholder    string
@@ -80,8 +86,13 @@ type AIPanelMessages struct {
 
 	// Files and pictures attached to a message. The Fmt strings take the file's
 	// name first.
+	ComposerAdd              string
+	ComposerMention          string
+	ComposerMentionDesc      string
 	Attach                   string // the paperclip: its name and tooltip
+	AttachDesc               string
 	Upload                   string
+	UploadDesc               string
 	UploadPickerTitle        string
 	UploadNeedsAgent         string
 	AttachPickerTitle        string
@@ -174,6 +185,7 @@ type AIPanelMessages struct {
 
 	ReasoningEffort     string
 	ReasoningEffortHint string
+	ReasoningReset      string
 	ReasoningNone       string
 	ReasoningMinimal    string
 	ReasoningLow        string

@@ -13,7 +13,6 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/markdown"
 	"github.com/vivaui/viva/ui"
-	"motty/internal/ai/agent"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/risk"
 	"motty/internal/ai/store"
@@ -74,7 +73,6 @@ func aiPanelScope() gfx.Scope {
 // its body, so the body's view reads the values instead of measuring them again.
 type aiPanelPageScratch struct {
 	boxHeight, composerBarHeight float32
-	wrapComposerOptions          bool
 	showSetup                    bool
 	setupLabel, setupSummary     string
 }
@@ -714,15 +712,11 @@ func (state *State) paintAIPanel(canvas *gfx.Canvas, size gfx.Size) {
 // models or levels are gone paints nothing, so it is not open then either.
 func (state *State) aiMenuOpen() bool {
 	panel := &state.ai.panel
-	if panel.reasoningMenu {
-		if _, levels, ok := state.aiCurrentModelReasoning(); ok && len(levels) > 0 {
-			return true
-		}
+	if panel.addMenu {
+		return true
 	}
-	if panel.autoMenu && state.ai.mode != agent.ModeAsk {
-		if _, has := state.aiModelText(); has {
-			return true
-		}
+	if panel.autoMenu {
+		return true
 	}
 	if panel.modelMenu {
 		if _, has := state.aiModelText(); has {
