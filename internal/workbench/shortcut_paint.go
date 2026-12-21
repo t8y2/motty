@@ -69,6 +69,8 @@ func (state *State) shortcutActionLabel(action shortcutAction) string {
 		return messages.History.Title
 	case shortcutClearScreen:
 		return messages.ShortcutClearScreen
+	case shortcutWordWrap:
+		return messages.Tools.MenuWordWrap
 	case shortcutCompletion:
 		return messages.Completion.Open
 	case shortcutSnippetPicker:
@@ -109,7 +111,12 @@ func (state *State) clickShortcutCapture(id gfx.ID) {
 			return
 		}
 		defaults := defaultShortcuts()
-		state.captureShortcut(gfx.KeyEvent{}, defaults.chords.Chord(state.shortcutCapture))
+		chord := defaults.chords.Chord(state.shortcutCapture)
+		if !chord.Valid() {
+			state.clearShortcut(state.shortcutCapture)
+			return
+		}
+		state.captureShortcut(gfx.KeyEvent{}, chord)
 	case hitShortcutCaptureDelete:
 		if state.globalShortcutCapture {
 			state.clearGlobalToggleShortcut()

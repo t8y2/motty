@@ -887,3 +887,87 @@ func TestMigrationGivesSelectAllTheChordTheAssistantLeaves(t *testing.T) {
 		t.Fatalf("a custom Assistant chord was migrated away to %s", chordLabel(got))
 	}
 }
+
+func TestWordWrapShortcut(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	action := shortcutActionFromString("word_wrap")
+	if action == shortcutNone || state.shortcutActionLabel(action) != state.messages.Tools.MenuWordWrap {
+		t.Fatal("word wrap missing from shortcut settings")
+	}
+	if state.shortcuts.chords.Chord(action).Valid() {
+		t.Fatal("word wrap should leave existing terminal chords alone by default")
+	}
+	chord := keymap.Chord{Modifiers: keymap.Primary | gfx.ModifierShift, Char: 'k'}
+	if conflict, ok := state.shortcuts.bind(action, chord); !ok {
+		t.Fatalf("could not bind word wrap: %v", conflict)
+	}
+	restored := restoreShortcuts(state.snapshot().Shortcuts)
+	if restored.actionFor(chord) != action {
+		t.Fatal("word wrap binding lost on restore")
+	}
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	event := gfx.KeyEvent{Target: state.activeTerminalFocusHit(), Modifiers: chord.Modifiers, Text: string(chord.Char)}
+	if !state.Shortcut(event).Handled || !state.terminalWordWrapOff || !session.term.unwrapped.enabled {
+		t.Fatal("shortcut did not disable word wrap")
+	}
+	event.Repeat = true
+	state.Shortcut(event)
+	if !state.terminalWordWrapOff {
+		t.Fatal("holding the shortcut toggled wrapping twice")
+	}
+	event.Repeat = false
+	if !state.Shortcut(event).Handled || state.terminalWordWrapOff || session.term.unwrapped.enabled {
+		t.Fatal("shortcut did not restore word wrap")
+	}
+	shell.say("\x1b[?1049h")
+	state.Wake()
+	if state.Shortcut(event).Handled || state.terminalWordWrapOff {
+		t.Fatal("shortcut took over the alternate screen")
+	}
+	event.Release = true
+	if state.Shortcut(event).Handled {
+		t.Fatal("shortcut consumed the alternate screen's key release")
+	}
+}
+
+func TestWordWrapShortcutResetRestoresUnboundDefault(t *testing.T) {
+	options := freshOptions(t)
+	state := newTestState(t, options)
+	state.openShortcutCapture(shortcutWordWrap)
+	state.Key(gfx.KeyEvent{Key: gfx.KeyF8})
+	if !state.shortcuts.chords.Chord(shortcutWordWrap).Valid() {
+		t.Fatal("could not assign word wrap")
+	}
+	state.openShortcutCapture(shortcutWordWrap)
+	state.Click(hitShortcutCaptureReset)
+	if state.modal != modalNone || state.shortcutError != "" || state.shortcuts.chords.Chord(shortcutWordWrap).Valid() {
+		t.Fatalf("reset did not clear word wrap: %q", state.shortcutError)
+	}
+	if newTestState(t, options).shortcuts.chords.Chord(shortcutWordWrap).Valid() {
+		t.Fatal("word wrap binding returned after restart")
+	}
+}
+
+func TestWordWrapLeavesSuperChordToAlternateScreen(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	shell.say("\x1b[?1049h\x1b[=3u")
+	state.Wake()
+	chord := keymap.Chord{Modifiers: gfx.ModifierMeta | gfx.ModifierShift, Char: 'k'}
+	send := func() string {
+		shell.input = nil
+		for _, release := range []bool{false, true} {
+			key(state, 0, gfx.KeyEvent{Text: "k", Modifiers: chord.Modifiers, Release: release})
+		}
+		return string(shell.input)
+	}
+	want := send()
+	if want == "" {
+		t.Fatal("unbound Super chord did not reach the program")
+	}
+	if _, ok := state.shortcuts.bind(shortcutWordWrap, chord); !ok {
+		t.Fatal("could not bind word wrap")
+	}
+	if got := send(); got != want {
+		t.Fatalf("word wrap changed the program's input from %q to %q", want, got)
+	}
+}

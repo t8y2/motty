@@ -337,6 +337,7 @@ func (state *State) declareTerminalMenu() {
 		ID: hitTerminalMenuWordWrap, Label: messages.Tools.MenuWordWrap, Icon: icon(iconWrapText), Kind: components.ContextMenuCheckbox,
 		Checked: !session.term.unwrapped.enabled, Disabled: session.term.programOwnsGrid(),
 	})
+	rows.chord(chord(shortcutWordWrap))
 	// The gutter beside the columns is one window-wide choice, so its two halves
 	// are checkboxes that keep whatever the other half asks for.
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuGutterNumbers, Label: messages.Tools.MenuGutterNumbers, Icon: icon(iconListTree), Kind: components.ContextMenuCheckbox, Checked: state.terminalGutter.numbers()})
