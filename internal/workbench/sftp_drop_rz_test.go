@@ -14,6 +14,7 @@ import (
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/sshconn"
 	"motty/internal/term"
 	"motty/internal/zmodem"
 )
@@ -23,13 +24,15 @@ import (
 func terminalRZFixture(t *testing.T, dir string, rzAvailable bool) (*State, *Session, *fakeShell, *workbenchSFTPRemote) {
 	t.Helper()
 	state, session, fake, remote := openTestSFTP(t)
+	availability := sshconn.RZMissing
+	if rzAvailable {
+		availability = sshconn.RZAvailable
+	}
 	fake.mu.Lock()
-	fake.rzAvailable = rzAvailable
+	fake.rzAvailability = availability
 	fake.mu.Unlock()
 	state.probeShellRZ(session)
-	waitUntil(t, state, "the rz probe", func() bool {
-		return session.shellRZProbed && session.shellRZAvailable == rzAvailable
-	})
+	waitUntil(t, state, "the rz probe", func() bool { return session.shellRZ == availability })
 	tr := session.term
 	tr.integrated = true
 	tr.commandReporting = true
@@ -574,15 +577,18 @@ func TestTerminalDropFallsBackToSFTP(t *testing.T) {
 func terminalGatewayRZFixture(t *testing.T, prompt string) (*State, *Session, *fakeShell, *workbenchSFTPRemote) {
 	t.Helper()
 	state, session, fake, remote := openTestSFTP(t)
+	shell := settleGatewayDropPrompt(t, state, session, fake, prompt)
+	return state, session, shell, remote
+}
+
+func settleGatewayDropPrompt(t *testing.T, state *State, session *Session, fake *fakeConn, prompt string) *fakeShell {
+	t.Helper()
 	fake.mu.Lock()
-	fake.rzAvailable = false
-	fake.rzProbeUnknown = true
+	fake.rzAvailability = sshconn.RZUnknown
 	fake.mu.Unlock()
 	session.serverVersion = "SSH-2.0-JumpServer"
 	state.probeShellRZ(session)
-	waitUntil(t, state, "the rz probe", func() bool {
-		return session.shellRZProbed
-	})
+	waitUntil(t, state, "the rz probe", func() bool { return session.shellRZ == sshconn.RZUnknown })
 	tr := session.term
 	tr.integrated = false
 	tr.commandReporting = false
@@ -597,7 +603,7 @@ func terminalGatewayRZFixture(t *testing.T, prompt string) (*State, *Session, *f
 	if !state.terminalDropShellReady(session, false) && prompt != "Opt> " && prompt != "[Host]> " {
 		t.Fatalf("gateway fixture did not settle at %q", prompt)
 	}
-	return state, session, shell, remote
+	return shell
 }
 
 func TestGatewayDropUsesRZAtAssetShellPrompt(t *testing.T) {
@@ -658,7 +664,9 @@ func TestGatewayDropAfterSudoUsesRZ(t *testing.T) {
 }
 
 func TestGatewayDropAtMenuDoesNotTypeRZOrUseSFTP(t *testing.T) {
-	state, session, shell, remote := terminalGatewayRZFixture(t, "[Host]> ")
+	state, _, fake, _ := liveSession(t)
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	shell := settleGatewayDropPrompt(t, state, session, fake, "[Host]> ")
 	local := filepath.Join(t.TempDir(), "menu.txt")
 	if err := os.WriteFile(local, []byte("menu"), 0o600); err != nil {
 		t.Fatal(err)
@@ -674,7 +682,7 @@ func TestGatewayDropAtMenuDoesNotTypeRZOrUseSFTP(t *testing.T) {
 	if contains(texts, state.messages.Tools.DropChooseSFTPFolder) {
 		t.Fatal("gateway menu still pointed at login-account SFTP")
 	}
-	if !contains(texts, state.messages.Tools.DropGatewayNeedShell) {
+	if !contains(texts, state.messages.Tools.DropNeedShellPrompt) {
 		t.Fatal("gateway menu did not ask for the asset shell")
 	}
 	if !state.FileDrop(terminalFileDropEvent(t, state, session, local)).Handled {
@@ -683,11 +691,44 @@ func TestGatewayDropAtMenuDoesNotTypeRZOrUseSFTP(t *testing.T) {
 	if extra := typedAfter(before, shell.typed()); extra != "" {
 		t.Fatalf("gateway menu received %q", extra)
 	}
-	if len(session.files.transfers) != 0 || len(remoteFileContent(remote, "/home/test/menu.txt")) != 0 {
-		t.Fatal("gateway menu drop started an SFTP upload")
+	if session.files != nil {
+		t.Fatal("gateway menu drop opened SFTP")
 	}
-	if len(state.fileNotices.items) == 0 || state.fileNotices.items[len(state.fileNotices.items)-1].detail != state.messages.Tools.DropGatewayNeedShell {
+	if len(state.fileNotices.items) == 0 || state.fileNotices.items[len(state.fileNotices.items)-1].detail != state.messages.Tools.DropNeedShellPrompt {
 		t.Fatal("gateway menu drop did not explain that the asset shell is required")
+	}
+}
+
+func TestGatewayDropReportsWhyAReadyShellCannotUpload(t *testing.T) {
+	for _, rzOff := range []bool{false, true} {
+		t.Run(fmt.Sprintf("rz disabled=%v", rzOff), func(t *testing.T) {
+			state, _, fake, _ := liveSession(t)
+			session, _ := state.sessionByIDPointer(state.activeSessionID)
+			shell := settleGatewayDropPrompt(t, state, session, fake, "[rocky@r2-test data]$ ")
+			state.sftpDropRZOff = rzOff
+			target := t.TempDir()
+			want := state.messages.Tools.DropRZSelection
+			if rzOff {
+				target = filepath.Join(target, "off.txt")
+				if err := os.WriteFile(target, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				want = state.messages.Tools.DropEnableRZ
+			}
+			before := shell.typed()
+			if !dropFilesOnTerminal(t, state, session, target).Handled {
+				t.Fatal("the drop was ignored")
+			}
+			if len(state.fileNotices.items) == 0 {
+				t.Fatal("the drop did not explain why it could not upload")
+			}
+			if got := state.fileNotices.items[len(state.fileNotices.items)-1].detail; got != want {
+				t.Fatalf("notice = %q, want %q", got, want)
+			}
+			if extra := typedAfter(before, shell.typed()); extra != "" || session.files != nil {
+				t.Fatalf("the drop started an upload: typed=%q files open=%t", extra, session.files != nil)
+			}
+		})
 	}
 }
 

@@ -814,7 +814,9 @@ type ToolsMessages struct {
 	DropTerminalUploadFmt           string
 	DropShellFolder                 string
 	DropChooseSFTPFolder            string
-	DropGatewayNeedShell            string
+	DropNeedShellPrompt             string
+	DropEnableRZ                    string
+	DropRZSelection                 string
 	DropTerminalDoneFmt             string
 	DropTerminalFailedFmt           string
 	DropRZNotStarted                string

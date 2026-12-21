@@ -123,27 +123,34 @@ func (conn *Conn) ProbeUserShell(ctx context.Context, user string) string {
 	return shell
 }
 
-// RZProbeKnown reports whether ProbeRZ can ask the login account. A gateway
-// banner, a host confined to its interactive session, or a remembered refusal
-// cannot, so a false ProbeRZ there means "unknown", not "rz is missing".
-func (conn *Conn) RZProbeKnown() bool {
-	return !conn.commandSessionsDisabled() && standardImplementation(conn.Status().ServerVersion)
-}
+// RZAvailability is the outcome of asking the login account about rz.
+type RZAvailability uint8
 
-// ProbeRZ reports whether the server has rz on the login account's path. It is
-// an optional command probe: a host confined to its interactive session, a
-// remembered refusal or a banner that is not a standard server answers false
-// without sending it.
-func (conn *Conn) ProbeRZ(ctx context.Context) bool {
-	if !conn.RZProbeKnown() {
-		return false
+const (
+	RZNotProbed RZAvailability = iota
+	RZUnknown
+	RZMissing
+	RZAvailable
+)
+
+// ProbeRZ reports whether rz is on the login account's path. RZUnknown means
+// there was no answer, for instance when a gateway refuses command sessions.
+func (conn *Conn) ProbeRZ(ctx context.Context) RZAvailability {
+	if conn.commandSessionsDisabled() || !standardImplementation(conn.Status().ServerVersion) {
+		return RZUnknown
 	}
 	probes := conn.probeState()
 	probes.begin()
 	_, err := conn.RunCommand(ctx, shellRZProbe, 256)
 	failure, answered := probeOutcome(ctx, conn.ctx, err)
 	conn.endProbeCommand(failure, answered)
-	return err == nil
+	if err == nil {
+		return RZAvailable
+	}
+	if answered {
+		return RZMissing
+	}
+	return RZUnknown
 }
 
 // IntegrationArgs is how a shell of this machine starts with directory and
