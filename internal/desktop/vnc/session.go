@@ -474,22 +474,30 @@ func (session *Session) SetClipboard(text string) error {
 
 // SetClipboardSharing turns the clipboard exchange on or off while the session
 // runs. Turning it off drops what the server copied here and stops offering the
-// local clipboard; turning it on takes the server's next copy.
+// local clipboard. Turning it on requests the server's current text.
 func (session *Session) SetClipboardSharing(shared bool) {
-	session.mu.Lock()
-	session.sharing = shared
-	if !shared {
-		session.remote, session.hasText = "", false
-	}
-	session.mu.Unlock()
 	if shared {
+		session.ShareNextClipboardCopy()
 		// What the remote copied while the exchange was off is still on its
 		// clipboard; ask for it now instead of waiting for the next copy.
 		_ = session.client.RequestClipboard()
 		return
 	}
+	session.mu.Lock()
+	session.sharing = false
+	session.remote, session.hasText = "", false
+	session.mu.Unlock()
 	// A server that asks for the last text afterwards must find nothing.
 	session.client.ClearClipboard()
+}
+
+// ShareNextClipboardCopy drops queued text and accepts new copies without
+// fetching an older one.
+func (session *Session) ShareNextClipboardCopy() {
+	session.mu.Lock()
+	session.sharing = true
+	session.remote, session.hasText = "", false
+	session.mu.Unlock()
 }
 
 func (session *Session) clipboardShared() bool {

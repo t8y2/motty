@@ -2,10 +2,12 @@ package remotestats
 
 import (
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -233,5 +235,64 @@ func TestDeviceConsolePublishesPartialReadingWhenAProbeEnds(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("no partial reading")
+	}
+}
+
+type comwareOpener struct {
+	prompt  string
+	answers map[string]string
+	dropAt  string
+}
+
+func (o comwareOpener) OpenConsole(context.Context) (io.ReadWriteCloser, error) {
+	return newTestConsole(o.prompt, o.answers, o.dropAt), nil
+}
+
+func TestDeviceConsoleDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*comwareOpener)
+		want   DeviceDiagnostics
+		err    error
+	}{
+		{"complete", func(*comwareOpener) {}, DeviceDiagnostics{}, nil},
+		{"prompt", func(o *comwareOpener) { o.prompt = "private banner" }, DeviceDiagnostics{Prompt: DeviceTimeout}, ErrUnsupported},
+		{"paging", func(o *comwareOpener) { delete(o.answers, "screen-length disable") }, DeviceDiagnostics{Paging: DeviceTimeout}, ErrUnsupported},
+		{"first command", func(o *comwareOpener) { delete(o.answers, "display cpu-usage") }, DeviceDiagnostics{CPU: DeviceTimeout}, ErrStalled},
+		{"output limit", func(o *comwareOpener) {
+			o.answers["display cpu-usage"] = strings.Repeat("x", deviceOutputLimit+1)
+		}, DeviceDiagnostics{CPU: DeviceOutputLimit}, ErrMalformed},
+		{"session ended", func(o *comwareOpener) { o.dropAt = "display cpu-usage" }, DeviceDiagnostics{CPU: DeviceEnded}, ErrEnded},
+		{"empty and unrecognized", func(o *comwareOpener) {
+			o.answers["display cpu-usage"] = "  "
+			o.answers["display memory"] = "private response"
+			o.answers["display interface"] = ""
+		}, DeviceDiagnostics{CPU: DeviceEmpty, Memory: DeviceUnrecognized, Interfaces: DeviceEmpty}, ErrUnsupported},
+		{"late timeout", func(o *comwareOpener) { delete(o.answers, "display interface") }, DeviceDiagnostics{Interfaces: DeviceTimeout}, nil},
+		{"empty memory", func(o *comwareOpener) { o.answers["display memory"] = "" }, DeviceDiagnostics{Memory: DeviceEmpty}, nil},
+		{"missing memory", func(o *comwareOpener) { o.answers["display memory"] = "private response" }, DeviceDiagnostics{Memory: DeviceUnrecognized}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				opener := comwareOpener{prompt: "\r\n<H3C>", answers: map[string]string{
+					"screen-length disable": "",
+					"display cpu-usage":     comwareV7CPU,
+					"display memory":        comwareV7Memory,
+					"display interface":     comwareV7Interfaces,
+				}}
+				tc.change(&opener)
+				worker := StartDeviceConsole(opener, nil, DeviceComware, 1)
+				defer worker.Close()
+				got := <-worker.Results()
+				if !errors.Is(got.Err, tc.err) || got.Device != tc.want {
+					t.Fatalf("got %+v, %v; want %+v, %v", got.Device, got.Err, tc.want, tc.err)
+				}
+				if tc.err == nil && (got.Sample.CPUUnavailable || got.Sample.CPUPercent != 11 ||
+					(got.Sample.MemoryTotalBytes == 0) != (tc.want.Memory != 0) ||
+					got.Sample.NetworkUnavailable != (tc.want.Interfaces != 0)) {
+					t.Fatalf("wrong available readings: %+v", got.Sample)
+				}
+			})
+		})
 	}
 }

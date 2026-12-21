@@ -87,6 +87,7 @@ type RemoteStart struct {
 	MaxHistoryBytes    int             `json:"maxHistoryBytes,omitempty"`
 	Temperature        *float64        `json:"temperature,omitempty"`
 	RedactToolResults  bool            `json:"redactToolResults,omitempty"`
+	Tools              []string        `json:"tools,omitempty"`
 }
 
 // RemoteClientMessage is a message from the browser page to the relay on the

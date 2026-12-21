@@ -7,6 +7,7 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -448,4 +449,54 @@ func abs(value int) int {
 		return -value
 	}
 	return value
+}
+
+// VNC types pasted text as key events. A modifier already sent to the
+// server must be up for the text, then down again until the user lets go.
+func TestVNCPasteModifiers(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		modifier gfx.Key
+		paste    gfx.KeyEvent
+		sym      string
+	}{
+		{"CtrlV", gfx.KeyControlLeft, gfx.KeyEvent{Text: "v", Modifiers: gfx.ModifierControl}, "ffe3"},
+		{"RightCtrlV", gfx.KeyControlRight, gfx.KeyEvent{Text: "v", Modifiers: gfx.ModifierControl}, "ffe3"},
+		{"ShiftInsert", gfx.KeyShiftLeft, gfx.KeyEvent{Key: gfx.KeyInsert, Modifiers: gfx.ModifierShift}, "ffe1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := startVNCFixture(t, "secret")
+			state, session := vncState(t, fixture)
+			connectDesktop(t, state, session, "secret")
+			state.options.ClipboardText = func() (string, error) { return "a", nil }
+			target := hitTerminalList.At(int(session.ID))
+			mod := gfx.KeyEvent{Target: target, Key: tc.modifier, Modifiers: tc.paste.Modifiers}
+			state.Key(mod)
+			// Paste twice without releasing the modifier. Exercise the raw
+			// Ctrl+V route as well as the application's shortcut handler.
+			for range 2 {
+				key := tc.paste
+				key.Target = target
+				if tc.modifier == gfx.KeyControlRight || !state.Shortcut(key).Handled {
+					state.Key(key)
+				}
+				key.Release = true
+				state.Key(key)
+			}
+			mod.Release = true
+			state.Key(mod)
+			state.Key(gfx.KeyEvent{Target: target, Text: "x"})
+			state.Key(gfx.KeyEvent{Target: target, Text: "x", Release: true})
+
+			waitUntil(t, state, "the key after paste", func() bool {
+				keys := keySyms(fixture.got())
+				return len(keys) > 0 && keys[len(keys)-1] == "up 78"
+			})
+			down, up := "down "+tc.sym, "up "+tc.sym
+			want := []string{down, up, "down 61", "up 61", down, up, "down 61", "up 61", down, up, "down 78", "up 78"}
+			if got := keySyms(fixture.got()); !slices.Equal(got, want) {
+				t.Fatalf("VNC keys = %v, want %v", got, want)
+			}
+		})
+	}
 }

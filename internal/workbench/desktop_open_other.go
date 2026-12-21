@@ -51,10 +51,13 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 		address = net.JoinHostPort("127.0.0.1", strconv.Itoa(int(host.Port)))
 	}
 	options := desktop.Options{
-		AskPassword: request.Ask, Notify: request.Notify, Clipboard: false, Encrypted: request.Tunnel != nil,
+		// The channel follows the host's sharing switch; which window offers
+		// and takes clipboard content is decided by keyboard ownership.
+		AskPassword: request.Ask, Notify: request.Notify, Clipboard: host.Clipboard, Encrypted: request.Tunnel != nil,
 		ColorDepth: host.ColorDepth, LockKeys: request.LockKeys,
 	}
 	if host.Protocol == protocolRDP {
+		options.DirectTCP = request.Tunnel == nil && request.Direct == nil && !request.Proxy.Uses(address)
 		options.Username, options.Domain = rdpAccount(host.User)
 		options.Audio = !host.NoAudio && desktopAudioOutputAvailable() // silent only when the host asked for it
 		options.Microphone = host.Microphone && desktopMicrophoneAvailable()

@@ -45,6 +45,47 @@ type ConsoleOpener interface {
 	OpenConsole(context.Context) (io.ReadWriteCloser, error)
 }
 
+// DeviceDiagnostics keeps the reason for each failed step separate from the
+// worker's retry policy. Never carry console output or SSH error text here.
+type DeviceDiagnostics struct {
+	Console, Prompt, Paging DeviceFailure
+	CPU, Memory, Interfaces DeviceFailure
+}
+
+// DeviceFailure is zero for a step that succeeded or was not attempted.
+type DeviceFailure uint8
+
+const (
+	DeviceOpenFailed DeviceFailure = iota + 1
+	DeviceRefused
+	DeviceTimeout
+	DeviceEnded
+	DeviceOutputLimit
+	DeviceEmpty
+	DeviceUnrecognized
+)
+
+func deviceFailure(err error) DeviceFailure {
+	switch {
+	case errors.Is(err, ErrStalled), errors.Is(err, context.DeadlineExceeded):
+		return DeviceTimeout
+	case errors.Is(err, ErrEnded), errors.Is(err, io.EOF):
+		return DeviceEnded
+	case errors.Is(err, ErrMalformed):
+		// The console reader reports ErrMalformed only at its byte limit.
+		return DeviceOutputLimit
+	default:
+		return DeviceOpenFailed
+	}
+}
+
+func deviceParseFailure(output []byte) DeviceFailure {
+	if len(bytes.TrimSpace(output)) == 0 {
+		return DeviceEmpty
+	}
+	return DeviceUnrecognized
+}
+
 // The device sampler reads three commands in a row over one CLI session. The
 // limits bound a device that answers slowly or prints without end rather than
 // letting one reading hang the monitor.
@@ -121,14 +162,14 @@ func (worker *Worker) runDevice(interval time.Duration) {
 			return
 		}
 		if console == nil {
-			opened, err := openDeviceConsole(worker.ctx, worker.opener, worker.vendor)
+			opened, diagnostics, err := openDeviceConsole(worker.ctx, worker.opener, worker.vendor)
 			if err != nil {
 				if worker.ctx.Err() != nil {
 					return
 				}
 				failures++
 				if failures >= deviceOpenAttempts {
-					worker.publish(Result{Err: deviceOpenFailure(err)})
+					worker.publish(Result{Err: deviceOpenFailure(err), Device: diagnostics})
 					return
 				}
 				if !waitDeviceInterval(worker.ctx, interval) {
@@ -138,44 +179,21 @@ func (worker *Worker) runDevice(interval time.Duration) {
 			}
 			console = opened
 		}
-		sample, details, parsed, err := readDevice(worker.ctx, console, worker.vendor, worker.metrics)
-		if err != nil {
+		result, parsed, err := readDevice(worker.ctx, console, worker.vendor, worker.metrics)
+		if err != nil || parsed == 0 {
 			console.Close()
 			console = nil
 			if worker.ctx.Err() != nil {
 				return
 			}
-			if parsed > 0 {
-				// The console can no longer be trusted after a probe failed,
-				// but the metrics read before it are still real: publish them
-				// with the failed probe shown unavailable instead of blanking
-				// the whole panel.
-				failures = 0
-				worker.publish(Result{Sample: sample, Details: &details})
-				if !waitDeviceInterval(worker.ctx, interval) {
-					return
-				}
-				continue
-			}
-			failures++
-			if failures >= deviceOpenAttempts {
-				worker.publish(Result{Err: err})
-				return
-			}
-			if !waitDeviceInterval(worker.ctx, interval) {
-				return
-			}
-			continue
 		}
 		if parsed == 0 {
-			// A device that answers every probe with something no vendor
-			// prints is not one the monitor can read. Give a busy device a few
-			// tries before saying so.
-			console.Close()
-			console = nil
 			failures++
 			if failures >= deviceOpenAttempts {
-				worker.publish(Result{Err: ErrUnsupported})
+				if err == nil {
+					err = ErrUnsupported
+				}
+				worker.publish(Result{Err: err, Device: result.Device})
 				return
 			}
 			if !waitDeviceInterval(worker.ctx, interval) {
@@ -183,8 +201,10 @@ func (worker *Worker) runDevice(interval time.Duration) {
 			}
 			continue
 		}
+		// A failed command invalidates the console, not earlier readings.
+		// Keep the failure beside those readings without terminating the worker.
 		failures = 0
-		worker.publish(Result{Sample: sample, Details: &details})
+		worker.publish(result)
 		if !waitDeviceInterval(worker.ctx, interval) {
 			return
 		}
@@ -215,42 +235,49 @@ func waitDeviceInterval(ctx context.Context, interval time.Duration) bool {
 // readDevice runs the vendor's probes and turns their output into one reading.
 // parsed counts the probes that produced a figure; a device that produced none
 // is not sampled as an empty host.
-func readDevice(ctx context.Context, console *consoleSession, vendor DeviceVendor, metrics Metrics) (Sample, Details, int, error) {
+func readDevice(ctx context.Context, console *consoleSession, vendor DeviceVendor, metrics Metrics) (Result, int, error) {
 	commands, ok := commandsFor(vendor)
 	if !ok {
-		return Sample{}, Details{}, 0, ErrUnsupported
+		return Result{}, 0, ErrUnsupported
 	}
-	sample := Sample{CPUUnavailable: true, NetworkUnavailable: true}
-	details := Details{LoadUnavailable: true}
+	result := Result{Sample: Sample{CPUUnavailable: true, NetworkUnavailable: true}, Details: &Details{LoadUnavailable: true}}
+	sample := &result.Sample
 	parsed := 0
 	if metrics&CPU != 0 {
 		output, err := console.command(ctx, commands.cpu, deviceCommandTimeout, deviceOutputLimit)
 		if err != nil {
-			return sample, details, parsed, err
+			result.Device.CPU = deviceFailure(err)
+			return result, parsed, err
 		}
 		if percent, ok := parseDeviceCPU(vendor, output); ok {
 			sample.CPUPercent, sample.CPUUnavailable = percent, false
 			parsed++
+		} else {
+			result.Device.CPU = deviceParseFailure(output)
 		}
 	}
 	if metrics&Memory != 0 {
 		output, err := console.command(ctx, commands.memory, deviceCommandTimeout, deviceOutputLimit)
 		if err != nil {
-			return sample, details, parsed, err
+			result.Device.Memory = deviceFailure(err)
+			return result, parsed, err
 		}
 		if used, total, ok := parseDeviceMemory(vendor, output); ok {
 			sample.MemoryUsedBytes, sample.MemoryTotalBytes = used, total
 			parsed++
+		} else {
+			result.Device.Memory = deviceParseFailure(output)
 		}
 	}
 	if metrics&NetworkIO != 0 {
 		output, err := console.command(ctx, commands.interfaces, deviceInterfaceTimeout, deviceInterfaceOutputLimit)
 		if err != nil {
-			return sample, details, parsed, err
+			result.Device.Interfaces = deviceFailure(err)
+			return result, parsed, err
 		}
 		networks := parseDeviceInterfaces(vendor, output)
 		if len(networks) > 0 {
-			details.Networks = networks
+			result.Details.Networks = networks
 			var receive, send uint64
 			for _, network := range networks {
 				receive += network.ReceivePerSecond
@@ -259,9 +286,11 @@ func readDevice(ctx context.Context, console *consoleSession, vendor DeviceVendo
 			sample.ReceiveBytesPerSecond, sample.SendBytesPerSecond = receive, send
 			sample.NetworkUnavailable = false
 			parsed++
+		} else {
+			result.Device.Interfaces = deviceParseFailure(output)
 		}
 	}
-	return sample, details, parsed, nil
+	return result, parsed, nil
 }
 
 // consoleSession is one device CLI session and the bytes it has told us since
@@ -274,17 +303,17 @@ type consoleSession struct {
 	prompt string
 }
 
-func openDeviceConsole(ctx context.Context, opener ConsoleOpener, vendor DeviceVendor) (*consoleSession, error) {
+func openDeviceConsole(ctx context.Context, opener ConsoleOpener, vendor DeviceVendor) (*consoleSession, DeviceDiagnostics, error) {
 	conn, err := opener.OpenConsole(ctx)
 	if err != nil {
-		return nil, err
+		return nil, DeviceDiagnostics{Console: deviceFailure(err)}, err
 	}
 	console := &consoleSession{conn: conn, ctx: ctx, chunks: make(chan []byte, 64)}
 	go console.read()
 	prompt, err := console.waitPrompt(vendor)
 	if err != nil {
 		_ = conn.Close()
-		return nil, err
+		return nil, DeviceDiagnostics{Prompt: deviceFailure(err)}, err
 	}
 	console.prompt = prompt
 	// Paging would stop a long interface list at a More prompt in the middle of
@@ -292,9 +321,9 @@ func openDeviceConsole(ctx context.Context, opener ConsoleOpener, vendor DeviceV
 	// view, so a refusal is harmless: the pager itself is answered below.
 	if _, err := console.command(ctx, pagingCommand(vendor), deviceCommandTimeout, deviceOutputLimit); err != nil {
 		_ = conn.Close()
-		return nil, err
+		return nil, DeviceDiagnostics{Paging: deviceFailure(err)}, err
 	}
-	return console, nil
+	return console, DeviceDiagnostics{}, nil
 }
 
 // pagingCommand disables paging for this console's session only; none of these

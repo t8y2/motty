@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"motty/internal/cmdhistory"
+	"motty/internal/completion"
 	"motty/internal/pathcomp"
 
 	"github.com/vivaui/viva/gfx"
@@ -280,15 +281,50 @@ func TestCommandHistoryBeforePathArgument(t *testing.T) {
 			check(command)
 			typeTerminalText(state, " ")
 			state.Wake()
+			// In the argument the directory leads, and the matching command
+			// keeps a row below it even though the directory fills the cap.
 			rows := state.completion.list.candidates
-			if len(rows) != len(entries) || rows[0].Insert != "dir0/" {
-				t.Fatal("expected the directory listing after the space")
+			if len(rows) == 0 || rows[0].Insert != "dir0/" {
+				t.Fatal("expected the directory listing first after the space")
 			}
-			for _, row := range rows {
-				if row.Text == want {
-					t.Fatal("unexpected history row in path argument")
+			history := -1
+			for i, row := range rows {
+				if row.Text == want && command+" "+row.Insert == want {
+					history = i
+				}
+			}
+			if history < 0 {
+				t.Fatalf("missing history completion for %q after the space", want)
+			}
+			for _, row := range rows[history+1:] {
+				if row.Kind == completion.KindPath {
+					t.Fatal("history row placed above a directory row")
 				}
 			}
 		})
 	}
+}
+
+// Without shell integration there is no directory to list, and the history of
+// the command still continues after the space, as it does for any other
+// command (#3609).
+func TestCommandHistoryInPathArgumentWithoutDirectory(t *testing.T) {
+	state, shell, advance := shellSuggestionSession(t)
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	state.history.on = true
+	const want = "less /var/log/syslog"
+	state.history.ghost = map[string][]cmdhistory.Entry{historyKey(session): {{Command: want}}, "": nil}
+	echoShellWithSuggestion(shell, "", "")
+	advance(100 * time.Millisecond)
+	typeTerminalText(state, "less /v")
+	state.Wake()
+	if ctx, ok := pathcomp.Parse("less /v"); !ok || !ctx.Path || ctx.Separate {
+		t.Fatal("expected a path argument")
+	}
+	for _, row := range state.completion.list.candidates {
+		if row.Text == want && "less /v"+row.Insert == want {
+			return
+		}
+	}
+	t.Fatalf("missing history completion in the path argument, rows %+v", state.completion.list.candidates)
 }

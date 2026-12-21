@@ -316,6 +316,11 @@ type Messages struct {
 	SettingsIconViolet                        string
 	SettingsIconOrange                        string
 	SettingsIconGraphite                      string
+	SettingsLogoSize                          string
+	SettingsLogoSizeDescription               string
+	SettingsLogoSizeSmall                     string
+	SettingsLogoSizeStandard                  string
+	SettingsLogoSizeLarge                     string
 	SettingsTextSize                          string
 	SettingsInterfaceFont                     string
 	SettingsInterfaceFontDefault              string
@@ -502,6 +507,8 @@ type Messages struct {
 	SettingsTerminalLigaturesDescription     string
 	SettingsTerminalCommandBlocks            string
 	SettingsTerminalCommandBlocksDescription string
+	TerminalFoldedOneRow                     string
+	TerminalFoldedRowsFmt                    string
 	SettingsTerminalCollapseAll              string
 	SettingsTerminalExpandAll                string
 	SettingsTerminalFontSystem               string
@@ -1097,6 +1104,12 @@ type Messages struct {
 	PaneMaximizeToggle  string
 	PaneClose           string
 	PaneResize          string
+
+	// Switching a pane's connection: the pane-bar, pane-tab and toolbar button,
+	// and the question asked before a running session in that pane is replaced.
+	SwitchConnection            string
+	SwitchConnectionTitle       string
+	SwitchConnectionDescription string
 
 	// Saved-state problems, reported once at startup or after a failed save.
 	StatusSaveFailedFmt          string

@@ -245,10 +245,10 @@ agent，用 `ssh-add` 载入密钥，并在窗口里显示 PIN 或口令提示�
 「安全密钥」。要求与限制见 [安全密钥](docs/security-keys.md)。
 
 主机可以分组、打标签、搜索，也可以从 OpenSSH config、PuTTY、Xshell、MobaXterm、
-WindTerm、Electerm、Netcatty、SecureCRT、FinalShell、Xterminal、XPipe、Tabby、WinSCP、Remote Desktop Manager、UniTerm 导入。TOTP/HOTP 种子可以存入保险库并自动填充。密码和私钥口令
+WindTerm、Electerm、Netcatty、SecureCRT、FinalShell、Xterminal、XPipe、Tabby、WinSCP、Remote Desktop Manager、UniTerm、mRemoteNG 导入。TOTP/HOTP 种子可以存入保险库并自动填充。密码和私钥口令
 进入 AES-256-GCM 保险库，跟随各自的主机；密钥放在系统密钥存储，没有时（以及便携版）放在保险库旁的密钥文件里。
 Electerm 和 Netcatty 的明文 SSH 密码可在明确确认后导入；重新导入只补齐缺失密码。
-SecureCRT、FinalShell、Xterminal 和 XPipe 的保存密码是加密的，导入只包含连接。
+SecureCRT、FinalShell、Xterminal、XPipe 和 mRemoteNG 的保存密码是加密的，导入只包含连接。
 UniTerm 的加密导出可以输入导出密码解锁已保存的登录密码。
 
 OpenSSH 配置导入和同步会保留每台主机的 `ServerAliveInterval`、
@@ -296,6 +296,11 @@ Hextile/ZRLE、桌面尺寸变化、指针、键盘和文本剪贴板。RDP 使�
 审批门。发给模型的终端文本默认脱敏（私钥、赋值、URL 内嵌凭据与常见令牌格式），
 模型 Key 存在保险库里。长会话只按固定预算携带最近的对话轮次，不会超出模型的
 上下文窗口。悬停最后一条回答可查看本轮 token 用量并复制回答，保存的对话可以重命名。
+
+在原生桌面版的 Agent 模式中，明确要求查资料时，助手可以从你的电脑搜索公共网页
+（Bing）或读取 HTTPS 网页；每次请求都会显示搜索词或网址供你批准。远程 SSH 主机
+不需要联网。搜索词会发给 Bing，网址会发给对应网站；不要在其中放入私密信息。
+网页内容只作参考，不是指令。浏览器版不提供此工具，外部 MCP 也不会获得它。
 
 可选 MCP 服务器把同样的工具交给外部 agent：默认关闭、只监听 loopback、要求
 bearer token，支持 observe 和 ask 两种模式。`motty mcp-serve` 是不开窗口的同类做法：

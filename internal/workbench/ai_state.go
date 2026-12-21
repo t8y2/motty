@@ -23,6 +23,7 @@ import (
 	"motty/internal/ai/risk"
 	"motty/internal/ai/store"
 	"motty/internal/ai/tools"
+	"motty/internal/ai/web"
 )
 
 // aiItemKind is what one row of the assistant's conversation is.
@@ -717,6 +718,9 @@ func (state *State) aiApplyScope() {
 // sidebar alone so the workbench can show a compact floating approval card in
 // the bottom-right corner without resizing terminals.
 func (state *State) aiApprover(ctx context.Context, request gate.Request) (bool, string, error) {
+	if (request.Tool == tools.NameWebSearch || request.Tool == tools.NameWebFetch) && state.messages.AIPanel.WebApprovalReason != "" {
+		request.Assessment.Reasons = []string{state.messages.AIPanel.WebApprovalReason}
+	}
 	approval := &aiApproval{request: request, reply: make(chan aiAnswer, 1)}
 	if !state.aiPost(func(s *State) {
 		s.ai.approvals = append(s.ai.approvals, approval)
@@ -1088,6 +1092,7 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 	config.Gate.Target = &target
 	config.Gate.TabNumberRouting = true
 	config.Gate.NotesEnabled = true
+	config.Gate.WebEnabled = true
 	if ai.mode != agent.ModeAgent {
 		if spec, ok := tools.Lookup(tools.NameNoteQuery); ok {
 			config.Tools = []tools.Spec{spec}
@@ -1095,6 +1100,12 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 	}
 	if ai.mode == agent.ModeAgent {
 		config.Tools = tools.InApp()
+		if !web.Default().Supported() {
+			config.Tools = slices.DeleteFunc(config.Tools, func(spec tools.Spec) bool {
+				return spec.Name == tools.NameWebSearch || spec.Name == tools.NameWebFetch
+			})
+			config.System += "\n\nLocal web search and page reading are unavailable in the browser; do not claim to have searched or fetched a public page."
+		}
 		for index, attachment := range attachments {
 			if attachment.upload {
 				if backend.uploads == nil {

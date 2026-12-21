@@ -36,11 +36,18 @@ var (
 )
 
 func (state *State) openConnectPicker() {
+	state.openConnectPickerFor(0)
+}
+
+// openConnectPickerFor opens the picker; a non-zero switchSession makes it
+// choose what replaces that session (see switch_connection.go) instead of
+// what a new tab connects to.
+func (state *State) openConnectPickerFor(switchSession uint32) {
 	if localShellSettingVisible() {
 		state.refreshLocalShells()
 	}
 	state.commandPalette.connect, state.commandPalette.snippets = true, false
-	state.commandPalette.workspaces = false
+	state.commandPalette.workspaces, state.commandPalette.switchSession = false, switchSession
 	// The shells list opens the way the user left it: expanding it is a choice
 	// that outlives one opening of the picker.
 	state.commandPalette.localShells = state.localShellsExpanded
@@ -162,12 +169,17 @@ func (state *State) appendConnectPickerTree(entries []commandPaletteEntry) []com
 	}
 	if state.namedHostGroups() == 0 {
 		for _, host := range state.hosts {
-			addHost(host, nil, 0, false)
+			if state.connectPickerOffersHost(host) {
+				addHost(host, nil, 0, false)
+			}
 		}
 		return entries
 	}
 	hostsByGroup := make(map[string][]int)
 	for index, host := range state.hosts {
+		if !state.connectPickerOffersHost(host) {
+			continue
+		}
 		path := strings.TrimSpace(host.Group)
 		hostsByGroup[path] = append(hostsByGroup[path], index)
 	}
@@ -186,15 +198,38 @@ func (state *State) appendConnectPickerTree(entries []commandPaletteEntry) []com
 			roots = append(roots, index)
 		}
 	}
+	// The switch picker leaves out a folder with nothing in it to switch to,
+	// as it leaves out the hosts that made it a folder.
+	var offersHosts func(name string) bool
+	offersHosts = func(name string) bool {
+		if len(hostsByGroup[name]) > 0 {
+			return true
+		}
+		for _, child := range children[name] {
+			if offersHosts(state.hostGroups[child].Name) {
+				return true
+			}
+		}
+		return false
+	}
 	var appendGroup func(groupIndex int, depth uint8, ancestorFolded bool)
 	appendGroup = func(groupIndex int, depth uint8, ancestorFolded bool) {
 		group := &state.hostGroups[groupIndex]
+		if palette.switching() && !offersHosts(group.Name) {
+			return
+		}
 		key := connectPickerTreeGroupKey(group.Name)
 		expanded := palette.connectGroupExpanded(key)
 		folded := ancestorFolded || !expanded
 		if !ancestorFolded {
+			// A group's count is every host filed in it; the switch picker
+			// leaves some out, so it shows none, as the recent list does.
+			count := group.Count
+			if palette.switching() {
+				count = ""
+			}
 			entries = append(entries, commandPaletteEntry{
-				label: state.connectPickerGroupLabel(*group), detail: group.Count,
+				label: state.connectPickerGroupLabel(*group), detail: count,
 				header: true, foldKey: key, expanded: expanded, depth: depth,
 			})
 		}
@@ -247,6 +282,15 @@ func (state *State) eachConnectPickerLocalCandidate(add func(connectPickerCandid
 	}
 }
 
+// connectPickerOffersHost reports whether the picker lists host: every host
+// for a new tab, and only one that can take a pane's place when switching.
+func (state *State) connectPickerOffersHost(host Host) bool {
+	if !state.commandPalette.switching() {
+		return true
+	}
+	return state.switchOffersHost(host)
+}
+
 func (state *State) connectPickerHostCandidate(host Host, group *hostGroup) connectPickerCandidate {
 	return connectPickerCandidate{
 		label: host.Label, detail: state.sessionAddress(host), target: hitConnectPickList.At(int(host.ID)),
@@ -260,6 +304,9 @@ func (state *State) connectPickerHostCandidate(host Host, group *hostGroup) conn
 func (state *State) eachConnectPickerCandidate(add func(connectPickerCandidate)) {
 	state.eachConnectPickerLocalCandidate(add)
 	addHost := func(host Host, group *hostGroup) {
+		if !state.connectPickerOffersHost(host) {
+			return
+		}
 		add(state.connectPickerHostCandidate(host, group))
 	}
 	if state.namedHostGroups() == 0 {
@@ -365,7 +412,7 @@ func (state *State) connectPickShell(id gfx.ID) (path string, ok bool) {
 // choosing a row closes it and opens the tab.
 func (state *State) startElevatedFromPicker(id gfx.ID) bool {
 	shell, ok := state.connectPickShell(id)
-	if !ok || !state.canStartElevated() {
+	if !ok || !state.canStartElevated() || state.commandPalette.switching() {
 		return false
 	}
 	if _, custom := state.localCustomShellFor(shell); custom {

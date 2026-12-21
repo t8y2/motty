@@ -15,7 +15,18 @@ import (
 	"motty/internal/ai/agent"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/llm"
+	"motty/internal/ai/tools"
 )
+
+func TestRelayToolsReconstructOnlyKnownInAppSpecs(t *testing.T) {
+	out := relayTools([]string{tools.NameWebSearch, tools.NameNoteQuery, "invented"})
+	if len(out) != 2 || out[0].Name != tools.NameNoteQuery || out[1].Name != tools.NameWebSearch || len(out[1].Schema) == 0 {
+		t.Fatalf("wrong catalog: %+v", out)
+	}
+	if relayTools(nil) != nil || len(relayTools([]string{})) != 0 {
+		t.Fatal("nil/empty semantics changed")
+	}
+}
 
 func TestAIRunHostsAgentLoopOnRelay(t *testing.T) {
 	var requests atomic.Int32
