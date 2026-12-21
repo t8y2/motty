@@ -417,6 +417,16 @@ func (t *Terminal) eraseLineEnd(y, from int) {
 }
 
 func (t *Terminal) eraseLine(mode int) {
+	// Filling the row leaves the cursor on its last column with a wrap
+	// pending, so the position past the printed text is the next character's
+	// cell beyond this one. Erasing to the end of the line therefore has
+	// nothing to erase in front of it, and the pending wrap stays for the
+	// next character: grep and ls end a colored match with EL and then print
+	// the punctuation after it, which must wrap instead of replacing the
+	// match's last character.
+	if mode == 0 && t.pend {
+		return
+	}
 	switch mode {
 	case 0:
 		t.eraseLineEnd(t.cy, t.cx)
