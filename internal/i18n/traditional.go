@@ -4198,7 +4198,7 @@ var traditionalDesktop = DesktopMessages{
 	RawNTLM:                   "CredSSP 相容模式（裸 NTLM）",
 	RawNTLMNote:               "僅用於 SPNEGO 支援有問題的伺服器：CredSSP 權杖不再包在 SPNEGO 中。TLS、憑證校驗、NTLMv2 通道繫結與 CredSSP 公開金鑰校驗仍會生效。要求 SPNEGO 的伺服器會拒絕此模式。",
 	H264:                      "H.264 視訊編碼",
-	H264Note:                  "關閉後伺服器改用 RemoteFX 或 ClearCodec 繪製，不再傳送 H.264。畫面錯亂或本機解碼卡頓時可關閉，代價是佔用更多頻寬。",
+	H264Note:                  "畫面錯亂或解碼卡頓時可關閉，頻寬用量可能增加。關閉後其他編碼仍可能產生色塊。若有偏色，可在「畫質與頻寬」中選擇 24 位色並重新連線。",
 	QualityHeading:            "畫質與頻寬",
 	Quality:                   "畫質",
 	QualityReconnectNote:      "更改後將重新連線此工作階段",

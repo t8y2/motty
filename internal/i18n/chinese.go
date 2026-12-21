@@ -4199,7 +4199,7 @@ var chineseDesktop = DesktopMessages{
 	RawNTLM:                   "CredSSP 兼容模式（裸 NTLM）",
 	RawNTLMNote:               "仅用于 SPNEGO 支持有问题的服务器：CredSSP 令牌不再包在 SPNEGO 中。TLS、证书校验、NTLMv2 通道绑定与 CredSSP 公钥校验仍会生效。要求 SPNEGO 的服务器会拒绝此模式。",
 	H264:                      "H.264 视频编码",
-	H264Note:                  "关闭后服务器改用 RemoteFX 或 ClearCodec 绘制，不再发送 H.264。画面错乱或本机解码卡顿时可关闭，代价是占用更多带宽。",
+	H264Note:                  "画面错乱或解码卡顿时可关闭，带宽用量可能增加。关闭后其他编码仍可能产生色块。若有偏色，可在「画质与带宽」中选择 24 位色并重新连接。",
 	QualityHeading:            "画质与带宽",
 	Quality:                   "画质",
 	QualityReconnectNote:      "更改后将重新连接此会话",
