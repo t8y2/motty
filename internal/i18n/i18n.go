@@ -521,6 +521,7 @@ type Messages struct {
 	SettingsDefaultSSHUsernameDescription    string
 	SettingsPromptSSHUsername                string
 	SettingsPromptSSHUsernameDescription     string
+	SettingsSSHSavePasswordByDefault         string
 	SettingsSSHNewHostDefaults               string
 	SettingsSSHNewHostDefaultsDescription    string
 	SettingsConnectionTimeoutDescription     string

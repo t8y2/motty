@@ -649,6 +649,7 @@ var EnglishMessages = Messages{
 	SettingsDefaultSSHUsername:                "Default SSH username",
 	SettingsDefaultSSHUsernameDescription:     "Used for new SSH hosts. Leave blank to use root.",
 	SettingsPromptSSHUsername:                 "Ask for the SSH username when empty",
+	SettingsSSHSavePasswordByDefault:          "Default to saving SSH passwords",
 	SettingsPromptSSHUsernameDescription:      "With the default username above left blank, new SSH hosts and typed addresses are asked for one when connecting instead of using root, as is a saved SSH host with no username. The name is used for that tab only and is not saved to the host.",
 	SettingsSSHNewHostDefaults:                "Advanced options for new SSH hosts",
 	SettingsSSHNewHostDefaultsDescription:     "Options a new SSH host starts with, as does a connection typed into Motty without saving it. Saved hosts keep their own; links opened from outside never take these.",

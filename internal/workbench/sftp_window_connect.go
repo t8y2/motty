@@ -66,7 +66,8 @@ func (tab *sftpPaneTab) dialOwned(automatic bool) {
 	if state.modalSession == s.ID {
 		state.closeModal()
 	}
-	s.phase, s.version, s.answered, s.prompt, s.otpSent, s.passwordSaveChoice = sshconn.PhaseConnecting, 0, 0, 0, nil, false
+	s.phase, s.version, s.answered, s.prompt, s.otpSent = sshconn.PhaseConnecting, 0, 0, 0, nil
+	s.passwordSaveChoice = passwordSaveChoice{}
 	s.attempt, s.round, s.exchange, s.seenExchange, s.factorAccepted = 0, 0, 0, 0, false
 	s.questions, s.role = nil, sshconn.EndpointTarget
 	s.err, s.hostKey, s.identity = nil, sshconn.HostKeyInfo{}, ""

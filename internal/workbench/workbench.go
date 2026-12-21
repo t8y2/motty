@@ -1058,6 +1058,8 @@ type State struct {
 	sshHostDefaults    newSSHHostDefaults
 	closeOnEnd         closeOnEndPolicy
 	restoreConnect     restoreConnectPolicy
+	// The password dialog's initial save choice belongs to this device.
+	sshSavePasswordByDefault bool
 	// What a launch opens once, from the first Wake (see openStartupSessions):
 	// a local terminal, and the saved hosts to connect, by catalog id.
 	// startupLocal opens the machine's default local terminal at a launch;
