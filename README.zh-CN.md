@@ -355,7 +355,7 @@ WebDAV 下载支持 AList/OpenList 的“302 重定向”策略，最多跟随 5
 - Go 1.26 或更新。
 - Viva 检出在仓库旁边的 `../viva`。Viva 是独立项目，有自己的许可证，不会 vendoring
   进本仓库。
-- macOS + Metal + Xcode 命令行工具、Windows 10/11，或 Linux + X11。
+- macOS + Metal + Xcode 命令行工具、Windows 10/11，或 Linux（X11 或 Wayland，原生 Wayland 需要 GTK 3）。
 
 ```sh
 git clone https://github.com/t8y2/motty
