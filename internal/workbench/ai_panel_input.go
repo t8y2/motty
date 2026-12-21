@@ -832,7 +832,7 @@ func aiModelPopoverHit(id gfx.ID) bool {
 		return false
 	}
 	switch id {
-	case hitAIModelPopover, hitAIModelPopoverDismiss, hitAIReasoningSlider,
+	case hitAIModelPopover, hitAIModelPopoverDismiss,
 		hitAIReasoningReset, hitAIModelPickerOpen, hitAIModelPickerBack,
 		hitAIModelPickerSearch, hitAIModelPickerSettings:
 		return true
@@ -979,80 +979,61 @@ func (state *State) declareAIReasoningPopoverView(levels []string) {
 			})
 		})
 
-		// Capsule stepped particle slider (no redundant text labels below).
-		ui.Slot().FillWidth().Height(aiSliderHeight).Draw(panel.reasoningSliderDraw)
+		// Reuse Viva's ui.SliderBase for dragging, keyboard stepping, and
+		// slider accessibility; Draw paints only the capsule particle look.
+		maxVal := float32(max(len(levels)-1, 0))
+		slider := ui.SliderBase(&panel.reasoningSliderState).
+			FillWidth().
+			Height(aiSliderHeight).
+			Range(0, maxVal).
+			Step(1).
+			Label(m.ReasoningEffort).
+			Draw(panel.reasoningSliderDraw)
+		if panel.reasoningSliderFocus {
+			panel.reasoningSliderFocus = false
+			slider.RequestFocus()
+		}
+		if slider.Changed() {
+			nextIdx := min(max(int(panel.reasoningSliderState.Value+0.5), 0), len(levels)-1)
+			if levels[nextIdx] != effort {
+				panel.reasoningEffort = levels[nextIdx]
+				panel.reasoningSlider.Burst()
+			}
+		}
 	})
+}
+
+func (state *State) aiSyncReasoningSliderValue() {
+	panel := &state.ai.panel
+	_, levels, ok := state.aiCurrentModelReasoning()
+	if !ok || len(levels) == 0 {
+		panel.reasoningSliderState.Value = 0
+		return
+	}
+	idx := slices.Index(levels, state.aiEffectiveReasoningEffort())
+	if idx < 0 {
+		idx = 0
+	}
+	panel.reasoningSliderState.Value = float32(idx)
 }
 
 func (state *State) drawAIReasoningSlider(d *ui.DrawContext) {
 	panel := &state.ai.panel
-	panel.reasoningSliderRect = d.Rect
 	_, levels, ok := state.aiCurrentModelReasoning()
 	if !ok || len(levels) == 0 {
 		return
 	}
-	effort := state.aiEffectiveReasoningEffort()
-	idx := slices.Index(levels, effort)
-	if idx < 0 {
-		idx = 0
-	}
+	idx := min(max(int(panel.reasoningSliderState.Value+0.5), 0), len(levels)-1)
 	paintAIReasoningSlider(
 		d.Canvas,
 		state.pal,
-		hitAIReasoningSlider,
+		panel.reasoningSliderState.ID,
 		d.Rect,
 		len(levels),
 		idx,
-		state.messages.AIPanel.ReasoningEffort,
-		state.aiReasoningEffortLabel(levels[idx]),
+		panel.reasoningSliderState.Dragging(),
 		&panel.reasoningSlider,
 	)
-}
-
-func (state *State) aiReasoningSliderPointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
-	panel := &state.ai.panel
-	_, levels, ok := state.aiCurrentModelReasoning()
-	if !ok || len(levels) == 0 {
-		return gfx.EventResult{}, false
-	}
-	current := slices.Index(levels, state.aiEffectiveReasoningEffort())
-	if current < 0 {
-		current = 0
-	}
-	next, changed, handled := panel.reasoningSlider.handlePointer(panel.reasoningSliderRect, len(levels), current, hitAIReasoningSlider, event)
-	if !handled {
-		return gfx.EventResult{}, false
-	}
-	if changed && next >= 0 && next < len(levels) {
-		panel.reasoningEffort = levels[next]
-	}
-	res := gfx.EventResult{Handled: true, Repaint: true}
-	if event.Kind == gfx.PointerDown {
-		res.Focus = hitAIReasoningSlider
-	}
-	return res, true
-}
-
-func (state *State) aiReasoningSliderKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
-	panel := &state.ai.panel
-	_, levels, ok := state.aiCurrentModelReasoning()
-	if !ok || len(levels) <= 1 {
-		return gfx.EventResult{}, false
-	}
-	current := slices.Index(levels, state.aiEffectiveReasoningEffort())
-	if current < 0 {
-		current = 0
-	}
-	nextVal, handled := components.SliderKeyDown(float32(current), 0, float32(len(levels)-1), 1, components.DirectionLTR, event.Key, event.Modifiers)
-	if !handled {
-		return gfx.EventResult{}, false
-	}
-	next := int(nextVal + 0.5)
-	if next >= 0 && next < len(levels) && next != current {
-		panel.reasoningEffort = levels[next]
-		panel.reasoningSlider.Burst()
-	}
-	return gfx.EventResult{Handled: true, Repaint: true}, true
 }
 
 func (state *State) declareAIModelPickerPopoverView(hasBack bool) {
@@ -1060,6 +1041,7 @@ func (state *State) declareAIModelPickerPopoverView(hasBack bool) {
 	panel := &state.ai.panel
 	if !panel.modelSearchBound {
 		panel.modelSearchField.Bind(&panel.modelSearch)
+		panel.modelSearchKey = state.aiModelSearchFieldKey
 		panel.modelSearchBound = true
 	}
 	providers := state.aiMenuProviders()
@@ -1129,7 +1111,11 @@ func (state *State) declareAIModelPickerPopoverView(hasBack bool) {
 					ui.Icon(lucideIcons[iconChevronLeft]).Size(14, 14).Color(backColor)
 				})
 			}
-			ui.TextField(&panel.modelSearchField, m.ModelSearchPH, m.ModelSearchPH, ui.WithID(hitAIModelPickerSearch)).Height(26).Grow(1)
+			search := ui.TextField(&panel.modelSearchField, m.ModelSearchPH, m.ModelSearchPH, ui.WithID(hitAIModelPickerSearch)).Height(26).Grow(1).OnKey(panel.modelSearchKey)
+			if panel.modelPickerFocus {
+				panel.modelPickerFocus = false
+				search.RequestFocus()
+			}
 		})
 
 		ui.Column().FillWidth().Height(1).Background(pal.line)
@@ -1202,6 +1188,13 @@ func (state *State) declareAIModelPickerPopoverView(hasBack bool) {
 	})
 }
 
+func (state *State) aiModelSearchFieldKey(event gfx.KeyEvent) gfx.EventResult {
+	if result, handled := state.aiModelPickerKey(event); handled {
+		return result
+	}
+	return gfx.EventResult{}
+}
+
 func (state *State) aiModelPickerKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	panel := &state.ai.panel
 	count := len(panel.modelPickerRows)
@@ -1256,22 +1249,35 @@ func (state *State) aiCurrentAutoIndex() int {
 	}
 }
 
+func aiAutoChoiceHit(index int) gfx.ID {
+	switch index {
+	case 0:
+		return hitAIAutoChoiceAsk
+	case 1:
+		return hitAIAutoChoiceLow
+	case 2:
+		return hitAIAutoChoiceMedium
+	default:
+		return hitAIAutoChoiceHigh
+	}
+}
+
 func (state *State) aiAutoPopoverKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	panel := &state.ai.panel
 	const count = 4
 	switch event.Key {
 	case gfx.KeyDown:
 		panel.autoIndex = (panel.autoIndex + 1) % count
-		return gfx.EventResult{Handled: true, Repaint: true}, true
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: aiAutoChoiceHit(panel.autoIndex)}, true
 	case gfx.KeyUp:
 		panel.autoIndex = (panel.autoIndex - 1 + count) % count
-		return gfx.EventResult{Handled: true, Repaint: true}, true
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: aiAutoChoiceHit(panel.autoIndex)}, true
 	case gfx.KeyHome:
 		panel.autoIndex = 0
-		return gfx.EventResult{Handled: true, Repaint: true}, true
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: aiAutoChoiceHit(panel.autoIndex)}, true
 	case gfx.KeyEnd:
 		panel.autoIndex = count - 1
-		return gfx.EventResult{Handled: true, Repaint: true}, true
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: aiAutoChoiceHit(panel.autoIndex)}, true
 	case gfx.KeyEnter, gfx.KeySpace:
 		switch panel.autoIndex {
 		case 0:
@@ -1285,7 +1291,7 @@ func (state *State) aiAutoPopoverKey(event gfx.KeyEvent) (gfx.EventResult, bool)
 		default:
 			state.aiChooseAgentScope(risk.High)
 		}
-		return gfx.EventResult{Handled: true, Repaint: true}, true
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: hitAIAutoScope}, true
 	}
 	return gfx.EventResult{}, false
 }
@@ -1303,6 +1309,8 @@ func (state *State) aiChooseModelFromPicker(rowIndex int) {
 		panel.modelPickerView = false
 		panel.modelSearch = text.Editor{}
 		panel.reasoningSlider.Reset()
+		panel.reasoningSliderFocus = true
+		state.aiSyncReasoningSliderValue()
 		panel.reasoningSlider.Burst()
 	} else {
 		panel.modelMenu = false
@@ -1414,8 +1422,13 @@ func (state *State) declareAIAutoChoiceRow(id gfx.ID, idx int, icon uint8, title
 	case hovered || focused:
 		fill = pal.surfaceSoft
 	}
-	ui.Row().FillWidth().PadSides(5, 8, 5, 8).Gap(8).Items(ui.Center).Background(fill).Radius(7).
-		HitWith(id, title, gfx.HitOptions{Role: gfx.RoleMenuItem, Selected: selected, Hint: desc}).Children(func() {
+	row := ui.Row().FillWidth().PadSides(5, 8, 5, 8).Gap(8).Items(ui.Center).Background(fill).Radius(7).
+		HitWith(id, title, gfx.HitOptions{Role: gfx.RoleMenuItem, Selected: selected, Hint: desc})
+	if state.ai.panel.autoFocus && focused {
+		state.ai.panel.autoFocus = false
+		row.RequestFocus()
+	}
+	row.Children(func() {
 		ui.Icon(lucideIcons[icon]).Size(14, 14).Color(accent).Shrink(0)
 		ui.Column().Grow(1).Gap(1).Children(func() {
 			ui.Text(title).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(titleColor).LineHeight(15)

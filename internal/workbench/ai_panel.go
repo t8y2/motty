@@ -65,7 +65,6 @@ var (
 	hitAIComposerAdd              = tree.ID(aiPanelHits, "ai-composer-add")
 	hitAIModelPopover             = tree.ID(aiPanelHits, "ai-model-popover")
 	hitAIModelPopoverDismiss      = tree.ID(aiPanelHits, "ai-model-popover-dismiss")
-	hitAIReasoningSlider          = tree.ID(aiPanelHits, "ai-reasoning-slider")
 	hitAIReasoningReset           = tree.ID(aiPanelHits, "ai-reasoning-reset")
 	hitAIModelPickerOpen          = tree.ID(aiPanelHits, "ai-model-picker-open")
 	hitAIModelPickerBack          = tree.ID(aiPanelHits, "ai-model-picker-back")
@@ -509,24 +508,28 @@ type aiPanel struct {
 
 	// The unified model & reasoning popover and composer quick menus:
 	// menusShown records whether the last paint declared one of them.
-	modelMenu           bool
-	modelPickerView     bool
-	modelPickerIndex    int
-	modelPickerQuery    string
-	modelPickerScroll   *ui.ScrollState
-	modelSearch         text.Editor
-	modelSearchField    ui.Field
-	modelSearchBound    bool
-	modelPickerRows     []aiModelPickerRowRef
-	addMenu             bool
-	autoIndex           int
-	menusShown          bool
-	reasoningSlider     aiReasoningSliderState
-	reasoningSliderRect gfx.Rect
-	reasoningSliderDraw func(*ui.DrawContext)
-	approvalLay         aiApprovalLayout
-	approvalPopupRect   gfx.Rect
-	approvalPopupOver   func(*ui.DrawContext)
+	modelMenu            bool
+	modelPickerView      bool
+	modelPickerFocus     bool
+	modelPickerIndex     int
+	modelPickerQuery     string
+	modelPickerScroll    *ui.ScrollState
+	modelSearch          text.Editor
+	modelSearchField     ui.Field
+	modelSearchKey       func(gfx.KeyEvent) gfx.EventResult
+	modelSearchBound     bool
+	modelPickerRows      []aiModelPickerRowRef
+	addMenu              bool
+	autoFocus            bool
+	autoIndex            int
+	menusShown           bool
+	reasoningSliderState ui.SliderState
+	reasoningSliderFocus bool
+	reasoningSlider      aiReasoningSliderState
+	reasoningSliderDraw  func(*ui.DrawContext)
+	approvalLay          aiApprovalLayout
+	approvalPopupRect    gfx.Rect
+	approvalPopupOver    func(*ui.DrawContext)
 
 	// mode is how the workbench page placed the panel in its last paint, and
 	// declared whether it declared it at all.
@@ -930,17 +933,24 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 			panel.modelPickerQuery = ""
 			panel.modelSearch = text.Editor{}
 			panel.reasoningSlider.Reset()
+			panel.reasoningSliderFocus = !panel.modelPickerView
+			panel.modelPickerFocus = panel.modelPickerView
+			state.aiSyncReasoningSliderValue()
 		}
 	case id == hitAIModelPickerOpen:
 		panel.modelPickerView = true
+		panel.modelPickerFocus = true
 		panel.modelPickerIndex = -1
 		panel.modelPickerQuery = ""
 		panel.modelSearch = text.Editor{}
 	case id == hitAIModelPickerBack:
 		panel.modelPickerView = false
 		panel.reasoningSlider.Reset()
+		panel.reasoningSliderFocus = true
+		state.aiSyncReasoningSliderValue()
 	case id == hitAIReasoningReset:
 		panel.reasoningEffort = ""
+		state.aiSyncReasoningSliderValue()
 		panel.reasoningSlider.Burst()
 	case id == hitAIModelPickerSettings:
 		panel.modelMenu = false
@@ -958,6 +968,7 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		panel.autoMenu = !panel.autoMenu
 		if panel.autoMenu {
 			panel.autoIndex = state.aiCurrentAutoIndex()
+			panel.autoFocus = true
 		}
 	case id == hitAIAutoChoiceAsk:
 		panel.autoMenu = false
@@ -1333,16 +1344,10 @@ func (state *State) aiPanelPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 	// page's controls and the open menu's backdrop their presses first. The
 	// identities this file paints by hand are outside the page, so a press on
 	// them falls through to the gestures below.
-	panel := &state.ai.panel
-	if panel.modelMenu && (event.Target == hitAIReasoningSlider || panel.reasoningSlider.Dragging()) {
-		if result, handled := state.aiReasoningSliderPointer(event); handled {
-			return result, true
-		}
-	}
 	if state.aiMenuShown() {
 		if state.aiPageOwns(event.Target) || aiModelPopoverHit(event.Target) || aiAutoPopoverHit(event.Target) {
-			// The page's menu rows and popover controls take their choice in
-			// the click's event pass.
+			// The page's menu rows, SliderBase, and popover controls take their
+			// choice in the page's event pass.
 			return gfx.EventResult{}, true
 		}
 		// An open chip menu owns the pointer over the rest of the window.
@@ -1631,6 +1636,9 @@ func (state *State) aiPanelScrollBy(step float32) gfx.EventResult {
 }
 
 func (state *State) aiPanelKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	if state.sidePanelDetached(sidePanelAssistant) && !state.moduleWindows.detachedInput {
+		return gfx.EventResult{}, false
+	}
 	if state.modal != modalNone || event.Target == hitAIToggle {
 		return gfx.EventResult{}, false
 	}
@@ -1651,32 +1659,29 @@ func (state *State) aiPanelKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 // the window. A key the page gives to one of its List rows acts like one aimed
 // at the panel's painted identities.
 func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	if state.sidePanelDetached(sidePanelAssistant) && !state.moduleWindows.detachedInput {
+		return gfx.EventResult{}, false
+	}
 	if state.modal != modalNone || event.Target == hitAIToggle {
 		return gfx.EventResult{}, false
 	}
 	ai := &state.ai
 	panel := &ai.panel
 	if state.aiMenuShown() {
-		if panel.autoMenu {
+		if panel.autoMenu && (event.Target == hitAIAutoScope || aiAutoPopoverHit(event.Target)) {
 			if result, handled := state.aiAutoPopoverKey(event); handled {
 				return result, true
 			}
 		}
-		if panel.modelMenu {
-			if panel.modelPickerView {
-				if result, handled := state.aiModelPickerKey(event); handled {
-					return result, true
+		if panel.modelMenu && panel.modelPickerView && (event.Target == hitAIModelChip || aiModelPopoverHit(event.Target)) {
+			if result, handled := state.aiModelPickerKey(event); handled {
+				return result, true
+			}
+			if event.Target == hitAIModelPickerSearch {
+				if event.Key == gfx.KeyEscape {
+					return gfx.EventResult{}, true
 				}
-				if event.Target == hitAIModelPickerSearch {
-					if event.Key == gfx.KeyEscape {
-						return gfx.EventResult{}, true
-					}
-					return gfx.EventResult{}, false
-				}
-			} else {
-				if result, handled := state.aiReasoningSliderKey(event); handled {
-					return result, true
-				}
+				return gfx.EventResult{}, false
 			}
 		}
 		switch event.Key {
@@ -1705,6 +1710,7 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 		panel.modelMenu = false
 		panel.autoMenu = true
 		panel.autoIndex = state.aiCurrentAutoIndex()
+		panel.autoFocus = true
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
 	handled := gfx.EventResult{Handled: true, Repaint: true}

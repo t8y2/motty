@@ -19,6 +19,7 @@ const (
 	aiSliderMaxDelta       = 50 * time.Millisecond
 	aiSliderSettleEpsilon  = float32(0.0008)
 	aiSliderVisibleEpsilon = float32(0.015)
+	aiSliderBurstDecay     = float32(1.4)
 )
 
 type aiSliderParticle struct {
@@ -34,9 +35,9 @@ type aiSliderParticle struct {
 	isSparkle   bool
 }
 
-// aiReasoningSliderState retains the animated progress, drag grab state, and
-// fixed-size particle pool for the AI reasoning effort capsule slider without
-// allocating on the paint path.
+// aiReasoningSliderState retains only the visual transition progress and
+// fixed-size particle pool for the AI reasoning slider. Pointer capture,
+// dragging, keyboard stepping, and slider accessibility live in ui.SliderBase.
 type aiReasoningSliderState struct {
 	particles      [aiSliderPoolSize]aiSliderParticle
 	rng            uint32
@@ -46,18 +47,12 @@ type aiReasoningSliderState struct {
 	lastIndex      int
 	burstEnergy    float32
 	lastNow        time.Duration
-	dragging       bool
-	grab           float32
 }
 
 func (s *aiReasoningSliderState) Burst() {
 	if s != nil {
 		s.burstEnergy = 1.1
 	}
-}
-
-func (s *aiReasoningSliderState) Dragging() bool {
-	return s != nil && s.dragging
 }
 
 func (s *aiReasoningSliderState) Reset() {
@@ -67,8 +62,6 @@ func (s *aiReasoningSliderState) Reset() {
 	s.initialized = false
 	s.lastNow = 0
 	s.burstEnergy = 0
-	s.dragging = false
-	s.grab = 0
 }
 
 func (s *aiReasoningSliderState) nextFloat() float32 {
@@ -152,55 +145,6 @@ func aiSliderThumbBounds(bounds gfx.Rect, progress float32) gfx.Rect {
 	}
 }
 
-func aiSliderIndexAt(bounds gfx.Rect, count int, x float32) int {
-	if count <= 1 {
-		return 0
-	}
-	origin, extent := aiSliderTravel(bounds)
-	if extent <= 0 {
-		return 0
-	}
-	f := min(max((x-origin)/extent, 0), 1)
-	idx := int(f*float32(count-1) + 0.5)
-	return min(max(idx, 0), count-1)
-}
-
-// handleAIReasoningSliderPointer processes press, drag, and release events for
-// the capsule reasoning slider and returns the newly chosen level index.
-func (s *aiReasoningSliderState) handlePointer(bounds gfx.Rect, count, current int, id gfx.ID, event gfx.PointerEvent) (next int, changed, handled bool) {
-	if s == nil || count <= 1 || bounds.Width <= 0 {
-		return current, false, false
-	}
-	primary := event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone
-	switch {
-	case event.Kind == gfx.PointerDown && primary && event.Target == id:
-		progress := float32(current) / float32(count-1)
-		thumb := aiSliderThumbBounds(bounds, progress)
-		middle, half := thumb.X+thumb.Width/2, thumb.Width/2
-		s.grab = 0
-		if event.X >= middle-half && event.X <= middle+half {
-			s.grab = event.X - middle
-		}
-		s.dragging = true
-		next = aiSliderIndexAt(bounds, count, event.X-s.grab)
-		if next != current {
-			s.Burst()
-		}
-		return next, next != current, true
-	case event.Kind == gfx.PointerMove && s.dragging:
-		next = aiSliderIndexAt(bounds, count, event.X-s.grab)
-		if next != current {
-			s.Burst()
-		}
-		return next, next != current, true
-	case (event.Kind == gfx.PointerUp || event.Kind == gfx.PointerExit) && s.dragging:
-		s.dragging = false
-		s.grab = 0
-		return current, false, true
-	}
-	return current, false, false
-}
-
 func aiEffortAccentColor(pal *palette) gfx.Color {
 	if pal != nil && pal.dark {
 		return gfx.RGB(77, 168, 255)
@@ -208,10 +152,13 @@ func aiEffortAccentColor(pal *palette) gfx.Color {
 	return gfx.RGB(0, 102, 214)
 }
 
-// paintAIReasoningSlider draws the 24px capsule stepped track, unfilled dots,
-// vivid azure fill with SDF-clamped luminous particles, 28px elevated circular
-// thumb, and accessible RoleSlider hit region.
-func paintAIReasoningSlider(canvas *gfx.Canvas, pal *palette, id gfx.ID, bounds gfx.Rect, count, index int, label, valueText string, s *aiReasoningSliderState) {
+// paintAIReasoningSlider paints the visual appearance of the capsule reasoning
+// slider inside a ui.SliderBase Draw slot: capsule track, unfilled stop dots,
+// vivid azure fill with SDF-clamped luminous particles, elevated circular thumb,
+// and focus ring. Frames are scheduled only while dragging or while a step
+// transition / burst animation is still settling; settled non-zero stops rest
+// with zero frame scheduling.
+func paintAIReasoningSlider(canvas *gfx.Canvas, pal *palette, focusID gfx.ID, bounds gfx.Rect, count, index int, dragging bool, s *aiReasoningSliderState) {
 	if canvas == nil || bounds.Width <= 0 || count <= 0 {
 		return
 	}
@@ -234,6 +181,7 @@ func paintAIReasoningSlider(canvas *gfx.Canvas, pal *palette, id gfx.ID, bounds 
 
 	visualProgress := targetProgress
 	dt := float32(0)
+	activeMotion := false
 	if s != nil {
 		s.ensureSeeded()
 		now := canvas.Now()
@@ -245,6 +193,7 @@ func paintAIReasoningSlider(canvas *gfx.Canvas, pal *palette, id gfx.ID, bounds 
 			if reduceMotion {
 				s.burstEnergy = 0
 			}
+			activeMotion = canAnimate && dragging
 		} else {
 			if index != s.lastIndex {
 				s.lastIndex = index
@@ -262,11 +211,13 @@ func paintAIReasoningSlider(canvas *gfx.Canvas, pal *palette, id gfx.ID, bounds 
 				if dt > 0 {
 					smooth := float32(1 - math.Exp(float64(-18*dt)))
 					s.visualProgress += (targetProgress - s.visualProgress) * smooth
-					s.burstEnergy = max(0, s.burstEnergy-dt*2.6)
+					s.burstEnergy = max(0, s.burstEnergy-dt*aiSliderBurstDecay)
 				}
 				if float32(math.Abs(float64(targetProgress-s.visualProgress))) < aiSliderSettleEpsilon {
 					s.visualProgress = targetProgress
 				}
+				settling := float32(math.Abs(float64(targetProgress-s.visualProgress))) >= aiSliderSettleEpsilon
+				activeMotion = dragging || settling || s.burstEnergy > 0
 			}
 		}
 		visualProgress = s.visualProgress
@@ -323,13 +274,13 @@ func paintAIReasoningSlider(canvas *gfx.Canvas, pal *palette, id gfx.ID, bounds 
 				gfx.RGBA(255, 255, 255, 0.12),
 			)
 		}
-		paintAIReasoningParticles(canvas, track, thumbCenterX, visualProgress, dt, canAnimate, s)
+		paintAIReasoningParticles(canvas, track, thumbCenterX, visualProgress, dt, activeMotion, s)
 	}
 
 	// 4. Elevated circular white thumb.
 	thumb := aiSliderThumbBounds(bounds, visualProgress)
 	thumbR := thumb.Height / 2
-	if !id.IsZero() && canvas.FocusVisible() == id {
+	if !focusID.IsZero() && canvas.FocusVisible() == focusID {
 		ring := fillStart
 		ring.Alpha = 0.36
 		canvas.Rounded(
@@ -341,27 +292,10 @@ func paintAIReasoningSlider(canvas *gfx.Canvas, pal *palette, id gfx.ID, bounds 
 	canvas.Shadow(thumb, thumbR, gfx.ShadowStyle{OffsetY: 2, Blur: 8}, gfx.Color{Alpha: shadowAlpha})
 	canvas.RoundedBorder(thumb, thumbR, 1, thumbBorder, thumbColor)
 
-	// 5. Slider hit & accessibility metadata.
-	if !id.IsZero() {
-		canvas.HitWithOptions(id, bounds, label, gfx.HitOptions{
-			Role:  gfx.RoleSlider,
-			Value: valueText,
-			Range: gfx.ValueRange{
-				Now:  float64(index),
-				Min:  0,
-				Max:  float64(max(count-1, 0)),
-				Step: 1,
-				Set:  true,
-			},
-		})
-	}
-
-	// 6. Schedule next frame only while actively visible and animating.
-	if canAnimate && s != nil {
-		settling := float32(math.Abs(float64(targetProgress-visualProgress))) >= aiSliderSettleEpsilon
-		if settling || visualProgress > aiSliderVisibleEpsilon {
-			canvas.RequestFrame()
-		}
+	// 5. Request the next frame only while dragging or while the transition
+	// and particle burst are still settling.
+	if activeMotion {
+		canvas.RequestFrame()
 	}
 }
 

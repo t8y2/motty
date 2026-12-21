@@ -4,45 +4,54 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/headless"
 	"motty/internal/ai/agent"
 	"motty/internal/ai/reasoning"
 	"motty/internal/ai/risk"
 	"motty/internal/ai/store"
 )
 
-func TestAIReasoningSliderZeroAllocBoundsAndEnergy(t *testing.T) {
+func TestAIReasoningSliderZeroAllocBoundsAndIdleRest(t *testing.T) {
 	bounds := gfx.Rect{X: 12, Y: 10, Width: 224, Height: aiSliderHeight}
-	id := hitAIReasoningSlider
+	focusID := gfx.Item(901)
 
-	t.Run("pointer drag and stop snapping", func(t *testing.T) {
+	t.Run("non-zero level rests without scheduling frames after transition settles", func(t *testing.T) {
+		var canvas gfx.Canvas
 		var slider aiReasoningSliderState
-		next, changed, handled := slider.handlePointer(bounds, 5, 0, id, gfx.PointerEvent{
-			Kind:   gfx.PointerDown,
-			Button: gfx.PointerButtonPrimary,
-			Target: id,
-			X:      bounds.X + bounds.Width*0.75,
-			Y:      bounds.Y + bounds.Height/2,
-		})
-		if !handled || !changed || next != 3 || !slider.Dragging() {
-			t.Fatalf("down returned (%d, changed=%v, handled=%v, drag=%v), want (3, true, true, true)", next, changed, handled, slider.Dragging())
+		now := 100 * time.Millisecond
+		canvas.SetClock(func() time.Duration { return now })
+		paintFrame := func(idx int, dragging bool) {
+			canvas.Reset()
+			canvas.BeginFrame()
+			paintAIReasoningSlider(&canvas, &darkPalette, focusID, bounds, 5, idx, dragging, &slider)
+			canvas.EndFrame()
 		}
-		next, changed, handled = slider.handlePointer(bounds, 5, next, id, gfx.PointerEvent{
-			Kind:   gfx.PointerMove,
-			Target: id,
-			X:      bounds.X + bounds.Width,
-			Y:      bounds.Y + bounds.Height/2,
-		})
-		if !handled || !changed || next != 4 {
-			t.Fatalf("drag returned (%d, changed=%v, handled=%v), want (4, true, true)", next, changed, handled)
+
+		// Initial settled paint on non-zero level should not continuously redraw.
+		paintFrame(2, false)
+		if canvas.Animating() {
+			t.Fatal("initial settled non-zero level scheduled animation frames")
 		}
-		_, _, handled = slider.handlePointer(bounds, 5, next, id, gfx.PointerEvent{
-			Kind:   gfx.PointerUp,
-			Button: gfx.PointerButtonPrimary,
-			Target: id,
-		})
-		if !handled || slider.Dragging() {
-			t.Fatalf("up left drag=%v handled=%v", slider.Dragging(), handled)
+
+		// Stepping to a higher non-zero level animates during the transition/burst.
+		now += 16 * time.Millisecond
+		paintFrame(4, false)
+		if !canvas.Animating() {
+			t.Fatal("step transition did not request animation frame")
+		}
+
+		// Advance frames until both progress interpolation and particle burst settle.
+		for i := 0; i < 60; i++ {
+			now += 32 * time.Millisecond
+			paintFrame(4, false)
+		}
+		if canvas.Animating() {
+			t.Fatalf("non-zero level kept requesting frames after settling (visualProgress=%v burst=%v)", slider.visualProgress, slider.burstEnergy)
+		}
+		if slider.visualProgress != 1 {
+			t.Fatalf("settled visualProgress=%v, want 1", slider.visualProgress)
 		}
 	})
 
@@ -52,7 +61,9 @@ func TestAIReasoningSliderZeroAllocBoundsAndEnergy(t *testing.T) {
 		now := 100 * time.Millisecond
 		canvas.SetClock(func() time.Duration { return now })
 		canvas.SetReduceMotion(true)
-		paintAIReasoningSlider(&canvas, &darkPalette, id, bounds, 5, 4, "Reasoning", "极高", &slider)
+		canvas.BeginFrame()
+		paintAIReasoningSlider(&canvas, &darkPalette, focusID, bounds, 5, 4, false, &slider)
+		canvas.EndFrame()
 		if slider.visualProgress != 1 || canvas.Animating() {
 			t.Fatalf("reduce motion visualProgress=%v animating=%v", slider.visualProgress, canvas.Animating())
 		}
@@ -61,7 +72,9 @@ func TestAIReasoningSliderZeroAllocBoundsAndEnergy(t *testing.T) {
 		canvas.SetReduceMotion(false)
 		canvas.SetWindowActive(false)
 		now = 120 * time.Millisecond
-		paintAIReasoningSlider(&canvas, &darkPalette, id, bounds, 5, 3, "Reasoning", "高", &slider)
+		canvas.BeginFrame()
+		paintAIReasoningSlider(&canvas, &darkPalette, focusID, bounds, 5, 3, true, &slider)
+		canvas.EndFrame()
 		if canvas.Animating() {
 			t.Fatal("inactive window scheduled animation frames")
 		}
@@ -70,7 +83,9 @@ func TestAIReasoningSliderZeroAllocBoundsAndEnergy(t *testing.T) {
 		canvas.SetWindowActive(true)
 		slider.Reset()
 		now = 140 * time.Millisecond
-		paintAIReasoningSlider(&canvas, &darkPalette, id, bounds, 5, 0, "Reasoning", "关闭", &slider)
+		canvas.BeginFrame()
+		paintAIReasoningSlider(&canvas, &darkPalette, focusID, bounds, 5, 0, false, &slider)
+		canvas.EndFrame()
 		if canvas.Animating() {
 			t.Fatal("settled zero level scheduled animation frames")
 		}
@@ -81,9 +96,11 @@ func TestAIReasoningSliderZeroAllocBoundsAndEnergy(t *testing.T) {
 		var slider aiReasoningSliderState
 		now := 100 * time.Millisecond
 		canvas.SetClock(func() time.Duration { return now })
-		paintAIReasoningSlider(&canvas, &darkPalette, id, bounds, 5, 4, "Reasoning", "极高", &slider)
+		canvas.BeginFrame()
+		paintAIReasoningSlider(&canvas, &darkPalette, focusID, bounds, 5, 4, true, &slider)
+		canvas.EndFrame()
 		if !canvas.Animating() {
-			t.Fatal("active filled reasoning slider did not request next frame")
+			t.Fatal("actively dragged reasoning slider did not request next frame")
 		}
 		track := aiSliderTrackBounds(bounds)
 		rects := canvas.Rectangles()
@@ -101,7 +118,7 @@ func TestAIReasoningSliderZeroAllocBoundsAndEnergy(t *testing.T) {
 		paint := func() {
 			canvas.Reset()
 			now += 16 * time.Millisecond
-			paintAIReasoningSlider(&canvas, &darkPalette, id, bounds, 5, 4, "Reasoning", "极高", &slider)
+			paintAIReasoningSlider(&canvas, &darkPalette, focusID, bounds, 5, 4, true, &slider)
 		}
 		paint()
 		if allocs := testing.AllocsPerRun(50, paint); allocs != 0 {
@@ -218,6 +235,16 @@ func TestAIComposerUnifiedModelPopoverSliderAndModelPicker(t *testing.T) {
 		return gfx.Hit{}, false
 	}
 
+	findSliderHit := func() (gfx.Hit, bool) {
+		wantID := state.ai.panel.reasoningSliderState.ID
+		for _, hit := range view.Snapshot().Hits {
+			if hit.Role == gfx.RoleSlider && hit.ID == wantID && hit.Bounds.Width > 0 {
+				return hit, true
+			}
+		}
+		return gfx.Hit{}, false
+	}
+
 	// 1. Click unified model pill -> opens popover in slider view.
 	chip, ok := findHit(hitAIModelChip)
 	if !ok {
@@ -233,10 +260,10 @@ func TestAIComposerUnifiedModelPopoverSliderAndModelPicker(t *testing.T) {
 		t.Fatalf("modelMenu=%v modelPickerView=%v, want (true, false)", state.ai.panel.modelMenu, state.ai.panel.modelPickerView)
 	}
 
-	// 2. Click far right of particle slider -> sets reasoningEffort to xhigh.
-	sliderHit, ok := findHit(hitAIReasoningSlider)
+	// 2. Click far right of ui.SliderBase -> sets reasoningEffort to xhigh.
+	sliderHit, ok := findSliderHit()
 	if !ok {
-		t.Fatal("particle reasoning slider hit not found in popover")
+		t.Fatal("ui.SliderBase reasoning slider hit not found in popover")
 	}
 	// Popover must sit directly above and right-aligned with the model chip,
 	// not shifted left of the chip's left edge.
@@ -434,7 +461,7 @@ func TestAIComposerPopoverKeyboardArrowNavigation(t *testing.T) {
 		t.Fatalf("after arrow+Enter autonomy: mode=%v scope=%v open=%v", state.ai.mode, state.aiAutoUpTo(), state.ai.panel.autoMenu)
 	}
 
-	// 2. Reasoning popover: ArrowRight steps effort directly without focusing slider first.
+	// 2. Reasoning popover: opening focuses ui.SliderBase so ArrowRight steps effort natively.
 	modelChip, ok := findHit(hitAIModelChip)
 	if !ok {
 		t.Fatal("model chip not found")
@@ -477,4 +504,98 @@ func TestAIComposerPopoverKeyboardArrowNavigation(t *testing.T) {
 	if state.ai.modelName != "gpt-4o-mini" {
 		t.Fatalf("after ArrowDown+Enter in model picker: model=%q, want gpt-4o-mini", state.ai.modelName)
 	}
+}
+
+// When the assistant is detached into its own window with the autonomy popover
+// open, unconsumed keys (such as End and Enter) pressed in the main window must
+// never leak into the detached assistant's popover and elevate execution risk.
+func TestDetachedAssistantAutonomyPopoverIgnoresMainWindowKeys(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, _ *remoteWindowHost) {
+		state, _, _ := newModuleWindowTestState(t, application)
+		withReasoningAndStandardModels(t, state)
+		state.setAIMode(agent.ModeAgent)
+		state.aiSetAutoUpTo(risk.Low)
+		state.setAIPanelOpen(true)
+		if !state.detachSidePanelAt(sidePanelAssistant, nil) {
+			t.Fatal("the assistant panel did not detach")
+		}
+		win := state.moduleWindows.panels[sidePanelAssistant]
+		if win == nil || win.closed {
+			t.Fatal("the detached assistant window was not recorded")
+		}
+
+		var mainInvalidator app.Invalidator
+		mainView, err := headless.Open(state.WindowConfig(app.Config{
+			Title: "Motty", Width: 1200, Height: 800, Tree: Tree(),
+			Paint: state.Paint, OnKey: state.Key, OnPointer: state.Pointer, OnScroll: state.Scroll, OnResize: state.Resize,
+			Invalidator: &mainInvalidator,
+		}), nil, headless.Options{Scale: 1})
+		if err != nil {
+			t.Fatalf("headless.Open main window: %v", err)
+		}
+		defer mainView.Close()
+		if err := mainView.Frame(); err != nil {
+			t.Fatal(err)
+		}
+
+		detachedView, err := headless.Open(win.config(480, 760, nil), nil, headless.Options{Scale: 1})
+		if err != nil {
+			t.Fatalf("headless.Open detached assistant: %v", err)
+		}
+		defer detachedView.Close()
+		if err := detachedView.Frame(); err != nil {
+			t.Fatal(err)
+		}
+
+		// Open the autonomy popover inside the detached assistant window.
+		var chip gfx.Hit
+		found := false
+		for _, hit := range detachedView.Snapshot().Hits {
+			if hit.ID == hitAIAutoScope && hit.Bounds.Width > 0 {
+				chip, found = hit, true
+				break
+			}
+		}
+		if !found {
+			t.Fatal("detached assistant has no autonomy chip")
+		}
+		if err := detachedView.Click(chip.Bounds.X+chip.Bounds.Width/2, chip.Bounds.Y+chip.Bounds.Height/2); err != nil {
+			t.Fatal(err)
+		}
+		if err := detachedView.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		if !state.ai.panel.autoMenu {
+			t.Fatal("autonomy popover did not open in detached assistant")
+		}
+
+		// Press End + Enter in the main window: must not touch the detached assistant's risk level.
+		for _, key := range []gfx.Key{gfx.KeyEnd, gfx.KeyEnter} {
+			if err := mainView.Driver().Key(key, 0); err != nil {
+				t.Fatal(err)
+			}
+			if err := mainView.Frame(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if state.ai.mode != agent.ModeAgent || state.aiAutoUpTo() != risk.Low {
+			t.Fatalf("main window keys altered detached assistant permission: mode=%v scope=%v, want Agent + Low", state.ai.mode, state.aiAutoUpTo())
+		}
+		if !state.ai.panel.autoMenu {
+			t.Fatal("main window keys closed detached assistant autonomy popover")
+		}
+
+		// Keys in the detached assistant window itself still work normally.
+		for _, key := range []gfx.Key{gfx.KeyDown, gfx.KeyEnter} {
+			if err := detachedView.Driver().Key(key, 0); err != nil {
+				t.Fatal(err)
+			}
+			if err := detachedView.Frame(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if state.aiAutoUpTo() != risk.Medium || state.ai.panel.autoMenu {
+			t.Fatalf("detached window keys did not select Medium: scope=%v open=%v", state.aiAutoUpTo(), state.ai.panel.autoMenu)
+		}
+	})
 }
