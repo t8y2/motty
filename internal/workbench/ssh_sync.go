@@ -92,34 +92,40 @@ func readSyncedHostKeys(path string) syncedHostKeys {
 	return syncedHostKeys{accept: syncedAcceptNewHostKeys(file)}
 }
 
-// syncedHostKeysNow is what a connection from this window goes by: the sync
-// file as last saved, which another window may have written, and this
-// window's own links, which a failed save may have kept from the file. Asking
-// wins where they differ.
+// syncedHostKeysNow uses the latest disk policy, including another window's
+// writes. Only a local change to ask that could not be saved overrides it.
 func (state *State) syncedHostKeysNow() syncedHostKeys {
 	synced := readSyncedHostKeys(state.sshSyncStorePath())
 	view := &state.sshSync
-	if view.blocked {
+	if view.blocked && state.syncLeader() == state {
 		synced.askAll = true
 	}
 	if !view.loaded || synced.askAll {
 		return synced
 	}
-	// A host saves keys unasked only where both say so.
-	here := syncedAcceptNewHostKeys(view.file)
-	for id, accept := range synced.accept {
-		if accept && !here[id] {
-			synced.accept[id] = false
-		}
+	var written sshSyncFile
+	if len(view.written) > 0 && json.Unmarshal(view.written, &written) != nil {
+		return synced
 	}
-	for id, accept := range here {
-		if accept {
-			continue
-		}
+	before := syncedAcceptNewHostKeys(written)
+	here := syncedAcceptNewHostKeys(view.file)
+	ask := func(id string) {
 		if synced.accept == nil {
 			synced.accept = make(map[string]bool)
 		}
 		synced.accept[id] = false
+	}
+	for id, accept := range before {
+		if accept && !here[id] {
+			ask(id)
+		}
+	}
+	for id, accept := range here {
+		if !accept {
+			if previous, ok := before[id]; !ok || previous {
+				ask(id)
+			}
+		}
 	}
 	return synced
 }

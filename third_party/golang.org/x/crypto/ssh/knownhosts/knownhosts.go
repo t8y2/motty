@@ -384,7 +384,7 @@ func (db *hostKeyDB) checkAddr(a addr, remoteKey ssh.PublicKey) error {
 	keyErr := &KeyError{}
 
 	for _, l := range db.lines {
-		if !l.match(a) {
+		if l.cert || !l.match(a) {
 			continue
 		}
 
@@ -401,6 +401,10 @@ func (db *hostKeyDB) checkAddr(a addr, remoteKey ssh.PublicKey) error {
 // skipped, but if there are invalid lines and no valid ones, an error
 // reporting the first invalid line is returned.
 func (db *hostKeyDB) Read(r io.Reader, filename string) error {
+	return db.read(r, filename, false)
+}
+
+func (db *hostKeyDB) read(r io.Reader, filename string, strict bool) error {
 	scanner := bufio.NewScanner(r)
 
 	var firstErr error
@@ -416,6 +420,9 @@ func (db *hostKeyDB) Read(r io.Reader, filename string) error {
 		}
 
 		if err := db.parseLine(line, filename, lineNum); err != nil {
+			if strict {
+				return fmt.Errorf("knownhosts: %s: line %d: %w", filename, lineNum, err)
+			}
 			if firstErr == nil {
 				firstErr = err
 				firstErrLine = lineNum
@@ -442,14 +449,25 @@ func (db *hostKeyDB) Read(r io.Reader, filename string) error {
 // parsed are skipped, but an error is returned if a file contains invalid
 // lines and no valid ones.
 func New(files ...string) (ssh.HostKeyCallback, error) {
+	return newCallback(false, files...)
+}
+
+// NewStrict is like New, but rejects a file if any non-comment line is
+// invalid, even when it also contains valid records.
+func NewStrict(files ...string) (ssh.HostKeyCallback, error) {
+	return newCallback(true, files...)
+}
+
+func newCallback(strict bool, files ...string) (ssh.HostKeyCallback, error) {
 	db := newHostKeyDB()
 	for _, fn := range files {
 		f, err := os.Open(fn)
 		if err != nil {
 			return nil, err
 		}
-		defer f.Close()
-		if err := db.Read(f, fn); err != nil {
+		err = db.read(f, fn, strict)
+		f.Close()
+		if err != nil {
 			return nil, err
 		}
 	}

@@ -10,6 +10,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
@@ -324,5 +326,148 @@ func TestNewToOpenSSHIgnoresCase(t *testing.T) {
 	}
 	if got := openSSHAlgorithms([]string{openssh}, "Server.Example:22"); len(got) == 0 {
 		t.Fatal("no key types for a host typed in capitals")
+	}
+}
+
+func TestOpenSSHMalformedRecordsFailClosedWithoutHidingValidKeys(t *testing.T) {
+	pinned, offered := newTestHostKey(t), newTestHostKey(t)
+	remote := &net.TCPAddr{IP: net.ParseIP("192.0.2.16"), Port: 22}
+	for _, malformed := range []string{
+		"broken",
+		"broken.example ssh-ed25519 !invalid",
+		"@unknown broken.example ssh-ed25519 AAAA",
+		"@cert-authority broken.example",
+		"|2|invalid|invalid ssh-ed25519 " + strings.Fields(knownhosts.Line([]string{"ignored"}, offered))[2],
+	} {
+		t.Run(malformed, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "openssh_known_hosts")
+			valid := knownhosts.Line([]string{"pinned.example"}, pinned)
+			data := "# comment\n\n \t# indented comment\n" + valid + "\n" + malformed + "\n"
+			if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if newToOpenSSH([]string{path}, "new.example:22", remote, offered) {
+				t.Fatal("a malformed non-comment record allowed auto-trust")
+			}
+			if newToOpenSSH([]string{path}, "pinned.example:22", remote, pinned) {
+				t.Fatal("a malformed record allowed an unverified auto-trust decision")
+			}
+			keys, err := newHostKeys(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := keys.callback("pinned.example:22", remote, pinned); err != nil {
+				t.Fatalf("valid record cannot verify its ordinary key: %v", err)
+			}
+			if got := keys.algorithms("pinned.example:22"); !slices.Equal(got, []string{ssh.KeyAlgoED25519}) {
+				t.Fatalf("valid ordinary algorithm = %v", got)
+			}
+			own := filepath.Join(dir, "known_hosts")
+			ownKeys, err := newHostKeys(own)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			conn := Conn{ctx: ctx, config: Config{OpenSSHKnownHosts: []string{path}}}
+			if err := conn.verifyHostKey(ownKeys, "new.example:22", remote, offered, true); !errors.Is(err, ErrCanceled) {
+				t.Fatalf("new host = %v, want a prompt", err)
+			}
+			if conn.status.Phase != PhaseHostKeyPrompt || conn.status.HostKey.Changed {
+				t.Fatalf("new host status = %+v, want first-key prompt", conn.status)
+			}
+			if data, _ := os.ReadFile(own); len(data) != 0 {
+				t.Fatalf("the key was saved unasked: %q", data)
+			}
+		})
+	}
+}
+
+func TestOpenSSHCertificateAuthorityDoesNotCountAsAnOrdinaryKey(t *testing.T) {
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := ssh.NewSignerFromKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordinary := newECDSAPublic(t)
+	remote := &net.TCPAddr{IP: net.ParseIP("192.0.2.17"), Port: 22}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "known_hosts")
+	authority := "@cert-authority " + knownhosts.Line([]string{"*.example"}, ca.PublicKey())
+	if err := os.WriteFile(path, []byte(authority+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := newHostKeys(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []ssh.PublicKey{ordinary, ca.PublicKey()} {
+		var mismatch *knownhosts.KeyError
+		if err := keys.callback("new.example:22", remote, key); !errors.As(err, &mismatch) || len(mismatch.Want) != 0 {
+			t.Fatalf("ordinary key %s = %v, want unknown without authorities", key.Type(), err)
+		}
+		if !newToOpenSSH([]string{path}, "new.example:22", remote, key) {
+			t.Fatalf("ordinary key %s was suppressed by the authority", key.Type())
+		}
+	}
+	if got := keys.algorithms("new.example:22"); len(got) != 0 {
+		t.Fatalf("authority polluted app algorithms: %v", got)
+	}
+	if got := openSSHAlgorithms([]string{path}, "new.example:22"); len(got) != 0 {
+		t.Fatalf("authority polluted OpenSSH algorithms: %v", got)
+	}
+	cert := &ssh.Certificate{Key: ordinary, CertType: ssh.HostCert, ValidPrincipals: []string{"new.example"}, ValidBefore: ssh.CertTimeInfinity}
+	if err := cert.SignCert(rand.Reader, ca); err != nil {
+		t.Fatal(err)
+	}
+	if err := keys.callback("new.example:22", remote, cert); err != nil {
+		t.Fatalf("matching authority no longer verifies a certificate: %v", err)
+	}
+	conn := Conn{config: Config{OpenSSHKnownHosts: []string{path}}}
+	if err := conn.verifyHostKey(keys, "new.example:22", remote, ordinary, true); err != nil {
+		t.Fatalf("first ordinary key = %v", err)
+	}
+	if got := openSSHAlgorithms([]string{path}, "new.example:22"); !slices.Equal(got, []string{ssh.KeyAlgoECDSA256}) {
+		t.Fatalf("ordinary algorithm after CA = %v", got)
+	}
+	if got := keys.algorithms("new.example:22"); !slices.Equal(got, []string{ssh.KeyAlgoECDSA256}) {
+		t.Fatalf("app ordinary algorithm after CA = %v", got)
+	}
+	if newToOpenSSH([]string{path}, "new.example:22", remote, newECDSAPublic(t)) {
+		t.Fatal("another ordinary key was treated as new")
+	}
+	if err := keys.callback("new.example:22", remote, cert); err != nil {
+		t.Fatalf("ordinary record interfered with certificate verification: %v", err)
+	}
+}
+
+func TestAcceptNewHostKeyDoesNotSaveIntoMalformedAppFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "known_hosts")
+	pinned, offered := newTestHostKey(t), newTestHostKey(t)
+	valid := knownhosts.Line([]string{"pinned.example"}, pinned)
+	data := valid + "\nnot a record\n"
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := newHostKeys(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := &net.TCPAddr{IP: net.ParseIP("192.0.2.18"), Port: 22}
+	if err := keys.callback("pinned.example:22", remote, pinned); err != nil {
+		t.Fatalf("ordinary verification = %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	conn := Conn{ctx: ctx}
+	if err := conn.verifyHostKey(keys, "new.example:22", remote, offered, true); !errors.Is(err, ErrCanceled) {
+		t.Fatalf("new key = %v, want the prompt", err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != data {
+		t.Fatalf("malformed file changed: %q", got)
 	}
 }

@@ -202,7 +202,6 @@ func TestOneTimeImportNotesTheHostKeyCheckingItLeaves(t *testing.T) {
 // file it could not save still says.
 func TestSyncedHostKeysAskWhereTheWindowNoLongerAllows(t *testing.T) {
 	state := newTestState(t, testOptions(t))
-	state.sshSyncLoad()
 	yes := true
 	file := sshSyncFile{Version: sshSyncFileVersion, Enabled: true, Links: []sshSyncLink{{ID: "prod", Alias: "prod", AcceptNewHostKeys: &yes}}}
 	data, err := json.Marshal(file)
@@ -212,7 +211,8 @@ func TestSyncedHostKeysAskWhereTheWindowNoLongerAllows(t *testing.T) {
 	if err := os.WriteFile(state.sshSyncStorePath(), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	state.sshSync.file = file
+	state.sshSync = sshSyncState{}
+	state.sshSyncLoad()
 	if accept, ok := state.syncedHostKeysNow().accept["prod"]; !ok || !accept {
 		t.Fatal("both say accept-new, and the host asks")
 	}
@@ -220,4 +220,49 @@ func TestSyncedHostKeysAskWhereTheWindowNoLongerAllows(t *testing.T) {
 	if state.syncedHostKeysNow().accept["prod"] {
 		t.Fatal("the window's link no longer allows it, and the host saves keys unasked")
 	}
+}
+
+func TestSyncedHostKeyCheckingFollowersUseFreshDiskPolicy(t *testing.T) {
+	options := freshOptions(t)
+	options.Group = NewGroup()
+	leader := newTestState(t, options)
+	leader.sshSyncLoad()
+	yes, no := true, false
+	leader.sshSync.file = sshSyncFile{Version: sshSyncFileVersion, Enabled: true, Links: []sshSyncLink{
+		{ID: "prod", Alias: "prod", AcceptNewHostKeys: &no},
+		{ID: "other", Alias: "other", AcceptNewHostKeys: &no},
+	}}
+	if err := leader.sshSyncSave(); err != nil {
+		t.Fatal(err)
+	}
+	follower := newTestState(t, options)
+	follower.sshSyncLoad()
+	if leader.syncLeader() != leader || follower.syncLeader() != leader {
+		t.Fatal("the two windows do not share a leader")
+	}
+	check := func(state *State, id string, want bool) {
+		t.Helper()
+		got := state.syncedHostKeysNow()
+		if value, ok := got.accept[id]; !ok || value != want || got.askAll {
+			t.Fatalf("window %p host %s = %+v, want %t", state, id, got, want)
+		}
+	}
+	check(follower, "prod", false)
+	leader.sshSync.file.Links[0].AcceptNewHostKeys = &yes
+	if err := leader.sshSyncSave(); err != nil {
+		t.Fatal(err)
+	}
+	check(leader, "prod", true)
+	check(follower, "prod", true)
+	check(follower, "other", false)
+
+	// A local change that actually failed to save still asks, even when disk
+	// says accept-new; it must not be confused with the follower's stale copy.
+	leader.sshSync.file.Links[0].AcceptNewHostKeys = &no
+	check(leader, "prod", false)
+	check(follower, "prod", true)
+	if err := leader.sshSyncSave(); err != nil {
+		t.Fatal(err)
+	}
+	check(follower, "prod", false)
 }
