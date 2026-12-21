@@ -948,7 +948,7 @@ func TestSettingsSearchShorterWindowKeepsTheChosenResult(t *testing.T) {
 	typeInto(state, hitSettingsSearch, "terminal")
 	canvas.Reset()
 	state.Paint(&canvas, tall)
-	shownAt := int(state.settings.navView/settingsNavResultStep) - 1
+	shownAt := int(state.settings.navView/settingsNavResultStep()) - 1
 	if state.settings.count <= shownAt {
 		t.Fatalf("%d matches; want more than %d", state.settings.count, shownAt)
 	}

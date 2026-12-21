@@ -1112,7 +1112,7 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 		})
 		page.group(state.messages.SettingsSecSyncStatus, func() {
 			page.toggleRow(m.SyncAuto, m.SyncAutoDescription, !state.sync.manual, hitSyncAuto)
-			page.actionRowWrap(m.SyncRunRow, run, !state.sync.configured() || state.sync.working,
+			page.actionRow(m.SyncRunRow, run, !state.sync.configured() || state.sync.working,
 				components.ButtonAction{ID: hitSyncNow, Label: m.SyncNow, Variant: components.ButtonDefault},
 				components.ButtonAction{ID: hitSyncRestore, Label: m.SyncRestore, Variant: components.ButtonDefault},
 			)
