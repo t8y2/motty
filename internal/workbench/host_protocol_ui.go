@@ -969,7 +969,7 @@ const hostNotesAreaHeight = loginCommandAreaHeight
 // file transfer mode and, on a protocol with a shell, the encoding), and the
 // multiline Notes field.
 func (state *State) hostFormHeight() float32 {
-	height := float32(2+44+3*hostFormRowHeight) + state.hostEndpointHeight() + hostNotesAreaHeight + state.hostDialogExtra()
+	height := float32(2+44+3*hostFormRowHeight) + state.hostEndpointHeight() + state.editor.loginStepsHeight() + hostNotesAreaHeight + state.hostDialogExtra()
 	if state.editor.protocol != protocolSerial && state.editor.protocol != protocolWSL && state.editor.protocol != protocolADB && state.editor.protocol != protocolWeb {
 		height += hostFormRowHeight
 	}

@@ -65,24 +65,30 @@ func (state *State) hostDialogOTPChanges(host Host) (changes []vault.Change, fai
 		return nil, state.messages.Tools.ErrOTPNoVault
 	}
 	name := otpName(host)
+	var required string
+	if host.AppendTOTP {
+		required = state.messages.Tools.ErrPasswordTOTPRequired
+	} else if editor.showExpect() && editor.expect.enabled && editor.expect.hasCode() {
+		required = state.expectText().noCode
+	}
 	switch typed := editor.value(fieldOTP); {
 	case typed != "":
 		secret, err := otp.Parse(typed)
 		if err != nil {
 			return nil, state.messages.Tools.ErrOTPInvalid
 		}
-		if host.AppendTOTP && secret.Kind != otp.TOTP {
-			return nil, state.messages.Tools.ErrPasswordTOTPRequired
+		if required != "" && secret.Kind != otp.TOTP {
+			return nil, required
 		}
 		return []vault.Change{{Name: name, Value: secret.String()}}, ""
 	case editor.otpRemove:
-		if host.AppendTOTP {
-			return nil, state.messages.Tools.ErrPasswordTOTPRequired
+		if required != "" {
+			return nil, required
 		}
 		return []vault.Change{{Name: name, Delete: true}}, ""
-	case host.AppendTOTP:
+	case required != "":
 		if _, ok := state.savedPasswordTOTP(name); !ok {
-			return nil, state.messages.Tools.ErrPasswordTOTPRequired
+			return nil, required
 		}
 	}
 	return nil, ""

@@ -4265,6 +4265,7 @@ func (state *State) declareHostFormBody(title string) {
 					b.group = ui.Slot().Grow(1)
 					b.tags = ui.Slot().Grow(1)
 				})
+				state.declareLoginSteps()
 				ui.Row().Height(rowHeight).Gap(8).Children(func() {
 					b.iconField = ui.Slot().Grow(1)
 					state.declareHostIconPicker(b.iconField, rowHeight)

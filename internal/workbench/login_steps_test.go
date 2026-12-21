@@ -1,0 +1,207 @@
+package workbench
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"motty/internal/trigger"
+)
+
+func expectFixture(t *testing.T, steps ...expectStep) (*State, *Session, *fakeShell, func(time.Duration)) {
+	t.Helper()
+	state, advance := totpTerminals(t)
+	s := &state.sessions[0]
+	b, _ := json.Marshal(expectPlan{Steps: steps})
+	s.host.loginSteps.Approval = expectApproval(s.host, string(b))
+	state.hosts = []Host{s.host}
+	if err := state.secrets.vault.Set(expectName(s.host), string(b)); err != nil {
+		t.Fatal(err)
+	}
+	s.term.armInitialization(state, s)
+	if s.term.expect == nil {
+		t.Fatal("failed to arm")
+	}
+	return state, s, s.term.shell.(*fakeShell), advance
+}
+
+func saveLoginHost(t *testing.T, state *State) Host {
+	t.Helper()
+	id := state.hostDialogID
+	state.Click(hitDialogSubmit)
+	host, ok := state.hostByID(id)
+	if !ok || state.modal != modalNone {
+		t.Fatalf("save host %d: %s", id, state.dialogError)
+	}
+	return host
+}
+
+func TestLoginExpectDelayGuards(t *testing.T) {
+	m := (&State{}).expectText()
+	for _, invalid := range []expectStep{
+		{TOTP: true}, {Reply: "2"}, {DelayMS: -1, Reply: "2"}, {DelayMS: 60001, Reply: "2"},
+		{DelayMS: 1, Reply: "  "}, {DelayMS: 1, TOTP: true, Reply: "2"}, {DelayMS: 50, Reply: "2\n3"},
+	} {
+		if (expectPlan{Steps: []expectStep{invalid}}).validate(m) == "" {
+			t.Fatal(invalid)
+		}
+	}
+	for _, reason := range []string{"password", "timeout", "cancel", "manual", "changed", "disconnect"} {
+		t.Run(reason, func(t *testing.T) {
+			state, s, sh, advance := expectFixture(t, expectStep{DelayMS: 1000, Reply: "2"})
+			want := ""
+			switch reason {
+			case "password":
+				sh.say("Password: ")
+			case "timeout":
+				s.term.expect.deadline = 0
+			case "cancel":
+				state.clickExpectCancel(hitExpectCancel.At(int(s.ID)))
+			case "manual":
+				s.term.sendKey([]byte("x"))
+				want = "x"
+			case "changed":
+				state.hosts[0].loginSteps.Approval = ""
+			case "disconnect":
+				s.disconnected = true
+			}
+			advance(time.Second)
+			if s.term.expect != nil || sh.typed() != want {
+				t.Fatal("delayed step did not stop")
+			}
+		})
+	}
+}
+
+func TestLoginExpectTimedOTPRetry(t *testing.T) {
+	state, s, sh, advance := expectFixture(t, expectStep{TOTP: true, DelayMS: 500}, expectStep{Reply: "101", DelayMS: 250})
+	confirmRule(t, state, 1, "Code:", "otp")
+	sh.say("Code: ")
+	advance(500 * time.Millisecond)
+	if s.term.expect == nil || s.term.expect.waitAccount == nil || s.term.expect.wakeAt != s.term.expect.sendAt || sh.typed() != "" {
+		t.Fatal("no wake scheduled for fresh code")
+	}
+	advance(500 * time.Millisecond)
+	if sh.typed() != "359152\r" || s.term.expect == nil || s.term.expect.sendAt != state.now()+250*time.Millisecond {
+		t.Fatal("target timer did not start after OTP")
+	}
+	sh.say("\r\nInvalid code\r\n> ")
+	advance(250 * time.Millisecond)
+	if sh.typed() != "359152\r" || s.term.expect != nil {
+		t.Fatal("sent target after rejection")
+	}
+}
+
+func TestLoginExpectEditor(t *testing.T) {
+	state, _ := otpState(t)
+	editProduction(t, state)
+	state.Click(hitExpectEnable)
+	typeInto(state, hitExpectField.At(0), "2")
+	state.Click(hitExpectCode)
+	state.Click(hitExpectAdd)
+	typeInto(state, hitExpectField.At(4), "103")
+	state.Click(hitExpectUp.At(2))
+	if state.editor.expect.rows[1].code {
+		t.Fatal("step did not move up")
+	}
+	state.Click(hitExpectDown.At(1))
+	state.Click(hitDialogSubmit)
+	if state.modal != modalNewHost || state.dialogError != state.expectText().noCode {
+		t.Fatal("missing TOTP key accepted", state.dialogError)
+	}
+	typeInto(state, hitDialogOTP, testOTPSeed)
+	h := saveLoginHost(t, state)
+	want := []expectStep{{Reply: "2", DelayMS: 1000}, {TOTP: true, DelayMS: 1000}, {Reply: "103", DelayMS: 1000}}
+	saved := state.snapshot()
+	if saved.LoginSteps[h.CatalogID].Approval == "" {
+		t.Fatal("approval missing")
+	}
+	raw, _ := json.Marshal(saved)
+	if strings.Contains(string(raw), "DelayMS") || strings.Contains(string(raw), testOTPSeed) {
+		t.Fatal("plan or OTP saved outside vault")
+	}
+	editProduction(t, state)
+	if !state.editor.expect.enabled || !slices.Equal(state.editor.expect.plan().Steps, want) {
+		t.Fatal("lost steps")
+	}
+	state.Click(hitExpectEnable)
+	h = saveLoginHost(t, state)
+	if h.loginSteps.Approval != "" || h.loginSteps.Draft == "" {
+		t.Fatal("disabled steps still authorized")
+	}
+	editProduction(t, state)
+	state.Click(hitExpectEnable)
+	state.Click(hitExpectRemove.At(2))
+	h = saveLoginHost(t, state)
+	if p, ok := state.readExpect(h, h.loginSteps.Approval); !ok || !slices.Equal(p.Steps, want[:2]) {
+		t.Fatal("lost draft")
+	}
+	h.Address = "other.example.org"
+	if _, ok := state.readExpect(h, h.loginSteps.Approval); ok {
+		t.Fatal("approval followed changed endpoint")
+	}
+}
+
+func TestLoginExpectMenu(t *testing.T) {
+	state, s, sh, advance := expectFixture(t, expectStep{Reply: "2", DelayMS: 1000}, expectStep{TOTP: true, DelayMS: 500}, expectStep{Reply: "103", DelayMS: 750})
+	check := func(ms int, output, want string) {
+		t.Helper()
+		if output != "" {
+			sh.say(output)
+		}
+		advance(time.Duration(ms)*time.Millisecond - state.now())
+		if got := sh.typed(); got != want {
+			t.Fatalf("after %dms got %q want %q", ms, got, want)
+		}
+	}
+	check(999, "请选择多因子认证方式：\r\n[2] 手机令牌OTP\r\n> ", "")
+	check(1000, "", "2\r")
+	check(1500, "2\r\n正在连接...", "2\r")
+	check(2100, "\r\n[2] 手机令牌OTP\r\n> ", "2\r")
+	code := "2\r359152\r"
+	check(2400, "\r\n请输入手机令牌OTP: ", code)
+	check(3149, "\r\n资产列表\r\n> ", code)
+	check(3150, "", code+"103\r")
+	if s.term.expect != nil {
+		t.Fatal("still running")
+	}
+}
+
+func TestLoginExpectStops(t *testing.T) {
+	for _, line := range []string{"Password: ", "Password + OTP: ", "demo@bastion:~$ ", "\x1b[?1049hCode: ", "认证失败\r\nCode: ", "Invalid code\r\n请输入手机令牌OTP: "} {
+		_, s, sh, advance := expectFixture(t, expectStep{TOTP: true, DelayMS: 100})
+		sh.say(line)
+		advance(time.Second)
+		if sh.typed() != "" || s.term.expect != nil {
+			t.Fatalf("not stopped at %q", line)
+		}
+	}
+}
+
+func TestLoginExpectOwnsMenu(t *testing.T) {
+	state, s, sh, advance := expectFixture(t, expectStep{Reply: "2", DelayMS: 1000})
+	rule := &trigger.Rule{ID: "menu", Name: "menu", Pattern: "^Select:", Instant: true, Enabled: true, Enter: true, Once: true, DelayMS: 1500}
+	state.restoreTriggers(savedState{Triggers: []*trigger.Rule{rule}})
+	if !state.triggers.armed {
+		t.Fatal("trigger not armed")
+	}
+	if err := state.secrets.vault.Set(triggerSecretName(rule), "3"); err != nil {
+		t.Fatal(err)
+	}
+	state.autofillRules.rules[1].SkipConfirm = true // Select A in totpTerminals
+	sh.say("Select: ")
+	state.Wake()
+	advance(time.Second)
+	sh.say("\r\n请选择资产：\r\nSelect: ")
+	advance(2 * time.Second)
+	advance(2 * time.Second)
+	if sh.typed() != "2\r" {
+		t.Fatalf("competing replies %q", sh.typed())
+	}
+	s.term.sendKey([]byte("101\r"))
+	if s.term.expectGuard {
+		t.Fatal("manual submission did not restore normal rules")
+	}
+}

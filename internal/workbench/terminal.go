@@ -82,7 +82,9 @@ const (
 // touched only on the window thread: output arrives through Drain, input leaves
 // through Write, and neither blocks.
 type terminal struct {
-	screen *term.Terminal
+	expect      *expectRun
+	expectGuard bool // after handoff, ignore stale automation until the next manual submission
+	screen      *term.Terminal
 	// commandView owns only the optional presentation of shell command blocks.
 	// screen remains the source of every cell and every live-screen coordinate.
 	commandView   terminalCommandView
@@ -1271,6 +1273,7 @@ func (t *terminal) sendEncodedText(wire, text []byte) bool {
 }
 
 func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
+	t.stopExpect()
 	t.cancelTOTPWait()
 	p, logical, typing, unknown := input.bytes, input.logical, input.typing, input.unknown
 	if input.encoded {
@@ -1319,6 +1322,9 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 		t.autofill.UnknownInput()
 	} else if len(logical) > 0 {
 		t.autofill.Typed(logical)
+		if t.expectGuard && bytes.ContainsAny(logical, "\r\n") {
+			t.expectGuard = false
+		}
 	}
 	feed := t.historyOn != nil && t.historyOn()
 	if !feed && t.completionFeed != nil {
@@ -1728,7 +1734,7 @@ func (state *State) openShell(session *Session) {
 	// that cannot be integrated) is learned by the probe after the shell starts.
 	// A container shell is not the host's shell: it has no folder or prompt to
 	// report, whether it runs over SSH or in a distribution.
-	config.IntegrateShell = session.containerCommand == "" && (session.isLocal() || (!state.shellIntegrationOff && !session.host.NoShellIntegration && session.host.isSSH() && !session.host.bootTerminal() && !session.host.interactiveOnly() &&
+	config.IntegrateShell = session.host.loginSteps.Approval == "" && session.containerCommand == "" && (session.isLocal() || (!state.shellIntegrationOff && !session.host.NoShellIntegration && session.host.isSSH() && !session.host.bootTerminal() && !session.host.interactiveOnly() &&
 		(state.terminalCommandBlocks || session.host.LoginCommand != "" || !state.sftpFollowOff || state.sftpTerminalFollow || state.tabTitleMode == tabTitleDirectory ||
 			!state.history.suggestOff && !session.host.NoHistory)))
 	config.IntegrationToken = t.folderToken
@@ -1846,6 +1852,7 @@ func (t *terminal) abandonShell() {
 	if t == nil {
 		return
 	}
+	t.stopExpect()
 	t.cancelTOTPWait()
 	t.startupText = nil
 	if t.opening == nil {
@@ -2056,6 +2063,7 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 	// bytes it is waiting for.
 	if session.transfer.ownsRead {
 		if session.term != nil {
+			session.term.stopExpect()
 			session.term.cancelTOTPWait()
 			session.term.triggers.ClearPending()
 		}
@@ -2138,7 +2146,12 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 			state.advanceTOTPWait(session)
 		}
 	}
-	if !hidden && !outputPending && (state.autofillRules.armed || state.passwordAssistOn() || t.loginPassword.open) {
+	if t.expect != nil {
+		if status := state.advanceExpect(session, outputPending, hidden || finished); status != "" {
+			t.stopExpect()
+			state.status = status
+		}
+	} else if !t.expectGuard && !hidden && !outputPending && (state.autofillRules.armed || state.passwordAssistOn() || t.loginPassword.open) {
 		state.scanAutofill(session)
 	}
 	switch {
@@ -2302,7 +2315,7 @@ func (state *State) applyOutputPart(session *Session, data []byte, wasExec, hidd
 		t.markAIBlock(t.exec == nil)
 	}
 	t.recorder.Output(state.now())
-	if !hidden && (state.autofillRules.armed || state.passwordAssistOn() || t.loginPassword.open) {
+	if !hidden && !t.expectGuard && (state.autofillRules.armed || state.passwordAssistOn() || t.loginPassword.open) {
 		t.autofill.Output(state.now())
 	}
 	if !hidden {
@@ -2391,6 +2404,7 @@ func (state *State) shellEnded(session *Session) {
 	// them now, so a drag selects the text it left on screen again.
 	t.screen.StopMouseReports()
 	t.stopIdleKeepAlive()
+	t.stopExpect()
 	t.cancelTOTPWait()
 	state.abortLoginOnDisconnect(session)
 	t.login = loginCommand{}

@@ -14,7 +14,7 @@ import (
 // outside the emulator callback, so a response cannot reenter the parser.
 func (state *State) writeTriggerOutput(session *Session, data []byte, hidden bool) {
 	t := session.term
-	if hidden || !state.triggers.armed || t.ended || t.shell == nil {
+	if hidden || (!state.triggers.armed && t.expect == nil) || t.ended || t.shell == nil {
 		t.triggers.ClearPending()
 		t.writeRemote(data, state.now())
 		return
@@ -27,15 +27,27 @@ func (state *State) writeTriggerOutput(session *Session, data []byte, hidden boo
 			generation = current
 		}
 	}
-	usable := func(rule *trigger.Rule) bool { return rule.AppliesTo(session.host.Label, session.host.Group) }
+	usable := func(rule *trigger.Rule) bool {
+		// Skip competing writes before Observe can queue a delayed action or
+		// consume a once-per-session rule. Notifications can still run.
+		if t.expectGuard && (rule.Kind() == trigger.SendText || rule.Kind() == trigger.InjectData || rule.Kind() == trigger.RunCommand) {
+			return false
+		}
+		return rule.AppliesTo(session.host.Label, session.host.Group)
+	}
 	t.screen.SetOutputLine(func(line string, id uint64) {
 		checkGeneration()
-		t.triggers.Observe(line, id, true, now, state.triggers.rules, usable)
+		if e := t.expect; e != nil && expectFailure.MatchString(line) {
+			e.rejected = true
+		}
+		if state.triggers.armed {
+			t.triggers.Observe(line, id, true, now, state.triggers.rules, usable)
+		}
 	})
 	t.writeRemote(data, now)
 	t.screen.SetOutputLine(nil)
 	checkGeneration()
-	if !t.screen.Modes().AltScreen {
+	if state.triggers.armed && !t.screen.Modes().AltScreen {
 		if line, id, ok := t.screen.LiveLineText(trigger.MaxLine); ok {
 			t.triggers.Observe(line, id, false, now, state.triggers.rules, usable)
 		}

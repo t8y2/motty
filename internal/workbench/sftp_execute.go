@@ -151,7 +151,7 @@ func (state *State) terminalExecuteReady(session *Session) bool {
 	}
 	t := session.term
 	if t == nil || t.shell == nil || t.ended || t.transferHoldsInput || t.injection.holding() ||
-		t.login.hasPendingOrRunningLogin() || t.login.line != "" {
+		t.expect != nil || t.login.hasPendingOrRunningLogin() || t.login.line != "" {
 		return false
 	}
 	if t.screen != nil && cmdhistory.PasswordPrompt(strings.TrimSpace(t.screen.RowText(t.screen.Cursor().Y))) {

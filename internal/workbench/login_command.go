@@ -320,6 +320,11 @@ func (login *loginCommand) armLocal(line string) {
 	*login = loginCommand{line: line, local: true}
 }
 
+// Until startup input is finished the terminal cannot accept other automated writes.
+func (t *terminal) initializing() bool {
+	return t.expect != nil || t.login.running || t.login.line != ""
+}
+
 func (login *loginCommand) hasPendingOrRunningLogin() bool {
 	if login.local {
 		return false
@@ -1113,6 +1118,8 @@ func (state *State) requestLoginCommandFrames(canvas *gfx.Canvas) {
 func (t *terminal) armInitialization(state *State, session *Session) {
 	t.login = loginCommand{}
 	t.loginPassword = loginPasswordWatch{}
+	t.stopExpect()
+	t.expectGuard = false
 	if session != nil {
 		session.loginResults = nil
 		session.loginAborted = ""
@@ -1137,6 +1144,11 @@ func (t *terminal) armInitialization(state *State, session *Session) {
 		return
 	}
 	if !workspaceCommandHost(session.host) || session.containerCommand != "" {
+		return
+	}
+	if session.host.loginSteps.Approval != "" {
+		t.expectGuard = true
+		state.armExpect(session)
 		return
 	}
 	lines := parseLoginCommands(session.host.LoginCommand)

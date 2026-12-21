@@ -262,6 +262,7 @@ func (state *State) openEditHostID(id uint32) {
 	}
 	state.editor.agentAccess = host.isSSH() && state.agentHosts[host.CatalogID]
 	state.prepareOTPState(host)
+	state.loadExpect(host)
 	state.editor.otpOpen = state.editor.otpSaved || state.editor.appendTOTP
 	state.editor.advancedOpen = state.editor.advancedOpen || state.editor.agentAccess
 	state.hostDialogMode = hostDialogEdit
@@ -417,7 +418,13 @@ func (state *State) submitHostDialog() {
 		state.dialogError = failure
 		return
 	}
+	steps, failure := state.expectChanges(&candidate, previous)
+	if failure != "" {
+		state.dialogError = failure
+		return
+	}
 	changes := append(passwordChanges, proxyChanges...)
+	changes = append(changes, steps...)
 	changes = append(changes, loginPasswordChanges...)
 	changes = append(changes, passphraseChanges...)
 	changes = append(changes, otpChanges...)
@@ -967,6 +974,7 @@ func (state *State) confirmDeleteHosts() {
 				vault.Change{Name: hostSecretName(host.CatalogID, hostPasswordPart), Delete: true},
 				vault.Change{Name: hostSecretName(host.CatalogID, hostPasswordClaimPart), Delete: true},
 				vault.Change{Name: hostSecretName(host.CatalogID, hostOTPPart), Delete: true},
+				vault.Change{Name: expectName(host), Delete: true},
 				vault.Change{Name: hostLoginPasswordName(host), Delete: true})
 			prefix := hostSecretName(host.CatalogID, "vnc-system-password:")
 			// The passwords of the logins its tabs were asked for (askedUserPasswordPart).

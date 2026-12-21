@@ -116,6 +116,8 @@ type Host struct {
 	AutoRecord bool
 	// SetEnv holds one literal NAME=value per line for the SSH shell.
 	SetEnv string
+	// Login steps only run on the device that approved the plan for this endpoint.
+	loginSteps savedLoginSteps
 	// LoginCommand is typed into each new shell of an SSH host once it is ready
 	// for input, as the user would type it. One or more lines, empty for none.
 	LoginCommand       string
