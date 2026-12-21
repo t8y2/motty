@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -27,6 +28,9 @@ type snippet struct {
 	Group string
 	// Run presses Enter after sending, so the command runs at once.
 	Run bool
+	// Background runs the command through the connection's non-PTY command
+	// stream and shows the newest output in an auto-expiring notice.
+	Background bool
 	// Lines sends a multi-line command one line at a time, each line submitted
 	// with Enter before the next goes out, as the paste review's line-by-line
 	// choice does; Run then decides only the last line. Without it the lines go
@@ -110,6 +114,7 @@ var (
 	hitSnippetInlineGroupScroll  = tree.ID(snippetsHits, "snippet-inline-group-scroll")
 	snippetInlineGroupScope      = tree.ID(snippetsHits, "snippet-inline-group-scope")
 	hitSnippetInlineRun          = tree.ID(snippetsHits, "snippet-inline-run")
+	hitSnippetInlineBackground   = tree.ID(snippetsHits, "snippet-inline-background")
 	hitSnippetInlineLines        = tree.ID(snippetsHits, "snippet-inline-lines")
 	hitSnippetInlineShortcut     = tree.ID(snippetsHits, "snippet-inline-shortcut")
 	hitSnippetInlineShortcutOff  = tree.ID(snippetsHits, "snippet-inline-shortcut-clear")
@@ -450,7 +455,12 @@ func (state *State) swapSnippetOrder(index, target int) {
 // of its tab while the tab is broadcasting.
 func (state *State) sendSnippet(index int) bool {
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok || session.term == nil {
+	if !ok {
+		state.showActionWarning(state.messages.Tools.SnippetsTitle, state.messages.Tools.StatusSnippetNoTerminal)
+		return false
+	}
+	background := index >= 0 && index < len(state.snippets.list) && state.snippets.list[index].Background
+	if session.term == nil && (!background || session.conn == nil) {
 		state.showActionWarning(state.messages.Tools.SnippetsTitle, state.messages.Tools.StatusSnippetNoTerminal)
 		return false
 	}
@@ -461,6 +471,14 @@ func (state *State) sendSnippet(index int) bool {
 // while the tab is broadcasting.
 func (state *State) sendResolvedSnippet(entry snippet, command string, session *Session) bool {
 	m := state.messages.Tools
+	if entry.Background {
+		if session == nil || session.conn == nil {
+			state.showActionWarning(m.SnippetsTitle, m.StatusSnippetNotConnected)
+			return false
+		}
+		state.startBackgroundSnippet(session.conn, entry.Name, session.Title, command)
+		return true
+	}
 	if entry.Lines && strings.Contains(command, "\n") {
 		if !state.startPasteQueue(session, splitPasteLines(command), pasteOptions{submitLast: entry.Run, gap: pasteLineGap}) {
 			state.showActionWarning(m.SnippetsTitle, m.StatusSnippetNotConnected)
@@ -479,6 +497,47 @@ func (state *State) sendResolvedSnippet(entry snippet, command string, session *
 	}
 	state.status = fmt.Sprintf(m.StatusSnippetSentFmt, entry.Name, session.Title)
 	return true
+}
+
+// startBackgroundSnippet uses the connection's command stream directly. It
+// does not type into the terminal, so shell commands are independent of the
+// visible terminal's input mode. Connections without command execution support
+// return their normal unsupported-operation error.
+func (state *State) startBackgroundSnippet(conn Connection, name, title, command string) {
+	m := state.messages.Tools
+	noticeTitle := m.SnippetsTitle + " · " + name
+	state.fileNotices.update(noticeTitle, fmt.Sprintf(m.SnippetBGRunFmt, name, title), components.ToastInfo)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		tail := make([]string, 0, 4)
+		err := conn.StreamCommand(ctx, command, 16<<10, func(line []byte) bool {
+			value := strings.TrimSpace(string(line))
+			if value == "" {
+				return true
+			}
+			runes := []rune(value)
+			if len(runes) > 48 {
+				value = string(runes[:48]) + "…"
+			}
+			if len(tail) == 4 {
+				tail = tail[1:]
+			}
+			tail = append(tail, value)
+			log := strings.Join(tail, "\n")
+			state.aiPost(func(state *State) {
+				state.fileNotices.update(noticeTitle, fmt.Sprintf(state.messages.Tools.SnippetBGRunFmt, name, title)+"\n"+log, components.ToastInfo)
+			})
+			return true
+		})
+		state.aiPost(func(state *State) {
+			if err != nil {
+				state.fileNotices.update(noticeTitle, fmt.Sprintf(state.messages.Tools.SnippetBGFailedFmt, name, err), components.ToastError)
+				return
+			}
+			state.fileNotices.update(noticeTitle, fmt.Sprintf(state.messages.Tools.SnippetBGDoneFmt, name, title), components.ToastSuccess)
+		})
+	}()
 }
 
 // sendSnippetTo types a snippet into session, and into the other panes of its tab
@@ -506,10 +565,11 @@ func (state *State) sendSnippetFromPage(index int, at gfx.Point) {
 	if index < 0 || index >= len(state.snippets.list) {
 		return
 	}
+	background := state.snippets.list[index].Background
 	var only *Session
 	terminals := 0
 	for i := range state.sessions {
-		if state.sessions[i].term != nil {
+		if state.sessions[i].term != nil || background && state.sessions[i].conn != nil {
 			only = &state.sessions[i]
 			terminals++
 		}
@@ -526,21 +586,33 @@ func (state *State) sendSnippetFromPage(index int, at gfx.Point) {
 
 // sendSnippetPicked sends to session and shows its terminal.
 func (state *State) sendSnippetPicked(index int, session *Session) {
-	if index < 0 || index >= len(state.snippets.list) {
+	if index < 0 || index >= len(state.snippets.list) || session == nil {
 		return
 	}
 	entry := state.snippets.list[index]
+	if entry.Background && session.conn == nil {
+		state.showActionWarning(state.messages.Tools.SnippetsTitle, state.messages.Tools.StatusSnippetNotConnected)
+		return
+	}
+	if !entry.Background && session.term == nil {
+		state.showActionWarning(state.messages.Tools.SnippetsTitle, state.messages.Tools.StatusSnippetNoTerminal)
+		return
+	}
 	if snippetHasVariables(entry.Command) {
 		state.openSnippetVariablesDialog(index, session.ID, true)
 		return
 	}
 	if state.sendResolvedSnippet(entry, entry.Command, session) {
-		state.ActivatePane(session.ID)
-		state.setActiveSection(sectionTerminal)
+		if !entry.Background {
+			state.ActivatePane(session.ID)
+			state.setActiveSection(sectionTerminal)
+		}
 		// The page had the keyboard, and the page is what the click was on. The
 		// terminal is now on screen, so ask the next paint for its keyboard;
 		// otherwise the command arrives but typing goes nowhere until a click.
-		state.returnKeyboardToTerminal()
+		if !entry.Background {
+			state.returnKeyboardToTerminal()
+		}
 	}
 }
 
