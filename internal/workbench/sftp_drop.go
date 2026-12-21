@@ -418,8 +418,20 @@ func (state *State) dropDirectoryLabel(drop terminalDrop) string {
 }
 
 func (state *State) dropFolderGuidance(drop terminalDrop) string {
-	if session, ok := state.sessionByIDPointer(drop.session); ok && session.host.Protocol == protocolADB {
-		return state.messages.SFTPPickFolderTitle
+	if session, ok := state.sessionByIDPointer(drop.session); ok {
+		if session.host.Protocol == protocolADB {
+			return state.messages.SFTPPickFolderTitle
+		}
+		if session.shellRZ == sshconn.RZUnknown {
+			switch {
+			case state.sftpDropRZOff:
+				return state.messages.Tools.DropEnableRZ
+			case drop.rz:
+				return state.messages.Tools.DropRZSelection
+			default:
+				return state.messages.Tools.DropNeedShellPrompt
+			}
+		}
 	}
 	return state.messages.Tools.DropChooseSFTPFolder
 }
@@ -433,7 +445,8 @@ func (state *State) terminalUploadAt(x, y float32) (terminalDrop, bool) {
 	}
 	t := session.term
 	drop := terminalDrop{session: session.ID, bounds: bounds}
-	drop.rz = !state.sftpDropRZOff && session.shellRZProbed && session.shellRZAvailable && state.terminalDropShellReady(session, false)
+	rzUnknown := session.shellRZ == sshconn.RZUnknown
+	drop.rz = !state.sftpDropRZOff && (session.shellRZ == sshconn.RZAvailable || rzUnknown) && state.terminalDropShellReady(session, false)
 	if t.directoryConfirmed && validSyncDirectory(t.reportedDirectory.Path) {
 		drop.directory = t.reportedDirectory.Path
 		// A manual child reports only folders, so a fresh parent prompt
@@ -442,7 +455,7 @@ func (state *State) terminalUploadAt(x, y float32) (terminalDrop, bool) {
 		sharedLogin := t.injection.sharedToken && hasLoginCommand(session.host.LoginCommand)
 		drop.sftp = !t.injection.childDirectory && !sharedLogin && !t.commandActive
 	}
-	if !drop.rz && t.reportedDirectory.Path == "" && session.files == nil {
+	if !drop.rz && !rzUnknown && t.reportedDirectory.Path == "" && session.files == nil {
 		return terminalDrop{}, false
 	}
 	return drop, true
@@ -455,22 +468,24 @@ func (state *State) probeShellRZ(session *Session) {
 	if session == nil || session.isLocal() || session.conn == nil || session.containerCommand != "" {
 		return
 	}
-	prober, ok := session.conn.(interface{ ProbeRZ(context.Context) bool })
+	prober, ok := session.conn.(interface {
+		ProbeRZ(context.Context) sshconn.RZAvailability
+	})
 	if !ok {
 		return
 	}
 	id, conn := session.ID, session.conn
-	session.shellRZAvailable, session.shellRZProbed = false, false
+	session.shellRZ = sshconn.RZNotProbed
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
-		available := prober.ProbeRZ(ctx)
+		availability := prober.ProbeRZ(ctx)
 		state.aiPost(func(state *State) {
 			current, ok := state.sessionByIDPointer(id)
 			if !ok || current.conn != conn || current.term == nil {
 				return
 			}
-			current.shellRZAvailable, current.shellRZProbed = available, true
+			current.shellRZ = availability
 		})
 	}()
 }

@@ -580,10 +580,9 @@ type Session struct {
 	// the remote rz or sz.
 	transfer fileTransfer
 	rzsz     *rzszJob
-	// shellRZAvailable is whether the host can run rz, probed once when the
-	// shell opens; shellRZProbed says the probe has answered.
-	shellRZAvailable bool
-	shellRZProbed    bool
+	// shellRZ records the login account's availability, probed when the shell
+	// opens. If unknown, a drop can try rz at a proven prompt in the live shell.
+	shellRZ sshconn.RZAvailability
 	// desk is the remote desktop a VNC tab shows; nil for every other kind.
 	desk    *desktopView
 	version uint64
