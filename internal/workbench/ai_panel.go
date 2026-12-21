@@ -522,6 +522,7 @@ type aiPanel struct {
 	addMenu              bool
 	autoFocus            bool
 	autoIndex            int
+	autoTypeahead        components.MenuTypeahead
 	menusShown           bool
 	reasoningSliderState ui.SliderState
 	reasoningSliderFocus bool
@@ -969,6 +970,7 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		if panel.autoMenu {
 			panel.autoIndex = state.aiCurrentAutoIndex()
 			panel.autoFocus = true
+			panel.autoTypeahead.Reset()
 		}
 	case id == hitAIAutoChoiceAsk:
 		panel.autoMenu = false
@@ -1705,10 +1707,7 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 	if event.Target.Scope() == hitAIExamples && (event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace) && !event.Repeat {
 		return gfx.EventResult{Focus: hitAIInput, Repaint: true}, true
 	}
-	// Up and Down on the closed approval chip open its menu, as they always
-	// have. The page menu takes the keyboard itself, so the first row is
-	// reached by the next Up or Down; there is no way to name it before it is
-	// declared.
+	// Up and Down open the approval menu and focus its current choice.
 	if event.Target == hitAIAutoScope && !panel.autoMenu && !event.Repeat &&
 		(event.Key == gfx.KeyDown || event.Key == gfx.KeyUp) {
 		panel.targetOpen = false
@@ -1717,6 +1716,7 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 		panel.autoMenu = true
 		panel.autoIndex = state.aiCurrentAutoIndex()
 		panel.autoFocus = true
+		panel.autoTypeahead.Reset()
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
 	handled := gfx.EventResult{Handled: true, Repaint: true}
@@ -1829,6 +1829,12 @@ func (state *State) aiPanelEnter() {
 // aiPanelText). On selectable conversation text it owns the copy chord, so a
 // selection never falls through to the terminal's copy.
 func (state *State) aiPanelShortcut(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	// Native windows deliver printable menu keys through OnShortcut.
+	if state.ai.panel.autoMenu && state.aiMenuShown() {
+		if result, handled := state.aiAutoPopoverKey(event); handled {
+			return result, true
+		}
+	}
 	if _, _, onText := aiTextTarget(event.Target); onText {
 		if chord, ok := keymap.FromEvent(event); ok && state.shortcuts.actionFor(chord) == shortcutCopy {
 			if !event.Repeat {

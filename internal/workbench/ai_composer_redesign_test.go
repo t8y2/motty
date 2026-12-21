@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,7 +13,185 @@ import (
 	"motty/internal/ai/reasoning"
 	"motty/internal/ai/risk"
 	"motty/internal/ai/store"
+	"motty/internal/i18n"
 )
+
+func TestAIComposerAutonomyRulesWrapWithoutTruncation(t *testing.T) {
+	for _, language := range []i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese} {
+		for _, pal := range []*palette{&darkPalette, &lightPalette} {
+			for _, selected := range []risk.Level{risk.Medium, risk.High} {
+				t.Run(fmt.Sprintf("%v/dark=%v/selected=%v", language, pal.dark, selected), func(t *testing.T) {
+					state, _ := panelState(t, quietModel{})
+					withReasoningAndStandardModels(t, state)
+					state.language, state.messages = language, i18n.For(language)
+					state.pal, state.theme = pal, pal.theme()
+					state.ai.panelWidth = aiPanelMin
+					state.setAIMode(agent.ModeAgent)
+					state.aiSetAutoUpTo(selected)
+					state.setAIPanelOpen(true)
+					view := openWorkbenchHeadless(t, state)
+					clickSnapshotHit(t, view, hitAIAutoScope)
+
+					m := state.messages.AIPanel
+					rules := []struct {
+						id          gfx.ID
+						title, text string
+					}{
+						{hitAIAutoChoiceAsk, m.ModeAskOnly, m.ModeAskDesc},
+						{hitAIAutoChoiceLow, m.RiskLow, m.AutoScopeLowDesc},
+						{hitAIAutoChoiceMedium, m.RiskMedium, m.AutoScopeMediumDesc},
+						{hitAIAutoChoiceHigh, m.RiskHigh, m.AutoScopeHighDesc},
+					}
+					snapshot := view.Snapshot()
+					compact := func(value string) string { return strings.Join(strings.Fields(value), "") }
+					for _, rule := range rules {
+						row, ok := hitByIDSnapshot(snapshot.Hits, rule.id)
+						if !ok || row.Offscreen || row.Bounds.Y < 0 || row.Bounds.Y+row.Bounds.Height > float32(snapshot.Height) {
+							t.Fatalf("%q is not fully visible: %+v", rule.title, row)
+						}
+						var description strings.Builder
+						for _, text := range snapshot.Texts {
+							if text.Value == rule.title || !pointInRect(text.Bounds.X, text.Bounds.Y, row.Bounds) {
+								continue
+							}
+							if text.Bounds.X+text.Bounds.Width > row.Bounds.X+row.Bounds.Width+0.5 ||
+								text.Bounds.Y+text.Bounds.Height > row.Bounds.Y+row.Bounds.Height+0.5 {
+								t.Fatalf("%q overflows its row: text=%+v row=%+v", rule.title, text.Bounds, row.Bounds)
+							}
+							description.WriteString(text.Value)
+						}
+						if got := compact(description.String()); got != compact(rule.text) {
+							t.Fatalf("%q rule is truncated: got %q, want %q", rule.title, description.String(), rule.text)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestAIComposerAutonomyNativeTypeahead(t *testing.T) {
+	state, _ := panelState(t, quietModel{})
+	withReasoningAndStandardModels(t, state)
+	state.language, state.messages = i18n.English, i18n.For(i18n.English)
+	state.setAIMode(agent.ModeAgent)
+	state.aiSetAutoUpTo(risk.Low)
+	state.setAIPanelOpen(true)
+	now := time.Second
+	state.options.Now = func() time.Duration { return now }
+	var invalidator app.Invalidator
+	view, err := headless.Open(state.WindowConfig(app.Config{
+		Title: "Motty", Width: 1400, Height: 900, Tree: Tree(),
+		Paint: state.Paint, OnKey: state.Key, OnShortcut: state.Shortcut,
+		OnPointer: state.Pointer, OnScroll: state.Scroll, OnResize: state.Resize,
+		Invalidator: &invalidator,
+	}), nil, headless.Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	key := func(key gfx.Key) {
+		t.Helper()
+		if err := view.Driver().Key(key, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	typed := func(letter rune, modifiers gfx.Modifiers, want gfx.ID) {
+		t.Helper()
+		before := view.Snapshot().Focused
+		// Printable keys reach native windows through OnShortcut, not OnKey.
+		handled, err := view.Driver().ShortcutChord(modifiers, letter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		if got := view.Snapshot().Focused; got != want {
+			t.Fatalf("typing %q focused %v, want %v (before=%v handled=%v open=%v)", letter, got, want, before, handled, state.ai.panel.autoMenu)
+		}
+		if state.aiAutoUpTo() != risk.Low || !state.ai.panel.autoMenu {
+			t.Fatalf("typeahead committed a permission: scope=%v open=%v", state.aiAutoUpTo(), state.ai.panel.autoMenu)
+		}
+	}
+	clickSnapshotHit(t, view, hitAIAutoScope)
+	typed('m', 0, hitAIAutoChoiceMedium)
+	typed('e', 0, hitAIAutoChoiceMedium) // a multi-letter prefix
+	now += time.Second
+	typed('h', 0, hitAIAutoChoiceHigh) // a pause starts a new prefix
+	key(gfx.KeyEscape)
+	if state.ai.panel.autoMenu {
+		t.Fatal("Escape did not dismiss the autonomy popover")
+	}
+	clickSnapshotHit(t, view, hitAIAutoScope)
+	typed('h', 0, hitAIAutoChoiceHigh) // reopening resets the previous prefix
+	typed('h', 0, hitAIAutoChoiceHigh) // repeated initials keep matching
+	key(gfx.KeyEscape)
+	clickSnapshotHit(t, view, hitAIAutoScope)
+	typed('M', gfx.ModifierShift, hitAIAutoChoiceMedium)
+	key(gfx.KeySpace) // Space during a prefix must not activate the permission.
+	if !state.ai.panel.autoMenu || state.aiAutoUpTo() != risk.Low {
+		t.Fatal("Space in a search prefix activated a permission")
+	}
+	key(gfx.KeyEnter)
+	if state.aiAutoUpTo() != risk.Medium || state.ai.panel.autoMenu {
+		t.Fatalf("Enter after typeahead: scope=%v open=%v", state.aiAutoUpTo(), state.ai.panel.autoMenu)
+	}
+	if got := view.Snapshot().Focused; got != hitAIAutoScope {
+		t.Fatalf("activation returned focus to %v, want trigger", got)
+	}
+}
+
+func TestAIComposerPopoversDismissAndReopen(t *testing.T) {
+	for _, picker := range []string{"autonomy", "reasoning", "models"} {
+		for _, dismiss := range []string{"escape", "outside"} {
+			t.Run(picker+"/"+dismiss, func(t *testing.T) {
+				state, _ := panelState(t, quietModel{})
+				withReasoningAndStandardModels(t, state)
+				state.setAIPanelOpen(true)
+				view := openWorkbenchHeadless(t, state)
+				trigger := hitAIModelChip
+				if picker == "autonomy" {
+					trigger = hitAIAutoScope
+				}
+				open := func() {
+					t.Helper()
+					clickSnapshotHit(t, view, trigger)
+					if picker == "models" {
+						clickSnapshotHit(t, view, hitAIModelPickerOpen)
+					}
+					if !state.aiMenuOpen() {
+						t.Fatal("popover did not open")
+					}
+				}
+				open()
+				if dismiss == "escape" {
+					if err := view.Driver().Key(gfx.KeyEscape, 0); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := view.Click(8, 400); err != nil {
+					t.Fatal(err)
+				}
+				if err := view.Rest(); err != nil {
+					t.Fatal(err)
+				}
+				if state.aiMenuOpen() || state.ai.panel.modelPickerView {
+					t.Fatal("dismissal left the popover open")
+				}
+				if dismiss == "escape" && view.Snapshot().Focused != trigger {
+					t.Fatalf("Escape restored focus to %v, want %v", view.Snapshot().Focused, trigger)
+				}
+				open()
+			})
+		}
+	}
+}
 
 func TestAIReasoningSliderZeroAllocBoundsAndIdleRest(t *testing.T) {
 	bounds := gfx.Rect{X: 12, Y: 10, Width: 224, Height: aiSliderHeight}
@@ -513,6 +693,7 @@ func TestDetachedAssistantAutonomyPopoverIgnoresMainWindowKeys(t *testing.T) {
 	withRemoteWindowApplication(t, func(application *app.Application, _ *remoteWindowHost) {
 		state, _, _ := newModuleWindowTestState(t, application)
 		withReasoningAndStandardModels(t, state)
+		state.language, state.messages = i18n.English, i18n.For(i18n.English)
 		state.setAIMode(agent.ModeAgent)
 		state.aiSetAutoUpTo(risk.Low)
 		state.setAIPanelOpen(true)
@@ -527,7 +708,7 @@ func TestDetachedAssistantAutonomyPopoverIgnoresMainWindowKeys(t *testing.T) {
 		var mainInvalidator app.Invalidator
 		mainView, err := headless.Open(state.WindowConfig(app.Config{
 			Title: "Motty", Width: 1200, Height: 800, Tree: Tree(),
-			Paint: state.Paint, OnKey: state.Key, OnPointer: state.Pointer, OnScroll: state.Scroll, OnResize: state.Resize,
+			Paint: state.Paint, OnKey: state.Key, OnShortcut: state.Shortcut, OnPointer: state.Pointer, OnScroll: state.Scroll, OnResize: state.Resize,
 			Invalidator: &mainInvalidator,
 		}), nil, headless.Options{Scale: 1})
 		if err != nil {
@@ -569,7 +750,11 @@ func TestDetachedAssistantAutonomyPopoverIgnoresMainWindowKeys(t *testing.T) {
 			t.Fatal("autonomy popover did not open in detached assistant")
 		}
 
-		// Press End + Enter in the main window: must not touch the detached assistant's risk level.
+		// Neither printable menu shortcuts nor End/Enter in the main window may
+		// touch the detached assistant's permission or typeahead state.
+		if _, err := mainView.Driver().ShortcutChord(0, 'm'); err != nil {
+			t.Fatal(err)
+		}
 		for _, key := range []gfx.Key{gfx.KeyEnd, gfx.KeyEnter} {
 			if err := mainView.Driver().Key(key, 0); err != nil {
 				t.Fatal(err)
@@ -585,14 +770,21 @@ func TestDetachedAssistantAutonomyPopoverIgnoresMainWindowKeys(t *testing.T) {
 			t.Fatal("main window keys closed detached assistant autonomy popover")
 		}
 
-		// Keys in the detached assistant window itself still work normally.
-		for _, key := range []gfx.Key{gfx.KeyDown, gfx.KeyEnter} {
-			if err := detachedView.Driver().Key(key, 0); err != nil {
-				t.Fatal(err)
-			}
-			if err := detachedView.Frame(); err != nil {
-				t.Fatal(err)
-			}
+		// The native printable-key route in the detached window still works.
+		if _, err := detachedView.Driver().ShortcutChord(0, 'm'); err != nil {
+			t.Fatal(err)
+		}
+		if err := detachedView.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		if got := detachedView.Snapshot().Focused; got != hitAIAutoChoiceMedium || state.aiAutoUpTo() != risk.Low {
+			t.Fatalf("detached typeahead: focus=%v scope=%v, want Medium focus + Low permission", got, state.aiAutoUpTo())
+		}
+		if err := detachedView.Driver().Key(gfx.KeyEnter, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := detachedView.Frame(); err != nil {
+			t.Fatal(err)
 		}
 		if state.aiAutoUpTo() != risk.Medium || state.ai.panel.autoMenu {
 			t.Fatalf("detached window keys did not select Medium: scope=%v open=%v", state.aiAutoUpTo(), state.ai.panel.autoMenu)

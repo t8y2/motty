@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
@@ -1272,19 +1273,6 @@ func (state *State) aiCurrentAutoIndex() int {
 	}
 }
 
-func aiAutoChoiceHit(index int) gfx.ID {
-	switch index {
-	case 0:
-		return hitAIAutoChoiceAsk
-	case 1:
-		return hitAIAutoChoiceLow
-	case 2:
-		return hitAIAutoChoiceMedium
-	default:
-		return hitAIAutoChoiceHigh
-	}
-}
-
 func aiAutoChoiceIndex(id gfx.ID) (int, bool) {
 	switch id {
 	case hitAIAutoChoiceAsk:
@@ -1300,44 +1288,48 @@ func aiAutoChoiceIndex(id gfx.ID) (int, bool) {
 }
 
 func (state *State) aiAutoPopoverKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
-	panel := &state.ai.panel
-	const count = 4
-	cur := panel.autoIndex
-	if idx, ok := aiAutoChoiceIndex(event.Target); ok {
-		cur = idx
+	if event.Release || state.modal != modalNone ||
+		state.sidePanelDetached(sidePanelAssistant) && !state.moduleWindows.detachedInput ||
+		event.Target != hitAIAutoScope && !aiAutoPopoverHit(event.Target) {
+		return gfx.EventResult{}, false
 	}
-	switch event.Key {
-	case gfx.KeyDown:
-		panel.autoIndex = (cur + 1) % count
-		return gfx.EventResult{Handled: true, Repaint: true, Focus: aiAutoChoiceHit(panel.autoIndex), FocusVisible: true}, true
-	case gfx.KeyUp:
-		panel.autoIndex = (cur - 1 + count) % count
-		return gfx.EventResult{Handled: true, Repaint: true, Focus: aiAutoChoiceHit(panel.autoIndex), FocusVisible: true}, true
-	case gfx.KeyHome:
-		panel.autoIndex = 0
-		return gfx.EventResult{Handled: true, Repaint: true, Focus: aiAutoChoiceHit(panel.autoIndex), FocusVisible: true}, true
-	case gfx.KeyEnd:
-		panel.autoIndex = count - 1
-		return gfx.EventResult{Handled: true, Repaint: true, Focus: aiAutoChoiceHit(panel.autoIndex), FocusVisible: true}, true
-	case gfx.KeyEnter, gfx.KeySpace:
-		idx, ok := aiAutoChoiceIndex(event.Target)
-		if !ok {
-			return gfx.EventResult{}, false
+	panel := &state.ai.panel
+	m := state.messages.AIPanel
+	items := [...]components.MenuScrollItem{
+		{ID: hitAIAutoChoiceAsk, Label: m.ModeAskOnly},
+		{ID: hitAIAutoChoiceLow, Label: m.RiskLow},
+		{ID: hitAIAutoChoiceMedium, Label: m.RiskMedium},
+		{ID: hitAIAutoChoiceHigh, Label: m.RiskHigh},
+	}
+	// Use the same navigation and timed prefix matching as ui.Menu while the
+	// popover keeps Tab/Shift+Tab traversal between these controls.
+	menu := components.MenuScroll{Items: items[:]}
+	if event.Modifiers&^gfx.ModifierShift == 0 {
+		if value := event.Text; value != "" || event.Key == gfx.KeySpace {
+			if value == "" {
+				value = " "
+			}
+			now := time.Unix(0, 0).Add(state.now())
+			continuesQuery := value == " " && panel.autoTypeahead.Typing(now)
+			if id, ok := panel.autoTypeahead.Type(value, now, &menu, event.Target); ok {
+				panel.autoIndex, _ = aiAutoChoiceIndex(id)
+				return gfx.EventResult{Handled: true, Repaint: true, Focus: id, FocusVisible: true}, true
+			}
+			if continuesQuery {
+				return gfx.EventResult{Handled: true}, true
+			}
 		}
-		panel.autoIndex = idx
-		switch idx {
-		case 0:
-			panel.autoMenu = false
-			state.dropEscalationApprovals()
-			state.setAIMode(agent.ModeAsk)
-		case 1:
-			state.aiChooseAgentScope(risk.Low)
-		case 2:
-			state.aiChooseAgentScope(risk.Medium)
-		default:
-			state.aiChooseAgentScope(risk.High)
+	}
+	if id, ok := menu.Navigate(event.Key, event.Target, true); ok {
+		panel.autoIndex, _ = aiAutoChoiceIndex(id)
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: id, FocusVisible: true}, true
+	}
+	if (event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace) && event.Modifiers == 0 && !event.Repeat {
+		if idx, ok := aiAutoChoiceIndex(event.Target); ok {
+			panel.autoIndex = idx
+			state.aiPanelClick(event.Target)
+			return gfx.EventResult{Handled: true, Repaint: true, Focus: hitAIAutoScope}, true
 		}
-		return gfx.EventResult{Handled: true, Repaint: true, Focus: hitAIAutoScope}, true
 	}
 	return gfx.EventResult{}, false
 }
@@ -1481,9 +1473,9 @@ func (state *State) declareAIAutoChoiceRow(id gfx.ID, idx int, icon uint8, title
 	}
 	row.Children(func() {
 		ui.Icon(lucideIcons[icon]).Size(14, 14).Color(accent).Shrink(0)
-		ui.Column().Grow(1).Gap(1).Children(func() {
+		ui.Column().Grow(1).Basis(0).MinWidth(0).Gap(1).Children(func() {
 			ui.Text(title).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(titleColor).LineHeight(15)
-			ui.Text(desc).FontSize(metrics.FontSizeS - 1).Color(pal.muted).LineHeight(14).Ellipsis().EllipsisTooltip(true)
+			ui.Wrap(desc).FillWidth().FontSize(metrics.FontSizeS - 1).Color(pal.muted).LineHeight(14)
 		})
 		if selected {
 			ui.Icon(lucideIcons[iconCheck]).Size(13, 13).Color(accent).Shrink(0)
