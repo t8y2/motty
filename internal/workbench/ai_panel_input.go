@@ -824,6 +824,7 @@ type aiMenuModel struct {
 type aiModelPickerRowRef struct {
 	providerIndex int
 	modelIndex    int
+	y, h          float32
 }
 
 func aiModelPopoverHit(id gfx.ID) bool {
@@ -880,7 +881,10 @@ func (state *State) aiMenuProviders() []aiMenuProvider {
 	return list
 }
 
-const aiModelPopoverWidth = float32(244)
+const (
+	aiModelPopoverWidth       = float32(244)
+	aiModelPickerPopoverWidth = float32(272)
+)
 
 // declareAIModelPopover renders the compact ChatGPT-inspired floating card
 // above the model pill: centered effort title + clickable model trigger +
@@ -896,6 +900,10 @@ func (state *State) declareAIModelPopover(anchor ui.Box) {
 	if panel.reasoningSliderDraw == nil {
 		panel.reasoningSliderDraw = state.drawAIReasoningSlider
 	}
+	width := aiModelPopoverWidth
+	if panel.modelPickerView {
+		width = aiModelPickerPopoverWidth
+	}
 	ui.PopupLayer(dialogLayer)
 	panel.menusShown = true
 	spec := ui.PopoverSpec{
@@ -906,7 +914,7 @@ func (state *State) declareAIModelPopover(anchor ui.Box) {
 		Side:                components.PopoverTop,
 		Align:               ui.End,
 		Offset:              6,
-		Width:               aiModelPopoverWidth,
+		Width:               width,
 		Padding:             10,
 	}
 	if ui.Popover(anchor, &panel.modelMenu, spec, func() {
@@ -1056,7 +1064,57 @@ func (state *State) declareAIModelPickerPopoverView(hasBack bool) {
 	}
 	providers := state.aiMenuProviders()
 	query := strings.ToLower(strings.TrimSpace(panel.modelSearch.String()))
+	if query != panel.modelPickerQuery {
+		panel.modelPickerQuery = query
+		panel.modelPickerIndex = 0
+		if panel.modelPickerScroll != nil {
+			panel.modelPickerScroll.ScrollTo(0)
+		}
+	}
+
+	// Build filtered row list first so keyboard highlight index is exact before painting.
 	panel.modelPickerRows = panel.modelPickerRows[:0]
+	currentRowIdx := -1
+	yCursor := float32(0)
+	const headerH = float32(22)
+	const rowH = float32(26)
+	const rowGap = float32(1)
+	for pIdx := range providers {
+		provider := &providers[pIdx]
+		pMatch := query == "" || strings.Contains(strings.ToLower(provider.name), query)
+		headerCounted := false
+		for mIdx := range provider.models {
+			model := &provider.models[mIdx]
+			if !pMatch && !strings.Contains(strings.ToLower(model.label), query) && !strings.Contains(strings.ToLower(model.name), query) {
+				continue
+			}
+			if !headerCounted {
+				headerCounted = true
+				yCursor += headerH + rowGap
+			}
+			if model.current && currentRowIdx < 0 {
+				currentRowIdx = len(panel.modelPickerRows)
+			}
+			panel.modelPickerRows = append(panel.modelPickerRows, aiModelPickerRowRef{
+				providerIndex: pIdx,
+				modelIndex:    mIdx,
+				y:             yCursor,
+				h:             rowH,
+			})
+			yCursor += rowH + rowGap
+		}
+	}
+	if len(panel.modelPickerRows) == 0 {
+		panel.modelPickerIndex = -1
+	} else if panel.modelPickerIndex < 0 {
+		if currentRowIdx >= 0 {
+			panel.modelPickerIndex = currentRowIdx
+		} else {
+			panel.modelPickerIndex = 0
+		}
+	} else if panel.modelPickerIndex >= len(panel.modelPickerRows) {
+		panel.modelPickerIndex = len(panel.modelPickerRows) - 1
+	}
 
 	ui.Column().FillWidth().Gap(6).Children(func() {
 		ui.Row().FillWidth().Gap(5).Items(ui.Center).Children(func() {
@@ -1076,53 +1134,58 @@ func (state *State) declareAIModelPickerPopoverView(hasBack bool) {
 
 		ui.Column().FillWidth().Height(1).Background(pal.line)
 
-		ui.Scroll().FillWidth().MaxHeight(220).Scrollbars().Children(func() {
-			ui.Column().FillWidth().Gap(1).Children(func() {
-				for pIdx := range providers {
-					provider := &providers[pIdx]
-					pMatch := query == "" || strings.Contains(strings.ToLower(provider.name), query)
-					headerShown := false
-					for mIdx := range provider.models {
-						model := &provider.models[mIdx]
-						if !pMatch && !strings.Contains(strings.ToLower(model.label), query) && !strings.Contains(strings.ToLower(model.name), query) {
-							continue
-						}
-						if !headerShown {
-							headerShown = true
-							ui.Row().FillWidth().PadSides(5, 6, 2, 6).Gap(5).Items(ui.Center).Children(func() {
-								ui.Icon(provider.icon).Size(12, 12).Color(pal.faint).Shrink(0)
-								ui.Text(provider.name).FontSize(metrics.FontSizeS - 1).Weight(gfx.WeightMedium).Color(pal.faint).Ellipsis()
-							})
-						}
-						rowIndex := len(panel.modelPickerRows)
-						panel.modelPickerRows = append(panel.modelPickerRows, aiModelPickerRowRef{providerIndex: pIdx, modelIndex: mIdx})
-						rowID := hitAIModelPickerRow.At(rowIndex)
-						var rowFill gfx.Color
-						labelColor := pal.text
-						metaColor := pal.faint
-						if model.current {
-							rowFill = withAlpha(aiEffortAccentColor(pal), 0.14)
-							labelColor = aiEffortAccentColor(pal)
-							metaColor = aiEffortAccentColor(pal)
-						} else if canvas := ui.Canvas(); canvas != nil && (canvas.Hovered() == rowID || canvas.Pressed() == rowID) {
-							rowFill = pal.surfaceSoft
-						}
-						badge := m.ModelStandardTag
-						if model.hasReasoning {
-							badge = m.ModelReasoningTag
-						}
-						ui.Row().FillWidth().Height(26).PadX(7).Gap(6).Items(ui.Center).Background(rowFill).Radius(7).
-							HitWith(rowID, model.label, gfx.HitOptions{Role: gfx.RoleButton, Selected: model.current}).Children(func() {
-							ui.Text(model.label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(labelColor).Ellipsis().Grow(1)
-							ui.Text(badge).FontSize(metrics.FontSizeS - 1).Color(metaColor).Shrink(0)
-							if model.current {
-								ui.Icon(lucideIcons[iconCheck]).Size(12, 12).Color(labelColor).Shrink(0)
-							}
+		scrollBox := ui.Scroll().FillWidth().MaxHeight(220).Scrollbars().Children(func() {
+			// Reserve 12px on the right so the overlay scrollbar never covers
+			// the trailing reasoning tag or checkmark.
+			ui.Column().FillWidth().PadSides(0, 12, 0, 0).Gap(rowGap).Children(func() {
+				lastProvider := -1
+				for rowIndex, ref := range panel.modelPickerRows {
+					provider := &providers[ref.providerIndex]
+					model := &provider.models[ref.modelIndex]
+					if ref.providerIndex != lastProvider {
+						lastProvider = ref.providerIndex
+						ui.Row().FillWidth().Height(headerH).PadSides(5, 6, 2, 6).Gap(5).Items(ui.Center).Children(func() {
+							ui.Icon(provider.icon).Size(12, 12).Color(pal.faint).Shrink(0)
+							ui.Text(provider.name).FontSize(metrics.FontSizeS - 1).Weight(gfx.WeightMedium).Color(pal.faint).Ellipsis()
 						})
 					}
+					rowID := hitAIModelPickerRow.At(rowIndex)
+					hovered := false
+					if canvas := ui.Canvas(); canvas != nil && (canvas.Hovered() == rowID || canvas.Pressed() == rowID) {
+						hovered = true
+					}
+					focused := rowIndex == panel.modelPickerIndex
+					var rowFill gfx.Color
+					labelColor := pal.text
+					metaColor := pal.faint
+					switch {
+					case model.current && (focused || hovered):
+						rowFill = withAlpha(aiEffortAccentColor(pal), 0.22)
+						labelColor = aiEffortAccentColor(pal)
+						metaColor = aiEffortAccentColor(pal)
+					case model.current:
+						rowFill = withAlpha(aiEffortAccentColor(pal), 0.14)
+						labelColor = aiEffortAccentColor(pal)
+						metaColor = aiEffortAccentColor(pal)
+					case focused || hovered:
+						rowFill = pal.surfaceSoft
+					}
+					badge := m.ModelStandardTag
+					if model.hasReasoning {
+						badge = m.ModelReasoningTag
+					}
+					ui.Row().FillWidth().Height(rowH).PadX(7).Gap(6).Items(ui.Center).Background(rowFill).Radius(7).
+						HitWith(rowID, model.label, gfx.HitOptions{Role: gfx.RoleButton, Selected: model.current}).Children(func() {
+						ui.Text(model.label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(labelColor).Ellipsis().Grow(1)
+						ui.Text(badge).FontSize(metrics.FontSizeS - 1).Color(metaColor).Shrink(0)
+						if model.current {
+							ui.Icon(lucideIcons[iconCheck]).Size(12, 12).Color(labelColor).Shrink(0)
+						}
+					})
 				}
 			})
 		})
+		panel.modelPickerScroll = scrollBox.ScrollState()
 
 		ui.Column().FillWidth().Height(1).Background(pal.line)
 
@@ -1137,6 +1200,94 @@ func (state *State) declareAIModelPickerPopoverView(hasBack bool) {
 			ui.Text(m.ModelSettings).FontSize(metrics.FontSizeS).Color(settingsColor)
 		})
 	})
+}
+
+func (state *State) aiModelPickerKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	panel := &state.ai.panel
+	count := len(panel.modelPickerRows)
+	switch event.Key {
+	case gfx.KeyDown, gfx.KeyUp:
+		if count == 0 {
+			return gfx.EventResult{Handled: true}, true
+		}
+		if panel.modelPickerIndex < 0 {
+			panel.modelPickerIndex = 0
+		} else if event.Key == gfx.KeyDown {
+			panel.modelPickerIndex = (panel.modelPickerIndex + 1) % count
+		} else {
+			panel.modelPickerIndex = (panel.modelPickerIndex - 1 + count) % count
+		}
+		state.aiModelPickerEnsureVisible(panel.modelPickerIndex)
+		return gfx.EventResult{Handled: true, Repaint: true}, true
+	case gfx.KeyEnter:
+		if count > 0 && panel.modelPickerIndex >= 0 && panel.modelPickerIndex < count {
+			state.aiChooseModelFromPicker(panel.modelPickerIndex)
+			return gfx.EventResult{Handled: true, Repaint: true}, true
+		}
+	}
+	return gfx.EventResult{}, false
+}
+
+func (state *State) aiModelPickerEnsureVisible(index int) {
+	panel := &state.ai.panel
+	if panel.modelPickerScroll == nil || index < 0 || index >= len(panel.modelPickerRows) {
+		return
+	}
+	row := panel.modelPickerRows[index]
+	s := panel.modelPickerScroll
+	if row.y < s.Offset {
+		s.ScrollTo(row.y)
+	} else if s.Viewport > 0 && row.y+row.h > s.Offset+s.Viewport {
+		s.ScrollTo(row.y + row.h - s.Viewport)
+	}
+}
+
+func (state *State) aiCurrentAutoIndex() int {
+	if state.ai.mode == agent.ModeAsk {
+		return 0
+	}
+	switch state.aiAutoUpTo() {
+	case risk.Low:
+		return 1
+	case risk.Medium:
+		return 2
+	default:
+		return 3
+	}
+}
+
+func (state *State) aiAutoPopoverKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	panel := &state.ai.panel
+	const count = 4
+	switch event.Key {
+	case gfx.KeyDown:
+		panel.autoIndex = (panel.autoIndex + 1) % count
+		return gfx.EventResult{Handled: true, Repaint: true}, true
+	case gfx.KeyUp:
+		panel.autoIndex = (panel.autoIndex - 1 + count) % count
+		return gfx.EventResult{Handled: true, Repaint: true}, true
+	case gfx.KeyHome:
+		panel.autoIndex = 0
+		return gfx.EventResult{Handled: true, Repaint: true}, true
+	case gfx.KeyEnd:
+		panel.autoIndex = count - 1
+		return gfx.EventResult{Handled: true, Repaint: true}, true
+	case gfx.KeyEnter, gfx.KeySpace:
+		switch panel.autoIndex {
+		case 0:
+			panel.autoMenu = false
+			state.dropEscalationApprovals()
+			state.setAIMode(agent.ModeAsk)
+		case 1:
+			state.aiChooseAgentScope(risk.Low)
+		case 2:
+			state.aiChooseAgentScope(risk.Medium)
+		default:
+			state.aiChooseAgentScope(risk.High)
+		}
+		return gfx.EventResult{Handled: true, Repaint: true}, true
+	}
+	return gfx.EventResult{}, false
 }
 
 func (state *State) aiChooseModelFromPicker(rowIndex int) {
@@ -1214,9 +1365,9 @@ func (state *State) declareAIAutoScopeMenu(anchor ui.Box) {
 	}
 	if ui.Popover(anchor, &panel.autoMenu, spec, func() {
 		ui.Column().FillWidth().Gap(2).Children(func() {
-			state.declareAIAutoChoiceRow(hitAIAutoChoiceAsk, iconEye, m.ModeAskOnly, m.ModeAskDesc, pal.muted, pal.text, isAsk, false)
+			state.declareAIAutoChoiceRow(hitAIAutoChoiceAsk, 0, iconEye, m.ModeAskOnly, m.ModeAskDesc, pal.muted, pal.text, isAsk, false)
 			ui.Column().FillWidth().Height(1).MarginSides(2, 6, 2, 6).Background(pal.line)
-			for _, scope := range scopes {
+			for i, scope := range scopes {
 				var rowID gfx.ID
 				var icon uint8
 				var accent, titleColor gfx.Color
@@ -1237,7 +1388,7 @@ func (state *State) declareAIAutoScopeMenu(anchor ui.Box) {
 				if selected && !warn {
 					titleColor = accent
 				}
-				state.declareAIAutoChoiceRow(rowID, icon, scope.name, scope.description, accent, titleColor, selected, warn)
+				state.declareAIAutoChoiceRow(rowID, i+1, icon, scope.name, scope.description, accent, titleColor, selected, warn)
 			}
 		})
 	}) {
@@ -1245,21 +1396,22 @@ func (state *State) declareAIAutoScopeMenu(anchor ui.Box) {
 	}
 }
 
-func (state *State) declareAIAutoChoiceRow(id gfx.ID, icon uint8, title, desc string, accent, titleColor gfx.Color, selected, warn bool) {
+func (state *State) declareAIAutoChoiceRow(id gfx.ID, idx int, icon uint8, title, desc string, accent, titleColor gfx.Color, selected, warn bool) {
 	pal := state.pal
 	hovered := false
 	if canvas := ui.Canvas(); canvas != nil && (canvas.Hovered() == id || canvas.Pressed() == id) {
 		hovered = true
 	}
+	focused := state.ai.panel.autoIndex == idx
 	var fill gfx.Color
 	switch {
 	case selected && warn:
 		fill = withAlpha(pal.warning, 0.14)
 	case selected:
 		fill = withAlpha(accent, 0.12)
-	case hovered && warn:
+	case (hovered || focused) && warn:
 		fill = withAlpha(pal.warning, 0.10)
-	case hovered:
+	case hovered || focused:
 		fill = pal.surfaceSoft
 	}
 	ui.Row().FillWidth().PadSides(5, 8, 5, 8).Gap(8).Items(ui.Center).Background(fill).Radius(7).

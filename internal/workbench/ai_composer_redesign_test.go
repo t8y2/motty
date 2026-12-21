@@ -394,3 +394,87 @@ func TestAIComposerAddMenuInsertsMentionAndDisablesUploadInAskMode(t *testing.T)
 		t.Fatalf("composer input after mention click = %q, want \"@\"", got)
 	}
 }
+
+func TestAIComposerPopoverKeyboardArrowNavigation(t *testing.T) {
+	state, _ := panelState(t, quietModel{})
+	withReasoningAndStandardModels(t, state)
+	state.setAIMode(agent.ModeAsk)
+	state.setAIPanelOpen(true)
+
+	view := openWorkbenchHeadless(t, state)
+	findHit := func(id gfx.ID) (gfx.Hit, bool) {
+		for _, hit := range view.Snapshot().Hits {
+			if hit.ID == id && hit.Bounds.Width > 0 {
+				return hit, true
+			}
+		}
+		return gfx.Hit{}, false
+	}
+
+	// 1. Autonomy popover: Down twice from Ask (0 -> 1 Low -> 2 Medium) + Enter.
+	scopeChip, ok := findHit(hitAIAutoScope)
+	if !ok {
+		t.Fatal("autonomy trigger not found")
+	}
+	if err := view.Click(scopeChip.Bounds.X+scopeChip.Bounds.Width/2, scopeChip.Bounds.Y+scopeChip.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []gfx.Key{gfx.KeyDown, gfx.KeyDown, gfx.KeyEnter} {
+		if err := view.Driver().Key(key, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Frame(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if state.ai.mode != agent.ModeAgent || state.aiAutoUpTo() != risk.Medium || state.ai.panel.autoMenu {
+		t.Fatalf("after arrow+Enter autonomy: mode=%v scope=%v open=%v", state.ai.mode, state.aiAutoUpTo(), state.ai.panel.autoMenu)
+	}
+
+	// 2. Reasoning popover: ArrowRight steps effort directly without focusing slider first.
+	modelChip, ok := findHit(hitAIModelChip)
+	if !ok {
+		t.Fatal("model chip not found")
+	}
+	if err := view.Click(modelChip.Bounds.X+modelChip.Bounds.Width/2, modelChip.Bounds.Y+modelChip.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Driver().Key(gfx.KeyRight, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if got := state.aiEffectiveReasoningEffort(); got != reasoning.LevelHigh {
+		t.Fatalf("after ArrowRight in reasoning popover: effort=%q, want %q", got, reasoning.LevelHigh)
+	}
+
+	// 3. Model picker popover: ArrowDown + Enter switches from deepseek-v4.1-flash to gpt-4o-mini.
+	openPicker, ok := findHit(hitAIModelPickerOpen)
+	if !ok {
+		t.Fatal("model picker trigger not found")
+	}
+	if err := view.Click(openPicker.Bounds.X+openPicker.Bounds.Width/2, openPicker.Bounds.Y+openPicker.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []gfx.Key{gfx.KeyDown, gfx.KeyEnter} {
+		if err := view.Driver().Key(key, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Frame(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if state.ai.modelName != "gpt-4o-mini" {
+		t.Fatalf("after ArrowDown+Enter in model picker: model=%q, want gpt-4o-mini", state.ai.modelName)
+	}
+}

@@ -513,11 +513,15 @@ type aiPanel struct {
 	// menusShown records whether the last paint declared one of them.
 	modelMenu           bool
 	modelPickerView     bool
+	modelPickerIndex    int
+	modelPickerQuery    string
+	modelPickerScroll   *ui.ScrollState
 	modelSearch         text.Editor
 	modelSearchField    ui.Field
 	modelSearchBound    bool
 	modelPickerRows     []aiModelPickerRowRef
 	addMenu             bool
+	autoIndex           int
 	menusShown          bool
 	reasoningSlider     aiReasoningSliderState
 	reasoningSliderRect gfx.Rect
@@ -935,11 +939,15 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		if panel.modelMenu {
 			_, levels, ok := state.aiCurrentModelReasoning()
 			panel.modelPickerView = !ok || len(levels) == 0
+			panel.modelPickerIndex = -1
+			panel.modelPickerQuery = ""
 			panel.modelSearch = text.Editor{}
 			panel.reasoningSlider.Reset()
 		}
 	case id == hitAIModelPickerOpen:
 		panel.modelPickerView = true
+		panel.modelPickerIndex = -1
+		panel.modelPickerQuery = ""
 		panel.modelSearch = text.Editor{}
 	case id == hitAIModelPickerBack:
 		panel.modelPickerView = false
@@ -961,6 +969,9 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		panel.addMenu = false
 		panel.modelMenu = false
 		panel.autoMenu = !panel.autoMenu
+		if panel.autoMenu {
+			panel.autoIndex = state.aiCurrentAutoIndex()
+		}
 	case id == hitAIAutoChoiceAsk:
 		panel.autoMenu = false
 		state.dropEscalationApprovals()
@@ -1659,16 +1670,27 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 	ai := &state.ai
 	panel := &ai.panel
 	if state.aiMenuShown() {
-		if panel.modelMenu && event.Target == hitAIReasoningSlider {
-			if result, handled := state.aiReasoningSliderKey(event); handled {
+		if panel.autoMenu {
+			if result, handled := state.aiAutoPopoverKey(event); handled {
 				return result, true
 			}
 		}
-		if panel.modelMenu && event.Target == hitAIModelPickerSearch {
-			if event.Key == gfx.KeyEscape {
-				return gfx.EventResult{}, true
+		if panel.modelMenu {
+			if panel.modelPickerView {
+				if result, handled := state.aiModelPickerKey(event); handled {
+					return result, true
+				}
+				if event.Target == hitAIModelPickerSearch {
+					if event.Key == gfx.KeyEscape {
+						return gfx.EventResult{}, true
+					}
+					return gfx.EventResult{}, false
+				}
+			} else {
+				if result, handled := state.aiReasoningSliderKey(event); handled {
+					return result, true
+				}
 			}
-			return gfx.EventResult{}, false
 		}
 		switch event.Key {
 		case gfx.KeyEscape, gfx.KeyEnter, gfx.KeySpace, gfx.KeyTab:
@@ -1695,6 +1717,7 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 		panel.addMenu = false
 		panel.modelMenu = false
 		panel.autoMenu = true
+		panel.autoIndex = state.aiCurrentAutoIndex()
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
 	handled := gfx.EventResult{Handled: true, Repaint: true}
