@@ -532,7 +532,7 @@ func (state *State) activateLocalEntry(view *sftpView, entry sftpclient.Entry, d
 	location := filepath.Join(view.lfolder.path, entry.Name)
 	directory := entry.IsDir()
 	if entry.Mode.IsRegular() && (!doubleClick || state.sftpLocalDoubleClick != localDoubleClickUpload) {
-		if target := localShortcutDirectory(location); target != "" {
+		if target, ok := state.options.LocalFolderShortcut(location); ok {
 			location, directory = target, true
 		}
 	}

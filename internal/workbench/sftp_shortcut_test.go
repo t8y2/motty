@@ -6,28 +6,22 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"unsafe"
 
-	"golang.org/x/sys/windows"
 	"motty/internal/sftpclient"
 )
 
-// Save a real Shell Link without running it or touching the user's desktop.
-func writeSFTPShortcut(t *testing.T, name, target string) {
+// The native lookup is tested in Viva. Keep the file and its target distinct
+// here so the workbench's open and transfer actions run on every platform.
+func writeSFTPShortcut(t *testing.T, state *State, name, target string) {
 	t.Helper()
-	path, err := windows.UTF16PtrFromString(target)
-	if err != nil {
+	if err := os.WriteFile(name, []byte("shortcut data"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dest, err := windows.UTF16PtrFromString(name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !withShellLink(func(link, file *shellLinkInterface) bool {
-		return link.call(20 /* SetPath */, uintptr(unsafe.Pointer(path))) &&
-			file.call(6 /* Save */, uintptr(unsafe.Pointer(dest)), 1)
-	}) {
-		t.Fatal("could not save test shortcut")
+	state.options.LocalFolderShortcut = func(path string) (string, bool) {
+		if path == name {
+			return target, true
+		}
+		return "", false
 	}
 }
 
@@ -48,7 +42,7 @@ func TestSFTPWorkspaceFolderShortcut(t *testing.T) {
 	if err := os.Mkdir(target, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	writeSFTPShortcut(t, filepath.Join(desktop, "Folder.LNK"), target)
+	writeSFTPShortcut(t, state, filepath.Join(desktop, "Folder.LNK"), target)
 	view := host.windows[0].view
 	w.navigate(true, desktop)
 	dualWait(t, state, w, view, func() bool { return w.folder(true).path == desktop })
@@ -77,7 +71,7 @@ func TestSFTPWorkspaceFolderShortcut(t *testing.T) {
 func TestSFTPLocalFolderShortcutOpen(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	desktop, target := t.TempDir(), t.TempDir()
-	writeSFTPShortcut(t, filepath.Join(desktop, "folder.lnk"), target)
+	writeSFTPShortcut(t, state, filepath.Join(desktop, "folder.lnk"), target)
 	view := openLocalPane(t, state, session, desktop)
 	clickSFTPLocalRow(t, state, view, "folder.lnk")
 	if view.lfolder.path != desktop {
@@ -95,7 +89,7 @@ func TestSFTPFolderShortcutFileOperations(t *testing.T) {
 	joinShortcutWorker(t, remoteTab.view.worker)
 	target := t.TempDir()
 	name := filepath.Join(desktop, "folder.lnk")
-	writeSFTPShortcut(t, name, target)
+	writeSFTPShortcut(t, state, name, target)
 	want, err := os.ReadFile(name)
 	if err != nil {
 		t.Fatal(err)
@@ -129,28 +123,5 @@ func TestSFTPFolderShortcutFileOperations(t *testing.T) {
 	}
 	if info, err := os.Stat(target); err != nil || !info.IsDir() {
 		t.Fatal("removing the shortcut affected its target")
-	}
-}
-
-func TestSFTPShortcutRejectsNonFolders(t *testing.T) {
-	dir := t.TempDir()
-	plain := filepath.Join(dir, "plain.txt")
-	if err := os.WriteFile(plain, []byte("text"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	writeSFTPShortcut(t, filepath.Join(dir, "file.lnk"), plain)
-	writeSFTPShortcut(t, filepath.Join(dir, "broken.lnk"), filepath.Join(dir, "missing"))
-	if err := os.WriteFile(filepath.Join(dir, "fake.lnk"), []byte(dir), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"file.lnk", "broken.lnk", "fake.lnk", "plain.txt"} {
-		if got := localShortcutDirectory(filepath.Join(dir, name)); got != "" {
-			t.Errorf("%s navigated to %q", name, got)
-		}
-	}
-	for _, name := range []string{`\\`, `\\server\share\folder`, `\\?\C:\folder`, `1:\folder`, `C:relative`, "relative"} {
-		if localShortcutPath(name, true) {
-			t.Errorf("accepted %q", name)
-		}
 	}
 }
