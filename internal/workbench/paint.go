@@ -1126,7 +1126,7 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 	chrome := &state.chrome
 	leading, trailing := state.windowTitlebarInsets()
 	padLeft, padRight := state.windowBarLeftPad(), state.windowBarRightPad()
-	state.prepareToolbarDockTop()
+	state.prepareToolbarDockTop(canvas)
 	buttons := state.windowBarButtons()
 	leftButtons := state.toolbarDock.topLeft.visible
 	var broadcastLabel string

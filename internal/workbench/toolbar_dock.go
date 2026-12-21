@@ -483,9 +483,25 @@ func (state *State) refitToolbarDock() {
 }
 
 // Keep a useful tab area; excess top actions remain available in the menu.
-func (state *State) toolbarTopLimit() int {
+func (state *State) toolbarTopLimit(canvas *gfx.Canvas) int {
 	leading, trailing := state.windowTitlebarInsets()
-	return max(2, int((state.viewport.Width-leading-trailing-240)/(barButtonSize+2)))
+	padLeft, padRight := state.windowBarLeftPad(), state.windowBarRightPad()
+	insets := max(padLeft, leading) + max(padRight, trailing)
+	return max(2, int((state.viewport.Width-insets-state.toolbarTopReserve(canvas))/(barButtonSize+2)))
+}
+
+func (state *State) toolbarTopReserve(canvas *gfx.Canvas) float32 {
+	reserve := float32(240)
+	if !state.terminalOnly && state.pinnedSFTPTabVisible() && canvas != nil {
+		reserve += state.pinnedSFTPWidth(canvas, state.pinnedSFTPCount()) + 12
+		if state.tabOrientation != tabsVertical {
+			reserve += 13
+		}
+	}
+	if len(state.toolbarDock.topLeft.tools) > 0 {
+		reserve += 10
+	}
+	return reserve
 }
 
 func (state *State) toolbarDockZoneFor(group toolbarGroup, key string) toolbarDockZone {
