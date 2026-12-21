@@ -262,7 +262,8 @@ func (state *State) openEditHostID(id uint32) {
 	}
 	state.editor.agentAccess = host.isSSH() && state.agentHosts[host.CatalogID]
 	state.prepareOTPState(host)
-	state.editor.advancedOpen = state.editor.advancedOpen || state.editor.otpSaved || state.editor.agentAccess
+	state.editor.otpOpen = state.editor.otpSaved || state.editor.appendTOTP
+	state.editor.advancedOpen = state.editor.advancedOpen || state.editor.agentAccess
 	state.hostDialogMode = hostDialogEdit
 	state.hostDialogID = host.ID
 	state.hostDialogOriginal = &host
@@ -354,7 +355,7 @@ func (state *State) submitHostDialog() {
 	}
 	if message := state.otpPrecheck(); message != "" {
 		state.dialogError = message
-		state.editor.advancedOpen = true
+		state.editor.otpOpen = true
 		return
 	}
 	if message := state.hostProxyPrecheck(); message != "" {
@@ -407,6 +408,7 @@ func (state *State) submitHostDialog() {
 	}
 	otpChanges, failure := state.hostDialogOTPChanges(candidate)
 	if failure != "" {
+		state.editor.otpOpen = true
 		state.dialogError = failure
 		return
 	}

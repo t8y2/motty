@@ -127,7 +127,8 @@ func TestLocalizedDialogButtons(t *testing.T) {
 				}
 			}
 			state.openHostDialog()
-			state.editor.appendTOTP, state.editor.otpSaved = true, true
+			state.editor.otpSaved = true
+			state.Click(hitDialogOTPSection)
 			for _, remove := range []bool{false, true} {
 				state.editor.otpRemove = remove
 				paint()
