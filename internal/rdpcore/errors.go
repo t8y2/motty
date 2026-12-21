@@ -21,7 +21,10 @@ var (
 	ErrMonitorPrimaryCount    = errors.New("exactly one primary monitor required")
 	ErrMonitorPrimaryPosition = errors.New("primary monitor must be at position (0,0)")
 	ErrCertificateRejected    = errors.New("server certificate not accepted")
-	ErrServerRedirect         = errors.New("server redirection")
+	// ErrInvalidAlternateShell rejects an alternate shell that cannot be sent
+	// in the Client Info PDU: more than 32767 UTF-16 code units or a line break.
+	ErrInvalidAlternateShell = errors.New("alternate shell must be a single line of at most 32767 characters")
+	ErrServerRedirect        = errors.New("server redirection")
 	// ErrStandardSecurityOnly is the negotiation failure of a server that
 	// offers only Standard RDP Security while the client refuses it. It is
 	// wrapped with ErrNegotiationFailed.

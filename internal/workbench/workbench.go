@@ -2137,6 +2137,9 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		if hit == hitDialogSharedFolder && state.editor.protocol == protocolRDP {
 			return &state.editor.sharedFolder
 		}
+		if hit == hitDialogAlternateShell && state.editor.protocol == protocolRDP {
+			return &state.editor.alternateShell
+		}
 		if hit == hitDialogAlgorithms && state.editor.protocol == protocolSSH && state.editor.algoMode == algoCustom {
 			return &state.editor.algorithms
 		}
@@ -3572,6 +3575,9 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 		}
 		chosen := host
 		state.setLinkPassword(&chosen, parsed.password)
+		if parsed.alternateShell != "" {
+			chosen.AlternateShell = parsed.alternateShell
+		}
 		if parsed.interactiveOnly {
 			chosen.InteractiveOnly = true
 		}
@@ -3614,6 +3620,7 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 	adhoc := Host{
 		Label: parsed.host, Address: parsed.host, User: user, Port: port,
 		Protocol: parsed.protocol, Terminal: parsed.terminal, ViaSSH: parsed.viaSSH,
+		AlternateShell:  parsed.alternateShell,
 		InteractiveOnly: parsed.interactiveOnly, quickConnect: parsed.quickConnect,
 	}
 	state.setLinkPassword(&adhoc, parsed.password)

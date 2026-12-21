@@ -203,6 +203,10 @@ type Host struct {
 	// SharedFolder is an RDP host's too: a directory on this computer the
 	// remote system sees as a drive while the session lasts; empty shares
 	// nothing.
+	// AlternateShell is an RDP host's too: the program the server starts
+	// instead of its default desktop shell. Bastion hosts that hand out
+	// one-time single sign-on credentials in that field need it; empty asks
+	// for the normal desktop.
 	// Chromeless is a desktop host's: its page shows the picture alone,
 	// without the bar above it and the status line under it.
 	ViaSSH            bool
@@ -219,6 +223,7 @@ type Host struct {
 	RawNTLM           bool
 	NoH264            bool
 	SharedFolder      string
+	AlternateShell    string
 	ReconnectOnResize bool
 	Chromeless        bool
 	// ColorDepth, PreferredEncoding and Effects are a remote desktop host's
@@ -284,6 +289,7 @@ type reuseHostPolicy struct {
 	rawNTLM           bool
 	noH264            bool
 	sharedFolder      string
+	alternateShell    string
 	interactiveOnly   bool
 	deviceConsole     bool
 	colorDepth        int
@@ -298,7 +304,7 @@ func reusePolicyFor(host Host) reuseHostPolicy {
 	policy := reuseHostPolicy{line: host.Line, backspace: host.Backspace, enterCRLF: host.EnterCRLF, setEnv: host.SetEnv, encoding: host.Encoding, user: host.User,
 		localShell: host.localShell, viaSSH: host.ViaSSH, clipboard: host.Clipboard,
 		console: host.Console, noAudio: host.NoAudio, microphone: host.Microphone, allMonitors: host.AllMonitors, standardSecurity: host.StandardSecurity,
-		standardFallback: host.StandardFallback, tlsOnly: host.TLSOnly, spiceTLS: host.SpiceTLS, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, sharedFolder: host.SharedFolder, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,
+		standardFallback: host.StandardFallback, tlsOnly: host.TLSOnly, spiceTLS: host.SpiceTLS, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, sharedFolder: host.SharedFolder, alternateShell: host.AlternateShell, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,
 		reconnectOnResize: host.ReconnectOnResize,
 		colorDepth:        host.ColorDepth, desktopEncoding: host.PreferredEncoding, effects: host.desktopEffects(),
 		desktopWidth: host.DesktopWidth, desktopHeight: host.DesktopHeight, desktopScale: host.DesktopScale}
