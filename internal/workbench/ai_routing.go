@@ -267,7 +267,8 @@ func (s *State) routeRetry(run *aiRun, initial routeModel) func(context.Context,
 			list, whole, minutes, rule := p.Plan(src, f)
 			if rule != "" {
 				chain = slices.Clone(list)
-			} else if chain != nil {
+			} else if p.Advanced && !p.Stop && chain != nil {
+				// Only resume a prior chain when this failure allows fallback.
 				list = chain
 				minutes = p.Minutes
 			}

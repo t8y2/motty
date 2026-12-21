@@ -543,3 +543,71 @@ func TestAIRouteFailedPolicySaveKeepsLiveState(t *testing.T) {
 		})
 	}
 }
+
+// An earlier rule's remaining targets must not override a later stop.
+func TestAIRouteChainRechecksRules(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		stop, match bool
+		want        string
+	}{
+		{"stop on unmatched 503", true, false, ""},
+		{"continue when allowed", false, false, "c"},
+		{"new rule overrides previous chain", true, true, "d"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, a, b := routeTestWindow(t)
+			c, d := routeModel{ID: a.ID, Name: "c"}, routeModel{ID: a.ID, Name: "d"}
+			if err := s.ai.store.SaveModels(a.ID, []store.Model{{Name: a.Name, Enabled: true}, {Name: b.Name, Enabled: true}, {Name: c.Name, Enabled: true}, {Name: d.Name, Enabled: true}}); err != nil {
+				t.Fatal(err)
+			}
+			s.reloadAI()
+			s.routePin(a)
+			r := &s.ai.routes
+			r.Policy.Schedule = routing.Off
+			r.Policy.Fail = routing.Suggest
+			r.Policy.Advanced = true
+			r.Policy.Stop = tc.stop
+			r.Policy.Rules = []routing.Rule{{Status: "429", Targets: []routeModel{b, c}}}
+			if tc.match {
+				r.Policy.Rules = append(r.Policy.Rules, routing.Rule{Status: "503", Targets: []routeModel{d}})
+			}
+			run := &aiRun{open: -1}
+			s.ai.run = run
+			defer func() { s.routeCancel(); s.ai.run = nil }()
+			retry := s.routeRetry(run, a)
+			attempt := func(status int) string {
+				t.Helper()
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				result := make(chan string, 1)
+				go func() {
+					_, model, _, _ := retry(ctx, &llm.HTTPError{StatusCode: status}, false)
+					result <- model
+				}()
+				for {
+					s.Wake()
+					if r.pending != nil {
+						s.routeAccept(r.pending, false)
+					}
+					select {
+					case m := <-result:
+						if ctx.Err() != nil {
+							t.Fatal(ctx.Err())
+						}
+						return m
+					case <-ctx.Done():
+						t.Fatal("retry timed out")
+					case <-time.After(time.Millisecond):
+					}
+				}
+			}
+			if got := attempt(429); got != b.Name {
+				t.Fatalf("429 selected %q, want B", got)
+			}
+			if got := attempt(503); got != tc.want {
+				t.Fatalf("503 selected %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
