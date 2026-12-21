@@ -608,10 +608,14 @@ func (state *State) desktopBounds(session *Session) gfx.Rect {
 }
 
 func (state *State) desktopBoundsAt(session *Session, size gfx.Size) gfx.Rect {
+	return toolbarLayout{State: state}.desktopBounds(session, size)
+}
+
+func (layout toolbarLayout) desktopBounds(session *Session, size gfx.Size) gfx.Rect {
 	if session.desk != nil && session.desk.fullscreen {
 		return gfx.Rect{Width: size.Width, Height: size.Height}
 	}
-	if bounds, ok := state.paneWindowBounds(session.ID, size); ok {
+	if bounds, ok := layout.paneWindowBounds(session.ID, size); ok {
 		return bounds
 	}
 	return gfx.Rect{Width: size.Width, Height: size.Height}
@@ -1840,12 +1844,7 @@ func (state *State) desktopInfoBarSession() *Session {
 // workspace's terminal tools. A desktop sharing its workspace with a live
 // terminal gets the toggle from that rail instead, so the action has one place.
 func (state *State) desktopOwnsNotesToggle(session *Session) bool {
-	active := state.desktopInfoBarSession()
-	if session == nil || active == nil || active.ID != session.ID {
-		return false
-	}
-	rail, _ := state.toolbarRailSession()
-	return rail == nil
+	return session != nil && session.ID == state.activeSessionID && (toolbarLayout{State: state}).desktopHasNotesToggle()
 }
 
 // declareDesktopTools declares the scaling choice, Ctrl+Alt+Del where the pane
@@ -2256,10 +2255,11 @@ func (state *State) claimDesktopFocus(canvas *gfx.Canvas) {
 // for on the display last painted. A new dial uses the saved bar setting,
 // which may have changed since the current view opened.
 func (state *State) desktopTargetFor(session *Session, chromeless bool) desktopTarget {
-	bounds := state.desktopBounds(session)
 	scale := session.host.remoteScale(state.pixelScale)
+	layout := toolbarLayout{State: state, desktop: session, chromeless: chromeless}
+	bounds := layout.desktopBounds(session, state.viewport)
 	if session.desk != nil && session.desk.fullscreen {
-		return desktopTargetFor(gfx.Rect{Width: bounds.Width, Height: bounds.Height}, scale)
+		return desktopTargetFor(bounds, scale)
 	}
 	return desktopTargetFor(desktopGeometryAt(bounds, chromeless).area, scale)
 }
