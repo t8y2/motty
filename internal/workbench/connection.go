@@ -944,15 +944,18 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 		// A remote desktop: dialed in the background, through SSH if the host says so.
 		var target desktopTarget
 		keyboardReleased := resize != nil && session.desk != nil && session.desk.released
-		session.closeDesktop()
 		var previous *desktopConn
 		if resize == nil {
-			target = state.desktopTargetFor(session)
+			// Measure before dropping the desktop. Otherwise the tab briefly
+			// reserves room for a terminal toolbar and the larger picture
+			// triggers a second RDP login when reconnect on resize is on.
+			target = state.desktopTargetFor(session, host.Chromeless)
 		} else {
 			target = *resize
 			previous, _ = session.conn.(*desktopConn)
 			session.inheritedPasswordName, session.inheritedPassword = session.typedPasswordName, session.typedPassword
 		}
+		session.closeDesktop()
 		conn := state.newDesktopConn(session, host, target, previous)
 		conn.resizeRedial, conn.keyboardReleased = resize != nil, keyboardReleased
 		session.conn = conn
