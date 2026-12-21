@@ -57,6 +57,7 @@ type DesktopMessages struct {
 	ColorDepthField           string
 	ColorDepthFmt             string
 	ColorDepthDefaultFmt      string
+	ColorDepthBitmapFmt       string
 	Resolution                string
 	ResolutionField           string
 	ResolutionAuto            string
