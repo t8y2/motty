@@ -114,7 +114,13 @@ func readAISettings(s *State, source *aiBackend, a tools.SettingsArgs, writable 
 			item["unavailable_reason"] = reason
 		}
 		item["current"], item["default"] = row.current, row.stored
-		if row.choices != nil {
+		if options, ok := row.choices.([]aiPreferenceChoice); ok {
+			labels := make(map[string]string, len(options))
+			for _, option := range options {
+				labels[option.value] = option.label
+			}
+			item["choices"] = labels
+		} else if row.choices != nil {
 			item["choices"] = row.choices
 		}
 		if e.description != "" {
@@ -232,9 +238,6 @@ func desktopSettings(s *State, source *aiBackend, window *hubWindow, writable, e
 		}
 		if name != tools.NameSettingsSet {
 			result, err := aiCall(s, ctx, func() (gate.Result, error) {
-				if s.appAccessBlocked() {
-					return gate.Result{}, errAppLocked
-				}
 				live, err := preferenceAIValues(s)
 				if err != nil {
 					return readAISettings(s, source, a, writable, nil, nil, external), nil
@@ -286,15 +289,9 @@ func desktopSettings(s *State, source *aiBackend, window *hubWindow, writable, e
 		}
 		var pending chan bool
 		result, err := aiCall(s, ctx, func() (gate.Result, error) {
-			if err := ctx.Err(); err != nil {
-				return gate.Result{}, err
-			}
 			row, err := checkedPreference(s, a)
 			if err != nil {
 				return gate.Result{}, err
-			}
-			if preferenceSummary(s, row, a.Value) != request.Summary {
-				return gate.Result{}, fmt.Errorf("value_conflict: search again")
 			}
 			commit, err := preparePreference(s, row, a.Value, ctx)
 			if err != nil {
@@ -361,7 +358,7 @@ func savedSettings(hosts *headlessHosts) func(context.Context, string, []byte) g
 		} else if saved.Language == i18n.TraditionalChinese.String() {
 			language = i18n.TraditionalChinese
 		}
-		s := &State{language: language, messages: i18n.For(language), tabDoubleClick: tabDoubleClickFromString(saved.TabDoubleClick), shareConnections: shareConnectionsPolicyFromString(saved.ShareConnections)}
-		return readAISettings(s, nil, a, false, &saved, &s.ai.settings, true)
+		s := &State{language: language, messages: i18n.For(language), shareConnections: shareConnectionsPolicyFromString(saved.ShareConnections)}
+		return readAISettings(s, nil, a, false, &saved, nil, true)
 	}
 }

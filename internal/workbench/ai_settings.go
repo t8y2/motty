@@ -1029,11 +1029,6 @@ func (state *State) aiSettingsEditor(hit gfx.ID) *text.Editor {
 // aiPut stores one setting, reads everything back and tells the application.
 // It reports whether the value was stored.
 func (state *State) aiPut(key, value string) bool {
-	return aiPutWithNotification(state, key, value, state.aiWrote)
-}
-
-// aiPutWithNotification stores a value before notifying its consumers.
-func aiPutWithNotification(state *State, key, value string, notify func()) bool {
 	db, err := state.aiStore()
 	if err == nil {
 		err = db.SetSetting(key, value)
@@ -1042,7 +1037,7 @@ func aiPutWithNotification(state *State, key, value string, notify func()) bool 
 		state.ai.cfg.notice = state.aiScrub(err.Error(), "")
 		return false
 	}
-	notify()
+	state.aiWrote()
 	return true
 }
 

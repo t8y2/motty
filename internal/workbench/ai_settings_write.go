@@ -83,9 +83,6 @@ func preferenceUnavailable(s *State, row aiPreference) string {
 
 // checkedPreference resolves only public IDs and rejects stale proposals before and after approval.
 func checkedPreference(s *State, a tools.SettingsArgs) (aiPreference, error) {
-	if s.appAccessBlocked() {
-		return aiPreference{}, errAppLocked
-	}
 	live := s.ai.settings
 	if strings.HasPrefix(a.ID, "ai_") || strings.HasPrefix(a.ID, "mcp_") || a.ID == "agent_mode" {
 		var err error
@@ -120,6 +117,24 @@ func preferenceSummary(s *State, row aiPreference, target any) string {
 		if labels, ok := row.choices.(map[string]string); ok {
 			return labels[fmt.Sprint(v)]
 		}
+		if options, ok := row.choices.([]aiPreferenceChoice); ok {
+			for _, option := range options {
+				if v == option.value {
+					return option.label
+				}
+			}
+		}
+		if row.id == "interface_font" && v == "default" {
+			return s.messages.SettingsInterfaceFontDefault
+		}
+		if row.id == "terminal_font_family" {
+			switch v {
+			case "system":
+				return s.messages.SettingsTerminalFontSystem
+			case "classic":
+				return s.messages.SettingsTerminalFontClassic
+			}
+		}
 		if str, ok := v.(string); ok && row.id != "terminal_word_separators" {
 			return str
 		}
@@ -137,13 +152,13 @@ func preferenceSummary(s *State, row aiPreference, target any) string {
 	case "mcp_enabled":
 		note = a.MCPEnableDesc
 	case "mcp_mode":
-		if target == s.aiMCPModeLabel(gate.ModeAllowAll) {
+		if target == aiChoiceKey(gate.ModeAllowAll) {
 			note = a.MCPAllowAllWarning
 		} else {
 			note = s.messages.AIPanel.SettingsAccess
 		}
 	case "agent_mode":
-		if target == s.aiAgentModeLabel(gate.ModeAllowAll) {
+		if target == aiChoiceKey(gate.ModeAllowAll) {
 			note = a.AgentAllowAllWarning
 		} else {
 			note = s.messages.AIPanel.SettingsAccess
@@ -186,6 +201,11 @@ func preparePreference(s *State, row aiPreference, value any, ctx context.Contex
 	on, _ := value.(bool)
 	idx := 0
 	switch choices := row.choices.(type) {
+	case []aiPreferenceChoice:
+		idx = slices.IndexFunc(choices, func(choice aiPreferenceChoice) bool { return choice.value == str })
+		if idx < 0 {
+			return nil, invalid
+		}
 	case []string:
 		idx = slices.Index(choices, str)
 		if idx < 0 {
@@ -328,6 +348,32 @@ func preparePreference(s *State, row aiPreference, value any, ctx context.Contex
 			s.applyTerminalScrollback()
 			return true
 		}, nil
+	case "auto_log_retention_days":
+		return func() bool {
+			before := s.autoLog
+			cfg := before
+			cfg.Days = num
+			s.autoLog = cfg
+			if !s.saveResult() {
+				s.autoLog = before
+				return false
+			}
+			s.autoLog = before
+			s.applyAutoLog(cfg)
+			return true
+		}, nil
+	case "session_logs":
+		return func() bool {
+			before := s.sessionLogsOff
+			s.sessionLogsOff = !on
+			if !s.saveResult() {
+				s.sessionLogsOff = before
+				return false
+			}
+			s.sessionLogsOff = before
+			s.setSessionLogsOff(!on)
+			return true
+		}, nil
 	case "ssh_agent":
 		kind := settingsAgentKindChoices[idx]
 		if kind == agentKindCustom {
@@ -387,31 +433,11 @@ func preparePreference(s *State, row aiPreference, value any, ctx context.Contex
 	if err != nil {
 		return nil, err
 	}
-	var undo func() bool
-	// Only replay mutations that assign fields without affecting running resources.
-	switch row.id {
-	case tools.TabDoubleClick, "close_action", "keep_windows_on_exit", "relaunch_action",
-		"toast_position", "terminal_paste_line_delay_ms", "tab_title_mode", "local_start",
-		"container_shell_mode", "output_log_timestamp", "default_ssh_port",
-		"connection_timeout_seconds", "connection_keepalive_seconds", "close_on_end",
-		"restore_connect", "network_proxy", "sftp_path_input", "sftp_default_sort",
-		"sftp_local_double_click", "file_preview_mb":
-		oldIndex := 0
-		if labels, ok := row.choices.([]string); ok {
-			oldIndex = slices.Index(labels, fmt.Sprint(row.current))
-		}
-		if oldIndex >= 0 {
-			undo, _ = preferenceMutation(s, row, settingWireValue(row.current), oldIndex)
-		}
-	}
 	return func() bool {
 		if !change() {
 			return false
 		}
 		if !s.saveResult() {
-			if undo != nil {
-				undo()
-			}
 			return false
 		}
 		return true
@@ -430,10 +456,12 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 	case "language":
 		change = func() { s.chooseLanguage(settingsLanguageChoices[idx]) }
 	case "terminal_only":
-		if s.elevated {
-			return nil, invalid
+		change = func() {
+			s.setTerminalOnly(settingsInterfaceChoices[idx])
+			if settingsInterfaceChoices[idx] {
+				s.openTerminalOnlyHome()
+			}
 		}
-		change = func() { s.setTerminalOnly(settingsInterfaceChoices[idx]) }
 	case "tray_icon":
 		change = func() {
 			s.trayIconOff = !on
@@ -486,7 +514,7 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		}
 		change = func() { s.setInterfaceTextSize(interfaceTextSize(num)) }
 	case "interface_font":
-		if str == s.messages.SettingsInterfaceFontDefault {
+		if str == "default" {
 			str = ""
 		} else if str == "" || strings.TrimSpace(str) != str || s.options.FontFamilies == nil || !slices.Contains(s.options.FontFamilies(), str) {
 			return nil, invalid
@@ -614,10 +642,6 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		change = func() { s.localStart = settingsLocalStartChoices[idx] }
 	case "container_shell_mode":
 		change = func() { s.containerShellMode = settingsContainerShellChoices[idx] }
-	case "auto_log_retention_days":
-		cfg := s.autoLog
-		cfg.Days = num
-		change = func() { s.applyAutoLog(cfg) }
 	case "output_log_timestamp":
 		change = func() { s.outputLogTimestamp = settingsOutputLogTimeChoices[idx] }
 	case "command_completion_mode":
@@ -725,8 +749,6 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 			return nil, fmt.Errorf("choose a download directory first")
 		}
 		change = func() { s.terminalReceiveQuiet = on }
-	case "session_logs":
-		change = func() { s.setSessionLogsOff(!on) }
 	case "update_at_start":
 		change = func() {
 			s.updateAtStart = on
@@ -815,9 +837,9 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 	case "terminal_font_family":
 		var entry fontEntry
 		switch str {
-		case s.messages.SettingsTerminalFontSystem:
+		case "system":
 			entry.face = gfx.MonoSystem
-		case s.messages.SettingsTerminalFontClassic:
+		case "classic":
 			entry.face = gfx.MonoClassic
 		default:
 			if str == "" || !s.installedFamily(str) || gfx.MonoFamily(str) == gfx.MonoSystem {
@@ -867,7 +889,7 @@ func preferenceShortcut(s *State, id, label string) (func() bool, error) {
 	}
 	if id == "shortcut_global_toggle" {
 		if label == "—" {
-			return func() bool { s.unbindGlobalToggleShortcut(); return true }, nil
+			return s.unbindGlobalToggleShortcut, nil
 		}
 		global, ok := chordToGlobalShortcut(chord)
 		if !ok || chord.Label() != label || s.shortcuts.boundAction(chord) != shortcutNone {

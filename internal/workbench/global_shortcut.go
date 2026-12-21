@@ -362,27 +362,59 @@ func bindGlobalToggleShortcutChecked(state *State, chord keymap.Chord, global ap
 			}
 			return
 		}
-		if result.Status == app.GlobalShortcutBound && accept != nil && !accept() {
-			if state.globalToggleShortcut.Valid() {
-				state.applyGlobalToggleShortcut(toggleResume)
-			} else {
-				_ = state.options.SetGlobalToggleShortcut(app.GlobalShortcut{}, false)
+		var actual keymap.Chord
+		if result.Status == app.GlobalShortcutBound {
+			var known bool
+			actual, known = portal.Binding()
+			if !known {
+				// A localized or missing description cannot confirm an AI edit.
+				actual, _ = snippetimport.ParseChord(result.Trigger)
+				if _, ok := chordToGlobalShortcut(actual); !ok {
+					actual = keymap.Chord{}
+					if accept == nil {
+						actual = chord
+					}
+				}
 			}
-			complete(false)
+		}
+		if accept != nil && (result.Status != app.GlobalShortcutBound || actual != chord || !accept()) {
+			// Restore the previous binding without accepting another remapping.
+			restoreRequested := false
+			var restoreErr error
+			if request != toggleResume && state.globalToggleShortcut.Valid() {
+				previous := state.globalToggleShortcut
+				if global, ok := chordToGlobalShortcut(previous); ok {
+					restoreErr = bindGlobalToggleShortcutChecked(state, previous, global, toggleResume, func() bool { return !state.closed }, func(bool) {})
+					restoreRequested = restoreErr == nil
+				} else {
+					restoreErr = fmt.Errorf("previous global shortcut cannot be restored")
+				}
+			} else if request == toggleResume {
+				restoreErr = result.Err
+				if restoreErr == nil {
+					restoreErr = fmt.Errorf("previous global shortcut could not be restored")
+				}
+			}
+			if !restoreRequested {
+				if err := state.options.SetGlobalToggleShortcut(app.GlobalShortcut{}, false); restoreErr == nil {
+					restoreErr = err
+				}
+				if restoreErr != nil {
+					state.NoteGlobalShortcutError(restoreErr)
+					state.invalidateWindow()
+				}
+			}
+			if complete != nil {
+				complete(false)
+			}
 			return
 		}
 		accepted := false
 		if result.Status == app.GlobalShortcutBound {
-			actual, known := portal.Binding()
-			if !known {
-				// The portal description may be localized or missing. Neither
-				// invalidates a successful registration.
-				actual, _ = snippetimport.ParseChord(result.Trigger)
-				if _, ok := chordToGlobalShortcut(actual); !ok {
-					actual = chord
-				}
-			}
 			accepted = state.acceptGlobalToggleShortcut(chord, actual)
+			if request == toggleResume && accept != nil && !accepted {
+				state.NoteGlobalShortcutError(fmt.Errorf("previous global shortcut could not be restored"))
+			}
 		} else if request == toggleEdit && state.globalToggleShortcut.Valid() {
 			// Resume the suspended key once, even for a same-key edit.
 			state.applyGlobalToggleShortcut(toggleResume)
@@ -436,13 +468,16 @@ func (state *State) clearGlobalToggleShortcut() {
 	state.save()
 }
 
-func (state *State) unbindGlobalToggleShortcut() {
+func (state *State) unbindGlobalToggleShortcut() bool {
 	if state.options.SetGlobalToggleShortcut != nil {
-		_ = state.options.SetGlobalToggleShortcut(app.GlobalShortcut{}, false)
+		if err := state.options.SetGlobalToggleShortcut(app.GlobalShortcut{}, false); err != nil {
+			return false
+		}
 	}
 	state.globalShortcutSuspended = false
 	state.clearGlobalShortcutError()
 	state.setGlobalToggleChord(keymap.Chord{})
+	return true
 }
 
 func (state *State) resetGlobalToggleShortcut() {

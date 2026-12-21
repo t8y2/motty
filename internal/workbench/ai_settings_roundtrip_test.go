@@ -26,12 +26,54 @@ import (
 	"motty/internal/vault"
 )
 
+// These public IDs are maintained independently of the catalog implementation.
+const expectedPreferenceIDs = `
+agent_host_mode agent_mode ai_attachment_text_mib ai_auto_run ai_context_lines
+ai_history ai_max_steps ai_redact ai_send_key ai_target_limit
+animations_off appearance_follow_terminal auto_log_retention_days auto_output_log background_blur
+background_enabled background_hide_application background_output_alerts background_visibility close_action
+close_on_end close_window_confirm command_accept_hint command_completion_mode command_history
+command_tab_cycle connection_debug_log connection_keepalive_seconds connection_reconnect connection_timeout_seconds
+container_shell_mode copy_credential_confirm corners d3d11_low_memory_uploads default_editor
+default_ssh_agent_forward default_ssh_auto_record default_ssh_forward_x11 default_ssh_idle_seconds default_ssh_no_history
+default_ssh_port default_ssh_prompt_username default_ssh_share_tabs desktop_command_ctrl file_preview_mb
+hide_app_navigation highlight_enabled horizontal_tab_width horizontal_tab_width_mode icon_color
+interface_background_opacity interface_font interface_text_size keep_windows_on_exit language
+linux_ssh_bottom_rows local_start mcp_enabled mcp_mode mcp_port
+monitor_panel_auto_open network_proxy number_duplicate_tabs output_log_timestamp output_save_time
+rdp_floating_hosts relaunch_action restore_connect session_logs sftp_clear_uploads
+sftp_columns sftp_default_sort sftp_directory_tree sftp_download_by_host_date sftp_drop_rz
+sftp_follow sftp_keep_times sftp_local_double_click sftp_panel_auto_open sftp_parallel
+sftp_path_input sftp_pinned_tab sftp_rename_on_click sftp_terminal_follow sftp_toolbar
+sftp_transfer_auto_open share_connections shell_integration sidebar_hidden ssh_agent
+startup_enabled startup_reuse sync_auto sz_overwrite tab_double_click
+tab_hover_delay_ms tab_icons tab_number_keys tab_numbers tab_orientation
+tab_title_mode terminal_bell terminal_blur terminal_clipboard terminal_close_confirm
+terminal_command_blocks terminal_copy_on_select terminal_ctrl_v_paste terminal_ctrl_w_close_tab terminal_cursor
+terminal_cursor_blink terminal_cursor_override terminal_cursor_thickness terminal_find_background terminal_find_foreground
+terminal_find_opacity terminal_find_origin terminal_font_fallbacks terminal_font_family terminal_font_size
+terminal_gutter terminal_input_click terminal_intense terminal_ligatures terminal_line_height_percent
+terminal_link_plain_click terminal_notifications terminal_only terminal_option terminal_padding
+terminal_password_hint terminal_paste_confirm terminal_paste_image terminal_paste_line_delay_ms terminal_receive_quiet
+terminal_right_click_paste terminal_scheme terminal_scrollback terminal_scrollbar_size terminal_shortcut_priority
+terminal_show_latency terminal_toolbar terminal_toolbar_position terminal_transparency terminal_word_separators
+terminal_word_wrap theme toast_position tray_icon update_at_start
+update_source vertical_tabs_auto_hide vertical_tabs_grouping window_buttons window_toolbar
+workspace_max_panes x11_display x11_remote_access x11_server
+`
+
 // roundTripTarget chooses a different value in the setting's native format.
 func roundTripTarget(s *State, row aiPreference) (any, error) {
 	current := settingWireValue(row.current)
 	switch choices := row.choices.(type) {
 	case []bool:
 		return !current.(bool), nil
+	case []aiPreferenceChoice:
+		for _, choice := range choices {
+			if choice.value != current && !(row.id == "ssh_agent" && choice.value == savedAgentCustom) {
+				return choice.value, nil
+			}
+		}
 	case []string:
 		for _, choice := range choices {
 			if choice != current && !(row.id == "ssh_agent" && choice == s.settingsAgentKindLabel(agentKindCustom)) {
@@ -86,7 +128,7 @@ func roundTripTarget(s *State, row aiPreference) (any, error) {
 	case string:
 		switch row.id {
 		case "terminal_font_family":
-			return s.messages.SettingsTerminalFontClassic, nil
+			return "classic", nil
 		case "interface_font":
 			return "Round Trip Interface", nil
 		case "terminal_word_separators":
@@ -191,6 +233,76 @@ func roundTripRow(s *State, id string) (aiPreference, bool) {
 	return aiPreference{}, false
 }
 
+// checkPreferenceIDs checks the catalog against the public ID snapshot and native groups.
+func checkPreferenceIDs(t *testing.T, s *State) {
+	t.Helper()
+	expected := make(map[string]bool)
+	for _, id := range strings.Fields(expectedPreferenceIDs) {
+		expected[id] = true
+	}
+	for mod := detachableModule(0); mod < detachableModuleCount; mod++ {
+		expected["module_"+mod.key()] = true
+	}
+	for _, group := range shortcutGroups {
+		for _, action := range group.actions {
+			expected["shortcut_"+action.String()] = true
+		}
+	}
+	for _, category := range syncCategories {
+		expected["sync_scope_"+strings.ReplaceAll(string(category), "-", "_")] = true
+	}
+	if s.options.StartAtLogin != nil {
+		expected["start_at_login"] = true
+	}
+	if s.jmsHandlerOffered() {
+		expected["jms_handler"] = true
+	}
+	if s.options.SetGlobalToggleShortcut != nil {
+		expected["shortcut_global_toggle"] = true
+	}
+	if !browserPlatform() && s.syncLeader().sshSync.loaded {
+		expected["ssh_config_sync"] = true
+	}
+	seen := make(map[string]bool)
+	for _, row := range publicPreferences(s, &s.pristine, false, s.ai.settings) {
+		if seen[row.id] || !expected[row.id] {
+			t.Errorf("duplicate or unexpected setting ID %q", row.id)
+		}
+		seen[row.id] = true
+	}
+	for id := range expected {
+		if !seen[id] {
+			t.Errorf("missing setting ID %q", id)
+		}
+	}
+}
+
+// TestAISettingsCatalogCoverage checks every public setting ID on this platform.
+func TestAISettingsCatalogCoverage(t *testing.T) {
+	s := newTestState(t, roundTripOptions(t))
+	s.sshSyncLoad()
+	checkPreferenceIDs(t, s)
+}
+
+// roundTripPlatformBlocked lists settings that cannot be exercised on this platform.
+func roundTripPlatformBlocked(s *State, id string) bool {
+	switch id {
+	case "d3d11_low_memory_uploads":
+		return !s.options.D3D11Renderer
+	case "window_buttons":
+		return !s.options.WindowControls
+	case "terminal_transparency":
+		return !s.canSetTerminalTransparency()
+	case "terminal_blur":
+		return !s.canSetTerminalTransparency() || !s.options.WindowBlur
+	case "interface_font":
+		return !s.uiFont.supported
+	case "terminal_only":
+		return s.elevated
+	}
+	return false
+}
+
 // applyRoundTripSetting sends a setting through the desktop approval and save path.
 func applyRoundTripSetting(t *testing.T, s *State, row aiPreference, target any, approve bool) (gate.Result, bool) {
 	t.Helper()
@@ -227,12 +339,10 @@ func TestAISettingsRoundTrip(t *testing.T) {
 	}
 	catalog := newTestState(t, roundTripOptions(t))
 	catalog.sshSyncLoad()
+	checkPreferenceIDs(t, catalog)
 	ids := make([]string, 0)
 	for _, row := range publicPreferences(catalog, &catalog.pristine, false, catalog.ai.settings) {
 		ids = append(ids, row.id)
-	}
-	if len(ids) < 200 {
-		t.Fatalf("unexpectedly small settings catalog: %d", len(ids))
 	}
 	for _, id := range ids {
 		t.Run(id, func(t *testing.T) {
@@ -270,6 +380,9 @@ func TestAISettingsRoundTrip(t *testing.T) {
 				t.Fatalf("setting missing: %s", id)
 			}
 			if reason := preferenceUnavailable(s, row); reason != "" {
+				if !roundTripPlatformBlocked(s, id) {
+					t.Fatalf("unexpected unavailable setting %s: %s", id, reason)
+				}
 				status, detail = "BLOCKED", reason
 				t.Skip(reason)
 			}
@@ -303,10 +416,6 @@ func TestAISettingsRoundTrip(t *testing.T) {
 			updated, found := roundTripRow(s, id)
 			after = settingWireValue(updated.current)
 			expected := settingWireValue(target)
-			if id == "language" {
-				idx := slices.Index(row.choices.([]string), target.(string))
-				expected = s.settingsLanguageLabel(settingsLanguageChoices[idx])
-			}
 			if !found || !sameSettingValue(updated.current, expected) {
 				detail = fmt.Sprintf("after reload: got %v, want %v", settingWireValue(updated.current), expected)
 				t.Error(detail)
@@ -371,9 +480,9 @@ func TestAISettingsPickerAndPrerequisites(t *testing.T) {
 			var target any
 			switch tc.id {
 			case "default_editor":
-				target = s.editorChoiceName(editorCustom)
+				target = string(editorCustom)
 			case "ssh_agent":
-				target = s.settingsAgentKindLabel(agentKindCustom)
+				target = savedAgentCustom
 			case "background_visibility", "background_blur":
 				target = settingWireValue(row.current).(float64) + 1
 			case "interface_background_opacity":
@@ -410,7 +519,7 @@ func TestAISettingsNativePaths(t *testing.T) {
 		options.OpenFiles = func(app.OpenFileOptions) ([]string, error) { return []string{path}, nil }
 		s := newTestState(t, options)
 		row, _ := roundTripRow(s, "default_editor")
-		result, approved := applyRoundTripSetting(t, s, row, s.editorChoiceName(editorCustom), true)
+		result, approved := applyRoundTripSetting(t, s, row, string(editorCustom), true)
 		if !approved || result.IsError {
 			t.Fatalf("custom editor: %s", result.Text)
 		}

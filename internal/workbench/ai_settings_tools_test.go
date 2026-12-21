@@ -108,9 +108,111 @@ func TestAISettingsMCP(t *testing.T) {
 			}
 			s.tabDoubleClick = tabDoubleClickDuplicate
 		}
-		if s.tabDoubleClick != tabDoubleClickDuplicate || result.IsError != (step != "unchanged") || (step == "observe" || step == "reject") && !result.Denied {
+		wantAction := tabDoubleClickDuplicate
+		if step == "save failure" {
+			wantAction = tabDoubleClickTerminal
+		}
+		if s.tabDoubleClick != wantAction || result.IsError != (step != "unchanged") || (step == "observe" || step == "reject") && !result.Denied {
 			t.Fatalf("%s: %+v", step, result)
 		}
+		if step == "save failure" {
+			s.tabDoubleClick = tabDoubleClickDuplicate
+		}
+	}
+}
+
+// TestAISettingsApprovalLanguage verifies that changing the UI language does not invalidate an unchanged setting.
+func TestAISettingsApprovalLanguage(t *testing.T) {
+	s, _ := assistantTestSession(t, &scriptedModel{})
+	language := s.language
+	defer s.setLanguage(language)
+	s.setLanguage(i18n.English)
+	s.terminalCopyOnSelect = false
+	hub := &AIHub{mode: gate.ModeAllowAll, calls: context.Background(), windows: []*hubWindow{{state: s}}}
+	done := make(chan gate.Result, 1)
+	go func() {
+		done <- hub.dispatch(t.Context(), tools.NameSettingsSet, []byte(`{"id":"terminal_copy_on_select","expected_current":false,"value":true}`))
+	}()
+	pumpUntil(t, s, "approval", func() bool { return len(s.ai.approvals) > 0 || len(done) > 0 })
+	if len(s.ai.approvals) != 1 {
+		t.Fatal("missing approval")
+	}
+	s.setLanguage(i18n.Chinese)
+	s.aiAnswerApproval(true)
+	pumpUntil(t, s, "save", func() bool { return len(done) > 0 })
+	if result := <-done; result.IsError || !s.terminalCopyOnSelect {
+		t.Fatalf("language change prevented save: %+v", result)
+	}
+}
+
+// TestAISettingsEnumLanguage checks stable wire values and localized labels.
+func TestAISettingsEnumLanguage(t *testing.T) {
+	s := newTestState(t, roundTripOptions(t))
+	type enumValue struct {
+		current, stored string
+		keys            []string
+	}
+	var baseline map[string]enumValue
+	var englishTheme string
+	for _, language := range []i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese} {
+		s.language, s.messages = language, i18n.For(language)
+		values := make(map[string]enumValue)
+		for _, row := range publicPreferences(s, &s.pristine, false, s.ai.settings) {
+			options, ok := row.choices.([]aiPreferenceChoice)
+			if !ok {
+				continue
+			}
+			current, currentOK := row.current.(string)
+			stored, storedOK := row.stored.(string)
+			if !currentOK || !storedOK {
+				t.Errorf("%s: non-string enum values %v, %v", row.id, row.current, row.stored)
+			}
+			keys := make([]string, 0, len(options))
+			for _, option := range options {
+				if slices.Contains(keys, option.value) {
+					t.Errorf("%s: duplicate choice %q", row.id, option.value)
+				}
+				keys = append(keys, option.value)
+			}
+			if row.id == "theme" {
+				if language == i18n.English {
+					englishTheme = options[0].label
+				} else if options[0].label == englishTheme {
+					t.Error("theme label was not localized")
+				}
+			}
+			if row.id == "language" {
+				current = ""
+			}
+			values[row.id] = enumValue{current, stored, keys}
+		}
+		if baseline == nil {
+			baseline = values
+			continue
+		}
+		for id, want := range baseline {
+			got, ok := values[id]
+			if !ok || got.current != want.current || got.stored != want.stored || !slices.Equal(got.keys, want.keys) {
+				t.Errorf("%s in %s: got %+v, want %+v", id, language, got, want)
+			}
+		}
+	}
+	s.setLanguage(i18n.English)
+	s.appearanceMode = appearancePinnedDark
+	hub := &AIHub{mode: gate.ModeAllowAll, calls: context.Background(), windows: []*hubWindow{{state: s}}}
+	done := make(chan gate.Result, 1)
+	go func() {
+		done <- hub.dispatch(t.Context(), tools.NameSettingsSet, []byte(`{"id":"theme","expected_current":"dark","value":"light"}`))
+	}()
+	pumpUntil(t, s, "theme approval", func() bool { return len(s.ai.approvals) > 0 || len(done) > 0 })
+	if len(s.ai.approvals) != 1 {
+		t.Fatal("missing theme approval")
+	}
+	s.setLanguage(i18n.Chinese)
+	s.aiAnswerApproval(true)
+	pumpUntil(t, s, "theme save", func() bool { return len(done) > 0 })
+	if result := <-done; result.IsError || s.appearanceMode != appearancePinnedLight {
+		t.Fatalf("language change prevented theme save: %+v", result)
 	}
 }
 
@@ -196,10 +298,10 @@ func TestAISettingsWrites(t *testing.T) {
 		id     string
 		target any
 	}{
-		{"ai_auto_run", s.aiRiskLabel(aiRiskChoices[2])},
+		{"ai_auto_run", aiChoiceKey(aiRiskChoices[2])},
 		{"ai_redact", false},
-		{"agent_mode", s.aiAgentModeLabel(gate.ModeAllowAll)},
-		{"agent_host_mode", s.agentHostModeLabel(agentHostModeAll)},
+		{"agent_mode", aiChoiceKey(gate.ModeAllowAll)},
+		{"agent_host_mode", aiChoiceKey(agentHostModeAll)},
 		{"terminal_font_size", 16},
 		{"terminal_bell", s.terminalBellOff},
 		{"connection_keepalive_seconds", 60},

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -103,7 +104,7 @@ func TestAISettingsPickerCancellation(t *testing.T) {
 			}
 			var target any = true
 			if id == "default_editor" {
-				target = s.editorChoiceName(editorCustom)
+				target = string(editorCustom)
 			}
 			commit, err := preparePreference(s, row, target, ctx)
 			if err != nil {
@@ -132,7 +133,7 @@ func TestAISettingsSaveFailure(t *testing.T) {
 		id     string
 		target any
 	}{
-		{"ssh_agent", s.settingsAgentKindLabel(agentKindSystem)},
+		{"ssh_agent", aiChoiceKey(agentKindSystem)},
 		{"terminal_scrollback", originalScrollback + terminalScrollbackStep},
 		{"terminal_paste_confirm", false},
 	} {
@@ -156,6 +157,7 @@ func TestAISettingsSaveFailureKeepsWorkers(t *testing.T) {
 	s.autoLog = autoLogSettings{Enabled: true, Directory: t.TempDir(), Days: 30}
 	writer := &autoOutputWriter{ready: make(chan struct{}, 1), done: make(chan struct{})}
 	close(writer.done)
+	writer.days.Store(30)
 	term := &terminal{outputLog: terminalOutputLog{auto: writer, active: true}}
 	s.sessions = append(s.sessions, Session{term: term})
 	s.sync.url = "https://example.invalid/sync"
@@ -168,13 +170,47 @@ func TestAISettingsSaveFailureKeepsWorkers(t *testing.T) {
 	if changeAutoLogContext(s, true, t.Context()) || !s.autoLog.Enabled || term.outputLog.auto != writer {
 		t.Fatal("failed save stopped the active log")
 	}
-	row, found := roundTripRow(s, "sync_auto")
+	row, found := roundTripRow(s, "auto_log_retention_days")
+	if !found {
+		t.Fatal("missing log retention setting")
+	}
+	commit, err := preparePreference(s, row, float64(7), t.Context())
+	if err != nil || commit() || s.autoLog.Days != 30 || writer.days.Load() != 30 {
+		t.Fatalf("failed save changed log retention: %v", err)
+	}
+	s.sessionLogsOff, s.sessionLogs.enabled = false, true
+	row, found = roundTripRow(s, "session_logs")
+	if !found {
+		t.Fatal("missing session log setting")
+	}
+	commit, err = preparePreference(s, row, false, t.Context())
+	if err != nil || commit() || s.sessionLogsOff || !s.sessionLogs.enabled {
+		t.Fatalf("failed save changed session logs: %v", err)
+	}
+	row, found = roundTripRow(s, "sync_auto")
 	if !found {
 		t.Fatal("missing sync setting")
 	}
-	commit, err := preparePreference(s, row, false, t.Context())
+	commit, err = preparePreference(s, row, false, t.Context())
 	if err != nil || commit() || s.sync.manual || s.sync.timer != timer || s.sync.err != "previous error" || s.sync.retries != 2 || s.sync.runText != "previous status" {
 		t.Fatalf("failed save changed sync state: %v", err)
+	}
+}
+
+// TestAISettingsTerminalOnlyHome checks that enabling the mode opens its home terminal.
+func TestAISettingsTerminalOnlyHome(t *testing.T) {
+	s := newTestState(t, roundTripOptions(t))
+	s.activeSection = sectionHosts
+	// Prepare the terminal without starting a shell in the test process.
+	s.preparingInitialLocal = true
+	defer func() { s.preparingInitialLocal = false }()
+	row, found := roundTripRow(s, "terminal_only")
+	if !found {
+		t.Fatal("missing terminal-only setting")
+	}
+	commit, err := preparePreference(s, row, aiChoiceKey(true), t.Context())
+	if err != nil || !commit() || !s.terminalOnly || len(s.sessions) != 1 || !s.sessions[0].isLocal() {
+		t.Fatalf("terminal-only home was not opened: %v", err)
 	}
 }
 
@@ -221,6 +257,130 @@ func TestAISettingsPortal(t *testing.T) {
 			if result.IsError != cancelled || cancelled && s.globalToggleLabel() != row.current ||
 				!cancelled && s.globalToggleLabel() != binding.Label() {
 				t.Fatalf("unexpected portal result: %s, %s", result.Text, s.globalToggleLabel())
+			}
+		})
+	}
+}
+
+// TestAISettingsPortalRejectsRemapping checks that only the approved chord can be saved.
+func TestAISettingsPortalRejectsRemapping(t *testing.T) {
+	for _, known := range []bool{false, true} {
+		t.Run(fmt.Sprint(known), func(t *testing.T) {
+			options := roundTripOptions(t)
+			var reply func(app.GlobalShortcutResult)
+			var requests []app.GlobalShortcut
+			var binding keymap.Chord
+			options.GlobalShortcutPortal = &GlobalShortcutPortal{
+				Request: func(key app.GlobalShortcut, done func(app.GlobalShortcutResult)) error {
+					requests = append(requests, key)
+					reply = done
+					return nil
+				},
+				Binding: func() (keymap.Chord, bool) { return binding, known },
+			}
+			s := newTestState(t, options)
+			old := defaultGlobalToggleShortcut()
+			s.setGlobalToggleChord(old)
+			s.globalToggleApproved = true
+			if !s.saveResult() {
+				t.Fatal("save initial shortcut")
+			}
+			row, _ := roundTripRow(s, "shortcut_global_toggle")
+			raw, _ := json.Marshal(map[string]any{"id": row.id, "expected_current": row.current, "value": "Ctrl+Alt+Shift+F12"})
+			done := make(chan gate.Result, 1)
+			go func() { done <- desktopSettings(s, nil, nil, true, false)(t.Context(), tools.NameSettingsSet, raw) }()
+			pumpUntil(t, s, "approval", func() bool { return len(s.ai.approvals) > 0 || len(done) > 0 })
+			if len(s.ai.approvals) != 1 {
+				t.Fatal("missing approval")
+			}
+			s.aiAnswerApproval(true)
+			pumpUntil(t, s, "portal request", func() bool { return reply != nil || len(done) > 0 })
+			if reply == nil {
+				t.Fatal("missing portal request")
+			}
+			binding, _ = parsePreferenceChord("Ctrl+Alt+Shift+F11")
+			reply(app.GlobalShortcutResult{Status: app.GlobalShortcutBound})
+			previous, _ := chordToGlobalShortcut(old)
+			if len(requests) != 2 || requests[1] != previous || s.globalToggleShortcut != old {
+				t.Fatalf("remapped shortcut was accepted: %+v", requests)
+			}
+			binding = old
+			reply(app.GlobalShortcutResult{Status: app.GlobalShortcutBound, Trigger: old.Label()})
+			pumpUntil(t, s, "rejected edit", func() bool { return len(done) > 0 })
+			if result := <-done; !result.IsError || s.globalToggleShortcut != old || !s.globalToggleApproved {
+				t.Fatalf("unexpected remap result: %+v", result)
+			}
+		})
+	}
+}
+
+// TestAISettingsShortcutClearFailure checks that a failed system unbind is reported.
+func TestAISettingsShortcutClearFailure(t *testing.T) {
+	s := newTestState(t, roundTripOptions(t))
+	old := defaultGlobalToggleShortcut()
+	s.setGlobalToggleChord(old)
+	s.options.SetGlobalToggleShortcut = func(app.GlobalShortcut, bool) error { return errors.New("unbind refused") }
+	row, _ := roundTripRow(s, "shortcut_global_toggle")
+	commit, err := preparePreference(s, row, "—", t.Context())
+	if err != nil || commit() || s.globalToggleShortcut != old {
+		t.Fatalf("failed unbind was accepted: %v", err)
+	}
+}
+
+// TestAISettingsPortalRestoreFailure reports a failed restoration of the old binding.
+func TestAISettingsPortalRestoreFailure(t *testing.T) {
+	for _, failure := range []string{"request", "failed", "remapped"} {
+		t.Run(failure, func(t *testing.T) {
+			options := roundTripOptions(t)
+			var reply func(app.GlobalShortcutResult)
+			var binding keymap.Chord
+			requests, unbound := 0, 0
+			options.GlobalShortcutPortal = &GlobalShortcutPortal{
+				Request: func(_ app.GlobalShortcut, done func(app.GlobalShortcutResult)) error {
+					requests++
+					if requests == 2 && failure == "request" {
+						return errors.New("restore request failed")
+					}
+					reply = done
+					return nil
+				},
+				Binding: func() (keymap.Chord, bool) { return binding, true },
+			}
+			s := newTestState(t, options)
+			s.options.SetGlobalToggleShortcut = func(_ app.GlobalShortcut, on bool) error {
+				if !on {
+					unbound++
+				}
+				return nil
+			}
+			old := defaultGlobalToggleShortcut()
+			s.setGlobalToggleChord(old)
+			s.globalToggleApproved = true
+			if !s.saveResult() {
+				t.Fatal("save initial shortcut")
+			}
+			requested, _ := parsePreferenceChord("Ctrl+Alt+Shift+F12")
+			global, _ := chordToGlobalShortcut(requested)
+			binding, _ = parsePreferenceChord("Ctrl+Alt+Shift+F11")
+			completed := false
+			err := bindGlobalToggleShortcutChecked(s, requested, global, toggleEdit, func() bool { return true }, func(ok bool) {
+				completed = !ok
+			})
+			if err != nil || reply == nil {
+				t.Fatalf("request failed: %v", err)
+			}
+			reply(app.GlobalShortcutResult{Status: app.GlobalShortcutBound})
+			if requests != 2 || !completed {
+				t.Fatal("restoration was not requested")
+			}
+			switch failure {
+			case "failed":
+				reply(app.GlobalShortcutResult{Status: app.GlobalShortcutFailed, Err: errors.New("restore failed")})
+			case "remapped":
+				reply(app.GlobalShortcutResult{Status: app.GlobalShortcutBound})
+			}
+			if s.globalToggleShortcut != old || !s.globalToggleApproved || s.globalToggleErr == nil || s.globalToggleError == "" || unbound != 1 {
+				t.Fatalf("restore failure not reported: key=%v error=%v unbound=%d", s.globalToggleShortcut, s.globalToggleErr, unbound)
 			}
 		})
 	}
@@ -318,7 +478,7 @@ func TestAISettingsMCPProtectsOwnConnection(t *testing.T) {
 		target any
 	}{
 		{"mcp_enabled", false},
-		{"mcp_mode", s.aiMCPModeLabel(gate.ModeObserve)},
+		{"mcp_mode", aiChoiceKey(gate.ModeObserve)},
 		{"mcp_port", 19876},
 	} {
 		row, found := roundTripRow(s, tc.id)
@@ -373,7 +533,7 @@ func TestAISettingsMCPProtectsOwnConnection(t *testing.T) {
 		target any
 	}{
 		{"mcp_port", 19876},
-		{"mcp_mode", s.aiMCPModeLabel(gate.ModeObserve)},
+		{"mcp_mode", aiChoiceKey(gate.ModeObserve)},
 		{"mcp_enabled", false},
 	} {
 		row, _ := roundTripRow(s, tc.id)

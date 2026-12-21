@@ -2,12 +2,14 @@ package workbench
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/vivaui/viva/gfx"
 
+	"motty/internal/ai/gate"
 	"motty/internal/ai/tools"
 	"motty/internal/i18n"
 	"motty/internal/update"
@@ -22,11 +24,47 @@ type aiPreference struct {
 	setBool                  func(bool)
 }
 
-// aiChoiceLabels uses the same localized option text as the settings page.
-func aiChoiceLabels[T any](options []T, label func(T) string) []string {
-	labels := make([]string, len(options))
+type aiPreferenceChoice struct {
+	value, label string
+}
+
+// aiChoiceKey names native options independently of the interface language.
+func aiChoiceKey(option any) string {
+	switch v := option.(type) {
+	case appearanceMode:
+		return [...]string{"dark", "light", "system", "custom"}[v]
+	case cornerStyle:
+		return [...]string{"rounded", "square"}[v]
+	case windowButtonStyle:
+		return [...]string{"desktop", "traffic_lights"}[v]
+	case agentKind:
+		return [...]string{"system", savedAgentOnePassword, savedAgentBitwarden, savedAgentCustom}[v]
+	case agentHostMode:
+		return [...]string{"follow", "none", "all"}[v]
+	case gate.Mode:
+		switch v {
+		case gate.ModeObserve:
+			return "observe"
+		case gate.ModeAllowAll:
+			return "allow-all"
+		}
+		return "ask"
+	case completionMode:
+		return [...]string{"off", "list", "inline"}[v]
+	case tabNumberChoice:
+		return [...]string{"none", "primary", "alt", "primary_shift"}[v]
+	}
+	if key := fmt.Sprint(option); key != "" {
+		return key
+	}
+	return "default"
+}
+
+// aiChoiceLabels pairs stable native values with the settings page's labels.
+func aiChoiceLabels[T any](options []T, label func(T) string) []aiPreferenceChoice {
+	labels := make([]aiPreferenceChoice, len(options))
 	for i, option := range options {
-		labels[i] = label(option)
+		labels[i] = aiPreferenceChoice{aiChoiceKey(option), label(option)}
 	}
 	return labels
 }
@@ -44,6 +82,16 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 		row := aiPreference{id: id, title: title, category: category, tab: tab, section: section, current: current, stored: stored}
 		if len(choices) > 0 {
 			row.choices = choices[0]
+			if options, ok := row.choices.([]aiPreferenceChoice); ok {
+				for _, option := range options {
+					if current == option.label {
+						row.current = option.value
+					}
+					if stored == option.label {
+						row.stored = option.value
+					}
+				}
+			}
 		} else if _, ok := current.(bool); ok {
 			row.choices = []bool{false, true}
 		}
@@ -108,7 +156,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 		if p.ModuleWindows != nil {
 			mode = moduleWindowModeFromSaved(mod, *p.ModuleWindows.field(mod))
 		}
-		add("module_"+mod.key(), s.moduleLabel(mod), s.moduleWindowModeLabel(s.moduleWindowMode(mod)), s.moduleWindowModeLabel(mode), []string{m.ModuleWindows.ModeMain, m.ModuleWindows.ModeWindow})
+		add("module_"+mod.key(), s.moduleLabel(mod), s.moduleWindowModeLabel(s.moduleWindowMode(mod)), s.moduleWindowModeLabel(mode), []aiPreferenceChoice{{"main", m.ModuleWindows.ModeMain}, {"window", m.ModuleWindows.ModeWindow}})
 	}
 	category = settingsAppearance
 	section = m.SettingsSecTheme
@@ -120,7 +168,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	add("icon_color", m.SettingsIconColor, s.iconColor.saved(), iconColorFromString(p.IconColor).saved(), iconColorNames[:])
 	section = m.SettingsSecText
 	add("interface_text_size", m.SettingsTextSize, s.interfaceTextSize, normalizeInterfaceTextSize(p.InterfaceTextSize))
-	add("interface_font", m.SettingsInterfaceFont, cmp.Or(s.uiFont.family, m.SettingsInterfaceFontDefault), cmp.Or(p.InterfaceFont, m.SettingsInterfaceFontDefault))
+	add("interface_font", m.SettingsInterfaceFont, cmp.Or(s.uiFont.family, "default"), cmp.Or(p.InterfaceFont, "default"))
 	section = m.SettingsSecWindow
 	opacity := 100
 	if p.ApplicationTheme != nil && p.ApplicationTheme.Opacity != nil {
@@ -163,11 +211,18 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	add("terminal_scheme", t.SchemeGroup, map[string]string{"dark": s.terminalSchemes[appearanceDark], "light": s.terminalSchemes[appearanceLight]}, map[string]string{"dark": cmp.Or(p.TerminalSchemeDark, defaultSchemeID), "light": cmp.Or(p.TerminalSchemeLight, defaultSchemeID)})
 	section = m.SettingsSecFont
 	add("terminal_font_size", m.SettingsTerminalFontSize, int(s.terminalFontSize), int(normalizeTerminalFontSize(float32(p.TerminalFontSize))))
-	font := m.SettingsTerminalFontSystem
+	font := "system"
 	if terminalFontFaceFromString(p.TerminalFontFace) == gfx.MonoClassic {
-		font = m.SettingsTerminalFontClassic
+		font = "classic"
 	}
-	add("terminal_font_family", m.SettingsTerminalFontFamily, s.fontName(), cmp.Or(p.TerminalFontFamily, font))
+	currentFont := s.fonts.family
+	if currentFont == "" {
+		currentFont = "system"
+		if s.fonts.classic {
+			currentFont = "classic"
+		}
+	}
+	add("terminal_font_family", m.SettingsTerminalFontFamily, currentFont, cmp.Or(p.TerminalFontFamily, font))
 	add("terminal_font_fallbacks", t.FontFallbackRow, append([]string{}, s.fonts.fallbacks...), append([]string{}, p.TerminalFontFallbacks...))
 	addBool("terminal_ligatures", m.SettingsTerminalLigatures, &s.terminalLigaturesOff, !p.TerminalLigaturesOff, true)
 	add("terminal_command_blocks", m.SettingsTerminalCommandBlocks, s.terminalCommandBlocks, p.TerminalCommandBlocks)
@@ -348,21 +403,21 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	section = m.SettingsSecFileList
 	add("sftp_columns", t.FilesColumns, s.sftpColumns.String(), restoreSFTPColumnPreferences(p.SFTPColumns).String())
 	add("sftp_path_input", t.FilesPathStyle, s.settingsPathLabel(s.sftpPathInput), s.settingsPathLabel(p.SFTPPathInput), aiChoiceLabels(settingsPathChoices[:], s.settingsPathLabel))
-	sorts := []string{t.FilesSortName, t.FilesSortCreatedDesc, t.FilesSortCreatedAsc, t.FilesSortModifiedDesc, t.FilesSortModifiedAsc, t.FilesSortSizeAsc, t.FilesSortSizeDesc}
+	sorts := []aiPreferenceChoice{{"name", t.FilesSortName}, {"created_desc", t.FilesSortCreatedDesc}, {"created_asc", t.FilesSortCreatedAsc}, {"modified_desc", t.FilesSortModifiedDesc}, {"modified_asc", t.FilesSortModifiedAsc}, {"size_asc", t.FilesSortSizeAsc}, {"size_desc", t.FilesSortSizeDesc}}
 	sort := p.SFTPDefaultSort
 	if sort < 0 || sort >= len(sorts) {
 		sort = 0
 	}
-	add("sftp_default_sort", t.FilesDefaultSort, sorts[s.sftpDefaultSort], sorts[sort], sorts)
+	add("sftp_default_sort", t.FilesDefaultSort, sorts[s.sftpDefaultSort].label, sorts[sort].label, sorts)
 	add("sftp_local_double_click", t.FilesLocalDoubleClick, s.localDoubleClickLabel(s.sftpLocalDoubleClick), s.localDoubleClickLabel(p.SFTPLocalDoubleClick), aiChoiceLabels(settingsLocalDoubleClickChoices[:], s.localDoubleClickLabel))
 	add("file_preview_mb", t.FilesPreviewLimit, s.filePreviewMB, normalizeFilePreviewMB(p.FilePreviewMB))
 	section = m.SettingsSecEditor
-	editorChoices := []string{s.editorChoiceName(editorNone)}
+	editorChoices := []aiPreferenceChoice{{"none", s.editorChoiceName(editorNone)}}
 	for _, editor := range editors {
-		editorChoices = append(editorChoices, s.editorChoiceName(editor.id))
+		editorChoices = append(editorChoices, aiPreferenceChoice{string(editor.id), s.editorChoiceName(editor.id)})
 	}
 	if customEditorChoice() || s.defaultEditor == editorCustom {
-		editorChoices = append(editorChoices, s.editorChoiceName(editorCustom))
+		editorChoices = append(editorChoices, aiPreferenceChoice{string(editorCustom), s.editorChoiceName(editorCustom)})
 	}
 	add("default_editor", t.FilesEditor, s.editorChoiceName(s.defaultEditor), s.editorChoiceName(ExternalEditor(p.DefaultEditor)), editorChoices)
 	section = m.SettingsSecTransfer
