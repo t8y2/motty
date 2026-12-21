@@ -1778,6 +1778,7 @@ func New(options Options) *State {
 		update:                updateState{firstDelay: updateFirstDelayDefault, every: updateIntervalDefault},
 		winChrome:             windowChrome{remember: options.RememberWindowFrame},
 	}
+	state.hostCatalog.syncedHostKeys = state.syncedHostKeysNow
 	state.restoreGlobalToggleShortcut(nil)
 	if options.Group != nil {
 		state.sshDebugLogProcess = &options.Group.sshDebugLog

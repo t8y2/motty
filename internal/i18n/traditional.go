@@ -650,6 +650,8 @@ var TraditionalMessages = Messages{
 	SettingsDefaultSSHUsernameDescription:     "新增 SSH 主機時使用。留空時使用 root。",
 	SettingsPromptSSHUsername:                 "SSH 使用者名稱為空時提示輸入",
 	SettingsSSHSavePasswordByDefault:          "預設勾選儲存 SSH 密碼",
+	SettingsSSHAcceptNewHostKeys:              "首次連線時自動信任主機金鑰",
+	SettingsSSHAcceptNewHostKeysDescription:   "不再詢問，直接儲存新主機的金鑰（同 OpenSSH 的 StrictHostKeyChecking accept-new）。已儲存的金鑰變化時仍會警告。從 SSH 設定檔同步的主機以其中的 StrictHostKeyChecking 為準（只讀同步的那個檔案，不讀系統的 ssh_config）。你的 OpenSSH known_hosts 裡已有其他金鑰的主機也會詢問。",
 	SettingsPromptSSHUsernameDescription:      "上方預設使用者名稱留空時，新增的 SSH 主機和輸入的位址在連線時詢問使用者名稱，不再使用 root；沒有使用者名稱的已儲存 SSH 主機也會詢問。輸入的使用者名稱只用於該分頁，不會儲存到主機。",
 	SettingsSSHNewHostDefaults:                "新增 SSH 主機的進階選項",
 	SettingsSSHNewHostDefaultsDescription:     "新增 SSH 主機以這些選項開始，在 Motty 中輸入後直接連線的臨時連線也會使用。已儲存的主機保持各自的設定；從外部開啟的連結不會使用這些選項。",
@@ -942,8 +944,9 @@ var TraditionalMessages = Messages{
 	SSHConfigWarningProxyFmt:    "無法安全對映 %s 的 ProxyJump。",
 	SSHConfigWarningMoreFmt:     "另有 %d 條警告",
 
-	SSHConfigProxyCommandFmt:        "已匯入 %s 的 ProxyCommand，但它會在本機執行：請在 編輯主機 › 出站代理 中確認後再連線。",
-	SSHConfigWarningProxyCommandFmt: "已跳過 %s 的 ProxyCommand：只能取代 %%h、%%p、%%r 和 %%%%。",
+	SSHConfigProxyCommandFmt:           "已匯入 %s 的 ProxyCommand，但它會在本機執行：請在 編輯主機 › 出站代理 中確認後再連線。",
+	SSHConfigWarningProxyCommandFmt:    "已跳過 %s 的 ProxyCommand：只能取代 %%h、%%p、%%r 和 %%%%。",
+	SSHConfigWarningHostKeyCheckingFmt: "未匯入 %s 的 StrictHostKeyChecking：只有同步的主機會遵循它，匯入的主機依「首次連線時自動信任主機金鑰」設定處理。",
 
 	DialogTitle:                          "新增主機",
 	EditHostTitle:                        "編輯主機",

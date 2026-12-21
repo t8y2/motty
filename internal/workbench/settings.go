@@ -885,6 +885,9 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	case hitSettingsSSHSavePasswordByDefault:
 		state.sshSavePasswordByDefault = !state.sshSavePasswordByDefault
 		changed = true
+	case hitSettingsSSHAcceptNewHostKeys:
+		state.acceptNewHostKeys = !state.acceptNewHostKeys
+		changed = true
 	case hitSettingsStartupHosts:
 		state.clickStartupHosts(id)
 	case hitSettingsSSHSyncToggle, hitSettingsSSHSyncFile, hitSettingsSSHSyncReset, hitSettingsSSHSyncNow:

@@ -650,6 +650,8 @@ var EnglishMessages = Messages{
 	SettingsDefaultSSHUsernameDescription:     "Used for new SSH hosts. Leave blank to use root.",
 	SettingsPromptSSHUsername:                 "Ask for the SSH username when empty",
 	SettingsSSHSavePasswordByDefault:          "Default to saving SSH passwords",
+	SettingsSSHAcceptNewHostKeys:              "Trust host keys on first connection",
+	SettingsSSHAcceptNewHostKeysDescription:   "Saves a new host's key without asking, like OpenSSH's StrictHostKeyChecking accept-new. A key that differs from the saved one still warns. Hosts synced from the SSH config follow its StrictHostKeyChecking (only the synced file is read, not the system ssh_config). A host your OpenSSH known_hosts holds another key for still asks.",
 	SettingsPromptSSHUsernameDescription:      "With the default username above left blank, new SSH hosts and typed addresses are asked for one when connecting instead of using root, as is a saved SSH host with no username. The name is used for that tab only and is not saved to the host.",
 	SettingsSSHNewHostDefaults:                "Advanced options for new SSH hosts",
 	SettingsSSHNewHostDefaultsDescription:     "Options a new SSH host starts with, as does a connection typed into Motty without saving it. Saved hosts keep their own; links opened from outside never take these.",
@@ -942,8 +944,9 @@ var EnglishMessages = Messages{
 	SSHConfigWarningProxyFmt:    "Could not safely map ProxyJump for %s.",
 	SSHConfigWarningMoreFmt:     "%d more warnings",
 
-	SSHConfigProxyCommandFmt:        "Imported the ProxyCommand of %s. It runs on this computer, so confirm it in Edit Host › Outbound proxy before connecting.",
-	SSHConfigWarningProxyCommandFmt: "Skipped the ProxyCommand of %s: only %%h, %%p, %%r and %%%% can be filled in.",
+	SSHConfigProxyCommandFmt:           "Imported the ProxyCommand of %s. It runs on this computer, so confirm it in Edit Host › Outbound proxy before connecting.",
+	SSHConfigWarningProxyCommandFmt:    "Skipped the ProxyCommand of %s: only %%h, %%p, %%r and %%%% can be filled in.",
+	SSHConfigWarningHostKeyCheckingFmt: "Did not import the StrictHostKeyChecking of %s: only synced hosts follow it; imported hosts go by the setting “Trust host keys on first connection”.",
 
 	DialogTitle:                          "New Host",
 	EditHostTitle:                        "Edit Host",
