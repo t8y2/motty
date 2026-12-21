@@ -4505,6 +4505,9 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	if editor.form.algoBody.backspace.Valid() {
 		state.rememberHostChoice(canvas, editor.form.algoBody.backspace.Rect(), &editor.form.choiceIDs.backspace, state.hostBackspaceChoiceLabel(editor.backspace))
 	}
+	if editor.form.algoBody.shellIntegration.Valid() {
+		state.rememberHostChoice(canvas, editor.form.algoBody.shellIntegration.Rect(), &editor.form.choiceIDs.shellIntegration, state.hostShellIntegrationChoiceLabel(editor.shellIntegration))
+	}
 	editor.form.clipped = false
 }
 

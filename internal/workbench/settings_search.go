@@ -704,7 +704,14 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		row(settingsConnection, state.messages.SSHSync.FileRow, "")
 		row(settingsConnection, state.messages.SSHSync.NowRow, "")
 	}
-	row(settingsConnection, m.SettingsShellIntegration, m.SettingsShellIntegrationDescription)
+	shellIntegrationAlias := "compliance audit history preserve_history"
+	switch state.language {
+	case i18n.Chinese:
+		shellIntegrationAlias += " 合规 审计 历史 留痕"
+	case i18n.TraditionalChinese:
+		shellIntegrationAlias += " 合規 稽核 歷史 留痕"
+	}
+	rowSearch(settingsConnection, m.SettingsShellIntegration, m.SettingsShellIntegrationDescription, shellIntegrationAlias)
 	// The section and its one row share the name; the row's entry finds both.
 	rowSearch(settingsConnection, m.HostTags.Group, "", state.messages.SettingsManage+" "+m.HostTags.Add)
 	group(settingsConnection, m.SettingsSecX11, m.SettingsSecX11, "")

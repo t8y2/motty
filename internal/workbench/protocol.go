@@ -266,7 +266,10 @@ type savedTransport struct {
 	DeviceConsole bool `json:"device_console,omitempty"`
 	// NoHistory is set for an SSH host whose commands are not remembered.
 	NoHistory bool `json:"no_history,omitempty"`
-	// NoShellIntegration is set for an SSH host whose shell gets no script.
+	// ShellIntegration overrides the global shell integration mode for an SSH
+	// host: "standard", "preserve_history", "off", or empty to follow global.
+	ShellIntegration string `json:"shell_integration,omitempty"`
+	// NoShellIntegration is the legacy boolean switch kept for read migration.
 	NoShellIntegration bool `json:"no_shell_integration,omitempty"`
 	// AutoRecord starts recording automatically when a new tab opens for this host.
 	AutoRecord bool `json:"auto_record,omitempty"`
@@ -446,6 +449,7 @@ func (host Host) transport() savedTransport {
 	transport.SFTPLocalStart, transport.SFTPRemoteStart = host.SFTPLocalStart, host.SFTPRemoteStart
 	transport.ShareTabs = host.ShareTabs && !host.bootTerminal()
 	transport.ForwardX11, transport.AgentForward, transport.NoHistory, transport.AutoRecord, transport.Transfer = host.ForwardX11, host.AgentForward, host.NoHistory, host.AutoRecord, host.savedTransfer()
+	transport.ShellIntegration = host.ShellIntegration.savedHost()
 	transport.InteractiveOnly, transport.DeviceConsole = host.InteractiveOnly, host.DeviceConsole
 	transport.LoginCommand = host.LoginCommand
 	transport.SetEnv = host.SetEnv
@@ -505,6 +509,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.InteractiveOnly = transport.InteractiveOnly
 		host.DeviceConsole = transport.DeviceConsole
 		host.NoHistory = transport.NoHistory
+		host.ShellIntegration = parseHostShellIntegration(transport.ShellIntegration, transport.NoShellIntegration)
 		host.AutoRecord = transport.AutoRecord
 		host.LoginCommand = restoredLoginCommand(transport.LoginCommand)
 		host.applyLoginCommandPolicy(transport.LoginCommandPolicy)

@@ -68,7 +68,6 @@ var (
 	hitDialogInteractiveOnly      = tree.ID(hostProtocolUiHits, "dialog-interactive-only")
 	hitDialogDeviceConsole        = tree.ID(hostProtocolUiHits, "dialog-device-console")
 	hitDialogNoHistory            = tree.ID(hostProtocolUiHits, "dialog-no-history")
-	hitDialogNoShellIntegration   = tree.ID(hostProtocolUiHits, "dialog-no-shell-integration")
 	hitDialogAutoRecord           = tree.ID(hostProtocolUiHits, "dialog-auto-record")
 	hitDialogIdentitiesOnly       = tree.ID(hostProtocolUiHits, "dialog-identities-only")
 	hitDialogIdentitiesOnlyHelp   = tree.ID(hostProtocolUiHits, "dialog-identities-only-help")
@@ -871,8 +870,6 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		editor.identitiesOnly = !editor.identitiesOnly
 	case id == hitDialogNoHistory:
 		editor.noHistory, editor.sshOverrides.noHistory = !editor.noHistory, true
-	case id == hitDialogNoShellIntegration:
-		editor.noShellIntegration = !editor.noShellIntegration
 	case id == hitDialogAutoRecord:
 		editor.autoRecord, editor.sshOverrides.autoRecord = !editor.autoRecord, true
 	case id == hitDialogLoginCommandPolicy:
@@ -1013,7 +1010,7 @@ const (
 // Automatic authentication brings one session switch more: the agent-identity
 // restriction.
 func (state *State) sshSwitchRowsHeight() float32 {
-	height := float32(groupHeadingHeight + (4 + 20) + 4*(12+20) + groupHeadingHeight + (4 + 20) + 16)
+	height := float32(groupHeadingHeight + (4 + 20) + 5*(12+20) + groupHeadingHeight + (4 + 20) + 16)
 	if !state.editor.bootTerminal() {
 		height += 12 + 20
 	}
@@ -1044,7 +1041,7 @@ func (state *State) sshAdvancedRowsHeight() float32 {
 	if state.editor.algoMode == algoCustom {
 		rows++
 	}
-	height := rows*hostFormRowHeight + loginCommandAreaHeight + hostFormRowHeight + state.sshSwitchRowsHeight()
+	height := rows*hostFormRowHeight + loginCommandAreaHeight + 2*hostFormRowHeight + state.sshSwitchRowsHeight()
 	if state.editor.algoMode == algoCustom {
 		height += state.editor.form.algoPicker.height()
 	}
@@ -1206,8 +1203,8 @@ type hostVNCRowsBody struct {
 
 // hostAlgoRowsBody is where the SSH algorithm rows put each control.
 type hostAlgoRowsBody struct {
-	algo, custom, login, loginPrompt, loginPolicy, loginPassword, backspace ui.Box
-	identitiesOnlyHelp, agentHelp, shareTabsHelp                            ui.Box
+	algo, custom, login, loginPrompt, loginPolicy, loginPassword, backspace, shellIntegration ui.Box
+	identitiesOnlyHelp, agentHelp, shareTabsHelp                                              ui.Box
 }
 
 type hostOTPRowsBody struct {
@@ -1288,13 +1285,16 @@ func (state *State) declareHostAlgoRows() {
 		} else {
 			state.declareHostEnterKey()
 		}
+		b.shellIntegration = hostFormChoice(state.messages.SettingsShellIntegration, rowHeight, &editor.shellIntegration, hostShellIntegrationChoices[:], state.hostShellIntegrationChoiceLabel)
+		if b.shellIntegration.Changed() {
+			state.dialogError = ""
+		}
 		state.declareDialogCheck(hitDialogForwardX11, m.X11Forward, editor.forwardX11, 4, 0)
 		state.declareDialogCheck(hitDialogAgentForward, m.AgentForward, editor.agentForward, 12, 0)
 		if !form.algoBootTerminal {
 			_, b.shareTabsHelp = state.declareDialogCheckHelp(hitDialogShareTabs, m.ShareTabs, editor.shareTabs, 12, 0)
 		}
 		state.declareDialogCheck(hitDialogNoHistory, state.messages.History.HostNoRecord, editor.noHistory, 12, 0)
-		state.declareDialogCheck(hitDialogNoShellIntegration, state.messages.SettingsNoShellIntegration, editor.noShellIntegration, 12, 0)
 		state.declareDialogCheck(hitDialogAutoRecord, state.messages.Tools.AutoRecord, editor.autoRecord, 12, 0)
 		// A device CLI is reached only interactively, so its switch implies
 		// this one, which then shows checked and cannot be turned off.

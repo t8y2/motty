@@ -101,7 +101,7 @@ func TestPtyDirectoryIntegrationReportsPromptsWithoutZshThemeHelpers(t *testing.
 	if err != nil {
 		t.Skipf("bash unavailable: %v", err)
 	}
-	line := PtyDirectoryIntegration("issue3552", "")
+	line := PtyDirectoryIntegration("issue3552", "", IntegrationOptions{})
 	if line == "" {
 		t.Fatal("PtyDirectoryIntegration returned an empty line")
 	}
@@ -134,7 +134,7 @@ _p9k_theme_expand() {
 }
 functions -M _p9k_theme_expand
 `
-	line := PtyDirectoryIntegration("issue3533", "")
+	line := PtyDirectoryIntegration("issue3533", "", IntegrationOptions{})
 	if line == "" {
 		t.Fatal("PtyDirectoryIntegration returned an empty line")
 	}
@@ -209,7 +209,7 @@ func assertPromptRun(t *testing.T, bash, script string) {
 
 func TestSubshellDirectoryIntegration(t *testing.T) {
 	for _, invalid := range []string{"", "a;b", "one\nmore"} {
-		if SubshellDirectoryIntegration(invalid) != "" {
+		if SubshellDirectoryIntegration(invalid, IntegrationOptions{}) != "" {
 			t.Fatal("accepted invalid session token")
 		}
 	}
@@ -222,7 +222,7 @@ func TestSubshellDirectoryIntegration(t *testing.T) {
 			if err != nil {
 				t.Skip(err)
 			}
-			line := SubshellDirectoryIntegration("issue1961")
+			line := SubshellDirectoryIntegration("issue1961", IntegrationOptions{})
 			if len(line) >= 4096 || strings.Count(line, "\n") != 1 {
 				t.Fatalf("expected one canonical input line, got %d bytes", len(line))
 			}

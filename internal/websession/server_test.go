@@ -37,6 +37,10 @@ type fakeSSH struct {
 }
 
 func startFakeSSH(t *testing.T) *fakeSSH {
+	return startFakeSSHWithVersion(t, "")
+}
+
+func startFakeSSHWithVersion(t *testing.T, serverVersion string) *fakeSSH {
 	t.Helper()
 	_, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -47,6 +51,7 @@ func startFakeSSH(t *testing.T) *fakeSSH {
 		t.Fatal(err)
 	}
 	config := &ssh.ServerConfig{
+		ServerVersion: serverVersion,
 		PasswordCallback: func(meta ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
 			if meta.User() == "user" && string(password) == "secret" {
 				return nil, nil
@@ -294,7 +299,12 @@ func (server *fakeSSH) handleSession(channel ssh.Channel, requests <-chan *ssh.R
 			}
 			reply(true)
 			go func() {
-				_, _ = io.WriteString(channel, "ran:"+payload.Command+"\n")
+				if strings.Contains(payload.Command, `cat > "$d/init"`) {
+					_, _ = io.Copy(io.Discard, channel)
+					_, _ = io.WriteString(channel, "/tmp/motty-shell.relay\n")
+				} else {
+					_, _ = io.WriteString(channel, "ran:"+payload.Command+"\n")
+				}
 				_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
 				_ = channel.Close()
 			}()
@@ -933,5 +943,104 @@ func TestDialDirectStreamsFromRelayWithoutSSHAndHonorsAllowDial(t *testing.T) {
 	service.AllowDial = func(_, address string) bool { return address == "allowed.example:80" }
 	if _, err := client.call("dial_direct", DialArgs{Network: "tcp", Address: echo.Addr().String()}); err == nil {
 		t.Fatal("dial_direct ignored AllowDial")
+	}
+}
+
+func TestRelayIntegrationPreserveHistory(t *testing.T) {
+	sshServer := startFakeSSHWithVersion(t, "SSH-2.0-OpenSSH_9.6p1")
+	service := &Service{
+		Upgrader:       &websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }},
+		KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
+	}
+	httpServer := httptest.NewServer(service)
+	defer httpServer.Close()
+	url := "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/session"
+	client := newTestClient(t, url)
+	client.connect(t, sshServer.port)
+
+	const token = "relay2098"
+	forbidden := []string{"set +o history", "set -o history", "history -d", "HISTTIMEFORMAT", "fc -p", "fc -P", "_motty_hist"}
+
+	// upload_integration with PreserveHistory=true vs false (bash & zsh).
+	for _, shellPath := range []string{"/bin/bash", "/bin/zsh"} {
+		raw, err := client.call("upload_integration", UploadIntegrationArgs{
+			ShellPath:       shellPath,
+			Token:           token,
+			Directory:       "/srv/app",
+			PreserveHistory: true,
+		})
+		if err != nil {
+			t.Fatalf("upload_integration(%s, preserve=true): %v", shellPath, err)
+		}
+		var res IntegrationLineResult
+		if err := json.Unmarshal(raw, &res); err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(res.Line, " ") {
+			t.Errorf("upload_integration(%s, preserve=true) kept leading space: %q", shellPath, res.Line)
+		}
+		for _, bad := range forbidden {
+			if strings.Contains(res.Line, bad) {
+				t.Errorf("upload_integration(%s, preserve=true) contained %q: %q", shellPath, bad, res.Line)
+			}
+		}
+
+		raw, err = client.call("upload_integration", UploadIntegrationArgs{
+			ShellPath:       shellPath,
+			Token:           token,
+			Directory:       "/srv/app",
+			PreserveHistory: false,
+		})
+		if err != nil {
+			t.Fatalf("upload_integration(%s, preserve=false): %v", shellPath, err)
+		}
+		var std IntegrationLineResult
+		if err := json.Unmarshal(raw, &std); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(std.Line, " ") {
+			t.Errorf("upload_integration(%s, preserve=false) lost leading space: %q", shellPath, std.Line)
+		}
+	}
+
+	// pty_integration with PreserveHistory=true vs false.
+	raw, err := client.call("pty_integration", PtyIntegrationArgs{
+		Token:           token,
+		Directory:       "/srv/app",
+		PreserveHistory: true,
+	})
+	if err != nil {
+		t.Fatalf("pty_integration(preserve=true): %v", err)
+	}
+	var ptyCompliant PtyIntegrationResult
+	if err := json.Unmarshal(raw, &ptyCompliant); err != nil {
+		t.Fatal(err)
+	}
+	if !ptyCompliant.OK || ptyCompliant.Line == "" {
+		t.Fatalf("pty_integration(preserve=true) = %+v, want OK with line", ptyCompliant)
+	}
+	if strings.HasPrefix(ptyCompliant.Line, " ") {
+		t.Errorf("pty_integration(preserve=true) kept leading space: %q", ptyCompliant.Line)
+	}
+	for _, bad := range forbidden {
+		if strings.Contains(ptyCompliant.Line, bad) {
+			t.Errorf("pty_integration(preserve=true) contained %q: %q", bad, ptyCompliant.Line)
+		}
+	}
+
+	raw, err = client.call("pty_integration", PtyIntegrationArgs{
+		Token:           token,
+		Directory:       "/srv/app",
+		PreserveHistory: false,
+	})
+	if err != nil {
+		t.Fatalf("pty_integration(preserve=false): %v", err)
+	}
+	var ptyStd PtyIntegrationResult
+	if err := json.Unmarshal(raw, &ptyStd); err != nil {
+		t.Fatal(err)
+	}
+	if !ptyStd.OK || !strings.Contains(ptyStd.Line, "set +o history") || !strings.Contains(ptyStd.Line, "fc -p") {
+		t.Fatalf("pty_integration(preserve=false) = %+v, want standard history guard", ptyStd)
 	}
 }

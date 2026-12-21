@@ -604,9 +604,10 @@ type ProbeShellResult struct {
 }
 
 type UploadIntegrationArgs struct {
-	ShellPath string `json:"shell_path"`
-	Token     string `json:"token"`
-	Directory string `json:"directory,omitempty"`
+	ShellPath       string `json:"shell_path"`
+	Token           string `json:"token"`
+	Directory       string `json:"directory,omitempty"`
+	PreserveHistory bool   `json:"preserve_history,omitempty"`
 }
 
 type IntegrationLineResult struct {
@@ -614,8 +615,9 @@ type IntegrationLineResult struct {
 }
 
 type PtyIntegrationArgs struct {
-	Token     string `json:"token"`
-	Directory string `json:"directory,omitempty"`
+	Token           string `json:"token"`
+	Directory       string `json:"directory,omitempty"`
+	PreserveHistory bool   `json:"preserve_history,omitempty"`
 }
 
 type PtyIntegrationResult struct {

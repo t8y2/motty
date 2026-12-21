@@ -18,7 +18,7 @@ type gatewayCommand struct {
 }
 
 func (state *State) gatewayCommandBlocks(session *Session) bool {
-	return !state.shellIntegrationOff && !session.host.NoShellIntegration &&
+	return state.effectiveShellIntegration(session.host) != shellIntegrationOff &&
 		session.host.isSSH() && !session.isLocal() && !session.host.bootTerminal() &&
 		session.containerCommand == "" && !session.host.DeviceConsole && !deviceConsoleSession(session) &&
 		sshconn.GatewayBanner(session.serverVersion)

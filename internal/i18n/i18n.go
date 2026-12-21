@@ -447,7 +447,10 @@ type Messages struct {
 	SettingsSSHBrowserDescription            string
 	SettingsShellIntegration                 string
 	SettingsShellIntegrationDescription      string
-	SettingsNoShellIntegration               string
+	SettingsShellIntegrationFollowGlobal     string
+	SettingsShellIntegrationStandard         string
+	SettingsShellIntegrationPreserveHistory  string
+	SettingsShellIntegrationOff              string
 	SettingsToolbarPosition                  string
 	SettingsToolbarPositionDescription       string
 	SettingsToolbarPositionLeft              string

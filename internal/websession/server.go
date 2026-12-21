@@ -551,14 +551,18 @@ func (session *serverSession) dispatch(op string, raw json.RawMessage) (any, fun
 		if err := json.Unmarshal(raw, &args); err != nil {
 			return nil, nil, err
 		}
-		line, err := session.conn.UploadIntegration(session.ctx, args.ShellPath, args.Token, args.Directory)
+		line, err := session.conn.UploadIntegration(session.ctx, args.ShellPath, args.Token, args.Directory, sshconn.IntegrationOptions{
+			PreserveHistory: args.PreserveHistory,
+		})
 		return IntegrationLineResult{Line: line}, nil, err
 	case "pty_integration":
 		var args PtyIntegrationArgs
 		if err := json.Unmarshal(raw, &args); err != nil {
 			return nil, nil, err
 		}
-		line, ok := session.conn.PtyShellIntegration(args.Token, args.Directory)
+		line, ok := session.conn.PtyShellIntegration(args.Token, args.Directory, sshconn.IntegrationOptions{
+			PreserveHistory: args.PreserveHistory,
+		})
 		return PtyIntegrationResult{Line: line, OK: ok}, nil, nil
 	case "probe_user_shell":
 		var args ProbeUserShellArgs

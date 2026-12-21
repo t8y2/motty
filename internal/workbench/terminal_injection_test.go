@@ -28,11 +28,11 @@ func (p stalledShellProbe) ProbeShellResult(ctx context.Context) (string, shellk
 	return "", shellkind.Unknown, ctx.Err()
 }
 
-func (stalledShellProbe) UploadIntegration(context.Context, string, string, string) (string, error) {
+func (stalledShellProbe) UploadIntegration(context.Context, string, string, string, sshconn.IntegrationOptions) (string, error) {
 	panic("cannot upload without a shell path")
 }
 
-func (stalledShellProbe) PtyShellIntegration(string, string) (string, bool) {
+func (stalledShellProbe) PtyShellIntegration(string, string, sshconn.IntegrationOptions) (string, bool) {
 	return "install\r", true
 }
 

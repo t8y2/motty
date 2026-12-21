@@ -148,7 +148,7 @@ type hostFormScroll struct {
 
 // hostFormChoiceIDs is the chosen option hit of each Choice of the host form.
 type hostFormChoiceIDs struct {
-	protocol, flow, backspace, enterKey, algo, transfer, loginPolicy gfx.ID
+	protocol, flow, backspace, enterKey, algo, transfer, loginPolicy, shellIntegration gfx.ID
 }
 
 // hostFormBody is where the host form's body put each control: the slots it
