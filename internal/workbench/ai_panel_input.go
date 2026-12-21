@@ -677,7 +677,7 @@ func (state *State) declareAIModelChip() ui.Box {
 	if borderColor.Alpha > 0 {
 		chip.Border(1, borderColor)
 	}
-	return chip.Children(func() {
+	box := chip.Children(func() {
 		chipIcon, known := state.aiSelectedProviderIcon()
 		if !known {
 			chipIcon = lucideIcons[iconPlug]
@@ -691,10 +691,11 @@ func (state *State) declareAIModelChip() ui.Box {
 			}
 			ui.Text(effortLabel).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(effortColor).Shrink(0)
 		}
-		if panel.modelMenu {
-			state.declareAIModelPopover(aiChipMenuAnchor(hitAIModelChip, accessible))
-		}
 	})
+	if panel.modelMenu {
+		state.declareAIModelPopover(box)
+	}
+	return box
 }
 
 // declareAIAutoScopeChip declares the unified mode & execution autonomy button

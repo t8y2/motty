@@ -8,12 +8,13 @@ import (
 )
 
 const (
-	aiSliderPoolSize       = 24
-	aiSliderParticleCount  = 16
+	aiSliderPoolSize       = 32
+	aiSliderParticleCount  = 25
 	aiSliderTrackHeight    = float32(24)
 	aiSliderThumbDiameter  = float32(28)
 	aiSliderHeight         = float32(32)
-	aiSliderGlowScale      = float32(2.6)
+	aiSliderSpeedScale     = float32(1.5)
+	aiSliderGlowScale      = float32(1.5)
 	aiSliderDotDiameter    = float32(4.2)
 	aiSliderMaxDelta       = 50 * time.Millisecond
 	aiSliderSettleEpsilon  = float32(0.0008)
@@ -84,9 +85,9 @@ func (s *aiReasoningSliderState) nextFloat() float32 {
 
 func (s *aiReasoningSliderState) makeParticle(initial bool) aiSliderParticle {
 	layer := s.nextFloat()
-	u := s.nextFloat() * 0.25
+	u := 0.04 + s.nextFloat()*0.72
 	if initial {
-		u = s.nextFloat()
+		u = 0.02 + s.nextFloat()*0.94
 	}
 	baseR := 1.15 + s.nextFloat()*1.05
 	if layer > 0.65 {
@@ -314,21 +315,12 @@ func paintAIReasoningSlider(canvas *gfx.Canvas, pal *palette, id gfx.ID, bounds 
 		fillW := min(max(track.Height, (thumbCenterX-track.X)+trackR*0.55), track.Width)
 		active := gfx.Rect{X: track.X, Y: track.Y, Width: fillW, Height: track.Height}
 		canvas.Rounded(active, trackR, fillStart.Mix(fillEnd, 0.35*visualProgress))
-		if fillW > track.Height*1.2 {
-			bandColor := fillEnd
-			bandColor.Alpha = 0.38
-			canvas.Rounded(
-				gfx.Rect{X: active.X + fillW*0.35, Y: active.Y, Width: fillW * 0.65, Height: active.Height},
-				trackR,
-				bandColor,
-			)
-		}
 		sheenInset := trackR * 0.45
 		if fillW > sheenInset*2+4 {
 			canvas.Rounded(
-				gfx.Rect{X: active.X + sheenInset, Y: active.Y + 1, Width: fillW - sheenInset*2, Height: 2.2},
-				1.1,
-				gfx.RGBA(255, 255, 255, 0.14),
+				gfx.Rect{X: active.X + sheenInset, Y: active.Y + 1, Width: fillW - sheenInset*2, Height: 2.0},
+				1.0,
+				gfx.RGBA(255, 255, 255, 0.12),
 			)
 		}
 		paintAIReasoningParticles(canvas, track, thumbCenterX, visualProgress, dt, canAnimate, s)
@@ -394,7 +386,7 @@ func paintAIReasoningParticles(canvas *gfx.Canvas, track gfx.Rect, thumbCenterX,
 		activeCount = aiSliderPoolSize
 	}
 
-	speedMult := 0.55 + 0.75*visualProgress + s.burstEnergy*1.4
+	speedMult := aiSliderSpeedScale * (0.55 + 0.75*visualProgress + s.burstEnergy*1.4)
 	centerY := track.Y + trackR
 
 	for i := 0; i < activeCount; i++ {

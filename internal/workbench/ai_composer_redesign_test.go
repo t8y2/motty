@@ -238,6 +238,16 @@ func TestAIComposerUnifiedModelPopoverSliderAndModelPicker(t *testing.T) {
 	if !ok {
 		t.Fatal("particle reasoning slider hit not found in popover")
 	}
+	// Popover must sit directly above and right-aligned with the model chip,
+	// not shifted left of the chip's left edge.
+	chipRight := chip.Bounds.X + chip.Bounds.Width
+	sliderRight := sliderHit.Bounds.X + sliderHit.Bounds.Width
+	if sliderRight < chip.Bounds.X+chip.Bounds.Width*0.5 || sliderRight > chipRight+20 {
+		t.Fatalf("popover slider right=%v is not aligned above model chip [%v, %v]", sliderRight, chip.Bounds.X, chipRight)
+	}
+	if sliderHit.Bounds.Y+sliderHit.Bounds.Height > chip.Bounds.Y {
+		t.Fatalf("popover slider bottom=%v overlaps model chip top=%v", sliderHit.Bounds.Y+sliderHit.Bounds.Height, chip.Bounds.Y)
+	}
 	if err := view.Click(sliderHit.Bounds.X+sliderHit.Bounds.Width-6, sliderHit.Bounds.Y+sliderHit.Bounds.Height/2); err != nil {
 		t.Fatal(err)
 	}
