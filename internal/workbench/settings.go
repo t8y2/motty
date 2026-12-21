@@ -225,13 +225,23 @@ func normalizeTerminalScrollback(value int) int {
 	return value
 }
 
+// The connection timeout is typed in seconds, within these bounds.
+const (
+	minConnectionTimeoutSeconds = 1
+	maxConnectionTimeoutSeconds = 120
+)
+
+func validConnectionTimeoutSeconds(value int) bool {
+	return value >= minConnectionTimeoutSeconds && value <= maxConnectionTimeoutSeconds
+}
+
+// normalizeConnectionTimeoutSeconds keeps a saved timeout inside the bounds;
+// anything else (never set, or a damaged file) is the default.
 func normalizeConnectionTimeoutSeconds(value int) int {
-	switch value {
-	case 5, 10, 30:
-		return value
-	default:
+	if !validConnectionTimeoutSeconds(value) {
 		return 10
 	}
+	return value
 }
 
 func normalizeConnectionKeepAliveSeconds(value int) int {
@@ -849,6 +859,8 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		state.beginWorkspacePanesEdit()
 	case hitSettingsSSHDefaultPort:
 		state.beginSSHPortEdit()
+	case hitSettingsConnectionTimeout:
+		state.beginConnectionTimeoutEdit()
 	case hitSettingsX11Display:
 		state.beginX11DisplayEdit()
 	case hitSettingsX11ForgetAccess:
@@ -1072,7 +1084,6 @@ var (
 	settingsClipboardChoices       = [...]terminalClipboardPolicy{terminalClipboardBlock, terminalClipboardAsk, terminalClipboardAllow}
 	settingsCursorStyleChoices     = [...]terminalCursorStyle{cursorBlock, cursorBar, cursorUnderline}
 	settingsTabTitleChoices        = [...]tabTitleMode{tabTitleConnection, tabTitleTerminal, tabTitleDirectory}
-	settingsTimeoutChoices         = [...]time.Duration{5 * time.Second, 10 * time.Second, 30 * time.Second}
 	settingsKeepAliveChoices       = [...]time.Duration{0, 30 * time.Second, 60 * time.Second}
 	settingsReconnectChoices       = [...]reconnectPolicy{reconnectOff, reconnectThree, reconnectForever}
 	settingsRestoreChoices         = [...]restoreConnectPolicy{restoreConnectOff, restoreConnectActive, restoreConnectAll}
@@ -1257,6 +1268,9 @@ func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		if result, handled := state.stepperKey(event, &state.sshPortEdit, hitSettingsSSHDefaultPort, state.commitSSHPortEdit); handled {
 			return result, true
 		}
+		if result, handled := state.stepperKey(event, &state.connectionTimeoutEdit, hitSettingsConnectionTimeout, state.commitConnectionTimeoutEdit); handled {
+			return result, true
+		}
 		if result, handled := state.stepperKey(event, &state.x11DisplayEdit, hitSettingsX11Display, state.commitX11DisplayEdit); handled {
 			return result, true
 		}
@@ -1291,6 +1305,22 @@ func (state *State) commitSSHPortEdit() {
 	}
 	if port != state.defaultSSHPort {
 		state.defaultSSHPort = port
+		state.save()
+	}
+}
+
+func (state *State) beginConnectionTimeoutEdit() {
+	state.connectionTimeoutEdit.begin(int(state.connectionTimeout/time.Second), 3)
+}
+
+func (state *State) commitConnectionTimeoutEdit() {
+	seconds, ok := state.connectionTimeoutEdit.commit()
+	if !ok || !validConnectionTimeoutSeconds(seconds) {
+		state.showActionWarning(state.messages.SettingsConnectionTimeout, state.messages.ErrConnectionTimeoutInvalid)
+		return
+	}
+	if timeout := time.Duration(seconds) * time.Second; timeout != state.connectionTimeout {
+		state.connectionTimeout = timeout
 		state.save()
 	}
 }

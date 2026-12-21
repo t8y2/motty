@@ -911,6 +911,7 @@ type Messages struct {
 	ErrAddressTaken                      string
 	HostGroupDeleteRepeatFmt             string
 	ErrPortInvalid                       string
+	ErrConnectionTimeoutInvalid          string
 	ErrHostTagsInvalid                   string
 	ErrHostNotesInvalid                  string
 	Cancel                               string
