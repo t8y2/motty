@@ -586,7 +586,7 @@ func (state *State) newHostFallback(rawQuery string) (commandPaletteEntry, bool)
 			return commandPaletteEntry{}, false
 		}
 	}
-	label := state.messages.NewHost + " " + typed
+	label := state.messages.NewHost + " " + redactLaunchText(typed)
 	return commandPaletteEntry{label: label, primary: label, newHost: true}, true
 }
 
@@ -611,6 +611,9 @@ func (state *State) openNewHostFromTarget(rawQuery string) {
 	editor.port = text.Editor{}
 	editor.port.Insert(strconv.Itoa(int(parsed.port)))
 	editor.viaSSH = parsed.viaSSH
+	if parsed.alternateShell != "" {
+		editor.alternateShell.Insert(parsed.alternateShell)
+	}
 }
 
 // choiceAt returns the first choice from index and in direction, stepping over

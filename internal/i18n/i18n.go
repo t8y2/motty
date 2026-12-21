@@ -521,6 +521,7 @@ type Messages struct {
 	SettingsDefaultSSHUsernameDescription    string
 	SettingsPromptSSHUsername                string
 	SettingsPromptSSHUsernameDescription     string
+	SettingsSSHSavePasswordByDefault         string
 	SettingsSSHNewHostDefaults               string
 	SettingsSSHNewHostDefaultsDescription    string
 	SettingsConnectionTimeoutDescription     string
@@ -1637,6 +1638,7 @@ type Messages struct {
 	SFTPCreateDirectory         string
 	SFTPErrDirectoryRequired    string
 	SFTPErrDirectoryExists      string
+	SFTPErrDownloadDirectory    string
 	SFTPErrPermissionDenied     string
 	SFTPErrInteractiveOnly      string
 	SFTPErrReadOnlyLocation     string

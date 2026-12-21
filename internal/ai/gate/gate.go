@@ -44,6 +44,7 @@ type HostInfo struct {
 	ID      string
 	Title   string
 	Address string
+	Group   string
 }
 
 type HostLister interface {
@@ -312,7 +313,8 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 	}
 	switch name {
 	case tools.NameListHosts:
-		if _, err := tools.DecodeListHosts(raw); err != nil {
+		args, err := tools.DecodeListHosts(raw)
+		if err != nil {
 			return failure(err)
 		}
 		if g.Target != nil {
@@ -326,7 +328,8 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 		if err != nil {
 			return failure(err)
 		}
-		return Result{Text: formatHosts(hosts)}
+		hosts = filterHosts(hosts, args.Group)
+		return Result{Text: formatHosts(hosts, args.Group)}
 	case tools.NameListSessions:
 		if _, err := tools.DecodeListSessions(raw); err != nil {
 			return failure(err)
@@ -869,13 +872,51 @@ func (s SessionInfo) TabNumberMetadata() string {
 	return fmt.Sprintf(" [visible_tab_number=%q session_id=%q]", s.TabNumber, s.ID)
 }
 
-func formatHosts(hosts []HostInfo) string {
+func filterHosts(hosts []HostInfo, group *string) []HostInfo {
+	if group == nil {
+		return hosts
+	}
+	filtered := make([]HostInfo, 0, len(hosts))
+	for _, host := range hosts {
+		if hostGroupMatches(host.Group, *group) {
+			filtered = append(filtered, host)
+		}
+	}
+	return filtered
+}
+
+func hostGroupMatches(hostGroup, filter string) bool {
+	if filter == "" {
+		return strings.TrimSpace(hostGroup) == ""
+	}
+	normalized := hostGroup
+	if strings.Contains(normalized, "/") {
+		var segments []string
+		for _, segment := range strings.Split(normalized, "/") {
+			if segment = strings.TrimSpace(segment); segment != "" {
+				segments = append(segments, segment)
+			}
+		}
+		normalized = strings.Join(segments, "/")
+	} else {
+		normalized = strings.TrimSpace(normalized)
+	}
+	return normalized == filter || strings.HasPrefix(normalized, filter+"/")
+}
+
+func formatHosts(hosts []HostInfo, group *string) string {
 	if len(hosts) == 0 {
+		if group != nil {
+			if *group == "" {
+				return "no ungrouped hosts are open to agents"
+			}
+			return fmt.Sprintf("no hosts in group %q are open to agents", *group)
+		}
 		return "no hosts are open to agents"
 	}
 	var output strings.Builder
 	for _, host := range hosts {
-		fmt.Fprintf(&output, "%s: %s %s\n", host.ID, host.Title, host.Address)
+		fmt.Fprintf(&output, "%s: %s %s group=%q\n", host.ID, host.Title, host.Address, host.Group)
 	}
 	return strings.TrimRight(output.String(), "\n")
 }

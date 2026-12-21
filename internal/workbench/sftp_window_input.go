@@ -460,6 +460,14 @@ func (w *sftpWindow) sameSideMoveTarget(x, y float32) sftpMoveTarget {
 	if folder == nil || folder.path == "" {
 		return sftpMoveTarget{}
 	}
+	if row := w.ui.parentRow[side]; row.Width > 0 && row.Height > 0 && pointInRect(x, y, row) {
+		if !w.upDisabled(side) {
+			if parent := w.parentDirectory(side); parent != "" && validFileMoveTarget(local, w.drag.sourceDir, w.drag.entries, parent) {
+				return sftpMoveTarget{kind: sftpMoveTargetParent, dir: parent, row: -1, rect: row, clip: row}
+			}
+		}
+		return sftpMoveTarget{}
+	}
 	if pointInRect(x, y, w.ui.list[side]) {
 		rows := w.ui.listRows[side]
 		index := int((y - rows.Y + w.ui.offset[side]) / sftpRowHeight)
@@ -902,7 +910,7 @@ func (w *sftpWindow) refreshSide(side int) {
 		w.owner.refreshLocalDirectory(tab.view)
 	} else if tab.pendingConnect {
 		w.connectPendingTab(tab, true)
-	} else if tab.canReconnectOwned() && !tab.view.busy {
+	} else if tab.canReconnectOwned() {
 		tab.dialOwned(false)
 	} else if !tab.view.busy && tab.connected() {
 		tab.view.forgetListings()
@@ -1622,6 +1630,10 @@ func (w *sftpWindow) clickFileMenuAction(id gfx.ID) {
 	tab.view.local = local
 	if id == hitSFTPCopyCurrentPath {
 		w.owner.copySFTPCurrentPath(tab.view)
+		return
+	}
+	if id == hitSFTPWindowMenuRefresh {
+		w.refreshSide(side)
 		return
 	}
 	if id == hitSFTPMenuSudo {

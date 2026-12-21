@@ -62,6 +62,32 @@ func TestAgentClientLimits(t *testing.T) {
 	}
 }
 
+func TestListHostsIncludesAndFiltersByGroup(t *testing.T) {
+	world := newAgentWorld(t)
+	_, call := testAgentDispatch(t, world)
+	saveAgentHosts(t, world, []savedHost{
+		{ID: "host_root", Label: "root", Address: "127.0.0.1", Port: world.server.port, User: "ops", savedTransport: savedTransport{Authentication: "password"}},
+		{ID: "host_web", Label: "web", Group: "prod / web", Address: "127.0.0.1", Port: world.server.port, User: "ops", savedTransport: savedTransport{Authentication: "password"}},
+		{ID: "host_eu", Label: "eu", Group: "prod-eu", Address: "127.0.0.1", Port: world.server.port, User: "ops", savedTransport: savedTransport{Authentication: "password"}},
+	}, []string{"host_root", "host_web", "host_eu"})
+	ctx := context.Background()
+
+	all := call(ctx, tools.NameListHosts, []byte(`{}`))
+	if all.IsError || !strings.Contains(all.Text, `host_root: root `) || !strings.Contains(all.Text, `group=""`) || !strings.Contains(all.Text, `group="prod/web"`) || !strings.Contains(all.Text, `group="prod-eu"`) {
+		t.Fatalf("unexpected list_hosts output: %+v", all)
+	}
+
+	ungrouped := call(ctx, tools.NameListHosts, []byte(`{"group":""}`))
+	if ungrouped.IsError || !strings.Contains(ungrouped.Text, "host_root") || strings.Contains(ungrouped.Text, "host_web") || strings.Contains(ungrouped.Text, "host_eu") {
+		t.Fatalf("unexpected ungrouped output: %+v", ungrouped)
+	}
+
+	prod := call(ctx, tools.NameListHosts, []byte(`{"group":"prod"}`))
+	if prod.IsError || !strings.Contains(prod.Text, "host_web") || strings.Contains(prod.Text, "host_root") || strings.Contains(prod.Text, "host_eu") {
+		t.Fatalf("unexpected prod group output: %+v", prod)
+	}
+}
+
 func TestMCPStandardStdioTools(t *testing.T) {
 	world := newAgentWorld(t)
 	b, _ := testAgentDispatch(t, world)

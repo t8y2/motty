@@ -2076,6 +2076,7 @@ func (c *Client) sendClientInfo() error {
 		Username:            username,
 		Password:            password,
 		PerfFlags:           perfFlags,
+		AlternateShell:      c.opts.AlternateShell,
 		AudioInput:          c.opts.AudioInput != nil,
 		RemoteAudio:         false,
 		NoAudioPlayback:     c.opts.Sound == nil,

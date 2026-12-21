@@ -36,6 +36,8 @@ var (
 	ErrCanceled = errors.New("sftp: operation canceled")
 	// ErrDestinationExists reports that an explicit overwrite decision is required.
 	ErrDestinationExists = errors.New("sftp: destination exists")
+	// ErrDownloadDirectory reports a folder at a picked file's destination.
+	ErrDownloadDirectory = errors.New("sftp: destination is a directory, choose another file name")
 	// ErrPathTraversal reports an unsafe name returned by a remote server.
 	ErrPathTraversal = errors.New("sftp: path escapes transfer root")
 	// ErrSymbolicLink reports a symbolic link that a recursive transfer refuses to follow.
@@ -179,8 +181,8 @@ const (
 	TransferSkipped
 )
 
-// UploadSkips counts existing files left untouched. Their size counts toward
-// progress, but these bytes were neither uploaded nor resumed from a partial.
+// UploadSkips counts skipped files. Uploads count their sizes toward progress.
+// Skipping a picked download leaves the destination untouched and reads no bytes.
 type UploadSkips struct {
 	Files int
 	Bytes int64
@@ -2055,6 +2057,13 @@ func (worker *Worker) execute(next request) Result {
 		Operation:  next.operation, TransferID: next.id, Recursive: next.recursive, Path: next.remote,
 		LocalPath: next.local, Destination: next.destination, Mode: next.mode,
 		Owner: next.owner, Group: next.group,
+	}
+	// Skip declines the entire picked file, even if the destination has
+	// disappeared. Folder merges still need to download missing children.
+	if next.operation == OperationDownload && next.downloadTarget != nil && next.policy == ExistingSkip {
+		result.Files = 1
+		result.Skipped.Files = 1
+		return result
 	}
 	generation := worker.snapshot()
 	client, err := worker.remote(generation)

@@ -65,6 +65,7 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 		Height:                request.Height,
 		Scale:                 request.Scale,
 		Console:               host.Console,
+		AlternateShell:        host.AlternateShell,
 		StandardSecurity:      host.StandardSecurity,
 		AllowStandardSecurity: host.StandardFallback,
 		TLSOnly:               host.TLSOnly,

@@ -49,6 +49,17 @@ func TestSecretKeepsAuthorityOutAndAuthKeysIn(t *testing.T) {
 		`basic_auth=abc`,
 		`authorization=Basic abc`,
 		`passwd=hunter2`,
+		`tailscale up --authkey=tskey-auth-abc123`,
+		`tailscale up --authkey tskey-auth-abc123`,
+		`sudo tailscale up --auth-key=tskey-auth-abc123`,
+		`TS_AUTHKEY=tskey-auth-abc123 tailscaled`,
+		`authkey=abc`,
+		`tailscale up -authkey tskey-auth-abc123`,
+		`set -x TS_AUTHKEY tskey-auth-abc123`,
+		`openssl enc -aes-256-cbc -pass pass:hunter2`,
+		`docker run -e ARGS='--token=abc' img`,
+		`args=(--password hunter2)`,
+		`echo tskey-0123456789abcdef0123 > /etc/ts.key`,
 	} {
 		if !Secret(command) {
 			t.Errorf("Secret(%q) = false, want true", command)

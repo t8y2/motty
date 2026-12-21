@@ -300,7 +300,9 @@ type savedTransport struct {
 	// that an old server requires. RawNTLM is an RDP host's as well: start
 	// CredSSP with unwrapped NTLM tokens for a server whose SPNEGO support is
 	// broken. NoH264 is an RDP host's as well: do not offer H.264 to the
-	// server, which then paints with RemoteFX or ClearCodec.
+	// server, which then paints with RemoteFX or ClearCodec. AlternateShell is
+	// an RDP host's too: the program the server starts instead of its default
+	// desktop shell.
 	// Chromeless is a desktop host's: its page shows the picture without the
 	// bars around it.
 	// The password is never here: it is asked for, and kept in the vault only if
@@ -312,6 +314,7 @@ type savedTransport struct {
 	Microphone        bool   `json:"microphone,omitempty"`
 	AllMonitors       bool   `json:"all_monitors,omitempty"`
 	SharedFolder      string `json:"shared_folder,omitempty"`
+	AlternateShell    string `json:"alternate_shell,omitempty"`
 	StandardSecurity  bool   `json:"standard_security,omitempty"`
 	StandardFallback  bool   `json:"standard_fallback,omitempty"`
 	TLSOnly           bool   `json:"tls_only,omitempty"`
@@ -397,6 +400,7 @@ func (host Host) transport() savedTransport {
 		transport.Microphone = host.Microphone
 		transport.AllMonitors = host.AllMonitors
 		transport.SharedFolder = host.SharedFolder
+		transport.AlternateShell = host.AlternateShell
 		transport.StandardSecurity = host.StandardSecurity
 		transport.StandardFallback = host.StandardFallback
 		transport.TLSOnly = host.TLSOnly
@@ -571,6 +575,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.Microphone = transport.Microphone
 		host.AllMonitors = transport.AllMonitors
 		host.SharedFolder = transport.SharedFolder
+		host.AlternateShell = transport.AlternateShell
 		host.StandardSecurity = transport.StandardSecurity
 		host.StandardFallback = transport.StandardFallback
 		host.TLSOnly = transport.TLSOnly

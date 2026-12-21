@@ -69,7 +69,7 @@ func TestMainWindowKeepsItsMinimumAndIgnoresAMinimizedFrame(t *testing.T) {
 	app.UseApplicationRunner(func(start func(app.Host) error) error { return start(host) })
 	t.Cleanup(func() { host.Quit(); app.UseApplicationRunner(nil) })
 
-	usable := gfx.Rect{X: 120, Y: 80, Width: 1234, Height: 777}
+	usable := gfx.Rect{X: 120, Y: 80, Width: float32(workbench.MinimumWindowWidth), Height: float32(workbench.MinimumWindowHeight)}
 	run := func(minimize bool) app.Config {
 		t.Helper()
 		hub := workbench.NewAIHub(filepath.Join(t.TempDir(), "ai.db"))
