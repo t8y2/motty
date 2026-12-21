@@ -53,7 +53,16 @@ through purego and their own system calls, so `viva build` pins `CGO_ENABLED=0`
 for both targets. The Linux packages therefore do not link the C library of the
 runner that built them (a cgo build would take that runner's glibc, and an
 Ubuntu 24.04 binary refuses to start on a distribution with glibc 2.28). They
-need only the libraries they load at run time: Vulkan, XCB and Cairo.
+load system libraries at run time. Viva automatically selects GTK 3 for native
+Wayland and XCB for X11 at startup. Both can use Vulkan or the CPU renderer.
+Tarball users need GTK 3 for native Wayland, XCB for X11, and Cairo, Pango
+and fontconfig for text.
+
+To check a Linux build, run `tools/e2e/linux_backends.sh /path/to/motty`
+with a private Wayland compositor, an X display and a Vulkan driver (Mesa
+lavapipe works). The script checks both displays, CPU rendering and startup
+with a broken Wayland connection or missing libraries. Each launch uses a
+temporary home and closes after the first frame.
 
 ## What each job does
 

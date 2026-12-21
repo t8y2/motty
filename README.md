@@ -491,7 +491,7 @@ Requirements:
 - The Viva framework checked out beside this repository as `../viva`. Viva is a
   separate project with its own licence and is not vendored.
 - macOS with Metal and Xcode command-line tools, Windows 10/11, or Linux with
-  X11.
+  X11 or Wayland (GTK 3).
 
 ```sh
 git clone https://github.com/t8y2/motty
