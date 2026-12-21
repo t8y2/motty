@@ -492,6 +492,10 @@ func (state *State) clickSFTPLocal(session *Session, view *sftpView, id gfx.ID) 
 		if !view.localBusy && !view.extracting {
 			state.openSFTPCompressDialog(view)
 		}
+	case id == hitSFTPCompressedSend && !view.localOnly:
+		if run := state.compressedUploadCommand(session, view); !view.localBusy && run != nil {
+			state.sendLocalSelectionWith(view, run)
+		}
 	case id == hitSFTPSend && !view.localOnly:
 		if !view.localBusy {
 			state.sendLocalSelection(view)
@@ -642,13 +646,17 @@ func (state *State) insertLocalPaths(session *Session, view *sftpView) {
 
 // sendLocalSelection uploads the selected local items into the server's folder.
 func (state *State) sendLocalSelection(view *sftpView) {
+	state.sendLocalSelectionWith(view, nil)
+}
+
+func (state *State) sendLocalSelectionWith(view *sftpView, run sftpclient.ArchiveCommand) {
 	remoteDir := view.path
 	if remoteDir == "" {
 		return
 	}
 	var batch []uint64
 	for _, row := range selectedSFTPRows(view) {
-		if id := state.queueSFTPUploadTo(view, filepath.Join(view.lfolder.path, row.entry.Name), row.entry.IsDir() && !row.entry.IsLink(), remoteDir); id != 0 {
+		if id := state.queueUploadPath(view, filepath.Join(view.lfolder.path, row.entry.Name), row.entry.IsDir() && !row.entry.IsLink(), remoteDir, run); id != 0 {
 			batch = append(batch, id)
 		}
 	}
