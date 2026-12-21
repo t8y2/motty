@@ -218,6 +218,7 @@ type sftpView struct {
 	rename             *sftpInlineRename
 	dialogEditor       text.Editor
 	dialogEditor2      text.Editor
+	textInput          app.TextInput
 
 	// rereadStatus is what refreshStatus is for a listing, for a re-read of the
 	// shown folder: the message it leaves on the status line when it lands.
@@ -951,28 +952,34 @@ func (state *State) sftpEditor(hit gfx.ID) *text.Editor {
 	if !ok || session.files == nil {
 		return nil
 	}
-	if hit == hitSFTPInlineRename && session.files.rename != nil {
-		return &session.files.rename.editor
+	view := session.files
+	return view.editorForHit(hit, state.sftpPathVisible(view.active()))
+}
+
+func (view *sftpView) editorForHit(hit gfx.ID, pathVisible bool) *text.Editor {
+	if hit == hitSFTPInlineRename && view.rename != nil {
+		return &view.rename.editor
 	}
-	if index, ok := session.files.bookmarkEditorField(hit); ok {
-		return &session.files.bookmark.fields[index]
+	if index, ok := view.bookmarkEditorField(hit); ok {
+		return &view.bookmark.fields[index]
 	}
-	if hit == hitSFTPFilter && !session.files.dialogOpen() && session.files.editPath == "" && session.files.active().filterOpen {
-		return session.files.active().filterInputEditor()
+	folder := view.active()
+	if hit == hitSFTPFilter && !view.dialogOpen() && view.editPath == "" && folder.filterOpen {
+		return folder.filterInputEditor()
 	}
-	if hit == hitSFTPPath && state.sftpPathVisible(session.files.active()) && !session.files.dialogOpen() && session.files.editPath == "" && (session.files.local || !session.files.busy) {
-		return session.files.active().pathInput()
+	if hit == hitSFTPPath && pathVisible && !view.dialogOpen() && view.editPath == "" && (view.local || !view.busy) {
+		return folder.pathInput()
 	}
-	if hit == hitSFTPEditor && session.files.editPath != "" && !session.files.dialogOpen() {
-		return &session.files.editEditor
+	if hit == hitSFTPEditor && view.editPath != "" && !view.dialogOpen() {
+		return &view.editEditor
 	}
-	if hit == hitSFTPDialogField2 && (session.files.dialog == sftpDialogSymlink || session.files.dialog == sftpDialogChown) {
-		return &session.files.dialogEditor2
+	if hit == hitSFTPDialogField2 && (view.dialog == sftpDialogSymlink || view.dialog == sftpDialogChown) {
+		return &view.dialogEditor2
 	}
-	if hit != hitSFTPDialogField || session.files.dialog == sftpDialogNone || session.files.dialog == sftpDialogDelete || session.files.dialog == sftpDialogDeleteForce || session.files.dialog == sftpDialogDiscardEdit || session.files.dialog == sftpDialogReloadEdit || session.files.dialog == sftpDialogRemoteChanged || session.files.dialog == sftpDialogBrowseCreateDirectory || (session.files.dialog == sftpDialogExtract && session.files.extractIntoCurrent) {
+	if hit != hitSFTPDialogField || view.dialog == sftpDialogNone || view.dialog == sftpDialogDelete || view.dialog == sftpDialogDeleteForce || view.dialog == sftpDialogDiscardEdit || view.dialog == sftpDialogReloadEdit || view.dialog == sftpDialogRemoteChanged || view.dialog == sftpDialogBrowseCreateDirectory || (view.dialog == sftpDialogExtract && view.extractIntoCurrent) {
 		return nil
 	}
-	return &session.files.dialogEditor
+	return &view.dialogEditor
 }
 
 func (state *State) selectedSFTPEntry(view *sftpView) (sftpclient.Entry, bool) {
