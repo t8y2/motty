@@ -42,6 +42,17 @@ import (
 // directory is the folder the shell starts in when it is an absolute path of the
 // server's SFTP form; a folder that does not exist leaves the shell where it is.
 func PowerShellActivation(token, directory string, row int) string {
+	return powerShellActivation(token, directory, row, false)
+}
+
+// PowerShellActivationPrivateHistory is PowerShellActivation for an
+// assistant-owned terminal: PSReadLine neither adds new entries nor saves the
+// history file from this shell.
+func PowerShellActivationPrivateHistory(token, directory string, row int) string {
+	return powerShellActivation(token, directory, row, true)
+}
+
+func powerShellActivation(token, directory string, row int, privateHistory bool) string {
 	if !validIntegrationToken(token) || token == "" {
 		return ""
 	}
@@ -59,8 +70,29 @@ func PowerShellActivation(token, directory string, row int) string {
 	}
 	script = strings.ReplaceAll(script, "__MOTTY_REWIND__", rewind)
 	script = strings.ReplaceAll(script, "__MOTTY_TOKEN__", token)
+	if privateHistory {
+		script += powerShellPrivateHistory
+	} else {
+		script += powerShellHistoryFilter
+	}
 	return script + "\r"
 }
+
+const powerShellPrivateHistory = `; try { ` +
+	`Set-PSReadLineOption -HistorySaveStyle SaveNothing -ErrorAction Stop; ` +
+	`Set-PSReadLineOption -AddToHistoryHandler { param($line) return $false } -ErrorAction Stop ` +
+	`} catch { }`
+
+// powerShellHistoryFilter keeps the assistant's wrapper line (recognized by its
+// __motty_ok marker) out of PSReadLine history while leaving the user's own
+// handler and commands alone.
+const powerShellHistoryFilter = `; try { ` +
+	`$global:__MottyHistoryHandler = (Get-PSReadLineOption).AddToHistoryHandler; ` +
+	`Set-PSReadLineOption -AddToHistoryHandler { param($line) ` +
+	`if ($line -like '*__motty_ok*') { return $false }; ` +
+	`if ($global:__MottyHistoryHandler) { return & $global:__MottyHistoryHandler $line }; ` +
+	`return $true } -ErrorAction Stop ` +
+	`} catch { }`
 
 // powerShellStartFolder turns an SFTP-form absolute path into the one PowerShell
 // takes: a Windows drive path loses the leading slash its server names it with.

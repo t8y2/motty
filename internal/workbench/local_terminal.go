@@ -121,6 +121,7 @@ func (conn *localConn) shellConfig(config sshconn.ShellConfig, goos string) loca
 		Shell: conn.shell, FallbackShells: conn.fallbackShells, Args: localshell.ArgsFor(conn.shell), Cols: config.Cols, Rows: config.Rows,
 		PixelWidth: config.PixelWidth, PixelHeight: config.PixelHeight, Dir: conn.dir, Notify: config.Notify,
 		WSLUser: conn.wslUser, WSLDirectory: conn.wslDirectory, UserArgs: conn.args,
+		PrivateHistory: config.PrivateHistory,
 	}
 	shell.Env = append(conn.proxyEnvironment(), conn.env...)
 	if config.Command != "" {
@@ -140,7 +141,11 @@ func (conn *localConn) shellConfig(config sshconn.ShellConfig, goos string) loca
 		shell.DirectoryToken = config.IntegrationToken
 		if _, wsl := localshell.WSLDistro(conn.shell); wsl {
 			// A distribution's shell reports through a script it runs itself.
-			shell.WSLScript = sshconn.WSLIntegrationScript(config.IntegrationToken, localshell.WSLDirectoryVariable)
+			if config.PrivateHistory {
+				shell.WSLScript = sshconn.WSLIntegrationScriptPrivateHistory(config.IntegrationToken, localshell.WSLDirectoryVariable)
+			} else {
+				shell.WSLScript = sshconn.WSLIntegrationScript(config.IntegrationToken, localshell.WSLDirectoryVariable)
+			}
 		}
 	}
 	if conn.wslNoGUI && goos == "windows" {
@@ -158,7 +163,11 @@ func (conn *localConn) shellConfig(config sshconn.ShellConfig, goos string) loca
 		// the files panel can open and follow where the terminal is.
 		// Its startup script owns the shell's own arguments, so a shell the user
 		// gave arguments starts as itself with them and reports no folder.
-		if args := sshconn.IntegrationArgs(program, config.IntegrationToken); args != nil && len(conn.args) == 0 {
+		args := sshconn.IntegrationArgs(program, config.IntegrationToken)
+		if config.PrivateHistory {
+			args = sshconn.IntegrationArgsPrivateHistory(program, config.IntegrationToken)
+		}
+		if args != nil && len(conn.args) == 0 {
 			shell.Shell, shell.Args = "/bin/sh", args
 			shell.Integrated = true
 		}

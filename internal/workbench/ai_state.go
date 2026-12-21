@@ -147,6 +147,9 @@ type aiSettings struct {
 	keepHistory  bool
 	// sendKey is the key the message box sends with.
 	sendKey aiSendKey
+	// terminalMode is where shell commands run: the current terminal or an
+	// assistant-owned terminal paired with it.
+	terminalMode aiTerminalMode
 	// External access (MCP): whether it is enabled and the shared access level.
 	mcpEnabled      bool
 	mcpMode         gate.Mode
@@ -430,6 +433,7 @@ func (state *State) reloadAISettings() {
 	read("ai.instructions", func(v string) { settings.instructions = v })
 	read("ai.history", func(v string) { settings.keepHistory = v != "off" })
 	read("ai.send_key", func(v string) { settings.sendKey = aiSendKeyFromString(v) })
+	read("ai.terminal", func(v string) { settings.terminalMode = aiTerminalModeFromString(v) })
 	read("ai.mcp.enabled", func(v string) { settings.mcpEnabled = v == "on" })
 	read("ai.mcp.mode", func(v string) { settings.mcpMode = mcpModeFromSetting(v) })
 	read(desktopTransferRootSetting, func(v string) { settings.mcpTransferRoot = v })

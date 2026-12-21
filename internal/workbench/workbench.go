@@ -1544,6 +1544,9 @@ type State struct {
 	pendingMux pendingMuxTab
 	// pendingSplitFrom is the source session for the next split or terminal copy.
 	pendingSplitFrom uint32
+	// pendingAIParentID makes the next terminal an assistant-owned terminal of
+	// that session. It is cleared when the session is created.
+	pendingAIParentID uint32
 	// pendingDuplicateWorkspace is the workspace to return to if a terminal copy fails.
 	pendingDuplicateWorkspace layoutcore.WorkspaceID
 
@@ -3066,6 +3069,11 @@ func (state *State) endSession(id uint32, keepPane bool) {
 		state.deck.Locked(workspace) && len(state.deck.Panes(workspace, nil)) == 1 {
 		state.askCloseLockedTab(workspace)
 		return
+	}
+	// An assistant-owned terminal belongs to the user's terminal it was paired
+	// with; closing the parent takes the assistant terminal with it.
+	for _, child := range state.aiTerminalChildren(id) {
+		state.closeSession(child)
 	}
 	defer state.syncRemoteToolsWindows()
 	state.closeDetachedPanelsForSession(id)
@@ -4808,6 +4816,8 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	state.pendingMux = pendingMuxTab{}
 	splitFrom := state.pendingSplitFrom
 	state.pendingSplitFrom = 0
+	aiParentID := state.pendingAIParentID
+	state.pendingAIParentID = 0
 	duplicateWorkspace := state.pendingDuplicateWorkspace
 	state.pendingDuplicateWorkspace = 0
 	if pane, ok := state.deck.Pane(workspaceID, paneID); !ok || pane.SessionID != 0 {
@@ -4826,6 +4836,7 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 		session.muxName, session.muxKind, session.muxSource, session.muxHost = mux.name, mux.kind, mux.source, mux.host
 	}
 	session.setStartDirectory(directory)
+	session.aiParentID = aiParentID
 	session.splitFrom = splitFrom
 	session.duplicatePending = duplicateWorkspace != 0
 	session.duplicateReturnWorkspace = duplicateWorkspace
@@ -4836,9 +4847,14 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	if command != "" {
 		session.containerName, session.containerTools = containerName, containerTools
 	}
-	state.activeSessionID = session.ID
-	state.setActiveSection(sectionTerminal)
-	state.status = state.messages.StatusOpened + session.Title
+	if aiParentID == 0 {
+		// An assistant-owned terminal opens beside the user's work without
+		// changing the active page or the status line; its caller restores
+		// the active tab after creation.
+		state.activeSessionID = session.ID
+		state.setActiveSection(sectionTerminal)
+		state.status = state.messages.StatusOpened + session.Title
+	}
 	if conn == nil {
 		state.startConnection(session, host)
 	} else {

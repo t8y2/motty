@@ -604,9 +604,10 @@ type ProbeShellResult struct {
 }
 
 type UploadIntegrationArgs struct {
-	ShellPath string `json:"shell_path"`
-	Token     string `json:"token"`
-	Directory string `json:"directory,omitempty"`
+	ShellPath      string `json:"shell_path"`
+	Token          string `json:"token"`
+	Directory      string `json:"directory,omitempty"`
+	PrivateHistory bool   `json:"private_history,omitempty"`
 }
 
 type IntegrationLineResult struct {

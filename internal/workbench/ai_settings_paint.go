@@ -952,6 +952,9 @@ func (state *State) paintAIBehaviour(page *settingsPage) {
 		sendKey := settings.sendKey
 		settingsSelectRow(page, m.SendKey, "", &sendKey, settingsAISendKeyChoices[:], state.settingsAISendKeyLabel, nil,
 			func() { state.aiPut("ai.send_key", sendKey.String()) })
+		terminal := settings.terminalMode
+		settingsChoiceRow(page, m.TerminalMode, m.TerminalModeDesc, &terminal, settingsAITerminalChoices[:], state.settingsAITerminalLabel,
+			func() { state.aiPut("ai.terminal", terminal.String()) }, nil)
 	})
 }
 
