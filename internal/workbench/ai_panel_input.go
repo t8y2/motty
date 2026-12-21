@@ -984,6 +984,7 @@ func (state *State) declareAIReasoningPopoverView(levels []string) {
 		maxVal := float32(max(len(levels)-1, 0))
 		slider := ui.SliderBase(&panel.reasoningSliderState).
 			FillWidth().
+			MarginSides(0, aiSliderBaseSideMargin, 0, aiSliderBaseSideMargin).
 			Height(aiSliderHeight).
 			Range(0, maxVal).
 			Step(1).

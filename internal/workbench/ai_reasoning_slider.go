@@ -115,21 +115,24 @@ func (s *aiReasoningSliderState) ensureSeeded() {
 	}
 }
 
-func aiSliderTrackBounds(bounds gfx.Rect) gfx.Rect {
-	const padX = float32(3)
-	trackW := max(bounds.Width-2*padX, aiSliderTrackHeight)
-	return gfx.Rect{
-		X:      bounds.X + padX,
-		Y:      bounds.Y + (bounds.Height-aiSliderTrackHeight)/2,
-		Width:  trackW,
-		Height: aiSliderTrackHeight,
-	}
-}
+const (
+	aiSliderBaseThumbHalf  = float32(6) // Viva ui.SliderBase horizontal travel inset (style.SliderThumbExtent / 2)
+	aiSliderBaseSideMargin = float32(9) // keeps the 28px thumb inside the popover when SliderBase travels bounds.X+6..Right-6
+)
 
 func aiSliderTravel(bounds gfx.Rect) (origin, extent float32) {
-	track := aiSliderTrackBounds(bounds)
-	r := track.Height / 2
-	return track.X + r, max(track.Width-track.Height, 0)
+	return bounds.X + aiSliderBaseThumbHalf, max(bounds.Width-2*aiSliderBaseThumbHalf, 0)
+}
+
+func aiSliderTrackBounds(bounds gfx.Rect) gfx.Rect {
+	origin, extent := aiSliderTravel(bounds)
+	trackR := aiSliderTrackHeight / 2
+	return gfx.Rect{
+		X:      origin - trackR,
+		Y:      bounds.Y + (bounds.Height-aiSliderTrackHeight)/2,
+		Width:  extent + aiSliderTrackHeight,
+		Height: aiSliderTrackHeight,
+	}
 }
 
 func aiSliderThumbBounds(bounds gfx.Rect, progress float32) gfx.Rect {
