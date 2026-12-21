@@ -89,6 +89,10 @@ type line struct {
 	version    uint32
 	used       int // one past the last column written since the line was recycled
 	wrapped    bool
+	// reflowed marks a wrapped row whose link to the row below was rebuilt by a
+	// reflow rather than observed as live output. Its program may still be about
+	// to redraw from that link's continuation row; see startHardLine.
+	reflowed bool
 }
 
 // Row is a read-only view of one visible row. Its slices are valid until the
