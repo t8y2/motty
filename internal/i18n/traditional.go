@@ -1146,6 +1146,7 @@ var TraditionalMessages = Messages{
 	MenuRenameTerminal:             "重新命名終端機",
 	MenuLockTab:                    "鎖定分頁",
 	MenuUnlockTab:                  "解鎖分頁",
+	MenuLocateHost:                 "定位到主機",
 	CloseLockedTabTitle:            "關閉已鎖定的分頁？",
 	TabLockedHint:                  "已鎖定，關閉前需要確認",
 	TabSessionIDFmt:                "工作階段 ID %d",
