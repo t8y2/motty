@@ -9,6 +9,9 @@ import (
 )
 
 func downloadFileInfo(path string, info os.FileInfo) (os.FileInfo, int64, error) {
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, 0, ErrDownloadSymlink
+	}
 	if !info.Mode().IsRegular() {
 		return nil, 0, fmt.Errorf("sftp: %s is not a regular file", path)
 	}

@@ -153,7 +153,9 @@ func applySecurity(config *rdpcore.Options, opts desktop.Options) {
 // applyQuality sets the picture quality a host asked for: the session's color
 // depth and the visual effects the server may render.
 func applyQuality(config *rdpcore.Options, opts desktop.Options) {
-	config.GFX = true
+	// ClearCodec may still carry lossy NSCodec rectangles when AVC is off.
+	// Bitmap updates keep the requested 32-bit depth without offering either.
+	config.GFX = opts.Encoding != desktop.EncodingBitmap
 	switch opts.ColorDepth {
 	case 16, 24:
 		config.Depth = uint16(opts.ColorDepth)
@@ -239,7 +241,7 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	// H.264 is offered only where this machine has a decoder for it. Without
 	// one the capability is not advertised, and the server paints with
 	// RemoteFX or ClearCodec instead of sending pictures the client cannot show.
-	if !opts.NoH264 {
+	if config.GFX && !opts.NoH264 {
 		if gpuH264Supported() {
 			config.H264TextureDecoderFactory = newH264TextureDecoder
 			config.H264DecoderFactory = newH264Decoder

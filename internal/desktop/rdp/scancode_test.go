@@ -91,10 +91,19 @@ func TestACharacterWithoutAUSKeyGoesByItsKeysPlace(t *testing.T) {
 		{"Thai 1 key", desktop.KeyEvent{Rune: 'ๅ', Scan: 0x02, Down: true}, keyRoute{code: 0x02}},
 		{"Thai 1 key with Shift", desktop.KeyEvent{Rune: 'ๅ', Typed: '+', Scan: 0x02, Down: true}, keyRoute{code: 0x02}},
 		{"Thai slash key", desktop.KeyEvent{Rune: 'ฝ', Scan: 0x35}, keyRoute{code: 0x35}},
+		// Characters a US keyboard has, on other keys: the place still wins.
+		{"Thai 2 key, which types /", desktop.KeyEvent{Rune: '/', Scan: 0x03, Down: true}, keyRoute{code: 0x03}},
+		{"Thai 3 key, which types -", desktop.KeyEvent{Rune: '-', Scan: 0x04, Down: true}, keyRoute{code: 0x04}},
+		{"German z, the US y key", desktop.KeyEvent{Rune: 'z', Scan: 0x15, Down: true}, keyRoute{code: 0x15}},
+		{"German #, no Shift added", desktop.KeyEvent{Rune: '#', Scan: 0x2B, Down: true}, keyRoute{code: 0x2B}},
+		{"German <, the ISO key", desktop.KeyEvent{Rune: '<', Scan: 0x56, Down: true}, keyRoute{code: 0x56}},
+		// The keypad goes by character: its place types a digit only under a Num
+		// Lock the remote may not have been told about.
+		{"keypad 1", desktop.KeyEvent{Rune: '1', Scan: 0x4F, Down: true}, keyRoute{code: 0x02}},
 		{"Russian б", desktop.KeyEvent{Rune: 'б', Typed: 'Б', Scan: 0x33, Down: true}, keyRoute{code: 0x33}},
 		{"German ü", desktop.KeyEvent{Rune: 'ü', Typed: 'Ü', Scan: 0x1A, Down: true}, keyRoute{code: 0x1A}},
 		{"French é", desktop.KeyEvent{Rune: 'é', Typed: 'É', Scan: 0x03, Down: true}, keyRoute{code: 0x03}},
-		{"a scan outside the US main block", desktop.KeyEvent{Rune: '☃', Scan: 0x56, Down: true}, keyRoute{unicode: true, char: '☃'}},
+		{"a scan that is no character key", desktop.KeyEvent{Rune: '☃', Scan: 0x3B, Down: true}, keyRoute{unicode: true, char: '☃'}},
 		{"no scancode", desktop.KeyEvent{Rune: 'ๅ', Down: true}, keyRoute{unicode: true, char: 'ๅ'}},
 	} {
 		for _, shiftHeld := range []bool{false, true} {

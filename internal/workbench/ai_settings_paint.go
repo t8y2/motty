@@ -223,12 +223,12 @@ func (page *settingsPage) aiFrame(height float32, label, description string, des
 // its words, for a row named by something the user typed.
 func (page *settingsPage) aiFrameAt(anchor string, height float32, label, description string, descriptionColor gfx.Color, control func()) {
 	pal := page.state.pal
-	row := page.rowOf(height).PadX(18).Gap(24)
+	row := page.growRow().MinHeight(height).PadX(18).Gap(24)
 	page.matchAnchor(anchor, row, 0)
 	row.Children(func() {
 		ui.Column().Grow(1).Children(func() {
-			ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(21)
-			ui.Paragraph(description, settingsDescLines).FontSize(metrics.FontSizeS).Color(descriptionColor).LineHeight(15).MarginSides(1, 0, 0, 0)
+			ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
+			ui.Paragraph(description, 0).FontSize(metrics.FontSizeS).Color(descriptionColor).MarginSides(1, 0, 0, 0)
 		})
 		control()
 	})
@@ -388,7 +388,7 @@ func (state *State) paintAIInstructions(page *settingsPage) {
 	m, cfg := state.messages.AISettings, &state.ai.cfg
 	page.group(m.Instructions, func() {
 		ui.Column().Pad(18).Gap(10).Children(func() {
-			ui.Wrap(m.InstructionsDesc).FontSize(metrics.FontSizeS).LineHeight(18).Color(state.pal.muted)
+			ui.Wrap(m.InstructionsDesc).FontSize(metrics.FontSizeS).Color(state.pal.muted)
 			ui.TextArea(&cfg.instructions, m.Instructions, m.InstructionsPH, ui.WithID(hitAIInstructions)).FillWidth().Height(144)
 			ui.Row().Children(func() {
 				count := utf8.RuneCountInString(cfg.instructions)
@@ -481,15 +481,15 @@ func (state *State) paintAIProviders(page *settingsPage) {
 			// itself, before its children paint, so a press on one of them is theirs
 			// (a later hit wins at a point). A deferred page hit would be painted over
 			// them and swallow their presses.
-			row := ui.Column().Height(aiProviderRowHeight)
+			row := ui.Column().MinHeight(aiProviderRowHeight)
 			row.HitWith(hitAISetProviderRow.At(index), provider.Name, gfx.HitOptions{Role: gfx.RoleButton, Selected: isSelected})
 			row.Children(func() {
 				ui.Row().Grow(1).MarginSides(4, 6, 4, 6).PadX(12).Gap(18).Items(ui.Center).Background(background).Radius(radius.control).Children(func() {
 					ui.Row().Grow(1).Shrink(1).Gap(12).Items(ui.Center).Children(func() {
 						ui.Icon(aiProviderIcon(provider)).Size(20, 20).Color(nameColor).Shrink(0)
 						ui.Column().Grow(1).Shrink(1).Children(func() {
-							ui.Text(provider.Name).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(nameColor).LineHeight(21)
-							ui.Text(state.aiProviderMeta(provider)).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18)
+							ui.Text(provider.Name).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(nameColor)
+							ui.Text(state.aiProviderMeta(provider)).FontSize(metrics.FontSizeS).Color(pal.muted)
 						})
 					})
 					ui.Row().Gap(8).Items(ui.Center).Shrink(0).Children(func() {
@@ -1130,7 +1130,7 @@ func (state *State) paintAIMCP(page *settingsPage) {
 		// choice, rather than the two a row's description is cut to.
 		settingsChoiceRow(page, m.MCPSecConnectVia, "", via, mcpViaChoices[:], state.mcpViaLabel, func() {}, nil)
 		ui.Column().FillWidth().PadSides(0, 18, 12, 18).Children(func() {
-			ui.Wrap(state.mcpViaDescription(*via)).FontSize(metrics.FontSizeS).LineHeight(18).Color(pal.muted)
+			ui.Wrap(state.mcpViaDescription(*via)).FontSize(metrics.FontSizeS).Color(pal.muted)
 		})
 		if *via == mcpViaStdio {
 			page.mcpFrame(m.AgentCommandPath, m.AgentCommandPathDesc, pal.muted, func() {
@@ -1212,7 +1212,7 @@ func (state *State) paintAIMCP(page *settingsPage) {
 
 func (page *settingsPage) mcpAccessWarning(message string) {
 	ui.Column().PadSides(0, 18, 12, 18).Children(func() {
-		ui.Wrap(message).FontSize(metrics.FontSizeS).LineHeight(18).Color(page.state.pal.danger)
+		ui.Wrap(message).FontSize(metrics.FontSizeS).Color(page.state.pal.danger)
 	})
 }
 
@@ -1388,7 +1388,7 @@ func (state *State) declareAIReasoningBody(height float32) {
 				cfg.reasoningMode = mode
 			}
 		})
-		ui.Text(state.aiReasoningModeDescription(cfg.reasoningMode)).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18)
+		ui.Text(state.aiReasoningModeDescription(cfg.reasoningMode)).FontSize(metrics.FontSizeS).Color(pal.muted)
 		if cfg.reasoningMode != 1 {
 			return
 		}
@@ -1399,7 +1399,7 @@ func (state *State) declareAIReasoningBody(height float32) {
 				cfg.reasoningPreset = preset
 			}
 		})
-		ui.Text(state.aiReasoningPresetDescription(cfg.reasoningPreset)).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18)
+		ui.Text(state.aiReasoningPresetDescription(cfg.reasoningPreset)).FontSize(metrics.FontSizeS).Color(pal.muted)
 	})
 }
 

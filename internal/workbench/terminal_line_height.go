@@ -59,7 +59,7 @@ func (state *State) paintTerminalLineHeightSetting(page *settingsPage) {
 			if !slider.Dragging() && (wasDragging || changed) {
 				state.save()
 			}
-			ui.Text(strconv.Itoa(int(slider.Value)) + "%").FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(36).Shrink(0).TextEnd()
+			ui.Text(strconv.Itoa(int(slider.Value)) + "%").FontSize(metrics.FontSizeS).Color(state.pal.muted).MinWidth(metrics.ScaledText(36)).Shrink(0).TextEnd()
 		})
 	})
 }

@@ -431,6 +431,10 @@ func (w *sftpWindow) activateEntry(side, index int, doubleClick bool) {
 }
 
 func (w *sftpWindow) queueSelectionFromSide(fromSide int) {
+	w.queueSelectionWith(fromSide, nil)
+}
+
+func (w *sftpWindow) queueSelectionWith(fromSide int, run sftpclient.ArchiveCommand) {
 	src := w.visibleTabOn(fromSide)
 	dst := w.visibleTabOn(1 - fromSide)
 	if src == nil || dst == nil || !src.ready() || !dst.ready() {
@@ -447,5 +451,5 @@ func (w *sftpWindow) queueSelectionFromSide(fromSide int) {
 			entries = append(entries, row.entry)
 		}
 	}
-	w.transferBetweenTabs(src, dst, entries, srcFolder.path, dstFolder.path)
+	w.transferBetweenTabsWith(src, dst, entries, srcFolder.path, dstFolder.path, run)
 }

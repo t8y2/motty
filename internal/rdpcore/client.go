@@ -1804,6 +1804,10 @@ func (c *Client) initDVC(maxPDUPayload int, sendFn func([]byte) error) {
 		}
 		// RDPGFX graphics pipeline (MS-RDPEGFX)
 		if name == egfx.ChannelName {
+			if !c.opts.GFX {
+				ch.Reject()
+				return
+			}
 			handled = true
 			c.egfxHandler = egfx.NewHandler(func(data []byte) error {
 				return c.dvc.SendData(ch.ID, data)
@@ -2188,6 +2192,7 @@ func (c *Client) sendClientInfo() error {
 		AutoReconnectCookie: c.arcCookie,
 		TimeZone:            timeZone[:],
 	}
+	info.CredSSPAuthenticated = c.selectedProtocol == x224.ProtocolHybrid
 	infoData := sec.EncodeClientInfo(info)
 
 	var payload []byte

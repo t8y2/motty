@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -49,7 +50,7 @@ type sftpPanelScratch struct {
 	bounds gfx.Rect
 
 	// headerTools is where orderToolbarTools builds the header's actions.
-	headerTools   [12]barTool
+	headerTools   [13]barTool
 	overflowTools []barTool
 	// overflow is the storage overflowTools reads. It is a copy because the eye
 	// appended to the visible roster would otherwise overwrite the first action
@@ -60,8 +61,8 @@ type sftpPanelScratch struct {
 	buttonCount       int
 	headerButtonCount int
 
-	header, crumbs, listHeader, listSlot, moreButton ui.Box
-	containerAnchor                                  ui.Box
+	header, crumbs, listHeader, listSlot, moreButton, uploadButton ui.Box
+	containerAnchor                                                ui.Box
 	// parentRow is the pinned ".." row above the list, kept so a drop on it
 	// paints its highlight where the row was laid out.
 	parentRow ui.Box
@@ -212,6 +213,14 @@ func (state *State) declareSFTPPanel() {
 		addHeader(hitSFTPLocateTerminal, iconTerminal, messages.Tools.FilesLocateTerminal, !state.canLocateSFTPTerminal(view))
 	}
 	headerTools = state.orderToolbarTools(toolbarSFTP, headerTools, false)
+	if !local && state.canTransferArchive(session, view) {
+		for i, tool := range headerTools {
+			if tool.id == hitSFTPUpload {
+				headerTools = slices.Insert(headerTools, i+1, barTool{id: hitSFTPUploadMenu, icon: iconChevronDown, hint: messages.SFTPUploadOptions, disabled: view.busy, style: iconButtonQuiet})
+				break
+			}
+		}
+	}
 	// Reserve More and the gaps on either side of the flexible spacer before
 	// fitting actions. The hidden-files toggle keeps its slot too: a toggle
 	// stays where it was pressed, and its highlight is the state.
@@ -308,8 +317,11 @@ func (state *State) declareSFTPPanel() {
 			headerIcon(hitSFTPHeaderMore, iconEllipsis, messages.Tools.FilesMore, false, iconButtonQuiet)
 		})
 		s.headerButtonCount = s.buttonCount
-		s.moreButton = ui.Box{}
+		s.moreButton, s.uploadButton = ui.Box{}, ui.Box{}
 		for index := range s.buttons[:s.buttonCount] {
+			if s.buttons[index].id == hitSFTPUploadMenu {
+				s.uploadButton = s.buttons[index].box
+			}
 			if s.buttons[index].id == hitSFTPHeaderMore {
 				s.moreButton = s.buttons[index].box
 				break
@@ -599,11 +611,20 @@ func (state *State) declareSFTPPanel() {
 		// the rectangle the control is laid out at, not the one the declaration
 		// can read before layout. A rect captured here is empty on the paint
 		// that opens the menu, which put the menu at the panel's corner.
-		if !state.sftpHeaderMenuAvailable(view) || !s.moreButton.Valid() {
+		anchor := s.moreButton
+		if folder.uploadMenu {
+			anchor = s.uploadButton
+		}
+		if !state.sftpHeaderMenuAvailable(view) || !anchor.Valid() {
 			folder.headerMenuOpen = false
 		} else {
-			rows := state.panelHeaderMenuRows(folder, view)
-			state.declareMenuOn(&folder.headerMenuOpen, s.moreButton, &rows, func(id gfx.ID) {
+			var rows menuRows
+			if folder.uploadMenu {
+				rows = state.uploadMenuRows(view)
+			} else {
+				rows = state.panelHeaderMenuRows(folder, view)
+			}
+			state.declareMenuOn(&folder.headerMenuOpen, anchor, &rows, func(id gfx.ID) {
 				state.clickSFTPPanelHeaderAction(session, view, id)
 			})
 		}
@@ -1771,6 +1792,11 @@ func (state *State) panelHeaderMenuRows(folder *sftpFolder, view *sftpView) menu
 	// Follow has a permanent entry below; the overflow row would repeat it.
 	overflowed := false
 	for _, tool := range state.chrome.sftpPanel.overflowTools {
+		if tool.id == hitSFTPUploadMenu {
+			state.addCompressedUploads(&rows, tool.disabled)
+			overflowed = true
+			continue
+		}
 		if tool.id == hitSFTPFollowToggle {
 			continue
 		}

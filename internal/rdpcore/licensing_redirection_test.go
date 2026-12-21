@@ -294,7 +294,7 @@ func TestInitDVCRejectsUnhandledChannels(t *testing.T) {
 
 	log := slog.New(slog.DiscardHandler)
 	c := &Client{
-		opts: &Options{Logger: log},
+		opts: &Options{Logger: log, GFX: true},
 		log:  log,
 	}
 
@@ -350,5 +350,34 @@ func TestInitDVCRejectsUnhandledChannels(t *testing.T) {
 	}
 	if got := binary.LittleEndian.Uint32(sent[0][2:6]); got != 0 {
 		t.Errorf("CustomChannel: create status = 0x%08X, want 0", got)
+	}
+}
+
+func TestBitmapSessionRejectsUnadvertisedGFXButKeepsDisplayControl(t *testing.T) {
+	log := slog.New(slog.DiscardHandler)
+	c := &Client{opts: &Options{Logger: log, GFX: false}, log: log}
+	var response []byte
+	c.initDVC(1600, func(data []byte) error {
+		if response == nil {
+			response = append([]byte(nil), data...)
+		}
+		return nil
+	})
+	for _, tc := range []struct {
+		id     byte
+		name   string
+		status uint32
+	}{
+		{1, egfx.ChannelName, 0xc0000001}, // STATUS_UNSUCCESSFUL
+		{2, disp.ChannelName, 0},
+	} {
+		response = nil
+		c.dvc.ProcessPDU(makeDVCCreateReq(tc.id, tc.name))
+		if len(response) < 6 || binary.LittleEndian.Uint32(response[2:6]) != tc.status {
+			t.Fatalf("channel %q: create response %x, want status %08x", tc.name, response, tc.status)
+		}
+	}
+	if c.egfxHandler != nil {
+		t.Fatal("bitmap session created a graphics pipeline")
 	}
 }

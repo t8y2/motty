@@ -7,7 +7,6 @@ import (
 	"motty/internal/desktop"
 	"motty/internal/serial"
 	"motty/internal/sessionlog"
-	"motty/internal/sshbrowser"
 	"motty/internal/sshconfig"
 	"motty/internal/sshconn"
 	"motty/internal/term"
@@ -220,7 +219,7 @@ type Host struct {
 	// ColorDepth, PreferredEncoding and Effects are a remote desktop host's
 	// quality and bandwidth choices; the zero values are what a host has always
 	// had. ColorDepth is the bits per pixel to ask for (VNC 32, 16 or 8; RDP 32,
-	// 24 or 16), PreferredEncoding the VNC encoding listed first, and Effects
+	// 24 or 16), PreferredEncoding the RDP or VNC encoding choice, and Effects
 	// the visual effects an RDP server may render; nil is desktop.DefaultEffects.
 	// Effects is never modified in place, so hosts may share it.
 	ColorDepth        int
@@ -463,7 +462,7 @@ type Session struct {
 	endpoint      sshconn.Endpoint
 	role          sshconn.EndpointRole
 	conn          Connection
-	browser       *sshbrowser.Browser
+	browser       sshBrowser
 	sudoCommands  bool
 	sudoPassword  string
 	recordRecent  bool // this user dial may update its recent success once

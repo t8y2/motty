@@ -228,6 +228,7 @@ var (
 	hitForwardListenerLinks         = tree.Sub(forwardsHits, tree.Name("forward-listener-link"))
 	hitForwardRowToggleList         = tree.Sub(forwardsHits, tree.Name("forward-row-start-stop"))
 	hitForwardRowRemoveList         = tree.Sub(forwardsHits, tree.Name("forward-row-remove"))
+	hitForwardBrowserStopList       = tree.Sub(forwardsHits, tree.Name("forward-browser-stop"))
 	hitForwardDialogClose           = tree.ID(forwardsHits, "forward-dialog-close")
 	hitForwardDialogCancel          = tree.ID(forwardsHits, "forward-dialog-cancel")
 	hitForwardDialogSubmit          = tree.ID(forwardsHits, "forward-dialog-submit")
@@ -266,6 +267,7 @@ var (
 	hitSettingsScrollbackValue          = tree.ID(settingsHits, "settings-scrollback-value")
 	hitSettingsSSHDefaultPort           = tree.ID(settingsHits, "ssh-default-port")
 	hitSettingsX11Display               = tree.ID(settingsHits, "x11-display")
+	hitSettingsConnectionTimeout        = tree.ID(settingsHits, "connection-timeout")
 	hitSettingsX11ForgetAccess          = tree.ID(settingsHits, "x11-forget-devices")
 	hitSettingsScrollbackPlus           = tree.ID(settingsHits, "settings-scrollback-plus")
 	hitSettingsOutputSaveTime           = tree.ID(settingsHits, "settings-output-save-time")
@@ -701,6 +703,7 @@ type State struct {
 	selectedProxyID    uint32
 	forwardList        ui.ListState
 	forwardRowDecl     func(ui.ListRow)
+	forwardBrowsers    []forwardBrowserRow
 	keysTable          ui.TableState
 	credentialsTable   ui.TableState
 	credentialRows     credentialTableSource
@@ -1049,15 +1052,16 @@ type State struct {
 	// sshDebugLogProcess is shared by every window of the process, so a
 	// connection's runtime check always reads the same switch even when the
 	// window that opened it reloaded or closed.
-	sshDebugLogProcess *atomic.Bool
-	defaultSSHPort     int
-	sshPortEdit        numberStepperEdit
-	defaultSSHUsername string
-	sshUsernameField   ui.Field
-	sshPromptUsername  bool
-	sshHostDefaults    newSSHHostDefaults
-	closeOnEnd         closeOnEndPolicy
-	restoreConnect     restoreConnectPolicy
+	sshDebugLogProcess    *atomic.Bool
+	defaultSSHPort        int
+	sshPortEdit           numberStepperEdit
+	connectionTimeoutEdit numberStepperEdit
+	defaultSSHUsername    string
+	sshUsernameField      ui.Field
+	sshPromptUsername     bool
+	sshHostDefaults       newSSHHostDefaults
+	closeOnEnd            closeOnEndPolicy
+	restoreConnect        restoreConnectPolicy
 	// The password dialog's initial save choice belongs to this device.
 	sshSavePasswordByDefault bool
 	// What a launch opens once, from the first Wake (see openStartupSessions):
@@ -1774,6 +1778,7 @@ func New(options Options) *State {
 		update:                updateState{firstDelay: updateFirstDelayDefault, every: updateIntervalDefault},
 		winChrome:             windowChrome{remember: options.RememberWindowFrame},
 	}
+	state.hostCatalog.syncedHostKeys = state.syncedHostKeysNow
 	state.restoreGlobalToggleShortcut(nil)
 	if options.Group != nil {
 		state.sshDebugLogProcess = &options.Group.sshDebugLog
@@ -2431,6 +2436,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	}
 	if state.sshPortEdit.editing && id != hitSettingsSSHDefaultPort {
 		state.commitSSHPortEdit()
+	}
+	if state.connectionTimeoutEdit.editing && id != hitSettingsConnectionTimeout {
+		state.commitConnectionTimeoutEdit()
 	}
 	if state.x11DisplayEdit.editing && id != hitSettingsX11Display {
 		state.commitX11DisplayEdit()
@@ -3939,6 +3947,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 		return result
 	}
 	if result, handled := state.stepperPointer(event, settingsConnection, hitSettingsSSHDefaultPort, state.beginSSHPortEdit); handled {
+		return result
+	}
+	if result, handled := state.stepperPointer(event, settingsConnection, hitSettingsConnectionTimeout, state.beginConnectionTimeoutEdit); handled {
 		return result
 	}
 	if result, handled := state.stepperPointer(event, settingsConnection, hitSettingsX11Display, state.beginX11DisplayEdit); handled {

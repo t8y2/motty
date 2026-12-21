@@ -522,6 +522,8 @@ type Messages struct {
 	SettingsPromptSSHUsername                string
 	SettingsPromptSSHUsernameDescription     string
 	SettingsSSHSavePasswordByDefault         string
+	SettingsSSHAcceptNewHostKeys             string
+	SettingsSSHAcceptNewHostKeysDescription  string
 	SettingsSSHNewHostDefaults               string
 	SettingsSSHNewHostDefaultsDescription    string
 	SettingsConnectionTimeoutDescription     string
@@ -812,6 +814,9 @@ type Messages struct {
 	// would run on this computer, so it waits for the user to confirm it.
 	SSHConfigProxyCommandFmt        string
 	SSHConfigWarningProxyCommandFmt string
+	// SSHConfigWarningHostKeyCheckingFmt notes the hosts whose StrictHostKeyChecking
+	// a one-time import does not keep: only synced hosts follow it.
+	SSHConfigWarningHostKeyCheckingFmt string
 
 	// New Host dialog.
 	DialogTitle             string
@@ -912,6 +917,7 @@ type Messages struct {
 	ErrAddressTaken                      string
 	HostGroupDeleteRepeatFmt             string
 	ErrPortInvalid                       string
+	ErrConnectionTimeoutInvalid          string
 	ErrHostTagsInvalid                   string
 	ErrHostNotesInvalid                  string
 	Cancel                               string
@@ -1393,6 +1399,7 @@ type Messages struct {
 	ForwardRemove                 string
 	ForwardStart                  string
 	ForwardStop                   string
+	ForwardSSHBrowser             string
 	ForwardColumnName             string
 	ForwardColumnHost             string
 	ForwardColumnListener         string
@@ -1554,6 +1561,19 @@ type Messages struct {
 	SFTPUploadDirectory string
 	// SFTPUploadDirectoryInBrowser and SFTPDownloadDirectoryInBrowser say why
 	// a browser cannot move a folder through the system's file dialogs.
+	SFTPUploadOptions              string
+	SFTPUploadFile                 string
+	SFTPCompressedDownload         string
+	SFTPDownloading                string
+	SFTPArchivePackingUnavailable  string
+	SFTPArchiveMismatch            string
+	SFTPCompressedUpload           string
+	SFTPCompressedFile             string
+	SFTPCompressedFolder           string
+	SFTPPacking                    string
+	SFTPUploading                  string
+	SFTPExtracting                 string
+	SFTPArchiveUnavailable         string
 	SFTPUploadDirectoryInBrowser   string
 	SFTPDownloadDirectoryInBrowser string
 	SFTPNewFile                    string
@@ -1639,6 +1659,7 @@ type Messages struct {
 	SFTPErrDirectoryRequired    string
 	SFTPErrDirectoryExists      string
 	SFTPErrDownloadDirectory    string
+	SFTPErrDownloadSymlink      string
 	SFTPErrPermissionDenied     string
 	SFTPErrInteractiveOnly      string
 	SFTPErrReadOnlyLocation     string

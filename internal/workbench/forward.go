@@ -92,11 +92,17 @@ func (state *State) initForwardList() {
 		if row >= 0 && row < len(state.forwards) {
 			return int(state.forwards[row].ID)
 		}
+		if browser, ok := state.forwardBrowserAt(row); ok {
+			return forwardBrowserKeyBase + int(browser.sessionID&(forwardBrowserKeyBase-1))
+		}
 		return row
 	}
 	state.forwardList.Label = func(row int) string {
 		if row >= 0 && row < len(state.forwards) {
 			return state.forwards[row].Label
+		}
+		if _, ok := state.forwardBrowserAt(row); ok {
+			return state.messages.ForwardSSHBrowser
 		}
 		return ""
 	}
@@ -758,6 +764,10 @@ func (state *State) clickForwards(id gfx.ID) {
 	case id.Scope() == hitForwardRowRemoveList:
 		if forwardID, ok := id.In(hitForwardRowRemoveList); ok {
 			state.removeForwardByID(uint32(forwardID))
+		}
+	case id.Scope() == hitForwardBrowserStopList:
+		if sessionID, ok := id.In(hitForwardBrowserStopList); ok {
+			state.stopForwardBrowser(uint32(sessionID))
 		}
 	}
 }

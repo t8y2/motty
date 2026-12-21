@@ -590,7 +590,9 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	canvas.Clip(geometry.area)
 	t.cache.ligaturesOff = state.terminalLigaturesOff
 	t.cache.begin()
-	t.prepareLogicalLines()
+	if !t.commandBlocksActive() {
+		t.prepareLogicalLines()
+	}
 	if gutterShown && t.sync == nil && !t.commandBlocksActive() {
 		// The strip numbers logical lines, so it survives a resize's rewrap;
 		// see paintGutter. Synchronized updates reuse the snapshot taken in holdSync.
