@@ -28,6 +28,8 @@ type ClientInfo struct {
 	Domain   string
 	Username string
 	Password string
+	// Motty: CredSSP already supplied credentials; do not request a second autologon.
+	CredSSPAuthenticated bool
 	// AlternateShell is the program the server starts instead of its default
 	// desktop shell. Bastion hosts that hand out one-time single sign-on
 	// credentials through this field put the credential here. Empty asks for
@@ -84,7 +86,7 @@ func EncodeClientInfo(info *ClientInfo) []byte {
 	flags := InfoUnicode | InfoMouse | InfoDisableCtrlAltDel | InfoMaximizeShell | InfoEnableWinKey
 	if info.Username != "" {
 		flags |= InfoLogonNotify
-		if info.Password != "" {
+		if info.Password != "" && !info.CredSSPAuthenticated {
 			flags |= InfoAutologon
 		}
 	}

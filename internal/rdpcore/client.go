@@ -2083,6 +2083,7 @@ func (c *Client) sendClientInfo() error {
 		AutoReconnectCookie: c.arcCookie,
 		TimeZone:            timeZone[:],
 	}
+	info.CredSSPAuthenticated = c.selectedProtocol == x224.ProtocolHybrid
 	infoData := sec.EncodeClientInfo(info)
 
 	var payload []byte
