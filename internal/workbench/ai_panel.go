@@ -390,9 +390,6 @@ type aiPanel struct {
 	// after the panel closed from inside itself, which a trapped drawer used to
 	// do for the user.
 	focusBack bool
-	// focusInput asks the next paint of the panel (docked, section, drawer, or
-	// detached window) to hand focus to the composer input once.
-	focusInput bool
 
 	// Geometry of the last paint, for the wheel and the text input.
 	rect      gfx.Rect // the whole panel; empty when it was not painted
@@ -665,10 +662,6 @@ func (state *State) aiPanelSync() {
 // setAIPanelOpen shows or hides the panel.
 func (state *State) setAIPanelOpen(open bool) {
 	ai := &state.ai
-	// Clear any pending one-shot composer focus request on both close and
-	// ordinary open so it never leaks across visibility transitions; only an
-	// explicit openAIPanelWith call arms focusInput after this returns.
-	ai.panel.focusInput = false
 	if !open {
 		state.closeDetachedSidePanel(sidePanelAssistant)
 	}
