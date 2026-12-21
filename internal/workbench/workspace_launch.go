@@ -48,11 +48,17 @@ func (state *State) launchWorkspaceWithIdentity(
 	previousNextSessionID := state.nextSessionID
 	previousPauseSave := state.pauseSave
 	state.pauseSave++
+	pendingGroup := state.pendingTabGroup
+	state.pendingTabGroup = 0
 
 	workspaceID, firstPane, err := state.deck.Create(title)
 	if err != nil {
 		state.pauseSave = previousPauseSave
 		return 0, nil, err
+	}
+	if pendingGroup != 0 {
+		_ = state.deck.SetWorkspaceGroup(workspaceID, pendingGroup)
+		state.chrome.geometry.valid = false
 	}
 	if identity.managedLayout.Kind != 0 {
 		state.managedWorkspaceLayouts[workspaceID] = identity.managedLayout

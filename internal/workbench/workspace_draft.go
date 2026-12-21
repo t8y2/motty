@@ -67,6 +67,9 @@ type workspaceDraft struct {
 	// collapsed holds the host list's folded groups; a missing entry means
 	// the group is expanded. Searching renders every group regardless.
 	collapsed map[string]bool
+	// tabGroup is the horizontal tab group to join when a temporary workspace
+	// draft opened from "New Tab in Group" launches.
+	tabGroup layoutcore.TabGroupID
 }
 
 func (draft *workspaceDraft) reset() {
@@ -220,6 +223,8 @@ func (state *State) submitWorkspaceDraft() {
 		if len(plan.Hosts) == 1 {
 			title = plan.Hosts[0].Label
 		}
+		state.pendingTabGroup = draft.tabGroup
+		defer func() { state.pendingTabGroup = 0 }()
 		workspaceID, _, err := state.launchWorkspaceWithIdentity(plan, title, workspaceLaunchIdentity{
 			managedLayout:   plan.Layout,
 			temporary:       true,

@@ -741,3 +741,109 @@ func TestTabNumbersAndShortcutsMatchAcrossExpandedAndCollapsedGroups(t *testing.
 		t.Fatal("shortcut 3 did not activate snapped settings tab")
 	}
 }
+
+func TestNewTabInGroupPickerWorkspacesAndDraft(t *testing.T) {
+	_, options := newWorld(t)
+	options.Invalidate = func() {}
+	state := New(options)
+	defer state.Close()
+
+	host := state.hosts[0]
+	tpl, err := NewWorkspaceTemplate("OpsPair", []string{host.CatalogID}, layoutcore.GridSpec(1))
+	if err != nil {
+		t.Fatalf("NewWorkspaceTemplate: %v", err)
+	}
+	state.templates = append(state.templates, tpl)
+
+	if state.newHostSession(host) == nil {
+		t.Fatal("open initial host")
+	}
+	w1 := state.deck.ActiveWorkspace()
+	gid, err := state.deck.CreateTabGroup("Ops", tabGroupColors[1], w1)
+	if err != nil {
+		t.Fatalf("CreateTabGroup: %v", err)
+	}
+	state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
+
+	findTarget := func(target gfx.ID) int {
+		for i, entryIdx := range state.commandPalette.visible {
+			if state.commandPalette.entries[entryIdx].target == target {
+				return i
+			}
+		}
+		return -1
+	}
+
+	// 1. Choosing a saved workspace template from the Workspaces tab joins gid.
+	state.newTabInGroup(gid)
+	state.commandPalette.workspaces = true
+	state.rebuildCommandPalette()
+	tplIndex := findTarget(hitConnectPickWorkspaces.At(0))
+	if tplIndex < 0 {
+		t.Fatal("saved workspace template not found in connect picker Workspaces tab")
+	}
+	state.executeCommandPalette(tplIndex)
+	fromTemplate := state.deck.ActiveWorkspace()
+	if fromTemplate == w1 {
+		t.Fatal("selecting workspace template did not open a new workspace tab")
+	}
+	if got := state.deck.WorkspaceGroup(fromTemplate); got != gid {
+		t.Fatalf("workspace launched from template group = %d, want %d", got, gid)
+	}
+	if state.pendingTabGroup != 0 || state.commandPalette.tabGroup != 0 {
+		t.Fatalf("after template launch: pendingTabGroup=%d palette.tabGroup=%d, want 0/0",
+			state.pendingTabGroup, state.commandPalette.tabGroup)
+	}
+
+	// 2. Choosing "New Workspace" from the Workspaces tab preserves gid through the draft modal.
+	state.newTabInGroup(gid)
+	state.commandPalette.workspaces = true
+	state.rebuildCommandPalette()
+	newIdx := findTarget(hitConnectPickWorkspaceNew)
+	if newIdx < 0 {
+		t.Fatal("new workspace entry not found in connect picker Workspaces tab")
+	}
+	state.executeCommandPalette(newIdx)
+	if state.modal != modalWorkspaceDraft || state.workspaceDraft.tabGroup != gid {
+		t.Fatalf("draft modal state = modal:%v tabGroup:%d, want modalWorkspaceDraft & %d",
+			state.modal, state.workspaceDraft.tabGroup, gid)
+	}
+	if state.pendingTabGroup != 0 {
+		t.Fatalf("pendingTabGroup leaked while draft modal is open: %d", state.pendingTabGroup)
+	}
+	state.workspaceDraft.addHost(host.CatalogID)
+	state.submitWorkspaceDraft()
+	fromDraft := state.deck.ActiveWorkspace()
+	if fromDraft == fromTemplate {
+		t.Fatal("submitting workspace draft did not open a new workspace tab")
+	}
+	if got := state.deck.WorkspaceGroup(fromDraft); got != gid {
+		t.Fatalf("workspace launched from draft group = %d, want %d", got, gid)
+	}
+	if state.pendingTabGroup != 0 || state.workspaceDraft.tabGroup != 0 {
+		t.Fatalf("after draft launch: pendingTabGroup=%d draft.tabGroup=%d, want 0/0",
+			state.pendingTabGroup, state.workspaceDraft.tabGroup)
+	}
+
+	// 3. Canceling the draft modal clears draft.tabGroup so a later workspace stays ungrouped.
+	state.newTabInGroup(gid)
+	state.commandPalette.workspaces = true
+	state.rebuildCommandPalette()
+	newIdx = findTarget(hitConnectPickWorkspaceNew)
+	state.executeCommandPalette(newIdx)
+	if state.workspaceDraft.tabGroup != gid {
+		t.Fatalf("expected draft.tabGroup=%d before cancel, got %d", gid, state.workspaceDraft.tabGroup)
+	}
+	state.closeModal()
+	if state.workspaceDraft.tabGroup != 0 || state.pendingTabGroup != 0 {
+		t.Fatalf("after draft cancel: draft.tabGroup=%d pendingTabGroup=%d, want 0/0",
+			state.workspaceDraft.tabGroup, state.pendingTabGroup)
+	}
+	state.openWorkspaceDraft(workspaceDraftTemporary)
+	state.workspaceDraft.addHost(host.CatalogID)
+	state.submitWorkspaceDraft()
+	unrelated := state.deck.ActiveWorkspace()
+	if got := state.deck.WorkspaceGroup(unrelated); got != 0 {
+		t.Fatalf("unrelated workspace after canceled draft joined group %d, want 0", got)
+	}
+}

@@ -452,7 +452,9 @@ func (state *State) startElevatedFromPicker(id gfx.ID) bool {
 func (state *State) clickConnectPick(id gfx.ID) bool {
 	switch {
 	case id == hitConnectPickWorkspaceNew:
+		groupID := state.pendingTabGroup
 		state.openWorkspaceDraft(workspaceDraftTemporary)
+		state.workspaceDraft.tabGroup = groupID
 	case id.Scope() == hitConnectPickWorkspaces:
 		index, ok := id.In(hitConnectPickWorkspaces)
 		if !ok || index >= len(state.templates) {
