@@ -55,25 +55,64 @@ const (
 
 type desktopPending struct {
 	text       []rune
+	cursor     int
+	killRing   []rune
 	overflowed bool
+	uncertain  bool
+	clicked    bool
+}
+
+func (p *desktopPending) empty() bool {
+	return len(p.text) == 0 && !p.overflowed && !p.uncertain
 }
 
 func (p *desktopPending) clone() desktopPending {
-	if len(p.text) == 0 && !p.overflowed {
+	if p.empty() && len(p.killRing) == 0 {
 		return desktopPending{}
 	}
 	return desktopPending{
 		text:       append([]rune(nil), p.text...),
+		cursor:     min(max(0, p.cursor), len(p.text)),
+		killRing:   append([]rune(nil), p.killRing...),
 		overflowed: p.overflowed,
+		uncertain:  p.uncertain,
+		clicked:    p.clicked,
 	}
 }
 
-func (p *desktopPending) appendRunes(rs ...rune) {
-	p.text = append(p.text, rs...)
-	if len(p.text) > maxDesktopPendingRunes {
-		p.overflowed = true
-		p.text = append(p.text[:0], p.text[len(p.text)-maxDesktopPendingRunes:]...)
+func (p *desktopPending) insertRunes(rs ...rune) {
+	if len(rs) == 0 {
+		return
 	}
+	if p.clicked {
+		// A click while unsubmitted text was present may have moved the caret
+		// inside that text or switched to another field; preserve the earlier
+		// text on its own line and flag the edit as uncertain.
+		p.uncertain = true
+		p.clicked = false
+		if len(p.text) > 0 && p.text[len(p.text)-1] != '\n' {
+			p.text = append(p.text, '\n')
+		}
+		p.cursor = len(p.text)
+	}
+	p.cursor = min(max(0, p.cursor), len(p.text))
+	p.text = append(p.text, rs...)
+	copy(p.text[p.cursor+len(rs):], p.text[p.cursor:])
+	copy(p.text[p.cursor:], rs)
+	p.cursor += len(rs)
+	if len(p.text) > maxDesktopPendingRunes {
+		drop := len(p.text) - maxDesktopPendingRunes
+		p.overflowed = true
+		p.text = append(p.text[:0], p.text[drop:]...)
+		p.cursor = max(0, p.cursor-drop)
+	}
+}
+
+func (p *desktopPending) setKillRing(rs []rune) {
+	if len(rs) > maxDesktopPendingRunes {
+		rs = rs[len(rs)-maxDesktopPendingRunes:]
+	}
+	p.killRing = append(p.killRing[:0], rs...)
 }
 
 // Consent is the set of remote desktops whose screen the user agreed to send
@@ -128,7 +167,7 @@ func (c *Consent) setPendingInput(session string, p desktopPending) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(p.text) == 0 && !p.overflowed {
+	if p.empty() && len(p.killRing) == 0 {
 		delete(c.pending, session)
 		return
 	}
@@ -266,16 +305,23 @@ func desktopActRisk(initial desktopPending, actions []tools.DesktopAction) (risk
 		if pending.overflowed {
 			raise(risk.High, "very long typed command cannot be reviewed reliably")
 		}
+		if pending.uncertain {
+			raise(risk.High, "typed command was edited after an uncertain pointer or key action")
+		}
 		if len(pending.text) > 0 {
 			rateCommand(string(pending.text))
 		}
-		pending = desktopPending{}
+		killRing := pending.killRing
+		pending = desktopPending{killRing: killRing}
 	}
 	for _, action := range actions {
 		switch action.Kind {
 		case tools.DesktopClick, tools.DesktopDrag:
-			// Focus may have moved to another control before anything was submitted.
-			pending = desktopPending{}
+			// A click or drag may leave the existing input intact in the same
+			// terminal or move the caret within it; never discard pending text.
+			if !pending.empty() {
+				pending.clicked = true
+			}
 		case tools.DesktopKeyPress:
 			if reason := tools.DesktopKeyRisk(action.Key); reason != "" {
 				raise(risk.High, reason)
@@ -287,32 +333,120 @@ func desktopActRisk(initial desktopPending, actions []tools.DesktopAction) (risk
 				key == (tools.DesktopKey{Mods: tools.DesktopControl, Rune: 'm'}),
 				key == (tools.DesktopKey{Mods: tools.DesktopControl, Rune: 'j'}):
 				flushPending()
-			case key == (tools.DesktopKey{Name: "Backspace"}):
-				if len(pending.text) > 0 {
-					pending.text = pending.text[:len(pending.text)-1]
+			case key == (tools.DesktopKey{Name: "Left"}),
+				key == (tools.DesktopKey{Mods: tools.DesktopControl, Rune: 'b'}):
+				if pending.clicked {
+					pending.uncertain = true
+				} else if pending.cursor > 0 {
+					pending.cursor--
+				}
+			case key == (tools.DesktopKey{Name: "Right"}),
+				key == (tools.DesktopKey{Mods: tools.DesktopControl, Rune: 'f'}):
+				if pending.clicked {
+					pending.uncertain = true
+				} else if pending.cursor < len(pending.text) {
+					pending.cursor++
+				}
+			case key == (tools.DesktopKey{Name: "Home"}),
+				key == (tools.DesktopKey{Mods: tools.DesktopControl, Rune: 'a'}):
+				if pending.clicked {
+					pending.uncertain = true
+				} else {
+					pending.cursor = 0
+				}
+			case key == (tools.DesktopKey{Name: "End"}),
+				key == (tools.DesktopKey{Mods: tools.DesktopControl, Rune: 'e'}):
+				if pending.clicked {
+					pending.uncertain = true
+				} else {
+					pending.cursor = len(pending.text)
+				}
+			case key == (tools.DesktopKey{Name: "Backspace"}),
+				key == (tools.DesktopKey{Mods: tools.DesktopControl, Rune: 'h'}):
+				if pending.clicked {
+					pending.uncertain = true
+				} else if pending.cursor > 0 {
+					pending.text = append(pending.text[:pending.cursor-1], pending.text[pending.cursor:]...)
+					pending.cursor--
+				}
+			case key == (tools.DesktopKey{Name: "Delete"}),
+				key == (tools.DesktopKey{Mods: tools.DesktopControl, Rune: 'd'}):
+				if pending.clicked {
+					pending.uncertain = true
+				} else if pending.cursor < len(pending.text) {
+					pending.text = append(pending.text[:pending.cursor], pending.text[pending.cursor+1:]...)
+				}
+			case key == (tools.DesktopKey{Mods: tools.DesktopControl, Rune: 'k'}):
+				if pending.clicked {
+					pending.uncertain = true
+				} else {
+					pending.setKillRing(pending.text[pending.cursor:])
+					pending.text = pending.text[:pending.cursor]
+				}
+			case key == (tools.DesktopKey{Mods: tools.DesktopControl, Rune: 'u'}):
+				if pending.clicked {
+					pending.uncertain = true
+				} else {
+					pending.setKillRing(pending.text[:pending.cursor])
+					pending.text = append(pending.text[:0], pending.text[pending.cursor:]...)
+					pending.cursor = 0
+				}
+			case key == (tools.DesktopKey{Mods: tools.DesktopControl, Rune: 'w'}):
+				if pending.clicked {
+					pending.uncertain = true
+				} else {
+					s := pending.cursor
+					for s > 0 && (pending.text[s-1] == ' ' || pending.text[s-1] == '\t') {
+						s--
+					}
+					for s > 0 && pending.text[s-1] != ' ' && pending.text[s-1] != '\t' {
+						s--
+					}
+					pending.setKillRing(pending.text[s:pending.cursor])
+					pending.text = append(pending.text[:s], pending.text[pending.cursor:]...)
+					pending.cursor = s
+				}
+			case key == (tools.DesktopKey{Mods: tools.DesktopControl, Rune: 't'}):
+				if pending.clicked {
+					pending.uncertain = true
+				} else if len(pending.text) >= 2 && pending.cursor > 0 {
+					if pending.cursor == len(pending.text) {
+						pending.text[pending.cursor-2], pending.text[pending.cursor-1] = pending.text[pending.cursor-1], pending.text[pending.cursor-2]
+					} else {
+						pending.text[pending.cursor-1], pending.text[pending.cursor] = pending.text[pending.cursor], pending.text[pending.cursor-1]
+						pending.cursor++
+					}
+				}
+			case key == (tools.DesktopKey{Mods: tools.DesktopControl, Rune: 'y'}):
+				if len(pending.killRing) > 0 {
+					pending.insertRunes(pending.killRing...)
+				} else if !pending.empty() {
+					pending.uncertain = true
 				}
 			case key == (tools.DesktopKey{Name: "Tab"}):
-				pending.appendRunes('\t')
+				pending.insertRunes('\t')
 			case key.Name == "" && (key.Mods == 0 || key.Mods == tools.DesktopShift):
-				pending.appendRunes(key.Rune)
+				pending.insertRunes(key.Rune)
+			case key.Name == "Shift" || key.Name == "Ctrl" || key.Name == "Alt" || key.Name == "Meta" || key.Name == "CapsLock":
+				// Lone modifier presses do not alter pending input.
 			default:
-				// Navigation keys or other chords edit or cancel the pending line.
-				pending = desktopPending{}
+				// Unmodelled navigation or editing chords may leave or modify
+				// existing input in the application; preserve pending text and
+				// treat subsequent submission conservatively.
+				if !pending.empty() {
+					pending.uncertain = true
+				}
 			}
 		case tools.DesktopType:
 			normalized := strings.ReplaceAll(strings.ReplaceAll(action.Text, "\r\n", "\n"), "\r", "\n")
-			if idx := strings.LastIndexByte(normalized, '\n'); idx >= 0 {
-				if pending.overflowed {
-					raise(risk.High, "very long typed command cannot be reviewed reliably")
+			parts := strings.Split(normalized, "\n")
+			for idx, part := range parts {
+				if part != "" {
+					pending.insertRunes([]rune(part)...)
 				}
-				submitted := string(pending.text) + normalized[:idx]
-				pending = desktopPending{}
-				rateCommand(submitted)
-				if tail := normalized[idx+1:]; tail != "" {
-					pending.appendRunes([]rune(tail)...)
+				if idx < len(parts)-1 {
+					flushPending()
 				}
-			} else {
-				pending.appendRunes([]rune(normalized)...)
 			}
 		}
 	}

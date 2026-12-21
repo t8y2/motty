@@ -115,6 +115,12 @@ func TestSplitDesktopTypingIsRatedAsTheAssembledCommand(t *testing.T) {
 		{"ctrl-m submit", `{"actions":[{"type":"type","text":"rm -rf /"},{"type":"key","key":"Ctrl+m"}]}`},
 		{"shift-enter submit", `{"actions":[{"type":"type","text":"rm -rf /"},{"type":"key","key":"Shift+Enter"}]}`},
 		{"ctrl-enter submit", `{"actions":[{"type":"type","text":"rm -rf /"},{"type":"key","key":"Ctrl+Enter"}]}`},
+		{"left arrow before enter", `{"actions":[{"type":"type","text":"rm -rf /"},{"type":"key","key":"Left"},{"type":"key","key":"Enter"}]}`},
+		{"home insert at start", `{"actions":[{"type":"type","text":"m -rf /"},{"type":"key","key":"Home"},{"type":"type","text":"r"},{"type":"key","key":"Enter"}]}`},
+		{"home insert with newline", `{"actions":[{"type":"type","text":"m -rf /"},{"type":"key","key":"Home"},{"type":"type","text":"r\n"}]}`},
+		{"ctrl-a insert at start", `{"actions":[{"type":"type","text":"m -rf /"},{"type":"key","key":"Ctrl+a"},{"type":"type","text":"r"},{"type":"key","key":"Enter"}]}`},
+		{"click before enter", `{"actions":[{"type":"type","text":"rm -rf /"},{"type":"click","x":500,"y":500},{"type":"key","key":"Enter"}]}`},
+		{"unmodelled key before enter", `{"actions":[{"type":"type","text":"rm -rf /"},{"type":"key","key":"Up"},{"type":"key","key":"Enter"}]}`},
 		{"single keys", `{"actions":[{"type":"key","key":"r"},{"type":"key","key":"m"},{"type":"key","key":"Space"},{"type":"key","key":"-"},{"type":"key","key":"r"},{"type":"key","key":"f"},{"type":"key","key":"Space"},{"type":"key","key":"/"},{"type":"key","key":"Enter"}]}`},
 	}
 	for _, tc := range criticalCases {
@@ -128,6 +134,15 @@ func TestSplitDesktopTypingIsRatedAsTheAssembledCommand(t *testing.T) {
 			}
 		})
 	}
+	// Click followed by more typing on unsubmitted text is uncertain and must
+	// not downgrade below High on submission.
+	clickEdit, err := tools.DecodeDesktopAct([]byte(`{"actions":[{"type":"type","text":"m -rf /"},{"type":"click","x":10,"y":10},{"type":"type","text":"r"},{"type":"key","key":"Enter"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if assessment, _ := DesktopActRisk(clickEdit.Actions); assessment.Level < risk.High {
+		t.Fatalf("click-edit submit rated %v (%v), want >= High", assessment.Level, assessment.Reasons)
+	}
 	// Typing without submitting stays Medium.
 	unsubmitted, err := tools.DecodeDesktopAct([]byte(`{"actions":[{"type":"type","text":"rm -rf /"}]}`))
 	if err != nil {
@@ -135,6 +150,14 @@ func TestSplitDesktopTypingIsRatedAsTheAssembledCommand(t *testing.T) {
 	}
 	if assessment, always := DesktopActRisk(unsubmitted.Actions); assessment.Level != risk.Medium || always {
 		t.Fatalf("unsubmitted typing rated %v (always %t), want Medium", assessment.Level, always)
+	}
+	// Benign form workflow: submit one field, click the next, submit plain text.
+	benignForm, err := tools.DecodeDesktopAct([]byte(`{"actions":[{"type":"type","text":"hello"},{"type":"key","key":"Enter"},{"type":"click","x":100,"y":200},{"type":"type","text":"world"},{"type":"key","key":"Enter"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if assessment, always := DesktopActRisk(benignForm.Actions); assessment.Level != risk.Medium || always {
+		t.Fatalf("benign form workflow rated %v (always %t), want Medium", assessment.Level, always)
 	}
 }
 
@@ -171,6 +194,18 @@ func TestDesktopTypingPersistsAcrossCalls(t *testing.T) {
 		t.Fatalf("second call = %+v acts=%d seen=%+v", res2, backend.acts.Load(), seen)
 	}
 
+	// Navigation and clicks across calls must not discard pending text.
+	if res := g.Run(ctx, tools.NameDesktopAct, []byte(`{"session":"4","actions":[{"type":"type","text":"rm -rf /"}]}`)); res.IsError || res.Denied {
+		t.Fatalf("session 4 type = %+v", res)
+	}
+	if res := g.Run(ctx, tools.NameDesktopAct, []byte(`{"session":"4","actions":[{"type":"key","key":"Left"},{"type":"click","x":400,"y":400}]}`)); res.IsError || res.Denied {
+		t.Fatalf("session 4 nav+click = %+v", res)
+	}
+	resNavClickSubmit := g.Run(ctx, tools.NameDesktopAct, []byte(`{"session":"4","actions":[{"type":"key","key":"Enter"}]}`))
+	if !resNavClickSubmit.Denied || len(seen) != 2 || !seen[1].NeedsText || seen[1].Assessment.Level != risk.Critical {
+		t.Fatalf("session 4 submit after nav+click = %+v seen=%+v", resNavClickSubmit, seen)
+	}
+
 	// Pending buffer is bounded across repeated unsubmitted typing and flags High on submit.
 	chunk := strings.Repeat("a", 1500)
 	for range 7 {
@@ -182,7 +217,7 @@ func TestDesktopTypingPersistsAcrossCalls(t *testing.T) {
 		t.Fatalf("pending buffer grew to %d runes, want <= %d", got, maxDesktopPendingRunes)
 	}
 	resSubmit := g.Run(ctx, tools.NameDesktopAct, []byte(`{"session":"3","actions":[{"type":"key","key":"Enter"}]}`))
-	if !resSubmit.Denied || len(seen) != 2 || seen[1].Assessment.Level < risk.High {
+	if !resSubmit.Denied || len(seen) != 3 || seen[2].Assessment.Level < risk.High {
 		t.Fatalf("overflowed submit = %+v seen=%+v", resSubmit, seen)
 	}
 }
