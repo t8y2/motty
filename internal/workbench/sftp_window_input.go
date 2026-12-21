@@ -460,6 +460,14 @@ func (w *sftpWindow) sameSideMoveTarget(x, y float32) sftpMoveTarget {
 	if folder == nil || folder.path == "" {
 		return sftpMoveTarget{}
 	}
+	if row := w.ui.parentRow[side]; row.Width > 0 && row.Height > 0 && pointInRect(x, y, row) {
+		if !w.upDisabled(side) {
+			if parent := w.parentDirectory(side); parent != "" && validFileMoveTarget(local, w.drag.sourceDir, w.drag.entries, parent) {
+				return sftpMoveTarget{kind: sftpMoveTargetParent, dir: parent, row: -1, rect: row, clip: row}
+			}
+		}
+		return sftpMoveTarget{}
+	}
 	if pointInRect(x, y, w.ui.list[side]) {
 		rows := w.ui.listRows[side]
 		index := int((y - rows.Y + w.ui.offset[side]) / sftpRowHeight)
