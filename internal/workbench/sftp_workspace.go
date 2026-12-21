@@ -1775,16 +1775,10 @@ func invalidateDirectoryTreeState(tree *sftpDirectoryTree) {
 // (server-run direct copy with streamed memory fallback), and Local -> Local.
 // Every remote transfer opens the unified Transfer Center automatically.
 func (w *sftpWindow) transferBetweenTabs(src, dst *sftpPaneTab, entries []sftpclient.Entry, sourceDir, targetDir string) {
-	if w == nil || src == nil || dst == nil || src == dst || len(entries) == 0 || sourceDir == "" || targetDir == "" {
-		return
-	}
-	if w.anyModalOpen() || !src.ready() || !dst.ready() || src.pendingLocal != "" || dst.pendingLocal != "" {
-		return
-	}
-	w.transferBetweenTabsNow(src, dst, entries, sourceDir, targetDir)
+	w.transferBetweenTabsWith(src, dst, entries, sourceDir, targetDir, nil)
 }
 
-func (w *sftpWindow) transferBetweenTabsNow(src, dst *sftpPaneTab, entries []sftpclient.Entry, sourceDir, targetDir string) {
+func (w *sftpWindow) transferBetweenTabsWith(src, dst *sftpPaneTab, entries []sftpclient.Entry, sourceDir, targetDir string, run sftpclient.ArchiveCommand) {
 	if w == nil || src == nil || dst == nil || src == dst || len(entries) == 0 || sourceDir == "" || targetDir == "" {
 		return
 	}
@@ -1808,7 +1802,9 @@ func (w *sftpWindow) transferBetweenTabsNow(src, dst *sftpPaneTab, entries []sft
 				w.notices.show(state.messages.SFTPWindow.Title, state.sftpNameEncodingError(dst.view, entry.Name), components.ToastError)
 				continue
 			}
-			if id, accepted := dst.view.worker.QueueUpload(filepath.Join(sourceDir, entry.Name), path.Join(targetDir, name), entry.IsDir() && !entry.IsLink(), sftpclient.ExistingFail); accepted {
+			local, remote := filepath.Join(sourceDir, entry.Name), path.Join(targetDir, name)
+			recursive := entry.IsDir() && !entry.IsLink()
+			if id, accepted := dst.view.enqueueUpload(local, remote, recursive, run); accepted {
 				queued++
 				batch = append(batch, id)
 			}

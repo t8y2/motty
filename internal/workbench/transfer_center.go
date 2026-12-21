@@ -453,6 +453,9 @@ func (state *State) syncQueuedTransfers(view *sftpView, items map[transferKey]do
 	}
 	changed := false
 	for _, snapshot := range view.transfers {
+		if snapshot.ArchiveStage != 0 {
+			snapshot.Error = state.sftpErrorText(snapshot.Error)
+		}
 		if snapshot.Operation == sftpclient.OperationDownload {
 			switch snapshot.Error {
 			case sftpclient.ErrDownloadDirectory.Error():
@@ -572,7 +575,13 @@ func (state *State) resumeInterruptedTransfers(view *sftpView) {
 		var queued bool
 		switch snapshot.Operation {
 		case sftpclient.OperationUpload:
-			id, queued = view.worker.ContinueUpload(snapshot)
+			if snapshot.ArchiveStage != 0 {
+				if session, ok := state.sftpSession(view); ok {
+					id, queued = view.worker.ContinueCompressedUpload(snapshot, state.compressedUploadCommand(session, view))
+				}
+			} else {
+				id, queued = view.worker.ContinueUpload(snapshot)
+			}
 		case sftpclient.OperationDownload:
 			id, queued = view.worker.ContinueDownload(snapshot)
 		default:
@@ -811,6 +820,16 @@ func (state *State) describeTransfer(entry *transferEntry) {
 	entry.status = state.transferStateLabel(snapshot.State)
 	if snapshot.State == sftpclient.TransferRunning && snapshot.BytesTotal > 0 && snapshot.BytesDone >= snapshot.BytesTotal {
 		entry.status = m.Finalizing
+	}
+	if snapshot.State == sftpclient.TransferRunning {
+		switch snapshot.ArchiveStage {
+		case sftpclient.ArchivePacking:
+			entry.status = state.messages.SFTPPacking
+		case sftpclient.ArchiveUploading:
+			entry.status = state.messages.SFTPUploading
+		case sftpclient.ArchiveExtracting:
+			entry.status = state.messages.SFTPExtracting
+		}
 	}
 	unknownDirectFolderSize := snapshot.Operation == sftpclient.OperationDirectCopy &&
 		snapshot.Recursive && snapshot.BytesTotal == 0 && snapshot.BytesDone == 0

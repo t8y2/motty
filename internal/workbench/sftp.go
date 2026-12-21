@@ -132,6 +132,7 @@ type sftpFolder struct {
 	showHidden       bool
 	pathEditing      bool
 	headerMenuOpen   bool
+	uploadMenu       bool
 	// menuWindow is the window view a docked panel's More menu is declared
 	// through: the page owns the menu, but its rows and actions are the
 	// window's. Made when the menu first opens.
@@ -866,7 +867,8 @@ func (state *State) clickSFTP(id gfx.ID) {
 		state.toggleSFTPSidebarSort(folder, column)
 		return
 	}
-	if id == hitSFTPHeaderMore {
+	if id == hitSFTPHeaderMore || id == hitSFTPUploadMenu {
+		folder.uploadMenu = id == hitSFTPUploadMenu
 		folder.headerMenuOpen = true
 		return
 	}
@@ -888,6 +890,8 @@ func (state *State) clickSFTP(id gfx.ID) {
 		state.navigateSFTPDirectory(view, path.Dir(view.path))
 	case id == hitSFTPDownload && !view.busy:
 		state.downloadSFTP(view)
+	case (id == hitSFTPCompressedFile || id == hitSFTPCompressedFolder) && !view.local && !view.busy:
+		state.pickCompressedUpload(session, view, id == hitSFTPCompressedFolder)
 	case id == hitSFTPUpload && !view.busy:
 		state.uploadSFTP(view)
 	case id == hitSFTPUploadDirectory && !view.busy:
@@ -2195,32 +2199,29 @@ func numberedDownloadPath(target string, directory bool, taken map[string]bool) 
 }
 
 func (state *State) uploadSFTP(view *sftpView) {
-	state.uploadSFTPNow(view)
-}
-
-func (state *State) uploadSFTPNow(view *sftpView) {
 	if state.options.PickFiles != nil {
 		state.pickSFTPUpload(view)
 		return
 	}
-	localPaths, err := state.options.OpenFiles(app.OpenFileOptions{Title: state.messages.SFTPUploadTitle, AllowMultiple: true})
-	state.queuePickedSFTPUploads(view, localPaths, err, false)
+	state.pickNativeUpload(view, false, nil)
 }
 
 func (state *State) uploadSFTPDirectory(view *sftpView) {
-	state.uploadSFTPDirectoryNow(view)
-}
-
-func (state *State) uploadSFTPDirectoryNow(view *sftpView) {
 	if state.options.PickDirectoryFiles != nil {
 		state.pickSFTPUploadDirectory(view)
 		return
 	}
-	localPaths, err := state.options.OpenDirectories(app.OpenDirectoryOptions{Title: state.messages.SFTPUploadDirectoryTitle})
-	state.queuePickedSFTPUploads(view, localPaths, err, true)
+	state.pickNativeUpload(view, true, nil)
 }
 
-func (state *State) queuePickedSFTPUploads(view *sftpView, localPaths []string, err error, recursive bool) {
+func (state *State) pickNativeUpload(view *sftpView, recursive bool, run sftpclient.ArchiveCommand) {
+	var localPaths []string
+	var err error
+	if recursive {
+		localPaths, err = state.options.OpenDirectories(app.OpenDirectoryOptions{Title: state.messages.SFTPUploadDirectoryTitle})
+	} else {
+		localPaths, err = state.options.OpenFiles(app.OpenFileOptions{Title: state.messages.SFTPUploadTitle, AllowMultiple: true})
+	}
 	if state.handleSFTPPickerError(view, err, state.messages.SFTPUploadCanceled) {
 		return
 	}
@@ -2228,14 +2229,10 @@ func (state *State) queuePickedSFTPUploads(view *sftpView, localPaths []string, 
 		view.status = state.messages.SFTPUploadCanceled
 		return
 	}
-	state.queuePickedSFTPUploadsNow(view, localPaths, recursive)
-}
-
-func (state *State) queuePickedSFTPUploadsNow(view *sftpView, localPaths []string, recursive bool) {
 	var firstError string
 	var batch []uint64
 	for _, localPath := range localPaths {
-		if id := state.queueSFTPUpload(view, localPath, recursive); id == 0 && firstError == "" {
+		if id := state.queueUploadPath(view, localPath, recursive, view.path, run); id == 0 && firstError == "" {
 			firstError = view.errorText
 		} else if id != 0 {
 			batch = append(batch, id)
@@ -2245,18 +2242,12 @@ func (state *State) queuePickedSFTPUploadsNow(view *sftpView, localPaths []strin
 	view.errorText = firstError
 }
 
-func (state *State) queueSFTPUpload(view *sftpView, localPath string, recursive bool) uint64 {
-	return state.queueSFTPUploadTo(view, localPath, recursive, view.path)
-}
-
-// queueSFTPUploadTo uploads localPath into the server's folder remoteDir.
-// queueSFTPUploadTo queues one upload and returns the id of its transfer, or
-// zero when the worker would not take it.
+// queueSFTPUploadTo queues an ordinary upload into the server's folder.
 func (state *State) queueSFTPUploadTo(view *sftpView, localPath string, recursive bool, remoteDir string) uint64 {
-	return state.queueSFTPUploadToNow(view, localPath, recursive, remoteDir)
+	return state.queueUploadPath(view, localPath, recursive, remoteDir, nil)
 }
 
-func (state *State) queueSFTPUploadToNow(view *sftpView, localPath string, recursive bool, remoteDir string) uint64 {
+func (state *State) queueUploadPath(view *sftpView, localPath string, recursive bool, remoteDir string, run sftpclient.ArchiveCommand) uint64 {
 	base := filepath.Base(filepath.Clean(localPath))
 	name, err := view.remoteFilename(base)
 	if err != nil {
@@ -2264,7 +2255,7 @@ func (state *State) queueSFTPUploadToNow(view *sftpView, localPath string, recur
 		return 0
 	}
 	remotePath := path.Join(remoteDir, name)
-	id, queued := view.worker.QueueUpload(localPath, remotePath, recursive, sftpclient.ExistingFail)
+	id, queued := view.enqueueUpload(localPath, remotePath, recursive, run)
 	if !queued {
 		view.errorText = state.messages.SFTPUnavailable
 		return 0
@@ -4245,6 +4236,8 @@ func (state *State) formatSFTPError(err error) string {
 // SSH_FX_FAILURE with a permission message instead of SSH_FX_PERMISSION_DENIED.
 func (state *State) sftpErrorText(reason string) string {
 	switch {
+	case reason == sftpclient.ErrArchiveUnavailable.Error():
+		return state.messages.SFTPArchiveUnavailable
 	case strings.EqualFold(reason, "permission denied"),
 		strings.HasSuffix(reason, ": permission denied"),
 		strings.HasSuffix(reason, " (SSH_FX_PERMISSION_DENIED)"),
@@ -4591,6 +4584,8 @@ func (state *State) clickSFTPPanelHeaderAction(session *Session, view *sftpView,
 		return
 	}
 	switch id {
+	case hitSFTPUpload, hitSFTPUploadDirectory, hitSFTPCompressedFile, hitSFTPCompressedFolder:
+		state.clickSFTP(id)
 	case hitSFTPHeaderFilter:
 		state.clickSFTPFilter(view, hitSFTPFilterToggle)
 	case hitSFTPHeaderEditor:

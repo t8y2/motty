@@ -1556,6 +1556,15 @@ type Messages struct {
 	SFTPUploadDirectory string
 	// SFTPUploadDirectoryInBrowser and SFTPDownloadDirectoryInBrowser say why
 	// a browser cannot move a folder through the system's file dialogs.
+	SFTPUploadOptions              string
+	SFTPUploadFile                 string
+	SFTPCompressedUpload           string
+	SFTPCompressedFile             string
+	SFTPCompressedFolder           string
+	SFTPPacking                    string
+	SFTPUploading                  string
+	SFTPExtracting                 string
+	SFTPArchiveUnavailable         string
 	SFTPUploadDirectoryInBrowser   string
 	SFTPDownloadDirectoryInBrowser string
 	SFTPNewFile                    string

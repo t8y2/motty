@@ -210,6 +210,8 @@ type TransferSnapshot struct {
 	Files       *TransferFiles // regular files of this folder transfer attempt
 	BytesDone   int64
 	BytesTotal  int64
+	// ArchiveStage tracks a compressed upload across retries and reconnects.
+	ArchiveStage ArchiveStage
 	// SourceModTime is the local source's modification time when this attempt
 	// read it. A resume adopts the acknowledged prefix only while the source is
 	// still that file: the size alone cannot tell an in-place edit apart.
@@ -360,6 +362,8 @@ type request struct {
 	namesOnly     bool   // a listing for path completion: names and the directory bit
 	operation     Operation
 	remote        string
+	// archiveCommand runs on the connection that owns this upload.
+	archiveCommand ArchiveCommand
 	// force makes a removal keep going after an entry fails and treat an
 	// entry that was already gone as removed. It is the panel's forced
 	// delete, not a permission bypass: the server still decides every unlink.
@@ -794,6 +798,9 @@ func (worker *Worker) QueueUploadResume(localPath, remotePath string, trusted, t
 
 // ContinueUpload requeues a disconnected upload, preserving the chosen conflict action.
 func (worker *Worker) ContinueUpload(snapshot TransferSnapshot) (uint64, bool) {
+	if snapshot.ArchiveStage != 0 {
+		return 0, false // Needs a command runner on the new connection.
+	}
 	worker.mu.Lock()
 	if index := worker.transferIndexLocked(snapshot.ID); index >= 0 {
 		if record := &worker.transfers[index]; record.request.contentOpen != nil {
@@ -1056,10 +1063,14 @@ func (worker *Worker) enqueueTransfer(next request) (uint64, bool) {
 	if next.sink != nil {
 		destination = path.Base(next.remote)
 	}
+	var stage ArchiveStage
+	if next.archiveCommand != nil {
+		stage = ArchivePacking
+	}
 	worker.transfers = append(worker.transfers, transferRecord{
 		request: next,
 		snapshot: TransferSnapshot{
-			ID: next.id, Operation: next.operation, Source: source,
+			ID: next.id, Operation: next.operation, Source: source, ArchiveStage: stage,
 			Destination: destination, Recursive: next.recursive, State: TransferQueued, keepBothBase: keepBothBase,
 			downloadTarget: next.downloadTarget,
 			QueuedAt:       worker.clock(), QueueOrder: transferQueueOrder.Add(1),
@@ -1588,7 +1599,13 @@ func (worker *Worker) Retry(id uint64, policy ExistingPolicy) bool {
 		worker.mu.Unlock()
 		return false
 	}
-	if policy == ExistingResume && record.request.operation == OperationUpload && !record.request.recursive {
+	if record.request.archiveCommand != nil {
+		record.snapshot.ArchiveStage = ArchivePacking
+		record.snapshot.BytesTotal = 0
+		if policy == ExistingResume {
+			record.request.policy = ExistingFail
+		}
+	} else if policy == ExistingResume && record.request.operation == OperationUpload && !record.request.recursive {
 		// The bytes this attempt acknowledged are on the server and came from
 		// this source, so the continuation need not read them back — but only
 		// while the source is still the file that was being sent. A source
@@ -2550,6 +2567,9 @@ func SortEntries(entries []Entry) {
 }
 
 func (worker *Worker) upload(client Remote, next request, generation uint64, skipped *UploadSkips) (files int, bytes, resumed int64, err error) {
+	if next.archiveCommand != nil {
+		return worker.uploadCompressed(client, next, generation, skipped)
+	}
 	if next.contentOpen != nil {
 		if next.remote == "" {
 			return 0, 0, 0, fmt.Errorf("sftp: upload requires a remote path")
@@ -3826,6 +3846,10 @@ func localPermissionBits() bool { return runtime.GOOS != "windows" }
 // file is a plan of one item; a directory holds every entry below it but the
 // root itself.
 func planLocal(localPath string, recursive bool) (os.FileInfo, []localPlanItem, error) {
+	return planLocalChecked(localPath, recursive, nil)
+}
+
+func planLocalChecked(localPath string, recursive bool, check func() bool) (os.FileInfo, []localPlanItem, error) {
 	info, err := os.Lstat(localPath)
 	if err != nil {
 		return nil, nil, err
@@ -3848,6 +3872,9 @@ func planLocal(localPath string, recursive bool) (os.FileInfo, []localPlanItem, 
 	err = filepath.WalkDir(root, func(current string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
+		}
+		if check != nil && !check() {
+			return ErrCanceled
 		}
 		items++
 		if items > maxTransferItems {
