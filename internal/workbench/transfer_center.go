@@ -863,7 +863,14 @@ func (state *State) describeTransfer(entry *transferEntry) {
 	case snapshot.State == sftpclient.TransferCompleted && entry.elapsed != "—":
 		entry.outcome += " · " + fmt.Sprintf(m.DurationFmt, entry.elapsed)
 	case entry.conflict:
-		entry.outcome += " · " + m.Conflict
+		reason := m.Conflict
+		switch snapshot.Conflict {
+		case sftpclient.DestinationChanged:
+			reason = m.DestinationChanged
+		case sftpclient.DestinationRemoved:
+			reason = m.DestinationRemoved
+		}
+		entry.outcome += " · " + reason
 	case snapshot.State == sftpclient.TransferFailed && snapshot.Error != "":
 		entry.outcome += " · " + snapshot.Error
 	}

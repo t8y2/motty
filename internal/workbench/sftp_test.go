@@ -1150,6 +1150,85 @@ func TestSFTPUploadKeepsAnErrorWhenAnotherFolderIsQueued(t *testing.T) {
 	}
 }
 
+// Opening the source is after the worker's initial destination check.
+type changingDownloadRemote struct {
+	*workbenchSFTPRemote
+	change func() error
+}
+
+func (r *changingDownloadRemote) OpenTransferFile(name string, flags int) (sftpclient.TransferFile, error) {
+	if r.change != nil {
+		err := r.change()
+		r.change = nil
+		if err != nil {
+			return nil, err
+		}
+	}
+	return r.workbenchSFTPRemote.OpenTransferFile(name, flags)
+}
+
+// Exercise the picked-file policy on every platform without a native picker.
+// The local file disappears after approval, while the worker reads the source.
+func TestSFTPPickedDownloadRemovedDuringTransfer(t *testing.T) {
+	for _, choice := range []string{"cancel", "recreate", "occupied again"} {
+		t.Run(choice, func(t *testing.T) {
+			state, session, _, remote := openTestSFTP(t)
+			view := session.files
+			dst := filepath.Join(t.TempDir(), "custom.txt")
+			if err := os.WriteFile(dst, []byte("original"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			source := &changingDownloadRemote{workbenchSFTPRemote: remote, change: func() error { return os.Remove(dst) }}
+			view.worker.Close()
+			view.worker = sftpclient.NewWorker(func() (sftpclient.Remote, error) { return source, nil }, nil)
+			state.queueSFTPDownloads(view, []sftpDownloadRequest{{
+				view: view, remoteDir: view.path, entry: sftpclient.Entry{Name: "notes.txt"},
+				localPath: dst, target: &sftpclient.DownloadTarget{},
+			}})
+			state.Click(hitSFTPDialogReplace)
+			waitConflict := func() {
+				t.Helper()
+				waitSFTP(t, state, session, func(v *sftpView) bool { return state.transferConflictView() == v })
+			}
+			waitConflict()
+			canvas, texts := paintedTexts(state)
+			m := state.messages.Transfers
+			if !contains(texts, m.DestinationRemoved) || !contains(texts, fmt.Sprintf(m.RecreateFmt, filepath.Base(dst))) ||
+				!contains(texts, m.Recreate) || !hasHit(canvas, hitTransferConflictCancel) {
+				t.Fatalf("unexpected prompt for a deleted file: %v", texts)
+			}
+			switch choice {
+			case "cancel":
+				state.Click(hitTransferConflictCancel)
+				if _, err := os.Lstat(dst); !os.IsNotExist(err) || state.transferConflictView() != nil {
+					t.Fatalf("cancel should leave the destination absent: %v", err)
+				}
+			case "recreate":
+				state.Click(hitTransferConflictReplace)
+				waitSFTP(t, state, session, func(v *sftpView) bool {
+					return len(v.transfers) == 1 && v.transfers[0].State == sftpclient.TransferCompleted
+				})
+				if got, err := os.ReadFile(dst); err != nil || string(got) != "hello world" {
+					t.Fatalf("recreated file = %q, %v", got, err)
+				}
+			case "occupied again":
+				if err := os.WriteFile(dst, []byte("another file"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				state.Click(hitTransferConflictReplace)
+				waitConflict()
+				_, texts = paintedTexts(state)
+				if !contains(texts, state.messages.Transfers.ConflictTitle) {
+					t.Fatalf("expected a fresh overwrite decision: %v", texts)
+				}
+				if got, err := os.ReadFile(dst); err != nil || string(got) != "another file" {
+					t.Fatalf("recreation replaced a new file: %q, %v", got, err)
+				}
+			}
+		})
+	}
+}
+
 func TestSFTPSaveAsKeepsBothWithoutANativeOverwritePrompt(t *testing.T) {
 	for _, directory := range []string{"", "invalid-relative-directory"} {
 		t.Run("directory="+directory, func(t *testing.T) {

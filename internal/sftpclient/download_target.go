@@ -38,7 +38,14 @@ func (target *DownloadTarget) check(path string, current os.FileInfo) error {
 		before.Size() == after.Size() && before.ModTime().Equal(after.ModTime()) {
 		return nil
 	}
-	return &ConflictError{Path: path, downloadTarget: now}
+	kind := DestinationExists
+	switch {
+	case current == nil:
+		kind = DestinationRemoved
+	case before != nil:
+		kind = DestinationChanged
+	}
+	return &ConflictError{Path: path, kind: kind, downloadTarget: now}
 }
 
 func (target *DownloadTarget) commit(partial, final string) error {

@@ -50,16 +50,48 @@ var (
 	ErrInterrupted = errors.New("sftp: connection interrupted the transfer")
 )
 
+// DestinationConflict records which decision is pending for this attempt.
+type DestinationConflict uint8
+
+const (
+	NoConflict DestinationConflict = iota
+	DestinationExists
+	DestinationChanged
+	DestinationRemoved
+)
+
 type ConflictError struct {
+	kind                DestinationConflict
 	Path                string
 	source, destination os.FileInfo
 	downloadTarget      *DownloadTarget
 }
 
 func (err *ConflictError) Error() string {
+	switch err.kind {
+	case DestinationChanged:
+		return "sftp: destination changed: " + err.Path
+	case DestinationRemoved:
+		return "sftp: destination removed: " + err.Path
+	}
 	return fmt.Sprintf("%s: %s", ErrDestinationExists, err.Path)
 }
-func (err *ConflictError) Is(target error) bool { return target == ErrDestinationExists }
+
+func (err *ConflictError) Is(target error) bool {
+	return target == ErrDestinationExists && err.kind != DestinationRemoved
+}
+
+// DestinationConflictOf also recognizes backends that only return the
+// destination-exists sentinel, without a path or file details.
+func DestinationConflictOf(err error) DestinationConflict {
+	if conflict, ok := errors.AsType[*ConflictError](err); ok && conflict.kind != NoConflict {
+		return conflict.kind
+	}
+	if errors.Is(err, ErrDestinationExists) {
+		return DestinationExists
+	}
+	return NoConflict
+}
 
 func (err *ConflictError) uploadDetails() *UploadConflictDetails {
 	if err.source == nil || err.destination == nil || !err.source.Mode().IsRegular() || !err.destination.Mode().IsRegular() {
@@ -168,6 +200,7 @@ type TransferSnapshot struct {
 	Destination string
 	Recursive   bool
 	State       TransferState
+	Conflict    DestinationConflict
 	FilesDone   int
 	FilesTotal  int
 	Files       *TransferFiles // regular files of this folder transfer attempt
@@ -399,9 +432,7 @@ type transferRecord struct {
 	// closes the worker. The goroutine that was running the transfer finishes
 	// without overwriting the state, so a new worker can continue it.
 	interrupted bool
-	// conflict marks a failure that needs the user's overwrite decision. Such a
-	// failure is not turned into an interrupted transfer.
-	conflict       bool
+	// The target shown in the pending prompt. Only explicit approval adopts it.
 	conflictTarget *DownloadTarget
 	// source is the live subsystem of a remote copy, so a cancel can close the
 	// read it is waiting on. It is nil for every other operation, and for a
@@ -1529,7 +1560,7 @@ func (worker *Worker) Retry(id uint64, policy ExistingPolicy) bool {
 	}
 	if policy == ExistingKeepBoth {
 		if (record.request.operation != OperationUpload && record.request.operation != OperationRemoteCopy) ||
-			record.request.recursive || (!record.conflict && record.request.operation == OperationUpload && record.snapshot.keepBothBase == "") {
+			record.request.recursive || (record.snapshot.Conflict == NoConflict && record.request.operation == OperationUpload && record.snapshot.keepBothBase == "") {
 			worker.mu.Unlock()
 			return false
 		}
@@ -1549,7 +1580,7 @@ func (worker *Worker) Retry(id uint64, policy ExistingPolicy) bool {
 	record.request.trusted = 0
 	record.request.trustedTotal = 0
 	record.request.trustedModTime = time.Time{}
-	if record.request.operation == OperationDirectCopy && (record.conflict || policy != ExistingFail) {
+	if record.request.operation == OperationDirectCopy && (record.snapshot.Conflict != NoConflict || policy != ExistingFail) {
 		worker.mu.Unlock()
 		return false
 	}
@@ -1581,7 +1612,7 @@ func (worker *Worker) Retry(id uint64, policy ExistingPolicy) bool {
 	record.settled = false
 	record.paused = false
 	record.canceledByUser = false
-	record.conflict = false
+	record.snapshot.Conflict = NoConflict
 	// schedule walks this slice in order. Keep a retry behind tasks that
 	// were already waiting rather than letting its old slot cut the queue.
 	retried := *record
@@ -1667,7 +1698,7 @@ func (worker *Worker) Interrupt() {
 		switch record.snapshot.State {
 		case TransferQueued, TransferRunning, TransferPaused:
 		case TransferFailed:
-			if !record.snapshot.Retryable || record.conflict {
+			if !record.snapshot.Retryable || record.snapshot.Conflict != NoConflict {
 				continue
 			}
 		default:
@@ -1874,8 +1905,8 @@ func (worker *Worker) finishTransfer(id uint64, result Result) {
 			record.snapshot.State = TransferFailed
 			record.snapshot.Error = result.Err.Error()
 			record.snapshot.Retryable = true
-			record.conflict = errors.Is(result.Err, ErrDestinationExists)
-			if result.Operation == OperationDirectCopy && record.conflict {
+			record.snapshot.Conflict = DestinationConflictOf(result.Err)
+			if result.Operation == OperationDirectCopy && record.snapshot.Conflict != NoConflict {
 				// A direct copy has already run its one server-side attempt;
 				// the conflict is resolved by retrying the relayed copy that
 				// takes over, never by running the direct job again.
@@ -2984,7 +3015,7 @@ func (g *adaptiveGate) currentLimit() int {
 func isHandleLimitError(err error) bool {
 	if err == nil ||
 		errors.Is(err, ErrCanceled) ||
-		errors.Is(err, ErrDestinationExists) ||
+		DestinationConflictOf(err) != NoConflict ||
 		errors.Is(err, ErrSymbolicLink) ||
 		errors.Is(err, os.ErrNotExist) ||
 		errors.Is(err, os.ErrPermission) ||

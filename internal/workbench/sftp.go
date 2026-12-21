@@ -3703,7 +3703,7 @@ func (state *State) pumpSFTP(session *Session) {
 				if result.Err != nil {
 					if errors.Is(result.Err, sftpclient.ErrCanceled) {
 						view.status = state.messages.SFTPCanceled
-					} else if errors.Is(result.Err, sftpclient.ErrDestinationExists) {
+					} else if sftpclient.DestinationConflictOf(result.Err) != sftpclient.NoConflict {
 						state.refreshSFTPTransfers(view)
 						if !state.applyPendingTransferConflicts(view, result.TransferID) {
 							state.showTransferConflict(view)

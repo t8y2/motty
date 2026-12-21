@@ -248,6 +248,8 @@ var ChineseMessages = Messages{
 		ViewFailures: "查看失败项", MissingFailuresFmt: "有 %d 项未保留失败详情",
 		HistoryLimitFmt: "传输历史 · 最多保留 %d 条，进行中的任务另计", DownloadBatch: "下载批次",
 		Pending: "待处理", ConflictTitle: "文件已存在", ConflictPromptFmt: "%s 已存在，是否覆盖？", ConflictBatchPromptFmt: "%s 已存在，是否覆盖？同一批上传还有 %d 个文件可能遇到冲突。",
+		DestinationChanged: "目标文件已更改", DestinationRemoved: "目标文件已删除", ReplaceChangedFmt: "要覆盖更改后的 %s 吗？",
+		RecreateFmt: "要重新创建 %s 吗？", Recreate: "重新创建", ReplaceOrRecreate: "覆盖或重新创建",
 		Title: "传输中心", Description: "所有连接的上传、下载与传输记录", Close: "关闭传输中心",
 		Empty: "还没有传输任务", EmptyFiltered: "暂无此类传输任务",
 		EmptyHint: "上传或下载文件后，进度和记录会显示在这里。", EmptyFilteredHint: "试试切换筛选条件，或清空文件名搜索。",

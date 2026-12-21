@@ -10,23 +10,6 @@ import (
 	"motty/internal/sftpclient"
 )
 
-// Opening the source is after the worker's initial destination check.
-type changingDownloadRemote struct {
-	*workbenchSFTPRemote
-	change func() error
-}
-
-func (r *changingDownloadRemote) OpenTransferFile(name string, flags int) (sftpclient.TransferFile, error) {
-	if r.change != nil {
-		err := r.change()
-		r.change = nil
-		if err != nil {
-			return nil, err
-		}
-	}
-	return r.workbenchSFTPRemote.OpenTransferFile(name, flags)
-}
-
 func TestSFTPSaveAsProtectsChosenTarget(t *testing.T) {
 	for _, scenario := range []string{"new", "edited", "replaced", "keep both", "cancel"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -90,7 +73,11 @@ func TestSFTPSaveAsProtectsChosenTarget(t *testing.T) {
 				t.Fatalf("expected a fresh conflict: %+v", view.transfers[0])
 			}
 			canvas, texts := paintedTexts(state)
-			prompt := fmt.Sprintf(state.messages.Transfers.ConflictPromptFmt, filepath.Base(dst))
+			promptFmt := state.messages.Transfers.ConflictPromptFmt
+			if scenario == "edited" || scenario == "replaced" || scenario == "cancel" {
+				promptFmt = state.messages.Transfers.ReplaceChangedFmt
+			}
+			prompt := fmt.Sprintf(promptFmt, filepath.Base(dst))
 			if !contains(texts, prompt) || !hasHit(canvas, hitTransferConflictCancel) || !hasHit(canvas, hitTransferConflictReplace) {
 				t.Fatalf("expected cancel and replace for %q, got %q", prompt, texts)
 			}

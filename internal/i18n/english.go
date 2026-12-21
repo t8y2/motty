@@ -248,6 +248,8 @@ var EnglishMessages = Messages{
 		ViewFailures: "View failures", MissingFailuresFmt: "Details unavailable for %d items",
 		HistoryLimitFmt: "Transfer history · Up to %d records, excluding active transfers", DownloadBatch: "Download batch",
 		Pending: "Pending", ConflictTitle: "File already exists", ConflictPromptFmt: "%s already exists. Replace it?", ConflictBatchPromptFmt: "%s already exists. Replace it? %d more in this upload may also conflict.",
+		DestinationChanged: "Destination file changed", DestinationRemoved: "Destination file deleted", ReplaceChangedFmt: "Replace the updated version of %s?",
+		RecreateFmt: "Recreate %s?", Recreate: "Recreate", ReplaceOrRecreate: "Replace or recreate",
 		Title: "Transfers", Description: "Uploads, downloads and history across all connections", Close: "Close transfers",
 		Empty: "No transfers yet", EmptyFiltered: "No transfers in this view",
 		EmptyHint: "Upload or download a file to see its progress and history here.", EmptyFilteredHint: "Try changing the filters or clearing the file name search.",
