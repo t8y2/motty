@@ -36,6 +36,7 @@ var (
 	ErrCanceled = errors.New("sftp: operation canceled")
 	// ErrDestinationExists reports that an explicit overwrite decision is required.
 	ErrDestinationExists = errors.New("sftp: destination exists")
+	errDirectUploadBusy  = errors.New("sftp: direct upload already in progress")
 	// ErrPathTraversal reports an unsafe name returned by a remote server.
 	ErrPathTraversal = errors.New("sftp: path escapes transfer root")
 	// ErrSymbolicLink reports a symbolic link that a recursive transfer refuses to follow.
@@ -528,8 +529,9 @@ type Worker struct {
 	// once, on the first listing.
 	ids             IDNames
 	idsTried        bool
-	dropTimes       bool // the zero value keeps times
-	directOverwrite bool // the zero value stages uploads via a sibling partial and rename
+	dropTimes       bool            // the zero value keeps times
+	directUploads   map[string]bool // normalized destinations reserved across pause and resume
+	directOverwrite bool            // the zero value stages uploads via a sibling partial and rename
 	handles         *handleBudget
 	largeUploads    *largeUploadBudget
 	// filenames is the encoding the server's file names are in, set by
@@ -4279,6 +4281,24 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 // their inode, ownership, ACLs and permissions, and failed or canceled
 // transfers never remove remotePath.
 func (worker *Worker) uploadStreamDirect(client transferRemote, openSource func() (io.ReadCloser, error), sourceInfo os.FileInfo, remotePath string, policy ExistingPolicy, generation, transferID uint64, sink progressSink, finalExists bool, opts uploadStreamOptions) (written, resumed int64, err error) {
+	// A paused upload closes its handle but still owns the file and its prefix.
+	key := path.Clean(remotePath)
+	worker.mu.Lock()
+	if worker.directUploads[key] {
+		worker.mu.Unlock()
+		return 0, 0, fmt.Errorf("%w: %s", errDirectUploadBusy, remotePath)
+	}
+	if worker.directUploads == nil {
+		worker.directUploads = make(map[string]bool)
+	}
+	worker.directUploads[key] = true
+	worker.mu.Unlock()
+	defer func() {
+		worker.mu.Lock()
+		delete(worker.directUploads, key)
+		worker.mu.Unlock()
+	}()
+
 	// Open the source before opening or truncating remotePath so an unreadable,
 	// missing, or failing source never wipes an existing remote destination.
 	source, err := openSource()
@@ -4290,8 +4310,8 @@ func (worker *Worker) uploadStreamDirect(client transferRemote, openSource func(
 			err = errors.Join(err, source.Close())
 		}
 	}()
-	if finalExists && opts.finalKnown {
-		// Re-check a cached directory-listing entry right before O_TRUNC to
+	if finalExists {
+		// Recheck even a single-file Lstat after opening the source to
 		// narrow the symlink/type TOCTOU window (SFTP v3 has no O_NOFOLLOW).
 		freshInfo, freshExists, statErr := remoteLstat(client, remotePath)
 		if statErr != nil {

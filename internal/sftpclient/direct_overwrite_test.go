@@ -1017,3 +1017,87 @@ func TestDirectOverwriteRechecksCachedDirectoryEntryBeforeTruncating(t *testing.
 		t.Fatalf("destination should not have been opened once replaced by symlink: opens=%+v", opens)
 	}
 }
+
+func TestDirectOverwriteRechecksContentDestinationAfterSourceOpen(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlink test")
+	}
+	worker, root := newProtocolWorkerOn(t, nil, func(base remote) Remote { return &bastionNoRenameRemote{remote: base} })
+	worker.SetDirectOverwrite(true)
+	target := filepath.Join(root, "target")
+	other := filepath.Join(root, "other")
+	for _, file := range []string{target, other} {
+		if err := os.WriteFile(file, []byte("original"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id, ok := worker.QueueUploadContent("content", "target", 3, time.Now(), func() (io.ReadCloser, error) {
+		if err := os.Remove(target); err != nil {
+			return nil, err
+		}
+		if err := os.Symlink(other, target); err != nil {
+			return nil, err
+		}
+		return io.NopCloser(strings.NewReader("new")), nil
+	}, ExistingReplace)
+	if res := queueResult(t, id, ok, worker); !errors.Is(res.Err, ErrSymbolicLink) {
+		t.Errorf("swapped target: got %v, want ErrSymbolicLink", res.Err)
+	}
+	if got, err := os.ReadFile(other); err != nil || string(got) != "original" {
+		t.Fatalf("link target changed: %q, %v", got, err)
+	}
+}
+
+func TestDirectOverwriteRejectsOverlapUntilResumeCompletes(t *testing.T) {
+	started, release, closed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var firstWrite, firstClose sync.Once
+	worker, root := newProtocolWorkerOn(t, nil, func(base remote) Remote {
+		return &bastionNoRenameRemote{remote: base, onWrite: func() { firstWrite.Do(func() { close(started); <-release }) }, onClose: func() { firstClose.Do(func() { close(closed) }) }}
+	})
+	worker.SetDirectOverwrite(true)
+	worker.SetParallel(2)
+	long, want := randomFile(t, 4<<20)
+	short, second := randomFile(t, 71)
+	id, ok := worker.QueueUpload(long, "same.bin", false, ExistingReplace)
+	if !ok {
+		t.Fatal("first upload not queued")
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("write did not start")
+	}
+	paused := worker.Pause(id)
+	close(release)
+	if !paused {
+		t.Fatal("pause failed")
+	}
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("paused handle still open")
+	}
+	other, ok := worker.QueueUpload(short, "./same.bin", false, ExistingReplace)
+	if res := queueResult(t, other, ok, worker); !errors.Is(res.Err, errDirectUploadBusy) {
+		t.Errorf("overlapping upload: got %v, want destination busy", res.Err)
+	}
+	if !worker.Resume(id) {
+		t.Fatal("resume failed")
+	}
+	if res := queueResult(t, id, true, worker); res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	check := func(data []byte) {
+		t.Helper()
+		if got, err := os.ReadFile(filepath.Join(root, "same.bin")); err != nil || !bytes.Equal(got, data) {
+			t.Fatalf("wrong destination after upload: %d bytes, want %d, %v", len(got), len(data), err)
+		}
+	}
+	check(want)
+	retry, ok := worker.QueueUpload(short, "same.bin", false, ExistingReplace)
+	if res := queueResult(t, retry, ok, worker); res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	check(second)
+}
