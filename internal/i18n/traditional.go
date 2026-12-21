@@ -1275,6 +1275,7 @@ var TraditionalMessages = Messages{
 	StatusOpened:          "已開啟工作區 · ",
 	StatusReused:          "重複使用工作階段 · ",
 	StatusHostAdded:       "已新增主機 · ",
+	ConfigDamaged:         "設定資料庫已損壞。請退出後保留資料目錄副本，再從備份恢復。",
 	HostSaveFailedFmt:     "無法儲存主機：%v。主機未新增。",
 	HostSaveMissing:       "儲存後的主機在重新整理後的設定中丟失了",
 	HostEditConflict:      "此主機已在其他視窗或程序中變更。請重新開啟編輯視窗後再儲存。",

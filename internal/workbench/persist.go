@@ -641,14 +641,14 @@ func setAside(path string) (string, error) {
 	return kept, os.Rename(path, kept)
 }
 
-// backupState copies the file that was just loaded to path.bak, so a state that
-// later goes wrong has the last good one beside it. An empty catalog is not
-// worth keeping and never replaces a backup that has hosts in it.
-func backupState(path string, saved savedState) {
-	if len(saved.Hosts) == 0 {
+// Snapshot the committed database through SQLite. A direct read could
+// both copy a partial transaction and release this process's writer lock.
+// Never replace a useful backup with an empty catalog.
+func backupState(path string, store *configstore.Store, saved savedState) {
+	if store == nil || len(saved.Hosts) == 0 || browserPlatform() {
 		return
 	}
-	data, err := os.ReadFile(path)
+	data, err := store.Snapshot()
 	if err != nil {
 		return
 	}

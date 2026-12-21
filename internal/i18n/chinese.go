@@ -1275,6 +1275,7 @@ var ChineseMessages = Messages{
 	StatusOpened:          "已打开工作区 · ",
 	StatusReused:          "复用会话 · ",
 	StatusHostAdded:       "已添加主机 · ",
+	ConfigDamaged:         "配置数据库已损坏。请退出后保留数据目录副本，再从备份恢复。",
 	HostSaveFailedFmt:     "无法保存主机：%v。主机未添加。",
 	HostSaveMissing:       "保存后的主机在刷新后的配置中丢失了",
 	HostEditConflict:      "此主机已在其他窗口或进程中更改。请重新打开编辑窗口后再保存。",

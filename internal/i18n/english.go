@@ -1275,6 +1275,7 @@ var EnglishMessages = Messages{
 	StatusOpened:          "Opened workspace · ",
 	StatusReused:          "Reused session · ",
 	StatusHostAdded:       "Host added · ",
+	ConfigDamaged:         "Config database damaged. Quit, copy the data folder, then restore a backup.",
 	HostSaveFailedFmt:     "Could not save the host: %v. The host was not added.",
 	HostSaveMissing:       "the host that was saved is missing from the refreshed configuration",
 	HostEditConflict:      "This host changed in another window or process. Reopen the editor before saving.",
