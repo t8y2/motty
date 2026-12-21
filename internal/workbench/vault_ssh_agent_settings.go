@@ -8,7 +8,7 @@ func (state *State) paintVaultSSHAgentSettingsGroup(page *settingsPage) {
 	if state.vaultSSHAgent != nil {
 		description = fmt.Sprintf(m.VaultSSHAgentActiveFmt, state.vaultSSHAgent.Address())
 	}
-	page.group(m.SettingsGroupSecurity, func() {
+	page.groupAt(m.VaultSSHAgentToggle, m.SettingsGroupSecurity, func() {
 		page.toggleRow(m.VaultSSHAgentToggle, description, state.vaultSSHAgentEnabled, hitVaultSSHAgentToggle)
 	})
 }
