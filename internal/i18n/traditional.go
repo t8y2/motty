@@ -248,6 +248,8 @@ var TraditionalMessages = Messages{
 		ViewFailures: "查看失敗項", MissingFailuresFmt: "有 %d 項未保留失敗詳情",
 		HistoryLimitFmt: "傳輸歷史 · 最多保留 %d 筆，進行中的任務另計", DownloadBatch: "下載批次",
 		Pending: "待處理", ConflictTitle: "檔案已存在", ConflictPromptFmt: "%s 已存在，是否覆蓋？", ConflictBatchPromptFmt: "%s 已存在，是否覆蓋？同一批上傳還有 %d 個檔案可能發生衝突。",
+		DestinationChanged: "目標檔案已變更", DestinationRemoved: "目標檔案已刪除", ReplaceChangedFmt: "要覆蓋變更後的 %s 嗎？",
+		RecreateFmt: "要重新建立 %s 嗎？", Recreate: "重新建立", ReplaceOrRecreate: "覆蓋或重新建立",
 		Title: "傳輸中心", Description: "所有連線的上傳、下載與傳輸記錄", Close: "關閉傳輸中心",
 		Empty: "還沒有傳輸任務", EmptyFiltered: "暫無此類傳輸任務",
 		EmptyHint: "上傳或下載檔案後，進度和記錄會顯示在這裡。", EmptyFilteredHint: "試試切換篩選條件，或清空檔名搜尋。",
