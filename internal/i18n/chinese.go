@@ -2054,6 +2054,7 @@ var chineseAIPanel = AIPanelMessages{
 	NoticeStoreError:    "无法打开助手的数据库:%s",
 	AnswerTruncated:     "回答达到了模型的输出上限，末尾被截断。",
 
+	MenuAddSelection:  "添加到 AI 输入框",
 	MenuAskSelection:  "就所选内容询问助手",
 	MenuExplainOutput: "解释最近的输出",
 	PromptSelectionFn: "关于终端中的这一段:",

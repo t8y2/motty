@@ -2054,6 +2054,7 @@ var englishAIPanel = AIPanelMessages{
 	NoticeStoreError:    "The assistant's database could not be opened: %s",
 	AnswerTruncated:     "The answer reached the model's output limit and was cut off.",
 
+	MenuAddSelection:  "Add to AI input",
 	MenuAskSelection:  "Ask the assistant about the selection",
 	MenuExplainOutput: "Explain recent output",
 	PromptSelectionFn: "About this part of the terminal:",
