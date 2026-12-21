@@ -294,8 +294,12 @@ func (state *State) declareTransferRowActions(entry *transferEntry, wide, queue 
 		}
 		if snapshot.Retryable && entry.owner != nil {
 			if entry.conflict {
+				action := m.Replace
+				if snapshot.Conflict == sftpclient.DestinationRemoved {
+					action = m.Recreate
+				}
 				state.declareIconButton(actionID(hitTransfersSkip), iconClose, m.Skip, false, iconButtonQuiet).Size(24, 26)
-				state.declareIconButton(actionID(hitTransfersReplace), iconCopy, m.Replace, false, iconButtonDanger).Size(24, 26)
+				state.declareIconButton(actionID(hitTransfersReplace), iconCopy, action, false, iconButtonDanger).Size(24, 26)
 				state.declareIconButton(actionID(hitTransfersResume), iconPlay, m.Resume, false, iconButtonQuiet).Size(24, 26)
 			} else if wide {
 				state.declareTransferAction(actionID(hitTransfersRetry), iconRefresh, m.Retry, false, false, false)

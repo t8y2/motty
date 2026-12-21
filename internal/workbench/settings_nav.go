@@ -205,12 +205,9 @@ func (state *State) selectSettingsCategory(category settingsCategory) bool {
 	state.settings.locateFollow = false // a search's row is followed on its own page only
 	state.settings.pageMotion = gfx.Motion{}
 	state.settings.aboutCopied = false
-	state.ai.cfg.mcpPortError = false
 	state.closeSettingsDemo()
 	state.revealSettingsCategory()
-	if category == settingsAssistant {
-		state.aiSettingsOpened()
-	}
+	state.aiSettingsOpened()
 	return true
 }
 

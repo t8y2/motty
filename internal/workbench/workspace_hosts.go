@@ -131,7 +131,7 @@ func workspaceHostEligible(host Host) bool {
 		_, shell := workspaceLocalShellRef(host.CatalogID)
 		return shell
 	}
-	return host.isSSH() && host.CatalogID != "" && validCatalogID(host.CatalogID)
+	return (host.isSSH() || host.Protocol == protocolTelnet) && host.CatalogID != "" && validCatalogID(host.CatalogID)
 }
 
 func workspaceHostRepeatable(host Host) bool {

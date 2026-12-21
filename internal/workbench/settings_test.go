@@ -14,6 +14,23 @@ import (
 	"github.com/vivaui/viva/text"
 )
 
+func TestSettingsOnlyOpenAIStoreForAssistantAndMCP(t *testing.T) {
+	for _, category := range []settingsCategory{settingsAssistant, settingsMCP} {
+		state := newTestState(t, freshOptions(t))
+		state.openSettings()
+		state.selectSettingsCategory(settingsBackup)
+		state.setActiveSection(sectionHosts)
+		state.openSettings()
+		if state.ai.storeTried {
+			t.Fatal("opening general or backup settings opened the assistant database")
+		}
+		state.selectSettingsCategory(category)
+		if state.ai.store == nil {
+			t.Fatalf("category %d did not load the assistant database: %v", category, state.ai.storeErr)
+		}
+	}
+}
+
 // settingsChoiceIn finds a page Choice's segment by its label: the rows of the
 // General page are Choices now, and their identities are the page's, not the
 // tree's. The choice declared last wins, which is the one painted over another.

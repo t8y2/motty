@@ -2,11 +2,13 @@ package workbench
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
 
 	"motty/internal/desktop"
+	layoutcore "motty/internal/workspace"
 
 	"github.com/vivaui/viva/gfx"
 )
@@ -153,4 +155,121 @@ func followStateOf(t *testing.T, scale float32, can bool, size gfx.Size, host Ho
 	session, _ := state.sessionByIDPointer(state.activeSessionID)
 	waitUntil(t, state, "the picture", func() bool { return session.desk != nil && session.desk.width > 0 })
 	return state, session, server, &asked, screen
+}
+
+// Reconnecting the same pane must not make a second login once the desktop
+// appears. A server can refuse a TOTP that the first login has just used.
+func TestRDPReconnectKeepsThePaneSize(t *testing.T) {
+	for _, action := range []string{"ended", "live", "edited bars", "retry", "retry bottom rail", "retry in a split"} {
+		t.Run(action, func(t *testing.T) {
+			state, _ := otpState(t)
+			state.options.WallNow = func() time.Time { return time.Unix(29, 0) }
+			state.options.Invalidate = func() {}
+			state.connectionReconnect = reconnectOff
+			answers := make(chan string, 3)
+			retry := action == "retry" || action == "retry bottom rail" || action == "retry in a split"
+			failFirst := retry
+			state.dialDesktop = func(ctx context.Context, request desktopRequest) (desktop.Session, error) {
+				if failFirst {
+					failFirst = false
+					return nil, errors.New("desktop unavailable")
+				}
+				answer, err := request.Ask()
+				if err != nil {
+					return nil, err
+				}
+				answers <- answer
+				return newFollowingDesktop(request.Width, request.Height, true), nil
+			}
+			screen := newFrames(state, 1)
+			size := gfx.Size{Width: 1400, Height: 900}
+			screen.paint(size, 0)
+			eventCanvases[state] = &screen.canvas
+			host := addStreamHost(state, Host{
+				Label: "Win", Address: "win.example.com", User: "alice", Protocol: protocolRDP,
+				ReconnectOnResize: true, AppendTOTP: true,
+			})
+			vault := state.secrets.vault
+			if err := vault.Prepare(); err != nil {
+				t.Fatal(err)
+			}
+			if err := vault.Set(hostSecretName(host.CatalogID, hostPasswordPart), "sample"); err != nil {
+				t.Fatal(err)
+			}
+			if err := vault.Set(hostSecretName(host.CatalogID, hostOTPPart), testOTPSeed); err != nil {
+				t.Fatal(err)
+			}
+			openHost(state)
+			session, _ := state.sessionByIDPointer(state.activeSessionID)
+			connected := func() bool { return session.desk != nil && !session.desk.ended }
+			if retry {
+				waitUntil(t, state, "failed dial", func() bool { return session.failed() })
+				switch action {
+				case "retry bottom rail":
+					state.ensureToolbarDock()
+					for i := range state.toolbars.dock {
+						if entry := &state.toolbars.dock[i]; entry.Group == toolbarTerminal {
+							entry.Zone = toolbarDockBottom
+						}
+					}
+				case "retry in a split":
+					id := session.ID
+					openHostInSplit(t, state, 2, layoutcore.Horizontal)
+					state.ActivatePane(id)
+					session, _ = state.sessionByIDPointer(id)
+				}
+			} else {
+				waitUntil(t, state, "initial desktop", connected)
+				if len(answers) != 1 {
+					t.Fatal("expected one initial login")
+				}
+				<-answers
+			}
+			screen.paint(size, time.Second)
+			if action == "edited bars" {
+				// Editing the saved host leaves the current view unchanged.
+				state.noteSidebarState().open = true
+				updated := session.host
+				updated.Chromeless = true
+				state.replaceHost(state.hostIndex(session.HostID), session.host, updated)
+			}
+
+			// Let the code roll over before the user asks to reconnect.
+			state.options.WallNow = func() time.Time { return time.Unix(59, 0) }
+			switch {
+			case retry:
+				state.Click(state.paneIdentity(session, hitConnRetry))
+			case action == "ended":
+				session.desk.session.Close()
+				waitUntil(t, state, "disconnected desktop", func() bool { return session.desk.ended })
+				state.Click(state.paneIdentity(session, hitDesktopReconnect))
+			default:
+				state.askSessionLink(session, false)
+				state.Click(hitSessionLinkConfirm)
+			}
+			waitUntil(t, state, "reconnected desktop", connected)
+			if len(answers) != 1 || <-answers != "sample"+testOTPCode {
+				t.Fatal("reconnect did not send one fresh password and code")
+			}
+			conn := session.conn
+			screen.paint(size, 2*time.Second)
+			want := desktopTargetFor(session.desk.area, session.desk.remoteScale())
+			if got := session.desk.asked; got != want {
+				t.Errorf("reconnect requested %+v, want the displayed pane %+v", got, want)
+			}
+			screen.paint(size, 2*time.Second+desktopResizeDelay)
+			state.Wake()
+			if session.conn != conn {
+				t.Fatal("an unchanged pane triggered another login")
+			}
+			size.Width += 80
+			screen.paint(size, 3*time.Second)
+			screen.paint(size, 3*time.Second+desktopResizeDelay)
+			state.Wake()
+			if session.conn == conn {
+				t.Fatal("a real resize did not reconnect")
+			}
+			waitUntil(t, state, "resized desktop", connected)
+		})
+	}
 }

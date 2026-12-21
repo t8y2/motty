@@ -3,6 +3,7 @@ package workbench
 import (
 	"cmp"
 	"fmt"
+	"path/filepath"
 	"slices"
 
 	"github.com/vivaui/viva/components"
@@ -249,19 +250,31 @@ func (state *State) declareTransferConflict(view *sftpView) {
 	prompt, m := &view.conflictPrompt, state.messages.Transfers
 	entry := state.transfers.capturedEntry(prompt.targets[0])
 	name, details := entry.title, entry.snapshot.UploadConflict
-	if details != nil && entry.snapshot.Recursive {
+	if entry.snapshot.Operation == sftpclient.OperationDownload && !entry.snapshot.Recursive {
+		name = filepath.Base(entry.snapshot.Destination)
+	} else if details != nil && entry.snapshot.Recursive {
 		name = view.displayFilename(details.RemotePath)
 	}
 	// Bulk answers only exist when the prompt speaks for more than one file of
 	// the same upload batch; a lone conflict offers the same three choices as
 	// the download conflict dialog.
 	others := len(prompt.targets) + len(prompt.pending) - 1
+	title, action := m.ConflictTitle, m.Replace
 	description := fmt.Sprintf(m.ConflictPromptFmt, name)
-	if others > 0 {
-		description = fmt.Sprintf(m.ConflictBatchPromptFmt, name, others)
+	switch entry.snapshot.Conflict {
+	case sftpclient.DestinationRemoved:
+		title, action = m.DestinationRemoved, m.Recreate
+		description = fmt.Sprintf(m.RecreateFmt, name)
+	case sftpclient.DestinationChanged:
+		title = m.DestinationChanged
+		description = fmt.Sprintf(m.ReplaceChangedFmt, name)
+	default:
+		if others > 0 {
+			description = fmt.Sprintf(m.ConflictBatchPromptFmt, name, others)
+		}
 	}
 	dialog := ui.Dialog(ui.DialogSpec{
-		Title:       m.ConflictTitle,
+		Title:       title,
 		Description: description,
 		Width:       560, Layer: dialogLayer + 2, Scope: dialogScope,
 		Header:  components.AlertDialogHeader(ui.PageTheme().Metrics),
@@ -299,7 +312,7 @@ func (state *State) declareTransferConflict(view *sftpView) {
 				components.ButtonAction{ID: hitTransferConflictReplaceAll, Label: m.ReplaceAll, Variant: components.ButtonDefault},
 			)
 		}
-		actions = append(actions, components.ButtonAction{ID: hitTransferConflictReplace, Label: m.Replace, Variant: components.ButtonDanger})
+		actions = append(actions, components.ButtonAction{ID: hitTransferConflictReplace, Label: action, Variant: components.ButtonDanger})
 		if canKeepBoth(entry) {
 			actions = append(actions, components.ButtonAction{ID: hitTransferConflictKeepBoth, Label: state.messages.SFTPDownloadKeepBoth, Variant: components.ButtonPrimary})
 		}

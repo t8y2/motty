@@ -63,7 +63,7 @@ func (folder *sftpFolder) selectFilterQuery() {
 	editor.SetSelection(text.Range{Start: 0, End: editor.RuneCount()})
 }
 
-// SFTPInput resolves the sidebar's inline name and filter editors.
+// SFTPInput resolves the terminal file panel's editors in either window.
 // The filter callback derives visible rows after each text-system mutation.
 func (state *State) SFTPInput(context app.TextInputContext) *app.TextInput {
 	if input := state.panelContainerInput(context); input != nil {
@@ -79,14 +79,19 @@ func (state *State) SFTPInput(context app.TextInputContext) *app.TextInput {
 		return nil
 	}
 	view := session.files
+	folder := view.active()
 	if context.ID == hitSFTPInlineRename && view.rename != nil {
 		return &view.rename.input
 	}
 	if context.ID != hitSFTPFilter {
-		return nil
+		editor := view.editorForHit(context.ID, state.sftpPathVisible(folder))
+		if editor == nil {
+			return nil
+		}
+		view.textInput = app.TextInput{Editor: editor, NavigationKeys: context.NavigationKeys}
+		return &view.textInput
 	}
 	local := view.local
-	folder := view.active()
 	if !folder.filterOpen || view.dialogOpen() || view.editPath != "" {
 		return nil
 	}
