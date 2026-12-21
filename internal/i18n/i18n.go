@@ -1028,6 +1028,7 @@ type Messages struct {
 	MenuRenameTerminal     string
 	MenuLockTab            string
 	MenuUnlockTab          string
+	MenuLocateHost         string
 
 	MenuOpenSSHBrowser          string
 	MenuCloseSSHBrowser         string

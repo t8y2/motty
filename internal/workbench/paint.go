@@ -165,6 +165,9 @@ const (
 	iconContainerd
 	iconCodeXml
 	iconTags
+	// iconLocateHost marks the tab menu's choice that reveals the tab's host
+	// in the host tree.
+	iconLocateHost
 )
 
 // terminalPage reports whether the window shows the panes of a workspace rather
@@ -3258,6 +3261,14 @@ func (state *State) paintHostListTable(canvas *gfx.Canvas, treeBounds gfx.Rect) 
 	viewport := list.area.Rect()
 	list.viewport = viewport
 	if state.hostRevealID != 0 {
+		if row := state.hostListRowIndex(state.hostRevealID); row >= 0 {
+			// Ask for the row after the tree declared the rows a cleared search
+			// or filter brought back: a request made before the declaration is
+			// clamped to the shorter content the list had before. The frame
+			// request carries the scroll to the paint that can apply it.
+			list.tree.ScrollIntoView(row)
+			canvas.RequestFrame()
+		}
 		state.focusHostListRow(canvas, state.hostRevealID)
 		state.hostRevealID = 0
 	}
@@ -3833,6 +3844,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconContainerd:          icons.Containerd,
 	iconCodeXml:             icons.CodeXml,
 	iconTags:                icons.Tags,
+	iconLocateHost:          icons.LocateFixed,
 }
 
 func paintIcon(canvas *gfx.Canvas, kind uint8, bounds gfx.Rect, foreground gfx.Color) {

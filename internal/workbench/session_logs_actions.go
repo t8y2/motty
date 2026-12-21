@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/vivaui/viva/text"
 	"motty/internal/i18n"
 	"motty/internal/sessionlog"
 )
@@ -92,17 +91,8 @@ func (state *State) locateSessionLogHost(id string) {
 		return
 	}
 	if host, ok := state.sessionLogHost(record); ok {
-		state.selectedHostID = host.ID
-		state.hostSelections = nil
-		state.search = text.Editor{}
-		state.syncVisible()
-		for i := range state.hostGroups {
-			if hostGroupWithin(strings.TrimSpace(host.Group), state.hostGroups[i].Name) {
-				state.hostGroups[i].Expanded = true
-			}
-		}
-		state.setHostFilter(false, "")
-		state.hostRevealID = host.ID
+		state.locateHostOnHostsPage(host)
+		return
 	}
 	state.setActiveSection(sectionHosts)
 	state.save()
