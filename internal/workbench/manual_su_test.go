@@ -15,7 +15,7 @@ import (
 type suProbe struct{ Connection }
 
 func (suProbe) ProbeUserShell(context.Context, string) string { return "/bin/bash" }
-func (suProbe) UploadIntegration(context.Context, string, string, string) (string, error) {
+func (suProbe) UploadIntegration(context.Context, string, string, string, [][]byte) (string, error) {
 	panic("a manual user switch must not source a file uploaded by the login user")
 }
 

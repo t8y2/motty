@@ -13,6 +13,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/multiselect"
 )
 
 // The protocol part of the host dialog: which way the host is reached, and for
@@ -1049,7 +1050,8 @@ func (state *State) sshAdvancedRowsHeight() float32 {
 		height += state.editor.form.algoPicker.height()
 	}
 	if !state.editor.bootTerminal() {
-		height += loginCommandAreaHeight // SetEnv above the keyboard choices
+		height += loginCommandAreaHeight // SetEnv above shell profiles and keyboard choices
+		height += hostFormRowHeight
 	}
 	if state.editor.loginPasswordShown() {
 		height += hostFormRowHeight
@@ -1206,8 +1208,8 @@ type hostVNCRowsBody struct {
 
 // hostAlgoRowsBody is where the SSH algorithm rows put each control.
 type hostAlgoRowsBody struct {
-	algo, custom, login, loginPrompt, loginPolicy, loginPassword, backspace ui.Box
-	identitiesOnlyHelp, agentHelp, shareTabsHelp                            ui.Box
+	algo, custom, login, loginPrompt, loginPolicy, loginPassword, backspace, shellProfiles ui.Box
+	identitiesOnlyHelp, agentHelp, shareTabsHelp, shellProfilesHelp                        ui.Box
 }
 
 type hostOTPRowsBody struct {
@@ -1226,6 +1228,15 @@ func (state *State) paintAlgorithmRows(canvas *gfx.Canvas) {
 	}
 	if !form.algoBootTerminal {
 		state.paintHelpIcon(canvas, hitDialogShareTabsHelp, m.ShareTabsNote, b.shareTabsHelp.Rect())
+		state.paintHelpIcon(canvas, hitDialogShellProfileHelp, state.messages.ShellProfiles.HostFieldNote, b.shellProfilesHelp.Rect())
+		if !form.algoShellProfilesDisabled {
+			state.rememberHostPageSelect(canvas, b.shellProfiles, hitDialogShellProfiles)
+			for _, hit := range canvas.Hits() {
+				if hit.ID.Scope() == hitDialogShellProfileRemoves && !hit.Offscreen && hit.Bounds.Width > 0 {
+					state.rememberHostControl(hit.ID, hit.Bounds)
+				}
+			}
+		}
 	}
 	if form.algoAuthAutomatic {
 		state.paintHelpIcon(canvas, hitDialogIdentitiesOnlyHelp, m.IdentitiesOnlyNote, b.identitiesOnlyHelp.Rect())
@@ -1243,6 +1254,7 @@ func (state *State) declareHostAlgoRows() {
 	b := &editor.form.algoBody
 	*b = hostAlgoRowsBody{}
 	form.algoBootTerminal = editor.bootTerminal()
+	form.algoShellProfilesDisabled = editor.interactiveOnly || editor.deviceConsole
 	form.algoAuthAutomatic = editor.auth == authAutomatic
 	customMode := editor.form.algoLayout == algoCustom
 	rowHeight := float32(hostFormRowHeight)
@@ -1277,6 +1289,25 @@ func (state *State) declareHostAlgoRows() {
 		if !editor.bootTerminal() {
 			slot := ui.Slot().Height(loginCommandAreaHeight)
 			state.declareHostTextAreaField(slot, &form.fieldSetEnv, hitDialogSetEnv, &editor.setEnv, m.SetEnvField, m.SetEnvPlaceholder, loginCommandAreaHeight)
+			sm := state.messages.ShellProfiles
+			theme := ui.PageTheme()
+			tm := theme.Metrics
+			ui.Column().FillWidth().Height(rowHeight).PadSides(0, 0, dialogRowGap, 0).Gap(tm.GapItem / 2).Children(func() {
+				ui.Row().Height(tm.FontSizeM + 4).Gap(6).Items(ui.Center).Children(func() {
+					ui.Text(sm.HostFieldLabel).FontSize(tm.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).LineHeight(tm.FontSizeM + 4)
+					b.shellProfilesHelp = ui.Slot().Size(16, 16).Shrink(0)
+				})
+				state.ensureHostShellProfilePicker()
+				placeholder := sm.HostFieldPlaceholder
+				if len(state.shellProfiles) == 0 {
+					placeholder = sm.HostFieldEmpty
+				}
+				b.shellProfiles = editor.shellProfilePicker.View(multiselect.Spec{
+					Label: sm.HostFieldLabel, Placeholder: placeholder,
+					EmptyLabel: sm.HostFieldEmpty, CreatePrefix: sm.HostFieldCreate,
+					Options: hitDialogShellProfileOptions, Removes: hitDialogShellProfileRemoves,
+				}).FillWidth().Disabled(form.algoShellProfilesDisabled)
+			})
 			ui.Row().FillWidth().Height(rowHeight).Gap(metrics.GapItem).Children(func() {
 				ui.Column().Basis(0).Grow(1).Children(func() {
 					b.backspace = state.declareHostBackspaceChoice()

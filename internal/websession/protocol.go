@@ -63,20 +63,25 @@ func (e *WireError) Error() string {
 
 // Error code names. They are part of the wire protocol.
 const (
-	errCanceled         = "canceled"
-	errHostKeyRejected  = "host_key_rejected"
-	errHostKeyChanged   = "host_key_changed"
-	errAuthFailed       = "auth_failed"
-	errDisconnected     = "disconnected"
-	errKeepAliveTimeout = "keepalive_timeout"
-	errHandshakeTimeout = "handshake_timeout"
-	errTooManyAuth      = "too_many_auth_attempts"
-	errInteractiveOnly  = "interactive_only"
-	errCommandTooLarge  = "command_output_too_large"
-	errEOF              = "io_eof"
-	errNotExist         = "os_not_exist"
-	errPermission       = "os_permission"
-	errExist            = "os_exist"
+	errCanceled               = "canceled"
+	errHostKeyRejected        = "host_key_rejected"
+	errHostKeyChanged         = "host_key_changed"
+	errAuthFailed             = "auth_failed"
+	errDisconnected           = "disconnected"
+	errKeepAliveTimeout       = "keepalive_timeout"
+	errHandshakeTimeout       = "handshake_timeout"
+	errTooManyAuth            = "too_many_auth_attempts"
+	errInteractiveOnly        = "interactive_only"
+	errCommandTooLarge        = "command_output_too_large"
+	errCommandRefused         = "command_refused"
+	errIntegrationUnavailable = "integration_unavailable"
+	errIntegrationUnsupported = "integration_unsupported"
+	errUserRCTooLarge         = "user_rc_too_large"
+	errUserRCInvalid          = "user_rc_invalid"
+	errEOF                    = "io_eof"
+	errNotExist               = "os_not_exist"
+	errPermission             = "os_permission"
+	errExist                  = "os_exist"
 )
 
 // SentinelForKind returns the sshconn error a wire error kind stands for.
@@ -102,6 +107,16 @@ func SentinelForKind(kind string) error {
 		return sshconnInteractiveOnly
 	case errCommandTooLarge:
 		return sshconnCommandOutputTooLarge
+	case errCommandRefused:
+		return sshconnCommandRefused
+	case errIntegrationUnavailable:
+		return sshconnIntegrationUnavailable
+	case errIntegrationUnsupported:
+		return sshconnIntegrationUnsupported
+	case errUserRCTooLarge:
+		return sshconnUserRCTooLarge
+	case errUserRCInvalid:
+		return sshconnUserRCInvalid
 	case errEOF:
 		return io.EOF
 	case errNotExist:

@@ -28,7 +28,7 @@ func (p stalledShellProbe) ProbeShellResult(ctx context.Context) (string, shellk
 	return "", shellkind.Unknown, ctx.Err()
 }
 
-func (stalledShellProbe) UploadIntegration(context.Context, string, string, string) (string, error) {
+func (stalledShellProbe) UploadIntegration(context.Context, string, string, string, [][]byte) (string, error) {
 	panic("cannot upload without a shell path")
 }
 

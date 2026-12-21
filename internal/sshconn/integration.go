@@ -1,9 +1,12 @@
 package sshconn
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"path"
+	"slices"
+	"strconv"
 	"strings"
 
 	"motty/internal/shellkind"
@@ -33,6 +36,23 @@ var ErrIntegrationUnavailable = errors.New("sshconn: shell integration needs a c
 // Zsh). It is distinct from ErrIntegrationUnavailable: the server permits
 // command sessions, the shell itself is what the integration does not cover.
 var ErrIntegrationUnsupported = errors.New("sshconn: shell does not support integration")
+
+// MaxUserRCSize bounds the combined user shell profile scripts uploaded
+// alongside the shell integration so login injection and hot reload stay fast
+// and bounded.
+const MaxUserRCSize = 128 << 10
+
+// MaxUserRCUploadSize bounds the complete uploaded user-rc batch including
+// Motty's own MOTTY_HOST_* context exports and trailing newlines so a single
+// MaxUserRCSize user script still uploads cleanly.
+const MaxUserRCUploadSize = MaxUserRCSize + 4<<10
+
+// ErrUserRCTooLarge reports that the combined user shell scripts exceed MaxUserRCSize.
+var ErrUserRCTooLarge = errors.New("sshconn: user rc payload exceeds size limit")
+
+// ErrUserRCInvalid reports that a user shell script contains null bytes and
+// cannot be sourced as a shell script.
+var ErrUserRCInvalid = errors.New("sshconn: user rc payload contains null bytes")
 
 // ProbeShell learns the server's login shell over a command session. It must be
 // called only after the interactive shell session is open: on the first session
@@ -171,6 +191,32 @@ func IntegrationReadyMarker(token string) []byte {
 	return []byte("\x1b]7777;motty-ready;" + token + "\x07")
 }
 
+// IntegrationRCFailMarker is printed before the ready marker when the uploaded
+// user rc files could not be read by the running shell (a different user after
+// su, or a removed temporary directory), so nothing was sourced.
+func IntegrationRCFailMarker(token string) []byte {
+	return []byte("\x1b]7777;motty-rc-fail;" + token + "\x07")
+}
+
+// IntegrationCleanupCommand returns the remote shell command that removes the
+// temporary directory created for an activation line when the running shell
+// could not delete it (for example after su to another user).
+func IntegrationCleanupCommand(activationLine string) string {
+	_, rest, ok := strings.Cut(activationLine, "\n_motty_d=")
+	if !ok {
+		return ""
+	}
+	quotedDir, _, ok := strings.Cut(rest, `; if [ -r "$_motty_d/load" ]; then `)
+	if !ok || !strings.HasPrefix(quotedDir, "'/") || !strings.HasSuffix(quotedDir, "'") {
+		return ""
+	}
+	dir := strings.ReplaceAll(quotedDir[1:len(quotedDir)-1], `'\''`, `'`)
+	if !validStartDirectory(dir) || !strings.HasPrefix(path.Base(dir), "motty-shell.") || shellQuote(dir) != quotedDir {
+		return ""
+	}
+	return "command rm -rf -- " + shellQuote(dir)
+}
+
 // integrationSuffix binds an OSC 133 report to the shell this connection
 // started. The terminal parser accepts a report only with this suffix.
 const integrationSuffix = ";motty="
@@ -182,23 +228,27 @@ func IntegrationCommandStartMarker(token string) []byte {
 	return []byte("\x1b]133;C" + integrationSuffix + token + "\x07")
 }
 
-// UploadIntegration writes the shell integration to a private temporary file
-// on the server and returns the short line that activates it in the running
-// shell. The file goes over a command session, not the pty: a terminal's
-// canonical input buffer is a few kilobytes, and a script typed into it would
-// be truncated. The activation line is small enough for the pty and is history
-// guarded:
+// UploadIntegration writes the shell integration (and optional user rc scripts)
+// to private temporary files on the server and returns the short line that
+// activates them in the running shell. The files go over a command session, not
+// the pty: a terminal's canonical input buffer is a few kilobytes, and a script
+// typed into it would be truncated. The activation line is small enough for the
+// pty and is history guarded:
 //
 //   - Bash turns history off before sourcing the file, restores it afterwards
 //     and removes the one line Bash recorded before the guard ran.
 //   - Zsh pushes an anonymous history list and pops it after the file.
 //
 // The file starts the shell in directory when it names an existing absolute
-// path, and removes itself in the activation line.
-func (conn *Conn) UploadIntegration(ctx context.Context, shellPath, token, directory string) (string, error) {
+// path, and removes the temporary directory in the activation line.
+func (conn *Conn) UploadIntegration(ctx context.Context, shellPath, token, directory string, userScripts [][]byte) (string, error) {
 	name := path.Base(shellPath)
 	if !validIntegrationToken(token) || (name != "bash" && name != "zsh") {
 		return "", ErrIntegrationUnsupported
+	}
+	scripts, err := normalizeUserScripts(userScripts)
+	if err != nil {
+		return "", err
 	}
 	start := ""
 	if validStartDirectory(directory) {
@@ -213,12 +263,115 @@ func (conn *Conn) UploadIntegration(ctx context.Context, shellPath, token, direc
 	}
 	body = strings.ReplaceAll(body, "__MOTTY_INPUT_TOKEN__", token)
 	body = strings.ReplaceAll(body, "__MOTTY_SUFFIX__", integrationSuffix+token)
-	// One command: create a private directory, print its path, and write the
-	// script from stdin. The path is the only output.
-	upload := `d=$(mktemp -d "${TMPDIR:-/tmp}/motty-shell.XXXXXXXX") || exit 1; chmod 700 "$d"; printf '%s\n' "$d"; umask 077; cat > "$d/init"`
+	return conn.uploadAndActivate(ctx, name, token, body, scripts)
+}
+
+// UploadUserRC writes user rc scripts and a minimal post-reload hook fixup to a
+// private temporary directory on the server and returns the short line that
+// reloads them inside an already-integrated Bash or Zsh session without
+// reinstalling the full shell integration hooks.
+func (conn *Conn) UploadUserRC(ctx context.Context, shellPath, token string, userScripts [][]byte) (string, error) {
+	name := path.Base(shellPath)
+	if !validIntegrationToken(token) || (name != "bash" && name != "zsh") {
+		return "", ErrIntegrationUnsupported
+	}
+	scripts, err := normalizeUserScripts(userScripts)
+	if err != nil {
+		return "", err
+	}
+	if len(scripts) == 0 {
+		return "", nil
+	}
+	post := strings.ReplaceAll(userRCPostScript(name), "__MOTTY_SUFFIX__", integrationSuffix+token)
+	return conn.uploadAndActivate(ctx, name, token, post, scripts)
+}
+
+func normalizeUserScripts(scripts [][]byte) ([][]byte, error) {
+	var out [][]byte
+	total := 0
+	for _, raw := range scripts {
+		if len(raw) == 0 {
+			continue
+		}
+		if bytes.IndexByte(raw, 0) >= 0 {
+			return nil, ErrUserRCInvalid
+		}
+		norm := bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
+		if norm[len(norm)-1] != '\n' {
+			norm = append(bytes.Clone(norm), '\n')
+		}
+		total += len(norm)
+		if total > MaxUserRCUploadSize {
+			return nil, ErrUserRCTooLarge
+		}
+		out = append(out, norm)
+	}
+	return out, nil
+}
+
+func buildMultiScriptUpload(initBody string, scripts [][]byte) (string, []byte, []string) {
+	if len(scripts) == 0 {
+		upload := `d=$(mktemp -d "${TMPDIR:-/tmp}/motty-shell.XXXXXXXX") || exit 1; chmod 700 "$d"; printf '%s\n' "$d"; umask 077; cat > "$d/init"`
+		return upload, []byte(initBody), nil
+	}
+	var cmd strings.Builder
+	cmd.WriteString("d=$(mktemp -d \"${TMPDIR:-/tmp}/motty-shell.XXXXXXXX\") || exit 1\n")
+	cmd.WriteString("chmod 700 \"$d\"\n")
+	cmd.WriteString("umask 077\n")
+	delim := "MOTTY_INIT_EOF"
+	for strings.Contains(initBody, delim) {
+		delim += "_"
+	}
+	cmd.WriteString("cat > \"$d/init\" <<'")
+	cmd.WriteString(delim)
+	cmd.WriteString("' || { command rm -rf -- \"$d\"; exit 1; }\n")
+	cmd.WriteString(strings.TrimRight(initBody, "\n"))
+	cmd.WriteByte('\n')
+	cmd.WriteString(delim)
+	cmd.WriteByte('\n')
+	files := make([]string, len(scripts))
+	for i := range scripts {
+		files[i] = "rc_" + strconv.Itoa(i)
+	}
+	var stdin []byte
+	if len(scripts) == 1 {
+		cmd.WriteString("cat > \"$d/rc_0\" || { command rm -rf -- \"$d\"; exit 1; }\n")
+		stdin = scripts[0]
+	} else {
+		sep := "___MOTTY_RC_SPLIT___"
+		for slices.ContainsFunc(scripts, func(s []byte) bool { return bytes.Contains(s, []byte(sep)) }) {
+			sep += "_"
+		}
+		var buf bytes.Buffer
+		for i, s := range scripts {
+			if i > 0 {
+				buf.WriteString(sep)
+				buf.WriteByte('\n')
+			}
+			buf.Write(s)
+		}
+		stdin = buf.Bytes()
+		cmd.WriteString("awk -v d=\"$d\" -v sep='")
+		cmd.WriteString(sep)
+		cmd.WriteString("' 'BEGIN{n=0;f=d\"/rc_0\"} $0==sep{close(f);n++;f=d\"/rc_\"n;next} {print > f}' || { command rm -rf -- \"$d\"; exit 1; }\n")
+	}
+	cmd.WriteString("cat > \"$d/load\" <<'MOTTY_LOAD_EOF' || { command rm -rf -- \"$d\"; exit 1; }\n")
+	for _, rc := range files {
+		cmd.WriteString(". \"$_motty_d/")
+		cmd.WriteString(rc)
+		cmd.WriteString("\"\n")
+	}
+	cmd.WriteString(". \"$_motty_d/init\"\n")
+	cmd.WriteString("MOTTY_LOAD_EOF\n")
+	cmd.WriteString("printf '%s\\n' \"$d\"")
+	return cmd.String(), stdin, files
+}
+
+func (conn *Conn) uploadAndActivate(ctx context.Context, name, token, initBody string, scripts [][]byte) (string, error) {
+	upload, input, rcFiles := buildMultiScriptUpload(initBody, scripts)
 	probes := conn.probeState()
 	probes.begin()
-	output, err := conn.RunCommandInput(ctx, upload, []byte(body), 4096)
+	output, err := conn.RunCommandInput(ctx, upload, input, 4096)
 	conn.endProbeCommand(probeOutcome(ctx, conn.ctx, err))
 	if err != nil {
 		return "", err
@@ -227,7 +380,120 @@ func (conn *Conn) UploadIntegration(ctx context.Context, shellPath, token, direc
 	if !validStartDirectory(dir) {
 		return "", errors.New("sshconn: integration upload returned no directory")
 	}
-	return integrationActivation(name, token, dir+"/init", dir), nil
+	return integrationActivation(name, token, dir+"/init", rcFiles, dir), nil
+}
+
+func userRCPostScript(name string) string {
+	switch name {
+	case "bash":
+		return `case $- in *a*) _motty_ae=1; set +a ;; *) _motty_ae= ;; esac
+if declare -F __motty_report >/dev/null 2>&1; then
+    _motty_pc_flags=$(declare -p PROMPT_COMMAND 2>/dev/null)
+    _motty_pc_flags=${_motty_pc_flags#declare -}
+    _motty_pc_flags=${_motty_pc_flags%% *}
+    _motty_ps1_flags=$(declare -p PS1 2>/dev/null)
+    _motty_ps1_flags=${_motty_ps1_flags#declare -}
+    _motty_ps1_flags=${_motty_ps1_flags%% *}
+    _motty_rep='${_motty_active:+__motty_report}'
+    _motty_arm_pat='${_motty_active:+__motty_arm}'
+    if [[ $_motty_pc_flags != *r* ]]; then
+        case $(declare -p PROMPT_COMMAND 2>/dev/null) in
+            'declare -a '*)
+                _motty_pc_new=()
+                for _motty_pc_item in "${PROMPT_COMMAND[@]}"; do
+                    case $_motty_pc_item in
+                        '${_motty_active:+__motty_command_finished}'|'${_motty_active:+__motty_report}') ;;
+                        *) _motty_pc_new+=("$_motty_pc_item") ;;
+                    esac
+                done
+                PROMPT_COMMAND=('${_motty_active:+__motty_command_finished}' "${_motty_pc_new[@]}" '${_motty_active:+__motty_report}')
+                unset _motty_pc_new _motty_pc_item
+                ;;
+            *)
+                case ${PROMPT_COMMAND-} in
+                    *"$_motty_rep"|*"$_motty_rep"$'\n'"$_motty_arm_pat") ;;
+                    *__motty_report*)
+                        PROMPT_COMMAND=${PROMPT_COMMAND//"$_motty_rep"/:}
+                        PROMPT_COMMAND=${PROMPT_COMMAND}$'\n'"$_motty_rep"
+                        ;;
+                    *)
+                        PROMPT_COMMAND='${_motty_active:+__motty_command_finished}'$'\n'${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}"$_motty_rep"
+                        ;;
+                esac
+                ;;
+        esac
+    elif [[ $_motty_ps1_flags != *r* ]]; then
+        case $PS1 in
+            *__motty_report*) ;;
+            *) PS1='\[$(__motty_command_finished; __motty_report)\]'$PS1$_motty_prompt_marker ;;
+        esac
+    fi
+    # Put back the command-start report a profile may have dropped: PS0 on Bash
+    # 4.4+, or the DEBUG-trap arming entries in PROMPT_COMMAND before that.
+    if declare -F __motty_arm >/dev/null 2>&1; then
+        if [[ $_motty_pc_flags != *r* && $(declare -p PROMPT_COMMAND 2>/dev/null) != 'declare -a '* ]]; then
+            case ${PROMPT_COMMAND-} in
+                *"$_motty_arm_pat") ;;
+                *__motty_arm*)
+                    PROMPT_COMMAND=${PROMPT_COMMAND//"$_motty_arm_pat"/:}
+                    PROMPT_COMMAND=${PROMPT_COMMAND}$'\n'"$_motty_arm_pat"
+                    ;;
+                *)
+                    PROMPT_COMMAND='${_motty_active:+__motty_disarm}'$'\n'${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}"$_motty_arm_pat"
+                    ;;
+            esac
+        fi
+    elif (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
+        case ${PS0-} in
+            *$'\e]133;C__MOTTY_SUFFIX__\a'*) ;;
+            *) PS0=$'\e]133;C__MOTTY_SUFFIX__\a'${PS0-} ;;
+        esac
+    fi
+    unset _motty_pc_flags _motty_ps1_flags _motty_rep _motty_arm_pat
+fi
+if [[ -n ${_motty_first_prompt_erase-} ]]; then
+    PS1=${PS1/"$_motty_first_prompt_erase"/}
+fi
+` + firstPromptEraseBash + `
+[[ -z $_motty_ae ]] || set -a
+unset _motty_ae
+`
+	case "zsh":
+		return `case $- in *a*) _motty_ae=1; set +a ;; *) _motty_ae= ;; esac
+typeset -ga precmd_functions preexec_functions
+# A profile that redefines precmd drops the command-finished report: wrap the
+# new one the way the full integration does, but never wrap our own wrapper.
+if (( $+functions[__motty_command_finished] )); then
+    if (( ! $+functions[precmd] )); then
+        precmd() { __motty_command_finished; return 0; }
+    elif [[ ${functions[precmd]} != *__motty_command_finished* ]]; then
+        functions -c precmd __motty_user_precmd
+        precmd() { __motty_command_finished; __motty_user_precmd; }
+    fi
+fi
+for _motty_hook in __motty_report __motty_zsh_suggestion_color __motty_prompt_sp; do
+    if (( $+functions[$_motty_hook] )); then
+        precmd_functions=(${precmd_functions:#$_motty_hook} $_motty_hook)
+    fi
+done
+unset _motty_hook
+if (( $+functions[__motty_command_start] )); then
+    preexec_functions=(__motty_command_start ${preexec_functions:#__motty_command_start})
+fi
+if [[ -n ${_motty_first_prompt_erase-} ]]; then
+    PS1=${PS1/"$_motty_first_prompt_erase"/}
+fi
+if [[ -n ${_motty_prompt_sp_restore-} ]]; then
+    unset _motty_prompt_sp_restore
+    [[ -n ${_motty_prompt_sp_was-} ]] && setopt PROMPT_SP
+    unset _motty_prompt_sp_was
+fi
+` + firstPromptEraseZsh + `
+[[ -z $_motty_ae ]] || set -a
+unset _motty_ae
+`
+	}
+	return ""
 }
 
 // integrationEchoTag starts the activation line, after its leading space. The
@@ -246,14 +512,27 @@ func IntegrationEchoTag(token string) []byte { return []byte(integrationEchoTag 
 // history guard, so restoring history can never record it. The cleanup names
 // rm through command: the line runs in the user's shell, where an alias or a
 // function named rm would otherwise stand in for deleting the private
-// directory (issue #1814).
-func integrationActivation(name, token, file, dir string) string {
+// directory (issue #1814). Each rcFile is sourced before init so a return inside
+// one profile never skips later profiles or Motty's integration, and any user
+// PROMPT_COMMAND/precmd/PS1 changes are wrapped cleanly.
+func integrationActivation(name, token, initFile string, rcFiles []string, dir string) string {
 	ready := "printf '\\033]7777;motty-ready;" + token + "\\007'"
 	// One line, read while history is off: sourcing, cleanup, dropping the one
 	// guard line the shell recorded, restoring the user's history, and the ready
 	// marker. Bash may prompt between physical lines, so keeping the install on
 	// one line leaves at most one prompt before the marker.
-	install := ". " + shellQuote(file) + "; command rm -rf -- " + shellQuote(dir)
+	install := ". " + shellQuote(initFile) + "; command rm -rf -- " + shellQuote(dir)
+	if len(rcFiles) > 0 {
+		// A shell that cannot read the files (another user after su, or a
+		// removed directory) sources nothing; say so before the ready marker
+		// instead of letting the reload look successful. Keep the activation line
+		// constant-length by delegating the per-file source list to $d/load so
+		// macOS's 1024-byte PTY canonical buffer never truncates it.
+		quotedDir := shellQuote(dir)
+		install = "_motty_d=" + quotedDir +
+			`; if [ -r "$_motty_d/load" ]; then . "$_motty_d/load"; else _motty_rc_fail=1; fi; command rm -rf -- ` + quotedDir +
+			` 2>/dev/null; if [ -n "${_motty_rc_fail-}" ]; then printf '\033]7777;motty-rc-fail;` + token + `\007'; fi; unset _motty_rc_fail _motty_d`
+	}
 	// The tag is a no-op command whose only purpose is the echo above; it runs
 	// before the history guard, under the same first line.
 	tag := integrationEchoTag + token + "; "

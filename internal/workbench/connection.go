@@ -808,6 +808,7 @@ const (
 	modalLocalProxy
 	modalCredential
 	modalProxyProfile
+	modalShellProfile
 	modalPasteReview
 	modalThemeEditor
 	modalAgentHosts
@@ -2056,7 +2057,7 @@ func (state *State) closeModal() {
 	// A dialog the manage list opened (a profile's, a tag's form or delete)
 	// shows the list again; the list itself closing does not.
 	returnToManage := state.settingsManage.returning && state.modal != modalSettingsManage &&
-		(state.modal == modalProxyProfile || state.modal == modalForm || state.modal == modalDeleteRule)
+		(state.modal == modalProxyProfile || state.modal == modalShellProfile || state.modal == modalForm || state.modal == modalDeleteRule)
 	returnToHost := state.modal == modalCredential && state.credentialReturn != modalNone
 	returnToHostFromVault := state.modal == modalVaultForget && state.secrets.forgetReturn != modalNone
 	if state.modal == modalRuleManager {
@@ -2111,6 +2112,9 @@ func (state *State) closeModal() {
 		// The password does not stay in the form; the test generation does, so a
 		// late result cannot land in the next dialog.
 		state.proxyProfileForm = proxyProfileUI{testRun: state.proxyProfileForm.testRun}
+	}
+	if state.modal == modalShellProfile {
+		state.shellProfileForm = shellProfileUI{}
 	}
 	if state.modal == modalWorkspaceDraft {
 		state.workspaceDraft.reset()

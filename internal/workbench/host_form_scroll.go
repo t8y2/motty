@@ -122,11 +122,12 @@ type hostFormScroll struct {
 	// layoutAdvancedOpen is whether the advanced rows were laid out this frame,
 	// before a page control can change the open state.
 	layoutAdvancedOpen bool
-	// algoBootTerminal and algoAuthAutomatic are the
+	// algoBootTerminal, algoAuthAutomatic and algoShellProfilesDisabled are the
 	// conditions the advanced rows were laid out under, captured before the
 	// connection choice can change the protocol or authentication mid-frame.
-	algoBootTerminal  bool
-	algoAuthAutomatic bool
+	algoBootTerminal          bool
+	algoAuthAutomatic         bool
+	algoShellProfilesDisabled bool
 	// choiceIDs are the last painted option of each page Choice, kept so the
 	// form's tab ring can reach a choice while it lies outside the viewport.
 	choiceIDs hostFormChoiceIDs
@@ -264,7 +265,7 @@ func (state *State) rememberHostChoice(canvas *gfx.Canvas, bounds gfx.Rect, chos
 func (state *State) hostFormPopupOpen() bool {
 	e := &state.editor
 	return e.identityOpen || e.credentialOpen ||
-		e.groupPicker.control.Open || e.tagPicker.control.Open
+		e.groupPicker.control.Open || e.tagPicker.control.Open || e.shellProfiles.Open
 }
 
 // scrollHostForm gives the wheel to the body's page scroll area, whose offset the
@@ -272,6 +273,9 @@ func (state *State) hostFormPopupOpen() bool {
 // its backdrop: a wheel the body cannot use goes nowhere else, and the page's
 // own routing keeps the same event from falling back to the window's handler.
 func (state *State) scrollHostForm(event gfx.ScrollEvent) gfx.EventResult {
+	if state.editor.shellProfiles.Open && state.editor.shellProfilePicker != nil {
+		return gfx.EventResult{Handled: true, Repaint: state.editor.shellProfilePicker.Wheel(event)}
+	}
 	contained := hostFormContains(state.editor.form.viewport, event.X, event.Y)
 	listOpen := state.hostFormPageListOpen() || state.hostFormOwnPickerOpen()
 	if !listOpen && !contained {
@@ -355,6 +359,9 @@ func (state *State) hostFormPageListOpen() bool {
 		if combo := f.encodingBox.ComboState(); combo != nil && combo.GetList().Open {
 			return true
 		}
+	}
+	if state.editor.shellProfiles.Open {
+		return true
 	}
 	return false
 }

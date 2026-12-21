@@ -68,6 +68,8 @@ func recordSyncCategory(kind string) (syncCategory, bool) {
 		return syncCategoryCredentials, true
 	case "proxy-profile":
 		return syncCategorySettings, true
+	case "shell-profile":
+		return syncCategorySettings, true
 	case kindAIProvider, kindAICLIProvider:
 		return syncCategoryAI, true
 	case "bookmark", "highlight", "autofill", "trigger":
