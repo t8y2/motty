@@ -1483,6 +1483,7 @@ type ToolsMessages struct {
 	BgErrTooManyPixels                string
 	BgErrFormat                       string
 	TabMoveBusy                       string
+	OTPSection                        string
 	OTPField                          string
 	OTPPlaceholder                    string
 	OTPSavedPlaceholder               string
@@ -1526,6 +1527,7 @@ type ToolsMessages struct {
 	OTPKeep                           string
 	ErrOTPInvalid                     string
 	AppendTOTP                        string
+	AppendTOTPNote                    string
 	PasswordTOTPInputHint             string
 	ErrPasswordTOTPRequired           string
 	ErrOTPNoVault                     string

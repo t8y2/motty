@@ -1,0 +1,28 @@
+# lang: zh-CN
+# Settings search finds rows it used to miss and opens them ringed. Run:
+#   python3 tools/headless_drive.py --build "$(mktemp -d)" tools/e2e/settings_search_coverage_shot.txt
+# Writes the results for 显示延迟 and the Terminal page opened on it.
+resize 1280 800
+click "本地终端"
+settle 800
+click id:shell/window-settings
+settle 800
+click id:settings-search/settings-search
+type 显示延迟
+settle 600
+expect no-text "没有匹配"
+shot /tmp/settings-search-results.png
+key enter
+settle 600
+expect state id:settings-nav/settings-category/#2 selected
+expect text "显示延迟"
+shot /tmp/settings-search-opened.png
+click id:settings-search/settings-search
+type 清除全部
+settle 600
+expect no-text "没有匹配"
+key enter
+settle 600
+expect state id:settings-nav/settings-category/#5 selected
+shot /tmp/settings-search-clear.png
+layout

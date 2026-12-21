@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"motty/internal/sqlitefile"
 )
 
 // schemaVersion is the schema this build writes. A file with a newer one is
@@ -67,7 +69,7 @@ type Store struct {
 }
 
 // Open opens or creates the session log at path. The parent directory is
-// created 0700 and a new database file 0600; an existing file keeps its mode.
+// created 0700 and a new database file 0600; an existing file is also made private.
 // The database uses one connection, a busy timeout, the rollback journal (so no
 // side files appear) and secure_delete. A missing path, a corrupt file, a read-only file or a file from a newer build returns
 // an error; callers keep working without logging.
@@ -84,17 +86,10 @@ func OpenWithClock(path string, now func() time.Time) (*Store, error) {
 	if path == "" {
 		return nil, errors.New("sessionlog: bad database path")
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, fmt.Errorf("sessionlog: create directory: %w", err)
+	if err := sqlitefile.Prepare(path); err != nil {
+		return nil, fmt.Errorf("sessionlog: prepare database: %w", err)
 	}
-	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("sessionlog: open database: %w", err)
-	}
-	if err := file.Close(); err != nil {
-		return nil, fmt.Errorf("sessionlog: open database: %w", err)
-	}
-	// A file that was already there keeps its mode through OpenFile; the journal
+	// An existing file keeps its mode through Prepare; the journal
 	// is private, so tighten it here rather than leaving a copied file readable.
 	if err := os.Chmod(path, 0o600); err != nil {
 		return nil, fmt.Errorf("sessionlog: protect database: %w", err)

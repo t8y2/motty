@@ -264,7 +264,7 @@ func TestTransferCenterFinishedTime(t *testing.T) {
 	}
 	entry.owner = &sftpView{}
 	entry.snapshot.Retryable = true
-	entry.snapshot.Error = sftpclient.ErrDestinationExists.Error()
+	entry.snapshot.Conflict = sftpclient.DestinationExists
 	for _, phase := range []sftpclient.TransferState{
 		sftpclient.TransferFailed, sftpclient.TransferQueued, sftpclient.TransferPaused, sftpclient.TransferRunning,
 	} {

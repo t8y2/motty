@@ -51,15 +51,48 @@ var (
 	ErrInterrupted = errors.New("sftp: connection interrupted the transfer")
 )
 
+// DestinationConflict records which decision is pending for this attempt.
+type DestinationConflict uint8
+
+const (
+	NoConflict DestinationConflict = iota
+	DestinationExists
+	DestinationChanged
+	DestinationRemoved
+)
+
 type ConflictError struct {
+	kind                DestinationConflict
 	Path                string
 	source, destination os.FileInfo
+	downloadTarget      *DownloadTarget
 }
 
 func (err *ConflictError) Error() string {
+	switch err.kind {
+	case DestinationChanged:
+		return "sftp: destination changed: " + err.Path
+	case DestinationRemoved:
+		return "sftp: destination removed: " + err.Path
+	}
 	return fmt.Sprintf("%s: %s", ErrDestinationExists, err.Path)
 }
-func (err *ConflictError) Is(target error) bool { return target == ErrDestinationExists }
+
+func (err *ConflictError) Is(target error) bool {
+	return target == ErrDestinationExists && err.kind != DestinationRemoved
+}
+
+// DestinationConflictOf also recognizes backends that only return the
+// destination-exists sentinel, without a path or file details.
+func DestinationConflictOf(err error) DestinationConflict {
+	if conflict, ok := errors.AsType[*ConflictError](err); ok && conflict.kind != NoConflict {
+		return conflict.kind
+	}
+	if errors.Is(err, ErrDestinationExists) {
+		return DestinationExists
+	}
+	return NoConflict
+}
 
 func (err *ConflictError) uploadDetails() *UploadConflictDetails {
 	if err.source == nil || err.destination == nil || !err.source.Mode().IsRegular() || !err.destination.Mode().IsRegular() {
@@ -168,6 +201,7 @@ type TransferSnapshot struct {
 	Destination string
 	Recursive   bool
 	State       TransferState
+	Conflict    DestinationConflict
 	FilesDone   int
 	FilesTotal  int
 	Files       *TransferFiles // regular files of this folder transfer attempt
@@ -182,6 +216,8 @@ type TransferSnapshot struct {
 	// keepBothBase is the original conflicting path, even after Destination
 	// starts showing the numbered copy. A reconnect must keep that choice.
 	keepBothBase string
+	// A reconnect must retain the destination the user agreed to replace.
+	downloadTarget *DownloadTarget
 	// BytesPerSecond is the recent speed of a running transfer, smoothed; zero
 	// until there is something to measure and while paused.
 	BytesPerSecond int64
@@ -335,6 +371,7 @@ type request struct {
 	utf8BOM        bool
 	recursive      bool
 	policy         ExistingPolicy
+	downloadTarget *DownloadTarget
 	isolatedUpload bool
 	contentParents bool
 	// limit is how many bytes a document read may return; the caller sizes it
@@ -396,9 +433,8 @@ type transferRecord struct {
 	// closes the worker. The goroutine that was running the transfer finishes
 	// without overwriting the state, so a new worker can continue it.
 	interrupted bool
-	// conflict marks a failure that needs the user's overwrite decision. Such a
-	// failure is not turned into an interrupted transfer.
-	conflict bool
+	// The target shown in the pending prompt. Only explicit approval adopts it.
+	conflictTarget *DownloadTarget
 	// source is the live subsystem of a remote copy, so a cancel can close the
 	// read it is waiting on. It is nil for every other operation, and for a
 	// remote copy between attempts.
@@ -621,6 +657,27 @@ func (worker *Worker) QueueDownload(remotePath, localPath string, recursive bool
 		operation: OperationDownload, remote: remotePath, local: localPath,
 		recursive: recursive, policy: policy,
 	})
+}
+
+// QueuePickedDownload binds a single-file download to the local file shown
+// in the conflict prompt, or to an unused name for a new or numbered copy.
+func (worker *Worker) QueuePickedDownload(remotePath, localPath string, policy ExistingPolicy, target *DownloadTarget) (uint64, bool) {
+	if target == nil {
+		return 0, false
+	}
+	return worker.enqueueTransfer(request{
+		operation: OperationDownload, remote: remotePath, local: localPath,
+		policy: policy, downloadTarget: target,
+	})
+}
+
+// ContinueDownload keeps an interrupted download's original destination
+// check when its partial file is resumed by a new worker.
+func (worker *Worker) ContinueDownload(snapshot TransferSnapshot) (uint64, bool) {
+	if snapshot.downloadTarget != nil {
+		return worker.QueuePickedDownload(snapshot.Source, snapshot.Destination, ExistingResume, snapshot.downloadTarget)
+	}
+	return worker.QueueDownload(snapshot.Source, snapshot.Destination, snapshot.Recursive, ExistingResume)
 }
 
 func (worker *Worker) QueueUpload(localPath, remotePath string, recursive bool, policy ExistingPolicy) (uint64, bool) {
@@ -1018,7 +1075,8 @@ func (worker *Worker) enqueueTransfer(next request) (uint64, bool) {
 		snapshot: TransferSnapshot{
 			ID: next.id, Operation: next.operation, Source: source,
 			Destination: destination, Recursive: next.recursive, State: TransferQueued, keepBothBase: keepBothBase,
-			QueuedAt: worker.clock(), QueueOrder: transferQueueOrder.Add(1),
+			downloadTarget: next.downloadTarget,
+			QueuedAt:       worker.clock(), QueueOrder: transferQueueOrder.Add(1),
 		},
 	})
 	worker.mu.Unlock()
@@ -1520,7 +1578,7 @@ func (worker *Worker) Retry(id uint64, policy ExistingPolicy) bool {
 	}
 	if policy == ExistingKeepBoth {
 		if (record.request.operation != OperationUpload && record.request.operation != OperationRemoteCopy) ||
-			record.request.recursive || (!record.conflict && record.request.operation == OperationUpload && record.snapshot.keepBothBase == "") {
+			record.request.recursive || (record.snapshot.Conflict == NoConflict && record.request.operation == OperationUpload && record.snapshot.keepBothBase == "") {
 			worker.mu.Unlock()
 			return false
 		}
@@ -1531,11 +1589,16 @@ func (worker *Worker) Retry(id uint64, policy ExistingPolicy) bool {
 		record.request.remote = record.snapshot.Destination
 		record.snapshot.keepBothBase = ""
 	}
+	if policy == ExistingReplace && record.conflictTarget != nil {
+		record.request.downloadTarget = record.conflictTarget
+		record.snapshot.downloadTarget = record.conflictTarget
+	}
+	record.conflictTarget = nil
 	record.request.policy = policy
 	record.request.trusted = 0
 	record.request.trustedTotal = 0
 	record.request.trustedModTime = time.Time{}
-	if record.request.operation == OperationDirectCopy && (record.conflict || policy != ExistingFail) {
+	if record.request.operation == OperationDirectCopy && (record.snapshot.Conflict != NoConflict || policy != ExistingFail) {
 		worker.mu.Unlock()
 		return false
 	}
@@ -1567,7 +1630,7 @@ func (worker *Worker) Retry(id uint64, policy ExistingPolicy) bool {
 	record.settled = false
 	record.paused = false
 	record.canceledByUser = false
-	record.conflict = false
+	record.snapshot.Conflict = NoConflict
 	// schedule walks this slice in order. Keep a retry behind tasks that
 	// were already waiting rather than letting its old slot cut the queue.
 	retried := *record
@@ -1653,7 +1716,7 @@ func (worker *Worker) Interrupt() {
 		switch record.snapshot.State {
 		case TransferQueued, TransferRunning, TransferPaused:
 		case TransferFailed:
-			if !record.snapshot.Retryable || record.conflict {
+			if !record.snapshot.Retryable || record.snapshot.Conflict != NoConflict {
 				continue
 			}
 		default:
@@ -1860,16 +1923,19 @@ func (worker *Worker) finishTransfer(id uint64, result Result) {
 			record.snapshot.State = TransferFailed
 			record.snapshot.Error = result.Err.Error()
 			record.snapshot.Retryable = true
-			record.conflict = errors.Is(result.Err, ErrDestinationExists)
-			if result.Operation == OperationDirectCopy && record.conflict {
+			record.snapshot.Conflict = DestinationConflictOf(result.Err)
+			if result.Operation == OperationDirectCopy && record.snapshot.Conflict != NoConflict {
 				// A direct copy has already run its one server-side attempt;
 				// the conflict is resolved by retrying the relayed copy that
 				// takes over, never by running the direct job again.
 				record.snapshot.Retryable = false
 			}
 			var conflict *ConflictError
-			if result.Operation == OperationUpload && errors.As(result.Err, &conflict) {
-				record.snapshot.UploadConflict = conflict.uploadDetails()
+			if errors.As(result.Err, &conflict) {
+				if result.Operation == OperationUpload {
+					record.snapshot.UploadConflict = conflict.uploadDetails()
+				}
+				record.conflictTarget = conflict.downloadTarget
 			}
 		default:
 			record.snapshot.State = TransferCompleted
@@ -2970,7 +3036,7 @@ func (g *adaptiveGate) currentLimit() int {
 func isHandleLimitError(err error) bool {
 	if err == nil ||
 		errors.Is(err, ErrCanceled) ||
-		errors.Is(err, ErrDestinationExists) ||
+		DestinationConflictOf(err) != NoConflict ||
 		errors.Is(err, ErrSymbolicLink) ||
 		errors.Is(err, os.ErrNotExist) ||
 		errors.Is(err, os.ErrPermission) ||
@@ -5037,7 +5103,7 @@ func (worker *Worker) download(client Remote, next request, generation uint64) (
 		if next.recursive || next.policy != ExistingReplace {
 			return 0, 0, 0, fmt.Errorf("sftp: safe download is not supported by the remote")
 		}
-		written, fallbackErr := worker.legacyDownload(client, next.remote, next.local, generation)
+		written, fallbackErr := worker.legacyDownload(client, next.remote, next.local, next.downloadTarget, generation)
 		return boolInt(fallbackErr == nil), written, 0, fallbackErr
 	}
 	plan, totalBytes, err := worker.scanRemote(advanced, next.remote, next.recursive, generation, next.id, true)
@@ -5102,11 +5168,11 @@ func (worker *Worker) download(client Remote, next request, generation uint64) (
 			details.start(files)
 			worker.changed()
 		}
-		written, continued, err := worker.downloadFile(advanced, item.remote, localPath, item.mode, item.modTime, item.size, next.policy, generation, next.id, files, bytes)
+		written, continued, err := worker.downloadFile(advanced, item.remote, localPath, item.mode, item.modTime, item.size, next.policy, next.downloadTarget, generation, next.id, files, bytes)
 		err = worker.retryOverlapped(generation, next.id, err, func() {
 			worker.setProgress(next.id, files, bytesBefore, resumedBefore)
 		}, func() error {
-			written, continued, err = worker.downloadFile(advanced, item.remote, localPath, item.mode, item.modTime, item.size, next.policy, generation, next.id, files, bytesBefore)
+			written, continued, err = worker.downloadFile(advanced, item.remote, localPath, item.mode, item.modTime, item.size, next.policy, next.downloadTarget, generation, next.id, files, bytesBefore)
 			return err
 		})
 		bytes += written
@@ -5287,7 +5353,7 @@ func scanRemoteTree(client transferRemote, remotePath string, recursive bool, pa
 	return plan, bytes, nil
 }
 
-func (worker *Worker) legacyDownload(client Remote, remotePath, localPath string, generation uint64) (written int64, err error) {
+func (worker *Worker) legacyDownload(client Remote, remotePath, localPath string, target *DownloadTarget, generation uint64) (written int64, err error) {
 	source, err := client.Open(remotePath)
 	if err != nil {
 		return 0, err
@@ -5319,14 +5385,14 @@ func (worker *Worker) legacyDownload(client Remote, remotePath, localPath string
 		return written, err
 	}
 	closed = true
-	if err := replaceLocalFile(temporaryPath, localPath); err != nil {
+	if err := target.commit(temporaryPath, localPath); err != nil {
 		return written, err
 	}
 	committed = true
 	return written, nil
 }
 
-func (worker *Worker) downloadFile(client transferRemote, remotePath, localPath string, mode os.FileMode, modTime time.Time, size int64, policy ExistingPolicy, generation, transferID uint64, filesDone int, bytesBefore int64) (written, resumed int64, err error) {
+func (worker *Worker) downloadFile(client transferRemote, remotePath, localPath string, mode os.FileMode, modTime time.Time, size int64, policy ExistingPolicy, target *DownloadTarget, generation, transferID uint64, filesDone int, bytesBefore int64) (written, resumed int64, err error) {
 	finalInfo, finalExists, err := localLstat(localPath)
 	if err != nil {
 		return 0, 0, err
@@ -5334,6 +5400,9 @@ func (worker *Worker) downloadFile(client transferRemote, remotePath, localPath 
 	if finalExists {
 		if finalInfo.Mode()&os.ModeSymlink != 0 {
 			return 0, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, localPath)
+		}
+		if err := target.check(localPath, finalInfo); err != nil && policy != ExistingSkip {
+			return 0, 0, err
 		}
 		if finalInfo.IsDir() || policy == ExistingFail {
 			return 0, 0, &ConflictError{Path: localPath}
@@ -5456,7 +5525,7 @@ func (worker *Worker) downloadFile(client transferRemote, remotePath, localPath 
 		return written, resumed, err
 	}
 	closed = true
-	if err := replaceLocalFile(partial, localPath); err != nil {
+	if err := target.commit(partial, localPath); err != nil {
 		return written, resumed, err
 	}
 	if worker.preserveTimes() && !modTime.IsZero() {

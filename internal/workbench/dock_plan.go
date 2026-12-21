@@ -396,7 +396,10 @@ func (state *State) panelDockChanged() {
 // the window: the session manager and the multiplexer panel, which stand
 // outside every workspace. What they leave is the content of the terminal page.
 func (state *State) windowDockPlan(size gfx.Size) dockPlan {
-	frame := state.toolbarDockFrame(size, true)
+	return state.windowDockPlanIn(state.toolbarDockFrame(size, true))
+}
+
+func (state *State) windowDockPlanIn(frame gfx.Rect) dockPlan {
 	var level dockLevel
 	hosts := state.hostsPanel.open && frame.Width >= hostsPanelMinFrame
 	floating := hosts && state.rdpWorkspaceHostsOverlay()

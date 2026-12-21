@@ -53,6 +53,7 @@ var (
 	hitSFTPWindowMenuDismiss     = tree.ID(sftpWindowHits, "menu-dismiss")
 	hitSFTPWindowMenuCopy        = tree.ID(sftpWindowHits, "menu-copy")
 	hitSFTPWindowMenuCopyName    = tree.ID(sftpWindowHits, "menu-copy-name")
+	hitSFTPWindowMenuRefresh     = tree.ID(sftpWindowHits, "menu-refresh")
 	sftpWindowContainerMenu      = tree.Sub(sftpWindowHits, tree.Name("container-menu"))
 	hitSFTPContainerCard         = tree.ID(sftpWindowContainerMenu, "card")
 	hitSFTPContainerSearch       = tree.ID(sftpWindowContainerMenu, "search")
@@ -71,6 +72,7 @@ type sftpWindowUI struct {
 	bounds           gfx.Rect
 	list             [2]gfx.Rect
 	listRows         [2]gfx.Rect
+	parentRow        [2]gfx.Rect
 	offset           [2]float32
 	offsetSynced     [2]float32
 	typeahead        [2]components.MenuTypeahead
@@ -101,6 +103,7 @@ type sftpWindowScratch struct {
 	address      ui.Box
 	addressWidth float32
 	listTopPad   float32
+	parentRow    ui.Box
 	list         ui.Box
 	tree         ui.Box
 	treeSet      bool
@@ -473,6 +476,7 @@ func (w *sftpWindow) paintPaneDetails(canvas *gfx.Canvas, s *sftpWindowScratch, 
 	if tab == nil || !tab.ready() {
 		w.ui.list[side] = gfx.Rect{}
 		w.ui.listRows[side] = gfx.Rect{}
+		w.ui.parentRow[side] = gfx.Rect{}
 		return
 	}
 	local := tab.isLocal()
@@ -536,6 +540,10 @@ func (w *sftpWindow) paintPaneDetails(canvas *gfx.Canvas, s *sftpWindowScratch, 
 		Y:      listBounds.Y + s.listTopPad,
 		Width:  max(listBounds.Width-catalogBarGutter-2*sftpMarqueeGutter, 0),
 		Height: viewportHeight,
+	}
+	w.ui.parentRow[side] = gfx.Rect{}
+	if s.parentRow.Valid() {
+		w.ui.parentRow[side] = s.parentRow.Rect()
 	}
 	if len(folder.rows) == 0 {
 		label := m.SFTPEmpty
@@ -779,7 +787,7 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 				s.listTopPad = sftpMarqueeGutter
 				if w.parentDirectory(side) != "" && !folder.searching() {
 					ui.Slot().Height(s.listTopPad).Shrink(0)
-					w.declareParentRow(side, viewportRowWidth)
+					s.parentRow = w.declareParentRow(side, viewportRowWidth)
 					s.listTopPad = 0
 				}
 				folder.prepareSFTPList()
@@ -837,7 +845,7 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 	}
 }
 
-func (w *sftpWindow) declareParentRow(side int, width float32) {
+func (w *sftpWindow) declareParentRow(side int, width float32) ui.Box {
 	id, label := sftpWindowParentRow[side], w.owner.messages.SFTPUp
 	pal, canvas := w.owner.pal, ui.Canvas()
 	disabled := w.upDisabled(side)
@@ -862,6 +870,7 @@ func (w *sftpWindow) declareParentRow(side int, width float32) {
 		ui.Icon(*folderIcon).Color(gfx.Color{Alpha: 1})
 		ui.Text("..").Color(ink)
 	})
+	return box
 }
 
 func (w *sftpWindow) declareListRow(row ui.ListRow, side int, tab *sftpPaneTab, paneWidth, rowWidth float32, columns sftpColumnMetrics) {
@@ -944,6 +953,7 @@ func (w *sftpWindow) windowMenuRows() menuRows {
 	if tab == nil || tab.view == nil {
 		return menuRows{}
 	}
+	side, _ := w.sideOfTab(tab)
 	local := tab.isLocal()
 	tab.view.local = local
 	rows := w.owner.sftpMenuRows(&tab.session, tab.view)
@@ -964,6 +974,11 @@ func (w *sftpWindow) windowMenuRows() menuRows {
 		}
 		if action == hitSFTPCopyPath {
 			item.ID = hitSFTPWindowMenuCopy
+			continue
+		}
+		if action == hitSFTPRefresh {
+			item.ID = hitSFTPWindowMenuRefresh
+			item.Disabled = w.refreshDisabled(side)
 			continue
 		}
 		if index := sftpWindowActionIndex(action); index >= 0 {
@@ -1059,7 +1074,7 @@ func (w *sftpWindow) paintDrag(canvas *gfx.Canvas) {
 	if w.drag.target.kind == sftpDragMove {
 		move := w.drag.target.move
 		switch move.kind {
-		case sftpMoveTargetRow, sftpMoveTargetTree:
+		case sftpMoveTargetRow, sftpMoveTargetTree, sftpMoveTargetParent:
 			canvas.Clip(move.clip)
 			w.owner.paintSFTPTransferDrop(canvas, move.rect, w.owner.messages.SFTPWindow.DropMoveHint, move.dir, iconFolderOpen)
 			canvas.Unclip()

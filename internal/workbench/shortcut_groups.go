@@ -34,7 +34,7 @@ var shortcutGroups = [...]shortcutGroup{
 		shortcutPaneSplitHorizontal, shortcutPaneSplitVertical, shortcutPaneNext, shortcutPanePrevious, shortcutPaneMaximize, shortcutPaneClose,
 	}},
 	{func(s *State) string { return s.messages.ShortcutsGroupTerminal }, []shortcutAction{
-		shortcutLocalTerminal, shortcutDuplicateTerminal, shortcutTerminalFolder, shortcutClearScreen, shortcutHistory, shortcutCompletion,
+		shortcutLocalTerminal, shortcutDuplicateTerminal, shortcutTerminalFolder, shortcutClearScreen, shortcutWordWrap, shortcutHistory, shortcutCompletion,
 		shortcutAcceptSuggestion, shortcutBroadcast, shortcutBroadcastAll, shortcutZoomIn, shortcutZoomOut, shortcutZoomReset,
 	}},
 	{func(s *State) string { return s.messages.ShortcutsGroupFiles }, []shortcutAction{

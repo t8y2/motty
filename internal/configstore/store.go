@@ -22,12 +22,10 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -35,6 +33,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"motty/internal/sqlitefile"
 )
 
 var (
@@ -83,8 +83,6 @@ var migrations = [schemaVersion]string{
 		value TEXT NOT NULL
 	) WITHOUT ROWID;`,
 }
-
-const sqliteMagic = "SQLite format 3\x00"
 
 // Key names one record.
 type Key struct{ Kind, ID string }
@@ -191,19 +189,10 @@ func Open(path string, format int) (*Store, error) {
 	if path == "" {
 		return nil, errors.New("config store: bad database path")
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, fmt.Errorf("config store: create directory: %w", err)
+	if err := sqlitefile.Prepare(path); err != nil {
+		return nil, fmt.Errorf("config store: prepare database: %w", err)
 	}
-	if err := checkHeader(path); err != nil {
-		return nil, err
-	}
-	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("config store: open file: %w", err)
-	}
-	file.Close()
-
-	db, err := sql.Open("sqlite", dsnPath(path)+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(DELETE)&_pragma=secure_delete(1)&_txlock=immediate")
+	db, err := sql.Open("sqlite", dsnPath(path)+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=secure_delete(1)&_txlock=immediate")
 	if err != nil {
 		return nil, fmt.Errorf("config store: open: %w", err)
 	}
@@ -233,46 +222,41 @@ func dsnPath(path string) string {
 	return "file://" + escaped
 }
 
-// checkHeader inspects the file without changing it, so a file that is not a
-// database, or is a newer one, is told apart before anything is written.
-func checkHeader(path string) error {
-	file, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+// Read the schema via SQLite before changing the journal mode or migrating.
+// A direct file read could drop locks held by another connection.
+func readSchema(ctx context.Context, db *sql.DB) (int, error) {
+	var version int
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		return 0, openError("read schema", err)
 	}
-	if err != nil {
-		return fmt.Errorf("config store: open file: %w", err)
+	if uint32(version) > schemaVersion {
+		return 0, &TooNewError{Found: fmt.Sprintf("schema %d", uint32(version)), Supported: fmt.Sprintf("schema %d", schemaVersion)}
 	}
-	defer file.Close()
-	header := make([]byte, 100)
-	n, err := io.ReadFull(file, header)
-	if n == 0 {
-		return nil // an empty file is a fresh database
-	}
-	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
-		return fmt.Errorf("config store: read header: %w", err)
-	}
-	if n < len(header) || !bytes.HasPrefix(header, []byte(sqliteMagic)) {
+	return version, nil
+}
+
+func openError(op string, err error) error {
+	if IsCorrupt(err) {
 		return ErrCorrupt
 	}
-	if version := binary.BigEndian.Uint32(header[60:64]); version > schemaVersion {
-		return &TooNewError{Found: fmt.Sprintf("schema %d", version), Supported: fmt.Sprintf("schema %d", schemaVersion)}
-	}
-	return nil
+	return storeError(op, err)
 }
 
 func (s *Store) init() error {
 	ctx := context.Background()
+	version, err := readSchema(ctx, s.db)
+	if err != nil {
+		return err
+	}
 	var result string
-	if err := s.db.QueryRowContext(ctx, `PRAGMA quick_check(1)`).Scan(&result); err != nil || result != "ok" {
+	if err := s.db.QueryRowContext(ctx, `PRAGMA quick_check(1)`).Scan(&result); err != nil {
+		return openError("check database", err)
+	}
+	if result != "ok" {
 		return ErrCorrupt
 	}
-	var version int
-	if err := s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
-		return ErrCorrupt
-	}
-	if version > schemaVersion {
-		return &TooNewError{Found: fmt.Sprintf("schema %d", version), Supported: fmt.Sprintf("schema %d", schemaVersion)}
+	if _, err := s.db.ExecContext(ctx, `PRAGMA journal_mode=DELETE`); err != nil {
+		return openError("set journal mode", err)
 	}
 	for v := version; v < schemaVersion; v++ {
 		tx, err := s.db.BeginTx(ctx, nil)
@@ -568,9 +552,6 @@ func openReadOnly(ctx context.Context, path string, format int) (*sql.DB, error)
 	if _, err := os.Stat(path); err != nil {
 		return nil, fmt.Errorf("config store: %w", err)
 	}
-	if err := checkHeader(path); err != nil {
-		return nil, err
-	}
 	slashed := filepath.ToSlash(path)
 	if !strings.HasPrefix(slashed, "/") {
 		slashed = "/" + slashed // C:/dir becomes /C:/dir
@@ -581,6 +562,10 @@ func openReadOnly(ctx context.Context, path string, format int) (*sql.DB, error)
 		return nil, fmt.Errorf("config store: open: %w", err)
 	}
 	db.SetMaxOpenConns(1)
+	if _, err := readSchema(ctx, db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	var stored string
 	err = db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key='format'`).Scan(&stored)
 	switch {
