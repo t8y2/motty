@@ -1808,9 +1808,9 @@ func (state *State) declareDesktopInfoBar(session *Session, view *desktopView, s
 						captureStyle, captureHint = iconButtonQuiet, fmt.Sprintf(m.Desktop.TipRelease, desktopEscapeChord)
 					}
 					s.capture = state.declareIconButton(state.paneIdentity(session, hitDesktopCapture), iconKeyboard, captureHint, view.ended, captureStyle).Size(barToolSize, barToolSize).Shrink(0)
-				}
-				if withTools {
-					state.declareSwitchConnectionButton(hitPaneSwitchConnectionList.At(int(session.ID)))
+					if session.dialedProtocol != protocolRDP || state.toolbarVisible(toolbarTerminal, hitSwitchConnection) {
+						state.declareSwitchConnectionButton(hitPaneSwitchConnectionList.At(int(session.ID)))
+					}
 				}
 				if withTools && state.paneInSplit(session.ID) {
 					state.declareSessionMaximizeButton(session)

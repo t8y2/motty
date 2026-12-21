@@ -622,6 +622,57 @@ func TestSwitchConnectionButtonOnASingleDesktopPane(t *testing.T) {
 	expectSwitchPicker(t, state, desk.ID, "the desktop's button")
 }
 
+func TestSwitchConnectionVisibilityOnRDP(t *testing.T) {
+	state, session := fileDesktopState(t, newFollowingDesktop(800, 600, false), false, Options{})
+	id := session.ID
+	check := func(name string, want bool) *gfx.Canvas {
+		t.Helper()
+		canvas, _ := paintAt(state, gfx.Size{Width: 1400, Height: 900})
+		if _, shown := hitByID(canvas, hitPaneSwitchConnectionList.At(int(id))); shown != want {
+			t.Errorf("%s: switch visible = %v, want %v", name, shown, want)
+		}
+		return canvas
+	}
+	check("info bar", true)
+	state.setDesktopChromeless(session, true)
+	check("picture only", false)
+	state.setDesktopChromeless(session, false)
+	state.toolbarEditor.group = toolbarTerminal
+	toggle := hitToolbarToggles.At(toolbarEntryIndex(toolbarTerminal, "switch-connection"))
+	state.clickToolbarSettings(toggle)
+	check("hidden in toolbar settings", false)
+	state.clickToolbarSettings(toggle)
+	check("enabled again", true)
+
+	state.setDesktopChromeless(session, true)
+	openHostInSplit(t, state, 2, layoutcore.Horizontal)
+	state.ActivatePane(id)
+	canvas := check("picture only in a split", false)
+	panelHit(t, canvas, hitPaneMaximizeList.At(int(id)))
+	panelHit(t, canvas, hitPaneBarCloseList.At(int(id)))
+}
+
+func TestSwitchConnectionFollowsTheRDPFullscreenBar(t *testing.T) {
+	state, session := fileDesktopState(t, newFollowingDesktop(800, 600, false), false, Options{})
+	state.setDesktopChromeless(session, true)
+	state.toolbarDock.menuTool = hitSwitchConnection
+	state.chooseToolbarDockMenu(hitToolbarDockHide)
+	driver := desktopDriver(t, state)
+	state.toggleDesktopFullscreen(session)
+	if err := repaintDesktopDriver(driver, state); err != nil {
+		t.Fatal(err)
+	}
+	button := hitPaneSwitchConnectionList.At(int(session.ID))
+	if _, ok := hitByIDInSnapshot(driver.Snapshot(), button); !ok {
+		t.Fatal("hiding the toolbar item also hid the fullscreen switch")
+	}
+	unpinDesktopBar(t, driver, state)
+	moveDesktopPointer(t, driver, state, 700, 450)
+	if _, ok := hitByIDInSnapshot(driver.Snapshot(), button); ok {
+		t.Fatal("the switch stayed over the picture after the bar retracted")
+	}
+}
+
 func TestSwitchConnectionButtonOnAFullscreenDesktop(t *testing.T) {
 	state, session, driver := openFullscreenDesktop(t)
 	if !session.desk.fullscreen {

@@ -408,11 +408,18 @@ func (state *State) declareSessionPane(session *Session, bounds gfx.Rect) {
 		return
 	}
 	inSplit := state.paneInSplit(session.ID)
-	if !inSplit && !state.sessionPaneOwnsSwitch(session) {
+	showSwitch := inSplit || state.sessionPaneOwnsSwitch(session)
+	// Keep the RDP picture clear while retaining the split's own controls.
+	if session.desk != nil && session.desk.chromeless && session.dialedProtocol == protocolRDP {
+		showSwitch = false
+	}
+	if !inSplit && !showSwitch {
 		return
 	}
 	ui.Row().Absolute().Top(0).Right(termPadX).Height(infoBarHeight).Items(ui.Center).Children(func() {
-		state.declareSwitchConnectionButton(hitPaneSwitchConnectionList.At(int(session.ID))).MarginSides(0, 0, 0, 6)
+		if showSwitch {
+			state.declareSwitchConnectionButton(hitPaneSwitchConnectionList.At(int(session.ID))).MarginSides(0, 0, 0, 6)
+		}
 		if inSplit {
 			state.declareSessionMaximizeButton(session)
 			state.declarePaneBarClose(session)
