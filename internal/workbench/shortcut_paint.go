@@ -180,7 +180,10 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 				page.toggleRow(messages.ShortcutsDesktopCommandCtrl, messages.ShortcutsDesktopCommandCtrlDesc, !state.desktopCommandCtrlOff, hitShortcutDesktopCtrl)
 				// What Command+C and the like reach the remote as, one chord a
 				// row, as the completion keys are listed below. The keys are key
-				// caps and stay as they are in every language.
+				// caps and stay as they are in every language. The rows share
+				// their names with the shortcuts below, which a search for them
+				// opens; the switch above is found by these words too.
+				page.unanchored = true
 				for _, pair := range state.desktopCommandCtrlKeys() {
 					page.line(pair.label, "", 180).Children(func() {
 						ui.Row().Items(ui.Center).Gap(6).Children(func() {
@@ -190,6 +193,7 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 						})
 					})
 				}
+				page.unanchored = false
 			})
 		}
 		page.group("", func() {

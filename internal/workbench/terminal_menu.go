@@ -204,7 +204,7 @@ func (state *State) runAction(session *Session, item detected) {
 	case actionSSH:
 		parsed, err := parseConnection(item.target)
 		if err != nil {
-			state.status = fmt.Sprintf(state.messages.ErrBadTargetFmt, item.target)
+			state.status = fmt.Sprintf(state.messages.ErrBadTargetFmt, redactLaunchText(item.target))
 			return
 		}
 		state.connectParsed(parsed)

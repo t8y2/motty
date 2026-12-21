@@ -521,6 +521,7 @@ type Messages struct {
 	SettingsDefaultSSHUsernameDescription    string
 	SettingsPromptSSHUsername                string
 	SettingsPromptSSHUsernameDescription     string
+	SettingsSSHSavePasswordByDefault         string
 	SettingsSSHNewHostDefaults               string
 	SettingsSSHNewHostDefaultsDescription    string
 	SettingsConnectionTimeoutDescription     string
@@ -911,6 +912,7 @@ type Messages struct {
 	ErrAddressTaken                      string
 	HostGroupDeleteRepeatFmt             string
 	ErrPortInvalid                       string
+	ErrConnectionTimeoutInvalid          string
 	ErrHostTagsInvalid                   string
 	ErrHostNotesInvalid                  string
 	Cancel                               string
@@ -1392,6 +1394,7 @@ type Messages struct {
 	ForwardRemove                 string
 	ForwardStart                  string
 	ForwardStop                   string
+	ForwardSSHBrowser             string
 	ForwardColumnName             string
 	ForwardColumnHost             string
 	ForwardColumnListener         string
@@ -1637,6 +1640,7 @@ type Messages struct {
 	SFTPCreateDirectory         string
 	SFTPErrDirectoryRequired    string
 	SFTPErrDirectoryExists      string
+	SFTPErrDownloadDirectory    string
 	SFTPErrPermissionDenied     string
 	SFTPErrInteractiveOnly      string
 	SFTPErrReadOnlyLocation     string

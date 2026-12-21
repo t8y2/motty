@@ -13,10 +13,92 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
+	"golang.org/x/crypto/ssh"
 	"motty/internal/i18n"
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
 )
+
+func TestSFTPOwnedTabRecoversAfterTerminalReconnect(t *testing.T) {
+	for _, test := range []struct {
+		name            string
+		refused         bool
+		sharingDisabled bool
+	}{
+		{name: "reuse the reconnected terminal"},
+		{name: "server requires a separate transport", refused: true},
+		{name: "connection sharing is off", sharingDisabled: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			world, options := newSharingWorld(t)
+			options.Invalidate = func() {}
+			state := newTestState(t, options)
+			t.Cleanup(state.Close)
+			if test.sharingDisabled {
+				state.shareConnections = shareConnectionsOff
+			}
+			host := state.hosts[0]
+			const directory = "/home/test/docs"
+
+			state.openHostSFTPWindow(host)
+			workspace := state.sftpWorkspace
+			tab := workspace.visibleTabOn(1)
+			first := world.conns[0]
+			first.sftp = &workbenchSFTPRemote{cwd: directory}
+			first.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+			waitSFTPWorkspace(t, state, func() bool { return !tab.view.busy && tab.view.path == directory })
+
+			state.openHostSession(host)
+			terminal := world.conns[1]
+			terminal.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+			state.Wake()
+			if len(world.shared) != 0 || !tab.connected() {
+				t.Fatal("connecting the terminal disturbed an online file tab")
+			}
+			disconnectEstablished(first, state)
+			disconnectEstablished(terminal, state)
+			if tab.connected() {
+				t.Fatal("file tab is still online after its connection dropped")
+			}
+
+			// The new file only exists in the next connection's view of the
+			// original directory. Keeping stale rows or opening the home
+			// directory instead cannot satisfy the check below.
+			next := &workbenchSFTPRemote{
+				cwd: "/home/test",
+				entries: map[string][]os.FileInfo{
+					directory: {workbenchFileInfo{name: "after-reconnect.txt"}},
+				},
+			}
+			world.lentSFTP = next
+			if test.refused {
+				world.lentSFTPErr = &ssh.OpenChannelError{Reason: ssh.Prohibited}
+			}
+			state.reconnect(&state.sessions[0])
+			world.conns[2].set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+			wantDials, wantShares := 3, 1
+			if test.sharingDisabled {
+				wantShares = 0
+			}
+			if test.refused || test.sharingDisabled {
+				wantDials = 4
+				waitSFTPWorkspace(t, state, func() bool { return len(world.conns) == 4 })
+				world.conns[3].sftp = next
+				world.conns[3].set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+			}
+			waitSFTPWorkspace(t, state, func() bool {
+				return !tab.view.busy && len(tab.view.rows) == 1
+			})
+			if workspace.visibleTabOn(1) != tab || tab.view.path != directory ||
+				tab.view.rows[0].entry.Name != "after-reconnect.txt" || workspace.refreshDisabled(1) {
+				t.Fatal("the existing file tab did not restore its directory and refresh control")
+			}
+			if len(world.shared) != wantShares || len(world.conns) != wantDials {
+				t.Fatalf("terminal reconnect total dials=%d leases=%d, want %d and %d", len(world.conns), len(world.shared), wantDials, wantShares)
+			}
+		})
+	}
+}
 
 func TestSFTPlinkWithPasswordDoesNotBorrowConnectedSession(t *testing.T) {
 	world, options := newSharingWorld(t)

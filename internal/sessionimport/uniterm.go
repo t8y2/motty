@@ -15,6 +15,8 @@ import (
 	"strings"
 
 	"golang.org/x/crypto/pbkdf2"
+
+	"motty/internal/serial"
 )
 
 // UniTerm writes its exported sessions as one .utm JSON document. Group and
@@ -520,7 +522,7 @@ func unitermSerialLine(connection unitermConnection) (string, bool) {
 	if bits == 0 {
 		bits = 8
 	}
-	if baud < 50 || baud > 4_000_000 || bits < 5 || bits > 8 {
+	if baud < 50 || baud > serial.MaxBaud || bits < 5 || bits > 8 {
 		return "", false
 	}
 	parity := byte('N')

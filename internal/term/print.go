@@ -5,6 +5,7 @@ package term
 // per-character width and charset work.
 func (t *Terminal) printASCII(run []byte) {
 	t.scrollbackErased = false
+	t.notePrintableWrite()
 	if !t.pend && len(run) > 0 {
 		t.notePromptWrite()
 	}
@@ -103,6 +104,7 @@ func (t *Terminal) writeASCII(l *line, run []byte) {
 // handles width, wrapping, marks and the character set.
 func (t *Terminal) printRunes(runes []rune) {
 	t.scrollbackErased = false
+	t.notePrintableWrite()
 	t.clearStalePrompt()
 	t.noteEditedWrite()
 	for len(runes) > 0 {
@@ -225,6 +227,7 @@ func (t *Terminal) print(r rune) {
 		t.combine(r)
 		return
 	}
+	t.notePrintableWrite()
 	if w == 2 && t.cols < 2 {
 		w = 1
 	}

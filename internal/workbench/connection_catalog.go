@@ -605,7 +605,7 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 		KnownHostsPath:          env.KnownHostsPath,
 		Agent:                   true,
 		AgentAddress:            catalog.sshAgent.resolved(),
-		DialTimeout:             catalog.connectionTimeout,
+		DialTimeout:             catalog.connectionTimeoutFor(host),
 		AdditionalIdentityFiles: catalog.identityPaths(),
 		Authentication:          make(map[sshconn.Endpoint]sshconn.Authentication, 1),
 		InteractiveOnly:         host.InteractiveOnly,
@@ -647,6 +647,11 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 			config.ProxyJumps[len(chain)-1-source] = endpoint
 			config.Authentication[endpoint] = catalog.authenticationFor(jump)
 			config.EndpointKeepAlive[endpoint] = catalog.keepAliveFor(jump)
+			// One timeout bounds every hop, so the route waits as long as its
+			// most patient host asks for.
+			if timeout := catalog.connectionTimeoutFor(jump); timeout > config.DialTimeout {
+				config.DialTimeout = timeout
+			}
 			if path.Len() > 0 {
 				path.WriteString(" → ")
 			}
@@ -656,6 +661,17 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 		catalog.addRelays(&config, &route, host, chain)
 	}
 	return config, route, valid
+}
+
+// connectionTimeoutFor is how long each connect and handshake to host may
+// take: the host's own ConnectTimeout from ssh_config when it set one, and the
+// application's setting otherwise. Like OpenSSH's ConnectTimeout it covers
+// only the steps before authentication; waits after it keep the setting.
+func (catalog *hostCatalog) connectionTimeoutFor(host Host) time.Duration {
+	if options := host.SSHOptions; options != nil && options.ConnectTimeout != nil && *options.ConnectTimeout > 0 {
+		return time.Duration(*options.ConnectTimeout) * time.Second
+	}
+	return catalog.connectionTimeout
 }
 
 func (catalog *hostCatalog) keepAliveFor(host Host) sshconn.KeepAliveConfig {

@@ -77,6 +77,11 @@ func (state *State) declareIconButtonWithOptions(id gfx.ID, icon uint8, hint str
 			Focus(ui.Look{}.Ring(1.5, withAlpha(pal.focus, 0.5)))
 	}
 	button = button.HitWith(id, hint, options)
+	// The main workbench paints hit hints in its window overlay. Detached
+	// panels use the page's tooltip in their own window.
+	if state.moduleWindows.detachedOwner != nil && options.Hint != "" {
+		button = button.Tooltip(options.Hint)
+	}
 	button.Children(func() {
 		glyphIcon := lucideIcons[icon]
 		if style == iconButtonUpdate {

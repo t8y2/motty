@@ -657,6 +657,11 @@ type Options struct {
 	// user's rights, confined to each directory. Backends without drive
 	// redirection ignore them.
 	SharedFolders []SharedFolder
+	// AlternateShell is the program an RDP server starts instead of its
+	// default desktop shell. Bastion hosts that hand out one-time single
+	// sign-on credentials through this field (ActiveX StartProgram, FreeRDP
+	// /shell) need it. Empty asks for the normal desktop; VNC ignores it.
+	AlternateShell string
 	// TimeZone returns this computer's time zone as it is now, which an RDP
 	// server that redirects the client's time zone shows the session's clock
 	// by. Nil means time.Local, which Go reads once when the process starts.
