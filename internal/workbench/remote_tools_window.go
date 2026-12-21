@@ -100,6 +100,7 @@ func (state *State) openRemoteToolsWindowTab(session *Session, tab remoteTab, sw
 	}
 	state.remoteWindows = append(state.remoteWindows, w)
 	w.ui.refreshRemoteTools()
+	w.ui.prefetchRemoteToolsTabs()
 }
 
 func (w *remoteToolsWindow) windowTitle() string {
