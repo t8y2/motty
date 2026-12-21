@@ -79,6 +79,13 @@ type moduleWindowsState struct {
 	// run inside that window's context after the paint returns.
 	detachedOwner *detachedPanelWindow
 
+	// detachedMainSection and detachedMainSession hold the main window's real
+	// activeSection and activeSessionID while withDetachedContext temporarily
+	// substitutes a detached session panel's context, so cross-window actions
+	// (such as assistant target resolution) still see the persistent target.
+	detachedMainSection uint8
+	detachedMainSession uint32
+
 	// foreign tracks a detached module window's titlebar chip currently being
 	// dragged over this main window.
 	foreign     foreignModuleDrag
