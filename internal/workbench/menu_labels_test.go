@@ -287,6 +287,8 @@ func menuLabelOf(state *State, id gfx.ID) string {
 	switch id {
 	case hitSFTPMenuOpen:
 		return m.SFTPOpen
+	case hitSFTPMenuAskAI:
+		return m.AIPanel.MenuAskFiles
 	case hitSFTPMenuExecute:
 		return m.SFTPExecute
 	case hitSFTPMenuDownload:

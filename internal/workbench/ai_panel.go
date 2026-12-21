@@ -662,6 +662,7 @@ func (state *State) aiPanelSync() {
 // setAIPanelOpen shows or hides the panel.
 func (state *State) setAIPanelOpen(open bool) {
 	ai := &state.ai
+	ai.panel.focusInput = false
 	if !open {
 		state.closeDetachedSidePanel(sidePanelAssistant)
 	}
@@ -698,7 +699,6 @@ func (state *State) setAIPanelOpen(open bool) {
 		ai.panel.history = false
 		ai.panel.modelMenu = false
 		ai.panel.autoMenu = false
-		ai.panel.focusInput = false
 		ai.panel.clearAITextSelection()
 	}
 	state.aiPanelSync()
