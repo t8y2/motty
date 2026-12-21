@@ -27,7 +27,7 @@ func downloadFileInfo(path string, _ os.FileInfo) (os.FileInfo, int64, error) {
 	}
 	h, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -45,7 +45,31 @@ func downloadFileInfo(path string, _ os.FileInfo) (os.FileInfo, int64, error) {
 	if err := windows.GetFileInformationByHandleEx(h, windows.FileBasicInfo, (*byte)(unsafe.Pointer(&basic)), uint32(unsafe.Sizeof(basic))); err != nil {
 		return nil, 0, err
 	}
+	// Lstat hides ModeDir for junctions. Check the directory bit on the
+	// reparse point itself, without opening the directory it refers to.
+	if basic.attributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
+		return nil, 0, ErrDownloadDirectory
+	}
+	if !info.Mode().IsRegular() {
+		var tag struct{ attributes, value uint32 }
+		if err := windows.GetFileInformationByHandleEx(h, windows.FileAttributeTagInfo, (*byte)(unsafe.Pointer(&tag)), uint32(unsafe.Sizeof(tag))); err != nil {
+			return nil, 0, err
+		}
+		if info.Mode().Type() != os.ModeIrregular || tag.attributes&windows.FILE_ATTRIBUTE_REPARSE_POINT == 0 || !downloadDataTag(tag.value) {
+			return nil, 0, fmt.Errorf("sftp: %s is not a regular file", path)
+		}
+	}
 	return info, basic.changed, nil
+}
+
+// WOF and CLOUD through CLOUD_F can represent data files even when Go
+// reports ModeIrregular. Do not extend this to arbitrary reparse points.
+func downloadDataTag(tag uint32) bool {
+	const (
+		wof   = 0x80000017
+		cloud = 0x9000001a
+	)
+	return tag == wof || tag&^0xf000 == cloud
 }
 
 func replaceLocalFile(source, destination string) error {
