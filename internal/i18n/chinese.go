@@ -1146,6 +1146,7 @@ var ChineseMessages = Messages{
 	MenuRenameTerminal:             "重命名终端",
 	MenuLockTab:                    "锁定标签页",
 	MenuUnlockTab:                  "解锁标签页",
+	MenuLocateHost:                 "定位到主机",
 	CloseLockedTabTitle:            "关闭已锁定的标签页？",
 	TabLockedHint:                  "已锁定，关闭前需要确认",
 	TabSessionIDFmt:                "会话 ID %d",

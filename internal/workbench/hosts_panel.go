@@ -90,7 +90,10 @@ type hostsPanel struct {
 	hostRow, hostReveal float32
 	// selected is the host row last chosen; it is the panel's own, as the hosts
 	// page keeps its selection for its own list.
-	selected                      uint32
+	selected uint32
+	// reveal is a host whose row the next paint scrolls into view and focuses,
+	// asked for by the tab menu's Locate in Host Tree; zero asks for nothing.
+	reveal                        uint32
 	batch                         hostsPanelBatch
 	batchDelete, batchGroupAction bool
 	search                        ui.Field
@@ -663,7 +666,20 @@ func (state *State) declareHostsPanelBody(panel *hostsPanel) {
 	panel.hostRow, panel.hostReveal = state.hostsPanelRowMetrics()
 	panel.tree.RowHeight = panel.hostRow
 	panel.tree.CanDrop = panel.canDrop
+	if panel.reveal != 0 {
+		if row := state.hostsPanelRowIndex(panel.reveal); row >= 0 {
+			panel.tree.ScrollIntoView(row)
+		}
+	}
 	ui.Tree(&panel.tree, len(panel.rows), panel.label, panel.content).Grow(1).FillWidth().Scrollbars().ScrollbarSize(hostListBarWidth)
+	if panel.reveal != 0 {
+		if row := state.hostsPanelRowIndex(panel.reveal); row >= 0 {
+			if canvas := ui.Canvas(); canvas != nil {
+				canvas.RequestFocusOnce(panel.tree.RowID(row))
+			}
+		}
+		panel.reveal = 0
+	}
 	state.declareHostDetailPreview()
 	state.hostsPanelChanges(panel)
 }

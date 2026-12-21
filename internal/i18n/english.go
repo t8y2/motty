@@ -1146,6 +1146,7 @@ var EnglishMessages = Messages{
 	MenuRenameTerminal:             "Rename Terminal",
 	MenuLockTab:                    "Lock Tab",
 	MenuUnlockTab:                  "Unlock Tab",
+	MenuLocateHost:                 "Locate in Host Tree",
 	CloseLockedTabTitle:            "Close locked tab?",
 	TabLockedHint:                  "Locked; closing asks first",
 	TabSessionIDFmt:                "Session ID %d",
