@@ -364,6 +364,25 @@ func TestStepLimitSummarises(t *testing.T) {
 	}
 }
 
+func TestStepLimitBoundsToolOnlySummaries(t *testing.T) {
+	// An empty turn before the tool must not spend the summary's retries.
+	p := &fakeProvider{turns: []turn{{events: []llm.Event{done(1, 0)}}}}
+	for range 4 {
+		p.turns = append(p.turns, turn{events: []llm.Event{call("", tools.NameTerminalExec, lsArgs), done(1, 1)}})
+	}
+	b := &fakeBackend{}
+	cfg := newCfg(p, b, true)
+	cfg.MaxSteps = 1
+	var last Event
+	_, err := Run(context.Background(), cfg, nil, "x", func(e Event) { last = e })
+	if err == nil || !strings.Contains(err.Error(), "empty answer") || last.Kind != EventError {
+		t.Fatalf("expected an empty summary error, got %v, event %+v", err, last)
+	}
+	if len(b.execs) != 1 || len(p.reqs) != 5 || last.Usage.InputTokens != 5 {
+		t.Fatalf("execs %v, requests %d, usage %+v", b.execs, len(p.reqs), last.Usage)
+	}
+}
+
 func TestStuckRepeatStops(t *testing.T) {
 	var turns []turn
 	for i := 0; i < 6; i++ {

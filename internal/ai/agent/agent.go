@@ -344,9 +344,6 @@ func Run(ctx context.Context, cfg Config, history []llm.Message, userText string
 			emit(Event{Kind: EventError, Text: err.Error(), Step: turn, Usage: usage, UsageIncomplete: usageIncomplete})
 			return newMsgs(), err
 		}
-		if strings.TrimSpace(text) != "" || len(calls) > 0 {
-			emptyAnswers = 0
-		}
 		if cfg.Mode != ModeAgent {
 			// Escalation ends the run before any operations in this batch execute.
 			var escalation *llm.ToolCall
@@ -384,6 +381,7 @@ func Run(ctx context.Context, cfg Config, history []llm.Message, userText string
 				}
 				msgs = appendSteers(msgs, steers, emit, turn, usage, usageIncomplete)
 				safe = len(msgs)
+				emptyAnswers = 0
 				continue
 			}
 			// A turn with no prose and no calls is never a real answer: ask
@@ -409,6 +407,9 @@ func Run(ctx context.Context, cfg Config, history []llm.Message, userText string
 			emit(Event{Kind: EventDone, Step: turn, Usage: usage, StopReason: stop, UsageIncomplete: usageIncomplete})
 			return newMsgs(), nil
 		}
+		// Only a new user message or a tool round advances the conversation.
+		// Calls ignored during final summarization must not renew the budget.
+		emptyAnswers = 0
 		toolSteps++
 
 		for i := range calls {
