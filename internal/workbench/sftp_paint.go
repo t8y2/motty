@@ -62,6 +62,9 @@ type sftpPanelScratch struct {
 
 	header, crumbs, listHeader, listSlot, moreButton ui.Box
 	containerAnchor                                  ui.Box
+	// parentRow is the pinned ".." row above the list, kept so a drop on it
+	// paints its highlight where the row was laid out.
+	parentRow ui.Box
 	// listRows is where the rows show: the List's room without the gutters it
 	// keeps clear, so a press in a gutter maps to the row on its line.
 	listRows gfx.Rect
@@ -422,11 +425,16 @@ func (state *State) declareSFTPPanel() {
 			})
 		}
 		s.listTopPad = sftpMarqueeGutter
+		s.parentRow = ui.Box{}
 		if view.sidebarParentDirectory() != "" {
 			// Keep the same inset below the header; put it above the pinned
 			// row rather than between that row and the first file.
 			ui.Slot().Height(s.listTopPad).Shrink(0)
-			state.declareSFTPParentRow(viewportRowWidth, view.busy && !local, selectedCount == 0)
+			var drag *sftpPanelDrag
+			if state.sftpPanelCanDrag(view, folder) {
+				drag = state.ensureSFTPPanelDrag(view)
+			}
+			s.parentRow = state.declareSFTPParentRow(viewportRowWidth, view.busy && !local, selectedCount == 0, drag)
 			s.listTopPad = 0
 		}
 		folder.prepareSFTPList()
@@ -804,8 +812,9 @@ func (state *State) declareSFTPColumnHeader(folder *sftpFolder, column int, labe
 }
 
 // declareSFTPParentRow keeps navigation at the top without putting ".." into
-// the sorted, selectable file list or treating it as a transfer target.
-func (state *State) declareSFTPParentRow(width float32, disabled, noSelection bool) {
+// the sorted, selectable file list or letting system files transfer into it.
+// A row drag from the same list still moves onto it, as onto any folder row.
+func (state *State) declareSFTPParentRow(width float32, disabled, noSelection bool, drag *sftpPanelDrag) ui.Box {
 	pal := state.pal
 	label := state.messages.SFTPUp
 	canvas := ui.Canvas()
@@ -813,6 +822,9 @@ func (state *State) declareSFTPParentRow(width float32, disabled, noSelection bo
 	focusVisible := !disabled && canvas.FocusVisible() == hitSFTPParentRow
 	row := ui.Row().Width(width).Height(sftpRowHeight).Shrink(0).Items(ui.Center).
 		HitWith(hitSFTPParentRow, label, gfx.HitOptions{Role: gfx.RoleButton, Hint: label, Disabled: disabled, Selected: selected})
+	if drag != nil {
+		row = row.DropTarget(&drag.state, drag.accept, drag.drop)
+	}
 	ink := pal.text
 	var background gfx.Color
 	switch {
@@ -830,6 +842,7 @@ func (state *State) declareSFTPParentRow(width float32, disabled, noSelection bo
 			ui.Text("..").FontSize(metrics.FontSizeM).Color(ink)
 		})
 	})
+	return row
 }
 
 // declareSFTPListRow declares one entry as a List row: its type icon, its name,

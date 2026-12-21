@@ -1,115 +1,124 @@
 {
   "repository": "t8y2/motty",
-  "generatedAt": "2026-12-14T04:32:24.778Z",
-  "stars": 4102,
+  "generatedAt": "2026-12-21T04:21:54.950Z",
+  "stars": 4987,
   "contributors": [
     {
       "login": "t8y2",
       "avatarUrl": "https://avatars.githubusercontent.com/u/77960507?v=4",
       "profileUrl": "https://github.com/t8y2",
-      "commits": 1567,
-      "mergedPullRequests": 4,
+      "commits": 1808,
+      "mergedPullRequests": 8,
       "firstContributionAt": "2026-10-27T12:42:23Z",
-      "latestContributionAt": "2026-12-05T13:09:19Z"
+      "latestContributionAt": "2026-12-17T03:42:23Z"
     },
     {
       "login": "DeanCen",
       "avatarUrl": "https://avatars.githubusercontent.com/u/241120292?v=4",
       "profileUrl": "https://github.com/DeanCen",
-      "commits": 204,
-      "mergedPullRequests": 202,
+      "commits": 207,
+      "mergedPullRequests": 205,
       "firstContributionAt": "2026-11-01T03:26:25Z",
-      "latestContributionAt": "2026-12-14T03:35:56Z"
+      "latestContributionAt": "2026-12-17T17:06:56Z"
     },
     {
       "login": "Ezreal-byte",
       "avatarUrl": "https://avatars.githubusercontent.com/u/71426102?v=4",
       "profileUrl": "https://github.com/Ezreal-byte",
-      "commits": 94,
-      "mergedPullRequests": 94,
+      "commits": 105,
+      "mergedPullRequests": 105,
       "firstContributionAt": "2026-10-26T03:15:48Z",
-      "latestContributionAt": "2026-12-11T05:14:21Z"
+      "latestContributionAt": "2026-12-19T08:24:06Z"
     },
     {
       "login": "ken0912",
       "avatarUrl": "https://avatars.githubusercontent.com/u/37362567?v=4",
       "profileUrl": "https://github.com/ken0912",
-      "commits": 46,
-      "mergedPullRequests": 46,
+      "commits": 60,
+      "mergedPullRequests": 60,
       "firstContributionAt": "2026-11-30T09:23:34Z",
-      "latestContributionAt": "2026-12-12T14:12:56Z"
+      "latestContributionAt": "2026-12-21T03:39:43Z"
     },
     {
       "login": "caichangqing1120",
       "avatarUrl": "https://avatars.githubusercontent.com/u/76206374?v=4",
       "profileUrl": "https://github.com/caichangqing1120",
-      "commits": 44,
-      "mergedPullRequests": 44,
+      "commits": 59,
+      "mergedPullRequests": 59,
       "firstContributionAt": "2026-10-26T03:35:17Z",
-      "latestContributionAt": "2026-12-12T17:12:00Z"
-    },
-    {
-      "login": "onenewcode",
-      "avatarUrl": "https://avatars.githubusercontent.com/u/94808747?v=4",
-      "profileUrl": "https://github.com/onenewcode",
-      "commits": 40,
-      "mergedPullRequests": 40,
-      "firstContributionAt": "2026-10-27T05:17:16Z",
-      "latestContributionAt": "2026-12-13T09:25:21Z"
-    },
-    {
-      "login": "xiaou61",
-      "avatarUrl": "https://avatars.githubusercontent.com/u/113765024?v=4",
-      "profileUrl": "https://github.com/xiaou61",
-      "commits": 33,
-      "mergedPullRequests": 33,
-      "firstContributionAt": "2026-11-18T02:41:41Z",
-      "latestContributionAt": "2026-12-08T09:39:16Z"
+      "latestContributionAt": "2026-12-18T09:34:36Z"
     },
     {
       "login": "docooler",
       "avatarUrl": "https://avatars.githubusercontent.com/u/3860625?v=4",
       "profileUrl": "https://github.com/docooler",
-      "commits": 28,
-      "mergedPullRequests": 28,
+      "commits": 50,
+      "mergedPullRequests": 50,
       "firstContributionAt": "2026-12-09T10:34:39Z",
-      "latestContributionAt": "2026-12-14T03:35:33Z"
+      "latestContributionAt": "2026-12-17T17:06:33Z"
     },
     {
-      "login": "woliubang256",
-      "avatarUrl": "https://avatars.githubusercontent.com/u/156885173?v=4",
-      "profileUrl": "https://github.com/woliubang256",
-      "commits": 22,
-      "mergedPullRequests": 22,
-      "firstContributionAt": "2026-11-02T18:49:41Z",
-      "latestContributionAt": "2026-11-29T09:37:59Z"
+      "login": "onenewcode",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/94808747?v=4",
+      "profileUrl": "https://github.com/onenewcode",
+      "commits": 50,
+      "mergedPullRequests": 50,
+      "firstContributionAt": "2026-10-27T05:17:16Z",
+      "latestContributionAt": "2026-12-16T14:21:55Z"
+    },
+    {
+      "login": "xiaou61",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/113765024?v=4",
+      "profileUrl": "https://github.com/xiaou61",
+      "commits": 38,
+      "mergedPullRequests": 38,
+      "firstContributionAt": "2026-11-18T02:41:41Z",
+      "latestContributionAt": "2026-12-21T03:40:24Z"
     },
     {
       "login": "cesszlr",
       "avatarUrl": "https://avatars.githubusercontent.com/u/105845293?v=4",
       "profileUrl": "https://github.com/cesszlr",
-      "commits": 17,
-      "mergedPullRequests": 16,
+      "commits": 23,
+      "mergedPullRequests": 22,
       "firstContributionAt": "2026-10-30T06:18:07Z",
-      "latestContributionAt": "2026-12-10T07:41:24Z"
+      "latestContributionAt": "2026-12-18T03:55:07Z"
+    },
+    {
+      "login": "furina1365",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/191760093?v=4",
+      "profileUrl": "https://github.com/furina1365",
+      "commits": 21,
+      "mergedPullRequests": 21,
+      "firstContributionAt": "2026-12-12T12:34:20Z",
+      "latestContributionAt": "2026-12-19T19:12:32Z"
     },
     {
       "login": "Pyolar",
       "avatarUrl": "https://avatars.githubusercontent.com/u/107487384?v=4",
       "profileUrl": "https://github.com/Pyolar",
-      "commits": 16,
-      "mergedPullRequests": 16,
+      "commits": 19,
+      "mergedPullRequests": 19,
       "firstContributionAt": "2026-11-28T03:28:25Z",
-      "latestContributionAt": "2026-12-11T05:15:57Z"
+      "latestContributionAt": "2026-12-20T10:36:56Z"
+    },
+    {
+      "login": "liangzhaoliang95",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/34703350?v=4",
+      "profileUrl": "https://github.com/liangzhaoliang95",
+      "commits": 17,
+      "mergedPullRequests": 17,
+      "firstContributionAt": "2026-12-03T05:24:06Z",
+      "latestContributionAt": "2026-12-15T10:22:09Z"
     },
     {
       "login": "yiqiui",
       "avatarUrl": "https://avatars.githubusercontent.com/u/49514152?v=4",
       "profileUrl": "https://github.com/yiqiui",
-      "commits": 13,
-      "mergedPullRequests": 13,
+      "commits": 14,
+      "mergedPullRequests": 14,
       "firstContributionAt": "2026-10-31T07:05:03Z",
-      "latestContributionAt": "2026-11-24T11:25:15Z"
+      "latestContributionAt": "2026-12-14T05:29:50Z"
     },
     {
       "login": "runbrick",
@@ -119,15 +128,6 @@
       "mergedPullRequests": 12,
       "firstContributionAt": "2026-11-12T08:07:51Z",
       "latestContributionAt": "2026-11-28T12:29:54Z"
-    },
-    {
-      "login": "liangzhaoliang95",
-      "avatarUrl": "https://avatars.githubusercontent.com/u/34703350?v=4",
-      "profileUrl": "https://github.com/liangzhaoliang95",
-      "commits": 11,
-      "mergedPullRequests": 11,
-      "firstContributionAt": "2026-12-03T05:24:06Z",
-      "latestContributionAt": "2026-12-12T12:25:22Z"
     },
     {
       "login": "lizhuangs",
@@ -146,6 +146,24 @@
       "mergedPullRequests": 11,
       "firstContributionAt": "2026-10-26T05:34:41Z",
       "latestContributionAt": "2026-11-13T13:20:16Z"
+    },
+    {
+      "login": "realcp1018",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/21189754?v=4",
+      "profileUrl": "https://github.com/realcp1018",
+      "commits": 11,
+      "mergedPullRequests": 11,
+      "firstContributionAt": "2026-12-02T16:22:17Z",
+      "latestContributionAt": "2026-12-19T02:40:43Z"
+    },
+    {
+      "login": "Thunder-077",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/62392971?v=4",
+      "profileUrl": "https://github.com/Thunder-077",
+      "commits": 11,
+      "mergedPullRequests": 11,
+      "firstContributionAt": "2026-12-11T01:15:27Z",
+      "latestContributionAt": "2026-12-19T19:17:33Z"
     },
     {
       "login": "Lan-zk",
@@ -202,6 +220,15 @@
       "latestContributionAt": "2026-12-08T09:00:38Z"
     },
     {
+      "login": "NathanTian",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/62839201?v=4",
+      "profileUrl": "https://github.com/NathanTian",
+      "commits": 8,
+      "mergedPullRequests": 8,
+      "firstContributionAt": "2026-12-17T03:50:06Z",
+      "latestContributionAt": "2026-12-21T03:41:27Z"
+    },
+    {
       "login": "hheei",
       "avatarUrl": "https://avatars.githubusercontent.com/u/13113076?v=4",
       "profileUrl": "https://github.com/hheei",
@@ -214,10 +241,37 @@
       "login": "L-607",
       "avatarUrl": "https://avatars.githubusercontent.com/u/36064720?v=4",
       "profileUrl": "https://github.com/L-607",
+      "commits": 7,
+      "mergedPullRequests": 7,
+      "firstContributionAt": "2026-12-03T09:08:48Z",
+      "latestContributionAt": "2026-12-15T13:58:46Z"
+    },
+    {
+      "login": "Schyliang",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/78400739?v=4",
+      "profileUrl": "https://github.com/Schyliang",
+      "commits": 7,
+      "mergedPullRequests": 7,
+      "firstContributionAt": "2026-11-06T08:06:46Z",
+      "latestContributionAt": "2026-12-20T15:02:33Z"
+    },
+    {
+      "login": "751836594",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/15062343?v=4",
+      "profileUrl": "https://github.com/751836594",
       "commits": 6,
       "mergedPullRequests": 6,
-      "firstContributionAt": "2026-12-03T09:08:48Z",
-      "latestContributionAt": "2026-12-11T06:30:58Z"
+      "firstContributionAt": "2026-12-15T15:15:51Z",
+      "latestContributionAt": "2026-12-17T15:41:54Z"
+    },
+    {
+      "login": "beny982",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/359087014?v=4",
+      "profileUrl": "https://github.com/beny982",
+      "commits": 6,
+      "mergedPullRequests": 6,
+      "firstContributionAt": "2026-12-17T03:30:48Z",
+      "latestContributionAt": "2026-12-20T14:54:20Z"
     },
     {
       "login": "New-Moore",
@@ -227,6 +281,15 @@
       "mergedPullRequests": 6,
       "firstContributionAt": "2026-11-04T17:26:09Z",
       "latestContributionAt": "2026-12-10T15:43:03Z"
+    },
+    {
+      "login": "sudacc1208",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/52495146?v=4",
+      "profileUrl": "https://github.com/sudacc1208",
+      "commits": 6,
+      "mergedPullRequests": 6,
+      "firstContributionAt": "2026-12-12T13:35:52Z",
+      "latestContributionAt": "2026-12-17T15:41:43Z"
     },
     {
       "login": "szmcdull",
@@ -256,15 +319,6 @@
       "latestContributionAt": "2026-12-09T05:59:27Z"
     },
     {
-      "login": "realcp1018",
-      "avatarUrl": "https://avatars.githubusercontent.com/u/21189754?v=4",
-      "profileUrl": "https://github.com/realcp1018",
-      "commits": 5,
-      "mergedPullRequests": 5,
-      "firstContributionAt": "2026-12-02T16:22:17Z",
-      "latestContributionAt": "2026-12-13T12:53:27Z"
-    },
-    {
       "login": "Sparky579",
       "avatarUrl": "https://avatars.githubusercontent.com/u/48359461?v=4",
       "profileUrl": "https://github.com/Sparky579",
@@ -281,6 +335,15 @@
       "mergedPullRequests": 5,
       "firstContributionAt": "2026-12-09T08:09:15Z",
       "latestContributionAt": "2026-12-11T17:27:19Z"
+    },
+    {
+      "login": "haveqqq",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/41253346?v=4",
+      "profileUrl": "https://github.com/haveqqq",
+      "commits": 4,
+      "mergedPullRequests": 4,
+      "firstContributionAt": "2026-12-18T01:25:46Z",
+      "latestContributionAt": "2026-12-20T10:37:08Z"
     },
     {
       "login": "jiangrong-devops",
@@ -301,15 +364,6 @@
       "latestContributionAt": "2026-12-12T14:14:25Z"
     },
     {
-      "login": "Schyliang",
-      "avatarUrl": "https://avatars.githubusercontent.com/u/78400739?v=4",
-      "profileUrl": "https://github.com/Schyliang",
-      "commits": 4,
-      "mergedPullRequests": 4,
-      "firstContributionAt": "2026-11-06T08:06:46Z",
-      "latestContributionAt": "2026-11-19T13:19:41Z"
-    },
-    {
       "login": "SnowArk",
       "avatarUrl": "https://avatars.githubusercontent.com/u/44255555?v=4",
       "profileUrl": "https://github.com/SnowArk",
@@ -317,15 +371,6 @@
       "mergedPullRequests": 4,
       "firstContributionAt": "2026-10-29T10:14:50Z",
       "latestContributionAt": "2026-12-03T04:02:37Z"
-    },
-    {
-      "login": "Thunder-077",
-      "avatarUrl": "https://avatars.githubusercontent.com/u/62392971?v=4",
-      "profileUrl": "https://github.com/Thunder-077",
-      "commits": 4,
-      "mergedPullRequests": 4,
-      "firstContributionAt": "2026-12-11T01:15:27Z",
-      "latestContributionAt": "2026-12-12T12:23:28Z"
     },
     {
       "login": "403bug",
@@ -337,6 +382,24 @@
       "latestContributionAt": "2026-12-01T05:43:54Z"
     },
     {
+      "login": "brixtonpham",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/117471232?v=4",
+      "profileUrl": "https://github.com/brixtonpham",
+      "commits": 3,
+      "mergedPullRequests": 3,
+      "firstContributionAt": "2026-12-17T14:44:12Z",
+      "latestContributionAt": "2026-12-19T02:36:21Z"
+    },
+    {
+      "login": "Coderzgh",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/19849654?v=4",
+      "profileUrl": "https://github.com/Coderzgh",
+      "commits": 3,
+      "mergedPullRequests": 3,
+      "firstContributionAt": "2026-12-10T02:14:54Z",
+      "latestContributionAt": "2026-12-19T02:40:15Z"
+    },
+    {
       "login": "fengqiaoqu",
       "avatarUrl": "https://avatars.githubusercontent.com/u/325140621?v=4",
       "profileUrl": "https://github.com/fengqiaoqu",
@@ -346,13 +409,13 @@
       "latestContributionAt": "2026-11-19T04:26:19Z"
     },
     {
-      "login": "furina1365",
-      "avatarUrl": "https://avatars.githubusercontent.com/u/191760093?v=4",
-      "profileUrl": "https://github.com/furina1365",
+      "login": "GIWTO",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/40267153?v=4",
+      "profileUrl": "https://github.com/GIWTO",
       "commits": 3,
       "mergedPullRequests": 3,
-      "firstContributionAt": "2026-12-12T12:34:20Z",
-      "latestContributionAt": "2026-12-13T09:47:25Z"
+      "firstContributionAt": "2026-12-16T07:29:08Z",
+      "latestContributionAt": "2026-12-16T14:19:47Z"
     },
     {
       "login": "kkh66",
@@ -391,6 +454,15 @@
       "latestContributionAt": "2026-12-03T08:07:53Z"
     },
     {
+      "login": "RXCheese",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/19975609?v=4",
+      "profileUrl": "https://github.com/RXCheese",
+      "commits": 3,
+      "mergedPullRequests": 3,
+      "firstContributionAt": "2026-12-11T09:35:08Z",
+      "latestContributionAt": "2026-12-18T13:17:54Z"
+    },
+    {
       "login": "yangziyu1230",
       "avatarUrl": "https://avatars.githubusercontent.com/u/41796094?v=4",
       "profileUrl": "https://github.com/yangziyu1230",
@@ -398,6 +470,15 @@
       "mergedPullRequests": 3,
       "firstContributionAt": "2026-11-12T13:48:54Z",
       "latestContributionAt": "2026-11-19T13:18:13Z"
+    },
+    {
+      "login": "A6083450",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/34879801?v=4",
+      "profileUrl": "https://github.com/A6083450",
+      "commits": 2,
+      "mergedPullRequests": 2,
+      "firstContributionAt": "2026-12-16T00:43:14Z",
+      "latestContributionAt": "2026-12-17T15:34:11Z"
     },
     {
       "login": "bobocha214",
@@ -454,6 +535,42 @@
       "latestContributionAt": "2026-11-26T07:58:10Z"
     },
     {
+      "login": "orange183",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/63949423?v=4",
+      "profileUrl": "https://github.com/orange183",
+      "commits": 2,
+      "mergedPullRequests": 2,
+      "firstContributionAt": "2026-12-14T10:32:09Z",
+      "latestContributionAt": "2026-12-15T17:56:06Z"
+    },
+    {
+      "login": "pansy1110",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/118948488?v=4",
+      "profileUrl": "https://github.com/pansy1110",
+      "commits": 2,
+      "mergedPullRequests": 2,
+      "firstContributionAt": "2026-12-18T02:31:59Z",
+      "latestContributionAt": "2026-12-19T08:39:27Z"
+    },
+    {
+      "login": "PHLIH",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/150607401?v=4",
+      "profileUrl": "https://github.com/PHLIH",
+      "commits": 2,
+      "mergedPullRequests": 2,
+      "firstContributionAt": "2026-12-18T15:31:08Z",
+      "latestContributionAt": "2026-12-19T08:28:13Z"
+    },
+    {
+      "login": "renzo1031",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/33589807?v=4",
+      "profileUrl": "https://github.com/renzo1031",
+      "commits": 2,
+      "mergedPullRequests": 2,
+      "firstContributionAt": "2026-12-21T01:38:56Z",
+      "latestContributionAt": "2026-12-21T03:39:29Z"
+    },
+    {
       "login": "runsisi",
       "avatarUrl": "https://avatars.githubusercontent.com/u/2339258?v=4",
       "profileUrl": "https://github.com/runsisi",
@@ -472,6 +589,15 @@
       "latestContributionAt": "2026-11-06T08:16:14Z"
     },
     {
+      "login": "sailtrack410",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/114348335?v=4",
+      "profileUrl": "https://github.com/sailtrack410",
+      "commits": 2,
+      "mergedPullRequests": 2,
+      "firstContributionAt": "2026-12-10T07:54:33Z",
+      "latestContributionAt": "2026-12-15T12:54:13Z"
+    },
+    {
       "login": "sarankumar1325",
       "avatarUrl": "https://avatars.githubusercontent.com/u/120080287?v=4",
       "profileUrl": "https://github.com/sarankumar1325",
@@ -481,13 +607,31 @@
       "latestContributionAt": "2026-12-13T09:25:15Z"
     },
     {
-      "login": "sudacc1208",
-      "avatarUrl": "https://avatars.githubusercontent.com/u/52495146?v=4",
-      "profileUrl": "https://github.com/sudacc1208",
+      "login": "stone1930",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/5125838?v=4",
+      "profileUrl": "https://github.com/stone1930",
       "commits": 2,
       "mergedPullRequests": 2,
-      "firstContributionAt": "2026-12-12T13:35:52Z",
-      "latestContributionAt": "2026-12-12T17:13:14Z"
+      "firstContributionAt": "2026-12-16T06:39:53Z",
+      "latestContributionAt": "2026-12-17T10:16:40Z"
+    },
+    {
+      "login": "tuchief",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/2611042?v=4",
+      "profileUrl": "https://github.com/tuchief",
+      "commits": 2,
+      "mergedPullRequests": 2,
+      "firstContributionAt": "2026-12-18T07:56:48Z",
+      "latestContributionAt": "2026-12-18T11:24:07Z"
+    },
+    {
+      "login": "v1xingyue",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/974169?v=4",
+      "profileUrl": "https://github.com/v1xingyue",
+      "commits": 2,
+      "mergedPullRequests": 2,
+      "firstContributionAt": "2026-12-17T03:43:29Z",
+      "latestContributionAt": "2026-12-20T14:54:04Z"
     },
     {
       "login": "wood02",
@@ -526,6 +670,24 @@
       "latestContributionAt": "2026-12-10T05:27:34Z"
     },
     {
+      "login": "XinzheGeng",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/46108309?v=4",
+      "profileUrl": "https://github.com/XinzheGeng",
+      "commits": 2,
+      "mergedPullRequests": 2,
+      "firstContributionAt": "2026-12-11T05:48:15Z",
+      "latestContributionAt": "2026-12-17T04:12:38Z"
+    },
+    {
+      "login": "abctzzweb",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/219772221?v=4",
+      "profileUrl": "https://github.com/abctzzweb",
+      "commits": 1,
+      "mergedPullRequests": 1,
+      "firstContributionAt": "2026-12-18T11:26:56Z",
+      "latestContributionAt": "2026-12-19T02:40:29Z"
+    },
+    {
       "login": "Abeautifulsnow",
       "avatarUrl": "https://avatars.githubusercontent.com/u/28704977?v=4",
       "profileUrl": "https://github.com/Abeautifulsnow",
@@ -562,6 +724,15 @@
       "latestContributionAt": "2026-12-09T05:16:39Z"
     },
     {
+      "login": "bigdogcome",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/234724062?v=4",
+      "profileUrl": "https://github.com/bigdogcome",
+      "commits": 1,
+      "mergedPullRequests": 1,
+      "firstContributionAt": "2026-12-17T06:59:14Z",
+      "latestContributionAt": "2026-12-17T07:44:16Z"
+    },
+    {
       "login": "bytepoem",
       "avatarUrl": "https://avatars.githubusercontent.com/u/48577796?v=4",
       "profileUrl": "https://github.com/bytepoem",
@@ -569,6 +740,15 @@
       "mergedPullRequests": 1,
       "firstContributionAt": "2026-11-23T06:35:56Z",
       "latestContributionAt": "2026-11-23T08:58:52Z"
+    },
+    {
+      "login": "byterap",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/27657015?v=4",
+      "profileUrl": "https://github.com/byterap",
+      "commits": 1,
+      "mergedPullRequests": 1,
+      "firstContributionAt": "2026-12-17T05:50:49Z",
+      "latestContributionAt": "2026-12-17T07:45:49Z"
     },
     {
       "login": "caoli5288",
@@ -580,6 +760,15 @@
       "latestContributionAt": "2026-11-27T11:16:39Z"
     },
     {
+      "login": "chengdmio",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/58928883?v=4",
+      "profileUrl": "https://github.com/chengdmio",
+      "commits": 1,
+      "mergedPullRequests": 1,
+      "firstContributionAt": "2026-12-17T08:35:00Z",
+      "latestContributionAt": "2026-12-19T10:20:56Z"
+    },
+    {
       "login": "cloader",
       "avatarUrl": "https://avatars.githubusercontent.com/u/3699964?v=4",
       "profileUrl": "https://github.com/cloader",
@@ -587,15 +776,6 @@
       "mergedPullRequests": 1,
       "firstContributionAt": "2026-12-03T01:06:14Z",
       "latestContributionAt": "2026-12-03T04:02:12Z"
-    },
-    {
-      "login": "Coderzgh",
-      "avatarUrl": "https://avatars.githubusercontent.com/u/19849654?v=4",
-      "profileUrl": "https://github.com/Coderzgh",
-      "commits": 1,
-      "mergedPullRequests": 1,
-      "firstContributionAt": "2026-12-10T02:14:54Z",
-      "latestContributionAt": "2026-12-10T05:27:55Z"
     },
     {
       "login": "daymanondev",
@@ -623,6 +803,24 @@
       "mergedPullRequests": 1,
       "firstContributionAt": "2026-11-04T16:28:42Z",
       "latestContributionAt": "2026-11-04T18:06:48Z"
+    },
+    {
+      "login": "gary0416",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/2173239?v=4",
+      "profileUrl": "https://github.com/gary0416",
+      "commits": 1,
+      "mergedPullRequests": 1,
+      "firstContributionAt": "2026-12-19T12:52:00Z",
+      "latestContributionAt": "2026-12-20T15:08:54Z"
+    },
+    {
+      "login": "Githm-y",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/84920842?v=4",
+      "profileUrl": "https://github.com/Githm-y",
+      "commits": 1,
+      "mergedPullRequests": 1,
+      "firstContributionAt": "2026-12-17T06:44:10Z",
+      "latestContributionAt": "2026-12-17T07:44:33Z"
     },
     {
       "login": "Hao-IANWY",
@@ -668,6 +866,24 @@
       "mergedPullRequests": 1,
       "firstContributionAt": "2026-11-26T14:17:28Z",
       "latestContributionAt": "2026-11-27T11:16:30Z"
+    },
+    {
+      "login": "JaviCKP",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/70239302?v=4",
+      "profileUrl": "https://github.com/JaviCKP",
+      "commits": 1,
+      "mergedPullRequests": 1,
+      "firstContributionAt": "2026-12-16T09:29:06Z",
+      "latestContributionAt": "2026-12-16T10:53:15Z"
+    },
+    {
+      "login": "jedy",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/1589263?v=4",
+      "profileUrl": "https://github.com/jedy",
+      "commits": 1,
+      "mergedPullRequests": 1,
+      "firstContributionAt": "2026-12-17T10:16:08Z",
+      "latestContributionAt": "2026-12-17T12:21:57Z"
     },
     {
       "login": "jiongber",
@@ -796,24 +1012,6 @@
       "latestContributionAt": "2026-11-17T01:42:28Z"
     },
     {
-      "login": "RXCheese",
-      "avatarUrl": "https://avatars.githubusercontent.com/u/19975609?v=4",
-      "profileUrl": "https://github.com/RXCheese",
-      "commits": 1,
-      "mergedPullRequests": 1,
-      "firstContributionAt": "2026-12-11T09:35:08Z",
-      "latestContributionAt": "2026-12-12T01:20:12Z"
-    },
-    {
-      "login": "sailtrack410",
-      "avatarUrl": "https://avatars.githubusercontent.com/u/114348335?v=4",
-      "profileUrl": "https://github.com/sailtrack410",
-      "commits": 1,
-      "mergedPullRequests": 1,
-      "firstContributionAt": "2026-12-10T07:54:33Z",
-      "latestContributionAt": "2026-12-11T17:29:35Z"
-    },
-    {
       "login": "SolidZnCu",
       "avatarUrl": "https://avatars.githubusercontent.com/u/29547263?v=4",
       "profileUrl": "https://github.com/SolidZnCu",
@@ -841,6 +1039,15 @@
       "latestContributionAt": "2026-12-05T08:32:51Z"
     },
     {
+      "login": "webxed",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/5284571?v=4",
+      "profileUrl": "https://github.com/webxed",
+      "commits": 1,
+      "mergedPullRequests": 1,
+      "firstContributionAt": "2026-12-15T17:18:28Z",
+      "latestContributionAt": "2026-12-15T17:55:45Z"
+    },
+    {
       "login": "xgfone",
       "avatarUrl": "https://avatars.githubusercontent.com/u/2664392?v=4",
       "profileUrl": "https://github.com/xgfone",
@@ -859,15 +1066,6 @@
       "latestContributionAt": "2026-11-11T14:42:33Z"
     },
     {
-      "login": "XinzheGeng",
-      "avatarUrl": "https://avatars.githubusercontent.com/u/46108309?v=4",
-      "profileUrl": "https://github.com/XinzheGeng",
-      "commits": 1,
-      "mergedPullRequests": 1,
-      "firstContributionAt": "2026-12-11T05:48:15Z",
-      "latestContributionAt": "2026-12-11T06:28:32Z"
-    },
-    {
       "login": "xixka",
       "avatarUrl": "https://avatars.githubusercontent.com/u/21142462?v=4",
       "profileUrl": "https://github.com/xixka",
@@ -884,6 +1082,15 @@
       "mergedPullRequests": 1,
       "firstContributionAt": "2026-11-18T03:12:09Z",
       "latestContributionAt": "2026-11-19T04:39:26Z"
+    },
+    {
+      "login": "yardsoul",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/9072978?v=4",
+      "profileUrl": "https://github.com/yardsoul",
+      "commits": 1,
+      "mergedPullRequests": 1,
+      "firstContributionAt": "2026-12-20T00:57:07Z",
+      "latestContributionAt": "2026-12-20T07:40:08Z"
     },
     {
       "login": "YBFACC",

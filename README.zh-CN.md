@@ -107,7 +107,8 @@ Motty 是一个桌面 SSH 客户端。终端、SFTP 面板、端口转发、远�
 **键盘优先。**标签、分屏、SFTP、转发和助手都是命令面板里的命令，鼠标是可选项。
 **对边界说实话：**[docs/remote-desktop.md](docs/remote-desktop.md) 列出 VNC 和
 RDP 目前做不到什么，发布说明也会写清楚哪些平台在真实硬件上验证过。
-**不往外发数据：**没有统计上报，更新检查默认关闭，打开后只访问 GitHub Releases。
+**没有统计上报。**桌面版默认会访问 `dl.motty.page` 检查更新。
+你可以在「设置 > 关于」中关闭「自动检查」。
 
 ## 安装
 
@@ -397,7 +398,8 @@ go run ./cmd/viva package -C ../motty --target linux --arch amd64 --format tar.g
 - 保存的密码和口令进 AES-256-GCM 保险库，密钥在系统密钥存储里；系统没有时放在数据目录的密钥文件中，能拷走该目录的人就能读出保险库。
 - AI 供应商 Key 存在保险库；终端上下文默认脱敏，agent 命令经过审批门。
 - MCP 默认关闭、只监听 loopback，并要求 bearer token。
-- 没有统计上报；可选的更新检查会访问 GitHub Releases，默认关闭。
+- Motty 没有统计上报。桌面版默认会自动检查更新，优先访问 `dl.motty.page`，
+  必要时会访问 GitHub Releases。可在「设置 > 关于」中关闭「自动检查」。
 
 审批门是安全控制，不是沙箱。不要把 agent 指向一台错一条命令就无法接受的主机。
 

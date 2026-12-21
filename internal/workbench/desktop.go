@@ -608,10 +608,14 @@ func (state *State) desktopBounds(session *Session) gfx.Rect {
 }
 
 func (state *State) desktopBoundsAt(session *Session, size gfx.Size) gfx.Rect {
+	return toolbarLayout{State: state}.desktopBounds(session, size)
+}
+
+func (layout toolbarLayout) desktopBounds(session *Session, size gfx.Size) gfx.Rect {
 	if session.desk != nil && session.desk.fullscreen {
 		return gfx.Rect{Width: size.Width, Height: size.Height}
 	}
-	if bounds, ok := state.paneWindowBounds(session.ID, size); ok {
+	if bounds, ok := layout.paneWindowBounds(session.ID, size); ok {
 		return bounds
 	}
 	return gfx.Rect{Width: size.Width, Height: size.Height}
@@ -727,7 +731,7 @@ func (state *State) pumpDesktop(session *Session) {
 	if view.resizeReady {
 		conn, desktopConnLive := session.conn.(*desktopConn)
 		if desktopConnLive && view.fit && !view.ended && state.modal == modalNone && state.desktopVisible(session) && state.canReconnectLive(session) &&
-			state.desktopTargetFor(session) == view.pending && state.canRedialDesktopAtSize(session, conn.request.Host) {
+			state.desktopTargetFor(session, view.chromeless) == view.pending && state.canRedialDesktopAtSize(session, conn.request.Host) {
 			state.startConnectionWithSize(session, session.host, true, &view.pending)
 			return
 		}
@@ -1809,7 +1813,7 @@ func (state *State) declareDesktopInfoBar(session *Session, view *desktopView, s
 					}
 					s.capture = state.declareIconButton(state.paneIdentity(session, hitDesktopCapture), iconKeyboard, captureHint, view.ended, captureStyle).Size(barToolSize, barToolSize).Shrink(0)
 				}
-				if withTools {
+				if withTools && state.toolbarVisible(toolbarTerminal, hitSwitchConnection) {
 					state.declareSwitchConnectionButton(hitPaneSwitchConnectionList.At(int(session.ID)))
 				}
 				if withTools && state.paneInSplit(session.ID) {
@@ -1840,12 +1844,7 @@ func (state *State) desktopInfoBarSession() *Session {
 // workspace's terminal tools. A desktop sharing its workspace with a live
 // terminal gets the toggle from that rail instead, so the action has one place.
 func (state *State) desktopOwnsNotesToggle(session *Session) bool {
-	active := state.desktopInfoBarSession()
-	if session == nil || active == nil || active.ID != session.ID {
-		return false
-	}
-	rail, _ := state.toolbarRailSession()
-	return rail == nil
+	return session != nil && session.ID == state.activeSessionID && (toolbarLayout{State: state}).desktopHasNotesToggle()
 }
 
 // declareDesktopTools declares the scaling choice, Ctrl+Alt+Del where the pane
@@ -2253,17 +2252,14 @@ func (state *State) claimDesktopFocus(canvas *gfx.Canvas) {
 
 // desktopTargetFor is the desktop a session's pane asks for when it connects:
 // the picture area of the page it is on, at the interface scale its host asks
-// for on the display last painted. followDesktop asks for later sizes by the
-// same rule.
-func (state *State) desktopTargetFor(session *Session) desktopTarget {
-	bounds := state.desktopBounds(session)
+// for on the display last painted. A new dial uses the saved bar setting,
+// which may have changed since the current view opened.
+func (state *State) desktopTargetFor(session *Session, chromeless bool) desktopTarget {
 	scale := session.host.remoteScale(state.pixelScale)
+	layout := toolbarLayout{State: state, desktop: session, chromeless: chromeless}
+	bounds := layout.desktopBounds(session, state.viewport)
 	if session.desk != nil && session.desk.fullscreen {
-		return desktopTargetFor(gfx.Rect{Width: bounds.Width, Height: bounds.Height}, scale)
-	}
-	chromeless := session.host.Chromeless
-	if session.desk != nil {
-		chromeless = session.desk.chromeless
+		return desktopTargetFor(bounds, scale)
 	}
 	return desktopTargetFor(desktopGeometryAt(bounds, chromeless).area, scale)
 }
