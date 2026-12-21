@@ -69,6 +69,8 @@ func (state *State) shortcutActionLabel(action shortcutAction) string {
 		return messages.History.Title
 	case shortcutClearScreen:
 		return messages.ShortcutClearScreen
+	case shortcutWordWrap:
+		return messages.Tools.MenuWordWrap
 	case shortcutCompletion:
 		return messages.Completion.Open
 	case shortcutSnippetPicker:

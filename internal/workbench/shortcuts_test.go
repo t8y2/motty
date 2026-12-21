@@ -887,3 +887,45 @@ func TestMigrationGivesSelectAllTheChordTheAssistantLeaves(t *testing.T) {
 		t.Fatalf("a custom Assistant chord was migrated away to %s", chordLabel(got))
 	}
 }
+
+func TestWordWrapShortcut(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	action := shortcutActionFromString("word_wrap")
+	if action == shortcutNone || state.shortcutActionLabel(action) != state.messages.Tools.MenuWordWrap {
+		t.Fatal("word wrap missing from shortcut settings")
+	}
+	if state.shortcuts.chords.Chord(action).Valid() {
+		t.Fatal("word wrap should leave existing terminal chords alone by default")
+	}
+	chord := keymap.Chord{Modifiers: keymap.Primary | gfx.ModifierShift, Char: 'k'}
+	if conflict, ok := state.shortcuts.bind(action, chord); !ok {
+		t.Fatalf("could not bind word wrap: %v", conflict)
+	}
+	restored := restoreShortcuts(state.snapshot().Shortcuts)
+	if restored.actionFor(chord) != action {
+		t.Fatal("word wrap binding lost on restore")
+	}
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	event := gfx.KeyEvent{Target: state.activeTerminalFocusHit(), Modifiers: chord.Modifiers, Text: string(chord.Char)}
+	if !state.Shortcut(event).Handled || !state.terminalWordWrapOff || !session.term.unwrapped.enabled {
+		t.Fatal("shortcut did not disable word wrap")
+	}
+	event.Repeat = true
+	state.Shortcut(event)
+	if !state.terminalWordWrapOff {
+		t.Fatal("holding the shortcut toggled wrapping twice")
+	}
+	event.Repeat = false
+	if !state.Shortcut(event).Handled || state.terminalWordWrapOff || session.term.unwrapped.enabled {
+		t.Fatal("shortcut did not restore word wrap")
+	}
+	shell.say("\x1b[?1049h")
+	state.Wake()
+	if state.Shortcut(event).Handled || state.terminalWordWrapOff {
+		t.Fatal("shortcut took over the alternate screen")
+	}
+	event.Release = true
+	if state.Shortcut(event).Handled {
+		t.Fatal("shortcut consumed the alternate screen's key release")
+	}
+}
