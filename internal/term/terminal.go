@@ -439,6 +439,11 @@ func (t *Terminal) setSync(on bool) {
 	}
 	t.modes.Sync = on
 	if t.syncFn != nil {
+		// Write normally publishes its version at the end. The snapshot
+		// must already see any bytes preceding DECSET in this same write.
+		if on {
+			t.version++
+		}
 		t.syncFn(on)
 	}
 }

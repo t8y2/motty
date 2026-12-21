@@ -114,14 +114,37 @@ func (view *terminalCommandView) invalidate() {
 	view.generation++
 }
 
-// commandBlocksActive is the single fast-path predicate used by readers and
-// tests. Held synchronized frames and the alternate screen retain their exact
-// existing coordinate systems.
+func (held *terminalCommandLayout) snapshot(src *terminalCommandLayout) {
+	hidden := append(held.hidden[:0], src.hidden...)
+	lines := slices.Grow(held.lines[:0], len(src.lines))[:len(src.lines)]
+	for i, item := range src.lines {
+		item.row = copySyncRow(lines[i].row, item.row)
+		lines[i] = item
+	}
+	*held = *src
+	held.hidden, held.lines = hidden, lines
+}
+
+// The snapshot owns the whole projection even if the live screen switches
+// buffers or the command setting changes before the update ends.
 func (t *terminal) commandBlocksActive() bool {
-	return t != nil && t.commandView.enabled && t.sync == nil && !t.presentedAltScreen()
+	if t == nil {
+		return false
+	}
+	if t.sync != nil {
+		return t.sync.commands.valid
+	}
+	return t.commandView.enabled && !t.screen.Modes().AltScreen
 }
 
 func (t *terminal) commandLayout(rows int) *terminalCommandLayout {
+	if t.sync != nil && t.sync.commands.valid {
+		return &t.sync.commands
+	}
+	return t.liveCommandLayout(rows)
+}
+
+func (t *terminal) liveCommandLayout(rows int) *terminalCommandLayout {
 	view := &t.commandView
 	layout := &view.layout
 	version := t.screen.BufferVersion()
@@ -350,13 +373,13 @@ func (t *terminal) revealRetained(retained int) bool {
 	}
 	_, rows := t.presentedSize()
 	view := &t.commandView
-	layout := t.commandLayout(rows)
+	layout := t.liveCommandLayout(rows)
 	expanded := false
 	for _, span := range layout.hidden {
 		if retained >= span.from && retained < span.to {
 			delete(view.collapsed, span.block)
 			view.invalidate()
-			layout = t.commandLayout(rows)
+			layout = t.liveCommandLayout(rows)
 			expanded = true
 			break
 		}
@@ -544,13 +567,12 @@ func (t *terminal) commandScrollBy(lines int, rows int) bool {
 		return t.screen.Scroll(lines)
 	}
 	view := &t.commandView
-	layout := t.commandLayout(rows)
+	layout := t.liveCommandLayout(rows)
 	maxTop := max(0, layout.total-rows)
 	top := max(0, min(layout.top-lines, maxTop))
 	if top == layout.top {
 		return false
 	}
-	layout.top = top
 	view.follow = top >= maxTop
 	if !view.follow {
 		if source := retainedSourceIndex(t.screen.RetainedLines(), layout.hidden, top); source >= 0 {
@@ -724,7 +746,7 @@ func (t *terminal) toggleCommandBlock(block uint64, rows int) bool {
 		return false
 	}
 	view := &t.commandView
-	layout := t.commandLayout(rows)
+	layout := t.liveCommandLayout(rows)
 	found := false
 	for _, item := range t.screen.CommandBlocks() {
 		if item.ID == block && item.Foldable {

@@ -1480,3 +1480,37 @@ func TestSettingsNavShorterListKeepsAPressedEntryInView(t *testing.T) {
 	}
 	settingsNavFocusedWhole(t, state, view, backup)
 }
+
+func TestSettingsLongDescriptionGrowsWithInterfaceText(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	defer state.setInterfaceTextSize(state.interfaceTextSize)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	state.selectSettingsTab(settingsTabTerminalDisplay)
+	const words = "Multiline setting description"
+	state.messages.SettingsTerminalCommandBlocksDescription = words + "\n" + words + "\n" + words
+	var previous float32
+	for _, size := range []interfaceTextSize{interfaceTextSizeDefault, interfaceTextSizeMax} {
+		state.setInterfaceTextSize(size)
+		var canvas gfx.Canvas
+		state.Paint(&canvas, gfx.Size{Width: 1400, Height: 5000})
+		var lines []gfx.Rect
+		var next gfx.Rect
+		for _, text := range canvas.Texts() {
+			if text.Value == words {
+				lines = append(lines, text.Bounds)
+			}
+			if text.Value == state.messages.Tools.IntenseRow {
+				next = text.Bounds
+			}
+		}
+		if len(lines) != 3 {
+			t.Fatalf("size %d: description lines %v", size, lines)
+		}
+		step := lines[1].Y - lines[0].Y
+		if step <= previous || lines[0].Bottom() > lines[1].Y+0.01 || lines[1].Bottom() > lines[2].Y+0.01 || lines[2].Bottom() > next.Y {
+			t.Fatalf("size %d: description %v, next setting %v", size, lines, next)
+		}
+		previous = step
+	}
+}
