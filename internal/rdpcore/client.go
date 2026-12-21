@@ -283,6 +283,9 @@ type Client struct {
 	// askedPassword says the last credentials() gave a password the user was
 	// asked for a redirected account, so its refusal names that account.
 	askedPassword bool
+	// sentPassword says the last credentials() gave a password a redirection
+	// sent, so its refusal is not the user's.
+	sentPassword bool
 
 	// Reusable send buffer (zero allocs in steady state)
 	sendBuf []byte
@@ -523,14 +526,16 @@ func (c *Client) account() (domain, username string) {
 // is the same one cannot be told from the names, so the user is asked.
 func (c *Client) credentials() (domain, username, password string, err error) {
 	domain, username = c.account()
-	c.askedPassword = false
+	c.askedPassword, c.sentPassword = false, false
 	switch {
 	case c.redirection == nil:
 		return domain, username, c.opts.Password, nil
 	case c.redirection.Flags&pdu.LBPassword != 0:
+		c.sentPassword = true
 		return domain, username, redirectPassword(c.redirection), nil
 	case c.chained && c.chainHasPassword && domain == c.chainDomain && username == c.chainUser:
 		// An earlier redirection sent this account's password.
+		c.sentPassword = true
 		return domain, username, c.chainPassword, nil
 	case strings.EqualFold(domain, c.opts.Domain) && strings.EqualFold(username, c.opts.Username):
 		return domain, username, c.opts.Password, nil
@@ -1348,6 +1353,9 @@ func (c *Client) credsspAuth() error {
 		if errors.Is(err, nla.ErrCredentialsFatal) {
 			if c.askedPassword {
 				return &RedirectedAccountError{Domain: domain, Username: username, Err: err}
+			}
+			if c.sentPassword {
+				return fmt.Errorf("%w: %w: %s\\%s: %w", ErrAuthFailed, ErrRedirectPasswordRefused, domain, username, err)
 			}
 			return fmt.Errorf("%w: %w", ErrAuthFailed, err)
 		}

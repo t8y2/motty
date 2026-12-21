@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -208,5 +209,48 @@ func TestARefusalCountsForTheAccountRefused(t *testing.T) {
 	}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("questions = %v, want %v", got, want)
+	}
+}
+
+// A refused password that the server's redirection sent is not the user's:
+// the user is not asked again, which would count the user's own password as
+// refused and forget the saved one, and the connection fails.
+func TestARefusedRedirectionPasswordDoesNotAskTheUserAgain(t *testing.T) {
+	attempts := 0
+	open := func(ctx context.Context, request desktopRequest) (desktop.Session, error) {
+		attempts++
+		if _, err := request.Ask(); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %w", rdp.ErrAuthFailed, fmt.Errorf("%w: refused", rdp.ErrRedirectPasswordRefused))
+	}
+	host := Host{Protocol: protocolRDP, Address: "broker.example", Port: 3389, User: "alice"}
+	conn := newDesktopConn(host, func() {}, open, time.Second, nil, nil)
+	defer conn.cancel()
+	conn.startDirect()
+	deadline := time.Now().Add(5 * time.Second)
+	answered := false
+	for {
+		status := conn.Status()
+		if status.Phase == sshconn.PhasePasswordPrompt {
+			if answered {
+				t.Fatalf("asked again: attempt %d", status.Attempt)
+			}
+			answered = true
+			conn.SubmitPassword("alice-pw")
+		}
+		if status.Phase == sshconn.PhaseFailed {
+			if !errors.Is(status.Err, sshconn.ErrAuthFailed) || !strings.Contains(status.Err.Error(), rdp.ErrRedirectPasswordRefused.Error()) {
+				t.Fatalf("failed with %v", status.Err)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no failure; phase %v", status.Phase)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if attempts != 1 {
+		t.Fatalf("%d attempts, want 1", attempts)
 	}
 }

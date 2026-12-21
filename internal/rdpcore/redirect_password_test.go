@@ -62,6 +62,9 @@ func TestRedirectedAccountsGetTheirOwnPassword(t *testing.T) {
 				if got := [3]string{domain, username, password}; got != test.want {
 					t.Fatalf("credentials = %q, want %q", got, test.want)
 				}
+				if sent := test.redirection != nil && test.redirection.Flags&pdu.LBPassword != 0; client.sentPassword != sent {
+					t.Fatalf("sentPassword = %v, want %v", client.sentPassword, sent)
+				}
 			}
 			if test.asked == "" && len(asked) != 0 || test.asked != "" && (len(asked) != 1 || asked[0] != test.asked) {
 				t.Fatalf("asked %q, want %q once", asked, test.asked)
@@ -135,6 +138,9 @@ func TestARedirectionChainKeepsTheAccountAnEarlierHopNamed(t *testing.T) {
 	follow(&pdu.RedirectInfo{Flags: pdu.LBTargetNetAddress})
 	if _, username, password, err := client.credentials(); err != nil || username != "carol" || password != "cp" {
 		t.Fatalf("after carol's hop = %q %q %v, want carol's account and the password sent for it", username, password, err)
+	}
+	if !client.sentPassword {
+		t.Fatal("the password an earlier hop sent counts as the user's")
 	}
 	if asks != 1 {
 		t.Fatalf("asked %d times, want once", asks)

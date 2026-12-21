@@ -455,7 +455,9 @@ func (conn *desktopConn) run() {
 	var err error
 	for {
 		session, err = conn.open(conn.ctx, conn.request)
-		if !isDesktopAuthFailure(err) || conn.ctx.Err() != nil {
+		// A password the server's redirection sent is not the user's: asking
+		// the user again would blame, and forget, the user's own.
+		if !isDesktopAuthFailure(err) || errors.Is(err, rdp.ErrRedirectPasswordRefused) || conn.ctx.Err() != nil {
 			break
 		}
 		// Refused: the next attempt asks again, and the dialog says so.

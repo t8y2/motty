@@ -29,6 +29,10 @@ var (
 	// refusal of a password Options.AskRedirectPassword gave: it was that
 	// account, not the user's own, that the server refused (Motty addition).
 	ErrRedirectedAccountRefused = errors.New("the server refused the account it redirected to")
+	// ErrRedirectPasswordRefused is wrapped, with ErrAuthFailed, around the
+	// refusal of a password a redirection sent: neither the user's own nor one
+	// the user typed, so asking the user again cannot fix it (Motty addition).
+	ErrRedirectPasswordRefused = errors.New("the server refused the password its redirection sent")
 	// ErrInvalidAlternateShell rejects an alternate shell that cannot be sent
 	// in the Client Info PDU: more than 32767 UTF-16 code units or a line break.
 	ErrInvalidAlternateShell = errors.New("alternate shell must be a single line of at most 32767 characters")

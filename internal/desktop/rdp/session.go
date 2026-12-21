@@ -32,6 +32,11 @@ var ErrAuthFailed = errors.New("rdp: the server refused the account or password"
 // gave, naming the account: it is ErrAuthFailed as well.
 type RedirectedAccountError = rdpcore.RedirectedAccountError
 
+// ErrRedirectPasswordRefused is the refusal of a password the server's
+// redirection sent, not the user's: it is ErrAuthFailed as well, and asking the
+// user again would not change it.
+var ErrRedirectPasswordRefused = rdpcore.ErrRedirectPasswordRefused
+
 // ErrAuthRequired is returned by Open when there is no password and no way to
 // ask for one.
 var ErrAuthRequired = errors.New("rdp: a password is required")
@@ -574,6 +579,9 @@ func (session *Session) ResizeMonitors(monitors []desktop.Monitor) error {
 func translate(err error) error {
 	if refused, ok := errors.AsType[*rdpcore.RedirectedAccountError](err); ok {
 		return fmt.Errorf("%w: %w", ErrAuthFailed, refused)
+	}
+	if errors.Is(err, rdpcore.ErrRedirectPasswordRefused) {
+		return fmt.Errorf("%w: %w", ErrAuthFailed, err)
 	}
 	if errors.Is(err, rdpcore.ErrAuthFailed) {
 		return fmt.Errorf("%w: %v", ErrAuthFailed, err)
