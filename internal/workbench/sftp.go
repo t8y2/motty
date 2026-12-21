@@ -1982,6 +1982,7 @@ type sftpDownloadRequest struct {
 	localPath string
 	policy    sftpclient.ExistingPolicy
 	target    *sftpclient.DownloadTarget
+	localLink bool // A picked link permits a numbered copy only.
 }
 
 // queueSFTPDownloads asks about every destination already on disk before it
@@ -2004,7 +2005,12 @@ func (state *State) queueSFTPDownloads(view *sftpView, requests []sftpDownloadRe
 		info, err := os.Lstat(request.localPath)
 		if request.target != nil && !os.IsNotExist(err) {
 			if err == nil {
-				request.target, err = sftpclient.CaptureDownloadTarget(request.localPath, info)
+				target, captureErr := sftpclient.CaptureDownloadTarget(request.localPath, info)
+				if errors.Is(captureErr, sftpclient.ErrDownloadSymlink) {
+					request.localLink = true
+				} else {
+					request.target, err = target, captureErr
+				}
 			}
 			if err != nil {
 				view.errorText = state.formatSFTPError(err)
@@ -2135,6 +2141,10 @@ func (state *State) resolveSFTPDownloadConflict(view *sftpView, replace bool) {
 			continue
 		}
 		if replace {
+			if request.localLink {
+				view.errorText = state.formatSFTPError(sftpclient.ErrDownloadSymlink)
+				return
+			}
 			request.policy = sftpclient.ExistingReplace
 			continue
 		}
@@ -4201,6 +4211,9 @@ func (state *State) fitSFTP(size gfx.Size) {
 func (state *State) formatSFTPError(err error) string {
 	if err == nil {
 		return ""
+	}
+	if errors.Is(err, sftpclient.ErrDownloadSymlink) {
+		return fmt.Sprintf(state.messages.SFTPErrorFmt, state.messages.SFTPErrDownloadSymlink)
 	}
 	if errors.Is(err, sftpclient.ErrDownloadDirectory) {
 		return fmt.Sprintf(state.messages.SFTPErrorFmt, state.messages.SFTPErrDownloadDirectory)

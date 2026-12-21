@@ -1704,6 +1704,7 @@ var ChineseMessages = Messages{
 	SFTPErrDirectoryRequired:    "请输入文件夹名称",
 	SFTPErrDirectoryExists:      "该名称已存在",
 	SFTPErrDownloadDirectory:    "请另选文件名。目标位置是文件夹。",
+	SFTPErrDownloadSymlink:      "请另选文件名。无法覆盖符号链接。",
 	SFTPErrPermissionDenied:     "没有权限操作该文件或目录",
 	SFTPErrInteractiveOnly:      "仅交互会话模式不打开文件面板",
 	SFTPErrReadOnlyLocation:     "该位置只读，无法修改",

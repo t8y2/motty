@@ -2,7 +2,6 @@ package sftpclient
 
 import (
 	"errors"
-	"fmt"
 	"os"
 )
 
@@ -21,9 +20,6 @@ func CaptureDownloadTarget(path string, info os.FileInfo) (*DownloadTarget, erro
 	}
 	if info.IsDir() {
 		return nil, ErrDownloadDirectory
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("%w: %s", ErrSymbolicLink, path)
 	}
 	file, changed, err := downloadFileInfo(path, info)
 	if err != nil {
