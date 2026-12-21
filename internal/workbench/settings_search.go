@@ -749,6 +749,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsFiles, tools.FilesClearCompleted, tools.FilesClearCompletedDescription)
 	row(settingsFiles, tools.FilesParallel, "")
 	row(settingsFiles, tools.FilesKeepTimes, tools.FilesKeepTimesDescription)
+	rowSearch(settingsFiles, tools.FilesDirectOverwrite, tools.FilesDirectOverwriteDescription, "bastion gateway cbh inode atomic rename partial direct overwrite 堡垒机 华为云 临时文件 重命名 直接覆写 堡壘機 暫存檔 重新命名")
 	row(settingsFiles, tools.FilesDropRZ, tools.FilesDropRZDescription)
 	group(settingsFiles, m.SettingsSecDownload, m.SettingsSecDownload, "")
 	row(settingsFiles, tools.FilesDownloadDirectory, tools.FilesDownloadAskDescription)

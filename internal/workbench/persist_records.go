@@ -369,6 +369,7 @@ var syncedSettings = map[string]bool{
 	"sftp_parallel":               true,
 	"file_preview_mb":             true,
 	"sftp_keep_times":             true,
+	"sftp_direct_overwrite":       true,
 	"sftp_follow":                 true,
 	"sftp_terminal_follow":        true,
 	"sftp_path_input":             true,

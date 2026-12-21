@@ -159,6 +159,7 @@ type Host struct {
 	linkOrigin uint64
 	// Transfer is the file protocol of the host's file panel.
 	Transfer                        transferMode
+	SFTPDirectOverwrite             bool
 	SFTPLocalStart, SFTPRemoteStart string
 	// Proxy overrides the global outbound proxy for this host. Nil inherits the
 	// global proxy; an explicit ProxyNone forces a direct connection.

@@ -277,6 +277,9 @@ func (remote *workbenchSFTPRemote) OpenTransferFile(remotePath string, flags int
 	if flags == os.O_RDONLY && !exists {
 		return nil, os.ErrNotExist
 	}
+	if flags&os.O_TRUNC != 0 {
+		content = nil
+	}
 	return &workbenchTransferFile{
 		remote: remote, path: remotePath, data: append([]byte(nil), content...), write: flags != os.O_RDONLY,
 	}, nil

@@ -148,7 +148,7 @@ func (state *State) diagnosticReport() string {
 	// The detailed SSH setting is device-local, so it is not in the synced
 	// settings above; name it here because it changes what the report contains.
 	report.Fact("ssh debug log", saved.ConnectionDebugLog)
-	report.Fact("files", fmt.Sprintf("parallel=%d keep-times=%q follow=%q", saved.SFTPParallel, saved.SFTPKeepTimes, saved.SFTPFollow))
+	report.Fact("files", fmt.Sprintf("parallel=%d keep-times=%q direct-overwrite=%t follow=%q", saved.SFTPParallel, saved.SFTPKeepTimes, saved.SFTPDirectOverwrite, saved.SFTPFollow))
 	report.Fact("automatic update check", saved.UpdateCheck != "off")
 	if saved.OutboundProxy != nil {
 		report.Fact("outbound proxy", saved.OutboundProxy.Kind)

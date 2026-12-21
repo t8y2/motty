@@ -175,6 +175,7 @@ type sftpView struct {
 	// once it carries the files.
 	dedicated                       *sftpDedicated
 	sudo                            bool
+	hostDirectOverwrite             bool
 	transferScan                    uint64
 	transferHost                    *transferHost
 	transferServer, transferAddress string
@@ -445,7 +446,7 @@ func (state *State) openSFTP(session *Session) {
 			session.files.attachFilesTransport(session.files.fileConnection(session), session.host.Transfer)
 			session.files.worker = sftpclient.NewWorker(session.files.openFiles, state.notifyFor(session))
 			session.files.adoptSFTPFilenameEncoding(session.host.Encoding)
-			state.configureSFTPWorker(session.files)
+			state.configureSFTPWorkerForHost(session.files, session.host)
 			// The folders the panel listed while it was away are still on
 			// screen; read the shown one again in the background so the rows
 			// catch up without taking the listing off screen.
@@ -466,7 +467,7 @@ func (state *State) openSFTP(session *Session) {
 	view.attachFilesTransport(session.conn, session.host.Transfer)
 	view.worker = sftpclient.NewWorker(view.openFiles, state.notifyFor(session))
 	view.adoptSFTPFilenameEncoding(session.host.Encoding)
-	state.configureSFTPWorker(view)
+	state.configureSFTPWorkerForHost(view, session.host)
 	session.files = view
 	if session.term != nil {
 		if cwd, ok := session.term.screen.WorkingDirectory(); ok {

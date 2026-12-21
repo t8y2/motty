@@ -704,6 +704,8 @@ type ToolsMessages struct {
 	FilesRevealMissingFmt           string
 	FilesKeepTimes                  string
 	FilesKeepTimesDescription       string
+	FilesDirectOverwrite            string
+	FilesDirectOverwriteDescription string
 	FilesFollow                     string
 	FilesFollowDescription          string
 	FilesLocateFromTerminal         string

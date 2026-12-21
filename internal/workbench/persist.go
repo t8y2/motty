@@ -218,6 +218,7 @@ type savedState struct {
 	CopyCredentialConfirm     string       `json:"copy_credential_confirm,omitempty"`
 	SFTPParallel              int          `json:"sftp_parallel,omitempty"`
 	SFTPKeepTimes             string       `json:"sftp_keep_times,omitempty"`
+	SFTPDirectOverwrite       bool         `json:"sftp_direct_overwrite,omitempty"`
 	SFTPFollow                string       `json:"sftp_follow,omitempty"`
 	SFTPTerminalFollow        bool         `json:"sftp_terminal_follow,omitempty"`
 	SFTPPathInput             bool         `json:"sftp_path_input,omitempty"`
@@ -869,6 +870,7 @@ func (state *State) snapshot() savedState {
 		CommandInlineSuggestOff:    state.history.inlineOff,
 		SFTPParallel:               state.sftpParallel,
 		SFTPKeepTimes:              notifyString(state.sftpKeepTimesOff),
+		SFTPDirectOverwrite:        state.sftpDirectOverwrite,
 		SFTPFollow:                 notifyString(state.sftpFollowOff),
 		SFTPTerminalFollow:         state.sftpTerminalFollow,
 		SFTPPathInput:              state.sftpPathInput,
@@ -1356,6 +1358,7 @@ func (state *State) restoreSettings(saved savedState) {
 	state.applyTerminalCursorStyle()
 	// restoreShared replaced the hosts: lookups by ID need the new places.
 	state.indexHosts()
+	state.syncOpenSFTPDirectOverwrite()
 	if previousBottomRows != state.terminalBottomRows {
 		state.fitTerminals()
 	}

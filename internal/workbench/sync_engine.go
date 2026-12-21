@@ -431,6 +431,7 @@ func (state *State) refreshShared() error {
 	state.restoreShared(saved)
 	state.configBase = base
 	state.hostDataChanged()
+	state.syncOpenSFTPDirectOverwrite()
 	state.rebuildTabOptions()
 	return nil
 }

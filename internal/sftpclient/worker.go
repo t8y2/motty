@@ -36,6 +36,7 @@ var (
 	ErrCanceled = errors.New("sftp: operation canceled")
 	// ErrDestinationExists reports that an explicit overwrite decision is required.
 	ErrDestinationExists = errors.New("sftp: destination exists")
+	errDirectUploadBusy  = errors.New("sftp: direct upload already in progress")
 	// ErrPathTraversal reports an unsafe name returned by a remote server.
 	ErrPathTraversal = errors.New("sftp: path escapes transfer root")
 	// ErrSymbolicLink reports a symbolic link that a recursive transfer refuses to follow.
@@ -562,11 +563,13 @@ type Worker struct {
 	commitGrace time.Duration
 	// ids are the user and group names the server's account files gave, read
 	// once, on the first listing.
-	ids          IDNames
-	idsTried     bool
-	dropTimes    bool // the zero value keeps times
-	handles      *handleBudget
-	largeUploads *largeUploadBudget
+	ids             IDNames
+	idsTried        bool
+	dropTimes       bool            // the zero value keeps times
+	directUploads   map[string]bool // normalized destinations reserved across pause and resume
+	directOverwrite bool            // the zero value stages uploads via a sibling partial and rename
+	handles         *handleBudget
+	largeUploads    *largeUploadBudget
 	// filenames is the encoding the server's file names are in, set by
 	// SetFilenameEncoding; nil or "" means UTF-8.
 	filenames atomic.Pointer[string]
@@ -949,6 +952,21 @@ func (worker *Worker) preserveTimes() bool {
 	worker.mu.Lock()
 	defer worker.mu.Unlock()
 	return !worker.dropTimes
+}
+
+// SetDirectOverwrite chooses whether uploads and document saves write directly
+// to the target path (O_WRONLY|O_CREATE|O_TRUNC) without a sibling partial file
+// or rename. Off by default; takes effect for operations not yet started.
+func (worker *Worker) SetDirectOverwrite(direct bool) {
+	worker.mu.Lock()
+	worker.directOverwrite = direct
+	worker.mu.Unlock()
+}
+
+func (worker *Worker) directOverwriteMode() bool {
+	worker.mu.Lock()
+	defer worker.mu.Unlock()
+	return worker.directOverwrite
 }
 
 func (worker *Worker) Chmod(remotePath string, mode os.FileMode) bool {
@@ -2669,12 +2687,15 @@ func (worker *Worker) upload(client Remote, next request, generation uint64, ski
 		return 0, 0, 0, err
 	}
 	if len(filesPlan) > 0 {
+		direct := worker.directOverwriteMode()
 		for index := range filesPlan {
 			task := &filesPlan[index]
 			parent := dirStates[path.Clean(path.Dir(task.remote))]
 			task.finalInfo, task.finalExists, task.finalKnown = parent.lookup(path.Base(task.remote))
-			partial := remotePartialPath(task.remote, task.local)
-			task.partialInfo, task.partialExists, task.partialKnown = parent.lookup(path.Base(partial))
+			if !direct {
+				partial := remotePartialPath(task.remote, task.local)
+				task.partialInfo, task.partialExists, task.partialKnown = parent.lookup(path.Base(partial))
+			}
 		}
 		progress := &transferProgress{worker: worker, id: next.id}
 		err = worker.uploadPlanned(advanced, next, generation, filesPlan, progress, gate, details)
@@ -3916,12 +3937,16 @@ type uploadStreamOptions struct {
 	// server it reads from, and a paused transfer must not keep holding one of
 	// the few handles that server allows.
 	releaseSourceOnPause bool
-	finalInfo            os.FileInfo
-	finalExists          bool
-	finalKnown           bool
-	partialInfo          os.FileInfo
-	partialExists        bool
-	partialKnown         bool
+	// remoteCopy marks a server-to-server streamed copy. Direct in-place
+	// truncation is unsafe here because source and destination may be hard links
+	// to the same file, so remote copies keep independent staging.
+	remoteCopy    bool
+	finalInfo     os.FileInfo
+	finalExists   bool
+	finalKnown    bool
+	partialInfo   os.FileInfo
+	partialExists bool
+	partialKnown  bool
 }
 
 func (worker *Worker) uploadFileWithOptions(client transferRemote, localPath, remotePath string, sourceInfo os.FileInfo, policy ExistingPolicy, generation, transferID uint64, trusted int64, sink progressSink, opts uploadStreamOptions) (written, resumed int64, err error) {
@@ -3931,7 +3956,7 @@ func (worker *Worker) uploadFileWithOptions(client transferRemote, localPath, re
 
 func (worker *Worker) uploadStream(client transferRemote, openSource func() (io.ReadCloser, error), sourceInfo os.FileInfo, sourceIdentity, remotePath string, policy ExistingPolicy, generation, transferID uint64, trusted int64, sink progressSink) (written, resumed int64, err error) {
 	return worker.uploadStreamWithOptions(client, openSource, sourceInfo, sourceIdentity, remotePath, policy, generation, transferID, trusted, sink,
-		uploadStreamOptions{sourceModeKnown: true, releaseSourceOnPause: true})
+		uploadStreamOptions{sourceModeKnown: true, releaseSourceOnPause: true, remoteCopy: true})
 }
 
 // uploadStreamWithOptions writes sourceInfo's content into remotePath through a
@@ -3965,6 +3990,9 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 			sink.addResumed(sourceInfo.Size())
 			return sourceInfo.Size(), sourceInfo.Size(), nil
 		}
+	}
+	if worker.directOverwriteMode() && !opts.isolated && !opts.remoteCopy {
+		return worker.uploadStreamDirect(client, openSource, sourceInfo, remotePath, policy, generation, transferID, sink, finalExists, opts)
 	}
 	// A file the destination already had keeps its permissions; only a file
 	// this transfer creates takes the source's. Overwriting a deployed file
@@ -4310,6 +4338,268 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 		return written, resumed, err
 	}
 	return written, resumed, nil
+}
+
+// uploadStreamDirect streams sourceInfo directly into remotePath, skipping any
+// sibling partial file and rename. A previously absent destination is opened
+// with O_EXCL first so a concurrent arrival is resolved under policy instead of
+// being truncated; existing destinations are truncated in place to preserve
+// their inode, ownership, ACLs and permissions, and failed or canceled
+// transfers never remove remotePath.
+func (worker *Worker) uploadStreamDirect(client transferRemote, openSource func() (io.ReadCloser, error), sourceInfo os.FileInfo, remotePath string, policy ExistingPolicy, generation, transferID uint64, sink progressSink, finalExists bool, opts uploadStreamOptions) (written, resumed int64, err error) {
+	// A paused upload closes its handle but still owns the file and its prefix.
+	key := path.Clean(remotePath)
+	worker.mu.Lock()
+	if worker.directUploads[key] {
+		worker.mu.Unlock()
+		return 0, 0, fmt.Errorf("%w: %s", errDirectUploadBusy, remotePath)
+	}
+	if worker.directUploads == nil {
+		worker.directUploads = make(map[string]bool)
+	}
+	worker.directUploads[key] = true
+	worker.mu.Unlock()
+	defer func() {
+		worker.mu.Lock()
+		delete(worker.directUploads, key)
+		worker.mu.Unlock()
+	}()
+
+	// Open the source before opening or truncating remotePath so an unreadable,
+	// missing, or failing source never wipes an existing remote destination.
+	source, err := openSource()
+	if err != nil {
+		return 0, 0, nameFailedRequest("open", err)
+	}
+	defer func() {
+		if source != nil {
+			err = errors.Join(err, source.Close())
+		}
+	}()
+	if finalExists {
+		// Recheck even a single-file Lstat after opening the source to
+		// narrow the symlink/type TOCTOU window (SFTP v3 has no O_NOFOLLOW).
+		freshInfo, freshExists, statErr := remoteLstat(client, remotePath)
+		if statErr != nil {
+			return 0, 0, statErr
+		}
+		if !freshExists {
+			finalExists = false
+		} else if freshInfo.Mode()&os.ModeSymlink != 0 {
+			return 0, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, remotePath)
+		} else if freshInfo.IsDir() {
+			return 0, 0, &ConflictError{Path: remotePath}
+		}
+	}
+	var (
+		destination   TransferFile
+		releaseHandle func(bool)
+	)
+	if !finalExists {
+		destination, releaseHandle, err = worker.openRemoteTransferFile(client, remotePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, opts.stop, generation, transferID, opts.onBackoff)
+		if err != nil {
+			racedInfo, racedExists, statErr := remoteLstat(client, remotePath)
+			if statErr != nil || !racedExists {
+				return 0, 0, nameFailedRequest("open", err)
+			}
+			if racedInfo.Mode()&os.ModeSymlink != 0 {
+				return 0, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, remotePath)
+			}
+			if racedInfo.IsDir() {
+				return 0, 0, &ConflictError{Path: remotePath}
+			}
+			switch policy {
+			case ExistingFail, ExistingKeepBoth:
+				return 0, 0, &ConflictError{Path: remotePath, source: sourceInfo, destination: racedInfo}
+			case ExistingSkip:
+				if opts.skipped != nil {
+					*opts.skipped = UploadSkips{Files: 1, Bytes: sourceInfo.Size()}
+					return sourceInfo.Size(), 0, nil
+				}
+				sink.addResumed(sourceInfo.Size())
+				return sourceInfo.Size(), sourceInfo.Size(), nil
+			case ExistingReplace, ExistingResume:
+				finalExists = true
+				destination, releaseHandle, err = worker.openRemoteTransferFile(client, remotePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, opts.stop, generation, transferID, opts.onBackoff)
+				if err != nil {
+					return 0, 0, nameFailedRequest("open", err)
+				}
+			default:
+				return 0, 0, nameFailedRequest("open", err)
+			}
+		}
+	} else {
+		destination, releaseHandle, err = worker.openRemoteTransferFile(client, remotePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, opts.stop, generation, transferID, opts.onBackoff)
+		if err != nil {
+			return 0, 0, nameFailedRequest("open", err)
+		}
+	}
+	defer func() {
+		if releaseHandle != nil {
+			releaseHandle(false)
+		}
+	}()
+	closed := false
+	defer func() {
+		if errors.Is(err, errUploadAbandoned) {
+			if holder, ok := destination.(openPlaceHolder); ok {
+				holder.releaseOpenPlace()
+			}
+			err = ErrCanceled
+			return
+		}
+		if destination == nil || closed || errors.Is(err, ErrUploadFinalizeTimeout) {
+			return
+		}
+		cleanup := func() error {
+			closeErr := destination.Close()
+			if releaseHandle != nil {
+				releaseHandle(closeErr == nil)
+				releaseHandle = nil
+			}
+			return closeErr
+		}
+		if errors.Is(err, ErrCanceled) {
+			err = errors.Join(err, worker.settleCanceled(generation, transferID, cleanup))
+			return
+		}
+		err = errors.Join(err, cleanup())
+	}()
+	if _, err := destination.Seek(0, io.SeekStart); err != nil {
+		return 0, 0, err
+	}
+	sourceSeek, canReopen := source.(io.Seeker)
+	stopOnPause := transferID != 0 && canReopen
+	offset := int64(0)
+	for {
+		var newBytes int64
+		newBytes, err = worker.uploadCopyToPausable(destination, source, generation, transferID, offset, sink, stopOnPause)
+		offset += newBytes
+		written = offset
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, errTransferPaused) {
+			err = nameFailedRequest("write", err)
+			return written, 0, err
+		}
+		if opts.releaseSourceOnPause {
+			closing := source
+			source = nil
+			if sourceErr := closing.Close(); sourceErr != nil {
+				return written, 0, nameFailedRequest("close", sourceErr)
+			}
+		}
+		if truncErr := destination.Truncate(offset); truncErr != nil {
+			return written, 0, nameFailedRequest("truncate", truncErr)
+		}
+		closeErr := destination.Close()
+		destination = nil
+		closed = true
+		releaseHandle(closeErr == nil)
+		releaseHandle = nil
+		if closeErr != nil {
+			return written, 0, nameFailedRequest("close", closeErr)
+		}
+		opts.largeLease.yield()
+
+		if !worker.holdWhilePaused(generation, transferID) {
+			return written, 0, ErrCanceled
+		}
+		if opts.largeLease != nil && !opts.largeLease.reacquire() {
+			return written, 0, ErrCanceled
+		}
+		reopenInfo, reopenExists, statErr := remoteLstat(client, remotePath)
+		if statErr != nil {
+			return written, 0, statErr
+		}
+		if !reopenExists || reopenInfo.IsDir() || reopenInfo.Mode()&os.ModeSymlink != 0 || reopenInfo.Size() < offset {
+			return written, 0, fmt.Errorf("%w: %s", ErrResumeMismatch, remotePath)
+		}
+		destination, releaseHandle, err = worker.openRemoteTransferFile(client, remotePath, os.O_WRONLY|os.O_CREATE, opts.stop, generation, transferID, opts.onBackoff)
+		if err != nil {
+			return written, 0, nameFailedRequest("open", err)
+		}
+		closed = false
+		if reopenInfo.Size() > offset {
+			if truncErr := destination.Truncate(offset); truncErr != nil {
+				return written, 0, nameFailedRequest("truncate", truncErr)
+			}
+		}
+		if source == nil {
+			source, err = openSource()
+			if err != nil {
+				return written, 0, nameFailedRequest("open", err)
+			}
+			seeker, ok := source.(io.Seeker)
+			if !ok {
+				return written, 0, fmt.Errorf("sftp: resume requires a seekable source: %s", remotePath)
+			}
+			sourceSeek = seeker
+		}
+		if pos, seekErr := sourceSeek.Seek(offset, io.SeekStart); seekErr != nil || pos != offset {
+			if seekErr == nil {
+				seekErr = fmt.Errorf("sftp: failed to seek source to %d", offset)
+			}
+			return written, 0, seekErr
+		}
+		if pos, seekErr := destination.Seek(offset, io.SeekStart); seekErr != nil || pos != offset {
+			if seekErr != nil {
+				return written, 0, fmt.Errorf("sftp: direct overwrite cannot resume after pause at %d: %w", offset, seekErr)
+			}
+			return written, 0, fmt.Errorf("sftp: direct overwrite cannot resume after pause at %d (got offset %d)", offset, pos)
+		}
+	}
+	var finalizeTimer *time.Timer
+	defer func() {
+		if finalizeTimer != nil {
+			finalizeTimer.Stop()
+		}
+	}()
+	if err := worker.finalizeUploadTimer(&finalizeTimer, generation, transferID, "close", destination.Close); err != nil {
+		return written, 0, err
+	}
+	closed = true
+	releaseHandle(true)
+	releaseHandle = nil
+	// An existing destination truncated in place already keeps its permissions,
+	// ownership and inode; only a newly created file takes Unix source bits.
+	setMode := !finalExists && opts.sourceModeKnown
+	timer, keepTimes := client.(remoteChtimes)
+	keepTimes = keepTimes && worker.preserveTimes()
+	if keepTimes && !worker.isSerial(generation) {
+		if err := worker.finalizeUploadTimer(&finalizeTimer, generation, transferID, "chmod", func() error {
+			timesDone := make(chan struct{})
+			go func() {
+				_ = timer.Chtimes(remotePath, sourceInfo.ModTime(), sourceInfo.ModTime())
+				close(timesDone)
+			}()
+			var chmodErr error
+			if setMode {
+				chmodErr = client.Chmod(remotePath, sourceInfo.Mode().Perm())
+			}
+			<-timesDone
+			return chmodErr
+		}); errors.Is(err, ErrUploadFinalizeTimeout) {
+			return written, 0, err
+		}
+	} else {
+		if setMode {
+			if err := worker.finalizeUploadTimer(&finalizeTimer, generation, transferID, "chmod", func() error {
+				return client.Chmod(remotePath, sourceInfo.Mode().Perm())
+			}); errors.Is(err, ErrUploadFinalizeTimeout) {
+				return written, 0, err
+			}
+		}
+		if keepTimes {
+			if err := worker.finalizeUploadTimer(&finalizeTimer, generation, transferID, "times", func() error {
+				return timer.Chtimes(remotePath, sourceInfo.ModTime(), sourceInfo.ModTime())
+			}); errors.Is(err, ErrUploadFinalizeTimeout) {
+				return written, 0, err
+			}
+		}
+	}
+	return written, 0, nil
 }
 
 // plannedFileInfo is the metadata a remote copy's plan carries for one source

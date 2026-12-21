@@ -3127,6 +3127,8 @@ var englishTools = ToolsMessages{
 	FilesRevealMissingFmt:           "%s is not in this folder",
 	FilesKeepTimes:                  "Keep modification times",
 	FilesKeepTimesDescription:       "A copied file gets the time of the original. Permissions are always kept.",
+	FilesDirectOverwrite:            "Direct overwrite on SFTP upload",
+	FilesDirectOverwriteDescription: "Off by default. Writes uploads and remote saves directly to the target file without a temporary file or rename, for restricted bastion gateways and preserving existing file inodes. Interrupted writes are not atomic and cannot resume.",
 	FilesFollow:                     "Follow the terminal's folder",
 	FilesLocateFromTerminal:         "Go to the terminal's folder",
 	FilesLocateTerminal:             "Go to this folder in the terminal",

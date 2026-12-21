@@ -69,6 +69,7 @@ var (
 	hitDialogDeviceConsole        = tree.ID(hostProtocolUiHits, "dialog-device-console")
 	hitDialogNoHistory            = tree.ID(hostProtocolUiHits, "dialog-no-history")
 	hitDialogNoShellIntegration   = tree.ID(hostProtocolUiHits, "dialog-no-shell-integration")
+	hitDialogSFTPDirectOverwrite  = tree.ID(hostProtocolUiHits, "dialog-sftp-direct-overwrite")
 	hitDialogAutoRecord           = tree.ID(hostProtocolUiHits, "dialog-auto-record")
 	hitDialogIdentitiesOnly       = tree.ID(hostProtocolUiHits, "dialog-identities-only")
 	hitDialogIdentitiesOnlyHelp   = tree.ID(hostProtocolUiHits, "dialog-identities-only-help")
@@ -873,6 +874,8 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		editor.noHistory, editor.sshOverrides.noHistory = !editor.noHistory, true
 	case id == hitDialogNoShellIntegration:
 		editor.noShellIntegration = !editor.noShellIntegration
+	case id == hitDialogSFTPDirectOverwrite:
+		editor.sftpDirectOverwrite = !editor.sftpDirectOverwrite
 	case id == hitDialogAutoRecord:
 		editor.autoRecord, editor.sshOverrides.autoRecord = !editor.autoRecord, true
 	case id == hitDialogLoginCommandPolicy:
@@ -1010,12 +1013,14 @@ const (
 // sshSwitchRowsHeight is the room of the Advanced section's two switch groups:
 // the session switches and the AI-agent switch. The first row sits 4px under its
 // heading, the others 12px under the row above, and 16px are left at the end.
-// Automatic authentication brings one session switch more: the agent-identity
-// restriction.
+// Always-shown session switches after ForwardX11 are AgentForward, NoHistory,
+// NoShellIntegration, AutoRecord, InteractiveOnly and DeviceConsole (6 rows).
+// Non-bootTerminal SSH hosts add ShareTabs and SFTPDirectOverwrite (2 rows);
+// automatic authentication adds IdentitiesOnly (1 row).
 func (state *State) sshSwitchRowsHeight() float32 {
-	height := float32(groupHeadingHeight + (4 + 20) + 4*(12+20) + groupHeadingHeight + (4 + 20) + 16)
+	height := float32(groupHeadingHeight + (4 + 20) + 6*(12+20) + groupHeadingHeight + (4 + 20) + 16)
 	if !state.editor.bootTerminal() {
-		height += 12 + 20
+		height += 2 * (12 + 20)
 	}
 	if state.editor.auth == authAutomatic {
 		height += 12 + 20
@@ -1295,6 +1300,9 @@ func (state *State) declareHostAlgoRows() {
 		}
 		state.declareDialogCheck(hitDialogNoHistory, state.messages.History.HostNoRecord, editor.noHistory, 12, 0)
 		state.declareDialogCheck(hitDialogNoShellIntegration, state.messages.SettingsNoShellIntegration, editor.noShellIntegration, 12, 0)
+		if !form.algoBootTerminal {
+			state.declareDialogCheck(hitDialogSFTPDirectOverwrite, m.FilesDirectOverwrite, editor.sftpDirectOverwrite, 12, 0)
+		}
 		state.declareDialogCheck(hitDialogAutoRecord, state.messages.Tools.AutoRecord, editor.autoRecord, 12, 0)
 		// A device CLI is reached only interactively, so its switch implies
 		// this one, which then shows checked and cannot be turned off.
