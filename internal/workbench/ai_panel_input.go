@@ -708,24 +708,24 @@ func (state *State) declareAIAutoScopeChip() ui.Box {
 	level := state.aiAutoUpTo()
 
 	var label string
-	var foreground gfx.Color
+	var iconColor, textColor gfx.Color
 	var icon uint8
 	switch {
 	case isAsk:
 		label = m.ModeAskOnly
-		foreground = pal.muted
+		iconColor, textColor = pal.muted, pal.muted
 		icon = iconEye
 	case level >= risk.High:
 		label = state.aiScopeName(level)
-		foreground = pal.warning
+		iconColor, textColor = pal.warning, pal.warning
 		icon = iconAlert
 	case level == risk.Medium:
 		label = state.aiScopeName(level)
-		foreground = aiEffortAccentColor(pal)
+		iconColor, textColor = aiEffortAccentColor(pal), aiEffortAccentColor(pal)
 		icon = iconShield
 	default:
 		label = state.aiScopeName(level)
-		foreground = pal.text
+		iconColor, textColor = pal.success, pal.text
 		icon = iconCircleCheck
 	}
 	display := label
@@ -745,14 +745,15 @@ func (state *State) declareAIAutoScopeChip() ui.Box {
 			fill = pal.surfaceSoft
 		}
 	}
-	return ui.Row().Height(aiSendSize-2).PadX(8).Gap(4).Shrink(0).Items(ui.Center).Background(fill).Radius((aiSendSize-2)/2).
+	box := ui.Row().Height(aiSendSize-2).PadX(8).Gap(4).Shrink(0).Items(ui.Center).Background(fill).Radius((aiSendSize-2)/2).
 		HitWith(hitAIAutoScope, display, gfx.HitOptions{Role: gfx.RoleButton, Hint: m.AutoScopeHint, Expanded: panel.autoMenu}).Children(func() {
-		ui.Icon(lucideIcons[icon]).Size(13, 13).Color(foreground).Shrink(0)
-		ui.Text(display).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).Ellipsis()
-		if panel.autoMenu {
-			state.declareAIAutoScopeMenu(aiChipMenuAnchor(hitAIAutoScope, display))
-		}
+		ui.Icon(lucideIcons[icon]).Size(13, 13).Color(iconColor).Shrink(0)
+		ui.Text(display).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(textColor).Ellipsis()
 	})
+	if panel.autoMenu {
+		state.declareAIAutoScopeMenu(box)
+	}
+	return box
 }
 
 // aiChipMenuAnchor is where a chip's menu hangs: an invisible, zero-size element
@@ -1167,45 +1168,109 @@ func (state *State) openAIModelSettings() {
 	state.selectSettingsTab(settingsTabAIProviders)
 }
 
-// declareAIAutoScopeMenu declares the unified mode & execution autonomy menu:
-// Ask-only on top, followed by the Agent auto-approval risk scopes below.
+func aiAutoPopoverHit(id gfx.ID) bool {
+	if id.IsZero() {
+		return false
+	}
+	switch id {
+	case hitAIAutoPopover, hitAIAutoPopoverDismiss,
+		hitAIAutoChoiceAsk, hitAIAutoChoiceLow, hitAIAutoChoiceMedium, hitAIAutoChoiceHigh:
+		return true
+	}
+	return false
+}
+
+func (state *State) aiChooseAgentScope(level risk.Level) {
+	state.ai.panel.autoMenu = false
+	if state.ai.mode != agent.ModeAgent {
+		state.dropEscalationApprovals()
+		state.setAIMode(agent.ModeAgent)
+	}
+	state.aiSetAutoUpTo(level)
+}
+
+// declareAIAutoScopeMenu declares the compact color-coded mode & execution
+// autonomy popover: Ask-only on top, followed by the Agent risk scopes with
+// distinct icons and semantic tinting.
 func (state *State) declareAIAutoScopeMenu(anchor ui.Box) {
-	panel, m := &state.ai.panel, state.messages.AIPanel
-	canvas, theme := ui.Canvas(), ui.PageTheme()
+	pal, m := state.pal, state.messages.AIPanel
+	panel := &state.ai.panel
 	scopes := state.aiScopes()
-	width := aiMenuContextWidth
-	askItem := components.ContextMenuItem{Label: m.ModeAskOnly, Description: m.ModeAskDesc, Kind: components.ContextMenuRadio}
-	if canvas != nil {
-		width = max(width, components.ContextMenuItemWidth(canvas, *theme, askItem))
-	}
-	for _, scope := range scopes {
-		item := components.ContextMenuItem{Label: scope.name, Description: scope.description, Kind: components.ContextMenuRadio}
-		if canvas != nil {
-			width = max(width, components.ContextMenuItemWidth(canvas, *theme, item))
-		}
-	}
-	width = min(max(width, 240), 300)
 	isAsk := state.ai.mode == agent.ModeAsk
 	level := state.aiAutoUpTo()
-	// The menus are dialogs' peers: they must paint over a drawer's content.
+
 	ui.PopupLayer(dialogLayer)
 	panel.menusShown = true
-	ui.Menu(anchor, &panel.autoMenu, func(menu *ui.MenuItems) {
-		menu.Above()
-		menu.WidthRange(width, width)
-		if menu.Item(m.ModeAskOnly).Description(m.ModeAskDesc).Chosen(isAsk).Clicked() {
-			state.dropEscalationApprovals()
-			state.setAIMode(agent.ModeAsk)
-		}
-		menu.Separator()
-		for _, scope := range scopes {
-			if menu.Item(scope.name).Description(scope.description).Chosen(!isAsk && level == scope.level).Clicked() {
-				if state.ai.mode != agent.ModeAgent {
-					state.dropEscalationApprovals()
-					state.setAIMode(agent.ModeAgent)
+	spec := ui.PopoverSpec{
+		Scope:               hitAIAutoPopover,
+		DismissID:           hitAIAutoPopoverDismiss,
+		ConsumeOutsidePress: true,
+		KeepOpenOnAnchor:    true,
+		Side:                components.PopoverTop,
+		Align:               ui.Start,
+		Offset:              6,
+		Width:               264,
+		Padding:             5,
+	}
+	if ui.Popover(anchor, &panel.autoMenu, spec, func() {
+		ui.Column().FillWidth().Gap(2).Children(func() {
+			state.declareAIAutoChoiceRow(hitAIAutoChoiceAsk, iconEye, m.ModeAskOnly, m.ModeAskDesc, pal.muted, pal.text, isAsk, false)
+			ui.Column().FillWidth().Height(1).MarginSides(2, 6, 2, 6).Background(pal.line)
+			for _, scope := range scopes {
+				var rowID gfx.ID
+				var icon uint8
+				var accent, titleColor gfx.Color
+				var warn bool
+				switch scope.level {
+				case risk.Low:
+					rowID, icon = hitAIAutoChoiceLow, iconCircleCheck
+					accent, titleColor = pal.success, pal.text
+				case risk.Medium:
+					rowID, icon = hitAIAutoChoiceMedium, iconShield
+					accent, titleColor = aiEffortAccentColor(pal), pal.text
+				default:
+					rowID, icon = hitAIAutoChoiceHigh, iconAlert
+					accent, titleColor = pal.warning, pal.warning
+					warn = true
 				}
-				state.aiSetAutoUpTo(scope.level)
+				selected := !isAsk && level == scope.level
+				if selected && !warn {
+					titleColor = accent
+				}
+				state.declareAIAutoChoiceRow(rowID, icon, scope.name, scope.description, accent, titleColor, selected, warn)
 			}
+		})
+	}) {
+		panel.autoMenu = false
+	}
+}
+
+func (state *State) declareAIAutoChoiceRow(id gfx.ID, icon uint8, title, desc string, accent, titleColor gfx.Color, selected, warn bool) {
+	pal := state.pal
+	hovered := false
+	if canvas := ui.Canvas(); canvas != nil && (canvas.Hovered() == id || canvas.Pressed() == id) {
+		hovered = true
+	}
+	var fill gfx.Color
+	switch {
+	case selected && warn:
+		fill = withAlpha(pal.warning, 0.14)
+	case selected:
+		fill = withAlpha(accent, 0.12)
+	case hovered && warn:
+		fill = withAlpha(pal.warning, 0.10)
+	case hovered:
+		fill = pal.surfaceSoft
+	}
+	ui.Row().FillWidth().PadSides(5, 8, 5, 8).Gap(8).Items(ui.Center).Background(fill).Radius(7).
+		HitWith(id, title, gfx.HitOptions{Role: gfx.RoleMenuItem, Selected: selected, Hint: desc}).Children(func() {
+		ui.Icon(lucideIcons[icon]).Size(14, 14).Color(accent).Shrink(0)
+		ui.Column().Grow(1).Gap(1).Children(func() {
+			ui.Text(title).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(titleColor).LineHeight(15)
+			ui.Text(desc).FontSize(metrics.FontSizeS - 1).Color(pal.muted).LineHeight(14).Ellipsis().EllipsisTooltip(true)
+		})
+		if selected {
+			ui.Icon(lucideIcons[iconCheck]).Size(13, 13).Color(accent).Shrink(0)
 		}
 	})
 }

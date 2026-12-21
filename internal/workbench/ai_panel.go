@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"motty/internal/ai/agent"
+	"motty/internal/ai/risk"
 	layoutcore "motty/internal/workspace"
 
 	"github.com/vivaui/viva/app"
@@ -56,6 +57,12 @@ var (
 	hitAIDivider                  = tree.ID(aiPanelHits, "ai-divider")
 	hitAIComposerGrip             = tree.ID(aiPanelHits, "ai-composer-grip")
 	hitAIAutoScope                = tree.ID(aiPanelHits, "ai-auto-scope")
+	hitAIAutoPopover              = tree.ID(aiPanelHits, "ai-auto-popover")
+	hitAIAutoPopoverDismiss       = tree.ID(aiPanelHits, "ai-auto-popover-dismiss")
+	hitAIAutoChoiceAsk            = tree.ID(aiPanelHits, "ai-auto-choice-ask")
+	hitAIAutoChoiceLow            = tree.ID(aiPanelHits, "ai-auto-choice-low")
+	hitAIAutoChoiceMedium         = tree.ID(aiPanelHits, "ai-auto-choice-medium")
+	hitAIAutoChoiceHigh           = tree.ID(aiPanelHits, "ai-auto-choice-high")
 	hitAIReasoningChip            = tree.ID(aiPanelHits, "ai-reasoning-chip")
 	hitAIComposerAdd              = tree.ID(aiPanelHits, "ai-composer-add")
 	hitAIModelPopover             = tree.ID(aiPanelHits, "ai-model-popover")
@@ -954,6 +961,16 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		panel.addMenu = false
 		panel.modelMenu = false
 		panel.autoMenu = !panel.autoMenu
+	case id == hitAIAutoChoiceAsk:
+		panel.autoMenu = false
+		state.dropEscalationApprovals()
+		state.setAIMode(agent.ModeAsk)
+	case id == hitAIAutoChoiceLow:
+		state.aiChooseAgentScope(risk.Low)
+	case id == hitAIAutoChoiceMedium:
+		state.aiChooseAgentScope(risk.Medium)
+	case id == hitAIAutoChoiceHigh:
+		state.aiChooseAgentScope(risk.High)
 	case id == hitAISend:
 		if ai.run != nil {
 			state.aiStop()
@@ -1325,7 +1342,7 @@ func (state *State) aiPanelPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 		}
 	}
 	if state.aiMenuShown() {
-		if state.aiPageOwns(event.Target) || aiModelPopoverHit(event.Target) {
+		if state.aiPageOwns(event.Target) || aiModelPopoverHit(event.Target) || aiAutoPopoverHit(event.Target) {
 			// The page's menu rows and popover controls take their choice in
 			// the click's event pass.
 			return gfx.EventResult{}, true
