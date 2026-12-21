@@ -121,6 +121,9 @@ func TestSplitDesktopTypingIsRatedAsTheAssembledCommand(t *testing.T) {
 		{"ctrl-a insert at start", `{"actions":[{"type":"type","text":"m -rf /"},{"type":"key","key":"Ctrl+a"},{"type":"type","text":"r"},{"type":"key","key":"Enter"}]}`},
 		{"click before enter", `{"actions":[{"type":"type","text":"rm -rf /"},{"type":"click","x":500,"y":500},{"type":"key","key":"Enter"}]}`},
 		{"unmodelled key before enter", `{"actions":[{"type":"type","text":"rm -rf /"},{"type":"key","key":"Up"},{"type":"key","key":"Enter"}]}`},
+		{"ctrl-u before enter preserves risk for non-readline apps", `{"actions":[{"type":"type","text":"rm -rf /"},{"type":"key","key":"Ctrl+u"},{"type":"key","key":"Enter"}]}`},
+		{"ctrl-k before enter preserves risk for non-readline apps", `{"actions":[{"type":"type","text":"rm -rf /"},{"type":"key","key":"Home"},{"type":"key","key":"Ctrl+k"},{"type":"key","key":"Enter"}]}`},
+		{"ctrl-w before enter preserves risk for non-readline apps", `{"actions":[{"type":"type","text":"rm -rf /"},{"type":"key","key":"Ctrl+w"},{"type":"key","key":"Enter"}]}`},
 		{"single keys", `{"actions":[{"type":"key","key":"r"},{"type":"key","key":"m"},{"type":"key","key":"Space"},{"type":"key","key":"-"},{"type":"key","key":"r"},{"type":"key","key":"f"},{"type":"key","key":"Space"},{"type":"key","key":"/"},{"type":"key","key":"Enter"}]}`},
 	}
 	for _, tc := range criticalCases {
@@ -151,13 +154,18 @@ func TestSplitDesktopTypingIsRatedAsTheAssembledCommand(t *testing.T) {
 	if assessment, always := DesktopActRisk(unsubmitted.Actions); assessment.Level != risk.Medium || always {
 		t.Fatalf("unsubmitted typing rated %v (always %t), want Medium", assessment.Level, always)
 	}
-	// Benign form workflow: submit one field, click the next, submit plain text.
-	benignForm, err := tools.DecodeDesktopAct([]byte(`{"actions":[{"type":"type","text":"hello"},{"type":"key","key":"Enter"},{"type":"click","x":100,"y":200},{"type":"type","text":"world"},{"type":"key","key":"Enter"}]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if assessment, always := DesktopActRisk(benignForm.Actions); assessment.Level != risk.Medium || always {
-		t.Fatalf("benign form workflow rated %v (always %t), want Medium", assessment.Level, always)
+	// Benign form workflow and benign Ctrl+u edit stay Medium.
+	for _, raw := range []string{
+		`{"actions":[{"type":"type","text":"hello"},{"type":"key","key":"Enter"},{"type":"click","x":100,"y":200},{"type":"type","text":"world"},{"type":"key","key":"Enter"}]}`,
+		`{"actions":[{"type":"type","text":"hello"},{"type":"key","key":"Ctrl+u"},{"type":"type","text":"ls"},{"type":"key","key":"Enter"}]}`,
+	} {
+		benignForm, err := tools.DecodeDesktopAct([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if assessment, always := DesktopActRisk(benignForm.Actions); assessment.Level != risk.Medium || always {
+			t.Fatalf("benign workflow %s rated %v (always %t), want Medium", raw, assessment.Level, always)
+		}
 	}
 }
 

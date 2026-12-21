@@ -57,26 +57,51 @@ type desktopPending struct {
 	text       []rune
 	cursor     int
 	killRing   []rune
+	preserved  risk.Assessment
 	overflowed bool
 	uncertain  bool
 	clicked    bool
 }
 
 func (p *desktopPending) empty() bool {
-	return len(p.text) == 0 && !p.overflowed && !p.uncertain
+	return len(p.text) == 0 && p.preserved.Level < risk.High && !p.overflowed && !p.uncertain
 }
 
 func (p *desktopPending) clone() desktopPending {
 	if p.empty() && len(p.killRing) == 0 {
 		return desktopPending{}
 	}
+	preserved := p.preserved
+	if len(preserved.Reasons) > 0 {
+		preserved.Reasons = append([]string(nil), preserved.Reasons...)
+	}
 	return desktopPending{
 		text:       append([]rune(nil), p.text...),
 		cursor:     min(max(0, p.cursor), len(p.text)),
 		killRing:   append([]rune(nil), p.killRing...),
+		preserved:  preserved,
 		overflowed: p.overflowed,
 		uncertain:  p.uncertain,
 		clicked:    p.clicked,
+	}
+}
+
+func (p *desktopPending) preserveCurrentRisk() {
+	if len(p.text) == 0 {
+		return
+	}
+	command := strings.TrimRight(string(p.text), "\r\n")
+	if strings.TrimSpace(command) == "" {
+		return
+	}
+	rated := risk.Classify(command)
+	if rated.Level < risk.High {
+		return
+	}
+	if rated.Level > p.preserved.Level {
+		p.preserved = rated
+	} else if rated.Level == p.preserved.Level && p.preserved.Safer == "" && rated.Safer != "" {
+		p.preserved.Safer = rated.Safer
 	}
 }
 
@@ -308,6 +333,12 @@ func desktopActRisk(initial desktopPending, actions []tools.DesktopAction) (risk
 		if pending.uncertain {
 			raise(risk.High, "typed command was edited after an uncertain pointer or key action")
 		}
+		if pending.preserved.Level >= risk.High {
+			raise(pending.preserved.Level, pending.preserved.Reasons...)
+			if pending.preserved.Safer != "" && assessment.Safer == "" {
+				assessment.Safer = pending.preserved.Safer
+			}
+		}
 		if len(pending.text) > 0 {
 			rateCommand(string(pending.text))
 		}
@@ -380,6 +411,9 @@ func desktopActRisk(initial desktopPending, actions []tools.DesktopAction) (risk
 				if pending.clicked {
 					pending.uncertain = true
 				} else {
+					// Shell-specific kill chords may be no-ops in Windows/GUI
+					// apps, so preserve any high/critical risk before mutating.
+					pending.preserveCurrentRisk()
 					pending.setKillRing(pending.text[pending.cursor:])
 					pending.text = pending.text[:pending.cursor]
 				}
@@ -387,6 +421,7 @@ func desktopActRisk(initial desktopPending, actions []tools.DesktopAction) (risk
 				if pending.clicked {
 					pending.uncertain = true
 				} else {
+					pending.preserveCurrentRisk()
 					pending.setKillRing(pending.text[:pending.cursor])
 					pending.text = append(pending.text[:0], pending.text[pending.cursor:]...)
 					pending.cursor = 0
@@ -395,6 +430,7 @@ func desktopActRisk(initial desktopPending, actions []tools.DesktopAction) (risk
 				if pending.clicked {
 					pending.uncertain = true
 				} else {
+					pending.preserveCurrentRisk()
 					s := pending.cursor
 					for s > 0 && (pending.text[s-1] == ' ' || pending.text[s-1] == '\t') {
 						s--
