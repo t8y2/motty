@@ -1809,7 +1809,7 @@ func (state *State) declareDesktopInfoBar(session *Session, view *desktopView, s
 					}
 					s.capture = state.declareIconButton(state.paneIdentity(session, hitDesktopCapture), iconKeyboard, captureHint, view.ended, captureStyle).Size(barToolSize, barToolSize).Shrink(0)
 				}
-				if withTools {
+				if withTools && state.toolbarVisible(toolbarTerminal, hitSwitchConnection) {
 					state.declareSwitchConnectionButton(hitPaneSwitchConnectionList.At(int(session.ID)))
 				}
 				if withTools && state.paneInSplit(session.ID) {
