@@ -19,13 +19,23 @@ type fakeH264TextureDecoder struct {
 	failAt  int
 }
 
-func (d *fakeH264TextureDecoder) Decode(accessUnit []byte, x, y, width, height int) (H264Texture, image.Rectangle, bool, error) {
+func (d *fakeH264TextureDecoder) Decode(accessUnit []byte, x, y, width, height int, mask []H264Region) (H264Texture, []image.Rectangle, bool, error) {
 	d.frames = append(d.frames, append([]byte(nil), accessUnit...))
 	d.dests = append(d.dests, image.Rect(x, y, x+width, y+height))
 	if d.err != nil && (d.failAt == 0 || len(d.frames) == d.failAt) {
-		return H264Texture{}, image.Rectangle{}, false, d.err
+		return H264Texture{}, nil, false, d.err
 	}
-	return d.texture, d.updated, true, nil
+	if len(mask) == 0 {
+		return d.texture, []image.Rectangle{d.updated}, true, nil
+	}
+	var updated []image.Rectangle
+	for _, r := range mask {
+		rect := image.Rectangle{Min: image.Pt(int(r.Left), int(r.Top)), Max: image.Pt(int(r.Right), int(r.Bottom))}.Intersect(d.updated)
+		if !rect.Empty() {
+			updated = append(updated, rect)
+		}
+	}
+	return d.texture, updated, len(updated) > 0, nil
 }
 
 func (d *fakeH264TextureDecoder) Close() { d.closed = true }
@@ -642,6 +652,92 @@ func TestCarveTextureRegionKeepsRegionsAfterASplit(t *testing.T) {
 			if covered[[2]int{x, y}] != 1 {
 				t.Fatalf("pixel (%d,%d) is not covered once by %+v", x, y, regions)
 			}
+		}
+	}
+}
+
+// An AVC picture can cover an entire surface but update only two strips.
+// The gap must stay on the CPU layer, including during a later cache read.
+func TestAVC420TextureRespectsDisjointRegions(t *testing.T) {
+	h := NewHandler(func([]byte) error { return nil }, slog.New(slog.DiscardHandler))
+	defer h.Close()
+	dec := &fakeH264TextureDecoder{texture: H264Texture{ID: 1, Handle: 2, Width: 64, Height: 64, Version: 1}, updated: image.Rect(0, 0, 64, 64)}
+	pixels := bytes.Repeat([]byte{3, 5, 9, 255}, 64*64)
+	reader := &fakeH264TextureReader{fakeH264TextureDecoder: dec, pixels: pixels, stride: 64 * 4}
+	h.SetH264TextureDecoderFactory(func(int, int) (H264TextureDecoder, error) { return reader, nil })
+	createTestSurface(h, 1, 64, 64)
+	mapTestSurface(h, 1, 5, 7)
+	var dirty []image.Rectangle
+	h.OnH264Texture(func(u H264TextureUpdate) {
+		dirty = append(dirty, image.Rect(u.DirtyX, u.DirtyY, u.DirtyX+u.DirtyWidth, u.DirtyY+u.DirtyHeight))
+	})
+	wire := avc420Wire(1, 0, 0, 64, 64, nil)[:17]
+	meta := make([]byte, 24)
+	binary.LittleEndian.PutUint32(meta, 2)
+	for i, v := range []uint16{0, 0, 8, 64, 56, 0, 64, 64} {
+		binary.LittleEndian.PutUint16(meta[4+i*2:], v)
+	}
+	meta = append(meta, 0, 0, 0, 1, 0x65, 0xaa)
+	binary.LittleEndian.PutUint32(wire[13:], uint32(len(meta)))
+	h.handleStartFrame(make([]byte, 8))
+	wire = append(wire, meta...)
+	h.handleWireToSurface1(wire)
+	h.handleEndFrame(make([]byte, 4))
+	if len(dec.frames) != 1 || len(dirty) != 2 || dirty[0] != image.Rect(5, 7, 13, 71) || dirty[1] != image.Rect(61, 7, 69, 71) {
+		t.Fatalf("decoded %d times, dirty output %v", len(dec.frames), dirty)
+	}
+	// A full-surface readback must not copy the stale pixels in the gap.
+	cache := make([]byte, 20)
+	binary.LittleEndian.PutUint16(cache, 1)
+	binary.LittleEndian.PutUint16(cache[16:], 64)
+	binary.LittleEndian.PutUint16(cache[18:], 64)
+	h.handleSurfaceToCache(cache)
+	if h.cache[0] == nil {
+		t.Fatal("missing cache entry")
+	}
+
+	// Compare against the CPU fallback from the same PDU, pixel for pixel.
+	cpu := NewHandler(func([]byte) error { return nil }, slog.New(slog.DiscardHandler))
+	defer cpu.Close()
+	createTestSurface(cpu, 1, 64, 64)
+	cpu.SetH264TextureDecoderFactory(func(int, int) (H264TextureDecoder, error) { return nil, errors.New("no hardware decoder") })
+	cpu.SetH264DecoderFactory(func() (H264Decoder, error) {
+		return &fakeH264Decoder{pix: pixels, stride: 64 * 4, width: 64, height: 64}, nil
+	})
+	cpu.handleWireToSurface1(wire)
+	if !bytes.Equal(h.cache[0].data, cpu.surfaces[1].Data) {
+		t.Fatal("GPU cache read disagrees with CPU fallback")
+	}
+	for x := 0; x < 64; x++ {
+		if got := h.cache[0].data[x*4]; (got == pixels[0]) != (x < 8 || x >= 56) {
+			t.Fatalf("cache used wrong layer at x=%d", x)
+		}
+	}
+}
+
+func TestAVC420LocalPictureClipsAfterGPUFailure(t *testing.T) {
+	h := NewHandler(func([]byte) error { return nil }, slog.New(slog.DiscardHandler))
+	defer h.Close()
+	createTestSurface(h, 1, 64, 64)
+	h.SetH264TextureDecoderFactory(func(int, int) (H264TextureDecoder, error) {
+		return &fakeH264TextureDecoder{err: errors.New("GPU decode failed")}, nil
+	})
+	pixels := make([]byte, 16*16*4)
+	for x := 0; x < 16; x++ {
+		pixels[x*4] = byte(x + 1)
+	}
+	h.SetH264DecoderFactory(func() (H264Decoder, error) {
+		return &fakeH264Decoder{pix: pixels, stride: 16 * 4, width: 16, height: 16}, nil
+	})
+	h.decodeAVC420(1, 32, 8, 48, 24, []H264Region{{Left: 35, Top: 8, Right: 40, Bottom: 14}}, []byte{1})
+	row := h.surfaces[1].Data[(8*64+32)*4:]
+	for x := 0; x < 16; x++ {
+		want := byte(255)
+		if x >= 3 && x < 8 {
+			want = pixels[x*4]
+		}
+		if row[4*x] != want {
+			t.Fatalf("x=%d, got %d, want %d", x, row[4*x], want)
 		}
 	}
 }
