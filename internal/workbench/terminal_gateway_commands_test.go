@@ -14,13 +14,18 @@ func TestGatewayCommandBlocksRespectSessionAndIntegrationSettings(t *testing.T) 
 			t.Fatalf("no passive detection for %s", banner)
 		}
 	}
+	state.shellIntegration = shellIntegrationOff
+	session.host.ShellIntegration = shellIntegrationPreserveHistory
+	if !state.gatewayCommandBlocks(session) {
+		t.Fatal("host preserve-history override should allow passive detection")
+	}
 	for _, change := range []func(){
-		func() { session.host.NoShellIntegration = true }, func() { state.shellIntegrationOff = true },
+		func() { session.host.ShellIntegration = shellIntegrationOff }, func() { state.shellIntegration = shellIntegrationOff },
 		func() { session.host.DeviceConsole = true }, func() { session.deviceConsole = true },
 		func() { session.serverVersion = "SSH-2.0-OpenSSH_9.1" }, func() { session.containerCommand = "attach" },
 	} {
 		session = &Session{host: Host{Protocol: protocolSSH}, serverVersion: "SSH-2.0-JumpServer"}
-		state.shellIntegrationOff = false
+		state.shellIntegration = shellIntegrationStandard
 		change()
 		if state.gatewayCommandBlocks(session) {
 			t.Fatal("passive detection enabled outside the gateway shell")
