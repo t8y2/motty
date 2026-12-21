@@ -55,7 +55,7 @@ type fakeConn struct {
 	listen         func(string, string) (net.Listener, error)
 	listenCalls    []fakeListenCall
 	runCommand     func(context.Context, string, int) ([]byte, error)
-	rzAvailable    bool
+	rzAvailability sshconn.RZAvailability
 	exec           func(context.Context, string, int) (sshconn.ExecResult, error)
 	pipeCommand    func(context.Context, string, io.Reader, io.Writer) error
 	streamCommand  func(context.Context, string, int, func([]byte) bool) error
@@ -212,10 +212,13 @@ func (fake *fakeConn) CommandReady(ctx context.Context) error {
 }
 
 // ProbeRZ answers the shell's rz capability probe for the test.
-func (fake *fakeConn) ProbeRZ(context.Context) bool {
+func (fake *fakeConn) ProbeRZ(context.Context) sshconn.RZAvailability {
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	return fake.rzAvailable
+	if fake.rzAvailability == sshconn.RZNotProbed {
+		return sshconn.RZMissing
+	}
+	return fake.rzAvailability
 }
 
 func (fake *fakeConn) Exec(ctx context.Context, command string, limit int) (sshconn.ExecResult, error) {
