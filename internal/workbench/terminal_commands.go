@@ -20,6 +20,7 @@ type terminalCommandView struct {
 	collapsed  map[uint64]bool
 	follow     bool
 	anchor     uint64 // logical line at the top when !follow
+	anchorRow  int    // rows below that logical line's first retained row
 	generation uint64
 
 	layout terminalCommandLayout
@@ -59,6 +60,7 @@ func (view *terminalCommandView) reset() {
 	view.collapsed = nil
 	view.follow = true
 	view.anchor = 0
+	view.anchorRow = 0
 	view.layout.valid = false
 	view.generation++
 }
@@ -157,7 +159,7 @@ func (t *terminal) commandLayout(rows int) *terminalCommandLayout {
 	layout.top = 0
 	if view.follow {
 		layout.top = max(0, layout.total-rows)
-	} else if at := t.retainedDisplayIndex(layout.hidden, view.anchorLogical(t)); at >= 0 {
+	} else if at := t.retainedDisplayIndex(layout.hidden, view.anchorLogical(t), view.anchorRow); at >= 0 {
 		layout.top = max(0, min(at, max(0, layout.total-rows)))
 	} else {
 		view.follow = true
@@ -409,32 +411,77 @@ func (view *terminalCommandView) anchorLogical(t *terminal) uint64 {
 	// the ordinary view so enabling the feature preserves that reading place.
 	top := t.screen.ViewLine(0)
 	if top >= 0 && top < t.screen.RetainedLines() {
-		view.anchor = t.screen.RetainedLogical(top)
+		t.setCommandAnchor(top)
 	}
 	return view.anchor
 }
 
-func (t *terminal) retainedDisplayIndex(hidden []commandHiddenRange, logical uint64) int {
+// setCommandAnchor records the retained row at the top of a scrolled-back
+// command view. The logical line survives a reflow; the row offset keeps a
+// soft-wrapped continuation from snapping back to that line's first row.
+func (t *terminal) setCommandAnchor(source int) {
+	view := &t.commandView
+	if source < 0 || source >= t.screen.RetainedLines() {
+		view.anchor = 0
+		view.anchorRow = 0
+		return
+	}
+	view.anchor = t.screen.RetainedLogical(source)
+	view.anchorRow = t.logicalRowOffset(source)
+}
+
+func (t *terminal) logicalRowOffset(retained int) int {
+	logical := t.screen.RetainedLogical(retained)
+	if logical == 0 {
+		return 0
+	}
+	offset := 0
+	for index := retained - 1; index >= 0; index-- {
+		if t.screen.RetainedLogical(index) != logical {
+			break
+		}
+		offset++
+	}
+	return offset
+}
+
+func (t *terminal) retainedDisplayIndex(hidden []commandHiddenRange, logical uint64, row int) int {
 	if logical == 0 {
 		return -1
 	}
-	for index := 0; index < t.screen.RetainedLines(); index++ {
-		if t.screen.RetainedLogical(index) != logical {
-			continue
+	start := -1
+	total := t.screen.RetainedLines()
+	for index := 0; index < total; index++ {
+		if t.screen.RetainedLogical(index) == logical {
+			start = index
+			break
 		}
-		for _, span := range hidden {
-			if index < span.from {
-				break
-			}
-			if index < span.to {
-				index = span.to
-				break
-			}
-		}
-		layout := terminalCommandLayout{hidden: hidden}
-		return layout.displayIndex(index)
 	}
-	return -1
+	if start < 0 {
+		return -1
+	}
+	target := start
+	for row > 0 && target+1 < total && t.screen.RetainedLogical(target+1) == logical {
+		target++
+		row--
+	}
+	for _, span := range hidden {
+		if target >= span.from && target < span.to {
+			// The anchored row is folded away. Stay on the fold itself so
+			// collapsing a block does not jump the view to the live bottom.
+			if span.from > 0 {
+				target = span.from - 1
+			} else {
+				target = span.to
+			}
+			break
+		}
+	}
+	if target < 0 || target >= total {
+		return -1
+	}
+	layout := terminalCommandLayout{hidden: hidden}
+	return layout.displayIndex(target)
 }
 
 func retainedSourceIndex(total int, hidden []commandHiddenRange, display int) int {
@@ -507,7 +554,7 @@ func (t *terminal) commandScrollBy(lines int, rows int) bool {
 	view.follow = top >= maxTop
 	if !view.follow {
 		if source := retainedSourceIndex(t.screen.RetainedLines(), layout.hidden, top); source >= 0 {
-			view.anchor = t.screen.RetainedLogical(source)
+			t.setCommandAnchor(source)
 		}
 	}
 	view.generation++
@@ -522,6 +569,7 @@ func (t *terminal) commandScrollToBottom() {
 	}
 	view.follow = true
 	view.anchor = 0
+	view.anchorRow = 0
 	view.generation++
 	view.layout.valid = false
 }
@@ -585,6 +633,7 @@ func (state *State) expandTerminalCommands(t *terminal) {
 	clear(t.commandView.collapsed)
 	t.commandView.follow = true
 	t.commandView.anchor = 0
+	t.commandView.anchorRow = 0
 	t.commandView.invalidate()
 }
 
@@ -691,7 +740,7 @@ func (t *terminal) toggleCommandBlock(block uint64, rows int) bool {
 	}
 	if !view.collapsed[block] && layout.top > 0 {
 		if source := retainedSourceIndex(t.screen.RetainedLines(), layout.hidden, layout.top); source >= 0 {
-			view.anchor = t.screen.RetainedLogical(source)
+			t.setCommandAnchor(source)
 			view.follow = false
 		}
 	}
