@@ -281,6 +281,9 @@ func (state *State) settingsSearching() bool {
 		}
 		return false
 	}
+	// The assistant's rows depend on its providers. Load them off the paint
+	// path and refresh the results once the index's shape changes.
+	state.aiLoadSettingsOnce()
 	shape := state.settingsIndexShape()
 	if view.built && raw == view.raw && state.language == view.language && shape == view.shape {
 		return true
@@ -305,10 +308,6 @@ func (state *State) settingsSearching() bool {
 		view.navMotion = gfx.Motion{}
 	}
 	terms := strings.Fields(query)
-	// The assistant's rows depend on its providers, which a page restored at
-	// startup has not loaded yet: load them off this path, as the assistant's
-	// own page does. The results follow once they are in, as the shape changes.
-	state.aiLoadSettingsOnce()
 	exact := strings.Join(terms, " ")
 	state.eachSettingsEntry(func(entry settingsEntry) {
 		if view.count == len(view.results) {

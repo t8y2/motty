@@ -410,6 +410,35 @@ func TestSettingsSearchFindsTheAssistantRowsOfARestoredPage(t *testing.T) {
 	t.Fatalf("%q found %d results on a restored page, none of them the assistant's", query, state.settings.count)
 }
 
+func TestSettingsSearchLoadsAssistantOnlyWhileNeeded(t *testing.T) {
+	state := restoredAssistantState(t, settingsShortcuts)
+	size := gfx.Size{Width: 1200, Height: 700}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	query := state.messages.AISettings.CLIAuthTitle
+	typeInto(state, hitSettingsSearch, query)
+	canvas.Reset()
+	state.Paint(&canvas, size)
+	state.clearSettingsSearch()
+	state.Wake()
+	if state.ai.storeTried {
+		t.Fatal("a cleared search loaded the assistant database")
+	}
+
+	typeInto(state, hitSettingsSearch, query)
+	canvas.Reset()
+	state.Paint(&canvas, size)
+	state.Wake()
+	canvas.Reset()
+	state.Paint(&canvas, size)
+	for _, entry := range state.settings.results[:state.settings.count] {
+		if entry.category == settingsAssistant && entry.anchor == query {
+			return
+		}
+	}
+	t.Fatal("searching again did not find the assistant's rows")
+}
+
 // settingsPreviewSettled paints until the previewed row has been reached, and
 // reports whether it is ringed inside the page and its result inside the list.
 func settingsPreviewSettled(t *testing.T, state *State, size gfx.Size) {

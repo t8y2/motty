@@ -420,7 +420,21 @@ func (state *State) aiLoadSettingsOnce() {
 	if state.ai.storeTried || cfg.loadPosted {
 		return
 	}
-	cfg.loadPosted = state.aiPost(func(s *State) { s.aiSettingsOpened() })
+	cfg.loadPosted = state.aiPost(func(s *State) {
+		s.ai.cfg.loadPosted = false
+		if !s.aiSettingsVisible() {
+			return
+		}
+		switch s.settingsCategory {
+		case settingsAssistant, settingsMCP:
+			s.aiSettingsOpened()
+		default:
+			if strings.TrimSpace(s.settings.search.String()) != "" {
+				// Search needs the provider rows without opening either page.
+				_, _ = s.aiStore()
+			}
+		}
+	})
 }
 
 // paintAISettingsHead queues the first load of the stored choices and shows why
