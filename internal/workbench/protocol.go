@@ -407,7 +407,7 @@ func (host Host) transport() savedTransport {
 		transport.LegacyTLS = host.LegacyTLS
 		transport.RawNTLM = host.RawNTLM
 		transport.NoH264 = host.NoH264
-		transport.ColorDepth = host.ColorDepth
+		transport.ColorDepth, transport.DesktopEncoding = host.ColorDepth, host.PreferredEncoding
 		transport.Effects = host.Effects
 		transport.DesktopWidth, transport.DesktopHeight = savedDesktopSize(host.DesktopWidth, host.DesktopHeight)
 		transport.DesktopScale = host.DesktopScale.saved()
@@ -556,7 +556,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 	case "vnc":
 		host.Protocol, host.ViaSSH, host.Clipboard, host.Chromeless = protocolVNC, transport.ViaSSH, transport.Clipboard, transport.Chromeless
 		host.ColorDepth, host.PreferredEncoding = vncColorDepth(transport.ColorDepth), transport.DesktopEncoding
-		if !host.PreferredEncoding.Valid() {
+		if !host.PreferredEncoding.ValidVNC() {
 			host.PreferredEncoding = desktop.EncodingAuto
 		}
 		host.DesktopScreen = transport.DesktopScreen
@@ -582,7 +582,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.LegacyTLS = transport.LegacyTLS
 		host.RawNTLM = transport.RawNTLM
 		host.NoH264 = transport.NoH264
-		host.ColorDepth = rdpColorDepth(transport.ColorDepth)
+		host.ColorDepth, host.PreferredEncoding = rdpColorDepth(transport.ColorDepth, transport.DesktopEncoding)
 		host.Effects = transport.Effects
 		host.DesktopWidth, host.DesktopHeight = savedDesktopSize(transport.DesktopWidth, transport.DesktopHeight)
 		host.DesktopScale = parseDesktopScale(transport.DesktopScale)

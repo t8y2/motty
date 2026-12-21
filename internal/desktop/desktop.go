@@ -716,8 +716,8 @@ type Options struct {
 	// bits whatever the session's depth says, so that the server sends the
 	// bitmaps at the depth asked for.
 	ColorDepth int
-	// Encoding is the pixel encoding a VNC server is asked to prefer; the empty
-	// value lets the client list them in its own order. RDP ignores it.
+	// Encoding selects bitmap updates for RDP or the preferred pixel encoding
+	// for VNC. The zero value keeps the protocol default.
 	Encoding Encoding
 	// Effects is which visual effects an RDP server may render into the session.
 	// Nil is DefaultEffects. VNC ignores it: its server draws the desktop as it
@@ -750,13 +750,16 @@ type Options struct {
 	VerifyServerKey func(address string, publicKeyDER []byte) error
 }
 
-// Encoding is a VNC pixel encoding the user may ask the server to prefer.
+// Encoding selects how the server sends remote desktop pictures.
 type Encoding string
 
 const (
 	// EncodingAuto lets the client list the encodings in the order of its
 	// choice: the most compact first.
 	EncodingAuto Encoding = ""
+	// EncodingBitmap asks for the RDP bitmap and drawing-order path without
+	// the graphics pipeline. Bitmap compression and caching are still allowed.
+	EncodingBitmap Encoding = "bitmap"
 	// EncodingZRLE is compact and cheap to decode; the usual choice of a slow link.
 	EncodingZRLE Encoding = "zrle"
 	// EncodingHextile is lighter on the server's processor than ZRLE and
@@ -767,8 +770,8 @@ const (
 	EncodingRaw Encoding = "raw"
 )
 
-// Valid reports whether encoding is one of the constants above.
-func (encoding Encoding) Valid() bool {
+// ValidVNC reports whether encoding is a VNC encoding preference.
+func (encoding Encoding) ValidVNC() bool {
 	switch encoding {
 	case EncodingAuto, EncodingZRLE, EncodingHextile, EncodingRaw:
 		return true

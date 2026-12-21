@@ -54,7 +54,7 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 		// The channel follows the host's sharing switch; which window offers
 		// and takes clipboard content is decided by keyboard ownership.
 		AskPassword: request.Ask, Notify: request.Notify, Clipboard: host.Clipboard, Encrypted: request.Tunnel != nil,
-		ColorDepth: host.ColorDepth, LockKeys: request.LockKeys,
+		ColorDepth: host.ColorDepth, Encoding: host.PreferredEncoding, LockKeys: request.LockKeys,
 	}
 	if host.Protocol == protocolRDP {
 		options.DirectTCP = request.Tunnel == nil && request.Direct == nil && !request.Proxy.Uses(address)
@@ -92,7 +92,6 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 	if !request.ViaSSH {
 		options.Username = host.User
 	}
-	options.Encoding = host.PreferredEncoding
 	options.AskCredentials = request.AskCredentials
 	if request.VerifyServerKey != nil {
 		typedAddress := net.JoinHostPort(host.Address, strconv.Itoa(int(host.Port)))

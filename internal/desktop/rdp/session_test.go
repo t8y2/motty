@@ -138,3 +138,21 @@ func TestMarkDirtyKeepsOnlyUncoveredRects(t *testing.T) {
 		t.Fatalf("covering rect left %v", session.dirty)
 	}
 }
+
+func TestBitmapEncodingKeeps32BitsIndependentOfAVC(t *testing.T) {
+	for _, noAVC := range []bool{false, true} {
+		for _, depth := range []int{0, 32} {
+			config := rdpcore.DefaultOptions()
+			options := desktop.Options{NoH264: noAVC, ColorDepth: depth, Encoding: desktop.EncodingBitmap}
+			applyQuality(config, options)
+			if config.Depth != 32 || config.GFX {
+				t.Errorf("bitmap, depth %d, NoH264 %v: depth %d, GFX %v", depth, noAVC, config.Depth, config.GFX)
+			}
+			options.Encoding = desktop.EncodingAuto
+			applyQuality(config, options)
+			if config.Depth != 32 || !config.GFX {
+				t.Errorf("automatic, depth %d, NoH264 %v: depth %d, GFX %v", depth, noAVC, config.Depth, config.GFX)
+			}
+		}
+	}
+}
