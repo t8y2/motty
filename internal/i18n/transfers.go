@@ -8,6 +8,7 @@ type TransferCenterMessages struct {
 	FolderFiles, NotTransferred                                                                                           string
 	Skipped, UploadMixedFmt                                                                                               string
 	Pending, ConflictTitle, ConflictPromptFmt, ConflictBatchPromptFmt                                                     string
+	DestinationChanged, DestinationRemoved, ReplaceChangedFmt, RecreateFmt, Recreate, ReplaceOrRecreate                   string
 	Close                                                                                                                 string
 	Title, Description, Empty, EmptyFiltered                                                                              string
 	EmptyHint, EmptyFilteredHint                                                                                          string

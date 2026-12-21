@@ -178,7 +178,7 @@ func (state *State) workspaceSaveComposition(workspace layoutcore.WorkspaceID) (
 			hostID = workspaceHostReference(session.host)
 		} else {
 			host, found := state.hostByCatalogID(hostID)
-			if !found || (!temporary && (!session.host.isSSH() || !workspaceHostEligible(host))) {
+			if !found || (!temporary && (!workspaceHostEligible(session.host) || !workspaceHostEligible(host))) {
 				return nil, nil, ErrWorkspaceSaveMissingHost
 			}
 			if !workspaceHostRepeatable(host) && slices.Contains(hostIDs, hostID) {

@@ -403,43 +403,37 @@ type sessionPaneUI struct {
 // declareSessionPane declares a session the terminal control does not show: its
 // connection, restored or desktop body, in the pane's container.
 func (state *State) declareSessionPane(session *Session, bounds gfx.Rect) {
-	state.declareSessionPaneBody(session, bounds)
-	if !session.restored && !state.showsProgress(session) && (session.desk == nil || !session.desk.chromeless || session.desk.fullscreen) {
+	inSplit := state.paneInSplit(session.ID)
+	showSwitch := false
+	switch {
+	case session.restored:
+		state.declareRestoredSessionBody(session, bounds)
+		showSwitch = true
+	case state.showsProgress(session):
+		state.declareConnectionBody(session, bounds)
+		// A connecting terminal alone in its tab can use the rail's button.
+		showSwitch = inSplit || session.desk != nil || !state.toolbarVisible(toolbarTerminal, hitSwitchConnection)
+	case session.desk != nil:
+		state.declareDesktopBody(session, bounds)
+		// Only the split controls belong over a picture without its own bar.
+		if !session.desk.chromeless || session.desk.fullscreen {
+			return
+		}
+	default:
 		return
 	}
-	inSplit := state.paneInSplit(session.ID)
-	if !inSplit && !state.sessionPaneOwnsSwitch(session) {
+	if !inSplit && !showSwitch {
 		return
 	}
 	ui.Row().Absolute().Top(0).Right(termPadX).Height(infoBarHeight).Items(ui.Center).Children(func() {
-		state.declareSwitchConnectionButton(hitPaneSwitchConnectionList.At(int(session.ID))).MarginSides(0, 0, 0, 6)
+		if showSwitch {
+			state.declareSwitchConnectionButton(hitPaneSwitchConnectionList.At(int(session.ID))).MarginSides(0, 0, 0, 6)
+		}
 		if inSplit {
 			state.declareSessionMaximizeButton(session)
 			state.declarePaneBarClose(session)
 		}
 	})
-}
-
-// sessionPaneOwnsSwitch reports whether a pane alone in its tab that shows no
-// terminal carries the switch button itself. A connecting terminal has the
-// rail's button while the window shows the rail; a restored pane or a
-// chromeless desktop is never the rail's session.
-func (state *State) sessionPaneOwnsSwitch(session *Session) bool {
-	if session.restored || session.desk != nil {
-		return true
-	}
-	return !state.toolbarVisible(toolbarTerminal, hitSwitchConnection)
-}
-
-func (state *State) declareSessionPaneBody(session *Session, bounds gfx.Rect) {
-	switch {
-	case session.restored:
-		state.declareRestoredSessionBody(session, bounds)
-	case state.showsProgress(session):
-		state.declareConnectionBody(session, bounds)
-	case session.desk != nil:
-		state.declareDesktopBody(session, bounds)
-	}
 }
 
 // paintSessionPaneDetails paints what a session pane's declaration left by hand:

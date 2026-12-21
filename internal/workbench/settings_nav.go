@@ -204,12 +204,9 @@ func (state *State) selectSettingsCategory(category settingsCategory) bool {
 	state.settingsScroll = 0
 	state.settings.pageMotion = gfx.Motion{}
 	state.settings.aboutCopied = false
-	state.ai.cfg.mcpPortError = false
 	state.closeSettingsDemo()
 	state.revealSettingsCategory()
-	if category == settingsAssistant {
-		state.aiSettingsOpened()
-	}
+	state.aiSettingsOpened()
 	return true
 }
 

@@ -535,6 +535,12 @@ type Options struct {
 	// text are drawn at (0 for the platform's own); it reports whether the
 	// platform can follow a family at all. Nil uses the platform's own.
 	SetInterfaceFont func(family string, main, bold int) bool
+	// SetTextLanguage names the language the interface's text is shaped in, as
+	// a BCP 47 tag ("" follows the system's language). It decides the fonts the
+	// platform falls back to for characters the interface face lacks: a
+	// Traditional Chinese interface must not borrow Simplified Chinese glyphs
+	// from a system set to Simplified Chinese. Nil uses app.SetTextLanguage.
+	SetTextLanguage func(language string) bool
 	// MonoFamilies lists the installed fixed-pitch font families. Nil uses
 	// app.MonospaceFamilies.
 	MonoFamilies func() []string
@@ -710,6 +716,9 @@ func (options Options) withDefaults() Options {
 	}
 	if options.SetInterfaceFont == nil {
 		options.SetInterfaceFont = app.SetInterfaceFont
+	}
+	if options.SetTextLanguage == nil {
+		options.SetTextLanguage = app.SetTextLanguage
 	}
 	if options.WallNow == nil {
 		options.WallNow = time.Now
@@ -935,15 +944,18 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 		// A remote desktop: dialed in the background, through SSH if the host says so.
 		var target desktopTarget
 		keyboardReleased := resize != nil && session.desk != nil && session.desk.released
-		session.closeDesktop()
 		var previous *desktopConn
 		if resize == nil {
-			target = state.desktopTargetFor(session)
+			// Measure before dropping the desktop. Otherwise the tab briefly
+			// reserves room for a terminal toolbar and the larger picture
+			// triggers a second RDP login when reconnect on resize is on.
+			target = state.desktopTargetFor(session, host.Chromeless)
 		} else {
 			target = *resize
 			previous, _ = session.conn.(*desktopConn)
 			session.inheritedPasswordName, session.inheritedPassword = session.typedPasswordName, session.typedPassword
 		}
+		session.closeDesktop()
 		conn := state.newDesktopConn(session, host, target, previous)
 		conn.resizeRedial, conn.keyboardReleased = resize != nil, keyboardReleased
 		session.conn = conn

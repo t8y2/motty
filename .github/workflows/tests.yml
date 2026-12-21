@@ -33,7 +33,7 @@ permissions:
 # Motty tree against exactly one framework tree. Move the pin in the same commit
 # that needs a newer Viva API; do not check out the default branch here.
 env:
-  VIVA_REF: 7447bcd557cdde91ccfbd2b401099e07377366cb
+  VIVA_REF: 972bee17e322e64c531108856a4e35f7ccd46f56
 
 # A superseded pull-request run is cancelled; main runs always finish so a
 # release tag can rely on every one of them.
@@ -181,6 +181,9 @@ jobs:
       - name: Test Windows desktop icon resources and owned shortcuts
         working-directory: motty
         run: go test ./cmd/motty -run '^TestDesktop' -timeout 2m
+      - name: Test Windows Save As downloads and overwrite decisions
+        working-directory: motty
+        run: go test ./internal/sftpclient ./internal/workbench -run '^Test(PickedDownloadResumeKeepsDestinationCheck|SFTPSaveAs.*|SFTPPickedDownloadRemovedDuringTransfer)$' -timeout 3m
       - name: Test remote tools platform handling
         working-directory: motty
         run: go test -short -run 'Test(Windows|Darwin|Docker)' ./internal/remotetools

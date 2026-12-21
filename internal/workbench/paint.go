@@ -165,6 +165,9 @@ const (
 	iconContainerd
 	iconCodeXml
 	iconTags
+	// iconLocateHost marks the tab menu's choice that reveals the tab's host
+	// in the host tree.
+	iconLocateHost
 )
 
 // terminalPage reports whether the window shows the panes of a workspace rather
@@ -1126,7 +1129,7 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 	chrome := &state.chrome
 	leading, trailing := state.windowTitlebarInsets()
 	padLeft, padRight := state.windowBarLeftPad(), state.windowBarRightPad()
-	state.prepareToolbarDockTop()
+	state.prepareToolbarDockTop(canvas)
 	buttons := state.windowBarButtons()
 	leftButtons := state.toolbarDock.topLeft.visible
 	var broadcastLabel string
@@ -1736,6 +1739,14 @@ func (state *State) pinnedSFTPSlotWidth(canvas *gfx.Canvas, count int) float32 {
 	return pinnedSFTPCloseSize
 }
 
+const (
+	pinnedSFTPTabMarginLeft   = float32(6)
+	pinnedSFTPTabMarginRight  = float32(6)
+	pinnedSFTPTabDividerWidth = float32(1)
+	pinnedSFTPTabDividerLeft  = float32(4)
+	pinnedSFTPTabDividerRight = float32(8)
+)
+
 func (state *State) pinnedSFTPWidth(canvas *gfx.Canvas, count int) float32 {
 	m := state.messages.SFTPWindow
 	const padX = float32(10)
@@ -1767,9 +1778,9 @@ func (state *State) declarePinnedSFTPTab(bar *windowBar, probe bool) {
 	slotW := state.pinnedSFTPSlotWidth(ui.Canvas(), count)
 	width := state.pinnedSFTPWidth(ui.Canvas(), count)
 	if probe {
-		ui.Slot().Size(width, barTabHeight).Shrink(0).MarginSides(0, 6, 0, 6)
+		ui.Slot().Size(width, barTabHeight).Shrink(0).MarginSides(0, pinnedSFTPTabMarginRight, 0, pinnedSFTPTabMarginLeft)
 		if showDivider {
-			ui.Slot().Size(1, 14).Shrink(0).MarginSides(0, 8, 0, 4)
+			ui.Slot().Size(pinnedSFTPTabDividerWidth, 14).Shrink(0).MarginSides(0, pinnedSFTPTabDividerRight, 0, pinnedSFTPTabDividerLeft)
 		}
 		return
 	}
@@ -1787,7 +1798,7 @@ func (state *State) declarePinnedSFTPTab(bar *windowBar, probe bool) {
 
 	if active {
 		topInset := max((windowBarHeight-barTabHeight)/2, 4)
-		ui.Column().Height(windowBarHeight).Shrink(0).MarginSides(0, 6, 0, 6).Children(func() {
+		ui.Column().Height(windowBarHeight).Shrink(0).MarginSides(0, pinnedSFTPTabMarginRight, 0, pinnedSFTPTabMarginLeft).Children(func() {
 			ui.Slot().Height(topInset).Shrink(0)
 			bar.pinnedSFTP = ui.Row().Size(width, max(windowBarHeight-topInset, barTabHeight)).Shrink(0).
 				PadSides(0, 10, topInset, 10).Items(ui.Center).
@@ -1806,7 +1817,7 @@ func (state *State) declarePinnedSFTPTab(bar *windowBar, probe bool) {
 		if hovered {
 			fill, fg = pal.tabHover, pal.text
 		}
-		ui.Row().Height(barTabHeight).Shrink(0).MarginSides(0, 6, 0, 6).
+		ui.Row().Height(barTabHeight).Shrink(0).MarginSides(0, pinnedSFTPTabMarginRight, 0, pinnedSFTPTabMarginLeft).
 			PadSides(0, 10, 0, 10).Gap(6).Items(ui.Center).Radius(radius.item).Background(fill).
 			HitWith(hitPinnedSFTP, m.Title, gfx.HitOptions{Role: gfx.RoleTab, Selected: false, Hint: m.Title}).Children(func() {
 			ui.Icon(lucideIcons[iconFolderOpen]).Size(14, 14).Color(fg).Shrink(0)
@@ -1839,7 +1850,7 @@ func (state *State) declarePinnedSFTPTab(bar *windowBar, probe bool) {
 		if pal.dark {
 			divider = pal.line.Mix(pal.muted, 0.15)
 		}
-		ui.Slot().Width(1).Height(14).Shrink(0).MarginSides(0, 8, 0, 4).Background(divider)
+		ui.Slot().Width(pinnedSFTPTabDividerWidth).Height(14).Shrink(0).MarginSides(0, pinnedSFTPTabDividerRight, 0, pinnedSFTPTabDividerLeft).Background(divider)
 	}
 }
 
@@ -3250,6 +3261,14 @@ func (state *State) paintHostListTable(canvas *gfx.Canvas, treeBounds gfx.Rect) 
 	viewport := list.area.Rect()
 	list.viewport = viewport
 	if state.hostRevealID != 0 {
+		if row := state.hostListRowIndex(state.hostRevealID); row >= 0 {
+			// Ask for the row after the tree declared the rows a cleared search
+			// or filter brought back: a request made before the declaration is
+			// clamped to the shorter content the list had before. The frame
+			// request carries the scroll to the paint that can apply it.
+			list.tree.ScrollIntoView(row)
+			canvas.RequestFrame()
+		}
 		state.focusHostListRow(canvas, state.hostRevealID)
 		state.hostRevealID = 0
 	}
@@ -3825,6 +3844,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconContainerd:          icons.Containerd,
 	iconCodeXml:             icons.CodeXml,
 	iconTags:                icons.Tags,
+	iconLocateHost:          icons.LocateFixed,
 }
 
 func paintIcon(canvas *gfx.Canvas, kind uint8, bounds gfx.Rect, foreground gfx.Color) {
