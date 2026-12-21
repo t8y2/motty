@@ -96,3 +96,55 @@ func TestOpenDesktopSessionSPICEWithTLS(t *testing.T) {
 		t.Fatal("SPICE session does not implement desktop.Resizer")
 	}
 }
+
+// A host that shares its clipboard opens with the exchange on: a copy on the
+// remote is fetched without any focus change turning the channel on first.
+func TestOpenDesktopSessionSharesClipboardWhenHostDoes(t *testing.T) {
+	server, err := spicetest.Start(spicetest.Config{Password: "ticket", Agent: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	host, portText, err := net.SplitHostPort(server.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, _ := strconv.Atoi(portText)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	session, err := openDesktopSession(ctx, desktopRequest{
+		Host: Host{Protocol: protocolSPICE, Address: host, Port: uint16(port), Clipboard: true},
+		Ask:  func() (string, error) { return "ticket", nil },
+	})
+	if err != nil {
+		t.Fatalf("openDesktopSession: %v", err)
+	}
+	defer session.Close()
+
+	nextAgent := func(what string, typ uint32) spicetest.AgentMessage {
+		t.Helper()
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case msg := <-server.AgentMessages():
+				if msg.Type == typ {
+					return msg
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for %s", what)
+			}
+		}
+	}
+	nextAgent("agent capabilities", 6)
+	var caps [8]byte
+	binary.LittleEndian.PutUint32(caps[4:8], 1<<1|1<<2|1<<5|1<<6|1<<12)
+	if err := server.SendAgent(6, caps[:]); err != nil {
+		t.Fatal(err)
+	}
+	grab := make([]byte, 8)
+	binary.LittleEndian.PutUint32(grab[4:8], 1)
+	if err := server.SendAgent(7, grab); err != nil {
+		t.Fatal(err)
+	}
+	nextAgent("clipboard request after a remote copy", 8)
+}

@@ -1255,6 +1255,27 @@ func (c *Client) credsspAuth() error {
 	return nil
 }
 
+func staticChannels(opts *Options) []mcs.ChannelDef {
+	var channelDefs []mcs.ChannelDef
+	if opts.Clipboard {
+		channelDefs = append(channelDefs, mcs.ChannelDef{Name: "cliprdr", Options: mcs.ChannelOptionInitialized | mcs.ChannelOptionEncryptRDP | mcs.ChannelOptionCompressRDP | mcs.ChannelOptionShowProtocol})
+	}
+	if opts.Sound != nil || opts.AudioInput != nil || len(opts.Drives) > 0 {
+		// Windows needs rdpdr for audio too. Its device redirector expects
+		// the DR_CORE header first, without CHANNEL_FLAG_SHOW_PROTOCOL.
+		channelDefs = append(channelDefs, mcs.ChannelDef{Name: "rdpdr", Options: mcs.ChannelOptionInitialized | mcs.ChannelOptionEncryptRDP | mcs.ChannelOptionCompressRDP})
+	}
+	// Windows 11 does not initiate device redirection without rdpsnd.
+	// Joining the channel does not opt in to playback: the Client Info PDU
+	// and audio handlers still follow the user's sound setting.
+	if opts.Sound != nil || len(opts.Drives) > 0 {
+		channelDefs = append(channelDefs, mcs.ChannelDef{Name: "rdpsnd", Options: mcs.ChannelOptionInitialized | mcs.ChannelOptionEncryptRDP | mcs.ChannelOptionCompressRDP | mcs.ChannelOptionShowProtocol})
+	}
+	// drdynvc must be the last static channel (matches MS reference client ordering).
+	channelDefs = append(channelDefs, mcs.ChannelDef{Name: "drdynvc", Options: mcs.ChannelOptionInitialized | mcs.ChannelOptionCompress})
+	return channelDefs
+}
+
 // mcsConnect performs the MCS Connect Initial/Response exchange
 func (c *Client) mcsConnect() error {
 	c.logMcs.LogAttrs(context.Background(), slog.LevelInfo, "MCS Connect Initial")
@@ -1305,24 +1326,7 @@ func (c *Client) mcsConnect() error {
 		clusterData.Flags |= mcs.RedirectedSessionIDFieldValid
 		clusterData.RedirectedSessionID = c.redirection.SessionID
 	}
-	var channelDefs []mcs.ChannelDef
-	if c.opts.Clipboard {
-		channelDefs = append(channelDefs, mcs.ChannelDef{Name: "cliprdr", Options: mcs.ChannelOptionInitialized | mcs.ChannelOptionEncryptRDP | mcs.ChannelOptionCompressRDP | mcs.ChannelOptionShowProtocol})
-	}
-	if c.opts.Sound != nil || c.opts.AudioInput != nil || len(c.opts.Drives) > 0 {
-		// Windows creates the session's audio endpoints through the device
-		// redirection subsystem, and it sends no sound or audio input formats
-		// unless the rdpdr channel exists. No device is announced and the
-		// handshake is not answered: verified against Windows 11, which sends
-		// PCM over AUDIO_PLAYBACK_DVC with only the channel joined, and sends
-		// nothing when it is absent.
-		channelDefs = append(channelDefs, mcs.ChannelDef{Name: "rdpdr", Options: mcs.ChannelOptionInitialized | mcs.ChannelOptionEncryptRDP | mcs.ChannelOptionCompressRDP | mcs.ChannelOptionShowProtocol})
-	}
-	if c.opts.Sound != nil {
-		channelDefs = append(channelDefs, mcs.ChannelDef{Name: "rdpsnd", Options: mcs.ChannelOptionInitialized | mcs.ChannelOptionEncryptRDP | mcs.ChannelOptionCompressRDP | mcs.ChannelOptionShowProtocol})
-	}
-	// drdynvc must be the last static channel (matches MS reference client ordering).
-	channelDefs = append(channelDefs, mcs.ChannelDef{Name: "drdynvc", Options: mcs.ChannelOptionInitialized | mcs.ChannelOptionCompress})
+	channelDefs := staticChannels(c.opts)
 	// Audio output travels over the rdpsnd static channel above or the
 	// AUDIO_PLAYBACK_DVC dynamic channel (Windows 11 uses it); audio input
 	// travels over the AUDIO_INPUT dynamic channel when AudioInput is set.
@@ -1611,6 +1615,9 @@ func (c *Client) mcsConnect() error {
 			c.soundHandler.SetSendFn(func(pdu []byte) error { return c.sendChannelData("rdpsnd", pdu) })
 			c.soundHandler.ProcessPDU(data)
 		})
+	} else if len(c.opts.Drives) > 0 {
+		// The channel is present only for device redirection.
+		c.registerChannelHandler("rdpsnd", func(uint16, []byte) {})
 	}
 
 	c.logMcs.LogAttrs(context.Background(), slog.LevelInfo, "MCS Connect Response", slog.Int("ioChannel", int(c.ioChannelID)), slog.Int("virtualChannels", len(c.channelIDs)))
@@ -3046,10 +3053,14 @@ func (c *Client) resetForReconnect() {
 	c.crypto = nil
 	c.userChannelID = 0
 	c.ioChannelID = 0
+	c.messageChannelID = 0
 	c.channelMap = nil
 	c.channelOpts = nil
 	c.writeMu.Unlock()
 
+	// The new peer may never report its own RTT. An old report would
+	// otherwise mask a fresh transport measurement for the whole session.
+	c.autodetect.reset()
 	c.selectedProtocol = 0
 	c.standardSecurity.Store(false)
 	c.tlsMinVersion = 0

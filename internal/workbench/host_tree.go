@@ -427,6 +427,7 @@ func (state *State) declareHostsWorkspace() {
 	if state.hostSide.split.Pos > 0 {
 		state.hostSide.width = state.hostSide.split.Pos
 	}
+	state.chrome.hostProtocolWidth = state.hostProtocolFilterWidth(ui.Canvas())
 	layout := state.hostsLayout(width, height)
 	state.hostSide.visible = layout.sideVisible
 	state.hostSide.visibleWidth = layout.side.Width

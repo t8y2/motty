@@ -100,7 +100,7 @@ func aiApprovalDetailsRoom(need, panelHeight, spare float32, expanded bool) floa
 // hang above the chips and the native editor can paint into the box.
 type aiBody struct {
 	close, history, newChat                  ui.Box
-	setup, list, messageContent, navigation  ui.Box
+	list, messageContent, navigation         ui.Box
 	approvalDetails                          ui.Box
 	box, modelChip, scopeChip, reasoningChip ui.Box
 }
@@ -197,7 +197,7 @@ func (state *State) declareAIBottom(body *aiBody, boxHeight float32) {
 		reserved := 2*aiComposerMargin + aiBottomTopPad + approvalMin
 		available := panel.rect.Height - aiTitleRow - 1 // divider
 		if panel.pageScratch.showSetup {
-			available -= 56 + 8
+			available -= panel.pageScratch.setupReservation(panel.rect.Width)
 		}
 		// Bound extras to preserve fixed composer rows and the last editable line.
 		composerMin := aiComposerMinimum(panel.pageScratch.composerBarHeight, state.Theme().Metrics.FontSizeM)
@@ -604,7 +604,7 @@ func (state *State) paintAIBottom(canvas *gfx.Canvas, body *aiBody) {
 
 	// The message box, with the model chip and Send inside it.
 	box := body.box.Rect()
-	panel.targetBounds = gfx.Rect{X: box.X + 8, Y: box.Y + 6, Width: min(200, max(box.Width-16, 0)), Height: 24}
+	panel.targetBounds = gfx.Rect{X: box.X + 8, Y: box.Y + 6, Width: max(box.Width-16, 0), Height: 24}
 	panel.composer = box
 	panel.boxHeight = box.Height
 }

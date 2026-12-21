@@ -112,7 +112,13 @@ func TestTerminalCommandRailHitTogglesTheBlock(t *testing.T) {
 	if !ok {
 		t.Fatal("painting the terminal did not declare the fold button")
 	}
-	x, y := button.X+button.Width/2, button.Y+button.Height/2
+	if button.Height != 3*state.cellHeight {
+		t.Fatalf("rail height = %v, want prompt plus both output rows", button.Height)
+	}
+	x, y := button.X+button.Width/2, button.Y+button.Height-1
+	if state.commandFoldAt(session, x, y) != block || state.commandFoldAt(session, x, y+1) != 0 {
+		t.Fatal("hit area must end at the last output row")
+	}
 	result := state.Pointer(gfx.PointerEvent{
 		Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary,
 		Target: terminal.commandFoldID(block), X: x, Y: y, Viewport: state.viewport,
@@ -123,8 +129,8 @@ func TestTerminalCommandRailHitTogglesTheBlock(t *testing.T) {
 	if terminal.presentedCommandRow(0).folded != true {
 		t.Fatal("the block did not become folded")
 	}
-	if state.commandFoldAt(session, x, y) != block {
-		t.Fatal("the expanded action is not available in the same place")
+	if state.commandFoldAt(session, x, button.Y+1) != block || state.commandFoldAt(session, x, y) != 0 || terminal.presentedCommandRow(0).hiddenRows != 2 {
+		t.Fatal("folded hit area should be the header alone with two hidden rows")
 	}
 }
 

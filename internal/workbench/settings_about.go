@@ -272,7 +272,8 @@ func (state *State) paintAboutSettings(page *settingsPage) {
 			// A narrow page puts the copy button under the wordmark.
 			head := func() {
 				ui.Column().Grow(1).Children(func() {
-					page.add(settingsControl{kind: controlLogo, slot: ui.Slot().Size(lockupWidth, lockupHeight).Shrink(0)})
+					width, height := state.lockupDimensions()
+					page.add(settingsControl{kind: controlLogo, slot: ui.Slot().Size(width, height).Shrink(0)})
 					ui.Paragraph(m.About.Tagline, 2).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(16).MarginSides(6, 0, 0, 0)
 				})
 			}

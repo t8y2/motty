@@ -93,9 +93,10 @@ func testSessionDisplayInputResizeClipboard(t *testing.T, mini bool) {
 
 	var pix []byte
 	var w, h int
-	waitFor(t, "display snapshot", func() bool {
+	// Surface creation publishes the dimensions before the separate DRAW_FILL.
+	waitFor(t, "first display fill", func() bool {
 		pix, w, h = session.Snapshot(nil)
-		return w == width && h == height
+		return w == width && h == height && len(pix) >= 4 && binary.LittleEndian.Uint32(pix) == fill
 	})
 	if len(pix) != width*height*4 {
 		t.Fatalf("snapshot length %d, want %d", len(pix), width*height*4)

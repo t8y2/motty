@@ -6,7 +6,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"strings"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
@@ -32,9 +31,9 @@ func (state *State) startSFTPEditCopy(view *sftpView) {
 
 func (state *State) saveSFTPEditCopy(view *sftpView, remote string, data []byte) {
 	m := &state.messages.Tools
-	name := safeLocalName(remote)
+	name, extension := state.editCopyNames.Suggest(remote, state.wallNow().Local())
 	local, err := state.options.SaveFile(app.SaveFileOptions{
-		Title: m.ExtEditCopySaveTitle, SuggestedName: name, DefaultExtension: strings.TrimPrefix(filepath.Ext(name), "."),
+		Title: m.ExtEditCopySaveTitle, SuggestedName: name, DefaultExtension: extension,
 	})
 	if errors.Is(err, app.ErrCanceled) || err == nil && local == "" {
 		view.status = state.messages.SFTPCanceled
@@ -42,7 +41,7 @@ func (state *State) saveSFTPEditCopy(view *sftpView, remote string, data []byte)
 	}
 	fail := func(reason string) {
 		view.status = ""
-		view.errorText = fmt.Sprintf(m.ExtEditCopyFailedFmt, name, reason)
+		view.errorText = fmt.Sprintf(m.ExtEditCopyFailedFmt, safeLocalName(remote), reason)
 		state.fileOpenNotice(view.detached, m.ExtEditCopy, view.errorText, components.ToastError)
 	}
 	if err != nil {

@@ -131,6 +131,9 @@ const (
 	iconLocateFromTerminal
 	// iconArrowUpDown is the command bar's order button.
 	iconArrowUpDown
+	// iconSwitchConnection puts another connection in a pane; it is not the
+	// reconnect arrow, which dials the same one again.
+	iconSwitchConnection
 	iconLocalProxy
 	// The solid folders mark a group in the host trees, open or closed.
 	iconFolderSolid
@@ -750,13 +753,17 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 	config := desktop.Configure(state.windowPage(), state.windowRendererConfig(base))
 	config.Paint = base.Paint
 	if state.options.TerminalTransparency {
-		// The terminal's default fill is translucent over the desktop, so the
-		// window itself must composite: nothing under the shell is opaque.
-		config.Transparent = true
-		config.ClearColor = app.Color{}
+		if state.options.DynamicWindowTransparency {
+			config.WindowTransparency = func() bool {
+				return state.terminalTransparency.Value > 0 && state.terminalPage()
+			}
+		} else {
+			// These platforms need the alpha surface at window creation.
+			config.Transparent = true
+			config.ClearColor = app.Color{}
+		}
 		config.OnTransparentChange = func(active bool) {
-			state.windowComposited.Store(active)
-			if state.options.Invalidate != nil {
+			if state.windowComposited.Swap(active) != active && state.options.Invalidate != nil {
 				state.options.Invalidate()
 			}
 		}
@@ -2051,8 +2058,9 @@ func windowPageOwns(id gfx.ID) bool {
 type chromeLayout struct {
 	// headerPlan is what the hosts header's declaration worked out from the
 	// window, and headerBoxes the slots it left for the painter.
-	headerPlan  hostsHeaderPlan
-	headerBoxes hostsHeaderBoxes
+	headerPlan        hostsHeaderPlan
+	headerBoxes       hostsHeaderBoxes
+	hostProtocolWidth float32
 	// hostToggle is the view and sort controls of the hosts header, declared in
 	// the header's page.
 	hostToggle hostToggleBoxes
@@ -2175,7 +2183,6 @@ type hostsHeaderPlan struct {
 	newHostIcon                  uint8
 	anySelected                  bool
 	actions                      [7]hostsHeaderAction
-	actionWidths                 [7]float32
 	actionsCondensed             bool
 	showChips, showGroupControls bool
 	showGridSelectAll            bool
@@ -2211,7 +2218,8 @@ func (state *State) declareNavigation() {
 	ui.Column().Width(navigationWidth).Shrink(0).Children(func() {
 		// The logo with the name beside it, painted into this slot after layout.
 		if !state.appNavigationPagesHidden() {
-			state.chrome.lockup = ui.Slot().Size(lockupWidth, lockupHeight).MarginSides(15, 0, 20, 0).Self(ui.Center)
+			width, height := state.lockupDimensions()
+			state.chrome.lockup = ui.Slot().Size(width, height).MarginSides(15, 0, 20, 0).Self(ui.Center)
 		}
 		if !state.verticalTabsInRail() {
 			state.declareNavigationPages()
@@ -2398,7 +2406,6 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 	// Space can clear the selection while this checkbox still has keyboard focus.
 	plan.showGridSelectAll = state.hostView == hostViewGrid &&
 		(plan.anySelected || canvas.FocusVisible() == hitHostSelectAll)
-	const quietPadding = float32(12)
 	plan.actions = [...]hostsHeaderAction{
 		{hitExportHosts, m.ExportHosts, iconFileDown, len(state.hosts) > 0, false},
 		{hitConnectSelectedHosts, state.messages.WorkspaceDraftTemporary, iconPlug, false, false},
@@ -2437,18 +2444,11 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 			room -= checkWidth + 12
 		}
 		used := canvas.TextWidthWeight(state.hostSelectionText, metrics.FontSizeS, gfx.WeightMedium) + hostHeaderRowGap
+		measure := components.BeginButton(canvas, state.Theme(), gfx.ID{}, gfx.Rect{}).XSmall()
 		for _, action := range plan.actions {
-			used += canvas.TextWidthWeight(action.label, metrics.FontSizeS, gfx.WeightSemibold) + 4 + 2*quietPadding + actionGap
+			used += measure.SizeToFit(action.label).BoundsWidth() + actionGap
 		}
 		plan.actionsCondensed = used > room
-		for index, action := range plan.actions {
-			plan.actionWidths[index] = canvas.TextWidthWeight(action.label, metrics.FontSizeS, gfx.WeightSemibold) + 4 + 2*quietPadding
-		}
-		if plan.actionsCondensed {
-			for index := range plan.actionWidths {
-				plan.actionWidths[index] = actionIconSize
-			}
-		}
 	}
 	// The tree takes the group filter's place while it is shown; in a window
 	// too narrow for both panes the chips come back over the list.
@@ -2534,15 +2534,15 @@ func (state *State) declareHostsToolbar(width float32, plan hostsHeaderPlan) {
 }
 
 // declareHostBatchAction declares one of the batch actions over the checked
-// hosts: a ghost button of the width the header measured, or its icon alone in a
+// hosts: a ghost button sized to its label, or its icon alone in a
 // row too narrow for words.
-func (state *State) declareHostBatchAction(action hostsHeaderAction, width float32, condensed bool) ui.Box {
+func (state *State) declareHostBatchAction(action hostsHeaderAction, condensed bool) ui.Box {
 	var button ui.Box
 	if condensed {
 		button = ui.Button(action.label).Ghost().Icon(lucideIcons[action.icon]).IconOnly().
 			Size(actionIconSize, hostHeaderRowHeight)
 	} else {
-		button = ui.Button(action.label).Ghost().XSmall().Size(width, hostHeaderRowHeight)
+		button = ui.Button(action.label).Ghost().XSmall().Height(hostHeaderRowHeight).Shrink(0)
 	}
 	if action.danger {
 		button = button.ButtonRecipe(hostsDangerButtonRecipe)
@@ -2627,7 +2627,7 @@ func (state *State) declareHostBatchBar(plan hostsHeaderPlan) {
 	const actionGap = float32(4)
 	ui.Row().Gap(actionGap).Children(func() {
 		for index, action := range plan.actions {
-			state.chrome.headerBoxes.buttons[index] = state.declareHostBatchAction(action, plan.actionWidths[index], plan.actionsCondensed)
+			state.chrome.headerBoxes.buttons[index] = state.declareHostBatchAction(action, plan.actionsCondensed)
 		}
 	})
 	ui.Spacer()
@@ -3600,7 +3600,10 @@ func (state *State) paintHostTreeRowControls(canvas *gfx.Canvas, row gfx.Rect, h
 			paintHostGridLine(canvas, host.Label, name, hostNameLeading, gfx.TextStyle{Size: metrics.FontSizeM, Weight: gfx.WeightSemibold, Color: state.pal.text})
 		}
 		subtitle := d.subtitle.Rect()
-		if state.hostPrivacy.userHidden() && state.hostPrivacySubtitleIsUser(host) {
+		// The subtitle is the account, or a protocol name when the host signs
+		// in to nothing; the user mask covers the whole line so a protocol
+		// fallback does not stay readable beside blurred neighbours.
+		if state.hostPrivacy.userHidden() {
 			state.paintHostPrivacyMask(canvas, subtitle, state.hostSubtitle(host), gfx.TextStyle{Size: metrics.FontSizeS, Color: state.pal.muted})
 		} else {
 			paintHostGridLine(canvas, state.hostSubtitle(host), subtitle, hostSubtitleLeading, gfx.TextStyle{Size: metrics.FontSizeS, Color: state.pal.muted})
@@ -3789,6 +3792,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconListTree:            icons.ListTree,
 	iconWrapText:            icons.WrapText,
 	iconArrowUpDown:         icons.ArrowUpDown,
+	iconSwitchConnection:    icons.ArrowRightLeft,
 	iconCloseOthers:         icons.ListX,
 	iconCloseRight:          icons.ArrowRightToLine,
 	iconSparkles:            icons.Sparkles,
@@ -4186,8 +4190,14 @@ func (state *State) declareHostFormBody(title string) {
 		chrome.hostFormViewportDraw = state.drawHostFormViewport
 		chrome.hostFormFieldsDraw = state.drawHostFormFields
 	}
+	// A focused field is brought into view again only when the dialog itself
+	// changed size. Compare with the size this computation gave last time: the
+	// scroll area's laid-out rect can differ from it by a fraction (a maximized
+	// window at 150% has a fractional size), and comparing the two re-revealed
+	// the field every frame, pulling the form back while it was scrolled (#3625).
 	body := state.hostFormBodyRect()
-	if form.viewport != body {
+	if form.layoutBody != body {
+		form.layoutBody = body
 		form.lastFocus = gfx.ID{}
 	}
 	viewport := ui.Column().Fill()
@@ -4260,29 +4270,24 @@ func (state *State) declareHostFormBody(title string) {
 					state.declareHostStartFolders()
 				}
 				if terminalHost {
-					b.advanced = ui.Slot().Height(state.advancedSectionHeight())
+					b.advanced = ui.Column().FillWidth()
 					advanced := b.advanced
 					advanced.Children(func() {
 						b.advancedHeader, b.advancedHeaderIcon = state.declareHostSectionHeader(hitDialogAdvanced, state.messages.Tools.AdvancedOptions, editor.advancedOpen)
+						ui.Slot().Height(advancedHeaderGap)
 						if editor.advancedOpen {
 							if ssh {
-								// The rows and the choice are declared as the same overlay:
-								// the choice keeps its press for after the rows laid out.
-								ui.Column().Absolute().Left(0).Right(0).Top(advancedHeaderHeight).Children(func() {
-									state.declareHostAlgoRows()
-								})
+								// The rows set the scroll extent. The choice overlays its
+								// slot so its press still takes effect after the declaration.
+								state.declareHostAlgoRows()
 								ui.Column().Absolute().Left(0).Right(0).Top(advancedHeaderHeight).Height(rowHeight).Children(func() {
 									b.algo = state.declareHostAlgoChoice()
 								})
+							} else if wsl {
+								state.declareWSLAdvanced(rowHeight)
 							} else {
-								ui.Column().Absolute().Left(0).Right(0).Top(advancedHeaderHeight).Children(func() {
-									if wsl {
-										state.declareWSLAdvanced(rowHeight)
-										return
-									}
-									state.declareHostEnterKey()
-									state.declareHostIdleKeepAliveRows()
-								})
+								state.declareHostEnterKey()
+								state.declareHostIdleKeepAliveRows()
 							}
 						}
 					})
