@@ -600,6 +600,12 @@ func (state *State) openNewHostFromTarget(rawQuery string) {
 	}
 	state.closeCommandPalette()
 	state.openHostDialog()
+	state.prefillHostDialogFromConnection(parsed)
+}
+
+// prefillHostDialogFromConnection populates an open New Host dialog from a
+// parsed connection target.
+func (state *State) prefillHostDialogFromConnection(parsed connection) {
 	editor := &state.editor
 	if parsed.protocol != editor.protocol {
 		editor.setProtocol(parsed.protocol)
@@ -687,6 +693,11 @@ func (state *State) clickCommandPalette(id gfx.ID) {
 	case hitSnippetPickerAdd:
 		state.closeCommandPalette()
 		state.startInlineSnippetDraft("")
+		return
+	case hitConnectPickAdd:
+		if state.connectPickerAddHostVisible() {
+			state.openHostDialogFromConnectPicker()
+		}
 		return
 	case hitCommandPaletteSearch:
 		return
