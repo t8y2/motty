@@ -384,7 +384,7 @@ func TestSFTPDirectOverwriteAgentBackendReflectsRuntimeGlobalToggle(t *testing.T
 	}
 }
 
-func TestSFTPDirectOverwriteHostFormAdvancedHeightMatchesRenderedRows(t *testing.T) {
+func TestSFTPDirectOverwriteHostFormAdvancedRowsFitAndScroll(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.setLanguage(i18n.English)
 	state.Click(hitAddHost)
@@ -396,8 +396,10 @@ func TestSFTPDirectOverwriteHostFormAdvancedHeightMatchesRenderedRows(t *testing
 	state.Paint(&canvas, gfx.Size{Width: 1280, Height: 2400})
 
 	advRect := state.editor.form.body.advanced.Rect()
-	if advRect.Height != state.advancedSectionHeight() {
-		t.Fatalf("advanced slot height = %v, want advancedSectionHeight() = %v", advRect.Height, state.advancedSectionHeight())
+	// The column measures its children in normal flow. The dialog estimate
+	// may include trailing space, but must cover all measured rows.
+	if advRect.Height <= 0 || advRect.Height > state.advancedSectionHeight() {
+		t.Fatalf("measured advanced height = %v, dialog budget = %v", advRect.Height, state.advancedSectionHeight())
 	}
 	advBottom := advRect.Y + advRect.Height
 	checkOrder := []gfx.ID{
