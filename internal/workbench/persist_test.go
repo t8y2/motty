@@ -20,6 +20,32 @@ import (
 	"github.com/vivaui/viva/gfx"
 )
 
+func TestLoadedHostReusesStoredPayloadUntilEdited(t *testing.T) {
+	// Patching a host can change JSON key order and retain fields from a
+	// newer version. Neither should turn navigation into a shared edit.
+	entry := configstore.Entry{Kind: kindHost, ID: "h", Payload: []byte(`{"d":{"address":"example.org","future":1,"id":"h","label":"Server","tags":["old"]},"o":7}`)}
+	saved, base, err := joinState([]configstore.Entry{entry}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	diff := func() []configstore.Entry {
+		t.Helper()
+		entries, _, err := appendHostEntries(nil, base, nil, saved.Hosts, base.maxOrd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		puts, _ := base.diff(entries)
+		return puts
+	}
+	if len(diff()) != 0 {
+		t.Fatal("first save would send an unchanged host to the relay")
+	}
+	saved.Hosts[0].Tags[0] = "new"
+	if puts := diff(); len(puts) != 1 || !bytes.Contains(puts[0].Payload, []byte(`"new"`)) {
+		t.Fatalf("missing tag edit: %v", puts)
+	}
+}
+
 // requirePrivateFile checks that a file is readable by its owner alone. Windows
 // has no permission bits to check: a file there is private through the ACL of
 // the user's profile directory, so the check is left out.

@@ -560,7 +560,7 @@ type configBase struct {
 	// current payload rather than expect the key to be empty.
 	opaque map[configstore.Key][]byte
 	local  []byte
-	// hostRecords is what the last save wrote for each host. The host list is
+	// hostRecords is what we loaded or last saved for each host. The host list is
 	// the one large list in the state, and a save that edits a single host must
 	// not re-encode every other host; see appendHostEntries.
 	hostRecords map[string]hostRecord
@@ -1073,7 +1073,21 @@ func joinState(entries []configstore.Entry, local []byte) (savedState, *configBa
 			base.opaque[key] = entry.Payload
 			continue
 		}
-		if known, ok := recordParses(entry.Kind, entry.ID, payload.Data); !known || !ok {
+		if entry.Kind == kindHost {
+			// Keep the validated host separately from the editable state. A
+			// previous patch may have reordered JSON keys or kept unknown
+			// fields. Re-encoding it on the first save would send a no-op
+			// patch for every such host and fetch the entire relay snapshot.
+			var host savedHost
+			if json.Unmarshal(payload.Data, &host) != nil {
+				base.opaque[key] = entry.Payload
+				continue
+			}
+			if base.hostRecords == nil {
+				base.hostRecords = make(map[string]hostRecord)
+			}
+			base.hostRecords[entry.ID] = hostRecord{host: host, ord: payload.Ord, payload: entry.Payload}
+		} else if known, ok := recordParses(entry.Kind, entry.ID, payload.Data); !known || !ok {
 			// One this build does not know or cannot read stays in the store as
 			// it is: not part of the state, so never taken for deleted.
 			base.opaque[key] = entry.Payload
