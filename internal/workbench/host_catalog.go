@@ -437,6 +437,15 @@ func hostGroupWithin(path, parent string) bool {
 	return path == parent || parent != "" && strings.HasPrefix(path, parent+"/")
 }
 
+// hostGroupIsBucket reports whether a path names the unnamed bucket, the row
+// that stands for the hosts filed under no folder. The bucket is not a group
+// the user made: it is not counted as one, no action renames or moves it, and
+// the trees that list the groups alone leave it out. Only a view that lists the
+// hosts themselves keeps it, because it is where the ungrouped hosts live.
+func hostGroupIsBucket(name string) bool {
+	return strings.TrimSpace(name) == ""
+}
+
 // Compare one segment at a time so punctuation in a sibling cannot split a subtree.
 func hostGroupLess(collator *collation.Collator, left, right string) bool {
 	for {
@@ -470,7 +479,7 @@ func (state *State) hostGroupIndex(name string) int {
 func (state *State) namedHostGroups() int {
 	named := 0
 	for _, group := range state.hostGroups {
-		if group.Name != "" {
+		if !hostGroupIsBucket(group.Name) {
 			named++
 		}
 	}
@@ -543,8 +552,9 @@ func (state *State) rebuildHostTreeRows() {
 // appendHostTreeRows lists the group hierarchy over the hosts in visible. flat
 // leaves the group headers out; filterOn narrows the tree to the group named
 // filter, whose own header is not listed; open says whether a group shows what
-// is inside it. withHosts lists the hosts filed in each group below its header;
-// the group tree beside the list passes false.
+// is inside it. withHosts lists the hosts filed in each group below its header,
+// and keeps the unnamed bucket as the header the ungrouped hosts live under;
+// the group tree beside the list passes false and so lists named groups alone.
 //
 // mixed is the hosts page's Finder-style order: at every level the groups filed
 // there and the hosts filed directly there share one order instead of the tree's
@@ -552,8 +562,9 @@ func (state *State) rebuildHostTreeRows() {
 // ungrouped hosts are ordered among the top-level groups. The manual order places
 // each group at the gap group.HostGap names (how many of the level's hosts come
 // before it); the name order mixes the two by display name. A pinned group stays
-// above the hosts. The session panel, keychain and side tree pass false and keep
-// the tree's folders-before-files order and the bucket.
+// above the hosts. The session panel and keychain pass false and keep the
+// tree's folders-before-files order and the bucket; the side tree passes false
+// too, and its withHosts false leaves the bucket out of the order it keeps.
 func (state *State) appendHostTreeRows(rows []hostTreeRow, visible []int, search *hostSearchGroups, flat, filterOn bool, filter string, open func(hostGroup) bool, withHosts bool, mixed bool) []hostTreeRow {
 	var words []string
 	if search != nil {
@@ -588,7 +599,7 @@ func (state *State) appendHostTreeRows(rows []hostTreeRow, visible []int, search
 		groupIndex := state.hostGroupIndex(parent)
 		items := make([]item, 0, len(state.hostGroups))
 		for index, group := range state.hostGroups {
-			if group.Name == "" || hostGroupParent(group.Name) != parent || !inFilter(group.Name) {
+			if hostGroupIsBucket(group.Name) || hostGroupParent(group.Name) != parent || !inFilter(group.Name) {
 				continue
 			}
 			items = append(items, item{gi: index, hi: -1})
@@ -650,7 +661,7 @@ func (state *State) appendHostTreeRows(rows []hostTreeRow, visible []int, search
 				matched++
 			}
 		}
-		if matched == 0 && search != nil && search.kind != connectionAll {
+		if matched == 0 && search != nil && search.filtered() {
 			return
 		}
 		explicit := group.Explicit && (len(words) == 0 || matchesSearchWords(strings.ToLower(group.Name), words))
@@ -672,7 +683,7 @@ func (state *State) appendHostTreeRows(rows []hostTreeRow, visible []int, search
 		if !flat && !selected && !open(group) {
 			return
 		}
-		if group.Name == "" {
+		if hostGroupIsBucket(group.Name) {
 			// The unnamed bucket is no one's parent: its hosts are the level's own.
 			if withHosts {
 				for _, hostIndex := range visible {
@@ -697,6 +708,12 @@ func (state *State) appendHostTreeRows(rows []hostTreeRow, visible []int, search
 	}
 	for groupIndex, group := range state.hostGroups {
 		if !inFilter(group.Name) {
+			continue
+		}
+		// A tree that lists the groups alone is a list of the folders the user
+		// made, so it leaves the unnamed bucket out: its hosts are ungrouped,
+		// and a bucket row would show them inside a group of their own (#3526).
+		if !withHosts && hostGroupIsBucket(group.Name) {
 			continue
 		}
 		// A group whose parent is listed is reached from that parent's subtree.
@@ -751,19 +768,21 @@ type hostSearchGroups struct {
 	query  string
 	words  []string
 	kind   hostConnectionType
+	tag    string
 	folded map[string]bool
 }
 
-func (search *hostSearchGroups) setQuery(query string, kind hostConnectionType) {
+func (search *hostSearchGroups) setQuery(query string, kind hostConnectionType, tag string) {
 	query = strings.TrimSpace(strings.ToLower(query))
-	if search.query != query || search.kind != kind {
-		search.query, search.kind, search.folded = query, kind, nil
+	if search.query != query || search.kind != kind || !strings.EqualFold(search.tag, tag) {
+		search.query, search.kind, search.tag, search.folded = query, kind, tag, nil
 		search.words = strings.Fields(query)
 	}
 }
 
 func (search *hostSearchGroups) matches(host Host) bool {
-	return search.kind.matches(host) && (len(search.words) == 0 || matchesHost(host, search.words))
+	return search.kind.matches(host) && matchesHostTag(host.Tags, search.tag) &&
+		(len(search.words) == 0 || matchesHost(host, search.words))
 }
 
 func (search *hostSearchGroups) expanded(group hostGroup) bool {
@@ -774,14 +793,16 @@ func (search *hostSearchGroups) expanded(group hostGroup) bool {
 }
 
 func (search *hostSearchGroups) active() bool {
-	return search.query != "" || search.kind != connectionAll
+	return search.query != "" || search.filtered()
 }
 
-// byProtocolFilter says whether the tree lists only one protocol's hosts, whose
-// groups are then folded by this view rather than by the catalog. A text search
-// keeps its matches visible, so it never counts here.
-func (search *hostSearchGroups) byProtocolFilter() bool {
-	return search.kind != connectionAll && search.query == ""
+func (search *hostSearchGroups) filtered() bool {
+	return search.kind != connectionAll || search.tag != ""
+}
+
+// A text search keeps its matches visible. Other filters keep their own folds.
+func (search *hostSearchGroups) filteredFolds() bool {
+	return search.filtered() && search.query == ""
 }
 
 func (state *State) toggleHostGroup(index int) {
@@ -807,7 +828,7 @@ func (state *State) toggleHostGroupForSearch(index int, search *hostSearchGroups
 }
 
 func (state *State) hostGroupLabel(group hostGroup) string {
-	if group.Name == "" {
+	if hostGroupIsBucket(group.Name) {
 		return state.messages.HostGroupDefault
 	}
 	return group.Name

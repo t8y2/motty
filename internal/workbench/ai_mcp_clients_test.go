@@ -125,8 +125,10 @@ func TestHTTPAgentClients(t *testing.T) {
 		t.Fatal("unlisted tool accepted")
 	}
 	_, list = request(hub.token, "", "tools/list", "{}", 200)
-	if strings.Contains(list, "terminal_shell_open") || !strings.Contains(list, "terminal_send") {
-		t.Fatal("desktop catalog changed")
+	for _, name := range []string{"terminal_sudo_exec", "terminal_shell_open", "terminal_shell_send", "terminal_send", "terminal_poll", "terminal_stop"} {
+		if strings.Count(list, `"name":"`+name+`"`) != 1 {
+			t.Fatalf("desktop catalog must contain %s once", name)
+		}
 	}
 	call := func(name, args string) string {
 		t.Helper()
@@ -153,7 +155,49 @@ func TestHTTPAgentClients(t *testing.T) {
 		}
 		return reply.Result.Structured.ID
 	}
+	// The main token uses the same saved hosts without issuing a client token.
+	namedToken, namedSession := opsToken, sid
+	opsToken = hub.token
+	sid, _ = request(opsToken, "", "initialize", init, 200)
+	if !strings.Contains(call("terminal_sudo_exec", `{"session":"host_web","command":"id"}`), "sudo-ok") {
+		t.Fatal("desktop sudo failed")
+	}
 	id := open()
+	other, _ := request(opsToken, "", "initialize", init, 200)
+	poll := fmt.Sprintf(`{"name":"terminal_poll","arguments":{"job_id":%q}}`, id)
+	for _, owner := range []struct{ token, sid string }{{opsToken, other}, {namedToken, namedSession}} {
+		_, denied := request(owner.token, owner.sid, "tools/call", poll, 200)
+		if !strings.Contains(denied, `"isError":true`) {
+			t.Fatal("another client read the desktop shell")
+		}
+	}
+	call("terminal_shell_send", fmt.Sprintf(`{"job_id":%q,"data":"desktop","enter":true}`, id))
+	desktopJob := fmt.Sprintf(`{"job_id":%q}`, id)
+	until := time.Now().Add(2 * time.Second)
+	for !strings.Contains(call("terminal_poll", desktopJob), "1 desktop") {
+		if time.Now().After(until) {
+			t.Fatal("desktop shell output missing")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	call("terminal_stop", desktopJob)
+	revokedID := open()
+	revoked := hub.clients.active[desktopHTTPClient].backend.findJob(revokedID)
+	saveAgentState(t, w, false)
+	_, denied = request(opsToken, sid, "tools/call", `{"name":"terminal_sudo_exec","arguments":{"session":"host_web","command":"id"}}`, 200)
+	if !strings.Contains(denied, `"isError":true`) {
+		t.Fatal("desktop sudo accepted a revoked host")
+	}
+	select {
+	case <-revoked.done:
+	case <-time.After(time.Second):
+		t.Fatal("desktop shell survived host revocation")
+	}
+	saveAgentState(t, w, true)
+	desktopID := open()
+	desktopSession := sid
+	opsToken, sid = namedToken, namedSession
+	id = open()
 	for _, word := range []string{"one", "two"} {
 		call("terminal_shell_send", fmt.Sprintf(`{"job_id":%q,"data":%q,"enter":true}`, id, word))
 	}
@@ -177,9 +221,19 @@ func TestHTTPAgentClients(t *testing.T) {
 	call("terminal_stop", job)
 	id = open()
 	active := hub.clients.active["ops"].backend.findJob(id)
+	desktopActive := hub.clients.active[desktopHTTPClient].backend.findJob(desktopID)
 	set("ai.mcp.mode", AgentModeReadOnly)
 	if err := hub.Reconfigure(); err != nil {
 		t.Fatal(err)
+	}
+	select {
+	case <-desktopActive.done:
+	case <-time.After(time.Second):
+		t.Fatal("desktop shell survived downgrade")
+	}
+	_, list = request(hub.token, desktopSession, "tools/list", "{}", 200)
+	if strings.Contains(list, "terminal_shell_open") || strings.Contains(list, "terminal_sudo_exec") {
+		t.Fatal("desktop tools still visible after downgrade")
 	}
 	_, list = request(opsToken, sid, "tools/list", "{}", 200)
 	if strings.Contains(list, "terminal_shell_open") {

@@ -146,6 +146,9 @@ func (state *State) tabDragPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 					return gfx.EventResult{}, false
 				}
 				switch state.tabDoubleClick {
+				case tabDoubleClickTerminal:
+					session, _ := state.tabSessionForWorkspace(id)
+					return state.duplicateTerminalSession(session), true
 				case tabDoubleClickRename:
 					// A double click names the tab in place, as it does on a
 					// split pane's bar below; the first click has already made
@@ -166,9 +169,6 @@ func (state *State) tabDragPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 				case tabDoubleClickNone:
 					return gfx.EventResult{Handled: true}, true
 				default:
-					// The default is a duplicate, the way Xshell and WindTerm
-					// open another session from a tab. The first click has
-					// already made the tab active; this event asks for the copy.
 					if state.duplicateTab(id) {
 						return gfx.EventResult{Handled: true, Repaint: true, Focus: state.activeTerminalFocusHit()}, true
 					}
@@ -760,12 +760,17 @@ func (state *State) dockWorkspace(src layoutcore.WorkspaceID, target layoutcore.
 		return false
 	}
 	sourceIdentity := state.workspaceIdentity(src)
+	wasSingle := len(state.deck.Panes(dst, nil)) == 1 && !state.workspacePreservesTitle(dst)
 	if _, err := state.deck.Dock(dst, src, target, edge.axis(), edge.placement()); err != nil {
 		state.status = err.Error()
 		return false
 	}
 	state.restoreWorkspaceIdentity(src, workspaceIdentity{})
 	state.restoreWorkspaceIdentity(dst, mergeWorkspaceIdentities(state.workspaceIdentity(dst), sourceIdentity))
+	if wasSingle && !state.workspacePreservesTitle(dst) {
+		_ = state.deck.SetNamed(dst, false)
+	}
+	state.syncWorkspaceAutoTitle(dst)
 	state.syncActiveSession()
 	state.setActiveSection(sectionTerminal)
 	state.rebuildTabOptions()
@@ -810,7 +815,7 @@ func (state *State) cancelTabDrag() {
 // tracked by workspaceCardDragHostOpen.
 func (state *State) popupMenuOpen() bool {
 	return !state.popups.owner.IsZero() ||
-		state.tabMenu.open || state.terminalMenu.open || state.hostMenu.open ||
+		state.tabMenu.open || state.tabPickerOpen || state.terminalMenu.open || state.hostMenu.open ||
 		state.snippetMenu.open || state.localShellPicker.open || state.chipMenu.open || state.panelDockMenu.open
 }
 
@@ -1019,8 +1024,10 @@ func (state *State) drawTabDragEdge(d *ui.DrawContext) {
 	canvas.DrawPath(tearOffCorners[3], gfx.Rect{X: right - r, Y: bottom - r, Width: r, Height: r}, style)
 }
 
-// tearOffEdge is the thickness of the line round a window a tab is dragged out of.
-const tearOffEdge = float32(2)
+const (
+	tearOffEdge        = float32(2)
+	windowCornerRadius = float32(10)
+)
 
 // tearOffCorners are the arcs that carry that line round the window's four
 // corners (top-left, top-right, bottom-left, bottom-right), as strokes whose
@@ -1043,9 +1050,16 @@ var tearOffCorners = func() [4]gfx.Path {
 // own ground. Only the bar starts a drag; the terminal below it keeps selecting
 // text.
 func (state *State) paneBarAt(event gfx.PointerEvent) (layoutcore.PaneID, *Session, bool) {
-	if (state.deck.PaneMaximized(state.deck.ActiveWorkspace()) && event.ClickCount != 2) || state.modal != modalNone || state.activeSection != sectionTerminal ||
-		(event.Button != gfx.PointerButtonPrimary && event.Button != gfx.PointerButtonNone) ||
-		event.Target.Scope() != hitPaneActivateList {
+	if (state.deck.PaneMaximized(state.deck.ActiveWorkspace()) && event.ClickCount != 2) ||
+		(event.Button != gfx.PointerButtonPrimary && event.Button != gfx.PointerButtonNone) {
+		return 0, nil, false
+	}
+	return state.paneBarUnder(event)
+}
+
+// paneBarUnder finds the pane whose bar event is over, whatever the button.
+func (state *State) paneBarUnder(event gfx.PointerEvent) (layoutcore.PaneID, *Session, bool) {
+	if state.modal != modalNone || state.activeSection != sectionTerminal || event.Target.Scope() != hitPaneActivateList {
 		return 0, nil, false
 	}
 	state.refreshWorkspaceViews()
@@ -1132,14 +1146,21 @@ func (state *State) undockPane(workspace layoutcore.WorkspaceID, paneID layoutco
 		return false
 	}
 	title := ""
+	customTitle := false
 	if session, ok := state.sessionByIDPointer(uint32(pane.SessionID)); ok {
 		title = session.Title
+		customTitle = session.customTitle
 	}
 	id, err := state.deck.Undock(workspace, paneID, title, index)
 	if err != nil {
 		state.status = err.Error()
 		return false
 	}
+	if customTitle {
+		_ = state.deck.SetNamed(id, true)
+	}
+	state.syncWorkspaceAutoTitle(workspace)
+	state.nameCollapsedWorkspace(workspace)
 	state.syncActiveSession()
 	state.setActiveSection(sectionTerminal)
 	state.rebuildTabOptions()

@@ -37,6 +37,7 @@ type SFTPWindowMessages struct {
 	PropertiesItems, PropertiesTotalSize, PropertiesItemsFmt                                                             string
 	CloseTitle, CloseDescription, CloseTabDescription, CloseTransfers, Disconnected                                      string
 	CloseAllAction, CloseTabAction, CloseAllTitle, CloseAllDescriptionFmt, CloseAllActiveDescriptionFmt, CloseAllConfirm string
+	CloseWindowTitle, CloseWindowDescriptionFmt                                                                          string
 	TabTitle, EmptyTitle, EmptyDescription, SelectHost, OpenLocal, LocalFiles                                            string
 	SearchHosts, AllGroups, ConnectedGroup, ConnectedReuse, NoMatchingHosts                                              string
 	NewPaneTab, ClosePaneTab, PendingConnectTitle, PendingConnectHint, ConnectNow                                        string
@@ -44,4 +45,11 @@ type SFTPWindowMessages struct {
 	LockPaneTab, UnlockPaneTab, CloseOtherPaneTabs, ClosePaneTabsToRight                                                 string
 	CloseLockedPaneTabTitle, CloseLockedPaneTabDescriptionFmt                                                            string
 	CopyToFmt, DirectAvailable, RelayRoute, DropTransferHint, Back                                                       string
+	ContainerFiles, ContainerHostFiles, ContainerMenuLoading, ContainerMenuEmpty                                         string
+	ContainerMenuFailedFmt, ContainerUnavailable, ContainerSwitchBusy, ContainerUnsupported                              string
+	ContainerNoEngine, ContainerPermissionDenied, ContainerSudoUnsupported                                               string
+	ContainerTerminalDropUnsupported                                                                                     string
+	ContainerItemsFmt                                                                                                    string
+	ContainerMenuSearchPlaceholder, ContainerMenuNoMatch                                                                 string
+	ContainerTitleFmt, ContainerTransferBadge                                                                            string
 }

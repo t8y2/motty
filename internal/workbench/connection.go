@@ -119,6 +119,19 @@ func (conn realConn) Share(notify func()) (Connection, error) {
 	return realConn{child}, nil
 }
 
+// containerTransport is a Connection that reports the transport it shares with
+// the tabs borrowing its client. A tab of a split or a copied tab is a
+// Connection of its own on the same transport, so what the server counts per
+// connection is keyed on the transport, not on the wrapper.
+type containerTransport interface{ ContainerTransport() any }
+
+func (conn realConn) ContainerTransport() any {
+	if conn.Conn == nil {
+		return nil
+	}
+	return conn.Conn.Transport()
+}
+
 // reusablePasswordSubmitter is an optional Connection method for submitting a
 // static password known to be reusable (for example, a saved vault password
 // with no OTP combined).
@@ -193,12 +206,19 @@ type DragPreview interface {
 type Options struct {
 	// TerminalTransparency enables per-pixel desktop compositing for the main window.
 	TerminalTransparency bool
+	// DynamicWindowTransparency allows the main window to activate composition
+	// only while a terminal has a transparent background.
+	DynamicWindowTransparency bool
 	// WindowBlur enables blurring what lies behind the main window, where the
 	// platform offers it.
 	WindowBlur bool
 	// WindowBlurRadius reports that the platform honors a blur radius in points.
 	// Without it blur is a switch at the system's own strength.
 	WindowBlurRadius bool
+	// WindowControls reports that the application draws the window's minimize,
+	// maximize and close buttons itself (Windows and Linux), so the user may
+	// choose their look. macOS draws its own traffic lights.
+	WindowControls bool
 	// D3D11Renderer reports whether the host uses Viva's Windows renderer.
 	D3D11Renderer bool
 	// DevelopmentSource offers a one-way import into an unused development
@@ -331,6 +351,8 @@ type Options struct {
 	// SetGlobalToggleShortcut registers, replaces or clears the system-wide
 	// hotkey that brings Motty to the front or hides it. Nil hides the setting.
 	SetGlobalToggleShortcut func(shortcut app.GlobalShortcut, enabled bool) error
+	// GlobalShortcutPortal is present when binding may ask for desktop consent.
+	GlobalShortcutPortal *GlobalShortcutPortal
 	// CheckUpdate asks the release feed for the newest version using the given HTTP client (or default when nil).
 	CheckUpdate func(*http.Client) (update.Release, error)
 	// Updater installs a newer release over the running program. Nil, or a nil
@@ -448,9 +470,12 @@ type Options struct {
 	// secret out of clipboard history and sync on this platform; without it a
 	// password is never offered for copying. Nil asks Viva for the capability.
 	SensitiveClipboard func() bool
-	// ClipboardText reads the system clipboard for an explicit paste shortcut.
+	// ClipboardText reads the system clipboard for sharing and explicit paste.
 	// Nil uses app.ClipboardText.
 	ClipboardText func() (string, error)
+	// ClipboardSequence distinguishes a fresh copy of the same text from a
+	// delayed notification. Nil or zero means only content changes are known.
+	ClipboardSequence func() uint32
 	// SetPrimarySelection updates X11 PRIMARY as terminal text is selected. Nil
 	// uses app.SetPrimarySelection; unsupported platforms ignore the error.
 	SetPrimarySelection func(string) error
@@ -510,6 +535,12 @@ type Options struct {
 	// text are drawn at (0 for the platform's own); it reports whether the
 	// platform can follow a family at all. Nil uses the platform's own.
 	SetInterfaceFont func(family string, main, bold int) bool
+	// SetTextLanguage names the language the interface's text is shaped in, as
+	// a BCP 47 tag ("" follows the system's language). It decides the fonts the
+	// platform falls back to for characters the interface face lacks: a
+	// Traditional Chinese interface must not borrow Simplified Chinese glyphs
+	// from a system set to Simplified Chinese. Nil uses app.SetTextLanguage.
+	SetTextLanguage func(language string) bool
 	// MonoFamilies lists the installed fixed-pitch font families. Nil uses
 	// app.MonospaceFamilies.
 	MonoFamilies func() []string
@@ -640,6 +671,9 @@ func (options Options) withDefaults() Options {
 	}
 	if options.ClipboardText == nil {
 		options.ClipboardText = app.ClipboardText
+		if options.ClipboardSequence == nil {
+			options.ClipboardSequence = systemClipboardSequence
+		}
 	}
 	if options.SetPrimarySelection == nil {
 		options.SetPrimarySelection = app.SetPrimarySelection
@@ -683,6 +717,9 @@ func (options Options) withDefaults() Options {
 	if options.SetInterfaceFont == nil {
 		options.SetInterfaceFont = app.SetInterfaceFont
 	}
+	if options.SetTextLanguage == nil {
+		options.SetTextLanguage = app.SetTextLanguage
+	}
 	if options.WallNow == nil {
 		options.WallNow = time.Now
 	}
@@ -721,6 +758,7 @@ const (
 	modalVaultForget
 	modalHighlightRule
 	modalRuleManager
+	modalSettingsManage
 	modalSnippetDelete
 	modalSnippetGroups
 	modalSnippetMoveGroup
@@ -743,16 +781,16 @@ const (
 	modalCloseTabs
 	modalQuitKeepWindows
 	modalSessionLink
+	modalConnectionTimings
 	modalAutofillRule
+	modalTriggerRule
+	modalTriggerAlert
 	modalAutofillConfirm
-	modalHistory
 	modalUpdate
 	modalUpdateProgress
 	modalFileProperties
 	modalDashboard
 	modalDashboardAdd
-	modalToolbarSettings
-	modalSidebarSettings
 	modalModuleWindows
 	modalSFTPColumns
 	modalSudoSFTP
@@ -765,13 +803,14 @@ const (
 	modalCredential
 	modalProxyProfile
 	modalPasteReview
-	modalIconColorPicker
 	modalThemeEditor
 	modalAgentHosts
 	modalHostKeyDeploy
 	modalAppLock
 	modalRecordingPlayback
 	modalCopyCredentialConfirm
+	modalSSHUsername
+	modalX11Access
 )
 
 // tone colors a session's headline.
@@ -788,8 +827,14 @@ const maxBannerLines = 8
 
 // startConnection dials host for session and shows progress on its connection
 // page. A tab that is dialed again keeps its terminal history. Dialing returns
-// at once; everything after happens on the connection's goroutine.
+// at once; everything after happens on the connection's goroutine. An SSH tab
+// whose host names no login may wait for one first (see waitForSSHUsername).
 func (state *State) startConnection(session *Session, host Host) {
+	host = state.withAskedUser(session.host, host)
+	if state.waitForSSHUsername(session, host) {
+		return
+	}
+	session.usernameAsked, session.usernameQueued = false, false
 	session.recordRecent = !session.autoRestore
 	state.cancelReconnect(session)
 	// A user dial is a new logical session; automatic retries and the
@@ -951,6 +996,9 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 		return
 	}
 	state.connectSSHTransport(session, avoidShare, borrow)
+	if session.duplicatePending && session.conn == nil {
+		return
+	}
 	state.finishStartingConnection(session, automatic)
 	if session.shared {
 		state.startBorrowedShell(session)
@@ -989,6 +1037,12 @@ func (state *State) connectSSHTransport(s *Session, avoidShare bool, borrow uint
 		}
 	}
 	s.shared = s.conn != nil
+	if s.duplicatePending && !s.shared {
+		if s.err == nil {
+			s.err = sshconn.ErrNotShareable
+		}
+		return
+	}
 	if !s.shared && s.waitingFor == nil {
 		s.conn = state.options.Dial(config)
 	}
@@ -1150,6 +1204,8 @@ func (state *State) shareFrom(session *Session, host Host, only uint32) (Connect
 		}
 		if shared, err := lender.Share(state.notifyFor(session)); err == nil {
 			return shared, other
+		} else if session.duplicatePending {
+			session.err = err
 		}
 	}
 	return nil, nil
@@ -1178,6 +1234,7 @@ func (state *State) finishStartingConnection(session *Session, automatic bool) {
 	if session.term == nil {
 		geometry := state.layoutForSession(session.ID)
 		session.term = newTerminalWithScrollback(geometry.cols, geometry.rows, state.terminalScrollback)
+		session.term.setCommandBlocks(state.terminalCommandBlocks)
 		state.configureTerminal(session)
 	} else {
 		// A reconnect invalidates any list built from the old prompt.
@@ -1194,7 +1251,7 @@ func (state *State) finishStartingConnection(session *Session, automatic bool) {
 		t.write([]byte("\r\n"))
 	}
 	state.describe(session)
-	session.term.find.refreshIfChanged(session.term.screen, state.messages, 0)
+	session.term.find.refreshIfChanged(session.term, state.messages, 0)
 	// A dial was just started; if it is the first live connection, the network
 	// path it is bound to has to be watched from here, before any status wakes
 	// the window.
@@ -1213,6 +1270,9 @@ func (state *State) Wake() {
 	defer func() { state.pumpOpen = false }()
 	defer state.syncTerminalFocus()
 	state.drainAppLockResults()
+	state.drainTriggerCommands()
+	state.drainOutputLogs()
+	state.showNextTriggerAlert()
 	if state.appAccessBlocked() {
 		// Keep connected programs moving while their screens are concealed. The
 		// regular pump bounds its backlog and suppresses interactive effects
@@ -1288,19 +1348,22 @@ func (state *State) Wake() {
 		// never reentrantly from an OSC callback.
 		state.fitTerminal(session)
 		state.followTerminalDirectory(session)
-		if session.ID == state.activeSessionID && state.activeSection == sectionTerminal && state.monitorShown(state.deck.ActiveWorkspace()) {
+		if (session.ID == state.activeSessionID && state.activeSection == sectionTerminal && state.monitorShown(state.deck.ActiveWorkspace())) ||
+			state.sidePanelDetachedForSession(sidePanelMonitor, session.ID) {
 			state.ensureMonitor(session)
 		} else if session.stats != nil && session.stats.panel.worker != nil {
 			session.stats.panel.worker.Close()
 			session.stats.panel.worker = nil
 		}
 		if session.term != nil {
-			session.term.find.refreshIfChanged(session.term.screen, state.messages, findNow)
+			session.term.find.refreshIfChanged(session.term, state.messages, findNow)
 			state.stepSelectionScroll(session.term, findNow)
 		}
 		// Collected rather than closed here: closing deletes the session this
 		// loop is walking.
-		if state.shouldCloseEndedSession(session) {
+		if session.duplicatePending && (session.shellFailed || session.phase == sshconn.PhaseClosed || session.phase == sshconn.PhaseFailed) {
+			endedTabs = append(endedTabs, session.ID)
+		} else if state.shouldCloseEndedSession(session) {
 			endedTabs = append(endedTabs, session.ID)
 		}
 	}
@@ -1308,7 +1371,11 @@ func (state *State) Wake() {
 		state.advanceTabShares()
 	}
 	for _, id := range endedTabs {
-		state.closeEndedSession(id)
+		if session, ok := state.sessionByIDPointer(id); ok && session.duplicatePending {
+			closeFailedDuplicate(state, session, true)
+		} else {
+			state.closeEndedSession(id)
+		}
 	}
 	state.refreshOutputAlerts(nil)
 	state.pumpForwardTunnels()
@@ -1583,6 +1650,7 @@ func (state *State) closeDisconnectedShell(session *Session) {
 	// As in shellEnded: the program that asked for mouse reports is gone.
 	terminal.screen.StopMouseReports()
 	terminal.stopIdleKeepAlive()
+	terminal.cancelTOTPWait()
 	state.abortLoginOnDisconnect(session)
 	terminal.login = loginCommand{}
 	terminal.recording.stop()
@@ -1925,6 +1993,9 @@ func (state *State) showNextPrompt() {
 		state.raiseSFTPAuthentication(session)
 		return
 	}
+	if state.showSSHUsernamePrompt() {
+		return
+	}
 	if state.clipboardRequest.pending {
 		state.modal = modalRemoteClipboard
 		state.modalSession = state.clipboardRequest.sessionID
@@ -1944,6 +2015,13 @@ func (state *State) showNextPrompt() {
 		state.update.notes.dragging = false
 		state.modal = modalUpdate
 	}
+	if state.modal == modalNone && state.x11Access.current == nil {
+		if ask := state.nextX11AccessAsk(); ask != nil {
+			state.x11Access.current = ask
+			state.x11Access.remember = true
+			state.modal = modalX11Access
+		}
+	}
 }
 
 func (state *State) closeModal() {
@@ -1957,8 +2035,12 @@ func (state *State) closeModal() {
 	}
 	returnToPicker := state.commandPalette.returnToPicker &&
 		(state.modal == modalSnippetDelete || state.modal == modalSnippetMoveGroup || state.modal == modalSnippetGroupRename || state.modal == modalSnippetGroupDelete)
-	returnToRules := state.ruleManager.returning && (state.modal == modalHighlightRule || state.modal == modalAutofillRule || state.modal == modalDeleteRule)
+	returnToRules := state.ruleManager.returning && (state.modal == modalHighlightRule || state.modal == modalAutofillRule || state.modal == modalTriggerRule || state.modal == modalDeleteRule)
 	returnToSnippetGroups := state.snippetGroups.returning && (state.modal == modalSnippetGroupRename || state.modal == modalSnippetGroupDelete)
+	// A dialog the manage list opened (a profile's, a tag's form or delete)
+	// shows the list again; the list itself closing does not.
+	returnToManage := state.settingsManage.returning && state.modal != modalSettingsManage &&
+		(state.modal == modalProxyProfile || state.modal == modalForm || state.modal == modalDeleteRule)
 	returnToHost := state.modal == modalCredential && state.credentialReturn != modalNone
 	returnToHostFromVault := state.modal == modalVaultForget && state.secrets.forgetReturn != modalNone
 	if state.modal == modalRuleManager {
@@ -1984,9 +2066,6 @@ func (state *State) closeModal() {
 	}
 	if state.modal == modalDashboardAdd {
 		state.dashboard.addHosts = nil
-	}
-	if state.modal == modalSidebarSettings {
-		state.sidebarEditor = sidebarSettingsUI{}
 	}
 	if state.modal == modalModuleWindows {
 		state.closeModuleWindowsDialog()
@@ -2032,6 +2111,9 @@ func (state *State) closeModal() {
 	if state.modal == modalRecordingPlayback {
 		state.playback = nil
 	}
+	if state.modal == modalX11Access {
+		state.settleX11Access(false)
+	}
 	if state.modal == modalUpdate {
 		if state.update.checking {
 			state.update.checkSerial++
@@ -2052,6 +2134,9 @@ func (state *State) closeModal() {
 	if returnToSnippetGroups {
 		state.modal = modalSnippetGroups
 		state.snippetGroups.returning = false
+	}
+	if returnToManage {
+		state.settingsManageReturn()
 	}
 	if returnToHost {
 		state.modal = state.credentialReturn
@@ -2076,6 +2161,7 @@ func (state *State) closeModal() {
 	state.secrets.dialogError = ""
 	state.form = formDialog{}
 	state.closeAsked = false
+	state.showNextTriggerAlert()
 }
 
 // promptSession returns the session the open prompt belongs to.

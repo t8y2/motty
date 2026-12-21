@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"motty/internal/configstore"
+	"motty/internal/i18n"
 	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
 
@@ -38,6 +39,42 @@ func TestHostListKeepsTagsWhenShowingStatus(t *testing.T) {
 		if slices.Contains(labels, state.messages.HostStateIdle) == hideStatus {
 			t.Fatalf("hideStatus=%v: unexpected connection status visibility", hideStatus)
 		}
+	}
+}
+
+func TestHostListMasksNotesInPlaceUnderPrivacyMode(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.Chinese)
+	state.hosts[1].Notes = "deployment notes"
+	state.syncVisible()
+	state.hostPrivacy = hostPrivacyState{enabled: true, maskName: true, maskAddress: true, maskUser: true, maskNotes: true}
+	var canvas gfx.Canvas
+	size := gfx.Size{Width: 2000, Height: 900}
+	labels := func() []string {
+		canvas.Reset()
+		state.Paint(&canvas, size)
+		canvas.RunAfterPaint()
+		var texts []string
+		for _, text := range canvas.Texts() {
+			texts = append(texts, text.Value)
+		}
+		return texts
+	}
+	texts := labels()
+	for _, want := range []string{state.messages.Tools.HostFieldName, state.messages.Tools.HostFieldNotes} {
+		if !slices.Contains(texts, want) {
+			t.Fatalf("missing column header %q in %q", want, texts)
+		}
+	}
+	if slices.Contains(texts, state.messages.Tools.FilesColumnName) {
+		t.Fatalf("host list reused the file column header: %q", texts)
+	}
+	if slices.Contains(texts, "deployment notes") {
+		t.Fatalf("privacy mode left notes readable: %q", texts)
+	}
+	state.hostPrivacy.maskNotes = false
+	if texts = labels(); !slices.Contains(texts, "deployment notes") {
+		t.Fatalf("unmasked notes stayed hidden: %q", texts)
 	}
 }
 
@@ -434,6 +471,40 @@ func TestHostPasswordIsKeptUnderTheHostForEveryProtocol(t *testing.T) {
 				t.Fatalf("%s = %q found=%v err=%v", name, value, found, err)
 			}
 		})
+	}
+}
+
+func TestNewSSHHostDefaultsToRootWhenUsernameSettingIsBlank(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.defaultSSHUsername = ""
+	state.openHostDialog()
+	if got, want := state.hostSSHUserHint(), fmt.Sprintf(state.messages.FieldUserDefaultFmt, defaultSSHHostUser); got != want {
+		t.Fatalf("hint with blank default = %q, want %q", got, want)
+	}
+	state.editor.label.Insert("Rooted")
+	state.editor.address.Insert("rooted.example.com")
+	state.Click(hitDialogSubmit)
+	if state.modal != modalNone {
+		t.Fatalf("submit error = %q", state.dialogError)
+	}
+	if host := state.hosts[len(state.hosts)-1]; host.User != defaultSSHHostUser {
+		t.Fatalf("new SSH host user = %q, want %q", host.User, defaultSSHHostUser)
+	}
+
+	configured := newTestState(t, testOptions(t))
+	configured.defaultSSHUsername = "ops"
+	configured.openHostDialog()
+	if got, want := configured.hostSSHUserHint(), fmt.Sprintf(configured.messages.FieldUserDefaultFmt, "ops"); got != want {
+		t.Fatalf("hint with configured default = %q, want %q", got, want)
+	}
+	configured.editor.label.Insert("Configured")
+	configured.editor.address.Insert("configured.example.com")
+	configured.Click(hitDialogSubmit)
+	if configured.modal != modalNone {
+		t.Fatalf("submit error = %q", configured.dialogError)
+	}
+	if host := configured.hosts[len(configured.hosts)-1]; host.User != "ops" {
+		t.Fatalf("new SSH host user with configured default = %q, want \"ops\"", host.User)
 	}
 }
 

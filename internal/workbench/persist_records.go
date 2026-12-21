@@ -110,7 +110,14 @@ import (
 const configFormat = appconfig.ConfigFormat
 
 const (
-	kindSetting             = "setting"
+	kindSetting = "setting"
+	// kindDeviceSetting holds a setting of the installation itself rather than
+	// of the user's synchronized configuration: every window, and every browser
+	// when the store lives on the relay, reads the same record, while cloud
+	// sync and backups never exchange it. The sync account and its selection of
+	// categories are kept this way, so a deployment configures the service once
+	// and another browser sees it too.
+	kindDeviceSetting       = "device-setting"
 	kindWorkspaceTemplate   = "workspace-template"
 	localKey                = "state"
 	developmentWorkspaceKey = "development_workspace"
@@ -194,7 +201,7 @@ func snippetRecordFits(entry snippet, order int) bool {
 // primary modifier is written as the primary one, not as the key it is on this
 // platform, so another platform reads it as its own.
 func (entry snippet) saved(order int) savedSnippet {
-	saved := savedSnippet{Name: entry.Name, Command: entry.Command, Run: entry.Run, Lines: entry.Lines, Group: entry.Group, Icon: entry.Icon.saved(), Order: order}
+	saved := savedSnippet{RecordID: entry.recordID, Name: entry.Name, Command: entry.Command, Run: entry.Run, Lines: entry.Lines, Group: entry.Group, Icon: entry.Icon.saved(), Order: order}
 	if entry.Shortcut.Valid() {
 		saved.Shortcut = entry.Shortcut.Name()
 		saved.ShortcutModifiers = uint8(entry.Shortcut.Modifiers &^ keymap.Primary)
@@ -241,7 +248,7 @@ var entityFields = []entityField{
 			fieldText(fields, "local_port"), fieldText(fields, "destination_host"), fieldText(fields, "destination_port"))
 	}},
 	{field: "proxies", kind: "proxy", key: proxyRecordKey},
-	{field: "snippets", kind: "snippet", key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "name") }},
+	{field: "snippets", kind: kindSnippet, key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "name") }},
 	{field: "snippet_groups", kind: "snippet-group", key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "name") }},
 	{field: "highlights", kind: "highlight", key: func(fields map[string]json.RawMessage) string {
 		if preset := fieldText(fields, "preset"); preset != "" {
@@ -249,6 +256,7 @@ var entityFields = []entityField{
 		}
 		return joinKey(fieldText(fields, "pattern"), fieldText(fields, "regex"), fieldText(fields, "case_sensitive"))
 	}},
+	{field: "output_triggers", kind: "trigger", key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "id") }},
 	{field: "autofill_rules", kind: "autofill", key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "id") }},
 	{field: "credentials", kind: "credential", key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "id") }},
 	{field: "proxy_profiles", kind: "proxy-profile", key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "id") }},
@@ -293,6 +301,13 @@ var syncedSettings = map[string]bool{
 	"connection_timeout_seconds":   true,
 	"default_ssh_port":             true,
 	"default_ssh_username":         true,
+	"default_ssh_prompt_username":  true,
+	"default_ssh_forward_x11":      true,
+	"default_ssh_agent_forward":    true,
+	"default_ssh_share_tabs":       true,
+	"default_ssh_no_history":       true,
+	"default_ssh_auto_record":      true,
+	"default_ssh_idle_seconds":     true,
 	"connection_keepalive_seconds": true,
 	"connection_keepalive_off":     true,
 	"connection_reconnect":         true,
@@ -303,6 +318,7 @@ var syncedSettings = map[string]bool{
 	"terminal_cursor_thickness":    true,
 	"terminal_copy_on_select":      true,
 	"terminal_shortcut_priority":   true,
+	"terminal_ctrl_w_close_tab":    true,
 	// How the editing chords reach a remote desktop is a preference about the
 	// keys, not about this computer: a second Mac wants the same choice. Where
 	// Command is not the primary modifier the field is never read.
@@ -349,6 +365,7 @@ var syncedSettings = map[string]bool{
 	"terminal_password_hint":      true,
 	"terminal_close_confirm":      true,
 	"close_window_confirm":        true,
+	"copy_credential_confirm":     true,
 	"sftp_parallel":               true,
 	"file_preview_mb":             true,
 	"sftp_keep_times":             true,
@@ -375,6 +392,15 @@ var syncedSettings = map[string]bool{
 	"command_inline_suggest_off":  true,
 	"command_accept_hint_off":     true,
 	"command_tab_cycle":           true,
+}
+
+// deviceSettings are the savedState fields kept as installation records rather
+// than in this device's own document or the cloud-synced settings. The sync
+// account names the service this installation syncs with; its passwords stay
+// in the vault and are already excluded from backups.
+var deviceSettings = map[string]bool{
+	"sync":          true,
+	"sync_excluded": true,
 }
 
 // stateVersionFields are written back as this build's own on every load.
@@ -466,8 +492,14 @@ func recordParses(kind, id string, data json.RawMessage) (known, ok bool) {
 		}
 	}
 	var body []byte
-	if kind == kindSetting {
-		if !syncedSettings[id] {
+	if kind == kindSetting || kind == kindDeviceSetting {
+		known := false
+		if kind == kindSetting {
+			known = syncedSettings[id]
+		} else {
+			known = deviceSettings[id]
+		}
+		if !known {
 			return false, true
 		}
 		name, _ := json.Marshal(id)
@@ -634,6 +666,16 @@ func splitState(saved savedState, base *configBase, defaults configDefaults) (en
 				return nil, nil, nil, err
 			}
 			entries = append(entries, configstore.Entry{Kind: kindSetting, ID: name, Payload: payload})
+		case deviceSettings[name]:
+			key := configstore.Key{Kind: kindDeviceSetting, ID: name}
+			if _, held := base.payloads[key]; !held && defaults[key] == string(value) {
+				continue
+			}
+			payload, err := json.Marshal(recordPayload{Data: value})
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			entries = append(entries, configstore.Entry{Kind: kindDeviceSetting, ID: name, Payload: payload})
 		case windowStateFields[name] && base.windowName != "":
 			mine[name] = value
 		default:
@@ -647,6 +689,13 @@ func splitState(saved savedState, base *configBase, defaults configDefaults) (en
 	for _, entity := range entityFields {
 		if entity.kind == kindHost && uniqueHostIDs(saved.Hosts) {
 			entries, base.maxOrd, err = appendHostEntries(entries, base, defaults, saved.Hosts, base.maxOrd)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			continue
+		}
+		if entity.kind == kindSnippet {
+			entries, base.maxOrd, err = appendSnippetEntries(entries, base, defaults, saved.Snippets, base.maxOrd)
 			if err != nil {
 				return nil, nil, nil, err
 			}
@@ -736,6 +785,59 @@ func splitState(saved savedState, base *configBase, defaults configDefaults) (en
 		return nil, nil, nil, err
 	}
 	return entries, local, window, nil
+}
+
+const kindSnippet = "snippet"
+
+// Existing snippets keep their record keys even after a rename or reorder.
+// A legacy state file has only names, so use its original key assignment on import.
+func appendSnippetEntries(entries []configstore.Entry, base *configBase, defaults configDefaults, snippets []savedSnippet, nextOrd int64) ([]configstore.Entry, int64, error) {
+	used := make(map[string]struct{}, len(snippets))
+	for _, snippet := range snippets {
+		if snippet.RecordID == "" {
+			continue
+		}
+		if _, duplicate := used[snippet.RecordID]; duplicate {
+			return nil, nextOrd, fmt.Errorf("duplicate snippet record ID %q", snippet.RecordID)
+		}
+		used[snippet.RecordID] = struct{}{}
+	}
+	for _, snippet := range snippets {
+		id := snippet.RecordID
+		if id == "" {
+			name := boundKey(snippet.Name)
+			if name == "" {
+				continue
+			}
+			id = name
+			for number := 2; ; number++ {
+				if _, exists := used[id]; !exists {
+					break
+				}
+				id = fmt.Sprintf("%s#%d", name, number)
+			}
+			used[id] = struct{}{}
+		}
+		key := configstore.Key{Kind: kindSnippet, ID: id}
+		data, err := json.Marshal(snippet)
+		if err != nil {
+			return nil, nextOrd, err
+		}
+		if _, held := base.payloads[key]; !held && defaults[key] == string(data) {
+			continue
+		}
+		ord, known := base.ords[key]
+		if !known {
+			nextOrd++
+			ord = nextOrd
+		}
+		payload, err := json.Marshal(recordPayload{Ord: ord, Data: data})
+		if err != nil {
+			return nil, nextOrd, err
+		}
+		entries = append(entries, configstore.Entry{Kind: kindSnippet, ID: id, Payload: payload})
+	}
+	return entries, nextOrd, nil
 }
 
 // isLinkedNote reports whether a note's fields name the file it lives in.
@@ -993,6 +1095,12 @@ func joinState(entries []configstore.Entry, local []byte) (savedState, *configBa
 			}
 			continue
 		}
+		if entry.Kind == kindDeviceSetting {
+			if deviceSettings[entry.ID] {
+				fields[entry.ID] = payload.Data
+			}
+			continue
+		}
 		lists[entry.Kind] = append(lists[entry.Kind], item{payload.Ord, entry.ID, noteRecordIdentity(entry.Kind, entry.ID, payload.Data)})
 	}
 	for _, entity := range entityFields {
@@ -1036,6 +1144,9 @@ func joinState(entries []configstore.Entry, local []byte) (savedState, *configBa
 	var saved savedState
 	if err := json.Unmarshal(whole, &saved); err != nil {
 		return savedState{}, nil, err
+	}
+	for index, item := range lists[kindSnippet] {
+		saved.Snippets[index].RecordID = item.id
 	}
 	if hasLinkedNotes {
 		var linked []savedNote
@@ -1124,6 +1235,7 @@ func applyWindowState(saved savedState, window []byte, id int) savedState {
 	if err := json.Unmarshal(whole, &merged); err != nil {
 		return saved
 	}
+	merged.Snippets = saved.Snippets
 	return merged
 }
 
@@ -1569,7 +1681,88 @@ func writeEntries(store *configstore.Store, base *configBase, entries []configst
 	}
 	base.acceptLocal(entries, local)
 	base.developmentDamaged = false
-	return len(puts) > 0 || len(deletes) > 0, nil
+	return changesSyncedRecords(puts, deletes), nil
+}
+
+// changesSyncedRecords says whether a write touched a record cloud sync
+// exchanges. Installation records stay out: a sync saves its own progress in
+// one, and that save must not ask for another sync.
+func changesSyncedRecords(puts []configstore.Entry, deletes []configstore.Key) bool {
+	for _, entry := range puts {
+		if entry.Kind != kindDeviceSetting {
+			return true
+		}
+	}
+	for _, key := range deletes {
+		if key.Kind != kindDeviceSetting {
+			return true
+		}
+	}
+	return false
+}
+
+// migrateLocalDeviceSettings moves installation settings an older build kept in
+// the device's own document (the browser's storage, when the relay is the
+// device) into installation records. It returns true when it wrote something,
+// so the caller reads the store again. A record another window wrote first is
+// left in place; the local copy is dropped with it.
+func migrateLocalDeviceSettings(store *configstore.Store, base *configBase, local []byte) (bool, error) {
+	if len(local) == 0 {
+		return false, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(local, &fields); err != nil {
+		return false, nil // the ordinary reader reports malformed local data
+	}
+	cleaned := make(map[string]json.RawMessage, len(fields))
+	change := configstore.Change{Writer: configWriter(), Expected: map[configstore.Key][]byte{}}
+	changed := false
+	for name, value := range fields {
+		if !deviceSettings[name] {
+			cleaned[name] = value
+			continue
+		}
+		changed = true
+		key := configstore.Key{Kind: kindDeviceSetting, ID: name}
+		if _, held := base.payloads[key]; held {
+			continue // the record is already in the store; drop the local copy
+		}
+		if trimmed := bytes.TrimSpace(value); len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) ||
+			bytes.Equal(trimmed, []byte("[]")) || bytes.Equal(trimmed, []byte("{}")) {
+			continue
+		}
+		payload, err := json.Marshal(recordPayload{Data: value})
+		if err != nil {
+			return false, err
+		}
+		change.Put = append(change.Put, configstore.Entry{Kind: key.Kind, ID: key.ID, Payload: payload})
+		change.Expected[key] = nil
+	}
+	if !changed {
+		return false, nil
+	}
+	encoded, err := json.Marshal(cleaned)
+	if err != nil {
+		return false, err
+	}
+	patch, err := localPatch(local, encoded)
+	if err != nil {
+		return false, err
+	}
+	if !bytes.Equal(patch.Before, patch.After) {
+		change.LocalPatch = map[string]configstore.JSONChange{localKey: patch}
+	}
+	if len(change.Put) == 0 && change.LocalPatch == nil {
+		return false, nil
+	}
+	_, err = store.Commit(change)
+	if errors.Is(err, configstore.ErrConflict) {
+		return true, nil // another window migrated it first; read its version
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // openConfig opens the store at path and reads the state in it, including the
@@ -1612,6 +1805,19 @@ func openConfig(path string, id int) (store *configstore.Store, saved savedState
 	}
 	if err == nil {
 		saved, base, err = joinState(entries, local[localKey])
+		if err == nil {
+			migrated, migrationErr := migrateLocalDeviceSettings(store, base, local[localKey])
+			if migrationErr != nil {
+				store.Close()
+				return nil, fresh, newConfigBase(), loadReport{}, fmt.Errorf("migrate installation settings: %w", migrationErr)
+			}
+			if migrated {
+				entries, local, err = store.Load()
+				if err == nil {
+					saved, base, err = joinState(entries, local[localKey])
+				}
+			}
+		}
 		if err == nil {
 			base.development = local[developmentWorkspaceKey]
 			// The window reads its own value and nothing else writes it, so two

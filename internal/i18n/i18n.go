@@ -67,18 +67,19 @@ func ChineseVariant(tag string) Language {
 // Messages is the complete set of user-visible workbench strings. Adding a
 // language means adding one field initialization, not touching call sites.
 type Messages struct {
-	Themes         ThemeMessages
-	AppLock        AppLockMessages
-	RemoteLogs     RemoteLogMessages
-	Mux            MuxMessages
-	HostsPanel     HostsPanelMessages
-	ActionFeedback ActionFeedbackMessages
-	Monitor        MonitorMessages
-	Dashboard      DashboardMessages
-	FileWindow     FileWindowMessages
-	SFTPWindow     SFTPWindowMessages
-	ModuleWindows  ModuleWindowsMessages
-	Transfers      TransferCenterMessages
+	ConnectionTimings ConnectionTimingsMessages
+	Themes            ThemeMessages
+	AppLock           AppLockMessages
+	RemoteLogs        RemoteLogMessages
+	Mux               MuxMessages
+	HostsPanel        HostsPanelMessages
+	ActionFeedback    ActionFeedbackMessages
+	Monitor           MonitorMessages
+	Dashboard         DashboardMessages
+	FileWindow        FileWindowMessages
+	SFTPWindow        SFTPWindowMessages
+	ModuleWindows     ModuleWindowsMessages
+	Transfers         TransferCenterMessages
 	// LocalProxy holds the compact SSH reverse-proxy panel.
 	LocalProxy LocalProxyMessages
 	// CodeEditor holds the code editor of the file window: find, replace and the
@@ -96,8 +97,11 @@ type Messages struct {
 	// PasteReview holds the multi-line paste confirmation's texts; see
 	// paste_review.go.
 	PasteReview PasteReviewMessages
+	// SettingsDemos holds the settings rows' demos; see settings_demos.go.
+	SettingsDemos SettingsDemoMessages
 	// Autofill holds the autofill rules' texts; see autofill.go.
 	Autofill       AutofillMessages
+	Triggers       TriggerMessages
 	RuleManagement RuleManagementMessages
 	// Credentials holds the saved passwords' texts; see credentials.go.
 	Credentials CredentialMessages
@@ -299,6 +303,9 @@ type Messages struct {
 	SettingsD3D11Memory                       string
 	SettingsD3D11MemoryDescription            string
 	SettingsCorners                           string
+	SettingsWindowButtons                     string
+	SettingsWindowButtonsDesktop              string
+	SettingsWindowButtonsTrafficLights        string
 	SettingsCornersRounded                    string
 	SettingsCornersSquare                     string
 	SettingsIconColor                         string
@@ -309,6 +316,11 @@ type Messages struct {
 	SettingsIconViolet                        string
 	SettingsIconOrange                        string
 	SettingsIconGraphite                      string
+	SettingsLogoSize                          string
+	SettingsLogoSizeDescription               string
+	SettingsLogoSizeSmall                     string
+	SettingsLogoSizeStandard                  string
+	SettingsLogoSizeLarge                     string
 	SettingsTextSize                          string
 	SettingsInterfaceFont                     string
 	SettingsInterfaceFontDefault              string
@@ -331,6 +343,7 @@ type Messages struct {
 	SettingsTabsHorizontal                    string
 	SettingsTabsVertical                      string
 	SettingsTabNumbers                        string
+	SettingsTabIcons                          string
 	SettingsNumberDuplicateTabs               string
 	SettingsNumberDuplicateTabsDescription    string
 	SettingsTabNumberKeys                     string
@@ -345,193 +358,320 @@ type Messages struct {
 	SettingsInterfaceConfirmBody              string
 	SettingsInterfaceConfirm                  string
 	SettingsRestoreDefaults                   string
-	SettingsRestoreDefaultsTitle              string
-	SettingsRestoreDefaultsBody               string
-	SettingsInterfaceFull                     string
-	SettingsInterfaceTerminalOnly             string
-	SettingsInterfaceTerminalOnlyOn           string
-	SettingsInterfaceTerminalOnlyOff          string
-	SettingsSidebarHint                       string
-	SettingsSidebarShownFmt                   string
-	SettingsSidebarShowAll                    string
-	VerticalTabGroupCountFmt                  string
-	VerticalTabsPin                           string
-	VerticalTabsAutoHide                      string
-	VerticalTabsScrollbar                     string
-	VerticalTabsResize                        string
-	TabStripScrollbar                         string
-	TabStripScrollLeft                        string
-	TabStripScrollRight                       string
-	SettingsNetworkProxy                      string
-	SettingsNetworkProxyDescription           string
-	SettingsNetworkProxySystem                string
-	SettingsNetworkProxyDirect                string
-	SettingsSSHBrowser                        string
-	SettingsSSHBrowserDescription             string
-	SettingsToolbarPosition                   string
-	SettingsToolbarPositionDescription        string
-	SettingsToolbarPositionLeft               string
-	SettingsToolbarPositionRight              string
-	SettingsToastPosition                     string
-	SettingsToastTopCenter                    string
-	SettingsToastTopLeft                      string
-	SettingsToastTopRight                     string
-	SettingsToastBottomCenter                 string
-	SettingsToastBottomLeft                   string
-	SettingsToastBottomRight                  string
-	SettingsToolbarSize                       string
-	SettingsToolbarSizeSmall                  string
-	SettingsToolbarSizeMedium                 string
-	SettingsToolbarSizeLarge                  string
-	SettingsTerminalOption                    string
-	SettingsTerminalOptionDescription         string
-	SettingsTerminalOptionText                string
-	SettingsTerminalOptionMeta                string
-	SettingsLocalShell                        string
-	SettingsLocalShellDescription             string
-	SettingsLocalShellEmpty                   string
-	SettingsLocalStartupCommands              string
-	SettingsLocalStartupDescription           string
-	SettingsLocalStartupCommand               string
-	SettingsLocalStartupArgs                  string
-	SettingsLocalStartupArgsInvalid           string
-	SettingsLocalStartupEdit                  string
-	SettingsLocalStartupSave                  string
-	SettingsLocalStartupInvalid               string
-	LocalShellDefault                         string
-	ShellEyeHide                              string
-	ShellEyeShow                              string
-	LocalShellChoose                          string
-	LocalShellElevated                        string
-	LocalTerminalElevated                     string
-	Administrator                             string
-	StatusElevatedFailedFmt                   string
-	SettingsTerminalFontSize                  string
-	SettingsTerminalFontFamily                string
-	SettingsTerminalLigatures                 string
-	SettingsTerminalLigaturesDescription      string
-	SettingsTerminalFontSystem                string
-	SettingsTerminalFontClassic               string
-	SettingsTerminalScrollback                string
-	SettingsTerminalScrollbackDescription     string
-	SettingsWorkspaceMaxPanes                 string
-	SettingsWorkspaceMaxPanesDescription      string
-	SettingsConnectionTimeout                 string
-	SettingsDefaultSSHPort                    string
-	SettingsDefaultSSHPortDescription         string
-	SettingsDefaultSSHUsername                string
-	SettingsDefaultSSHUsernameDescription     string
-	SettingsConnectionTimeoutDescription      string
-	SettingsConnectionKeepAlive               string
-	SettingsConnectionKeepAliveOff            string
-	SettingsConnectionReconnect               string
-	SettingsConnectionReconnectDescription    string
-	SettingsConnectionReconnectOff            string
-	SettingsConnectionReconnectThree          string
-	SettingsConnectionReconnectForever        string
-	SettingsSSHDebugLog                       string
-	SettingsSSHDebugLogDescription            string
-	SettingsMonitorAutoOpen                   string
-	SettingsCloseOnEnd                        string
-	SettingsCloseOnEndKeep                    string
-	SettingsCloseOnEndClean                   string
-	SettingsCloseOnEndAlways                  string
-	SettingsShare                             string
-	SettingsShareDescription                  string
-	ConnTabSeparate                           string
-	ConnShareRefusedFmt                       string
-	PasswordSave                              string
-	KeyPassphraseSave                         string
-	PasswordSavedRefused                      string
-	ShowSecret                                string
-	HideSecret                                string
-	SettingsGroupSecurity                     string
-	SettingsVault                             string
-	SettingsVaultDescriptionFmt               string
-	SettingsVaultDescriptionLockedFmt         string
-	SettingsVaultEmpty                        string
-	SettingsVaultForgetAll                    string
-	SettingsVaultConvert                      string
-	VaultConvertDescription                   string
-	VaultNeedsConversion                      string
-	VaultUnlockTitle                          string
-	VaultUnlockLabel                          string
-	VaultUnlockButton                         string
-	VaultWrongPassword                        string
-	VaultForgetTitle                          string
-	VaultForgetDescription                    string
-	VaultForgetConfirm                        string
-	VaultSavedFmt                             string
-	VaultSaveFailedFmt                        string
-	VaultKeyLost                              string
-	VaultTooLarge                             string
-	VaultUnavailable                          string
-	VaultCorruptFmt                           string
-	VaultCleared                              string
-	SettingsRestore                           string
-	SettingsStartupRow                        string
-	SettingsStartupEnable                     string
-	SettingsStartupEnableDescription          string
-	SettingsStartupDisabled                   string
-	SettingsStartupDescription                string
-	SettingsStartupReuse                      string
-	SettingsStartupReuseDescription           string
-	SettingsStartupNone                       string
-	SettingsStartupJoiner                     string
-	SettingsStartupHostsCount                 string
-	SettingsSSHAgent                          string
-	SettingsSSHAgentDescription               string
-	SettingsSSHAgentUsingFmt                  string
-	SettingsSSHAgentMissing                   string
-	SettingsSSHAgentSystem                    string
-	SettingsSSHAgentCustom                    string
-	SettingsSSHAgentCustomTitle               string
-	SettingsSSHAgentCustomDescription         string
-	SettingsSSHAgentPathLabel                 string
-	SettingsSSHAgentPathPlaceholder           string
-	SettingsSSHAgentPathRequired              string
-	SettingsRestoreDescription                string
-	SettingsRestoreOff                        string
-	SettingsRestoreActive                     string
-	SettingsRestoreAll                        string
-	SettingsLocalStart                        string
-	SettingsLocalStartDescription             string
-	SettingsLocalStartRemember                string
-	SettingsLocalStartHome                    string
-	SessionRestoreNeedsYou                    string
-	TipSFTPClose                              string
-	TipFiles                                  string
-	TipFilesLocal                             string
-	TipFilesDevice                            string
-	SFTPInsertPath                            string
-	MenuCut                                   string
-	MenuCopy                                  string
-	MenuFile                                  string
-	MenuEdit                                  string
-	MenuView                                  string
-	CopyHostAddress                           string
-	CopyAddressAndPort                        string
-	CopyWebAddress                            string
-	CopyConnectionName                        string
-	CopyConnectionInfoWithPassword            string
-	CopyPassword                              string
-	CopyInfoFieldName                         string
-	CopyInfoFieldProtocol                     string
-	CopyCredentialInfoConfirmTitle            string
-	CopyPasswordConfirmDescriptionFmt         string
-	CopyCredentialConfirmDescriptionFmt       string
-	CopyCredentialConfirmAction               string
-	CopyCredentialCopiedAutoClearFmt          string
-	CopyCredentialCleared                     string
-	CopyCredentialMissing                     string
-	MenuPaste                                 string
-	MenuPasteSelection                        string
-	MenuSelectAll                             string
-	MenuClearScreen                           string
-	MenuClearScrollback                       string
-	MenuResourceMonitor                       string
-	LocalTerminal                             string
-	LocalTerminalTitle                        string
+	// Section titles of the General and Appearance pages (Tabs is shared).
+	SettingsSecLanguage  string
+	SettingsSecStartExit string
+	SettingsSecNotify    string
+	SettingsSecWorkspace string
+	SettingsSecTheme     string
+	SettingsSecShape     string
+	SettingsSecText      string
+	SettingsSecWindow    string
+	SettingsSecToolbars  string
+	// Section titles of the Connection and Files pages.
+	SettingsSecHostDefaults string
+	SettingsSecReliability  string
+	SettingsSecLifecycle    string
+	SettingsSecProxy        string
+	SettingsSecSSH          string
+	SettingsSecX11          string
+	SettingsSecSFTPPanel    string
+	SettingsSecDualPane     string
+	SettingsSecFileList     string
+	SettingsSecEditor       string
+	SettingsSecTransfer     string
+	SettingsSecDownload     string
+	// The page row of a list of the user's records, and its dialog.
+	SettingsManage         string
+	SettingsManageDone     string
+	SettingsManageNone     string
+	SettingsManageCountFmt string
+	// The sub-pages of the settings categories that have them.
+	SettingsTabTerminalDisplay     string
+	SettingsTabTerminalInput       string
+	SettingsTabTerminalBehavior    string
+	SettingsTabTerminalAssist      string
+	SettingsTabAIProviders         string
+	SettingsTabAIBehavior          string
+	SettingsTabAISafety            string
+	SettingsTabBackupSync          string
+	SettingsTabBackupScope         string
+	SettingsTabBackupFile          string
+	SettingsRestoreDefaultsTabBody string
+	// Shorter names of the sub-pages, for a strip too narrow for the full ones.
+	SettingsTabTerminalInputShort  string
+	SettingsTabTerminalAssistShort string
+	SettingsTabAIProvidersShort    string
+	SettingsTabAISafetyShort       string
+	// Section titles of the sub-pages.
+	SettingsSecFont                          string
+	SettingsSecCursor                        string
+	SettingsSecLayout                        string
+	SettingsSecKeyboard                      string
+	SettingsSecMouse                         string
+	SettingsSecClipboard                     string
+	SettingsSecTabs                          string
+	SettingsSecAlerts                        string
+	SettingsSecConfirm                       string
+	SettingsSecLocal                         string
+	SettingsSecOutputLog                     string
+	SettingsSecChat                          string
+	SettingsSecHistory                       string
+	SettingsSecRun                           string
+	SettingsSecPrivacy                       string
+	SettingsSecSyncStatus                    string
+	SettingsRestoreDefaultsTitle             string
+	SettingsRestoreDefaultsBody              string
+	SettingsInterfaceFull                    string
+	SettingsInterfaceTerminalOnly            string
+	SettingsInterfaceTerminalOnlyOn          string
+	SettingsInterfaceTerminalOnlyOff         string
+	SettingsSidebarHint                      string
+	SettingsSheetBack                        string
+	SettingsSidebarShownFmt                  string
+	SettingsSidebarShowAll                   string
+	VerticalTabGroupCountFmt                 string
+	VerticalTabsPin                          string
+	VerticalTabsAutoHide                     string
+	VerticalTabsScrollbar                    string
+	VerticalTabsResize                       string
+	TabStripScrollbar                        string
+	TabStripScrollLeft                       string
+	TabStripScrollRight                      string
+	TabStripList                             string
+	SettingsNetworkProxy                     string
+	SettingsNetworkProxyDescription          string
+	SettingsNetworkProxySystem               string
+	SettingsNetworkProxyDirect               string
+	SettingsSSHBrowser                       string
+	SettingsSSHBrowserDescription            string
+	SettingsShellIntegration                 string
+	SettingsShellIntegrationDescription      string
+	SettingsNoShellIntegration               string
+	SettingsToolbarPosition                  string
+	SettingsToolbarPositionDescription       string
+	SettingsToolbarPositionLeft              string
+	SettingsToolbarPositionRight             string
+	SettingsToastPosition                    string
+	SettingsToastTopCenter                   string
+	SettingsToastTopLeft                     string
+	SettingsToastTopRight                    string
+	SettingsToastBottomCenter                string
+	SettingsToastBottomLeft                  string
+	SettingsToastBottomRight                 string
+	SettingsToolbarSize                      string
+	SettingsToolbarSizeSmall                 string
+	SettingsToolbarSizeMedium                string
+	SettingsToolbarSizeLarge                 string
+	SettingsTerminalOption                   string
+	SettingsTerminalOptionDescription        string
+	SettingsTerminalOptionText               string
+	SettingsTerminalOptionMeta               string
+	SettingsLocalShell                       string
+	SettingsLocalShellDescription            string
+	SettingsLocalShellEmpty                  string
+	SettingsLocalStartupCommands             string
+	SettingsLocalStartupDescription          string
+	SettingsLocalStartupCommand              string
+	SettingsLocalStartupArgs                 string
+	SettingsLocalStartupArgsInvalid          string
+	SettingsLocalStartupEdit                 string
+	SettingsLocalStartupSave                 string
+	SettingsLocalStartupInvalid              string
+	SettingsLocalCustomShell                 string
+	SettingsLocalCustomShellAdd              string
+	SettingsLocalShellName                   string
+	SettingsLocalShellNameInvalid            string
+	SettingsLocalShellProgram                string
+	SettingsLocalShellProgramInvalid         string
+	SettingsLocalShellEnv                    string
+	SettingsLocalShellEnvPlaceholder         string
+	SettingsLocalShellEnvInvalid             string
+	SettingsLocalShellDelete                 string
+	SettingsLocalCustomShellDeleteTitle      string
+	SettingsLocalCustomShellDeleteBodyFmt    string
+	LocalShellDefault                        string
+	ShellEyeHide                             string
+	ShellEyeShow                             string
+	LocalShellChoose                         string
+	LocalShellElevated                       string
+	LocalTerminalElevated                    string
+	Administrator                            string
+	StatusElevatedFailedFmt                  string
+	SettingsTerminalFontSize                 string
+	SettingsTerminalFontFamily               string
+	SettingsTerminalLigatures                string
+	SettingsTerminalLigaturesDescription     string
+	SettingsTerminalCommandBlocks            string
+	SettingsTerminalCommandBlocksDescription string
+	TerminalFoldedOneRow                     string
+	TerminalFoldedRowsFmt                    string
+	SettingsTerminalCollapseAll              string
+	SettingsTerminalExpandAll                string
+	SettingsTerminalFontSystem               string
+	SettingsTerminalFontClassic              string
+	SettingsTerminalScrollback               string
+	SettingsTerminalScrollbackDescription    string
+	SettingsWorkspaceMaxPanes                string
+	SettingsWorkspaceMaxPanesDescription     string
+	SettingsConnectionTimeout                string
+	SettingsDefaultSSHPort                   string
+	SettingsDefaultSSHPortDescription        string
+	SettingsDefaultSSHUsername               string
+	SettingsDefaultSSHUsernameDescription    string
+	SettingsPromptSSHUsername                string
+	SettingsPromptSSHUsernameDescription     string
+	SettingsSSHNewHostDefaults               string
+	SettingsSSHNewHostDefaultsDescription    string
+	SettingsConnectionTimeoutDescription     string
+	SettingsConnectionKeepAlive              string
+	SettingsConnectionKeepAliveOff           string
+	SettingsConnectionReconnect              string
+	SettingsConnectionReconnectDescription   string
+	SettingsConnectionReconnectOff           string
+	SettingsConnectionReconnectThree         string
+	SettingsConnectionReconnectForever       string
+	SettingsSSHDebugLog                      string
+	SettingsSSHDebugLogDescription           string
+	SettingsMonitorAutoOpen                  string
+	X11Server                                string
+	X11ServerDescription                     string
+	X11ServerAuto                            string
+	X11ServerBuiltin                         string
+	X11ServerExternal                        string
+	X11RemoteAccess                          string
+	X11RemoteDescription                     string
+	X11RemoteModeOff                         string
+	X11RemoteModeLocal                       string
+	X11RemoteModeLAN                         string
+	X11RemoteLocalDescription                string
+	X11RemoteLANDescription                  string
+	X11RemoteDisplay                         string
+	X11RemoteDisplayDescriptionFmt           string
+	X11RemoteWarningFmt                      string
+	X11RemoteCookieHintFmt                   string
+	X11RemoteBindErrorFmt                    string
+	X11RemoteCookieErrorFmt                  string
+	X11RemoteAllowedDevices                  string
+	X11RemoteForgetDevices                   string
+	ErrX11DisplayInvalid                     string
+	X11AccessTitle                           string
+	X11AccessDescriptionFmt                  string
+	X11AccessRemember                        string
+	X11AccessAllow                           string
+	X11AccessDeny                            string
+	SettingsCloseOnEnd                       string
+	SettingsCloseOnEndKeep                   string
+	SettingsCloseOnEndClean                  string
+	SettingsCloseOnEndAlways                 string
+	SettingsShare                            string
+	SettingsShareDescription                 string
+	ConnShareDisabled                        string
+	ConnShareUnavailable                     string
+	ConnDuplicateRefused                     string
+	ConnDuplicateFailed                      string
+	ConnDuplicateUnsupported                 string
+	ConnDuplicateBootUnsupported             string
+	ConnDuplicateCommandUnsupported          string
+	ConnTabSeparate                          string
+	ConnShareRefusedFmt                      string
+	PasswordSave                             string
+	KeyPassphraseSave                        string
+	PasswordSavedRefused                     string
+	ShowSecret                               string
+	HideSecret                               string
+	SettingsGroupSecurity                    string
+	SettingsVault                            string
+	SettingsVaultDescriptionFmt              string
+	SettingsVaultDescriptionLockedFmt        string
+	SettingsVaultEmpty                       string
+	SettingsVaultForgetAll                   string
+	SettingsVaultConvert                     string
+	VaultConvertDescription                  string
+	VaultNeedsConversion                     string
+	VaultUnlockTitle                         string
+	VaultUnlockLabel                         string
+	VaultUnlockButton                        string
+	VaultWrongPassword                       string
+	VaultForgetTitle                         string
+	VaultForgetDescription                   string
+	VaultForgetConfirm                       string
+	VaultSavedFmt                            string
+	VaultSaveFailedFmt                       string
+	VaultKeyLost                             string
+	VaultTooLarge                            string
+	VaultUnavailable                         string
+	VaultCorruptFmt                          string
+	VaultCleared                             string
+	SettingsRestore                          string
+	SettingsStartupRow                       string
+	SettingsStartupEnable                    string
+	SettingsStartupEnableDescription         string
+	SettingsStartupDisabled                  string
+	SettingsStartupDescription               string
+	SettingsStartupReuse                     string
+	SettingsStartupReuseDescription          string
+	SettingsStartupNone                      string
+	SettingsStartupJoiner                    string
+	SettingsStartupHostsCount                string
+	SettingsSSHAgent                         string
+	SettingsSSHAgentDescription              string
+	SettingsSSHAgentUsingFmt                 string
+	SettingsSSHAgentMissing                  string
+	SettingsSSHAgentSystem                   string
+	SettingsSSHAgentCustom                   string
+	SettingsSSHAgentCustomTitle              string
+	SettingsSSHAgentCustomDescription        string
+	SettingsSSHAgentPathLabel                string
+	SettingsSSHAgentPathPlaceholder          string
+	SettingsSSHAgentPathRequired             string
+	SettingsRestoreDescription               string
+	SettingsRestoreOff                       string
+	SettingsRestoreActive                    string
+	SettingsRestoreAll                       string
+	SettingsLocalStart                       string
+	SettingsLocalStartDescription            string
+	SettingsLocalStartRemember               string
+	SettingsLocalStartHome                   string
+	SessionRestoreNeedsYou                   string
+	SSHUsernameNeededTitle                   string
+	SSHUsernameNeededBody                    string
+	SSHUsernamePromptDescription             string
+	SSHUsernamePromptTitleFmt                string
+	ErrSSHUsernameRequired                   string
+	TipSFTPClose                             string
+	TipFiles                                 string
+	TipFilesLocal                            string
+	TipFilesDevice                           string
+	SFTPInsertPath                           string
+	MenuCut                                  string
+	MenuCopy                                 string
+	MenuFile                                 string
+	MenuEdit                                 string
+	MenuView                                 string
+	CopyHostAddress                          string
+	CopyAddressAndPort                       string
+	CopyWebAddress                           string
+	CopyConnectionName                       string
+	CopyConnectionInfoWithPassword           string
+	CopyPassword                             string
+	CopyInfoFieldName                        string
+	CopyInfoFieldProtocol                    string
+	CopyCredentialInfoConfirmTitle           string
+	CopyPasswordConfirmDescriptionFmt        string
+	CopyCredentialConfirmDescriptionFmt      string
+	CopyCredentialConfirmAction              string
+	CopyCredentialCopiedAutoClearFmt         string
+	CopyCredentialCleared                    string
+	CopyCredentialMissing                    string
+	MenuPaste                                string
+	MenuPasteSelection                       string
+	MenuSelectAll                            string
+	MenuClearScreen                          string
+	MenuClearScrollback                      string
+	MenuResourceMonitor                      string
+	LocalTerminal                            string
+	LocalTerminalTitle                       string
 
 	TipStatsStart                        string
 	TipStatsStop                         string
@@ -547,6 +687,8 @@ type Messages struct {
 	ShortcutsReset                       string
 	ShortcutsTerminalPriority            string
 	ShortcutsTerminalPriorityDescription string
+	ShortcutsCtrlWCloseTab               string
+	ShortcutsCtrlWCloseTabDescription    string
 	ShortcutsDesktopCommandCtrl          string
 	ShortcutsDesktopCommandCtrlDesc      string
 	ShortcutsDesktopGroup                string
@@ -569,9 +711,19 @@ type Messages struct {
 	ShortcutsAcceptInvalid               string
 	ShortcutsTabNumberInvalid            string
 	ShortcutsGlobalGroup                 string
+	ShortcutsGroupCommon                 string
+	ShortcutsGroupEdit                   string
+	ShortcutsGroupTabs                   string
+	ShortcutsGroupPanes                  string
+	ShortcutsGroupTerminal               string
+	ShortcutsGroupFiles                  string
+	ShortcutsFilter                      string
+	ShortcutsFilterNone                  string
 	ShortcutGlobalToggle                 string
 	ShortcutGlobalToggleDescription      string
 	ShortcutsGlobalCaptureDescription    string
+	ShortcutsGlobalRemappedFmt           string
+	ShortcutsGlobalUnverified            string
 	ShortcutsGlobalInvalid               string
 	ShortcutsGlobalUnsupported           string
 	ShortcutsGlobalRegisterFailedFmt     string
@@ -673,6 +825,7 @@ type Messages struct {
 	FieldUser               string
 	FieldUserPlaceholder    string
 	FieldUserDefaultFmt     string
+	FieldUserAskedOnConnect string
 	FieldPassword           string
 	FieldPasswordHint       string
 	FieldPasswordKeepHint   string
@@ -766,6 +919,7 @@ type Messages struct {
 	HostTest                             string
 	HostTestRunning                      string
 	HostTestNoAddress                    string
+	HostTestNoUser                       string
 	HostTestBrokenRoute                  string
 	HostTestConnectedFmt                 string
 	HostTestHostKey                      string
@@ -795,6 +949,7 @@ type Messages struct {
 	MoveGroupSubmit                      string
 	HostMovedFmt                         string
 	HostFilterAll                        string
+	HostFilterUngrouped                  string
 	HostFilterMore                       string
 	HostGroupDefault                     string
 	HostCatalogPickerTitle               string
@@ -853,19 +1008,17 @@ type Messages struct {
 	LabelThemeToLight     string
 	LabelThemeToDark      string
 	LabelNewTab           string
+	LabelCombinedTab      string
 	NewTabConnectTo       string
 	NewTabQuickConnectFmt string
 	MenuCloseOtherTabs    string
 	MenuCloseTabsToRight  string
 	MenuCloseTabsBelow    string
 	MenuDuplicateTab      string
-	// The tab menu names its two copy choices by what they will do: both read
-	// as "copy this tab" otherwise, and on a bastion the difference is a fresh
-	// login and asset pick. Duplicate Tab always dials a new connection; the
-	// terminal copy borrows this terminal's transport when sharing is on.
+	// The terminal copy borrows the source transport. Duplicate Tab follows the
+	// ordinary connection policy.
 	MenuDuplicateTabNewConnection string
 	MenuDuplicateTerminalShared   string
-	MenuDuplicateTerminalNew      string
 	// MenuMoveTabToNewWindow is the tab menu's choice that gives the tab a
 	// window of its own; TabTearOffHint is what a drag says while the pointer is
 	// out of every window and letting go would do the same.
@@ -948,6 +1101,12 @@ type Messages struct {
 	PaneMaximizeToggle  string
 	PaneClose           string
 	PaneResize          string
+
+	// Switching a pane's connection: the pane-bar, pane-tab and toolbar button,
+	// and the question asked before a running session in that pane is replaced.
+	SwitchConnection            string
+	SwitchConnectionTitle       string
+	SwitchConnectionDescription string
 
 	// Saved-state problems, reported once at startup or after a failed save.
 	StatusSaveFailedFmt          string
@@ -1662,6 +1821,7 @@ func For(language Language) Messages {
 		messages.AIPanel, messages.AISettings, messages.Tools = chineseAIPanel, chineseAISettings, chineseTools
 		messages.Toolbars = chineseToolbars
 		messages.Autofill = chineseAutofill
+		messages.Triggers = chineseTriggers
 		messages.RuleManagement = chineseRuleManagement
 		messages.Credentials = chineseCredentials
 		messages.ProxyProfiles = chineseProxyProfiles
@@ -1677,6 +1837,7 @@ func For(language Language) Messages {
 		messages.AIPanel, messages.AISettings, messages.Tools = traditionalAIPanel, traditionalAISettings, traditionalTools
 		messages.Toolbars = traditionalToolbars
 		messages.Autofill = traditionalAutofill
+		messages.Triggers = traditionalTriggers
 		messages.RuleManagement = traditionalRuleManagement
 		messages.Credentials = traditionalCredentials
 		messages.ProxyProfiles = traditionalProxyProfiles
@@ -1692,6 +1853,7 @@ func For(language Language) Messages {
 		messages.AIPanel, messages.AISettings, messages.Tools = englishAIPanel, englishAISettings, englishTools
 		messages.Toolbars = englishToolbars
 		messages.Autofill = englishAutofill
+		messages.Triggers = englishTriggers
 		messages.RuleManagement = englishRuleManagement
 		messages.Credentials = englishCredentials
 		messages.ProxyProfiles = englishProxyProfiles

@@ -49,7 +49,7 @@ func (t *terminal) programOwnsGrid() bool {
 }
 
 func (t *terminal) unwrapActive() bool {
-	return t.unwrapped.enabled && !t.programOwnsGrid()
+	return t.unwrapped.enabled && !t.programOwnsGrid() && !t.commandBlocksActive()
 }
 
 func (t *terminal) wrapBounds() (int, int) {
@@ -129,6 +129,10 @@ func (t *terminal) layoutUnwrapped(cols, rows int, cursor term.Cursor) {
 				if e := t.find.matches[t.find.active].End; e.Line == match.Line {
 					end = min(pos+cols, x+e.Column)
 				}
+			} else if x == 0 && !line.Wrapped {
+				// The whole line fits. Reveal its start too, or following a
+				// long command leaves the next prompt clipped at the caret.
+				pos = 0
 			}
 			v.offset = max(end-cols, min(v.offset, pos))
 		}
@@ -183,6 +187,10 @@ func (t *terminal) caretGeometry(g terminalGeometry, row int, cw, ch float32) te
 }
 
 func (t *terminal) scrollLines(lines int) bool {
+	if t.commandBlocksActive() {
+		_, rows := t.presentedSize()
+		return t.commandScrollBy(lines, rows)
+	}
 	if !t.unwrapActive() || t.sync != nil {
 		return t.screen.Scroll(lines)
 	}

@@ -39,7 +39,8 @@ type savedModuleFrame struct {
 }
 
 // savedModuleWindows persists each detachable module's default opening mode
-// ("main" or "window"; omitted while "main") and its last floating window rect.
+// ("main" or "window"; omitted while matching m.defaultMode()) and its last
+// floating window rect.
 type savedModuleWindows struct {
 	SFTPWorkspace  string                      `json:"sftp_workspace,omitempty"`
 	FilesPanel     string                      `json:"files_panel,omitempty"`
@@ -55,12 +56,18 @@ type moduleWindowsState struct {
 	frames   [detachableModuleCount]gfx.Rect
 	hasFrame [detachableModuleCount]bool
 
-	// panels holds live detached ContentWindow hosts for the four detachable
-	// side panels (files, monitor, notes, assistant). detached mirrors whether
-	// each slot has an open window so hot paint checks stay inlineable and
-	// allocation-free.
+	// panels holds live detached ContentWindow hosts for global detachable
+	// side panels (notes, assistant). detached mirrors whether each global slot
+	// has an open window so hot paint checks stay inlineable and allocation-free.
 	panels   [sidePanelCount]*detachedPanelWindow
 	detached [sidePanelCount]bool
+
+	// sessionPanels holds live per-session detached ContentWindow hosts for
+	// session-bound side panels (monitor, files), so each SSH/local session can
+	// keep its own independent window without switching when tabs change.
+	// hasSessionPanels provides a single-branch fast path for hot paint/layout checks.
+	sessionPanels    []*detachedPanelWindow
+	hasSessionPanels bool
 
 	// detachedInput is true while a detached panel window is declaring or
 	// dispatching an event against its owning State, so main-window modals do
@@ -101,6 +108,15 @@ func (m detachableModule) key() string {
 		return "documents"
 	}
 	return ""
+}
+
+// defaultMode preserves the standalone file and note editor behavior from
+// before module window preferences were introduced.
+func (m detachableModule) defaultMode() moduleWindowMode {
+	if m == moduleDocuments {
+		return moduleModeWindow
+	}
+	return moduleModeMain
 }
 
 func (m detachableModule) sidePanel() (sidePanel, bool) {
@@ -183,18 +199,24 @@ func (m detachableModule) minSize() (width, height int) {
 	return 320, 320
 }
 
-func (m moduleWindowMode) savedName() string {
+func (m moduleWindowMode) savedNameFor(mod detachableModule) string {
+	if m == mod.defaultMode() {
+		return ""
+	}
 	if m == moduleModeWindow {
 		return "window"
 	}
-	return ""
+	return "main"
 }
 
-func moduleWindowModeFromSaved(value string) moduleWindowMode {
-	if value == "window" {
+func moduleWindowModeFromSaved(mod detachableModule, value string) moduleWindowMode {
+	switch value {
+	case "window":
 		return moduleModeWindow
+	case "main":
+		return moduleModeMain
 	}
-	return moduleModeMain
+	return mod.defaultMode()
 }
 
 func (state *State) moduleLabel(m detachableModule) string {
@@ -285,6 +307,12 @@ func (saved *savedModuleWindows) field(m detachableModule) *string {
 	return nil
 }
 
+func (state *State) initModuleWindows() {
+	for m := detachableModule(0); m < detachableModuleCount; m++ {
+		state.moduleWindows.modes[m] = m.defaultMode()
+	}
+}
+
 // modalBlocksPanel reports whether an open main-window modal dialog should
 // block panel interaction. Detached panel windows set detachedInput while
 // rendering or dispatching events so main-window dialogs never freeze them.
@@ -343,7 +371,7 @@ func (state *State) savedModuleWindows() *savedModuleWindows {
 	var out savedModuleWindows
 	hasAny := false
 	for m := detachableModule(0); m < detachableModuleCount; m++ {
-		if name := state.moduleWindows.modes[m].savedName(); name != "" {
+		if name := state.moduleWindows.modes[m].savedNameFor(m); name != "" {
 			if slot := out.field(m); slot != nil {
 				*slot = name
 				hasAny = true
@@ -371,7 +399,7 @@ func (state *State) savedModuleWindows() *savedModuleWindows {
 }
 
 func (state *State) restoreModuleWindows(saved *savedModuleWindows) {
-	state.moduleWindows.modes = [detachableModuleCount]moduleWindowMode{}
+	state.initModuleWindows()
 	state.moduleWindows.frames = [detachableModuleCount]gfx.Rect{}
 	state.moduleWindows.hasFrame = [detachableModuleCount]bool{}
 	if saved == nil {
@@ -379,7 +407,7 @@ func (state *State) restoreModuleWindows(saved *savedModuleWindows) {
 	}
 	for m := detachableModule(0); m < detachableModuleCount; m++ {
 		if slot := saved.field(m); slot != nil {
-			state.moduleWindows.modes[m] = moduleWindowModeFromSaved(*slot)
+			state.moduleWindows.modes[m] = moduleWindowModeFromSaved(m, *slot)
 		}
 		if saved.Frames != nil {
 			if f, ok := saved.Frames[m.key()]; ok {

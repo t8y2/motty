@@ -39,6 +39,9 @@ func (w *sftpWindow) canEnableBrowseSync() bool {
 	if l == nil || r == nil || !l.ready() || !r.ready() || w.browse.pending != nil {
 		return false
 	}
+	if l.container != nil || r.container != nil {
+		return false
+	}
 	if w.sideBusy(0) || w.sideBusy(1) {
 		return false
 	}

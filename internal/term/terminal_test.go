@@ -143,6 +143,42 @@ func TestEraseInLineAndDisplay(t *testing.T) {
 	expectText(t, term, "")
 }
 
+func TestErasingRecalledInputEndsItsSoftWrap(t *testing.T) {
+	for _, erase := range []string{"\x1b[K\r\n\r\x1b[K\x1b[A\x1b[2C", "\x1b[J"} {
+		screen := newTerm(8, 4)
+		screen.SetPromptToken("t")
+		feed(screen, promptMarkStart+"$ "+promptMarkInput+"abcde中文")
+		if !screen.Row(0).Wrapped || screen.RowText(1) != "中文" {
+			t.Fatal("expected a wide character to wrap before the last column")
+		}
+		// Readline returns to the input start and clears the old buffer
+		// either row by row (EL) or to the end of the display (ED).
+		feed(screen, "\x1b[A\r\x1b[2C"+erase)
+		expectCursor(t, screen, 2, 0)
+		if screen.Row(0).Wrapped || !screen.InputEmpty() {
+			t.Errorf("after %q the empty prompt still wraps into the erased row", erase)
+		}
+		feed(screen, "\r\n"+promptMarkStart+"$ "+promptMarkInput)
+		if got := len(screen.LogicalLineRows(1)); got != 1 || screen.RetainedLogical(0) == screen.RetainedLogical(1) {
+			t.Errorf("after %q the next prompt shares the previous logical line", erase)
+		}
+	}
+}
+
+func TestEraseLineKeepsUnaffectedWraps(t *testing.T) {
+	screen := newTerm(5, 4)
+	feed(screen, "abcdefghijk\x1b[H\x1b[1K")
+	if !screen.Row(0).Wrapped {
+		t.Fatal("erasing the prefix broke the wrap at the right edge")
+	}
+	feed(screen, "\x1b[3G\x1b[K")
+	if screen.RetainedLogical(0) == screen.RetainedLogical(1) || screen.RetainedLogical(1) != screen.RetainedLogical(2) {
+		t.Fatal("the remaining wrapped text should be one separate logical line")
+	}
+	screen.Resize(12, 4)
+	expectText(t, screen, " b\nfghijk")
+}
+
 // A full-screen program on the main screen clears the screen before it draws
 // over it (top does this at startup). The cleared screen stays reachable in the
 // scrollback, as it does in Windows Terminal, VTE, Terminal.app and iTerm2, so
@@ -162,6 +198,64 @@ func TestEraseDisplayKeepsTheClearedScreenInScrollback(t *testing.T) {
 		if got := term.RowText(y); got != want {
 			t.Errorf("history row %d = %q, want %q", y, got, want)
 		}
+	}
+}
+
+// Some clears erase the scrollback first and the display second: macOS's
+// clear(1) writes CSI 3 J before CSI H CSI 2 J, and the older ncurses clear
+// programs did the same. The rows the display erase wipes are the ones the
+// scrollback erase just dropped, so they must not be kept in the history: the
+// screen and the scrollback both end up empty.
+func TestScrollbackEraseBeforeDisplayEraseLeavesNothingToScroll(t *testing.T) {
+	term := New(10, 4, 100)
+	feed(term, "one\r\ntwo\r\n\r\n$ ")
+	feed(term, "\x1b[3J\x1b[H\x1b[2J")
+	expectText(t, term, "")
+	if got := term.Scrollback(); got != 0 {
+		t.Fatalf("scrollback = %d after a scrollback erase, want 0", got)
+	}
+	if term.Scroll(1) {
+		t.Fatal("the cleared screen is still reachable with the wheel")
+	}
+}
+
+// The scrollback erase only covers the display erase that belongs to the same
+// clear. Output in between starts a new history, so a program that clears after
+// it still gets the screen it wipes kept in the scrollback.
+func TestScrollbackEraseDoesNotSuppressALaterProgramClear(t *testing.T) {
+	term := New(10, 4, 100)
+	feed(term, "one\r\ntwo\r\n")
+	feed(term, "\x1b[3J")
+	feed(term, "$ \x1b[H\x1b[2J")
+	if got := term.Scrollback(); got != 3 {
+		t.Fatalf("scrollback = %d, want the three cleared rows", got)
+	}
+}
+
+// A scrollback erase pairs with the display erase of one clear only. A terminal
+// reset in between ends the pairing, so a program's later display erase keeps
+// the screen it wipes in the scrollback again.
+func TestClearScreenEndsTheScrollbackErasePairing(t *testing.T) {
+	term := New(10, 4, 100)
+	feed(term, "one")
+	feed(term, "\x1b[3J")
+	if !term.ClearScreen() {
+		t.Fatal("ClearScreen refused the main screen")
+	}
+	feed(term, "\x1b[H\x1b[2J")
+	if got := term.Scrollback(); got != 1 {
+		t.Fatalf("scrollback = %d after a clear and a program's display erase, want the wiped row", got)
+	}
+}
+
+func TestSoftResetEndsTheScrollbackErasePairing(t *testing.T) {
+	term := New(10, 4, 100)
+	feed(term, "one")
+	feed(term, "\x1b[3J")
+	feed(term, "\x1b[!p")
+	feed(term, "\x1b[H\x1b[2J")
+	if got := term.Scrollback(); got != 1 {
+		t.Fatalf("scrollback = %d after a soft reset and a program's display erase, want the wiped row", got)
 	}
 }
 
@@ -189,6 +283,64 @@ func TestRepeatedEraseDisplayDoesNotGrowScrollbackWithRefreshFrames(t *testing.T
 		t.Fatalf("scrollback = %d after repeated refresh clears, want %d", got, history)
 	}
 	expectText(t, term, "")
+}
+
+func TestMainScreenClearBetweenProgramsWithoutCommandMarkers(t *testing.T) {
+	screen := New(20, 5, 100)
+	const start = "\x1b[?1h\x1b=\x1b[?25l\x1b[H\x1b[2J"
+	feed(screen, "$ top\r\n"+start+"first top")
+	// Enter goes to top while it is running. Its redraw stays out of history.
+	screen.AllowScrollbackOnClear()
+	feed(screen, "\x1b[H\x1b[2Jlast frame\x1b[?1l\x1b>\r\n\x1b[?25h$ top")
+	screen.AllowScrollbackOnClear()
+	feed(screen, "\r\n"+start+"second top")
+	screen.Scroll(5)
+	expectText(t, screen, "$ top\nlast frame\n$ top\nsecond top")
+}
+
+func TestMainScreenClearAfterTopEditsItsRefreshInterval(t *testing.T) {
+	screen := New(20, 6, 100)
+	const keypad, normal = "\x1b[?1h\x1b=", "\x1b[?1l\x1b>"
+	const clear = "\x1b[H\x1b[2J"
+	feed(screen, "$ top\r\n"+keypad+"\x1b[?25l"+clear+"top\x1b[?25h")
+	// top shows the cursor for the interval prompt, then clears for help.
+	screen.AllowScrollbackOnClear()
+	feed(screen, "\x1b[?25l"+clear+"help"+clear+"last frame"+normal+"\r\n\x1b[?25h")
+	// A line editor can enable the application keypad at its own prompt.
+	feed(screen, keypad+"$ top")
+	screen.AllowScrollbackOnClear()
+	feed(screen, normal+"\r\n"+keypad+"\x1b[?25l"+clear+"second top")
+	screen.Scroll(6)
+	expectText(t, screen, "$ top\nlast frame\n$ top\nsecond top")
+}
+
+func TestLocalInputDoesNotRestoreErasedHistoryOrSaveRedraws(t *testing.T) {
+	const clear = "\x1b[H\x1b[2J"
+	for _, test := range []struct{ name, output string }{
+		{"erased history", "discard\x1b[3J"},
+		{"mouse reporting", clear + "\x1b[?1000hmenu"},
+		{"hidden cursor", clear + "\x1b[?25lframe"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			screen := New(20, 5, 100)
+			feed(screen, test.output)
+			screen.AllowScrollbackOnClear()
+			feed(screen, clear+"new frame")
+			if got := screen.Scrollback(); got != 0 {
+				t.Fatalf("scrollback contains %d erased or redrawn rows", got)
+			}
+		})
+	}
+}
+
+func TestLocalInputDoesNotOverrideReportedCommandStart(t *testing.T) {
+	screen := New(20, 5, 100)
+	screen.SetPromptToken("t")
+	feed(screen, "$ docker stats\r\n\x1b]133;C;motty=t\x07\x1b[H\x1b[2Jframe one\r\nmore")
+	screen.AllowScrollbackOnClear()
+	feed(screen, "\x1b[H\x1b[2Jframe two")
+	screen.Scroll(5)
+	expectText(t, screen, "$ docker stats\nframe two")
 }
 
 func TestCommandStartAllowsANewMainScreenClearInScrollback(t *testing.T) {

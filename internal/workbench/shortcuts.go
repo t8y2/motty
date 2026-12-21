@@ -614,7 +614,7 @@ func (state *State) popupTypeaheadShortcut(event gfx.KeyEvent, chord keymap.Chor
 // shortcut shares contextual routing between printable and named bindings.
 func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventResult {
 	action := state.workspaceShortcut(chord)
-	if !action.globalInTerminal() && !terminalClipboardChord(action, chord) && state.terminalTakesShortcuts(event.Target) {
+	if !state.shortcutStaysInTerminal(action) && !terminalClipboardChord(action, chord) && state.terminalTakesShortcuts(event.Target) {
 		// Decline both the press and the release. The focused terminal encodes
 		// them according to the shell's keyboard protocol.
 		return gfx.EventResult{}
@@ -629,8 +629,9 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	// Ctrl+W is the shell's word-delete key, even when it is also the default
 	// close-tab binding. Decline both the press and the release before shortcut
 	// routing consumes them; terminalKey encodes the program's keyboard mode.
+	// The user can choose to give Control+W to Close tab in a terminal instead.
 	if chord.Modifiers == gfx.ModifierControl && chord.Char == 'w' &&
-		action == shortcutCloseTab && state.runningTerminalInput(event.Target) {
+		action == shortcutCloseTab && !state.terminalCtrlWCloseTab && state.runningTerminalInput(event.Target) {
 		return gfx.EventResult{}
 	}
 	if session := state.runningTerminalSession(event.Target); session != nil {
@@ -812,6 +813,23 @@ func (action shortcutAction) globalInTerminal() bool {
 	return action == shortcutCommandPalette || action == shortcutAppLock
 }
 
+// closeTabCtrlW reports whether Close tab is bound to Control+W, the shell's
+// word-delete key; only then does the terminal conflict exist and the setting
+// that resolves it apply.
+func (state *State) closeTabCtrlW() bool {
+	chord := state.shortcuts.chords.Chord(shortcutCloseTab)
+	return chord.Modifiers == gfx.ModifierControl && chord.Char == 'w'
+}
+
+// shortcutStaysInTerminal reports an action that keeps its Motty binding while a
+// focused terminal takes the other shortcuts: the command palette and app lock
+// always, and Close tab on Control+W when the user chose it to close tabs in a
+// terminal.
+func (state *State) shortcutStaysInTerminal(action shortcutAction) bool {
+	return action.globalInTerminal() ||
+		action == shortcutCloseTab && state.terminalCtrlWCloseTab && state.closeTabCtrlW()
+}
+
 // terminalClipboardChord reports the terminal's own clipboard commands, which
 // stay with Motty while it forwards the application shortcuts. Copy and Paste
 // keep the bindings the settings page shows; Ctrl+Shift+C and Ctrl+Shift+V are
@@ -913,7 +931,8 @@ func (state *State) captureShortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.
 		state.shortcutError = state.messages.ShortcutsAcceptInvalid
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
-	if state.globalToggleShortcut.Valid() && chord == state.globalToggleShortcut {
+	if state.globalToggleChoice.Valid() && (chord == state.globalToggleChoice ||
+		state.shortcutCapture == shortcutTabNumber && tabNumberFamily(chord, state.globalToggleChoice)) {
 		state.shortcutError = fmt.Sprintf(state.messages.ShortcutsConflictFmt, state.messages.ShortcutGlobalToggle)
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
@@ -1123,9 +1142,13 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 	case shortcutZoomReset:
 		state.zoomTerminal(0, true)
 	case shortcutHistory:
-		if hasSession && session.term != nil {
-			state.openHistory(session)
-			result.Focus = hitHistorySearch
+		if state.activeSection == sectionTerminal {
+			state.toggleHistoryPanel()
+			if state.historyPanelVisible() {
+				result.Focus = hitHistoryPanelSearch
+			} else {
+				result.Focus = state.activeTerminalFocusHit()
+			}
 		}
 	case shortcutClearScreen:
 		if hasSession && session.term != nil {
@@ -1288,7 +1311,7 @@ func editorSelectedText(editor *text.Editor) string {
 // terminal command line or multi-line paste review modal.
 func (state *State) sftpEditorClipboardShortcut(event gfx.KeyEvent, action shortcutAction) (gfx.EventResult, bool) {
 	if (action != shortcutCopy && action != shortcutPaste) ||
-		state.activeSection != sectionTerminal || state.modal != modalNone || !state.filesPanelShown() {
+		state.activeSection != sectionTerminal || state.modalBlocksPanel() || !state.filesPanelShown() {
 		return gfx.EventResult{}, false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)

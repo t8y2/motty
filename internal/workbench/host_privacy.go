@@ -19,6 +19,7 @@ type hostPrivacyState struct {
 	maskName    bool
 	maskAddress bool
 	maskUser    bool
+	maskNotes   bool
 	menu        bool
 	button      gfx.Rect
 	blur        hostPrivacyBlurCache
@@ -53,6 +54,10 @@ func (privacy hostPrivacyState) userHidden() bool {
 	return privacy.enabled && privacy.maskUser
 }
 
+func (privacy hostPrivacyState) notesHidden() bool {
+	return privacy.enabled && privacy.maskNotes
+}
+
 func (state *State) hostPrivacySemanticLabel(host Host) string {
 	if state.hostPrivacy.nameHidden() {
 		return state.messages.Tools.HostPrivacyHiddenHost
@@ -85,6 +90,7 @@ func (state *State) declareHostPrivacyMenu(anchor ui.Box) {
 		toggle(menu.Item(m.HostPrivacyName), &privacy.maskName)
 		toggle(menu.Item(m.HostPrivacyAddress), &privacy.maskAddress)
 		toggle(menu.Item(m.HostPrivacyUser), &privacy.maskUser)
+		toggle(menu.Item(m.HostPrivacyNotes), &privacy.maskNotes)
 	})
 }
 
@@ -209,23 +215,6 @@ func hostPrivacyMaskThenVisibleWidths(canvas *gfx.Canvas, hidden, visible string
 		maskWidth = max(maskWidth-overflow, min(maskWidth, hostPrivacyMinMaskWidth))
 	}
 	return maskWidth, hostPrivacyVisibleWidth(canvas, visible, style, max(available-maskWidth, 0))
-}
-
-func (state *State) hostPrivacySubtitleIsUser(host Host) bool {
-	switch host.Protocol {
-	case protocolVNC:
-		// A VNC host over SSH shows the SSH login even when no VNC user is set;
-		// a direct VNC host without a user shows its protocol (hostSubtitle).
-		return host.ViaSSH || host.User != ""
-	case protocolRDP, protocolWSL:
-		return host.User != ""
-	case protocolSPICE:
-		// A direct SPICE host's subtitle is its protocol; over SSH it is the
-		// SSH login (hostSubtitle).
-		return host.ViaSSH
-	default:
-		return true
-	}
 }
 
 func hostPrivacyVisibleWidth(canvas *gfx.Canvas, value string, style gfx.TextStyle, available float32) float32 {

@@ -8,7 +8,22 @@ import "unicode/utf8"
 // before a wrap are preserved. ok is false for an invalid row or a line longer
 // than maxBytes, so consumers of untrusted output can bound their work.
 func (t *Terminal) LogicalLineText(row, maxBytes int) (text string, id uint64, ok bool) {
-	index := t.ViewLine(row)
+	return t.logicalLineText(t.ViewLine(row), maxBytes, false)
+}
+
+// LiveLineText reads the logical line under the live cursor, independently of
+// scrollback viewing. Written trailing spaces are preserved, so prompt regexes
+// can match them. The identity survives soft wraps and terminal resizing.
+func (t *Terminal) LiveLineText(maxBytes int) (text string, id uint64, ok bool) {
+	index := t.cy
+	if !t.onAlt {
+		index += t.histCount
+	}
+	text, _, ok = t.logicalLineText(index, maxBytes, true)
+	return text, t.scr.lines[t.cy].logical, ok
+}
+
+func (t *Terminal) logicalLineText(index, maxBytes int, preserveSpaces bool) (text string, id uint64, ok bool) {
 	if index < 0 || maxBytes <= 0 {
 		return "", 0, false
 	}
@@ -36,7 +51,7 @@ func (t *Terminal) LogicalLineText(row, maxBytes int) (text string, id uint64, o
 		}
 		for end > marked {
 			cell := line.cells[end-1]
-			if cell.Attr&WideTail != 0 || cell.R != 0 && (index != last || cell.R != ' ') {
+			if cell.Attr&WideTail != 0 || cell.R != 0 && (preserveSpaces || index != last || cell.R != ' ') {
 				break
 			}
 			end--
@@ -229,6 +244,20 @@ func (t *Terminal) LogicalLineNumbers(numbers []uint64, heads []bool) ([]uint64,
 		numbers[i-top], heads[i-top] = count, head
 	}
 	return numbers, heads
+}
+
+// LogicalLineNumberAt returns the same number and head flag LogicalLineNumbers
+// reports for a retained buffer row. A projection that omits some rows uses
+// this to number the rows it does show without pretending the omitted rows do
+// not exist.
+func (t *Terminal) LogicalLineNumberAt(index int) (number uint64, head, ok bool) {
+	if t == nil || index < 0 || index >= t.bufferLineCount() {
+		return 0, false, false
+	}
+	if t.onAlt {
+		return t.LineNumber(index), true, true
+	}
+	return t.logicalLineNumber(index), t.lineHead(index), true
 }
 
 // RetainedRow returns a read-only row in the retained buffer.

@@ -24,6 +24,12 @@ import (
 // hostEditor holds the New Host dialog state: one text editor per field.
 // Keyboard focus belongs to the runtime; the dialog never tracks it.
 type hostEditor struct {
+	// sshDefaults are the Connection settings' defaults for the new SSH host
+	// being added: in the form while it is on SSH, out of it on another
+	// protocol. Nil when the form edits or copies a saved host.
+	sshDefaults *newSSHHostDefaults
+	// sshOverrides are the defaulted options the user changed on this form.
+	sshOverrides sshOverrides
 	// A new SSH host starts with the port from Connection settings.
 	// Loading an existing or copied host clears this override.
 	newSSHPort int
@@ -134,6 +140,8 @@ type hostEditor struct {
 	agentAccessChanged bool
 	// noHistory is the host's "Don't record commands" switch.
 	noHistory bool
+	// noShellIntegration keeps the integration script out of this host's shell.
+	noShellIntegration bool
 	// autoRecord is the host's "Auto-start recording" switch.
 	autoRecord         bool
 	loginFailurePolicy loginFailurePolicy
@@ -509,6 +517,7 @@ func (editor *hostEditor) supportsPasswordTOTP() bool {
 }
 
 func (editor *hostEditor) load(host Host) {
+	editor.sshDefaults, editor.sshOverrides = nil, sshOverrides{}
 	editor.newSSHPort = 0
 	editor.defaultSSHUsername = ""
 	editor.cancelADBScan()
@@ -559,6 +568,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.interactiveOnly = host.InteractiveOnly
 	editor.deviceConsole = host.DeviceConsole
 	editor.noHistory = host.NoHistory
+	editor.noShellIntegration = host.NoShellIntegration
 	editor.autoRecord = host.AutoRecord
 	editor.proxy, editor.proxyProfile, editor.proxyBypass = cloneOutboundProxy(host.Proxy), host.ProxyProfile, host.ProxyBypass
 	editor.proxyPassword = ""
@@ -571,7 +581,7 @@ func (editor *hostEditor) load(host Host) {
 		editor.sharedFolder.Insert(host.SharedFolder)
 	}
 	editor.remoteStart.Insert(host.SFTPRemoteStart)
-	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.ShareTabs || host.interactiveOnly() || host.NoHistory || host.AutoRecord || host.IdentitiesOnly || host.LoginCommand != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
+	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.ShareTabs || host.interactiveOnly() || host.NoHistory || host.NoShellIntegration || host.AutoRecord || host.IdentitiesOnly || host.LoginCommand != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
 	if idleKeepAliveProtocol(host.Protocol) && (host.IdleKeepAlive > 0 || host.IdleInput != idleInputProtocolDefault) {
 		editor.advancedOpen = true
 	}
@@ -742,6 +752,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.InteractiveOnly = editor.interactiveOnly
 		host.DeviceConsole = editor.deviceConsole
 		host.NoHistory = editor.noHistory
+		host.NoShellIntegration = editor.noShellIntegration
 		host.AutoRecord = editor.autoRecord
 		host.LoginCommand = editor.value(fieldLoginCommand)
 		host.LoginCommandPolicy = editor.loginFailurePolicy
@@ -798,6 +809,7 @@ func (editor *hostEditor) host(id uint32) Host {
 func (editor *hostEditor) reset() {
 	editor.cancelADBScan()
 	editor.loadWSL(Host{})
+	editor.sshDefaults, editor.sshOverrides = nil, sshOverrides{}
 	editor.defaultSSHUsername = ""
 	editor.form = hostFormScroll{}
 	editor.notes = text.Editor{}
@@ -933,6 +945,9 @@ func (editor *hostEditor) applyConnection(previous hostConnectionType) {
 		// An Eternal Terminal session carries no X11 or agent forwarding.
 		editor.forwardX11, editor.agentForward = false, false
 	}
+	if protocol == protocolSSH && terminal == terminalSSH && previous.protocol() == protocolSSH && previous.terminal() != terminalSSH {
+		editor.restoreSSHForwardingDefaults()
+	}
 }
 
 func (editor *hostEditor) switchPort(previous hostProtocol) {
@@ -997,6 +1012,9 @@ func (editor *hostEditor) applyProtocol(previous hostProtocol) {
 	editor.protocol = protocol
 	if protocol != protocolSSH {
 		editor.terminal = terminalSSH
+	}
+	if (protocol == protocolSSH) != (previous == protocolSSH) {
+		editor.applySSHDefaults(protocol == protocolSSH)
 	}
 	if !editor.iconChosen {
 		switch {

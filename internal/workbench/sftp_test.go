@@ -15,10 +15,12 @@ import (
 
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
+	"motty/internal/term"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/text"
 )
 
@@ -969,6 +971,68 @@ func TestSFTPUploadsMultipleFilesAndDirectories(t *testing.T) {
 	}
 }
 
+func TestSFTPUploadConflictOffersBulkChoicesOnlyForABatch(t *testing.T) {
+	t.Run("single file", func(t *testing.T) {
+		state, session, _, _ := openTestSFTP(t)
+		local := filepath.Join(t.TempDir(), "notes.txt")
+		if err := os.WriteFile(local, []byte("updated\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		state.options.OpenFiles = func(app.OpenFileOptions) ([]string, error) { return []string{local}, nil }
+		state.Click(hitSFTPUpload)
+		waitSFTP(t, state, session, func(v *sftpView) bool { return state.transferConflictView() == v })
+		canvas, texts := paintedTexts(state)
+		if !hasHit(canvas, hitTransferConflictCancel) || !hasHit(canvas, hitTransferConflictReplace) || !hasHit(canvas, hitTransferConflictKeepBoth) {
+			t.Fatalf("single conflict actions = %v, want cancel, replace and keep both", canvas.Hits())
+		}
+		if hasHit(canvas, hitTransferConflictSkipAll) || hasHit(canvas, hitTransferConflictReplaceAll) {
+			t.Fatal("a single conflict must not offer bulk choices")
+		}
+		joined := strings.Join(texts, " ")
+		if !strings.Contains(joined, "notes.txt already exists") || strings.Contains(joined, "may also conflict") || strings.Contains(joined, "Pending conflicts") {
+			t.Fatalf("single conflict texts = %q", joined)
+		}
+	})
+
+	t.Run("upload batch", func(t *testing.T) {
+		state, session, _, remote := openTestSFTP(t)
+		view := session.files
+		root := t.TempDir()
+		docs, other := filepath.Join(root, "docs"), filepath.Join(root, "other")
+		for _, dir := range []string{docs, other} {
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(docs, "guide.md"), []byte("EDIT!\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := remote.Mkdir("/home/test/other"); err != nil {
+			t.Fatal(err)
+		}
+		view.worker.SetParallel(1)
+		state.options.OpenDirectories = func(app.OpenDirectoryOptions) ([]string, error) { return []string{other, docs}, nil }
+		remote.mu.Lock()
+		state.Click(hitSFTPUploadDirectory)
+		count := len(state.transfers.entries)
+		paused := count >= 2 && view.worker.Pause(state.transfers.entries[count-1].snapshot.ID)
+		remote.mu.Unlock()
+		if !paused {
+			t.Fatal("could not hold the second upload")
+		}
+		waitSFTP(t, state, session, func(v *sftpView) bool { return state.transferConflictView() == v })
+		canvas, texts := paintedTexts(state)
+		if !hasHit(canvas, hitTransferConflictSkipAll) || !hasHit(canvas, hitTransferConflictReplaceAll) {
+			t.Fatalf("batch conflict actions = %v, want bulk choices", canvas.Hits())
+		}
+		joined := strings.Join(texts, " ")
+		if !strings.Contains(joined, "1 more in this upload") {
+			t.Fatalf("batch conflict texts = %q", joined)
+		}
+		state.Click(hitTransferConflictCancel)
+	})
+}
+
 func TestSFTPFolderReuploadReportsSkippedFiles(t *testing.T) {
 	state, session, _, remote := openTestSFTP(t)
 	view := session.files
@@ -1296,6 +1360,58 @@ func TestSFTPCreateRenameChmodAndRefresh(t *testing.T) {
 	}
 }
 
+func TestSFTPPanelF5RefreshesCurrentFolder(t *testing.T) {
+	state, session, fake, remote := openTestSFTP(t)
+	view := session.files
+	shell := fake.shell(t)
+	key(state, 0, gfx.KeyEvent{Key: gfx.KeyF5})
+	if !strings.HasSuffix(shell.typed(), "\x1b[15~") {
+		t.Fatal("F5 did not reach the focused terminal with the file panel open")
+	}
+	remote.mu.Lock()
+	remote.entries[view.path] = []os.FileInfo{workbenchFileInfo{name: "new.txt", mode: 0o644}}
+	remote.mu.Unlock()
+
+	view.listRowsScope = tree.Sub(sftpHits, tree.Name("test-rows"))
+	if !state.Key(gfx.KeyEvent{Target: view.listRowsScope.At(0), Key: gfx.KeyF5}).Handled {
+		t.Fatal("F5 on the file list did not refresh")
+	}
+	waitSFTP(t, state, session, func(view *sftpView) bool {
+		return !view.busy && sftpRowIndexOrNegative(view, "new.txt") >= 0
+	})
+}
+
+func TestSFTPPanelF5OnlyRefreshesTheFocusedList(t *testing.T) {
+	state, view := parentKeyPanel(t)
+	view.local, view.localOnly = true, true
+	dir := t.TempDir()
+	if err := state.listLocal(view, dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "new"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []gfx.KeyEvent{
+		{Target: hitSFTPPath, Key: gfx.KeyF5},
+		{Target: hitSFTPFilter, Key: gfx.KeyF5},
+		{Target: hitSFTPListBackground, Key: gfx.KeyF5, Modifiers: gfx.ModifierControl},
+		{Target: hitSFTPListBackground, Key: gfx.KeyF5, Repeat: true},
+		{Target: hitSFTPListBackground, Key: gfx.KeyF5, Release: true},
+	} {
+		state.Key(event)
+	}
+	f5 := gfx.KeyEvent{Target: hitSFTPListBackground, Key: gfx.KeyF5}
+	view.localBusy = true
+	state.Key(f5)
+	view.localBusy = false
+	if len(view.lfolder.rows) != 0 {
+		t.Fatal("refreshed from a field, modified/repeated key, release or busy list")
+	}
+	if !state.Key(f5).Handled || sftpRowNameIndex(view.lfolder.rows, "new") < 0 {
+		t.Fatal("F5 on an empty local list did not show the new directory")
+	}
+}
+
 func TestSFTPContextMenuRefreshRelistsTheFolder(t *testing.T) {
 	state, session, _, remote := openTestSFTP(t)
 	view := session.files
@@ -1306,22 +1422,35 @@ func TestSFTPContextMenuRefreshRelistsTheFolder(t *testing.T) {
 	if sftpRowIndexOrNegative(view, "arrived.bin") >= 0 {
 		t.Fatal("fixture file was listed before the refresh")
 	}
-	rowEnabled := func() bool {
+	rowEnabled := func(want keymap.Chord) bool {
 		rows := state.sftpMenuRows(session, view)
 		for i := range rows.count {
 			entry := rows.entry(i)
 			if !entry.separator && entry.item.ID == hitSFTPMenuRefresh {
+				if entry.chord != want {
+					t.Errorf("file panel refresh shortcut = %v, want %v", entry.chord, want)
+				}
 				return !entry.item.Disabled
 			}
 		}
 		return false
 	}
-	if !rowEnabled() {
+	f5 := keymap.Chord{Key: gfx.KeyF5}
+	if !rowEnabled(f5) {
 		t.Fatal("background menu has no enabled refresh action")
 	}
 	clickSFTPRow(t, state, view, "notes.txt")
-	if !rowEnabled() {
+	if !rowEnabled(f5) {
 		t.Fatal("entry menu has no enabled refresh action")
+	}
+	state.snippets.list = []snippet{{Name: "Demo", Command: "echo demo", Run: true, Shortcut: f5}}
+	if !rowEnabled(keymap.Chord{}) {
+		t.Fatal("binding F5 to a snippet disabled the refresh action")
+	}
+	state.snippets.list = nil
+	state.shortcuts.bind(shortcutFind, f5)
+	if !rowEnabled(keymap.Chord{}) {
+		t.Fatal("binding F5 to Find disabled the refresh action")
 	}
 	state.chooseSFTPMenu(hitSFTPMenuRefresh)
 	waitSFTP(t, state, session, func(view *sftpView) bool {
@@ -1619,15 +1748,20 @@ func TestLeavingSFTPSuspendsItsWorker(t *testing.T) {
 	})
 }
 
+func sftpTestEntries(count int) []sftpclient.Entry {
+	entries := make([]sftpclient.Entry, count)
+	for i := range entries {
+		entries[i] = sftpclient.Entry{Name: fmt.Sprintf("file-%03d.txt", i), Mode: 0o644}
+	}
+	return entries
+}
+
 // The list scrolls like everything in Viva: a positive delta reveals rows below.
 // A wheel over the terminal beside the panel is the terminal's, not the list's.
 func TestSFTPListScrollsDownWithPositiveDeltaOnlyOverThePanel(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	view := session.files
-	entries := make([]sftpclient.Entry, 100)
-	for index := range entries {
-		entries[index] = sftpclient.Entry{Name: fmt.Sprintf("file-%03d.txt", index), Mode: 0o644}
-	}
+	entries := sftpTestEntries(100)
 	view.rows = prepareSFTPRows(view.rows, entries)
 	view.first = 0
 	size := gfx.Size{Width: 1400, Height: 900}
@@ -1711,15 +1845,133 @@ func TestSFTPListScrollsDownWithPositiveDeltaOnlyOverThePanel(t *testing.T) {
 	}
 }
 
+func TestSFTPListKeepsEachTabScrollPosition(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	for _, c := range state.sftpColumns.entries {
+		state.sftpColumns.setEnabled(c.Key, true)
+	}
+	state.sftpColumnWidthsChosen = true
+	state.sftpColumnDraggedWidths[sftpColumnModified] = 450
+	entries := sftpTestEntries(100)
+	var canvas gfx.Canvas
+	size := gfx.Size{Width: 1400, Height: 900}
+	paint := func() {
+		state.Paint(&canvas, size)
+		state.Paint(&canvas, size)
+	}
+	checkReturn := func(view *sftpView, offset, x float32) {
+		t.Helper()
+		for frame := 1; frame <= 2; frame++ {
+			state.Paint(&canvas, size)
+			start, end := view.list.Visible()
+			top := int(offset / sftpRowHeight)
+			if start > top || end < top || view.scrollOffset != offset || view.scrollX != x {
+				t.Errorf("frame %d: rows [%d, %d], offsets (%v, %v), want row %d at (%v, %v)", frame, start, end, view.scrollX, view.scrollOffset, top, x, offset)
+			}
+		}
+	}
+	scroll := func(view *sftpView, offset, x float32) {
+		t.Helper()
+		panel := state.contextRect
+		state.Scroll(gfx.ScrollEvent{X: panel.X + 40, Y: panel.Y + 100, DeltaY: offset, DeltaX: x, Precise: true, Viewport: size})
+		paint()
+		if view.scrollOffset != offset {
+			t.Fatalf("scrolled to %v, want %v", view.scrollOffset, offset)
+		}
+	}
+
+	first, a := addConnectedTestSession(t, state, 201, "one", "one.example.com")
+	firstView := &sftpView{}
+	a.files = firstView
+	state.showFilesPanel(a)
+	state.showSFTPListing(firstView, "/srv", entries)
+	paint()
+	const firstOffset = 42*sftpRowHeight + 7
+	scroll(firstView, firstOffset, 63)
+
+	// A document tab removes the files panel from the page altogether.
+	state.openDocumentInMainTab(&fileDocument{owner: state, cacheKey: "file", name: "file.txt"})
+	paint()
+	state.activateWorkspace(first)
+	checkReturn(firstView, firstOffset, 63)
+
+	// Two terminals can have the same folder open at different positions.
+	second, b := addConnectedTestSession(t, state, 202, "two", "two.example.com")
+	secondView := &sftpView{}
+	b.files = secondView
+	state.showFilesPanel(b)
+	state.showSFTPListing(secondView, "/srv", entries)
+	checkReturn(secondView, 0, 0)
+	secondOffset := secondView.listScroll.Max()
+	scroll(secondView, secondOffset, 0)
+
+	// A background reread updates metadata without navigating to a new folder.
+	entries[0].Size++
+	state.updateSFTPRows(firstView, entries)
+	state.activateWorkspace(first)
+	checkReturn(firstView, firstOffset, 63)
+	state.activateWorkspace(second)
+	checkReturn(secondView, secondOffset, 0)
+	state.activateWorkspace(first)
+	paint()
+	firstView.listScroll.ScrollTo(firstView.listScroll.Max())
+	paint()
+	state.showSFTPListing(secondView, "/another", entries[:1])
+	state.activateWorkspace(second)
+	checkReturn(secondView, 0, 0)
+
+	// The short list cannot scroll. A reread in the hidden long list still
+	// needs to reveal the same file after an earlier row disappears.
+	top := firstView.rows[firstView.first].entry.Name
+	wantOffset := float32(firstView.first-1) * sftpRowHeight
+	state.updateSFTPRows(firstView, entries[1:])
+	state.activateWorkspace(first)
+	checkReturn(firstView, wantOffset, 63)
+	if got := firstView.rows[firstView.first].entry.Name; got != top {
+		t.Errorf("returning from a short list: top file = %q, want %q", got, top)
+	}
+}
+
+func TestSFTPListRestorationDoesNotOverrideWheel(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	tab, session := addConnectedTestSession(t, state, 201, "one", "one.example.com")
+	view := &sftpView{}
+	session.files = view
+	state.showFilesPanel(session)
+	entries := sftpTestEntries(50)
+	state.showSFTPListing(view, "/srv", entries)
+	var canvas gfx.Canvas
+	size := gfx.Size{Width: MinimumWindowWidth, Height: MinimumWindowHeight}
+	paint := func() { state.Paint(&canvas, size) }
+	paint()
+	state.setPanelEdge(sidePanelFiles, components.DockBottom)
+	state.setPanelExtent(sidePanelFiles, 320, size)
+	paint()
+	paint()
+	view.listScroll.ScrollTo(7)
+	paint()
+	state.openDocumentInMainTab(&fileDocument{owner: state, cacheKey: "file", name: "file.txt"})
+	paint()
+	state.activateWorkspace(tab)
+	paint()
+	if view.scrollOffset != 7 {
+		t.Fatalf("first frame offset = %v, want 7", view.scrollOffset)
+	}
+	rows := state.chrome.sftpPanel.listRows
+	state.Scroll(gfx.ScrollEvent{X: rows.X + 40, Y: rows.Y + 10, DeltaY: 120, Precise: true, Viewport: size})
+	paint()
+	paint()
+	if view.scrollOffset != 127 {
+		t.Fatalf("offset after immediate wheel = %v, want 127", view.scrollOffset)
+	}
+}
+
 // A drag released inside a row keeps the offset it left, and scrolling up from
 // there returns the list to its top instead of stalling on whole rows.
 func TestSFTPDragReleaseKeepsASubRowOffsetAndWheelUpReturnsToTheTop(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	view := session.files
-	entries := make([]sftpclient.Entry, 100)
-	for index := range entries {
-		entries[index] = sftpclient.Entry{Name: fmt.Sprintf("file-%03d.txt", index), Mode: 0o644}
-	}
+	entries := sftpTestEntries(100)
 	view.rows = prepareSFTPRows(view.rows, entries)
 	view.first = 0
 	size := gfx.Size{Width: 1400, Height: 900}
@@ -2404,5 +2656,191 @@ func TestSFTPChmodGridTransitionsThroughTheEventPass(t *testing.T) {
 	clickPaintedHit(t, driver, hitSFTPChmodBits.At(2))
 	if got := view.dialogEditor.String(); got != "600" {
 		t.Fatalf("after owner-exec click on 700 = %q, want 600", got)
+	}
+}
+
+func TestSFTPLocateFromTerminalToolbarAndBackgroundMenu(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	view := session.files
+
+	// 1. Toolbar catalog and label include the new action.
+	if spec, ok := toolbarSpecFor(toolbarSFTP, "locate-from-terminal"); !ok || spec.id != hitSFTPLocateFromTerminal {
+		t.Fatalf("toolbarSFTP missing locate-from-terminal spec: ok=%v spec=%+v", ok, spec)
+	}
+	if label := state.toolbarLabel(hitSFTPLocateFromTerminal); label == "" {
+		t.Fatal("toolbarLabel(hitSFTPLocateFromTerminal) is empty")
+	}
+
+	// 2. Before the terminal reports a directory, the action is present on blank
+	// background right-click but disabled; never shown on selected rows.
+	view.sftpFolder.clearSelection()
+	findMenuRow := func(rows menuRows, id gfx.ID) (components.ContextMenuItem, bool) {
+		for i := range rows.count {
+			entry := rows.entry(i)
+			if !entry.separator && entry.item.ID == id {
+				return entry.item, true
+			}
+		}
+		return components.ContextMenuItem{}, false
+	}
+	if item, ok := findMenuRow(state.sftpMenuRows(session, view), hitSFTPMenuLocateFromTerminal); !ok || !item.Disabled {
+		t.Fatalf("expected disabled locate-from-terminal menu item before CWD report: ok=%v item=%+v", ok, item)
+	}
+	clickSFTPRow(t, state, view, "notes.txt")
+	if _, ok := findMenuRow(state.sftpMenuRows(session, view), hitSFTPMenuLocateFromTerminal); ok {
+		t.Fatal("locate-from-terminal should not appear in selected-file context menu")
+	}
+	view.sftpFolder.clearSelection()
+
+	// 3. Even with automatic follow disabled, clicking the toolbar button jumps
+	// the remote file panel to the terminal's reported directory and records history.
+	state.sftpFollowOff = true
+	state.sftpTerminalFollow = true
+	state.recordTerminalDirectory(session.ID, term.Cwd{Path: "/home/test/docs"}, false)
+	if view.path != "/home/test" {
+		t.Fatalf("follow-off should keep view at /home/test, got %q", view.path)
+	}
+	if item, ok := findMenuRow(state.sftpMenuRows(session, view), hitSFTPMenuLocateFromTerminal); !ok || item.Disabled {
+		t.Fatalf("expected enabled locate-from-terminal menu item after CWD report: ok=%v item=%+v", ok, item)
+	}
+	state.Click(hitSFTPLocateFromTerminal)
+	waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy && v.path == "/home/test/docs" })
+	if view.terminalPath != "" {
+		t.Fatalf("locating files from terminal must not queue reverse terminal cd: %q", view.terminalPath)
+	}
+	if back, ok := view.sftpFolder.historyTarget(-1); !ok || view.sftpFolder.history.entries[back].path != "/home/test" {
+		t.Fatalf("expected previous folder in history, got index=%d (ok=%v)", back, ok)
+	}
+
+	// 4. After manually browsing away while follow is ON, the background context
+	// menu action jumps back to the terminal's current directory.
+	state.sftpFollowOff = false
+	state.navigateSFTPDirectory(view, "/home/test")
+	waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy && v.path == "/home/test" })
+	view.sftpFolder.clearSelection()
+	state.chooseSFTPMenu(hitSFTPMenuLocateFromTerminal)
+	waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy && v.path == "/home/test/docs" })
+
+	// 5. On an SSH session's local pane toggle, locate-from-terminal is hidden.
+	view.local = true
+	view.lfolder.clearSelection()
+	if _, ok := findMenuRow(state.sftpMenuRows(session, view), hitSFTPMenuLocateFromTerminal); ok {
+		t.Fatal("locate-from-terminal should not appear on an SSH session's local pane")
+	}
+	view.local = false
+
+	// 6. Dual-pane SFTP workspace must NOT show the background menu item.
+	state.openSFTPWindow(session)
+	w := state.sftpWorkspace
+	waitSFTPWorkspace(t, state, func() bool {
+		rt := w.testRemoteTab()
+		return rt != nil && rt.ready() && !rt.view.busy
+	})
+	rt := w.testRemoteTab()
+	rt.view.sftpFolder.clearSelection()
+	if _, ok := findMenuRow(state.sftpMenuRows(&rt.session, rt.view), hitSFTPMenuLocateFromTerminal); ok {
+		t.Fatal("dual-pane SFTP workspace should not show locate-from-terminal in context menu")
+	}
+}
+
+func TestSFTPLocateTerminalBackgroundMenu(t *testing.T) {
+	state, session, fake, remote := openTestSFTP(t)
+	shell := fake.shell(t)
+	view := session.files
+	row := func() (components.ContextMenuItem, bool) {
+		rows := state.sftpMenuRows(session, view)
+		for i := range rows.count {
+			entry := rows.entry(i)
+			if !entry.separator && entry.item.ID == hitSFTPMenuLocateTerminal {
+				return entry.item, true
+			}
+		}
+		return components.ContextMenuItem{}, false
+	}
+	view.sftpFolder.clearSelection()
+	if item, ok := row(); !ok || item.Disabled || item.Label != state.messages.Tools.FilesLocateTerminal {
+		t.Fatalf("remote background locate = %+v, present %v", item, ok)
+	}
+	if action, ok := sftpMenuAction(hitSFTPMenuLocateTerminal); !ok || action != hitSFTPLocateTerminal {
+		t.Fatalf("menu action = %v, present %v", action, ok)
+	}
+	clickSFTPRow(t, state, view, "notes.txt")
+	if _, ok := row(); ok {
+		t.Fatal("locate should not appear on a selected file")
+	}
+	view.sftpFolder.clearSelection()
+	view.local = true
+	if _, ok := row(); ok {
+		t.Fatal("locate should not appear on an SSH session's local pane")
+	}
+	view.local = false
+	view.detached = &sftpWindow{}
+	if _, ok := row(); ok {
+		t.Fatal("locate should not appear in a detached file window")
+	}
+	view.detached = nil
+	session.host.System = sshconn.SystemWindows
+	if item, ok := row(); !ok || !item.Disabled {
+		t.Fatalf("Windows host locate = %+v, present %v", item, ok)
+	}
+	session.host.System = sshconn.SystemUnknown
+	state.sftpFollowOff = true
+	state.sftpTerminalFollow = false
+	state.navigateSFTPDirectory(view, "/home/test/docs")
+	waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy && v.path == "/home/test/docs" })
+	view.sftpFolder.clearSelection()
+	seedIdlePrompt(t, state, session, shell)
+	reads := remote.readCount(view.path)
+	state.sftpMenu = sftpMenu{open: true, session: session.ID, at: gfx.Point{X: 100, Y: 100}}
+	clickPageMenuRow(t, state, state.messages.Tools.FilesLocateTerminal)
+	if got := folderSyncInput(shell); got != "" {
+		t.Fatalf("cd ran before fresh validation: %q", got)
+	}
+	waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy })
+	if got := folderSyncInput(shell); got != "builtin cd -- '/home/test/docs'\r" {
+		t.Fatalf("terminal input = %q", got)
+	}
+	if remote.readCount(view.path) != reads+1 || view.terminalPath != "" || state.sftpTerminalFollow || !state.sftpFollowOff {
+		t.Fatal("menu did not perform a single fresh locate without changing follow settings")
+	}
+	if state.sftpMenu.open {
+		t.Fatal("choosing locate left the context menu open")
+	}
+}
+
+func TestSFTPLocateFromLocalTerminal(t *testing.T) {
+	firstDir := t.TempDir()
+	secondDir := t.TempDir()
+	t.Setenv("HOME", firstDir)
+	t.Setenv("USERPROFILE", firstDir)
+	state := newTestState(t, testOptions(t))
+	closeShells(t, state)
+	state.options.Invalidate = func() {}
+	state.Click(hitHostsLocalTerminal)
+	state.Wake()
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok {
+		t.Fatal("no local session opened")
+	}
+	state.Click(hitSFTPOpen)
+	view := session.files
+	if view == nil || !view.localOnly {
+		t.Fatalf("expected localOnly files view, got %+v", view)
+	}
+	if err := state.listLocal(view, firstDir); err != nil {
+		t.Fatal(err)
+	}
+	state.sftpFollowOff = true
+	state.recordTerminalDirectory(session.ID, term.Cwd{Path: secondDir}, false)
+	if !sameLocalFolder(view.lfolder.path, firstDir) {
+		t.Fatalf("follow-off moved local view unexpectedly: %q", view.lfolder.path)
+	}
+	view.lfolder.clearSelection()
+	if !sftpMenuRowIDs(state.sftpMenuRows(session, view))[hitSFTPMenuLocateFromTerminal] {
+		t.Fatal("local terminal files background menu missing locate-from-terminal")
+	}
+	state.Click(hitSFTPLocateFromTerminal)
+	if !sameLocalFolder(view.lfolder.path, secondDir) {
+		t.Fatalf("locate-from-terminal did not move local panel: got %q want %q", view.lfolder.path, secondDir)
 	}
 }

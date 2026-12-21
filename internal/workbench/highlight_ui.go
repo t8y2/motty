@@ -793,7 +793,7 @@ func (state *State) restoreTerminalTools(saved savedState) {
 		return 0
 	})
 	for _, entry := range saved.Snippets {
-		clean := snippet{Name: cleanSnippetText(entry.Name, maxSnippetName), Command: cleanSnippetCommand(entry.Command, maxSnippetCommand), Run: entry.Run, Lines: entry.Lines, Group: restoreSnippetGroup(entry.Group), Icon: snippetIconFrom(entry.Icon)}
+		clean := snippet{recordID: entry.RecordID, Name: cleanSnippetText(entry.Name, maxSnippetName), Command: cleanSnippetCommand(entry.Command, maxSnippetCommand), Run: entry.Run, Lines: entry.Lines, Group: restoreSnippetGroup(entry.Group), Icon: snippetIconFrom(entry.Icon)}
 		if clean.Name == "" || clean.Command == "" {
 			continue
 		}
@@ -843,10 +843,6 @@ func (state *State) restoreTerminalTools(saved savedState) {
 	}
 	state.commands.collapsedGroups = make(map[string]bool)
 	for _, group := range saved.CommandsCollapsedGroups {
-		if group == "" {
-			state.commands.collapsedGroups[""] = true
-			continue
-		}
 		if key := strings.ToLower(restoreSnippetGroup(group)); key != "" {
 			state.commands.collapsedGroups[key] = true
 		}

@@ -79,6 +79,26 @@ func (state *State) renameSession(session *Session, title string) {
 	}
 }
 
+// nameCollapsedWorkspace gives a temporary workspace that closing or undocking
+// left with one terminal that terminal's name, as a temporary workspace of one
+// host is named at launch. syncWorkspaceAutoTitle names an ordinary tab the
+// same way but leaves temporary workspaces alone, and otherwise one would keep
+// its default name, or the name of a connection it no longer has, in the stored
+// title that renaming and saving start from. A name the user gave stays, and so
+// does the title of a workspace whose remaining pane is empty.
+func (state *State) nameCollapsedWorkspace(workspaceID layoutcore.WorkspaceID) {
+	if _, temporary := state.temporaryWorkspaceLayouts[workspaceID]; !temporary || state.deck.Named(workspaceID) {
+		return
+	}
+	panes := state.deck.Panes(workspaceID, nil)
+	if len(panes) != 1 || panes[0].SessionID == 0 {
+		return
+	}
+	if session, ok := state.sessionByIDPointer(uint32(panes[0].SessionID)); ok {
+		_ = state.deck.Rename(workspaceID, session.Title)
+	}
+}
+
 // legacyCustomSessionTitle 兼容未保存名称来源的旧记录。
 // 默认标题仅为主机名或主机名加自动编号，其余名称按自定义保留。
 func legacyCustomSessionTitle(title, base string) bool {

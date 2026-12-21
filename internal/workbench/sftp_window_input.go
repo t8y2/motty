@@ -5,6 +5,7 @@ import (
 	"math"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -335,7 +336,7 @@ func (w *sftpWindow) localListBlocked() bool {
 	if w == nil {
 		return true
 	}
-	return w.anyModalOpen() || w.ui.menuOpen || w.headerMenuOpen() || w.anyPlacesMenuOpen() || w.anySubtabMenuOpen() || w.subtabContextMenu.open || w.subtabInlineActive()
+	return w.anyModalOpen() || w.ui.menuOpen || w.headerMenuOpen() || w.anyPlacesMenuOpen() || w.anySubtabMenuOpen() || w.subtabContextMenu.open || w.subtabInlineActive() || w.containerMenu.open
 }
 
 func (w *sftpWindow) anyPlacesMenuOpen() bool {
@@ -514,6 +515,9 @@ func (w *sftpWindow) pointer(event gfx.PointerEvent) gfx.EventResult {
 		return result
 	}
 	handled := gfx.EventResult{Handled: true, Repaint: true}
+	if w.closeConfirm {
+		return gfx.EventResult{}
+	}
 	if w.fileProperties.open {
 		if event.Target == hitFilePropertiesClose || event.Target == hitFilePropertiesDismiss {
 			return gfx.EventResult{}
@@ -716,12 +720,6 @@ func (w *sftpWindow) click(id gfx.ID) {
 		}
 	}
 	defer w.invalidate()
-	if w.clickFileProperties(id) {
-		return
-	}
-	if w.notices.click(id) {
-		return
-	}
 	if w.closeConfirm {
 		if id == hitSFTPWindowCloseCancel {
 			w.clearCloseConfirm()
@@ -734,6 +732,12 @@ func (w *sftpWindow) click(id gfx.ID) {
 				allow()
 			}
 		}
+		return
+	}
+	if w.clickFileProperties(id) {
+		return
+	}
+	if w.notices.click(id) {
 		return
 	}
 	if w.sudoSFTPOpen {
@@ -773,6 +777,9 @@ func (w *sftpWindow) click(id gfx.ID) {
 		side, tabID := w.subtabContextMenu.side, w.subtabContextMenu.tabID
 		w.closeSubtabContextMenu()
 		w.chooseSubtabContextMenuFor(side, tabID, id)
+		return
+	}
+	if w.clickContainerMenuPopup(id) {
 		return
 	}
 	if w.clickPaneWorkspaceControl(id) {
@@ -963,6 +970,13 @@ func (w *sftpWindow) textInput(context app.TextInputContext) *app.TextInput {
 			return &w.panes[side].picker.searchInput
 		}
 	}
+	if w.containerMenu.open && context.ID == hitSFTPContainerSearch {
+		if w.containerMenu.side >= 0 && w.containerMenu.side <= 1 {
+			w.activeSide = w.containerMenu.side
+		}
+		w.containerMenu.searchInput = app.TextInput{Editor: &w.containerMenu.searchEditor}
+		return &w.containerMenu.searchInput
+	}
 	if context.ID == hitSFTPSubtabInline && w.subtabInlineActive() {
 		w.subtabInline.input.Editor = &w.subtabInline.editor
 		return &w.subtabInline.input
@@ -1099,6 +1113,9 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 	}
 	if result, ok := w.filePropertiesKey(event); ok {
 		return result
+	}
+	if w.closeConfirm {
+		return gfx.EventResult{}
 	}
 	if w.fileProperties.open {
 		return gfx.EventResult{}
@@ -1262,7 +1279,55 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 	if !inList {
 		side, inList = w.listTarget(event.Target)
 	}
+	if sftpParentChord(event) {
+		// The pinned ".." row is outside the List. Keep keyboard focus in
+		// this pane even if the row disappears when we reach the root.
+		if !inList {
+			side = slices.Index(sftpWindowParentRow[:], event.Target)
+			inList = side >= 0
+		}
+		if !inList || w.localListBlocked() || w.upDisabled(side) || w.sideFolder(side).searching() {
+			return gfx.EventResult{}
+		}
+		if event.Repeat {
+			return handled
+		}
+		w.navigateParent(side)
+		handled.Focus = sftpWindowList[side]
+		return handled
+	}
 	if !inList {
+		// 从容器菜单切换回来后焦点可能仍在工具栏按钮上；F2 仍应对当前选中项生效。
+		if event.Key == gfx.KeyF2 && !w.containerMenu.open && !event.Repeat && event.Modifiers == 0 {
+			candidates := make([]int, 0, 3)
+			addSide := func(side int) {
+				if side < 0 || side > 1 {
+					return
+				}
+				for _, existing := range candidates {
+					if existing == side {
+						return
+					}
+				}
+				candidates = append(candidates, side)
+			}
+			if s, ok := w.targetSide(event.Target); ok {
+				addSide(s)
+			}
+			addSide(w.activeSide)
+			addSide(1 - w.activeSide)
+			for _, side := range candidates {
+				tab := w.visibleTabOn(side)
+				if tab == nil || !tab.ready() || w.listBlockedForSide(side) {
+					continue
+				}
+				tab.view.local = tab.isLocal()
+				if w.owner.beginSFTPRename(tab.view) {
+					w.setActiveSide(side)
+					return handled
+				}
+			}
+		}
 		return gfx.EventResult{}
 	}
 	tab := w.visibleTabOn(side)
@@ -1296,9 +1361,6 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 			tab.view.local = local
 			w.owner.openSFTPDialog(tab.view, sftpDialogDelete)
 		}
-		return handled
-	case gfx.KeyBackspace:
-		w.navigateParent(side)
 		return handled
 	case gfx.KeyUp, gfx.KeyDown, gfx.KeyHome, gfx.KeyEnd, gfx.KeyPageUp, gfx.KeyPageDown:
 		if len(folder.rows) == 0 {
@@ -1448,6 +1510,9 @@ func (w *sftpWindow) scroll(event gfx.ScrollEvent) gfx.EventResult {
 		if w.panes[side].subtabMenuOpen && w.panes[side].subtabMenuRect.Width > 0 && pointInRect(event.X, event.Y, w.panes[side].subtabMenuRect) {
 			return gfx.EventResult{}
 		}
+	}
+	if w.containerMenu.open && w.containerMenu.menuRect.Width > 0 && pointInRect(event.X, event.Y, w.containerMenu.menuRect) {
+		return gfx.EventResult{}
 	}
 	if dtab := w.openDialogTab(); dtab != nil && dtab.view.dialog == sftpDialogPickFolder {
 		return gfx.EventResult{}

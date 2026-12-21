@@ -97,7 +97,8 @@ func Walk(ctx context.Context, reader DirReader, root string, options WalkOption
 					continue
 				}
 				summary.Folders++
-				found := make([]Found, 0, len(infos[index]))
+				remaining := max(0, options.MaxEntries-summary.Entries)
+				found := make([]Found, 0, min(len(infos[index]), remaining))
 				for _, info := range infos[index] {
 					if options.Skip != nil && options.Skip(info) {
 						continue

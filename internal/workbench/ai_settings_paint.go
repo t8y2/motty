@@ -116,7 +116,8 @@ func (state *State) aiAgentModeLabel(mode gate.Mode) string {
 	case gate.ModeAsk:
 		return state.messages.AISettings.AgentModeRun
 	case gate.ModeAllowAll:
-		return state.messages.AISettings.MCPModeAllowAll
+		// Its own words: the HTTP access level beside it offers "Allow all" too.
+		return state.messages.AISettings.AgentModeAllowAll
 	}
 	return state.messages.AISettings.AgentModeObserve
 }
@@ -213,23 +214,16 @@ func (page *settingsPage) aiText(height float32, value string, size float32, wei
 // aiFrame declares a row's name and explanation, wrapping to the room the control
 // leaves, and the control at the right edge. control declares the control; the row
 // is declared as the page's own rows are (settingsPage.line), only the height and
-// the explanation's color differ.
+// the explanation's color differ. The words are plain text and never flip a switch.
 func (page *settingsPage) aiFrame(height float32, label, description string, descriptionColor gfx.Color, control func()) {
-	page.aiFrameFor(gfx.ID{}, height, label, description, descriptionColor, control)
-}
-
-// aiFrameFor is aiFrame whose words label the control with that identity (see
-// lineFor): pressing them flips the switch that control declares.
-func (page *settingsPage) aiFrameFor(labelFor gfx.ID, height float32, label, description string, descriptionColor gfx.Color, control func()) {
 	pal := page.state.pal
 	row := page.rowOf(height).PadX(18).Gap(24)
 	page.matchAnchor(label, row, 0)
 	row.Children(func() {
-		words := ui.Column().Grow(1).Children(func() {
+		ui.Column().Grow(1).Children(func() {
 			ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(21)
 			ui.Paragraph(description, settingsDescLines).FontSize(metrics.FontSizeS).Color(descriptionColor).LineHeight(15).MarginSides(1, 0, 0, 0)
 		})
-		page.labels(labelFor, words, label, false)
 		control()
 	})
 }
@@ -366,27 +360,40 @@ func (state *State) paintAIDefaultModelCard(page *settingsPage) {
 func (state *State) paintAISettings(page *settingsPage) {
 	state.paintAISettingsHead(page)
 	page.groups(func() {
-		state.paintAIDefaultModelCard(page)
-		state.paintAIProviders(page)
-		state.paintAICLIAuth(page)
-		state.paintAIModels(page)
-		state.paintAIBehaviour(page)
-		m, cfg := state.messages.AISettings, &state.ai.cfg
-		page.group(m.Instructions, func() {
-			ui.Column().Pad(18).Gap(10).Children(func() {
-				ui.Wrap(m.InstructionsDesc).FontSize(metrics.FontSizeS).LineHeight(18).Color(state.pal.muted)
-				ui.TextArea(&cfg.instructions, m.Instructions, m.InstructionsPH, ui.WithID(hitAIInstructions)).FillWidth().Height(144)
-				ui.Row().Children(func() {
-					count := utf8.RuneCountInString(cfg.instructions)
-					overLimit := count > agent.MaxInstructionRunes
-					color := state.pal.muted
-					if overLimit {
-						color = state.pal.danger
-					}
-					ui.Text(fmt.Sprintf("%d / %d", count, agent.MaxInstructionRunes)).FontSize(metrics.FontSizeS).Color(color)
-					ui.Spacer()
-					page.button(hitAISaveInstructions, m.FormSave, aiButtonPrimary, overLimit || cfg.instructions == state.ai.settings.instructions)
-				})
+		switch state.settingsSubTab() {
+		case settingsTabAIBehavior:
+			state.paintAIBehaviour(page)
+			state.paintAIInstructions(page)
+			state.paintAIHistory(page)
+		case settingsTabAISafety:
+			state.paintAISafety(page)
+		default:
+			state.paintAIDefaultModelCard(page)
+			state.paintAIProviders(page)
+			state.paintAICLIAuth(page)
+			state.paintAIModels(page)
+		}
+	})
+}
+
+// paintAIInstructions is the group of the user's own instructions to the
+// assistant.
+func (state *State) paintAIInstructions(page *settingsPage) {
+	m, cfg := state.messages.AISettings, &state.ai.cfg
+	page.group(m.Instructions, func() {
+		ui.Column().Pad(18).Gap(10).Children(func() {
+			ui.Wrap(m.InstructionsDesc).FontSize(metrics.FontSizeS).LineHeight(18).Color(state.pal.muted)
+			ui.TextArea(&cfg.instructions, m.Instructions, m.InstructionsPH, ui.WithID(hitAIInstructions)).FillWidth().Height(144)
+			ui.Row().Children(func() {
+				count := utf8.RuneCountInString(cfg.instructions)
+				overLimit := count > agent.MaxInstructionRunes
+				color := state.pal.muted
+				if overLimit {
+					color = state.pal.danger
+				}
+				ui.Text(fmt.Sprintf("%d / %d", count, agent.MaxInstructionRunes)).FontSize(metrics.FontSizeS).Color(color)
+				ui.Spacer()
+				page.button(hitAISaveInstructions, m.FormSave, aiButtonPrimary, overLimit || cfg.instructions == state.ai.settings.instructions)
 			})
 		})
 	})
@@ -842,9 +849,11 @@ func (state *State) bindAIInputFields() {
 	cfg.modelInput.Restrict(modelNameRune, 200)
 	cfg.stepsInput.Restrict(decimalDigit, 3)
 	cfg.mcpPortInput.Restrict(decimalDigit, 5)
+	cfg.agentCmdInput.Restrict(printableLine, 4096)
 	cfg.modelSearchField.Bind(&cfg.modelSearch)
 	cfg.modelField.Bind(&cfg.modelInput)
 	cfg.mcpPortField.Bind(&cfg.mcpPortInput)
+	cfg.agentCmdField.Bind(&cfg.agentCmdInput)
 	// Seed the count before binding, so the first paint shows the stored value
 	// instead of reporting the seed as an edit. An edit already open (a press
 	// before the first paint) keeps what it selected.
@@ -929,9 +938,27 @@ func (state *State) declareAIMCPPortField() ui.Box {
 }
 
 func (state *State) paintAIBehaviour(page *settingsPage) {
+	m := state.messages.AISettings
+	settings := &state.ai.settings
+	page.group(state.messages.SettingsSecChat, func() {
+		lines := settings.contextLines
+		settingsChoiceRow(page, m.ContextLines, m.ContextLinesDesc, &lines, aiContextChoices[:], state.aiContextLabel,
+			func() { state.aiPut("ai.context_lines", strconv.Itoa(lines)) }, nil)
+		text := settings.maxTextBytes >> 20
+		settingsChoiceRow(page, m.AttachmentTextLimit, m.AttachmentTextLimitDesc, &text, aiTextLimitChoices[:], aiTextLimitLabel,
+			func() { state.aiPut("ai.attachment_text_mib", strconv.Itoa(text)) }, nil)
+		// The send key is a plain select over the two keys: it changes how the
+		// message box reads Enter, not what the assistant does.
+		sendKey := settings.sendKey
+		settingsSelectRow(page, m.SendKey, "", &sendKey, settingsAISendKeyChoices[:], state.settingsAISendKeyLabel, nil,
+			func() { state.aiPut("ai.send_key", sendKey.String()) })
+	})
+}
+
+// paintAIHistory is the group of the saved conversations.
+func (state *State) paintAIHistory(page *settingsPage) {
 	pal, m := state.pal, state.messages.AISettings
 	settings := &state.ai.settings
-
 	description, color := m.ClearHistoryDesc, pal.muted
 	switch {
 	case state.ai.run != nil:
@@ -939,7 +966,20 @@ func (state *State) paintAIBehaviour(page *settingsPage) {
 	case state.ai.cfg.clearedDone:
 		description, color = m.ClearHistoryDone, pal.success
 	}
-	page.group(m.BehaviourTitle, func() {
+	page.group(state.messages.SettingsSecHistory, func() {
+		page.aiFrame(settingsRowHeight, m.History, m.HistoryDesc, pal.muted, func() { page.switchSlot(hitAISetHistory, settings.keepHistory, false, m.History) })
+		page.aiFrame(settingsRowHeight, m.ClearHistory, description, color, func() {
+			page.button(hitAISetClearHistory, m.ClearHistory, aiButtonDanger, state.ai.run != nil)
+		})
+	})
+}
+
+// paintAISafety is AI › Permissions & safety: what the assistant may run on
+// its own, and what it is not shown.
+func (state *State) paintAISafety(page *settingsPage) {
+	pal, m := state.pal, state.messages.AISettings
+	settings := &state.ai.settings
+	page.group(state.messages.SettingsSecRun, func() {
 		risk := settings.autoUpTo
 		settingsChoiceRow(page, m.AutoRun, m.AutoRunDesc, &risk, aiRiskChoices[:], state.aiRiskLabel,
 			func() { state.aiPut("ai.auto_up_to", aiRiskSetting(risk)) }, nil)
@@ -951,28 +991,17 @@ func (state *State) paintAIBehaviour(page *settingsPage) {
 				page.button(hitAISetStepsPlus, "+", aiButtonOutline, steps >= aiStepsMax)
 			})
 		})
-		lines := settings.contextLines
 		state.paintAITargetLimit(page)
-		settingsChoiceRow(page, m.ContextLines, m.ContextLinesDesc, &lines, aiContextChoices[:], state.aiContextLabel,
-			func() { state.aiPut("ai.context_lines", strconv.Itoa(lines)) }, nil)
-		text := settings.maxTextBytes >> 20
-		settingsChoiceRow(page, m.AttachmentTextLimit, m.AttachmentTextLimitDesc, &text, aiTextLimitChoices[:], aiTextLimitLabel,
-			func() { state.aiPut("ai.attachment_text_mib", strconv.Itoa(text)) }, nil)
-		// The send key is a plain select over the two keys: it changes how the
-		// message box reads Enter, not what the assistant does.
-		sendKey := settings.sendKey
-		settingsSelectRow(page, m.SendKey, "", &sendKey, settingsAISendKeyChoices[:], state.settingsAISendKeyLabel, nil,
-			func() { state.aiPut("ai.send_key", sendKey.String()) })
-		page.aiFrameFor(hitAISetRedact, settingsRowHeight, m.Redact, m.RedactDesc, pal.muted, func() { page.switchSlot(hitAISetRedact, settings.redact, false, m.Redact) })
-		page.aiFrameFor(hitAISetHistory, settingsRowHeight, m.History, m.HistoryDesc, pal.muted, func() { page.switchSlot(hitAISetHistory, settings.keepHistory, false, m.History) })
-		page.aiFrame(settingsRowHeight, m.ClearHistory, description, color, func() {
-			page.button(hitAISetClearHistory, m.ClearHistory, aiButtonDanger, state.ai.run != nil)
-		})
+	})
+	page.group(state.messages.SettingsSecPrivacy, func() {
+		page.aiFrame(settingsRowHeight, m.Redact, m.RedactDesc, pal.muted, func() { page.switchSlot(hitAISetRedact, settings.redact, false, m.Redact) })
 	})
 }
 
+// paintAIMCP is the MCP page in the order a reader sets external access up:
+// whether it is on, how a client connects, what it may do, what it may reach
+// without Motty open, the HTTP service's details and the agents' activity.
 func (state *State) paintAIMCP(page *settingsPage) {
-
 	pal, m := state.pal, state.messages.AISettings
 	settings := &state.ai.settings
 
@@ -983,35 +1012,100 @@ func (state *State) paintAIMCP(page *settingsPage) {
 			endpoint = url
 		}
 	}
-	ready := state.aiMCPReady()
-	description, color := m.MCPTokenDesc, pal.muted
-	if state.ai.cfg.tokenReset {
-		description, color = m.MCPResetDone, pal.success
+	endpointColor := pal.muted
+	if settings.mcpEnabled && state.ai.mcpError != "" {
+		endpoint = fmt.Sprintf(m.MCPListenFailedFmt, state.ai.mcpError)
+		endpointColor = pal.danger
 	}
+	ready := state.aiMCPReady()
+
+	// The switch is the HTTP service's, and says what it is doing now: off,
+	// running at its address, or why it could not start. The standalone server
+	// a client starts needs no switch here. The status takes the lines it needs.
 	page.group(m.MCPHTTPTitle, func() {
-		ui.Column().Pad(18).Children(func() {
-			ui.Wrap(m.MCPHTTPDescription).FontSize(metrics.FontSizeS).LineHeight(18).Color(pal.muted)
-		})
-		page.aiFrameFor(hitAISetMCPEnabled, settingsRowHeight, m.MCPEnable, m.MCPEnableDesc, pal.muted, func() {
+		status := m.MCPOff
+		if settings.mcpEnabled {
+			status = endpoint
+			if ready {
+				status = fmt.Sprintf(m.MCPRunningFmt, endpoint)
+			}
+		}
+		page.mcpFrame(m.MCPEnable, m.MCPEnableDesc+"\n"+status, endpointColor, func() {
 			page.switchSlot(hitAISetMCPEnabled, settings.mcpEnabled, false, m.MCPEnable)
 		})
-		page.mcpFrame(m.MCPPort, m.MCPPortDesc, pal.muted, func() {
-			state.declareAIMCPPortField()
+	})
+
+	// One client configuration at a time: through the running Motty's HTTP
+	// service, or a server the client starts itself.
+	page.group(m.MCPSecConnect, func() {
+		via := &state.ai.cfg.mcpVia
+		// The long names fit a wide page; a narrow one says only HTTP and stdio.
+		state.mcpViaShort = page.width < 640
+		// Which configuration is shown is a view of this page, not a setting.
+		// What each way means takes as many lines as it needs, under the
+		// choice, rather than the two a row's description is cut to.
+		settingsChoiceRow(page, m.MCPSecConnectVia, "", via, mcpViaChoices[:], state.mcpViaLabel, func() {}, nil)
+		ui.Column().FillWidth().PadSides(0, 18, 12, 18).Children(func() {
+			ui.Wrap(state.mcpViaDescription(*via)).FontSize(metrics.FontSizeS).LineHeight(18).Color(pal.muted)
 		})
+		if *via == mcpViaStdio {
+			page.mcpFrame(m.AgentCommandPath, m.AgentCommandPathDesc, pal.muted, func() {
+				state.declareAIAgentCommandField()
+			})
+			page.separator()
+			state.paintMCPConfigBlock(page, aiMCPConfigView{
+				title: m.MCPConfig, description: m.AgentConfigDesc,
+				client: &state.ai.cfg.agentClient, agent: true,
+				copyID: hitAISetAgentCopy, ready: true,
+				preview: state.aiAgentPreview(),
+				lines:   &state.ai.cfg.agentPreviewLines,
+			})
+			return
+		}
+		state.paintAIMCPConfig(page, endpoint, ready)
+	})
+
+	// The two ways in have their own permissions, side by side so neither is
+	// taken for the other.
+	page.group(m.MCPSecPermissions, func() {
 		mode := settings.mcpMode
 		settingsChoiceRow(page, m.MCPMode, m.MCPModeDesc, &mode, aiMCPModeChoices[:], state.aiMCPModeLabel,
 			func() { state.applyAIMCPMode(mode) }, nil)
 		if settings.mcpMode == gate.ModeAllowAll {
 			page.mcpAccessWarning(m.MCPAllowAllWarning)
 		}
-		endpointColor := pal.muted
-		if settings.mcpEnabled && state.ai.mcpError != "" {
-			endpoint = fmt.Sprintf(m.MCPListenFailedFmt, state.ai.mcpError)
-			endpointColor = pal.danger
+		agentMode := settings.agentMode
+		settingsChoiceRow(page, m.AgentMode, m.AgentModeDesc, &agentMode, aiAgentModeChoices[:], state.aiAgentModeLabel,
+			func() { state.applyAIAgentMode(agentMode) }, nil)
+		if settings.agentMode == gate.ModeAllowAll {
+			page.mcpAccessWarning(m.AgentAllowAllWarning)
 		}
+		page.mcpHostTerminals(ready)
+	})
+
+	page.group(m.MCPSecScope, func() {
+		choices := agentHostModeChoices[:]
+		controlWidth := max(min(float32(300), max(float32(190), page.width*0.40)), settingsChoiceWidth(page, choices, state.agentHostModeLabel))
+		controlWidth = min(controlWidth, max(page.width-60, 0))
+		page.mcpAgentHostsFrame(controlWidth)
+		state.paintAgentTransferRoots(page)
+	})
+
+	page.group(m.MCPSecService, func() {
+		portDescription, portColor := m.MCPPortDesc, pal.muted
+		if state.ai.cfg.mcpPortError {
+			portDescription, portColor = m.MCPPortInvalidRow, pal.danger
+		}
+		page.mcpFrame(m.MCPPort, portDescription, portColor, func() {
+			state.declareAIMCPPortField()
+		})
 		page.mcpFrame(m.MCPEndpoint, endpoint, endpointColor, func() {
 			page.mcpCopyButton(hitAISetMCPCopyURL, m.MCPCopyURL, !ready)
 		})
+		description, color := m.MCPTokenDesc, pal.muted
+		if state.ai.cfg.tokenReset {
+			description, color = m.MCPResetDone, pal.success
+		}
 		page.mcpFrame(m.MCPToken, description, color, func() {
 			// The two token actions do not fit side by side in a narrow page.
 			if page.width < 500 {
@@ -1027,9 +1121,9 @@ func (state *State) paintAIMCP(page *settingsPage) {
 			})
 		})
 		state.paintDesktopMCPTransferRoot(page)
-		state.paintAIMCPConfig(page, endpoint, ready)
 	})
-	state.paintAIAgents(page)
+
+	state.paintAIAgentActivity(page)
 }
 
 func (page *settingsPage) mcpAccessWarning(message string) {
@@ -1051,7 +1145,7 @@ func (state *State) declareAIDialogs() {
 		state.declareAICLILogin()
 	case aiDialogProvider:
 		state.declareAIProviderFormDialog()
-	case aiDialogDelete, aiDialogClear, aiDialogMCPAllowAll, aiDialogAgentAllowAll:
+	case aiDialogDelete, aiDialogClear, aiDialogCLIConfirm, aiDialogMCPAllowAll, aiDialogAgentAllowAll:
 		title, body, action := state.aiConfirmTexts()
 		state.declareAIConfirm(title, body, action)
 	case aiDialogImport:
@@ -1073,6 +1167,8 @@ func (state *State) aiConfirmTexts() (title, body, action string) {
 		return m.DeleteTitle, fmt.Sprintf(m.DeleteBodyFmt, provider.Name), m.DeleteConfirm
 	case aiDialogClear:
 		return m.ClearTitle, m.ClearBody, m.ClearConfirm
+	case aiDialogCLIConfirm:
+		return m.CLIAuthReplaceTitle, m.CLIAuthReplaceBody, m.CLIAuthReplaceConfirm
 	case aiDialogMCPAllowAll:
 		body := m.MCPAllowAllBody
 		if cfg.notice != "" {

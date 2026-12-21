@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -102,20 +104,24 @@ func TestModuleWindowsSettingsPersistReloadResetAndSearch(t *testing.T) {
 		OpenContentWindow: dummyOpen,
 	})
 
-	// Default: every module opens in the main window.
+	// Editors keep their historical standalone default; other modules stay in main.
 	for m := detachableModule(0); m < detachableModuleCount; m++ {
-		if got := state.moduleWindowMode(m); got != moduleModeMain {
-			t.Fatalf("module %d default mode = %v, want moduleModeMain", m, got)
+		want := moduleModeMain
+		if m == moduleDocuments {
+			want = moduleModeWindow
 		}
-		if state.moduleDefaultDetached(m) {
-			t.Fatalf("module %d default detached = true, want false", m)
+		if got := state.moduleWindowMode(m); got != want {
+			t.Fatalf("module %d default mode = %v, want %v", m, got, want)
+		}
+		if got := state.moduleDefaultDetached(m); got != (want == moduleModeWindow) {
+			t.Fatalf("module %d default detached = %v, want %v", m, got, want == moduleModeWindow)
 		}
 	}
 
 	// Configure several modules to open in separate windows and save a frame.
 	state.setModuleWindowMode(moduleSFTPWorkspace, moduleModeWindow)
 	state.setModuleWindowMode(moduleMonitorPanel, moduleModeWindow)
-	state.setModuleWindowMode(moduleDocuments, moduleModeWindow)
+	state.setModuleWindowMode(moduleDocuments, moduleModeMain)
 	state.rememberModuleWindowFrame(moduleMonitorPanel, gfx.Rect{X: 320, Y: 180, Width: 480, Height: 760})
 	state.save()
 
@@ -132,8 +138,8 @@ func TestModuleWindowsSettingsPersistReloadResetAndSearch(t *testing.T) {
 	if !reloaded.moduleDefaultDetached(moduleMonitorPanel) {
 		t.Fatal("reloaded Monitor panel should default to separate window")
 	}
-	if !reloaded.moduleDefaultDetached(moduleDocuments) {
-		t.Fatal("reloaded Documents should default to separate window")
+	if reloaded.moduleDefaultDetached(moduleDocuments) {
+		t.Fatal("reloaded Documents must preserve the main-window override")
 	}
 	if reloaded.moduleDefaultDetached(moduleNotesPanel) {
 		t.Fatal("reloaded Notes panel should stay main window")
@@ -161,13 +167,54 @@ func TestModuleWindowsSettingsPersistReloadResetAndSearch(t *testing.T) {
 		t.Fatalf("settings search index module rows = %d, want %d", foundRows, detachableModuleCount)
 	}
 
-	// Restore General defaults resets all 6 module modes back to main window.
+	// General settings reset restores the editor's standalone default too.
 	state.openSettingsCategory(settingsGeneral)
-	state.restoreSettingsDefaults(settingsGeneral)
+	state.restoreSettingsDefaults(settingsGeneral, settingsTabNone)
 	for m := detachableModule(0); m < detachableModuleCount; m++ {
-		if state.moduleWindowMode(m) != moduleModeMain {
-			t.Fatalf("after restore defaults, module %d mode = %v, want moduleModeMain", m, state.moduleWindowMode(m))
+		want := moduleModeMain
+		if m == moduleDocuments {
+			want = moduleModeWindow
 		}
+		if state.moduleWindowMode(m) != want {
+			t.Fatalf("after restore defaults, module %d mode = %v, want %v", m, state.moduleWindowMode(m), want)
+		}
+	}
+}
+
+func TestDocumentWindowLegacyPreferences(t *testing.T) {
+	for _, test := range []struct {
+		name, saved string
+		want        moduleWindowMode
+	}{
+		{"no module preferences", "null", moduleModeWindow},
+		{"missing editor preference", `{}`, moduleModeWindow},
+		{"empty editor preference", `{"documents":""}`, moduleModeWindow},
+		{"invalid editor preference", `{"documents":"invalid"}`, moduleModeWindow},
+		{"explicit standalone", `{"documents":"window"}`, moduleModeWindow},
+		{"explicit main window", `{"documents":"main"}`, moduleModeMain},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var saved *savedModuleWindows
+			if err := json.Unmarshal([]byte(test.saved), &saved); err != nil {
+				t.Fatal(err)
+			}
+			state := &State{}
+			state.restoreModuleWindows(saved)
+			if got := state.moduleWindowMode(moduleDocuments); got != test.want {
+				t.Fatalf("restored editor mode = %v, want %v", got, test.want)
+			}
+			data, err := json.Marshal(state.savedModuleWindows())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(data, &saved); err != nil {
+				t.Fatal(err)
+			}
+			state.restoreModuleWindows(saved)
+			if got := state.moduleWindowMode(moduleDocuments); got != test.want {
+				t.Fatalf("editor mode after JSON round trip = %v, want %v", got, test.want)
+			}
+		})
 	}
 }
 
@@ -198,13 +245,13 @@ func TestModuleWindowsSettingsHeadlessRenderAndLayout(t *testing.T) {
 	defer session.Close()
 
 	// Scroll to bring the compact Module window behavior row into view (single row, not 6 expanded rows).
-	state.settingsScroll = 420
-	session.Frame()
+	scrollSettingsToRow(t, state, session, state.messages.ModuleWindows.Group)
 	if err := session.Expect("text", state.messages.ModuleWindows.Group); err != nil {
 		t.Fatalf("settings page missing compact row %q: %v", state.messages.ModuleWindows.Group, err)
 	}
-	if err := session.Expect("text", state.messages.ModuleWindows.SummaryAllMain); err != nil {
-		t.Fatalf("settings page missing summary %q: %v", state.messages.ModuleWindows.SummaryAllMain, err)
+	wantSummary := fmt.Sprintf(state.messages.ModuleWindows.SummaryDetachedFmt, 1, int(detachableModuleCount))
+	if err := session.Expect("text", wantSummary); err != nil {
+		t.Fatalf("settings page missing summary %q: %v", wantSummary, err)
 	}
 
 	// Open the modal dialog and verify all 6 detachable modules render inside it.
@@ -219,11 +266,15 @@ func TestModuleWindowsSettingsHeadlessRenderAndLayout(t *testing.T) {
 		}
 	}
 
-	// Toggle a mode, click Reset all, and verify Escape closes the modal.
+	if err := session.Expect("text", state.messages.ModuleWindows.ResetDefaults); err != nil {
+		t.Fatal(err)
+	}
+	// Reset restores both standalone and main-window module defaults.
 	state.setModuleWindowMode(moduleMonitorPanel, moduleModeWindow)
+	state.setModuleWindowMode(moduleDocuments, moduleModeMain)
 	state.click(hitModuleWindowsResetAll, true)
-	if state.moduleWindowMode(moduleMonitorPanel) != moduleModeMain {
-		t.Fatal("reset all button should return all modules to main window")
+	if state.moduleWindowMode(moduleMonitorPanel) != moduleModeMain || state.moduleWindowMode(moduleDocuments) != moduleModeWindow {
+		t.Fatal("restore defaults must return Monitor to main and editors to standalone")
 	}
 	if res := state.Key(gfx.KeyEvent{Key: gfx.KeyEscape}); !res.Handled || state.modal != modalNone {
 		t.Fatalf("Escape should close modalModuleWindows; handled=%v modal=%v", res.Handled, state.modal)
@@ -383,8 +434,12 @@ func TestSidePanelsDragOutFollowActiveSessionAndDockBackToEdge(t *testing.T) {
 			t.Fatal("detached Monitor panel must not occupy main window dock space")
 		}
 
-		// Verify detached Monitor follows active terminal switching (prod-web-01 -> prod-db-02).
-		monWin := state.moduleWindows.panels[sidePanelMonitor]
+		// Verify detached Monitor stays bound to its session (prod-web-01) when switching tabs,
+		// matching Processes and Containers per-session standalone windows.
+		monWin := state.detachedPanelFor(sidePanelMonitor, s1.ID)
+		if monWin == nil {
+			t.Fatal("detached monitor window for s1 not found")
+		}
 		if got := monWin.subtitle(); got != "prod-web-01" {
 			t.Fatalf("detached monitor subtitle = %q, want prod-web-01", got)
 		}
@@ -393,9 +448,15 @@ func TestSidePanelsDragOutFollowActiveSessionAndDockBackToEdge(t *testing.T) {
 		if state.activeSessionID != s2.ID {
 			t.Fatalf("activeSessionID = %d, want %d", state.activeSessionID, s2.ID)
 		}
-		if got := monWin.subtitle(); got != "prod-db-02" {
-			t.Fatalf("detached monitor subtitle after tab switch = %q, want prod-db-02", got)
+		if got := monWin.subtitle(); got != "prod-web-01" {
+			t.Fatalf("detached monitor subtitle after tab switch = %q, want prod-web-01 (bound to s1)", got)
 		}
+		if state.sidePanelDetached(sidePanelMonitor) {
+			t.Fatal("s2 must not appear detached while only s1 has a detached monitor window")
+		}
+		// Switch back to ws1 before painting all 4 detached panels for s1.
+		state.deck.ActivateWorkspace(ws1)
+		state.syncActiveSession()
 
 		// Paint all 4 panels detached to verify zero panics, single unified titlebar (no duplicate inner close/header),
 		// and valid titlebar controls.
@@ -411,7 +472,7 @@ func TestSidePanelsDragOutFollowActiveSessionAndDockBackToEdge(t *testing.T) {
 					t.Fatalf("failed to detach sidePanel %d", panel)
 				}
 			}
-			w := state.moduleWindows.panels[panel]
+			w := state.detachedPanelFor(panel, state.activeSessionID)
 			var c gfx.Canvas
 			w.paint(&c, gfx.Size{Width: 460, Height: 720})
 			if _, ok := c.HitBounds(detachedPanelChipIDs[panel]); !ok {
@@ -435,10 +496,10 @@ func TestSidePanelsDragOutFollowActiveSessionAndDockBackToEdge(t *testing.T) {
 		state.setActiveSection(sectionTerminal)
 		// Verify detached monitor actions still work even when main window switches away from sectionTerminal.
 		state.setActiveSection(sectionHosts)
-		monSession := state.contextSession()
+		monSession, _ := state.sessionByIDPointer(s1.ID)
 		if monSession != nil && monSession.stats != nil {
 			wasPaused := monSession.stats.panel.paused
-			state.moduleWindows.panels[sidePanelMonitor].click(hitMonitorPause)
+			state.detachedPanelFor(sidePanelMonitor, s1.ID).click(hitMonitorPause)
 			if monSession.stats.panel.paused == wasPaused {
 				t.Fatal("clicking pause in detached monitor should work even when main window is on sectionHosts")
 			}
@@ -478,7 +539,7 @@ func TestSidePanelsDragOutFollowActiveSessionAndDockBackToEdge(t *testing.T) {
 
 		// Click dock-back icon on Files, Notes, Assistant through real headless page clicks to verify single-click dock-back.
 		for _, panel := range []sidePanel{sidePanelFiles, sidePanelNotes, sidePanelAssistant} {
-			w := state.moduleWindows.panels[panel]
+			w := state.detachedPanelFor(panel, state.activeSessionID)
 			pView, err := headless.Open(w.config(460, 720, nil), nil, headless.Options{Scale: 1})
 			if err != nil {
 				t.Fatalf("headless.Open panel %d for dock click: %v", panel, err)
@@ -510,8 +571,9 @@ func TestSidePanelsDragOutFollowActiveSessionAndDockBackToEdge(t *testing.T) {
 
 		// Closing a detached panel via OS close button closes the panel rather than forcing dock-back.
 		var monitorNative *remoteNativeWindow
+		wantPrefix := state.moduleLabel(moduleMonitorPanel)
 		for i := len(host.windows) - 1; i >= 0; i-- {
-			if !host.windows[i].done && host.windows[i].config.Title == state.moduleLabel(moduleMonitorPanel) {
+			if !host.windows[i].done && strings.HasPrefix(host.windows[i].config.Title, wantPrefix) {
 				monitorNative = host.windows[i]
 				break
 			}
@@ -529,21 +591,22 @@ func TestSidePanelsDragOutFollowActiveSessionAndDockBackToEdge(t *testing.T) {
 	})
 }
 
-func TestDocumentAndNoteEditorDefaultMainTabDragOutAndChipDockBack(t *testing.T) {
+func TestDocumentAndNoteEditorDefaultWindowDragOutAndChipDockBack(t *testing.T) {
 	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
 		state, _, previews := newModuleWindowTestState(t, application)
 
-		// Add a note and open it with default mode (main window tab).
+		// New notes open in a standalone editor without changing preferences.
 		note := savedNote{ID: "n1", Title: "Runbook", Body: "# Steps\nCheck disk"}
 		state.notes.list = append(state.notes.list, note)
 		state.openNoteWindow("n1")
 		doc := state.fileWindows.documents["note:n1"]
-		if doc == nil || !doc.inMainTab || state.activeSection != sectionDocument {
-			t.Fatalf("default mode should open note in main window tab; doc=%v inMainTab=%v section=%v",
+		if doc == nil || doc.inMainTab || state.fileWindows.window == nil {
+			t.Fatalf("default mode should open note in a standalone window; doc=%v inMainTab=%v section=%v",
 				doc != nil, doc != nil && doc.inMainTab, state.activeSection)
 		}
-		if state.fileWindows.window != nil {
-			t.Fatal("default mode should not open standalone file editor window")
+		state.moveDocumentToTab(doc)
+		if !doc.inMainTab || state.activeSection != sectionDocument || state.fileWindows.window != nil {
+			t.Fatal("docking the default standalone editor should host the note in main")
 		}
 
 		// Drag the main window document tab outside main window -> pops out with ghost preview.
@@ -601,12 +664,11 @@ func TestDocumentAndNoteEditorDefaultMainTabDragOutAndChipDockBack(t *testing.T)
 			t.Fatal("dropping document chip on main window should dock document back to main tab")
 		}
 
-		// Switch default mode to Separate window and open a local file -> opens directly in standalone window.
+		// Files also open directly in a standalone editor with untouched defaults.
 		tmpFile := filepath.Join(t.TempDir(), "hello.txt")
 		if err := os.WriteFile(tmpFile, []byte("hello motty"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		state.setModuleWindowMode(moduleDocuments, moduleModeWindow)
 		_, s1 := addConnectedTestSession(t, state, 201, "local", "127.0.0.1")
 		s1.files = &sftpView{local: true, localOnly: true}
 		state.openFileWindow(s1.files, tmpFile, true)
@@ -795,8 +857,7 @@ func TestDetachedModuleWindowsHeadlessLayoutAndVisualAudit(t *testing.T) {
 			t.Fatalf("headless.Open main: %v", err)
 		}
 		defer mainView.Close()
-		state.settingsScroll = 480
-		mainView.Frame()
+		scrollSettingsToRow(t, state, mainView, state.messages.ModuleWindows.Group)
 		if err := mainView.Expect("text", state.messages.ModuleWindows.Group); err != nil {
 			t.Fatalf("settings missing compact module row: %v", err)
 		}
@@ -859,7 +920,7 @@ func TestDetachedModuleWindowsHeadlessLayoutAndVisualAudit(t *testing.T) {
 			if !state.detachSidePanelAt(panel, nil) {
 				t.Fatalf("failed to detach panel %d", panel)
 			}
-			w := state.moduleWindows.panels[panel]
+			w := state.detachedPanelFor(panel, state.activeSessionID)
 			width, height := w.module.defaultSize()
 			pView, err := headless.Open(w.config(width, height, nil), nil, headless.Options{Scale: 1})
 			if err != nil {
@@ -908,7 +969,7 @@ func TestModuleWindowsReviewRegressions(t *testing.T) {
 		if state.notes.view.pointer.X != 11 || state.notes.view.pointer.Y != 22 || state.notes.view.pointerValid {
 			t.Fatalf("detached notes pointer polluted main notes state: pointer=%v valid=%v", state.notes.view.pointer, state.notes.view.pointerValid)
 		}
-		monWin := state.moduleWindows.panels[sidePanelMonitor]
+		monWin := state.detachedPanelFor(sidePanelMonitor, s1.ID)
 		wasPaused := s1.stats.panel.paused
 		monWin.click(hitMonitorPause)
 		if s1.stats.panel.paused == wasPaused {
@@ -1107,7 +1168,7 @@ func TestDetachedPanelsKeepInputAndDeferredActionsScoped(t *testing.T) {
 		if !state.detachSidePanelAt(sidePanelMonitor, nil) {
 			t.Fatal("failed to detach monitor panel")
 		}
-		monWin := state.moduleWindows.panels[sidePanelMonitor]
+		monWin := state.detachedPanelFor(sidePanelMonitor, s1.ID)
 		if monWin == nil {
 			t.Fatal("detached monitor window was not recorded")
 		}
@@ -1152,7 +1213,7 @@ func TestDetachedPanelsKeepInputAndDeferredActionsScoped(t *testing.T) {
 		if !state.detachSidePanelAt(sidePanelFiles, nil) {
 			t.Fatal("failed to detach files panel")
 		}
-		filesWin := state.moduleWindows.panels[sidePanelFiles]
+		filesWin := state.detachedPanelFor(sidePanelFiles, s1.ID)
 		if filesWin == nil {
 			t.Fatal("detached files window was not recorded")
 		}
@@ -1196,5 +1257,513 @@ func TestDetachedPanelsKeepInputAndDeferredActionsScoped(t *testing.T) {
 		}
 		state.modal = modalNone
 		_ = host
+	})
+}
+
+// scrollSettingsToRow scrolls the settings page until a row of that name is in
+// its view, wherever the page's sections put it.
+func scrollSettingsToRow(t *testing.T, state *State, view *headless.Session, label string) {
+	t.Helper()
+	for offset := float32(0); offset < 6000; offset += 200 {
+		state.settingsScroll = offset
+		state.settings.pageMotion = gfx.Motion{}
+		view.Frame()
+		page := state.settings.declared.scroll.Rect()
+		for _, text := range view.Snapshot().Texts {
+			if text.Value == label && text.Bounds.Y >= page.Y && text.Bounds.Y+text.Bounds.Height <= page.Y+page.Height {
+				return
+			}
+		}
+	}
+	t.Fatalf("the page paints no %q", label)
+}
+
+func TestSFTPDetachedHidesTopTabAndOpensLocalOnEmptyEntry(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+		state, _, _ := newModuleWindowTestState(t, application)
+		viewport := gfx.Size{Width: 1280, Height: 800}
+		paintMain := func() *gfx.Canvas {
+			var canvas gfx.Canvas
+			state.Paint(&canvas, viewport)
+			return &canvas
+		}
+
+		// 1. Default-shown top tab + Window mode: top tab stays visible as an entry
+		// while detached window is closed; clicking it opens the detached window with
+		// Local on the left and immediately hides the main-window top tab in both
+		// horizontal and vertical tab orientations.
+		state.sftpPinnedTab = true
+		state.setModuleWindowMode(moduleSFTPWorkspace, moduleModeWindow)
+		state.chrome.geometry.valid = false
+		if !state.pinnedSFTPTabVisible() {
+			t.Fatal("default-shown pinned SFTP tab should be visible before detaching")
+		}
+		if _, ok := paintMain().HitBounds(hitPinnedSFTP); !ok {
+			t.Fatal("hitPinnedSFTP should be painted before detached window opens")
+		}
+
+		state.Click(hitPinnedSFTP)
+		if !state.sftpWorkspaceDetached() {
+			t.Fatal("clicking pinned SFTP tab in moduleModeWindow did not open detached window")
+		}
+		if state.pinnedSFTPTabVisible() {
+			t.Fatal("pinnedSFTPTabVisible() must be false while detached window is open")
+		}
+		for _, orient := range []tabOrientation{tabsHorizontal, tabsVertical} {
+			state.setTabOrientation(orient)
+			if _, ok := paintMain().HitBounds(hitPinnedSFTP); ok {
+				t.Fatalf("orientation %v: hitPinnedSFTP still painted while detached window is open", orient)
+			}
+		}
+		state.setTabOrientation(tabsHorizontal)
+		w := state.sftpWorkspace
+		if len(w.panes[0].tabs) != 1 || !w.panes[0].tabs[0].isLocal() || len(w.panes[1].tabs) != 0 {
+			t.Fatalf("first detached open should have Local on left + empty right; got left=%d right=%d",
+				len(w.panes[0].tabs), len(w.panes[1].tabs))
+		}
+
+		// Ctrl+Tab skips the hidden top-bar SFTP tab while detached.
+		ws1, s1 := addConnectedTestSession(t, state, 501, "prod-a", "10.0.1.1")
+		s1.conn = &fakeConn{}
+		state.deck.ActivateWorkspace(ws1)
+		state.syncActiveSession()
+		state.setActiveSection(sectionTerminal)
+		if state.cycleWindowTabs(1) && state.activeSection == sectionSFTP {
+			t.Fatal("cycleWindowTabs entered sectionSFTP while detached window was open")
+		}
+
+		// Docking back restores the top-bar tab and switches main window to sectionSFTP.
+		state.dockSFTPWorkspaceToMain(true)
+		if state.sftpWorkspaceDetached() || !state.pinnedSFTPTabVisible() || state.activeSection != sectionSFTP {
+			t.Fatalf("after docking back: detached=%v visible=%v section=%v",
+				state.sftpWorkspaceDetached(), state.pinnedSFTPTabVisible(), state.activeSection)
+		}
+		if _, ok := paintMain().HitBounds(hitPinnedSFTP); !ok {
+			t.Fatal("hitPinnedSFTP missing after docking SFTP workspace back to main")
+		}
+
+		// Closing all sub-tabs in main window leaves workspace empty, and re-entering
+		// from either terminal or host card in window mode opens Local on the left +
+		// target host on the right inside a detached window without occupying top bar.
+		state.sftpPinnedTab = false
+		state.closeAllSFTPTabs()
+		if state.pinnedSFTPCount() != 0 || state.pinnedSFTPTabVisible() {
+			t.Fatalf("after closeAllSFTPTabs: count=%d visible=%v", state.pinnedSFTPCount(), state.pinnedSFTPTabVisible())
+		}
+
+		state.openSFTPWindow(s1)
+		if !state.sftpWorkspaceDetached() {
+			t.Fatal("openSFTPWindow in moduleModeWindow did not open detached window")
+		}
+		if state.pinnedSFTPTabVisible() || state.activeSection == sectionSFTP {
+			t.Fatalf("openSFTPWindow in window mode occupied main top bar: visible=%v section=%v",
+				state.pinnedSFTPTabVisible(), state.activeSection)
+		}
+		if len(w.panes[0].tabs) != 1 || !w.panes[0].tabs[0].isLocal() ||
+			len(w.panes[1].tabs) != 1 || w.panes[1].tabs[0].sourceSessionID != s1.ID {
+			t.Fatalf("re-entering empty workspace via terminal should open Local(L)+Session(R); got left=%d right=%d",
+				len(w.panes[0].tabs), len(w.panes[1].tabs))
+		}
+
+		// Closing the detached window directly keeps top bar hidden when default-shown is off
+		// and workspace was never revealed in main window.
+		win := host.windows[len(host.windows)-1]
+		win.Close()
+		if state.sftpWorkspaceDetached() || state.pinnedSFTPTabVisible() {
+			t.Fatalf("after closing detached window: detached=%v visible=%v", state.sftpWorkspaceDetached(), state.pinnedSFTPTabVisible())
+		}
+
+		// Remove left Local tab while keeping right remote tab (user chose remote-only layout).
+		// Opening a second host via host card must respect window mode AND must NOT force Local back.
+		w.removePaneTab(w.panes[0].tabs[0], false)
+		hostB := Host{ID: 502, CatalogID: "h-502", Label: "prod-b", Protocol: protocolSSH, Address: "10.0.1.2", Port: 22, User: "root"}
+		state.hosts = append(state.hosts, hostB)
+		state.options.Dial = func(sshconn.Config) Connection { return &fakeConn{} }
+		state.openHostSFTPWindow(hostB)
+		if !state.sftpWorkspaceDetached() {
+			t.Fatal("openHostSFTPWindow in moduleModeWindow did not open detached window")
+		}
+		if state.pinnedSFTPTabVisible() || state.activeSection == sectionSFTP {
+			t.Fatalf("openHostSFTPWindow in window mode occupied main top bar: visible=%v section=%v",
+				state.pinnedSFTPTabVisible(), state.activeSection)
+		}
+		if len(w.panes[0].tabs) != 1 || w.panes[0].tabs[0].hostID != hostB.ID || w.panes[0].tabs[0].isLocal() {
+			t.Fatalf("non-empty remote layout should not force Local back; left tabs=%d hostID=%d",
+				len(w.panes[0].tabs), w.panes[0].tabs[0].hostID)
+		}
+
+		// Active transfer confirmation during app close keeps detached window active
+		// instead of switching the main window to a blank sectionSFTP.
+		w.panes[0].tabs[0].view.extracting = true
+		state.setActiveSection(sectionTerminal)
+		if !state.confirmSFTPWindows(func() {}) {
+			t.Fatal("confirmSFTPWindows should block close while detached tab has active work")
+		}
+		if state.activeSection != sectionTerminal || !w.closeConfirm {
+			t.Fatalf("confirmSFTPWindows while detached changed main section=%v closeConfirm=%v", state.activeSection, w.closeConfirm)
+		}
+		w.clearCloseConfirm()
+		w.panes[0].tabs[0].view.extracting = false
+
+		// Closing every sub-tab and re-entering via host card opens Local on left + host on right.
+		for _, tab := range w.allTabs() {
+			w.removePaneTab(tab, false)
+		}
+		// Closing an empty detached window does not prompt for confirmation.
+		emptyAllowCalled := false
+		w.requestDetachedClose(func() { emptyAllowCalled = true })
+		if !emptyAllowCalled || w.closeConfirm {
+			t.Fatalf("empty detached window should close without confirmation: allow=%v confirm=%v", emptyAllowCalled, w.closeConfirm)
+		}
+
+		state.openHostSFTPWindow(hostB)
+		if len(w.panes[0].tabs) != 1 || !w.panes[0].tabs[0].isLocal() ||
+			len(w.panes[1].tabs) != 1 || w.panes[1].tabs[0].hostID != hostB.ID {
+			t.Fatalf("empty re-entry via host card should open Local(L)+Host(R); got left=%d right=%d",
+				len(w.panes[0].tabs), len(w.panes[1].tabs))
+		}
+
+		// Closing a non-empty detached window via its close button prompts for
+		// confirmation; canceling preserves tabs, confirming closes all tabs and allows close.
+		nonEmptyAllow := false
+		w.requestDetachedClose(func() { nonEmptyAllow = true })
+		if !w.closeConfirm || nonEmptyAllow {
+			t.Fatalf("non-empty detached close must ask for confirmation: confirm=%v allow=%v", w.closeConfirm, nonEmptyAllow)
+		}
+		if w.closeConfirmTitle != state.messages.SFTPWindow.CloseWindowTitle {
+			t.Fatalf("detached close confirm title = %q, want %q", w.closeConfirmTitle, state.messages.SFTPWindow.CloseWindowTitle)
+		}
+		w.click(hitSFTPWindowCloseCancel)
+		if w.closeConfirm || w.totalTabCount() != 2 {
+			t.Fatalf("canceling detached close should preserve tabs: confirm=%v count=%d", w.closeConfirm, w.totalTabCount())
+		}
+		w.fileProperties.open = true
+		w.sudoSFTPOpen = true
+		w.requestDetachedClose(func() { nonEmptyAllow = true })
+		w.click(hitSFTPWindowCloseConfirm)
+		if w.closeConfirm || !nonEmptyAllow || w.totalTabCount() != 0 || w.fileProperties.open || w.sudoSFTPOpen {
+			t.Fatalf("confirming detached close should close all tabs and workspace dialogs: confirm=%v allow=%v count=%d props=%v sudo=%v",
+				w.closeConfirm, nonEmptyAllow, w.totalTabCount(), w.fileProperties.open, w.sudoSFTPOpen)
+		}
+	})
+}
+
+func TestPerSessionDetachedMonitorAndFilesWindows(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+		state, _, _ := newModuleWindowTestState(t, application)
+		ws1, _ := addConnectedTestSession(t, state, 701, "prod-web-01", "10.0.1.1")
+		ws2, _ := addConnectedTestSession(t, state, 702, "prod-db-02", "10.0.1.2")
+		s1, ok1 := state.sessionByIDPointer(701)
+		s2, ok2 := state.sessionByIDPointer(702)
+		if !ok1 || !ok2 {
+			t.Fatal("failed to resolve test sessions")
+		}
+
+		s1.conn = &fakeConn{}
+		s1.term = newTerminal(80, 24)
+		s1.term.live = true
+		s1.stats = &remoteStatsView{state: remoteStatsReady}
+		s1.stats.panel.count = 1
+		s1.stats.panel.interval = 2
+		s1.stats.panel.paused = false
+		s1.files = &sftpView{}
+
+		s2.conn = &fakeConn{}
+		s2.term = newTerminal(80, 24)
+		s2.term.live = true
+		s2.stats = &remoteStatsView{state: remoteStatsReady}
+		s2.stats.panel.count = 1
+		s2.stats.panel.interval = 5
+		s2.stats.panel.paused = false
+		s2.files = &sftpView{}
+
+		// Open Monitor & Files on both workspaces.
+		state.deck.ActivateWorkspace(ws1)
+		state.syncActiveSession()
+		state.openMonitor(ws1)
+		state.showFilesPanel(s1)
+
+		state.deck.ActivateWorkspace(ws2)
+		state.syncActiveSession()
+		state.openMonitor(ws2)
+		state.showFilesPanel(s2)
+
+		// 1. Detach Monitor & Files on s1 only: s1's dock frees space while s2 stays docked in main window!
+		state.deck.ActivateWorkspace(ws1)
+		state.syncActiveSession()
+		if !state.detachSidePanelAt(sidePanelMonitor, nil) || !state.detachSidePanelAt(sidePanelFiles, nil) {
+			t.Fatal("failed to detach s1 monitor/files")
+		}
+		mon1 := state.detachedPanelFor(sidePanelMonitor, s1.ID)
+		files1 := state.detachedPanelFor(sidePanelFiles, s1.ID)
+		if mon1 == nil || files1 == nil {
+			t.Fatal("missing detached monitor/files windows for s1")
+		}
+		if mon1.subtitle() != "prod-web-01" || files1.subtitle() != "prod-web-01" {
+			t.Fatalf("s1 subtitles = (%q, %q), want prod-web-01", mon1.subtitle(), files1.subtitle())
+		}
+		if state.workspaceDockPlan(ws1, state.viewport).docked(sidePanelMonitor) {
+			t.Fatal("ws1 should free Monitor dock space while s1 Monitor is detached")
+		}
+		if !state.workspaceDockPlan(ws2, state.viewport).docked(sidePanelMonitor) {
+			t.Fatal("ws2 must keep its own docked Monitor while only s1 Monitor is detached")
+		}
+		if !state.workspaceDockPlan(ws2, state.viewport).docked(sidePanelFiles) {
+			t.Fatal("ws2 must keep its own docked Files panel while only s1 Files is detached")
+		}
+
+		// 2. Switch to ws2 and detach s2's Monitor & Files too -> 4 independent windows coexist!
+		state.deck.ActivateWorkspace(ws2)
+		state.syncActiveSession()
+		if !state.detachSidePanelAt(sidePanelMonitor, nil) || !state.detachSidePanelAt(sidePanelFiles, nil) {
+			t.Fatal("failed to detach s2 monitor/files")
+		}
+		mon2 := state.detachedPanelFor(sidePanelMonitor, s2.ID)
+		files2 := state.detachedPanelFor(sidePanelFiles, s2.ID)
+		if mon2 == nil || files2 == nil || mon2 == mon1 || files2 == files1 {
+			t.Fatal("s2 must get its own independent detached Monitor and Files windows")
+		}
+		if mon1.subtitle() != "prod-web-01" || mon2.subtitle() != "prod-db-02" {
+			t.Fatalf("subtitles drifted: mon1=%q mon2=%q", mon1.subtitle(), mon2.subtitle())
+		}
+
+		// 3. Clicking pause in s1's detached Monitor while ws2 is active mutates ONLY s1, NOT s2!
+		mon1.click(hitMonitorPause)
+		if !s1.stats.panel.paused {
+			t.Fatal("clicking pause on s1 detached monitor did not pause s1")
+		}
+		if s2.stats.panel.paused {
+			t.Fatal("clicking pause on s1 detached monitor polluted s2!")
+		}
+		if state.activeSessionID != s2.ID {
+			t.Fatalf("clicking s1 detached monitor changed activeSessionID to %d, want %d", state.activeSessionID, s2.ID)
+		}
+
+		// 4. Opening interval menu on s1's Monitor does NOT paint on s2's Monitor.
+		mon1.click(hitMonitorInterval)
+		if !state.monitorMenu || state.monitorMenuSession != s1.ID {
+			t.Fatalf("monitorMenu open=%v session=%d, want true/%d", state.monitorMenu, state.monitorMenuSession, s1.ID)
+		}
+		var c2 gfx.Canvas
+		mon2.paint(&c2, gfx.Size{Width: 460, Height: 740})
+		if _, leaked := c2.HitBounds(hitMonitorEvery1); leaked {
+			t.Fatal("s1's monitor interval menu leaked into s2's detached monitor window")
+		}
+		// 4b. Regression: each detached monitor owns its own interval menu;
+		// clicking the interval on s2 opens s2's menu instead of closing s1's,
+		// and a key in s2 neither closes s1's menu nor gets swallowed by it.
+		mon2.click(hitMonitorInterval)
+		if !state.monitorMenu || state.monitorMenuSession != s2.ID {
+			t.Fatalf("clicking interval on s2 while s1 menu open = %v/%d, want true/%d", state.monitorMenu, state.monitorMenuSession, s2.ID)
+		}
+		state.monitorMenu = true
+		state.monitorMenuSession = s1.ID
+		if res := mon2.bodyKey(gfx.KeyEvent{Key: gfx.KeyEscape}); res.Handled || !state.monitorMenu || state.monitorMenuSession != s1.ID {
+			t.Fatalf("key in s2 closed or swallowed s1's monitor menu: handled=%v menu=%v session=%d", res.Handled, state.monitorMenu, state.monitorMenuSession)
+		}
+		state.monitorMenu = false
+
+		// 5. Clicking hitRemoteStats / hitSFTPOpen on ws2 raises s2's detached window instead of closing it!
+		var mon2Native, files2Native *remoteNativeWindow
+		for _, nw := range host.windows {
+			if nw.done {
+				continue
+			}
+			switch nw.config.Title {
+			case state.moduleLabel(moduleMonitorPanel) + " · prod-db-02":
+				mon2Native = nw
+			case state.moduleLabel(moduleFilesPanel) + " · prod-db-02":
+				files2Native = nw
+			}
+		}
+		if mon2Native == nil || files2Native == nil {
+			t.Fatal("missing s2 native monitor/files windows with per-session title")
+		}
+		showsBefore := mon2Native.shows
+		state.click(hitRemoteStats, true)
+		if !state.sidePanelDetachedForSession(sidePanelMonitor, s2.ID) || mon2Native.shows != showsBefore+1 {
+			t.Fatalf("clicking hitRemoteStats with detached monitor should raise it (detached=%v shows=%d->%d)",
+				state.sidePanelDetachedForSession(sidePanelMonitor, s2.ID), showsBefore, mon2Native.shows)
+		}
+		fileShowsBefore := files2Native.shows
+		state.click(hitSFTPOpen, true)
+		if !state.sidePanelDetachedForSession(sidePanelFiles, s2.ID) || files2Native.shows != fileShowsBefore+1 {
+			t.Fatalf("clicking hitSFTPOpen with detached files window should raise it (detached=%v shows=%d->%d)",
+				state.sidePanelDetachedForSession(sidePanelFiles, s2.ID), fileShowsBefore, files2Native.shows)
+		}
+
+		// 6. Docking s1's detached Monitor back while ws2 is active switches to ws1 and docks Monitor on the dropped edge!
+		left := components.DockLeft
+		state.dockDetachedPanelWindow(mon1, &left)
+		if state.sidePanelDetachedForSession(sidePanelMonitor, s1.ID) {
+			t.Fatal("s1 monitor should be docked back")
+		}
+		if !state.sidePanelDetachedForSession(sidePanelMonitor, s2.ID) {
+			t.Fatal("docking s1 monitor must leave s2 monitor detached")
+		}
+		if state.activeSessionID != s1.ID || state.deck.ActiveWorkspace() != ws1 {
+			t.Fatalf("docking s1 monitor back should activate s1/ws1; got session=%d ws=%v", state.activeSessionID, state.deck.ActiveWorkspace())
+		}
+		if state.panelEdge(sidePanelMonitor) != components.DockLeft {
+			t.Fatalf("dock edge = %v, want DockLeft", state.panelEdge(sidePanelMonitor))
+		}
+
+		// 7. Regression: opening SFTP context menu or SFTP dialog in s1's detached Files window
+		// must survive main-window repaints on s2 and must not block main-window scrolling.
+		state.deck.ActivateWorkspace(ws2)
+		state.syncActiveSession()
+		s1.files.dialog = sftpDialogCreateDirectory
+		state.deck.ActivateWorkspace(ws1)
+		state.syncActiveSession()
+		if state.sftpFileDialogOpen() {
+			t.Fatal("detached Files dialog on s1 must not report sftpFileDialogOpen() for the main window")
+		}
+		s1.files.dialog = sftpDialogNone
+		state.deck.ActivateWorkspace(ws2)
+		state.syncActiveSession()
+
+		state.sftpMenu = sftpMenu{open: true, session: s1.ID, at: gfx.Point{X: 80, Y: 90}}
+		var mainCanvas gfx.Canvas
+		state.Paint(&mainCanvas, state.viewport)
+		if !state.sftpMenu.open || state.sftpMenu.session != s1.ID {
+			t.Fatal("main window Paint on ws2 must not clear s1 detached Files context menu")
+		}
+		var files2Canvas gfx.Canvas
+		files2.paint(&files2Canvas, gfx.Size{Width: 460, Height: 740})
+		if !state.sftpMenu.open || state.sftpMenu.session != s1.ID {
+			t.Fatal("painting s2 detached Files window must not clear s1 detached Files context menu")
+		}
+		state.sftpMenu.open = false
+
+		// 8. Regression: Monitor Process Details opened from s2's detached Monitor must not
+		// block main-window keyboard/shortcuts while s1 is active, and must still handle
+		// Escape inside s2's detached Monitor window.
+		state.deck.ActivateWorkspace(ws1)
+		state.syncActiveSession()
+		state.remote.session = s2.ID
+		state.remote.processDetails.open = true
+		state.remote.processDetails.fromMonitor = true
+		if state.monitorProcessDetailsOpen() {
+			t.Fatal("detached Monitor Process Details on s2 must not report open on the main window")
+		}
+		if _, handled := state.remoteProcessDetailsKey(gfx.KeyEvent{Key: gfx.KeyEscape}); handled {
+			t.Fatal("main-window key routing must not swallow keys for s2's detached Monitor Process Details")
+		}
+		if res := mon2.bodyKey(gfx.KeyEvent{Key: gfx.KeyEscape}); !res.Handled || state.remote.processDetails.open {
+			t.Fatalf("Escape in s2's detached Monitor must close its Process Details (handled=%v open=%v)", res.Handled, state.remote.processDetails.open)
+		}
+
+		// 9. Regression: pressing Escape in s1's detached Files window while ws2 has a docked Files
+		// panel closes ONLY s1's detached Files window and preserves ws2's docked Files panel.
+		state.dockDetachedPanelWindow(files2, nil) // ws2 active & docked Files open
+		if !state.filesPanelShown() || state.sidePanelDetachedForSession(sidePanelFiles, s2.ID) {
+			t.Fatal("expected ws2 Files panel to be docked in main window")
+		}
+		files1.bodyKey(gfx.KeyEvent{Key: gfx.KeyEscape})
+		if state.sidePanelDetachedForSession(sidePanelFiles, s1.ID) {
+			t.Fatal("Escape in s1 detached Files window should close s1 detached Files window")
+		}
+		if !state.filesPanelShown() {
+			t.Fatal("Escape in s1 detached Files window must not close ws2's docked Files panel")
+		}
+		// Re-detach s1 Files for step 10+ checks and refresh handle.
+		state.detachSidePanelForSessionAt(sidePanelFiles, s1.ID, nil)
+		files1 = state.detachedPanelFor(sidePanelFiles, s1.ID)
+		if files1 == nil {
+			t.Fatal("failed to re-detach s1 Files window")
+		}
+
+		// 10. Regression: file drop over s1 detached Files titlebar must not leak to main-window terminalDrop.
+		state.terminalDrop = terminalDrop{}
+		files1.fileDrop(gfx.FileDropEvent{Phase: gfx.FileDropOver, X: 20, Y: 10})
+		if state.terminalDrop.session != 0 {
+			t.Fatalf("detached Files drag over titlebar leaked to main terminalDrop: %+v", state.terminalDrop)
+		}
+
+		// 11. Regression (P1): Painting detached Monitor & Files windows for s1 while ws2 is active
+		// with docked Monitor/Files must execute draw callbacks inside s1's detached context without
+		// clobbering main-window monitorRect / contextPanelMode / chrome.sftpPanel.
+		state.deck.ActivateWorkspace(ws2)
+		state.syncActiveSession()
+		s2.files.path = "/srv/s2"
+		s1.files.path = "/srv/s1"
+		var mainPaint gfx.Canvas
+		state.Paint(&mainPaint, state.viewport)
+		savedMainMonitorRect := state.monitorRect
+		savedMainContextMode := state.contextPanelMode
+		savedMainSFTPView := state.chrome.sftpPanel.view
+
+		var files1Paint gfx.Canvas
+		files1.paint(&files1Paint, gfx.Size{Width: 460, Height: 740})
+		if state.contextPanelMode != savedMainContextMode {
+			t.Fatalf("detached Files paint clobbered main contextPanelMode: got %v, want %v", state.contextPanelMode, savedMainContextMode)
+		}
+		if state.chrome.sftpPanel.view != savedMainSFTPView {
+			t.Fatal("detached Files paint clobbered main chrome.sftpPanel.view")
+		}
+		if files1.sftpPanel.view != s1.files {
+			t.Fatal("detached Files paint did not record s1's view into files1.sftpPanel scratch")
+		}
+
+		var mon2Paint gfx.Canvas
+		mon2.paint(&mon2Paint, gfx.Size{Width: 460, Height: 740})
+		if state.monitorRect != savedMainMonitorRect {
+			t.Fatalf("detached Monitor paint clobbered main monitorRect: got %+v, want %+v", state.monitorRect, savedMainMonitorRect)
+		}
+		if mon2.bodyRect.Height <= 0 {
+			t.Fatalf("detached Monitor paint did not record bodyRect: %+v", mon2.bodyRect)
+		}
+
+		// 12. Regression: closeMonitor on ws1 must not clear s2's open monitorMenu or process details.
+		state.deck.ActivateWorkspace(ws1)
+		state.syncActiveSession()
+		state.monitorMenu = true
+		state.monitorMenuSession = s2.ID
+		state.remote.session = s2.ID
+		state.remote.processDetails.open = true
+		state.remote.processDetails.fromMonitor = true
+		state.closeMonitor()
+		if !state.monitorMenu || state.monitorMenuSession != s2.ID {
+			t.Fatal("closeMonitor on s1 must not dismiss s2's monitorMenu")
+		}
+		if !state.remote.processDetails.open {
+			t.Fatal("closeMonitor on s1 must not dismiss s2's monitor process details")
+		}
+		state.monitorMenu = false
+		state.closeRemoteProcessDetails()
+
+		// 12b. Regression: a Files context menu of a docked panel closes when
+		// the main window switches to another session; only a detached Files
+		// window keeps its menu open across the switch.
+		state.sftpMenu = sftpMenu{open: true, session: s2.ID, at: gfx.Point{X: 80, Y: 90}}
+		var switchedCanvas gfx.Canvas
+		state.Paint(&switchedCanvas, state.viewport)
+		if state.sftpMenu.open {
+			t.Fatal("SFTP menu of a docked Files panel stayed open after the main window switched sessions")
+		}
+
+		// 13. Closing s2's session closes s2's detached Monitor & Files windows, leaving s1's detached Files window alive!
+		state.detachSidePanelForSessionAt(sidePanelFiles, s2.ID, nil)
+		state.closeSession(s2.ID)
+		if state.sidePanelDetachedForSession(sidePanelMonitor, s2.ID) || state.sidePanelDetachedForSession(sidePanelFiles, s2.ID) {
+			t.Fatal("closing s2 must close all detached panels bound to s2")
+		}
+		if !state.sidePanelDetachedForSession(sidePanelFiles, s1.ID) {
+			t.Fatal("closing s2 must keep s1's detached Files window open")
+		}
+
+		// 14. Regression: closeTerminalOnlyPanels closes detached windows and clears background MonitorOpen/stats.
+		state.openMonitor(ws1)
+		state.detachSidePanelForSessionAt(sidePanelMonitor, s1.ID, nil)
+		state.closeTerminalOnlyPanels()
+		if state.sidePanelDetachedForSession(sidePanelMonitor, s1.ID) || state.sidePanelDetachedForSession(sidePanelFiles, s1.ID) {
+			t.Fatal("closeTerminalOnlyPanels must close all per-session detached windows")
+		}
+		if ctx, ok := state.deck.Context(ws1); ok && (ctx.MonitorOpen || ctx.Open) {
+			t.Fatalf("closeTerminalOnlyPanels left ws1 context flags open: MonitorOpen=%v Open=%v", ctx.MonitorOpen, ctx.Open)
+		}
+		if s1.stats != nil {
+			t.Fatal("closeTerminalOnlyPanels must stop remote stats for closed detached Monitor")
+		}
 	})
 }

@@ -37,6 +37,21 @@ func (s *nullSink) Bell()                                      {}
 func (s *nullSink) ServerText(string)                          {}
 func (s *nullSink) Flush()                                     {}
 func (s *nullSink) Cursor(int, int, int, int, []byte)          {}
+func (s *nullSink) Screens(screens []Screen) {
+	for _, screen := range screens {
+		if screen.Width <= 0 || screen.Height <= 0 {
+			s.t.Fatalf("a %dx%d screen", screen.Width, screen.Height)
+		}
+		s.inside(screen.X, screen.Y, screen.Width, screen.Height)
+	}
+}
+func (s *nullSink) DisplayInfo(info DisplayInfo) {
+	for _, display := range info.Displays {
+		if display.Width <= 0 || display.Height <= 0 {
+			s.t.Fatalf("a %dx%d display", display.Width, display.Height)
+		}
+	}
+}
 
 type discardConn struct{ net.Conn }
 

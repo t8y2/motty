@@ -47,7 +47,11 @@ type fileWindowManager struct {
 	pendingOrigin *gfx.Point
 }
 type fileDocumentEvent struct {
-	document                     *fileDocument
+	document *fileDocument
+	// worker is the worker that answered, when the answer came from one. A
+	// document whose worker was replaced while the answer was in flight ignores
+	// it: the new worker is asked again, and its answer is the live one.
+	worker                       *sftpclient.Worker
 	data                         []byte
 	image                        *filecontent.Image
 	decoded                      filecontent.Text
@@ -115,9 +119,16 @@ type fileDocument struct {
 	origin                  *sftpWindow
 	originTab               *sftpPaneTab
 	view                    *sftpView
-	ui                      fileDocumentUI
-	markdown                fileMarkdownState
-	comparison              fileComparison
+	// hostEncoding is the remote charset of the host this document was opened
+	// from, mapped to an encoding the file window can decode; empty is local
+	// or unknown. It seeds the first decode until the user picks one.
+	hostEncoding string
+	// openingStatus is the panel status shown while the first read is on its
+	// way: the window opens only once the file has arrived.
+	openingStatus string
+	ui            fileDocumentUI
+	markdown      fileMarkdownState
+	comparison    fileComparison
 }
 
 func (state *State) postFileEvent(event fileDocumentEvent) {
@@ -134,6 +145,20 @@ func (state *State) postFileEvent(event fileDocumentEvent) {
 	if state.options.Invalidate != nil {
 		state.options.Invalidate()
 	}
+}
+
+// fileDocumentContainer names the container a view shows, empty for the host.
+func (state *State) fileDocumentContainer(view *sftpView, session *Session) (string, string) {
+	if view == nil || !view.container {
+		return "", ""
+	}
+	if view.paneTab != nil && view.paneTab.container != nil {
+		return view.paneTab.container.id, view.paneTab.container.name
+	}
+	if session != nil && session.files == view && session.filesContainer != nil {
+		return session.filesContainer.id, session.filesContainer.name
+	}
+	return view.transferServer, view.transferServer
 }
 
 func (state *State) openFileWindow(view *sftpView, location string, local bool) {
@@ -162,6 +187,10 @@ func (state *State) openFileWindow(view *sftpView, location string, local bool) 
 	if view.paneTab != nil {
 		key = fmt.Sprintf("tab:%d:%t:%s", view.paneTab.id, local, location)
 	}
+	containerID, containerName := state.fileDocumentContainer(view, session)
+	if containerID != "" {
+		key = "container:" + containerID + ":" + key
+	}
 	if existing := state.fileWindows.documents[key]; existing != nil {
 		if existing.inMainTab {
 			state.activateDocumentTab(existing.tabID)
@@ -179,16 +208,23 @@ func (state *State) openFileWindow(view *sftpView, location string, local bool) 
 	}
 	name := view.displayFilename(path.Base(location))
 	source := session.Title + " · " + session.Address
+	if containerName != "" {
+		source = session.Title + " · " + containerName + " · " + location
+	}
 	if local {
 		name = filepath.Base(location)
 		source = state.messages.FileWindow.Local
 	}
 	d := &fileDocument{owner: state, cacheKey: key, location: location, name: name, source: source, local: local, view: view, previewMB: state.filePreviewMB, status: state.messages.FileWindow.Loading}
+	if !local {
+		d.hostEncoding = fileEncodingForHost(session.host.Encoding)
+	}
 	d.origin = view.detached
 	d.originTab = view.paneTab
 	state.fileWindows.documents[key] = d
 	state.fileWindows.pending = key
 	if local {
+		d.beginOpening()
 		go func() {
 			data, err := readLocalDocument(location, d.previewLimitBytes())
 			event := decodeFileEvent(d, data, err)
@@ -206,6 +242,46 @@ func (state *State) openFileWindow(view *sftpView, location string, local bool) 
 		delete(state.fileWindows.documents, key)
 		d.worker.Close()
 		state.fileOpenNotice(view.detached, state.messages.FileWindow.CannotOpen, state.messages.SFTPUnavailable, components.ToastError)
+		return
+	}
+	d.beginOpening()
+}
+
+// beginOpening tells the panel the file is being read, as opening it in an
+// external editor does.
+func (d *fileDocument) beginOpening() {
+	d.openingStatus = fmt.Sprintf(d.owner.messages.SFTPEditOpeningFmt, d.name)
+	d.view.status = d.openingStatus
+	d.view.errorText = ""
+}
+
+// endOpening takes that status away once the read has answered, unless the
+// panel has said something else since.
+func (d *fileDocument) endOpening() {
+	if d.openingStatus != "" && d.view != nil && d.view.status == d.openingStatus {
+		d.view.status = ""
+	}
+	d.openingStatus = ""
+}
+
+// sftpOpeningDocument reports whether a file view is still reading a file it
+// asked the file window to open.
+func (state *State) sftpOpeningDocument(view *sftpView) bool {
+	for _, d := range state.fileWindows.documents {
+		if d.view == view && d.openingStatus != "" && !d.closed {
+			return true
+		}
+	}
+	return false
+}
+
+// cancelSFTPDocumentOpen stops the reads a file view started for the file
+// window; nothing opens when they would have answered.
+func (state *State) cancelSFTPDocumentOpen(view *sftpView) {
+	for _, d := range state.fileWindows.documents {
+		if d.view == view && d.openingStatus != "" && !d.closed {
+			state.fileWindows.forgetDocument(d)
+		}
 	}
 }
 
@@ -215,24 +291,51 @@ func (d *fileDocument) openRemoteWorker(open func() (sftpclient.Remote, error)) 
 	go func() {
 		for result := range worker.Results() {
 			if result.Operation == sftpclient.OperationOpenDocument {
-				d.owner.postFileEvent(decodeFileEvent(d, result.Data, result.Err))
+				event := decodeFileEvent(d, result.Data, result.Err)
+				event.worker = worker
+				d.owner.postFileEvent(event)
 			}
 			if result.Operation == sftpclient.OperationSaveDocument {
-				d.owner.postFileEvent(fileDocumentEvent{document: d, data: result.Data, err: result.Err, saved: true})
+				d.owner.postFileEvent(fileDocumentEvent{document: d, worker: worker, data: result.Data, err: result.Err, saved: true})
 			}
 			if result.Operation == sftpclient.OperationReadDocument {
-				d.owner.postFileEvent(fileDocumentEvent{document: d, data: result.Data, err: result.Err, compared: true})
+				d.owner.postFileEvent(fileDocumentEvent{document: d, worker: worker, data: result.Data, err: result.Err, compared: true})
 			}
 		}
 	}()
 }
 
+// resetDocumentWorker points document at the worker open makes, and stops it
+// waiting for answers the old worker will not give: the old worker's events are
+// dropped, so a read it owed is asked of the new one, and a close the user asked
+// for while it was busy goes on.
+func (state *State) resetDocumentWorker(document *fileDocument, open func() (sftpclient.Remote, error)) {
+	wasBusy := document.busy
+	if document.worker != nil {
+		document.worker.Close()
+	}
+	document.openRemoteWorker(open)
+	document.busy = false
+	document.saveInFlight = false
+	document.comparison.loading = false
+	// A comparison upload the old worker was writing will not report back, so the
+	// comparison stops saying it is saving; its upload can be asked for again.
+	document.comparison.saving = false
+	if !document.ready {
+		document.reload()
+	} else if wasBusy {
+		document.status = ""
+	}
+	if wasBusy {
+		document.resumePendingClose()
+	}
+}
+
 func (state *State) forgetSFTPDocumentAccess(view *sftpView) {
+	message := state.messages.SFTPUnavailable
 	for _, document := range state.fileWindows.documents {
 		if document.view == view && !document.local && !document.closed && document.worker != nil {
-			document.worker.Close()
-			message := state.messages.SFTPUnavailable
-			document.openRemoteWorker(func() (sftpclient.Remote, error) { return nil, errors.New(message) })
+			state.resetDocumentWorker(document, func() (sftpclient.Remote, error) { return nil, errors.New(message) })
 		}
 	}
 }
@@ -256,7 +359,34 @@ func decodeFileEvent(document *fileDocument, data []byte, err error) fileDocumen
 		return event
 	}
 	event.decoded, event.err = filecontent.Decode(data, "", document.previewLimitBytes())
+	if errors.Is(event.err, filecontent.ErrChooseEncoding) && document.hostEncoding != "" {
+		// The host's remote charset is a better guess than asking the user:
+		// a GBK host's files are in GBK. A decode that still fails keeps the
+		// original error, so the manual choice is offered as before.
+		if decoded, err := filecontent.Decode(data, document.hostEncoding, document.previewLimitBytes()); err == nil {
+			event.decoded, event.err = decoded, nil
+		}
+	}
 	return event
+}
+
+// fileEncodingForHost maps a host's remote charset to an encoding the file
+// window can decode. GB2312 shares GBK's codec; UTF-8 is automatic already.
+// A charset the file window cannot decode returns "", leaving its files to the
+// automatic detection and the manual choice.
+func fileEncodingForHost(name string) string {
+	if name == "" || name == "UTF-8" {
+		return ""
+	}
+	if name == "GB2312" {
+		return "GBK"
+	}
+	for _, candidate := range filecontent.Encodings {
+		if candidate == name {
+			return name
+		}
+	}
+	return ""
 }
 
 func (state *State) pumpFileWindows() {
@@ -271,11 +401,18 @@ func (state *State) pumpFileWindows() {
 		if state.closed || d.closed {
 			continue
 		}
+		if event.worker != nil && event.worker != d.worker {
+			// The answer belongs to a worker the document no longer uses, as one
+			// a container view left behind when it was reopened. Applying it would
+			// report an old connection's result over the live one.
+			continue
+		}
 		if event.saved || event.reinterpret || event.compared || event.diffTick || event.diffReady {
 			d.apply(event)
 			d.invalidateWindows()
 			continue
 		}
+		d.endOpening()
 		// Reload keeps an explicitly selected BOM-less encoding. A server-side
 		// BOM is authoritative; undecodable replacement bytes require a new choice.
 		if (d.window != nil || d.inMainTab) && d.image == nil && event.image == nil && d.format.Encoding != "" && !event.decoded.Format.BOM && (event.err == nil || errors.Is(event.err, filecontent.ErrChooseEncoding)) {
@@ -634,6 +771,7 @@ func (d *fileDocument) dispose() {
 		return
 	}
 	d.closed = true
+	d.endOpening()
 	if d.note != nil {
 		n := &d.note.content
 		n.captureNoteSelection()

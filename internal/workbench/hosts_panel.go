@@ -237,7 +237,7 @@ func (state *State) hostsPanelFns() *hostsPanel {
 func (state *State) rebuildHostsPanelRows() {
 	panel := &state.hostsPanel
 	panel.stale = false
-	panel.groups.setQuery(panel.search.Text(), panel.kind)
+	panel.groups.setQuery(panel.search.Text(), panel.kind, "")
 	panel.hosts = panel.hosts[:0]
 	for index, host := range state.hosts {
 		if panel.groups.matches(host) {
@@ -447,7 +447,7 @@ func (state *State) hostsPanelDeclareRow(i int) {
 	if entry.Kind == hostTreeGroup {
 		group := state.hostGroups[entry.GroupIndex]
 		label := group.Label
-		if group.Name == "" {
+		if hostGroupIsBucket(group.Name) {
 			label = state.messages.HostGroupDefault
 		}
 		ui.Row().Fill().Gap(6).Items(ui.Center).Children(func() {
@@ -604,8 +604,8 @@ func (state *State) declareHostsPanelBodyAtDock(floating bool) {
 			if input.Changed() {
 				panel.stale = true
 			}
-			if input.Submitted() && len(panel.rows) > 0 {
-				ui.Canvas().RequestFocus(panel.tree.RowID(0))
+			if input.Submitted() {
+				state.submitHostsPanelSearch(ui.Canvas())
 			}
 		})
 		ui.Row().Height(hostsPanelSearch).Shrink(0).FillWidth().PadSides(0, hostsPanelSidePad, 6, hostsPanelSidePad).Gap(2).Items(ui.Center).Children(func() {
@@ -670,9 +670,8 @@ func (state *State) declareHostsPanelBody(panel *hostsPanel) {
 
 // hostsPanelChanges applies what the user did to the tree in this declaration:
 // a chevron or a click on a group opens or closes it, and a click on a host
-// selects it. Connecting is a double click or Enter, handled with the pointer
-// and the keys, so a stray click never starts a connection. The changes that
-// rearrange the rows run after the paint that declared them.
+// selects it and visits its open terminal. Only a double click or Enter starts
+// a connection. Changes to the active pane or the rows wait until after paint.
 func (state *State) hostsPanelChanges(panel *hostsPanel) {
 	if i, ok := panel.tree.Toggled(); ok {
 		if entry, found := state.hostsPanelEntry(i); found && entry.Kind == hostTreeGroup {
@@ -686,12 +685,35 @@ func (state *State) hostsPanelChanges(panel *hostsPanel) {
 				group := entry.GroupIndex
 				ui.After(func() { state.toggleHostsPanelGroup(group) })
 			} else {
-				panel.chooseOne(state.hosts[entry.HostIndex].ID)
+				hostID := state.hosts[entry.HostIndex].ID
+				panel.chooseOne(hostID)
+				ui.After(func() { state.focusHostsPanelTerminal(hostID) })
 			}
 		}
 	}
 	if move, ok := panel.tree.Dropped(); ok {
 		state.hostsPanelDrop(panel, move)
+	}
+}
+
+// A single click only visits an existing shell. Keep the current pane when
+// several terminals belong to the same saved host, even with reuse turned off.
+func (state *State) focusHostsPanelTerminal(hostID uint32) {
+	if !state.hostsPanelLive() {
+		return
+	}
+	var target uint32
+	for i := range state.sessions {
+		session := &state.sessions[i]
+		if session.HostID != hostID || session.containerCommand != "" || session.term == nil || session.term.shell == nil || session.term.ended {
+			continue
+		}
+		if target == 0 || session.ID == state.activeSessionID {
+			target = session.ID
+		}
+	}
+	if target != 0 && state.ActivatePane(target) {
+		state.pendingFocus = state.activeTerminalFocusHit()
 	}
 }
 
@@ -878,6 +900,43 @@ func (state *State) connectHostsPanelHost(host Host) gfx.EventResult {
 	return gfx.EventResult{Handled: true, Repaint: true, Focus: state.activeTerminalFocusHit()}
 }
 
+// hostsPanelQueryConnects reports whether the text in the session manager's
+// search box asks to connect rather than to filter: a saved host spelled out by
+// its exact label or address, or a network target the text spells out, such as
+// "ssh user@host" or "telnet host" (see looksLikeConnectionTarget). A plain
+// search word stays a filter.
+func (state *State) hostsPanelQueryConnects(query string) bool {
+	for _, host := range state.hosts {
+		if strings.EqualFold(host.Label, query) || strings.EqualFold(host.Address, query) {
+			return true
+		}
+	}
+	parsed, err := parseConnection(query)
+	return err == nil && looksLikeConnectionTarget(query, parsed)
+}
+
+// submitHostsPanelSearch acts on Enter in the session manager's search box. A
+// typed connection target opens a session the way the hosts page's search box
+// opens it; any other text, and an empty box, leaves the keyboard on the first
+// host row so Enter again connects the row. The panel's connection-type filter
+// bounds what a target may open; its search text narrows the tree, not the
+// scope, as the hosts page's protocol filter leaves its text search out.
+func (state *State) submitHostsPanelSearch(canvas *gfx.Canvas) {
+	panel := &state.hostsPanel
+	query := strings.TrimSpace(panel.search.Text())
+	if query != "" && state.hostsPanelQueryConnects(query) {
+		kind := panel.kind
+		ui.After(func() {
+			state.pendingWorkspace, state.pendingPane = 0, 0
+			state.connectQuery(query, kind, func(host Host) bool { return kind.matches(host) }, "")
+		})
+		return
+	}
+	if len(panel.rows) > 0 {
+		canvas.RequestFocus(panel.tree.RowID(0))
+	}
+}
+
 // hostsPanelPointer sizes the panel by its divider, connects a host on a double
 // click and opens its menu on a secondary press. Only a double click connects:
 // the panel stays beside the new tab, so the third press of a triple click lands
@@ -924,7 +983,7 @@ func (state *State) hostsPanelPointer(event gfx.PointerEvent) (gfx.EventResult, 
 	// top level. A press with any other target belongs to a control, a row, or
 	// an open menu's backdrop: the backdrop's own handler must dismiss that menu
 	// first, and the runtime delivers the press again to the row underneath.
-	if event.Button == gfx.PointerButtonSecondary && (event.Target.IsZero() || event.Target == hitFloatingHostsSurface) && pointInRect(event.X, event.Y, panel.bounds) {
+	if event.Button == gfx.PointerButtonSecondary && !event.OnSurface && (event.Target.IsZero() || event.Target == hitFloatingHostsSurface) && pointInRect(event.X, event.Y, panel.bounds) {
 		state.openHostBlankMenu(at)
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}

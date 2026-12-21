@@ -74,7 +74,7 @@ func (state *State) sftpPathShortcut(target gfx.ID) (gfx.EventResult, bool) {
 		local.Scope() != hitSFTPBreadcrumbList && !session.files.active().onListSurface(local) {
 		return gfx.EventResult{}, false
 	}
-	context, ok := state.deck.Context(state.deck.ActiveWorkspace())
+	context, ok := state.deck.Context(state.activePanelWorkspace())
 	if !ok || !context.Open || context.Kind != layoutcore.ContextSFTP || session.files.editPath != "" || session.files.dialogOpen() || !session.files.local && session.files.busy {
 		return gfx.EventResult{}, false
 	}
@@ -126,9 +126,18 @@ func (state *State) sftpPathKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	return gfx.EventResult{Handled: true, Repaint: true}, true
 }
 
+// A copied path can be wrapped in quotes (e.g. Windows Copy as path).
+// Strip just the matching pair. Backslashes and spaces are path characters.
+func unquoteSFTPPath(input string) string {
+	if len(input) >= 2 && (input[0] == '"' || input[0] == '\'') && input[len(input)-1] == input[0] {
+		return input[1 : len(input)-1]
+	}
+	return input
+}
+
 func (state *State) submitSFTPPath(view *sftpView) {
 	folder := view.active()
-	destination := folder.pathInput().String()
+	destination := unquoteSFTPPath(folder.pathInput().String())
 	view.errorText = ""
 	if destination == "" {
 		state.fileOpenNotice(view.detached, state.messages.Tools.FilesPathErrorTitle, state.messages.Tools.FilesPathRequired, components.ToastError)

@@ -785,13 +785,16 @@ func (m *fileWindowManager) declareDocumentTabRows(activeDocument *fileDocument,
 			})
 		}
 		row.Children(func() {
-			ui.Row().Size(20, 20).Shrink(0).Center().MarginSides(0, 7, 0, 0).Children(func() {
-				if d.busy {
-					ui.Spinner().Size(14, 14)
-				} else {
-					ui.Icon(icon).Size(14, 14).Color(foreground)
-				}
-			})
+			// Progress remains visible even when the document's owner hides icons.
+			if d.busy || !d.owner.tabIconsHidden {
+				ui.Row().Size(20, 20).Shrink(0).Center().MarginSides(0, 7, 0, 0).Children(func() {
+					if d.busy {
+						ui.Spinner().Size(14, 14)
+					} else {
+						ui.Icon(icon).Size(14, 14).Color(foreground)
+					}
+				})
+			}
 			ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(20).Ellipsis()
 			ui.Spacer()
 			if !active && !hovered {

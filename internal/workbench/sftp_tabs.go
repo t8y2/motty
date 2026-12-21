@@ -18,15 +18,43 @@ func (state *State) sftpManagersAvailable() bool {
 }
 
 // pinnedSFTPTabVisible reports whether the top-bar File transfer tab is shown.
-// With "Show file transfer tab by default" on it is shown until the user closes
-// it; with it off the tab stays out of the bar until the user enters the
-// workspace from a session, host or the command palette, and hides again once
-// all sub-tabs close.
+// While the workspace is hosted in a detached window, the top-bar tab is hidden
+// so it does not occupy space in the main window. Otherwise, with "Show file
+// transfer tab by default" on it is shown until closed in this window; with it
+// off the tab stays out of the bar until entered in the main window and hides
+// again once all sub-tabs close.
 func (state *State) pinnedSFTPTabVisible() bool {
-	if !state.sftpManagersAvailable() || state.sftpPinnedTabDismissed {
+	if !state.sftpManagersAvailable() || state.sftpPinnedTabDismissed || state.sftpWorkspaceDetached() {
 		return false
 	}
 	return state.sftpPinnedTab || state.sftpPinnedTabRevealed && state.pinnedSFTPCount() > 0
+}
+
+// fileTransferCause names what is asking for the File transfer workspace.
+type fileTransferCause uint8
+
+const (
+	// fileTransferAfterTabClose is a closed tab: the page behind it takes the
+	// front, and the pinned File transfer tab only stays in the window bar.
+	fileTransferAfterTabClose fileTransferCause = iota
+	// fileTransferByUser is the user asking for the workspace from a session,
+	// host, toolbar, command palette or the pinned tab itself.
+	fileTransferByUser
+)
+
+// shouldOpenFileTransferWindow reports whether the File transfer workspace
+// should be opened in its standalone window. Closing a tab never opens it, even
+// with "Show file transfer tab by default" on and the last tab gone: pinning
+// keeps a tab in the bar, it is not a request to pop the workspace out (#3510).
+// Only a user request opens the window, and one already open is presented by
+// the caller rather than opened a second time.
+func shouldOpenFileTransferWindow(pinnedDefault bool, remainingTabs int, windowOpen bool, cause fileTransferCause) bool {
+	if cause == fileTransferAfterTabClose {
+		// Neither the setting nor tabs still open make a close a window request;
+		// with tabs left the neighbour takes over, and the pinned tab stays put.
+		return false
+	}
+	return !windowOpen
 }
 
 // pinnedSFTPClosable reports whether the top-bar File transfer tab offers its
@@ -89,6 +117,38 @@ func (state *State) confirmCloseAllSFTPTabs() {
 	})
 }
 
+// closeAllPaneTabs closes workspace-level dialogs/popovers and removes every
+// open sub-tab across both panes, removing inactive tabs first so intermediate
+// removals do not wake a pendingConnect tab that is also being closed.
+func (w *sftpWindow) closeAllPaneTabs() {
+	if w == nil || w.closed {
+		return
+	}
+	w.clearCloseConfirm()
+	w.fileProperties.close()
+	w.clearPendingSudoSFTP()
+	w.clearTransientUI()
+	var activeTabs []*sftpPaneTab
+	for side := range 2 {
+		activeID := w.panes[side].activeTabID
+		for _, tab := range slices.Clone(w.panes[side].tabs) {
+			if tab == nil || tab.closed {
+				continue
+			}
+			if tab.id == activeID {
+				activeTabs = append(activeTabs, tab)
+				continue
+			}
+			w.removePaneTab(tab, false)
+		}
+	}
+	for _, tab := range activeTabs {
+		if tab != nil && !tab.closed {
+			w.removePaneTab(tab, false)
+		}
+	}
+}
+
 // closeAllSFTPTabs closes every open sub-tab across both SFTP panes, hides the
 // top-bar File transfer tab for this window, and persists once.
 func (state *State) closeAllSFTPTabs() {
@@ -96,15 +156,9 @@ func (state *State) closeAllSFTPTabs() {
 	if w == nil || w.closed {
 		return
 	}
-	w.clearCloseConfirm()
 	state.sftpPinnedTabRevealed = false
 	state.sftpPinnedTabDismissed = true
-	w.fileProperties.close()
-	w.clearPendingSudoSFTP()
-	w.clearTransientUI()
-	for _, tab := range w.allTabs() {
-		w.removePaneTab(tab, false)
-	}
+	w.closeAllPaneTabs()
 	state.chrome.geometry.valid = false
 	state.leaveHiddenPinnedSFTPTab()
 	state.save()
@@ -123,17 +177,8 @@ func (state *State) leaveHiddenPinnedSFTPTab() {
 	if state.activeSection != sectionSFTP || state.pinnedSFTPTabVisible() {
 		return
 	}
-	switch {
-	case state.deck.ActiveWorkspace() != 0:
-		state.setActiveSection(sectionTerminal)
-	case len(state.documentTabs) > 0:
-		if state.documentTabByID(state.activeDocumentTab) == nil {
-			state.activeDocumentTab = state.documentTabs[len(state.documentTabs)-1].tabID
-		}
-		state.setActiveSection(sectionDocument)
-	case state.settingsTabShown():
-		state.setActiveSection(sectionSettings)
-	default:
+	state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
+	if !state.activateTabAfterClose(0) {
 		state.setActiveSection(sectionHosts)
 	}
 	if state.options.Invalidate != nil {
@@ -154,6 +199,9 @@ func (state *State) activeSFTPWindow() *sftpWindow {
 func (state *State) sftpFileDialogOpen() bool {
 	if w := state.activeSFTPWindow(); w != nil && !w.closed {
 		return w.openDialogTab() != nil
+	}
+	if state.activeSection != sectionTerminal || state.sidePanelDetached(sidePanelFiles) {
+		return false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
 	return ok && session.files != nil && session.files.dialog != sftpDialogNone
@@ -425,6 +473,7 @@ func (state *State) declareSFTPWorkspaceIn(w *sftpWindow, bounds gfx.Rect) {
 	w.declareSubtabContextMenu()
 	w.declareWindowMenu()
 	w.declareHeaderMenus(&w.ui.headerAnchor)
+	w.declareContainerMenu()
 	state.declareSFTPFileProperties(bounds, &w.fileProperties)
 }
 
@@ -461,6 +510,40 @@ func (state *State) paintSFTPTab(canvas *gfx.Canvas, bounds gfx.Rect) {
 	w.paintTabDetails(canvas, bounds)
 }
 
+// sftpTooltipHitInside reports whether the hit whose tooltip the SFTP
+// workspace would paint lies inside the workspace bounds. The hover tooltip
+// reads every hit in the canvas, so without this check a titlebar or assistant
+// panel button would be clamped to the narrower SFTP viewport and its tooltip
+// would appear beside the icon instead of under it.
+func (state *State) sftpTooltipHitInside(canvas *gfx.Canvas, bounds gfx.Rect) bool {
+	id := canvas.Hovered()
+	if disabled := canvas.HoveredDisabled(); !disabled.IsZero() {
+		id = disabled
+	}
+	if id.IsZero() && state.sftpWorkspace != nil {
+		id = state.sftpWorkspace.ui.tooltip.Holding()
+	}
+	if id.IsZero() {
+		id = canvas.FocusVisible()
+	}
+	if id.IsZero() {
+		return false
+	}
+	hits := canvas.Hits()
+	for index := len(hits) - 1; index >= 0; index-- {
+		hit := hits[index]
+		if hit.ID != id || hit.Block {
+			continue
+		}
+		if hit.Hint == "" {
+			return false
+		}
+		center := gfx.Point{X: hit.Bounds.X + hit.Bounds.Width/2, Y: hit.Bounds.Y + hit.Bounds.Height/2}
+		return pointInRect(center.X, center.Y, bounds)
+	}
+	return false
+}
+
 func (w *sftpWindow) paintTabDetails(canvas *gfx.Canvas, bounds gfx.Rect) {
 	state := w.owner
 	for side := range 2 {
@@ -474,14 +557,16 @@ func (w *sftpWindow) paintTabDetails(canvas *gfx.Canvas, bounds gfx.Rect) {
 		}
 	}
 	w.paintPaneSubtabParts(canvas)
-	w.paintPaneHeaderOverlays(canvas, false)
+	w.paintPaneHeaderOverlays(canvas, true)
 	if w.drag.active {
 		w.paintDrag(canvas)
 	} else if w.foreign.active {
 		w.paintForeignDrag(canvas)
 	}
 	w.notices.paintAt(canvas, state.Theme(), bounds, state.toastPlacement.position())
-	w.ui.tooltip.Paint(canvas, state.Theme(), bounds, components.TooltipOptions{Layer: tooltipLayer, SideOffset: tooltipGap}, components.HoverTooltipDelay)
+	if state.sftpTooltipHitInside(canvas, bounds) {
+		w.ui.tooltip.Paint(canvas, state.Theme(), bounds, components.TooltipOptions{Layer: tooltipLayer, SideOffset: tooltipGap}, components.HoverTooltipDelay)
+	}
 	if !w.pendingFocus.IsZero() {
 		canvas.RequestFocus(w.pendingFocus)
 		w.pendingFocus = gfx.ID{}
@@ -519,6 +604,12 @@ func (state *State) sftpTabKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	w := state.activeSFTPWindow()
 	if w == nil {
 		return gfx.EventResult{}, false
+	}
+	if event.Key == gfx.KeyF2 && !event.Release && !event.Repeat && event.Modifiers == 0 {
+		if w.containerMenu.open {
+			return gfx.EventResult{}, false
+		}
+		return w.key(event), true
 	}
 	if w.localListBlocked() || w.drag.active || w.drag.armed || w.subtabDrag.active || w.subtabDrag.armed {
 		return w.key(event), true

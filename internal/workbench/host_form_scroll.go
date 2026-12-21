@@ -19,8 +19,10 @@ type hostFormScroll struct {
 	pageScroll *ui.ScrollState
 	// scroller is the body's page scroll area, read after layout for the
 	// viewport the pickers clip to and the tab ring reveals inside.
-	scroller          ui.Box
-	viewport          gfx.Rect
+	scroller ui.Box
+	viewport gfx.Rect
+	// layoutBody is the body rect the dialog's declaration computed last frame.
+	layoutBody        gfx.Rect
 	maxOffset         float32
 	dragging, clipped bool
 	lastFocus         gfx.ID
@@ -270,12 +272,71 @@ func (state *State) hostFormPopupOpen() bool {
 // its backdrop: a wheel the body cannot use goes nowhere else, and the page's
 // own routing keeps the same event from falling back to the window's handler.
 func (state *State) scrollHostForm(event gfx.ScrollEvent) gfx.EventResult {
-	if !state.hostFormPageListOpen() && !hostFormContains(state.editor.form.viewport, event.X, event.Y) {
+	contained := hostFormContains(state.editor.form.viewport, event.X, event.Y)
+	listOpen := state.hostFormPageListOpen() || state.hostFormOwnPickerOpen()
+	if !listOpen && !contained {
+		return gfx.EventResult{Handled: true}
+	}
+	// The form's own open list owns the wheel over its popup and keeps it from
+	// the page behind the dialog elsewhere: a wheel off the form goes nowhere.
+	if state.hostFormOwnPickerOpen() && !contained {
 		return gfx.EventResult{Handled: true}
 	}
 	result := state.windowPage().RouteWheel(event)
+	if !result.Repaint && contained && state.hostFormOwnPickerOpen() && state.hostFormOwnPickerAt(event.X, event.Y) == hostFormPickerNone {
+		// An open list traps the focus for the keyboard, and the focus trap keeps
+		// the wheel from the form's scroll area. The form owns its wheel: outside
+		// the list the wheel still scrolls the form, carrying the field and its
+		// list until the field is out of sight and the list closes.
+		if scroll := state.editor.form.pageScroll; scroll != nil {
+			result = scroll.Wheel(event)
+		}
+	}
 	result.Handled = true
 	return result
+}
+
+type hostFormPicker uint8
+
+const (
+	hostFormPickerNone hostFormPicker = iota
+	hostFormPickerGroup
+	hostFormPickerTag
+)
+
+// hostFormOwnPickerAt reports which of the host form's own pickers has its open
+// list under the point.
+func (state *State) hostFormOwnPickerAt(x, y float32) hostFormPicker {
+	if p := &state.editor.groupPicker; p.control.Open && pointInRect(x, y, p.popup) {
+		return hostFormPickerGroup
+	}
+	if p := &state.editor.tagPicker; p.control.Open && pointInRect(x, y, p.popup) {
+		return hostFormPickerTag
+	}
+	return hostFormPickerNone
+}
+
+// scrollHostFormPicker gives the wheel to the open list of the host form's own
+// tag or group picker when the pointer is over it. A wheel over the list scrolls
+// the list and nowhere else; one off the list is the form's, handled by
+// scrollHostForm.
+func (state *State) scrollHostFormPicker(event gfx.ScrollEvent) (gfx.EventResult, bool) {
+	if state.modal != modalNewHost {
+		return gfx.EventResult{}, false
+	}
+	switch state.hostFormOwnPickerAt(event.X, event.Y) {
+	case hostFormPickerGroup:
+		return gfx.EventResult{Handled: true, Repaint: state.editor.groupPicker.control.Wheel(event)}, true
+	case hostFormPickerTag:
+		return gfx.EventResult{Handled: true, Repaint: state.editor.tagPicker.control.Wheel(event)}, true
+	}
+	return gfx.EventResult{}, false
+}
+
+// hostFormOwnPickerOpen reports whether the host form's own tag or group picker
+// has its list open.
+func (state *State) hostFormOwnPickerOpen() bool {
+	return state.editor.groupPicker.control.Open || state.editor.tagPicker.control.Open
 }
 
 // hostFormPageListOpen reports whether a page select or combobox of the form has

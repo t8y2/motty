@@ -404,12 +404,31 @@ type sessionPaneUI struct {
 // connection, restored or desktop body, in the pane's container.
 func (state *State) declareSessionPane(session *Session, bounds gfx.Rect) {
 	state.declareSessionPaneBody(session, bounds)
-	if state.paneInSplit(session.ID) && (session.restored || state.showsProgress(session) || session.desk != nil && session.desk.chromeless && !session.desk.fullscreen) {
-		ui.Row().Absolute().Top(0).Right(termPadX).Height(infoBarHeight).Items(ui.Center).Children(func() {
+	if !session.restored && !state.showsProgress(session) && (session.desk == nil || !session.desk.chromeless || session.desk.fullscreen) {
+		return
+	}
+	inSplit := state.paneInSplit(session.ID)
+	if !inSplit && !state.sessionPaneOwnsSwitch(session) {
+		return
+	}
+	ui.Row().Absolute().Top(0).Right(termPadX).Height(infoBarHeight).Items(ui.Center).Children(func() {
+		state.declareSwitchConnectionButton(hitPaneSwitchConnectionList.At(int(session.ID))).MarginSides(0, 0, 0, 6)
+		if inSplit {
 			state.declareSessionMaximizeButton(session)
 			state.declarePaneBarClose(session)
-		})
+		}
+	})
+}
+
+// sessionPaneOwnsSwitch reports whether a pane alone in its tab that shows no
+// terminal carries the switch button itself. A connecting terminal has the
+// rail's button while the window shows the rail; a restored pane or a
+// chromeless desktop is never the rail's session.
+func (state *State) sessionPaneOwnsSwitch(session *Session) bool {
+	if session.restored || session.desk != nil {
+		return true
 	}
+	return !state.toolbarVisible(toolbarTerminal, hitSwitchConnection)
 }
 
 func (state *State) declareSessionPaneBody(session *Session, bounds gfx.Rect) {
@@ -651,6 +670,9 @@ func (state *State) declareConnectionBody(session *Session, frame gfx.Rect) {
 					ui.Column().Height(1).Background(pal.line)
 					ui.Row().Fill().Items(ui.Center).Gap(state.theme.Metrics.GapItem).Children(func() {
 						ui.Text(footerText).FontSize(metrics.FontSizeS).Color(pal.muted).Ellipsis().Grow(1)
+						if source, ok := session.conn.(connectionTimer); ok && len(source.ConnectionTimings()) > 0 {
+							addButton(hitConnectionTimings, m.ConnectionTimings.Title, components.ButtonGhost)
+						}
 						addButton(hitConnLog, m.ConnShowLog, components.ButtonGhost)
 						if session.reconnectPending {
 							addButton(hitConnExport, m.ConnExportLog, components.ButtonGhost)
@@ -899,9 +921,12 @@ func (state *State) declareRestoredSessionBody(session *Session, area gfx.Rect) 
 	labelMax := max(area.Width-avatarSize-48, 120)
 	title := elide(canvas, session.Title, 18, gfx.WeightSemibold, labelMax)
 	address := elide(canvas, session.Address, metrics.FontSizeS, gfx.WeightRegular, labelMax)
-	body := messages.SessionRestoredBody
+	heading, body := messages.SessionRestoredTitle, messages.SessionRestoredBody
 	if session.restoreNote != "" {
 		body = session.restoreNote
+	}
+	if session.usernameAsked {
+		heading = messages.SSHUsernameNeededTitle
 	}
 	textWidth := min(max(area.Width-64, 200), 440)
 	lines := canvas.WrapLines(state.wrapped[:0], body, metrics.FontSizeM, gfx.WeightRegular, textWidth, 3)
@@ -924,7 +949,7 @@ func (state *State) declareRestoredSessionBody(session *Session, area gfx.Rect) 
 			})
 		})
 		ui.Column().Width(textWidth).MarginSides(28, 0, 0, 0).Children(func() {
-			ui.Text(messages.SessionRestoredTitle).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).TextCenter().MarginSides(0, 0, 4, 0)
+			ui.Text(heading).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).TextCenter().MarginSides(0, 0, 4, 0)
 			for _, line := range lines {
 				ui.Text(line).Color(pal.muted).TextCenter()
 			}
@@ -982,6 +1007,8 @@ func (state *State) clickConnection(id gfx.ID) {
 		return
 	}
 	switch id {
+	case hitConnectionTimings:
+		state.openConnectionTimings(session)
 	case hitConnLog:
 		session.showLog = true
 	case hitConnProgress:

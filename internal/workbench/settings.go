@@ -55,8 +55,10 @@ func (state *State) applyZoom(delta float32, reset bool) bool {
 	return changed
 }
 
-// terminalZoomSaveDelay is how long the font size holds still after the last
-// wheel notch before it is written to disk, so a burst of wheeling saves once.
+// terminalZoomSaveDelay is how long the wheel must be still after its last
+// notch for the gesture to be over. A zooming gesture's font size is written to
+// disk then, so a burst of wheeling saves once, and the next notch after it
+// starts a new gesture; see terminalWheelZoomGesture.
 const terminalZoomSaveDelay = 400 * time.Millisecond
 
 // scheduleTerminalZoomSave writes the wheel's font-size change once the gesture
@@ -489,6 +491,10 @@ func (state *State) openSettings() {
 	if state.elevated {
 		return // its changes would be kept nowhere: the user's window is where they are made
 	}
+	if state.activeSection != sectionSettings {
+		// A fresh visit shows every shortcut.
+		state.clearShortcutFilter()
+	}
 	if localShellSettingVisible() && state.settingsCategory == settingsTerminal && !state.localShellMenu.loaded {
 		state.refreshLocalShells()
 	}
@@ -510,6 +516,7 @@ func (state *State) openSettings() {
 		state.settings.navScroll = 0
 		state.settings.aboutCopied = false
 		state.schemeBrowserOpen = false
+		state.closeSettingsDemo()
 		state.revealSettingsCategory()
 	}
 	state.aiSettingsOpened()
@@ -581,7 +588,8 @@ const settingsKeyStep = float32(32)
 // a wheel notch glides. A text field keeps the page keys, as it does on the
 // dashboard.
 func (state *State) settingsScrollKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
-	if event.Release || event.Modifiers != 0 || state.schemeBrowserOpen {
+	// A sheet covers the page, which keeps its place for Back.
+	if event.Release || event.Modifiers != 0 || state.schemeBrowserOpen || state.settingsSheetShown() {
 		return gfx.EventResult{}, false
 	}
 	view := &state.settings
@@ -595,7 +603,9 @@ func (state *State) settingsScrollKey(event gfx.KeyEvent) (gfx.EventResult, bool
 	relative := true
 	switch event.Key {
 	case gfx.KeyPageDown, gfx.KeyPageUp:
-		if state.EditorFor(event.Target) != nil {
+		// A text field keeps the page keys, except the shortcut filter: one
+		// line, with the page it narrows under it.
+		if state.EditorFor(event.Target) != nil && event.Target != hitShortcutFilter {
 			return gfx.EventResult{}, false
 		}
 		if event.Key == gfx.KeyPageDown {
@@ -678,10 +688,21 @@ func (state *State) refreshEditMenu() {
 	state.editMenu = ui.EditMenuLabels{Cut: m.MenuCut, Copy: m.MenuCopy, Paste: m.MenuPaste, SelectAll: m.MenuSelectAll}
 }
 
+// applyTextLanguage tells the text engine which language the interface is in,
+// so glyphs its chosen face lacks come from that language's fonts rather than
+// the system's. The engine holds one language per process; every window keeps
+// it in step with the shared catalog choice.
+func (state *State) applyTextLanguage() {
+	if state.options.SetTextLanguage != nil {
+		state.options.SetTextLanguage(state.language.String())
+	}
+}
+
 // applyLanguage applies the language the page's choice already wrote: the
 // catalog and everything built from it.
 func (state *State) applyLanguage() {
 	state.messages = i18n.For(state.language)
+	state.applyTextLanguage()
 	state.refreshEditMenu()
 	state.invalidateRemoteToolsWindows()
 	state.rebuildTransferCenter()
@@ -690,6 +711,7 @@ func (state *State) applyLanguage() {
 	// The order is read in the new language, and an unchanged host set and
 	// query keep syncVisible from resorting it.
 	state.sortVisibleHosts()
+	state.sortHostTagChoices()
 	state.refreshHostGroups()
 	state.refreshIdentityCount()
 	state.refreshIdentityCells()
@@ -713,6 +735,8 @@ func (state *State) applyLanguage() {
 		w.invalidate()
 	}
 	state.describeTerminalFinds()
+	state.syncAllWorkspaceAutoTitles()
+	state.rebuildTabOptions()
 	if state.modal == modalCommandPalette {
 		state.rebuildCommandPalette()
 	}
@@ -722,7 +746,7 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	if state.modal != modalNone || state.activeSection != sectionSettings {
 		return false
 	}
-	if state.clickLocalShell(id) || state.clickStartupHosts(id) {
+	if state.clickLocalShell(id) || state.clickStartupHosts(id) || state.clickSSHHostDefaults(id) {
 		return true
 	}
 	for group, hit := range hitToolbarSettingsOpen {
@@ -740,6 +764,11 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		return true
 	case hitSettingsTabNumbers:
 		changed = state.setTabNumbers(!state.tabNumbers)
+	case hitSettingsTabIcons:
+		state.tabIconsHidden = !state.tabIconsHidden
+		state.chrome.geometry.valid = false
+		state.fileWindows.invalidate()
+		changed = true
 	case hitSettingsNumberDuplicateTabs:
 		state.numberDuplicateTabs = !state.numberDuplicateTabs
 		changed = true
@@ -814,6 +843,12 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		state.beginWorkspacePanesEdit()
 	case hitSettingsSSHDefaultPort:
 		state.beginSSHPortEdit()
+	case hitSettingsX11Display:
+		state.beginX11DisplayEdit()
+	case hitSettingsX11ForgetAccess:
+		state.x11AllowedHosts = nil
+		state.applyX11RemoteAccess()
+		changed = true
 	case hitSettingsShareToggle:
 		if state.shareConnections == shareConnectionsOff {
 			changed = state.setShareConnections(shareConnectionsOn)
@@ -825,6 +860,9 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		changed = true
 	case hitSettingsMonitorAutoOpen:
 		state.monitorPanelAutoOpen = !state.monitorPanelAutoOpen
+		changed = true
+	case hitSettingsSSHPromptUsername:
+		state.sshPromptUsername = !state.sshPromptUsername
 		changed = true
 	case hitSettingsStartupHosts:
 		state.clickStartupHosts(id)
@@ -865,7 +903,7 @@ func (state *State) applyTerminalScrollback() {
 		if terminal := state.sessions[index].term; terminal != nil {
 			terminal.screen.SetScrollbackLimit(state.terminalScrollback)
 			terminal.selection.trim(terminal.screen)
-			terminal.find.refreshIfChanged(terminal.screen, state.messages, 0)
+			terminal.find.refreshIfChanged(terminal, state.messages, 0)
 		}
 	}
 }
@@ -876,11 +914,12 @@ var (
 	settingsLanguageChoices               = [...]i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese}
 	settingsAppearanceChoices             = [...]appearanceMode{appearanceFollowSystem, appearancePinnedDark, appearancePinnedLight, appearanceCustom}
 	settingsCornerChoices                 = [...]cornerStyle{cornersRounded, cornersSquare}
+	settingsWindowButtonChoices           = [...]windowButtonStyle{windowButtonsDesktop, windowButtonsTrafficLights}
 	settingsToolbarPositionChoices        = [...]terminalToolbarPosition{terminalToolbarLeft, terminalToolbarRight}
 	settingsTabOrientationChoices         = [...]tabOrientation{tabsHorizontal, tabsVertical}
 	settingsHorizontalTabWidthModeChoices = [...]horizontalTabWidthMode{tabWidthAdaptive, tabWidthUniform}
 	settingsInterfaceChoices              = [...]bool{false, true}
-	settingsTabDoubleClickChoices         = [...]tabDoubleClickAction{tabDoubleClickRename, tabDoubleClickDuplicate, tabDoubleClickClose, tabDoubleClickNone}
+	settingsTabDoubleClickChoices         = [...]tabDoubleClickAction{tabDoubleClickRename, tabDoubleClickDuplicate, tabDoubleClickTerminal, tabDoubleClickClose, tabDoubleClickNone}
 	settingsCloseChoices                  = [...]closeAction{closeToTray, closeQuits}
 	settingsKeepWindowsChoices            = [...]keepWindowsPolicy{keepWindowsAlways, keepWindowsNever, keepWindowsAsk}
 	settingsRelaunchChoices               = [...]relaunchAction{relaunchRaise, relaunchNewWindow}
@@ -924,6 +963,24 @@ func (state *State) settingsCornerLabel(style cornerStyle) string {
 	return state.messages.SettingsCornersRounded
 }
 
+func (state *State) settingsWindowButtonLabel(style windowButtonStyle) string {
+	if style == windowButtonsTrafficLights {
+		return state.messages.SettingsWindowButtonsTrafficLights
+	}
+	return state.messages.SettingsWindowButtonsDesktop
+}
+
+func (state *State) logoSizeLabel(size logoSize) string {
+	switch size.normalized() {
+	case logoSizeSmall:
+		return state.messages.SettingsLogoSizeSmall
+	case logoSizeLarge:
+		return state.messages.SettingsLogoSizeLarge
+	default:
+		return state.messages.SettingsLogoSizeStandard
+	}
+}
+
 func (state *State) settingsToolbarPositionLabel(position terminalToolbarPosition) string {
 	if position == terminalToolbarLeft {
 		return state.messages.SettingsToolbarPositionLeft
@@ -958,6 +1015,8 @@ func (state *State) horizontalTabWidthLabel() string {
 
 func (state *State) settingsTabDoubleClickLabel(action tabDoubleClickAction) string {
 	switch action {
+	case tabDoubleClickTerminal:
+		return state.messages.ShortcutDuplicateTerminal
 	case tabDoubleClickRename:
 		return state.messages.MenuRenameTab
 	case tabDoubleClickClose:
@@ -1164,6 +1223,12 @@ func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	if state.modal != modalNone || state.activeSection != sectionSettings {
 		return gfx.EventResult{}, false
 	}
+	if result, handled := state.settingsDemoKey(event); handled {
+		return result, true
+	}
+	if result, handled := state.settingsPictureKey(event); handled {
+		return result, true
+	}
 	if state.settingsCategory == settingsFiles {
 		if result, handled := state.stepperKey(event, &state.filePreviewEdit, hitSettingsPreviewValue, state.commitFilePreviewEdit); handled {
 			return result, true
@@ -1186,12 +1251,12 @@ func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		if result, handled := state.stepperKey(event, &state.sshPortEdit, hitSettingsSSHDefaultPort, state.commitSSHPortEdit); handled {
 			return result, true
 		}
+		if result, handled := state.stepperKey(event, &state.x11DisplayEdit, hitSettingsX11Display, state.commitX11DisplayEdit); handled {
+			return result, true
+		}
 	}
 	if event.Target == hitSettingsLocalShell && localShellSettingVisible() && !state.localShellMenu.open && (event.Key == gfx.KeyDown || event.Key == gfx.KeyUp) {
 		state.refreshLocalShells()
-		if len(state.localShellMenu.choices) == 0 {
-			return gfx.EventResult{}, false
-		}
 		state.localShellMenu.open = true
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}

@@ -62,9 +62,6 @@ func decodeRawBitmap(format uint8, flags uint8, width, height int, stride int, d
 				pix[o+3] = row[x]
 			}
 		}
-		if !topDown {
-			flipRows(pix, width, height)
-		}
 		return img, nil
 	}
 	if bpp < 16 {
@@ -107,9 +104,6 @@ func decodeRawBitmap(format uint8, flags uint8, width, height int, stride int, d
 				rgbToBGRA(index(idx), pix[(y*width+x)*4:])
 			}
 		}
-		if !topDown {
-			flipRows(pix, width, height)
-		}
 		return img, nil
 	}
 	bytesPerPixel := bpp / 8
@@ -137,9 +131,6 @@ func decodeRawBitmap(format uint8, flags uint8, width, height int, stride int, d
 				pix[o], pix[o+1], pix[o+2], pix[o+3] = s[0], s[1], s[2], s[3]
 			}
 		}
-	}
-	if !topDown {
-		flipRows(pix, width, height)
 	}
 	return img, nil
 }

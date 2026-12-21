@@ -377,56 +377,49 @@ func (d *display) parseImage(root *msgReader, offset uint32, wantMask bool) (*im
 		return nil, err
 	}
 	if desc.flags&(imageFlagCacheMe|imageFlagCacheReplaceMe) != 0 {
-		entry := d.images[desc.id]
-		if entry == nil || desc.flags&imageFlagCacheReplaceMe != 0 {
-			entry = &cacheEntry{}
-		}
-		entry.img = img
-		if entry.maskBits == nil {
-			// No mask form unless one was cached earlier.
-		}
-		d.storeCache(desc.id, entry)
+		d.cachePut(desc, &cacheEntry{img: img})
 	}
 	return &imageRef{img: img}, nil
 }
 
 func (d *display) cachePut(desc imageDescriptor, entry *cacheEntry) {
-	if desc.flags&(imageFlagCacheMe|imageFlagCacheReplaceMe) != 0 {
-		d.storeCache(desc.id, entry)
-	}
-}
-
-func (d *display) storeCache(id uint64, entry *cacheEntry) {
-	if old := d.images[id]; old != nil {
-		d.cacheBytes -= old.size()
-		if old.img != nil && entry != nil && old.maskBits != nil && entry.maskBits == nil {
-			entry.maskBits, entry.maskW, entry.maskH = old.maskBits, old.maskW, old.maskH
-		}
-	}
-	if len(d.images) >= maxCacheEntries && d.images[id] == nil {
-		// Refuse to grow without bound.
+	if desc.flags&(imageFlagCacheMe|imageFlagCacheReplaceMe) == 0 {
 		return
 	}
-	if entry != nil && entry.img != nil {
-		if entry.maskBits == nil && d.images[id] != nil {
-			if old := d.images[id]; old != nil && old.maskBits != nil {
+	if entry != nil && desc.flags&imageFlagCacheReplaceMe == 0 {
+		if old := d.images[desc.id]; old != nil {
+			if entry.img == nil && old.img != nil {
+				entry.img = old.img
+			}
+			if entry.maskBits == nil && old.maskBits != nil {
 				entry.maskBits, entry.maskW, entry.maskH = old.maskBits, old.maskW, old.maskH
 			}
 		}
 	}
+	d.storeCache(desc.id, entry)
+}
+
+func (d *display) storeCache(id uint64, entry *cacheEntry) {
+	if entry == nil {
+		d.removeCache(id)
+		return
+	}
+	old := d.images[id]
+	if old == nil && len(d.images) >= maxCacheEntries {
+		// Refuse to grow without bound.
+		return
+	}
 	prevBytes := 0
-	if old := d.images[id]; old != nil {
+	if old != nil {
 		prevBytes = old.size()
 	}
-	sz := 0
-	if entry != nil {
-		sz = entry.size()
-	}
-	if d.cacheBytes-prevBytes+sz > maxCacheBytes {
+	sz := entry.size()
+	baseBytes := d.cacheBytes - prevBytes
+	if sz > maxCacheBytes-baseBytes {
 		return
 	}
 	d.images[id] = entry
-	d.cacheBytes += sz - prevBytes
+	d.cacheBytes = baseBytes + sz
 }
 
 func (d *display) removeCache(id uint64) {

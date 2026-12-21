@@ -21,12 +21,22 @@ const (
 	// EventClipboard reports that an X client put text on the clipboard and
 	// the built-in server has fetched it; RemoteClipboard returns it.
 	EventClipboard
+	// EventMoveResize reports that an X client asked the window manager to move
+	// or resize its top-level window with the pointer (_NET_WM_MOVERESIZE).
+	// Direction is MoveResizeMove to move, or 0 through 7 to resize from the
+	// edges clockwise from the top left.
+	EventMoveResize
 )
+
+// MoveResizeMove is Event.Direction for a move; 0 through 7 resize from the
+// eight edges clockwise from the top left, as _NET_WM_MOVERESIZE numbers them.
+const MoveResizeMove uint8 = 8
 
 // Event reports a change of a top-level window.
 type Event struct {
-	Kind   EventKind
-	Window uint32
+	Kind      EventKind
+	Window    uint32
+	Direction uint8
 }
 
 // Presenter receives a window's picture, matching the picture half of the
@@ -53,6 +63,8 @@ type Options struct {
 const (
 	rootWindowID = 0x100
 	rootVisualID = 0x21
+	// defaultColormapID is the root window's TrueColor colormap.
+	defaultColormapID = 0x20
 	// defaultDepth is the depth of the default screen; the 32-bit ARGB
 	// visual is offered beside it as visual 0x22.
 	defaultDepth = 24
@@ -98,9 +110,20 @@ type Server struct {
 	pointerTop      uint32
 	pointerTopX     int
 	pointerTopY     int
+	// pointerWin is the deepest window the pointer is in; the root window
+	// when it is not inside a presented top-level window. It drives
+	// LeaveNotify/EnterNotify events as the pointer moves or windows change.
+	pointerWin      *window
+	pointerGrab     *pointerGrab
+	lastPointerGrab uint32
 	modHeld         map[uint16]int
-	keyDown         [256]bool
-	currentSeq      uint16
+	// pointerMap maps each physical button to the logical button reported
+	// to clients (SetPointerMapping); zero disables the button.
+	pointerMap     [pointerButtonCount]byte
+	pointerControl pointerControl
+	screenSaver    screenSaverSettings
+	fontPath       []string
+	keyDown        [256]bool
 	// keymap is the core keyboard mapping: keycode -> two keysyms.
 	keymap     [256][2]uint32
 	modMap     [8][]byte
@@ -118,6 +141,8 @@ type Server struct {
 	atomNetWMStateMaxVert      uint32
 	atomNetFrameExtents        uint32
 	atomNetRequestFrameExtents uint32
+	atomNetWMMoveResize        uint32
+	atomMotifWMHints           uint32
 	selectionOwner             map[uint32]selectionOwner
 	// localClipboard is the text offered by this computer; when set it owns
 	// CLIPBOARD until an X client takes it. pendingSelections maps an
@@ -138,6 +163,11 @@ type Server struct {
 	nextExtMajor byte
 	nextExtEvent byte
 	nextExtError byte
+
+	xkbClients   map[*client]*xkbClient
+	xkbEventBase byte
+	xkbErrorBase byte
+	xkbMajor     byte
 
 	notify    chan Event
 	closed    chan struct{}
@@ -197,7 +227,9 @@ func NewServer(opts Options) *Server {
 	s.registerExtensions()
 	s.root = s.newRootWindow()
 	s.initWindowManagerLocked()
+	s.initXKBKeyboardLocked()
 	s.resetPointer()
+	s.resetDeviceSettings()
 	go s.notifyLoop()
 	return s
 }
@@ -357,11 +389,15 @@ type setup struct {
 }
 
 func writeFailedHandshake(w io.Writer, order binary.ByteOrder, reason string) {
+	if len(reason) > 255 {
+		reason = reason[:255]
+	}
 	data := make([]byte, 8+pad4(len(reason)))
 	data[0] = 0
+	data[1] = byte(len(reason))
 	order.PutUint16(data[2:], 11)
 	order.PutUint16(data[4:], 0)
-	order.PutUint16(data[6:], uint16(len(reason)))
+	order.PutUint16(data[6:], uint16(pad4(len(reason))/4))
 	copy(data[8:], reason)
 	_, _ = w.Write(data)
 }
@@ -399,7 +435,7 @@ func (s *Server) setupSuccessLocked(c *client, setup setup) []byte {
 	}
 	// xWindowRoot (40 bytes).
 	put32(rootWindowID)
-	put32(0x20)     // default colormap
+	put32(defaultColormapID)
 	put32(0xffffff) // white pixel
 	put32(0)        // black pixel
 	put32(0)        // current input mask
@@ -566,7 +602,6 @@ func (s *Server) handleRequest(c *client, data []byte) (err error) {
 	}()
 	seq := s.nextSeq(c)
 	c.seq = seq
-	s.currentSeq = seq
 	c.dataByte = data[1]
 	c.secondByte = data[1]
 	c.majorOpcode = opcode
@@ -646,6 +681,9 @@ func (s *Server) allocIDLocked(c *client, requested uint32) (uint32, bool) {
 // destroyClientResourcesLocked releases everything a disconnected client owned.
 func (s *Server) destroyClientResourcesLocked(c *client) {
 	c.closed = true
+	if s.pointerGrab != nil && s.pointerGrab.client == c {
+		s.releasePointerLocked()
+	}
 	var windows []*window
 	for _, w := range s.windows {
 		if w.client == c {
@@ -699,6 +737,7 @@ func (s *Server) destroyClientResourcesLocked(c *client) {
 	for _, w := range s.windows {
 		delete(w.eventMasks, c)
 	}
+	delete(s.xkbClients, c)
 }
 
 func (s *Server) clientForWindowLocked(id uint32) *client {
@@ -766,7 +805,7 @@ func (s *Server) dispatch(opcode byte) func(*Server, *client, uint16, *requestRe
 	case opGrabButton, opUngrabButton:
 		return (*Server).ignoreRequest
 	case opChangeActivePointerGrab:
-		return (*Server).ignoreRequest
+		return (*Server).changeActivePointerGrab
 	case opGrabKeyboard:
 		return (*Server).grabKeyboard
 	case opUngrabKeyboard:
@@ -803,8 +842,10 @@ func (s *Server) dispatch(opcode byte) func(*Server, *client, uint16, *requestRe
 		return (*Server).listFonts
 	case opListFontsWithInfo:
 		return (*Server).listFontsWithInfo
-	case opSetFontPath, opGetFontPath:
-		return (*Server).ignoreRequest
+	case opSetFontPath:
+		return (*Server).setFontPath
+	case opGetFontPath:
+		return (*Server).getFontPath
 	case opCreatePixmap:
 		return (*Server).createPixmap
 	case opFreePixmap:
@@ -867,7 +908,11 @@ func (s *Server) dispatch(opcode byte) func(*Server, *client, uint16, *requestRe
 		return (*Server).allocColor
 	case opAllocNamedColor:
 		return (*Server).allocNamedColor
-	case opAllocColorCells, opAllocColorPlanes, opFreeColors, opStoreColors, opStoreNamedColor:
+	case opAllocColorCells:
+		return (*Server).allocColorCells
+	case opAllocColorPlanes:
+		return (*Server).allocColorPlanes
+	case opFreeColors, opStoreColors, opStoreNamedColor:
 		return (*Server).ignoreRequest
 	case opQueryColors:
 		return (*Server).queryColors
@@ -897,15 +942,25 @@ func (s *Server) dispatch(opcode byte) func(*Server, *client, uint16, *requestRe
 		return (*Server).getKeyboardControl
 	case opBell:
 		return (*Server).ignoreRequest
-	case opChangePointerControl, opGetPointerControl:
-		return (*Server).ignoreRequest
-	case opSetScreenSaver, opGetScreenSaver:
+	case opChangePointerControl:
+		return (*Server).changePointerControl
+	case opGetPointerControl:
+		return (*Server).getPointerControl
+	case opSetScreenSaver:
+		return (*Server).setScreenSaver
+	case opGetScreenSaver:
 		return (*Server).getScreenSaver
-	case opChangeHosts, opListHosts, opSetAccessControl, opSetCloseDownMode, opKillClient:
+	case opListHosts:
+		return (*Server).listHosts
+	case opChangeHosts, opSetAccessControl, opSetCloseDownMode, opKillClient:
 		return (*Server).ignoreRequest
 	case opRotateProperties:
 		return (*Server).rotateProperties
-	case opForceScreenSaver, opGetPointerMapping, opSetPointerMapping:
+	case opSetPointerMapping:
+		return (*Server).setPointerMapping
+	case opGetPointerMapping:
+		return (*Server).getPointerMapping
+	case opForceScreenSaver:
 		return (*Server).ignoreRequest
 	case opSetModifierMapping:
 		return (*Server).setModifierMapping

@@ -1,0 +1,64 @@
+{
+  "format": "uniterm",
+  "version": 1,
+  "encrypted": true,
+  "kdf": {
+    "algo": "pbkdf2-sha256",
+    "iterations": 100000,
+    "salt": "AAECAwQFBgcICQoLDA0ODw=="
+  },
+  "groups": [
+    {
+      "id": "g1",
+      "name": "Prod"
+    },
+    {
+      "id": "g2",
+      "name": "Lab",
+      "parentId": "g1"
+    }
+  ],
+  "connections": [
+    {
+      "id": "c1",
+      "name": "utm-ssh",
+      "remark": "from uniterm",
+      "type": "ssh",
+      "host": "ssh.utm.example",
+      "port": 2222,
+      "user": "ops",
+      "authType": "password",
+      "password": "enc:v1:AAECAwQFBgcICQoL:b8ubrpfYL0aiK0vNauBjSRAYd/DDi8PdOCE=",
+      "groupId": "g2",
+      "postLoginScript": "echo hi"
+    },
+    {
+      "id": "c2",
+      "name": "utm-rdp",
+      "type": "rdp",
+      "host": "rdp.utm.example",
+      "port": 3389,
+      "user": "alice",
+      "rdpDomain": "CORP",
+      "authType": "password",
+      "password": "enc:v1:DA0ODxAREhMUFRYX:p0dgQEFv/05DEa3lWTUT4zJrm+9ceNoFRNw=",
+      "groupId": "g1"
+    },
+    {
+      "id": "c3",
+      "name": "utm-serial",
+      "type": "serial",
+      "serialPort": "/dev/ttyUSB0",
+      "serialBaudRate": 9600,
+      "serialDataBits": 7,
+      "serialStopBits": 2,
+      "serialParity": "even"
+    },
+    {
+      "id": "c4",
+      "name": "utm-telnet",
+      "type": "telnet",
+      "host": "tel.utm.example"
+    }
+  ]
+}

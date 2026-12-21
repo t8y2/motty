@@ -560,12 +560,14 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 	}
 	state = workbench.New(workbench.Options{
 		InitialLocalTerminal: place.localTerminal, NewLocalTerminalWindow: newLocalWindow,
-		DevelopmentSource:    importSource,
-		TerminalTransparency: app.Supports(app.CapabilityTransparentWindow),
-		WindowBlur:           app.Supports(app.CapabilityWindowBlur),
-		WindowBlurRadius:     app.Supports(app.CapabilityWindowBlurRadius),
-		D3D11Renderer:        runtime.GOOS == "windows",
-		Invalidate:           invalidate, Invalidator: &invalidator, NewWindow: newWindow,
+		DevelopmentSource:         importSource,
+		TerminalTransparency:      app.Supports(app.CapabilityTransparentWindow),
+		DynamicWindowTransparency: app.Supports(app.CapabilityDynamicWindowTransparency),
+		WindowBlur:                app.Supports(app.CapabilityWindowBlur),
+		WindowBlurRadius:          app.Supports(app.CapabilityWindowBlurRadius),
+		WindowControls:            app.Supports(app.CapabilityWindowControls),
+		D3D11Renderer:             runtime.GOOS == "windows",
+		Invalidate:                invalidate, Invalidator: &invalidator, NewWindow: newWindow,
 		Post:              deliver(application),
 		PostAfter:         application.PostAfter,
 		SetMenuBar:        application.SetMenuBar,
@@ -608,6 +610,7 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 		},
 		SetTrayIcon:             setTrayIcon,
 		SetGlobalToggleShortcut: setGlobalToggle,
+		GlobalShortcutPortal:    hotkeys.portal(),
 		Updater:                 updater(),
 		Quit:                    func() { windows.quitWithDocuments(application.Quit) },
 		AISettingsChanged: func() {
@@ -786,11 +789,7 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 			status.refresh()
 		}
 		if hotkeys != nil && place.initGlobalShortcut {
-			if shortcut, ok := state.GlobalToggleShortcut(); ok {
-				if regErr := hotkeys.Set(shortcut, true); regErr != nil {
-					state.NoteGlobalShortcutError(regErr)
-				}
-			}
+			state.ApplyGlobalToggleShortcut()
 		}
 		// Wake once now that connections can reach the window: this is when
 		// restored tabs are connected (see workbench.State.Wake).

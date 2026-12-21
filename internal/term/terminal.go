@@ -163,6 +163,7 @@ type screen struct {
 
 // Terminal is the emulator. Create it with New.
 type Terminal struct {
+	outputLine     func(string, uint64)
 	cols, rows     int
 	wordSeparators string
 
@@ -204,12 +205,21 @@ type Terminal struct {
 	// mainScreenCleared prevents repeated CSI 2J redraws from the same
 	// main-screen program from adding one copy of every frame to history.
 	mainScreenCleared bool
-	pen               pen
-	top, bot          int // scroll region, inclusive
-	tabs              []bool
-	charsets          [4]charset
-	gl                uint8
-	modes             Modes
+	// top temporarily shows the cursor for input. Remember its hidden-cursor
+	// clear until it releases the keypad, which a shell may then use too.
+	keypadRedraw bool
+	// scrollbackErased marks a CSI 3J that dropped the history, so the display
+	// erase belonging to the same clear erases in place instead of moving the
+	// rows it wipes back into the history the scrollback erase just emptied.
+	// Printing output, a reset and a screen switch drop the mark: it pairs the
+	// two erases of one clear, it is not a lasting mode.
+	scrollbackErased bool
+	pen              pen
+	top, bot         int // scroll region, inclusive
+	tabs             []bool
+	charsets         [4]charset
+	gl               uint8
+	modes            Modes
 	// modifyOtherKeys is xterm's terminal-wide XTMODKEYS level (0, 1 or 2),
 	// set by CSI > 4 ; N m, disabled by CSI > 4 n and queried by CSI ? 4 m.
 	// Unlike kitty's per-screen stacks, xterm keeps one negotiated mode across
@@ -254,8 +264,10 @@ type Terminal struct {
 	shellSuggestionColor     Color // custom zsh-autosuggestions foreground reported by the owning shell
 	inputStart               Point // where the shell's editable line begins; see InputMove
 	inputStartSet            bool
+	inputFirstWrite          int    // column of the first text run after OSC 133 B, or -1
 	inputSawText             bool   // printable non-space text was written at/after inputStart
 	multilineInputBottom     uint64 // furthest row reached while editing a multiline input, or zero
+	editRowDepth             uint64 // deepest row below the input the line editor wrote in this edit, or zero
 	editReset                bool   // the shell left bracketed paste mode for this prompt edit
 
 	// promptLine is the buffer line the shell's prompt began on (OSC 133 A), and
@@ -274,11 +286,17 @@ type Terminal struct {
 	promptSaved   []*line
 	promptCol     int
 
-	inputEnvironmentFn  func(InputEnvironment)
-	homeDirectoryFn     func(string)
-	commandStartFn      func()
-	commandFinishedFn   func(int)
+	inputEnvironmentFn func(InputEnvironment)
+	homeDirectoryFn    func(string)
+	commandStartFn     func()
+	commandFinishedFn  func(int)
+	// commands records completed shell command blocks for presentation. It is
+	// deliberately independent of the callbacks above, which describe whether
+	// the shell is ready for input and predate command decorations.
+	commands            commandBlockRecorder
+	commandRunning      bool // the owning shell reported a command start (OSC 133 C) that has not finished yet
 	screenClearedFn     func()
+	lineDroppedFn       func(uint64)
 	scrollbackClearedFn func()
 	syncFn              func(bool)
 	cwd                 Cwd
@@ -362,6 +380,25 @@ func (t *Terminal) Modes() Modes { return t.modes }
 // is only valid during the call; the function must not block.
 func (t *Terminal) SetReply(reply func([]byte)) { t.replyFn = reply }
 
+// SetOutputLine installs a receiver for main-screen output lines when a hard
+// newline or cursor-moving escape sequence is received.
+// Soft wraps are joined and ANSI controls have already been interpreted. Lines
+// longer than 16 KiB are skipped. The receiver runs inside Write and must not
+// write to the terminal. Owners can install it only around remote writes to
+// exclude local messages and input prediction.
+func (t *Terminal) SetOutputLine(receive func(string, uint64)) { t.outputLine = receive }
+
+func (t *Terminal) emitOutputLine() {
+	if t.outputLine != nil && !t.onAlt {
+		if line, id, ok := t.LiveLineText(16 * 1024); ok {
+			t.outputLine(line, id)
+		}
+	}
+}
+
+// SetLineDropped reports each line ID evicted from the oldest end of the buffer.
+func (t *Terminal) SetLineDropped(fn func(uint64)) { t.lineDroppedFn = fn }
+
 // SetCellPixels records the size of one character cell in device pixels, as the
 // owner's font measured it. The terminal answers the size reports that name
 // pixels (XTWINOPS 14 t, 15 t and 16 t) from this cell and its own grid. Zero
@@ -427,6 +464,7 @@ func (t *Terminal) ClearScreen() bool {
 		return false
 	}
 	t.mainScreenCleared = false
+	t.scrollbackErased = false
 	inputOnRow := t.inputStartSet && int(t.inputStart.Line)-1-int(t.scrolled) == t.cy
 	if row := int(t.promptLine) - 1 - int(t.scrolled); t.promptActive && (row == t.cy || inputOnRow) {
 		t.promptLine = t.scrolled + 1
@@ -445,6 +483,7 @@ func (t *Terminal) ClearScreen() bool {
 	t.promptStale = false
 	t.EndMultilineInput()
 	t.dropPromptRows()
+	t.commands.reset()
 	lines := t.main.lines
 	lines[t.cy], lines[0] = lines[0], lines[t.cy]
 	for i := 1; i < len(lines); i++ {
@@ -609,6 +648,9 @@ func (t *Terminal) historyBytes() int {
 // line numbers the gutter shows keep counting past it as if nothing had been
 // dropped. See LogicalLineNumbers.
 func (t *Terminal) noteDropped(l *line) {
+	if t.lineDroppedFn != nil {
+		t.lineDroppedFn(l.id)
+	}
 	if t.droppedWrapped {
 		t.droppedContinuations++
 	}
@@ -693,6 +735,8 @@ func (t *Terminal) SetCursorFromProgram(fromProgram bool) {
 func (t *Terminal) Reset() {
 	t.parser = parser{}
 	t.mainScreenCleared = false
+	t.keypadRedraw = false
+	t.scrollbackErased = false
 	t.kitty = nil
 	t.discardImageJobs()
 	if t.images != nil {
@@ -719,8 +763,10 @@ func (t *Terminal) Reset() {
 // resetState sets modes, cursor, margins and tabs to their defaults.
 func (t *Terminal) resetState() {
 	t.inputStartSet = false
+	t.commandRunning = false
 	t.promptActive, t.promptDrawing, t.promptWrote, t.promptStale = false, false, false, false
 	t.dropPromptRows()
+	t.commands.reset()
 	t.setSync(false)
 	t.cx, t.cy, t.pend = 0, 0, false
 	t.top, t.bot = 0, t.rows-1
@@ -859,11 +905,17 @@ func (t *Terminal) pushScreenToHistory() {
 		}
 	}
 	screenPush := min(last, len(lines)-1)
+	command := t.commandOutputOnErasedRows(screenPush)
 	for y := 0; y <= screenPush; y++ {
 		l := lines[y]
 		t.pushHistory(l)
 		t.shiftSavedHistory()
 		lines[y] = t.recycle(l)
+	}
+	if command != nil {
+		command.output = lines[0].logical
+		command.resolved = false
+		t.commands.changed()
 	}
 	if extra := last - (len(lines) - 1); extra > 0 && t.histMax > 0 {
 		extra = min(extra, t.histMax)
@@ -1514,6 +1566,12 @@ func (t *Terminal) SetClock(now func() int64) {
 // history drops its oldest lines, and is not meaningful on the alternate
 // screen.
 func (t *Terminal) LineNumber(i int) uint64 { return t.scrolled - uint64(t.view) + uint64(i) + 1 }
+
+// LineHasContent reports whether a retained line holds more than blank cells.
+func (t *Terminal) LineHasContent(line uint64) bool {
+	base := t.lineBase()
+	return line >= base && line-base < uint64(t.bufferLineCount()) && t.lineHasContent(t.bufferLine(int(line-base)))
+}
 
 // LineID returns the ID of the retained line numbered line, in the numbering
 // LineNumber and RetainedFrom use. Unlike Row it finds lines in the history as

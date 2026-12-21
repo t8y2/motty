@@ -34,6 +34,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"math/big"
@@ -42,6 +43,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode/utf16"
 
@@ -240,9 +242,10 @@ type Client struct {
 	pendingMonitors []disp.MonitorLayout // queued multi-monitor resize (nil = none)
 
 	// Share session
-	shareID    atomic.Uint32
-	serverCaps uint32 // bitfield of cap types advertised by server (bit N = type N)
-	serverBpp  int    // server's advertised color depth (15, 16, 24, 32)
+	shareID          atomic.Uint32
+	serverCaps       uint32        // bitfield of cap types advertised by server (bit N = type N)
+	serverInputFlags atomic.Uint32 // TS_INPUT_CAPABILITYSET; updated on each activation
+	serverBpp        int           // server's advertised color depth (15, 16, 24, 32)
 	// toggleFlags is which of the client's lock keys are on (pdu.SyncCapsLock and
 	// its kind), reported by every INPUT_SYNCHRONIZE the client sends.
 	toggleFlags atomic.Uint32
@@ -324,6 +327,7 @@ type Client struct {
 	onDisconnect             func(error)
 	onReconnecting           func()
 	onReconnected            func()
+	onClipboardOfferChanged  func()
 	onClipboardUpdate        func(hasText, hasImage, hasFiles bool)
 	onClipboardText          func(text string)
 	onClipboardImage         func(pngData []byte)
@@ -883,6 +887,20 @@ func (c *Client) StandardSecurity() bool {
 	return c.standardSecurity.Load()
 }
 
+// clientEncryptionMethods are the encryption methods offered in the client
+// security data. Under TLS or NLA they are what mstsc offers, FIPS included: a
+// server whose encryption level is FIPS Compliant refuses a client without it,
+// though TLS then encrypts and none of them is used. Under Standard RDP
+// Security the method chosen encrypts the session, and FIPS (3DES with a
+// 16-byte security header) is not implemented, so it is not offered.
+func clientEncryptionMethods(selectedProtocol uint32) uint32 {
+	methods := sec.Method40Bit | sec.Method56Bit | sec.Method128Bit
+	if selectedProtocol != x224.ProtocolRDP {
+		methods |= sec.MethodFIPS
+	}
+	return methods
+}
+
 // verifyStandardSecurityKey hands the RSA key of a server reached by falling
 // back to Standard RDP Security to Options.VerifyCertificate, as PKIX DER, so
 // the caller can pin it as it pins a TLS certificate. A connection that asked
@@ -918,6 +936,14 @@ func standardSecurityKeyDER(key sec.RSAPublicKey) ([]byte, error) {
 	return x509.MarshalPKIXPublicKey(public)
 }
 
+// peerClosed reports whether err is the peer closing or resetting the
+// connection itself, as opposed to a timeout, a local close, or bad data.
+func peerClosed(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED) ||
+		errors.Is(err, syscall.EPIPE)
+}
+
 // negotiateX224 performs a single X.224 connection negotiation attempt with
 // the given requested protocols bitmask.
 func (c *Client) negotiateX224(requestedProtos uint32) error {
@@ -950,11 +976,25 @@ func (c *Client) negotiateX224(requestedProtos uint32) error {
 
 	crBytes := cr.Encode()
 	if err := c.tpktConn.Write(crBytes); err != nil {
+		if c.redirection == nil && peerClosed(err) {
+			return fmt.Errorf("%w: failed to send X.224 CR: %w", ErrNegotiationFailed, err)
+		}
 		return fmt.Errorf("failed to send X.224 CR: %w", err)
 	}
 
 	resp, err := c.tpktConn.Read()
 	if err != nil {
+		if c.redirection == nil && peerClosed(err) {
+			// Some old servers reset the connection when the request offers a
+			// protocol they cannot speak (NLA on a TLS-only server, for one)
+			// instead of answering with a negotiation failure. Reporting it as
+			// a negotiation failure lets the caller retry with the next
+			// protocol set, which is how it learns what the server accepts.
+			// A redirected session does not retry: the server that redirected
+			// it already negotiated TLS, so a target that closes the request
+			// is refusing the session, and its cause is the failure to report.
+			return fmt.Errorf("%w: failed to read X.224 CC: %w", ErrNegotiationFailed, err)
+		}
 		return fmt.Errorf("failed to read X.224 CC: %w", err)
 	}
 
@@ -1215,6 +1255,27 @@ func (c *Client) credsspAuth() error {
 	return nil
 }
 
+func staticChannels(opts *Options) []mcs.ChannelDef {
+	var channelDefs []mcs.ChannelDef
+	if opts.Clipboard {
+		channelDefs = append(channelDefs, mcs.ChannelDef{Name: "cliprdr", Options: mcs.ChannelOptionInitialized | mcs.ChannelOptionEncryptRDP | mcs.ChannelOptionCompressRDP | mcs.ChannelOptionShowProtocol})
+	}
+	if opts.Sound != nil || opts.AudioInput != nil || len(opts.Drives) > 0 {
+		// Windows needs rdpdr for audio too. Its device redirector expects
+		// the DR_CORE header first, without CHANNEL_FLAG_SHOW_PROTOCOL.
+		channelDefs = append(channelDefs, mcs.ChannelDef{Name: "rdpdr", Options: mcs.ChannelOptionInitialized | mcs.ChannelOptionEncryptRDP | mcs.ChannelOptionCompressRDP})
+	}
+	// Windows 11 does not initiate device redirection without rdpsnd.
+	// Joining the channel does not opt in to playback: the Client Info PDU
+	// and audio handlers still follow the user's sound setting.
+	if opts.Sound != nil || len(opts.Drives) > 0 {
+		channelDefs = append(channelDefs, mcs.ChannelDef{Name: "rdpsnd", Options: mcs.ChannelOptionInitialized | mcs.ChannelOptionEncryptRDP | mcs.ChannelOptionCompressRDP | mcs.ChannelOptionShowProtocol})
+	}
+	// drdynvc must be the last static channel (matches MS reference client ordering).
+	channelDefs = append(channelDefs, mcs.ChannelDef{Name: "drdynvc", Options: mcs.ChannelOptionInitialized | mcs.ChannelOptionCompress})
+	return channelDefs
+}
+
 // mcsConnect performs the MCS Connect Initial/Response exchange
 func (c *Client) mcsConnect() error {
 	c.logMcs.LogAttrs(context.Background(), slog.LevelInfo, "MCS Connect Initial")
@@ -1251,7 +1312,7 @@ func (c *Client) mcsConnect() error {
 	// encryptionMethods contains the methods and extEncryptionMethods is 0.
 	secData := &mcs.ClientSecurityData{
 		EncryptionMethods:    0,
-		ExtEncryptionMethods: 0x0000001B, // 40/56/128-bit + FIPS
+		ExtEncryptionMethods: clientEncryptionMethods(c.selectedProtocol),
 	}
 	clusterFlags := mcs.RedirectionSupported | (mcs.RedirectionVersion5 << 2)
 	if c.opts.ConsoleSession {
@@ -1265,24 +1326,7 @@ func (c *Client) mcsConnect() error {
 		clusterData.Flags |= mcs.RedirectedSessionIDFieldValid
 		clusterData.RedirectedSessionID = c.redirection.SessionID
 	}
-	var channelDefs []mcs.ChannelDef
-	if c.opts.Clipboard {
-		channelDefs = append(channelDefs, mcs.ChannelDef{Name: "cliprdr", Options: mcs.ChannelOptionInitialized | mcs.ChannelOptionEncryptRDP | mcs.ChannelOptionCompressRDP | mcs.ChannelOptionShowProtocol})
-	}
-	if c.opts.Sound != nil || c.opts.AudioInput != nil || len(c.opts.Drives) > 0 {
-		// Windows creates the session's audio endpoints through the device
-		// redirection subsystem, and it sends no sound or audio input formats
-		// unless the rdpdr channel exists. No device is announced and the
-		// handshake is not answered: verified against Windows 11, which sends
-		// PCM over AUDIO_PLAYBACK_DVC with only the channel joined, and sends
-		// nothing when it is absent.
-		channelDefs = append(channelDefs, mcs.ChannelDef{Name: "rdpdr", Options: mcs.ChannelOptionInitialized | mcs.ChannelOptionEncryptRDP | mcs.ChannelOptionCompressRDP | mcs.ChannelOptionShowProtocol})
-	}
-	if c.opts.Sound != nil {
-		channelDefs = append(channelDefs, mcs.ChannelDef{Name: "rdpsnd", Options: mcs.ChannelOptionInitialized | mcs.ChannelOptionEncryptRDP | mcs.ChannelOptionCompressRDP | mcs.ChannelOptionShowProtocol})
-	}
-	// drdynvc must be the last static channel (matches MS reference client ordering).
-	channelDefs = append(channelDefs, mcs.ChannelDef{Name: "drdynvc", Options: mcs.ChannelOptionInitialized | mcs.ChannelOptionCompress})
+	channelDefs := staticChannels(c.opts)
 	// Audio output travels over the rdpsnd static channel above or the
 	// AUDIO_PLAYBACK_DVC dynamic channel (Windows 11 uses it); audio input
 	// travels over the AUDIO_INPUT dynamic channel when AudioInput is set.
@@ -1475,6 +1519,14 @@ func (c *Client) mcsConnect() error {
 		c.clipHandler = cliprdr.NewHandler(func(data []byte) error {
 			return c.sendChannelData("cliprdr", data)
 		}, c.log.With("component", "CLIPRDR"))
+		c.clipHandler.OnOfferChanged(func() {
+			c.cbMu.RLock()
+			fn := c.onClipboardOfferChanged
+			c.cbMu.RUnlock()
+			if fn != nil {
+				fn()
+			}
+		})
 		c.clipHandler.OnRemoteCopy(func(hasText, hasImage, hasFiles bool) {
 			if fn := c.loadOnClipboardUpdate(); fn != nil {
 				fn(hasText, hasImage, hasFiles)
@@ -1563,6 +1615,9 @@ func (c *Client) mcsConnect() error {
 			c.soundHandler.SetSendFn(func(pdu []byte) error { return c.sendChannelData("rdpsnd", pdu) })
 			c.soundHandler.ProcessPDU(data)
 		})
+	} else if len(c.opts.Drives) > 0 {
+		// The channel is present only for device redirection.
+		c.registerChannelHandler("rdpsnd", func(uint16, []byte) {})
 	}
 
 	c.logMcs.LogAttrs(context.Background(), slog.LevelInfo, "MCS Connect Response", slog.Int("ioChannel", int(c.ioChannelID)), slog.Int("virtualChannels", len(c.channelIDs)))
@@ -2007,6 +2062,15 @@ func (c *Client) sendClientInfo() error {
 	}
 
 	domain, username, password := c.credentials()
+	// The computer's time zone, which a server that redirects it
+	// shows the session's clock by (upstream said UTC).
+	zone := time.Local
+	if c.opts.TimeZone != nil {
+		if loc := c.opts.TimeZone(); loc != nil {
+			zone = loc
+		}
+	}
+	timeZone := sec.EncodeTimeZone(zone, time.Now())
 	info := &sec.ClientInfo{
 		Domain:              domain,
 		Username:            username,
@@ -2016,6 +2080,7 @@ func (c *Client) sendClientInfo() error {
 		RemoteAudio:         false,
 		NoAudioPlayback:     c.opts.Sound == nil,
 		AutoReconnectCookie: c.arcCookie,
+		TimeZone:            timeZone[:],
 	}
 	infoData := sec.EncodeClientInfo(info)
 
@@ -2433,6 +2498,7 @@ func (c *Client) handleCapabilitiesExchange() error {
 
 	// Parse server capabilities and build a bitfield for conditional cap echo.
 	c.serverCaps = 0
+	c.serverInputFlags.Store(0)
 	if serverCaps, err := caps.DecodeCapabilitySets(c.logPdu, da.CapabilitySets, da.NumberCapabilities); err == nil {
 		for _, sc := range serverCaps {
 			if sc.Type < 32 {
@@ -2440,6 +2506,10 @@ func (c *Client) handleCapabilitiesExchange() error {
 			}
 			c.logPdu.LogAttrs(context.Background(), slog.LevelDebug, "server capability", util.Hex4("type", sc.Type), slog.Int("payloadLen", len(sc.Payload)))
 			switch sc.Type {
+			case caps.TypeInput:
+				if len(sc.Payload) >= 2 {
+					c.serverInputFlags.Store(uint32(binary.LittleEndian.Uint16(sc.Payload)))
+				}
 			case caps.TypeBitmap:
 				// MS-RDPBCGR 2.2.7.1.2: preferredBitsPerPixel at offset 0
 				if len(sc.Payload) >= 2 {
@@ -2983,10 +3053,14 @@ func (c *Client) resetForReconnect() {
 	c.crypto = nil
 	c.userChannelID = 0
 	c.ioChannelID = 0
+	c.messageChannelID = 0
 	c.channelMap = nil
 	c.channelOpts = nil
 	c.writeMu.Unlock()
 
+	// The new peer may never report its own RTT. An old report would
+	// otherwise mask a fresh transport measurement for the whole session.
+	c.autodetect.reset()
 	c.selectedProtocol = 0
 	c.standardSecurity.Store(false)
 	c.tlsMinVersion = 0
@@ -3032,6 +3106,7 @@ func (c *Client) resetForReconnect() {
 	c.crypto = nil
 	c.shareID.Store(0)
 	c.serverCaps = 0
+	c.serverInputFlags.Store(0)
 
 	c.fragBuf = c.fragBuf[:0]
 	c.fragCode = 0
@@ -6326,6 +6401,11 @@ func (c *Client) SendMouseWheel(x, y int, delta int, horizontal bool) error {
 	if c.State() != StateConnected {
 		return ErrNotConnected
 	}
+	// MS-RDPBCGR 2.2.8.1.1.3.1.1.3 forbids horizontal wheel events
+	// unless the server advertises TS_INPUT_FLAG_MOUSE_HWHEEL.
+	if horizontal && c.serverInputFlags.Load()&uint32(caps.InputFlagMouseHWheel) == 0 {
+		return nil
+	}
 	var flags uint16
 	if horizontal {
 		flags = pdu.PtrFlagsHWheel
@@ -6516,12 +6596,18 @@ func (c *Client) Close() error { return c.shut(true) }
 func (c *Client) abandonAttempt() { _ = c.shut(false) }
 
 // shut ends the client for good. The owner's Close during a reconnection is
-// recorded for the reconnecting path to honor (see closeRequested).
+// recorded for the reconnecting path to honor (see closeRequested) and closes
+// the transport of the attempt in flight so that it returns without waiting.
 func (c *Client) shut(owner bool) error {
 	c.closeMu.Lock()
 	if c.reconnecting {
 		if owner {
 			c.closeRequested = true
+			if c.tlsConn != nil {
+				c.tlsConn.Close()
+			} else if c.conn != nil {
+				c.conn.Close()
+			}
 		}
 		c.closeMu.Unlock()
 		return nil
@@ -6717,4 +6803,24 @@ func (c *Client) SetOutputSuppressed(suppressed bool) error {
 		return err
 	}
 	return nil
+}
+
+type ClipboardOfferStatus = cliprdr.OfferStatus
+
+func (c *Client) ClipboardOfferStatus() ClipboardOfferStatus {
+	if c.clipHandler == nil {
+		return ClipboardOfferStatus{}
+	}
+	return c.clipHandler.OfferStatus()
+}
+func (c *Client) OnClipboardOfferChanged(fn func()) {
+	c.cbMu.Lock()
+	c.onClipboardOfferChanged = fn
+	c.cbMu.Unlock()
+}
+
+func (c *Client) InvalidateClipboardReads() {
+	if c.clipHandler != nil {
+		c.clipHandler.InvalidateReads()
+	}
 }

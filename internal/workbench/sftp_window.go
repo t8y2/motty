@@ -43,6 +43,7 @@ type sftpWindow struct {
 	subtabDrag        sftpSubtabDrag
 	subtabInline      sftpSubtabInline
 	subtabContextMenu sftpSubtabContextMenu
+	containerMenu     sftpContainerMenu
 	marquee           sftpMarquee
 	deferredListings  [2]func()
 	externalConflict  uint32
@@ -81,13 +82,9 @@ func (state *State) openSFTPWindow(source *Session) {
 	if source == nil || source.conn == nil || !source.hasServer() || source.phase != sshconn.PhaseConnected || state.terminalOnly {
 		return
 	}
-	state.revealPinnedSFTPTab()
-	w := state.ensureSFTPWorkspaceInitialized()
-	state.clearBroadcast()
 	useWindow := state.sftpWorkspaceDetached() || state.moduleDefaultDetached(moduleSFTPWorkspace)
-	if !useWindow {
-		state.setActiveSection(sectionSFTP)
-	}
+	w := state.ensureSFTPWorkspaceOnEntry(false)
+	state.clearBroadcast()
 	if existing, side := w.findOpenTabForSession(source); existing != nil {
 		w.selectPaneTab(side, existing.id)
 		if existing.pendingConnect {
@@ -95,21 +92,38 @@ func (state *State) openSFTPWindow(source *Session) {
 		} else if existing.connected() && !existing.ownsConnection {
 			existing.syncBorrowedConnection()
 		}
-		if directory, ok := state.followedTerminalDirectory(source); ok && existing.ready() && existing.folder().path != directory {
-			w.navigateTab(existing, directory)
+		if source.files != nil && source.files.container && source.filesContainer != nil {
+			if existing.ready() {
+				w.showSessionContainerOnTab(existing, side, source)
+			} else {
+				location := source.filesContainer
+				existing.pendingContainer = &sftpPendingContainer{
+					id:     location.id,
+					name:   location.name,
+					engine: location.engine,
+					path:   sessionContainerDirectory(source.files),
+				}
+			}
+		} else if existing.ready() {
+			// A tab inside a container follows the terminal only when the terminal
+			// runs in that same container; a tab on the host follows the host
+			// folder. Entering a container stays the user's choice.
+			if existing.container != nil {
+				if directory, ok := state.containerTerminalDirectory(source, existing.container); ok && !state.sftpFollowOff && existing.folder().path != directory {
+					w.navigateTab(existing, directory)
+				}
+			} else if directory, ok := state.followedTerminalDirectory(source); ok && existing.folder().path != directory {
+				w.navigateTab(existing, directory)
+			}
 		}
-		if useWindow {
-			state.detachSFTPWorkspaceAt(nil)
-		}
+		state.presentSFTPWorkspace(useWindow)
 		state.save()
 		w.invalidate()
 		return
 	}
 	side := w.targetSideForRemoteEntry()
 	w.openRemoteTabFromSession(side, source, true)
-	if useWindow {
-		state.detachSFTPWorkspaceAt(nil)
-	}
+	state.presentSFTPWorkspace(useWindow)
 	w.invalidate()
 }
 
@@ -234,7 +248,12 @@ func (state *State) confirmSFTPWindows(allow func()) bool {
 					allow()
 				}
 			}
-			state.setActiveSection(sectionSFTP)
+			if state.sftpWorkspaceDetached() {
+				w.detachedWindow.Show()
+			} else {
+				state.revealPinnedSFTPTab()
+				state.setActiveSection(sectionSFTP)
+			}
 			w.invalidate()
 			return true
 		}

@@ -71,6 +71,11 @@ type DesktopMessages struct {
 	EncodingZRLE              string
 	EncodingHextile           string
 	EncodingRaw               string
+	Display                   string
+	DisplayAll                string
+	DisplayFmt                string
+	DisplayPick               string
+	DisplayPickHint           string
 	EffectWallpaper           string
 	EffectFontSmoothing       string
 	EffectComposition         string
@@ -109,6 +114,10 @@ type DesktopMessages struct {
 	StripPlain                string
 	StripClipboard            string
 	StripClipboardShare       string
+	StripClipboardConnecting  string
+	StripClipboardPreparing   string
+	StripClipboardRejected    string
+	StripClipboardPaused      string
 	Disconnected              string
 	DisconnectedFmt           string
 	Reconnect                 string

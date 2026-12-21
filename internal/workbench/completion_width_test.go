@@ -47,10 +47,10 @@ func TestCompletionLoadingWidthIncludesPaddingAndClampsToPane(t *testing.T) {
 
 	var canvas gfx.Canvas
 	want := canvas.TextWidth(state.messages.Completion.Loading, metrics.FontSizeS) + completionTextInset + completionTextEnd + 2*components.DropdownMenuPadding
-	if got := state.completionWidth(&canvas, 800); got != want {
-		t.Fatalf("wide pane loading width = %v, want %v", got, want)
+	if got := state.completionWidth(&canvas, 280, 280); got != want {
+		t.Fatalf("medium pane loading width = %v, want %v", got, want)
 	}
-	if got := state.completionWidth(&canvas, 180); got != 180 {
+	if got := state.completionWidth(&canvas, 180, 180); got != 180 {
 		t.Fatalf("narrow pane loading width = %v, want 180", got)
 	}
 }

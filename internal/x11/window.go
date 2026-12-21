@@ -96,6 +96,10 @@ type window struct {
 	visual           uint32
 	mapped           bool
 	overrideRedirect bool
+	// Visibility state delivered through VisibilityNotify: visSent records
+	// whether a state was reported for the current viewable period.
+	visState byte
+	visSent  bool
 
 	backgroundPixmap uint32
 	backgroundPixel  uint32
@@ -114,7 +118,11 @@ type window struct {
 
 	surf *surface // window content, InputOutput only
 	// Top-level presentation.
-	out          *surface
+	out *surface
+	// host is set on a mapped override-redirect top-level popup that is
+	// composed into another top-level window's presentation instead of
+	// getting a content window of its own.
+	host         *window
 	outDirty     []rect
 	presentDirty []rect
 	presentW     int
@@ -159,7 +167,7 @@ type pixmap struct {
 func (s *Server) newRootWindow() *window {
 	root := &window{
 		id: rootWindowID, width: s.width, height: s.height, depth: defaultDepth,
-		class: 1, visual: rootVisualID, mapped: true, colormap: 0x20,
+		class: 1, visual: rootVisualID, mapped: true, colormap: defaultColormapID,
 		props: make(map[uint32]property), eventMasks: make(map[*client]uint32),
 	}
 	root.surf = newSurface(s.width, s.height, 0xff000000)
@@ -446,7 +454,14 @@ func (s *Server) contentOffsetLocked(w, top *window) (dx, dy int) {
 // coordinates) and wakes the UI for the top-level window.
 func (s *Server) markWindowDirtyLocked(w *window, r rect) {
 	top := s.topLevelLocked(w)
-	if top == nil || top.out == nil {
+	if top == nil {
+		return
+	}
+	if top.host != nil {
+		s.invalidateHostLocked(top.host)
+		return
+	}
+	if top.out == nil {
 		return
 	}
 	dx, dy := s.contentOffsetLocked(w, top)
@@ -555,11 +570,29 @@ func (s *Server) destroyWindowLocked(c *client, w *window, notify bool) {
 	parent := w.parent
 	top := s.topLevelLocked(w)
 	wasTop := top == w
+	popupHost := w.host
 	if wasTop && w.out != nil {
 		s.emitLocked(Event{Kind: EventDestroyed, Window: w.id})
 	}
 	if parent != nil {
 		parent.children = removeWindow(parent.children, w)
+	}
+	pointerTopGone := wasTop && s.pointerTop == w.id
+	w.mapped = false
+	if pointerTopGone {
+		// The content window is closing; the pointer returns to the root.
+		s.pointerTop = 0
+		s.pointerTopX, s.pointerTopY = 0, 0
+	}
+	s.updatePointerCrossingLocked(notifyNormal)
+	if pointerTopGone {
+		s.pointerX, s.pointerY = 0, 0
+		s.pointerButtons = 0
+		s.pointerState = 0
+	}
+	if parent != nil && parent != s.root && s.viewableLocked(parent) {
+		// Destroying a window can uncover siblings below it.
+		s.updateVisibilityTreeLocked(parent)
 	}
 	if notify {
 		s.sendDestroyNotifyLocked(w)
@@ -588,13 +621,13 @@ func (s *Server) destroyWindowLocked(c *client, w *window, notify bool) {
 		if s.activeTop == w.id {
 			s.activeTop = 0
 		}
-		if s.pointerTop == w.id {
-			s.pointerTop = 0
-			s.pointerTopX, s.pointerTopY = 0, 0
-			s.pointerX, s.pointerY = 0, 0
-			s.pointerButtons = 0
-			s.pointerState = 0
-		}
+	}
+	if popupHost != nil {
+		w.host = nil
+		s.invalidateHostLocked(popupHost)
+	}
+	if wasTop {
+		s.releaseHostPopupsLocked(w)
 	}
 	if parent != nil && parent.class == 1 {
 		oldRect := s.windowTopRectLocked(w)
@@ -647,6 +680,18 @@ func (s *Server) reparentWindow(c *client, seq uint16, r *requestReader) {
 		s.sendErrorLocked(c, seq, errBadMatch, 0, 0, 0)
 		return
 	}
+	// Reparenting a mapped window removes it from its old place before adding
+	// it back: a pointer inside it leaves to its old parent, and re-enters at
+	// the new position after the move. Frames are transparent to clients, so
+	// leaving a framed top-level returns the pointer to the root.
+	if s.pointerWin != nil && (s.pointerWin == w || windowIsAncestor(w, s.pointerWin)) {
+		target := w.parent
+		if target == nil || target.isFrame {
+			target = s.root
+		}
+		s.emitCrossingLocked(s.pointerWin, target, notifyNormal)
+		s.pointerWin = target
+	}
 	if w.frame != nil {
 		frame := w.frame
 		frame.frameClient = nil
@@ -660,6 +705,10 @@ func (s *Server) reparentWindow(c *client, seq uint16, r *requestReader) {
 	}
 	oldParent := w.parent
 	oldTop := s.topLevelLocked(w)
+	oldHost := w.host
+	if oldHost != nil {
+		w.host = nil
+	}
 	if oldParent != nil {
 		oldParent.children = removeWindow(oldParent.children, w)
 	}
@@ -671,13 +720,35 @@ func (s *Server) reparentWindow(c *client, seq uint16, r *requestReader) {
 		s.markWindowDirtyLocked(oldParent, rect{0, 0, oldParent.width, oldParent.height})
 	}
 	newTop := s.topLevelLocked(w)
-	if oldTop == w && newTop != w && w.out != nil {
-		// The window stopped being a top-level window.
-		s.emitLocked(Event{Kind: EventUnmapped, Window: w.id})
+	if oldHost != nil {
+		s.invalidateHostLocked(oldHost)
+	}
+	if oldTop == w && newTop != w {
+		if s.pointerTop == w.id {
+			s.pointerTop = 0
+			s.pointerTopX, s.pointerTopY = 0, 0
+		}
+		if w.out != nil {
+			// The window stopped being a top-level window.
+			s.emitLocked(Event{Kind: EventUnmapped, Window: w.id})
+		}
+		s.releaseHostPopupsLocked(w)
+	}
+	if oldParent != nil && oldParent != s.root {
+		s.updateVisibilityTreeLocked(oldParent)
+	}
+	if newParent != s.root {
+		s.updateVisibilityTreeLocked(newParent)
+	}
+	if s.viewableLocked(w) {
+		s.updateVisibilityTreeLocked(w)
+	} else {
+		s.clearVisibilityLocked(w)
 	}
 	if s.viewableLocked(w) {
 		s.syncTopLevelPresentationLocked(w, oldParent)
 	}
+	s.updatePointerCrossingLocked(notifyNormal)
 }
 
 // syncTopLevelPresentationLocked reconciles a window's top-level presentation
@@ -759,19 +830,44 @@ func (s *Server) mapWindow(c *client, seq uint16, r *requestReader) {
 		s.sendMapNotifyLocked(w.frame)
 	}
 	s.sendMapNotifyLocked(w)
+	if s.viewableLocked(w) {
+		s.updateVisibilityTreeLocked(w)
+		if p := w.parent; p != nil && p != s.root && s.viewableLocked(p) {
+			s.updateVisibilityTreeLocked(p)
+		}
+	}
 	if s.topLevelLocked(w) == w {
 		s.applyInitialNetWMStateLocked(w)
 	}
 	if s.viewableLocked(w) {
 		top := s.topLevelLocked(w)
 		if top == w {
-			s.ensureTopSurfaceLocked(w)
-			s.emitLocked(Event{Kind: EventMapped, Window: w.id})
+			if s.isOverridePopupLocked(w) {
+				// A fresh map starts without a stale fallback presentation.
+				if w.out != nil && w.host == nil {
+					w.out = nil
+					w.presentDirty = nil
+					w.outDirty = nil
+					w.presentW, w.presentH = 0, 0
+					w.updateQueued = false
+				}
+				if host := s.popupHostForLocked(w); host != nil {
+					s.setPopupHostLocked(w, host)
+				}
+			}
+			if w.host == nil {
+				s.ensureTopSurfaceLocked(w)
+				s.emitLocked(Event{Kind: EventMapped, Window: w.id})
+				if !s.isOverridePopupLocked(w) {
+					s.adoptOrphanPopupsLocked()
+				}
+			}
 		} else if top != nil {
 			s.markWindowDirtyLocked(w, rect{0, 0, w.width, w.height})
 		}
 		s.sendExposeTreeLocked(w)
 	}
+	s.updatePointerCrossingLocked(notifyNormal)
 }
 
 func (s *Server) ensureTopSurfaceLocked(w *window) {
@@ -796,14 +892,34 @@ func (s *Server) mapSubwindows(c *client, seq uint16, r *requestReader) {
 		if !child.mapped {
 			child.mapped = true
 			s.sendMapNotifyLocked(child)
+			if s.viewableLocked(child) {
+				s.updateVisibilityTreeLocked(child)
+			}
 			if s.topLevelLocked(child) == child {
 				s.applyInitialNetWMStateLocked(child)
 			}
 			if s.viewableLocked(child) {
 				top := s.topLevelLocked(child)
 				if top == child {
-					s.ensureTopSurfaceLocked(child)
-					s.emitLocked(Event{Kind: EventMapped, Window: child.id})
+					if s.isOverridePopupLocked(child) {
+						if child.out != nil && child.host == nil {
+							child.out = nil
+							child.presentDirty = nil
+							child.outDirty = nil
+							child.presentW, child.presentH = 0, 0
+							child.updateQueued = false
+						}
+						if host := s.popupHostForLocked(child); host != nil {
+							s.setPopupHostLocked(child, host)
+						}
+					}
+					if child.host == nil {
+						s.ensureTopSurfaceLocked(child)
+						s.emitLocked(Event{Kind: EventMapped, Window: child.id})
+						if !s.isOverridePopupLocked(child) {
+							s.adoptOrphanPopupsLocked()
+						}
+					}
 				} else if top != nil {
 					s.markWindowDirtyLocked(child, rect{0, 0, child.width, child.height})
 				}
@@ -811,6 +927,10 @@ func (s *Server) mapSubwindows(c *client, seq uint16, r *requestReader) {
 			}
 		}
 	}
+	if s.viewableLocked(w) {
+		s.updateVisibilityTreeLocked(w)
+	}
+	s.updatePointerCrossingLocked(notifyNormal)
 }
 
 func (s *Server) unmapWindow(c *client, seq uint16, r *requestReader) {
@@ -827,13 +947,26 @@ func (s *Server) unmapWindow(c *client, seq uint16, r *requestReader) {
 	if w.frame != nil {
 		w.frame.mapped = false
 	}
+	if w.host != nil {
+		s.setPopupHostLocked(w, nil)
+	}
+	if s.topLevelLocked(w) == w && s.pointerTop == w.id {
+		s.pointerTop = 0
+		s.pointerTopX, s.pointerTopY = 0, 0
+	}
+	s.updatePointerCrossingLocked(notifyNormal)
+	s.clearVisibilityLocked(w)
 	s.sendUnmapNotifyLocked(w)
+	if p := w.parent; p != nil && p != s.root {
+		s.updateVisibilityTreeLocked(p)
+	}
 	top := s.topLevelLocked(w)
 	if top == w {
 		if w.out != nil {
 			s.emitLocked(Event{Kind: EventUnmapped, Window: w.id})
 			w.outDirty = nil
 		}
+		s.releaseHostPopupsLocked(w)
 	} else if top != nil {
 		s.markWindowDirtyLocked(top, rect{0, 0, top.width, top.height})
 	}
@@ -857,6 +990,14 @@ func (s *Server) unmapSubwindows(c *client, seq uint16, r *requestReader) {
 			if child.frame != nil {
 				child.frame.mapped = false
 			}
+			if child.host != nil {
+				s.setPopupHostLocked(child, nil)
+			}
+			if s.pointerTop == child.id {
+				s.pointerTop = 0
+				s.pointerTopX, s.pointerTopY = 0, 0
+			}
+			s.clearVisibilityLocked(child)
 			s.sendUnmapNotifyLocked(child)
 			top := s.topLevelLocked(child)
 			if top == child && child.out != nil {
@@ -865,8 +1006,15 @@ func (s *Server) unmapSubwindows(c *client, seq uint16, r *requestReader) {
 			} else if top != nil {
 				s.markWindowDirtyLocked(top, rect{0, 0, top.width, top.height})
 			}
+			if top == child {
+				s.releaseHostPopupsLocked(child)
+			}
 		}
 	}
+	if s.viewableLocked(w) {
+		s.updateVisibilityTreeLocked(w)
+	}
+	s.updatePointerCrossingLocked(notifyNormal)
 }
 
 // ResizeWindow resizes a top-level window on behalf of the presenter, as a
@@ -896,6 +1044,7 @@ func (s *Server) ResizeWindow(id uint32, width, height int) {
 		s.markWindowDirtyLocked(w, rect{0, 0, width, height})
 		s.sendExposeLocked(w, rect{0, 0, width, height})
 	}
+	s.updatePointerCrossingLocked(notifyNormal)
 }
 
 func (s *Server) configureWindow(c *client, seq uint16, r *requestReader) {
@@ -1041,6 +1190,11 @@ func (s *Server) configureWindow(c *client, seq uint16, r *requestReader) {
 			s.sendExposeLocked(w, rect{0, 0, newW, newH})
 		}
 	}
+	if p := w.parent; p != nil && p != s.root && s.viewableLocked(p) {
+		// Restacking or resizing w can uncover or cover its siblings.
+		s.updateVisibilityTreeLocked(p)
+	}
+	s.updatePointerCrossingLocked(notifyNormal)
 }
 
 // configureFramedWindowLocked applies a client configure request to a managed
@@ -1076,6 +1230,7 @@ func (s *Server) configureFramedWindowLocked(w *window, mask uint16, newX, newY,
 			s.sendExposeLocked(w, rect{0, 0, newW, newH})
 		}
 	}
+	s.updatePointerCrossingLocked(notifyNormal)
 }
 
 func (s *Server) stackWindowLocked(w *window, sibling uint32, stackMode uint32) {
@@ -1393,6 +1548,7 @@ func (s *Server) deleteProperty(c *client, seq uint16, r *requestReader) {
 }
 
 func (s *Server) getProperty(c *client, seq uint16, r *requestReader) {
+	deleteProp := c.dataByte != 0
 	wid := r.u32()
 	propertyAtom := r.u32()
 	typeAtom := r.u32()
@@ -1419,6 +1575,10 @@ func (s *Server) getProperty(c *client, seq uint16, r *requestReader) {
 		return
 	}
 	data := prop.data
+	if deleteProp {
+		delete(w.props, propertyAtom)
+		s.propertyChangedLocked(w, propertyAtom, true)
+	}
 	bytesAfter := 0
 	if longOffset >= len(data) {
 		data = nil
@@ -1426,18 +1586,16 @@ func (s *Server) getProperty(c *client, seq uint16, r *requestReader) {
 		data = data[longOffset:]
 	}
 	unit := int(prop.format) / 8
-	if longLength == 0 {
-		// All remaining data.
-	} else {
-		byteLength := longLength * unit
+	if longLength != 0 {
+		// long-length is in 32-bit units, independent of the property's
+		// format (X11 protocol, GetProperty).
+		byteLength := longLength * 4
 		if byteLength < len(data) {
 			bytesAfter = len(data) - byteLength
 			data = data[:byteLength]
-		} else {
-			data = data[:len(data)/unit*unit]
-			bytesAfter = 0
 		}
 	}
+	data = data[:len(data)/unit*unit]
 	extra := pad4(len(data))
 	rep := newReply(c.order, extra)
 	rep.setType(1)

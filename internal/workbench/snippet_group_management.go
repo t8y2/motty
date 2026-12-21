@@ -70,7 +70,7 @@ type snippetGroupsUI struct {
 
 type snippetMoveGroupModal struct {
 	sourceFolder string
-	index        int
+	recordID     string
 	targetGroup  string
 	targetField  ui.FormFieldState
 	choices      []string
@@ -723,13 +723,19 @@ func (state *State) declareSnippetGroupDeleteDialog() {
 }
 
 func (state *State) openSnippetMoveGroup(index int) {
-	state.flushInlineSnippetSave()
 	form := &state.snippets
 	if index < 0 || index >= len(form.list) {
 		return
 	}
+	id := form.list[index].recordID
+	state.flushInlineSnippetSave()
+	index = state.snippetIndexByRecordID(id)
+	if index < 0 {
+		state.reportSnippetSaveFailure(configstore.ErrConflict)
+		return
+	}
 	form.moveModal = snippetMoveGroupModal{
-		index:       index,
+		recordID:    id,
 		targetGroup: form.list[index].Group,
 	}
 	state.modal = modalSnippetMoveGroup
@@ -749,17 +755,14 @@ func (state *State) applySnippetMove(index int, target string) error {
 
 // moveSnippetWithRetry saves a move; when another window changed the store
 // underneath it, the failed save has already reloaded the shared records, so
-// the move is applied again to the snippet with the same name.
+// the move is applied again to the same persisted snippet, if it still exists.
 func (state *State) moveSnippetWithRetry(index int, target string) error {
-	name := state.snippets.list[index].Name
+	id := state.snippets.list[index].recordID
 	err := state.applySnippetMove(index, target)
 	if !errors.Is(err, configstore.ErrConflict) {
 		return err
 	}
-	for at := range state.snippets.list {
-		if state.snippets.list[at].Name != name {
-			continue
-		}
+	if at := state.snippetIndexByRecordID(id); at >= 0 {
 		if state.snippets.list[at].Group == target {
 			return nil
 		}
@@ -802,9 +805,13 @@ func (state *State) clickSnippetMoveGroupDialog(id gfx.ID) {
 			state.moveSnippetPickerEntries(snippetTreeEntry{folder: true, group: source}, snippetTreeEntry{folder: true, group: parent}, ui.TreeDropInside)
 			return
 		}
-		index := modal.index
+		index := state.snippetIndexByRecordID(modal.recordID)
 		target := modal.targetGroup
 		state.closeModal()
+		if index < 0 {
+			state.reportSnippetSaveFailure(configstore.ErrConflict)
+			return
+		}
 		state.moveSnippetToGroup(index, target)
 	}
 }

@@ -703,13 +703,14 @@ func FuzzParsers(f *testing.F) {
 	f.Add(utf16le(xshellSession))
 	f.Add([]byte(`[{"session.label":"a","session.target":"h","session.port":22,"session.protocol":"SSH"}]`))
 	f.Add([]byte(`{"bookmarks":[{"id":"a","title":"t","host":"h","port":22,"type":"telnet"}],"bookmarkGroups":[{"id":"g","title":"G","bookmarkIds":["a"],"bookmarkGroupIds":["g"]}]}`))
+	f.Add([]byte(`<Connections ConfVersion="2.6"><Node Name="g" Type="Container"><Node Name="a" Type="Connection" Hostname="h" Protocol="SSH2" SSHOptions="-i &quot;C:\k.ppk&quot;" /></Node></Connections>`))
 	dir := f.TempDir()
 	f.Fuzz(func(t *testing.T, data []byte) {
 		path := filepath.Join(dir, "fuzz.in")
 		if err := os.WriteFile(path, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		for _, client := range []Client{PuTTY, Xshell, MobaXterm, WindTerm, Electerm} {
+		for _, client := range []Client{PuTTY, Xshell, MobaXterm, WindTerm, Electerm, MRemoteNG} {
 			result, _ := Parse(client, []string{path})
 			for _, entry := range result.Entries {
 				if entry.Host == "" || entry.Port < 0 || entry.Port > 65535 || strings.ContainsAny(entry.Name+entry.Host, "\x00\x1b\n") {

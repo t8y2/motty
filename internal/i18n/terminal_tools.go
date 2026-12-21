@@ -161,6 +161,7 @@ type ToolsMessages struct {
 	SnippetImportInvalid      string
 	SnippetJSONFilter         string
 	SnippetTextFilter         string
+	SnippetXshellFilter       string
 	SnippetImportAllSkipFmt   string
 	SnippetImportResultFmt    string
 	SnippetExportNothing      string
@@ -285,6 +286,16 @@ type ToolsMessages struct {
 	GutterRow                  string
 	OutputSaveTimeRow          string
 	OutputSaveTimeDescription  string
+	AutoLogRow                 string
+	AutoLogNotice              string
+	AutoLogFolder              string
+	AutoLogReveal              string
+	AutoLogRetention           string
+	AutoLogLimit               string
+	AutoLogDaysFmt             string
+	AutoLogForever             string
+	AutoLogFull                string
+	AutoLogSlow                string
 	OutputLogTimeRow           string
 	OutputLogTimeDescription   string
 	OutputLogSeconds           string
@@ -293,6 +304,7 @@ type ToolsMessages struct {
 	GutterNumbers              string
 	GutterTime                 string
 	GutterBoth                 string
+	AIGutterHint               string
 	IntenseRow                 string
 	IntenseDescription         string
 	IntenseBoth                string
@@ -394,6 +406,9 @@ type ToolsMessages struct {
 
 	// Closing a window that still has sessions.
 	CloseWindowConfirmRow string
+
+	// Copying a saved password from a host or tab menu.
+	CopyCredentialConfirmRow string
 
 	// The outbound proxy.
 	ProxyRow                    string
@@ -516,6 +531,14 @@ type ToolsMessages struct {
 	TabbyVaultUnlockFailed string
 	TabbyVaultPreviewFmt   string
 	TabbyVaultSave         string
+
+	UnitermVaultTitle        string
+	UnitermVaultDescription  string
+	UnitermVaultSkip         string
+	UnitermVaultPassword     string
+	UnitermVaultUnlock       string
+	UnitermVaultReadFailed   string
+	UnitermVaultUnlockFailed string
 
 	// Broadcast input.
 	BroadcastStart            string
@@ -683,6 +706,7 @@ type ToolsMessages struct {
 	FilesKeepTimesDescription       string
 	FilesFollow                     string
 	FilesFollowDescription          string
+	FilesLocateFromTerminal         string
 	FilesLocateTerminal             string
 	FilesLocateTerminalSkipped      string
 	FilesLocateTerminalMissing      string
@@ -788,6 +812,8 @@ type ToolsMessages struct {
 	DropUploadingFmt                string
 	DropUploadHint                  string
 	DropTerminalUploadFmt           string
+	DropShellFolder                 string
+	DropChooseSFTPFolder            string
 	DropTerminalDoneFmt             string
 	DropTerminalFailedFmt           string
 	DropRZNotStarted                string
@@ -889,6 +915,7 @@ type ToolsMessages struct {
 	UpdateFailedTitle               string
 	UpdateFailedBodyFmt             string
 	UpdateBlockedBySystem           string
+	UpdateDownloadInterrupted       string
 	UpdateOpenPage                  string
 	UpdateNoReleaseText             string
 	ActionSSHFmt                    string
@@ -1397,6 +1424,12 @@ type ToolsMessages struct {
 	RemoteImageHistoryTitle           string
 	RemoteImageHistoryLoading         string
 	ExtEditButton                     string
+	ExtEditCopy                       string
+	ExtEditCopySaveTitle              string
+	ExtEditCopyExistsFmt              string
+	ExtEditCopySavedFmt               string
+	ExtEditCopyFailedFmt              string
+	ExtEditCopyNewFile                string
 	ExtEditOpenedFmt                  string
 	ExtEditSentFmt                    string
 	ExtEditUnsentFmt                  string
@@ -1420,8 +1453,10 @@ type ToolsMessages struct {
 	HostPrivacyName                   string
 	HostPrivacyAddress                string
 	HostPrivacyUser                   string
+	HostPrivacyNotes                  string
 	HostPrivacyHiddenHost             string
 	HostFields                        string
+	HostFieldName                     string
 	HostFieldAddress                  string
 	HostFieldProtocol                 string
 	HostFieldTags                     string

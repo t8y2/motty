@@ -2,11 +2,11 @@
 // SSH client into neutral entries. It never touches the window or saved state;
 // the workbench decides what to keep and how it is stored.
 //
-// Two formats are understood: Motty's own snippets JSON (format
-// "motty-snippets") and the snippet export of Netcatty (kind
-// "netcatty.snippets", versions 1 to 3), plus a bare JSON array of snippet
-// objects using either set of field names. A plain text file can also be read
-// as commands written one per line.
+// Motty's own snippets JSON (format "motty-snippets"), the snippet export of
+// Netcatty (kind "netcatty.snippets", versions 1 to 3), a bare JSON array of
+// snippet objects using either set of field names, and Xshell quick-command
+// sets (.qblx and .qbl) can be read here. A plain text file can also be read as
+// commands written one per line.
 package snippetimport
 
 import (

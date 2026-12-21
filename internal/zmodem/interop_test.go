@@ -150,3 +150,40 @@ func TestSendingToLrzszRz(t *testing.T) {
 		}
 	}
 }
+
+// Lose one complete window acknowledgement, including when it arrives in
+// several reads. Ask the real receiver for that position again immediately.
+type lostWindowAck struct {
+	*Sender
+	parser parser
+	lost   bool
+}
+
+func (s *lostWindowAck) Feed(data []byte) {
+	for i, b := range data {
+		if s.lost {
+			s.Sender.Feed(data[i:])
+			return
+		}
+		if !s.waitAck {
+			s.Sender.Feed(data[i : i+1])
+			continue
+		}
+		if s.parser.step(b) == evHeader && s.parser.hdr.kind == zACK {
+			s.lost = true
+			s.Timeout()
+		}
+	}
+}
+
+func TestLrzszRepeatsALostWindowAcknowledgement(t *testing.T) {
+	dir := t.TempDir()
+	files := testFiles(rand.New(rand.NewSource(915)), 100000)
+	peer := startProc(t, dir, "rz", "--binary", "--zmodem", "--quiet")
+	s := &lostWindowAck{Sender: NewSender(files, SendOptions{})}
+	peer.pump(t, s)
+	got, err := os.ReadFile(filepath.Join(dir, files[0].Name))
+	if !s.lost || s.Err() != nil || err != nil || !bytes.Equal(got, contentOf(files[0])) {
+		t.Fatalf("lost ack: %v, sender: %v, file: %v (%d bytes)", s.lost, s.Err(), err, len(got))
+	}
+}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/style"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/llm"
 	layoutcore "motty/internal/workspace"
@@ -656,10 +657,21 @@ func aiTargetListWidth(canvas *gfx.Canvas, options []components.SelectItem, size
 	return min(max(widest+chrome, minimum), maximum)
 }
 
-func (state *State) paintAITargetSelect(canvas *gfx.Canvas) {
+// aiTargetSelectFrame is the window whose canvas paints the target selector.
+// window is the full window rect for popup placement and dismissal, area is
+// where an open list may be placed, and drawer says the assistant is a modal
+// drawer in the main window whose popup sits above the drawer layer in the
+// dialog focus scope.
+type aiTargetSelectFrame struct {
+	window gfx.Rect
+	area   gfx.Rect
+	drawer bool
+}
+
+func (state *State) paintAITargetSelect(canvas *gfx.Canvas, frame aiTargetSelectFrame, popups *popupMenus) {
 	panel, m := &state.ai.panel, state.messages.AIPanel
 	bounds := panel.targetBounds
-	if !state.aiPanelVisible() || bounds.Width <= 0 || state.modal != modalNone {
+	if !state.aiPanelVisible() || bounds.Width <= 0 || state.modalBlocksPanel() {
 		panel.targetOpen = false
 		return
 	}
@@ -693,12 +705,17 @@ func (state *State) paintAITargetSelect(canvas *gfx.Canvas) {
 		}
 		hint += "\n" + m.TargetHint
 	}
-	const targetChromeWidth = float32(66) // select text insets, leading icon and chevron
+	left, right := style.SelectContentInsets(metrics)
+	targetChromeWidth := left + right + components.SelectIconSpan
 	// The selector sits in the composer among pills that are one type step below
 	// the message text, so it is the select's chip step rather than a field.
 	size := metrics.FontSizeS
-	bounds.Width = min(bounds.Width, max(108, canvas.TextWidthWeight(value, size, gfx.WeightRegular)+moreWidth+targetChromeWidth))
-	value = panel.targetCaption(canvas, value, size, bounds.Width-targetChromeWidth-moreWidth) + suffix
+	needed := canvas.TextWidthWeight(value, size, gfx.WeightRegular) + moreWidth + targetChromeWidth
+	if needed > bounds.Width {
+		value = panel.targetCaption(canvas, value, size, bounds.Width-targetChromeWidth-moreWidth)
+	}
+	bounds.Width = min(bounds.Width, max(108, needed))
+	value += suffix
 	panel.targetBounds = bounds
 	var options []components.SelectItem
 	if panel.targetOpen {
@@ -707,10 +724,9 @@ func (state *State) paintAITargetSelect(canvas *gfx.Canvas) {
 	// The list opens below the selector, or above it with more room there, and
 	// is shortened to that room: the theme's popup rule, inside the window under
 	// its title bar.
-	area := gfx.Rect{Y: windowBarHeight, Width: state.viewport.Width, Height: max(state.viewport.Height-windowBarHeight, 0)}
 	content, _ := components.PlaceOverlay(bounds, gfx.Size{
 		Width: aiTargetListWidth(canvas, options, state.Theme().Metrics.FontSizeM), Height: float32(8 + len(options)*32),
-	}, area, components.OverlayPlacement{Side: components.OverlayBottom, Align: components.OverlayAlignStart, SideOffset: 4, Margin: 8, Fit: true})
+	}, frame.area, components.OverlayPlacement{Side: components.OverlayBottom, Align: components.OverlayAlignStart, SideOffset: 4, Margin: 8, Fit: true})
 	// A narrow panel is a modal drawer. Its trigger must remain in that focus
 	// scope even though the menu is painted outside the body's clip. The trigger
 	// belongs to the drawer's layer, below dialogs and overlay menus, so an open
@@ -721,7 +737,7 @@ func (state *State) paintAITargetSelect(canvas *gfx.Canvas) {
 	// dialog. Lowering it to drawerLayer to fix the bleed would move the problem
 	// to the list instead of solving it.
 	layer := popupLayer
-	if !state.aiDocked(state.deck.ActiveWorkspace(), state.viewport) {
+	if frame.drawer {
 		layer = dialogLayer + 1
 		canvas.PushFocusScope(dialogScope)
 		defer canvas.PopFocusScope()
@@ -734,11 +750,11 @@ func (state *State) paintAITargetSelect(canvas *gfx.Canvas) {
 		TriggerID: hitAITarget, Label: m.Target, Value: value, Hint: hint, Open: panel.targetOpen,
 		Size: components.SelectSizeXSmall, Icon: icon,
 		Disabled: state.ai.run != nil, Content: content, Layer: layer,
-		DismissID: hitAITargetDismiss, Scope: hitAITarget, Viewport: state.windowRect(), Scroll: state.selectScroll(panel.targetOpen, hitAITargetDismiss),
+		DismissID: hitAITargetDismiss, Scope: hitAITarget, Viewport: frame.window, Scroll: popups.selectScroll(panel.targetOpen, hitAITargetDismiss),
 	})
 	defer control.End()
 	if panel.targetOpen {
-		state.menuPlaced(control.ContentBounds())
+		popups.placed(control.ContentBounds())
 	}
 	for _, option := range options {
 		control.AddItem(option)

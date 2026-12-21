@@ -402,7 +402,7 @@ func processStateText(state *State, value string) string {
 }
 
 func (state *State) remoteProcessDetailsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
-	if !state.remoteToolsVisible() && !state.remote.processDetails.fromMonitor {
+	if !state.remoteToolsVisible() && !state.monitorProcessDetailsOpen() {
 		return gfx.EventResult{}, false
 	}
 	if state.remote.processDetails.open {

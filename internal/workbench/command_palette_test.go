@@ -73,6 +73,38 @@ func setCommandPaletteQuery(state *State, query string) []string {
 	return primaries
 }
 
+func TestCommandPaletteRefreshesHostsWithoutLosingSelectedCommand(t *testing.T) {
+	_, state, other := workspacePickerWindows(t)
+	state.openCommandPalette()
+	setCommandPaletteQuery(state, "host")
+	palette := &state.commandPalette
+	palette.selected = commandPaletteRow(t, state, hitAddHost)
+
+	// An exact host name outranks the New Host command for this query.
+	host := addStreamHost(other, Host{Label: "Host", Address: "192.0.2.87", User: "tester"})
+	other.save()
+	saved, ok := state.hostByCatalogID(host.CatalogID)
+	if !ok {
+		t.Fatal("the workspace window did not receive the host")
+	}
+	target := hitConnectPickList.At(int(saved.ID))
+	if row := commandPaletteRow(t, state, target); row >= palette.selected {
+		t.Errorf("new host row %d did not precede selection %d", row, palette.selected)
+	}
+	if got := palette.entries[palette.visible[palette.selected]].target; got != hitAddHost {
+		t.Fatal("saving a host changed the selected command")
+	}
+	if got := setCommandPaletteQuery(state, host.Address); len(got) != 1 || got[0] != host.Label || palette.fallbackShown {
+		t.Fatalf("address search found %v, want only the saved host", got)
+	}
+	setCommandPaletteQuery(state, "")
+	for _, index := range palette.visible {
+		if palette.entries[index].target == target {
+			t.Fatal("saved hosts should only appear during a search")
+		}
+	}
+}
+
 // A snippet named in Chinese is found by its pinyin initials or syllables in
 // the snippet picker and the Snippets page search, the way the connect picker
 // finds a host by pinyin.

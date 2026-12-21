@@ -239,7 +239,7 @@ func (state *State) matchTerminalSessionForSFTPTab(tab *sftpPaneTab, drain bool)
 }
 
 func (state *State) canExecuteRemoteSFTP(session *Session, view *sftpView) bool {
-	if session == nil || view == nil || view.local || view.path == "" {
+	if session == nil || view == nil || view.local || view.container || view.path == "" {
 		return false
 	}
 	if view.detached != nil && view.paneTab != nil {
@@ -302,6 +302,10 @@ func (state *State) executeRemoteSFTP(session *Session, view *sftpView) {
 	if session == nil || view == nil || view.local || view.path == "" {
 		return
 	}
+	state.executeRemoteSFTPNow(session, view)
+}
+
+func (state *State) executeRemoteSFTPNow(session *Session, view *sftpView) {
 	entry, ok := state.selectedSFTPEntry(view)
 	if !ok || !sftpEntryExecutable(session, entry) {
 		return

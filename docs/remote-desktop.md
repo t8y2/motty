@@ -63,7 +63,9 @@ type Session interface {
   window loses focus, the tab is hidden, the keyboard is released with
   `Ctrl+Alt+G` or the connection ends is released first. A backend maps `Key`/`Rune` to its own vocabulary (VNC: X11
   keysyms, `internal/desktop/vnc/keysym.go`; RDP: scancodes or Unicode events).
-  `SendText` types characters that are not keys.
+  `SendText` types characters that are not keys. On Linux, a printable AltGr
+  combination is resolved by the local XKB layout; RDP receives that character
+  as Unicode, not the base key with a remote Alt held.
 * A backend that can receive files through the clipboard implements
   `desktop.FileReceiver`. The workbench puts the received paths on the system
   clipboard and remembers them as what the clipboard holds, so the next sync
@@ -100,19 +102,18 @@ type Session interface {
   fullscreen frame is not saved as the next launch's window placement.
 * RDP tabs offer **Show network latency (RTT)** in the tab menu, sharing the
   existing latency display preference with SSH terminals (off by default).
-  The status line or the fullscreen bar shows the latest average TCP RTT
-  reported by the RDP server through MS-RDPBCGR network characteristics
-  auto-detection. Its tooltip names the sample time:
-  this is not input-to-display latency, and refresh frequency is controlled by
-  the server. Before a measurement, or on a server without auto-detection,
-  `RTT —` explicitly means unavailable. No ping, artificial frame refresh or
-  client polling is used for this display.
+  The status line and fullscreen bar prefer the average TCP RTT reported by
+  the server through MS-RDPBCGR network characteristics auto-detection.
+  When a direct connection has no report, the badge reads the existing TCP
+  socket's smoothed RTT on demand, at most once per second. Proxy and tunnel
+  sockets are excluded because they measure only the first hop. The tooltip
+  gives the sample time. This measures network latency, not input-to-display
+  latency. Without a measurement the badge shows `RTT —`. No extra packets,
+  artificial frame refreshes or background timers are needed.
   Headless acceptance covers focus handoff, keyboard input, exiting for dialogs,
   restoring the normal layout and idle frame scheduling. A loopback xrdp
   session also verifies real rendering and resizing to 3840x2160. Native Win11
-  fullscreen, physical keyboards, and a live Windows server's RTT reports still
-  need platform verification; xrdp without auto-detection shows the unavailable
-  indicator rather than a fabricated measurement.
+  fullscreen and physical keyboards still need platform verification.
 * A backend whose server can change its desktop's size while it runs implements
   `desktop.Resizer` (RDP, once the server has opened its display control
   channel). The workbench then asks for a desktop the size of the pane when it
@@ -181,7 +182,27 @@ Spoken: RFB 3.3/3.7/3.8, including negotiating RealVNC's 5.0 banner down to 3.8;
 security None, VNC Authentication, and RealVNC RA2 (type 5); a 32-bit true
 colour pixel format asked from the server, so no pixel is converted; encodings
 Raw, CopyRect, RRE, Hextile and ZRLE (one zlib stream for the connection);
-DesktopSize; pointer, key and cut-text messages.
+DesktopSize and ExtendedDesktopSize; pointer, key and cut-text messages.
+
+* **Displays**: the bar's **Displays** menu chooses which part of the remote
+  desktop the picture shows. A server that describes its screens (the
+  ExtendedDesktopSize pseudo-encoding, -308) is listed screen by screen, and the
+  chosen one is shown alone: the picture becomes that screen's size, the client
+  requests updates of only its rectangle, and pointer and wheel positions are
+  offset by the screen's place in the desktop, so the remote pointer lands where
+  the user points. macOS Screen Sharing describes its displays with DisplayInfo2
+  (1105), which the client requests: each display is listed, and choosing one
+  asks the Mac for it alone with SetDisplay (0x0d), so the Mac sends only that
+  display at its own size; choosing the whole desktop asks for every display
+  together. A server that describes none gets **Select area…**: the picture
+  returns to the whole desktop with a hint, and the user drags the rectangle that
+  is one display on it (the rest dims, Esc cancels and shows what was shown
+  before). A server answering a non-incremental request with the layout alone
+  (as the specification requires of -308 servers) is answered with an
+  incremental request, never another non-incremental one, which would loop.
+  The choice is saved with the host: a server screen by the id the server keeps
+  for it (shown whole if the server stops naming it), a drawn region by its
+  rectangle in remote pixels.
 
 * **RealVNC RA2** authenticates the server's RSA public key before asking
   for credentials and keeps authentication, framebuffer, input, and clipboard
@@ -220,12 +241,20 @@ DesktopSize; pointer, key and cut-text messages.
 * The remote cursor is drawn by the server into the framebuffer (the cursor
   pseudo-encoding is not requested). The local pointer over the picture is a
   crosshair.
-* Clipboard: per host, default off, text only. Remote to local is applied at
-  once; local to remote is sent when the pointer is pressed or a paste chord is
-  typed, if it changed. Servers that speak the Extended Clipboard
-  pseudo-encoding (TigerVNC, libvncserver and compatible) get UTF-8; for any
-  other, RFB carries only Latin-1 and other characters go as `?`. Pasting with
-  the system paste shortcut types the clipboard on the remote instead.
+* Clipboard sharing is per host and carries text only. Only the selected
+  VNC pane in the active, visible window shares text. The system paste
+  shortcut types the text directly on the remote desktop.
+  When you turn sharing back on or go directly from a desktop with
+  sharing turned off to another desktop, the current text stays local.
+  While it is protected, Motty waits for a new remote copy. Switching
+  tabs or windows and clicking a desktop also leave text copied from
+  another VNC session alone.
+  The windows share a digest of the protected text. A different or empty
+  clipboard clears it. On Windows a new clipboard sequence also identifies
+  a new copy of the same text. When that signal is unavailable, use Paste.
+  Servers that support Extended Clipboard (TigerVNC, libvncserver and
+  compatible servers) exchange UTF-8. Other servers use Latin-1 and receive
+  `?` for characters outside that range.
 * Quality and bandwidth (host editor, **Quality and bandwidth**): the colour
   depth asked from the server (32 bits by default, or 16 as 5-6-5, or 8 as
   3-3-2; every decoder widens the pixels back to 32 bits, so a smaller format
@@ -247,7 +276,9 @@ DesktopSize; pointer, key and cut-text messages.
   connection is up. A server that offers neither is sent nothing it might refuse.
 * Not supported: RA256, RA2ne/RA256ne, VeNCrypt/TLS, Tight/JPEG, the other
   extended clipboard formats (RTF, HTML, images), audio, file transfer, changing
-  the remote resolution, multiple screens.
+  the remote resolution. macOS's own display-list extension, which its Screen
+  Sharing app uses to name displays, is not spoken; its server draws all
+  displays into one picture, which the drawn region covers.
 * macOS Screen Sharing: Apple Remote Desktop authentication (security type 30)
   signs in with the Mac's own account and password, so the server needs no
   legacy VNC password. That exchange encrypts the credentials only; the desktop
@@ -369,8 +400,13 @@ pipeline (RemoteFX, ClearCodec, progressive RemoteFX, uncompressed; H.264/AVC420
 through the operating system's decoder, see below), fast-path updates, 32-bit
 colour. Input: keys as scancodes of a US keyboard (the
 remote layout decides characters; Shift is added where the character needs it,
-`internal/desktop/rdp/scancode.go`), a character with no key there (a letter of
-another alphabet) as a Unicode event carrying the character as it was typed,
+`internal/desktop/rdp/scancode.go`), a character with no US key there (a
+letter of another alphabet, or an accented letter or symbol a non-US layout
+puts on a digit or symbol key) as the scancode of the key that made it where
+the system names that key (Windows, `KeyEvent.Scan`), so the remote layout
+decides it as it does for the letter keys: the 1 key of a Thai layout types 1
+on an English remote, and a German ü types `[`, and otherwise as a Unicode
+event carrying the character as it was typed,
 since the remote applies none of its modifiers to a Unicode event, the committed
 text of an input method and
 pastes as Unicode events (UTF-16 pairs; a server application that ignores Unicode
@@ -384,9 +420,11 @@ this computer, and files in both directions (CLIPRDR, see "Copying a picture to
 the server", "Copying files to the server" and "Copying files from the server"), per host, off
 by default. Audio output over rdpsnd — the static channel, or the
 AUDIO_PLAYBACK_DVC dynamic channel that Windows 11 opens: the server's 16-bit
-PCM, mono or stereo, played on this computer's default output device. The
-compressed formats Windows also offers (ADPCM and others) are declined, so the
-server sends PCM; the lossy dynamic channel is refused. Audio is on by default
+PCM, mono or stereo, played on this computer's default output device. An xrdp
+built with lame also offers MP3 at the rate of that PCM, which the client
+accepts in stereo and decodes, a tenth of the bandwidth for music. The
+compressed formats Windows offers (ADPCM and others) are declined, so Windows
+sends PCM; the lossy dynamic channel is refused. Audio is on by default
 for every RDP connection; the host's **Play remote audio** switch turns it off,
 in which case the client asks the server for no audio channel at all and this
 computer opens no output device. The system's own output volume and mute decide
@@ -396,7 +434,9 @@ channel data for at most the sound buffer, a fifth of a second. Microphone
 input is redirected over the `AUDIO_INPUT` dynamic virtual channel (MS-RDPEAI,
 16-bit PCM mono or stereo): it is off by default per host, and the host's
 **Forward local microphone** switch turns it on, opening the computer's default
-input device only when a remote application starts recording. Suppress Output while the tab is hidden. The initial desktop matches
+input device only when a remote application starts recording. The client reports this computer's time zone, which a server whose
+"Allow time zone redirection" policy is on uses for the session's clock; in the browser it is the browser's time zone, not the relay's.
+Suppress Output while the tab is hidden. The initial desktop matches
 the pane at the host's remote scaling (1600x900 only when the caller supplies
 no size). A server with the RDPEDISP display-control channel follows the pane
 in Fit mode, including fullscreen transitions; otherwise the picture is scaled.
@@ -720,8 +760,9 @@ that finds the user signed in elsewhere asks the usual "sign out the other user?
 question inside the picture, and a console session is disconnected when the same
 user signs in remotely (that is Windows policy, `fSingleSessionPerUser`).
 Server-controlled lengths are capped (a segmented ZGFX message at 64 MB, history
-distances, MPPC history, Planar runs); the RDPGFX bitmap cache is held to its
-100 MB protocol ceiling and surfaces to a budget of their own. While remote
+distances, MPPC history, Planar runs); the RDPGFX bitmap cache is held to the
+ceiling the confirmed capability set allows (100 MB, or 16 MB when the client
+advertised a small cache) and surfaces to a budget of their own. While remote
 desktops are shown the process also sets a soft heap limit derived from their
 pictures (32 bytes per pixel plus a fixed base and the bitmap cache, with
 headroom; 512 MiB floor, 4 GiB ceiling), so Go's doubling of a large live heap

@@ -28,7 +28,9 @@ SIDE_CATALOGS = [
     "mux.go",
     "remote_logs.go",
     "session_logs.go",
+    "settings_demos.go",
     "ssh_sync.go",
+    "triggers.go",
 ]
 
 # Applied in order after OpenCC, so a longer phrase must come before its parts.

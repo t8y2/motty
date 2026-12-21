@@ -4,12 +4,37 @@ package main
 
 import (
 	"errors"
+	"runtime"
 	"slices"
 	"testing"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 )
+
+func TestGlobalToggleGNOMEBinding(t *testing.T) {
+	settings := "[('global-shortcut', {'description': <'Global shortcut'>, 'shortcuts': <['<Control><Alt>m']>})]"
+	if chord := gnomeToggleChord(settings); chord.Char != 'm' || chord.Modifiers != gfx.ModifierControl|gfx.ModifierAlt {
+		t.Fatalf("wrong binding: %+v", chord)
+	}
+	empty := "[('global-shortcut', {'shortcuts': <@as []>}), ('other', {'shortcuts': <['<ctrl><alt>y']>})]"
+	if gnomeToggleChord(empty).Valid() {
+		t.Fatal("picked up another shortcut's accelerator")
+	}
+}
+
+func TestGlobalTogglePortalRouting(t *testing.T) {
+	toggle := newGlobalToggle(nil, nil)
+	t.Setenv("DISPLAY", ":1")
+	t.Setenv("WAYLAND_DISPLAY", "wayland-0")
+	for _, session := range []string{"wayland", "", "x11"} {
+		t.Setenv("XDG_SESSION_TYPE", session)
+		want := runtime.GOOS == "linux" && session != "x11"
+		if (toggle.portal() != nil) != want {
+			t.Errorf("wrong portal choice for session %q", session)
+		}
+	}
+}
 
 type fakeToggleWindow struct {
 	name      string
@@ -346,7 +371,9 @@ func TestGlobalToggleCoversWorkbenchAndStandaloneContentWindows(t *testing.T) {
 		locked = false
 		sftpWin.SetConcealed(false)
 		wbCtrl.activate()
-		hotkeys.register = func(app.GlobalShortcut, func()) (func(), error) { return func() {}, nil }
+		hotkeys.register = func(app.GlobalShortcut, func(), func(app.GlobalShortcutResult)) (func(), error) {
+			return func() {}, nil
+		}
 		if err := hotkeys.Set(app.GlobalShortcut{Modifiers: gfx.ModifierControl | gfx.ModifierAlt, Key: "M"}, true); err != nil {
 			return err
 		}
@@ -372,10 +399,14 @@ func TestGlobalToggleReplaceKeepsPreviousOnErrorAndUnbindsCleanly(t *testing.T) 
 	failKey := ""
 	unbinds := 0
 
-	toggle := newGlobalToggle(nil, func() { unbinds++ })
-	toggle.register = func(s app.GlobalShortcut, _ func()) (func(), error) {
+	var replies []func()
+	toggle := newGlobalToggle(func(fn func()) { replies = append(replies, fn) }, func() { unbinds++ })
+	toggle.register = func(s app.GlobalShortcut, _ func(), done func(app.GlobalShortcutResult)) (func(), error) {
 		if s.Key == failKey {
 			return nil, errors.New("already taken")
+		}
+		if done != nil {
+			done(app.GlobalShortcutResult{Status: app.GlobalShortcutCanceled})
 		}
 		key := s.Key
 		return func() { stopped[key]++ }, nil
@@ -432,6 +463,23 @@ func TestGlobalToggleReplaceKeepsPreviousOnErrorAndUnbindsCleanly(t *testing.T) 
 	toggle.Close()
 	if stopped["A"] != 2 {
 		t.Fatalf("after Close: stopped=%v", stopped)
+	}
+
+	// A late portal reply can belong to an earlier request for the same key.
+	calls := 0
+	for range 2 {
+		toggle.Close()
+		if err := toggle.bind(a, func(app.GlobalShortcutResult) { calls++ }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replies[0]()
+	if calls != 0 || !toggle.hasBound {
+		t.Fatal("late cancellation removed the new registration")
+	}
+	replies[1]()
+	if calls != 1 || toggle.hasBound {
+		t.Fatal("cancellation left the key registered")
 	}
 }
 

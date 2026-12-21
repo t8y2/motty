@@ -27,18 +27,24 @@ func (state *State) declareTransferCompactRow(row ui.ListRow) {
 	center := &state.transfers
 	entry := &center.entries[center.compactRows[row.Index]]
 	pal := state.pal
+	canvas := ui.Canvas()
+	removeID := hitTransfersRemove.At(entry.id)
+	hovered := canvas.Hovered()
 	// A row leaves the scrollbar's track clear, when the card has one.
 	gutter := float32(6)
 	if center.compactScrolls() {
 		gutter += compactTransferScrollbar + 4
 	}
-	row.Element.Height(compactTransferRowHeight).FillWidth().PadSides(0, gutter, 0, 6).Items(ui.Center).
-		HitWith(hitTransfersCompactRow.At(entry.id), entry.title, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true, Hint: entry.outcome})
+	row.Element.Height(compactTransferRowHeight).FillWidth().PadSides(0, gutter, 0, 6).Gap(6).Items(ui.Center).
+		Radius(radius.control).Focus(ui.Look{}.Ring(1.5, pal.focus)).Tooltip(entry.outcome)
 	row.Element.Children(func() {
-		ui.Column().FillWidth().Gap(3).Children(func() {
+		ui.Column().Grow(1).MinWidth(0).Gap(3).Children(func() {
 			ui.Row().Height(20).Shrink(0).FillWidth().Gap(6).Items(ui.Center).Children(func() {
 				state.declareTransferDirection(transferDirectionOf(entry.snapshot.Operation), true)
 				ui.Text(entry.title).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.text).Grow(1).MinWidth(0).Ellipsis()
+				if entry.container {
+					state.declareTransferContainer()
+				}
 				if entry.percent != "—" {
 					ui.Text(entry.percent).FontSize(metrics.FontSizeS).Weight(gfx.WeightBold).Color(pal.text).Shrink(0)
 				}
@@ -64,6 +70,13 @@ func (state *State) declareTransferCompactRow(row ui.ListRow) {
 				state.declareTransferProgress(transferFraction(entry.snapshot), 4, 0)
 			}
 		})
+		if entry.canRemoveFromCompact() {
+			if hovered == row.ID || hovered == removeID || row.Focused() || canvas.FocusVisible() == removeID || canvas.Pressed() == removeID {
+				state.declareIconButton(removeID, iconTrash, state.messages.Transfers.Remove, false, iconButtonQuiet).Size(24, 26)
+			} else {
+				ui.Slot().Width(24).Shrink(0)
+			}
+		}
 		ui.Slot().Absolute().Bottom(0).Left(6).Right(gutter).Height(1).Background(withAlpha(pal.line, 0.6))
 	})
 }
@@ -104,7 +117,12 @@ func (state *State) declareTransferTaskRow(row ui.Box, rowID gfx.ID, index int, 
 				ui.Icon(*glyph).Size(20, 20).Color(tint).Shrink(0)
 			}
 			ui.Column().Grow(1).MinWidth(0).Children(func() {
-				ui.Text(entry.title).Color(pal.text).Weight(gfx.WeightSemibold).FontSize(metrics.FontSizeM).LineHeight(18).Ellipsis()
+				ui.Row().Height(18).Shrink(0).FillWidth().Gap(6).Items(ui.Center).Children(func() {
+					ui.Text(entry.title).Color(pal.text).Weight(gfx.WeightSemibold).FontSize(metrics.FontSizeM).LineHeight(18).Grow(1).MinWidth(0).Ellipsis()
+					if entry.container {
+						state.declareTransferContainer()
+					}
+				})
 				if entry.rowHost != "" {
 					ui.Text(entry.rowHost).Color(pal.muted).FontSize(metrics.FontSizeS).LineHeight(15).Ellipsis()
 				}
@@ -164,6 +182,17 @@ func (state *State) transferGroupLook(group int) (gfx.Icon, gfx.Color) {
 	default:
 		return lucideIcons[iconClock], pal.muted
 	}
+}
+
+// declareTransferContainer marks a transfer that works on a container's files,
+// so a row is never mistaken for work on the host's own filesystem.
+func (state *State) declareTransferContainer() {
+	label := state.messages.SFTPWindow.ContainerTransferBadge
+	ink := state.pal.warning
+	ui.Badge(label).Height(17).PadX(5).Items(ui.Center).Radius(radius.control).Shrink(0).
+		Background(withAlpha(ink, 0.16)).Children(func() {
+		ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(ink).Ellipsis()
+	})
 }
 
 func (state *State) declareTransferDirection(direction transferDirection, compact bool) {

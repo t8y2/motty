@@ -149,7 +149,8 @@ type terminalPathDrop struct {
 type terminalDrop struct {
 	session   uint32
 	bounds    gfx.Rect
-	directory string
+	directory string // empty when only the shell knows where it is
+	rz, sftp  bool
 	// desktop marks a remote desktop's picture: what is dropped on it is offered
 	// to the remote clipboard, not uploaded.
 	desktop bool
@@ -196,6 +197,77 @@ func (state *State) FileDrop(event gfx.FileDropEvent) gfx.EventResult {
 	return result
 }
 
+// fileDropOnDetachedFilesPanel handles OS file drops inside a detached Files
+// window without consulting main-window terminal, desktop or recording rects.
+func (state *State) fileDropOnDetachedFilesPanel(event gfx.FileDropEvent) gfx.EventResult {
+	if state.appAccessBlocked() {
+		return gfx.EventResult{Handled: true}
+	}
+	if event.Phase == gfx.FileDropLeave {
+		return gfx.EventResult{Repaint: state.clearDropPanels()}
+	}
+	if event.Phase == gfx.FileDropOver {
+		if view := state.dropPanel(event.X, event.Y); view != nil {
+			row := state.dropFolderRow(view, event.Target)
+			changed := !view.dropping || view.dropRow != row
+			view.dropping, view.dropRow = true, row
+			others := state.clearDropExcept(view)
+			return gfx.EventResult{Handled: true, Repaint: changed || others}
+		}
+		return gfx.EventResult{Repaint: state.clearDropPanels()}
+	}
+	repaint := state.clearDropPanels()
+	if view := state.dropPanel(event.X, event.Y); view != nil {
+		return state.applyFileDropToPanel(view, event)
+	}
+	return gfx.EventResult{Repaint: repaint}
+}
+
+func (state *State) applyFileDropToPanel(view *sftpView, event gfx.FileDropEvent) gfx.EventResult {
+	folder := view.active()
+	targetDir := folder.path
+	if row := state.dropFolderRow(view, event.Target); row >= 0 {
+		targetDir = joinSFTPPath(view.local, folder.path, folder.rows[row].entry.Name)
+	}
+	if view.local {
+		if len(event.Paths) > 0 {
+			state.copyLocalDrop(view, event.Paths, targetDir)
+		}
+		return gfx.EventResult{Handled: len(event.Paths) > 0, Repaint: true}
+	}
+	return state.queueDroppedFiles(view, event.Paths, targetDir)
+}
+
+// queueDroppedFiles queues the files of one drop into targetDir.
+func (state *State) queueDroppedFiles(view *sftpView, paths []string, targetDir string) gfx.EventResult {
+	queued := 0
+	var batch []uint64
+	var firstError string
+	for _, local := range paths {
+		info, err := os.Stat(local)
+		if err != nil {
+			if firstError == "" {
+				firstError = state.formatSFTPError(err)
+			}
+			continue
+		}
+		if id := state.queueSFTPUploadTo(view, local, info.IsDir(), targetDir); id != 0 {
+			queued++
+			batch = append(batch, id)
+		} else if firstError == "" {
+			firstError = view.errorText
+		}
+	}
+	view.recordUploadBatch(batch)
+	if queued > 0 {
+		view.status = fmt.Sprintf(state.messages.Tools.DropUploadingFmt, queued, targetDir)
+	}
+	if firstError != "" {
+		view.errorText = firstError
+	}
+	return gfx.EventResult{Handled: queued > 0, Repaint: true}
+}
+
 // fileDropOnPage is FileDrop for files that are not over the assistant: the file
 // panel and the terminals.
 func (state *State) fileDropOnPage(event gfx.FileDropEvent) gfx.EventResult {
@@ -233,43 +305,7 @@ func (state *State) fileDropOnPage(event gfx.FileDropEvent) gfx.EventResult {
 	}
 	repaint := state.clearDrop()
 	if view := state.dropPanel(event.X, event.Y); view != nil {
-		folder := view.active()
-		targetDir := folder.path
-		if row := state.dropFolderRow(view, event.Target); row >= 0 {
-			targetDir = joinSFTPPath(view.local, folder.path, folder.rows[row].entry.Name)
-		}
-		if view.local {
-			if len(event.Paths) > 0 {
-				state.copyLocalDrop(view, event.Paths, targetDir)
-			}
-			return gfx.EventResult{Handled: len(event.Paths) > 0, Repaint: true}
-		}
-		queued := 0
-		var batch []uint64
-		var firstError string
-		for _, local := range event.Paths {
-			info, err := os.Stat(local)
-			if err != nil {
-				if firstError == "" {
-					firstError = state.formatSFTPError(err)
-				}
-				continue
-			}
-			if id := state.queueSFTPUploadTo(view, local, info.IsDir(), targetDir); id != 0 {
-				queued++
-				batch = append(batch, id)
-			} else if firstError == "" {
-				firstError = view.errorText
-			}
-		}
-		view.recordUploadBatch(batch)
-		if queued > 0 {
-			view.status = fmt.Sprintf(state.messages.Tools.DropUploadingFmt, queued, targetDir)
-		}
-		if firstError != "" {
-			view.errorText = firstError
-		}
-		return gfx.EventResult{Handled: queued > 0, Repaint: true}
+		return state.applyFileDropToPanel(view, event)
 	}
 	if session, _, ok := state.desktopDropAt(event.X, event.Y); ok {
 		paths := slices.Clone(event.Paths)
@@ -277,7 +313,7 @@ func (state *State) fileDropOnPage(event gfx.FileDropEvent) gfx.EventResult {
 		return gfx.EventResult{Handled: len(paths) > 0, Repaint: true}
 	}
 	if upload, ok := state.terminalUploadAt(event.X, event.Y); ok {
-		if state.uploadToTerminalWithRZ(upload, event.Paths) {
+		if upload.rz && state.uploadToTerminalWithRZ(upload, event.Paths) {
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 		return gfx.EventResult{Handled: state.uploadToTerminalFolder(upload, event.Paths), Repaint: true}
@@ -302,9 +338,14 @@ func (state *State) fileDropOnPage(event gfx.FileDropEvent) gfx.EventResult {
 // be uploaded from, and where.
 func (state *State) paintTerminalDrop(canvas *gfx.Canvas) {
 	if drop := state.terminalDrop; drop.session != 0 {
-		label := fmt.Sprintf(state.messages.Tools.DropTerminalUploadFmt, drop.directory)
+		label := fmt.Sprintf(state.messages.Tools.DropTerminalUploadFmt, state.dropDirectoryLabel(drop))
 		if drop.desktop {
 			label = state.messages.Tools.DropDesktopFiles
+		} else if !drop.rz && !drop.sftp {
+			label = state.dropFolderGuidance(drop)
+			if drop.directory != "" {
+				label = drop.directory + " · " + label
+			}
 		}
 		state.paintSFTPDropOverlay(canvas, drop.bounds, label)
 	}
@@ -369,28 +410,42 @@ func (state *State) terminalPaneAt(x, y float32) (*Session, gfx.Rect, bool) {
 	return session, bounds, true
 }
 
-// terminalUploadAt reports the upload that files dropped at the point would
-// make: the point is on the terminal of a connected server, and the folder its
-// shell is in is known, from the shell's own report or else the one the file
-// panel shows. A container's shell sees another file system than the one the
-// upload reaches, so it is left out.
+func (state *State) dropDirectoryLabel(drop terminalDrop) string {
+	if drop.directory == "" {
+		return state.messages.Tools.DropShellFolder
+	}
+	return drop.directory
+}
+
+func (state *State) dropFolderGuidance(drop terminalDrop) string {
+	if session, ok := state.sessionByIDPointer(drop.session); ok && session.host.Protocol == protocolADB {
+		return state.messages.SFTPPickFolderTitle
+	}
+	return state.messages.Tools.DropChooseSFTPFolder
+}
+
+// A nested shell may be ready for rz without reporting any directories.
+// Neither its parent's last report nor the file panel says where it is.
 func (state *State) terminalUploadAt(x, y float32) (terminalDrop, bool) {
 	session, bounds, ok := state.terminalPaneAt(x, y)
 	if !ok || session.isLocal() || !session.canBrowseFiles() || session.host.interactiveOnly() || session.conn == nil || session.phase != sshconn.PhaseConnected || session.containerCommand != "" {
 		return terminalDrop{}, false
 	}
-	directory := ""
-	if validSyncDirectory(session.term.reportedDirectory.Path) {
-		directory = session.term.reportedDirectory.Path
-	} else if cwd, ok := session.term.screen.WorkingDirectory(); ok {
-		directory = cwd.Path
-	} else if session.files != nil {
-		directory = session.files.path
+	t := session.term
+	drop := terminalDrop{session: session.ID, bounds: bounds}
+	drop.rz = !state.sftpDropRZOff && session.shellRZProbed && session.shellRZAvailable && state.terminalDropShellReady(session, false)
+	if t.directoryConfirmed && validSyncDirectory(t.reportedDirectory.Path) {
+		drop.directory = t.reportedDirectory.Path
+		// A manual child reports only folders, so a fresh parent prompt
+		// restores the login account. A configured login command can give a
+		// different user the same prompt markers as the SSH login.
+		sharedLogin := t.injection.sharedToken && hasLoginCommand(session.host.LoginCommand)
+		drop.sftp = !t.injection.childDirectory && !sharedLogin && !t.commandActive
 	}
-	if directory == "" {
+	if !drop.rz && t.reportedDirectory.Path == "" && session.files == nil {
 		return terminalDrop{}, false
 	}
-	return terminalDrop{session: session.ID, bounds: bounds, directory: directory}, true
+	return drop, true
 }
 
 // probeShellRZ asks the host whether the shell can run rz, so files dropped on
@@ -426,7 +481,7 @@ func (state *State) probeShellRZ(session *Session) {
 // that prompt: its own hold and pending rz job are not a sign of other work.
 func (state *State) terminalDropShellReady(session *Session, armed bool) bool {
 	t := session.term
-	if t == nil || t.shell == nil || t.ended || session.containerCommand != "" ||
+	if t == nil || t.shell == nil || t.ended || t.promptDirty || session.containerCommand != "" ||
 		t.exec != nil || session.transfer.phase != transferNone ||
 		(!armed && (t.transferHoldsInput || session.rzsz != nil)) ||
 		t.injection.holding() || t.login.running || t.login.line != "" ||
@@ -436,7 +491,7 @@ func (state *State) terminalDropShellReady(session *Session, armed bool) bool {
 	if kind := t.shellKind(); kind != shellkind.POSIX && kind != shellkind.Unknown {
 		return false
 	}
-	if (t.commandReporting || t.folderIntegrationSeen) && t.promptIdle() && !t.promptDirty {
+	if (t.commandReporting || t.folderIntegrationSeen) && t.promptIdle() {
 		return true
 	}
 	return t.execQuiet(false) && t.idleNestedShellPrompt(state.now())
@@ -444,20 +499,19 @@ func (state *State) terminalDropShellReady(session *Session, armed bool) bool {
 
 // uploadToTerminalWithRZ sends dropped files with rz in the terminal's shell,
 // so they are written as the shell's current user wherever that user may be
-// (after su, for instance). It reports false when the drop should take the
-// SFTP path instead: the setting is off, the host has no rz, the shell is not
-// at a prompt, a dropped item is a folder or too large, or the job could not
-// be armed.
+// (after su, for instance). A folder, oversized file or failed start can
+// still use SFTP if the login shell confirmed its destination.
 func (state *State) uploadToTerminalWithRZ(upload terminalDrop, paths []string) bool {
 	session, ok := state.sessionByIDPointer(upload.session)
-	if !ok || state.sftpDropRZOff || session.containerCommand != "" ||
-		!session.shellRZProbed || !session.shellRZAvailable || !state.terminalDropShellReady(session, false) {
+	if !ok {
 		return false
 	}
 	if len(paths) == 0 || len(paths) > maxSendFiles {
 		return false
 	}
-	command, err := rzszShellCommand(true, upload.directory, false)
+	// Let rz inherit the live cwd. A cached path can belong to a suspended
+	// parent shell, and cd would also change the user's working directory.
+	command, err := rzszShellCommand(true, "", false)
 	if err != nil {
 		return false
 	}
@@ -489,7 +543,7 @@ func (state *State) uploadToTerminalWithRZ(upload terminalDrop, paths []string) 
 		sessionID:     session.ID,
 		upload:        true,
 		drop:          true,
-		dropDirectory: upload.directory,
+		dropDirectory: state.dropDirectoryLabel(upload),
 		dropTotal:     len(paths),
 		sources:       opened,
 		engine:        zmodem.NewSender(files, zmodem.SendOptions{}),
@@ -508,12 +562,22 @@ func (state *State) uploadToTerminalFolder(upload terminalDrop, paths []string) 
 	if !ok {
 		return false
 	}
+	if !upload.sftp {
+		state.fileOpenNotice(nil, session.Title, state.dropFolderGuidance(upload), components.ToastWarning)
+		return true
+	}
 	if session.files == nil {
 		state.openSFTP(session)
 	}
 	view := session.files
 	if view == nil || view.worker == nil {
 		state.status = state.messages.SFTPUnavailable
+		return false
+	}
+	// The terminal's folder is a path on the host. While the panel shows a
+	// container, an upload there would reach the container's copy of that path.
+	if view.container {
+		state.fileOpenNotice(nil, session.Title, state.messages.SFTPWindow.ContainerTerminalDropUnsupported, components.ToastWarning)
 		return false
 	}
 	// The person is at the terminal and will type next, so the transfer center

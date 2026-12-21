@@ -186,6 +186,10 @@ func (state *State) selectSettingsCategory(category settingsCategory) bool {
 	if category >= settingsCategoryCount {
 		return false
 	}
+	if category != state.settingsCategory {
+		state.closeSettingsSheet()
+		state.clearShortcutFilter()
+	}
 	if localShellSettingVisible() && category == settingsTerminal && !state.localShellMenu.loaded {
 		state.refreshLocalShells()
 	}
@@ -200,6 +204,8 @@ func (state *State) selectSettingsCategory(category settingsCategory) bool {
 	state.settingsScroll = 0
 	state.settings.pageMotion = gfx.Motion{}
 	state.settings.aboutCopied = false
+	state.ai.cfg.mcpPortError = false
+	state.closeSettingsDemo()
 	state.revealSettingsCategory()
 	if category == settingsAssistant {
 		state.aiSettingsOpened()

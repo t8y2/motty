@@ -11,8 +11,10 @@ click "设置"
 waitfor "连接" 3000
 click "连接"
 settle 500
-scroll 900 500 0 1400
+scroll 900 500 0 3000
 settle 500
+# 页面上只有一行计数和“管理”；列表在管理对话框里
+click id:settings/host-tags-manage
 waitfor "添加标签" 3000
 expect layout clean
 shot /tmp/host-tags-list.png
@@ -48,6 +50,8 @@ waitfor "金丝雀" 2000
 shot /tmp/host-tags-added.png
 
 # 主机表单建议新标签
+click id:settings-manage/done
+settle 200
 click "主机"
 click "新建主机"
 waitfor "测试连接" 3000
@@ -63,8 +67,9 @@ click "取消"
 click "设置"
 click "连接"
 settle 500
-scroll 900 500 0 1400
+scroll 900 500 0 3000
 settle 500
+click id:settings/host-tags-manage
 waitfor "金丝雀" 2000
 click id:host-tag-settings/delete/#3
 waitfor "删除标签" 3000

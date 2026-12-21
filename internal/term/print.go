@@ -4,26 +4,46 @@ package term
 // the hot path for ordinary output and does the same as print without the
 // per-character width and charset work.
 func (t *Terminal) printASCII(run []byte) {
+	t.scrollbackErased = false
 	if !t.pend && len(run) > 0 {
 		t.notePromptWrite()
 	}
 	t.clearStalePrompt()
+	if !t.pend {
+		t.noteEditedWrite()
+	}
 	l := t.scr.lines[t.cy]
 	t.stamp(l)
-	if t.fillASCII(l, run) {
+	if t.cx+len(run) <= t.cols && t.canWrite(l) {
+		if t.cx == 0 {
+			t.startHardLine()
+		}
+		t.writeASCII(l, run)
 		return
 	}
-	for _, b := range run {
+	for len(run) > 0 {
 		wrapped := false
 		if t.pend {
 			t.wrap()
 			l = t.scr.lines[t.cy]
 			t.stamp(l)
 			wrapped = true
+			t.noteEditedWrite()
 		}
 		if !wrapped && t.cx == 0 {
 			t.startHardLine()
 		}
+		// A single write can span many rows. Batch the part that fits
+		// after handling the wrap, without severing its logical line.
+		// Prompt tracking needs the exact first non-space column here.
+		if t.modes.Autowrap && !t.promptActive && t.canWrite(l) {
+			n := min(len(run), t.cols-t.cx)
+			t.writeASCII(l, run[:n])
+			run = run[n:]
+			continue
+		}
+		b := run[0]
+		run = run[1:]
 		x := t.cx
 		if t.modes.Insert {
 			t.insertCells(l, x, 1)
@@ -51,24 +71,13 @@ func (t *Terminal) printASCII(run []byte) {
 		} else {
 			t.cx = x + 1
 		}
+		t.lastRune = rune(b)
 	}
-	t.lastRune = rune(run[len(run)-1])
 }
 
-// fillASCII writes a whole run of printable ASCII in one pass when nothing in
-// its way needs per-cell handling: no pending wrap, insert mode, marks or
-// hyperlink. It returns false when the caller must take the general path.
-func (t *Terminal) fillASCII(l *line, run []byte) bool {
-	if len(run) == 0 || !t.canWrite(l) {
-		return false
-	}
+// writeASCII writes a run known to fit on this row.
+func (t *Terminal) writeASCII(l *line, run []byte) {
 	end := t.cx + len(run)
-	if end > t.cols {
-		return false
-	}
-	if t.cx == 0 {
-		t.startHardLine()
-	}
 	cell := t.pen.cell()
 	cells := l.span(t.cx, len(run))
 	for index, value := range run {
@@ -86,7 +95,6 @@ func (t *Terminal) fillASCII(l *line, run []byte) bool {
 		}
 	}
 	t.advance(l, end, rune(run[len(run)-1]))
-	return true
 }
 
 // printRunes writes a run of decoded text at the cursor. The caller has checked
@@ -94,7 +102,9 @@ func (t *Terminal) fillASCII(l *line, run []byte) bool {
 // one width class is written in one pass; anything else goes to print, which
 // handles width, wrapping, marks and the character set.
 func (t *Terminal) printRunes(runes []rune) {
+	t.scrollbackErased = false
 	t.clearStalePrompt()
+	t.noteEditedWrite()
 	for len(runes) > 0 {
 		n := t.fillRun(runes)
 		if n == 0 {
@@ -205,6 +215,7 @@ func (t *Terminal) advance(l *line, to int, last rune) {
 // print writes one character at the cursor, handling width, wrapping,
 // combining marks and the active character set.
 func (t *Terminal) print(r rune) {
+	t.scrollbackErased = false
 	t.clearStalePrompt()
 	if t.charsets[t.gl] == charsetGraphics {
 		r = graphicsRune(r)
@@ -237,6 +248,7 @@ func (t *Terminal) print(r rune) {
 		t.startHardLine()
 	}
 	t.notePromptWrite()
+	t.noteEditedWrite()
 	t.stamp(l)
 	x := t.cx
 	if t.modes.Insert {
@@ -282,6 +294,29 @@ func (t *Terminal) wrap() {
 	t.index()
 	t.scr.lines[t.cy].logical = logical
 }
+
+// finishCommandLine begins the next shell prompt on a row of its own when the
+// command the owning shell just reported finished (OSC 133 D) left the cursor
+// in the middle of a row. Programs such as curl print a response body byte for
+// byte, and one without a final newline leaves the cursor after its last
+// character, where the shell then puts its next prompt. Only a command the
+// shell announced as started is ended this way, and a row already begun at
+// column zero is left alone. A full row waiting to wrap becomes a hard break,
+// so the prompt is not recorded as a soft continuation of the command's output.
+func (t *Terminal) finishCommandLine() {
+	if t.onAlt || t.cx == 0 && !t.pend {
+		return
+	}
+	t.cx, t.pend = 0, false
+	t.index()
+}
+
+// ForgetRunningCommand drops the running-command state left by a shell that
+// has been replaced, such as a login command switching to a subshell or a
+// reconnect. The new shell's first OSC 133 D must not end a command the old
+// shell announced with OSC 133 C, or it would move the fresh prompt onto a row
+// of its own and leave the un-integrated prompt behind.
+func (t *Terminal) ForgetRunningCommand() { t.commandRunning = false }
 
 // startHardLine makes the row the cursor writes from column zero begin a line of
 // its own, when it was a soft wrap from the row above. A program that returns

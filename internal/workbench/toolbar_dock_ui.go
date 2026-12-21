@@ -67,12 +67,15 @@ type toolbarDockUI struct {
 	// themselves keep the identities the window names by hand. The scratch
 	// values below are this paint's declaration.
 	topOverflow       bool
+	bottomBounds      gfx.Rect
 	bottomLeftWidth   float32
 	bottomRightWidth  float32
 	bottomLeft        ui.Box
 	bottomRight       ui.Box
 	bottomLeftBuffer  [maxBarTools]barTool
 	bottomRightBuffer [maxBarTools]barTool
+	bottomLeftCount   int
+	bottomRightCount  int
 	sideTopBuffer     [maxBarTools]barTool
 	sideBottomBuffer  [maxBarTools]barTool
 	terminalBuffer    [maxBarTools]barTool
@@ -83,6 +86,7 @@ type toolbarDockUI struct {
 // for example, opens a menu while its shortcuts immediately toggle a scope.
 var toolbarShortcuts = map[gfx.ID]shortcutAction{
 	hitHostsPanel:          shortcutHostsPanel,
+	hitHistoryOpen:         shortcutHistory,
 	hitAIToggle:            shortcutAssistant,
 	hitWindowLocalTerminal: shortcutLocalTerminal,
 	hitCommandPalette:      shortcutCommandPalette,
@@ -569,17 +573,21 @@ func (state *State) toolbarDockSideBounds(size gfx.Size) gfx.Rect {
 // Terminal geometry also reserves the bottom while a section covers it, just
 // as it does for the existing side rail. Switching pages must not resize a PTY.
 func (state *State) toolbarDockBottomReserve(includeTerminal bool) float32 {
-	session, hasTerminal := state.terminalToolbarSession()
+	session, active := state.toolbarRailSession()
+	notesFallback := session == nil && state.noteSidebarVisible() && !state.desktopOwnsNotesToggle(state.desktopInfoBarSession())
 	for _, entry := range state.toolbars.dock {
-		if !toolbarDockAtBottom(entry.Zone) || (entry.Group == toolbarTerminal && (!includeTerminal || !hasTerminal)) {
+		if !toolbarDockAtBottom(entry.Zone) {
 			continue
 		}
 		spec, ok := toolbarSpecFor(entry.Group, entry.Key)
 		if !ok || !state.toolbarVisible(entry.Group, spec.id) {
 			continue
 		}
+		if entry.Group == toolbarTerminal && (!includeTerminal || session == nil) && !(notesFallback && spec.id == hitNotesPanel) {
+			continue
+		}
 		// A latency entry reserves its strip only while a reading exists.
-		if spec.id == hitToolbarLatency && !state.terminalToolbarOffers(session, spec.id) {
+		if spec.id == hitToolbarLatency && (!active || !state.terminalToolbarOffers(session, spec.id)) {
 			continue
 		}
 		return state.terminalToolbarMetrics().railExtent
@@ -605,11 +613,13 @@ func (state *State) declareToolbarDockBottom() {
 	dock := &state.toolbarDock
 	left := state.toolbarDockTools(toolbarDockBottom, &dock.bottomLeftBuffer)
 	right := state.toolbarDockTools(toolbarDockBottomRight, &dock.bottomRightBuffer)
+	dock.bottomLeftCount, dock.bottomRightCount = len(left), len(right)
 	if len(left)+len(right) == 0 {
 		dock.bottomLeft, dock.bottomRight = ui.Box{}, ui.Box{}
 		return
 	}
 	bounds := state.toolbarDockBottomBounds(state.viewport, false)
+	dock.bottomBounds = bounds
 	viewport := bounds.Inset(gfx.All(4))
 	leftExtent, rightExtent := state.toolbarDockHorizontalExtent(left), state.toolbarDockHorizontalExtent(right)
 	gap := float32(0)
@@ -629,14 +639,22 @@ func (state *State) declareToolbarDockBottom() {
 	})
 }
 
-func (state *State) paintToolbarDockBottom(canvas *gfx.Canvas, size gfx.Size) {
+func (state *State) paintToolbarDockBottom(canvas *gfx.Canvas) {
 	dock := &state.toolbarDock
-	left := state.toolbarDockTools(toolbarDockBottom, &dock.bottomLeftBuffer)
-	right := state.toolbarDockTools(toolbarDockBottomRight, &dock.bottomRightBuffer)
+	// Paint the strip the page declared. A dialog, choice or menu closed while
+	// the page was being declared can change which tools the session offers;
+	// recomputing them here would address boxes the declaration never created.
+	left := dock.bottomLeftBuffer[:dock.bottomLeftCount]
+	right := dock.bottomRightBuffer[:dock.bottomRightCount]
 	if len(left)+len(right) == 0 {
 		return
 	}
-	bounds := state.toolbarDockBottomBounds(size, false)
+	// A page that left the strip out this frame, as a fullscreen desktop does,
+	// holds boxes from an older frame: the next paint lays them out again.
+	if !dock.bottomLeft.Valid() || !dock.bottomRight.Valid() {
+		return
+	}
+	bounds := dock.bottomBounds
 	dock.zones[3], dock.zones[6] = toolbarDockBottomZones(bounds)
 	canvas.Fill(bounds, state.windowFrameColor())
 	canvas.Fill(gfx.Rect{X: bounds.X, Y: bounds.Y, Width: bounds.Width, Height: 1}, state.pal.line)

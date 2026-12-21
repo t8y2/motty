@@ -69,6 +69,7 @@ func (t *Terminal) markInputStart(own bool) {
 	}
 	t.inputStartSet, t.inputSawText = false, false
 	t.editReset = false
+	t.editRowDepth = 0
 	if own {
 		t.notePromptColumn()
 		t.promptDrawing = false
@@ -84,6 +85,7 @@ func (t *Terminal) markInputStart(own bool) {
 	}
 	t.inputStart = start
 	t.inputStartSet = true
+	t.inputFirstWrite = -1
 }
 
 // InputEmpty reports whether the live cursor stands at the OSC 133 B input
@@ -91,6 +93,16 @@ func (t *Terminal) markInputStart(own bool) {
 // after it on that logical line. It inspects the live screen directly,
 // independent of the scrollback view offset.
 func (t *Terminal) InputEmpty() bool {
+	return t.inputEmpty(false)
+}
+
+// InputEmptyIgnoringRightPrompt checks the editable part of a fresh prompt.
+// Callers must already know no input has been sent since the prompt appeared.
+func (t *Terminal) InputEmptyIgnoringRightPrompt() bool {
+	return t.inputEmpty(true)
+}
+
+func (t *Terminal) inputEmpty(ignoreRightPrompt bool) bool {
 	if !t.promptActive || !t.inputStartSet || t.onAlt || t.pend {
 		return false
 	}
@@ -105,7 +117,15 @@ func (t *Terminal) InputEmpty() bool {
 	if l.wrapped {
 		return false
 	}
-	limit := min(len(l.cells), t.cols)
+	end := t.cols
+	// Zsh moves across unwritten cells to draw its right prompt, normally
+	// leaving the final column blank. Keep the original boundary even if
+	// edited text later touches that prompt or its first cell is erased.
+	if first := t.inputFirstWrite; ignoreRightPrompt && first > t.cx &&
+		inputFirstRowWidth(l, first) >= t.cols-1 {
+		end = first
+	}
+	limit := min(len(l.cells), end)
 	for x := t.cx; x < limit; x++ {
 		c := l.cells[x]
 		if c.Attr&WideTail != 0 {
@@ -116,7 +136,7 @@ func (t *Terminal) InputEmpty() bool {
 		}
 	}
 	for _, mark := range l.marks {
-		if int(mark.Col) >= t.cx && int(mark.Col) < t.cols {
+		if int(mark.Col) >= t.cx && int(mark.Col) < end {
 			return false
 		}
 	}
@@ -178,6 +198,14 @@ func (t *Terminal) noteInputText(endCol int, nonSpace bool) {
 	}
 	line := t.scrolled + uint64(t.cy) + 1
 	if line > t.inputStart.Line || (line == t.inputStart.Line && endCol > t.inputStart.Column) {
+		if line == t.inputStart.Line && t.inputFirstWrite < 0 {
+			t.inputFirstWrite = t.cx
+			// A separate run of leading spaces (e.g. before a color
+			// change) is input, not a cursor jump to the right prompt.
+			if start := t.inputStart.Column; t.cx > start && inputFirstRowWidth(t.scr.lines[t.cy], start) != start {
+				t.inputFirstWrite = start
+			}
+		}
 		t.inputSawText = true
 	}
 }
@@ -203,30 +231,56 @@ func (t *Terminal) BeginMultilineInput() {
 	}
 }
 
+// noteEditedWrite follows the rows the line editor paints while editing the
+// input. Recalling a multiline history entry repaints the buffer across
+// hard-broken rows, and some line editors leave the cursor on the first row
+// afterwards (zsh's up-line-or-beginning-search calls end-of-line there). Those
+// lower rows are still part of the edit buffer. Rows the editor writes on the
+// input row or its prompt after them are a redraw over a temporary display,
+// such as a completion list, and are not buffer rows. A continuation prompt
+// (PS2) ends the previous edit session in bracketed paste mode before it is
+// printed, so rows below it are not taken for input.
+func (t *Terminal) noteEditedWrite() {
+	if !t.inputStartSet || !t.promptActive || t.onAlt || !t.modes.BracketedPaste || t.editReset {
+		return
+	}
+	line := t.scrolled + uint64(t.cy) + 1
+	if line > t.inputStart.Line {
+		t.editRowDepth = max(t.editRowDepth, line)
+	} else {
+		t.editRowDepth = 0
+	}
+}
+
 // noteEditedRow extends the multiline edit range to the row the shell's line
-// editor left the cursor on. Recalling a multiline history entry repaints the
-// buffer across hard-broken rows with the cursor on one of them, so no
-// bracketed paste is involved, while temporary rows the editor draws below the
-// input (a completion list) leave the cursor back on the input row. A
-// continuation prompt (PS2) ends the previous edit session in bracketed paste
-// mode before it is printed, so rows below it are not taken for input.
+// editor left the cursor on and to the rows it painted below the input in this
+// edit. Temporary rows the editor draws below the input (a completion list)
+// leave the cursor back on the input row and repaint that row, which clears
+// editRowDepth.
 func (t *Terminal) noteEditedRow() {
 	if !t.inputStartSet || !t.promptActive || t.onAlt {
 		return
 	}
 	line := t.scrolled + uint64(t.cy) + 1
 	if t.multilineInputBottom != 0 {
-		t.multilineInputBottom = max(t.multilineInputBottom, line)
+		t.multilineInputBottom = max(t.multilineInputBottom, line, t.editRowDepth)
 		return
 	}
-	if t.editReset || !t.modes.BracketedPaste || line <= t.inputStart.Line {
+	if t.editReset || !t.modes.BracketedPaste {
 		return
 	}
-	t.multilineInputBottom = line
+	bottom := max(line, t.editRowDepth)
+	if bottom <= t.inputStart.Line {
+		return
+	}
+	t.multilineInputBottom = bottom
 }
 
 // EndMultilineInput stops treating hard line breaks as part of the current input.
-func (t *Terminal) EndMultilineInput() { t.multilineInputBottom = 0 }
+func (t *Terminal) EndMultilineInput() {
+	t.multilineInputBottom = 0
+	t.editRowDepth = 0
+}
 
 // InputMove is the number of characters the shell's editing cursor has to move
 // to stand on the cell at position: negative to the left, zero when it already

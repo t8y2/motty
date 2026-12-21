@@ -79,7 +79,7 @@ func (s *State) notesPointer(e gfx.PointerEvent) (result gfx.EventResult) {
 		return r
 	}
 	if e.Kind == gfx.PointerDown && (v.inlineID != "" || v.inlineNew) && e.Target != hitNoteInline {
-		if !s.commitNoteInline() {
+		if !s.commitNoteInline(n) {
 			return gfx.EventResult{Handled: true, Focus: hitNoteInline, Repaint: true}
 		}
 	}
@@ -181,7 +181,20 @@ func (s *State) notesKey(e gfx.KeyEvent) gfx.EventResult {
 		s.save()
 		return result
 	}
-	v := &s.noteContent().view
+	n := s.noteContent()
+	v := &n.view
+	if e.Key == gfx.KeyEscape && v.menu == "" && v.popup == "" && v.inlineID == "" && !v.inlineNew && v.drawer {
+		v.drawer = false
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
+	return s.noteViewKey(n, e)
+}
+
+// noteViewKey handles the keys every notes view shares: menus and popovers,
+// closing or committing an inline rename, clearing a preview selection and
+// activating a code block's copy action.
+func (s *State) noteViewKey(n *notesUI, e gfx.KeyEvent) gfx.EventResult {
+	v := &n.view
 	if e.Key == gfx.KeyEscape {
 		if v.menu != "" || v.popup != "" {
 			v.menu = ""
@@ -191,13 +204,9 @@ func (s *State) notesKey(e gfx.KeyEvent) gfx.EventResult {
 		if v.inlineID != "" || v.inlineNew {
 			v.inlineID = ""
 			v.inlineNew = false
-			if n := s.noteContent(); n.error == s.noteText("Name cannot be empty.", "名称不能为空。") {
+			if n.error == s.noteText("Name cannot be empty.", "名称不能为空。") {
 				n.error = ""
 			}
-			return gfx.EventResult{Handled: true, Repaint: true}
-		}
-		if v.drawer {
-			v.drawer = false
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 	}
@@ -228,7 +237,7 @@ func (s *State) notesKey(e gfx.KeyEvent) gfx.EventResult {
 	}
 	if e.Target == hitNoteInline {
 		if e.Key == gfx.KeyTab {
-			ok := s.commitNoteInline()
+			ok := s.commitNoteInline(n)
 			result := gfx.EventResult{Handled: true, Repaint: true, ContinueTraversal: ok}
 			if !ok {
 				result.Focus = hitNoteInline
@@ -236,14 +245,14 @@ func (s *State) notesKey(e gfx.KeyEvent) gfx.EventResult {
 			return result
 		}
 		if e.Key == gfx.KeyEnter && !e.Repeat {
-			s.commitNoteInline()
+			s.commitNoteInline(n)
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 		return gfx.EventResult{}
 	}
 	if !e.Release && !e.Repeat && (e.Key == gfx.KeyEnter || e.Key == gfx.KeySpace) {
 		if _, ok := e.Target.In(hitNoteCodeCopies); ok {
-			s.clickNoteCodeCopy(e.Target, s.noteContent())
+			s.clickNoteCodeCopy(e.Target, n)
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 	}

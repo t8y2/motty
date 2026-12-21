@@ -208,6 +208,9 @@ func (state *State) declareWorkspacePanes() {
 					return
 				}
 				state.declareSessionPane(session, bounds)
+				if pane.Active && !state.workspaceSinglePaneView(state.deck.ActiveWorkspace()) {
+					ui.Row().Absolute().Left(0).Right(0).Top(0).Height(1).Background(state.activePaneAccent())
+				}
 			})
 		}
 		state.declarePaneSplitters(frame)
@@ -224,9 +227,9 @@ func (state *State) declareEmptyPane(frame, bounds gfx.Rect, index int, active b
 		// of showing through the empty pane's header.
 		pal := state.pal
 		barBackground, barBorder := pal.workspace, pal.line
-		if state.workspaceManaged(state.deck.ActiveWorkspace()) && active {
+		if active {
 			barBackground = barBackground.Mix(pal.accent, .045)
-			barBorder = state.activePaneRimColor()
+			barBorder = state.activePaneAccent()
 		}
 		titleColor := pal.muted
 		if active {
@@ -266,6 +269,7 @@ func (state *State) paintWorkspacePanes(canvas *gfx.Canvas, size gfx.Size) {
 		state.workspaceHeaderFocusPending = gfx.ID{}
 	}
 	state.workspacePaneTools.count = 0
+	state.findWorkspacePaneTabsHits(canvas)
 	frame := state.workspacePixelBounds(size)
 	headerOpen := state.paintWorkspaceHeader(canvas, size)
 	if !headerOpen {
@@ -303,90 +307,18 @@ func (state *State) paintWorkspacePanes(canvas *gfx.Canvas, size gfx.Size) {
 		state.paintSessionPaneDetails(canvas, session, bounds)
 		canvas.Unclip()
 	}
-	if !state.workspaceSinglePaneView(state.deck.ActiveWorkspace()) {
-		state.paintActivePaneGlow(canvas, frame, size)
-	}
 	state.paintTerminalDrop(canvas)
 }
 
-// windowCornerRadius is the radius the window's own content area is clipped to
-// at its bottom corners; a pane that touches one has to follow it.
-const windowCornerRadius = float32(10)
-
-// The two arcs that carry the rim round a window corner, as one-pixel strokes
-// whose centerline runs half a pixel inside the pane's edge. Built once: the rim
-// is painted every frame and must not allocate.
-var rimCornerRight, rimCornerLeft = func() (right, left gfx.Path) {
-	const r, k = windowCornerRadius, 0.5522847
-	const c = r - 0.5 // radius of the centerline
-	// Right corner, box r x r with the circle's center at its top-left.
-	right = gfx.NewPath(r, r, gfx.MoveTo(c, 0), gfx.CubicTo(c, c*k, c*k, c, 0, c))
-	// Left corner, box r x r with the circle's center at its top-right.
-	left = gfx.NewPath(r, r, gfx.MoveTo(r, c), gfx.CubicTo(r-c*k, c, r-c, c*k, r-c, 0))
-	return right, left
-}()
-
-// activePaneRimColor is the rim as one opaque color: the accent a third of the
-// way into the terminal's background. Translucent, the same line came out
-// different on every side, because each side lies over something else (the
-// window bar, an info bar, a divider).
-func (state *State) activePaneRimColor() gfx.Color {
+// activePaneAccent marks the active pane in its header, clear of the splitter
+// and the window's native outline.
+func (state *State) activePaneAccent() gfx.Color {
 	const amount = 0.34
 	pal := state.pal
 	mix := func(from, to float32) float32 { return from + (to-from)*amount }
 	return gfx.Color{
 		Red: mix(pal.terminal.Red, pal.accent.Red), Green: mix(pal.terminal.Green, pal.accent.Green),
 		Blue: mix(pal.terminal.Blue, pal.accent.Blue), Alpha: 1,
-	}
-}
-
-// paintActivePaneGlow rims the active pane of a split workspace with a faint
-// accent line, drawn over the terminals so it shows at their edges. A lone pane
-// has nothing to be told apart from and gets none. The pane is snapped to whole
-// pixels so all four sides are the same line, and where it meets one of the
-// window's rounded bottom corners the rim turns with the window instead of
-// ending short of it.
-func (state *State) paintActivePaneGlow(canvas *gfx.Canvas, frame gfx.Rect, window gfx.Size) {
-	if len(state.panes) < 2 {
-		return
-	}
-	for index := range state.panes {
-		if !state.panes[index].Active {
-			continue
-		}
-		const width, epsilon, overlap = float32(1), float32(0.5), float32(0.5)
-		bounds := snapRect(pixelBounds(frame, state.panes[index].Bounds))
-		line := state.activePaneRimColor()
-		right, bottom := bounds.X+bounds.Width, bounds.Y+bounds.Height
-		atBottom := bounds.Y+bounds.Height >= window.Height-epsilon
-		var leftInset, rightInset float32
-		if atBottom && bounds.X <= epsilon {
-			leftInset = windowCornerRadius
-		}
-		if atBottom && right >= window.Width-epsilon {
-			rightInset = windowCornerRadius
-		}
-		// Straight edges. Where an arc takes over, a straight edge runs half a
-		// pixel into it: the line is opaque, so the overlap shows nothing, and it
-		// hides the feathered end of the arc.
-		canvas.Fill(gfx.Rect{X: bounds.X, Y: bounds.Y, Width: bounds.Width, Height: width}, line)
-		canvas.Fill(gfx.Rect{X: bounds.X + leftInset - overlap, Y: bottom - width, Width: max(bounds.Width-leftInset-rightInset+2*overlap, 0), Height: width}, line)
-		sideHeight := func(inset float32) float32 {
-			if inset == 0 {
-				return bounds.Height - 2*width // from the top edge to the bottom edge
-			}
-			return bounds.Height - width - inset + overlap // from the top edge to the arc
-		}
-		canvas.Fill(gfx.Rect{X: bounds.X, Y: bounds.Y + width, Width: width, Height: max(sideHeight(leftInset), 0)}, line)
-		canvas.Fill(gfx.Rect{X: right - width, Y: bounds.Y + width, Width: width, Height: max(sideHeight(rightInset), 0)}, line)
-		style := gfx.PathStyle{Stroke: line, StrokeWidth: width}
-		if rightInset > 0 {
-			canvas.DrawPath(rimCornerRight, gfx.Rect{X: right - rightInset, Y: bottom - rightInset, Width: rightInset, Height: rightInset}, style)
-		}
-		if leftInset > 0 {
-			canvas.DrawPath(rimCornerLeft, gfx.Rect{X: bounds.X, Y: bottom - leftInset, Width: leftInset, Height: leftInset}, style)
-		}
-		return
 	}
 }
 
@@ -665,7 +597,7 @@ func (state *State) declareEmptyContextSFTP() {
 	s.canConnect = session != nil && (session.isLocal() || session.canBrowseFiles() && session.conn != nil && session.phase == sshconn.PhaseConnected)
 	// The message sits a little above the middle of the panel.
 	middle := bounds.Height * 0.38
-	buttonWidth := min(max(bounds.Width-2*sftpPad, 0), 160)
+	buttonMinWidth := min(max(bounds.Width-2*sftpPad, 0), 160)
 
 	ui.Stack().Fill().Background(pal.workspace).Children(func() {
 		if !state.sidePanelDetached(sidePanelFiles) {
@@ -684,7 +616,7 @@ func (state *State) declareEmptyContextSFTP() {
 		ui.Column().Fill().PadSides(0, sftpPad, 0, sftpPad).Children(func() {
 			if s.canConnect {
 				ui.Text(messages.SFTPFiles).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(22).TextCenter().MarginSides(middle-32, 0, 10, 0)
-				s.openButton = ui.Button(messages.SFTPOpen).Hit(hitSFTPOpen, messages.SFTPOpen).Size(buttonWidth, 34).Self(ui.Center)
+				s.openButton = ui.Button(messages.SFTPOpen).Hit(hitSFTPOpen, messages.SFTPOpen).MinWidth(buttonMinWidth).Height(34).Self(ui.Center)
 			} else {
 				ui.Text(messages.SFTPUnavailable).FontSize(metrics.FontSizeM).Color(pal.muted).LineHeight(24).TextCenter().MarginSides(middle-12, 0, 0, 0)
 			}
@@ -978,6 +910,7 @@ func (state *State) splitActivePane(axis layoutcore.Axis) bool {
 	}
 	workspaceID := state.deck.ActiveWorkspace()
 	activePane := state.deck.ActivePane(workspaceID)
+	wasSingle := len(state.deck.Panes(workspaceID, nil)) == 1 && !state.workspacePreservesTitle(workspaceID)
 	split := state.deck.Split
 	if state.workspaceTabbed(workspaceID) {
 		split = state.deck.SplitInTab
@@ -986,7 +919,12 @@ func (state *State) splitActivePane(axis layoutcore.Axis) bool {
 		return false
 	}
 	state.deck.SetPaneMaximized(workspaceID, false)
+	if wasSingle {
+		_ = state.deck.SetNamed(workspaceID, false)
+	}
+	state.syncWorkspaceAutoTitle(workspaceID)
 	state.syncActiveSession()
+	state.rebuildTabOptions()
 	state.refreshWorkspaceViews()
 	state.fitWorkspaceTerminals(workspaceID)
 	state.fitSFTP(state.viewport)

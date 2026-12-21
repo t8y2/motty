@@ -43,7 +43,7 @@ func (state *State) hostGroupChipParent(name string) string {
 }
 
 func (state *State) hostGroupHasChildren(name string) bool {
-	if name == "" {
+	if hostGroupIsBucket(name) {
 		return false
 	}
 	for _, group := range state.hostGroups {
@@ -57,7 +57,7 @@ func (state *State) hostGroupHasChildren(name string) bool {
 // hostGroupChipLabel is the text of a group's own chip, or of a row that names
 // it: the last segment of its path.
 func (state *State) hostGroupChipLabel(group hostGroup) string {
-	if group.Name == "" {
+	if hostGroupIsBucket(group.Name) {
 		return state.messages.HostGroupDefault
 	}
 	if at := strings.LastIndexByte(group.Name, '/'); at >= 0 {
@@ -80,7 +80,7 @@ func (state *State) hostChipView(index int) (label, digits string, chosen bool) 
 	if state.hostFilter == group.Name {
 		return label, digits, true
 	}
-	if group.Name == "" || !strings.HasPrefix(state.hostFilter, group.Name+"/") {
+	if hostGroupIsBucket(group.Name) || !strings.HasPrefix(state.hostFilter, group.Name+"/") {
 		return label, digits, false
 	}
 	if nested := state.hostGroupIndex(state.hostFilter); nested >= 0 {
@@ -176,5 +176,6 @@ func (state *State) paintHostChipMenu(canvas *gfx.Canvas, viewport gfx.Rect) {
 	m.popup = components.PaintHierarchyMenu(canvas, state.Theme(), m.anchor, &m.tree, components.HierarchyMenuOptions{
 		OptionIDs: hitHostChipMenuList, ScrollID: hitHostChipMenuScroll, Scope: dialogScope, Layer: dialogLayer,
 		Label: m.root, EmptyLabel: state.messages.HostGroupsEmpty, Viewport: viewport, Overlay: true, DismissID: hitHostChipMenuDismiss,
+		Open: &m.open,
 	})
 }

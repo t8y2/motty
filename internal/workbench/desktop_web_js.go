@@ -74,6 +74,7 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 		SpiceTLS:              host.SpiceTLS,
 		Effects:               &effects,
 		LockKeys:              request.LockKeys,
+		TimeZone:              browserTimeZone(),
 	}
 	base := js.Global().Get("mottyDesktopURL").String()
 	token := js.Global().Get("mottyRelayToken").String()
@@ -86,6 +87,7 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 	}
 	session := &webDesktopSession{
 		request: request,
+		sharing: wire.Clipboard,
 		notify:  request.Notify,
 		done:    make(chan struct{}),
 		ready:   make(chan error, 1),
@@ -116,6 +118,7 @@ type webDesktopSession struct {
 	info         desktop.Info
 	clipboard    string
 	hasClipboard bool
+	sharing      bool
 	bells        int
 	err          error
 	closed       bool
@@ -232,6 +235,10 @@ func (session *webDesktopSession) handle(message desktopremote.Message) {
 		go session.answer(message.ID, *message.Ask)
 	case desktopremote.OpClipboard:
 		session.mu.Lock()
+		if !session.sharing {
+			session.mu.Unlock()
+			return
+		}
 		session.clipboard, session.hasClipboard = message.Text, true
 		session.mu.Unlock()
 		session.wake()
@@ -359,8 +366,9 @@ func (session *webDesktopSession) RemoteClipboard() (string, bool) {
 	if !session.hasClipboard {
 		return "", false
 	}
-	session.hasClipboard = false
-	return session.clipboard, true
+	text := session.clipboard
+	session.clipboard, session.hasClipboard = "", false
+	return text, true
 }
 func (session *webDesktopSession) Bells() int {
 	session.mu.Lock()
@@ -376,7 +384,19 @@ func (session *webDesktopSession) SetQuality(colorDepth int, encoding desktop.En
 	return session.send(desktopremote.Message{Op: desktopremote.OpQuality, ColorDepth: colorDepth, Encoding: encoding})
 }
 func (session *webDesktopSession) SetClipboardSharing(shared bool) {
-	_ = session.send(desktopremote.Message{Op: desktopremote.OpShared, Shared: shared})
+	session.setClipboardSharing(shared, false)
+}
+func (session *webDesktopSession) ShareNextClipboardCopy() {
+	session.setClipboardSharing(true, true)
+}
+func (session *webDesktopSession) setClipboardSharing(shared, keepLocal bool) {
+	session.mu.Lock()
+	session.sharing = shared
+	if !shared || keepLocal {
+		session.clipboard, session.hasClipboard = "", false
+	}
+	session.mu.Unlock()
+	_ = session.send(desktopremote.Message{Op: desktopremote.OpShared, Shared: shared, KeepLocal: keepLocal})
 }
 func (session *webDesktopSession) SyncLockKeys(keys desktop.LockKeys) error {
 	return session.send(desktopremote.Message{Op: desktopremote.OpLockKeys, LockKeys: keys})
@@ -392,4 +412,19 @@ func (session *webDesktopSession) Close() error {
 		session.finish(nil)
 	})
 	return nil
+}
+
+// browserTimeZone is the IANA name of the browser's time zone, or "" when Intl
+// does not say.
+func browserTimeZone() (name string) {
+	defer func() {
+		if recover() != nil {
+			name = ""
+		}
+	}()
+	zone := js.Global().Get("Intl").Call("DateTimeFormat").Call("resolvedOptions").Get("timeZone")
+	if zone.Type() != js.TypeString {
+		return ""
+	}
+	return zone.String()
 }

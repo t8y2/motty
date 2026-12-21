@@ -39,7 +39,11 @@ func (state *State) declareWorkspaceFocusTabs(content gfx.Rect) {
 	var total, left, right float32
 	for index, pane := range state.panes {
 		tab := state.workspaceFocusTabLabel(index, pane)
-		width := min(workspacePaneTabWidth, max(96, ui.Canvas().TextWidth(tab.label, metrics.FontSizeS)+44))
+		chrome := float32(44)
+		if pane.SessionID != 0 {
+			chrome += barToolSize + 4 // the switch button
+		}
+		width := min(workspacePaneTabWidth, max(96, ui.Canvas().TextWidth(tab.label, metrics.FontSizeS)+chrome))
 		if pane.ID == active {
 			left, right = total, total+width
 		}
@@ -96,17 +100,25 @@ func (state *State) declareWorkspaceFocusTab(index int, pane Pane) {
 		fill = withAlpha(state.pal.accent, .12).Over(fill)
 		border = withAlpha(state.pal.accent, .55)
 	}
+	// The switch button sits beside the tab, not inside it, so it is a control
+	// of its own rather than part of the tab's name and press.
 	ui.Row().Width(cached.width).Height(workspacePaneTabsHeight-4).MarginSides(2, 0, 2, 0).
-		PadX(10).Gap(6).Items(ui.Center).Background(fill).Border(1, border).Radius(cornerPx(commandsChipRadius)).
-		Hover(ui.Look{}.Background(withAlpha(state.pal.accent, .08).Over(fill))).
-		HitWith(hitWorkspaceFocusTab.At(int(pane.ID)), label, gfx.HitOptions{Role: gfx.RoleTab, Selected: pane.Active}).
-		Tooltip(cached.tooltip).Draw(func(d *ui.DrawContext) {
-		state.drawWorkspaceFocusTabDrag(d, index)
-	}).Children(func() {
-		ui.Text(strconv.Itoa(index + 1)).FontSize(metrics.FontSizeS).Color(state.pal.muted).Shrink(0)
-		ui.Text(cached.title).FontSize(metrics.FontSizeS).Color(state.pal.text).Grow(1).MinWidth(0).Ellipsis()
-		if pane.Active {
-			ui.Text("●").FontSize(9).Color(state.pal.success).Shrink(0)
+		Items(ui.Center).Background(fill).Border(1, border).Radius(cornerPx(commandsChipRadius)).
+		Draw(func(d *ui.DrawContext) {
+			state.drawWorkspaceFocusTabDrag(d, index)
+		}).Children(func() {
+		ui.Row().Grow(1).MinWidth(0).FillHeight().PadX(10).Gap(6).Items(ui.Center).Radius(cornerPx(commandsChipRadius)).
+			Hover(ui.Look{}.Background(withAlpha(state.pal.accent, .08).Over(fill))).
+			HitWith(hitWorkspaceFocusTab.At(int(pane.ID)), label, gfx.HitOptions{Role: gfx.RoleTab, Selected: pane.Active}).
+			Tooltip(cached.tooltip).Children(func() {
+			ui.Text(strconv.Itoa(index + 1)).FontSize(metrics.FontSizeS).Color(state.pal.muted).Shrink(0)
+			ui.Text(cached.title).FontSize(metrics.FontSizeS).Color(state.pal.text).Grow(1).MinWidth(0).Ellipsis()
+			if pane.Active {
+				ui.Text("●").FontSize(9).Color(state.pal.success).Shrink(0)
+			}
+		})
+		if pane.SessionID != 0 {
+			state.declareSwitchConnectionButton(hitFocusTabSwitchConnectionList.At(int(pane.SessionID))).MarginSides(0, 4, 0, 0)
 		}
 	})
 }

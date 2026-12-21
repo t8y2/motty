@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"github.com/vivaui/viva/gfx"
-	"io/fs"
 	"motty/internal/configstore"
 	"os"
 	"strings"
@@ -19,6 +18,7 @@ import (
 	"motty/internal/cloudsync"
 	"motty/internal/gist"
 	"motty/internal/i18n"
+	"motty/internal/knownhosts"
 	"motty/internal/vault"
 	"motty/internal/webdav"
 )
@@ -60,8 +60,10 @@ const (
 	beforeRestoreSuffix  = ".before-restore"
 )
 
-// savedSync is the cloud service in the state file: WebDAV by default, or the
-// one Kind names. Its passwords and tokens are in the saved-passwords vault.
+// savedSync is the cloud service the installation syncs with: WebDAV by
+// default, or the one Kind names. It is kept as an installation record so
+// every window, and every browser using a relay, sees the same account; its
+// passwords and tokens are in the saved-passwords vault.
 type savedSync struct {
 	Kind     string         `json:"kind,omitempty"` // "" is WebDAV
 	URL      string         `json:"url"`
@@ -221,6 +223,7 @@ func (state *State) backupDocument() (backup.Document, error) {
 	if err != nil {
 		return backup.Document{}, err
 	}
+	records = withoutDeviceRecords(records)
 	snapshot := state.snapshot()
 	toolbarIndex := -1
 	for index, record := range records {
@@ -254,9 +257,11 @@ func (state *State) backupDocument() (backup.Document, error) {
 	for _, entry := range snapshot.Shortcuts {
 		document.ShortcutPreferences.Shortcuts = append(document.ShortcutPreferences.Shortcuts, backup.Shortcut{Action: entry.Action, Key: entry.Key, Modifiers: entry.Modifiers})
 	}
-	if data, err := os.ReadFile(state.options.KnownHostsPath); err == nil {
-		document.KnownHosts = string(data)
+	data, err := knownhosts.New(state.options.KnownHostsPath).Read()
+	if err != nil {
+		return backup.Document{}, err
 	}
+	document.KnownHosts = string(data)
 	if opened := state.secrets.vault; opened != nil {
 		secrets, err := opened.Export()
 		if err != nil {
@@ -481,34 +486,7 @@ func keepBeforeRestore(statePath string, data []byte) error {
 // mergeKnownHosts adds the backup's trusted keys that this computer lacks;
 // what it already trusts stays.
 func (state *State) mergeKnownHosts(incoming string) error {
-	if strings.TrimSpace(incoming) == "" {
-		return nil
-	}
-	current, err := os.ReadFile(state.options.KnownHostsPath)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	have := map[string]bool{}
-	for _, line := range strings.Split(string(current), "\n") {
-		have[strings.TrimSpace(line)] = true
-	}
-	merged := strings.TrimRight(string(current), "\n")
-	added := false
-	for _, line := range strings.Split(incoming, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || have[line] {
-			continue
-		}
-		if merged != "" {
-			merged += "\n"
-		}
-		merged += line
-		have[line], added = true, true
-	}
-	if added {
-		return writeFileAtomic(state.options.KnownHostsPath, []byte(merged+"\n"))
-	}
-	return nil
+	return knownhosts.New(state.options.KnownHostsPath).Merge(incoming)
 }
 
 // --- file backup ---------------------------------------------------------
@@ -1100,12 +1078,25 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 	m := state.messages.Tools
 	row, run := state.syncTexts()
 	page.groups(func() {
-		page.group(m.BackupGroupFile, func() {
-			page.actionRow(m.BackupExportRow, m.BackupExportDescription, false,
-				components.ButtonAction{ID: hitBackupExport, Label: m.BackupExport, Variant: components.ButtonDefault},
-				components.ButtonAction{ID: hitBackupRestore, Label: m.BackupRestore, Variant: components.ButtonDefault},
-			)
-		})
+		switch state.settingsSubTab() {
+		case settingsTabBackupScope:
+			page.group(m.SyncScopeGroup, func() {
+				page.hintRow(m.SyncScopeDescription)
+				for index, category := range syncCategories {
+					label, description := state.syncCategoryText(category)
+					page.toggleRow(label, description, state.syncScope.allows(category), hitSyncCategories.At(index))
+				}
+			})
+			return
+		case settingsTabBackupFile:
+			page.group(m.BackupGroupFile, func() {
+				page.actionRow(m.BackupExportRow, m.BackupExportDescription, false,
+					components.ButtonAction{ID: hitBackupExport, Label: m.BackupExport, Variant: components.ButtonDefault},
+					components.ButtonAction{ID: hitBackupRestore, Label: m.BackupRestore, Variant: components.ButtonDefault},
+				)
+			})
+			return
+		}
 		page.group(m.BackupGroupSync, func() {
 			// The services are seven buttons: in a narrow card they fold under one
 			// another instead of leaving the card.
@@ -1118,18 +1109,13 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 				components.ButtonAction{ID: hitSyncConfigureGitLab, Label: m.SyncConfigureGitLab, Variant: components.ButtonDefault},
 				components.ButtonAction{ID: hitSyncConfigureCNB, Label: m.SyncConfigureCNB, Variant: components.ButtonDefault},
 			)
+		})
+		page.group(state.messages.SettingsSecSyncStatus, func() {
 			page.toggleRow(m.SyncAuto, m.SyncAutoDescription, !state.sync.manual, hitSyncAuto)
 			page.actionRowWrap(m.SyncRunRow, run, !state.sync.configured() || state.sync.working,
 				components.ButtonAction{ID: hitSyncNow, Label: m.SyncNow, Variant: components.ButtonDefault},
 				components.ButtonAction{ID: hitSyncRestore, Label: m.SyncRestore, Variant: components.ButtonDefault},
 			)
-		})
-		page.group(m.SyncScopeGroup, func() {
-			page.hintRow(m.SyncScopeDescription)
-			for index, category := range syncCategories {
-				label, description := state.syncCategoryText(category)
-				page.toggleRow(label, description, state.syncScope.allows(category), hitSyncCategories.At(index))
-			}
 		})
 	})
 }

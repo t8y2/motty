@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Connections Name="Connections" Export="False" EncryptionEngine="AES" BlockCipherMode="GCM" KdfIterations="1000" FullFileEncryption="False" Protected="e2e" ConfVersion="2.6">
+  <Node Name="E2E" Type="Container" Expanded="True">
+    <Node Name="ssh-e2e" Type="Connection" Hostname="ssh.mrne2e.example" Port="2222" Protocol="SSH2" Username="ops" Domain="corp" Descr="SSH note" Password="cipher" SSHOptions="-i &quot;C:\Keys\e2e.ppk&quot;" />
+    <Node Name="rdp-e2e" Type="Connection" Hostname="win.mrne2e.example" Port="3389" Protocol="RDP" Username="alice" Domain="CORP" Password="cipher" />
+  </Node>
+  <Node Name="vnc-e2e" Type="Connection" Hostname="vnc.mrne2e.example" Port="5900" Protocol="VNC" Username="viewer" />
+</Connections>

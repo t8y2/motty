@@ -11,6 +11,7 @@ import (
 	"motty/internal/sshconfig"
 	"motty/internal/sshconn"
 	"motty/internal/term"
+	layoutcore "motty/internal/workspace"
 )
 
 // Host is one saved destination: an SSH server unless Protocol says otherwise. CatalogID is stable across restarts and
@@ -107,6 +108,9 @@ type Host struct {
 	// NoHistory keeps what is typed in this host's terminals out of the command
 	// history, whatever the global switch says.
 	NoHistory bool
+	// NoShellIntegration keeps Motty from injecting its integration script into
+	// this host's shell, whatever the global switch says.
+	NoShellIntegration bool
 	// AutoRecord starts a terminal recording automatically when a new tab opens
 	// for this host.
 	AutoRecord bool
@@ -143,6 +147,10 @@ type Host struct {
 	// saved with the host catalog; saving its password also remembers the
 	// account under the address and protocol.
 	quickConnect bool
+	// askedUser marks a User the tab was given by the SSH username prompt
+	// because the host named none. It belongs to the tab and is never saved
+	// with the host.
+	askedUser bool
 	// linkOrigin marks the link open that gave this host its one-time password.
 	// Copies made for a split keep it, another link open gets its own, and
 	// zero is an ordinary host. Transports are shared only within one origin,
@@ -218,6 +226,13 @@ type Host struct {
 	DesktopWidth, DesktopHeight int
 	// DesktopScale is the interface scale an RDP host asks the server for.
 	DesktopScale desktopScale
+	// DesktopScreen and DesktopRegion are which part of a VNC host's remote
+	// desktop the tab shows when it is not all of it: DesktopScreen is a screen
+	// the server named (see desktop.ScreenSource), DesktopRegion a rectangle the
+	// user drew on the picture (x, y, width and height in remote pixels). Both
+	// zero shows the whole desktop.
+	DesktopScreen uint32
+	DesktopRegion desktop.Rect
 
 	// localShell is the shell a local terminal was opened with: a program path,
 	// or a WSL distribution as localshell.WSLShell names it. Empty starts the
@@ -449,6 +464,10 @@ type Session struct {
 	shared        bool // conn is a tab on another tab's connection
 	// An interactive remote command for this tab only; it is not persisted as a host setting.
 	containerCommand string
+	// localLaunchCommand is the one-shot command a launch request runs in this
+	// local shell when it is ready; it is cleared when armed, so a reconnect
+	// never replays it.
+	localLaunchCommand string
 	// pendingExecute holds a one-shot SFTP Execute command queued for a newly
 	// opened terminal session. It runs once on the first idle prompt and is
 	// cleared immediately so reconnects never replay it.
@@ -507,8 +526,10 @@ type Session struct {
 	tabShare, waitingFor *tabShare
 	// Only a split can ask its source for the password on a refused shell.
 	sharedFrom uint32
-	// splitFrom is the pane this one was split or copied from.
-	splitFrom uint32
+	// splitFrom is the pane whose transport a split or terminal copy borrows.
+	splitFrom                uint32
+	duplicatePending         bool // the copied terminal has not opened its shell yet
+	duplicateReturnWorkspace layoutcore.WorkspaceID
 	// typedPassword is the account password this tab's connection was answered
 	// with, kept in memory for as long as the connection stands: typedPending*
 	// is the answer still waiting for the server's acceptance. inheritedPassword
@@ -582,6 +603,12 @@ type Session struct {
 	questions []sshconn.Question
 	identity  string
 	files     *sftpView
+	// The docked file panel can show a container's filesystem instead of the
+	// host's; filesHost keeps the host view and filesContainers caches visited
+	// containers.
+	filesHost       *sftpView
+	filesContainer  *sftpContainerLocation
+	filesContainers map[string]*sftpContainerLocation
 
 	// Idle pane history lives with this session, not its worker.
 	fileHistory [2]sftpSavedHistory
@@ -596,19 +623,8 @@ type Session struct {
 	relay *notifyRelay
 	stats *remoteStatsView
 
-	// rttMs holds the latest measured round-trip time in milliseconds,
-	// rttAvailable is 1 when rttMs is valid, rttMeasuring is 1 while a ping is
-	// in flight, rttBroken stops probing after a failed request, rttGeneration
-	// invalidates results from a previous connection, and rttLastPing records
-	// the last probe, and rttSampledAt (Unix nanoseconds) when rttMs was
-	// measured, so a reading that stopped being refreshed can be dropped.
-	rttMs         int64
-	rttSampledAt  int64
-	rttAvailable  int32
-	rttMeasuring  int32
-	rttBroken     int32
-	rttGeneration uint32
-	rttLastPing   time.Time
+	*sessionLatency
+	rttLastPing time.Time
 
 	// The connection page. stage is the furthest step the connection reached
 	// (see stageConnect...), since and finished bound the elapsed time (finished
@@ -652,6 +668,15 @@ type Session struct {
 	// lastTransferTrace is how the newest file transfer of this tab went, frame
 	// by frame, kept for the connection log and the diagnostics report.
 	lastTransferTrace []string
+
+	// usernameAsked marks a tab whose SSH host names no login while the
+	// username prompt setting is on: it waits on its page for one.
+	// usernameQueued says the question waits its turn among the prompts (see
+	// showNextPrompt).
+	usernameAsked  bool
+	usernameQueued bool
+	// usernameSuggested is what the username prompt starts with, used once.
+	usernameSuggested string
 
 	// logRecordID is the stable identifier of this tab's row in the session
 	// journal. It is a random value, not the integer session ID: a tab keeps it

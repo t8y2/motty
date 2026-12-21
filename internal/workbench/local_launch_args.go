@@ -6,10 +6,14 @@ import (
 )
 
 // LocalTerminalLaunch asks for one local shell. Empty fields use the user's
-// default shell and normal starting directory.
+// default shell, normal starting directory and no command.
 type LocalTerminalLaunch struct {
-	Shell       string
-	Directory   string
+	Shell     string
+	Directory string
+	// Command is one line typed into the shell when it is ready, as if the user
+	// had typed it; the shell stays open afterwards. It overrides the shell's
+	// saved startup command for this terminal only.
+	Command     string
 	ReuseWindow bool
 }
 
@@ -17,7 +21,7 @@ type LocalTerminalLaunch struct {
 // Resolve the directory here, while a relative path still belongs to the caller.
 func ParseLocalTerminalLaunch(args []string) (LocalTerminalLaunch, bool) {
 	var request LocalTerminalLaunch
-	var hasShell, hasDir bool
+	var hasShell, hasDir, hasCommand bool
 	for len(args) > 0 {
 		name, value, attached := strings.Cut(args[0], "=")
 		args = args[1:]
@@ -43,6 +47,21 @@ func ParseLocalTerminalLaunch(args []string) (LocalTerminalLaunch, bool) {
 				value, args = args[0], args[1:]
 			}
 			request.Directory, hasDir = value, true
+		case "--command":
+			if hasCommand {
+				return LocalTerminalLaunch{}, false
+			}
+			if !attached {
+				if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+					return LocalTerminalLaunch{}, false
+				}
+				value, args = args[0], args[1:]
+			}
+			command := strings.TrimSpace(value)
+			if command == "" || !validSingleLineCommand(command) {
+				return LocalTerminalLaunch{}, false
+			}
+			request.Command, hasCommand = command, true
 		default:
 			return LocalTerminalLaunch{}, false
 		}
@@ -51,7 +70,7 @@ func ParseLocalTerminalLaunch(args []string) (LocalTerminalLaunch, bool) {
 		// An unavailable working directory falls back like a missing folder.
 		request.Directory, _ = filepath.Abs(request.Directory)
 	}
-	return request, hasShell || hasDir
+	return request, hasShell || hasDir || hasCommand
 }
 
 // Arguments carries a parsed request to another instance without re-splitting
@@ -67,6 +86,9 @@ func (request LocalTerminalLaunch) Arguments() []string {
 	}
 	if request.Directory != "" {
 		args = append(args, "--dir="+request.Directory)
+	}
+	if request.Command != "" {
+		args = append(args, "--command="+request.Command)
 	}
 	return args
 }

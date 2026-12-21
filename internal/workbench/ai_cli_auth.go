@@ -101,7 +101,28 @@ func (s *State) aiCheckCLIAuth(p store.Provider) {
 		})
 	}()
 }
+
+// aiStartCLILogin starts the official CLI sign-in for a provider. A CLI whose
+// login clears existing credentials first is destructive as soon as it starts,
+// so unless the CLI reports signed out and no credential file remains, ask
+// before launching it.
 func (s *State) aiStartCLILogin(id string, device bool) {
+	if s.ai.login != nil {
+		return
+	}
+	p, ok := s.aiProviderByID(id)
+	if !ok || !store.IsCLIKind(p.Kind) {
+		return
+	}
+	if cli.LoginClearsCredentials(p.Kind) && (s.ai.auth[p.ID] != cli.AuthSignedOut || cli.HasStoredCredentials(p.Kind)) {
+		s.ai.cfg.loginID, s.ai.cfg.loginDevice = p.ID, device
+		s.ai.cfg.dialog = aiDialogCLIConfirm
+		return
+	}
+	s.aiBeginCLILogin(id, device)
+}
+
+func (s *State) aiBeginCLILogin(id string, device bool) {
 	if s.ai.login != nil {
 		return
 	}
@@ -398,7 +419,11 @@ func (s *State) paintAICLIAuth(page *settingsPage) {
 	case cli.AuthFailed:
 		status = m.CLIAuthFailed
 	case cli.AuthCanceled:
-		status = m.CLIAuthCanceled
+		if cli.LoginClearsCredentials(p.Kind) {
+			status = m.CLIAuthCanceledCleared
+		} else {
+			status = m.CLIAuthCanceled
+		}
 	}
 	page.group(m.CLIAuthTitle, func() {
 		page.aiFrame(settingsRowHeight, p.Name, status, s.pal.muted, func() {
