@@ -1,0 +1,127 @@
+package sshconn
+
+import (
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+// TestBashIntegrationLeavesHistoryUntouched covers issue #3673: with a
+// PROMPT_COMMAND such as history -a, Bash flushed the two-line activation's
+// guard line to the history file before the second line removed it. It also
+// checks in-memory history, where toggling history off and back on made Bash
+// duplicate entries that were already present.
+func TestBashIntegrationLeavesHistoryUntouched(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skipf("bash unavailable: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		line func(dir string) string
+	}{
+		{
+			name: "activation",
+			line: func(dir string) string {
+				return integrationActivation("bash", "issue3673", filepath.Join(dir, "init"), filepath.Join(dir, "removed"))
+			},
+		},
+		{
+			name: "pty-hook",
+			line: func(string) string {
+				return PtyDirectoryIntegration("issue3673", "")
+			},
+		},
+	} {
+		for _, historyOff := range []bool{false, true} {
+			name := tc.name
+			if historyOff {
+				name += "/history-off"
+			}
+			t.Run(name, func(t *testing.T) {
+				dir := t.TempDir()
+				hist := filepath.Join(dir, ".bash_history")
+				if err := os.WriteFile(hist, []byte("echo old\necho old2\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "init"), []byte("# stub integration\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				rc := "shopt -s histappend\nHISTFILE=" + shellQuote(hist) + "\nPROMPT_COMMAND='history -a'\n"
+				if historyOff {
+					rc += "set +o history\n"
+				}
+				rcFile := filepath.Join(dir, "rc")
+				if err := os.WriteFile(rcFile, []byte(rc), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				dump := filepath.Join(dir, "history.txt")
+				line := strings.TrimSuffix(tc.line(dir), "\n")
+				input := line + "\necho after\nhistory > " + shellQuote(dump) + "\nexit\n"
+				cmd := exec.Command(bash, "--noprofile", "--rcfile", rcFile, "-i")
+				cmd.Dir = dir
+				cmd.Stdin = strings.NewReader(input)
+				cmd.Stdout = io.Discard
+				var stderr strings.Builder
+				cmd.Stderr = &stderr
+				cmd.Env = historyTestEnv(dir, hist)
+				if err := cmd.Run(); err != nil {
+					t.Fatalf("bash failed: %v\nstderr: %s", err, stderr.String())
+				}
+				dumpBytes, err := os.ReadFile(dump)
+				if err != nil {
+					t.Fatalf("reading history output: %v\nstderr: %s", err, stderr.String())
+				}
+				gotDump := string(dumpBytes)
+				histBytes, err := os.ReadFile(hist)
+				if err != nil {
+					t.Fatal(err)
+				}
+				gotHist := string(histBytes)
+				for label, got := range map[string]string{"in-memory": gotDump, "history file": gotHist} {
+					if strings.Contains(got, "issue3673") || strings.Contains(got, "_motty_hist") || strings.Contains(got, "motty-") {
+						t.Errorf("%s contains the integration line: %q", label, got)
+					}
+					if strings.Count(got, "echo old\n") != 1 || strings.Count(got, "echo old2\n") != 1 {
+						t.Errorf("%s lost or duplicated earlier entries: %q", label, got)
+					}
+				}
+				if historyOff {
+					if strings.Contains(gotDump, "echo after") || gotHist != "echo old\necho old2\n" {
+						t.Errorf("history changed while off: in-memory %q, file %q", gotDump, gotHist)
+					}
+				} else {
+					if !strings.Contains(gotDump, "echo after") || !strings.Contains(gotHist, "echo after") {
+						t.Errorf("history did not record the next command: in-memory %q, file %q", gotDump, gotHist)
+					}
+				}
+			})
+		}
+	}
+}
+
+func historyTestEnv(home, hist string) []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if name == "PROMPT_COMMAND" || name == "PS0" || name == "PS1" || name == "BASH_ENV" || name == "ENV" || strings.HasPrefix(name, "HIST") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env,
+		"HOME="+home,
+		"HISTFILE="+hist,
+		"HISTCONTROL=ignoredups",
+		"TERM=dumb",
+		"PS1=P> ",
+		"LANG=C.UTF-8",
+	)
+}

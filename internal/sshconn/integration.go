@@ -175,8 +175,8 @@ func IntegrationCommandStartMarker(token string) []byte {
 // be truncated. The activation line is small enough for the pty and is history
 // guarded:
 //
-//   - Bash turns history off before sourcing the file, restores it afterwards
-//     and removes the one line Bash recorded before the guard ran.
+//   - Bash removes the one line it recorded for the activation before any
+//     prompt runs.
 //   - Zsh pushes an anonymous history list and pops it after the file.
 //
 // The file starts the shell in directory when it names an existing absolute
@@ -227,30 +227,35 @@ const integrationEchoTag = ": motty-"
 // ordinary text, so it survives whatever the line editor draws around it.
 func IntegrationEchoTag(token string) []byte { return []byte(integrationEchoTag + token) }
 
+// bashHistoryPrune removes the activation line Bash recorded before its guard
+// ran. It checks the last entry for the guard's marker first, so history that
+// never recorded the line (history off, or HISTCONTROL=ignorespace) keeps its
+// entries. It runs while history stays on: deleting after turning history off
+// and re-enabling it later makes Bash duplicate existing entries in memory.
+const bashHistoryPrune = `_motty_hist=$(HISTTIMEFORMAT= history 1); case $_motty_hist in *"_motty_hist_on="*) history -d "$(printf '%s\n' "$_motty_hist" | awk '{print $1}')" 2>/dev/null ;; esac; unset _motty_hist`
+
 // integrationActivation is the short, history-guarded line written into the
-// running shell. The ready marker is on the last line that is still under the
-// history guard, so restoring history can never record it. The cleanup names
-// rm through command: the line runs in the user's shell, where an alias or a
-// function named rm would otherwise stand in for deleting the private
-// directory (issue #1814).
+// running shell. The ready marker runs on the guarded line, before any prompt,
+// so it is not recorded as a command of its own. The cleanup names rm through
+// command: the line runs in the user's shell, where an alias or a function
+// named rm would otherwise stand in for deleting the private directory
+// (issue #1814).
 func integrationActivation(name, token, file, dir string) string {
 	ready := "printf '\\033]7777;motty-ready;" + token + "\\007'"
-	// One line, read while history is off: sourcing, cleanup, dropping the one
-	// guard line the shell recorded, restoring the user's history, and the ready
-	// marker. Bash may prompt between physical lines, so keeping the install on
-	// one line leaves at most one prompt before the marker.
+	// Keep the install on one physical line: Bash runs PROMPT_COMMAND between
+	// physical lines, so a history hook such as history -a could append a
+	// guarded earlier line before a later line drops it. One line also leaves
+	// at most one prompt before the ready marker.
 	install := ". " + shellQuote(file) + "; command rm -rf -- " + shellQuote(dir)
 	// The tag is a no-op command whose only purpose is the echo above; it runs
-	// before the history guard, under the same first line.
+	// before the history guard, on the same line.
 	tag := integrationEchoTag + token + "; "
 	switch name {
 	case "bash":
-		// The first line turns history off; the shell records it before it
-		// runs. The last entry is deleted only when it is that line, so a shell
-		// that never recorded it (HISTCONTROL=ignorespace) keeps its history.
-		prune := `_motty_hist=$(HISTTIMEFORMAT= history 1); case $_motty_hist in *"_motty_hist_on="*) history -d "$(printf '%s\n' "$_motty_hist" | awk '{print $1}')" 2>/dev/null ;; esac; set -o history; unset _motty_hist`
-		return " " + tag + "_motty_hist_on=; if [[ -o history ]]; then _motty_hist_on=1; set +o history; fi\n" +
-			install + "; if [[ -n ${_motty_hist_on-} ]]; then " + prune + "; fi; unset _motty_hist_on; " + ready + "\n"
+		// One physical line: Bash runs PROMPT_COMMAND between physical lines,
+		// so a history hook such as history -a would append the guarded line
+		// before a second line could delete it.
+		return " " + tag + "_motty_hist_on=; " + install + "; if [[ -o history ]]; then " + bashHistoryPrune + "; fi; unset _motty_hist_on; " + ready + "\n"
 	case "zsh":
 		// The leading space lets a shell with HIST_IGNORE_SPACE keep the one
 		// line it records out of its history; Zsh offers no entry deletion.
@@ -275,8 +280,8 @@ if [ -n "${BASH_VERSION-}" ]; then __motty_theme_separator_hide() { :; }; __mott
 // typing it into the running shell, for a server that will not open the command
 // session the uploaded integration needs (a bastion that permits only the
 // interactive shell). It is the same history-guarded, output-hidden form the
-// upload uses: the line disables history, installs the hook, drops the one line
-// the shell recorded, restores history and ends with the private ready marker.
+// upload uses: the line drops the entry the shell recorded, installs the hook
+// and ends with the private ready marker.
 // The shell family is not probed first, so the hook itself branches on
 // BASH_VERSION/ZSH_VERSION. A directory that names an existing absolute path is
 // entered first, as the uploaded file does. It returns "" for a token that is
@@ -304,12 +309,10 @@ func ptyDirectoryIntegration(token, directory, report string) string {
 		start = "cd -- " + shellQuote(directory) + " 2>/dev/null; "
 	}
 	ready := "printf '\\033]7777;motty-ready;" + token + "\\007'"
-	prune := `_motty_hist=$(HISTTIMEFORMAT= history 1); case $_motty_hist in *"_motty_hist_on="*) history -d "$(printf '%s\n' "$_motty_hist" | awk '{print $1}')" 2>/dev/null ;; esac; set -o history; unset _motty_hist`
 	guard := " " + integrationEchoTag + token + "; _motty_hist_on=; " +
-		`if [ -n "${BASH_VERSION-}" ]; then if [[ -o history ]]; then _motty_hist_on=1; set +o history; fi; ` +
-		`elif [ -n "${ZSH_VERSION-}" ]; then fc -p 2>/dev/null; _motty_hist_on=z; fi; `
-	restore := `; if [ "${_motty_hist_on-}" = 1 ]; then ` + prune +
-		`; elif [ "${_motty_hist_on-}" = z ]; then fc -P 2>/dev/null; fi; unset _motty_hist_on; ` + ready + "\n"
+		`if [ -z "${BASH_VERSION-}" ] && [ -n "${ZSH_VERSION-}" ]; then fc -p 2>/dev/null; _motty_hist_on=z; fi; `
+	restore := `; if [ -n "${BASH_VERSION-}" ]; then if [[ -o history ]]; then ` + bashHistoryPrune +
+		`; fi; elif [ "${_motty_hist_on-}" = z ]; then fc -P 2>/dev/null; fi; unset _motty_hist_on; ` + ready + "\n"
 	// One physical line, terminated once at the end. An interactive line editor
 	// that changes history state cannot reorder the rest of a line it has already
 	// buffered as typeahead, as it could reorder later lines of a multi-line
