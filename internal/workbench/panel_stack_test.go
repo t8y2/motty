@@ -60,6 +60,46 @@ func TestPanelStackDragSplitsColumnTopBottom(t *testing.T) {
 	}
 }
 
+func TestPanelStackPreviewColumnIsTheWholeColumn(t *testing.T) {
+	state, _ := panelState(t, nil)
+	ws := state.deck.ActiveWorkspace()
+	state.setPanelEdge(sidePanelMonitor, components.DockLeft)
+	state.openMonitor(ws)
+	state.clickNotes(hitNotesPanel)
+	state.setPanelEdge(sidePanelNotes, components.DockRight)
+
+	plan := state.workspaceDockPlan(ws, state.viewport)
+	monitor := plan.rect(sidePanelMonitor)
+	center := gfx.Point{X: monitor.X + monitor.Width/2, Y: monitor.Y + monitor.Height/2}
+	state.dockHandlePointer(gfx.PointerEvent{
+		Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary,
+		Target: panelDockHandles[sidePanelNotes], X: monitor.X + monitor.Width/2, Y: monitor.Y + 10,
+	})
+	state.dockHandlePointer(gfx.PointerEvent{Kind: gfx.PointerMove, Button: gfx.PointerButtonPrimary, X: center.X, Y: center.Y})
+	drag := state.panelDockDrag
+	if !drag.stackOver || drag.stackPanel != sidePanelMonitor {
+		t.Fatalf("stack preview = over %v target %v, want monitor", drag.stackOver, drag.stackPanel)
+	}
+	preview := state.panelStackPreviewPlan(drag.panel, drag.stackPanel, drag.stackAbove)
+	column := state.panelStackColumnRect(preview, drag.stackPanel)
+	if column.Height < monitor.Height-2 {
+		t.Fatalf("preview column height = %v, want the whole column %v", column.Height, monitor.Height)
+	}
+	moved := preview.rect(drag.panel)
+	if moved.Height < column.Height*0.5-2 || moved.Height > column.Height*0.5+2 {
+		t.Fatalf("previewed half height = %v, want half of column %v", moved.Height, column.Height)
+	}
+	state.dockHandlePointer(gfx.PointerEvent{Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary, X: center.X, Y: center.Y})
+	plan = state.workspaceDockPlan(ws, state.viewport)
+	top, bottom := plan.rect(sidePanelMonitor), plan.rect(sidePanelNotes)
+	if top.Height < bottom.Height-2 || bottom.Height < top.Height-2 {
+		t.Fatalf("dropped halves differ: monitor=%v notes=%v", top.Height, bottom.Height)
+	}
+	if top.Height < column.Height*0.5-2 || top.Height > column.Height*0.5+2 {
+		t.Fatalf("dropped half height = %v, want half of column %v", top.Height, column.Height)
+	}
+}
+
 func TestPanelStackDividerResizesShares(t *testing.T) {
 	state, _ := panelState(t, nil)
 	ws := state.deck.ActiveWorkspace()
