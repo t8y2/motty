@@ -23,6 +23,7 @@ func registerState(mux *http.ServeMux, store *configstore.Store, token string) {
 	service := &stateServer{store: store, token: token}
 	mux.HandleFunc("/state", service.serveState)
 	mux.HandleFunc("/state/commit", service.serveCommit)
+	mux.HandleFunc("/state/restore", service.serveRestore)
 	mux.HandleFunc("/state/merge", service.serveMerge)
 	mux.HandleFunc("/state/observe", service.serveObserve)
 	mux.HandleFunc("/state/prune", service.servePrune)
@@ -95,6 +96,14 @@ func (service *stateServer) serveState(w http.ResponseWriter, r *http.Request) {
 // keeps only a read-through cache; every edit is durable here before the page
 // is told it succeeded.
 func (service *stateServer) serveCommit(w http.ResponseWriter, r *http.Request) {
+	service.serveChange(w, r, false)
+}
+
+func (service *stateServer) serveRestore(w http.ResponseWriter, r *http.Request) {
+	service.serveChange(w, r, true)
+}
+
+func (service *stateServer) serveChange(w http.ResponseWriter, r *http.Request, restore bool) {
 	if !authorize(w, r, service.token) {
 		return
 	}
@@ -109,11 +118,15 @@ func (service *stateServer) serveCommit(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "bad state change", http.StatusBadRequest)
 		return
 	}
-	if err := document.ValidateBasic(); err != nil {
+	apply := service.store.Commit
+	if restore {
+		// Even a restore of only secrets has to save the recovery copy.
+		apply = service.store.Restore
+	} else if err := document.ValidateBasic(); err != nil {
 		http.Error(w, "bad state change", http.StatusBadRequest)
 		return
 	}
-	written, err := service.store.Commit(document.Change())
+	written, err := apply(document.Change())
 	if err != nil {
 		log.Printf("state: commit: %v", err)
 		writeStateError(w, err, "conflict", "cannot commit state")
