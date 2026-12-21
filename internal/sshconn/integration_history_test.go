@@ -45,64 +45,79 @@ func TestBashIntegrationLeavesHistoryUntouched(t *testing.T) {
 			if historyOff {
 				name += "/history-off"
 			}
-			t.Run(name, func(t *testing.T) {
-				dir := t.TempDir()
-				hist := filepath.Join(dir, ".bash_history")
-				if err := os.WriteFile(hist, []byte("echo old\necho old2\n"), 0o600); err != nil {
-					t.Fatal(err)
+			// The one-entry file is Bash 3.2's boundary case: after the
+			// delete the pending-append counter equals the list length, so
+			// the stale counter survives and a later history -a re-appends
+			// the sole entry (the macOS bundled bash reproduces this).
+			for _, seed := range []string{"echo old\necho old2\n", "echo old\n"} {
+				seedName := "two-entries"
+				if seed == "echo old\n" {
+					seedName = "one-entry"
 				}
-				if err := os.WriteFile(filepath.Join(dir, "init"), []byte("# stub integration\n"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				rc := "shopt -s histappend\nHISTFILE=" + shellQuote(hist) + "\nPROMPT_COMMAND='history -a'\n"
-				if historyOff {
-					rc += "set +o history\n"
-				}
-				rcFile := filepath.Join(dir, "rc")
-				if err := os.WriteFile(rcFile, []byte(rc), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				dump := filepath.Join(dir, "history.txt")
-				line := strings.TrimSuffix(tc.line(dir), "\n")
-				input := line + "\necho after\nhistory > " + shellQuote(dump) + "\nexit\n"
-				cmd := exec.Command(bash, "--noprofile", "--rcfile", rcFile, "-i")
-				cmd.Dir = dir
-				cmd.Stdin = strings.NewReader(input)
-				cmd.Stdout = io.Discard
-				var stderr strings.Builder
-				cmd.Stderr = &stderr
-				cmd.Env = historyTestEnv(dir, hist)
-				if err := cmd.Run(); err != nil {
-					t.Fatalf("bash failed: %v\nstderr: %s", err, stderr.String())
-				}
-				dumpBytes, err := os.ReadFile(dump)
-				if err != nil {
-					t.Fatalf("reading history output: %v\nstderr: %s", err, stderr.String())
-				}
-				gotDump := string(dumpBytes)
-				histBytes, err := os.ReadFile(hist)
-				if err != nil {
-					t.Fatal(err)
-				}
-				gotHist := string(histBytes)
-				for label, got := range map[string]string{"in-memory": gotDump, "history file": gotHist} {
-					if strings.Contains(got, "issue3673") || strings.Contains(got, "_motty_hist") || strings.Contains(got, "motty-") {
-						t.Errorf("%s contains the integration line: %q", label, got)
+				t.Run(name+"/"+seedName, func(t *testing.T) {
+					dir := t.TempDir()
+					hist := filepath.Join(dir, ".bash_history")
+					if err := os.WriteFile(hist, []byte(seed), 0o600); err != nil {
+						t.Fatal(err)
 					}
-					if strings.Count(got, "echo old\n") != 1 || strings.Count(got, "echo old2\n") != 1 {
-						t.Errorf("%s lost or duplicated earlier entries: %q", label, got)
+					if err := os.WriteFile(filepath.Join(dir, "init"), []byte("# stub integration\n"), 0o600); err != nil {
+						t.Fatal(err)
 					}
-				}
-				if historyOff {
-					if strings.Contains(gotDump, "echo after") || gotHist != "echo old\necho old2\n" {
-						t.Errorf("history changed while off: in-memory %q, file %q", gotDump, gotHist)
+					rc := "shopt -s histappend\nHISTFILE=" + shellQuote(hist) + "\nPROMPT_COMMAND='history -a'\n"
+					if historyOff {
+						rc += "set +o history\n"
 					}
-				} else {
-					if !strings.Contains(gotDump, "echo after") || !strings.Contains(gotHist, "echo after") {
-						t.Errorf("history did not record the next command: in-memory %q, file %q", gotDump, gotHist)
+					rcFile := filepath.Join(dir, "rc")
+					if err := os.WriteFile(rcFile, []byte(rc), 0o600); err != nil {
+						t.Fatal(err)
 					}
-				}
-			})
+					dump := filepath.Join(dir, "history.txt")
+					line := strings.TrimSuffix(tc.line(dir), "\n")
+					input := line + "\necho after\nhistory > " + shellQuote(dump) + "\nexit\n"
+					cmd := exec.Command(bash, "--noprofile", "--rcfile", rcFile, "-i")
+					cmd.Dir = dir
+					cmd.Stdin = strings.NewReader(input)
+					cmd.Stdout = io.Discard
+					var stderr strings.Builder
+					cmd.Stderr = &stderr
+					cmd.Env = historyTestEnv(dir, hist)
+					if err := cmd.Run(); err != nil {
+						t.Fatalf("bash failed: %v\nstderr: %s", err, stderr.String())
+					}
+					dumpBytes, err := os.ReadFile(dump)
+					if err != nil {
+						t.Fatalf("reading history output: %v\nstderr: %s", err, stderr.String())
+					}
+					gotDump := string(dumpBytes)
+					histBytes, err := os.ReadFile(hist)
+					if err != nil {
+						t.Fatal(err)
+					}
+					gotHist := string(histBytes)
+					for label, got := range map[string]string{"in-memory": gotDump, "history file": gotHist} {
+						if strings.Contains(got, "issue3673") || strings.Contains(got, "_motty_hist") || strings.Contains(got, "motty-") {
+							t.Errorf("%s contains the integration line: %q", label, got)
+						}
+						for _, want := range []string{"echo old", "echo old2"} {
+							if !strings.Contains(seed, want) {
+								continue
+							}
+							if strings.Count(got, want+"\n") != 1 {
+								t.Errorf("%s lost or duplicated %q: %q", label, want, got)
+							}
+						}
+					}
+					if historyOff {
+						if strings.Contains(gotDump, "echo after") || gotHist != "echo old\necho old2\n" {
+							t.Errorf("history changed while off: in-memory %q, file %q", gotDump, gotHist)
+						}
+					} else {
+						if !strings.Contains(gotDump, "echo after") || !strings.Contains(gotHist, "echo after") {
+							t.Errorf("history did not record the next command: in-memory %q, file %q", gotDump, gotHist)
+						}
+					}
+				})
+			}
 		}
 	}
 }
