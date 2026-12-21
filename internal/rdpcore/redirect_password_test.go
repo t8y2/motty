@@ -23,11 +23,13 @@ func TestRedirectedAccountsGetTheirOwnPassword(t *testing.T) {
 		ask         bool
 		want        [3]string
 		asked       string
+		own         bool // a password sent for the user's own account
 	}{
 		{name: "no redirection", want: [3]string{"CORP", "alice", "own"}},
 		{name: "no account named", redirection: &pdu.RedirectInfo{Flags: pdu.LBTargetNetAddress}, want: [3]string{"CORP", "alice", "own"}},
 		{name: "the same account", redirection: &pdu.RedirectInfo{Flags: pdu.LBUsername | pdu.LBDomain, Username: "ALICE", Domain: "corp"}, want: [3]string{"corp", "ALICE", "own"}},
 		{name: "a password sent", redirection: &pdu.RedirectInfo{Flags: pdu.LBUsername | pdu.LBPassword, Username: "bob", Password: []byte{'p', 0, 'w', 0, 0, 0}}, ask: true, want: [3]string{"CORP", "bob", "pw"}},
+		{name: "the user's password sent back", redirection: &pdu.RedirectInfo{Flags: pdu.LBUsername | pdu.LBPassword, Username: "alice", Password: []byte{'p', 0, 'w', 0, 0, 0}}, want: [3]string{"CORP", "alice", "pw"}, own: true},
 		{name: "another user", redirection: username("bob"), ask: true, want: [3]string{"CORP", "bob", "asked"}, asked: `CORP\bob`},
 		{name: "another spelling", redirection: username("alice@corp.example"), ask: true, want: [3]string{"CORP", "alice@corp.example", "asked"}, asked: `CORP\alice@corp.example`},
 		{name: "another domain", redirection: &pdu.RedirectInfo{Flags: pdu.LBDomain, Domain: "OTHER"}, ask: true, want: [3]string{"OTHER", "alice", "asked"}, asked: `OTHER\alice`},
@@ -62,7 +64,7 @@ func TestRedirectedAccountsGetTheirOwnPassword(t *testing.T) {
 				if got := [3]string{domain, username, password}; got != test.want {
 					t.Fatalf("credentials = %q, want %q", got, test.want)
 				}
-				if sent := test.redirection != nil && test.redirection.Flags&pdu.LBPassword != 0; client.sentPassword != sent {
+				if sent := test.redirection != nil && test.redirection.Flags&pdu.LBPassword != 0 && !test.own; client.sentPassword != sent {
 					t.Fatalf("sentPassword = %v, want %v", client.sentPassword, sent)
 				}
 			}

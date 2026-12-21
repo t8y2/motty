@@ -1184,7 +1184,7 @@ func TestRDSTLSRefusalIsNotRetried(t *testing.T) {
 	}
 	select {
 	case err := <-disconnected:
-		if !errors.Is(err, ErrAuthFailed) || !errors.Is(err, rdstls.ErrRefused) {
+		if !errors.Is(err, ErrAuthFailed) || !errors.Is(err, ErrRedirectPasswordRefused) || !errors.Is(err, rdstls.ErrRefused) {
 			t.Errorf("the session ended with %v, want a refused RDSTLS authentication", err)
 		}
 	case <-time.After(10 * time.Second):
