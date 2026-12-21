@@ -89,7 +89,9 @@ func (t *Terminal) linkGroupEnd(line int) int {
 // of that pane goes on with link text: a multiplexer such as tmux or Zellij
 // draws a long line in a split pane as separate rows, as does a full-screen
 // program that positions the cursor itself. A pane is bounded by the vertical
-// box-drawing borders on the row, or by the terminal's edges.
+// box-drawing borders on the row, or by the terminal's edges. Only the
+// alternate screen, where such programs draw, has panes: ordinary output on
+// the main screen keeps its hard breaks even beside aligned table dividers.
 func (t *Terminal) LinksAt(position BufferPosition) (Link, bool, bool) {
 	if position.Line < 0 || position.Line >= t.bufferLineCount() {
 		return Link{}, false, false
@@ -168,16 +170,33 @@ func (t *Terminal) linkPaneAt(position BufferPosition) (linkPane, bool) {
 }
 
 // linkPaneBorderAt reports whether column of buffer line index is a pane
-// border: a border glyph that goes on in the same column of a row next to it,
-// as a multiplexer's border does down the pane. A lone glyph is the output's
-// own, such as a mark in git log --graph or a table rule.
+// border. Multiplexers draw on the alternate screen, and a pane border runs
+// down the whole height of the panes beside it: the run of border glyphs in
+// the column starts within the screen's first two rows (below a status line
+// or tab bar) and ends within its last four (above an editor's status and
+// command lines and a multiplexer's status bar), or meets
+// the box drawing of a horizontal border or a pane frame's corner at either
+// end. A lone glyph, or a short run among ordinary rows, is the output's own,
+// such as a mark in git log --graph or a table's dividers; on the main screen
+// every such glyph is.
 func (t *Terminal) linkPaneBorderAt(index, column int) bool {
-	if !linkPaneBorder(linkCellRune(t.bufferLine(index), column)) {
+	if !t.onAlt || !linkPaneBorder(linkCellRune(t.bufferLine(index), column)) {
 		return false
 	}
-	return index > 0 && linkPaneBorder(linkCellRune(t.bufferLine(index-1), column)) ||
-		index+1 < t.bufferLineCount() && linkPaneBorder(linkCellRune(t.bufferLine(index+1), column))
+	top, bottom := index, index
+	for top > 0 && linkPaneBorder(linkCellRune(t.bufferLine(top-1), column)) {
+		top--
+	}
+	total := t.bufferLineCount()
+	for bottom+1 < total && linkPaneBorder(linkCellRune(t.bufferLine(bottom+1), column)) {
+		bottom++
+	}
+	return top < bottom &&
+		(top <= 1 || linkBoxDrawing(linkCellRune(t.bufferLine(top-1), column))) &&
+		(bottom >= total-4 || linkBoxDrawing(linkCellRune(t.bufferLine(bottom+1), column)))
 }
+
+func linkBoxDrawing(value rune) bool { return value >= 0x2500 && value <= 0x257f }
 
 // linkChain returns the lines [first, last) a scan for a link on line reads:
 // the soft-wrapped group, extended across the hard breaks the pane's text
@@ -213,9 +232,11 @@ func (t *Terminal) linkChain(line int, pane linkPane) (int, int, bool) {
 // next row that opens with a scheme starts a link of its own.
 //
 // The multiplexer draws a row its pane wrapped and a line that ended exactly
-// at the pane's edge the same way, so a link that happens to fill its last
-// row takes the start of an unrelated next row with it. Not joining would cut
-// every link a pane wraps instead, which is far more common.
+// at the pane's edge the same way, so inside a pane a link that happens to
+// fill its last row takes the start of an unrelated next row with it. Not
+// joining would cut every link a pane wraps instead, which is far more common.
+// A full-screen program's own table whose dividers run the screen's height
+// reads as panes the same way; ordinary output on the main screen never does.
 func (t *Terminal) linkJoins(index int, pane linkPane) bool {
 	line := t.bufferLine(index)
 	if pane.right == 0 && line.wrapped {
