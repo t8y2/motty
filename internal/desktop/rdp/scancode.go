@@ -84,11 +84,12 @@ var runeCodes = func() map[rune]scancode {
 }()
 
 // characterKey reports whether scan is a key that types a character: the main
-// block of a US keyboard, the ISO key beside Left Shift (0x56) or the keypad,
-// whose digits the remote types under the Num Lock state it is synchronized to.
-// The keypad's / shares 0x35 with the main /, since Scan carries no extended bit.
+// block of a US keyboard or the ISO key beside Left Shift (0x56). The keypad is
+// left to the character, as its place types a digit only while the remote's Num
+// Lock is on, which a toggle made in the session does not reach (Viva reports no
+// Num Lock key). Its / shares 0x35 with the main /, since Scan has no extended bit.
 func characterKey(scan uint16) bool {
-	if scan == 0x56 || scan == 0x37 || scan >= 0x47 && scan <= 0x53 {
+	if scan == 0x56 {
 		return true
 	}
 	for _, row := range usRows {

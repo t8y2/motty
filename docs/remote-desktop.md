@@ -398,20 +398,18 @@ message, failures stop automatic retries and TLS-only fallback.
 Bitmap updates (RLE, Planar, NSCodec, drawing orders) and the RDPGFX
 pipeline (RemoteFX, ClearCodec, progressive RemoteFX, uncompressed; H.264/AVC420
 through the operating system's decoder, see below), fast-path updates, 32-bit
-colour. Input: a character key (the main block, the keypad and the ISO key beside
-Left Shift) as the scancode of the key that made it where
+colour. Input: a character key (the main block and the ISO key beside Left Shift)
+as the scancode of the key that made it where
 the system names that key (Windows, `KeyEvent.Scan`), as `mstsc` sends it, so
 the remote layout decides the character whatever this computer's layout is: the
 1 key of a Thai layout types 1 on an English remote and ๅ on a Thai one, its 2
-key (`/` here) types 2 and `/`, a German z or ü types y or `[` on an English
-remote, and the keypad types digits under the synchronized Num Lock (a keypad
-digit means Num Lock is on here, so a remote last told it is off is told it is on
-before the key: a Num Lock toggle made in the session arrives as no key; a Caps
-Lock press sent in the session is kept in the state told, so that synchronize does
-not turn it back). The keypad's
-`/` goes as the main `/` key, since the scancode reported carries no extended
-bit, and the extra keys of Japanese and Brazilian keyboards go by character;
-elsewhere keys as scancodes of a US keyboard (the
+key (`/` here) types 2 and `/`, and a German z or ü types y or `[` on an English
+remote. The keypad goes by the character it types, since its place types a digit
+only under a Num Lock the remote may not know about (a toggle made in the session
+arrives as no key), so an AZERTY keypad 1 still reaches the remote as the top-row
+1 key; its `/` goes as the main `/` key, since the scancode reported carries no
+extended bit, and the extra keys of Japanese and Brazilian keyboards go by
+character; elsewhere keys as scancodes of a US keyboard (the
 remote layout decides characters; Shift is added where the character needs it,
 `internal/desktop/rdp/scancode.go`), and a character with no US key there (a
 letter of another alphabet) as a Unicode event carrying the character as it was typed,

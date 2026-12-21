@@ -3625,9 +3625,6 @@ func (c *Client) sendInputSynchronize() {
 // is off while this keyboard types capitals.
 func (c *Client) SetToggleFlags(flags uint32) { c.toggleFlags.Store(flags) }
 
-// ToggleFlags is the lock keys the server was last told are on.
-func (c *Client) ToggleFlags() uint32 { return c.toggleFlags.Load() }
-
 // SynchronizeInput tells the server the recorded lock-key state now, for a
 // keyboard that changed while the server could not see it: the window regained
 // focus after another application toggled a lock key. The server applies what it
