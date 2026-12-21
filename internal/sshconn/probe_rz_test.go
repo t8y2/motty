@@ -64,3 +64,34 @@ func TestProbeRZIsNotSentToAnInteractiveOnlyConnection(t *testing.T) {
 		t.Fatal("ProbeRZ = true on an interactive-only connection")
 	}
 }
+
+func TestRZProbeKnownRejectsAGatewayBanner(t *testing.T) {
+	var asked atomic.Bool
+	server := startServer(t, func(server *testServer) {
+		server.password = "secret"
+		server.shell = echoShell
+		server.version = "SSH-2.0-JumpServer"
+		server.command = func(command string, channel ssh.Channel) {
+			defer channel.Close()
+			if command == shellRZProbe {
+				asked.Store(true)
+			}
+			channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+		}
+	})
+	h := dial(t, server, func(config *Config) { config.PrimaryShell = true })
+	h.phase(PhaseHostKeyPrompt)
+	h.conn.TrustHostKey(false)
+	h.phase(PhasePasswordPrompt)
+	h.conn.SubmitPassword("secret")
+	h.phase(PhaseConnected)
+	if h.conn.RZProbeKnown() {
+		t.Fatal("a JumpServer banner claimed the login-account rz probe could run")
+	}
+	if h.conn.ProbeRZ(context.Background()) {
+		t.Fatal("ProbeRZ = true on a JumpServer banner")
+	}
+	if asked.Load() {
+		t.Fatal("JumpServer received the login-account rz probe")
+	}
+}

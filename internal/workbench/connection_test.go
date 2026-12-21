@@ -56,6 +56,7 @@ type fakeConn struct {
 	listenCalls    []fakeListenCall
 	runCommand     func(context.Context, string, int) ([]byte, error)
 	rzAvailable    bool
+	rzProbeUnknown bool // the login account cannot be asked whether rz exists
 	exec           func(context.Context, string, int) (sshconn.ExecResult, error)
 	pipeCommand    func(context.Context, string, io.Reader, io.Writer) error
 	streamCommand  func(context.Context, string, int, func([]byte) bool) error
@@ -216,6 +217,13 @@ func (fake *fakeConn) ProbeRZ(context.Context) bool {
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
 	return fake.rzAvailable
+}
+
+// RZProbeKnown reports whether the test connection can ask the login account.
+func (fake *fakeConn) RZProbeKnown() bool {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	return !fake.rzProbeUnknown
 }
 
 func (fake *fakeConn) Exec(ctx context.Context, command string, limit int) (sshconn.ExecResult, error) {

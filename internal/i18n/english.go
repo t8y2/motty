@@ -3232,6 +3232,7 @@ var englishTools = ToolsMessages{
 	DropTerminalUploadFmt:           "Drop here to upload to %s",
 	DropShellFolder:                 "the shell's current folder",
 	DropChooseSFTPFolder:            "Choose a folder in Files to upload via SFTP as the login user.",
+	DropGatewayNeedShell:            "Enter the asset shell prompt before dropping files, or type rz in the current shell to upload.",
 	DropTerminalDoneFmt:             "Uploaded %d items to %s",
 	DropTerminalFailedFmt:           "%d of %d uploads to %s failed: %s",
 	DropRZNotStarted:                "rz did not start. Check that the current folder is reachable and rz is installed on the remote.",

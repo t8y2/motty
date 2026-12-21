@@ -418,8 +418,13 @@ func (state *State) dropDirectoryLabel(drop terminalDrop) string {
 }
 
 func (state *State) dropFolderGuidance(drop terminalDrop) string {
-	if session, ok := state.sessionByIDPointer(drop.session); ok && session.host.Protocol == protocolADB {
-		return state.messages.SFTPPickFolderTitle
+	if session, ok := state.sessionByIDPointer(drop.session); ok {
+		if session.host.Protocol == protocolADB {
+			return state.messages.SFTPPickFolderTitle
+		}
+		if session.shellRZUnknown {
+			return state.messages.Tools.DropGatewayNeedShell
+		}
 	}
 	return state.messages.Tools.DropChooseSFTPFolder
 }
@@ -433,7 +438,7 @@ func (state *State) terminalUploadAt(x, y float32) (terminalDrop, bool) {
 	}
 	t := session.term
 	drop := terminalDrop{session: session.ID, bounds: bounds}
-	drop.rz = !state.sftpDropRZOff && session.shellRZProbed && session.shellRZAvailable && state.terminalDropShellReady(session, false)
+	drop.rz = !state.sftpDropRZOff && session.shellRZProbed && (session.shellRZAvailable || session.shellRZUnknown) && state.terminalDropShellReady(session, false)
 	if t.directoryConfirmed && validSyncDirectory(t.reportedDirectory.Path) {
 		drop.directory = t.reportedDirectory.Path
 		// A manual child reports only folders, so a fresh parent prompt
@@ -459,18 +464,25 @@ func (state *State) probeShellRZ(session *Session) {
 	if !ok {
 		return
 	}
+	known := true
+	if reporter, ok := session.conn.(interface{ RZProbeKnown() bool }); ok {
+		known = reporter.RZProbeKnown()
+	}
 	id, conn := session.ID, session.conn
-	session.shellRZAvailable, session.shellRZProbed = false, false
+	session.shellRZAvailable, session.shellRZProbed, session.shellRZUnknown = false, false, false
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-		defer cancel()
-		available := prober.ProbeRZ(ctx)
+		available := false
+		if known {
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			available = prober.ProbeRZ(ctx)
+			cancel()
+		}
 		state.aiPost(func(state *State) {
 			current, ok := state.sessionByIDPointer(id)
 			if !ok || current.conn != conn || current.term == nil {
 				return
 			}
-			current.shellRZAvailable, current.shellRZProbed = available, true
+			current.shellRZAvailable, current.shellRZProbed, current.shellRZUnknown = available, true, !known
 		})
 	}()
 }

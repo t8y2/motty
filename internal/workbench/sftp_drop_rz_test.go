@@ -568,3 +568,151 @@ func TestTerminalDropFallsBackToSFTP(t *testing.T) {
 		})
 	}
 }
+
+// A gateway such as JumpServer cannot answer the login-account rz probe, but
+// once the asset shell is at its prompt a drop can still type rz into that pty.
+func terminalGatewayRZFixture(t *testing.T, prompt string) (*State, *Session, *fakeShell, *workbenchSFTPRemote) {
+	t.Helper()
+	state, session, fake, remote := openTestSFTP(t)
+	fake.mu.Lock()
+	fake.rzAvailable = false
+	fake.rzProbeUnknown = true
+	fake.mu.Unlock()
+	session.serverVersion = "SSH-2.0-JumpServer"
+	state.probeShellRZ(session)
+	waitUntil(t, state, "the rz probe", func() bool {
+		return session.shellRZProbed
+	})
+	tr := session.term
+	tr.integrated = false
+	tr.commandReporting = false
+	tr.folderIntegrationSeen = false
+	tr.promptStarted, tr.promptReady, tr.promptDirty, tr.submittedLines = false, false, false, 0
+	now := time.Second
+	state.options.Now = func() time.Duration { return now }
+	shell := fake.shell(t)
+	shell.say("\r\n" + prompt)
+	state.Wake()
+	now += aiPromptQuiet + time.Second
+	if !state.terminalDropShellReady(session, false) && prompt != "Opt> " && prompt != "[Host]> " {
+		t.Fatalf("gateway fixture did not settle at %q", prompt)
+	}
+	return state, session, shell, remote
+}
+
+func TestGatewayDropUsesRZAtAssetShellPrompt(t *testing.T) {
+	state, session, shell, remote := terminalGatewayRZFixture(t, "[rocky@r2-test data]$ ")
+	local := filepath.Join(t.TempDir(), "asset.txt")
+	if err := os.WriteFile(local, []byte("on-asset"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target := &rzDropTarget{}
+	serveRZDrop(shell, zmodem.NewReceiver(target))
+	before := shell.typed()
+	event := terminalFileDropEvent(t, state, session, local)
+	event.Phase = gfx.FileDropOver
+	state.FileDrop(event)
+	_, texts := paintedTexts(state)
+	m := state.messages.Tools
+	if !state.terminalDrop.rz || !contains(texts, fmt.Sprintf(m.DropTerminalUploadFmt, m.DropShellFolder)) {
+		t.Fatal("a gateway asset prompt did not offer rz for the shell's current folder")
+	}
+	event.Phase = gfx.FileDropDrop
+	if !state.FileDrop(event).Handled {
+		t.Fatal("gateway asset drop declined")
+	}
+	notice := waitRZDropNotice(t, state, session, components.ToastSuccess)
+	if line, _, _ := strings.Cut(typedAfter(before, shell.typed()), "\n"); line != "rz -b -p" || notice.detail != fmt.Sprintf(m.DropTerminalDoneFmt, 1, m.DropShellFolder) {
+		t.Fatalf("gateway input %q, notice %q", line, notice.detail)
+	}
+	if target.files["asset.txt"] == nil || target.files["asset.txt"].String() != "on-asset" {
+		t.Fatal("the asset shell did not receive the dropped file")
+	}
+	if got := remoteFileContent(remote, "/home/test/asset.txt"); len(got) != 0 {
+		t.Fatalf("the gateway drop wrote the login SFTP home: %q", got)
+	}
+}
+
+func TestGatewayDropAfterSudoUsesRZ(t *testing.T) {
+	state, session, shell, remote := terminalGatewayRZFixture(t, "[root@r2-test data]# ")
+	local := filepath.Join(t.TempDir(), "root.txt")
+	if err := os.WriteFile(local, []byte("root-file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target := &rzDropTarget{}
+	serveRZDrop(shell, zmodem.NewReceiver(target))
+	before := shell.typed()
+	if !dropFilesOnTerminal(t, state, session, local).Handled {
+		t.Fatal("root gateway drop declined")
+	}
+	notice := waitRZDropNotice(t, state, session, components.ToastSuccess)
+	if line, _, _ := strings.Cut(typedAfter(before, shell.typed()), "\n"); line != "rz -b -p" {
+		t.Fatalf("root gateway typed %q", line)
+	}
+	if notice.detail != fmt.Sprintf(state.messages.Tools.DropTerminalDoneFmt, 1, state.messages.Tools.DropShellFolder) {
+		t.Fatalf("notice = %q", notice.detail)
+	}
+	if target.files["root.txt"] == nil || len(remoteFileContent(remote, "/home/test/root.txt")) != 0 {
+		t.Fatal("sudo gateway drop did not stay on the asset shell")
+	}
+}
+
+func TestGatewayDropAtMenuDoesNotTypeRZOrUseSFTP(t *testing.T) {
+	state, session, shell, remote := terminalGatewayRZFixture(t, "[Host]> ")
+	local := filepath.Join(t.TempDir(), "menu.txt")
+	if err := os.WriteFile(local, []byte("menu"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := shell.typed()
+	event := terminalFileDropEvent(t, state, session, local)
+	event.Phase = gfx.FileDropOver
+	state.FileDrop(event)
+	if state.terminalDrop.rz || state.terminalDrop.sftp {
+		t.Fatalf("gateway menu accepted an upload: %+v", state.terminalDrop)
+	}
+	_, texts := paintedTexts(state)
+	if contains(texts, state.messages.Tools.DropChooseSFTPFolder) {
+		t.Fatal("gateway menu still pointed at login-account SFTP")
+	}
+	if !contains(texts, state.messages.Tools.DropGatewayNeedShell) {
+		t.Fatal("gateway menu did not ask for the asset shell")
+	}
+	if !state.FileDrop(terminalFileDropEvent(t, state, session, local)).Handled {
+		t.Fatal("gateway menu drop was ignored")
+	}
+	if extra := typedAfter(before, shell.typed()); extra != "" {
+		t.Fatalf("gateway menu received %q", extra)
+	}
+	if len(session.files.transfers) != 0 || len(remoteFileContent(remote, "/home/test/menu.txt")) != 0 {
+		t.Fatal("gateway menu drop started an SFTP upload")
+	}
+	if len(state.fileNotices.items) == 0 || state.fileNotices.items[len(state.fileNotices.items)-1].detail != state.messages.Tools.DropGatewayNeedShell {
+		t.Fatal("gateway menu drop did not explain that the asset shell is required")
+	}
+}
+
+func TestGatewayDropWithoutRZDoesNotFallBackToSFTP(t *testing.T) {
+	state, session, shell, remote := terminalGatewayRZFixture(t, "[rocky@r2-test data]$ ")
+	local := filepath.Join(t.TempDir(), "missing-rz.txt")
+	if err := os.WriteFile(local, []byte("no-rz"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	shell.onWrite = func(p []byte) {
+		if !strings.Contains(string(p), "rz -b -p") {
+			return
+		}
+		shell.say("bash: rz: command not found\r\n[rocky@r2-test data]$ ")
+	}
+	if result := dropFilesOnTerminal(t, state, session, local); !result.Handled {
+		t.Fatal("the drop was not handled")
+	}
+	started := time.Now()
+	state.options.Now = func() time.Duration { return 3*time.Second + time.Since(started) }
+	notice := waitRZDropNotice(t, state, session, components.ToastError)
+	if !strings.Contains(notice.detail, state.messages.Tools.DropRZNotStarted) {
+		t.Fatalf("notice = %q, want the rz start reason", notice.detail)
+	}
+	if got := remoteFileContent(remote, "/home/test/missing-rz.txt"); len(got) != 0 {
+		t.Fatalf("the failed gateway rz fell back to SFTP and wrote %q", got)
+	}
+}

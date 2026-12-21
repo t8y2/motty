@@ -578,9 +578,12 @@ type Session struct {
 	transfer fileTransfer
 	rzsz     *rzszJob
 	// shellRZAvailable is whether the host can run rz, probed once when the
-	// shell opens; shellRZProbed says the probe has answered.
+	// shell opens; shellRZProbed says the probe has answered. shellRZUnknown
+	// means the login account could not be asked, as on a gateway banner, so a
+	// drop may still type rz into the shell the user is looking at.
 	shellRZAvailable bool
 	shellRZProbed    bool
+	shellRZUnknown   bool
 	// desk is the remote desktop a VNC tab shows; nil for every other kind.
 	desk    *desktopView
 	version uint64
