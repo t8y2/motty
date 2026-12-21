@@ -24,6 +24,10 @@ serial, parallel and smartcard devices), with the changes listed below.
 
 Changed:
 
+* After CredSSP, leave `INFO_AUTOLOGON` clear in the Client Info PDU.
+  Requesting automatic logon again can leave an existing Windows session
+  locked at "Please wait" on reconnect. Keep `INFO_LOGONNOTIFY` and the
+  credential fields unchanged.
 * Network characteristics auto-detection (MS-RDPBCGR 2.2.14): negotiate and join
   the MCS message channel, answer server RTT/bandwidth requests during licensing
   and the connected session, and expose the server's average RTT with its sample

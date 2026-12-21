@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"motty/internal/rdpcore/protocol/sec"
 	"motty/internal/rdpcore/protocol/tpkt"
 	"motty/internal/rdpcore/protocol/x224"
 )
@@ -48,18 +49,14 @@ func TestValidateRejectsInvalidAlternateShell(t *testing.T) {
 	}
 }
 
-func TestSendClientInfoCarriesAlternateShell(t *testing.T) {
-	shell := "sso-user OTP:123456"
+func captureClientInfo(t *testing.T, opts *Options, protocol uint32) []byte {
+	t.Helper()
 	cConn, sConn := net.Pipe()
 	defer cConn.Close()
 	defer sConn.Close()
 	_ = cConn.SetDeadline(time.Now().Add(3 * time.Second))
 	_ = sConn.SetDeadline(time.Now().Add(3 * time.Second))
 
-	opts := DefaultOptions()
-	opts.Host = "127.0.0.1"
-	opts.Username = "alice"
-	opts.AlternateShell = shell
 	client := &Client{
 		opts:          opts,
 		log:           slog.New(slog.DiscardHandler),
@@ -67,6 +64,7 @@ func TestSendClientInfoCarriesAlternateShell(t *testing.T) {
 		ioChannelID:   1003,
 		tpktConn:      tpkt.NewConn(cConn, slog.New(slog.DiscardHandler)),
 	}
+	client.selectedProtocol = protocol
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -86,7 +84,39 @@ func TestSendClientInfoCarriesAlternateShell(t *testing.T) {
 	if len(dt) < 12+18 {
 		t.Fatalf("client info PDU too short: %d", len(dt))
 	}
-	info := dt[8+4:]
+	return dt[8+4:]
+}
+
+func TestSendClientInfoAutologon(t *testing.T) {
+	opts := DefaultOptions()
+	opts.Host = "127.0.0.1"
+	opts.Username, opts.Password = "alice", "sample"
+	for _, tc := range []struct {
+		protocol uint32
+		want     uint32
+	}{
+		{x224.ProtocolHybrid, sec.InfoLogonNotify},
+		{x224.ProtocolSSL, sec.InfoLogonNotify | sec.InfoAutologon},
+		{x224.ProtocolRDP, sec.InfoLogonNotify | sec.InfoAutologon},
+		{x224.ProtocolRDSTLS, sec.InfoLogonNotify | sec.InfoAutologon},
+	} {
+		t.Run(x224.ProtocolName(tc.protocol), func(t *testing.T) {
+			info := captureClientInfo(t, opts, tc.protocol)
+			flags := binary.LittleEndian.Uint32(info[4:8])
+			if got := flags & (sec.InfoLogonNotify | sec.InfoAutologon); got != tc.want {
+				t.Errorf("logon flags = %#x, want %#x", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSendClientInfoCarriesAlternateShell(t *testing.T) {
+	shell := "sso-user OTP:123456"
+	opts := DefaultOptions()
+	opts.Host = "127.0.0.1"
+	opts.Username = "alice"
+	opts.AlternateShell = shell
+	info := captureClientInfo(t, opts, x224.ProtocolRDP)
 	cbShell := int(binary.LittleEndian.Uint16(info[14:16]))
 	want := utf16.Encode([]rune(shell))
 	if cbShell != len(want)*2 {
