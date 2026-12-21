@@ -63,6 +63,8 @@ type Options struct {
 const (
 	rootWindowID = 0x100
 	rootVisualID = 0x21
+	// defaultColormapID is the root window's TrueColor colormap.
+	defaultColormapID = 0x20
 	// defaultDepth is the depth of the default screen; the 32-bit ARGB
 	// visual is offered beside it as visual 0x22.
 	defaultDepth = 24
@@ -111,9 +113,17 @@ type Server struct {
 	// pointerWin is the deepest window the pointer is in; the root window
 	// when it is not inside a presented top-level window. It drives
 	// LeaveNotify/EnterNotify events as the pointer moves or windows change.
-	pointerWin *window
-	modHeld    map[uint16]int
-	keyDown    [256]bool
+	pointerWin      *window
+	pointerGrab     *pointerGrab
+	lastPointerGrab uint32
+	modHeld         map[uint16]int
+	// pointerMap maps each physical button to the logical button reported
+	// to clients (SetPointerMapping); zero disables the button.
+	pointerMap     [pointerButtonCount]byte
+	pointerControl pointerControl
+	screenSaver    screenSaverSettings
+	fontPath       []string
+	keyDown        [256]bool
 	// keymap is the core keyboard mapping: keycode -> two keysyms.
 	keymap     [256][2]uint32
 	modMap     [8][]byte
@@ -219,6 +229,7 @@ func NewServer(opts Options) *Server {
 	s.initWindowManagerLocked()
 	s.initXKBKeyboardLocked()
 	s.resetPointer()
+	s.resetDeviceSettings()
 	go s.notifyLoop()
 	return s
 }
@@ -424,7 +435,7 @@ func (s *Server) setupSuccessLocked(c *client, setup setup) []byte {
 	}
 	// xWindowRoot (40 bytes).
 	put32(rootWindowID)
-	put32(0x20)     // default colormap
+	put32(defaultColormapID)
 	put32(0xffffff) // white pixel
 	put32(0)        // black pixel
 	put32(0)        // current input mask
@@ -670,6 +681,9 @@ func (s *Server) allocIDLocked(c *client, requested uint32) (uint32, bool) {
 // destroyClientResourcesLocked releases everything a disconnected client owned.
 func (s *Server) destroyClientResourcesLocked(c *client) {
 	c.closed = true
+	if s.pointerGrab != nil && s.pointerGrab.client == c {
+		s.releasePointerLocked()
+	}
 	var windows []*window
 	for _, w := range s.windows {
 		if w.client == c {
@@ -791,7 +805,7 @@ func (s *Server) dispatch(opcode byte) func(*Server, *client, uint16, *requestRe
 	case opGrabButton, opUngrabButton:
 		return (*Server).ignoreRequest
 	case opChangeActivePointerGrab:
-		return (*Server).ignoreRequest
+		return (*Server).changeActivePointerGrab
 	case opGrabKeyboard:
 		return (*Server).grabKeyboard
 	case opUngrabKeyboard:
@@ -828,8 +842,10 @@ func (s *Server) dispatch(opcode byte) func(*Server, *client, uint16, *requestRe
 		return (*Server).listFonts
 	case opListFontsWithInfo:
 		return (*Server).listFontsWithInfo
-	case opSetFontPath, opGetFontPath:
-		return (*Server).ignoreRequest
+	case opSetFontPath:
+		return (*Server).setFontPath
+	case opGetFontPath:
+		return (*Server).getFontPath
 	case opCreatePixmap:
 		return (*Server).createPixmap
 	case opFreePixmap:
@@ -892,7 +908,11 @@ func (s *Server) dispatch(opcode byte) func(*Server, *client, uint16, *requestRe
 		return (*Server).allocColor
 	case opAllocNamedColor:
 		return (*Server).allocNamedColor
-	case opAllocColorCells, opAllocColorPlanes, opFreeColors, opStoreColors, opStoreNamedColor:
+	case opAllocColorCells:
+		return (*Server).allocColorCells
+	case opAllocColorPlanes:
+		return (*Server).allocColorPlanes
+	case opFreeColors, opStoreColors, opStoreNamedColor:
 		return (*Server).ignoreRequest
 	case opQueryColors:
 		return (*Server).queryColors
@@ -922,15 +942,25 @@ func (s *Server) dispatch(opcode byte) func(*Server, *client, uint16, *requestRe
 		return (*Server).getKeyboardControl
 	case opBell:
 		return (*Server).ignoreRequest
-	case opChangePointerControl, opGetPointerControl:
-		return (*Server).ignoreRequest
-	case opSetScreenSaver, opGetScreenSaver:
+	case opChangePointerControl:
+		return (*Server).changePointerControl
+	case opGetPointerControl:
+		return (*Server).getPointerControl
+	case opSetScreenSaver:
+		return (*Server).setScreenSaver
+	case opGetScreenSaver:
 		return (*Server).getScreenSaver
-	case opChangeHosts, opListHosts, opSetAccessControl, opSetCloseDownMode, opKillClient:
+	case opListHosts:
+		return (*Server).listHosts
+	case opChangeHosts, opSetAccessControl, opSetCloseDownMode, opKillClient:
 		return (*Server).ignoreRequest
 	case opRotateProperties:
 		return (*Server).rotateProperties
-	case opForceScreenSaver, opGetPointerMapping, opSetPointerMapping:
+	case opSetPointerMapping:
+		return (*Server).setPointerMapping
+	case opGetPointerMapping:
+		return (*Server).getPointerMapping
+	case opForceScreenSaver:
 		return (*Server).ignoreRequest
 	case opSetModifierMapping:
 		return (*Server).setModifierMapping

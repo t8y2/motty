@@ -43,7 +43,9 @@ orchestrators. The relay:
   history, `session-logs.db` the connection journal. The relay is the
   authority: `GET /state` loads the page's read-through cache and
   `POST /state/commit` commits every record change to the SQLite database
-  before returning; `/known-hosts`, `/vault`, `/vault-key`, `/history`,
+  before returning; `POST /state/merge` persists records received from cloud
+  sync, and `/state/observe`, `/state/prune` and `/state/stamp` keep the
+  relay's clock and tombstones authoritative; `/known-hosts`, `/vault`, `/vault-key`, `/history`,
   `/sessionlog/*`, `/rdp-pins`, `/ai/sql` and `/ai/run` are called over the
   same authenticated origin. Point `-data` at a directory containing a desktop
   `config.db` (as `config.db`) to start the page from that configuration. The
@@ -88,7 +90,10 @@ saved passwords and the shell are only as private as the transport.
 - Hosts and settings persist on the relay: a reload, or another browser on the
   same relay, gets them back. Host keys the user trusts, passwords the user
   saves, command history (once 记住命令 is on) and the session journal persist
-  the same way; device-local layout stays in the browser.
+  the same way; device-local layout stays in the browser. The cloud-sync
+  account and its category selection are shared by every browser through the
+  relay, while its password stays in the relay's vault and none of it is
+  uploaded as part of the synced configuration.
 - SSH: host-key confirmation, password and keyboard-interactive prompts, PTY
   sessions, terminal input and output.
 - Quick connect (`user@host:port`) and the terminal tab.

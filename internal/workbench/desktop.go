@@ -91,12 +91,15 @@ type desktopView struct {
 	shareActive      bool
 	shareKnown       bool
 	sharedGeneration uint64
-	pasteVersion     uint64
-	pasteGeneration  uint64
-	pasteDeadline    time.Time
-	pasteStop        func()
-	sentClip         string
-	sentImage        imageDigest
+	// A VNC can detect local edits while inactive even without a watcher.
+	inactiveClipboard      desktopClipboardHold
+	inactiveClipboardKnown bool
+	pasteVersion           uint64
+	pasteGeneration        uint64
+	pasteDeadline          time.Time
+	pasteStop              func()
+	sentClip               string
+	sentImage              imageDigest
 	// ai is the assistant working the desktop, nil when it is not.
 	ai *desktopAI
 	// files is the transfer of files from this computer to the remote clipboard.
@@ -762,11 +765,15 @@ func (state *State) pumpDesktop(session *Session) {
 			receivedFiles = len(files.Paths) > 0
 		}
 	}
-	if text, ok := view.session.RemoteClipboard(); ok && state.ownsDesktopClipboard(view) && view.sharedGeneration == state.clipboardGeneration.Load() && !receivedFiles {
+	if text, ok := view.session.RemoteClipboard(); ok && !receivedFiles && state.canReceiveDesktopText(view) {
 		view.sentClip = text // what the remote has: not to be sent back
 		state.dropPendingRemoteFiles(view)
 		if err := state.options.SetClipboardText(text); err != nil {
 			state.status = fmt.Sprintf(state.messages.StatusClipboardFailedFmt, err)
+		} else if view.isVNC() {
+			state.holdDesktopText(text, nil)
+		} else {
+			*state.desktopTextHold() = desktopClipboardHold{}
 		}
 	}
 }
@@ -823,7 +830,11 @@ func (state *State) syncClipboard(view *desktopView) {
 	if view.files.remote != nil && state.syncClipboardFiles(view) {
 		return
 	}
-	if text, err := state.options.ClipboardText(); err == nil && text != "" {
+	text, held := state.desktopTextForOffer()
+	if held {
+		return
+	}
+	if text != "" {
 		if text == view.sentClip {
 			return
 		}
@@ -988,6 +999,10 @@ func (view *desktopView) tap(mods []desktop.Key, event desktop.KeyEvent) {
 	}
 }
 
+func (view *desktopView) isVNC() bool {
+	return view != nil && view.session != nil && view.session.Info().Protocol == "VNC"
+}
+
 // isRDP reports whether view is backed by an RDP session.
 func (view *desktopView) isRDP() bool {
 	return view != nil && view.session != nil && view.session.Info().Protocol == "RDP"
@@ -1135,9 +1150,10 @@ func desktopKeyEvent(event gfx.KeyEvent) (desktop.KeyEvent, bool) {
 	if r == utf8.RuneError || r == 0 {
 		return desktop.KeyEvent{}, false
 	}
-	key := desktop.KeyEvent{Rune: unicode.ToLower(r)}
+	key := desktop.KeyEvent{Rune: unicode.ToLower(r), Scan: event.Win32.ScanCode}
 	if typed, _ := utf8.DecodeRuneInString(event.Typed); typed != utf8.RuneError && typed != key.Rune {
 		key.Typed = typed
+		key.Layout = event.AltGr && typed != 0
 	}
 	return key, true
 }
@@ -1335,6 +1351,11 @@ func (state *State) desktopKey(session *Session, event gfx.KeyEvent) gfx.EventRe
 		// A key that goes to the remote is the user's hand on the desktop.
 		view.desktopUserInput()
 	}
+	if event.AltGr && event.Key == gfx.KeyAltRight {
+		// ISO_Level3_Shift selects the local character. Forwarding it as a
+		// remote Alt would turn AltGr+2 into Alt+2, not the resolved @.
+		return gfx.EventResult{Handled: true}
+	}
 	if modifier, ok := remoteModifier(event.Key); ok {
 		if event.Release {
 			view.release(event.Key, event.Text)
@@ -1499,7 +1520,10 @@ func (state *State) pasteDesktop(view *desktopView, event app.TextEvent) {
 		}
 		state.syncDesktopSharing(view)
 		state.cancelDesktopPaste(view)
-		if confirmer, ok := view.session.(desktop.ClipboardConfirmer); ok && !confirmer.ClipboardOfferStatus().Accepted {
+		// A refused offer never reached the remote, so it is made again. An
+		// offer that is not accepted because the remote copied since is not:
+		// the remote's newer copy is what Ctrl+V pastes there.
+		if confirmer, ok := view.session.(desktop.ClipboardConfirmer); ok && confirmer.ClipboardOfferStatus().Rejected {
 			view.sentClip, view.sentImage = "", imageDigest{}
 			view.files.sentKey, view.files.offeredKey = "", ""
 		}
@@ -1514,17 +1538,28 @@ func (state *State) pasteDesktop(view *desktopView, event app.TextEvent) {
 				}
 				view.sentClip, view.sentImage, view.files.dropped = event.Text, imageDigest{}, false
 			}
-			state.queueDesktopPaste(view)
 		} else if event.Kind == app.TextPasteNoText {
 			state.syncClipboardImage(view)
-			if view.sentImage != (imageDigest{}) {
-				state.queueDesktopPaste(view)
-			}
 		}
+		state.queueDesktopPaste(view)
 		return
 	}
 	if event.Kind == app.TextPaste && event.Text != "" {
 		view.releaseMetaBeforeTyping()
+		// VNC types the paste as key events. Ctrl+V and Shift+Insert
+		// may already have sent their modifier to the server. Keep it
+		// in view.held for the next chord and the physical key-up.
+		if view.session.Info().Protocol == "VNC" {
+			for _, key := range []desktop.Key{desktop.KeyControl, desktop.KeyShift} {
+				if !view.remoteHolds(desktop.KeyEvent{Key: key}, -1) {
+					continue
+				}
+				if err := view.session.SendKey(desktop.KeyEvent{Key: key}); err != nil {
+					return
+				}
+				defer view.session.SendKey(desktop.KeyEvent{Key: key, Down: true})
+			}
+		}
 		_ = view.session.SendText(event.Text)
 	}
 }
@@ -1611,15 +1646,31 @@ func (state *State) toggleDesktopClipboard(session *Session) {
 	state.cancelDesktopPaste(view)
 	shared := !view.clipboard
 	view.clipboard = shared
-	// The same local clipboard is offered again once sharing comes back.
+	keepLocal := false
+	if view.isVNC() {
+		if shared {
+			// Pending notifications from before the switch belong to the
+			// snapshot, not to the next copy made by the remote.
+			view.sharedGeneration = state.clipboardGeneration.Load()
+			state.holdDesktopText(state.options.ClipboardText())
+			keepLocal = *state.desktopTextHold() != (desktopClipboardHold{})
+		} else {
+			// The user may switch straight to another desktop. Leave its
+			// first copy local without reading the clipboard while off.
+			*state.desktopTextHold() = desktopClipboardHold{unread: true}
+		}
+	}
 	view.sentClip, view.sentImage = "", imageDigest{}
 	view.files.sentKey, view.files.offeredKey, view.files.dropped, view.files.pasteAfter = "", "", false, false
 	if !shared {
 		state.dropPendingRemoteFiles(view)
 	}
-	if sharer, ok := view.session.(desktop.ClipboardSharer); ok {
-		sharer.SetClipboardSharing(shared && state.ownsDesktopClipboard(view))
-		view.shareActive = shared && state.ownsDesktopClipboard(view)
+	view.shareActive = state.ownsDesktopClipboard(view)
+	if view.isVNC() {
+		view.shareKnown = true
+		desktop.SetClipboardSharing(view.session, view.shareActive, keepLocal)
+	} else if sharer, ok := view.session.(desktop.ClipboardSharer); ok {
+		sharer.SetClipboardSharing(shared)
 	}
 	if index := state.hostIndex(session.HostID); index >= 0 {
 		saved := state.hosts[index]
@@ -1757,6 +1808,9 @@ func (state *State) declareDesktopInfoBar(session *Session, view *desktopView, s
 						captureStyle, captureHint = iconButtonQuiet, fmt.Sprintf(m.Desktop.TipRelease, desktopEscapeChord)
 					}
 					s.capture = state.declareIconButton(state.paneIdentity(session, hitDesktopCapture), iconKeyboard, captureHint, view.ended, captureStyle).Size(barToolSize, barToolSize).Shrink(0)
+				}
+				if withTools {
+					state.declareSwitchConnectionButton(hitPaneSwitchConnectionList.At(int(session.ID)))
 				}
 				if withTools && state.paneInSplit(session.ID) {
 					state.declareSessionMaximizeButton(session)

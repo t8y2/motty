@@ -402,9 +402,7 @@ func (state *desktopConnState) handleInput(session desktop.Session, message desk
 			err = synchronizer.SyncLockKeys(message.LockKeys)
 		}
 	case desktopremote.OpShared:
-		if sharer, ok := session.(desktop.ClipboardSharer); ok {
-			sharer.SetClipboardSharing(message.Shared)
-		}
+		desktop.SetClipboardSharing(session, message.Shared, message.KeepLocal)
 	}
 	if err != nil {
 		state.send(desktopremote.Message{Op: "error", Error: err.Error()})

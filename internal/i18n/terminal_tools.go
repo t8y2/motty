@@ -286,6 +286,16 @@ type ToolsMessages struct {
 	GutterRow                  string
 	OutputSaveTimeRow          string
 	OutputSaveTimeDescription  string
+	AutoLogRow                 string
+	AutoLogNotice              string
+	AutoLogFolder              string
+	AutoLogReveal              string
+	AutoLogRetention           string
+	AutoLogLimit               string
+	AutoLogDaysFmt             string
+	AutoLogForever             string
+	AutoLogFull                string
+	AutoLogSlow                string
 	OutputLogTimeRow           string
 	OutputLogTimeDescription   string
 	OutputLogSeconds           string

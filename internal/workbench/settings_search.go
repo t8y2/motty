@@ -223,7 +223,7 @@ func (state *State) settingsIndexShape() settingsIndexShape {
 		appearanceMode:    state.appearanceMode,
 		advancedColors:    state.applicationThemeUI.advanced,
 		terminalOnly:      state.terminalOnly,
-		transparent:       state.terminalTransparent(),
+		transparent:       state.canSetTerminalTransparency(),
 		interfaceFont:     state.interfaceFontRowVisible(),
 		horizontalTabs:    state.tabOrientation == tabsHorizontal,
 		containerCustom:   state.containerShellMode == containerShellCustom,
@@ -477,7 +477,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	if state.interfaceFontRowVisible() {
 		row(settingsAppearance, m.SettingsInterfaceFont, "")
 	}
-	if state.appearanceMode == appearanceCustom || state.terminalTransparent() || state.options.WindowControls {
+	if state.appearanceMode == appearanceCustom || state.canSetTerminalTransparency() || state.options.WindowControls {
 		group(settingsAppearance, m.SettingsSecWindow, m.SettingsSecWindow, "")
 	}
 	if state.options.WindowControls {
@@ -486,7 +486,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	if state.appearanceMode == appearanceCustom {
 		row(settingsAppearance, m.Themes.InterfaceBackgroundOpacity, m.Themes.InterfaceOpacityDescription)
 	}
-	if state.terminalTransparent() {
+	if state.canSetTerminalTransparency() {
 		rowSearch(settingsAppearance, m.SettingsTransparency, m.SettingsTransparencyDescription, "opacity transparency translucent")
 		if state.options.WindowBlur {
 			rowSearch(settingsAppearance, m.SettingsTerminalBlur, m.SettingsTerminalBlurDescription, "blur frosted glass")
@@ -609,6 +609,11 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		row(settingsTerminal, tools.ContainerShellCustomRow, tools.ContainerShellCustomDescription)
 	}
 	group(settingsTerminal, m.SettingsSecOutputLog, m.SettingsSecOutputLog, "")
+	if !browserPlatform() {
+		rowSearch(settingsTerminal, tools.AutoLogRow, tools.AutoLogNotice, "自动保存 终端日志 输出日志 自動儲存 終端日誌 輸出日誌 auto save terminal log")
+		row(settingsTerminal, tools.AutoLogFolder, "")
+		row(settingsTerminal, tools.AutoLogRetention, tools.AutoLogLimit)
+	}
 	row(settingsTerminal, tools.OutputSaveTimeRow, tools.OutputSaveTimeDescription)
 	row(settingsTerminal, tools.OutputLogTimeRow, tools.OutputLogTimeDescription)
 	group(settingsTerminal, m.FindSettings.Title, m.FindSettings.Title, "")

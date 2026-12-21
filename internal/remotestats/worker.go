@@ -33,6 +33,7 @@ type Result struct {
 	Sample  Sample
 	Details *Details
 	Err     error
+	Device  DeviceDiagnostics // Also present on partial readings, where Err stays nil.
 }
 
 // commandKind is which output protocol a worker's command speaks. The POSIX

@@ -60,8 +60,10 @@ const (
 	beforeRestoreSuffix  = ".before-restore"
 )
 
-// savedSync is the cloud service in the state file: WebDAV by default, or the
-// one Kind names. Its passwords and tokens are in the saved-passwords vault.
+// savedSync is the cloud service the installation syncs with: WebDAV by
+// default, or the one Kind names. It is kept as an installation record so
+// every window, and every browser using a relay, sees the same account; its
+// passwords and tokens are in the saved-passwords vault.
 type savedSync struct {
 	Kind     string         `json:"kind,omitempty"` // "" is WebDAV
 	URL      string         `json:"url"`
@@ -221,6 +223,7 @@ func (state *State) backupDocument() (backup.Document, error) {
 	if err != nil {
 		return backup.Document{}, err
 	}
+	records = withoutDeviceRecords(records)
 	snapshot := state.snapshot()
 	toolbarIndex := -1
 	for index, record := range records {
