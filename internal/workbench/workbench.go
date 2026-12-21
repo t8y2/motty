@@ -229,6 +229,7 @@ var (
 	hitForwardListenerLinks         = tree.Sub(forwardsHits, tree.Name("forward-listener-link"))
 	hitForwardRowToggleList         = tree.Sub(forwardsHits, tree.Name("forward-row-start-stop"))
 	hitForwardRowRemoveList         = tree.Sub(forwardsHits, tree.Name("forward-row-remove"))
+	hitForwardBrowserStopList       = tree.Sub(forwardsHits, tree.Name("forward-browser-stop"))
 	hitForwardDialogClose           = tree.ID(forwardsHits, "forward-dialog-close")
 	hitForwardDialogCancel          = tree.ID(forwardsHits, "forward-dialog-cancel")
 	hitForwardDialogSubmit          = tree.ID(forwardsHits, "forward-dialog-submit")
@@ -702,6 +703,7 @@ type State struct {
 	selectedProxyID    uint32
 	forwardList        ui.ListState
 	forwardRowDecl     func(ui.ListRow)
+	forwardBrowsers    []forwardBrowserRow
 	keysTable          ui.TableState
 	credentialsTable   ui.TableState
 	credentialRows     credentialTableSource

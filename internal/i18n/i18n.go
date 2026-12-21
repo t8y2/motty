@@ -1393,6 +1393,7 @@ type Messages struct {
 	ForwardRemove                 string
 	ForwardStart                  string
 	ForwardStop                   string
+	ForwardSSHBrowser             string
 	ForwardColumnName             string
 	ForwardColumnHost             string
 	ForwardColumnListener         string
