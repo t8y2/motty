@@ -124,7 +124,18 @@ func needsSeparateFileConnection(result sftpclient.Result) bool {
 // reports that the error was handled; the listing is asked for again once that
 // connection is up.
 func (state *State) separateFileConnection(session *Session, view *sftpView, result sftpclient.Result) bool {
-	if view.dedicated != nil || view.transport == nil || !needsSeparateFileConnection(result) {
+	if !needsSeparateFileConnection(result) {
+		return false
+	}
+	if tab := view.paneTab; tab != nil && tab.ownsConnection && session.shared &&
+		result.Operation == sftpclient.OperationList {
+		// The workspace tab owns the lease and can replace it through its
+		// normal dial path while leaving the terminal connected.
+		session.fileConnectionSeparate = true
+		tab.dialOwned(true)
+		return true
+	}
+	if view.dedicated != nil || view.transport == nil {
 		return false
 	}
 	path := view.path

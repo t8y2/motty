@@ -285,6 +285,19 @@ type Terminal struct {
 	promptStale   bool
 	promptSaved   []*line
 	promptCol     int
+	// promptRedraw is set when a resize leaves an empty prompt for the shell to
+	// repaint; the bytes of that repaint are not new output. promptRedrawTail
+	// keeps a trailing OSC 133 B that may arrive in a later Write than the
+	// prompt text, and the remaining fields are per-Write scratch and the
+	// result of the last Write (PromptRedrawn).
+	promptRedraw         bool
+	promptRedrawTail     bool
+	promptRedrawTracking bool
+	promptRedrawWrite    bool
+	promptRedrawPrinted  bool
+	promptRedrawReady    bool
+	promptRedrawCommand  bool
+	promptRedrawn        bool
 
 	inputEnvironmentFn func(InputEnvironment)
 	homeDirectoryFn    func(string)
@@ -344,6 +357,11 @@ func (t *Terminal) Size() (cols, rows int) { return t.cols, t.rows }
 // reported with OSC 133 A and has not left, which is the state in which the
 // shell redraws the prompt itself after a resize.
 func (t *Terminal) AtPrompt() bool { return t.promptActive && !t.onAlt }
+
+// PromptRedrawn reports whether the last Write was the shell repainting the
+// prompt it left for the shell to redraw after a resize, rather than producing
+// new output. Callers that watch output for activity can ignore such a Write.
+func (t *Terminal) PromptRedrawn() bool { return t.promptRedrawn }
 
 // Version changes whenever anything visible may have changed: written bytes,
 // resizes and scrolling the view. The owner can skip repainting while it holds.
@@ -421,6 +439,11 @@ func (t *Terminal) setSync(on bool) {
 	}
 	t.modes.Sync = on
 	if t.syncFn != nil {
+		// Write normally publishes its version at the end. The snapshot
+		// must already see any bytes preceding DECSET in this same write.
+		if on {
+			t.version++
+		}
 		t.syncFn(on)
 	}
 }
@@ -765,6 +788,8 @@ func (t *Terminal) resetState() {
 	t.inputStartSet = false
 	t.commandRunning = false
 	t.promptActive, t.promptDrawing, t.promptWrote, t.promptStale = false, false, false, false
+	t.promptRedraw, t.promptRedrawTail, t.promptRedrawTracking = false, false, false
+	t.promptRedrawWrite, t.promptRedrawPrinted, t.promptRedrawReady, t.promptRedrawCommand, t.promptRedrawn = false, false, false, false, false
 	t.dropPromptRows()
 	t.commands.reset()
 	t.setSync(false)
@@ -1167,6 +1192,10 @@ func (t *Terminal) Resize(cols, rows int) {
 	if cols == t.cols && rows == t.rows {
 		return
 	}
+	// A shell idle at an empty prompt repaints it on SIGWINCH; the repaint is
+	// not new output. Check before the resize moves the cursor or clears the
+	// input start that tells us the prompt is empty.
+	atPrompt := !t.onAlt && (t.inputEmpty(true) || t.promptRedraw && t.promptActive)
 	oldCols := t.cols
 	t.cols = cols
 	if cols != oldCols {
@@ -1197,6 +1226,10 @@ func (t *Terminal) Resize(cols, rows int) {
 	t.cy = clampInt(t.cy, 0, rows-1)
 	t.pend = false
 	t.view = min(t.view, t.histCount)
+	t.promptRedraw = atPrompt
+	if !atPrompt {
+		t.promptRedrawTail = false
+	}
 	t.version++
 	t.reflowEpoch++
 }

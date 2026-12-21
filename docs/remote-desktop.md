@@ -171,6 +171,19 @@ target may leave it out. An address typed without a scheme opens the saved host
 at that address and port whatever its protocol; with no host saved there it is
 an SSH target, as before.
 
+An RDP link may also carry `?shell=<program>` (URL-encoded), sent in the Client
+Info PDU's alternate shell field: the program the server starts instead of its
+default desktop shell, as ActiveX's `StartProgram` and FreeRDP's `/shell:` do.
+Some bastion hosts use it to hand out a one-time account and single sign-on
+credential (for example an OTP ticket) to the target server. The host editor's
+**Startup program (alternate shell)** field sets the same value for a saved
+host; empty opens the normal desktop. A link's `shell` applies to that
+connection only and is not saved with the host, so treat such links as secrets.
+A value typed into the host editor is saved in the host configuration file in
+plain text, not in the vault; prefer a link for one-time credentials. Unknown
+query parameters, an empty or multi-line shell, and a shell longer than 32767
+characters are refused rather than silently ignored.
+
 To add a backend: implement `Session`, add a protocol to the host model
 (`protocol.go`: `protocolRDP`, saved transport, default port) and the editor,
 and return it from `openDesktopSession`. The host editor's VNC rows
@@ -382,7 +395,10 @@ challenge or the Authenticate message, cannot be retried automatically without
 a second logon attempt, so the host's **CredSSP compatibility mode (raw NTLM
 tokens)** switch starts the handshake with raw tokens instead. Both paths keep
 certificate checks, NTLMv2 MIC/channel binding and CredSSP public-key
-verification. The client always signs the SPNEGO
+verification. The Client Info PDU carries an optional alternate shell (host
+**Startup program**, `rdp://...?shell=`), encoded as UTF-16LE with the byte
+count in `cbAlternateShell` and a null terminator, for bastion hosts that pass
+one-time credentials through that field. The client always signs the SPNEGO
 mechanism list it offered; Windows 11 24H2 and Server 2025 reject the
 public-key binding when that MIC is absent, even though their challenge does
 not request it. The MIC exchange counts as a signed message, so both directions

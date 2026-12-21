@@ -114,8 +114,8 @@ Motty はデスクトップの SSH クライアントです。ターミナル、
 コマンドパレットのコマンドで、マウスは必須ではありません。**限界も正直に：**
 [docs/remote-desktop.md](docs/remote-desktop.md) に VNC と RDP がまだできないことを
 列挙し、リリースノートには実機で検証したプラットフォームを書いています。
-**外へ何も送らない：**利用状況の収集はなく、更新確認は既定でオフで、有効にした
-ときだけ GitHub Releases を参照します。
+**利用状況は収集しません。** デスクトップ版は既定で `dl.motty.page` にアクセスして
+更新を確認します。**Settings > About** で **Check automatically** をオフにできます。
 
 ## インストール
 
@@ -372,7 +372,7 @@ S3 互換のストレージ、GitHub Gist を通じたレコード単位の同�
 - このリポジトリの隣に `../viva` としてチェックアウトした Viva フレームワーク。Viva は
   独自のライセンスを持つ別のプロジェクトで、同梱はしていません。
 - Metal と Xcode のコマンドラインツールを備えた macOS、Windows 10/11、または
-  X11 を備えた Linux。
+  X11 または Wayland（GTK 3）を備えた Linux。
 
 ```sh
 git clone https://github.com/t8y2/motty
@@ -422,8 +422,9 @@ go run ./cmd/viva package -C ../motty --target linux --arch amd64 --format tar.g
 - AI プロバイダーのキーは保管庫に保存されます。ターミナルのコンテキストはデフォルトで伏せられ、
   エージェントのコマンドは承認のゲートを通ります。
 - MCP サーバーはデフォルトでオフで、ループバックのみ、Bearer トークンで保護されています。
-- Motty にはアナリティクスはありません。オプションのアップデートの確認は GitHub Releases に接続し、
-  デフォルトではオフです。
+- Motty は利用状況を収集しません。デスクトップ版は既定で `dl.motty.page` にアクセスして
+  更新を自動で確認し、必要に応じて GitHub Releases を参照します。
+  自動確認を止めるには、**Settings > About** で **Check automatically** をオフにします。
 
 承認のゲートは安全のための制御であり、サンドボックスではありません。誤ったコマンドが許されない
 ホストにエージェントを向けないでください。

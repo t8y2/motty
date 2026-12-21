@@ -228,8 +228,11 @@ type aiSettingsUI struct {
 	loginID     string
 	loginDevice bool
 
-	selected        string // provider whose models are listed
-	modelsExpanded  bool   // show all filtered models
+	selected       string // provider whose models are listed
+	modelsExpanded bool   // show all filtered models
+	// modelsStacked says the last paint put the models' filter and sort on
+	// rows of their own, the page being too narrow for both on one.
+	modelsStacked   bool
 	modelFilter     aiModelFilter
 	modelSort       aiModelSort
 	modelSearch     text.Editor
@@ -328,11 +331,14 @@ func (state *State) aiSettingsVisible() bool {
 	return state.activeSection == sectionSettings && state.modal == modalNone
 }
 
-// aiSettingsOpened loads the assistant's choices when the page is opened, so
-// painting never touches the disk.
+// Only the assistant and MCP pages need these choices. On the web, opening
+// the store makes a synchronous relay request for each SQL statement.
 func (state *State) aiSettingsOpened() {
-	_, _ = state.aiStore()
 	state.ai.cfg.mcpPortError = false
+	if state.settingsCategory != settingsAssistant && state.settingsCategory != settingsMCP {
+		return
+	}
+	_, _ = state.aiStore()
 	if state.ai.cfg.agentProgram == "" {
 		state.ai.cfg.agentProgram = state.agentExecutable()
 		state.ai.cfg.agentDataDir = filepath.Dir(state.options.KnownHostsPath)

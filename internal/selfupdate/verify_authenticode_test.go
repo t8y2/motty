@@ -33,7 +33,7 @@ func TestPrepareWindowsAuthenticode(t *testing.T) {
 	}
 	const publisher = "CN=Motty, O=Example"
 	invalid := errors.New("bad digest")
-	untrusted := errors.New("untrusted root")
+	policy := errors.New("publisher explicitly distrusted")
 	for _, tc := range []struct {
 		name, current, candidate string
 		currentErr, candidateErr error
@@ -41,12 +41,14 @@ func TestPrepareWindowsAuthenticode(t *testing.T) {
 	}{
 		{"same publisher", publisher, publisher, nil, nil, true, true},
 		{"unsigned current", "", "", ErrUnsigned, nil, true, true},
+		{"untrusted current root", "", "", errUntrustedRoot, nil, true, true},
 		{"invalid current", "", "", invalid, nil, false, false},
-		{"policy failure", "", "", untrusted, nil, false, false},
+		{"policy failure", "", "", policy, nil, false, false},
 		{"system error", "", "", syscall.EACCES, nil, false, false},
 		{"empty current", "", "", nil, nil, false, false},
 		{"other publisher", publisher, "CN=Motty, O=Other", nil, nil, true, false},
 		{"unsigned replacement", publisher, "", nil, ErrUnsigned, true, false},
+		{"untrusted replacement root", publisher, "", nil, errUntrustedRoot, true, false},
 		{"invalid replacement", publisher, "", nil, invalid, true, false},
 		{"missing signer", publisher, "", nil, nil, true, false},
 	} {
@@ -79,16 +81,19 @@ func TestPrepareWindowsAuthenticode(t *testing.T) {
 			}
 		})
 	}
-	t.Run("unsigned still requires release verification", func(t *testing.T) {
-		windowsSignature = func(string) (string, error) { return "", ErrUnsigned }
+	t.Run("release verification without a trusted current signer", func(t *testing.T) {
 		bad := asset
 		bad.Signature, err = updatesign.Sign(private, bytes.NewReader([]byte("other bytes")), "1.2.3", asset.Name, time.Unix(1700000000, 0))
 		if err != nil {
 			t.Fatal(err)
 		}
-		u := &Updater{Dir: t.TempDir(), Client: server.Client(), install: Install{Kind: KindWindowsSetup, Exe: "motty.exe"}}
-		if _, err := u.Prepare(context.Background(), nil, update.Release{Version: "1.2.3", Asset: bad}, nil, nil); err == nil {
-			t.Fatal("accepted a package signed for other bytes")
+		for _, cause := range []error{ErrUnsigned, errUntrustedRoot} {
+			windowsSignature = func(string) (string, error) { return "", cause }
+			u := &Updater{Dir: t.TempDir(), Client: server.Client(), install: Install{Kind: KindWindowsSetup, Exe: "motty.exe"}}
+			_, err := u.Prepare(context.Background(), nil, update.Release{Version: "1.2.3", Asset: bad}, nil, nil)
+			if !errors.Is(err, updatesign.ErrSignature) {
+				t.Fatalf("current error %v: expected release signature failure, got %v", cause, err)
+			}
 		}
 	})
 }

@@ -19,6 +19,9 @@ type aiPreset struct {
 	icon  gfx.Icon
 	kind  string
 	url   string
+	// modelsURL is where the provider lists its models when that address
+	// differs from the one completions are sent to.
+	modelsURL string
 	// urlZH is the address for the Chinese interface when the vendor runs a
 	// separate endpoint for mainland China.
 	urlZH string
@@ -44,6 +47,8 @@ var aiPresets = [...]aiPreset{
 	{label: "Qwen", icon: icons.AiQwen, kind: store.KindOpenAI, url: "https://dashscope.aliyuncs.com/compatible-mode/v1"},
 	{label: "Zhipu", icon: icons.AiZai, kind: store.KindOpenAI, url: "https://api.z.ai/api/paas/v4", urlZH: "https://open.bigmodel.cn/api/paas/v4"},
 	{label: "MiniMax", icon: icons.AiMinimax, kind: store.KindOpenAI, url: "https://api.minimax.io/v1", urlZH: "https://api.minimaxi.com/v1"},
+	{label: "OpenCode", icon: icons.AiOpencode, kind: store.KindOpenAI, url: "https://opencode.ai/inference/openai/v1", modelsURL: "https://opencode.ai/inference/v1"},
+	{label: "OpenCode Go", icon: icons.AiOpencode, kind: store.KindOpenAI, url: "https://opencode.ai/inference/go/openai/v1", modelsURL: "https://opencode.ai/inference/go/v1"},
 	{label: "Ollama", icon: icons.AiOllama, kind: store.KindOpenAI, url: "http://localhost:11434/v1"},
 	{label: "Claude Code CLI", icon: icons.AiClaude, kind: store.KindClaudeCLI},
 	{label: "Codex CLI", icon: icons.AiOpenai, kind: store.KindCodexCLI},
@@ -155,7 +160,11 @@ func (state *State) aiChoosePresetFrom(from, index int) {
 	cfg.baseURL.SetSelection(text.Range{Start: 0, End: cfg.baseURL.RuneCount()})
 	cfg.baseURL.Insert(preset.address(state.language))
 	cfg.modelsURL.SetSelection(text.Range{Start: 0, End: cfg.modelsURL.RuneCount()})
-	cfg.modelsURL.Insert("")
+	cfg.modelsURL.Insert(preset.modelsURL)
+	// The preset decides the protocol and header style; a choice left over
+	// from a previous preset or custom provider would point the new address
+	// at the wrong API.
+	cfg.authStyle, cfg.apiFormat = "", ""
 	if store.IsCLIKind(preset.kind) {
 		if from != index {
 			// A path belongs to one CLI executable, not to the preset slot.
@@ -181,7 +190,9 @@ func (state *State) aiPresetName(index int) string {
 // aiPresetOf is the preset a saved provider points at, or aiPresetCustom. Only the
 // provider's name, kind and address are stored, not which preset it began as, and
 // the name is the user's to change, so the address decides: a preset's host, in
-// either of its regions. No address is the official one of the provider's kind.
+// either of its regions. When several presets share one host, as OpenCode's
+// pay-as-you-go and Go endpoints do, the address's path decides between them.
+// No address is the official one of the provider's kind.
 func aiPresetOf(provider store.Provider) int {
 	if store.IsCLIKind(provider.Kind) {
 		for index, preset := range aiPresets {
@@ -198,11 +209,25 @@ func aiPresetOf(provider store.Provider) int {
 		return 1
 	}
 	host := aiHost(provider.BaseURL)
+	if host == "" {
+		return aiPresetCustom
+	}
+	matches := make([]int, 0, 1)
 	for index, preset := range aiPresets {
 		if index == aiPresetCustom {
 			break
 		}
-		if host != "" && host == aiHost(preset.url) || preset.urlZH != "" && host == aiHost(preset.urlZH) {
+		if host == aiHost(preset.url) || preset.urlZH != "" && host == aiHost(preset.urlZH) {
+			matches = append(matches, index)
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0]
+	}
+	path := aiAddressPath(provider.BaseURL)
+	for _, index := range matches {
+		preset := aiPresets[index]
+		if path == aiAddressPath(preset.url) || preset.urlZH != "" && path == aiAddressPath(preset.urlZH) {
 			return index
 		}
 	}
@@ -225,6 +250,31 @@ func aiHost(address string) string {
 	}
 	host := strings.ToLower(parsed.Host)
 	return strings.Replace(host, "127.0.0.1", "localhost", 1)
+}
+
+// aiAddressPath is the lower-case path of an address, without trailing slashes
+// and without a pasted API route suffix, so two addresses for the same base
+// compare equal; empty when there is none.
+func aiAddressPath(address string) string {
+	address = strings.TrimSpace(address)
+	if address == "" {
+		return ""
+	}
+	if !strings.Contains(address, "://") {
+		address = "https://" + address
+	}
+	parsed, err := url.Parse(address)
+	if err != nil {
+		return ""
+	}
+	path := strings.ToLower(strings.TrimRight(parsed.Path, "/"))
+	for _, suffix := range []string{"/chat/completions", "/responses", "/messages", "/models"} {
+		if strings.HasSuffix(path, suffix) {
+			path = strings.TrimRight(path[:len(path)-len(suffix)], "/")
+			break
+		}
+	}
+	return path
 }
 
 // aiProviderIcon is the mark shown for a saved provider: its preset's, or the

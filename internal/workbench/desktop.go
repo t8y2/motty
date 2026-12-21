@@ -608,10 +608,14 @@ func (state *State) desktopBounds(session *Session) gfx.Rect {
 }
 
 func (state *State) desktopBoundsAt(session *Session, size gfx.Size) gfx.Rect {
+	return toolbarLayout{State: state}.desktopBounds(session, size)
+}
+
+func (layout toolbarLayout) desktopBounds(session *Session, size gfx.Size) gfx.Rect {
 	if session.desk != nil && session.desk.fullscreen {
 		return gfx.Rect{Width: size.Width, Height: size.Height}
 	}
-	if bounds, ok := state.paneWindowBounds(session.ID, size); ok {
+	if bounds, ok := layout.paneWindowBounds(session.ID, size); ok {
 		return bounds
 	}
 	return gfx.Rect{Width: size.Width, Height: size.Height}
@@ -727,7 +731,7 @@ func (state *State) pumpDesktop(session *Session) {
 	if view.resizeReady {
 		conn, desktopConnLive := session.conn.(*desktopConn)
 		if desktopConnLive && view.fit && !view.ended && state.modal == modalNone && state.desktopVisible(session) && state.canReconnectLive(session) &&
-			state.desktopTargetFor(session) == view.pending && state.canRedialDesktopAtSize(session, conn.request.Host) {
+			state.desktopTargetFor(session, view.chromeless) == view.pending && state.canRedialDesktopAtSize(session, conn.request.Host) {
 			state.startConnectionWithSize(session, session.host, true, &view.pending)
 			return
 		}
@@ -1006,6 +1010,11 @@ func (view *desktopView) isVNC() bool {
 // isRDP reports whether view is backed by an RDP session.
 func (view *desktopView) isRDP() bool {
 	return view != nil && view.session != nil && view.session.Info().Protocol == "RDP"
+}
+
+// isSPICE reports whether view is backed by a SPICE session.
+func (view *desktopView) isSPICE() bool {
+	return view != nil && view.session != nil && view.session.Info().Protocol == "SPICE"
 }
 
 // lockKeys is which of this computer's lock keys are on, as a remote desktop is
@@ -1507,61 +1516,69 @@ func (state *State) desktopText(sessionID uint32, event app.TextEvent) app.TextS
 	return t.preedit
 }
 
-// pasteDesktop shares a local copy through RDP only after its format list is
-// accepted. With sharing off, Paste stays entirely inside the remote desktop.
+// pasteDesktop gives pasted text to a remote desktop. RDP and SPICE carry it
+// through the remote's clipboard, so the remote pastes it with its own chord;
+// VNC has no clipboard text transfer and types it as key events instead.
 func (state *State) pasteDesktop(view *desktopView, event app.TextEvent) {
-	if view.isRDP() {
-		if !view.clipboard {
-			view.pasteChord()
-			return
-		}
-		if !state.ownsDesktopClipboard(view) {
-			return
-		}
-		state.syncDesktopSharing(view)
-		state.cancelDesktopPaste(view)
-		// A refused offer never reached the remote, so it is made again. An
-		// offer that is not accepted because the remote copied since is not:
-		// the remote's newer copy is what Ctrl+V pastes there.
-		if confirmer, ok := view.session.(desktop.ClipboardConfirmer); ok && confirmer.ClipboardOfferStatus().Rejected {
-			view.sentClip, view.sentImage = "", imageDigest{}
-			view.files.sentKey, view.files.offeredKey = "", ""
-		}
-		if state.pasteFiles(view) {
-			return
-		}
-		if event.Kind == app.TextPaste && event.Text != "" {
-			if view.sentClip != event.Text || view.files.dropped {
-				if err := view.session.SetClipboard(event.Text); err != nil {
-					view.sentClip = ""
-					return
-				}
-				view.sentClip, view.sentImage, view.files.dropped = event.Text, imageDigest{}, false
-			}
-		} else if event.Kind == app.TextPasteNoText {
-			state.syncClipboardImage(view)
-		}
-		state.queueDesktopPaste(view)
+	if view.isRDP() || view.isSPICE() {
+		state.pasteDesktopClipboard(view, event)
 		return
 	}
 	if event.Kind == app.TextPaste && event.Text != "" {
 		view.releaseMetaBeforeTyping()
-		// VNC types the paste as key events. Ctrl+V and Shift+Insert
-		// may already have sent their modifier to the server. Keep it
-		// in view.held for the next chord and the physical key-up.
-		if view.session.Info().Protocol == "VNC" {
-			for _, key := range []desktop.Key{desktop.KeyControl, desktop.KeyShift} {
-				if !view.remoteHolds(desktop.KeyEvent{Key: key}, -1) {
-					continue
-				}
-				if err := view.session.SendKey(desktop.KeyEvent{Key: key}); err != nil {
-					return
-				}
-				defer view.session.SendKey(desktop.KeyEvent{Key: key, Down: true})
+		// Typing the paste as key events: Ctrl+V and Shift+Insert may already
+		// have sent their modifier to the server. Keep it in view.held for the
+		// next chord and the physical key-up.
+		for _, key := range []desktop.Key{desktop.KeyControl, desktop.KeyShift} {
+			if !view.remoteHolds(desktop.KeyEvent{Key: key}, -1) {
+				continue
 			}
+			if err := view.session.SendKey(desktop.KeyEvent{Key: key}); err != nil {
+				return
+			}
+			defer view.session.SendKey(desktop.KeyEvent{Key: key, Down: true})
 		}
 		_ = view.session.SendText(event.Text)
 	}
+}
+
+// pasteDesktopClipboard makes a paste through the remote clipboard for a
+// protocol that carries text (RDP, SPICE): the text is offered to the remote
+// clipboard and the remote's paste chord is pressed. RDP offers text only
+// after its format list is accepted; SPICE hands text to the guest agent,
+// which serves it to the guest while the agent is connected.
+func (state *State) pasteDesktopClipboard(view *desktopView, event app.TextEvent) {
+	if !view.clipboard {
+		view.pasteChord()
+		return
+	}
+	if !state.ownsDesktopClipboard(view) {
+		return
+	}
+	state.syncDesktopSharing(view)
+	state.cancelDesktopPaste(view)
+	// A refused offer never reached the remote, so it is made again. An
+	// offer that is not accepted because the remote copied since is not:
+	// the remote's newer copy is what Ctrl+V pastes there.
+	if confirmer, ok := view.session.(desktop.ClipboardConfirmer); ok && confirmer.ClipboardOfferStatus().Rejected {
+		view.sentClip, view.sentImage = "", imageDigest{}
+		view.files.sentKey, view.files.offeredKey = "", ""
+	}
+	if state.pasteFiles(view) {
+		return
+	}
+	if event.Kind == app.TextPaste && event.Text != "" {
+		if view.sentClip != event.Text || view.files.dropped {
+			if err := view.session.SetClipboard(event.Text); err != nil {
+				view.sentClip = ""
+				return
+			}
+			view.sentClip, view.sentImage, view.files.dropped = event.Text, imageDigest{}, false
+		}
+	} else if event.Kind == app.TextPasteNoText {
+		state.syncClipboardImage(view)
+	}
+	state.queueDesktopPaste(view)
 }
 
 // pasteDesktopFromClipboard pastes the current system clipboard into a focused
@@ -1809,7 +1826,7 @@ func (state *State) declareDesktopInfoBar(session *Session, view *desktopView, s
 					}
 					s.capture = state.declareIconButton(state.paneIdentity(session, hitDesktopCapture), iconKeyboard, captureHint, view.ended, captureStyle).Size(barToolSize, barToolSize).Shrink(0)
 				}
-				if withTools {
+				if withTools && state.toolbarVisible(toolbarTerminal, hitSwitchConnection) {
 					state.declareSwitchConnectionButton(hitPaneSwitchConnectionList.At(int(session.ID)))
 				}
 				if withTools && state.paneInSplit(session.ID) {
@@ -1840,12 +1857,7 @@ func (state *State) desktopInfoBarSession() *Session {
 // workspace's terminal tools. A desktop sharing its workspace with a live
 // terminal gets the toggle from that rail instead, so the action has one place.
 func (state *State) desktopOwnsNotesToggle(session *Session) bool {
-	active := state.desktopInfoBarSession()
-	if session == nil || active == nil || active.ID != session.ID {
-		return false
-	}
-	rail, _ := state.toolbarRailSession()
-	return rail == nil
+	return session != nil && session.ID == state.activeSessionID && (toolbarLayout{State: state}).desktopHasNotesToggle()
 }
 
 // declareDesktopTools declares the scaling choice, Ctrl+Alt+Del where the pane
@@ -2253,17 +2265,14 @@ func (state *State) claimDesktopFocus(canvas *gfx.Canvas) {
 
 // desktopTargetFor is the desktop a session's pane asks for when it connects:
 // the picture area of the page it is on, at the interface scale its host asks
-// for on the display last painted. followDesktop asks for later sizes by the
-// same rule.
-func (state *State) desktopTargetFor(session *Session) desktopTarget {
-	bounds := state.desktopBounds(session)
+// for on the display last painted. A new dial uses the saved bar setting,
+// which may have changed since the current view opened.
+func (state *State) desktopTargetFor(session *Session, chromeless bool) desktopTarget {
 	scale := session.host.remoteScale(state.pixelScale)
+	layout := toolbarLayout{State: state, desktop: session, chromeless: chromeless}
+	bounds := layout.desktopBounds(session, state.viewport)
 	if session.desk != nil && session.desk.fullscreen {
-		return desktopTargetFor(gfx.Rect{Width: bounds.Width, Height: bounds.Height}, scale)
-	}
-	chromeless := session.host.Chromeless
-	if session.desk != nil {
-		chromeless = session.desk.chromeless
+		return desktopTargetFor(bounds, scale)
 	}
 	return desktopTargetFor(desktopGeometryAt(bounds, chromeless).area, scale)
 }

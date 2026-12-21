@@ -938,3 +938,137 @@ func TestConnectPickerTreeUngroupedBucketAndRecentFlat(t *testing.T) {
 		}
 	}
 }
+
+func connectPickerHasAddHostButton(state *State) bool {
+	canvas, _ := paintAt(state, gfx.Size{Width: 1400, Height: 900})
+	for _, hit := range canvas.Hits() {
+		if hit.ID == hitConnectPickAdd {
+			return true
+		}
+	}
+	return false
+}
+
+func TestConnectPickerAddHostButtonVisibility(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+
+	// Default view shows the button.
+	state.openConnectPicker()
+	if !connectPickerHasAddHostButton(state) {
+		t.Fatal("default new-tab picker should show the Add Host button")
+	}
+
+	// Recent view also shows the button.
+	state.recentConnectSort = true
+	state.rebuildCommandPalette()
+	if !connectPickerHasAddHostButton(state) {
+		t.Fatal("recent new-tab picker should show the Add Host button")
+	}
+
+	// Workspaces view hides the button.
+	state.commandPalette.workspaces = true
+	state.rebuildCommandPalette()
+	if connectPickerHasAddHostButton(state) {
+		t.Fatal("workspaces view should hide the Add Host button")
+	}
+
+	// Switch-connection mode hides the button.
+	state.closeCommandPalette()
+	state.recentConnectSort = false
+	state.openConnectPickerFor(42)
+	if connectPickerHasAddHostButton(state) {
+		t.Fatal("switch-connection picker should hide the Add Host button")
+	}
+
+	// Terminal-only mode hides the button.
+	state.closeCommandPalette()
+	state.terminalOnly = true
+	state.openConnectPicker()
+	if connectPickerHasAddHostButton(state) {
+		t.Fatal("terminal-only new-tab picker should hide the Add Host button")
+	}
+}
+
+func TestConnectPickerAddHostOpensBlankOrPrefilledForm(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+
+	// Empty search opens a blank New Host dialog.
+	state.openConnectPicker()
+	state.Click(hitConnectPickAdd)
+	if state.modal != modalNewHost || state.hostDialogMode != hostDialogAdd {
+		t.Fatalf("empty search: modal=%v mode=%v, want modalNewHost/hostDialogAdd", state.modal, state.hostDialogMode)
+	}
+	if state.editor.address.String() != "" || state.editor.user.String() != "" {
+		t.Fatalf("empty search should leave fields blank, got addr=%q user=%q", state.editor.address.String(), state.editor.user.String())
+	}
+
+	// Plain search keyword opens a blank New Host dialog without prefilling.
+	state.Click(hitDialogCancel)
+	setCommandPaletteQuery(state, "prod")
+	state.Click(hitConnectPickAdd)
+	if state.modal != modalNewHost {
+		t.Fatalf("plain keyword: modal=%v, want modalNewHost", state.modal)
+	}
+	if state.editor.address.String() != "" || state.editor.user.String() != "" {
+		t.Fatalf("plain keyword should not prefill fields, got addr=%q user=%q", state.editor.address.String(), state.editor.user.String())
+	}
+
+	// SSH target prefills address, user, and port.
+	state.Click(hitDialogCancel)
+	setCommandPaletteQuery(state, "root@10.0.0.8:2222")
+	state.Click(hitConnectPickAdd)
+	if state.modal != modalNewHost {
+		t.Fatalf("ssh target: modal=%v, want modalNewHost", state.modal)
+	}
+	if state.editor.protocol != protocolSSH || state.editor.address.String() != "10.0.0.8" ||
+		state.editor.user.String() != "root" || state.editor.port.String() != "2222" {
+		t.Fatalf("ssh prefill got proto=%v addr=%q user=%q port=%q",
+			state.editor.protocol, state.editor.address.String(), state.editor.user.String(), state.editor.port.String())
+	}
+
+	// Explicit protocol target prefills protocol, address, user, and port.
+	state.Click(hitDialogCancel)
+	setCommandPaletteQuery(state, "rdp://alice@win.local:3390")
+	state.Click(hitConnectPickAdd)
+	if state.modal != modalNewHost {
+		t.Fatalf("rdp target: modal=%v, want modalNewHost", state.modal)
+	}
+	if state.editor.protocol != protocolRDP || state.editor.address.String() != "win.local" ||
+		state.editor.user.String() != "alice" || state.editor.port.String() != "3390" {
+		t.Fatalf("rdp prefill got proto=%v addr=%q user=%q port=%q",
+			state.editor.protocol, state.editor.address.String(), state.editor.user.String(), state.editor.port.String())
+	}
+}
+
+func TestConnectPickerAddHostReturnsAndRefreshesOnCancelAndSave(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	state.hosts = nil
+	state.refreshHostGroups()
+
+	state.openConnectPicker()
+	state.Click(hitConnectPickAdd)
+	if state.modal != modalNewHost {
+		t.Fatalf("expected modalNewHost, got %v", state.modal)
+	}
+
+	// Cancelling returns to the new-tab connect picker.
+	state.Click(hitDialogCancel)
+	if state.modal != modalCommandPalette || !state.commandPalette.connect {
+		t.Fatalf("cancel should return to connect picker, got modal=%v connect=%v", state.modal, state.commandPalette.connect)
+	}
+
+	// Saving returns to the new-tab connect picker and shows the newly added host.
+	setCommandPaletteQuery(state, "ops@10.1.2.3")
+	state.Click(hitConnectPickAdd)
+	state.editor.label.Insert("Edge Box")
+	state.Click(hitDialogSubmit)
+	if state.modal != modalCommandPalette || !state.commandPalette.connect {
+		t.Fatalf("save should return to connect picker, got modal=%v connect=%v err=%q", state.modal, state.commandPalette.connect, state.dialogError)
+	}
+	if !connectPickerVisibleLabelShown(state, "Edge Box") {
+		t.Fatalf("newly saved host should appear in refreshed connect picker, visible=%+v", connectPickerVisibleEntries(state))
+	}
+}

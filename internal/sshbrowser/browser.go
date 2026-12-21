@@ -53,8 +53,10 @@ type Browser struct {
 	process  *os.Process
 	forward  *portforward.Forward
 	resolver *resolver
-	stopped  chan struct{}
-	stop     sync.Once
+	// listen is the loopback address of the proxy the browser goes through.
+	listen  string
+	stopped chan struct{}
+	stop    sync.Once
 }
 
 // Start opens a new private browser window of the given family. The browser
@@ -82,14 +84,15 @@ func Start(dial portforward.DialFunc, pipe PipeFunc, family Family) (*Browser, e
 		_ = os.RemoveAll(profile)
 		return nil, err
 	}
-	cmd := exec.Command(path, browserArgs(profile, forward.Status().ListenAddress)...)
+	listen := forward.Status().ListenAddress
+	cmd := exec.Command(path, browserArgs(profile, listen)...)
 	if err := cmd.Start(); err != nil {
 		forward.CloseAsync()
 		resolver.Close()
 		_ = os.RemoveAll(profile)
 		return nil, fmt.Errorf("launch browser: %w", err)
 	}
-	browser := &Browser{process: cmd.Process, forward: forward, resolver: resolver, stopped: make(chan struct{})}
+	browser := &Browser{process: cmd.Process, forward: forward, resolver: resolver, listen: listen, stopped: make(chan struct{})}
 	go func() {
 		_ = cmd.Wait()
 		browser.Close()
@@ -127,6 +130,17 @@ func (browser *Browser) Running() bool {
 	default:
 		return true
 	}
+}
+
+// ListenAddress is the loopback address of the SOCKS5 proxy the browser uses.
+func (browser *Browser) ListenAddress() string {
+	return browser.listen
+}
+
+// Done is closed once the browser session has stopped, whether it was closed
+// or its window was.
+func (browser *Browser) Done() <-chan struct{} {
+	return browser.stopped
 }
 
 // Close stops the browser and releases its proxy. Active SSH streams and the

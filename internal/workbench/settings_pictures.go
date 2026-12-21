@@ -52,11 +52,11 @@ func settingsPictureRow[T comparable](page *settingsPage, scope gfx.Scope, label
 	page.matchAnchor(label, row, 0)
 	row.Children(func() {
 		ui.Column().FillWidth().Children(func() {
-			ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(21)
+			ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
 			if description == "" {
 				return
 			}
-			ui.Paragraph(description, settingsDescLines).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(15).MarginSides(1, 0, 0, 0)
+			ui.Paragraph(description, 0).FontSize(metrics.FontSizeS).Color(pal.muted).MarginSides(1, 0, 0, 0)
 		})
 		// Every card of the row is as wide as its longest name needs, so no
 		// name is cut and the cards line up.

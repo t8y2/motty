@@ -187,3 +187,32 @@ func TestWorkspaceSaveTemporaryWithTelnet(t *testing.T) {
 		t.Fatalf("duplicate Telnet host: %v", err)
 	}
 }
+
+func TestWorkspaceTemplateIncludesTelnet(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.hosts[0].Protocol = protocolTelnet
+	host := state.hosts[0]
+	state.openWorkspaceDraft(workspaceDraftFixed)
+	state.workspaceDraft.name.Insert("Console")
+	index := slices.Index(hostCatalogIDs(state.workspaceDraftHosts()), host.CatalogID)
+	if index < 0 {
+		t.Fatal("saved Telnet host missing from template picker")
+	}
+	state.clickWorkspaceDraft(hitWorkspaceDraftHostList.At(index))
+	state.submitWorkspaceDraft()
+	if len(state.templates) != 1 || !slices.Equal(state.templates[0].HostIDs, []string{host.CatalogID}) {
+		t.Fatalf("Telnet template not saved: %q", state.workspaceDraft.error)
+	}
+	saved := state.templates[0]
+	plan, err := PlanWorkspaceLaunch(state.workspaceLaunchCatalog(saved.HostIDs), saved.HostIDs, saved.Layout, state.workspacePanes())
+	if err != nil || len(plan.Hosts) != 1 || plan.Hosts[0].Protocol != protocolTelnet {
+		t.Fatalf("Telnet launch plan: %v, %v", plan.Hosts, err)
+	}
+	tab, panes := createEmptyWorkspace(t, state, 1)
+	if state.bindWorkspaceSession(tab, panes[0], host, "") == nil {
+		t.Fatal("bind Telnet session")
+	}
+	if !state.canSaveWorkspace(tab) {
+		t.Fatal("ordinary Telnet tab cannot be saved as a template")
+	}
+}

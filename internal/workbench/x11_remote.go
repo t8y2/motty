@@ -659,7 +659,7 @@ func (state *State) paintX11RemoteSettings(page *settingsPage) {
 		page.hintRow(fmt.Sprintf(m.X11RemoteCookieHintFmt, state.x11Display, state.x11AuthorityPath()))
 	}
 	if len(state.x11AllowedHosts) > 0 {
-		page.actionRowWrap(m.X11RemoteAllowedDevices, strings.Join(state.x11AllowedHosts, ", "), false,
+		page.actionRow(m.X11RemoteAllowedDevices, strings.Join(state.x11AllowedHosts, ", "), false,
 			components.ButtonAction{ID: hitSettingsX11ForgetAccess, Label: m.X11RemoteForgetDevices, Variant: components.ButtonDefault})
 	}
 }

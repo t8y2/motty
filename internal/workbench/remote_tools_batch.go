@@ -37,11 +37,15 @@ func (state *State) containerMatchesActiveFilter(c remotetools.Container) bool {
 	if view.tab != remoteContainers {
 		return true
 	}
-	if view.containerFilter == containerFilterRunning && !c.Running() {
-		return false
-	}
-	if view.containerFilter == containerFilterStopped && c.Running() {
-		return false
+	return remoteContainerMatchesFilter(view.containerFilter, c)
+}
+
+func remoteContainerMatchesFilter(filter remoteContainerFilter, c remotetools.Container) bool {
+	switch filter {
+	case containerFilterRunning:
+		return c.Running()
+	case containerFilterStopped:
+		return !c.Running()
 	}
 	return true
 }

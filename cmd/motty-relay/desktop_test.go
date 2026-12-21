@@ -127,6 +127,13 @@ func (s *fakeDesktop) SyncLockKeys(keys desktop.LockKeys) error {
 	return nil
 }
 
+func TestRelayDesktopOptionsCarryAlternateShell(t *testing.T) {
+	options := relayDesktopOptions(desktopremote.Request{Protocol: "rdp", AlternateShell: "sso OTP:123456"}, desktopremote.AskFuncs{}, nil)
+	if options.AlternateShell != "sso OTP:123456" {
+		t.Fatalf("relay alternate shell = %q, want %q", options.AlternateShell, "sso OTP:123456")
+	}
+}
+
 func TestDesktopServiceRunsProtocolOnRelay(t *testing.T) {
 	var opened *fakeDesktop
 	service := &desktopService{

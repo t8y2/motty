@@ -346,12 +346,21 @@ func (state *State) updateTransferSearch() {
 func (state *State) captureViewTransferBatch(view *sftpView, policy sftpclient.ExistingPolicy) transferBatch {
 	center := &state.transfers
 	batch := transferBatch{policy: policy, filter: transferFilterAll, view: view}
+	var upload uploadBatchRef
 	for index := range center.entries {
 		entry := &center.entries[index]
 		if entry.owner != view {
 			continue
 		}
 		if transferRetryEligible(entry, policy != sftpclient.ExistingFail) {
+			// A Save As decision applies to just that file. Only conflicts
+			// from the same upload batch can share an automatic prompt.
+			ref := view.uploadBatches[entry.snapshot.ID]
+			if len(batch.targets) == 0 {
+				upload = ref
+			} else if upload.worker != view.worker || ref != upload {
+				continue
+			}
 			batch.targets = append(batch.targets, transferTarget{
 				entry.id, entry.owner, entry.owner.worker, entry.snapshot.ID,
 				entry.snapshot.QueueOrder, entry.snapshot.QueuedAt,
@@ -371,9 +380,13 @@ func (state *State) captureViewTransferBatch(view *sftpView, policy sftpclient.E
 func (state *State) captureTransferBatch(policy sftpclient.ExistingPolicy) transferBatch {
 	center := &state.transfers
 	batch := transferBatch{policy: policy, host: center.host, filter: center.filter}
+	removed := 0
 	for index := range center.entries {
 		entry := &center.entries[index]
 		if center.shows(entry) && transferRetryEligible(entry, policy != sftpclient.ExistingFail) {
+			if entry.snapshot.Conflict == sftpclient.DestinationRemoved {
+				removed++
+			}
 			batch.targets = append(batch.targets, transferTarget{
 				entry.id, entry.owner, entry.owner.worker, entry.snapshot.ID,
 				entry.snapshot.QueueOrder, entry.snapshot.QueuedAt,
@@ -384,6 +397,11 @@ func (state *State) captureTransferBatch(policy sftpclient.ExistingPolicy) trans
 	batch.action = m.Replace
 	if policy == sftpclient.ExistingResume {
 		batch.action = m.Resume
+	} else if policy == sftpclient.ExistingReplace && removed > 0 {
+		batch.action = m.ReplaceOrRecreate
+		if removed == len(batch.targets) {
+			batch.action = m.Recreate
+		}
 	}
 	batch.title = fmt.Sprintf(m.ConfirmBatchFmt, batch.action, len(batch.targets))
 	batch.description = fmt.Sprintf(m.BatchScopeFmt, center.scopeLabel)
@@ -499,5 +517,5 @@ func (state *State) clickTransferBulk(id gfx.ID) bool {
 }
 
 func transferSnapshotConflict(snapshot sftpclient.TransferSnapshot) bool {
-	return snapshot.State == sftpclient.TransferFailed && strings.Contains(snapshot.Error, sftpclient.ErrDestinationExists.Error())
+	return snapshot.State == sftpclient.TransferFailed && snapshot.Conflict != sftpclient.NoConflict
 }

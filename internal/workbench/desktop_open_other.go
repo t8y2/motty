@@ -65,6 +65,7 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 			options.SharedFolders = append(options.SharedFolders, folder)
 		}
 		options.Console = host.Console
+		options.AlternateShell = host.AlternateShell
 		options.TimeZone = systemTimeZone
 		options.StandardSecurity = host.StandardSecurity
 		options.AllowStandardSecurity = host.StandardFallback

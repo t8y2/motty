@@ -21,6 +21,7 @@ var (
 	hitTabMenuBrowserClose  = tree.ID(tabMenuHits, "tab-menu-close-ssh-browser")
 	hitTabMenuEditHost      = tree.ID(tabMenuHits, "tab-menu-edit-host")
 	hitTabMenuNewWindow     = tree.ID(tabMenuHits, "tab-menu-new-window")
+	hitTabMenuLocateHost    = tree.ID(tabMenuHits, "tab-menu-locate-host")
 	hitTabMenuCopyHost      = tree.ID(tabMenuHits, "tab-menu-copy-host")
 	hitTabMenuCopyAddress   = tree.ID(tabMenuHits, "tab-menu-copy-address")
 	hitTabMenuCopyName      = tree.ID(tabMenuHits, "tab-menu-copy-name")
@@ -120,15 +121,12 @@ func (state *State) tabMenuSession() (*Session, bool) {
 }
 
 func (state *State) tabMenuHost(session *Session) (Host, bool) {
-	if session == nil || session.host.CatalogID == "" {
+	// A typed target can share a catalog ID with a host whose address
+	// changed. Moving the tab can remap HostID, but not its original host.
+	if session == nil || session.host.ID == 0 || session.host.ID == localHostID {
 		return Host{}, false
 	}
-	for _, host := range state.hosts {
-		if host.CatalogID == session.host.CatalogID {
-			return host, true
-		}
-	}
-	return Host{}, false
+	return state.hostByCatalogID(session.savedCatalogID())
 }
 
 func (state *State) declareTabMenu() {
@@ -168,6 +166,9 @@ func (state *State) declareTabMenu() {
 	rows.add(components.ContextMenuItem{ID: hitTabMenuLock, Label: lockLabel, Icon: icon(iconLock)})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuDuplicateTerminal, Label: state.duplicateTerminalLabel(), Icon: icon(iconCopy), Disabled: !hasSession || !hasTerminalSource(session)})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuDuplicate, Label: state.duplicateTabLabel(), Icon: icon(iconCopy), Disabled: !hasSession})
+	if !state.terminalOnly {
+		rows.add(components.ContextMenuItem{ID: hitTabMenuLocateHost, Label: messages.MenuLocateHost, Icon: icon(iconLocateHost), Disabled: !hasHost})
+	}
 	rows.add(components.ContextMenuItem{ID: hitTabMenuEditHost, Label: messages.EditHostTitle, Icon: icon(iconPencil), Disabled: !hasHost})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuNewWindow, Label: messages.MenuMoveTabToNewWindow, Icon: icon(iconExternal), Disabled: !state.canTearOffTab()})
 	rows.separate()
@@ -320,6 +321,15 @@ func (state *State) chooseTabMenu(id gfx.ID) {
 	case hitTabMenuDuplicateTerminal:
 		if session, ok := state.tabMenuSessionFor(workspace); ok {
 			state.duplicateTerminalSession(session)
+		}
+	case hitTabMenuLocateHost:
+		if state.terminalOnly {
+			return
+		}
+		if session, ok := state.tabMenuSessionFor(workspace); ok {
+			if host, found := state.tabMenuHost(session); found {
+				state.locateHostInTree(host)
+			}
 		}
 	case hitTabMenuEditHost:
 		if session, ok := state.tabMenuSessionFor(workspace); ok {

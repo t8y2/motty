@@ -130,11 +130,12 @@ type H264Texture struct {
 
 // H264TextureDecoder decodes the AVC stream of one surface into a persistent
 // shared GPU texture the size of the surface. Decode draws the decoded picture
-// into the rectangle (x, y, width, height) of the surface and returns the
-// texture and the surface rectangle it updated; ok is false when no picture
-// was produced yet.
+// into the destination, clipped to the AVC420 region mask in surface
+// coordinates (MS-RDPEGFX 2.2.4.4). The mask may be empty for a full
+// destination update. Decode returns the exact rectangles written by the
+// output samples, valid until the next Decode. ok is false without output.
 type H264TextureDecoder interface {
-	Decode(accessUnit []byte, x, y, width, height int) (texture H264Texture, updated image.Rectangle, ok bool, err error)
+	Decode(accessUnit []byte, x, y, width, height int, mask []H264Region) (texture H264Texture, updated []image.Rectangle, ok bool, err error)
 	Close()
 }
 
@@ -589,7 +590,7 @@ func (h *Handler) decodeAVC420Texture(surfID uint16, surf *Surface, left, top, r
 		}
 		h.h264TextureDecoders[surfID] = dec
 	}
-	texture, updated, ok, err := dec.Decode(accessUnit, left, top, right-left, bottom-top)
+	texture, updated, ok, err := dec.Decode(accessUnit, left, top, right-left, bottom-top, regions)
 	if err != nil {
 		h.log.LogAttrs(context.Background(), slog.LevelError, "GPU H.264 decode error",
 			slog.Int("surfaceId", int(surfID)), slog.Any("err", err))
@@ -609,38 +610,41 @@ func (h *Handler) decodeAVC420Texture(surfID uint16, surf *Surface, left, top, r
 		}
 		return
 	}
-	if !ok || texture.ID == 0 || texture.Handle == 0 || updated.Empty() {
+	if !ok || texture.ID == 0 || texture.Handle == 0 || len(updated) == 0 {
 		h.h264Mu.Unlock()
 		return
 	}
-	updated = updated.Intersect(image.Rect(0, 0, int(surf.Width), int(surf.Height)))
-	if updated.Empty() {
-		h.h264Mu.Unlock()
-		return
+	// Use the decoder's output mask, not the input's: it may have drained a
+	// delayed picture. The renderer and cache reads must agree on every hole.
+	bounds := image.Rect(0, 0, int(surf.Width), int(surf.Height))
+	for _, r := range updated {
+		r = r.Intersect(bounds)
+		if !r.Empty() {
+			h.setTextureRegion(surfID, avcRect{r.Min.X, r.Min.Y, r.Max.X, r.Max.Y})
+		}
 	}
 	delete(h.h264TextureErrors, surfID)
 	h.h264TextureActive[surfID] = true
-	h.setTextureRegion(surfID, avcRect{updated.Min.X, updated.Min.Y, updated.Max.X, updated.Max.Y})
-	origin := h.outputMap[surfID]
-	update := H264TextureUpdate{
-		SurfaceID:     surfID,
-		Texture:       texture,
-		OutputX:       origin[0],
-		OutputY:       origin[1],
-		SurfaceWidth:  int(surf.Width),
-		SurfaceHeight: int(surf.Height),
-		DirtyX:        origin[0] + updated.Min.X,
-		DirtyY:        origin[1] + updated.Min.Y,
-		DirtyWidth:    updated.Dx(),
-		DirtyHeight:   updated.Dy(),
-	}
 	h.h264Mu.Unlock()
-	if h.inFrame {
-		h.frameOps = append(h.frameOps, frameOp{texture: true, textureUpdate: update})
-		return
-	}
-	if h.onH264Texture != nil {
-		h.onH264Texture(update)
+
+	origin := h.outputMap[surfID]
+	for _, r := range updated {
+		r = r.Intersect(bounds)
+		if r.Empty() {
+			continue
+		}
+		update := H264TextureUpdate{
+			SurfaceID: surfID, Texture: texture,
+			OutputX: origin[0], OutputY: origin[1],
+			SurfaceWidth: int(surf.Width), SurfaceHeight: int(surf.Height),
+			DirtyX: origin[0] + r.Min.X, DirtyY: origin[1] + r.Min.Y,
+			DirtyWidth: r.Dx(), DirtyHeight: r.Dy(),
+		}
+		if h.inFrame {
+			h.frameOps = append(h.frameOps, frameOp{texture: true, textureUpdate: update})
+		} else if h.onH264Texture != nil {
+			h.onH264Texture(update)
+		}
 	}
 }
 
@@ -684,23 +688,23 @@ func (h *Handler) decodeAVC420CPU(surfID uint16, left, top, right, bottom int, r
 		return
 	}
 	dest := clipRect(left, top, right, bottom, int(surf.Width), int(surf.Height))
-	if width >= right && height >= bottom {
-		if len(regions) == 0 {
-			h.blitAVCRect(surfID, surf, pix, stride, width, height, 0, 0, dest)
-			return
-		}
-		for _, r := range regions {
-			// Regions that fall outside the rectangle are not part of this update.
-			rect := clipRect(int(r.Left), int(r.Top), int(r.Right), int(r.Bottom), dest.right, dest.bottom)
-			rect.left, rect.top = max(rect.left, dest.left), max(rect.top, dest.top)
-			h.blitAVCRect(surfID, surf, pix, stride, width, height, 0, 0, rect)
-		}
+	originX, originY := 0, 0
+	if width < right || height < bottom {
+		originX, originY = left, top
+		h.log.LogAttrs(context.Background(), slog.LevelDebug, "H.264 picture is local to its destination rectangle",
+			slog.Int("surfaceId", int(surfID)), slog.Int("width", width), slog.Int("height", height),
+			slog.Int("destWidth", right-left), slog.Int("destHeight", bottom-top))
+	}
+	// Placement chooses the source coordinates. The surface-space mask
+	// applies independently, including after a GPU failure on this picture.
+	if len(regions) == 0 {
+		h.blitAVCRect(surfID, surf, pix, stride, width, height, originX, originY, dest)
 		return
 	}
-	h.log.LogAttrs(context.Background(), slog.LevelDebug, "H.264 picture is local to its destination rectangle",
-		slog.Int("surfaceId", int(surfID)), slog.Int("width", width), slog.Int("height", height),
-		slog.Int("destWidth", right-left), slog.Int("destHeight", bottom-top))
-	h.blitAVCRect(surfID, surf, pix, stride, width, height, left, top, dest)
+	for _, r := range regions {
+		rect := intersectAvc(dest, avcRect{int(r.Left), int(r.Top), int(r.Right), int(r.Bottom)})
+		h.blitAVCRect(surfID, surf, pix, stride, width, height, originX, originY, rect)
+	}
 }
 
 // avcRect is a half-open rectangle in surface coordinates.

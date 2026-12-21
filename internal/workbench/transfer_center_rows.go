@@ -70,7 +70,18 @@ func (state *State) declareTransferCompactRow(row ui.ListRow) {
 				state.declareTransferProgress(transferFraction(entry.snapshot), 4, 0)
 			}
 		})
-		if entry.canRemoveFromCompact() {
+		if transferActive(entry.snapshot) && entry.owner != nil {
+			// The corner notice is where a drop's transfers first show, so a
+			// running one can be paused or stopped from it, as in the center.
+			if entry.snapshot.Operation != sftpclient.OperationDirectCopy {
+				glyph, label := uint8(iconPause), state.messages.Tools.TransferPause
+				if entry.snapshot.State == sftpclient.TransferPaused {
+					glyph, label = iconPlay, state.messages.Tools.TransferResume
+				}
+				state.declareIconButton(hitTransfersPause.At(entry.id), glyph, label, false, iconButtonQuiet).Size(24, 26)
+			}
+			state.declareIconButton(hitTransfersCancel.At(entry.id), iconClose, state.messages.SFTPCancelTransfer, false, iconButtonQuiet).Size(24, 26)
+		} else if entry.canRemoveFromCompact() {
 			if hovered == row.ID || hovered == removeID || row.Focused() || canvas.FocusVisible() == removeID || canvas.Pressed() == removeID {
 				state.declareIconButton(removeID, iconTrash, state.messages.Transfers.Remove, false, iconButtonQuiet).Size(24, 26)
 			} else {
@@ -294,8 +305,12 @@ func (state *State) declareTransferRowActions(entry *transferEntry, wide, queue 
 		}
 		if snapshot.Retryable && entry.owner != nil {
 			if entry.conflict {
+				action := m.Replace
+				if snapshot.Conflict == sftpclient.DestinationRemoved {
+					action = m.Recreate
+				}
 				state.declareIconButton(actionID(hitTransfersSkip), iconClose, m.Skip, false, iconButtonQuiet).Size(24, 26)
-				state.declareIconButton(actionID(hitTransfersReplace), iconCopy, m.Replace, false, iconButtonDanger).Size(24, 26)
+				state.declareIconButton(actionID(hitTransfersReplace), iconCopy, action, false, iconButtonDanger).Size(24, 26)
 				state.declareIconButton(actionID(hitTransfersResume), iconPlay, m.Resume, false, iconButtonQuiet).Size(24, 26)
 			} else if wide {
 				state.declareTransferAction(actionID(hitTransfersRetry), iconRefresh, m.Retry, false, false, false)
