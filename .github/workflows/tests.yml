@@ -183,7 +183,7 @@ jobs:
         run: go test ./cmd/motty -run '^TestDesktop' -timeout 2m
       - name: Test Windows Save As downloads and overwrite decisions
         working-directory: motty
-        run: go test ./internal/sftpclient ./internal/workbench -run '^Test(PickedDownloadResumeKeepsDestinationCheck|SFTPSaveAs.*|SFTPPickedDownloadRemovedDuringTransfer)$' -timeout 3m
+        run: go test ./internal/sftpclient ./internal/workbench -run '^Test(PickedDownload.*|SFTPSaveAs.*|SFTPPickedDownloadRemovedDuringTransfer)$' -timeout 3m
       - name: Test remote tools platform handling
         working-directory: motty
         run: go test -short -run 'Test(Windows|Darwin|Docker)' ./internal/remotetools

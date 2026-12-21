@@ -302,6 +302,7 @@ func transferRetryPolicy(snapshot sftpclient.TransferSnapshot) sftpclient.Existi
 func transferCanReveal(snapshot sftpclient.TransferSnapshot) bool {
 	return snapshot.Operation == sftpclient.OperationDownload &&
 		snapshot.State == sftpclient.TransferCompleted &&
+		snapshot.Skipped.Files == 0 &&
 		snapshot.Destination != ""
 }
 
@@ -452,6 +453,9 @@ func (state *State) syncQueuedTransfers(view *sftpView, items map[transferKey]do
 	}
 	changed := false
 	for _, snapshot := range view.transfers {
+		if snapshot.Operation == sftpclient.OperationDownload && snapshot.Error == sftpclient.ErrDownloadDirectory.Error() {
+			snapshot.Error = state.messages.SFTPErrDownloadDirectory
+		}
 		key := transferKey{view, snapshot.ID}
 		index, exists := center.byTask[key]
 		if !exists {

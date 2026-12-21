@@ -1170,7 +1170,7 @@ func (r *changingDownloadRemote) OpenTransferFile(name string, flags int) (sftpc
 // Exercise the picked-file policy on every platform without a native picker.
 // The local file disappears after approval, while the worker reads the source.
 func TestSFTPPickedDownloadRemovedDuringTransfer(t *testing.T) {
-	for _, choice := range []string{"cancel", "recreate", "occupied again"} {
+	for _, choice := range []string{"cancel", "skip", "recreate", "occupied again"} {
 		t.Run(choice, func(t *testing.T) {
 			state, session, _, remote := openTestSFTP(t)
 			view := session.files
@@ -1202,6 +1202,25 @@ func TestSFTPPickedDownloadRemovedDuringTransfer(t *testing.T) {
 				state.Click(hitTransferConflictCancel)
 				if _, err := os.Lstat(dst); !os.IsNotExist(err) || state.transferConflictView() != nil {
 					t.Fatalf("cancel should leave the destination absent: %v", err)
+				}
+			case "skip":
+				state.Click(hitTransferConflictCancel)
+				state.transfers.open, state.transfers.compact = true, false
+				skip := hitTransfersSkip.At(state.transfers.entries[0].id)
+				canvas, _ := paintedTexts(state)
+				if !hasHit(canvas, skip) {
+					t.Fatal("missing skip action")
+				}
+				state.Click(skip)
+				waitSFTP(t, state, session, func(v *sftpView) bool {
+					return v.transfers[0].State == sftpclient.TransferCompleted || state.transferConflictView() != nil
+				})
+				entry := state.transfers.entries[0]
+				if view.status != m.Skipped || entry.status != m.Skipped || transferCanReveal(entry.snapshot) || state.transferConflictView() != nil {
+					t.Fatalf("skip: status=%q row=%q conflict=%v", view.status, entry.status, entry.snapshot.Conflict)
+				}
+				if _, err := os.Lstat(dst); !os.IsNotExist(err) {
+					t.Fatalf("skip should leave the destination absent: %v", err)
 				}
 			case "recreate":
 				state.Click(hitTransferConflictReplace)
