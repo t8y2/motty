@@ -57,8 +57,8 @@ type formField struct {
 	choices     []string
 	choiceNotes map[string]string
 	choicesOpen bool
-	// path marks a field that holds a path: the frame that puts the keyboard in
-	// it selects the whole path, ready to be replaced (see pathFieldFocus).
+	// path marks a field that holds a path: the keyboard's entry into it selects
+	// the whole path, ready to be replaced (#3549, ui.SelectAllOnFocus).
 	path   bool
 	editor text.Editor
 	// pageField and pageBound are the page field declared over the editor; row is its
@@ -103,10 +103,7 @@ type formDialog struct {
 	count                        int
 	dialogError                  string
 	dialogErrorSelection         ui.TextSelectionState // what the user selected of dialogError, to copy it
-	// pathFocus selects the whole path when a path field of the form takes the
-	// keyboard; a form holds at most one such field.
-	pathFocus pathFieldFocus
-	run       func(*State, *formDialog) string
+	run                          func(*State, *formDialog) string
 	// cancel, if set, runs instead of closing when the user cancels; a form that
 	// stands between two screens uses it to go back.
 	cancel func(*State)
@@ -124,9 +121,6 @@ func (state *State) openForm(form formDialog, fields ...formField) *formDialog {
 	}
 	state.form.dialogError = ""
 	state.form.testRunning = false
-	// The keyboard enters the form's first field on its next paint, which is a
-	// focus a reopened form's path field takes again.
-	state.form.pathFocus.forget()
 	state.modal = modalForm
 	return &state.form
 }
@@ -511,11 +505,6 @@ func (state *State) declareFormChoiceList(index int) {
 // text bound to the field's editor. A secret one has a button that reveals it.
 func (state *State) declareFormField(i int) {
 	field, m := &state.form.fields[i], state.messages
-	if field.path {
-		// A press on the field, or Tab into it, selects the whole path before the
-		// field paints, so the paste that follows replaces it.
-		state.form.pathFocus.track(ui.Canvas(), hitFormFieldList.At(i), &field.editor)
-	}
 	if !field.pageBound {
 		field.pageField.Bind(&field.editor)
 		field.pageBound = true
@@ -523,7 +512,11 @@ func (state *State) declareFormField(i int) {
 	field.pageField.Secure = field.secure && !field.shown
 	var anchor ui.Box
 	ui.FormField(&field.row, field.label).FillWidth().Height(dialogRowHeight(ui.PageTheme())).Children(func() {
-		box := ui.TextField(&field.pageField, field.label, field.placeholder, ui.WithID(hitFormFieldList.At(i)))
+		opts := []ui.Option{ui.WithID(hitFormFieldList.At(i))}
+		if field.path {
+			opts = append(opts, ui.SelectAllOnFocus())
+		}
+		box := ui.TextField(&field.pageField, field.label, field.placeholder, opts...)
 		// The list hangs off the field itself, not its labelled row, so the
 		// panel lines up with the control's edges and leaves no seam over it.
 		anchor = box

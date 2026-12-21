@@ -481,9 +481,8 @@ func (view *remoteLogView) editPath(mode remoteLogForm, path remoteLogPath) {
 	view.formMode, view.formOriginal, view.formError = mode, path, ""
 	view.name.SetText(path.Name)
 	view.path = *text.NewEditor(path.Path)
-	// The dialog opens on the name field: the path is entered afresh, and selects
-	// its whole value when it does.
-	view.pathFocus.forget()
+	// The dialog opens on the name field; the path field selects its whole value
+	// when the keyboard enters it (ui.SelectAllOnFocus).
 }
 
 func (state *State) declareRemoteLogForm(session *Session, view *remoteLogView) {
@@ -511,9 +510,8 @@ func (state *State) declareRemoteLogForm(session *Session, view *remoteLogView) 
 				ui.Text(m.Name)
 				ui.TextField(&view.name, m.Name, "", ui.WithID(hitRemoteLogName)).Height(32)
 				ui.Text(m.Path)
-				// The field holds a path: the press that puts the keyboard in it
-				// selects the whole path, so a paste replaces it (#3549).
-				view.pathFocus.track(ui.Canvas(), hitRemoteLogPath, &view.path)
+				// The field holds a path: the keyboard's entry into it selects the
+				// whole path, so a paste replaces it (#3549).
 				ui.Slot().FillWidth().Height(32).Draw(func(d *ui.DrawContext) {
 					value := view.path.String()
 					focused := d.Canvas.Focused() == hitRemoteLogPath
@@ -521,6 +519,7 @@ func (state *State) declareRemoteLogForm(session *Session, view *remoteLogView) 
 					components.PaintInput(d.Canvas, *d.Theme, d.Rect, components.InputSnapshot{
 						ID: hitRemoteLogPath, Label: m.Path, Value: value, Placeholder: "/var/log/app*.log",
 						Focused: focused, PlatformEditing: focused && value != "",
+						SelectAllOnFocus: true,
 					})
 				})
 			}

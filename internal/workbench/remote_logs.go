@@ -179,7 +179,6 @@ type remoteLogView struct {
 	query              ui.Field
 	name               ui.Field
 	path               text.Editor
-	pathFocus          pathFieldFocus // the log path field the keyboard was in
 	formMode           remoteLogForm
 	formOriginal       remoteLogPath
 	formError          string

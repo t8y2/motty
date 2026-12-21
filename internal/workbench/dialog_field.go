@@ -38,9 +38,6 @@ type dialogField struct {
 	box   ui.Box
 	bound bool
 	shown bool
-	// pathFocus selects the whole value when a field that holds a path takes the
-	// keyboard; see pathFieldFocus.
-	pathFocus pathFieldFocus
 }
 
 // dialogFieldSpec says what a dialogField shows: Description is the line under
@@ -51,8 +48,9 @@ type dialogFieldSpec struct {
 	ID                                     gfx.ID
 	Label, Description, Placeholder, Error string
 	Secret, Invalid, Disabled, Multiline   bool
-	// Path marks a field whose value is a path: the paint that puts the
-	// keyboard in it selects the whole path.
+	// Path marks a field whose value is a path: the keyboard's entry into it
+	// selects the whole path, so the paste that follows replaces it (#3549).
+	// The selection is Viva's (ui.SelectAllOnFocus), not the dialog's.
 	Path     bool
 	Height   float32
 	Trailing func()
@@ -62,12 +60,6 @@ type dialogFieldSpec struct {
 // declare declares the field over editor, the one the application reads, and
 // returns the text's box.
 func (f *dialogField) declare(state *State, editor *text.Editor, spec dialogFieldSpec) {
-	if spec.Path {
-		// A field the keyboard enters through a press on it, or the dialog's
-		// own first focus: the whole path is selected before the field paints,
-		// so the paste that follows replaces it.
-		f.pathFocus.track(ui.Canvas(), spec.ID, editor)
-	}
 	if !f.bound {
 		f.input.Bind(editor)
 		f.bound = true
@@ -91,7 +83,11 @@ func (f *dialogField) declare(state *State, editor *text.Editor, spec dialogFiel
 	}
 	ui.FormField(&f.row, spec.Label).FillWidth().Height(spec.Height).Children(func() {
 		declareField := func(grow bool) {
-			box := ui.TextField(&f.input, spec.Label, spec.Placeholder, ui.WithID(spec.ID))
+			opts := []ui.Option{ui.WithID(spec.ID)}
+			if spec.Path {
+				opts = append(opts, ui.SelectAllOnFocus())
+			}
+			box := ui.TextField(&f.input, spec.Label, spec.Placeholder, opts...)
 			if grow {
 				box = box.Grow(1)
 			}

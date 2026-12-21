@@ -52,7 +52,6 @@ type sftpBookmarkEditor struct {
 	original           sftpBookmark
 	originalLocal      string
 	fields             [3]text.Editor // name, local directory, server directory
-	pathFocus          pathFieldFocus // the folder field the keyboard was in
 	fieldRows          [3]ui.FormFieldState
 	fieldTexts         [3]ui.Field
 	fieldBound         [3]bool
@@ -560,13 +559,17 @@ func (w sftpPlaceBrowser) declareBookmarkField(i int) ui.Box {
 		b.fieldBound[i] = true
 	}
 	b.fieldRows[i].For = id
-	if i != 0 {
-		// The two folder fields hold paths: the press that puts the keyboard in
-		// one selects the whole folder, so a paste replaces it (#3549).
-		b.pathFocus.track(ui.Canvas(), id, &b.fields[i])
-	}
+	path := i != 0
 	field := ui.FormField(&b.fieldRows[i], label).FillWidth().Height(56)
-	field.Children(func() { ui.TextField(&b.fieldTexts[i], label, "", ui.WithID(id)) })
+	field.Children(func() {
+		opts := []ui.Option{ui.WithID(id)}
+		if path {
+			// The two folder fields hold paths: the keyboard's entry into one
+			// selects the whole folder, so a paste replaces it (#3549).
+			opts = append(opts, ui.SelectAllOnFocus())
+		}
+		ui.TextField(&b.fieldTexts[i], label, "", opts...)
+	})
 	return field
 }
 

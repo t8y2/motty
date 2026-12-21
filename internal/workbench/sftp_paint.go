@@ -1090,9 +1090,6 @@ func (state *State) declareSFTPAddressWithDrag(folder *sftpFolder, fieldID, edit
 	if state.sftpPathVisible(folder) {
 		folder.crumbBoxes = folder.crumbBoxes[:0]
 		editor := folder.pathInput()
-		// The press that opens the box put the keyboard in it: the whole path is
-		// selected, so the next paste replaces it.
-		folder.pathFocus.track(ui.Canvas(), fieldID, editor)
 		label := state.messages.Tools.FilesPathLabel
 		if readOnly {
 			// The server owns the path while it answers: show the draft, keep the
@@ -1119,6 +1116,9 @@ func (state *State) declareSFTPAddressWithDrag(folder *sftpFolder, fieldID, edit
 				Hint:            placeholder,
 				Focused:         focused,
 				PlatformEditing: focused && value != "",
+				// The box holds a path: the keyboard's entry into it selects the
+				// whole path, so the next paste replaces it (#3549).
+				SelectAllOnFocus: true,
 			})
 		})
 	}
@@ -1129,9 +1129,8 @@ func (state *State) declareSFTPAddressWithDrag(folder *sftpFolder, fieldID, edit
 // the current one and folding the rest into an ellipsis when the path is wider
 // than width.
 func (state *State) declareSFTPBreadcrumbs(folder *sftpFolder, edit gfx.ID, links gfx.Scope, width float32, placeholder string, drag *sftpPanelDrag) ui.Box {
-	// The box is links, not a field: the press that opens it selects its path
-	// again.
-	folder.pathFocus.forget()
+	// The box is links, not a field: the press that opens it puts the keyboard
+	// in the path field, whose own declaration selects the whole path (#3549).
 	crumbs := folder.crumbs
 	folder.crumbBoxes = folder.crumbBoxes[:0]
 	// The path reads at the size of the list under it, not the theme's caption.
@@ -1551,32 +1550,33 @@ func (state *State) declareSFTPDialogField(view *sftpView, i int, label string) 
 	view.dialogTexts[i].Disabled = disabled
 	view.dialogTexts[i].Invalid = invalid
 	// The dialog's field that asks where to put something, and the link target a
-	// symlink asks for, are paths: the press that puts the keyboard in one
-	// selects the whole path (#3549).
-	pathEditor := &view.dialogEditor
+	// symlink asks for, are paths: the keyboard's entry into one selects the
+	// whole path (#3549).
 	pathField := i == 0 && sftpDialogPathField(view)
 	if i == 1 && view.dialog == sftpDialogSymlink {
-		pathEditor, pathField = &view.dialogEditor2, true
+		pathField = true
 	}
-	if pathField && !disabled {
-		view.dialogPathFocus.track(ui.Canvas(), id, pathEditor)
-	}
+	pathSelect := pathField && !disabled
 	height := dialogRowHeight(ui.PageTheme())
 	if view.dialog == sftpDialogExtract || view.dialog == sftpDialogCompress {
 		height = withError(height, row.Error)
 	}
 	ui.FormField(row, label).FillWidth().Height(height).Shrink(0).Children(func() {
+		opts := []ui.Option{ui.WithID(id)}
+		if pathSelect {
+			opts = append(opts, ui.SelectAllOnFocus())
+		}
 		if i == 0 && view.dialog == sftpDialogMove {
 			browse := state.messages.SFTPFolderBrowse
 			ui.Row().FillWidth().Height(ui.PageTheme().Metrics.ControlHeight).Gap(8).Items(ui.Center).Children(func() {
-				ui.TextField(&view.dialogTexts[i], label, "", ui.WithID(id)).Disabled(disabled).Grow(1)
+				ui.TextField(&view.dialogTexts[i], label, "", opts...).Disabled(disabled).Grow(1)
 				ui.Button(browse).Icon(lucideIcons[iconFolderOpen]).Outline().
 					Height(ui.PageTheme().Metrics.ControlHeight).Hit(hitSFTPFolderBrowse, browse).
 					Disabled(view.worker == nil).Shrink(0)
 			})
 			return
 		}
-		ui.TextField(&view.dialogTexts[i], label, "", ui.WithID(id)).Disabled(disabled)
+		ui.TextField(&view.dialogTexts[i], label, "", opts...).Disabled(disabled)
 	})
 }
 
