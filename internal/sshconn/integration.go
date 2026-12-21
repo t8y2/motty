@@ -232,7 +232,10 @@ func IntegrationEchoTag(token string) []byte { return []byte(integrationEchoTag 
 // never recorded the line (history off, or HISTCONTROL=ignorespace) keeps its
 // entries. It runs while history stays on: deleting after turning history off
 // and re-enabling it later makes Bash duplicate existing entries in memory.
-const bashHistoryPrune = `_motty_hist=$(HISTTIMEFORMAT= history 1); case $_motty_hist in *"_motty_hist_on="*) history -d "$(printf '%s\n' "$_motty_hist" | awk '{print $1}')" 2>/dev/null ;; esac; unset _motty_hist`
+// On Bash 3.2 (macOS default), history -d does not decrement the pending
+// append counter, so the next history -a would re-append the previous entry;
+// flushing the stale counter to /dev/null prevents that duplicate.
+const bashHistoryPrune = `_motty_hist=$(HISTTIMEFORMAT= history 1); case $_motty_hist in *"_motty_hist_on="*) history -d "$(printf '%s\n' "$_motty_hist" | awk '{print $1}')" 2>/dev/null; case ${BASH_VERSINFO[0]-} in [0-3]) history -a /dev/null 2>/dev/null ;; esac ;; esac; unset _motty_hist`
 
 // integrationActivation is the short, history-guarded line written into the
 // running shell. The ready marker runs on the guarded line, before any prompt,
