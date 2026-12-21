@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
@@ -105,10 +106,15 @@ func TestTabMenuLocateHostFallsBackToHostsPage(t *testing.T) {
 	host := state.hosts[2]
 	state.setActiveSection(sectionHosts)
 
-	// Hide the host on the hosts page behind its search, group filter and a
-	// closed folder.
+	// Hide the host on the hosts page behind its search, protocol and tag
+	// filters, group filter and a closed folder.
 	state.search.Insert("Production")
+	state.hostSearchType = connectionTelnet
+	state.hostSearchTag = "prod"
 	state.syncVisible()
+	if state.hostIsVisible(host.ID) {
+		t.Fatal("the host is visible before locating")
+	}
 	network := state.hostGroupIndex("Network")
 	state.hostGroups[network].Expanded = false
 	state.setHostFilter(true, "Servers")
@@ -124,8 +130,12 @@ func TestTabMenuLocateHostFallsBackToHostsPage(t *testing.T) {
 	if state.selectedHostID != host.ID {
 		t.Fatalf("hosts page selection = %d, want %d", state.selectedHostID, host.ID)
 	}
-	if state.search.String() != "" || state.hostFilterOn {
-		t.Fatalf("hosts page search = %q filter on = %v, want cleared", state.search.String(), state.hostFilterOn)
+	if state.search.String() != "" || state.hostFilterOn || state.hostSearchType != connectionAll || state.hostSearchTag != "" {
+		t.Fatalf("hosts page search = %q filter on = %v type = %d tag = %q, want cleared",
+			state.search.String(), state.hostFilterOn, state.hostSearchType, state.hostSearchTag)
+	}
+	if !state.hostIsVisible(host.ID) {
+		t.Fatal("the host is not visible after locating")
 	}
 	if !state.hostGroups[network].Expanded {
 		t.Fatal("the host's group is still closed")
@@ -167,5 +177,110 @@ func TestTabMenuLocateHostIsDisabledForUnsavedConnections(t *testing.T) {
 	state.chooseTabMenu(hitTabMenuLocateHost)
 	if state.hostsPanel.open || state.activeSection != sectionTerminal {
 		t.Fatalf("choosing the disabled row changed panel open=%v section=%d", state.hostsPanel.open, state.activeSection)
+	}
+}
+
+// locateHostScrollState is a catalog with more hosts and folders than a short
+// window shows, so revealing a host below the fold has to scroll to it.
+func locateHostScrollState(t *testing.T) (*State, Host) {
+	t.Helper()
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	names := []string{"alpha", "beta", "epsilon", "gamma", "delta", "zeta", "eta", "theta", "iota", "kappa", "lambda", "mu", "nu", "xi"}
+	groups := []string{"prod/nas", "prod/nas", "prod/nas", "office", "office/lab", "office", "office/lab", "lab", "lab", "lab", "archive", "archive", "archive", "prod"}
+	state.hosts = nil
+	for index, name := range names {
+		state.hosts = append(state.hosts, Host{
+			ID: uint32(index + 1), CatalogID: "host_" + name, Label: name,
+			Address: fmt.Sprintf("10.0.0.%d", index+1), User: "root", Port: 22, Group: groups[index],
+		})
+	}
+	state.nextHostID = uint32(len(state.hosts) + 1)
+	for index := range state.hosts {
+		state.hosts[index].normalizeEndpoint()
+		state.hosts[index].finish()
+	}
+	state.hostDataChanged()
+	return state, state.hosts[0] // alpha, in the last folder, below the fold
+}
+
+func paintStateAt(state *State, size gfx.Size) {
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+}
+
+func TestTabMenuLocateHostScrollsThePanelToTheHost(t *testing.T) {
+	state, host := locateHostScrollState(t)
+	size := gfx.Size{Width: 1280, Height: 620}
+	state.openHostSession(host)
+	state.hostsPanel.open = true
+	state.hostsPanel.stale = true
+	paintStateAt(state, size)
+	// Filter the panel to another host, so the row is out of the tree and the
+	// list the tree laid out before locating is shorter than its window.
+	state.hostsPanel.search.SetText("beta")
+	state.hostsPanel.stale = true
+	paintStateAt(state, size)
+
+	if hit := locateHostTabMenuIn(t, state, size); hit.Disabled {
+		t.Fatal("locate-host is disabled for a saved host")
+	}
+	state.chooseTabMenu(hitTabMenuLocateHost)
+	state.tabMenu.open = false
+	// The scroll is asked for after the paint that declares the rows; the
+	// paints that follow settle it.
+	for range 4 {
+		paintStateAt(state, size)
+	}
+
+	row := state.hostsPanelRowIndex(host.ID)
+	if row < 0 {
+		t.Fatal("the host row is not in the panel's rows after locating")
+	}
+	scroll := state.hostsPanel.tree.Scroll
+	if scroll == nil {
+		t.Fatal("the panel tree has no scroll state")
+	}
+	top := state.hostsPanel.tree.RowOffset(row)
+	bottom := top + state.hostsPanel.tree.RowHeightAt(row)
+	if top < scroll.Offset-0.5 || bottom > scroll.Offset+scroll.Viewport+0.5 {
+		t.Fatalf("the host row is not in view: row %d at %v..%v, viewport %v..%v", row, top, bottom, scroll.Offset, scroll.Offset+scroll.Viewport)
+	}
+}
+
+func TestTabMenuLocateHostScrollsTheHostsPageToTheHost(t *testing.T) {
+	state, host := locateHostScrollState(t)
+	size := gfx.Size{Width: 1280, Height: 620}
+	state.openHostSession(host)
+	state.setActiveSection(sectionHosts)
+	// Hide the host behind the hosts page search and leave the list short.
+	state.search.Insert("beta")
+	state.syncVisible()
+	paintStateAt(state, size)
+	if state.hostListRowIndex(host.ID) >= 0 {
+		t.Fatal("the host row is visible before locating")
+	}
+
+	if hit := locateHostTabMenuIn(t, state, size); hit.Disabled {
+		t.Fatal("locate-host is disabled for a saved host")
+	}
+	state.chooseTabMenu(hitTabMenuLocateHost)
+	state.tabMenu.open = false
+	for range 4 {
+		paintStateAt(state, size)
+	}
+
+	row := state.hostListRowIndex(host.ID)
+	if row < 0 {
+		t.Fatal("the host row is not in the hosts page rows after locating")
+	}
+	scroll := state.hostList.tree.Scroll
+	if scroll == nil {
+		t.Fatal("the hosts page tree has no scroll state")
+	}
+	top := state.hostList.tree.RowOffset(row)
+	bottom := top + state.hostList.tree.RowHeightAt(row)
+	if top < scroll.Offset-0.5 || bottom > scroll.Offset+scroll.Viewport+0.5 {
+		t.Fatalf("the host row is not in view: row %d at %v..%v, viewport %v..%v", row, top, bottom, scroll.Offset, scroll.Offset+scroll.Viewport)
 	}
 }

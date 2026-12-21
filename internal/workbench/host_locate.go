@@ -44,15 +44,17 @@ func (state *State) revealHostInHostsPanel(host Host) {
 }
 
 // locateHostOnHostsPage shows host selected in the hosts page's list: the
-// page's search, group filter and group folds give way to it, and its row is
-// scrolled into view and focused by the next paint.
+// page's search, protocol and tag filters, group filter and group folds give
+// way to it, and its row is scrolled into view and focused by the next paint.
 func (state *State) locateHostOnHostsPage(host Host) {
-	state.selectedHostID = host.ID
 	state.hostSelections = nil
 	state.search = text.Editor{}
-	state.syncVisible()
+	state.hostSearchType = connectionAll
+	state.hostSearchTag = ""
 	state.openHostGroups(host)
 	state.setHostFilter(false, "")
+	state.selectedHostID = host.ID
+	state.syncVisible()
 	state.hostRevealID = host.ID
 	state.setActiveSection(sectionHosts)
 	state.save()

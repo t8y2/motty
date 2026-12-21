@@ -3253,6 +3253,14 @@ func (state *State) paintHostListTable(canvas *gfx.Canvas, treeBounds gfx.Rect) 
 	viewport := list.area.Rect()
 	list.viewport = viewport
 	if state.hostRevealID != 0 {
+		if row := state.hostListRowIndex(state.hostRevealID); row >= 0 {
+			// Ask for the row after the tree declared the rows a cleared search
+			// or filter brought back: a request made before the declaration is
+			// clamped to the shorter content the list had before. The frame
+			// request carries the scroll to the paint that can apply it.
+			list.tree.ScrollIntoView(row)
+			canvas.RequestFrame()
+		}
 		state.focusHostListRow(canvas, state.hostRevealID)
 		state.hostRevealID = 0
 	}

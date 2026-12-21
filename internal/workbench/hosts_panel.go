@@ -666,16 +666,18 @@ func (state *State) declareHostsPanelBody(panel *hostsPanel) {
 	panel.hostRow, panel.hostReveal = state.hostsPanelRowMetrics()
 	panel.tree.RowHeight = panel.hostRow
 	panel.tree.CanDrop = panel.canDrop
-	if panel.reveal != 0 {
-		if row := state.hostsPanelRowIndex(panel.reveal); row >= 0 {
-			panel.tree.ScrollIntoView(row)
-		}
-	}
 	ui.Tree(&panel.tree, len(panel.rows), panel.label, panel.content).Grow(1).FillWidth().Scrollbars().ScrollbarSize(hostListBarWidth)
 	if panel.reveal != 0 {
 		if row := state.hostsPanelRowIndex(panel.reveal); row >= 0 {
+			// The scroll is asked for after the tree declared these rows: a
+			// request made before the declaration is clamped to the content the
+			// list had before, which a cleared search or a panel that just
+			// opened may have left shorter than the row. The frame request
+			// carries it to the paint that applies it against these rows.
+			panel.tree.ScrollIntoView(row)
 			if canvas := ui.Canvas(); canvas != nil {
 				canvas.RequestFocusOnce(panel.tree.RowID(row))
+				canvas.RequestFrame()
 			}
 		}
 		panel.reveal = 0
