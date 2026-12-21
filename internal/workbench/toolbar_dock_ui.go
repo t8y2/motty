@@ -213,10 +213,10 @@ func (state *State) prepareToolbarDockTop(canvas *gfx.Canvas) {
 func (state *State) declareToolbarDockTop(probe bool, zone toolbarDockZone) {
 	dock := &state.toolbarDock
 	group := &dock.topRight
-	marginLeft, marginRight := float32(10), float32(0)
+	marginLeft, marginRight := toolbarDockTopOuterMargin, float32(0)
 	if zone == toolbarDockTopLeft {
 		group = &dock.topLeft
-		marginLeft, marginRight = 0, 10
+		marginLeft, marginRight = 0, toolbarDockTopOuterMargin
 	}
 	tools := group.tools[:group.visible]
 	overflow := zone == toolbarDockTop && dock.topOverflow

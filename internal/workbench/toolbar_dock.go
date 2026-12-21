@@ -490,16 +490,18 @@ func (state *State) toolbarTopLimit(canvas *gfx.Canvas) int {
 	return max(2, int((state.viewport.Width-insets-state.toolbarTopReserve(canvas))/(barButtonSize+2)))
 }
 
+const toolbarDockTopOuterMargin = float32(10)
+
 func (state *State) toolbarTopReserve(canvas *gfx.Canvas) float32 {
 	reserve := float32(240)
 	if !state.terminalOnly && state.pinnedSFTPTabVisible() && canvas != nil {
-		reserve += state.pinnedSFTPWidth(canvas, state.pinnedSFTPCount()) + 12
+		reserve += state.pinnedSFTPWidth(canvas, state.pinnedSFTPCount()) + pinnedSFTPTabMarginLeft + pinnedSFTPTabMarginRight
 		if state.tabOrientation != tabsVertical {
-			reserve += 13
+			reserve += pinnedSFTPTabDividerWidth + pinnedSFTPTabDividerLeft + pinnedSFTPTabDividerRight
 		}
 	}
 	if len(state.toolbarDock.topLeft.tools) > 0 {
-		reserve += 10
+		reserve += toolbarDockTopOuterMargin
 	}
 	return reserve
 }
