@@ -39,6 +39,34 @@ func TestSelectedTextUsesCellsAndPreservesHardLineEndings(t *testing.T) {
 	}
 }
 
+// Vim draws a wrapped line by printing its last character again to make the
+// terminal wrap there, then addressing the continuation row and redrawing it
+// from its first cell. Rewriting that cell does not start a new line: the rows
+// still copy as one line and a double click takes the whole word across them
+// (#3770).
+func TestVimWrappedRowsStayOneLine(t *testing.T) {
+	for _, setup := range []struct{ name, prefix string }{
+		{"alternate screen", "\x1b[?1049h"},
+		{"main screen", ""},
+	} {
+		t.Run(setup.name, func(t *testing.T) {
+			screen := New(20, 4, 0)
+			feed(screen, setup.prefix+"\x1b[1;1Habcdefghijklmnopqrstt\x1b[2;1Huvwxyz\x1b[2;7H\x1b[K")
+			if !screen.Row(0).Wrapped || screen.Row(1).Wrapped {
+				t.Fatalf("wrapped flags = %v %v, want true false", screen.Row(0).Wrapped, screen.Row(1).Wrapped)
+			}
+			top, _ := screen.RetainedFrom()
+			start, end := screen.WordRange(Point{Line: top, Column: 15})
+			if got := screen.SelectedRange(start, end); got != "abcdefghijklmnopqrstuvwxyz" {
+				t.Errorf("double click selected %q, want the whole word", got)
+			}
+			if got := screen.SelectedRange(Point{Line: top, Column: 10}, Point{Line: top + 1, Column: 3}); got != "klmnopqrstuvwx" {
+				t.Errorf("selection across the rows = %q, want no newline between them", got)
+			}
+		})
+	}
+}
+
 // A space written on the last column only soft-wraps once the next character
 // arrives, so it stays in the row. The line goes on below it, which makes the
 // space the middle of one line rather than the blank padding past the end of

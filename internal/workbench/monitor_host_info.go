@@ -121,7 +121,7 @@ func (state *State) paintHostInfoText(canvas *gfx.Canvas, b gfx.Rect, session *S
 }
 
 func (state *State) copyMonitorHostAddress(session *Session) {
-	if !state.monitorShown(state.deck.ActiveWorkspace()) || state.hostPrivacy.addressHidden() || session.host.Address == "" {
+	if !state.monitorShown(state.activePanelWorkspace()) || state.hostPrivacy.addressHidden() || session.host.Address == "" {
 		return
 	}
 	m := state.messages.Monitor

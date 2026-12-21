@@ -61,6 +61,13 @@ func (state *State) stopSessionLogCalendar() {
 	}
 }
 
+// systemTimeZone is the computer's time zone as it is now, read again on
+// each call: time.Local keeps the zone the process started in.
+func systemTimeZone() *time.Location {
+	_, location := loadSessionLogLocation("", nil)
+	return location
+}
+
 func loadSessionLogLocation(previous string, location *time.Location) (string, *time.Location) {
 	var key string
 	var data []byte

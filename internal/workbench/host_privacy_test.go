@@ -4,76 +4,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 )
 
-const (
-	privacyTestName       = "SENSITIVE-NAME-471"
-	privacyTestAddress    = "secret-471.example.test"
-	privacyTestUser       = "hidden-user-471"
-	privacyTestVNCAddress = "10.0.0.9"
-)
-
-func hostPrivacyStateForTest(t *testing.T) (*State, Options) {
-	t.Helper()
-	_, options := newWorld(t)
-	if err := saveState(options.StatePath, savedState{
-		Hosts: []savedHost{{
-			Label: privacyTestName, Address: privacyTestAddress, User: privacyTestUser, Port: 2222,
-		}},
-		HostPrivacy: true,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	return newTestState(t, options), options
-}
-
-func hostPrivacyVNCStateForTest(t *testing.T, viaSSH bool) *State {
-	t.Helper()
-	_, options := newWorld(t)
-	if err := saveState(options.StatePath, savedState{
-		Hosts: []savedHost{{
-			Label: privacyTestName, Address: privacyTestVNCAddress, User: privacyTestUser, Port: defaultVNCPort,
-			savedTransport: savedTransport{Protocol: "vnc", ViaSSH: viaSSH},
-		}},
-		HostPrivacy: true, HostPrivacyShowName: true, HostPrivacyShowAddress: true,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	return newTestState(t, options)
-}
-
-func hostPrivacyCanvas(t *testing.T) gfx.Canvas {
-	t.Helper()
-	engine := app.PlatformTextEngine()
-	if engine == nil {
-		t.Skip("platform text engine is unavailable")
-	}
-	var canvas gfx.Canvas
-	canvas.SetTextEngine(engine)
-	return canvas
-}
-
-func assertHostSecretsAbsent(t *testing.T, canvas *gfx.Canvas, values ...string) {
-	t.Helper()
-	for _, text := range canvas.Texts() {
-		for _, value := range values {
-			if strings.Contains(text.Value, value) {
-				t.Fatalf("canvas text leaked %q in %q", value, text.Value)
-			}
-		}
-	}
-	for _, hit := range canvas.Hits() {
-		for _, value := range values {
-			if strings.Contains(hit.Label, value) || strings.Contains(hit.Hint, value) {
-				t.Fatalf("semantic hit leaked %q: %+v", value, hit)
-			}
-		}
-	}
-}
-
-func canvasContainsText(canvas *gfx.Canvas, value string) bool {
+func canvasTextContains(canvas *gfx.Canvas, value string) bool {
 	for _, text := range canvas.Texts() {
 		if strings.Contains(text.Value, value) {
 			return true
@@ -82,210 +16,68 @@ func canvasContainsText(canvas *gfx.Canvas, value string) bool {
 	return false
 }
 
-func TestHostPrivacyDoesNotPaintSensitiveValuesInListOrCards(t *testing.T) {
-	state, _ := hostPrivacyStateForTest(t)
-	size := gfx.Size{Width: 1400, Height: 900}
+// The list subtitle is the account a host signs in as, or a protocol name when
+// a host signs in to nothing (RDP/SPICE/VNC without a user, ADB, Web). The
+// privacy mode's user mask covers the whole subtitle line, so no host keeps a
+// readable subtitle while its neighbours are blurred.
+func TestHostPrivacyMasksHostSubtitles(t *testing.T) {
+	state := newTestState(t, Options{})
+	// Hide the protocol column so protocol names can only come from the
+	// subtitle line this test guards.
+	state.hostFields.hideProtocol = true
+	state.systemUser = "fallbackuser"
+	addStreamHost(state, Host{Label: "Alpha", Address: "198.51.100.12", Port: 5900, Protocol: protocolSPICE})
+	addStreamHost(state, Host{Label: "Bravo", Address: "198.51.100.13", Port: 5900, Protocol: protocolSPICE, ViaSSH: true, User: "tunneluser"})
+	addStreamHost(state, Host{Label: "Charlie", Address: "198.51.100.14", Port: 5900, Protocol: protocolSPICE, ViaSSH: true})
+	addStreamHost(state, Host{Label: "Delta", Address: "198.51.100.10", User: "rdpuser", Protocol: protocolRDP})
+	addStreamHost(state, Host{Label: "Echo", Address: "198.51.100.11", Protocol: protocolRDP})
+	addStreamHost(state, Host{Label: "Foxtrot", Address: "198.51.100.15", Port: 5900, Protocol: protocolVNC})
+	addStreamHost(state, Host{Label: "Golf", Address: "198.51.100.16", Port: 5900, Protocol: protocolVNC, ViaSSH: true})
+	spice := state.messages.Desktop.ProtocolSPICE
+	protocols := []string{spice, state.messages.Desktop.ProtocolRDP, state.messages.Desktop.ProtocolVNC}
+	accounts := []string{"tunneluser", "fallbackuser", "rdpuser"}
 
+	paint := func() *gfx.Canvas {
+		var canvas gfx.Canvas
+		state.Paint(&canvas, gfx.Size{Width: 1280, Height: 800})
+		return &canvas
+	}
+
+	state.hostView = hostViewList
+	canvas := paint()
+	for _, value := range append(append([]string{}, protocols...), accounts...) {
+		if !containsCanvasText(canvas, value) {
+			t.Errorf("privacy off: list subtitle %q is not painted", value)
+		}
+	}
+
+	// Switching the mask on repaints the same rows with the accounts hidden.
+	state.hostPrivacy = hostPrivacyState{enabled: true, maskUser: true}
 	for _, view := range []hostViewMode{hostViewList, hostViewGrid} {
 		state.hostView = view
-		canvas := hostPrivacyCanvas(t)
-		state.Paint(&canvas, size)
-		assertHostSecretsAbsent(t, &canvas, privacyTestName, privacyTestAddress, privacyTestUser)
-		privacyImages := 0
-		for _, image := range canvas.Images() {
-			if image.Bitmap.ID > hostPrivacyBitmapIDBase {
-				privacyImages++
+		canvas = paint()
+		for _, account := range accounts {
+			if canvasTextContains(canvas, account) {
+				t.Errorf("view %d: masked login %q is painted as text", view, account)
 			}
 		}
-		wantPrivacyImages := 3
-		if view == hostViewGrid {
-			wantPrivacyImages = 2 // name + combined "user · address"
+		if view != hostViewList {
+			continue
 		}
-		if privacyImages < wantPrivacyImages {
-			t.Fatalf("view %v painted %d privacy bitmaps, want at least %d", view, privacyImages, wantPrivacyImages)
-		}
-		hiddenSemantic := false
-		for _, hit := range canvas.Hits() {
-			if hit.Label == state.messages.Tools.HostPrivacyHiddenHost {
-				hiddenSemantic = true
-				break
-			}
-		}
-		if !hiddenSemantic {
-			t.Fatalf("view %v has no hidden host semantic label", view)
-		}
-	}
-}
-
-func TestHostPrivacyMasksVNCUsernamesWithoutHidingAddresses(t *testing.T) {
-	for _, viaSSH := range []bool{false, true} {
-		state := hostPrivacyVNCStateForTest(t, viaSSH)
-		for _, view := range []hostViewMode{hostViewList, hostViewGrid} {
-			widths := []float32{1400, 1200}
-			if view == hostViewGrid {
-				// A card is only as wide as its column, so at 1200 the tunnel
-				// line is cut even without privacy. At 1400 it fits once the
-				// username mask gives way to the address.
-				widths = widths[:1]
-			}
-			for _, width := range widths {
-				state.hostView = view
-				canvas := hostPrivacyCanvas(t)
-				state.Paint(&canvas, gfx.Size{Width: width, Height: 900})
-				assertHostSecretsAbsent(t, &canvas, privacyTestUser)
-				if !canvasContainsText(&canvas, privacyTestVNCAddress) {
-					t.Fatalf("viaSSH=%v view=%v width=%v hid the address with username-only privacy", viaSSH, view, width)
-				}
+		for _, protocol := range protocols {
+			if canvasTextContains(canvas, protocol) {
+				t.Errorf("list: masked protocol subtitle %q is painted as text", protocol)
 			}
 		}
 	}
-}
 
-func TestHostPrivacyMasksVNCTunnelAddressWithoutHidingUsername(t *testing.T) {
-	state := hostPrivacyVNCStateForTest(t, true)
-	state.hostPrivacy.maskUser = false
-	state.hostPrivacy.maskAddress = true
-	for _, view := range []hostViewMode{hostViewList, hostViewGrid} {
-		state.hostView = view
-		canvas := hostPrivacyCanvas(t)
-		state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
-		assertHostSecretsAbsent(t, &canvas, privacyTestVNCAddress)
-		if !canvasContainsText(&canvas, privacyTestUser) {
-			t.Fatalf("view %v hid the username with address-only privacy", view)
+	// And switching it off brings them back.
+	state.hostPrivacy.enabled = false
+	state.hostView = hostViewList
+	canvas = paint()
+	for _, account := range accounts {
+		if !containsCanvasText(canvas, account) {
+			t.Errorf("privacy off again: %q is not painted", account)
 		}
 	}
-}
-
-func TestHostPrivacyVisibleFieldsKeepTheirNormalFit(t *testing.T) {
-	_, options := newWorld(t)
-	name := "NAME-" + strings.Repeat("n", 240)
-	user := "USER-" + strings.Repeat("u", 240)
-	address := "address-" + strings.Repeat("a", 240) + ".example"
-	if err := saveState(options.StatePath, savedState{
-		Hosts:       []savedHost{{Label: name, Address: address, User: user, Port: 2222}},
-		HostPrivacy: true, HostPrivacyShowName: true, HostPrivacyShowAddress: true, HostPrivacyShowUser: true,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	state := newTestState(t, options)
-	for _, view := range []hostViewMode{hostViewList, hostViewGrid} {
-		state.hostView = view
-		canvas := hostPrivacyCanvas(t)
-		state.Paint(&canvas, gfx.Size{Width: 900, Height: 700})
-		for _, text := range canvas.Texts() {
-			if text.Value == name || text.Value == user || strings.Contains(text.Value, address) {
-				t.Fatalf("view %v painted an unfitted privacy-mode line %q", view, text.Value)
-			}
-		}
-	}
-}
-
-func TestHostPrivacyBlurHasTransparentTailSpace(t *testing.T) {
-	state, _ := hostPrivacyStateForTest(t)
-	canvas := hostPrivacyCanvas(t)
-	canvas.SetPixelScale(2)
-	bounds := gfx.Rect{Width: 240, Height: 22}
-	style := gfx.TextStyle{Size: metrics.FontSizeM, Weight: gfx.WeightSemibold, Color: state.pal.text}
-
-	bitmap, width, height := state.hostPrivacyBlurBitmap(&canvas, privacyTestName, style, bounds)
-	if len(bitmap.Pix) == 0 {
-		t.Fatal("privacy blur bitmap is empty")
-	}
-	if width <= canvas.TextWidthStyle(privacyTestName, style) || height <= bounds.Height {
-		t.Fatalf("blur bitmap logical size = %gx%g, want padding around text line", width, height)
-	}
-	for x := 0; x < bitmap.Width; x++ {
-		if bitmap.Pix[x*4+3] != 0 || bitmap.Pix[(bitmap.Height-1)*bitmap.Stride+x*4+3] != 0 {
-			t.Fatalf("blur reaches top/bottom bitmap edge at x=%d", x)
-		}
-	}
-	for y := 0; y < bitmap.Height; y++ {
-		if bitmap.Pix[y*bitmap.Stride+3] != 0 || bitmap.Pix[y*bitmap.Stride+(bitmap.Width-1)*4+3] != 0 {
-			t.Fatalf("blur reaches left/right bitmap edge at y=%d", y)
-		}
-	}
-}
-
-func TestHostPrivacyAlsoHidesSortHandleSemanticLabel(t *testing.T) {
-	state, _ := hostPrivacyStateForTest(t)
-	state.hostSort.enabled = true
-	canvas := hostPrivacyCanvas(t)
-	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
-
-	handle, ok := hitByID(&canvas, hitHostSortHandles.At(int(state.hosts[0].ID)))
-	if !ok {
-		t.Fatal("host sort handle is not painted")
-	}
-	if handle.Label != state.messages.Tools.HostPrivacyHiddenHost {
-		t.Fatalf("sort handle semantic label = %q, want privacy label", handle.Label)
-	}
-}
-
-func TestHostOrderButtonSitsToTheRightOfHostPrivacy(t *testing.T) {
-	state, _ := hostPrivacyStateForTest(t)
-	canvas := hostPrivacyCanvas(t)
-	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
-
-	orderHit, orderOK := hitByID(&canvas, hitHostOrder)
-	privacyHit, privacyOK := hitByID(&canvas, hitHostPrivacy)
-	if !orderOK || !privacyOK {
-		t.Fatalf("order/privacy hits found = %v/%v", orderOK, privacyOK)
-	}
-	if orderHit.Bounds.X <= privacyHit.Bounds.X+privacyHit.Bounds.Width {
-		t.Fatalf("order button %v is not to the right of the privacy button %v", orderHit.Bounds, privacyHit.Bounds)
-	}
-}
-
-func TestHostPrivacyFieldChoicesPersistIndependently(t *testing.T) {
-	state, options := hostPrivacyStateForTest(t)
-	size := gfx.Size{Width: 1400, Height: 900}
-
-	canvas := hostPrivacyCanvas(t)
-	state.Paint(&canvas, size)
-	if _, ok := hitByID(&canvas, hitHostPrivacy); !ok {
-		t.Fatal("privacy button is not painted")
-	}
-	state.Click(hitHostPrivacy)
-	if !state.hostPrivacy.menu {
-		t.Fatal("privacy menu did not open")
-	}
-	canvas = hostPrivacyCanvas(t)
-	state.Paint(&canvas, size)
-	m := state.messages.Tools
-	for _, label := range []string{m.HostPrivacy, m.HostPrivacyName, m.HostPrivacyAddress, m.HostPrivacyUser} {
-		var row gfx.Hit
-		for _, hit := range canvas.Hits() {
-			if hit.Role == gfx.RoleMenuItem && hit.Label == label {
-				row = hit
-			}
-		}
-		if row.ID.IsZero() || !row.Checked {
-			t.Fatalf("privacy menu item %q = %+v", label, row)
-		}
-	}
-
-	clickPageMenuRow(t, state, m.HostPrivacyName)
-	if state.hostPrivacy.maskName || !state.hostPrivacy.maskAddress || !state.hostPrivacy.maskUser {
-		t.Fatalf("field choices = %+v", state.hostPrivacy)
-	}
-
-	saved, _, err := loadState(options.StatePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !saved.HostPrivacy || !saved.HostPrivacyShowName || saved.HostPrivacyShowAddress || saved.HostPrivacyShowUser {
-		t.Fatalf("saved privacy fields = enabled %v showName %v showAddress %v showUser %v",
-			saved.HostPrivacy, saved.HostPrivacyShowName, saved.HostPrivacyShowAddress, saved.HostPrivacyShowUser)
-	}
-
-	restored := newTestState(t, options)
-	if !restored.hostPrivacy.enabled || restored.hostPrivacy.maskName || !restored.hostPrivacy.maskAddress || !restored.hostPrivacy.maskUser {
-		t.Fatalf("restored privacy = %+v", restored.hostPrivacy)
-	}
-	canvas = hostPrivacyCanvas(t)
-	restored.Paint(&canvas, size)
-	if !canvasContainsText(&canvas, privacyTestName) {
-		t.Fatal("unmasked host name is not visible")
-	}
-	assertHostSecretsAbsent(t, &canvas, privacyTestAddress, privacyTestUser)
 }

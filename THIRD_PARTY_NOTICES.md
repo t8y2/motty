@@ -10,6 +10,18 @@ the following third-party assets.
 (NerdFontsSymbolsOnly), Copyright (c) 2014 Ryan L McIntyre, and is licensed
 under the MIT License. The full text is in `assets/fonts/LICENSE`.
 
+## SPICE protocol implementation
+
+`internal/spice` is based on
+[Shells-com/spice](https://github.com/Shells-com/spice) at commit
+`efe943549e7ba1bec3a9a3e5639e82f1b4a24ed9`, Copyright (c) 2021 E Shells Inc.,
+licensed under the MIT License. The full text is in `internal/spice/LICENSE`;
+the modifications and protocol references are described in
+`internal/spice/NOTICE.md`. Protocol constants and message layouts follow the BSD-3-Clause
+[spice-protocol](https://gitlab.freedesktop.org/spice/spice-protocol) definitions,
+Copyright Red Hat, Inc. `internal/spice/quic/testdata` holds test images from
+the upstream project; `test1.png` is the decoded reference for `test1.quic`.
+
 ## github.com/pelletier/go-toml/v2
 
 `internal/configformat` uses [go-toml v2](https://github.com/pelletier/go-toml)
@@ -36,3 +48,9 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## X11 color database
+
+`internal/x11/data/rgb.txt` is the X11 color name database (`rgb.txt`) from
+[X.Org](https://gitlab.freedesktop.org/xorg), distributed under the MIT/X11
+License, Copyright (c) 2005, X.Org Foundation.

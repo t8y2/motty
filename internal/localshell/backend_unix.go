@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !js
 
 package localshell
 
@@ -49,6 +49,7 @@ func startBackend(config Config) (backend, error) {
 	if err != nil {
 		return backend{}, err
 	}
+	enablePTYUTF8(master)
 	return backend{
 		io:         master,
 		integrated: config.Integrated,

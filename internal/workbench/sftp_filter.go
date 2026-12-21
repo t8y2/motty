@@ -63,28 +63,36 @@ func (folder *sftpFolder) selectFilterQuery() {
 	editor.SetSelection(text.Range{Start: 0, End: editor.RuneCount()})
 }
 
-// SFTPInput resolves the sidebar's inline name and filter editors.
+// SFTPInput resolves the terminal file panel's editors in either window.
 // The filter callback derives visible rows after each text-system mutation.
 func (state *State) SFTPInput(context app.TextInputContext) *app.TextInput {
+	if input := state.panelContainerInput(context); input != nil {
+		return input
+	}
 	session, localID, ok := state.decodePaneHit(context.ID)
 	if ok {
 		context.ID = localID
 	} else {
 		session, ok = state.sessionByIDPointer(state.activeSessionID)
 	}
-	if !ok || session.files == nil || state.activeSection != sectionTerminal || state.modal != modalNone {
+	if !ok || session.files == nil || state.activeSection != sectionTerminal || state.modalBlocksPanel() {
 		return nil
 	}
 	view := session.files
+	folder := view.active()
 	if context.ID == hitSFTPInlineRename && view.rename != nil {
 		return &view.rename.input
 	}
 	if context.ID != hitSFTPFilter {
-		return nil
+		editor := view.editorForHit(context.ID, state.sftpPathVisible(folder))
+		if editor == nil {
+			return nil
+		}
+		view.textInput = app.TextInput{Editor: editor, NavigationKeys: context.NavigationKeys}
+		return &view.textInput
 	}
 	local := view.local
-	folder := view.active()
-	if !folder.filterOpen || view.dialog != sftpDialogNone || view.editPath != "" {
+	if !folder.filterOpen || view.dialogOpen() || view.editPath != "" {
 		return nil
 	}
 	input := &folder.filterInput
@@ -197,8 +205,9 @@ func (state *State) sftpHeaderMenuOwns(id gfx.ID) bool {
 		return false
 	}
 	if w := state.activeSFTPWindow(); w != nil {
-		return state.modal == modalNone && !state.transfers.open && w.view != nil &&
-			w.view.dialog == sftpDialogNone && w.view.editPath == ""
+		tab := w.activeSideTab()
+		return state.modal == modalNone && !state.transfers.open && tab != nil && tab.view != nil &&
+			tab.view.dialog == sftpDialogNone && tab.view.editPath == ""
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
 	return ok && state.sftpHeaderMenuAvailable(session.files)
@@ -218,10 +227,10 @@ func (state *State) sftpFilterShortcut(target gfx.ID) (gfx.EventResult, bool) {
 			session, local, ok = panelSession, target, true
 		}
 	}
-	if !ok || session.files == nil || state.activeSection != sectionTerminal || state.modal != modalNone || session.files.editPath != "" || session.files.dialog != sftpDialogNone {
+	if !ok || session.files == nil || state.activeSection != sectionTerminal || state.modalBlocksPanel() || session.files.editPath != "" || session.files.dialogOpen() {
 		return gfx.EventResult{}, false
 	}
-	if local != hitSFTPFilter && local.Scope() != hitSFTPEntryList && !session.files.active().onListRow(local) {
+	if local != hitSFTPFilter && !session.files.active().onListSurface(local) {
 		return gfx.EventResult{}, false
 	}
 	active := session.files.active()
@@ -248,7 +257,7 @@ func (state *State) declareSFTPFilterField(folder *sftpFolder, id gfx.ID, onClea
 	if folder.filterInputEditor().String() != "" {
 		field = field.Action(lucideIcons[iconClose], messages.FilesFilterClear)
 		if field.ActionClicked() && onClear != nil {
-			ui.After(onClear)
+			state.after(onClear)
 		}
 	}
 	return field
@@ -259,6 +268,7 @@ func (state *State) applySFTPFilter(view *sftpView, folder *sftpFolder, clearSel
 	// While the list shows search results its place is a place among them, not
 	// among the folder's rows below; it comes back after the rows are rebuilt.
 	shownFirst, shownOffset := folder.first, folder.scrollOffset
+	pendingFirst := folder.listPendingFirst
 	if folder.searchShown {
 		folder.first, folder.anchor, folder.selected = 0, -1, -1
 	}
@@ -346,6 +356,11 @@ func (state *State) applySFTPFilter(view *sftpView, folder *sftpFolder, clearSel
 	}
 	folder.listNeedsSeed = true
 	folder.listPendingFirst = folder.first
+	// A reread that leaves the top row in place must not snap a partial
+	// row to its start or override a navigation still waiting for paint.
+	if !clearSelection && folder.first == shownFirst {
+		folder.listPendingFirst = pendingFirst
+	}
 	state.syncSFTPSearch(view, folder)
 }
 
@@ -403,11 +418,7 @@ func sftpRowNameIndex(rows []sftpRow, name string) int {
 
 func (state *State) refreshSFTPFilterStatus(view *sftpView, folder *sftpFolder) {
 	if view.detached != nil {
-		if folder == &view.sftpFolder && view.approximate {
-			view.setItemCountStatus(state.messages.SCPItemsFmt, len(folder.rows))
-		} else {
-			view.setItemCountStatus(state.messages.SFTPItemsFmt, len(folder.rows))
-		}
+		view.setItemCountStatus(state.sftpItemsFormat(view), len(folder.rows))
 		return
 	}
 	if folder.searching() {
@@ -420,11 +431,7 @@ func (state *State) refreshSFTPFilterStatus(view *sftpView, folder *sftpFolder) 
 		view.status = fmt.Sprintf(state.messages.Tools.FilesFilterCountFmt, len(folder.rows), sftpVisibleRowCount(folder))
 		return
 	}
-	if folder == &view.sftpFolder && view.approximate {
-		view.status = fmt.Sprintf(state.messages.SCPItemsFmt, len(folder.rows))
-		return
-	}
-	view.status = fmt.Sprintf(state.messages.SFTPItemsFmt, len(folder.rows))
+	view.status = fmt.Sprintf(state.sftpItemsFormat(view), len(folder.rows))
 }
 
 func sftpVisibleRowCount(folder *sftpFolder) int {

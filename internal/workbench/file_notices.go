@@ -25,9 +25,17 @@ type fileNotice struct {
 	onAction    func()
 }
 type fileNotices struct {
+	// A queue painted alongside the main window's notices needs its own hit
+	// identities for clicks, hover and focus. A zero mount uses the window's IDs.
+	mount gfx.Scope
 	queue components.ToastQueue
 	items []fileNotice
 	next  int
+}
+
+func (notices *fileNotices) nextID() gfx.ID {
+	notices.next++
+	return tree.MountID(notices.mount, hitFileNotices.At(notices.next))
 }
 
 func (notices *fileNotices) show(title, detail string, kind components.ToastType) {
@@ -42,8 +50,7 @@ func (notices *fileNotices) show(title, detail string, kind components.ToastType
 			return
 		}
 	}
-	notices.next++
-	id := hitFileNotices.At(notices.next)
+	id := notices.nextID()
 	if evicted, ok := notices.queue.Add(id, now, false); ok {
 		notices.removeItem(evicted)
 		notices.items = append(notices.items, fileNotice{id: id, title: title, detail: detail, kind: kind})
@@ -62,10 +69,9 @@ func (notices *fileNotices) showAction(notice fileNotice) {
 			}
 		}
 	}
-	notices.next++
-	notice.id = hitFileNotices.At(notices.next)
+	notice.id = notices.nextID()
 	if notice.onAction != nil {
-		notice.action = hitFileNoticeAction.At(notices.next)
+		notice.action = tree.MountID(notices.mount, hitFileNoticeAction.At(notices.next))
 	}
 	if evicted, ok := notices.queue.Add(notice.id, time.Now(), false); ok {
 		notices.removeItem(evicted)
@@ -130,7 +136,11 @@ func (notices *fileNotices) removeItem(id gfx.ID) {
 	}
 }
 func (notices *fileNotices) click(id gfx.ID) bool {
-	if id.Scope() == hitFileNoticeAction {
+	local, ok := tree.Local(notices.mount, id)
+	if !ok {
+		return false
+	}
+	if local.Scope() == hitFileNoticeAction {
 		for _, item := range notices.items {
 			if item.action == id {
 				notices.dismissAction(id)
@@ -140,7 +150,7 @@ func (notices *fileNotices) click(id gfx.ID) bool {
 		}
 		return true
 	}
-	if id.Scope() != hitFileNotices {
+	if local.Scope() != hitFileNotices {
 		return false
 	}
 	notices.queue.Remove(id)

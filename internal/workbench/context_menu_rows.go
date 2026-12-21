@@ -18,7 +18,7 @@ const contextMenuRow = float32(24)
 // clipboard. Portless connections, including serial hosts, have nothing useful
 // to copy under that label.
 func connectionAddressAndPort(host Host) string {
-	if host.Protocol == protocolADB {
+	if host.Protocol == protocolADB || host.Protocol == protocolWeb {
 		return host.Address
 	}
 	if host.Address == "" || host.Port == 0 {
@@ -89,42 +89,52 @@ type menuEntry struct {
 
 // menuRows collects the rows of a context menu before it is painted, so its
 // size follows its content: the widest row sets the width, and a language whose
-// labels are longer gets a wider menu, not cut-off words. It lives on the stack.
+// labels are longer gets a wider menu, not cut-off words. Common menus fit
+// inline; longer menus grow rather than silently dropping their last actions.
 type menuRows struct {
 	entries [36]menuEntry
+	extra   []menuEntry
 	count   int
 }
 
-func (rows *menuRows) add(item components.ContextMenuItem) {
-	if rows.count < len(rows.entries) {
-		rows.entries[rows.count] = menuEntry{item: item}
-		rows.count++
+func (rows *menuRows) entry(index int) *menuEntry {
+	if index < len(rows.entries) {
+		return &rows.entries[index]
 	}
+	return &rows.extra[index-len(rows.entries)]
+}
+
+func (rows *menuRows) append(entry menuEntry) {
+	if rows.count < len(rows.entries) {
+		rows.entries[rows.count] = entry
+	} else {
+		rows.extra = append(rows.extra, entry)
+	}
+	rows.count++
+}
+
+func (rows *menuRows) add(item components.ContextMenuItem) {
+	rows.append(menuEntry{item: item})
 }
 
 // addStay adds a row whose choice leaves the menu open.
 func (rows *menuRows) addStay(item components.ContextMenuItem) {
 	rows.add(item)
-	if rows.count > 0 && rows.entries[rows.count-1].item.ID == item.ID {
-		rows.entries[rows.count-1].stay = true
-	}
+	rows.entry(rows.count - 1).stay = true
 }
 
 // addSubmenu adds a row that opens a submenu. body runs while that submenu is
 // open and declares its rows.
 func (rows *menuRows) addSubmenu(item components.ContextMenuItem, body func(*ui.MenuItems)) {
-	if rows.count < len(rows.entries) {
-		item.Kind = components.ContextMenuSubmenu
-		rows.entries[rows.count] = menuEntry{item: item, submenu: body}
-		rows.count++
-	}
+	item.Kind = components.ContextMenuSubmenu
+	rows.append(menuEntry{item: item, submenu: body})
 }
 
 // trailing reserves width at the end of the last row added, and paints it.
 func (rows *menuRows) trailing(width float32, paint func(*gfx.Canvas, gfx.Rect, gfx.Theme)) {
 	if rows.count > 0 && paint != nil {
-		rows.entries[rows.count-1].item.TrailingWidth = width
-		rows.entries[rows.count-1].trailing = paint
+		rows.entry(rows.count - 1).item.TrailingWidth = width
+		rows.entry(rows.count - 1).trailing = paint
 	}
 }
 
@@ -133,38 +143,32 @@ func (rows *menuRows) trailing(width float32, paint func(*gfx.Canvas, gfx.Rect, 
 // chord gives the last row added the shortcut it shows at its end.
 func (rows *menuRows) chord(chord keymap.Chord) {
 	if rows.count > 0 {
-		rows.entries[rows.count-1].chord = chord
+		rows.entry(rows.count - 1).chord = chord
 	}
 }
 
 // addContent adds a row height tall that paint fills.
 func (rows *menuRows) addContent(height float32, paint func(*gfx.Canvas, gfx.Rect, gfx.Theme)) {
-	if rows.count < len(rows.entries) {
-		rows.entries[rows.count] = menuEntry{content: paint, height: height}
-		rows.count++
-	}
+	rows.append(menuEntry{content: paint, height: height})
 }
 
 // addPageContent adds a row height tall whose controls the page declares in it.
 func (rows *menuRows) addPageContent(height float32, declare func(gfx.Rect)) {
-	if rows.count < len(rows.entries) {
-		rows.entries[rows.count] = menuEntry{pageContent: declare, height: height}
-		rows.count++
-	}
+	rows.append(menuEntry{pageContent: declare, height: height})
 }
 
 func (rows *menuRows) separate() {
-	if rows.count == 0 || rows.entries[rows.count-1].separator || rows.count == len(rows.entries) {
+	if rows.count == 0 || rows.entry(rows.count-1).separator {
 		return
 	}
-	rows.entries[rows.count] = menuEntry{separator: true}
-	rows.count++
+	rows.append(menuEntry{separator: true})
 }
 
 // size is the width and height the menu needs.
 func (rows *menuRows) size(canvas *gfx.Canvas, theme gfx.Theme) (width, height float32) {
 	height = contextMenuPadding
-	for _, entry := range rows.entries[:rows.count] {
+	for i := range rows.count {
+		entry := *rows.entry(i)
 		if entry.separator {
 			height += contextMenuSeparator
 			continue
@@ -182,7 +186,8 @@ func (rows *menuRows) size(canvas *gfx.Canvas, theme gfx.Theme) (width, height f
 // paint adds every row to menu. A row that reserved a trailing slot is handed to
 // slot with the rectangle, to paint what it holds.
 func (rows *menuRows) paint(menu *components.ContextMenu, slot func(item components.ContextMenuItem, bounds gfx.Rect)) {
-	for _, entry := range rows.entries[:rows.count] {
+	for i := range rows.count {
+		entry := *rows.entry(i)
 		switch {
 		case entry.separator:
 			menu.AddSeparator()
@@ -199,10 +204,13 @@ func (rows *menuRows) paint(menu *components.ContextMenu, slot func(item compone
 
 // declare declares the rows as the items of a page menu. A row that is chosen runs
 // choose with its identity once the paint that delivered the choice is over: the
-// application's handlers are keyed by the identities the rows were given.
-func (rows *menuRows) declare(menu *ui.MenuItems, choose func(gfx.ID)) {
+// application's handlers are keyed by the identities the rows were given. The
+// choice runs inside after, which keeps a detached panel window's context when
+// the menu was declared there.
+func (rows *menuRows) declare(after func(func()), menu *ui.MenuItems, choose func(gfx.ID)) {
 	menu.RowHeight(contextMenuRow)
-	for _, entry := range rows.entries[:rows.count] {
+	for i := range rows.count {
+		entry := *rows.entry(i)
 		if entry.separator {
 			menu.Separator()
 			continue
@@ -254,7 +262,7 @@ func (rows *menuRows) declare(menu *ui.MenuItems, choose func(gfx.ID)) {
 		}
 		if chosen {
 			id := row.ID
-			ui.After(func() { choose(id) })
+			after(func() { choose(id) })
 		}
 	}
 }
@@ -265,7 +273,7 @@ func (rows *menuRows) declare(menu *ui.MenuItems, choose func(gfx.ID)) {
 func (state *State) declareRowsMenu(open *bool, at gfx.Point, target gfx.ID, rows *menuRows, choose func(gfx.ID)) {
 	ui.PopupLayer(dialogLayer)
 	anchor := ui.Slot().Absolute().Left(at.X).Top(at.Y).Size(0, 0).HitWith(target, "", gfx.HitOptions{SkipFocus: true, SkipTab: true})
-	ui.ContextMenuAt(anchor, open, at, func(menu *ui.MenuItems) { rows.declare(menu, choose) })
+	ui.ContextMenuAt(anchor, open, at, func(menu *ui.MenuItems) { rows.declare(state.after, menu, choose) })
 }
 
 // declareAnchoredMenu declares an open menu over (or under) a rectangle of the window,
@@ -283,7 +291,7 @@ func (state *State) declareMenuAt(open *bool, anchor gfx.Rect, above bool, rows 
 		if above {
 			menu.Above()
 		}
-		rows.declare(menu, choose)
+		rows.declare(state.after, menu, choose)
 	})
 }
 
@@ -295,6 +303,6 @@ func (state *State) declareMenuAt(open *bool, anchor gfx.Rect, above bool, rows 
 func (state *State) declareMenuOn(open *bool, anchor ui.Box, rows *menuRows, choose func(gfx.ID)) {
 	ui.PopupLayer(dialogLayer)
 	ui.Menu(anchor, open, func(menu *ui.MenuItems) {
-		rows.declare(menu, choose)
+		rows.declare(state.after, menu, choose)
 	})
 }

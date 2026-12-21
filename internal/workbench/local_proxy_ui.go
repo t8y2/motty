@@ -508,7 +508,7 @@ func (state *State) localProxyActions(snapshot localProxySnapshot) []components.
 	if state.localProxyUI.docker {
 		return []components.ButtonAction{
 			{ID: hitLocalProxyDockerBack, Label: m.TerminalUsage, Variant: components.ButtonSecondary},
-			{ID: hitLocalProxyClose, Label: m.BackToTerminal, Variant: components.ButtonOutline},
+			{ID: hitLocalProxyClose, Label: m.BackToTerminal, Variant: components.ButtonDefault},
 		}
 	}
 	switch snapshot.Phase {
@@ -516,17 +516,17 @@ func (state *State) localProxyActions(snapshot localProxySnapshot) []components.
 		return []components.ButtonAction{{ID: hitLocalProxyStop, Label: state.messages.Cancel, Variant: components.ButtonSecondary}}
 	case localProxyConnected:
 		return []components.ButtonAction{
-			{ID: hitLocalProxyStop, Label: m.Stop, Variant: components.ButtonDestructiveOutline},
-			{ID: hitLocalProxyEnableCopy, Label: m.EnableCopy, Variant: components.ButtonDefault},
+			{ID: hitLocalProxyStop, Label: m.Stop, Variant: components.ButtonDanger, Outline: true},
+			{ID: hitLocalProxyEnableCopy, Label: m.EnableCopy, Variant: components.ButtonPrimary},
 		}
 	default:
 		if state.localProxyUI.retryCopy == hitLocalProxyStop || state.localProxyUI.retryCopy == hitLocalProxyDisableCopy {
 			return []components.ButtonAction{
 				{ID: hitLocalProxyStart, Label: m.Start, Variant: components.ButtonSecondary},
-				{ID: hitLocalProxyDisableCopy, Label: m.DisableCopy, Variant: components.ButtonDefault},
+				{ID: hitLocalProxyDisableCopy, Label: m.DisableCopy, Variant: components.ButtonPrimary},
 			}
 		}
-		return []components.ButtonAction{{ID: hitLocalProxyStart, Label: m.Start, Variant: components.ButtonDefault}}
+		return []components.ButtonAction{{ID: hitLocalProxyStart, Label: m.Start, Variant: components.ButtonPrimary}}
 	}
 }
 
@@ -562,19 +562,19 @@ func (state *State) declareLocalProxyMainBody(snapshot localProxySnapshot) {
 			ui.Wrap(state.localProxyUI.copyError).FontSize(theme.Metrics.FontSizeS).Color(pal.danger).LineHeight(18)
 		})
 	}
-	ui.Row().Height(32).Gap(8).Children(func() {
-		ui.Button(m.DockerTitle).Link().Hit(hitLocalProxyDocker, m.DockerTitle).Basis(0).Grow(1)
+	ui.Flow().FillWidth().Gap(8).Children(func() {
+		ui.Button(m.DockerTitle).Link().Hit(hitLocalProxyDocker, m.DockerTitle).Height(32).Grow(1).Shrink(0)
 		label, icon := m.More, uint8(iconChevronRight)
 		if state.localProxyUI.more {
 			label, icon = m.Less, iconChevronDown
 		}
-		ui.Button(label).Link().Icon(lucideIcons[icon]).Hit(hitLocalProxyMore, label).Basis(0).Grow(1)
+		ui.Button(label).Link().Icon(lucideIcons[icon]).Hit(hitLocalProxyMore, label).Height(32).Grow(1).Shrink(0)
 	})
 	if state.localProxyUI.more {
-		ui.Row().Height(34).Gap(8).Children(func() {
+		ui.Flow().FillWidth().Gap(8).Children(func() {
 			ui.Button(m.Test).Outline().Disabled(snapshot.Phase != localProxyConnected || snapshot.TestPhase == localProxyTestRunning).
-				Hit(hitLocalProxyTest, m.Test).Basis(0).Grow(1)
-			ui.Button(m.DisableCopy).Outline().Hit(hitLocalProxyDisableCopy, m.DisableCopy).Basis(0).Grow(1)
+				Hit(hitLocalProxyTest, m.Test).Height(34).Grow(1).Shrink(0)
+			ui.Button(m.DisableCopy).Outline().Hit(hitLocalProxyDisableCopy, m.DisableCopy).Height(34).Grow(1).Shrink(0)
 		})
 		if snapshot.TestPhase != localProxyTestIdle {
 			line, color := state.localProxyTestLine(snapshot)
@@ -641,14 +641,12 @@ func (state *State) declareLocalProxyDockerBody(snapshot localProxySnapshot) {
 		ui.Text(m.DockerTunnelOff).FontSize(theme.Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.warning)
 		ui.Wrap(m.DockerTunnelOffDesc).FontSize(theme.Metrics.FontSizeS).Color(pal.muted).LineHeight(18)
 	}
-	ui.Row().Height(34).Gap(8).Children(func() {
+	ui.Flow().FillWidth().Gap(8).Children(func() {
 		if port != 0 {
 			label := state.localProxyCopyLabel(hitLocalProxyDockerConfig, m.DockerCopyConfig, m.DockerCopiedConfig)
-			ui.Button(label).Outline().Hit(hitLocalProxyDockerConfig, label).Basis(0).Grow(1)
-		} else {
-			ui.Spacer().Basis(0).Grow(1)
+			ui.Button(label).Outline().Hit(hitLocalProxyDockerConfig, label).Height(34).Grow(1).Shrink(0)
 		}
-		ui.Button(m.OpenDockerDocs).Outline().Hit(hitLocalProxyDockerDocs, m.OpenDockerDocs).Basis(0).Grow(1)
+		ui.Button(m.OpenDockerDocs).Outline().Hit(hitLocalProxyDockerDocs, m.OpenDockerDocs).Height(34).Grow(1).Shrink(0)
 	})
 	if port != 0 {
 		ui.Text(m.DockerStepRestore).FontSize(theme.Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text)

@@ -45,10 +45,11 @@ func (state *State) setPasteImage(on bool) bool {
 }
 
 // canPasteImage reports whether a paste can give the shell a reachable picture.
-// A container's shell sees another file system than the one the upload reaches.
+// A container's shell sees another file system than the one the upload reaches;
+// a tmux or screen session opened from the panel runs on the host and sees it.
 func (state *State) canPasteImage(session *Session) bool {
 	return !state.pasteImageOff && (session.isLocal() || session.hasServer() && session.conn != nil &&
-		session.phase == sshconn.PhaseConnected && session.containerCommand == "")
+		session.phase == sshconn.PhaseConnected && (session.containerCommand == "" || session.commandSeesHostFiles))
 }
 
 // pasteClipboardImage saves the image on the clipboard and reports whether it

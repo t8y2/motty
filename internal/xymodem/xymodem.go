@@ -163,6 +163,9 @@ func plainName(name string) string {
 // the time and mode in octal.
 func parseFileInfo(data []byte) zmodem.FileInfo {
 	name, rest, _ := strings.Cut(string(data), "\x00")
+	// The block is padded with NULs after the fields, which strings.Fields
+	// would keep on the last one.
+	rest, _, _ = strings.Cut(rest, "\x00")
 	info := zmodem.FileInfo{Name: plainName(name), Size: -1}
 	fields := strings.Fields(rest)
 	if len(fields) > 0 {

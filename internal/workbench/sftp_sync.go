@@ -23,13 +23,30 @@ func (state *State) terminalDirectory(sessionID uint32, cwd term.Cwd) {
 // are deduplicated so they do not undo manual browsing in an open panel.
 func (state *State) recordTerminalDirectory(sessionID uint32, cwd term.Cwd, replay bool) {
 	session, ok := state.sessionByIDPointer(sessionID)
-	if !ok || session.term == nil || session.containerCommand != "" {
+	if !ok || session.term == nil {
+		return
+	}
+	// A terminal inside a container reports that container's folders. They are
+	// recorded so a file view of the same container can follow them; what follows
+	// the host ignores them.
+	inContainer := session.containerCommand != "" && !session.commandSeesHostFiles && session.muxName == ""
+	if inContainer && !validSyncDirectory(cwd.Path) {
+		return
+	}
+	if replay && session.term.injection.childDirectory {
+		// Opening the panel or turning following back on can replay a raw
+		// OSC 7 from a nested program. Use only the child's accepted report.
+		if accepted := session.term.reportedDirectory; validSyncDirectory(accepted.Path) {
+			state.acceptTerminalDirectory(session, accepted, true)
+		}
 		return
 	}
 	if session.term.folderIntegrationSeen && !session.term.promptStarted {
 		return // a running program or nested login is not this shell's prompt
 	}
-	if session.isLocal() {
+	if inContainer {
+		// The host's start folder and the local mirror stay as they were.
+	} else if session.isLocal() {
 		// A nested SSH login's OSC 7 must not replace the local startup path.
 		if !localDirectoryHost(cwd.Host) || !validLocalDirectory(cwd.Path) {
 			return
@@ -58,18 +75,32 @@ func (state *State) recordTerminalDirectory(sessionID uint32, cwd term.Cwd, repl
 			}
 		}
 	}
-	// Deduplicate accepted reports, rather than the terminal's raw reports. A
-	// repeated prompt must not undo manual browsing, but its first trusted
-	// report still counts after a running program reported the same path.
-	if !replay && cwd == session.term.reportedDirectory {
+	state.acceptTerminalDirectory(session, cwd, replay)
+}
+
+func (state *State) acceptTerminalDirectory(session *Session, cwd term.Cwd, replay bool) {
+	// Even an unchanged path confirms the current prompt. Reopening the file
+	// panel only replays an old report and must not renew that confirmation.
+	t := session.term
+	if !replay || cwd != t.reportedDirectory {
+		// Plain OSC 7 can come from a nested login. It can drive panel
+		// following, but only the owning prompt can authorize a drop.
+		// ADB and manual su reports are already bound to the shell token.
+		t.directoryConfirmed = !replay && (session.host.Protocol == protocolADB ||
+			t.injection.childDirectory || t.folderIntegrationSeen && t.promptStarted)
+	}
+	// A redraw must not undo manual browsing. A submitted ADB command,
+	// however, follows its next device prompt even at the same path.
+	adbCommand := session.host.Protocol == protocolADB && t.submittedLines > 0
+	if !replay && !adbCommand && cwd == t.reportedDirectory {
 		return
 	}
-	session.term.reportedDirectory = cwd
+	t.reportedDirectory = cwd
 	if !session.canBrowseFiles() || state.sftpFollowOff {
 		return
 	}
-	session.term.followPath = cwd.Path
-	session.term.followSeq++
+	t.followPath = cwd.Path
+	t.followSeq++
 }
 
 // followedTerminalDirectory is the remote folder a file view opened from this
@@ -88,6 +119,104 @@ func (state *State) followedTerminalDirectory(session *Session) (string, bool) {
 
 func (state *State) navigateSFTPDirectory(view *sftpView, directory string) {
 	state.navigateSFTPDirectoryNavigation(view, directory, sftpNavigationManual, 0)
+}
+
+// terminalInContainer reports whether the terminal runs inside the container the
+// id or name names. A container shell tab records the container it was opened
+// for, which settles the name exactly; only a tab without that record falls back
+// to the command it was started with. A command that sees the host's files, as a
+// multiplexer attach does, is never a container's shell.
+func terminalInContainer(session *Session, id, name string) bool {
+	if session == nil || session.containerCommand == "" || session.commandSeesHostFiles || session.muxName != "" {
+		return false
+	}
+	if name != "" && session.containerName != "" {
+		if session.containerName == name {
+			return true
+		}
+		// A shell opened for one container is never inside another, even when
+		// that container's name or id appears in the command as an argument.
+		return false
+	}
+	fields := strings.FieldsFunc(session.containerCommand, func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '\'' || r == '"' || r == '=' || r == ';'
+	})
+	if id != "" {
+		for _, field := range fields {
+			// The command may name the container by its full id or by the short
+			// id the CLI prints; an argument is never a substring of the id.
+			if field == id || (len(field) >= 12 && strings.HasPrefix(id, field)) {
+				return true
+			}
+		}
+	}
+	if name == "" {
+		return false
+	}
+	// The name is one word of the command, so a container called web is not found
+	// in the shell of web-1 or in /bin/sh.
+	for _, field := range fields {
+		if field == name {
+			return true
+		}
+	}
+	return false
+}
+
+// containerTerminalDirectory is the folder the terminal reports from inside the
+// container location names, and whether it runs there at all.
+func (state *State) containerTerminalDirectory(session *Session, location *sftpContainerLocation) (string, bool) {
+	if session == nil || session.term == nil || location == nil ||
+		!terminalInContainer(session, location.id, location.name) {
+		return "", false
+	}
+	cwd, ok := session.term.screen.WorkingDirectory()
+	if !ok || !validSyncDirectory(cwd.Path) {
+		return "", false
+	}
+	return path.Clean(cwd.Path), true
+}
+
+// followContainerTerminalDirectory moves the file views of the container the
+// terminal runs in to the folder it reports. A view of another container, or of
+// the host, is left alone: entering a container is the user's choice, and only a
+// view already inside the same one follows.
+func (state *State) followContainerTerminalDirectory(session *Session, directory string) bool {
+	directory = path.Clean(directory)
+	if !validSyncDirectory(directory) {
+		return false
+	}
+	followed := false
+	if view := session.files; view != nil && view.detached == nil && state.canFollowContainerView(session, view) {
+		if location := sessionContainerLocation(session, view); location != nil &&
+			terminalInContainer(session, location.id, location.name) && view.path != directory {
+			state.navigateSFTPDirectory(view, directory)
+			followed = true
+		}
+	}
+	if w := state.sftpWorkspace; w != nil && !w.closed {
+		if tab, _ := w.findOpenTabForSession(session); tab != nil && tab.container != nil &&
+			state.canFollowContainerView(session, tab.view) {
+			if terminalInContainer(session, tab.container.id, tab.container.name) && tab.view.path != directory {
+				state.navigateSFTPDirectory(tab.view, directory)
+				followed = true
+			}
+		}
+	}
+	return followed
+}
+
+// canFollowContainerView reports whether a view showing a container may be moved
+// now: the user is not working inside it, exactly as a host view behind a
+// terminal report is held back.
+func (state *State) canFollowContainerView(session *Session, view *sftpView) bool {
+	if view == nil || !view.container || view.worker == nil || view.busy || view.dropping {
+		return false
+	}
+	if state.followSFTPUserBusy(session, view) {
+		return false
+	}
+	return state.sftpNavigationReady(view, false)
 }
 
 func (state *State) navigateSFTPDirectoryNavigation(view *sftpView, directory string, kind sftpNavigationKind, index int) {
@@ -120,7 +249,7 @@ func (state *State) requestTerminalDirectory(view *sftpView, directory string) {
 func (state *State) prepareTerminalDirectory(view *sftpView, directory string, locate, shellStays bool) {
 	view.terminalPath, view.terminalSyncSkipped, view.terminalLocate = "", false, false
 	session, ok := state.sftpSession(view)
-	if !ok || view.local || view.detached != nil || session.term == nil || session.containerCommand != "" || !session.hasServer() {
+	if !ok || view.local || view.container || view.detached != nil || session.term == nil || session.containerCommand != "" || !session.hasServer() {
 		return
 	}
 	t := session.term
@@ -169,7 +298,7 @@ func (state *State) terminalLocateReady(session *Session) bool {
 	if !session.hasServer() || session.containerCommand != "" || session.phase != sshconn.PhaseConnected ||
 		t == nil || t.shell == nil || t.ended || t.folderIntegrationSeen || t.commandReporting || t.promptDirty ||
 		t.exec != nil || t.transferHoldsInput || session.transferBusy() || t.injection.holding() || len(t.rx) != 0 ||
-		t.screen.Modes().AltScreen || t.screen.ViewOffset() != 0 || t.screen.KeyboardFlags() != 0 || t.screen.Modes().Win32Input ||
+		t.screen.Modes().AltScreen || t.scrolledBack() || t.screen.KeyboardFlags() != 0 || t.screen.Modes().Win32Input ||
 		session.host.System == sshconn.SystemWindows {
 		return false
 	}
@@ -186,10 +315,107 @@ func (state *State) terminalLocateReady(session *Session) bool {
 		familiarShellPrompt.Match(prompt)
 }
 
+// terminalDirectoryForLocate returns the live directory reported by the
+// terminal paired with view, independent of whether automatic following is on.
+func (state *State) terminalDirectoryForLocate(session *Session, view *sftpView) (string, bool) {
+	if session == nil || session.term == nil || session.containerCommand != "" || view == nil || view.detached != nil {
+		return "", false
+	}
+	if view.localOnly {
+		if !session.isLocal() {
+			return "", false
+		}
+		if cwd := session.term.reportedDirectory; cwd.Path != "" && localDirectoryHost(cwd.Host) && validLocalDirectory(cwd.Path) {
+			return filepath.Clean(cwd.Path), true
+		}
+		if cwd, ok := session.term.screen.WorkingDirectory(); ok && localDirectoryHost(cwd.Host) && validLocalDirectory(cwd.Path) {
+			return filepath.Clean(cwd.Path), true
+		}
+		return "", false
+	}
+	if !session.hasServer() || session.phase != sshconn.PhaseConnected {
+		return "", false
+	}
+	if dir := session.term.reportedDirectory.Path; validSyncDirectory(dir) {
+		return path.Clean(dir), true
+	}
+	if !session.term.folderIntegrationSeen || session.term.promptStarted {
+		if cwd, ok := session.term.screen.WorkingDirectory(); ok && validSyncDirectory(cwd.Path) {
+			return path.Clean(cwd.Path), true
+		}
+	}
+	return "", false
+}
+
+// canLocateSFTPFromTerminal reports whether the docked file panel can jump to
+// the paired terminal's current working directory right now.
+func (state *State) canLocateSFTPFromTerminal(view *sftpView) bool {
+	if view == nil || view.detached != nil || view.dialog != sftpDialogNone || view.editPath != "" || view.dropping {
+		return false
+	}
+	session, ok := state.sftpSession(view)
+	if !ok {
+		return false
+	}
+	if view.container {
+		// A view inside a container follows the terminal only when the terminal
+		// runs in that same container; entering a container stays the user's
+		// choice.
+		location := sessionContainerLocation(session, view)
+		if location == nil || view.worker == nil || view.busy {
+			return false
+		}
+		_, ok := state.containerTerminalDirectory(session, location)
+		return ok
+	}
+	if view.localOnly {
+		if view.localBusy {
+			return false
+		}
+	} else if view.local || view.worker == nil || view.busy {
+		return false
+	}
+	_, ok = state.terminalDirectoryForLocate(session, view)
+	return ok
+}
+
+// locateSFTPFromTerminal moves the docked file panel to the paired terminal's
+// current directory on demand, even when automatic following is turned off.
+func (state *State) locateSFTPFromTerminal(view *sftpView) {
+	if !state.canLocateSFTPFromTerminal(view) {
+		return
+	}
+	session, ok := state.sftpSession(view)
+	if !ok {
+		return
+	}
+	var dir string
+	if view.container {
+		location := sessionContainerLocation(session, view)
+		dir, ok = state.containerTerminalDirectory(session, location)
+		if !ok {
+			return
+		}
+	} else if dir, ok = state.terminalDirectoryForLocate(session, view); !ok {
+		return
+	}
+	if view.localOnly {
+		_ = state.navigateLocalDirectory(view, dir)
+		return
+	}
+	if path.Clean(view.path) == dir {
+		view.forgetListings()
+		state.refreshSFTPDirectory(view, dir)
+		return
+	}
+	nav := state.beginSFTPNavigation(view, false, dir, sftpNavigationManual, 0)
+	state.openSFTPDirectoryNavigation(view, dir, nav)
+}
+
 // The toolbar targets the displayed remote folder, not a selected child or an
 // unfinished path draft. A fresh read validates even a previously cached path.
 func (state *State) canLocateSFTPTerminal(view *sftpView) bool {
-	if view == nil || view.local || view.localOnly || view.detached != nil || view.worker == nil || view.busy || !validSyncDirectory(view.path) {
+	if view == nil || view.local || view.container || view.localOnly || view.detached != nil || view.worker == nil || view.busy || !validSyncDirectory(view.path) {
 		return false
 	}
 	session, ok := state.sftpSession(view)
@@ -294,7 +520,14 @@ func (state *State) followTerminalDirectory(session *Session) {
 	if !refresh && t.followPath == "" {
 		return
 	}
-	if !session.canBrowseFiles() || session.containerCommand != "" {
+	if !session.canBrowseFiles() {
+		t.followPath = ""
+		return
+	}
+	if session.containerCommand != "" {
+		if t.followPath != "" && !state.sftpFollowOff {
+			state.followContainerTerminalDirectory(session, t.followPath)
+		}
 		t.followPath = ""
 		return
 	}
@@ -316,34 +549,33 @@ func (state *State) followTerminalDirectory(session *Session) {
 		return
 	}
 	docked := session.files
-	window := state.sftpWindows[session.ID]
+	var wsTab *sftpPaneTab
+	if w := state.sftpWorkspace; w != nil && !w.closed {
+		wsTab, _ = w.findOpenTabForSession(session)
+	}
 	dockedCanRefresh := refresh && state.canRefreshDockedSFTPView(session, docked)
-	windowCanRefresh := refresh && window.canRefreshRemote()
+	windowCanRefresh := refresh && wsTab.canRefreshRemoteTab()
 	dockedPrevPath, windowPrevPath := "", ""
 	if dockedCanRefresh {
 		dockedPrevPath = docked.path
 	}
 	if windowCanRefresh {
-		windowPrevPath = window.view.path
+		windowPrevPath = wsTab.view.path
 	}
 	if t.followPath != "" {
 		if state.sftpFollowOff {
 			t.followPath = ""
 		} else if state.followSFTPViews(session, t.followPath) {
-			// Nothing can take the folder yet (a listing, a dialog, an edit is in
-			// the way). Keep the report for the next pump instead of dropping it.
 			t.followPath = ""
 		}
 	}
-	// What was remembered is dropped only when the refresh is issued, so a
-	// view that cannot take it now keeps its cache and its directory tree.
 	if dockedCanRefresh && state.canRefreshDockedSFTPView(session, docked) && docked.path == dockedPrevPath {
 		docked.forgetListings()
 		state.refreshSFTPDirectory(docked, docked.path)
 	}
-	if windowCanRefresh && window.canRefreshRemote() && window.view.path == windowPrevPath {
-		window.view.forgetListings()
-		state.refreshSFTPDirectory(window.view, window.view.path)
+	if windowCanRefresh && wsTab.canRefreshRemoteTab() && wsTab.view.path == windowPrevPath {
+		wsTab.view.forgetListings()
+		state.refreshSFTPDirectory(wsTab.view, wsTab.view.path)
 	}
 }
 
@@ -380,19 +612,16 @@ func (state *State) canRefreshShownLocalFiles(session *Session, view *sftpView) 
 	return true
 }
 
-func (w *sftpWindow) canRefreshRemote() bool {
-	return w != nil && !w.closed && w.connected() && w.view != nil && w.view.worker != nil && w.view.path != "" &&
-		!w.view.busy && !w.view.dropping && !w.listBlocked() && !w.navigationBusy() &&
+func (tab *sftpPaneTab) canRefreshRemoteTab() bool {
+	if tab == nil || tab.closed || tab.isLocal() || !tab.connected() || tab.view == nil || tab.view.worker == nil || tab.view.path == "" {
+		return false
+	}
+	w := tab.owner
+	return w != nil && !w.closed && !tab.view.busy && !tab.view.dropping && !w.localListBlocked() && w.browse.pending == nil &&
 		!w.drag.armed && !w.drag.active && !w.foreign.active &&
-		w.view.editPath == "" && !w.view.pathEditing && !w.view.lfolder.pathEditing && !w.ui.profileQuickOpen
+		tab.view.editPath == "" && !tab.view.pathEditing
 }
 
-// followSFTPViews moves every open file panel for the session to directory: the
-// docked panel and, when the session also has a detached file-transfer window
-// or tab, that window's own view. Both are real panels the user can be looking
-// at, and the detached one was previously never moved at all. It reports
-// whether every panel took the folder now, so a panel that is busy keeps the
-// report for the next pump instead of the other panel's move dropping it.
 func (state *State) followSFTPViews(session *Session, directory string) bool {
 	seq := uint64(0)
 	if session.term != nil {
@@ -400,18 +629,20 @@ func (state *State) followSFTPViews(session *Session, directory string) bool {
 	}
 	followed := false
 	pending := false
-	if view := session.files; view != nil && view.detached == nil {
+	if view := session.files; view != nil && view.detached == nil && !view.container {
 		if state.followSFTPView(session, view, directory, seq) {
 			followed = true
 		} else {
 			pending = true
 		}
 	}
-	if window := state.sftpWindows[session.ID]; window != nil && !window.closed {
-		if state.followSFTPView(session, window.view, directory, seq) {
-			followed = true
-		} else {
-			pending = true
+	if w := state.sftpWorkspace; w != nil && !w.closed {
+		if tab, _ := w.findOpenTabForSession(session); tab != nil && !tab.isLocal() && tab.view != nil {
+			if state.followSFTPView(session, tab.view, directory, seq) {
+				followed = true
+			} else {
+				pending = true
+			}
 		}
 	}
 	return followed && !pending
@@ -425,7 +656,7 @@ func (state *State) followSFTPView(session *Session, view *sftpView, directory s
 	// A detached window keeps its local and remote panes in one view and
 	// view.local names the active one; it can still navigate its remote pane,
 	// so only the docked panel is held back while its local side is shown.
-	if view == nil || view.worker == nil || (view.detached == nil && view.local) {
+	if view == nil || view.container || view.worker == nil || (view.detached == nil && view.local) {
 		return false
 	}
 	// Remember where this panel stood when the report first reached it, so a
@@ -485,8 +716,8 @@ func (state *State) followSFTPView(session *Session, view *sftpView, directory s
 		// sync underneath it keeps the local side in step (and can stop with
 		// its warning when the folder leaves the paired roots). The docked
 		// panel has no such pair and moves directly.
-		if window := view.detached; window != nil {
-			window.startBrowseNavigationHistory(false, directory, sftpNavigationPassive, 0)
+		if window := view.detached; window != nil && view.paneTab != nil {
+			window.startBrowseNavigationForTab(view.paneTab, directory, sftpNavigationPassive, 0)
 		} else {
 			state.openSFTPDirectory(view, directory)
 		}
@@ -511,7 +742,7 @@ func (state *State) followSFTPUserBusy(session *Session, view *sftpView) bool {
 	if window == nil {
 		return false
 	}
-	return window.listBlocked() || window.ui.profileQuickOpen
+	return window.listBlocked()
 }
 
 // followLocalTerminalDirectory moves a local terminal's panel to the folder its

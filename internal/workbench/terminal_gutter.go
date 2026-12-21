@@ -172,6 +172,44 @@ func (state *State) setTerminalGutter(gutter terminalGutter) bool {
 	return true
 }
 
+// toggleTerminalGutterNumbers shows or hides the line numbers in the strip,
+// leaving the timestamps as they were.
+func (state *State) toggleTerminalGutterNumbers() {
+	gutter := gutterOff
+	switch {
+	case state.terminalGutter.numbers() && state.terminalGutter.times():
+		gutter = gutterTime
+	case state.terminalGutter.numbers():
+		gutter = gutterOff
+	case state.terminalGutter.times():
+		gutter = gutterBoth
+	default:
+		gutter = gutterNumbers
+	}
+	if state.setTerminalGutter(gutter) {
+		state.save()
+	}
+}
+
+// toggleTerminalGutterTime shows or hides the timestamps in the strip, leaving
+// the line numbers as they were.
+func (state *State) toggleTerminalGutterTime() {
+	gutter := gutterOff
+	switch {
+	case state.terminalGutter.numbers() && state.terminalGutter.times():
+		gutter = gutterNumbers
+	case state.terminalGutter.times():
+		gutter = gutterOff
+	case state.terminalGutter.numbers():
+		gutter = gutterBoth
+	default:
+		gutter = gutterTime
+	}
+	if state.setTerminalGutter(gutter) {
+		state.save()
+	}
+}
+
 // applyTerminalGutter applies the strip the page's choice already wrote to the
 // terminals that are open and refits them to its width.
 func (state *State) applyTerminalGutter() {
@@ -238,13 +276,24 @@ func rowHasGutterContent(line term.Row) bool {
 // and time of the row that begins it, so rewrapping leaves the strip as it was.
 func (state *State) paintGutter(canvas *gfx.Canvas, entry *rowEntry, t *terminal, geometry terminalGeometry, row int, y float32, number, written gfx.TextStyle) {
 	numbers, heads := t.presentedGutter()
-	if row < 0 || row >= len(heads) || row >= len(numbers) || !heads[row] {
+	var lineNumber uint64
+	if t.commandBlocksActive() {
+		item := t.presentedCommandRow(row)
+		if !item.logicalHead {
+			return
+		}
+		lineNumber = item.logicalNumber
+	} else if t.unwrapActive() && len(numbers) > 0 {
+		index := row - t.unwrapped.fragments[0].source
+		lineNumber = numbers[0] + uint64(t.unwrapped.fragments[index].y) - uint64(t.unwrapped.topY)
+	} else if row < 0 || row >= len(heads) || row >= len(numbers) || !heads[row] {
 		return
+	} else {
+		lineNumber = numbers[row]
 	}
 
 	mode := state.terminalGutter
 	line := t.presentedRow(row)
-	lineNumber := numbers[row]
 	cached := &entry.gutter
 	if cached.mode != mode || cached.number != lineNumber || cached.at != line.Written || (cached.line == "" && cached.written == "") {
 		cached.number, cached.at, cached.mode = lineNumber, line.Written, mode

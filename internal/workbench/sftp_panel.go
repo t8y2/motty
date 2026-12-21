@@ -21,7 +21,10 @@ func (state *State) initializeSFTPPanel(id layoutcore.WorkspaceID, restoring boo
 	}
 	pane, _ := state.deck.Pane(id, state.deck.ActivePane(id))
 	session, capable := state.sessionByIDPointer(uint32(pane.SessionID))
-	capable = capable && session.canBrowseFiles()
+	// A host whose server refused command probes is not auto-opened in a file
+	// channel: opening one may be what a single-channel gateway tears down on.
+	// The user can still open its file panel explicitly.
+	capable = capable && session.canBrowseFiles() && !session.host.ProbesRefused
 	if !capable && context.Kind == layoutcore.ContextNone {
 		return // an empty tab can initialize when a file-capable host is bound
 	}
@@ -35,4 +38,7 @@ func (state *State) initializeSFTPPanel(id layoutcore.WorkspaceID, restoring boo
 		}
 	}
 	_ = state.deck.SetContext(id, context)
+	if id == state.deck.ActiveWorkspace() {
+		state.reconcileWorkspacePanels(state.viewport, sidePanelFiles)
+	}
 }

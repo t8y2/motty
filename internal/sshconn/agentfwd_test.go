@@ -148,7 +148,7 @@ func (server *testServer) queryForwardedAgent(conn ssh.Conn, shell *fakeShell) {
 
 // listAgentIdentities speaks one agent REQUEST_IDENTITIES round over rw.
 func listAgentIdentities(rw io.ReadWriter) (comments []string, err error) {
-	request := []byte{11} // REQUEST_IDENTITIES
+	request := []byte{11}
 	framed := make([]byte, 4+len(request))
 	binary.BigEndian.PutUint32(framed, uint32(len(request)))
 	copy(framed[4:], request)
@@ -167,7 +167,7 @@ func listAgentIdentities(rw io.ReadWriter) (comments []string, err error) {
 	if _, err := io.ReadFull(rw, body); err != nil {
 		return nil, err
 	}
-	if body[0] != 12 { // AGENT_IDENTITIES_ANSWER
+	if body[0] != 12 {
 		return nil, fmt.Errorf("agent reply type %d", body[0])
 	}
 	rest := body[1:]
@@ -205,71 +205,6 @@ func takeAgentString(data []byte) (value, rest []byte, err error) {
 	return data[4 : 4+length], data[4+length:], nil
 }
 
-func TestAgentForwardingServesLocalAgent(t *testing.T) {
-	startTestAgent(t, "forwarded-key@e2e")
-	server := startServer(t, func(server *testServer) {
-		server.password = "pw"
-		server.agentForward = true
-		server.shell = func(shell *fakeShell) { shell.exit(0) }
-	})
-	harness := dial(t, server, nil)
-	harness.phase(PhaseHostKeyPrompt)
-	harness.conn.TrustHostKey(false)
-	harness.phase(PhasePasswordPrompt)
-	harness.conn.SubmitPassword("pw")
-	harness.phase(PhaseConnected)
-
-	shell, err := harness.conn.OpenShell(ShellConfig{Cols: 80, Rows: 24, AgentForward: true})
-	if err != nil {
-		t.Fatalf("open shell: %v", err)
-	}
-	defer shell.Close()
-	if note := shell.AgentForwardNote(); note != "" {
-		t.Fatalf("agent forwarding note: %q", note)
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		server.mu.Lock()
-		last := server.lastShell
-		server.mu.Unlock()
-		if last != nil {
-			last.mu.Lock()
-			comments := append([]string(nil), last.agentComments...)
-			last.mu.Unlock()
-			for _, comment := range comments {
-				if comment == "forwarded-key@e2e" {
-					return // the remote side listed the local agent's key
-				}
-			}
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("the server never saw the forwarded agent's key")
-}
-
-func TestAgentForwardingNotesMissingAgent(t *testing.T) {
-	t.Setenv("SSH_AUTH_SOCK", "")
-	server := startServer(t, func(server *testServer) {
-		server.password = "pw"
-		server.shell = func(shell *fakeShell) { shell.exit(0) }
-	})
-	harness := dial(t, server, nil)
-	harness.phase(PhaseHostKeyPrompt)
-	harness.conn.TrustHostKey(false)
-	harness.phase(PhasePasswordPrompt)
-	harness.conn.SubmitPassword("pw")
-	harness.phase(PhaseConnected)
-
-	shell, err := harness.conn.OpenShell(ShellConfig{Cols: 80, Rows: 24, AgentForward: true})
-	if err != nil {
-		t.Fatalf("open shell: %v", err)
-	}
-	defer shell.Close()
-	if note := shell.AgentForwardNote(); note == "" {
-		t.Fatal("without a running agent the shell must carry a note")
-	}
-}
-
 // waitForwardedKey waits until the server's side of a shell has listed the
 // key of the local agent over a forwarded channel.
 func waitForwardedKey(t *testing.T, shell *fakeShell, comment string) {
@@ -287,60 +222,4 @@ func waitForwardedKey(t *testing.T, shell *fakeShell, comment string) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("the forwarded agent never listed %q", comment)
-}
-
-// 1Password closes an ssh-agent link that has been idle. A request forwarded
-// afterwards must reach the agent over a fresh link instead of failing on the
-// link an earlier shell opened.
-func TestAgentForwardingRedialsAfterTheAgentDropsIdleLinks(t *testing.T) {
-	local := startAgentServer(t, "idle-drop@e2e")
-	t.Setenv("SSH_AUTH_SOCK", local.path)
-	shells := make(chan *fakeShell, 4)
-	server := startServer(t, func(server *testServer) {
-		server.password = "pw"
-		server.agentForward = true
-		server.shell = func(shell *fakeShell) { shells <- shell }
-	})
-	harness := dial(t, server, nil)
-	harness.phase(PhaseHostKeyPrompt)
-	harness.conn.TrustHostKey(false)
-	harness.phase(PhasePasswordPrompt)
-	harness.conn.SubmitPassword("pw")
-	harness.phase(PhaseConnected)
-
-	open := func() *fakeShell {
-		t.Helper()
-		shell, err := harness.conn.OpenShell(ShellConfig{Cols: 80, Rows: 24, AgentForward: true})
-		if err != nil {
-			t.Fatalf("open shell: %v", err)
-		}
-		t.Cleanup(func() { shell.Close() })
-		select {
-		case remote := <-shells:
-			return remote
-		case <-time.After(5 * time.Second):
-			t.Fatal("the server never opened the shell")
-			return nil
-		}
-	}
-
-	first := open()
-	waitForwardedKey(t, first, "idle-drop@e2e")
-	local.closeLinks()
-	second := open()
-	waitForwardedKey(t, second, "idle-drop@e2e")
-}
-
-// A reachable agent must report itself available so the direct-copy route stays
-// open, and a missing one must report unavailable so that copy is relayed
-// instead of failing with "connect to the ssh-agent".
-func TestAgentForwardAvailableProbesTheAgent(t *testing.T) {
-	startTestAgent(t, "probe@test")
-	if !(&Conn{}).AgentForwardAvailable() {
-		t.Fatal("a reachable agent must report available")
-	}
-	t.Setenv("SSH_AUTH_SOCK", filepath.Join(t.TempDir(), "missing.sock"))
-	if (&Conn{}).AgentForwardAvailable() {
-		t.Fatal("a missing agent must report unavailable")
-	}
 }

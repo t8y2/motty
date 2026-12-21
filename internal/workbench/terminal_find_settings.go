@@ -133,7 +133,7 @@ func (state *State) applyFindPreferences(p terminalFindPreferences) {
 		find := &session.term.find
 		find.start = p.Origin
 		find.active = -1
-		find.refresh(session.term.screen, state.messages, true)
+		find.refresh(session.term, state.messages, true)
 	}
 }
 
@@ -375,7 +375,7 @@ func (state *State) paintTerminalFindSettingsGroup(page *settingsPage) {
 		}{
 			{findPreferenceForeground, m.Foreground, 104, hitFindForeground},
 			{findPreferenceBackground, m.Background, 104, hitFindBackground},
-			{findPreferenceOpacity, m.Opacity, 182, hitFindSettingsOpacity},
+			{findPreferenceOpacity, m.Opacity, 182, gfx.ID{}},
 			{findPreferenceOrigin, m.Origin, 192, hitFindSettingsOrigin},
 		} {
 			page.lineFor(setting.id, setting.label, "", setting.width, func() {
@@ -383,6 +383,6 @@ func (state *State) paintTerminalFindSettingsGroup(page *settingsPage) {
 			})
 		}
 		page.lineWith(m.Preview, "", 192, func() { state.declareFindPreview() })
-		page.actionRow(m.Title, "", false, components.ButtonAction{ID: hitFindSettingsReset, Label: m.Reset, Variant: components.ButtonOutline})
+		page.actionRow(m.Title, "", false, components.ButtonAction{ID: hitFindSettingsReset, Label: m.Reset, Variant: components.ButtonDefault})
 	})
 }

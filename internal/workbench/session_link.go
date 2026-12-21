@@ -135,7 +135,7 @@ func (state *State) declareSessionLinkDialog() {
 	})
 	dialog.Footer(func() {
 		state.dialogActionFooter(components.ButtonAction{ID: hitSessionLinkCancel, Label: messages.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitSessionLinkConfirm, Label: confirm, Variant: components.ButtonDestructive},
+			components.ButtonAction{ID: hitSessionLinkConfirm, Label: confirm, Variant: components.ButtonDanger},
 		)
 	})
 }
@@ -175,7 +175,7 @@ func (state *State) disconnect(session *Session) {
 	}
 	if session.term.told < toldEnded {
 		state.tell(session, toldEnded, sshconn.Status{Phase: sshconn.PhaseClosed})
-		if session.containerCommand == "" {
+		if session.redialable() {
 			session.term.say(sgrMuted, state.reconnectHint())
 		}
 	}

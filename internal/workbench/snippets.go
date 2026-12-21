@@ -20,8 +20,9 @@ import (
 // are managed on their own page of the sidebar.
 
 type snippet struct {
-	Name    string
-	Command string
+	recordID string
+	Name     string
+	Command  string
 	// Group names the group the snippet is listed under; "" is none.
 	Group string
 	// Run presses Enter after sending, so the command runs at once.
@@ -31,8 +32,8 @@ type snippet struct {
 	// choice does; Run then decides only the last line. Without it the lines go
 	// as one paste.
 	Lines bool
-	// Shortcut sends the snippet from the terminal; the zero chord is none. It is
-	// kept on this device only: the modifier that is free differs by platform.
+	// Shortcut sends the snippet from the terminal; the zero chord is none. It
+	// travels with the snippet, its primary modifier read per platform.
 	Shortcut keymap.Chord
 	// Icon is the glyph the page lists the snippet with; the zero value is the
 	// automatic command glyph every snippet had before icons could be chosen.
@@ -63,9 +64,12 @@ const (
 var snippetsHits = tree.Feature("snippets")
 
 var (
-	hitSnippetAdd    = tree.ID(snippetsHits, "snippet-add")
-	hitSnippetSend   = tree.ID(snippetsHits, "snippet-send")
-	hitSnippetRemove = tree.ID(snippetsHits, "snippet-remove")
+	hitSnippetAdd      = tree.ID(snippetsHits, "snippet-add")
+	hitSnippetTransfer = tree.ID(snippetsHits, "snippet-transfer")
+	hitSnippetImport   = tree.ID(snippetsHits, "snippet-import")
+	hitSnippetExport   = tree.ID(snippetsHits, "snippet-export")
+	hitSnippetSend     = tree.ID(snippetsHits, "snippet-send")
+	hitSnippetRemove   = tree.ID(snippetsHits, "snippet-remove")
 	// The delete confirmation's buttons.
 	hitSnippetDeleteDismiss = tree.ID(snippetsHits, "snippet-delete-dismiss")
 	hitSnippetDeleteClose   = tree.ID(snippetsHits, "snippet-delete-close")
@@ -84,6 +88,7 @@ var (
 	hitSnippetFolderMenuDismiss  = tree.ID(snippetsHits, "snippet-folder-menu-dismiss")
 	hitSnippetFolderMenuAdd      = tree.ID(snippetsHits, "snippet-folder-menu-add")
 	hitSnippetFolderMenuNewChild = tree.ID(snippetsHits, "snippet-folder-menu-new-child")
+	hitSnippetFolderMenuMove     = tree.ID(snippetsHits, "snippet-folder-menu-move")
 	hitSnippetFolderMenuRename   = tree.ID(snippetsHits, "snippet-folder-menu-rename")
 	hitSnippetFolderMenuDelete   = tree.ID(snippetsHits, "snippet-folder-menu-delete")
 	hitSnippetBlankMenuDismiss   = tree.ID(snippetsHits, "snippet-blank-menu-dismiss")
@@ -168,6 +173,7 @@ type snippetsUI struct {
 	drawInlineFields    func(*ui.DrawContext)
 	folderMenu          snippetFolderMenu
 	blankMenu           snippetBlankMenu
+	transferMenu        bool
 
 	// Inline editor state on the Snippets page.
 	inline snippetInlineEditor
@@ -187,9 +193,11 @@ type snippetTreeEntry struct {
 
 // snippetFolderMenu is the context menu for a folder row in the Snippets tree.
 type snippetFolderMenu struct {
-	open  bool
-	group string
-	at    gfx.Point
+	canMove    bool
+	fromPicker bool
+	open       bool
+	group      string
+	at         gfx.Point
 }
 
 // snippetBlankMenu is the context menu opened by right-clicking the blank area
@@ -244,6 +252,7 @@ type snippetInlineEditor struct {
 	saveTimer      *time.Timer
 	saveDelay      time.Duration
 	saveSeq        uint64
+	focusName      bool
 	lastFocus      gfx.ID
 }
 
@@ -339,7 +348,7 @@ func (state *State) snippetNamed(chord keymap.Chord) string {
 // chordOwner says what already uses a chord: a built-in action, or a snippet
 // other than the one at skip. It is "" when the chord is free.
 func (state *State) chordOwner(chord keymap.Chord, skip int) string {
-	if state.globalToggleShortcut.Valid() && chord == state.globalToggleShortcut {
+	if state.globalToggleChoice.Valid() && chord == state.globalToggleChoice {
 		return state.messages.ShortcutGlobalToggle
 	}
 	if action := state.shortcuts.actionFor(chord); action != shortcutNone {
@@ -356,7 +365,7 @@ func (state *State) chordOwner(chord keymap.Chord, skip int) string {
 func (state *State) dropSnippetChordsTaken() {
 	for index := range state.snippets.list {
 		if chord := state.snippets.list[index].Shortcut; state.shortcuts.actionFor(chord) != shortcutNone ||
-			(state.globalToggleShortcut.Valid() && chord == state.globalToggleShortcut) {
+			(state.globalToggleChoice.Valid() && chord == state.globalToggleChoice) {
 			state.snippets.list[index].Shortcut = keymap.Chord{}
 		}
 	}
@@ -396,8 +405,12 @@ func (state *State) clickSnippetDeleteDialog(id gfx.ID) {
 	case hitSnippetDeleteConfirm:
 		index := state.snippets.deleting - 1
 		state.snippets.deleting = 0
+		returnToPicker := state.commandPalette.returnToPicker
 		state.closeModal()
 		state.deleteSnippet(index)
+		if returnToPicker {
+			state.rebuildCommandPalette()
+		}
 	}
 }
 
@@ -420,13 +433,17 @@ func (state *State) moveSnippet(index, direction int) bool {
 	if target < 0 {
 		return false
 	}
+	state.swapSnippetOrder(index, target)
+	return true
+}
+
+func (state *State) swapSnippetOrder(index, target int) {
 	form := &state.snippets
 	form.list[index], form.list[target] = form.list[target], form.list[index]
 	form.selected = target
 	form.resetSnippetPreview()
 	state.refreshSnippets()
 	state.save()
-	return true
 }
 
 // sendSnippet types a snippet into the active terminal, and into the other panes
@@ -445,7 +462,7 @@ func (state *State) sendSnippet(index int) bool {
 func (state *State) sendResolvedSnippet(entry snippet, command string, session *Session) bool {
 	m := state.messages.Tools
 	if entry.Lines && strings.Contains(command, "\n") {
-		if !state.startPasteQueue(session, splitPasteLines(command), entry.Run, pasteLineGap) {
+		if !state.startPasteQueue(session, splitPasteLines(command), pasteOptions{submitLast: entry.Run, gap: pasteLineGap}) {
 			state.showActionWarning(m.SnippetsTitle, m.StatusSnippetNotConnected)
 			return false
 		}
@@ -503,7 +520,7 @@ func (state *State) sendSnippetFromPage(index int, at gfx.Point) {
 	case terminals == 1:
 		state.sendSnippetPicked(index, only)
 	default:
-		state.snippetMenu = snippetMenu{open: true, pick: true, index: index, name: state.snippets.list[index].Name, at: at}
+		state.snippetMenu = snippetMenu{open: true, pick: true, index: index, recordID: state.snippets.list[index].recordID, at: at}
 	}
 }
 
@@ -558,7 +575,7 @@ func (state *State) declareSnippetDeleteDialog() {
 	})
 	dialog.Footer(func() {
 		state.dialogActionFooter(components.ButtonAction{ID: hitSnippetDeleteCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitSnippetDeleteConfirm, Label: m.SnippetDeleteConfirm, Variant: components.ButtonDestructive},
+			components.ButtonAction{ID: hitSnippetDeleteConfirm, Label: m.SnippetDeleteConfirm, Variant: components.ButtonDanger},
 		)
 	})
 }

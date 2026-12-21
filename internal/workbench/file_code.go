@@ -209,7 +209,7 @@ func (d *fileDocument) paintCodeEditor(canvas *gfx.Canvas, theme gfx.Theme, boun
 	d.ui.caret.Rest()
 	snapshot := components.CodeEditorSnapshot{
 		ID: hitDocumentInput, Label: m.Title, Value: value, Placeholder: m.ChooseEncoding,
-		ReadOnly: d.busy || !d.ready, Focused: focused, ShowCaret: focused && selection.Start == selection.End,
+		ReadOnly: d.busy || !d.ready, Focused: focused, ShowCaret: focused && selection.Start == selection.End && !d.busy,
 		SelectionStart: start, SelectionEnd: end, Caret: caret,
 		CaretColor: d.owner.pal.cursor,
 		FontSize:   d.owner.terminalFontSize, MonoFace: d.owner.terminalFontFace, TabWidth: d.edit.options.TabWidth,

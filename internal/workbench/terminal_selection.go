@@ -4,6 +4,7 @@ import (
 	"math"
 	"runtime"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/vivaui/viva/gfx"
@@ -295,7 +296,7 @@ func (state *State) selectAllTerminal(session *Session) bool {
 	}
 	if state.terminalCopyOnSelect {
 		selection := &session.term.selection
-		text := selection.text(session.term.screen)
+		text := selection.visibleText(session.term)
 		if err := state.options.SetClipboardText(text); err != nil {
 			state.showActionFailure(state.messages.MenuCopy, err, state.messages.ActionFeedback.ClipboardFailed)
 		} else {
@@ -313,7 +314,7 @@ func (state *State) publishTerminalPrimary(terminal *terminal) {
 		return
 	}
 	if terminal.selection.selected {
-		if value := terminal.selection.text(terminal.screen); value != "" {
+		if value := terminal.selection.visibleText(terminal); value != "" {
 			if err := state.options.SetPrimarySelection(value); err == nil {
 				*state.primaryOwnerRef() = terminalPrimaryOwner{terminal: terminal}
 			}
@@ -369,6 +370,91 @@ func (selection terminalSelection) text(screen *term.Terminal) string {
 	return screen.SelectedRange(selection.anchor, selection.focus)
 }
 
+// visibleText returns the ordinary selected range minus rows hidden by folded
+// command output. Splitting at hidden rows keeps the terminal's own tab,
+// wide-cell and soft-wrap extraction inside each visible run.
+func (selection terminalSelection) visibleText(t *terminal) string {
+	if t == nil {
+		return ""
+	}
+	if !t.commandBlocksActive() || len(t.commandView.collapsed) == 0 {
+		return selection.text(t.screen)
+	}
+	_, rowCount := t.screen.Size()
+	rows := t.commandLayout(rowCount)
+	if len(rows.hidden) == 0 {
+		return selection.text(t.screen)
+	}
+	start, end := selection.anchor, selection.focus
+	if selection.block {
+		if start.Line > end.Line {
+			start.Line, end.Line = end.Line, start.Line
+		}
+		if start.Column > end.Column {
+			start.Column, end.Column = end.Column, start.Column
+		}
+	} else if start.Line > end.Line || (start.Line == end.Line && start.Column > end.Column) {
+		start, end = end, start
+	}
+	base, ok := t.screen.RetainedFrom()
+	if !ok {
+		return ""
+	}
+	from, to := start.Line-base, end.Line-base
+	type visibleRange struct{ first, last int }
+	var ranges []visibleRange
+	cursor := int(from)
+	for _, hidden := range rows.hidden {
+		if hidden.to <= cursor {
+			continue
+		}
+		if hidden.from > int(to) {
+			break
+		}
+		if hidden.from > cursor {
+			ranges = append(ranges, visibleRange{first: cursor, last: min(hidden.from-1, int(to))})
+		}
+		cursor = max(cursor, hidden.to)
+		if cursor > int(to) {
+			break
+		}
+	}
+	if cursor <= int(to) {
+		ranges = append(ranges, visibleRange{first: cursor, last: int(to)})
+	}
+	cols, _ := t.screen.Size()
+	var parts []string
+	for _, span := range ranges {
+		first := max(span.first, int(from))
+		last := min(span.last, int(to))
+		if last < first || last < 0 || first > int(to) {
+			continue
+		}
+		pointStart := term.Point{Line: base + uint64(first), Column: 0}
+		pointEnd := term.Point{Line: base + uint64(last), Column: cols - 1}
+		if selection.block {
+			pointStart.Column, pointEnd.Column = start.Column, end.Column
+		} else {
+			if first == int(from) {
+				pointStart.Column = start.Column
+			}
+			if last == int(to) {
+				pointEnd.Column = end.Column
+			}
+		}
+		text := ""
+		if selection.block {
+			text = t.screen.BlockRange(pointStart, pointEnd)
+		} else {
+			text = t.screen.SelectedRange(pointStart, pointEnd)
+		}
+		if text != "" {
+			parts = append(parts, text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
 // terminalSelectionMatches finds the completed selection in the visible pane.
 func terminalSelectionMatches(t *terminal) []term.SearchMatch {
 	selection := t.selection
@@ -388,12 +474,12 @@ func terminalSelectionMatches(t *terminal) []term.SearchMatch {
 		text: terminalSelectionTextKey{
 			anchor: selection.anchor, focus: selection.focus, block: selection.block, bufferVersion: t.screen.BufferVersion(),
 		},
-		viewOffset: t.screen.ViewOffset(),
+		viewOffset: t.screen.ViewOffset(), commandGeneration: t.commandView.generation,
 	}
 	if key != t.selectionMatchKey {
 		var query string
 		if selection.block {
-			query = selection.text(t.screen)
+			query = selection.visibleText(t)
 		} else {
 			query = t.screen.SelectedDisplayRange(selection.anchor, selection.focus)
 		}
@@ -404,7 +490,7 @@ func terminalSelectionMatches(t *terminal) []term.SearchMatch {
 }
 
 func (t *terminal) selectedRowBounds(geometry terminalGeometry, row, cols int, cellWidth, cellHeight float32) gfx.Rect {
-	from, to, ok := t.selection.span(t.screen.LineNumber(row), t.presentedRow(row), cols)
+	from, to, ok := t.selection.span(t.presentedLineNumber(row), t.presentedRow(row), cols)
 	if !ok {
 		return gfx.Rect{}
 	}
@@ -422,11 +508,15 @@ type terminalSelectionTextKey struct {
 }
 
 type terminalSelectionMatchKey struct {
-	text       terminalSelectionTextKey
-	viewOffset int
+	text              terminalSelectionTextKey
+	viewOffset        int
+	commandGeneration uint64
 }
 
 type terminalSelectionKey struct {
+	unwrapped             bool
+	offset                int
+	commandGeneration     uint64
 	text                  terminalSelectionTextKey
 	viewOffset            int
 	geometry              terminalGeometry
@@ -443,6 +533,8 @@ func (t *terminal) accessibleSelection(geometry terminalGeometry, cellWidth, cel
 		return nil
 	}
 	key := terminalSelectionKey{
+		unwrapped: t.unwrapActive(), offset: t.unwrapped.offset,
+		commandGeneration: t.commandView.generation,
 		text: terminalSelectionTextKey{
 			anchor: t.selection.anchor, focus: t.selection.focus, block: t.selection.block, bufferVersion: t.screen.BufferVersion(),
 		},
@@ -455,11 +547,18 @@ func (t *terminal) accessibleSelection(geometry terminalGeometry, cellWidth, cel
 	if t.selectionSnapshot != nil && key.text == t.selectionSnapshotKey.text {
 		selection.Text = t.selectionSnapshot.Text
 	} else {
-		selection.Text = t.selection.text(t.screen)
+		selection.Text = t.selection.visibleText(t)
 	}
 	cols, rows := t.screen.Size()
-	for row := range rows {
-		if bounds := t.selectedRowBounds(geometry, row, cols, cellWidth, cellHeight); bounds.Width > 0 {
+	if t.unwrapActive() {
+		t.layoutUnwrapped(cols, rows, t.screen.Cursor())
+		rows = len(t.unwrapped.fragments)
+		geometry.area.X, geometry.area.Width = geometry.left, float32(cols)*cellWidth
+	}
+	for i := range rows {
+		f := t.fragment(i)
+		g := t.fragmentGeometry(geometry, f, cellWidth, cellHeight)
+		if bounds := t.selectedRowBounds(g, f.source, cols, cellWidth, cellHeight); bounds.Width > 0 {
 			selection.Bounds = append(selection.Bounds, bounds)
 		}
 	}
@@ -516,7 +615,7 @@ func (state *State) pasteFromRightClick(session *Session) gfx.EventResult {
 	selection := &terminal.selection
 	state.terminalMenu.open = false
 	if selection.selected {
-		text := selection.text(terminal.screen)
+		text := selection.visibleText(terminal)
 		if !state.terminalCopyOnSelect || text != selection.copied {
 			if err := state.options.SetClipboardText(text); err != nil {
 				state.status = err.Error()
@@ -534,22 +633,60 @@ func (state *State) pasteFromRightClick(session *Session) gfx.EventResult {
 
 func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gfx.EventResult {
 	terminal := session.term
+	if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonPrimary {
+		if block := state.commandFoldAt(session, event.X, event.Y); block != 0 {
+			if state.toggleCommandBlock(session, block) {
+				terminal.links.clear()
+				return gfx.EventResult{Handled: true, Repaint: true}
+			}
+		}
+	}
 	terminal.screen.SetWordSeparators(state.terminalWordSeparators)
 	selection := &terminal.selection
 	position := state.terminalPositionAt(session, event.X, event.Y)
-	// "Right-click to paste" is a terminal action, so its press is taken before
-	// mouse reporting. A program that tracks the mouse (vim, tmux) would
-	// otherwise receive the right button and the setting would do nothing there,
-	// though it pastes in a program that leaves the mouse to the terminal. Shift
-	// still hands the press back, so the menu is one modifier away either way.
+	adjusted := position
+	if row := terminal.screen.Row(adjusted.Row); adjusted.Column < len(row.Cells) &&
+		row.Cells[adjusted.Column].Attr&term.WideTail != 0 && adjusted.Column > 0 {
+		adjusted.Column--
+	}
+	linkPosition := terminalLinkPosition(terminal.screen, adjusted)
+	mouseFree := terminal.screen.Modes().Mouse == term.MouseOff
+	linkShortcut := terminalLinkShortcut(event.Modifiers)
+	// A program that tracks the mouse owns every click on the grid except the
+	// platform's link shortcut: Cmd/Ctrl+click on a link stays the terminal's,
+	// while the program keeps the plain clicks and drags its own interface
+	// needs. Plain-click links are a convenience only while the program leaves
+	// the mouse to the terminal.
+	linksEnabled := linkShortcut || mouseFree && state.terminalLinkOpens(event.Modifiers)
+	pressChanged := false
+	if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonPrimary &&
+		!mouseFree && linkShortcut && event.ClickCount <= 1 {
+		pressChanged = terminal.links.press(terminal.screen, linkPosition)
+		if terminal.links.pressing {
+			state.terminalMenu.open = false
+			return gfx.EventResult{Handled: true, Repaint: pressChanged}
+		}
+	}
+	// The mouse belongs to a program that asked for it. A program that tracks
+	// the mouse (herdr, vim, tmux) receives the press first, the right button
+	// included, so its own right-click menu still opens: the terminal's
+	// "Right-click to paste" is a convenience only for a program that leaves
+	// the mouse to the terminal, handled below. Shift keeps the terminal's own
+	// menu one press away in both cases.
+	if result, handled := state.terminalMousePointer(session, event, position, linkPosition); handled {
+		if event.Kind != gfx.PointerMove {
+			pressChanged = terminal.links.clear() || pressChanged
+		}
+		result.Repaint = pressChanged || result.Repaint
+		return result
+	}
+	// The program left the mouse to the terminal, so this right-click is the
+	// terminal's own action: paste (copying a selection first, following
+	// copy-on-select) when the user chose that.
 	if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonSecondary &&
 		state.terminalRightClickPaste && event.Modifiers&gfx.ModifierShift == 0 {
 		terminal.links.clear()
 		return state.pasteFromRightClick(session)
-	}
-	if result, handled := state.terminalMousePointer(session, event, position); handled {
-		result.Repaint = terminal.links.clear() || result.Repaint
-		return result
 	}
 	previous := *selection
 	defer func() {
@@ -558,12 +695,13 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 			state.publishTerminalPrimary(terminal)
 		}
 	}()
-	row := terminal.screen.Row(position.Row)
-	if position.Column < len(row.Cells) && row.Cells[position.Column].Attr&term.WideTail != 0 && position.Column > 0 {
-		position.Column--
-	}
-	linkPosition := terminalLinkPosition(terminal.screen, position)
-	linksEnabled := terminal.screen.Modes().Mouse == term.MouseOff && state.terminalLinkOpens(event.Modifiers)
+	position = adjusted
+	// The hover underline and hand pointer show over a link without the
+	// shortcut modifier, so a link says it can be followed before the user
+	// knows to hold Cmd/Ctrl, and they stay when a program tracks the mouse:
+	// the shortcut click below remains the terminal's. Shift is the terminal's
+	// selection modifier and never marks a link.
+	linkHover := event.Modifiers&gfx.ModifierShift == 0
 	switch event.Kind {
 	case gfx.PointerDown:
 		if event.Button == gfx.PointerButtonMiddle {
@@ -580,9 +718,9 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 		if event.Button == gfx.PointerButtonSecondary {
-			// The paste/copy action already ran before mouse reporting; what
-			// reaches here is a Shift+right-click, or the setting turned off with
-			// a program that leaves the mouse to the terminal: both open the menu.
+			// What reaches here is a Shift+right-click, or the setting off with a
+			// program that leaves the mouse to the terminal: the menu is the
+			// terminal's own.
 			state.openTerminalMenu(session)
 			state.offerActionsAt(session, position)
 			return gfx.EventResult{Handled: true, Repaint: true}
@@ -603,7 +741,7 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 			selection.beginUnit(terminal.screen, terminal.screen.PointAt(position), unit)
 			result := gfx.EventResult{Handled: true, Repaint: true}
 			if state.terminalCopyOnSelect {
-				result.ClipboardText = selection.text(terminal.screen)
+				result.ClipboardText = selection.visibleText(terminal)
 				selection.copied = result.ClipboardText
 			}
 			return result
@@ -621,6 +759,7 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 		// rectangle and the drag that continues it keeps the same mode; a press
 		// that never moves is still a click, links included.
 		if chord := terminalBlockModifiers(); event.Modifiers&chord == chord {
+			state.expandTerminalCommands(terminal)
 			if linksEnabled && event.Button == gfx.PointerButtonPrimary {
 				linkChanged = terminal.links.press(terminal.screen, linkPosition) || linkChanged
 			}
@@ -632,7 +771,7 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 		return gfx.EventResult{Handled: true, Repaint: selection.begin(terminal.screen.PointAt(position)) || linkChanged}
 	case gfx.PointerMove:
 		if !selection.dragging || !event.Captured {
-			if !linksEnabled {
+			if !linkHover {
 				return gfx.EventResult{Repaint: terminal.links.clear()}
 			}
 			changed := terminal.links.hover(terminal.screen, linkPosition)
@@ -696,7 +835,7 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 		// Finishing a selection can show matches even when its bounds did not move.
 		result := gfx.EventResult{Handled: true, Repaint: changed || selection.selected}
 		if state.terminalCopyOnSelect && selection.selected {
-			result.ClipboardText = selection.text(terminal.screen)
+			result.ClipboardText = selection.visibleText(terminal)
 			selection.copied = result.ClipboardText
 		}
 		return result
@@ -712,13 +851,21 @@ func (state *State) armSelectionScroll(session *Session, event gfx.PointerEvent,
 	selection := &session.term.selection
 	geometry := state.terminalWindowLayout(session.ID)
 	_, rows := session.term.screen.Size()
+	scrollback, offset := session.term.screen.Scrollback(), session.term.screen.ViewOffset()
+	if session.term.commandBlocksActive() {
+		_, rows = session.term.presentedSize()
+		scrollback, offset = session.term.presentedScrollback(), session.term.presentedViewOffset()
+	}
 	bottom := geometry.top + float32(rows)*state.cellHeight
+	if session.term.unwrapActive() && state.cellWidth > 0 {
+		column = min(geometry.cols-1, max(0, int((event.X-geometry.left)/state.cellWidth)))
+	}
 	edge := selectionEdge{column: column, last: selection.edge.last, stepped: selection.edge.stepped}
 	var distance float32
 	switch {
-	case event.Y < geometry.top && session.term.screen.ViewOffset() < session.term.screen.Scrollback():
+	case event.Y < geometry.top && offset < scrollback:
 		edge.direction, distance = 1, geometry.top-event.Y
-	case event.Y >= bottom && session.term.screen.ViewOffset() > 0:
+	case event.Y >= bottom && offset > 0:
 		edge.direction, distance = -1, event.Y-bottom
 	default:
 		selection.edge = selectionEdge{}
@@ -753,34 +900,53 @@ func (state *State) stepSelectionScroll(terminal *terminal, now time.Duration) {
 		steps = min(int(elapsed/selectionScrollInterval), selectionScrollMaxSteps)
 		next = edge.last + time.Duration(steps)*selectionScrollInterval
 	}
-	if !terminal.screen.Scroll(edge.direction * edge.lines * steps) {
+	if !terminal.scrollLines(edge.direction * edge.lines * steps) {
 		selection.edge = selectionEdge{}
 		return
 	}
 	row := 0
 	if edge.direction < 0 {
 		_, rows := terminal.screen.Size()
+		if terminal.commandBlocksActive() {
+			_, rows = terminal.presentedSize()
+		}
 		row = rows - 1
 	}
 	selection.edge.last, selection.edge.stepped = next, true
-	if selection.extendUnit(terminal.screen, terminal.screen.PointAt(term.Position{Row: row, Column: edge.column})) {
+	position := term.Position{Row: row, Column: edge.column}
+	if terminal.unwrapActive() && terminal.sync == nil {
+		cols, rows := terminal.screen.Size()
+		terminal.layoutUnwrapped(cols, rows, terminal.screen.Cursor())
+		position = terminal.unwrapped.position(edge.column, row)
+	}
+	point := terminal.pointAtPresented(position.Row, position.Column)
+	if terminal.unwrapActive() && terminal.sync == nil {
+		point = terminal.screen.PointAt(position)
+	}
+	if selection.extendUnit(terminal.screen, point) {
 		state.publishTerminalPrimary(terminal)
 	}
 }
 
 // pointerCursor is the pointer over the grid. It is text the user selects, so
-// the I-beam, as over any terminal; a program that asked for mouse reports
-// (a multiplexer, a full-screen interface) owns the clicks and the pointer
-// over it is the default arrow. A part painted over the control (the
-// scrollbar, the accept-suggestion badge) declares its own.
+// the I-beam, as over any terminal; a link under the pointer is the hand, as a
+// link is everywhere else on the desktop, even while a program owns the mouse
+// because the shortcut click on it is still the terminal's; a program that
+// asked for mouse reports (a multiplexer, a full-screen interface) owns the
+// other clicks and the pointer over its interface is the default arrow. A part
+// painted over the control (the scrollbar, the accept-suggestion badge)
+// declares its own.
 func (terminal *terminal) pointerCursor() gfx.PointerCursor {
+	if _, ok := terminal.links.hoveredLink(terminal.screen); ok {
+		return gfx.PointerCursorHand
+	}
 	if terminal.screen.Modes().Mouse != term.MouseOff {
 		return gfx.PointerCursorDefault
 	}
 	return gfx.PointerCursorText
 }
 
-func (state *State) terminalMousePointer(session *Session, event gfx.PointerEvent, position term.Position) (gfx.EventResult, bool) {
+func (state *State) terminalMousePointer(session *Session, event gfx.PointerEvent, position term.Position, linkPosition term.BufferPosition) (gfx.EventResult, bool) {
 	terminal := session.term
 	if terminal.selection.dragging {
 		return gfx.EventResult{}, false
@@ -806,12 +972,24 @@ func (state *State) terminalMousePointer(session *Session, event gfx.PointerEven
 	case gfx.PointerMove:
 		button := terminal.mouseButton
 		if button == term.MouseButtonNone {
+			// A link press belongs to the terminal until its release, so the
+			// motion only moves the link hover and is not reported as a drag.
+			if terminal.links.pressing {
+				return gfx.EventResult{}, false
+			}
 			if modes.Mouse != term.MouseAny || event.Modifiers&gfx.ModifierShift != 0 {
 				return gfx.EventResult{}, false
 			}
 		}
+		// With any-motion reporting the terminal forwards the move; the link
+		// hover is still read from the cell under the pointer, so the underline
+		// and hand show over a link the shortcut click can follow.
+		hoverChanged := false
+		if button == term.MouseButtonNone {
+			hoverChanged = terminal.links.hover(terminal.screen, linkPosition)
+		}
 		if terminal.mousePositionValid && terminal.mousePosition == position {
-			return gfx.EventResult{Handled: true}, true
+			return gfx.EventResult{Handled: true, Repaint: hoverChanged}, true
 		}
 		terminal.mousePosition = position
 		terminal.mousePositionValid = true
@@ -819,7 +997,7 @@ func (state *State) terminalMousePointer(session *Session, event gfx.PointerEven
 			Kind: term.MouseMotion, Button: button, Modifiers: terminalMouseModifiers(event.Modifiers),
 			Column: position.Column, Row: position.Row,
 		})
-		return gfx.EventResult{Handled: true, Repaint: repaint}, true
+		return gfx.EventResult{Handled: true, Repaint: hoverChanged || repaint}, true
 	case gfx.PointerUp:
 		button := terminal.mouseButton
 		if button == term.MouseButtonNone {
@@ -856,7 +1034,7 @@ func (terminal *terminal) sendMouse(event term.MouseEvent) bool {
 	if !ok {
 		return false
 	}
-	repaint := terminal.selection.selected || terminal.screen.ViewOffset() > 0
+	repaint := terminal.selection.selected || terminal.scrolledBack()
 	terminal.send(report)
 	return repaint
 }
@@ -907,8 +1085,13 @@ func (state *State) terminalPositionAt(session *Session, x, y float32) term.Posi
 	if state.cellHeight > 0 {
 		row = int(math.Floor(float64((y - geometry.top) / state.cellHeight)))
 	}
-	return term.Position{
+	if terminal.unwrapActive() && terminal.sync == nil {
+		terminal.layoutUnwrapped(cols, rows, terminal.screen.Cursor())
+		return terminal.unwrapped.position(min(cols-1, max(0, column)), min(rows-1, max(0, row)))
+	}
+	position := term.Position{
 		Row:    min(max(row, 0), min(geometry.rows, rows)-1),
 		Column: min(max(column, 0), min(geometry.cols, cols)-1),
 	}
+	return terminal.bufferPositionAt(position)
 }

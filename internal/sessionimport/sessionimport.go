@@ -1,13 +1,15 @@
 // Package sessionimport reads the saved sessions of other clients, PuTTY,
 // Xshell, MobaXterm, WindTerm, Electerm, Netcatty, SecureCRT, FinalShell,
-// Xterminal, XPipe, Tabby, WinSCP and Remote Desktop Manager, into the host
-// fields Motty keeps. It reads files or folders the user chose and never
-// executes, resolves or contacts anything in them.
+// Xterminal, XPipe, Tabby, WinSCP, Remote Desktop Manager, UniTerm and mRemoteNG,
+// into the host fields Motty keeps. It reads files or folders the user chose and
+// never executes, resolves or contacts anything in them.
 //
 // Only connection fields, a session's command after login and readable SSH and
 // RDP login password candidates are taken. The caller decides whether to save
 // those candidates in a vault. Tabby may also carry local private-key paths.
-// Other clients' encrypted credentials and private key contents are not read.
+// UniTerm's export can be unlocked with its export password to read saved
+// login passwords. Other clients' encrypted credentials and private key
+// contents are not read.
 package sessionimport
 
 import (
@@ -35,7 +37,6 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/text/encoding/simplifiedchinese"
-	_ "modernc.org/sqlite" // registers the "sqlite" driver
 )
 
 // Limits keep a damaged or hostile file from using the machine: a session file
@@ -46,6 +47,8 @@ const (
 	maxArchiveSize = 64 << 20
 	maxNameLength  = 200
 	maxGroupLength = 512
+	// maxNotesLength matches the host notes limit the workbench keeps.
+	maxNotesLength = 2000
 	// maxGroupDepth is how many folders of a nested group tree are followed; real
 	// bookmark trees are a few levels deep, so only a damaged or hostile file
 	// reaches it.
@@ -82,6 +85,9 @@ type Entry struct {
 	// Command is typed into a new shell once it is ready, when the source
 	// client saved one.
 	Command string
+	// Notes is the description the source client showed for the session, with
+	// LF line breaks.
+	Notes string
 	// Source names where the entry came from, for warnings.
 	Source string
 }
@@ -141,6 +147,7 @@ func (result *Result) add(entry Entry) {
 	entry.Group = clean(entry.Group, maxGroupLength)
 	entry.Host = clean(entry.Host, 255)
 	entry.User = clean(entry.User, 128)
+	entry.Notes = cleanNotes(entry.Notes)
 	if entry.Name == "" {
 		entry.Name = entry.Host
 	}
@@ -187,6 +194,24 @@ func clean(value string, limit int) string {
 	value = strings.TrimSpace(value)
 	if len(value) > limit {
 		value = strings.ToValidUTF8(value[:limit], "")
+	}
+	return value
+}
+
+// cleanNotes makes a host note: line breaks become LF, control characters
+// other than tab and newline go, the ends are trimmed, and a note too long to
+// keep is cut at a character.
+func cleanNotes(value string) string {
+	value = strings.ReplaceAll(strings.ReplaceAll(value, "\r\n", "\n"), "\r", "\n")
+	value = strings.Map(func(r rune) rune {
+		if (r < 0x20 && r != '\n' && r != '\t') || r == 0x7f {
+			return -1
+		}
+		return r
+	}, value)
+	value = strings.TrimSpace(value)
+	if runes := []rune(value); len(runes) > maxNotesLength {
+		value = string(runes[:maxNotesLength])
 	}
 	return value
 }
@@ -440,6 +465,10 @@ func ParseWithOptions(client Client, paths []string, options ParseOptions) (Resu
 			part, err = ParseWinSCP(path)
 		case RDM:
 			part, err = ParseRDM(path)
+		case UniTerm:
+			part, err = ParseUniterm(path)
+		case MRemoteNG:
+			part, err = ParseMRemoteNG(path)
 		default:
 			err = fmt.Errorf("unknown client %d", client)
 		}
@@ -478,6 +507,8 @@ const (
 	Tabby
 	WinSCP
 	RDM
+	UniTerm
+	MRemoteNG
 )
 
 // ---- PuTTY ----
@@ -699,11 +730,14 @@ func parseXshellSession(result *Result, text, name, group, source string, readLo
 		return errors.New("not an Xshell session: it has no [CONNECTION] section")
 	}
 	port, _ := strconv.Atoi(connection.values["port"])
+	// The session's description is [CONNECTION] Description; the one in
+	// [SessionInfo] and [Information] is the format's fixed label.
+	notes := xshellText(connection.values["description"])
 	switch protocol := strings.ToUpper(connection.values["protocol"]); protocol {
 	case "", "SSH", "SSH2":
 		// SSH2 is the name some clients write for the same protocol.
 	case "TELNET":
-		result.add(Entry{Name: name, Group: group, Protocol: Telnet, Host: connection.values["host"], Port: port, Source: source})
+		result.add(Entry{Name: name, Group: group, Protocol: Telnet, Host: connection.values["host"], Port: port, Notes: notes, Source: source})
 		return nil
 	case "RDP":
 		// Xshell saves RDP sessions the same way it saves terminal ones; the
@@ -717,7 +751,7 @@ func parseXshellSession(result *Result, text, name, group, source string, readLo
 		if port == 0 {
 			port = xshellDefaultRDPPort
 		}
-		result.add(Entry{Name: name, Group: group, Protocol: RDP, Host: connection.values["host"], Port: port, User: user, Source: source})
+		result.add(Entry{Name: name, Group: group, Protocol: RDP, Host: connection.values["host"], Port: port, User: user, Notes: notes, Source: source})
 		return nil
 	default:
 		result.Skipped++
@@ -735,8 +769,40 @@ func parseXshellSession(result *Result, text, name, group, source string, readLo
 			password = xshellLoginPassword(file, auth.values["password"])
 		}
 	}
-	result.add(Entry{Name: name, Group: group, Host: connection.values["host"], Port: port, User: user, Password: password, Source: source})
+	result.add(Entry{Name: name, Group: group, Host: connection.values["host"], Port: port, User: user, Password: password, Notes: notes, Source: source})
 	return nil
+}
+
+// xshellText decodes an Xshell session value. Line breaks and tabs inside a
+// value, such as a multiline session description, are written as \n, \r and
+// \t escapes; a literal backslash is \\. Any other backslash is kept as it is.
+func xshellText(value string) string {
+	if !strings.ContainsRune(value, '\\') {
+		return value
+	}
+	var out strings.Builder
+	out.Grow(len(value))
+	for index := 0; index < len(value); index++ {
+		if value[index] != '\\' || index+1 >= len(value) {
+			out.WriteByte(value[index])
+			continue
+		}
+		index++
+		switch value[index] {
+		case 'n':
+			out.WriteByte('\n')
+		case 'r':
+			out.WriteByte('\r')
+		case 't':
+			out.WriteByte('\t')
+		case '\\':
+			out.WriteByte('\\')
+		default:
+			out.WriteByte('\\')
+			out.WriteByte(value[index])
+		}
+	}
+	return out.String()
 }
 
 // xshellLoginPassword recovers the login password an .xsh carries, for the

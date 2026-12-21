@@ -1,8 +1,12 @@
 package rdp
 
 import (
+	"image"
 	"os"
+	"slices"
 	"testing"
+
+	"motty/internal/rdpcore/protocol/egfx"
 )
 
 // The platform decoder is the part of the H.264 path the graphics handler
@@ -71,5 +75,54 @@ func TestH264DecoderKeepsDecodingWhileHoldingItsPicture(t *testing.T) {
 	decoder.Close()
 	if pictures < 100 {
 		t.Fatalf("only %d pictures out of 300 access units", pictures)
+	}
+}
+
+// The GPU decoder is the shared-texture path: an access unit must become a
+// texture update with the drawn rectangle, and the surface must be readable
+// back through the compositing API.
+func TestH264TextureDecoderProducesSharedTexture(t *testing.T) {
+	if !gpuH264Supported() {
+		t.Skip("no GPU H.264 stream decoder on this machine")
+	}
+	stream, err := os.ReadFile("testdata/idr.h264")
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoder, err := newH264TextureDecoder(64, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer decoder.Close()
+	texture, updated, ok, err := decoder.Decode(stream, 0, 0, 64, 64, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok {
+		t.Fatal("the decoder produced no picture for the first access unit")
+	}
+	if texture.ID == 0 || texture.Handle == 0 || texture.Width != 64 || texture.Height != 64 || texture.Version == 0 {
+		t.Fatalf("texture = %+v, want a 64x64 shared texture", texture)
+	}
+	if len(updated) != 1 || updated[0] != image.Rect(0, 0, 64, 64) {
+		t.Fatalf("updated rectangle = %v, want (0,0)-(64,64)", updated)
+	}
+	reader, ok := decoder.(egfx.H264TextureReader)
+	if !ok {
+		t.Fatal("the texture decoder does not support pixel readback")
+	}
+	pixels := make([]byte, 64*64*4)
+	if err := reader.ReadPixels(pixels, 0, 0, 64, 64); err != nil {
+		t.Fatalf("ReadPixels: %v", err)
+	}
+	if pixels[3] != 0xFF {
+		t.Fatalf("picture alpha = %d, want 255", pixels[3])
+	}
+
+	// Exercise the actual adapter as well as the protocol's decoder fixture.
+	mask := []egfx.H264Region{{Right: 8, Bottom: 64}, {Left: 56, Right: 64, Bottom: 64}}
+	_, updated, ok, err = decoder.Decode(stream, 0, 0, 64, 64, mask)
+	if err != nil || !ok || !slices.Equal(updated, []image.Rectangle{image.Rect(0, 0, 8, 64), image.Rect(56, 0, 64, 64)}) {
+		t.Fatalf("masked picture: regions %v, ok %v, err %v", updated, ok, err)
 	}
 }

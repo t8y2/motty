@@ -181,7 +181,7 @@ func (w *remoteToolsWindow) declareActions() {
 		for i := 0; i < count; i++ {
 			action := actions[i]
 			button := ui.Button(action.Label).Small().Shrink(0)
-			button = button.Variant(remoteToolsVariant(action.Variant))
+			button = remoteToolsButton(button, action.Variant)
 			if action.Disabled {
 				button = button.Disabled(true)
 			}
@@ -296,9 +296,12 @@ func (w *remoteToolsWindow) declareFormDialog() {
 	if form.count > 0 {
 		initial = hitFormFieldList.At(0)
 	}
+	// The form stands above a container or process details dialog it was opened
+	// from, which takes dialogLayer + 2. Its own focus scope keeps clicks and
+	// Tab from reaching the details dialog or the window controls beneath it.
 	dialog := ui.Dialog(ui.DialogSpec{
 		Title: form.title, Description: form.description, Width: formWidth,
-		Layer: dialogLayer, Scope: dialogScope, CloseID: hitFormClose, InitialFocusID: initial,
+		Layer: dialogLayer + 4, Scope: formDialogScope, CloseID: hitFormClose, InitialFocusID: initial,
 	})
 	dialog.Body(func() {
 		ui.Column().Height(bodyHeight).PadSides(4, 4, 0, 4).Children(func() {
@@ -328,9 +331,9 @@ func (w *remoteToolsWindow) declareFormDialog() {
 				})
 			}
 		}
-		submit := ui.Button(form.submit).Small().Shrink(0)
+		submit := ui.Button(form.submit).Primary().Small().Shrink(0)
 		if form.danger {
-			submit = submit.Destructive()
+			submit = submit.Danger()
 		}
 		if form.count == 0 {
 			submit = submit.AutoFocus()

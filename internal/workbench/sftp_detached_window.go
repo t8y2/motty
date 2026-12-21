@@ -1,0 +1,404 @@
+package workbench
+
+import (
+	"fmt"
+	"strings"
+	"sync/atomic"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/desktop"
+	"motty/internal/workbench/icons"
+)
+
+var (
+	hitSFTPDetachedChip       = tree.ID(sftpWindowHits, "detached-chip")
+	hitSFTPDetachedDock       = tree.ID(sftpWindowHits, "detached-dock")
+	hitPinnedSFTPMenuDismiss  = tree.ID(sftpWindowHits, "pinned-menu-dismiss")
+	hitPinnedSFTPMenuPopOut   = tree.ID(sftpWindowHits, "pinned-menu-pop-out")
+	hitPinnedSFTPMenuDockBack = tree.ID(sftpWindowHits, "pinned-menu-dock-back")
+)
+
+var sftpDetachedPageSeq atomic.Uint64
+
+// pinnedSFTPMenu is the right-click context menu on the pinned top SFTP tab.
+type pinnedSFTPMenu struct {
+	open bool
+	at   gfx.Point
+}
+
+// sftpWorkspaceDetached reports whether the singleton dual-pane SFTP workspace
+// is currently hosted inside its own system ContentWindow.
+func (state *State) sftpWorkspaceDetached() bool {
+	w := state.sftpWorkspace
+	return w != nil && !w.closed && w.detached && w.detachedWindow != nil && !w.detachedWindow.Closed()
+}
+
+// detachSFTPWorkspaceAt moves the pinned SFTP workspace into an independent
+// system window without disturbing any open tabs, SSH connections, or transfers.
+func (state *State) detachSFTPWorkspaceAt(drop *gfx.Point) bool {
+	if state == nil || state.closed || state.terminalOnly || state.options.OpenContentWindow == nil {
+		return false
+	}
+	w := state.ensureSFTPWorkspaceOnEntry(true)
+	for side := range 2 {
+		if tab := w.visibleTabOn(side); tab != nil && tab.pendingConnect {
+			w.connectPendingTab(tab, false)
+		}
+	}
+	if state.sftpWorkspaceDetached() {
+		w.detachedWindow.Show()
+		w.detachedWindow.Invalidate()
+		return true
+	}
+	w.clearTransientUI()
+	w.clearCloseConfirm()
+	width, height, origin := state.detachedWindowBounds(moduleSFTPWorkspace, drop)
+	cfg := w.detachedConfig(width, height, origin)
+	win, err := state.options.OpenContentWindow(cfg, nil)
+	if err != nil {
+		state.fileOpenNotice(nil, state.messages.SFTPWindow.Title, err.Error(), components.ToastError)
+		return false
+	}
+	w.detached = true
+	w.detachedWindow = win
+	state.pinnedSFTPMenu.open = false
+	state.chrome.geometry.valid = false
+	state.leaveHiddenPinnedSFTPTab()
+	w.activate()
+	win.Show()
+	win.Invalidate()
+	state.invalidateWindow()
+	return true
+}
+
+// dockSFTPWorkspaceToMain returns a detached SFTP workspace window back to the
+// main workbench's pinned SFTP tab without closing any tabs or connections.
+func (state *State) dockSFTPWorkspaceToMain(activate bool) {
+	if state == nil || state.closed {
+		return
+	}
+	w := state.sftpWorkspace
+	if w == nil || w.closed || !w.detached {
+		if activate {
+			state.openPinnedSFTPTabInMain()
+		}
+		return
+	}
+	w.chipDrag.cancel()
+	w.clearTransientUI()
+	w.clearCloseConfirm()
+	w.detached = false
+	win := w.detachedWindow
+	w.detachedWindow = nil
+	state.chrome.geometry.valid = false
+	if win != nil {
+		win.Close()
+	}
+	if activate {
+		state.openPinnedSFTPTabInMain()
+	}
+	if state.options.Raise != nil {
+		state.options.Raise()
+	}
+	state.invalidateWindow()
+}
+
+func (state *State) closeDetachedSFTPWorkspace() {
+	w := state.sftpWorkspace
+	if w == nil {
+		return
+	}
+	w.chipDrag.cancel()
+	w.clearTransientUI()
+	w.clearCloseConfirm()
+	w.detached = false
+	win := w.detachedWindow
+	w.detachedWindow = nil
+	state.chrome.geometry.valid = false
+	if win != nil {
+		win.Close()
+	}
+}
+
+func (state *State) invalidateDetachedSFTPWorkspace() {
+	if state.sftpWorkspaceDetached() {
+		state.sftpWorkspace.detachedWindow.Invalidate()
+	}
+}
+
+func (w *sftpWindow) ensureDetachedPage() *ui.Page {
+	if w.detachedPage == nil {
+		w.detachedRoot = fmt.Sprintf("sftp-detached-%d", sftpDetachedPageSeq.Add(1))
+		w.detachedPage = ui.NewPage(ui.PageConfig{
+			Tree:     &tree,
+			Root:     w.detachedRoot,
+			Theme:    &w.owner.theme,
+			EditMenu: &w.owner.editMenu,
+			View:     w.declareDetachedWindowView,
+		})
+	}
+	return w.detachedPage
+}
+
+func (w *sftpWindow) declareDetachedWindowView() {
+	if w == nil || w.closed || w.owner == nil {
+		return
+	}
+	state := w.owner
+	bounds := ui.PageBounds()
+	bodyBounds := gfx.Rect{
+		X:      0,
+		Y:      standaloneTitlebarHeight,
+		Width:  bounds.Width,
+		Height: max(bounds.Height-standaloneTitlebarHeight, 0),
+	}
+	ui.Column().Fill().Children(func() {
+		declareDetachedTitlebar(state.pal, detachedTitlebarSpec{
+			icon:     lucideIcons[iconFolderOpen],
+			title:    state.messages.SFTPWindow.Title,
+			subtitle: w.detachedSubtitle(),
+			chipID:   hitSFTPDetachedChip,
+			chipHint: state.messages.ModuleWindows.DragChipHint,
+			dockID:   hitSFTPDetachedDock,
+			dockHint: state.messages.ModuleWindows.DockBack,
+			onDock:   func() { state.dockSFTPWorkspaceToMain(true) },
+		})
+		ui.Slot().Grow(1).FillWidth()
+	})
+	state.declareSFTPWorkspaceIn(w, bodyBounds)
+}
+
+func (w *sftpWindow) detachedSubtitle() string {
+	var left, right string
+	if tab := w.visibleTabOn(0); tab != nil {
+		left = strings.TrimSpace(tab.title())
+	}
+	if tab := w.visibleTabOn(1); tab != nil {
+		right = strings.TrimSpace(tab.title())
+	}
+	if left == w.detachedSubLeft && right == w.detachedSubRight {
+		return w.detachedSubText
+	}
+	w.detachedSubLeft, w.detachedSubRight = left, right
+	switch {
+	case left != "" && right != "":
+		w.detachedSubText = left + " ⇄ " + right
+	case left != "":
+		w.detachedSubText = left
+	default:
+		w.detachedSubText = right
+	}
+	return w.detachedSubText
+}
+
+func (w *sftpWindow) detachedConfig(width, height int, origin *gfx.Point) app.Config {
+	state := w.owner
+	minW, minH := moduleSFTPWorkspace.minSize()
+	base := app.Config{
+		Title:          state.messages.SFTPWindow.Title,
+		Icon:           state.WindowIcon(),
+		Width:          width,
+		Height:         height,
+		MinWidth:       minW,
+		MinHeight:      minH,
+		Origin:         origin,
+		WindowMode:     app.WindowCustomTitlebar,
+		TitlebarHeight: standaloneTitlebarHeight,
+		WindowControls: state.WindowControlsStyle,
+		ClearColor:     windowClearColor(state.sftpPaneListBg()),
+		WindowBorderColor: func() app.Color {
+			return windowClearColor(state.pal.windowStroke)
+		},
+		Tree:           &tree,
+		Paint:          w.paintDetachedWindow,
+		OnPointer:      w.pointer,
+		OnKey:          w.key,
+		OnShortcut:     w.shortcut,
+		OnScroll:       w.scroll,
+		OnFileDrop:     w.fileDrop,
+		TextInput:      w.textInput,
+		OnWake:         w.wakeEmbedded,
+		OnCloseRequest: w.requestDetachedClose,
+		OnClosed:       w.onDetachedClosed,
+		OnFrameChange: func(frame gfx.Rect) {
+			state.rememberModuleWindowFrame(moduleSFTPWorkspace, frame)
+		},
+	}
+	cfg := desktop.Configure(w.ensureDetachedPage(), base)
+	cfg.Paint = w.paintDetachedWindow
+	pagePointer := cfg.OnPointer
+	cfg.OnPointer = func(event gfx.PointerEvent) gfx.EventResult {
+		if res, handled := w.chipDrag.handlePointer(w.owner, event, hitSFTPDetachedChip, moduleSFTPWorkspace,
+			w.owner.messages.SFTPWindow.Title, w.detachedSubtitle(),
+			func(target *State, _ *components.DockEdge) {
+				w.owner.dockSFTPWorkspaceToMain(true)
+			}); handled {
+			return res
+		}
+		if pagePointer != nil {
+			return pagePointer(event)
+		}
+		return w.pointer(event)
+	}
+	pageKey := cfg.OnKey
+	cfg.OnKey = func(event gfx.KeyEvent) gfx.EventResult {
+		if event.Key == gfx.KeyEscape && w.chipDrag.pressed {
+			w.chipDrag.cancel()
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+		if pageKey != nil {
+			return pageKey(event)
+		}
+		return w.key(event)
+	}
+	return cfg
+}
+
+func (w *sftpWindow) paintDetachedWindow(canvas *gfx.Canvas, size gfx.Size) {
+	if w == nil || w.closed || w.owner == nil {
+		return
+	}
+	state := w.owner
+	w.language, w.pal = state.language, state.pal
+	canvas.SetTree(&tree)
+	if id, ok := canvas.ClickTarget(); ok {
+		canvas.AfterPaint(func() { w.detachedClick(id) })
+	}
+	full := gfx.Rect{Width: size.Width, Height: size.Height}
+	canvas.Fill(full, state.sftpPaneListBg())
+	bodyBounds := gfx.Rect{
+		X:      0,
+		Y:      standaloneTitlebarHeight,
+		Width:  size.Width,
+		Height: max(size.Height-standaloneTitlebarHeight, 0),
+	}
+	w.ensureDetachedPage().Draw(canvas, full, w.declareDetachedWindowView)
+	if bodyBounds.Width > 0 && bodyBounds.Height > 0 {
+		canvas.Clip(bodyBounds)
+		w.paintTabDetails(canvas, bodyBounds)
+		canvas.Unclip()
+	}
+}
+
+func (w *sftpWindow) detachedClick(id gfx.ID) {
+	// Dock-back is handled once by declareDetachedTitlebar's btn.Clicked().
+	if id == hitSFTPDetachedDock {
+		return
+	}
+	w.click(id)
+}
+
+func (w *sftpWindow) requestDetachedClose(allow func()) {
+	if w == nil || w.closed || !w.detached {
+		allow()
+		return
+	}
+	if w.closeConfirm {
+		w.invalidate()
+		return
+	}
+	count := w.totalTabCount()
+	if count == 0 {
+		allow()
+		return
+	}
+	closeAllAndAllow := func() {
+		w.closeAllPaneTabs()
+		if w.owner != nil {
+			w.owner.sftpPinnedTabRevealed = false
+			w.owner.chrome.geometry.valid = false
+			w.owner.save()
+		}
+		allow()
+	}
+	w.clearTransientUI()
+	w.closeConfirm = true
+	if w.hasWork() {
+		w.closingTab = nil
+		for side := range 2 {
+			for _, tab := range w.panes[side].tabs {
+				if tab != nil && !tab.closed && tab.hasWork() {
+					w.panes[side].activeTabID = tab.id
+					w.panes[side].mode = sftpPaneTabs
+					w.activeSide = side
+					w.closingTab = tab
+					break
+				}
+			}
+			if w.closingTab != nil {
+				break
+			}
+		}
+		w.closeConfirmTitle = ""
+		w.closeConfirmDesc = ""
+		w.closeConfirmAction = ""
+	} else {
+		m := w.owner.messages.SFTPWindow
+		w.closingTab = nil
+		w.closeConfirmTitle = m.CloseWindowTitle
+		w.closeConfirmDesc = fmt.Sprintf(m.CloseWindowDescriptionFmt, count)
+		w.closeConfirmAction = m.CloseAllConfirm
+	}
+	w.allowClose = closeAllAndAllow
+	w.invalidate()
+}
+
+func (w *sftpWindow) onDetachedClosed() {
+	if w == nil {
+		return
+	}
+	w.chipDrag.cancel()
+	if !w.detached {
+		return
+	}
+	w.detached = false
+	w.detachedWindow = nil
+	w.clearTransientUI()
+	w.clearCloseConfirm()
+	if w.owner != nil {
+		w.owner.chrome.geometry.valid = false
+		w.owner.invalidateWindow()
+	}
+}
+
+func (w *sftpWindow) endSubtabDrag() {
+	w.subtabDrag = sftpSubtabDrag{}
+}
+
+func (w *sftpWindow) closeAllPopovers() {
+	if w == nil {
+		return
+	}
+	w.ui.menuOpen = false
+	w.closeSubtabMenus()
+	w.closeSubtabContextMenu()
+}
+
+// declarePinnedSFTPMenu declares the right-click menu on the pinned SFTP tab.
+func (state *State) declarePinnedSFTPMenu() {
+	menu := &state.pinnedSFTPMenu
+	if !menu.open {
+		return
+	}
+	if state.modal != modalNone || state.terminalOnly || state.options.OpenContentWindow == nil || !state.pinnedSFTPTabVisible() {
+		menu.open = false
+		return
+	}
+	var rows menuRows
+	if state.sftpWorkspaceDetached() {
+		rows.add(components.ContextMenuItem{ID: hitPinnedSFTPMenuDockBack, Label: state.messages.ModuleWindows.DockBack, Icon: icons.PanelsTopLeft})
+	} else {
+		rows.add(components.ContextMenuItem{ID: hitPinnedSFTPMenuPopOut, Label: state.messages.ModuleWindows.PopOut, Icon: icons.ExternalLink})
+	}
+	state.declareRowsMenu(&menu.open, menu.at, hitPinnedSFTPMenuDismiss, &rows, func(id gfx.ID) {
+		switch id {
+		case hitPinnedSFTPMenuPopOut:
+			state.detachSFTPWorkspaceAt(nil)
+		case hitPinnedSFTPMenuDockBack:
+			state.dockSFTPWorkspaceToMain(true)
+		}
+	})
+}

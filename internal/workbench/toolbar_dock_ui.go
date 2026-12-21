@@ -47,6 +47,7 @@ type toolbarDockDrag struct {
 	drop                       toolbarDockDrop
 }
 type toolbarDockUI struct {
+	shortcutHints           [shortcutActionCount]toolbarHint
 	hits                    [maxBarTools]toolbarDockHit
 	count                   int
 	topLeft, topRight       toolbarDockTopGroup
@@ -66,13 +67,55 @@ type toolbarDockUI struct {
 	// themselves keep the identities the window names by hand. The scratch
 	// values below are this paint's declaration.
 	topOverflow       bool
+	bottomBounds      gfx.Rect
 	bottomLeftWidth   float32
 	bottomRightWidth  float32
 	bottomLeft        ui.Box
 	bottomRight       ui.Box
 	bottomLeftBuffer  [maxBarTools]barTool
 	bottomRightBuffer [maxBarTools]barTool
+	bottomLeftCount   int
+	bottomRightCount  int
+	sideTopBuffer     [maxBarTools]barTool
+	sideBottomBuffer  [maxBarTools]barTool
+	terminalBuffer    [maxBarTools]barTool
 	sideScratch       [2]toolbarDockSideScratch
+}
+
+// Only pair buttons with keys that run the same action. The broadcast button,
+// for example, opens a menu while its shortcuts immediately toggle a scope.
+var toolbarShortcuts = map[gfx.ID]shortcutAction{
+	hitHostsPanel:          shortcutHostsPanel,
+	hitHistoryOpen:         shortcutHistory,
+	hitAIToggle:            shortcutAssistant,
+	hitWindowLocalTerminal: shortcutLocalTerminal,
+	hitCommandPalette:      shortcutCommandPalette,
+	hitWindowSettings:      shortcutSettings,
+	hitTerminalSnippets:    shortcutSnippetPicker,
+	hitPaneSplitHorizontal: shortcutPaneSplitHorizontal,
+	hitPaneSplitVertical:   shortcutPaneSplitVertical,
+	hitPaneClose:           shortcutPaneClose,
+	hitSFTPOpen:            shortcutSFTP,
+}
+
+type toolbarHint struct {
+	label, keys, text string
+}
+
+// Cache the tooltip across paints until the binding or the localized label
+// changes. The files button's label also depends on the active session.
+func (state *State) toolbarShortcutHint(id gfx.ID, label string) string {
+	action := toolbarShortcuts[id]
+	if action == shortcutNone || !state.shortcuts.chords.Chord(action).Valid() {
+		return label
+	}
+	keys := state.shortcuts.labels[action]
+	hint := &state.toolbarDock.shortcutHints[action]
+	if hint.label != label || hint.keys != keys {
+		hint.label, hint.keys = label, keys
+		hint.text = label + " (" + keys + ")"
+	}
+	return hint.text
 }
 
 // toolbarDockSideScratch is what the workbench page's side container leaves for
@@ -148,12 +191,12 @@ func (state *State) registerToolbarDockTool(canvas *gfx.Canvas, tool barTool, zo
 
 // Both ends share the titlebar budget and one overflow menu. Give any slots
 // unused by the shorter group to the longer one.
-func (state *State) prepareToolbarDockTop() {
+func (state *State) prepareToolbarDockTop(canvas *gfx.Canvas) {
 	dock := &state.toolbarDock
 	left, right := &dock.topLeft, &dock.topRight
 	left.tools = state.toolbarDockTools(toolbarDockTopLeft, &left.buffer)
 	right.tools = state.toolbarDockTools(toolbarDockTop, &right.buffer)
-	limit := state.toolbarTopLimit()
+	limit := state.toolbarTopLimit(canvas)
 	dock.topOverflow = len(left.tools)+len(right.tools) > limit
 	if dock.topOverflow {
 		limit--
@@ -170,10 +213,10 @@ func (state *State) prepareToolbarDockTop() {
 func (state *State) declareToolbarDockTop(probe bool, zone toolbarDockZone) {
 	dock := &state.toolbarDock
 	group := &dock.topRight
-	marginLeft, marginRight := float32(10), float32(0)
+	marginLeft, marginRight := toolbarDockTopOuterMargin, float32(0)
 	if zone == toolbarDockTopLeft {
 		group = &dock.topLeft
-		marginLeft, marginRight = 0, 10
+		marginLeft, marginRight = 0, toolbarDockTopOuterMargin
 	}
 	tools := group.tools[:group.visible]
 	overflow := zone == toolbarDockTop && dock.topOverflow
@@ -296,14 +339,40 @@ func (state *State) paintToolbarDockTop(canvas *gfx.Canvas, group *toolbarDockTo
 	}
 }
 
+// toolbarLayout measures the current docks, optionally with one pane showing
+// its destination desktop. The connection page may still have a terminal
+// for its log. The picture replaces that terminal, not those in other panes.
+type toolbarLayout struct {
+	*State
+	desktop    *Session
+	chromeless bool
+}
+
+func (layout toolbarLayout) desktopHasNotesToggle() bool {
+	hasBar := layout.desktopInfoBarSession() != nil
+	if layout.desktop != nil && layout.activeSessionID == layout.desktop.ID {
+		hasBar = !layout.chromeless
+	}
+	if !hasBar {
+		return false
+	}
+	rail, _ := layout.railSession()
+	return rail == nil
+}
+
 // Reserve each physical side independently. Background terminals keep their
 // eventual tool widths; ordinary pages only reserve globally available actions.
 func (state *State) toolbarDockSideReserveFor(left, includeTerminal bool) float32 {
-	_, hasTerminal := state.terminalToolbarSession()
-	if !hasTerminal && state.noteSidebarVisible() && (state.terminalToolbarPosition == terminalToolbarLeft) == left {
+	return toolbarLayout{State: state}.sideReserve(left, includeTerminal)
+}
+
+func (layout toolbarLayout) sideReserve(left, includeTerminal bool) float32 {
+	state := layout.State
+	terminal, _ := state.terminalToolbarSession()
+	if (terminal == nil || terminal == layout.desktop) && state.noteSidebarVisible() && !layout.desktopHasNotesToggle() && (state.terminalToolbarPosition == terminalToolbarLeft) == left {
 		return state.terminalToolbarMetrics().railExtent
 	}
-	if includeTerminal && state.toolbarRailReservedOnSide(left) {
+	if includeTerminal && layout.toolbarRailReservedOnSide(left) {
 		return state.terminalToolbarMetrics().railExtent
 	}
 	if state.toolbars.dock == nil {
@@ -331,9 +400,10 @@ func (state *State) toolbarDockSideReserveFor(left, includeTerminal bool) float3
 // must not take the rail's width away, and resize both PTYs, when focus moves.
 // The active terminal answers first; otherwise any live terminal of the
 // workspace stands for it.
-func (state *State) toolbarRailReservedOnSide(left bool) bool {
+func (layout toolbarLayout) toolbarRailReservedOnSide(left bool) bool {
+	state := layout.State
 	active, activeLive := state.terminalToolbarSession()
-	if activeLive && state.terminalToolbarShowsOnSide(active, left) {
+	if activeLive && active != layout.desktop && state.terminalToolbarShowsOnSide(active, left) {
 		return true
 	}
 	workspaceID := state.deck.ActiveWorkspace()
@@ -342,7 +412,7 @@ func (state *State) toolbarRailReservedOnSide(left bool) bool {
 	}
 	for index := range state.sessions {
 		session := &state.sessions[index]
-		if session.ID == state.activeSessionID || session.term == nil || session.restored || session.desk != nil {
+		if session == layout.desktop || session.ID == state.activeSessionID || session.term == nil || session.restored || session.desk != nil {
 			continue
 		}
 		workspace, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
@@ -360,31 +430,34 @@ func (state *State) toolbarRailReservedOnSide(left bool) bool {
 // than vanishing with the rail's room. Another section owns its chrome and gets
 // no rail.
 func (state *State) toolbarRailSession() (session *Session, active bool) {
+	return toolbarLayout{State: state}.railSession()
+}
+
+func (layout toolbarLayout) railSession() (session *Session, active bool) {
+	state := layout.State
 	if state.activeSection != sectionTerminal {
 		return nil, false
 	}
-	if rail, ok := state.terminalSideRailSession(); ok {
-		return rail, true
-	}
-	if own, ok := state.terminalToolbarSession(); ok {
+	if own, ok := state.terminalToolbarSession(); ok && own != layout.desktop {
 		// The connection page owns the pane while the shell comes up, but the
 		// terminal object already exists: keep the rail's tools in place,
 		// disabled, instead of leaving the room they reserved blank.
-		return own, false
+		return own, !state.showsProgress(own)
 	}
-	return state.firstLiveWorkspaceSession(), false
+	return layout.firstLiveWorkspaceSession(), false
 }
 
 // firstLiveWorkspaceSession finds a pane of the active workspace that has a
 // terminal, even though another pane holds the keyboard.
-func (state *State) firstLiveWorkspaceSession() *Session {
+func (layout toolbarLayout) firstLiveWorkspaceSession() *Session {
+	state := layout.State
 	workspaceID := state.deck.ActiveWorkspace()
 	if workspaceID == 0 {
 		return nil
 	}
 	for index := range state.sessions {
 		session := &state.sessions[index]
-		if session.term == nil || session.restored || session.desk != nil {
+		if session == layout.desktop || session.term == nil || session.restored || session.desk != nil {
 			continue
 		}
 		workspace, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
@@ -421,14 +494,15 @@ func (state *State) terminalToolbarShowsOnSide(session *Session, left bool) bool
 		if !visible || !state.terminalToolbarOffers(session, spec.id) {
 			continue
 		}
-		// The latency readout is a status, not an action: compaction never moves
-		// it into the pane-tools menu.
+		// Every enabled entry is painted where its placement puts it, as on a
+		// standalone terminal (#2921): compaction only decides whether the
+		// pane-tools menu exists. The latency readout is a status, not an action:
+		// it never fills the menu.
 		if managed && spec.id != hitToolbarLatency {
 			if terminalToolbarCompactVisible(spec.id) && compactCount < capacity {
 				compactCount++
 			} else {
 				compactMenu = true
-				continue
 			}
 		}
 		zone := state.toolbarDockZoneFor(toolbarTerminal, preference.Key)
@@ -454,6 +528,14 @@ func (state *State) terminalToolbarShowsOnSide(session *Session, left bool) bool
 			case localProxyConnecting, localProxyConnected, localProxyFailed:
 				return true
 			}
+		}
+	}
+	// The single-pane broadcast pause is synthesized after the catalog too: it
+	// is the only pause control when no pane bar exists, so its rail must stay
+	// reserved while the connection participates in a broadcast.
+	if !state.paneInSplit(session.ID) && state.broadcastParticipates(session.ID) {
+		if zone := state.defaultToolbarDockZone(toolbarTerminal); toolbarDockLeft(zone) == left {
+			return true
 		}
 	}
 	return false
@@ -487,7 +569,7 @@ func (state *State) terminalToolbarOffers(session *Session, id gfx.ID) bool {
 	case hitPaneClose:
 		return state.paneInSplit(session.ID)
 	case hitBroadcast:
-		return state.paneInSplit(session.ID) && !state.workspaceManaged(state.deck.ActiveWorkspace())
+		return state.paneInSplit(session.ID)
 	default:
 		return true
 	}
@@ -502,7 +584,7 @@ func terminalToolbarCompactVisible(id gfx.ID) bool {
 func (state *State) toolbarDockSideBoundsFor(size gfx.Size, left bool) gfx.Rect {
 	bounds := state.fullWorkspacePixelBounds(size)
 	right := bounds.X + bounds.Width
-	if !state.terminalPage() && state.activeSFTPWindow() == nil {
+	if !state.terminalPage() && !state.hasHostedTab() {
 		bounds.X = 0
 	}
 	bounds.Height = max(bounds.Height-state.toolbarDockBottomReserve(state.terminalPage()), 0)
@@ -521,17 +603,26 @@ func (state *State) toolbarDockSideBounds(size gfx.Size) gfx.Rect {
 // Terminal geometry also reserves the bottom while a section covers it, just
 // as it does for the existing side rail. Switching pages must not resize a PTY.
 func (state *State) toolbarDockBottomReserve(includeTerminal bool) float32 {
-	session, hasTerminal := state.terminalToolbarSession()
+	return toolbarLayout{State: state}.bottomReserve(includeTerminal)
+}
+
+func (layout toolbarLayout) bottomReserve(includeTerminal bool) float32 {
+	state := layout.State
+	session, active := layout.railSession()
+	notesFallback := session == nil && state.noteSidebarVisible() && !layout.desktopHasNotesToggle()
 	for _, entry := range state.toolbars.dock {
-		if !toolbarDockAtBottom(entry.Zone) || (entry.Group == toolbarTerminal && (!includeTerminal || !hasTerminal)) {
+		if !toolbarDockAtBottom(entry.Zone) {
 			continue
 		}
 		spec, ok := toolbarSpecFor(entry.Group, entry.Key)
 		if !ok || !state.toolbarVisible(entry.Group, spec.id) {
 			continue
 		}
+		if entry.Group == toolbarTerminal && (!includeTerminal || session == nil) && !(notesFallback && spec.id == hitNotesPanel) {
+			continue
+		}
 		// A latency entry reserves its strip only while a reading exists.
-		if spec.id == hitToolbarLatency && !state.terminalToolbarOffers(session, spec.id) {
+		if spec.id == hitToolbarLatency && (!active || !state.terminalToolbarOffers(session, spec.id)) {
 			continue
 		}
 		return state.terminalToolbarMetrics().railExtent
@@ -557,11 +648,13 @@ func (state *State) declareToolbarDockBottom() {
 	dock := &state.toolbarDock
 	left := state.toolbarDockTools(toolbarDockBottom, &dock.bottomLeftBuffer)
 	right := state.toolbarDockTools(toolbarDockBottomRight, &dock.bottomRightBuffer)
+	dock.bottomLeftCount, dock.bottomRightCount = len(left), len(right)
 	if len(left)+len(right) == 0 {
 		dock.bottomLeft, dock.bottomRight = ui.Box{}, ui.Box{}
 		return
 	}
 	bounds := state.toolbarDockBottomBounds(state.viewport, false)
+	dock.bottomBounds = bounds
 	viewport := bounds.Inset(gfx.All(4))
 	leftExtent, rightExtent := state.toolbarDockHorizontalExtent(left), state.toolbarDockHorizontalExtent(right)
 	gap := float32(0)
@@ -581,14 +674,22 @@ func (state *State) declareToolbarDockBottom() {
 	})
 }
 
-func (state *State) paintToolbarDockBottom(canvas *gfx.Canvas, size gfx.Size) {
+func (state *State) paintToolbarDockBottom(canvas *gfx.Canvas) {
 	dock := &state.toolbarDock
-	left := state.toolbarDockTools(toolbarDockBottom, &dock.bottomLeftBuffer)
-	right := state.toolbarDockTools(toolbarDockBottomRight, &dock.bottomRightBuffer)
+	// Paint the strip the page declared. A dialog, choice or menu closed while
+	// the page was being declared can change which tools the session offers;
+	// recomputing them here would address boxes the declaration never created.
+	left := dock.bottomLeftBuffer[:dock.bottomLeftCount]
+	right := dock.bottomRightBuffer[:dock.bottomRightCount]
 	if len(left)+len(right) == 0 {
 		return
 	}
-	bounds := state.toolbarDockBottomBounds(size, false)
+	// A page that left the strip out this frame, as a fullscreen desktop does,
+	// holds boxes from an older frame: the next paint lays them out again.
+	if !dock.bottomLeft.Valid() || !dock.bottomRight.Valid() {
+		return
+	}
+	bounds := dock.bottomBounds
 	dock.zones[3], dock.zones[6] = toolbarDockBottomZones(bounds)
 	canvas.Fill(bounds, state.windowFrameColor())
 	canvas.Fill(gfx.Rect{X: bounds.X, Y: bounds.Y, Width: bounds.Width, Height: 1}, state.pal.line)
@@ -681,9 +782,8 @@ func (state *State) declareToolbarDockSide(left, terminalVisible bool) {
 		topZone, bottomZone = toolbarDockLeftTop, toolbarDockLeftBottom
 	}
 	bounds := state.toolbarDockSideBoundsFor(state.viewport, left)
-	var topBuffer, bottomBuffer [maxBarTools]barTool
-	top := state.toolbarDockTools(topZone, &topBuffer)
-	bottom := state.toolbarDockTools(bottomZone, &bottomBuffer)
+	top := state.toolbarDockTools(topZone, &dock.sideTopBuffer)
+	bottom := state.toolbarDockTools(bottomZone, &dock.sideBottomBuffer)
 	viewport := bounds.Inset(gfx.All(4))
 	bottomHeight := min(state.terminalRailContentExtent(bottom), viewport.Height/2)
 	if len(top) == 0 {
@@ -717,10 +817,9 @@ func (state *State) paintToolbarDockSide(canvas *gfx.Canvas, size gfx.Size) {
 			topZone, bottomZone = toolbarDockLeftTop, toolbarDockLeftBottom
 		}
 		side := toolbarDockSideAt(left)
-		var topBuffer, bottomBuffer [maxBarTools]barTool
-		top := state.toolbarDockTools(topZone, &topBuffer)
-		bottom := state.toolbarDockTools(bottomZone, &bottomBuffer)
 		dock := &state.toolbarDock
+		top := state.toolbarDockTools(topZone, &dock.sideTopBuffer)
+		bottom := state.toolbarDockTools(bottomZone, &dock.sideBottomBuffer)
 		dock.zones[toolbarDockZoneIndex(topZone)] = gfx.Rect{X: bounds.X, Y: bounds.Y, Width: bounds.Width, Height: bounds.Height / 2}
 		dock.zones[toolbarDockZoneIndex(bottomZone)] = gfx.Rect{X: bounds.X, Y: bounds.Y + bounds.Height/2, Width: bounds.Width, Height: bounds.Height / 2}
 		// The rail is part of the window frame, like the bar above it and the

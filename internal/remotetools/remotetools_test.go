@@ -317,6 +317,7 @@ type shellProbeRunner struct {
 	missing      map[string]bool
 	refused      bool
 	runtimeError string
+	localeOutput string
 }
 
 func (runner *shellProbeRunner) RunCommand(_ context.Context, command string, _ int) ([]byte, error) {
@@ -335,25 +336,34 @@ func (runner *shellProbeRunner) RunCommand(_ context.Context, command string, _ 
 			return []byte(fmt.Sprintf("OCI runtime exec failed: exec: %q: executable file not found", shell)), errors.New("exit status 126")
 		}
 	}
+	if runner.localeOutput != "" {
+		return []byte(runner.localeOutput), nil
+	}
 	return nil, nil
 }
 
-func TestContainerShellUsesAPresentShWithoutLoginFlags(t *testing.T) {
+func wantContainerExec(runtime Runtime, id, shell, locale string) string {
+	return containerShellExecCommand(runtime, id, shell, locale)
+}
+
+func TestContainerShellUsesAPresentBashWithoutLoginFlags(t *testing.T) {
 	runner := &shellProbeRunner{}
 	command, err := ShellCommand(context.Background(), runner, RuntimeDocker, "0f1e2d3c4b5a")
 	full := "0f1e2d3c4b5a" + strings.Repeat("0", 52)
-	if err != nil || command != "docker exec -it "+full+" sh" || len(runner.commands) != 2 ||
+	want := "docker exec -it " + full + " bash -c 'stty iutf8 2>/dev/null; exec bash'"
+	wantProbe := "docker exec " + full + " bash -c '" + containerLocaleProbeScript + "' 2>&1"
+	if err != nil || command != want || len(runner.commands) != 2 ||
 		runner.commands[0] != "docker inspect --format '{{.Id}}' 0f1e2d3c4b5a 2>&1" ||
-		runner.commands[1] != "docker exec "+full+" sh -c : 2>&1" {
+		runner.commands[1] != wantProbe {
 		t.Fatalf("command=%q probe=%q err=%v", command, runner.commands, err)
 	}
 }
 
 func TestContainerShellFallsBackOnlyBeforeTheInteractiveSessionStarts(t *testing.T) {
-	runner := &shellProbeRunner{missing: map[string]bool{"sh": true}}
+	runner := &shellProbeRunner{missing: map[string]bool{"bash": true}}
 	command, err := ShellCommand(context.Background(), runner, RuntimeDocker, "0f1e2d3c4b5a")
 	full := "0f1e2d3c4b5a" + strings.Repeat("0", 52)
-	if err != nil || command != "docker exec -it "+full+" bash" || len(runner.commands) != 3 {
+	if err != nil || command != wantContainerExec(RuntimeDocker, full, "sh", "") || len(runner.commands) != 3 {
 		t.Fatalf("command=%q probes=%q err=%v", command, runner.commands, err)
 	}
 	runner.missing = map[string]bool{"sh": true, "bash": true, "ash": true}
@@ -369,7 +379,7 @@ func TestContainerShellWithExplicitChoice(t *testing.T) {
 		t.Run(shell, func(t *testing.T) {
 			runner := &shellProbeRunner{}
 			command, err := ShellCommandWith(context.Background(), runner, RuntimeDocker, full, shell)
-			if err != nil || command != "docker exec -it "+full+" "+shell || len(runner.commands) != 1 {
+			if err != nil || command != wantContainerExec(RuntimeDocker, full, shell, "") || len(runner.commands) != 1 {
 				t.Fatalf("command=%q probes=%q err=%v", command, runner.commands, err)
 			}
 		})
@@ -391,14 +401,14 @@ func TestContainerShellPrefer(t *testing.T) {
 		{"prefer_bash_present", "bash", nil, "bash"},
 		{"prefer_bash_missing_falls_back_to_sh", "bash", map[string]bool{"bash": true}, "sh"},
 		{"prefer_zsh_present", "zsh", nil, "zsh"},
-		{"prefer_zsh_missing_falls_back_to_sh", "zsh", map[string]bool{"zsh": true}, "sh"},
+		{"prefer_zsh_missing_falls_back_to_bash", "zsh", map[string]bool{"zsh": true}, "bash"},
 		{"prefer_ash_present", "ash", nil, "ash"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			runner := &shellProbeRunner{missing: tc.missing}
 			got, err := ShellCommandPrefer(context.Background(), runner, RuntimeDocker, full, tc.preferred)
-			if err != nil || got != "docker exec -it "+full+" "+tc.want {
-				t.Fatalf("ShellCommandPrefer(%q) = %q, %v; want %q", tc.preferred, got, err, tc.want)
+			if err != nil || got != wantContainerExec(RuntimeDocker, full, tc.want, "") {
+				t.Fatalf("ShellCommandPrefer(%q) = %q, %v; want %q", tc.preferred, got, err, wantContainerExec(RuntimeDocker, full, tc.want, ""))
 			}
 		})
 	}
@@ -434,12 +444,67 @@ func TestContainerCustomShellCommand(t *testing.T) {
 	}
 }
 
-func TestContainerShellFallsBackFromMissingShWithCrun(t *testing.T) {
+func TestContainerShellLocaleDetectionAndValidation(t *testing.T) {
+	full := "0f1e2d3c4b5a" + strings.Repeat("0", 52)
+	for _, tc := range []struct {
+		name         string
+		shell        string
+		localeOutput string
+		want         string
+	}{
+		{
+			name:         "preserve_existing_utf8_locale",
+			shell:        "bash",
+			localeOutput: "",
+			want:         "docker exec -it " + full + " bash -c 'stty iutf8 2>/dev/null; exec bash'",
+		},
+		{
+			name:         "inject_probed_C_UTF8_and_override_LC_ALL_and_LC_CTYPE",
+			shell:        "bash",
+			localeOutput: "C.UTF-8\n",
+			want:         "docker exec -it -e LANG=C.UTF-8 -e LC_CTYPE=C.UTF-8 -e LC_ALL= " + full + " bash -c 'stty iutf8 2>/dev/null; exec bash'",
+		},
+		{
+			name:         "inject_centos_en_US_utf8",
+			shell:        "sh",
+			localeOutput: "en_US.utf8\n",
+			want:         "docker exec -it -e LANG=en_US.utf8 -e LC_CTYPE=en_US.utf8 -e LC_ALL= " + full + " sh -c 'stty iutf8 2>/dev/null; exec sh'",
+		},
+		{
+			name:         "ignore_warning_line_and_extract_locale",
+			shell:        "bash",
+			localeOutput: "warning: something\nC.utf8\n",
+			want:         "docker exec -it -e LANG=C.utf8 -e LC_CTYPE=C.utf8 -e LC_ALL= " + full + " bash -c 'stty iutf8 2>/dev/null; exec bash'",
+		},
+		{
+			name:         "reject_command_injection_output",
+			shell:        "sh",
+			localeOutput: "C.UTF-8;id\n",
+			want:         "docker exec -it " + full + " sh -c 'stty iutf8 2>/dev/null; exec sh'",
+		},
+		{
+			name:         "reject_non_utf8_locale_output",
+			shell:        "sh",
+			localeOutput: "POSIX\n",
+			want:         "docker exec -it " + full + " sh -c 'stty iutf8 2>/dev/null; exec sh'",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &shellProbeRunner{localeOutput: tc.localeOutput}
+			got, err := ShellCommandWith(context.Background(), runner, RuntimeDocker, full, tc.shell)
+			if err != nil || got != tc.want {
+				t.Fatalf("ShellCommandWith(%q, output=%q) = %q, %v; want %q", tc.shell, tc.localeOutput, got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestContainerShellFallsBackFromMissingBashWithCrun(t *testing.T) {
 	ctx := context.Background()
 	id := strings.Repeat("a", 64)
 	source := &scriptedRunner{results: []scriptedResult{
 		{output: "podman\n"},
-		{output: "Error: crun: executable file `sh` not found in $PATH: No such file or directory: OCI runtime attempted to invoke a command that was not found", err: errors.New("exit status 127")},
+		{output: "Error: crun: executable file `bash` not found in $PATH: No such file or directory: OCI runtime attempted to invoke a command that was not found", err: errors.New("exit status 127")},
 		{},
 	}}
 	runner, runtime, err := ResolveEngine(ctx, ForSystem(source, "linux"))
@@ -447,11 +512,11 @@ func TestContainerShellFallsBackFromMissingShWithCrun(t *testing.T) {
 		t.Fatal(err)
 	}
 	command, err := ShellCommand(ctx, runner, runtime, id)
-	if err != nil || command != "podman exec -it "+id+" bash" {
+	if err != nil || command != wantContainerExec(RuntimePodman, id, "sh", "") {
 		t.Fatalf("command=%q err=%v", command, err)
 	}
-	if len(source.commands) != 3 || source.commands[1] != posixShellCommand("podman exec "+id+" sh -c : 2>&1") ||
-		source.commands[2] != posixShellCommand("podman exec "+id+" bash -c : 2>&1") {
+	if len(source.commands) != 3 || source.commands[1] != posixShellCommand("podman exec "+id+" bash -c '"+containerLocaleProbeScript+"' 2>&1") ||
+		source.commands[2] != posixShellCommand("podman exec "+id+" sh -c '"+containerLocaleProbeScript+"' 2>&1") {
 		t.Fatalf("probes after discovery: %q", source.commands[1:])
 	}
 }
@@ -568,7 +633,7 @@ func TestLegacyResourceOptionalFieldsFallBackWithoutChangingKeys(t *testing.T) {
 				results = append(results, scriptedResult{output: `[{"Name":"app_default","Id":"4cb549b7e5e0` +
 					strings.Repeat("0", 52) + `","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}]`})
 			}
-			if test.kind == Images {
+			if test.kind == Images || test.kind == Volumes {
 				results = append(results, scriptedResult{output: ""})
 			}
 			runner := &scriptedRunner{results: results}
@@ -987,5 +1052,131 @@ func TestImageInUsePreservesKnownCountsWhenDockerPsFails(t *testing.T) {
 	}
 	if !images[0].InUse || images[1].InUse || !images[2].InUse {
 		t.Fatalf("InUse = %v %v %v, want true false true", images[0].InUse, images[1].InUse, images[2].InUse)
+	}
+}
+
+func TestVolumeUsedByContainersFromInspect(t *testing.T) {
+	listing := "pgdata|local|local\n" +
+		"shared_cache|local|local\n" +
+		"unused_vol|local|local\n"
+	ids := "c11111111111\nc22222222222\nc33333333333\n"
+	// Typed inspect records only emit Type == "volume" mounts, so bind sources
+	// (even with commas like /srv/cache,pgdata) never appear here.
+	inspectOut := "motty-vol:/api|shared_cache,shared_cache,\n" +
+		"motty-vol:/worker|shared_cache,\n" +
+		"motty-vol:/db|pgdata,\n"
+	runner := &scriptedRunner{results: []scriptedResult{
+		{output: listing},
+		{output: ids},
+		{output: inspectOut},
+	}}
+	volumes, err := Resources(context.Background(), runner, Volumes)
+	if err != nil || len(volumes) != 3 {
+		t.Fatalf("volumes = %+v, %v", volumes, err)
+	}
+	if len(runner.commands) != 3 {
+		t.Fatalf("expected 3 O(1) commands, got %d: %q", len(runner.commands), runner.commands)
+	}
+	if !strings.Contains(runner.commands[2], `eq .Type "volume"`) {
+		t.Fatalf("volume inspect command = %q", runner.commands[2])
+	}
+	if !volumes[0].InUse || len(volumes[0].Cells) != 4 || volumes[0].Cells[3] != "db" {
+		t.Fatalf("pgdata = %+v", volumes[0])
+	}
+	// shared_cache used by api and worker, deduplicated and sorted.
+	if !volumes[1].InUse || len(volumes[1].Cells) != 4 || volumes[1].Cells[3] != "api, worker" {
+		t.Fatalf("shared_cache = %+v", volumes[1])
+	}
+	// unused_vol remains unused with 3 cells.
+	if volumes[2].InUse || volumes[2].VolumeUsageError != nil || len(volumes[2].Cells) != 3 {
+		t.Fatalf("unused_vol = %+v", volumes[2])
+	}
+}
+
+func TestVolumeUsedByPartialInspectFailurePreservesSurvivors(t *testing.T) {
+	listing := "pgdata|local|local\n" +
+		"cache|local|local\n" +
+		"unverified|local|local\n"
+	ids := "c11111111111\nc99999999999\nc22222222222\n"
+	batchErr := "motty-vol:/web|pgdata,\nError: No such object: c99999999999\n"
+	runner := &scriptedRunner{results: []scriptedResult{
+		{output: listing},
+		{output: ids},
+		{output: batchErr, err: errors.New("exit status 1")},
+		{err: context.DeadlineExceeded},
+		{output: "Error: No such object: c99999999999\n", err: errors.New("exit status 1")},
+		{output: "motty-vol:/worker|cache,\n"},
+	}}
+	volumes, err := Resources(context.Background(), runner, Volumes)
+	if err != nil || len(volumes) != 3 {
+		t.Fatalf("volumes = %+v, %v", volumes, err)
+	}
+	if !volumes[0].InUse || volumes[0].Cells[3] != "web" || volumes[0].VolumeUsageError == nil {
+		t.Fatalf("pgdata = %+v", volumes[0])
+	}
+	if !volumes[1].InUse || volumes[1].Cells[3] != "worker" || volumes[1].VolumeUsageError == nil {
+		t.Fatalf("cache = %+v", volumes[1])
+	}
+	if volumes[2].InUse || volumes[2].VolumeUsageError == nil {
+		t.Fatalf("unverified = %+v", volumes[2])
+	}
+}
+
+func TestVolumeUsedByPartialInspectFailureSurfacesErrorWhenAllVolumesInUse(t *testing.T) {
+	listing := "pgdata|local|local\n"
+	ids := "c11111111111\nc99999999999\n"
+	runner := &scriptedRunner{results: []scriptedResult{
+		{output: listing},
+		{output: ids},
+		{output: "motty-vol:/web|pgdata,\nError: No such object: c99999999999\n", err: errors.New("exit status 1")},
+		{output: "motty-vol:/web|pgdata,\n"},
+		{output: "Error: No such object: c99999999999\n", err: errors.New("exit status 1")},
+	}}
+	volumes, err := Resources(context.Background(), runner, Volumes)
+	if err != nil || len(volumes) != 1 {
+		t.Fatalf("volumes = %+v, %v", volumes, err)
+	}
+	if !volumes[0].InUse || volumes[0].Cells[3] != "web" || volumes[0].VolumeUsageError == nil {
+		t.Fatalf("pgdata = %+v, want InUse=true, Cells[3]=web, and non-nil VolumeUsageError", volumes[0])
+	}
+}
+
+func TestVolumeUsedByBestEffortAndEmpty(t *testing.T) {
+	// Best effort: listing still succeeds when docker ps fails.
+	runner := &scriptedRunner{results: []scriptedResult{
+		{output: "pgdata|local|local\n"},
+		{output: "permission denied while trying to connect to the Docker daemon socket", err: errors.New("exit status 1")},
+	}}
+	volumes, err := Resources(context.Background(), runner, Volumes)
+	if err != nil || len(volumes) != 1 || volumes[0].InUse || !errors.Is(volumes[0].VolumeUsageError, ErrContainerPermission) {
+		t.Fatalf("volumes = %+v, %v", volumes, err)
+	}
+
+	// Empty volume list does not query docker ps.
+	runner = &scriptedRunner{results: []scriptedResult{{output: ""}}}
+	volumes, err = Resources(context.Background(), runner, Volumes)
+	if err != nil || len(volumes) != 0 || len(runner.commands) != 1 {
+		t.Fatalf("empty volumes = %+v, commands = %q, %v", volumes, runner.commands, err)
+	}
+}
+
+func TestVolumeUsageDistinguishesEmptyAndFailedLookup(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		results []scriptedResult
+		wantErr error
+	}{
+		{name: "no containers", results: []scriptedResult{{}}},
+		{name: "inspect timed out", results: []scriptedResult{{output: "c11111111111\n"}, {err: context.DeadlineExceeded}}, wantErr: context.DeadlineExceeded},
+		{name: "missing inspect row", results: []scriptedResult{{output: "c11111111111\n"}, {}}, wantErr: ErrMalformed},
+		{name: "truncated inspect row", results: []scriptedResult{{output: "c11111111111\n"}, {output: "motty-vol:/web|pgdat"}}, wantErr: ErrMalformed},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			runner := &scriptedRunner{results: append([]scriptedResult{{output: "pgdata|local|local\n"}}, test.results...)}
+			volumes, err := Resources(context.Background(), runner, Volumes)
+			if err != nil || len(volumes) != 1 || volumes[0].InUse || !errors.Is(volumes[0].VolumeUsageError, test.wantErr) {
+				t.Fatalf("volumes = %+v, error = %v, want usage error %v", volumes, err, test.wantErr)
+			}
+		})
 	}
 }

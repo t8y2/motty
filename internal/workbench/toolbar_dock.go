@@ -260,10 +260,10 @@ func (state *State) windowDockTool(spec toolbarSpec) barTool {
 }
 
 func (state *State) toolbarDockTools(zone toolbarDockZone, dst *[maxBarTools]barTool) []barTool {
-	var terminal [maxBarTools]barTool
+	terminal := &state.toolbarDock.terminalBuffer
 	var terminalTools []barTool
 	if session, active := state.toolbarRailSession(); session != nil {
-		terminalTools = state.activeTerminalTools(session, &terminal)
+		terminalTools = state.activeTerminalTools(session, terminal)
 		if !active {
 			// Focus rests on a pane with no terminal of its own. Keep the live
 			// pane's tools in their places, disabled: the rail belongs to the
@@ -272,11 +272,17 @@ func (state *State) toolbarDockTools(zone toolbarDockZone, dst *[maxBarTools]bar
 			terminalTools = slices.DeleteFunc(terminalTools, func(tool barTool) bool {
 				return tool.id == hitToolbarLatency
 			})
+			// Notes and switching act on the pane with the keyboard, not on
+			// the live one, so they stay enabled; an empty pane has nothing
+			// to switch.
 			for index := range terminalTools {
+				if id := terminalTools[index].id; id == hitNotesPanel || id == hitSwitchConnection && state.activeSessionID != 0 {
+					continue
+				}
 				terminalTools[index].disabled = true
 			}
 		}
-	} else if state.noteSidebarVisible() {
+	} else if state.noteSidebarVisible() && !state.desktopOwnsNotesToggle(state.desktopInfoBarSession()) {
 		// Restored/disconnected sessions still need the action that closes the browser.
 		terminalTools = append(terminal[:0], barTool{id: hitNotesPanel, icon: iconNotebook, hint: state.noteText("Notes", "笔记"), style: iconButtonActive})
 	}
@@ -328,11 +334,12 @@ func (state *State) toolbarDockTools(zone toolbarDockZone, dst *[maxBarTools]bar
 			}
 		})
 	}
-	// The compact pane-tools menu is synthesized after catalog ordering and has
-	// no customizable entry of its own. Keep it with the terminal's default rail.
+	// The compact pane-tools menu and the single-pane broadcast pause are
+	// synthesized after catalog ordering and have no customizable entry of
+	// their own. Keep them with the terminal's default rail.
 	if zone == state.defaultToolbarDockZone(toolbarTerminal) {
 		for _, tool := range terminalTools {
-			if tool.id == hitWorkspacePaneTools {
+			if tool.id == hitWorkspacePaneTools || tool.id == hitBroadcastPause {
 				tools = append(tools, tool)
 			}
 		}
@@ -476,9 +483,27 @@ func (state *State) refitToolbarDock() {
 }
 
 // Keep a useful tab area; excess top actions remain available in the menu.
-func (state *State) toolbarTopLimit() int {
+func (state *State) toolbarTopLimit(canvas *gfx.Canvas) int {
 	leading, trailing := state.windowTitlebarInsets()
-	return max(2, int((state.viewport.Width-leading-trailing-240)/(barButtonSize+2)))
+	padLeft, padRight := state.windowBarLeftPad(), state.windowBarRightPad()
+	insets := max(padLeft, leading) + max(padRight, trailing)
+	return max(2, int((state.viewport.Width-insets-state.toolbarTopReserve(canvas))/(barButtonSize+2)))
+}
+
+const toolbarDockTopOuterMargin = float32(10)
+
+func (state *State) toolbarTopReserve(canvas *gfx.Canvas) float32 {
+	reserve := float32(240)
+	if !state.terminalOnly && state.pinnedSFTPTabVisible() && canvas != nil {
+		reserve += state.pinnedSFTPWidth(canvas, state.pinnedSFTPCount()) + pinnedSFTPTabMarginLeft + pinnedSFTPTabMarginRight
+		if state.tabOrientation != tabsVertical {
+			reserve += pinnedSFTPTabDividerWidth + pinnedSFTPTabDividerLeft + pinnedSFTPTabDividerRight
+		}
+	}
+	if len(state.toolbarDock.topLeft.tools) > 0 {
+		reserve += toolbarDockTopOuterMargin
+	}
+	return reserve
 }
 
 func (state *State) toolbarDockZoneFor(group toolbarGroup, key string) toolbarDockZone {

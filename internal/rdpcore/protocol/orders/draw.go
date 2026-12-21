@@ -569,7 +569,9 @@ func midpointEllipseFillBrush(fb []byte, fbW, fbH, cx2, cy2, rx, ry int,
 
 // RenderFastGlyph renders a FastGlyph primary order.
 // It caches the inline glyph (if present) then renders the single glyph.
-func RenderFastGlyph(buf []byte, s *FastIndexState, cache *GlyphCache, serverBpp int, pal *[256][3]byte) (
+// fbW/fbH are the framebuffer size, used only to clamp an "erase to end of
+// line" opaque rectangle.
+func RenderFastGlyph(buf []byte, s *FastIndexState, cache *GlyphCache, serverBpp int, pal *[256][3]byte, fbW, fbH int) (
 	pixels []byte, x, y, w, h int, outBuf []byte) {
 	cacheID := s.CacheID
 	ulCharInc := uint8(s.FDrawing)
@@ -595,11 +597,16 @@ func RenderFastGlyph(buf []byte, s *FastIndexState, cache *GlyphCache, serverBpp
 	var singleGlyph [1]byte
 	singleGlyph[0] = glyphIdx
 
+	opL, opT, opR, opB := resolveFastOpaqueRect(s.BkLeft, s.BkTop, s.BkRight, s.BkBottom,
+		s.OpLeft, s.OpTop, s.OpRight, s.OpBottom)
+	opL, opT, opR, opB = clampOpaqueRectToScreen(opL, opT, opR, opB, fbW, fbH)
+	gx, gy := resolveFastOrigin(s.X, s.Y, s.BkLeft, s.BkTop)
+
 	return renderGlyphs(buf, cache, cacheID, flAccel, ulCharInc,
 		s.ForeColor, s.BackColor,
 		s.BkLeft, s.BkTop, s.BkRight, s.BkBottom,
-		s.OpLeft, s.OpTop, s.OpRight, s.OpBottom,
-		s.X, s.Y, singleGlyph[:], serverBpp, pal, 0)
+		opL, opT, opR, opB,
+		gx, gy, singleGlyph[:], serverBpp, pal, 0)
 }
 
 // bresenham draws a line from (x0,y0) to (x1,y1) on a bottom-up RGBA framebuffer.

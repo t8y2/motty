@@ -62,6 +62,54 @@ func TestNetworkAutodetectRTTAndBandwidth(t *testing.T) {
 	}
 }
 
+func TestBandwidthResultsFloorTimeDeltaAndTolerateMissingWindow(t *testing.T) {
+	now := time.Now()
+	var a networkAutodetect
+	if _, err := a.request(autoRequest(0x1014), now); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte{8, 0, 42, 0, 2, 0, 4, 0, 1, 2, 3, 4}
+	if _, err := a.request(payload, now); err != nil {
+		t.Fatal(err)
+	}
+	stop := []byte{8, 0, 42, 0, 0x2B, 0, 0, 0}
+	reply, err := a.request(stop, now)
+	if err != nil || binary.LittleEndian.Uint32(reply[6:10]) != 1 || binary.LittleEndian.Uint32(reply[10:14]) != 20 {
+		t.Fatalf("sub-millisecond connect-time result: %x, %v", reply, err)
+	}
+
+	var b networkAutodetect
+	reply, err = b.request(autoRequest(0x0429), now)
+	if err != nil || len(reply) != 14 || binary.LittleEndian.Uint16(reply[4:6]) != 0x000B ||
+		binary.LittleEndian.Uint32(reply[6:10]) != 1 || binary.LittleEndian.Uint32(reply[10:14]) != 0 {
+		t.Fatalf("untimed continuous result: %x, %v", reply, err)
+	}
+	if _, err := b.request(autoRequest(0x0014), now); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.received(12); err != nil {
+		t.Fatal(err)
+	}
+	reply, err = b.request(autoRequest(0x0429), now)
+	if err != nil || binary.LittleEndian.Uint32(reply[6:10]) != 1 || binary.LittleEndian.Uint32(reply[10:14]) != 12 {
+		t.Fatalf("sub-millisecond continuous result: %x, %v", reply, err)
+	}
+}
+
+func TestMessageChannelIgnoresUnknownPDUs(t *testing.T) {
+	c := &Client{log: slog.New(slog.DiscardHandler)}
+	others := [][]byte{
+		append(sec.EncodeBasicSecurityHeader(sec.BasicSecurityHeader{Flags: 0x4000}), 0, 0, 0, 0),
+		append(sec.EncodeBasicSecurityHeader(sec.BasicSecurityHeader{Flags: sec.AutodetectReq}), autoRequest(0xFFFF)...),
+		append(sec.EncodeBasicSecurityHeader(sec.BasicSecurityHeader{Flags: sec.AutodetectReq}), 1, 2),
+	}
+	for _, pdu := range others {
+		if err := c.handleMessageChannel(pdu); err != nil {
+			t.Fatalf("message channel PDU %x: %v", pdu, err)
+		}
+	}
+}
+
 func TestNetworkAutodetectRejectsTruncationAndInvalidPayloads(t *testing.T) {
 	for _, data := range [][]byte{
 		autoRequest(0x1001), autoRequest(0x0840, 1, 12), autoRequest(0x08C0, 1, 2, 12),
@@ -74,8 +122,7 @@ func TestNetworkAutodetectRejectsTruncationAndInvalidPayloads(t *testing.T) {
 		}
 	}
 	for _, data := range [][]byte{
-		{8, 0, 0, 0, 2, 0, 255, 255}, autoRequest(0x0429),
-		{8, 0, 42, 0, 0x2B, 0, 0, 0},
+		{8, 0, 0, 0, 2, 0, 255, 255},
 		{7, 0, 0, 0, 1, 0}, {6, 1, 0, 0, 1, 0}, autoRequest(0xFFFF),
 	} {
 		var a networkAutodetect
@@ -160,6 +207,19 @@ func TestNetworkAutodetectInterleavedBeforeLicensing(t *testing.T) {
 	rtt, sampled := c.NetworkRTT()
 	if notified != 1 || rtt != 85*time.Millisecond || sampled.IsZero() {
 		t.Fatalf("RTT %v, sampled %v, notifications %d", rtt, sampled, notified)
+	}
+}
+
+func TestNetworkAutodetectDoesNotCarryMeasurementsAcrossReconnect(t *testing.T) {
+	c := &Client{opts: DefaultOptions(), messageChannelID: 1005}
+	for _, request := range [][]byte{autoRequest(0x0840, 10, 85), autoRequest(0x0014)} {
+		if _, err := c.autodetect.request(request, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.resetForReconnect()
+	if rtt, at := c.NetworkRTT(); rtt != 0 || !at.IsZero() || c.messageChannelID != 0 || c.autodetect.continuous || !c.autodetect.started.IsZero() {
+		t.Fatal("reconnect retained the previous server's measurements")
 	}
 }
 

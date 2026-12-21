@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"crypto/rand"
 	"fmt"
 	"slices"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/text"
+	"github.com/vivaui/viva/text/pinyin"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/term"
 	"motty/internal/workbench/icons"
@@ -34,6 +36,9 @@ func (state *State) refreshSnippets() {
 	form := &state.snippets
 	for index := range form.list {
 		entry := &form.list[index]
+		if entry.recordID == "" {
+			entry.recordID = rand.Text()
+		}
 		command := entry.Command
 		shortcut := ""
 		if entry.Shortcut.Valid() {
@@ -46,6 +51,13 @@ func (state *State) refreshSnippets() {
 	state.rebuildSnippetTreeRows()
 	form.syncRowSelection()
 	state.syncInlineSnippet(false)
+}
+
+func (state *State) snippetIndexByRecordID(id string) int {
+	if id == "" {
+		return -1
+	}
+	return slices.IndexFunc(state.snippets.list, func(entry snippet) bool { return entry.recordID == id })
 }
 
 // snippetsSectionUI is what the snippets page's declaration leaves for its
@@ -176,6 +188,7 @@ func (state *State) rebuildSnippetTreeRows() {
 		}
 		if query != "" {
 			if !strings.Contains(strings.ToLower(entry.Name), query) &&
+				!pinyin.Match(entry.Name, query) &&
 				!strings.Contains(strings.ToLower(entry.Group), query) &&
 				!strings.Contains(strings.ToLower(entry.Command), query) &&
 				!strings.Contains(strings.ToLower(entry.cells[2]), query) {
@@ -293,7 +306,11 @@ func (state *State) snippetTreeCanDrop(from, to int, where ui.TreeDrop) bool {
 	if from < 0 || from >= len(rows) || to < 0 || to >= len(rows) || from == to {
 		return false
 	}
-	src, dst := rows[from], rows[to]
+	return state.canDropSnippetEntries(rows[from], rows[to], where)
+}
+
+// 两个目录树共用移动规则，输入与滚动由 Viva 处理。
+func (state *State) canDropSnippetEntries(src, dst snippetTreeEntry, where ui.TreeDrop) bool {
 	if !src.folder {
 		switch where {
 		case ui.TreeDropInside:
@@ -367,13 +384,17 @@ func (state *State) dropSnippetTreeRow(move ui.TreeMove) {
 	if move.From < 0 || move.From >= len(rows) || move.To < 0 || move.To >= len(rows) || move.From == move.To {
 		return
 	}
-	src, dst := rows[move.From], rows[move.To]
+	state.dropSnippetEntries(rows[move.From], rows[move.To], move.Where)
+}
+
+func (state *State) dropSnippetEntries(src, dst snippetTreeEntry, where ui.TreeDrop) {
+	form := &state.snippets
 	if src.folder {
 		if !dst.folder {
 			return
 		}
 		targetParent := dst.group
-		if move.Where != ui.TreeDropInside {
+		if where != ui.TreeDropInside {
 			targetParent = snippetGroupParent(dst.group)
 		}
 		dest := state.snippetFolderMoveTarget(src.group, targetParent)
@@ -393,18 +414,19 @@ func (state *State) dropSnippetTreeRow(move ui.TreeMove) {
 	}
 	if dst.folder {
 		destGroup := dst.group
-		if move.Where != ui.TreeDropInside {
+		if where != ui.TreeDropInside {
 			destGroup = snippetGroupParent(dst.group)
 		}
 		if sameSnippetGroup(form.list[srcIdx].Group, destGroup) {
 			return
 		}
-		form.list[srcIdx].Group = destGroup
-		form.selected = srcIdx
-		state.snippetTreeExpandAncestors(destGroup)
-		form.resetSnippetPreview()
-		state.refreshSnippets()
-		state.save()
+		name := form.list[srcIdx].Name
+		if err := state.moveSnippetWithRetry(srcIdx, destGroup); err != nil {
+			state.reportSnippetSaveFailure(err)
+			return
+		}
+		state.status = fmt.Sprintf(state.messages.Tools.StatusSnippetMovedFmt, name)
+		state.showActionInfo(state.messages.Tools.SnippetsTitle, state.status)
 		return
 	}
 	// Dropping a snippet before/after another snippet: adopt its group and reorder.
@@ -415,7 +437,7 @@ func (state *State) dropSnippetTreeRow(move ui.TreeMove) {
 	entry := form.list[srcIdx]
 	entry.Group = form.list[dstIdx].Group
 	to := dstIdx
-	if move.Where == ui.TreeDropAfter {
+	if where == ui.TreeDropAfter {
 		to = dstIdx + 1
 	}
 	if srcIdx < to {
@@ -429,7 +451,9 @@ func (state *State) dropSnippetTreeRow(move ui.TreeMove) {
 	state.snippetTreeExpandAncestors(entry.Group)
 	form.resetSnippetPreview()
 	state.refreshSnippets()
-	state.save()
+	if err := state.saveWithResult(); err != nil {
+		state.reportSnippetSaveFailure(err)
+	}
 }
 
 func (state *State) clickSnippetsPage(id gfx.ID) bool {
@@ -461,6 +485,9 @@ func (state *State) clickSnippetsPage(id gfx.ID) bool {
 	switch id {
 	case hitSnippetAdd:
 		state.startInlineSnippetDraft(form.selectedFolder)
+	case hitSnippetTransfer:
+		state.flushInlineSnippetSave()
+		form.transferMenu = true
 	case hitSnippetGroups:
 		state.openSnippetGroupsManager()
 	case hitSnippetSend:
@@ -575,14 +602,19 @@ func (state *State) declareSnippetsWorkspace() {
 	if len(form.list) == 0 && !form.inline.draft {
 		body := ui.Column().Fill().PadSides(12, 18, 0, 18)
 		body.Children(func() {
+			var transferButton ui.Box
 			ui.Row().MinHeight(58).Gap(10).MarginSides(0, 0, 12, 0).Items(ui.Start).Children(func() {
 				ui.Column().Grow(1).Gap(3).MarginSides(4, 0, 0, 0).Children(func() {
 					ui.Text(m.SnippetsTitle).FontSize(18).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis()
 					state.declareCatalogDescription(m.SnippetsPageDescription)
 				})
+				transferLabel := state.messages.ImportMenu
+				transferWidth := toolbarButtonWidth(ui.Canvas(), transferLabel, false)
+				transferButton = state.declareButtonSized(hitSnippetTransfer, transferLabel, iconDownload, false, false, true, toolbarFont, false).Size(transferWidth, toolbarHeight)
 				addWidth := toolbarButtonWidth(ui.Canvas(), m.SnippetAdd, true)
 				state.declareButtonSized(hitSnippetAdd, m.SnippetAdd, iconPlus, true, false, true, toolbarFont, false).Size(addWidth, toolbarHeight)
 			})
+			state.declareSnippetTransferMenu(transferButton)
 			view.empty = state.reserveEmptyPage(bounds, m.SnippetEmpty, m.SnippetEmptySub, m.SnippetAdd, hitSnippetAdd, iconSnippets, true)
 		})
 		body.Clip().DrawOver(view.draw)
@@ -602,7 +634,7 @@ func (state *State) declareSnippetsWorkspace() {
 	if collapsed {
 		root := ui.Column().Fill().DrawOver(view.draw)
 		root.Children(func() {
-			state.declareSnippetInlineEditor(bounds.Width, true)
+			state.declareSnippetInlineEditor(bounds.Width, !form.treeDrawer)
 		})
 		if form.treeDrawer {
 			state.declareSnippetsDrawer(width, bounds.Width)
@@ -646,12 +678,15 @@ func (state *State) declareSnippetsTree(width float32) {
 		expandLabel, expandIcon = m.SnippetTreeExpandAll, icons.ListTree
 	}
 	searching := form.treeSearching
+	var transferButton ui.Box
 	ui.Row().Height(28).MarginSides(8, 8, 0, 8).Gap(2).Items(ui.Center).Children(func() {
 		ui.Text(m.SnippetsTitle).FontSize(13).Weight(gfx.WeightSemibold).Color(state.pal.text).Grow(1).Ellipsis().MarginSides(0, 4, 0, 4)
 		state.declareNoteToolbarButton(hitSnippetTreeSearchToggle, m.SnippetTreeSearch, icons.Search, false)
 		state.declareNoteToolbarButton(hitSnippetTreeExpandAll, expandLabel, expandIcon, len(form.groups) == 0 || searching)
 		state.declareNoteToolbarButton(hitSnippetGroups, m.SnippetGroupsManage, icons.FolderOpen, len(form.groups) == 0)
+		transferButton = state.declareNoteToolbarButton(hitSnippetTransfer, state.messages.ImportMenu, icons.Download, false)
 	})
+	state.declareSnippetTransferMenu(transferButton)
 	ui.Button(m.SnippetAdd).Icon(lucideIcons[iconPlus]).
 		FillWidth().Height(34).MarginSides(8, 8, 0, 8).Hit(hitSnippetAdd, m.SnippetAdd)
 	if form.treeSearchOpen {
@@ -823,7 +858,9 @@ func (state *State) declareSnippetFolderMenu() {
 	if !menu.open {
 		return
 	}
-	if state.modal != modalNone || state.activeSection != sectionSnippets || menu.group == "" {
+	picker := menu.fromPicker && state.modal == modalCommandPalette && state.commandPalette.snippets
+	if menu.group == "" || (menu.fromPicker && !picker) ||
+		(!menu.fromPicker && (state.modal != modalNone || state.activeSection != sectionSnippets)) {
 		menu.open = false
 		return
 	}
@@ -833,24 +870,40 @@ func (state *State) declareSnippetFolderMenu() {
 	rows.add(components.ContextMenuItem{ID: hitSnippetFolderMenuAdd, Label: m.SnippetFolderAdd, Icon: icon(iconPlus)})
 	rows.add(components.ContextMenuItem{ID: hitSnippetFolderMenuNewChild, Label: state.messages.HostGroupActions.NewChild, Icon: icon(iconFolderOpen)})
 	rows.separate()
+	if picker {
+		rows.add(components.ContextMenuItem{ID: hitSnippetFolderMenuMove, Label: m.SnippetMoveToGroup,
+			Icon: icon(iconFolderOpen), Disabled: !menu.canMove})
+	}
 	rows.add(components.ContextMenuItem{ID: hitSnippetFolderMenuRename, Label: m.SnippetGroupEdit, Icon: icon(iconPencil)})
 	rows.add(components.ContextMenuItem{ID: hitSnippetFolderMenuDelete, Label: m.SnippetGroupDelete, Icon: icon(iconTrash), Variant: components.ContextMenuItemDestructive})
 	state.declareRowsMenu(&menu.open, menu.at, hitSnippetFolderMenuDismiss, &rows, state.chooseSnippetFolderMenu)
 }
 
 func (state *State) chooseSnippetFolderMenu(id gfx.ID) {
-	group := state.snippets.folderMenu.group
+	menu := state.snippets.folderMenu
+	group := menu.group
 	if group == "" {
 		return
 	}
 	switch id {
 	case hitSnippetFolderMenuAdd:
+		if menu.fromPicker {
+			state.closeCommandPalette()
+		}
 		state.startInlineSnippetDraft(group)
 	case hitSnippetFolderMenuNewChild:
+		state.commandPalette.returnToPicker = menu.fromPicker
+		if menu.fromPicker {
+			state.foldSnippetGroup(strings.ToLower(group), true)
+		}
 		state.openSnippetGroupCreate(group)
+	case hitSnippetFolderMenuMove:
+		state.openPickerFolderMove(group)
 	case hitSnippetFolderMenuRename:
+		state.commandPalette.returnToPicker = menu.fromPicker
 		state.openSnippetGroupRenameDirect(group)
 	case hitSnippetFolderMenuDelete:
+		state.commandPalette.returnToPicker = menu.fromPicker
 		state.openSnippetGroupDeleteDirect(group)
 	}
 }
@@ -917,7 +970,7 @@ func (state *State) chooseSnippetBlankMenu(id gfx.ID) {
 
 // declareSnippetInlineEditor declares the right-pane editor for the selected
 // snippet so users can view and edit every field directly alongside the tree.
-func (state *State) declareSnippetInlineEditor(width float32, narrow bool) {
+func (state *State) declareSnippetInlineEditor(width float32, showAdd bool) {
 	form, m, pal := &state.snippets, state.messages.Tools, state.pal
 	view := &state.sectionBodies.snippets
 	inline := &form.inline
@@ -952,6 +1005,10 @@ func (state *State) declareSnippetInlineEditor(width float32, narrow bool) {
 	ui.Row().Height(44).FillWidth().PadSides(6, 16, 6, 12).Gap(8).Items(ui.Center).Children(func() {
 		state.declareNoteToolbarButton(hitSnippetTreeToggle, m.SnippetTreeToggle, icons.PanelLeft, false)
 		ui.Text(inline.breadcrumb).FontSize(13).Weight(gfx.WeightMedium).Color(pal.muted).Grow(1).Ellipsis()
+		if showAdd {
+			addWidth, addIcon := toolbarButtonLayout(ui.Canvas(), m.SnippetAdd, iconPlus, iconPlus, condensed)
+			state.declareButtonSized(hitSnippetAdd, m.SnippetAdd, addIcon, false, false, !inline.draft, toolbarFont, condensed).Size(addWidth, toolbarHeight)
+		}
 		view.send = state.declareButtonSized(hitSnippetSend, m.SnippetSend, sendIcon, true, false, !inline.draft, toolbarFont, condensed).Size(sendWidth, toolbarHeight)
 		view.send.Shrink(0)
 		state.declareButtonSized(hitSnippetRemove, removeLabel, removeIcon, false, false, true, toolbarFont, condensed).Size(removeWidth, toolbarHeight).Shrink(0)
@@ -1023,6 +1080,13 @@ func (state *State) declareSnippetInlineEditor(width float32, narrow bool) {
 			}
 		})
 	})
+	// 编辑器声明字段后自行接收焦点，不占用终端的全局焦点请求。
+	if inline.focusName {
+		if state.modal == modalNone {
+			ui.Canvas().RequestFocusOnce(hitSnippetInlineName)
+		}
+		inline.focusName = false
+	}
 }
 
 func (state *State) paintSnippetInlineFields(canvas *gfx.Canvas) {
@@ -1049,11 +1113,28 @@ func (state *State) setActiveSection(section uint8) {
 	if state.activeSection == sectionSnippets && section != sectionSnippets {
 		state.leaveSnippetsSection()
 	}
+	if state.activeSection == sectionSFTP && section != sectionSFTP {
+		state.leaveSFTPSection()
+	}
+	if section != sectionSettings {
+		// A sheet is part of the page it covers: leaving settings leaves it.
+		state.closeSettingsSheet()
+	}
+	if state.activeSection == sectionSettings && section != sectionSettings {
+		state.closeSettingsDemo()
+	}
 	returning := section == sectionTerminal && state.activeSection != sectionTerminal
 	state.activeSection = section
+	state.activeSectionEpoch++
+	if section == sectionKeys {
+		// Opening the page shows the keys the vault holds; a locked store asks
+		// to be unlocked now, never at start-up.
+		_ = state.loadVaultIdentities()
+	}
 	if returning {
 		state.refreshReturnedLocalFiles()
 	}
+	state.syncTerminalFocus()
 }
 
 // leaveSnippetsSection flushes coalesced inline snippet saves and clears
@@ -1069,6 +1150,7 @@ func (state *State) leaveSnippetsSection() {
 	inline.groupPicker.Open = false
 	state.snippets.folderMenu.open = false
 	state.snippets.blankMenu.open = false
+	state.snippets.transferMenu = false
 	state.sectionBodies.snippets.treeRect = gfx.Rect{}
 	if inline.dirty {
 		state.flushInlineSnippetSave()
@@ -1120,7 +1202,7 @@ func (state *State) startInlineSnippetDraft(defaultGroup string) {
 	form.treeDrawer = false
 	state.initInlineGroupPicker(inline.loadedSnap.Group)
 	state.refreshInlineMeta(inline.loadedSnap)
-	state.pendingFocus = hitSnippetInlineName
+	form.inline.focusName = true
 }
 
 // focusInlineSnippet switches to the Snippets page and focuses the inline
@@ -1144,7 +1226,7 @@ func (state *State) focusInlineSnippet(index int) {
 	state.rebuildSnippetTreeRows()
 	form.syncRowSelection()
 	state.syncInlineSnippet(true)
-	state.pendingFocus = hitSnippetInlineName
+	form.inline.focusName = true
 }
 
 func (state *State) snippetTreeRowForTarget(id gfx.ID) int {
@@ -1220,7 +1302,8 @@ func (state *State) syncInlineSnippet(force bool) {
 		return
 	}
 	entry := form.list[form.selected]
-	if !force && inline.loadedValid && inline.loadedIndex == form.selected && snippetsSameContent(inline.loadedSnap, entry) {
+	if !force && inline.loadedValid && inline.loadedIndex == form.selected &&
+		inline.loadedSnap.recordID == entry.recordID && snippetsSameContent(inline.loadedSnap, entry) {
 		state.refreshInlineGroupOptions(entry.Group)
 		state.refreshInlineMeta(entry)
 		return
@@ -1386,6 +1469,7 @@ func (state *State) applyInlineSnippetEdits() {
 	}
 	inline.error = ""
 	if inline.draft {
+		candidate.recordID = rand.Text()
 		candidate.inlineDraft = nil
 		form.list = append(form.list, candidate)
 		form.selected = len(form.list) - 1

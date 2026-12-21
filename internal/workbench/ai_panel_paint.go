@@ -73,11 +73,10 @@ func aiPanelScope() gfx.Scope {
 // aiPanelPageScratch is what the panel's declaration measures before declaring
 // its body, so the body's view reads the values instead of measuring them again.
 type aiPanelPageScratch struct {
-	boxHeight, setupWidth    float32
-	composerBarHeight        float32
-	wrapComposerOptions      bool
-	showSetup                bool
-	setupLabel, setupSummary string
+	boxHeight, composerBarHeight float32
+	wrapComposerOptions          bool
+	showSetup                    bool
+	setupLabel, setupSummary     string
 }
 
 // aiRowView is the measured form of one message: its wrapped lines and the height
@@ -126,6 +125,10 @@ type aiRowView struct {
 
 	detail  string // the command or path a tool card shows
 	excerpt string // the first line of a tool's output
+	// What the card's copy buttons put on the clipboard: the command whole, and
+	// the output as it came, of which the card shows only the start.
+	copyCommand string
+	copyOutput  string
 }
 
 func (v *aiRowView) current(item *aiItem, width, cell float32, title string) bool {
@@ -201,8 +204,13 @@ func (state *State) aiWrap(canvas *gfx.Canvas, view *aiRowView, value string, si
 }
 
 // aiToolDetail is what a tool card shows under its name: the command, the
-// path, or the raw arguments.
-func aiToolDetail(item *aiItem) string {
+// path, or the raw arguments, cut to what the card has room for.
+func aiToolDetail(item *aiItem) string { return aiToolDetailCut(item, aiDetailArgs) }
+
+// aiToolDetailCut is aiToolDetail with a caller's own cut: zero takes the
+// arguments whole, which is what the card's copy button does, a card having no
+// room being no reason to copy less than the call was given.
+func aiToolDetailCut(item *aiItem, cut int) string {
 	arguments := item.call.Arguments
 	if arguments == "" || arguments == "{}" {
 		return ""
@@ -216,6 +224,8 @@ func aiToolDetail(item *aiItem) string {
 	var parsed struct {
 		Command string `json:"command"`
 		Path    string `json:"path"`
+		Query   string `json:"query"`
+		URL     string `json:"url"`
 	}
 	if json.Unmarshal([]byte(arguments), &parsed) == nil {
 		switch {
@@ -223,16 +233,30 @@ func aiToolDetail(item *aiItem) string {
 			return parsed.Command
 		case parsed.Path != "":
 			return parsed.Path
+		case item.call.Name == tools.NameWebSearch && parsed.Query != "":
+			return parsed.Query
+		case item.call.Name == tools.NameWebFetch && parsed.URL != "":
+			return parsed.URL
 		}
 	}
-	if len(arguments) > 300 {
-		cut := 300
-		for cut > 0 && !utf8.RuneStart(arguments[cut]) {
-			cut--
+	if cut > 0 && len(arguments) > cut {
+		end := cut
+		for end > 0 && !utf8.RuneStart(arguments[end]) {
+			end--
 		}
-		return arguments[:cut] + "…"
+		return arguments[:end] + "…"
 	}
 	return arguments
+}
+
+// aiToolCopyTexts is what a tool card's copy buttons put on the clipboard: the
+// command it ran and the output it got, each on its own and both as they came,
+// without the words, the status or the ellipses of the card around them.
+func aiToolCopyTexts(item *aiItem) (command, output string) {
+	if item == nil {
+		return "", ""
+	}
+	return aiToolDetailCut(item, 0), item.result
 }
 
 // aiExcerpt is the first line with text in it, cut to a short length.
@@ -257,6 +281,10 @@ func aiToolTitle(m i18n.AIPanelMessages, name string) string {
 		return m.ToolNotesQuery
 	case tools.NameNoteEdit:
 		return m.ToolNotesEdit
+	case tools.NameWebSearch:
+		return m.ToolWebSearch
+	case tools.NameWebFetch:
+		return m.ToolWebFetch
 	case tools.NameListSessions:
 		return m.ToolListSessions
 	case tools.NameTerminalRead:
@@ -291,6 +319,10 @@ func aiToolIcon(name string) uint8 {
 		return iconHosts
 	case tools.NameDesktopScreenshot, tools.NameDesktopAct:
 		return iconDesktop
+	case tools.NameWebSearch:
+		return iconSearch
+	case tools.NameWebFetch:
+		return iconGlobe
 	}
 	return iconFile
 }
@@ -364,9 +396,18 @@ const (
 	aiToolAfterOut    = float32(4)  // under a tool's output
 	aiToolAfterTarget = float32(4)  // under the connection a cross-connection call ran on
 	aiToolHeader      = float32(22) // the name line and the output strip
+	aiDetailArgs      = 300         // how much of a card's other arguments the card shows
 	aiMaxDetail       = 6
 	aiMaxOutput       = 16
 	aiMaxOutBytes     = 8192
+)
+
+// The copy button of a tool's command or output: its size, the gap before it,
+// and the room a box's wrapped lines leave for both beside them.
+const (
+	aiCopyButton = float32(20) // as the approval card's copy button
+	aiCopyGap    = float32(6)  // between a box's lines and its copy button
+	aiCopyColumn = aiCopyButton + aiCopyGap
 )
 
 // aiBuild measures one message for the given width: the lines it wraps to and its
@@ -405,6 +446,7 @@ func (state *State) aiBuild(canvas *gfx.Canvas, view *aiRowView, item *aiItem, w
 		// but the text did.
 		view.height = view.md.LayoutAppend(canvas, components.MarkdownStyle{
 			Size: aiSizes.body, LineHeight: aiSizes.bodyLine, MonoFace: state.terminalFontFace, CodeInset: 28, Highlight: highlightCode,
+			FillTables: true,
 		}, &view.doc, width)
 	case aiReasoning:
 		view.height = aiReasonHeader
@@ -420,9 +462,10 @@ func (state *State) aiBuild(canvas *gfx.Canvas, view *aiRowView, item *aiItem, w
 	}
 }
 
-// aiBlockHeight is the height of a box around count lines of the terminal's font.
+// aiBlockHeight is the height of a box around count lines of the terminal's
+// font, at least as tall as the copy button in the box's first line.
 func aiBlockHeight(count int, cellHeight, pad float32) float32 {
-	return float32(count)*cellHeight + 2*pad
+	return max(float32(count)*cellHeight, aiCopyButton) + 2*pad
 }
 
 // aiLayoutTool measures a tool card: header, the command, and the output.
@@ -432,7 +475,9 @@ func (state *State) aiLayoutTool(view *aiRowView, item *aiItem, width, cell, cel
 	command, output := &view.plain[aiTextPrimary], &view.plain[aiTextOutput]
 	command.reset("")
 	output.reset("")
-	cols := max(int((width-2*aiToolPad-12)/cell), 8)
+	view.copyCommand, view.copyOutput = aiToolCopyTexts(item)
+	// A box's lines leave the room its copy button takes beside them.
+	cols := max(int((width-2*aiToolPad-2*aiBoxPad-aiCopyColumn)/cell), 8)
 	height := 2*aiToolPadY + aiToolHeader
 	if view.targetLabel != "" || view.detail != "" {
 		height += aiToolAfterHeader
@@ -503,8 +548,9 @@ func (state *State) aiPanelBeginPaint() {
 		panel.messageOffset = scroll.Offset
 	}
 	panel.rect, panel.list, panel.listing = gfx.Rect{}, gfx.Rect{}, false
+	panel.approvalPopupRect = gfx.Rect{}
 	panel.scrollbar.geometry = components.MessageScrollerGeometry{}
-	panel.messageScroll, panel.historyScroll = nil, nil
+	panel.messageScroll, panel.historyScroll, panel.emptyScroll = nil, nil, nil
 	panel.approvalLay.bounds, panel.approvalLay.scroll = gfx.Rect{}, nil
 	panel.paintedRows = panel.paintedRows[:0]
 	panel.paintedHistory = panel.paintedHistory[:0]
@@ -533,7 +579,7 @@ const (
 // routing go through the page rather than a page of the panel's own.
 func (state *State) declareAIPanel() {
 	panel := &state.ai.panel
-	if !state.aiPanelVisible() || panel.declared {
+	if !state.aiPanelVisible() || state.sidePanelDetached(sidePanelAssistant) || panel.declared {
 		return
 	}
 	panel.declared = true
@@ -542,6 +588,7 @@ func (state *State) declareAIPanel() {
 		panel.overDraw = state.paintAIPanelOver
 	}
 	ui.Part(aiPanelPart)
+	ui.Key("panel")
 	ui.Stack().Absolute().Inset(0).Children(func() {
 		switch {
 		case state.aiSection(size).ok:
@@ -626,7 +673,7 @@ func (state *State) declareAIDrawer(size gfx.Size) {
 		state.declareAIPanelBody()
 		state.declareDockDivider(sidePanelAssistant, state.messages.AIPanel.ResizePanel, gap, gfx.Point{X: bounds.X, Y: bounds.Y}, false)
 	}, nil) {
-		ui.After(state.closeAIPanel)
+		state.after(state.closeAIPanel)
 	}
 }
 
@@ -685,10 +732,12 @@ func (state *State) aiMenuOpen() bool {
 	return false
 }
 
-// aiMenuShown reports whether the workbench page's last paint declared an open
-// chip menu. aiMenuOpen says one is wanted, but a menu with no models or levels
-// paints no popup; only a shown menu owns the pointer and keys over the window.
+// Only a menu shown in this window owns its pointer and keys. A chip
+// menu requested with no models or levels paints no popup.
 func (state *State) aiMenuShown() bool {
+	if state.ai.panel.selectionMenu {
+		return !state.modalBlocksPanel() && (!state.sidePanelDetached(sidePanelAssistant) || state.moduleWindows.detachedInput)
+	}
 	return state.aiMenuOpen() && state.ai.panel.menusShown
 }
 
@@ -702,7 +751,7 @@ func aiMenuWidth(text float32) float32 { return min(max(text+56, 140), 320) }
 const aiMenuContextWidth = float32(144)
 
 // paintAIPanelContent paints the parts the declaration left for the last pass,
-// once the page has laid the body out: the setup card's button and the bottom's
+// once the page has laid the body out: the bottom's
 // field and buttons. The lists paint their own rows; their chrome is painted
 // over them (paintAIMessageChrome, paintAIHistoryChrome).
 func (state *State) paintAIPanelContent(d *ui.DrawContext) {
@@ -715,6 +764,10 @@ func (state *State) paintAIPanelContent(d *ui.DrawContext) {
 	// list paints rows at all: the empty state has no Draw to do it later.
 	panel.textSelect.Clamp(len(ai.items)*int(aiTextPartCount), panel.textLength)
 	state.paintAIBottom(canvas, &panel.body)
+	if panel.focusInput {
+		canvas.RequestFocusOnce(hitAIInput)
+		panel.focusInput = false
+	}
 }
 
 // paintAIPanelOver paints the hand-painted controls and then the chrome that
@@ -742,6 +795,40 @@ func (state *State) paintAIPanelChrome(d *ui.DrawContext) {
 	}
 }
 
+const (
+	aiSetupMinWidth = float32(110)
+	aiSetupPadX     = float32(12)
+	aiSetupPadY     = float32(10)
+	aiSetupGap      = float32(12)
+	aiSetupLineGap  = float32(8)
+	aiSetupMargin   = float32(8)
+)
+
+func aiSetupSummaryBasis() float32 { return 10 * aiSizes.small }
+
+// When the selected provider changes during an approval, the card and
+// question can coexist. Reserve the card's wrapped height before dividing
+// the remaining space between the question and composer. Only this case
+// needs a measurement before layout. The button itself always sizes to fit.
+func (s *aiPanelPageScratch) setupReservation(width float32) float32 {
+	canvas := ui.Canvas()
+	action := components.BeginButton(canvas, *ui.PageTheme(), gfx.ID{}, gfx.Rect{}).Small().SizeToFit(s.setupLabel)
+	room := width - 2*(aiPad+aiSetupPadX+1) // border
+	alongside := room - max(aiSetupMinWidth, action.BoundsWidth()) - aiSetupGap
+	stacked := alongside < aiSetupSummaryBasis()
+	if !stacked {
+		room = alongside
+	}
+	var scratch [8]string
+	lines := canvas.WrapLines(scratch[:0], s.setupSummary, aiSizes.small, gfx.WeightRegular, max(1, room), aiMaxLines)
+	text := float32(len(lines)) * aiSizes.smallLine
+	height := max(text, aiButtonHeight)
+	if stacked {
+		height = text + aiSetupLineGap + aiButtonHeight
+	}
+	return height + 2*(aiSetupPadY+1) + aiSetupMargin
+}
+
 // declareAIPanelBody declares the panel's chrome in the container the workbench
 // page gave it: the title row, the setup card, the divider and the message list,
 // with the bottom under them. The icon buttons and the list content are painted
@@ -761,7 +848,6 @@ func (state *State) declareAIPanelBody() {
 	}
 	if canvas := ui.Canvas(); canvas != nil {
 		s.boxHeight = state.aiPrepareBottom(canvas, width)
-		s.setupWidth = min(max(canvas.TextWidthWeight(s.setupLabel, aiSizes.small, gfx.WeightMedium)+32, 110), width*0.5)
 	}
 	if panel.composerDraw == nil {
 		panel.composerDraw = state.paintAIComposerTextarea
@@ -773,24 +859,44 @@ func (state *State) declareAIPanelBody() {
 		panel.historyChrome = state.paintAIHistoryChrome
 	}
 
-	panel.body = aiBody{}
+	detached := state.sidePanelDetached(sidePanelAssistant)
+	if !detached {
+		panel.body = aiBody{}
+	} else {
+		// Preserve newChat / history boxes declared inside the unified detached titlebar.
+		newChat, history := panel.body.newChat, panel.body.history
+		panel.body = aiBody{newChat: newChat, history: history}
+	}
 	ui.Column().Fill().DrawOver(panel.overDraw).Children(func() {
-		// The title row: the name, a new conversation, the history, and the way out.
-		ui.Row().Height(aiTitleRow).PadX(aiPad).Gap(4).Items(ui.Center).Children(func() {
-			ui.Icon(lucideIcons[iconBot]).Color(pal.accent).MarginSides(0, 4, 0, 0)
-			ui.Text(m.Title).FontSize(metrics.FontSizeM).Bold().Color(pal.text).LineHeight(22).Grow(1)
-			panel.body.newChat = state.declareIconButton(hitAINew, iconPlus, m.NewConversation, false, iconButtonQuiet).Size(barToolSize, barToolSize)
-			panel.body.history = state.declareIconButton(hitAIHistory, iconHistory, m.HistoryTitle, false, historyStyle(panel.history)).Size(barToolSize, barToolSize)
-			panel.body.close = state.declareIconButton(hitAIClose, iconClose, m.Close, false, iconButtonQuiet).Size(barToolSize, barToolSize)
-		})
-		// The way to get a model; once there is one, the message box names it.
-		if s.showSetup {
-			ui.Row().Height(56).MarginSides(0, aiPad, 8, aiPad).PadX(12).Gap(12).Items(ui.Center).Background(pal.surface).Border(1, pal.line).Radius(radius.control).Children(func() {
-				ui.Paragraph(s.setupSummary, 3).FontSize(aiSizes.small).Weight(gfx.WeightRegular).Color(pal.muted).LineHeight(aiSizes.smallLine).Grow(1)
-				ui.Button(s.setupLabel).Small().Hit(hitAISetup, s.setupLabel).Size(s.setupWidth, 30)
+		// The title row: shown only when docked in the main window. Detached AI
+		// windows hoist the title and New/History controls into the single window titlebar.
+		if !detached {
+			ui.Row().Height(aiTitleRow).PadX(aiPad).Gap(4).Items(ui.Center).Children(func() {
+				ui.Icon(lucideIcons[iconBot]).Color(pal.accent).MarginSides(0, 4, 0, 0)
+				ui.Text(m.Title).FontSize(metrics.FontSizeM).Bold().Color(pal.text).LineHeight(22).Grow(1)
+				panel.body.newChat = state.declareIconButton(hitAINew, iconPlus, m.NewConversation, false, iconButtonQuiet).Size(barToolSize, barToolSize)
+				panel.body.history = state.declareIconButton(hitAIHistory, iconHistory, m.HistoryTitle, false, historyStyle(panel.history)).Size(barToolSize, barToolSize)
+				panel.body.close = state.declareIconButton(hitAIClose, iconClose, m.Close, false, iconButtonQuiet).Size(barToolSize, barToolSize)
 			})
 		}
-		ui.Divider().Background(pal.line)
+		// The way to get a model; once there is one, the message box names it.
+		if s.showSetup {
+			topMargin := float32(0)
+			if detached {
+				topMargin = 8
+			}
+			// Keep a readable measure for the summary. When both no longer fit,
+			// the action takes its own line at the trailing edge.
+			ui.Flow().MarginSides(topMargin, aiPad, aiSetupMargin, aiPad).PadX(aiSetupPadX).PadY(aiSetupPadY).
+				Gap(aiSetupGap).LineGap(aiSetupLineGap).Items(ui.Center).Justify(ui.End).
+				Background(pal.surface).Border(1, pal.line).Radius(radius.control).Children(func() {
+				ui.Wrap(s.setupSummary).FontSize(aiSizes.small).Weight(gfx.WeightRegular).Color(pal.muted).LineHeight(aiSizes.smallLine).Basis(aiSetupSummaryBasis()).Grow(1)
+				ui.Button(s.setupLabel).Small().Hit(hitAISetup, s.setupLabel).MinWidth(aiSetupMinWidth).Height(aiButtonHeight).Shrink(0)
+			})
+		}
+		if !detached || s.showSetup {
+			ui.Divider().Background(pal.line)
+		}
 		// With nothing to show, the list's room is the page's own empty state;
 		// the history and the conversation are page Lists, so their rows, their
 		// wheel and their keys belong to the page.
@@ -811,18 +917,34 @@ func (state *State) declareAIPanelBody() {
 		}
 		state.declareAIBottom(&panel.body, s.boxHeight)
 	})
+	if panel.selectionMenu && !state.modalBlocksPanel() {
+		var rows menuRows
+		rows.add(components.ContextMenuItem{ID: hitAISelectionCopy, Label: state.messages.MenuCopy, Icon: lucideIcons[iconCopy]})
+		rows.chord(state.shortcuts.chords.Chord(shortcutCopy))
+		rows.add(components.ContextMenuItem{ID: hitAISelectionAdd, Label: m.MenuAddSelection, Icon: lucideIcons[iconBot]})
+		state.declareRowsMenu(&panel.selectionMenu, panel.selectionAt, hitAISelectionDismiss, &rows, func(id gfx.ID) {
+			switch id {
+			case hitAISelectionCopy:
+				state.aiCopyTextSelection()
+			case hitAISelectionAdd:
+				if value, ok := panel.aiTextSelectionText(); ok {
+					state.addAISelection(value)
+				}
+			}
+		})
+	}
 	// The title row's controls are painted by hand into their slots; the page
 	// reads their click while it declares them, so an event-pass paint delivers
 	// it there rather than through the window's central dispatcher. The action
 	// runs after the paint, as the central dispatcher did.
-	if canvas := ui.Canvas(); canvas != nil && state.modal == modalNone {
+	if canvas := ui.Canvas(); canvas != nil && !state.modalBlocksPanel() {
 		switch {
 		case canvas.Clicked(hitAIClose):
-			ui.After(state.closeAIPanel)
+			state.after(state.closeAIPanel)
 		case canvas.Clicked(hitAIHistory):
-			ui.After(state.toggleAIHistory)
+			state.after(state.toggleAIHistory)
 		case canvas.Clicked(hitAINew):
-			ui.After(state.newAIConversationFromPanel)
+			state.after(state.newAIConversationFromPanel)
 		}
 	}
 }
@@ -838,7 +960,7 @@ func (state *State) aiModelText() (string, bool) {
 		if provider.ID != ai.modelProvider || !provider.Enabled {
 			continue
 		}
-		if provider.Kind == store.KindCodexCLI {
+		if store.IsCLIKind(provider.Kind) {
 			model := state.aiCurrentModel()
 			if model == nil {
 				model = &store.Model{Name: ai.modelName}
@@ -878,12 +1000,16 @@ func (state *State) declareAIEmpty() ui.Box {
 			ui.Text(title).FontSize(aiSizes.small).Weight(gfx.WeightMedium).Color(pal.muted).TextCenter().Ellipsis()
 		})
 	}
-	return ui.Column().Grow(1).FillWidth().PadX(aiPad).Clip().Children(func() {
+	// A narrow panel or larger type can wrap the examples. Keep the
+	// composer in place and let the examples scroll in the space left.
+	area := ui.Scroll().Grow(1).Basis(0).FillWidth().PadX(aiPad).Scrollbars()
+	state.ai.panel.emptyScroll = area.ScrollState()
+	return area.Children(func() {
 		ui.Spacer().MinHeight(8)
 		ui.Column().Shrink(0).Children(func() {
 			ui.Icon(lucideIcons[iconBot]).Size(26, 26).Color(pal.accent).Self(ui.Center)
-			ui.Text(title).FontSize(aiSizes.title).Bold().Color(pal.text).LineHeight(aiSizes.titleLine).TextCenter().MarginSides(14, 0, 0, 0)
-			ui.Paragraph(hint, 4).FontSize(aiSizes.small).Weight(gfx.WeightRegular).Color(pal.muted).LineHeight(aiSizes.smallLine).TextCenter().MarginSides(8, 12, 0, 12)
+			ui.Wrap(title).FontSize(aiSizes.title).Bold().Color(pal.text).LineHeight(aiSizes.titleLine).TextCenter().MarginSides(14, 0, 0, 0)
+			ui.Wrap(hint).FontSize(aiSizes.small).Weight(gfx.WeightRegular).Color(pal.muted).LineHeight(aiSizes.smallLine).TextCenter().MarginSides(8, 12, 0, 12)
 			ui.Column().Gap(6).MarginSides(16, 0, 6, 0).Children(func() {
 				for index, example := range texts {
 					state.declareAIExample(index, example)
@@ -907,9 +1033,9 @@ func (state *State) declareAIExample(index int, example string) {
 			background = pal.surfaceSoft
 		}
 	}
-	ui.Row().Height(36).PadSides(0, 10, 0, 12).Gap(8).Items(ui.Center).Background(background).Radius(radius.control).
+	ui.Row().MinHeight(36).PadSides(6, 10, 6, 12).Gap(8).Items(ui.Center).Background(background).Radius(radius.control).
 		HitWith(id, example, gfx.HitOptions{Role: gfx.RoleButton}).Children(func() {
-		ui.Text(example).FontSize(aiSizes.small).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(aiSizes.smallLine).Ellipsis().Grow(1)
+		ui.Wrap(example).FontSize(aiSizes.small).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(aiSizes.smallLine).Grow(1)
 		ui.Icon(lucideIcons[iconChevronRight]).Size(14, 14).Color(pal.muted).Shrink(0)
 	})
 }
@@ -1156,9 +1282,6 @@ func (state *State) aiMessageRowLabels(index int, item *aiItem) (string, bool) {
 	switch item.kind {
 	case aiReasoning:
 		title = m.Thinking
-		if state.aiThinking(index) {
-			title = m.ThinkingNow
-		}
 	case aiTool:
 		title = aiToolTitle(m, item.call.Name)
 	}
@@ -1354,6 +1477,23 @@ func (state *State) aiMonoLines(f aiRowFrame, lines []string, color gfx.Color) {
 	}
 }
 
+// declareAIToolCopy declares a tool box's copy button beside the lines it
+// copies: the command the card ran, or the output it got. A button that worked
+// shows a check for a moment, as the card's own copy button does.
+func (state *State) declareAIToolCopy(scope gfx.Scope, index int, value, hint string) {
+	panel := &state.ai.panel
+	icon := iconCopy
+	if panel.copied == value {
+		if left := aiCopiedFor - (state.now() - panel.copiedAt); left > 0 {
+			icon = iconCheck
+			if canvas := ui.Canvas(); canvas != nil {
+				canvas.RequestFrameIn(left)
+			}
+		}
+	}
+	state.declareIconButton(scope.At(index), icon, hint, false, iconButtonQuiet).Size(aiCopyButton, aiCopyButton)
+}
+
 // declareAIRow declares one message's contents in the row the List gave it. Its
 // height is what its parts add up to, which is what aiBuild measured; the List
 // measures the declaration itself, so a row that came out otherwise would only
@@ -1458,7 +1598,8 @@ func (state *State) declareAIRow(root ui.Box, f aiRowFrame, index int, view *aiR
 		}
 		statusText, statusColor := state.aiStatusText(item.status)
 		root.Children(func() {
-			f.Column().Border(1, border).PadSides(aiToolPadY-1, aiToolPad-1, aiToolPadY-1, aiToolPad-1).Background(pal.surface).Radius(radius.control).Children(func() {
+			// The tool card uses the conversation width, not its longest line.
+			f.Column().FillWidth().Border(1, border).PadSides(aiToolPadY-1, aiToolPad-1, aiToolPadY-1, aiToolPad-1).Background(pal.surface).Radius(radius.control).Children(func() {
 				// The name and the risk at the left, the status at the right.
 				afterHeader := float32(0)
 				if view.targetLabel != "" || view.detail != "" {
@@ -1497,14 +1638,15 @@ func (state *State) declareAIRow(root ui.Box, f aiRowFrame, index int, view *aiR
 						LineHeight(aiSizes.smallLine).Ellipsis().MarginSides(0, 0, aiToolAfterTarget, 0)
 				}
 				if view.commandLines > 0 {
-					f.Column().Pad(aiBoxPad).MarginSides(0, 0, aiToolAfterCmd, 0).Background(pal.terminal).Radius(radius.item).Children(func() {
-						text := f.Column().Children(func() {
+					f.Row().Gap(aiCopyGap).Pad(aiBoxPad).MarginSides(0, 0, aiToolAfterCmd, 0).Background(pal.terminal).Radius(radius.item).Children(func() {
+						text := f.Column().Grow(1).Children(func() {
 							state.aiMonoLines(f, view.lines[:view.commandLines], pal.text)
 						})
 						view.textSlots[aiTextPrimary] = text
 						view.textSlotSet[aiTextPrimary] = true
 						if index < aiMaxRowHits {
 							text.HitWith(hitAIAnswerText.At(index), view.detail, gfx.HitOptions{Role: gfx.RoleGroup, SkipTab: true})
+							state.declareAIToolCopy(hitAIToolCommandCopy, index, view.copyCommand, m.CopyCommand)
 						}
 					})
 				}
@@ -1520,7 +1662,7 @@ func (state *State) declareAIRow(root ui.Box, f aiRowFrame, index int, view *aiR
 					f.Icon(lucideIcons[icon]).Size(12, 12).Color(pal.muted)
 					f.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(16).Shrink(0).MarginSides(0, 4, 0, 0)
 					if !view.expanded && view.excerpt != "" {
-						f.Text(view.excerpt).FontSize(metrics.FontSizeS).MonoFace(state.terminalFontFace).Color(pal.faint)
+						f.Text(view.excerpt).FontSize(metrics.FontSizeS).MonoFace(state.terminalFontFace).Color(pal.faint).Ellipsis().Shrink(1)
 					}
 				})
 				if index < aiMaxRowHits {
@@ -1529,14 +1671,15 @@ func (state *State) declareAIRow(root ui.Box, f aiRowFrame, index int, view *aiR
 					})
 				}
 				if view.expanded {
-					f.Column().Pad(aiBoxPad).MarginSides(0, 0, aiToolAfterOut, 0).Background(pal.terminal).Radius(radius.item).Children(func() {
-						text := f.Column().Children(func() {
+					f.Row().Gap(aiCopyGap).Pad(aiBoxPad).MarginSides(0, 0, aiToolAfterOut, 0).Background(pal.terminal).Radius(radius.item).Children(func() {
+						text := f.Column().Grow(1).Children(func() {
 							state.aiMonoLines(f, view.lines[view.commandLines:], pal.muted)
 						})
 						view.textSlots[aiTextOutput] = text
 						view.textSlotSet[aiTextOutput] = true
 						if index < aiMaxRowHits {
 							text.HitWith(hitAIToolOutputText.At(index), view.plain[aiTextOutput].source, gfx.HitOptions{Role: gfx.RoleGroup, SkipTab: true})
+							state.declareAIToolCopy(hitAIToolOutputCopy, index, view.copyOutput, m.CopyOutput)
 						}
 					})
 				}

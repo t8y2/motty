@@ -8,6 +8,7 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/keymap"
+	"github.com/vivaui/viva/text/pinyin"
 	"motty/internal/cmdhistory"
 	"motty/internal/term"
 )
@@ -207,6 +208,40 @@ func snippetNameKeywordCandidate(line string, entry snippet) bool {
 	return snippetNameUsable(entry) && snippetKeyword(line, entry.Name)
 }
 
+// snippetNamePinyinCandidate reports whether the line spells part of the quick
+// command's name in pinyin (#2913): "gj" and "guanji" both find 关机, the way the
+// connect picker finds 北京 by "bj". A Chinese name is otherwise only reachable
+// with the input method switched on, so the reading gives a keyboard without it
+// a path in. Only a lower-case Latin or digit line is read this way: the typed
+// text is real terminal input, and a label in upper case must not be taken over
+// by a reading the user did not spell. A prefix or keyword of the name keeps
+// its place, so the stronger name match is listed once.
+func snippetNamePinyinCandidate(line string, entry snippet) bool {
+	if !pinyinKeyword(line) {
+		return false
+	}
+	if snippetNamePrefixCandidate(line, entry) || snippetNameKeywordCandidate(line, entry) {
+		return false
+	}
+	return snippetNameUsable(entry) && pinyin.Match(entry.Name, line)
+}
+
+// pinyinKeyword reports whether line may be read as a pinyin keyword: two or
+// more lower-case Latin letters or digits. One letter would match too many
+// names, and any other byte is not part of a spelling.
+func pinyinKeyword(line string) bool {
+	if len(line) < 2 {
+		return false
+	}
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
 // snippetNameUsable reports whether a name match may be offered at all: the
 // snippet has a label and a command, the command is not hidden from history by
 // a leading blank, and it does not look like it carries a secret. Whether the
@@ -226,6 +261,8 @@ func snippetNameUsable(entry snippet) bool {
 // snippetKeyword reports whether line names a word inside name. Chinese text
 // has no word boundaries and matches anywhere; a Latin word must start a word,
 // so a fragment inside another one ("rod" in "prod") cannot take over the line.
+// A label that mixes scripts without a space ("检测bbr是否开启") still starts a
+// Latin word after the Chinese text, so its English part is found too.
 // A keyword is at least two runes and holds no spaces: one letter or a whole
 // command line would match too much to be offered automatically.
 func snippetKeyword(line, name string) bool {
@@ -253,10 +290,13 @@ func snippetKeyword(line, name string) bool {
 	return false
 }
 
-// wordBoundaryBefore reports whether at starts a word of name.
+// wordBoundaryBefore reports whether at starts a word of name. A Latin keyword
+// is bounded only by a character outside Latin letters and digits: a CJK
+// character ends the Latin word it sits beside, while a Latin letter keeps a
+// fragment inside a word unreachable.
 func wordBoundaryBefore(name string, at int) bool {
 	r, _ := utf8.DecodeLastRuneInString(name[:at])
-	return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	return !unicode.Is(unicode.Latin, r) && !unicode.IsDigit(r)
 }
 
 // snippetTypable reports whether command can become the completed line as the

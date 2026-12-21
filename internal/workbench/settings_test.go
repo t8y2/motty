@@ -5,11 +5,50 @@ import (
 	"testing"
 	"time"
 
+	"motty/internal/i18n"
+
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
-	"motty/internal/i18n"
+	"github.com/vivaui/viva/headless"
+	"github.com/vivaui/viva/text"
 )
+
+func TestSettingsOnlyOpenAIStoreForAssistantAndMCP(t *testing.T) {
+	for _, category := range []settingsCategory{settingsAssistant, settingsMCP} {
+		state := newTestState(t, freshOptions(t))
+		state.openSettings()
+		state.selectSettingsCategory(settingsBackup)
+		state.setActiveSection(sectionHosts)
+		state.openSettings()
+		if state.ai.storeTried {
+			t.Fatal("opening general or backup settings opened the assistant database")
+		}
+		state.selectSettingsCategory(category)
+		if state.ai.store == nil {
+			t.Fatalf("category %d did not load the assistant database: %v", category, state.ai.storeErr)
+		}
+	}
+}
+
+func TestSettingsSSHSavePasswordDefaultPersistsAndResets(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	if state.sshSavePasswordByDefault {
+		t.Fatal("existing profiles must opt in")
+	}
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsConnection)
+	state.Click(hitSettingsSSHSavePasswordByDefault)
+	reopened := newTestState(t, options)
+	if !reopened.sshSavePasswordByDefault {
+		t.Fatal("the preference was not saved")
+	}
+	reopened.restoreSettingsDefaults(settingsConnection, settingsTabNone)
+	if reopened.sshSavePasswordByDefault {
+		t.Fatal("restoring connection defaults left the preference enabled")
+	}
+}
 
 // settingsChoiceIn finds a page Choice's segment by its label: the rows of the
 // General page are Choices now, and their identities are the page's, not the
@@ -51,7 +90,7 @@ func settingsChoiceInHits(hits []gfx.Hit, label string, last bool) (gfx.Hit, boo
 func settingsChoiceHit(t testing.TB, state *State, label string) gfx.Hit {
 	t.Helper()
 	var canvas gfx.Canvas
-	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 3400})
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: settingsTestPageHeight})
 	if hit, ok := settingsChoiceIn(&canvas, label); ok {
 		return hit
 	}
@@ -60,7 +99,7 @@ func settingsChoiceHit(t testing.TB, state *State, label string) gfx.Hit {
 	for category := settingsGeneral; category < settingsCategoryCount; category++ {
 		state.selectSettingsCategory(category)
 		canvas = gfx.Canvas{}
-		state.Paint(&canvas, gfx.Size{Width: 1400, Height: 3400})
+		state.Paint(&canvas, gfx.Size{Width: 1400, Height: settingsTestPageHeight})
 		if hit, ok := settingsChoiceIn(&canvas, label); ok {
 			return hit
 		}
@@ -87,7 +126,7 @@ func clickSettingsChoice(t testing.TB, state *State, label string) {
 func clickSettingsChoiceFirst(t testing.TB, state *State, label string) {
 	t.Helper()
 	var canvas gfx.Canvas
-	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 3400})
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: settingsTestPageHeight})
 	hit, ok := settingsChoiceFirstIn(&canvas, label)
 	if !ok {
 		t.Fatalf("no settings choice labeled %q", label)
@@ -99,7 +138,7 @@ func clickSettingsChoiceHit(t testing.TB, state *State, hit gfx.Hit) {
 	t.Helper()
 	var canvas gfx.Canvas
 	canvas.BeginEventPass(hit.ID, gfx.ClickInfo{})
-	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 3400})
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: settingsTestPageHeight})
 	canvas.EndEventPass()
 }
 
@@ -140,7 +179,7 @@ func settingsChoiceInRow(canvas *gfx.Canvas, rowLabel, optionLabel string) (gfx.
 func settingsChoiceHitInRow(t testing.TB, state *State, rowLabel, optionLabel string) gfx.Hit {
 	t.Helper()
 	var canvas gfx.Canvas
-	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 3400})
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: settingsTestPageHeight})
 	if hit, ok := settingsChoiceInRow(&canvas, rowLabel, optionLabel); ok {
 		return hit
 	}
@@ -155,7 +194,7 @@ func clickSettingsChoiceInRow(t testing.TB, state *State, rowLabel, optionLabel 
 	hit := settingsChoiceHitInRow(t, state, rowLabel, optionLabel)
 	var canvas gfx.Canvas
 	canvas.BeginEventPass(hit.ID, gfx.ClickInfo{})
-	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 3400})
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: settingsTestPageHeight})
 	canvas.EndEventPass()
 }
 
@@ -329,8 +368,8 @@ func TestSettingsCategoriesAreChosenFromTheListAndStartAtTheTop(t *testing.T) {
 			t.Errorf("category %d selected = %v", category, hit.Selected)
 		}
 	}
-	if _, ok := settingsChoiceIn(&canvas, state.settingsTimeoutLabel(5*time.Second)); ok {
-		t.Fatal("a connection choice is painted on the General page")
+	if _, ok := hitByID(&canvas, hitSettingsConnectionTimeout); ok {
+		t.Fatal("a connection setting is painted on the General page")
 	}
 
 	if _, ok := hitByID(&canvas, hitSettingsCategoryList.At(int(settingsShortcuts))); !ok {
@@ -349,8 +388,8 @@ func TestSettingsCategoriesAreChosenFromTheListAndStartAtTheTop(t *testing.T) {
 	}
 	canvas = gfx.Canvas{}
 	state.Paint(&canvas, size)
-	if _, ok := settingsChoiceIn(&canvas, state.settingsTimeoutLabel(5*time.Second)); !ok {
-		t.Fatal("the Connection page does not paint its choices")
+	if _, ok := hitByID(&canvas, hitSettingsConnectionTimeout); !ok {
+		t.Fatal("the Connection page does not paint its settings")
 	}
 	if _, ok := settingsChoiceIn(&canvas, state.messages.SettingsLanguageEnglish); ok {
 		t.Fatal("the Connection page paints a General choice")
@@ -368,11 +407,13 @@ func TestSettingsChoicesApplyDirectlyToTheWorkbenchAndTerminal(t *testing.T) {
 	clickSettingsChoice(t, state, state.messages.SettingsAppearanceLight)
 	state.selectSettingsCategory(settingsConnection)
 	clickSettingsChoice(t, state, state.settingsNetworkProxyLabel(networkProxySystem))
-	clickSettingsChoiceInRow(t, state, state.messages.SettingsConnectionTimeout, state.settingsTimeoutLabel(30*time.Second))
+	typeConnectionTimeout(t, state, "30")
 	clickSettingsChoiceInRow(t, state, state.messages.SettingsConnectionKeepAlive, state.settingsKeepAliveLabel(60*time.Second))
 	clickSettingsChoice(t, state, state.settingsReconnectLabel(reconnectForever))
 	state.selectSettingsCategory(settingsTerminal)
+	state.selectSettingsTab(settingsTabTerminalInput)
 	clickSettingsChoice(t, state, state.settingsOptionLabel(terminalOptionMeta))
+	state.selectSettingsTab(settingsTabTerminalDisplay)
 	for range 4 {
 		state.Click(hitSettingsFontSizeUp)
 	}
@@ -380,6 +421,7 @@ func TestSettingsChoicesApplyDirectlyToTheWorkbenchAndTerminal(t *testing.T) {
 	for range 4 {
 		state.Click(hitSettingsScrollbackMinus)
 	}
+	state.selectSettingsTab(settingsTabTerminalInput)
 	clickSettingsChoice(t, state, state.settingsClipboardLabel(terminalClipboardAllow))
 
 	if state.language != i18n.Chinese || state.messages.SettingsTitle != "设置" {
@@ -438,31 +480,35 @@ func TestSettingsChoicesAndWorkspaceSurviveRestart(t *testing.T) {
 	first.Click(hitSettings)
 	clickSettingsChoice(t, first, first.messages.SettingsLanguageChinese)
 	clickSettingsChoice(t, first, first.messages.SettingsAppearanceLight)
+	clickSettingsChoiceInRow(t, first, first.messages.SettingsHorizontalTabWidthMode, first.messages.SettingsTabsWidthUniform)
 	first.selectSettingsCategory(settingsConnection)
 	clickSettingsChoice(t, first, first.settingsNetworkProxyLabel(networkProxySystem))
-	clickSettingsChoiceInRow(t, first, first.messages.SettingsConnectionTimeout, first.settingsTimeoutLabel(5*time.Second))
+	typeConnectionTimeout(t, first, "5")
 	clickSettingsChoiceInRow(t, first, first.messages.SettingsConnectionKeepAlive, first.settingsKeepAliveLabel(30*time.Second))
 	clickSettingsChoiceInRow(t, first, first.messages.SettingsConnectionReconnect, first.settingsReconnectLabel(reconnectThree))
 	first.selectSettingsCategory(settingsTerminal)
+	first.selectSettingsTab(settingsTabTerminalInput)
 	clickSettingsChoice(t, first, first.settingsOptionLabel(terminalOptionMeta))
+	first.selectSettingsTab(settingsTabTerminalDisplay)
 	first.Click(hitSettingsFontSizeUp)
 	first.Click(hitSettingsFontSizeUp)
 	first.useTerminalFont(fontEntry{face: gfx.MonoClassic})
 	first.save()
 	typeScrollback(t, first, "10000")
+	first.selectSettingsTab(settingsTabTerminalInput)
 	clickSettingsChoice(t, first, first.settingsClipboardLabel(terminalClipboardBlock))
 
 	saved, report, err := loadState(first.options.StatePath)
 	if err != nil || report.outcome != loadOK {
 		t.Fatalf("load saved settings: outcome=%d err=%v", report.outcome, err)
 	}
-	if saved.NetworkProxy != "system" || saved.TerminalOption != "meta" || saved.TerminalFontSize != 15 || saved.TerminalFontFace != "classic" || saved.TerminalScrollback != 10000 || saved.ConnectionTimeoutSeconds != 5 || connectionKeepAlive(saved) != 30*time.Second || saved.ConnectionReconnect != "three" || saved.TerminalClipboard != "block" || saved.Workspace != "settings" {
+	if saved.NetworkProxy != "system" || saved.TerminalOption != "meta" || saved.TerminalFontSize != 15 || saved.TerminalFontFace != "classic" || saved.TerminalScrollback != 10000 || saved.ConnectionTimeoutSeconds != 5 || connectionKeepAlive(saved) != 30*time.Second || saved.ConnectionReconnect != "three" || saved.TerminalClipboard != "block" || saved.HorizontalTabWidthMode != "uniform" || saved.Workspace != "settings" {
 		t.Fatalf("saved settings=%+v", saved)
 	}
 
 	second := newTestState(t, options)
 	if second.activeSection != sectionSettings || second.language != i18n.Chinese ||
-		second.appearance != appearanceLight || second.networkProxy != networkProxySystem || second.terminalOption != terminalOptionMeta || second.terminalFontSize != 15 || second.terminalFontFace != gfx.MonoClassic || second.terminalScrollback != 10000 || second.connectionTimeout != 5*time.Second || second.connectionKeepAlive != 30*time.Second || second.connectionReconnect != reconnectThree || second.terminalClipboard != terminalClipboardBlock {
+		second.appearance != appearanceLight || second.networkProxy != networkProxySystem || second.terminalOption != terminalOptionMeta || second.terminalFontSize != 15 || second.terminalFontFace != gfx.MonoClassic || second.terminalScrollback != 10000 || second.connectionTimeout != 5*time.Second || second.connectionKeepAlive != 30*time.Second || second.connectionReconnect != reconnectThree || second.terminalClipboard != terminalClipboardBlock || second.horizontalTabWidthMode != tabWidthUniform {
 		t.Fatalf("restored section=%d language=%v appearance=%v option=%v size=%v face=%v scrollback=%d timeout=%v keepalive=%v", second.activeSection, second.language, second.appearance, second.terminalOption, second.terminalFontSize, second.terminalFontFace, second.terminalScrollback, second.connectionTimeout, second.connectionKeepAlive)
 	}
 }
@@ -509,7 +555,7 @@ func TestSettingsApplyScrollbackToExistingTerminalsAndReliabilityToNewConnection
 		t.Fatalf("existing terminal scrollback max = %d, setting = %d", terminal.screen.ScrollbackLimit(), state.terminalScrollback)
 	}
 	state.selectSettingsCategory(settingsConnection)
-	clickSettingsChoiceInRow(t, state, state.messages.SettingsConnectionTimeout, state.settingsTimeoutLabel(30*time.Second))
+	typeConnectionTimeout(t, state, "30")
 	clickSettingsChoiceInRow(t, state, state.messages.SettingsConnectionKeepAlive, state.settingsKeepAliveLabel(60*time.Second))
 	state.activeSection = sectionHosts
 	openHost(state)
@@ -529,8 +575,15 @@ func TestSettingsChoicesHaveRovingKeyboardFocus(t *testing.T) {
 	rove := func(category settingsCategory, rowLabel, fromLabel, toLabel string, applied func() bool) {
 		t.Helper()
 		state.selectSettingsCategory(category)
+		// A category of sub-pages shows the row on the one that holds it.
+		for _, tab := range settingsTabsOf(category) {
+			if settingsRowOnTab(state, category, tab, rowLabel) {
+				state.selectSettingsTab(tab)
+				break
+			}
+		}
 		var canvas gfx.Canvas
-		state.Paint(&canvas, gfx.Size{Width: 1400, Height: 3400})
+		state.Paint(&canvas, gfx.Size{Width: 1400, Height: settingsTestPageHeight})
 		from, ok := settingsChoiceInRow(&canvas, rowLabel, fromLabel)
 		if !ok {
 			t.Fatalf("%q: no choice labeled %q", rowLabel, fromLabel)
@@ -559,13 +612,10 @@ func TestSettingsChoicesHaveRovingKeyboardFocus(t *testing.T) {
 		func() bool { return state.terminalPad == padRoomy })
 	rove(settingsTerminal, m.Tools.CursorThicknessRow, m.Tools.CursorNormal, m.Tools.CursorThick,
 		func() bool { return state.terminalCursorThickness == cursorThick })
-	rove(settingsTerminal, m.Tools.GutterRow, m.Tools.GutterOff, m.Tools.GutterNumbers,
-		func() bool { return state.terminalGutter == gutterNumbers })
-	rove(settingsTerminal, m.Tools.IntenseRow, m.Tools.IntenseBoth, m.Tools.IntenseBright,
-		func() bool { return state.terminalIntense == intenseBright && state.termPal.intense == intenseBright })
 	rove(settingsTerminal, m.SettingsTerminalClipboard, state.settingsClipboardLabel(terminalClipboardBlock), state.settingsClipboardLabel(terminalClipboardAsk),
 		func() bool { return state.terminalClipboard == terminalClipboardAsk })
 	// Completion starts on its last choice, so move it off before roving on.
+	state.selectSettingsTab(settingsTabTerminalAssist)
 	clickSettingsChoiceInRow(t, state, m.History.SuggestRow, state.settingsCompletionLabel(completionOff))
 	rove(settingsTerminal, m.History.SuggestRow, state.settingsCompletionLabel(completionOff), state.settingsCompletionLabel(completionList),
 		func() bool { return state.completionMode() == completionList })
@@ -575,8 +625,6 @@ func TestSettingsChoicesHaveRovingKeyboardFocus(t *testing.T) {
 		func() bool { return state.localStart == localStartRemember })
 	rove(settingsConnection, m.SettingsNetworkProxy, state.settingsNetworkProxyLabel(networkProxyDirect), state.settingsNetworkProxyLabel(networkProxySystem),
 		func() bool { return state.networkProxy == networkProxySystem })
-	rove(settingsConnection, m.SettingsConnectionTimeout, state.settingsTimeoutLabel(10*time.Second), state.settingsTimeoutLabel(30*time.Second),
-		func() bool { return state.connectionTimeout == 30*time.Second })
 	rove(settingsConnection, m.SettingsConnectionKeepAlive, state.settingsKeepAliveLabel(0), state.settingsKeepAliveLabel(30*time.Second),
 		func() bool { return state.connectionKeepAlive == 30*time.Second })
 	rove(settingsConnection, m.SettingsConnectionReconnect, state.settingsReconnectLabel(reconnectOff), state.settingsReconnectLabel(reconnectThree),
@@ -629,6 +677,7 @@ func TestSettingsPageScrollsWhenTheWindowIsShort(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsAssistant)
+	state.selectSettingsTab(settingsTabAIBehavior)
 	size := gfx.Size{Width: 1000, Height: 520}
 	paint := func() *gfx.Canvas {
 		var canvas gfx.Canvas
@@ -720,7 +769,7 @@ func TestSettingsScrollDoesNotOverlapWorkspaceBorder(t *testing.T) {
 func TestSettingsWheelPageMovesOneScreenOfThePage(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.Click(hitSettings)
-	state.selectSettingsCategory(settingsAssistant)
+	state.selectSettingsCategory(settingsGeneral)
 	size := gfx.Size{Width: 1000, Height: 380}
 	var canvas gfx.Canvas
 	state.Paint(&canvas, size)
@@ -741,5 +790,727 @@ func TestSettingsWheelPageMovesOneScreenOfThePage(t *testing.T) {
 	state.Scroll(gfx.ScrollEvent{DeltaY: -float32(size.Height), Pages: -1, Viewport: size})
 	if state.settingsScroll != 0 {
 		t.Fatalf("a page notch up left the page at %v, want the top", state.settingsScroll)
+	}
+}
+
+// The page's title and its page-wide actions stay at the top while the groups
+// scroll beneath them: a quick wheel to either end no longer carries the header
+// away with the content, and the header takes none of the scroll's room.
+func TestSettingsHeaderStaysAboveTheScrollingGroups(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	size := gfx.Size{Width: 1000, Height: 520}
+	paint := func() *gfx.Canvas {
+		var canvas gfx.Canvas
+		state.Paint(&canvas, size)
+		return &canvas
+	}
+	before, ok := hitByID(paint(), hitSettingsRestoreDefaults)
+	if !ok {
+		t.Fatal("the terminal page has no restore-defaults button")
+	}
+	state.scrollSettings(gfx.ScrollEvent{DeltaY: 10000, Precise: true})
+	if state.settingsScroll <= 0 {
+		t.Fatal("the wheel did not scroll the settings page")
+	}
+	after, ok := hitByID(paint(), hitSettingsRestoreDefaults)
+	if !ok {
+		t.Fatal("scrolling to the end took the restore-defaults button off the page")
+	}
+	if after.Bounds != before.Bounds {
+		t.Fatalf("the header moved with the page: %+v then %+v", before.Bounds, after.Bounds)
+	}
+	view := state.settings.pageView
+	if bounds := state.settingsWorkspaceBounds(gfx.Rect{Width: size.Width, Height: size.Height}); view >= bounds.Height {
+		t.Fatalf("the scroll shows %v of the %v the workspace has: the header is still inside it", view, bounds.Height)
+	}
+	if view <= 0 {
+		t.Fatalf("the scroll has no room: %v", view)
+	}
+}
+
+// A row scrolled under the fixed header keeps none of its hit there: the
+// header's buttons take their own press at every scroll offset.
+func TestSettingsRowsScrolledUnderTheHeaderTakeNoPress(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	size := gfx.Size{Width: 1280, Height: 800}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	header := state.settings.declared.headerRow.Rect()
+	if header.Height <= 0 {
+		t.Fatal("the page has no header row")
+	}
+	inside := func(b gfx.Rect) bool {
+		return b.X >= header.X-1 && b.X+b.Width <= header.X+header.Width+1 &&
+			b.Y < header.Y+header.Height-1 && b.Y+b.Height > header.Y+1
+	}
+	for offset := float32(0); offset < 2400; offset += 37 {
+		state.settingsScroll = offset
+		state.settings.pageMotion = gfx.Motion{}
+		canvas = gfx.Canvas{}
+		state.Paint(&canvas, size)
+		for _, hit := range canvas.Hits() {
+			switch hit.ID {
+			case hitSettingsRestoreDefaults, hitSettingsViewport, hitSettingsPageBar:
+				continue
+			}
+			if settingsTabStripHit(state, hit) {
+				continue // the strip of sub-pages is the header's own
+			}
+			if inside(hit.Bounds) {
+				t.Fatalf("at offset %v the hit %v %q (%+v) lies over the header %+v", offset, hit.ID, hit.Label, hit.Bounds, header)
+			}
+		}
+		if hit, ok := hitByID(&canvas, hitSettingsRestoreDefaults); !ok || !inside(hit.Bounds) {
+			t.Fatalf("at offset %v the restore-defaults button is %+v, %v", offset, hit.Bounds, ok)
+		}
+	}
+}
+
+// Previewing a result in another category from deep in a long page lands the
+// row inside the scroll, below the fixed header, even though the page kept an
+// offset the new category does not have.
+func TestSettingsSearchPreviewFromADeepPageShowsTheRow(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	size := gfx.Size{Width: 1280, Height: 800}
+	paint := func() *gfx.Canvas {
+		var canvas gfx.Canvas
+		state.Paint(&canvas, size)
+		return &canvas
+	}
+	paint()
+	state.scrollSettings(gfx.ScrollEvent{DeltaY: 100000, Precise: true})
+	paint()
+	if state.settingsScroll < 1000 {
+		t.Fatalf("the terminal page only scrolled to %v", state.settingsScroll)
+	}
+	typeInto(state, hitSettingsSearch, state.messages.SettingsConnectionTimeout)
+	paint()
+	index := -1
+	for i := 0; i < state.settings.count; i++ {
+		if state.settings.results[i].anchor == state.messages.SettingsConnectionTimeout {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		t.Fatal("the search found no connection timeout row")
+	}
+	state.previewSettingsResult(index)
+	for range 3 {
+		paint()
+	}
+	if state.settingsCategory != settingsConnection {
+		t.Fatalf("the preview opened category %d", state.settingsCategory)
+	}
+	canvas := paint()
+	row, ok := hitByID(canvas, hitSettingsConnectionTimeout)
+	if !ok {
+		t.Fatal("the connection timeout field is not painted")
+	}
+	view := state.settings.declared.scroll.Rect()
+	if row.Bounds.Y < view.Y || row.Bounds.Y+row.Bounds.Height > view.Y+view.Height {
+		t.Fatalf("the previewed row %+v is not inside the scroll %+v", row.Bounds, view)
+	}
+}
+
+// Search results scrolled up under the search field leave it its own press:
+// the deferred hits of the list are clipped to the list, not to the column.
+func TestSettingsSearchResultsScrolledUpLeaveTheFieldItsPress(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	size := gfx.Size{Width: 1280, Height: 600}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	typeInto(state, hitSettingsSearch, "e")
+	state.Paint(&canvas, size)
+	if state.settings.count < 12 {
+		t.Fatalf("the search found only %d settings", state.settings.count)
+	}
+	field, ok := hitByID(&canvas, hitSettingsSearch)
+	if !ok {
+		t.Fatal("the search field has no hit")
+	}
+	for offset := float32(0); offset < 600; offset += 18 {
+		state.settings.navScroll = offset
+		state.settings.navMotion = gfx.Motion{}
+		canvas = gfx.Canvas{}
+		state.Paint(&canvas, size)
+		for _, hit := range canvas.Hits() {
+			if hit.ID == hitSettingsSearch || hit.Offscreen || hit.Bounds.Y >= field.Bounds.Y && hit.Bounds.Y+hit.Bounds.Height <= field.Bounds.Y+field.Bounds.Height {
+				continue
+			}
+			b := hit.Bounds
+			if b.X < field.Bounds.X+field.Bounds.Width && b.X+b.Width > field.Bounds.X &&
+				b.Y < field.Bounds.Y+field.Bounds.Height-1 && b.Y+b.Height > field.Bounds.Y+1 {
+				t.Fatalf("at offset %v the hit %q (%+v) lies over the search field %+v", offset, hit.Label, b, field.Bounds)
+			}
+		}
+	}
+}
+
+// settingsRowOnTab reports whether a category's sub-page paints a row of that
+// name.
+func settingsRowOnTab(state *State, category settingsCategory, tab settingsTab, label string) bool {
+	previous := state.settingsSubTab()
+	state.selectSettingsTab(tab)
+	defer state.selectSettingsTab(previous)
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 6000})
+	for _, text := range canvas.Texts() {
+		if text.Value == label {
+			return true
+		}
+	}
+	return false
+}
+
+// settingsTabStripHit reports whether a hit is a tab of the shown category's
+// strip of sub-pages.
+func settingsTabStripHit(state *State, hit gfx.Hit) bool {
+	for _, tab := range settingsTabsOf(state.settingsCategory) {
+		if hit.Label == state.settingsTabLabel(tab) && hit.Role == gfx.RoleTab {
+			return true
+		}
+	}
+	return false
+}
+
+func TestSettingsNavListsTheCategoriesInGroupsWithAboutAtTheFoot(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	size := gfx.Size{Width: 1000, Height: 640}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+
+	want := []settingsCategory{settingsGeneral, settingsAppearance, settingsShortcuts,
+		settingsTerminal, settingsConnection, settingsFiles,
+		settingsAssistant, settingsMCP, settingsSecurity, settingsBackup, settingsAbout}
+	var tops []float32
+	for _, category := range want {
+		hit, ok := hitByID(&canvas, hitSettingsCategoryList.At(int(category)))
+		if !ok {
+			t.Fatalf("category %d has no entry", category)
+		}
+		if len(tops) > 0 && hit.Bounds.Y <= tops[len(tops)-1] {
+			t.Fatalf("category %d at %v is not below the one before it at %v", category, hit.Bounds.Y, tops[len(tops)-1])
+		}
+		tops = append(tops, hit.Bounds.Y)
+	}
+	// A group ends with a wider step than an entry's: the line between them.
+	step := settingsNavEntryHeight + settingsNavEntryGap
+	for index := 1; index < 10; index++ {
+		gap := tops[index] - tops[index-1]
+		parted := index == 3 || index == 6 || index == 8
+		if parted != (gap > step+1) {
+			t.Errorf("step before entry %d is %v; parted %v", index, gap, parted)
+		}
+		if top, _ := settingsNavEntryTop(want[index]); math.Abs(float64(top-(tops[index]-tops[0]))) > 0.5 {
+			t.Errorf("entry %d is laid out at %v, reveal reckons %v", index, tops[index]-tops[0], top)
+		}
+	}
+
+	// About is under the scrolled list, at the column's foot, and the list's
+	// scroll does not carry it.
+	about, _ := hitByID(&canvas, hitSettingsCategoryList.At(int(settingsAbout)))
+	list := state.settings.navRect
+	if about.Bounds.Y < list.Y+list.Height-0.5 || about.Bounds.Y+about.Bounds.Height > size.Height+0.5 {
+		t.Fatalf("About at %v is not under the list %v at the foot of %v", about.Bounds, list, size)
+	}
+	if about.Hint != "" {
+		t.Fatalf("About is tagged %q with no update out", about.Hint)
+	}
+	state.Click(hitSettingsCategoryList.At(int(settingsAbout)))
+	if state.settingsCategory != settingsAbout {
+		t.Fatalf("pressing About opened category %d", state.settingsCategory)
+	}
+}
+
+func TestSettingsNavAboutShowsTheIconInItsColorAndANewVersion(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setIconColor(iconViolet)
+	state.Click(hitSettings)
+	_, texts := paintedTexts(state)
+	if contains(texts, state.messages.About.NewVersion) {
+		t.Fatal("the new-version tag shows with no update out")
+	}
+	state.update.release.Version, state.update.available = "9.9.9", true
+	canvas, texts := paintedTexts(state)
+	if !contains(texts, state.messages.About.NewVersion) {
+		t.Fatalf("no new-version tag while an update is out: %q", texts)
+	}
+	about, _ := hitByID(canvas, hitSettingsCategoryList.At(int(settingsAbout)))
+	if about.Hint != state.messages.About.NewVersion {
+		t.Fatalf("About's hint = %q, want the tag", about.Hint)
+	}
+	icon := iconViolet.previewBitmap().ID
+	drawn := false
+	for _, image := range canvas.Images() {
+		if image.Bitmap.ID == icon && image.Bounds.Y >= about.Bounds.Y && image.Bounds.Y < about.Bounds.Y+about.Bounds.Height {
+			drawn = true
+		}
+	}
+	if !drawn {
+		t.Fatal("About does not show the icon in the chosen color")
+	}
+	// Skipping the version takes the tag away.
+	state.update.skipped = "9.9.9"
+	if _, texts = paintedTexts(state); contains(texts, state.messages.About.NewVersion) {
+		t.Fatal("the tag stays for a skipped version")
+	}
+}
+
+// settingsNavEntryWhole reports whether a category's entry is painted whole
+// inside the list: a hit the list has clipped is shorter than an entry.
+func settingsNavEntryWhole(t *testing.T, state *State, canvas *gfx.Canvas, category settingsCategory) {
+	t.Helper()
+	hit, ok := hitByID(canvas, hitSettingsCategoryList.At(int(category)))
+	if !ok || hit.Offscreen || math.Abs(float64(hit.Bounds.Height-settingsNavEntryHeight)) > 0.5 {
+		t.Fatalf("category %d is not whole in the list: ok %v, offscreen %v, bounds %v, list %v", category, ok, hit.Offscreen, hit.Bounds, state.settings.navRect)
+	}
+}
+
+func TestSettingsNavRevealsAnEntryPastTheDividers(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	size := gfx.Size{Width: 1000, Height: 320}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	if hit, _ := hitByID(&canvas, hitSettingsCategoryList.At(int(settingsBackup))); !hit.Offscreen {
+		t.Fatalf("Backup %v is already in view; the window is too tall for the test", hit.Bounds)
+	}
+	state.selectSettingsCategory(settingsBackup)
+	canvas.Reset()
+	state.Paint(&canvas, size)
+	settingsNavEntryWhole(t, state, &canvas, settingsBackup)
+}
+
+func TestSettingsNavLeavingASearchRevealsTheCategoryItOpened(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	size := gfx.Size{Width: 1000, Height: 420}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	typeInto(state, hitSettingsSearch, state.messages.Tools.BackupExportRow)
+	canvas.Reset()
+	state.Paint(&canvas, size)
+	if state.settings.count != 1 {
+		t.Fatalf("the search found %d settings, want the one", state.settings.count)
+	}
+	// A single match leaves the results no room to scroll; opening it must
+	// still bring the category's entry into view.
+	state.openSettingsResult()
+	canvas.Reset()
+	state.Paint(&canvas, size)
+	if state.settingsCategory != settingsBackup || state.settingsSearching() {
+		t.Fatalf("category %d, searching %v", state.settingsCategory, state.settingsSearching())
+	}
+	settingsNavEntryWhole(t, state, &canvas, settingsBackup)
+}
+
+func TestSettingsNavKeyboardFocusBringsTheEntryIntoView(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	var invalidator app.Invalidator
+	view, err := headless.Open(state.WindowConfig(app.Config{
+		Title: "Motty", Width: 1000, Height: 320, Tree: Tree(),
+		Paint: state.Paint, OnKey: state.Key, OnPointer: state.Pointer, OnScroll: state.Scroll, OnResize: state.Resize,
+		Invalidator: &invalidator,
+	}), nil, headless.Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	driver := view.Driver()
+	id := hitSettingsCategoryList.At(int(settingsBackup))
+	if _, ok := hitByIDSnapshot(view.Snapshot().Hits, id); ok {
+		t.Fatal("Backup is already in view; the window is too tall for the test")
+	}
+	search, _ := hitByIDSnapshot(view.Snapshot().Hits, hitSettingsSearch)
+	if err := driver.Click(search.Bounds.X+search.Bounds.Width/2, search.Bounds.Y+search.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	reached := false
+	for range 30 {
+		if err := driver.Key(gfx.KeyTab, 0); err != nil {
+			t.Fatal(err)
+		}
+		if view.Snapshot().Focused == id {
+			reached = true
+			break
+		}
+	}
+	if !reached {
+		t.Fatalf("Tab never reached Backup (last focus %v)", view.Snapshot().Focused)
+	}
+	if err := view.Settle(50*time.Millisecond, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	hit, ok := hitByIDSnapshot(view.Snapshot().Hits, id)
+	list := state.settings.navRect
+	defer func() {
+		// The focus stays on the entry; the wheel still moves the list.
+		before := state.settings.navScroll
+		if err := driver.Scroll(gfx.ScrollEvent{X: list.X + 20, Y: list.Y + 20, DeltaY: -60, Precise: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Settle(50*time.Millisecond, time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if state.settings.navScroll >= before {
+			t.Fatalf("the wheel did not move the list off the focused entry: %v then %v", before, state.settings.navScroll)
+		}
+	}()
+	if !ok || math.Abs(float64(hit.Bounds.Height-settingsNavEntryHeight)) > 0.5 {
+		t.Fatalf("focused Backup is not whole in the list: ok %v, offscreen %v, bounds %v, list %v", ok, hit.Offscreen, hit.Bounds, list)
+	}
+}
+
+func TestSettingsNavEntriesScrolledUnderTheFootTakeNoPress(t *testing.T) {
+	for _, query := range []string{"", "e"} {
+		height := float32(320)
+		if query != "" {
+			height = 340 // the results are taller rows; cut the third one
+		}
+		state := newTestState(t, testOptions(t))
+		state.setLanguage(i18n.English)
+		state.Click(hitSettings)
+		size := gfx.Size{Width: 1000, Height: height}
+		var canvas gfx.Canvas
+		state.Paint(&canvas, size)
+		if query != "" {
+			typeInto(state, hitSettingsSearch, query)
+			canvas.Reset()
+			state.Paint(&canvas, size)
+		}
+		about, ok := hitByID(&canvas, hitSettingsCategoryList.At(int(settingsAbout)))
+		if !ok {
+			t.Fatalf("query %q: About has no entry", query)
+		}
+		list := state.settings.navRect
+		crossing := false
+		for _, hit := range canvas.Hits() {
+			inList := hit.ID.Scope() == hitSettingsCategoryList || hit.ID.Scope() == hitSettingsResultList
+			if !inList || hit.ID == about.ID || hit.Offscreen {
+				continue
+			}
+			b := hit.Bounds
+			if b.Y+b.Height > list.Y+list.Height+0.5 {
+				t.Fatalf("query %q: %v reaches under the list's end %v", query, b, list.Y+list.Height)
+			}
+			if b.Y+b.Height > list.Y+list.Height-0.5 && b.Height < settingsNavEntryHeight-0.5 {
+				crossing = true // a row the list's end cut short
+			}
+		}
+		if !crossing {
+			t.Fatalf("query %q: no row was cut at the list's end; the window is too tall for the test", query)
+		}
+		if about.Bounds.Y < list.Y+list.Height-0.5 {
+			t.Fatalf("query %q: About %v starts inside the list %v", query, about.Bounds, list)
+		}
+	}
+}
+
+func TestSettingsNavKeepsRoomForAboutsNameBesideTheTag(t *testing.T) {
+	// In a real window wide enough for the column's full width, at either
+	// scale, the tag's words show beside About's name in every language.
+	for _, language := range []i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese} {
+		for _, scale := range []float64{1, 2} {
+			for _, width := range []int{1100, 1280, 1600, 2400} {
+				state := newTestState(t, testOptions(t))
+				state.setLanguage(language)
+				state.update.release.Version, state.update.available = "9.9.9", true
+				state.Click(hitSettings)
+				var invalidator app.Invalidator
+				view, err := headless.Open(state.WindowConfig(app.Config{
+					Title: "Motty", Width: width, Height: 700, Tree: Tree(),
+					Paint: state.Paint, OnKey: state.Key, OnPointer: state.Pointer, OnScroll: state.Scroll, OnResize: state.Resize,
+					Invalidator: &invalidator,
+				}), nil, headless.Options{Scale: scale})
+				if err != nil {
+					t.Fatal(err)
+				}
+				// What is drawn, after clipping: a tag pushed out of the entry
+				// would still be among the painted texts.
+				labels := view.Snapshot().Labels
+				view.Close()
+				name, tag := false, false
+				for _, label := range labels {
+					name = name || label.Value == state.messages.About.Title
+					tag = tag || label.Value == state.messages.About.NewVersion
+				}
+				if !name || !tag {
+					t.Errorf("%v, %dpx at %vx: About's name shown %v, the tag's words shown %v", language, width, scale, name, tag)
+				}
+			}
+		}
+	}
+
+	// A column too narrow for the words shows a dot instead. Under the pointer
+	// it is About, whose hint names the tag in the window's tooltip, and a
+	// press on it opens About; About's name stays whole.
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.update.release.Version, state.update.available = "9.9.9", true
+	state.Click(hitSettings)
+	var invalidator app.Invalidator
+	view, err := headless.Open(state.WindowConfig(app.Config{
+		Title: "Motty", Width: 900, Height: 700, Tree: Tree(),
+		Paint: state.Paint, OnKey: state.Key, OnPointer: state.Pointer, OnScroll: state.Scroll, OnResize: state.Resize,
+		Invalidator: &invalidator,
+	}), nil, headless.Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	labels := func() []string {
+		var values []string
+		for _, label := range view.Snapshot().Labels {
+			values = append(values, label.Value)
+		}
+		return values
+	}
+	if words := labels(); contains(words, state.messages.About.NewVersion) || !contains(words, state.messages.About.Title) {
+		t.Fatalf("the narrow column draws %q", words)
+	}
+	about, ok := hitByIDSnapshot(view.Snapshot().Hits, hitSettingsCategoryList.At(int(settingsAbout)))
+	if !ok || about.Hint != state.messages.About.NewVersion {
+		t.Fatalf("About (found %v) has the hint %q", ok, about.Hint)
+	}
+	var dot app.Primitive
+	for _, fill := range view.Snapshot().Primitives {
+		if fill.Color == state.pal.success && math.Abs(float64(fill.Bounds.Width-8)) < 0.5 && math.Abs(float64(fill.Bounds.Height-8)) < 0.5 {
+			dot = fill
+		}
+	}
+	if dot.Bounds.Width == 0 {
+		t.Fatal("the narrow column draws no dot")
+	}
+	x, y := dot.Bounds.X+dot.Bounds.Width/2, dot.Bounds.Y+dot.Bounds.Height/2
+	if err := view.Driver().Move(x, y); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Wait(components.HoverTooltipDelay + 100*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if !contains(labels(), state.messages.About.NewVersion) {
+		t.Fatalf("resting on the dot shows no %q tooltip: %q", state.messages.About.NewVersion, labels())
+	}
+	if err := view.Driver().Click(x, y); err != nil {
+		t.Fatal(err)
+	}
+	if state.settingsCategory != settingsAbout {
+		t.Fatalf("a press on the dot opened category %d", state.settingsCategory)
+	}
+}
+
+func TestSettingsSearchListsTheCategoriesInTheOrderTheListShowsThem(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	rank := map[settingsCategory]int{}
+	for _, entries := range settingsNavGroups {
+		for _, category := range entries {
+			rank[category] = len(rank)
+		}
+	}
+	rank[settingsAbout] = len(rank)
+	last := -1
+	state.eachSettingsEntry(func(entry settingsEntry) {
+		if rank[entry.category] < last {
+			t.Fatalf("%q of category %d is listed after a later category", entry.label, entry.category)
+		}
+		last = rank[entry.category]
+	})
+}
+
+func textsOf(canvas *gfx.Canvas) []string {
+	var texts []string
+	for _, text := range canvas.Texts() {
+		texts = append(texts, text.Value)
+	}
+	return texts
+}
+
+func TestSettingsNavEmptyingTheSearchRevealsTheCategoryItLeftOn(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	size := gfx.Size{Width: 1000, Height: 320}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	typeInto(state, hitSettingsSearch, state.messages.Tools.BackupExportRow)
+	canvas.Reset()
+	state.Paint(&canvas, size)
+	state.moveSettingsResult(1)
+	canvas.Reset()
+	state.Paint(&canvas, size)
+	if state.settingsCategory != settingsBackup {
+		t.Fatalf("previewing the match opened category %d", state.settingsCategory)
+	}
+	// Select all and delete: the box empties without its clear button.
+	box := &state.settings.search
+	box.ReplaceRange(text.Range{Start: 0, End: box.RuneCount()}, "")
+	for range 2 {
+		canvas.Reset()
+		state.Paint(&canvas, size)
+	}
+	if state.settingsSearching() || state.settings.locateSticky {
+		t.Fatalf("searching %v, ring kept %v after the box was emptied", state.settingsSearching(), state.settings.locateSticky)
+	}
+	settingsNavEntryWhole(t, state, &canvas, settingsBackup)
+}
+
+func TestSettingsNavRevealInAListShorterThanAnEntrySettles(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	view := &state.settings
+	view.navView = 20
+	view.navScroll = 5
+	if !state.revealSettingsNavEntry(0) || view.navScroll != 0 {
+		t.Fatalf("scroll %v; an entry taller than the list shows its top", view.navScroll)
+	}
+	if state.revealSettingsNavEntry(0) {
+		t.Fatal("revealing the same entry again moved the list")
+	}
+}
+
+// openSettingsNavSession opens settings in a headless window of the given
+// height, with the keyboard in the search box.
+func openSettingsNavSession(t *testing.T, height int) (*State, *headless.Session) {
+	t.Helper()
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	var invalidator app.Invalidator
+	view, err := headless.Open(state.WindowConfig(app.Config{
+		Title: "Motty", Width: 1000, Height: height, Tree: Tree(),
+		Paint: state.Paint, OnKey: state.Key, OnPointer: state.Pointer, OnScroll: state.Scroll, OnResize: state.Resize,
+		Invalidator: &invalidator,
+	}), nil, headless.Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { view.Close() })
+	search, _ := hitByIDSnapshot(view.Snapshot().Hits, hitSettingsSearch)
+	if err := view.Driver().Click(search.Bounds.X+search.Bounds.Width/2, search.Bounds.Y+search.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	return state, view
+}
+
+func settingsNavTabTo(t *testing.T, view *headless.Session, id gfx.ID, modifiers gfx.Modifiers) {
+	t.Helper()
+	for range 30 {
+		if err := view.Driver().Key(gfx.KeyTab, modifiers); err != nil {
+			t.Fatal(err)
+		}
+		if view.Snapshot().Focused == id {
+			if err := view.Settle(50*time.Millisecond, time.Second); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+	}
+	t.Fatalf("Tab never reached %v (last focus %v)", id, view.Snapshot().Focused)
+}
+
+func settingsNavFocusedWhole(t *testing.T, state *State, view *headless.Session, id gfx.ID) {
+	t.Helper()
+	hit, ok := hitByIDSnapshot(view.Snapshot().Hits, id)
+	if !ok || math.Abs(float64(hit.Bounds.Height-settingsNavEntryHeight)) > 0.5 {
+		t.Fatalf("focused entry is not whole in the list: ok %v, bounds %v, list %v", ok, hit.Bounds, state.settings.navRect)
+	}
+}
+
+func TestSettingsNavFocusComingBackFromAboutBringsTheEntryIntoView(t *testing.T) {
+	state, view := openSettingsNavSession(t, 320)
+	backup, about := hitSettingsCategoryList.At(int(settingsBackup)), hitSettingsCategoryList.At(int(settingsAbout))
+	settingsNavTabTo(t, view, backup, 0)
+	settingsNavTabTo(t, view, about, 0)
+	list := state.settings.navRect
+	if err := view.Driver().Scroll(gfx.ScrollEvent{X: list.X + 20, Y: list.Y + 20, DeltaY: -2000, Precise: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Settle(50*time.Millisecond, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if state.settings.navScroll != 0 {
+		t.Fatalf("the list did not scroll to its top: %v", state.settings.navScroll)
+	}
+	settingsNavTabTo(t, view, backup, gfx.ModifierShift)
+	settingsNavFocusedWhole(t, state, view, backup)
+}
+
+func TestSettingsNavShorterListKeepsTheFocusedEntryInView(t *testing.T) {
+	state, view := openSettingsNavSession(t, 420)
+	backup := hitSettingsCategoryList.At(int(settingsBackup))
+	settingsNavTabTo(t, view, backup, 0)
+	settingsNavFocusedWhole(t, state, view, backup)
+	if err := view.Resize(1000, 320); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Settle(50*time.Millisecond, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	settingsNavFocusedWhole(t, state, view, backup)
+}
+
+func TestSettingsNavShorterListKeepsAPressedEntryInView(t *testing.T) {
+	state, view := openSettingsNavSession(t, 640)
+	backup := hitSettingsCategoryList.At(int(settingsBackup))
+	hit, ok := hitByIDSnapshot(view.Snapshot().Hits, backup)
+	if !ok {
+		t.Fatal("Backup is not in view at 640")
+	}
+	if err := view.Driver().Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	// Shorter in two steps, the second leaving the list little room.
+	for _, height := range []int{420, 320} {
+		if err := view.Resize(1000, height); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Settle(50*time.Millisecond, time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if view.Snapshot().Focused != backup {
+		t.Fatalf("the press left the focus on %v", view.Snapshot().Focused)
+	}
+	settingsNavFocusedWhole(t, state, view, backup)
+}
+
+func TestSettingsLongDescriptionGrowsWithInterfaceText(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	defer state.setInterfaceTextSize(state.interfaceTextSize)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	state.selectSettingsTab(settingsTabTerminalDisplay)
+	const words = "Multiline setting description"
+	state.messages.SettingsTerminalCommandBlocksDescription = words + "\n" + words + "\n" + words
+	var previous float32
+	for _, size := range []interfaceTextSize{interfaceTextSizeDefault, interfaceTextSizeMax} {
+		state.setInterfaceTextSize(size)
+		var canvas gfx.Canvas
+		state.Paint(&canvas, gfx.Size{Width: 1400, Height: 5000})
+		var lines []gfx.Rect
+		var next gfx.Rect
+		for _, text := range canvas.Texts() {
+			if text.Value == words {
+				lines = append(lines, text.Bounds)
+			}
+			if text.Value == state.messages.Tools.IntenseRow {
+				next = text.Bounds
+			}
+		}
+		if len(lines) != 3 {
+			t.Fatalf("size %d: description lines %v", size, lines)
+		}
+		step := lines[1].Y - lines[0].Y
+		if step <= previous || lines[0].Bottom() > lines[1].Y+0.01 || lines[1].Bottom() > lines[2].Y+0.01 || lines[2].Bottom() > next.Y {
+			t.Fatalf("size %d: description %v, next setting %v", size, lines, next)
+		}
+		previous = step
 	}
 }

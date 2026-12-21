@@ -541,6 +541,26 @@ func FuzzSenderAcrossReads(f *testing.F) {
 	})
 }
 
+func TestSenderProgressReportsRewindAcrossSplitInput(t *testing.T) {
+	payload := make([]byte, 20000)
+	sender := NewSender([]SendFile{{
+		Name: "a.bin", Size: int64(len(payload)), Source: bytes.NewReader(payload),
+	}}, SendOptions{BlockSize: 1024, Window: 4096})
+	sender.Feed(start())
+	sender.TakeOutput(nil)
+	sender.Feed(appendHexHeader(nil, zRPOS, positionBytes(0)))
+	sender.TakeOutput(nil)
+	before := sender.Progress()
+
+	for _, b := range appendHexHeader(nil, zRPOS, positionBytes(1024)) {
+		sender.Feed([]byte{b})
+	}
+	after := sender.Progress()
+	if after.Done <= before.Done || after.Rewinds == before.Rewinds {
+		t.Fatalf("rewind followed by resend: before=%+v after=%+v", before, after)
+	}
+}
+
 // fileHeaderCount counts ZFILE headers, the frame that offers one file.
 func fileHeaderCount(data []byte) int {
 	return bytes.Count(data, []byte{'*', 0x18, 'A', zFILE}) + bytes.Count(data, []byte{'*', 0x18, 'C', zFILE})
@@ -885,5 +905,45 @@ func TestATimeoutResyncKeepsTheFirstDataByteAfterAHeaderWithoutData(t *testing.T
 	}
 	if got != evData || !bytes.Equal(p.data, payload) {
 		t.Fatalf("got event %v data %q, want %q", got, p.data, payload)
+	}
+}
+
+func TestWindowTimeoutAsksForTheMissingAckWithoutSendingMoreFileData(t *testing.T) {
+	for _, drop := range []string{"ack", "window"} {
+		t.Run(drop, func(t *testing.T) {
+			random := rand.New(rand.NewSource(915))
+			files := testFiles(random, 100000)
+			target := &memTarget{}
+			sender, receiver := NewSender(files, SendOptions{}), NewReceiver(target)
+			sender.Feed(start())
+			receiver.Feed(sender.TakeOutput(nil))
+			sender.Feed(receiver.TakeOutput(nil))
+			window := sender.TakeOutput(nil)
+			if drop == "ack" {
+				receiver.Feed(window)
+				receiver.TakeOutput(nil)
+			}
+			sent, received := sender.Progress().Done, receiver.Progress().Done
+			if sent == 0 || sent >= files[0].Size {
+				t.Fatalf("expected an outstanding window, sent %d", sent)
+			}
+			sender.Timeout()
+			receiver.Feed(sender.TakeOutput(nil))
+			if sender.Progress().Done != sent || receiver.Progress().Done != received {
+				t.Fatal("timeout advanced the transfer without an acknowledgement")
+			}
+			reply := receiver.TakeOutput(nil)
+			if len(reply) == 0 {
+				t.Fatal("the peer was not asked for its position")
+			}
+			sender.Feed(reply)
+			if sender.Progress().Done == sent && drop == "ack" {
+				t.Fatal("repeated acknowledgement did not reopen the window")
+			}
+			(&link{random: random}).run(t, sender, receiver, nil)
+			if sender.Err() != nil || receiver.Err() != nil || !bytes.Equal(target.files[files[0].Name].Bytes(), contentOf(files[0])) {
+				t.Fatalf("recovery failed: sender %v, receiver %v", sender.Err(), receiver.Err())
+			}
+		})
 	}
 }

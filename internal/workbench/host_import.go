@@ -45,36 +45,51 @@ type hostConnection struct {
 	port    uint16
 }
 
+// importedHostKey names a host already in the state or one this import has
+// made: the same alias pointing at the same place. The connection alone is not
+// enough, because two aliases that reach one server are two hosts to the user.
+type importedHostKey struct {
+	label   string
+	address string
+	user    string
+	port    uint16
+}
+
 type hostImportBuilder struct {
 	state       *State
 	plan        hostImportPlan
 	sources     map[string]sshconfig.Host
 	aliasIDs    map[string]uint32
-	connections map[hostConnection]Host
+	imported    map[importedHostKey]Host
 	usedIDs     map[string]struct{}
 	identitySet map[string]struct{}
 	routes      map[uint32]uint32
+	// hostKeyChecking are the aliases whose StrictHostKeyChecking the import
+	// does not keep.
+	hostKeyChecking []string
 }
 
 func (state *State) importSSHConfig() {
-	paths, err := state.options.OpenFiles(app.OpenFileOptions{
+	options := app.OpenFileOptions{
 		Title: state.messages.SSHConfigPickerTitle, ShowHiddenFiles: true,
+	}
+	state.pickFileContent(options, func(name string, data []byte, err error) {
+		switch {
+		case errors.Is(err, app.ErrCanceled):
+			state.status = state.messages.SSHConfigImportCanceled
+		case isPickedFileReadError(err):
+			state.showFileReadFailure(state.messages.SSHConfigPickerTitle, err, state.messages.ActionFeedback.ImportSSHConfigFailed)
+		case err != nil:
+			state.showActionFailure(state.messages.SSHConfigPickerTitle, err, state.messages.ActionFeedback.FilePickerFailed)
+		default:
+			parsed, parseErr := sshconfig.ParseContent(name, data)
+			if parseErr != nil {
+				state.showFileReadFailure(state.messages.SSHConfigPickerTitle, parseErr, state.messages.ActionFeedback.ImportSSHConfigFailed)
+				return
+			}
+			state.applyHostImport(newHostImportBuilder(state, parsed).build(parsed.Hosts))
+		}
 	})
-	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
-		state.status = state.messages.SSHConfigImportCanceled
-		return
-	}
-	if err != nil {
-		state.showActionFailure(state.messages.SSHConfigPickerTitle, err, state.messages.ActionFeedback.FilePickerFailed)
-		return
-	}
-	parsed, err := sshconfig.ParseFile(paths[0])
-	if err != nil {
-		state.showFileReadFailure(state.messages.SSHConfigPickerTitle, err, state.messages.ActionFeedback.ImportSSHConfigFailed)
-		return
-	}
-	plan := newHostImportBuilder(state, parsed).build(parsed.Hosts)
-	state.applyHostImport(plan)
 }
 
 func newHostImportBuilder(state *State, parsed sshconfig.Result) *hostImportBuilder {
@@ -82,7 +97,7 @@ func newHostImportBuilder(state *State, parsed sshconfig.Result) *hostImportBuil
 		state:       state,
 		sources:     make(map[string]sshconfig.Host, len(parsed.Hosts)),
 		aliasIDs:    make(map[string]uint32, len(parsed.Hosts)),
-		connections: make(map[hostConnection]Host, len(state.hosts)+len(parsed.Hosts)),
+		imported:    make(map[importedHostKey]Host, len(state.hosts)+len(parsed.Hosts)),
 		usedIDs:     make(map[string]struct{}, len(state.hosts)+len(parsed.Hosts)),
 		identitySet: make(map[string]struct{}, len(state.identities)+len(parsed.Hosts)),
 		routes:      make(map[uint32]uint32, len(state.proxies)+len(parsed.Hosts)),
@@ -93,7 +108,7 @@ func newHostImportBuilder(state *State, parsed sshconfig.Result) *hostImportBuil
 	for _, host := range state.hosts {
 		builder.usedIDs[host.CatalogID] = struct{}{}
 		if host.isSSH() {
-			builder.connections[connectionKey(host.Address, host.User, host.Port)] = host
+			builder.imported[importedHostKeyOf(host.Label, host.Address, host.User, host.Port)] = host
 		}
 	}
 	for _, identity := range state.identities {
@@ -135,6 +150,11 @@ func (builder *hostImportBuilder) build(sources []sshconfig.Host) hostImportPlan
 			builder.addProxyChain(source)
 		}
 	}
+	// One note for every host whose StrictHostKeyChecking is left behind, last,
+	// so the notes that ask something of the user come first.
+	if len(builder.hostKeyChecking) > 0 {
+		builder.warn(fmt.Sprintf(builder.state.messages.SSHConfigWarningHostKeyCheckingFmt, strings.Join(builder.hostKeyChecking, ", ")))
+	}
 	return builder.plan
 }
 
@@ -154,6 +174,9 @@ func (builder *hostImportBuilder) addSourceHost(source sshconfig.Host) {
 		return
 	}
 	builder.plan.hosts[len(builder.plan.hosts)-1].SSHOptions = importedSSHOptions(source.Options)
+	if source.HostKeyCheckingSet {
+		builder.hostKeyChecking = append(builder.hostKeyChecking, source.Alias)
+	}
 	if source.ProxyCommand != "" {
 		builder.addProxyCommand(source)
 	}
@@ -294,15 +317,15 @@ func (builder *hostImportBuilder) resolveJump(jump sshconfig.JumpHost) (uint32, 
 }
 
 func (builder *hostImportBuilder) ensureHost(label, address, user string, port uint16) (Host, bool) {
-	key := connectionKey(address, user, port)
-	if host, exists := builder.connections[key]; exists {
+	key := importedHostKeyOf(label, address, user, port)
+	if host, exists := builder.imported[key]; exists {
 		return host, false
 	}
 	host := Host{ID: builder.plan.nextHostID, Label: label, Address: address, User: user, Port: port, CatalogID: freshCatalogID(builder.usedIDs)}
 	host.finish()
 	builder.plan.nextHostID++
 	builder.plan.hosts = append(builder.plan.hosts, host)
-	builder.connections[key] = host
+	builder.imported[key] = host
 	return host, true
 }
 
@@ -381,6 +404,13 @@ func connectionKey(address, user string, port uint16) hostConnection {
 		port = defaultPort
 	}
 	return hostConnection{address: address, user: user, port: port}
+}
+
+func importedHostKeyOf(label, address, user string, port uint16) importedHostKey {
+	if port == 0 {
+		port = defaultPort
+	}
+	return importedHostKey{label: strings.ToLower(label), address: address, user: user, port: port}
 }
 
 func validImportedAddress(address string) bool {

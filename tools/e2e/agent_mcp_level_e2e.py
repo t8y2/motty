@@ -63,7 +63,7 @@ for c in ['click "New Host"', 'settle 500',
           'click id:shell/dialog-port', 'key backspace', 'key backspace', 'type ' + port,
           'click "Advanced"', 'settle 400',
           'scroll 700 600 0 1500', 'settle 300',
-          'click "Allow MCP agents to use this host"',
+          'click "Allow MCP agents to connect to this host"',
           'click "Add Host"', 'settle 600',
           'dblclick 400 150', 'waitfor "Trust" 5000',
           'click "Trust and Save"', 'waitfor "tester@e2e" 8000']:
@@ -128,7 +128,8 @@ def tools():
 
 def set_level(label):
     for c in ['click "Settings"', 'settle 500', 'click "MCP"', 'settle 500',
-              'scroll 700 600 0 1500', 'settle 400', f'click "{label}"', 'settle 600']:
+              # The permissions are the third section, under connecting a client.
+              'scroll 900 500 0 -3000', 'scroll 900 500 0 600', 'settle 400', f'click "{label}"', 'settle 600']:
         step(c)
 
 

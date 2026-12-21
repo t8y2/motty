@@ -20,6 +20,7 @@ var (
 	hitHostMenuAddress      = tree.ID(hostMenuHits, "host-menu-copy-address")
 	hitHostMenuName         = tree.ID(hostMenuHits, "host-menu-copy-name")
 	hitHostMenuCopyInfo     = tree.ID(hostMenuHits, "host-menu-copy-info")
+	hitHostMenuCopyPassword = tree.ID(hostMenuHits, "host-menu-copy-password")
 	hitHostMenuEdit         = tree.ID(hostMenuHits, "host-menu-edit")
 	hitHostMenuCopy         = tree.ID(hostMenuHits, "host-menu-copy")
 	hitHostMenuCopyTo       = tree.ID(hostMenuHits, "host-menu-copy-to")
@@ -112,7 +113,11 @@ func (state *State) declareHostMenu() {
 	icon := func(kind uint8) gfx.Icon { return lucideIcons[kind] }
 	var rows menuRows
 	live, busy := state.rdpHostMenuSessions(host)
-	rows.add(components.ContextMenuItem{ID: hitHostMenuConnect, Label: messages.Connect, Icon: icon(iconPlug), Disabled: several || busy})
+	connectLabel := messages.Connect
+	if host.isWeb() {
+		connectLabel = messages.OpenLink
+	}
+	rows.add(components.ContextMenuItem{ID: hitHostMenuConnect, Label: connectLabel, Icon: icon(iconPlug), Disabled: several || busy})
 	if host.Protocol == protocolRDP {
 		state.addRDPDisconnectRow(&rows, live, several)
 	}
@@ -127,10 +132,14 @@ func (state *State) declareHostMenu() {
 	if host.Protocol == protocolADB {
 		addressLabel = messages.Tools.CopyADBSerial
 	}
+	if host.isWeb() {
+		addressLabel = messages.CopyWebAddress
+	}
 	rows.add(components.ContextMenuItem{ID: hitHostMenuAddress, Label: addressLabel, Icon: icon(iconCopy), Disabled: several || address == ""})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuName, Label: messages.CopyConnectionName, Icon: icon(iconCopy), Disabled: several || host.Label == ""})
 	if state.hostSupportsPasswordCopy(host) {
 		rows.add(components.ContextMenuItem{ID: hitHostMenuCopyInfo, Label: messages.CopyConnectionInfoWithPassword, Icon: icon(iconKey), Disabled: several})
+		rows.add(components.ContextMenuItem{ID: hitHostMenuCopyPassword, Label: messages.CopyPassword, Icon: icon(iconKey), Disabled: several})
 	}
 	rows.add(components.ContextMenuItem{ID: hitHostMenuCopy, Label: messages.CopyHost, Icon: icon(iconCopy)})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuPaste, Label: messages.PasteHost, Icon: icon(iconPaste), Disabled: len(state.hostClipboard) == 0})
@@ -138,7 +147,7 @@ func (state *State) declareHostMenu() {
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitHostMenuEdit, Label: messages.EditHost, Icon: icon(iconPencil), Disabled: several})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuCopyEdit, Label: messages.CopyHostAndEdit, Icon: icon(iconPencil), Disabled: several})
-	if host.Protocol != protocolADB {
+	if host.Protocol != protocolADB && !host.isWeb() {
 		rows.add(components.ContextMenuItem{ID: hitHostMenuSetJump, Label: messages.HostMenuSetJump, Icon: icon(iconGlobe)})
 	}
 	rows.add(components.ContextMenuItem{ID: hitHostMenuMove, Label: messages.MoveHostGroup, Icon: icon(iconFolderOpen)})
@@ -183,7 +192,11 @@ func (state *State) chooseHostMenu(id gfx.ID) {
 		state.copyConnectionText(host.Label)
 	case hitHostMenuCopyInfo:
 		if state.hostSupportsPasswordCopy(host) {
-			state.askCopyCredentialConfirm(host)
+			state.askCopyCredentialConfirm(host, credentialCopyInfo)
+		}
+	case hitHostMenuCopyPassword:
+		if state.hostSupportsPasswordCopy(host) {
+			state.askCopyCredentialConfirm(host, credentialCopyPassword)
 		}
 	case hitHostMenuEdit:
 		state.openEditHostID(host.ID)

@@ -1,6 +1,9 @@
 package i18n
 
 type MonitorMessages struct {
+	DeviceConsole, DevicePrompt, DevicePaging                                         string
+	DeviceOpenFailed, DeviceRefused, DeviceTimeout, DeviceEnded                       string
+	DeviceOutputLimit, DeviceEmpty, DeviceUnrecognized                                string
 	AvailableMemory, LoadAverages, Uptime                                             string
 	UnsupportedPlatform                                                               string
 	PrimaryDisk                                                                       string
@@ -31,6 +34,9 @@ type MonitorMessages struct {
 }
 
 var chineseMonitor = MonitorMessages{
+	DeviceConsole: "监控控制台", DevicePrompt: "设备提示符", DevicePaging: "关闭分页",
+	DeviceOpenFailed: "无法打开会话", DeviceRefused: "设备拒绝会话", DeviceTimeout: "等待响应超时", DeviceEnded: "会话中断",
+	DeviceOutputLimit: "输出超出限制", DeviceEmpty: "未返回数据", DeviceUnrecognized: "无法识别返回内容",
 	AvailableMemory: "可用内存", LoadAverages: "负载 · 1 / 5 / 15 分钟", Uptime: "运行时长",
 	UnsupportedPlatform: "当前监控支持 Linux、macOS 和 Windows，此主机暂不支持。",
 	PrimaryDisk:         "主磁盘",
@@ -45,7 +51,7 @@ var chineseMonitor = MonitorMessages{
 	HardwareSystem: "系统", HardwareSystemVersion: "系统版本", HardwareKernelVersion: "内核版本",
 	HardwareLogicalProcessors: "逻辑处理器", HardwarePhysicalMemory: "物理内存",
 	GPUMemory: "显存", Utilization: "负载", Power: "功耗", Temperature: "温度", Processes: "GPU 计算进程 / 显存", NoProcesses: "当前没有 GPU 计算进程",
-	NoDisks: "没有可用的磁盘信息", WaitingDetails: "正在读取主机信息…", DetailsUnavailable: "部分主机信息暂不可用，稍后自动重试",
+	NoDisks: "没有可用的磁盘信息", WaitingDetails: "正在读取主机信息", DetailsUnavailable: "部分主机信息暂不可用，稍后自动重试",
 	Pause: "暂停监控", Resume: "继续监控", Paused: "已暂停", Updated: "自动刷新 · 刚刚更新", Interval: "刷新间隔", IntervalFmt: "%d 秒", Retry: "重试", NotConnected: "连接到服务器后可查看监控。",
 	GPU: "GPU", GPUMetricsUnavailable: "未获取到显卡指标",
 	Collapse:      "收起",
@@ -60,6 +66,9 @@ var chineseMonitor = MonitorMessages{
 }
 
 var englishMonitor = MonitorMessages{
+	DeviceConsole: "Monitor console", DevicePrompt: "Device prompt", DevicePaging: "Disable paging",
+	DeviceOpenFailed: "Could not open session", DeviceRefused: "Session refused", DeviceTimeout: "Timed out", DeviceEnded: "Session ended",
+	DeviceOutputLimit: "Output limit exceeded", DeviceEmpty: "No data returned", DeviceUnrecognized: "Unrecognized output",
 	AvailableMemory: "Available memory", LoadAverages: "Load · 1 / 5 / 15 min", Uptime: "Uptime",
 	UnsupportedPlatform: "Monitoring supports Linux, macOS and Windows. This host is not supported yet.",
 	PrimaryDisk:         "System disk",
@@ -74,7 +83,7 @@ var englishMonitor = MonitorMessages{
 	HardwareSystem: "System", HardwareSystemVersion: "System version", HardwareKernelVersion: "Kernel version",
 	HardwareLogicalProcessors: "Logical processors", HardwarePhysicalMemory: "Physical memory",
 	GPUMemory: "VRAM", Utilization: "Load", Power: "Power", Temperature: "Temp", Processes: "GPU compute processes / VRAM", NoProcesses: "No GPU compute processes are running",
-	NoDisks: "No disk information available", WaitingDetails: "Reading host information…", DetailsUnavailable: "Some host information is unavailable. Retrying automatically.",
+	NoDisks: "No disk information available", WaitingDetails: "Reading host information", DetailsUnavailable: "Some host information is unavailable. Retrying automatically.",
 	Pause: "Pause monitoring", Resume: "Resume monitoring", Paused: "Paused", Updated: "Auto refresh · just updated", Interval: "Refresh interval", IntervalFmt: "%ds", Retry: "Retry", NotConnected: "Connect to a server to view monitoring.",
 	GPU: "GPU", GPUMetricsUnavailable: "No graphics adapter metrics available",
 	Collapse:      "Collapse",

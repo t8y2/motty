@@ -65,7 +65,8 @@ type LoginStart struct {
 //
 //	user@host            ssh://user@host:2222/       telnet://host
 //	ssh -p 2222 host     -ssh -P 2222 -l user host
-//	xshell -url ssh://user:password@host:22          sftp://user@host:22
+//	xshell -url ssh://user:password@host:22 -newtab name
+//	sftp://user@host:22
 //	--interactive-only ssh://user:password@host:22
 //
 // and SecureCRT's slash-switch command line (see secureCRTWords), whose /N or
@@ -75,7 +76,8 @@ func launchText(args []string) (text, label string, link, interactiveOnly bool) 
 		return strings.Join(words, " "), name, false, false
 	}
 	words := make([]string, 0, len(args))
-	for _, arg := range args {
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
 		switch arg {
 		case "":
 			continue
@@ -83,6 +85,14 @@ func launchText(args []string) (text, label string, link, interactiveOnly bool) 
 			continue // PuTTY's protocol switch; ssh is the default
 		case "-url":
 			continue // Xshell's switch; a bastion's external-tool template uses it
+		case "-newtab":
+			// Xshell names the tab with the word after the switch. It is the
+			// name of the session, not another destination.
+			if index+1 < len(args) {
+				index++
+				label = args[index]
+			}
+			continue
 		case "--interactive-only":
 			// A bastion's launcher asks for a session that stays on its
 			// interactive shell, with no background probes to close it.
@@ -105,7 +115,7 @@ func launchText(args []string) (text, label string, link, interactiveOnly bool) 
 		strings.HasPrefix(lower, "vnc://") || strings.HasPrefix(lower, "rdp+ssh://") ||
 		strings.HasPrefix(lower, "vnc+ssh://") || strings.HasPrefix(lower, "xshell://") ||
 		strings.HasPrefix(lower, "xftp://") || strings.HasPrefix(lower, "jms://")
-	return text, "", link, interactiveOnly
+	return text, label, link, interactiveOnly
 }
 
 // secureCRTWords recognizes a SecureCRT command line and rewrites it into the
@@ -231,6 +241,7 @@ func (state *State) afterEvent(result *gfx.EventResult) {
 	}
 	state.syncShortcutCapture()
 	state.syncDesktopFullscreen()
+	state.syncWindowTitle()
 }
 
 // runLaunches starts the requests that came in, one at a time, while no dialog
@@ -258,6 +269,12 @@ func (state *State) launchReady() bool {
 }
 
 func (state *State) openLaunch(args []string) {
+	if reuseWindowOnly(args) {
+		if !slices.Contains(args, "--background") && state.options.Raise != nil {
+			state.options.Raise()
+		}
+		return
+	}
 	if request, ok := ParseLocalTerminalLaunch(args); ok {
 		if state.elevated || state.options.NewLocalTerminalWindow == nil {
 			return
@@ -355,6 +372,26 @@ func (state *State) openLaunch(args []string) {
 	state.modal = modalOpenLink
 }
 
+// reuseWindowOnly reports whether a launch asks only to bring the running
+// window forward, with --reuse-window and no shell or directory to open. A login
+// start (--background) never brings a window forward.
+func reuseWindowOnly(args []string) bool {
+	reuse := false
+	for _, arg := range args {
+		switch arg {
+		case "", "--background":
+		case "--reuse-window":
+			if reuse {
+				return false
+			}
+			reuse = true
+		default:
+			return false
+		}
+	}
+	return reuse
+}
+
 // launchDescription names what the link asks to open. It never includes the
 // password the link carries.
 func (state *State) launchDescription() string {
@@ -441,6 +478,11 @@ func (state *State) clickUpdateDialog(id gfx.ID) {
 		return
 	}
 	switch id {
+	case hitSettingsUpdateDirectRetry:
+		if !state.update.available {
+			state.retryUpdateDirect()
+		}
+		return
 	case hitUpdateDismiss, hitUpdateClose, hitUpdateLater:
 	case hitUpdateSkip:
 		state.update.skipped = state.update.release.Version
@@ -514,6 +556,11 @@ func (state *State) paintTrayIconSetting(page *settingsPage) {
 // paintUpdateRows declares the update controls as rows of a settings card. They
 // are the About page's, beside the version facts they act on.
 func (state *State) paintUpdateRows(page *settingsPage) {
+	if updatesManagedByServer() {
+		// The deployment that serves this page carries its version; the desktop
+		// application's release feed is not something it can install from.
+		return
+	}
 	m := state.messages.Tools
 	settingsChoiceRow(page, m.GeneralUpdateSource, m.GeneralUpdateSourceDescription, &state.update.source, settingsUpdateSourceChoices[:], state.settingsUpdateSourceLabel, state.changeUpdateSource, nil)
 	page.toggleRow(m.GeneralUpdateStartup, m.GeneralUpdateStartupDescription, state.updateAtStart, hitSettingsUpdateStartToggle)
@@ -521,9 +568,9 @@ func (state *State) paintUpdateRows(page *settingsPage) {
 	if state.update.text != "" {
 		description = state.update.text
 	}
-	actions := []components.ButtonAction{{ID: hitSettingsUpdateCheck, Label: m.GeneralUpdateCheck, Variant: components.ButtonOutline, Disabled: state.update.checking}}
+	actions := []components.ButtonAction{{ID: hitSettingsUpdateCheck, Label: m.GeneralUpdateCheck, Variant: components.ButtonDefault, Disabled: state.update.checking}}
 	if state.update.proxyFailed && !state.update.checking {
-		actions = append(actions, components.ButtonAction{ID: hitSettingsUpdateDirectRetry, Label: m.GeneralUpdateDirectRetry, Variant: components.ButtonOutline})
+		actions = append(actions, components.ButtonAction{ID: hitSettingsUpdateDirectRetry, Label: m.GeneralUpdateDirectRetry, Variant: components.ButtonDefault})
 	}
 	if state.update.available {
 		label := m.GeneralUpdateDownload
@@ -540,7 +587,7 @@ func (state *State) paintUpdateRows(page *settingsPage) {
 func (state *State) paintDiagnosticsSetting(page *settingsPage) {
 	m := state.messages.Tools
 	page.group("", func() {
-		page.actionRow(m.DiagnosticsRow, m.DiagnosticsDescription, false, components.ButtonAction{ID: hitSettingsDiagnostics, Label: m.DiagnosticsExport, Variant: components.ButtonOutline})
+		page.actionRow(m.DiagnosticsRow, m.DiagnosticsDescription, false, components.ButtonAction{ID: hitSettingsDiagnostics, Label: m.DiagnosticsExport, Variant: components.ButtonDefault})
 	})
 }
 
@@ -574,7 +621,7 @@ func (state *State) clickLaunchSettings(id gfx.ID) bool {
 	case hitSettingsUpdateCheck:
 		state.checkForUpdates(true)
 	case hitSettingsUpdateDirectRetry:
-		state.checkForUpdatesDirect(true)
+		state.retryUpdateDirect()
 	case hitSettingsDiagnostics:
 		state.openExportDiagnostics()
 	case hitUpdateNoticeAction, hitUpdateToolbar:
@@ -649,8 +696,12 @@ func (state *State) checkForUpdates(asked bool) {
 	state.checkForUpdatesWithClient(asked, false)
 }
 
-func (state *State) checkForUpdatesDirect(asked bool) {
-	state.checkForUpdatesWithClient(asked, true)
+func (state *State) retryUpdateDirect() {
+	// A stale click after a source change must never bypass the new policy.
+	if state.update.proxyFailed && !state.update.checking {
+		state.update.proxyFailed = false
+		state.checkForUpdatesWithClient(true, true)
+	}
 }
 
 func (state *State) checkForUpdatesWithClient(asked bool, direct bool) {
@@ -701,7 +752,7 @@ func (state *State) checkForUpdatesWithClient(asked bool, direct bool) {
 				// failure the user asked about and can read, never after a
 				// silent startup check.
 				state.update.direct = false
-				state.update.proxyFailed = asked && netclient.IsProxyFailure(err)
+				state.update.proxyFailed = asked && !direct && netclient.IsProxyFailure(err)
 				if asked {
 					state.update.text = fmt.Sprintf(m.UpdateFailedFmt, err)
 					if state.update.proxyFailed {
@@ -792,10 +843,14 @@ func protocolName(protocol hostProtocol) string {
 		return "VNC"
 	case protocolRDP:
 		return "RDP"
+	case protocolSPICE:
+		return "SPICE"
 	case protocolWSL:
 		return "WSL"
 	case protocolADB:
 		return "ADB"
+	case protocolWeb:
+		return "web"
 	}
 	return "SSH"
 }

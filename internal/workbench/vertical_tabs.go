@@ -7,6 +7,7 @@ import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+	"motty/internal/workbench/icons"
 )
 
 var (
@@ -17,6 +18,7 @@ var (
 	hitSettingsHorizontalTabWidthUp    = tree.ID(settingsHits, "horizontal-tab-width-up")
 	hitSettingsVerticalTabsAutoHide    = tree.ID(settingsHits, "vertical-tabs-auto-hide")
 	hitSettingsVerticalTabsGrouping    = tree.ID(settingsHits, "vertical-tabs-grouping")
+	hitSettingsTabIcons                = tree.ID(settingsHits, "tab-icons")
 	hitVerticalTabs                    = tree.ID(shellHits, "vertical-tabs")
 	hitVerticalTabsBar                 = tree.ID(shellHits, "vertical-tabs-scrollbar")
 	hitVerticalTabsResize              = tree.ID(shellHits, "vertical-tabs-resize")
@@ -63,6 +65,31 @@ func tabOrientationFromString(value string) tabOrientation {
 	return tabsHorizontal
 }
 
+// horizontalTabWidthMode is how horizontal tabs share the strip. Adaptive, the
+// default, sizes each tab to its own title up to the configured maximum, so a
+// long name is not cut at a fixed width. Uniform gives every tab the same width,
+// as Chrome and Windows Terminal do.
+type horizontalTabWidthMode uint8
+
+const (
+	tabWidthAdaptive horizontalTabWidthMode = iota
+	tabWidthUniform
+)
+
+func (mode horizontalTabWidthMode) String() string {
+	if mode == tabWidthUniform {
+		return "uniform"
+	}
+	return "adaptive"
+}
+
+func horizontalTabWidthModeFromString(value string) horizontalTabWidthMode {
+	if value == "uniform" {
+		return tabWidthUniform
+	}
+	return tabWidthAdaptive
+}
+
 const (
 	horizontalTabWidthDefault = 240
 	horizontalTabWidthMin     = 100
@@ -89,6 +116,21 @@ func (state *State) setHorizontalTabWidth(value int) bool {
 	state.horizontalTabWidth = value
 	state.chrome.geometry.valid = false
 	return true
+}
+
+func (state *State) setHorizontalTabWidthMode(mode horizontalTabWidthMode) bool {
+	if state.horizontalTabWidthMode == mode {
+		return false
+	}
+	state.horizontalTabWidthMode = mode
+	state.applyHorizontalTabWidthMode()
+	return true
+}
+
+// applyHorizontalTabWidthMode drops the laid-out bar so the next paint sizes the
+// tabs the way the page's choice already wrote.
+func (state *State) applyHorizontalTabWidthMode() {
+	state.chrome.geometry.valid = false
 }
 
 type verticalTabs struct {
@@ -341,7 +383,7 @@ func (state *State) verticalTabsScrollPointer(event gfx.PointerEvent) (gfx.Event
 // its width overlaps the page's fixed content origin; input must stop at the
 // rail rather than reaching the file manager beneath it.
 func (state *State) fileTabVerticalRailAt(x, y float32) bool {
-	return state.tabOrientation == tabsVertical && state.activeSFTPWindow() != nil &&
+	return state.tabOrientation == tabsVertical && state.hasHostedTab() &&
 		pointInRect(x, y, state.verticalTabs.bounds)
 }
 
@@ -368,8 +410,8 @@ func (state *State) declareVerticalTabsOverlay() {
 		return
 	}
 	terminal := state.terminalPage()
-	fileManager := state.activeSFTPWindow() != nil
-	if !terminal && !fileManager {
+	hostedTab := state.hasHostedTab()
+	if !terminal && !hostedTab {
 		return
 	}
 	view := &state.verticalTabs
@@ -680,24 +722,29 @@ func (state *State) paintWorkspaceTabParts(canvas *gfx.Canvas, strip gfx.Rect, t
 			canvas.Label(label, bounds, gfx.TextStyle{Size: metrics.FontSizeS, Weight: gfx.WeightMedium, Color: tab.foreground})
 		}
 		var session *Session
-		if tab.fileSession != 0 {
-			if manager := state.sftpWindows[tab.fileSession]; manager != nil && !manager.closed {
-				session = &manager.session
-			}
-		} else if pane, ok := state.deck.Pane(tab.workspace.ID, tab.workspace.ActivePane); ok && pane.SessionID != 0 {
+		if pane, ok := state.deck.Pane(tab.workspace.ID, tab.workspace.ActivePane); ok && pane.SessionID != 0 {
 			session, _ = state.sessionByIDPointer(uint32(pane.SessionID))
 		}
 		if tab.output != outputAlertNone && !tab.compact && !editing {
 			state.paintOutputAlertTitle(canvas, tab, strip)
 		}
-		badge := tab.badge.Rect()
-		if tab.settings {
-			icon := gfx.Rect{X: badge.X + (badge.Width-16)/2, Y: badge.Y + (badge.Height-16)/2, Width: 16, Height: 16}
-			canvas.DrawIcon(lucideIcons[iconSettings], icon, tab.foreground)
-		} else if session != nil {
-			state.paintTabBadge(canvas, session, badge, tab.background)
-		} else if state.tabOrientation == tabsVertical {
-			canvas.DrawIcon(lucideIcons[iconTerminal], badge, state.pal.muted)
+		if tab.compact || !state.tabIconsHidden {
+			badge := tab.badge.Rect()
+			if tab.settings {
+				icon := gfx.Rect{X: badge.X + (badge.Width-16)/2, Y: badge.Y + (badge.Height-16)/2, Width: 16, Height: 16}
+				canvas.DrawIcon(lucideIcons[iconSettings], icon, tab.foreground)
+			} else if tab.document {
+				icon := icons.FilePenLine
+				if tab.documentNote {
+					icon = icons.StickyNote
+				}
+				box := gfx.Rect{X: badge.X + (badge.Width-15)/2, Y: badge.Y + (badge.Height-15)/2, Width: 15, Height: 15}
+				canvas.DrawIcon(icon, box, tab.foreground)
+			} else if session != nil {
+				state.paintTabBadge(canvas, session, badge, tab.background)
+			} else if state.tabOrientation == tabsVertical {
+				canvas.DrawIcon(lucideIcons[iconTerminal], badge, state.pal.muted)
+			}
 		}
 		if editing {
 			// The name field takes the light's room while it is open.
@@ -706,6 +753,7 @@ func (state *State) paintWorkspaceTabParts(canvas *gfx.Canvas, strip gfx.Rect, t
 			kind, dot := state.sessionLight(session)
 			var light gfx.Rect
 			if tab.compact {
+				badge := tab.badge.Rect()
 				light = gfx.Rect{X: badge.X + badge.Width - 5, Y: badge.Y + badge.Height - 5, Width: 5, Height: 5}
 			} else {
 				light = tab.light.Rect()

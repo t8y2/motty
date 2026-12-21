@@ -19,13 +19,17 @@ type parser struct {
 	// piStreamed marks that the current Pi message already streamed its text,
 	// so the message_end snapshot is not appended a second time.
 	piStreamed bool
+	// session is the OpenCode session ID reported once on the first event that
+	// carries it, so later events do not repeat EventSession.
+	session string
 }
 
 func newParser(kind string) *parser { return &parser{kind: kind} }
 func (p *parser) line(line []byte) ([]llm.Event, error) {
 	var header struct {
-		Type    string `json:"type"`
-		IsError bool   `json:"is_error"`
+		Type      string `json:"type"`
+		IsError   bool   `json:"is_error"`
+		SessionID string `json:"sessionID"`
 	}
 	if json.Unmarshal(line, &header) != nil || header.Type == "" {
 		return nil, errors.New("cli: invalid_output")
@@ -120,6 +124,10 @@ func (p *parser) line(line []byte) ([]llm.Event, error) {
 		return nil, errors.New("cli: output_after_completion")
 	}
 	var out []llm.Event
+	if p.kind == "opencode-cli" && header.SessionID != "" && p.session == "" {
+		p.session = header.SessionID
+		out = append(out, llm.Event{Kind: llm.EventSession, SessionID: header.SessionID})
+	}
 	add := func(kind llm.EventKind, s string) {
 		if s != "" {
 			out = append(out, llm.Event{Kind: kind, Text: s})
@@ -285,7 +293,13 @@ func messageBlocks(raw json.RawMessage) []textBlock {
 }
 
 func providerError(raw []byte) error {
-	text := strings.ToLower(string(raw))
+	return classifyProviderError(string(raw))
+}
+
+// classifyProviderError maps provider text to a fixed error so raw output,
+// which can contain credentials, never reaches the user or logs.
+func classifyProviderError(message string) error {
+	text := strings.ToLower(message)
 	for _, hint := range []string{"not logged in", "not authenticated", "please log in", "please run /login", "login required"} {
 		if strings.Contains(text, hint) {
 			return errors.New("cli: login_required")

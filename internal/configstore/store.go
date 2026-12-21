@@ -22,12 +22,10 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -36,8 +34,7 @@ import (
 	"sync"
 	"time"
 
-	"modernc.org/sqlite" // registers the "sqlite" driver
-	sqlite3 "modernc.org/sqlite/lib"
+	"motty/internal/sqlitefile"
 )
 
 var (
@@ -87,8 +84,6 @@ var migrations = [schemaVersion]string{
 	) WITHOUT ROWID;`,
 }
 
-const sqliteMagic = "SQLite format 3\x00"
-
 // Key names one record.
 type Key struct{ Kind, ID string }
 
@@ -135,6 +130,8 @@ type Change struct {
 // Store is the open database. It is safe for concurrent use.
 type Store struct {
 	db     *sql.DB
+	path   string
+	mem    *memoryStore
 	format int
 	now    func() time.Time
 
@@ -187,22 +184,16 @@ func OpenShared(path string, format int) (*Store, error) {
 // Open opens or creates the store at path. Format is the reader/writer
 // compatibility epoch; a store requiring a higher epoch is ErrTooNew.
 func Open(path string, format int) (*Store, error) {
+	if openMemoryStore != nil {
+		return openMemoryStore(path, format)
+	}
 	if path == "" {
 		return nil, errors.New("config store: bad database path")
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, fmt.Errorf("config store: create directory: %w", err)
+	if err := sqlitefile.Prepare(path); err != nil {
+		return nil, fmt.Errorf("config store: prepare database: %w", err)
 	}
-	if err := checkHeader(path); err != nil {
-		return nil, err
-	}
-	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("config store: open file: %w", err)
-	}
-	file.Close()
-
-	db, err := sql.Open("sqlite", dsnPath(path)+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(DELETE)&_pragma=secure_delete(1)&_txlock=immediate")
+	db, err := sql.Open("sqlite", dsnPath(path)+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=secure_delete(1)&_txlock=immediate")
 	if err != nil {
 		return nil, fmt.Errorf("config store: open: %w", err)
 	}
@@ -210,7 +201,7 @@ func Open(path string, format int) (*Store, error) {
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxLifetime(0)
 
-	store := &Store{db: db, format: format, now: time.Now}
+	store := &Store{db: db, path: path, format: format, now: time.Now}
 	if err := store.init(); err != nil {
 		db.Close()
 		return nil, err
@@ -232,46 +223,41 @@ func dsnPath(path string) string {
 	return "file://" + escaped
 }
 
-// checkHeader inspects the file without changing it, so a file that is not a
-// database, or is a newer one, is told apart before anything is written.
-func checkHeader(path string) error {
-	file, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+// Read the schema via SQLite before changing the journal mode or migrating.
+// A direct file read could drop locks held by another connection.
+func readSchema(ctx context.Context, db *sql.DB) (int, error) {
+	var version int
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		return 0, openError("read schema", err)
 	}
-	if err != nil {
-		return fmt.Errorf("config store: open file: %w", err)
+	if uint32(version) > schemaVersion {
+		return 0, &TooNewError{Found: fmt.Sprintf("schema %d", uint32(version)), Supported: fmt.Sprintf("schema %d", schemaVersion)}
 	}
-	defer file.Close()
-	header := make([]byte, 100)
-	n, err := io.ReadFull(file, header)
-	if n == 0 {
-		return nil // an empty file is a fresh database
-	}
-	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
-		return fmt.Errorf("config store: read header: %w", err)
-	}
-	if n < len(header) || !bytes.HasPrefix(header, []byte(sqliteMagic)) {
+	return version, nil
+}
+
+func openError(op string, err error) error {
+	if IsCorrupt(err) {
 		return ErrCorrupt
 	}
-	if version := binary.BigEndian.Uint32(header[60:64]); version > schemaVersion {
-		return &TooNewError{Found: fmt.Sprintf("schema %d", version), Supported: fmt.Sprintf("schema %d", schemaVersion)}
-	}
-	return nil
+	return storeError(op, err)
 }
 
 func (s *Store) init() error {
 	ctx := context.Background()
+	version, err := readSchema(ctx, s.db)
+	if err != nil {
+		return err
+	}
 	var result string
-	if err := s.db.QueryRowContext(ctx, `PRAGMA quick_check(1)`).Scan(&result); err != nil || result != "ok" {
+	if err := s.db.QueryRowContext(ctx, `PRAGMA quick_check(1)`).Scan(&result); err != nil {
+		return openError("check database", err)
+	}
+	if result != "ok" {
 		return ErrCorrupt
 	}
-	var version int
-	if err := s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
-		return ErrCorrupt
-	}
-	if version > schemaVersion {
-		return &TooNewError{Found: fmt.Sprintf("schema %d", version), Supported: fmt.Sprintf("schema %d", schemaVersion)}
+	if _, err := s.db.ExecContext(ctx, `PRAGMA journal_mode=DELETE`); err != nil {
+		return openError("set journal mode", err)
 	}
 	for v := version; v < schemaVersion; v++ {
 		tx, err := s.db.BeginTx(ctx, nil)
@@ -400,25 +386,84 @@ func (s *Store) prepareWrite(ctx context.Context, tx *sql.Tx) error {
 // Snapshot returns a transactionally consistent SQLite image, including opaque
 // records and device values. Copying an open database file directly is unsafe.
 func (s *Store) Snapshot() ([]byte, error) {
+	if s.mem != nil {
+		return s.mem.snapshotJSON()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	file, err := os.CreateTemp("", "motty-config-snapshot-*")
+	name, err := s.snapshotFile("")
 	if err != nil {
 		return nil, err
 	}
-	defer os.Remove(file.Name())
+	defer os.Remove(name)
+	return os.ReadFile(name)
+}
+
+// snapshotFile makes a private SQLite image. The caller holds s.mu and owns
+// the temporary file on success.
+func (s *Store) snapshotFile(dir string) (string, error) {
+	file, err := os.CreateTemp(dir, "motty-config-snapshot-*")
+	if err != nil {
+		return "", err
+	}
+	name := file.Name()
 	if err := file.Close(); err != nil {
-		return nil, err
+		os.Remove(name)
+		return "", err
 	}
-	if _, err := s.db.Exec(`VACUUM main INTO ?`, file.Name()); err != nil {
-		return nil, fmt.Errorf("config store: snapshot: %w", err)
+	if _, err := s.db.Exec(`VACUUM main INTO ?`, name); err != nil {
+		os.Remove(name)
+		return "", fmt.Errorf("config store: snapshot: %w", err)
 	}
-	return os.ReadFile(file.Name())
+	return name, nil
+}
+
+// keepBeforeRestore runs under the same writer lock as the ensuing change.
+// Finish the image before rotating anything. An earlier restore's safety
+// copy may be the only remaining copy of the original configuration.
+func (s *Store) keepBeforeRestore() error {
+	target := s.path + ".before-restore"
+	name, err := s.snapshotFile(filepath.Dir(target))
+	if err != nil {
+		return err
+	}
+	defer os.Remove(name)
+	info, err := os.Lstat(target)
+	if errors.Is(err, os.ErrNotExist) {
+		return os.Rename(name, target)
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("config store: %s is not a regular file", target)
+	}
+	// Coarse file timestamps can repeat on two consecutive restores.
+	base := target + "." + info.ModTime().UTC().Format("20060102T150405.000000")
+	aside := base
+	for i := 1; ; i++ {
+		if _, err := os.Lstat(aside); errors.Is(err, os.ErrNotExist) {
+			break
+		} else if err != nil {
+			return err
+		}
+		aside = base + "." + strconv.Itoa(i)
+	}
+	if err := os.Rename(target, aside); err != nil {
+		return err
+	}
+	if err := os.Rename(name, target); err != nil {
+		return errors.Join(err, os.Rename(aside, target))
+	}
+	return nil
 }
 
 // Close releases the database. A store from OpenShared is released when its last
 // holder closes it.
 func (s *Store) Close() error {
+	if s.mem != nil {
+		return nil
+	}
 	if s.shared != "" {
 		registry.mu.Lock()
 		defer registry.mu.Unlock()
@@ -436,6 +481,11 @@ func (s *Store) Close() error {
 // change for commits by this store's own connection. A second writer (the
 // headless note server) is detected with it instead of polling the file.
 func (s *Store) DataVersion() (int64, error) {
+	if s.mem != nil {
+		s.mem.mu.Lock()
+		defer s.mem.mu.Unlock()
+		return s.mem.version, nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var version int64
@@ -451,8 +501,20 @@ func (s *Store) Device() string { return s.clock.device }
 // Format is the reader/writer compatibility epoch the store was opened with.
 func (s *Store) Format() int { return s.format }
 
-// Load returns every live record and this device's own values.
+// Load returns every live record and this device's own values. A browser store
+// reads the relay's database again instead of trusting its cache, so another
+// browser's commit or a merge made elsewhere is seen before this page writes.
 func (s *Store) Load() (entries []Entry, local map[string][]byte, err error) {
+	if s.mem != nil {
+		if memoryRelay != nil {
+			records, err := memoryRelay.Load()
+			if err != nil {
+				return nil, nil, err
+			}
+			s.mem.replaceRecords(records)
+		}
+		return s.mem.load()
+	}
 	return load(context.Background(), s.db)
 }
 
@@ -502,6 +564,9 @@ func load(ctx context.Context, db *sql.DB) (entries []Entry, local map[string][]
 // *TooNewError; an older schema is read as it is, and reports an error if it
 // lacks a table this build needs.
 func ReadOnly(path string, format int) (entries []Entry, local map[string][]byte, err error) {
+	if readOnlyMemory != nil {
+		return readOnlyMemory(path, format)
+	}
 	db, err := openReadOnly(context.Background(), path, format)
 	if err != nil {
 		return nil, nil, err
@@ -514,6 +579,9 @@ func ReadOnly(path string, format int) (entries []Entry, local map[string][]byte
 // that only needs a setting saved on this device does not pay for the whole
 // state. Its errors mean what ReadOnly's do.
 func ReadLocal(ctx context.Context, path string, format int, key string) (value []byte, err error) {
+	if readLocalMemory != nil {
+		return readLocalMemory(path, format, key)
+	}
 	db, err := openReadOnly(ctx, path, format)
 	if err != nil {
 		return nil, err
@@ -538,9 +606,6 @@ func openReadOnly(ctx context.Context, path string, format int) (*sql.DB, error)
 	if _, err := os.Stat(path); err != nil {
 		return nil, fmt.Errorf("config store: %w", err)
 	}
-	if err := checkHeader(path); err != nil {
-		return nil, err
-	}
 	slashed := filepath.ToSlash(path)
 	if !strings.HasPrefix(slashed, "/") {
 		slashed = "/" + slashed // C:/dir becomes /C:/dir
@@ -551,6 +616,10 @@ func openReadOnly(ctx context.Context, path string, format int) (*sql.DB, error)
 		return nil, fmt.Errorf("config store: open: %w", err)
 	}
 	db.SetMaxOpenConns(1)
+	if _, err := readSchema(ctx, db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	var stored string
 	err = db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key='format'`).Scan(&stored)
 	switch {
@@ -587,22 +656,14 @@ func storeError(op string, err error) error {
 // isBusyError reports SQLite's lock contention by result code, so a changed
 // driver message cannot turn a passing lock into ErrCorrupt. It maps to ErrBusy
 // for callers that must tell a passing lock from a store that is not readable.
-func isBusyError(err error) bool {
-	var sqliteErr *sqlite.Error
-	if !errors.As(err, &sqliteErr) {
-		return false
-	}
-	// The low byte is the primary result code; the rest is the extended code.
-	switch sqliteErr.Code() & 0xff {
-	case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED:
-		return true
-	}
-	return false
-}
+// The implementation is per platform: a browser build has no SQLite driver.
 
 // Records returns every record, tombstones included: what a device sends to the
 // others.
 func (s *Store) Records() ([]Record, error) {
+	if s.mem != nil {
+		return s.mem.recordsCopy(), nil
+	}
 	rows, err := s.db.QueryContext(context.Background(), `SELECT kind, id, stamp, deleted, payload FROM records ORDER BY kind, id`)
 	if err != nil {
 		return nil, fmt.Errorf("config store: records: %w", err)
@@ -672,7 +733,20 @@ func validName(text string) bool {
 // already hold the payload given, and tombstones for records that are already
 // gone, are left alone, so storing the same state twice writes nothing and a
 // record's stamp moves only when its content does.
-func (s *Store) Commit(change Change) (written int, err error) {
+func (s *Store) Commit(change Change) (int, error) {
+	return s.commit(change, false)
+}
+
+// Restore applies a replacement only after the database owner has saved a
+// recovery copy. A browser sends both operations to the relay together.
+func (s *Store) Restore(change Change) (int, error) {
+	return s.commit(change, true)
+}
+
+func (s *Store) commit(change Change, restore bool) (written int, err error) {
+	if s.mem != nil {
+		return s.commitMemory(change, restore)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, entry := range change.Put {
@@ -684,6 +758,11 @@ func (s *Store) Commit(change Change) (written int, err error) {
 		}
 		if !json.Valid(entry.Payload) {
 			return 0, fmt.Errorf("config store: %s %s has no JSON payload", entry.Kind, entry.ID)
+		}
+	}
+	if restore {
+		if err := s.keepBeforeRestore(); err != nil {
+			return 0, err
 		}
 	}
 	ctx := context.Background()
@@ -880,8 +959,21 @@ type MergeResult struct {
 
 // Merge takes records received from another device. For each, the version with
 // the later stamp is kept; a received record with the same stamp as the stored
-// one is the same version.
+// one is the same version. A browser store sends them to the relay, which owns
+// the database and clock, and replaces its cache with the result.
 func (s *Store) Merge(received []Record) (result MergeResult, err error) {
+	if s.mem != nil {
+		if memoryRelay == nil {
+			return MergeResult{}, errors.New("config store: no relay is connected")
+		}
+		var records []Record
+		result, records, err = memoryRelay.Merge(received)
+		if err != nil {
+			return MergeResult{}, err
+		}
+		s.mem.replaceRecords(records)
+		return result, nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ctx := context.Background()
@@ -935,6 +1027,9 @@ func (s *Store) Merge(received []Record) (result MergeResult, err error) {
 // Newer returns the records here that are not in received at the same stamp or
 // later: what the other device is missing.
 func (s *Store) Newer(received []Record) ([]Record, error) {
+	if s.mem != nil {
+		return s.mem.newer(received), nil
+	}
 	have := make(map[Key]Stamp, len(received))
 	for _, record := range received {
 		key := Key{record.Kind, record.ID}
@@ -957,8 +1052,20 @@ func (s *Store) Newer(received []Record) ([]Record, error) {
 
 // Prune forgets tombstones older than keep, once every device has had time to
 // hear of the deletion. A device that stays away longer than that may bring a
-// deleted record back.
+// deleted record back. A browser store prunes the relay's database and its
+// cache together.
 func (s *Store) Prune(keep time.Duration) (int, error) {
+	if s.mem != nil {
+		if memoryRelay != nil {
+			count, err := memoryRelay.Prune(keep)
+			if err != nil {
+				return 0, err
+			}
+			s.mem.prune(keep)
+			return count, nil
+		}
+		return s.mem.prune(keep), nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ctx := context.Background()
@@ -981,8 +1088,17 @@ func (s *Store) Prune(keep time.Duration) (int, error) {
 
 // NextStamp issues a stamp later than every one this store has issued or seen,
 // for a version that is kept somewhere else (the saved passwords) and compared
-// with the records' stamps by the same rule.
+// with the records' stamps by the same rule. A browser store asks the relay,
+// whose clock also stamps the records and commits.
 func (s *Store) NextStamp() (Stamp, error) {
+	if s.mem != nil {
+		if memoryRelay != nil {
+			return memoryRelay.NextStamp()
+		}
+		s.mem.mu.Lock()
+		defer s.mem.mu.Unlock()
+		return s.mem.stamp(), nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ctx := context.Background()
@@ -1016,8 +1132,18 @@ func (s *Store) Acceptable(stamp Stamp) bool {
 
 // Observe moves the clock past stamps received from another device, so an edit
 // made here afterwards is later than what was received. Stamps that are not
-// Acceptable are ignored.
+// Acceptable are ignored. A browser store moves the relay's clock, which stamps
+// its commits, and its own clock for stamps it issues itself.
 func (s *Store) Observe(stamps ...Stamp) error {
+	if s.mem != nil {
+		if memoryRelay != nil {
+			if err := memoryRelay.Observe(stamps); err != nil {
+				return err
+			}
+		}
+		s.mem.observe(stamps...)
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	saved := s.clock

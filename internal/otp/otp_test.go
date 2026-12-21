@@ -103,6 +103,23 @@ func TestStringRoundTripsAndKeepsTheHOTPPlace(t *testing.T) {
 	}
 }
 
+func TestParseDecodesTheLabelOnce(t *testing.T) {
+	secret, err := Parse("otpauth://totp/Corp:a%2541b?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if secret.Issuer != "Corp" || secret.Account != "a%41b" {
+		t.Fatalf("issuer %q account %q", secret.Issuer, secret.Account)
+	}
+	again, err := Parse(secret.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Issuer != "Corp" || again.Account != "a%41b" {
+		t.Fatalf("round trip: issuer %q account %q", again.Issuer, again.Account)
+	}
+}
+
 func TestRemainingCountsDownWithinThePeriod(t *testing.T) {
 	secret := Secret{Kind: TOTP, Period: 30}
 	if got := secret.Remaining(time.Unix(59, 0)); got != time.Second {

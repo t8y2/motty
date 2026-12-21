@@ -41,6 +41,8 @@ type Candidate struct {
 	// revalidates exactly those insertions before typing them; suggestions
 	// learned from the user's own history are not restricted this way.
 	FromCatalog bool
+	// FromHistory marks a complete command recalled from history.
+	FromHistory bool
 	// Dir marks a KindPath candidate that names a folder. It has no meaning for
 	// the other kinds and is used only to choose the row's glyph.
 	Dir bool
@@ -63,6 +65,14 @@ type Candidate struct {
 	// workbench's own list. The matcher never sets either field.
 	SnippetSend  bool
 	SnippetIndex int
+	// SnippetGroup is the group path of the quick command the row came from, so
+	// the workbench can tint the row's glyph with that group's colour the way the
+	// Snippets page tints its folder. The matcher never sets it.
+	SnippetGroup string
+	// SnippetIcon is the icon the quick command's editor gave it, under the name
+	// it is saved as, so the row can wear that glyph instead of the automatic
+	// command mark; empty is the automatic one. The matcher never sets it.
+	SnippetIcon string
 }
 
 // Result is the answer for one line. Suppressed reports syntax this package

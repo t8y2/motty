@@ -42,6 +42,8 @@ type Progress struct {
 	Files int
 	// Sending says which way the transfer goes.
 	Sending bool
+	// Rewinds changes when the sender is asked to resend earlier file data.
+	Rewinds uint64
 }
 
 // Engine is what the owner of a transfer drives.

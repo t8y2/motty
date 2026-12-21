@@ -133,7 +133,7 @@ func (r *engineRunner) RunCommand(ctx context.Context, command string, limit int
 		return []byte(r.program + "\n"), nil
 	}
 	args, isEngine := strings.CutPrefix(command, "docker ")
-	if isEngine && r.runtime != RuntimePodman && r.dockerContext != "" && !strings.HasPrefix(args, "--context ") && !strings.HasPrefix(args, "context ") {
+	if isEngine && r.runtime == RuntimeDocker && r.dockerContext != "" && !strings.HasPrefix(args, "--context ") && !strings.HasPrefix(args, "context ") {
 		args = "--context " + r.dockerContext + " " + args
 	}
 	if r.system == "windows" {
@@ -159,10 +159,12 @@ func containerEngines(system string) []containerEngine {
 	engines := []containerEngine{
 		{name: "docker", paths: []string{"/usr/local/bin/docker"}},
 		{name: "podman", paths: []string{"/usr/local/bin/podman"}},
+		{name: "nerdctl", paths: []string{"/usr/local/bin/nerdctl"}},
 	}
 	if system == "darwin" {
 		engines[0].paths = append(engines[0].paths, "/opt/homebrew/bin/docker", "/Applications/Docker.app/Contents/Resources/bin/docker")
 		engines[1].paths = append(engines[1].paths, "/opt/homebrew/bin/podman")
+		engines[2].paths = append(engines[2].paths, "/opt/homebrew/bin/nerdctl")
 	}
 	return engines
 }
@@ -193,8 +195,11 @@ func engineCandidatesForContext(system, dockerContext string) []engineCandidate 
 }
 
 func engineRuntime(program string) Runtime {
-	if path.Base(program) == "podman" {
+	switch path.Base(program) {
+	case "podman":
 		return RuntimePodman
+	case "nerdctl":
+		return RuntimeContainerd
 	}
 	return RuntimeDocker
 }
@@ -205,7 +210,7 @@ func engineRuntime(program string) Runtime {
 func resolveEngineProgram(system, answer string) (string, Runtime, bool) {
 	if system == "windows" {
 		switch answer {
-		case "docker", "podman":
+		case "docker", "podman", "nerdctl":
 			return answer, engineRuntime(answer), true
 		}
 		return "", 0, false
@@ -219,12 +224,13 @@ func resolveEngineProgram(system, answer string) (string, Runtime, bool) {
 }
 
 // unixContainerCommand runs args with the engine the server can actually use.
-// The engines are tried in order, Docker then Podman, each by name on PATH and
-// then at the places a login shell over SSH often lacks (Homebrew and the
-// Docker Desktop bundle on macOS). A CLI counts when its engine answers
-// `version`: one that is installed but reaches no engine, such as the Docker a
-// WSL distribution inherits from Docker Desktop on Windows while Podman runs
-// inside the distribution, is skipped for a later one that works. When none
+// The engines are tried in order, Docker, Podman then nerdctl for containerd,
+// each by name on PATH and then at the places a login shell over SSH often
+// lacks (Homebrew and the Docker Desktop bundle on macOS). A CLI counts when
+// its engine answers `version`: one that is installed but reaches no engine,
+// such as the Docker a WSL distribution inherits from Docker Desktop on Windows
+// while Podman runs inside the distribution, is skipped for a later one that
+// works. When none
 // works, the first installed one runs, so its own message is what the user
 // reads. A socket that refuses the login user counts as answering, so Docker
 // still comes first when both are installed and the tools can offer sudo.
@@ -287,10 +293,10 @@ func encodePowerShell(script string) string {
 	return "powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand " + base64.StdEncoding.EncodeToString(data)
 }
 
-// windowsCandidatePrelude finds every Docker and Podman CLI a Windows server
-// may have, in the order a command runs them.
+// windowsCandidatePrelude finds every Docker, Podman and nerdctl CLI a Windows
+// server may have, in the order a command runs them.
 func windowsCandidatePrelude(dockerContext string) string {
-	names := "@('docker','podman')"
+	names := "@('docker','podman','nerdctl')"
 	podmanCheck := `
     $mottyPath=Join-Path $root 'RedHat\Podman\podman.exe'
     if (Test-Path -LiteralPath $mottyPath -PathType Leaf) { $mottyCandidates+=$mottyPath }`

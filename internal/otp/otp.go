@@ -93,7 +93,9 @@ func Parse(input string) (Secret, error) {
 	if secret.Key, err = decodeKey(query.Get("secret")); err != nil {
 		return Secret{}, err
 	}
-	label := strings.TrimPrefix(address.Path, "/")
+	// Path is already decoded once; decode the label from its escaped form so
+	// that an escaped % in it stays a %.
+	label := strings.TrimPrefix(address.EscapedPath(), "/")
 	if unescaped, err := url.PathUnescape(label); err == nil {
 		label = unescaped
 	}

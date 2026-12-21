@@ -88,33 +88,40 @@ func terminalFindRune(value rune) bool {
 	return value != '\r' && value != '\n'
 }
 
-func (find *terminalFind) captureView(screen *term.Terminal) {
-	_, rows := screen.Size()
-	find.viewTop = screen.LineNumber(0)
-	find.viewBottom = screen.LineNumber(rows - 1)
+func (find *terminalFind) captureView(terminal *terminal) {
+	screen := terminal.screen
+	find.viewTop, find.viewBottom = 0, 0
+	if first, last, ok := terminal.presentedRetainedRange(); ok {
+		find.viewTop = screen.RetainedLine(first)
+		find.viewBottom = screen.RetainedLine(last)
+	}
 	find.viewGeneration = screen.BufferGeneration()
 }
 
-func (find *terminalFind) startLine(screen *term.Terminal) (int, bool) {
-	_, rows := screen.Size()
+func (find *terminalFind) startLine(terminal *terminal) (int, bool) {
+	screen := terminal.screen
 	if find.viewGeneration != screen.BufferGeneration() {
-		find.captureView(screen)
+		find.captureView(terminal)
 	}
 	base, _ := screen.RetainedFrom()
 	switch find.start {
 	case findSessionTop:
 		return 0, false
 	case findSessionBottom:
-		// ViewLine(0) + ViewOffset() is the first live screen row.
-		return screen.ViewLine(0) + screen.ViewOffset() + rows - 1, true
+		return max(0, screen.RetainedLines()-1), true
 	case findViewTop:
-		return int(max(find.viewTop, base) - base), false
+		line := int(max(find.viewTop, base) - base)
+		line = terminal.visibleRetainedAnchor(line, true)
+		return max(0, line), false
 	default:
-		return int(max(find.viewBottom, base) - base), true
+		line := int(max(find.viewBottom, base) - base)
+		line = terminal.visibleRetainedAnchor(line, false)
+		return max(0, line), true
 	}
 }
 
-func (find *terminalFind) refresh(screen *term.Terminal, messages i18n.Messages, reveal bool) {
+func (find *terminalFind) refresh(terminal *terminal, messages i18n.Messages, reveal bool) {
+	screen := terminal.screen
 	find.pending = false
 	query := find.editor.String()
 	queryChanged := query != find.query
@@ -126,7 +133,7 @@ func (find *terminalFind) refresh(screen *term.Terminal, messages i18n.Messages,
 
 	base, _ := screen.RetainedFrom()
 	generation := screen.BufferGeneration()
-	line, backward := find.startLine(screen)
+	line, backward := find.startLine(terminal)
 	matches, first, truncated := screen.SearchFromWith(find.matches[:0], query, find.options, terminalFindMaxMatches, line, backward)
 	find.matches, find.active, find.truncated = matches, first, truncated
 	find.query = query
@@ -145,9 +152,8 @@ func (find *terminalFind) refresh(screen *term.Terminal, messages i18n.Messages,
 	find.matchBase, find.matchGeneration = base, generation
 	if reveal && find.active >= 0 {
 		match := matches[find.active]
-		_, rows := screen.Size()
-		if match.End.Line < screen.ViewLine(0) || match.Start.Line > screen.ViewLine(rows-1) {
-			find.reveal(screen)
+		if !terminal.presentedContainsRetained(match.Start.Line) {
+			find.reveal(terminal)
 		}
 	}
 	find.describe(messages)
@@ -158,7 +164,8 @@ func (find *terminalFind) refresh(screen *term.Terminal, messages i18n.Messages,
 // workbench clock; zero forces the scan (the configure and open paths, which
 // must show the new screen at once). A change inside the interval marks the bar
 // pending; paint asks for the frame that runs the trailing scan.
-func (find *terminalFind) refreshIfChanged(screen *term.Terminal, messages i18n.Messages, now time.Duration) {
+func (find *terminalFind) refreshIfChanged(terminal *terminal, messages i18n.Messages, now time.Duration) {
+	screen := terminal.screen
 	if !find.open || find.screenState == screen.Version() {
 		return
 	}
@@ -166,7 +173,7 @@ func (find *terminalFind) refreshIfChanged(screen *term.Terminal, messages i18n.
 		find.pending = true
 		return
 	}
-	find.refresh(screen, messages, false)
+	find.refresh(terminal, messages, false)
 	find.lastScan = now
 	find.pending = false
 }
@@ -186,21 +193,21 @@ func (find *terminalFind) describe(messages i18n.Messages) {
 	}
 }
 
-func (find *terminalFind) reveal(screen *term.Terminal) bool {
+func (find *terminalFind) reveal(terminal *terminal) bool {
 	if find.active < 0 || find.active >= len(find.matches) {
 		return false
 	}
-	return screen.RevealLine(find.matches[find.active].Start.Line)
+	return terminal.revealRetained(find.matches[find.active].Start.Line)
 }
 
-func (find *terminalFind) move(screen *term.Terminal, messages i18n.Messages, delta int) bool {
+func (find *terminalFind) move(terminal *terminal, messages i18n.Messages, delta int) bool {
 	if len(find.matches) == 0 {
 		return false
 	}
 	find.active = (find.active + delta + len(find.matches)) % len(find.matches)
-	moved := find.reveal(screen)
+	moved := find.reveal(terminal)
 	find.describe(messages)
-	find.screenState = screen.Version()
+	find.screenState = terminal.screen.Version()
 	return moved
 }
 
@@ -301,10 +308,10 @@ func (state *State) openTerminalFind(session *Session) gfx.EventResult {
 	// open will start, or the scan after it preserves a match from the old edge.
 	if opening {
 		find.start = state.terminalFindPrefs.Origin
-		find.captureView(session.term.screen)
+		find.captureView(session.term)
 	}
 	state.fitWorkspaceTerminals(state.deck.ActiveWorkspace())
-	find.refresh(session.term.screen, state.messages, true)
+	find.refresh(session.term, state.messages, true)
 	return gfx.EventResult{Handled: true, Repaint: true, Focus: hitTerminalFindField, FocusVisible: true}
 }
 
@@ -377,7 +384,7 @@ func (state *State) terminalFindText(sessionID uint32, event app.TextEvent) app.
 	find := &session.term.find
 	event.Apply(&find.editor)
 	if find.editor.String() != find.query {
-		find.refresh(session.term.screen, state.messages, true)
+		find.refresh(session.term, state.messages, true)
 	}
 	return app.TextStateOf(&find.editor)
 }
@@ -401,10 +408,17 @@ func (state *State) terminalFindKey(event gfx.KeyEvent) (gfx.EventResult, bool) 
 		if event.Modifiers&gfx.ModifierShift != 0 {
 			delta = -1
 		}
-		session.term.find.move(session.term.screen, state.messages, delta)
+		state.navigateTerminalFind(session, delta)
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
 	return gfx.EventResult{}, false
+}
+
+// Navigation confirms the query even if the bar stays open for another search.
+func (state *State) navigateTerminalFind(session *Session, delta int) {
+	find := &session.term.find
+	state.recordFindHistory(find.editor.String())
+	find.move(session.term, state.messages, delta)
 }
 
 func (state *State) clickTerminalFind(id gfx.ID) bool {
@@ -426,21 +440,21 @@ func (state *State) clickTerminalFind(id gfx.ID) bool {
 	case hitTerminalFindCase:
 		find := &session.term.find
 		find.options.MatchCase = !find.options.MatchCase
-		find.refresh(session.term.screen, state.messages, true)
+		find.refresh(session.term, state.messages, true)
 	case hitTerminalFindWord:
 		find := &session.term.find
 		find.options.WholeWord = !find.options.WholeWord
-		find.refresh(session.term.screen, state.messages, true)
+		find.refresh(session.term, state.messages, true)
 	case hitTerminalFindRegexp:
 		find := &session.term.find
 		find.options.Regexp = !find.options.Regexp
-		find.refresh(session.term.screen, state.messages, true)
+		find.refresh(session.term, state.messages, true)
 	case hitTerminalFindHistory:
 		state.findHistoryOpen = true
 	case hitTerminalFindPrevious:
-		session.term.find.move(session.term.screen, state.messages, -1)
+		state.navigateTerminalFind(session, -1)
 	case hitTerminalFindNext:
-		session.term.find.move(session.term.screen, state.messages, 1)
+		state.navigateTerminalFind(session, 1)
 	case hitTerminalFindClose:
 		state.closeTerminalFind(session)
 	}
@@ -495,7 +509,7 @@ func cleanFindHistory(saved []string) []string {
 // and without duplicates, bounded by terminalFindHistoryMax, and saves it so the
 // next session offers the same list.
 func (state *State) recordFindHistory(query string) {
-	if strings.TrimSpace(query) == "" {
+	if strings.TrimSpace(query) == "" || (len(state.terminalFindHistory) > 0 && state.terminalFindHistory[0] == query) {
 		return
 	}
 	history := make([]string, 0, min(len(state.terminalFindHistory)+1, terminalFindHistoryMax))
@@ -508,9 +522,6 @@ func (state *State) recordFindHistory(query string) {
 			break
 		}
 		history = append(history, previous)
-	}
-	if slices.Equal(history, state.terminalFindHistory) {
-		return
 	}
 	state.terminalFindHistory = history
 	state.save()
@@ -526,5 +537,5 @@ func (state *State) applyFindHistory(query string) {
 	find := &session.term.find
 	find.setQuery(query)
 	find.selectQuery()
-	find.refresh(session.term.screen, state.messages, true)
+	find.refresh(session.term, state.messages, true)
 }

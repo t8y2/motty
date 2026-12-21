@@ -3,8 +3,7 @@ package workbench
 import (
 	"errors"
 	"fmt"
-	"io"
-	"os"
+	"path/filepath"
 	"regexp/syntax"
 	"slices"
 	"strings"
@@ -429,101 +428,85 @@ func (state *State) moveHighlightRules(rows []int, to int) {
 	state.save()
 }
 
-// importHighlightRules reads the rules of a text file the user picked, in the
-// format highlight.ParseRules documents, and appends the ones that parse to
-// the user's rules. What the file holds beyond the room left under the cap is
-// skipped, and the result is reported in a notice, as the warnings are; the
-// file itself is never kept.
+// importHighlightRules reads a JSON or legacy text file the user picked and
+// appends the rules that parse to the user's rules. Rules beyond the room left
+// under the cap are skipped, and a notice reports the result; the file itself
+// is never kept.
 func (state *State) importHighlightRules() {
 	m := state.messages.Tools
 	title := m.HighlightImportPickerTitle
-	paths, err := state.options.OpenFiles(app.OpenFileOptions{
-		Title:   title,
-		Filters: []app.FileFilter{{Name: "Highlight rules", Pattern: "*.txt"}},
-	})
-	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
-		return
-	}
-	if err != nil {
-		state.showActionFailure(title, err, state.messages.ActionFeedback.FilePickerFailed)
-		return
-	}
-	data, tooLarge, err := readHighlightRules(paths[0])
-	if err != nil {
-		state.showFileReadFailure(title, err, state.messages.ActionFeedback.ReadFailed)
-		return
-	}
-	if tooLarge {
-		state.showActionWarning(title, m.HighlightImportTooLarge)
-		return
-	}
-	parsed, skipped := highlight.ParseRules(string(data))
-	if len(parsed) == 0 {
-		if skipped == 0 {
-			state.showActionWarning(title, m.HighlightImportNothing+" "+m.HighlightImportFormat)
+	state.pickFileContentLimited(app.OpenFileOptions{
+		Title: title,
+		Filters: []app.FileFilter{
+			{Name: "Highlight rules (JSON)", Pattern: "*.json"},
+			{Name: "Highlight rules (text)", Pattern: "*.txt"},
+		},
+	}, maxHighlightImportBytes, func(name string, data []byte, tooLarge bool, err error) {
+		switch {
+		case errors.Is(err, app.ErrCanceled):
+			return
+		case isPickedFileReadError(err):
+			state.showFileReadFailure(title, err, state.messages.ActionFeedback.ReadFailed)
+			return
+		case err != nil:
+			state.showActionFailure(title, err, state.messages.ActionFeedback.FilePickerFailed)
+			return
+		case tooLarge:
+			state.showActionWarning(title, m.HighlightImportTooLarge)
+			return
+		}
+		parsed, skipped, err := parseHighlightRulesFile(data, strings.EqualFold(filepath.Ext(name), ".json"))
+		if err != nil {
+			state.showActionWarning(title, m.HighlightImportInvalidJSON+" "+m.HighlightImportFormat)
+			return
+		}
+		if len(parsed) == 0 {
+			if skipped == 0 {
+				state.showActionWarning(title, m.HighlightImportNothing+" "+m.HighlightImportFormat)
+			} else {
+				state.showActionWarning(title, fmt.Sprintf(m.HighlightImportAllSkippedFmt, skipped)+" "+m.HighlightImportFormat)
+			}
+			return
+		}
+		imported, full := 0, false
+		for _, candidate := range parsed {
+			if slices.ContainsFunc(state.highlighting.rules, func(existing highlightRule) bool {
+				return existing.Preset == "" && existing.sameMatch(candidate)
+			}) {
+				skipped++
+				continue
+			}
+			if state.customHighlightCount() >= maxCustomHighlightRules {
+				skipped++
+				full = true
+				continue
+			}
+			state.addCustomHighlight(candidate)
+			imported++
+		}
+		if imported == 0 {
+			message := fmt.Sprintf(m.HighlightImportAllSkippedFmt, skipped)
+			if full {
+				message = m.HighlightErrorTooMany
+			}
+			state.showActionWarning(title, message)
+			return
+		}
+		state.recompileHighlights()
+		state.save()
+		result := fmt.Sprintf(m.HighlightImportResultFmt, imported, skipped)
+		if skipped > 0 {
+			state.showActionWarning(title, result)
 		} else {
-			state.showActionWarning(title, fmt.Sprintf(m.HighlightImportAllSkippedFmt, skipped)+" "+m.HighlightImportFormat)
+			state.showActionInfo(title, result)
 		}
-		return
-	}
-	imported, full := 0, false
-	for _, rule := range parsed {
-		candidate := highlightRule{
-			Pattern: rule.Pattern, Regex: rule.Regex, CaseSensitive: rule.CaseSensitive, Color: rule.Color,
-		}
-		if slices.ContainsFunc(state.highlighting.rules, func(existing highlightRule) bool {
-			return existing.Preset == "" && existing.sameMatch(candidate)
-		}) {
-			skipped++
-			continue
-		}
-		if state.customHighlightCount() >= maxCustomHighlightRules {
-			skipped++
-			full = true
-			continue
-		}
-		state.addCustomHighlight(candidate)
-		imported++
-	}
-	if imported == 0 {
-		message := fmt.Sprintf(m.HighlightImportAllSkippedFmt, skipped)
-		if full {
-			message = m.HighlightErrorTooMany
-		}
-		state.showActionWarning(title, message)
-		return
-	}
-	state.recompileHighlights()
-	state.save()
-	result := fmt.Sprintf(m.HighlightImportResultFmt, imported, skipped)
-	if skipped > 0 {
-		state.showActionWarning(title, result)
-	} else {
-		state.showActionInfo(title, result)
-	}
+	})
 }
 
-// maxHighlightImportBytes bounds what an import reads: the file is picked by
-// hand and only its first rules matter, so a mis-picked log is refused rather
-// than read whole on the interface thread.
-const maxHighlightImportBytes = 1 << 20
-
-// readHighlightRules reads at most the bound and says when the file is larger.
-func readHighlightRules(path string) (data []byte, tooLarge bool, err error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, false, err
-	}
-	defer file.Close()
-	data, err = io.ReadAll(io.LimitReader(file, maxHighlightImportBytes+1))
-	if err != nil {
-		return nil, false, err
-	}
-	if len(data) > maxHighlightImportBytes {
-		return nil, true, nil
-	}
-	return data, false, nil
-}
+// maxHighlightImportBytes bounds what an import reads. Two MiB fits every
+// custom rule at its maximum pattern length even when JSON escapes each byte
+// as six bytes, so a valid export can always be read back.
+const maxHighlightImportBytes = 2 << 20
 
 // colorName is a color's word in the current language: a named color's, or an
 // explicit color's #rrggbb form.
@@ -577,13 +560,13 @@ func (state *State) declareHighlightDialog() {
 	dialog.Footer(func() {
 		if preset, shipped := state.highlightFormShipped(); preset {
 			// The click reaches clickHighlightDialog by the button's identity.
-			dialogButton(m.HighlightRestoreDefault, components.ButtonOutline, shipped).Hit(hitHighlightReset, m.HighlightRestoreDefault)
+			dialogButton(m.HighlightRestoreDefault, components.ButtonDefault, shipped).Hit(hitHighlightReset, m.HighlightRestoreDefault)
 			ui.Spacer().Grow(1)
 		}
 		if dialogButton(state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
 			ui.After(func() { state.clickHighlightDialog(hitHighlightCancel) })
 		}
-		if dialogButton(save, components.ButtonDefault, false).Clicked() {
+		if dialogButton(save, components.ButtonPrimary, false).Clicked() {
 			ui.After(func() { state.clickHighlightDialog(hitHighlightSubmit) })
 		}
 	})
@@ -672,7 +655,7 @@ func (state *State) paintHighlightSettings(page *settingsPage) {
 	page.group(m.HighlightGroup, func() {
 		page.toggleRow(m.HighlightEnabled, m.HighlightEnabledDescription, !state.highlighting.off, hitSettingsHighlightToggle)
 		page.actionRow(m.HighlightRules, fmt.Sprintf(state.messages.RuleManagement.CountFmt, len(state.highlighting.rules)), false,
-			components.ButtonAction{ID: hitSettingsHighlightManage, Label: state.messages.RuleManagement.Manage, Variant: components.ButtonOutline})
+			components.ButtonAction{ID: hitSettingsHighlightManage, Label: state.messages.RuleManagement.Manage, Variant: components.ButtonDefault})
 	})
 }
 
@@ -810,12 +793,18 @@ func (state *State) restoreTerminalTools(saved savedState) {
 		return 0
 	})
 	for _, entry := range saved.Snippets {
-		clean := snippet{Name: cleanSnippetText(entry.Name, maxSnippetName), Command: cleanSnippetCommand(entry.Command, maxSnippetCommand), Run: entry.Run, Lines: entry.Lines, Group: restoreSnippetGroup(entry.Group), Icon: snippetIconFrom(entry.Icon)}
+		clean := snippet{recordID: entry.RecordID, Name: cleanSnippetText(entry.Name, maxSnippetName), Command: cleanSnippetCommand(entry.Command, maxSnippetCommand), Run: entry.Run, Lines: entry.Lines, Group: restoreSnippetGroup(entry.Group), Icon: snippetIconFrom(entry.Icon)}
 		if clean.Name == "" || clean.Command == "" {
 			continue
 		}
+		// A chord a built-in action or an earlier snippet has is not given twice.
+		if chord, ok := entry.shortcut(); ok && validForSnippet(chord) && state.chordOwner(chord, len(state.snippets.list)) == "" {
+			clean.Shortcut = chord
+		}
 		state.snippets.list = append(state.snippets.list, clean)
 	}
+	// A shortcut kept by a build before it traveled with the snippet goes to the
+	// first snippet of that name that has none.
 	for _, entry := range saved.SnippetShortcuts {
 		chord, ok := keymap.Parse(gfx.Modifiers(entry.Modifiers), entry.Key)
 		if !ok {
@@ -854,10 +843,6 @@ func (state *State) restoreTerminalTools(saved savedState) {
 	}
 	state.commands.collapsedGroups = make(map[string]bool)
 	for _, group := range saved.CommandsCollapsedGroups {
-		if group == "" {
-			state.commands.collapsedGroups[""] = true
-			continue
-		}
 		if key := strings.ToLower(restoreSnippetGroup(group)); key != "" {
 			state.commands.collapsedGroups[key] = true
 		}

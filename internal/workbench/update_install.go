@@ -218,6 +218,8 @@ func (state *State) finishInstall(serial int, err error) {
 		install.failure = strings.TrimPrefix(err.Error(), "selfupdate: ")
 		if errors.Is(err, selfupdate.ErrNotAccepted) {
 			install.failure = state.messages.Tools.UpdateBlockedBySystem
+		} else if errors.Is(err, update.ErrInterrupted) {
+			install.failure = state.messages.Tools.UpdateDownloadInterrupted
 		}
 		return
 	}
@@ -302,7 +304,7 @@ func (state *State) declareUpdateProgress() {
 			{ID: hitUpdateProgressCancel, Label: state.messages.LabelWindowClose, Variant: components.ButtonSecondary},
 		}
 		if netclient.IsProxyFailure(install.err) {
-			actions = append(actions, components.ButtonAction{ID: hitUpdateProgressDirectRetry, Label: m.GeneralUpdateDirectRetry, Variant: components.ButtonOutline})
+			actions = append(actions, components.ButtonAction{ID: hitUpdateProgressDirectRetry, Label: m.GeneralUpdateDirectRetry, Variant: components.ButtonDefault})
 		}
 		actions = append(actions, components.ButtonAction{ID: hitUpdateProgressPage, Label: m.UpdateOpenPage})
 		dialog.Footer(func() {

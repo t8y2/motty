@@ -96,7 +96,7 @@ func (state *State) runExportEncryptedHostCatalog(form *formDialog) string {
 	if err != nil {
 		return state.backupErrorText(err)
 	}
-	state.writeExportedHostCatalog(sealed, len(document.Hosts), encryptedHostCatalogName)
+	state.writeExportedHostCatalog(sealed, len(document.Hosts), state.hostCatalogExportFile(encryptedHostCatalogName))
 	return ""
 }
 
@@ -116,30 +116,48 @@ func (state *State) exportPlainHostCatalog() {
 		return
 	}
 	data = append(data, '\n')
-	state.writeExportedHostCatalog(data, len(document.Hosts), plainHostCatalogName)
+	state.writeExportedHostCatalog(data, len(document.Hosts), state.hostCatalogExportFile(plainHostCatalogName))
+}
+
+// hostExportFile is how an exported host file is saved: the picker's title, the
+// name it offers, and the extension and filter it accepts.
+type hostExportFile struct {
+	title         string
+	suggestedName string
+	extension     string
+	filterName    string
+	filterPattern string
+}
+
+// hostCatalogExportFile is the JSON catalog's way of saving, under name.
+func (state *State) hostCatalogExportFile(name string) hostExportFile {
+	return hostExportFile{
+		title:         state.messages.ExportHosts,
+		suggestedName: name,
+		extension:     "json",
+		filterName:    "Motty host catalog",
+		filterPattern: "*.json",
+	}
 }
 
 // writeExportedHostCatalog asks where to save an export and writes it there
-// privately; suggestedName is the file name offered.
-func (state *State) writeExportedHostCatalog(data []byte, count int, suggestedName string) {
-	path, err := state.options.SaveFile(app.SaveFileOptions{
-		Title:            state.messages.ExportHosts,
-		SuggestedName:    suggestedName,
-		DefaultExtension: "json",
-		Filters:          []app.FileFilter{{Name: "Motty host catalog", Pattern: "*.json"}},
+// privately.
+func (state *State) writeExportedHostCatalog(data []byte, count int, file hostExportFile) {
+	state.saveFileContent(app.SaveFileOptions{
+		Title:            file.title,
+		SuggestedName:    file.suggestedName,
+		DefaultExtension: file.extension,
+		Filters:          []app.FileFilter{{Name: file.filterName, Pattern: file.filterPattern}},
+	}, data, func(name string, err error) {
+		if err != nil {
+			state.showFileSaveFailure(file.title, err)
+			return
+		}
+		if name == "" {
+			return
+		}
+		state.status = fmt.Sprintf(state.messages.HostCatalogExportedFmt, count, name)
 	})
-	if errors.Is(err, app.ErrCanceled) || err == nil && path == "" {
-		return
-	}
-	if err != nil {
-		state.showActionFailure(state.messages.ExportHosts, err, state.messages.ActionFeedback.FilePickerFailed)
-		return
-	}
-	if err := writePrivateAtomic(path, data); err != nil {
-		state.showFileSaveFailure(state.messages.ExportHosts, err)
-		return
-	}
-	state.status = fmt.Sprintf(state.messages.HostCatalogExportedFmt, count, path)
 }
 
 func (state *State) buildHostCatalogDocument(hosts []Host, includeSecrets bool) (hostCatalogDocument, error) {
@@ -208,9 +226,11 @@ func (state *State) collectExportedHostSecrets(hosts []Host) ([]savedCredential,
 		if host.Credential != "" && !seenCredentials[host.Credential] {
 			if cred, ok := state.credentialByID(host.Credential); ok {
 				seenCredentials[cred.ID] = true
-				credentials = append(credentials, savedCredential{ID: cred.ID, Name: cred.Name, User: cred.User})
-				if value, has := byName[credentialSecretName(cred.ID)]; has {
-					secrets[credentialSecretName(cred.ID)] = value
+				credentials = append(credentials, cred.saved())
+				if !cred.usesKey() {
+					if value, has := byName[credentialSecretName(cred.ID)]; has {
+						secrets[credentialSecretName(cred.ID)] = value
+					}
 				}
 			}
 		}
@@ -272,27 +292,31 @@ func catalogContainsGroup(hosts []Host, name string) bool {
 }
 
 func (state *State) importHostCatalog() {
-	paths, err := state.options.OpenFiles(app.OpenFileOptions{
-		Title:           state.messages.HostCatalogPickerTitle,
+	title := state.messages.HostCatalogPickerTitle
+	state.pickFileContentLimited(app.OpenFileOptions{
+		Title:           title,
 		ShowHiddenFiles: true,
 		Filters:         []app.FileFilter{{Name: "Motty host catalog", Pattern: "*.json"}},
-	})
-	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
-		return
-	}
-	if err != nil {
-		state.showActionFailure(state.messages.HostCatalogPickerTitle, err, state.messages.ActionFeedback.FilePickerFailed)
-		return
-	}
-	data, err := readCatalogBytes(paths[0])
-	if err != nil {
-		detail := state.messages.ActionFeedback.ImportHostCatalogFailed
-		if errors.Is(err, backup.ErrTooLarge) {
-			detail = state.messages.ActionFeedback.BackupTooLarge
+	}, backup.MaxSize+1<<16, func(_ string, data []byte, tooLarge bool, err error) {
+		switch {
+		case errors.Is(err, app.ErrCanceled):
+			return
+		case tooLarge:
+			state.showFileReadFailure(title, backup.ErrTooLarge, state.messages.ActionFeedback.BackupTooLarge)
+			return
+		case isPickedFileReadError(err):
+			state.showFileReadFailure(title, err, state.messages.ActionFeedback.ImportHostCatalogFailed)
+			return
+		case err != nil:
+			state.showActionFailure(title, err, state.messages.ActionFeedback.FilePickerFailed)
+			return
 		}
-		state.showFileReadFailure(state.messages.HostCatalogPickerTitle, err, detail)
-		return
-	}
+		state.importHostCatalogData(data)
+	})
+}
+
+// importHostCatalogData imports a catalog whose bytes are already at hand.
+func (state *State) importHostCatalogData(data []byte) {
 	if encrypted, err := isEncryptedHostCatalog(data); err != nil {
 		detail := state.messages.ActionFeedback.ImportHostCatalogFailed
 		if errors.Is(err, errHostCatalogTooNew) {
@@ -366,17 +390,6 @@ func (state *State) promptEncryptedHostCatalogImport(data []byte) {
 			return ""
 		},
 	}, formField{label: m.HostCatalogExportPassword, secure: true})
-}
-
-func readCatalogBytes(path string) ([]byte, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, err
-	}
-	if info.Size() > backup.MaxSize+1<<16 {
-		return nil, backup.ErrTooLarge
-	}
-	return os.ReadFile(path)
 }
 
 func isEncryptedHostCatalog(data []byte) (bool, error) {
@@ -656,6 +669,14 @@ func (state *State) hostFromCatalogEntry(entry savedHost) (Host, bool) {
 	var host Host
 	if !host.applyTransport(entry.savedTransport) {
 		return Host{}, false
+	}
+	// An imported host shares no folder: a file from elsewhere must not hand
+	// a directory of this computer to its server. The user sets it here.
+	host.SharedFolder = ""
+	// A proxy command from an imported catalog would run locally on this
+	// computer; keep it unconfirmed until the user reviews and saves it here.
+	if host.Proxy != nil && host.Proxy.kind == sshconn.ProxyCommand {
+		host.Proxy.unconfirmed = true
 	}
 	if entry.Label == "" || !validEndpoint(host.Protocol, entry.Address) || !validCatalogID(entry.ID) {
 		return Host{}, false

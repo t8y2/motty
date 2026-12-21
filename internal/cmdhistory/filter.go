@@ -55,11 +55,12 @@ func ProgramPrompt(text string) bool { return programPrompt.MatchString(strings.
 // shapes that are unambiguous are listed: a filter that guessed at every "-p"
 // would drop half of all commands and still miss real secrets.
 var secretText = regexp.MustCompile(`(?i)` + strings.Join([]string{
-	`(?:password|passwd|token|secret|api[_-]?key|access[_-]?key|private[_-]?key|auth)\w*\s*=`, // KEY=value, ?token=...
-	`--(?:password|passwd|pass|token|secret|api[_-]?key)(?:[= ]|$)`,                           // --password hunter2
+	`(?:password|passwd|token|secret|api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?key|authorization|auth(?:(?:[_-]|\d)\w*|(?-i:[A-Z])\w*)?)\s*=`, // KEY=value, ?token=...
+	`(?:^|[^\w-])--?(?:password|passwd|pass|token|secret|api[_-]?key|auth[_-]?key)(?:[= ]|$)`,                                                           // --password hunter2, -authkey tskey-...
 	`\bauthorization\s*:`, // curl -H 'Authorization: ...'
 	`\bbearer\s+\S`,
 	`aws_secret`,
+	`\btskey-[\w-]{8,}`, // a Tailscale key, wherever it is typed
 	`-----begin`,
 	`://[^\s/:@]+:[^\s/@]+@`, // scheme://user:pass@host
 	`\bsshpass\b`,

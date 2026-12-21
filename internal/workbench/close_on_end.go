@@ -105,7 +105,17 @@ func (state *State) closeEndedSession(id uint32) {
 	if !ok {
 		return
 	}
+	tools := session.containerTools
+	// Only the shell on screen goes back to its tools window: one that ends in
+	// a tab the user left, or while the user is in another application, must
+	// not bring the window, or the application, up.
+	shown := !state.windowInactive && state.activeSessionID == id && state.activeSection == sectionTerminal
 	state.finishSessionLog(session, sessionlog.StatusEnded, sessionlog.ReasonNone)
 	state.closeSession(id)
 	state.leaveClosedTerminalOnly()
+	// A container shell opened from a tools window came from that window: an
+	// exit from the shell goes back to it, not to the terminal behind.
+	if shown && tools != nil && !tools.closed && tools.window != nil {
+		tools.window.Show()
+	}
 }

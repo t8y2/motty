@@ -61,6 +61,16 @@ const (
 	SystemESXi              = systemid.ESXi
 	SystemAIX               = systemid.AIX
 	SystemDevuan            = systemid.Devuan
+	SystemArtix             = systemid.Artix
+	SystemEndeavourOS       = systemid.EndeavourOS
+	SystemKDENeon           = systemid.KDENeon
+	SystemKubuntu           = systemid.Kubuntu
+	SystemNetBSD            = systemid.NetBSD
+	SystemNobara            = systemid.Nobara
+	SystemOpenBSD           = systemid.OpenBSD
+	SystemQubes             = systemid.Qubes
+	SystemSolus             = systemid.Solus
+	SystemTails             = systemid.Tails
 )
 
 // ParseRemoteSystem restores a persisted system.
@@ -68,9 +78,9 @@ func ParseRemoteSystem(value string) RemoteSystem {
 	return systemid.Parse(value)
 }
 
-// remoteSystemCommand prints the kernel name, the /etc/os-release ID where the
-// host has one, and a line for every marker file that exists. The marker list
-// comes from systemid so the two cannot drift apart.
+// remoteSystemCommand prints the kernel, the distribution fields and a line
+// per marker. Read os-release as data, as the local detector does, without
+// opening another command channel or sourcing a shell script.
 var remoteSystemCommand = remoteSystemProbe()
 
 func remoteSystemProbe() string {
@@ -79,7 +89,7 @@ func remoteSystemProbe() string {
 		markers.WriteString(" " + marker)
 	}
 	return `printf 'kernel=%s\n' "$(uname -s 2>/dev/null)"; ` +
-		`if [ -r /etc/os-release ]; then . /etc/os-release; printf 'id=%s\n' "$ID"; fi; ` +
+		`for file in /etc/os-release /usr/lib/os-release; do [ -r "$file" ] && grep -E '^(ID|ID_LIKE|PRETTY_NAME)=' "$file" && break; done; ` +
 		`for marker in` + markers.String() + `; do if [ -e "$marker" ]; then printf 'marker=%s\n' "$marker"; fi; done`
 }
 
@@ -107,7 +117,7 @@ func standardImplementation(banner string) bool {
 // RouterOS and Ruijie RGOS. Each one serves its vendor's command line, never
 // a shell. A device that names a general server (Junos and Arista serve
 // OpenSSH) or hides its name is only known by the host's own setting.
-var deviceSoftware = [...]string{"cisco", "huawei", "comware", "vrp", "rosssh", "rgos"}
+var deviceSoftware = [...]string{"cisco", "huawei", "h3c", "comware", "vrp", "rosssh", "rgos"}
 
 // DeviceSoftware returns the software token a server's identification string
 // names: the part after "SSH-2.0-" up to the first "-", "_" or space. It is
@@ -150,7 +160,13 @@ var singleChannelSoftware = [...]string{"bhostssh", "term-sshd", "cloudbility", 
 // gatewaySoftware names SSH bastion/proxy implementations that multiplex
 // channels (such as JumpServer KoKo and Teleport) and may accept an exec
 // channel only to print an interactive menu or stall waiting for user input.
-var gatewaySoftware = [...]string{"jumpserver", "koko", "teleport", "warpgate", "sshportal", "bastion"}
+var gatewaySoftware = [...]string{"jumpserver", "koko", "teleport", "warpgate", "sshportal", "bastion", "osmssh"}
+
+// ptyShellSoftware names direct-session bastion proxies (such as OsmSSH) whose
+// banner is not a standard OS SSH server—so optional env requests and
+// auxiliary exec probes are withheld—yet whose PTY runs the target host's login
+// shell directly and accepts the self-contained POSIX directory hook.
+var ptyShellSoftware = [...]string{"osmssh"}
 
 func bannerSoftwareVersion(banner string) (string, bool) {
 	_, software, ok := strings.Cut(strings.TrimPrefix(strings.TrimSpace(banner), "SSH-"), "-")
@@ -174,17 +190,25 @@ func hasSoftwareToken(software, token string) bool {
 	return false
 }
 
-func singleChannelBanner(banner string) bool {
+func bannerHasSoftware(banner string, tokens []string) bool {
 	software, ok := bannerSoftwareVersion(banner)
 	if !ok {
 		return false
 	}
-	for _, token := range singleChannelSoftware {
+	for _, token := range tokens {
 		if hasSoftwareToken(software, token) {
 			return true
 		}
 	}
 	return false
+}
+
+func singleChannelBanner(banner string) bool {
+	return bannerHasSoftware(banner, singleChannelSoftware[:])
+}
+
+func ptyShellImplementation(banner string) bool {
+	return standardImplementation(banner) || bannerHasSoftware(banner, ptyShellSoftware[:])
 }
 
 // InteractiveOnlyBanner reports whether the server's identification string
@@ -205,12 +229,7 @@ func GatewayBanner(banner string) bool {
 	if strings.EqualFold(software, "go") {
 		return true
 	}
-	for _, token := range gatewaySoftware {
-		if hasSoftwareToken(software, token) {
-			return true
-		}
-	}
-	return false
+	return bannerHasSoftware(banner, gatewaySoftware[:])
 }
 
 // classifyBanner is what the server's identification string alone says. A
@@ -233,12 +252,12 @@ func classifyBanner(banner string) RemoteSystem {
 	return SystemUnknown
 }
 
-// classifyProbe reads the output of remoteSystemCommand: the kernel name and,
-// where the host has one, the /etc/os-release ID, plus a line per marker file.
+// classifyProbe reads the output of remoteSystemCommand: the kernel name,
+// os-release fields and a line per marker file.
 func classifyProbe(output string) RemoteSystem {
-	var kernel, id string
+	var kernel string
 	var markers []string
-	for _, line := range strings.Split(output, "\n") {
+	for line := range strings.SplitSeq(output, "\n") {
 		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
 		if !ok {
 			continue
@@ -246,13 +265,11 @@ func classifyProbe(output string) RemoteSystem {
 		switch key {
 		case "kernel":
 			kernel = value
-		case "id":
-			id = value
 		case "marker":
 			markers = append(markers, value)
 		}
 	}
-	return systemid.Classify(kernel, id, markers)
+	return systemid.Classify(kernel, systemid.ParseRelease(output), markers)
 }
 
 // remoteSystemProbeTimeout bounds the probe. A host that has not answered by
@@ -299,11 +316,14 @@ func (conn *Conn) detectRemoteSystem(client *ssh.Client, banner string) (RemoteS
 	// login message is delivered there and nowhere else, so this probe must not
 	// take that place (ADR 0025).
 	conn.waitPrimaryShell()
+	if conn.commandSessionsDisabled() {
+		return guess, false
+	}
 	probes := conn.probeState()
 	probes.begin()
 	session, err := client.NewSession()
 	if err != nil {
-		conn.endProbeCommand(probeOutcome(nil, conn.ctx, err))
+		conn.endProbeCommand(probeOutcome(nil, conn.ctx, classifyCommandSessionError(err)))
 		return guess, false
 	}
 	type answer struct {
@@ -318,7 +338,7 @@ func (conn *Conn) detectRemoteSystem(client *ssh.Client, banner string) (RemoteS
 	session.Stdout = probeOut
 	go func() {
 		err := session.Run(remoteSystemCommand)
-		answered <- answer{probeOut.Bytes(), err}
+		answered <- answer{probeOut.Bytes(), classifyCommandStartError(remoteSystemCommand, err)}
 	}()
 	timer := time.NewTimer(remoteSystemProbeTimeout)
 	defer timer.Stop()

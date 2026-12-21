@@ -58,7 +58,14 @@ type Host struct {
 	Port         uint16
 	IdentityFile string
 	Options      *ConnectionOptions
-	ProxyJump    []JumpHost
+	// AcceptNewHostKeys is StrictHostKeyChecking: true for accept-new (and
+	// for no or off, which are read as accept-new so that a changed key still
+	// asks), false for yes or ask, nil when the file does not say.
+	AcceptNewHostKeys *bool
+	// HostKeyCheckingSet says the file itself sets StrictHostKeyChecking for
+	// the host, rather than the value being made to ask.
+	HostKeyCheckingSet bool
+	ProxyJump          []JumpHost
 	// ProxyCommand is the command line as written, its %-tokens left for the
 	// connection to fill in. Empty when none applies, or when it is "none".
 	ProxyCommand string
@@ -86,16 +93,30 @@ type directive struct {
 
 type parser struct {
 	home string
+	// includeDir is the directory relative Include paths resolve in: the
+	// directory of the root configuration path as given, before symlinks are
+	// resolved. OpenSSH looks for relative includes in ~/.ssh of a user config,
+	// so a ~/.ssh/config symlinked into a dotfiles tree still finds config.d
+	// beside the link, and nested includes resolve from the same place.
+	includeDir string
 	// docs holds every file read, by canonical path, in the order they were met.
 	// A caller that edits them re-evaluates over the same documents.
-	docs        map[string]*doc
-	order       *[]string
-	directives  []directive
-	warnings    []Warning
-	warningSeen map[warningKey]struct{}
-	aliases     []string
-	aliasSeen   map[string]struct{}
-	stack       map[string]struct{}
+	docs       map[string]*doc
+	order      *[]string
+	directives []directive
+	// matchHostKeyChecking says a skipped Match section sets, or may set,
+	// StrictHostKeyChecking or where host keys are looked up. It may apply to
+	// any host and would come first, so no host is given accept-new: each one
+	// asks.
+	matchHostKeyChecking bool
+	// unreadInclude says an Include was skipped: what it would set is not
+	// known, so no host is given accept-new either.
+	unreadInclude bool
+	warnings      []Warning
+	warningSeen   map[warningKey]struct{}
+	aliases       []string
+	aliasSeen     map[string]struct{}
+	stack         map[string]struct{}
 }
 
 type warningKey struct {
@@ -107,15 +128,35 @@ type warningKey struct {
 }
 
 // ParseFile parses the explicitly selected OpenSSH client configuration file.
-// Includes are resolved relative to the including file, except paths beginning
-// with ~, which are expanded from the current user's home directory.
+// Includes are resolved relative to the directory of the selected path, before
+// symbolic links there are resolved, except paths beginning with ~, which are
+// expanded from the current user's home directory.
 func ParseFile(path string) (Result, error) {
 	absolute, err := filepath.Abs(filepath.Clean(path))
 	if err != nil {
 		return Result{}, fmt.Errorf("resolve SSH config: %w", err)
 	}
 	p := newParser(make(map[string]*doc), new([]string))
-	return p.run(absolute)
+	p.includeDir = filepath.Dir(absolute)
+	parsed, err := p.run(absolute)
+	return parsed, err
+}
+
+// ParseContent parses configuration the caller already holds, as a page does
+// when the browser hands over a picked file's bytes instead of a path. There
+// is no file to follow an Include into, so each one that would read a file is
+// reported as a warning; everything written in the contents is imported as
+// usual.
+func ParseContent(name string, data []byte) (Result, error) {
+	// A path none of the caller's files occupy: relative includes resolve
+	// beside it and find nothing, which is the warning they deserve.
+	canonical := canonicalPath(filepath.Join("@picked", filepath.Base(name)))
+	p := newParser(make(map[string]*doc), new([]string))
+	p.docs[canonical] = newDoc(canonical, data, true, 0o600)
+	if err := p.readFile(canonical, 0, nil); err != nil {
+		return Result{}, fmt.Errorf("read SSH config: %w", err)
+	}
+	return p.result(), nil
 }
 
 func newParser(docs map[string]*doc, order *[]string) *parser {
@@ -135,15 +176,23 @@ func newParser(docs map[string]*doc, order *[]string) *parser {
 
 // run reads the configuration graph from path and evaluates every alias in it.
 func (p *parser) run(path string) (Result, error) {
+	if p.includeDir == "" {
+		p.includeDir = filepath.Dir(path)
+	}
 	if err := p.readFile(path, 0, nil); err != nil {
 		return Result{}, fmt.Errorf("read SSH config: %w", err)
 	}
+	return p.result(), nil
+}
+
+// result evaluates every alias met so far.
+func (p *parser) result() Result {
 	result := Result{Hosts: make([]Host, 0, len(p.aliases))}
 	for _, alias := range p.aliases {
 		result.Hosts = append(result.Hosts, p.evaluate(alias))
 	}
 	result.Warnings = p.warnings
-	return result, nil
+	return result
 }
 
 // document is the file at a canonical path: the one already held (which may
@@ -217,7 +266,15 @@ func (p *parser) readFile(path string, depth int, outer [][]string) error {
 			continue
 		}
 		if inMatch {
+			// An Include here is not read, and may set it too.
+			if name == "stricthostkeychecking" || name == "include" || hostKeyFileDirective(name) {
+				p.matchHostKeyChecking = true
+			}
 			continue
+		}
+		if hostKeyFileDirective(name) {
+			// Not read, but the hosts it applies to must not save keys unasked.
+			p.directives = append(p.directives, directive{path: canonical, line: lineNumber, name: name, args: args})
 		}
 		if name == "include" {
 			p.readIncludes(canonical, lineNumber, args, depth, scope)
@@ -246,24 +303,28 @@ func (p *parser) readIncludes(source string, line int, patterns []string, depth 
 		return
 	}
 	if depth >= maxIncludeDepth {
+		p.unreadInclude = true
 		p.warn(WarningIncludeDepth, source, line, "include", fmt.Sprintf("maximum include depth %d reached", maxIncludeDepth))
 		return
 	}
 	for _, pattern := range patterns {
 		if hasDynamicValue(pattern) {
+			p.unreadInclude = true
 			p.warn(WarningDynamicValue, source, line, "include", "dynamic Include path was skipped")
 			continue
 		}
 		expanded, ok := expandTilde(pattern, p.home)
 		if !ok {
+			p.unreadInclude = true
 			p.warn(WarningDynamicValue, source, line, "include", "Include path uses an unsupported home expansion")
 			continue
 		}
 		if !filepath.IsAbs(expanded) {
-			expanded = filepath.Join(filepath.Dir(source), expanded)
+			expanded = filepath.Join(p.includeDir, expanded)
 		}
 		matches, err := filepath.Glob(filepath.Clean(expanded))
 		if err != nil {
+			p.unreadInclude = true
 			p.warn(WarningInvalidSyntax, source, line, "include", err.Error())
 			continue
 		}
@@ -282,6 +343,7 @@ func (p *parser) readIncludes(source string, line int, patterns []string, depth 
 				if strings.Contains(err.Error(), "include depth") {
 					code = WarningIncludeDepth
 				}
+				p.unreadInclude = true
 				p.warn(code, source, line, "include", err.Error())
 			}
 			// The lines after the Include are back in the block that holds it.
@@ -312,7 +374,10 @@ func (p *parser) evaluate(alias string) Host {
 	// ProxyJump and ProxyCommand compete: whichever comes first decides, as in
 	// OpenSSH.
 	var hostNameSet, userSet, portSet, identitySet, proxySet bool
-	var intervalSet, countSet, identitiesOnlySet bool
+	var intervalSet, countSet, identitiesOnlySet, connectTimeoutSet, hostKeyCheckingSet bool
+	// hostKeyFiles says the host's keys are looked up in files, or under a
+	// name, of its own, which a check for an unknown host would have to read.
+	var hostKeyFiles bool
 	for _, d := range p.directives {
 		if d.name == "host" {
 			active = true
@@ -322,6 +387,10 @@ func (p *parser) evaluate(alias string) Host {
 			continue
 		}
 		if !active {
+			continue
+		}
+		if hostKeyFileDirective(d.name) {
+			hostKeyFiles = true
 			continue
 		}
 		switch d.name {
@@ -377,6 +446,24 @@ func (p *parser) evaluate(alias string) Host {
 				host.Options = &ConnectionOptions{}
 			}
 			host.Options.IdentityFiles = append(host.Options.IdentityFiles, expanded)
+		case "connecttimeout":
+			if connectTimeoutSet {
+				continue
+			}
+			connectTimeoutSet = true
+			value, ok := p.singleValue(d)
+			if !ok {
+				continue
+			}
+			number, err := parseNonnegativeOption(value, true)
+			if err != nil {
+				p.warn(WarningInvalidSyntax, d.path, d.line, d.name, err.Error())
+				continue
+			}
+			if host.Options == nil {
+				host.Options = &ConnectionOptions{}
+			}
+			host.Options.ConnectTimeout = &number
 		case "serveraliveinterval", "serveralivecountmax", "identitiesonly":
 			seen := &intervalSet
 			if d.name == "serveralivecountmax" {
@@ -418,6 +505,25 @@ func (p *parser) evaluate(alias string) Host {
 			} else {
 				host.Options.ServerAliveCountMax = &number
 			}
+		case "stricthostkeychecking":
+			if hostKeyCheckingSet {
+				continue
+			}
+			hostKeyCheckingSet, host.HostKeyCheckingSet = true, true
+			// A value OpenSSH would read some other way, or not at all, asks.
+			value, ok := p.singleValue(d)
+			if !ok {
+				value = "ask"
+			}
+			var accept bool
+			switch strings.ToLower(value) {
+			case "accept-new", "no", "off", "false":
+				accept = true
+			case "yes", "ask", "true":
+			default:
+				p.warn(WarningInvalidSyntax, d.path, d.line, d.name, "expected yes, ask, accept-new, no or off")
+			}
+			host.AcceptNewHostKeys = &accept
 		case "proxycommand":
 			if proxySet {
 				continue
@@ -447,6 +553,10 @@ func (p *parser) evaluate(alias string) Host {
 			host.ProxyJump = jumps
 		}
 	}
+	if p.matchHostKeyChecking || hostKeyFiles || p.unreadInclude {
+		ask := false
+		host.AcceptNewHostKeys = &ask
+	}
 	if !hostNameSet {
 		host.HostName = alias
 	}
@@ -462,7 +572,7 @@ func (p *parser) singleValue(d directive) (string, bool) {
 }
 
 func (p *parser) rejectDynamic(d directive, value string) bool {
-	if !hasDynamicValue(value) {
+	if !hasDynamicDirectiveValue(d.name, value) {
 		return false
 	}
 	p.warn(WarningDynamicValue, d.path, d.line, d.name, "token or command expansion cannot be evaluated offline")
@@ -602,9 +712,51 @@ func hasDynamicValue(value string) bool {
 	return strings.Contains(value, "%") || strings.Contains(value, "${") || strings.Contains(value, "$(") || strings.Contains(value, "`")
 }
 
+func hasDynamicDirectiveValue(name, value string) bool {
+	if strings.EqualFold(name, "proxyjump") {
+		return hasProxyJumpDynamicValue(value)
+	}
+	return hasDynamicValue(value)
+}
+
+func hasProxyJumpDynamicValue(value string) bool {
+	for _, hop := range strings.Split(value, ",") {
+		rest, ok := strings.CutPrefix(hop, "ssh://")
+		if !ok {
+			if hasDynamicValue(hop) {
+				return true
+			}
+			continue
+		}
+		if at := strings.LastIndexByte(rest, '@'); at > 0 {
+			decoded, err := url.QueryUnescape(rest[:at])
+			if err != nil || hasDynamicValue(decoded) || hasDynamicValue(rest[at+1:]) {
+				return true
+			}
+			continue
+		}
+		if hasDynamicValue(rest) {
+			return true
+		}
+	}
+	return false
+}
+
+// hostKeyFileDirective reports whether name says where, or under which name,
+// OpenSSH looks a host's key up.
+func hostKeyFileDirective(name string) bool {
+	switch name {
+	case "userknownhostsfile", "globalknownhostsfile", "hostkeyalias", "knownhostscommand":
+		return true
+	default:
+		return false
+	}
+}
+
 func isSupportedDirective(name string) bool {
 	switch name {
-	case "hostname", "user", "port", "identityfile", "proxyjump", "proxycommand", "serveraliveinterval", "serveralivecountmax", "identitiesonly":
+	case "hostname", "user", "port", "identityfile", "proxyjump", "proxycommand", "connecttimeout", "serveraliveinterval", "serveralivecountmax", "identitiesonly",
+		"stricthostkeychecking":
 		return true
 	default:
 		return false

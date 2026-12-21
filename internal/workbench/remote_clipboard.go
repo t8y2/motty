@@ -146,7 +146,7 @@ func (state *State) declareRemoteClipboardDialog() {
 	})
 	dialog.Footer(func() {
 		state.dialogActionFooter(components.ButtonAction{ID: hitClipboardCancel, Label: messages.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitClipboardAlways, Label: messages.ClipboardAlwaysAllow, Variant: components.ButtonOutline},
+			components.ButtonAction{ID: hitClipboardAlways, Label: messages.ClipboardAlwaysAllow, Variant: components.ButtonDefault},
 			components.ButtonAction{ID: hitClipboardAllow, Label: messages.ClipboardAllowOnce},
 		)
 	})

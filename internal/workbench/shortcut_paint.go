@@ -69,6 +69,8 @@ func (state *State) shortcutActionLabel(action shortcutAction) string {
 		return messages.History.Title
 	case shortcutClearScreen:
 		return messages.ShortcutClearScreen
+	case shortcutWordWrap:
+		return messages.Tools.MenuWordWrap
 	case shortcutCompletion:
 		return messages.Completion.Open
 	case shortcutSnippetPicker:
@@ -109,7 +111,12 @@ func (state *State) clickShortcutCapture(id gfx.ID) {
 			return
 		}
 		defaults := defaultShortcuts()
-		state.captureShortcut(gfx.KeyEvent{}, defaults.chords.Chord(state.shortcutCapture))
+		chord := defaults.chords.Chord(state.shortcutCapture)
+		if !chord.Valid() {
+			state.clearShortcut(state.shortcutCapture)
+			return
+		}
+		state.captureShortcut(gfx.KeyEvent{}, chord)
 	case hitShortcutCaptureDelete:
 		if state.globalShortcutCapture {
 			state.clearGlobalToggleShortcut()
@@ -165,7 +172,7 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 			}
 			page.group(messages.ShortcutsGlobalGroup, func() {
 				page.actionRow(messages.ShortcutGlobalToggle, description, false,
-					components.ButtonAction{ID: hitShortcutGlobalToggle, Label: state.globalToggleLabel(), Variant: components.ButtonOutline})
+					components.ButtonAction{ID: hitShortcutGlobalToggle, Label: state.globalToggleLabel(), Variant: components.ButtonDefault})
 			})
 		}
 		if primaryModifier == gfx.ModifierMeta {
@@ -173,7 +180,10 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 				page.toggleRow(messages.ShortcutsDesktopCommandCtrl, messages.ShortcutsDesktopCommandCtrlDesc, !state.desktopCommandCtrlOff, hitShortcutDesktopCtrl)
 				// What Command+C and the like reach the remote as, one chord a
 				// row, as the completion keys are listed below. The keys are key
-				// caps and stay as they are in every language.
+				// caps and stay as they are in every language. The rows share
+				// their names with the shortcuts below, which a search for them
+				// opens; the switch above is found by these words too.
+				page.unanchored = true
 				for _, pair := range state.desktopCommandCtrlKeys() {
 					page.line(pair.label, "", 180).Children(func() {
 						ui.Row().Items(ui.Center).Gap(6).Children(func() {
@@ -183,15 +193,58 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 						})
 					})
 				}
+				page.unanchored = false
 			})
 		}
 		page.group("", func() {
 			page.toggleRow(messages.ShortcutsTerminalPriority, messages.ShortcutsTerminalPriorityDescription, state.terminalShortcutPriority, hitShortcutPriority)
-			for action := shortcutAction(1); action < shortcutActionCount; action++ {
-				page.actionRow(state.shortcutActionLabel(action), "", false,
-					components.ButtonAction{ID: hitShortcutRowList.At(int(action - 1)), Label: state.shortcuts.labels[action], Variant: components.ButtonOutline})
+			if state.closeTabCtrlW() {
+				page.toggleRow(messages.ShortcutsCtrlWCloseTab, messages.ShortcutsCtrlWCloseTabDescription, state.terminalCtrlWCloseTab, hitShortcutCtrlWCloseTab)
 			}
 		})
+		// The filter narrows the groups under it; a group with no match is not
+		// shown, and no group at all says so.
+		if !state.shortcutFilterBound {
+			state.shortcutFilterField.Bind(&state.shortcutFilter)
+			state.shortcutFilterBound = true
+		}
+		if state.shortcutFilterKey == nil {
+			state.shortcutFilterKey = state.shortcutFilterKeyEvent
+		}
+		field := ui.TextField(&state.shortcutFilterField, messages.ShortcutsFilter, messages.ShortcutsFilter, ui.WithID(hitShortcutFilter)).
+			Icon(lucideIcons[iconSearch]).FillWidth().Height(34).MarginSides(0, 0, 16, 0).OnKey(state.shortcutFilterKey)
+		if state.shortcutFilter.RuneCount() > 0 {
+			field = field.Action(lucideIcons[iconClose], messages.SearchClear)
+			if field.ActionClicked() {
+				state.clearShortcutFilter()
+			}
+		}
+		filter, shown := state.shortcutFilterText(), false
+		for _, group := range shortcutGroups {
+			any := false
+			for _, action := range group.actions {
+				if state.shortcutMatches(action, filter) {
+					any = true
+					break
+				}
+			}
+			if !any {
+				continue
+			}
+			shown = true
+			page.groupAt("\x00shortcuts-"+group.title(state), group.title(state), func() {
+				for _, action := range group.actions {
+					if !state.shortcutMatches(action, filter) {
+						continue
+					}
+					page.actionRow(state.shortcutActionLabel(action), "", false,
+						components.ButtonAction{ID: hitShortcutRowList.At(int(action - 1)), Label: state.shortcuts.labels[action], Variant: components.ButtonDefault})
+				}
+			})
+		}
+		if !shown {
+			ui.Text(messages.ShortcutsFilterNone).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(18).MarginSides(0, 0, 16, 0)
+		}
 		page.group(messages.Completion.KeysGroup, func() {
 			for _, help := range state.completionKeys() {
 				page.line(help.label, help.description, 180).Children(func() {
@@ -259,14 +312,17 @@ func (state *State) declareShortcutCaptureDialog() {
 	})
 	dialog.Footer(func() {
 		var actions [3]components.ButtonAction
-		actions[0] = components.ButtonAction{ID: hitShortcutCaptureReset, Label: messages.ShortcutsReset, Variant: components.ButtonOutline}
+		actions[0] = components.ButtonAction{ID: hitShortcutCaptureReset, Label: messages.ShortcutsReset, Variant: components.ButtonDefault}
 		count := 1
 		hasBinding := state.shortcuts.chords.Chord(state.shortcutCapture).Valid()
 		if state.globalShortcutCapture {
-			hasBinding = state.globalToggleShortcut.Valid()
+			hasBinding = state.globalToggleChoice.Valid()
+			if state.options.GlobalShortcutPortal != nil {
+				actions[0].Label = chordLabel(defaultGlobalToggleShortcut())
+			}
 		}
 		if hasBinding {
-			actions[count] = components.ButtonAction{ID: hitShortcutCaptureDelete, Label: messages.ShortcutsDelete, Variant: components.ButtonOutline}
+			actions[count] = components.ButtonAction{ID: hitShortcutCaptureDelete, Label: messages.ShortcutsDelete, Variant: components.ButtonDefault}
 			count++
 		}
 		actions[count] = components.ButtonAction{ID: hitShortcutCaptureCancel, Label: messages.Cancel, Variant: components.ButtonSecondary}

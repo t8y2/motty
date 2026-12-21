@@ -75,6 +75,7 @@ func (state *State) clickSFTPColumnSettings(id gfx.ID) {
 	default:
 		return
 	}
+	state.sftpColumnNameMinWidth = 0
 	state.save()
 }
 
@@ -87,6 +88,7 @@ func (state *State) moveSFTPColumn(from, to int) {
 	if !state.sftpColumns.moveOptional(from, to) {
 		return
 	}
+	state.sftpColumnNameMinWidth = 0
 	state.save()
 }
 
@@ -145,7 +147,7 @@ func (state *State) declareSFTPColumnSettings() {
 		editor.list = list
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(components.ButtonAction{ID: hitSFTPColumnSettingsReset, Label: m.FilesColumnsReset, Variant: components.ButtonOutline},
+		state.dialogActionFooter(components.ButtonAction{ID: hitSFTPColumnSettingsReset, Label: m.FilesColumnsReset, Variant: components.ButtonDefault},
 			components.ButtonAction{ID: hitSFTPColumnSettingsClose, Label: m.FilesColumnsClose, Variant: components.ButtonSecondary},
 		)
 	})
@@ -173,7 +175,7 @@ func (state *State) declareSFTPColumn(row ui.ListRow) {
 			reorderHandle(hitSFTPColumnSettingsHandles.At(row.Index), label, fixed, sftpColumnCardHeight)
 			ui.Row().Grow(1).Gap(10).Items(ui.Center).Children(func() {
 				ui.Text(label).FontSize(theme.Metrics.FontSizeM).Color(color).Ellipsis().Grow(1)
-				toggle := ui.Switch(state.pageFlag(enabled), "").Hit(hitSFTPColumnSettingsToggles.At(index), label).Shrink(0)
+				toggle := state.switchBox(hitSFTPColumnSettingsToggles.At(index), state.pageFlag(enabled), label)
 				if fixed {
 					toggle.Disabled(true)
 				}

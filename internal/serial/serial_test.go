@@ -8,6 +8,7 @@ import (
 	"os"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"motty/internal/shellkind"
@@ -29,6 +30,7 @@ func TestParseLine(t *testing.T) {
 		{"9600 7E2", Settings{Baud: 9600, DataBits: 7, Parity: ParityEven, StopBits: 2}, false},
 		{"57600,8,n,1", Settings{Baud: 57600, DataBits: 8, StopBits: 1}, false},
 		{" 19200  8o1 ", Settings{Baud: 19200, DataBits: 8, Parity: ParityOdd, StopBits: 1}, false},
+		{"15000000 8N1", Settings{Baud: 15_000_000, DataBits: 8, StopBits: 1}, false},
 		{"", Settings{}, true},
 		{"fast", Settings{}, true},
 		{"9600 9N1", Settings{}, true},
@@ -36,7 +38,7 @@ func TestParseLine(t *testing.T) {
 		{"9600 8N3", Settings{}, true},
 		{"9600 8N", Settings{}, true},
 		{"10 8N1", Settings{}, true},
-		{"99999999 8N1", Settings{}, true},
+		{"2147483648 8N1", Settings{}, true},
 	} {
 		got, err := ParseLine(test.text, FlowNone)
 		if (err != nil) != test.bad || (err == nil && got != test.want) {
@@ -129,6 +131,42 @@ func TestASessionMovesBytesBothWaysAndEndsCleanlyWhenClosed(t *testing.T) {
 	}
 	if session.Write([]byte("x")) {
 		t.Fatal("a closed session took input")
+	}
+}
+
+func TestSessionWakesWhenRejectedInputCanBeRetried(t *testing.T) {
+	for _, limit := range []struct {
+		name  string
+		slots int
+		size  int
+	}{
+		{"bytes", 2, maxPendingInput},
+		{"slots", 1, 1},
+	} {
+		t.Run(limit.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				port := newFakePort()
+				wakes := 0
+				session := &Session{
+					port: port, notify: func() { wakes++ },
+					input: make(chan []byte, limit.slots), done: make(chan struct{}),
+				}
+				defer close(session.done)
+				report := []byte("\x1b[O")
+				if !session.Write(make([]byte, limit.size)) || session.Write(report) || wakes != 0 {
+					t.Fatal("full queue should reject the focus report without waking")
+				}
+				go session.writeLoop()
+				synctest.Wait()
+				if wakes != 1 || !session.Write(report) {
+					t.Fatalf("queue freed space with %d wake(s)", wakes)
+				}
+				synctest.Wait()
+				if !bytes.Equal(port.fromHost.Bytes()[limit.size:], report) || wakes != 1 {
+					t.Fatalf("device received %d bytes, wakes = %d", port.received(), wakes)
+				}
+			})
+		})
 	}
 }
 

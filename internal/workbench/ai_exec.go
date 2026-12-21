@@ -104,6 +104,11 @@ var (
 	// errNoConsolePrompt means there is no prompt to wait for. Typing a command
 	// then would have no completion signal.
 	errNoConsolePrompt = errors.New("the device console is not showing a prompt; read the terminal and wait for its prompt, or send the keys it asks for with terminal_send")
+	// errTerminalSendShell keeps terminal_send for device consoles. In a shell
+	// the command must go through terminal_exec so it waits for a clean prompt;
+	// typing raw keys into a shell can interleave with a command still stopping
+	// after a timeout or interrupt.
+	errTerminalSendShell = errors.New("terminal_send is only for a serial or Telnet device console; in a shell use terminal_exec to run a command, or terminal_start and terminal_stop for a background command")
 )
 
 // aiSession finds the session a tool call names: "" is the active one.
@@ -164,7 +169,7 @@ func (state *State) beginExec(args tools.TerminalExecArgs) (*aiExec, error) {
 	if kind == shellkind.Console {
 		// Read the prompt from the live screen. This is what a person types at,
 		// and it is also the only completion signal a device gives.
-		t.screen.ScrollToBottom()
+		t.scrollToBottom()
 		consolePrompt = t.consolePrompt()
 		if consolePrompt == "" {
 			return nil, errNoConsolePrompt
@@ -202,7 +207,7 @@ func (state *State) beginExec(args tools.TerminalExecArgs) (*aiExec, error) {
 		t: t, tap: tap, done: make(chan gate.ExecResult, 1),
 		consolePrompt: consolePrompt, consoleRow: line,
 	}
-	if kind != shellkind.Console && t.integrated && !t.execPromptReady() {
+	if kind != shellkind.Console && (t.integrated || t.execUnsettled) && !t.execPromptReady() {
 		t.exec.pending = append([]byte(nil), wrapped...)
 		t.exec.pendingDue = t.recordingNow() + aiPromptWait
 		state.armPendingExecCheck(t)
@@ -269,7 +274,11 @@ func (t *terminal) cleanNestedPromptNow() bool {
 	if !ok || strings.TrimSpace(full) != strings.TrimSpace(before) || cmdhistory.PasswordPrompt(full) {
 		return false
 	}
-	return familiarShellPrompt.MatchString(strings.TrimSpace(before))
+	prompt := strings.TrimSpace(before)
+	if familiarShellPrompt.MatchString(prompt) {
+		return true
+	}
+	return t.shellKind() == shellkind.PowerShell && windowsPowerShellPrompt.MatchString(prompt)
 }
 
 func (t *terminal) nestedSubmittedOK() bool {
@@ -316,7 +325,7 @@ func (t *terminal) execQuiet(requireAck bool) bool {
 //     input) and stayed quiet with no command reported, no line is left queued
 //     for the shell.
 func (t *terminal) settledIntegratedPrompt() bool {
-	if t.commandActive || t.injection.holding() || t.login.running || t.login.line != "" ||
+	if t.execUnsettled || t.commandActive || t.injection.holding() || t.login.running || t.login.line != "" ||
 		t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 ||
 		!t.execQuiet(true) {
 		return false
@@ -448,17 +457,23 @@ func (t *terminal) observePromptOutput(rowChanged, sawPromptReady bool) {
 			t.execInputSawText = false
 		}
 	}
-	cleanKnownOrNested := t.atCleanKnownOrNestedPrompt()
-	if t.execInputPending && rowChanged && !cleanKnownOrNested {
-		t.execInputSawText = true
-	}
-	if (t.execEditedAtPrompt || !t.execPendingText) && rowChanged && cleanKnownOrNested &&
-		(t.execInputSawText || !t.execPendingLiteral) {
-		t.execPendingText = false
-		t.execPendingLiteral = false
-		t.execPendingCols = 0
-		t.execInputPending = false
-		t.execInputSawText = false
+	// The prompt check reads the cursor row and matches a secret prompt against
+	// it, which is thousands of regexp steps per line. Both conditions below
+	// only use its answer while a command's input is in flight, so a terminal
+	// that is merely showing output must not pay for it on every chunk.
+	if t.execInputPending || t.execPendingText || t.execEditedAtPrompt {
+		cleanKnownOrNested := t.atCleanKnownOrNestedPrompt()
+		if t.execInputPending && rowChanged && !cleanKnownOrNested {
+			t.execInputSawText = true
+		}
+		if (t.execEditedAtPrompt || !t.execPendingText) && rowChanged && cleanKnownOrNested &&
+			(t.execInputSawText || !t.execPendingLiteral) {
+			t.execPendingText = false
+			t.execPendingLiteral = false
+			t.execPendingCols = 0
+			t.execInputPending = false
+			t.execInputSawText = false
+		}
 	}
 	if !t.execPendingLiteral && t.execSentCtrlL && t.screen.Cursor().Y == 0 && (rowChanged || sawPromptReady) {
 		if prompt, ok := t.cleanCtrlLRedrawnPrompt(); ok {
@@ -795,26 +810,86 @@ func (t *terminal) settledKnownPrompt() bool {
 	return t.execRowEchoed || !t.execInputPending
 }
 
+type altExitState uint8
+
+const (
+	altExitNone    altExitState = iota
+	altExitPrefix               // saw tmux/screen detach prefix (Ctrl-B or Ctrl-A) in AltScreen
+	altExitArmed                // saw a single AltScreen exit key/chord with no subsequent input
+	altExitTainted              // extra input arrived after altExitArmed before AltScreen exited
+)
+
+// noteAltExitInput tracks whether input sent while AltScreen is active consists
+// strictly of a recognized exit keystroke (Ctrl-D, q/Q, or tmux/screen Ctrl-B d
+// / Ctrl-A d) with no trailing typeahead. Any extra input sent after the exit
+// keystroke before AltScreen actually leaves taints the transition so queued
+// typeahead cannot be mistaken for an empty prompt after ?1049l arrives.
+func (t *terminal) noteAltExitInput(p []byte) {
+	t.execLeftAltAfterInput = false
+	if !t.screen.Modes().AltScreen || len(p) == 0 || bytes.ContainsAny(p, "\r\n\x03") {
+		t.execAltExit = altExitNone
+		return
+	}
+	switch t.execAltExit {
+	case altExitArmed, altExitTainted:
+		t.execAltExit = altExitTainted
+	case altExitPrefix:
+		if len(p) == 1 && p[0] == 'd' {
+			t.execAltExit = altExitArmed
+		} else {
+			t.execAltExit = altExitNone
+		}
+	default:
+		switch {
+		case len(p) == 1 && (p[0] == 4 || p[0] == 'q' || p[0] == 'Q'):
+			t.execAltExit = altExitArmed
+		case len(p) == 1 && (p[0] == 2 || p[0] == 1):
+			t.execAltExit = altExitPrefix
+		case len(p) == 2 && (p[0] == 2 || p[0] == 1) && p[1] == 'd':
+			t.execAltExit = altExitArmed
+		default:
+			t.execAltExit = altExitNone
+		}
+	}
+}
+
 // settledNestedPrompt reports whether an unintegrated child shell has echoed
 // and settled back at an empty familiar shell prompt after non-submitting line
 // edits (such as erasing typed text, history navigation, or empty-line keys),
-// including across a UI ClearScreen.
+// including across a UI ClearScreen, or after an alternate-screen child program
+// inside the nested shell (such as tmux, less, or top) exited via a recognized
+// non-submitting exit keystroke (Ctrl-B d, Ctrl-D, q) with no trailing
+// typeahead, changing both the buffer generation and cursor line ID before
+// settling quietly at a clean prompt.
 func (t *terminal) settledNestedPrompt() bool {
-	if !t.promptDirty || !t.execEditedAtPrompt || t.execPendingText || !t.atCleanNestedPrompt() || !t.execQuiet(false) {
+	if !t.promptDirty || !t.atCleanNestedPrompt() || !t.execQuiet(false) {
 		return false
 	}
-	return t.execRowEchoed || !t.execInputPending
+	if t.execEditedAtPrompt {
+		return !t.execPendingText && (t.execRowEchoed || !t.execInputPending)
+	}
+	if t.execLeftAltAfterInput && t.screen.BufferGeneration() != t.execInputBufferGen {
+		curID, _ := t.screen.LiveCursorStamp()
+		return curID != t.inputLineID
+	}
+	return false
 }
 
 type settledInputDebt struct {
-	dirty          bool
-	lines          int
-	editedAtPrompt bool
-	rowEchoed      bool
-	clearOnly      bool
-	clearNeedEcho  bool
-	clearEchoed    bool
-	clearPrompt    string
+	dirty             bool
+	lines             int
+	editedAtPrompt    bool
+	rowEchoed         bool
+	pendingText       bool
+	pendingLiteral    bool
+	pendingCols       int
+	inputPending      bool
+	inputSawText      bool
+	leftAltAfterInput bool
+	clearOnly         bool
+	clearNeedEcho     bool
+	clearEchoed       bool
+	clearPrompt       string
 }
 
 // releaseSettledInput drops the input debt settledIntegratedPrompt,
@@ -828,33 +903,51 @@ func (t *terminal) releaseSettledInput() settledInputDebt {
 	}
 	if (t.promptDirty || t.submittedLines != 0) && t.settledIntegratedPrompt() {
 		debt := settledInputDebt{
-			dirty:          t.promptDirty,
-			lines:          t.submittedLines,
-			editedAtPrompt: t.execEditedAtPrompt,
-			rowEchoed:      t.execRowEchoed,
-			clearOnly:      t.execInputClearOnly,
-			clearNeedEcho:  t.execClearNeedEcho,
-			clearEchoed:    t.execClearEchoed,
-			clearPrompt:    t.execClearPrompt,
+			dirty:             t.promptDirty,
+			lines:             t.submittedLines,
+			editedAtPrompt:    t.execEditedAtPrompt,
+			rowEchoed:         t.execRowEchoed,
+			pendingText:       t.execPendingText,
+			pendingLiteral:    t.execPendingLiteral,
+			pendingCols:       t.execPendingCols,
+			inputPending:      t.execInputPending,
+			inputSawText:      t.execInputSawText,
+			leftAltAfterInput: t.execLeftAltAfterInput,
+			clearOnly:         t.execInputClearOnly,
+			clearNeedEcho:     t.execClearNeedEcho,
+			clearEchoed:       t.execClearEchoed,
+			clearPrompt:       t.execClearPrompt,
 		}
 		t.promptDirty, t.submittedLines = false, 0
 		t.execEditedAtPrompt, t.execRowEchoed = false, false
+		t.execPendingText, t.execPendingLiteral, t.execPendingCols = false, false, 0
+		t.execInputPending, t.execInputSawText = false, false
+		t.execLeftAltAfterInput = false
 		t.execInputClearOnly, t.execClearNeedEcho, t.execClearEchoed = false, false, false
 		t.execClearPrompt = ""
 		return debt
 	}
 	if t.settledClearPrompt() || t.settledKnownPrompt() || t.settledNestedPrompt() {
 		debt := settledInputDebt{
-			dirty:          t.promptDirty,
-			editedAtPrompt: t.execEditedAtPrompt,
-			rowEchoed:      t.execRowEchoed,
-			clearOnly:      t.execInputClearOnly,
-			clearNeedEcho:  t.execClearNeedEcho,
-			clearEchoed:    t.execClearEchoed,
-			clearPrompt:    t.execClearPrompt,
+			dirty:             t.promptDirty,
+			editedAtPrompt:    t.execEditedAtPrompt,
+			rowEchoed:         t.execRowEchoed,
+			pendingText:       t.execPendingText,
+			pendingLiteral:    t.execPendingLiteral,
+			pendingCols:       t.execPendingCols,
+			inputPending:      t.execInputPending,
+			inputSawText:      t.execInputSawText,
+			leftAltAfterInput: t.execLeftAltAfterInput,
+			clearOnly:         t.execInputClearOnly,
+			clearNeedEcho:     t.execClearNeedEcho,
+			clearEchoed:       t.execClearEchoed,
+			clearPrompt:       t.execClearPrompt,
 		}
 		t.promptDirty = false
 		t.execEditedAtPrompt, t.execRowEchoed = false, false
+		t.execPendingText, t.execPendingLiteral, t.execPendingCols = false, false, 0
+		t.execInputPending, t.execInputSawText = false, false
+		t.execLeftAltAfterInput = false
 		t.execInputClearOnly, t.execClearNeedEcho, t.execClearEchoed = false, false, false
 		t.execClearPrompt = ""
 		return debt
@@ -868,6 +961,18 @@ func (t *terminal) restoreSettledInput(debt settledInputDebt) {
 	if debt.editedAtPrompt {
 		t.execEditedAtPrompt = true
 		t.execRowEchoed = debt.rowEchoed
+	}
+	if debt.pendingText && !t.execPendingText {
+		t.execPendingText = true
+		t.execPendingLiteral = debt.pendingLiteral
+		t.execPendingCols = debt.pendingCols
+	}
+	if debt.inputPending && !t.execInputPending {
+		t.execInputPending = true
+		t.execInputSawText = debt.inputSawText
+	}
+	if debt.leftAltAfterInput {
+		t.execLeftAltAfterInput = true
 	}
 	if debt.clearOnly && !t.execInputClearOnly {
 		t.execInputClearOnly = true
@@ -898,6 +1003,7 @@ func (state *State) sendExec(t *terminal, p []byte) bool {
 		t.aiRows[line] = struct{}{}
 	}
 	t.aiFront = t.cursorLine()
+	t.aiAfterClear = false
 	t.aiGeneration = t.screen.BufferGeneration()
 	// When execPromptReady authorized this command via settled screen proof
 	// rather than promptIdle, leftover input debt is stale; clear it before
@@ -912,6 +1018,7 @@ func (state *State) sendExec(t *terminal, p []byte) bool {
 		}
 		return false
 	}
+	t.execUnsettled = false
 	t.exec.sent = true
 	t.exec.countedSubmit = true
 	t.exec.inputSeq = t.execInputSeq
@@ -1029,14 +1136,7 @@ func (t *terminal) markAIBlock(final bool) {
 		// thing typed there is the user's, not the command's output.
 		end--
 	}
-	for line := t.aiFront; line <= end; line++ {
-		if id, ok := t.screen.LineID(line); ok {
-			t.aiRows[id] = struct{}{}
-		}
-	}
-	if end >= t.aiFront {
-		t.aiFront = end + 1
-	}
+	t.markAIThrough(end)
 	if final {
 		// Take the prompt line's mark even when an earlier write had given it
 		// one: the line was already on screen when the marker was removed.
@@ -1044,14 +1144,31 @@ func (t *terminal) markAIBlock(final bool) {
 	}
 }
 
-// feedExec passes shell output through the running command's tap and returns
-// what the terminal should show. When the command ended, it is finished.
-func (t *terminal) feedExec(output []byte) []byte {
-	display, done := t.exec.tap.Feed(output)
+// markAIThrough marks retained output up to end. An erase can precede a
+// cursor move in a later write, so an empty screen must not advance the block.
+func (t *terminal) markAIThrough(end uint64) {
+	first, _ := t.screen.RetainedFrom()
+	for line := max(first, t.aiFront); line <= end; line++ {
+		if t.aiAfterClear {
+			if !t.screen.LineHasContent(line) {
+				continue
+			}
+			t.aiAfterClear = false
+		}
+		if id, ok := t.screen.LineID(line); ok {
+			t.aiRows[id] = struct{}{}
+		}
+		t.aiFront = line + 1
+	}
+}
+
+// feedExec keeps output following the marker separate from the command's display.
+func (t *terminal) feedExec(output []byte) (display, after []byte) {
+	display, after, done := t.exec.tap.FeedCommand(output)
 	if done {
 		t.finishExec(endMarker)
 	}
-	return display
+	return display, after
 }
 
 // consolePrompt returns the prompt a device console is waiting at, or "" when
@@ -1071,7 +1188,7 @@ func (t *terminal) consolePrompt() string {
 // that carry their time in brackets — are skipped: any other line could be a
 // program still writing, and a prompt above it would be stale.
 func (t *terminal) consoleWaitingPrompt() (string, int, bool) {
-	if t.screen.ViewOffset() != 0 || t.screen.Modes().AltScreen {
+	if t.scrolledBack() || t.screen.Modes().AltScreen {
 		// The view shows history, or a full-screen program owns the screen: the
 		// cursor's row and the rows read here are not the same screen, so
 		// neither a prompt nor its return can be read.
@@ -1319,6 +1436,14 @@ func (t *terminal) finishExecShell(end execEnd, shellExit int) {
 		return
 	}
 	t.exec = nil
+	if exec.sent && t.shell != nil && t.shellKind() != shellkind.Console &&
+		(interrupt || end == endUser) {
+		// The command was interrupted, timed out, or taken back by the user,
+		// but the shell may still be stopping it or restoring its terminal.
+		// Do not let the next assistant command type into that window, even on
+		// a shell without prompt markers.
+		t.execUnsettled = true
+	}
 	if !exec.sent && exec.startErr == nil && end != endShell {
 		exec.startErr = errPromptNotReady
 	}
@@ -1381,23 +1506,44 @@ func (state *State) aiExecWait(exec *aiExec, timeout time.Duration, cancel <-cha
 		return result, nil
 	}
 	abort := func() (gate.ExecResult, error) {
-		finished := make(chan gate.ExecResult, 1)
+		type aborted struct {
+			result gate.ExecResult
+			wait   <-chan struct{}
+		}
+		finished := make(chan aborted, 1)
 		if !state.aiPost(func(*State) {
+			var wait chan struct{}
 			if exec.t.exec == exec {
+				if exec.sent && exec.t.commandReporting && exec.t.shellKind() != shellkind.Console {
+					wait = make(chan struct{})
+					exec.t.releasePromptWait()
+					exec.t.promptWait = wait
+				}
 				exec.t.finishExec(endTimeout)
 			}
 			select {
 			case r := <-exec.done:
-				finished <- r
+				finished <- aborted{result: r, wait: wait}
 			default:
-				finished <- gate.ExecResult{TimedOut: true}
+				finished <- aborted{result: gate.ExecResult{TimedOut: true}, wait: wait}
 			}
 		}) {
 			return finish(gate.ExecResult{TimedOut: true})
 		}
 		select {
-		case r := <-finished:
-			return finish(r)
+		case out := <-finished:
+			if out.wait != nil {
+				// Like terminal_stop, give the interrupted shell a brief chance
+				// to show its prompt before the next assistant action can arrive.
+				timer := time.NewTimer(stopPromptWait)
+				select {
+				case <-out.wait:
+				case <-timer.C:
+				case <-cancel:
+				}
+				timer.Stop()
+			}
+			return finish(out.result)
 		case <-time.After(5 * time.Second):
 			return finish(gate.ExecResult{TimedOut: true})
 		}

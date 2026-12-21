@@ -67,15 +67,15 @@ func (state *State) sftpPathShortcut(target gfx.ID) (gfx.EventResult, bool) {
 			ok = session != nil
 		}
 	}
-	if !ok || session.files == nil || session.ID != state.activeSessionID || state.activeSection != sectionTerminal || state.modal != modalNone {
+	if !ok || session.files == nil || session.ID != state.activeSessionID || state.activeSection != sectionTerminal || state.modalBlocksPanel() {
 		return gfx.EventResult{}, false
 	}
 	if local != hitSFTPPath && local != hitSFTPPathEdit && local != hitSFTPFilter &&
-		local.Scope() != hitSFTPEntryList && local.Scope() != hitSFTPBreadcrumbList && !session.files.active().onListRow(local) {
+		local.Scope() != hitSFTPBreadcrumbList && !session.files.active().onListSurface(local) {
 		return gfx.EventResult{}, false
 	}
-	context, ok := state.deck.Context(state.deck.ActiveWorkspace())
-	if !ok || !context.Open || context.Kind != layoutcore.ContextSFTP || session.files.editPath != "" || session.files.dialog != sftpDialogNone || !session.files.local && session.files.busy {
+	context, ok := state.deck.Context(state.activePanelWorkspace())
+	if !ok || !context.Open || context.Kind != layoutcore.ContextSFTP || session.files.editPath != "" || session.files.dialogOpen() || !session.files.local && session.files.busy {
 		return gfx.EventResult{}, false
 	}
 	result := state.startSFTPPathEditing(session.files)
@@ -86,11 +86,11 @@ func (state *State) sftpPathShortcut(target gfx.ID) (gfx.EventResult, bool) {
 }
 
 func (state *State) sftpPathKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
-	if event.Target != hitSFTPPath || state.activeSection != sectionTerminal || state.modal != modalNone {
+	if event.Target != hitSFTPPath || state.activeSection != sectionTerminal || state.modalBlocksPanel() {
 		return gfx.EventResult{}, false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok || session.files == nil || session.files.dialog != sftpDialogNone || session.files.editPath != "" {
+	if !ok || session.files == nil || session.files.dialogOpen() || session.files.editPath != "" {
 		return gfx.EventResult{}, false
 	}
 	view := session.files
@@ -126,9 +126,18 @@ func (state *State) sftpPathKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	return gfx.EventResult{Handled: true, Repaint: true}, true
 }
 
+// A copied path can be wrapped in quotes (e.g. Windows Copy as path).
+// Strip just the matching pair. Backslashes and spaces are path characters.
+func unquoteSFTPPath(input string) string {
+	if len(input) >= 2 && (input[0] == '"' || input[0] == '\'') && input[len(input)-1] == input[0] {
+		return input[1 : len(input)-1]
+	}
+	return input
+}
+
 func (state *State) submitSFTPPath(view *sftpView) {
 	folder := view.active()
-	destination := folder.pathInput().String()
+	destination := unquoteSFTPPath(folder.pathInput().String())
 	view.errorText = ""
 	if destination == "" {
 		state.fileOpenNotice(view.detached, state.messages.Tools.FilesPathErrorTitle, state.messages.Tools.FilesPathRequired, components.ToastError)
@@ -157,16 +166,16 @@ func (state *State) navigateSFTPPath(view *sftpView, destination string) {
 		}
 		destination = path.Clean(destination)
 	}
-	if view.detached != nil {
+	if view.detached != nil && view.paneTab != nil {
 		if view.local {
 			if !filepath.IsAbs(destination) {
 				destination = filepath.Join(folder.path, destination)
 			}
 		}
-		if !view.local && !view.detached.navigationBusy() {
+		if side, ok := view.detached.sideOfTab(view.paneTab); ok && !view.local && !view.detached.sideNavigationBusy(side) {
 			view.pathRequest = path.Clean(destination)
 		}
-		view.detached.navigate(view.local, destination)
+		view.detached.navigateTab(view.paneTab, destination)
 		return
 	}
 	if view.local {
@@ -174,16 +183,10 @@ func (state *State) navigateSFTPPath(view *sftpView, destination string) {
 			destination = filepath.Join(folder.path, destination)
 		}
 		destination = filepath.Clean(destination)
-		if view.detached != nil {
-			view.detached.pendingLocal = destination
-		}
 		if destination == folder.path {
 			folder.resetPathInput()
 		}
 		if err := state.navigateLocalDirectory(view, destination); err != nil {
-			if view.detached != nil {
-				view.detached.pendingLocal = ""
-			}
 			view.errorText = ""
 			state.showSFTPPathErrorAt(view, destination, err)
 			return

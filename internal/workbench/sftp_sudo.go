@@ -11,6 +11,8 @@ import (
 
 var sudoSFTPHits = tree.Feature("sftp-sudo")
 
+var hitSFTPHeaderSudo = tree.ID(sftpHits, "sftp-header-sudo")
+
 var (
 	hitSudoSFTPPassword = tree.ID(sudoSFTPHits, "password")
 	hitSudoSFTPEnable   = tree.ID(sudoSFTPHits, "enable")
@@ -21,6 +23,7 @@ var (
 type sudoSFTPDialog struct {
 	sessionID   uint32
 	window      *sftpWindow
+	paneTab     *sftpPaneTab
 	conn        Connection
 	password    text.Editor
 	field       ui.Field
@@ -37,7 +40,7 @@ type sudoSFTPDialog struct {
 func sudoDialogBody(theme *base.Theme) float32 { return dialogRowHeight(theme) + 48 }
 
 func sudoSFTPAvailable(session *Session, view *sftpView) bool {
-	return !view.localOnly && session.host.System != sshconn.SystemWindows && session.host.Transfer != transferSCP
+	return session.hasServer() && !view.localOnly && !view.container && session.host.System != sshconn.SystemWindows && session.host.Transfer != transferSCP
 }
 
 func (state *State) toggleSudoSFTP(session *Session, view *sftpView) {
@@ -70,17 +73,10 @@ func (state *State) toggleSudoSFTP(session *Session, view *sftpView) {
 		state.showActionError(state.messages.SFTPSudoEnable, state.messages.SFTPUnavailable)
 		return
 	}
-	if view.detached != nil && view.detached.window != nil {
-		w := view.detached
-		w.sudoSFTP = sudoSFTPDialog{sessionID: session.ID, window: w, conn: session.conn}
-		w.sudoSFTPOpen = true
-		w.cancelDrag()
-		w.invalidate()
-		return
-	}
 	state.sudoSFTP = sudoSFTPDialog{sessionID: session.ID, conn: session.conn}
 	if view.detached != nil {
 		state.sudoSFTP.window = view.detached
+		state.sudoSFTP.paneTab = view.paneTab
 	}
 	state.modal = modalSudoSFTP
 }
@@ -92,6 +88,7 @@ func (state *State) submitSudoSFTP() {
 	commands, returnTools := state.sudoSFTP.commands, state.sudoSFTP.returnTools
 	dashboard, logs := state.sudoSFTP.dashboard, state.sudoSFTP.logs
 	window := state.sudoSFTP.window
+	paneTab := state.sudoSFTP.paneTab
 	conn := state.sudoSFTP.conn
 	state.closeModal()
 	if commands {
@@ -124,9 +121,9 @@ func (state *State) submitSudoSFTP() {
 		}
 		return
 	}
-	if window != nil {
-		if !window.closed && (conn == nil || window.session.conn == conn) {
-			state.toggleSudoSFTPWithPassword(&window.session, password)
+	if window != nil && paneTab != nil {
+		if !window.closed && !paneTab.closed && (conn == nil || paneTab.session.conn == conn) {
+			state.toggleSudoSFTPWithPassword(&paneTab.session, password)
 		}
 		return
 	}
@@ -172,9 +169,9 @@ func (state *State) switchSudoSFTP(session *Session, view *sftpView, password st
 	// before the replacement worker starts issuing fresh listings, and forget
 	// what the old worker read: elevation changes what this account may see, so
 	// children and their errors are no longer trustworthy.
-	if window := view.detached; window != nil {
-		window.clearDirectoryTreeRequests()
-		window.invalidateDirectoryTree(false)
+	if window := view.detached; window != nil && view.paneTab != nil {
+		view.paneTab.clearDirectoryTreeRequests()
+		window.invalidateDirectoryTreeForView(view)
 	}
 	state.refreshSFTPTransfers(view)
 	state.archiveTransfers(view)
@@ -204,8 +201,8 @@ func (state *State) switchSudoSFTP(session *Session, view *sftpView, password st
 	// The tree prefetch must run on the replacement worker: the unelevated
 	// worker is closed, and prefetching there would mark every expanded node
 	// unavailable instead of rereading it under the new privileges.
-	if window := view.detached; window != nil {
-		window.loadExpandedDirectoryTree(false)
+	if window := view.detached; window != nil && view.paneTab != nil {
+		window.loadExpandedDirectoryTreeForTab(view.paneTab)
 	}
 	// The privileges this window reads under just changed: the documents must
 	// not keep a lease on the subsystem opened before the switch.
@@ -274,9 +271,10 @@ func (w *sftpWindow) submitSudoSFTP() {
 	}
 	password := w.sudoSFTP.password.String()
 	conn := w.sudoSFTP.conn
+	paneTab := w.sudoSFTP.paneTab
 	w.closeSudoSFTP()
-	if !w.closed && (conn == nil || w.session.conn == conn) {
-		w.owner.toggleSudoSFTPWithPassword(&w.session, password)
+	if !w.closed && paneTab != nil && !paneTab.closed && (conn == nil || paneTab.session.conn == conn) {
+		w.owner.toggleSudoSFTPWithPassword(&paneTab.session, password)
 	}
 	w.invalidate()
 }
@@ -334,7 +332,7 @@ func (state *State) declareStyledSudoDialogActions(dialogState *sudoSFTPDialog, 
 		if ui.Button(m.Cancel).Outline().Small().Shrink(0).Clicked() {
 			ui.After(onCancel)
 		}
-		if ui.Button(m.SudoConfirmEnable).Icon(lucideIcons[iconShield]).Small().Shrink(0).
+		if ui.Button(m.SudoConfirmEnable).Primary().Icon(lucideIcons[iconShield]).Small().Shrink(0).
 			Hit(hitSudoSFTPEnable, m.SudoConfirmEnable).Clicked() {
 			ui.After(onSubmit)
 		}
@@ -342,4 +340,26 @@ func (state *State) declareStyledSudoDialogActions(dialogState *sudoSFTPDialog, 
 	if dialog.Dismissed() {
 		ui.After(onCancel)
 	}
+}
+
+func (state *State) declareSFTPSudoToggle(id gfx.ID, active bool) ui.Box {
+	pal, m := state.pal, state.messages
+	label := m.SFTPModeToggle
+	hovered := ui.Canvas().Hovered() == id
+	bg, border, fg := pal.tab, state.sftpPaneDivider(), pal.muted
+	switch {
+	case active:
+		bg, border, fg = withAlpha(pal.warning, 0.16), withAlpha(pal.warning, 0.48), pal.warning
+	case hovered:
+		bg, fg = pal.tabHover, pal.text
+	}
+	toggle := ui.ToggleBase(state.pageFlag(active), label).
+		Hit(id, label).Height(24).Shrink(0).
+		PadSides(0, 8, 0, 7).Gap(4).Items(ui.Center).Radius(cornerPx(6)).
+		Background(bg).Border(1, border)
+	toggle.Children(func() {
+		ui.Icon(lucideIcons[iconShield]).Size(12, 12).Color(fg).Shrink(0)
+		ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(fg).LineHeight(16).Shrink(0)
+	})
+	return toggle
 }

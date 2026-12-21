@@ -54,6 +54,7 @@ const (
 	shortcutBroadcastAll
 	shortcutAppLock
 	shortcutSelectAll
+	shortcutWordWrap
 	shortcutActionCount
 )
 
@@ -88,13 +89,12 @@ var (
 	broadcastAllChord = defaultBroadcastAllChord
 	selectAllChord    = defaultSelectAllChord
 	assistantChord    = defaultAssistantChord
-	// terminalPastesOnCtrlV reports whether Control+V in a focused terminal pastes
-	// the clipboard instead of reaching the foreground program. It follows each
-	// platform's terminal: Windows Terminal pastes on Control+V, while GNOME
-	// Terminal and the macOS terminals send Control+V to the program and paste on
-	// Control+Shift+V (or Shift+Insert). A seam so tests pin both behaviours on one
+	// platformPastesOnCtrlV reports whether Control+V pastes in a focused
+	// terminal on this platform by default: Windows and Linux do, macOS pastes on
+	// Command+V and sends Control+V to the program. The user can turn it off on
+	// Windows and Linux in Settings. A seam so tests pin both behaviours on one
 	// machine.
-	terminalPastesOnCtrlV = defaultTerminalPastesOnCtrlV
+	platformPastesOnCtrlV = defaultPlatformPastesOnCtrlV
 )
 
 func defaultShortcuts() shortcutMap {
@@ -245,7 +245,7 @@ func chordLabel(chord keymap.Chord) string {
 // the whole range it covers, so one row explains all nine keys.
 func labelFor(action shortcutAction, chord keymap.Chord) string {
 	if action == shortcutTabNumber && chord.Valid() && tabNumberChord(chord) {
-		return strings.TrimSuffix(chord.Label(), string(chord.Char)) + "1…9"
+		return strings.TrimSuffix(chord.Label(), string(chord.Char)) + "1-9"
 	}
 	return chordLabel(chord)
 }
@@ -458,6 +458,8 @@ func (action shortcutAction) String() string {
 		return "command_history"
 	case shortcutClearScreen:
 		return "clear_screen"
+	case shortcutWordWrap:
+		return "word_wrap"
 	case shortcutCompletion:
 		return "command_completion"
 	case shortcutSnippetPicker:
@@ -492,6 +494,9 @@ func shortcutActionFromString(value string) shortcutAction {
 // to app.Config.OnShortcut so ordinary pages can own shortcuts without moving
 // text insertion, dead keys, or IME composition out of the native text path.
 func (state *State) Shortcut(event gfx.KeyEvent) (outcome gfx.EventResult) {
+	// Keyboard input cancels a pending hover switch before it can take the
+	// keyboard away from the tab the user just chose.
+	state.tabHover = windowTabHover{}
 	if state.appAccessBlocked() || state.modal == modalAppLock && state.appLockBusy() {
 		return state.appLockInputShortcut(event)
 	}
@@ -609,10 +614,15 @@ func (state *State) popupTypeaheadShortcut(event gfx.KeyEvent, chord keymap.Chor
 	return state.selectTypeaheadKey(event)
 }
 
+func (state *State) canToggleWordWrap(target gfx.ID) bool {
+	session := state.focusedShortcutTerminal(target)
+	return session != nil && !session.term.programOwnsGrid()
+}
+
 // shortcut shares contextual routing between printable and named bindings.
 func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventResult {
 	action := state.workspaceShortcut(chord)
-	if !action.globalInTerminal() && state.terminalTakesShortcuts(event.Target) {
+	if !state.shortcutStaysInTerminal(action) && !terminalClipboardChord(action, chord) && state.terminalTakesShortcuts(event.Target) {
 		// Decline both the press and the release. The focused terminal encodes
 		// them according to the shell's keyboard protocol.
 		return gfx.EventResult{}
@@ -627,19 +637,20 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	// Ctrl+W is the shell's word-delete key, even when it is also the default
 	// close-tab binding. Decline both the press and the release before shortcut
 	// routing consumes them; terminalKey encodes the program's keyboard mode.
+	// The user can choose to give Control+W to Close tab in a terminal instead.
 	if chord.Modifiers == gfx.ModifierControl && chord.Char == 'w' &&
-		action == shortcutCloseTab && state.runningTerminalInput(event.Target) {
+		action == shortcutCloseTab && !state.terminalCtrlWCloseTab && state.runningTerminalInput(event.Target) {
 		return gfx.EventResult{}
 	}
 	if session := state.runningTerminalSession(event.Target); session != nil {
-		// Where the platform's terminals give Control+V to the program (Linux, and
-		// macOS, whose paste is Command+V), it is vim's blockwise visual mode and
-		// the shell's quoted-insert: decline both the press and the release and let
-		// terminalKey encode 0x16 (or the negotiated kitty chord) instead of pasting
-		// the clipboard. Windows Terminal pastes on Control+V, so there Control+V
-		// pastes here too (terminalPastesOnCtrlV). Either way Paste keeps its own
-		// terminal chord, Control+Shift+V, the way Ctrl+Shift+C keeps Copy here.
-		if chord.Modifiers == gfx.ModifierControl && chord.Char == 'v' && action == shortcutPaste && !terminalPastesOnCtrlV() {
+		// Where Control+V is given to the program (macOS, whose paste is
+		// Command+V, or Windows/Linux with the Ctrl+V paste setting off), it is
+		// vim's blockwise visual mode and the shell's quoted-insert: decline both
+		// the press and the release and let terminalKey encode 0x16 (or the
+		// negotiated kitty chord) instead of pasting the clipboard. Either way
+		// Paste keeps its own terminal chord, Control+Shift+V, the way
+		// Ctrl+Shift+C keeps Copy here.
+		if chord.Modifiers == gfx.ModifierControl && chord.Char == 'v' && action == shortcutPaste && !state.terminalPastesOnCtrlV() {
 			return gfx.EventResult{}
 		}
 		if chord.Modifiers == gfx.ModifierControl|gfx.ModifierShift && chord.Char == 'v' {
@@ -655,6 +666,11 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 			return gfx.EventResult{}
 		}
 		return gfx.EventResult{Handled: true}
+	}
+	// A program that owns the grid gets the whole chord, including repeats
+	// and releases, just as the terminal menu disables wrapping for it.
+	if action == shortcutWordWrap && state.modal == modalNone && !state.canToggleWordWrap(event.Target) {
+		return gfx.EventResult{}
 	}
 	if event.Release {
 		if action == shortcutSelectAll && state.selectAllTerminalSession(event.Target) == nil {
@@ -701,7 +717,7 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	// Shift-only binding still types into the box, and every other field keeps
 	// Alt/Shift chords for text.
 	if chord.Modifiers&(gfx.ModifierControl|gfx.ModifierMeta) == 0 && state.shortcutTextInput(event.Target) {
-		if !(action == shortcutAssistant && chord.Modifiers&gfx.ModifierAlt != 0 && inAIPanel(event.Target)) {
+		if !(action == shortcutAssistant && chord.Modifiers&gfx.ModifierAlt != 0 && state.inAIPanel(event.Target)) {
 			return gfx.EventResult{}
 		}
 	}
@@ -722,6 +738,9 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 		return state.desktopShortcut(view, event)
 	}
 	if result, handled := state.sftpTabShortcut(event); handled {
+		return result
+	}
+	if result, handled := state.documentTabShortcut(event); handled {
 		return result
 	}
 	if result := state.noteEditingKey(event); result.Handled {
@@ -807,6 +826,36 @@ func (action shortcutAction) globalInTerminal() bool {
 	return action == shortcutCommandPalette || action == shortcutAppLock
 }
 
+// closeTabCtrlW reports whether Close tab is bound to Control+W, the shell's
+// word-delete key; only then does the terminal conflict exist and the setting
+// that resolves it apply.
+func (state *State) closeTabCtrlW() bool {
+	chord := state.shortcuts.chords.Chord(shortcutCloseTab)
+	return chord.Modifiers == gfx.ModifierControl && chord.Char == 'w'
+}
+
+// shortcutStaysInTerminal reports an action that keeps its Motty binding while a
+// focused terminal takes the other shortcuts: the command palette and app lock
+// always, and Close tab on Control+W when the user chose it to close tabs in a
+// terminal.
+func (state *State) shortcutStaysInTerminal(action shortcutAction) bool {
+	return action.globalInTerminal() ||
+		action == shortcutCloseTab && state.terminalCtrlWCloseTab && state.closeTabCtrlW()
+}
+
+// terminalClipboardChord reports the terminal's own clipboard commands, which
+// stay with Motty while it forwards the application shortcuts. Copy and Paste
+// keep the bindings the settings page shows; Ctrl+Shift+C and Ctrl+Shift+V are
+// the terminal chords that still work where one of those bindings gives the
+// key to the program (Ctrl+C without a selection, Ctrl+V on Linux and macOS).
+// What each chord does is decided by the normal clipboard checks below.
+func terminalClipboardChord(action shortcutAction, chord keymap.Chord) bool {
+	if action == shortcutCopy || action == shortcutPaste {
+		return true
+	}
+	return chord.Modifiers == gfx.ModifierControl|gfx.ModifierShift && (chord.Char == 'c' || chord.Char == 'v')
+}
+
 func (state *State) terminalTakesShortcuts(target gfx.ID) bool {
 	return state.terminalShortcutPriority && !state.terminalMenu.open && state.openMenuScroll() == nil &&
 		!state.notesOverlayOpen() && state.runningTerminalInput(target)
@@ -836,14 +885,23 @@ func (state *State) runningTerminalSession(target gfx.ID) *Session {
 	return nil
 }
 
+// terminalPastesOnCtrlV reports whether Control+V in a focused terminal pastes
+// the clipboard instead of reaching the foreground program. Windows and Linux
+// paste by default; the user can turn it off in Settings to hand Control+V to
+// the program. macOS always hands Control+V through because Paste is Command+V
+// there.
+func (state *State) terminalPastesOnCtrlV() bool {
+	return platformPastesOnCtrlV() && !state.terminalCtrlVPasteOff
+}
+
 // terminalPasteChord is the chord the terminal's own Paste command shows: the
 // binding that actually pastes here. A paste chord of Control+V is a lie where
-// Control+V goes to the foreground program (Linux; macOS pastes on Command+V),
-// so there the menu shows the terminal's own Control+Shift+V instead. Windows
-// pastes on Control+V, so it shows that.
+// Control+V goes to the foreground program (macOS, or the Ctrl+V paste setting
+// turned off), so there the menu shows the terminal's own Control+Shift+V
+// instead.
 func (state *State) terminalPasteChord() keymap.Chord {
 	paste := state.shortcuts.chords.Chord(shortcutPaste)
-	if !terminalPastesOnCtrlV() && paste.Modifiers == gfx.ModifierControl && paste.Char == 'v' {
+	if !state.terminalPastesOnCtrlV() && paste.Modifiers == gfx.ModifierControl && paste.Char == 'v' {
 		return keymap.Chord{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Char: 'v'}
 	}
 	return paste
@@ -854,6 +912,7 @@ func (state *State) terminalPasteChord() keymap.Chord {
 func (state *State) shortcutTextInput(target gfx.ID) bool {
 	context := app.TextInputContext{ID: target}
 	return state.EditorFor(target) != nil || state.SFTPTabInput(context) != nil ||
+		state.DocumentTabInput(context) != nil ||
 		state.SFTPInput(context) != nil || state.RemoteToolsInput(context) != nil ||
 		state.AIPanelInput(context) != nil
 }
@@ -885,7 +944,8 @@ func (state *State) captureShortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.
 		state.shortcutError = state.messages.ShortcutsAcceptInvalid
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
-	if state.globalToggleShortcut.Valid() && chord == state.globalToggleShortcut {
+	if state.globalToggleChoice.Valid() && (chord == state.globalToggleChoice ||
+		state.shortcutCapture == shortcutTabNumber && tabNumberFamily(chord, state.globalToggleChoice)) {
 		state.shortcutError = fmt.Sprintf(state.messages.ShortcutsConflictFmt, state.messages.ShortcutGlobalToggle)
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
@@ -1027,6 +1087,7 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 	case shortcutCopy:
 		if hasSession && session.desk != nil {
 			if state.desktopHoldsTheKeyboard() && state.desktopCommandAsCtrl(session.desk) {
+				state.expectDesktopCopy(session.desk)
 				session.desk.copyChord()
 			}
 			break
@@ -1095,14 +1156,20 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 	case shortcutZoomReset:
 		state.zoomTerminal(0, true)
 	case shortcutHistory:
-		if hasSession && session.term != nil {
-			state.openHistory(session)
-			result.Focus = hitHistorySearch
+		if state.activeSection == sectionTerminal {
+			state.toggleHistoryPanel()
+			if state.historyPanelVisible() {
+				result.Focus = hitHistoryPanelSearch
+			} else {
+				result.Focus = state.activeTerminalFocusHit()
+			}
 		}
 	case shortcutClearScreen:
 		if hasSession && session.term != nil {
 			session.term.clearScreen(state.messages)
 		}
+	case shortcutWordWrap:
+		state.toggleTerminalWordWrap()
 	case shortcutCompletion:
 		state.openCompletions()
 	case shortcutHostsPanel:
@@ -1260,11 +1327,11 @@ func editorSelectedText(editor *text.Editor) string {
 // terminal command line or multi-line paste review modal.
 func (state *State) sftpEditorClipboardShortcut(event gfx.KeyEvent, action shortcutAction) (gfx.EventResult, bool) {
 	if (action != shortcutCopy && action != shortcutPaste) ||
-		state.activeSection != sectionTerminal || state.modal != modalNone || !state.filesPanelShown() {
+		state.activeSection != sectionTerminal || state.modalBlocksPanel() || !state.filesPanelShown() {
 		return gfx.EventResult{}, false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok || session.files == nil || (session.files.editPath == "" && session.files.dialog == sftpDialogNone) {
+	if !ok || session.files == nil || (session.files.editPath == "" && !session.files.dialogOpen()) {
 		return gfx.EventResult{}, false
 	}
 	_, target, embedded := state.decodePaneHit(event.Target)

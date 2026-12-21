@@ -63,12 +63,10 @@ const (
 
 // Session is a desktop.Session on an RDP connection.
 type Session struct {
-	client *rdpcore.Client
-	// closeTransport closes the connection the library last dialed: when the
-	// library ends a connection on its own account it leaves the socket open.
-	closeTransport func()
-	opts           desktop.Options
-	info           desktop.Info
+	client    *rdpcore.Client
+	transport *sessionTransport
+	opts      desktop.Options
+	info      desktop.Info
 
 	done chan struct{}
 
@@ -115,15 +113,24 @@ type Session struct {
 	// presentRects is the painting goroutine's copy of dirty for the Present in
 	// progress; it may keep its capacity between calls.
 	presentRects []desktop.Rect
+	// textures are the GPU layers of AVC surfaces, by surface id, and
+	// textureOrder their paint order (top last). Guarded by pictureMu.
+	textures     map[uint16]*textureLayer
+	textureOrder []uint16
 }
 
 var _ desktop.Session = (*Session)(nil)
 var _ desktop.FileReceiver = (*Session)(nil)
 var _ desktop.FileLister = (*Session)(nil)
 var _ desktop.ClipboardSharer = (*Session)(nil)
+var _ desktop.TextureSource = (*Session)(nil)
 
 func (session *Session) NetworkRTT() (time.Duration, time.Time) {
-	return session.client.NetworkRTT()
+	rtt, sampled := session.client.NetworkRTT()
+	if !sampled.IsZero() || !session.opts.DirectTCP {
+		return rtt, sampled
+	}
+	return session.transport.tcpRTT(time.Now())
 }
 
 // applySecurity sets the protocol and the compatibility switches an RDP host
@@ -142,7 +149,9 @@ func applySecurity(config *rdpcore.Options, opts desktop.Options) {
 // applyQuality sets the picture quality a host asked for: the session's color
 // depth and the visual effects the server may render.
 func applyQuality(config *rdpcore.Options, opts desktop.Options) {
-	config.GFX = true
+	// ClearCodec may still carry lossy NSCodec rectangles when AVC is off.
+	// Bitmap updates keep the requested 32-bit depth without offering either.
+	config.GFX = opts.Encoding != desktop.EncodingBitmap
 	switch opts.ColorDepth {
 	case 16, 24:
 		config.Depth = uint16(opts.ColorDepth)
@@ -217,14 +226,24 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	// choice once the channel exists. Data only crosses while sharing is on.
 	config.Clipboard = true
 	config.ConsoleSession = opts.Console
+	config.AlternateShell = opts.AlternateShell
+	config.TimeZone = opts.TimeZone
 	applySecurity(config, opts)
 	applyQuality(config, opts)
 	applyAudio(config, opts)
+	for _, folder := range opts.SharedFolders {
+		config.Drives = append(config.Drives, rdpcore.DriveRedirect{Name: folder.Name, LocalPath: folder.Path})
+	}
 	// H.264 is offered only where this machine has a decoder for it. Without
 	// one the capability is not advertised, and the server paints with
 	// RemoteFX or ClearCodec instead of sending pictures the client cannot show.
-	if !opts.NoH264 && h264Supported() {
-		config.H264DecoderFactory = newH264Decoder
+	if config.GFX && !opts.NoH264 {
+		if gpuH264Supported() {
+			config.H264TextureDecoderFactory = newH264TextureDecoder
+			config.H264DecoderFactory = newH264Decoder
+		} else if h264Supported() {
+			config.H264DecoderFactory = newH264Decoder
+		}
 	}
 	config.Dial = transport.dialConn
 	// The user is asked while the handshake waits, so its timeout is suspended
@@ -279,15 +298,18 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	// opened with Caps Lock on types capitals on both sides from the first key.
 	client.SetToggleFlags(toggleFlags(opts.LockKeys))
 	session.client = client
-	session.closeTransport = transport.close
+	session.transport = transport
 	client.OnBitmap(session.onBitmap)
 	client.OnStridedBitmap(session.onStrided)
+	client.OnH264Texture(session.onH264Texture)
+	client.OnH264Drop(session.onH264TextureDrop)
 	client.OnResize(func(width, height int) {
 		session.syncSize()
 		_ = client.RefreshRect(0, 0, width, height)
 	})
 	client.OnPointer(session.onPointer)
 	client.OnNetworkRTTChanged(session.wake)
+	client.OnClipboardOfferChanged(session.wake)
 	client.OnDisconnect(func(err error) { session.finish(err) })
 	// The clipboard channel is always joined, with the handler disabled when the
 	// host does not share. These callbacks are gated as well: the channel starts
@@ -391,6 +413,8 @@ type sessionTransport struct {
 
 	mu       sync.Mutex
 	current  net.Conn
+	rtt      time.Duration
+	measured time.Time
 	deadline time.Time // when the handshake in flight must be done; zero once the window ended
 	opened   bool      // the first handshake is over
 }
@@ -414,6 +438,7 @@ func (t *sessionTransport) dialConn(ctx context.Context, network, _ string) (net
 	}
 	conn.SetDeadline(deadline)
 	t.current, t.deadline = conn, deadline
+	t.rtt, t.measured = 0, time.Time{}
 	return conn, nil
 }
 
@@ -464,6 +489,12 @@ func clampSize(width, height int) (int, int) {
 // ValidSize reports whether a width x height desktop is one a caller may ask
 // for: each side within what the display channel accepts. Session rounds an
 // odd width down.
+// ValidAlternateShell reports whether shell can be sent as an RDP client's
+// alternate shell: one line of at most 32767 UTF-16 code units.
+func ValidAlternateShell(shell string) bool {
+	return rdpcore.ValidAlternateShell(shell)
+}
+
 func ValidSize(width, height int) bool {
 	return width >= minSize && width <= maxSize && height >= minSize && height <= maxSize
 }
@@ -558,7 +589,7 @@ func (session *Session) finish(err error) {
 	session.pointerVersion++
 	close(session.done)
 	session.mu.Unlock()
-	session.closeTransport()
+	session.transport.close()
 	session.wake()
 }
 
@@ -585,6 +616,7 @@ func (session *Session) syncSize() {
 	session.width, session.height = w, h
 	session.sized = true
 	session.dirty = append(session.dirty[:0], desktop.Rect{X: 0, Y: 0, Width: w, Height: h})
+	session.clearTextureLayersLocked()
 	session.pictureMu.Unlock()
 	session.wake()
 }
@@ -601,6 +633,7 @@ func (session *Session) markDirty(x, y, width, height int) {
 	// replaces them: repeated full-screen updates stay a single read.
 	for _, other := range session.dirty {
 		if other.Contains(rect) {
+			session.carveTextureLayersLocked(rect)
 			session.pictureMu.Unlock()
 			session.wake()
 			return
@@ -622,6 +655,7 @@ func (session *Session) markDirty(x, y, width, height int) {
 	} else {
 		session.dirty = append(session.dirty, rect)
 	}
+	session.carveTextureLayersLocked(rect)
 	session.pictureMu.Unlock()
 	session.wake()
 }
@@ -879,9 +913,12 @@ func (session *Session) SetClipboardSharing(shared bool) {
 	session.sharing = shared
 	session.mu.Unlock()
 	if !shared {
-		// Take the text this side last copied off the server's view before the
-		// channel stops, so a paste there cannot fetch it afterwards.
-		_ = session.client.SetClipboard("")
+		// Take the text this side last offered off the server's view before
+		// the channel stops, so a paste there cannot fetch it afterwards. When
+		// the remote copied since, the clipboard is its own and stays.
+		if status := session.client.ClipboardOfferStatus(); status.Accepted || status.Pending {
+			_ = session.client.SetClipboard("")
+		}
 	}
 	session.client.SetClipboardEnabled(shared)
 	if shared {
@@ -1080,43 +1117,37 @@ func (session *Session) SendWheel(x, y int, wheel desktop.Wheel, _ desktop.Butto
 	return nil
 }
 
-// SendKey sends a key as a scancode. A character that has no key on a US
-// keyboard is sent as a Unicode event instead. The server does not repeat a key
-// it sees held, so a repeat of a key that is still down is sent again as such.
+// SendKey sends a key as a scancode, or a character that has no key on a US
+// keyboard as a Unicode event, carrying the character as it was typed
+// (routeKey). The server does not repeat a key it sees held, so a repeat of a
+// key that is still down is sent again as such.
 func (session *Session) SendKey(event desktop.KeyEvent) error {
-	if event.Rune == 0 {
-		code := keyCode(event.Key)
-		if code == 0 {
-			return nil
-		}
-		if event.Key == desktop.KeyShift {
-			session.mu.Lock()
-			session.shift = event.Down
-			session.mu.Unlock()
-		}
-		return session.client.SendKeyboard(code, event.Down, event.Repeat)
+	session.mu.Lock()
+	if event.Rune == 0 && event.Key == desktop.KeyShift {
+		session.shift = event.Down
 	}
-	if code, ok := runeCode(event.Rune); ok {
-		session.mu.Lock()
-		shift := session.shift
-		session.mu.Unlock()
-		// "!" arrives with Shift held when typed on a US keyboard; typed any other
-		// way (a layout where it is unshifted) Shift is not, and is added.
-		addShift := code.shift && !shift
-		if addShift && event.Down {
-			if err := session.client.SendKeyboard(0x2A, true, event.Repeat); err != nil {
-				return err
-			}
-		}
-		err := session.client.SendKeyboard(code.code, event.Down, event.Repeat)
-		if addShift && !event.Down {
-			if releaseErr := session.client.SendKeyboard(0x2A, false, false); err == nil {
-				err = releaseErr
-			}
-		}
-		return err
+	route := routeKey(event, session.shift)
+	session.mu.Unlock()
+	if route.unicode {
+		return session.typeRune(route.char, event.Down, event.Repeat)
 	}
-	return session.typeRune(event.Rune, event.Down, event.Repeat)
+	if route.code == 0 {
+		return nil
+	}
+	// "!" arrives with Shift held when typed on a US keyboard; typed any other
+	// way (a layout where it is unshifted) Shift is not, and is added.
+	if route.shift && event.Down {
+		if err := session.client.SendKeyboard(0x2A, true, event.Repeat); err != nil {
+			return err
+		}
+	}
+	err := session.client.SendKeyboard(route.code, event.Down, event.Repeat)
+	if route.shift && !event.Down {
+		if releaseErr := session.client.SendKeyboard(0x2A, false, false); err == nil {
+			err = releaseErr
+		}
+	}
+	return err
 }
 
 // typeRune sends one character as Unicode events (a surrogate pair above the
@@ -1171,3 +1202,10 @@ func (session *Session) SendText(text string) error {
 	}
 	return nil
 }
+
+func (session *Session) ClipboardOfferStatus() desktop.ClipboardOfferStatus {
+	status := session.client.ClipboardOfferStatus()
+	return desktop.ClipboardOfferStatus{Version: status.Version, Ready: status.Ready, Pending: status.Pending, Accepted: status.Accepted, Rejected: status.Rejected}
+}
+
+func (session *Session) InvalidateClipboardReads() { session.client.InvalidateClipboardReads() }

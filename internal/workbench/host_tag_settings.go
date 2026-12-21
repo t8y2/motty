@@ -188,6 +188,9 @@ func (state *State) renameHostTag(name, to string) string {
 		return ""
 	}
 	count := state.retagHosts(name, to)
+	if strings.EqualFold(state.hostSearchTag, name) {
+		state.hostSearchTag = to
+	}
 	// The suggestion now has another name: offering the old one beside it
 	// would bring back what was just renamed away.
 	key := state.builtinHostTagKey(name)
@@ -283,11 +286,21 @@ func (state *State) clickHostTagSettings(id gfx.ID) bool {
 	return true
 }
 
-// paintHostTagSettings is the Host tags group of Settings.
+// paintHostTagSettings is the page's row for the tags: how many there are, and
+// Manage, which lists them in a dialog to rename, delete or add.
 func (state *State) paintHostTagSettings(page *settingsPage) {
 	m := state.messages.HostTags
+	page.manageRow(m.Group, state.settingsManageSummary(len(state.hostTagInventory())), hitSettingsHostTagsManage)
+}
+
+// declareHostTagRows is the list the Manage dialog shows.
+func (state *State) declareHostTagRows(page *settingsPage) {
+	m := state.messages.HostTags
 	entries := state.hostTagInventory()
-	page.group(m.Group, func() {
+	page.group("", func() {
+		// The tags are the user's own names, not settings to find; a tag
+		// named like a setting must not take that setting's search ring.
+		page.unanchored = true
 		for index, entry := range entries {
 			uses := m.UsedByNone
 			if entry.hosts > 0 {
@@ -297,16 +310,25 @@ func (state *State) paintHostTagSettings(page *settingsPage) {
 				uses = m.BuiltIn + " · " + uses
 			}
 			page.actionRow(entry.name, uses, false,
-				components.ButtonAction{ID: hitHostTagRenameList.At(index), Label: m.Rename, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitHostTagDeleteList.At(index), Label: m.Delete, Variant: components.ButtonOutline})
+				components.ButtonAction{ID: hitHostTagRenameList.At(index), Label: m.Rename, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitHostTagDeleteList.At(index), Label: m.Delete, Variant: components.ButtonDefault})
 		}
+		page.unanchored = false
 		// The way to a tag no host has yet. With nothing listed, the row also
 		// says so; the tags the hosts have are edited on the hosts.
 		label := ""
 		if len(entries) == 0 {
 			label = m.Empty
 		}
+		// The search finds the row by its button when the row has no words.
+		page.anchorAs = m.Add
 		page.actionRow(label, "", false,
-			components.ButtonAction{ID: hitHostTagAddHits, Label: m.Add, Variant: components.ButtonOutline})
+			components.ButtonAction{ID: hitHostTagAddHits, Label: m.Add, Variant: components.ButtonDefault})
+		page.anchorAs = ""
 	})
+}
+
+// anyHostTagged reports whether a host carries a tag, without parsing them.
+func (state *State) anyHostTagged() bool {
+	return slices.ContainsFunc(state.hosts, func(host Host) bool { return strings.TrimSpace(host.Tags) != "" })
 }

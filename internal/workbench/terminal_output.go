@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -17,30 +16,32 @@ import (
 // to a file the user chooses.
 func (state *State) saveTerminalOutput(session *Session) {
 	m := state.messages.Tools
-	data := session.term.screen.AppendRetainedText(nil)
+	var data []byte
+	if state.outputSaveTime && state.terminalGutter.times() {
+		data = session.term.screen.AppendRetainedTextWithTimestamps(nil)
+	} else {
+		data = session.term.screen.AppendRetainedText(nil)
+	}
 	if len(data) == 0 {
 		state.showActionInfo(m.OutputSaveTitle, m.OutputEmpty)
 		return
 	}
 	data = append(data, '\n')
-	path, err := state.options.SaveFile(app.SaveFileOptions{
+	state.saveFileContent(app.SaveFileOptions{
 		Title:            m.OutputSaveTitle,
 		SuggestedName:    terminalOutputName(session.Title, time.Now()),
 		DefaultExtension: "txt",
 		Filters:          []app.FileFilter{{Name: "Text", Pattern: "*.txt"}},
+	}, data, func(name string, err error) {
+		if err != nil {
+			state.showFileSaveFailure(m.OutputSaveTitle, err)
+			return
+		}
+		if name == "" {
+			return
+		}
+		state.status = fmt.Sprintf(m.OutputSavedFmt, name)
 	})
-	if errors.Is(err, app.ErrCanceled) || err == nil && path == "" {
-		return
-	}
-	if err != nil {
-		state.showActionFailure(m.OutputSaveTitle, err, state.messages.ActionFeedback.FilePickerFailed)
-		return
-	}
-	if err = writePrivateAtomic(path, data); err != nil {
-		state.showFileSaveFailure(m.OutputSaveTitle, err)
-		return
-	}
-	state.status = fmt.Sprintf(m.OutputSavedFmt, path)
 }
 
 func terminalOutputName(title string, at time.Time) string {
@@ -53,7 +54,7 @@ func (state *State) searchSelection(session *Session) {
 	if !selection.selected {
 		return
 	}
-	query := strings.Join(strings.Fields(selection.text(session.term.screen)), " ")
+	query := strings.Join(strings.Fields(selection.visibleText(session.term)), " ")
 	if len(query) > maxSearchQuery {
 		query = strings.ToValidUTF8(query[:maxSearchQuery], "")
 	}

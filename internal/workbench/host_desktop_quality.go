@@ -10,53 +10,72 @@ import (
 	"motty/internal/i18n"
 )
 
-// A remote desktop host chooses how much bandwidth its picture may use: the
-// color depth of the pixels (VNC 32, 16 or 8 bits; RDP 32, 24 or 16), the
-// pixel encoding a VNC server is asked to prefer, and the visual effects an RDP
-// server may render. The first choice of each is what a host has always had, so
-// a host that never opened this section behaves as before and is saved without
-// it.
-
-// defaultColorDepth is the color depth of a host that never chose one.
-const defaultColorDepth = 32
+// A depth of zero retains the 32-bit default on disk. Only RDP has two
+// transports at that depth. VNC's independent encoding select stays unchanged.
+type colorDepthChoice struct {
+	depth  int
+	bitmap bool
+}
 
 var (
-	vncColorDepths = [...]int{32, 16, 8}
-	rdpColorDepths = [...]int{32, 24, 16}
+	vncColorDepths = [...]colorDepthChoice{{}, {depth: 16}, {depth: 8}}
+	rdpColorDepths = [...]colorDepthChoice{{}, {bitmap: true}, {depth: 24}, {depth: 16}}
 	vncEncodings   = [...]desktop.Encoding{desktop.EncodingAuto, desktop.EncodingZRLE, desktop.EncodingHextile, desktop.EncodingRaw}
 )
 
-// vncColorDepth is the saved color depth of a VNC host: zero for the default,
-// and zero too for a depth VNC has no format for, such as one left by an RDP
-// host of the same record.
-func vncColorDepth(depth int) int { return savedColorDepth(depth, vncColorDepths[1:]) }
-
-// rdpColorDepth is vncColorDepth for RDP.
-func rdpColorDepth(depth int) int { return savedColorDepth(depth, rdpColorDepths[1:]) }
-
-func savedColorDepth(depth int, others []int) int {
-	for _, other := range others {
-		if depth == other {
-			return depth
-		}
+func vncColorDepth(depth int) int {
+	if depth == 16 || depth == 8 {
+		return depth
 	}
 	return 0
 }
 
-// colorDepthOrDefault is the depth a select shows for a stored value.
-func colorDepthOrDefault(depth int) int {
-	if depth == 0 {
-		return defaultColorDepth
+// A 16/24-bit RDP session already uses bitmap updates. Do not carry its
+// implicit transport over to a later selection of the default depth.
+func rdpColorDepth(depth int, encoding desktop.Encoding) (int, desktop.Encoding) {
+	switch depth {
+	case 16, 24:
+		return depth, desktop.EncodingAuto
+	case 0, 32:
+		if encoding == desktop.EncodingBitmap {
+			return 0, desktop.EncodingBitmap
+		}
 	}
-	return depth
+	return 0, desktop.EncodingAuto
 }
 
-func (state *State) colorDepthLabel(depth int) string {
-	m := state.messages.Desktop
-	if depth == defaultColorDepth {
-		return fmt.Sprintf(m.ColorDepthDefaultFmt, depth)
+func (e *hostEditor) rdpGraphicsEnabled() bool {
+	depth, encoding := rdpColorDepth(e.colorDepth, e.desktopEncoding)
+	return depth == 0 && encoding == desktop.EncodingAuto
+}
+
+func colorDepthSelection(rdp bool, depth int, encoding desktop.Encoding) ([]colorDepthChoice, colorDepthChoice) {
+	if rdp {
+		depth, encoding = rdpColorDepth(depth, encoding)
+		return rdpColorDepths[:], colorDepthChoice{depth: depth, bitmap: encoding == desktop.EncodingBitmap}
 	}
-	return fmt.Sprintf(m.ColorDepthFmt, depth)
+	return vncColorDepths[:], colorDepthChoice{depth: vncColorDepth(depth)}
+}
+
+func (choice colorDepthChoice) apply(rdp bool, depth *int, encoding *desktop.Encoding) {
+	*depth = choice.depth
+	if rdp {
+		*encoding = desktop.EncodingAuto
+		if choice.bitmap {
+			*encoding = desktop.EncodingBitmap
+		}
+	}
+}
+
+func (state *State) colorDepthLabel(choice colorDepthChoice) string {
+	m := state.messages.Desktop
+	if choice.bitmap {
+		return fmt.Sprintf(m.ColorDepthBitmapFmt, 32)
+	}
+	if choice.depth == 0 {
+		return fmt.Sprintf(m.ColorDepthDefaultFmt, 32)
+	}
+	return fmt.Sprintf(m.ColorDepthFmt, choice.depth)
 }
 
 func (state *State) desktopEncodingLabel(encoding desktop.Encoding) string {
@@ -99,7 +118,7 @@ const rdpEffectCount = 7
 type hostQualityBody struct {
 	depthField, encodingField ui.FormFieldState
 	depthBox, encodingBox     ui.Box
-	depthChoice               int
+	depthChoice               colorDepthChoice
 	encodingChoice            desktop.Encoding
 }
 
@@ -139,17 +158,14 @@ func (state *State) declareDesktopQualityRows() {
 	form.scaleBody = hostScaleBody{}
 	rowHeight := float32(hostFormRowHeight)
 	rdp := editor.form.layoutProtocol == protocolRDP
-	depths := vncColorDepths[:]
-	if rdp {
-		depths = rdpColorDepths[:]
-	}
+	depths, current := colorDepthSelection(rdp, editor.colorDepth, editor.desktopEncoding)
 	customResolution := rdp && editor.resolution == customDesktopSize
 	depthSelect := func() {
-		b.depthChoice = colorDepthOrDefault(editor.colorDepth)
+		b.depthChoice = current
 		ui.FormField(&b.depthField, m.ColorDepthField).FillWidth().Height(rowHeight).Children(func() {
 			b.depthBox = ui.Select(&b.depthChoice, depths, state.colorDepthLabel).Label(m.ColorDepthField)
 			if b.depthBox.Changed() {
-				editor.colorDepth = savedColorDepth(b.depthChoice, depths[1:])
+				b.depthChoice.apply(rdp, &editor.colorDepth, &editor.desktopEncoding)
 				state.dialogError = ""
 			}
 		})
@@ -189,7 +205,9 @@ func (state *State) declareDesktopQualityRows() {
 		ui.Row().FillWidth().Height(rowHeight).Gap(8).Children(func() {
 			ui.Column().Grow(1).Children(depthSelect)
 			ui.Column().Grow(1).Children(func() {
-				b.encodingChoice = editor.desktopEncoding
+				if editor.desktopEncoding.ValidVNC() {
+					b.encodingChoice = editor.desktopEncoding
+				}
 				ui.FormField(&b.encodingField, m.EncodingPreferenceField).FillWidth().Height(rowHeight).Children(func() {
 					b.encodingBox = ui.Select(&b.encodingChoice, vncEncodings[:], state.desktopEncodingLabel).Label(m.EncodingPreferenceField)
 					if b.encodingBox.Changed() {

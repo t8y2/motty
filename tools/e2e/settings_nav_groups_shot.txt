@@ -1,0 +1,32 @@
+# lang: zh-CN
+# The settings list shows its categories in groups parted by lines, with About
+# kept at the foot of the column. Run:
+#   python3 tools/headless_drive.py --build "$(mktemp -d)" tools/e2e/settings_nav_groups_shot.txt
+# Writes the list at full height, then in a short window scrolled to its end.
+resize 1280 800
+click "本地终端"
+settle 800
+click id:shell/window-settings
+settle 800
+expect state id:settings-nav/settings-category/#10 reachable
+shot /tmp/settings-nav-full.png
+click id:settings-nav/settings-category/#6
+settle 600
+expect state id:settings-nav/settings-category/#6 selected
+# Backup & sync opens on one of its sub-pages; its strip names all three.
+expect text "云同步"
+expect text "备份文件"
+click id:settings-nav/settings-category/#10
+settle 600
+expect text "版本信息"
+shot /tmp/settings-nav-about.png
+resize 1280 520
+settle 600
+expect state id:settings-nav/settings-category/#0 reachable
+scroll 300 300 0 2000
+settle 600
+expect state id:settings-nav/settings-category/#0 covered
+expect state id:settings-nav/settings-category/#6 reachable
+expect state id:settings-nav/settings-category/#10 reachable
+shot /tmp/settings-nav-short.png
+layout

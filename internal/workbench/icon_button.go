@@ -41,8 +41,7 @@ func (state *State) iconButtonAppearance(style iconButtonStyle) iconButtonLook {
 // declareIconButton declares a square icon button in a page, at the place the
 // caller's layout gives it: the page form of paintIconButton, so the control is
 // in the page's hit and Tab order. The caller sizes and margins it. The hint is
-// both what assistive technology reads and the tooltip that appears when the
-// pointer rests on it: an icon alone does not say what it does.
+// the accessible name. The tooltip also shows the toolbar shortcut when bound.
 func (state *State) declareIconButton(id gfx.ID, icon uint8, hint string, disabled bool, style iconButtonStyle) ui.Box {
 	return state.declareIconButtonWithOptions(id, icon, hint, disabled, style, 0, gfx.HitOptions{})
 }
@@ -55,7 +54,8 @@ func (state *State) declareIconButtonWithOptions(id gfx.ID, icon uint8, hint str
 		foreground.Alpha *= 0.4
 		soft.Alpha *= 0.4
 	}
-	options.Role, options.Disabled, options.Hint = gfx.RoleButton, disabled, hint
+	options.Role, options.Disabled = gfx.RoleButton, disabled
+	options.Hint = state.toolbarShortcutHint(id, hint)
 	button := ui.ButtonBase(hint).Radius(look.shape).Shrink(0)
 	if soft.Alpha > 0 {
 		button = button.Background(soft)
@@ -77,6 +77,11 @@ func (state *State) declareIconButtonWithOptions(id gfx.ID, icon uint8, hint str
 			Focus(ui.Look{}.Ring(1.5, withAlpha(pal.focus, 0.5)))
 	}
 	button = button.HitWith(id, hint, options)
+	// The main workbench paints hit hints in its window overlay. Detached
+	// panels use the page's tooltip in their own window.
+	if state.moduleWindows.detachedOwner != nil && options.Hint != "" {
+		button = button.Tooltip(options.Hint)
+	}
 	button.Children(func() {
 		glyphIcon := lucideIcons[icon]
 		if style == iconButtonUpdate {
@@ -168,7 +173,8 @@ func (state *State) paintIconButtonWithOptions(canvas *gfx.Canvas, id gfx.ID, ic
 		Height: size,
 	}
 	canvas.DrawIcon(glyphIcon, glyph, foreground)
-	options.Role, options.Disabled, options.Hint = gfx.RoleButton, disabled, hint
+	options.Role, options.Disabled = gfx.RoleButton, disabled
+	options.Hint = state.toolbarShortcutHint(id, hint)
 	canvas.HitWithOptions(id, bounds, hint, options)
 }
 

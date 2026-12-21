@@ -47,8 +47,8 @@ func (state *State) declareTransferBatchDialog(batch *transferBatch, cancel, con
 		InitialFocusID: cancel, NoClose: true,
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(components.ButtonAction{ID: cancel, Label: state.messages.Cancel, Variant: components.ButtonOutline},
-			components.ButtonAction{ID: confirm, Label: batch.action, Variant: components.ButtonDestructive},
+		state.dialogActionFooter(components.ButtonAction{ID: cancel, Label: state.messages.Cancel, Variant: components.ButtonDefault},
+			components.ButtonAction{ID: confirm, Label: batch.action, Variant: components.ButtonDanger},
 		)
 	})
 }
@@ -60,6 +60,9 @@ func (state *State) paintTransferEmpty(canvas *gfx.Canvas, list gfx.Rect, theme 
 	title, hint := m.EmptyFiltered, m.EmptyFilteredHint
 	if !center.hasEntries {
 		title, hint = m.Empty, m.EmptyHint
+		if center.downloads.selected != nil {
+			title, hint = m.NoHistory, ""
+		}
 	}
 	data := components.EmptyData{Title: title}
 	if list.Height >= 136 {
@@ -100,6 +103,10 @@ func (state *State) transferCenterKey(event gfx.KeyEvent) (gfx.EventResult, bool
 		return gfx.EventResult{}, false
 	}
 	if event.Key == gfx.KeyEscape {
+		if center.downloads.reviewing {
+			center.downloads.reviewing = false
+			return gfx.EventResult{Handled: true, Repaint: true}, true
+		}
 		if len(center.batch.targets) > 0 {
 			center.batch = transferBatch{}
 			return gfx.EventResult{Handled: true, Repaint: true}, true

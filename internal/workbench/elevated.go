@@ -61,16 +61,6 @@ func ParseElevatedTerminal(args []string) (shell string, ok bool) {
 	return shell, ok && shell != ""
 }
 
-// WindowTitle is the name the system gives this window in its taskbar and window
-// list. An elevated window says so, because the window itself has no title bar
-// to carry it.
-func (state *State) WindowTitle(product string) string {
-	if state.elevated {
-		return fmt.Sprintf("%s (%s)", product, state.messages.Administrator)
-	}
-	return product
-}
-
 // openProfile loads the profile for a window. An elevated window reads the
 // user's store without opening it for writing: no store comes back, so nothing
 // it does can reach the file.
@@ -130,7 +120,8 @@ func (state *State) limitToElevatedTerminals() {
 	// may choose what runs with the administrator's rights: the lines a shell types
 	// when it starts and the arguments it is launched with are dropped, and the
 	// default shell stands only when it is one the computer lists itself.
-	state.localStartupCommands, state.localShellArgs = nil, nil
+	state.localStartupCommands, state.localShellArgs, state.localShellEnv, state.localCustomShells = nil, nil, nil, nil
+	state.rebuildLocalShellMenu()
 	if state.elevatedShellChoice(state.localShell).Path == "" {
 		state.localShell = ""
 	}
@@ -157,7 +148,12 @@ func (state *State) elevatedShellChoice(shell string) localshell.Choice {
 	if !state.localShellMenu.loaded {
 		state.refreshLocalShells()
 	}
-	for _, choice := range state.localShellMenu.choices {
+	for _, choice := range state.localShellMenu.shells {
+		if strings.EqualFold(choice.Path, shell) {
+			return choice
+		}
+	}
+	for _, choice := range state.localShellMenu.distros {
 		if strings.EqualFold(choice.Path, shell) {
 			return choice
 		}
@@ -242,6 +238,9 @@ func (state *State) clickLocalShellPickerElevated(id gfx.ID) bool {
 		return false
 	}
 	choice := state.localShellMenu.choices[index]
+	if state.isCustomShellChoice(choice) {
+		return true
+	}
 	state.localShellPicker.open = false
 	state.startElevatedTerminal(choice.Path)
 	return true

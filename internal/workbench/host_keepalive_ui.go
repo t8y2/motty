@@ -1,8 +1,6 @@
 package workbench
 
 import (
-	"strings"
-
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 )
@@ -85,11 +83,7 @@ func (state *State) declareHostIdleKeepAliveRows() {
 				form.idleIntervalBox = ui.Select(&form.idleIntervalChoice, idleKeepAliveChoices[:], state.idleKeepAlivePresetLabel).
 					Label(m.IdleKeepAliveField)
 				if form.idleIntervalBox.Changed() {
-					editor.idleKeepAlive = form.idleIntervalChoice
-					if editor.idleKeepAlive == idleKeepAliveCustom && strings.TrimSpace(editor.idleInterval.String()) == "" {
-						editor.idleInterval.Insert("1")
-						editor.idleUnit = idleIntervalMinutes
-					}
+					editor.chooseIdleKeepAlive(form.idleIntervalChoice)
 					state.dialogError = ""
 				}
 			})

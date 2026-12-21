@@ -49,17 +49,20 @@ type agentJob struct {
 	backend   *agentBackend
 	cancel    context.CancelFunc
 
-	mu       sync.Mutex // guards the output tap and how the job ended
-	tap      *capture.Tap
-	state    gate.JobState
-	exitCode int
-	finished time.Time
+	mu          sync.Mutex // guards the output tap and how the job ended
+	tap         *capture.Tap
+	shell       *sshconn.Shell
+	done        <-chan struct{}
+	interactive bool
+	state       gate.JobState
+	exitCode    int
+	finished    time.Time
 }
 
 // startJob begins a command on the host the arguments name and returns its
 // first status. The connection is held until the command ends, however long
 // that is.
-func (b *agentBackend) startJob(ctx context.Context, args tools.TerminalStartArgs) (gate.JobStatus, error) {
+func (b *agentBackend) startJob(ctx context.Context, args tools.TerminalStartArgs, interactive bool) (gate.JobStatus, error) {
 	owner := gate.OutputOwner(ctx)
 	if owner == "" {
 		return gate.JobStatus{}, errAgentNoJobOwner
@@ -83,7 +86,7 @@ func (b *agentBackend) startJob(ctx context.Context, args tools.TerminalStartArg
 	tap.RetainWindow(agentJobRetainWindow)
 	job := &agentJob{
 		id: base64.RawURLEncoding.EncodeToString(random[:]), owner: owner,
-		entry: entry, connect: connect, backend: b, cancel: cancel,
+		entry: entry, connect: connect, backend: b, cancel: cancel, done: jobCtx.Done(), interactive: interactive,
 		tap: tap, state: gate.JobRunning, exitCode: -1,
 	}
 	if err := b.addJob(ctx, job); err != nil {
@@ -91,12 +94,24 @@ func (b *agentBackend) startJob(ctx context.Context, args tools.TerminalStartArg
 		entry.release()
 		return gate.JobStatus{}, err
 	}
-	go job.run(jobCtx, args.Command)
+	if interactive {
+		if err := job.openShell(ctx, jobCtx); err != nil {
+			cancel()
+			entry.release()
+			b.mu.Lock()
+			delete(b.jobs, job.id)
+			b.mu.Unlock()
+			b.jobGroup.Done()
+			return gate.JobStatus{}, err
+		}
+	} else {
+		go job.run(jobCtx, args.Command)
+	}
 	return job.status(0, 4), nil
 }
 
 func (b *agentBackend) JobStart(ctx context.Context, args tools.TerminalStartArgs) (gate.JobStatus, error) {
-	return b.startJob(ctx, args)
+	return b.startJob(ctx, args, false)
 }
 
 func (b *agentBackend) JobPoll(ctx context.Context, args tools.TerminalPollArgs) (gate.JobStatus, error) {
@@ -122,6 +137,7 @@ func (b *agentBackend) JobStop(ctx context.Context, args tools.TerminalStopArgs)
 // released only when the command is over.
 func (j *agentJob) run(ctx context.Context, command string) {
 	defer j.backend.jobGroup.Done()
+	defer j.cancel()
 	defer j.entry.release()
 	result, err := j.connect.ExecStream(ctx, command, jobOutput{j})
 	j.finish(err, result.ExitCode)
@@ -155,6 +171,7 @@ func (j *agentJob) finish(err error, exitCode int) {
 			j.note("the command did not finish: " + strings.ReplaceAll(err.Error(), "\n", " "))
 		}
 	}
+	j.shell = nil
 	j.tap.FinishConsole("", j.exitCode)
 	j.finished = time.Now()
 	j.mu.Unlock()
@@ -211,6 +228,9 @@ func (b *agentBackend) addJob(ctx context.Context, job *agentJob) error {
 	}
 	// A level lowered since the gate let this call through already swept the
 	// running jobs; this one must not start after that sweep.
+	if !(*b.permitted.Load())[job.entry.host.CatalogID] {
+		return errAgentNoHost
+	}
 	if b.loweredSince(ctx) {
 		return errAgentLowered
 	}
@@ -254,7 +274,10 @@ func (b *agentBackend) job(owner, id string) (*agentJob, error) {
 	b.mu.Lock()
 	job := b.jobs[id]
 	b.mu.Unlock()
-	if job == nil || owner == "" || job.owner != owner || !b.readableHostHistory(job.entry.host.CatalogID) {
+	if job == nil || owner == "" || job.owner != owner || !(*b.permitted.Load())[job.entry.host.CatalogID] {
+		return nil, gate.ErrNoJob
+	}
+	if job.interactive && !b.currentAccess().writes() {
 		return nil, gate.ErrNoJob
 	}
 	if ended, ok := job.endedAt(); ok && time.Since(ended) >= agentJobTTL {

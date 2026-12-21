@@ -1,0 +1,38 @@
+---
+title: Docker
+description: 用容器运行浏览器版 Motty。
+---
+
+Motty 的浏览器版把页面和 SSH、SFTP、端口转发、远程桌面与 AI 助手的服务一起放在容器里运行。每个发布版本都提供 `linux/amd64` 和 `linux/arm64` 镜像：
+
+- Docker Hub：`t8y2/motty-web:<版本>`、`t8y2/motty-web:latest`
+- GitHub Container Registry：`ghcr.io/t8y2/motty:<版本>`、`ghcr.io/t8y2/motty:latest`
+
+## 启动
+
+```sh
+docker run -d --name motty \
+  -p 8090:8090 \
+  -e MOTTY_PASSWORD='change-me' \
+  -v motty-data:/data \
+  t8y2/motty-web:latest
+```
+
+打开 `http://localhost:8090`，用 `MOTTY_PASSWORD` 登录。容器监听非回环地址时必须设置密码或 token；只在本机访问时可改用 `-p 127.0.0.1:8090:8090` 并省略密码。
+
+## 数据
+
+容器保存的数据都在 `/data` 卷里：配置、已知主机、已保存的密码和密钥、RDP/VNC 证书指纹、命令历史、会话日志和 AI 助手数据。升级镜像时保留同一个卷即可。也可以把宿主机目录挂到 `/data`，目录属主需为 uid 1000。把桌面版的 `config.db` 放进卷里可以作为起始配置。
+
+## TLS 与访问控制
+
+对外暴露前，在容器前放一个提供 TLS 的反向代理，并设置 `-e MOTTY_SECURE_COOKIES=1`，让登录 Cookie 只经 HTTPS 发送。会话、保存的密码和本地 Shell 的安全性取决于这层传输。
+
+也可以用 `-e MOTTY_TOKEN=...` 使用固定 token 访问，或用 `-allow host:port,...` 限制 relay 代为拨号的目标（例如远程转发的目的端）。
+
+## 限制
+
+- 页面没有本地文件列表，文件面板只显示远程文件。
+- 远程转发的目的端从容器所在网络拨出，不在浏览器所在的电脑上。
+- 桌面版独有的本地文件功能不显示：关联 Markdown 笔记、OpenSSH 配置同步、终端输出日志、ZMODEM/XMODEM/YMODEM/trzsz、背景图片、自定义外部编辑器和导入其他客户端的会话文件。
+- 应用内不检查也不下载更新；升级时换用新镜像并保留数据卷。

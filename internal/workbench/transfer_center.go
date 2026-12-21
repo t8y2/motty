@@ -1,9 +1,11 @@
 package workbench
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math"
 	"path"
 	"path/filepath"
@@ -50,16 +52,12 @@ var (
 )
 
 var (
-	hitTransfersCompactList = tree.ID(transferCenterHits, "compact-list")
-	hitTransfersCompactRow  = tree.Sub(transferCenterHits, tree.Name("compact-row"))
-	hitTransfersFolderFiles = tree.Sub(transferCenterHits, tree.Name("folder-files"))
+	hitTransfersCompactList  = tree.ID(transferCenterHits, "compact-list")
+	hitTransfersCompactClear = tree.ID(transferCenterHits, "compact-clear")
+	hitTransfersFolderFiles  = tree.Sub(transferCenterHits, tree.Name("folder-files"))
 )
 
 const maxTransferHistory = 500
-
-// gfx.Index names list rows with numbers from 0, so the server headings keep
-// their keys far above the task ids.
-const transferHostHeaderKeyBase = 1 << 30
 
 const (
 	compactTransferVisibleRows = 3
@@ -97,20 +95,27 @@ var transferDirections = [...]transferDirection{transferAnyDirection, transferUp
 // transferEntry keeps the identity independent of worker-local IDs and tabs.
 // A closed connection releases its view; its finished snapshot remains readable.
 type transferEntry struct {
-	id                                                int
-	owner                                             *sftpView
-	host                                              *transferHost
-	snapshot                                          sftpclient.TransferSnapshot
-	server, address                                   string
-	sourceServer, sourceAddress                       string // the other end of a server-to-server copy
-	title, status, amount, speed                      string
-	searchTitle, size, percent, eta, elapsed, outcome string
-	fileIcon                                          *gfx.Icon
-	typeIcon                                          *fileIconSlot
-	monoIcon                                          bool
-	removed                                           bool
-	conflict                                          bool
-	seen                                              uint64
+	download                                                       downloadItem
+	id                                                             int
+	owner                                                          *sftpView
+	host                                                           *transferHost
+	snapshot                                                       sftpclient.TransferSnapshot
+	server, address                                                string
+	sourceServer, sourceAddress                                    string // the other end of a server-to-server copy
+	rowHost, rowName, finishedText                                 string
+	title, status, amount, speed                                   string
+	searchTitle, size, percent, eta, etaDuration, elapsed, outcome string
+	fileIcon                                                       *gfx.Icon
+	typeIcon                                                       *fileIconSlot
+	monoIcon                                                       bool
+	removed                                                        bool
+	conflict                                                       bool
+	seen                                                           uint64
+	// container marks a transfer that reads or writes a container's files, and
+	// containerName is the container's, so the row never reads as the host's own
+	// filesystem.
+	container     bool
+	containerName string
 }
 
 type transferKey struct {
@@ -119,6 +124,9 @@ type transferKey struct {
 }
 
 type transferCenter struct {
+	downloads      downloadHistory
+	historyTrimmed bool
+
 	open          bool
 	filter        int
 	nextID        int
@@ -185,9 +193,8 @@ type transferCenter struct {
 
 	host                        *transferHost
 	hosts                       []*transferHost
+	copyNames                   transferCopyNames
 	hostChoices                 []*transferHost // nil (all hosts) followed by hosts
-	hostHeaderKeys              map[string]int
-	nextHostHeaderKey           int
 	hostLabel, scopeLabel       string
 	cancelLabel, clearLabel     string
 	pauseLabel                  string
@@ -215,12 +222,6 @@ type transferGroup struct {
 type transferRow struct {
 	group int
 	entry int // index in entries, or -1 for a group header
-
-	// When a section lists more than one server, each server's tasks sit under
-	// its own header row so the reader can tell them apart.
-	host       string
-	hostHeader bool
-	hostKey    int
 }
 
 // transferBody keeps the page List that shows the rows.
@@ -234,6 +235,7 @@ func (center *transferCenter) handlers(state *State) {
 	center.listState.Key = center.keyOf
 	center.listState.Name = state.transferRowName
 	center.compactListState.Key = center.compactKeyOf
+	center.compactListState.Label = center.compactRowTitle
 	center.rowDecl = state.declareTransferRow
 	center.bodyDraw = state.paintTransferCenterBody
 }
@@ -242,10 +244,7 @@ func (center *transferCenter) handlers(state *State) {
 func (center *transferCenter) keyOf(index int) int {
 	row, file := center.rowAt(index)
 	if file >= 0 {
-		return (1 << 29) + file // below the server heading keys
-	}
-	if row.hostHeader {
-		return row.hostKey
+		return (1 << 29) + file
 	}
 	if row.entry < 0 {
 		return row.group
@@ -259,43 +258,33 @@ func (center *transferCenter) compactScrolls() bool {
 }
 
 func (center *transferCenter) compactKeyOf(index int) int {
-	if index < 0 || index >= len(center.compactRows) || center.compactRows[index] >= len(center.entries) {
+	entry := center.compactEntryAt(index)
+	if entry == nil {
 		return -1 - index
 	}
-	return center.entries[center.compactRows[index]].id
+	return entry.id
 }
 
-// hostHeaderKey gives each server header a stable key, so collapsing and
-// scrolling do not jump when a row is rebuilt. A server named in two sections
-// needs two keys: sibling rows in one List must not share one.
-func (center *transferCenter) hostHeaderKey(group int, label string) int {
-	if center.hostHeaderKeys == nil {
-		center.hostHeaderKeys = map[string]int{}
+func (center *transferCenter) compactRowTitle(index int) string {
+	if entry := center.compactEntryAt(index); entry != nil {
+		return entry.title
 	}
-	name := strconv.Itoa(group) + "\x00" + label
-	if key, ok := center.hostHeaderKeys[name]; ok {
-		return key
-	}
-	center.nextHostHeaderKey++
-	// gfx.Index names the rows with non-negative numbers, so server headings take
-	// a range far above the task ids rather than a negative number.
-	key := transferHostHeaderKeyBase + center.nextHostHeaderKey
-	center.hostHeaderKeys[name] = key
-	return key
+	return ""
 }
 
-func (center *transferCenter) entryHostLabel(entry *transferEntry) string {
-	if entry.host != nil {
-		return entry.host.label
+func (center *transferCenter) compactEntryAt(index int) *transferEntry {
+	if index < 0 || index >= len(center.compactRows) || center.compactRows[index] >= len(center.entries) {
+		return nil
 	}
-	if entry.server != "" && entry.address != "" {
-		return entry.server + " · " + entry.address
-	}
-	return entry.server
+	return &center.entries[center.compactRows[index]]
 }
 
 func transferActive(snapshot sftpclient.TransferSnapshot) bool {
 	return snapshot.State == sftpclient.TransferQueued || snapshot.State == sftpclient.TransferRunning || snapshot.State == sftpclient.TransferPaused
+}
+
+func (entry *transferEntry) canRemoveFromCompact() bool {
+	return !entry.removed && !entry.conflict && !transferActive(entry.snapshot)
 }
 
 // transferRetryPolicy is what "Retry" means for a failed transfer. An upload or
@@ -313,6 +302,7 @@ func transferRetryPolicy(snapshot sftpclient.TransferSnapshot) sftpclient.Existi
 func transferCanReveal(snapshot sftpclient.TransferSnapshot) bool {
 	return snapshot.Operation == sftpclient.OperationDownload &&
 		snapshot.State == sftpclient.TransferCompleted &&
+		snapshot.Skipped.Files == 0 &&
 		snapshot.Destination != ""
 }
 
@@ -421,6 +411,9 @@ func (state *State) suspendIdleSFTP(session *Session) {
 	if session == nil || session.files == nil {
 		return
 	}
+	if state.panelContainerMenu.open && state.panelContainerMenu.sessionID == session.ID {
+		state.closePanelContainerMenu()
+	}
 	view := session.files
 	if view.worker != nil {
 		state.refreshSFTPTransfers(view)
@@ -449,6 +442,10 @@ func (state *State) suspendIdleSFTP(session *Session) {
 }
 
 func (state *State) syncTransfers(view *sftpView) {
+	state.syncQueuedTransfers(view, nil)
+}
+
+func (state *State) syncQueuedTransfers(view *sftpView, items map[transferKey]downloadItem) {
 	center := &state.transfers
 	view.transferScan++
 	if len(view.transfers) > 0 && center.byTask == nil {
@@ -456,6 +453,17 @@ func (state *State) syncTransfers(view *sftpView) {
 	}
 	changed := false
 	for _, snapshot := range view.transfers {
+		if snapshot.ArchiveStage != 0 {
+			snapshot.Error = state.sftpErrorText(snapshot.Error)
+		}
+		if snapshot.Operation == sftpclient.OperationDownload {
+			switch snapshot.Error {
+			case sftpclient.ErrDownloadDirectory.Error():
+				snapshot.Error = state.messages.SFTPErrDownloadDirectory
+			case sftpclient.ErrDownloadSymlink.Error():
+				snapshot.Error = state.messages.SFTPErrDownloadSymlink
+			}
+		}
 		key := transferKey{view, snapshot.ID}
 		index, exists := center.byTask[key]
 		if !exists {
@@ -463,9 +471,15 @@ func (state *State) syncTransfers(view *sftpView) {
 				view.transferHost = newTransferHost(view.transferServer, view.transferAddress)
 			}
 			center.nextID++
-			entry := transferEntry{id: center.nextID, owner: view, host: view.transferHost, server: view.transferServer, address: view.transferAddress}
+			entry := transferEntry{download: items[key], id: center.nextID, owner: view, host: view.transferHost, server: view.transferServer, address: view.transferAddress}
+			if view.container {
+				entry.container, entry.containerName = true, view.transferServer
+			}
 			if origin, ok := view.remoteCopies[snapshot.ID]; ok {
 				entry.sourceServer, entry.sourceAddress = origin.server, origin.address
+				if !entry.container && origin.source != nil && origin.source.container {
+					entry.container, entry.containerName = true, origin.source.transferServer
+				}
 			}
 			center.entries = append(center.entries, entry)
 			index = len(center.entries) - 1
@@ -561,9 +575,21 @@ func (state *State) resumeInterruptedTransfers(view *sftpView) {
 		var queued bool
 		switch snapshot.Operation {
 		case sftpclient.OperationUpload:
-			id, queued = view.worker.ContinueUpload(snapshot)
+			if snapshot.ArchiveStage != 0 {
+				if session, ok := state.sftpSession(view); ok {
+					id, queued = view.worker.ContinueCompressedUpload(snapshot, state.archiveTransferCommand(session, view))
+				}
+			} else {
+				id, queued = view.worker.ContinueUpload(snapshot)
+			}
 		case sftpclient.OperationDownload:
-			id, queued = view.worker.QueueDownload(snapshot.Source, snapshot.Destination, snapshot.Recursive, sftpclient.ExistingResume)
+			if snapshot.ArchiveStage != 0 {
+				if session, ok := state.sftpSession(view); ok {
+					id, queued = view.worker.ContinueCompressedDownload(snapshot, state.archiveTransferCommand(session, view))
+				}
+			} else {
+				id, queued = view.worker.ContinueDownload(snapshot)
+			}
 		default:
 			continue
 		}
@@ -585,19 +611,62 @@ func (state *State) resumeInterruptedTransfers(view *sftpView) {
 
 func (state *State) trimTransferHistory() {
 	center := &state.transfers
-	for len(center.entries) > maxTransferHistory {
-		// A reconnect or a conflict decision can still continue these tasks.
-		index := slices.IndexFunc(center.entries, func(entry transferEntry) bool {
-			return !transferActive(entry.snapshot) && entry.snapshot.State != sftpclient.TransferInterrupted && !entry.conflict
-		})
-		if index < 0 {
-			break
+	if len(center.entries) <= maxTransferHistory {
+		return
+	}
+	// Live work and decisions awaiting the user do not consume the history
+	// budget. Keep failures actionable in preference to ordinary history.
+	eligible := func(e *transferEntry) bool {
+		return !transferActive(e.snapshot) && e.snapshot.State != sftpclient.TransferInterrupted && !e.conflict
+	}
+	history, failures := 0, 0
+	for i := range center.entries {
+		e := &center.entries[i]
+		if eligible(e) {
+			history++
+			if e.snapshot.State == sftpclient.TransferFailed {
+				failures++
+			}
 		}
-		entry := &center.entries[index]
-		if entry.owner != nil && !entry.owner.worker.ForgetTransfer(entry.snapshot.ID) {
-			break
+	}
+	excess := history - maxTransferHistory
+	if excess <= 0 {
+		return
+	}
+	// Reserve half the history for failures, letting either group use any
+	// spare capacity. Old failures cannot crowd out every new success.
+	dropFailed := min(excess, max(0, failures-maxTransferHistory/2))
+	dropOther := excess - dropFailed
+	before := len(center.entries)
+	center.entries = slices.DeleteFunc(center.entries, func(e transferEntry) bool {
+		if !eligible(&e) {
+			return false
 		}
-		center.drop(index)
+		budget := &dropOther
+		if e.snapshot.State == sftpclient.TransferFailed {
+			budget = &dropFailed
+		}
+		if *budget == 0 {
+			return false
+		}
+		if e.owner != nil {
+			if !e.owner.worker.ForgetTransfer(e.snapshot.ID) {
+				return false
+			}
+			delete(center.byTask, transferKey{e.owner, e.snapshot.ID})
+		}
+		*budget--
+		return true
+	})
+	if before == len(center.entries) {
+		return
+	}
+	center.historyTrimmed = true
+	for i := range center.entries {
+		e := &center.entries[i]
+		if e.owner != nil {
+			center.byTask[transferKey{e.owner, e.snapshot.ID}] = i
+		}
 	}
 }
 
@@ -608,14 +677,21 @@ func (state *State) detachTransfers(view *sftpView, dst []transferEntry) []trans
 	if view == nil {
 		return dst
 	}
+	moved := make(map[*downloadReport]bool)
 	for index := 0; index < len(state.transfers.entries); {
 		entry := &state.transfers.entries[index]
 		if entry.owner != view {
 			index++
 			continue
 		}
+		if entry.download.report != nil {
+			moved[entry.download.report] = true
+		}
 		dst = append(dst, *entry)
 		state.transfers.drop(index)
+	}
+	if len(moved) > 0 {
+		state.transfers.dropReports(func(r *downloadReport) bool { return moved[r] })
 	}
 	state.describeTransferSummary()
 	return dst
@@ -632,6 +708,7 @@ func (state *State) adoptTransfers(entries []transferEntry) {
 	for _, entry := range entries {
 		center.nextID++
 		entry.id = center.nextID
+		center.downloads.add(entry.download.report)
 		state.describeTransfer(&entry)
 		if entry.owner != nil {
 			center.byTask[transferKey{entry.owner, entry.snapshot.ID}] = len(center.entries)
@@ -640,6 +717,96 @@ func (state *State) adoptTransfers(entries []transferEntry) {
 	}
 	state.trimTransferHistory()
 	state.describeTransferSummary()
+}
+
+func (state *State) uploadSkipStatus(files int, skipped sftpclient.UploadSkips) string {
+	m := &state.messages.Transfers
+	if files == skipped.Files {
+		return m.Skipped
+	}
+	return fmt.Sprintf(m.UploadMixedFmt, files-skipped.Files, skipped.Files)
+}
+
+// A copy can use short names until two different endpoints share one.
+// An empty value marks a name that needs its address in the list.
+type transferCopyNames map[string]string
+
+func (names transferCopyNames) add(name, address string) {
+	if name == "" || address == "" {
+		return
+	}
+	if previous, ok := names[name]; ok && previous != address {
+		names[name] = ""
+	} else {
+		names[name] = address
+	}
+}
+
+func (names transferCopyNames) label(name, address string) string {
+	if endpoint, ok := names[name]; ok && endpoint == "" {
+		return transferDetailHost(name, address)
+	}
+	return cmp.Or(name, address)
+}
+
+// An unnamed host or quick connection takes its title from the endpoint.
+// Compare with the archived session address (login@host:port), since the
+// original session and even its catalog entry can be gone by now.
+func transferAddressTitle(title, address string) bool {
+	endpoint := address[strings.LastIndexByte(address, '@')+1:]
+	host := endpoint
+	if colon := strings.LastIndexByte(endpoint, ':'); colon >= 0 {
+		host = endpoint[:colon]
+	}
+	matches := func(name string) bool {
+		return name == host || name == endpoint || name == address
+	}
+	if matches(title) {
+		return true
+	}
+	// autoSessionTitle numbers duplicate tabs from "-2" onwards.
+	if i := strings.LastIndexByte(title, '-'); i > 0 {
+		n, err := strconv.Atoi(title[i+1:])
+		return err == nil && n >= 2 && matches(title[:i])
+	}
+	return false
+}
+
+func (state *State) transferRowEndpoint(name, address string) (string, string) {
+	if state.hostPrivacy.addressHidden() && address != "" && transferAddressTitle(name, address) {
+		return state.messages.Tools.HostPrivacyHiddenHost, ""
+	}
+	if state.hostPrivacy.addressHidden() || state.hostPrivacy.userHidden() {
+		return name, ""
+	}
+	return name, address
+}
+
+func (state *State) transferRowHost(entry *transferEntry) string {
+	if state.hostPrivacy.nameHidden() {
+		return state.messages.Tools.HostPrivacyHiddenHost
+	}
+	server, address := state.transferRowEndpoint(entry.server, entry.address)
+	if transferDirectionOf(entry.snapshot.Operation) == transferRemoteCopy {
+		source, sourceAddress := state.transferRowEndpoint(entry.sourceServer, entry.sourceAddress)
+		if source == server && sourceAddress != "" && address != "" {
+			return sourceAddress + " → " + address
+		}
+		from := state.transfers.copyNames.label(source, sourceAddress)
+		to := state.transfers.copyNames.label(server, address)
+		if from != "" && to != "" {
+			return from + " → " + to
+		}
+	}
+	return transferDetailHost(server, address)
+}
+
+func (state *State) describeTransferName(entry *transferEntry) {
+	entry.rowHost = state.transferRowHost(entry)
+	entry.rowName = entry.title
+	if entry.rowHost != "" {
+		entry.rowName += ", " + entry.rowHost
+	}
 }
 
 func (state *State) describeTransfer(entry *transferEntry) {
@@ -655,29 +822,56 @@ func (state *State) describeTransfer(entry *transferEntry) {
 	entry.fileIcon, entry.monoIcon = sftpFileIcon(sftpclient.Entry{Name: entry.title, Mode: mode})
 	entry.typeIcon = state.attachTypeIcon(entry.title, mode.IsDir())
 	entry.searchTitle = strings.ToLower(entry.title)
+	state.describeTransferName(entry)
 	entry.status = state.transferStateLabel(snapshot.State)
 	if snapshot.State == sftpclient.TransferRunning && snapshot.BytesTotal > 0 && snapshot.BytesDone >= snapshot.BytesTotal {
 		entry.status = m.Finalizing
 	}
+	if snapshot.State == sftpclient.TransferRunning {
+		switch snapshot.ArchiveStage {
+		case sftpclient.ArchivePacking:
+			entry.status = state.messages.SFTPPacking
+		case sftpclient.ArchiveDownloading:
+			entry.status = state.messages.SFTPDownloading
+		case sftpclient.ArchiveUploading:
+			entry.status = state.messages.SFTPUploading
+		case sftpclient.ArchiveExtracting:
+			entry.status = state.messages.SFTPExtracting
+		}
+	}
+	unknownDirectFolderSize := snapshot.Operation == sftpclient.OperationDirectCopy &&
+		snapshot.Recursive && snapshot.BytesTotal == 0 && snapshot.BytesDone == 0
 	total := "—"
-	if snapshot.BytesTotal > 0 || snapshot.State == sftpclient.TransferCompleted {
+	if !unknownDirectFolderSize && (snapshot.BytesTotal > 0 || snapshot.State == sftpclient.TransferCompleted) {
 		total = formatBytes(snapshot.BytesTotal)
 	}
-	entry.amount = fmt.Sprintf(m.ProgressFmt, formatBytes(snapshot.BytesDone), total)
+	doneText := formatBytes(snapshot.BytesDone)
+	if unknownDirectFolderSize {
+		doneText = "—"
+	}
+	entry.amount = fmt.Sprintf(m.ProgressFmt, doneText, total)
 	entry.size = total
+	if snapshot.State == sftpclient.TransferCompleted && snapshot.Skipped.Files > 0 {
+		entry.status = state.uploadSkipStatus(snapshot.FilesDone, snapshot.Skipped)
+		entry.size = formatBytes(snapshot.BytesDone - snapshot.Skipped.Bytes)
+		entry.amount = entry.size
+	}
 	entry.speed = fmt.Sprintf(state.messages.Tools.TransferSpeedFmt, formatBytes(snapshot.BytesPerSecond))
-	entry.percent, entry.eta = "—", ""
+	entry.percent, entry.eta, entry.etaDuration = "—", "", ""
 	if snapshot.State == sftpclient.TransferRunning && snapshot.BytesTotal > 0 {
 		entry.percent = transferPercent(transferFraction(snapshot))
 		remaining := snapshot.BytesTotal - max(0, snapshot.BytesDone)
 		if remaining > 0 && snapshot.BytesPerSecond > 0 {
 			seconds := (remaining-1)/snapshot.BytesPerSecond + 1
 			if seconds <= int64(math.MaxInt64)/int64(time.Second) {
-				entry.eta = fmt.Sprintf(m.RemainingFmt, (time.Duration(seconds) * time.Second).String())
+				duration := (time.Duration(seconds) * time.Second).String()
+				entry.etaDuration = duration
+				entry.eta = fmt.Sprintf(m.RemainingFmt, duration)
 			}
 		}
 	}
 	entry.conflict = entry.owner != nil && snapshot.Retryable && transferSnapshotConflict(snapshot)
+	entry.download.update(snapshot, entry.conflict)
 	if entry.conflict {
 		entry.status = m.Pending
 	}
@@ -686,8 +880,11 @@ func (state *State) describeTransfer(entry *transferEntry) {
 		started = snapshot.QueuedAt
 	}
 	ended := snapshot.FinishedAt
+	entry.finishedText = ""
 	if ended.IsZero() {
 		ended = time.Now()
+	} else if !transferActive(snapshot) && !entry.conflict {
+		entry.finishedText = ended.Local().Format("01-02 15:04:05")
 	}
 	entry.elapsed = "—"
 	if !started.IsZero() {
@@ -702,7 +899,14 @@ func (state *State) describeTransfer(entry *transferEntry) {
 	case snapshot.State == sftpclient.TransferCompleted && entry.elapsed != "—":
 		entry.outcome += " · " + fmt.Sprintf(m.DurationFmt, entry.elapsed)
 	case entry.conflict:
-		entry.outcome += " · " + m.Conflict
+		reason := m.Conflict
+		switch snapshot.Conflict {
+		case sftpclient.DestinationChanged:
+			reason = m.DestinationChanged
+		case sftpclient.DestinationRemoved:
+			reason = m.DestinationRemoved
+		}
+		entry.outcome += " · " + reason
 	case snapshot.State == sftpclient.TransferFailed && snapshot.Error != "":
 		entry.outcome += " · " + snapshot.Error
 	}
@@ -722,14 +926,23 @@ func (state *State) rebuildTransferCenter() {
 func (state *State) describeTransferSummary() {
 	center := &state.transfers
 	center.revision++
+	center.trimDownloadReports()
 	center.active, center.ended, center.failed, center.completed, center.canceled, center.interrupted = 0, 0, 0, 0, 0, 0
 	center.pending = 0
 	var rate, done, total, runningDone, runningTotal int64
+	var copyNames transferCopyNames
 	running := 0
 	knownSize := true
 	for _, entry := range center.entries {
 		if entry.removed {
 			continue
+		}
+		if transferDirectionOf(entry.snapshot.Operation) == transferRemoteCopy {
+			if copyNames == nil {
+				copyNames = make(transferCopyNames)
+			}
+			copyNames.add(entry.sourceServer, entry.sourceAddress)
+			copyNames.add(entry.server, entry.address)
 		}
 		if entry.snapshot.State == sftpclient.TransferInterrupted {
 			center.interrupted++
@@ -757,6 +970,16 @@ func (state *State) describeTransferSummary() {
 			}
 			if entry.snapshot.State == sftpclient.TransferCanceled {
 				center.canceled++
+			}
+		}
+	}
+	// Adding or removing a copy can also change how earlier rows are named.
+	if !maps.Equal(copyNames, center.copyNames) {
+		center.copyNames = copyNames
+		for i := range center.entries {
+			entry := &center.entries[i]
+			if transferDirectionOf(entry.snapshot.Operation) == transferRemoteCopy {
+				state.describeTransferName(entry)
 			}
 		}
 	}
@@ -835,6 +1058,20 @@ func compactTransferGroupRank(group int) int {
 	}
 }
 
+// User removal discards the failure details. Automatic history cleanup
+// must instead leave the independent report intact.
+func (state *State) dismissTransfer(index int) {
+	e := &state.transfers.entries[index]
+	if transferActive(e.snapshot) {
+		return
+	}
+	if e.conflict {
+		e.download.update(sftpclient.TransferSnapshot{State: sftpclient.TransferCanceled}, false)
+	}
+	e.download.report.forget(e.download.index)
+	state.removeTransfer(index)
+}
+
 func (state *State) removeTransfer(index int) {
 	center := &state.transfers
 	entry := &center.entries[index]
@@ -904,11 +1141,29 @@ func (state *State) clickTransferCenter(id gfx.ID) bool {
 	case hitTransfersDetailDismiss:
 		center.details.dismiss()
 		return true
-	case hitTransfersClear:
+	case hitDownloadFailures:
+		if center.downloads.selected != nil {
+			center.details.dismiss()
+			center.downloads.review()
+		}
+		return true
+	case hitDownloadBack:
+		center.downloads.reviewing = false
+		return true
+	case hitTransfersClear, hitTransfersCompactClear:
+		compact := id == hitTransfersCompactClear
+		if compact && center.ended == 0 {
+			return true
+		}
 		for index := len(center.entries) - 1; index >= 0; index-- {
-			if center.shows(&center.entries[index]) {
-				state.removeTransfer(index)
+			entry := &center.entries[index]
+			if compact && entry.canRemoveFromCompact() || !compact && center.shows(entry) {
+				state.dismissTransfer(index)
 			}
+		}
+		if compact || center.unfiltered() {
+			center.historyTrimmed = false
+			center.dropReports(func(r *downloadReport) bool { return r.unfinished() == 0 })
 		}
 		state.describeTransferSummary()
 		return true
@@ -960,6 +1215,7 @@ func (state *State) clickTransferCenter(id gfx.ID) bool {
 
 func (center *transferCenter) close() {
 	center.open, center.compact = false, false
+	center.downloads.reviewing = false
 	center.closeHover()
 	center.batch = transferBatch{}
 	center.details.dismiss()
@@ -1107,11 +1363,11 @@ func (state *State) clickTransferTask(id gfx.ID, view *sftpView) bool {
 			}
 			return true
 		}
-		if transferActive(entry.snapshot) && id.Scope() == hitTransfersRemove {
-			return true
-		}
 		if id.Scope() == hitTransfersRemove {
-			state.removeTransfer(index)
+			if transferActive(entry.snapshot) || (center.compact || center.hoverOpen) && !entry.canRemoveFromCompact() {
+				return true
+			}
+			state.dismissTransfer(index)
 			state.describeTransferSummary()
 			return true
 		}
@@ -1143,11 +1399,15 @@ func (state *State) clickTransferTask(id gfx.ID, view *sftpView) bool {
 		}
 		if retrying {
 			owner.errorText = ""
-			if center.filter == transferFilterPending {
+			if !center.downloads.reviewing && center.filter == transferFilterPending {
 				center.filter, center.scroll = transferFilterAll, 0
 			}
 			if owner.detached != nil && snapshot.Operation == sftpclient.OperationDownload {
-				owner.detached.localRefresh = true
+				for _, tab := range owner.detached.allTabs() {
+					if tab.isLocal() {
+						tab.localRefresh = true
+					}
+				}
 			}
 		}
 		state.refreshSFTPTransfers(owner)

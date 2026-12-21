@@ -9,16 +9,9 @@ import (
 	"github.com/vivaui/viva/app"
 )
 
-// Session output logging: commonly called "log session" in terminal clients. While a
-// terminal's log is active every byte of remote output, with the control
-// sequences stripped, is appended to a file the user chose; stopping the log,
-// the shell's end or the tab's close closes the file. Chunks pile into a
-// bounded buffer and reach the disk in one write per pump pass, so a slow
-// volume cannot stall frames. Unlike the in-memory recording
-// (terminal_recording.go) nothing is kept for later export, and unlike saving
-// the screen (terminal_output.go) what is written is everything that arrives
-// from now on, not what the buffer still holds. The only entry point is the
-// terminal's context menu, where mature clients put "log session".
+// Manual and automatic logs consume the same decoded terminal stream, from
+// the moment logging starts. They share the Stop action. Saving a screen
+// snapshot and recording a replay have separate lifetimes and formats.
 
 // outputLogStripper turns a stream of terminal output into the text it leaves
 // on the screen: printable characters (the bytes arrive already decoded to
@@ -109,6 +102,7 @@ func (strip *outputLogStripper) append(dst, src, timestamp []byte) []byte {
 // toggle, disconnect or close that stops it.
 type terminalOutputLog struct {
 	file       *os.File
+	auto       *autoOutputWriter
 	path       string
 	active     bool
 	strip      outputLogStripper
@@ -169,6 +163,9 @@ func (state *State) toggleTerminalOutputLog(session *Session) {
 	}
 	t := session.term
 	if t.outputLog.active {
+		if t.outputLog.auto != nil {
+			t.autoLogStopped = true
+		}
 		state.stopTerminalOutputLog(t)
 		return
 	}
@@ -243,32 +240,41 @@ func (state *State) flushTerminalOutputLog(t *terminal) {
 	if !logger.active || len(logger.pending) == 0 {
 		return
 	}
-	if _, err := logger.file.Write(logger.pending); err != nil {
-		state.stopTerminalOutputLog(t)
-		state.status = fmt.Sprintf(state.messages.OutputLogFailedFmt, err)
-		return
+	var err error
+	if logger.auto != nil {
+		err = logger.auto.enqueue(logger.pending)
+	} else {
+		_, err = logger.file.Write(logger.pending)
 	}
 	logger.pending = logger.pending[:0]
+	if err != nil {
+		if logger.auto != nil {
+			state.closeAutoOutputLog(t)
+		} else {
+			_ = logger.file.Close()
+			*logger = terminalOutputLog{}
+		}
+		state.reportOutputLogError(err)
+	}
 }
 
-// stopTerminalOutputLog closes the file, writing whatever the buffer still
-// holds: output that arrived after the last pump belongs in the log the user
-// asked for. It is quiet when no log was open; a session that ends while
-// logging says so in the status line, because the user's next question is where
-// the file is.
 func (state *State) stopTerminalOutputLog(t *terminal) {
+	state.flushTerminalOutputLog(t)
 	logger := &t.outputLog
 	if !logger.active {
 		return
 	}
-	path := logger.path
-	if len(logger.pending) > 0 {
-		// Best effort: the file is going away either way, and a failure here
-		// loses no more than the last chunk.
-		_, _ = logger.file.Write(logger.pending)
+	if logger.auto != nil {
+		state.closeAutoOutputLog(t)
+		return
 	}
-	_ = logger.file.Close()
+	path := logger.path
+	err := logger.file.Close()
 	*logger = terminalOutputLog{}
+	if err != nil {
+		state.reportOutputLogError(err)
+		return
+	}
 	state.status = fmt.Sprintf(state.messages.OutputLogStoppedFmt, path)
 }
 

@@ -4,8 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
+	"golang.org/x/crypto/ssh"
 
 	"motty/internal/remotestats"
 	"motty/internal/sshconn"
@@ -21,14 +24,32 @@ const (
 	remoteStatsCommandRefused
 )
 
+// A sampler that fails transiently (a stalled or ended command, a broken
+// stream, a malformed line) is restarted on its own, doubling the wait up to
+// the cap. Refused and unsupported hosts stay terminal: another attempt could
+// not succeed.
+const (
+	statsRetryFirst = time.Second
+	statsRetryMax   = 5 * time.Second
+)
+
 // remoteStatsView holds the monitor and its latest reading. The reading is kept
 // as preformatted metric and GPU pieces so monitor sections do not reformat it.
 type remoteStatsView struct {
-	panel  monitorView
-	worker *remotestats.Worker
-	state  remoteStatsState
-	text   string   // the whole reading as one line, for accessibility and tests
-	parts  []string // the four metrics, then one piece per GPU when the server has any
+	panel       monitorView
+	worker      *remotestats.Worker
+	state       remoteStatsState
+	text        string   // the whole reading as one line, for accessibility and tests
+	parts       []string // the four metrics, then one piece per GPU when the server has any
+	diagnostics remotestats.DeviceDiagnostics
+	// retryStop cancels the scheduled restart, retryAt is when it comes due on
+	// the workbench clock, and retryWait is the last backoff used.
+	retryStop func()
+	retryAt   time.Duration
+	retryWait time.Duration
+	// retryOnLink holds a restart until the shell is connected again instead
+	// of waking through a disconnected period.
+	retryOnLink bool
 }
 
 // remoteStatsMetric identifies one figure of the reading.
@@ -50,6 +71,11 @@ func (state *State) clickRemoteStats(id gfx.ID) bool {
 	if !ok || state.activeSection != sectionTerminal || state.modal != modalNone || !state.monitorOffered(session) {
 		return true
 	}
+	if w := state.detachedSessionPanel(sidePanelMonitor, session.ID); w != nil && w.window != nil && !w.window.Closed() {
+		w.window.Show()
+		w.window.Invalidate()
+		return true
+	}
 	if session.stats == nil || session.stats.worker == nil && session.stats.state >= remoteStatsUnsupported {
 		state.stopRemoteStats(session)
 		state.showMonitor()
@@ -67,6 +93,7 @@ func (state *State) stopRemoteStats(session *Session) {
 	if session == nil || session.stats == nil {
 		return
 	}
+	state.cancelRemoteStatsRetry(session.stats)
 	if session.stats.worker != nil {
 		session.stats.worker.Close()
 	}
@@ -76,10 +103,86 @@ func (state *State) stopRemoteStats(session *Session) {
 	session.stats = nil
 }
 
+// cancelRemoteStatsRetry drops a scheduled or link-waiting restart.
+func (state *State) cancelRemoteStatsRetry(view *remoteStatsView) {
+	if view == nil {
+		return
+	}
+	if view.retryStop != nil {
+		view.retryStop()
+		view.retryStop = nil
+	}
+	view.retryAt = 0
+	view.retryWait = 0
+	view.retryOnLink = false
+}
+
+// scheduleRemoteStatsRetry asks to restart the sampler after the doubled
+// backoff from the last failure.
+func (state *State) scheduleRemoteStatsRetry(session *Session, view *remoteStatsView) {
+	if view.retryStop != nil {
+		view.retryStop()
+		view.retryStop = nil
+	}
+	wait := view.retryWait * 2
+	if wait <= 0 {
+		wait = statsRetryFirst
+	}
+	if wait > statsRetryMax {
+		wait = statsRetryMax
+	}
+	view.retryWait = wait
+	view.retryAt = state.now() + wait
+	view.retryStop = state.scheduleWake(wait)
+}
+
+// startRemoteStatsWorker starts the sampling command on the session's current
+// runner. It reports false for a device console that cannot open one.
+func (state *State) startRemoteStatsWorker(session *Session, view *remoteStatsView) bool {
+	if view.panel.device {
+		vendor := deviceVendorOf(session)
+		view.worker = startDeviceMonitorWorker(session, state.notifyFor(session), vendor, view.panel.interval)
+		return view.worker != nil
+	}
+	runner := commandRunnerFor(session)
+	view.worker = startMonitorWorker(runner, state.notifyFor(session), commandSystem(session), view.panel.interval)
+	return true
+}
+
+// retryRemoteStats restarts sampling after a transient failure while keeping
+// the failed state shown until a reading actually arrives, so a persistent
+// failure does not flicker between measuring and unavailable. A disconnected
+// shell defers the restart to the reconnection's Wake.
+func (state *State) retryRemoteStats(session *Session, view *remoteStatsView) {
+	view.retryAt = 0
+	view.retryStop = nil
+	view.retryOnLink = false
+	if view.panel.paused {
+		state.cancelRemoteStatsRetry(view)
+		return
+	}
+	if !state.monitorOffered(session) {
+		view.retryOnLink = true
+		return
+	}
+	if view.worker != nil {
+		return
+	}
+	if !state.startRemoteStatsWorker(session, view) {
+		view.state = remoteStatsUnsupported
+		state.cancelRemoteStatsRetry(view)
+	}
+}
+
 func (state *State) pumpRemoteStats(session *Session) {
 	view := session.stats
 	if view == nil {
 		return
+	}
+	if view.retryAt != 0 && state.now() >= view.retryAt {
+		state.retryRemoteStats(session, view)
+	} else if view.retryOnLink && state.monitorOffered(session) {
+		state.retryRemoteStats(session, view)
 	}
 	if view.panel.worker != nil {
 		for reading := true; reading; {
@@ -115,9 +218,15 @@ func (state *State) pumpRemoteStats(session *Session) {
 				}
 				return
 			}
+			view.diagnostics = result.Device
 			if result.Err != nil {
+				var refused *ssh.OpenChannelError
+				if view.diagnostics.Console != 0 && (errors.As(result.Err, &refused) || errors.Is(result.Err, sshconn.ErrCommandRefused)) {
+					view.diagnostics.Console = remotestats.DeviceRefused
+				}
 				gatewayRefused := session.unprobedGateway() && view.panel.count == 0 &&
 					(errors.Is(result.Err, remotestats.ErrMalformed) || errors.Is(result.Err, remotestats.ErrStalled) || errors.Is(result.Err, remotestats.ErrEnded))
+				terminal := true
 				switch {
 				case errors.Is(result.Err, remotestats.ErrUnsupported):
 					view.state = remoteStatsUnsupported
@@ -125,6 +234,7 @@ func (state *State) pumpRemoteStats(session *Session) {
 					view.state = remoteStatsCommandRefused
 				default:
 					view.state = remoteStatsFailed
+					terminal = false
 				}
 				view.text = ""
 				view.worker.Close()
@@ -133,9 +243,16 @@ func (state *State) pumpRemoteStats(session *Session) {
 					view.panel.worker.Close()
 					view.panel.worker = nil
 				}
+				if terminal {
+					state.cancelRemoteStatsRetry(view)
+				} else {
+					state.scheduleRemoteStatsRetry(session, view)
+				}
 				return
 			}
 			view.state = remoteStatsReady
+			view.retryWait = 0
+			view.retryOnLink = false
 			if result.Details != nil {
 				view.panel.data = *result.Details
 				view.panel.haveDetails = true
@@ -153,6 +270,11 @@ func (state *State) remoteStatsText(view *remoteStatsView) string {
 	if view == nil {
 		return ""
 	}
+	if view.state >= remoteStatsUnsupported {
+		if reason := state.deviceDiagnosticsText(view.diagnostics); reason != "" {
+			return reason
+		}
+	}
 	switch view.state {
 	case remoteStatsReady:
 		return view.text
@@ -165,6 +287,42 @@ func (state *State) remoteStatsText(view *remoteStatsView) string {
 	default:
 		return state.messages.StatsMeasuring
 	}
+}
+
+// Format only the sampler's fixed categories. Neither a device reply nor an
+// SSH error message is suitable for display, even on the retry screen.
+func (state *State) deviceDiagnosticsText(d remotestats.DeviceDiagnostics) string {
+	m := state.messages.Monitor
+	var lines []string
+	add := func(stage string, failure remotestats.DeviceFailure) {
+		var reason string
+		switch failure {
+		case remotestats.DeviceOpenFailed:
+			reason = m.DeviceOpenFailed
+		case remotestats.DeviceRefused:
+			reason = m.DeviceRefused
+		case remotestats.DeviceTimeout:
+			reason = m.DeviceTimeout
+		case remotestats.DeviceEnded:
+			reason = m.DeviceEnded
+		case remotestats.DeviceOutputLimit:
+			reason = m.DeviceOutputLimit
+		case remotestats.DeviceEmpty:
+			reason = m.DeviceEmpty
+		case remotestats.DeviceUnrecognized:
+			reason = m.DeviceUnrecognized
+		default:
+			return
+		}
+		lines = append(lines, stage+" · "+reason)
+	}
+	add(m.DeviceConsole, d.Console)
+	add(m.DevicePrompt, d.Prompt)
+	add(m.DevicePaging, d.Paging)
+	add(m.CPU, d.CPU)
+	add(m.Memory, d.Memory)
+	add(m.NetworkSection, d.Interfaces)
+	return strings.Join(lines, "\n")
 }
 
 // remoteStatsToggle describes the explicit opt-in beside Files: whether it is

@@ -161,6 +161,9 @@ type importReadOnlyKeys struct{ source vault.Keystore }
 func (keys importReadOnlyKeys) Load(service, account string) ([]byte, error) {
 	return keys.source.Load(service, account)
 }
+func (keys importReadOnlyKeys) LoadIfUnlocked(service, account string) ([]byte, error) {
+	return keys.source.LoadIfUnlocked(service, account)
+}
 func (importReadOnlyKeys) Store(string, string, []byte) error {
 	return errors.New("development import: source keys are read-only")
 }
@@ -312,7 +315,7 @@ func (state *State) declareDevelopmentImport() {
 		if ui.Button(skip).Secondary().Shrink(0).Clicked() {
 			ui.After(func() { state.clickDevelopmentImport(hitDevelopmentEmpty) })
 		}
-		if ui.Button(m.DevelopmentImportAction).Shrink(0).AutoFocus().Clicked() {
+		if ui.Button(m.DevelopmentImportAction).Primary().Shrink(0).AutoFocus().Clicked() {
 			ui.After(func() { state.clickDevelopmentImport(hitDevelopmentImport) })
 		}
 	})

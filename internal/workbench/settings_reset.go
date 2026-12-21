@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"sync"
@@ -25,9 +26,9 @@ type settingsDefaults struct {
 var (
 	generalDefaults = settingsDefaults{
 		fields: []string{
-			"language", "terminal_only", "tab_double_click", "tab_numbers", "number_duplicate_tabs", "hidden_nav", "nav_order", "sftp_rename_on_click",
+			"language", "terminal_only", "hidden_nav", "nav_order", "sftp_rename_on_click",
 			"background_output_alerts", "d3d11_low_memory_uploads", "tray_icon_off", "jms_handler_previous", "close_action", "keep_windows_on_exit", "relaunch_action",
-			"workspace_max_panes", "hide_app_navigation", "rdp_floating_hosts",
+			"workspace_max_panes", "hide_app_navigation", "rdp_floating_hosts", "module_windows", "toast_position",
 		},
 		extra: func(saved, pristine *savedState) {
 			// The tools' layout and docking go back; where the terminal's tools sit
@@ -44,9 +45,9 @@ var (
 	}
 	appearanceDefaults = settingsDefaults{
 		fields: []string{
-			"theme", "appearance_follow_terminal", "animations_off", "terminal_transparency", "terminal_blur", "corners", "icon_color",
+			"theme", "application_theme", "appearance_follow_terminal", "animations_off", "terminal_transparency", "terminal_blur", "corners", "window_buttons", "icon_color", "logo_size",
 			"interface_text_size", "interface_font", "interface_font_main_weight", "interface_font_bold_weight",
-			"toast_position", "terminal_toolbar_position", "tab_orientation", "horizontal_tab_width",
+			"terminal_toolbar_position", "tab_orientation", "tab_icons_hidden", "horizontal_tab_width", "tab_hover_delay_ms",
 			"vertical_tabs_auto_hide", "vertical_tabs_grouping",
 		},
 		extra: func(saved, pristine *savedState) {
@@ -55,46 +56,71 @@ var (
 			}
 		},
 	}
-	terminalDefaults = settingsDefaults{fields: []string{
-		"terminalOption", "terminal_font_size", "terminal_font_face", "terminal_font_family",
-		"terminal_font_main_weight", "terminal_font_bold_weight", "terminal_font_fallbacks", "terminal_ligatures_off",
-		"terminal_line_height", "terminal_line_height_percent", "terminal_padding", "terminal_gutter", "terminal_intense", "terminal_scrollback",
-		"output_log_timestamp", "linux_ssh_bottom_rows",
-		"terminal_scrollbar_size", "terminal_cursor", "terminal_cursor_program", "terminal_cursor_steady",
-		"terminal_cursor_thickness", "terminal_clipboard", "terminal_copy_on_select", "terminal_word_separators",
-		"terminal_right_click_paste", "terminal_input_click_off", "terminal_link_plain_click", "terminal_bell_off",
-		"tab_title_mode", "terminal_tab_title", "terminal_show_latency", "terminal_paste_image",
-		"terminal_paste_confirm_off", "terminal_paste_line_delay_ms", "terminal_close_confirm", "close_window_confirm", "terminal_password_hint",
-		"container_prefer_bash", "terminal_notifications", "local_start", "local_shell", "terminal_scheme", "terminal_scheme_dark",
-		"terminal_scheme_light", "terminal_find", "command_history", "command_suggest_off",
-		"command_inline_suggest_off", "command_accept_hint_off", "command_completion_mode", "command_tab_cycle",
+	// Terminal resets the sub-page shown; together the four are what the page
+	// reset before it had sub-pages.
+	terminalDisplayDefaults = settingsDefaults{fields: []string{
+		"terminal_scheme", "terminal_scheme_dark", "terminal_scheme_light",
+		"terminal_font_size", "terminal_font_face", "terminal_font_family",
+		"terminal_font_main_weight", "terminal_font_bold_weight", "terminal_font_fallbacks", "terminal_ligatures_off", "terminal_intense",
+		"terminal_line_height", "terminal_line_height_percent",
+		"terminal_cursor", "terminal_cursor_program", "terminal_cursor_steady", "terminal_cursor_thickness",
+		"terminal_padding", "terminal_gutter", "terminal_scrollback", "terminal_scrollbar_size", "terminal_word_wrap_off", "linux_ssh_bottom_rows",
+	}}
+	terminalInputDefaults = settingsDefaults{fields: []string{
+		"terminalOption", "terminal_ctrl_v_paste_off",
+		"terminal_input_click_off", "terminal_right_click_paste", "terminal_link_plain_click", "terminal_copy_on_select", "terminal_word_separators",
+		"terminal_clipboard", "terminal_paste_confirm_off", "terminal_paste_line_delay_ms", "terminal_paste_image",
+	}}
+	terminalBehaviorDefaults = settingsDefaults{fields: []string{
+		"tab_title_mode", "terminal_tab_title", "tab_double_click", "tab_numbers", "number_duplicate_tabs",
+		"terminal_bell_off", "terminal_notifications", "terminal_show_latency",
+		"terminal_close_confirm", "close_window_confirm", "copy_credential_confirm",
+		"local_shell", "local_start", "container_prefer_bash",
+		"output_save_time", "output_log_timestamp", "auto_output_log", "terminal_find",
+	}}
+	terminalAssistDefaults = settingsDefaults{fields: []string{
+		"command_history", "command_suggest_off", "command_inline_suggest_off", "command_accept_hint_off", "command_completion_mode", "command_tab_cycle",
+		"terminal_password_hint",
 	}}
 	connectionDefaults = settingsDefaults{fields: []string{
-		"connection_timeout_seconds", "default_ssh_port", "default_ssh_username", "connection_keepalive_seconds", "connection_keepalive_off",
+		"connection_timeout_seconds", "default_ssh_port", "default_ssh_username", "default_ssh_prompt_username", "connection_keepalive_seconds", "connection_keepalive_off",
+		"default_ssh_forward_x11", "default_ssh_agent_forward", "default_ssh_share_tabs", "default_ssh_no_history", "default_ssh_auto_record",
+		"default_ssh_idle_seconds",
+		"ssh_save_password_by_default", "ssh_accept_new_host_keys",
 		"connection_reconnect", "close_on_end", "restore_connect", "share_connections", "startup_local", "startup_shell",
 		"startup_hosts", "startup_disabled", "startup_reuse", "ssh_agent", "ssh_agent_path", "network_proxy",
-		"ssh_browser", "connection_debug_log",
+		"ssh_browser", "connection_debug_log", "monitor_panel_auto_open",
+		"x11_server", "x11_remote_access", "x11_display", "x11_allowed_hosts",
 	}}
 	filesDefaults = settingsDefaults{fields: []string{
 		"sftp_parallel", "sftp_keep_times", "sftp_follow", "sftp_terminal_follow", "sftp_path_input",
-		"sftp_panel_auto_open", "sftp_clear_uploads", "sftp_transfer_auto_open_off", "sftp_directory_tree",
-		"sftp_default_sort",
+		"sftp_panel_auto_open", "sftp_clear_uploads", "sftp_transfer_auto_open_off", "sftp_pinned_tab", "sftp_directory_tree",
+		"sftp_default_sort", "sftp_local_double_click",
 		"sftp_window_order", "sftp_open_mode", "file_preview_mb", "sftp_columns", "sftp_download_directory",
-		"terminal_receive_quiet", "sz_overwrite", "sftp_download_by_host_date",
+		"terminal_receive_quiet", "sz_overwrite", "sftp_drop_rz_off", "sftp_download_by_host_date",
 		"default_editor", "custom_editor_path",
 	}}
 )
 
-// settingsDefaultsFor is what a category's Restore defaults resets; the other
-// categories have no such button.
-func settingsDefaultsFor(category settingsCategory) (*settingsDefaults, bool) {
+// settingsDefaultsFor is what a category's Restore defaults resets, on the
+// sub-page shown for a category that has them; the other categories have no
+// such button.
+func settingsDefaultsFor(category settingsCategory, tab settingsTab) (*settingsDefaults, bool) {
 	switch category {
 	case settingsGeneral:
 		return &generalDefaults, true
 	case settingsAppearance:
 		return &appearanceDefaults, true
 	case settingsTerminal:
-		return &terminalDefaults, true
+		switch tab {
+		case settingsTabTerminalInput:
+			return &terminalInputDefaults, true
+		case settingsTabTerminalBehavior:
+			return &terminalBehaviorDefaults, true
+		case settingsTabTerminalAssist:
+			return &terminalAssistDefaults, true
+		}
+		return &terminalDisplayDefaults, true
 	case settingsConnection:
 		return &connectionDefaults, true
 	case settingsFiles:
@@ -133,15 +159,20 @@ func (defaults *settingsDefaults) apply(saved, pristine *savedState) {
 // confirmRestoreSettingsDefaults asks before the shown page's options are
 // replaced: they are many, and a choice made over a long time is not coming back.
 func (state *State) confirmRestoreSettingsDefaults() {
-	category := state.settingsCategory
-	if _, ok := settingsDefaultsFor(category); !ok {
+	category, tab := state.settingsCategory, state.settingsSubTab()
+	if _, ok := settingsDefaultsFor(category, tab); !ok {
 		return
 	}
 	m := state.messages
+	// A page of sub-pages resets the one shown, and says which.
+	body := m.SettingsRestoreDefaultsBody
+	if tab != settingsTabNone {
+		body = fmt.Sprintf(m.SettingsRestoreDefaultsTabBody, state.settingsTabLabel(tab))
+	}
 	state.openForm(formDialog{
-		title: m.SettingsRestoreDefaultsTitle, description: m.SettingsRestoreDefaultsBody, submit: m.SettingsRestoreDefaults,
+		title: m.SettingsRestoreDefaultsTitle, description: body, submit: m.SettingsRestoreDefaults,
 		run: func(state *State, _ *formDialog) string {
-			state.restoreSettingsDefaults(category)
+			state.restoreSettingsDefaults(category, tab)
 			return ""
 		},
 	})
@@ -150,8 +181,8 @@ func (state *State) confirmRestoreSettingsDefaults() {
 // restoreSettingsDefaults replaces the category's options with the defaults and
 // applies them as a settings reload would, then saves. Everything else in the
 // state goes through unchanged.
-func (state *State) restoreSettingsDefaults(category settingsCategory) {
-	defaults, ok := settingsDefaultsFor(category)
+func (state *State) restoreSettingsDefaults(category settingsCategory, tab settingsTab) {
+	defaults, ok := settingsDefaultsFor(category, tab)
 	if !ok {
 		return
 	}
@@ -180,10 +211,18 @@ func (state *State) restoreSettingsDefaults(category settingsCategory) {
 	case settingsTerminal:
 		state.applyTerminalPadding()
 		state.applyTerminalGutter()
+		if tab == settingsTabTerminalBehavior {
+			// The number keys are a shortcut, kept with the others; the row that
+			// chooses them is on this page, so its reset brings their default
+			// back too, unless another action now holds that chord.
+			state.setTabNumberModifier(hitSettingsTabNumbersPrimary)
+		}
 	case settingsConnection:
 		state.applyReconnectPolicy()
 	case settingsFiles:
 		state.applySFTPSettings()
+		state.chrome.geometry.valid = false
+		state.leaveHiddenPinnedSFTPTab()
 		state.invalidateSFTPWindows()
 	}
 	state.save()

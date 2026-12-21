@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"motty/internal/desktop/rdp"
 )
 
 // errBadTarget means the typed text does not name something to connect to.
@@ -13,9 +15,10 @@ var errBadTarget = errors.New("not a connection target")
 
 // target is a destination read from what the user typed.
 type target struct {
-	user string
-	host string
-	port uint16 // defaultPort when none was given
+	user         string
+	host         string
+	port         uint16 // defaultPort when none was given
+	explicitPort bool   // true when the input named a port explicitly
 }
 
 // parseTarget reads a connection target the way people write one:
@@ -141,6 +144,7 @@ func parseTargetFields(fields []string, urlForm bool, portDefault uint16) (targe
 			return target{}, "", errBadTarget
 		}
 		result.port = uint16(value)
+		result.explicitPort = true
 	}
 	if len(password) > 4096 {
 		return target{}, "", errBadTarget
@@ -236,6 +240,9 @@ func validHost(host string) bool {
 type connection struct {
 	target
 	protocol hostProtocol
+	// terminal carries an SSH target over mosh or Eternal Terminal when the
+	// host page's connection type selected one.
+	terminal hostTerminal
 	// password is a link's userinfo password. It answers that link's
 	// connection once and is never written to a saved host or a record.
 	password string
@@ -248,6 +255,10 @@ type connection struct {
 	// viaSSH is set by the rdp+ssh:// and vnc+ssh:// forms: the desktop is
 	// reached through an SSH connection, as the host form's switch does.
 	viaSSH bool
+	// alternateShell is the program an RDP link asks the server to start
+	// instead of its default desktop shell (the shell query parameter). It is
+	// one-time like the link's password and never written to a saved host.
+	alternateShell string
 	// explicitProtocol says the text named the protocol (ssh://, sftp://, the
 	// ssh command, telnet, or a desktop scheme). A target typed without one
 	// may name a saved host of another protocol at the same endpoint.
@@ -256,6 +267,11 @@ type connection struct {
 	// JumpServer jms:// terminal link) to its interactive shell without sending
 	// background exec channels.
 	interactiveOnly bool
+	// quickConnect marks a target started from the host search box or the
+	// new-tab picker. When it names no account, a temporary session uses the
+	// saved quick-connect account or the protocol's default login (see
+	// State.quickConnectAccount).
+	quickConnect bool
 }
 
 // targetNamesHost reports whether a typed target names this saved host: the same
@@ -312,6 +328,10 @@ func parseConnection(input string) (connection, error) {
 		}
 	case len(fields) > 0 && fields[0] == "telnet":
 		return connection{}, errBadTarget // the word alone, or with too many arguments
+	case len(fields) == 1 && hasScheme(fields[0], "spice+ssh://"):
+		return parseDesktopTarget(fields[0][len("spice+ssh://"):], protocolSPICE, true)
+	case len(fields) == 1 && hasScheme(fields[0], "spice://"):
+		return parseDesktopTarget(fields[0][len("spice://"):], protocolSPICE, false)
 	case len(fields) == 1 && hasScheme(fields[0], "rdp+ssh://"):
 		return parseDesktopTarget(fields[0][len("rdp+ssh://"):], protocolRDP, true)
 	case len(fields) == 1 && hasScheme(fields[0], "vnc+ssh://"):
@@ -335,19 +355,45 @@ func parseConnection(input string) (connection, error) {
 			return connection{}, errBadTarget
 		}
 		result.port = uint16(value)
+		result.explicitPort = true
 	}
 	return result, nil
 }
 
+// looksLikeConnectionTarget reports whether rawQuery resembles a network
+// endpoint (an explicit protocol, dot, colon, or @), so plain search words
+// like "bash" do not append quick-connect rows while existing matches show.
+func looksLikeConnectionTarget(rawQuery string, parsed connection) bool {
+	return parsed.explicitProtocol || strings.ContainsAny(rawQuery, ".:@")
+}
+
 // parseDesktopTarget reads the payload of a remote desktop link, whose scheme
-// named the protocol and whose port defaults to that protocol's own.
+// named the protocol and whose port defaults to that protocol's own. An RDP
+// link may carry ?shell=... (URL-encoded): the program the server starts
+// instead of its default desktop shell, which bastion hosts use to pass
+// one-time single sign-on credentials. Any other query parameter is refused.
 func parseDesktopTarget(payload string, protocol hostProtocol, viaSSH bool) (connection, error) {
-	parsed, password, err := parseTargetFields([]string{strings.TrimSuffix(payload, "/")}, true, Host{Protocol: protocol}.defaultPort())
+	address, query, hasQuery := strings.Cut(payload, "?")
+	parsed, password, err := parseTargetFields([]string{strings.TrimSuffix(address, "/")}, true, Host{Protocol: protocol}.defaultPort())
 	if err != nil {
 		return connection{}, err
 	}
-	return connection{
+	result := connection{
 		target: parsed, protocol: protocol, password: password,
 		viaSSH: viaSSH, explicitProtocol: true,
-	}, nil
+	}
+	if !hasQuery {
+		return result, nil
+	}
+	values, err := url.ParseQuery(query)
+	if err != nil {
+		return connection{}, errBadTarget
+	}
+	for key, value := range values {
+		if key != "shell" || protocol != protocolRDP || len(value) != 1 || value[0] == "" || !rdp.ValidAlternateShell(value[0]) {
+			return connection{}, errBadTarget
+		}
+		result.alternateShell = value[0]
+	}
+	return result, nil
 }

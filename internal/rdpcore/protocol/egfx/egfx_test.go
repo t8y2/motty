@@ -639,10 +639,11 @@ func TestSendCapsAdvertiseAVCEnabled(t *testing.T) {
 		}
 		off += 12
 	}
-	// v8.1: should have FlagAVC420Enabled
+	// v8.1: should have FlagAVC420Enabled with the SMALL_CACHE it must be
+	// combined with (MS-RDPEGFX 2.2.3.2)
 	flags81 := binary.LittleEndian.Uint32(sent[off+8:])
-	if flags81 != FlagAVC420Enabled {
-		t.Fatalf("v8.1 flags = 0x%08X, want 0x%08X (AVC420_ENABLED)", flags81, FlagAVC420Enabled)
+	if flags81 != FlagAVC420Enabled|FlagSmallCache {
+		t.Fatalf("v8.1 flags = 0x%08X, want 0x%08X (AVC420_ENABLED|SMALL_CACHE)", flags81, FlagAVC420Enabled|FlagSmallCache)
 	}
 	off += 12
 	// v8.0: flags=0
@@ -652,12 +653,52 @@ func TestSendCapsAdvertiseAVCEnabled(t *testing.T) {
 	}
 }
 
+// The confirmed capability set says how large the server may keep its bitmap
+// cache (MS-RDPEGFX 2.2.3.1): SMALL_CACHE and THINCLIENT constrain it to
+// 16 MB, anything else leaves it at 100 MB. The client's own ceiling follows
+// the declaration, so what the server may send is what the client holds.
+func TestCapsConfirmSetsTheCacheCeiling(t *testing.T) {
+	cases := []struct {
+		name  string
+		flags uint32
+		want  int
+	}{
+		{"no cache flag", 0, maxCacheBytes},
+		{"small cache", FlagSmallCache, maxSmallCacheBytes},
+		{"thin client", FlagThinsClient, maxSmallCacheBytes},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewHandler(func([]byte) error { return nil }, slog.New(slog.DiscardHandler))
+			defer h.Close()
+			confirm := make([]byte, 12)
+			binary.LittleEndian.PutUint32(confirm[0:4], CapVersion81)
+			binary.LittleEndian.PutUint32(confirm[4:8], 4)
+			binary.LittleEndian.PutUint32(confirm[8:12], tc.flags)
+			h.handleCapsConfirm(confirm)
+			if h.cacheLimit != tc.want {
+				t.Fatalf("cache limit = %d, want %d", h.cacheLimit, tc.want)
+			}
+			if !h.fitsCacheBytes(tc.want) {
+				t.Fatalf("the cache does not admit its ceiling of %d bytes", tc.want)
+			}
+			if h.fitsCacheBytes(tc.want + 1) {
+				t.Fatalf("the cache admits more than its ceiling of %d bytes", tc.want)
+			}
+		})
+	}
+}
+
 // The built-in H.264 decoder only decodes AVC420 and drops AVC444/AVC444v2.
 // Advertising any v10.x capability set without CapsFlagAVCDisabled tells a
 // conforming MS-RDPEGFX server that AVC444/AVC444v2 is supported, causing
 // servers that prioritize AVC444 to stream frames the client drops (black
 // screen). When H264DecoderFactory is installed, SendCapsAdvertise must offer
 // only v8.1 (with FlagAVC420Enabled) and v8.0.
+//
+// MS-RDPEGFX 2.2.3.2 asks for SMALL_CACHE or THINCLIENT next to
+// AVC420_ENABLED; a Windows server that sees AVC420_ENABLED alone confirms
+// v8.0 instead of v8.1.
 func TestSendCapsAdvertiseBuiltInH264AdvertisesAVC420Only(t *testing.T) {
 	var sent []byte
 	h := NewHandler(func(data []byte) error {
@@ -678,7 +719,7 @@ func TestSendCapsAdvertiseBuiltInH264AdvertisesAVC420Only(t *testing.T) {
 		ver   uint32
 		flags uint32
 	}{
-		{CapVersion81, FlagAVC420Enabled},
+		{CapVersion81, FlagAVC420Enabled | FlagSmallCache},
 		{CapVersion8, 0},
 	}
 	wantLen := 8 + 2 + len(wantCaps)*12

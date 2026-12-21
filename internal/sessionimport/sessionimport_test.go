@@ -191,6 +191,45 @@ func TestXshellFolderRecursesAndKeepsGroups(t *testing.T) {
 	}
 }
 
+// Xshell keeps a session's description in [CONNECTION] Description, with line
+// breaks and backslashes escaped inside the value. The fixed label in
+// [SessionInfo] or [Information] is not the session's notes.
+func TestXshellDescriptionBecomesNotesWithLineBreaks(t *testing.T) {
+	root := t.TempDir()
+	for name, body := range map[string]string{
+		"ssh.xsh": "[SessionInfo]\r\nVersion=7.1\r\nDescription=Xshell session file\r\n" +
+			"[Information]\r\nDescription=Xshell Session Profile\r\n" +
+			"[CONNECTION]\r\nHost=10.0.0.1\r\nPort=22\r\nProtocol=SSH\r\n" +
+			`Description=登录账号：root\r\n登录密码：p@ss\nC:\\Users\\admin\q` + "\r\n",
+		"rdp.xsh": "[SessionInfo]\r\nDescription=Xshell session file\r\n" +
+			"[CONNECTION]\r\nHost=10.0.0.2\r\nProtocol=RDP\r\nDescription=第一行\\n第二行\r\n",
+		"telnet.xsh": "[SessionInfo]\r\nDescription=Xshell session file\r\n" +
+			"[CONNECTION]\r\nHost=10.0.0.3\r\nProtocol=TELNET\r\nDescription=one\\r\\ntwo\r\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), utf16le(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := ParseXshell(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]Entry{}
+	for _, entry := range result.Entries {
+		byName[entry.Name] = entry
+	}
+	want := map[string]string{
+		"ssh":    "登录账号：root\n登录密码：p@ss\nC:\\Users\\admin\\q",
+		"rdp":    "第一行\n第二行",
+		"telnet": "one\ntwo",
+	}
+	for name, notes := range want {
+		if got := byName[name].Notes; got != notes {
+			t.Errorf("%s notes = %q, want %q", name, got, notes)
+		}
+	}
+}
+
 // An RDP session saved in an Xshell Sessions folder is a host Motty can open,
 // so it must come through the folder import like an SSH or Telnet one instead of
 // being counted as skipped. Its saved port is kept, and a session that names
@@ -664,13 +703,14 @@ func FuzzParsers(f *testing.F) {
 	f.Add(utf16le(xshellSession))
 	f.Add([]byte(`[{"session.label":"a","session.target":"h","session.port":22,"session.protocol":"SSH"}]`))
 	f.Add([]byte(`{"bookmarks":[{"id":"a","title":"t","host":"h","port":22,"type":"telnet"}],"bookmarkGroups":[{"id":"g","title":"G","bookmarkIds":["a"],"bookmarkGroupIds":["g"]}]}`))
+	f.Add([]byte(`<Connections ConfVersion="2.6"><Node Name="g" Type="Container"><Node Name="a" Type="Connection" Hostname="h" Protocol="SSH2" SSHOptions="-i &quot;C:\k.ppk&quot;" /></Node></Connections>`))
 	dir := f.TempDir()
 	f.Fuzz(func(t *testing.T, data []byte) {
 		path := filepath.Join(dir, "fuzz.in")
 		if err := os.WriteFile(path, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		for _, client := range []Client{PuTTY, Xshell, MobaXterm, WindTerm, Electerm} {
+		for _, client := range []Client{PuTTY, Xshell, MobaXterm, WindTerm, Electerm, MRemoteNG} {
 			result, _ := Parse(client, []string{path})
 			for _, entry := range result.Entries {
 				if entry.Host == "" || entry.Port < 0 || entry.Port > 65535 || strings.ContainsAny(entry.Name+entry.Host, "\x00\x1b\n") {

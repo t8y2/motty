@@ -170,7 +170,7 @@ func (state *State) typeQuickCommand(session *Session, index int, run bool) bool
 		if !state.clearPromptLine(session) {
 			return false
 		}
-		return state.startPasteQueue(session, splitPasteLines(command), true, pasteLineGap)
+		return state.startPasteQueue(session, splitPasteLines(command), pasteOptions{submitLast: true, gap: pasteLineGap})
 	}
 	if multiline && !session.term.screen.Modes().BracketedPaste {
 		if !state.clearPromptLine(session) {

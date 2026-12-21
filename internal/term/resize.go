@@ -58,27 +58,42 @@ func (t *Terminal) reflowMain() {
 	if prompt {
 		limit = split
 	}
-	if !t.mainNeedsReflow(limit) && (t.onAlt || t.cx < t.cols) && (!s.saved.valid || s.saved.x < t.cols) {
+	if !t.mainNeedsReflow(limit) && (!t.onAlt && t.cx < t.cols || t.onAlt && t.altMainX < t.cols) && (!s.saved.valid || s.saved.x < t.cols) {
 		return
 	}
 	rows := len(s.lines)
 	anchors := [3]reflowAnchor{{index: t.histCount}, {moved: true}, {moved: true}}
 	top := &anchors[0]
 	var cursor, saved *reflowAnchor
+	cursor = &anchors[1]
+	followY := t.cy
 	if !t.onAlt {
-		cursor = &anchors[1]
 		*cursor = reflowAnchor{index: t.histCount + t.cy, col: t.cx, cursor: true}
+	} else {
+		followY = clampInt(t.altMainY, 0, len(s.lines)-1)
+		*cursor = reflowAnchor{
+			index:  t.histCount + followY,
+			col:    t.altMainX,
+			cursor: true,
+		}
 	}
 	if s.saved.valid {
-		// A saved cursor keeps the row it was set on and is clamped when it is
-		// restored, so a screen that has since shrunk can leave its row past
-		// the buffer. The anchor below is a buffer index, so clamp it the way
-		// restoreCursor will.
-		saved = &anchors[2]
-		*saved = reflowAnchor{
-			index:  t.histCount + min(s.saved.y, len(s.lines)-1),
-			col:    min(s.saved.x, t.cols-1),
-			cursor: true,
+		if s.saved.y < len(s.lines) {
+			// A saved cursor may sit in history (negative y after a vertical shrink)
+			// or on screen; clamp its buffer index into the retained main buffer so
+			// it follows its row through the reflow without clamping its old column
+			// before rewrapping.
+			saved = &anchors[2]
+			*saved = reflowAnchor{
+				index:  clampInt(t.histCount+s.saved.y, 0, total-1),
+				col:    s.saved.x,
+				cursor: true,
+			}
+		} else {
+			// A saved cursor below the shrunken screen has no retained row to
+			// follow; keep its row past the bottom so growing back restores it
+			// below existing output rather than clamping onto rows-1.
+			s.saved.x = min(s.saved.x, t.cols-1)
 		}
 	}
 
@@ -102,7 +117,7 @@ func (t *Terminal) reflowMain() {
 					a.index, a.col, a.moved = len(r.lines), min(a.col, t.cols-1), true
 				}
 			}
-			l.wrapped = false
+			l.wrapped, l.reflowed = false, false
 			r.lines = append(r.lines, l)
 		} else {
 			t.rewrap(first, last, &anchors)
@@ -126,12 +141,10 @@ func (t *Terminal) reflowMain() {
 
 	// The screen keeps its top line, unless that would push the cursor off the
 	// bottom or the cursor was on the bottom row, which stays where it is. Under
-	// the alternate screen the cursor to come back to is the saved one.
+	// the alternate screen the cursor to follow is the main cursor captured at
+	// enterAlt.
 	start := top.index
-	follow, followY := cursor, t.cy
-	if follow == nil {
-		follow, followY = saved, min(s.saved.y, len(s.lines)-1)
-	}
+	follow := cursor
 	if follow != nil && follow.moved && (followY == rows-1 || follow.index-start >= rows) {
 		start = follow.index - (rows - 1)
 	}
@@ -157,11 +170,13 @@ func (t *Terminal) reflowMain() {
 	t.refillHistory(r.lines[:start])
 	clear(r.lines)
 
-	if cursor != nil {
+	if !t.onAlt {
 		t.cy, t.cx = clampInt(cursor.index-start, 0, rows-1), cursor.col
+	} else {
+		t.altMainY, t.altMainX = clampInt(cursor.index-start, 0, rows-1), cursor.col
 	}
 	if saved != nil {
-		s.saved.y, s.saved.x = clampInt(saved.index-start, 0, rows-1), saved.col
+		s.saved.y, s.saved.x = max(saved.index-start, -t.histCount), saved.col
 	}
 	if prompt {
 		row := clampInt(prefix-start, 0, rows-1)
@@ -230,6 +245,60 @@ func (t *Terminal) clearStalePrompt() {
 	t.dropPromptRows()
 }
 
+// notePrintableWrite classifies the first printable text of a Write while a
+// resize is waiting for the shell's prompt repaint. The repaint starts by
+// returning to the prompt's first cell, so text that starts anywhere else is
+// ordinary output and cancels the wait.
+func (t *Terminal) notePrintableWrite() {
+	if !t.promptRedrawTracking {
+		return
+	}
+	t.promptRedrawPrinted = true
+	if !t.promptRedraw || t.promptRedrawWrite {
+		return
+	}
+	row := int(t.promptLine) - 1 - int(t.scrolled)
+	start := t.promptStart
+	if t.promptCol > start && t.cols >= 2 {
+		start = min(start, t.cols-2)
+	}
+	if row < 0 || row >= len(t.main.lines) || t.cy != row || t.pend || t.cx > start {
+		t.promptRedraw = false
+		t.promptRedrawTracking = false
+		return
+	}
+	t.promptRedrawWrite = true
+}
+
+// finishPromptRedraw decides whether the Write that just finished was the
+// shell's repaint of a resized prompt. Control-only Writes before the text are
+// part of that repaint; a later OSC 133 B tail is kept across the boundary.
+func (t *Terminal) finishPromptRedraw(tail bool) {
+	t.promptRedrawTracking = false
+	switch {
+	case t.promptRedrawCommand:
+		t.promptRedraw, t.promptRedrawTail = false, false
+	case t.promptRedraw:
+		switch {
+		case t.promptRedrawWrite || t.promptRedrawReady:
+			t.promptRedrawn = true
+			t.promptRedraw = false
+			t.promptRedrawTail = !t.promptRedrawReady
+		case !t.promptRedrawPrinted:
+			t.promptRedrawn = true
+		default:
+			t.promptRedraw = false
+		}
+	case tail:
+		if t.promptRedrawReady {
+			t.promptRedrawn = true
+		} else if !t.promptRedrawPrinted {
+			t.promptRedrawn = true
+			t.promptRedrawTail = true
+		}
+	}
+}
+
 // capturePromptRows keeps the rows from the prompt at row as the shell drew
 // them and puts display copies in their place. A resize then rebuilds those
 // copies at the new width from the saved rows, so a drag that narrows and
@@ -279,7 +348,7 @@ func (t *Terminal) paintPromptLine(dst, src *line) {
 		links := append([]uint32(nil), (*src.hyperlinks)[:min(cols, len(*src.hyperlinks))]...)
 		dst.hyperlinks = &links
 	}
-	dst.wrapped = src.wrapped
+	dst.wrapped, dst.reflowed = src.wrapped, src.reflowed
 	// The copy holds the prompt the saved row drew, so it carries the saved
 	// row's time: a resize is not new output, and the gutter must not show the
 	// moment of the resize as the moment the prompt appeared.
@@ -419,6 +488,7 @@ func (t *Terminal) rewrap(first, last int, anchors *[3]reflowAnchor) {
 			}
 		}
 		l.wrapped = k < len(r.ends)-1
+		l.reflowed = l.wrapped
 		for i := range anchors {
 			if a := &anchors[i]; a.inRun && !a.moved && (a.offset < to || k == len(r.ends)-1) {
 				a.index, a.col, a.moved = len(r.lines), min(max(a.offset-from, 0), t.cols-1), true

@@ -18,7 +18,7 @@ const (
 	MaxPageEntries     = 1000
 )
 
-const hostSessionProperty = `"session":{"type":"string","maxLength":256,"description":"Authorized host id from list_sessions; optional when only one host is available."}`
+const hostSessionProperty = `"session":{"type":"string","maxLength":256,"description":"Authorized host id from list_hosts; optional when only one host is available."}`
 const remotePathProperty = `"path":{"type":"string","minLength":1,"maxLength":4096,"description":"Remote file or directory path."}`
 
 var hostFileSpecs = []Spec{

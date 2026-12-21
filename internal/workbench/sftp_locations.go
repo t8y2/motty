@@ -6,20 +6,22 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/sshconn"
 )
 
+// sftpPlacesMenuWidth is the widest the favorites and places menu grows. A
+// favorite that keeps both folders describes both, and a menu as wide as two
+// long paths would cover the panes it jumps between.
+const sftpPlacesMenuWidth = float32(480)
+
 var (
-	hitSFTPLocalPlaces      = tree.ID(sftpHits, "local-places")
-	hitSFTPLocalStar        = tree.ID(sftpHits, "local-favorite")
-	sftpLocalFavorites      = tree.Sub(sftpHits, tree.Name("local-favorites"))
-	sftpLocalFavoriteRemove = tree.Sub(sftpHits, tree.Name("local-favorite-remove"))
-	sftpLocalPlaces         = tree.Sub(sftpHits, tree.Name("local-places-list"))
-	hitSFTPPlacesBar        = tree.ID(sftpHits, "places-scroll")
+	hitSFTPLocalPlaces = tree.ID(sftpHits, "local-places")
+	hitSFTPLocalStar   = tree.ID(sftpHits, "local-favorite")
+	sftpLocalPlaces    = tree.Sub(sftpHits, tree.Name("local-places-list"))
+	hitSFTPPlacesBar   = tree.ID(sftpHits, "places-scroll")
 )
 
 type sftpLocalPlaceKind uint8
@@ -49,30 +51,100 @@ type sftpPlaceMenu struct {
 }
 
 // A sidebar and a detached window share navigation shortcuts and favorites.
-// The view owns the popup; a temporary painter never owns asynchronous work.
+// The view owns the popup and the favorite editor; a temporary painter never
+// owns asynchronous work.
 type sftpPlaceBrowser struct {
 	owner   *State
 	session *Session
 	view    *sftpView
 }
 
-func (w *sftpWindow) placeBrowser() sftpPlaceBrowser {
-	return sftpPlaceBrowser{owner: w.owner, session: &w.session, view: w.view}
+func (w *sftpWindow) placeBrowserForTab(tab *sftpPaneTab) sftpPlaceBrowser {
+	if tab == nil {
+		return sftpPlaceBrowser{owner: w.owner}
+	}
+	return sftpPlaceBrowser{owner: w.owner, session: &tab.session, view: tab.view}
 }
 
-func (w *sftpWindow) directoryFavorites() []sftpBookmark {
-	return w.placeBrowser().directoryFavorites()
+func (w *sftpWindow) directoryFavoriteOnSide(side int) bool {
+	tab := w.visibleTabOn(side)
+	if tab == nil {
+		return false
+	}
+	return w.placeBrowserForTab(tab).directoryFavorite(tab.isLocal())
 }
-func (w *sftpWindow) directoryFavorite(local bool) bool {
-	return w.placeBrowser().directoryFavorite(local)
+func (w *sftpWindow) editFolderFavoriteOnSide(side int) {
+	tab := w.visibleTabOn(side)
+	if tab == nil {
+		return
+	}
+	w.placeBrowserForTab(tab).editFolderFavorite(tab.isLocal())
 }
-func (w *sftpWindow) toggleDirectoryFavorite(local bool) {
-	w.placeBrowser().toggleDirectoryFavorite(local)
+func (w *sftpWindow) openDirectoryPlacesOnSide(side int) {
+	tab := w.visibleTabOn(side)
+	if tab == nil {
+		return
+	}
+	w.setActiveSide(side)
+	w.placeBrowserForTab(tab).openDirectoryPlaces(tab.isLocal())
 }
-func (w *sftpWindow) openDirectoryPlaces(local bool) { w.placeBrowser().openDirectoryPlaces(local) }
-func (w *sftpWindow) clickDirectoryPlace(id gfx.ID)  { w.placeBrowser().clickDirectoryPlace(id) }
+func (w *sftpWindow) clickDirectoryPlaceForTab(tab *sftpPaneTab, id gfx.ID) {
+	if tab == nil {
+		return
+	}
+	w.placeBrowserForTab(tab).clickDirectoryPlace(id)
+}
+
+// sftpFavorite is one row of a side's favorites: a folder of this computer
+// kept on its own, or a favorite the connection keeps.
+type sftpFavorite struct {
+	localOnly string       // this computer's folder, kept for no connection
+	bookmark  sftpBookmark // a favorite of the connection
+}
+
+// paired reports whether opening the favorite moves both panes.
+func (f sftpFavorite) paired() bool { return f.bookmark.path != "" && f.bookmark.local != "" }
+
+// folder is the favorite's folder on a side, this computer's or the server's.
+func (f sftpFavorite) folder(local bool) string {
+	if !local {
+		return f.bookmark.path
+	}
+	if f.localOnly != "" {
+		return f.localOnly
+	}
+	return f.bookmark.local
+}
+
+func (w sftpPlaceBrowser) counterpartTab() *sftpPaneTab {
+	if w.view == nil || w.view.detached == nil || w.view.paneTab == nil {
+		return nil
+	}
+	side, ok := w.view.detached.sideOfTab(w.view.paneTab)
+	if !ok {
+		return nil
+	}
+	return w.view.detached.visibleTabOn(1 - side)
+}
+
+func (w sftpPlaceBrowser) remoteSession() *Session {
+	if w.view != nil && w.view.paneTab != nil && w.view.paneTab.isLocal() {
+		if other := w.counterpartTab(); other != nil && !other.isLocal() {
+			return &other.session
+		}
+	}
+	return w.session
+}
 
 func (w sftpPlaceBrowser) folder(local bool) *sftpFolder {
+	if w.view != nil && w.view.paneTab != nil {
+		if w.view.paneTab.isLocal() == local {
+			return w.view.paneTab.folder()
+		}
+		if other := w.counterpartTab(); other != nil && other.isLocal() == local {
+			return other.folder()
+		}
+	}
 	if local {
 		return &w.view.lfolder
 	}
@@ -80,16 +152,32 @@ func (w sftpPlaceBrowser) folder(local bool) *sftpFolder {
 }
 
 func (w sftpPlaceBrowser) localBusy() bool {
-	return w.view.detached != nil && w.view.detached.pendingLocal != ""
+	if w.view != nil && w.view.paneTab != nil {
+		if w.view.paneTab.isLocal() {
+			return w.view.paneTab.pendingLocal != ""
+		}
+		if other := w.counterpartTab(); other != nil && other.isLocal() {
+			return other.pendingLocal != ""
+		}
+	}
+	return false
 }
 func (w sftpPlaceBrowser) navigationBusy() bool {
-	if w.view.detached != nil {
-		return w.view.detached.navigationBusy()
+	if w.view != nil && w.view.detached != nil && w.view.paneTab != nil {
+		if side, ok := w.view.detached.sideOfTab(w.view.paneTab); ok {
+			return w.view.detached.sideNavigationBusy(side)
+		}
 	}
 	return !w.view.local && w.view.busy
 }
 func (w sftpPlaceBrowser) connected() bool {
-	return w.session.hasServer() && w.view.worker != nil && w.session.phase == sshconn.PhaseConnected
+	if w.view != nil && w.view.paneTab != nil && w.view.paneTab.isLocal() {
+		if other := w.counterpartTab(); other != nil && !other.isLocal() {
+			return other.connected() && other.view != nil && other.view.worker != nil
+		}
+		return false
+	}
+	return w.session != nil && !w.session.isLocal() && w.session.canBrowseFiles() && w.view.worker != nil && w.session.phase == sshconn.PhaseConnected
 }
 func (w sftpPlaceBrowser) cancelDrag() {
 	if w.view.detached != nil {
@@ -100,22 +188,12 @@ func (w sftpPlaceBrowser) cancelDrag() {
 func (w sftpPlaceBrowser) closeHeaderMenu() {
 	w.view.headerMenuOpen, w.view.lfolder.headerMenuOpen = false, false
 }
-func (w sftpPlaceBrowser) noticeLimit() {
-	m := w.owner.messages.SFTPWindow
-	w.owner.fileOpenNotice(w.view.detached, m.DirectoryFavorites, m.FavoriteLimit, components.ToastError)
-}
-func (w sftpPlaceBrowser) removeWindowBookmark(bookmark sftpBookmark) {
-	if index := slices.Index(w.owner.sftpBookmarks, bookmark); index >= 0 {
-		w.owner.sftpBookmarks = slices.Delete(w.owner.sftpBookmarks, index, index+1)
-		w.owner.save()
-	}
-}
 func (w sftpPlaceBrowser) navigate(local bool, directory string) {
-	if w.view.detached != nil {
-		w.view.detached.navigate(local, directory)
+	if w.view.detached != nil && w.view.paneTab != nil {
+		w.view.detached.navigateTab(w.view.paneTab, directory)
 		return
 	}
-	if w.navigationBusy() || w.view.dialog != sftpDialogNone {
+	if w.navigationBusy() || w.view.dialogOpen() {
 		return
 	}
 	w.view.local = local
@@ -124,14 +202,19 @@ func (w sftpPlaceBrowser) navigate(local bool, directory string) {
 	w.owner.navigateSFTPPath(w.view, directory)
 }
 
+// sameLocalFolder reports whether two paths name the same folder on this
+// computer: the same cleaned spelling, or the same ignoring case on Windows.
+func sameLocalFolder(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
 func localFavoriteIndex(favorites []string, directory string) int {
 	directory = filepath.Clean(directory)
-	return slices.IndexFunc(favorites, func(other string) bool {
-		if runtime.GOOS == "windows" {
-			return strings.EqualFold(filepath.Clean(other), directory)
-		}
-		return filepath.Clean(other) == directory
-	})
+	return slices.IndexFunc(favorites, func(other string) bool { return sameLocalFolder(other, directory) })
 }
 
 func (state *State) restoreSFTPLocalFavorites(favorites []string) {
@@ -147,113 +230,183 @@ func (state *State) restoreSFTPLocalFavorites(favorites []string) {
 	}
 }
 
-// Directory favorites are independent of named, paired location profiles.
-func (w sftpPlaceBrowser) directoryFavorites() []sftpBookmark {
-	var result []sftpBookmark
-	for _, bookmark := range w.owner.sftpBookmarks {
-		if bookmark.host == w.session.host.CatalogID && !bookmark.shared && bookmark.local == "" && bookmark.name == "" {
-			result = append(result, bookmark)
-		}
+// offersConnectionFavorites reports whether a view lists the favorites its
+// connection keeps at all. A local terminal's panel has no connection, so it
+// offers this computer's own folders alone.
+func (w sftpPlaceBrowser) offersConnectionFavorites() bool {
+	if !w.view.localOnly {
+		return true
 	}
-	return result
-}
-
-func (w sftpPlaceBrowser) directoryFavorite(local bool) bool {
-	if local {
-		return localFavoriteIndex(w.owner.sftpLocalBookmarks, w.view.lfolder.path) >= 0
-	}
-	for _, bookmark := range w.owner.sftpBookmarks {
-		if bookmark.host == w.session.host.CatalogID && !bookmark.shared && bookmark.local == "" && bookmark.name == "" && bookmark.path == w.view.path {
-			return true
-		}
+	if other := w.counterpartTab(); other != nil && !other.isLocal() {
+		return true
 	}
 	return false
 }
 
-func (w sftpPlaceBrowser) toggleDirectoryFavorite(local bool) {
-	if w.folder(local).path == "" || local && w.localBusy() || !local && (w.view.busy || !w.connected() || w.session.host.CatalogID == "") {
+func (w sftpPlaceBrowser) favoriteOffered(bookmark sftpBookmark, local bool) bool {
+	session := w.remoteSession()
+	if session == nil || !bookmarkBelongsTo(bookmark, session) {
+		return false
+	}
+	return !local || bookmark.local != "" && filepath.IsAbs(bookmark.local)
+}
+
+// favorites is what a side's menu offers, in the order it was kept: the
+// favorites the connection keeps that name a folder on that side, then, on
+// this computer, the folders kept on their own. A folder a listed pair keeps
+// is not listed again on its own.
+func (w sftpPlaceBrowser) favorites(local bool) []sftpFavorite {
+	var favorites []sftpFavorite
+	if w.offersConnectionFavorites() {
+		for _, bookmark := range w.owner.sftpBookmarks {
+			if w.favoriteOffered(bookmark, local) {
+				favorites = append(favorites, sftpFavorite{bookmark: bookmark})
+			}
+		}
+	}
+	if local {
+		for _, directory := range w.owner.sftpLocalBookmarks {
+			if !slices.ContainsFunc(favorites, func(favorite sftpFavorite) bool {
+				return favorite.paired() && sameLocalFolder(favorite.bookmark.local, directory)
+			}) {
+				favorites = append(favorites, sftpFavorite{localOnly: directory})
+			}
+		}
+	}
+	return favorites
+}
+
+// folderFavorite is the favorite that keeps the folder a side shows. When
+// more than one does, the pair the panes are showing comes first, then any
+// pair, then a folder kept on its own. The star asks as the pane is declared,
+// so the search builds no list.
+func (w sftpPlaceBrowser) folderFavorite(local bool) (sftpFavorite, bool) {
+	directory, other := w.folder(local).path, w.folder(!local).path
+	var best sftpFavorite
+	bestRank, found := -1, false
+	consider := func(favorite sftpFavorite) {
+		folder := favorite.folder(local)
+		if local && !sameLocalFolder(folder, directory) || !local && folder != directory {
+			return
+		}
+		rank := 0
+		if favorite.paired() {
+			rank = 1
+			if counterpart := favorite.folder(!local); local && counterpart == other || !local && sameLocalFolder(counterpart, other) {
+				rank = 2
+			}
+		}
+		if rank > bestRank {
+			best, bestRank, found = favorite, rank, true
+		}
+	}
+	if w.offersConnectionFavorites() {
+		for _, bookmark := range w.owner.sftpBookmarks {
+			if w.favoriteOffered(bookmark, local) {
+				consider(sftpFavorite{bookmark: bookmark})
+			}
+		}
+	}
+	if local {
+		for _, directory := range w.owner.sftpLocalBookmarks {
+			consider(sftpFavorite{localOnly: directory})
+		}
+	}
+	return best, found
+}
+
+func (w sftpPlaceBrowser) directoryFavorite(local bool) bool {
+	_, ok := w.folderFavorite(local)
+	return ok
+}
+
+// removeFavorite forgets one favorite, wherever it is kept.
+func (w sftpPlaceBrowser) removeFavorite(favorite sftpFavorite) {
+	state := w.owner
+	if favorite.localOnly != "" {
+		if index := localFavoriteIndex(state.sftpLocalBookmarks, favorite.localOnly); index >= 0 {
+			state.sftpLocalBookmarks = slices.Delete(state.sftpLocalBookmarks, index, index+1)
+			state.save()
+		}
 		return
 	}
-	state := w.owner
-	if local {
-		if index := localFavoriteIndex(state.sftpLocalBookmarks, w.view.lfolder.path); index >= 0 {
-			state.sftpLocalBookmarks = slices.Delete(state.sftpLocalBookmarks, index, index+1)
-		} else if len(state.sftpLocalBookmarks) < maxBookmarksPerHost {
-			state.sftpLocalBookmarks = append(state.sftpLocalBookmarks, filepath.Clean(w.view.lfolder.path))
-		} else {
-			w.noticeLimit()
-			return
-		}
-	} else {
-		bookmark := sftpBookmark{host: w.session.host.CatalogID, path: w.view.path}
-		if index := slices.Index(state.sftpBookmarks, bookmark); index >= 0 {
-			state.sftpBookmarks = slices.Delete(state.sftpBookmarks, index, index+1)
-		} else if state.bookmarkScopeSize(bookmark.host, false) < maxBookmarksPerHost && len(state.sftpBookmarks) < maxBookmarks {
-			state.sftpBookmarks = append(state.sftpBookmarks, bookmark)
-		} else {
-			w.noticeLimit()
-			return
-		}
+	if index := slices.Index(state.sftpBookmarks, favorite.bookmark); index >= 0 {
+		state.sftpBookmarks = slices.Delete(state.sftpBookmarks, index, index+1)
+		state.save()
 	}
-	state.save()
-	if state.options.Invalidate != nil {
-		state.options.Invalidate()
+}
+
+// openFavorite goes to a favorite. A pair moves both panes of a connected
+// transfer window and restores its synchronized browsing; anywhere else the
+// docked panel, which shows one side at a time, a local terminal's panel, or
+// a window whose server is gone, it opens the folder of the side whose menu
+// offered it, as every favorite does there.
+func (w sftpPlaceBrowser) openFavorite(local bool, favorite sftpFavorite) {
+	if favorite.paired() && w.view.detached != nil && w.view.paneTab != nil && w.connected() {
+		w.view.detached.openPairedBookmarkForTab(w.view.paneTab, favorite.bookmark)
+		return
 	}
+	w.navigate(local, favorite.folder(local))
 }
 
 func (w sftpPlaceBrowser) openDirectoryPlaces(local bool) {
 	w.cancelDrag()
 	w.closeHeaderMenu()
 	if w.view.detached != nil {
-		w.view.detached.activeLocal = local
+		if w.view.paneTab != nil {
+			if side, ok := w.view.detached.sideOfTab(w.view.paneTab); ok {
+				w.view.detached.setActiveSide(side)
+			}
+		}
 		w.view.detached.ui.menuOpen = false
 	}
 
 	w.view.local = local
 	w.view.places.local = local
 	if local {
-		// Snapshot native locations on opening, never during paint. No volumes
-		// or network shares are scanned to populate the drive list.
 		w.view.places.locations = nativeSFTPLocalPlaces()
 	}
 	w.view.bookmarksOpen = true
 }
 
+// after defers a place choice after the click that delivered it, inside the
+// detached panel window's context when the menu was declared there.
+func (w sftpPlaceBrowser) after(fn func()) {
+	if w.owner != nil {
+		w.owner.after(fn)
+		return
+	}
+	ui.After(fn)
+}
+
 func (w sftpPlaceBrowser) clickDirectoryPlace(id gfx.ID) {
 	local := w.view.places.local
 	if id == hitSFTPBookmarkNew {
-		w.toggleDirectoryFavorite(local)
+		w.editFolderFavorite(local)
+		return
+	}
+	if id == hitSFTPBookmarkNewProfile {
+		w.editNewProfile(local)
+		return
+	}
+	favorites := w.favorites(local)
+	if index, ok := id.In(hitSFTPBookmarkRemoveList); ok {
+		// Removing keeps the menu open, as it does for a row of this computer's
+		// own folders: several can be removed one after another.
+		if index < len(favorites) {
+			w.removeFavorite(favorites[index])
+		}
+		return
+	}
+	if index, ok := id.In(hitSFTPBookmarkItemList); ok && index < len(favorites) {
+		w.view.bookmarksOpen = false
+		w.openFavorite(local, favorites[index])
 		return
 	}
 	if local {
-		if index, ok := id.In(sftpLocalFavoriteRemove); ok {
-			if index < len(w.owner.sftpLocalBookmarks) {
-				w.owner.sftpLocalBookmarks = slices.Delete(w.owner.sftpLocalBookmarks, index, index+1)
-				w.owner.save()
-			}
-			return
-		}
-		if index, ok := id.In(sftpLocalFavorites); ok && index < len(w.owner.sftpLocalBookmarks) {
-			w.view.bookmarksOpen = false
-			w.navigate(true, w.owner.sftpLocalBookmarks[index])
-			return
-		}
 		if index, ok := id.In(sftpLocalPlaces); ok && index < len(w.view.places.locations) {
 			w.view.bookmarksOpen = false
 			w.navigate(true, w.view.places.locations[index].path)
-			return
-		}
-	} else {
-		marks := w.directoryFavorites()
-		if index, ok := id.In(hitSFTPBookmarkRemoveList); ok {
-			if index < len(marks) {
-				w.removeWindowBookmark(marks[index])
-			}
-			return
-		}
-		if index, ok := id.In(hitSFTPBookmarkItemList); ok && index < len(marks) {
-			w.view.bookmarksOpen = false
-			w.navigate(false, marks[index].path)
 			return
 		}
 	}
@@ -261,51 +414,96 @@ func (w sftpPlaceBrowser) clickDirectoryPlace(id gfx.ID) {
 }
 
 // declareDirectoryPlaces declares the places menu under the trigger that opened
-// it as a page menu: the favorite action, the folders kept, and, on this
+// it as a page menu: the favorite action, the favorites kept, and, on this
 // computer, the common folders and drives. align lines the menu's edge up with
 // the trigger's across it: the file transfer window passes End so a menu hanging
 // off the chevron at the right end of the address row opens under the pointer
-// instead of back across the path field. The rows carry the identities the
-// browser's click handler dispatches, and the remove buttons are trailing
-// controls that do not choose their row.
-func (w sftpPlaceBrowser) declareDirectoryPlaces(anchor ui.Box, align ui.Align) {
+// instead of back across the path field. most is the widest the menu may grow;
+// a favorite's folders are shortened from their middle to fit it. The rows
+// carry the identities the browser's click handler dispatches, and the remove
+// buttons are trailing controls that do not choose their row.
+func (w sftpPlaceBrowser) declareDirectoryPlaces(anchor ui.Box, align ui.Align, most float32) {
 	m := w.owner.messages.SFTPWindow
 	local := w.view.places.local
-	marks := w.directoryFavorites()
-	count := len(marks)
-	if local {
-		count = len(w.owner.sftpLocalBookmarks)
-	}
+	favorites := w.favorites(local)
 	label, glyph := m.FavoriteAdd, uint8(iconStar)
 	if w.directoryFavorite(local) {
-		label, glyph = m.FavoriteRemove, iconStarSolid
+		label, glyph = m.FavoriteEdit, iconStarSolid
 	}
+	canvas, metrics := ui.Canvas(), w.owner.Theme().Metrics
+	// A description has the row less its padding, icon, gaps and remove button.
+	room := most - 92
+	fits := func(text string) bool { return canvas.TextWidth(text, metrics.FontSizeS) <= room }
 	ui.Menu(anchor, &w.view.bookmarksOpen, func(menu *ui.MenuItems) {
 		menu.Align(align)
+		menu.WidthRange(0, most)
 		item := menu.Item(label).Icon(lucideIcons[glyph]).
-			Disabled(w.folder(local).path == "" || local && w.localBusy() || !local && (w.view.busy || !w.connected() || w.session.host.CatalogID == ""))
+			Disabled(w.folder(local).path == "" || local && w.localBusy() || !local && (w.view.busy || !w.connected()))
 		if item.Clicked() {
-			ui.After(func() { w.clickDirectoryPlace(hitSFTPBookmarkNew) })
+			w.after(func() { w.clickDirectoryPlace(hitSFTPBookmarkNew) })
+		}
+		if w.pairAvailable() {
+			profile := menu.Item(m.FavoriteProfileAdd).Icon(lucideIcons[iconSFTPProfiles]).
+				Disabled(w.folder(local).path == "" || local && w.localBusy() || !local && (w.view.busy || !w.connected()))
+			if profile.Clicked() {
+				w.after(func() { w.clickDirectoryPlace(hitSFTPBookmarkNewProfile) })
+			}
 		}
 		menu.Separator()
-		menu.Label(m.DirectoryFavorites)
-		if count == 0 {
-			menu.Item(w.owner.messages.Tools.BookmarksEmpty).Disabled(true)
-		}
-		for index := range count {
-			id, remove, directory := hitSFTPBookmarkItemList.At(index), hitSFTPBookmarkRemoveList.At(index), ""
-			if local {
-				id, remove, directory = sftpLocalFavorites.At(index), sftpLocalFavoriteRemove.At(index), w.owner.sftpLocalBookmarks[index]
-			} else {
-				directory = marks[index].path
+		renderFavorite := func(index int, favorite sftpFavorite) {
+			name, description := favorite.folder(local), ""
+			if favorite.bookmark.name != "" {
+				name, description = favorite.bookmark.name, favorite.folder(local)
 			}
-			row := menu.Item(directory).Icon(lucideIcons[iconFolderOpen]).
-				Disabled(w.navigationBusy() || !local && !w.connected())
+			rowGlyph := uint8(iconFolderOpen)
+			if favorite.paired() {
+				// A pair is described by the folder it also opens on the other
+				// side; the icon says it is a pair, and which kind.
+				rowGlyph = uint8(iconSFTPProfiles)
+				if favorite.bookmark.sync {
+					rowGlyph = uint8(iconSFTPBrowseSync)
+				}
+				description = elideSFTPFolder(favorite.folder(!local), fits)
+			}
+			row := menu.Item(name).Icon(lucideIcons[rowGlyph]).Description(description).
+				Disabled(w.navigationBusy() || (!local || favorite.paired() && w.view.detached != nil) && !w.connected())
 			row.Trailing(24, func(canvas *gfx.Canvas, bounds gfx.Rect, theme gfx.Theme) {
-				w.owner.paintIconButton(canvas, remove, iconClose, bounds, w.owner.messages.Tools.BookmarkRemove, false, iconButtonQuiet, w.owner.pal.surface)
+				w.owner.paintIconButton(canvas, hitSFTPBookmarkRemoveList.At(index), iconClose, bounds, w.owner.messages.Tools.BookmarkRemove, false, iconButtonQuiet, w.owner.pal.surface)
 			})
 			if row.Clicked() {
-				ui.After(func() { w.clickDirectoryPlace(id) })
+				w.after(func() { w.clickDirectoryPlace(hitSFTPBookmarkItemList.At(index)) })
+			}
+		}
+		if len(favorites) == 0 {
+			menu.Label(m.DirectoryFavorites)
+			menu.Item(w.owner.messages.Tools.BookmarksEmpty).Disabled(true)
+		} else {
+			paired, single := false, false
+			for _, favorite := range favorites {
+				if favorite.paired() {
+					paired = true
+				} else {
+					single = true
+				}
+			}
+			if paired {
+				menu.Label(m.LocationProfiles)
+				for index, favorite := range favorites {
+					if favorite.paired() {
+						renderFavorite(index, favorite)
+					}
+				}
+			}
+			if single || !paired {
+				if paired {
+					menu.Separator()
+				}
+				menu.Label(m.DirectoryFavorites)
+				for index, favorite := range favorites {
+					if !favorite.paired() {
+						renderFavorite(index, favorite)
+					}
+				}
 			}
 		}
 		if local {
@@ -348,7 +546,7 @@ func (w sftpPlaceBrowser) declareDirectoryPlaces(anchor ui.Box, align ui.Align) 
 				id := sftpLocalPlaces.At(index)
 				row := menu.Item(label).Icon(lucideIcons[glyph]).Disabled(w.navigationBusy())
 				if row.Clicked() {
-					ui.After(func() { w.clickDirectoryPlace(id) })
+					w.after(func() { w.clickDirectoryPlace(id) })
 				}
 			}
 		}
