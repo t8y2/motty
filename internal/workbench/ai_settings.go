@@ -2009,12 +2009,21 @@ func (state *State) aiClearHistory() {
 
 const aiMCPClientFormat = "claude mcp add --transport http motty %s --header \"Authorization: Bearer %s\""
 
-// aiMCPURL is the address clients connect to.
+// aiMCPURL is the address local desktop clients connect to.
 func (state *State) aiMCPURL() string {
 	if state.ai.mcpAddr == "" {
 		return ""
 	}
 	return "http://" + state.ai.mcpAddr + mcp.Path
+}
+
+// aiMCPRemoteURL is the non-loopback address shown separately for remote named
+// clients when listening beyond loopback.
+func (state *State) aiMCPRemoteURL() string {
+	if state.ai.mcpRemoteAddr == "" {
+		return ""
+	}
+	return "http://" + state.ai.mcpRemoteAddr + mcp.Path
 }
 
 func (state *State) aiMCPReady() bool {

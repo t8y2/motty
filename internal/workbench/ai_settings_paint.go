@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"path/filepath"
 	"strconv"
@@ -1046,6 +1047,27 @@ func (state *State) aiMCPListenHostExposed() bool {
 	return mcpListenHostExposed(host)
 }
 
+func (state *State) aiMCPListenHostWarning() string {
+	host := state.ai.settings.mcpListenHost
+	if state.ai.cfg.mcpListenHostEditing {
+		host = strings.TrimSpace(state.ai.cfg.mcpListenHostInput.String())
+	}
+	if !mcpListenHostExposed(host) {
+		return ""
+	}
+	m := state.messages.AISettings
+	parts := []string{m.MCPListenHostWarning}
+	if ip := net.ParseIP(mcpEffectiveListenHost(host)); ip != nil && !ip.IsUnspecified() {
+		parts = append(parts, m.MCPListenHostSpecificIPNote)
+	}
+	if !state.ai.cfg.mcpListenHostEditing && state.aiMCPReady() {
+		if remoteURL := state.aiMCPRemoteURL(); remoteURL != "" {
+			parts = append(parts, fmt.Sprintf(m.MCPListenHostRemoteURLFmt, remoteURL))
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
 func (state *State) paintAIBehaviour(page *settingsPage) {
 	m := state.messages.AISettings
 	settings := &state.ai.settings
@@ -1208,8 +1230,8 @@ func (state *State) paintAIMCP(page *settingsPage) {
 		page.mcpFrame(m.MCPListenHost, listenHostDescription, listenHostColor, func() {
 			state.declareAIMCPListenHostField()
 		})
-		if state.aiMCPListenHostExposed() {
-			page.mcpAccessWarning(m.MCPListenHostWarning)
+		if warning := state.aiMCPListenHostWarning(); warning != "" {
+			page.mcpAccessWarning(warning)
 		}
 		portDescription, portColor := m.MCPPortDesc, pal.muted
 		if state.ai.cfg.mcpPortError {

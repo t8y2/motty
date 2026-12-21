@@ -60,6 +60,7 @@ type AIHub struct {
 	clients    *httpAgentClients
 	done       chan struct{}
 	addr       string
+	remoteAddr string
 	token      string
 	port       int
 	listenHost string
@@ -111,9 +112,9 @@ func (hub *AIHub) Add(state *State, show func()) {
 	hub.nextID++
 	hub.windows = append(hub.windows, &hubWindow{id: hub.nextID, state: state, show: show})
 	state.ai.desktopMCPHub = hub
-	addr, token, startErr := hub.addr, hub.token, hub.startErr
+	addr, remoteAddr, token, startErr := hub.addr, hub.remoteAddr, hub.token, hub.startErr
 	hub.mu.Unlock()
-	state.setMCPEndpoint(addr, token, startErr)
+	state.setMCPEndpoint(addr, remoteAddr, token, startErr)
 	hub.maybeStartNotesWatch()
 }
 
@@ -136,11 +137,19 @@ func (hub *AIHub) Remove(state *State) {
 	}
 }
 
-// Address is where the server listens, or "" while it is off.
+// Address is where the server listens for local clients, or "" while it is off.
 func (hub *AIHub) Address() string {
 	hub.mu.Lock()
 	defer hub.mu.Unlock()
 	return hub.addr
+}
+
+// RemoteAddress is the reachable non-loopback URL for named clients when
+// listening beyond loopback, or "" when local-only or off.
+func (hub *AIHub) RemoteAddress() string {
+	hub.mu.Lock()
+	defer hub.mu.Unlock()
+	return hub.remoteAddr
 }
 
 // Reconfigure reads the settings and starts, restarts or stops the server to
@@ -234,9 +243,6 @@ func parseMCPListenHost(value string) (string, error) {
 	if value == "" {
 		return "", nil
 	}
-	if !validForwardBindAddress(value) {
-		return "", fmt.Errorf("MCP listen address must be empty or a valid IP address")
-	}
 	ip := net.ParseIP(value)
 	if ip == nil {
 		return "", fmt.Errorf("MCP listen address must be empty or a valid IP address")
@@ -326,12 +332,21 @@ func (hub *AIHub) start(token string, mode gate.Mode, rememberedPort, fixedPort 
 	}
 	tcpAddr := listener.Addr().(*net.TCPAddr)
 	_ = clients.db.SetSetting("ai.mcp.port", strconv.Itoa(tcpAddr.Port))
-	address := mcpDisplayURL(tcpAddr)
+	bindIP := net.ParseIP(effectiveHost)
+	if bindIP == nil {
+		bindIP = tcpAddr.IP
+	}
+	bindAddr := &net.TCPAddr{IP: bindIP, Port: tcpAddr.Port}
+	address := mcpLocalEndpointURL(bindAddr)
+	remoteAddress := ""
+	if exposed {
+		remoteAddress = mcpRemoteEndpointURL(bindAddr)
+	}
 	done := make(chan struct{})
 	calls, endCalls := context.WithCancel(hub.lifetime)
 	hub.mu.Lock()
-	hub.server, hub.done, hub.addr, hub.token, hub.port, hub.listenHost, hub.startErr, hub.mode =
-		server, done, address, token, tcpAddr.Port, effectiveHost, "", mode
+	hub.server, hub.done, hub.addr, hub.remoteAddr, hub.token, hub.port, hub.listenHost, hub.startErr, hub.mode =
+		server, done, address, remoteAddress, token, tcpAddr.Port, effectiveHost, "", mode
 	hub.calls, hub.endCalls = calls, endCalls
 	hub.clients = clients
 	hub.mu.Unlock()
@@ -342,21 +357,62 @@ func (hub *AIHub) start(token string, mode gate.Mode, rememberedPort, fixedPort 
 	return nil
 }
 
-func mcpDisplayURL(addr *net.TCPAddr) string {
-	host := mcpDisplayHost(addr.IP, localInterfaceIPs)
+// mcpLocalEndpointURL returns the endpoint URL for local desktop master-token
+// clients. Wildcard binds resolve to loopback so same-machine clients keep
+// matching MasterLoopbackOnly.
+func mcpLocalEndpointURL(addr *net.TCPAddr) string {
+	host := defaultForwardBindAddress
+	if addr.IP != nil {
+		if addr.IP.IsUnspecified() {
+			if addr.IP.To4() == nil {
+				host = "::1"
+			}
+		} else {
+			host = addr.IP.String()
+		}
+	}
 	return "http://" + net.JoinHostPort(host, strconv.Itoa(addr.Port)) + mcp.Path
 }
 
-func mcpDisplayHost(ip net.IP, ifaceIPs func() []net.IP) string {
+// mcpRemoteEndpointURL returns the non-loopback endpoint URL shown separately
+// for remote named clients.
+func mcpRemoteEndpointURL(addr *net.TCPAddr) string {
+	host := mcpRemoteHost(addr.IP, localInterfaceIPs)
+	return "http://" + net.JoinHostPort(host, strconv.Itoa(addr.Port)) + mcp.Path
+}
+
+func mcpRemoteHost(ip net.IP, ifaceIPs func() []net.IP) string {
 	if ip != nil && !ip.IsUnspecified() {
 		return ip.String()
 	}
+	isIPv6Wildcard := ip != nil && ip.To4() == nil
+	var ips []net.IP
 	if ifaceIPs != nil {
-		if preferred := preferredLANIPv4(ifaceIPs()); preferred != "" {
+		ips = ifaceIPs()
+	}
+	if preferred := preferredLANIPv4(ips); preferred != "" {
+		return preferred
+	}
+	if isIPv6Wildcard {
+		if preferred := preferredLANIPv6(ips); preferred != "" {
 			return preferred
 		}
+		return "::1"
 	}
 	return defaultForwardBindAddress
+}
+
+func isVirtualInterfaceName(name string) bool {
+	lower := strings.ToLower(name)
+	for _, prefix := range []string{
+		"docker", "br-", "veth", "virbr", "vmnet", "vboxnet",
+		"bridge", "awdl", "llw", "cni", "flannel", "podman",
+	} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func localInterfaceIPs() []net.IP {
@@ -366,7 +422,10 @@ func localInterfaceIPs() []net.IP {
 	}
 	var ips []net.IP
 	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+		if iface.Flags&net.FlagUp == 0 ||
+			iface.Flags&net.FlagLoopback != 0 ||
+			iface.Flags&net.FlagPointToPoint != 0 ||
+			isVirtualInterfaceName(iface.Name) {
 			continue
 		}
 		addrs, err := iface.Addrs()
@@ -397,6 +456,23 @@ func preferredLANIPv4(ips []net.IP) string {
 		}
 		if fallback == "" {
 			fallback = ip4.String()
+		}
+	}
+	return fallback
+}
+
+func preferredLANIPv6(ips []net.IP) string {
+	var fallback string
+	for _, ip := range ips {
+		if ip == nil || ip.To4() != nil || ip.IsLoopback() || ip.IsUnspecified() ||
+			ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
+			continue
+		}
+		if ip.IsPrivate() {
+			return ip.String()
+		}
+		if fallback == "" {
+			fallback = ip.String()
 		}
 	}
 	return fallback
@@ -447,7 +523,7 @@ func (hub *AIHub) stop() {
 	hub.mu.Lock()
 	server, done, clients := hub.server, hub.done, hub.clients
 	hub.clients = nil
-	hub.server, hub.done, hub.addr, hub.token, hub.port, hub.listenHost, hub.startErr = nil, nil, "", "", 0, "", ""
+	hub.server, hub.done, hub.addr, hub.remoteAddr, hub.token, hub.port, hub.listenHost, hub.startErr = nil, nil, "", "", "", 0, "", ""
 	windows := hub.endCallsLocked()
 	hub.mu.Unlock()
 	hub.stopEndedJobs(windows)
@@ -602,11 +678,11 @@ func (hub *AIHub) reloadWindows() {
 
 func (hub *AIHub) publishEndpoint() {
 	hub.mu.Lock()
-	addr, token, startErr := hub.addr, hub.token, hub.startErr
+	addr, remoteAddr, token, startErr := hub.addr, hub.remoteAddr, hub.token, hub.startErr
 	windows := append([]*hubWindow(nil), hub.windows...)
 	hub.mu.Unlock()
 	for _, window := range windows {
-		window.state.setMCPEndpoint(addr, token, startErr)
+		window.state.setMCPEndpoint(addr, remoteAddr, token, startErr)
 	}
 }
 

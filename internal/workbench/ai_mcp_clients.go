@@ -149,8 +149,10 @@ func (c *httpAgentClients) resolve(token string) *mcp.Server {
 	var stale *httpAgent
 	defer func() {
 		if stale != nil {
-			defer c.closing.Done()
-			stale.close()
+			go func(agent *httpAgent) {
+				defer c.closing.Done()
+				agent.close()
+			}(stale)
 		}
 	}()
 	c.mu.Lock()
@@ -336,16 +338,29 @@ func (hub *AIHub) disconnectHTTPClients() {
 	clients := hub.clients
 	hub.mu.Unlock()
 	if clients != nil {
-		clients.mu.Lock()
-		clients.disconnectLocked()
-		clients.mu.Unlock()
+		clients.disconnect()
 	}
 }
 
-func (c *httpAgentClients) disconnectLocked() {
+func (c *httpAgentClients) detachActiveLocked() []*httpAgent {
+	active := make([]*httpAgent, 0, len(c.active))
 	for name, client := range c.active {
 		delete(c.active, name)
+		active = append(active, client)
+	}
+	return active
+}
+
+func (c *httpAgentClients) disconnect() {
+	c.mu.Lock()
+	active := c.detachActiveLocked()
+	if len(active) > 0 {
+		c.closing.Add(len(active))
+	}
+	c.mu.Unlock()
+	for _, client := range active {
 		client.close()
+		c.closing.Done()
 	}
 }
 
@@ -353,11 +368,7 @@ func (c *httpAgentClients) close() {
 	c.mu.Lock()
 	db := c.db
 	c.db = nil
-	active := make([]*httpAgent, 0, len(c.active))
-	for name, client := range c.active {
-		delete(c.active, name)
-		active = append(active, client)
-	}
+	active := c.detachActiveLocked()
 	c.mu.Unlock()
 	for _, client := range active {
 		client.close()

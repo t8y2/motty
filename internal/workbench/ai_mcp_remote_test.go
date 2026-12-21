@@ -3,12 +3,12 @@ package workbench
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,8 +24,20 @@ import (
 	"motty/internal/sshconn"
 )
 
-func TestMCPDisplayHostNeverShowsUnspecified(t *testing.T) {
-	got := mcpDisplayHost(net.ParseIP("0.0.0.0"), func() []net.IP {
+func TestMCPRemoteHostAndLocalEndpointURL(t *testing.T) {
+	// Local endpoint keeps wildcard binds on loopback so master-token clients work.
+	if got := mcpLocalEndpointURL(&net.TCPAddr{IP: net.ParseIP("0.0.0.0"), Port: 17890}); got != "http://127.0.0.1:17890/mcp" {
+		t.Fatalf("0.0.0.0 local URL = %q, want http://127.0.0.1:17890/mcp", got)
+	}
+	if got := mcpLocalEndpointURL(&net.TCPAddr{IP: net.ParseIP("::"), Port: 17890}); got != "http://[::1]:17890/mcp" {
+		t.Fatalf(":: local URL = %q, want http://[::1]:17890/mcp", got)
+	}
+	if got := mcpLocalEndpointURL(&net.TCPAddr{IP: net.ParseIP("192.168.50.12"), Port: 17890}); got != "http://192.168.50.12:17890/mcp" {
+		t.Fatalf("explicit local URL = %q", got)
+	}
+
+	// Remote host resolves 0.0.0.0 to LAN IPv4 (fallback 127.0.0.1).
+	got := mcpRemoteHost(net.ParseIP("0.0.0.0"), func() []net.IP {
 		return []net.IP{
 			net.ParseIP("127.0.0.1"),
 			net.ParseIP("169.254.1.2"),
@@ -36,17 +48,41 @@ func TestMCPDisplayHostNeverShowsUnspecified(t *testing.T) {
 	if got != "192.168.50.12" {
 		t.Fatalf("got %q, want 192.168.50.12", got)
 	}
-	fallback := mcpDisplayHost(net.ParseIP("::"), func() []net.IP {
+	if fb4 := mcpRemoteHost(net.ParseIP("0.0.0.0"), func() []net.IP {
 		return []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("169.254.10.20")}
-	})
-	if fallback != "127.0.0.1" {
-		t.Fatalf("fallback got %q, want 127.0.0.1", fallback)
+	}); fb4 != "127.0.0.1" {
+		t.Fatalf("0.0.0.0 fallback got %q, want 127.0.0.1", fb4)
 	}
-	explicit := mcpDisplayHost(net.ParseIP("127.0.0.1"), func() []net.IP {
+
+	// IPv6 wildcard :: prefers LAN IPv4, then non-loopback IPv6, then ::1 (never 127.0.0.1).
+	if v6 := mcpRemoteHost(net.ParseIP("::"), func() []net.IP {
+		return []net.IP{net.ParseIP("fe80::1"), net.ParseIP("2001:db8::9"), net.ParseIP("fd00::42")}
+	}); v6 != "fd00::42" {
+		t.Fatalf(":: IPv6-only got %q, want fd00::42", v6)
+	}
+	if fb6 := mcpRemoteHost(net.ParseIP("::"), func() []net.IP {
+		return []net.IP{net.ParseIP("::1"), net.ParseIP("fe80::1")}
+	}); fb6 != "::1" {
+		t.Fatalf(":: fallback got %q, want ::1", fb6)
+	}
+
+	// Explicit IP returns itself.
+	if explicit := mcpRemoteHost(net.ParseIP("127.0.0.1"), func() []net.IP {
 		return []net.IP{net.ParseIP("192.168.50.12")}
-	})
-	if explicit != "127.0.0.1" {
+	}); explicit != "127.0.0.1" {
 		t.Fatalf("explicit got %q, want 127.0.0.1", explicit)
+	}
+
+	// Virtual bridge interface filter.
+	for _, virt := range []string{"docker0", "br-1234", "veth0a1b", "virbr0", "vmnet8", "bridge0", "awdl0", "llw0"} {
+		if !isVirtualInterfaceName(virt) {
+			t.Errorf("expected %q to be treated as virtual", virt)
+		}
+	}
+	for _, phys := range []string{"en0", "eth0", "wlan0", "ens33"} {
+		if isVirtualInterfaceName(phys) {
+			t.Errorf("expected %q not to be treated as virtual", phys)
+		}
 	}
 }
 
@@ -78,9 +114,57 @@ func TestAIHubListenZeroReplacesDisplayURLAndReconfigures(t *testing.T) {
 		t.Fatal(err)
 	}
 	addr := hub.Address()
-	if addr == "" || strings.Contains(addr, "0.0.0.0") || strings.Contains(addr, "[::]") {
-		t.Fatalf("display URL must not expose unspecified IP: %q", addr)
+	if !strings.HasPrefix(addr, "http://127.0.0.1:") || !strings.HasSuffix(addr, mcp.Path) {
+		t.Fatalf("master-token local URL on 0.0.0.0 must stay loopback, got %q", addr)
 	}
+	remoteAddr := hub.RemoteAddress()
+	if remoteAddr == "" || strings.Contains(remoteAddr, "0.0.0.0") || strings.Contains(remoteAddr, "[::]") {
+		t.Fatalf("remote URL must not expose unspecified IP: %q", remoteAddr)
+	}
+
+	// End-to-end: connecting directly to hub.Address() with the master token returns 200.
+	pingBody := `{"jsonrpc":"2.0","id":1,"method":"ping"}`
+	req, err := http.NewRequest(http.MethodPost, addr, strings.NewReader(pingBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+hub.token)
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("local master-token call to %s returned %d, want 200", addr, resp.StatusCode)
+	}
+
+	// Non-loopback RemoteAddr with master token returns 403; with named --all-hosts token returns 200.
+	opts := w.options
+	opts.AllHosts = true
+	opts.AccessLimit = AgentModeAllowAll
+	namedToken, err := ConfigureHTTPClient(opts, "lanclient", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := hub.server.Handler()
+	sendRemote := func(token string) int {
+		r := httptest.NewRequest(http.MethodPost, "http://192.168.1.10:17890"+mcp.Path, strings.NewReader(pingBody))
+		r.Host = "192.168.1.10:17890"
+		r.RemoteAddr = "192.168.1.50:54321"
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, r)
+		return rec.Code
+	}
+	if code := sendRemote(hub.token); code != http.StatusForbidden {
+		t.Fatalf("remote master-token call returned %d, want 403", code)
+	}
+	if code := sendRemote(namedToken); code != http.StatusOK {
+		t.Fatalf("remote named-token call returned %d, want 200", code)
+	}
+
 	// Calling Reconfigure with unchanged settings keeps the running server.
 	firstServer := hub.server
 	if err := hub.Reconfigure(); err != nil {
@@ -89,7 +173,7 @@ func TestAIHubListenZeroReplacesDisplayURLAndReconfigures(t *testing.T) {
 	if hub.server != firstServer {
 		t.Fatal("Reconfigure restarted server even though listen_host did not change")
 	}
-	// Changing listen_host back to loopback restarts the server.
+	// Changing listen_host back to loopback restarts the server and clears RemoteAddress.
 	if err := db.SetSetting("ai.mcp.listen_host", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -101,6 +185,9 @@ func TestAIHubListenZeroReplacesDisplayURLAndReconfigures(t *testing.T) {
 	}
 	if !strings.HasPrefix(hub.Address(), "http://127.0.0.1:") {
 		t.Fatalf("loopback listen_host expected 127.0.0.1 address, got %q", hub.Address())
+	}
+	if hub.RemoteAddress() != "" {
+		t.Fatalf("loopback listen_host should have empty RemoteAddress, got %q", hub.RemoteAddress())
 	}
 }
 
@@ -269,6 +356,9 @@ func TestAgentExecAndResourcesConcurrentReconnectRaceFree(t *testing.T) {
 func TestAgentSFTPBusinessErrorPreservesSharedChannel(t *testing.T) {
 	w := newAgentWorld(t)
 	b, _ := testAgentDispatch(t, w)
+	if err := b.auditLog.SetSetting("ai.mcp.mode", AgentModeAllowAll); err != nil {
+		t.Fatal(err)
+	}
 	if err := b.refreshAccess(); err != nil {
 		t.Fatal(err)
 	}
@@ -384,6 +474,9 @@ func TestAgentInteractiveShellIdleTimeoutFreesSlot(t *testing.T) {
 		}
 	}
 	b, _ := testAgentDispatch(t, w)
+	if err := b.auditLog.SetSetting("ai.mcp.mode", AgentModeAllowAll); err != nil {
+		t.Fatal(err)
+	}
 	if err := b.refreshAccess(); err != nil {
 		t.Fatal(err)
 	}
@@ -446,12 +539,14 @@ func TestAgentInteractiveShellIdleTimeoutFreesSlot(t *testing.T) {
 
 func TestAgentTransfersIsolatedByOutputOwner(t *testing.T) {
 	w := newAgentWorld(t)
-	w.server.stallSFTP = make(chan struct{})
-	defer close(w.server.stallSFTP)
+	w.server.stallSFTP = make(chan struct{}, 1)
 
 	rootDir := t.TempDir()
 	w.options.TransferRoots = []string{rootDir}
 	b, _ := testAgentDispatch(t, w)
+	if err := b.auditLog.SetSetting("ai.mcp.mode", AgentModeAllowAll); err != nil {
+		t.Fatal(err)
+	}
 	if err := b.refreshAccess(); err != nil {
 		t.Fatal(err)
 	}
@@ -463,6 +558,13 @@ func TestAgentTransfersIsolatedByOutputOwner(t *testing.T) {
 	}
 	if err := os.WriteFile(fileB, []byte("from-b"), 0o600); err != nil {
 		t.Fatal(err)
+	}
+
+	// Empty owner is rejected on StartTransfer and cannot list or cancel transfers.
+	if _, err := b.StartTransfer(context.Background(), tools.TransferArgs{
+		Session: "host_web", LocalPath: fileA, RemotePath: filepath.Join(w.server.root, "no-owner.txt"),
+	}, true); !errors.Is(err, errAgentNoTransferOwner) {
+		t.Fatalf("empty owner StartTransfer: got %v, want errAgentNoTransferOwner", err)
 	}
 
 	ctxA := gate.WithOutputOwner(context.Background(), "session-a")
@@ -479,6 +581,13 @@ func TestAgentTransfersIsolatedByOutputOwner(t *testing.T) {
 	}, true)
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	if emptyList, err := b.Transfers(context.Background(), ""); err != nil || len(emptyList) != 0 {
+		t.Fatalf("empty owner saw transfers: %+v (%v)", emptyList, err)
+	}
+	if _, err := b.CancelTransfer(context.Background(), txA.ID); err == nil {
+		t.Fatal("empty owner canceled owner A's transfer")
 	}
 
 	// Owner B cannot see Owner A's transfer in listing or by ID.
@@ -505,6 +614,60 @@ func TestAgentTransfersIsolatedByOutputOwner(t *testing.T) {
 		t.Fatalf("owner A failed to cancel its own transfer: %+v (%v)", canceled, err)
 	}
 	_, _ = b.CancelTransfer(ctxB, txB.ID)
+}
+
+func TestAgentAllHostsRevokedHostHidesTransferHistory(t *testing.T) {
+	w := newAgentWorld(t)
+	w.server.stallSFTP = make(chan struct{}, 1)
+
+	rootDir := t.TempDir()
+	w.options.TransferRoots = []string{rootDir}
+	w.options.AllHosts = true
+	w.options.httpClient = "remote"
+	b, _ := testAgentDispatch(t, w)
+	if err := b.auditLog.SetSetting("ai.mcp.mode", AgentModeAllowAll); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.refreshAccess(); err != nil {
+		t.Fatal(err)
+	}
+
+	filePath := filepath.Join(rootDir, "secret.txt")
+	if err := os.WriteFile(filePath, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := gate.WithOutputOwner(context.Background(), "sess-all")
+	tx, err := b.StartTransfer(ctx, tools.TransferArgs{
+		Session: "host_web", LocalPath: filePath, RemotePath: filepath.Join(w.server.root, "secret.txt"),
+	}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// While authorized, transfer history is visible.
+	before, err := b.Transfers(ctx, "")
+	if err != nil || len(before) != 1 || before[0].ID != tx.ID {
+		t.Fatalf("expected transfer visible before revocation: %+v (%v)", before, err)
+	}
+
+	// Revoke host_web and refresh permissions.
+	saveAgentState(t, w, false)
+	if err := b.RefreshPermissions(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Revoked host's transfer history (and its paths) must no longer be visible.
+	after, err := b.Transfers(ctx, "")
+	if err != nil || len(after) != 0 {
+		t.Fatalf("revoked host transfer still visible in listing: %+v (%v)", after, err)
+	}
+	if _, err := b.Transfers(ctx, tx.ID); err == nil {
+		t.Fatal("revoked host transfer still queryable by ID")
+	}
+	if _, err := b.CancelTransfer(ctx, tx.ID); err == nil {
+		t.Fatal("revoked host transfer still cancelable by ID")
+	}
 }
 
 func TestHTTPClientResolveRevocationDoesNotBlockOtherClients(t *testing.T) {
@@ -559,32 +722,24 @@ func TestHTTPClientResolveRevocationDoesNotBlockOtherClients(t *testing.T) {
 	opsBackend.jobGroup.Add(1)
 	defer opsBackend.jobGroup.Done()
 
-	// Revoke ops and start resolve(opsToken) which will block inside stale.close().
+	// Revoke ops: resolve(opsToken) itself must return immediately without blocking on stale.close().
 	if _, err := ConfigureHTTPClient(w.options, "ops", true); err != nil {
 		t.Fatal(err)
 	}
-	revokeDone := make(chan struct{})
+	revokeDone := make(chan *mcp.Server, 1)
 	go func() {
-		defer close(revokeDone)
-		_ = hub.clients.resolve(opsToken)
+		revokeDone <- hub.clients.resolve(opsToken)
 	}()
-
-	// Wait until ops has been removed from active (resolve unlocked and entered stale.close).
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		hub.clients.mu.Lock()
-		_, stillActive := hub.clients.active["ops"]
-		hub.clients.mu.Unlock()
-		if !stillActive {
-			break
+	select {
+	case srv := <-revokeDone:
+		if srv != nil {
+			t.Fatal("revoked ops client unexpectedly resolved to non-nil server")
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("revoked client was not removed from active map")
-		}
-		time.Sleep(5 * time.Millisecond)
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("resolve(ops) blocked synchronously on stale.close()")
 	}
 
-	// While ops is blocked closing, resolving monitor must succeed immediately.
+	// While ops is still closing asynchronously, resolving monitor must also succeed immediately.
 	monDone := make(chan *mcp.Server, 1)
 	go func() {
 		monDone <- hub.clients.resolve(monToken)
@@ -598,10 +753,13 @@ func TestHTTPClientResolveRevocationDoesNotBlockOtherClients(t *testing.T) {
 		t.Fatal("resolve(monitor) was blocked by ops stale.close()")
 	}
 
-	// Ensure revoke goroutine finishes cleanly once jobGroup is released.
-	opsBackend.jobGroup.Done()
-	// Add 1 back so deferred Done() matches.
-	<-revokeDone
+	// Test disconnectHTTPClients runs outside c.mu too: release ops jobGroup when done.
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		opsBackend.jobGroup.Done()
+	}()
+	hub.disconnectHTTPClients()
+	// Add 1 back so deferred opsBackend.jobGroup.Done() matches cleanly.
 	opsBackend.jobGroup.Add(1)
 }
 
@@ -615,13 +773,26 @@ func TestAIMCPListenHostSettingsEditAndWarning(t *testing.T) {
 	if _, err := state.aiStore(); err != nil {
 		t.Fatal(err)
 	}
+	readDB := func() string {
+		t.Helper()
+		db, err := store.Open(aiPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		v, _, err := db.Setting("ai.mcp.listen_host")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
 
 	// Default is loopback and not exposed.
-	if state.ai.settings.mcpListenHost != "" || state.aiMCPListenHostExposed() {
+	if state.ai.settings.mcpListenHost != "" || state.aiMCPListenHostExposed() || state.aiMCPListenHostWarning() != "" {
 		t.Fatalf("unexpected default listen host: %q exposed=%v", state.ai.settings.mcpListenHost, state.aiMCPListenHostExposed())
 	}
 
-	// Typing 0.0.0.0 marks exposed immediately and persists on commit.
+	// Typing 0.0.0.0 marks exposed immediately and persists to ai.db on commit.
 	state.aiBeginMCPListenHostEdit()
 	state.ai.cfg.mcpListenHostInput.Insert("0.0.0.0")
 	if !state.aiMCPListenHostExposed() {
@@ -631,26 +802,50 @@ func TestAIMCPListenHostSettingsEditAndWarning(t *testing.T) {
 	if state.ai.cfg.mcpListenHostError || state.ai.settings.mcpListenHost != "0.0.0.0" || !state.aiMCPListenHostExposed() {
 		t.Fatalf("commit 0.0.0.0 failed: host=%q err=%v exposed=%v", state.ai.settings.mcpListenHost, state.ai.cfg.mcpListenHostError, state.aiMCPListenHostExposed())
 	}
+	if got := readDB(); got != "0.0.0.0" {
+		t.Fatalf("ai.db ai.mcp.listen_host = %q, want 0.0.0.0", got)
+	}
 
-	// Invalid IP sets error and keeps previous value.
+	// When running on 0.0.0.0, warning includes the remote named-client URL separately.
+	state.ai.settings.mcpEnabled = true
+	state.ai.mcpAddr = "127.0.0.1:17890"
+	state.ai.mcpRemoteAddr = "192.168.1.10:17890"
+	state.ai.mcpToken = mcp.GenerateToken()
+	warning := state.aiMCPListenHostWarning()
+	if !strings.Contains(warning, "http://192.168.1.10:17890/mcp") {
+		t.Fatalf("0.0.0.0 warning missing separate remote URL: %q", warning)
+	}
+	if strings.Contains(warning, state.messages.AISettings.MCPListenHostSpecificIPNote) {
+		t.Fatalf("0.0.0.0 warning should not show specific-NIC note: %q", warning)
+	}
+
+	// Binding a specific non-loopback single-NIC IP adds the specific-IP warning note.
+	state.aiBeginMCPListenHostEdit()
+	state.ai.cfg.mcpListenHostInput.Insert("192.168.1.10")
+	state.aiCommitMCPListenHost()
+	if got := readDB(); got != "192.168.1.10" {
+		t.Fatalf("ai.db ai.mcp.listen_host = %q, want 192.168.1.10", got)
+	}
+	if wText := state.aiMCPListenHostWarning(); !strings.Contains(wText, state.messages.AISettings.MCPListenHostSpecificIPNote) {
+		t.Fatalf("specific-NIC warning missing note: %q", wText)
+	}
+
+	// Invalid IP sets error and keeps previous persisted value.
 	state.aiBeginMCPListenHostEdit()
 	state.ai.cfg.mcpListenHostInput.Insert("not-an-ip")
 	state.aiCommitMCPListenHost()
-	if !state.ai.cfg.mcpListenHostError || state.ai.settings.mcpListenHost != "0.0.0.0" {
-		t.Fatalf("invalid IP did not revert: host=%q err=%v", state.ai.settings.mcpListenHost, state.ai.cfg.mcpListenHostError)
+	if !state.ai.cfg.mcpListenHostError || state.ai.settings.mcpListenHost != "192.168.1.10" || readDB() != "192.168.1.10" {
+		t.Fatalf("invalid IP did not revert: host=%q err=%v db=%q", state.ai.settings.mcpListenHost, state.ai.cfg.mcpListenHostError, readDB())
 	}
 
-	// Setting 127.0.0.1 normalizes to "" and clears exposed warning.
+	// Setting 127.0.0.1 normalizes to "" in memory and in ai.db, clearing exposed warning.
 	state.aiBeginMCPListenHostEdit()
 	state.ai.cfg.mcpListenHostInput.Insert("127.0.0.1")
 	state.aiCommitMCPListenHost()
 	if state.ai.cfg.mcpListenHostError || state.ai.settings.mcpListenHost != "" || state.aiMCPListenHostExposed() {
 		t.Fatalf("commit 127.0.0.1 failed: host=%q err=%v exposed=%v", state.ai.settings.mcpListenHost, state.ai.cfg.mcpListenHostError, state.aiMCPListenHostExposed())
 	}
-
-	// Verify persisted value in ai.db.
-	raw, err := json.Marshal(state.ai.settings.mcpListenHost)
-	if err != nil || string(raw) != `""` {
-		t.Fatalf("unexpected marshaled listen host: %s %v", raw, err)
+	if got := readDB(); got != "" {
+		t.Fatalf("ai.db ai.mcp.listen_host after reset = %q, want empty", got)
 	}
 }

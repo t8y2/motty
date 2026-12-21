@@ -407,10 +407,13 @@ func (b *agentBackend) limitToHosts(selectors []string) error {
 	return nil
 }
 
-// readableHostHistory keeps a scoped client from reading cached paths or
-// output from hosts whose permission has since been revoked.
+// readableHostHistory keeps a scoped or dynamic --all-hosts client from reading
+// cached paths or output from hosts whose permission has since been revoked.
 func (b *agentBackend) readableHostHistory(id string) bool {
-	return b.hostScope == nil || (*b.permitted.Load())[id]
+	if b.hostScope != nil || b.options.AllHosts {
+		return (*b.permitted.Load())[id]
+	}
+	return true
 }
 
 // currentHosts returns the hosts of the catalog that are open to agents right

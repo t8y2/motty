@@ -255,10 +255,11 @@ type aiState struct {
 	// list of saved conversations for the history menu, loaded on demand.
 	conversations []store.Conversation
 
-	// mcpAddr and mcpToken are where external agents reach the application and
-	// what they must present; empty while the server is not running.
-	mcpAddr, mcpToken string
-	mcpError          string
+	// mcpAddr and mcpToken are where local desktop agents reach the application
+	// and what they must present; mcpRemoteAddr is the reachable non-loopback
+	// address for remote named clients; empty while the server is not running.
+	mcpAddr, mcpRemoteAddr, mcpToken string
+	mcpError                         string
 	// agentAudit is the latest calls agents made without the window.
 	agentAudit []store.AuditEntry
 	// agentTransferRoots are the local directories the stdio server may

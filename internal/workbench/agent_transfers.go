@@ -22,6 +22,8 @@ import (
 const maxAgentTransfers = 32
 const maxActiveAgentTransfers = 4
 
+var errAgentNoTransferOwner = errors.New("a file transfer needs an MCP client session that can check it later")
+
 var _ gate.FileTransfers = (*agentBackend)(nil)
 
 type agentTransfer struct {
@@ -144,6 +146,10 @@ func (b *agentBackend) queueTransfer(ctx context.Context, args tools.TransferArg
 	if err := ctx.Err(); err != nil {
 		return gate.Transfer{}, err
 	}
+	owner := gate.OutputOwner(ctx)
+	if owner == "" {
+		return gate.Transfer{}, errAgentNoTransferOwner
+	}
 	if access := b.currentAccess(); !access.writes() || len(access.roots) == 0 {
 		return gate.Transfer{}, errors.New("transfers require full access and at least one allowed directory")
 	}
@@ -209,7 +215,7 @@ func (b *agentBackend) queueTransfer(ctx context.Context, args tools.TransferArg
 		}
 	}
 	taskCtx, cancel := context.WithCancel(b.transferCtx)
-	task := &agentTransfer{owner: gate.OutputOwner(ctx), value: value, cancel: cancel}
+	task := &agentTransfer{owner: owner, value: value, cancel: cancel}
 	b.transfers = append(b.transfers, task)
 	b.transferGroup.Add(1)
 	go func() {
@@ -374,17 +380,19 @@ func (b *agentBackend) Transfers(ctx context.Context, id string) ([]gate.Transfe
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	values := []gate.Transfer{}
-	for _, task := range b.transfers {
-		task.mu.Lock()
-		if (id == "" || id == task.value.ID) && task.owner == owner && b.readableHostHistory(task.value.Session) {
-			task.updateLocked()
-			value := task.value
-			if value.CancelRequested && task.workingLocked() {
-				value.State = "canceling"
+	if owner != "" {
+		for _, task := range b.transfers {
+			task.mu.Lock()
+			if (id == "" || id == task.value.ID) && task.owner == owner && b.readableHostHistory(task.value.Session) {
+				task.updateLocked()
+				value := task.value
+				if value.CancelRequested && task.workingLocked() {
+					value.State = "canceling"
+				}
+				values = append(values, value)
 			}
-			values = append(values, value)
+			task.mu.Unlock()
 		}
-		task.mu.Unlock()
 	}
 	if id != "" && len(values) == 0 {
 		return nil, fmt.Errorf("unknown transfer %q (history is local to this MCP process)", id)
@@ -400,6 +408,9 @@ func (b *agentBackend) CancelTransfer(ctx context.Context, id string) (gate.Tran
 		return gate.Transfer{}, errAgentNotOffered
 	}
 	owner := gate.OutputOwner(ctx)
+	if owner == "" {
+		return gate.Transfer{}, fmt.Errorf("unknown transfer %q", id)
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, task := range b.transfers {
