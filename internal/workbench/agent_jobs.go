@@ -26,6 +26,9 @@ const (
 	// held at once. An SSH server commonly allows ten sessions per connection,
 	// and each running job holds one channel open on its host's connection.
 	agentMaxRunningJobs = 8
+	// agentShellIdleTimeout bounds how long an interactive PTY shell stays open
+	// without input, polling or output before being automatically closed.
+	agentShellIdleTimeout = 30 * time.Minute
 )
 
 var (
@@ -35,6 +38,7 @@ var (
 	// errAgentTooManyJobs is what starting a job gets when every job slot is
 	// held by a command that has not finished.
 	errAgentTooManyJobs = errors.New("too many background jobs are running; wait for one to finish")
+	errAgentShellIdle   = errors.New("shell closed after idle timeout")
 )
 
 // agentJob is a command an agent started on a saved host without waiting for
@@ -49,14 +53,32 @@ type agentJob struct {
 	backend   *agentBackend
 	cancel    context.CancelFunc
 
-	mu          sync.Mutex // guards the output tap and how the job ended
-	tap         *capture.Tap
-	shell       *sshconn.Shell
-	done        <-chan struct{}
-	interactive bool
-	state       gate.JobState
-	exitCode    int
-	finished    time.Time
+	mu           sync.Mutex // guards the output tap and how the job ended
+	tap          *capture.Tap
+	shell        *sshconn.Shell
+	done         <-chan struct{}
+	interactive  bool
+	state        gate.JobState
+	exitCode     int
+	finished     time.Time
+	lastActivity time.Time
+}
+
+func (b *agentBackend) shellIdle() time.Duration {
+	if b.shellIdleTimeout > 0 {
+		return b.shellIdleTimeout
+	}
+	return agentShellIdleTimeout
+}
+
+func (j *agentJob) touchLocked() {
+	j.lastActivity = time.Now()
+}
+
+func (j *agentJob) touch() {
+	j.mu.Lock()
+	j.touchLocked()
+	j.mu.Unlock()
 }
 
 // startJob begins a command on the host the arguments name and returns its
@@ -87,7 +109,7 @@ func (b *agentBackend) startJob(ctx context.Context, args tools.TerminalStartArg
 	job := &agentJob{
 		id: base64.RawURLEncoding.EncodeToString(random[:]), owner: owner,
 		entry: entry, connect: connect, backend: b, cancel: cancel, done: jobCtx.Done(), interactive: interactive,
-		tap: tap, state: gate.JobRunning, exitCode: -1,
+		tap: tap, state: gate.JobRunning, exitCode: -1, lastActivity: time.Now(),
 	}
 	if err := b.addJob(ctx, job); err != nil {
 		cancel()
@@ -119,6 +141,9 @@ func (b *agentBackend) JobPoll(ctx context.Context, args tools.TerminalPollArgs)
 	if err != nil {
 		return gate.JobStatus{}, err
 	}
+	if job.interactive {
+		job.touch()
+	}
 	return job.status(args.Offset, args.MaxBytes), nil
 }
 
@@ -148,8 +173,14 @@ func (j *agentJob) run(ctx context.Context, command string) {
 type jobOutput struct{ job *agentJob }
 
 func (w jobOutput) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
 	w.job.mu.Lock()
 	w.job.tap.Feed(p)
+	if w.job.interactive {
+		w.job.touchLocked()
+	}
 	w.job.mu.Unlock()
 	return len(p), nil
 }

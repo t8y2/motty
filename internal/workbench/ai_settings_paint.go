@@ -933,10 +933,12 @@ func (state *State) bindAIInputFields() {
 	cfg.modelInput.Restrict(modelNameRune, 200)
 	cfg.stepsInput.Restrict(decimalDigit, 3)
 	cfg.mcpPortInput.Restrict(decimalDigit, 5)
+	cfg.mcpListenHostInput.Restrict(printableLine, 64)
 	cfg.agentCmdInput.Restrict(printableLine, 4096)
 	cfg.modelSearchField.Bind(&cfg.modelSearch)
 	cfg.modelField.Bind(&cfg.modelInput)
 	cfg.mcpPortField.Bind(&cfg.mcpPortInput)
+	cfg.mcpListenHostField.Bind(&cfg.mcpListenHostInput)
 	cfg.agentCmdField.Bind(&cfg.agentCmdInput)
 	// Seed the count before binding, so the first paint shows the stored value
 	// instead of reporting the seed as an edit. An edit already open (a press
@@ -1019,6 +1021,29 @@ func (state *State) declareAIMCPPortField() ui.Box {
 	m := state.messages.AISettings
 	return ui.TextField(&cfg.mcpPortField, m.MCPPortAutomatic, m.MCPPort, ui.WithID(hitAISetMCPPort)).
 		Size(96, 32)
+}
+
+func (state *State) declareAIMCPListenHostField() ui.Box {
+	cfg := &state.ai.cfg
+	state.bindAIInputFields()
+	if !cfg.mcpListenHostEditing {
+		stored := state.ai.settings.mcpListenHost
+		if cfg.mcpListenHostInput.String() != stored {
+			cfg.mcpListenHostInput.SetSelection(text.Range{Start: 0, End: cfg.mcpListenHostInput.RuneCount()})
+			cfg.mcpListenHostInput.Insert(stored)
+		}
+	}
+	m := state.messages.AISettings
+	return ui.TextField(&cfg.mcpListenHostField, defaultForwardBindAddress, m.MCPListenHost, ui.WithID(hitAISetMCPListenHost)).
+		Size(160, 32)
+}
+
+func (state *State) aiMCPListenHostExposed() bool {
+	host := state.ai.settings.mcpListenHost
+	if state.ai.cfg.mcpListenHostEditing {
+		host = strings.TrimSpace(state.ai.cfg.mcpListenHostInput.String())
+	}
+	return mcpListenHostExposed(host)
 }
 
 func (state *State) paintAIBehaviour(page *settingsPage) {
@@ -1176,6 +1201,16 @@ func (state *State) paintAIMCP(page *settingsPage) {
 	})
 
 	page.group(m.MCPSecService, func() {
+		listenHostDescription, listenHostColor := m.MCPListenHostDesc, pal.muted
+		if state.ai.cfg.mcpListenHostError {
+			listenHostDescription, listenHostColor = m.MCPListenHostInvalidRow, pal.danger
+		}
+		page.mcpFrame(m.MCPListenHost, listenHostDescription, listenHostColor, func() {
+			state.declareAIMCPListenHostField()
+		})
+		if state.aiMCPListenHostExposed() {
+			page.mcpAccessWarning(m.MCPListenHostWarning)
+		}
 		portDescription, portColor := m.MCPPortDesc, pal.muted
 		if state.ai.cfg.mcpPortError {
 			portDescription, portColor = m.MCPPortInvalidRow, pal.danger

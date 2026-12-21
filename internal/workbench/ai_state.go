@@ -151,6 +151,7 @@ type aiSettings struct {
 	mcpEnabled      bool
 	mcpMode         gate.Mode
 	mcpPort         int
+	mcpListenHost   string
 	mcpTransferRoot string
 	// agentMode is the independent access level of the stdio server.
 	agentMode gate.Mode
@@ -436,6 +437,11 @@ func (state *State) reloadAISettings() {
 	read("ai.mcp.fixed_port", func(v string) {
 		if port, err := strconv.Atoi(v); err == nil && port > 0 && port <= 65535 {
 			settings.mcpPort = port
+		}
+	})
+	read("ai.mcp.listen_host", func(v string) {
+		if host, err := parseMCPListenHost(v); err == nil {
+			settings.mcpListenHost = host
 		}
 	})
 	read(agentModeSetting, func(v string) { settings.agentMode = mcpModeFromSetting(v) })

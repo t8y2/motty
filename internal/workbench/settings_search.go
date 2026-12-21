@@ -847,6 +847,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsMCP, ai.AgentHosts, ai.AgentHostsNoneDesc)
 	row(settingsMCP, ai.AgentTransfer, ai.AgentTransferDesc)
 	group(settingsMCP, ai.MCPSecService, ai.MCPSecService, "")
+	row(settingsMCP, ai.MCPListenHost, ai.MCPListenHostDesc)
 	row(settingsMCP, ai.MCPPort, ai.MCPPortDesc)
 	row(settingsMCP, ai.MCPEndpoint, "")
 	row(settingsMCP, ai.MCPToken, ai.MCPTokenDesc)

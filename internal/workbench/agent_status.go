@@ -72,13 +72,18 @@ func (b *agentBackend) readResources(ctx context.Context, host Host) gate.HostRe
 		return reading
 	}
 	defer entry.release()
-	system := entry.conn.Status().System
+	conn := entry.connection()
+	if conn == nil {
+		reading.Error = "the connection to the host closed"
+		return reading
+	}
+	system := conn.Status().System
 	if system == sshconn.SystemUnknown {
 		system = host.System
 	}
 	limited, cancel := context.WithTimeout(ctx, agentResourceTimeout)
 	defer cancel()
-	snapshot := takeMonitorSnapshot(limited, entry.conn, system)
+	snapshot := takeMonitorSnapshot(limited, conn, system)
 	return snapshot.report(reading, time.Now())
 }
 

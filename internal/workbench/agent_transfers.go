@@ -26,6 +26,7 @@ var _ gate.FileTransfers = (*agentBackend)(nil)
 
 type agentTransfer struct {
 	mu     sync.Mutex
+	owner  string
 	value  gate.Transfer
 	worker *sftpclient.Worker
 	cancel context.CancelFunc
@@ -208,7 +209,7 @@ func (b *agentBackend) queueTransfer(ctx context.Context, args tools.TransferArg
 		}
 	}
 	taskCtx, cancel := context.WithCancel(b.transferCtx)
-	task := &agentTransfer{value: value, cancel: cancel}
+	task := &agentTransfer{owner: gate.OutputOwner(ctx), value: value, cancel: cancel}
 	b.transfers = append(b.transfers, task)
 	b.transferGroup.Add(1)
 	go func() {
@@ -369,12 +370,13 @@ func (b *agentBackend) Transfers(ctx context.Context, id string) ([]gate.Transfe
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	owner := gate.OutputOwner(ctx)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	values := []gate.Transfer{}
 	for _, task := range b.transfers {
 		task.mu.Lock()
-		if (id == "" || id == task.value.ID) && b.readableHostHistory(task.value.Session) {
+		if (id == "" || id == task.value.ID) && task.owner == owner && b.readableHostHistory(task.value.Session) {
 			task.updateLocked()
 			value := task.value
 			if value.CancelRequested && task.workingLocked() {
@@ -397,11 +399,12 @@ func (b *agentBackend) CancelTransfer(ctx context.Context, id string) (gate.Tran
 	if !b.currentAccess().writes() {
 		return gate.Transfer{}, errAgentNotOffered
 	}
+	owner := gate.OutputOwner(ctx)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, task := range b.transfers {
 		task.mu.Lock()
-		if task.value.ID != id || !b.readableHostHistory(task.value.Session) {
+		if task.value.ID != id || task.owner != owner || !b.readableHostHistory(task.value.Session) {
 			task.mu.Unlock()
 			continue
 		}
