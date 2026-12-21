@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"motty/internal/ai/gate"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/store"
+	"motty/internal/ai/tools"
 )
 
 // aiRunServer hosts the assistant's agent loop and model requests on the relay.
@@ -192,6 +194,7 @@ func (run *aiRunConn) execute(ctx context.Context, start *agent.RemoteStart) {
 		Steer:              run.takeSteers,
 		RunTool:            run.callTool,
 	}
+	config.Tools = relayTools(start.Tools)
 	history := agent.DecodeMessages(start.History)
 	messages, runErr := agent.Run(ctx, config, history, start.UserText, func(event agent.Event) {
 		_ = run.write(agent.RemoteServerMessage{Type: "event", Event: &event})
@@ -205,6 +208,20 @@ func (run *aiRunConn) execute(ctx context.Context, start *agent.RemoteStart) {
 		}
 	}
 	_ = run.write(done)
+}
+
+func relayTools(names []string) []tools.Spec {
+	if names == nil {
+		return nil
+	}
+	out := []tools.Spec{}
+	catalog := append(tools.InApp(), tools.SelectedUpload())
+	for _, spec := range catalog {
+		if slices.Contains(names, spec.Name) {
+			out = append(out, spec)
+		}
+	}
+	return out
 }
 
 // relayProvider builds the provider whose HTTP requests the relay performs

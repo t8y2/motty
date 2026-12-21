@@ -666,6 +666,8 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 			settingsChoiceRow(page, messages.SettingsCorners, "", &state.cornerStyle, settingsCornerChoices[:], state.settingsCornerLabel,
 				func() { state.applyMetrics(); state.save() }, nil)
 			state.paintIconColorSetting(page)
+			settingsChoiceRow(page, messages.SettingsLogoSize, messages.SettingsLogoSizeDescription, &state.logoSize, logoSizeChoices[:], state.logoSizeLabel,
+				func() { state.save() }, nil)
 		})
 		page.group(messages.SettingsSecText, func() {
 			page.actionRow(messages.SettingsTextSize, "", false,
@@ -680,14 +682,14 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 		// The interface's opacity is the custom look's, the terminal's the
 		// transparent one's, and the window buttons are the platform's where
 		// Motty draws them: with none of them, the section has no row to show.
-		if state.appearanceMode == appearanceCustom || state.terminalTransparent() || state.options.WindowControls {
+		if state.appearanceMode == appearanceCustom || state.canSetTerminalTransparency() || state.options.WindowControls {
 			page.group(messages.SettingsSecWindow, func() {
 				if state.options.WindowControls {
 					settingsChoiceRow(page, messages.SettingsWindowButtons, "", &state.windowButtons, settingsWindowButtonChoices[:], state.settingsWindowButtonLabel,
 						func() { state.save() }, nil)
 				}
 				state.paintApplicationOpacity(page)
-				if state.terminalTransparent() {
+				if state.canSetTerminalTransparency() {
 					state.paintTerminalTransparencySetting(page)
 					state.paintTerminalBlurSetting(page)
 				}
@@ -904,6 +906,7 @@ func (state *State) paintTerminalBehaviorTab(page *settingsPage) {
 		state.paintContainerShellSetting(page)
 	})
 	page.group(messages.SettingsSecOutputLog, func() {
+		state.paintAutoLog(page)
 		page.toggleRow(messages.Tools.OutputSaveTimeRow, messages.Tools.OutputSaveTimeDescription, state.outputSaveTime, hitSettingsOutputSaveTime)
 		settingsChoiceRow(page, state.messages.Tools.OutputLogTimeRow, state.messages.Tools.OutputLogTimeDescription, &state.outputLogTimestamp, settingsOutputLogTimeChoices[:], state.settingsOutputLogTimeLabel,
 			func() { state.save() }, nil)

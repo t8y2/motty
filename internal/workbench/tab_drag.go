@@ -1024,8 +1024,10 @@ func (state *State) drawTabDragEdge(d *ui.DrawContext) {
 	canvas.DrawPath(tearOffCorners[3], gfx.Rect{X: right - r, Y: bottom - r, Width: r, Height: r}, style)
 }
 
-// tearOffEdge is the thickness of the line round a window a tab is dragged out of.
-const tearOffEdge = float32(2)
+const (
+	tearOffEdge        = float32(2)
+	windowCornerRadius = float32(10)
+)
 
 // tearOffCorners are the arcs that carry that line round the window's four
 // corners (top-left, top-right, bottom-left, bottom-right), as strokes whose

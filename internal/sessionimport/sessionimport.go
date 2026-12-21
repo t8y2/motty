@@ -1,7 +1,7 @@
 // Package sessionimport reads the saved sessions of other clients, PuTTY,
 // Xshell, MobaXterm, WindTerm, Electerm, Netcatty, SecureCRT, FinalShell,
-// Xterminal, XPipe, Tabby, WinSCP, Remote Desktop Manager and UniTerm, into
-// the host fields Motty keeps. It reads files or folders the user chose and
+// Xterminal, XPipe, Tabby, WinSCP, Remote Desktop Manager, UniTerm and mRemoteNG,
+// into the host fields Motty keeps. It reads files or folders the user chose and
 // never executes, resolves or contacts anything in them.
 //
 // Only connection fields, a session's command after login and readable SSH and
@@ -467,6 +467,8 @@ func ParseWithOptions(client Client, paths []string, options ParseOptions) (Resu
 			part, err = ParseRDM(path)
 		case UniTerm:
 			part, err = ParseUniterm(path)
+		case MRemoteNG:
+			part, err = ParseMRemoteNG(path)
 		default:
 			err = fmt.Errorf("unknown client %d", client)
 		}
@@ -506,6 +508,7 @@ const (
 	WinSCP
 	RDM
 	UniTerm
+	MRemoteNG
 )
 
 // ---- PuTTY ----

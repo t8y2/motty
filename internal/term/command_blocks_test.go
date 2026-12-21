@@ -3,6 +3,7 @@ package term
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -42,6 +43,31 @@ func TestCommandBlocksCaptureTheOutputButNotTheNextPrompt(t *testing.T) {
 	}
 	if got := terminal.RowText(block.End); got != "$" {
 		t.Fatalf("row at exclusive block end = %q, want the next prompt", got)
+	}
+}
+
+func TestCommandBlockIncludesTheWholeFrameAfterAMainScreenClear(t *testing.T) {
+	for _, earlierOutput := range []string{"", "before the clear\r\n"} {
+		terminal := commandTerminal()
+		terminal.Write([]byte("older output\r\n" + testBlockA + "$ " + testBlockB + "top\r\n" + testBlockC +
+			earlierOutput + "\x1b=\x1b[?25l\x1b[H\x1b[2Jtop - first row\r\nTasks: 2\r\n\x1b>\x1b[?25h" +
+			testBlockD + testBlockA + "$ " + testBlockB))
+		blocks := terminal.CommandBlocks()
+		if len(blocks) != 1 || !blocks[0].Foldable {
+			t.Fatalf("expected a foldable block, got %+v", blocks)
+		}
+		block := blocks[0]
+		want := []string{"top - first row", "Tasks: 2"}
+		if earlierOutput != "" {
+			want = append([]string{"before the clear"}, want...)
+		}
+		var hidden []string
+		for row := block.HiddenStart; row < block.End; row++ {
+			hidden = append(hidden, terminal.bufferLine(row).text(terminal.cols))
+		}
+		if !slices.Equal(hidden, want) {
+			t.Fatalf("fold hides %q, want %q", hidden, want)
+		}
 	}
 }
 
@@ -221,4 +247,36 @@ func BenchmarkCommandBlocksResolution(b *testing.B) {
 			terminal.CommandBlocks()
 		}
 	})
+}
+
+func TestRecordPromptBlockRequiresRetainedUntouchedRows(t *testing.T) {
+	for _, tc := range []struct {
+		name, output string
+		want         bool
+	}{
+		{"ordinary", "cmd\r\nresult\r\n", true},
+		{"evicted", "cmd\r\n" + strings.Repeat("result\r\n", 16), false},
+		{"untrusted echo absent", "\r\nresult\r\n", false},
+		{"marker owns prompt", "cmd\r\nresult\r\n" + testBlockA, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			screen := New(32, 6, 2)
+			screen.SetPromptToken("t")
+			screen.SetCommandBlocks(true)
+			screen.Write([]byte("$ "))
+			prompt, _ := screen.CursorPoint()
+			logical, _ := screen.CurrentLogical()
+			screen.Write([]byte(tc.output + "$ "))
+			if got := screen.RecordPromptBlock(prompt, logical); got != tc.want {
+				t.Fatalf("recorded=%v", got)
+			}
+			if !tc.want {
+				return
+			}
+			screen.Write([]byte("\x1b[2;1Hchanged"))
+			if blocks := screen.CommandBlocks(); len(blocks) > 0 && blocks[0].Foldable {
+				t.Fatal("a rewritten row remained foldable")
+			}
+		})
+	}
 }

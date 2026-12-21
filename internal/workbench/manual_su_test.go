@@ -94,9 +94,36 @@ func TestManualSuFollowsChildDirectoryUntilTheParentReturns(t *testing.T) {
 	})
 }
 
+func TestManualSuRecognizesChildPromptWithShellContext(t *testing.T) {
+	state, s, shell := manualSuSession(t)
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Second
+		state.options.Now = func() time.Duration { return now }
+		state.typed(s, []byte("su - alice"))
+		state.typedKey(s, []byte("\r"))
+		state.applyOutput(s, []byte("\r\n"+folderSyncMarker(s, "C")+"\x1b[32m(chroot)(work env)\x1b[0m alice@host:~$ "))
+		if screenShowsPOSIXPrompt(s.term.screen, "") {
+			t.Fatal("initial login accepted a prefixed prompt without a target account")
+		}
+		now += time.Second
+		state.advanceInjection(s, now)
+		synctest.Wait()
+		state.advanceInjection(s, now)
+		if !strings.Contains(shell.typed(), "motty-cwd;") {
+			t.Fatalf("missing directory hook at the child prompt: %q", shell.typed())
+		}
+		state.applyOutput(s, sshconn.IntegrationReadyMarker(s.term.folderToken))
+		state.applyOutput(s, []byte("\x1b]777;motty-cwd;"+s.term.folderToken+";su;file://host/home/alice\a"))
+		if got := s.term.followPath; got != "/home/alice" {
+			t.Fatalf("followed %q instead of the child's home", got)
+		}
+	})
+}
+
 func TestManualSuNeverTypesIntoAnUnconfirmedShell(t *testing.T) {
 	for _, tc := range []struct{ line, output string }{
 		{"su -c whoami", "root@host:~# "}, {"su -; cat", "root@host:~# "}, {"su -", "Continue? [y/N] "}, {"su -", "Password: "}, {"su -", "\x1b[?1049hroot@host:~# "},
+		{"su - alice", "(work) bob@host:~$ "}, {"su - alice", "(work) [usmshell]$ "}, {"su - alice", "(work) alice@host: Continue? [y/N] "},
 	} {
 		state, s, shell := manualSuSession(t)
 		state.typed(s, []byte(tc.line))
@@ -135,6 +162,224 @@ func TestManualSuAbandonsFailedLoginAndLateProbe(t *testing.T) {
 			if shell.typed() != "su -\rexample\r" || !s.term.promptReady || s.term.injection.holding() {
 				t.Fatalf("late=%v, prompt=%v, input=%q", late, s.term.promptReady, shell.typed())
 			}
+		})
+	}
+}
+
+// A bare su or su user reaches an interactive prompt without replacing the
+// environment. It needs the same directory hook as the login forms.
+func TestManualSuWithoutLoginFlagFollowsChildDirectory(t *testing.T) {
+	for _, line := range []string{"su", "su root"} {
+		t.Run(line, func(t *testing.T) {
+			state, s, shell := manualSuSession(t)
+			synctest.Test(t, func(t *testing.T) {
+				now := time.Second
+				state.options.Now = func() time.Duration { return now }
+				tr := s.term
+				s.startDirectory = "/home/user"
+
+				state.typed(s, []byte(line))
+				state.typedKey(s, []byte("\r"))
+				state.applyOutput(s, []byte(line+"\r\n"+folderSyncMarker(s, "C")+"Password: "))
+				now += time.Second
+				state.advanceInjection(s, now)
+				state.typed(s, []byte("example"))
+				state.typedKey(s, []byte("\r"))
+				state.applyOutput(s, []byte("\r\nroot@server:~# "))
+				if !tr.injection.holding() || tr.injection.subshell.pending {
+					t.Fatalf("target prompt did not start the hook before typing: phase=%v pending=%+v", tr.injection.phase, tr.injection.subshell)
+				}
+				state.typed(s, []byte("cd '/srv/one two'"))
+				state.typedKey(s, []byte("\r"))
+				if strings.Contains(shell.typed(), "cd ") {
+					t.Fatalf("cd bypassed the hook: %q", shell.typed())
+				}
+				synctest.Wait()
+				state.advanceInjection(s, now)
+				if !strings.Contains(shell.typed(), "motty-cwd;") {
+					t.Fatalf("no directory hook for %q: phase=%v, pending=%+v, input=%q", line, tr.injection.phase, tr.injection.subshell, shell.typed())
+				}
+				if strings.Contains(shell.typed(), "cd ") {
+					t.Fatalf("cd bypassed the ready marker: %q", shell.typed())
+				}
+
+				state.applyOutput(s, sshconn.IntegrationReadyMarker(tr.folderToken))
+				state.applyOutput(s, []byte("\x1b]777;motty-cwd;"+tr.folderToken+";su;file://host/root\a"))
+				if !strings.HasSuffix(shell.typed(), "cd '/srv/one two'\r") {
+					t.Fatalf("queued cd missing after hook: %q", shell.typed())
+				}
+				if tr.followPath != "/root" || s.startDirectory != "/home/user" {
+					t.Fatalf("child %q, parent reconnect %q", tr.followPath, s.startDirectory)
+				}
+				state.applyOutput(s, []byte("\x1b]777;motty-cwd;"+tr.folderToken+";su;file://host/srv/one%20two\a"))
+				if tr.followPath != "/srv/one two" || s.startDirectory != "/home/user" {
+					t.Fatalf("child %q, parent reconnect %q", tr.followPath, s.startDirectory)
+				}
+			})
+		})
+	}
+}
+
+func TestManualSuDoesNotStartAtIntermediateOutput(t *testing.T) {
+	for _, output := range []string{
+		"root@host:~$ su root", "Password: ", "root@server's password: ",
+		"Continue? [y/N] ", "su: warning: cannot change directory\r\n",
+	} {
+		t.Run(output, func(t *testing.T) {
+			state, s, shell := manualSuSession(t)
+			state.typed(s, []byte("su root"))
+			state.typedKey(s, []byte("\r"))
+			state.applyOutput(s, []byte("\r\n"+folderSyncMarker(s, "C")+output))
+			state.advanceInjection(s, state.now()+time.Second)
+			if s.term.injection.holding() || strings.Contains(shell.typed(), "motty-cwd;") {
+				t.Fatalf("hook started at %q: %q", output, shell.typed())
+			}
+		})
+	}
+}
+
+func TestManualSuPrefixedTargetPrompt(t *testing.T) {
+	state, s, shell := manualSuSession(t)
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Second
+		state.options.Now = func() time.Duration { return now }
+		tr := s.term
+		state.typed(s, []byte("su alice"))
+		state.typedKey(s, []byte("\r"))
+		state.applyOutput(s, []byte("su alice\r\n"+folderSyncMarker(s, "C")+"(venv) alice@server:~$ "))
+		if !tr.injection.holding() {
+			t.Fatalf("prefixed target prompt not confirmed: %+v", tr.injection.subshell)
+		}
+		synctest.Wait()
+		state.advanceInjection(s, now)
+		if !strings.Contains(shell.typed(), "motty-cwd;") {
+			t.Fatalf("no hook at prefixed target prompt: %q", shell.typed())
+		}
+	})
+}
+
+// A second plain su from a directory-only child installs its own hook. No
+// parent 133 C arrives for this line: the child's prompt is the only proof.
+func TestManualSuFromChildWithoutLoginFlagInstallsItsOwnHook(t *testing.T) {
+	state, s, shell := manualSuSession(t)
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Second
+		state.options.Now = func() time.Duration { return now }
+		tr := s.term
+		s.startDirectory = "/home/alice"
+
+		// alice --su--> root
+		state.typed(s, []byte("su"))
+		state.typedKey(s, []byte("\r"))
+		state.applyOutput(s, []byte("su\r\n"+folderSyncMarker(s, "C")+"Password: "))
+		now += time.Second
+		state.advanceInjection(s, now)
+		state.typed(s, []byte("example"))
+		state.typedKey(s, []byte("\r"))
+		state.applyOutput(s, []byte("\r\nroot@server:~# "))
+		now += time.Second
+		state.advanceInjection(s, now)
+		synctest.Wait()
+		state.advanceInjection(s, now)
+		state.applyOutput(s, sshconn.IntegrationReadyMarker(tr.folderToken))
+		state.applyOutput(s, []byte("\x1b]777;motty-cwd;"+tr.folderToken+";su;file://host/root\a"))
+		if !tr.atCleanNestedPrompt() {
+			t.Fatal("child prompt is not recognized as a nested shell prompt")
+		}
+
+		// root --su alice--> business user (plain su), then cd into the app dir.
+		before := shell.typed()
+		state.typed(s, []byte("su alice"))
+		state.typedKey(s, []byte("\r"))
+		state.applyOutput(s, []byte("\r\nalice@server:~$ "))
+		if !tr.injection.holding() {
+			t.Fatalf("second target prompt did not start the hook: %+v", tr.injection.subshell)
+		}
+		state.typed(s, []byte("cd /opt/app"))
+		state.typedKey(s, []byte("\r"))
+		if strings.Contains(strings.TrimPrefix(shell.typed(), before), "cd /opt/app") {
+			t.Fatalf("nested cd bypassed the hook: %q", shell.typed())
+		}
+		synctest.Wait()
+		state.advanceInjection(s, now)
+		added := strings.TrimPrefix(shell.typed(), before)
+		if !strings.Contains(added, "motty-cwd;") {
+			t.Fatalf("second switch installed no hook: added=%q", added)
+		}
+		state.applyOutput(s, sshconn.IntegrationReadyMarker(tr.folderToken))
+		state.applyOutput(s, []byte("\x1b]777;motty-cwd;"+tr.folderToken+";su;file://host/opt/app\a"))
+		if !strings.HasSuffix(shell.typed(), "cd /opt/app\r") {
+			t.Fatalf("nested cd did not follow hook: %q", shell.typed())
+		}
+		if tr.reportedDirectory.Path != "/opt/app" || tr.followPath != "/opt/app" {
+			t.Fatalf("reported %q, follow %q, want /opt/app", tr.reportedDirectory.Path, tr.followPath)
+		}
+		if s.startDirectory != "/home/alice" {
+			t.Fatalf("parent reconnect path changed to %q", s.startDirectory)
+		}
+	})
+}
+
+// emptyPathSuProbe fails the re-injection after a manual switch has been
+// armed: no user shell is found, so the hook line is never typed.
+type emptyPathSuProbe struct{ suProbe }
+
+func (emptyPathSuProbe) ProbeUserShell(context.Context, string) string { return "" }
+
+// A failed switch from a directory-only child must not lose the child's
+// token-bound directory reports: the child shell still owns the terminal.
+func TestManualSuFromChildFailedSwitchKeepsChildDirectory(t *testing.T) {
+	for _, empty := range []bool{false, true} {
+		t.Run(map[bool]string{false: "valid target shell", true: "no target shell"}[empty], func(t *testing.T) {
+			state, s, shell := manualSuSession(t)
+			synctest.Test(t, func(t *testing.T) {
+				now := time.Second
+				state.options.Now = func() time.Duration { return now }
+				tr := s.term
+				s.startDirectory = "/home/alice"
+
+				state.typed(s, []byte("su"))
+				state.typedKey(s, []byte("\r"))
+				state.applyOutput(s, []byte("su\r\n"+folderSyncMarker(s, "C")+"Password: "))
+				now += time.Second
+				state.advanceInjection(s, now)
+				state.typed(s, []byte("example"))
+				state.typedKey(s, []byte("\r"))
+				state.applyOutput(s, []byte("\r\nroot@server:~# "))
+				now += time.Second
+				state.advanceInjection(s, now)
+				synctest.Wait()
+				state.advanceInjection(s, now)
+				state.applyOutput(s, sshconn.IntegrationReadyMarker(tr.folderToken))
+				state.applyOutput(s, []byte("\x1b]777;motty-cwd;"+tr.folderToken+";su;file://host/root\a"))
+
+				if empty {
+					s.conn = emptyPathSuProbe{suProbe{s.conn}}
+				}
+				state.typed(s, []byte("su alice"))
+				state.typedKey(s, []byte("\r"))
+				state.applyOutput(s, []byte("\r\nalice@server's password: "))
+				now += time.Second
+				state.advanceInjection(s, now)
+				state.typed(s, []byte("wrong"))
+				state.typedKey(s, []byte("\r"))
+				before := shell.typed()
+				state.applyOutput(s, []byte("\r\nPermission denied.\r\nroot@server:~# "))
+				now += time.Second
+				state.advanceInjection(s, now)
+				synctest.Wait()
+				state.advanceInjection(s, now)
+				if strings.Contains(strings.TrimPrefix(shell.typed(), before), "motty-cwd;") || tr.injection.subshell.pending || tr.injection.subshellActive {
+					t.Fatalf("original prompt received target hook: phase=%v pending=%+v input=%q", tr.injection.phase, tr.injection.subshell, shell.typed())
+				}
+				if !tr.injection.childDirectory {
+					t.Fatalf("failed switch dropped the child directory state: phase=%v, probe=%+v", tr.injection.phase, tr.injection.probe)
+				}
+				state.applyOutput(s, []byte("\x1b]777;motty-cwd;"+tr.folderToken+";su;file://host/opt/app\a"))
+				if tr.followPath != "/opt/app" || s.startDirectory != "/home/alice" {
+					t.Fatalf("child %q, parent reconnect %q", tr.followPath, s.startDirectory)
+				}
+			})
 		})
 	}
 }

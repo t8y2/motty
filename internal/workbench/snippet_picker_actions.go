@@ -32,7 +32,7 @@ func (state *State) openSnippetPickerMenuOn(canvas *gfx.Canvas, id gfx.ID, entry
 	}
 	state.snippets.folderMenu.open = false
 	state.snippetMenu = snippetMenu{open: true, fromPicker: true, index: index,
-		name: state.snippets.list[index].Name, at: gfx.Point{X: event.X, Y: event.Y}}
+		recordID: state.snippets.list[index].recordID, at: gfx.Point{X: event.X, Y: event.Y}}
 	canvas.Consume()
 }
 

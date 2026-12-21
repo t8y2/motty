@@ -2746,6 +2746,71 @@ func TestSFTPLocateFromTerminalToolbarAndBackgroundMenu(t *testing.T) {
 	}
 }
 
+func TestSFTPLocateTerminalBackgroundMenu(t *testing.T) {
+	state, session, fake, remote := openTestSFTP(t)
+	shell := fake.shell(t)
+	view := session.files
+	row := func() (components.ContextMenuItem, bool) {
+		rows := state.sftpMenuRows(session, view)
+		for i := range rows.count {
+			entry := rows.entry(i)
+			if !entry.separator && entry.item.ID == hitSFTPMenuLocateTerminal {
+				return entry.item, true
+			}
+		}
+		return components.ContextMenuItem{}, false
+	}
+	view.sftpFolder.clearSelection()
+	if item, ok := row(); !ok || item.Disabled || item.Label != state.messages.Tools.FilesLocateTerminal {
+		t.Fatalf("remote background locate = %+v, present %v", item, ok)
+	}
+	if action, ok := sftpMenuAction(hitSFTPMenuLocateTerminal); !ok || action != hitSFTPLocateTerminal {
+		t.Fatalf("menu action = %v, present %v", action, ok)
+	}
+	clickSFTPRow(t, state, view, "notes.txt")
+	if _, ok := row(); ok {
+		t.Fatal("locate should not appear on a selected file")
+	}
+	view.sftpFolder.clearSelection()
+	view.local = true
+	if _, ok := row(); ok {
+		t.Fatal("locate should not appear on an SSH session's local pane")
+	}
+	view.local = false
+	view.detached = &sftpWindow{}
+	if _, ok := row(); ok {
+		t.Fatal("locate should not appear in a detached file window")
+	}
+	view.detached = nil
+	session.host.System = sshconn.SystemWindows
+	if item, ok := row(); !ok || !item.Disabled {
+		t.Fatalf("Windows host locate = %+v, present %v", item, ok)
+	}
+	session.host.System = sshconn.SystemUnknown
+	state.sftpFollowOff = true
+	state.sftpTerminalFollow = false
+	state.navigateSFTPDirectory(view, "/home/test/docs")
+	waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy && v.path == "/home/test/docs" })
+	view.sftpFolder.clearSelection()
+	seedIdlePrompt(t, state, session, shell)
+	reads := remote.readCount(view.path)
+	state.sftpMenu = sftpMenu{open: true, session: session.ID, at: gfx.Point{X: 100, Y: 100}}
+	clickPageMenuRow(t, state, state.messages.Tools.FilesLocateTerminal)
+	if got := folderSyncInput(shell); got != "" {
+		t.Fatalf("cd ran before fresh validation: %q", got)
+	}
+	waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy })
+	if got := folderSyncInput(shell); got != "builtin cd -- '/home/test/docs'\r" {
+		t.Fatalf("terminal input = %q", got)
+	}
+	if remote.readCount(view.path) != reads+1 || view.terminalPath != "" || state.sftpTerminalFollow || !state.sftpFollowOff {
+		t.Fatal("menu did not perform a single fresh locate without changing follow settings")
+	}
+	if state.sftpMenu.open {
+		t.Fatal("choosing locate left the context menu open")
+	}
+}
+
 func TestSFTPLocateFromLocalTerminal(t *testing.T) {
 	firstDir := t.TempDir()
 	secondDir := t.TempDir()

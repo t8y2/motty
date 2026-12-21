@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
@@ -31,12 +32,13 @@ func TestSFTPEditCopyKeepsLocalChangesAndRemoteAppends(t *testing.T) {
 	clickSFTPRow(t, state, view, "notes.txt")
 	const source = "/home/test/notes.txt"
 	destination := filepath.Join(t.TempDir(), "saved.txt")
+	state.options.WallNow = func() time.Time { return time.Date(2026, 12, 20, 16, 35, 20, 0, time.Local) }
 	state.options.SaveFile = func(opts app.SaveFileOptions) (string, error) {
 		if !strings.Contains(opts.Title, "new filename") {
 			t.Errorf("save dialog does not request a new filename: %q", opts.Title)
 		}
-		if opts.SuggestedName != "notes.txt" {
-			t.Errorf("suggested name = %q", opts.SuggestedName)
+		if opts.SuggestedName != "notes_20261220_163520.txt" || opts.DefaultExtension != "txt" {
+			t.Errorf("suggested name = %q, extension = %q", opts.SuggestedName, opts.DefaultExtension)
 		}
 		return destination, nil
 	}
@@ -67,6 +69,45 @@ func TestSFTPEditCopyKeepsLocalChangesAndRemoteAppends(t *testing.T) {
 	defer remote.mu.Unlock()
 	if got := string(remote.files[source]); got != "hello world\n\n" {
 		t.Fatalf("remote file = %q", got)
+	}
+}
+
+func TestSFTPEditCopyReopensLatestWithoutChangingEarlierCopy(t *testing.T) {
+	state, session, _, remote := openTestSFTP(t)
+	view := session.files
+	clickSFTPRow(t, state, view, "notes.txt")
+	dir := t.TempDir()
+	state.options.WallNow = func() time.Time { return time.Date(2026, 12, 20, 16, 35, 20, 0, time.Local) }
+	state.options.SaveFile = func(opts app.SaveFileOptions) (string, error) {
+		return filepath.Join(dir, opts.SuggestedName), nil
+	}
+	var opened string
+	state.options.OpenPath = func(path string) error { opened = path; return nil }
+	save := func() string {
+		t.Helper()
+		opened = ""
+		state.chooseSFTPMenu(editCopyAction(t, state.sftpMenuRows(session, view)))
+		waitSFTP(t, state, session, func(v *sftpView) bool { return opened != "" || v.errorText != "" })
+		if opened == "" || len(state.edits.list) != 0 {
+			t.Fatalf("opened %q, error %q, synchronized copies %d", opened, view.errorText, len(state.edits.list))
+		}
+		return opened
+	}
+	first := save()
+	if err := os.WriteFile(first, []byte("local notes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	remote.mu.Lock()
+	remote.files["/home/test/notes.txt"] = []byte("new server contents")
+	remote.mu.Unlock()
+	second := save()
+	if first == second {
+		t.Fatal("reused a local snapshot")
+	}
+	for file, want := range map[string]string{first: "local notes", second: "new server contents"} {
+		if got, err := os.ReadFile(file); err != nil || string(got) != want {
+			t.Fatalf("read %s: %q, %v, want %q", file, got, err, want)
+		}
 	}
 }
 

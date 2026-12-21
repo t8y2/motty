@@ -293,6 +293,7 @@ func (w *sftpWindow) declareStatusLine() {
 	busy := false
 	var deletingTab *sftpPaneTab
 	var compressionTab *sftpPaneTab
+	var openingTab *sftpPaneTab
 	for _, candidate := range []*sftpPaneTab{activeTab, otherTab} {
 		if candidate == nil || candidate.view == nil {
 			continue
@@ -306,6 +307,12 @@ func (w *sftpWindow) declareStatusLine() {
 		}
 		if v.busy || v.localBusy {
 			busy = true
+		}
+		if w.owner.sftpOpeningDocument(v) {
+			busy = true
+			if openingTab == nil {
+				openingTab = candidate
+			}
 		}
 	}
 	if deletingTab != nil && !deletingTab.view.busy {
@@ -341,6 +348,15 @@ func (w *sftpWindow) declareStatusLine() {
 		status = w.browseDescription()
 	}
 
+	cancelOpen := func() {
+		if openingTab == nil || !w.owner.sftpOpeningDocument(openingTab.view) {
+			return
+		}
+		if ui.Button(m.SFTPCancelTransfer).XSmall().Ghost().Shrink(0).Clicked() {
+			w.owner.cancelSFTPDocumentOpen(openingTab.view)
+			w.invalidate()
+		}
+	}
 	cancelDelete := func() {
 		if deletingTab == nil || deletingTab.view == nil || !deletingTab.view.deletingRemote() {
 			return
@@ -365,6 +381,7 @@ func (w *sftpWindow) declareStatusLine() {
 				ui.Text(status).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).Ellipsis().Grow(1)
 			}
 			cancelDelete()
+			cancelOpen()
 			if compressionTab != nil && compressionTab.view != nil {
 				w.owner.declareSFTPCompression(compressionTab.view)
 			}
@@ -377,6 +394,7 @@ func (w *sftpWindow) declareStatusLine() {
 		}
 		ui.Text(status).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).Ellipsis().Grow(1).LineHeight(sftpWindowStatusHeight)
 		cancelDelete()
+		cancelOpen()
 		if compressionTab != nil && compressionTab.view != nil {
 			w.owner.declareSFTPCompression(compressionTab.view)
 		}

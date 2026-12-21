@@ -905,11 +905,17 @@ func (t *Terminal) pushScreenToHistory() {
 		}
 	}
 	screenPush := min(last, len(lines)-1)
+	command := t.commandOutputOnErasedRows(screenPush)
 	for y := 0; y <= screenPush; y++ {
 		l := lines[y]
 		t.pushHistory(l)
 		t.shiftSavedHistory()
 		lines[y] = t.recycle(l)
+	}
+	if command != nil {
+		command.output = lines[0].logical
+		command.resolved = false
+		t.commands.changed()
 	}
 	if extra := last - (len(lines) - 1); extra > 0 && t.histMax > 0 {
 		extra = min(extra, t.histMax)

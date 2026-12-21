@@ -100,9 +100,10 @@ func secretSyncCategory(name string) (syncCategory, bool) {
 	return "", false
 }
 
-// syncScope is this computer's choice of what cloud sync exchanges. It is a
-// device setting, not a shared record: closing a category here changes nothing
-// on the other computers. The zero value allows everything.
+// syncScope is this installation's choice of what cloud sync exchanges. It is
+// an installation setting, not part of the synchronized configuration: closing
+// a category here changes nothing on the other computers. The zero value
+// allows everything.
 type syncScope struct {
 	excluded []syncCategory // sorted; unknown words kept as they came
 }
@@ -126,10 +127,27 @@ func (scope syncScope) allows(category syncCategory) bool {
 	return category == "" || !slices.Contains(scope.excluded, category)
 }
 
-// allowsRecord says whether a record of this kind is exchanged.
+// allowsRecord says whether a record of this kind is exchanged. Installation
+// records (the sync account and its category selection) stay with the
+// installation: neither cloud sync nor a backup carries them to another one.
 func (scope syncScope) allowsRecord(kind string) bool {
+	if kind == kindDeviceSetting {
+		return false
+	}
 	category, known := recordSyncCategory(kind)
 	return !known || scope.allows(category)
+}
+
+// withoutDeviceRecords drops installation records from a set that is about to
+// be exchanged with another machine.
+func withoutDeviceRecords(records []configstore.Record) []configstore.Record {
+	kept := make([]configstore.Record, 0, len(records))
+	for _, record := range records {
+		if record.Kind != kindDeviceSetting {
+			kept = append(kept, record)
+		}
+	}
+	return kept
 }
 
 // allowsSecret says whether a saved password is exchanged.
@@ -174,15 +192,15 @@ func (scope syncScope) excludedCopy() []syncCategory {
 	return append([]syncCategory(nil), scope.excluded...)
 }
 
-// filterRecords keeps the records a scope exchanges. It returns the input slice
-// itself when nothing is closed, so an all-open scope costs no allocation.
+// filterRecords keeps the records a scope exchanges. Installation records and
+// records of a closed category are dropped.
 func (scope syncScope) filterRecords(records []configstore.Record) []configstore.Record {
-	if len(scope.excluded) == 0 {
-		return records
-	}
 	kept := make([]configstore.Record, 0, len(records))
 	for _, record := range records {
-		if scope.allowsRecord(record.Kind) {
+		if record.Kind == kindDeviceSetting {
+			continue
+		}
+		if len(scope.excluded) == 0 || scope.allowsRecord(record.Kind) {
 			kept = append(kept, record)
 		}
 	}
