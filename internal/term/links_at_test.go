@@ -111,3 +111,118 @@ func BenchmarkLinksAtScrollback(b *testing.B) {
 		terminal.LinksAt(position)
 	}
 }
+
+// TestLinksAtFollowsPaneEdges covers a link a multiplexer draws as separate
+// rows of a split pane: LinksAt joins the rows of the pane under the pointer
+// and confines the link to that pane's columns.
+func TestLinksAtFollowsPaneEdges(t *testing.T) {
+	terminal := New(21, 4, 0)
+	terminal.Write([]byte("\x1b[1;1Hhttps://ex\x1b[1;11H│right pa  " +
+		"\x1b[2;1H.test/long\x1b[2;11H│https://rr" +
+		"\x1b[3;1H/path end\x1b[3;11H│.test/x"))
+	left := Link{Start: BufferPosition{Line: 0, Column: 0}, End: BufferPosition{Line: 2, Column: 5}, Target: "https://ex.test/long/path", Right: 10}
+	right := Link{Start: BufferPosition{Line: 1, Column: 11}, End: BufferPosition{Line: 2, Column: 18}, Target: "https://rr.test/x", Left: 11, Right: 21}
+	for _, test := range []struct {
+		position BufferPosition
+		want     Link
+		ok       bool
+	}{
+		{BufferPosition{Line: 0, Column: 3}, left, true},
+		{BufferPosition{Line: 1, Column: 9}, left, true},
+		{BufferPosition{Line: 2, Column: 4}, left, true},
+		{BufferPosition{Line: 2, Column: 6}, Link{}, false},
+		{BufferPosition{Line: 0, Column: 10}, Link{}, false},
+		{BufferPosition{Line: 0, Column: 15}, Link{}, false},
+		{BufferPosition{Line: 1, Column: 20}, right, true},
+		{BufferPosition{Line: 1, Column: 11}, right, true},
+		{BufferPosition{Line: 2, Column: 17}, right, true},
+	} {
+		got, ok, groupLinks := terminal.LinksAt(test.position)
+		if ok != test.ok || got != test.want || !groupLinks {
+			t.Fatalf("LinksAt(%v) = %+v ok=%t group=%t, want %+v ok=%t", test.position, got, ok, groupLinks, test.want, test.ok)
+		}
+	}
+	if right.Contains(BufferPosition{Line: 2, Column: 3}) || !right.Contains(BufferPosition{Line: 2, Column: 12}) {
+		t.Fatal("a pane link must cover only its pane's columns")
+	}
+	if from, to, ok := right.RowSpan(2, 21); !ok || from != 11 || to != 18 {
+		t.Fatalf("RowSpan(2) = %d, %d, %t, want 11, 18", from, to, ok)
+	}
+	if from, to, ok := left.RowSpan(1, 21); !ok || from != 0 || to != 10 {
+		t.Fatalf("RowSpan(1) = %d, %d, %t, want 0, 10", from, to, ok)
+	}
+
+	// The border never joins a link scanned over whole rows.
+	links, _ := terminal.Links(nil, 8)
+	if len(links) != 2 || links[0].Target != "https://ex" || links[1].Target != "https://rr" {
+		t.Fatalf("Links() = %+v, want the row parts without the border", links)
+	}
+}
+
+// TestLinksAtKeepsHardBreaksWithoutBorders covers rows with no pane: a shell
+// line that exactly fills the width ends there, a soft wrap on a row with
+// box drawing of the output's own is still followed, and a row opening with a
+// scheme starts its own link.
+func TestLinksAtKeepsHardBreaksWithoutBorders(t *testing.T) {
+	terminal := New(10, 4, 0)
+	terminal.Write([]byte("see http:/\r\n/a.test/x\r\nabcdefghij\r\nhttps://ab"))
+	if _, ok, _ := terminal.LinksAt(BufferPosition{Line: 0, Column: 6}); ok {
+		t.Fatal("a full-width shell line joined the next line")
+	}
+	if got, ok, _ := terminal.LinksAt(BufferPosition{Line: 3, Column: 3}); !ok || got.Target != "https://ab" {
+		t.Fatalf("a link after a full-width line = %+v ok=%t", got, ok)
+	}
+
+	tree := New(12, 3, 0)
+	tree.Write([]byte("│ https://tree.test/x\r\n"))
+	want := Link{Start: BufferPosition{Line: 0, Column: 2}, End: BufferPosition{Line: 1, Column: 9}, Target: "https://tree.test/x"}
+	for _, position := range []BufferPosition{{Line: 0, Column: 4}, {Line: 1, Column: 3}} {
+		if got, ok, _ := tree.LinksAt(position); !ok || got != want {
+			t.Fatalf("soft-wrapped link beside box drawing at %v = %+v ok=%t, want %+v", position, got, ok, want)
+		}
+	}
+
+	panes := New(21, 3, 0)
+	panes.Write([]byte("\x1b[1;1Hhttps://ax\x1b[1;11H│\x1b[2;1Hhttps://bx\x1b[2;11H│\x1b[3;1Htest\x1b[3;11H│"))
+	if got, ok, _ := panes.LinksAt(BufferPosition{Line: 0, Column: 3}); !ok || got.Target != "https://ax" {
+		t.Fatalf("a pane row before one opening a scheme = %+v ok=%t", got, ok)
+	}
+	if got, ok, _ := panes.LinksAt(BufferPosition{Line: 2, Column: 1}); !ok || got.Target != "https://bxtest" {
+		t.Fatalf("a pane link after one filling its row = %+v ok=%t", got, ok)
+	}
+
+	// Where the panes on the far side split, the border column holds a
+	// junction.
+	junction := New(21, 3, 0)
+	junction.Write([]byte("\x1b[1;1Hhttps://ju\x1b[1;11H│top\x1b[2;1Hnction.te\x1b[2;10Hs├──────────\x1b[3;1Ht/x\x1b[3;11H│bottom"))
+	if got, ok, _ := junction.LinksAt(BufferPosition{Line: 1, Column: 3}); !ok || got.Target != "https://junction.test/x" {
+		t.Fatalf("a pane link across a border junction = %+v ok=%t", got, ok)
+	}
+
+	// A link longer than the rows LinksAt follows is not returned cut off.
+	saved := linkPaneLines
+	linkPaneLines = 1
+	long := New(21, 4, 0)
+	long.Write([]byte("\x1b[1;1Hhttps://lo\x1b[1;11H│\x1b[2;1Hng.test/ab\x1b[2;11H│\x1b[3;1Hcdefghijkl\x1b[3;11H│\x1b[4;1Hmn\x1b[4;11H│"))
+	_, cappedOK, _ := long.LinksAt(BufferPosition{Line: 0, Column: 2})
+	linkPaneLines = saved
+	if cappedOK {
+		t.Fatal("a link cut off by the row cap was returned")
+	}
+	if got, ok, _ := long.LinksAt(BufferPosition{Line: 0, Column: 2}); !ok || got.Target != "https://long.test/abcdefghijklmn" {
+		t.Fatalf("a long pane link = %+v ok=%t", got, ok)
+	}
+
+	// A box-drawing glyph of the output's own inside the pane is no border.
+	graph := New(21, 3, 0)
+	graph.Write([]byte("\x1b[1;1H│ https://\x1b[1;11H│\x1b[2;1Hgraph.test\x1b[2;11H│\x1b[3;11H│"))
+	if got, ok, _ := graph.LinksAt(BufferPosition{Line: 0, Column: 4}); !ok || got.Target != "https://graph.test" {
+		t.Fatalf("a pane link after a graph mark = %+v ok=%t", got, ok)
+	}
+
+	split := New(21, 2, 0)
+	split.Write([]byte("\x1b[1;1Hsee ab htt\x1b[1;11H│\x1b[2;1Hps://x.y z\x1b[2;11H│"))
+	if got, ok, _ := split.LinksAt(BufferPosition{Line: 1, Column: 2}); !ok || got.Target != "https://x.y" {
+		t.Fatalf("a scheme split by the pane edge = %+v ok=%t", got, ok)
+	}
+}

@@ -54,7 +54,7 @@ type terminalLinks struct {
 func (links *terminalLinks) hover(screen *term.Terminal, position term.BufferPosition) bool {
 	version := screen.Version()
 	if links.version == version {
-		if links.hasHover && terminalLinkContains(links.hovered, position) {
+		if links.hasHover && links.hovered.Contains(position) {
 			return false
 		}
 		if links.empty && links.emptyLine == position.Line {
@@ -107,14 +107,6 @@ func (links *terminalLinks) hoveredLink(screen *term.Terminal) (term.Link, bool)
 		return term.Link{}, false
 	}
 	return links.hovered, true
-}
-
-func terminalLinkContains(link term.Link, position term.BufferPosition) bool {
-	return !terminalBufferPositionLess(position, link.Start) && terminalBufferPositionLess(position, link.End)
-}
-
-func terminalBufferPositionLess(left, right term.BufferPosition) bool {
-	return left.Line < right.Line || left.Line == right.Line && left.Column < right.Column
 }
 
 func terminalLinkPosition(screen *term.Terminal, position term.Position) term.BufferPosition {
