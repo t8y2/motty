@@ -5,7 +5,6 @@ import (
 	"motty/internal/ai/gate"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/modelcatalog"
-	"motty/internal/ai/tools"
 )
 
 // RemoteProvider describes the model provider the relay constructs for a
@@ -77,7 +76,6 @@ type RemoteStart struct {
 	Checkpoint         contextmgr.Checkpoint `json:"checkpoint"`
 	AutoPrune          bool                  `json:"autoPrune,omitempty"`
 	AutoCompact        bool                  `json:"autoCompact,omitempty"`
-	Tools              []tools.Spec          `json:"tools"`
 	Provider           RemoteProvider        `json:"provider"`
 	Model              string                `json:"model"`
 	System             string                `json:"system"`
@@ -97,6 +95,7 @@ type RemoteStart struct {
 	MaxHistoryBytes    int                   `json:"maxHistoryBytes,omitempty"`
 	Temperature        *float64              `json:"temperature,omitempty"`
 	RedactToolResults  bool                  `json:"redactToolResults,omitempty"`
+	Tools              []string              `json:"tools,omitempty"`
 }
 
 // RemoteClientMessage is a message from the browser page to the relay on the

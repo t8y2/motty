@@ -172,7 +172,12 @@ func (state *State) declareUpdateDialog() {
 		})
 		dialog.Footer(func() {
 			state.declareUpdateSourceFooter()
-			state.dialogActionFooter(components.ButtonAction{ID: hitUpdateLater, Label: state.messages.LabelWindowClose, Variant: components.ButtonSecondary})
+			closeAction := components.ButtonAction{ID: hitUpdateLater, Label: state.messages.LabelWindowClose, Variant: components.ButtonSecondary}
+			if state.update.proxyFailed {
+				state.dialogActionFooter(components.ButtonAction{ID: hitSettingsUpdateDirectRetry, Label: m.GeneralUpdateDirectRetry}, closeAction)
+			} else {
+				state.dialogActionFooter(closeAction)
+			}
 		})
 		return
 	}
@@ -362,7 +367,7 @@ func (state *State) updateKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return gfx.EventResult{}, false
 	}
 	switch event.Target {
-	case hitUpdateInstall, hitUpdateDownload, hitUpdateSkip, hitUpdateLater:
+	case hitUpdateInstall, hitUpdateDownload, hitUpdateSkip, hitUpdateLater, hitSettingsUpdateDirectRetry:
 		state.clickUpdateDialog(event.Target)
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}

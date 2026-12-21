@@ -190,18 +190,14 @@ type Store struct {
 
 func (s *Store) init() error {
 	ctx := context.Background()
-	var res string
-	if err := s.db.QueryRowContext(ctx, `PRAGMA quick_check(1)`).Scan(&res); err != nil || res != "ok" {
-		return ErrCorrupt
-	}
 	var ver int
 	if err := s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&ver); err != nil {
-		return ErrCorrupt
+		return fmt.Errorf("ai store: read schema: %w", err)
+	}
+	if ver < 0 || uint32(ver) > legacyFeatureSchemaVersion {
+		return ErrTooNew
 	}
 	if ver >= schemaVersion {
-		if ver > legacyFeatureSchemaVersion {
-			return ErrTooNew
-		}
 		var sessions int
 		if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='conversation_sessions'`).Scan(&sessions); err != nil {
 			return ErrCorrupt
@@ -221,6 +217,9 @@ func (s *Store) init() error {
 			// creates the upstream table and updates the marker in one transaction.
 			ver = schemaVersion - 1
 		}
+	}
+	if err := checkDatabase(ctx, s.db); err != nil {
+		return err
 	}
 	for v := ver; v < schemaVersion; v++ {
 		tx, err := s.db.BeginTx(ctx, nil)

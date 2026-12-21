@@ -383,7 +383,10 @@ func (s *State) declareDashboardGPUControls(p *monitoring.Panel, h Host, r *dash
 			} else {
 				b = ui.Button(label).Ghost().Small().Hit(hitDashboardGPUSelect.At(int(h.ID)*remotestats.MaxGPUs+i), label)
 			}
-			b.Absolute().Left(float32(i%cols)*(width+8)).Top(y+header+float32(i/cols)*40).Size(width, 32)
+			b.Absolute().Left(float32(i%cols)*(width+8)).Top(y+header+float32(i/cols)*40).Size(width, 32).
+				Tooltip(label).Children(func() {
+				ui.Text(label).Weight(gfx.WeightMedium).Ellipsis()
+			})
 		}
 		return
 	}

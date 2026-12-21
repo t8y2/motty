@@ -25,6 +25,7 @@ import (
 	"motty/internal/ai/store"
 	"motty/internal/ai/tools"
 	"motty/internal/ai/usage"
+	"motty/internal/ai/web"
 )
 
 // aiItemKind is what one row of the assistant's conversation is.
@@ -742,6 +743,9 @@ func (state *State) aiApplyScope() {
 // sidebar alone so the workbench can show a compact floating approval card in
 // the bottom-right corner without resizing terminals.
 func (state *State) aiApprover(ctx context.Context, request gate.Request) (bool, string, error) {
+	if (request.Tool == tools.NameWebSearch || request.Tool == tools.NameWebFetch) && state.messages.AIPanel.WebApprovalReason != "" {
+		request.Assessment.Reasons = []string{state.messages.AIPanel.WebApprovalReason}
+	}
 	approval := &aiApproval{request: request, reply: make(chan aiAnswer, 1)}
 	if !state.aiPost(func(s *State) {
 		s.ai.approvals = append(s.ai.approvals, approval)
@@ -1114,6 +1118,12 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 	config.Gate.Target = &target
 	config.Gate.TabNumberRouting = true
 	config.Gate.NotesEnabled = true
+	config.Gate.WebEnabled = true
+	if ai.mode != agent.ModeAgent {
+		if spec, ok := tools.Lookup(tools.NameNoteQuery); ok {
+			config.Tools = []tools.Spec{spec}
+		}
+	}
 	if ai.mode == agent.ModeAgent {
 		if ai.cacheOutput {
 			if ai.outputs == nil {
@@ -1131,6 +1141,9 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 		}
 	}
 	config.Tools = aiRequestTools(ai.mode, ai.cacheOutput, len(backend.uploads) > 0)
+	if ai.mode == agent.ModeAgent && !web.Default().Supported() {
+		config.System += "\n\nLocal web search and page reading are unavailable in the browser; do not claim to have searched or fetched a public page."
+	}
 	config.Gate.References = references
 	config.Gate.Backend = backend
 	ctx, cancel := context.WithCancel(context.Background())

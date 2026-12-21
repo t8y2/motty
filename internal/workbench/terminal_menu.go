@@ -29,6 +29,7 @@ var (
 	hitTerminalMenuSearch  = tree.ID(terminalMenuHits, "terminal-menu-search")
 	hitTerminalMenuHistory = tree.ID(terminalMenuHits, "terminal-menu-history")
 	hitTerminalMenuRename  = tree.ID(terminalMenuHits, "terminal-menu-rename")
+	hitTerminalMenuSwitch  = tree.ID(terminalMenuHits, "terminal-menu-switch-connection")
 	// hits of the gutter the terminal paints beside its columns.
 	hitTerminalMenuGutterNumbers  = tree.ID(terminalMenuHits, "terminal-menu-gutter-numbers")
 	hitTerminalMenuGutterTime     = tree.ID(terminalMenuHits, "terminal-menu-gutter-time")
@@ -336,6 +337,7 @@ func (state *State) declareTerminalMenu() {
 		ID: hitTerminalMenuWordWrap, Label: messages.Tools.MenuWordWrap, Icon: icon(iconWrapText), Kind: components.ContextMenuCheckbox,
 		Checked: !session.term.unwrapped.enabled, Disabled: session.term.programOwnsGrid(),
 	})
+	rows.chord(chord(shortcutWordWrap))
 	// The gutter beside the columns is one window-wide choice, so its two halves
 	// are checkboxes that keep whatever the other half asks for.
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuGutterNumbers, Label: messages.Tools.MenuGutterNumbers, Icon: icon(iconListTree), Kind: components.ContextMenuCheckbox, Checked: state.terminalGutter.numbers()})
@@ -374,6 +376,9 @@ func (state *State) declareTerminalMenu() {
 			}
 		})
 	}
+	// The terminal-only window has no rail, so this row is its way to switch;
+	// there it offers local shells only, like the window's other pickers.
+	rows.add(components.ContextMenuItem{ID: hitTerminalMenuSwitch, Label: messages.SwitchConnection, Icon: icon(iconSwitchConnection)})
 	// A tab of one pane closes as a tab, which this menu does not offer: closing
 	// its only pane would look like the same thing under a narrower name.
 	if state.terminalMenuSplits(session) {
@@ -395,6 +400,9 @@ func (state *State) declareTerminalMenu() {
 		rows.add(components.ContextMenuItem{ID: hitTerminalMenuTransfer, Label: messages.Tools.XYMenu, Icon: icon(iconTransfer), Disabled: !live || session.transferBusy()})
 	}
 	rows.separate()
+	if hasSelection && !state.elevated {
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuAddToAI, Label: messages.AIPanel.MenuAddSelection, Icon: icon(iconBot)})
+	}
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuAsk, Label: messages.AIPanel.MenuAskSelection, Icon: icon(iconBot), Disabled: !hasSelection})
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuExplain, Label: messages.AIPanel.MenuExplainOutput, Icon: icon(iconSparkles)})
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuHistory, Label: messages.History.Title, Icon: icon(iconHistory), Disabled: !state.historyAvailable(session)})
@@ -505,6 +513,8 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 		state.Click(hitPaneSplitVertical)
 	case hitTerminalMenuRename:
 		state.openTerminalRename(session)
+	case hitTerminalMenuSwitch:
+		state.openSwitchConnectionPicker(session.ID)
 	case hitTerminalMenuClosePane:
 		// The session the menu was opened on, not whichever pane has the
 		// keyboard: a right click does not move focus.
@@ -513,6 +523,10 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 		state.openSessionFolder(session)
 	case hitTerminalMenuFiles:
 		state.Click(hitSFTPOpen)
+	case hitTerminalMenuAddToAI:
+		if selection := session.term.selection; selection.selected {
+			state.addAISelection(selection.visibleText(session.term))
+		}
 	case hitTerminalMenuAsk:
 		state.aiAskAboutSelection(session)
 	case hitTerminalMenuExplain:

@@ -1570,7 +1570,7 @@ func (s *Server) listInstalledColormaps(c *client, seq uint16, r *requestReader)
 	rep.setType(1)
 	rep.setU16(8, 1)
 	rep.setU32(4, 1)
-	c.order.PutUint32(rep.extra(), 0x20)
+	c.order.PutUint32(rep.extra(), defaultColormapID)
 	s.reply(c, seq, rep)
 }
 
@@ -1718,10 +1718,149 @@ func (s *Server) queryBestSize(c *client, seq uint16, r *requestReader) {
 	s.reply(c, seq, rep)
 }
 
+func (s *Server) colormapExistsLocked(id uint32) bool {
+	if id == defaultColormapID {
+		return true
+	}
+	_, ok := s.colormaps[id]
+	return ok
+}
+
+// allocColorCells and allocColorPlanes answer like Xorg on a TrueColor
+// colormap: its cells are read-only, so a valid request fails with BadAlloc.
+func (s *Server) allocColorCells(c *client, seq uint16, r *requestReader) {
+	cmap := r.u32()
+	colors := r.u16()
+	r.u16() // planes
+	s.allocWritableColorsLocked(c, seq, cmap, colors)
+}
+
+func (s *Server) allocColorPlanes(c *client, seq uint16, r *requestReader) {
+	cmap := r.u32()
+	colors := r.u16()
+	s.allocWritableColorsLocked(c, seq, cmap, colors)
+}
+
+func (s *Server) allocWritableColorsLocked(c *client, seq uint16, cmap uint32, colors uint16) {
+	switch {
+	case !s.colormapExistsLocked(cmap):
+		s.sendErrorLocked(c, seq, errBadColormap, cmap, 0, 0)
+	case colors == 0:
+		s.sendErrorLocked(c, seq, errBadValue, 0, 0, 0)
+	default:
+		s.sendErrorLocked(c, seq, errBadAlloc, 0, 0, 0)
+	}
+}
+
+// screenSaverSettings holds the SetScreenSaver values; the screen itself
+// is never blanked because it is presented in host windows.
+type screenSaverSettings struct {
+	timeout, interval int16
+	preferBlanking    byte
+	allowExposures    byte
+}
+
+// Xorg defaults: a 10-minute timeout and interval, blanking and exposures
+// preferred.
+var defaultScreenSaver = screenSaverSettings{timeout: 600, interval: 600, preferBlanking: 1, allowExposures: 1}
+
+const screenSaverDefault = 2 // the Default value of prefer-blanking/allow-exposures
+
+func (s *Server) setScreenSaver(c *client, seq uint16, r *requestReader) {
+	timeout, interval := r.i16(), r.i16()
+	prefer, allow := r.u8(), r.u8()
+	switch {
+	case timeout < -1:
+		s.sendErrorLocked(c, seq, errBadValue, uint32(uint16(timeout)), 0, 0)
+		return
+	case interval < -1:
+		s.sendErrorLocked(c, seq, errBadValue, uint32(uint16(interval)), 0, 0)
+		return
+	case prefer > screenSaverDefault:
+		s.sendErrorLocked(c, seq, errBadValue, uint32(prefer), 0, 0)
+		return
+	case allow > screenSaverDefault:
+		s.sendErrorLocked(c, seq, errBadValue, uint32(allow), 0, 0)
+		return
+	}
+	next := s.screenSaver
+	next.timeout, next.interval = timeout, interval
+	if timeout == -1 {
+		next.timeout = defaultScreenSaver.timeout
+	}
+	if interval == -1 {
+		next.interval = defaultScreenSaver.interval
+	}
+	next.preferBlanking, next.allowExposures = prefer, allow
+	if prefer == screenSaverDefault {
+		next.preferBlanking = defaultScreenSaver.preferBlanking
+	}
+	if allow == screenSaverDefault {
+		next.allowExposures = defaultScreenSaver.allowExposures
+	}
+	s.screenSaver = next
+}
+
 func (s *Server) getScreenSaver(c *client, seq uint16, r *requestReader) {
 	rep := newReply(c.order, 0)
 	rep.setType(1)
-	rep.setU16(8, 600)
-	rep.setU16(10, 600)
+	rep.setU16(8, uint16(s.screenSaver.timeout))
+	rep.setU16(10, uint16(s.screenSaver.interval))
+	rep.setU8(12, s.screenSaver.preferBlanking)
+	rep.setU8(13, s.screenSaver.allowExposures)
+	s.reply(c, seq, rep)
+}
+
+// defaultFontPath names the server's compiled-in fonts, as Xorg does.
+var defaultFontPath = []string{"built-ins"}
+
+func (s *Server) setFontPath(c *client, seq uint16, r *requestReader) {
+	count := int(r.u16())
+	r.u16()
+	if count == 0 {
+		s.fontPath = defaultFontPath
+		return
+	}
+	path := make([]string, 0, count)
+	for i := 0; i < count; i++ {
+		if r.remaining() < 1 {
+			s.sendErrorLocked(c, seq, errBadLength, 0, 0, 0)
+			return
+		}
+		n := int(r.u8())
+		if r.remaining() < n {
+			s.sendErrorLocked(c, seq, errBadLength, 0, 0, 0)
+			return
+		}
+		path = append(path, string(r.take(n)))
+	}
+	s.fontPath = path
+}
+
+func (s *Server) getFontPath(c *client, seq uint16, r *requestReader) {
+	size := 0
+	for _, entry := range s.fontPath {
+		size += 1 + len(entry)
+	}
+	rep := newReply(c.order, size)
+	rep.setType(1)
+	rep.setU32(4, uint32(pad4(size)/4))
+	rep.setU16(8, uint16(len(s.fontPath)))
+	data := rep.extra()
+	pos := 0
+	for _, entry := range s.fontPath {
+		data[pos] = byte(len(entry))
+		pos += 1 + copy(data[pos+1:], entry)
+	}
+	s.reply(c, seq, rep)
+}
+
+// listHosts reports access control as disabled with no host entries: the
+// server only accepts connections handed to it by the SSH session.
+func (s *Server) listHosts(c *client, seq uint16, r *requestReader) {
+	rep := newReply(c.order, 0)
+	rep.setType(1)
+	rep.setData(0) // Disabled
+	rep.setU16(8, 0)
 	s.reply(c, seq, rep)
 }

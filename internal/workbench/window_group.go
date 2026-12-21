@@ -28,7 +28,8 @@ type Group struct {
 	shares        *localProxyManager
 	// remoteClip is the server files the user copied, from any window. The
 	// system clipboard cannot name a server path, so the process keeps them.
-	remoteClip sftpClipboard
+	remoteClip    sftpClipboard
+	clipboardHold desktopClipboardHold
 	// primaryOwner is the terminal that last claimed the process-wide selection.
 	primaryOwner terminalPrimaryOwner
 	// reportProgress is what the desktop is told about the work the windows are
@@ -605,6 +606,9 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 	}
 	for _, sessionID := range added {
 		if moved, ok := state.sessionByIDPointer(sessionID); ok {
+			if moved.term != nil && moved.term.outputLog.auto != nil {
+				moved.term.outputLog.auto.owner.Store(state)
+			}
 			state.renameSession(moved, moved.Title)
 		}
 	}

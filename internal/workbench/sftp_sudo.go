@@ -11,6 +11,8 @@ import (
 
 var sudoSFTPHits = tree.Feature("sftp-sudo")
 
+var hitSFTPHeaderSudo = tree.ID(sftpHits, "sftp-header-sudo")
+
 var (
 	hitSudoSFTPPassword = tree.ID(sudoSFTPHits, "password")
 	hitSudoSFTPEnable   = tree.ID(sudoSFTPHits, "enable")
@@ -38,7 +40,7 @@ type sudoSFTPDialog struct {
 func sudoDialogBody(theme *base.Theme) float32 { return dialogRowHeight(theme) + 48 }
 
 func sudoSFTPAvailable(session *Session, view *sftpView) bool {
-	return !view.localOnly && !view.container && session.host.System != sshconn.SystemWindows && session.host.Transfer != transferSCP
+	return session.hasServer() && !view.localOnly && !view.container && session.host.System != sshconn.SystemWindows && session.host.Transfer != transferSCP
 }
 
 func (state *State) toggleSudoSFTP(session *Session, view *sftpView) {
@@ -338,4 +340,26 @@ func (state *State) declareStyledSudoDialogActions(dialogState *sudoSFTPDialog, 
 	if dialog.Dismissed() {
 		ui.After(onCancel)
 	}
+}
+
+func (state *State) declareSFTPSudoToggle(id gfx.ID, active bool) ui.Box {
+	pal, m := state.pal, state.messages
+	label := m.SFTPModeToggle
+	hovered := ui.Canvas().Hovered() == id
+	bg, border, fg := pal.tab, state.sftpPaneDivider(), pal.muted
+	switch {
+	case active:
+		bg, border, fg = withAlpha(pal.warning, 0.16), withAlpha(pal.warning, 0.48), pal.warning
+	case hovered:
+		bg, fg = pal.tabHover, pal.text
+	}
+	toggle := ui.ToggleBase(state.pageFlag(active), label).
+		Hit(id, label).Height(24).Shrink(0).
+		PadSides(0, 8, 0, 7).Gap(4).Items(ui.Center).Radius(cornerPx(6)).
+		Background(bg).Border(1, border)
+	toggle.Children(func() {
+		ui.Icon(lucideIcons[iconShield]).Size(12, 12).Color(fg).Shrink(0)
+		ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(fg).LineHeight(16).Shrink(0)
+	})
+	return toggle
 }

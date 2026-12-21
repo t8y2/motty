@@ -52,9 +52,9 @@ var (
 )
 
 var (
-	hitTransfersCompactList = tree.ID(transferCenterHits, "compact-list")
-	hitTransfersCompactRow  = tree.Sub(transferCenterHits, tree.Name("compact-row"))
-	hitTransfersFolderFiles = tree.Sub(transferCenterHits, tree.Name("folder-files"))
+	hitTransfersCompactList  = tree.ID(transferCenterHits, "compact-list")
+	hitTransfersCompactClear = tree.ID(transferCenterHits, "compact-clear")
+	hitTransfersFolderFiles  = tree.Sub(transferCenterHits, tree.Name("folder-files"))
 )
 
 const maxTransferHistory = 500
@@ -95,6 +95,7 @@ var transferDirections = [...]transferDirection{transferAnyDirection, transferUp
 // transferEntry keeps the identity independent of worker-local IDs and tabs.
 // A closed connection releases its view; its finished snapshot remains readable.
 type transferEntry struct {
+	download                                                       downloadItem
 	id                                                             int
 	owner                                                          *sftpView
 	host                                                           *transferHost
@@ -123,6 +124,9 @@ type transferKey struct {
 }
 
 type transferCenter struct {
+	downloads      downloadHistory
+	historyTrimmed bool
+
 	open          bool
 	filter        int
 	nextID        int
@@ -231,6 +235,7 @@ func (center *transferCenter) handlers(state *State) {
 	center.listState.Key = center.keyOf
 	center.listState.Name = state.transferRowName
 	center.compactListState.Key = center.compactKeyOf
+	center.compactListState.Label = center.compactRowTitle
 	center.rowDecl = state.declareTransferRow
 	center.bodyDraw = state.paintTransferCenterBody
 }
@@ -253,14 +258,33 @@ func (center *transferCenter) compactScrolls() bool {
 }
 
 func (center *transferCenter) compactKeyOf(index int) int {
-	if index < 0 || index >= len(center.compactRows) || center.compactRows[index] >= len(center.entries) {
+	entry := center.compactEntryAt(index)
+	if entry == nil {
 		return -1 - index
 	}
-	return center.entries[center.compactRows[index]].id
+	return entry.id
+}
+
+func (center *transferCenter) compactRowTitle(index int) string {
+	if entry := center.compactEntryAt(index); entry != nil {
+		return entry.title
+	}
+	return ""
+}
+
+func (center *transferCenter) compactEntryAt(index int) *transferEntry {
+	if index < 0 || index >= len(center.compactRows) || center.compactRows[index] >= len(center.entries) {
+		return nil
+	}
+	return &center.entries[center.compactRows[index]]
 }
 
 func transferActive(snapshot sftpclient.TransferSnapshot) bool {
 	return snapshot.State == sftpclient.TransferQueued || snapshot.State == sftpclient.TransferRunning || snapshot.State == sftpclient.TransferPaused
+}
+
+func (entry *transferEntry) canRemoveFromCompact() bool {
+	return !entry.removed && !entry.conflict && !transferActive(entry.snapshot)
 }
 
 // transferRetryPolicy is what "Retry" means for a failed transfer. An upload or
@@ -417,6 +441,10 @@ func (state *State) suspendIdleSFTP(session *Session) {
 }
 
 func (state *State) syncTransfers(view *sftpView) {
+	state.syncQueuedTransfers(view, nil)
+}
+
+func (state *State) syncQueuedTransfers(view *sftpView, items map[transferKey]downloadItem) {
 	center := &state.transfers
 	view.transferScan++
 	if len(view.transfers) > 0 && center.byTask == nil {
@@ -431,7 +459,7 @@ func (state *State) syncTransfers(view *sftpView) {
 				view.transferHost = newTransferHost(view.transferServer, view.transferAddress)
 			}
 			center.nextID++
-			entry := transferEntry{id: center.nextID, owner: view, host: view.transferHost, server: view.transferServer, address: view.transferAddress}
+			entry := transferEntry{download: items[key], id: center.nextID, owner: view, host: view.transferHost, server: view.transferServer, address: view.transferAddress}
 			if view.container {
 				entry.container, entry.containerName = true, view.transferServer
 			}
@@ -537,7 +565,7 @@ func (state *State) resumeInterruptedTransfers(view *sftpView) {
 		case sftpclient.OperationUpload:
 			id, queued = view.worker.ContinueUpload(snapshot)
 		case sftpclient.OperationDownload:
-			id, queued = view.worker.QueueDownload(snapshot.Source, snapshot.Destination, snapshot.Recursive, sftpclient.ExistingResume)
+			id, queued = view.worker.ContinueDownload(snapshot)
 		default:
 			continue
 		}
@@ -559,19 +587,62 @@ func (state *State) resumeInterruptedTransfers(view *sftpView) {
 
 func (state *State) trimTransferHistory() {
 	center := &state.transfers
-	for len(center.entries) > maxTransferHistory {
-		// A reconnect or a conflict decision can still continue these tasks.
-		index := slices.IndexFunc(center.entries, func(entry transferEntry) bool {
-			return !transferActive(entry.snapshot) && entry.snapshot.State != sftpclient.TransferInterrupted && !entry.conflict
-		})
-		if index < 0 {
-			break
+	if len(center.entries) <= maxTransferHistory {
+		return
+	}
+	// Live work and decisions awaiting the user do not consume the history
+	// budget. Keep failures actionable in preference to ordinary history.
+	eligible := func(e *transferEntry) bool {
+		return !transferActive(e.snapshot) && e.snapshot.State != sftpclient.TransferInterrupted && !e.conflict
+	}
+	history, failures := 0, 0
+	for i := range center.entries {
+		e := &center.entries[i]
+		if eligible(e) {
+			history++
+			if e.snapshot.State == sftpclient.TransferFailed {
+				failures++
+			}
 		}
-		entry := &center.entries[index]
-		if entry.owner != nil && !entry.owner.worker.ForgetTransfer(entry.snapshot.ID) {
-			break
+	}
+	excess := history - maxTransferHistory
+	if excess <= 0 {
+		return
+	}
+	// Reserve half the history for failures, letting either group use any
+	// spare capacity. Old failures cannot crowd out every new success.
+	dropFailed := min(excess, max(0, failures-maxTransferHistory/2))
+	dropOther := excess - dropFailed
+	before := len(center.entries)
+	center.entries = slices.DeleteFunc(center.entries, func(e transferEntry) bool {
+		if !eligible(&e) {
+			return false
 		}
-		center.drop(index)
+		budget := &dropOther
+		if e.snapshot.State == sftpclient.TransferFailed {
+			budget = &dropFailed
+		}
+		if *budget == 0 {
+			return false
+		}
+		if e.owner != nil {
+			if !e.owner.worker.ForgetTransfer(e.snapshot.ID) {
+				return false
+			}
+			delete(center.byTask, transferKey{e.owner, e.snapshot.ID})
+		}
+		*budget--
+		return true
+	})
+	if before == len(center.entries) {
+		return
+	}
+	center.historyTrimmed = true
+	for i := range center.entries {
+		e := &center.entries[i]
+		if e.owner != nil {
+			center.byTask[transferKey{e.owner, e.snapshot.ID}] = i
+		}
 	}
 }
 
@@ -582,14 +653,21 @@ func (state *State) detachTransfers(view *sftpView, dst []transferEntry) []trans
 	if view == nil {
 		return dst
 	}
+	moved := make(map[*downloadReport]bool)
 	for index := 0; index < len(state.transfers.entries); {
 		entry := &state.transfers.entries[index]
 		if entry.owner != view {
 			index++
 			continue
 		}
+		if entry.download.report != nil {
+			moved[entry.download.report] = true
+		}
 		dst = append(dst, *entry)
 		state.transfers.drop(index)
+	}
+	if len(moved) > 0 {
+		state.transfers.dropReports(func(r *downloadReport) bool { return moved[r] })
 	}
 	state.describeTransferSummary()
 	return dst
@@ -606,6 +684,7 @@ func (state *State) adoptTransfers(entries []transferEntry) {
 	for _, entry := range entries {
 		center.nextID++
 		entry.id = center.nextID
+		center.downloads.add(entry.download.report)
 		state.describeTransfer(&entry)
 		if entry.owner != nil {
 			center.byTask[transferKey{entry.owner, entry.snapshot.ID}] = len(center.entries)
@@ -756,6 +835,7 @@ func (state *State) describeTransfer(entry *transferEntry) {
 		}
 	}
 	entry.conflict = entry.owner != nil && snapshot.Retryable && transferSnapshotConflict(snapshot)
+	entry.download.update(snapshot, entry.conflict)
 	if entry.conflict {
 		entry.status = m.Pending
 	}
@@ -783,7 +863,14 @@ func (state *State) describeTransfer(entry *transferEntry) {
 	case snapshot.State == sftpclient.TransferCompleted && entry.elapsed != "—":
 		entry.outcome += " · " + fmt.Sprintf(m.DurationFmt, entry.elapsed)
 	case entry.conflict:
-		entry.outcome += " · " + m.Conflict
+		reason := m.Conflict
+		switch snapshot.Conflict {
+		case sftpclient.DestinationChanged:
+			reason = m.DestinationChanged
+		case sftpclient.DestinationRemoved:
+			reason = m.DestinationRemoved
+		}
+		entry.outcome += " · " + reason
 	case snapshot.State == sftpclient.TransferFailed && snapshot.Error != "":
 		entry.outcome += " · " + snapshot.Error
 	}
@@ -803,6 +890,7 @@ func (state *State) rebuildTransferCenter() {
 func (state *State) describeTransferSummary() {
 	center := &state.transfers
 	center.revision++
+	center.trimDownloadReports()
 	center.active, center.ended, center.failed, center.completed, center.canceled, center.interrupted = 0, 0, 0, 0, 0, 0
 	center.pending = 0
 	var rate, done, total, runningDone, runningTotal int64
@@ -934,6 +1022,20 @@ func compactTransferGroupRank(group int) int {
 	}
 }
 
+// User removal discards the failure details. Automatic history cleanup
+// must instead leave the independent report intact.
+func (state *State) dismissTransfer(index int) {
+	e := &state.transfers.entries[index]
+	if transferActive(e.snapshot) {
+		return
+	}
+	if e.conflict {
+		e.download.update(sftpclient.TransferSnapshot{State: sftpclient.TransferCanceled}, false)
+	}
+	e.download.report.forget(e.download.index)
+	state.removeTransfer(index)
+}
+
 func (state *State) removeTransfer(index int) {
 	center := &state.transfers
 	entry := &center.entries[index]
@@ -1003,11 +1105,29 @@ func (state *State) clickTransferCenter(id gfx.ID) bool {
 	case hitTransfersDetailDismiss:
 		center.details.dismiss()
 		return true
-	case hitTransfersClear:
+	case hitDownloadFailures:
+		if center.downloads.selected != nil {
+			center.details.dismiss()
+			center.downloads.review()
+		}
+		return true
+	case hitDownloadBack:
+		center.downloads.reviewing = false
+		return true
+	case hitTransfersClear, hitTransfersCompactClear:
+		compact := id == hitTransfersCompactClear
+		if compact && center.ended == 0 {
+			return true
+		}
 		for index := len(center.entries) - 1; index >= 0; index-- {
-			if center.shows(&center.entries[index]) {
-				state.removeTransfer(index)
+			entry := &center.entries[index]
+			if compact && entry.canRemoveFromCompact() || !compact && center.shows(entry) {
+				state.dismissTransfer(index)
 			}
+		}
+		if compact || center.unfiltered() {
+			center.historyTrimmed = false
+			center.dropReports(func(r *downloadReport) bool { return r.unfinished() == 0 })
 		}
 		state.describeTransferSummary()
 		return true
@@ -1059,6 +1179,7 @@ func (state *State) clickTransferCenter(id gfx.ID) bool {
 
 func (center *transferCenter) close() {
 	center.open, center.compact = false, false
+	center.downloads.reviewing = false
 	center.closeHover()
 	center.batch = transferBatch{}
 	center.details.dismiss()
@@ -1206,11 +1327,11 @@ func (state *State) clickTransferTask(id gfx.ID, view *sftpView) bool {
 			}
 			return true
 		}
-		if transferActive(entry.snapshot) && id.Scope() == hitTransfersRemove {
-			return true
-		}
 		if id.Scope() == hitTransfersRemove {
-			state.removeTransfer(index)
+			if transferActive(entry.snapshot) || (center.compact || center.hoverOpen) && !entry.canRemoveFromCompact() {
+				return true
+			}
+			state.dismissTransfer(index)
 			state.describeTransferSummary()
 			return true
 		}
@@ -1242,7 +1363,7 @@ func (state *State) clickTransferTask(id gfx.ID, view *sftpView) bool {
 		}
 		if retrying {
 			owner.errorText = ""
-			if center.filter == transferFilterPending {
+			if !center.downloads.reviewing && center.filter == transferFilterPending {
 				center.filter, center.scroll = transferFilterAll, 0
 			}
 			if owner.detached != nil && snapshot.Operation == sftpclient.OperationDownload {

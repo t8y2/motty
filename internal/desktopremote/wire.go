@@ -98,6 +98,7 @@ type Message struct {
 	Text       string            `json:"text,omitempty"`
 	Active     bool              `json:"active,omitempty"`
 	Shared     bool              `json:"shared,omitempty"`
+	KeepLocal  bool              `json:"keep_local,omitempty"`
 	ColorDepth int               `json:"color_depth,omitempty"`
 	Encoding   desktop.Encoding  `json:"encoding,omitempty"`
 	LockKeys   desktop.LockKeys  `json:"lock_keys,omitempty"`

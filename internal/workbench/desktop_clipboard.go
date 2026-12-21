@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"crypto/sha256"
+	"strings"
 	"time"
 
 	"motty/internal/desktop"
@@ -8,39 +10,183 @@ import (
 
 const desktopPasteTimeout = 5 * time.Second
 
-// ownsDesktopClipboard uses the same keyboard owner as desktop input, plus
-// native window activation: two visible windows must never both share.
-func (state *State) ownsDesktopClipboard(view *desktopView) bool {
-	if state.windowInactive || !view.clipboard || !state.desktopHoldsTheKeyboard() {
+// A VNC copy or the local text already present when sharing is turned on
+// must not follow the user to another desktop. Only the event loop touches
+// this state. The clipboard watcher just signals a possible change.
+type desktopClipboardHold struct {
+	digest   [sha256.Size]byte
+	sequence uint32
+	unread   bool
+}
+
+func (state *State) desktopTextHold() *desktopClipboardHold {
+	if group := state.options.Group; group != nil {
+		return &group.clipboardHold
+	}
+	return &state.clipboardHold
+}
+
+func clipboardTextDigest(text string) [sha256.Size]byte {
+	// A platform can return different line endings from those written.
+	return sha256.Sum256([]byte(strings.ReplaceAll(text, "\r\n", "\n")))
+}
+
+func (state *State) holdDesktopText(text string, err error) {
+	hold := state.desktopTextHold()
+	*hold = desktopClipboardHold{unread: err != nil}
+	if err == nil && text != "" {
+		hold.digest = clipboardTextDigest(text)
+		if state.options.ClipboardSequence != nil {
+			hold.sequence = state.options.ClipboardSequence()
+		}
+	}
+}
+
+func (state *State) desktopSequenceChanged(hold *desktopClipboardHold) bool {
+	if hold.sequence == 0 || state.options.ClipboardSequence == nil {
+		return false
+	}
+	sequence := state.options.ClipboardSequence()
+	return sequence != 0 && sequence != hold.sequence
+}
+
+// desktopTextForOffer returns the text and whether to skip this offer.
+// Explicit paste reads the clipboard directly.
+// A delayed watcher callback may describe the copy made with sharing off.
+// Only a new system sequence or a change of text releases that copy.
+func (state *State) desktopTextForOffer() (text string, held bool) {
+	hold := state.desktopTextHold()
+	// Sample before reading so a concurrent copy cannot release older text.
+	changed := state.desktopSequenceChanged(hold)
+	text, err := state.options.ClipboardText()
+	if err != nil {
+		return "", false
+	}
+	if *hold == (desktopClipboardHold{}) {
+		return text, false
+	}
+	if hold.unread {
+		// Sharing stopped or the clipboard was busy on resume. Use the
+		// first successful read as the baseline without sending it.
+		state.holdDesktopText(text, nil)
+		return "", text != ""
+	}
+	if text != "" && !changed && hold.digest == clipboardTextDigest(text) {
+		return "", true
+	}
+	*hold = desktopClipboardHold{}
+	return text, false
+}
+
+// Two visible windows must never both share the clipboard.
+func (state *State) desktopHasInput(view *desktopView) bool {
+	if state.windowInactive || !state.desktopHoldsTheKeyboard() {
 		return false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
 	return ok && session.desk == view
 }
 
+func (state *State) ownsDesktopClipboard(view *desktopView) bool {
+	return view.clipboard && state.desktopHasInput(view)
+}
+
+// A notification may refer to the text we just put on the clipboard.
+// A matching protected copy can still accept the next VNC update. A real
+// local change, a busy clipboard or another notification takes priority.
+func (state *State) canReceiveDesktopText(view *desktopView) bool {
+	if !state.ownsDesktopClipboard(view) {
+		return false
+	}
+	generation := state.clipboardGeneration.Load()
+	hold := state.desktopTextHold()
+	if view.sharedGeneration == generation {
+		// On Windows the system can already have a new local copy
+		// before the watcher reports it.
+		if view.isVNC() && state.desktopSequenceChanged(hold) {
+			state.clipboardDirty.Store(true)
+			return false
+		}
+		return true
+	}
+	if !view.isVNC() || hold.unread || *hold == (desktopClipboardHold{}) {
+		return false
+	}
+	_, held := state.desktopTextForOffer()
+	return held && generation == state.clipboardGeneration.Load()
+}
+
+// RDP keeps its channel and last offer on focus changes. VNC withdraws
+// the text an inactive session could still serve to a clipboard request.
 func (state *State) syncDesktopSharing(view *desktopView) {
-	active := state.ownsDesktopClipboard(view)
+	focused := state.desktopHasInput(view)
+	if focused && !view.clipboard && view.isVNC() {
+		// A saved host may already have sharing off. Do not read the
+		// clipboard here. Protect it when a desktop next shares it.
+		*state.desktopTextHold() = desktopClipboardHold{unread: true}
+	}
+	active := focused && view.clipboard
 	if view.shareKnown && active == view.shareActive {
 		return
 	}
+	generation := state.clipboardGeneration.Load()
+	hold := state.desktopTextHold()
+	protected := *hold != (desktopClipboardHold{})
+	changed := view.shareKnown && view.sharedGeneration != generation
+	if !active && view.shareKnown && view.shareActive && !protected && view.isVNC() {
+		view.inactiveClipboard = desktopClipboardHold{}
+		view.inactiveClipboardKnown = false
+		if state.options.ClipboardSequence != nil {
+			view.inactiveClipboard.sequence = state.options.ClipboardSequence()
+		}
+		if text, err := state.options.ClipboardText(); err == nil {
+			view.inactiveClipboard.digest = clipboardTextDigest(text)
+			view.inactiveClipboardKnown = true
+		}
+	}
 	view.shareKnown = true
 	view.shareActive = active
-	view.sharedGeneration = state.clipboardGeneration.Load()
 	state.cancelDesktopPaste(view)
 	view.files.pasteAfter = false
+	if view.files.busy() {
+		// The offer being made is abandoned; make it again on return.
+		view.files.sentKey = ""
+	}
 	view.files.epoch.Add(1)
 	view.files.mu.Lock()
 	view.files.queued = nil
 	view.files.mu.Unlock()
-	view.sentClip, view.sentImage = "", imageDigest{}
-	view.files.sentKey, view.files.offeredKey, view.files.dropped = "", "", false
-	if sharer, ok := view.session.(desktop.ClipboardSharer); ok {
-		sharer.SetClipboardSharing(active)
+	held := false
+	localPending := false
+	if view.isVNC() {
+		view.sentClip = ""
+		// When a local copy is protected or has just changed, do not
+		// request the server's old clipboard on activation.
+		keepLocal := false
+		if active {
+			var text string
+			text, held = state.desktopTextForOffer()
+			if view.inactiveClipboardKnown {
+				changed = changed || clipboardTextDigest(text) != view.inactiveClipboard.digest ||
+					view.inactiveClipboard.sequence != 0 && state.options.ClipboardSequence != nil &&
+						state.options.ClipboardSequence() != view.inactiveClipboard.sequence
+			}
+			localPending = (changed || protected) && text != "" && !held
+			keepLocal = localPending || text != "" && held || *hold != (desktopClipboardHold{})
+		}
+		desktop.SetClipboardSharing(view.session, active, keepLocal)
+	}
+	if !localPending {
+		view.sharedGeneration = generation
 	}
 	if active {
-		state.clipboardDirty.Store(true)
-	} else {
+		view.inactiveClipboard = desktopClipboardHold{}
+		view.inactiveClipboardKnown = false
+	}
+	if !active {
 		state.dropPendingRemoteFiles(view)
+	} else if !held || localPending {
+		state.clipboardDirty.Store(true)
 	}
 }
 
@@ -64,10 +210,16 @@ func (state *State) queueDesktopPaste(view *desktopView) {
 		return
 	}
 	status := confirmer.ClipboardOfferStatus()
-	if !status.Ready || status.Rejected || status.Version == 0 {
+	if !status.Ready || status.Rejected {
 		return
 	}
 	state.cancelDesktopPaste(view)
+	if !status.Pending {
+		// Nothing of ours awaits the server: the remote clipboard holds what
+		// was offered and accepted, or what the remote copied since.
+		view.pasteChord()
+		return
+	}
 	view.pasteVersion = status.Version
 	view.pasteGeneration = state.clipboardGeneration.Load()
 	view.pasteDeadline = time.Now().Add(desktopPasteTimeout)
@@ -87,11 +239,17 @@ func (state *State) finishDesktopPaste(view *desktopView) {
 		return
 	}
 	status := view.session.(desktop.ClipboardConfirmer).ClipboardOfferStatus()
-	if !state.ownsDesktopClipboard(view) || view.pasteGeneration != state.clipboardGeneration.Load() ||
-		time.Now().After(view.pasteDeadline) || status.Version != view.pasteVersion || !status.Ready || status.Rejected {
+	if time.Now().After(view.pasteDeadline) || !status.Ready || status.Rejected {
+		// The remote may not hold the offer: the next paste makes it again.
 		state.cancelDesktopPaste(view)
 		view.sentClip, view.sentImage = "", imageDigest{}
 		view.files.sentKey, view.files.offeredKey = "", ""
+		return
+	}
+	// A newer copy on either side, or the user moving away, ends the wait. The
+	// remote's own copy is newer than ours, so ours is not offered again.
+	if !state.ownsDesktopClipboard(view) || view.pasteGeneration != state.clipboardGeneration.Load() || status.Version != view.pasteVersion {
+		state.cancelDesktopPaste(view)
 		return
 	}
 	if status.Accepted {

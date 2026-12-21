@@ -206,6 +206,9 @@ type DragPreview interface {
 type Options struct {
 	// TerminalTransparency enables per-pixel desktop compositing for the main window.
 	TerminalTransparency bool
+	// DynamicWindowTransparency allows the main window to activate composition
+	// only while a terminal has a transparent background.
+	DynamicWindowTransparency bool
 	// WindowBlur enables blurring what lies behind the main window, where the
 	// platform offers it.
 	WindowBlur bool
@@ -467,9 +470,12 @@ type Options struct {
 	// secret out of clipboard history and sync on this platform; without it a
 	// password is never offered for copying. Nil asks Viva for the capability.
 	SensitiveClipboard func() bool
-	// ClipboardText reads the system clipboard for an explicit paste shortcut.
+	// ClipboardText reads the system clipboard for sharing and explicit paste.
 	// Nil uses app.ClipboardText.
 	ClipboardText func() (string, error)
+	// ClipboardSequence distinguishes a fresh copy of the same text from a
+	// delayed notification. Nil or zero means only content changes are known.
+	ClipboardSequence func() uint32
 	// SetPrimarySelection updates X11 PRIMARY as terminal text is selected. Nil
 	// uses app.SetPrimarySelection; unsupported platforms ignore the error.
 	SetPrimarySelection func(string) error
@@ -529,6 +535,12 @@ type Options struct {
 	// text are drawn at (0 for the platform's own); it reports whether the
 	// platform can follow a family at all. Nil uses the platform's own.
 	SetInterfaceFont func(family string, main, bold int) bool
+	// SetTextLanguage names the language the interface's text is shaped in, as
+	// a BCP 47 tag ("" follows the system's language). It decides the fonts the
+	// platform falls back to for characters the interface face lacks: a
+	// Traditional Chinese interface must not borrow Simplified Chinese glyphs
+	// from a system set to Simplified Chinese. Nil uses app.SetTextLanguage.
+	SetTextLanguage func(language string) bool
 	// MonoFamilies lists the installed fixed-pitch font families. Nil uses
 	// app.MonospaceFamilies.
 	MonoFamilies func() []string
@@ -659,6 +671,9 @@ func (options Options) withDefaults() Options {
 	}
 	if options.ClipboardText == nil {
 		options.ClipboardText = app.ClipboardText
+		if options.ClipboardSequence == nil {
+			options.ClipboardSequence = systemClipboardSequence
+		}
 	}
 	if options.SetPrimarySelection == nil {
 		options.SetPrimarySelection = app.SetPrimarySelection
@@ -701,6 +716,9 @@ func (options Options) withDefaults() Options {
 	}
 	if options.SetInterfaceFont == nil {
 		options.SetInterfaceFont = app.SetInterfaceFont
+	}
+	if options.SetTextLanguage == nil {
+		options.SetTextLanguage = app.SetTextLanguage
 	}
 	if options.WallNow == nil {
 		options.WallNow = time.Now
@@ -926,15 +944,18 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 		// A remote desktop: dialed in the background, through SSH if the host says so.
 		var target desktopTarget
 		keyboardReleased := resize != nil && session.desk != nil && session.desk.released
-		session.closeDesktop()
 		var previous *desktopConn
 		if resize == nil {
-			target = state.desktopTargetFor(session)
+			// Measure before dropping the desktop. Otherwise the tab briefly
+			// reserves room for a terminal toolbar and the larger picture
+			// triggers a second RDP login when reconnect on resize is on.
+			target = state.desktopTargetFor(session, host.Chromeless)
 		} else {
 			target = *resize
 			previous, _ = session.conn.(*desktopConn)
 			session.inheritedPasswordName, session.inheritedPassword = session.typedPasswordName, session.typedPassword
 		}
+		session.closeDesktop()
 		conn := state.newDesktopConn(session, host, target, previous)
 		conn.resizeRedial, conn.keyboardReleased = resize != nil, keyboardReleased
 		session.conn = conn
@@ -1253,6 +1274,7 @@ func (state *State) Wake() {
 	defer state.syncTerminalFocus()
 	state.drainAppLockResults()
 	state.drainTriggerCommands()
+	state.drainOutputLogs()
 	state.showNextTriggerAlert()
 	if state.appAccessBlocked() {
 		// Keep connected programs moving while their screens are concealed. The

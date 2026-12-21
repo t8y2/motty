@@ -364,6 +364,25 @@ func TestStepLimitSummarises(t *testing.T) {
 	}
 }
 
+func TestStepLimitBoundsToolOnlySummaries(t *testing.T) {
+	// An empty turn before the tool must not spend the summary's retries.
+	p := &fakeProvider{turns: []turn{{events: []llm.Event{done(1, 0)}}}}
+	for range 4 {
+		p.turns = append(p.turns, turn{events: []llm.Event{call("", tools.NameTerminalExec, lsArgs), done(1, 1)}})
+	}
+	b := &fakeBackend{}
+	cfg := newCfg(p, b, true)
+	cfg.MaxSteps = 1
+	var last Event
+	_, err := Run(context.Background(), cfg, nil, "x", func(e Event) { last = e })
+	if err == nil || !strings.Contains(err.Error(), "empty answer") || last.Kind != EventError {
+		t.Fatalf("expected an empty summary error, got %v, event %+v", err, last)
+	}
+	if len(b.execs) != 1 || len(p.reqs) != 5 || last.Usage.InputTokens != 5 {
+		t.Fatalf("execs %v, requests %d, usage %+v", b.execs, len(p.reqs), last.Usage)
+	}
+}
+
 func TestStuckRepeatStops(t *testing.T) {
 	var turns []turn
 	for i := 0; i < 6; i++ {
@@ -657,9 +676,14 @@ func TestRunSumsCacheUsageAcrossTurns(t *testing.T) {
 }
 
 // A turn with no prose and no tool calls used to end as if the model had
-// answered; the panel showed an empty bubble and nothing else.
+// answered; the panel showed an empty bubble and nothing else. It is asked
+// again first, and only an answer that stays empty ends the run with an error.
 func TestEmptyAnswerIsAnError(t *testing.T) {
-	p := &fakeProvider{turns: []turn{{events: []llm.Event{done(3, 0)}}}}
+	turns := make([]turn, 3) // the first answer and two retries
+	for index := range turns {
+		turns[index] = turn{events: []llm.Event{done(3, 0)}}
+	}
+	p := &fakeProvider{turns: turns}
 	var last Event
 	_, err := Run(context.Background(), Config{Provider: p, Model: "m", Mode: ModeAgent,
 		Gate: gate.Gate{Policy: risk.Policy{Enabled: false}}}, nil, "hi", func(ev Event) { last = ev })
@@ -668,6 +692,36 @@ func TestEmptyAnswerIsAnError(t *testing.T) {
 	}
 	if last.Kind != EventError {
 		t.Fatalf("the caller was not told: %+v", last)
+	}
+	if len(p.reqs) != 3 {
+		t.Fatalf("requests = %d, want 3", len(p.reqs))
+	}
+}
+
+// A reasoning model can end a turn with only its thinking: the run asks the
+// same request again instead of stopping on the empty answer.
+func TestEmptyAnswerIsRetried(t *testing.T) {
+	p := &fakeProvider{turns: []turn{
+		{events: []llm.Event{{Kind: llm.EventReasoning, Text: "thinking"}, done(3, 10)}},
+		{events: []llm.Event{text("recovered"), done(4, 2)}},
+	}}
+	var last Event
+	got, err := Run(context.Background(), Config{Provider: p, Model: "m", Mode: ModeAgent,
+		Gate: gate.Gate{Policy: risk.Policy{Enabled: false}}}, nil, "hi", func(ev Event) { last = ev })
+	if err != nil {
+		t.Fatalf("err = %v, want the retried answer", err)
+	}
+	if last.Kind != EventDone {
+		t.Fatalf("last event = %+v, want done", last)
+	}
+	if len(got) != 2 || got[0].Role != llm.RoleUser || got[1].Role != llm.RoleAssistant || got[1].Text != "recovered" {
+		t.Fatalf("new messages = %+v, want the user message and the retried answer", got)
+	}
+	if len(p.reqs) != 2 {
+		t.Fatalf("requests = %d, want 2", len(p.reqs))
+	}
+	if len(p.reqs[1].Messages) != len(p.reqs[0].Messages) {
+		t.Fatalf("retry sent %d messages, want the same %d as the empty turn", len(p.reqs[1].Messages), len(p.reqs[0].Messages))
 	}
 }
 

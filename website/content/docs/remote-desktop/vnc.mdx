@@ -52,13 +52,24 @@ route), or plain SSH on port 22, asks the SSH questions first, and opens
 
 ## Clipboard
 
-Per host, off by default, text only. RFB carries Latin-1, so other characters are
-sent as `?`.
+Clipboard sharing is a per-host setting and supports text only. Only the
+selected VNC pane in the active, visible window shares text.
+
+Text copied while sharing is off stays local when you turn sharing back
+on or switch directly to another desktop. To send it, paste it on the
+remote desktop or copy it again. If Motty can't detect a second copy of
+the same text, use Paste.
+
+To send text from one VNC session to another desktop, paste it there.
+Switching tabs or windows and clicking the target desktop won't send it.
+
+Servers that support Extended Clipboard can exchange UTF-8 text. Other
+servers use Latin-1 and receive `?` for characters outside that range.
 
 ## Not supported
 
 RA256, RA2ne/RA256ne, VeNCrypt/TLS, Apple Remote Desktop authentication (macOS
-Screen Sharing needs "VNC viewers may control screen with password"), Tight/JPEG, extended clipboard,
+Screen Sharing needs "VNC viewers may control screen with password"), Tight/JPEG,
 images in the clipboard, audio, file transfer and changing the remote resolution.
 KasmVNC cannot be driven because it reads pointer events in a
 non-standard format; TigerVNC and any server that follows RFC 6143 work.

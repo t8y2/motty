@@ -149,6 +149,9 @@ type AIPanelMessages struct {
 	ToolDesktopAct       string
 	ToolNotesQuery       string
 	ToolNotesEdit        string
+	ToolWebSearch        string
+	ToolWebFetch         string
+	WebApprovalReason    string
 
 	StatusRunning string
 	StatusWaiting string
@@ -202,6 +205,7 @@ type AIPanelMessages struct {
 	// limit, so a half answer is not read as a finished one.
 	AnswerTruncated string
 
+	MenuAddSelection  string
 	MenuAskSelection  string
 	MenuExplainOutput string
 	PromptSelectionFn string // introduces a quoted selection

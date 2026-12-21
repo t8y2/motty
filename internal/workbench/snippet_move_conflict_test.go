@@ -75,6 +75,56 @@ func TestMoveSnippetAfterAnotherWindowSavedKeepsBothEdits(t *testing.T) {
 	}
 }
 
+func TestConflictingMoveKeepsLegacyDuplicateSnippetsDistinct(t *testing.T) {
+	_, options := newWorld(t)
+	seed := newTestState(t, options)
+	// Older stores key snippets by name and add a suffix to duplicate names.
+	if _, err := seed.config.Commit(configstore.Change{Writer: "test", Put: []configstore.Entry{
+		{Kind: "snippet", ID: "deploy", Payload: []byte(`{"o":1,"d":{"name":"deploy","command":"echo first","group":"Alpha"}}`)},
+		{Kind: "snippet", ID: "deploy#2", Payload: []byte(`{"o":2,"d":{"name":"deploy","command":"echo second","group":"Beta","order":1}}`)},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	first := newTestState(t, options)
+	second := newTestState(t, options)
+	if !first.moveSnippetToGroup(1, "Concurrent") || !second.moveSnippetToGroup(1, "Requested") {
+		t.Fatalf("moves failed: %q, %q", first.status, second.status)
+	}
+	entries := newTestState(t, options).snippets.list
+	if len(entries) != 2 || entries[0].Command != "echo first" || entries[0].Group != "Alpha" ||
+		entries[1].Command != "echo second" || entries[1].Group != "Requested" {
+		t.Fatalf("restarting after both moves loaded the wrong commands or groups: %+v", entries)
+	}
+}
+
+func TestMoveSnippetDialogDoesNotMoveSameNamedReplacement(t *testing.T) {
+	_, options := newWorld(t)
+	seedSnippets(t, options,
+		snippet{Name: "deploy", Command: "echo first", Group: "Alpha"},
+		snippet{Name: "deploy", Command: "echo second", Group: "Beta"},
+	)
+	first := newTestState(t, options)
+	second := newTestState(t, options)
+	second.openSnippetMoveGroup(0)
+	second.snippets.moveModal.targetGroup = "Requested"
+	first.snippets.list = first.snippets.list[1:]
+	first.refreshSnippets()
+	if !first.saveResult() {
+		t.Fatalf("deleting the target failed: %q", first.status)
+	}
+	if err := second.refreshShared(); err != nil {
+		t.Fatal(err)
+	}
+	second.clickSnippetMoveGroupDialog(hitSnippetMoveGroupConfirm)
+	entries := newTestState(t, options).snippets.list
+	if len(entries) != 1 || entries[0].Command != "echo second" || entries[0].Group != "Beta" {
+		t.Fatalf("confirming an unavailable target changed another command: %+v", entries)
+	}
+	if !slices.ContainsFunc(second.fileNotices.items, func(notice fileNotice) bool { return notice.kind == components.ToastError }) {
+		t.Fatal("the move did not report that the target was deleted")
+	}
+}
+
 // A record in a format this build cannot read must not block every save that
 // writes a record with the same key.
 func TestMoveSnippetReplacesUnreadableGroupRecord(t *testing.T) {

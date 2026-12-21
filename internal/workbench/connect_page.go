@@ -403,24 +403,37 @@ type sessionPaneUI struct {
 // declareSessionPane declares a session the terminal control does not show: its
 // connection, restored or desktop body, in the pane's container.
 func (state *State) declareSessionPane(session *Session, bounds gfx.Rect) {
-	state.declareSessionPaneBody(session, bounds)
-	if state.paneInSplit(session.ID) && (session.restored || state.showsProgress(session) || session.desk != nil && session.desk.chromeless && !session.desk.fullscreen) {
-		ui.Row().Absolute().Top(0).Right(termPadX).Height(infoBarHeight).Items(ui.Center).Children(func() {
-			state.declareSessionMaximizeButton(session)
-			state.declarePaneBarClose(session)
-		})
-	}
-}
-
-func (state *State) declareSessionPaneBody(session *Session, bounds gfx.Rect) {
+	inSplit := state.paneInSplit(session.ID)
+	showSwitch := false
 	switch {
 	case session.restored:
 		state.declareRestoredSessionBody(session, bounds)
+		showSwitch = true
 	case state.showsProgress(session):
 		state.declareConnectionBody(session, bounds)
+		// A connecting terminal alone in its tab can use the rail's button.
+		showSwitch = inSplit || session.desk != nil || !state.toolbarVisible(toolbarTerminal, hitSwitchConnection)
 	case session.desk != nil:
 		state.declareDesktopBody(session, bounds)
+		// Only the split controls belong over a picture without its own bar.
+		if !session.desk.chromeless || session.desk.fullscreen {
+			return
+		}
+	default:
+		return
 	}
+	if !inSplit && !showSwitch {
+		return
+	}
+	ui.Row().Absolute().Top(0).Right(termPadX).Height(infoBarHeight).Items(ui.Center).Children(func() {
+		if showSwitch {
+			state.declareSwitchConnectionButton(hitPaneSwitchConnectionList.At(int(session.ID))).MarginSides(0, 0, 0, 6)
+		}
+		if inSplit {
+			state.declareSessionMaximizeButton(session)
+			state.declarePaneBarClose(session)
+		}
+	})
 }
 
 // paintSessionPaneDetails paints what a session pane's declaration left by hand:

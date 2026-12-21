@@ -267,3 +267,70 @@ func TestHostFormGroupPickerClosesOutOfSightAndKeepsItsText(t *testing.T) {
 		}
 	}
 }
+
+// A focused field is brought into view when it gets the focus, not on every
+// frame. A maximized window at 150% lays the form's scroll area out a fraction
+// away from where the dialog's computation puts it; that difference reset the
+// reveal each frame, so with the name field focused the wheel, Page Down and
+// the scroll bar were pulled back to it and the form shook (#3625).
+func TestHostFormScrollStaysWhereTheUserMovedItWithAFieldFocused(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.openHostDialog()
+	driver := modalEventDriverSize(t, state, 1000, 520)
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	label := paintedHit(t, driver, hitDialogLabel)
+	if err := driver.Click(label.Bounds.X+label.Bounds.Width/2, label.Bounds.Y+label.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	form := &state.editor.form
+	viewport := form.viewport
+	for i := 0; i < 3; i++ {
+		// As laid out in the real window: a fraction off the computed body.
+		form.viewport.Y += 0.33
+		if err := driver.Scroll(gfx.ScrollEvent{X: viewport.X + 20, Y: viewport.Y + 20, DeltaY: 120, Precise: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := min(float32(360), form.maxOffset); form.offset < want-1 {
+		t.Fatalf("the form came back to its focused field: offset %v, want %v", form.offset, want)
+	}
+}
+
+func TestHostFormScrollRevealsTheWholeLastKeepAliveControl(t *testing.T) {
+	for _, transport := range []struct {
+		name string
+		kind hostTerminal
+	}{{"SSH", terminalSSH}, {"Mosh", terminalMosh}, {"ET", terminalET}} {
+		t.Run(transport.name, func(t *testing.T) {
+			state := newTestState(t, testOptions(t))
+			state.hosts = append(state.hosts, Host{ID: 1234, CatalogID: "keepalive", Label: "Host", Protocol: protocolSSH, Terminal: transport.kind, Address: "host.example", Port: 22})
+			state.openEditHostID(1234)
+			state.editor.advancedOpen = true
+			driver := modalEventDriverSize(t, state, 1000, 520)
+			if err := driver.Pump(); err != nil {
+				t.Fatal(err)
+			}
+			form := &state.editor.form
+			view := form.viewport
+			if err := driver.Scroll(gfx.ScrollEvent{X: view.X + 20, Y: view.Y + 20, DeltaY: form.maxOffset + view.Height, Precise: true}); err != nil {
+				t.Fatal(err)
+			}
+			if err := driver.Pump(); err != nil {
+				t.Fatal(err)
+			}
+			control := form.idleIntervalBox.Rect()
+			view = form.viewport
+			if control.Height <= 0 || control.Y < view.Y || control.Y+control.Height > view.Y+view.Height {
+				t.Fatalf("keepalive at %v is clipped by the viewport %v at the end of scrolling", control, view)
+			}
+		})
+	}
+}

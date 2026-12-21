@@ -20,6 +20,16 @@ import (
 	"motty/internal/ai/tools"
 )
 
+func TestRelayToolsReconstructOnlyKnownInAppSpecs(t *testing.T) {
+	out := relayTools([]string{tools.NameWebSearch, tools.NameNoteQuery, tools.NameToolOutputRead, "invented"})
+	if len(out) != 3 || out[0].Name != tools.NameNoteQuery || out[1].Name != tools.NameWebSearch || out[2].Name != tools.NameToolOutputRead || len(out[1].Schema) == 0 {
+		t.Fatalf("wrong catalog: %+v", out)
+	}
+	if relayTools(nil) != nil || len(relayTools([]string{})) != 0 {
+		t.Fatal("nil/empty semantics changed")
+	}
+}
+
 func TestAIRunHostsAgentLoopOnRelay(t *testing.T) {
 	var requests atomic.Int32
 	var auth atomic.Value
@@ -60,14 +70,10 @@ func TestAIRunHostsAgentLoopOnRelay(t *testing.T) {
 	defer conn.Close()
 	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 
-	spec, ok := tools.Lookup(tools.NameTerminalExec)
-	if !ok {
-		t.Fatal("missing terminal tool")
-	}
 	start := agent.RemoteStart{
 		Limits:     modelcatalog.Limits{Context: 32768, Output: 2048},
 		Projection: contextmgr.Projection{Provider: "p1"},
-		AutoPrune:  true, Tools: []tools.Spec{spec},
+		AutoPrune:  true, Tools: []string{tools.NameTerminalExec},
 		Provider: agent.RemoteProvider{
 			ID: "p1", Kind: "openai", BaseURL: provider.URL + "/v1", APIKey: "relay-test-key",
 		},
@@ -203,7 +209,7 @@ func TestAIRunCompactionCallbacks(t *testing.T) {
 			start := agent.RemoteStart{
 				Provider: agent.RemoteProvider{Kind: "openai", BaseURL: provider.URL + "/v1"},
 				Model:    "m", Mode: agent.ModeAgent, NoTools: true, AutoCompact: true, AutoPrune: true,
-				Tools:  []tools.Spec{},
+				Tools:  []string{tools.NameNoteQuery},
 				Limits: modelcatalog.Limits{Context: 8192, Output: 1024}, MaxTokens: 1024,
 				History: agent.EncodeMessages([]llm.Message{
 					{Role: llm.RoleUser, Text: strings.Repeat("old ", 500)},

@@ -6,7 +6,9 @@
 #   echo issue1961 > /tmp/probe.txt
 #   E2E_LOGIN_SHELL=/bin/bash E2E_ALLOW_EXEC=1 E2ESSHD_BANNER=SSH-2.0-OpenSSH_9.0 /sshd 2267 &
 #   MOTTY_HEAD=/head python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/manual_su_directory_e2e.txt
-#   cmp /tmp/probe.txt /srv/child/probe.txt
+#   test ! -e /srv/child/probe.txt
+# The child reports its folder, but without rz a drop must not silently
+# upload there as the SSH login. Exiting restores the login's SFTP target.
 # lang: zh-CN
 resize 1400 900
 settle 400
@@ -32,7 +34,7 @@ key enter
 settle 1200
 dragover 400 300 /tmp/probe.txt
 settle 300
-expect text "松开即上传到 /srv/child" within 2000
+expect text "/srv/child · 请在文件面板选择目录" within 2000
 dragleave
 type exit
 key enter
@@ -49,8 +51,8 @@ key enter
 settle 1200
 dragover 400 300 /tmp/probe.txt
 settle 300
-expect text "松开即上传到 /srv/child" within 2000
+expect text "/srv/child · 请在文件面板选择目录" within 2000
 drop 400 300 /tmp/probe.txt
-waitfor "已上传 1 项到 /srv/child" 10000
+waitfor "请在文件面板选择目录" 10000
 settle 300
 expect layout clean

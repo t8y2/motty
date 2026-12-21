@@ -71,15 +71,16 @@ func (s *Server) pointerWindowNowLocked() *window {
 // sends LeaveNotify/EnterNotify events when it changed. The pointer position
 // and top-level fields must already describe the new position.
 func (s *Server) updatePointerCrossingLocked(mode byte) {
+	// Ungrab against the old hit window before reporting the normal
+	// crossing to whatever the unmap uncovered.
+	if s.pointerGrab != nil && !s.viewableLocked(s.pointerGrab.window) {
+		s.releasePointerLocked()
+	}
 	from := s.pointerWin
 	if from == nil {
 		from = s.root
 	}
 	to := s.pointerWindowNowLocked()
-	if from == to {
-		s.pointerWin = to
-		return
-	}
 	s.pointerWin = to
 	s.emitCrossingLocked(from, to, mode)
 }
@@ -182,18 +183,24 @@ func (s *Server) sendCrossingLocked(w *window, evType, mode, detail byte, child 
 	if evType == evLeaveNotify {
 		mask = maskLeaveWindow
 	}
-	if !w.eventMaskAny(mask) {
+	g := s.pointerGrab
+	if g != nil {
+		// Crossings are never redirected to a different window.
+		if !g.deliverNormally(w, mask) && (w != g.window || g.mask&mask == 0) {
+			return
+		}
+	} else if !w.eventMaskAny(mask) {
 		return
 	}
 	rootX, rootY := s.pointerX, s.pointerY
 	ox, oy := s.windowOriginForPointerLocked(w)
 	evX, evY := rootX-ox, rootY-oy
-	state := buttonsToXButtons(s.pointerButtons) | s.keyState | s.lockKeys
+	state := s.pointerState | s.keyState | s.lockKeys
 	var flags byte = crossingFlagSameScreen
 	if s.focusMatchesLocked(w) {
 		flags |= crossingFlagFocus
 	}
-	s.sendToSelectedLocked(w, mask, func(cl *client) []byte {
+	build := func(cl *client) []byte {
 		ev := eventPacket(cl.order, evType, cl.seq)
 		ev[1] = detail
 		cl.order.PutUint32(ev[4:], s.nowLocked())
@@ -208,5 +215,10 @@ func (s *Server) sendCrossingLocked(w *window, evType, mode, detail byte, child 
 		ev[30] = mode
 		ev[31] = flags
 		return ev
-	})
+	}
+	if g != nil {
+		g.client.send(build(g.client))
+	} else {
+		s.sendToSelectedLocked(w, mask, build)
+	}
 }

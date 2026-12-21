@@ -943,7 +943,7 @@ func (s *State) declareNoteFormattingIn(n *notesUI, width float32, window, flow 
 			if len(icon.Commands) > 0 {
 				button = s.noteIconButton(hitNoteFormats.At(i), icon, name, 26, false)
 			} else {
-				button = ui.Button(label).Ghost().Size(28, 26).Shrink(0).Hit(hitNoteFormats.At(i), label)
+				button = ui.Button(label).Ghost().PadX(0).MinWidth(28).Height(26).Shrink(0).Hit(hitNoteFormats.At(i), label)
 			}
 			button.Tooltip(name)
 		}

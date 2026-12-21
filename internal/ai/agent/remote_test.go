@@ -8,7 +8,6 @@ import (
 	"motty/internal/ai/contextmgr"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/modelcatalog"
-	"motty/internal/ai/tools"
 )
 
 func TestRemoteMessagesPreserveToolFailures(t *testing.T) {
@@ -37,7 +36,7 @@ func TestRemoteStartPreservesContextState(t *testing.T) {
 		Projection: contextmgr.Projection{Provider: "provider", Anchor: anchor},
 		Checkpoint: contextmgr.Checkpoint{Summary: "summary", Count: 2, Anchor: anchor,
 			Events: []contextmgr.CompactionEvent{{At: 3, Automatic: true}}},
-		AutoPrune: true, AutoCompact: true, Tools: []tools.Spec{},
+		AutoPrune: true, AutoCompact: true, Tools: []string{"note_query"},
 	}
 	data, err := json.Marshal(start)
 	if err != nil {

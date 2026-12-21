@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"sync"
 	"syscall/js"
 	"time"
 
@@ -43,12 +44,7 @@ type stateCommitDocument struct {
 // it opens its configuration.
 func Install() {
 	token := js.Global().Get("mottyRelayToken").String()
-	configstore.SetWebSync(
-		func() ([]configstore.Record, error) { return loadRecords(token) },
-		func(change configstore.ChangeDocument) (int, []configstore.Record, error) {
-			return commitRecords(change, token)
-		},
-	)
+	configstore.SetWebSync(relaySync{token: token})
 	sshconn.SetWebKnownHosts(
 		func() ([]string, error) { return loadKnownHosts(token) },
 		func(lines []string) error {
@@ -59,27 +55,34 @@ func Install() {
 			return nil
 		},
 	)
-	// The known-hosts management page reads and rewrites the same document; a
-	// rewrite reaches the relay and the connections' in-memory records.
-	knownhosts.SetWebFile(
-		func() ([]byte, error) { return loadKnownHostsFile(token) },
-		func(path string, data []byte) error {
-			if err := saveKnownHostsData(data, token); err != nil {
-				return err
-			}
-			sshconn.SetWebKnownHostLines(path, splitKnownHosts(data))
-			return nil
-		},
-	)
 	vault.SetWebFiles(
 		func(path string) ([]byte, error) { return loadVaultFile(path, token) },
 		func(path string, data []byte) error { return saveVaultFile(path, data, token) },
 	)
-	pins.SetWebFile(
-		func() ([]byte, error) { return loadStoredFile("/rdp-pins", token) },
-		func(data []byte) error { return saveStoredFile("/rdp-pins", data, token) },
-	)
+	// These three independent reads run before the first frame, while Go can
+	// yield to the browser. Finish seeding every cache before the workbench
+	// can read or modify it.
+	var seeds sync.WaitGroup
+	seeds.Go(func() {
+		knownhosts.SetWebFile(
+			func() ([]byte, error) { return loadKnownHostsFile(token, true) },
+			func(path string, data []byte) error {
+				if err := saveKnownHostsData(data, token); err != nil {
+					return err
+				}
+				sshconn.SetWebKnownHostLines(path, splitKnownHosts(data))
+				return nil
+			},
+		)
+	})
+	seeds.Go(func() {
+		pins.SetWebFile(
+			func() ([]byte, error) { return loadStoredFile("/rdp-pins", token) },
+			func(data []byte) error { return saveStoredFile("/rdp-pins", data, token) },
+		)
+	})
 	history, executions, err := loadHistory(token)
+	seeds.Wait()
 	if err != nil {
 		history, executions = nil, nil
 	}
@@ -92,6 +95,129 @@ func Install() {
 	store.SetWebTransport(func(request store.SQLRequest) (store.SQLResult, error) {
 		return callAISQL(request, token)
 	})
+}
+
+// relaySync is the relay behind a browser store: its SQLite database owns the
+// records, the stamps and the clock. Every method makes one synchronous request
+// and reports the relay's answer.
+type relaySync struct{ token string }
+
+type stateMergeDocument struct {
+	Records []configstore.Record `json:"records"`
+}
+
+type stateMergeReply struct {
+	Applied []configstore.Record `json:"applied,omitempty"`
+	Refused int                  `json:"refused,omitempty"`
+	Records []configstore.Record `json:"records"`
+}
+
+type stateObserveDocument struct {
+	Stamps []configstore.Stamp `json:"stamps"`
+}
+
+type statePruneDocument struct {
+	KeepMillis int64 `json:"keep_millis"`
+}
+
+type statePruneReply struct {
+	Pruned int `json:"pruned"`
+}
+
+type stateStampReply struct {
+	Stamp configstore.Stamp `json:"stamp"`
+}
+
+func (relay relaySync) Load() ([]configstore.Record, error) {
+	return loadRecords(relay.token)
+}
+
+func (relay relaySync) Commit(change configstore.ChangeDocument) (int, []configstore.Record, error) {
+	return commitRecords(change, relay.token)
+}
+
+func (relay relaySync) Merge(received []configstore.Record) (configstore.MergeResult, []configstore.Record, error) {
+	body, err := json.Marshal(stateMergeDocument{Records: received})
+	if err != nil {
+		return configstore.MergeResult{}, nil, err
+	}
+	result := fetchSync("POST", endpoint("/state/merge", relay.token), "application/json", body)
+	if result.err != nil {
+		return configstore.MergeResult{}, nil, fmt.Errorf("merging the configuration: %w", result.err)
+	}
+	switch result.status {
+	case 200:
+	case 503:
+		return configstore.MergeResult{}, nil, configstore.ErrBusy
+	default:
+		return configstore.MergeResult{}, nil, fmt.Errorf("merging the configuration: HTTP %d", result.status)
+	}
+	var reply stateMergeReply
+	if err := json.Unmarshal(result.body, &reply); err != nil {
+		return configstore.MergeResult{}, nil, fmt.Errorf("merging the configuration: %w", err)
+	}
+	return configstore.MergeResult{Applied: reply.Applied, Refused: reply.Refused}, reply.Records, nil
+}
+
+func (relay relaySync) Observe(stamps []configstore.Stamp) error {
+	body, err := json.Marshal(stateObserveDocument{Stamps: stamps})
+	if err != nil {
+		return err
+	}
+	result := fetchSync("POST", endpoint("/state/observe", relay.token), "application/json", body)
+	if result.err != nil {
+		return fmt.Errorf("observing configuration stamps: %w", result.err)
+	}
+	switch result.status {
+	case 200, 204:
+		return nil
+	case 503:
+		return configstore.ErrBusy
+	default:
+		return fmt.Errorf("observing configuration stamps: HTTP %d", result.status)
+	}
+}
+
+func (relay relaySync) Prune(keep time.Duration) (int, error) {
+	body, err := json.Marshal(statePruneDocument{KeepMillis: keep.Milliseconds()})
+	if err != nil {
+		return 0, err
+	}
+	result := fetchSync("POST", endpoint("/state/prune", relay.token), "application/json", body)
+	if result.err != nil {
+		return 0, fmt.Errorf("pruning deleted configuration records: %w", result.err)
+	}
+	switch result.status {
+	case 200:
+	case 503:
+		return 0, configstore.ErrBusy
+	default:
+		return 0, fmt.Errorf("pruning deleted configuration records: HTTP %d", result.status)
+	}
+	var reply statePruneReply
+	if err := json.Unmarshal(result.body, &reply); err != nil {
+		return 0, fmt.Errorf("pruning deleted configuration records: %w", err)
+	}
+	return reply.Pruned, nil
+}
+
+func (relay relaySync) NextStamp() (configstore.Stamp, error) {
+	result := fetchSync("POST", endpoint("/state/stamp", relay.token), "application/json", nil)
+	if result.err != nil {
+		return "", fmt.Errorf("issuing a configuration stamp: %w", result.err)
+	}
+	switch result.status {
+	case 200:
+	case 503:
+		return "", configstore.ErrBusy
+	default:
+		return "", fmt.Errorf("issuing a configuration stamp: HTTP %d", result.status)
+	}
+	var reply stateStampReply
+	if err := json.Unmarshal(result.body, &reply); err != nil {
+		return "", fmt.Errorf("issuing a configuration stamp: %w", err)
+	}
+	return reply.Stamp, nil
 }
 
 func loadRecords(token string) ([]configstore.Record, error) {
@@ -139,15 +265,15 @@ func commitRecords(change configstore.ChangeDocument, token string) (int, []conf
 }
 
 func loadKnownHosts(token string) ([]string, error) {
-	data, err := loadKnownHostsFile(token)
+	data, err := loadKnownHostsFile(token, false)
 	if err != nil {
 		return nil, err
 	}
 	return splitKnownHosts(data), nil
 }
 
-func loadKnownHostsFile(token string) ([]byte, error) {
-	result := fetchSync("GET", endpoint("/known-hosts", token), "text/plain", nil)
+func loadKnownHostsFile(token string, async bool) ([]byte, error) {
+	result := fetch("GET", endpoint("/known-hosts", token), "text/plain", nil, async)
 	if result.err != nil {
 		warn(fmt.Sprintf("reading known hosts: %v", result.err))
 		return nil, result.err
@@ -190,7 +316,7 @@ func splitKnownHosts(data []byte) []string {
 // loadStoredFile reads one small file the relay keeps for the page: a missing
 // file is empty, not an error.
 func loadStoredFile(address, token string) ([]byte, error) {
-	result := fetchSync("GET", endpoint(address, token), "application/octet-stream", nil)
+	result := fetch("GET", endpoint(address, token), "application/octet-stream", nil, true)
 	if result.err != nil {
 		warn(fmt.Sprintf("reading %s: %v", address, result.err))
 		return nil, result.err
@@ -292,7 +418,7 @@ type historyBatch struct {
 }
 
 func loadHistory(token string) (map[string][]cmdhistory.Entry, map[string][]cmdhistory.Execution, error) {
-	result := fetchSync("GET", endpoint("/history", token), "application/json", nil)
+	result := fetch("GET", endpoint("/history", token), "application/json", nil, true)
 	if result.err != nil {
 		warn(fmt.Sprintf("reading the command history: %v", result.err))
 		return nil, nil, result.err
@@ -434,18 +560,36 @@ func callAISQL(request store.SQLRequest, token string) (store.SQLResult, error) 
 // fetchSync performs one request with a synchronous XMLHttpRequest, the only
 // browser primitive a synchronous API can use without needing the event loop.
 // It returns status 0 when the request never reached the relay.
-func fetchSync(method, address, contentType string, body []byte) (result fetchResult) {
+func fetchSync(method, address, contentType string, body []byte) fetchResult {
+	return fetch(method, address, contentType, body, false)
+}
+
+// Only startup reads may wait for loadend. A store called from a browser
+// event handler must return before the browser can dispatch another event.
+func fetch(method, address, contentType string, body []byte, async bool) (result fetchResult) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			result = fetchResult{err: fmt.Errorf("request failed: %v", recovered)}
 		}
 	}()
 	xhr := js.Global().Get("XMLHttpRequest").New()
-	xhr.Call("open", method, address, false)
+	xhr.Call("open", method, address, async)
 	if contentType != "" {
 		xhr.Call("setRequestHeader", "Content-Type", contentType)
 	}
-	xhr.Call("send", string(body))
+	if async {
+		done := make(chan struct{})
+		onEnd := js.FuncOf(func(js.Value, []js.Value) any {
+			close(done)
+			return nil
+		})
+		defer onEnd.Release()
+		xhr.Set("onloadend", onEnd)
+		xhr.Call("send", string(body))
+		<-done
+	} else {
+		xhr.Call("send", string(body))
+	}
 	status := xhr.Get("status").Int()
 	if status == 0 {
 		return fetchResult{err: errors.New("request failed")}

@@ -30,19 +30,37 @@ type memoryStore struct {
 	localsDirty bool
 }
 
+// WebSync is the relay that owns a browser store's database. The page keeps
+// only a read-through cache: reads that must see the authority and every change
+// to records, their clock or tombstones go through the relay, which assigns the
+// stamps. The browser build installs it with SetWebSync.
+type WebSync interface {
+	// Load returns every record, tombstones included.
+	Load() ([]Record, error)
+	// Commit applies the shared-record part of a change and returns the records
+	// after it.
+	Commit(change ChangeDocument) (written int, records []Record, err error)
+	// Merge takes records received from another device and returns the result
+	// and the records after the merge.
+	Merge(received []Record) (result MergeResult, records []Record, err error)
+	// Observe moves the relay's clock past stamps received from another device.
+	Observe(stamps []Stamp) error
+	// Prune forgets tombstones older than keep.
+	Prune(keep time.Duration) (pruned int, err error)
+	// NextStamp issues a stamp later than every one the relay issued or saw.
+	NextStamp() (Stamp, error)
+}
+
 // openMemoryStore, readOnlyMemory and readLocalMemory are set by the browser
-// build, which has no SQLite driver. They are nil elsewhere. memoryCommit sends
-// a shared-record change to the relay that owns the database and returns the
-// records after the commit; memorySeed loads the page's read-through cache from
-// that same database. Both are set by the browser build too.
+// build, which has no SQLite driver. They are nil elsewhere. memoryRelay is the
+// relay behind a browser store's shared records and clock; memoryLocalsChanged
+// persists the device-local values, which belong to this browser and are never
+// sent to the relay.
 var (
-	openMemoryStore func(path string, format int) (*Store, error)
-	readOnlyMemory  func(path string, format int) ([]Entry, map[string][]byte, error)
-	readLocalMemory func(path string, format int, key string) ([]byte, error)
-	memorySeed      func() ([]Record, error)
-	memoryCommit    func(ChangeDocument) (written int, records []Record, err error)
-	// memoryLocalsChanged persists the device-local values; unlike the records,
-	// they belong to this browser and are never sent to the relay.
+	openMemoryStore     func(path string, format int) (*Store, error)
+	readOnlyMemory      func(path string, format int) ([]Entry, map[string][]byte, error)
+	readLocalMemory     func(path string, format int, key string) ([]byte, error)
+	memoryRelay         WebSync
 	memoryLocalsChanged func(*Store)
 )
 
@@ -277,37 +295,6 @@ func (m *memoryStore) commit(change Change) (int, error) {
 	return written, nil
 }
 
-func (m *memoryStore) merge(received []Record) (MergeResult, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	limit := m.now().Add(MaxFuture)
-	var result MergeResult
-	now := m.now()
-	for _, record := range received {
-		if !validName(record.Kind) || !validName(record.ID) || !record.Stamp.valid() ||
-			record.Stamp.Time().After(limit) || len(record.Payload) > MaxPayload ||
-			!record.Deleted && !json.Valid(record.Payload) {
-			result.Refused++
-			continue
-		}
-		if record.Deleted {
-			record.Payload = nil
-		}
-		m.clock.observe(record.Stamp)
-		key := Key{record.Kind, record.ID}
-		if stored, found := m.records[key]; found && stored.Stamp >= record.Stamp {
-			continue
-		}
-		m.records[key] = Record{Kind: record.Kind, ID: record.ID, Stamp: record.Stamp, Deleted: record.Deleted, Payload: append([]byte(nil), record.Payload...)}
-		result.Applied = append(result.Applied, record)
-	}
-	if len(result.Applied) > 0 {
-		m.version++
-		m.clock.next(now)
-	}
-	return result, nil
-}
-
 func (m *memoryStore) newer(received []Record) []Record {
 	have := make(map[Key]Stamp, len(received))
 	for _, record := range received {
@@ -363,10 +350,10 @@ func (s *Store) commitMemory(change Change) (int, error) {
 	document, touched := RecordsOnly(change)
 	written := 0
 	if touched {
-		if memoryCommit == nil {
+		if memoryRelay == nil {
 			return 0, errors.New("config store: no relay is connected")
 		}
-		remoteWritten, records, err := memoryCommit(document)
+		remoteWritten, records, err := memoryRelay.Commit(document)
 		if err != nil {
 			return 0, err
 		}

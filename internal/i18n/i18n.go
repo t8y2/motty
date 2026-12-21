@@ -316,6 +316,11 @@ type Messages struct {
 	SettingsIconViolet                        string
 	SettingsIconOrange                        string
 	SettingsIconGraphite                      string
+	SettingsLogoSize                          string
+	SettingsLogoSizeDescription               string
+	SettingsLogoSizeSmall                     string
+	SettingsLogoSizeStandard                  string
+	SettingsLogoSizeLarge                     string
 	SettingsTextSize                          string
 	SettingsInterfaceFont                     string
 	SettingsInterfaceFontDefault              string
@@ -499,6 +504,8 @@ type Messages struct {
 	SettingsTerminalLigaturesDescription     string
 	SettingsTerminalCommandBlocks            string
 	SettingsTerminalCommandBlocksDescription string
+	TerminalFoldedOneRow                     string
+	TerminalFoldedRowsFmt                    string
 	SettingsTerminalCollapseAll              string
 	SettingsTerminalExpandAll                string
 	SettingsTerminalFontSystem               string
@@ -560,7 +567,6 @@ type Messages struct {
 	SettingsShare                            string
 	SettingsShareDescription                 string
 	ConnShareDisabled                        string
-	ConnShareHostDisabled                    string
 	ConnShareUnavailable                     string
 	ConnDuplicateRefused                     string
 	ConnDuplicateFailed                      string
@@ -1022,6 +1028,7 @@ type Messages struct {
 	MenuRenameTerminal     string
 	MenuLockTab            string
 	MenuUnlockTab          string
+	MenuLocateHost         string
 
 	MenuOpenSSHBrowser          string
 	MenuCloseSSHBrowser         string
@@ -1095,6 +1102,12 @@ type Messages struct {
 	PaneMaximizeToggle  string
 	PaneClose           string
 	PaneResize          string
+
+	// Switching a pane's connection: the pane-bar, pane-tab and toolbar button,
+	// and the question asked before a running session in that pane is replaced.
+	SwitchConnection            string
+	SwitchConnectionTitle       string
+	SwitchConnectionDescription string
 
 	// Saved-state problems, reported once at startup or after a failed save.
 	StatusSaveFailedFmt          string
@@ -1186,6 +1199,7 @@ type Messages struct {
 	StatusOpened          string // prefix: session title follows
 	StatusReused          string // prefix: session title follows
 	StatusHostAdded       string
+	ConfigDamaged         string
 	HostSaveFailedFmt     string
 	HostSaveMissing       string
 	HostEditConflict      string

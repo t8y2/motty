@@ -154,6 +154,7 @@ values and preserve any saved password.
 | XPipe | The XPipe data folder (`~/.xpipe`) or its `storage` subfolder, or a clone of the git repository XPipe syncs to. SSH, RDP and VNC connections are imported; other XPipe entry types are not. |
 | Tabby | `config.yaml` in `~/Library/Application Support/tabby` on macOS, `%APPDATA%/Tabby` on Windows, or `~/.config/tabby` on Linux. |
 | UniTerm | The `.utm` file exported from UniTerm. |
+| mRemoteNG | The `confCons.xml` connections file (usually `%APPDATA%\mRemoteNG\confCons.xml` on Windows). |
 
 Tabby import keeps SSH profiles and nested groups. SSH profiles that use a
 jump host or proxy are skipped so their route can be set up in Motty.
@@ -207,6 +208,16 @@ the export with its export password. Select one `.utm` file to enter that
 password and read saved login passwords, or skip it to import the connections
 without passwords. Private key content and TOTP secrets are never imported, and
 quick commands in the export are not imported.
+
+mRemoteNG import reads the connection tree in `confCons.xml` and keeps session
+names, nested folders, descriptions, addresses, ports and logins. An RDP
+session's Windows domain is kept with its login, and an SSH key path in its
+PuTTY options (`-i`) is kept as the host's identity file. SSH, RDP, VNC and
+Telnet sessions are imported; other protocols are counted as skipped.
+mRemoteNG encrypts saved passwords with its master password, so they are not
+imported. A file saved with full file encryption hides the connection tree and
+cannot be read; turn that option off and save the connections again before
+importing.
 
 ## Syncing with your SSH config
 

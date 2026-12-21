@@ -27,15 +27,18 @@ func (state *State) declareTransferCompactRow(row ui.ListRow) {
 	center := &state.transfers
 	entry := &center.entries[center.compactRows[row.Index]]
 	pal := state.pal
+	canvas := ui.Canvas()
+	removeID := hitTransfersRemove.At(entry.id)
+	hovered := canvas.Hovered()
 	// A row leaves the scrollbar's track clear, when the card has one.
 	gutter := float32(6)
 	if center.compactScrolls() {
 		gutter += compactTransferScrollbar + 4
 	}
-	row.Element.Height(compactTransferRowHeight).FillWidth().PadSides(0, gutter, 0, 6).Items(ui.Center).
-		HitWith(hitTransfersCompactRow.At(entry.id), entry.title, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true, Hint: entry.outcome})
+	row.Element.Height(compactTransferRowHeight).FillWidth().PadSides(0, gutter, 0, 6).Gap(6).Items(ui.Center).
+		Radius(radius.control).Focus(ui.Look{}.Ring(1.5, pal.focus)).Tooltip(entry.outcome)
 	row.Element.Children(func() {
-		ui.Column().FillWidth().Gap(3).Children(func() {
+		ui.Column().Grow(1).MinWidth(0).Gap(3).Children(func() {
 			ui.Row().Height(20).Shrink(0).FillWidth().Gap(6).Items(ui.Center).Children(func() {
 				state.declareTransferDirection(transferDirectionOf(entry.snapshot.Operation), true)
 				ui.Text(entry.title).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.text).Grow(1).MinWidth(0).Ellipsis()
@@ -67,6 +70,13 @@ func (state *State) declareTransferCompactRow(row ui.ListRow) {
 				state.declareTransferProgress(transferFraction(entry.snapshot), 4, 0)
 			}
 		})
+		if entry.canRemoveFromCompact() {
+			if hovered == row.ID || hovered == removeID || row.Focused() || canvas.FocusVisible() == removeID || canvas.Pressed() == removeID {
+				state.declareIconButton(removeID, iconTrash, state.messages.Transfers.Remove, false, iconButtonQuiet).Size(24, 26)
+			} else {
+				ui.Slot().Width(24).Shrink(0)
+			}
+		}
 		ui.Slot().Absolute().Bottom(0).Left(6).Right(gutter).Height(1).Background(withAlpha(pal.line, 0.6))
 	})
 }
@@ -284,8 +294,12 @@ func (state *State) declareTransferRowActions(entry *transferEntry, wide, queue 
 		}
 		if snapshot.Retryable && entry.owner != nil {
 			if entry.conflict {
+				action := m.Replace
+				if snapshot.Conflict == sftpclient.DestinationRemoved {
+					action = m.Recreate
+				}
 				state.declareIconButton(actionID(hitTransfersSkip), iconClose, m.Skip, false, iconButtonQuiet).Size(24, 26)
-				state.declareIconButton(actionID(hitTransfersReplace), iconCopy, m.Replace, false, iconButtonDanger).Size(24, 26)
+				state.declareIconButton(actionID(hitTransfersReplace), iconCopy, action, false, iconButtonDanger).Size(24, 26)
 				state.declareIconButton(actionID(hitTransfersResume), iconPlay, m.Resume, false, iconButtonQuiet).Size(24, 26)
 			} else if wide {
 				state.declareTransferAction(actionID(hitTransfersRetry), iconRefresh, m.Retry, false, false, false)

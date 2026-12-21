@@ -305,6 +305,75 @@ func TestSFTPWorkspaceTerminalEntryReuseAndNoDuplicateTopTabs(t *testing.T) {
 	}
 }
 
+func TestSFTPWorkspaceDismissUnsupportedPreview(t *testing.T) {
+	state, w, _, host, dir := dualSFTPFixture(t, 1)
+	view := host.windows[0].view
+	const name = "movie.mp4"
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("video"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w.refresh(true)
+	dualWait(t, state, w, view, func() bool { return sftpRowNameIndex(w.folder(true).rows, name) >= 0 })
+	row := dualHit(t, view, dualRow(t, w, true, name))
+	if err := view.DoubleClick(row.X+30, row.Y+row.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	dualWait(t, state, w, view, func() bool { return len(w.notices.items) == 1 })
+	if !contains(view.Texts(), state.messages.FileWindow.Unsupported) {
+		t.Fatalf("expected unsupported preview warning, got %+v", w.notices.items)
+	}
+	if err := view.ClickLabel("Close toast"); err != nil {
+		t.Fatal(err)
+	}
+	if len(w.notices.items) != 0 || w.notices.queue.Len() != 0 {
+		t.Fatal("clicking close left the preview warning in the SFTP tab")
+	}
+}
+
+func TestSFTPWorkspaceNoticeExpiresWhileMainNoticeHasFocus(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.openPinnedSFTPTabInMain()
+	w := state.sftpWorkspace
+	w.showWarningNotice("Preview", "Unsupported file")
+	state.showActionInfo("Downloads", "Complete")
+	var canvas gfx.Canvas
+	canvas.SetInteraction(gfx.ID{}, gfx.ID{}, state.fileNotices.items[0].id, true)
+	state.Paint(&canvas, gfx.Size{Width: 1200, Height: 800})
+	later := time.Now().Add(time.Minute)
+	if _, expired := state.fileNotices.queue.Expire(later); expired {
+		t.Fatal("focused main window notice expired")
+	}
+	if _, expired := w.notices.queue.Expire(later); !expired {
+		t.Fatal("focus on the main window notice paused the SFTP notice")
+	}
+}
+
+func TestSFTPWorkspaceDetachedNoticeDismissal(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+		state, _, _ := newModuleWindowTestState(t, application)
+		if !state.detachSFTPWorkspaceAt(nil) {
+			t.Fatal("could not open detached SFTP window")
+		}
+		w := state.sftpWorkspace
+		state.showActionInfo("Downloads", "Complete")
+		w.showWarningNotice("Preview", "Unsupported file")
+		view, err := headless.Open(host.windows[0].config, nil, headless.Options{Scale: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer view.Close()
+		if _, ok := w.notices.queue.NextDeadline(); !ok {
+			t.Fatal("detached notice has no expiry deadline")
+		}
+		if err := view.ClickLabel("Close toast"); err != nil {
+			t.Fatal(err)
+		}
+		if len(w.notices.items) != 0 || len(state.fileNotices.items) != 1 {
+			t.Fatal("closing the detached notice should leave only the main window notice")
+		}
+	})
+}
+
 func TestSFTPWorkspaceTransfersRouteToUnifiedTransferCenter(t *testing.T) {
 	state, _, w, localTab, remoteTab, remote, localDir := openSFTPWorkspaceFixture(t)
 	if err := os.WriteFile(filepath.Join(localDir, "upload.txt"), []byte("hello-ws"), 0o600); err != nil {

@@ -3,9 +3,17 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 )
+
+// checkDatabase does nothing in the browser. The page has no database file to
+// scan: the relay opened and checked its copy with Open when it started, and
+// every statement here is a synchronous request on the page's main thread, so
+// a full `PRAGMA quick_check` would freeze the page until the relay finished
+// reading the whole file.
+func checkDatabase(context.Context, *sql.DB) error { return nil }
 
 // Open opens the assistant's database on the relay that serves the page. A
 // page has no sqlite file, so the browser build's driver (driver_web.go) sends

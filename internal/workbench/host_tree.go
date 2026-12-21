@@ -427,6 +427,7 @@ func (state *State) declareHostsWorkspace() {
 	if state.hostSide.split.Pos > 0 {
 		state.hostSide.width = state.hostSide.split.Pos
 	}
+	state.chrome.hostProtocolWidth = state.hostProtocolFilterWidth(ui.Canvas())
 	layout := state.hostsLayout(width, height)
 	state.hostSide.visible = layout.sideVisible
 	state.hostSide.visibleWidth = layout.side.Width
@@ -563,11 +564,6 @@ func (state *State) applyHostListScroll(canvas *gfx.Canvas, content float32) {
 	}
 	if live && list.scroll != nil && state.hostsScroll != list.applied {
 		list.scroll.ScrollTo(state.hostsScroll)
-	}
-	if state.hostRevealID != 0 {
-		if row := state.hostListRowIndex(state.hostRevealID); row >= 0 {
-			list.tree.ScrollIntoView(row)
-		}
 	}
 	if live && list.scroll != nil && state.hostSortAutoScrollFrame(canvas, list.viewport, content) {
 		list.scroll.ScrollTo(state.hostsScroll)

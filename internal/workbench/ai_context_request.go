@@ -6,6 +6,7 @@ import (
 	"motty/internal/ai/agent"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/tools"
+	"motty/internal/ai/web"
 	"slices"
 )
 
@@ -49,6 +50,11 @@ func aiRequestTools(mode agent.Mode, cacheOutput, uploads bool) []tools.Spec {
 		return nil
 	}
 	specs := tools.InApp()
+	if !web.Default().Supported() {
+		specs = slices.DeleteFunc(specs, func(spec tools.Spec) bool {
+			return spec.Name == tools.NameWebSearch || spec.Name == tools.NameWebFetch
+		})
+	}
 	if cacheOutput {
 		if spec, ok := tools.Lookup(tools.NameToolOutputRead); ok {
 			specs = append(specs, spec)

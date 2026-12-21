@@ -272,10 +272,14 @@ func (state *State) toolbarDockTools(zone toolbarDockZone, dst *[maxBarTools]bar
 			terminalTools = slices.DeleteFunc(terminalTools, func(tool barTool) bool {
 				return tool.id == hitToolbarLatency
 			})
+			// Notes and switching act on the pane with the keyboard, not on
+			// the live one, so they stay enabled; an empty pane has nothing
+			// to switch.
 			for index := range terminalTools {
-				if terminalTools[index].id != hitNotesPanel {
-					terminalTools[index].disabled = true
+				if id := terminalTools[index].id; id == hitNotesPanel || id == hitSwitchConnection && state.activeSessionID != 0 {
+					continue
 				}
+				terminalTools[index].disabled = true
 			}
 		}
 	} else if state.noteSidebarVisible() && !state.desktopOwnsNotesToggle(state.desktopInfoBarSession()) {
@@ -479,9 +483,27 @@ func (state *State) refitToolbarDock() {
 }
 
 // Keep a useful tab area; excess top actions remain available in the menu.
-func (state *State) toolbarTopLimit() int {
+func (state *State) toolbarTopLimit(canvas *gfx.Canvas) int {
 	leading, trailing := state.windowTitlebarInsets()
-	return max(2, int((state.viewport.Width-leading-trailing-240)/(barButtonSize+2)))
+	padLeft, padRight := state.windowBarLeftPad(), state.windowBarRightPad()
+	insets := max(padLeft, leading) + max(padRight, trailing)
+	return max(2, int((state.viewport.Width-insets-state.toolbarTopReserve(canvas))/(barButtonSize+2)))
+}
+
+const toolbarDockTopOuterMargin = float32(10)
+
+func (state *State) toolbarTopReserve(canvas *gfx.Canvas) float32 {
+	reserve := float32(240)
+	if !state.terminalOnly && state.pinnedSFTPTabVisible() && canvas != nil {
+		reserve += state.pinnedSFTPWidth(canvas, state.pinnedSFTPCount()) + pinnedSFTPTabMarginLeft + pinnedSFTPTabMarginRight
+		if state.tabOrientation != tabsVertical {
+			reserve += pinnedSFTPTabDividerWidth + pinnedSFTPTabDividerLeft + pinnedSFTPTabDividerRight
+		}
+	}
+	if len(state.toolbarDock.topLeft.tools) > 0 {
+		reserve += toolbarDockTopOuterMargin
+	}
+	return reserve
 }
 
 func (state *State) toolbarDockZoneFor(group toolbarGroup, key string) toolbarDockZone {
