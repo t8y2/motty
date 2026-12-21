@@ -1632,6 +1632,10 @@ func (w *sftpWindow) clickFileMenuAction(id gfx.ID) {
 		w.owner.copySFTPCurrentPath(tab.view)
 		return
 	}
+	if id == hitSFTPWindowMenuRefresh {
+		w.refreshSide(side)
+		return
+	}
 	if id == hitSFTPMenuSudo {
 		if !local {
 			w.owner.toggleSudoSFTP(&tab.session, tab.view)
