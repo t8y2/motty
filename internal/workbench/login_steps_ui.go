@@ -15,33 +15,40 @@ import (
 )
 
 type expectLabels struct {
-	title, add, remove, reply, code, placeholder string
-	locked, conflict, invalid, noCode            string
-	cancelled, timeout, done, progress, waiting  string
-	duration, invalidDelay, countdown            string
+	title, hint, reply, placeholder             string
+	add, addCode, code, remove                  string
+	locked, conflict, invalid, noCode           string
+	cancelled, timeout, done, progress, waiting string
+	duration, invalidDelay, countdown           string
 }
 
 func (state *State) expectText() expectLabels {
 	switch state.language {
 	case i18n.Chinese:
 		return expectLabels{
-			"登录步骤", "添加文本", "移除", "发送内容（自动回车）", "本主机动态验证码", "选项或命令",
-			"登录步骤未获授权或保险库已锁定，请重新检查配置", "请先清空高级设置里的登录后命令", "请补全发送文本。", "请先填写本主机的 TOTP 密钥",
-			"已停止登录步骤", "第 %d 步超时，已停止自动输入", "登录步骤已发送", "等待 %d/%d　·　手动接管", "等待新验证码 %d 秒　·　手动接管",
-			"等待（毫秒）", "延迟请填 1 到 60000 之间的整数，单位为毫秒。", "%d 秒后发送 · 手动接管",
+			"自动操作堡垒机菜单", "SSH 连接后按顺序输入。例如，选择手机令牌 → 自动生成并发送验证码 → 选择资产。",
+			"自动输入的内容（每步回车）", "菜单选项、资产编号或命令",
+			"添加编号或文本", "添加验证码步骤", "动态验证码（用 OTP 密钥生成）", "移除",
+			"堡垒机自动输入未获授权或保险库已锁定，请检查配置", "请先清空「高级选项」中的「登录后命令」", "请填写要输入的菜单选项、资产编号或命令。", "请先在上方「动态验证码（OTP）」中填写 TOTP 密钥",
+			"已停止堡垒机自动输入", "第 %d 步超时，已停止自动输入", "堡垒机自动输入已完成", "等待 %d/%d　·　手动接管", "等待新验证码 %d 秒　·　手动接管",
+			"发送前等待（毫秒）", "延迟请填 1 到 60000 之间的整数，单位为毫秒。", "%d 秒后发送 · 手动接管",
 		}
 	case i18n.TraditionalChinese:
 		return expectLabels{
-			"登入步驟", "新增文字", "移除", "傳送內容（自動換行）", "動態驗證碼 (TOTP)", "選項或指令",
-			"登入步驟未授權或保險庫已鎖定", "請先清空進階設定中的登入後命令", "請填妥傳送文字。", "請先儲存本主機的 TOTP 金鑰",
-			"已停止登入步驟", "第 %d 步逾時，已停止自動輸入", "已傳送登入步驟", "等待 %d/%d　·　手動接管", "等待新驗證碼 %d 秒　·　手動接管",
-			"等待（毫秒）", "延遲請填 1 到 60000 之間的整數，單位為毫秒。", "%d 秒後傳送 · 手動接管",
+			"自動操作堡壘機選單", "SSH 連線後依序輸入。例如，選擇手機權杖 → 自動產生並傳送驗證碼 → 選擇資產。",
+			"自動輸入的內容（每步按 Enter）", "選單選項、資產編號或指令",
+			"新增編號或文字", "新增驗證碼步驟", "動態驗證碼（用 OTP 金鑰產生）", "移除",
+			"堡壘機自動輸入未授權或保險庫已鎖定", "請先清空進階設定中的登入後命令", "請填寫要輸入的選單選項、資產編號或指令。", "請先在上方的動態驗證碼設定中填寫 TOTP 金鑰",
+			"已停止堡壘機自動輸入", "第 %d 步逾時，已停止自動輸入", "堡壘機自動輸入已完成", "等待 %d/%d　·　手動接管", "等待新驗證碼 %d 秒　·　手動接管",
+			"傳送前等待（毫秒）", "延遲請填 1 到 60000 之間的整數，單位為毫秒。", "%d 秒後傳送 · 手動接管",
 		}
 	default:
 		return expectLabels{
-			"Login steps", "Add text", "Remove", "Send + Enter", "Host TOTP code", "Option or command",
-			"Login steps unavailable. Check approval or unlock the vault.", "Clear the post-login command in Advanced settings.", "Fill in the text.", "Save a TOTP secret for this host first.",
-			"Stopped login steps", "Step %d timed out. Automatic input stopped.", "Login steps sent", "Waiting %d/%d · Take over", "Next code in %ds · Take over",
+			"Automate bastion host menus", "After SSH connects, Motty can select a token, send a generated code and choose an asset.",
+			"Input (Enter after each step)", "Menu choice, asset ID or command",
+			"Add text or number", "Add TOTP step", "Auto-generated TOTP code", "Remove",
+			"Bastion menu automation unavailable. Check approval or unlock the vault.", "Clear the post-login command in Advanced settings.", "Enter a menu choice, asset ID or command.", "Enter a TOTP secret under One-time code (OTP) above.",
+			"Stopped bastion menu automation", "Step %d timed out. Automatic input stopped.", "Bastion menu inputs sent", "Waiting %d/%d · Take over", "Next code in %ds · Take over",
 			"Delay (ms)", "Enter a delay between 1 and 60000 milliseconds.", "Sending in %ds · Take over",
 		}
 	}
@@ -137,7 +144,8 @@ func (d *expectDraft) hasCode() bool {
 const (
 	stepRowHeight    = 40
 	stepHeaderHeight = 24
-	stepDelayWidth   = 110
+	stepDelayWidth   = 164
+	stepHintHeight   = 24
 )
 
 func (e *hostEditor) loginStepsHeight() float32 {
@@ -148,7 +156,7 @@ func (e *hostEditor) loginStepsHeight() float32 {
 	if !e.expect.enabled {
 		return header
 	}
-	return header + stepHeaderHeight + float32(len(e.expect.rows))*stepRowHeight + 38
+	return header + stepHintHeight + stepHeaderHeight + float32(len(e.expect.rows))*stepRowHeight + 38
 }
 
 func (state *State) declareLoginSteps() {
@@ -166,6 +174,8 @@ func (state *State) declareLoginSteps() {
 	if !d.enabled {
 		return
 	}
+	ui.Paragraph(m.hint, 2).FontSize(ui.PageTheme().Metrics.FontSizeS).Color(state.pal.muted).
+		LineHeight(18).MinHeight(stepHintHeight).MarginLeft(24)
 	field := func(f *dialogField, id gfx.ID, label, hint string) ui.Box {
 		f.box = ui.TextField(&f.input, label, hint, ui.WithID(id))
 		if state.modal == modalNewHost {
@@ -204,9 +214,9 @@ func (state *State) declareLoginSteps() {
 	}
 	ui.Row().Height(38).FillWidth().Gap(8).Items(ui.Center).Children(func() {
 		if len(d.rows) < maxExpectSteps {
-			ui.Button("+ "+m.add).Small().Outline().Hit(hitExpectAdd, m.add)
+			ui.Button(m.add).Icon(lucideIcons[iconPlus]).Small().Outline().Hit(hitExpectAdd, m.add)
 			if !d.hasCode() {
-				ui.Button("+ "+m.code).Small().Outline().Hit(hitExpectCode, m.code)
+				ui.Button(m.addCode).Icon(lucideIcons[iconPlus]).Small().Outline().Hit(hitExpectCode, m.addCode).Tooltip(m.code)
 			}
 		}
 	})
