@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -1146,6 +1147,42 @@ func TestSFTPUploadKeepsAnErrorWhenAnotherFolderIsQueued(t *testing.T) {
 	state.Click(hitSFTPUploadDirectory)
 	if len(view.transfers) != 1 || !strings.Contains(view.errorText, "📁") {
 		t.Fatalf("queued %d transfers, error = %q", len(view.transfers), view.errorText)
+	}
+}
+
+func TestSFTPSaveAsKeepsBothWithoutANativeOverwritePrompt(t *testing.T) {
+	for _, directory := range []string{"", "invalid-relative-directory"} {
+		t.Run("directory="+directory, func(t *testing.T) {
+			state, session, _, _ := openTestSFTP(t)
+			view := session.files
+			state.sftpDownloadDirectory = directory
+			dir := t.TempDir()
+			target := filepath.Join(dir, "chosen.txt")
+			if err := os.WriteFile(target, []byte("local"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var picker app.SaveFileOptions
+			state.options.SaveFile = func(options app.SaveFileOptions) (string, error) {
+				picker = options
+				return target, nil
+			}
+			clickSFTPRow(t, state, view, "notes.txt")
+			state.Click(hitSFTPDownload)
+			if picker.ApplicationHandlesOverwrite != (runtime.GOOS == "windows") ||
+				view.dialog != sftpDialogDownloadConflict || view.downloadConflictName != "chosen.txt" || len(view.transfers) != 0 {
+				t.Fatalf("picker=%+v dialog=%v conflict=%q transfers=%v", picker, view.dialog, view.downloadConflictName, view.transfers)
+			}
+			state.Click(hitSFTPDialogSubmit)
+			waitSFTP(t, state, session, func(v *sftpView) bool {
+				return len(v.transfers) == 1 && v.transfers[0].State == sftpclient.TransferCompleted
+			})
+			if data, err := os.ReadFile(target); err != nil || string(data) != "local" {
+				t.Fatalf("original = %q, %v", data, err)
+			}
+			if data, err := os.ReadFile(filepath.Join(dir, "chosen (1).txt")); err != nil || string(data) != "hello world" {
+				t.Fatalf("numbered copy = %q, %v", data, err)
+			}
+		})
 	}
 }
 

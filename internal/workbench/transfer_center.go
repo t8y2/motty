@@ -565,7 +565,7 @@ func (state *State) resumeInterruptedTransfers(view *sftpView) {
 		case sftpclient.OperationUpload:
 			id, queued = view.worker.ContinueUpload(snapshot)
 		case sftpclient.OperationDownload:
-			id, queued = view.worker.QueueDownload(snapshot.Source, snapshot.Destination, snapshot.Recursive, sftpclient.ExistingResume)
+			id, queued = view.worker.ContinueDownload(snapshot)
 		default:
 			continue
 		}

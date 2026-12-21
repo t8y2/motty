@@ -3,6 +3,7 @@ package workbench
 import (
 	"cmp"
 	"fmt"
+	"path/filepath"
 	"slices"
 
 	"github.com/vivaui/viva/components"
@@ -249,7 +250,9 @@ func (state *State) declareTransferConflict(view *sftpView) {
 	prompt, m := &view.conflictPrompt, state.messages.Transfers
 	entry := state.transfers.capturedEntry(prompt.targets[0])
 	name, details := entry.title, entry.snapshot.UploadConflict
-	if details != nil && entry.snapshot.Recursive {
+	if entry.snapshot.Operation == sftpclient.OperationDownload && !entry.snapshot.Recursive {
+		name = filepath.Base(entry.snapshot.Destination)
+	} else if details != nil && entry.snapshot.Recursive {
 		name = view.displayFilename(details.RemotePath)
 	}
 	// Bulk answers only exist when the prompt speaks for more than one file of
