@@ -133,7 +133,13 @@ func (relay relaySync) Load() ([]configstore.Record, error) {
 }
 
 func (relay relaySync) Commit(change configstore.ChangeDocument) (int, []configstore.Record, error) {
-	return commitRecords(change, relay.token)
+	return commitRecords("/state/commit", change, relay.token)
+}
+
+// A dedicated endpoint makes an older relay reject the restore instead of
+// silently applying a normal commit without a recovery copy.
+func (relay relaySync) Restore(change configstore.ChangeDocument) (int, []configstore.Record, error) {
+	return commitRecords("/state/restore", change, relay.token)
 }
 
 func (relay relaySync) Merge(received []configstore.Record) (configstore.MergeResult, []configstore.Record, error) {
@@ -239,12 +245,12 @@ func loadRecords(token string) ([]configstore.Record, error) {
 	return document.Records, nil
 }
 
-func commitRecords(change configstore.ChangeDocument, token string) (int, []configstore.Record, error) {
+func commitRecords(route string, change configstore.ChangeDocument, token string) (int, []configstore.Record, error) {
 	body, err := json.Marshal(change)
 	if err != nil {
 		return 0, nil, err
 	}
-	result := fetchSync("POST", endpoint("/state/commit", token), "application/json", body)
+	result := fetchSync("POST", endpoint(route, token), "application/json", body)
 	if result.err != nil {
 		return 0, nil, fmt.Errorf("saving the configuration: %w", result.err)
 	}

@@ -40,6 +40,8 @@ type WebSync interface {
 	// Commit applies the shared-record part of a change and returns the records
 	// after it.
 	Commit(change ChangeDocument) (written int, records []Record, err error)
+	// Restore is a commit guarded by a recovery copy on the relay.
+	Restore(change ChangeDocument) (written int, records []Record, err error)
 	// Merge takes records received from another device and returns the result
 	// and the records after the merge.
 	Merge(received []Record) (result MergeResult, records []Record, err error)
@@ -346,14 +348,18 @@ func (m *memoryStore) observe(stamps ...Stamp) {
 // the relay synchronously: the relay's SQLite database is the authority and
 // assigns the stamps; the page's memory holds only a read-through cache of
 // those records. Device-local values stay on this page.
-func (s *Store) commitMemory(change Change) (int, error) {
+func (s *Store) commitMemory(change Change, restore bool) (int, error) {
 	document, touched := RecordsOnly(change)
 	written := 0
-	if touched {
+	if touched || restore {
 		if memoryRelay == nil {
 			return 0, errors.New("config store: no relay is connected")
 		}
-		remoteWritten, records, err := memoryRelay.Commit(document)
+		apply := memoryRelay.Commit
+		if restore {
+			apply = memoryRelay.Restore
+		}
+		remoteWritten, records, err := apply(document)
 		if err != nil {
 			return 0, err
 		}
