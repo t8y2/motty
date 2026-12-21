@@ -71,8 +71,15 @@ func (state *State) approvedSteps(h Host, key string) (string, bool) {
 
 func (state *State) readExpect(h Host, key string) (expectPlan, bool) {
 	raw, ok := state.approvedSteps(h, key)
+	if !ok {
+		return expectPlan{}, false
+	}
+	return state.decodeExpect(raw)
+}
+
+func (state *State) decodeExpect(raw string) (expectPlan, bool) {
 	var p expectPlan
-	ok = ok && json.Unmarshal([]byte(raw), &p) == nil && p.validate(state.expectText()) == ""
+	ok := json.Unmarshal([]byte(raw), &p) == nil && p.validate(state.expectText()) == ""
 	return p, ok
 }
 
@@ -110,7 +117,10 @@ func (state *State) expectChanges(h *Host, previous *Host) ([]vault.Change, stri
 	} else {
 		h.loginSteps.Draft = key
 	}
-	if previous != nil && key == previous.loginSteps.key() {
+	if previous != nil && key == d.loadedKey {
+		if d.review && !d.enabled {
+			h.loginSteps.Draft = previous.loginSteps.key()
+		}
 		return nil, ""
 	}
 	return []vault.Change{{Name: expectName(*h), Value: string(b)}}, ""

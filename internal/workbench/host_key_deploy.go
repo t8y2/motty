@@ -525,7 +525,7 @@ func (state *State) switchHostAfterKeyVerification(result hostKeyDeployResult, r
 	if before.Auth == after.Auth && before.Identity == after.Identity && before.AppendTOTP == after.AppendTOTP {
 		return true, "", ""
 	}
-	state.replaceHost(index, before, after)
+	after = state.replaceHost(index, before, after)
 	if err := state.saveWithResult(); err != nil {
 		if current := state.hostIndex(result.HostID); current >= 0 && reflect.DeepEqual(state.hosts[current], after) {
 			state.replaceHost(current, after, before)

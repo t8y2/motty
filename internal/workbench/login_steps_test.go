@@ -144,6 +144,71 @@ func TestLoginExpectEditor(t *testing.T) {
 	}
 }
 
+func TestLoginExpectBatchEdit(t *testing.T) {
+	state, _ := otpState(t)
+	editProduction(t, state)
+	state.Click(hitExpectEnable)
+	typeInto(state, hitExpectField.At(0), "2")
+	old := saveLoginHost(t, state)
+	ids := []uint32{old.ID, state.hosts[1].ID}
+	apply := func(field int, value string) Host {
+		t.Helper()
+		state.openHostsPanelBatchEdit(ids)
+		state.form.selectedFields[field] = true
+		state.form.set(field, value)
+		if msg := state.applyHostsPanelBatchEdit(ids, &state.form); msg != "" {
+			t.Fatal(msg)
+		}
+		state.closeModal()
+		h, _ := state.hostByID(old.ID)
+		return h
+	}
+	h := apply(batchLoginCommand, "pwd")
+	other, _ := state.hostByID(ids[1])
+	if h.LoginCommand != "" || other.LoginCommand != "pwd" || h.loginSteps != old.loginSteps {
+		t.Fatal("batch command should skip only the host with active steps")
+	}
+	h = apply(batchPort, "2222")
+	if h.Port != 2222 || h.loginSteps.Approval != "" || h.loginSteps.Draft == "" {
+		t.Fatal("port change did not pause the plan")
+	}
+	editProduction(t, state)
+	d := &state.editor.expect
+	if d.enabled || !d.expanded() || len(d.rows) != 1 || d.plan().Steps[0].Reply != "2" {
+		t.Fatal("paused steps must be visible for review")
+	}
+	if saved := saveLoginHost(t, state); saved.loginSteps != h.loginSteps {
+		t.Fatal("saving without confirmation changed the draft")
+	}
+	editProduction(t, state)
+	state.Click(hitExpectEnable)
+	h = saveLoginHost(t, state)
+	if _, ok := state.readExpect(h, h.loginSteps.Approval); !ok || h.loginSteps.Approval == old.loginSteps.Approval {
+		t.Fatal("confirmation did not bind the plan to the new port")
+	}
+}
+
+func TestLoginExpectClearStaleApproval(t *testing.T) {
+	state, _ := otpState(t)
+	editProduction(t, state)
+	state.Click(hitExpectEnable)
+	typeInto(state, hitExpectField.At(0), "2")
+	h := saveLoginHost(t, state)
+	// Simulate a host saved with a stale approval by an earlier version.
+	state.hosts[state.hostIndex(h.ID)].User = "other"
+	editProduction(t, state)
+	if state.editor.expect.enabled || !state.editor.expect.expanded() {
+		t.Fatal("stale approval should open for review without enabling it")
+	}
+	state.Click(hitExpectRemove.At(0))
+	if saved := saveLoginHost(t, state); saved.loginSteps.key() != "" {
+		t.Fatal("stale steps retained")
+	}
+	if _, found, err := state.secrets.vault.Get(expectName(h)); err != nil || found {
+		t.Fatal("removed plan still in vault", err)
+	}
+}
+
 func TestLoginExpectMenu(t *testing.T) {
 	state, s, sh, advance := expectFixture(t, expectStep{Reply: "2", DelayMS: 1000}, expectStep{TOTP: true, DelayMS: 500}, expectStep{Reply: "103", DelayMS: 750})
 	check := func(ms int, output, want string) {

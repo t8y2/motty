@@ -648,7 +648,7 @@ func (state *State) saveEditedHost(updated, previous Host, notify bool) error {
 	if index < 0 || state.hosts[index].CatalogID != previous.CatalogID {
 		return &hostConfigCommitError{err: errors.New(state.messages.HostSaveMissing)}
 	}
-	state.replaceHost(index, previous, updated)
+	updated = state.replaceHost(index, previous, updated)
 	// A host edit must not report success after dropping a conflicting shared
 	// change. Check the saved record in the same transaction, even for a no-op.
 	key := configstore.Key{Kind: kindHost, ID: previous.CatalogID}
@@ -664,7 +664,13 @@ func (state *State) saveEditedHost(updated, previous Host, notify bool) error {
 // replaceHost puts updated in the place of previous, the host at index, and
 // brings what kept a copy of it in step: the tabs open on it, its forwards and
 // the lists that show it.
-func (state *State) replaceHost(index int, previous, updated Host) {
+func (state *State) replaceHost(index int, previous, updated Host) Host {
+	// Edits outside the host dialog carry the old approval, even when the
+	// destination or credentials change. Keep the plan for review only.
+	if key := previous.loginSteps.Approval; key != "" && updated.loginSteps.Approval == key &&
+		(!sameEndpoint(previous, updated) || previous.Credential != updated.Credential || previous.Identity != updated.Identity) {
+		updated.loginSteps = savedLoginSteps{Draft: key}
+	}
 	state.hosts[index] = updated
 	for index := range state.sessions {
 		session := &state.sessions[index]
@@ -709,6 +715,7 @@ func (state *State) replaceHost(index int, previous, updated Host) {
 	state.rebuildTabOptions()
 	state.refreshForwards()
 	state.refreshProxies()
+	return updated
 }
 
 // hostPasswordSecretName is where the password of a host is kept, and false for a

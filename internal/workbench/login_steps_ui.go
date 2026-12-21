@@ -15,7 +15,7 @@ import (
 )
 
 type expectLabels struct {
-	title, hint, reply, placeholder             string
+	title, hint, review, reply, placeholder     string
 	add, addCode, code, remove                  string
 	locked, conflict, invalid, noCode           string
 	cancelled, timeout, done, progress, waiting string
@@ -27,27 +27,30 @@ func (state *State) expectText() expectLabels {
 	case i18n.Chinese:
 		return expectLabels{
 			"自动操作堡垒机菜单", "SSH 连接后按顺序输入。例如，选择手机令牌 → 自动生成并发送验证码 → 选择资产。",
+			"连接信息或步骤已变更，自动操作已暂停。请核对步骤，勾选后保存以重新启用。",
 			"自动输入的内容（每步回车）", "菜单选项、资产编号或命令",
 			"添加编号或文本", "添加验证码步骤", "动态验证码（用 OTP 密钥生成）", "移除",
-			"堡垒机自动输入未获授权或保险库已锁定，请检查配置", "请先清空「高级选项」中的「登录后命令」", "请填写要输入的菜单选项、资产编号或命令。", "请先在上方「动态验证码（OTP）」中填写 TOTP 密钥",
+			"堡垒机自动输入未获授权或保险库已锁定，请检查配置", "「自动操作堡垒机菜单」与「登录后命令」不能同时启用", "请填写要输入的菜单选项、资产编号或命令。", "请先在上方「动态验证码（OTP）」中填写 TOTP 密钥",
 			"已停止堡垒机自动输入", "第 %d 步超时，已停止自动输入", "堡垒机自动输入已完成", "等待 %d/%d　·　手动接管", "等待新验证码 %d 秒　·　手动接管",
 			"发送前等待（毫秒）", "延迟请填 1 到 60000 之间的整数，单位为毫秒。", "%d 秒后发送 · 手动接管",
 		}
 	case i18n.TraditionalChinese:
 		return expectLabels{
 			"自動操作堡壘機選單", "SSH 連線後依序輸入。例如，選擇手機權杖 → 自動產生並傳送驗證碼 → 選擇資產。",
+			"連線資訊或步驟已變更，自動操作已暫停。請核對步驟，勾選後儲存以重新啟用。",
 			"自動輸入的內容（每步按 Enter）", "選單選項、資產編號或指令",
 			"新增編號或文字", "新增驗證碼步驟", "動態驗證碼（用 OTP 金鑰產生）", "移除",
-			"堡壘機自動輸入未授權或保險庫已鎖定", "請先清空進階設定中的登入後命令", "請填寫要輸入的選單選項、資產編號或指令。", "請先在上方的動態驗證碼設定中填寫 TOTP 金鑰",
+			"堡壘機自動輸入未授權或保險庫已鎖定", "「自動操作堡壘機選單」與「登入後命令」不能同時啟用", "請填寫要輸入的選單選項、資產編號或指令。", "請先在上方的動態驗證碼設定中填寫 TOTP 金鑰",
 			"已停止堡壘機自動輸入", "第 %d 步逾時，已停止自動輸入", "堡壘機自動輸入已完成", "等待 %d/%d　·　手動接管", "等待新驗證碼 %d 秒　·　手動接管",
 			"傳送前等待（毫秒）", "延遲請填 1 到 60000 之間的整數，單位為毫秒。", "%d 秒後傳送 · 手動接管",
 		}
 	default:
 		return expectLabels{
 			"Automate bastion host menus", "After SSH connects, Motty can select a token, send a generated code and choose an asset.",
+			"Connection or steps changed. Review the steps, check the box and save to resume.",
 			"Input (Enter after each step)", "Menu choice, asset ID or command",
 			"Add text or number", "Add TOTP step", "Auto-generated TOTP code", "Remove",
-			"Bastion menu automation unavailable. Check approval or unlock the vault.", "Clear the post-login command in Advanced settings.", "Enter a menu choice, asset ID or command.", "Enter a TOTP secret under One-time code (OTP) above.",
+			"Bastion menu automation unavailable. Check approval or unlock the vault.", "Bastion menu automation and a post-login command cannot both be enabled.", "Enter a menu choice, asset ID or command.", "Enter a TOTP secret under One-time code (OTP) above.",
 			"Stopped bastion menu automation", "Step %d timed out. Automatic input stopped.", "Bastion menu inputs sent", "Waiting %d/%d · Take over", "Next code in %ds · Take over",
 			"Delay (ms)", "Enter a delay between 1 and 60000 milliseconds.", "Sending in %ds · Take over",
 		}
@@ -82,9 +85,12 @@ func (r *expectRow) delayMS() int {
 }
 
 type expectDraft struct {
-	enabled, unavailable bool
-	rows                 []*expectRow
+	enabled, unavailable, review bool
+	loadedKey                    string
+	rows                         []*expectRow
 }
+
+func (d *expectDraft) expanded() bool { return d.enabled || d.review && len(d.rows) > 0 }
 
 func (d *expectDraft) add(step expectStep) {
 	r := &expectRow{code: step.TOTP}
@@ -107,12 +113,17 @@ func (state *State) loadExpect(host Host) {
 	if key == "" {
 		return
 	}
-	p, ok := state.readExpect(host, key)
-	if !ok {
+	// A valid plan can be reviewed even if its approval no longer matches.
+	// The terminal still requires an exact match before every send.
+	raw, result := state.vaultSecret(expectName(host))
+	p, ok := state.decodeExpect(raw)
+	if result != vaultFound || !ok {
 		d.unavailable = true
 		return
 	}
-	d.enabled = host.loginSteps.Approval != ""
+	d.loadedKey = expectApproval(host, raw)
+	d.review = d.loadedKey != key
+	d.enabled = !d.review && host.loginSteps.Approval != ""
 	for _, step := range p.Steps {
 		d.add(step)
 	}
@@ -120,7 +131,7 @@ func (state *State) loadExpect(host Host) {
 
 func (e *hostEditor) stepInput(id gfx.ID) *text.Editor {
 	i, ok := id.In(hitExpectField)
-	if !ok || !e.showExpect() || !e.expect.enabled || i < 0 || i/2 >= len(e.expect.rows) {
+	if !ok || !e.showExpect() || !e.expect.expanded() || i < 0 || i/2 >= len(e.expect.rows) {
 		return nil
 	}
 	row := e.expect.rows[i/2]
@@ -153,7 +164,7 @@ func (e *hostEditor) loginStepsHeight() float32 {
 		return 0
 	}
 	const header = dialogCheckHeight + 16
-	if !e.expect.enabled {
+	if !e.expect.expanded() {
 		return header
 	}
 	return header + stepHintHeight + stepHeaderHeight + float32(len(e.expect.rows))*stepRowHeight + 38
@@ -171,8 +182,11 @@ func (state *State) declareLoginSteps() {
 		return
 	}
 	state.declareDialogCheck(hitExpectEnable, m.title, d.enabled, 8, 8)
-	if !d.enabled {
+	if !d.expanded() {
 		return
+	}
+	if d.review && !d.enabled {
+		m.hint = m.review
 	}
 	ui.Paragraph(m.hint, 2).FontSize(ui.PageTheme().Metrics.FontSizeS).Color(state.pal.muted).
 		LineHeight(18).MinHeight(stepHintHeight).MarginLeft(24)
@@ -238,7 +252,7 @@ func (state *State) clickExpect(id gfx.ID) bool {
 				return r.delayMS() == 0 || !r.code && strings.TrimSpace(r.reply.input.Text()) == ""
 			})
 		}
-	case !d.enabled:
+	case !d.expanded():
 		return false
 	case id == hitExpectAdd || id == hitExpectCode:
 		if len(d.rows) < maxExpectSteps && (id != hitExpectCode || !d.hasCode()) {
@@ -251,7 +265,7 @@ func (state *State) clickExpect(id gfx.ID) bool {
 		rows := d.rows
 		if i, ok := id.In(hitExpectRemove); ok && i >= 0 && i < len(rows) {
 			d.rows = slices.Delete(rows, i, i+1)
-			d.enabled = len(d.rows) > 0
+			d.enabled = d.enabled && len(d.rows) > 0
 		} else if i, ok := id.In(hitExpectUp); ok && i > 0 && i < len(rows) {
 			rows[i-1], rows[i] = rows[i], rows[i-1]
 		} else if i, ok := id.In(hitExpectDown); ok && i >= 0 && i < len(rows)-1 {
