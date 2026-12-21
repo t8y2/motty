@@ -1637,6 +1637,7 @@ type Messages struct {
 	SFTPCreateDirectory         string
 	SFTPErrDirectoryRequired    string
 	SFTPErrDirectoryExists      string
+	SFTPErrDownloadDirectory    string
 	SFTPErrPermissionDenied     string
 	SFTPErrInteractiveOnly      string
 	SFTPErrReadOnlyLocation     string
