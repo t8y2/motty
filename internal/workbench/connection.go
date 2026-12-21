@@ -678,7 +678,7 @@ func (options Options) withDefaults() Options {
 	if options.ClipboardText == nil {
 		options.ClipboardText = app.ClipboardText
 		if options.ClipboardSequence == nil {
-			options.ClipboardSequence = systemClipboardSequence
+			options.ClipboardSequence = app.ClipboardSequence
 		}
 	}
 	if options.SetPrimarySelection == nil {

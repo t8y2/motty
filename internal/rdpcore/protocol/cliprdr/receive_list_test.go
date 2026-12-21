@@ -208,3 +208,37 @@ func TestAFileListRequestCarriesTheLock(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Windows can first empty the clipboard, then announce the file formats
+// twice before answering a descriptor request. Only the authorization spans
+// those announcements. Stale data responses still have distinct epochs.
+func TestFileAnnouncementsEndAtDeliveryOrDifferentContent(t *testing.T) {
+	server := fileListServer(t, []fileEntry{{name: "a.txt", size: 3}}, map[string][]byte{"a.txt": []byte("abc")})
+	h := server.handler
+	files := encodeFormatListShort([]FormatListEntry{
+		{FormatID: formatIDFileGroupDescriptorW, FormatName: FormatFileGroupDescriptorW},
+		{FormatID: formatIDFileContents, FormatName: FormatFileContents},
+	})
+	h.ProcessPDU(encodeFormatListShort(nil))
+	first := h.OfferStatus().Version
+	if h.OfferStatus().FileOfferStart != 0 {
+		t.Fatal("an empty clipboard looked like an offered selection")
+	}
+	h.ProcessPDU(files)
+	h.ProcessPDU(files)
+	_, version := requestFileList(t, server)
+	if got := h.OfferStatus(); got.FileOfferStart != first || got.Version != first+2 {
+		t.Fatalf("before delivery: %+v, want announcement span %d..%d", got, first, first+2)
+	}
+	h.ReleaseRemoteFileList(version)
+	h.ProcessPDU(files)
+	if got := h.OfferStatus(); got.FileOfferStart != got.Version {
+		t.Fatalf("a subsequent copy reused the old selection: %+v", got)
+	}
+	h.ProcessPDU(encodeFormatListShort(nil))
+	h.ProcessPDU(encodeFormatListShort([]FormatListEntry{{FormatID: CFUnicodeText}}))
+	h.ProcessPDU(files)
+	if got := h.OfferStatus(); got.FileOfferStart != got.Version {
+		t.Fatalf("announcement span crossed a text copy: %+v", got)
+	}
+}
