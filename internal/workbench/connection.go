@@ -391,6 +391,9 @@ type Options struct {
 	// OpenPath opens a local document with the system's default application. Nil
 	// uses app.OpenPath.
 	OpenPath func(string) error
+	// LocalFolderShortcut looks up a folder without opening it. Nil uses
+	// app.LocalFolderShortcut.
+	LocalFolderShortcut func(string) (string, bool)
 	// OpenFolder 在系统文件管理器中进入本地目录。
 	OpenFolder func(string) error
 	// RevealPath selects a completed local download in the system's file manager.
@@ -600,6 +603,9 @@ func (options Options) withDefaults() Options {
 	}
 	if options.OpenPath == nil {
 		options.OpenPath = app.OpenPath
+	}
+	if options.LocalFolderShortcut == nil {
+		options.LocalFolderShortcut = app.LocalFolderShortcut
 	}
 	if options.OpenFolder == nil {
 		options.OpenFolder = openSystemFolder
@@ -1521,10 +1527,15 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		if previousPhase != sshconn.PhaseConnected {
 			state.autoOpenMonitor(session)
 		}
+		hasSSH := session.hasServer()
+		reconnectedSSH := hasSSH && session.hasConnectedSSH && previousPhase != sshconn.PhaseConnected
+		session.hasConnectedSSH = hasSSH
 		if w := state.sftpWorkspace; w != nil && !w.closed {
 			for _, tab := range w.allTabs() {
 				if !tab.isLocal() && !tab.ownsConnection && tab.sourceSessionID == session.ID {
 					tab.syncBorrowedConnection()
+				} else if reconnectedSSH {
+					tab.recoverOwnedFrom(session)
 				}
 			}
 		}

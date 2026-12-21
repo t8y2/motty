@@ -51,10 +51,48 @@ Host *
 	}
 }
 
+// ConnectTimeout follows OpenSSH: the first value wins, a time format is read
+// as seconds, and zero is kept so the application's own timeout applies.
+func TestConnectTimeoutIsReadPerHost(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config")
+	writeTestConfig(t, path, `
+Host slow
+    ConnectTimeout 1m
+Host off
+    ConnectTimeout 0
+Host plain
+    HostName plain.example
+Host *
+    ConnectTimeout 45
+`)
+	result, err := ParseFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Warnings) != 0 || len(result.Hosts) != 3 {
+		t.Fatalf("result = %+v", result)
+	}
+	for index, want := range []int{60, 0, 45} {
+		options := result.Hosts[index].Options
+		if options == nil || options.ConnectTimeout == nil || *options.ConnectTimeout != want {
+			t.Fatalf("host %s options = %+v, want ConnectTimeout %d", result.Hosts[index].Alias, options, want)
+		}
+	}
+	clone := result.Hosts[0].Options.Clone()
+	if !clone.Equal(result.Hosts[0].Options) || clone.Equal(result.Hosts[2].Options) || !clone.Valid() {
+		t.Fatal("ConnectTimeout is not cloned, compared or validated")
+	}
+	*clone.ConnectTimeout = 5
+	if *result.Hosts[0].Options.ConnectTimeout != 60 {
+		t.Fatal("a clone shares its ConnectTimeout")
+	}
+}
+
 func TestInvalidConnectionOptionsWarnWithoutUsingLaterDefaults(t *testing.T) {
 	for _, directive := range []string{
 		"ServerAliveInterval -1", "ServerAliveInterval 2147483648", "ServerAliveInterval 999999999w",
 		"ServerAliveInterval exec", "ServerAliveCountMax -1", "ServerAliveCountMax 1m", "IdentitiesOnly maybe",
+		"ConnectTimeout -1", "ConnectTimeout soon",
 	} {
 		t.Run(directive, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config")

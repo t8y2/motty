@@ -161,6 +161,34 @@ func TestDownloadResumesAnInterruptedPackage(t *testing.T) {
 	}
 }
 
+// A deb-installed copy downloads its package through the Viva client, which
+// checks each asset's format against the platform before fetching it. The
+// package must get through that check, or the update fails before anything is
+// downloaded.
+func TestDownloadFetchesADebianPackage(t *testing.T) {
+	if runtime.GOOS != "linux" || StableNamePackage("linux", runtime.GOARCH, PackageDeb) == "" {
+		t.Skip("the Debian package is offered only on Linux")
+	}
+	content := bytes.Repeat([]byte("deb"), 4096)
+	name := "motty_1.2.3_" + runtime.GOARCH + ".deb"
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		http.ServeContent(writer, request, name, time.Time{}, bytes.NewReader(content))
+	}))
+	t.Cleanup(server.Close)
+	sum := sha256.Sum256(content)
+	asset := Asset{
+		Name: name, URL: server.URL + "/" + name, Size: int64(len(content)),
+		SHA256: hex.EncodeToString(sum[:]), Format: packageFormat("linux", PackageDeb),
+	}
+	path, err := Download(context.Background(), server.Client(), asset, t.TempDir(), nil)
+	if err != nil {
+		t.Fatalf("Download(deb) = %v", err)
+	}
+	if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, content) {
+		t.Fatalf("downloaded package differs: %v", err)
+	}
+}
+
 func TestCurrentMatchesTheManifest(t *testing.T) {
 	data, err := os.ReadFile("../../viva.toml")
 	if os.IsNotExist(err) {

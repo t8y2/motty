@@ -374,7 +374,7 @@ func (p *parser) evaluate(alias string) Host {
 	// ProxyJump and ProxyCommand compete: whichever comes first decides, as in
 	// OpenSSH.
 	var hostNameSet, userSet, portSet, identitySet, proxySet bool
-	var intervalSet, countSet, identitiesOnlySet, hostKeyCheckingSet bool
+	var intervalSet, countSet, identitiesOnlySet, connectTimeoutSet, hostKeyCheckingSet bool
 	// hostKeyFiles says the host's keys are looked up in files, or under a
 	// name, of its own, which a check for an unknown host would have to read.
 	var hostKeyFiles bool
@@ -446,6 +446,24 @@ func (p *parser) evaluate(alias string) Host {
 				host.Options = &ConnectionOptions{}
 			}
 			host.Options.IdentityFiles = append(host.Options.IdentityFiles, expanded)
+		case "connecttimeout":
+			if connectTimeoutSet {
+				continue
+			}
+			connectTimeoutSet = true
+			value, ok := p.singleValue(d)
+			if !ok {
+				continue
+			}
+			number, err := parseNonnegativeOption(value, true)
+			if err != nil {
+				p.warn(WarningInvalidSyntax, d.path, d.line, d.name, err.Error())
+				continue
+			}
+			if host.Options == nil {
+				host.Options = &ConnectionOptions{}
+			}
+			host.Options.ConnectTimeout = &number
 		case "serveraliveinterval", "serveralivecountmax", "identitiesonly":
 			seen := &intervalSet
 			if d.name == "serveralivecountmax" {
@@ -737,7 +755,7 @@ func hostKeyFileDirective(name string) bool {
 
 func isSupportedDirective(name string) bool {
 	switch name {
-	case "hostname", "user", "port", "identityfile", "proxyjump", "proxycommand", "serveraliveinterval", "serveralivecountmax", "identitiesonly",
+	case "hostname", "user", "port", "identityfile", "proxyjump", "proxycommand", "connecttimeout", "serveraliveinterval", "serveralivecountmax", "identitiesonly",
 		"stricthostkeychecking":
 		return true
 	default:

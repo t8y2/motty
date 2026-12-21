@@ -811,6 +811,7 @@ func (b *agentBackend) Hosts(context.Context) ([]gate.HostInfo, error) {
 		hosts = append(hosts, gate.HostInfo{
 			ID: host.CatalogID, Title: host.Label,
 			Address: catalog.login(host) + "@" + host.Address + ":" + strconv.Itoa(int(host.Port)),
+			Group:   normalizeHostGroupPath(host.Group),
 		})
 	}
 	return hosts, nil

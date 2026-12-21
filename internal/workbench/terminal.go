@@ -2250,6 +2250,7 @@ func (state *State) applyOutputPart(session *Session, data []byte, wasExec, hidd
 		}
 		return
 	}
+	alertKind, alertOutput := session.outputAlert.kind, session.outputAlert.lastOutput
 	state.receiveBackgroundOutput(session)
 	t.lastShellOutput = state.now()
 	state.recordShellOutput(session, data)
@@ -2259,6 +2260,11 @@ func (state *State) applyOutputPart(session *Session, data []byte, wasExec, hidd
 	t.execPromptReadyChunk = false
 	t.aiWriting = wasExec
 	state.writeTriggerOutput(session, data, hidden)
+	if state.backgroundOutputAlerts && !state.outputTerminalVisible(session) && t.screen.PromptRedrawn() {
+		// A shell repainting its prompt after a resize is not new output, even
+		// though it arrives on the same stream as background output.
+		session.outputAlert.kind, session.outputAlert.lastOutput = alertKind, alertOutput
+	}
 	if t.gatewayBlocks {
 		t.gatewayCommandOutput()
 	}
@@ -2777,24 +2783,32 @@ func (state *State) fitTerminal(session *Session) {
 const shellResizeDelay = 100 * time.Millisecond
 
 // resizeShell gives a shell the size its pane now affords. A shell at a prompt,
-// and any shell whose size changes with the pointer down, is told through
-// settleShellResize or flushShellSizes; a program that draws its own screen is
-// told at once.
+// a shell whose terminal is not painted (hidden behind the settings page,
+// another workspace or a background tab), and any shell whose size changes
+// with the pointer down is told through settleShellResize or flushShellSizes;
+// a program that draws its own screen on a painted terminal is told at once.
+// A hidden terminal waits because a window-change makes an idle shell redraw
+// its prompt, and that repaint must not arrive as unseen background output.
 func (state *State) resizeShell(session *Session, cols, rows int) {
 	t := session.term
 	t.shellWaiting = false
 	if t.shell == nil {
 		return
 	}
-	size := state.terminalSize(cols, rows)
-	if !state.pointerHeld && !t.screen.AtPrompt() {
+	if !state.pointerHeld && !t.screen.AtPrompt() && state.terminalOnScreen(session) {
 		// The pane's fit is authoritative: a program that draws its own screen
 		// is told even when the size reads as the one it has, as it always has
 		// been, and the pixels are current either way.
-		state.tellShellSize(t, size)
+		state.tellShellSize(t, state.terminalSize(cols, rows))
 		return
 	}
-	if size == t.shellSize {
+	state.queueShellSize(t, cols, rows)
+}
+
+// queueShellSize records a size a shell should hear once it can be told. It
+// takes the size and pixels again when the wait ends.
+func (state *State) queueShellSize(t *terminal, cols, rows int) {
+	if state.terminalSize(cols, rows) == t.shellSize {
 		return
 	}
 	t.wantCols, t.wantRows, t.shellWaiting, t.shellWaitAt = cols, rows, true, state.options.WallNow()
@@ -2824,8 +2838,9 @@ func (state *State) settleShellResize(canvas *gfx.Canvas, session *Session) {
 // the pointer is released.
 func (state *State) flushShellSizes() {
 	for index := range state.sessions {
-		t := state.sessions[index].term
-		if t == nil || !t.shellWaiting || t.shell == nil {
+		session := &state.sessions[index]
+		t := session.term
+		if t == nil || !t.shellWaiting || t.shell == nil || !state.terminalOnScreen(session) {
 			continue
 		}
 		t.shellWaiting = false

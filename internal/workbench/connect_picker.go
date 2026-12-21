@@ -33,7 +33,31 @@ var (
 	hitConnectPickShellElevated = tree.Sub(connectPickerHits, tree.Name("connect-pick-shell-elevated"))
 	hitConnectPickWorkspaceNew  = tree.ID(connectPickerHits, "workspace-new")
 	hitConnectPickWorkspaces    = tree.Sub(connectPickerHits, tree.Name("workspace-template"))
+	// hitConnectPickAdd opens the New Host dialog directly from the new-tab picker.
+	hitConnectPickAdd = tree.ID(connectPickerHits, "connect-pick-add")
 )
+
+// connectPickerAddHostVisible reports whether the new-tab picker shows the
+// quick "+ Add Host" button beside its search field.
+func (state *State) connectPickerAddHostVisible() bool {
+	palette := &state.commandPalette
+	return palette.connect && !palette.workspaces && !palette.switching() && !state.terminalOnly
+}
+
+// openHostDialogFromConnectPicker opens the New Host dialog from the new-tab
+// picker without closing the picker state so saving or cancelling returns to
+// the refreshed picker via restoreAfterHostDialog. When the search field holds
+// a recognizable connection target, its endpoint fields are prefilled.
+func (state *State) openHostDialogFromConnectPicker() {
+	typed := strings.TrimSpace(state.commandPalette.search.String())
+	state.openHostDialog()
+	if typed == "" {
+		return
+	}
+	if parsed, err := parseConnection(typed); err == nil && looksLikeConnectionTarget(typed, parsed) {
+		state.prefillHostDialogFromConnection(parsed)
+	}
+}
 
 func (state *State) openConnectPicker() {
 	state.openConnectPickerFor(0)

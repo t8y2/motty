@@ -4,6 +4,7 @@ import (
 	"math"
 	"runtime"
 	"strconv"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
@@ -1064,8 +1065,9 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 			})
 		})
 		page.group(messages.SettingsSecReliability, func() {
-			settingsChoiceRow(page, messages.SettingsConnectionTimeout, messages.SettingsConnectionTimeoutDescription, &state.connectionTimeout, settingsTimeoutChoices[:], state.settingsTimeoutLabel,
-				func() { state.save() }, nil)
+			page.lineWith(messages.SettingsConnectionTimeout, messages.SettingsConnectionTimeoutDescription, 84, func() {
+				state.connectionTimeoutEdit.declare(hitSettingsConnectionTimeout, messages.SettingsConnectionTimeout, 84, int(state.connectionTimeout/time.Second), 3)
+			})
 			settingsChoiceRow(page, messages.SettingsConnectionKeepAlive, "", &state.connectionKeepAlive, settingsKeepAliveChoices[:], state.settingsKeepAliveLabel,
 				func() { state.save() }, nil)
 			page.demo = settingsDemoReconnect

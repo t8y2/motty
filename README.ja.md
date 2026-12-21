@@ -372,7 +372,7 @@ S3 互換のストレージ、GitHub Gist を通じたレコード単位の同�
 - このリポジトリの隣に `../viva` としてチェックアウトした Viva フレームワーク。Viva は
   独自のライセンスを持つ別のプロジェクトで、同梱はしていません。
 - Metal と Xcode のコマンドラインツールを備えた macOS、Windows 10/11、または
-  X11 を備えた Linux。
+  X11 または Wayland（GTK 3）を備えた Linux。
 
 ```sh
 git clone https://github.com/t8y2/motty

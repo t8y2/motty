@@ -228,6 +228,11 @@ func (state *State) refreshRemoteToolsExplicit() {
 	}
 	hadCommandRefused := state.remote.commandRefused
 	state.remote.noDocker, state.remote.needsPrivilege, state.remote.commandRefused = false, false, false
+	// An explicit refresh rechecks the engine and drops the other tabs' reads,
+	// including any prefetch that is still running or the tab just left.
+	state.remote.serial++
+	state.remote.tabReads = [6]uint32{}
+	state.remote.refreshQueued, state.remote.refreshQueuedExplicit = [6]bool{}, [6]bool{}
 	if state.remote.mode == remoteModeContainers {
 		state.remote.dockerContextsLoaded = false
 	}

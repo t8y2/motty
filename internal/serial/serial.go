@@ -53,8 +53,10 @@ type Settings struct {
 // Default is the line most devices still start with.
 var Default = Settings{Baud: 115200, DataBits: 8, Parity: ParityNone, StopBits: 1}
 
-// MaxBaud is the highest rate accepted; no common adapter goes beyond it.
-const MaxBaud = 4_000_000
+// MaxBaud is the highest rate Settings can carry. Serial adapters reach well
+// past the common rates and each driver enforces its own ceiling when the port
+// opens, so the form accepts the whole int32 range rather than guessing one.
+const MaxBaud = 1<<31 - 1
 
 // Validate reports why the settings cannot be used, or nil.
 func (settings Settings) Validate() error {
