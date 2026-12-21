@@ -123,8 +123,8 @@ func findMentions(message string, names []mentionName) []uint32 {
 
 // skipMarkdownCodeSpan advances past a Markdown backtick code span (or fenced
 // code block with a matching closing fence) starting at runes[at]. When no
-// closing delimiter matches, it advances past only the opening backtick run so
-// following prose is still scanned normally.
+// closing delimiter matches in the same paragraph, it advances past only the
+// opening backtick run so following prose is still scanned normally.
 func skipMarkdownCodeSpan(runes []rune, at int) (int, bool) {
 	if at < 0 || at >= len(runes) || runes[at] != '`' {
 		return at, false
@@ -174,6 +174,9 @@ func skipMarkdownCodeSpan(runes []rune, at int) (int, bool) {
 	}
 
 	for j := openEnd; j < len(runes); {
+		if markdownParagraphBreak(runes, j) {
+			break
+		}
 		if runes[j] != '`' {
 			j++
 			continue
@@ -188,6 +191,20 @@ func skipMarkdownCodeSpan(runes []rune, at int) (int, bool) {
 		j = closeEnd
 	}
 	return openEnd, false
+}
+
+func markdownParagraphBreak(runes []rune, at int) bool {
+	if runes[at] != '\n' && runes[at] != '\r' {
+		return false
+	}
+	at++
+	if runes[at-1] == '\r' && at < len(runes) && runes[at] == '\n' {
+		at++
+	}
+	for at < len(runes) && (runes[at] == ' ' || runes[at] == '\t') {
+		at++
+	}
+	return at < len(runes) && (runes[at] == '\n' || runes[at] == '\r')
 }
 
 func atCodeFenceLineStart(runes []rune, at int) bool {

@@ -780,6 +780,165 @@ func TestSFTPMenuAskAILiteralPathsKeepRequestReferencesClean(t *testing.T) {
 	}
 }
 
+func TestSFTPMenuAskAIPreservedDraftBacktickKeepsRequestReferencesClean(t *testing.T) {
+	model := &scriptedModel{
+		turn: func(int, llm.Request) []llm.Event { return textTurn("ok") },
+	}
+	state, _ := assistantTestSession(t, model)
+	primaryID := state.sessions[0].ID
+	state.sessions[0].Title = "primary"
+	state.sessions[0].Mention = "primary"
+	addNamedTerminal := func(name, output string) uint32 {
+		t.Helper()
+		state.openLocalTerminal()
+		s, ok := state.sessionByIDPointer(state.activeSessionID)
+		if !ok {
+			t.Fatalf("failed to open terminal %q", name)
+		}
+		s.Title, s.Mention = name, name
+		if old := s.term.shell; old != nil {
+			old.Close()
+		}
+		s.term.shell = &fakeShell{}
+		s.term.live, s.term.ended = true, false
+		s.term.screen.Write([]byte(output + "\r\n"))
+		return s.ID
+	}
+	prodID := addNamedTerminal("prod", "SECRET_PROD_TERMINAL_OUTPUT")
+	stagingID := addNamedTerminal("staging", "STAGING_TERMINAL_OUTPUT")
+	primary, ok := state.sessionByIDPointer(primaryID)
+	if !ok {
+		t.Fatal("primary session disappeared")
+	}
+	state.activeSessionID = primary.ID
+	state.activeSection = sectionTerminal
+	state.ai.mode = agent.ModeAsk
+	state.notes.list = append(state.notes.list, savedNote{ID: "note-ops-1", Title: "ops", Body: "SECRET_OPS_NOTE_BODY"})
+	paths := []sftpRow{
+		{entry: sftpclient.Entry{Name: "@prod/nginx.conf", Mode: 0o644}},
+		{entry: sftpclient.Entry{Name: "@note:ops/config", Mode: 0o644}},
+		{entry: sftpclient.Entry{Name: "@prod/other.conf", Mode: 0o644}},
+	}
+	for _, tc := range []struct {
+		name, draft, generated string
+		count                  int
+		external               bool
+	}{
+		{name: "single path", draft: "保留草稿 `", generated: "`/srv/@prod/nginx.conf` ", count: 1},
+		{name: "single path and intentional mention", draft: "保留草稿 `", generated: "`/srv/@prod/nginx.conf` ", count: 1, external: true},
+		{name: "multiple paths", draft: "保留草稿 `", generated: "`/srv/@prod/nginx.conf`\n`/srv/@note:ops/config`\n`/srv/@prod/other.conf`\n", count: 3},
+		{name: "multiple paths and intentional mention", draft: "保留草稿 `", generated: "`/srv/@prod/nginx.conf`\n`/srv/@note:ops/config`\n`/srv/@prod/other.conf`\n", count: 3, external: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			primary.files = &sftpView{
+				local: false,
+				sftpFolder: sftpFolder{
+					path: "/srv",
+					rows: append([]sftpRow(nil), paths...),
+				},
+			}
+			for i := 0; i < tc.count; i++ {
+				primary.files.sftpFolder.rows[i].selected = true
+			}
+			state.ai.input = *text.NewEditor(tc.draft)
+			state.ai.input.MoveTo(1, false)
+			state.chooseSFTPMenu(hitSFTPMenuAskAI)
+			if tc.external {
+				state.ai.input.Insert("@staging")
+			}
+			draft := state.ai.input.String()
+			want := tc.draft + "\n\n" + tc.generated
+			if tc.external {
+				want += "@staging"
+			}
+			if draft != want {
+				t.Fatalf("draft = %q, want %q", draft, want)
+			}
+			var wantIDs []uint32
+			if tc.external {
+				wantIDs = []uint32{stagingID}
+			}
+			if got := findMentions(draft, state.mentionNames(nil)); len(got) != len(wantIDs) || len(got) != 0 && got[0] != wantIDs[0] {
+				t.Fatalf("mentions = %v, want %v (prod %d)", got, wantIDs, prodID)
+			}
+			refs := state.aiRequestReferences(draft)
+			if len(refs) != len(wantIDs) || len(refs) != 0 && refs[0].ID != sessionHandle(wantIDs[0]) {
+				t.Fatalf("request references = %+v, want IDs %v (prod %d)", refs, wantIDs, prodID)
+			}
+			if refs := state.aiNoteReferences(draft); len(refs) != 0 {
+				t.Fatalf("path attached note references: %+v", refs)
+			}
+			model.mu.Lock()
+			before := len(model.requests)
+			model.mu.Unlock()
+			if !state.aiSend() {
+				t.Fatal("failed to send draft")
+			}
+			pumpUntil(t, state, "preserved draft request finishes", func() bool { return state.ai.run == nil })
+			model.mu.Lock()
+			count := len(model.requests)
+			if count != before+1 {
+				model.mu.Unlock()
+				t.Fatalf("sent requests = %d, want %d", count, before+1)
+			}
+			req := model.requests[before]
+			model.mu.Unlock()
+			var sent string
+			for _, msg := range req.Messages {
+				if msg.Role == llm.RoleUser {
+					sent = msg.Text
+				}
+			}
+			for _, secret := range []string{"SECRET_PROD_TERMINAL_OUTPUT", "SECRET_OPS_NOTE_BODY"} {
+				if strings.Contains(sent, secret) {
+					t.Fatalf("request leaked %q: %q", secret, sent)
+				}
+			}
+			if got := strings.Contains(sent, "STAGING_TERMINAL_OUTPUT"); got != tc.external {
+				t.Fatalf("request attached intentional staging = %v, want %v: %q", got, tc.external, sent)
+			}
+		})
+	}
+}
+
+func TestAIMarkdownMentionParagraphBoundaries(t *testing.T) {
+	names := []mentionName{{name: "prod", session: 1}, {name: "staging", session: 2}}
+	for _, tc := range []struct {
+		message string
+		want    []uint32
+	}{
+		{message: "`unmatched\n@prod", want: []uint32{1}},
+		{message: "`unmatched\n\n`/srv/@prod/nginx.conf` @staging", want: []uint32{2}},
+		{message: "`unmatched\n \t\n@prod `literal @staging`", want: []uint32{1}},
+		{message: "`unmatched\r\n\t\r\n@prod", want: []uint32{1}},
+		{message: "`unmatched\r\r@prod", want: []uint32{1}},
+		{message: "`code\n@prod` @staging", want: []uint32{2}},
+		{message: "``code\n@prod`` @staging", want: []uint32{2}},
+		{message: "``code\n\n@prod`` @staging", want: []uint32{1, 2}},
+		{message: "```\n\n@prod\n```\n@staging", want: []uint32{2}},
+		{message: "```\n\n@prod", want: nil},
+	} {
+		t.Run(tc.message, func(t *testing.T) {
+			got := findMentions(tc.message, names)
+			if len(got) != len(tc.want) {
+				t.Fatalf("mentions = %v, want %v", got, tc.want)
+			}
+			for i, id := range got {
+				if id != tc.want[i] {
+					t.Fatalf("mentions = %v, want %v", got, tc.want)
+				}
+			}
+		})
+	}
+	// Note references share the same Markdown scanner as terminal mentions.
+	if got := noteReferenceWords("`unmatched\n\n`/srv/@note:ops/config` @note:tag:external"); len(got) != 1 || got[0] != "note:tag:external" {
+		t.Fatalf("note references = %v, want only external", got)
+	}
+	if got := noteReferenceWords("`unmatched\n\n@note:ops"); len(got) != 1 || got[0] != "note:ops" {
+		t.Fatalf("note reference in next paragraph = %v, want note:ops", got)
+	}
+}
+
 func TestSFTPMenuAskAIDetachedFilesSidebarResolvesPersistentTarget(t *testing.T) {
 	withRemoteWindowApplication(t, func(application *app.Application, _ *remoteWindowHost) {
 		model := &scriptedModel{
