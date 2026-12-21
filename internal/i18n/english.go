@@ -4199,7 +4199,7 @@ var englishDesktop = DesktopMessages{
 	RawNTLM:                   "CredSSP compatibility mode (raw NTLM tokens)",
 	RawNTLMNote:               "Only for a server whose SPNEGO support is broken: the CredSSP tokens are not wrapped in SPNEGO. TLS, the certificate check, NTLMv2 channel binding and the CredSSP public-key check stay in force. A server that requires SPNEGO rejects this mode.",
 	H264:                      "H.264 video",
-	H264Note:                  "Without it the server paints with RemoteFX or ClearCodec instead of H.264. Turn it off if the picture is garbled or sluggish on this machine, which uses more bandwidth.",
+	H264Note:                  "Turn off H.264 if the picture is garbled or slow to decode. This may use more bandwidth. Other codecs can still tint parts of the screen. If that happens, select 24-bit color under Quality and bandwidth and reconnect.",
 	QualityHeading:            "Quality and bandwidth",
 	Quality:                   "Quality",
 	QualityReconnectNote:      "Changes reconnect this session",
