@@ -943,7 +943,8 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 	case id == hitAIModelPickerSettings:
 		panel.modelMenu = false
 		panel.modelPickerView = false
-		state.after(state.openAIModelSettings)
+		panel.reasoningSlider.Reset()
+		state.openAIModelSettings()
 	case id.Scope() == hitAIModelPickerRow:
 		if index, ok := id.In(hitAIModelPickerRow); ok {
 			state.aiChooseModelFromPicker(index)

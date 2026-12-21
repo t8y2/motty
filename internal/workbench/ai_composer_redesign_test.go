@@ -312,6 +312,35 @@ func TestAIComposerUnifiedModelPopoverSliderAndModelPicker(t *testing.T) {
 	if state.ai.panel.modelMenu {
 		t.Fatal("selecting a non-reasoning model left popover open")
 	}
+
+	// 6. Re-open popover on standard model (opens directly in model picker)
+	// and click "Manage models" -> must open assistant providers settings without panicking.
+	chip, ok = findHit(hitAIModelChip)
+	if !ok {
+		t.Fatal("unified model chip not painted after model switch")
+	}
+	if err := view.Click(chip.Bounds.X+chip.Bounds.Width/2, chip.Bounds.Y+chip.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	settingsHit, ok := findHit(hitAIModelPickerSettings)
+	if !ok {
+		t.Fatal("manage models button not found in model picker popover")
+	}
+	if err := view.Click(settingsHit.Bounds.X+settingsHit.Bounds.Width/2, settingsHit.Bounds.Y+settingsHit.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if state.ai.panel.modelMenu {
+		t.Fatal("manage models click left popover open")
+	}
+	if state.activeSection != sectionSettings || state.settingsCategory != settingsAssistant || state.settingsSubTab() != settingsTabAIProviders {
+		t.Fatalf("manage models opened section=%v category=%v subtab=%v", state.activeSection, state.settingsCategory, state.settingsSubTab())
+	}
 }
 
 func TestAIComposerAddMenuInsertsMentionAndDisablesUploadInAskMode(t *testing.T) {
