@@ -1198,6 +1198,7 @@ type Messages struct {
 	StatusOpened          string // prefix: session title follows
 	StatusReused          string // prefix: session title follows
 	StatusHostAdded       string
+	ConfigDamaged         string
 	HostSaveFailedFmt     string
 	HostSaveMissing       string
 	HostEditConflict      string

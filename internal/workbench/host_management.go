@@ -465,17 +465,7 @@ func (state *State) submitHostDialog() {
 				state.dialogError = state.messages.HostEditConflict
 				return
 			}
-			var saveErr *hostConfigCommitError
-			switch {
-			case errors.As(commitErr, &saveErr):
-				state.dialogError = fmt.Sprintf(state.messages.HostEditSaveFailedFmt, commitErr)
-				state.showActionFailure(state.messages.EditHostTitle, commitErr, state.messages.ActionFeedback.ChangeSaveFailed)
-			case errors.Is(commitErr, vault.ErrNeedsConversion) && len(proxyChanges) > 0:
-				state.dialogError = state.messages.Tools.ProxyPasswordLocked
-			default:
-				state.dialogError = state.hostPasswordSaveError(commitErr)
-			}
-			state.noteKeyLostError(commitErr)
+			state.hostCommitFailed(commitErr, len(proxyChanges) > 0)
 			return
 		}
 		state.editor.keyLostError = ""
@@ -521,15 +511,7 @@ func (state *State) submitHostDialog() {
 		}
 	}
 	if commitErr != nil {
-		var saveErr *hostConfigCommitError
-		if errors.As(commitErr, &saveErr) {
-			state.dialogError = fmt.Sprintf(state.messages.HostSaveFailedFmt, commitErr)
-		} else if errors.Is(commitErr, vault.ErrNeedsConversion) && len(proxyChanges) > 0 {
-			state.dialogError = state.messages.Tools.ProxyPasswordLocked
-		} else {
-			state.dialogError = state.hostPasswordSaveError(commitErr)
-		}
-		state.noteKeyLostError(commitErr)
+		state.hostCommitFailed(commitErr, len(proxyChanges) > 0)
 		return
 	}
 	state.editor.keyLostError = ""
@@ -552,6 +534,29 @@ func (state *State) submitHostDialog() {
 	state.appendStatusNote(proxyNote)
 	state.hostDataChanged()
 	state.restoreAfterHostDialog()
+}
+
+// A vault write gets its version stamp from the configuration database
+// before the host commit runs. Either step can discover database damage.
+// Never offer to forget credentials for that failure.
+func (state *State) hostCommitFailed(err error, proxyChanged bool) {
+	var saveErr *hostConfigCommitError
+	switch {
+	case configstore.IsCorrupt(err) && !errors.Is(err, vault.ErrRollbackFailed):
+		state.dialogError = state.messages.ConfigDamaged
+	case errors.As(err, &saveErr):
+		if state.hostDialogMode == hostDialogEdit {
+			state.dialogError = fmt.Sprintf(state.messages.HostEditSaveFailedFmt, err)
+			state.showActionFailure(state.messages.EditHostTitle, err, state.messages.ActionFeedback.ChangeSaveFailed)
+		} else {
+			state.dialogError = fmt.Sprintf(state.messages.HostSaveFailedFmt, err)
+		}
+	case errors.Is(err, vault.ErrNeedsConversion) && proxyChanged:
+		state.dialogError = state.messages.Tools.ProxyPasswordLocked
+	default:
+		state.dialogError = state.hostPasswordSaveError(err)
+	}
+	state.noteKeyLostError(err)
 }
 
 type hostConfigCommitError struct {
