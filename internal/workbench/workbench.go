@@ -268,6 +268,7 @@ var (
 	hitSettingsScrollbackValue          = tree.ID(settingsHits, "settings-scrollback-value")
 	hitSettingsSSHDefaultPort           = tree.ID(settingsHits, "ssh-default-port")
 	hitSettingsX11Display               = tree.ID(settingsHits, "x11-display")
+	hitSettingsConnectionTimeout        = tree.ID(settingsHits, "connection-timeout")
 	hitSettingsX11ForgetAccess          = tree.ID(settingsHits, "x11-forget-devices")
 	hitSettingsScrollbackPlus           = tree.ID(settingsHits, "settings-scrollback-plus")
 	hitSettingsOutputSaveTime           = tree.ID(settingsHits, "settings-output-save-time")
@@ -1052,15 +1053,16 @@ type State struct {
 	// sshDebugLogProcess is shared by every window of the process, so a
 	// connection's runtime check always reads the same switch even when the
 	// window that opened it reloaded or closed.
-	sshDebugLogProcess *atomic.Bool
-	defaultSSHPort     int
-	sshPortEdit        numberStepperEdit
-	defaultSSHUsername string
-	sshUsernameField   ui.Field
-	sshPromptUsername  bool
-	sshHostDefaults    newSSHHostDefaults
-	closeOnEnd         closeOnEndPolicy
-	restoreConnect     restoreConnectPolicy
+	sshDebugLogProcess    *atomic.Bool
+	defaultSSHPort        int
+	sshPortEdit           numberStepperEdit
+	connectionTimeoutEdit numberStepperEdit
+	defaultSSHUsername    string
+	sshUsernameField      ui.Field
+	sshPromptUsername     bool
+	sshHostDefaults       newSSHHostDefaults
+	closeOnEnd            closeOnEndPolicy
+	restoreConnect        restoreConnectPolicy
 	// The password dialog's initial save choice belongs to this device.
 	sshSavePasswordByDefault bool
 	// What a launch opens once, from the first Wake (see openStartupSessions):
@@ -2436,6 +2438,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	}
 	if state.sshPortEdit.editing && id != hitSettingsSSHDefaultPort {
 		state.commitSSHPortEdit()
+	}
+	if state.connectionTimeoutEdit.editing && id != hitSettingsConnectionTimeout {
+		state.commitConnectionTimeoutEdit()
 	}
 	if state.x11DisplayEdit.editing && id != hitSettingsX11Display {
 		state.commitX11DisplayEdit()
@@ -3944,6 +3949,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 		return result
 	}
 	if result, handled := state.stepperPointer(event, settingsConnection, hitSettingsSSHDefaultPort, state.beginSSHPortEdit); handled {
+		return result
+	}
+	if result, handled := state.stepperPointer(event, settingsConnection, hitSettingsConnectionTimeout, state.beginConnectionTimeoutEdit); handled {
 		return result
 	}
 	if result, handled := state.stepperPointer(event, settingsConnection, hitSettingsX11Display, state.beginX11DisplayEdit); handled {

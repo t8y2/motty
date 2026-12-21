@@ -346,7 +346,7 @@ func (p *parser) evaluate(alias string) Host {
 	// ProxyJump and ProxyCommand compete: whichever comes first decides, as in
 	// OpenSSH.
 	var hostNameSet, userSet, portSet, identitySet, proxySet bool
-	var intervalSet, countSet, identitiesOnlySet bool
+	var intervalSet, countSet, identitiesOnlySet, connectTimeoutSet bool
 	for _, d := range p.directives {
 		if d.name == "host" {
 			active = true
@@ -411,6 +411,24 @@ func (p *parser) evaluate(alias string) Host {
 				host.Options = &ConnectionOptions{}
 			}
 			host.Options.IdentityFiles = append(host.Options.IdentityFiles, expanded)
+		case "connecttimeout":
+			if connectTimeoutSet {
+				continue
+			}
+			connectTimeoutSet = true
+			value, ok := p.singleValue(d)
+			if !ok {
+				continue
+			}
+			number, err := parseNonnegativeOption(value, true)
+			if err != nil {
+				p.warn(WarningInvalidSyntax, d.path, d.line, d.name, err.Error())
+				continue
+			}
+			if host.Options == nil {
+				host.Options = &ConnectionOptions{}
+			}
+			host.Options.ConnectTimeout = &number
 		case "serveraliveinterval", "serveralivecountmax", "identitiesonly":
 			seen := &intervalSet
 			if d.name == "serveralivecountmax" {
@@ -668,7 +686,7 @@ func hasProxyJumpDynamicValue(value string) bool {
 
 func isSupportedDirective(name string) bool {
 	switch name {
-	case "hostname", "user", "port", "identityfile", "proxyjump", "proxycommand", "serveraliveinterval", "serveralivecountmax", "identitiesonly":
+	case "hostname", "user", "port", "identityfile", "proxyjump", "proxycommand", "connecttimeout", "serveraliveinterval", "serveralivecountmax", "identitiesonly":
 		return true
 	default:
 		return false

@@ -368,8 +368,8 @@ func TestSettingsCategoriesAreChosenFromTheListAndStartAtTheTop(t *testing.T) {
 			t.Errorf("category %d selected = %v", category, hit.Selected)
 		}
 	}
-	if _, ok := settingsChoiceIn(&canvas, state.settingsTimeoutLabel(5*time.Second)); ok {
-		t.Fatal("a connection choice is painted on the General page")
+	if _, ok := hitByID(&canvas, hitSettingsConnectionTimeout); ok {
+		t.Fatal("a connection setting is painted on the General page")
 	}
 
 	if _, ok := hitByID(&canvas, hitSettingsCategoryList.At(int(settingsShortcuts))); !ok {
@@ -388,8 +388,8 @@ func TestSettingsCategoriesAreChosenFromTheListAndStartAtTheTop(t *testing.T) {
 	}
 	canvas = gfx.Canvas{}
 	state.Paint(&canvas, size)
-	if _, ok := settingsChoiceIn(&canvas, state.settingsTimeoutLabel(5*time.Second)); !ok {
-		t.Fatal("the Connection page does not paint its choices")
+	if _, ok := hitByID(&canvas, hitSettingsConnectionTimeout); !ok {
+		t.Fatal("the Connection page does not paint its settings")
 	}
 	if _, ok := settingsChoiceIn(&canvas, state.messages.SettingsLanguageEnglish); ok {
 		t.Fatal("the Connection page paints a General choice")
@@ -407,7 +407,7 @@ func TestSettingsChoicesApplyDirectlyToTheWorkbenchAndTerminal(t *testing.T) {
 	clickSettingsChoice(t, state, state.messages.SettingsAppearanceLight)
 	state.selectSettingsCategory(settingsConnection)
 	clickSettingsChoice(t, state, state.settingsNetworkProxyLabel(networkProxySystem))
-	clickSettingsChoiceInRow(t, state, state.messages.SettingsConnectionTimeout, state.settingsTimeoutLabel(30*time.Second))
+	typeConnectionTimeout(t, state, "30")
 	clickSettingsChoiceInRow(t, state, state.messages.SettingsConnectionKeepAlive, state.settingsKeepAliveLabel(60*time.Second))
 	clickSettingsChoice(t, state, state.settingsReconnectLabel(reconnectForever))
 	state.selectSettingsCategory(settingsTerminal)
@@ -483,7 +483,7 @@ func TestSettingsChoicesAndWorkspaceSurviveRestart(t *testing.T) {
 	clickSettingsChoiceInRow(t, first, first.messages.SettingsHorizontalTabWidthMode, first.messages.SettingsTabsWidthUniform)
 	first.selectSettingsCategory(settingsConnection)
 	clickSettingsChoice(t, first, first.settingsNetworkProxyLabel(networkProxySystem))
-	clickSettingsChoiceInRow(t, first, first.messages.SettingsConnectionTimeout, first.settingsTimeoutLabel(5*time.Second))
+	typeConnectionTimeout(t, first, "5")
 	clickSettingsChoiceInRow(t, first, first.messages.SettingsConnectionKeepAlive, first.settingsKeepAliveLabel(30*time.Second))
 	clickSettingsChoiceInRow(t, first, first.messages.SettingsConnectionReconnect, first.settingsReconnectLabel(reconnectThree))
 	first.selectSettingsCategory(settingsTerminal)
@@ -555,7 +555,7 @@ func TestSettingsApplyScrollbackToExistingTerminalsAndReliabilityToNewConnection
 		t.Fatalf("existing terminal scrollback max = %d, setting = %d", terminal.screen.ScrollbackLimit(), state.terminalScrollback)
 	}
 	state.selectSettingsCategory(settingsConnection)
-	clickSettingsChoiceInRow(t, state, state.messages.SettingsConnectionTimeout, state.settingsTimeoutLabel(30*time.Second))
+	typeConnectionTimeout(t, state, "30")
 	clickSettingsChoiceInRow(t, state, state.messages.SettingsConnectionKeepAlive, state.settingsKeepAliveLabel(60*time.Second))
 	state.activeSection = sectionHosts
 	openHost(state)
@@ -625,8 +625,6 @@ func TestSettingsChoicesHaveRovingKeyboardFocus(t *testing.T) {
 		func() bool { return state.localStart == localStartRemember })
 	rove(settingsConnection, m.SettingsNetworkProxy, state.settingsNetworkProxyLabel(networkProxyDirect), state.settingsNetworkProxyLabel(networkProxySystem),
 		func() bool { return state.networkProxy == networkProxySystem })
-	rove(settingsConnection, m.SettingsConnectionTimeout, state.settingsTimeoutLabel(10*time.Second), state.settingsTimeoutLabel(30*time.Second),
-		func() bool { return state.connectionTimeout == 30*time.Second })
 	rove(settingsConnection, m.SettingsConnectionKeepAlive, state.settingsKeepAliveLabel(0), state.settingsKeepAliveLabel(30*time.Second),
 		func() bool { return state.connectionKeepAlive == 30*time.Second })
 	rove(settingsConnection, m.SettingsConnectionReconnect, state.settingsReconnectLabel(reconnectOff), state.settingsReconnectLabel(reconnectThree),
@@ -911,9 +909,9 @@ func TestSettingsSearchPreviewFromADeepPageShowsTheRow(t *testing.T) {
 		t.Fatalf("the preview opened category %d", state.settingsCategory)
 	}
 	canvas := paint()
-	row, ok := settingsChoiceIn(canvas, state.settingsTimeoutLabel(5*time.Second))
+	row, ok := hitByID(canvas, hitSettingsConnectionTimeout)
 	if !ok {
-		t.Fatal("the connection timeout choice is not painted")
+		t.Fatal("the connection timeout field is not painted")
 	}
 	view := state.settings.declared.scroll.Rect()
 	if row.Bounds.Y < view.Y || row.Bounds.Y+row.Bounds.Height > view.Y+view.Height {
