@@ -1706,6 +1706,7 @@ var TraditionalMessages = Messages{
 	SFTPErrDirectoryRequired:    "請輸入資料夾名稱",
 	SFTPErrDirectoryExists:      "該名稱已存在",
 	SFTPErrDownloadDirectory:    "請另選檔名。目標位置是資料夾。",
+	SFTPErrDownloadSymlink:      "請另選檔名。無法覆寫符號連結。",
 	SFTPErrPermissionDenied:     "沒有權限操作該檔案或目錄",
 	SFTPErrInteractiveOnly:      "僅互動工作階段模式不開啟檔案面板",
 	SFTPErrReadOnlyLocation:     "該位置只讀，無法修改",

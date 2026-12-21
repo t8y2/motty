@@ -42,6 +42,8 @@ var (
 	ErrPathTraversal = errors.New("sftp: path escapes transfer root")
 	// ErrSymbolicLink reports a symbolic link that a recursive transfer refuses to follow.
 	ErrSymbolicLink = errors.New("sftp: symbolic links are not transferred")
+	// ErrDownloadSymlink identifies a link at a picked local destination.
+	ErrDownloadSymlink = fmt.Errorf("%w: download destination", ErrSymbolicLink)
 	// ErrResumeMismatch reports that an existing partial file is not a prefix of the source.
 	ErrResumeMismatch = errors.New("sftp: partial file does not match source")
 	// ErrUploadFinalizeTimeout reports that the server stopped answering while
@@ -5117,11 +5119,11 @@ func (worker *Worker) downloadFile(client transferRemote, remotePath, localPath 
 		return 0, 0, err
 	}
 	if finalExists {
-		if finalInfo.Mode()&os.ModeSymlink != 0 {
-			return 0, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, localPath)
-		}
 		if err := target.check(localPath, finalInfo); err != nil && policy != ExistingSkip {
 			return 0, 0, err
+		}
+		if finalInfo.Mode()&os.ModeSymlink != 0 {
+			return 0, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, localPath)
 		}
 		if finalInfo.IsDir() || policy == ExistingFail {
 			return 0, 0, &ConflictError{Path: localPath}
