@@ -577,13 +577,19 @@ func (state *State) resumeInterruptedTransfers(view *sftpView) {
 		case sftpclient.OperationUpload:
 			if snapshot.ArchiveStage != 0 {
 				if session, ok := state.sftpSession(view); ok {
-					id, queued = view.worker.ContinueCompressedUpload(snapshot, state.compressedUploadCommand(session, view))
+					id, queued = view.worker.ContinueCompressedUpload(snapshot, state.archiveTransferCommand(session, view))
 				}
 			} else {
 				id, queued = view.worker.ContinueUpload(snapshot)
 			}
 		case sftpclient.OperationDownload:
-			id, queued = view.worker.ContinueDownload(snapshot)
+			if snapshot.ArchiveStage != 0 {
+				if session, ok := state.sftpSession(view); ok {
+					id, queued = view.worker.ContinueCompressedDownload(snapshot, state.archiveTransferCommand(session, view))
+				}
+			} else {
+				id, queued = view.worker.ContinueDownload(snapshot)
+			}
 		default:
 			continue
 		}
@@ -825,6 +831,8 @@ func (state *State) describeTransfer(entry *transferEntry) {
 		switch snapshot.ArchiveStage {
 		case sftpclient.ArchivePacking:
 			entry.status = state.messages.SFTPPacking
+		case sftpclient.ArchiveDownloading:
+			entry.status = state.messages.SFTPDownloading
 		case sftpclient.ArchiveUploading:
 			entry.status = state.messages.SFTPUploading
 		case sftpclient.ArchiveExtracting:

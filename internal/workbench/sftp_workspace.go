@@ -1832,11 +1832,12 @@ func (w *sftpWindow) transferBetweenTabsWith(src, dst *sftpPaneTab, entries []sf
 				rejection = state.messages.Tools.LinkBroken
 			}
 			requests = append(requests, sftpDownloadRequest{
-				view:      src.view,
-				rejection: rejection,
-				remoteDir: sourceDir,
-				entry:     entry,
-				localPath: filepath.Join(targetDir, safeLocalName(src.folder().displayFilename(entry.Name))),
+				view:           src.view,
+				archiveCommand: run,
+				rejection:      rejection,
+				remoteDir:      sourceDir,
+				entry:          entry,
+				localPath:      filepath.Join(targetDir, safeLocalName(src.folder().displayFilename(entry.Name))),
 			})
 		}
 		queued := state.queueSFTPDownloads(src.view, requests)
