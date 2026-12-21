@@ -35,6 +35,19 @@ func TestStandardSecurityAsksForThePasswordBeforeDialing(t *testing.T) {
 	}
 }
 
+func TestOpenRejectsInvalidAlternateShellBeforeDialing(t *testing.T) {
+	dial := func(context.Context, string, string) (net.Conn, error) {
+		t.Fatal("dialed with an invalid alternate shell")
+		return nil, nil
+	}
+	_, err := Open(context.Background(), dial, "127.0.0.1:3389", desktop.Options{
+		Username: "alice", Password: "pw", AlternateShell: "cmd\r\n",
+	})
+	if !errors.Is(err, rdpcore.ErrInvalidAlternateShell) {
+		t.Fatalf("open error = %v, want %v", err, rdpcore.ErrInvalidAlternateShell)
+	}
+}
+
 func TestQualityOptionsReachTheRDPClient(t *testing.T) {
 	apply := func(opts desktop.Options) *rdpcore.Options {
 		config := rdpcore.DefaultOptions()

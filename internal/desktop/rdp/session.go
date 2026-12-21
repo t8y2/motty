@@ -224,6 +224,7 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	// choice once the channel exists. Data only crosses while sharing is on.
 	config.Clipboard = true
 	config.ConsoleSession = opts.Console
+	config.AlternateShell = opts.AlternateShell
 	config.TimeZone = opts.TimeZone
 	applySecurity(config, opts)
 	applyQuality(config, opts)
@@ -486,6 +487,12 @@ func clampSize(width, height int) (int, int) {
 // ValidSize reports whether a width x height desktop is one a caller may ask
 // for: each side within what the display channel accepts. Session rounds an
 // odd width down.
+// ValidAlternateShell reports whether shell can be sent as an RDP client's
+// alternate shell: one line of at most 32767 UTF-16 code units.
+func ValidAlternateShell(shell string) bool {
+	return rdpcore.ValidAlternateShell(shell)
+}
+
 func ValidSize(width, height int) bool {
 	return width >= minSize && width <= maxSize && height >= minSize && height <= maxSize
 }

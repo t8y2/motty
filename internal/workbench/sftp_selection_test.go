@@ -1,10 +1,6 @@
 package workbench
 
-import (
-	"testing"
-
-	"github.com/vivaui/viva/gfx"
-)
+import "github.com/vivaui/viva/gfx"
 
 // press delivers a primary press on a row as the runtime does, then the click on
 // release when the press was not handled.
@@ -15,17 +11,6 @@ func pressSFTPRow(state *State, view *sftpView, index int, modifiers gfx.Modifie
 		state.Click(target)
 	}
 	return result
-}
-
-// openThreeRowSFTP opens the test panel and gives its list a third row, which the
-// shared fixture (two entries, relied on by other tests) does not have.
-func openThreeRowSFTP(t testing.TB) (*State, *sftpView) {
-	t.Helper()
-	state, session, _, _ := openTestSFTP(t)
-	view := session.files
-	extra := view.rows[1]
-	view.rows = append(view.rows, extra)
-	return state, view
 }
 
 func selectedRows(view *sftpView) []int {

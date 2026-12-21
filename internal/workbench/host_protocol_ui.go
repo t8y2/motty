@@ -1370,9 +1370,9 @@ const vncRowsHeight = 4 + 20 + (12 + 20) + (12 + 20) + 16
 const spiceRowsHeight = vncRowsHeight + (12 + 20)
 
 // rdpSwitch is one switch only an RDP host has: its control, the words beside
-// it, the setting it shows and the help icon it may show. A zero id is the
-// shared-folder field that separates the connection switches from the security
-// ones.
+// it, the setting it shows and the help icon it may show. A zero id stands for
+// the alternate shell and shared folder rows that separate the connection
+// switches from the security ones.
 type rdpSwitch struct {
 	id      gfx.ID
 	label   func(i18n.DesktopMessages) string
@@ -1398,7 +1398,8 @@ var rdpSwitches = [...]rdpSwitch{
 	{hitDialogReconnectOnResize, func(m i18n.DesktopMessages) string { return m.ReconnectOnResize }, func(e *hostEditor) bool { return e.reconnectOnResize }, nil},
 }
 
-// rdpRowsHeight is the RDP switches plus the shared folder row.
+// rdpRowsHeight is the RDP switches plus the alternate shell and shared folder
+// rows.
 func rdpRowsHeight() float32 {
 	switches := 0
 	for _, row := range rdpSwitches {
@@ -1406,7 +1407,7 @@ func rdpRowsHeight() float32 {
 			switches++
 		}
 	}
-	return vncRowsHeight + float32(switches*(12+dialogCheckHeight)) + sharedFolderRowHeight
+	return vncRowsHeight + float32(switches*(12+dialogCheckHeight)) + alternateShellRowHeight + sharedFolderRowHeight
 }
 
 // desktopRowsHeight is the room paintVNCRows takes for the protocol on screen.
@@ -1475,6 +1476,7 @@ func (state *State) declareHostVNCRows() {
 		if editor.protocol == protocolRDP {
 			for _, row := range rdpSwitches {
 				if row.id.IsZero() {
+					state.declareAlternateShellRow()
 					state.declareSharedFolderRow()
 					continue
 				}
