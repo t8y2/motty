@@ -107,7 +107,8 @@ Motty 是一个桌面 SSH 客户端。终端、SFTP 面板、端口转发、远�
 **键盘优先。**标签、分屏、SFTP、转发和助手都是命令面板里的命令，鼠标是可选项。
 **对边界说实话：**[docs/remote-desktop.md](docs/remote-desktop.md) 列出 VNC 和
 RDP 目前做不到什么，发布说明也会写清楚哪些平台在真实硬件上验证过。
-**不往外发数据：**没有统计上报，更新检查默认关闭，打开后只访问 GitHub Releases。
+**没有统计上报。**桌面版默认会访问 `dl.motty.page` 检查更新。
+你可以在「设置 > 关于」中关闭「自动检查」。
 
 ## 安装
 
@@ -307,7 +308,7 @@ bearer token，支持 observe 和 ask 两种模式。`motty mcp-serve` 是不开
 agent 通过 stdio 启动它，它只使用你对 agent 开放的主机，没有端口，也没有 token。
 两个 MCP 入口都提供后台任务：`terminal_start` 立即返回任务号，`terminal_poll` 按偏移
 读取已经打印的内容，`terminal_stop` 结束命令，长命令不会阻塞对话。
-`list_hosts` 查询已对 agent 开放的保存 SSH 主机（无需连接），返回稳定的主机 ID、名称和地址；
+`list_hosts` 查询已对 agent 开放的保存 SSH 主机（无需连接），返回稳定的主机 ID、名称、地址和分组（`group=""` 表示无分组）；传入 `group` 可按分组及其子分组筛选，传入 `group: ""` 仅列出无分组主机；
 窗口版 HTTP MCP 与独立 stdio MCP 都不会列出未授权主机。窗口版 `list_sessions` 只列出
 打开的终端会话，其会话 ID 与主机 ID 不同；独立服务的 `list_sessions` 仍以主机 ID
 列出已授权主机，供其命令和文件工具使用。
@@ -397,7 +398,8 @@ go run ./cmd/viva package -C ../motty --target linux --arch amd64 --format tar.g
 - 保存的密码和口令进 AES-256-GCM 保险库，密钥在系统密钥存储里；系统没有时放在数据目录的密钥文件中，能拷走该目录的人就能读出保险库。
 - AI 供应商 Key 存在保险库；终端上下文默认脱敏，agent 命令经过审批门。
 - MCP 默认关闭、只监听 loopback，并要求 bearer token。
-- 没有统计上报；可选的更新检查会访问 GitHub Releases，默认关闭。
+- Motty 没有统计上报。桌面版默认会自动检查更新，优先访问 `dl.motty.page`，
+  必要时会访问 GitHub Releases。可在「设置 > 关于」中关闭「自动检查」。
 
 审批门是安全控制，不是沙箱。不要把 agent 指向一台错一条命令就无法接受的主机。
 

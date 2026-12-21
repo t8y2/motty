@@ -521,6 +521,7 @@ type Messages struct {
 	SettingsDefaultSSHUsernameDescription    string
 	SettingsPromptSSHUsername                string
 	SettingsPromptSSHUsernameDescription     string
+	SettingsSSHSavePasswordByDefault         string
 	SettingsSSHNewHostDefaults               string
 	SettingsSSHNewHostDefaultsDescription    string
 	SettingsConnectionTimeoutDescription     string
@@ -1028,6 +1029,7 @@ type Messages struct {
 	MenuRenameTerminal     string
 	MenuLockTab            string
 	MenuUnlockTab          string
+	MenuLocateHost         string
 
 	MenuOpenSSHBrowser          string
 	MenuCloseSSHBrowser         string
@@ -1198,6 +1200,7 @@ type Messages struct {
 	StatusOpened          string // prefix: session title follows
 	StatusReused          string // prefix: session title follows
 	StatusHostAdded       string
+	ConfigDamaged         string
 	HostSaveFailedFmt     string
 	HostSaveMissing       string
 	HostEditConflict      string
@@ -1635,6 +1638,7 @@ type Messages struct {
 	SFTPCreateDirectory         string
 	SFTPErrDirectoryRequired    string
 	SFTPErrDirectoryExists      string
+	SFTPErrDownloadDirectory    string
 	SFTPErrPermissionDenied     string
 	SFTPErrInteractiveOnly      string
 	SFTPErrReadOnlyLocation     string

@@ -157,9 +157,9 @@ type hostEditor struct {
 	// never shown again; otpSaved only says there is one.
 	otp                 text.Editor
 	otpSaved, otpRemove bool
-	appendTOTP          bool
+	otpOpen, appendTOTP bool
 	// advancedOpen is the SSH form's Advanced section being open: the algorithm
-	// choice, the one-time code secret and the two switches. It opens by itself
+	// choice and the session switches. It opens by itself
 	// for a host that sets any of them and for a value that fails validation.
 	advancedOpen            bool
 	startFoldersOpen        bool
@@ -409,7 +409,7 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 	}
 	if editor.protocol.supportsPasswordTOTP() && editor.value(fieldOTP) != "" {
 		if _, err := otp.Parse(editor.value(fieldOTP)); err != nil {
-			editor.advancedOpen = true
+			editor.otpOpen = true
 			return messages.Tools.ErrOTPInvalid
 		}
 	}
@@ -553,7 +553,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.loginFailurePolicy = host.LoginCommandPolicy
 	editor.loadIdleKeepAlive(host)
 	editor.remoteLogPaths = host.RemoteLogPaths
-	editor.otp, editor.otpSaved, editor.otpRemove = text.Editor{}, false, false
+	editor.otp, editor.otpSaved, editor.otpRemove, editor.otpOpen = text.Editor{}, false, false, false
 	editor.appendTOTP = host.supportsPasswordTOTP() && host.AppendTOTP
 	editor.loginPassword, editor.loginPasswordSaved = text.Editor{}, false
 	editor.algoMode = host.algoMode()
@@ -836,7 +836,7 @@ func (editor *hostEditor) reset() {
 	editor.loginFailurePolicy = loginFailureStop
 	editor.resetIdleKeepAlive()
 	editor.remoteLogPaths = nil
-	editor.otp, editor.otpSaved, editor.otpRemove = text.Editor{}, false, false
+	editor.otp, editor.otpSaved, editor.otpRemove, editor.otpOpen = text.Editor{}, false, false, false
 	editor.appendTOTP = false
 	editor.loginPassword, editor.loginPasswordSaved = text.Editor{}, false
 	editor.algoMode, editor.auth, editor.identity, editor.credential = algoDefault, authAutomatic, "", ""
@@ -992,7 +992,8 @@ func (editor *hostEditor) applyProtocol(previous hostProtocol) {
 	editor.password, editor.passphrase = text.Editor{}, text.Editor{}
 	editor.passwordBlink.Rest()
 	editor.passwordScroll = base.InputScroll{}
-	editor.otp, editor.otpSaved, editor.otpRemove, editor.appendTOTP = text.Editor{}, false, false, false
+	editor.otp, editor.otpSaved, editor.otpRemove, editor.otpOpen = text.Editor{}, false, false, false
+	editor.appendTOTP = false
 	editor.switchPort(previous)
 	if previous == protocolSerial {
 		// The device the form offered means nothing to another protocol.

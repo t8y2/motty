@@ -327,3 +327,47 @@ func TestHeadlessFullAccessAddsFileChangesWithoutInventingATerminal(t *testing.T
 		t.Fatal("write and remove were not both offered")
 	}
 }
+
+func TestDecodeListHosts(t *testing.T) {
+	for _, raw := range []string{"", "null", "{}"} {
+		args, err := DecodeListHosts([]byte(raw))
+		if err != nil {
+			t.Fatalf("DecodeListHosts(%q) unexpected error: %v", raw, err)
+		}
+		if args.Group != nil {
+			t.Fatalf("DecodeListHosts(%q) group = %q, want nil", raw, *args.Group)
+		}
+	}
+	empty, err := DecodeListHosts([]byte(`{"group":""}`))
+	if err != nil || empty.Group == nil || *empty.Group != "" {
+		t.Fatalf(`DecodeListHosts({"group":""}) = (%+v, %v), want pointer to ""`, empty, err)
+	}
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{`{"group":"prod"}`, "prod"},
+		{`{"group":"prod/web"}`, "prod/web"},
+		{`{"group":" prod / web "}`, "prod/web"},
+		{`{"group":"prod//web"}`, "prod/web"},
+	} {
+		args, err := DecodeListHosts([]byte(tc.raw))
+		if err != nil || args.Group == nil || *args.Group != tc.want {
+			t.Fatalf("DecodeListHosts(%s) = (%+v, %v), want %q", tc.raw, args, err, tc.want)
+		}
+	}
+	tooLong := `{"group":"` + strings.Repeat("a", MaxHostGroupLen+1) + `"}`
+	for _, bad := range []string{
+		`{"group":"   "}`,
+		`{"group":"/"}`,
+		`{"group":" / / "}`,
+		`{"group":"a\nb"}`,
+		`{"group":123}`,
+		`{"session":"1"}`,
+		tooLong,
+	} {
+		if _, err := DecodeListHosts([]byte(bad)); err == nil {
+			t.Errorf("DecodeListHosts(%s) succeeded, want error", bad)
+		}
+	}
+}

@@ -128,13 +128,22 @@ func (state *State) declareWindowBarTabArrows() {
 	if strip.max <= 0 {
 		return
 	}
+	room := state.chrome.geometry.row.Width
+	showPrev := strip.offset > 0
+	showNext := strip.offset < strip.max
+	if showPrev && showNext && room < 2*barButtonSize {
+		return
+	}
+	if (showPrev || showNext) && room < barButtonSize {
+		return
+	}
 	m := state.messages
-	ui.Row().Fill().MarginSides(0, barButtonSize, 0, 0).Items(ui.Center).Children(func() {
-		if strip.offset > 0 {
+	ui.Row().Width(room).Height(windowBarHeight).Items(ui.Center).Children(func() {
+		if showPrev {
 			state.declareWindowBarTabArrow(hitWindowBarTabsPrevious, iconChevronLeft, m.TabStripScrollLeft)
 		}
 		ui.Spacer()
-		if strip.offset < strip.max {
+		if showNext {
 			state.declareWindowBarTabArrow(hitWindowBarTabsNext, iconChevronRight, m.TabStripScrollRight)
 		}
 	})
@@ -160,7 +169,7 @@ func (state *State) windowBarTabsRoom(canvas *gfx.Canvas, strip gfx.Rect) gfx.Re
 		strip.X = rect.X + rect.Width
 	}
 	if rect, ok := windowBarArrowBounds(canvas, hitWindowBarTabsNext); ok {
-		strip.Width = rect.X - strip.X
+		strip.Width = max(rect.X-strip.X, 0)
 	}
 	return strip
 }

@@ -14,6 +14,8 @@ import (
 // compared with, so there is nothing to hold an update to.
 var ErrUnsigned = errors.New("selfupdate: this copy of Motty is not signed by a developer certificate, so an update cannot be checked against it")
 
+var errUntrustedRoot = errors.New("untrusted Authenticode root")
+
 // ErrNotAccepted means the system refused to run the new version. A ticket that
 // is not stapled to the download, and a machine that cannot reach the notarization
 // service, both end here, so the caller cannot tell them apart and says so.

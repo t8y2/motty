@@ -67,3 +67,60 @@ func TestTerminalTransparencyChangesInTheSameWindow(t *testing.T) {
 		t.Fatal("resetting transparency did not restore the opaque window with its original shell")
 	}
 }
+
+// Windows creates the alpha surface with the window. A named material would
+// override Viva's choice of blur for that Windows version (issue #3694).
+func TestTerminalBlurSwitchUsesPlatformBlur(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	state.options.TerminalTransparency = true
+	state.options.WindowBlur = true
+	workspace := state.deck.ActiveWorkspace()
+	config := state.WindowConfig(app.Config{
+		Width: 1400, Height: 1600, WindowMode: app.WindowCustomTitlebar,
+		Paint: state.Paint, OnPointer: state.Pointer, OnKey: state.Key, OnResize: state.Resize,
+	})
+	if !config.Transparent || config.WindowBlur == nil || config.WindowBackdrop != nil {
+		t.Fatal("the terminal must leave blur selection to the platform")
+	}
+	config.OnTransparentChange(true)
+	driver, err := app.NewDriver(config, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer driver.Close()
+	paint := func() {
+		t.Helper()
+		if err := driver.Paint(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	click := func(id gfx.ID) {
+		t.Helper()
+		hit, ok := hitByIDSnapshot(driver.Snapshot().Hits, id)
+		if !ok {
+			t.Fatalf("missing appearance control %v", id)
+		}
+		if err := driver.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+			t.Fatal(err)
+		}
+		paint()
+	}
+	for _, enable := range []bool{true, false} {
+		state.openSettingsCategory(settingsAppearance)
+		paint()
+		click(hitTerminalBlur)
+		if enable {
+			if config.WindowBlur().Radius != 0 {
+				t.Fatal("blur was applied to an opaque window")
+			}
+			click(hitTerminalTransparency)
+		}
+		if !state.activateWorkspace(workspace) {
+			t.Fatal("could not return to the terminal")
+		}
+		paint()
+		if state.desktopTransparency() <= 0 || (config.WindowBlur().Radius > 0) != enable || state.sessions[0].term.shell != shell {
+			t.Fatalf("blur switch %v did not preserve the transparent terminal and shell", enable)
+		}
+	}
+}

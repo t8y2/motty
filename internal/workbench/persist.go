@@ -110,6 +110,7 @@ type savedState struct {
 	DefaultSSHPort             int                     `json:"default_ssh_port,omitempty"`
 	DefaultSSHUsername         string                  `json:"default_ssh_username,omitempty"`
 	DefaultSSHPromptUsername   bool                    `json:"default_ssh_prompt_username,omitempty"`
+	SSHSavePasswordByDefault   bool                    `json:"ssh_save_password_by_default,omitempty"`
 	DefaultSSHForwardX11       bool                    `json:"default_ssh_forward_x11,omitempty"`
 	DefaultSSHAgentForward     bool                    `json:"default_ssh_agent_forward,omitempty"`
 	DefaultSSHShareTabs        bool                    `json:"default_ssh_share_tabs,omitempty"`
@@ -641,14 +642,14 @@ func setAside(path string) (string, error) {
 	return kept, os.Rename(path, kept)
 }
 
-// backupState copies the file that was just loaded to path.bak, so a state that
-// later goes wrong has the last good one beside it. An empty catalog is not
-// worth keeping and never replaces a backup that has hosts in it.
-func backupState(path string, saved savedState) {
-	if len(saved.Hosts) == 0 {
+// Snapshot the committed database through SQLite. A direct read could
+// both copy a partial transaction and release this process's writer lock.
+// Never replace a useful backup with an empty catalog.
+func backupState(path string, store *configstore.Store, saved savedState) {
+	if store == nil || len(saved.Hosts) == 0 || browserPlatform() {
 		return
 	}
-	data, err := os.ReadFile(path)
+	data, err := store.Snapshot()
 	if err != nil {
 		return
 	}
@@ -788,6 +789,7 @@ func (state *State) snapshot() savedState {
 		DefaultSSHPort:             state.defaultSSHPort,
 		DefaultSSHUsername:         state.defaultSSHUsername,
 		DefaultSSHPromptUsername:   state.sshPromptUsername,
+		SSHSavePasswordByDefault:   state.sshSavePasswordByDefault,
 		DefaultSSHForwardX11:       state.sshHostDefaults.forwardX11,
 		DefaultSSHAgentForward:     state.sshHostDefaults.agentForward,
 		DefaultSSHShareTabs:        state.sshHostDefaults.shareTabs,
@@ -1613,6 +1615,7 @@ func (state *State) restoreShared(saved savedState) {
 		state.sshUsernameField.SetText(username)
 	}
 	state.sshPromptUsername = saved.DefaultSSHPromptUsername
+	state.sshSavePasswordByDefault = saved.SSHSavePasswordByDefault
 	state.sshHostDefaults = newSSHHostDefaults{
 		forwardX11: saved.DefaultSSHForwardX11, agentForward: saved.DefaultSSHAgentForward, shareTabs: saved.DefaultSSHShareTabs,
 		noHistory: saved.DefaultSSHNoHistory, autoRecord: saved.DefaultSSHAutoRecord, idleKeepAlive: sshDefaultIdleKeepAlive(saved.DefaultSSHIdleSeconds),

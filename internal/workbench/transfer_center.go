@@ -302,6 +302,7 @@ func transferRetryPolicy(snapshot sftpclient.TransferSnapshot) sftpclient.Existi
 func transferCanReveal(snapshot sftpclient.TransferSnapshot) bool {
 	return snapshot.Operation == sftpclient.OperationDownload &&
 		snapshot.State == sftpclient.TransferCompleted &&
+		snapshot.Skipped.Files == 0 &&
 		snapshot.Destination != ""
 }
 
@@ -452,6 +453,9 @@ func (state *State) syncQueuedTransfers(view *sftpView, items map[transferKey]do
 	}
 	changed := false
 	for _, snapshot := range view.transfers {
+		if snapshot.Operation == sftpclient.OperationDownload && snapshot.Error == sftpclient.ErrDownloadDirectory.Error() {
+			snapshot.Error = state.messages.SFTPErrDownloadDirectory
+		}
 		key := transferKey{view, snapshot.ID}
 		index, exists := center.byTask[key]
 		if !exists {
@@ -565,7 +569,7 @@ func (state *State) resumeInterruptedTransfers(view *sftpView) {
 		case sftpclient.OperationUpload:
 			id, queued = view.worker.ContinueUpload(snapshot)
 		case sftpclient.OperationDownload:
-			id, queued = view.worker.QueueDownload(snapshot.Source, snapshot.Destination, snapshot.Recursive, sftpclient.ExistingResume)
+			id, queued = view.worker.ContinueDownload(snapshot)
 		default:
 			continue
 		}
@@ -863,7 +867,14 @@ func (state *State) describeTransfer(entry *transferEntry) {
 	case snapshot.State == sftpclient.TransferCompleted && entry.elapsed != "—":
 		entry.outcome += " · " + fmt.Sprintf(m.DurationFmt, entry.elapsed)
 	case entry.conflict:
-		entry.outcome += " · " + m.Conflict
+		reason := m.Conflict
+		switch snapshot.Conflict {
+		case sftpclient.DestinationChanged:
+			reason = m.DestinationChanged
+		case sftpclient.DestinationRemoved:
+			reason = m.DestinationRemoved
+		}
+		entry.outcome += " · " + reason
 	case snapshot.State == sftpclient.TransferFailed && snapshot.Error != "":
 		entry.outcome += " · " + snapshot.Error
 	}

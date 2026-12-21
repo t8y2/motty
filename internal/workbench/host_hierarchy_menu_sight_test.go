@@ -54,3 +54,26 @@ func TestHostHierarchyMenusCloseWhenTheirAnchorLeavesView(t *testing.T) {
 		}
 	})
 }
+
+func TestHostContextMenuKeepsGroupPickerInView(t *testing.T) {
+	for _, action := range []gfx.ID{hitHostMenuMove, hitHostMenuCopyTo} {
+		state := newTestState(t, testOptions(t))
+		state.hostMenu = hostMenu{host: state.hosts[0].ID, at: gfx.Point{X: 240, Y: 180}}
+		state.chooseHostMenu(action)
+		viewport := gfx.Rect{Width: 1700, Height: 900}
+		var canvas gfx.Canvas
+		state.paintHostGroupMenu(&canvas, viewport, viewport)
+		if !state.hostGroupMenu {
+			t.Fatalf("destination picker closed on first paint for %v", action)
+		}
+		count := len(state.hosts)
+		state.Click(hostMoveGroupChoice(t, state, "Network"))
+		if action == hitHostMenuMove {
+			if len(state.hosts) != count || state.hosts[0].Group != "Network" {
+				t.Fatal("the host was not moved to the chosen group")
+			}
+		} else if len(state.hosts) != count+1 || state.hosts[count].Group != "Network" {
+			t.Fatal("the host was not copied to the chosen group")
+		}
+	}
+}

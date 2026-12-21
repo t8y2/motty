@@ -118,8 +118,9 @@ echo; [docs/mosh.md](docs/mosh.md) lists what such a session does not carry.
 **Honest about limits:**
 [docs/remote-desktop.md](docs/remote-desktop.md) lists what the VNC and RDP
 implementations do not do, and the release notes say which platforms were
-tested on real hardware. **Nothing phones home:** no analytics, and the update
-check is off by default and asks GitHub Releases when you turn it on.
+tested on real hardware. **No analytics.** By default, the desktop app checks
+`dl.motty.page` for updates. You can turn off **Check automatically** under
+**Settings > About**.
 
 ## Install
 
@@ -414,7 +415,9 @@ token. Both MCP servers offer background jobs: `terminal_start` returns a job id
 at once, `terminal_poll` reads what it printed by offset, and `terminal_stop`
 ends the command, so a long command does not hold up the conversation.
 `list_hosts` lists saved SSH hosts explicitly opened to agents, without connecting,
-and returns stable host IDs, names and addresses. Both HTTP and stdio MCP omit
+and returns stable host IDs, names, addresses and groups (`group=""` means
+ungrouped). Pass `group` to filter by a group path and its subgroups, or pass
+`group: ""` for ungrouped hosts only. Both HTTP and stdio MCP omit
 unauthorized hosts. In windowed HTTP MCP, `list_sessions` lists only open terminals
 and uses different session IDs; in `mcp-serve` it lists authorized hosts by host ID
 for use with its command and file tools.
@@ -538,8 +541,9 @@ identity, `MOTTY_DATA_DIR`, profile import, and the storage epoch 23 rules.
 - AI provider keys are in the vault. Terminal context is redacted by default, and
   agent commands pass through the approval gate.
 - The MCP server is off by default, loopback-only and bearer-token protected.
-- Motty has no analytics. The optional update check contacts GitHub Releases and
-  is off by default.
+- Motty has no analytics. By default, the desktop app automatically checks
+  `dl.motty.page` for updates and can fall back to GitHub Releases. To stop these
+  checks, turn off **Check automatically** under **Settings > About**.
 
 The approval gate is a safety control, not a sandbox. Do not point an agent at a
 host where a wrong command is unacceptable.

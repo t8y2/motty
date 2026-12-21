@@ -204,14 +204,18 @@ func (state *State) aiPasteText(text string) {
 	}
 	file, err := attach.DecodeWithLimit(name, []byte(text), state.ai.settings.maxTextBytes)
 	file.Name = name
-	state.aiAttached([]aiLoaded{{file: file, err: err}})
+	state.aiAddLoaded([]aiLoaded{{file: file, err: err}})
 }
 
-// aiAttached takes what was read. The files that cannot be attached are named in
-// the notice above the message box, each with its reason.
+// Only a background read releases a pending attachment slot. Text from
+// the clipboard or a selection is decoded synchronously.
 func (state *State) aiAttached(loaded []aiLoaded) {
+	state.ai.attaching = max(state.ai.attaching-len(loaded), 0)
+	state.aiAddLoaded(loaded)
+}
+
+func (state *State) aiAddLoaded(loaded []aiLoaded) {
 	ai := &state.ai
-	ai.attaching = max(ai.attaching-len(loaded), 0)
 	var problems []string
 	text := 0
 	for _, existing := range ai.attachments {

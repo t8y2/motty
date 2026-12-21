@@ -13,10 +13,92 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
+	"golang.org/x/crypto/ssh"
 	"motty/internal/i18n"
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
 )
+
+func TestSFTPOwnedTabRecoversAfterTerminalReconnect(t *testing.T) {
+	for _, test := range []struct {
+		name            string
+		refused         bool
+		sharingDisabled bool
+	}{
+		{name: "reuse the reconnected terminal"},
+		{name: "server requires a separate transport", refused: true},
+		{name: "connection sharing is off", sharingDisabled: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			world, options := newSharingWorld(t)
+			options.Invalidate = func() {}
+			state := newTestState(t, options)
+			t.Cleanup(state.Close)
+			if test.sharingDisabled {
+				state.shareConnections = shareConnectionsOff
+			}
+			host := state.hosts[0]
+			const directory = "/home/test/docs"
+
+			state.openHostSFTPWindow(host)
+			workspace := state.sftpWorkspace
+			tab := workspace.visibleTabOn(1)
+			first := world.conns[0]
+			first.sftp = &workbenchSFTPRemote{cwd: directory}
+			first.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+			waitSFTPWorkspace(t, state, func() bool { return !tab.view.busy && tab.view.path == directory })
+
+			state.openHostSession(host)
+			terminal := world.conns[1]
+			terminal.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+			state.Wake()
+			if len(world.shared) != 0 || !tab.connected() {
+				t.Fatal("connecting the terminal disturbed an online file tab")
+			}
+			disconnectEstablished(first, state)
+			disconnectEstablished(terminal, state)
+			if tab.connected() {
+				t.Fatal("file tab is still online after its connection dropped")
+			}
+
+			// The new file only exists in the next connection's view of the
+			// original directory. Keeping stale rows or opening the home
+			// directory instead cannot satisfy the check below.
+			next := &workbenchSFTPRemote{
+				cwd: "/home/test",
+				entries: map[string][]os.FileInfo{
+					directory: {workbenchFileInfo{name: "after-reconnect.txt"}},
+				},
+			}
+			world.lentSFTP = next
+			if test.refused {
+				world.lentSFTPErr = &ssh.OpenChannelError{Reason: ssh.Prohibited}
+			}
+			state.reconnect(&state.sessions[0])
+			world.conns[2].set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+			wantDials, wantShares := 3, 1
+			if test.sharingDisabled {
+				wantShares = 0
+			}
+			if test.refused || test.sharingDisabled {
+				wantDials = 4
+				waitSFTPWorkspace(t, state, func() bool { return len(world.conns) == 4 })
+				world.conns[3].sftp = next
+				world.conns[3].set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+			}
+			waitSFTPWorkspace(t, state, func() bool {
+				return !tab.view.busy && len(tab.view.rows) == 1
+			})
+			if workspace.visibleTabOn(1) != tab || tab.view.path != directory ||
+				tab.view.rows[0].entry.Name != "after-reconnect.txt" || workspace.refreshDisabled(1) {
+				t.Fatal("the existing file tab did not restore its directory and refresh control")
+			}
+			if len(world.shared) != wantShares || len(world.conns) != wantDials {
+				t.Fatalf("terminal reconnect total dials=%d leases=%d, want %d and %d", len(world.conns), len(world.shared), wantDials, wantShares)
+			}
+		})
+	}
+}
 
 func TestSFTPlinkWithPasswordDoesNotBorrowConnectedSession(t *testing.T) {
 	world, options := newSharingWorld(t)
@@ -303,6 +385,75 @@ func TestSFTPWorkspaceTerminalEntryReuseAndNoDuplicateTopTabs(t *testing.T) {
 	if len(w.panes[1].tabs) != 1 || w.activeTabOn(1) != remoteTab {
 		t.Fatalf("reopening same terminal created duplicate tab: count=%d", len(w.panes[1].tabs))
 	}
+}
+
+func TestSFTPWorkspaceDismissUnsupportedPreview(t *testing.T) {
+	state, w, _, host, dir := dualSFTPFixture(t, 1)
+	view := host.windows[0].view
+	const name = "movie.mp4"
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("video"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w.refresh(true)
+	dualWait(t, state, w, view, func() bool { return sftpRowNameIndex(w.folder(true).rows, name) >= 0 })
+	row := dualHit(t, view, dualRow(t, w, true, name))
+	if err := view.DoubleClick(row.X+30, row.Y+row.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	dualWait(t, state, w, view, func() bool { return len(w.notices.items) == 1 })
+	if !contains(view.Texts(), state.messages.FileWindow.Unsupported) {
+		t.Fatalf("expected unsupported preview warning, got %+v", w.notices.items)
+	}
+	if err := view.ClickLabel("Close toast"); err != nil {
+		t.Fatal(err)
+	}
+	if len(w.notices.items) != 0 || w.notices.queue.Len() != 0 {
+		t.Fatal("clicking close left the preview warning in the SFTP tab")
+	}
+}
+
+func TestSFTPWorkspaceNoticeExpiresWhileMainNoticeHasFocus(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.openPinnedSFTPTabInMain()
+	w := state.sftpWorkspace
+	w.showWarningNotice("Preview", "Unsupported file")
+	state.showActionInfo("Downloads", "Complete")
+	var canvas gfx.Canvas
+	canvas.SetInteraction(gfx.ID{}, gfx.ID{}, state.fileNotices.items[0].id, true)
+	state.Paint(&canvas, gfx.Size{Width: 1200, Height: 800})
+	later := time.Now().Add(time.Minute)
+	if _, expired := state.fileNotices.queue.Expire(later); expired {
+		t.Fatal("focused main window notice expired")
+	}
+	if _, expired := w.notices.queue.Expire(later); !expired {
+		t.Fatal("focus on the main window notice paused the SFTP notice")
+	}
+}
+
+func TestSFTPWorkspaceDetachedNoticeDismissal(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+		state, _, _ := newModuleWindowTestState(t, application)
+		if !state.detachSFTPWorkspaceAt(nil) {
+			t.Fatal("could not open detached SFTP window")
+		}
+		w := state.sftpWorkspace
+		state.showActionInfo("Downloads", "Complete")
+		w.showWarningNotice("Preview", "Unsupported file")
+		view, err := headless.Open(host.windows[0].config, nil, headless.Options{Scale: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer view.Close()
+		if _, ok := w.notices.queue.NextDeadline(); !ok {
+			t.Fatal("detached notice has no expiry deadline")
+		}
+		if err := view.ClickLabel("Close toast"); err != nil {
+			t.Fatal(err)
+		}
+		if len(w.notices.items) != 0 || len(state.fileNotices.items) != 1 {
+			t.Fatal("closing the detached notice should leave only the main window notice")
+		}
+	})
 }
 
 func TestSFTPWorkspaceTransfersRouteToUnifiedTransferCenter(t *testing.T) {

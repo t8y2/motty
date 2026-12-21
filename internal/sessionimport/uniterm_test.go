@@ -224,3 +224,10 @@ func TestUnitermRejectsMalformedFilesAndUnsupportedKDF(t *testing.T) {
 		t.Fatalf("missing file err = %v, want os.ErrNotExist", err)
 	}
 }
+
+func TestUnitermKeepsHighSerialBaudRates(t *testing.T) {
+	line, ok := unitermSerialLine(unitermConnection{SerialBaudRate: 15_000_000})
+	if !ok || line != "15000000 8N1" {
+		t.Fatalf("unitermSerialLine(15000000) = %q, %v; want 15000000 8N1", line, ok)
+	}
+}
