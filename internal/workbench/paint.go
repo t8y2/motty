@@ -386,13 +386,16 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 
 	if terminal {
 		state.paintWorkspacePanes(canvas, size)
+		if fileManager {
+			state.paintSFTPTab(canvas)
+		}
 		state.paintWorkspaceSideRail(canvas, size)
 		// Assistant popovers may intentionally extend to the window edge; paint
 		// the rail first so they can remain above it and nothing is clipped.
 		state.paintAIPanel(canvas, size)
 		state.paintCommandsDrawer(canvas)
 	} else if fileManager {
-		state.paintSFTPTab(canvas, state.fileManagerPixelBounds(size))
+		state.paintSFTPTab(canvas)
 		state.paintAIPanel(canvas, size)
 	} else if documentTab {
 		state.paintDocumentTab(canvas, state.fileManagerPixelBounds(size))
@@ -442,8 +445,8 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.paintLocalProxyFocus(canvas)
 	state.transfers.recordHoverPointer(canvas)
 	// Last, so a tooltip is never covered by what it describes.
-	sftpTooltipActive := state.activeSection == sectionSFTP && state.sftpWorkspace != nil &&
-		state.sftpTooltipHitInside(canvas, state.fileManagerPixelBounds(size))
+	sftpTooltipActive := state.activeSFTPWindow() != nil &&
+		state.sftpTooltipHitInside(canvas, state.fileManagerRect)
 	if _, formatting := canvas.Hovered().In(hitNoteFormats); !formatting && canvas.Hovered() != hitTransferCenter && !sftpTooltipActive && !state.hostDetail.suppressesTooltip() {
 		state.tooltip.Paint(canvas, state.Theme(), viewport, components.TooltipOptions{Layer: tooltipLayer, SideOffset: tooltipGap}, components.HoverTooltipDelay)
 	}
@@ -1054,6 +1057,7 @@ func (state *State) declareShell() {
 			state.declareMuxPanel()
 			state.declareHistoryPanel()
 			state.declareNoteSidebar()
+			state.declareSFTPTab()
 		} else if state.activeSFTPWindow() != nil {
 			// The file-manager tab is part of the page like the panes.
 			state.declareSFTPTab()
@@ -1776,7 +1780,6 @@ func (state *State) declarePinnedSFTPTab(bar *windowBar, probe bool) {
 	detached := state.sftpWorkspaceDetached()
 	active := state.activeSection == sectionSFTP && !detached
 	hovered := ui.Canvas().Hovered() == hitPinnedSFTP || ui.Canvas().Hovered() == hitPinnedSFTPClose
-	showClose := state.pinnedSFTPClosable() && hovered
 	closeHint := state.pinnedSFTPCloseHint(count)
 
 	if event, ok := ui.Canvas().PointerOn(hitPinnedSFTP); ok &&
@@ -1793,7 +1796,7 @@ func (state *State) declarePinnedSFTPTab(bar *windowBar, probe bool) {
 				PadSides(0, 10, topInset, 10).Items(ui.Center).
 				HitWith(hitPinnedSFTP, m.Title, gfx.HitOptions{Role: gfx.RoleTab, Selected: true, Hint: m.Title}).Children(func() {
 				ui.Spacer()
-				if showClose {
+				if hovered {
 					bar.pinnedSFTPClose = ui.Slot().Size(slotW, 18).Shrink(0).
 						HitWith(hitPinnedSFTPClose, closeHint, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true, Hint: closeHint})
 				} else {
@@ -1811,7 +1814,7 @@ func (state *State) declarePinnedSFTPTab(bar *windowBar, probe bool) {
 			HitWith(hitPinnedSFTP, m.Title, gfx.HitOptions{Role: gfx.RoleTab, Selected: false, Hint: m.Title}).Children(func() {
 			ui.Icon(lucideIcons[iconFolderOpen]).Size(14, 14).Color(fg).Shrink(0)
 			ui.Text(m.TabTitle).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(fg).LineHeight(20).Shrink(0)
-			if showClose {
+			if hovered {
 				var closeFill gfx.Color
 				closeColor := fg
 				if ui.Canvas().Hovered() == hitPinnedSFTPClose {

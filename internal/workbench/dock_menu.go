@@ -27,6 +27,7 @@ var panelDockHandles = [sidePanelCount]gfx.ID{
 	sidePanelMonitor:   tree.ID(panelDockHits, "handle-monitor"),
 	sidePanelNotes:     tree.ID(panelDockHits, "handle-notes"),
 	sidePanelAssistant: tree.ID(panelDockHits, "handle-assistant"),
+	sidePanelSFTP:      tree.ID(panelDockHits, "handle-sftp"),
 	sidePanelMux:       tree.ID(panelDockHits, "handle-mux"),
 	sidePanelHistory:   tree.ID(panelDockHits, "handle-history"),
 }

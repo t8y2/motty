@@ -549,6 +549,7 @@ type State struct {
 	// in the pinned top SFTP tab.
 	sftpWorkspace            *sftpWindow
 	sftpWorkspaceInitialized bool
+	sftpPanelOpen            bool
 	// containerBudgets hands every container view on one host transport the same
 	// session channels, so two views cannot together exceed what the transport's
 	// session limit allows. Tabs that share a connection share its transport.
@@ -1119,13 +1120,10 @@ type State struct {
 	sftpLocalDoubleClick string
 	sftpRenameOnClick    bool
 	sftpPanelAutoOpen    bool
-	// sftpPinnedTab shows the top-bar File transfer tab even while no transfer
-	// sub-tab is open. Off by default: entering the workspace from a session,
-	// host or the command palette reveals the tab until all sub-tabs close.
+	// sftpPinnedTab opts into a pinned workspace instead of the default dock.
 	// sftpPinnedTabDismissed hides a tab closed in this window, including one
 	// shown by default, until the workspace is entered again or the app restarts.
 	sftpPinnedTab          bool
-	sftpPinnedTabRevealed  bool
 	sftpPinnedTabDismissed bool
 	sftpDirectoryTree      bool
 	// sftpShowHidden and sftpLocalShowHidden are the last visibility choices of
@@ -2792,7 +2790,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		}
 		state.openPinnedSFTPTab()
 	case id == hitPinnedSFTPClose:
-		state.closePinnedSFTPTab()
+		state.requestSFTPPanelClose()
+	case id == hitSFTPDetach || id == hitSFTPDetachPanel:
+		state.clickSFTP(id)
 	case id == hitCommandPaletteSFTP:
 		state.openSFTPFromCommandPalette()
 	case id == hitWorkspaces:
@@ -2989,10 +2989,8 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case id == hitADBMirror:
 		state.clickADBMirror()
 	case tree.Within(id.Scope(), sftpHits):
-		// While a file-manager tab is in front it is the only sftp view painted,
-		// so its overlays' window-named rows go to its window; otherwise the
-		// docked panel takes them.
-		if w := state.activeSFTPWindow(); w != nil && !w.closed {
+		// Only workspace overlays borrow the terminal file panel's controls.
+		if w := state.activeSFTPWindow(); w != nil && (w.anyModalOpen() || w.anyPlacesMenuOpen()) {
 			w.click(id)
 		} else {
 			state.clickSFTP(id)
@@ -3005,18 +3003,13 @@ func (state *State) click(id gfx.ID, feedback bool) {
 			w.click(id)
 		}
 	case tree.Within(id.Scope(), sftpWindowHits):
-		// The hand-painted controls of the file-manager tab keep the window's
-		// own identities; the workbench page routes the press to its window.
-		// The docked panel's favorite editor is declared in this page with the
-		// same identities, and goes to the panel when no tab is in front.
-		if w := state.activeSFTPWindow(); w != nil && !w.closed {
+		// The terminal file panel shares the workspace bookmark editor.
+		if session := dockedFilesSession(state); session != nil && state.panelContainerMenu.open && state.panelContainerMenu.sessionID == session.ID {
+			state.clickSFTP(id)
+		} else if session != nil && session.files.bookmark.open {
+			sftpPlaceBrowser{owner: state, session: session, view: session.files}.clickBookmarkEditor(id)
+		} else if w := state.activeSFTPWindow(); w != nil {
 			w.click(id)
-		} else if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.files != nil {
-			if state.panelContainerMenu.open && state.panelContainerMenu.sessionID == session.ID {
-				state.clickSFTP(id)
-			} else if session.files.bookmark.open {
-				sftpPlaceBrowser{owner: state, session: session, view: session.files}.clickBookmarkEditor(id)
-			}
 		}
 	case id.Scope() == hitTabCloseList:
 		state.closeWorkspace(layoutcore.WorkspaceID(uint32(item(id))))
@@ -3246,16 +3239,10 @@ func (state *State) closeActivePaneOrTab() {
 		return
 	}
 	if state.activeSection == sectionSFTP {
-		if w := state.activeSFTPWindow(); w != nil {
-			if w.anyModalOpen() || w.subtabInlineActive() {
-				return
-			}
-			if tab := w.activeSideTab(); tab != nil {
-				if side, ok := w.sideOfTab(tab); ok {
-					w.requestClosePaneTab(side, tab.id)
-				}
-			}
-		}
+		closeActiveSFTPSubtab(state.activeSFTPWindow())
+		return
+	}
+	if state.sftpFileDialogOpen() {
 		return
 	}
 	if state.activeSection == sectionDocument {

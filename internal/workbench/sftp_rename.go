@@ -68,6 +68,19 @@ func (state *State) beginSFTPRenameNow(view *sftpView) bool {
 	if !ok {
 		return false
 	}
+	// The terminal panel and the workspace share one rename input ID.
+	// Moving focus to a new editor discards the previous draft.
+	if w := state.activeSFTPWindow(); w != nil && !state.moduleWindows.detachedInput {
+		if session := dockedFilesSession(state); session != nil && view.detached == w {
+			session.files.rename = nil
+		} else if session != nil && view == session.files {
+			for side := range 2 {
+				if tab := w.visibleTabOn(side); tab != nil && tab.view != nil {
+					tab.view.rename = nil
+				}
+			}
+		}
+	}
 	edit := &sftpInlineRename{directory: folder.path, original: entry.Name, local: view.local, focus: true}
 	name := folder.displayFilename(entry.Name)
 	edit.editor.Insert(name)
@@ -161,13 +174,16 @@ func (state *State) sftpRenameClick(w *sftpWindow, event gfx.PointerEvent) gfx.E
 	if !state.sftpRenameOnClick || event.Kind != gfx.PointerDown || event.Button != gfx.PointerButtonPrimary || event.Target == hitSFTPInlineRename {
 		return gfx.EventResult{}
 	}
+	var view *sftpView
 	if w == nil {
 		if state.modal != modalNone {
 			return gfx.EventResult{}
 		}
+		if session := state.contextSession(); session != nil && state.filesPanelShown() {
+			view = session.files
+		}
 		w = state.activeSFTPWindow()
 	}
-	var view *sftpView
 	var renameSide int
 	if w != nil {
 		if w.localListBlocked() {
@@ -180,8 +196,6 @@ func (state *State) sftpRenameClick(w *sftpWindow, event gfx.PointerEvent) gfx.E
 				break
 			}
 		}
-	} else if session := state.contextSession(); session != nil && state.filesPanelShown() {
-		view = session.files
 	}
 	if view == nil || view.rename == nil {
 		return gfx.EventResult{}
@@ -193,7 +207,7 @@ func (state *State) sftpRenameClick(w *sftpWindow, event gfx.PointerEvent) gfx.E
 	}
 	folder := view.active()
 	index, row := folder.listRow(event.Target)
-	blank := event.Target == hitSFTPListBackground || w != nil && event.Target == sftpWindowList[renameSide]
+	blank := event.Target == hitSFTPListBackground || view.paneTab != nil && event.Target == sftpWindowList[renameSide]
 	edit.keepSelection = blank || row && folder.rows[index].entry.Name != edit.original
 	// Select on the original list: a synchronous local rename can move the
 	// clicked entry to another index before the List receives this press.

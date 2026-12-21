@@ -179,6 +179,9 @@ func (state *State) sidePanelDetached(panel sidePanel) bool {
 // detachSidePanelAt opens (or raises) a standalone ContentWindow for panel and
 // removes it from the main window's docked layout, freeing room for terminals.
 func (state *State) detachSidePanelAt(panel sidePanel, drop *gfx.Point) bool {
+	if panel == sidePanelSFTP {
+		return state.detachSFTPWorkspaceAt(drop)
+	}
 	if panelIsPerSession(panel) {
 		return state.detachSidePanelForSessionAt(panel, state.activeSessionID, drop)
 	}

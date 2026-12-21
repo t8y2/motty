@@ -194,7 +194,7 @@ func findDockTargetWindow(owner *State, screen gfx.Point) *State {
 // this main window; tab-hosted modules return hasEdge=false (top bar target).
 func (state *State) foreignModuleDropAt(module detachableModule, at gfx.Point) (components.DockEdge, bool) {
 	panel, isPanel := module.sidePanel()
-	if !isPanel {
+	if !isPanel || panel == sidePanelSFTP && state.sftpPinnedTab {
 		return 0, false
 	}
 	area := state.panelDockArea(panel)
@@ -301,27 +301,25 @@ func (state *State) drawForeignModuleDrag(d *ui.DrawContext) {
 		return
 	}
 	canvas := d.Canvas
-	if panel, isPanel := drag.module.sidePanel(); isPanel {
+	if panel, isPanel := drag.module.sidePanel(); isPanel && drag.hasEdge {
 		area := state.panelDockArea(panel)
 		zone := panelDockZone(area)
 		for _, edge := range [...]components.DockEdge{components.DockLeft, components.DockRight, components.DockBottom} {
-			if drag.hasEdge && edge == drag.edge {
+			if edge == drag.edge {
 				continue
 			}
 			candidate := components.DockPreview(area, edge, zone)
 			canvas.Rounded(candidate.Inset(gfx.All(2)), cornerPx(6), withAlpha(state.pal.accent, 0.06))
 		}
-		if drag.hasEdge {
-			extent := state.panelExtent(panel, state.viewport)
-			if drag.edge == components.DockBottom {
-				extent = state.panelBottomHeight(panel, area.Height)
-			} else if extent <= 0 {
-				extent = dockBottomDefault
-			}
-			preview := components.DockPreview(area, drag.edge, extent)
-			canvas.Rounded(preview.Inset(gfx.All(2)), cornerPx(6), withAlpha(state.pal.accent, 0.14))
-			canvas.RoundedBorder(preview.Inset(gfx.All(2)), cornerPx(6), 2, state.pal.accent, gfx.Color{})
+		extent := state.panelExtent(panel, state.viewport)
+		if drag.edge == components.DockBottom {
+			extent = state.panelBottomHeight(panel, area.Height)
+		} else if extent <= 0 {
+			extent = dockBottomDefault
 		}
+		preview := components.DockPreview(area, drag.edge, extent)
+		canvas.Rounded(preview.Inset(gfx.All(2)), cornerPx(6), withAlpha(state.pal.accent, 0.14))
+		canvas.RoundedBorder(preview.Inset(gfx.All(2)), cornerPx(6), 2, state.pal.accent, gfx.Color{})
 		return
 	}
 	// Tab-hosted modules highlight the top window bar drop strip.

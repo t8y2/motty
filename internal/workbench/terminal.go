@@ -3615,6 +3615,13 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 			return gfx.EventResult{Handled: true}
 		}
 	}
+	// An open file dialog owns the wheel over its backdrop; only its own list
+	// takes it, and the panel behind does not move.
+	if state.sftpFileDialogOpen() {
+		result := state.windowPage().RouteWheel(event)
+		result.Handled = true
+		return result
+	}
 	// The assistant may be a drawer over a file tab. Give its painted panel the
 	// wheel first; the file page only sees gestures outside that panel.
 	if result, handled := state.aiScroll(event); handled {
@@ -3646,13 +3653,6 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	// The command bar is a strip of its own below the panes: a wheel over it
 	// moves its chips sideways rather than scrolling a terminal behind it.
 	if result, handled := state.scrollCommandsBar(event); handled {
-		return result
-	}
-	// An open file dialog owns the wheel over its backdrop; only its own list
-	// takes it, and the panel behind does not move.
-	if state.sftpFileDialogOpen() {
-		result := state.windowPage().RouteWheel(event)
-		result.Handled = true
 		return result
 	}
 	// A wheel over a control of the files panel belongs to the panel's list. The

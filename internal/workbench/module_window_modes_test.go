@@ -284,27 +284,37 @@ func TestModuleWindowsSettingsHeadlessRenderAndLayout(t *testing.T) {
 func TestSFTPWorkspaceDragOutGhostDetachedAndChipDragBack(t *testing.T) {
 	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
 		state, _, previews := newModuleWindowTestState(t, application)
+		ws, _ := addConnectedTestSession(t, state, 101, "test", "test.example")
 		state.openPinnedSFTPTab()
-		if state.activeSection != sectionSFTP {
-			t.Fatalf("activeSection = %v, want sectionSFTP", state.activeSection)
+		var canvas gfx.Canvas
+		state.Paint(&canvas, state.viewport)
+		placement := state.workspaceDockPlan(ws, state.viewport).at[sidePanelSFTP]
+		if !placement.Docked || placement.Panel.Height < 200 || placement.Panel.Height > 300 {
+			t.Fatalf("unexpected SFTP placement: %+v", placement)
+		}
+		if _, ok := canvas.HitBounds(panelDockHandles[sidePanelSFTP]); !ok {
+			t.Fatal("missing panel drag handle")
+		}
+		if state.activeSection != sectionTerminal || !state.sftpPanelOpen {
+			t.Fatalf("activeSection = %v, want terminal with SFTP panel", state.activeSection)
 		}
 		if state.sftpWorkspaceDetached() {
 			t.Fatal("default mode should keep SFTP workspace inside main window")
 		}
 
-		// 1. Drag pinned SFTP tab outside main window -> shows ghost preview -> releases to pop out.
-		state.tabDragPointer(gfx.PointerEvent{
+		// 1. Drag SFTP panel outside main window -> shows ghost preview -> releases to pop out.
+		state.dockHandlePointer(gfx.PointerEvent{
 			Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary,
-			Target: hitPinnedSFTP, X: 140, Y: 18, ScreenX: 240, ScreenY: 118,
+			Target: panelDockHandles[sidePanelSFTP], X: 140, Y: 18, ScreenX: 240, ScreenY: 118,
 		})
-		state.tabDragPointer(gfx.PointerEvent{
+		state.dockHandlePointer(gfx.PointerEvent{
 			Kind: gfx.PointerMove, Button: gfx.PointerButtonPrimary,
 			X: -40, Y: -30, ScreenX: 60, ScreenY: 70,
 		})
 		if len(*previews) != 1 || (*previews)[0].closed {
 			t.Fatalf("expected active OpenDragPreview ghost when dragging pinned SFTP out; count=%d", len(*previews))
 		}
-		state.tabDragPointer(gfx.PointerEvent{
+		state.dockHandlePointer(gfx.PointerEvent{
 			Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary,
 			X: -40, Y: -30, ScreenX: 60, ScreenY: 70,
 		})
@@ -354,14 +364,14 @@ func TestSFTPWorkspaceDragOutGhostDetachedAndChipDragBack(t *testing.T) {
 		if state.sftpWorkspaceDetached() {
 			t.Fatal("releasing chip over main window should dock SFTP workspace back")
 		}
-		if state.activeSection != sectionSFTP {
-			t.Fatalf("after docking back, activeSection = %v, want sectionSFTP", state.activeSection)
+		if state.activeSection != sectionTerminal || !state.sftpPanelOpen {
+			t.Fatalf("after docking back, activeSection = %v, want terminal with SFTP panel", state.activeSection)
 		}
 		if state.moduleWindows.foreign.active {
 			t.Fatal("foreignModuleDrag feedback should clear after drop")
 		}
 
-		// 4. Configure default mode = separate window and click pinned tab -> opens directly as detached window.
+		// 4. Configure default mode = separate window and open the workspace -> opens directly as detached window.
 		state.setActiveSection(sectionHosts)
 		state.setModuleWindowMode(moduleSFTPWorkspace, moduleModeWindow)
 		state.openPinnedSFTPTab()
@@ -369,7 +379,7 @@ func TestSFTPWorkspaceDragOutGhostDetachedAndChipDragBack(t *testing.T) {
 			t.Fatal("with moduleModeWindow default, openPinnedSFTPTab should open directly as detached window")
 		}
 
-		// 5. Click titlebar dock-back icon through real page click -> returns to main window tab once.
+		// 5. Click titlebar dock-back icon through real page click -> returns to main window panel once.
 		dockView, err := headless.Open(state.sftpWorkspace.detachedConfig(1160, 740, nil), nil, headless.Options{Scale: 1})
 		if err != nil {
 			t.Fatalf("headless.Open detached SFTP for dock click: %v", err)
@@ -380,7 +390,7 @@ func TestSFTPWorkspaceDragOutGhostDetachedAndChipDragBack(t *testing.T) {
 			t.Fatalf("click dock-back on detached SFTP: %v", err)
 		}
 		dockView.Close()
-		if state.sftpWorkspaceDetached() || state.activeSection != sectionSFTP {
+		if state.sftpWorkspaceDetached() || state.activeSection != sectionTerminal || !state.sftpPanelOpen {
 			t.Fatal("clicking titlebar dock-back icon should dock SFTP workspace into main window")
 		}
 	})
@@ -905,7 +915,7 @@ func TestDetachedModuleWindowsHeadlessLayoutAndVisualAudit(t *testing.T) {
 		if err := sftpView.ClickLabel(state.messages.ModuleWindows.DockBack); err != nil {
 			t.Fatalf("headless click dock-back on detached SFTP failed: %v", err)
 		}
-		if state.sftpWorkspaceDetached() || state.activeSection != sectionSFTP {
+		if !state.terminalPage() || state.activeSFTPWindow() == nil {
 			t.Fatal("headless click on detached SFTP dock-back button should dock back into main window")
 		}
 
@@ -1321,6 +1331,15 @@ func TestSFTPDetachedHidesTopTabAndOpensLocalOnEmptyEntry(t *testing.T) {
 			t.Fatalf("first detached open should have Local on left + empty right; got left=%d right=%d",
 				len(w.panes[0].tabs), len(w.panes[1].tabs))
 		}
+
+		only := w.panes[0].tabs[0]
+		only.locked = true
+		w.requestDetachedClose(func() { t.Fatal("closed a locked tab without confirmation") })
+		if !w.closeConfirm || w.closeConfirmTitle != state.messages.SFTPWindow.CloseLockedPaneTabTitle {
+			t.Fatal("expected a locked-tab confirmation")
+		}
+		w.click(hitSFTPWindowCloseCancel)
+		only.locked = false
 
 		// Ctrl+Tab skips the hidden top-bar SFTP tab while detached.
 		ws1, s1 := addConnectedTestSession(t, state, 501, "prod-a", "10.0.1.1")

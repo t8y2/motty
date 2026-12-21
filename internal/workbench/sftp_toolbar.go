@@ -21,7 +21,7 @@ func sftpToolbarMenuSource(id gfx.ID) bool {
 // controls under an overlay keep their own secondary-press behavior.
 func (state *State) sftpToolbarPointer(event gfx.PointerEvent) gfx.EventResult {
 	if event.Kind != gfx.PointerDown || event.Button != gfx.PointerButtonSecondary ||
-		state.activeSection != sectionTerminal || !state.filesPanelShown() || state.activeSFTPWindow() != nil {
+		state.activeSection != sectionTerminal || !state.filesPanelShown() {
 		return gfx.EventResult{}
 	}
 	s := &state.chrome.sftpPanel

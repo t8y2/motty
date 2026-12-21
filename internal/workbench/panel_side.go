@@ -22,8 +22,15 @@ const (
 	sidePanelAssistant
 	sidePanelMux
 	sidePanelHistory
+	sidePanelSFTP
 	sidePanelCount
 )
+
+// canStackWith excludes SFTP because its two panes need the full column
+// height, especially when the directory trees are visible.
+func (panel sidePanel) canStackWith(other sidePanel) bool {
+	return panel != other && panel != sidePanelSFTP && other != sidePanelSFTP
+}
 
 // tool is the dock entry that opens the panel.
 func (panel sidePanel) tool() (toolbarGroup, string) {
@@ -36,6 +43,8 @@ func (panel sidePanel) tool() (toolbarGroup, string) {
 		return toolbarTerminal, "resources"
 	case sidePanelNotes:
 		return toolbarTerminal, "notes"
+	case sidePanelSFTP:
+		return toolbarTerminal, "file-transfer"
 	case sidePanelMux:
 		return toolbarTerminal, "mux"
 	case sidePanelHistory:
@@ -92,6 +101,9 @@ func (state *State) migratePanelDocks(saved savedState) bool {
 	}
 	own := saved.Toolbars == nil || !saved.Toolbars.PanelSides
 	for panel := sidePanel(0); panel < sidePanelCount; panel++ {
+		if panel == sidePanelSFTP {
+			continue
+		}
 		left := state.toolOnLeft(panel)
 		switch {
 		case own && panel == sidePanelFiles:

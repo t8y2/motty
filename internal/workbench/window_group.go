@@ -293,14 +293,14 @@ type sftpWorkspaceDropTarget struct {
 // the source window chooses which state owns the transfer.
 func (state *State) workspaceDropTargetAt(at gfx.Point, exclude *sftpWindow) (sftpWorkspaceDropTarget, bool) {
 	for _, member := range state.dropStates() {
-		if member == nil || member == state || member.closed || member.terminalOnly || member.activeSection != sectionSFTP {
+		if member == nil || member == state || member.closed || member.terminalOnly {
 			continue
 		}
 		if member.windowVisible != nil && !member.windowVisible() {
 			continue
 		}
-		w := member.sftpWorkspace
-		if w == nil || w.closed || w == exclude || member.frame == nil {
+		w := member.activeSFTPWindow()
+		if w == nil || w == exclude || member.frame == nil {
 			continue
 		}
 		frame, ok := member.frame()

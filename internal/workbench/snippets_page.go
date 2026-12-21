@@ -1113,7 +1113,7 @@ func (state *State) setActiveSection(section uint8) {
 	if state.activeSection == sectionSnippets && section != sectionSnippets {
 		state.leaveSnippetsSection()
 	}
-	if state.activeSection == sectionSFTP && section != sectionSFTP {
+	if state.activeSection != section && state.activeSFTPWindow() != nil {
 		state.leaveSFTPSection()
 	}
 	if section != sectionSettings {
