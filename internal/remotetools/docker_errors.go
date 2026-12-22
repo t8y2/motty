@@ -10,7 +10,7 @@ func missingContainerCLI(output []byte) bool {
 	if strings.Contains(text, "motty-docker-missing") {
 		return true
 	}
-	for _, name := range [...]string{"docker", "podman", "nerdctl"} {
+	for _, name := range [...]string{"docker", "podman", "nerdctl", "crictl"} {
 		if strings.Contains(text, name+": command not found") || strings.Contains(text, name+": not found") ||
 			strings.Contains(text, name+": no such file or directory") || strings.Contains(text, "exec: \""+name+"\": executable file not found") {
 			return true
@@ -28,6 +28,6 @@ func containerPermissionDenied(message string) bool {
 		return false
 	}
 	return strings.Contains(text, "docker.sock") || strings.Contains(text, "podman.sock") ||
-		strings.Contains(text, "containerd.sock") ||
+		strings.Contains(text, "containerd.sock") || strings.Contains(text, "crio.sock") ||
 		strings.Contains(text, "docker daemon socket") || strings.Contains(text, "docker api")
 }

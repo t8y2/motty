@@ -75,7 +75,13 @@ func (r *systemRunner) RunCommand(ctx context.Context, command string, limit int
 	if isEngine {
 		command = unixContainerCommand(r.system, args, command == runtimeProbeCommand, r.dockerContext)
 	}
-	return r.Runner.RunCommand(ctx, posixShellCommand(command), limit)
+	output, err := r.Runner.RunCommand(ctx, posixShellCommand(command), limit)
+	if isEngine {
+		if program, ok := crioEngineMarker(output); ok {
+			return runCRIOCommand(ctx, r.Runner, r.system, program, args, limit)
+		}
+	}
+	return output, err
 }
 
 // ResolveEngine discovers the container engine once and returns a Runner that
@@ -142,6 +148,9 @@ func (r *engineRunner) RunCommand(ctx context.Context, command string, limit int
 		}
 		return r.Runner.RunCommand(ctx, command, limit)
 	}
+	if isEngine && r.runtime == RuntimeCRIO {
+		return runCRIOCommand(ctx, r.Runner, r.system, r.program, args, limit)
+	}
 	if isEngine {
 		command = r.program + " " + args
 	}
@@ -165,6 +174,13 @@ func containerEngines(system string) []containerEngine {
 		engines[0].paths = append(engines[0].paths, "/opt/homebrew/bin/docker", "/Applications/Docker.app/Contents/Resources/bin/docker")
 		engines[1].paths = append(engines[1].paths, "/opt/homebrew/bin/podman")
 		engines[2].paths = append(engines[2].paths, "/opt/homebrew/bin/nerdctl")
+	}
+	if system != "windows" {
+		crioPaths := []string{"/usr/local/bin/crictl", "/usr/bin/crictl"}
+		if system == "darwin" {
+			crioPaths = append(crioPaths, "/opt/homebrew/bin/crictl")
+		}
+		engines = append(engines, containerEngine{name: "crictl", paths: crioPaths})
 	}
 	return engines
 }
@@ -200,6 +216,8 @@ func engineRuntime(program string) Runtime {
 		return RuntimePodman
 	case "nerdctl":
 		return RuntimeContainerd
+	case "crictl":
+		return RuntimeCRIO
 	}
 	return RuntimeDocker
 }
@@ -248,6 +266,10 @@ func unixContainerCommand(system, args string, probe bool, dockerContext string)
 		chain.WriteString(keyword + " " + condition + "; then ")
 		if probe {
 			chain.WriteString("printf '%s\\n' '" + program + "'; ")
+		} else if engineRuntime(program) == RuntimeCRIO {
+			// crictl speaks CRI JSON, not Docker templates: the controller
+			// adapts the command once the shell has chosen crictl.
+			chain.WriteString("printf '" + crioEngineMarkerPrefix + "%s\\n' '" + program + "'; ")
 		} else {
 			chain.WriteString(program + " " + args + "; ")
 		}
