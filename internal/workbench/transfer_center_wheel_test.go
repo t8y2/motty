@@ -184,6 +184,26 @@ func TestTransferListScrollbarFollowsItsOffset(t *testing.T) {
 	}
 }
 
+// A wheel outside the open center still takes the normal route to the pane or
+// hand-painted panel under the pointer; only its own panel claims the wheel.
+func TestWheelOutsideTheTransferListKeepsNormalScroll(t *testing.T) {
+	state, driver, list := transferWheelWindow(t, 60)
+	scroll := transferListScroll(t, state)
+	surface := state.transfers.surface
+	x, y := list.X-list.Width/2, list.Y+list.Height/2
+	if pointInRect(x, y, surface) {
+		t.Fatalf("the probe %v,%v is inside the transfer center %v, want outside it", x, y, surface)
+	}
+	before, terminalBefore := scroll.Offset, terminalScrollback(t, state)
+	wheelOver(t, driver, x, y, -wheelNotch)
+	if got := scroll.Offset; got != before {
+		t.Fatalf("a wheel outside the transfer center moved its list from %v to %v", before, got)
+	}
+	if got := terminalScrollback(t, state); got == terminalBefore {
+		t.Fatalf("a wheel outside the transfer center did not scroll the terminal (stayed at %d)", terminalBefore)
+	}
+}
+
 // With a file-manager tab open, the transfer center opens over it, and the
 // tab's own wheel handler runs before the page's popups: the list must keep the
 // wheel and the files beneath it must stay still.
