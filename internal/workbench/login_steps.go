@@ -39,8 +39,9 @@ type expectStep struct {
 
 func expectName(host Host) string { return hostSecretName(host.CatalogID, "login-expect") }
 
-func expectApproval(h Host, raw string) string {
-	b, _ := json.Marshal([]string{h.CatalogID, h.Address, fmt.Sprint(h.Port), h.User, h.Credential, h.Identity, fmt.Sprint(h.ViaSSH), raw})
+// A shared credential can change its login without changing its ID.
+func (state *State) expectApproval(h Host, raw string) string {
+	b, _ := json.Marshal([]string{h.CatalogID, h.Address, fmt.Sprint(h.Port), state.login(h), h.Credential, h.Identity, fmt.Sprint(h.ViaSSH), raw})
 	return fmt.Sprintf("%x", sha256.Sum256(b))
 }
 
@@ -67,7 +68,7 @@ func (state *State) approvedSteps(h Host, key string) (string, bool) {
 		return "", false
 	}
 	raw, result := state.vaultSecret(expectName(h))
-	return raw, result == vaultFound && expectApproval(h, raw) == key
+	return raw, result == vaultFound && state.expectApproval(h, raw) == key
 }
 
 func (state *State) readExpect(h Host, key string) (expectPlan, bool) {
@@ -88,12 +89,13 @@ func (state *State) decodeExpect(raw string) (expectPlan, bool) {
 func (state *State) expectChanges(h *Host, previous *Host) ([]vault.Change, string) {
 	d := &state.editor.expect
 	m := state.expectText()
-	if d.unavailable {
-		if previous != nil && sameEndpoint(*previous, *h) {
-			h.loginSteps = previous.loginSteps
-			return nil, ""
+	if d.issue != 0 && previous != nil {
+		// Pausing changes only local approval. Never write an unreadable plan.
+		h.loginSteps = previous.loginSteps
+		if !d.enabled || !sameEndpoint(*previous, *h) || hasLoginCommand(h.LoginCommand) {
+			h.loginSteps = savedLoginSteps{Draft: previous.loginSteps.key()}
 		}
-		return nil, m.locked
+		return nil, ""
 	}
 	if !state.editor.showExpect() || len(d.rows) == 0 {
 		if previous != nil && previous.loginSteps.key() != "" {
@@ -112,7 +114,7 @@ func (state *State) expectChanges(h *Host, previous *Host) ([]vault.Change, stri
 		return nil, m.locked
 	}
 	b, _ := json.Marshal(p)
-	key := expectApproval(*h, string(b))
+	key := state.expectApproval(*h, string(b))
 	if d.enabled {
 		h.loginSteps.Approval = key
 	} else {
@@ -154,7 +156,7 @@ func (t *terminal) stopExpect() {
 }
 
 func (s *Session) usesLoginSteps() bool {
-	return s.dialedStepApproval != "" || s.host.loginSteps.Approval != ""
+	return s.dialedStepApproval != ""
 }
 
 // Recheck the actual target and resolved account, including names inherited

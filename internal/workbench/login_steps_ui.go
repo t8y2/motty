@@ -20,6 +20,7 @@ type expectLabels struct {
 	locked, conflict, invalid, noCode           string
 	cancelled, timeout, done, progress, waiting string
 	duration, invalidDelay, countdown           string
+	unreadable, missing, damaged, clear, retry  string
 }
 
 func (state *State) expectText() expectLabels {
@@ -33,6 +34,7 @@ func (state *State) expectText() expectLabels {
 			"堡垒机自动输入未获授权或保险库已锁定，请检查配置", "「自动操作堡垒机菜单」与「登录后命令」不能同时启用", "请填写要输入的菜单选项、资产编号或菜单命令。", "请先在上方「动态验证码（OTP）」中填写 TOTP 密钥",
 			"已停止堡垒机自动输入", "第 %d 步超时，已停止自动输入", "堡垒机自动输入已完成", "等待 %d/%d　·　手动接管", "等待新验证码 %d 秒　·　手动接管",
 			"发送前等待（毫秒）", "延迟请填 1 到 60000 之间的整数，单位为毫秒。", "%d 秒后发送 · 手动接管",
+			"无法读取堡垒机步骤，请解锁保险库后重试。", "未找到已保存的堡垒机步骤。", "保存的堡垒机步骤已损坏。", "清除步骤", "重试",
 		}
 	case i18n.TraditionalChinese:
 		return expectLabels{
@@ -43,6 +45,7 @@ func (state *State) expectText() expectLabels {
 			"堡壘機自動輸入未授權或保險庫已鎖定", "「自動操作堡壘機選單」與「登入後命令」不能同時啟用", "請填寫要輸入的選單選項、資產編號或選單指令。", "請先在上方的動態驗證碼設定中填寫 TOTP 金鑰",
 			"已停止堡壘機自動輸入", "第 %d 步逾時，已停止自動輸入", "堡壘機自動輸入已完成", "等待 %d/%d　·　手動接管", "等待新驗證碼 %d 秒　·　手動接管",
 			"傳送前等待（毫秒）", "延遲請填 1 到 60000 之間的整數，單位為毫秒。", "%d 秒後傳送 · 手動接管",
+			"無法讀取堡壘機步驟，請解鎖保險庫後重試。", "找不到已儲存的堡壘機步驟。", "儲存的堡壘機步驟已損壞。", "清除步驟", "重試",
 		}
 	default:
 		return expectLabels{
@@ -53,6 +56,7 @@ func (state *State) expectText() expectLabels {
 			"Bastion menu automation unavailable. Check approval or unlock the vault.", "Bastion menu automation and a post-login command cannot both be enabled.", "Enter a menu choice, asset ID or menu command.", "Enter a TOTP secret under One-time code (OTP) above.",
 			"Stopped bastion menu automation", "Step %d timed out. Automatic input stopped.", "Bastion menu inputs sent", "Waiting %d/%d · Take over", "Next code in %ds · Take over",
 			"Delay (ms)", "Enter a delay between 1 and 60000 milliseconds.", "Sending in %ds · Take over",
+			"Can't read bastion steps. Unlock the vault and retry.", "Saved bastion steps not found.", "Saved bastion steps are invalid.", "Clear steps", "Retry",
 		}
 	}
 }
@@ -60,6 +64,8 @@ func (state *State) expectText() expectLabels {
 var (
 	expectHits      = tree.Feature("login-expect")
 	hitExpectEnable = tree.ID(expectHits, "enable")
+	hitExpectClear  = tree.ID(expectHits, "clear")
+	hitExpectRetry  = tree.ID(expectHits, "retry")
 	hitExpectAdd    = tree.ID(expectHits, "add")
 	hitExpectField  = tree.Sub(expectHits, tree.Name("field"))
 	hitExpectCode   = tree.ID(expectHits, "add-code")
@@ -84,10 +90,19 @@ func (r *expectRow) delayMS() int {
 	return ms
 }
 
+type expectIssue uint8
+
+const (
+	expectInaccessible expectIssue = iota + 1
+	expectMissing
+	expectDamaged
+)
+
 type expectDraft struct {
-	enabled, unavailable, review bool
-	loadedKey                    string
-	rows                         []*expectRow
+	enabled, review bool
+	issue           expectIssue
+	loadedKey       string
+	rows            []*expectRow
 }
 
 func (d *expectDraft) expanded() bool { return d.enabled || d.review && len(d.rows) > 0 }
@@ -113,15 +128,30 @@ func (state *State) loadExpect(host Host) {
 	if key == "" {
 		return
 	}
-	// A valid plan can be reviewed even if its approval no longer matches.
-	// The terminal still requires an exact match before every send.
-	raw, result := state.vaultSecret(expectName(host))
-	p, ok := state.decodeExpect(raw)
-	if result != vaultFound || !ok {
-		d.unavailable = true
+	// Unlike autofill, the editor must distinguish a missing entry from a
+	// read error before offering to clear it.
+	v := state.secrets.vault
+	d.issue, d.enabled = expectInaccessible, host.loginSteps.Approval != ""
+	if v == nil || v.NeedsConversion() || !v.KeyLoaded() && v.Len() > 0 {
 		return
 	}
-	d.loadedKey = expectApproval(host, raw)
+	raw, found, err := v.GetIfKeyLoaded(expectName(host))
+	if err != nil {
+		return
+	}
+	d.enabled = false
+	if !found {
+		d.issue = expectMissing
+		return
+	}
+	p, ok := state.decodeExpect(raw)
+	if !ok {
+		d.issue = expectDamaged
+		return
+	}
+	// A valid plan can be reviewed even if its approval no longer matches.
+	d.issue = 0
+	d.loadedKey = state.expectApproval(host, raw)
 	d.review = d.loadedKey != key
 	d.enabled = !d.review && host.loginSteps.Approval != ""
 	for _, step := range p.Steps {
@@ -164,6 +194,9 @@ func (e *hostEditor) loginStepsHeight() float32 {
 		return 0
 	}
 	const header = dialogCheckHeight + 16
+	if e.expect.issue != 0 {
+		return header + stepRowHeight
+	}
 	if !e.expect.expanded() {
 		return header
 	}
@@ -177,11 +210,25 @@ func (state *State) declareLoginSteps() {
 	}
 	d := &e.expect
 	m := state.expectText()
-	if d.unavailable {
-		ui.Text(m.locked).Height(36).Ellipsis()
+	if d.issue != 0 && !d.enabled {
+		state.declareDialogCheckDisabled(hitExpectEnable, m.title, false, 8, 8)
+	} else {
+		state.declareDialogCheck(hitExpectEnable, m.title, d.enabled, 8, 8)
+	}
+	if d.issue != 0 {
+		message, action, id := m.unreadable, m.retry, hitExpectRetry
+		switch d.issue {
+		case expectMissing:
+			message, action, id = m.missing, m.clear, hitExpectClear
+		case expectDamaged:
+			message, action, id = m.damaged, m.clear, hitExpectClear
+		}
+		ui.Row().FillWidth().Height(stepRowHeight).MarginLeft(24).Gap(8).Items(ui.Center).Children(func() {
+			ui.Paragraph(message, 2).Grow(1).LineHeight(18)
+			ui.Button(action).Small().Outline().Shrink(0).Hit(id, action)
+		})
 		return
 	}
-	state.declareDialogCheck(hitExpectEnable, m.title, d.enabled, 8, 8)
 	if !d.expanded() {
 		return
 	}
@@ -239,10 +286,25 @@ func (state *State) declareLoginSteps() {
 func (state *State) clickExpect(id gfx.ID) bool {
 	e := &state.editor
 	d := &e.expect
-	if !e.showExpect() || d.unavailable {
+	if !e.showExpect() {
 		return false
 	}
 	switch {
+	case id == hitExpectClear && (d.issue == expectMissing || d.issue == expectDamaged):
+		*d = expectDraft{} // deletion is staged only when the host is saved
+	case id == hitExpectRetry && d.issue == expectInaccessible:
+		if err := state.loadVaultIdentities(); err != nil {
+			state.dialogError = state.vaultErrorText(err)
+			return true
+		}
+		if host, ok := state.hostByID(state.hostDialogID); ok {
+			enabled := d.enabled
+			*d = expectDraft{}
+			state.loadExpect(host)
+			d.enabled = d.enabled && enabled
+		}
+	case d.issue != 0 && (id != hitExpectEnable || !d.enabled):
+		return false
 	case id == hitExpectEnable:
 		d.enabled = !d.enabled
 		if d.enabled && len(d.rows) == 0 {

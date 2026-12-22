@@ -19,7 +19,7 @@ func expectFixture(t *testing.T, steps ...expectStep) (*State, *Session, *fakeSh
 	s := &state.sessions[0]
 	s.host.Address, s.host.Port, s.host.User = s.endpoint.Host, s.endpoint.Port, s.endpoint.User
 	b, _ := json.Marshal(expectPlan{Steps: steps})
-	s.host.loginSteps.Approval = expectApproval(s.host, string(b))
+	s.host.loginSteps.Approval = state.expectApproval(s.host, string(b))
 	s.dialedTarget, s.dialedStepApproval = s.endpoint, s.host.loginSteps.Approval
 	state.hosts = []Host{s.host}
 	if err := state.secrets.vault.Set(expectName(s.host), string(b)); err != nil {
@@ -43,6 +43,13 @@ func saveLoginHost(t *testing.T, state *State) Host {
 	return host
 }
 
+func enableLoginSteps(t *testing.T, state *State) Host {
+	t.Helper()
+	state.Click(hitExpectEnable)
+	typeInto(state, hitExpectField.At(0), "2")
+	return saveLoginHost(t, state)
+}
+
 func TestLoginExpectEditDuringDial(t *testing.T) {
 	for _, edit := range []string{"address", "port", "account", "plan", "label"} {
 		t.Run(edit, func(t *testing.T) {
@@ -50,9 +57,7 @@ func TestLoginExpectEditDuringDial(t *testing.T) {
 			var now time.Duration
 			state.options.Now = func() time.Duration { return now }
 			editProduction(t, state)
-			state.Click(hitExpectEnable)
-			typeInto(state, hitExpectField.At(0), "2")
-			h := saveLoginHost(t, state)
+			h := enableLoginSteps(t, state)
 			conn := connect(t, state, world)
 			state.openEditHostID(h.ID)
 			switch edit {
@@ -82,6 +87,98 @@ func TestLoginExpectEditDuringDial(t *testing.T) {
 			}
 			if shell.typed() != want {
 				t.Fatal("unexpected input on the original connection")
+			}
+		})
+	}
+}
+
+func TestLoginExpectInheritedAccount(t *testing.T) {
+	state, _ := otpState(t)
+	state.openCredentialDialog("")
+	state.credentialForm.name.Insert("shared")
+	state.credentialForm.user.Insert("alice")
+	state.credentialForm.password.Insert("fixture")
+	state.submitCredential()
+	editProduction(t, state)
+	state.editor.credential = state.credentials[0].ID
+	state.editor.user = text.Editor{}
+	h := enableLoginSteps(t, state)
+	if state.login(h) != "alice" {
+		t.Fatal("host did not inherit the credential's login")
+	}
+	state.openCredentialDialog(h.Credential)
+	state.credentialForm.user.Insert("2")
+	state.submitCredential()
+	if _, ok := state.readExpect(h, h.loginSteps.Approval); ok || state.login(h) == "alice" {
+		t.Fatal("old approval accepted after a change of login")
+	}
+	editProduction(t, state)
+	if d := state.editor.expect; d.enabled || !d.review || len(d.rows) != 1 {
+		t.Fatal("expected the original steps to be ready for review")
+	}
+	state.Click(hitExpectEnable)
+	h = saveLoginHost(t, state)
+	if _, ok := state.readExpect(h, h.loginSteps.Approval); !ok {
+		t.Fatal("could not approve the new login")
+	}
+}
+
+func TestLoginExpectEnabledDuringDial(t *testing.T) {
+	state, world := otpState(t)
+	conn := connect(t, state, world)
+	s, _ := state.sessionByIDPointer(state.activeSessionID)
+	s.workspaceCommand.Command = "pwd"
+	state.openEditHostID(s.host.ID)
+	enableLoginSteps(t, state)
+	conn.set(func(st *sshconn.Status) { st.Phase = sshconn.PhaseConnected })
+	state.Wake()
+	if s.term.expectGuard || s.term.expect != nil || s.term.login.workspace != "pwd" {
+		t.Fatal("enabling steps interrupted an ordinary connection")
+	}
+}
+
+func TestLoginExpectUnavailable(t *testing.T) {
+	for _, mode := range []string{"locked", "missing", "damaged"} {
+		t.Run(mode, func(t *testing.T) {
+			state, _ := otpState(t)
+			editProduction(t, state)
+			h := enableLoginSteps(t, state)
+			v := state.secrets.vault
+			switch mode {
+			case "locked":
+				v.DropKeyForTests()
+				state.options.Keystore.(*memKeys).unavailable = true
+			case "missing":
+				if err := v.Delete(expectName(h)); err != nil {
+					t.Fatal(err)
+				}
+			case "damaged":
+				if err := v.Set(expectName(h), "invalid"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			editProduction(t, state)
+			state.editor.port.Insert("2")
+			state.editor.loginCommand.Insert("pwd")
+			saved := saveLoginHost(t, state)
+			if saved.loginSteps.Draft != h.loginSteps.Approval || saved.loginSteps.Approval != "" || saved.LoginCommand != "pwd" {
+				t.Fatal("unreadable steps should pause without blocking edits")
+			}
+			editProduction(t, state)
+			if mode == "locked" {
+				state.options.Keystore.(*memKeys).unavailable = false
+				state.Click(hitExpectRetry)
+				if d := state.editor.expect; d.enabled || len(d.rows) != 1 {
+					t.Fatal("unlock should restore the draft without enabling it")
+				}
+				return
+			}
+			state.Click(hitExpectClear)
+			if saveLoginHost(t, state).loginSteps.key() != "" {
+				t.Fatal("could not clear the broken steps")
+			}
+			if _, found, err := v.Get(expectName(h)); found || err != nil {
+				t.Fatal("cleared steps still in vault", err)
 			}
 		})
 	}
@@ -298,9 +395,7 @@ func TestLoginExpectDeleteHost(t *testing.T) {
 func TestLoginExpectClearStaleApproval(t *testing.T) {
 	state, _ := otpState(t)
 	editProduction(t, state)
-	state.Click(hitExpectEnable)
-	typeInto(state, hitExpectField.At(0), "2")
-	h := saveLoginHost(t, state)
+	h := enableLoginSteps(t, state)
 	// Simulate a host saved with a stale approval by an earlier version.
 	state.hosts[state.hostIndex(h.ID)].User = "other"
 	editProduction(t, state)
