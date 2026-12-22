@@ -321,12 +321,14 @@ func TestLoginExpectTextNeedsMenu(t *testing.T) {
 	send("Welcome to SSHD", 0)
 	send("\r\n> ", 0)
 	send("\r\nSelect: ", 0)
+	send("\r\nPlease select: ", 0)
 	send("\r\n请选择多因子认证方式：\r\n[2] 手机令牌OTP", 0)
 	send("\r\n> ", 1)
 	send("\r\nCode: ", 2)
 	send("\r\n正在验证，请稍候...", 2)
 	send("\r\n> ", 2)
 	send("\r\nSelect: ", 2)
+	send("\r\nPlease select: ", 2)
 	send("\r\n资产列表\r\n[103] web-03\r\n> ", 3)
 	if s.term.expect != nil || !strings.HasSuffix(sh.typed(), "103\r") {
 		t.Fatal("asset selection did not complete")
@@ -339,6 +341,25 @@ func TestLoginExpectTextNeedsMenu(t *testing.T) {
 		advance(time.Second)
 		if s.term.expect != nil || strings.Count(sh.typed(), "\r") != 1 {
 			t.Fatalf("did not stop at %q", line)
+		}
+	}
+}
+
+func TestLoginExpectMenuFormats(t *testing.T) {
+	for _, tc := range []struct{ output, reply, want string }{
+		{"Please select: ", "2", "2\r"},
+		{"Please choose an option: ", "2", "2\r"},
+		{"A) Servers\r\n> ", "A", "A\r"},
+		{"b) Servers\r\n> ", "b", "b\r"},
+		{"A) Servers\r\n> ", "B", ""},
+		{"A) Servers\r\nrouter> ", "A", ""},
+		{"2 name\r\n> ", "2", ""},
+	} {
+		_, _, sh, advance := expectFixture(t, expectStep{Reply: tc.reply, DelayMS: 100})
+		sh.say(tc.output)
+		advance(time.Second)
+		if got := sh.typed(); got != tc.want {
+			t.Errorf("at %q got %q, want %q", tc.output, got, tc.want)
 		}
 	}
 }

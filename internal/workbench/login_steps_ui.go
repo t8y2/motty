@@ -28,9 +28,9 @@ func (state *State) expectText() expectLabels {
 		return expectLabels{
 			"自动操作堡垒机菜单", "SSH 连接后按顺序输入。例如，选择手机令牌 → 自动生成并发送验证码 → 选择资产。",
 			"连接信息或步骤已变更，自动操作已暂停。请核对步骤，勾选后保存以重新启用。",
-			"自动输入的内容（每步回车）", "菜单选项、资产编号或命令",
+			"自动输入的内容（每步回车）", "菜单选项、资产编号或菜单命令",
 			"添加编号或文本", "添加验证码步骤", "动态验证码（用 OTP 密钥生成）", "移除",
-			"堡垒机自动输入未获授权或保险库已锁定，请检查配置", "「自动操作堡垒机菜单」与「登录后命令」不能同时启用", "请填写要输入的菜单选项、资产编号或命令。", "请先在上方「动态验证码（OTP）」中填写 TOTP 密钥",
+			"堡垒机自动输入未获授权或保险库已锁定，请检查配置", "「自动操作堡垒机菜单」与「登录后命令」不能同时启用", "请填写要输入的菜单选项、资产编号或菜单命令。", "请先在上方「动态验证码（OTP）」中填写 TOTP 密钥",
 			"已停止堡垒机自动输入", "第 %d 步超时，已停止自动输入", "堡垒机自动输入已完成", "等待 %d/%d　·　手动接管", "等待新验证码 %d 秒　·　手动接管",
 			"发送前等待（毫秒）", "延迟请填 1 到 60000 之间的整数，单位为毫秒。", "%d 秒后发送 · 手动接管",
 		}
@@ -38,9 +38,9 @@ func (state *State) expectText() expectLabels {
 		return expectLabels{
 			"自動操作堡壘機選單", "SSH 連線後依序輸入。例如，選擇手機權杖 → 自動產生並傳送驗證碼 → 選擇資產。",
 			"連線資訊或步驟已變更，自動操作已暫停。請核對步驟，勾選後儲存以重新啟用。",
-			"自動輸入的內容（每步按 Enter）", "選單選項、資產編號或指令",
+			"自動輸入的內容（每步按 Enter）", "選單選項、資產編號或選單指令",
 			"新增編號或文字", "新增驗證碼步驟", "動態驗證碼（用 OTP 金鑰產生）", "移除",
-			"堡壘機自動輸入未授權或保險庫已鎖定", "「自動操作堡壘機選單」與「登入後命令」不能同時啟用", "請填寫要輸入的選單選項、資產編號或指令。", "請先在上方的動態驗證碼設定中填寫 TOTP 金鑰",
+			"堡壘機自動輸入未授權或保險庫已鎖定", "「自動操作堡壘機選單」與「登入後命令」不能同時啟用", "請填寫要輸入的選單選項、資產編號或選單指令。", "請先在上方的動態驗證碼設定中填寫 TOTP 金鑰",
 			"已停止堡壘機自動輸入", "第 %d 步逾時，已停止自動輸入", "堡壘機自動輸入已完成", "等待 %d/%d　·　手動接管", "等待新驗證碼 %d 秒　·　手動接管",
 			"傳送前等待（毫秒）", "延遲請填 1 到 60000 之間的整數，單位為毫秒。", "%d 秒後傳送 · 手動接管",
 		}
@@ -48,9 +48,9 @@ func (state *State) expectText() expectLabels {
 		return expectLabels{
 			"Automate bastion host menus", "After SSH connects, Motty can select a token, send a generated code and choose an asset.",
 			"Connection or steps changed. Review the steps, check the box and save to resume.",
-			"Input (Enter after each step)", "Menu choice, asset ID or command",
+			"Input (Enter after each step)", "Menu choice, asset ID or menu command",
 			"Add text or number", "Add TOTP step", "Auto-generated TOTP code", "Remove",
-			"Bastion menu automation unavailable. Check approval or unlock the vault.", "Bastion menu automation and a post-login command cannot both be enabled.", "Enter a menu choice, asset ID or command.", "Enter a TOTP secret under One-time code (OTP) above.",
+			"Bastion menu automation unavailable. Check approval or unlock the vault.", "Bastion menu automation and a post-login command cannot both be enabled.", "Enter a menu choice, asset ID or menu command.", "Enter a TOTP secret under One-time code (OTP) above.",
 			"Stopped bastion menu automation", "Step %d timed out. Automatic input stopped.", "Bastion menu inputs sent", "Waiting %d/%d · Take over", "Next code in %ds · Take over",
 			"Delay (ms)", "Enter a delay between 1 and 60000 milliseconds.", "Sending in %ds · Take over",
 		}

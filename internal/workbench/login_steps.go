@@ -231,8 +231,8 @@ var (
 	methodMenu = regexp.MustCompile(`(?i)认证方式|認證方式|验证方式|驗證方式|(?:authentication|verification|mfa) (?:method|option)`)
 	menuBusy   = regexp.MustCompile(`(?i)正在(?:验证|驗證|认证|認證|连接|連線)|请稍候|請稍候|\b(?:verifying|authenticating|connecting|please wait)\b`)
 	assetMenu  = regexp.MustCompile(`(?i)(?:资产|資產|主机|主機)(?:列表|清单|清單)|(?:选择|選擇)(?:目标|目標)?(?:资产|資產|主机|主機)|(?:asset|host|server) list|select (?:an? )?(?:asset|host|server)\b`)
-	menuOption = regexp.MustCompile(`^\s*(?:\[([^\]]+)\]|([0-9]+)[.)、])\s*[^\s>]`)
-	menuPrompt = regexp.MustCompile(`(?i)^(?:opt>|\[host\]>|(?:select|choose|choice|option)(?: (?:an? )?(?:option|asset|host|server))?\s*[:：>]|(?:请|請)?(?:选择|選擇|输入|輸入)(?:资产|資產|主机|主機|选项|選項|编号|編號|序号|序號)?\s*[:：>])$`)
+	menuOption = regexp.MustCompile(`^\s*(?:\[([^\]]+)\]|([0-9]+)[.)、]|([A-Za-z])\))\s*[^\s>]`)
+	menuPrompt = regexp.MustCompile(`(?i)^(?:opt>|\[host\]>|(?:(?:please\s+)?(?:select|choose)|choice|option)(?: (?:an? )?(?:option|asset|host|server))?\s*[:：>]|(?:请|請)?(?:选择|選擇|输入|輸入)(?:资产|資產|主机|主機|选项|選項|编号|編號|序号|序號)?\s*[:：>])$`)
 )
 
 func (e *expectRun) observeLine(line string) {
@@ -256,7 +256,7 @@ func (e *expectRun) observeLine(line string) {
 		}
 	}
 	e.menu.asset = e.menu.asset || assetMenu.MatchString(line)
-	if option != nil && strings.TrimSpace(cmp.Or(option[1], option[2])) == step.Reply {
+	if option != nil && strings.TrimSpace(cmp.Or(option[1:]...)) == step.Reply {
 		e.menu.listed = true
 	}
 }
