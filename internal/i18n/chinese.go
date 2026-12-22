@@ -642,6 +642,8 @@ var ChineseMessages = Messages{
 	SettingsTerminalFontClassic:               "经典等宽",
 	SettingsTerminalScrollback:                "回滚行数",
 	SettingsTerminalScrollbackDescription:     "新终端标签页保留的历史行数，1,000 至 100,000。",
+	ScrollbackUnlimited:                       "不限制回滚行数",
+	ScrollbackUnlimitedDescription:            "保留每个终端从连接到断开的全部输出；长会话会占用更多内存。",
 	SettingsWorkspaceMaxPanes:                 "每个工作区的终端数",
 	SettingsWorkspaceMaxPanesDescription:      "一个工作区标签页最多容纳的终端格数，2 至 32。启动、分屏、复制当前终端都以此为准。",
 	SettingsConnectionTimeout:                 "连接超时",

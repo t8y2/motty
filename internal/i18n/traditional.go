@@ -642,6 +642,8 @@ var TraditionalMessages = Messages{
 	SettingsTerminalFontClassic:               "經典等寬",
 	SettingsTerminalScrollback:                "回捲行數",
 	SettingsTerminalScrollbackDescription:     "新終端機分頁保留的歷史行數，1,000 至 100,000。",
+	ScrollbackUnlimited:                       "不限制回捲行數",
+	ScrollbackUnlimitedDescription:            "保留每個終端機從連線到中斷連線的全部輸出；長工作階段會佔用更多記憶體。",
 	SettingsWorkspaceMaxPanes:                 "每個工作區的終端機數",
 	SettingsWorkspaceMaxPanesDescription:      "一個工作區分頁最多容納的終端機格數，2 至 32。啟動、分割、複製目前終端機都以此為準。",
 	SettingsConnectionTimeout:                 "連線逾時",

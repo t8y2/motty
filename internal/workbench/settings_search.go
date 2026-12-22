@@ -556,6 +556,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.PaddingRow, "")
 	row(settingsTerminal, tools.GutterRow, "")
 	row(settingsTerminal, m.SettingsTerminalScrollback, m.SettingsTerminalScrollbackDescription)
+	row(settingsTerminal, m.ScrollbackUnlimited, m.ScrollbackUnlimitedDescription)
 	row(settingsTerminal, m.SettingsTerminalScrollbarSize, "")
 	row(settingsTerminal, tools.MenuWordWrap, tools.WordWrapDescription)
 	row(settingsTerminal, tools.TerminalBottomRows, "")

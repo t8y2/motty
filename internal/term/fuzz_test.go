@@ -34,7 +34,7 @@ func checkInvariants(t testing.TB, term *Terminal) {
 			checkLine(t, l, cols)
 		}
 	}
-	if term.histCount > term.histMax {
+	if term.histMax >= 0 && term.histCount > term.histMax {
 		t.Fatalf("history holds %d lines, max %d", term.histCount, term.histMax)
 	}
 	if term.histCount > 0 && term.histHead >= len(term.hist) {

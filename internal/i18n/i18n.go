@@ -512,6 +512,8 @@ type Messages struct {
 	SettingsTerminalFontClassic              string
 	SettingsTerminalScrollback               string
 	SettingsTerminalScrollbackDescription    string
+	ScrollbackUnlimited                      string
+	ScrollbackUnlimitedDescription           string
 	SettingsWorkspaceMaxPanes                string
 	SettingsWorkspaceMaxPanesDescription     string
 	SettingsConnectionTimeout                string

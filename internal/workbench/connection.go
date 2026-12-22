@@ -1280,7 +1280,7 @@ func (state *State) finishStartingConnection(session *Session, automatic bool) {
 	}
 	if session.term == nil {
 		geometry := state.layoutForSession(session.ID)
-		session.term = newTerminalWithScrollback(geometry.cols, geometry.rows, state.terminalScrollback)
+		session.term = newTerminalWithScrollback(geometry.cols, geometry.rows, state.effectiveTerminalScrollback())
 		session.term.setCommandBlocks(state.terminalCommandBlocks)
 		state.configureTerminal(session)
 	} else {

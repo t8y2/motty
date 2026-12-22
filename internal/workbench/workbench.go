@@ -271,6 +271,7 @@ var (
 	hitSettingsConnectionTimeout        = tree.ID(settingsHits, "connection-timeout")
 	hitSettingsX11ForgetAccess          = tree.ID(settingsHits, "x11-forget-devices")
 	hitSettingsScrollbackPlus           = tree.ID(settingsHits, "settings-scrollback-plus")
+	hitSettingsScrollbackUnlimited      = tree.ID(settingsHits, "settings-scrollback-unlimited")
 	hitSettingsOutputSaveTime           = tree.ID(settingsHits, "settings-output-save-time")
 	hitSettingsCursorToggle             = tree.ID(settingsHits, "settings-cursor-blink")
 	hitSettingsAppearanceFollowTerminal = tree.ID(settingsHits, "appearance-follow-terminal")
@@ -1021,17 +1022,18 @@ type State struct {
 	// An entry whose shell this computer stops detecting simply sits unseen:
 	// lists follow detection, so an uninstalled shell is gone either way, and
 	// one that returns comes back hidden until the eye opens it again.
-	hiddenShells       []string
-	editorMenu         editorSelect
-	terminalFontSize   float32
-	terminalFontFace   gfx.MonoFace
-	terminalLineHeight ui.SliderState
-	terminalScrollback int
-	scrollbackEdit     numberStepperEdit
-	workspacePanesEdit numberStepperEdit
-	workspaceMaxPanes  int
-	terminalFindPrefs  terminalFindPreferences
-	findSettingsUI     terminalFindSettingsUI
+	hiddenShells                []string
+	editorMenu                  editorSelect
+	terminalFontSize            float32
+	terminalFontFace            gfx.MonoFace
+	terminalLineHeight          ui.SliderState
+	terminalScrollback          int
+	terminalScrollbackUnlimited bool
+	scrollbackEdit              numberStepperEdit
+	workspacePanesEdit          numberStepperEdit
+	workspaceMaxPanes           int
+	terminalFindPrefs           terminalFindPreferences
+	findSettingsUI              terminalFindSettingsUI
 	// terminalFindHistory is the recent find queries offered by the bar's
 	// drop-down, most recent first; findHistoryOpen is that drop-down's state.
 	terminalFindHistory []string

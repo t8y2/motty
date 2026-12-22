@@ -642,6 +642,8 @@ var EnglishMessages = Messages{
 	SettingsTerminalFontClassic:               "Classic Mono",
 	SettingsTerminalScrollback:                "Scrollback lines",
 	SettingsTerminalScrollbackDescription:     "History lines kept for new terminal tabs, from 1,000 to 100,000.",
+	ScrollbackUnlimited:                       "Unlimited scrollback",
+	ScrollbackUnlimitedDescription:            "Keep all output from connection to disconnect; long sessions use more memory.",
 	SettingsWorkspaceMaxPanes:                 "Terminals per workspace",
 	SettingsWorkspaceMaxPanesDescription:      "The most panes one workspace tab may hold, from 2 to 32. Opening, splitting and duplicating all stop there.",
 	SettingsConnectionTimeout:                 "Connection timeout",

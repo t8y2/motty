@@ -68,6 +68,10 @@ type predictedInput interface {
 // scrollbackLines is how much history each terminal keeps above its screen.
 const scrollbackLines = 5000
 
+// terminalScrollbackUnlimited is the setting value for a terminal that keeps
+// every main-screen history line until it is closed.
+const terminalScrollbackUnlimited = term.UnlimitedScrollback
+
 // announcement tracks local terminal messages so each is written once however
 // often the connection reports its status.
 type announcement uint8

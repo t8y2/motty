@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -562,6 +563,59 @@ func TestSettingsApplyScrollbackToExistingTerminalsAndReliabilityToNewConnection
 	config := world.configs[len(world.configs)-1]
 	if config.DialTimeout != 30*time.Second || config.KeepAlive.Interval != 60*time.Second || config.KeepAlive.CountMax == nil || *config.KeepAlive.CountMax != 3 {
 		t.Fatalf("connection reliability config = %+v", config)
+	}
+	if opened := state.sessions[len(state.sessions)-1]; opened.term.screen.ScrollbackLimit() != 100000 {
+		t.Fatalf("new terminal scrollback max = %d, want 100000", opened.term.screen.ScrollbackLimit())
+	}
+}
+
+func TestUnlimitedScrollbackAppliesToOpenAndNewTerminalsAndPersists(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	terminal := newTerminalWithScrollback(20, 2, 40)
+	for index := 0; index < 600; index++ {
+		terminal.screen.Write([]byte(fmt.Sprintf("line-%04d\r\n", index)))
+	}
+	if got := terminal.screen.Scrollback(); got != 40 {
+		t.Fatalf("bounded scrollback = %d, want 40", got)
+	}
+	state.sessions = append(state.sessions, Session{ID: 1, term: terminal})
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	state.selectSettingsTab(settingsTabTerminalDisplay)
+	state.Click(hitSettingsScrollbackUnlimited)
+	if !state.terminalScrollbackUnlimited || terminal.screen.ScrollbackLimit() != terminalScrollbackUnlimited {
+		t.Fatalf("unlimited setting not applied: setting=%v limit=%d", state.terminalScrollbackUnlimited, terminal.screen.ScrollbackLimit())
+	}
+	count := state.terminalScrollback
+	state.Click(hitSettingsScrollbackPlus)
+	if state.terminalScrollback != count {
+		t.Fatalf("stepper changed the stored count while unlimited: %d, want %d", state.terminalScrollback, count)
+	}
+	for index := 600; index < 700; index++ {
+		terminal.screen.Write([]byte(fmt.Sprintf("line-%04d\r\n", index)))
+	}
+	if got := terminal.screen.Scrollback(); got != 140 {
+		t.Fatalf("unlimited scrollback = %d, want 140", got)
+	}
+	if matches, _ := terminal.screen.Search(nil, "line-0699", 1); len(matches) != 1 {
+		t.Fatalf("newest line missing from unlimited history: %+v", matches)
+	}
+	state.activeSection = sectionHosts
+	openHost(state)
+	if opened := state.sessions[len(state.sessions)-1]; opened.term.screen.ScrollbackLimit() != terminalScrollbackUnlimited {
+		t.Fatalf("new terminal scrollback max = %d, want unlimited", opened.term.screen.ScrollbackLimit())
+	}
+	state.save()
+	reopened := newTestState(t, options)
+	if !reopened.terminalScrollbackUnlimited || reopened.terminalScrollback != count || reopened.effectiveTerminalScrollback() != terminalScrollbackUnlimited {
+		t.Fatalf("restored scrollback = %d unlimited=%v effective=%d", reopened.terminalScrollback, reopened.terminalScrollbackUnlimited, reopened.effectiveTerminalScrollback())
+	}
+	resetTerminal := newTerminalWithScrollback(20, 2, terminalScrollbackUnlimited)
+	reopened.sessions = append(reopened.sessions, Session{ID: 1, term: resetTerminal})
+	reopened.restoreSettingsDefaults(settingsTerminal, settingsTabTerminalDisplay)
+	if reopened.terminalScrollbackUnlimited || resetTerminal.screen.ScrollbackLimit() != count {
+		t.Fatalf("defaults did not restore bounded scrollback: unlimited=%v limit=%d", reopened.terminalScrollbackUnlimited, resetTerminal.screen.ScrollbackLimit())
 	}
 }
 
