@@ -53,17 +53,24 @@ func (state *State) duplicateTab(workspace layoutcore.WorkspaceID) bool {
 }
 
 // copyLender is the tab whose transport a terminal copy of session borrows. A
-// tab the multiplexer panel opened borrows from the tab it was opened on: its
-// own shared transport was never dialed as the host's, so it records no SSH
-// policy a copy could be matched against. While that tab is gone the copy
-// borrows from the tab itself, which then cannot lend.
+// tab the multiplexer panel opened on another tab's connection records no SSH
+// policy a copy could be matched against, so the copy goes back through the
+// tabs it was opened from to the first that dialed: the tab itself once it has
+// dialed on its own. While a tab on the way is gone the copy borrows from the
+// last one reached, which then cannot lend.
 func (state *State) copyLender(session *Session) *Session {
-	if session.commandSeesHostFiles && session.muxSource != 0 {
-		if source, ok := state.sessionByIDPointer(session.muxSource); ok {
-			return source
+	lender := session
+	for range len(state.sessions) { // a cycle cannot loop forever
+		if lender.dialedPolicy || !lender.commandSeesHostFiles || lender.muxSource == 0 {
+			break
 		}
+		source, ok := state.sessionByIDPointer(lender.muxSource)
+		if !ok {
+			break
+		}
+		lender = source
 	}
-	return session
+	return lender
 }
 
 // copySessionToTab puts either copy next to its source. Only a terminal copy

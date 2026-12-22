@@ -1069,6 +1069,7 @@ func (state *State) startBorrowedShell(session *Session) {
 // to dial, so shareFrom can match a standalone SFTP window or monitor source
 // against a live terminal transport dialed under the same policy.
 func (session *Session) freezeDialedSSHPolicy(host Host) {
+	session.dialedPolicy = true
 	session.dialedHostAuth = host.Auth
 	session.dialedHostIdentity = host.Identity
 	session.dialedHostCredential = host.Credential

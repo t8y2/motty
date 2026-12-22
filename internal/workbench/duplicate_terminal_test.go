@@ -146,6 +146,42 @@ func TestDuplicateTerminalOfAMultiplexerTab(t *testing.T) {
 	}
 }
 
+// TestDuplicateTerminalOfANestedMultiplexerTab copies a tab the panel opened
+// from another panel tab over the first tab's connection, and a panel tab that
+// has dialed on its own over its own.
+func TestDuplicateTerminalOfANestedMultiplexerTab(t *testing.T) {
+	world, options := newSharingWorld(t)
+	state := newTestState(t, options)
+	world.connectFirst(t, state)
+	source, ok := state.tabSessionForWorkspace(state.deck.ActiveWorkspace())
+	if !ok {
+		t.Fatal("missing source")
+	}
+	sourceID := source.ID
+	state.openMuxTab(source, muxsession.Tmux, "outer", false)
+	outer, _ := state.tabSessionForWorkspace(state.deck.ActiveWorkspace())
+	outerID := outer.ID
+	state.openMuxTab(outer, muxsession.Zellij, "", false)
+	inner, ok := state.tabSessionForWorkspace(state.deck.ActiveWorkspace())
+	if !ok || inner.ID == outerID || inner.muxSource != outerID {
+		t.Fatalf("the panel did not open the nested tab: status=%q", state.status)
+	}
+	if lender := state.copyLender(inner); lender.ID != sourceID {
+		t.Fatalf("the nested tab's copy borrows from %d, want the tab that dialed (%d)", lender.ID, sourceID)
+	}
+	shares := len(world.shared)
+	state.duplicateTerminalSession(inner)
+	if len(state.workspaceTabs) != 4 || len(world.conns) != 1 || len(world.shared) != shares+1 {
+		t.Fatalf("the nested tab's copy: status=%q tabs=%d dials=%d shares=%d", state.status, len(state.workspaceTabs), len(world.conns), len(world.shared))
+	}
+	// Once the outer tab has dialed on its own, its copies borrow from it.
+	outer, _ = state.sessionByIDPointer(outerID)
+	outer.freezeDialedSSHPolicy(outer.host)
+	if lender := state.copyLender(outer); lender.ID != outerID {
+		t.Fatalf("a panel tab that dialed lends through %d, want itself", lender.ID)
+	}
+}
+
 // TestDuplicateTerminalReconnectAndSplit checks that copies and splits retain distinct policies.
 func TestDuplicateTerminalReconnectAndSplit(t *testing.T) {
 	world, options := newSharingWorld(t)

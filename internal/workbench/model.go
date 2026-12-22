@@ -441,6 +441,9 @@ type Session struct {
 	// sshOptions it is frozen at the dial: a transport authenticated one way is
 	// not lent to a host that would authenticate another (see shareFrom).
 	authentication sshconn.Authentication
+	// dialedPolicy says the fields below were frozen at a dial of this tab's
+	// own: a tab the multiplexer panel opened on another's connection has none.
+	dialedPolicy bool
 	// These are the host-owned authentication settings at the time of the dial.
 	// Keep them separate from authentication: the resolved policy also contains
 	// the global key library, which may change without editing this host.
