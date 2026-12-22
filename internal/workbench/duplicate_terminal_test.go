@@ -82,7 +82,6 @@ func TestDuplicateTerminalUnsupportedSessions(t *testing.T) {
 		{name: "mosh", terminal: terminalMosh, want: state.messages.ConnDuplicateBootUnsupported},
 		{name: "et with sharing", terminal: terminalET, share: true, want: state.messages.ConnDuplicateBootUnsupported},
 		{name: "container", command: "docker exec -it app sh", share: true, want: state.messages.ConnDuplicateCommandUnsupported},
-		{name: "mux", muxName: "work", muxKind: muxsession.Zellij, share: true, want: state.messages.ConnDuplicateCommandUnsupported},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			session.host = host
@@ -99,6 +98,40 @@ func TestDuplicateTerminalUnsupportedSessions(t *testing.T) {
 	session.host.Protocol, session.host.Address = protocolWSL, ""
 	if !hasTerminalSource(session) || state.focusedShortcutTerminal(gfx.ID{}) != session {
 		t.Fatal("default WSL was not recognized as a terminal")
+	}
+}
+
+// TestDuplicateTerminalOfAMultiplexerTab copies a tab the multiplexer panel
+// opened as a plain shell on its host, over the same connection.
+func TestDuplicateTerminalOfAMultiplexerTab(t *testing.T) {
+	for _, kind := range []muxsession.Kind{muxsession.Tmux, muxsession.Zellij} {
+		t.Run(fmt.Sprint(kind), func(t *testing.T) {
+			world, options := newSharingWorld(t)
+			state := newTestState(t, options)
+			world.connectFirst(t, state)
+			source := state.deck.ActiveWorkspace()
+			session, ok := state.tabSessionForWorkspace(source)
+			if !ok {
+				t.Fatal("missing source")
+			}
+			session.containerCommand = kind.AttachCommand("work")
+			session.muxName, session.muxKind, session.muxSource = "work", kind, session.ID
+			session.commandSeesHostFiles = true
+			state.duplicateTerminalSession(session)
+			copied, ok := state.tabSessionForWorkspace(state.deck.ActiveWorkspace())
+			if !ok || copied == session || len(state.workspaceTabs) != 2 {
+				t.Fatalf("no copy: status=%q tabs=%d", state.status, len(state.workspaceTabs))
+			}
+			if len(world.conns) != 1 || len(world.shared) != 1 {
+				t.Fatalf("the copy did not share the tab's connection: dials=%d shares=%d", len(world.conns), len(world.shared))
+			}
+			if copied.containerCommand != "" || copied.muxName != "" || copied.muxSource != 0 || copied.commandSeesHostFiles {
+				t.Fatalf("the copy is not a plain shell: command=%q mux=%q source=%d", copied.containerCommand, copied.muxName, copied.muxSource)
+			}
+			if state.workspaceTabs[0].ID != source {
+				t.Fatal("the copy did not land after its source")
+			}
+		})
 	}
 }
 

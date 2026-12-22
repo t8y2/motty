@@ -5,7 +5,6 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"golang.org/x/crypto/ssh"
-	"motty/internal/muxsession"
 	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
 )
@@ -33,7 +32,10 @@ func (state *State) duplicateTerminalSession(session *Session) gfx.EventResult {
 	m := state.messages
 	var reason string
 	switch {
-	case session.containerCommand != "" || session.muxName != "" || session.muxSource != 0 || session.muxKind != muxsession.Tmux:
+	// A multiplexer tab runs on the host itself: its copy is a plain shell
+	// there, on the same connection, as a split of it is. A command or
+	// container tab has no such shell to copy.
+	case session.containerCommand != "" && session.muxName == "":
 		reason = m.ConnDuplicateCommandUnsupported
 	case session.host.bootTerminal() && !session.isLocal():
 		reason = m.ConnDuplicateBootUnsupported
