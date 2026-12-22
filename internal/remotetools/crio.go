@@ -9,18 +9,42 @@ import (
 	"time"
 )
 
-// crioEngineMarkerPrefix is printed by the Unix engine chain instead of
-// running crictl with Docker arguments. The system runner sees it and hands
-// the command to this adapter, which speaks CRI JSON with crictl.
-const crioEngineMarkerPrefix = "motty-crio-engine "
+// criEngineMarkerPrefix carries the crictl program between the Unix engine
+// chain and this adapter, which speaks CRI JSON instead of Docker templates.
+// The probe answers with the program and the CRI runtime kind; a command run
+// before ResolveEngine carries only the program.
+const criEngineMarkerPrefix = "motty-cri-engine "
 
-func crioEngineMarker(output []byte) (string, bool) {
+func criEngineMarker(output []byte) (program, kind string, ok bool) {
 	line, _, _ := strings.Cut(string(output), "\n")
-	program, ok := strings.CutPrefix(strings.TrimSpace(line), crioEngineMarkerPrefix)
+	rest, ok := strings.CutPrefix(strings.TrimSpace(line), criEngineMarkerPrefix)
+	if !ok {
+		return "", "", false
+	}
+	fields := strings.Fields(rest)
+	switch len(fields) {
+	case 0:
+		return "", "", false
+	case 1:
+		return fields[0], "", true
+	default:
+		return fields[0], fields[1], true
+	}
+}
+
+// k8sEngineMarkerPrefix marks a nerdctl chosen on a Kubernetes node during the
+// probe, so the resolved runner targets the k8s.io namespace.
+const k8sEngineMarkerPrefix = "motty-k8s-engine "
+
+func k8sEngineMarker(output []byte) (string, bool) {
+	line, _, _ := strings.Cut(string(output), "\n")
+	program, ok := strings.CutPrefix(strings.TrimSpace(line), k8sEngineMarkerPrefix)
 	if !ok {
 		return "", false
 	}
-	program = strings.TrimSpace(program)
+	if strings.ContainsAny(program, " \t") {
+		return "", false
+	}
 	return program, program != ""
 }
 
@@ -29,14 +53,14 @@ func crioEngineMarker(output []byte) (string, bool) {
 // second.
 var crioStatsSampleDelay = time.Second
 
-// runCRIOCommand translates one of the package's fixed Docker command lines
+// runCRICommand translates one of the package's fixed Docker command lines
 // into crictl commands and prints the Docker-compatible output its caller
-// parses. CRI-O has no Docker CLI, and its CRI API has a smaller surface:
-// operations without a CRI counterpart return ErrEngineUnsupported instead of
-// pretending to succeed.
-func runCRIOCommand(ctx context.Context, raw Runner, system, program, args string, limit int) ([]byte, error) {
+// parses. containerd and CRI-O have no Docker CLI, and the CRI API has a
+// smaller surface: operations without a CRI counterpart return
+// ErrEngineUnsupported instead of pretending to succeed.
+func runCRICommand(ctx context.Context, raw Runner, system, program, args string, limit int) ([]byte, error) {
 	if system == "windows" {
-		return []byte("CRI-O is only available on Linux"), ErrEngineUnsupported
+		return []byte("CRI is only available on Linux"), ErrEngineUnsupported
 	}
 	args = strings.TrimSpace(args)
 	if strings.HasSuffix(args, "2>&1") {
@@ -116,11 +140,11 @@ func (c *crioClient) dispatch(tokens []string) ([]byte, error) {
 	case "pull", "logs", "version":
 		return c.crictl(strings.Join(tokens, " "), c.limit)
 	case "pause", "unpause", "rename":
-		return crioUnsupported("CRI-O cannot " + tokens[0] + " a container")
+		return crioUnsupported("CRI cannot " + tokens[0] + " a container")
 	case "network", "volume", "compose", "system", "builder", "container", "tag", "history", "save":
-		return crioUnsupported("CRI-O does not support " + tokens[0])
+		return crioUnsupported("CRI does not support " + tokens[0])
 	default:
-		return crioUnsupported("CRI-O does not support " + tokens[0])
+		return crioUnsupported("CRI does not support " + tokens[0])
 	}
 }
 
@@ -296,12 +320,12 @@ func crioContainerState(raw json.RawMessage) string {
 }
 
 type crioContainerSummary struct {
-	ID        string `json:"id"`
-	Metadata  struct {
+	ID       string `json:"id"`
+	Metadata struct {
 		Name    string `json:"name"`
 		Attempt uint32 `json:"attempt"`
 	} `json:"metadata"`
-	Image    struct {
+	Image struct {
 		Image string `json:"image"`
 	} `json:"image"`
 	ImageRef  string            `json:"imageRef"`
@@ -523,8 +547,8 @@ type crioRuntimeSpec struct {
 
 type crioInspectDoc struct {
 	Status struct {
-		ID        string `json:"id"`
-		Metadata  struct {
+		ID       string `json:"id"`
+		Metadata struct {
 			Name string `json:"name"`
 		} `json:"metadata"`
 		State     json.RawMessage `json:"state"`
@@ -611,9 +635,9 @@ func (c *crioClient) dockerInspect(args []string) ([]byte, error) {
 	}
 	switch {
 	case strings.Contains(format, "motty-vol:"):
-		return crioUnsupported("CRI-O does not support volumes")
+		return crioUnsupported("CRI does not support volumes")
 	case strings.Contains(format, ".NetworkSettings.Networks"):
-		return crioUnsupported("CRI-O does not support container networks")
+		return crioUnsupported("CRI does not support container networks")
 	case strings.Contains(format, "{{.Id}}"):
 		var out strings.Builder
 		for _, id := range ids {
@@ -664,7 +688,7 @@ func (c *crioClient) dockerInspect(args []string) ([]byte, error) {
 		}
 		return encoded, nil
 	default:
-		return crioUnsupported("CRI-O does not support this inspect format")
+		return crioUnsupported("CRI does not support this inspect format")
 	}
 }
 
@@ -748,7 +772,7 @@ func (c *crioClient) dockerExec(args []string) ([]byte, error) {
 		case strings.HasPrefix(arg, "-"):
 			// Other Docker exec options have no CRI equivalent; ignoring one
 			// would silently change the command, so refuse it.
-			return crioUnsupported("CRI-O does not support docker exec " + arg)
+			return crioUnsupported("CRI does not support docker exec " + arg)
 		default:
 			id = arg
 			command = args[i+1:]
@@ -929,10 +953,10 @@ func crioFormatBytes(bytes uint64) string {
 }
 
 type crioImage struct {
-	ID        string   `json:"id"`
-	RepoTags  []string `json:"repoTags"`
+	ID          string   `json:"id"`
+	RepoTags    []string `json:"repoTags"`
 	RepoDigests []string `json:"repoDigests"`
-	Size      crioUint `json:"size"`
+	Size        crioUint `json:"size"`
 }
 
 type crioImageList struct {

@@ -41,7 +41,7 @@ type remoteDiskUsageDialog struct {
 }
 
 func (state *State) openRemoteDiskUsage() {
-	if state.remoteCRIO() {
+	if state.remoteCRI() {
 		return
 	}
 	state.closeRemoteDiskUsage()
@@ -679,7 +679,7 @@ func isZeroLayerSize(size string) bool {
 }
 
 func (state *State) openRemoteImageHistory() {
-	if state.remoteCRIO() {
+	if state.remoteCRI() {
 		return
 	}
 	m := state.messages.Tools

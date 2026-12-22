@@ -22,6 +22,10 @@ var hitConnLegacyTLS = tree.ID(connHits, "conn-legacy-tls")
 // RDP Security for a host whose server offers nothing else, and dials again.
 var hitConnStandardSecurity = tree.ID(connHits, "conn-standard-security")
 
+// hitConnCompatibleAlgorithms is the failure page's action that switches the
+// host whose negotiation failed to the compatibility algorithms and dials again.
+var hitConnCompatibleAlgorithms = tree.ID(connHits, "conn-compatible-algorithms")
+
 // A connection goes through four stages. The page shown while it is made keeps
 // one row for each, so the user always sees where it is, what it is waiting
 // for, and, when it fails, which stage that was.
@@ -124,6 +128,68 @@ func (state *State) offersStandardSecurityRetry(session *Session) bool {
 		errors.Is(session.err, rdp.ErrStandardSecurityOnly)
 }
 
+// compatibleRetryHost is where in state.hosts the host that failed to
+// negotiate and that the compatibility algorithms can reach sits. It is the
+// host itself, or the jump host that failed on the way to it. ok is false when
+// the failure is not a negotiation mismatch the compatibility offer resolves,
+// or when that host already uses its own algorithm choice: default is the only
+// mode the retry may widen, so a customized list is not silently replaced.
+func (state *State) compatibleRetryHost(session *Session) (index int, ok bool) {
+	if !session.failed() || !session.host.isSSH() || !sshconn.CompatibleWouldAgree(session.err) {
+		return -1, false
+	}
+	if session.role == sshconn.EndpointProxyJump {
+		chain, valid := state.hostCatalog.proxyChainFor(session.host)
+		if !valid {
+			return -1, false
+		}
+		for _, jump := range chain {
+			if jump.Address != session.endpoint.Host || jump.Port != session.endpoint.Port {
+				continue
+			}
+			if jump.algoMode() != algoDefault {
+				return -1, false
+			}
+			index = state.hostIndex(jump.ID)
+			return index, index >= 0
+		}
+		return -1, false
+	}
+	if session.host.algoMode() != algoDefault {
+		return -1, false
+	}
+	return state.hostIndex(session.HostID), true
+}
+
+// retryWithCompatibleAlgorithms allows the compatibility algorithm offer for
+// the host that failed to negotiate and dials it again. The choice is saved
+// with that host, so a later connection does not have to fail before it is
+// offered.
+func (state *State) retryWithCompatibleAlgorithms(session *Session) {
+	index, ok := state.compatibleRetryHost(session)
+	if !ok {
+		return
+	}
+	if index >= 0 {
+		previous, updated := state.hosts[index], state.hosts[index]
+		updated.Algo = &hostAlgo{mode: algoCompatible}
+		state.replaceHost(index, previous, updated)
+		state.save()
+		state.hostDataChanged()
+	} else {
+		session.host.Algo = &hostAlgo{mode: algoCompatible}
+	}
+	state.reconnect(session)
+}
+
+// offersCompatibleAlgorithmsRetry reports whether a failed SSH connection is
+// one the compatibility algorithms may reach and the host has not already
+// chosen them.
+func (state *State) offersCompatibleAlgorithmsRetry(session *Session) bool {
+	_, ok := state.compatibleRetryHost(session)
+	return ok
+}
+
 // stepOf is how row stage looks for a session.
 func (session *Session) stepOf(stage int) stepState {
 	failedAt := session.stage
@@ -155,6 +221,11 @@ func (state *State) showsProgress(session *Session) bool {
 	if t == nil || session.showLog || t.live {
 		return t != nil && !session.showLog && session.reconnectPending
 	}
+	// A shared connection still has to open a shell, but once it does the
+	// terminal can take input without waiting for the shell's first output.
+	if session.shared && t.shell != nil && session.quietOK() {
+		return false
+	}
 	if session.isLocal() && session.quietOK() {
 		return false // a shell on this machine starts at once: there is nothing to show progress of
 	}
@@ -164,7 +235,7 @@ func (state *State) showsProgress(session *Session) bool {
 	return t.shell == nil || state.now()-t.shellOpened < shellGrace
 }
 
-// quietOK reports whether a session in a split may stay on its terminal. A
+// quietOK reports whether a session may stay on its terminal. A
 // connection that is waiting for the user (a host key, a password, a passphrase)
 // or that failed needs its page to say so.
 func (session *Session) quietOK() bool {
@@ -310,6 +381,14 @@ func (state *State) failureLine(session *Session) string {
 		return m.ConnAuthFailed
 	case errors.Is(err, rdp.ErrStandardSecurityOnly) && !session.host.TLSOnly:
 		return m.ConnStandardSecurityOnly
+	case errors.Is(err, rdp.ErrSessionEnded):
+		return m.ConnSessionEnded
+	}
+	if summary, hint := state.algorithmFailure(err, session.role, session.endpoint); summary != "" {
+		if hint != "" {
+			return summary + " " + hint
+		}
+		return summary
 	}
 	// The page and the desktop overlay both say what ended; this is only why,
 	// so it is the error as the system reported it, with no second "failed".
@@ -701,6 +780,9 @@ func (state *State) declareConnectionBody(session *Session, frame gfx.Rect) {
 								} else if state.offersLegacyTLSRetry(session) {
 									addButton(hitConnLegacyTLS, m.ConnLegacyTLS, components.ButtonPrimary)
 									addButton(hitConnRetry, m.ConnRetry, components.ButtonDefault)
+								} else if state.offersCompatibleAlgorithmsRetry(session) {
+									addButton(hitConnCompatibleAlgorithms, m.ConnCompatibleAlgorithms, components.ButtonPrimary)
+									addButton(hitConnRetry, m.ConnRetry, components.ButtonDefault)
 								} else {
 									addButton(hitConnRetry, m.ConnRetry, components.ButtonPrimary)
 								}
@@ -1040,6 +1122,10 @@ func (state *State) clickConnection(id gfx.ID) {
 	case hitConnStandardSecurity:
 		if state.canReconnect(session) {
 			state.retryWithStandardSecurity(session)
+		}
+	case hitConnCompatibleAlgorithms:
+		if state.canReconnect(session) {
+			state.retryWithCompatibleAlgorithms(session)
 		}
 	case hitConnForget:
 		state.forgetServerIdentity(session)

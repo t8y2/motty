@@ -869,3 +869,150 @@ func TestToolsListAlwaysSendsAnObjectSchema(t *testing.T) {
 		}
 	}
 }
+
+func TestListenOnPermitsNonLoopbackOnlyWhenEnabled(t *testing.T) {
+	if ln, err := ListenOn("0.0.0.0:0", false); err == nil {
+		ln.Close()
+		t.Fatal("ListenOn(0.0.0.0:0, false) succeeded")
+	}
+	for _, bad := range []string{"example.com:0", ":0", "nonsense"} {
+		if ln, err := ListenOn(bad, true); err == nil {
+			ln.Close()
+			t.Errorf("ListenOn(%q, true) unexpectedly succeeded", bad)
+		}
+	}
+	ln, err := ListenOn("0.0.0.0:0", true)
+	if err != nil {
+		t.Fatalf("ListenOn(0.0.0.0:0, true): %v", err)
+	}
+	defer ln.Close()
+	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok || !tcpAddr.IP.IsUnspecified() || tcpAddr.Port == 0 {
+		t.Fatalf("unexpected listen addr: %v", ln.Addr())
+	}
+}
+
+func TestAllowRemoteHostOriginAndTokenChecks(t *testing.T) {
+	s, err := New(Config{
+		Token:       testToken,
+		Gate:        func() gate.Gate { return okGate(&fakeBackend{}) },
+		AllowRemote: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := s.Handler()
+	send := func(host, origin, token, remoteAddr string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1"+Path, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		req.Host = host
+		req.RemoteAddr = remoteAddr
+		req.Header.Set("Content-Type", "application/json")
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Valid non-loopback Host headers are accepted.
+	for _, host := range []string{"192.168.1.10:17890", "motty.lan:17890", "[fe80::1]:17890"} {
+		rec := send(host, "", testToken, "192.168.1.50:43210")
+		if rec.Code != http.StatusOK {
+			t.Errorf("host %q: got %d want 200 (%s)", host, rec.Code, rec.Body.String())
+		}
+		if rec.Header().Get("Access-Control-Allow-Origin") != "" {
+			t.Errorf("host %q: unexpected CORS header", host)
+		}
+	}
+
+	// Empty or invalid Host headers are still rejected.
+	for _, host := range []string{"", "bad host:17890", "evil\r\n:80", "a/b:80"} {
+		if rec := send(host, "", testToken, "192.168.1.50:43210"); rec.Code != http.StatusForbidden {
+			t.Errorf("bad host %q: got %d want 403", host, rec.Code)
+		}
+	}
+
+	// Non-loopback Origin is still refused with 403 and no CORS headers.
+	for _, origin := range []string{"http://evil.example", "http://192.168.1.10:17890", "null"} {
+		rec := send("192.168.1.10:17890", origin, testToken, "192.168.1.50:43210")
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("origin %q: got %d want 403", origin, rec.Code)
+		}
+		if rec.Header().Get("Access-Control-Allow-Origin") != "" {
+			t.Errorf("origin %q: unexpected CORS header", origin)
+		}
+	}
+
+	// Invalid bearer token returns 401.
+	if rec := send("192.168.1.10:17890", "", strings.Repeat("z", 32), "192.168.1.50:43210"); rec.Code != http.StatusUnauthorized {
+		t.Errorf("invalid token: got %d want 401", rec.Code)
+	}
+}
+
+func TestMasterLoopbackOnlyAllowsLocalMasterAndRemoteNamedClient(t *testing.T) {
+	namedToken := "remote." + GenerateToken()
+	namedServer, err := New(Config{
+		Token: namedToken,
+		Gate:  func() gate.Gate { return okGate(&fakeBackend{}) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(Config{
+		Token:              testToken,
+		Gate:               func() gate.Gate { return okGate(&fakeBackend{}) },
+		AllowRemote:        true,
+		MasterLoopbackOnly: true,
+		ClientServer: func(tok string) *Server {
+			if tok == namedToken {
+				return namedServer
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := s.Handler()
+	send := func(token, remoteAddr string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "http://192.168.1.10:17890"+Path, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		req.Host = "192.168.1.10:17890"
+		req.RemoteAddr = remoteAddr
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Loopback master token remains allowed.
+	for _, remote := range []string{"127.0.0.1:51234", "[::1]:51234"} {
+		if rec := send(testToken, remote); rec.Code != http.StatusOK {
+			t.Errorf("loopback master %q: got %d want 200 (%s)", remote, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Non-loopback master token is rejected with 403 and guidance.
+	rec := send(testToken, "192.168.1.50:51234")
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("remote master: got %d want 403 (%s)", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "--http-client") || !strings.Contains(body, "--all-hosts") {
+		t.Fatalf("remote master error lacks guidance: %q", body)
+	}
+
+	// Non-loopback named client token is allowed.
+	if rec := send(namedToken, "192.168.1.50:51234"); rec.Code != http.StatusOK {
+		t.Fatalf("remote named client: got %d want 200 (%s)", rec.Code, rec.Body.String())
+	}
+
+	// Non-loopback unknown token still gets 401.
+	if rec := send("remote."+strings.Repeat("x", 32), "192.168.1.50:51234"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("remote unknown token: got %d want 401", rec.Code)
+	}
+}

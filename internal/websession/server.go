@@ -514,7 +514,15 @@ func (session *serverSession) dispatch(op string, raw json.RawMessage) (any, fun
 		if err := json.Unmarshal(raw, &args); err != nil {
 			return nil, nil, err
 		}
-		output, err := session.conn.RunCommand(session.ctx, args.Command, args.Limit)
+		var (
+			output []byte
+			err    error
+		)
+		if args.Password != "" {
+			output, err = session.conn.RunSudoCommand(session.ctx, args.Command, args.Password, args.Limit)
+		} else {
+			output, err = session.conn.RunCommand(session.ctx, args.Command, args.Limit)
+		}
 		return RunCommandResult{Output: output}, nil, err
 	case "exec":
 		var args ExecArgs

@@ -39,16 +39,17 @@ func (access *agentAccess) writes() bool { return access.mode == gate.ModeAllowA
 
 // offers is what decides the catalog the access offers.
 func (access *agentAccess) offers(options AgentOptions) tools.HeadlessOptions {
+	scoped := len(options.HostSelectors) > 0 || (options.httpClient != "" && options.httpClient != desktopHTTPClient)
 	return tools.HeadlessOptions{
 		Commands:   access.mode != gate.ModeObserve,
 		WriteFiles: access.writes(),
 		LocalFiles: len(access.roots) > 0,
 		Sudo:       access.writes() && (options.AllowSudo || options.SudoNoPassword),
 		Shell:      access.writes() && options.AllowShell,
-		Notes:      len(options.HostSelectors) == 0,
+		Notes:      !scoped,
 		NoteWrites: access.writes(),
-		Hosts:      access.writes() && len(options.HostSelectors) == 0,
-		Forwards:   access.writes() && len(options.HostSelectors) == 0,
+		Hosts:      access.writes() && !scoped,
+		Forwards:   access.writes() && !scoped,
 	}
 }
 
@@ -61,8 +62,8 @@ func (options AgentOptions) validateAccess() error {
 	if options.AllowSudo && options.SudoNoPassword {
 		return errors.New("choose only one of --allow-sudo and --sudo-nopasswd")
 	}
-	if (options.AllowSudo || options.SudoNoPassword) && len(options.HostSelectors) == 0 {
-		return errors.New("--allow-sudo and --sudo-nopasswd require an explicit --host")
+	if (options.AllowSudo || options.SudoNoPassword) && len(options.HostSelectors) == 0 && !options.AllHosts {
+		return errors.New("--allow-sudo and --sudo-nopasswd require --all-hosts or an explicit --host")
 	}
 	return nil
 }

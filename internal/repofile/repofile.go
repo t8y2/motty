@@ -137,7 +137,8 @@ func New(config Config, client *http.Client) (*Client, error) {
 		return nil, err
 	}
 	config.Branch = strings.TrimSpace(config.Branch)
-	if strings.ContainsAny(config.Branch, "/\\\x00\r\n") || len(config.Branch) > 255 {
+	if strings.ContainsAny(config.Branch, "\\\x00\r\n") || len(config.Branch) > 255 ||
+		strings.HasPrefix(config.Branch, "/") || strings.HasSuffix(config.Branch, "/") || strings.Contains(config.Branch, "//") || strings.Contains(config.Branch, "..") {
 		return nil, errors.New("repofile: that is not a branch name")
 	}
 	config.Path = strings.Trim(strings.TrimSpace(config.Path), "/")
@@ -353,6 +354,14 @@ func (client *Client) branch(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("repofile: %s did not say which branch is the default", client.config.Provider)
 	}
 	return client.branchName, nil
+}
+
+// ResolvedBranch returns the branch used by Get, including a missing file.
+// It never queries the repository or follows a change of default branch.
+func (client *Client) ResolvedBranch() string {
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	return client.branchName
 }
 
 // Test checks that the service answers, accepts the token and knows the

@@ -48,11 +48,14 @@ type DesktopBackend interface {
 	DesktopAct(ctx context.Context, args tools.DesktopActArgs) (DesktopActResult, error)
 }
 
-// Consent is the set of remote desktops whose screen the user agreed to send
-// to the model. The zero value is empty; a nil Consent remembers nothing.
+// Consent remembers approvals that outlive one tool call within a request:
+// the remote desktops whose screen the user agreed to send to the model, and
+// whether local web tools may run again in this request. The zero value is
+// empty; a nil Consent remembers nothing.
 type Consent struct {
 	mu       sync.Mutex
 	sessions map[string]bool
+	web      bool
 }
 
 // NewConsent returns an empty set.
@@ -79,6 +82,24 @@ func (c *Consent) add(session string) {
 		c.sessions = make(map[string]bool)
 	}
 	c.sessions[session] = true
+}
+
+func (c *Consent) webAllowed() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.web
+}
+
+func (c *Consent) allowWeb() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.web = true
 }
 
 const desktopScreenReason = "The remote screen is sent to the model provider, with everything it shows"

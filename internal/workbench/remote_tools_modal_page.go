@@ -159,7 +159,7 @@ func (state *State) declareRemoteToolsBody() {
 					}
 					ui.Menu(ctxBtn, &view.dockerContextMenuOpen, state.declareRemoteDockerContextMenu)
 				}
-				if view.mode == remoteModeContainers && !state.remoteCRIO() {
+				if view.mode == remoteModeContainers && !state.remoteCRI() {
 					if ui.Button(m.RemoteDiskUsage).Icon(lucideIcons[iconHardDrive]).Outline().Small().Shrink(0).
 						Disabled(view.noDocker && view.collectedAt.IsZero()).Clicked() {
 						ui.After(func() { state.clickRemoteTools(hitRemoteDiskUsage) })

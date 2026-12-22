@@ -420,6 +420,14 @@ type Options struct {
 	// ReleaseSchemeHandler puts back the handler a custom URL scheme had before
 	// Motty claimed it. Nil uses app.ReleaseSchemeHandler.
 	ReleaseSchemeHandler func(scheme, previous string) error
+	// SchemeSettings reports whether the platform provides a system settings
+	// screen to change custom URL scheme associations. Nil asks Viva for the
+	// capability.
+	SchemeSettings func() bool
+	// OpenSchemeSettings opens the system settings screen where the user can
+	// choose which app handles a custom URL scheme. Nil uses
+	// app.OpenSchemeSettings.
+	OpenSchemeSettings func(scheme string) error
 	// FileIcon returns the system's icon for a local file or folder at the given
 	// pixel size, as the file panel shows an application bundle with its own icon.
 	// Nil uses app.FileIcon.
@@ -639,6 +647,12 @@ func (options Options) withDefaults() Options {
 	}
 	if options.ReleaseSchemeHandler == nil {
 		options.ReleaseSchemeHandler = app.ReleaseSchemeHandler
+	}
+	if options.SchemeSettings == nil {
+		options.SchemeSettings = func() bool { return app.Supports(app.CapabilitySchemeSettings) }
+	}
+	if options.OpenSchemeSettings == nil {
+		options.OpenSchemeSettings = app.OpenSchemeSettings
 	}
 	if options.PreferredLanguages == nil {
 		options.PreferredLanguages = app.PreferredLanguages
@@ -876,6 +890,7 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 	// did when it opened, whatever the sharing setting says about splits.
 	borrow := session.muxBorrow
 	session.muxBorrow = 0
+	session.muxRestoreAttach, session.muxRestoring = session.muxRestoring && borrow != 0, false
 	session.resetLatency()
 	avoidShare := session.avoidShare || loopbackTunnel(host)
 	session.freshOTP = session.avoidShare && session.tabShare != nil
@@ -1008,6 +1023,13 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 	if session.duplicatePending && session.conn == nil {
 		return
 	}
+	if session.muxRestoreAttach && session.conn == nil {
+		// The restore only borrows: refused, the tab goes back to its page,
+		// where Connect dials it as the user's own.
+		session.muxRestoreAttach = false
+		state.abandonRestoredConnect(session)
+		return
+	}
 	state.finishStartingConnection(session, automatic)
 	if session.shared {
 		state.startBorrowedShell(session)
@@ -1046,7 +1068,7 @@ func (state *State) connectSSHTransport(s *Session, avoidShare bool, borrow uint
 		}
 	}
 	s.shared = s.conn != nil
-	if s.duplicatePending && !s.shared {
+	if (s.duplicatePending || s.muxRestoreAttach) && !s.shared {
 		if s.err == nil {
 			s.err = sshconn.ErrNotShareable
 		}
@@ -1258,7 +1280,7 @@ func (state *State) finishStartingConnection(session *Session, automatic bool) {
 	}
 	if session.term == nil {
 		geometry := state.layoutForSession(session.ID)
-		session.term = newTerminalWithScrollback(geometry.cols, geometry.rows, state.terminalScrollback)
+		session.term = newTerminalWithScrollback(geometry.cols, geometry.rows, state.effectiveTerminalScrollback())
 		session.term.setCommandBlocks(state.terminalCommandBlocks)
 		state.configureTerminal(session)
 	} else {
@@ -1295,6 +1317,7 @@ func (state *State) Wake() {
 	defer func() { state.pumpOpen = false }()
 	defer state.syncTerminalFocus()
 	state.drainAppLockResults()
+	state.pumpVaultSSHAgentRequests()
 	state.drainTriggerCommands()
 	state.drainOutputLogs()
 	state.showNextTriggerAlert()
@@ -1910,7 +1933,15 @@ func (state *State) tellFailure(session *Session, status sshconn.Status) {
 		}
 		state.sayEndSummary(session, sgrFail, m.ConnAuthFailed)
 	default:
-		state.sayEndSummary(session, sgrFail, fmt.Sprintf(m.ConnFailedFmt, status.Err))
+		if summary, hint := state.algorithmFailure(status.Err, status.EndpointRole, status.Endpoint); summary != "" {
+			state.sayEndSummary(session, sgrFail, summary)
+			t.say("", status.Err.Error())
+			if hint != "" {
+				t.say(sgrMuted, hint)
+			}
+		} else {
+			state.sayEndSummary(session, sgrFail, fmt.Sprintf(m.ConnFailedFmt, status.Err))
+		}
 	}
 	if status.ProbeRefused && session.host.interactiveOnly() && !t.probeRefusalTold {
 		t.say(sgrWarn, m.ConnProbeRefused)

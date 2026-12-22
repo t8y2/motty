@@ -556,6 +556,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.PaddingRow, "")
 	row(settingsTerminal, tools.GutterRow, "")
 	row(settingsTerminal, m.SettingsTerminalScrollback, m.SettingsTerminalScrollbackDescription)
+	row(settingsTerminal, m.ScrollbackUnlimited, m.ScrollbackUnlimitedDescription)
 	row(settingsTerminal, m.SettingsTerminalScrollbarSize, "")
 	row(settingsTerminal, tools.MenuWordWrap, tools.WordWrapDescription)
 	row(settingsTerminal, tools.TerminalBottomRows, "")
@@ -848,6 +849,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsMCP, ai.AgentHosts, ai.AgentHostsNoneDesc)
 	row(settingsMCP, ai.AgentTransfer, ai.AgentTransferDesc)
 	group(settingsMCP, ai.MCPSecService, ai.MCPSecService, "")
+	row(settingsMCP, ai.MCPListenHost, ai.MCPListenHostDesc)
 	row(settingsMCP, ai.MCPPort, ai.MCPPortDesc)
 	row(settingsMCP, ai.MCPEndpoint, "")
 	row(settingsMCP, ai.MCPToken, ai.MCPTokenDesc)
@@ -868,6 +870,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	// words and open that row.
 	group(settingsSecurity, m.SessionLogs.SettingsStorageRow, m.SessionLogs.ClearUnfavorited, m.SessionLogs.ClearUnfavoritedPrompt)
 	group(settingsSecurity, m.SessionLogs.SettingsStorageRow, m.SessionLogs.ClearAll, m.SessionLogs.ClearAllPrompt)
+	rowSearch(settingsSecurity, m.VaultSSHAgentToggle, m.VaultSSHAgentDescription, "ssh-agent vault SSH_AUTH_SOCK git lazygit sign key agent")
 	if state.secrets.vault != nil {
 		row(settingsSecurity, m.SettingsVault, m.SettingsVaultEmpty)
 	}

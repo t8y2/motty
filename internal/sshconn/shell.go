@@ -1,6 +1,7 @@
 package sshconn
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -97,9 +98,10 @@ func (config ShellConfig) Size() termsize.Size {
 // Write and Resize never block on the network, so a window thread may call
 // them.
 type Shell struct {
-	session *ssh.Session
-	notify  func()
-	done    chan struct{}
+	session   *ssh.Session
+	transport *Conn
+	notify    func()
+	done      chan struct{}
 
 	output outputBuffer
 	input  inputQueue
@@ -217,7 +219,7 @@ func (conn *Conn) OpenShellContext(ctx context.Context, config ShellConfig) (*Sh
 		session.Close()
 		return nil, fmt.Errorf("request pty: %w", err)
 	}
-	shell := &Shell{session: session, notify: config.Notify, done: make(chan struct{}), kind: kind}
+	shell := &Shell{session: session, transport: conn.transport(), notify: config.Notify, done: make(chan struct{}), kind: kind}
 	if config.X11 != nil {
 		shell.x11, shell.x11Err = conn.requestX11(session, *config.X11, config.X11Builtin)
 	}
@@ -362,7 +364,11 @@ func (shell *Shell) Write(p []byte) bool {
 	if len(p) == 0 {
 		return true
 	}
-	return shell.input.put(inputItem{data: append([]byte(nil), p...)})
+	ok := shell.input.put(inputItem{data: append([]byte(nil), p...)})
+	if ok && shell.transport != nil && bytes.ContainsAny(p, "\r\n") {
+		shell.transport.shellInputGen.Add(1)
+	}
+	return ok
 }
 
 // Resize tells the remote pty the new terminal size: the grid in cells and the

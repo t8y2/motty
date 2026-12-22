@@ -518,6 +518,9 @@ func (state *State) openSettings() {
 	// the page (scroll offsets, drawer, and visit state). Only opening settings
 	// anew starts back at the top.
 	reopen := !state.settingsTab
+	if reopen || state.settingsCategory == settingsGeneral {
+		state.jmsHandlerQueried = false
+	}
 	state.settingsTab = true
 	state.setActiveSection(sectionSettings)
 	state.settings.pageMotion, state.settings.navMotion = gfx.Motion{}, gfx.Motion{}
@@ -797,6 +800,9 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		changed = true
 	case hitSettingsJMSHandlerToggle:
 		changed = state.toggleJMSHandler()
+	case hitSettingsJMSHandlerOpenSettings:
+		state.openJMSHandlerSystemSettings()
+		return true
 	case hitSettingsVerticalTabsAutoHide:
 		changed = state.setVerticalTabsAutoHide(!state.verticalTabs.autoHide)
 	case hitSettingsVerticalTabsGrouping:
@@ -851,6 +857,8 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		changed = state.stepTerminalScrollback(terminalScrollbackStep)
 	case hitSettingsScrollbackValue:
 		state.beginScrollbackEdit()
+	case hitSettingsScrollbackUnlimited:
+		changed = state.setTerminalScrollbackUnlimited(!state.terminalScrollbackUnlimited)
 	case hitSettingsWorkspacePanesMinus:
 		changed = state.stepWorkspacePanes(-1)
 	case hitSettingsWorkspacePanesPlus:
@@ -894,6 +902,9 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		state.clickSSHSync(id)
 	case hitSessionLogsSettingsToggle:
 		changed = state.toggleSessionLogs()
+	case hitVaultSSHAgentToggle:
+		state.toggleVaultSSHAgent()
+		return true
 	case hitSessionLogsSettingsClear:
 		state.askClearSessionLogs(false)
 	case hitSessionLogsSettingsClearAll:
@@ -920,12 +931,33 @@ func (state *State) setTerminalScrollback(value int) bool {
 	return true
 }
 
+// setTerminalScrollbackUnlimited switches between the line count and keeping
+// every line, applying the choice to the terminals that are open.
+func (state *State) setTerminalScrollbackUnlimited(unlimited bool) bool {
+	if state.terminalScrollbackUnlimited == unlimited {
+		return false
+	}
+	state.terminalScrollbackUnlimited = unlimited
+	state.applyTerminalScrollback()
+	return true
+}
+
+// effectiveTerminalScrollback is what a terminal is created or updated with:
+// its line count, or UnlimitedScrollback when the switch is on.
+func (state *State) effectiveTerminalScrollback() int {
+	if state.terminalScrollbackUnlimited {
+		return terminalScrollbackUnlimited
+	}
+	return state.terminalScrollback
+}
+
 // applyTerminalScrollback applies the limit the page's choice already wrote to
 // the terminals that are open.
 func (state *State) applyTerminalScrollback() {
+	limit := state.effectiveTerminalScrollback()
 	for index := range state.sessions {
 		if terminal := state.sessions[index].term; terminal != nil {
-			terminal.screen.SetScrollbackLimit(state.terminalScrollback)
+			terminal.screen.SetScrollbackLimit(limit)
 			terminal.selection.trim(terminal.screen)
 			terminal.find.refreshIfChanged(terminal, state.messages, 0)
 		}

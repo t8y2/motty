@@ -655,7 +655,7 @@ func PullCommand(runtime Runtime, reference string) (string, bool) {
 	if !ValidReference(reference) {
 		return "", false
 	}
-	return runtime.CLI() + " pull " + reference, true
+	return runtime.Command() + " pull " + reference, true
 }
 
 // SaveCommand is the command line that writes an image to a tar archive at path
@@ -664,14 +664,14 @@ func PullCommand(runtime Runtime, reference string) (string, bool) {
 // the shell to expand; path is otherwise quoted, and a path that could end the
 // line early is refused.
 func SaveCommand(runtime Runtime, reference, path string) (string, bool) {
-	if runtime == RuntimeCRIO || !ValidReference(reference) || !ValidSavePath(path) {
+	if runtime.IsCRI() || !ValidReference(reference) || !ValidSavePath(path) {
 		return "", false
 	}
 	target := quoteContainerArgument(path)
 	if rest, ok := strings.CutPrefix(path, "~/"); ok {
 		target = "~/" + quoteContainerArgument(rest)
 	}
-	return runtime.CLI() + " save -o " + target + " " + reference, true
+	return runtime.Command() + " save -o " + target + " " + reference, true
 }
 
 // ValidSavePath reports whether path can name the archive: a file, not the home

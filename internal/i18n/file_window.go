@@ -17,4 +17,5 @@ type FileWindowMessages struct {
 	CloseTabFmt, TabsScrollbar                                                 string
 	MoveToTab, PopOutWindow                                                    string
 	ViewMode, Source, Split, Preview, MarkdownPreview, ScrollMarkdown          string
+	EndpointStale, SaveAs, SavedAsFmt                                          string
 }

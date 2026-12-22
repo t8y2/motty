@@ -26,6 +26,7 @@ var (
 	hitDocumentTabCloseList  = tree.Sub(documentHits, tree.Name("tab-close"))
 	hitDocumentTabBar        = tree.ID(documentHits, "tabs-scroll")
 	hitDocumentSave          = tree.ID(documentHits, "save")
+	hitDocumentSaveAs        = tree.ID(documentHits, "save-as")
 	hitDocumentReload        = tree.ID(documentHits, "reload")
 	hitDocumentInput         = tree.ID(documentHits, "editor")
 	hitDocumentEncoding      = tree.ID(documentHits, "encoding")
@@ -130,7 +131,7 @@ func (d *fileDocument) paintEditContent(canvas *gfx.Canvas, theme gfx.Theme, bou
 	if d.image != nil {
 		d.ui.imageBounds = d.ui.contentBox.Rect()
 		d.ui.imageGeometry = components.PaintImageView(canvas, theme, d.ui.contentBox.Rect(), components.ImageViewOptions{
-			Bitmap: gfx.Bitmap{Pix: d.image.Pix, Width: d.image.Width, Height: d.image.Height, Stride: d.image.Width * 4, ID: binary.LittleEndian.Uint64(d.revision[:8]), Version: 1}, Zoom: d.ui.zoom, Pan: d.ui.pan,
+			Bitmap: gfx.Bitmap{Pix: d.image.Pix, Width: d.image.Width, Height: d.image.Height, Stride: d.image.Width * 4, ID: binary.LittleEndian.Uint64(d.revision.Hash[:8]), Version: 1}, Zoom: d.ui.zoom, Pan: d.ui.pan,
 		})
 	} else if d.hasMarkdownView() {
 		mode := d.effectiveMarkdownMode(d.ui.size.Width - 24)
@@ -358,9 +359,12 @@ func (d *fileDocument) declareCodeFooterControls() {
 
 func (d *fileDocument) declareFooterActions() {
 	m := d.owner.messages.FileWindow
-	d.pageButton("reload", hitDocumentReload, m.Reload).Small().Outline().Disabled(d.busy || d.comparison.active)
+	d.pageButton("reload", hitDocumentReload, m.Reload).Small().Outline().Disabled(d.busy || d.comparison.active || d.endpointStale)
+	if d.endpointStale {
+		d.pageButton("save-as", hitDocumentSaveAs, m.SaveAs).Small().Disabled(d.busy || !d.ready)
+	}
 	if d.image == nil {
-		disabled := d.busy || !d.ready || !d.dirty() || d.comparison.active
+		disabled := d.busy || !d.ready || !d.dirty() || d.comparison.active || d.endpointStale || (d.view != nil && d.view.reverifyPending)
 		if d.local {
 			saveLabel := m.Save
 			if d.saving() {
@@ -668,6 +672,13 @@ func (d *fileDocument) declareConfirmation() {
 		Scope: dialogScope, CloseID: hitDocumentCancel, InitialFocusID: hitDocumentCancel, NoClose: true,
 	})
 	dialog.Footer(func() {
+		if d.endpointStale {
+			d.owner.dialogActionFooterSmall(components.ButtonAction{ID: hitDocumentDiscard, Label: m.Discard, Variant: components.ButtonDanger},
+				components.ButtonAction{ID: hitDocumentCancel, Label: m.Cancel, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitDocumentSaveAs, Label: m.SaveAs},
+			)
+			return
+		}
 		d.owner.dialogActionFooterSmall(components.ButtonAction{ID: hitDocumentDiscard, Label: m.Discard, Variant: components.ButtonDanger},
 			components.ButtonAction{ID: hitDocumentCancel, Label: m.Cancel, Variant: components.ButtonDefault},
 			components.ButtonAction{ID: hitDocumentSaveClose, Label: m.SaveClose},
@@ -717,6 +728,8 @@ func (d *fileDocument) click(id gfx.ID) {
 			}
 		case hitDocumentSaveClose:
 			d.saveDirect(true)
+		case hitDocumentSaveAs:
+			d.saveAs(d.confirm == "close")
 		case hitDocumentSaveDirect:
 			closeAfter := d.confirmCloseAfter
 			d.confirm = ""
@@ -740,8 +753,10 @@ func (d *fileDocument) click(id gfx.ID) {
 	switch {
 	case id == hitDocumentSave:
 		d.requestSave(false)
+	case id == hitDocumentSaveAs:
+		d.saveAs(false)
 	case id == hitDocumentSaveMenu:
-		if !d.busy && d.ready && d.dirty() && !d.comparison.active {
+		if !d.busy && d.ready && d.dirty() && !d.comparison.active && !d.endpointStale && (d.view == nil || !d.view.reverifyPending) {
 			d.ui.saveMenuOpen = !d.ui.saveMenuOpen
 		}
 	case id == hitDocumentCompare:

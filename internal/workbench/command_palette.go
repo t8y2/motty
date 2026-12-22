@@ -264,13 +264,11 @@ func (state *State) rebuildCommandPalette() {
 			entry.searchOnly = true
 		}
 	}
-	if state.deck.ActiveWorkspace() != 0 {
-		if full {
-			palette.add(messages.HostsPanel.Toggle, hitHostsPanel)
-		}
-		if !state.elevated {
-			palette.add(messages.AIPanel.Toggle, hitAIToggle)
-		}
+	if state.hostsPanelRevealable() && full {
+		palette.add(messages.HostsPanel.Toggle, hitHostsPanel)
+	}
+	if state.deck.ActiveWorkspace() != 0 && !state.elevated {
+		palette.add(messages.AIPanel.Toggle, hitAIToggle)
 	}
 	if _, ok := state.sessionByIDPointer(state.activeSessionID); ok {
 		palette.add(messages.PanePrevious, hitPanePrevious)

@@ -159,17 +159,17 @@ const (
 // ecosystem tabs, without mixing host OS processes into Docker management.
 var containerTabChoices = [...]remoteTab{remoteContainers, remoteCompose, remoteImages, remoteVolumes, remoteNetworks}
 
-// remoteCRIO reports whether the current server uses CRI-O, whose CRI API has
-// no Compose, volume or network views.
-func (state *State) remoteCRIO() bool {
-	return state.remote.runtimeKnown && state.remote.runtime == remotetools.RuntimeCRIO
+// remoteCRI reports whether the current server uses a CRI runtime, whose API
+// has no Compose, volume or network views.
+func (state *State) remoteCRI() bool {
+	return state.remote.runtimeKnown && state.remote.runtime.IsCRI()
 }
 
-// containerTabs are the tabs this engine can actually show. CRI-O keeps
+// containerTabs are the tabs this engine can actually show. CRI keeps
 // containers and images; the Docker-only tabs are left out instead of opening
 // onto an unsupported-operation error.
 func (state *State) containerTabs() []remoteTab {
-	if state.remoteCRIO() {
+	if state.remoteCRI() {
 		return []remoteTab{remoteContainers, remoteImages}
 	}
 	return containerTabChoices[:]
@@ -739,7 +739,7 @@ func (state *State) clickRemoteToolsMode(id gfx.ID, allowBatch bool) {
 		state.openRemoteImageHistory()
 		return
 	}
-	if state.remoteCRIO() {
+	if state.remoteCRI() {
 		switch id {
 		case hitRemotePause, hitRemoteUnpause, hitRemoteRename, hitRemoteExport, hitRemoteImageTag:
 			return
@@ -1141,8 +1141,8 @@ func (state *State) removeSelectedResource() {
 		return
 	}
 	title, format := m.RemoteConfirmRemoveImageTitle, m.RemoteConfirmRemoveImageFmt
-	if state.remoteCRIO() {
-		format = m.RemoteConfirmRemoveImageCRIOFmt
+	if state.remoteCRI() {
+		format = m.RemoteConfirmRemoveImageCRIFmt
 	}
 	switch kind {
 	case remotetools.Volumes:
@@ -2736,7 +2736,7 @@ func (state *State) remoteToolActionsMode(allowBatch bool) (actions [10]componen
 		} else if view.tab == remoteImages {
 			// An image row keeps the image's actions; its members have their own.
 			add(components.ButtonAction{ID: hitRemotePull, Label: m.RemotePull, Variant: components.ButtonDefault})
-			if !state.remoteCRIO() {
+			if !state.remoteCRI() {
 				_, selected := state.selectedResource()
 				add(components.ButtonAction{ID: hitRemoteImageHistory, Label: m.RemoteImageHistory, Variant: components.ButtonDefault, Disabled: !selected})
 				add(components.ButtonAction{ID: hitRemoteImageTag, Label: m.RemoteImageTag, Variant: components.ButtonDefault, Disabled: !selected})
@@ -2767,7 +2767,7 @@ func (state *State) remoteToolActionsMode(allowBatch bool) (actions [10]componen
 		add(components.ButtonAction{ID: hitRemoteStart, Label: m.RemoteStart, Variant: components.ButtonDefault})
 		add(components.ButtonAction{ID: hitRemoteStop, Label: m.RemoteStop, Variant: components.ButtonDefault})
 		add(components.ButtonAction{ID: hitRemoteRestart, Label: m.RemoteRestart, Variant: components.ButtonDefault})
-		if !state.remoteCRIO() {
+		if !state.remoteCRI() {
 			if selected && container.Paused() {
 				add(components.ButtonAction{ID: hitRemoteUnpause, Label: m.RemoteUnpause, Variant: components.ButtonDefault})
 			} else {

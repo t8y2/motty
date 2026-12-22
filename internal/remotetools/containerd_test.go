@@ -133,3 +133,22 @@ func TestNerdctlMissingAndPermissionMessages(t *testing.T) {
 		t.Fatal("an unreachable containerd socket is not a permission refusal")
 	}
 }
+
+func TestNerdctlKubernetesListingUsesNamespaceAndHidesSandboxes(t *testing.T) {
+	rec := &scriptedRunner{results: []scriptedResult{{output: "" +
+		"a1b2c3d4e5f6|k8s://default/web-0/web|nginx:1.27|Up||shop|web|[]\n" +
+		"b1b2c3d4e5f6|k8s://default/web-0|registry.k8s.io/pause:3.9|Up||shop|web|[]\n" +
+		"c1b2c3d4e5f6|k8s://prod/api-1/app|api:1|Up||||[]\n"}}}
+	engine := &engineRunner{Runner: rec, system: "linux", runtime: RuntimeContainerdK8s, program: "/usr/local/bin/nerdctl"}
+	containers, err := Containers(context.Background(), engine)
+	if err != nil || len(containers) != 2 {
+		t.Fatalf("containers=%+v err=%v", containers, err)
+	}
+	if containers[0].Name != "k8s://default/web-0/web" || containers[1].Name != "k8s://prod/api-1/app" {
+		t.Fatalf("Kubernetes containers = %+v", containers)
+	}
+	command := unwrapPOSIXShell(t, rec.commands[0])
+	if !strings.HasPrefix(command, "/usr/local/bin/nerdctl --namespace k8s.io ps -a --format") {
+		t.Fatalf("Kubernetes nerdctl listing command = %s", command)
+	}
+}

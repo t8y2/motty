@@ -164,7 +164,9 @@ func (state *State) refitForHostsPanel() {
 func (state *State) clickHostsPanel(id gfx.ID) bool {
 	switch id {
 	case hitHostsPanel:
-		state.toggleHostsPanel()
+		if state.hostsPanelRevealable() {
+			state.toggleHostsPanel()
+		}
 		return true
 	case hitHostsPanelDetailed:
 		state.toggleHostsPanelDetailed()

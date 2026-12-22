@@ -151,6 +151,7 @@ type aiSettings struct {
 	mcpEnabled      bool
 	mcpMode         gate.Mode
 	mcpPort         int
+	mcpListenHost   string
 	mcpTransferRoot string
 	// agentMode is the independent access level of the stdio server.
 	agentMode gate.Mode
@@ -254,10 +255,11 @@ type aiState struct {
 	// list of saved conversations for the history menu, loaded on demand.
 	conversations []store.Conversation
 
-	// mcpAddr and mcpToken are where external agents reach the application and
-	// what they must present; empty while the server is not running.
-	mcpAddr, mcpToken string
-	mcpError          string
+	// mcpAddr and mcpToken are where local desktop agents reach the application
+	// and what they must present; mcpRemoteAddr is the reachable non-loopback
+	// address for remote named clients; empty while the server is not running.
+	mcpAddr, mcpRemoteAddr, mcpToken string
+	mcpError                         string
 	// agentAudit is the latest calls agents made without the window.
 	agentAudit []store.AuditEntry
 	// agentTransferRoots are the local directories the stdio server may
@@ -379,7 +381,7 @@ func (state *State) reloadAI() {
 var aiSettingKeys = [...]string{
 	"ai.auto_up_to", "ai.max_steps", "ai.max_targets", "ai.context_lines",
 	"ai.redact", "ai.attachment_text_mib", "ai.instructions", "ai.history",
-	"ai.send_key", "ai.mcp.enabled", "ai.mcp.mode", "ai.mcp.fixed_port",
+	"ai.send_key", "ai.mcp.enabled", "ai.mcp.mode", "ai.mcp.fixed_port", "ai.mcp.listen_host",
 	desktopTransferRootSetting, agentModeSetting, agentCommandSetting,
 }
 
@@ -442,6 +444,11 @@ func decodeAISettings(values map[string]string) aiSettings {
 	read("ai.mcp.fixed_port", func(v string) {
 		if port, err := strconv.Atoi(v); err == nil && port > 0 && port <= 65535 {
 			settings.mcpPort = port
+		}
+	})
+	read("ai.mcp.listen_host", func(v string) {
+		if host, err := parseMCPListenHost(v); err == nil {
+			settings.mcpListenHost = host
 		}
 	})
 	read(agentModeSetting, func(v string) { settings.agentMode = mcpModeFromSetting(v) })
@@ -696,7 +703,9 @@ func (state *State) aiProvider(provider store.Provider) llm.Provider {
 }
 
 // aiGate is the door the assistant's tool calls go through. Its scope starts
-// at the conversation's and follows it while the request runs.
+// at the conversation's and follows it while the request runs. Its Consent is
+// new for this request, so an approval that lasts beyond one tool call (a
+// remote screen or local web access) lasts only until the request ends.
 func (state *State) aiGate(mode gate.Mode) gate.Gate {
 	level := state.aiAutoUpTo()
 	return gate.Gate{
@@ -745,8 +754,13 @@ func (state *State) aiApplyScope() {
 // sidebar alone so the workbench can show a compact floating approval card in
 // the bottom-right corner without resizing terminals.
 func (state *State) aiApprover(ctx context.Context, request gate.Request) (bool, string, error) {
-	if (request.Tool == tools.NameWebSearch || request.Tool == tools.NameWebFetch) && state.messages.AIPanel.WebApprovalReason != "" {
-		request.Assessment.Reasons = []string{state.messages.AIPanel.WebApprovalReason}
+	if request.Tool == tools.NameWebSearch || request.Tool == tools.NameWebFetch {
+		if reason := state.messages.AIPanel.WebApprovalReason; reason != "" {
+			request.Assessment.Reasons = []string{reason}
+			if note := state.messages.AIPanel.WebApprovalRequestNote; note != "" {
+				request.Assessment.Reasons = append(request.Assessment.Reasons, note)
+			}
+		}
 	}
 	approval := &aiApproval{request: request, reply: make(chan aiAnswer, 1)}
 	if !state.aiPost(func(s *State) {
@@ -1628,7 +1642,12 @@ func (state *State) aiNewConversation() {
 	}
 	ai.target, ai.extras, ai.targetSet = gate.SessionInfo{}, nil, false
 	ai.panel.targetOpen = false
+	ai.panel.addMenu = false
+	ai.panel.modelMenu = false
+	ai.panel.modelPickerView = false
 	ai.panel.autoMenu = false
+	ai.panel.reasoningSlider.Reset()
+	ai.panel.contextMenu.open = false
 	ai.noteMentions = nil
 	state.aiClearAttachments()
 	ai.modelPinned = false
@@ -1651,6 +1670,7 @@ func (state *State) aiResetConversation() {
 	ai.lastRun = nil
 	ai.pendingRun = nil
 	state.aiPanelResetMessages()
+	ai.panel.contextMenu.open = false
 	ai.panel.clearAITextSelection()
 }
 
@@ -1679,7 +1699,12 @@ func (state *State) aiOpenConversation(id int64) {
 	// request must select its default or explicitly name its reference sessions.
 	ai.target, ai.extras, ai.targetSet = gate.SessionInfo{}, nil, true
 	ai.panel.targetOpen = false
+	ai.panel.addMenu = false
+	ai.panel.modelMenu = false
+	ai.panel.modelPickerView = false
 	ai.panel.autoMenu = false
+	ai.panel.reasoningSlider.Reset()
+	ai.panel.contextMenu.open = false
 	ai.autoUpTo = nil // another conversation's scope does not follow this one
 	ai.modelPinned = false
 	state.aiSyncModel()

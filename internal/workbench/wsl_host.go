@@ -69,6 +69,9 @@ func (state *State) localConnection(session *Session, host Host) *localConn {
 	if !host.isWSL() {
 		shell := state.resolveLocalShell(host)
 		conn := newLocalConn(shell, state.networkProxy)
+		if state.vaultSSHAgent != nil {
+			conn.sshAgentAddress = state.vaultSSHAgent.Address()
+		}
 		if host.localShell == "" && state.localShell == "" {
 			conn.fallbackShells = state.defaultLocalShellFallbacks(shell)
 		}

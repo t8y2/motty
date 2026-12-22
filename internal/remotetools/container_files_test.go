@@ -6,7 +6,7 @@ import (
 )
 
 func TestContainerExecCommandQuotesScriptAndValidatesInputs(t *testing.T) {
-	command, err := ContainerExecCommand("docker", "prod", "123456789abc", "ls -lA -- '/a b'")
+	command, err := ContainerExecCommand(RuntimeDocker, "docker", "prod", "123456789abc", "ls -lA -- '/a b'")
 	if err != nil {
 		t.Fatalf("ContainerExecCommand: %v", err)
 	}
@@ -27,7 +27,7 @@ func TestContainerExecCommandQuotesScriptAndValidatesInputs(t *testing.T) {
 		t.Errorf("command without input attached stdin: %q", command)
 	}
 
-	inputCommand, err := ContainerExecCommandInput("podman", "", "abcdef123456", "cat > /tmp/x")
+	inputCommand, err := ContainerExecCommandInput(RuntimePodman, "podman", "", "abcdef123456", "cat > /tmp/x")
 	if err != nil {
 		t.Fatalf("ContainerExecCommandInput: %v", err)
 	}
@@ -36,6 +36,17 @@ func TestContainerExecCommandQuotesScriptAndValidatesInputs(t *testing.T) {
 	}
 	if strings.Contains(inputCommand, "--context") {
 		t.Errorf("empty context leaked into command: %q", inputCommand)
+	}
+
+	k8sCommand, err := ContainerExecCommand(RuntimeContainerdK8s, "/usr/local/bin/nerdctl", "", "123456789abc", "ls")
+	if err != nil {
+		t.Fatalf("ContainerExecCommand k8s: %v", err)
+	}
+	if !strings.Contains(k8sCommand, "/usr/local/bin/nerdctl --namespace k8s.io exec 123456789abc /bin/sh -c") {
+		t.Errorf("k8s nerdctl command lacks its namespace: %q", k8sCommand)
+	}
+	if strings.Contains(command, "--namespace") {
+		t.Errorf("Docker command gained a namespace: %q", command)
 	}
 }
 
@@ -58,7 +69,7 @@ func TestContainerExecCommandRejectsUnsafeValues(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := ContainerExecCommand(tc.program, tc.context, tc.id, tc.script); err == nil {
+			if _, err := ContainerExecCommand(RuntimeDocker, tc.program, tc.context, tc.id, tc.script); err == nil {
 				t.Fatalf("ContainerExecCommand(%q, %q, %q, %q) succeeded", tc.program, tc.context, tc.id, tc.script)
 			}
 		})

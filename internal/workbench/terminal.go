@@ -68,6 +68,10 @@ type predictedInput interface {
 // scrollbackLines is how much history each terminal keeps above its screen.
 const scrollbackLines = 5000
 
+// terminalScrollbackUnlimited is the setting value for a terminal that keeps
+// every main-screen history line until it is closed.
+const terminalScrollbackUnlimited = term.UnlimitedScrollback
+
 // announcement tracks local terminal messages so each is written once however
 // often the connection reports its status.
 type announcement uint8
@@ -1897,8 +1901,12 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 		}
 		session.duplicatePending = false
 	}
+	// A restore attaches only on a borrowed connection: refused there, the
+	// tab ends and Enter connects it, rather than logging in by itself.
+	restoring := session.muxRestoreAttach
+	session.muxRestoreAttach = false
 	var invalidEnv invalidHostSetEnvError
-	if err != nil && !errors.As(err, &invalidEnv) && session.shared && session.redialable() {
+	if err != nil && !errors.As(err, &invalidEnv) && session.shared && session.redialable() && !restoring {
 		// A server limits how many shells one connection may carry. Where the
 		// borrowed connection is full, connect separately instead of failing.
 		t.say(sgrWarn, fmt.Sprintf(state.messages.ConnShareRefusedFmt, err))

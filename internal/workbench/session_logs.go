@@ -12,6 +12,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
+	"motty/internal/desktop/rdp"
 	"motty/internal/i18n"
 	"motty/internal/sessionlog"
 	"motty/internal/sshconn"
@@ -505,6 +506,10 @@ func sessionLogOutcome(status sshconn.Status) (sessionlog.Status, sessionlog.Rea
 		return sessionlog.StatusEnded, sessionlog.ReasonCanceled
 	case errors.Is(status.Err, sshconn.ErrKeepAliveTimeout):
 		return sessionlog.StatusFailed, sessionlog.ReasonTimeout
+	case errors.Is(status.Err, rdp.ErrSessionEnded):
+		// The server ended the session on purpose. It is not a network loss,
+		// so it must not read as one.
+		return sessionlog.StatusFailed, sessionlog.ReasonSessionEnded
 	case errors.Is(status.Err, sshconn.ErrDisconnected):
 		return sessionlog.StatusFailed, sessionlog.ReasonNetworkLost
 	case errors.Is(status.Err, sshconn.ErrHostKeyChanged):

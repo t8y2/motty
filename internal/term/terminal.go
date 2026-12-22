@@ -21,6 +21,34 @@ const (
 // DefaultScrollback is the number of lines kept above the screen.
 const DefaultScrollback = 5000
 
+// UnlimitedScrollback asks New and SetScrollbackLimit to retain every
+// main-screen history line for as long as the terminal keeps it, instead of
+// evicting the oldest when a line or byte bound is reached.
+const UnlimitedScrollback = -1
+
+// initialHistoryRingCapacity is the smallest ring an unlimited history starts
+// with; it doubles as lines arrive rather than reserving a maximum up front.
+const initialHistoryRingCapacity = 256
+
+// normalizeScrollbackLimit accepts UnlimitedScrollback and otherwise keeps a
+// non-negative line count.
+func normalizeScrollbackLimit(limit int) int {
+	if limit == UnlimitedScrollback {
+		return UnlimitedScrollback
+	}
+	return max(limit, 0)
+}
+
+// nextHistoryCapacity returns a ring capacity that is at least need and at
+// least capacity doubled, never smaller than initialHistoryRingCapacity.
+func nextHistoryCapacity(capacity, need int) int {
+	capacity = max(capacity, initialHistoryRingCapacity)
+	for capacity < need {
+		capacity *= 2
+	}
+	return capacity
+}
+
 // A scrollback line costs the same whatever its age: its cells, its combining
 // marks and its hyperlink slots. The byte budget keeps a hostile or
 // pathologically wide stream from turning the line limit into unbounded memory,
@@ -336,9 +364,9 @@ type Terminal struct {
 }
 
 // New returns a terminal of the given size keeping at most scrollback lines of
-// history. A scrollback of 0 keeps none.
+// history. A scrollback of 0 keeps none; UnlimitedScrollback keeps every line.
 func New(cols, rows, scrollback int) *Terminal {
-	t := &Terminal{histMax: max(scrollback, 0), cursorFromProgram: true}
+	t := &Terminal{histMax: normalizeScrollbackLimit(scrollback), cursorFromProgram: true}
 	t.cols = clampInt(cols, 1, maxCols)
 	t.rows = clampInt(rows, 1, maxRows)
 	t.main.lines = t.blankLines(t.rows)
@@ -530,21 +558,28 @@ func (t *Terminal) ClearScreen() bool {
 	return true
 }
 
-// ScrollbackLimit is the configured maximum retained history length.
+// ScrollbackLimit is the configured maximum retained history length, or
+// UnlimitedScrollback when the terminal keeps every line.
 func (t *Terminal) ScrollbackLimit() int { return t.histMax }
 
 // SetScrollbackLimit changes how many main-screen history lines are retained.
 // Raising the limit preserves existing history. Lowering it drops the oldest
 // lines immediately and releases the larger pointer backing store. The byte
-// budget stays a second, independent bound.
+// budget stays a second, independent bound; UnlimitedScrollback retains the
+// existing history and drops neither bound.
 func (t *Terminal) SetScrollbackLimit(limit int) {
-	limit = max(limit, 0)
+	limit = normalizeScrollbackLimit(limit)
 	if limit == t.histMax {
 		return
 	}
 	t.histMax = limit
 	// The ring is rebuilt below, so a cached row number no longer names a row.
 	t.logicalNumbers.valid = false
+	if limit == UnlimitedScrollback {
+		// The ring keeps its current capacity and grows when it fills. Nothing
+		// is dropped, so the view and the history lines stay as they were.
+		return
+	}
 	if limit == 0 {
 		t.clearHistory()
 		t.version++
@@ -703,8 +738,11 @@ func (t *Terminal) dropOldest() {
 
 // historyBudget is the byte budget of the history: an explicit one if histBudget
 // was set, else the default for the current line limit, so raising the limit
-// raises the budget with it.
+// raises the budget with it. An unlimited history has no byte budget.
 func (t *Terminal) historyBudget() int {
+	if t.histMax == UnlimitedScrollback {
+		return int(^uint(0) >> 1)
+	}
 	if t.histBudget > 0 {
 		return t.histBudget
 	}
@@ -715,6 +753,10 @@ func (t *Terminal) historyBudget() int {
 // cannot: a width change makes the same number of lines cost several times as
 // much, and old lines keep the width they were written at.
 func (t *Terminal) trimHistory() {
+	if t.histMax == UnlimitedScrollback {
+		t.view = min(t.view, t.histCount)
+		return
+	}
 	budget := t.historyBudget()
 	for t.histBytes > budget && t.histCount > 0 {
 		if t.histSpare == nil {
@@ -942,8 +984,10 @@ func (t *Terminal) pushScreenToHistory() {
 		command.resolved = false
 		t.commands.changed()
 	}
-	if extra := last - (len(lines) - 1); extra > 0 && t.histMax > 0 {
-		extra = min(extra, t.histMax)
+	if extra := last - (len(lines) - 1); extra > 0 && t.histMax != 0 {
+		if t.histMax > 0 {
+			extra = min(extra, t.histMax)
+		}
 		for range extra {
 			t.pushHistory(t.allocLine())
 			t.shiftSavedHistory()
@@ -1020,9 +1064,22 @@ func historyCellCapExcess(have, need int) bool {
 	return have > need+need/2+32
 }
 
+// growHistory doubles the ring's capacity, oldest line first. Only an
+// unlimited history grows; a limited one reuses the slot it evicts.
+func (t *Terminal) growHistory() {
+	capacity := nextHistoryCapacity(len(t.hist), len(t.hist)+1)
+	grown := make([]*line, capacity)
+	for i := 0; i < t.histCount; i++ {
+		grown[i] = t.histAt(i)
+	}
+	t.hist = grown
+	t.histHead = 0
+}
+
 // pushHistory appends a copy of l, without its trailing blanks, to the
 // history. When the ring is full the oldest line's storage is reused; when the
-// byte budget is reached the oldest lines are dropped.
+// byte budget is reached the oldest lines are dropped. An unlimited history
+// grows instead of evicting anything.
 func (t *Terminal) pushHistory(l *line) {
 	t.scrolled++
 	if t.histMax == 0 {
@@ -1035,12 +1092,21 @@ func (t *Terminal) pushHistory(l *line) {
 	}
 	used := l.historyUsed(l.used)
 	if t.hist == nil {
-		t.hist = make([]*line, t.histMax)
+		capacity := t.histMax
+		if capacity == UnlimitedScrollback {
+			capacity = initialHistoryRingCapacity
+		}
+		t.hist = make([]*line, capacity)
 	}
 	var dst *line
-	if t.histCount == t.histMax {
-		dst = t.hist[t.histHead]
-		t.dropOldest()
+	if t.histCount == len(t.hist) {
+		if t.histMax == UnlimitedScrollback {
+			t.growHistory()
+			dst = &line{}
+		} else {
+			dst = t.hist[t.histHead]
+			t.dropOldest()
+		}
 	} else if t.histSpare != nil {
 		dst, t.histSpare = t.histSpare, nil
 	} else {
@@ -1072,7 +1138,7 @@ func (t *Terminal) pushHistory(l *line) {
 		dst.hyperlinks = nil
 	}
 	dst.wrapped, dst.reflowed, dst.id, dst.logical, dst.version, dst.at = l.wrapped, l.reflowed, l.id, l.logical, l.version, l.at
-	t.hist[(t.histHead+t.histCount)%t.histMax] = dst
+	t.hist[(t.histHead+t.histCount)%len(t.hist)] = dst
 	t.histCount++
 	t.histBytes += lineHistoryBytes(dst)
 	if t.view > 0 {

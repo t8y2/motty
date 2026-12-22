@@ -914,7 +914,8 @@ func (w *sftpWindow) refreshSide(side int) {
 		tab.dialOwned(false)
 	} else if !tab.view.busy && tab.connected() {
 		tab.view.forgetListings()
-		w.owner.listSFTP(tab.view, tab.view.path)
+		target, _ := w.owner.prepareSFTPReverify(tab.view, tab.view.path, true)
+		w.owner.listSFTP(tab.view, target)
 	}
 }
 

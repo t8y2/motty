@@ -176,6 +176,7 @@ type sftpView struct {
 	// once it carries the files.
 	dedicated                       *sftpDedicated
 	sudo                            bool
+	sudoPassword                    string // held only while sudo is on, for privileged archive commands
 	transferScan                    uint64
 	transferHost                    *transferHost
 	transferServer, transferAddress string
@@ -204,6 +205,9 @@ type sftpView struct {
 	followBaseSeq       uint64 // the report whose arrival set followBase
 	followBase          string // the folder this panel showed when that report arrived
 	followPending       string // the folder that report's panel was already heading for
+	initialListDefault  bool
+	initialListPath     string
+	reverifyPending     bool
 	busy                bool
 	localBusy           bool // a local mutation or archive is using the disk
 	approximate         bool // the listing came from `ls` over SCP
@@ -441,20 +445,33 @@ func (state *State) openSFTP(session *Session) {
 			}
 			return
 		}
-		if session.files.worker == nil {
-			session.files.resetSharedFiles()
-			session.files.attachFilesTransport(session.files.fileConnection(session), session.host.Transfer)
-			session.files.worker = sftpclient.NewWorker(session.files.openFiles, state.notifyFor(session))
-			session.files.adoptSFTPFilenameEncoding(session.host.Encoding)
-			state.configureSFTPWorker(session.files)
-			// The folders the panel listed while it was away are still on
-			// screen; read the shown one again in the background so the rows
-			// catch up without taking the listing off screen.
-			if !session.files.local && session.files.path != "" {
-				state.refreshSFTPDirectory(session.files, session.files.path)
+		if view := session.files; view.ownConnection() && view.dedicated.conn.Status().Phase != sshconn.PhaseConnected {
+			// The connection the panel kept while hidden has ended. Drop the
+			// view and open the panel again below: the server refused the
+			// session's transport, so the panel dials a new connection of its
+			// own, as the first open did.
+			state.closeSFTP(session)
+		} else {
+			if session.files.worker == nil {
+				session.files.resetSharedFiles()
+				session.files.attachFilesTransport(session.files.fileConnection(session), session.host.Transfer)
+				session.files.worker = sftpclient.NewWorker(session.files.openFiles, state.notifyFor(session))
+				session.files.adoptSFTPFilenameEncoding(session.host.Encoding)
+				state.configureSFTPWorker(session.files)
+				state.rebindSharedFiles(session.files)
+				// The folders the panel listed while it was away are still on
+				// screen; read the shown one again in the background so the rows
+				// catch up without taking the listing off screen.
+				if !session.files.local && session.files.path != "" {
+					state.refreshSFTPDirectory(session.files, session.files.path)
+				}
 			}
+			return
 		}
-		return
+	}
+	if saved[1].unverifiedEndpoint != nil && saved[1].unverifiedEndpoint.NeedsReverify(true) {
+		saved[1] = sftpSavedHistory{}
+		session.fileHistory[1] = sftpSavedHistory{}
 	}
 	view := &sftpView{busy: true, operation: sftpclient.OperationList}
 	view.adoptHistory(saved)
@@ -537,9 +554,16 @@ func (state *State) closeSFTP(session *Session) {
 		host = session.files
 	}
 	if host != nil {
+		var endpoint sftpclient.EndpointVerifier
+		if host.worker != nil {
+			endpoint = host.worker.LastEndpoint()
+		}
 		for side, saved := range host.saveHistory() {
 			if saved.path != "" {
 				saved.endpoint = session.Address
+				if side == 1 && host.initialListDefault && sameDirectoryTreePath(false, saved.path, host.initialListPath) {
+					saved.unverifiedEndpoint = endpoint
+				}
 				session.fileHistory[side] = saved
 			}
 		}
@@ -578,7 +602,7 @@ func (state *State) closeSFTP(session *Session) {
 		}
 		state.stopFileConnection(view)
 		view.openFiles = nil
-		view.sudo = false
+		view.setSudo("", false)
 		state.forgetTerminalUploads(view)
 	}
 	session.files = nil
@@ -885,7 +909,8 @@ func (state *State) clickSFTP(id gfx.ID) {
 	case id == hitSFTPRefresh && !view.busy:
 		view.forgetListings() // refresh means: trust nothing remembered
 		stopSFTPSearch(&view.sftpFolder)
-		state.listSFTP(view, view.path)
+		target, _ := state.prepareSFTPReverify(view, view.path, true)
+		state.listSFTP(view, target)
 	case id == hitSFTPUp && !view.busy:
 		state.navigateSFTPDirectory(view, path.Dir(view.path))
 	case id == hitSFTPCompressedDownload && !view.local && !view.busy:
@@ -1414,6 +1439,9 @@ func (state *State) openSFTPDirectory(view *sftpView, remotePath string) {
 }
 
 func (state *State) openSFTPDirectoryNavigation(view *sftpView, remotePath string, nav sftpNavigation) {
+	if _, reverified := state.prepareSFTPReverify(view, remotePath, false); reverified {
+		view.forgetListings()
+	}
 	key := path.Clean(remotePath)
 	if entries, ok := view.listing(key); ok {
 		state.showSFTPListingNavigation(view, key, entries, nav, 0)
@@ -1501,11 +1529,108 @@ func (state *State) refreshSFTPDirectoryKeeping(view *sftpView, directory, statu
 
 // refreshSFTPDirectory reads a shown folder again without disturbing the view.
 func (state *State) refreshSFTPDirectory(view *sftpView, directory string) {
+	target, reverified := state.prepareSFTPReverify(view, directory, true)
+	if reverified {
+		view.forgetListings()
+		if target == "" {
+			state.listSFTP(view, "")
+			return
+		}
+	}
 	view.navigationID++
 	id := view.navigationID
-	if view.worker.PrefetchWithID(directory, id) {
-		view.markPrefetching(directory, id)
+	if view.worker.PrefetchWithID(target, id) {
+		view.markPrefetching(target, id)
 	}
+}
+
+// hasBusyRemoteDocument reports whether any open remote document bound to view
+// currently has an active read, save, or comparison operation in flight.
+func (state *State) hasBusyRemoteDocument(view *sftpView) bool {
+	if view == nil {
+		return false
+	}
+	for _, document := range state.fileWindows.documents {
+		if document.view == view && !document.local && !document.closed && document.worker != nil &&
+			(document.busy || document.saveInFlight || document.comparison.loading || document.comparison.saving) {
+			return true
+		}
+	}
+	return false
+}
+
+// rebindSharedFiles resets view's shared file pool and recreates workers for
+// any already-open remote documents bound to view so future saves or compares
+// open a fresh subsystem instead of failing on the closed pool while keeping
+// their unsaved editor contents intact.
+func (state *State) rebindSharedFiles(view *sftpView) {
+	if view == nil {
+		return
+	}
+	view.resetSharedFiles()
+	for _, document := range state.fileWindows.documents {
+		if document.view == view && !document.local && !document.closed && document.worker != nil {
+			document.worker.Close()
+			document.openRemoteWorker(view.acquireFiles())
+		}
+	}
+}
+
+// reconcileDocumentsAfterReverify inspects open remote documents bound to view
+// once the replacement subsystem finishes listing. A document is rebound to
+// view's fresh shared pool ONLY when both its original subsystem and the newly
+// opened subsystem carry a matching reliable host identity; otherwise (the
+// endpoint changed, identity could not be verified reliably, or listing failed)
+// the document is marked endpoint-stale so unsaved edits can never be written
+// to a different machine.
+func (state *State) reconcileDocumentsAfterReverify(view *sftpView, listingOK bool) {
+	if view == nil || !view.reverifyPending {
+		return
+	}
+	view.reverifyPending = false
+	newID := ""
+	if listingOK && view.worker != nil {
+		newID = view.worker.LastEndpointIdentity()
+	}
+	for _, document := range state.fileWindows.documents {
+		if document.view != view || document.local || document.closed || document.worker == nil {
+			continue
+		}
+		if listingOK && document.endpointID != "" && newID != "" && document.endpointID == newID {
+			document.worker.Close()
+			document.openRemoteWorker(view.acquireFiles())
+			continue
+		}
+		document.markEndpointStale()
+	}
+}
+
+// prepareSFTPReverify drops an idle worker subsystem and closes the shared
+// document pool when the shell received input while at the initial directory
+// or when its dedicated transport changed, deferring document rebinding until
+// the replacement listing confirms whether the endpoint identity still matches.
+func (state *State) prepareSFTPReverify(view *sftpView, targetPath string, allowResetToHome bool) (string, bool) {
+	if view == nil || view.worker == nil {
+		return targetPath, false
+	}
+	atInitialHome := allowResetToHome &&
+		view.initialListDefault &&
+		sameDirectoryTreePath(false, targetPath, view.initialListPath)
+	if !view.worker.NeedsReverify(atInitialHome) {
+		return targetPath, false
+	}
+	if state.hasBusyRemoteDocument(view) {
+		return targetPath, false
+	}
+	if !view.worker.DropIdleClient() {
+		return targetPath, false
+	}
+	view.resetSharedFiles()
+	view.reverifyPending = true
+	if atInitialHome {
+		return "", true
+	}
+	return targetPath, true
 }
 
 // showSFTPListing puts a folder on screen.
@@ -1539,6 +1664,24 @@ func (state *State) applySFTPListingNavigation(view *sftpView, remotePath string
 	}
 	changed := !sameDirectoryTreePath(false, view.path, remotePath)
 	defer state.settleReveal(view)
+	hasEndpointTracker := view.worker != nil && view.worker.LastEndpoint() != nil
+	if view.path == "" && nav.path == "" {
+		if hasEndpointTracker {
+			view.initialListDefault = true
+			view.initialListPath = remotePath
+		}
+	} else if view.initialListDefault {
+		sameInitial := sameDirectoryTreePath(false, view.initialListPath, remotePath)
+		switch {
+		case nav.path == "" && !sameInitial:
+			view.sftpFolder.history = sftpHistory{}
+			view.path = ""
+			view.initialListPath = remotePath
+		case !sameInitial:
+			view.initialListDefault = false
+			view.initialListPath = ""
+		}
+	}
 	place, restore := view.sftpFolder.acceptNavigation(remotePath, nav)
 	if changed {
 		view.sftpFolder.leaveFilter()
@@ -3680,6 +3823,9 @@ func (state *State) pumpSFTP(session *Session) {
 					}
 				}
 				continue
+			}
+			if result.Operation == sftpclient.OperationList && !result.FollowUp && view.reverifyPending {
+				state.reconcileDocumentsAfterReverify(view, result.Err == nil)
 			}
 			if result.Operation == sftpclient.OperationList && result.Err == nil {
 				view.approximate = result.Approximate

@@ -207,7 +207,7 @@ func (state *State) shutdownX11RemoteOnClose() {
 }
 
 // x11RemoteOwnsDisplay reports whether display names the listener this
-// process opened, so an SSH forwarding request naming it stays in process.
+// process opened, so SSH forwarding can distinguish it from an external X server.
 func (state *State) x11RemoteOwnsDisplay(display x11fwd.Display) bool {
 	if display.Network != "tcp" {
 		return false

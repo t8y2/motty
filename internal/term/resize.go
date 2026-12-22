@@ -513,25 +513,31 @@ func (t *Terminal) refillHistory(lines []*line) {
 	// A reflow rebuilds the rows, so a cached row number no longer names a row.
 	t.logicalNumbers.valid = false
 	rows := len(lines)
-	if drop := rows - t.histMax; drop > 0 {
-		if t.images != nil {
-			for _, l := range lines[:drop] {
-				t.images.dropLine(l.id)
+	if t.histMax != UnlimitedScrollback {
+		if drop := rows - t.histMax; drop > 0 {
+			if t.images != nil {
+				for _, l := range lines[:drop] {
+					t.images.dropLine(l.id)
+				}
 			}
+			// A reflow can leave more rows than the history holds; the rows it
+			// drops leave from the oldest end in order, like dropOldest's do.
+			for _, l := range lines[:drop] {
+				t.noteDropped(l)
+			}
+			lines = lines[drop:]
 		}
-		// A reflow can leave more rows than the history holds; the rows it
-		// drops leave from the oldest end in order, like dropOldest's do.
-		for _, l := range lines[:drop] {
-			t.noteDropped(l)
-		}
-		lines = lines[drop:]
 	}
 	// A reflow produces rows and drops them in the same step, so the rows it
 	// dropped still count as lines ever pushed: the rows after them keep the
 	// numbers they showed before the resize.
 	t.scrolled = t.scrolled - uint64(oldCount) + uint64(rows)
-	if len(lines) > 0 && t.hist == nil {
-		t.hist = make([]*line, t.histMax)
+	if len(lines) > 0 && (t.hist == nil || len(t.hist) < len(lines)) {
+		capacity := t.histMax
+		if capacity <= 0 {
+			capacity = nextHistoryCapacity(len(t.hist), len(lines))
+		}
+		t.hist = make([]*line, capacity)
 	}
 	clear(t.hist)
 	t.histHead, t.histCount, t.histBytes = 0, len(lines), 0
