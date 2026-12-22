@@ -1461,7 +1461,7 @@ func (tab *sftpPaneTab) reconnectBrowser(source *Session) {
 	tab.view.errorText = ""
 	tab.view.refreshStatus = ""
 	tab.view.status = ""
-	tab.view.sudo = false
+	tab.view.setSudo("", false)
 	w.clearPendingSudoSFTP()
 	tab.view.busy = false
 	if w.browse.enabled && (w.browse.tabIDs[0] == tab.id || w.browse.tabIDs[1] == tab.id) {
@@ -1553,7 +1553,7 @@ func (tab *sftpPaneTab) pump() {
 				state.archiveTransfers(tab.view)
 				tab.view.worker = nil
 				tab.view.openFiles = nil
-				tab.view.sudo = false
+				tab.view.setSudo("", false)
 				tab.boundConn = nil
 			}
 			if w.browse.enabled && (w.browse.tabIDs[0] == tab.id || w.browse.tabIDs[1] == tab.id) {
@@ -1690,7 +1690,7 @@ func (tab *sftpPaneTab) onClosed() {
 		}
 		view.openFiles = nil
 		view.worker = nil
-		view.sudo = false
+		view.setSudo("", false)
 		view.rows = nil
 		view.lfolder.rows = nil
 		view.forgetListings()

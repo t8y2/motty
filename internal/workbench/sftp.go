@@ -176,6 +176,7 @@ type sftpView struct {
 	// once it carries the files.
 	dedicated                       *sftpDedicated
 	sudo                            bool
+	sudoPassword                    string // held only while sudo is on, for privileged archive commands
 	transferScan                    uint64
 	transferHost                    *transferHost
 	transferServer, transferAddress string
@@ -601,7 +602,7 @@ func (state *State) closeSFTP(session *Session) {
 		}
 		state.stopFileConnection(view)
 		view.openFiles = nil
-		view.sudo = false
+		view.setSudo("", false)
 		state.forgetTerminalUploads(view)
 	}
 	session.files = nil

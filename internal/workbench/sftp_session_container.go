@@ -180,7 +180,7 @@ func (state *State) suspendSessionView(view *sftpView) {
 	view.remoteCopies = nil
 	view.openFiles = nil
 	view.busy = false
-	view.sudo = false
+	view.setSudo("", false)
 	if view.dialog != sftpDialogNone {
 		state.closeSFTPDialog(view)
 	}

@@ -683,7 +683,15 @@ func (conn *webConn) ListenContext(ctx context.Context, network, address string,
 }
 
 func (conn *webConn) RunCommand(ctx context.Context, command string, limit int) ([]byte, error) {
-	raw, callErr := conn.call(ctx, "run_command", websession.ExecArgs{Command: command, Limit: limit})
+	return conn.runCommand(ctx, command, "", limit)
+}
+
+func (conn *webConn) RunSudoCommand(ctx context.Context, command, password string, limit int) ([]byte, error) {
+	return conn.runCommand(ctx, command, password, limit)
+}
+
+func (conn *webConn) runCommand(ctx context.Context, command, password string, limit int) ([]byte, error) {
+	raw, callErr := conn.call(ctx, "run_command", websession.ExecArgs{Command: command, Limit: limit, Password: password})
 	var result websession.RunCommandResult
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &result)
