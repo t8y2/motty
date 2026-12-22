@@ -39,7 +39,7 @@ func TestAIWebApprovalPaintsLocalRequest(t *testing.T) {
 		return textTurn("done")
 	}}
 	state, _ := assistantTestSession(t, model)
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	ask(state, "查资料", agent.ModeAgent)
 	pumpUntil(t, state, "web approval", func() bool { return len(state.ai.approvals) > 0 })
 	approval := state.ai.approvals[0]

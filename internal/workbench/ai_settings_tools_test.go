@@ -36,7 +36,7 @@ func TestAISettingsAssistant(t *testing.T) {
 	s, _ := assistantTestSession(t, model)
 	s.tabDoubleClick = tabDoubleClickDuplicate
 	s.shareConnections = shareConnectionsOff
-	s.ai.open = true
+	s.setAIPanelVisibility(true)
 	ask(s, "双击标签页", agent.ModeAsk)
 	pumpUntil(t, s, "settings reads", func() bool { return s.ai.run == nil })
 	var output string
