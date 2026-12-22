@@ -130,6 +130,13 @@ func (client remote) Close() error {
 		return client.shared.releaseGeneration(client.generation)
 	}
 	err := client.Client.Close()
+	if errors.Is(err, io.EOF) {
+		// Closing the subsystem's input sends the channel's EOF; when the
+		// connection or the channel already ended (a server or gateway closing
+		// right after the last answer), that send reports io.EOF. The session
+		// is already closed cleanly, not failed.
+		err = nil
+	}
 	if client.sshSession != nil {
 		// Closing the subsystem's input ends it on the server, which then
 		// closes the channel; the SSH session answers that close on its own,
