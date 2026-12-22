@@ -281,8 +281,10 @@ type Client struct {
 	chainPassword          string
 	chainHasPassword       bool
 	// askedPassword says the last credentials() gave a password the user was
-	// asked for a redirected account, so its refusal names that account.
-	askedPassword bool
+	// asked for a redirected account, so its refusal names that account:
+	// askedDomain\askedUser, spelled as it was asked.
+	askedPassword          bool
+	askedDomain, askedUser string
 	// sentPassword says the last credentials() gave a password a redirection
 	// sent that is neither the user's own nor an answer the user gave, so its
 	// refusal is not the user's (see ownerOfSent).
@@ -527,17 +529,31 @@ func (c *Client) account() (domain, username string) {
 // is the same one cannot be told from the names, so the user is asked.
 // ownerOfSent records whose password a redirection sent for domain\username,
 // so that its refusal is put to the right one: the user's own password sent
-// back for the user's own account is the user's, an answer the user gave for
-// the account sent back is that answer, and anything else is the
-// redirection's, which asking the user again cannot fix.
+// back is the user's, an answer the user gave for the account sent back is
+// that answer, and anything else is the redirection's, which asking the user
+// again cannot fix.
 func (c *Client) ownerOfSent(domain, username, password string) {
-	switch answer, asked := c.redirectAnswers[domain+`\`+username]; {
-	case c.ownAccount(domain, username) && password == c.opts.Password:
-	case asked && password == answer:
-		c.askedPassword = true
-	default:
-		c.sentPassword = true
+	if password != "" && password == c.opts.Password {
+		return // whatever spelling of the account it is sent for
 	}
+	if asked, ok := c.answeredFor(domain, username, password); ok {
+		c.askedPassword = true
+		c.askedDomain, c.askedUser, _ = strings.Cut(asked, `\`)
+		return
+	}
+	c.sentPassword = true
+}
+
+// answeredFor finds the account, as it was asked, whose answer the user gave
+// is password, when that is domain\username spelled in any case.
+func (c *Client) answeredFor(domain, username, password string) (string, bool) {
+	account := domain + `\` + username
+	for asked, answer := range c.redirectAnswers {
+		if strings.EqualFold(asked, account) && answer == password {
+			return asked, true
+		}
+	}
+	return "", false
 }
 
 // ownAccount reports whether domain\username is the user's own account, as
@@ -552,7 +568,9 @@ func (c *Client) credentials() (domain, username, password string, err error) {
 	switch {
 	case c.redirection == nil:
 		return domain, username, c.opts.Password, nil
-	case c.redirection.Flags&pdu.LBPassword != 0:
+	case c.redirection.Flags&pdu.LBPassword != 0 && redirectPassword(c.redirection) != "":
+		// A field that is no password as text (a cookie for RDSTLS) counts as
+		// none, as chainFrom counts it.
 		password = redirectPassword(c.redirection)
 		c.ownerOfSent(domain, username, password)
 		return domain, username, password, nil
@@ -587,7 +605,7 @@ func (c *Client) credentials() (domain, username, password string, err error) {
 		}
 		c.redirectAnswers[account] = answer
 	}
-	c.askedPassword = true
+	c.askedPassword, c.askedDomain, c.askedUser = true, domain, username
 	return domain, username, answer, nil
 }
 
@@ -1376,7 +1394,8 @@ func (c *Client) credsspAuth() error {
 		// threshold of 10 is common).
 		if errors.Is(err, nla.ErrCredentialsFatal) {
 			if c.askedPassword {
-				return &RedirectedAccountError{Domain: domain, Username: username, Err: err}
+				// Named as it was asked, which the answer is kept under.
+				return &RedirectedAccountError{Domain: c.askedDomain, Username: c.askedUser, Err: err}
 			}
 			if c.sentPassword {
 				return fmt.Errorf("%w: %w: %s\\%s: %w", ErrAuthFailed, ErrRedirectPasswordRefused, domain, username, err)

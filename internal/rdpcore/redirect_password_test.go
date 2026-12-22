@@ -23,13 +23,16 @@ func TestRedirectedAccountsGetTheirOwnPassword(t *testing.T) {
 		ask         bool
 		want        [3]string
 		asked       string
-		own         bool // a password sent for the user's own account
+		own         bool // LBPassword is set, but the password used is not the redirection's
 	}{
 		{name: "no redirection", want: [3]string{"CORP", "alice", "own"}},
 		{name: "no account named", redirection: &pdu.RedirectInfo{Flags: pdu.LBTargetNetAddress}, want: [3]string{"CORP", "alice", "own"}},
 		{name: "the same account", redirection: &pdu.RedirectInfo{Flags: pdu.LBUsername | pdu.LBDomain, Username: "ALICE", Domain: "corp"}, want: [3]string{"corp", "ALICE", "own"}},
 		{name: "a password sent", redirection: &pdu.RedirectInfo{Flags: pdu.LBUsername | pdu.LBPassword, Username: "bob", Password: []byte{'p', 0, 'w', 0, 0, 0}}, ask: true, want: [3]string{"CORP", "bob", "pw"}},
 		{name: "the user's password sent back", redirection: &pdu.RedirectInfo{Flags: pdu.LBUsername | pdu.LBPassword, Username: "alice", Password: []byte{'o', 0, 'w', 0, 'n', 0, 0, 0}}, want: [3]string{"CORP", "alice", "own"}, own: true},
+		{name: "the user's password under another spelling", redirection: &pdu.RedirectInfo{Flags: pdu.LBDomain | pdu.LBUsername | pdu.LBPassword, Domain: "OTHER", Username: "alice@corp.example", Password: []byte{'o', 0, 'w', 0, 'n', 0, 0, 0}}, want: [3]string{"OTHER", "alice@corp.example", "own"}, own: true},
+		{name: "a cookie for the user's account", redirection: &pdu.RedirectInfo{Flags: pdu.LBUsername | pdu.LBPassword | pdu.LBPasswordIsPKEncrypted, Username: "alice", Password: []byte{1, 2, 3, 4}}, want: [3]string{"CORP", "alice", "own"}, own: true},
+		{name: "a cookie for another account", redirection: &pdu.RedirectInfo{Flags: pdu.LBUsername | pdu.LBPassword | pdu.LBPasswordIsPKEncrypted, Username: "bob", Password: []byte{1, 2, 3, 4}}, ask: true, want: [3]string{"CORP", "bob", "asked"}, asked: `CORP\bob`, own: true},
 		{name: "another password for the user's account", redirection: &pdu.RedirectInfo{Flags: pdu.LBUsername | pdu.LBPassword, Username: "alice", Password: []byte{'p', 0, 'w', 0, 0, 0}}, want: [3]string{"CORP", "alice", "pw"}},
 		{name: "another user", redirection: username("bob"), ask: true, want: [3]string{"CORP", "bob", "asked"}, asked: `CORP\bob`},
 		{name: "another spelling", redirection: username("alice@corp.example"), ask: true, want: [3]string{"CORP", "alice@corp.example", "asked"}, asked: `CORP\alice@corp.example`},
@@ -140,6 +143,12 @@ func TestARedirectionChainKeepsTheAccountAnEarlierHopNamed(t *testing.T) {
 	follow(&pdu.RedirectInfo{Flags: pdu.LBUsername | pdu.LBPassword, Username: "bob", Password: []byte{'b', 0, 'o', 0, 'b', 0, '-', 0, 'p', 0, 'w', 0, 0, 0}})
 	if _, _, password, err := client.credentials(); err != nil || password != "bob-pw" || !client.askedPassword || client.sentPassword {
 		t.Fatalf("bob's answer sent back = %q %v, asked %v, sent %v; want the user's answer", password, err, client.askedPassword, client.sentPassword)
+	}
+	// Sent back under another spelling, it is still that answer, and its
+	// refusal names the account as it was asked.
+	follow(&pdu.RedirectInfo{Flags: pdu.LBUsername | pdu.LBPassword, Username: "BOB", Password: []byte{'b', 0, 'o', 0, 'b', 0, '-', 0, 'p', 0, 'w', 0, 0, 0}})
+	if _, _, _, err := client.credentials(); err != nil || !client.askedPassword || client.askedUser != "bob" || client.askedDomain != "CORP" {
+		t.Fatalf("bob's answer sent back as BOB: %v, asked %v as %q\\%q", err, client.askedPassword, client.askedDomain, client.askedUser)
 	}
 	// A password an earlier hop sent goes on with its account, unasked.
 	follow(&pdu.RedirectInfo{Flags: pdu.LBUsername | pdu.LBPassword, Username: "carol", Password: []byte{'c', 0, 'p', 0, 0, 0}})
