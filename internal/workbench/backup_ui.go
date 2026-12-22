@@ -714,6 +714,9 @@ func (state *State) syncLogin(retry func(), quiet bool) (store cloudsync.Store, 
 		}
 		return nil, "", false
 	}
+	if browserPlatform() && state.sync.kind == syncGist && state.sync.gist.cli {
+		return fail(m.GistErrFields)
+	}
 	if !state.sync.configured() || opened == nil {
 		return fail(m.SyncErrNeedsVault)
 	}

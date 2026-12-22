@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"runtime"
 
@@ -39,6 +40,9 @@ func (c *Client) call(ctx context.Context, op string, data []byte, tag string) (
 		return out, errors.New("sync relay unavailable")
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
+		return out, cloudsync.ErrUnauthorized
+	}
 	if res.StatusCode == http.StatusRequestEntityTooLarge {
 		return out, cloudsync.ErrTooLarge
 	}
@@ -50,7 +54,13 @@ func (c *Client) call(ctx context.Context, op string, data []byte, tag string) (
 	}
 	if out.Code != "" {
 		if cause := codes[out.Code]; cause != nil {
+			if out.Detail != "" {
+				return out, fmt.Errorf("%w (%s)", cause, out.Detail)
+			}
 			return out, cause
+		}
+		if out.Detail != "" {
+			return out, errors.New(out.Detail)
 		}
 		return out, errors.New("sync relay: remote operation failed")
 	}

@@ -1069,6 +1069,7 @@ type ToolsMessages struct {
 	S3ErrFields                     string
 	GistDialogTitle                 string
 	GistDialogDescription           string
+	GistWebDialogDescription        string
 	GistToken                       string
 	GistID                          string
 	GistFile                        string

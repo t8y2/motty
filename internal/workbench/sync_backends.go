@@ -497,7 +497,11 @@ func (state *State) openSnippetConfigure(provider gist.Provider) {
 		{label: m.GistAPI, placeholder: gist.DefaultAPIBaseFor(provider)},
 	}
 	if provider == gist.GitHub {
-		fields[0].placeholder = m.GistTokenPlaceholder
+		if browserPlatform() {
+			description = m.GistWebDialogDescription
+		} else {
+			fields[0].placeholder = m.GistTokenPlaceholder
+		}
 	}
 	fields = append(fields, formField{label: m.BackupPassword, placeholder: m.BackupPasswordPlaceholder, secure: true})
 	form := state.openForm(formDialog{
@@ -521,11 +525,11 @@ func (state *State) runSnippetConfigure(provider gist.Provider, form *formDialog
 	if settings.api == gist.DefaultAPIBaseFor(provider) {
 		settings.api = ""
 	}
-	// A saved token is kept when the field is left empty. With no token, GitHub
-	// takes it from the GitHub CLI; Gitee has no such login and needs one.
+	// A saved token is kept when the field is left empty. Only native
+	// GitHub clients can fall back to the local GitHub CLI.
 	haveToken := state.sync.kind == syncGist && state.sync.gist.provider == provider && !state.sync.gist.cli &&
 		state.hasSyncSecret(settings.tokenSecretName())
-	settings.cli = provider == gist.GitHub && token == "" && !haveToken
+	settings.cli = !browserPlatform() && provider == gist.GitHub && token == "" && !haveToken
 	secretName := settings.tokenSecretName()
 	haveBackup := state.hasSyncSecret(backupPasswordSecret)
 	if token == "" && !haveToken && !settings.cli || backupPassword == "" && !haveBackup {

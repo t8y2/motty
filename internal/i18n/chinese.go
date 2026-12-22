@@ -3559,6 +3559,7 @@ var chineseTools = ToolsMessages{
 	S3ErrFields:                     "请填写端点、存储桶、访问密钥、密钥和备份密码。",
 	GistDialogTitle:                 "GitHub Gist 代码片段",
 	GistDialogDescription:           "加密后的备份保存在一个私密 Gist 里。令牌只需要 Gists 权限（读写），保存在「已保存的密码」中。也可以把令牌留空，改用 GitHub CLI 登录（gh auth login），这时不保存令牌。Gist 留空则在第一次上传时创建。",
+	GistWebDialogDescription:        "加密后的备份保存在一个私密 Gist 里。令牌只需要 Gists 权限（读写），保存在「已保存的密码」中。Gist 留空则在第一次上传时创建。",
 	GistToken:                       "访问令牌",
 	GistID:                          "Gist ID（可选）",
 	GistFile:                        "文件名",

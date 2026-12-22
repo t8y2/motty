@@ -4,6 +4,9 @@ package syncrelay
 import (
 	"context"
 	"errors"
+	"regexp"
+	"strings"
+
 	"motty/internal/cloudsync"
 	"motty/internal/gist"
 	"motty/internal/repofile"
@@ -42,6 +45,7 @@ type Request struct {
 type Response struct {
 	Data          []byte
 	Tag, ID, Code string
+	Detail        string `json:",omitempty"`
 }
 
 var codes = map[string]error{
@@ -53,7 +57,7 @@ var codes = map[string]error{
 func (r Request) Run(ctx context.Context) (out Response) {
 	err := r.run(ctx, &out)
 	if err != nil {
-		out = Response{Code: "failed"}
+		out = Response{Code: "failed", Detail: safeDetail(err)}
 		for code, cause := range codes {
 			if errors.Is(err, cause) {
 				out.Code = code
@@ -91,4 +95,23 @@ func (r Request) run(ctx context.Context, out *Response) error {
 		return err
 	}
 	return errors.New("invalid sync operation")
+}
+
+// Only forward known diagnostics. Raw network errors may contain signed URLs,
+// and upstream status text and response bodies may echo credentials.
+var storageStatus = regexp.MustCompile(`^(webdav|s3): the server answered ([1-5][0-9]{2})\b`)
+var s3Reason = regexp.MustCompile(`^(?:s3: the server answered |` + regexp.QuoteMeta(cloudsync.ErrUnauthorized.Error()) + ` \()([1-5][0-9]{2}) (AccessDenied|InvalidAccessKeyId|SignatureDoesNotMatch|ExpiredToken|InvalidToken|NoSuchBucket|AuthorizationHeaderMalformed|RequestTimeTooSkewed|InvalidBucketName|PermanentRedirect)\b`)
+
+func safeDetail(err error) string {
+	msg := err.Error()
+	if strings.HasPrefix(msg, "webdav: the folder ") && strings.HasSuffix(msg, "create it on the server first") {
+		return "webdav: the server refused to create the backup folder. Create it on the server first."
+	}
+	if parts := s3Reason.FindStringSubmatch(msg); parts != nil {
+		return parts[1] + " " + parts[2]
+	}
+	if parts := storageStatus.FindStringSubmatch(msg); parts != nil {
+		return parts[1] + ": HTTP " + parts[2]
+	}
+	return ""
 }

@@ -3559,6 +3559,7 @@ var englishTools = ToolsMessages{
 	S3ErrFields:                     "Enter the endpoint, bucket, access key, secret and backup password.",
 	GistDialogTitle:                 "GitHub Gist",
 	GistDialogDescription:           "The encrypted backup is kept in a secret gist. Use a token with only the Gists permission (read and write); it is kept in the saved passwords. Or leave the token empty to sign in through the GitHub CLI (gh auth login); no token is stored then. Leave the gist empty to create one on the first upload.",
+	GistWebDialogDescription:        "The encrypted backup is kept in a secret gist. Use a token with only the Gists permission (read and write); it is kept in the saved passwords. Leave the gist empty to create one on the first upload.",
 	GistToken:                       "Access token",
 	GistID:                          "Gist ID (optional)",
 	GistFile:                        "File name",
