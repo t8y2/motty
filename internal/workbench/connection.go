@@ -1077,6 +1077,21 @@ func (session *Session) freezeDialedSSHPolicy(host Host) {
 	session.sshOptions = host.SSHOptions.Clone()
 }
 
+// inheritDialedSSHPolicy gives a tab opened on source's transport the policy
+// that transport was dialed with, as source froze it: the tab's connection is
+// that dial, so it can lend it as source does (see shareFrom), even after
+// source has closed.
+func (session *Session) inheritDialedSSHPolicy(source *Session) {
+	session.dialedHostAuth, session.dialedHostIdentity = source.dialedHostAuth, source.dialedHostIdentity
+	session.dialedHostCredential, session.dialedHostIdentitiesOnly = source.dialedHostCredential, source.dialedHostIdentitiesOnly
+	session.dialedAlgoMode, session.dialedAlgoList = source.dialedAlgoMode, source.dialedAlgoList
+	session.sshOptions = source.sshOptions.Clone()
+	session.authentication = source.authentication
+	session.jumpPath, session.jumpPolicies = source.jumpPath, slices.Clone(source.jumpPolicies)
+	session.proxyRoute = source.proxyRoute
+	session.interactiveOnly, session.deviceConsole = source.interactiveOnly, source.deviceConsole
+}
+
 // sshConfigFor is how to connect to an SSH host: its endpoint, identities and
 // keep-alive, and the jump chain its route names, which it also records as the
 // session's path. valid is false when the route is broken, and the config then
