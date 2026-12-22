@@ -390,20 +390,20 @@ func (state *State) paintTerminalFindSettingsGroup(page *settingsPage) {
 
 		for _, setting := range [...]struct {
 			which findPreference
+			part  string
 			label string
 			width float32
 			id    gfx.ID
 		}{
-			{findPreferenceForeground, m.Foreground, 104, hitFindForeground},
-			{findPreferenceBackground, m.Background, 104, hitFindBackground},
-			{findPreferenceOpacity, m.Opacity, 182, gfx.ID{}},
-			{findPreferenceOrigin, m.Origin, 192, hitFindSettingsOrigin},
-			{findPreferenceWrap, m.WrapAround, 192, gfx.ID{}},
+			{findPreferenceForeground, "terminal_find.foreground", m.Foreground, 104, hitFindForeground},
+			{findPreferenceBackground, "terminal_find.background", m.Background, 104, hitFindBackground},
+			{findPreferenceOpacity, "terminal_find.opacity", m.Opacity, 182, gfx.ID{}},
+			{findPreferenceOrigin, "terminal_find.origin", m.Origin, 192, hitFindSettingsOrigin},
+			{findPreferenceWrap, "terminal_find.no_wrap", m.WrapAround, 192, gfx.ID{}},
 		} {
-			// The four rows are one setting, so the first one carries its mark.
-			if setting.which == findPreferenceForeground {
-				page.editing("terminal_find")
-			}
+			// The four rows save one record, so each row names its own part of it:
+			// a color changed marks the color's row, and the brightness does not.
+			page.editing(setting.part)
 			page.lineFor(setting.id, setting.label, "", setting.width, func() {
 				state.declareFindPreference(setting.which)
 			})

@@ -112,6 +112,37 @@ func TestSettingsChangedKeysNamesSavedFields(t *testing.T) {
 	}
 }
 
+// A record the page shows as rows apart names the part that changed, and reads
+// each part as its row shows it: a retention left at 0 is the 30 days the row
+// shows, and a find record that says nothing is the colors it defaults to.
+func TestSettingsChangedPartsNameThePartThatChanged(t *testing.T) {
+	current := savedState{
+		TerminalFind: terminalFindPreferences{Opacity: 40},
+		AutoLog:      autoLogSettings{Days: 7},
+	}
+	keys := []string{"terminal_find", "auto_output_log"}
+	got := settingsChangedParts(current, savedState{}, keys, nil)
+	want := []string{"terminal_find.opacity", "auto_output_log.days"}
+	if !slices.Equal(got, want) {
+		t.Errorf("changed parts = %v, want %v", got, want)
+	}
+
+	// The default retention of 0 shows the same 30 days a saved 30 shows, and the
+	// colors a find record leaves out are the ones it defaults to.
+	same := savedState{
+		TerminalFind: defaultTerminalFindPreferences,
+		AutoLog:      autoLogSettings{Days: 30},
+	}
+	if got := settingsChangedParts(same, savedState{}, keys, nil); len(got) != 0 {
+		t.Errorf("the defaults another way round name %v changed", got)
+	}
+
+	// A record the page's fields do not name is not read at all.
+	if got := settingsChangedParts(current, savedState{}, []string{"terminal_scheme"}, nil); len(got) != 0 {
+		t.Errorf("a page without the record names %v changed", got)
+	}
+}
+
 // Every option the pages name is a real saved field: a key no field holds would
 // never be marked, and a page would promise a mark it never draws.
 func TestSettingsPageKeysAreSavedFields(t *testing.T) {
