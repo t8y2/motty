@@ -82,6 +82,27 @@ func TestPuTTYUnixSessionFile(t *testing.T) {
 	}
 }
 
+// PuTTY takes the part before the last '@' of the address as the login even when
+// the session also saves an auto-login name, and does so for Telnet too.
+func TestPuTTYAddressUserWinsOverUserName(t *testing.T) {
+	dir := t.TempDir()
+	for _, test := range []struct {
+		name, session, host, user string
+	}{
+		{"both", "HostName=root@db.example.com\nProtocol=ssh\nUserName=deploy\n", "db.example.com", "root"},
+		{"nested", "HostName=me@corp@gate.example.com\nProtocol=ssh\nUserName=deploy\n", "gate.example.com", "me@corp"},
+		{"telnet", "HostName=admin@switch.example.com\nProtocol=telnet\n", "switch.example.com", ""},
+	} {
+		result, err := ParsePuTTY(write(t, dir, test.name, []byte(test.session)))
+		if err != nil || len(result.Entries) != 1 {
+			t.Fatalf("%s: %+v %v", test.name, result, err)
+		}
+		if got := result.Entries[0]; got.Host != test.host || got.User != test.user {
+			t.Errorf("%s: host %q user %q, want %q and %q", test.name, got.Host, got.User, test.host, test.user)
+		}
+	}
+}
+
 // PuTTY on Unix names a session file after the session with no extension, and
 // keeps a '.' as it is (make_session_filename in unix/storage.c).
 func TestPuTTYUnixSessionFileKeepsTheDotsOfItsName(t *testing.T) {

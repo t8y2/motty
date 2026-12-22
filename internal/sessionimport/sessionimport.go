@@ -546,6 +546,12 @@ func ParsePuTTY(path string) (Result, error) {
 }
 
 func addPuTTYSession(result *Result, name string, values map[string]string, source string) {
+	// PuTTY splits a user@host address at its last '@' whatever the protocol, and
+	// that user wins over the UserName setting (prepare_session in utils/sessprep.c).
+	host, user := values["HostName"], values["UserName"]
+	if at := strings.LastIndexByte(host, '@'); at >= 0 {
+		host, user = host[at+1:], host[:at]
+	}
 	protocol := strings.ToLower(values["Protocol"])
 	switch protocol {
 	case "serial":
@@ -553,7 +559,7 @@ func addPuTTYSession(result *Result, name string, values map[string]string, sour
 		return
 	case "telnet":
 		port, _ := strconv.Atoi(values["PortNumber"])
-		result.add(Entry{Name: name, Protocol: Telnet, Host: values["HostName"], Port: port, Source: source})
+		result.add(Entry{Name: name, Protocol: Telnet, Host: host, Port: port, Source: source})
 		return
 	case "", "ssh":
 	default:
@@ -561,10 +567,6 @@ func addPuTTYSession(result *Result, name string, values map[string]string, sour
 		return
 	}
 	port, _ := strconv.Atoi(values["PortNumber"])
-	host, user := values["HostName"], values["UserName"]
-	if at := strings.LastIndexByte(host, '@'); at >= 0 && user == "" {
-		host, user = host[at+1:], host[:at]
-	}
 	if values["PublicKeyFile"] != "" {
 		result.Keys++
 	}
