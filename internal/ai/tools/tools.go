@@ -71,7 +71,7 @@ type RequestAgentModeArgs struct {
 func RequestAgentModeSpec() Spec {
 	return Spec{
 		Name:        NameRequestAgentMode,
-		Description: "Ask mode only. Call this when the user asks you to run, change, inspect a session, or otherwise use a tool that Ask mode withholds. It runs nothing; the application asks the user to switch to Agent mode and retry. Do not use it for an ordinary question that can be answered from the attached terminal text or with note_query when that tool is offered.",
+		Description: "Ask mode only. Call this when the user asks you to run, change, inspect a session, change saved connections, or otherwise use a tool that Ask mode withholds. It runs nothing; the application asks the user to switch to Agent mode and retry. Do not use it for an ordinary question that can be answered from the attached terminal text or with note_query when that tool is offered.",
 		Schema: json.RawMessage(`{"type":"object","properties":{` +
 			`"reason":{"type":"string","maxLength":512,"description":"One short sentence saying what needs to run or why tools are needed."},` +
 			`"command":{"type":"string","maxLength":8192,"description":"Optional command you would run if switched."}` +

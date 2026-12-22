@@ -107,8 +107,11 @@ In **Settings > AI assistant > Custom instructions**, enter your preferences or 
 
 **Ask** answers questions with the visible terminal as context.
 
-**Agent** can also run commands in that terminal, and read and change files over
-SFTP.
+**Agent** can also run commands in that terminal, read and change files over
+SFTP, and read or manage saved hosts and groups (create, update and delete
+connections). Host edits show what will change and ask for your approval first;
+passwords, keys and other secrets are never accepted as tool arguments or stored
+by these tools, so enter them in Motty or use a saved credential when connecting.
 
 In Ask mode the assistant can request a switch to Agent when a request needs a
 tool. If you approve, the request is retried in Agent mode and the choice is

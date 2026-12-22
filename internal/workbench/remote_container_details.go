@@ -288,6 +288,9 @@ func (state *State) selectRemoteContainerDetailTab(tab gfx.ID) {
 	default:
 		return
 	}
+	if tab == hitRemoteContainerDetailsNetworks && state.remoteCRIO() {
+		return
+	}
 	if details.tab == tab {
 		switch tab {
 		case hitRemoteContainerDetailsEnvironment:
@@ -667,6 +670,19 @@ var remoteContainerDetailTabIDs = [4]gfx.ID{
 	hitRemoteContainerDetailsEnvironment,
 }
 
+// containerDetailTabs omits the network tab for CRI-O, whose CRI API has no
+// network attachment operations.
+func (state *State) containerDetailTabs() []gfx.ID {
+	if state.remoteCRIO() {
+		return []gfx.ID{
+			hitRemoteContainerDetailsOverview,
+			hitRemoteContainerDetailsProcesses,
+			hitRemoteContainerDetailsEnvironment,
+		}
+	}
+	return remoteContainerDetailTabIDs[:]
+}
+
 func (state *State) remoteContainerDetailTabLabel(tab gfx.ID) string {
 	m := state.messages.Tools
 	switch tab {
@@ -702,14 +718,23 @@ func (state *State) remoteContainerOverviewBody(container remotetools.Container)
 		{m.RemoteColStatus, processText(remoteContainerStatusText(container.Status, m))},
 	}
 	if details.usageKnown {
+		memory := details.usage.MemoryUsed
+		if details.usage.MemoryLimit != "" {
+			memory += " / " + details.usage.MemoryLimit + " (" + containerPercent(details.usage.MemoryPercent) + ")"
+		}
 		facts = append(facts,
 			[2]string{m.RemoteProcessCPU, containerPercent(details.usage.CPUPercent)},
-			[2]string{m.RemoteProcessMemory, fmt.Sprintf("%s / %s (%s)",
-				details.usage.MemoryUsed, details.usage.MemoryLimit, containerPercent(details.usage.MemoryPercent))},
-			[2]string{m.RemoteContainerNetworkIO, details.usage.NetIO},
-			[2]string{m.RemoteContainerBlockIO, details.usage.BlockIO},
-			[2]string{m.RemoteContainerPIDs, details.usage.PIDs},
+			[2]string{m.RemoteProcessMemory, memory},
 		)
+		if details.usage.NetIO != "" {
+			facts = append(facts, [2]string{m.RemoteContainerNetworkIO, details.usage.NetIO})
+		}
+		if details.usage.BlockIO != "" {
+			facts = append(facts, [2]string{m.RemoteContainerBlockIO, details.usage.BlockIO})
+		}
+		if details.usage.PIDs != "" {
+			facts = append(facts, [2]string{m.RemoteContainerPIDs, details.usage.PIDs})
+		}
 	} else if details.usageLoading {
 		facts = append(facts, [2]string{m.RemoteContainerUsage, m.RemoteLoading})
 	} else if details.usageFailed {
@@ -968,7 +993,7 @@ func (state *State) declareRemoteContainerDetailsDialog() {
 				Draw(func(d *ui.DrawContext) {
 					d.Canvas.RoundedBorder(d.Rect, 8, 1, rp.border, rp.shell)
 				}).Children(func() {
-				for _, tabID := range remoteContainerDetailTabIDs {
+				for _, tabID := range state.containerDetailTabs() {
 					active := activeTab == tabID
 					lbl := state.remoteContainerDetailTabLabel(tabID)
 					countText := ""
@@ -1044,7 +1069,10 @@ func (state *State) declareContainerOverviewTab(rp remoteVisualColors, details *
 	switch {
 	case details.usageKnown:
 		cpuVal = containerPercent(details.usage.CPUPercent)
-		memVal = details.usage.MemoryUsed + " / " + details.usage.MemoryLimit
+		memVal = details.usage.MemoryUsed
+		if details.usage.MemoryLimit != "" {
+			memVal += " / " + details.usage.MemoryLimit
+		}
 		netVal = details.usage.NetIO
 		pidsVal = details.usage.PIDs
 	case details.usageLoading:
@@ -1158,6 +1186,9 @@ func (state *State) declareContainerProcessesTab(rp remoteVisualColors, details 
 		hintText = "仅显示当前容器内部进程，不混入宿主机系统进程"
 	}
 	bannerText := fmt.Sprintf("%s top %s — %s", state.remote.runtime.CLI(), shortID, hintText)
+	if state.remoteCRIO() {
+		bannerText = fmt.Sprintf("CRI-O %s — %s", shortID, hintText)
+	}
 	ui.Row().Height(34).FillWidth().Shrink(0).PadSides(0, 8, 0, 12).Radius(8).Items(ui.Center).Gap(8).
 		Draw(func(d *ui.DrawContext) {
 			d.Canvas.RoundedBorder(d.Rect, 8, 1, rp.blueBorder, rp.blueSoft)

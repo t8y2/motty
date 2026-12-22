@@ -137,7 +137,7 @@ const (
 	// askNote overrides the system prompt's description of running commands:
 	// a model told it can run them, with no tool definitions in the request, emits
 	// its native call markup as plain text (DeepSeek's DSML).
-	askNote           = "\n\nAsk mode is active. If note_query is offered, use it directly to search and read the note library without switching modes. All edits and terminal operations require switching to Agent. request_agent_mode runs nothing; call it when the user asks for an operation this mode withholds. The application will ask the user to switch to Agent mode and retry. Do not claim you lack permission, do not write tool-call markup as text, and do not ask the user to run commands themselves when request_agent_mode can ask for the switch."
+	askNote           = "\n\nAsk mode is active. If note_query is offered, use it directly to search and read the note library without switching modes. All edits, saved-connection changes and terminal operations require switching to Agent. request_agent_mode runs nothing; call it when the user asks for an operation this mode withholds. The application will ask the user to switch to Agent mode and retry. Do not claim you lack permission, do not write tool-call markup as text, and do not ask the user to run commands themselves when request_agent_mode can ask for the switch."
 	noToolsAnswerNote = "\n\nAsk mode is active and the user declined switching to Agent. No tools are available. Answer from the attached terminal text and the conversation; do not claim a permission problem, do not write a tool call, and do not ask the user to run commands unless the answer genuinely cannot be given otherwise."
 )
 

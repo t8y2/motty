@@ -114,14 +114,14 @@ func (w *remoteToolsWindow) declareToolbar() remoteTab {
 					ui.Text(m.RemoteProcessesTitle).FontSize(w.ui.Theme().Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(w.ui.pal.text)
 				}
 			} else {
-				if ui.Choice(&view.tab, containerTabChoices[:], w.ui.remoteTabLabel).Width(520).Shrink(1).FillHeight().Changed() {
+				if ui.Choice(&view.tab, w.ui.containerTabs(), w.ui.remoteTabLabel).Width(520).Shrink(1).FillHeight().Changed() {
 					w.ui.applyRemoteTab()
 				}
 			}
 		})
 		ui.Row().Height(remoteToolbarHeight).Shrink(0).Items(ui.Center).Gap(6).Children(func() {
 			ui.Spacer()
-			if w.mode == remoteModeContainers {
+			if w.mode == remoteModeContainers && !w.ui.remoteCRIO() {
 				if ui.Button(m.RemoteDiskUsage).Icon(lucideIcons[iconHardDrive]).Outline().Small().Shrink(0).
 					Disabled(view.noDocker && view.collectedAt.IsZero()).Clicked() {
 					ui.After(func() { w.act(hitRemoteDiskUsage) })

@@ -937,6 +937,49 @@ func (state *State) clickDeleteHostDialog(id gfx.ID) {
 	}
 }
 
+// deleteHostSecrets removes the secrets that belong to hosts: each host's own
+// password, one-time code secret, login passwords and proxy password. Shared
+// credentials are not owned by a host and stay in the keychain.
+func (state *State) deleteHostSecrets(hosts []Host) error {
+	vaultFile := state.secrets.vault
+	if vaultFile == nil || vaultFile.Len() == 0 {
+		return nil
+	}
+	if vaultFile.NeedsConversion() {
+		return errors.New(state.messages.VaultNeedsConversion)
+	}
+	names, err := vaultFile.Names()
+	if err != nil {
+		return errors.New(state.hostPasswordSaveError(err))
+	}
+	var changes []vault.Change
+	for _, host := range hosts {
+		changes = append(changes,
+			vault.Change{Name: hostSecretName(host.CatalogID, hostPasswordPart), Delete: true},
+			vault.Change{Name: hostSecretName(host.CatalogID, hostPasswordClaimPart), Delete: true},
+			vault.Change{Name: hostSecretName(host.CatalogID, hostOTPPart), Delete: true},
+			vault.Change{Name: hostLoginPasswordName(host), Delete: true})
+		prefix := hostSecretName(host.CatalogID, "vnc-system-password:")
+		// The passwords of the logins its tabs were asked for (askedUserPasswordPart).
+		asked := hostSecretName(host.CatalogID, hostPasswordPart+":")
+		for _, name := range names {
+			if strings.HasPrefix(name, prefix) || strings.HasPrefix(name, asked) {
+				changes = append(changes, vault.Change{Name: name, Delete: true})
+			}
+		}
+		if host.Proxy != nil && host.Proxy.kind != sshconn.ProxyNone && host.Proxy.user != "" {
+			changes = append(changes, vault.Change{Name: hostProxyPasswordSecret(host.CatalogID, host.Proxy), Delete: true})
+		}
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+	if err := vaultFile.Apply(changes); err != nil {
+		return errors.New(state.hostPasswordSaveError(err))
+	}
+	return nil
+}
+
 func (state *State) confirmDeleteHosts() {
 	if !state.flushNoteDraft() {
 		return
@@ -945,56 +988,18 @@ func (state *State) confirmDeleteHosts() {
 		state.dialogError = message
 		return
 	}
-	// The host's secrets go with it: its password, its one-time code secret and
-	// the password of its proxy.
-	vaultFile := state.secrets.vault
-	var changes []vault.Change
-	if vaultFile != nil && vaultFile.Len() > 0 {
-		var names []string
-		if !vaultFile.NeedsConversion() {
-			var err error
-			names, err = vaultFile.Names()
-			if err != nil {
-				state.dialogError = state.hostPasswordSaveError(err)
-				return
-			}
-		}
-		for _, host := range state.hosts {
-			if !containsHostID(state.hostActionIDs, host.ID) {
-				continue
-			}
-			changes = append(changes,
-				vault.Change{Name: hostSecretName(host.CatalogID, hostPasswordPart), Delete: true},
-				vault.Change{Name: hostSecretName(host.CatalogID, hostPasswordClaimPart), Delete: true},
-				vault.Change{Name: hostSecretName(host.CatalogID, hostOTPPart), Delete: true},
-				vault.Change{Name: hostLoginPasswordName(host), Delete: true})
-			prefix := hostSecretName(host.CatalogID, "vnc-system-password:")
-			// The passwords of the logins its tabs were asked for (askedUserPasswordPart).
-			asked := hostSecretName(host.CatalogID, hostPasswordPart+":")
-			for _, name := range names {
-				if strings.HasPrefix(name, prefix) || strings.HasPrefix(name, asked) {
-					changes = append(changes, vault.Change{Name: name, Delete: true})
-				}
-			}
-			if host.Proxy != nil && host.Proxy.kind != sshconn.ProxyNone && host.Proxy.user != "" {
-				changes = append(changes, vault.Change{Name: hostProxyPasswordSecret(host.CatalogID, host.Proxy), Delete: true})
-			}
-		}
-	}
-	if len(changes) > 0 {
-		if vaultFile.NeedsConversion() {
-			state.dialogError = state.messages.VaultNeedsConversion
-			return
-		}
-		if err := vaultFile.Apply(changes); err != nil {
-			state.dialogError = state.hostPasswordSaveError(err)
-			return
-		}
-	}
+	selected := make([]Host, 0, len(state.hostActionIDs))
 	for _, host := range state.hosts {
 		if containsHostID(state.hostActionIDs, host.ID) {
-			state.unlinkNoteHost(host.CatalogID)
+			selected = append(selected, host)
 		}
+	}
+	if err := state.deleteHostSecrets(selected); err != nil {
+		state.dialogError = err.Error()
+		return
+	}
+	for _, host := range selected {
+		state.unlinkNoteHost(host.CatalogID)
 	}
 	// The folders were the hosts' homes, not the hosts: deleting a host must
 	// leave the folder behind so the next host can be put in it. Mark every

@@ -540,6 +540,14 @@ type ToolsMessages struct {
 	UnitermVaultReadFailed   string
 	UnitermVaultUnlockFailed string
 
+	WindTermVaultTitle        string
+	WindTermVaultDescription  string
+	WindTermVaultSkip         string
+	WindTermVaultPassword     string
+	WindTermVaultUnlock       string
+	WindTermVaultReadFailed   string
+	WindTermVaultUnlockFailed string
+
 	// Broadcast input.
 	BroadcastStart            string
 	BroadcastStop             string
@@ -1157,6 +1165,7 @@ type ToolsMessages struct {
 	RemoteEmptyNetworks             string
 	RemoteConfirmRemoveImageTitle   string
 	RemoteConfirmRemoveImageFmt     string
+	RemoteConfirmRemoveImageCRIOFmt string
 	RemoteConfirmRemoveVolumeTitle  string
 	RemoteConfirmRemoveVolumeFmt    string
 	RemoteConfirmRemoveNetworkTitle string
@@ -1342,6 +1351,7 @@ type ToolsMessages struct {
 	RemoteEmptyContainers             string
 	RemoteErrUnsupportedFmt           string
 	RemoteErrNoDocker                 string
+	RemoteErrEngineUnsupported        string
 	RemoteErrCommandRefused           string
 	RemoteErrMalformed                string
 	RemoteErrFailedFmt                string
