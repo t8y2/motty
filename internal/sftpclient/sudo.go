@@ -33,6 +33,7 @@ type sudoRemote struct {
 // privileged subsystem when it is closed.
 func (client sudoRemote) Share(pool *Shared) Remote {
 	client.remote.shared = pool
+	client.remote.generation = pool.generation
 	return client
 }
 
@@ -76,5 +77,5 @@ func OpenSudo(ctx context.Context, client *ssh.Client, password string) (Remote,
 		_ = channel.Close()
 		return nil, handshakeErr
 	}
-	return sudoRemote{remote: remote{Client: opened}, session: channel}, nil
+	return sudoRemote{remote: remote{Client: opened, liveness: &remoteLiveness{}}, session: channel}, nil
 }
