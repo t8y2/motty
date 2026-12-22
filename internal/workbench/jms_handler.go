@@ -238,7 +238,7 @@ func (state *State) paintJMSHandlerSetting(page *settingsPage) {
 	page.toggleRow(m.GeneralJMSHandler, state.jmsHandlerDescription(), state.jmsHandlerThisApp, hitSettingsJMSHandlerToggle)
 	if detail := state.jmsHandlerFeedbackText(); detail != "" {
 		if state.jmsHandlerFeedback.kind != jmsHandlerFeedbackError && state.canOpenJMSHandlerSystemSettings() {
-			page.actionRowWrap(m.GeneralJMSHandlerSystemTitle, detail, false,
+			page.actionRow(m.GeneralJMSHandlerSystemTitle, detail, false,
 				components.ButtonAction{ID: hitSettingsJMSHandlerOpenSettings, Label: m.GeneralJMSHandlerOpenSettings, Variant: components.ButtonDefault})
 		} else {
 			page.growRow().PadX(18).Children(func() {
@@ -364,6 +364,9 @@ func (state *State) toggleJMSHandler() bool {
 		state.jmsHandlerQueried = false
 		state.refreshJMSHandler()
 		if state.jmsHandlerFailed {
+			// The claim succeeded even though verifying it failed; keep what to
+			// hand jms:// back to across reactivation or restart.
+			state.recordJMSHandlerPending(previous, previousHandler)
 			state.reportJMSHandlerError(state.jmsHandlerRouteErr, jmsHandlerIntentRoute)
 			return false
 		}

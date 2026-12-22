@@ -389,6 +389,63 @@ func TestJMSHandlerPendingPreviousSurvivesRestart(t *testing.T) {
 	fourth.Close()
 }
 
+// A successful claim followed by a failed route query keeps the pre-claim
+// association across restart and reactivation, so a later release still hands
+// back the original token once the query recovers.
+func TestJMSHandlerClaimWithRouteErrorPreservesPendingPrevious(t *testing.T) {
+	_, options := newWorld(t)
+	const before = "assoc:other"
+	route := app.SchemeRoute{Handler: "OtherClient.exe", Association: before}
+	var routeErr error
+	var releasedTo []string
+	options.DefaultSchemeRoute = func(string) (app.SchemeRoute, error) {
+		if routeErr != nil {
+			return app.SchemeRoute{}, routeErr
+		}
+		return route, nil
+	}
+	options.ClaimSchemeHandler = func(string) error {
+		route = app.SchemeRoute{ThisApp: true}
+		routeErr = errors.New("query failed")
+		return nil
+	}
+	options.ReleaseSchemeHandler = func(_, previous string) error {
+		releasedTo = append(releasedTo, previous)
+		route = app.SchemeRoute{Handler: "OtherClient.exe", Association: previous}
+		return nil
+	}
+
+	state := newTestState(t, options)
+	openGeneralSettings(state)
+	state.Click(hitSettingsJMSHandlerToggle)
+	if state.jmsHandlerFeedback.kind != jmsHandlerFeedbackError || state.jmsHandlerFeedback.intent != jmsHandlerIntentRoute {
+		t.Fatalf("route error after claim not reported: %+v", state.jmsHandlerFeedback)
+	}
+	if state.jmsHandlerPendingPrevious != before || state.jmsHandlerPrevious != "" {
+		t.Fatalf("after claim with failed query: pending %q, previous %q", state.jmsHandlerPendingPrevious, state.jmsHandlerPrevious)
+	}
+	state.Close()
+
+	// After restart while the query recovers, Motty owns jms:// and promotes the
+	// saved pre-claim association so release restores the original token.
+	routeErr = nil
+	again := newTestState(t, options)
+	openGeneralSettings(again)
+	paintedTexts(again)
+	if !again.jmsHandlerThisApp || again.jmsHandlerPrevious != before || again.jmsHandlerPendingPrevious != "" {
+		t.Fatalf("after recovery: thisApp %v, previous %q, pending %q",
+			again.jmsHandlerThisApp, again.jmsHandlerPrevious, again.jmsHandlerPendingPrevious)
+	}
+	again.Click(hitSettingsJMSHandlerToggle)
+	if len(releasedTo) != 1 || releasedTo[0] != before || again.jmsHandlerThisApp {
+		t.Fatalf("release handed back %q, thisApp %v", releasedTo, again.jmsHandlerThisApp)
+	}
+	if again.jmsHandlerPrevious != "" || again.jmsHandlerPendingPrevious != "" {
+		t.Fatalf("after release: previous %q, pending %q", again.jmsHandlerPrevious, again.jmsHandlerPendingPrevious)
+	}
+	again.Close()
+}
+
 // Choosing a third application in the system settings after a blocked claim
 // makes the saved association stale, so it is dropped rather than handed back.
 func TestJMSHandlerPendingPreviousDroppedWhenUserPicksAnotherApp(t *testing.T) {
