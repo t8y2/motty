@@ -28,8 +28,8 @@ func TestCopyProgress(t *testing.T) {
 	if copied == session || !copied.shared || copied.term.shell != nil {
 		t.Fatal("expected a borrowed connection awaiting its shell")
 	}
-	if state.showsProgress(copied) {
-		t.Error("shared terminal copy displayed the connection page")
+	if !state.showsProgress(copied) {
+		t.Error("shared terminal copy hid progress before the shell opened")
 	}
 	now += time.Second
 	waitUntil(t, state, "borrowed shell", func() bool { return copied.term.shell != nil })
@@ -43,10 +43,13 @@ func TestCopyProgress(t *testing.T) {
 	if !reused.shared {
 		t.Fatal("expected automatic connection reuse")
 	}
-	if state.showsProgress(reused) {
-		t.Error("automatically shared tab displayed the connection page")
+	if reused.term.shell != nil || !state.showsProgress(reused) {
+		t.Fatal("automatically shared tab should show progress while opening its shell")
 	}
 	waitUntil(t, state, "shared tab shell", func() bool { return reused.term.shell != nil })
+	if state.showsProgress(reused) {
+		t.Error("silent automatically shared tab displayed the connection page")
+	}
 	world.refuse = true
 	if !state.duplicateTab(source) || len(world.conns) != 2 {
 		t.Fatal("expected a fresh dial")

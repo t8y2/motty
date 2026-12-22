@@ -155,8 +155,9 @@ func (state *State) showsProgress(session *Session) bool {
 	if t == nil || session.showLog || t.live {
 		return t != nil && !session.showLog && session.reconnectPending
 	}
-	// A shared connection only needs a new shell.
-	if session.shared && session.quietOK() {
+	// A shared connection still has to open a shell, but once it does the
+	// terminal can take input without waiting for the shell's first output.
+	if session.shared && t.shell != nil && session.quietOK() {
 		return false
 	}
 	if session.isLocal() && session.quietOK() {
