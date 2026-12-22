@@ -69,7 +69,6 @@ func (state *State) aiPanelMenuPointer(event gfx.PointerEvent) (gfx.EventResult,
 	panel.targetOpen = false
 	panel.modelMenu = false
 	panel.autoMenu = false
-	panel.reasoningMenu = false
 	panel.contextMenu = aiContextMenu{
 		open:        true,
 		at:          at,

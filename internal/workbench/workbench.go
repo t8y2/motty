@@ -4438,7 +4438,7 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 	}
 	// A tooltip is the topmost transient thing when no popup menu is open:
 	// Escape hides it before it can reach a dialog or the page.
-	if event.Key == gfx.KeyEscape && state.openMenuScroll() == nil && state.tooltip.Dismiss() {
+	if event.Key == gfx.KeyEscape && state.openMenuScroll() == nil && !state.aiMenuShown() && state.tooltip.Dismiss() {
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if result, handled := state.workspaceTemplateDeleteKey(event); handled {

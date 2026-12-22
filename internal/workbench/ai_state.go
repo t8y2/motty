@@ -1595,7 +1595,11 @@ func (state *State) aiNewConversation() {
 	}
 	ai.target, ai.extras, ai.targetSet = gate.SessionInfo{}, nil, false
 	ai.panel.targetOpen = false
+	ai.panel.addMenu = false
+	ai.panel.modelMenu = false
+	ai.panel.modelPickerView = false
 	ai.panel.autoMenu = false
+	ai.panel.reasoningSlider.Reset()
 	ai.panel.contextMenu.open = false
 	ai.noteMentions = nil
 	state.aiClearAttachments()
@@ -1648,7 +1652,11 @@ func (state *State) aiOpenConversation(id int64) {
 	// request must select its default or explicitly name its reference sessions.
 	ai.target, ai.extras, ai.targetSet = gate.SessionInfo{}, nil, true
 	ai.panel.targetOpen = false
+	ai.panel.addMenu = false
+	ai.panel.modelMenu = false
+	ai.panel.modelPickerView = false
 	ai.panel.autoMenu = false
+	ai.panel.reasoningSlider.Reset()
 	ai.panel.contextMenu.open = false
 	ai.autoUpTo = nil // another conversation's scope does not follow this one
 	ai.modelPinned = false
