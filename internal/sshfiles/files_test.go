@@ -247,3 +247,49 @@ func TestRemotesShareEndpointIdentityWithinTimesOut(t *testing.T) {
 		t.Fatalf("expected timeout well under 1s, took %v", elapsed)
 	}
 }
+
+func TestRemotesShareEndpointIdentityWithinDedicatedStallPrefersPrimary(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	healthyPrimary := &fakeEndpointRemote{
+		cwd: "/home/user",
+		files: map[string]string{
+			"/proc/sys/kernel/random/boot_id": "boot-p",
+			"/etc/machine-id":                 "machine-p",
+		},
+	}
+	stalledDedicated := &fakeEndpointRemote{
+		cwd: "/home/user",
+		openFn: func(string) (io.ReadCloser, error) {
+			<-release
+			return nil, os.ErrNotExist
+		},
+	}
+	start := time.Now()
+	same, idA, idB := remotesShareEndpointIdentityWithin(context.Background(), healthyPrimary, stalledDedicated, 40*time.Millisecond)
+	elapsed := time.Since(start)
+	if same || idA == "" || idB != "" {
+		t.Fatalf("expected same=false with primary id when dedicated stalls, got same=%v idA=%q idB=%q", same, idA, idB)
+	}
+	if elapsed > time.Second {
+		t.Fatalf("expected timeout well under 1s, took %v", elapsed)
+	}
+}
+
+func TestWithOpenTimeoutPreservesCallerDeadline(t *testing.T) {
+	want := time.Now().Add(25 * time.Second)
+	parent, parentCancel := context.WithDeadline(context.Background(), want)
+	defer parentCancel()
+	gotCtx, cancel := withOpenTimeout(parent, 3*time.Second)
+	defer cancel()
+	got, ok := gotCtx.Deadline()
+	if !ok || !got.Equal(want) {
+		t.Fatalf("expected caller deadline %v preserved, got %v (ok=%v)", want, got, ok)
+	}
+
+	bgCtx, bgCancel := withOpenTimeout(context.Background(), 3*time.Second)
+	defer bgCancel()
+	if _, ok := bgCtx.Deadline(); !ok {
+		t.Fatal("expected fallback deadline applied when caller has no deadline")
+	}
+}

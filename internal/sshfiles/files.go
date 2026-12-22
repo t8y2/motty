@@ -13,7 +13,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -79,15 +78,12 @@ func openFileRemote(conn *sshconn.Conn, ctx context.Context, open fileOpener) (s
 	}
 	primary, perr := conn.SessionClient(ctx)
 	dedicated := perr == nil && primary != client
-	openCtx := freshCtx(ctx)
-	var openCancel context.CancelFunc
+	openCtx, openCancel := freshCtx(ctx), func() {}
 	if dedicated {
-		openCtx, openCancel = context.WithTimeout(openCtx, fileEndpointProbeTimeout)
+		openCtx, openCancel = withOpenTimeout(ctx, fileEndpointProbeTimeout)
 	}
 	remote, err := open(openCtx, client)
-	if openCancel != nil {
-		openCancel()
-	}
+	openCancel()
 	if err != nil && dedicated && errors.Is(err, context.DeadlineExceeded) && (ctx == nil || ctx.Err() == nil) {
 		// The dedicated transport accepted the subsystem request and never
 		// answered (for example, a bastion such as Warpgate whose banner is
@@ -95,7 +91,7 @@ func openFileRemote(conn *sshconn.Conn, ctx context.Context, open fileOpener) (s
 		// connection). Drop the dedicated transport and open over primary, where
 		// the interactive shell already selected the target.
 		conn.RejectDedicatedFileClient(client)
-		fallbackCtx, fallbackCancel := context.WithTimeout(freshCtx(ctx), fileEndpointProbeTimeout)
+		fallbackCtx, fallbackCancel := withOpenTimeout(ctx, fileEndpointProbeTimeout)
 		primaryRemote, ferr := open(fallbackCtx, primary)
 		fallbackCancel()
 		if ferr != nil {
@@ -110,15 +106,12 @@ func openFileRemote(conn *sshconn.Conn, ctx context.Context, open fileOpener) (s
 		if fresh, ferr := conn.FileClient(ctx); ferr == nil && fresh != client {
 			client = fresh
 			dedicated = perr == nil && primary != client
-			retryCtx := freshCtx(ctx)
-			var retryCancel context.CancelFunc
+			retryCtx, retryCancel := freshCtx(ctx), func() {}
 			if dedicated {
-				retryCtx, retryCancel = context.WithTimeout(retryCtx, fileEndpointProbeTimeout)
+				retryCtx, retryCancel = withOpenTimeout(ctx, fileEndpointProbeTimeout)
 			}
 			remote, err = open(retryCtx, fresh)
-			if retryCancel != nil {
-				retryCancel()
-			}
+			retryCancel()
 		}
 	}
 	if err != nil {
@@ -153,6 +146,17 @@ func freshCtx(ctx context.Context) context.Context {
 		return context.Background()
 	}
 	return ctx
+}
+
+// withOpenTimeout applies fallback only when ctx has no deadline of its own,
+// so callers with explicit budgets (such as OpenSudoSFTP's 25s handshake) keep
+// their intended timeout while background OpenSFTP calls cannot hang forever.
+func withOpenTimeout(ctx context.Context, fallback time.Duration) (context.Context, context.CancelFunc) {
+	base := freshCtx(ctx)
+	if _, hasDeadline := base.Deadline(); hasDeadline {
+		return base, func() {}
+	}
+	return context.WithTimeout(base, fallback)
 }
 
 // resolveFileEndpointWithIdentity checks whether a dedicated file transport
@@ -208,7 +212,7 @@ func resolveFileEndpointWithIdentity(ctx context.Context, open fileOpener, prima
 			return dedicatedClient, dedicated, false, id, nil
 		}
 		_ = dedicated.Close()
-		fallbackCtx, fallbackCancel := context.WithTimeout(freshCtx(ctx), fileEndpointProbeTimeout)
+		fallbackCtx, fallbackCancel := withOpenTimeout(ctx, fileEndpointProbeTimeout)
 		probe, err = open(fallbackCtx, primary)
 		fallbackCancel()
 		if err == nil {
@@ -218,7 +222,7 @@ func resolveFileEndpointWithIdentity(ctx context.Context, open fileOpener, prima
 		if sftpclient.IsSubsystemRefused(err) {
 			return nil, nil, false, "", err
 		}
-		reopenCtx, reopenCancel := context.WithTimeout(freshCtx(ctx), fileEndpointProbeTimeout)
+		reopenCtx, reopenCancel := withOpenTimeout(ctx, fileEndpointProbeTimeout)
 		reopened, rerr := open(reopenCtx, dedicatedClient)
 		reopenCancel()
 		if rerr != nil {
@@ -258,55 +262,67 @@ func remotesShareEndpointIdentityWithin(ctx context.Context, probe, dedicated sf
 	}
 	probeCtx, cancel := context.WithTimeout(freshCtx(ctx), timeout)
 	defer cancel()
-	type compareResult struct {
-		same        bool
-		probeID     string
-		dedicatedID string
+	type sideOutcome struct {
+		id     string
+		idOK   bool
+		cwd    string
+		cwdErr error
+		dirs   []os.FileInfo
+		dirErr error
+		done   bool
 	}
-	done := make(chan compareResult, 1)
-	go func() {
-		probeID, ok1, dedicatedID, ok2 := readRemoteIdentityPair(readRemoteHostIdentity, probe, dedicated)
-		if ok1 || ok2 {
-			// When at least one side exposes a reliable host identity, require both
-			// sides to expose the same identity.
-			if !ok1 || !ok2 || probeID != dedicatedID {
-				done <- compareResult{same: false, probeID: probeID, dedicatedID: dedicatedID}
-				return
+	probeCh := make(chan sideOutcome, 1)
+	dedicatedCh := make(chan sideOutcome, 1)
+	inspect := func(r sftpclient.Remote, out chan<- sideOutcome) {
+		var res sideOutcome
+		res.id, res.idOK = readRemoteHostIdentity(r)
+		res.cwd, res.cwdErr = r.Getwd()
+		if res.cwdErr == nil {
+			res.dirs, res.dirErr = r.ReadDir(res.cwd)
+		}
+		res.done = true
+		out <- res
+	}
+	go inspect(probe, probeCh)
+	go inspect(dedicated, dedicatedCh)
+
+	var pRes, dRes sideOutcome
+	for !(pRes.done && dRes.done) {
+		select {
+		case pRes = <-probeCh:
+		case dRes = <-dedicatedCh:
+		case <-probeCtx.Done():
+			// If primary answered while dedicated stalled, prefer primary so the
+			// caller closes the stalled dedicated transport instead of hanging on
+			// subsequent directory listings.
+			if pRes.done && !dRes.done {
+				return false, pRes.id, ""
 			}
+			return true, "", ""
 		}
-		// When both sides lack /proc/sys/kernel/random/boot_id or machine-id (BSD,
-		// macOS, containers without /proc), identity is unknown rather than proven
-		// different: fall back to comparing working directory and directory listing
-		// so dedicated file transfers are not permanently disabled on those hosts.
-		identityUnknown := !ok1 && !ok2
-		want, err := probe.Getwd()
-		if err != nil {
-			done <- compareResult{same: identityUnknown, probeID: probeID, dedicatedID: dedicatedID}
-			return
-		}
-		got, err := dedicated.Getwd()
-		if err != nil {
-			done <- compareResult{same: identityUnknown, probeID: probeID, dedicatedID: dedicatedID}
-			return
-		}
-		if want != got {
-			done <- compareResult{same: false, probeID: probeID, dedicatedID: dedicatedID}
-			return
-		}
-		wantEntries, werr := probe.ReadDir(want)
-		gotEntries, gerr := dedicated.ReadDir(got)
-		if werr != nil || gerr != nil {
-			done <- compareResult{same: identityUnknown, probeID: probeID, dedicatedID: dedicatedID}
-			return
-		}
-		done <- compareResult{same: sameDirectoryEntries(wantEntries, gotEntries), probeID: probeID, dedicatedID: dedicatedID}
-	}()
-	select {
-	case res := <-done:
-		return res.same, res.probeID, res.dedicatedID
-	case <-probeCtx.Done():
-		return true, "", ""
 	}
+	if pRes.idOK || dRes.idOK {
+		// When at least one side exposes a reliable host identity, require both
+		// sides to expose the same identity.
+		if !pRes.idOK || !dRes.idOK || pRes.id != dRes.id {
+			return false, pRes.id, dRes.id
+		}
+	}
+	// When both sides lack /proc/sys/kernel/random/boot_id or machine-id (BSD,
+	// macOS, containers without /proc), identity is unknown rather than proven
+	// different: fall back to comparing working directory and directory listing
+	// so dedicated file transfers are not permanently disabled on those hosts.
+	identityUnknown := !pRes.idOK && !dRes.idOK
+	if pRes.cwdErr != nil || dRes.cwdErr != nil {
+		return identityUnknown, pRes.id, dRes.id
+	}
+	if pRes.cwd != dRes.cwd {
+		return false, pRes.id, dRes.id
+	}
+	if pRes.dirErr != nil || dRes.dirErr != nil {
+		return identityUnknown, pRes.id, dRes.id
+	}
+	return sameDirectoryEntries(pRes.dirs, dRes.dirs), pRes.id, dRes.id
 }
 
 func readRemoteHostIdentityWithin(ctx context.Context, r sftpclient.Remote, timeout time.Duration) (string, bool) {
@@ -382,23 +398,6 @@ func readRemoteMachineID(r sftpclient.Remote) (string, bool) {
 		return id, true
 	}
 	return readRemoteIdentityFile(r, "/var/lib/dbus/machine-id")
-}
-
-func readRemoteIdentityPair(read func(sftpclient.Remote) (string, bool), a, b sftpclient.Remote) (string, bool, string, bool) {
-	var v1, v2 string
-	var ok1, ok2 bool
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		v1, ok1 = read(a)
-	}()
-	go func() {
-		defer wg.Done()
-		v2, ok2 = read(b)
-	}()
-	wg.Wait()
-	return v1, ok1, v2, ok2
 }
 
 func readRemoteIdentityFile(r sftpclient.Remote, path string) (string, bool) {
