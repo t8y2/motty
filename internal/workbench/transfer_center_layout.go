@@ -242,6 +242,28 @@ func (state *State) declareTransferCompact(width, height float32) {
 	})
 }
 
+// transferCenterWheel gives a wheel over an open transfer center panel to the
+// page that declares it. The assistant panel and the file manager run their own
+// wheel handlers before the page's popups, and the center opens over them, so
+// without this the wheel over most of the history scrolled what lies beneath it.
+func (state *State) transferCenterWheel(event gfx.ScrollEvent) (gfx.EventResult, bool) {
+	center := &state.transfers
+	showing := center.hoverOpen || center.open && state.transferCenterAvailable()
+	if !showing || center.surface.Width <= 0 || center.surface.Height <= 0 {
+		return gfx.EventResult{}, false
+	}
+	if !pointInRect(event.X, event.Y, center.surface) {
+		return gfx.EventResult{}, false
+	}
+	// RouteWheel rather than Wheel: the page's own areas decide, and the
+	// application's fallback would scroll the pane beneath the panel. A wheel no
+	// area inside a panel can use stops at the panel, so the ends of the history,
+	// its header and its filters leave what the panel covers still.
+	result := state.windowPage().RouteWheel(event)
+	result.Handled = true
+	return result, true
+}
+
 func (state *State) declareTransferBody(height float32) {
 	center, m, pal := &state.transfers, state.messages.Transfers, state.pal
 	width := center.listWidth

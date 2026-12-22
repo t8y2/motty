@@ -930,6 +930,13 @@ func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
 		result.Handled = true
 		return result
 	}
+	// The transfer center is a popover of the page, opened over the workspace's
+	// top-right, where the assistant panel and the file manager paint their own
+	// wheel handling. They run before the page's popups, so most of the history
+	// took their wheel instead of the List inside the panel.
+	if result, handled := state.transferCenterWheel(event); handled {
+		return result
+	}
 	panel := &state.ai.panel
 	if panel.rect.Width > 0 && pointInRect(event.X, event.Y, panel.rect) && state.aiBackgroundScrollBlocked() {
 		return gfx.EventResult{Handled: true}
