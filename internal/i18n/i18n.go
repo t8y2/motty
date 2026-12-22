@@ -506,8 +506,10 @@ type Messages struct {
 	SettingsTerminalCommandBlocksDescription string
 	SettingsSixelCompatMode                  string
 	SettingsSixelCompatModeDescription       string
-	SettingsSixelEnableMode                  string
-	SettingsSixelEnableModeDescription       string
+	HostSixel                                string
+	HostSixelDefault                         string
+	HostSixelOn                              string
+	HostSixelOff                             string
 	TerminalFoldedOneRow                     string
 	TerminalFoldedRowsFmt                    string
 	SettingsTerminalCollapseAll              string

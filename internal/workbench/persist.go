@@ -1717,7 +1717,6 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalBellOff = saved.TerminalBellOff
 	state.terminalLigaturesOff = saved.TerminalLigaturesOff
 	state.terminalCommandBlocks = saved.TerminalCommandBlocks
-	state.applyTerminalSixelCompatMode(saved.TerminalSixelCompatMode)
 	state.shellIntegrationOff = saved.ShellIntegrationOff
 	state.pasteConfirmOff = saved.TerminalPasteConfirmOff
 	state.pasteLineDelayMS = saved.TerminalPasteLineDelayMS
@@ -1848,6 +1847,7 @@ func (state *State) restoreShared(saved savedState) {
 		}
 		saved = folded
 	}
+	state.applyTerminalSixelCompatMode(saved.TerminalSixelCompatMode)
 	state.templates = state.templates[:0]
 	for _, template := range saved.WorkspaceTemplates {
 		if normalized, err := normalizeWorkspaceTemplate(template); err == nil {

@@ -727,14 +727,15 @@ func (t *terminal) syncRemaining() time.Duration {
 }
 
 func (state *State) setTerminalSixelCompatMode(enabled bool) {
-	if state.terminalSixelCompatMode == enabled {
-		return
+	if state.applyTerminalSixelCompatMode(enabled) {
+		state.save()
 	}
-	state.applyTerminalSixelCompatMode(enabled)
-	state.save()
 }
 
-func (state *State) applyTerminalSixelCompatMode(enabled bool) {
+func (state *State) applyTerminalSixelCompatMode(enabled bool) bool {
+	if state.terminalSixelCompatMode == enabled {
+		return false
+	}
 	state.terminalSixelCompatMode = enabled
 	for index := range state.sessions {
 		session := &state.sessions[index]
@@ -742,10 +743,17 @@ func (state *State) applyTerminalSixelCompatMode(enabled bool) {
 			session.term.screen.SetAdvertiseSixel(state.hostAdvertisesSixel(session.host))
 		}
 	}
+	return true
 }
 
 func (state *State) hostAdvertisesSixel(host Host) bool {
-	switch host.SixelMode {
+	mode := host.SixelMode
+	// A catalog edit in another window changes this preference without
+	// changing the destination or credentials of an existing tab.
+	if saved, ok := state.hostByCatalogID(host.CatalogID); ok && saved.ID == host.ID && saved.isSSH() && host.isSSH() {
+		mode = saved.SixelMode
+	}
+	switch mode {
 	case hostSixelOn:
 		return true
 	case hostSixelOff:
