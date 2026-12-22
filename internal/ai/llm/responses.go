@@ -202,6 +202,7 @@ type rsResponse struct {
 // Type. The SSE event name is not used: it duplicates Type and some gateways
 // drop it.
 type rsEvent struct {
+	Code        string          `json:"code"`
 	Type        string          `json:"type"`
 	Delta       string          `json:"delta"`
 	ItemID      string          `json:"item_id"`
@@ -396,17 +397,21 @@ func (h *rsHandler) event(ev sseEvent, em *emitter) (bool, error) {
 		if e.Response != nil {
 			raw = e.Response.Error
 		}
-		return false, errors.New("llm: provider error: " + errorMessage(orRaw(raw, "response failed")))
+		return false, providerError(orRaw(raw, "response failed"))
 	case "error":
 		message := e.Message
 		if message == "" {
 			message = "unspecified error"
 		}
-		return false, errors.New("llm: provider error: " + errorMessage(orRaw(e.Error, message)))
+		failure := providerError(orRaw(e.Error, message))
+		if e.Code != "" {
+			failure.Code = e.Code
+		}
+		return false, failure
 	default:
 		// Gateways that put an error object on an untyped chunk.
 		if len(e.Error) > 0 && string(e.Error) != "null" {
-			return false, errors.New("llm: provider error: " + errorMessage(e.Error))
+			return false, providerError(e.Error)
 		}
 	}
 	return false, nil

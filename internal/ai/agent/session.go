@@ -21,24 +21,8 @@ type SessionProvider interface {
 func runSession(parent context.Context, cfg Config, provider SessionProvider, msgs []llm.Message, base int, specs []llm.ToolSpec, emit func(Event)) ([]llm.Message, error) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	req := llm.Request{
-		Model:           cfg.Model,
-		System:          cfg.System,
-		Messages:        append([]llm.Message(nil), msgs...),
-		Tools:           specs,
-		MaxTokens:       cfg.MaxTokens,
-		Temperature:     cfg.Temperature,
-		ReasoningEffort: cfg.ReasoningEffort,
-		SessionID:       cfg.SessionID,
-		Title:           cfg.Title,
-	}
-	if cfg.Mode != ModeAgent {
-		if cfg.NoTools {
-			req.System += noToolsAnswerNote
-		} else {
-			req.System += askNote
-		}
-	}
+	req := requestHeader(cfg, specs, false)
+	req.Messages = append([]llm.Message(nil), msgs...)
 	offered := make(map[string]bool)
 	for _, spec := range specs {
 		offered[spec.Name] = true
@@ -115,7 +99,7 @@ func runSession(parent context.Context, cfg Config, provider SessionProvider, ms
 		if res.IsError {
 			result = "Error: " + result
 		}
-		msgs = append(msgs, llm.Message{Role: llm.RoleAssistant, Text: prefix, ToolCalls: []llm.ToolCall{call}}, llm.Message{Role: llm.RoleTool, ToolCallID: call.ID, Text: result})
+		msgs = append(msgs, llm.Message{Role: llm.RoleAssistant, Text: prefix, ToolCalls: []llm.ToolCall{call}}, llm.Message{Role: llm.RoleTool, ToolCallID: call.ID, ToolFailed: res.IsError || res.CommandFailed, Text: result})
 		return res
 	}
 	err := provider.RunSession(ctx, req, callback, func(event llm.Event) {

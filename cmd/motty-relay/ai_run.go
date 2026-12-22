@@ -13,6 +13,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"motty/internal/ai/agent"
+	"motty/internal/ai/contextmgr"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/store"
@@ -89,7 +90,7 @@ func (run *aiRunConn) serve() {
 			run.steerMu.Lock()
 			run.steers = append(run.steers, message.Text)
 			run.steerMu.Unlock()
-		case "tool_result":
+		case "tool_result", "callback_result":
 			run.pendingMu.Lock()
 			waiter := run.pending[message.ID]
 			delete(run.pending, message.ID)
@@ -133,13 +134,13 @@ func (run *aiRunConn) takeSteers() []string {
 	return out
 }
 
-// callTool asks the browser page to run one gate call and waits for its
-// result. Cancelling the run cancels the wait, so a stop never hangs on an
-// unanswered approval dialog.
-func (run *aiRunConn) callTool(ctx context.Context, name string, raw []byte) gate.Result {
+// callPage waits for a browser operation. Cancelling the run also cancels the
+// wait, including when the page is waiting for an approval.
+func (run *aiRunConn) callPage(ctx context.Context, request agent.RemoteServerMessage) (agent.RemoteClientMessage, error) {
 	run.pendingMu.Lock()
 	run.nextID++
 	id := run.nextID
+	request.ID = id
 	waiter := make(chan agent.RemoteClientMessage, 1)
 	run.pending[id] = waiter
 	run.pendingMu.Unlock()
@@ -148,21 +149,37 @@ func (run *aiRunConn) callTool(ctx context.Context, name string, raw []byte) gat
 		delete(run.pending, id)
 		run.pendingMu.Unlock()
 	}()
-	if err := run.write(agent.RemoteServerMessage{Type: "tool", ID: id, Name: name, Args: string(raw)}); err != nil {
-		return gate.Result{Text: "the page could not be reached: " + err.Error(), IsError: true}
+	if err := run.write(request); err != nil {
+		return agent.RemoteClientMessage{}, fmt.Errorf("the page could not be reached: %w", err)
 	}
 	select {
 	case message := <-waiter:
 		if message.Error != "" {
-			return gate.Result{Text: message.Error, IsError: true}
+			return message, errors.New(message.Error)
 		}
-		if message.Result == nil {
-			return gate.Result{Text: "the page returned no tool result", IsError: true}
-		}
-		return *message.Result
+		return message, nil
 	case <-ctx.Done():
-		return gate.Result{Text: "the tool call was canceled", IsError: true}
+		return agent.RemoteClientMessage{}, ctx.Err()
 	}
+}
+
+func (run *aiRunConn) callTool(ctx context.Context, name string, raw []byte) gate.Result {
+	message, err := run.callPage(ctx, agent.RemoteServerMessage{Type: "tool", Name: name, Args: string(raw)})
+	if err != nil {
+		return gate.Result{Text: err.Error(), IsError: true}
+	}
+	if message.Type != "tool_result" || message.Result == nil {
+		return gate.Result{Text: "the page returned no tool result", IsError: true}
+	}
+	return *message.Result
+}
+
+func (run *aiRunConn) callback(ctx context.Context, message agent.RemoteServerMessage) error {
+	reply, err := run.callPage(ctx, message)
+	if err == nil && reply.Type != "callback_result" {
+		return errors.New("the page returned no callback result")
+	}
+	return err
 }
 
 func (run *aiRunConn) execute(ctx context.Context, start *agent.RemoteStart) {
@@ -174,6 +191,11 @@ func (run *aiRunConn) execute(ctx context.Context, start *agent.RemoteStart) {
 		return
 	}
 	config := agent.Config{
+		Limits:             start.Limits,
+		Projection:         start.Projection,
+		Checkpoint:         start.Checkpoint,
+		AutoPrune:          start.AutoPrune,
+		AutoCompact:        start.AutoCompact,
 		Provider:           provider,
 		Model:              start.Model,
 		System:             start.System,
@@ -193,6 +215,21 @@ func (run *aiRunConn) execute(ctx context.Context, start *agent.RemoteStart) {
 		RedactToolResults:  start.RedactToolResults,
 		Steer:              run.takeSteers,
 		RunTool:            run.callTool,
+		OnRequest: func(snapshot contextmgr.Snapshot, usage llm.Usage) {
+			_ = run.write(agent.RemoteServerMessage{Type: "request", Snapshot: &snapshot, Usage: &usage})
+		},
+		OnCompactUsage: func(usage llm.Usage) {
+			_ = run.write(agent.RemoteServerMessage{Type: "compact_usage", Usage: &usage})
+		},
+		OnCompacting: func(active bool) {
+			_ = run.write(agent.RemoteServerMessage{Type: "compacting", Active: active})
+		},
+		BeforeCompact: func(count int) error {
+			return run.callback(ctx, agent.RemoteServerMessage{Type: "before_compact", Count: count})
+		},
+		OnCheckpoint: func(checkpoint contextmgr.Checkpoint) error {
+			return run.callback(ctx, agent.RemoteServerMessage{Type: "checkpoint", Checkpoint: &checkpoint})
+		},
 	}
 	config.Tools = relayTools(start.Tools)
 	history := agent.DecodeMessages(start.History)
@@ -216,6 +253,9 @@ func relayTools(names []string) []tools.Spec {
 	}
 	out := []tools.Spec{}
 	catalog := append(tools.InApp(), tools.SelectedUpload())
+	if spec, ok := tools.Lookup(tools.NameToolOutputRead); ok {
+		catalog = append(catalog, spec)
+	}
 	for _, spec := range catalog {
 		if slices.Contains(names, spec.Name) {
 			out = append(out, spec)

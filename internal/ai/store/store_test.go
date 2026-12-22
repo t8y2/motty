@@ -63,6 +63,152 @@ func TestProviderModelSelectionsMigration(t *testing.T) {
 	}
 }
 
+func TestLegacyMergedSchemaNormalizesForUpstreamCompatibility(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy-merged.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(strings.Join(migrations[:10], "\n") + `
+		INSERT INTO providers(id,name,kind,base_url,api_key,enabled) VALUES('codex','Codex','codex-cli','','',1);
+		INSERT INTO settings(key,value) VALUES ('default_model.provider','codex'), ('default_model.name','codex-model');`); err != nil {
+		t.Fatal(err)
+	}
+	// This is the first merged build's layout: it recorded the feature tables
+	// at versions 11-13, then the shared upstream catalog columns at 13-14.
+	for _, migration := range []string{migrations[12], migrations[13]} {
+		if _, err := db.Exec(migration); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`
+		CREATE TABLE model_overrides (provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE CASCADE, model_name TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(provider_id,model_name));
+		CREATE TABLE usage_records(request_id TEXT PRIMARY KEY, conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, data TEXT NOT NULL);
+		CREATE INDEX usage_conversation ON usage_records(conversation_id);
+		CREATE TABLE context_checkpoints(conversation_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, data TEXT NOT NULL, digest BLOB NOT NULL, updated INTEGER NOT NULL);
+		PRAGMA user_version=17;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var version int
+	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != schemaVersion {
+		t.Fatalf("normalized version = %d, err %v, want %d", version, err, schemaVersion)
+	}
+	var selected string
+	if err := s.db.QueryRow(`SELECT selected_model FROM providers WHERE id='codex'`).Scan(&selected); err != nil || selected != "codex-model" {
+		t.Fatalf("selected model = %q, err %v", selected, err)
+	}
+	var manual int
+	if err := s.db.QueryRow(`SELECT manual FROM models WHERE provider_id='codex' AND name='default'`).Scan(&manual); err != nil || manual != 0 {
+		t.Fatalf("default CLI model manual flag = %d, err %v", manual, err)
+	}
+	for _, table := range []string{"model_overrides", "usage_records", "context_checkpoints"} {
+		var exists int
+		if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&exists); err != nil || exists != 1 {
+			t.Fatalf("feature table %q exists = %d, err %v", table, exists, err)
+		}
+	}
+}
+
+func TestUpstreamSessionsNeverDowngradeTheVersion(t *testing.T) {
+	for _, version := range []int{14, 15, 16, 17} {
+		t.Run(fmt.Sprint(version), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "ai.db")
+			s, err := Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.db.Exec(`INSERT INTO conversations(id,title,session_label,created,updated) VALUES(1,'test','',1,1);
+				INSERT INTO conversation_sessions VALUES(1,'provider','openai','session',1);`); err != nil {
+				s.Close()
+				t.Fatal(err)
+			}
+			s.Close()
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(fmt.Sprintf(`PRAGMA user_version=%d`, version)); err != nil {
+				db.Close()
+				t.Fatal(err)
+			}
+			db.Close()
+
+			s, err = Open(path)
+			if version > schemaVersion {
+				if !errors.Is(err, ErrTooNew) {
+					if s != nil {
+						s.Close()
+					}
+					t.Fatalf("open error = %v, want ErrTooNew", err)
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				s.Close()
+			}
+			db, err = sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			var actual, sessions int
+			if err := db.QueryRow(`PRAGMA user_version`).Scan(&actual); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.QueryRow(`SELECT count(*) FROM conversation_sessions`).Scan(&sessions); err != nil {
+				t.Fatal(err)
+			}
+			want := version
+			if version < schemaVersion {
+				want = schemaVersion
+			}
+			if actual != want || sessions != 1 {
+				t.Fatalf("version=%d sessions=%d, want %d and 1", actual, sessions, want)
+			}
+		})
+	}
+}
+
+func TestMigrationRejectsIncompatibleSessionTable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ai.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(strings.Join(migrations[:14], "\n") + `
+		CREATE TABLE conversation_sessions(conversation_id INTEGER, created INTEGER);
+		PRAGMA user_version=14;`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+	if s, err := Open(path); !errors.Is(err, ErrCorrupt) {
+		if s != nil {
+			s.Close()
+		}
+		t.Fatalf("open error = %v, want ErrCorrupt", err)
+	}
+	db, err = sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var version int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 14 {
+		t.Fatalf("version = %d, error %v", version, err)
+	}
+}
+
 func TestInvalidatedCatalogPersistsUntilSuccessfulRefresh(t *testing.T) {
 	s, path := openTemp(t)
 	provider := Provider{ID: "p", Name: "Provider", Kind: KindOpenAI, Enabled: true}

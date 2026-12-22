@@ -113,6 +113,7 @@ var (
 	hitAISetProbeStart     = tree.ID(aiSettingsHits, "ai-set-probe-start")
 	hitAISetModelProbe     = tree.Sub(aiSettingsHits, tree.Name("ai-set-model-probe"))
 
+	hitAIModelLimit         = tree.Sub(aiSettingsHits, tree.Name("ai-limit"))
 	hitAISetModelReasoning  = tree.Sub(aiSettingsHits, tree.Name("ai-set-model-reasoning"))
 	hitAISetReasoningSave   = tree.ID(aiSettingsHits, "ai-set-reasoning-save")
 	hitAISetReasoningCancel = tree.ID(aiSettingsHits, "ai-set-reasoning-cancel")
@@ -303,6 +304,7 @@ type aiSettingsUI struct {
 
 	// The reasoning configuration dialog for a model.
 	reasoningModelName  string
+	limits              aiLimitsForm
 	reasoningProviderID string
 	reasoningMode       int // 0: Auto, 1: Enabled, 2: Disabled
 	reasoningPreset     int // 0: 3档(low,medium,high), 1: 6档(minimal..max), 2: 2档(default,high)
@@ -344,6 +346,7 @@ func (state *State) aiSettingsOpened() {
 		state.ai.cfg.agentDataDir = filepath.Dir(state.options.KnownHostsPath)
 		state.ai.cfg.agentPreviewConfig = ""
 	}
+	state.refreshAICatalog()
 	if state.settingsCategory == settingsAssistant {
 		state.aiAutoFetchModels()
 	}
@@ -1005,6 +1008,13 @@ func (state *State) aiSettingsEditor(hit gfx.ID) *text.Editor {
 		return nil
 	}
 	cfg := &state.ai.cfg
+	if cfg.dialog == aiDialogModelReasoning {
+		for i := range cfg.limits.values {
+			if hit == hitAIModelLimit.At(i) {
+				return &cfg.limits.values[i]
+			}
+		}
+	}
 	switch {
 	case cfg.dialog == aiDialogProvider && hit == hitAISetFormName:
 		return &cfg.name
@@ -2171,6 +2181,7 @@ func (state *State) aiOpenModelReasoning(row int) {
 	cfg := &state.ai.cfg
 	cfg.reasoningProviderID = provider.ID
 	cfg.reasoningModelName = model.Name
+	state.openLimits(provider, model.Name)
 
 	if model.ReasoningDisabled {
 		cfg.reasoningMode = 2 // Disabled
@@ -2232,6 +2243,18 @@ func (state *State) aiSaveModelReasoning() {
 	}
 
 	db, err := state.aiStore()
+	if err == nil {
+		p, _ := state.aiProviderByID(cfg.reasoningProviderID)
+		v, ok := cfg.limits.parse()
+		_, e := state.effectiveLimits(p, cfg.reasoningModelName, v)
+		if !ok || e != nil {
+			cfg.limits.invalid = true
+			return
+		}
+		if !store.IsCLIKind(p.Kind) {
+			err = db.SaveOverrides(p.ID, cfg.reasoningModelName, v)
+		}
+	}
 	if err == nil {
 		err = db.SetModelReasoning(cfg.reasoningProviderID, cfg.reasoningModelName, reasoningCfg, disabled)
 	}

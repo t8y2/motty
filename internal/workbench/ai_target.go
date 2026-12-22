@@ -384,6 +384,7 @@ func (state *State) aiSetSelected(ids []uint32) {
 	}
 	state.ai.targetSet = true
 	state.ai.notice = ""
+	state.updateAIMeter()
 }
 
 // A separator belongs to the first question sent to a target, not

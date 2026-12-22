@@ -247,6 +247,7 @@ func (state *State) aiAddLoaded(loaded []aiLoaded) {
 	if len(problems) > 0 {
 		ai.notice = strings.Join(problems, " ")
 	}
+	state.updateAIMeter()
 }
 
 // aiAttached1 reports whether the file at path is already attached.
@@ -359,6 +360,7 @@ func (state *State) aiRemoveAttachment(index int) {
 		return
 	}
 	ai.attachments = append(ai.attachments[:index], ai.attachments[index+1:]...)
+	state.updateAIMeter()
 }
 
 // aiClearAttachments empties the message box of attachments.

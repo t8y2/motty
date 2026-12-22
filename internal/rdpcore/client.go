@@ -381,6 +381,9 @@ func NewClient(opts *Options) (*Client, error) {
 
 // dialConn opens the transport with Options.Dial (Motty divergence), or TCP.
 func (c *Client) dialConn(addr string) (net.Conn, error) {
+	if c.ownerClosed() {
+		return nil, ErrClosed
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if c.opts.Dial != nil {
@@ -388,6 +391,19 @@ func (c *Client) dialConn(addr string) (net.Conn, error) {
 	}
 	var d net.Dialer
 	return d.DialContext(ctx, "tcp", addr)
+}
+
+// installConn makes an in-flight connection visible to Close. A dial that
+// completes after the owner closed the client must not start a handshake.
+func (c *Client) installConn(conn net.Conn) error {
+	c.closeMu.Lock()
+	defer c.closeMu.Unlock()
+	if c.closeRequested {
+		_ = conn.Close()
+		return ErrClosed
+	}
+	c.conn = conn
+	return nil
 }
 
 // maxRedirections bounds how many Server Redirection PDUs one connection
@@ -555,7 +571,9 @@ func (c *Client) connect() error {
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrConnectionFailed, err)
 	}
-	c.conn = conn
+	if err := c.installConn(conn); err != nil {
+		return err
+	}
 	c.tpktConn = tpkt.NewConn(conn, c.logTpkt)
 
 	// Step 2: X.224 Connection Request with RDP negotiation.
@@ -847,6 +865,9 @@ func (c *Client) negotiateX224WithFallback() error {
 
 	var lastErr error
 	for i, a := range attempts {
+		if c.ownerClosed() {
+			return ErrClosed
+		}
 		if a.protos == x224.ProtocolRDP && c.opts.Security != SecurityStandard && !errors.Is(lastErr, ErrStandardSecurityOnly) {
 			break // the TLS attempts failed for another reason: report it
 		}
@@ -857,7 +878,9 @@ func (c *Client) negotiateX224WithFallback() error {
 			if err != nil {
 				return fmt.Errorf("%w: reconnect for %s: %v", ErrConnectionFailed, a.label, err)
 			}
-			c.conn = conn
+			if err := c.installConn(conn); err != nil {
+				return err
+			}
 			c.tpktConn = tpkt.NewConn(conn, c.logTpkt)
 		}
 
@@ -869,7 +892,9 @@ func (c *Client) negotiateX224WithFallback() error {
 			return nil
 		}
 		lastErr = err
-
+		if c.ownerClosed() {
+			return ErrClosed
+		}
 		// Only retry on negotiation failure; other errors (I/O, parse) are fatal.
 		if !errors.Is(err, ErrNegotiationFailed) {
 			return err
@@ -1210,7 +1235,9 @@ func (c *Client) reconnectWithTLS(x224Protos uint32, hello tlsHello, minVer, max
 	if err != nil {
 		return fmt.Errorf("%w: reconnect: %v", ErrConnectionFailed, err)
 	}
-	c.conn = conn
+	if err := c.installConn(conn); err != nil {
+		return err
+	}
 	c.tlsConn = nil
 	c.tlsCert = nil
 	c.tpktConn = tpkt.NewConn(conn, c.logTpkt)
@@ -3054,7 +3081,9 @@ func (c *Client) resetForReconnect() {
 	// to finish, then zero the fields they read.
 	c.writeMu.Lock()
 	c.tlsConn = nil
+	c.closeMu.Lock()
 	c.conn = nil
+	c.closeMu.Unlock()
 	c.tpktConn = nil
 	c.crypto = nil
 	c.userChannelID = 0
@@ -6609,6 +6638,8 @@ func (c *Client) shut(owner bool) error {
 	if c.reconnecting {
 		if owner {
 			c.closeRequested = true
+			// Interrupt a handshake already in progress. A dial still in
+			// progress will be rejected by installConn when it returns.
 			if c.tlsConn != nil {
 				c.tlsConn.Close()
 			} else if c.conn != nil {

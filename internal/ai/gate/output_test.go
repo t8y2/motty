@@ -79,6 +79,54 @@ func TestOutputStoreEvictsResultsAndClearsOnShutdown(t *testing.T) {
 
 type lostBackend struct{ fakeBackend }
 
+type pagingBackend struct{ fakeBackend }
+
+func (*pagingBackend) Sessions(context.Context) ([]SessionInfo, error) {
+	return []SessionInfo{
+		{ID: "session-a", TabNumber: "9", Ready: true},
+		{ID: "session-b", TabNumber: "1", Ready: true},
+		{ID: "session-c", TabNumber: "2", Ready: true},
+	}, nil
+}
+
+func TestOutputPagingChecksResolvedSessionIDs(t *testing.T) {
+	var store OutputStore
+	g := Gate{
+		Backend: &pagingBackend{}, Outputs: &store,
+		Target:           &SessionInfo{ID: "session-a", TabNumber: "9"},
+		References:       []SessionInfo{{ID: "session-b", TabNumber: "1"}},
+		TabNumberRouting: true,
+	}
+	for _, tc := range []struct {
+		session, owner string
+		allowed        bool
+	}{
+		{"session-a", "owner", true},
+		{"session-b", "owner", true},
+		{"session-c", "owner", false},
+		{"session-a", "other", false},
+	} {
+		id, err := store.save("owner", tc.session, "retained output")
+		if err != nil {
+			t.Fatal(err)
+		}
+		args, _ := json.Marshal(tools.ToolOutputReadArgs{OutputID: id, MaxBytes: 20})
+		result := g.Run(WithOutputOwner(context.Background(), tc.owner), tools.NameToolOutputRead, args)
+		if result.IsError == tc.allowed {
+			t.Errorf("session %q owner %q: %+v", tc.session, tc.owner, result)
+		}
+	}
+	g.Target = nil
+	id, err := store.save("owner", "session-c", "external output")
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, _ := json.Marshal(tools.ToolOutputReadArgs{OutputID: id, MaxBytes: 20})
+	if result := g.Run(WithOutputOwner(context.Background(), "owner"), tools.NameToolOutputRead, args); result.IsError {
+		t.Fatalf("external paging failed: %+v", result)
+	}
+}
+
 func (backend *lostBackend) Exec(context.Context, tools.TerminalExecArgs) (ExecResult, error) {
 	return ExecResult{Output: "head\n[... bytes omitted ...]\ntail", ExitCode: 17, Truncated: true, RetainLost: true}, nil
 }

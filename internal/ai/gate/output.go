@@ -60,6 +60,9 @@ func (store *OutputStore) prune(now time.Time) {
 }
 
 func (store *OutputStore) save(owner, session, data string) (string, error) {
+	if len(data) > MaxRetainedOutput {
+		return "", errors.New("output exceeds retention limit")
+	}
 	var random [24]byte
 	if _, err := rand.Read(random[:]); err != nil {
 		return "", err

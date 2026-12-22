@@ -218,26 +218,34 @@ type AISettingsMessages struct {
 	ModelTagReasoning string
 
 	// Model Reasoning configuration dialog
-	ModelReasoningTitle       string
-	ModelReasoningDesc        string
-	ModelReasoningMode        string
-	ModelReasoningAuto        string
-	ModelReasoningAutoDesc    string
-	ModelReasoningEnable      string
-	ModelReasoningEnableDesc  string
-	ModelReasoningDisable     string
-	ModelReasoningDisableDesc string
-	ModelReasoningPreset      string
-	ModelReasoningPresetDesc0 string
-	ModelReasoningPresetDesc1 string
-	ModelReasoningPresetDesc2 string
-	ModelReasoningPreset3     string
-	ModelReasoningPreset6     string
-	ModelReasoningPreset2     string
-	ModelReasoningSave        string
-	ModelReasoningTagAuto     string
-	ModelReasoningTagManual   string
-	ModelReasoningTagOff      string
+	AutoCompacted                                      string
+	CompactLabels                                      string
+	UsageTabs, UsageDone, ContextReset, ContextMissing string
+	UsageCommand, UsageLabels, UsagePartial            string
+	UsageContextFmt, UsagePriceMissing                 string
+	UsageUnavailable, UsageHistoryEstimate             string
+	ContextTabs                                        string
+	ContextLabels, ContextInvalid                      string
+	ModelReasoningTitle                                string
+	ModelReasoningDesc                                 string
+	ModelReasoningMode                                 string
+	ModelReasoningAuto                                 string
+	ModelReasoningAutoDesc                             string
+	ModelReasoningEnable                               string
+	ModelReasoningEnableDesc                           string
+	ModelReasoningDisable                              string
+	ModelReasoningDisableDesc                          string
+	ModelReasoningPreset                               string
+	ModelReasoningPresetDesc0                          string
+	ModelReasoningPresetDesc1                          string
+	ModelReasoningPresetDesc2                          string
+	ModelReasoningPreset3                              string
+	ModelReasoningPreset6                              string
+	ModelReasoningPreset2                              string
+	ModelReasoningSave                                 string
+	ModelReasoningTagAuto                              string
+	ModelReasoningTagManual                            string
+	ModelReasoningTagOff                               string
 
 	// Behaviour.
 	Instructions            string

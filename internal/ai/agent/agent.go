@@ -12,8 +12,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"motty/internal/ai/contextmgr"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/llm"
+	"motty/internal/ai/modelcatalog"
 	"motty/internal/ai/tools"
 )
 
@@ -27,6 +29,59 @@ const (
 	// ModeAgent offers Config.Tools (all tools when nil).
 	ModeAgent
 )
+
+// requestSpecs selects the same tools for the composer and the model request.
+func requestSpecs(cfg Config) ([]llm.ToolSpec, map[string]bool) {
+	var specs []llm.ToolSpec
+	offered := map[string]bool{}
+	add := func(t tools.Spec) {
+		specs = append(specs, llm.ToolSpec{Name: t.Name, Description: t.Description, Schema: t.Schema})
+		offered[t.Name] = true
+	}
+	if cfg.Mode == ModeAgent {
+		list := cfg.Tools
+		if list == nil {
+			list = tools.All()
+		}
+		for _, t := range list {
+			add(t)
+		}
+	} else if !cfg.NoTools {
+		add(tools.RequestAgentModeSpec())
+		for _, t := range cfg.Tools {
+			if t.Name == tools.NameNoteQuery {
+				add(t)
+			}
+		}
+	}
+	return specs, offered
+}
+
+func requestHeader(cfg Config, specs []llm.ToolSpec, final bool) llm.Request {
+	req := llm.Request{
+		Model: cfg.Model, System: cfg.System, MaxTokens: cfg.MaxTokens,
+		Temperature: cfg.Temperature, ReasoningEffort: cfg.ReasoningEffort,
+		SessionID: cfg.SessionID, Title: cfg.Title,
+	}
+	switch {
+	case final:
+		req.System += summariseNote
+	case cfg.Mode != ModeAgent && cfg.NoTools:
+		req.System += noToolsAnswerNote
+	case cfg.Mode != ModeAgent:
+		req.System += askNote
+		req.Tools = specs
+	default:
+		req.Tools = specs
+	}
+	return req
+}
+
+// PreviewRequest returns the first request's prompt and tool definitions.
+func PreviewRequest(cfg Config) llm.Request {
+	specs, _ := requestSpecs(cfg)
+	return requestHeader(cfg, specs, false)
+}
 
 // EventKind classifies an Event.
 type EventKind uint8
@@ -60,6 +115,16 @@ type Event struct {
 
 // Config configures one Run.
 type Config struct {
+	Projection             contextmgr.Projection
+	BeforeCompact          func(int) error
+	OnCompacting           func(bool)
+	AutoPrune, AutoCompact bool
+	Checkpoint             contextmgr.Checkpoint
+	OnCheckpoint           func(contextmgr.Checkpoint) error
+	OnCompactUsage         func(llm.Usage)
+	Limits                 modelcatalog.Limits
+	OnRequest              func(contextmgr.Snapshot, llm.Usage)
+
 	Provider llm.Provider
 	Model    string
 	System   string
@@ -251,36 +316,14 @@ func Run(ctx context.Context, cfg Config, history []llm.Message, userText string
 	if cfg.MaxHistoryBytes <= 0 {
 		cfg.MaxHistoryBytes = defaultMaxHistory
 	}
-	var specs []llm.ToolSpec
-	offered := map[string]bool{}
-	switch cfg.Mode {
-	case ModeAgent:
-		list := cfg.Tools
-		if list == nil {
-			list = tools.All()
-		}
-		for _, t := range list {
-			specs = append(specs, llm.ToolSpec{Name: t.Name, Description: t.Description, Schema: t.Schema})
-			offered[t.Name] = true
-		}
-	default:
-		// Ask mode allows only explicitly configured note queries plus escalation.
-		// After a decline it gets no tools, preventing repeated escalation.
-		if !cfg.NoTools {
-			t := tools.RequestAgentModeSpec()
-			specs = append(specs, llm.ToolSpec{Name: t.Name, Description: t.Description, Schema: t.Schema})
-			offered[t.Name] = true
-			for _, t := range cfg.Tools {
-				if t.Name != tools.NameNoteQuery {
-					continue
-				}
-				specs = append(specs, llm.ToolSpec{Name: t.Name, Description: t.Description, Schema: t.Schema})
-				offered[t.Name] = true
-			}
-		}
-	}
+	specs, offered := requestSpecs(cfg)
 
-	history = trimHistory(history, cfg.MaxHistoryBytes)
+	views := requestView{checkpoint: cfg.Checkpoint}
+	if _, native := cfg.Provider.(SessionProvider); native && cfg.Limits.Context == 0 {
+		history = trimHistory(cfg.Checkpoint.Apply(history), cfg.MaxHistoryBytes)
+		views.checkpoint = contextmgr.Checkpoint{}
+		cfg.AutoCompact = false
+	}
 	msgs := make([]llm.Message, 0, len(history)+8)
 	msgs = append(msgs, history...)
 	base := len(history)
@@ -313,30 +356,49 @@ func Run(ctx context.Context, cfg Config, history []llm.Message, userText string
 
 	for turn := 1; ; turn++ {
 		final := toolSteps >= cfg.MaxSteps
-		req := llm.Request{
-			Model:           cfg.Model,
-			System:          cfg.System,
-			Messages:        msgs,
-			MaxTokens:       cfg.MaxTokens,
-			Temperature:     cfg.Temperature,
-			ReasoningEffort: cfg.ReasoningEffort,
-			SessionID:       cfg.SessionID,
-			Title:           cfg.Title,
+		req := requestHeader(cfg, specs, final)
+		req.Messages = msgs
+		var text, stop string
+		var calls []llm.ToolCall
+		var thinking []llm.ThinkingBlock
+		var err error
+		rejectedDraft := false
+		for attempt := 0; attempt < 2; attempt++ {
+			view, snap, prepErr := views.prepare(ctx, cfg, req, base, attempt > 0)
+			if prepErr != nil {
+				if turn == 1 && attempt == 0 {
+					return nil, &PreflightError{prepErr}
+				}
+				err = prepErr
+				break
+			}
+			if snap.Next != nil {
+				cfg.Projection.Anchor = snap.Next
+			}
+			view.MaxTokens = snap.OutputLimit(view.MaxTokens)
+			visible := false
+			var u llm.Usage
+			text, calls, thinking, u, stop, err = stream(ctx, cfg.Provider, view, turn, func(ev Event) { visible = true; emit(ev) })
+			if err == nil {
+				reply := llm.Message{Role: llm.RoleAssistant, Text: text, ToolCalls: calls, Thinking: thinking}
+				if next := contextmgr.NewAnchor(cfg.Projection.Provider, view, reply, u, snap); next != nil {
+					cfg.Projection.Anchor = next
+				}
+			}
+			snap.Next = cfg.Projection.Anchor
+			if cfg.OnRequest != nil && (err == nil || u != (llm.Usage{})) {
+				cfg.OnRequest(snap, u)
+			}
+			usage = usage.Add(u)
+			usageIncomplete = usageIncomplete || err == nil && u == (llm.Usage{})
+			rejectedDraft = turn == 1 && !visible && isOverflow(err)
+			if err == nil || visible || !cfg.AutoCompact || views.attempted || !isOverflow(err) {
+				break
+			}
 		}
-		switch {
-		case final:
-			req.System += summariseNote
-		case cfg.Mode != ModeAgent && cfg.NoTools:
-			req.System += noToolsAnswerNote
-		case cfg.Mode != ModeAgent:
-			req.System += askNote
-			req.Tools = specs
-		default:
-			req.Tools = specs
+		if rejectedDraft && err != nil && ctx.Err() == nil {
+			return nil, &PreflightError{err}
 		}
-		text, calls, thinking, u, stop, err := stream(ctx, cfg.Provider, req, turn, emit)
-		usage = usage.Add(u)
-		usageIncomplete = usageIncomplete || u == (llm.Usage{})
 		if ctx.Err() != nil {
 			return newMsgs(), ctx.Err()
 		}
@@ -466,7 +528,7 @@ func Run(ctx context.Context, cfg Config, history []llm.Message, userText string
 			if res.IsError {
 				text = "Error: " + text
 			}
-			tool := llm.Message{Role: llm.RoleTool, ToolCallID: call.ID, Text: text}
+			tool := llm.Message{Role: llm.RoleTool, ToolCallID: call.ID, ToolFailed: res.IsError || res.CommandFailed, Text: text}
 			for _, image := range res.Images {
 				tool.Images = append(tool.Images, llm.Image{MediaType: image.MediaType, Data: image.Data})
 			}
@@ -553,6 +615,7 @@ func stream(ctx context.Context, p llm.Provider, req llm.Request, turn int, emit
 				usage = ev.Usage
 				return sb.String(), calls, thinking, usage, ev.StopReason, nil
 			case llm.EventError:
+				usage = ev.Usage
 				if ev.Err == nil {
 					return "", nil, nil, usage, "", errors.New("agent: model error")
 				}
@@ -568,6 +631,10 @@ func runTool(ctx context.Context, cfg Config, offered map[string]bool, call llm.
 	}
 	tctx, cancel := context.WithTimeout(ctx, cfg.StepTimeout)
 	defer cancel()
+	if cfg.Gate.Outputs != nil && cfg.SessionID != "" && (call.Name == tools.NameTerminalExec || call.Name == tools.NameToolOutputRead) {
+		cfg.Gate.SanitizeOutput = Redact
+		tctx = gate.WithOutputOwner(tctx, cfg.SessionID)
+	}
 	var res gate.Result
 	if cfg.RunTool != nil {
 		res = cfg.RunTool(tctx, call.Name, []byte(call.Arguments))

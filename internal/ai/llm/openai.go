@@ -650,7 +650,7 @@ func (h *oaHandler) event(ev sseEvent, em *emitter) (bool, error) {
 	}
 	c := &h.chunk
 	if len(c.Error) > 0 && string(c.Error) != "null" {
-		return false, errors.New("llm: provider error: " + errorMessage(c.Error))
+		return false, providerError(c.Error)
 	}
 	if c.Usage != nil {
 		h.usage = Usage{InputTokens: c.Usage.PromptTokens, OutputTokens: c.Usage.CompletionTokens, CacheReadTokens: c.Usage.cacheRead()}

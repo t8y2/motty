@@ -27,11 +27,11 @@ func TestNewSSHHostDefaultsSeedOnlyNewHosts(t *testing.T) {
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsConnection)
 	var canvas gfx.Canvas
-	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 3200})
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: settingsTestPageHeight})
 	for _, id := range []gfx.ID{hitSettingsSSHDefaultX11, hitSettingsSSHDefaultAgent, hitSettingsSSHDefaultShareTabs,
 		hitSettingsSSHDefaultNoHistory, hitSettingsSSHDefaultAutoRecord} {
 		if _, ok := hitByID(&canvas, id); !ok {
-			t.Fatalf("connection settings do not show switch %v", id)
+			t.Fatalf("connection settings do not show switch %s", tree.Text(id))
 		}
 		state.Click(id)
 	}
