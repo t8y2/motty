@@ -1041,6 +1041,17 @@ type State struct {
 	// terminalZoomSaveTimer coalesces a primary+wheel burst into one save once the
 	// gesture settles; see scheduleTerminalZoomSave.
 	terminalZoomSaveTimer *time.Timer
+	// wheelTurnedAt is the window's clock when the wheel last turned, and
+	// wheelZoomGesture whether the gesture that notch belongs to may resize the
+	// font; see terminalWheelZoomGesture. They belong to the window, not a pane:
+	// momentum notches keep arriving after a tab or pane switch, and the
+	// terminal there would otherwise take its first notch with the primary
+	// modifier held for the start of a zoom gesture (issue #3839). wheelTurned
+	// tells a gesture's first notch from its next one: the clock may read zero,
+	// as it does in a window that has none.
+	wheelTurnedAt    time.Duration
+	wheelTurned      bool
+	wheelZoomGesture bool
 	// interfaceTextSize is the body text size the user chose, in logical pixels:
 	// the size the whole window's text is drawn at, apart from the terminal's own
 	// font size.

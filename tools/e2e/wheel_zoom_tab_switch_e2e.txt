@@ -1,0 +1,36 @@
+# End to end: a wheel gesture that continues after switching tabs with the
+# primary modifier held keeps scrolling instead of resizing the terminal font
+# (#3839). Needs a headless build and a local shell only. The headless host is
+# Linux, where the primary modifier and tab-number shortcut use Ctrl.
+#
+# What to look for: the font size in Settings is 13 pt at first and still 13 pt
+# at the end; the momentum notch arriving in the first tab with the modifier
+# held for the tab shortcut must not start a zoom gesture.
+
+click "Settings"
+settle 600
+click "Terminal"
+settle 600
+expect text "13 pt"
+
+click "Local Terminal"
+settle 800
+click "New tab"
+settle 300
+click "Local Terminal"
+settle 800
+
+# The wheel starts scrolling the second tab without the modifier. Before it
+# stops, switch to the first tab by number and hold the primary modifier, then
+# let the still-turning wheel send a notch there with the modifier held.
+scroll 200 400 0 -60
+key ctrl+1
+keydown ctrl
+scroll 200 400 0 -60
+keyup ctrl
+
+click "Settings"
+settle 600
+click "Terminal"
+settle 600
+expect text "13 pt"
