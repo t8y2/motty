@@ -401,10 +401,6 @@ func TestARefusedRedirectionPartwayIsNotRedialed(t *testing.T) {
 	if !reconnectTerminalError(ended) {
 		t.Fatalf("%v is redialed", ended)
 	}
-	moved := fmt.Errorf("%w: %w", sshconn.ErrDisconnected, fmt.Errorf("%w: CORP\\bob", errRedirectNoPassword))
-	if !reconnectTerminalError(moved) {
-		t.Fatalf("%v is redialed", moved)
-	}
 	if dropped := fmt.Errorf("%w: reset", sshconn.ErrDisconnected); reconnectTerminalError(dropped) {
 		t.Fatalf("%v is not redialed", dropped)
 	}
