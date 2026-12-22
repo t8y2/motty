@@ -52,7 +52,7 @@ func validContainerProgram(program string) bool {
 	}
 	base := program[strings.LastIndex(program, "/")+1:]
 	switch base {
-	case "docker", "podman", "nerdctl":
+	case "docker", "podman", "nerdctl", "crictl":
 		return true
 	}
 	return false

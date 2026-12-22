@@ -1165,6 +1165,7 @@ type ToolsMessages struct {
 	RemoteEmptyNetworks             string
 	RemoteConfirmRemoveImageTitle   string
 	RemoteConfirmRemoveImageFmt     string
+	RemoteConfirmRemoveImageCRIOFmt string
 	RemoteConfirmRemoveVolumeTitle  string
 	RemoteConfirmRemoveVolumeFmt    string
 	RemoteConfirmRemoveNetworkTitle string
@@ -1350,6 +1351,7 @@ type ToolsMessages struct {
 	RemoteEmptyContainers             string
 	RemoteErrUnsupportedFmt           string
 	RemoteErrNoDocker                 string
+	RemoteErrEngineUnsupported        string
 	RemoteErrCommandRefused           string
 	RemoteErrMalformed                string
 	RemoteErrFailedFmt                string

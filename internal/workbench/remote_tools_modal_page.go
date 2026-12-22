@@ -142,7 +142,7 @@ func (state *State) declareRemoteToolsBody() {
 						ui.Text(m.RemoteProcessesTitle).FontSize(state.Theme().Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.text)
 					}
 				} else {
-					if ui.Choice(&view.tab, containerTabChoices[:], view.tabLabel).Width(520).Shrink(1).FillHeight().Changed() {
+					if ui.Choice(&view.tab, state.containerTabs(), view.tabLabel).Width(520).Shrink(1).FillHeight().Changed() {
 						state.applyRemoteTab()
 					}
 				}
@@ -159,7 +159,7 @@ func (state *State) declareRemoteToolsBody() {
 					}
 					ui.Menu(ctxBtn, &view.dockerContextMenuOpen, state.declareRemoteDockerContextMenu)
 				}
-				if view.mode == remoteModeContainers {
+				if view.mode == remoteModeContainers && !state.remoteCRIO() {
 					if ui.Button(m.RemoteDiskUsage).Icon(lucideIcons[iconHardDrive]).Outline().Small().Shrink(0).
 						Disabled(view.noDocker && view.collectedAt.IsZero()).Clicked() {
 						ui.After(func() { state.clickRemoteTools(hitRemoteDiskUsage) })

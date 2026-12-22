@@ -25,9 +25,12 @@ type Runner interface {
 var (
 	// ErrUnsupported means the server's ps does not understand the options used.
 	ErrUnsupported = errors.New("remotetools: this server's ps is not supported")
-	// ErrNoContainerRuntime means the server has neither Docker, Podman nor
-	// nerdctl (containerd).
-	ErrNoContainerRuntime = errors.New("remotetools: neither docker, podman nor nerdctl is installed")
+	// ErrNoContainerRuntime means the server has neither Docker, Podman,
+	// nerdctl (containerd) nor crictl (CRI-O).
+	ErrNoContainerRuntime = errors.New("remotetools: neither docker, podman, nerdctl nor crictl is installed")
+	// ErrEngineUnsupported means the engine has no API for the operation,
+	// as CRI-O has no volume, network or Compose management.
+	ErrEngineUnsupported = errors.New("remotetools: this container engine does not support the operation")
 	// ErrContainerPermission means the engine is installed but its socket
 	// refuses the login user, which a privileged run can get past.
 	ErrContainerPermission = errors.New("remotetools: permission denied by the container engine")
@@ -721,15 +724,29 @@ func containerShellExecCommand(runtime Runtime, id, shell, utf8Locale string) st
 	var b strings.Builder
 	b.WriteString(runtime.CLI())
 	b.WriteString(" exec -it ")
-	if utf8Locale != "" {
-		b.WriteString("-e LANG=")
-		b.WriteString(utf8Locale)
-		b.WriteString(" -e LC_CTYPE=")
-		b.WriteString(utf8Locale)
-		b.WriteString(" -e LC_ALL= ")
+	if runtime == RuntimeCRIO {
+		b.WriteString(id)
+		b.WriteByte(' ')
+		// CRI's ExecRequest has no environment field; set the locale through
+		// env inside the container instead of Docker's -e flags.
+		if utf8Locale != "" {
+			b.WriteString("env LANG=")
+			b.WriteString(utf8Locale)
+			b.WriteString(" LC_CTYPE=")
+			b.WriteString(utf8Locale)
+			b.WriteString(" LC_ALL= ")
+		}
+	} else {
+		if utf8Locale != "" {
+			b.WriteString("-e LANG=")
+			b.WriteString(utf8Locale)
+			b.WriteString(" -e LC_CTYPE=")
+			b.WriteString(utf8Locale)
+			b.WriteString(" -e LC_ALL= ")
+		}
+		b.WriteString(id)
+		b.WriteByte(' ')
 	}
-	b.WriteString(id)
-	b.WriteByte(' ')
 	b.WriteString(shell)
 	b.WriteString(" -c 'stty iutf8 2>/dev/null; exec ")
 	b.WriteString(shell)
