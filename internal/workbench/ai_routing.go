@@ -88,18 +88,23 @@ func (s *State) routeRecord(from, to routeModel, event string) {
 func (s *State) routeCurrent() routeModel {
 	return routeModel{ID: s.ai.modelProvider, Name: s.ai.modelName}
 }
-func (s *State) routeAvailable(m routeModel) bool {
+func (s *State) cachedRouteProvider(m routeModel) (store.Provider, bool) {
 	p, ok := s.aiProviderByID(m.ID)
-	return ok && !store.IsCLIKind(p.Kind) && s.aiModelAvailable(m.ID, m.Name)
+	return p, ok && !store.IsCLIKind(p.Kind) && s.aiModelAvailable(m.ID, m.Name)
+}
+func (s *State) routeAvailable(m routeModel) bool {
+	_, ok := s.cachedRouteProvider(m)
+	return ok
 }
 
 // The UI catalog can outlive a provider in another window. Resolve the
 // connection again at each decision boundary, including after a countdown.
 func (s *State) routeTarget(m routeModel) (store.Provider, bool) {
-	if s.ai.store == nil || !s.routeAvailable(m) {
+	cached, ok := s.cachedRouteProvider(m)
+	if s.ai.store == nil || !ok {
 		return store.Provider{}, false
 	}
-	p, ok, err := s.ai.store.EnabledModelProvider(m.ID, m.Name)
+	p, ok, err := s.ai.store.EnabledModelProvider(cached, m.Name)
 	if err != nil {
 		s.ai.notice = err.Error()
 		return store.Provider{}, false

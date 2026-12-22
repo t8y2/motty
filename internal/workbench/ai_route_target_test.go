@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"database/sql"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -243,6 +244,111 @@ func TestAIRouteCrossWindowBeforeIdle(t *testing.T) {
 			s.routeIdle()
 			if r.pending == nil || r.pending.target != b || r.pending.kind != kind {
 				t.Fatalf("target not reconsidered: %+v", r.pending)
+			}
+		})
+	}
+}
+
+// A v1 key stays in memory until the vault can accept it. Simulate a
+// second window editing the same provider without reloading the first.
+func TestAIRouteLegacyKey(t *testing.T) {
+	s, a, b := routeTestWindow(t)
+	const key = "test-only-v1-key"
+	var authenticated atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Header.Get("Authorization") != "Bearer "+key {
+			http.Error(w, "missing credentials", http.StatusUnauthorized)
+			return
+		}
+		authenticated.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	s.options.AIProvider = nil
+	raw, err := sql.Open("sqlite", s.options.AIStorePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err = raw.Exec(`UPDATE providers SET api_key=?,has_key=1,base_url=? WHERE id=?`, key, srv.URL+"/v1", b.ID); err != nil {
+		t.Fatal(err)
+	}
+	vault := s.secrets.vault
+	s.secrets.vault = nil
+	defer func() { s.secrets.vault = vault }()
+	s.reloadAI()
+	s.routePin(a)
+	cached, ok := s.aiProviderByID(b.ID)
+	if !ok || cached.APIKey != key {
+		t.Fatal("legacy key not adopted")
+	}
+	other := routeOtherWindow(t, s)
+	r := &s.ai.routes
+	r.Policy.Schedule = routing.Off
+	wait := func(done func() bool) {
+		t.Helper()
+		end := time.Now().Add(4 * time.Second)
+		for !done() {
+			s.Wake()
+			if time.Now().After(end) {
+				t.Fatal("timed out")
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	s.routeProbe(b)
+	wait(func() bool { return !r.probing[b] })
+	if authenticated.Load() != 1 {
+		t.Fatal("probe did not use legacy key")
+	}
+	run := &aiRun{open: -1}
+	s.ai.run = run
+	q := &routePrompt{kind: "fail", source: a, target: b, run: run, reply: make(chan routeReply, 1)}
+	r.pending = q
+	s.routeAccept(q, false)
+	s.ai.run = nil
+	if len(q.reply) != 1 || (<-q.reply).keyed.APIKey != key {
+		t.Fatal("retry lost legacy key")
+	}
+	s.ai.input.Insert("test")
+	if !s.aiSend() {
+		t.Fatal(s.ai.notice)
+	}
+	wait(func() bool { return s.ai.run == nil })
+	if authenticated.Load() != 2 {
+		t.Fatal("routed send lost legacy key")
+	}
+	for _, change := range []string{"endpoint", "proxy", "protocol", "removed key", "migration"} {
+		t.Run(change, func(t *testing.T) {
+			p := cached
+			p.APIKey = ""
+			switch change {
+			case "endpoint":
+				p.BaseURL = "https://changed.invalid/v1"
+			case "proxy":
+				p.ProxyURL = "http://proxy.invalid"
+			case "protocol":
+				p.Kind = store.KindAnthropic
+			case "removed key":
+				p.HasKey = false
+			case "migration":
+				if err := other.ClearLegacyKey(b.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := other.SaveProvider(p); err != nil {
+				t.Fatal(err)
+			}
+			fresh, valid := s.routeTarget(b)
+			if fresh.APIKey != "" {
+				t.Fatal("reused stale legacy key")
+			}
+			if change != "migration" && valid {
+				t.Fatal("accepted incompatible legacy credentials")
+			}
+			if change == "migration" && (!valid || !fresh.HasKey) {
+				t.Fatal("expected normal vault lookup after migration")
 			}
 		})
 	}
