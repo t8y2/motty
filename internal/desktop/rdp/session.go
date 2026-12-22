@@ -589,7 +589,9 @@ func (session *Session) ResizeMonitors(monitors []desktop.Monitor) error {
 // not redial into the same refusal. A refused RDSTLS cookie is not one: it is
 // the redirection's own, and a redial through the broker gets a fresh one.
 func endedReason(err error) error {
-	if errors.Is(err, rdpcore.ErrAuthFailed) && !errors.Is(err, rdstls.ErrRefused) {
+	// Nor is a password the redirection sent: it is the broker's to send
+	// again, not the user's to fix.
+	if errors.Is(err, rdpcore.ErrAuthFailed) && !errors.Is(err, rdstls.ErrRefused) && !errors.Is(err, rdpcore.ErrRedirectPasswordRefused) {
 		return fmt.Errorf("%w: %w", ErrAuthFailed, err)
 	}
 	return err

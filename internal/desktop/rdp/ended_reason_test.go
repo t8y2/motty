@@ -20,6 +20,10 @@ func TestARunningSessionEndedByARefusalIsAnAuthFailure(t *testing.T) {
 	if err := endedReason(cookie); errors.Is(err, ErrAuthFailed) {
 		t.Fatalf("endedReason(%v) = %v: a refused cookie is redialed for a fresh one", cookie, err)
 	}
+	sent := fmt.Errorf("%w: %w: refused", rdpcore.ErrAuthFailed, rdpcore.ErrRedirectPasswordRefused)
+	if err := endedReason(sent); errors.Is(err, ErrAuthFailed) {
+		t.Fatalf("endedReason(%v) = %v: a refused password the redirection sent is redialed", sent, err)
+	}
 	dropped := errors.New("connection reset")
 	if err := endedReason(dropped); err != dropped {
 		t.Fatalf("endedReason(%v) = %v, want it unchanged", dropped, err)
