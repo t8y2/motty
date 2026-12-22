@@ -834,6 +834,12 @@ func TestSessionShareKeepsTransportAfterOwnerLeaves(t *testing.T) {
 	if _, err := extra.call("probe_shell", nil); err != nil && strings.Contains(err.Error(), "unknown operation") {
 		t.Fatalf("probe_shell: %v", err)
 	}
+	if _, err := extra.call("upload_integration", UploadIntegrationArgs{
+		ShellPath: "/bin/ash",
+		Token:     "0123456789abcdef",
+	}); !errors.Is(err, sshconn.ErrIntegrationUnsupported) {
+		t.Fatalf("upload_integration(/bin/ash) err = %v, want %v", err, sshconn.ErrIntegrationUnsupported)
+	}
 	if _, err := extra.call("debug_trace", nil); err != nil {
 		t.Fatalf("debug_trace: %v", err)
 	}

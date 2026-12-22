@@ -147,6 +147,11 @@ func noteReferenceWords(message string) []string {
 	words := []string{}
 	runes := []rune(message)
 	for at := 0; at < len(runes); at++ {
+		if runes[at] == '`' {
+			next, _ := skipMarkdownCodeSpan(runes, at)
+			at = next - 1
+			continue
+		}
 		if runes[at] != '@' || at > 0 && mentionEmailPrefix(runes[at-1]) {
 			continue
 		}

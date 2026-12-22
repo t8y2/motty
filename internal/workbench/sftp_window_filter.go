@@ -264,7 +264,7 @@ func (w *sftpWindow) refreshDisabled(side int) bool {
 	if tab.isLocal() {
 		return tab.pendingLocal != "" || tab.view.localBusy
 	}
-	return tab.view.busy || (!tab.connected() && !tab.canReconnectOwned())
+	return !tab.canReconnectOwned() && (!tab.connected() || tab.view.busy)
 }
 
 func (w *sftpWindow) declareHeaderMenus(anchors *[2]ui.Box) {

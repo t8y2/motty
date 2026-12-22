@@ -163,9 +163,19 @@ func (s *State) syncNoteSidebarContent(n *notesUI) {
 	}
 }
 
-// selectNoteSidebarContent switches the notes panel to note id, keeping its
-// editing state with the shared draft.
+// selectNoteSidebarContent switches the notes panel to note id as a single
+// selection, keeping its editing state with the shared draft.
 func (s *State) selectNoteSidebarContent(n *notesUI, id string) bool {
+	if !s.storeNoteSidebarSelection(n, id) {
+		return false
+	}
+	s.resetNoteTreeSelection(n, id)
+	return true
+}
+
+// storeNoteSidebarSelection switches the panel's edited note without changing
+// the tree's multiple selection.
+func (s *State) storeNoteSidebarSelection(n *notesUI, id string) bool {
 	if s.noteIndex(id) < 0 {
 		return false
 	}
@@ -239,7 +249,7 @@ func (s *State) clickNoteSidebar(id gfx.ID) bool {
 			if v.menuFolder {
 				n.folder = v.menuID
 				v.treeFolderSelection = true
-			} else if !s.selectNoteSidebarContent(n, v.menuID) {
+			} else if !(id == hitNoteDelete && s.noteSelectedCount(n) > 1) && !s.selectNoteSidebarContent(n, v.menuID) {
 				v.menu = ""
 				return true
 			}
@@ -256,7 +266,7 @@ func (s *State) clickNoteSidebar(id gfx.ID) bool {
 	if token, ok := id.In(hitNoteRowMore); ok {
 		noteID := v.tokenNotes[token]
 		if s.noteIndex(noteID) >= 0 {
-			s.selectNoteSidebarContent(n, noteID)
+			s.noteMenuTarget(n, noteID, true)
 			v.menu = "note"
 			v.menuID = noteID
 			v.menuFolder = false
@@ -296,7 +306,7 @@ func (s *State) clickNoteSidebar(id gfx.ID) bool {
 		s.beginNoteInline(n, v.menuID, v.menuFolder, false)
 		return true
 	case hitNoteDelete:
-		if n.selected != "" {
+		if s.noteSelectedCount(n) > 0 {
 			n.confirm = "note"
 		}
 		return true
@@ -397,7 +407,7 @@ func (s *State) noteSidebarPointer(e gfx.PointerEvent) gfx.EventResult {
 			} else {
 				n.view.menu = "note"
 				n.view.overlayFrom = hitNoteRowMore.At(n.view.noteTokens[row.id])
-				s.selectNoteSidebarContent(n, row.id)
+				s.noteMenuTarget(n, row.id, true)
 			}
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
@@ -468,6 +478,9 @@ func (s *State) noteSidebarKey(e gfx.KeyEvent) gfx.EventResult {
 	if result := p.side.Key(e); result.Handled {
 		s.noteSidebarAfterLayout(n)
 		s.save()
+		return result
+	}
+	if result := s.noteTreeDeleteKey(n, e); result.Handled {
 		return result
 	}
 	return s.noteViewKey(n, e)

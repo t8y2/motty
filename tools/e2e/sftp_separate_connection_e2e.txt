@@ -10,8 +10,8 @@
 #
 # Afterwards /tmp/e2esshd.log has one `session-refused session` line (the panel
 # asking the terminal's transport) and one `sftp subsystem opened` line on the
-# connection the panel made for itself. The refresh at the end asks nothing and
-# opens nothing new.
+# connection the panel made for itself. The refresh and the collapse and reopen
+# at the end ask nothing and open nothing new.
 
 click "Search"
 type tester@127.0.0.1:2336
@@ -26,7 +26,7 @@ settle 2500
 # The panel opens on the terminal's transport and is refused another session,
 # so it connects separately. This fixture trusts the key once, so the second
 # connection asks for it and for the account password again.
-key cmd+shift+s
+click "Files"
 waitfor "Trust this host" 4000
 click "Connect Once"
 waitfor "Password" 3000
@@ -39,6 +39,19 @@ layout
 
 # Later refreshes use the panel's own connection: no third connection and no
 # further questions.
+click "More file actions"
+waitfor "Refresh" 2000
 click "Refresh"
 settle 1000
 waitfor "alpha.txt" 3000
+
+# Collapsing the panel and opening it again keeps its connection and the
+# subsystem on it, like the terminal keeping its shell: the connection serves
+# its one session channel, and a host whose login asks for a one-time code would
+# otherwise ask again on every reopen. No prompt appears here.
+click "Close the files panel"
+settle 1000
+click "Files"
+settle 1000
+waitfor "alpha.txt" 3000
+texts alpha.txt

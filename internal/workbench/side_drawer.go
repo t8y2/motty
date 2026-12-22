@@ -187,12 +187,13 @@ type sideDrawerWorkspace struct {
 
 // sideDrawerState holds the unified drawer's preferences and runtime layout.
 type sideDrawerState struct {
-	enabled        bool
-	autoOpenRemote bool
-	autoOpenLocal  bool
-	defaultTab     sideDrawerTab
-	tabs           []sideDrawerTabPref
-	width          float32
+	enabled           bool
+	autoOpenRemote    bool
+	autoOpenRemoteSet bool
+	autoOpenLocal     bool
+	defaultTab        sideDrawerTab
+	tabs              []sideDrawerTabPref
+	width             float32
 
 	workspaces map[layoutcore.WorkspaceID]*sideDrawerWorkspace
 
@@ -439,12 +440,17 @@ func (state *State) reconcileSideDrawerMode(wasEnabled bool) {
 	state.sideDrawer.overflowOpen = false
 	state.sideDrawer.dockMenuOpen = false
 	if state.sideDrawer.enabled {
-		// Entering unified mode: close any detached standalone tool windows so
+		// Entering unified mode: preserve a legacy monitor auto-open choice
+		// unless the user has explicitly toggled the drawer's own remote
+		// auto-open preference, close any detached standalone tool windows so
 		// their detached flags do not suppress headers or input inside the
 		// unified drawer, carry the currently visible panel on the active
 		// workspace into the unified drawer, clear superseded independent flags
 		// so later disabling unified mode does not resurrect stale panels, and
 		// deactivate any background tools that are no longer visible.
+		if !state.sideDrawer.autoOpenRemoteSet && state.monitorPanelAutoOpen {
+			state.sideDrawer.autoOpenRemote = true
+		}
 		state.closeDetachedSidePanel(sidePanelMonitor)
 		state.closeDetachedSidePanel(sidePanelFiles)
 		state.closeDetachedSidePanel(sidePanelAssistant)

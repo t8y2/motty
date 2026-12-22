@@ -158,8 +158,11 @@ type Session interface {
   workspace is active. Viva cannot say whether the window is minimized or covered,
   so that case still receives updates.
 * A lost connection keeps the last picture, dimmed, with a Reconnect button and
-  Enter; the reconnect policy of Settings applies (the session reports
-  `sshconn.ErrDisconnected`).
+  Enter; the reconnect policy of Settings applies to network failures (the
+  session reports `sshconn.ErrDisconnected`). A session the server ended on
+  purpose (`rdp.ErrSessionEnded`: logoff, another connection taking the
+  session, shutdown) waits for a manual reconnect instead of redialing over
+  whoever the server gave the session to.
 
 A remote desktop is normally added as a host (the New Host form's RDP or VNC
 protocol). It can also be typed in the host list's search box:
@@ -170,6 +173,19 @@ Ports default to 3389 and 5900. An RDP target needs its Windows account
 target may leave it out. An address typed without a scheme opens the saved host
 at that address and port whatever its protocol; with no host saved there it is
 an SSH target, as before.
+
+An RDP link may also carry `?shell=<program>` (URL-encoded), sent in the Client
+Info PDU's alternate shell field: the program the server starts instead of its
+default desktop shell, as ActiveX's `StartProgram` and FreeRDP's `/shell:` do.
+Some bastion hosts use it to hand out a one-time account and single sign-on
+credential (for example an OTP ticket) to the target server. The host editor's
+**Startup program (alternate shell)** field sets the same value for a saved
+host; empty opens the normal desktop. A link's `shell` applies to that
+connection only and is not saved with the host, so treat such links as secrets.
+A value typed into the host editor is saved in the host configuration file in
+plain text, not in the vault; prefer a link for one-time credentials. Unknown
+query parameters, an empty or multi-line shell, and a shell longer than 32767
+characters are refused rather than silently ignored.
 
 To add a backend: implement `Session`, add a protocol to the host model
 (`protocol.go`: `protocolRDP`, saved transport, default port) and the editor,
@@ -382,7 +398,10 @@ challenge or the Authenticate message, cannot be retried automatically without
 a second logon attempt, so the host's **CredSSP compatibility mode (raw NTLM
 tokens)** switch starts the handshake with raw tokens instead. Both paths keep
 certificate checks, NTLMv2 MIC/channel binding and CredSSP public-key
-verification. The client always signs the SPNEGO
+verification. The Client Info PDU carries an optional alternate shell (host
+**Startup program**, `rdp://...?shell=`), encoded as UTF-16LE with the byte
+count in `cbAlternateShell` and a null terminator, for bastion hosts that pass
+one-time credentials through that field. The client always signs the SPNEGO
 mechanism list it offered; Windows 11 24H2 and Server 2025 reject the
 public-key binding when that MIC is absent, even though their challenge does
 not request it. The MIC exchange counts as a signed message, so both directions
@@ -398,15 +417,21 @@ message, failures stop automatic retries and TLS-only fallback.
 Bitmap updates (RLE, Planar, NSCodec, drawing orders) and the RDPGFX
 pipeline (RemoteFX, ClearCodec, progressive RemoteFX, uncompressed; H.264/AVC420
 through the operating system's decoder, see below), fast-path updates, 32-bit
-colour. Input: keys as scancodes of a US keyboard (the
+colour. Input: a character key (the main block and the ISO key beside Left Shift)
+as the scancode of the key that made it where
+the system names that key (Windows, `KeyEvent.Scan`), as `mstsc` sends it, so
+the remote layout decides the character whatever this computer's layout is: the
+1 key of a Thai layout types 1 on an English remote and ๅ on a Thai one, its 2
+key (`/` here) types 2 and `/`, and a German z or ü types y or `[` on an English
+remote. The keypad goes by the character it types, since its place types a digit
+only under a Num Lock the remote may not know about (a toggle made in the session
+arrives as no key), so an AZERTY keypad 1 still reaches the remote as the top-row
+1 key; its `/` goes as the main `/` key, since the scancode reported carries no
+extended bit, and the extra keys of Japanese and Brazilian keyboards go by
+character; elsewhere keys as scancodes of a US keyboard (the
 remote layout decides characters; Shift is added where the character needs it,
-`internal/desktop/rdp/scancode.go`), a character with no US key there (a
-letter of another alphabet, or an accented letter or symbol a non-US layout
-puts on a digit or symbol key) as the scancode of the key that made it where
-the system names that key (Windows, `KeyEvent.Scan`), so the remote layout
-decides it as it does for the letter keys: the 1 key of a Thai layout types 1
-on an English remote, and a German ü types `[`, and otherwise as a Unicode
-event carrying the character as it was typed,
+`internal/desktop/rdp/scancode.go`), and a character with no US key there (a
+letter of another alphabet) as a Unicode event carrying the character as it was typed,
 since the remote applies none of its modifiers to a Unicode event, the committed
 text of an input method and
 pastes as Unicode events (UTF-16 pairs; a server application that ignores Unicode
@@ -607,7 +632,18 @@ what GNOME Remote Desktop needs: it takes a client that announces Windows for
 mstsc and, unless the client asks for RDSTLS, expects the account of the first
 connection instead of the one the redirection names, so NLA with the
 redirection's account is refused with `STATUS_LOGON_FAILURE`. A server that does
-not select RDSTLS gets the NLA attempt as before. The handover is replayed by a
+not select RDSTLS gets the NLA attempt as before. A redirection that names no
+password logs on with the user's own while the account stays the user's (a
+connection broker that names no account, or the same one); for any other account,
+another spelling of the user's included (`CORP\alice` for `alice`, a UPN), Motty
+asks for that account's password rather than send it the user's
+(`desktopConn.askAccount`). That question is not filled from the vault and offers
+no save box; the answer lasts for the connection and the redials of a resized
+pane. When the server refuses that account, the next attempt asks for the user's own
+again as a first try, which the vault answers as before, and for that account as a
+retry. A session that a redirection moves to a new account while it runs ends
+instead of asking. The browser workbench has no such question yet and sends that
+account an empty password. The handover is replayed by a
 scripted server (`redirection_test.go`, which checks the NTLM response, the
 sealed credentials, the RDSTLS exchange and the routing token), not by a live GNOME
 Remote Desktop machine.

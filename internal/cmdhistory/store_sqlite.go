@@ -6,10 +6,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
+
+	"motty/internal/sqlitefile"
 )
 
 // ErrTooNew means the file was written by a newer version of the application.
@@ -30,14 +30,9 @@ func Open(path string) (*Store, error) {
 	if path == "" || strings.ContainsAny(path, "?#") {
 		return nil, errors.New("command history: bad database path")
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, fmt.Errorf("command history: %w", err)
+	if err := sqlitefile.Prepare(path); err != nil {
+		return nil, fmt.Errorf("command history: prepare database: %w", err)
 	}
-	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("command history: %w", err)
-	}
-	file.Close()
 	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(DELETE)&_pragma=secure_delete(1)")
 	if err != nil {
 		return nil, fmt.Errorf("command history: %w", err)

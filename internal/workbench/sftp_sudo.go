@@ -39,6 +39,18 @@ type sudoSFTPDialog struct {
 // password field plus the session-only memory security callout strip.
 func sudoDialogBody(theme *base.Theme) float32 { return dialogRowHeight(theme) + 48 }
 
+// setSudo records whether the view reads and writes under sudo. The
+// password is kept only while elevated because the SFTP subsystem carries file
+// operations, while extracting and packing archives also need shell commands
+// that run with the same privileges (#3821).
+func (view *sftpView) setSudo(password string, elevated bool) {
+	view.sudo = elevated
+	view.sudoPassword = ""
+	if elevated {
+		view.sudoPassword = password
+	}
+}
+
 func sudoSFTPAvailable(session *Session, view *sftpView) bool {
 	return session.hasServer() && !view.localOnly && !view.container && session.host.System != sshconn.SystemWindows && session.host.Transfer != transferSCP
 }
@@ -181,7 +193,7 @@ func (state *State) switchSudoSFTP(session *Session, view *sftpView, password st
 		state.releaseRemoteCopySource(view, id)
 	}
 	view.remoteCopies = nil
-	view.sudo = elevated
+	view.setSudo(password, elevated)
 	connection, mode := session.conn, session.host.Transfer
 	if view.dedicated != nil && view.dedicated.ready {
 		// The panel opened a connection of its own when the server refused
@@ -206,13 +218,7 @@ func (state *State) switchSudoSFTP(session *Session, view *sftpView, password st
 	}
 	// The privileges this window reads under just changed: the documents must
 	// not keep a lease on the subsystem opened before the switch.
-	view.resetSharedFiles()
-	for _, document := range state.fileWindows.documents {
-		if document.view == view && !document.local && !document.closed && document.worker != nil {
-			document.worker.Close()
-			document.openRemoteWorker(view.acquireFiles())
-		}
-	}
+	state.rebindSharedFiles(view)
 	view.listings = nil
 	view.listingBytes = 0
 	view.navigation = sftpNavigation{}

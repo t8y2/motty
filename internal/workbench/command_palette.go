@@ -264,13 +264,11 @@ func (state *State) rebuildCommandPalette() {
 			entry.searchOnly = true
 		}
 	}
-	if state.deck.ActiveWorkspace() != 0 {
-		if full {
-			palette.add(messages.HostsPanel.Toggle, hitHostsPanel)
-		}
-		if !state.elevated {
-			palette.add(messages.AIPanel.Toggle, hitAIToggle)
-		}
+	if state.hostsPanelRevealable() && full {
+		palette.add(messages.HostsPanel.Toggle, hitHostsPanel)
+	}
+	if state.deck.ActiveWorkspace() != 0 && !state.elevated {
+		palette.add(messages.AIPanel.Toggle, hitAIToggle)
 	}
 	if _, ok := state.sessionByIDPointer(state.activeSessionID); ok {
 		palette.add(messages.PanePrevious, hitPanePrevious)
@@ -586,7 +584,7 @@ func (state *State) newHostFallback(rawQuery string) (commandPaletteEntry, bool)
 			return commandPaletteEntry{}, false
 		}
 	}
-	label := state.messages.NewHost + " " + typed
+	label := state.messages.NewHost + " " + redactLaunchText(typed)
 	return commandPaletteEntry{label: label, primary: label, newHost: true}, true
 }
 
@@ -600,6 +598,12 @@ func (state *State) openNewHostFromTarget(rawQuery string) {
 	}
 	state.closeCommandPalette()
 	state.openHostDialog()
+	state.prefillHostDialogFromConnection(parsed)
+}
+
+// prefillHostDialogFromConnection populates an open New Host dialog from a
+// parsed connection target.
+func (state *State) prefillHostDialogFromConnection(parsed connection) {
 	editor := &state.editor
 	if parsed.protocol != editor.protocol {
 		editor.setProtocol(parsed.protocol)
@@ -611,6 +615,9 @@ func (state *State) openNewHostFromTarget(rawQuery string) {
 	editor.port = text.Editor{}
 	editor.port.Insert(strconv.Itoa(int(parsed.port)))
 	editor.viaSSH = parsed.viaSSH
+	if parsed.alternateShell != "" {
+		editor.alternateShell.Insert(parsed.alternateShell)
+	}
 }
 
 // choiceAt returns the first choice from index and in direction, stepping over
@@ -684,6 +691,11 @@ func (state *State) clickCommandPalette(id gfx.ID) {
 	case hitSnippetPickerAdd:
 		state.closeCommandPalette()
 		state.startInlineSnippetDraft("")
+		return
+	case hitConnectPickAdd:
+		if state.connectPickerAddHostVisible() {
+			state.openHostDialogFromConnectPicker()
+		}
 		return
 	case hitCommandPaletteSearch:
 		return

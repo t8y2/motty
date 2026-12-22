@@ -807,6 +807,11 @@ func (state *State) checkForUpdatesWithClient(asked bool, direct bool) {
 // checks the new source with a progress indicator.
 func (state *State) changeUpdateSource() {
 	state.save()
+	state.refreshUpdateSource()
+}
+
+// refreshUpdateSource clears cached results and checks the selected feed.
+func (state *State) refreshUpdateSource() {
 	inDialog := state.modal == modalUpdate
 	state.update.checkSerial++
 	state.update.checking = false

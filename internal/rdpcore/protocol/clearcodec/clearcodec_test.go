@@ -119,6 +119,39 @@ func TestDecodeSubcodecRawBGR(t *testing.T) {
 	}
 }
 
+// A ClearCodec tile can mix exact BGR runs with lossy NSCodec rectangles.
+// The same two pale grays encoded with color loss level 3 have Co=Cg=-4
+// after expansion. Only the subrectangle should have the quantized colors.
+func TestNSCodecChromaIsConfinedToSubrectangle(t *testing.T) {
+	src := []byte{
+		0, 0, // glyph flags and sequence number
+		8, 0, 0, 0, 0, 0, 0, 0, 45, 0, 0, 0, // residual, bands, subcodec lengths
+		240, 238, 238, 4, 232, 230, 230, 4, // two solid BGR rows
+		1, 0, 0, 0, 2, 0, 2, 0, 32, 0, 0, 0, 1, // NSCodec at (1,0), 2x2
+		4, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, // Y, Co, Cg, A lengths
+		3, 0, 0, 0, // color loss level 3, no subsampling
+		238, 238, 230, 230,
+		63, 63, 63, 63, // Co
+		63, 63, 63, 63, // Cg
+	}
+	got, err := New(slog.New(slog.DiscardHandler)).Decompress(nil, 4, 2, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for y, gray := range []byte{238, 230} {
+		for x := range 4 {
+			want := [4]byte{gray, gray, gray + 2, 255}
+			if x == 1 || x == 2 {
+				want = [4]byte{gray, gray - 4, gray + 8, 255}
+			}
+			off := (y*4 + x) * 4
+			if pixel := [4]byte(got[off : off+4]); pixel != want {
+				t.Errorf("pixel (%d,%d) = %v, want %v", x, y, pixel, want)
+			}
+		}
+	}
+}
+
 func TestGlyphCacheHit(t *testing.T) {
 	d := New(slog.New(slog.DiscardHandler))
 

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/configstore"
-	"os"
 	"strings"
 	"time"
 
@@ -19,6 +18,8 @@ import (
 	"motty/internal/gist"
 	"motty/internal/i18n"
 	"motty/internal/knownhosts"
+	"motty/internal/sshconn"
+	"motty/internal/syncrelay"
 	"motty/internal/vault"
 	"motty/internal/webdav"
 )
@@ -57,7 +58,6 @@ const (
 	backupPasswordSecret = "backup:password"
 	defaultSyncPath      = "motty/backup.mottybak"
 	syncTimeout          = 90 * time.Second
-	beforeRestoreSuffix  = ".before-restore"
 )
 
 // savedSync is the cloud service the installation syncs with: WebDAV by
@@ -386,13 +386,6 @@ func (state *State) applyBackupScope(document backup.Document, scope syncScope) 
 	if err != nil {
 		return 0, backup.ErrNotBackup
 	}
-	data, err := state.config.Snapshot()
-	if err != nil {
-		return 0, err
-	}
-	if err := keepBeforeRestore(state.options.StatePath, data); err != nil {
-		return 0, err
-	}
 	current, _, err := state.config.Load()
 	if err != nil {
 		return 0, err
@@ -420,7 +413,7 @@ func (state *State) applyBackupScope(document backup.Document, scope syncScope) 
 			change.Delete = append(change.Delete, key)
 		}
 	}
-	if _, err := state.config.Commit(change); err != nil {
+	if _, err := state.config.Restore(change); err != nil {
 		return 0, err
 	}
 	if err := state.reloadShared(); err != nil {
@@ -448,17 +441,22 @@ func (state *State) applyBackupScope(document backup.Document, scope syncScope) 
 		}
 	}
 	if opened != nil {
-		secretsSet := false
+		var changes []vault.Change
+		storedKeysChanged := false
 		for _, secret := range document.Secrets {
 			if secret.Deleted || excludedFromBackup(secret.Name) || !scope.allowsSecret(secret.Name) {
 				continue
 			}
-			if err := opened.Set(secret.Name, secret.Value); err != nil {
-				return len(state.hosts), &partialRestoreError{fmt.Sprintf(state.messages.Tools.BackupSecretsFailedFmt, state.vaultErrorText(err))}
-			}
-			secretsSet = true
+			changes = append(changes, vault.Change{Name: secret.Name, Value: secret.Value})
+			storedKeysChanged = storedKeysChanged || sshconn.IsStoredKey(secret.Name)
 		}
-		if secretsSet || len(scope.excluded) == 0 {
+		if err := opened.Apply(changes); err != nil {
+			return len(state.hosts), &partialRestoreError{fmt.Sprintf(m.BackupSecretsFailedFmt, state.vaultErrorText(err))}
+		}
+		if storedKeysChanged {
+			state.reloadStoredIdentities()
+		}
+		if len(changes) > 0 || len(scope.excluded) == 0 {
 			// A backup made before secrets were kept under hosts has them under logins.
 			// A restore of everything keeps doing this even when the backup carries no
 			// password; a partial restore only when it actually wrote one.
@@ -466,21 +464,6 @@ func (state *State) applyBackupScope(document backup.Document, scope syncScope) 
 		}
 	}
 	return len(state.hosts), incomplete
-}
-
-// keepBeforeRestore writes the state file as it was to <state>.before-restore.
-// A copy already there is the state before an earlier restore, which a second
-// restore must not destroy (the second copy is the first restore's result), so
-// it is moved aside under the time it was written.
-func keepBeforeRestore(statePath string, data []byte) error {
-	target := statePath + beforeRestoreSuffix
-	if info, err := os.Stat(target); err == nil {
-		aside := target + "." + info.ModTime().UTC().Format("20060102T150405.000000")
-		if err := os.Rename(target, aside); err != nil {
-			return err
-		}
-	}
-	return writeFileAtomic(target, data)
 }
 
 // mergeKnownHosts adds the backup's trusted keys that this computer lacks;
@@ -731,6 +714,9 @@ func (state *State) syncLogin(retry func(), quiet bool) (store cloudsync.Store, 
 		}
 		return nil, "", false
 	}
+	if browserPlatform() && state.sync.kind == syncGist && state.sync.gist.cli {
+		return fail(m.GistErrFields)
+	}
 	if !state.sync.configured() || opened == nil {
 		return fail(m.SyncErrNeedsVault)
 	}
@@ -849,7 +835,7 @@ func (state *State) runWebdavFormTest(form *formDialog) string {
 		}
 		password = secret
 	}
-	client, err := webdav.New(webdav.Config{URL: address, User: user, Password: password, Path: path, AllowInsecureHTTP: form.checked}, nil)
+	client, err := openSyncStore(syncrelay.Config{DAV: &webdav.Config{URL: address, User: user, Password: password, Path: path, AllowInsecureHTTP: form.checked}})
 	if err != nil {
 		return webdavAddressError(m, err)
 	}
@@ -857,7 +843,13 @@ func (state *State) runWebdavFormTest(form *formDialog) string {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 		defer cancel()
-		err := client.Prepare(ctx)
+		preparer, ok := client.(interface{ Prepare(context.Context) error })
+		var err error
+		if ok {
+			err = preparer.Prepare(ctx)
+		} else {
+			err = client.Test(ctx)
+		}
 		state.aiPost(func(state *State) { state.finishFormTest(serial, err) })
 	}()
 	return ""
@@ -1037,15 +1029,19 @@ func (state *State) clickBackupSettings(id gfx.ID) bool {
 // toggleSyncCategory opens or closes one kind of content for this computer. The
 // choice is local: closing never deletes anything here or on the server, and
 // opening asks for a sync so that what was held back is exchanged soon.
-func (state *State) toggleSyncCategory(category syncCategory) {
+func (state *State) toggleSyncCategory(category syncCategory) bool {
 	state.syncScope = state.syncScope.toggled(category)
 	if state.syncScope.allows(category) {
 		state.sync.err, state.sync.retries, state.sync.runText = "", 0, ""
 	}
-	state.save()
+	if !state.saveResult() {
+		state.syncScope = state.syncScope.toggled(category)
+		return false
+	}
 	if state.syncScope.allows(category) {
 		state.scheduleSync()
 	}
+	return true
 }
 
 // syncTexts keeps the two descriptions of the cloud rows up to date; they are
@@ -1112,7 +1108,7 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 		})
 		page.group(state.messages.SettingsSecSyncStatus, func() {
 			page.toggleRow(m.SyncAuto, m.SyncAutoDescription, !state.sync.manual, hitSyncAuto)
-			page.actionRowWrap(m.SyncRunRow, run, !state.sync.configured() || state.sync.working,
+			page.actionRow(m.SyncRunRow, run, !state.sync.configured() || state.sync.working,
 				components.ButtonAction{ID: hitSyncNow, Label: m.SyncNow, Variant: components.ButtonDefault},
 				components.ButtonAction{ID: hitSyncRestore, Label: m.SyncRestore, Variant: components.ButtonDefault},
 			)

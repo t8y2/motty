@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -852,6 +853,125 @@ func TestSideDrawerScriptsRightClickMenuPreservesEditAndDeleteWhenBottomBarHidde
 	}
 }
 
+func TestSideDrawerCoexistsWithHistoryPanel(t *testing.T) {
+	state, _ := panelState(t, nil)
+	state.options.HistoryPath = filepath.Join(t.TempDir(), "history.db")
+	size := gfx.Size{Width: 1600, Height: 900}
+	state.Resize(size)
+	state.setSideDrawerEnabled(true)
+	state.openSideDrawer(drawerTabMonitor)
+	state.toggleHistoryPanel()
+
+	id := state.deck.ActiveWorkspace()
+	plan := state.workspaceDockPlan(id, size)
+	if !plan.docked(sidePanelDrawer) || !plan.docked(sidePanelHistory) {
+		t.Fatalf("drawer and history panel should dock together: drawer=%v history=%v",
+			plan.docked(sidePanelDrawer), plan.docked(sidePanelHistory))
+	}
+	canvas, _ := paintAt(state, size)
+	if _, ok := hitByID(canvas, panelDockHandles[sidePanelDrawer]); !ok {
+		t.Fatal("unified side drawer handle not painted alongside history panel")
+	}
+	if _, ok := hitByID(canvas, panelDockHandles[sidePanelHistory]); !ok {
+		t.Fatal("history panel handle not painted alongside unified side drawer")
+	}
+
+	// Closing the unified drawer leaves the history panel docked.
+	state.closeSideDrawer()
+	afterDrawerClose := state.workspaceDockPlan(id, size)
+	if afterDrawerClose.docked(sidePanelDrawer) || !afterDrawerClose.docked(sidePanelHistory) {
+		t.Fatalf("closing drawer should keep history panel docked: drawer=%v history=%v",
+			afterDrawerClose.docked(sidePanelDrawer), afterDrawerClose.docked(sidePanelHistory))
+	}
+
+	// Reopening the drawer and closing history leaves the drawer docked.
+	state.openSideDrawer(drawerTabMonitor)
+	state.toggleHistoryPanel()
+	afterHistoryClose := state.workspaceDockPlan(id, size)
+	if !afterHistoryClose.docked(sidePanelDrawer) || afterHistoryClose.docked(sidePanelHistory) {
+		t.Fatalf("closing history should keep drawer docked: drawer=%v history=%v",
+			afterHistoryClose.docked(sidePanelDrawer), afterHistoryClose.docked(sidePanelHistory))
+	}
+}
+
+func TestSideDrawerMigratesMonitorAutoOpenAndHidesLegacyToggle(t *testing.T) {
+	options := freshOptions(t)
+	state := newTestState(t, options)
+	state.monitorPanelAutoOpen = true
+	state.save()
+
+	// Legacy toggle is visible before enabling unified drawer.
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsConnection)
+	size := gfx.Size{Width: 1400, Height: 1200}
+	canvas, _ := paintAt(state, size)
+	if _, ok := hitByID(canvas, hitSettingsMonitorAutoOpen); !ok {
+		t.Fatal("legacy monitor auto-open toggle missing before enabling unified drawer")
+	}
+
+	// Enabling unified drawer migrates monitorPanelAutoOpen to autoOpenRemote.
+	state.setSideDrawerEnabled(true)
+	if !state.sideDrawer.autoOpenRemote {
+		t.Fatal("enabling unified drawer did not migrate monitorPanelAutoOpen to autoOpenRemote")
+	}
+	if !state.monitorPanelAutoOpen {
+		t.Fatal("migrating to unified drawer cleared legacy monitorPanelAutoOpen preference")
+	}
+	state.save()
+
+	// Legacy toggle is hidden in Connection settings when unified drawer is enabled.
+	state.selectSettingsCategory(settingsConnection)
+	canvas, _ = paintAt(state, size)
+	if _, ok := hitByID(canvas, hitSettingsMonitorAutoOpen); ok {
+		t.Fatal("legacy monitor auto-open toggle should be hidden while unified drawer is enabled")
+	}
+	searchFound := false
+	state.eachSettingsEntry(func(entry settingsEntry) {
+		if entry.category == settingsConnection && entry.label == state.messages.SettingsMonitorAutoOpen {
+			searchFound = true
+		}
+	})
+	if searchFound {
+		t.Fatal("legacy monitor auto-open row should not be indexed while unified drawer is enabled")
+	}
+
+	// Turning off the legacy toggle while unified mode is disabled also clears
+	// the uncustomized drawer mirror so re-enabling unified mode respects it.
+	state.setSideDrawerEnabled(false)
+	state.selectSettingsCategory(settingsConnection)
+	paintAt(state, size)
+	state.Click(hitSettingsMonitorAutoOpen)
+	if state.monitorPanelAutoOpen || state.sideDrawer.autoOpenRemote {
+		t.Fatalf("turning off legacy monitor auto-open did not clear uncustomized mirror: legacy=%v drawer=%v",
+			state.monitorPanelAutoOpen, state.sideDrawer.autoOpenRemote)
+	}
+	state.Click(hitSettingsMonitorAutoOpen)
+	state.setSideDrawerEnabled(true)
+	if !state.sideDrawer.autoOpenRemote {
+		t.Fatal("re-enabling unified drawer after re-enabling legacy toggle did not migrate")
+	}
+
+	// Turning off drawer auto-open explicitly persists across reload and is not
+	// overwritten by the legacy preference.
+	state.selectSettingsCategory(settingsTerminal)
+	state.selectSettingsTab(settingsTabTerminalBehavior)
+	state.Click(hitSettingsSideDrawerAutoOpen)
+	if state.sideDrawer.autoOpenRemote || !state.sideDrawer.autoOpenRemoteSet {
+		t.Fatalf("explicitly disabling drawer auto-open failed: autoOpenRemote=%v set=%v",
+			state.sideDrawer.autoOpenRemote, state.sideDrawer.autoOpenRemoteSet)
+	}
+	state.save()
+
+	reloaded := newTestState(t, options)
+	if !reloaded.sideDrawer.enabled || reloaded.sideDrawer.autoOpenRemote || !reloaded.sideDrawer.autoOpenRemoteSet {
+		t.Fatalf("reloaded state did not preserve explicit drawer auto-open off: enabled=%v autoOpenRemote=%v set=%v",
+			reloaded.sideDrawer.enabled, reloaded.sideDrawer.autoOpenRemote, reloaded.sideDrawer.autoOpenRemoteSet)
+	}
+	if !reloaded.monitorPanelAutoOpen {
+		t.Fatal("reloaded state lost legacy monitorPanelAutoOpen preference")
+	}
+}
+
 var statsReadings = []string{
 	"gop-stats-v2 375 1000 131072 65536 8388608 5242880 1.00\n",
 	"gop-stats-v2 750 2000 262144 131072 8388608 5242880 2.00\n",
@@ -867,14 +987,6 @@ func streamReadings(lines ...string) func(context.Context, string, int, func([]b
 		<-ctx.Done()
 		return ctx.Err()
 	}
-}
-
-func searchSettings(t *testing.T, state *State, query string) *gfx.Canvas {
-	t.Helper()
-	state.Click(hitSettings)
-	typeInto(state, hitSettingsSearch, query)
-	canvas, _ := paintedTexts(state)
-	return canvas
 }
 
 func dialogRowHits(hits []gfx.Hit) []gfx.Hit {

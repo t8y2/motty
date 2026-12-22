@@ -21,6 +21,7 @@ var (
 	hitTabMenuBrowserClose  = tree.ID(tabMenuHits, "tab-menu-close-ssh-browser")
 	hitTabMenuEditHost      = tree.ID(tabMenuHits, "tab-menu-edit-host")
 	hitTabMenuNewWindow     = tree.ID(tabMenuHits, "tab-menu-new-window")
+	hitTabMenuLocateHost    = tree.ID(tabMenuHits, "tab-menu-locate-host")
 	hitTabMenuCopyHost      = tree.ID(tabMenuHits, "tab-menu-copy-host")
 	hitTabMenuCopyAddress   = tree.ID(tabMenuHits, "tab-menu-copy-address")
 	hitTabMenuCopyName      = tree.ID(tabMenuHits, "tab-menu-copy-name")
@@ -29,6 +30,8 @@ var (
 	hitTabMenuReconnect     = tree.ID(tabMenuHits, "tab-menu-reconnect")
 	hitTabMenuRestart       = tree.ID(tabMenuHits, "tab-menu-restart")
 	hitTabMenuDisconnect    = tree.ID(tabMenuHits, "tab-menu-disconnect")
+	hitTabMenuReconnectAll  = tree.ID(tabMenuHits, "tab-menu-reconnect-all")
+	hitTabMenuDisconnectAll = tree.ID(tabMenuHits, "tab-menu-disconnect-all")
 	hitTabMenuRename        = tree.ID(tabMenuHits, "tab-menu-rename")
 	hitTabMenuLock          = tree.ID(tabMenuHits, "tab-menu-lock")
 	hitTabMenuSaveWorkspace = tree.ID(tabMenuHits, "tab-menu-save-workspace")
@@ -120,15 +123,12 @@ func (state *State) tabMenuSession() (*Session, bool) {
 }
 
 func (state *State) tabMenuHost(session *Session) (Host, bool) {
-	if session == nil || session.host.CatalogID == "" {
+	// A typed target can share a catalog ID with a host whose address
+	// changed. Moving the tab can remap HostID, but not its original host.
+	if session == nil || session.host.ID == 0 || session.host.ID == localHostID {
 		return Host{}, false
 	}
-	for _, host := range state.hosts {
-		if host.CatalogID == session.host.CatalogID {
-			return host, true
-		}
-	}
-	return Host{}, false
+	return state.hostByCatalogID(session.savedCatalogID())
 }
 
 func (state *State) declareTabMenu() {
@@ -145,6 +145,11 @@ func (state *State) declareTabMenu() {
 	reconnect := hasSession && state.canReconnect(session)
 	restart := hasSession && state.canReconnectLive(session)
 	disconnect := hasSession && state.canDisconnect(session)
+	reconnectAll, disconnectAll := false, false
+	if state.workspaceHasMultipleSessions(state.tabMenu.workspace) {
+		reconnectAll = len(state.workspaceLinkSessionIDs(state.tabMenu.workspace, false)) > 0
+		disconnectAll = len(state.workspaceLinkSessionIDs(state.tabMenu.workspace, true)) > 0
+	}
 	var keys [6]string
 	closeKeys := state.shortcuts.chords.Chord(shortcutCloseTab).Keycaps(keys[:0])
 	icon := func(kind uint8) gfx.Icon { return lucideIcons[kind] }
@@ -168,6 +173,9 @@ func (state *State) declareTabMenu() {
 	rows.add(components.ContextMenuItem{ID: hitTabMenuLock, Label: lockLabel, Icon: icon(iconLock)})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuDuplicateTerminal, Label: state.duplicateTerminalLabel(), Icon: icon(iconCopy), Disabled: !hasSession || !hasTerminalSource(session)})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuDuplicate, Label: state.duplicateTabLabel(), Icon: icon(iconCopy), Disabled: !hasSession})
+	if !state.terminalOnly {
+		rows.add(components.ContextMenuItem{ID: hitTabMenuLocateHost, Label: messages.MenuLocateHost, Icon: icon(iconLocateHost), Disabled: !hasHost})
+	}
 	rows.add(components.ContextMenuItem{ID: hitTabMenuEditHost, Label: messages.EditHostTitle, Icon: icon(iconPencil), Disabled: !hasHost})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuNewWindow, Label: messages.MenuMoveTabToNewWindow, Icon: icon(iconExternal), Disabled: !state.canTearOffTab()})
 	rows.separate()
@@ -219,7 +227,7 @@ func (state *State) declareTabMenu() {
 	}
 	following := state.paintedWorkspaceTabsAfter(state.tabMenu.workspace)
 	rows.add(components.ContextMenuItem{ID: hitTabMenuCloseRight, Label: closeFollowing, Icon: icon(closeIcon), Disabled: len(following) == 0})
-	if reconnect || restart || disconnect {
+	if reconnect || restart || disconnect || reconnectAll || disconnectAll {
 		rows.separate()
 	}
 	if reconnect {
@@ -230,6 +238,12 @@ func (state *State) declareTabMenu() {
 	}
 	if disconnect {
 		rows.add(components.ContextMenuItem{ID: hitTabMenuDisconnect, Label: messages.MenuDisconnect, Icon: icon(iconPlug)})
+	}
+	if reconnectAll {
+		rows.add(components.ContextMenuItem{ID: hitTabMenuReconnectAll, Label: messages.MenuReconnectAll, Icon: icon(iconRefresh)})
+	}
+	if disconnectAll {
+		rows.add(components.ContextMenuItem{ID: hitTabMenuDisconnectAll, Label: messages.MenuDisconnectAll, Icon: icon(iconPlug)})
 	}
 	if state.canSaveWorkspace(state.tabMenu.workspace) {
 		rows.separate()
@@ -321,6 +335,15 @@ func (state *State) chooseTabMenu(id gfx.ID) {
 		if session, ok := state.tabMenuSessionFor(workspace); ok {
 			state.duplicateTerminalSession(session)
 		}
+	case hitTabMenuLocateHost:
+		if state.terminalOnly {
+			return
+		}
+		if session, ok := state.tabMenuSessionFor(workspace); ok {
+			if host, found := state.tabMenuHost(session); found {
+				state.locateHostInTree(host)
+			}
+		}
 	case hitTabMenuEditHost:
 		if session, ok := state.tabMenuSessionFor(workspace); ok {
 			if host, found := state.tabMenuHost(session); found {
@@ -388,6 +411,10 @@ func (state *State) chooseTabMenu(id gfx.ID) {
 			state.activateWorkspace(workspace)
 			state.askSessionLink(session, true)
 		}
+	case hitTabMenuReconnectAll:
+		state.askWorkspaceLink(workspace, false)
+	case hitTabMenuDisconnectAll:
+		state.askWorkspaceLink(workspace, true)
 	case hitTabMenuSaveWorkspace:
 		state.openWorkspaceSave(workspace)
 	}

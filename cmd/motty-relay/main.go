@@ -1,6 +1,5 @@
-// Command motty-relay is the server half of the browser spike: it serves the
-// WebAssembly build and turns one WebSocket into one TCP stream. It keeps no
-// credentials and reads no SSH bytes; it only moves frames.
+// Command motty-relay serves the browser workbench, its persistent data and
+// the SSH sessions it opens on the server.
 package main
 
 import (
@@ -27,8 +26,6 @@ import (
 	"motty/internal/cmdhistory"
 	"motty/internal/configstore"
 	"motty/internal/sessionlog"
-	"motty/internal/storedkeys"
-	"motty/internal/vault"
 	"motty/internal/websession"
 )
 
@@ -105,6 +102,7 @@ func main() {
 	} else {
 		aiSQL = newAISQLService(aiStore.Executor())
 	}
+	http.HandleFunc("/sync", syncHandler(tokenValue))
 	aiHTTP := newAIHTTPProxy()
 	aiRun := &aiRunServer{Upgrader: &upgrader}
 
@@ -115,15 +113,7 @@ func main() {
 	if *allow != "" {
 		sessionService.AllowDial = func(_, address string) bool { return allowed(address, *allow) }
 	}
-	if vaultFile, vaultErr := vault.Open(filepath.Join(*data, "vault.json"), vault.FileKeystore{Path: filepath.Join(*data, "vault.key")}); vaultErr != nil {
-		log.Printf("vault: %v (stored keys are unavailable)", vaultErr)
-	} else {
-		if prepareErr := vaultFile.PrepareIfUnlocked(); prepareErr != nil {
-			log.Printf("vault: %v (stored keys wait for the key file)", prepareErr)
-		}
-		sessionService.StoredKey = storedkeys.KeyReader(vaultFile)
-		sessionService.StoredCertificate = storedkeys.CertificateReader(vaultFile)
-	}
+	registerVault(http.DefaultServeMux, sessionService, *data, tokenValue)
 
 	http.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
 		if !login.enabled() {
@@ -227,9 +217,7 @@ func main() {
 		}
 	})
 
-	http.HandleFunc("/vault", serveStoredFile(filepath.Join(*data, "vault.json"), 8<<20, tokenValue))
-	http.HandleFunc("/vault-key", serveStoredFile(filepath.Join(*data, "vault.key"), 4096, tokenValue))
-	http.HandleFunc("/rdp-pins", serveStoredFile(filepath.Join(*data, "rdp_certificates"), 1<<20, tokenValue))
+	http.HandleFunc("/rdp-pins", serveStoredFile(filepath.Join(*data, "rdp_certificates"), 1<<20, tokenValue, nil))
 
 	http.HandleFunc("/ai/sql", func(w http.ResponseWriter, r *http.Request) {
 		if aiSQL == nil {
@@ -333,11 +321,9 @@ func main() {
 	log.Fatal(http.ListenAndServe(*listen, login.wrap(http.DefaultServeMux)))
 }
 
-// serveVaultFile keeps one of the browser vault's files. The vault and its key
-// file both live in the data volume: encryption at rest protects copies of the
-// volume, and a host that is compromised sees both, as the trusted-server model
-// allows. The page receives the file only through the authenticated token.
-func serveStoredFile(filename string, limit int64, token string) http.HandlerFunc {
+// serveStoredFile acknowledges a mutation only after readers have been
+// notified of the new file (or its removal).
+func serveStoredFile(filename string, limit int64, token string, changed func()) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !authorize(w, r, token) {
 			return
@@ -352,6 +338,7 @@ func serveStoredFile(filename string, limit int64, token string) http.HandlerFun
 			}
 			w.Header().Set("Content-Type", "application/octet-stream")
 			_, _ = w.Write(data)
+			return
 		case http.MethodPut:
 			body := http.MaxBytesReader(w, r.Body, limit)
 			data, err := io.ReadAll(body)
@@ -364,18 +351,21 @@ func serveStoredFile(filename string, limit int64, token string) http.HandlerFun
 				http.Error(w, "cannot save the stored file", http.StatusInternalServerError)
 				return
 			}
-			w.WriteHeader(http.StatusNoContent)
 		case http.MethodDelete:
 			if err := os.Remove(filename); err != nil && !errors.Is(err, os.ErrNotExist) {
 				log.Printf("stored file: delete: %v", err)
 				http.Error(w, "cannot forget the stored file", http.StatusInternalServerError)
 				return
 			}
-			w.WriteHeader(http.StatusNoContent)
 		default:
 			w.Header().Set("Allow", "GET, PUT, DELETE")
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
 		}
+		if changed != nil {
+			changed()
+		}
+		w.WriteHeader(http.StatusNoContent)
 	}
 }
 

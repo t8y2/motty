@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
@@ -47,7 +48,23 @@ type sftpLocalPlace struct {
 type sftpPlaceMenu struct {
 	local     bool
 	locations []sftpLocalPlace
-	anchors   [2]gfx.Rect
+	// triggers is where the panel last laid out the button that opens the
+	// places menu, per side. The menu reads it while laying out the next
+	// frame to bound its width before its own anchor is laid out.
+	triggers [2]gfx.Rect
+}
+
+// placesMenuWidth is the widest the places menu may open in a panel of
+// panelWidth whose trigger ends at triggerRight. Besides the menu's own cap
+// and the panel's width, an end-aligned menu can only use the room to the
+// left of the trigger inside the window: any wider, the window's left edge
+// shifts it back right, away from the button it hangs off.
+func placesMenuWidth(panelWidth, triggerRight float32) float32 {
+	most := min(sftpPlacesMenuWidth, panelWidth)
+	if room := triggerRight - components.DropdownMenuPadding; room > 0 {
+		most = min(most, room)
+	}
+	return most
 }
 
 // A sidebar and a detached window share navigation shortcuts and favorites.
@@ -416,10 +433,11 @@ func (w sftpPlaceBrowser) clickDirectoryPlace(id gfx.ID) {
 // declareDirectoryPlaces declares the places menu under the trigger that opened
 // it as a page menu: the favorite action, the favorites kept, and, on this
 // computer, the common folders and drives. align lines the menu's edge up with
-// the trigger's across it: the file transfer window passes End so a menu hanging
-// off the chevron at the right end of the address row opens under the pointer
-// instead of back across the path field. most is the widest the menu may grow;
-// a favorite's folders are shortened from their middle to fit it. The rows
+// the trigger's across it: the docked panel and the file transfer window pass
+// End so a menu hanging off the chevron at the right end of the address row
+// opens under the pointer instead of back across the path field. most is the
+// widest the menu may grow; a favorite's folders are shortened from their
+// middle to fit it. The rows
 // carry the identities the browser's click handler dispatches, and the remove
 // buttons are trailing controls that do not choose their row.
 func (w sftpPlaceBrowser) declareDirectoryPlaces(anchor ui.Box, align ui.Align, most float32) {

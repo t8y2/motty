@@ -195,3 +195,74 @@ func TestResizeKeepsPromptAfterCarriageReturnOrNarrowClamp(t *testing.T) {
 		}
 	})
 }
+
+// A shell repaints its prompt after SIGWINCH. Those bytes are a response to
+// the resize, not output the user missed: callers watching a hidden terminal
+// for background output must be able to tell it apart from a command writing
+// at the prompt.
+func TestResizePromptRedrawIsNotNewOutput(t *testing.T) {
+	const token = "t"
+	prompt := "$ "
+	marker := func(kind string) string { return "\x1b]133;" + kind + ";motty=" + token + "\x07" }
+	prompted := func(cols, rows int) *Terminal {
+		terminal := New(cols, rows, 100)
+		terminal.SetPromptToken(token)
+		feed(terminal, marker("A")+prompt+marker("B"))
+		return terminal
+	}
+	t.Run("single write", func(t *testing.T) {
+		terminal := prompted(80, 8)
+		terminal.Resize(40, 8)
+		feed(terminal, "\r\x1b[K"+prompt+marker("B"))
+		if !terminal.PromptRedrawn() {
+			t.Fatal("the resize prompt repaint was taken for new output")
+		}
+	})
+	t.Run("rows-only resize", func(t *testing.T) {
+		terminal := prompted(80, 8)
+		terminal.Resize(80, 6)
+		feed(terminal, "\r\x1b[K"+prompt+marker("B"))
+		if !terminal.PromptRedrawn() {
+			t.Fatal("the rows-only prompt repaint was taken for new output")
+		}
+	})
+	t.Run("split across writes", func(t *testing.T) {
+		terminal := prompted(80, 8)
+		terminal.Resize(40, 8)
+		for _, part := range []string{"\r\x1b[K", prompt, marker("B")} {
+			feed(terminal, part)
+			if !terminal.PromptRedrawn() {
+				t.Fatalf("part %q of the repaint was taken for new output", part)
+			}
+		}
+	})
+	t.Run("command output after resize", func(t *testing.T) {
+		terminal := prompted(80, 8)
+		terminal.Resize(40, 8)
+		feed(terminal, "job says hi\r\n")
+		if terminal.PromptRedrawn() {
+			t.Fatal("command output at the prompt was taken for a prompt repaint")
+		}
+	})
+	t.Run("output after redraw", func(t *testing.T) {
+		terminal := prompted(80, 8)
+		terminal.Resize(40, 8)
+		feed(terminal, "\r\x1b[K"+prompt+marker("B"))
+		feed(terminal, "job says hi\r\n")
+		if terminal.PromptRedrawn() {
+			t.Fatal("output after the repaint was still taken for the repaint")
+		}
+	})
+	t.Run("command start cancels the wait", func(t *testing.T) {
+		terminal := prompted(80, 8)
+		terminal.Resize(40, 8)
+		feed(terminal, marker("C"))
+		if terminal.PromptRedrawn() {
+			t.Fatal("a command start was taken for a prompt repaint")
+		}
+		feed(terminal, "output\r\n")
+		if terminal.PromptRedrawn() {
+			t.Fatal("command output after the start marker was taken for a repaint")
+		}
+	})
+}

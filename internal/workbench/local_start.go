@@ -100,6 +100,10 @@ func (state *State) startRestoredLocalSessions() {
 		if session.HostID != localHostID || !session.restored || !state.canReconnect(session) {
 			continue
 		}
+		if session.muxName != "" {
+			state.restoreMux(session)
+			continue
+		}
 		session.autoRestore = true
 		state.reconnect(session)
 	}

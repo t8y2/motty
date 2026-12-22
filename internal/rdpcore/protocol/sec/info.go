@@ -25,9 +25,16 @@ const (
 
 // ClientInfo holds the fields for the Client Info PDU.
 type ClientInfo struct {
-	Domain          string
-	Username        string
-	Password        string
+	Domain   string
+	Username string
+	Password string
+	// Motty: CredSSP already supplied credentials; do not request a second autologon.
+	CredSSPAuthenticated bool
+	// AlternateShell is the program the server starts instead of its default
+	// desktop shell. Bastion hosts that hand out one-time single sign-on
+	// credentials through this field put the credential here. Empty asks for
+	// the normal desktop.
+	AlternateShell  string
 	PerfFlags       uint32 // TS_EXTENDED_INFO_PACKET performanceFlags
 	AudioInput      bool   // set INFO_AUDIOCAPTURE flag
 	RemoteAudio     bool   // set INFO_REMOTECONSOLEAUDIO flag (audio plays on server)
@@ -67,17 +74,19 @@ func EncodeClientInfo(info *ClientInfo) []byte {
 	domainUTF16 := encodeUTF16LE(info.Domain)
 	userUTF16 := encodeUTF16LE(info.Username)
 	passUTF16 := encodeUTF16LE(info.Password)
+	shellUTF16 := encodeUTF16LE(info.AlternateShell)
 
-	// cbDomain, cbUserName, cbPassword are the byte counts of the string
-	// data NOT including the mandatory null terminator.
+	// cbDomain, cbUserName, cbPassword, cbAlternateShell are the byte counts
+	// of the string data NOT including the mandatory null terminator.
 	cbDomain := uint16(len(domainUTF16))
 	cbUser := uint16(len(userUTF16))
 	cbPass := uint16(len(passUTF16))
+	cbShell := uint16(len(shellUTF16))
 
 	flags := InfoUnicode | InfoMouse | InfoDisableCtrlAltDel | InfoMaximizeShell | InfoEnableWinKey
 	if info.Username != "" {
 		flags |= InfoLogonNotify
-		if info.Password != "" {
+		if info.Password != "" && !info.CredSSPAuthenticated {
 			flags |= InfoAutologon
 		}
 	}
@@ -95,7 +104,7 @@ func EncodeClientInfo(info *ClientInfo) []byte {
 	//               cbPassword(2) + cbAlternateShell(2) + cbWorkingDir(2) = 18
 	headerLen := 18
 	// String data: each string + 2 bytes null terminator
-	stringsLen := int(cbDomain) + 2 + int(cbUser) + 2 + int(cbPass) + 2 + 2 + 2
+	stringsLen := int(cbDomain) + 2 + int(cbUser) + 2 + int(cbPass) + 2 + int(cbShell) + 2 + 2
 
 	// TS_EXTENDED_INFO_PACKET:
 	//   clientAddressFamily(2) + cbClientAddress(2) + clientAddress(variable)
@@ -128,7 +137,7 @@ func EncodeClientInfo(info *ClientInfo) []byte {
 	off += 2
 	binary.LittleEndian.PutUint16(buf[off:], cbPass)
 	off += 2
-	binary.LittleEndian.PutUint16(buf[off:], 0) // cbAlternateShell
+	binary.LittleEndian.PutUint16(buf[off:], cbShell)
 	off += 2
 	binary.LittleEndian.PutUint16(buf[off:], 0) // cbWorkingDir
 	off += 2
@@ -145,7 +154,8 @@ func EncodeClientInfo(info *ClientInfo) []byte {
 	off += copy(buf[off:], passUTF16)
 	off += 2
 
-	// alternateShell null terminator
+	// alternateShell + null terminator
+	off += copy(buf[off:], shellUTF16)
 	off += 2
 
 	// workingDir null terminator

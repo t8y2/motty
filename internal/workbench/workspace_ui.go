@@ -37,13 +37,19 @@ func (state *State) visibleWorkspacePixelBounds(size gfx.Size) gfx.Rect {
 }
 
 func (state *State) toolbarDockContentBounds(size gfx.Size, includeTerminal bool) gfx.Rect {
-	bounds := state.toolbarDockFrame(size, includeTerminal)
+	return toolbarLayout{State: state}.contentBounds(size, includeTerminal)
+}
+
+func (layout toolbarLayout) contentBounds(size gfx.Size, includeTerminal bool) gfx.Rect {
+	state := layout.State
+	bounds := layout.frame(size, includeTerminal)
 	if includeTerminal {
 		// The session manager and the multiplexer panel stand on the edges their
 		// users docked them to, nearer those edges than everything else docked
 		// there; the commands bar takes its room from what they leave.
-		bounds = state.windowDockPlan(size).content
-		sidebar := state.commandsSidebarExtent(size)
+		frameWidth := bounds.Width
+		bounds = state.windowDockPlanIn(bounds).content
+		sidebar := state.commandsSidebarExtent(frameWidth, bounds.Width)
 		if state.commands.sidebarLeft {
 			bounds.X += sidebar
 		}
@@ -55,12 +61,16 @@ func (state *State) toolbarDockContentBounds(size gfx.Size, includeTerminal bool
 // toolbarDockFrame is the content area the docks leave: the room the terminals
 // and the panels docked beside them share.
 func (state *State) toolbarDockFrame(size gfx.Size, includeTerminal bool) gfx.Rect {
-	bounds := state.fullWorkspacePixelBounds(size)
-	left := state.toolbarDockSideReserveFor(true, includeTerminal)
-	right := state.toolbarDockSideReserveFor(false, includeTerminal)
+	return toolbarLayout{State: state}.frame(size, includeTerminal)
+}
+
+func (layout toolbarLayout) frame(size gfx.Size, includeTerminal bool) gfx.Rect {
+	bounds := layout.fullWorkspacePixelBounds(size)
+	left := layout.sideReserve(true, includeTerminal)
+	right := layout.sideReserve(false, includeTerminal)
 	bounds.X += left
 	bounds.Width = max(bounds.Width-left-right, 0)
-	bounds.Height = max(bounds.Height-state.toolbarDockBottomReserve(includeTerminal), 0)
+	bounds.Height = max(bounds.Height-layout.bottomReserve(includeTerminal), 0)
 	return bounds
 }
 
@@ -90,7 +100,11 @@ func (state *State) workspacePixelBounds(size gfx.Size) gfx.Rect {
 }
 
 func (state *State) workspacePixelBoundsFor(workspaceID layoutcore.WorkspaceID, size gfx.Size) gfx.Rect {
-	bounds := state.workspaceBoundsAboveLogs(workspaceID, size)
+	return state.workspacePixelBoundsIn(workspaceID, state.workspaceDockPlan(workspaceID, size).content)
+}
+
+func (state *State) workspacePixelBoundsIn(workspaceID layoutcore.WorkspaceID, content gfx.Rect) gfx.Rect {
+	bounds := state.workspaceBoundsAboveLogsIn(workspaceID, content)
 	if view := state.workspaceRemoteLogs(workspaceID); view != nil {
 		bounds.Height -= view.extent(bounds.Height)
 	}
@@ -101,9 +115,10 @@ func (state *State) workspacePixelBoundsFor(workspaceID layoutcore.WorkspaceID, 
 }
 
 func (state *State) workspaceBoundsAboveLogs(workspaceID layoutcore.WorkspaceID, size gfx.Size) gfx.Rect {
-	// Each docked panel takes its room from the edge it is docked to; the panes
-	// keep what the plan leaves.
-	bounds := state.workspaceDockPlan(workspaceID, size).content
+	return state.workspaceBoundsAboveLogsIn(workspaceID, state.workspaceDockPlan(workspaceID, size).content)
+}
+
+func (state *State) workspaceBoundsAboveLogsIn(workspaceID layoutcore.WorkspaceID, bounds gfx.Rect) gfx.Rect {
 	if state.workspaceManaged(workspaceID) {
 		reserve := workspaceHeaderHeight
 		if state.workspaceTabbed(workspaceID) && !state.deck.PaneMaximized(workspaceID) {
@@ -1094,7 +1109,8 @@ func (state *State) paneForSession(sessionID uint32) (Pane, bool) {
 // paneWindowBounds is where a session's pane sits in the window at size. It is
 // false for a session not in the active workspace, or whose pane the deck cannot
 // place.
-func (state *State) paneWindowBounds(sessionID uint32, size gfx.Size) (gfx.Rect, bool) {
+func (layout toolbarLayout) paneWindowBounds(sessionID uint32, size gfx.Size) (gfx.Rect, bool) {
+	state := layout.State
 	workspaceID, paneID, ok := state.deck.PaneForSession(layoutcore.SessionID(sessionID))
 	if !ok || workspaceID != state.deck.ActiveWorkspace() ||
 		!state.paneVisible(workspaceID, paneID) {
@@ -1104,7 +1120,9 @@ func (state *State) paneWindowBounds(sessionID uint32, size gfx.Size) (gfx.Rect,
 	if !ok {
 		return gfx.Rect{}, false
 	}
-	return pixelBounds(state.workspacePixelBoundsFor(workspaceID, size), fraction), true
+	room := layout.contentBounds(size, true)
+	content := state.workspaceDockPlanIn(workspaceID, size, room).content
+	return pixelBounds(state.workspacePixelBoundsIn(workspaceID, content), fraction), true
 }
 
 func (state *State) paneFractionBounds(workspaceID layoutcore.WorkspaceID, paneID layoutcore.PaneID) (FractionBounds, int, bool) {
@@ -1138,4 +1156,84 @@ func findPaneFractionBounds(layout *layoutcore.Layout, nodeID layoutcore.NodeID,
 // pointInRect reports whether (x, y) lies inside bounds.
 func pointInRect(x, y float32, bounds gfx.Rect) bool {
 	return x >= bounds.X && y >= bounds.Y && x < bounds.X+bounds.Width && y < bounds.Y+bounds.Height
+}
+
+// resizeActivePane moves the nearest movable divider on the requested axis within
+// the visible tab. The arrow describes divider motion from either side.
+func (state *State) resizeActivePane(action shortcutAction) {
+	id := state.deck.ActiveWorkspace()
+	layout, ok := state.deck.Layout(id)
+	if !ok || state.deck.PaneMaximized(id) {
+		return
+	}
+	axis := layoutcore.Horizontal
+	if action == shortcutPaneResizeUp || action == shortcutPaneResizeDown {
+		axis = layoutcore.Vertical
+	}
+	step := float32(0.05)
+	if action == shortcutPaneResizeLeft || action == shortcutPaneResizeUp {
+		step = -step
+	}
+	pane := state.deck.ActivePane(id)
+	root := state.workspaceViewRoot(id, layout, pane)
+	split := paneResizeSplit(layout, root, pane, axis)
+	if split == 0 {
+		return
+	}
+	state.refreshWorkspaceViews()
+	// Visible splits are in preorder. Walk back along the parent chain so
+	// a divider at its limit yields to the next ancestor on the same axis.
+	for i := len(state.paneSplits) - 1; i >= 0; i-- {
+		s := state.paneSplits[i]
+		if s.NodeID != split {
+			continue
+		}
+		node, ok := layout.Node(s.NodeID)
+		if !ok {
+			return
+		}
+		split = node.Parent
+		if s.Axis != axis {
+			continue
+		}
+		bounds := pixelBounds(state.workspacePixelBounds(state.viewport), s.Bounds)
+		room := bounds.Width - 1
+		if axis == layoutcore.Vertical {
+			room = bounds.Height - 1
+		}
+		if room <= 0 {
+			continue
+		}
+		first, second := paneSplitterLimits(bounds, axis, minimumPaneExtent(layout, node.First, axis), minimumPaneExtent(layout, node.Second, axis), s.Ratio)
+		ratio := max(first/room, min(s.Ratio+step, 1-second/room))
+		if (ratio-s.Ratio)*step <= 0 {
+			continue
+		}
+		state.applyPaneSplitRatio(s.NodeID, ratio)
+		state.paneRatioUnsaved, state.paneRatioChangedAt = true, state.now()
+		return
+	}
+}
+
+func paneResizeSplit(layout *layoutcore.Layout, root layoutcore.NodeID, pane layoutcore.PaneID, axis layoutcore.Axis) layoutcore.NodeID {
+	var find func(layoutcore.NodeID) bool
+	var split layoutcore.NodeID
+	find = func(id layoutcore.NodeID) bool {
+		node, ok := layout.Node(id)
+		if !ok {
+			return false
+		}
+		if node.Kind == layoutcore.KindLeaf {
+			return layoutcore.PaneID(node.Session) == pane
+		}
+		if !find(node.First) && !find(node.Second) {
+			return false
+		}
+		if split == 0 && node.Axis == axis {
+			split = id
+		}
+		return true
+	}
+	find(root)
+	return split
 }

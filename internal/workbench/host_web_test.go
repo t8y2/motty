@@ -64,6 +64,26 @@ func TestWebLinkFormBuildsAHostWithNoPortOrCredentials(t *testing.T) {
 	}
 }
 
+func TestSerialFormAcceptsCustomHighBaudRates(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	editor := &state.editor
+	editor.reset()
+	editor.setProtocol(protocolSerial)
+	editor.address.Insert("COM11")
+	editor.port = text.Editor{}
+	editor.port.Insert("15000000 8N1")
+	if got := serialLineBaud(editor.value(fieldPort)); got != "15000000" {
+		t.Fatalf("baud select value = %q, want 15000000", got)
+	}
+	if got := editor.validate(state.hosts, 0, state.messages); got != "" {
+		t.Fatalf("15000000 8N1 was rejected: %q", got)
+	}
+	host := editor.host(0)
+	if host.Protocol != protocolSerial || host.Line.Baud != 15_000_000 || host.Line.String() != "15000000 8N1" {
+		t.Fatalf("built serial host line = %+v", host.Line)
+	}
+}
+
 func TestWebLinkHostSurvivesCatalogDecode(t *testing.T) {
 	saved := savedHost{ID: "host_web", Label: "Panel", Address: "https://panel.example.com", savedTransport: savedTransport{Protocol: "web"}}
 	hosts, _ := decodeHosts([]savedHost{saved}, nil, 1)

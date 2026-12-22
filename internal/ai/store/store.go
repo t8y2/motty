@@ -185,15 +185,15 @@ type Store struct {
 
 func (s *Store) init() error {
 	ctx := context.Background()
-	if err := checkDatabase(ctx, s.db); err != nil {
-		return err
-	}
 	var ver int
 	if err := s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&ver); err != nil {
-		return ErrCorrupt
+		return fmt.Errorf("ai store: read schema: %w", err)
 	}
-	if ver > schemaVersion {
+	if uint32(ver) > schemaVersion {
 		return ErrTooNew
+	}
+	if err := checkDatabase(ctx, s.db); err != nil {
+		return err
 	}
 	for v := ver; v < schemaVersion; v++ {
 		tx, err := s.db.BeginTx(ctx, nil)
@@ -829,6 +829,42 @@ func (s *Store) Setting(key string) (string, bool, error) {
 		return "", false, wrapDB(err)
 	}
 	return v, true, nil
+}
+
+// ReadSettingsFrom reads the requested keys in one query.
+func ReadSettingsFrom(s *Store, keys ...string) (map[string]string, error) {
+	values := make(map[string]string, len(keys))
+	if len(keys) == 0 {
+		return values, nil
+	}
+	args := make([]any, len(keys))
+	for i, key := range keys {
+		args[i] = key
+	}
+	query := "SELECT key, value FROM settings WHERE key IN (" + strings.TrimSuffix(strings.Repeat("?,", len(keys)), ",") + ")"
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, wrapDB(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, wrapDB(err)
+		}
+		values[key] = value
+	}
+	return values, wrapDB(rows.Err())
+}
+
+// ReadSettings reads an existing store without creating or migrating it.
+func ReadSettings(path string, keys ...string) (map[string]string, error) {
+	db, err := openReadOnly(path)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	return ReadSettingsFrom(db, keys...)
 }
 
 // SetSetting stores a setting value.

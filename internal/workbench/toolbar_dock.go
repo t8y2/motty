@@ -221,6 +221,12 @@ func toolbarDockIdentity(id gfx.ID) (toolbarDockEntry, bool) {
 	return toolbarDockEntry{}, false
 }
 
+// windowDockToolAvailable reports whether a window-group tool belongs on the
+// page being laid out. The session manager only docks beside workspace panes.
+func windowDockToolAvailable(id gfx.ID, sessionPage bool) bool {
+	return id != hitHostsPanel || sessionPage
+}
+
 func (state *State) windowDockTool(spec toolbarSpec) barTool {
 	tool := barTool{id: spec.id, icon: spec.icon, hint: state.toolbarLabel(spec.id)}
 	switch spec.id {
@@ -243,6 +249,9 @@ func (state *State) windowDockTool(spec toolbarSpec) barTool {
 	case hitHostsPanel:
 		if state.hostsPanelVisible() {
 			tool.style = iconButtonActive
+		}
+		if !state.hostsPanelRevealable() {
+			tool.disabled = true
 		}
 	case hitAIToggle:
 		if state.aiPanelVisible() {
@@ -311,6 +320,9 @@ func (state *State) toolbarDockTools(zone toolbarDockZone, dst *[maxBarTools]bar
 			return
 		}
 		if group == toolbarWindow {
+			if !windowDockToolAvailable(spec.id, state.terminalPage()) {
+				return
+			}
 			tools = append(tools, state.windowDockTool(spec))
 			return
 		}
@@ -483,9 +495,27 @@ func (state *State) refitToolbarDock() {
 }
 
 // Keep a useful tab area; excess top actions remain available in the menu.
-func (state *State) toolbarTopLimit() int {
+func (state *State) toolbarTopLimit(canvas *gfx.Canvas) int {
 	leading, trailing := state.windowTitlebarInsets()
-	return max(2, int((state.viewport.Width-leading-trailing-240)/(barButtonSize+2)))
+	padLeft, padRight := state.windowBarLeftPad(), state.windowBarRightPad()
+	insets := max(padLeft, leading) + max(padRight, trailing)
+	return max(2, int((state.viewport.Width-insets-state.toolbarTopReserve(canvas))/(barButtonSize+2)))
+}
+
+const toolbarDockTopOuterMargin = float32(10)
+
+func (state *State) toolbarTopReserve(canvas *gfx.Canvas) float32 {
+	reserve := float32(240)
+	if !state.terminalOnly && state.pinnedSFTPTabVisible() && canvas != nil {
+		reserve += state.pinnedSFTPWidth(canvas, state.pinnedSFTPCount()) + pinnedSFTPTabMarginLeft + pinnedSFTPTabMarginRight
+		if state.tabOrientation != tabsVertical {
+			reserve += pinnedSFTPTabDividerWidth + pinnedSFTPTabDividerLeft + pinnedSFTPTabDividerRight
+		}
+	}
+	if len(state.toolbarDock.topLeft.tools) > 0 {
+		reserve += toolbarDockTopOuterMargin
+	}
+	return reserve
 }
 
 func (state *State) toolbarDockZoneFor(group toolbarGroup, key string) toolbarDockZone {

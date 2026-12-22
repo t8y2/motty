@@ -150,13 +150,41 @@ func (state *State) passwordName(session *Session) string {
 
 func vncSystemPasswordPart(username string) string { return "vnc-system-password:" + username }
 
+// rdpRedirectPasswordPart is the password of an account an RDP server
+// redirected the host's login to: a password of its own, never the host's.
+// It is never saved: the question for it offers no save box (see
+// updatePasswordCanSave), so the name only keeps the host's password and its
+// shared password from answering it.
+func rdpRedirectPasswordPart(account string) string { return "rdp-redirect-password:" + account }
+
 func passwordPart(host Host, endpoint sshconn.Endpoint) string {
 	if host.Protocol == protocolVNC {
 		if username, ok := strings.CutPrefix(endpoint.User, vncAccountPrefix); ok {
 			return vncSystemPasswordPart(username)
 		}
 	}
+	if account, ok := rdpRedirectAccount(host, endpoint); ok {
+		return rdpRedirectPasswordPart(account)
+	}
 	return hostPasswordPart
+}
+
+// rdpRedirectAccount reports the account a password question of an RDP host
+// is about when it is not the host's own: one a server redirected the login to
+// (see desktopConn.askAccount).
+// isRedirectedAccountQuestion reports the question of a session's own RDP
+// connection for an account a redirection named.
+func isRedirectedAccountQuestion(session *Session) bool {
+	_, redirected := rdpRedirectAccount(session.host, session.endpoint)
+	return redirected && session.role == sshconn.EndpointTarget
+}
+
+func rdpRedirectAccount(host Host, endpoint sshconn.Endpoint) (string, bool) {
+	if host.Protocol != protocolRDP {
+		return "", false
+	}
+	account, ok := strings.CutPrefix(endpoint.User, rdpAccountPrefix)
+	return account, ok && account != host.User
 }
 
 func (state *State) otpSecretName(session *Session) string {
@@ -288,7 +316,8 @@ func (state *State) autofill(session *Session) autofillResult {
 	}
 	name, kind := state.promptSecret(session, totpName)
 	var value string
-	if kind == secretPassword && session.role == sshconn.EndpointTarget && session.host.linkPassword != "" {
+	_, redirected := rdpRedirectAccount(session.host, session.endpoint)
+	if kind == secretPassword && session.role == sshconn.EndpointTarget && session.host.linkPassword != "" && !redirected {
 		value = session.host.linkPassword
 		session.host.linkPassword = ""
 		name = ""
@@ -321,7 +350,10 @@ func (state *State) autofill(session *Session) autofillResult {
 		} else {
 			session.conn.SubmitPassword(password)
 		}
-		session.typedPendingName, session.typedPendingValue = state.passwordName(session), value
+		if _, redirected := rdpRedirectAccount(session.host, session.endpoint); !redirected {
+			// Sibling tabs borrow the host's own password, not a redirected account's.
+			session.typedPendingName, session.typedPendingValue = state.passwordName(session), value
+		}
 		if isCombinedOTPQuestion(session.questions) {
 			session.recordOTPSent()
 		}
@@ -411,6 +443,9 @@ func (session *Session) forgetTypedPassword() {
 }
 
 func (state *State) stageSecret(session *Session, name, value string) {
+	if isRedirectedAccountQuestion(session) {
+		return // never saved, and the host's own staged password stays
+	}
 	session.pendingSecretName, session.pendingSecretValue = "", ""
 	session.pendingCredentialHostID, session.pendingCredentialID = 0, ""
 	if state.secrets.canSave && state.secrets.save && value != "" {
@@ -420,6 +455,9 @@ func (state *State) stageSecret(session *Session, name, value string) {
 
 // stageCredentialBinding 暂存待绑定到主机的共享凭证，待服务器认证通过后正式生效。
 func (state *State) stageCredentialBinding(session *Session, hostID uint32, credID string) {
+	if isRedirectedAccountQuestion(session) {
+		return // nothing to bind, and the host's own staged password stays
+	}
 	session.pendingSecretName, session.pendingSecretValue = "", ""
 	session.pendingCredentialHostID, session.pendingCredentialID = 0, ""
 	if state.secrets.canSave && state.secrets.save && hostID != 0 && credID != "" {
@@ -720,6 +758,7 @@ func (state *State) paintSecuritySettings(page *settingsPage) {
 	page.groups(func() {
 		state.paintAppLockSettings(page)
 		state.paintSessionLogSettingsGroup(page)
+		state.paintVaultSSHAgentSettingsGroup(page)
 		vaultFile := state.secrets.vault
 		if vaultFile == nil {
 			return

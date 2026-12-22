@@ -209,7 +209,7 @@ func (state *State) requestAutofillFrames(canvas *gfx.Canvas) {
 	for index := range state.sessions {
 		session := &state.sessions[index]
 		t := session.term
-		if t == nil || t.shell == nil || t.ended {
+		if t == nil || t.shell == nil || t.ended || t.expectGuard {
 			continue
 		}
 		// Only request a frame when a saved password could be offered.

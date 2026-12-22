@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"motty/internal/desktop/rdp"
 )
 
 // errBadTarget means the typed text does not name something to connect to.
@@ -253,6 +255,10 @@ type connection struct {
 	// viaSSH is set by the rdp+ssh:// and vnc+ssh:// forms: the desktop is
 	// reached through an SSH connection, as the host form's switch does.
 	viaSSH bool
+	// alternateShell is the program an RDP link asks the server to start
+	// instead of its default desktop shell (the shell query parameter). It is
+	// one-time like the link's password and never written to a saved host.
+	alternateShell string
 	// explicitProtocol says the text named the protocol (ssh://, sftp://, the
 	// ssh command, telnet, or a desktop scheme). A target typed without one
 	// may name a saved host of another protocol at the same endpoint.
@@ -362,14 +368,32 @@ func looksLikeConnectionTarget(rawQuery string, parsed connection) bool {
 }
 
 // parseDesktopTarget reads the payload of a remote desktop link, whose scheme
-// named the protocol and whose port defaults to that protocol's own.
+// named the protocol and whose port defaults to that protocol's own. An RDP
+// link may carry ?shell=... (URL-encoded): the program the server starts
+// instead of its default desktop shell, which bastion hosts use to pass
+// one-time single sign-on credentials. Any other query parameter is refused.
 func parseDesktopTarget(payload string, protocol hostProtocol, viaSSH bool) (connection, error) {
-	parsed, password, err := parseTargetFields([]string{strings.TrimSuffix(payload, "/")}, true, Host{Protocol: protocol}.defaultPort())
+	address, query, hasQuery := strings.Cut(payload, "?")
+	parsed, password, err := parseTargetFields([]string{strings.TrimSuffix(address, "/")}, true, Host{Protocol: protocol}.defaultPort())
 	if err != nil {
 		return connection{}, err
 	}
-	return connection{
+	result := connection{
 		target: parsed, protocol: protocol, password: password,
 		viaSSH: viaSSH, explicitProtocol: true,
-	}, nil
+	}
+	if !hasQuery {
+		return result, nil
+	}
+	values, err := url.ParseQuery(query)
+	if err != nil {
+		return connection{}, errBadTarget
+	}
+	for key, value := range values {
+		if key != "shell" || protocol != protocolRDP || len(value) != 1 || value[0] == "" || !rdp.ValidAlternateShell(value[0]) {
+			return connection{}, errBadTarget
+		}
+		result.alternateShell = value[0]
+	}
+	return result, nil
 }

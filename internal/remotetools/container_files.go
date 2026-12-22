@@ -52,7 +52,7 @@ func validContainerProgram(program string) bool {
 	}
 	base := program[strings.LastIndex(program, "/")+1:]
 	switch base {
-	case "docker", "podman", "nerdctl":
+	case "docker", "podman", "nerdctl", "crictl":
 		return true
 	}
 	return false
@@ -61,18 +61,20 @@ func validContainerProgram(program string) bool {
 // ContainerExecCommand builds the host command that runs script under
 // /bin/sh inside containerID, without attaching host stdin. The script itself
 // is the only free-form part and is quoted as one argument, so the container ID
-// and context name can never become shell syntax.
-func ContainerExecCommand(program, dockerContext, containerID, script string) (string, error) {
-	return containerExecCommand(program, dockerContext, containerID, script, false)
+// and context name can never become shell syntax. A Kubernetes nerdctl runtime
+// carries its namespace flag so the command reaches the same containers the
+// list showed.
+func ContainerExecCommand(runtime Runtime, program, dockerContext, containerID, script string) (string, error) {
+	return containerExecCommand(runtime, program, dockerContext, containerID, script, false)
 }
 
 // ContainerExecCommandInput is ContainerExecCommand with the host stdin
 // attached to the container process, for streaming data in.
-func ContainerExecCommandInput(program, dockerContext, containerID, script string) (string, error) {
-	return containerExecCommand(program, dockerContext, containerID, script, true)
+func ContainerExecCommandInput(runtime Runtime, program, dockerContext, containerID, script string) (string, error) {
+	return containerExecCommand(runtime, program, dockerContext, containerID, script, true)
 }
 
-func containerExecCommand(program, dockerContext, containerID, script string, input bool) (string, error) {
+func containerExecCommand(runtime Runtime, program, dockerContext, containerID, script string, input bool) (string, error) {
 	if !ValidContainerFileID(containerID) {
 		return "", fmt.Errorf("remotetools: %q is not a container id", containerID)
 	}
@@ -90,6 +92,9 @@ func containerExecCommand(program, dockerContext, containerID, script string, in
 	if dockerContext != "" {
 		builder.WriteString(" --context ")
 		builder.WriteString(dockerContext)
+	}
+	if runtime == RuntimeContainerdK8s {
+		builder.WriteString(" --namespace k8s.io")
 	}
 	builder.WriteString(" exec")
 	if input {

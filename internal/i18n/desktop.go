@@ -37,6 +37,8 @@ type DesktopMessages struct {
 	AllMonitors               string
 	SharedFolder              string
 	SharedFolderPlaceholder   string
+	AlternateShell            string
+	AlternateShellPlaceholder string
 	StandardSecurity          string
 	StandardSecurityNote      string
 	StandardFallback          string
@@ -55,6 +57,7 @@ type DesktopMessages struct {
 	ColorDepthField           string
 	ColorDepthFmt             string
 	ColorDepthDefaultFmt      string
+	ColorDepthBitmapFmt       string
 	Resolution                string
 	ResolutionField           string
 	ResolutionAuto            string
@@ -62,6 +65,7 @@ type DesktopMessages struct {
 	ResolutionApply           string
 	ResolutionCustomField     string
 	ErrResolution             string
+	ErrAlternateShell         string
 	RemoteScaleField          string
 	RemoteScaleStandard       string
 	RemoteScaleDefaultFmt     string

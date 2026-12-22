@@ -2,10 +2,12 @@ package workbench
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"motty/internal/desktop/rdp"
 	"motty/internal/i18n"
 	"motty/internal/sshconn"
 
@@ -182,6 +184,42 @@ func TestAutomaticReconnectStopsForCredentialAndHostKeyErrors(t *testing.T) {
 	}
 }
 
+// An RDP session the server ended on purpose (a logoff, or another connection
+// taking the session, as when someone signs in at the computer) must not be
+// redialed automatically: the retry would take the session back from whoever
+// the server gave it to. A transport failure on the same connection still
+// reconnects.
+func TestAutomaticReconnectStopsForServerEndedRDPSession(t *testing.T) {
+	serverEnded := fmt.Errorf("%w: %w", sshconn.ErrDisconnected, fmt.Errorf("rdp: %w", rdp.ErrSessionEnded))
+	networkLost := fmt.Errorf("%w: %w", sshconn.ErrDisconnected, fmt.Errorf("rdp: %w", errors.New("read: connection reset by peer")))
+	for _, test := range []struct {
+		name    string
+		phase   sshconn.Phase
+		err     error
+		pending bool
+	}{
+		{name: "the server ended the session", phase: sshconn.PhaseClosed, err: serverEnded},
+		{name: "the server ended the dial", phase: sshconn.PhaseFailed, err: serverEnded},
+		{name: "the network dropped", phase: sshconn.PhaseClosed, err: networkLost, pending: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			state, _, connection, _ := reconnectingSession(t, reconnectForever)
+			connection.set(func(status *sshconn.Status) {
+				status.Phase = test.phase
+				status.Err = test.err
+			})
+			state.Wake()
+			session := &state.sessions[0]
+			if session.reconnectPending != test.pending {
+				t.Fatalf("reconnect pending = %v, want %v", session.reconnectPending, test.pending)
+			}
+			if !test.pending && session.reconnectAttempt != 0 {
+				t.Fatalf("reconnect attempt = %d, want none", session.reconnectAttempt)
+			}
+		})
+	}
+}
+
 func TestCancelCloseAndManualReconnectCancelScheduledAttempt(t *testing.T) {
 	t.Run("cancel button", func(t *testing.T) {
 		state, _, connection, _ := reconnectingSession(t, reconnectThree)
@@ -353,5 +391,17 @@ func TestCancelReconnectStopsTheScheduledWake(t *testing.T) {
 	state.cancelReconnect(&state.sessions[0])
 	if !stopped || state.sessions[0].reconnectStop != nil {
 		t.Fatalf("stopped=%v wake set=%v after cancelReconnect", stopped, state.sessions[0].reconnectStop != nil)
+	}
+}
+
+// A desktop session that a redirection ended on a refused or missing password
+// is not redialed: the next logon would be refused the same way.
+func TestARefusedRedirectionPartwayIsNotRedialed(t *testing.T) {
+	ended := fmt.Errorf("%w: %w", sshconn.ErrDisconnected, fmt.Errorf("%w: refused", rdp.ErrAuthFailed))
+	if !reconnectTerminalError(ended) {
+		t.Fatalf("%v is redialed", ended)
+	}
+	if dropped := fmt.Errorf("%w: reset", sshconn.ErrDisconnected); reconnectTerminalError(dropped) {
+		t.Fatalf("%v is not redialed", dropped)
 	}
 }

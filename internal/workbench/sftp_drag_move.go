@@ -23,10 +23,12 @@ const (
 	sftpMoveTargetRow
 	sftpMoveTargetTree
 	sftpMoveTargetCrumb
+	sftpMoveTargetParent
 )
 
 // sftpMoveTarget is a folder destination inside the same file browser: a
-// subfolder row in the list, a directory tree node, or an ancestor breadcrumb.
+// subfolder row in the list, its pinned ".." parent row, a directory tree
+// node, or an ancestor breadcrumb.
 type sftpMoveTarget struct {
 	kind sftpMoveTargetKind
 	dir  string
@@ -503,6 +505,12 @@ func (state *State) sftpPanelDraggedEntries(view *sftpView, source gfx.ID) []sft
 
 func (state *State) sftpPanelDragTargetDir(view *sftpView, target gfx.ID) (string, bool) {
 	folder := view.active()
+	if target == hitSFTPParentRow {
+		if parent := view.sidebarParentDirectory(); parent != "" {
+			return parent, true
+		}
+		return "", false
+	}
 	if index, ok := folder.listRow(target); ok {
 		if index >= 0 && index < len(folder.rows) {
 			entry := folder.rows[index].entry
@@ -610,6 +618,12 @@ func (state *State) paintSFTPPanelDrag(canvas *gfx.Canvas, s *sftpPanelScratch, 
 			canvas.Clip(body)
 			state.paintSFTPDropOverlayWithIcon(canvas, rect, state.messages.SFTPWindow.DropMoveHint, iconFolderOpen)
 			canvas.Unclip()
+		} else if target == hitSFTPParentRow {
+			if s.parentRow.Valid() {
+				if rect := s.parentRow.Rect(); rect.Width > 0 && rect.Height > 0 {
+					state.paintSFTPDropOverlayWithIcon(canvas, rect, state.messages.SFTPWindow.DropMoveHint, iconFolderOpen)
+				}
+			}
 		} else if target.Scope() == hitSFTPBreadcrumbList {
 			if idx := item(target); idx >= 0 && idx < len(folder.crumbs) {
 				targetPath := folder.crumbs[idx].path

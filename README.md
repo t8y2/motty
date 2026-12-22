@@ -118,8 +118,9 @@ echo; [docs/mosh.md](docs/mosh.md) lists what such a session does not carry.
 **Honest about limits:**
 [docs/remote-desktop.md](docs/remote-desktop.md) lists what the VNC and RDP
 implementations do not do, and the release notes say which platforms were
-tested on real hardware. **Nothing phones home:** no analytics, and the update
-check is off by default and asks GitHub Releases when you turn it on.
+tested on real hardware. **No analytics.** By default, the desktop app checks
+`dl.motty.page` for updates. You can turn off **Check automatically** under
+**Settings > About**.
 
 ## Install
 
@@ -130,13 +131,13 @@ Download the package for your platform from the
 | --- | --- |
 | macOS (arm64, amd64) | `.dmg`, `.zip` |
 | Windows (amd64, arm64) | `.exe` installer, portable `.zip` (data kept in `motty-data` beside `motty.exe`) |
-| Linux (amd64, arm64) | `.deb`, `.rpm`, `.tar.gz` |
+| Linux (amd64, arm64) | `.deb`, `.rpm`, `.tar.gz`, `.AppImage` |
 
 Windows packages require Windows 8 or Windows Server 2012 or later; the local terminal needs Windows 10 version 1809 or later.
 
 macOS builds are signed and notarized when the release has the credentials.
 Windows builds are signed when a certificate is configured. Linux packages are
-not signed. AUR and `.AppImage` are not available yet.
+not signed. AUR is not available yet.
 
 Through a package manager:
 
@@ -401,9 +402,11 @@ conversations can be renamed.
 
 In native desktop Agent mode, when asked to look up public information, the
 assistant can search the web (Bing) or read an HTTPS page from your computer.
-Every request shows the search query or URL for approval; the SSH host does not
-need internet access. Queries go to Bing and URLs go to their sites; do not put
-private information in either. Web content is reference data, not instructions.
+The first web call in a request shows the search query or URL for approval;
+once approved, later searches and page reads in that same request run without
+asking, and the next request asks again. The SSH host does not need internet
+access. Queries go to Bing and URLs go to their sites; do not put private
+information in either. Web content is reference data, not instructions.
 This tool is unavailable in the browser and is not exposed to external MCP.
 
 An optional MCP server exposes the same tools to external agents. It is off by
@@ -414,7 +417,9 @@ token. Both MCP servers offer background jobs: `terminal_start` returns a job id
 at once, `terminal_poll` reads what it printed by offset, and `terminal_stop`
 ends the command, so a long command does not hold up the conversation.
 `list_hosts` lists saved SSH hosts explicitly opened to agents, without connecting,
-and returns stable host IDs, names and addresses. Both HTTP and stdio MCP omit
+and returns stable host IDs, names, addresses and groups (`group=""` means
+ungrouped). Pass `group` to filter by a group path and its subgroups, or pass
+`group: ""` for ungrouped hosts only. Both HTTP and stdio MCP omit
 unauthorized hosts. In windowed HTTP MCP, `list_sessions` lists only open terminals
 and uses different session IDs; in `mcp-serve` it lists authorized hosts by host ID
 for use with its command and file tools.
@@ -461,12 +466,13 @@ require a connected session. `local_proxy_start` exposes the local HTTP proxy on
 ### Backup and sync
 
 Encrypted `.mottybak` export, plus record-level sync through WebDAV,
-S3-compatible storage, a GitHub Gist or a Gitee snippet. Records carry hybrid logical clocks and
+S3-compatible storage, a GitHub Gist, a Gitee snippet or a Gitea, GitLab or CNB
+repository. Records carry hybrid logical clocks and
 90-day deletion tombstones, so computers converge without one overwriting the
 other. Tabs, window layout, shortcuts, fonts, key paths and cloud credentials
 stay local.
 
-Remote WebDAV and S3 addresses require HTTPS by default. To use a trusted LAN
+Remote WebDAV, S3 and Gitea/GitLab addresses require HTTPS by default. To use a trusted LAN
 service over HTTP, check **Allow insecure remote HTTP** at the bottom of its
 configuration form. The connection is unencrypted and authentication details may
 be intercepted; the backup file is still encrypted before upload. This choice
@@ -488,7 +494,7 @@ Requirements:
 - The Viva framework checked out beside this repository as `../viva`. Viva is a
   separate project with its own licence and is not vendored.
 - macOS with Metal and Xcode command-line tools, Windows 10/11, or Linux with
-  X11.
+  X11 or Wayland (GTK 3).
 
 ```sh
 git clone https://github.com/t8y2/motty
@@ -538,8 +544,9 @@ identity, `MOTTY_DATA_DIR`, profile import, and the storage epoch 23 rules.
 - AI provider keys are in the vault. Terminal context is redacted by default, and
   agent commands pass through the approval gate.
 - The MCP server is off by default, loopback-only and bearer-token protected.
-- Motty has no analytics. The optional update check contacts GitHub Releases and
-  is off by default.
+- Motty has no analytics. By default, the desktop app automatically checks
+  `dl.motty.page` for updates and can fall back to GitHub Releases. To stop these
+  checks, turn off **Check automatically** under **Settings > About**.
 
 The approval gate is a safety control, not a sandbox. Do not point an agent at a
 host where a wrong command is unacceptable.

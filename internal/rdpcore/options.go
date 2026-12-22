@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"time"
+	"unicode/utf16"
 
 	"motty/internal/rdpcore/protocol/egfx"
 )
@@ -97,6 +98,24 @@ type Options struct {
 	Username string // Login username
 	Password string // Login password
 	Domain   string // Windows domain (optional)
+
+	// AskRedirectPassword is called when the server redirects the connection
+	// to an account other than Username and Domain and sends no password for
+	// it (Motty addition): the user's own password is never offered to another
+	// account, and asking beats a logon bound to fail with an empty one. It is
+	// called before the password's first use (under TLS and NLA after the
+	// target's certificate was checked; Standard RDP Security has none to
+	// check), at most once per account for the life of the
+	// Client: reconnections reuse the answer. An error ends the attempt, and
+	// later ones to that account, as a refused logon. Nil sends no password,
+	// as upstream did.
+	AskRedirectPassword func(domain, username string) (string, error)
+
+	// AlternateShell is the program the server starts instead of its default
+	// desktop shell. Bastion hosts that carry one-time single sign-on
+	// credentials in this field (ActiveX StartProgram, FreeRDP /shell) need it.
+	// Empty asks for the normal desktop. Motty: upstream never sent it.
+	AlternateShell string
 
 	// Display
 	Width              uint16 // Desktop width in pixels
@@ -253,7 +272,29 @@ func (o *Options) Validate() error {
 	if o.Logger == nil {
 		o.Logger = slog.New(slog.DiscardHandler)
 	}
+	if !ValidAlternateShell(o.AlternateShell) {
+		return ErrInvalidAlternateShell
+	}
 	return nil
+}
+
+// MaxAlternateShellBytes is the largest alternate shell the Client Info PDU
+// can carry: cbAlternateShell is a uint16 byte count and the terminator takes
+// two of those bytes.
+const MaxAlternateShellBytes = 0xfffe
+
+// ValidAlternateShell reports whether s fits the Client Info PDU alternate
+// shell field. It must be one line and at most MaxAlternateShellBytes in UTF-16.
+func ValidAlternateShell(s string) bool {
+	if s == "" {
+		return true
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] == 0 || s[i] == '\r' || s[i] == '\n' {
+			return false
+		}
+	}
+	return len(utf16.Encode([]rune(s)))*2 <= MaxAlternateShellBytes
 }
 
 // DriveRedirect configures a local directory to be shared as a network drive.

@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -49,7 +50,7 @@ type sftpPanelScratch struct {
 	bounds gfx.Rect
 
 	// headerTools is where orderToolbarTools builds the header's actions.
-	headerTools   [12]barTool
+	headerTools   [13]barTool
 	overflowTools []barTool
 	// overflow is the storage overflowTools reads. It is a copy because the eye
 	// appended to the visible roster would otherwise overwrite the first action
@@ -60,8 +61,12 @@ type sftpPanelScratch struct {
 	buttonCount       int
 	headerButtonCount int
 
-	header, crumbs, listHeader, listSlot, moreButton ui.Box
-	containerAnchor                                  ui.Box
+	header, crumbs, listHeader, listSlot, moreButton, uploadButton ui.Box
+	placesAnchor                                                   ui.Box
+	containerAnchor                                                ui.Box
+	// parentRow is the pinned ".." row above the list, kept so a drop on it
+	// paints its highlight where the row was laid out.
+	parentRow ui.Box
 	// listRows is where the rows show: the List's room without the gutters it
 	// keeps clear, so a press in a gutter maps to the row on its line.
 	listRows gfx.Rect
@@ -118,7 +123,9 @@ func (state *State) paintSFTPPanelDetails(canvas *gfx.Canvas) {
 	state.paintSFTPList(canvas, s, session, view)
 	state.paintSFTPPanelColumnDividers(canvas)
 	state.paintSFTPPanelColumnReorder(canvas)
-	view.places.anchors[sideIndex(local)] = s.crumbs.Rect()
+	if s.placesAnchor.Valid() {
+		view.places.triggers[sideIndex(local)] = s.placesAnchor.Rect()
+	}
 	state.paintSFTPPanelDrag(canvas, s, view)
 }
 
@@ -209,6 +216,14 @@ func (state *State) declareSFTPPanel() {
 		addHeader(hitSFTPLocateTerminal, iconTerminal, messages.Tools.FilesLocateTerminal, !state.canLocateSFTPTerminal(view))
 	}
 	headerTools = state.orderToolbarTools(toolbarSFTP, headerTools, false)
+	if !local && state.canTransferArchive(session, view) {
+		for i, tool := range headerTools {
+			if tool.id == hitSFTPUpload {
+				headerTools = slices.Insert(headerTools, i+1, barTool{id: hitSFTPUploadMenu, icon: iconChevronDown, hint: messages.SFTPUploadOptions, disabled: view.busy, style: iconButtonQuiet})
+				break
+			}
+		}
+	}
 	// Reserve More and the gaps on either side of the flexible spacer before
 	// fitting actions. The hidden-files toggle keeps its slot too: a toggle
 	// stays where it was pressed, and its highlight is the state.
@@ -247,9 +262,11 @@ func (state *State) declareSFTPPanel() {
 	}
 
 	// icon declares an icon button where it goes; it is painted after Draw.
-	icon := func(side float32, id gfx.ID, glyph uint8, hint string, disabled bool, style iconButtonStyle) {
-		s.buttons[s.buttonCount] = sftpIconButton{box: state.declareIconButton(id, glyph, hint, disabled, style).Size(side, side), id: id}
+	icon := func(side float32, id gfx.ID, glyph uint8, hint string, disabled bool, style iconButtonStyle) ui.Box {
+		box := state.declareIconButton(id, glyph, hint, disabled, style).Size(side, side)
+		s.buttons[s.buttonCount] = sftpIconButton{box: box, id: id}
 		s.buttonCount++
+		return box
 	}
 	// A header button stays the target of a secondary press while disabled, so its
 	// visibility menu still opens; the other icons keep ordinary disabled hits.
@@ -307,8 +324,11 @@ func (state *State) declareSFTPPanel() {
 			headerIcon(hitSFTPHeaderMore, iconEllipsis, messages.Tools.FilesMore, false, iconButtonQuiet)
 		})
 		s.headerButtonCount = s.buttonCount
-		s.moreButton = ui.Box{}
+		s.moreButton, s.uploadButton, s.placesAnchor = ui.Box{}, ui.Box{}, ui.Box{}
 		for index := range s.buttons[:s.buttonCount] {
+			if s.buttons[index].id == hitSFTPUploadMenu {
+				s.uploadButton = s.buttons[index].box
+			}
 			if s.buttons[index].id == hitSFTPHeaderMore {
 				s.moreButton = s.buttons[index].box
 				break
@@ -342,7 +362,7 @@ func (state *State) declareSFTPPanel() {
 				listID, starID, hint = hitSFTPLocalPlaces, hitSFTPLocalStar, messages.SFTPWindow.LocalPlaces
 			}
 			ui.Row().Gap(2).Shrink(0).Children(func() {
-				icon(sftpButton, listID, iconChevronDown, hint, false, iconButtonQuiet)
+				s.placesAnchor = icon(sftpButton, listID, iconChevronDown, hint, false, iconButtonQuiet)
 				icon(sftpButton, starID, starIcon, starHint, folder.path == "" || !local && (view.busy || !places.connected() || session.host.CatalogID == ""), iconButtonQuiet)
 			})
 		})
@@ -424,11 +444,16 @@ func (state *State) declareSFTPPanel() {
 			})
 		}
 		s.listTopPad = sftpMarqueeGutter
+		s.parentRow = ui.Box{}
 		if view.sidebarParentDirectory() != "" {
 			// Keep the same inset below the header; put it above the pinned
 			// row rather than between that row and the first file.
 			ui.Slot().Height(s.listTopPad).Shrink(0)
-			state.declareSFTPParentRow(viewportRowWidth, view.busy && !local, selectedCount == 0)
+			var drag *sftpPanelDrag
+			if state.sftpPanelCanDrag(view, folder) {
+				drag = state.ensureSFTPPanelDrag(view)
+			}
+			s.parentRow = state.declareSFTPParentRow(viewportRowWidth, view.busy && !local, selectedCount == 0, drag)
 			s.listTopPad = 0
 		}
 		folder.prepareSFTPList()
@@ -593,18 +618,32 @@ func (state *State) declareSFTPPanel() {
 		// the rectangle the control is laid out at, not the one the declaration
 		// can read before layout. A rect captured here is empty on the paint
 		// that opens the menu, which put the menu at the panel's corner.
-		if !state.sftpHeaderMenuAvailable(view) || !s.moreButton.Valid() {
+		anchor := s.moreButton
+		if folder.uploadMenu {
+			anchor = s.uploadButton
+		}
+		if !state.sftpHeaderMenuAvailable(view) || !anchor.Valid() {
 			folder.headerMenuOpen = false
 		} else {
-			rows := state.panelHeaderMenuRows(folder, view)
-			state.declareMenuOn(&folder.headerMenuOpen, s.moreButton, &rows, func(id gfx.ID) {
+			var rows menuRows
+			if folder.uploadMenu {
+				rows = state.uploadMenuRows(view)
+			} else {
+				rows = state.panelHeaderMenuRows(folder, view)
+			}
+			state.declareMenuOn(&folder.headerMenuOpen, anchor, &rows, func(id gfx.ID) {
 				state.clickSFTPPanelHeaderAction(session, view, id)
 			})
 		}
 	}
 	if view.bookmarksOpen {
-		places := sftpPlaceBrowser{owner: state, session: session, view: view}
-		places.declareDirectoryPlaces(s.crumbs, ui.Start, sftpPlacesMenuWidth)
+		if !s.placesAnchor.Valid() {
+			view.bookmarksOpen = false
+		} else {
+			places := sftpPlaceBrowser{owner: state, session: session, view: view}
+			most := placesMenuWidth(s.bounds.Width, view.places.triggers[sideIndex(local)].Right())
+			places.declareDirectoryPlaces(s.placesAnchor, ui.End, most)
+		}
 	}
 	state.declarePanelContainerMenu()
 }
@@ -806,8 +845,9 @@ func (state *State) declareSFTPColumnHeader(folder *sftpFolder, column int, labe
 }
 
 // declareSFTPParentRow keeps navigation at the top without putting ".." into
-// the sorted, selectable file list or treating it as a transfer target.
-func (state *State) declareSFTPParentRow(width float32, disabled, noSelection bool) {
+// the sorted, selectable file list or letting system files transfer into it.
+// A row drag from the same list still moves onto it, as onto any folder row.
+func (state *State) declareSFTPParentRow(width float32, disabled, noSelection bool, drag *sftpPanelDrag) ui.Box {
 	pal := state.pal
 	label := state.messages.SFTPUp
 	canvas := ui.Canvas()
@@ -815,6 +855,9 @@ func (state *State) declareSFTPParentRow(width float32, disabled, noSelection bo
 	focusVisible := !disabled && canvas.FocusVisible() == hitSFTPParentRow
 	row := ui.Row().Width(width).Height(sftpRowHeight).Shrink(0).Items(ui.Center).
 		HitWith(hitSFTPParentRow, label, gfx.HitOptions{Role: gfx.RoleButton, Hint: label, Disabled: disabled, Selected: selected})
+	if drag != nil {
+		row = row.DropTarget(&drag.state, drag.accept, drag.drop)
+	}
 	ink := pal.text
 	var background gfx.Color
 	switch {
@@ -832,6 +875,7 @@ func (state *State) declareSFTPParentRow(width float32, disabled, noSelection bo
 			ui.Text("..").FontSize(metrics.FontSizeM).Color(ink)
 		})
 	})
+	return row
 }
 
 // declareSFTPListRow declares one entry as a List row: its type icon, its name,
@@ -1760,6 +1804,11 @@ func (state *State) panelHeaderMenuRows(folder *sftpFolder, view *sftpView) menu
 	// Follow has a permanent entry below; the overflow row would repeat it.
 	overflowed := false
 	for _, tool := range state.chrome.sftpPanel.overflowTools {
+		if tool.id == hitSFTPUploadMenu {
+			state.addCompressedUploads(&rows, tool.disabled)
+			overflowed = true
+			continue
+		}
 		if tool.id == hitSFTPFollowToggle {
 			continue
 		}

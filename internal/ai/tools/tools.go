@@ -71,7 +71,7 @@ type RequestAgentModeArgs struct {
 func RequestAgentModeSpec() Spec {
 	return Spec{
 		Name:        NameRequestAgentMode,
-		Description: "Ask mode only. Call this when the user asks you to run, change, inspect a session, or otherwise use a tool that Ask mode withholds. It runs nothing; the application asks the user to switch to Agent mode and retry. Do not use it for an ordinary question that can be answered from the attached terminal text or with note_query when that tool is offered.",
+		Description: "Ask mode only. Call this when the user asks you to run, change, inspect a session, change saved connections, or otherwise use a tool that Ask mode withholds. It runs nothing; the application asks the user to switch to Agent mode and retry. Do not use it for an ordinary question that can be answered from the attached terminal text or with note_query when that tool is offered.",
 		Schema: json.RawMessage(`{"type":"object","properties":{` +
 			`"reason":{"type":"string","maxLength":512,"description":"One short sentence saying what needs to run or why tools are needed."},` +
 			`"command":{"type":"string","maxLength":8192,"description":"Optional command you would run if switched."}` +
@@ -143,6 +143,7 @@ const (
 // Limits and defaults.
 const (
 	MaxSessionLen         = 256
+	MaxHostGroupLen       = 1024
 	MaxPathLen            = 4096
 	MaxCommandBytes       = 8192
 	MaxBatchSessions      = 8
@@ -170,9 +171,11 @@ var terminalSpecs = []Spec{
 	},
 	{
 		Name:        NameListHosts,
-		Description: "List saved SSH hosts explicitly opened to agents, including hosts without an open session. Returns stable host ids, names and addresses without connecting. A host id is not an open terminal session id.",
-		Schema:      json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`),
-		Kind:        Read,
+		Description: "List saved SSH hosts explicitly opened to agents, including hosts without an open session. Returns stable host ids, names, addresses and catalog groups without connecting (group=\"\" means ungrouped/root). Pass group to filter by a group path and its subgroups, pass group \"\" for ungrouped hosts only, or omit group for all authorized hosts. A host id is not an open terminal session id.",
+		Schema: json.RawMessage(`{"type":"object","properties":{` +
+			`"group":{"type":"string","maxLength":1024,"description":"Optional catalog group path filter (e.g. \"prod\" or \"prod/web\"). Matches the group and its subgroups. Pass \"\" for ungrouped hosts only; omit to list all authorized hosts."}` +
+			`},"additionalProperties":false}`),
+		Kind: Read,
 	},
 	{
 		Name:        NameTerminalRead,
@@ -449,6 +452,11 @@ func Lookup(name string) (Spec, bool) {
 			return spec, true
 		}
 	}
+	for _, spec := range settingsSpecs {
+		if spec.Name == name {
+			return spec, true
+		}
+	}
 	for _, spec := range noteSpecs {
 		if spec.Name == name {
 			return spec, true
@@ -495,7 +503,9 @@ func Lookup(name string) (Spec, bool) {
 
 type ListSessionsArgs struct{}
 
-type ListHostsArgs struct{}
+type ListHostsArgs struct {
+	Group *string `json:"group,omitempty"`
+}
 
 type TerminalReadArgs struct {
 	Session string `json:"session,omitempty"`
@@ -650,7 +660,40 @@ func DecodeListSessions(raw []byte) (ListSessionsArgs, error) {
 
 func DecodeListHosts(raw []byte) (ListHostsArgs, error) {
 	var args ListHostsArgs
-	return args, decode(raw, &args)
+	if err := decode(raw, &args); err != nil {
+		return args, err
+	}
+	if args.Group != nil {
+		if len(*args.Group) > MaxHostGroupLen {
+			return args, fmt.Errorf("group is longer than %d bytes", MaxHostGroupLen)
+		}
+		if err := text("group", *args.Group, false); err != nil {
+			return args, err
+		}
+		if *args.Group != "" {
+			normalized := normalizeHostGroup(*args.Group)
+			if normalized == "" {
+				return args, errors.New("group must be empty for ungrouped hosts or a valid group path")
+			}
+			args.Group = &normalized
+		}
+	}
+	return args, nil
+}
+
+// normalizeHostGroup trims whitespace around "/" segments and drops empty
+// segments so paths like " prod / web " match "prod/web".
+func normalizeHostGroup(group string) string {
+	if !strings.Contains(group, "/") {
+		return strings.TrimSpace(group)
+	}
+	var segments []string
+	for _, segment := range strings.Split(group, "/") {
+		if segment = strings.TrimSpace(segment); segment != "" {
+			segments = append(segments, segment)
+		}
+	}
+	return strings.Join(segments, "/")
 }
 
 func DecodeTerminalRead(raw []byte) (TerminalReadArgs, error) {

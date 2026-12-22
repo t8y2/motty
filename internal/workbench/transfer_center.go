@@ -302,6 +302,7 @@ func transferRetryPolicy(snapshot sftpclient.TransferSnapshot) sftpclient.Existi
 func transferCanReveal(snapshot sftpclient.TransferSnapshot) bool {
 	return snapshot.Operation == sftpclient.OperationDownload &&
 		snapshot.State == sftpclient.TransferCompleted &&
+		snapshot.Skipped.Files == 0 &&
 		snapshot.Destination != ""
 }
 
@@ -379,6 +380,15 @@ func (state *State) transferCenterAvailable() bool {
 // Once it owns transfer history, a browser's worker belongs to the transfer
 // center until the connection closes. Hiding it must preserve retries as well
 // as running copies. A browser that never transferred can release its subsystem.
+//
+// A panel on its own connection keeps that connection while the session's
+// connection lives: hiding the panel is not a reason to authenticate again,
+// and a server that asks for a one-time or dynamic password at login would
+// ask on every reopen. Its worker stays open with it too: a server that
+// refused the panel a channel on the session's transport commonly binds a
+// connection to the one session it serves, so closing the subsystem and
+// opening another would be refused. The connection closes with the session
+// (closeSFTP) or when the panel is released for good.
 func (state *State) releaseIdleSFTP(session *Session) {
 	if session == nil || session.files == nil {
 		return
@@ -395,17 +405,25 @@ func (state *State) releaseIdleSFTP(session *Session) {
 	if len(view.outgoingCopies) > 0 {
 		return
 	}
+	if view.ownConnection() && !view.sudo {
+		return
+	}
 	state.closeSFTP(session)
 	state.releaseKeptConnection(session)
+}
+
+// panelBusy reports whether the panel has work under way that a hide or a page
+// switch must let finish before its worker can be suspended.
+func (view *sftpView) panelBusy() bool {
+	return view.busy || view.localBusy || view.extracting || len(view.prefetching) > 0 || view.deletingRemote()
 }
 
 // suspendIdleSFTP releases an idle panel's connections without dropping the
 // view. A page switch only hides the panel: the workspace keeps it open, and
 // coming back should redraw the folders it has listed, not list them again.
-// A view with anything under way keeps its connections until it is idle, and
-// a panel that talks on its own connection or through sudo cannot have its
-// worker reattached over the terminal transport, so those keep the full
-// release.
+// A view with anything under way keeps its connections until it is idle. A
+// panel that talks through sudo, or one still connecting on its own
+// connection, is released instead: its worker cannot be reattached as it was.
 func (state *State) suspendIdleSFTP(session *Session) {
 	if session == nil || session.files == nil {
 		return
@@ -425,13 +443,29 @@ func (state *State) suspendIdleSFTP(session *Session) {
 	if len(view.outgoingCopies) > 0 {
 		return
 	}
-	if view.busy || view.localBusy || view.extracting || len(view.prefetching) > 0 || view.deletingRemote() {
+	if view.panelBusy() {
 		return
 	}
-	if view.dedicated != nil || view.sudo {
+	if view.sudo || (view.dedicated != nil && !view.dedicated.ready) {
 		state.releaseIdleSFTP(session)
 		return
 	}
+	if view.ownConnection() {
+		// Same as hiding it (see releaseIdleSFTP): the panel's worker and
+		// its connection stay while the workspace is away.
+		return
+	}
+	state.suspendSFTPWorker(session)
+}
+
+// suspendSFTPWorker stops an idle panel's worker and keeps its view, so the
+// next open reattaches to the connection it already has and shows the folders
+// it listed.
+func (state *State) suspendSFTPWorker(session *Session) {
+	if session == nil || session.files == nil {
+		return
+	}
+	view := session.files
 	if view.worker != nil {
 		view.worker.Interrupt()
 		view.worker.Close()
@@ -452,6 +486,17 @@ func (state *State) syncQueuedTransfers(view *sftpView, items map[transferKey]do
 	}
 	changed := false
 	for _, snapshot := range view.transfers {
+		if snapshot.ArchiveStage != 0 {
+			snapshot.Error = state.sftpErrorText(snapshot.Error)
+		}
+		if snapshot.Operation == sftpclient.OperationDownload {
+			switch snapshot.Error {
+			case sftpclient.ErrDownloadDirectory.Error():
+				snapshot.Error = state.messages.SFTPErrDownloadDirectory
+			case sftpclient.ErrDownloadSymlink.Error():
+				snapshot.Error = state.messages.SFTPErrDownloadSymlink
+			}
+		}
 		key := transferKey{view, snapshot.ID}
 		index, exists := center.byTask[key]
 		if !exists {
@@ -563,9 +608,21 @@ func (state *State) resumeInterruptedTransfers(view *sftpView) {
 		var queued bool
 		switch snapshot.Operation {
 		case sftpclient.OperationUpload:
-			id, queued = view.worker.ContinueUpload(snapshot)
+			if snapshot.ArchiveStage != 0 {
+				if session, ok := state.sftpSession(view); ok {
+					id, queued = view.worker.ContinueCompressedUpload(snapshot, state.archiveTransferCommand(session, view))
+				}
+			} else {
+				id, queued = view.worker.ContinueUpload(snapshot)
+			}
 		case sftpclient.OperationDownload:
-			id, queued = view.worker.QueueDownload(snapshot.Source, snapshot.Destination, snapshot.Recursive, sftpclient.ExistingResume)
+			if snapshot.ArchiveStage != 0 {
+				if session, ok := state.sftpSession(view); ok {
+					id, queued = view.worker.ContinueCompressedDownload(snapshot, state.archiveTransferCommand(session, view))
+				}
+			} else {
+				id, queued = view.worker.ContinueDownload(snapshot)
+			}
 		default:
 			continue
 		}
@@ -803,6 +860,18 @@ func (state *State) describeTransfer(entry *transferEntry) {
 	if snapshot.State == sftpclient.TransferRunning && snapshot.BytesTotal > 0 && snapshot.BytesDone >= snapshot.BytesTotal {
 		entry.status = m.Finalizing
 	}
+	if snapshot.State == sftpclient.TransferRunning {
+		switch snapshot.ArchiveStage {
+		case sftpclient.ArchivePacking:
+			entry.status = state.messages.SFTPPacking
+		case sftpclient.ArchiveDownloading:
+			entry.status = state.messages.SFTPDownloading
+		case sftpclient.ArchiveUploading:
+			entry.status = state.messages.SFTPUploading
+		case sftpclient.ArchiveExtracting:
+			entry.status = state.messages.SFTPExtracting
+		}
+	}
 	unknownDirectFolderSize := snapshot.Operation == sftpclient.OperationDirectCopy &&
 		snapshot.Recursive && snapshot.BytesTotal == 0 && snapshot.BytesDone == 0
 	total := "—"
@@ -863,7 +932,14 @@ func (state *State) describeTransfer(entry *transferEntry) {
 	case snapshot.State == sftpclient.TransferCompleted && entry.elapsed != "—":
 		entry.outcome += " · " + fmt.Sprintf(m.DurationFmt, entry.elapsed)
 	case entry.conflict:
-		entry.outcome += " · " + m.Conflict
+		reason := m.Conflict
+		switch snapshot.Conflict {
+		case sftpclient.DestinationChanged:
+			reason = m.DestinationChanged
+		case sftpclient.DestinationRemoved:
+			reason = m.DestinationRemoved
+		}
+		entry.outcome += " · " + reason
 	case snapshot.State == sftpclient.TransferFailed && snapshot.Error != "":
 		entry.outcome += " · " + snapshot.Error
 	}

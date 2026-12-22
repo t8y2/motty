@@ -134,6 +134,7 @@ content_type() {
 	*.tar.gz) echo application/gzip ;;
 	*.deb) echo application/vnd.debian.binary-package ;;
 	*.rpm) echo application/x-rpm ;;
+	*.AppImage) echo application/x-executable ;;
 	*.exe) echo application/vnd.microsoft.portable-executable ;;
 	*.json) echo application/json ;;
 	*) echo 'text/plain; charset=utf-8' ;;
@@ -143,6 +144,7 @@ content_type() {
 # motty-0.1.2-darwin-arm64.dmg -> motty-darwin-arm64.dmg
 # motty_0.1.2_amd64.deb        -> motty_amd64.deb
 # motty-0.1.2-1.x86_64.rpm     -> motty-x86_64.rpm
+# motty-0.1.2-linux-amd64.AppImage -> motty-linux-amd64.AppImage
 stable_name() {
 	printf '%s' "$1" | sed -E \
 		"s/^motty-${version_re}-[^.]+\\.([^.]+)\\.rpm$/motty-\\1.rpm/; s/-${version_re}-/-/; s/_${version_re}_/_/"

@@ -191,12 +191,12 @@ func (state *State) registerToolbarDockTool(canvas *gfx.Canvas, tool barTool, zo
 
 // Both ends share the titlebar budget and one overflow menu. Give any slots
 // unused by the shorter group to the longer one.
-func (state *State) prepareToolbarDockTop() {
+func (state *State) prepareToolbarDockTop(canvas *gfx.Canvas) {
 	dock := &state.toolbarDock
 	left, right := &dock.topLeft, &dock.topRight
 	left.tools = state.toolbarDockTools(toolbarDockTopLeft, &left.buffer)
 	right.tools = state.toolbarDockTools(toolbarDockTop, &right.buffer)
-	limit := state.toolbarTopLimit()
+	limit := state.toolbarTopLimit(canvas)
 	dock.topOverflow = len(left.tools)+len(right.tools) > limit
 	if dock.topOverflow {
 		limit--
@@ -213,10 +213,10 @@ func (state *State) prepareToolbarDockTop() {
 func (state *State) declareToolbarDockTop(probe bool, zone toolbarDockZone) {
 	dock := &state.toolbarDock
 	group := &dock.topRight
-	marginLeft, marginRight := float32(10), float32(0)
+	marginLeft, marginRight := toolbarDockTopOuterMargin, float32(0)
 	if zone == toolbarDockTopLeft {
 		group = &dock.topLeft
-		marginLeft, marginRight = 0, 10
+		marginLeft, marginRight = 0, toolbarDockTopOuterMargin
 	}
 	tools := group.tools[:group.visible]
 	overflow := zone == toolbarDockTop && dock.topOverflow
@@ -339,14 +339,40 @@ func (state *State) paintToolbarDockTop(canvas *gfx.Canvas, group *toolbarDockTo
 	}
 }
 
+// toolbarLayout measures the current docks, optionally with one pane showing
+// its destination desktop. The connection page may still have a terminal
+// for its log. The picture replaces that terminal, not those in other panes.
+type toolbarLayout struct {
+	*State
+	desktop    *Session
+	chromeless bool
+}
+
+func (layout toolbarLayout) desktopHasNotesToggle() bool {
+	hasBar := layout.desktopInfoBarSession() != nil
+	if layout.desktop != nil && layout.activeSessionID == layout.desktop.ID {
+		hasBar = !layout.chromeless
+	}
+	if !hasBar {
+		return false
+	}
+	rail, _ := layout.railSession()
+	return rail == nil
+}
+
 // Reserve each physical side independently. Background terminals keep their
 // eventual tool widths; ordinary pages only reserve globally available actions.
 func (state *State) toolbarDockSideReserveFor(left, includeTerminal bool) float32 {
-	_, hasTerminal := state.terminalToolbarSession()
-	if !hasTerminal && state.noteSidebarVisible() && !state.desktopOwnsNotesToggle(state.desktopInfoBarSession()) && (state.terminalToolbarPosition == terminalToolbarLeft) == left {
+	return toolbarLayout{State: state}.sideReserve(left, includeTerminal)
+}
+
+func (layout toolbarLayout) sideReserve(left, includeTerminal bool) float32 {
+	state := layout.State
+	terminal, _ := state.terminalToolbarSession()
+	if (terminal == nil || terminal == layout.desktop) && state.noteSidebarVisible() && !layout.desktopHasNotesToggle() && (state.terminalToolbarPosition == terminalToolbarLeft) == left {
 		return state.terminalToolbarMetrics().railExtent
 	}
-	if includeTerminal && state.toolbarRailReservedOnSide(left) {
+	if includeTerminal && layout.toolbarRailReservedOnSide(left) {
 		return state.terminalToolbarMetrics().railExtent
 	}
 	if state.toolbars.dock == nil {
@@ -361,7 +387,7 @@ func (state *State) toolbarDockSideReserveFor(left, includeTerminal bool) float3
 			continue
 		}
 		spec, ok := toolbarSpecFor(entry.Group, entry.Key)
-		if ok && state.toolbarVisible(entry.Group, spec.id) {
+		if ok && state.toolbarVisible(entry.Group, spec.id) && windowDockToolAvailable(spec.id, includeTerminal) {
 			return state.terminalToolbarMetrics().railExtent
 		}
 	}
@@ -374,9 +400,10 @@ func (state *State) toolbarDockSideReserveFor(left, includeTerminal bool) float3
 // must not take the rail's width away, and resize both PTYs, when focus moves.
 // The active terminal answers first; otherwise any live terminal of the
 // workspace stands for it.
-func (state *State) toolbarRailReservedOnSide(left bool) bool {
+func (layout toolbarLayout) toolbarRailReservedOnSide(left bool) bool {
+	state := layout.State
 	active, activeLive := state.terminalToolbarSession()
-	if activeLive && state.terminalToolbarShowsOnSide(active, left) {
+	if activeLive && active != layout.desktop && state.terminalToolbarShowsOnSide(active, left) {
 		return true
 	}
 	workspaceID := state.deck.ActiveWorkspace()
@@ -385,7 +412,7 @@ func (state *State) toolbarRailReservedOnSide(left bool) bool {
 	}
 	for index := range state.sessions {
 		session := &state.sessions[index]
-		if session.ID == state.activeSessionID || session.term == nil || session.restored || session.desk != nil {
+		if session == layout.desktop || session.ID == state.activeSessionID || session.term == nil || session.restored || session.desk != nil {
 			continue
 		}
 		workspace, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
@@ -403,31 +430,34 @@ func (state *State) toolbarRailReservedOnSide(left bool) bool {
 // than vanishing with the rail's room. Another section owns its chrome and gets
 // no rail.
 func (state *State) toolbarRailSession() (session *Session, active bool) {
+	return toolbarLayout{State: state}.railSession()
+}
+
+func (layout toolbarLayout) railSession() (session *Session, active bool) {
+	state := layout.State
 	if state.activeSection != sectionTerminal {
 		return nil, false
 	}
-	if rail, ok := state.terminalSideRailSession(); ok {
-		return rail, true
-	}
-	if own, ok := state.terminalToolbarSession(); ok {
+	if own, ok := state.terminalToolbarSession(); ok && own != layout.desktop {
 		// The connection page owns the pane while the shell comes up, but the
 		// terminal object already exists: keep the rail's tools in place,
 		// disabled, instead of leaving the room they reserved blank.
-		return own, false
+		return own, !state.showsProgress(own)
 	}
-	return state.firstLiveWorkspaceSession(), false
+	return layout.firstLiveWorkspaceSession(), false
 }
 
 // firstLiveWorkspaceSession finds a pane of the active workspace that has a
 // terminal, even though another pane holds the keyboard.
-func (state *State) firstLiveWorkspaceSession() *Session {
+func (layout toolbarLayout) firstLiveWorkspaceSession() *Session {
+	state := layout.State
 	workspaceID := state.deck.ActiveWorkspace()
 	if workspaceID == 0 {
 		return nil
 	}
 	for index := range state.sessions {
 		session := &state.sessions[index]
-		if session.term == nil || session.restored || session.desk != nil {
+		if session == layout.desktop || session.term == nil || session.restored || session.desk != nil {
 			continue
 		}
 		workspace, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
@@ -573,14 +603,22 @@ func (state *State) toolbarDockSideBounds(size gfx.Size) gfx.Rect {
 // Terminal geometry also reserves the bottom while a section covers it, just
 // as it does for the existing side rail. Switching pages must not resize a PTY.
 func (state *State) toolbarDockBottomReserve(includeTerminal bool) float32 {
-	session, active := state.toolbarRailSession()
-	notesFallback := session == nil && state.noteSidebarVisible() && !state.desktopOwnsNotesToggle(state.desktopInfoBarSession())
+	return toolbarLayout{State: state}.bottomReserve(includeTerminal)
+}
+
+func (layout toolbarLayout) bottomReserve(includeTerminal bool) float32 {
+	state := layout.State
+	session, active := layout.railSession()
+	notesFallback := session == nil && state.noteSidebarVisible() && !layout.desktopHasNotesToggle()
 	for _, entry := range state.toolbars.dock {
 		if !toolbarDockAtBottom(entry.Zone) {
 			continue
 		}
 		spec, ok := toolbarSpecFor(entry.Group, entry.Key)
 		if !ok || !state.toolbarVisible(entry.Group, spec.id) {
+			continue
+		}
+		if entry.Group == toolbarWindow && !windowDockToolAvailable(spec.id, includeTerminal) {
 			continue
 		}
 		if entry.Group == toolbarTerminal && (!includeTerminal || session == nil) && !(notesFallback && spec.id == hitNotesPanel) {
@@ -725,20 +763,20 @@ func (state *State) toolbarDockSideReserve() float32 {
 // page. Each rail's upper and lower groups scroll in viewports of their own;
 // their heights were measured here, since they decide the split.
 func (state *State) declareToolbarDockSides() {
-	session, _ := state.toolbarRailSession()
+	sessionPage := state.terminalPage()
 	for _, left := range []bool{false, true} {
-		state.declareToolbarDockSide(left, session != nil)
+		state.declareToolbarDockSide(left, sessionPage)
 	}
 }
 
 // declareToolbarDockSide declares one side rail: its upper and lower groups
 // scroll in viewports of their own. A side the shell holds no room for declares
 // nothing and leaves no boxes behind.
-func (state *State) declareToolbarDockSide(left, terminalVisible bool) {
+func (state *State) declareToolbarDockSide(left, sessionPage bool) {
 	dock := &state.toolbarDock
 	side := toolbarDockSideAt(left)
 	scratch := &dock.sideScratch[side]
-	if state.toolbarDockSideReserveFor(left, terminalVisible) == 0 {
+	if state.toolbarDockSideReserveFor(left, sessionPage) == 0 {
 		scratch.top, scratch.bottom = ui.Box{}, ui.Box{}
 		return
 	}
@@ -768,9 +806,10 @@ func (state *State) declareToolbarDockSide(left, terminalVisible bool) {
 func (state *State) paintToolbarDockSide(canvas *gfx.Canvas, size gfx.Size) {
 	session, _ := state.toolbarRailSession()
 	terminalVisible := session != nil
+	sessionPage := state.terminalPage()
 	for _, left := range []bool{false, true} {
 		primary := (state.terminalToolbarPosition == terminalToolbarLeft) == left
-		if state.toolbarDockSideReserveFor(left, terminalVisible) == 0 {
+		if state.toolbarDockSideReserveFor(left, sessionPage) == 0 {
 			if terminalVisible && primary && session != nil {
 				state.clearTerminalRail(session)
 			}

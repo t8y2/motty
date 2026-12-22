@@ -394,6 +394,7 @@ var syncedSettings = map[string]bool{
 	"command_tab_cycle":           true,
 	"side_drawer_enabled":         true,
 	"side_drawer_auto_open":       true,
+	"side_drawer_auto_open_set":   true,
 	"side_drawer_local_auto_open": true,
 	"side_drawer_default_tab":     true,
 	"side_drawer_tabs":            true,
@@ -565,7 +566,7 @@ type configBase struct {
 	// current payload rather than expect the key to be empty.
 	opaque map[configstore.Key][]byte
 	local  []byte
-	// hostRecords is what the last save wrote for each host. The host list is
+	// hostRecords is what we loaded or last saved for each host. The host list is
 	// the one large list in the state, and a save that edits a single host must
 	// not re-encode every other host; see appendHostEntries.
 	hostRecords map[string]hostRecord
@@ -1078,7 +1079,21 @@ func joinState(entries []configstore.Entry, local []byte) (savedState, *configBa
 			base.opaque[key] = entry.Payload
 			continue
 		}
-		if known, ok := recordParses(entry.Kind, entry.ID, payload.Data); !known || !ok {
+		if entry.Kind == kindHost {
+			// Keep the validated host separately from the editable state. A
+			// previous patch may have reordered JSON keys or kept unknown
+			// fields. Re-encoding it on the first save would send a no-op
+			// patch for every such host and fetch the entire relay snapshot.
+			var host savedHost
+			if json.Unmarshal(payload.Data, &host) != nil {
+				base.opaque[key] = entry.Payload
+				continue
+			}
+			if base.hostRecords == nil {
+				base.hostRecords = make(map[string]hostRecord)
+			}
+			base.hostRecords[entry.ID] = hostRecord{host: host, ord: payload.Ord, payload: entry.Payload}
+		} else if known, ok := recordParses(entry.Kind, entry.ID, payload.Data); !known || !ok {
 			// One this build does not know or cannot read stays in the store as
 			// it is: not part of the state, so never taken for deleted.
 			base.opaque[key] = entry.Payload
@@ -1794,61 +1809,62 @@ func openConfig(path string, id int) (store *configstore.Store, saved savedState
 		return nil, fresh, newConfigBase(), loadReport{}, fmt.Errorf("open %s: %w", path, err)
 	}
 	entries, local, err := store.Load()
+	if err != nil {
+		// A lock or a failed read does not make the profile disposable.
+		store.Close()
+		return nil, fresh, newConfigBase(), loadReport{}, fmt.Errorf("read %s: %w", path, err)
+	}
+	if migrated, migrationErr := migrateLocalToolbars(store, entries, local[localKey]); migrationErr != nil {
+		store.Close()
+		return nil, fresh, newConfigBase(), loadReport{}, fmt.Errorf("migrate toolbar preferences: %w", migrationErr)
+	} else if migrated {
+		entries, local, err = store.Load()
+		if err != nil {
+			store.Close()
+			return nil, fresh, newConfigBase(), loadReport{}, fmt.Errorf("read migrated toolbar preferences: %w", err)
+		}
+	}
+	saved, base, err = joinState(entries, local[localKey])
 	if err == nil {
-		migrated, migrationErr := migrateLocalToolbars(store, entries, local[localKey])
+		migrated, migrationErr := migrateLocalDeviceSettings(store, base, local[localKey])
 		if migrationErr != nil {
 			store.Close()
-			return nil, fresh, newConfigBase(), loadReport{}, fmt.Errorf("migrate toolbar preferences: %w", migrationErr)
+			return nil, fresh, newConfigBase(), loadReport{}, fmt.Errorf("migrate installation settings: %w", migrationErr)
 		}
 		if migrated {
 			entries, local, err = store.Load()
 			if err != nil {
 				store.Close()
-				return nil, fresh, newConfigBase(), loadReport{}, fmt.Errorf("read migrated toolbar preferences: %w", err)
+				return nil, fresh, newConfigBase(), loadReport{}, fmt.Errorf("read migrated installation settings: %w", err)
 			}
+			saved, base, err = joinState(entries, local[localKey])
 		}
 	}
 	if err == nil {
-		saved, base, err = joinState(entries, local[localKey])
-		if err == nil {
-			migrated, migrationErr := migrateLocalDeviceSettings(store, base, local[localKey])
-			if migrationErr != nil {
-				store.Close()
-				return nil, fresh, newConfigBase(), loadReport{}, fmt.Errorf("migrate installation settings: %w", migrationErr)
-			}
-			if migrated {
-				entries, local, err = store.Load()
-				if err == nil {
-					saved, base, err = joinState(entries, local[localKey])
-				}
-			}
+		base.development = local[developmentWorkspaceKey]
+		// The window reads its own value and nothing else writes it, so two
+		// windows of this process never share their tabs.
+		base.windowName = windowKey(id, buildinfo.Development)
+		base.window = local[base.windowName]
+		if placement := local[discardedWindowPlacementKey()]; id == 1 && len(base.window) == 0 && len(placement) > 0 {
+			saved = applyWindowState(saved, placement, id)
+			clearSavedWorkspace(&saved)
+		} else {
+			saved = applyWindowState(saved, base.window, id)
 		}
-		if err == nil {
-			base.development = local[developmentWorkspaceKey]
-			// The window reads its own value and nothing else writes it, so two
-			// windows of this process never share their tabs.
-			base.windowName = windowKey(id, buildinfo.Development)
-			base.window = local[base.windowName]
-			if placement := local[discardedWindowPlacementKey()]; id == 1 && len(base.window) == 0 && len(placement) > 0 {
-				saved = applyWindowState(saved, placement, id)
-				clearSavedWorkspace(&saved)
-			} else {
-				saved = applyWindowState(saved, base.window, id)
+		if buildinfo.Development {
+			// A development build used to keep its workspace in a document of
+			// its own; that document is read once for a window that has no
+			// record yet, and a damaged one is reported the same either way.
+			// The workspace is cleared first, so a record that does not read
+			// leaves the window empty instead of half restored.
+			clearSavedWorkspace(&saved)
+			if len(base.window) > 0 {
+				report.workspaceErr = applySavedWorkspace(&saved, base.window)
+			} else if raw, ok := local[developmentWorkspaceKey]; ok && !(id == 1 && len(local[discardedWindowPlacementKey()]) > 0) {
+				report.workspaceErr = applySavedWorkspace(&saved, raw)
 			}
-			if buildinfo.Development {
-				// A development build used to keep its workspace in a document of
-				// its own; that document is read once for a window that has no
-				// record yet, and a damaged one is reported the same either way.
-				// The workspace is cleared first, so a record that does not read
-				// leaves the window empty instead of half restored.
-				clearSavedWorkspace(&saved)
-				if len(base.window) > 0 {
-					report.workspaceErr = applySavedWorkspace(&saved, base.window)
-				} else if raw, ok := local[developmentWorkspaceKey]; ok && !(id == 1 && len(local[discardedWindowPlacementKey()]) > 0) {
-					report.workspaceErr = applySavedWorkspace(&saved, raw)
-				}
-				base.developmentDamaged = report.workspaceErr != nil
-			}
+			base.developmentDamaged = report.workspaceErr != nil
 		}
 	}
 	if err != nil {

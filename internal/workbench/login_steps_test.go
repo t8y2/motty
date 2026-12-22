@@ -1,0 +1,549 @@
+package workbench
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/vivaui/viva/text"
+
+	"motty/internal/sshconn"
+	"motty/internal/trigger"
+)
+
+func expectFixture(t *testing.T, steps ...expectStep) (*State, *Session, *fakeShell, func(time.Duration)) {
+	t.Helper()
+	state, advance := totpTerminals(t)
+	s := &state.sessions[0]
+	s.host.Address, s.host.Port, s.host.User = s.endpoint.Host, s.endpoint.Port, s.endpoint.User
+	b, _ := json.Marshal(expectPlan{Steps: steps})
+	s.host.loginSteps.Approval = state.expectApproval(s.host, string(b))
+	s.dialedTarget, s.dialedStepApproval = s.endpoint, s.host.loginSteps.Approval
+	state.hosts = []Host{s.host}
+	if err := state.secrets.vault.Set(expectName(s.host), string(b)); err != nil {
+		t.Fatal(err)
+	}
+	s.term.armInitialization(state, s)
+	if s.term.expect == nil {
+		t.Fatal("failed to arm")
+	}
+	return state, s, s.term.shell.(*fakeShell), advance
+}
+
+func saveLoginHost(t *testing.T, state *State) Host {
+	t.Helper()
+	id := state.hostDialogID
+	state.Click(hitDialogSubmit)
+	host, ok := state.hostByID(id)
+	if !ok || state.modal != modalNone {
+		t.Fatalf("save host %d: %s", id, state.dialogError)
+	}
+	return host
+}
+
+func enableLoginSteps(t *testing.T, state *State) Host {
+	t.Helper()
+	state.Click(hitExpectEnable)
+	typeInto(state, hitExpectField.At(0), "2")
+	return saveLoginHost(t, state)
+}
+
+func TestLoginExpectEditDuringDial(t *testing.T) {
+	for _, edit := range []string{"address", "port", "account", "plan", "label"} {
+		t.Run(edit, func(t *testing.T) {
+			state, world := otpState(t)
+			var now time.Duration
+			state.options.Now = func() time.Duration { return now }
+			editProduction(t, state)
+			h := enableLoginSteps(t, state)
+			conn := connect(t, state, world)
+			state.openEditHostID(h.ID)
+			switch edit {
+			case "address":
+				state.editor.address = text.Editor{}
+				state.editor.address.Insert("other.example.com")
+			case "port":
+				state.editor.port = text.Editor{}
+				state.editor.port.Insert("2222")
+			case "account":
+				state.editor.user.Insert("2")
+			case "plan":
+				state.editor.expect.rows[0].reply.input.SetText("3")
+			case "label":
+				state.editor.label.Insert("2")
+			}
+			saveLoginHost(t, state)
+			conn.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseConnected })
+			state.Wake()
+			shell := conn.shell(t)
+			shell.say("Select: ")
+			now += time.Second
+			state.Wake()
+			want := ""
+			if edit == "label" {
+				want = "2\r"
+			}
+			if shell.typed() != want {
+				t.Fatal("unexpected input on the original connection")
+			}
+		})
+	}
+}
+
+func TestLoginExpectInheritedAccount(t *testing.T) {
+	state, _ := otpState(t)
+	state.openCredentialDialog("")
+	state.credentialForm.name.Insert("shared")
+	state.credentialForm.user.Insert("alice")
+	state.credentialForm.password.Insert("fixture")
+	state.submitCredential()
+	editProduction(t, state)
+	state.editor.credential = state.credentials[0].ID
+	state.editor.user = text.Editor{}
+	h := enableLoginSteps(t, state)
+	if state.login(h) != "alice" {
+		t.Fatal("host did not inherit the credential's login")
+	}
+	state.openCredentialDialog(h.Credential)
+	state.credentialForm.user.Insert("2")
+	state.submitCredential()
+	if _, ok := state.readExpect(h, h.loginSteps.Approval); ok || state.login(h) == "alice" {
+		t.Fatal("old approval accepted after a change of login")
+	}
+	editProduction(t, state)
+	if d := state.editor.expect; d.enabled || !d.review || len(d.rows) != 1 {
+		t.Fatal("expected the original steps to be ready for review")
+	}
+	state.Click(hitExpectEnable)
+	h = saveLoginHost(t, state)
+	if _, ok := state.readExpect(h, h.loginSteps.Approval); !ok {
+		t.Fatal("could not approve the new login")
+	}
+}
+
+func TestLoginExpectEnabledDuringDial(t *testing.T) {
+	state, world := otpState(t)
+	conn := connect(t, state, world)
+	s, _ := state.sessionByIDPointer(state.activeSessionID)
+	s.workspaceCommand.Command = "pwd"
+	state.openEditHostID(s.host.ID)
+	enableLoginSteps(t, state)
+	conn.set(func(st *sshconn.Status) { st.Phase = sshconn.PhaseConnected })
+	state.Wake()
+	if s.term.expectGuard || s.term.expect != nil || s.term.login.workspace != "pwd" {
+		t.Fatal("enabling steps interrupted an ordinary connection")
+	}
+}
+
+func TestLoginExpectUnavailable(t *testing.T) {
+	for _, mode := range []string{"locked", "missing", "damaged"} {
+		t.Run(mode, func(t *testing.T) {
+			state, _ := otpState(t)
+			editProduction(t, state)
+			h := enableLoginSteps(t, state)
+			v := state.secrets.vault
+			switch mode {
+			case "locked":
+				v.DropKeyForTests()
+				state.options.Keystore.(*memKeys).unavailable = true
+			case "missing":
+				if err := v.Delete(expectName(h)); err != nil {
+					t.Fatal(err)
+				}
+			case "damaged":
+				if err := v.Set(expectName(h), "invalid"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			editProduction(t, state)
+			state.editor.port.Insert("2")
+			state.editor.loginCommand.Insert("pwd")
+			saved := saveLoginHost(t, state)
+			if saved.loginSteps.Draft != h.loginSteps.Approval || saved.loginSteps.Approval != "" || saved.LoginCommand != "pwd" {
+				t.Fatal("unreadable steps should pause without blocking edits")
+			}
+			editProduction(t, state)
+			if mode == "locked" {
+				state.options.Keystore.(*memKeys).unavailable = false
+				state.Click(hitExpectRetry)
+				if d := state.editor.expect; d.enabled || len(d.rows) != 1 {
+					t.Fatal("unlock should restore the draft without enabling it")
+				}
+				return
+			}
+			state.Click(hitExpectClear)
+			if saveLoginHost(t, state).loginSteps.key() != "" {
+				t.Fatal("could not clear the broken steps")
+			}
+			if _, found, err := v.Get(expectName(h)); found || err != nil {
+				t.Fatal("cleared steps still in vault", err)
+			}
+		})
+	}
+}
+
+func TestLoginExpectDelayGuards(t *testing.T) {
+	m := (&State{}).expectText()
+	for _, invalid := range []expectStep{
+		{TOTP: true}, {Reply: "2"}, {DelayMS: -1, Reply: "2"}, {DelayMS: 60001, Reply: "2"},
+		{DelayMS: 1, Reply: "  "}, {DelayMS: 1, TOTP: true, Reply: "2"}, {DelayMS: 50, Reply: "2\n3"},
+	} {
+		if (expectPlan{Steps: []expectStep{invalid}}).validate(m) == "" {
+			t.Fatal(invalid)
+		}
+	}
+	for _, reason := range []string{"password", "timeout", "cancel", "manual", "changed", "disconnect"} {
+		t.Run(reason, func(t *testing.T) {
+			state, s, sh, advance := expectFixture(t, expectStep{DelayMS: 1000, Reply: "2"})
+			want := ""
+			switch reason {
+			case "password":
+				sh.say("Password: ")
+			case "timeout":
+				s.term.expect.deadline = 0
+			case "cancel":
+				state.clickExpectCancel(hitExpectCancel.At(int(s.ID)))
+			case "manual":
+				s.term.sendKey([]byte("x"))
+				want = "x"
+			case "changed":
+				state.hosts[0].loginSteps.Approval = ""
+			case "disconnect":
+				s.disconnected = true
+			}
+			advance(time.Second)
+			if s.term.expect != nil || sh.typed() != want {
+				t.Fatal("delayed step did not stop")
+			}
+		})
+	}
+}
+
+func TestLoginExpectTimedOTPRetry(t *testing.T) {
+	state, s, sh, advance := expectFixture(t, expectStep{TOTP: true, DelayMS: 500}, expectStep{Reply: "101", DelayMS: 250})
+	confirmRule(t, state, 1, "Code:", "otp")
+	sh.say("Code: ")
+	advance(500 * time.Millisecond)
+	if s.term.expect == nil || s.term.expect.waitAccount == nil || s.term.expect.wakeAt != s.term.expect.sendAt || sh.typed() != "" {
+		t.Fatal("no wake scheduled for fresh code")
+	}
+	advance(500 * time.Millisecond)
+	if sh.typed() != "359152\r" || s.term.expect == nil || s.term.expect.sendAt != state.now()+250*time.Millisecond {
+		t.Fatal("target timer did not start after OTP")
+	}
+	sh.say("\r\nInvalid code\r\n> ")
+	advance(250 * time.Millisecond)
+	if sh.typed() != "359152\r" || s.term.expect != nil {
+		t.Fatal("sent target after rejection")
+	}
+}
+
+func TestLoginExpectRechecksTargetBeforeCode(t *testing.T) {
+	for _, change := range []string{"account", "role", "approval"} {
+		t.Run(change, func(t *testing.T) {
+			_, s, sh, advance := expectFixture(t, expectStep{TOTP: true, DelayMS: 500})
+			sh.say("Code: ")
+			advance(400 * time.Millisecond)
+			switch change {
+			case "account":
+				s.endpoint.User = "other"
+			case "role":
+				s.role = sshconn.EndpointProxyJump
+			case "approval":
+				s.host.loginSteps.Approval = ""
+			}
+			advance(100 * time.Millisecond)
+			if s.term.expect != nil || sh.typed() != "" {
+				t.Fatal("code step survived a change to the connection or its approval")
+			}
+		})
+	}
+}
+
+func TestLoginExpectEditor(t *testing.T) {
+	state, _ := otpState(t)
+	editProduction(t, state)
+	state.Click(hitExpectEnable)
+	typeInto(state, hitExpectField.At(0), "2")
+	state.Click(hitExpectCode)
+	state.Click(hitExpectAdd)
+	typeInto(state, hitExpectField.At(4), "103")
+	state.Click(hitExpectUp.At(2))
+	if state.editor.expect.rows[1].code {
+		t.Fatal("step did not move up")
+	}
+	state.Click(hitExpectDown.At(1))
+	state.Click(hitDialogSubmit)
+	if state.modal != modalNewHost || state.dialogError != state.expectText().noCode {
+		t.Fatal("missing TOTP key accepted", state.dialogError)
+	}
+	typeInto(state, hitDialogOTP, testOTPSeed)
+	h := saveLoginHost(t, state)
+	want := []expectStep{{Reply: "2", DelayMS: 1000}, {TOTP: true, DelayMS: 1000}, {Reply: "103", DelayMS: 1000}}
+	saved := state.snapshot()
+	if saved.LoginSteps[h.CatalogID].Approval == "" {
+		t.Fatal("approval missing")
+	}
+	raw, _ := json.Marshal(saved)
+	if strings.Contains(string(raw), "DelayMS") || strings.Contains(string(raw), testOTPSeed) {
+		t.Fatal("plan or OTP saved outside vault")
+	}
+	editProduction(t, state)
+	if !state.editor.expect.enabled || !slices.Equal(state.editor.expect.plan().Steps, want) {
+		t.Fatal("lost steps")
+	}
+	state.Click(hitExpectEnable)
+	h = saveLoginHost(t, state)
+	if h.loginSteps.Approval != "" || h.loginSteps.Draft == "" {
+		t.Fatal("disabled steps still authorized")
+	}
+	editProduction(t, state)
+	state.Click(hitExpectEnable)
+	state.Click(hitExpectRemove.At(2))
+	h = saveLoginHost(t, state)
+	if p, ok := state.readExpect(h, h.loginSteps.Approval); !ok || !slices.Equal(p.Steps, want[:2]) {
+		t.Fatal("lost draft")
+	}
+	h.Address = "other.example.org"
+	if _, ok := state.readExpect(h, h.loginSteps.Approval); ok {
+		t.Fatal("approval followed changed endpoint")
+	}
+}
+
+func TestLoginExpectBatchEdit(t *testing.T) {
+	state, _ := otpState(t)
+	editProduction(t, state)
+	state.Click(hitExpectEnable)
+	typeInto(state, hitExpectField.At(0), "2")
+	old := saveLoginHost(t, state)
+	ids := []uint32{old.ID, state.hosts[1].ID}
+	apply := func(field int, value string) Host {
+		t.Helper()
+		state.openHostsPanelBatchEdit(ids)
+		state.form.selectedFields[field] = true
+		state.form.set(field, value)
+		if msg := state.applyHostsPanelBatchEdit(ids, &state.form); msg != "" {
+			t.Fatal(msg)
+		}
+		state.closeModal()
+		h, _ := state.hostByID(old.ID)
+		return h
+	}
+	h := apply(batchLoginCommand, "pwd")
+	other, _ := state.hostByID(ids[1])
+	if h.LoginCommand != "" || other.LoginCommand != "pwd" || h.loginSteps != old.loginSteps {
+		t.Fatal("batch command should skip only the host with active steps")
+	}
+	h = apply(batchPort, "2222")
+	if h.Port != 2222 || h.loginSteps.Approval != "" || h.loginSteps.Draft == "" {
+		t.Fatal("port change did not pause the plan")
+	}
+	editProduction(t, state)
+	d := &state.editor.expect
+	if d.enabled || !d.expanded() || len(d.rows) != 1 || d.plan().Steps[0].Reply != "2" {
+		t.Fatal("paused steps must be visible for review")
+	}
+	if saved := saveLoginHost(t, state); saved.loginSteps != h.loginSteps {
+		t.Fatal("saving without confirmation changed the draft")
+	}
+	editProduction(t, state)
+	state.Click(hitExpectEnable)
+	h = saveLoginHost(t, state)
+	if _, ok := state.readExpect(h, h.loginSteps.Approval); !ok || h.loginSteps.Approval == old.loginSteps.Approval {
+		t.Fatal("confirmation did not bind the plan to the new port")
+	}
+}
+
+func TestLoginExpectDeleteHost(t *testing.T) {
+	for _, source := range []string{"dialog", "assistant"} {
+		t.Run(source, func(t *testing.T) {
+			state, _ := otpState(t)
+			plan := func(id uint32) Host {
+				state.openEditHostID(id)
+				state.Click(hitExpectEnable)
+				typeInto(state, hitExpectField.At(0), "2")
+				return saveLoginHost(t, state)
+			}
+			keep := plan(state.hosts[0].ID)
+			remove := plan(state.hosts[1].ID)
+			if source == "assistant" {
+				status, _ := hostEditResult(t, state, `{"action":"delete","host_id":"`+remove.CatalogID+`"}`)
+				if status != "saved" {
+					t.Fatal(status)
+				}
+			} else {
+				state.Click(hitHostCheckList.At(int(remove.ID)))
+				clickHostAction(state, hitDeleteHost)
+				state.Click(hitHostDeleteConfirm)
+			}
+			saved := savedCatalogOnDisk(t, state)
+			if savedHostExists(saved.Hosts, remove.CatalogID) || saved.LoginSteps[remove.CatalogID].key() != "" {
+				t.Fatal("deleted host or its steps remained on disk")
+			}
+			if _, found, err := state.secrets.vault.Get(expectName(remove)); err != nil || found {
+				t.Fatal("deleted host's plan remained in the vault", err)
+			}
+			if _, ok := state.readExpect(keep, saved.LoginSteps[keep.CatalogID].Approval); !ok {
+				t.Fatal("deleting a host lost another host's login steps")
+			}
+		})
+	}
+}
+
+func TestLoginExpectClearStaleApproval(t *testing.T) {
+	state, _ := otpState(t)
+	editProduction(t, state)
+	h := enableLoginSteps(t, state)
+	// Simulate a host saved with a stale approval by an earlier version.
+	state.hosts[state.hostIndex(h.ID)].User = "other"
+	editProduction(t, state)
+	if state.editor.expect.enabled || !state.editor.expect.expanded() {
+		t.Fatal("stale approval should open for review without enabling it")
+	}
+	state.Click(hitExpectRemove.At(0))
+	if saved := saveLoginHost(t, state); saved.loginSteps.key() != "" {
+		t.Fatal("stale steps retained")
+	}
+	if _, found, err := state.secrets.vault.Get(expectName(h)); err != nil || found {
+		t.Fatal("removed plan still in vault", err)
+	}
+}
+
+func TestLoginExpectMenu(t *testing.T) {
+	state, s, sh, advance := expectFixture(t, expectStep{Reply: "2", DelayMS: 1000}, expectStep{TOTP: true, DelayMS: 500}, expectStep{Reply: "103", DelayMS: 750})
+	check := func(ms int, output, want string) {
+		t.Helper()
+		if output != "" {
+			sh.say(output)
+		}
+		advance(time.Duration(ms)*time.Millisecond - state.now())
+		if got := sh.typed(); got != want {
+			t.Fatalf("after %dms got %q want %q", ms, got, want)
+		}
+	}
+	check(999, "请选择多因子认证方式：\r\n[2] 手机令牌OTP\r\n> ", "")
+	check(1000, "", "2\r")
+	check(1500, "2\r\n正在连接...", "2\r")
+	check(2100, "\r\n[2] 手机令牌OTP\r\n> ", "2\r")
+	code := "2\r359152\r"
+	check(2400, "\r\n请输入手机令牌OTP: ", code)
+	check(3149, "\r\n资产列表\r\n> ", code)
+	check(3150, "", code+"103\r")
+	if s.term.expect != nil {
+		t.Fatal("still running")
+	}
+}
+
+func TestLoginExpectTextNeedsMenu(t *testing.T) {
+	choice := expectStep{Reply: "2", DelayMS: 100}
+	code := expectStep{TOTP: true, DelayMS: 100}
+	asset := expectStep{Reply: "103", DelayMS: 100}
+	_, s, sh, advance := expectFixture(t, choice, code, asset)
+	send := func(line string, replies int) {
+		t.Helper()
+		sh.say(line)
+		advance(time.Second)
+		if strings.Count(sh.typed(), "\r") != replies {
+			t.Fatalf("unexpected reply count at %q", line)
+		}
+	}
+	send("Welcome to SSHD", 0)
+	send("\r\n> ", 0)
+	send("\r\nSelect: ", 0)
+	send("\r\nPlease select: ", 0)
+	send("\r\n请选择多因子认证方式：\r\n[2] 手机令牌OTP", 0)
+	send("\r\n> ", 1)
+	send("\r\nCode: ", 2)
+	send("\r\n正在验证，请稍候...", 2)
+	send("\r\n> ", 2)
+	send("\r\nSelect: ", 2)
+	send("\r\nPlease select: ", 2)
+	send("\r\n资产列表\r\n[103] web-03\r\n> ", 3)
+	if s.term.expect != nil || !strings.HasSuffix(sh.typed(), "103\r") {
+		t.Fatal("asset selection did not complete")
+	}
+	for _, line := range []string{"user@host:~$ ", "请选择多因子认证方式：\r\n[2] 手机令牌OTP\r\n> "} {
+		_, s, sh, advance := expectFixture(t, code, asset)
+		sh.say("Code: ")
+		advance(time.Second)
+		sh.say("\r\n" + line)
+		advance(time.Second)
+		if s.term.expect != nil || strings.Count(sh.typed(), "\r") != 1 {
+			t.Fatalf("did not stop at %q", line)
+		}
+	}
+}
+
+func TestLoginExpectMenuFormats(t *testing.T) {
+	for _, tc := range []struct{ output, reply, want string }{
+		{"Please select: ", "2", "2\r"},
+		{"Please choose an option: ", "2", "2\r"},
+		{"A) Servers\r\n> ", "A", "A\r"},
+		{"b) Servers\r\n> ", "b", "b\r"},
+		{"A) Servers\r\n> ", "B", ""},
+		{"A) Servers\r\nrouter> ", "A", ""},
+		{"2 name\r\n> ", "2", ""},
+	} {
+		_, _, sh, advance := expectFixture(t, expectStep{Reply: tc.reply, DelayMS: 100})
+		sh.say(tc.output)
+		advance(time.Second)
+		if got := sh.typed(); got != tc.want {
+			t.Errorf("at %q got %q, want %q", tc.output, got, tc.want)
+		}
+	}
+}
+
+func TestLoginExpectNestedMenus(t *testing.T) {
+	_, s, sh, advance := expectFixture(t, expectStep{Reply: "1", DelayMS: 100}, expectStep{Reply: "x", DelayMS: 100})
+	sh.say("[1] Servers\r\n> ")
+	advance(time.Second)
+	sh.say("1\r\n> ")
+	advance(time.Second)
+	if sh.typed() != "1\r" {
+		t.Fatal("previous menu carried over")
+	}
+	sh.say("\r\n[x] example\r\n> ")
+	advance(time.Second)
+	if s.term.expect != nil || sh.typed() != "1\rx\r" {
+		t.Fatal("second menu did not complete")
+	}
+}
+
+func TestLoginExpectStops(t *testing.T) {
+	for _, line := range []string{"Password: ", "Password + OTP: ", "demo@bastion:~$ ", "\x1b[?1049hCode: ", "认证失败\r\nCode: ", "Invalid code\r\n请输入手机令牌OTP: "} {
+		_, s, sh, advance := expectFixture(t, expectStep{TOTP: true, DelayMS: 100})
+		sh.say(line)
+		advance(time.Second)
+		if sh.typed() != "" || s.term.expect != nil {
+			t.Fatalf("not stopped at %q", line)
+		}
+	}
+}
+
+func TestLoginExpectOwnsMenu(t *testing.T) {
+	state, s, sh, advance := expectFixture(t, expectStep{Reply: "2", DelayMS: 1000})
+	rule := &trigger.Rule{ID: "menu", Name: "menu", Pattern: "^Select:", Instant: true, Enabled: true, Enter: true, Once: true, DelayMS: 1500}
+	state.restoreTriggers(savedState{Triggers: []*trigger.Rule{rule}})
+	if !state.triggers.armed {
+		t.Fatal("trigger not armed")
+	}
+	if err := state.secrets.vault.Set(triggerSecretName(rule), "3"); err != nil {
+		t.Fatal(err)
+	}
+	state.autofillRules.rules[1].SkipConfirm = true // Select A in totpTerminals
+	sh.say("Select: ")
+	state.Wake()
+	advance(time.Second)
+	sh.say("\r\n请选择资产：\r\nSelect: ")
+	advance(2 * time.Second)
+	advance(2 * time.Second)
+	if sh.typed() != "2\r" {
+		t.Fatalf("competing replies %q", sh.typed())
+	}
+	s.term.sendKey([]byte("101\r"))
+	if s.term.expectGuard {
+		t.Fatal("manual submission did not restore normal rules")
+	}
+}

@@ -321,6 +321,8 @@ func expectedAssets(version string) []string {
 		"motty-" + version + "-darwin-amd64.zip",
 		"motty-" + version + "-linux-arm64.tar.gz",
 		"motty-" + version + "-linux-amd64.tar.gz",
+		"motty-" + version + "-linux-arm64.AppImage",
+		"motty-" + version + "-linux-amd64.AppImage",
 		"motty-" + version + "-windows-arm64-setup.exe",
 		"motty-" + version + "-windows-amd64-setup.exe",
 		"motty-" + version + "-windows-arm64.zip",

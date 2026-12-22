@@ -26,6 +26,7 @@ var (
 	hitDocumentTabCloseList  = tree.Sub(documentHits, tree.Name("tab-close"))
 	hitDocumentTabBar        = tree.ID(documentHits, "tabs-scroll")
 	hitDocumentSave          = tree.ID(documentHits, "save")
+	hitDocumentSaveAs        = tree.ID(documentHits, "save-as")
 	hitDocumentReload        = tree.ID(documentHits, "reload")
 	hitDocumentInput         = tree.ID(documentHits, "editor")
 	hitDocumentEncoding      = tree.ID(documentHits, "encoding")
@@ -130,7 +131,7 @@ func (d *fileDocument) paintEditContent(canvas *gfx.Canvas, theme gfx.Theme, bou
 	if d.image != nil {
 		d.ui.imageBounds = d.ui.contentBox.Rect()
 		d.ui.imageGeometry = components.PaintImageView(canvas, theme, d.ui.contentBox.Rect(), components.ImageViewOptions{
-			Bitmap: gfx.Bitmap{Pix: d.image.Pix, Width: d.image.Width, Height: d.image.Height, Stride: d.image.Width * 4, ID: binary.LittleEndian.Uint64(d.revision[:8]), Version: 1}, Zoom: d.ui.zoom, Pan: d.ui.pan,
+			Bitmap: gfx.Bitmap{Pix: d.image.Pix, Width: d.image.Width, Height: d.image.Height, Stride: d.image.Width * 4, ID: binary.LittleEndian.Uint64(d.revision.Hash[:8]), Version: 1}, Zoom: d.ui.zoom, Pan: d.ui.pan,
 		})
 	} else if d.hasMarkdownView() {
 		mode := d.effectiveMarkdownMode(d.ui.size.Width - 24)
@@ -208,50 +209,42 @@ func (d *fileDocument) declareEditBody(bounds gfx.Rect, shared bool) {
 				d.ui.contentBox = ui.Slot().Grow(1).MinHeight(64).FillWidth()
 			}
 		})
-		ui.Row().Height(32).Gap(8).Items(ui.Center).Children(func() {
-			if d.image == nil {
-				d.declareEncoding(bounds)
-			}
-			d.declareMarkdownModeSwitch()
-			d.declareFooterProgress()
-			status := d.footerStatus()
-			statusColor := theme.MutedForeground
-			if d.busy {
-				statusColor = theme.Foreground
-			}
-			ui.Text(status).FontSize(theme.Metrics.FontSizeS).Color(statusColor).Ellipsis().LineHeight(22).Grow(1).
-				HitWith(hitDocumentStatus, status, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true, Hint: status})
-			if d.image != nil {
-				d.pageButton("fit", hitDocumentFit, m.Fit).Small().Outline()
-				d.pageButton("actual", hitDocumentActual, m.Actual).Small().Outline()
-				d.pageButton("zoom-out", hitDocumentZoomOut, "−").Small().Outline()
-				d.pageButton("zoom-in", hitDocumentZoomIn, "+").Small().Outline()
-			}
-			markdownMode := d.effectiveMarkdownMode(contentWidth)
-			if d.image == nil && d.ready && (!d.hasMarkdownView() || markdownMode != fileMarkdownPreview) {
-				if d.canFormatConfig() {
-					d.pageButton("format", hitDocumentFormat, d.owner.messages.CodeEditor.Format).Small().Outline().Disabled(!d.canEditCode())
+		markdownMode := d.effectiveMarkdownMode(contentWidth)
+		showCodeControls := d.image == nil && d.ready && (!d.hasMarkdownView() || markdownMode != fileMarkdownPreview)
+		if showCodeControls && contentWidth < fileFooterSingleRowMinWidth {
+			ui.Column().FillWidth().Gap(6).Shrink(0).Children(func() {
+				ui.Row().FillWidth().Height(28).Gap(8).Items(ui.Center).Children(func() {
+					d.declareFooterProgress()
+					d.declareFooterStatus()
+					d.declareCodeFooterControls()
+				})
+				ui.Row().FillWidth().Height(32).Gap(8).Items(ui.Center).Children(func() {
+					d.declareEncoding(bounds)
+					d.declareMarkdownModeSwitch()
+					ui.Slot().Grow(1)
+					d.declareFooterActions()
+				})
+			})
+		} else {
+			ui.Row().Height(32).Gap(8).Items(ui.Center).Children(func() {
+				if d.image == nil {
+					d.declareEncoding(bounds)
 				}
-				wrap := d.owner.messages.CodeEditor.WrapOn
-				if d.edit.noWrap {
-					wrap = d.owner.messages.CodeEditor.WrapOff
+				d.declareMarkdownModeSwitch()
+				d.declareFooterProgress()
+				d.declareFooterStatus()
+				if d.image != nil {
+					d.pageButton("fit", hitDocumentFit, m.Fit).Small().Outline()
+					d.pageButton("actual", hitDocumentActual, m.Actual).Small().Outline()
+					d.pageButton("zoom-out", hitDocumentZoomOut, "−").Small().Outline()
+					d.pageButton("zoom-in", hitDocumentZoomIn, "+").Small().Outline()
 				}
-				d.pageButton("wrap", hitDocumentWrap, wrap).Small().Outline()
-			}
-			d.pageButton("reload", hitDocumentReload, m.Reload).Small().Outline().Disabled(d.busy || d.comparison.active)
-			if d.image == nil {
-				disabled := d.busy || !d.ready || !d.dirty() || d.comparison.active
-				if d.local {
-					saveLabel := m.Save
-					if d.saving() {
-						saveLabel = m.Saving
-					}
-					d.pageButton("save", hitDocumentSave, saveLabel).Small().Disabled(disabled)
-				} else {
-					d.declareSaveSplit(disabled)
+				if showCodeControls {
+					d.declareCodeFooterControls()
 				}
-			}
-		})
+				d.declareFooterActions()
+			})
+		}
 	})
 }
 
@@ -338,6 +331,49 @@ func (d *fileDocument) saving() bool {
 func (d *fileDocument) declareFooterProgress() {
 	if d.busy {
 		ui.Spinner().Size(16, 16).Shrink(0)
+	}
+}
+
+func (d *fileDocument) declareFooterStatus() {
+	theme := d.owner.Theme()
+	status := d.footerStatus()
+	statusColor := theme.MutedForeground
+	if d.busy {
+		statusColor = theme.Foreground
+	}
+	ui.Text(status).FontSize(theme.Metrics.FontSizeS).Color(statusColor).Ellipsis().LineHeight(22).Grow(1).Shrink(1).MinWidth(0).
+		HitWith(hitDocumentStatus, status, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true, Hint: status})
+}
+
+func (d *fileDocument) declareCodeFooterControls() {
+	d.declareDocumentLanguage()
+	if d.canFormatConfig() {
+		d.pageButton("format", hitDocumentFormat, d.owner.messages.CodeEditor.Format).Small().Outline().Disabled(!d.canEditCode())
+	}
+	wrap := d.owner.messages.CodeEditor.WrapOn
+	if d.edit.noWrap {
+		wrap = d.owner.messages.CodeEditor.WrapOff
+	}
+	d.pageButton("wrap", hitDocumentWrap, wrap).Small().Outline()
+}
+
+func (d *fileDocument) declareFooterActions() {
+	m := d.owner.messages.FileWindow
+	d.pageButton("reload", hitDocumentReload, m.Reload).Small().Outline().Disabled(d.busy || d.comparison.active || d.endpointStale)
+	if d.endpointStale {
+		d.pageButton("save-as", hitDocumentSaveAs, m.SaveAs).Small().Disabled(d.busy || !d.ready)
+	}
+	if d.image == nil {
+		disabled := d.busy || !d.ready || !d.dirty() || d.comparison.active || d.endpointStale || (d.view != nil && d.view.reverifyPending)
+		if d.local {
+			saveLabel := m.Save
+			if d.saving() {
+				saveLabel = m.Saving
+			}
+			d.pageButton("save", hitDocumentSave, saveLabel).Small().Disabled(disabled)
+		} else {
+			d.declareSaveSplit(disabled)
+		}
 	}
 }
 
@@ -430,7 +466,7 @@ func (d *fileDocument) paintComparison(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	snapshot := components.CodeDiffSnapshot{
 		Result: d.comparison.result, ID: hitDocumentInput, Label: m.DiffLabel,
-		Value: value, Language: documentLanguage(d.name), Highlight: uiState.highlighter,
+		Value: value, Language: d.syntaxLanguage(), Highlight: uiState.highlighter,
 		AddedColor: theme.Success, RemovedColor: theme.Danger,
 		FontSize: d.owner.terminalFontSize, MonoFace: d.owner.terminalFontFace, TabWidth: d.edit.options.TabWidth,
 		Disabled: d.busy || d.comparison.loading || d.comparison.confirm, Focused: focused,
@@ -636,6 +672,13 @@ func (d *fileDocument) declareConfirmation() {
 		Scope: dialogScope, CloseID: hitDocumentCancel, InitialFocusID: hitDocumentCancel, NoClose: true,
 	})
 	dialog.Footer(func() {
+		if d.endpointStale {
+			d.owner.dialogActionFooterSmall(components.ButtonAction{ID: hitDocumentDiscard, Label: m.Discard, Variant: components.ButtonDanger},
+				components.ButtonAction{ID: hitDocumentCancel, Label: m.Cancel, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitDocumentSaveAs, Label: m.SaveAs},
+			)
+			return
+		}
 		d.owner.dialogActionFooterSmall(components.ButtonAction{ID: hitDocumentDiscard, Label: m.Discard, Variant: components.ButtonDanger},
 			components.ButtonAction{ID: hitDocumentCancel, Label: m.Cancel, Variant: components.ButtonDefault},
 			components.ButtonAction{ID: hitDocumentSaveClose, Label: m.SaveClose},
@@ -685,6 +728,8 @@ func (d *fileDocument) click(id gfx.ID) {
 			}
 		case hitDocumentSaveClose:
 			d.saveDirect(true)
+		case hitDocumentSaveAs:
+			d.saveAs(d.confirm == "close")
 		case hitDocumentSaveDirect:
 			closeAfter := d.confirmCloseAfter
 			d.confirm = ""
@@ -708,8 +753,10 @@ func (d *fileDocument) click(id gfx.ID) {
 	switch {
 	case id == hitDocumentSave:
 		d.requestSave(false)
+	case id == hitDocumentSaveAs:
+		d.saveAs(false)
 	case id == hitDocumentSaveMenu:
-		if !d.busy && d.ready && d.dirty() && !d.comparison.active {
+		if !d.busy && d.ready && d.dirty() && !d.comparison.active && !d.endpointStale && (d.view == nil || !d.view.reverifyPending) {
 			d.ui.saveMenuOpen = !d.ui.saveMenuOpen
 		}
 	case id == hitDocumentCompare:

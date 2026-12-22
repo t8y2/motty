@@ -23,6 +23,7 @@ func selectionState() (*State, *Session, terminalGeometry) {
 		Height: windowBarHeight + infoBarHeight + termPadTop + 5*cellHeight + termPadBottom,
 	}
 	state := &State{
+		options:  Options{WallNow: time.Now},
 		viewport: size, cellWidth: cellWidth, cellHeight: cellHeight,
 		activeSection: sectionTerminal, pal: &darkPalette,
 		shortcuts: defaultShortcuts(),
