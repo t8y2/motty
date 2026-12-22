@@ -620,6 +620,13 @@ func (state *State) prefillHostDialogFromConnection(parsed connection) {
 	if parsed.alternateShell != "" {
 		editor.alternateShell.Insert(parsed.alternateShell)
 	}
+	if parsed.desktopSize != (desktopSize{}) {
+		editor.resolution = desktopSizeChoice(parsed.desktopSize)
+		editor.resolutionCustom = text.Editor{}
+		if editor.resolution == customDesktopSize {
+			editor.resolutionCustom.Insert(parsed.desktopSize.String())
+		}
+	}
 }
 
 // choiceAt returns the first choice from index and in direction, stepping over
