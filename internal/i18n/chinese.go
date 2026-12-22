@@ -3154,7 +3154,7 @@ var chineseTools = ToolsMessages{
 	FilesKeepTimes:                  "保留修改时间",
 	FilesKeepTimesDescription:       "传输后的文件沿用原文件的修改时间。权限始终保留。",
 	FilesSymlinks:                   "符号链接",
-	FilesSymlinksDescription:        "文件传输遇到符号链接时的处理方式。「跟随链接」复制目标真实内容（文件夹内断链或循环链接自动跳过）；「保留链接」原样重建符号链接；「跳过」忽略符号链接。",
+	FilesSymlinksDescription:        "文件传输遇到符号链接时的处理方式。「保留链接」原样重建符号链接；「跟随链接」复制目标真实内容（文件夹内断链或循环链接自动跳过）；「跳过」忽略符号链接。",
 	FilesSymlinksWindowsNote:        "在 Windows 上，本地保留链接需要管理员权限或开启开发者模式。",
 	FilesSymlinksFollow:             "跟随链接",
 	FilesSymlinksPreserve:           "保留链接",

@@ -3153,7 +3153,7 @@ var traditionalTools = ToolsMessages{
 	FilesKeepTimes:                  "保留修改時間",
 	FilesKeepTimesDescription:       "傳輸後的檔案沿用原檔案的修改時間。權限始終保留。",
 	FilesSymlinks:                   "符號連結",
-	FilesSymlinksDescription:        "檔案傳輸遇到符號連結時的處理方式。「跟隨連結」複製目標真實內容（資料夾內斷鏈或循環連結自動跳過）；「保留連結」原樣重建符號連結；「跳過」忽略符號連結。",
+	FilesSymlinksDescription:        "檔案傳輸遇到符號連結時的處理方式。「保留連結」原樣重建符號連結；「跟隨連結」複製目標真實內容（資料夾內斷鏈或循環連結自動跳過）；「跳過」忽略符號連結。",
 	FilesSymlinksWindowsNote:        "在 Windows 上，本機保留連結需要管理員權限或開啟開發人員模式。",
 	FilesSymlinksFollow:             "跟隨連結",
 	FilesSymlinksPreserve:           "保留連結",

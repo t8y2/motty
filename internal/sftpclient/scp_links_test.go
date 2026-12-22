@@ -320,6 +320,7 @@ func buildSCPSymlinkFixture() *fakeSCPServer {
 func TestSCPDownloadFollowsSymlinksAndSkipsBrokenAndCycles(t *testing.T) {
 	srv := buildSCPSymlinkFixture()
 	worker := NewWorker(func() (Remote, error) { return NewSCP(srv.start), nil }, nil)
+	worker.SetSymlinkMode(SymlinkFollow)
 	t.Cleanup(func() { worker.Close(); <-worker.Done() })
 
 	// 1. Direct file symlink download.
@@ -536,6 +537,120 @@ func TestSCPDownloadPreserveModeRecreatesNestedAndDirectLinks(t *testing.T) {
 		}
 		if !foundFailed {
 			t.Fatalf("expected a TransferFailed link detail with ErrSymlinkPrivilege")
+		}
+	}
+}
+
+func TestSCPDownloadReadsLiveLinkTargetAfterListing(t *testing.T) {
+	srv := newFakeSCPServer()
+	srv.addFile("/srv/old.txt", "old-content")
+	srv.addFile("/srv/new.txt", "new-content")
+	srv.addLink("/srv/app/link.txt", "../old.txt")
+
+	remote := NewSCP(srv.start).(*scpRemote)
+	worker := NewWorker(func() (Remote, error) { return remote, nil }, nil)
+	t.Cleanup(func() { worker.Close(); <-worker.Done() })
+
+	// Populate remote.links cache via a directory listing while link points at old.txt.
+	listRes := requireQueuedResult(t, worker.ListNames("/srv/app"), worker, OperationList)
+	if listRes.Err != nil {
+		t.Fatalf("ListNames failed: %v", listRes.Err)
+	}
+	remote.mu.Lock()
+	cached := remote.links["/srv/app/link.txt"]
+	remote.mu.Unlock()
+	if cached != "../old.txt" {
+		t.Fatalf("expected ReadDir cache to hold ../old.txt, got %q", cached)
+	}
+
+	// Mutate the remote link after listing so the cached target is stale.
+	srv.addLink("/srv/app/link.txt", "../new.txt")
+
+	// 1. Follow mode must download the live target (new.txt), not the cached old.txt.
+	worker.SetSymlinkMode(SymlinkFollow)
+	localFollow := filepath.Join(t.TempDir(), "followed.txt")
+	id, queued := worker.QueueDownload("/srv/app/link.txt", localFollow, false, ExistingFail)
+	res := queueResult(t, id, queued, worker)
+	if res.Err != nil {
+		t.Fatalf("SCP Follow download after link change failed: %v", res.Err)
+	}
+	if got, err := os.ReadFile(localFollow); err != nil || string(got) != "new-content" {
+		t.Fatalf("followed content = %q, %v; want new-content", got, err)
+	}
+
+	// 2. Preserve mode must plan and recreate the live target (../new.txt), not
+	// the cached ../old.txt.
+	worker.SetSymlinkMode(SymlinkPreserve)
+	plan, _, err := worker.scanRemote(remote, "/srv/app/link.txt", false, 0, 0, false)
+	if err != nil {
+		t.Fatalf("scanRemote Preserve after link change failed: %v", err)
+	}
+	if len(plan) != 1 || plan[0].link != "../new.txt" {
+		t.Fatalf("scanRemote Preserve plan = %+v, want link target ../new.txt", plan)
+	}
+
+	probeDir := t.TempDir()
+	canSymlink := os.Symlink("probe-target", filepath.Join(probeDir, "probe")) == nil
+	localPreserve := filepath.Join(t.TempDir(), "preserved.txt")
+	id, queued = worker.QueueDownload("/srv/app/link.txt", localPreserve, false, ExistingFail)
+	res = queueResult(t, id, queued, worker)
+	if canSymlink {
+		if res.Err != nil {
+			t.Fatalf("SCP Preserve download after link change failed: %v", res.Err)
+		}
+		if got, err := os.Readlink(localPreserve); err != nil || got != "../new.txt" {
+			t.Fatalf("preserved readlink = %q, %v; want ../new.txt", got, err)
+		}
+	} else if runtime.GOOS == "windows" {
+		if !errors.Is(res.Err, ErrSymlinkPrivilege) {
+			t.Fatalf("SCP windows preserve err = %v, want ErrSymlinkPrivilege", res.Err)
+		}
+	}
+}
+
+func TestSCPDownloadEnforcesAggregateMaxTotalSizeAcrossFolder(t *testing.T) {
+	srv := newFakeSCPServer()
+	srv.addFile("/srv/folder/a.txt", "0123456789") // 10 bytes
+	srv.addFile("/srv/folder/b.txt", "abcdefghij") // 10 bytes
+	srv.addFile("/srv/folder/c.txt", "klmnopqrst") // 10 bytes
+
+	// Each file is 10 bytes (under the 25-byte limit), but the folder totals 30
+	// bytes and must fail with scpclient.ErrTooLarge once the shared budget runs out.
+	remoteTooSmall := NewSCP(srv.start).(*scpRemote)
+	remoteTooSmall.client.SetLimits(scpclient.Limits{MaxTotalSize: 25})
+	worker := NewWorker(func() (Remote, error) { return remoteTooSmall, nil }, nil)
+	t.Cleanup(func() { worker.Close(); <-worker.Done() })
+
+	localOver := filepath.Join(t.TempDir(), "over")
+	id, queued := worker.QueueDownload("/srv/folder", localOver, true, ExistingFail)
+	res := queueResult(t, id, queued, worker)
+	if !errors.Is(res.Err, scpclient.ErrTooLarge) {
+		t.Fatalf("SCP folder download exceeding aggregate MaxTotalSize err = %v, want ErrTooLarge", res.Err)
+	}
+	if _, err := os.Lstat(filepath.Join(localOver, "c.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("third file exceeding budget should not be written: lstat err = %v", err)
+	}
+
+	// With a budget equal to the exact aggregate size (30 bytes), the folder succeeds.
+	remoteExact := NewSCP(srv.start).(*scpRemote)
+	remoteExact.client.SetLimits(scpclient.Limits{MaxTotalSize: 30})
+	workerExact := NewWorker(func() (Remote, error) { return remoteExact, nil }, nil)
+	t.Cleanup(func() { workerExact.Close(); <-workerExact.Done() })
+
+	localExact := filepath.Join(t.TempDir(), "exact")
+	id, queued = workerExact.QueueDownload("/srv/folder", localExact, true, ExistingFail)
+	res = queueResult(t, id, queued, workerExact)
+	if res.Err != nil {
+		t.Fatalf("SCP folder download within aggregate MaxTotalSize failed: %v", res.Err)
+	}
+	for name, want := range map[string]string{
+		"a.txt": "0123456789",
+		"b.txt": "abcdefghij",
+		"c.txt": "klmnopqrst",
+	} {
+		got, err := os.ReadFile(filepath.Join(localExact, name))
+		if err != nil || string(got) != want {
+			t.Fatalf("%s = %q, %v; want %q", name, got, err, want)
 		}
 	}
 }

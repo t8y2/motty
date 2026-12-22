@@ -15,11 +15,13 @@ import (
 type SymlinkMode uint8
 
 const (
+	// SymlinkPreserve recreates symbolic links as links at the destination.
+	// It is the default so a folder transfer never reads targets outside the
+	// selected tree unless the user explicitly opts into SymlinkFollow.
+	SymlinkPreserve SymlinkMode = iota
 	// SymlinkFollow dereferences symbolic links and transfers their target
 	// content, skipping dangling or cyclic links inside a folder.
-	SymlinkFollow SymlinkMode = iota
-	// SymlinkPreserve recreates symbolic links as links at the destination.
-	SymlinkPreserve
+	SymlinkFollow
 	// SymlinkSkip omits symbolic links from transfers.
 	SymlinkSkip
 )
@@ -27,24 +29,24 @@ const (
 // String returns the canonical configuration key for mode.
 func (mode SymlinkMode) String() string {
 	switch mode {
-	case SymlinkPreserve:
-		return "preserve"
+	case SymlinkFollow:
+		return "follow"
 	case SymlinkSkip:
 		return "skip"
 	default:
-		return "follow"
+		return "preserve"
 	}
 }
 
-// ParseSymlinkMode decodes a persisted symlink mode, defaulting to SymlinkFollow.
+// ParseSymlinkMode decodes a persisted symlink mode, defaulting to SymlinkPreserve.
 func ParseSymlinkMode(raw string) SymlinkMode {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "preserve":
-		return SymlinkPreserve
+	case "follow":
+		return SymlinkFollow
 	case "skip":
 		return SymlinkSkip
 	default:
-		return SymlinkFollow
+		return SymlinkPreserve
 	}
 }
 
@@ -195,17 +197,31 @@ func canonicalRemotePath(client remoteScanner, remotePath string) string {
 	return cleaned
 }
 
+// readRemoteLink reads the current target of a remote symbolic link. For
+// backends that cache ReadDir link targets (such as SCP), it prefers a live
+// lookup so transfers always act on the target present at transfer time.
+func readRemoteLink(client any, linkPath string) (target string, supported bool, err error) {
+	if live, ok := client.(interface{ ReadLinkLive(string) (string, error) }); ok {
+		target, err = live.ReadLinkLive(linkPath)
+		return target, true, err
+	}
+	if links, ok := client.(interface{ ReadLink(string) (string, error) }); ok {
+		target, err = links.ReadLink(linkPath)
+		return target, true, err
+	}
+	return "", false, nil
+}
+
 // resolveRemoteSymlink follows a remote symbolic link chain up to
 // maxSymlinkHops, returning the resolved target path and its FileInfo.
 func resolveRemoteSymlink(client remoteScanner, linkPath string) (string, os.FileInfo, error) {
 	current := path.Clean(linkPath)
-	links, hasReadLink := client.(interface {
-		ReadLink(string) (string, error)
-	})
-	if hasReadLink {
+	_, hasReadLink := client.(interface{ ReadLink(string) (string, error) })
+	_, hasReadLinkLive := client.(interface{ ReadLinkLive(string) (string, error) })
+	if hasReadLinkLive || hasReadLink {
 		seen := map[string]struct{}{current: {}}
 		for range maxSymlinkHops {
-			target, readErr := links.ReadLink(current)
+			target, _, readErr := readRemoteLink(client, current)
 			if readErr != nil {
 				if st, statErr := statRemote(client, current); statErr == nil && st.Mode()&os.ModeSymlink == 0 {
 					return current, st, nil
@@ -415,7 +431,7 @@ func putRemoteLinkKnown(client Remote, remotePath, target string, policy Existin
 		if policy == ExistingSkip {
 			return nil
 		}
-		if current, err := store.ReadLink(remotePath); err == nil && current == target {
+		if current, _, err := readRemoteLink(store, remotePath); err == nil && current == target {
 			return nil
 		}
 		if err := store.Remove(remotePath); err != nil {

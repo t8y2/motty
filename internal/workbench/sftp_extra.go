@@ -455,7 +455,7 @@ const followSetupCommand = `if [ -n "$ZSH_VERSION" ]; then precmd() { printf '\e
 // name them for the widths.
 var (
 	settingsParallelChoices         = [...]int{1, 2, 4}
-	settingsSymlinkChoices          = [...]sftpclient.SymlinkMode{sftpclient.SymlinkFollow, sftpclient.SymlinkPreserve, sftpclient.SymlinkSkip}
+	settingsSymlinkChoices          = [...]sftpclient.SymlinkMode{sftpclient.SymlinkPreserve, sftpclient.SymlinkFollow, sftpclient.SymlinkSkip}
 	settingsPathChoices             = [...]bool{false, true} // breadcrumbs, then the input
 	settingsLocalDoubleClickChoices = [...]string{"", localDoubleClickSystem, localDoubleClickUpload}
 )
@@ -465,17 +465,17 @@ func (state *State) settingsParallelLabel(count int) string { return strconv.Ito
 func (state *State) settingsSymlinkLabel(mode sftpclient.SymlinkMode) string {
 	m := &state.messages.Tools
 	switch mode {
-	case sftpclient.SymlinkPreserve:
-		return m.FilesSymlinksPreserve
+	case sftpclient.SymlinkFollow:
+		return m.FilesSymlinksFollow
 	case sftpclient.SymlinkSkip:
 		return m.FilesSymlinksSkip
 	default:
-		return m.FilesSymlinksFollow
+		return m.FilesSymlinksPreserve
 	}
 }
 
 func sftpSymlinkModePersist(mode sftpclient.SymlinkMode) string {
-	if mode == sftpclient.SymlinkFollow {
+	if mode == sftpclient.SymlinkPreserve {
 		return ""
 	}
 	return mode.String()

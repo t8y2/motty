@@ -615,27 +615,27 @@ func TestSSHBrowserChoiceIsSaved(t *testing.T) {
 
 func TestSFTPSymlinkModePersistsAndRestores(t *testing.T) {
 	state := newTestState(t, freshOptions(t))
-	if state.sftpSymlinkMode != sftpclient.SymlinkFollow {
-		t.Fatalf("default symlink mode = %v, want follow", state.sftpSymlinkMode)
+	if state.sftpSymlinkMode != sftpclient.SymlinkPreserve {
+		t.Fatalf("default symlink mode = %v, want preserve", state.sftpSymlinkMode)
 	}
-	state.sftpSymlinkMode = sftpclient.SymlinkPreserve
+	state.sftpSymlinkMode = sftpclient.SymlinkFollow
 	state.save()
 
 	saved, _, err := loadState(state.options.StatePath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved.SFTPSymlinks != "preserve" {
-		t.Fatalf("saved SFTPSymlinks = %q, want preserve", saved.SFTPSymlinks)
+	if saved.SFTPSymlinks != "follow" {
+		t.Fatalf("saved SFTPSymlinks = %q, want follow", saved.SFTPSymlinks)
 	}
 
 	reloaded := newTestState(t, state.options)
-	if reloaded.sftpSymlinkMode != sftpclient.SymlinkPreserve {
-		t.Fatalf("reloaded symlink mode = %v, want preserve", reloaded.sftpSymlinkMode)
+	if reloaded.sftpSymlinkMode != sftpclient.SymlinkFollow {
+		t.Fatalf("reloaded symlink mode = %v, want follow", reloaded.sftpSymlinkMode)
 	}
 
 	reloaded.restoreSettingsDefaults(settingsFiles, settingsTabNone)
-	if reloaded.sftpSymlinkMode != sftpclient.SymlinkFollow {
-		t.Fatalf("restored symlink mode = %v, want follow", reloaded.sftpSymlinkMode)
+	if reloaded.sftpSymlinkMode != sftpclient.SymlinkPreserve {
+		t.Fatalf("restored symlink mode = %v, want preserve", reloaded.sftpSymlinkMode)
 	}
 }

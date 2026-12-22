@@ -3154,7 +3154,7 @@ var englishTools = ToolsMessages{
 	FilesKeepTimes:                  "Keep modification times",
 	FilesKeepTimesDescription:       "A copied file gets the time of the original. Permissions are always kept.",
 	FilesSymlinks:                   "Symbolic links",
-	FilesSymlinksDescription:        "How transfers handle symbolic links. Follow copies the target content (skipping broken or cyclic links inside folders); Preserve recreates links; Skip omits them.",
+	FilesSymlinksDescription:        "How transfers handle symbolic links. Preserve recreates links; Follow copies the target content (skipping broken or cyclic links inside folders); Skip omits them.",
 	FilesSymlinksWindowsNote:        "On Windows, preserving links locally requires administrator privileges or Developer Mode.",
 	FilesSymlinksFollow:             "Follow",
 	FilesSymlinksPreserve:           "Preserve",

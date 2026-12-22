@@ -57,6 +57,9 @@ type Client struct {
 // New returns a client that starts commands with start.
 func New(start Start) *Client { return &Client{start: start, limits: DefaultLimits} }
 
+// Limits returns the active transfer bounds.
+func (c *Client) Limits() Limits { return c.limits }
+
 // SetLimits replaces the limits; a zero field keeps the default.
 func (c *Client) SetLimits(limits Limits) {
 	if limits.MaxFileSize <= 0 {

@@ -573,7 +573,7 @@ type Worker struct {
 	ids          IDNames
 	idsTried     bool
 	dropTimes    bool        // the zero value keeps times
-	symlinkMode  SymlinkMode // the zero value follows symbolic links
+	symlinkMode  SymlinkMode // the zero value preserves symbolic links
 	handles      *handleBudget
 	largeUploads *largeUploadBudget
 	// filenames is the encoding the server's file names are in, set by
@@ -2213,8 +2213,8 @@ func (worker *Worker) execute(next request) Result {
 			result.Err = symlink(client, next.remote, next.destination)
 		}
 	case OperationReadLink:
-		if links, ok := client.(remoteLinks); ok {
-			result.Destination, result.Err = links.ReadLink(next.remote)
+		if target, supported, err := readRemoteLink(client, next.remote); supported {
+			result.Destination, result.Err = target, err
 		} else {
 			result.Err = ErrUnsupported
 		}
@@ -3937,7 +3937,14 @@ func planLocalChecked(localPath string, recursive bool, symlinkMode SymlinkMode,
 		switch symlinkMode {
 		case SymlinkSkip:
 			return info, []localPlanItem{{local: scanPath, relative: ".", info: info, skipped: true}}, nil
-		case SymlinkPreserve:
+		case SymlinkFollow:
+			resolved, targetInfo, resolveErr := resolveLocalTarget(scanPath)
+			if resolveErr != nil {
+				return nil, nil, resolveErr
+			}
+			scanPath = resolved
+			info = targetInfo
+		default: // SymlinkPreserve
 			if linkErr != nil {
 				return nil, nil, linkErr
 			}
@@ -3946,13 +3953,6 @@ func planLocalChecked(localPath string, recursive bool, symlinkMode SymlinkMode,
 				return nil, nil, targetErr
 			}
 			return info, []localPlanItem{{local: scanPath, relative: ".", info: info, link: remoteTarget}}, nil
-		default: // SymlinkFollow
-			resolved, targetInfo, resolveErr := resolveLocalTarget(scanPath)
-			if resolveErr != nil {
-				return nil, nil, resolveErr
-			}
-			scanPath = resolved
-			info = targetInfo
 		}
 	}
 	if !info.IsDir() {
@@ -4004,21 +4004,7 @@ func planLocalChecked(localPath string, recursive bool, symlinkMode SymlinkMode,
 						info:     entryInfo,
 						skipped:  true,
 					})
-				case SymlinkPreserve:
-					if linkErr != nil {
-						return linkErr
-					}
-					remoteTarget, targetErr := remoteLinkTargetFromLocal(scanPath, current, target, entryInfo)
-					if targetErr != nil {
-						return targetErr
-					}
-					plan = append(plan, localPlanItem{
-						local:    current,
-						relative: relative,
-						info:     entryInfo,
-						link:     remoteTarget,
-					})
-				default: // SymlinkFollow
+				case SymlinkFollow:
 					resolved, targetInfo, resolveErr := resolveLocalTarget(current)
 					if resolveErr != nil {
 						if isLocalBrokenLinkError(resolveErr) || errors.Is(resolveErr, ErrSymlinkLoop) {
@@ -4072,6 +4058,20 @@ func planLocalChecked(localPath string, recursive bool, symlinkMode SymlinkMode,
 						local:    resolved,
 						relative: relative,
 						info:     targetInfo,
+					})
+				default: // SymlinkPreserve
+					if linkErr != nil {
+						return linkErr
+					}
+					remoteTarget, targetErr := remoteLinkTargetFromLocal(scanPath, current, target, entryInfo)
+					if targetErr != nil {
+						return targetErr
+					}
+					plan = append(plan, localPlanItem{
+						local:    current,
+						relative: relative,
+						info:     entryInfo,
+						link:     remoteTarget,
 					})
 				}
 				continue
@@ -5075,6 +5075,10 @@ func (worker *Worker) download(client Remote, next request, generation uint64, s
 		totalFiles = len(paths)
 	}
 	var staged []string
+	if next.archiveCommand != nil && !planMatchesArchive(plan, next.remote) {
+		worker.setArchiveStage(next.id, 0)
+		next.archiveCommand = nil
+	}
 	if next.archiveCommand != nil {
 		var dir string
 		dir, err = os.MkdirTemp(filepath.Dir(next.local), ".motty-download-*")
@@ -5276,23 +5280,22 @@ func scanRemoteTree(client remoteScanner, remotePath string, recursive bool, sym
 		switch symlinkMode {
 		case SymlinkSkip:
 			return []remotePlanItem{{remote: scanPath, relative: ".", mode: info.Mode(), modTime: info.ModTime(), skipped: true}}, 0, nil
-		case SymlinkPreserve:
-			links, ok := client.(remoteLinkStore)
-			if !ok {
-				return nil, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, remotePath)
-			}
-			target, readErr := links.ReadLink(scanPath)
-			if readErr != nil {
-				return nil, 0, readErr
-			}
-			return []remotePlanItem{{remote: scanPath, relative: ".", mode: info.Mode(), modTime: info.ModTime(), link: target}}, 0, nil
-		default: // SymlinkFollow
+		case SymlinkFollow:
 			resolved, targetInfo, resolveErr := resolveRemoteSymlink(client, scanPath)
 			if resolveErr != nil {
 				return nil, 0, resolveErr
 			}
 			scanPath = resolved
 			info = targetInfo
+		default: // SymlinkPreserve
+			target, supported, readErr := readRemoteLink(client, scanPath)
+			if !supported {
+				return nil, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, remotePath)
+			}
+			if readErr != nil {
+				return nil, 0, readErr
+			}
+			return []remotePlanItem{{remote: scanPath, relative: ".", mode: info.Mode(), modTime: info.ModTime(), link: target}}, 0, nil
 		}
 	}
 	if !info.IsDir() {
@@ -5373,23 +5376,7 @@ func scanRemoteTree(client remoteScanner, remotePath string, recursive bool, sym
 								modTime:  child.ModTime(),
 								skipped:  true,
 							})
-						case SymlinkPreserve:
-							links, ok := client.(remoteLinkStore)
-							if !ok {
-								return nil, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, childRemote)
-							}
-							target, readErr := links.ReadLink(childRemote)
-							if readErr != nil {
-								return nil, 0, readErr
-							}
-							plan = append(plan, remotePlanItem{
-								remote:   childRemote,
-								relative: childRelative,
-								mode:     child.Mode(),
-								modTime:  child.ModTime(),
-								link:     target,
-							})
-						default: // SymlinkFollow
+						case SymlinkFollow:
 							resolved, targetInfo, resolveErr := resolveRemoteSymlink(client, childRemote)
 							if resolveErr != nil {
 								if isRemoteBrokenLinkError(resolveErr) || errors.Is(resolveErr, ErrSymlinkLoop) {
@@ -5454,6 +5441,21 @@ func scanRemoteTree(client remoteScanner, remotePath string, recursive bool, sym
 								size:     targetInfo.Size(),
 							})
 							bytes += targetInfo.Size()
+						default: // SymlinkPreserve
+							target, supported, readErr := readRemoteLink(client, childRemote)
+							if !supported {
+								return nil, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, childRemote)
+							}
+							if readErr != nil {
+								return nil, 0, readErr
+							}
+							plan = append(plan, remotePlanItem{
+								remote:   childRemote,
+								relative: childRelative,
+								mode:     child.Mode(),
+								modTime:  child.ModTime(),
+								link:     target,
+							})
 						}
 						if len(plan) > maxTransferItems {
 							return nil, 0, fmt.Errorf("sftp: directory exceeds %d transfer items", maxTransferItems)
@@ -7598,23 +7600,22 @@ func (worker *Worker) downloadZip(client Remote, next request, generation uint64
 			switch symlinkMode {
 			case SymlinkSkip:
 				return 0, 0, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, next.remote)
-			case SymlinkPreserve:
-				links, ok := client.(interface{ ReadLink(string) (string, error) })
-				if !ok {
-					return 0, 0, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, next.remote)
-				}
-				target, readErr := links.ReadLink(next.remote)
-				if readErr != nil {
-					return 0, 0, 0, readErr
-				}
-				entries = []zipEntry{{path: next.remote, name: rootName, info: linfo, link: target}}
-			default: // SymlinkFollow
+			case SymlinkFollow:
 				resolved, targetInfo, resolveErr := resolveRemoteSymlink(scanner, next.remote)
 				if resolveErr != nil {
 					return 0, 0, 0, resolveErr
 				}
 				rootPath = resolved
 				rootInfo = targetInfo
+			default: // SymlinkPreserve
+				target, supported, readErr := readRemoteLink(client, next.remote)
+				if !supported {
+					return 0, 0, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, next.remote)
+				}
+				if readErr != nil {
+					return 0, 0, 0, readErr
+				}
+				entries = []zipEntry{{path: next.remote, name: rootName, info: linfo, link: target}}
 			}
 		} else {
 			rootInfo = linfo
@@ -7654,18 +7655,7 @@ func (worker *Worker) downloadZip(client Remote, next request, generation uint64
 					switch symlinkMode {
 					case SymlinkSkip:
 						continue
-					case SymlinkPreserve:
-						links, ok := client.(interface{ ReadLink(string) (string, error) })
-						if !ok {
-							return fmt.Errorf("%w: %s", ErrSymbolicLink, childPath)
-						}
-						target, readErr := links.ReadLink(childPath)
-						if readErr != nil {
-							return readErr
-						}
-						entries = append(entries, zipEntry{path: childPath, name: childName, info: info, link: target})
-						continue
-					default: // SymlinkFollow
+					case SymlinkFollow:
 						var (
 							resolved   string
 							targetInfo os.FileInfo
@@ -7701,6 +7691,16 @@ func (worker *Worker) downloadZip(client Remote, next request, generation uint64
 							continue
 						}
 						entries = append(entries, zipEntry{path: resolved, name: childName, info: targetInfo})
+						continue
+					default: // SymlinkPreserve
+						target, supported, readErr := readRemoteLink(client, childPath)
+						if !supported {
+							return fmt.Errorf("%w: %s", ErrSymbolicLink, childPath)
+						}
+						if readErr != nil {
+							return readErr
+						}
+						entries = append(entries, zipEntry{path: childPath, name: childName, info: info, link: target})
 						continue
 					}
 				}

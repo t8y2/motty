@@ -277,13 +277,18 @@ func (r *memLinkRemote) Chmod(p string, mode os.FileMode) error {
 }
 
 func TestParseSymlinkMode(t *testing.T) {
+	var zero SymlinkMode
+	if zero != SymlinkPreserve {
+		t.Fatalf("zero SymlinkMode = %v, want SymlinkPreserve", zero)
+	}
 	for raw, want := range map[string]SymlinkMode{
-		"":         SymlinkFollow,
+		"":         SymlinkPreserve,
 		"follow":   SymlinkFollow,
+		"FOLLOW":   SymlinkFollow,
 		"preserve": SymlinkPreserve,
 		"PRESERVE": SymlinkPreserve,
 		"skip":     SymlinkSkip,
-		"unknown":  SymlinkFollow,
+		"unknown":  SymlinkPreserve,
 	} {
 		if got := ParseSymlinkMode(raw); got != want {
 			t.Fatalf("ParseSymlinkMode(%q) = %v, want %v", raw, got, want)
@@ -306,9 +311,12 @@ func TestDownloadFollowsSymlinkAndParentDirectory(t *testing.T) {
 	remote.addLink("/srv/self-loop", "/srv/self-loop")
 
 	worker := NewWorker(func() (Remote, error) { return remote, nil }, nil)
+	if got := worker.getSymlinkMode(); got != SymlinkPreserve {
+		t.Fatalf("default worker symlink mode = %v, want SymlinkPreserve", got)
+	}
+	worker.SetSymlinkMode(SymlinkFollow)
 	t.Cleanup(func() { worker.Close(); <-worker.Done() })
 
-	// Default mode is SymlinkFollow.
 	// 1. Direct file symlink download.
 	localFile := filepath.Join(t.TempDir(), "file-link.txt")
 	id, queued := worker.QueueDownload("/srv/app/file-link.txt", localFile, false, ExistingFail)
@@ -515,6 +523,7 @@ func TestRemoteCopyHonorsSymlinkModes(t *testing.T) {
 	destFollow := newMemLinkRemote()
 	destFollow.addDir("/dst")
 	workerFollow := NewWorker(func() (Remote, error) { return destFollow, nil }, nil)
+	workerFollow.SetSymlinkMode(SymlinkFollow)
 	t.Cleanup(func() { workerFollow.Close(); <-workerFollow.Done() })
 
 	id, queued := workerFollow.QueueRemoteCopy(RemoteCopyRequest{
@@ -533,11 +542,11 @@ func TestRemoteCopyHonorsSymlinkModes(t *testing.T) {
 		t.Fatalf("followed link content = %q, want outside", got)
 	}
 
-	// Preserve mode: recreates top-level and nested symlinks.
+	// Preserve mode (default): recreates top-level and nested symlinks without
+	// calling SetSymlinkMode.
 	destPreserve := newMemLinkRemote()
 	destPreserve.addDir("/dst")
 	workerPreserve := NewWorker(func() (Remote, error) { return destPreserve, nil }, nil)
-	workerPreserve.SetSymlinkMode(SymlinkPreserve)
 	t.Cleanup(func() { workerPreserve.Close(); <-workerPreserve.Done() })
 
 	id, queued = workerPreserve.QueueRemoteCopy(RemoteCopyRequest{

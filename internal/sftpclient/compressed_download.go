@@ -122,6 +122,26 @@ func (worker *Worker) fetchDownloadArchive(client transferRemote, next request, 
 	return err
 }
 
+// planMatchesArchive reports whether every planned item maps directly to its
+// path under remoteRoot without skipped or dereferenced symlinks, which is the
+// view remote `tar -czf` (without -h) produces.
+func planMatchesArchive(plan []remotePlanItem, remoteRoot string) bool {
+	root := path.Clean(remoteRoot)
+	for _, item := range plan {
+		if item.skipped {
+			return false
+		}
+		expected := root
+		if item.relative != "." {
+			expected = path.Join(root, item.relative)
+		}
+		if path.Clean(item.remote) != expected {
+			return false
+		}
+	}
+	return true
+}
+
 // An SSH server controls the archive. Match every entry to a unique SFTP
 // item, including its kind and size, before touching the destination. Only
 // generated numeric names are opened locally. Links are published later by

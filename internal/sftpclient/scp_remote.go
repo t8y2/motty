@@ -195,6 +195,12 @@ func (r *scpRemote) ReadLink(name string) (string, error) {
 	if known {
 		return target, nil
 	}
+	return r.ReadLinkLive(name)
+}
+
+// ReadLinkLive queries the remote server directly for a symbolic link's current
+// target, bypassing the cache populated by the last ReadDir.
+func (r *scpRemote) ReadLinkLive(name string) (string, error) {
 	item, err := r.client.Stat(name, false)
 	if err != nil {
 		return "", err
