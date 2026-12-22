@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"motty/internal/ai/agent"
+	"motty/internal/ai/risk"
 	layoutcore "motty/internal/workspace"
 
 	"github.com/vivaui/viva/app"
@@ -32,7 +33,6 @@ var (
 	hitAIClose                    = tree.ID(aiPanelHits, "ai-close")
 	hitAINew                      = tree.ID(aiPanelHits, "ai-new")
 	hitAIHistory                  = tree.ID(aiPanelHits, "ai-history")
-	hitAIMode                     = tree.ID(aiPanelHits, "ai-mode")
 	hitAISetup                    = tree.ID(aiPanelHits, "ai-setup")
 	hitAISend                     = tree.ID(aiPanelHits, "ai-send")
 	hitAISelectionDismiss         = tree.ID(aiPanelHits, "selection-dismiss")
@@ -56,7 +56,20 @@ var (
 	hitAIDivider                  = tree.ID(aiPanelHits, "ai-divider")
 	hitAIComposerGrip             = tree.ID(aiPanelHits, "ai-composer-grip")
 	hitAIAutoScope                = tree.ID(aiPanelHits, "ai-auto-scope")
-	hitAIReasoningChip            = tree.ID(aiPanelHits, "ai-reasoning-chip")
+	hitAIAutoPopover              = tree.ID(aiPanelHits, "ai-auto-popover")
+	hitAIAutoPopoverDismiss       = tree.ID(aiPanelHits, "ai-auto-popover-dismiss")
+	hitAIAutoChoiceAsk            = tree.ID(aiPanelHits, "ai-auto-choice-ask")
+	hitAIAutoChoiceLow            = tree.ID(aiPanelHits, "ai-auto-choice-low")
+	hitAIAutoChoiceMedium         = tree.ID(aiPanelHits, "ai-auto-choice-medium")
+	hitAIAutoChoiceHigh           = tree.ID(aiPanelHits, "ai-auto-choice-high")
+	hitAIComposerAdd              = tree.ID(aiPanelHits, "ai-composer-add")
+	hitAIModelPopover             = tree.ID(aiPanelHits, "ai-model-popover")
+	hitAIModelPopoverDismiss      = tree.ID(aiPanelHits, "ai-model-popover-dismiss")
+	hitAIReasoningReset           = tree.ID(aiPanelHits, "ai-reasoning-reset")
+	hitAIModelPickerOpen          = tree.ID(aiPanelHits, "ai-model-picker-open")
+	hitAIModelPickerBack          = tree.ID(aiPanelHits, "ai-model-picker-back")
+	hitAIModelPickerSearch        = tree.ID(aiPanelHits, "ai-model-picker-search")
+	hitAIModelPickerSettings      = tree.ID(aiPanelHits, "ai-model-picker-settings")
 	hitAIRunStatus                = tree.ID(aiPanelHits, "ai-run-status")
 )
 
@@ -81,6 +94,7 @@ var (
 	hitAIRows           = tree.Sub(aiPanelHits, tree.Name("ai-rows"))             // collapsible rows of the conversation
 	hitAICopies         = tree.Sub(aiPanelHits, tree.Name("ai-copies"))           // copy buttons of code blocks
 	hitAIAnswerText     = tree.Sub(aiPanelHits, tree.Name("ai-answer-text"))      // selectable primary text of a conversation row
+	hitAIModelPickerRow = tree.Sub(aiPanelHits, tree.Name("ai-model-picker-row")) // model rows inside the unified model popover
 	hitAIToolOutputText = tree.Sub(aiPanelHits, tree.Name("ai-tool-output-text")) // selectable output of a tool row
 	hitAICopyAnswer     = tree.ID(aiPanelHits, "ai-copy-answer")                  // copy the last answer
 	hitAILinks          = tree.Sub(aiPanelHits, tree.Name("ai-links"))            // links in the assistant's answers
@@ -506,13 +520,31 @@ type aiPanel struct {
 	dragStart float32 // and how tall the box was
 	boxHeight float32 // how tall it was painted
 
-	// The model chip and its menu: modelMenu is whether the ui.Menu is open,
-	// menusShown whether the last paint declared one of the chip menus.
-	modelMenu         bool
-	menusShown        bool
-	approvalLay       aiApprovalLayout
-	approvalPopupRect gfx.Rect
-	approvalPopupOver func(*ui.DrawContext)
+	// The unified model & reasoning popover and composer quick menus:
+	// menusShown records whether the last paint declared one of them.
+	modelMenu            bool
+	modelPickerView      bool
+	modelPickerFocus     bool
+	modelPickerIndex     int
+	modelPickerQuery     string
+	modelPickerScroll    *ui.ScrollState
+	modelSearch          text.Editor
+	modelSearchField     ui.Field
+	modelSearchKey       func(gfx.KeyEvent) gfx.EventResult
+	modelSearchBound     bool
+	modelPickerRows      []aiModelPickerRowRef
+	addMenu              bool
+	autoFocus            bool
+	autoIndex            int
+	autoTypeahead        components.MenuTypeahead
+	menusShown           bool
+	reasoningSliderState ui.SliderState
+	reasoningSliderFocus bool
+	reasoningSlider      aiReasoningSliderState
+	reasoningSliderDraw  func(*ui.DrawContext)
+	approvalLay          aiApprovalLayout
+	approvalPopupRect    gfx.Rect
+	approvalPopupOver    func(*ui.DrawContext)
 
 	// mode is how the workbench page placed the panel in its last paint, and
 	// declared whether it declared it at all.
@@ -538,8 +570,7 @@ type aiPanel struct {
 	// the conversation (ai.autoUpTo); this is only its view state.
 	autoMenu bool
 
-	// Reasoning effort chip and menu
-	reasoningMenu   bool
+	// Reasoning effort override for the active conversation.
 	reasoningEffort string
 
 	// mentions is what the @ before the caret can name, from the last layout.
@@ -712,8 +743,10 @@ func (state *State) setAIPanelOpen(open bool) {
 		ai.panel.targetOpen = false
 		ai.panel.history = false
 		ai.panel.modelMenu = false
+		ai.panel.modelPickerView = false
+		ai.panel.addMenu = false
 		ai.panel.autoMenu = false
-		ai.panel.reasoningMenu = false
+		ai.panel.reasoningSlider.Reset()
 		ai.panel.contextMenu.open = false
 		ai.panel.clearAITextSelection()
 	}
@@ -877,8 +910,8 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		if ai.run == nil {
 			panel.targetOpen = !panel.targetOpen
 			panel.modelMenu = false
+			panel.addMenu = false
 			panel.autoMenu = false
-			panel.reasoningMenu = false
 			panel.contextMenu.open = false
 		}
 	case id == hitAITargetDismiss:
@@ -889,20 +922,9 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		state.toggleAIPanel()
 	case id == hitAIDrawerDismiss:
 		state.closeAIPanel()
-	case id == hitAIAttach:
-		state.aiPickAttachments()
-	case id == hitAIUpload:
-		state.aiPickUploads()
 	case id.Scope() == hitAIAttachRemove:
 		if index, ok := id.In(hitAIAttachRemove); ok {
 			state.aiRemoveAttachment(index)
-		}
-	case id == hitAIMode:
-		state.dropEscalationApprovals()
-		if ai.mode == agent.ModeAsk {
-			state.setAIMode(agent.ModeAgent)
-		} else {
-			state.setAIMode(agent.ModeAsk)
 		}
 	case id == hitAISetup:
 		state.openAIModelSettings()
@@ -912,24 +934,74 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 			state.aiInspectProvider(id)
 			state.aiStartCLILogin(id, false)
 		}
+	case id == hitAIComposerAdd:
+		panel.targetOpen = false
+		panel.modelMenu = false
+		panel.autoMenu = false
+		panel.addMenu = !panel.addMenu
 	case id == hitAIModelChip:
 		panel.targetOpen = false
+		panel.addMenu = false
 		panel.autoMenu = false
-		panel.reasoningMenu = false
 		panel.contextMenu.open = false
 		panel.modelMenu = !panel.modelMenu
+		if panel.modelMenu {
+			_, levels, ok := state.aiCurrentModelReasoning()
+			panel.modelPickerView = !ok || len(levels) == 0
+			panel.modelPickerIndex = -1
+			panel.modelPickerQuery = ""
+			panel.modelSearch = text.Editor{}
+			panel.reasoningSlider.Reset()
+			panel.reasoningSliderFocus = !panel.modelPickerView
+			panel.modelPickerFocus = panel.modelPickerView
+			state.aiSyncReasoningSliderValue()
+		}
+	case id == hitAIModelPickerOpen:
+		panel.modelPickerView = true
+		panel.modelPickerFocus = true
+		panel.modelPickerIndex = -1
+		panel.modelPickerQuery = ""
+		panel.modelSearch = text.Editor{}
+	case id == hitAIModelPickerBack:
+		panel.modelPickerView = false
+		panel.reasoningSlider.Reset()
+		panel.reasoningSliderFocus = true
+		state.aiSyncReasoningSliderValue()
+	case id == hitAIReasoningReset:
+		panel.reasoningEffort = ""
+		state.aiSyncReasoningSliderValue()
+		panel.reasoningSlider.Burst()
+	case id == hitAIModelPickerSettings:
+		panel.modelMenu = false
+		panel.modelPickerView = false
+		panel.reasoningSlider.Reset()
+		state.openAIModelSettings()
+	case id.Scope() == hitAIModelPickerRow:
+		if index, ok := id.In(hitAIModelPickerRow); ok {
+			state.aiChooseModelFromPicker(index)
+		}
 	case id == hitAIAutoScope:
 		panel.targetOpen = false
+		panel.addMenu = false
 		panel.modelMenu = false
-		panel.reasoningMenu = false
 		panel.contextMenu.open = false
 		panel.autoMenu = !panel.autoMenu
-	case id == hitAIReasoningChip:
-		panel.targetOpen = false
-		panel.modelMenu = false
+		if panel.autoMenu {
+			panel.autoIndex = state.aiCurrentAutoIndex()
+			panel.autoFocus = true
+			panel.autoTypeahead.Reset()
+		}
+	case id == hitAIAutoChoiceAsk:
 		panel.autoMenu = false
 		panel.contextMenu.open = false
-		panel.reasoningMenu = !panel.reasoningMenu
+		state.dropEscalationApprovals()
+		state.setAIMode(agent.ModeAsk)
+	case id == hitAIAutoChoiceLow:
+		state.aiChooseAgentScope(risk.Low)
+	case id == hitAIAutoChoiceMedium:
+		state.aiChooseAgentScope(risk.Medium)
+	case id == hitAIAutoChoiceHigh:
+		state.aiChooseAgentScope(risk.High)
 	case id == hitAISend:
 		if ai.run != nil {
 			state.aiStop()
@@ -1296,8 +1368,9 @@ func (state *State) aiPanelPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 	// identities this file paints by hand are outside the page, so a press on
 	// them falls through to the gestures below.
 	if state.aiMenuShown() {
-		if state.aiPageOwns(event.Target) {
-			// The page's menu rows take their choice in the click's event pass.
+		if state.aiPageOwns(event.Target) || aiModelPopoverHit(event.Target) || aiAutoPopoverHit(event.Target) {
+			// The page's menu rows, SliderBase, and popover controls take their
+			// choice in the page's event pass.
 			return gfx.EventResult{}, true
 		}
 		// An open chip menu owns the pointer over the rest of the window.
@@ -1584,6 +1657,9 @@ func (state *State) aiPanelScrollBy(step float32) gfx.EventResult {
 }
 
 func (state *State) aiPanelKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	if state.sidePanelDetached(sidePanelAssistant) && !state.moduleWindows.detachedInput {
+		return gfx.EventResult{}, false
+	}
 	if state.modal != modalNone || event.Target == hitAIToggle {
 		return gfx.EventResult{}, false
 	}
@@ -1604,12 +1680,37 @@ func (state *State) aiPanelKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 // the window. A key the page gives to one of its List rows acts like one aimed
 // at the panel's painted identities.
 func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	if state.sidePanelDetached(sidePanelAssistant) && !state.moduleWindows.detachedInput {
+		return gfx.EventResult{}, false
+	}
 	if state.modal != modalNone || event.Target == hitAIToggle {
 		return gfx.EventResult{}, false
 	}
 	ai := &state.ai
 	panel := &ai.panel
-	if state.aiMenuShown() || panel.contextMenu.open {
+	if state.aiMenuShown() {
+		if panel.autoMenu && (event.Target == hitAIAutoScope || aiAutoPopoverHit(event.Target)) {
+			if result, handled := state.aiAutoPopoverKey(event); handled {
+				return result, true
+			}
+		}
+		if panel.modelMenu && panel.modelPickerView && (event.Target == hitAIModelChip || aiModelPopoverHit(event.Target)) {
+			if event.Target == hitAIModelPickerSearch {
+				if result, handled := state.aiModelPickerKey(event); handled {
+					return result, true
+				}
+				if event.Key == gfx.KeyEscape {
+					return gfx.EventResult{}, true
+				}
+				return gfx.EventResult{}, false
+			}
+			// Only the search box uses Enter to accept the highlighted search
+			// result; Back, Manage models, and focused model rows activate
+			// themselves via Viva's standard Enter/Space click delivery.
+			if rowIdx, ok := event.Target.In(hitAIModelPickerRow); ok && (event.Key == gfx.KeyDown || event.Key == gfx.KeyUp) {
+				return state.aiModelPickerRowArrowKey(rowIdx, event.Key), true
+			}
+		}
 		switch event.Key {
 		case gfx.KeyEscape, gfx.KeyEnter, gfx.KeySpace, gfx.KeyTab:
 			return gfx.EventResult{}, true
@@ -1625,16 +1726,16 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 	if event.Target.Scope() == hitAIExamples && (event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace) && !event.Repeat {
 		return gfx.EventResult{Focus: hitAIInput, Repaint: true}, true
 	}
-	// Up and Down on the closed approval chip open its menu, as they always
-	// have. The page menu takes the keyboard itself, so the first row is
-	// reached by the next Up or Down; there is no way to name it before it is
-	// declared.
+	// Up and Down open the approval menu and focus its current choice.
 	if event.Target == hitAIAutoScope && !panel.autoMenu && !event.Repeat &&
 		(event.Key == gfx.KeyDown || event.Key == gfx.KeyUp) {
 		panel.targetOpen = false
+		panel.addMenu = false
 		panel.modelMenu = false
-		panel.reasoningMenu = false
 		panel.autoMenu = true
+		panel.autoIndex = state.aiCurrentAutoIndex()
+		panel.autoFocus = true
+		panel.autoTypeahead.Reset()
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
 	handled := gfx.EventResult{Handled: true, Repaint: true}
@@ -1747,6 +1848,12 @@ func (state *State) aiPanelEnter() {
 // aiPanelText). On selectable conversation text it owns the copy chord, so a
 // selection never falls through to the terminal's copy.
 func (state *State) aiPanelShortcut(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	// Native windows deliver printable menu keys through OnShortcut.
+	if state.ai.panel.autoMenu && state.aiMenuShown() {
+		if result, handled := state.aiAutoPopoverKey(event); handled {
+			return result, true
+		}
+	}
 	if _, _, onText := aiTextTarget(event.Target); onText {
 		if chord, ok := keymap.FromEvent(event); ok {
 			switch state.shortcuts.actionFor(chord) {
@@ -1942,6 +2049,9 @@ func (state *State) aiCopyTextSelection() {
 func (state *State) aiPanelEditor(hit gfx.ID) *text.Editor {
 	if hit == hitAIConfirm && len(state.ai.approvals) > 0 && state.ai.approvals[0].request.NeedsText {
 		return &state.ai.confirm
+	}
+	if hit == hitAIModelPickerSearch && state.ai.panel.modelMenu {
+		return &state.ai.panel.modelSearch
 	}
 	return nil
 }
