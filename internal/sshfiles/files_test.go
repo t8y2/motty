@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,13 +17,15 @@ import (
 )
 
 type fakeEndpointRemote struct {
-	cwd     string
-	files   map[string]string
-	entries []os.FileInfo
-	wdErr   error
-	dirErr  error
-	closed  bool
-	openFn  func(path string) (io.ReadCloser, error)
+	cwd      string
+	files    map[string]string
+	entries  []os.FileInfo
+	wdErr    error
+	dirErr   error
+	wdCalls  atomic.Int32
+	dirCalls atomic.Int32
+	closed   bool
+	openFn   func(path string) (io.ReadCloser, error)
 }
 
 type fakeFileInfo struct {
@@ -37,8 +40,12 @@ func (f fakeFileInfo) ModTime() time.Time { return time.Unix(1700000000, 0) }
 func (f fakeFileInfo) IsDir() bool        { return false }
 func (f fakeFileInfo) Sys() any           { return nil }
 
-func (r *fakeEndpointRemote) Getwd() (string, error) { return r.cwd, r.wdErr }
+func (r *fakeEndpointRemote) Getwd() (string, error) {
+	r.wdCalls.Add(1)
+	return r.cwd, r.wdErr
+}
 func (r *fakeEndpointRemote) ReadDir(string) ([]os.FileInfo, error) {
+	r.dirCalls.Add(1)
 	if r.dirErr != nil {
 		return nil, r.dirErr
 	}
@@ -97,8 +104,12 @@ func TestRemotesShareEndpointIdentityMismatchRejects(t *testing.T) {
 			"/etc/machine-id":                 "machine-b",
 		},
 	}
-	if same, _, _ := remotesShareEndpointIdentity(hostA, hostB); same {
-		t.Fatal("expected different host identities to return false even with identical empty dirs")
+	if same, idA, idB := remotesShareEndpointIdentity(hostA, hostB); same || idA == "" || idB == "" || idA == idB {
+		t.Fatalf("expected different host identities to short-circuit false, got same=%v idA=%q idB=%q", same, idA, idB)
+	}
+	if hostA.wdCalls.Load() != 0 || hostB.wdCalls.Load() != 0 || hostA.dirCalls.Load() != 0 || hostB.dirCalls.Load() != 0 {
+		t.Fatalf("expected Getwd/ReadDir skipped on identity mismatch, got wd=(%d,%d) dir=(%d,%d)",
+			hostA.wdCalls.Load(), hostB.wdCalls.Load(), hostA.dirCalls.Load(), hostB.dirCalls.Load())
 	}
 
 	unknown := &fakeEndpointRemote{cwd: "/home/user"}

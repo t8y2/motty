@@ -262,20 +262,59 @@ func remotesShareEndpointIdentityWithin(ctx context.Context, probe, dedicated sf
 	}
 	probeCtx, cancel := context.WithTimeout(freshCtx(ctx), timeout)
 	defer cancel()
-	type sideOutcome struct {
-		id     string
-		idOK   bool
+
+	// Stage 1: compare host identities concurrently so mismatches short-circuit
+	// before calling Getwd or ReadDir on either side.
+	type identityOutcome struct {
+		id   string
+		ok   bool
+		done bool
+	}
+	probeIDCh := make(chan identityOutcome, 1)
+	dedicatedIDCh := make(chan identityOutcome, 1)
+	readID := func(r sftpclient.Remote, out chan<- identityOutcome) {
+		id, ok := readRemoteHostIdentity(r)
+		out <- identityOutcome{id: id, ok: ok, done: true}
+	}
+	go readID(probe, probeIDCh)
+	go readID(dedicated, dedicatedIDCh)
+
+	var pID, dID identityOutcome
+	for !(pID.done && dID.done) {
+		select {
+		case pID = <-probeIDCh:
+		case dID = <-dedicatedIDCh:
+		case <-probeCtx.Done():
+			// If primary answered while dedicated stalled, prefer primary so the
+			// caller closes the stalled dedicated transport instead of hanging on
+			// subsequent directory listings.
+			if pID.done && !dID.done {
+				return false, pID.id, ""
+			}
+			return true, "", ""
+		}
+	}
+	if pID.ok || dID.ok {
+		// When at least one side exposes a reliable host identity, require both
+		// sides to expose the same identity.
+		if !pID.ok || !dID.ok || pID.id != dID.id {
+			return false, pID.id, dID.id
+		}
+	}
+
+	// Stage 2: compare working directory and listing concurrently under the
+	// remaining timeout budget.
+	type dirOutcome struct {
 		cwd    string
 		cwdErr error
 		dirs   []os.FileInfo
 		dirErr error
 		done   bool
 	}
-	probeCh := make(chan sideOutcome, 1)
-	dedicatedCh := make(chan sideOutcome, 1)
-	inspect := func(r sftpclient.Remote, out chan<- sideOutcome) {
-		var res sideOutcome
-		res.id, res.idOK = readRemoteHostIdentity(r)
+	probeDirCh := make(chan dirOutcome, 1)
+	dedicatedDirCh := make(chan dirOutcome, 1)
+	readDir := func(r sftpclient.Remote, out chan<- dirOutcome) {
+		var res dirOutcome
 		res.cwd, res.cwdErr = r.Getwd()
 		if res.cwdErr == nil {
 			res.dirs, res.dirErr = r.ReadDir(res.cwd)
@@ -283,46 +322,37 @@ func remotesShareEndpointIdentityWithin(ctx context.Context, probe, dedicated sf
 		res.done = true
 		out <- res
 	}
-	go inspect(probe, probeCh)
-	go inspect(dedicated, dedicatedCh)
+	go readDir(probe, probeDirCh)
+	go readDir(dedicated, dedicatedDirCh)
 
-	var pRes, dRes sideOutcome
-	for !(pRes.done && dRes.done) {
+	var pDir, dDir dirOutcome
+	for !(pDir.done && dDir.done) {
 		select {
-		case pRes = <-probeCh:
-		case dRes = <-dedicatedCh:
+		case pDir = <-probeDirCh:
+		case dDir = <-dedicatedDirCh:
 		case <-probeCtx.Done():
-			// If primary answered while dedicated stalled, prefer primary so the
-			// caller closes the stalled dedicated transport instead of hanging on
-			// subsequent directory listings.
-			if pRes.done && !dRes.done {
-				return false, pRes.id, ""
+			if pDir.done && !dDir.done {
+				return false, pID.id, ""
 			}
-			return true, "", ""
+			return true, pID.id, dID.id
 		}
 	}
-	if pRes.idOK || dRes.idOK {
-		// When at least one side exposes a reliable host identity, require both
-		// sides to expose the same identity.
-		if !pRes.idOK || !dRes.idOK || pRes.id != dRes.id {
-			return false, pRes.id, dRes.id
-		}
-	}
+
 	// When both sides lack /proc/sys/kernel/random/boot_id or machine-id (BSD,
 	// macOS, containers without /proc), identity is unknown rather than proven
 	// different: fall back to comparing working directory and directory listing
 	// so dedicated file transfers are not permanently disabled on those hosts.
-	identityUnknown := !pRes.idOK && !dRes.idOK
-	if pRes.cwdErr != nil || dRes.cwdErr != nil {
-		return identityUnknown, pRes.id, dRes.id
+	identityUnknown := !pID.ok && !dID.ok
+	if pDir.cwdErr != nil || dDir.cwdErr != nil {
+		return identityUnknown, pID.id, dID.id
 	}
-	if pRes.cwd != dRes.cwd {
-		return false, pRes.id, dRes.id
+	if pDir.cwd != dDir.cwd {
+		return false, pID.id, dID.id
 	}
-	if pRes.dirErr != nil || dRes.dirErr != nil {
-		return identityUnknown, pRes.id, dRes.id
+	if pDir.dirErr != nil || dDir.dirErr != nil {
+		return identityUnknown, pID.id, dID.id
 	}
-	return sameDirectoryEntries(pRes.dirs, dRes.dirs), pRes.id, dRes.id
+	return sameDirectoryEntries(pDir.dirs, dDir.dirs), pID.id, dID.id
 }
 
 func readRemoteHostIdentityWithin(ctx context.Context, r sftpclient.Remote, timeout time.Duration) (string, bool) {
