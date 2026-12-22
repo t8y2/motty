@@ -95,12 +95,16 @@ func TestARefusedRedirectedAccountIsAskedForAgain(t *testing.T) {
 		t.Fatalf("third logon = %+v", got)
 	}
 
-	// The redial of a resized pane does not ask about bob again.
+	// The redial of a resized pane does not ask about bob again, in any case
+	// the server spells his account.
 	redial := newDesktopConn(host, func() {}, nil, time.Second, nil, nil)
 	defer redial.cancel()
 	redial.inherit(conn)
 	if password, err := redial.askAccount("CORP", "bob"); err != nil || password != "bob-pw" {
 		t.Fatalf("redial asked about bob: %q, %v", password, err)
+	}
+	if password, err := redial.askAccount("corp", "BOB"); err != nil || password != "bob-pw" {
+		t.Fatalf("redial asked about bob in another case: %q, %v", password, err)
 	}
 }
 
@@ -252,5 +256,68 @@ func TestARefusedRedirectionPasswordDoesNotAskTheUserAgain(t *testing.T) {
 	}
 	if attempts != 1 {
 		t.Fatalf("%d attempts, want 1", attempts)
+	}
+}
+
+// A redirected account's stored answer, refusal and retry count follow the
+// account in any case the server spells its domain and user name.
+func TestARedirectedAccountMatchesInAnyCase(t *testing.T) {
+	type question struct {
+		user    string
+		attempt int
+	}
+	asked := make(chan question, 16)
+	attempts := 0
+	open := func(ctx context.Context, request desktopRequest) (desktop.Session, error) {
+		attempts++
+		if attempts == 1 {
+			first, err := request.AskAccount("CORP", "bob")
+			if err != nil {
+				return nil, err
+			}
+			second, err := request.AskAccount("corp", "BOB")
+			if err != nil {
+				return nil, err
+			}
+			if first != second {
+				return nil, fmt.Errorf("same account asked twice: %q, %q", first, second)
+			}
+			return nil, fmt.Errorf("%w: %w", rdp.ErrAuthFailed, &rdp.RedirectedAccountError{Domain: "corp", Username: "BOB", Err: errors.New("refused")})
+		}
+		if _, err := request.AskAccount("Corp", "Bob"); err != nil {
+			return nil, err
+		}
+		return nil, errors.New("done")
+	}
+	host := Host{Protocol: protocolRDP, Address: "broker.example", Port: 3389, User: "alice"}
+	conn := newDesktopConn(host, func() {}, open, time.Second, nil, nil)
+	defer conn.cancel()
+	go func() {
+		var answered uint64
+		for {
+			status := conn.Status()
+			if status.Phase == sshconn.PhasePasswordPrompt && status.Prompt > answered {
+				answered = status.Prompt
+				asked <- question{status.Endpoint.User, status.Attempt}
+				conn.SubmitPassword("pw")
+			}
+			if status.Phase == sshconn.PhaseFailed || conn.ctx.Err() != nil {
+				close(asked)
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	conn.startDirect()
+	var got []question
+	for q := range asked {
+		got = append(got, q)
+	}
+	want := []question{
+		{rdpAccountPrefix + `CORP\bob`, 1},
+		{rdpAccountPrefix + `Corp\Bob`, 2},
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("questions = %v, want %v", got, want)
 	}
 }

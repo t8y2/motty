@@ -31,7 +31,9 @@ func TestRedirectedAccountsGetTheirOwnPassword(t *testing.T) {
 		{name: "the same account", redirection: &pdu.RedirectInfo{Flags: pdu.LBUsername | pdu.LBDomain, Username: "ALICE", Domain: "corp"}, want: [3]string{"corp", "ALICE", "own"}},
 		{name: "a password sent", redirection: &pdu.RedirectInfo{Flags: pdu.LBUsername | pdu.LBPassword, Username: "bob", Password: []byte{'p', 0, 'w', 0, 0, 0}}, ask: true, want: [3]string{"CORP", "bob", "pw"}},
 		{name: "the user's password sent back", redirection: &pdu.RedirectInfo{Flags: pdu.LBUsername | pdu.LBPassword, Username: "alice", Password: []byte{'o', 0, 'w', 0, 'n', 0, 0, 0}}, want: [3]string{"CORP", "alice", "own"}, own: true},
-		{name: "the user's password under another spelling", redirection: &pdu.RedirectInfo{Flags: pdu.LBDomain | pdu.LBUsername | pdu.LBPassword, Domain: "OTHER", Username: "alice@corp.example", Password: []byte{'o', 0, 'w', 0, 'n', 0, 0, 0}}, want: [3]string{"OTHER", "alice@corp.example", "own"}, own: true},
+		{name: "the user's password under another spelling", redirection: &pdu.RedirectInfo{Flags: pdu.LBDomain | pdu.LBUsername | pdu.LBPassword, Domain: "OTHER", Username: "alice@corp.example", Password: []byte{'o', 0, 'w', 0, 'n', 0, 0, 0}}, want: [3]string{"OTHER", "alice@corp.example", "own"}},
+		{name: "another account with the user's password", redirection: &pdu.RedirectInfo{Flags: pdu.LBUsername | pdu.LBPassword, Username: "bob", Password: []byte{'o', 0, 'w', 0, 'n', 0, 0, 0}}, want: [3]string{"CORP", "bob", "own"}},
+		{name: "the user's account in another case with the user's password", redirection: &pdu.RedirectInfo{Flags: pdu.LBDomain | pdu.LBUsername | pdu.LBPassword, Domain: "corp", Username: "ALICE", Password: []byte{'o', 0, 'w', 0, 'n', 0, 0, 0}}, want: [3]string{"corp", "ALICE", "own"}, own: true},
 		{name: "a cookie for the user's account", redirection: &pdu.RedirectInfo{Flags: pdu.LBUsername | pdu.LBPassword | pdu.LBPasswordIsPKEncrypted, Username: "alice", Password: []byte{1, 2, 3, 4}}, want: [3]string{"CORP", "alice", "own"}, own: true},
 		{name: "a cookie for another account", redirection: &pdu.RedirectInfo{Flags: pdu.LBUsername | pdu.LBPassword | pdu.LBPasswordIsPKEncrypted, Username: "bob", Password: []byte{1, 2, 3, 4}}, ask: true, want: [3]string{"CORP", "bob", "asked"}, asked: `CORP\bob`, own: true},
 		{name: "another password for the user's account", redirection: &pdu.RedirectInfo{Flags: pdu.LBUsername | pdu.LBPassword, Username: "alice", Password: []byte{'p', 0, 'w', 0, 0, 0}}, want: [3]string{"CORP", "alice", "pw"}},
@@ -220,5 +222,50 @@ func TestRDSTLSAsksForNoPassword(t *testing.T) {
 	}
 	if asks != 0 {
 		t.Fatalf("asked %d times, want none", asks)
+	}
+}
+
+// The same redirected account is answered and refused once however the
+// server spells its domain and user name.
+func TestRedirectedAccountMapsMatchInAnyCase(t *testing.T) {
+	options := DefaultOptions()
+	options.Host = "broker.example"
+	options.Domain, options.Username, options.Password = "CORP", "alice", "own"
+	asks := 0
+	options.AskRedirectPassword = func(domain, username string) (string, error) {
+		asks++
+		return "bob-pw", nil
+	}
+	client, err := NewClient(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.chainFrom()
+	client.redirection = &pdu.RedirectInfo{Flags: pdu.LBUsername, Username: "bob"}
+	if _, _, password, err := client.credentials(); err != nil || password != "bob-pw" {
+		t.Fatalf("first hop = %q, %v", password, err)
+	}
+	client.chainFrom()
+	client.redirection = &pdu.RedirectInfo{Flags: pdu.LBDomain | pdu.LBUsername, Domain: "corp", Username: "BOB"}
+	if _, _, password, err := client.credentials(); err != nil || password != "bob-pw" || asks != 1 || !client.askedPassword || client.askedDomain != "CORP" || client.askedUser != "bob" {
+		t.Fatalf("same account in another case = %q, %v, asked %d as %q\\%q; want bob's stored answer once", password, err, asks, client.askedDomain, client.askedUser)
+	}
+	refused := DefaultOptions()
+	refused.Host = "broker.example"
+	refused.Domain, refused.Username = "CORP", "alice"
+	declined := errors.New("declined")
+	refusedAsks := 0
+	refused.AskRedirectPassword = func(string, string) (string, error) { refusedAsks++; return "", declined }
+	another, err := NewClient(refused)
+	if err != nil {
+		t.Fatal(err)
+	}
+	another.redirection = &pdu.RedirectInfo{Flags: pdu.LBUsername, Username: "bob"}
+	if _, _, _, err := another.credentials(); !errors.Is(err, declined) {
+		t.Fatalf("first refusal = %v, want declined", err)
+	}
+	another.redirection = &pdu.RedirectInfo{Flags: pdu.LBDomain | pdu.LBUsername, Domain: "corp", Username: "BOB"}
+	if _, _, _, err := another.credentials(); !errors.Is(err, declined) || refusedAsks != 1 {
+		t.Fatalf("same account in another case = %v, asked %d times; want one refusal", err, refusedAsks)
 	}
 }

@@ -270,11 +270,12 @@ type Client struct {
 	redirection  *pdu.RedirectInfo
 	redirections int
 	// redirectAnswers is what Options.AskRedirectPassword answered for each
-	// account, as DOMAIN\user, and redirectRefusals the error it ended with,
-	// so an account is asked about once however often its credentials are
-	// read: by every NLA probe, the TLS-only fallback, and the reconnections
-	// of a session that a redirection keeps sending there (Motty addition).
-	redirectAnswers  map[string]string
+	// account, and redirectRefusals the error it ended with, both keyed by
+	// RedirectAccountKey so an account is asked about once however often its
+	// credentials are read and however the server spells it: by every NLA
+	// probe, the TLS-only fallback, and the reconnections of a session that a
+	// redirection keeps sending there (Motty addition).
+	redirectAnswers  map[string]redirectAnswer
 	redirectRefusals map[string]error
 	// chainDomain and chainUser, when chained, are the account the connection
 	// a redirection came from logged on as: what a redirection leaves out
@@ -538,30 +539,40 @@ func (c *Client) account() (domain, username string) {
 // back is the user's, an answer the user gave for the account sent back is
 // that answer, and anything else is the redirection's, which asking the user
 // again cannot fix.
+type redirectAnswer struct {
+	domain, username, password string
+}
+
+// RedirectAccountKey returns the key under which answers, refusals and
+// retries for an account a redirection names are kept: its domain and user
+// name without regard to case, since the server may spell them differently on
+// each hop. It is for maps, not display.
+func RedirectAccountKey(domain, username string) string {
+	return strings.ToLower(domain) + `\` + strings.ToLower(username)
+}
+
 func (c *Client) ownerOfSent(domain, username, password string) {
 	// An answer first: the user may have typed the same password for another
 	// account, and its refusal is that account's, not the user's own.
 	if asked, ok := c.answeredFor(domain, username, password); ok {
 		c.askedPassword = true
-		c.askedDomain, c.askedUser, _ = strings.Cut(asked, `\`)
+		c.askedDomain, c.askedUser = asked.domain, asked.username
 		return
 	}
-	if password != "" && password == c.opts.Password {
-		return // whatever spelling of the account it is sent for
+	// The user's own password sent back is theirs only for their own
+	// account: another account that happens to use the same password is
+	// still the redirection's, and its refusal must not be put to the user.
+	if password != "" && password == c.opts.Password && c.ownAccount(domain, username) {
+		return
 	}
 	c.sentPassword = true
 }
 
-// answeredFor finds the account, as it was asked, whose answer the user gave
-// is password, when that is domain\username spelled in any case.
-func (c *Client) answeredFor(domain, username, password string) (string, bool) {
-	account := domain + `\` + username
-	for asked, answer := range c.redirectAnswers {
-		if strings.EqualFold(asked, account) && answer == password {
-			return asked, true
-		}
-	}
-	return "", false
+// answeredFor finds the answer the user gave for domain\username, as it was
+// asked, when that answer is password,.
+func (c *Client) answeredFor(domain, username, password string) (redirectAnswer, bool) {
+	answer, ok := c.redirectAnswers[RedirectAccountKey(domain, username)]
+	return answer, ok && answer.password == password
 }
 
 // chainAccount reports whether domain\username is the account an earlier
@@ -601,30 +612,31 @@ func (c *Client) credentials() (domain, username, password string, err error) {
 	case c.opts.AskRedirectPassword == nil:
 		return domain, username, "", nil
 	}
-	account := domain + `\` + username
-	if err := c.redirectRefusals[account]; err != nil {
+	key := RedirectAccountKey(domain, username)
+	if err := c.redirectRefusals[key]; err != nil {
 		return domain, username, "", err
 	}
-	answer, ok := c.redirectAnswers[account]
+	answer, ok := c.redirectAnswers[key]
 	if !ok {
 		var err error
-		if answer, err = c.opts.AskRedirectPassword(domain, username); err != nil {
+		if answer.password, err = c.opts.AskRedirectPassword(domain, username); err != nil {
 			// Fatal: no NLA probe or TLS-only fallback runs, each of which
 			// would read the credentials, and so ask, again.
 			err = fmt.Errorf("%w: password for the redirected account: %w: %w", ErrAuthFailed, nla.ErrCredentialsFatal, err)
 			if c.redirectRefusals == nil {
 				c.redirectRefusals = map[string]error{}
 			}
-			c.redirectRefusals[account] = err
+			c.redirectRefusals[key] = err
 			return domain, username, "", err
 		}
+		answer.domain, answer.username = domain, username
 		if c.redirectAnswers == nil {
-			c.redirectAnswers = map[string]string{}
+			c.redirectAnswers = map[string]redirectAnswer{}
 		}
-		c.redirectAnswers[account] = answer
+		c.redirectAnswers[key] = answer
 	}
-	c.askedPassword, c.askedDomain, c.askedUser = true, domain, username
-	return domain, username, answer, nil
+	c.askedPassword, c.askedDomain, c.askedUser = true, answer.domain, answer.username
+	return domain, username, answer.password, nil
 }
 
 // redirectionHoldsCookie reports whether the redirection in flight carries its

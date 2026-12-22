@@ -37,6 +37,13 @@ type RedirectedAccountError = rdpcore.RedirectedAccountError
 // user again would not change it.
 var ErrRedirectPasswordRefused = rdpcore.ErrRedirectPasswordRefused
 
+// RedirectAccountKey returns the key for the account an RDP redirection names:
+// its domain and user name without regard to case, as the session keeps its
+// answer and retry count.
+func RedirectAccountKey(domain, username string) string {
+	return rdpcore.RedirectAccountKey(domain, username)
+}
+
 // ErrAuthRequired is returned by Open when there is no password and no way to
 // ask for one.
 var ErrAuthRequired = errors.New("rdp: a password is required")

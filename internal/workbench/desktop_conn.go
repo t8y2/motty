@@ -357,8 +357,9 @@ func (conn *desktopConn) askAccount(domain, username string) (string, error) {
 	if domain != "" {
 		account = domain + `\` + username
 	}
+	key := rdp.RedirectAccountKey(domain, username)
 	conn.mu.Lock()
-	if answer, ok := conn.redirectAnswers[account]; ok {
+	if answer, ok := conn.redirectAnswers[key]; ok {
 		conn.mu.Unlock()
 		return answer, nil
 	}
@@ -373,14 +374,14 @@ func (conn *desktopConn) askAccount(domain, username string) (string, error) {
 		conn.redirectAttempts = map[string]int{}
 	}
 	conn.redirectAccount = account
-	conn.redirectAttempts[account]++
-	answer, err := conn.askPassword(conn.redirectAttempts[account], true)
+	conn.redirectAttempts[key]++
+	answer, err := conn.askPassword(conn.redirectAttempts[key], true)
 	if err == nil {
 		conn.mu.Lock()
 		if conn.redirectAnswers == nil {
 			conn.redirectAnswers = map[string]string{}
 		}
-		conn.redirectAnswers[account] = answer
+		conn.redirectAnswers[key] = answer
 		conn.mu.Unlock()
 	}
 	return answer, err
@@ -467,15 +468,12 @@ func (conn *desktopConn) run() {
 		if redirected {
 			// Only the account refused is asked again, as a retry even when
 			// its answer came from the pane this one was redialed for.
-			account := refused.Username
-			if refused.Domain != "" {
-				account = refused.Domain + `\` + refused.Username
-			}
-			delete(conn.redirectAnswers, account)
+			key := rdp.RedirectAccountKey(refused.Domain, refused.Username)
+			delete(conn.redirectAnswers, key)
 			if conn.redirectAttempts == nil {
 				conn.redirectAttempts = map[string]int{}
 			}
-			conn.redirectAttempts[account] = max(conn.redirectAttempts[account], 1)
+			conn.redirectAttempts[key] = max(conn.redirectAttempts[key], 1)
 		}
 		conn.mu.Unlock()
 	}
