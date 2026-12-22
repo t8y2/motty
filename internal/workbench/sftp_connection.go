@@ -214,10 +214,16 @@ func (state *State) dedicatedFileSession(id uint32) *Session {
 	return nil
 }
 
+// ownConnection reports whether the panel talks over its own SSH connection,
+// opened because the session's transport refused it a channel.
+func (view *sftpView) ownConnection() bool {
+	return view.dedicated != nil && view.dedicated.ready
+}
+
 // fileConnection is the SSH connection the panel's own commands run on: the
 // session's transport, or the panel's separate connection once it is up.
 func (view *sftpView) fileConnection(session *Session) Connection {
-	if view.dedicated != nil && view.dedicated.ready {
+	if view.ownConnection() {
 		return view.dedicated.conn
 	}
 	return session.conn

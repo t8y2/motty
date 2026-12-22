@@ -70,3 +70,46 @@ func TestWebToolsRequireInAppCapabilityAndApproval(t *testing.T) {
 		t.Fatalf("lost network failure: %+v", r)
 	}
 }
+
+func TestWebApprovalCoversTheRestOfTheRequest(t *testing.T) {
+	backend := &webTestBackend{}
+	asked := 0
+	approve := false
+	g := Gate{
+		Backend: backend, WebEnabled: true, Consent: NewConsent(),
+		Policy: risk.Policy{Enabled: true, AutoUpTo: risk.High},
+		Approver: func(_ context.Context, request Request) (bool, string, error) {
+			asked++
+			if request.Tool != tools.NameWebSearch && request.Tool != tools.NameWebFetch {
+				t.Fatalf("unexpected approval: %+v", request)
+			}
+			return approve, "", nil
+		},
+	}
+	ctx := context.Background()
+	// A declined call records no consent, so the next web call asks again.
+	if r := g.Run(ctx, tools.NameWebSearch, []byte(`{"query":"one"}`)); !r.Denied || asked != 1 || backend.calls != 0 {
+		t.Fatalf("first declined web call: %+v, asked %d, calls %d", r, asked, backend.calls)
+	}
+	if r := g.Run(ctx, tools.NameWebFetch, []byte(`{"url":"https://example.com/one"}`)); !r.Denied || asked != 2 || backend.calls != 0 {
+		t.Fatalf("second declined web call: %+v, asked %d, calls %d", r, asked, backend.calls)
+	}
+	approve = true
+	if r := g.Run(ctx, tools.NameWebSearch, []byte(`{"query":"two"}`)); r.IsError || asked != 3 || backend.calls != 1 {
+		t.Fatalf("approved web call: %+v, asked %d, calls %d", r, asked, backend.calls)
+	}
+	// Later web work in the same request runs without another question,
+	// including different tools and arguments.
+	if r := g.Run(ctx, tools.NameWebFetch, []byte(`{"url":"https://example.com/two"}`)); r.IsError || asked != 3 || backend.calls != 2 {
+		t.Fatalf("later fetch asked again: %+v, asked %d, calls %d", r, asked, backend.calls)
+	}
+	if r := g.Run(ctx, tools.NameWebSearch, []byte(`{"query":"three"}`)); r.IsError || asked != 3 || backend.calls != 3 {
+		t.Fatalf("later search asked again: %+v, asked %d, calls %d", r, asked, backend.calls)
+	}
+	// A new request starts with fresh consent and asks again.
+	g.Consent = NewConsent()
+	approve = false
+	if r := g.Run(ctx, tools.NameWebFetch, []byte(`{"url":"https://example.com/three"}`)); !r.Denied || asked != 4 || backend.calls != 3 {
+		t.Fatalf("new request reused consent: %+v, asked %d, calls %d", r, asked, backend.calls)
+	}
+}

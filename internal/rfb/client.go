@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -277,6 +278,10 @@ type Client struct {
 	// for (nil before any).
 	extClipboard bool
 	clip         []byte
+
+	// Tight framing and its clipboard capabilities are set during Connect.
+	tight, tightClipboardSend, tightClipboardReceive bool
+
 	// clipSettled is set once it is known whether the server speaks the extended
 	// clipboard; until then SendClipboard holds the text in clipPending.
 	clipSettled bool
@@ -365,6 +370,7 @@ func (client *Client) handshake(config Config) error {
 		return err
 	}
 	var security uint8
+	var requireTightVNC bool
 	switch client.Version {
 	case 3:
 		var value uint32
@@ -392,12 +398,24 @@ func (client *Client) handshake(config Config) error {
 			return err
 		}
 		security = chooseSecurity(types, config.Password != "" || config.AskPassword != nil, accountCredentials(config))
+		if (security == 0 || security == 1 || security == 2) && slices.Contains(types, securityTight) {
+			requireTightVNC = security == 2
+			security = securityTight
+		}
 		if security == 0 {
 			return fmt.Errorf("%w: the server offers %v", ErrUnsupported, types)
 		}
 		if _, err := client.conn.Write([]byte{security}); err != nil {
 			return err
 		}
+	}
+	if security == securityTight {
+		var err error
+		security, err = client.tightAuthentication(config, requireTightVNC)
+		if err != nil {
+			return err
+		}
+		client.tight = true
 	}
 	client.Security = int(security)
 	switch security {
@@ -546,14 +564,23 @@ func (client *Client) init(config Config) error {
 		return err
 	}
 	client.Name = printable(name)
+	if client.tight {
+		if err := client.initTightClipboard(); err != nil {
+			return fmt.Errorf("rfb: reading Tight interaction capabilities: %w", err)
+		}
+	}
 
 	encodings := config.Encodings
 	if encodings == nil {
 		encodings = DefaultEncodings
 	}
 	client.format, client.wireFormat = config.PixelFormat, config.PixelFormat
-	message := append(make([]byte, 0, 20+4+4*len(encodings)), client.format.message()...)
-	return client.write(append(message, encodingsMessage(encodings)...))
+	message := append(make([]byte, 0, 20+4+4*len(encodings)+4), client.format.message()...)
+	message = append(message, encodingsMessage(encodings)...)
+	if client.tightClipboardReceive {
+		message = binary.BigEndian.AppendUint32(message, tightClipboardEnable)
+	}
+	return client.write(message)
 }
 
 // encodingsMessage is the SetEncodings message that lists encodings.
@@ -782,15 +809,13 @@ func (client *Client) ClearClipboard() {
 	client.mu.Unlock()
 }
 
-// SendClipboard gives the server text for its clipboard. A server that speaks
-// the extended clipboard gets UTF-8; any other gets Latin-1, the only text RFC
-// 6143 carries, with the characters it cannot hold sent as '?'. Text beyond
-// MaxClipboard bytes is cut.
+// SendClipboard shares UTF-8 through Extended Clipboard or through TightVNC's
+// clipboard extension. The RFC 6143 fallback substitutes '?' for characters
+// outside Latin-1. Text beyond MaxClipboard bytes is cut.
 //
-// Which of the two the server speaks is known once the connection has started:
-// a server that offers the extended clipboard does so before its first update.
-// Text given earlier is held, only the latest of it, and sent then; sending it
-// at once would give a server that speaks UTF-8 a text already cut to Latin-1.
+// The initial send waits for the server's Extended Clipboard capabilities or
+// its first framebuffer update, whichever arrives first. Only the latest
+// text given before that point is sent.
 func (client *Client) SendClipboard(text string) error {
 	client.mu.Lock()
 	if !client.clipSettled {
@@ -802,6 +827,9 @@ func (client *Client) SendClipboard(text string) error {
 	client.mu.Unlock()
 	if extended {
 		return client.sendExtendedClipboard(text)
+	}
+	if client.tightClipboardSend {
+		return client.sendTightClipboard(text)
 	}
 	data := make([]byte, 0, min(len(text), MaxClipboard))
 	for _, r := range text {
@@ -865,6 +893,8 @@ func (client *Client) Run(sink Sink) error {
 			// the next request, once the one outstanding is answered.
 			client.refresh = true
 			client.mu.Unlock()
+		case tightClipboardMessage >> 24:
+			err = client.tightCutText(sink, kind)
 		case 248:
 			err = client.serverFence()
 		default:
@@ -1002,15 +1032,8 @@ func (client *Client) cutText(sink Sink) error {
 		// A negative length marks an extended clipboard message of -length bytes.
 		return client.extendedCutText(sink, -length)
 	}
-	if length > maxCutText {
-		return fmt.Errorf("%w: a %d byte clipboard", ErrProtocol, length)
-	}
-	if length > MaxClipboard {
-		_, err := io.CopyN(io.Discard, client.r, int64(length))
-		return err
-	}
-	data := make([]byte, length)
-	if _, err := io.ReadFull(client.r, data); err != nil {
+	data, err := client.readCutText(length)
+	if err != nil || data == nil {
 		return err
 	}
 	text := make([]rune, 0, len(data))
@@ -1021,6 +1044,21 @@ func (client *Client) cutText(sink Sink) error {
 	}
 	sink.ServerText(string(text))
 	return nil
+}
+
+// readCutText reads a bounded legacy or TightVNC cut-text payload. A nil
+// result with no error means oversized text was skipped.
+func (client *Client) readCutText(length uint32) ([]byte, error) {
+	if length > maxCutText {
+		return nil, fmt.Errorf("%w: a %d byte clipboard", ErrProtocol, length)
+	}
+	if length > MaxClipboard {
+		_, err := io.CopyN(io.Discard, client.r, int64(length))
+		return nil, err
+	}
+	data := make([]byte, length)
+	_, err := io.ReadFull(client.r, data)
+	return data, err
 }
 
 // update reads one FramebufferUpdate and then, if anyone is looking, asks for the

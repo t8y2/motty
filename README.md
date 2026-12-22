@@ -402,9 +402,11 @@ conversations can be renamed.
 
 In native desktop Agent mode, when asked to look up public information, the
 assistant can search the web (Bing) or read an HTTPS page from your computer.
-Every request shows the search query or URL for approval; the SSH host does not
-need internet access. Queries go to Bing and URLs go to their sites; do not put
-private information in either. Web content is reference data, not instructions.
+The first web call in a request shows the search query or URL for approval;
+once approved, later searches and page reads in that same request run without
+asking, and the next request asks again. The SSH host does not need internet
+access. Queries go to Bing and URLs go to their sites; do not put private
+information in either. Web content is reference data, not instructions.
 This tool is unavailable in the browser and is not exposed to external MCP.
 
 An optional MCP server exposes the same tools to external agents. It is off by
@@ -464,12 +466,13 @@ require a connected session. `local_proxy_start` exposes the local HTTP proxy on
 ### Backup and sync
 
 Encrypted `.mottybak` export, plus record-level sync through WebDAV,
-S3-compatible storage, a GitHub Gist or a Gitee snippet. Records carry hybrid logical clocks and
+S3-compatible storage, a GitHub Gist, a Gitee snippet or a Gitea, GitLab or CNB
+repository. Records carry hybrid logical clocks and
 90-day deletion tombstones, so computers converge without one overwriting the
 other. Tabs, window layout, shortcuts, fonts, key paths and cloud credentials
 stay local.
 
-Remote WebDAV and S3 addresses require HTTPS by default. To use a trusted LAN
+Remote WebDAV, S3 and Gitea/GitLab addresses require HTTPS by default. To use a trusted LAN
 service over HTTP, check **Allow insecure remote HTTP** at the bottom of its
 configuration form. The connection is unencrypted and authentication details may
 be intercepted; the backup file is still encrypted before upload. This choice

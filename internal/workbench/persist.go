@@ -569,7 +569,33 @@ type savedSession struct {
 	RemoteDirectory string `json:"remote_directory,omitempty"`
 	// LocalShell is the shell this local tab was opened with; empty follows the default.
 	LocalShell string `json:"local_shell,omitempty"`
+	// MuxName is the multiplexer session a tab the multiplexer panel opened
+	// is attached to, of program MuxProgram (muxsession.Kind.Program). Such a
+	// session outlives the app on its host, so the restored tab attaches to
+	// it again. MuxSource is the 1-based position in the saved tabs of the
+	// tab it was opened from, whose connection it borrows, or 0.
+	MuxName    string `json:"mux_name,omitempty"`
+	MuxProgram string `json:"mux_program,omitempty"`
+	MuxSource  int    `json:"mux_source,omitempty"`
 	savedTransport
+}
+
+// persisted reports whether the tab is saved with the workspace: a tab of its
+// own shell, or one attached to a named multiplexer session that can be
+// attached to again. Other command tabs (a container's shell) end with the
+// app.
+func (session *Session) persisted() bool {
+	return session.containerCommand == "" || session.muxName != ""
+}
+
+// muxKindOfProgram reads a saved MuxProgram.
+func muxKindOfProgram(program string) (muxsession.Kind, bool) {
+	for _, kind := range muxsession.Kinds {
+		if kind.Program() == program {
+			return kind, true
+		}
+	}
+	return 0, false
 }
 
 const maxRestoredSessions = 32
@@ -1047,25 +1073,36 @@ func (state *State) snapshot() savedState {
 			ViaShell: route.ViaShell, RelayCommand: route.Relay,
 		})
 	}
+	// The position each saved tab gets, so a multiplexer tab can name the tab
+	// it was opened from wherever that one stands.
+	savedPosition := make(map[uint32]int, len(state.sessions))
+	for index := range state.sessions {
+		if session := &state.sessions[index]; session.persisted() {
+			savedPosition[session.ID] = len(savedPosition) + 1
+		}
+	}
 	for index := range state.sessions {
 		session := &state.sessions[index]
-		if session.containerCommand != "" {
+		if !session.persisted() {
 			continue
 		}
+		var entry savedSession
 		if session.HostID == localHostID {
-			saved.Sessions = append(saved.Sessions, savedSession{CustomTitle: savedCustomSessionTitle(session.customTitle), Label: session.Title, Mention: session.Mention, Local: true, LocalDirectory: session.localDirectory, LocalShell: session.host.localShell})
-			if session.ID == state.activeSessionID {
-				saved.ActiveSession = len(saved.Sessions)
+			entry = savedSession{CustomTitle: savedCustomSessionTitle(session.customTitle), Label: session.Title, Mention: session.Mention, Local: true, LocalDirectory: session.localDirectory, LocalShell: session.host.localShell}
+		} else {
+			entry = savedSession{
+				CustomTitle: savedCustomSessionTitle(session.customTitle), Label: session.Title, Mention: session.Mention, Address: session.host.Address, User: session.host.User,
+				Port: session.host.Port, System: session.host.System.String(), SavedHost: session.HostID != 0, QuickConnect: session.HostID == 0 && session.host.quickConnect && session.usernameAsked,
+				CatalogID: session.savedCatalogID(), RemoteDirectory: session.startDirectory, LocalDirectory: session.localDirectory,
+				WorkspaceCommand: session.workspaceCommand,
+				savedTransport:   session.host.transport(),
 			}
-			continue
 		}
-		saved.Sessions = append(saved.Sessions, savedSession{
-			CustomTitle: savedCustomSessionTitle(session.customTitle), Label: session.Title, Mention: session.Mention, Address: session.host.Address, User: session.host.User,
-			Port: session.host.Port, System: session.host.System.String(), SavedHost: session.HostID != 0, QuickConnect: session.HostID == 0 && session.host.quickConnect && session.usernameAsked,
-			CatalogID: session.savedCatalogID(), RemoteDirectory: session.startDirectory, LocalDirectory: session.localDirectory,
-			WorkspaceCommand: session.workspaceCommand,
-			savedTransport:   session.host.transport(),
-		})
+		if session.muxName != "" {
+			entry.MuxName, entry.MuxProgram, entry.MuxSource = session.muxName, session.muxKind.Program(), savedPosition[session.muxSource]
+			entry.WorkspaceCommand = WorkspaceCommand{}
+		}
+		saved.Sessions = append(saved.Sessions, entry)
 		if session.ID == state.activeSessionID {
 			saved.ActiveSession = len(saved.Sessions)
 		}
@@ -1988,6 +2025,10 @@ func (state *State) restoreSessions(entries []savedSession, active int) []uint32
 		if len(state.sessions) == maxRestoredSessions {
 			break
 		}
+		muxKind, muxOK := muxKindOfProgram(entry.MuxProgram)
+		if entry.MuxName != "" && (!muxOK || !muxKind.ValidNameFor(entry.MuxName)) {
+			continue // a session this build cannot attach to is no shell tab
+		}
 		host, ok := state.restoreSessionHost(entry)
 		if !ok {
 			continue
@@ -2022,10 +2063,50 @@ func (state *State) restoreSessions(entries []savedSession, active int) []uint32
 		} else {
 			session.setStartDirectory(entry.RemoteDirectory)
 		}
+		if entry.MuxName != "" {
+			// A multiplexer tab attaches to its session again, as it does
+			// when its connection drops (reattachMux).
+			session.muxName, session.muxKind = entry.MuxName, muxKind
+			session.containerCommand = muxKind.AttachCommand(entry.MuxName)
+			session.commandSeesHostFiles = true
+			session.workspaceCommand = WorkspaceCommand{}
+		}
 		sourceSessions[sourceIndex] = session.ID
 		state.nextSessionID++
 		if sourceIndex+1 == active {
 			state.activeSessionID = session.ID
+		}
+	}
+	// A multiplexer tab borrows the connection of the tab it was opened from,
+	// once both are back.
+	for sourceIndex, entry := range entries {
+		id := sourceSessions[sourceIndex]
+		if id == 0 || entry.MuxSource < 1 || entry.MuxSource > len(sourceSessions) || entry.MuxSource == sourceIndex+1 {
+			continue
+		}
+		if session, ok := state.sessionByIDPointer(id); ok && session.muxName != "" {
+			if source := sourceSessions[entry.MuxSource-1]; source != 0 {
+				session.muxSource = source
+			}
+		}
+	}
+	// Each names its host as the shell tab it was first opened from does,
+	// which a rename in the panel finds it by.
+	for index := range state.sessions {
+		if session := &state.sessions[index]; session.muxName != "" {
+			root := session
+			for range state.sessions {
+				source, ok := state.sessionByIDPointer(root.muxSource)
+				if root.muxSource == 0 || !ok {
+					break
+				}
+				root = source
+			}
+			// Only a saved host's name holds before the tab dials: a typed
+			// host's takes the route it is reached by, known once it has.
+			if root != session && root.muxName == "" && root.host.CatalogID != "" {
+				session.muxHost = muxSharedKeyOf(root)
+			}
 		}
 	}
 	if state.activeSessionID == 0 && len(state.sessions) > 0 {
@@ -2070,6 +2151,10 @@ func (state *State) restoreSessionHost(entry savedSession) (Host, bool) {
 			// gone is dropped rather than reopened on its neighbour.
 			for _, saved := range state.hosts {
 				if saved.CatalogID == entry.CatalogID {
+					if entry.MuxName != "" && host.isWSL() && saved.isWSL() && host.Address != "" {
+						// A mux tab was pinned to its running distribution and user.
+						saved.Address, saved.User, saved.System = host.Address, host.User, host.System
+					}
 					return saved, true
 				}
 			}

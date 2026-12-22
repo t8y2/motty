@@ -1176,6 +1176,12 @@ type Messages struct {
 	ConnChangedTrustedFmt   string
 	ConnChangedPresented    string
 	ConnChangedHintFmt      string
+
+	ConnAlgorithmFailedFmt   string
+	ConnAlgorithmHintFmt     string // Advanced options and SSH algorithms labels.
+	ConnJumpAlgorithmHintFmt string // Failing jump endpoint, then the two labels.
+	ConnAlgorithmCompression string
+
 	// ConnProbeRefused explains a close that the client's own optional probes
 	// caused: the server permits only an interactive session, so the host was
 	// kept to one and the retry can connect.
@@ -1836,6 +1842,7 @@ type Messages struct {
 	ConnClose                  string
 	ConnRetry                  string
 	ConnLegacyTLS              string
+	ConnCompatibleAlgorithms   string
 	ConnStandardSecurity       string
 	ConnStandardSecurityOnly   string
 	ConnCancelReconnect        string

@@ -94,6 +94,12 @@ saved passwords and the shell are only as private as the transport.
   account and its category selection are shared by every browser through the
   relay, while its password stays in the relay's vault and none of it is
   uploaded as part of the synced configuration.
+- The browser encrypts and merges backups locally. It sends storage credentials
+  and encrypted files to the same-origin `POST /sync` endpoint over the relay
+  connection. Use HTTPS outside loopback. The relay performs connection tests
+  and reads and writes for WebDAV, S3, snippets and Git repositories. Storage
+  addresses (including localhost) resolve from the relay. Use a GitHub token
+  for Gist in Web mode. The relay does not use its own GitHub CLI login.
 - SSH: host-key confirmation, password and keyboard-interactive prompts, PTY
   sessions, terminal input and output.
 - Quick connect (`user@host:port`) and the terminal tab.
