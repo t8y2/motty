@@ -112,7 +112,7 @@ func TestWebRefusesNonPublicAndFailures(t *testing.T) {
 		}
 		return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil
 	}
-	for _, target := range []string{"https://localhost/", "https://printer.local/", "https://127.0.0.1/", "https://[::1]/", "https://169.254.169.254/", "https://192.168.1.1/", "https://mixed.example.com/", "https://private.example.com/", "https://example.com:8443/", "http://example.com/", "https://user:pass@example.com/"} {
+	for _, target := range []string{"https://localhost/", "https://printer.local/", "https://127.0.0.1/", "https://[::1]/", "https://169.254.169.254/", "https://192.168.1.1/", "https://198.18.0.1/", "https://[fc00::1]/", "https://mixed.example.com/", "https://private.example.com/", "https://example.com:8443/", "http://example.com/", "https://user:pass@example.com/"} {
 		if _, err := c.Fetch(context.Background(), tools.WebFetchArgs{URL: target}); err == nil {
 			t.Fatalf("accepted %s", target)
 		}
@@ -120,7 +120,7 @@ func TestWebRefusesNonPublicAndFailures(t *testing.T) {
 	if calls != 0 {
 		t.Fatalf("private request reached transport %d", calls)
 	}
-	for _, ip := range []string{"::ffff:192.168.1.1", "100.64.0.1", "192.0.2.1", "2001:db8::1", "2002:7f00:1::", "64:ff9b::7f00:1"} {
+	for _, ip := range []string{"::ffff:192.168.1.1", "100.64.0.1", "192.0.2.1", "198.18.0.1", "2001:db8::1", "2002:7f00:1::", "64:ff9b::7f00:1"} {
 		if public(netip.MustParseAddr(ip)) {
 			t.Fatalf("accepted %s", ip)
 		}
@@ -134,6 +134,51 @@ func TestWebRefusesNonPublicAndFailures(t *testing.T) {
 	c.http.Transport = roundTrip(func(*http.Request) (*http.Response, error) { return nil, errors.New("offline") })
 	if _, err := c.Fetch(context.Background(), tools.WebFetchArgs{URL: "https://example.com/"}); err == nil || !strings.Contains(err.Error(), "offline") {
 		t.Fatalf("network failure: %v", err)
+	}
+}
+
+func TestWebFetchAllowsTUNFakeIPOnlyFromDNS(t *testing.T) {
+	if !native {
+		t.Skip("native web access is not available in a browser")
+	}
+	calls := 0
+	c := client(t, func(r *http.Request) (*http.Response, error) {
+		calls++
+		ips, _ := r.Context().Value(pinnedKey{}).([]netip.Addr)
+		want := map[string]string{"tun.example.com": "198.18.0.7", "tun6.example.com": "fc00::1"}[r.URL.Hostname()]
+		if want == "" || len(ips) != 1 || ips[0].String() != want {
+			t.Fatalf("wrong pinned addresses %v for %s", ips, r.URL.Hostname())
+		}
+		return response(200, "text/plain", "via TUN"), nil
+	})
+	c.lookup = func(_ context.Context, host string) ([]netip.Addr, error) {
+		switch host {
+		case "tun.example.com":
+			return []netip.Addr{netip.MustParseAddr("198.18.0.7")}, nil
+		case "tun6.example.com":
+			return []netip.Addr{netip.MustParseAddr("fc00::1")}, nil
+		case "mixed.example.com":
+			return []netip.Addr{netip.MustParseAddr("198.18.0.7"), netip.MustParseAddr("10.0.0.1")}, nil
+		}
+		return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil
+	}
+	for _, target := range []string{"https://tun.example.com/", "https://tun6.example.com/"} {
+		raw, err := c.Fetch(context.Background(), tools.WebFetchArgs{URL: target})
+		var got fetchResult
+		if err != nil || json.Unmarshal([]byte(raw), &got) != nil || got.Text != "via TUN" {
+			t.Fatalf("%s: %s %v", target, raw, err)
+		}
+	}
+	if _, err := c.Fetch(context.Background(), tools.WebFetchArgs{URL: "https://mixed.example.com/"}); err == nil || !strings.Contains(err.Error(), "non-public") {
+		t.Fatalf("mixed fake and private address accepted: %v", err)
+	}
+	for _, target := range []string{"https://198.18.0.7/", "https://[fc00::1]/"} {
+		if _, err := c.Fetch(context.Background(), tools.WebFetchArgs{URL: target}); err == nil || !strings.Contains(err.Error(), "only public internet") {
+			t.Fatalf("literal fake IP accepted: %s", target)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("transport called %d times", calls)
 	}
 }
 
