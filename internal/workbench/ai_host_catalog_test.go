@@ -139,7 +139,7 @@ func TestAIHostCreationAsksAndSavesConnection(t *testing.T) {
 		return textTurn("Saved the connection.")
 	}}
 	state, _ := assistantTestSession(t, model)
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	before := len(state.hosts)
 	ask(state, "帮我新建一个ssh连接，192.168.14.138 root admin", agent.ModeAgent)
 	pumpUntil(t, state, "host edit approval", func() bool { return len(state.ai.approvals) > 0 })

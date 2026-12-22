@@ -66,10 +66,20 @@ func TestAIPanelOnRDPDesktopAndPerTab(t *testing.T) {
 			t.Fatal("expected AI panel open on tab1")
 		}
 
+		if !state.workspaceDockPlan(tab1, size).docked(sidePanelAssistant) ||
+			state.workspaceDockPlan(tab2, size).docked(sidePanelAssistant) {
+			t.Fatal("only the workspace with its assistant open should reserve dock space")
+		}
+
 		// Switching to tab2 should keep AI panel closed there.
 		state.deck.ActivateWorkspace(tab2)
 		if state.aiPanelVisible() {
 			t.Fatal("expected AI panel closed on tab2")
+		}
+
+		if !state.workspaceDockPlan(tab1, size).docked(sidePanelAssistant) ||
+			state.workspaceDockPlan(tab2, size).docked(sidePanelAssistant) {
+			t.Fatal("switching workspaces changed their assistant dock space")
 		}
 
 		// Opening AI panel on tab2 and closing it should not close tab1.
@@ -87,4 +97,44 @@ func TestAIPanelOnRDPDesktopAndPerTab(t *testing.T) {
 			t.Fatal("expected AI panel to remain open on tab1")
 		}
 	})
+}
+
+func TestAIPanelSectionVisibilityIsIndependentOfWorkspace(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	size := gfx.Size{Width: 1440, Height: 900}
+	state.Resize(size)
+	tab, _, err := state.deck.Create("Tab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.deck.ActivateWorkspace(tab)
+	state.setActiveSection(sectionHosts)
+	state.setAIPanelOpen(true)
+	if !state.aiPanelVisible() {
+		t.Fatal("expected assistant open on Hosts")
+	}
+	if state.workspaceDockPlan(tab, size).docked(sidePanelAssistant) {
+		t.Fatal("Hosts assistant took space from the hidden workspace")
+	}
+
+	state.setActiveSection(sectionTerminal)
+	if state.aiPanelVisible() {
+		t.Fatal("opening the Hosts assistant also opened the workspace assistant")
+	}
+	state.setAIPanelOpen(true)
+	state.setActiveSection(sectionHosts)
+	state.setAIPanelOpen(false)
+
+	if !state.workspaceDockPlan(tab, size).docked(sidePanelAssistant) {
+		t.Fatal("closing the Hosts assistant changed the hidden workspace geometry")
+	}
+	state.setActiveSection(sectionTerminal)
+	if !state.aiPanelVisible() {
+		t.Fatal("closing the Hosts assistant also closed the workspace assistant")
+	}
+	state.setActiveSection(sectionHosts)
+	if state.aiPanelVisible() {
+		t.Fatal("expected assistant to stay closed on Hosts")
+	}
 }

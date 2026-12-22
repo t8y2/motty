@@ -1198,7 +1198,7 @@ func (state *State) workspaceDockPlan(workspace layoutcore.WorkspaceID, size gfx
 // already hold the window's content area.
 func (state *State) workspaceDockPlanIn(workspace layoutcore.WorkspaceID, size gfx.Size, bounds gfx.Rect) dockPlan {
 	context, _ := state.deck.Context(workspace)
-	return state.workspaceDockPlanWith(workspace, size, bounds, state.aiPanelVisible(), context.MonitorOpen)
+	return state.workspaceDockPlanWith(workspace, size, bounds, state.ai.openWorkspaces[workspace], context.MonitorOpen)
 }
 
 // workspaceDockPlanWith is workspaceDockPlan as if the assistant and the monitor
