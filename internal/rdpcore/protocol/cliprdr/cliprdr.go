@@ -252,10 +252,17 @@ type Handler struct {
 	localImage         []byte                   // current local clipboard image (PNG-encoded)
 	files              *fileSnapshot            // the files copied on this computer, when the clipboard holds them
 	locked             map[uint32]*fileSnapshot // lists the server holds locked, by clipDataId
-	remoteFormats      []FormatListEntry        // last format list from server
-	remoteFileListID   uint32                   // the server's FileGroupDescriptorW format, 0 when it offered none
-	remoteContentsID   uint32                   // the server's FileContents format
-	remoteHasFiles     bool
+	// served is the list last sent to the server, and servedAt when it was
+	// sent or last read. A server that cannot lock reads the files of a paste
+	// from it, so a copy made during the paste does not change the files under
+	// it. Once the clipboard holds something else, it is readable only while
+	// the paste goes on (servedIdle).
+	served           *fileSnapshot
+	servedAt         time.Time
+	remoteFormats    []FormatListEntry // last format list from server
+	remoteFileListID uint32            // the server's FileGroupDescriptorW format, 0 when it offered none
+	remoteContentsID uint32            // the server's FileContents format
+	remoteHasFiles   bool
 	// The server's clipboard data may be locked while its files are read, so a
 	// copy made meanwhile cannot change the list under a paste. remoteLockID is
 	// the id sent in CB_LOCK_CLIPDATA, 0 when nothing is locked.
@@ -417,6 +424,7 @@ func (h *Handler) SetEnabled(enabled bool) {
 	var unlock uint32
 	if !enabled {
 		h.dropFilesLocked()
+		h.served = nil
 		h.downloadGeneration++
 		cancel = h.downloadCancel
 		h.downloadCancel = nil
@@ -493,6 +501,7 @@ func (h *Handler) Close() {
 	h.enabled, h.ready = false, false
 	h.dropFilesLocked()
 	clear(h.locked)
+	h.served = nil
 	h.downloadGeneration++
 	cancel := h.downloadCancel
 	h.downloadCancel = nil
@@ -811,7 +820,16 @@ func (h *Handler) handleFormatDataRequest(payload []byte) {
 		}
 		h.sendResponse(encodeFormatDataResponse(true, dib))
 	case fileList != nil:
-		h.sendResponse(encodeFormatDataResponse(true, fileList))
+		// The list was built outside the lock: sent only if it is still what
+		// the clipboard holds, so sharing turned off meanwhile, or another
+		// copy, leaves nothing for the server to read.
+		h.mu.Lock()
+		current := h.enabled && h.files == files
+		if current {
+			h.served, h.servedAt = files, time.Now()
+		}
+		h.mu.Unlock()
+		h.sendResponse(encodeFormatDataResponse(current, fileListIf(current, fileList)))
 	default:
 		h.sendResponse(encodeFormatDataResponse(false, nil))
 	}
@@ -1031,3 +1049,11 @@ func (h *Handler) sendOffer(pdu []byte) error {
 
 // InvalidateReads discards responses to copies that predate a local change.
 func (h *Handler) InvalidateReads() { h.mu.Lock(); h.shareEpoch++; h.mu.Unlock() }
+
+// fileListIf is list when it is sent, nil for a failure response.
+func fileListIf(send bool, list []byte) []byte {
+	if !send {
+		return nil
+	}
+	return list
+}
