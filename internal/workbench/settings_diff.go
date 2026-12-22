@@ -102,6 +102,48 @@ func settingsChangedKeys(current, defaults savedState, keys []string, changed []
 	return changed
 }
 
+// settingsChangedParts names the parts of the records among keys whose saved
+// value differs from its default, as "record.part": the file saves such a record
+// whole, while the page shows it as rows apart, so a change to one part must
+// mark the row that made it and no other. Both sides read by the meaning their
+// rows show: the auto log keeps output for the 30 days its row shows when the
+// record leaves the days at 0, and the find preferences read a record that says
+// nothing as the colors and the place they default to, so a file that writes
+// those defaults out is not a change.
+func settingsChangedParts(current, defaults savedState, keys []string, changed []string) []string {
+	if slices.Contains(keys, "terminal_find") {
+		before, after := defaults.TerminalFind.normalized(), current.TerminalFind.normalized()
+		if before.Foreground != after.Foreground {
+			changed = append(changed, "terminal_find.foreground")
+		}
+		if before.Background != after.Background {
+			changed = append(changed, "terminal_find.background")
+		}
+		if before.Opacity != after.Opacity {
+			changed = append(changed, "terminal_find.opacity")
+		}
+		if before.Origin != after.Origin {
+			changed = append(changed, "terminal_find.origin")
+		}
+		if before.NoWrap != after.NoWrap {
+			changed = append(changed, "terminal_find.no_wrap")
+		}
+	}
+	if slices.Contains(keys, "auto_output_log") {
+		before, after := defaults.AutoLog, current.AutoLog
+		if before.Enabled != after.Enabled {
+			changed = append(changed, "auto_output_log.enabled")
+		}
+		if before.Directory != after.Directory {
+			changed = append(changed, "auto_output_log.directory")
+		}
+		if before.retention() != after.retention() {
+			changed = append(changed, "auto_output_log.days")
+		}
+	}
+	return changed
+}
+
 // eachSettingsDefaults calls visit with every page that has a Restore defaults:
 // the categories without sub-pages are visited as settingsTabNone.
 func eachSettingsDefaults(visit func(category settingsCategory, tab settingsTab, defaults *settingsDefaults)) {
@@ -136,5 +178,7 @@ var settingsPageKeys = sync.OnceValue(func() []string {
 // away from the defaults. It runs where a save takes its snapshot, and once after
 // the saved state is restored, so a restart shows the marks the last run saved.
 func (state *State) refreshChangedSettings(saved savedState) {
-	state.changedSettings = settingsChangedKeys(saved, state.pristine, settingsPageKeys(), state.changedSettings)
+	keys := settingsPageKeys()
+	changed := settingsChangedKeys(saved, state.pristine, keys, state.changedSettings)
+	state.changedSettings = settingsChangedParts(saved, state.pristine, keys, changed)
 }

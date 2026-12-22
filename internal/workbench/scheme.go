@@ -462,7 +462,7 @@ func (state *State) paintSchemePicks(page *settingsPage) {
 		// the dark and light looks, so the block is the row of all three.
 		page.editing("terminal_scheme", "terminal_scheme_dark", "terminal_scheme_light")
 		picks := ui.Column().PadSides(14, settingsRowPadX, 22, settingsRowPadX).EllipsisTooltip(true)
-		page.markRow(picks)
+		page.markRow(picks, m.SchemeGroup)
 		picks.Children(func() {
 			look := m.SchemeLookDark
 			if state.terminalSchemeAppearance() == appearanceLight {

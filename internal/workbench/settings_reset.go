@@ -46,7 +46,7 @@ var (
 		fields: []string{
 			"theme", "application_theme", "appearance_follow_terminal", "animations_off", "terminal_transparency", "terminal_blur", "corners", "window_buttons", "icon_color", "logo_size",
 			"interface_text_size", "interface_font", "interface_font_main_weight", "interface_font_bold_weight",
-			"tab_orientation", "tab_icons_hidden", "horizontal_tab_width", "tab_hover_delay_ms",
+			"tab_orientation", "tab_icons_hidden", "horizontal_tab_width", "horizontal_tab_width_mode", "tab_hover_delay_ms",
 			"vertical_tabs_auto_hide", "vertical_tabs_grouping",
 		},
 	}
@@ -61,6 +61,7 @@ var (
 		"terminal_cursor_trail", "terminal_cursor_trail_dwell_ms", "terminal_cursor_trail_threshold", "terminal_cursor_trail_fast_ms", "terminal_cursor_trail_slow_ms",
 		"terminal_padding", "terminal_gutter", "terminal_gutter_date", "terminal_gutter_millis", "terminal_scrollback", "terminal_scrollback_unlimited", "terminal_scrollbar_size", "terminal_word_wrap_off", "linux_ssh_bottom_rows",
 		"terminal_keep_margins", "terminal_sixel_compat_mode",
+		"terminal_command_blocks",
 	}}
 	terminalInputDefaults = settingsDefaults{fields: []string{
 		"terminalOption", "terminal_ctrl_v_paste_off", "terminal_ctrl_c_mode",
@@ -71,7 +72,11 @@ var (
 		"tab_title_mode", "terminal_tab_title", "tab_double_click", "tab_numbers", "tab_ip_suffix", "number_duplicate_tabs",
 		"terminal_bell_off", "terminal_notifications", "terminal_show_latency",
 		"terminal_close_confirm", "close_window_confirm", "copy_credential_confirm",
-		"local_shell", "local_start", "container_prefer_bash",
+		"local_shell", "local_start", "container_shell_mode", "container_shell_command",
+		// The record every device shipped before the container shell replaced it:
+		// Restore clears it so a migrated bash keeps nothing behind, and no row
+		// names it, because the page shows the mode and the command it saved.
+		"container_prefer_bash",
 		"terminal_alternate_scrollback", "output_save_time", "output_log_timestamp", "auto_output_log", "terminal_find",
 	}}
 	terminalAssistDefaults = settingsDefaults{fields: []string{

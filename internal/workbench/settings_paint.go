@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/vivaui/viva/app"
@@ -176,7 +177,14 @@ type settingsPage struct {
 	// marked the rows that show one, for the stripe painted after the layout.
 	keys    []string
 	changed []string
-	marked  []ui.Box
+	marked  []markedRow
+}
+
+// markedRow is a row the page marks, with the words it names: the stripe paints
+// from the box, and the words say which row changed to a reader and to a test.
+type markedRow struct {
+	row   ui.Box
+	label string
 }
 
 // The room above the page's title and below its last group. The title row
@@ -259,8 +267,9 @@ func (state *State) declareSettingsWorkspace(cardRadius float32) {
 	// mark: the page's options the saved state holds away from the defaults.
 	view.changedKeys = view.changedKeys[:0]
 	if defaults, ok := settingsDefaultsFor(state.settingsCategory, state.settingsSubTab()); ok {
-		for _, key := range defaults.fields {
-			if slices.Contains(state.changedSettings, key) {
+		for _, key := range state.changedSettings {
+			name, _, _ := strings.Cut(key, ".")
+			if slices.Contains(defaults.fields, name) {
 				view.changedKeys = append(view.changedKeys, key)
 			}
 		}
@@ -317,7 +326,7 @@ func (state *State) declareSettingsWorkspace(cardRadius float32) {
 			})
 		})
 	})
-	view.declared, view.markedRows = page, page.marked
+	view.declared = page
 	// The complete color collection is a Drawer of this same page, over the
 	// quick picks; it takes the page's pointer, keyboard and wheel while open.
 	if state.settingsCategory == settingsTerminal && state.modal == modalNone && state.schemeBrowserOpen {
@@ -645,8 +654,8 @@ func (state *State) paintSettingsChanged(canvas *gfx.Canvas, page *settingsPage)
 		return
 	}
 	viewport, ink := page.scroll.Rect(), withAlpha(state.pal.accent, 0.8)
-	for _, row := range page.marked {
-		rect := row.Rect()
+	for _, marked := range page.marked {
+		rect := marked.row.Rect()
 		top, bottom := max(rect.Y+10, viewport.Y), min(rect.Bottom()-10, viewport.Bottom())
 		if rect.Width <= 0 || bottom <= top {
 			continue
@@ -868,6 +877,7 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 					state.save()
 				})
 			if state.tabOrientation == tabsHorizontal {
+				page.editing("horizontal_tab_width_mode")
 				settingsChoiceRow(page, messages.SettingsHorizontalTabWidthMode, "", &state.horizontalTabWidthMode, settingsHorizontalTabWidthModeChoices[:], state.settingsHorizontalTabWidthModeLabel,
 					func() { state.applyHorizontalTabWidthMode(); state.save() }, nil)
 				page.editing("horizontal_tab_width")
@@ -990,6 +1000,7 @@ func (state *State) paintTerminalDisplayTab(page *settingsPage) {
 		page.editing("terminal_ligatures_off")
 		page.demoToggleRow(settingsDemoLigatures, messages.SettingsTerminalLigatures, messages.SettingsTerminalLigaturesDescription, !state.terminalLigaturesOff, hitSettingsLigatures)
 		page.toggleRow(state.wheelZoomLabel(), "", !state.terminalWheelZoomOff, hitSettingsTerminalWheelZoom)
+		page.editing("terminal_command_blocks")
 		page.toggleRow(messages.SettingsTerminalCommandBlocks, "", state.terminalCommandBlocks, hitSettingsCommandBlocks)
 		page.editing("terminal_intense")
 		settingsPictureRow(page, hitSettingsPictureIntense, state.messages.Tools.IntenseRow, "", &state.terminalIntense, settingsIntenseChoices[:], state.settingsIntenseLabel,
@@ -1189,11 +1200,15 @@ func (state *State) paintContainerShellSetting(page *settingsPage) {
 		}
 	}
 	m := state.messages.Tools
-	page.editing("container_prefer_bash")
+	// The record saves the mode and, for a mode of its own, the command: the file
+	// no longer holds the container_prefer_bash every device shipped, which is
+	// read once to migrate it, so the rows name the fields the file saves.
+	page.editing("container_shell_mode")
 	settingsSelectRow(page, m.ContainerShellRow, "",
 		&state.containerShellMode, settingsContainerShellChoices[:], state.settingsContainerShellLabel, nil,
 		func() { state.save() })
 	if state.containerShellMode == containerShellCustom {
+		page.editing("container_shell_command")
 		page.lineFor(hitSettingsContainerShellCommand, m.ContainerShellCustomRow, m.ContainerShellCustomDescription, 220, func() {
 			ui.TextField(&state.containerShellField, m.ContainerShellCustomRow, m.RemoteShellCustomPlaceholder, ui.WithID(hitSettingsContainerShellCommand)).
 				FillWidth().Height(32)
@@ -1280,7 +1295,9 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 		page.group(messages.SettingsSecSSH, func() {
 			page.actionRow(messages.Tools.GlobalLoginCommand, messages.Tools.GlobalLoginDescription, false,
 				components.ButtonAction{ID: hitSettingsGlobalLogin, Label: messages.SettingsLocalStartupEdit, Variant: components.ButtonDefault})
+			page.editing("ssh_save_password_by_default")
 			page.toggleRow(messages.SettingsSSHSavePasswordByDefault, "", state.sshSavePasswordByDefault, hitSettingsSSHSavePasswordByDefault)
+			page.editing("ssh_accept_new_host_keys")
 			trustHint := ""
 			if state.acceptNewHostKeys {
 				trustHint = messages.SettingsSSHAcceptNewHostKeysDescription
@@ -1382,7 +1399,7 @@ func (page *settingsPage) separator() {
 func (page *settingsPage) rowOf(height float32) ui.Box {
 	page.separator()
 	row := ui.Row().Height(height).Items(ui.Center)
-	page.markRow(row)
+	page.markRow(row, "")
 	return row
 }
 
@@ -1390,10 +1407,14 @@ func (page *settingsPage) rowOf(height float32) ui.Box {
 // grows with what it holds: for words the application does not write, such as
 // the reason a sync failed. The padding gives a longer text the same room above
 // and below it that a normal row's lines have.
-func (page *settingsPage) growRow() ui.Box {
+func (page *settingsPage) growRow() ui.Box { return page.growRowLabeled("") }
+
+// growRowLabeled is growRow of a row the page marks, with the words the row
+// names: a setting's row knows its name after its frame is declared.
+func (page *settingsPage) growRowLabeled(label string) ui.Box {
 	page.separator()
 	row := ui.Row().MinHeight(page.rowHeight).Items(ui.Center).PadY(6)
-	page.markRow(row)
+	page.markRow(row, label)
 	return row
 }
 
@@ -1409,7 +1430,7 @@ func (page *settingsPage) editing(keys ...string) { page.keys = keys }
 
 // markRow notes a row as showing a changed option, and takes the names editing
 // gave it: the names of one option belong to one row.
-func (page *settingsPage) markRow(row ui.Box) {
+func (page *settingsPage) markRow(row ui.Box, label string) {
 	keys, marked := page.keys, false
 	page.keys = nil
 	for _, key := range keys {
@@ -1421,7 +1442,7 @@ func (page *settingsPage) markRow(row ui.Box) {
 	if !marked {
 		return
 	}
-	page.marked = append(page.marked, row)
+	page.marked = append(page.marked, markedRow{row: row, label: label})
 }
 
 // hintRow is words that explain the rows around them, with no control of their
@@ -1529,7 +1550,7 @@ func (page *settingsPage) lineSlot(labelFor gfx.ID, label, description string, c
 	if stacked {
 		page.separator()
 		row = ui.Column().MinHeight(page.rowHeight).PadSides(8, padX, 8, padX).Gap(6)
-		page.markRow(row)
+		page.markRow(row, label)
 		page.matchAnchor(label, row, 0)
 		row.Children(func() {
 			text := ui.Column().FillWidth().Children(words)
@@ -1546,7 +1567,7 @@ func (page *settingsPage) lineSlot(labelFor gfx.ID, label, description string, c
 		withDemo()
 		return control
 	}
-	row = page.growRow()
+	row = page.growRowLabeled(label)
 	page.matchAnchor(label, row, 0)
 	row.PadX(padX).Gap(gap).Children(func() {
 		text := ui.Column().Grow(1).Children(words)
