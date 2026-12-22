@@ -1320,8 +1320,10 @@ func (state *State) refreshForwards() {
 	state.refreshForwardCount()
 }
 
+// refreshForwardCount counts the rows the forwards page lists: the saved
+// forwards and the running SSH browsers.
 func (state *State) refreshForwardCount() {
-	state.forwardCountText = fmt.Sprintf(state.messages.ForwardCountFmt, len(state.forwards))
+	state.forwardCountText = fmt.Sprintf(state.messages.ForwardCountFmt, state.forwardListRows())
 }
 
 func (state *State) forwardHost(forward forwardRecord) (Host, bool) {
