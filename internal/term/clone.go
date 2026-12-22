@@ -47,6 +47,7 @@ func (t *Terminal) Clone() *Terminal {
 	clone.promptStartFn = nil
 	clone.inputEnvironmentFn = nil
 	clone.homeDirectoryFn = nil
+	clone.pathLink = nil
 	clone.commandStartFn = nil
 	clone.commandFinishedFn = nil
 	clone.syncFn = nil

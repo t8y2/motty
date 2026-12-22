@@ -196,6 +196,7 @@ func startWindowsBackend(config Config, program string, environment []string) (b
 		"COLORTERM=truecolor",
 		"TERM_PROGRAM=" + buildinfo.TerminalProgram,
 		"TERM_PROGRAM_VERSION=" + buildinfo.Version,
+		"FORCE_HYPERLINK=1",
 	}, config.Env...) {
 		key, _, _ := strings.Cut(entry, "=")
 		// Windows environment names are case-insensitive. An overridden PROMPT

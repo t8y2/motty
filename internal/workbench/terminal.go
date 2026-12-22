@@ -801,6 +801,13 @@ func (state *State) configureTerminal(session *Session) {
 			}
 		}
 	})
+	session.term.screen.SetPathLink(func(raw string) (string, bool) {
+		current, ok := state.sessionByIDPointer(sessionID)
+		if !ok || current.term == nil {
+			return "", false
+		}
+		return terminalPathLink(current, raw)
+	})
 	session.term.screen.SetHomeDirectory(func(home string) {
 		if current, ok := state.sessionByIDPointer(sessionID); ok && current.term != nil && current.containerCommand == "" && current.term.promptStarted {
 			if current.isLocal() && !validLocalDirectory(home) || !current.isLocal() && !validSyncDirectory(home) {
