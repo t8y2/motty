@@ -221,6 +221,16 @@ func toolbarDockIdentity(id gfx.ID) (toolbarDockEntry, bool) {
 	return toolbarDockEntry{}, false
 }
 
+// windowDockToolAvailable reports whether a window-group tool applies to the
+// current page. The session manager only docks beside workspace panes, so its
+// toggle hides on catalog sections and standalone tabs.
+func (state *State) windowDockToolAvailable(id gfx.ID) bool {
+	if id == hitHostsPanel {
+		return state.terminalPage()
+	}
+	return true
+}
+
 func (state *State) windowDockTool(spec toolbarSpec) barTool {
 	tool := barTool{id: spec.id, icon: spec.icon, hint: state.toolbarLabel(spec.id)}
 	switch spec.id {
@@ -243,6 +253,9 @@ func (state *State) windowDockTool(spec toolbarSpec) barTool {
 	case hitHostsPanel:
 		if state.hostsPanelVisible() {
 			tool.style = iconButtonActive
+		}
+		if !state.hostsPanelRevealable() {
+			tool.disabled = true
 		}
 	case hitAIToggle:
 		if state.aiPanelVisible() {
@@ -311,6 +324,9 @@ func (state *State) toolbarDockTools(zone toolbarDockZone, dst *[maxBarTools]bar
 			return
 		}
 		if group == toolbarWindow {
+			if !state.windowDockToolAvailable(spec.id) {
+				return
+			}
 			tools = append(tools, state.windowDockTool(spec))
 			return
 		}

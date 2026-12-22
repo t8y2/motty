@@ -1173,6 +1173,9 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 	case shortcutCompletion:
 		state.openCompletions()
 	case shortcutHostsPanel:
+		if !state.hostsPanelRevealable() {
+			return gfx.EventResult{}
+		}
 		state.toggleHostsPanel()
 		// Opened, the keyboard goes to the search box; closed, back to the terminal.
 		if state.hostsPanelVisible() {
