@@ -1309,6 +1309,7 @@ func (state *State) Wake() {
 	defer func() { state.pumpOpen = false }()
 	defer state.syncTerminalFocus()
 	state.drainAppLockResults()
+	state.pumpVaultSSHAgentRequests()
 	state.drainTriggerCommands()
 	state.drainOutputLogs()
 	state.showNextTriggerAlert()
