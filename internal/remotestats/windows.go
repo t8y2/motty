@@ -16,6 +16,15 @@ import (
 // high-core-count hosts. Keep a separate bound for this single JSON record.
 const maxWindowsLineBytes = 32 << 10
 
+const (
+	// windowsQueryTimeoutSeconds bounds each WMI query in the sampler script.
+	// A single loop iteration can run all windowsLoopQueryCount queries
+	// (sample probes plus the GPU probe) in sequence, so the Go watchdog budget
+	// in worker.go is derived from these values and must stay above their sum.
+	windowsQueryTimeoutSeconds = 3
+	windowsLoopQueryCount      = 12
+)
+
 // The compressed script travels as one base64 literal inside a PowerShell
 // command, so the monitor needs neither cmd.exe nor a stdin pipe: a host whose
 // OpenSSH default shell is cmd.exe or PowerShell runs the same command. No
@@ -28,6 +37,7 @@ func WindowsCommand(seconds int, selected ...Metrics) string {
 		seconds = 2
 	}
 	script := strings.ReplaceAll(windowsScript, "__INTERVAL__", strconv.Itoa(seconds))
+	script = strings.ReplaceAll(script, "__QUERY_TIMEOUT__", strconv.Itoa(windowsQueryTimeoutSeconds))
 	if len(selected) > 0 {
 		script = selectedWindows(script, selection(selected))
 	}
@@ -54,15 +64,24 @@ func StartWindows(runner Runner, notify func(), seconds int, selected ...Metrics
 	if !validInterval(seconds) {
 		seconds = 2
 	}
-	return startCommand(runner, notify, 20*time.Second, time.Duration(seconds)*time.Second+15*time.Second, WindowsCommand(seconds, selected...), kindWindows, selected...)
+	first, next := windowsWatchdog(time.Duration(seconds) * time.Second)
+	return startCommand(runner, notify, first, next, WindowsCommand(seconds, selected...), kindWindows, selected...)
 }
 
 const windowsScript = `# motty-monitor-windows-v1
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
+$WarningPreference='SilentlyContinue'
 [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)
 [Threading.Thread]::CurrentThread.CurrentCulture=[Globalization.CultureInfo]::InvariantCulture
-function Query($name) { @(Get-CimInstance -ClassName $name -OperationTimeoutSec 3 -ErrorAction Stop) }
+function Query($name) { @(Get-CimInstance -ClassName $name -OperationTimeoutSec __QUERY_TIMEOUT__ -ErrorAction Stop) }
+function Percent($value) {
+    if ($null -eq $value) { return $null }
+    $parsed=0.0
+    if (![double]::TryParse([string]$value,[Globalization.NumberStyles]::Float,[Globalization.CultureInfo]::InvariantCulture,[ref]$parsed)) { return $null }
+    if ([double]::IsNaN($parsed) -or [double]::IsInfinity($parsed) -or $parsed -lt 0 -or $parsed -gt 100) { return $null }
+    return $parsed
+}
 ` + windowsGPUProbe + `
 $meta=$null
 $gpuAdapters=@{devices=@();controllers=@()}
@@ -74,14 +93,20 @@ while ($true) {
     $cpu=$null; $coreRows=@(); $count=0
     try { $cpus=Query 'Win32_PerfFormattedData_Counters_ProcessorInformation' }
     catch { $cpus=@() }
-    if (@($cpus | Where-Object { $_.Name -eq '_Total' -and $null -ne $_.PercentProcessorTime }).Count -eq 0) {
+    if (@($cpus | Where-Object { $_.Name -eq '_Total' -and $null -ne (Percent $_.PercentProcessorTime) }).Count -eq 0) {
         try { $cpus=Query 'Win32_PerfFormattedData_PerfOS_Processor' } catch { $cpus=@() }
     }
     foreach ($c in $cpus) {
-        if ($c.Name -eq '_Total') { if ($null -ne $c.PercentProcessorTime) { $cpu=[double]$c.PercentProcessorTime } }
+        if ($c.Name -eq '_Total') {
+            $value=Percent $c.PercentProcessorTime
+            if ($null -ne $value) { $cpu=$value }
+        }
         elseif ($c.Name -match '^[0-9]+(,[0-9]+)?$') {
             $count++
-            if ($coreRows.Count -lt 256 -and $null -ne $c.PercentProcessorTime) { $coreRows+=@{id=[string]$c.Name;percent=[double]$c.PercentProcessorTime} }
+            if ($coreRows.Count -lt 256) {
+                $value=Percent $c.PercentProcessorTime
+                if ($null -ne $value) { $coreRows+=@{id=[string]$c.Name;percent=$value} }
+            }
         }
     }
     $net=@(); $netOK=$true
