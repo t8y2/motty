@@ -1022,6 +1022,8 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 // on: its connection is borrowed first, as it was when the tab opened.
 func (state *State) connectSSHTransport(s *Session, avoidShare bool, borrow uint32) {
 	config, valid := state.sshConfigFor(s, s.host)
+	s.dialedTarget = sshconn.Endpoint{Host: config.Host, Port: port22(config.Port), User: config.User}
+	s.dialedStepApproval = s.host.loginSteps.Approval
 	// Let the shell receive the login message before any probes (ADR 0025). A
 	// multiplexer tab that looks for its session before it attaches runs that
 	// command first, and an attach shows no login message: its commands must

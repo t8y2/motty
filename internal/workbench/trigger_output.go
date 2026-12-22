@@ -37,8 +37,8 @@ func (state *State) writeTriggerOutput(session *Session, data []byte, hidden boo
 	}
 	t.screen.SetOutputLine(func(line string, id uint64) {
 		checkGeneration()
-		if e := t.expect; e != nil && expectFailure.MatchString(line) {
-			e.rejected = true
+		if e := t.expect; e != nil {
+			e.observeLine(line)
 		}
 		if state.triggers.armed {
 			t.triggers.Observe(line, id, true, now, state.triggers.rules, usable)

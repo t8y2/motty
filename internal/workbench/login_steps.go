@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"motty/internal/cmdhistory"
+	"motty/internal/sshconn"
 	"motty/internal/vault"
 )
 
@@ -129,12 +130,12 @@ func (state *State) expectChanges(h *Host, previous *Host) ([]vault.Change, stri
 // Only the window thread advances a sequence. No buffered terminal transcript
 // or generated code is kept.
 type expectRun struct {
-	approval         string
 	plan             expectPlan
 	step             int
 	beforePrompt     string
 	deadline, sendAt time.Duration
 	rejected         bool
+	menu             stepMenu
 	row, version     uint64
 	waitAccount      *totpAccount
 	wakeAt           time.Duration
@@ -152,18 +153,39 @@ func (t *terminal) stopExpect() {
 	}
 }
 
+func (s *Session) usesLoginSteps() bool {
+	return s.dialedStepApproval != "" || s.host.loginSteps.Approval != ""
+}
+
+// Recheck the actual target and resolved account, including names inherited
+// from a shared credential. Both the tab and the catalog can change mid-dial.
+func (state *State) expectHost(s *Session) (Host, bool) {
+	h, ok := state.hostByCatalogID(s.host.CatalogID)
+	if !ok || s.dialedStepApproval == "" || h.loginSteps.Approval != s.dialedStepApproval ||
+		s.host.loginSteps.Approval != s.dialedStepApproval || !sameEndpoint(h, s.host) {
+		return Host{}, false
+	}
+	target := sshconn.Endpoint{Host: h.Address, Port: port22(h.Port), User: state.login(h)}
+	return h, s.role == sshconn.EndpointTarget && s.endpoint == s.dialedTarget && target == s.dialedTarget
+}
+
 func (state *State) armExpect(s *Session) {
 	t := s.term
+	h, ok := state.expectHost(s)
+	if !ok {
+		state.status = state.expectText().cancelled
+		return
+	}
 	if v := state.secrets.vault; v != nil && !v.KeyLoaded() {
 		// Only use an already unlocked keystore on background reconnect.
 		_ = v.PrepareIfUnlocked()
 	}
-	p, ok := state.readExpect(s.host, s.host.loginSteps.Approval)
+	p, ok := state.readExpect(h, s.dialedStepApproval)
 	if !ok {
 		state.status = state.expectText().locked
 		return
 	}
-	t.expect = &expectRun{approval: s.host.loginSteps.Approval, plan: p}
+	t.expect = &expectRun{plan: p}
 	state.startExpectStep(t, 0)
 }
 
@@ -182,6 +204,7 @@ func (e *expectRun) schedule(state *State, at time.Duration) {
 func (state *State) startExpectStep(t *terminal, index int) {
 	e := t.expect
 	e.step, e.rejected, e.waitAccount = index, false, nil
+	e.menu = stepMenu{}
 	e.sendAt = state.now() + time.Duration(e.plan.Steps[index].DelayMS)*time.Millisecond
 	e.deadline = e.sendAt + expectTimeout
 	e.row, e.version = t.screen.LiveCursorStamp()
@@ -190,13 +213,67 @@ func (state *State) startExpectStep(t *terminal, index int) {
 
 // A timer does not imply that authentication succeeded. Stop on known
 // failures, password retries and interactive prompts for a different action.
-var expectFailure = regexp.MustCompile(`(?i)\b(?:permission denied|access denied|authentication (?:failed|failure)|invalid (?:otp|code|token|verification code)|incorrect (?:otp|code|password)|try again)\b|(?:验证|驗證|认证|認證|登录|登入|验证码|驗證碼|密码|密碼)(?:失败|失敗|错误|錯誤|不匹配|已过期|已過期)`)
+var expectFailure = regexp.MustCompile(`(?i)\b(?:permission denied|access denied|authentication (?:failed|failure)|invalid (?:otp|code|token|verification code)|incorrect (?:otp|code|password)|try again)\b|(?:验证|驗證|认证|認證|登录|登入|验证码|驗證碼|密码|密碼|令牌|權杖)(?:失败|失敗|错误|錯誤|不匹配|已过期|已過期)`)
 
 // A menu item mentioning OTP is not itself a request for a code.
 var codePrompt = regexp.MustCompile(`(?i)^(?:` +
 	`(?:(?:please +)?(?:enter|input|provide|type) +(?:your +|the +)?)?(?:(?:authenticator|verification|security|one[- ]time|totp|otp) +)?(?:otp|totp|code|token|passcode|one[- ]time password)` +
 	`|(?:请|請)?(?:输入|輸入)? *(?:手机|手機|动态|動態|一次性|身份验证|身份驗證|安全)? *(?:验证码|驗證碼|校验码|校驗碼|动态口令|動態口令|一次性口令|令牌 *(?:otp)?|otp|totp)` +
 	`) *[:：]$`)
+
+// The same ">" can end both menus. Only remember evidence printed since
+// the last reply, never the transcript or a previous menu's options.
+type stepMenu struct {
+	method, asset, listed bool
+}
+
+var (
+	methodMenu = regexp.MustCompile(`(?i)认证方式|認證方式|验证方式|驗證方式|(?:authentication|verification|mfa) (?:method|option)`)
+	menuBusy   = regexp.MustCompile(`(?i)正在(?:验证|驗證|认证|認證|连接|連線)|请稍候|請稍候|\b(?:verifying|authenticating|connecting|please wait)\b`)
+	assetMenu  = regexp.MustCompile(`(?i)(?:资产|資產|主机|主機)(?:列表|清单|清單)|(?:选择|選擇)(?:目标|目標)?(?:资产|資產|主机|主機)|(?:asset|host|server) list|select (?:an? )?(?:asset|host|server)\b`)
+	menuOption = regexp.MustCompile(`^\s*(?:\[([^\]]+)\]|([0-9]+)[.)、])\s*[^\s>]`)
+	menuPrompt = regexp.MustCompile(`(?i)^(?:opt>|\[host\]>|(?:select|choose|choice|option)(?: (?:an? )?(?:option|asset|host|server))?\s*[:：>]|(?:请|請)?(?:选择|選擇|输入|輸入)(?:资产|資產|主机|主機|选项|選項|编号|編號|序号|序號)?\s*[:：>])$`)
+)
+
+func (e *expectRun) observeLine(line string) {
+	if expectFailure.MatchString(line) {
+		e.rejected = true
+		return
+	}
+	step := e.plan.Steps[e.step]
+	if step.TOTP {
+		return
+	}
+	if menuBusy.MatchString(line) {
+		e.menu = stepMenu{}
+		return
+	}
+	option := menuOption.FindStringSubmatch(line)
+	if methodMenu.MatchString(line) || option != nil && classifyOTPPrompt(line) != noOTPPrompt {
+		e.menu.method = true
+		if e.step > 0 && e.plan.Steps[e.step-1].TOTP {
+			e.rejected = true // back at authentication instead of the asset list
+		}
+	}
+	e.menu.asset = e.menu.asset || assetMenu.MatchString(line)
+	if option != nil && strings.TrimSpace(cmp.Or(option[1], option[2])) == step.Reply {
+		e.menu.listed = true
+	}
+}
+
+func (e *expectRun) menuReady(line string) bool {
+	if line != ">" && !menuPrompt.MatchString(line) {
+		return false
+	}
+	asset := e.menu.asset || assetMenu.MatchString(line) || strings.EqualFold(line, "[Host]>")
+	if e.step > 0 && e.plan.Steps[e.step-1].TOTP {
+		return asset || e.menu.listed
+	}
+	if e.step+1 < len(e.plan.Steps) && e.plan.Steps[e.step+1].TOTP {
+		return !asset && (e.menu.method || e.menu.listed)
+	}
+	return line != ">" || e.menu.method || asset || e.menu.listed
+}
 
 func (e *expectRun) echo(line string) bool {
 	if e.step == 0 {
@@ -218,8 +295,8 @@ func (state *State) advanceExpect(s *Session, pending, stopped bool) string {
 	if now >= e.deadline {
 		return fmt.Sprintf(m.timeout, e.step+1)
 	}
-	current, found := state.hostByCatalogID(s.host.CatalogID)
-	if !found || current.loginSteps.Approval != e.approval || !sameEndpoint(current, s.host) {
+	current, found := state.expectHost(s)
+	if !found {
 		return m.cancelled
 	}
 	id, ver := t.screen.LiveCursorStamp()
@@ -242,17 +319,22 @@ func (state *State) advanceExpect(s *Session, pending, stopped bool) string {
 		return ""
 	}
 	step := e.plan.Steps[e.step]
-	if step.TOTP && !codePrompt.MatchString(line) {
-		if cmdhistory.PasswordPrompt(line) || familiarShellPrompt.MatchString(line) {
-			return m.cancelled
-		}
+	if familiarShellPrompt.MatchString(line) || windowsPowerShellPrompt.MatchString(line) || windowsCmdPrompt.MatchString(line) {
+		return m.cancelled
+	}
+	if menuBusy.MatchString(line) || menuOption.MatchString(line) {
 		e.schedule(state, e.deadline)
 		return ""
 	}
-	if !step.TOTP && (cmdhistory.PasswordPrompt(line) || classifyOTPPrompt(line) != noOTPPrompt) {
+	code := codePrompt.MatchString(line)
+	if !code && cmdhistory.PasswordPrompt(line) || !step.TOTP && (code || classifyOTPPrompt(line) != noOTPPrompt) {
 		return m.cancelled
 	}
-	if _, ok := state.approvedSteps(current, e.approval); !ok {
+	if step.TOTP && !code || !step.TOTP && !e.menuReady(line) {
+		e.schedule(state, e.deadline)
+		return ""
+	}
+	if _, ok := state.approvedSteps(current, s.dialedStepApproval); !ok {
 		return m.locked
 	}
 	var sent bool

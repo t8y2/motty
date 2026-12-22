@@ -1146,7 +1146,7 @@ func (t *terminal) armInitialization(state *State, session *Session) {
 	if !workspaceCommandHost(session.host) || session.containerCommand != "" {
 		return
 	}
-	if session.host.loginSteps.Approval != "" {
+	if session.usesLoginSteps() {
 		t.expectGuard = true
 		state.armExpect(session)
 		return

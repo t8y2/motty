@@ -7,6 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vivaui/viva/text"
+
+	"motty/internal/sshconn"
 	"motty/internal/trigger"
 )
 
@@ -14,8 +17,10 @@ func expectFixture(t *testing.T, steps ...expectStep) (*State, *Session, *fakeSh
 	t.Helper()
 	state, advance := totpTerminals(t)
 	s := &state.sessions[0]
+	s.host.Address, s.host.Port, s.host.User = s.endpoint.Host, s.endpoint.Port, s.endpoint.User
 	b, _ := json.Marshal(expectPlan{Steps: steps})
 	s.host.loginSteps.Approval = expectApproval(s.host, string(b))
+	s.dialedTarget, s.dialedStepApproval = s.endpoint, s.host.loginSteps.Approval
 	state.hosts = []Host{s.host}
 	if err := state.secrets.vault.Set(expectName(s.host), string(b)); err != nil {
 		t.Fatal(err)
@@ -36,6 +41,50 @@ func saveLoginHost(t *testing.T, state *State) Host {
 		t.Fatalf("save host %d: %s", id, state.dialogError)
 	}
 	return host
+}
+
+func TestLoginExpectEditDuringDial(t *testing.T) {
+	for _, edit := range []string{"address", "port", "account", "plan", "label"} {
+		t.Run(edit, func(t *testing.T) {
+			state, world := otpState(t)
+			var now time.Duration
+			state.options.Now = func() time.Duration { return now }
+			editProduction(t, state)
+			state.Click(hitExpectEnable)
+			typeInto(state, hitExpectField.At(0), "2")
+			h := saveLoginHost(t, state)
+			conn := connect(t, state, world)
+			state.openEditHostID(h.ID)
+			switch edit {
+			case "address":
+				state.editor.address = text.Editor{}
+				state.editor.address.Insert("other.example.com")
+			case "port":
+				state.editor.port = text.Editor{}
+				state.editor.port.Insert("2222")
+			case "account":
+				state.editor.user.Insert("2")
+			case "plan":
+				state.editor.expect.rows[0].reply.input.SetText("3")
+			case "label":
+				state.editor.label.Insert("2")
+			}
+			saveLoginHost(t, state)
+			conn.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseConnected })
+			state.Wake()
+			shell := conn.shell(t)
+			shell.say("Select: ")
+			now += time.Second
+			state.Wake()
+			want := ""
+			if edit == "label" {
+				want = "2\r"
+			}
+			if shell.typed() != want {
+				t.Fatal("unexpected input on the original connection")
+			}
+		})
+	}
 }
 
 func TestLoginExpectDelayGuards(t *testing.T) {
@@ -91,6 +140,28 @@ func TestLoginExpectTimedOTPRetry(t *testing.T) {
 	advance(250 * time.Millisecond)
 	if sh.typed() != "359152\r" || s.term.expect != nil {
 		t.Fatal("sent target after rejection")
+	}
+}
+
+func TestLoginExpectRechecksTargetBeforeCode(t *testing.T) {
+	for _, change := range []string{"account", "role", "approval"} {
+		t.Run(change, func(t *testing.T) {
+			_, s, sh, advance := expectFixture(t, expectStep{TOTP: true, DelayMS: 500})
+			sh.say("Code: ")
+			advance(400 * time.Millisecond)
+			switch change {
+			case "account":
+				s.endpoint.User = "other"
+			case "role":
+				s.role = sshconn.EndpointProxyJump
+			case "approval":
+				s.host.loginSteps.Approval = ""
+			}
+			advance(100 * time.Millisecond)
+			if s.term.expect != nil || sh.typed() != "" {
+				t.Fatal("code step survived a change to the connection or its approval")
+			}
+		})
 	}
 }
 
@@ -231,6 +302,60 @@ func TestLoginExpectMenu(t *testing.T) {
 	check(3150, "", code+"103\r")
 	if s.term.expect != nil {
 		t.Fatal("still running")
+	}
+}
+
+func TestLoginExpectTextNeedsMenu(t *testing.T) {
+	choice := expectStep{Reply: "2", DelayMS: 100}
+	code := expectStep{TOTP: true, DelayMS: 100}
+	asset := expectStep{Reply: "103", DelayMS: 100}
+	_, s, sh, advance := expectFixture(t, choice, code, asset)
+	send := func(line string, replies int) {
+		t.Helper()
+		sh.say(line)
+		advance(time.Second)
+		if strings.Count(sh.typed(), "\r") != replies {
+			t.Fatalf("unexpected reply count at %q", line)
+		}
+	}
+	send("Welcome to SSHD", 0)
+	send("\r\n> ", 0)
+	send("\r\nSelect: ", 0)
+	send("\r\n请选择多因子认证方式：\r\n[2] 手机令牌OTP", 0)
+	send("\r\n> ", 1)
+	send("\r\nCode: ", 2)
+	send("\r\n正在验证，请稍候...", 2)
+	send("\r\n> ", 2)
+	send("\r\nSelect: ", 2)
+	send("\r\n资产列表\r\n[103] web-03\r\n> ", 3)
+	if s.term.expect != nil || !strings.HasSuffix(sh.typed(), "103\r") {
+		t.Fatal("asset selection did not complete")
+	}
+	for _, line := range []string{"user@host:~$ ", "请选择多因子认证方式：\r\n[2] 手机令牌OTP\r\n> "} {
+		_, s, sh, advance := expectFixture(t, code, asset)
+		sh.say("Code: ")
+		advance(time.Second)
+		sh.say("\r\n" + line)
+		advance(time.Second)
+		if s.term.expect != nil || strings.Count(sh.typed(), "\r") != 1 {
+			t.Fatalf("did not stop at %q", line)
+		}
+	}
+}
+
+func TestLoginExpectNestedMenus(t *testing.T) {
+	_, s, sh, advance := expectFixture(t, expectStep{Reply: "1", DelayMS: 100}, expectStep{Reply: "x", DelayMS: 100})
+	sh.say("[1] Servers\r\n> ")
+	advance(time.Second)
+	sh.say("1\r\n> ")
+	advance(time.Second)
+	if sh.typed() != "1\r" {
+		t.Fatal("previous menu carried over")
+	}
+	sh.say("\r\n[x] example\r\n> ")
+	advance(time.Second)
+	if s.term.expect != nil || sh.typed() != "1\rx\r" {
+		t.Fatal("second menu did not complete")
 	}
 }
 

@@ -470,6 +470,10 @@ type Session struct {
 	sudoPassword  string
 	recordRecent  bool // this user dial may update its recent success once
 	shared        bool // conn is a tab on another tab's connection
+	// The target and plan belong to this transport. host follows edits and
+	// endpoint can temporarily describe an authentication hop.
+	dialedTarget       sshconn.Endpoint
+	dialedStepApproval string
 	// An interactive remote command for this tab only; it is not persisted as a host setting.
 	containerCommand string
 	// localLaunchCommand is the one-shot command a launch request runs in this
