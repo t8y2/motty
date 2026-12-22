@@ -930,6 +930,12 @@ func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
 		result.Handled = true
 		return result
 	}
+	// A page overlay owns the wheel over its own panel before the hand-painted
+	// panels below run: they overlap the transfer center and page popovers, and
+	// the page knows which panel is on top and what it can scroll.
+	if result, handled := state.windowPage().RouteOverlayWheel(event); handled {
+		return result
+	}
 	panel := &state.ai.panel
 	if panel.rect.Width > 0 && pointInRect(event.X, event.Y, panel.rect) && state.aiBackgroundScrollBlocked() {
 		return gfx.EventResult{Handled: true}
