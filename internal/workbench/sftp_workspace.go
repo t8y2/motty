@@ -1007,7 +1007,7 @@ func (w *sftpWindow) openRemoteTabFromSessionAt(side int, source *Session, initi
 }
 
 func (w *sftpWindow) openRemoteTabFromHost(side int, host Host, initialPath string, persist bool) *sftpPaneTab {
-	if !host.isSSH() || host.bootTerminal() || host.ID == localHostID {
+	if (!host.isSSH() && host.Protocol != protocolFTP) || host.bootTerminal() || host.ID == localHostID {
 		return nil
 	}
 	if side < 0 || side > 1 {

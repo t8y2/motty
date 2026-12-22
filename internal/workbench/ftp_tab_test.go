@@ -8,10 +8,10 @@ import (
 	"motty/internal/ftpclient"
 )
 
-// An FTP host has no terminal, so its manager is the session: opening one makes
-// a file tab even when the file-transfer setting says a separate window, and it
-// needs no native window factory at all.
-func TestFTPOpensAsATabWhateverTheWindowSettingSays(t *testing.T) {
+// An FTP host has no terminal, so its manager is the whole session: it opens
+// in the shared SFTP workspace as a tab, with no native window needed, and the
+// tab dials an FTP connection instead of an SSH one.
+func TestFTPOpensInTheSFTPWorkspace(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.options.Invalidate = func() {}
 	state.openFTP = func(context.Context, Host, string) (*ftpclient.Client, error) {
@@ -20,14 +20,22 @@ func TestFTPOpensAsATabWhateverTheWindowSettingSays(t *testing.T) {
 	host := Host{ID: state.nextHostID, Label: "files", Address: "files.example.com", User: "ops", Port: 21, Protocol: protocolFTP}
 	host.finish()
 	state.hosts = append(state.hosts, host)
-	state.sftpOpenMode = sftpOpenWindow
 
 	state.openHostSFTPWindow(host)
-	if len(state.sftpTabs) != 1 || state.activeSection != sectionSFTP || state.activeSFTPTab == 0 {
-		t.Fatalf("FTP opened as a tab: tabs %d, section %v, active %d", len(state.sftpTabs), state.activeSection, state.activeSFTPTab)
+	w := state.sftpWorkspace
+	if w == nil {
+		t.Fatal("FTP host opened no SFTP workspace")
 	}
-	w := state.sftpTabs[0]
-	if w.session.HostID != host.ID {
-		t.Fatalf("tab host = %d, want %d", w.session.HostID, host.ID)
+	var found *sftpPaneTab
+	for _, tab := range w.allTabs() {
+		if tab.hostID == host.ID && tab.kind == sftpPaneRemote {
+			found = tab
+		}
+	}
+	if found == nil {
+		t.Fatalf("FTP host opened no remote tab for host %d", host.ID)
+	}
+	if found.session.host.Protocol != protocolFTP {
+		t.Fatalf("tab host protocol = %d, want FTP", found.session.host.Protocol)
 	}
 }

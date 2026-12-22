@@ -42,6 +42,7 @@ const (
 	protocolADB
 	protocolWeb
 	protocolSPICE
+	protocolFTP
 )
 
 // hostTerminal is how an SSH host's interactive session is carried. Mosh and
@@ -65,6 +66,10 @@ const (
 	defaultVNCPort    = 5900
 	defaultRDPPort    = 3389
 	defaultSPICEPort  = 5930
+	// defaultFTPPort is the control port of an FTP server. A server reached
+	// over explicit FTPS is still asked for it on 21 in practice; 990 is the
+	// implicit-TLS port, which this client does not speak.
+	defaultFTPPort = 21
 	// defaultETPort is where etserver listens; it is not the SSH port the
 	// bootstrap uses.
 	defaultETPort = 2022
@@ -137,6 +142,8 @@ func (host Host) defaultPort() uint16 {
 		return defaultRDPPort
 	case protocolSPICE:
 		return defaultSPICEPort
+	case protocolFTP:
+		return defaultFTPPort
 	case protocolWSL, protocolADB, protocolWeb:
 		return 0
 	}
@@ -208,7 +215,7 @@ func (session *Session) canBrowseFiles() bool {
 // in a host catalog. Fields a protocol does not use stay empty, and a file
 // without any of them describes an SSH host as before.
 type savedTransport struct {
-	Protocol     string `json:"protocol,omitempty"`    // "telnet", "serial", "vnc", "rdp", "spice", "wsl", "adb" or "web"
+	Protocol     string `json:"protocol,omitempty"`    // "telnet", "serial", "vnc", "rdp", "spice", "wsl", "adb" or "web" or "ftp"
 	AutoMirror   bool   `json:"auto_mirror,omitempty"` // adb: open scrcpy when the host connects
 	WSLDirectory string `json:"wsl_directory,omitempty"`
 	WSLNoGUI     bool   `json:"wsl_no_gui,omitempty"`
@@ -426,6 +433,11 @@ func (host Host) transport() savedTransport {
 		return savedTransport{Protocol: "adb", AutoMirror: host.AutoMirror}
 	case protocolWeb:
 		return savedTransport{Protocol: "web"}
+	case protocolFTP:
+		// An FTP host keeps its account, its proxy and its own password; a
+		// terminal's settings mean nothing to it.
+		return savedTransport{Protocol: "ftp", Proxy: transport.Proxy, Credential: host.Credential,
+			ProxyProfile: host.ProxyProfile, ProxyBypass: host.ProxyBypass, FTPTLS: host.FTPSecure}
 	case protocolSerial:
 		transport.Proxy, transport.Protocol, transport.Line = nil, "serial", host.Line.String()
 		if host.Backspace == backspaceCtrlH {
@@ -606,6 +618,9 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.Protocol = protocolWeb
 		host.Address = strings.TrimSpace(host.Address)
 		return host.Address == "" || validWebURL(host.Address)
+	case "ftp":
+		host.Protocol, host.FTPSecure = protocolFTP, transport.FTPTLS
+		host.Encoding, host.IdleKeepAlive, host.IdleInput, host.IdleInputCustom = "", 0, idleInputProtocolDefault, ""
 	case "serial":
 		host.Proxy, host.Credential = nil, ""
 		flow := serial.FlowNone
@@ -931,6 +946,20 @@ func hostTarget(host Host) string {
 		return host.Address
 	case protocolWeb:
 		return host.Address
+	case protocolFTP:
+		scheme := "ftp://"
+		if host.FTPSecure {
+			scheme = "ftps://"
+		}
+		target := scheme
+		if host.User != "" {
+			target += host.User + "@"
+		}
+		target += host.Address
+		if host.Port != defaultFTPPort {
+			target += ":" + strconv.Itoa(int(host.Port))
+		}
+		return target
 	case protocolTelnet:
 		target := "telnet://" + host.Address
 		if host.Port != defaultTelnetPort {

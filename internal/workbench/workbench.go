@@ -3630,6 +3630,7 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 		Protocol: parsed.protocol, Terminal: parsed.terminal, ViaSSH: parsed.viaSSH,
 		AlternateShell:  parsed.alternateShell,
 		InteractiveOnly: parsed.interactiveOnly, quickConnect: parsed.quickConnect,
+		FTPSecure: parsed.ftpSecure,
 	}
 	state.setLinkPassword(&adhoc, parsed.password)
 	adhoc.applyNewHostDefaults()
@@ -3686,7 +3687,7 @@ func (state *State) quickConnectDefaultUser(protocol hostProtocol) string {
 // link opens the session that owns one. newTab always creates a separate
 // session instead of reusing one for the same host.
 func (state *State) openParsedHost(host Host, files, newTab bool) {
-	if files && host.isSSH() && !host.bootTerminal() && state.sftpManagersAvailable() {
+	if files && (host.isSSH() || host.Protocol == protocolFTP) && !host.bootTerminal() && state.sftpManagersAvailable() {
 		state.openHostSFTPWindow(host)
 		return
 	}

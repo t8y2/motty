@@ -797,6 +797,9 @@ func (editor *hostEditor) host(id uint32) Host {
 	if editor.protocol == protocolADB {
 		host.AutoMirror = editor.autoMirror
 	}
+	if editor.protocol == protocolFTP {
+		host.FTPSecure = editor.ftpSecure
+	}
 	if editor.protocol != protocolSerial && editor.protocol != protocolADB && editor.protocol != protocolWeb && !host.isWSL() {
 		host.Proxy = cloneOutboundProxy(editor.proxy)
 		host.ProxyProfile, host.ProxyBypass = editor.proxyProfile, editor.proxyBypass
@@ -812,10 +815,13 @@ func (editor *hostEditor) host(id uint32) Host {
 	// identity shares its password, a key identity shares its key and login
 	// name. A private-key host pinned to a raw key keeps no identity.
 	switch {
-	case editor.protocol == protocolVNC, editor.protocol == protocolRDP, editor.protocol == protocolSPICE:
+	case editor.protocol == protocolVNC, editor.protocol == protocolRDP, editor.protocol == protocolSPICE, editor.protocol == protocolFTP:
 		host.Credential = editor.credential
 	case editor.protocol == protocolSSH && (editor.auth.usesPassword() || editor.auth == authPrivateKey):
-		host.Credential = editor.credential
+		// Only a host that signs in with a password has one to take from a saved one.
+		if editor.auth.usesPassword() {
+			host.Credential = editor.credential
+		}
 	}
 	host.normalizeEndpoint()
 	if host.Label == "" {
@@ -866,6 +872,7 @@ func (editor *hostEditor) reset() {
 	editor.authOpen, editor.identityOpen, editor.credentialOpen = false, false, false
 	editor.autoMirror = false
 	editor.shareTabs = false
+	editor.autoMirror, editor.ftpSecure = false, false
 	editor.forwardX11, editor.agentForward, editor.noHistory, editor.autoRecord, editor.transfer = false, false, false, false, transferAuto
 	editor.interactiveOnly, editor.deviceConsole = false, false
 	editor.agentAccess = false

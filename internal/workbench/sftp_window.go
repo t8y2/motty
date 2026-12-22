@@ -51,7 +51,20 @@ type sftpWindow struct {
 	fileProperties    sftpFileProperties
 	sudoSFTP          sudoSFTPDialog
 	sudoSFTPOpen      bool
-	// foreign is kept for cross-window drag highlight compatibility.
+	// ftpWarned says this window has already been told that its FTP server
+	// would not take TLS, so the notice shows once per window, not once per
+	// reconnect.
+	ftpWarned                   bool
+	ownsConnection              bool
+	sourceConn, boundConn       Connection
+	initialLocal, initialRemote string
+	directoryTree               [2]sftpDirectoryTree
+	// frame and visible let another window find this one while a file drag is
+	// outside its own content area. They are nil for a tab hosted by the main
+	// window, which the drag finds through the tab strip instead.
+	frame   func() (gfx.Rect, bool)
+	visible func() bool
+	// foreign is what another window's drag would drop here, for the highlight.
 	foreign sftpForeignDrag
 	// Detached system window host state (sftp_detached_window.go).
 	detached         bool

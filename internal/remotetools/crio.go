@@ -296,12 +296,12 @@ func crioContainerState(raw json.RawMessage) string {
 }
 
 type crioContainerSummary struct {
-	ID        string `json:"id"`
-	Metadata  struct {
+	ID       string `json:"id"`
+	Metadata struct {
 		Name    string `json:"name"`
 		Attempt uint32 `json:"attempt"`
 	} `json:"metadata"`
-	Image    struct {
+	Image struct {
 		Image string `json:"image"`
 	} `json:"image"`
 	ImageRef  string            `json:"imageRef"`
@@ -523,8 +523,8 @@ type crioRuntimeSpec struct {
 
 type crioInspectDoc struct {
 	Status struct {
-		ID        string `json:"id"`
-		Metadata  struct {
+		ID       string `json:"id"`
+		Metadata struct {
 			Name string `json:"name"`
 		} `json:"metadata"`
 		State     json.RawMessage `json:"state"`
@@ -929,10 +929,10 @@ func crioFormatBytes(bytes uint64) string {
 }
 
 type crioImage struct {
-	ID        string   `json:"id"`
-	RepoTags  []string `json:"repoTags"`
+	ID          string   `json:"id"`
+	RepoTags    []string `json:"repoTags"`
 	RepoDigests []string `json:"repoDigests"`
-	Size      crioUint `json:"size"`
+	Size        crioUint `json:"size"`
 }
 
 type crioImageList struct {

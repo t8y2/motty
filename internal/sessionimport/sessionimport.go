@@ -3,6 +3,9 @@
 // Xterminal, XPipe, Tabby, WinSCP, Remote Desktop Manager, UniTerm and mRemoteNG,
 // into the host fields Motty keeps. It reads files or folders the user chose and
 // never executes, resolves or contacts anything in them.
+// Xterminal, XPipe, Tabby, WinSCP, Remote Desktop Manager and FileZilla, into
+// the host fields Motty keeps. It reads files or folders the user chose and never
+// executes, resolves or contacts anything in them.
 //
 // Only connection fields, a session's command after login and readable SSH and
 // RDP login password candidates are taken. The caller decides whether to save
@@ -475,6 +478,8 @@ func ParseWithOptions(client Client, paths []string, options ParseOptions) (Resu
 			part, err = ParseUniterm(path)
 		case MRemoteNG:
 			part, err = ParseMRemoteNG(path)
+		case FileZilla:
+			part, err = ParseFileZilla(path)
 		default:
 			err = fmt.Errorf("unknown client %d", client)
 		}
@@ -515,6 +520,7 @@ const (
 	RDM
 	UniTerm
 	MRemoteNG
+	FileZilla
 )
 
 // ---- PuTTY ----

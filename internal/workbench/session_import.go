@@ -56,6 +56,7 @@ var (
 	hitImportRDM             = tree.ID(sessionImportHits, "import-rdm")
 	hitImportUniTerm         = tree.ID(sessionImportHits, "import-uni-term")
 	hitImportMRemoteNG       = tree.ID(sessionImportHits, "import-mremote-ng")
+	hitImportFileZilla       = tree.ID(sessionImportHits, "import-file-zilla")
 	hitImportGuide           = tree.ID(sessionImportHits, "import-guide")
 	hitImportPreviewCancel   = tree.ID(sessionImportHits, "import-preview-cancel")
 	hitImportPreviewClose    = tree.ID(sessionImportHits, "import-preview-close")
@@ -116,6 +117,8 @@ func importClientName(client sessionimport.Client) string {
 		return "UniTerm"
 	case sessionimport.MRemoteNG:
 		return "mRemoteNG"
+	case sessionimport.FileZilla:
+		return "FileZilla"
 	}
 	return "MobaXterm"
 }
@@ -154,6 +157,8 @@ func (state *State) clickImportSessions(id gfx.ID) {
 		state.importUniterm()
 	case hitImportMRemoteNG:
 		state.importSessions(sessionimport.MRemoteNG)
+	case hitImportFileZilla:
+		state.importSessions(sessionimport.FileZilla)
 	case hitImportGuide:
 		state.openExternal(state.messages.Tools.ImportGuideURL)
 	case hitImportSessionsCancel, hitImportSessionsClose, hitImportSessionsDismiss:
@@ -415,6 +420,7 @@ func (state *State) declareImportSessions() {
 		{hitImportRDM, "Remote Desktop Manager"},
 		{hitImportUniTerm, "UniTerm"},
 		{hitImportMRemoteNG, "mRemoteNG"},
+		{hitImportFileZilla, "FileZilla"},
 	}
 	// Keep equal columns, letting the longest client name set their minimum.
 	// The dialog may be narrower than requested on a small screen.

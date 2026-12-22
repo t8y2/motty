@@ -3,6 +3,7 @@ package workbench
 import (
 	"log"
 	"errors"
+	"log"
 	"motty/internal/sshconn"
 )
 
@@ -13,7 +14,10 @@ import (
 // opens a new tab (reusing any live terminal connection to that host when
 // present, or dialing an owned SSH connection).
 func (state *State) openHostSFTPWindow(host Host) {
-	if !host.isSSH() || host.bootTerminal() || host.ID == localHostID || state.terminalOnly {
+	if (!host.isSSH() && host.Protocol != protocolFTP) || host.bootTerminal() || host.ID == localHostID || state.terminalOnly {
+		return
+	}
+	if !state.sftpManagersAvailable() {
 		return
 	}
 	useWindow := state.sftpWorkspaceDetached() || state.moduleDefaultDetached(moduleSFTPWorkspace)
@@ -186,13 +190,14 @@ func (state *State) pumpSFTPConnections() {
 		state.updateReconnect(s, status)
 		if s.phase == sshconn.PhaseConnected {
 			state.rememberSecret(s)
+			state.warnFTPPlaintext(w, s)
 			if tab.view.worker == nil {
 				tab.startBrowser()
 			} else if tab.boundConn != s.conn {
 				tab.reconnectBrowser(s)
 			}
 		}
-		tab.view.invalidateDetached()
+		w.invalidate()
 	}
 }
 

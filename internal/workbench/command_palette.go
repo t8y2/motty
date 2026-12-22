@@ -620,6 +620,7 @@ func (state *State) prefillHostDialogFromConnection(parsed connection) {
 	if parsed.alternateShell != "" {
 		editor.alternateShell.Insert(parsed.alternateShell)
 	}
+	editor.viaSSH, editor.ftpSecure = parsed.viaSSH, parsed.ftpSecure
 }
 
 // choiceAt returns the first choice from index and in direction, stepping over

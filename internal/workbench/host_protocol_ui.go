@@ -107,6 +107,7 @@ const (
 	connectionWSL
 	connectionADB
 	connectionWeb
+	connectionFTP
 )
 
 func (kind hostConnectionType) protocol() hostProtocol {
@@ -129,6 +130,8 @@ func (kind hostConnectionType) protocol() hostProtocol {
 		return protocolADB
 	case connectionWeb:
 		return protocolWeb
+	case connectionFTP:
+		return protocolFTP
 	}
 	return protocolSSH
 }
@@ -190,6 +193,8 @@ func (editor *hostEditor) connectionType() hostConnectionType {
 		return connectionADB
 	case protocolWeb:
 		return connectionWeb
+	case protocolFTP:
+		return connectionFTP
 	}
 	return connectionSSH
 }
@@ -197,7 +202,8 @@ func (editor *hostEditor) connectionType() hostConnectionType {
 // The segmented choices of the host form. Each is a Choice of the form's own
 // page, declared at the row its layout reserved.
 var (
-	hostConnectionChoices  = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial, connectionVNC, connectionRDP, connectionSPICE, connectionADB, connectionMosh, connectionET, connectionWeb, connectionWSL}
+	hostConnectionChoices = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial,
+		connectionVNC, connectionRDP, connectionSPICE, connectionADB, connectionMosh, connectionET, connectionWeb, connectionFTP, connectionWSL}
 	hostFlowChoices        = [...]serial.Flow{serial.FlowNone, serial.FlowHardware, serial.FlowSoftware}
 	hostBackspaceChoices   = [...]backspaceKey{backspaceDEL, backspaceCtrlH}
 	hostEnterChoices       = [...]bool{false, true}
