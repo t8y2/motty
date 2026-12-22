@@ -245,6 +245,9 @@ func (d *scpFileDownloader) File(_ string, mode fs.FileMode, modTime time.Time, 
 	}
 	skip := false
 	if finalExists {
+		if err := d.next.downloadTarget.check(local, finalInfo); err != nil && d.next.policy != ExistingSkip {
+			return nil, err
+		}
 		switch {
 		case finalInfo.Mode()&os.ModeSymlink != 0:
 			return nil, fmt.Errorf("%w: %s", ErrSymbolicLink, local)
@@ -332,7 +335,7 @@ func (f *scpLocalFile) Commit() error {
 		_ = os.Remove(f.partial)
 		return err
 	}
-	if err := replaceLocalFile(f.partial, f.final); err != nil {
+	if err := d.next.downloadTarget.commit(f.partial, f.final); err != nil {
 		_ = os.Remove(f.partial)
 		return err
 	}

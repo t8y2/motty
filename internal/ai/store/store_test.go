@@ -598,7 +598,7 @@ func TestCorruptUntouched(t *testing.T) {
 	cases := map[string][]byte{
 		"garbage":   bytes.Repeat([]byte("not a database "), 100),
 		"short":     []byte("hello"),
-		"truncated": append([]byte(sqliteMagic), make([]byte, 30)...),
+		"truncated": append([]byte("SQLite format 3\x00"), make([]byte, 30)...),
 	}
 	for name, data := range cases {
 		path := filepath.Join(dir, name)

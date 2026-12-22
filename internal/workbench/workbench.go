@@ -228,6 +228,7 @@ var (
 	hitForwardListenerLinks         = tree.Sub(forwardsHits, tree.Name("forward-listener-link"))
 	hitForwardRowToggleList         = tree.Sub(forwardsHits, tree.Name("forward-row-start-stop"))
 	hitForwardRowRemoveList         = tree.Sub(forwardsHits, tree.Name("forward-row-remove"))
+	hitForwardBrowserStopList       = tree.Sub(forwardsHits, tree.Name("forward-browser-stop"))
 	hitForwardDialogClose           = tree.ID(forwardsHits, "forward-dialog-close")
 	hitForwardDialogCancel          = tree.ID(forwardsHits, "forward-dialog-cancel")
 	hitForwardDialogSubmit          = tree.ID(forwardsHits, "forward-dialog-submit")
@@ -266,6 +267,7 @@ var (
 	hitSettingsScrollbackValue          = tree.ID(settingsHits, "settings-scrollback-value")
 	hitSettingsSSHDefaultPort           = tree.ID(settingsHits, "ssh-default-port")
 	hitSettingsX11Display               = tree.ID(settingsHits, "x11-display")
+	hitSettingsConnectionTimeout        = tree.ID(settingsHits, "connection-timeout")
 	hitSettingsX11ForgetAccess          = tree.ID(settingsHits, "x11-forget-devices")
 	hitSettingsScrollbackPlus           = tree.ID(settingsHits, "settings-scrollback-plus")
 	hitSettingsOutputSaveTime           = tree.ID(settingsHits, "settings-output-save-time")
@@ -532,6 +534,7 @@ type State struct {
 	// sessions were last offered it. It is set from any goroutine
 	// (ClipboardChanged) and cleared on the window's thread (Wake).
 	clipboardDirty atomic.Bool
+	clipboardHold  desktopClipboardHold
 	// hostCatalog is the hosts, jump routes, keys, outbound proxy and timeouts a
 	// connection is resolved from; the headless MCP server builds one too.
 	hostCatalog
@@ -632,14 +635,13 @@ type State struct {
 	// Each entry is the index of the first pane of a tab in panes.
 	workspacePaneTabActive  int
 	workspacePaneTabIndices []int
-	// workspacePaneTabChoice is the page Tabs' chosen pane, which a click or
-	// the arrows move; the paint that finds it changed makes that pane active.
-	workspacePaneTabChoice int
-	// workspacePaneTabsBox is the page Tabs this paint declared, and
+	// workspacePaneTabsBox is the page Tabs this paint declared (none while
+	// the workbench names the tabs itself), and
 	// workspacePaneTabsHits the scope its tabs' hits are items of, found
 	// once the page has painted them: what a right click on a tab names.
-	workspacePaneTabsBox   ui.Box
-	workspacePaneTabsHits  gfx.Scope
+	workspacePaneTabsBox  ui.Box
+	workspacePaneTabsHits gfx.Scope
+	// How the window's own tab strip lays out, scrolls and labels its tabs.
 	tabStrip               tabStrip
 	windowBarScroll        windowBarScroll
 	tabOrientation         tabOrientation
@@ -701,6 +703,7 @@ type State struct {
 	selectedProxyID    uint32
 	forwardList        ui.ListState
 	forwardRowDecl     func(ui.ListRow)
+	forwardBrowsers    []forwardBrowserRow
 	keysTable          ui.TableState
 	credentialsTable   ui.TableState
 	credentialRows     credentialTableSource
@@ -964,6 +967,7 @@ type State struct {
 	// as the platform reported when it opened: the setting means nothing without it.
 	windowComposited atomic.Bool
 	iconColor        iconColor
+	logoSize         logoSize
 	networkProxy     networkProxyMode
 	// sshBrowser is the Chromium-family browser the SSH tab's browser opens.
 	// Automatic takes the first one installed.
@@ -1048,15 +1052,18 @@ type State struct {
 	// sshDebugLogProcess is shared by every window of the process, so a
 	// connection's runtime check always reads the same switch even when the
 	// window that opened it reloaded or closed.
-	sshDebugLogProcess *atomic.Bool
-	defaultSSHPort     int
-	sshPortEdit        numberStepperEdit
-	defaultSSHUsername string
-	sshUsernameField   ui.Field
-	sshPromptUsername  bool
-	sshHostDefaults    newSSHHostDefaults
-	closeOnEnd         closeOnEndPolicy
-	restoreConnect     restoreConnectPolicy
+	sshDebugLogProcess    *atomic.Bool
+	defaultSSHPort        int
+	sshPortEdit           numberStepperEdit
+	connectionTimeoutEdit numberStepperEdit
+	defaultSSHUsername    string
+	sshUsernameField      ui.Field
+	sshPromptUsername     bool
+	sshHostDefaults       newSSHHostDefaults
+	closeOnEnd            closeOnEndPolicy
+	restoreConnect        restoreConnectPolicy
+	// The password dialog's initial save choice belongs to this device.
+	sshSavePasswordByDefault bool
 	// What a launch opens once, from the first Wake (see openStartupSessions):
 	// a local terminal, and the saved hosts to connect, by catalog id.
 	// startupLocal opens the machine's default local terminal at a launch;
@@ -1344,6 +1351,8 @@ type State struct {
 	wallClock          func() int64
 	outputSaveTime     bool
 	outputLogTimestamp outputLogTimeFormat
+	autoLog            autoLogSettings
+	finishingLogs      []*autoOutputWriter
 	notifyOff          bool
 	// pasteImageOff keeps a pasted clipboard image from being sent to a server.
 	pasteImageOff bool
@@ -1401,8 +1410,8 @@ type State struct {
 	// turning the General setting off can put it back. It is this computer's own.
 	jmsHandlerPrevious string
 	sync               syncState
-	// syncScope is what this computer lets cloud sync exchange. It belongs to
-	// this device, so two computers may sync different sets of content.
+	// syncScope is what this installation lets cloud sync exchange. It is an
+	// installation setting, so two computers may sync different sets of content.
 	syncScope syncScope
 	sshSync   sshSyncState
 	remote    remoteToolsView
@@ -1411,6 +1420,7 @@ type State struct {
 	// a surface keeps the sizes for the session.
 	remoteColumnWidths [6]remoteTableColumnWidths
 	edits              externalEdits
+	editCopyNames      sftpclient.LocalCopyNames
 	// fontSizeText is the font size as the settings page shows it, for fontSizeShown.
 	fontSizeText         string
 	fontSizeShown        float32
@@ -1666,6 +1676,7 @@ func (state *State) Close() {
 	state.dropExternalEdits(0)
 	for index := range state.sessions {
 		session := &state.sessions[index]
+		session.stopLatency()
 		session.closeSSHBrowser()
 		session.stopRemoteLogs()
 		state.cancelReconnect(session)
@@ -1688,6 +1699,13 @@ func (state *State) Close() {
 			session.conn.Cancel()
 		}
 	}
+	for _, writer := range state.finishingLogs {
+		<-writer.done
+		if writer.err != nil && state.options.Log != nil {
+			fmt.Fprintf(state.options.Log, "terminal output log: %v\n", writer.err)
+		}
+	}
+	state.finishingLogs = nil
 	// A window that closes ends its sessions; their rows say so before the
 	// journal is flushed and closed.
 	for index := range state.sessions {
@@ -1761,6 +1779,7 @@ func New(options Options) *State {
 		update:                updateState{firstDelay: updateFirstDelayDefault, every: updateIntervalDefault},
 		winChrome:             windowChrome{remember: options.RememberWindowFrame},
 	}
+	state.hostCatalog.syncedHostKeys = state.syncedHostKeysNow
 	state.restoreGlobalToggleShortcut(nil)
 	if options.Group != nil {
 		state.sshDebugLogProcess = &options.Group.sshDebugLog
@@ -1867,7 +1886,7 @@ func (state *State) loadApplicationProfile() {
 	state.limitToElevatedTerminals()
 	state.migrateSecretsToHosts(false)
 	if report.outcome == loadOK && err == nil && !state.elevated {
-		backupState(state.options.StatePath, saved)
+		backupState(state.options.StatePath, config, saved)
 	}
 	// The metadata journal opens before the first Wake, which is when restored
 	// tabs are dialed: recovery of a previous run's rows must happen first.
@@ -2120,6 +2139,9 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		}
 		if hit == hitDialogSharedFolder && state.editor.protocol == protocolRDP {
 			return &state.editor.sharedFolder
+		}
+		if hit == hitDialogAlternateShell && state.editor.protocol == protocolRDP {
+			return &state.editor.alternateShell
 		}
 		if hit == hitDialogAlgorithms && state.editor.protocol == protocolSSH && state.editor.algoMode == algoCustom {
 			return &state.editor.algorithms
@@ -2415,6 +2437,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	}
 	if state.sshPortEdit.editing && id != hitSettingsSSHDefaultPort {
 		state.commitSSHPortEdit()
+	}
+	if state.connectionTimeoutEdit.editing && id != hitSettingsConnectionTimeout {
+		state.commitConnectionTimeoutEdit()
 	}
 	if state.x11DisplayEdit.editing && id != hitSettingsX11Display {
 		state.commitX11DisplayEdit()
@@ -2927,6 +2952,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.togglePaneMaximized(layoutcore.PaneID(item(id)))
 	case id == hitPaneClose:
 		state.closeActivePane()
+	case state.clickSwitchConnection(id):
 	case id == hitPaneRename:
 		state.renameActiveTerminal()
 	case state.clickNewTabPage(id), state.clickConnectPick(id):
@@ -3040,10 +3066,17 @@ func (state *State) openNewWindow() {
 // closeSession ends a tab: its connection and shell are released and the
 // neighbouring tab, or the host list when it was the last, takes over.
 func (state *State) closeSession(id uint32) {
+	state.endSession(id, false)
+}
+
+// endSession releases a session's connection and shell. keepPane leaves its
+// pane in the split, empty, for the session that switches in (see
+// switchConnection); otherwise the pane closes with it, as closeSession says.
+func (state *State) endSession(id uint32, keepPane bool) {
 	// The tab may be the last live one: after it is gone the watcher has
 	// nothing left to report on.
 	defer state.syncLinkWatch()
-	if workspace, _, ok := state.deck.PaneForSession(layoutcore.SessionID(id)); ok &&
+	if workspace, _, ok := state.deck.PaneForSession(layoutcore.SessionID(id)); ok && !keepPane &&
 		state.deck.Locked(workspace) && len(state.deck.Panes(workspace, nil)) == 1 {
 		state.askCloseLockedTab(workspace)
 		return
@@ -3063,6 +3096,7 @@ func (state *State) closeSession(id uint32) {
 	defer state.save()
 	defer memoryTrim.request()
 	session := &state.sessions[index]
+	session.stopLatency()
 	if session.term != nil {
 		state.releaseTerminalPrimary(session.term)
 	}
@@ -3101,7 +3135,9 @@ func (state *State) closeSession(id uint32) {
 	}
 	removedPlace := -1
 	wasActiveWorkspace := false
-	if workspaceID, paneID, ok := state.deck.PaneForSession(layoutcore.SessionID(id)); ok {
+	if workspaceID, paneID, ok := state.deck.PaneForSession(layoutcore.SessionID(id)); ok && keepPane {
+		_, _ = state.deck.Unbind(workspaceID, paneID)
+	} else if ok {
 		_, _ = state.deck.ClosePane(workspaceID, paneID)
 		// The last pane of a tab takes the tab with it.
 		remaining := len(state.deck.Panes(workspaceID, nil))
@@ -3136,7 +3172,7 @@ func (state *State) closeSession(id uint32) {
 	} else if state.deck.ActiveWorkspace() == 0 && state.activeSection == sectionTerminal {
 		state.setActiveSection(sectionHosts)
 	}
-	if state.activeSessionID != 0 && state.activeSessionID != id {
+	if keepPane || state.activeSessionID != 0 && state.activeSessionID != id {
 		return
 	}
 	if len(state.sessions) == 0 {
@@ -3545,6 +3581,9 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 		}
 		chosen := host
 		state.setLinkPassword(&chosen, parsed.password)
+		if parsed.alternateShell != "" {
+			chosen.AlternateShell = parsed.alternateShell
+		}
 		if parsed.interactiveOnly {
 			chosen.InteractiveOnly = true
 		}
@@ -3587,6 +3626,7 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 	adhoc := Host{
 		Label: parsed.host, Address: parsed.host, User: user, Port: port,
 		Protocol: parsed.protocol, Terminal: parsed.terminal, ViaSSH: parsed.viaSSH,
+		AlternateShell:  parsed.alternateShell,
 		InteractiveOnly: parsed.interactiveOnly, quickConnect: parsed.quickConnect,
 	}
 	state.setLinkPassword(&adhoc, parsed.password)
@@ -3910,6 +3950,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 	if result, handled := state.stepperPointer(event, settingsConnection, hitSettingsSSHDefaultPort, state.beginSSHPortEdit); handled {
 		return result
 	}
+	if result, handled := state.stepperPointer(event, settingsConnection, hitSettingsConnectionTimeout, state.beginConnectionTimeoutEdit); handled {
+		return result
+	}
 	if result, handled := state.stepperPointer(event, settingsConnection, hitSettingsX11Display, state.beginX11DisplayEdit); handled {
 		return result
 	}
@@ -4216,6 +4259,9 @@ func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
 		return result
 	}
 	if result := state.workspaceFocusTabsKey(event); result.Handled {
+		return result
+	}
+	if result := state.workspacePaneTabsKey(event); result.Handled {
 		return result
 	}
 	if result, handled := state.hostsPanelKeyPress(event); handled {

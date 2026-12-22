@@ -5,8 +5,8 @@ import (
 	"math"
 	"time"
 
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/style"
 	"github.com/vivaui/viva/ui"
 	layoutcore "motty/internal/workspace"
 )
@@ -19,15 +19,6 @@ const (
 	workspaceHeaderHeight       = float32(38)
 	workspaceHeaderButtonHeight = float32(30)
 )
-
-// workspaceHeaderActionWidth sizes a small icon+label ui.Button in the header
-// to its full content width (padding, icon, gap and label) so Button.paint
-// never clips the label.
-func workspaceHeaderActionWidth(canvas *gfx.Canvas, label string) float32 {
-	_, padding, _, _ := style.ButtonGeometry(metrics, style.SizeSmall)
-	chrome := padding*2 + style.ButtonIconExtent(workspaceHeaderButtonHeight) + style.ButtonIconGap
-	return float32(math.Ceil(float64(canvas.TextWidthWeight(label, workspaceHeaderLabelSize, gfx.WeightMedium)))) + chrome
-}
 
 var workspaceHeaderHits = tree.Feature("workspace-header")
 
@@ -59,8 +50,6 @@ type workspaceHeaderPlan struct {
 	broadcastLabel string
 	broadcastWidth float32
 	layoutLabel    string
-	layoutWidth    float32
-	saveWidth      float32
 	compact        bool
 	temporary      bool
 	broadcasting   bool
@@ -106,17 +95,14 @@ func (state *State) planWorkspaceHeader(canvas *gfx.Canvas, size gfx.Size) (work
 	}
 	plan.broadcastWidth = broadcastControlWidth(canvas, plan.broadcastLabel)
 	plan.layoutLabel = m.WorkspaceHeaderLayout
-	plan.layoutWidth = workspaceHeaderActionWidth(canvas, plan.layoutLabel)
 	_, plan.temporary = state.temporaryWorkspaceLayouts[workspaceID]
-	plan.saveWidth = workspaceHeaderActionWidth(canvas, m.WorkspaceDraftSave)
-	compactWidth := float32(640)
+	action := components.BeginButton(canvas, state.Theme(), gfx.ID{}, gfx.Rect{}).
+		Small().Height(workspaceHeaderButtonHeight).FontSize(workspaceHeaderLabelSize)
+	actionsWidth := action.WithIcon(lucideIcons[iconColumns2]).SizeToFit(plan.layoutLabel).BoundsWidth()
 	if plan.temporary {
-		compactWidth = max(compactWidth, connectionWidth+plan.broadcastWidth+plan.layoutWidth+plan.saveWidth+180)
+		actionsWidth += action.WithIcon(lucideIcons[iconFolderPlus]).SizeToFit(m.WorkspaceDraftSave).BoundsWidth()
 	}
-	plan.compact = plan.bounds.Width < compactWidth
-	if plan.compact {
-		plan.layoutWidth, plan.saveWidth = 30, 30
-	}
+	plan.compact = plan.bounds.Width < max(640, connectionWidth+plan.broadcastWidth+actionsWidth+180)
 	return plan, true
 }
 
@@ -151,18 +137,18 @@ func (state *State) declareWorkspaceHeader(size gfx.Size) {
 			}
 			if plan.temporary {
 				if plan.compact {
-					slots.save = state.declareIconButton(hitWorkspaceHeaderSave, iconFolderPlus, m.WorkspaceSaveMenu, false, iconButtonQuiet).Size(plan.saveWidth, 30).Shrink(0)
+					slots.save = state.declareIconButton(hitWorkspaceHeaderSave, iconFolderPlus, m.WorkspaceSaveMenu, false, iconButtonQuiet).Size(30, 30).Shrink(0)
 				} else {
 					slots.save = ui.Button(m.WorkspaceDraftSave).Small().Ghost().Icon(lucideIcons[iconFolderPlus]).FontSize(workspaceHeaderLabelSize).
-						Hit(hitWorkspaceHeaderSave, m.WorkspaceDraftSave).Size(plan.saveWidth, 30).Shrink(0)
+						Hit(hitWorkspaceHeaderSave, m.WorkspaceDraftSave).Height(workspaceHeaderButtonHeight).Shrink(0)
 				}
 			}
 			slots.broadcast = ui.Slot().Size(plan.broadcastWidth, 30).Shrink(0)
 			if plan.compact {
-				slots.layout = state.declareIconButton(hitWorkspaceHeaderLayout, iconColumns2, m.WorkspaceHeaderLayout, false, iconButtonQuiet).Size(plan.layoutWidth, 30).Shrink(0)
+				slots.layout = state.declareIconButton(hitWorkspaceHeaderLayout, iconColumns2, m.WorkspaceHeaderLayout, false, iconButtonQuiet).Size(30, 30).Shrink(0)
 			} else {
 				slots.layout = ui.Button(plan.layoutLabel).Small().Ghost().Icon(lucideIcons[iconColumns2]).FontSize(workspaceHeaderLabelSize).
-					Hit(hitWorkspaceHeaderLayout, plan.layoutLabel).Size(plan.layoutWidth, 30).Shrink(0)
+					Hit(hitWorkspaceHeaderLayout, plan.layoutLabel).Height(workspaceHeaderButtonHeight).Shrink(0)
 			}
 		})
 		if state.workspaceHeaderMenu == workspaceHeaderMenuLayout {

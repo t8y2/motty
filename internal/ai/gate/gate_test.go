@@ -66,7 +66,7 @@ func TestListHostsRequiresAnAuthorizedListerAndClosedArguments(t *testing.T) {
 	backend := hostListBackend{&fakeBackend{}}
 	readOnly := Gate{Backend: backend, Mode: ModeObserve}
 	result := readOnly.Run(ctx, tools.NameListHosts, []byte(`{}`))
-	if result.IsError || result.Text != "saved-id: Saved ops@host.invalid:22" {
+	if result.IsError || result.Text != `saved-id: Saved ops@host.invalid:22 group=""` {
 		t.Fatalf("list_hosts = %+v", result)
 	}
 	for _, args := range []string{`{"session":"1"}`, `[]`} {
@@ -79,6 +79,83 @@ func TestListHostsRequiresAnAuthorizedListerAndClosedArguments(t *testing.T) {
 	}
 	if result := (Gate{Backend: backend, Target: &SessionInfo{ID: "1"}}).Run(ctx, tools.NameListHosts, []byte(`{}`)); !result.IsError {
 		t.Fatalf("session-scoped request listed unrelated hosts: %+v", result)
+	}
+}
+
+type groupedHostListBackend struct {
+	*fakeBackend
+	hosts []HostInfo
+}
+
+func (b groupedHostListBackend) Hosts(context.Context) ([]HostInfo, error) {
+	return b.hosts, nil
+}
+
+func TestListHostsDisplaysAndFiltersByGroup(t *testing.T) {
+	ctx := context.Background()
+	backend := groupedHostListBackend{
+		fakeBackend: &fakeBackend{},
+		hosts: []HostInfo{
+			{ID: "h1", Title: "Root", Address: "root@r.invalid:22", Group: ""},
+			{ID: "h2", Title: "ProdTop", Address: "ops@p.invalid:22", Group: "prod"},
+			{ID: "h3", Title: "ProdWeb", Address: "ops@w.invalid:22", Group: "prod/web"},
+			{ID: "h4", Title: "ProdEU", Address: "ops@e.invalid:22", Group: "prod-eu"},
+		},
+	}
+	g := Gate{Backend: backend, Mode: ModeObserve}
+
+	all := g.Run(ctx, tools.NameListHosts, []byte(`{}`))
+	wantAll := strings.Join([]string{
+		`h1: Root root@r.invalid:22 group=""`,
+		`h2: ProdTop ops@p.invalid:22 group="prod"`,
+		`h3: ProdWeb ops@w.invalid:22 group="prod/web"`,
+		`h4: ProdEU ops@e.invalid:22 group="prod-eu"`,
+	}, "\n")
+	if all.IsError || all.Text != wantAll {
+		t.Fatalf("all = %+v, want %q", all, wantAll)
+	}
+
+	ungrouped := g.Run(ctx, tools.NameListHosts, []byte(`{"group":""}`))
+	if ungrouped.IsError || ungrouped.Text != `h1: Root root@r.invalid:22 group=""` {
+		t.Fatalf("ungrouped = %+v", ungrouped)
+	}
+
+	prod := g.Run(ctx, tools.NameListHosts, []byte(`{"group":"prod"}`))
+	wantProd := strings.Join([]string{
+		`h2: ProdTop ops@p.invalid:22 group="prod"`,
+		`h3: ProdWeb ops@w.invalid:22 group="prod/web"`,
+	}, "\n")
+	if prod.IsError || prod.Text != wantProd {
+		t.Fatalf("prod = %+v, want %q", prod, wantProd)
+	}
+
+	prodWeb := g.Run(ctx, tools.NameListHosts, []byte(`{"group":" prod / web "}`))
+	if prodWeb.IsError || prodWeb.Text != `h3: ProdWeb ops@w.invalid:22 group="prod/web"` {
+		t.Fatalf("prod/web = %+v", prodWeb)
+	}
+
+	missing := g.Run(ctx, tools.NameListHosts, []byte(`{"group":"staging"}`))
+	if missing.IsError || missing.Text != `no hosts in group "staging" are open to agents` {
+		t.Fatalf("missing group = %+v", missing)
+	}
+
+	emptyUngrouped := Gate{
+		Backend: groupedHostListBackend{
+			fakeBackend: &fakeBackend{},
+			hosts:       []HostInfo{{ID: "h2", Title: "ProdTop", Address: "ops@p.invalid:22", Group: "prod"}},
+		},
+		Mode: ModeObserve,
+	}.Run(ctx, tools.NameListHosts, []byte(`{"group":""}`))
+	if emptyUngrouped.IsError || emptyUngrouped.Text != "no ungrouped hosts are open to agents" {
+		t.Fatalf("empty ungrouped = %+v", emptyUngrouped)
+	}
+
+	emptyAll := Gate{
+		Backend: groupedHostListBackend{fakeBackend: &fakeBackend{}},
+		Mode:    ModeObserve,
+	}.Run(ctx, tools.NameListHosts, []byte(`{}`))
+	if emptyAll.IsError || emptyAll.Text != "no hosts are open to agents" {
+		t.Fatalf("empty all = %+v", emptyAll)
 	}
 }
 

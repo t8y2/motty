@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vivaui/viva/gfx"
+
 	"motty/internal/sshconn"
 )
 
@@ -77,6 +79,7 @@ func TestPasswordAndCodePromptWording(t *testing.T) {
 func TestSavedPasswordAndTOTPAnswerAmpersandPrompt(t *testing.T) {
 	state, world := otpState(t)
 	editProduction(t, state)
+	state.Click(hitDialogOTPSection)
 	state.Click(hitDialogAppendTOTP)
 	typeInto(state, hitDialogOTP, testOTPSeed)
 	state.Click(hitDialogSubmit)
@@ -109,5 +112,79 @@ func TestSavedPasswordAndTOTPAnswerAmpersandPrompt(t *testing.T) {
 	want := "original" + secret.Code(time.Unix(60, 0))
 	if state.modal != modalNone || len(conn.passwords) != 1 || conn.passwords[0] != want {
 		t.Fatalf("saved password and TOTP were not autofilled: modal=%d passwords=%q want %q", state.modal, conn.passwords, want)
+	}
+}
+
+func TestSSHOTPFieldStaysWithCredentials(t *testing.T) {
+	state, _ := otpState(t)
+	if err := state.secrets.vault.Set(prodOTPName, testOTPSeed); err != nil {
+		t.Fatal(err)
+	}
+	editProduction(t, state)
+	driver := modalEventDriverSize(t, state, 1000, 1000)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if state.editor.advancedOpen {
+		t.Fatal("a saved OTP secret should not open Advanced")
+	}
+	field := paintedHit(t, driver, hitDialogOTP).Bounds
+	check := paintedHit(t, driver, hitDialogAppendTOTP)
+	if check.Role != gfx.RoleCheckbox || check.Checked || check.Bounds.Y < field.Y+field.Height {
+		t.Fatal("expected an unchecked append option below the OTP field")
+	}
+	help := paintedHit(t, driver, hitDialogAppendTOTPHelp)
+	if help.Hint == "" || help.Hint != state.messages.Tools.AppendTOTPNote {
+		t.Fatal("the append option has no explanation")
+	}
+	clickPaintedHit(t, driver, hitDialogAppendTOTPHelp)
+	if state.editor.appendTOTP {
+		t.Fatal("clicking the help icon enabled password appending")
+	}
+	for _, want := range []bool{true, false, true} {
+		clickPaintedHit(t, driver, hitDialogAppendTOTP)
+		if err := driver.Paint(); err != nil {
+			t.Fatal(err)
+		}
+		if got := paintedHit(t, driver, hitDialogAppendTOTP).Checked; got != want {
+			t.Fatalf("append checked = %v, want %v", got, want)
+		}
+		if after := paintedHit(t, driver, hitDialogOTP).Bounds; after != field {
+			t.Fatalf("toggling append moved the OTP field from %v to %v", field, after)
+		}
+	}
+	state.Click(hitDialogSubmit)
+	if state.modal != modalNone {
+		t.Fatalf("could not reuse the saved secret: %s", state.dialogError)
+	}
+	editProduction(t, state)
+	if !state.editor.appendTOTP || !state.editor.otpSaved || state.editor.value(fieldOTP) != "" {
+		t.Fatal("editing should retain the mode and saved secret without displaying it")
+	}
+}
+
+func TestSSHOTPWithPrivateKey(t *testing.T) {
+	state, _ := otpState(t)
+	state.openHostDialog()
+	driver := modalEventDriverSize(t, state, 1000, 1000)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if snapshotHitCount(driver, hitDialogOTP) != 0 {
+		t.Fatal("a new host should start with OTP collapsed")
+	}
+	clickPaintedHit(t, driver, hitDialogOTPSection)
+	clickPaintedHit(t, driver, hitDialogAppendTOTP)
+	typeInto(state, hitDialogOTP, testOTPSeed)
+	chooseSelectOption(t, state, state.messages.FieldAuthentication, state.messages.AuthPrivateKey)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	paintedHit(t, driver, hitDialogOTP)
+	if snapshotHitCount(driver, hitDialogAppendTOTPHelp) != 0 {
+		t.Fatal("private-key authentication still shows the append help icon")
+	}
+	if snapshotHitCount(driver, hitDialogAppendTOTP) != 0 || state.editor.appendTOTP || state.editor.value(fieldOTP) != testOTPSeed {
+		t.Fatal("private-key authentication should keep the OTP secret but omit password appending")
 	}
 }

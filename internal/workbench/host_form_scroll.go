@@ -19,8 +19,10 @@ type hostFormScroll struct {
 	pageScroll *ui.ScrollState
 	// scroller is the body's page scroll area, read after layout for the
 	// viewport the pickers clip to and the tab ring reveals inside.
-	scroller          ui.Box
-	viewport          gfx.Rect
+	scroller ui.Box
+	viewport gfx.Rect
+	// layoutBody is the body rect the dialog's declaration computed last frame.
+	layoutBody        gfx.Rect
 	maxOffset         float32
 	dragging, clipped bool
 	lastFocus         gfx.ID
@@ -41,6 +43,7 @@ type hostFormScroll struct {
 	fieldResolution, fieldNotes                                      dialogField
 	localStartField, remoteStartField                                dialogField
 	sharedFolderField                                                dialogField
+	alternateShellField                                              dialogField
 	wslUserField, wslDirectoryField, wslCommandField                 dialogField
 	wslDistroField                                                   ui.FormFieldState
 	wslDistroBox                                                     ui.Box
@@ -119,12 +122,11 @@ type hostFormScroll struct {
 	// layoutAdvancedOpen is whether the advanced rows were laid out this frame,
 	// before a page control can change the open state.
 	layoutAdvancedOpen bool
-	// algoBootTerminal, algoAuthAutomatic and algoShowsOTPRows are the
+	// algoBootTerminal and algoAuthAutomatic are the
 	// conditions the advanced rows were laid out under, captured before the
 	// connection choice can change the protocol or authentication mid-frame.
 	algoBootTerminal  bool
 	algoAuthAutomatic bool
-	algoShowsOTPRows  bool
 	// choiceIDs are the last painted option of each page Choice, kept so the
 	// form's tab ring can reach a choice while it lies outside the viewport.
 	choiceIDs hostFormChoiceIDs
@@ -132,7 +134,6 @@ type hostFormScroll struct {
 	// the form laid out.
 	vncBody  hostVNCRowsBody
 	algoBody hostAlgoRowsBody
-	otpBody  hostOTPRowsBody
 	idleBody hostIdleKeepAliveRowsBody
 	// qualityBody is the quality section of a desktop host.
 	qualityBody hostQualityBody
@@ -165,13 +166,14 @@ type hostFormBody struct {
 	proxyAction, jumpAction ui.Box
 	// endpointSlots are the rows the endpoint block declared for its fields.
 	endpointSlots hostEndpointSlots
+	otp           hostOTPRowsBody
 	// advancedHeader and advancedHeaderIcon are the row that opens the Advanced
 	// section and the chevron it paints, both declared by the page.
 	advancedHeader, advancedHeaderIcon  ui.Box
 	startHeader, startIcon, startBrowse ui.Box
 	// fields are the page's text fields of this frame, for the tab ring: a control
 	// outside the clipped viewport is still reachable from the keyboard.
-	fields     [19]hostFormFieldRef
+	fields     [20]hostFormFieldRef
 	fieldCount int
 }
 

@@ -13,6 +13,7 @@ import (
 	"motty/internal/sshconn"
 	"motty/internal/workbench/icons"
 
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 )
@@ -230,8 +231,8 @@ func dashboardBar(canvas *gfx.Canvas, b gfx.Rect, value float64, color, track gf
 // dashboardHeadingRects is the place of a detailed card's heading and of the
 // controls the page declares over it: its view tabs, its terminal and sudo
 // actions, and the status rect its retry action takes.
-func (s *State) dashboardHeadingRects(c *gfx.Canvas, h Host, b gfx.Rect) dashboardRowControls {
-	out := dashboardRowControls{}
+func (s *State) dashboardHeadingRects(c *gfx.Canvas, h Host, b gfx.Rect, retry bool) dashboardRowControls {
+	out := dashboardRowControls{retryShown: retry}
 	source := s.dashboard.sources[h.CatalogID]
 	canSudo := source != nil && source.session.phase == sshconn.PhaseConnected && source.session.host.System != sshconn.SystemWindows
 	y := b.Y
@@ -279,15 +280,34 @@ func (s *State) dashboardHeadingRects(c *gfx.Canvas, h Host, b gfx.Rect) dashboa
 		}
 		tabsW = max(tabsW, (c.TextWidthWeight(option.Label, s.Theme().Metrics.FontSizeM, gfx.WeightMedium)+44)*float32(count)+6)
 	}
-	statusX := tabsX + tabsW + 8
-	if b.Width < 900 {
-		statusX = addrX + addrW + 12
-	}
 	statusEnd := b.X + b.Width - displayW - 46
 	if canSudo {
 		statusEnd -= 36
 	}
-	statusW := min(float32(125), max(0, statusEnd-statusX))
+	// A failed host must keep its retry action even when the address is
+	// long. The identity text can elide, the action cannot.
+	statusLimit := float32(125)
+	if retry {
+		action := components.BeginButton(c, s.Theme(), gfx.ID{}, gfx.Rect{}).Small().SizeToFit(s.messages.Dashboard.Retry)
+		statusLimit = max(statusLimit, action.BoundsWidth())
+		identityEnd := statusEnd - action.BoundsWidth() - 12
+		if b.Width >= 900 {
+			identityEnd = statusEnd - action.BoundsWidth() - tabsW - 16 - 8
+		}
+		nameW = min(nameW, max(0, identityEnd-b.X-54))
+		addrX = b.X + 54 + nameW
+		addrW = min(addrW, max(0, identityEnd-addrX))
+		if b.Width >= 900 {
+			tabsX = addrX + addrW + 16
+		}
+	}
+	out.name = gfx.Rect{X: b.X + 42, Y: y, Width: nameW, Height: 42}
+	out.address = gfx.Rect{X: addrX, Y: y, Width: addrW, Height: 42}
+	statusX := tabsX + tabsW + 8
+	if b.Width < 900 {
+		statusX = addrX + addrW + 12
+	}
+	statusW := min(statusLimit, max(0, statusEnd-statusX))
 	out.tabs = gfx.Rect{X: tabsX, Y: tabsY, Width: tabsW, Height: 30}
 	out.retry = gfx.Rect{X: statusX, Y: y + 7, Width: statusW, Height: 28}
 	out.terminal = gfx.Rect{X: b.X + b.Width - 32, Y: y + 5, Width: 32, Height: 32}

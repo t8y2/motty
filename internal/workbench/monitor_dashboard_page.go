@@ -24,7 +24,7 @@ type dashboardSectionUI struct {
 // dashboardRowControls is where a host card's page controls sit inside its row.
 type dashboardRowControls struct {
 	tabs, terminal, sudo, retry gfx.Rect
-	display                     gfx.Rect
+	display, name, address      gfx.Rect
 	retryShown                  bool
 }
 
@@ -182,8 +182,8 @@ func (state *State) declareDashboardHeader(p *monitoring.Panel) {
 			newButton.IconOnly()
 			toggle.IconOnly()
 		}
-		newButton.Size(newW, dashboardActionHeight)
-		toggle.Size(toggleW, dashboardActionHeight).MarginLeft(dashboardActionGap)
+		newButton.MinWidth(newW).Height(dashboardActionHeight)
+		toggle.MinWidth(toggleW).Height(dashboardActionHeight).MarginLeft(dashboardActionGap)
 		if running {
 			toggle.Outline()
 		}
@@ -453,9 +453,7 @@ func (state *State) dashboardRowControlRects(canvas *gfx.Canvas, p *monitoring.P
 	// for them at the row's own origin and add the row's Y once.
 	rowForRects := row
 	rowForRects.Y = 0
-	out := state.dashboardHeadingRects(canvas, h, rowForRects)
-	out.retryShown = dashboardRetryShown(state, p, h, r)
-	return out
+	return state.dashboardHeadingRects(canvas, h, rowForRects, dashboardRetryShown(state, p, h, r))
 }
 
 // dashboardRetryShown reports whether the card shows the retry action instead

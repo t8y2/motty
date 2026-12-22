@@ -117,7 +117,7 @@ func (t *Terminal) reflowMain() {
 					a.index, a.col, a.moved = len(r.lines), min(a.col, t.cols-1), true
 				}
 			}
-			l.wrapped = false
+			l.wrapped, l.reflowed = false, false
 			r.lines = append(r.lines, l)
 		} else {
 			t.rewrap(first, last, &anchors)
@@ -245,6 +245,60 @@ func (t *Terminal) clearStalePrompt() {
 	t.dropPromptRows()
 }
 
+// notePrintableWrite classifies the first printable text of a Write while a
+// resize is waiting for the shell's prompt repaint. The repaint starts by
+// returning to the prompt's first cell, so text that starts anywhere else is
+// ordinary output and cancels the wait.
+func (t *Terminal) notePrintableWrite() {
+	if !t.promptRedrawTracking {
+		return
+	}
+	t.promptRedrawPrinted = true
+	if !t.promptRedraw || t.promptRedrawWrite {
+		return
+	}
+	row := int(t.promptLine) - 1 - int(t.scrolled)
+	start := t.promptStart
+	if t.promptCol > start && t.cols >= 2 {
+		start = min(start, t.cols-2)
+	}
+	if row < 0 || row >= len(t.main.lines) || t.cy != row || t.pend || t.cx > start {
+		t.promptRedraw = false
+		t.promptRedrawTracking = false
+		return
+	}
+	t.promptRedrawWrite = true
+}
+
+// finishPromptRedraw decides whether the Write that just finished was the
+// shell's repaint of a resized prompt. Control-only Writes before the text are
+// part of that repaint; a later OSC 133 B tail is kept across the boundary.
+func (t *Terminal) finishPromptRedraw(tail bool) {
+	t.promptRedrawTracking = false
+	switch {
+	case t.promptRedrawCommand:
+		t.promptRedraw, t.promptRedrawTail = false, false
+	case t.promptRedraw:
+		switch {
+		case t.promptRedrawWrite || t.promptRedrawReady:
+			t.promptRedrawn = true
+			t.promptRedraw = false
+			t.promptRedrawTail = !t.promptRedrawReady
+		case !t.promptRedrawPrinted:
+			t.promptRedrawn = true
+		default:
+			t.promptRedraw = false
+		}
+	case tail:
+		if t.promptRedrawReady {
+			t.promptRedrawn = true
+		} else if !t.promptRedrawPrinted {
+			t.promptRedrawn = true
+			t.promptRedrawTail = true
+		}
+	}
+}
+
 // capturePromptRows keeps the rows from the prompt at row as the shell drew
 // them and puts display copies in their place. A resize then rebuilds those
 // copies at the new width from the saved rows, so a drag that narrows and
@@ -294,7 +348,7 @@ func (t *Terminal) paintPromptLine(dst, src *line) {
 		links := append([]uint32(nil), (*src.hyperlinks)[:min(cols, len(*src.hyperlinks))]...)
 		dst.hyperlinks = &links
 	}
-	dst.wrapped = src.wrapped
+	dst.wrapped, dst.reflowed = src.wrapped, src.reflowed
 	// The copy holds the prompt the saved row drew, so it carries the saved
 	// row's time: a resize is not new output, and the gutter must not show the
 	// moment of the resize as the moment the prompt appeared.
@@ -434,6 +488,7 @@ func (t *Terminal) rewrap(first, last int, anchors *[3]reflowAnchor) {
 			}
 		}
 		l.wrapped = k < len(r.ends)-1
+		l.reflowed = l.wrapped
 		for i := range anchors {
 			if a := &anchors[i]; a.inRun && !a.moved && (a.offset < to || k == len(r.ends)-1) {
 				a.index, a.col, a.moved = len(r.lines), min(max(a.offset-from, 0), t.cols-1), true

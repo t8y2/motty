@@ -24,6 +24,10 @@ serial, parallel and smartcard devices), with the changes listed below.
 
 Changed:
 
+* After CredSSP, leave `INFO_AUTOLOGON` clear in the Client Info PDU.
+  Requesting automatic logon again can leave an existing Windows session
+  locked at "Please wait" on reconnect. Keep `INFO_LOGONNOTIFY` and the
+  credential fields unchanged.
 * Network characteristics auto-detection (MS-RDPBCGR 2.2.14): negotiate and join
   the MCS message channel, answer server RTT/bandwidth requests during licensing
   and the connected session, and expose the server's average RTT with its sample
@@ -41,6 +45,13 @@ Changed:
   upstream sent zeros, which a server that redirects the client's time zone
   took for UTC. `Options.TimeZone` gives the zone as it is at each connection
   (Go's `time.Local` is the one the process started in).
+* The Client Info PDU sends an alternate shell (`Options.AlternateShell`,
+  `sec.ClientInfo.AlternateShell`): `cbAlternateShell` is the UTF-16LE byte
+  length without the null terminator, followed by the string and its null
+  terminator; upstream hard-coded both `cbAlternateShell` and `cbWorkingDir` to
+  zero. Bastion hosts that hand out one-time single sign-on credentials through
+  this field need it. `ValidAlternateShell` refuses a multi-line value or one
+  longer than the field's 32767 UTF-16 code units before connecting.
 * `Options.Dial`, `Options.VerifyCertificate`: the connection comes from the
   caller (SSH tunnel, proxy) and the server's certificate is passed to the caller
   before any credential is sent, instead of `net.DialTimeout` and a blanket

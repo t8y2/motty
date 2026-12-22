@@ -111,6 +111,9 @@ type commandPalette struct {
 	// the palette of commands.
 	connect    bool
 	workspaces bool
+	// switchSession is the session the connect picker chooses a replacement
+	// for (see switch_connection.go); zero is the picker of a new tab.
+	switchSession uint32
 	// localShells expands the Local Terminal row into the shells this computer
 	// can run, inside the same searchable new-tab list. It is opened from the
 	// saved preference and written back through setLocalShellsExpanded.
@@ -158,6 +161,7 @@ type commandPalette struct {
 
 func (state *State) openCommandPalette() {
 	state.commandPalette.connect, state.commandPalette.snippets, state.commandPalette.workspaces, state.commandPalette.localShells = false, false, false, false
+	state.commandPalette.switchSession = 0
 	state.modal = modalCommandPalette
 	state.commandPalette.search = text.Editor{}
 	state.commandPalette.query = ""
@@ -176,6 +180,7 @@ func (state *State) closeCommandPalette() {
 		state.snippetMenu.open = false
 	}
 	state.commandPalette.connect, state.commandPalette.snippets, state.commandPalette.workspaces, state.commandPalette.localShells = false, false, false, false
+	state.commandPalette.switchSession = 0
 	state.modal = modalNone
 	state.commandPalette.search = text.Editor{}
 	state.commandPalette.query = ""
@@ -527,7 +532,7 @@ func (state *State) refreshCommandPalette() {
 	}
 	// In the connect picker (default view), append quick-connect candidates
 	// after filtered matches when the query names a valid target.
-	if rawQuery != "" && palette.connect && !palette.workspaces {
+	if rawQuery != "" && palette.connect && !palette.workspaces && !palette.switching() {
 		state.appendConnectPickerQuickEntries(rawQuery)
 	}
 	// A target the user typed is the last thing the palette offers: when nothing
@@ -581,7 +586,7 @@ func (state *State) newHostFallback(rawQuery string) (commandPaletteEntry, bool)
 			return commandPaletteEntry{}, false
 		}
 	}
-	label := state.messages.NewHost + " " + typed
+	label := state.messages.NewHost + " " + redactLaunchText(typed)
 	return commandPaletteEntry{label: label, primary: label, newHost: true}, true
 }
 
@@ -595,6 +600,12 @@ func (state *State) openNewHostFromTarget(rawQuery string) {
 	}
 	state.closeCommandPalette()
 	state.openHostDialog()
+	state.prefillHostDialogFromConnection(parsed)
+}
+
+// prefillHostDialogFromConnection populates an open New Host dialog from a
+// parsed connection target.
+func (state *State) prefillHostDialogFromConnection(parsed connection) {
 	editor := &state.editor
 	if parsed.protocol != editor.protocol {
 		editor.setProtocol(parsed.protocol)
@@ -606,6 +617,9 @@ func (state *State) openNewHostFromTarget(rawQuery string) {
 	editor.port = text.Editor{}
 	editor.port.Insert(strconv.Itoa(int(parsed.port)))
 	editor.viaSSH = parsed.viaSSH
+	if parsed.alternateShell != "" {
+		editor.alternateShell.Insert(parsed.alternateShell)
+	}
 }
 
 // choiceAt returns the first choice from index and in direction, stepping over
@@ -680,6 +694,11 @@ func (state *State) clickCommandPalette(id gfx.ID) {
 		state.closeCommandPalette()
 		state.startInlineSnippetDraft("")
 		return
+	case hitConnectPickAdd:
+		if state.connectPickerAddHostVisible() {
+			state.openHostDialogFromConnectPicker()
+		}
+		return
 	case hitCommandPaletteSearch:
 		return
 	default:
@@ -747,7 +766,12 @@ func (state *State) executeCommandPalette(visible int) {
 	if target.IsZero() {
 		return
 	}
+	switching, switchSession := palette.switching(), palette.switchSession
 	state.closeCommandPalette()
+	if switching {
+		state.chooseSwitchConnection(switchSession, target)
+		return
+	}
 	// The entry stands for the row rather than being it, so the row's icon stays
 	// still: only a click on the row itself plays its motion.
 	state.click(target, false)

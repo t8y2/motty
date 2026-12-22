@@ -5,7 +5,7 @@ import (
 	"motty/internal/sshconn"
 )
 
-var sftpWindowActionIDs = [...]gfx.ID{hitSFTPOpenEntry, hitSFTPExecute, hitSFTPDownload, hitSFTPDownloadHere, hitSFTPSend, hitSFTPEditExternal, hitSFTPReveal, hitSFTPOpenFolder, hitSFTPGoToLink, hitSFTPRename, hitSFTPMove, hitSFTPChmod, hitSFTPChown, hitSFTPExtract, hitSFTPCompress, hitSFTPDelete, hitSFTPNewFile, hitSFTPNewDirectory, hitSFTPUpload, hitSFTPUploadDirectory, hitSFTPNewLink, hitSFTPProperties, hitSFTPCalculateDirectorySize, hitSFTPSaveLinkAs, hitSFTPEditCopy}
+var sftpWindowActionIDs = [...]gfx.ID{hitSFTPOpenEntry, hitSFTPExecute, hitSFTPDownload, hitSFTPCompressedDownload, hitSFTPDownloadHere, hitSFTPSend, hitSFTPEditExternal, hitSFTPReveal, hitSFTPOpenFolder, hitSFTPGoToLink, hitSFTPRename, hitSFTPMove, hitSFTPChmod, hitSFTPChown, hitSFTPExtract, hitSFTPCompress, hitSFTPDelete, hitSFTPNewFile, hitSFTPNewDirectory, hitSFTPUpload, hitSFTPUploadDirectory, hitSFTPCompressedFile, hitSFTPCompressedFolder, hitSFTPCompressedSend, hitSFTPNewLink, hitSFTPProperties, hitSFTPCalculateDirectorySize, hitSFTPSaveLinkAs, hitSFTPEditCopy}
 
 func sftpWindowActionIndex(id gfx.ID) int {
 	for i, action := range sftpWindowActionIDs {
@@ -148,9 +148,36 @@ func (w *sftpWindow) fileAction(side int, id gfx.ID) {
 		}
 	case hitSFTPSend, hitSFTPDownloadHere:
 		w.queueSelectionFromSide(side)
+	case hitSFTPCompressedDownload:
+		if local {
+			return
+		}
+		run := w.owner.archiveTransferCommand(&tab.session, view)
+		if run == nil {
+			view.errorText = w.owner.messages.SFTPUnavailable
+			return
+		}
+		if dst := w.visibleTabOn(1 - side); dst.ready() && dst.isLocal() {
+			if w.canTransferFrom(side) {
+				w.queueSelectionWith(side, run)
+			}
+		} else {
+			w.owner.downloadSFTPWith(view, run)
+		}
 	case hitSFTPDownload:
 		if !local {
 			w.owner.downloadSFTP(view)
+		}
+	case hitSFTPCompressedSend:
+		dst := w.visibleTabOn(1 - side)
+		if local && dst.ready() && !dst.isLocal() && w.canTransferFrom(side) {
+			if run := w.owner.archiveTransferCommand(&dst.session, dst.view); run != nil {
+				w.queueSelectionWith(side, run)
+			}
+		}
+	case hitSFTPCompressedFile, hitSFTPCompressedFolder:
+		if !local {
+			w.owner.pickCompressedUpload(&tab.session, view, id == hitSFTPCompressedFolder)
 		}
 	case hitSFTPUpload:
 		if !local {

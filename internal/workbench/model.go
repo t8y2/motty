@@ -7,7 +7,6 @@ import (
 	"motty/internal/desktop"
 	"motty/internal/serial"
 	"motty/internal/sessionlog"
-	"motty/internal/sshbrowser"
 	"motty/internal/sshconfig"
 	"motty/internal/sshconn"
 	"motty/internal/term"
@@ -194,6 +193,10 @@ type Host struct {
 	// SharedFolder is an RDP host's too: a directory on this computer the
 	// remote system sees as a drive while the session lasts; empty shares
 	// nothing.
+	// AlternateShell is an RDP host's too: the program the server starts
+	// instead of its default desktop shell. Bastion hosts that hand out
+	// one-time single sign-on credentials in that field need it; empty asks
+	// for the normal desktop.
 	// Chromeless is a desktop host's: its page shows the picture alone,
 	// without the bar above it and the status line under it.
 	ViaSSH            bool
@@ -210,12 +213,13 @@ type Host struct {
 	RawNTLM           bool
 	NoH264            bool
 	SharedFolder      string
+	AlternateShell    string
 	ReconnectOnResize bool
 	Chromeless        bool
 	// ColorDepth, PreferredEncoding and Effects are a remote desktop host's
 	// quality and bandwidth choices; the zero values are what a host has always
 	// had. ColorDepth is the bits per pixel to ask for (VNC 32, 16 or 8; RDP 32,
-	// 24 or 16), PreferredEncoding the VNC encoding listed first, and Effects
+	// 24 or 16), PreferredEncoding the RDP or VNC encoding choice, and Effects
 	// the visual effects an RDP server may render; nil is desktop.DefaultEffects.
 	// Effects is never modified in place, so hosts may share it.
 	ColorDepth        int
@@ -275,6 +279,7 @@ type reuseHostPolicy struct {
 	rawNTLM           bool
 	noH264            bool
 	sharedFolder      string
+	alternateShell    string
 	interactiveOnly   bool
 	deviceConsole     bool
 	colorDepth        int
@@ -289,7 +294,7 @@ func reusePolicyFor(host Host) reuseHostPolicy {
 	policy := reuseHostPolicy{line: host.Line, backspace: host.Backspace, enterCRLF: host.EnterCRLF, setEnv: host.SetEnv, encoding: host.Encoding, user: host.User,
 		localShell: host.localShell, viaSSH: host.ViaSSH, clipboard: host.Clipboard,
 		console: host.Console, noAudio: host.NoAudio, microphone: host.Microphone, allMonitors: host.AllMonitors, standardSecurity: host.StandardSecurity,
-		standardFallback: host.StandardFallback, tlsOnly: host.TLSOnly, spiceTLS: host.SpiceTLS, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, sharedFolder: host.SharedFolder, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,
+		standardFallback: host.StandardFallback, tlsOnly: host.TLSOnly, spiceTLS: host.SpiceTLS, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, sharedFolder: host.SharedFolder, alternateShell: host.AlternateShell, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,
 		reconnectOnResize: host.ReconnectOnResize,
 		colorDepth:        host.ColorDepth, desktopEncoding: host.PreferredEncoding, effects: host.desktopEffects(),
 		desktopWidth: host.DesktopWidth, desktopHeight: host.DesktopHeight, desktopScale: host.DesktopScale}
@@ -457,7 +462,7 @@ type Session struct {
 	endpoint      sshconn.Endpoint
 	role          sshconn.EndpointRole
 	conn          Connection
-	browser       *sshbrowser.Browser
+	browser       sshBrowser
 	sudoCommands  bool
 	sudoPassword  string
 	recordRecent  bool // this user dial may update its recent success once
@@ -563,24 +568,17 @@ type Session struct {
 	pendingSecretValue      string
 	pendingCredentialHostID uint32
 	pendingCredentialID     string
-	// passwordSaveChoice keeps the user's "save password" tick across follow-up
-	// rounds of the same keyboard-interactive exchange (e.g. a forced password
-	// change), scoped to the endpoint, role, and attempt.
-	passwordSaveChoice   bool
-	passwordSaveEndpoint sshconn.Endpoint
-	passwordSaveRole     sshconn.EndpointRole
-	passwordSaveAttempt  int
-	term                 *terminal
+	passwordSaveChoice      passwordSaveChoice
+	term                    *terminal
 	// transfer is this terminal's ZMODEM or X/YMODEM transfer. Each session has
 	// its own: the protocol uses that shell's bytes, so another tab can transfer
 	// at the same time. rzsz is an assistant transfer armed here, waiting for
 	// the remote rz or sz.
 	transfer fileTransfer
 	rzsz     *rzszJob
-	// shellRZAvailable is whether the host can run rz, probed once when the
-	// shell opens; shellRZProbed says the probe has answered.
-	shellRZAvailable bool
-	shellRZProbed    bool
+	// shellRZ records the login account's availability, probed when the shell
+	// opens. If unknown, a drop can try rz at a proven prompt in the live shell.
+	shellRZ sshconn.RZAvailability
 	// desk is the remote desktop a VNC tab shows; nil for every other kind.
 	desk    *desktopView
 	version uint64
@@ -623,19 +621,8 @@ type Session struct {
 	relay *notifyRelay
 	stats *remoteStatsView
 
-	// rttMs holds the latest measured round-trip time in milliseconds,
-	// rttAvailable is 1 when rttMs is valid, rttMeasuring is 1 while a ping is
-	// in flight, rttBroken stops probing after a failed request, rttGeneration
-	// invalidates results from a previous connection, and rttLastPing records
-	// the last probe, and rttSampledAt (Unix nanoseconds) when rttMs was
-	// measured, so a reading that stopped being refreshed can be dropped.
-	rttMs         int64
-	rttSampledAt  int64
-	rttAvailable  int32
-	rttMeasuring  int32
-	rttBroken     int32
-	rttGeneration uint32
-	rttLastPing   time.Time
+	*sessionLatency
+	rttLastPing time.Time
 
 	// The connection page. stage is the furthest step the connection reached
 	// (see stageConnect...), since and finished bound the elapsed time (finished
@@ -665,6 +652,7 @@ type Session struct {
 	railStart     time.Duration // when it set out
 
 	established        bool
+	hasConnectedSSH    bool          // a later successful dial can also recover this host's file workspace
 	establishedAt      time.Duration // when the current connection reached PhaseConnected, to tell a stable link from one that drops at once
 	endedAt            time.Time     // wall-clock time this attempt ended, shown once on the terminal summary line
 	disconnected       bool          // the user ended the connection on purpose; the closed status that follows is not a failure

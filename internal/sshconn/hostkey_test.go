@@ -47,7 +47,7 @@ func TestVerifyHostKeyAcceptsABracketedIPv6Zone(t *testing.T) {
 	}
 
 	var conn Conn
-	if err := conn.verifyHostKey(keys, "host.example:22", remote, key); err != nil {
+	if err := conn.verifyHostKey(keys, "host.example:22", remote, key, false); err != nil {
 		t.Fatalf("verifyHostKey = %v", err)
 	}
 }
@@ -101,7 +101,7 @@ func TestTrustTunnelHostKeyAcceptsWithoutPrompting(t *testing.T) {
 	}
 	conn := Conn{config: Config{TrustTunnelHostKey: true}}
 	remote := &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 63871}
-	if err := conn.verifyHostKey(keys, "127.0.0.1:63871", remote, key); err != nil {
+	if err := conn.verifyHostKey(keys, "127.0.0.1:63871", remote, key, false); err != nil {
 		t.Fatalf("verifyHostKey = %v", err)
 	}
 	if conn.status.Phase != PhaseAuthenticating {
@@ -135,7 +135,7 @@ func TestTrustTunnelHostKeyReplacesAChangedKey(t *testing.T) {
 	}
 	conn := Conn{config: Config{TrustTunnelHostKey: true}}
 	remote := &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 63871}
-	if err := conn.verifyHostKey(keys, "127.0.0.1:63871", remote, newKey); err != nil {
+	if err := conn.verifyHostKey(keys, "127.0.0.1:63871", remote, newKey, false); err != nil {
 		t.Fatalf("verifyHostKey = %v", err)
 	}
 	if conn.status.Phase != PhaseAuthenticating {

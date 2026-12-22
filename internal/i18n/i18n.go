@@ -316,6 +316,11 @@ type Messages struct {
 	SettingsIconViolet                        string
 	SettingsIconOrange                        string
 	SettingsIconGraphite                      string
+	SettingsLogoSize                          string
+	SettingsLogoSizeDescription               string
+	SettingsLogoSizeSmall                     string
+	SettingsLogoSizeStandard                  string
+	SettingsLogoSizeLarge                     string
 	SettingsTextSize                          string
 	SettingsInterfaceFont                     string
 	SettingsInterfaceFontDefault              string
@@ -499,6 +504,8 @@ type Messages struct {
 	SettingsTerminalLigaturesDescription     string
 	SettingsTerminalCommandBlocks            string
 	SettingsTerminalCommandBlocksDescription string
+	TerminalFoldedOneRow                     string
+	TerminalFoldedRowsFmt                    string
 	SettingsTerminalCollapseAll              string
 	SettingsTerminalExpandAll                string
 	SettingsTerminalFontSystem               string
@@ -514,6 +521,9 @@ type Messages struct {
 	SettingsDefaultSSHUsernameDescription    string
 	SettingsPromptSSHUsername                string
 	SettingsPromptSSHUsernameDescription     string
+	SettingsSSHSavePasswordByDefault         string
+	SettingsSSHAcceptNewHostKeys             string
+	SettingsSSHAcceptNewHostKeysDescription  string
 	SettingsSSHNewHostDefaults               string
 	SettingsSSHNewHostDefaultsDescription    string
 	SettingsConnectionTimeoutDescription     string
@@ -804,6 +814,9 @@ type Messages struct {
 	// would run on this computer, so it waits for the user to confirm it.
 	SSHConfigProxyCommandFmt        string
 	SSHConfigWarningProxyCommandFmt string
+	// SSHConfigWarningHostKeyCheckingFmt notes the hosts whose StrictHostKeyChecking
+	// a one-time import does not keep: only synced hosts follow it.
+	SSHConfigWarningHostKeyCheckingFmt string
 
 	// New Host dialog.
 	DialogTitle             string
@@ -904,6 +917,7 @@ type Messages struct {
 	ErrAddressTaken                      string
 	HostGroupDeleteRepeatFmt             string
 	ErrPortInvalid                       string
+	ErrConnectionTimeoutInvalid          string
 	ErrHostTagsInvalid                   string
 	ErrHostNotesInvalid                  string
 	Cancel                               string
@@ -1021,6 +1035,7 @@ type Messages struct {
 	MenuRenameTerminal     string
 	MenuLockTab            string
 	MenuUnlockTab          string
+	MenuLocateHost         string
 
 	MenuOpenSSHBrowser          string
 	MenuCloseSSHBrowser         string
@@ -1094,6 +1109,12 @@ type Messages struct {
 	PaneMaximizeToggle  string
 	PaneClose           string
 	PaneResize          string
+
+	// Switching a pane's connection: the pane-bar, pane-tab and toolbar button,
+	// and the question asked before a running session in that pane is replaced.
+	SwitchConnection            string
+	SwitchConnectionTitle       string
+	SwitchConnectionDescription string
 
 	// Saved-state problems, reported once at startup or after a failed save.
 	StatusSaveFailedFmt          string
@@ -1185,6 +1206,7 @@ type Messages struct {
 	StatusOpened          string // prefix: session title follows
 	StatusReused          string // prefix: session title follows
 	StatusHostAdded       string
+	ConfigDamaged         string
 	HostSaveFailedFmt     string
 	HostSaveMissing       string
 	HostEditConflict      string
@@ -1377,6 +1399,7 @@ type Messages struct {
 	ForwardRemove                 string
 	ForwardStart                  string
 	ForwardStop                   string
+	ForwardSSHBrowser             string
 	ForwardColumnName             string
 	ForwardColumnHost             string
 	ForwardColumnListener         string
@@ -1538,6 +1561,19 @@ type Messages struct {
 	SFTPUploadDirectory string
 	// SFTPUploadDirectoryInBrowser and SFTPDownloadDirectoryInBrowser say why
 	// a browser cannot move a folder through the system's file dialogs.
+	SFTPUploadOptions              string
+	SFTPUploadFile                 string
+	SFTPCompressedDownload         string
+	SFTPDownloading                string
+	SFTPArchivePackingUnavailable  string
+	SFTPArchiveMismatch            string
+	SFTPCompressedUpload           string
+	SFTPCompressedFile             string
+	SFTPCompressedFolder           string
+	SFTPPacking                    string
+	SFTPUploading                  string
+	SFTPExtracting                 string
+	SFTPArchiveUnavailable         string
 	SFTPUploadDirectoryInBrowser   string
 	SFTPDownloadDirectoryInBrowser string
 	SFTPNewFile                    string
@@ -1622,6 +1658,8 @@ type Messages struct {
 	SFTPCreateDirectory         string
 	SFTPErrDirectoryRequired    string
 	SFTPErrDirectoryExists      string
+	SFTPErrDownloadDirectory    string
+	SFTPErrDownloadSymlink      string
 	SFTPErrPermissionDenied     string
 	SFTPErrInteractiveOnly      string
 	SFTPErrReadOnlyLocation     string

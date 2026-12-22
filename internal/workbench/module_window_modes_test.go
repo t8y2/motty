@@ -13,6 +13,7 @@ import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
+	"github.com/vivaui/viva/keymap"
 	"motty/internal/remotestats"
 	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
@@ -1257,6 +1258,62 @@ func TestDetachedPanelsKeepInputAndDeferredActionsScoped(t *testing.T) {
 		}
 		state.modal = modalNone
 		_ = host
+	})
+}
+
+func TestDetachedFilesSelectAllFromListBackground(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, _ *remoteWindowHost) {
+		state, _, _ := newModuleWindowTestState(t, application)
+		t.Cleanup(state.Close)
+		_, session := addConnectedTestSession(t, state, 608, "files-host", "10.0.2.8")
+
+		dir := t.TempDir()
+		for _, name := range []string{"alpha.txt", "beta.txt", "gamma.txt"} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		session.files = &sftpView{local: true, localOnly: true}
+		if err := state.listLocal(session.files, dir); err != nil {
+			t.Fatal(err)
+		}
+		state.showFilesPanel(session)
+		if !state.detachSidePanelAt(sidePanelFiles, nil) {
+			t.Fatal("failed to detach files panel")
+		}
+		filesWin := state.detachedPanelFor(sidePanelFiles, session.ID)
+		if filesWin == nil {
+			t.Fatal("detached files window was not recorded")
+		}
+
+		width, height := filesWin.module.defaultSize()
+		view, err := headless.Open(filesWin.config(width, height, nil), nil, headless.Options{Scale: 1})
+		if err != nil {
+			t.Fatalf("headless.Open detached files: %v", err)
+		}
+		defer view.Close()
+		if err := view.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		background, ok := hitByIDSnapshot(view.Snapshot().Hits, hitSFTPListBackground)
+		if !ok {
+			t.Fatal("detached file list background is not painted")
+		}
+		x := background.Bounds.X + background.Bounds.Width/2
+		y := background.Bounds.Y + background.Bounds.Height - 2
+		if err := view.Driver().Click(x, y); err != nil {
+			t.Fatal(err)
+		}
+		if focused := view.Snapshot().Focused; focused != hitSFTPListBackground {
+			t.Fatalf("clicking detached list blank space focused %v, want list background", focused)
+		}
+		if handled, err := view.Driver().ShortcutChord(keymap.Primary, 'a'); !handled || err != nil {
+			t.Fatalf("Primary+A from detached list background: handled=%v err=%v", handled, err)
+		}
+		folder := session.files.active()
+		if got, want := folder.selection.Len(), len(folder.shownRows()); got != want {
+			t.Fatalf("Primary+A from detached list background selected %d of %d rows", got, want)
+		}
 	})
 }
 

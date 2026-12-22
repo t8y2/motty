@@ -285,6 +285,19 @@ type Terminal struct {
 	promptStale   bool
 	promptSaved   []*line
 	promptCol     int
+	// promptRedraw is set when a resize leaves an empty prompt for the shell to
+	// repaint; the bytes of that repaint are not new output. promptRedrawTail
+	// keeps a trailing OSC 133 B that may arrive in a later Write than the
+	// prompt text, and the remaining fields are per-Write scratch and the
+	// result of the last Write (PromptRedrawn).
+	promptRedraw         bool
+	promptRedrawTail     bool
+	promptRedrawTracking bool
+	promptRedrawWrite    bool
+	promptRedrawPrinted  bool
+	promptRedrawReady    bool
+	promptRedrawCommand  bool
+	promptRedrawn        bool
 
 	inputEnvironmentFn func(InputEnvironment)
 	homeDirectoryFn    func(string)
@@ -344,6 +357,11 @@ func (t *Terminal) Size() (cols, rows int) { return t.cols, t.rows }
 // reported with OSC 133 A and has not left, which is the state in which the
 // shell redraws the prompt itself after a resize.
 func (t *Terminal) AtPrompt() bool { return t.promptActive && !t.onAlt }
+
+// PromptRedrawn reports whether the last Write was the shell repainting the
+// prompt it left for the shell to redraw after a resize, rather than producing
+// new output. Callers that watch output for activity can ignore such a Write.
+func (t *Terminal) PromptRedrawn() bool { return t.promptRedrawn }
 
 // Version changes whenever anything visible may have changed: written bytes,
 // resizes and scrolling the view. The owner can skip repainting while it holds.
@@ -421,6 +439,11 @@ func (t *Terminal) setSync(on bool) {
 	}
 	t.modes.Sync = on
 	if t.syncFn != nil {
+		// Write normally publishes its version at the end. The snapshot
+		// must already see any bytes preceding DECSET in this same write.
+		if on {
+			t.version++
+		}
 		t.syncFn(on)
 	}
 }
@@ -493,7 +516,7 @@ func (t *Terminal) ClearScreen() bool {
 		lines[i] = t.recycle(lines[i])
 	}
 	// What stays on the line above is gone, so it no longer continues it.
-	lines[0].wrapped = false
+	lines[0].wrapped, lines[0].reflowed = false, false
 	t.clearHistory()
 	// The row the cursor stood on is now the first row and begins a line of its
 	// own, whatever the last dropped history row continued into it.
@@ -765,6 +788,8 @@ func (t *Terminal) resetState() {
 	t.inputStartSet = false
 	t.commandRunning = false
 	t.promptActive, t.promptDrawing, t.promptWrote, t.promptStale = false, false, false, false
+	t.promptRedraw, t.promptRedrawTail, t.promptRedrawTracking = false, false, false
+	t.promptRedrawWrite, t.promptRedrawPrinted, t.promptRedrawReady, t.promptRedrawCommand, t.promptRedrawn = false, false, false, false, false
 	t.dropPromptRows()
 	t.commands.reset()
 	t.setSync(false)
@@ -869,7 +894,7 @@ func (t *Terminal) recycle(l *line) *line {
 	}
 	l.marks = l.marks[:0]
 	l.hyperlinks = nil
-	l.wrapped = false
+	l.wrapped, l.reflowed = false, false
 	l.at = 0
 	t.nextID++
 	l.id = t.nextID
@@ -905,11 +930,17 @@ func (t *Terminal) pushScreenToHistory() {
 		}
 	}
 	screenPush := min(last, len(lines)-1)
+	command := t.commandOutputOnErasedRows(screenPush)
 	for y := 0; y <= screenPush; y++ {
 		l := lines[y]
 		t.pushHistory(l)
 		t.shiftSavedHistory()
 		lines[y] = t.recycle(l)
+	}
+	if command != nil {
+		command.output = lines[0].logical
+		command.resolved = false
+		t.commands.changed()
 	}
 	if extra := last - (len(lines) - 1); extra > 0 && t.histMax > 0 {
 		extra = min(extra, t.histMax)
@@ -1040,7 +1071,7 @@ func (t *Terminal) pushHistory(l *line) {
 	} else {
 		dst.hyperlinks = nil
 	}
-	dst.wrapped, dst.id, dst.logical, dst.version, dst.at = l.wrapped, l.id, l.logical, l.version, l.at
+	dst.wrapped, dst.reflowed, dst.id, dst.logical, dst.version, dst.at = l.wrapped, l.reflowed, l.id, l.logical, l.version, l.at
 	t.hist[(t.histHead+t.histCount)%t.histMax] = dst
 	t.histCount++
 	t.histBytes += lineHistoryBytes(dst)
@@ -1065,7 +1096,7 @@ func (t *Terminal) popHistory() *line {
 		t.histHead = 0
 	}
 	l := &line{cells: append([]Cell(nil), h.cells...), marks: append([]Mark(nil), h.marks...),
-		wrapped: h.wrapped, id: h.id, logical: h.logical, version: h.version, at: h.at}
+		wrapped: h.wrapped, reflowed: h.reflowed, id: h.id, logical: h.logical, version: h.version, at: h.at}
 	if h.hyperlinks != nil {
 		links := append([]uint32(nil), (*h.hyperlinks)...)
 		l.hyperlinks = &links
@@ -1161,6 +1192,10 @@ func (t *Terminal) Resize(cols, rows int) {
 	if cols == t.cols && rows == t.rows {
 		return
 	}
+	// A shell idle at an empty prompt repaints it on SIGWINCH; the repaint is
+	// not new output. Check before the resize moves the cursor or clears the
+	// input start that tells us the prompt is empty.
+	atPrompt := !t.onAlt && (t.inputEmpty(true) || t.promptRedraw && t.promptActive)
 	oldCols := t.cols
 	t.cols = cols
 	if cols != oldCols {
@@ -1191,6 +1226,10 @@ func (t *Terminal) Resize(cols, rows int) {
 	t.cy = clampInt(t.cy, 0, rows-1)
 	t.pend = false
 	t.view = min(t.view, t.histCount)
+	t.promptRedraw = atPrompt
+	if !atPrompt {
+		t.promptRedrawTail = false
+	}
 	t.version++
 	t.reflowEpoch++
 }

@@ -36,10 +36,14 @@ var (
 	ErrCanceled = errors.New("sftp: operation canceled")
 	// ErrDestinationExists reports that an explicit overwrite decision is required.
 	ErrDestinationExists = errors.New("sftp: destination exists")
+	// ErrDownloadDirectory reports a folder at a picked file's destination.
+	ErrDownloadDirectory = errors.New("sftp: destination is a directory, choose another file name")
 	// ErrPathTraversal reports an unsafe name returned by a remote server.
 	ErrPathTraversal = errors.New("sftp: path escapes transfer root")
 	// ErrSymbolicLink reports a symbolic link that a recursive transfer refuses to follow.
 	ErrSymbolicLink = errors.New("sftp: symbolic links are not transferred")
+	// ErrDownloadSymlink identifies a link at a picked local destination.
+	ErrDownloadSymlink = fmt.Errorf("%w: download destination", ErrSymbolicLink)
 	// ErrResumeMismatch reports that an existing partial file is not a prefix of the source.
 	ErrResumeMismatch = errors.New("sftp: partial file does not match source")
 	// ErrUploadFinalizeTimeout reports that the server stopped answering while
@@ -50,15 +54,48 @@ var (
 	ErrInterrupted = errors.New("sftp: connection interrupted the transfer")
 )
 
+// DestinationConflict records which decision is pending for this attempt.
+type DestinationConflict uint8
+
+const (
+	NoConflict DestinationConflict = iota
+	DestinationExists
+	DestinationChanged
+	DestinationRemoved
+)
+
 type ConflictError struct {
+	kind                DestinationConflict
 	Path                string
 	source, destination os.FileInfo
+	downloadTarget      *DownloadTarget
 }
 
 func (err *ConflictError) Error() string {
+	switch err.kind {
+	case DestinationChanged:
+		return "sftp: destination changed: " + err.Path
+	case DestinationRemoved:
+		return "sftp: destination removed: " + err.Path
+	}
 	return fmt.Sprintf("%s: %s", ErrDestinationExists, err.Path)
 }
-func (err *ConflictError) Is(target error) bool { return target == ErrDestinationExists }
+
+func (err *ConflictError) Is(target error) bool {
+	return target == ErrDestinationExists && err.kind != DestinationRemoved
+}
+
+// DestinationConflictOf also recognizes backends that only return the
+// destination-exists sentinel, without a path or file details.
+func DestinationConflictOf(err error) DestinationConflict {
+	if conflict, ok := errors.AsType[*ConflictError](err); ok && conflict.kind != NoConflict {
+		return conflict.kind
+	}
+	if errors.Is(err, ErrDestinationExists) {
+		return DestinationExists
+	}
+	return NoConflict
+}
 
 func (err *ConflictError) uploadDetails() *UploadConflictDetails {
 	if err.source == nil || err.destination == nil || !err.source.Mode().IsRegular() || !err.destination.Mode().IsRegular() {
@@ -146,8 +183,8 @@ const (
 	TransferSkipped
 )
 
-// UploadSkips counts existing files left untouched. Their size counts toward
-// progress, but these bytes were neither uploaded nor resumed from a partial.
+// UploadSkips counts skipped files. Uploads count their sizes toward progress.
+// Skipping a picked download leaves the destination untouched and reads no bytes.
 type UploadSkips struct {
 	Files int
 	Bytes int64
@@ -167,11 +204,14 @@ type TransferSnapshot struct {
 	Destination string
 	Recursive   bool
 	State       TransferState
+	Conflict    DestinationConflict
 	FilesDone   int
 	FilesTotal  int
 	Files       *TransferFiles // regular files of this folder transfer attempt
 	BytesDone   int64
 	BytesTotal  int64
+	// ArchiveStage tracks a compressed transfer across retries and reconnects.
+	ArchiveStage ArchiveStage
 	// SourceModTime is the local source's modification time when this attempt
 	// read it. A resume adopts the acknowledged prefix only while the source is
 	// still that file: the size alone cannot tell an in-place edit apart.
@@ -181,6 +221,8 @@ type TransferSnapshot struct {
 	// keepBothBase is the original conflicting path, even after Destination
 	// starts showing the numbered copy. A reconnect must keep that choice.
 	keepBothBase string
+	// A reconnect must retain the destination the user agreed to replace.
+	downloadTarget *DownloadTarget
 	// BytesPerSecond is the recent speed of a running transfer, smoothed; zero
 	// until there is something to measure and while paused.
 	BytesPerSecond int64
@@ -320,6 +362,8 @@ type request struct {
 	namesOnly     bool   // a listing for path completion: names and the directory bit
 	operation     Operation
 	remote        string
+	// archiveCommand runs on the connection that owns this transfer.
+	archiveCommand ArchiveCommand
 	// force makes a removal keep going after an entry fails and treat an
 	// entry that was already gone as removed. It is the panel's forced
 	// delete, not a permission bypass: the server still decides every unlink.
@@ -334,6 +378,7 @@ type request struct {
 	utf8BOM        bool
 	recursive      bool
 	policy         ExistingPolicy
+	downloadTarget *DownloadTarget
 	isolatedUpload bool
 	contentParents bool
 	// limit is how many bytes a document read may return; the caller sizes it
@@ -395,9 +440,8 @@ type transferRecord struct {
 	// closes the worker. The goroutine that was running the transfer finishes
 	// without overwriting the state, so a new worker can continue it.
 	interrupted bool
-	// conflict marks a failure that needs the user's overwrite decision. Such a
-	// failure is not turned into an interrupted transfer.
-	conflict bool
+	// The target shown in the pending prompt. Only explicit approval adopts it.
+	conflictTarget *DownloadTarget
 	// source is the live subsystem of a remote copy, so a cancel can close the
 	// read it is waiting on. It is nil for every other operation, and for a
 	// remote copy between attempts.
@@ -621,6 +665,30 @@ func (worker *Worker) QueueDownload(remotePath, localPath string, recursive bool
 	})
 }
 
+// QueuePickedDownload binds a single-file download to the local file shown
+// in the conflict prompt, or to an unused name for a new or numbered copy.
+func (worker *Worker) QueuePickedDownload(remotePath, localPath string, policy ExistingPolicy, target *DownloadTarget) (uint64, bool) {
+	if target == nil {
+		return 0, false
+	}
+	return worker.enqueueTransfer(request{
+		operation: OperationDownload, remote: remotePath, local: localPath,
+		policy: policy, downloadTarget: target,
+	})
+}
+
+// ContinueDownload keeps an interrupted download's original destination
+// check when its partial file is resumed by a new worker.
+func (worker *Worker) ContinueDownload(snapshot TransferSnapshot) (uint64, bool) {
+	if snapshot.ArchiveStage != 0 {
+		return 0, false // Needs the reconnected session's command runner.
+	}
+	if snapshot.downloadTarget != nil {
+		return worker.QueuePickedDownload(snapshot.Source, snapshot.Destination, ExistingResume, snapshot.downloadTarget)
+	}
+	return worker.QueueDownload(snapshot.Source, snapshot.Destination, snapshot.Recursive, ExistingResume)
+}
+
 func (worker *Worker) QueueUpload(localPath, remotePath string, recursive bool, policy ExistingPolicy) (uint64, bool) {
 	return worker.enqueueTransfer(request{
 		operation: OperationUpload, local: localPath, remote: remotePath,
@@ -734,6 +802,9 @@ func (worker *Worker) QueueUploadResume(localPath, remotePath string, trusted, t
 
 // ContinueUpload requeues a disconnected upload, preserving the chosen conflict action.
 func (worker *Worker) ContinueUpload(snapshot TransferSnapshot) (uint64, bool) {
+	if snapshot.ArchiveStage != 0 {
+		return 0, false // Needs a command runner on the new connection.
+	}
 	worker.mu.Lock()
 	if index := worker.transferIndexLocked(snapshot.ID); index >= 0 {
 		if record := &worker.transfers[index]; record.request.contentOpen != nil {
@@ -1010,12 +1081,17 @@ func (worker *Worker) enqueueTransfer(next request) (uint64, bool) {
 	if next.sink != nil {
 		destination = path.Base(next.remote)
 	}
+	var stage ArchiveStage
+	if next.archiveCommand != nil {
+		stage = ArchivePacking
+	}
 	worker.transfers = append(worker.transfers, transferRecord{
 		request: next,
 		snapshot: TransferSnapshot{
-			ID: next.id, Operation: next.operation, Source: source,
+			ID: next.id, Operation: next.operation, Source: source, ArchiveStage: stage,
 			Destination: destination, Recursive: next.recursive, State: TransferQueued, keepBothBase: keepBothBase,
-			QueuedAt: worker.clock(), QueueOrder: transferQueueOrder.Add(1),
+			downloadTarget: next.downloadTarget,
+			QueuedAt:       worker.clock(), QueueOrder: transferQueueOrder.Add(1),
 		},
 	})
 	worker.mu.Unlock()
@@ -1517,7 +1593,7 @@ func (worker *Worker) Retry(id uint64, policy ExistingPolicy) bool {
 	}
 	if policy == ExistingKeepBoth {
 		if (record.request.operation != OperationUpload && record.request.operation != OperationRemoteCopy) ||
-			record.request.recursive || (!record.conflict && record.request.operation == OperationUpload && record.snapshot.keepBothBase == "") {
+			record.request.recursive || (record.snapshot.Conflict == NoConflict && record.request.operation == OperationUpload && record.snapshot.keepBothBase == "") {
 			worker.mu.Unlock()
 			return false
 		}
@@ -1528,15 +1604,29 @@ func (worker *Worker) Retry(id uint64, policy ExistingPolicy) bool {
 		record.request.remote = record.snapshot.Destination
 		record.snapshot.keepBothBase = ""
 	}
+	if policy == ExistingReplace && record.conflictTarget != nil {
+		record.request.downloadTarget = record.conflictTarget
+		record.snapshot.downloadTarget = record.conflictTarget
+	}
+	record.conflictTarget = nil
 	record.request.policy = policy
 	record.request.trusted = 0
 	record.request.trustedTotal = 0
 	record.request.trustedModTime = time.Time{}
-	if record.request.operation == OperationDirectCopy && (record.conflict || policy != ExistingFail) {
+	if record.request.operation == OperationDirectCopy && (record.snapshot.Conflict != NoConflict || policy != ExistingFail) {
 		worker.mu.Unlock()
 		return false
 	}
-	if policy == ExistingResume && record.request.operation == OperationUpload && !record.request.recursive {
+	if record.request.archiveCommand != nil {
+		record.snapshot.ArchiveStage = ArchivePacking
+		record.snapshot.BytesTotal = 0
+		if policy == ExistingResume {
+			record.request.policy = ExistingFail
+			if record.request.operation == OperationDownload {
+				record.request.policy = archiveDownloadRetry(record.request.downloadTarget)
+			}
+		}
+	} else if policy == ExistingResume && record.request.operation == OperationUpload && !record.request.recursive {
 		// The bytes this attempt acknowledged are on the server and came from
 		// this source, so the continuation need not read them back — but only
 		// while the source is still the file that was being sent. A source
@@ -1564,7 +1654,7 @@ func (worker *Worker) Retry(id uint64, policy ExistingPolicy) bool {
 	record.settled = false
 	record.paused = false
 	record.canceledByUser = false
-	record.conflict = false
+	record.snapshot.Conflict = NoConflict
 	// schedule walks this slice in order. Keep a retry behind tasks that
 	// were already waiting rather than letting its old slot cut the queue.
 	retried := *record
@@ -1604,13 +1694,17 @@ func (worker *Worker) CancelTransfer(id uint64) bool {
 	// A remote copy reads from another server: closing that subsystem is what
 	// ends a read waiting on the network.
 	source := worker.takeSourceLocked(id)
+	// Packing has a cancellable SSH command and extraction only reads
+	// local files. Neither has a blocked SFTP read to interrupt. Do keep
+	// interrupting real network reads during the scan and archive download.
+	localOrCommand := operation == OperationDownload && (source != nil || record.snapshot.ArchiveStage == ArchiveExtracting)
 	worker.wakeLocked()
 	worker.wakeSerialLocked()
 	worker.mu.Unlock()
 	if source != nil {
 		closeDetached(source)
 	}
-	if active && others == 0 && operation != OperationUpload && operation != OperationRemoteCopy {
+	if active && others == 0 && !localOrCommand && operation != OperationUpload && operation != OperationRemoteCopy {
 		// Nothing else is using the subsystem, and a read that is waiting on the
 		// network only ends when it goes. An upload is given a moment to stop on
 		// its own first, because the subsystem is also what removes its partial
@@ -1650,7 +1744,7 @@ func (worker *Worker) Interrupt() {
 		switch record.snapshot.State {
 		case TransferQueued, TransferRunning, TransferPaused:
 		case TransferFailed:
-			if !record.snapshot.Retryable || record.conflict {
+			if !record.snapshot.Retryable || record.snapshot.Conflict != NoConflict {
 				continue
 			}
 		default:
@@ -1857,16 +1951,19 @@ func (worker *Worker) finishTransfer(id uint64, result Result) {
 			record.snapshot.State = TransferFailed
 			record.snapshot.Error = result.Err.Error()
 			record.snapshot.Retryable = true
-			record.conflict = errors.Is(result.Err, ErrDestinationExists)
-			if result.Operation == OperationDirectCopy && record.conflict {
+			record.snapshot.Conflict = DestinationConflictOf(result.Err)
+			if result.Operation == OperationDirectCopy && record.snapshot.Conflict != NoConflict {
 				// A direct copy has already run its one server-side attempt;
 				// the conflict is resolved by retrying the relayed copy that
 				// takes over, never by running the direct job again.
 				record.snapshot.Retryable = false
 			}
 			var conflict *ConflictError
-			if result.Operation == OperationUpload && errors.As(result.Err, &conflict) {
-				record.snapshot.UploadConflict = conflict.uploadDetails()
+			if errors.As(result.Err, &conflict) {
+				if result.Operation == OperationUpload {
+					record.snapshot.UploadConflict = conflict.uploadDetails()
+				}
+				record.conflictTarget = conflict.downloadTarget
 			}
 		default:
 			record.snapshot.State = TransferCompleted
@@ -1962,7 +2059,7 @@ func (worker *Worker) setProgress(id uint64, files int, bytes, resumed int64) {
 			record.lastTrafficAt = time.Time{}
 			record.snapshot.BytesPerSecond = 0
 		}
-		if record.snapshot.State == TransferRunning && bytes > previousBytes {
+		if record.snapshot.State == TransferRunning && bytes > previousBytes && record.snapshot.ArchiveStage != ArchiveExtracting {
 			record.lastTrafficAt = now
 			elapsed := now.Sub(record.rateAt)
 			switch {
@@ -2004,6 +2101,13 @@ func (worker *Worker) execute(next request) Result {
 		Operation:  next.operation, TransferID: next.id, Recursive: next.recursive, Path: next.remote,
 		LocalPath: next.local, Destination: next.destination, Mode: next.mode,
 		Owner: next.owner, Group: next.group,
+	}
+	// Skip declines the entire picked file, even if the destination has
+	// disappeared. Folder merges still need to download missing children.
+	if next.operation == OperationDownload && next.downloadTarget != nil && next.policy == ExistingSkip {
+		result.Files = 1
+		result.Skipped.Files = 1
+		return result
 	}
 	generation := worker.snapshot()
 	client, err := worker.remote(generation)
@@ -2488,6 +2592,9 @@ func SortEntries(entries []Entry) {
 }
 
 func (worker *Worker) upload(client Remote, next request, generation uint64, skipped *UploadSkips) (files int, bytes, resumed int64, err error) {
+	if next.archiveCommand != nil {
+		return worker.uploadCompressed(client, next, generation, skipped)
+	}
 	if next.contentOpen != nil {
 		if next.remote == "" {
 			return 0, 0, 0, fmt.Errorf("sftp: upload requires a remote path")
@@ -3013,7 +3120,7 @@ func (g *adaptiveGate) currentLimit() int {
 func isHandleLimitError(err error) bool {
 	if err == nil ||
 		errors.Is(err, ErrCanceled) ||
-		errors.Is(err, ErrDestinationExists) ||
+		DestinationConflictOf(err) != NoConflict ||
 		errors.Is(err, ErrSymbolicLink) ||
 		errors.Is(err, ErrSymlinkPrivilege) ||
 		errors.Is(err, ErrSymlinkLoop) ||
@@ -3817,6 +3924,10 @@ func localPermissionBits() bool { return runtime.GOOS != "windows" }
 // file is a plan of one item; a directory holds every entry below it but the
 // root itself.
 func planLocal(localPath string, recursive bool, symlinkMode SymlinkMode) (os.FileInfo, []localPlanItem, error) {
+	return planLocalChecked(localPath, recursive, symlinkMode, nil)
+}
+
+func planLocalChecked(localPath string, recursive bool, symlinkMode SymlinkMode, check func() bool) (os.FileInfo, []localPlanItem, error) {
 	info, err := os.Lstat(localPath)
 	if err != nil {
 		return nil, nil, err
@@ -3865,6 +3976,9 @@ func planLocal(localPath string, recursive bool, symlinkMode SymlinkMode) (os.Fi
 			return strings.Compare(a.Name(), b.Name())
 		})
 		for _, entry := range entries {
+			if check != nil && !check() {
+				return ErrCanceled
+			}
 			items++
 			if items > maxTransferItems {
 				return fmt.Errorf("sftp: directory exceeds %d transfer items", maxTransferItems)
@@ -4917,6 +5031,11 @@ func (worker *Worker) download(client Remote, next request, generation uint64, s
 	if next.remote == "" || next.local == "" {
 		return 0, 0, 0, fmt.Errorf("sftp: download requires remote and local paths")
 	}
+	if next.archiveCommand != nil {
+		if _, ok := client.(transferRemote); !ok || IsApproximate(client) {
+			return 0, 0, 0, ErrArchivePacking
+		}
+	}
 	if remote, isSCP := client.(*scpRemote); isSCP {
 		return worker.scpDownload(remote, next, generation, skipped)
 	}
@@ -4925,7 +5044,7 @@ func (worker *Worker) download(client Remote, next request, generation uint64, s
 		if next.recursive || next.policy != ExistingReplace {
 			return 0, 0, 0, fmt.Errorf("sftp: safe download is not supported by the remote")
 		}
-		written, fallbackErr := worker.legacyDownload(client, next.remote, next.local, generation)
+		written, fallbackErr := worker.legacyDownload(client, next.remote, next.local, next.downloadTarget, generation)
 		return boolInt(fallbackErr == nil), written, 0, fallbackErr
 	}
 	plan, totalBytes, err := worker.scanRemote(advanced, next.remote, next.recursive, generation, next.id, true)
@@ -4955,6 +5074,29 @@ func (worker *Worker) download(client Remote, next request, generation uint64, s
 		paths = worker.appendRemoteFilePaths(nil, plan, "")
 		totalFiles = len(paths)
 	}
+	var staged []string
+	if next.archiveCommand != nil {
+		var dir string
+		dir, err = os.MkdirTemp(filepath.Dir(next.local), ".motty-download-*")
+		if err != nil {
+			return 0, 0, 0, err
+		}
+		defer func() {
+			if cleanErr := os.RemoveAll(dir); cleanErr != nil {
+				err = errors.Join(err, cleanErr)
+			}
+		}()
+		archive := filepath.Join(dir, "files.tar.gz")
+		if err := worker.fetchDownloadArchive(advanced, next, generation, archive); err != nil {
+			return 0, 0, 0, err
+		}
+		worker.setArchiveStage(next.id, ArchiveExtracting)
+		staged, err = unpackDownloadArchive(archive, path.Base(next.remote), plan, func() bool { return worker.holdWhilePaused(generation, next.id) })
+		if err != nil {
+			return 0, 0, 0, err
+		}
+		worker.resetTransferProgress(next.id)
+	}
 	worker.setTotals(next.id, totalFiles, totalBytes)
 	var details *TransferFiles
 	var dirModes []directoryMode
@@ -4970,14 +5112,19 @@ func (worker *Worker) download(client Remote, next request, generation uint64, s
 		}
 		dirModes = append(dirModes, directoryMode{path: next.local, mode: mode})
 	}
+	// Restore directory modes deepest first. In particular a merge must not
+	// leave an existing directory writable when a later entry conflicts.
+	if rootIsDirectory {
+		defer func() { applyLocalDirectoryModes(dirModes) }()
+	}
 	type deferredLocalLink struct {
 		localPath string
 		relative  string
 		target    string
 	}
 	var deferredLinks []deferredLocalLink
-	for _, item := range plan {
-		if worker.stopped(generation, next.id) {
+	for index, item := range plan {
+		if !worker.holdWhilePaused(generation, next.id) {
 			return files, bytes, resumed, ErrCanceled
 		}
 		if item.skipped {
@@ -5026,11 +5173,15 @@ func (worker *Worker) download(client Remote, next request, generation uint64, s
 			details.start(files)
 			worker.changed()
 		}
-		written, continued, err := worker.downloadFile(advanced, item.remote, localPath, item.mode, item.modTime, item.size, next.policy, generation, next.id, files, bytes)
+		var extracted string
+		if staged != nil {
+			extracted = staged[index]
+		}
+		written, continued, err := worker.downloadFile(advanced, item, localPath, extracted, next.policy, next.downloadTarget, generation, next.id, files, bytes)
 		err = worker.retryOverlapped(generation, next.id, err, func() {
 			worker.setProgress(next.id, files, bytesBefore, resumedBefore)
 		}, func() error {
-			written, continued, err = worker.downloadFile(advanced, item.remote, localPath, item.mode, item.modTime, item.size, next.policy, generation, next.id, files, bytesBefore)
+			written, continued, err = worker.downloadFile(advanced, item, localPath, extracted, next.policy, next.downloadTarget, generation, next.id, files, bytesBefore)
 			return err
 		})
 		bytes += written
@@ -5046,11 +5197,12 @@ func (worker *Worker) download(client Remote, next request, generation uint64, s
 	}
 	// Create local symlinks after directories and files are in place so
 	// Windows os.Symlink can detect directory targets within the tree, and
-	// before applying read-only source folder modes. Preserve mode is strict:
-	// a failure to create a link (including Windows missing symlink privilege)
-	// fails the transfer and records the failing link in TransferFiles.
+	// before the deferred applyLocalDirectoryModes restores read-only folder
+	// modes. Preserve mode is strict: a failure to create a link (including
+	// Windows missing symlink privilege) fails the transfer and records the
+	// failing link in TransferFiles.
 	for _, link := range deferredLinks {
-		if worker.stopped(generation, next.id) {
+		if !worker.holdWhilePaused(generation, next.id) {
 			return files, bytes, resumed, ErrCanceled
 		}
 		if err := putLocalLink(link.localPath, link.target, next.policy); err != nil {
@@ -5061,9 +5213,6 @@ func (worker *Worker) download(client Remote, next request, generation uint64, s
 			return files, bytes, resumed, err
 		}
 	}
-	// The tree is local now, so its folders take the source mode last: a
-	// read-only source folder would otherwise keep the download out of itself.
-	applyLocalDirectoryModes(dirModes)
 	return files, bytes, resumed, nil
 }
 
@@ -5339,7 +5488,7 @@ func scanRemoteTree(client remoteScanner, remotePath string, recursive bool, sym
 	return plan, bytes, nil
 }
 
-func (worker *Worker) legacyDownload(client Remote, remotePath, localPath string, generation uint64) (written int64, err error) {
+func (worker *Worker) legacyDownload(client Remote, remotePath, localPath string, target *DownloadTarget, generation uint64) (written int64, err error) {
 	source, err := client.Open(remotePath)
 	if err != nil {
 		return 0, err
@@ -5371,19 +5520,23 @@ func (worker *Worker) legacyDownload(client Remote, remotePath, localPath string
 		return written, err
 	}
 	closed = true
-	if err := replaceLocalFile(temporaryPath, localPath); err != nil {
+	if err := target.commit(temporaryPath, localPath); err != nil {
 		return written, err
 	}
 	committed = true
 	return written, nil
 }
 
-func (worker *Worker) downloadFile(client transferRemote, remotePath, localPath string, mode os.FileMode, modTime time.Time, size int64, policy ExistingPolicy, generation, transferID uint64, filesDone int, bytesBefore int64) (written, resumed int64, err error) {
+func (worker *Worker) downloadFile(client transferRemote, item remotePlanItem, localPath, extracted string, policy ExistingPolicy, target *DownloadTarget, generation, transferID uint64, filesDone int, bytesBefore int64) (written, resumed int64, err error) {
+	remotePath, mode, modTime, size := item.remote, item.mode, item.modTime, item.size
 	finalInfo, finalExists, err := localLstat(localPath)
 	if err != nil {
 		return 0, 0, err
 	}
 	if finalExists {
+		if err := target.check(localPath, finalInfo); err != nil && policy != ExistingSkip {
+			return 0, 0, err
+		}
 		if finalInfo.Mode()&os.ModeSymlink != 0 {
 			return 0, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, localPath)
 		}
@@ -5403,6 +5556,18 @@ func (worker *Worker) downloadFile(client transferRemote, remotePath, localPath 
 	}
 	if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
 		return 0, 0, err
+	}
+	if extracted != "" {
+		if err := os.Chmod(extracted, finalMode.Perm()); err != nil {
+			return 0, 0, err
+		}
+		if !finalExists && target == nil && policy == ExistingFail {
+			target = &DownloadTarget{}
+		}
+		if err := worker.commitDownload(target, extracted, localPath, modTime); err != nil {
+			return 0, 0, err
+		}
+		return size, 0, nil
 	}
 	partial := localPartialPath(localPath)
 	partialInfo, partialExists, err := localLstat(partial)
@@ -5508,13 +5673,17 @@ func (worker *Worker) downloadFile(client transferRemote, remotePath, localPath 
 		return written, resumed, err
 	}
 	closed = true
-	if err := replaceLocalFile(partial, localPath); err != nil {
-		return written, resumed, err
+	return written, resumed, worker.commitDownload(target, partial, localPath, modTime)
+}
+
+func (worker *Worker) commitDownload(target *DownloadTarget, partial, localPath string, modTime time.Time) error {
+	if err := target.commit(partial, localPath); err != nil {
+		return err
 	}
 	if worker.preserveTimes() && !modTime.IsZero() {
 		_ = os.Chtimes(localPath, modTime, modTime)
 	}
-	return written, resumed, nil
+	return nil
 }
 
 // uploadChunkSize is the payload of one SFTP write: the packet size pkg/sftp

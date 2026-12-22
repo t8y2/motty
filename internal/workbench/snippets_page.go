@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"crypto/rand"
 	"fmt"
 	"slices"
 	"strconv"
@@ -35,6 +36,9 @@ func (state *State) refreshSnippets() {
 	form := &state.snippets
 	for index := range form.list {
 		entry := &form.list[index]
+		if entry.recordID == "" {
+			entry.recordID = rand.Text()
+		}
 		command := entry.Command
 		shortcut := ""
 		if entry.Shortcut.Valid() {
@@ -47,6 +51,13 @@ func (state *State) refreshSnippets() {
 	state.rebuildSnippetTreeRows()
 	form.syncRowSelection()
 	state.syncInlineSnippet(false)
+}
+
+func (state *State) snippetIndexByRecordID(id string) int {
+	if id == "" {
+		return -1
+	}
+	return slices.IndexFunc(state.snippets.list, func(entry snippet) bool { return entry.recordID == id })
 }
 
 // snippetsSectionUI is what the snippets page's declaration leaves for its
@@ -1291,7 +1302,8 @@ func (state *State) syncInlineSnippet(force bool) {
 		return
 	}
 	entry := form.list[form.selected]
-	if !force && inline.loadedValid && inline.loadedIndex == form.selected && snippetsSameContent(inline.loadedSnap, entry) {
+	if !force && inline.loadedValid && inline.loadedIndex == form.selected &&
+		inline.loadedSnap.recordID == entry.recordID && snippetsSameContent(inline.loadedSnap, entry) {
 		state.refreshInlineGroupOptions(entry.Group)
 		state.refreshInlineMeta(entry)
 		return
@@ -1457,6 +1469,7 @@ func (state *State) applyInlineSnippetEdits() {
 	}
 	inline.error = ""
 	if inline.draft {
+		candidate.recordID = rand.Text()
 		candidate.inlineDraft = nil
 		form.list = append(form.list, candidate)
 		form.selected = len(form.list) - 1

@@ -59,6 +59,10 @@ func newTestState(t testing.TB, options Options) *State {
 		// the machine it runs on.
 		options.SetInterfaceFont = func(string, int, int) bool { return true }
 	}
+	if options.SetTextLanguage == nil {
+		// The text engine is process-wide too.
+		options.SetTextLanguage = func(string) bool { return true }
+	}
 	if options.FontFamilies == nil {
 		options.FontFamilies = func() []string { return nil }
 	}

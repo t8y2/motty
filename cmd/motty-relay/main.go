@@ -1,6 +1,5 @@
-// Command motty-relay is the server half of the browser spike: it serves the
-// WebAssembly build and turns one WebSocket into one TCP stream. It keeps no
-// credentials and reads no SSH bytes; it only moves frames.
+// Command motty-relay serves the browser workbench, its persistent data and
+// the SSH sessions it opens on the server.
 package main
 
 import (
@@ -27,8 +26,6 @@ import (
 	"motty/internal/cmdhistory"
 	"motty/internal/configstore"
 	"motty/internal/sessionlog"
-	"motty/internal/storedkeys"
-	"motty/internal/vault"
 	"motty/internal/websession"
 )
 
@@ -115,15 +112,7 @@ func main() {
 	if *allow != "" {
 		sessionService.AllowDial = func(_, address string) bool { return allowed(address, *allow) }
 	}
-	if vaultFile, vaultErr := vault.Open(filepath.Join(*data, "vault.json"), vault.FileKeystore{Path: filepath.Join(*data, "vault.key")}); vaultErr != nil {
-		log.Printf("vault: %v (stored keys are unavailable)", vaultErr)
-	} else {
-		if prepareErr := vaultFile.PrepareIfUnlocked(); prepareErr != nil {
-			log.Printf("vault: %v (stored keys wait for the key file)", prepareErr)
-		}
-		sessionService.StoredKey = storedkeys.KeyReader(vaultFile)
-		sessionService.StoredCertificate = storedkeys.CertificateReader(vaultFile)
-	}
+	registerVault(http.DefaultServeMux, sessionService, *data, tokenValue)
 
 	http.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
 		if !login.enabled() {
@@ -192,70 +181,7 @@ func main() {
 		serveForward(conn, r.RemoteAddr)
 	})
 
-	http.HandleFunc("/state", func(w http.ResponseWriter, r *http.Request) {
-		if !authorize(w, r, tokenValue) {
-			return
-		}
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", "GET")
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		records, err := state.Records()
-		if err != nil {
-			log.Printf("state: read: %v", err)
-			http.Error(w, "cannot read state", http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(stateDocument{Records: records})
-	})
-
-	// /state/commit applies one change from the browser workbench to the
-	// relay's SQLite database and answers with the records after the commit.
-	// The browser keeps only a read-through cache; every edit is durable here
-	// before the page is told it succeeded.
-	http.HandleFunc("/state/commit", func(w http.ResponseWriter, r *http.Request) {
-		if !authorize(w, r, tokenValue) {
-			return
-		}
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", "POST")
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		body := http.MaxBytesReader(w, r.Body, 16<<20)
-		var document configstore.ChangeDocument
-		if err := json.NewDecoder(body).Decode(&document); err != nil {
-			http.Error(w, "bad state change", http.StatusBadRequest)
-			return
-		}
-		if err := document.ValidateBasic(); err != nil {
-			http.Error(w, "bad state change", http.StatusBadRequest)
-			return
-		}
-		written, err := state.Commit(document.Change())
-		if err != nil {
-			log.Printf("state: commit: %v", err)
-			switch {
-			case errors.Is(err, configstore.ErrConflict):
-				http.Error(w, "conflict", http.StatusConflict)
-			case errors.Is(err, configstore.ErrBusy):
-				http.Error(w, "busy", http.StatusServiceUnavailable)
-			default:
-				http.Error(w, "cannot commit state", http.StatusInternalServerError)
-			}
-			return
-		}
-		records, err := state.Records()
-		if err != nil {
-			log.Printf("state: read after commit: %v", err)
-			http.Error(w, "cannot read state", http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(stateCommitDocument{Written: written, Records: records})
-	})
+	registerState(http.DefaultServeMux, state, tokenValue)
 
 	http.HandleFunc("/known-hosts", func(w http.ResponseWriter, r *http.Request) {
 		if !authorize(w, r, tokenValue) {
@@ -290,9 +216,7 @@ func main() {
 		}
 	})
 
-	http.HandleFunc("/vault", serveStoredFile(filepath.Join(*data, "vault.json"), 8<<20, tokenValue))
-	http.HandleFunc("/vault-key", serveStoredFile(filepath.Join(*data, "vault.key"), 4096, tokenValue))
-	http.HandleFunc("/rdp-pins", serveStoredFile(filepath.Join(*data, "rdp_certificates"), 1<<20, tokenValue))
+	http.HandleFunc("/rdp-pins", serveStoredFile(filepath.Join(*data, "rdp_certificates"), 1<<20, tokenValue, nil))
 
 	http.HandleFunc("/ai/sql", func(w http.ResponseWriter, r *http.Request) {
 		if aiSQL == nil {
@@ -396,11 +320,9 @@ func main() {
 	log.Fatal(http.ListenAndServe(*listen, login.wrap(http.DefaultServeMux)))
 }
 
-// serveVaultFile keeps one of the browser vault's files. The vault and its key
-// file both live in the data volume: encryption at rest protects copies of the
-// volume, and a host that is compromised sees both, as the trusted-server model
-// allows. The page receives the file only through the authenticated token.
-func serveStoredFile(filename string, limit int64, token string) http.HandlerFunc {
+// serveStoredFile acknowledges a mutation only after readers have been
+// notified of the new file (or its removal).
+func serveStoredFile(filename string, limit int64, token string, changed func()) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !authorize(w, r, token) {
 			return
@@ -415,6 +337,7 @@ func serveStoredFile(filename string, limit int64, token string) http.HandlerFun
 			}
 			w.Header().Set("Content-Type", "application/octet-stream")
 			_, _ = w.Write(data)
+			return
 		case http.MethodPut:
 			body := http.MaxBytesReader(w, r.Body, limit)
 			data, err := io.ReadAll(body)
@@ -427,30 +350,22 @@ func serveStoredFile(filename string, limit int64, token string) http.HandlerFun
 				http.Error(w, "cannot save the stored file", http.StatusInternalServerError)
 				return
 			}
-			w.WriteHeader(http.StatusNoContent)
 		case http.MethodDelete:
 			if err := os.Remove(filename); err != nil && !errors.Is(err, os.ErrNotExist) {
 				log.Printf("stored file: delete: %v", err)
 				http.Error(w, "cannot forget the stored file", http.StatusInternalServerError)
 				return
 			}
-			w.WriteHeader(http.StatusNoContent)
 		default:
 			w.Header().Set("Allow", "GET, PUT, DELETE")
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
 		}
+		if changed != nil {
+			changed()
+		}
+		w.WriteHeader(http.StatusNoContent)
 	}
-}
-
-// stateDocument is the body of GET /state.
-type stateDocument struct {
-	Records []configstore.Record `json:"records"`
-}
-
-// stateCommitDocument is the answer of POST /state/commit.
-type stateCommitDocument struct {
-	Written int                  `json:"written"`
-	Records []configstore.Record `json:"records"`
 }
 
 // historyDocument is GET /history: every host's commands, newest first.

@@ -83,14 +83,28 @@ func knownHostsRemote(remote net.Addr) net.Addr {
 // verifyHostKey is the ssh.HostKeyCallback: known keys pass, and a new or
 // changed key waits for the user. A changed key is one whose address has a
 // trusted key of the same type; a key of a type never stored is a first
-// connection, as OpenSSH treats it, not a rotation alarm.
-func (conn *Conn) verifyHostKey(keys *hostKeys, hostname string, remote net.Addr, key ssh.PublicKey) error {
+// connection, as OpenSSH treats it, not a rotation alarm. With acceptNew a
+// first connection's key is saved without asking, as OpenSSH's
+// StrictHostKeyChecking accept-new does; a changed key still asks.
+// knownAlgorithms are the host key types to offer address first: those on
+// file for it, or, for a host Motty has no key for whose first key would be
+// saved unasked, those OpenSSH's files hold for it.
+func (conn *Conn) knownAlgorithms(known *hostKeys, address string, endpoint Endpoint) []string {
+	algorithms := known.algorithms(address)
+	if len(algorithms) == 0 && conn.acceptNewHostKeyFor(endpoint) {
+		algorithms = openSSHAlgorithms(conn.config.OpenSSHKnownHosts, address)
+	}
+	return algorithms
+}
+
+func (conn *Conn) verifyHostKey(keys *hostKeys, hostname string, remote net.Addr, key ssh.PublicKey, acceptNew bool) error {
 	err := keys.callback(hostname, knownHostsRemote(remote), key)
 	if err == nil {
 		return nil
 	}
 	var mismatch *knownhosts.KeyError
-	if !errors.As(err, &mismatch) {
+	unknown := errors.As(err, &mismatch) && len(mismatch.Want) == 0
+	if mismatch == nil {
 		// A host certificate with no matching certificate authority on file is
 		// an unknown key, as OpenSSH treats it: prompt with the certificate's
 		// own fingerprint instead of failing the handshake. Trusting it saves
@@ -112,6 +126,29 @@ func (conn *Conn) verifyHostKey(keys *hostKeys, hostname string, remote net.Addr
 		}
 		info.Changed = true
 		info.Known = append(info.Known, ssh.FingerprintSHA256(known.Key))
+	}
+
+	// accept-new trusts only a host with no key on file at all, here or in the
+	// user's OpenSSH known_hosts, checked again as the key is written so two
+	// connections cannot both add one. A host certificate the file has no
+	// authority for, or one it rejected, asks, and so does a key that cannot
+	// be saved: the user may still take it for this connection.
+	if acceptNew && unknown && !strings.HasSuffix(key.Type(), "-cert-v01@openssh.com") &&
+		newToOpenSSH(conn.config.OpenSSHKnownHosts, hostname, remote, key) {
+		added, err := keys.rememberNew(hostname, remote, key)
+		if err == nil && added {
+			conn.update(func(status *Status) { status.Phase = PhaseAuthenticating })
+			return nil
+		}
+		// Another connection may have saved a key meanwhile: the prompt says
+		// what is on file now.
+		if err == nil {
+			info.Changed, info.Known = false, nil
+			for _, known := range keys.sameTypeKeys(hostname, remote, key) {
+				info.Changed = true
+				info.Known = append(info.Known, ssh.FingerprintSHA256(known.Key))
+			}
+		}
 	}
 
 	// A one-shot bastion tunnel is trusted here: its random loopback endpoint

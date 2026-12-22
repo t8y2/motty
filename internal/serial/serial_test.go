@@ -30,6 +30,7 @@ func TestParseLine(t *testing.T) {
 		{"9600 7E2", Settings{Baud: 9600, DataBits: 7, Parity: ParityEven, StopBits: 2}, false},
 		{"57600,8,n,1", Settings{Baud: 57600, DataBits: 8, StopBits: 1}, false},
 		{" 19200  8o1 ", Settings{Baud: 19200, DataBits: 8, Parity: ParityOdd, StopBits: 1}, false},
+		{"15000000 8N1", Settings{Baud: 15_000_000, DataBits: 8, StopBits: 1}, false},
 		{"", Settings{}, true},
 		{"fast", Settings{}, true},
 		{"9600 9N1", Settings{}, true},
@@ -37,7 +38,7 @@ func TestParseLine(t *testing.T) {
 		{"9600 8N3", Settings{}, true},
 		{"9600 8N", Settings{}, true},
 		{"10 8N1", Settings{}, true},
-		{"99999999 8N1", Settings{}, true},
+		{"2147483648 8N1", Settings{}, true},
 	} {
 		got, err := ParseLine(test.text, FlowNone)
 		if (err != nil) != test.bad || (err == nil && got != test.want) {

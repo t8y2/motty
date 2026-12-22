@@ -3,6 +3,7 @@
 package workbench
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -10,11 +11,13 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
+	"github.com/vivaui/viva/keymap"
+	"motty/internal/i18n"
 )
 
 func openSFTPColumnPreview(t *testing.T, state *State) *headless.Session {
 	t.Helper()
-	view, err := headless.Open(app.Config{
+	view, err := headless.Open(state.WindowConfig(app.Config{
 		Title: "Motty SFTP columns", Width: 1400, Height: 900, Tree: Tree(),
 		Paint: state.Paint, OnPointer: state.Pointer, OnKey: state.Key, OnShortcut: state.Shortcut, OnScroll: state.Scroll, OnResize: state.Resize,
 		TextInput: func(context app.TextInputContext) *app.TextInput {
@@ -26,7 +29,7 @@ func openSFTPColumnPreview(t *testing.T, state *State) *headless.Session {
 			}
 			return nil
 		},
-	}, nil, headless.Options{Scale: 1})
+	}), nil, headless.Options{Scale: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,6 +38,103 @@ func openSFTPColumnPreview(t *testing.T, state *State) *headless.Session {
 		t.Fatal(err)
 	}
 	return view
+}
+
+func clickSFTPListBackground(t *testing.T, view *headless.Session) {
+	t.Helper()
+	background, ok := hitByIDSnapshot(view.Snapshot().Hits, hitSFTPListBackground)
+	if !ok {
+		t.Fatal("file list background is not painted")
+	}
+	x := background.Bounds.X + background.Bounds.Width/2
+	y := background.Bounds.Y + background.Bounds.Height - 2
+	if err := view.Driver().Click(x, y); err != nil {
+		t.Fatal(err)
+	}
+	if focused := view.Snapshot().Focused; focused != hitSFTPListBackground {
+		t.Fatalf("clicking list blank space focused %v, want list background", focused)
+	}
+}
+
+func TestSFTPSelectAllFromListBackground(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	view := openSFTPColumnPreview(t, state)
+	clickSFTPListBackground(t, view)
+
+	if handled, err := view.Driver().ShortcutChord(keymap.Primary, 'a'); !handled || err != nil {
+		t.Fatalf("Primary+A from list background: handled=%v err=%v", handled, err)
+	}
+	folder := session.files.active()
+	if got, want := folder.selection.Len(), len(folder.shownRows()); got != want {
+		t.Fatalf("Primary+A from list background selected %d of %d rows", got, want)
+	}
+}
+
+func TestSFTPCustomFindBindingOverridesListSelectAll(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	folder := session.files.active()
+	view := openSFTPColumnPreview(t, state)
+	clickSFTPListBackground(t, view)
+	folder.selectRow(0, 0)
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+
+	if !state.shortcuts.unbind(shortcutSelectAll) {
+		t.Fatal("could not unbind Select All for the custom binding")
+	}
+	custom := keymap.Chord{Modifiers: keymap.Primary, Char: 'a'}
+	if _, ok := state.shortcuts.bind(shortcutFind, custom); !ok {
+		t.Fatal("could not bind Primary+A to Find")
+	}
+	if handled, err := view.Driver().ShortcutChord(keymap.Primary, 'a'); !handled || err != nil {
+		t.Fatalf("custom Find binding from list background: handled=%v err=%v", handled, err)
+	}
+	if !folder.filterOpen {
+		t.Fatal("Primary+A did not run the custom Find binding")
+	}
+	if got := folder.selection.Len(); got != 1 {
+		t.Fatalf("custom Find binding changed the file selection to %d rows", got)
+	}
+}
+
+func TestSFTPBackgroundMenuLocateTerminalFromRightClick(t *testing.T) {
+	state, session, fake, _ := openTestSFTP(t)
+	state.setLanguage(i18n.Chinese)
+	shell := fake.shell(t)
+	shell.say("tester@prod:~$ ")
+	state.Wake()
+	preview := openSFTPColumnPreview(t, state)
+	list, ok := hitByIDSnapshot(preview.Snapshot().Hits, hitSFTPListBackground)
+	if !ok {
+		t.Fatal("file list background is not painted")
+	}
+	if err := preview.RightClick(list.Bounds.X+100, 400); err != nil {
+		t.Fatal(err)
+	}
+	if err := preview.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	row, ok := snapshotMenuHit(preview, state.messages.Tools.FilesLocateTerminal)
+	if !ok || row.Disabled {
+		t.Fatalf("remote list context menu did not offer locate: %+v, present %v", row, ok)
+	}
+	if filename := os.Getenv("MOTTY_SFTP_MENU_SCREENSHOT"); filename != "" {
+		if err := preview.Screenshot(filename); err != nil {
+			t.Fatal(err)
+		}
+	}
+	session.term.send([]byte("unfinished"))
+	before := folderSyncInput(shell)
+	if err := preview.Click(row.Bounds.X+row.Bounds.Width/2, row.Bounds.Y+row.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if state.sftpMenu.open || session.files.terminalPath != "" {
+		t.Fatalf("unsafe prompt should close the menu and skip locate: menu=%v target=%q", state.sftpMenu.open, session.files.terminalPath)
+	}
+	if got := folderSyncInput(shell); got != before {
+		t.Fatalf("unsafe prompt received %q, before %q", got, before)
+	}
 }
 
 func TestSFTPPanelNameDividerResizesAndFitsWhileOverflowing(t *testing.T) {

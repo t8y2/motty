@@ -492,6 +492,10 @@ func (state *State) clickSFTPLocal(session *Session, view *sftpView, id gfx.ID) 
 		if !view.localBusy && !view.extracting {
 			state.openSFTPCompressDialog(view)
 		}
+	case id == hitSFTPCompressedSend && !view.localOnly:
+		if run := state.archiveTransferCommand(session, view); !view.localBusy && run != nil {
+			state.sendLocalSelectionWith(view, run)
+		}
 	case id == hitSFTPSend && !view.localOnly:
 		if !view.localBusy {
 			state.sendLocalSelection(view)
@@ -519,17 +523,34 @@ func (state *State) clickSFTPLocal(session *Session, view *sftpView, id gfx.ID) 
 	return true
 }
 
-// openLocalSelected goes into the selected local folder.
 func (state *State) openLocalSelected(view *sftpView) {
 	entry, ok := state.selectedSFTPEntry(view)
-	if !ok {
+	if ok {
+		state.activateLocalEntry(view, entry, false)
+	}
+}
+
+// Only an open action may follow a folder shortcut. Keep the original row
+// and path for file operations, including a double-click set to upload.
+func (state *State) activateLocalEntry(view *sftpView, entry sftpclient.Entry, doubleClick bool) {
+	location := filepath.Join(view.lfolder.path, entry.Name)
+	directory := entry.IsDir()
+	if entry.Mode.IsRegular() && (!doubleClick || state.sftpLocalDoubleClick != localDoubleClickUpload) {
+		if target, ok := state.options.LocalFolderShortcut(location); ok {
+			location, directory = target, true
+		}
+	}
+	if !directory {
+		if !doubleClick || !state.doubleClickLocalFile(view, entry) {
+			state.openFileWindow(view, location, true)
+		}
 		return
 	}
-	if !entry.IsDir() {
-		state.openFileWindow(view, filepath.Join(view.lfolder.path, entry.Name), true)
-		return
+	if view.paneTab != nil {
+		view.detached.navigateTab(view.paneTab, location)
+	} else {
+		state.navigateLocalDirectory(view, location)
 	}
-	state.navigateLocalDirectory(view, filepath.Join(view.lfolder.path, entry.Name))
 }
 
 const (
@@ -625,6 +646,10 @@ func (state *State) insertLocalPaths(session *Session, view *sftpView) {
 
 // sendLocalSelection uploads the selected local items into the server's folder.
 func (state *State) sendLocalSelection(view *sftpView) {
+	state.sendLocalSelectionWith(view, nil)
+}
+
+func (state *State) sendLocalSelectionWith(view *sftpView, run sftpclient.ArchiveCommand) {
 	remoteDir := view.path
 	if remoteDir == "" {
 		return
@@ -632,7 +657,7 @@ func (state *State) sendLocalSelection(view *sftpView) {
 	var batch []uint64
 	for _, row := range selectedSFTPRows(view) {
 		recursive := row.entry.IsDir() || (row.entry.IsLink() && !row.entry.LinkBroken && row.entry.LinkTarget == "")
-		if id := state.queueSFTPUploadTo(view, filepath.Join(view.lfolder.path, row.entry.Name), recursive, remoteDir); id != 0 {
+		if id := state.queueUploadPath(view, filepath.Join(view.lfolder.path, row.entry.Name), recursive, remoteDir, run); id != 0 {
 			batch = append(batch, id)
 		}
 	}

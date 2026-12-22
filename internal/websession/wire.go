@@ -69,27 +69,29 @@ func EncodeError(err error) *WireError {
 // SecurityKeyAgent, Notify, DebugLog, TargetDialContext) stay on their side of
 // the wire; the server's session service supplies its own.
 type Config struct {
-	Host                    string                        `json:"host"`
-	Port                    uint16                        `json:"port"`
-	User                    string                        `json:"user"`
-	ProxyJumps              []sshconn.Endpoint            `json:"proxy_jumps,omitempty"`
-	TrustTunnelHostKey      bool                          `json:"trust_tunnel_host_key,omitempty"`
-	IdentityFiles           []string                      `json:"identity_files,omitempty"`
-	AdditionalIdentityFiles []string                      `json:"additional_identity_files,omitempty"`
-	Agent                   bool                          `json:"agent,omitempty"`
-	AgentAddress            string                        `json:"agent_address,omitempty"`
-	Authentication          []AuthEntry                   `json:"authentication,omitempty"`
-	Relays                  []RelayEntry                  `json:"relays,omitempty"`
-	Proxy                   *Proxy                        `json:"proxy,omitempty"`
-	DialTimeout             time.Duration                 `json:"dial_timeout,omitempty"`
-	KeepAlive               sshconn.KeepAliveConfig       `json:"keep_alive,omitempty"`
-	EndpointKeepAlive       []KeepAliveEntry              `json:"endpoint_keep_alive,omitempty"`
-	InteractiveOnly         bool                          `json:"interactive_only,omitempty"`
-	DeviceConsole           bool                          `json:"device_console,omitempty"`
-	PrimaryShell            bool                          `json:"primary_shell,omitempty"`
-	ProbesRefused           bool                          `json:"probes_refused,omitempty"`
-	NoProbes                bool                          `json:"no_probes,omitempty"`
-	Algorithms              map[string]sshconn.Algorithms `json:"algorithms,omitempty"`
+	Host                      string                        `json:"host"`
+	Port                      uint16                        `json:"port"`
+	User                      string                        `json:"user"`
+	ProxyJumps                []sshconn.Endpoint            `json:"proxy_jumps,omitempty"`
+	TrustTunnelHostKey        bool                          `json:"trust_tunnel_host_key,omitempty"`
+	AcceptNewHostKeys         bool                          `json:"accept_new_host_keys,omitempty"`
+	EndpointAcceptNewHostKeys []AcceptNewEntry              `json:"endpoint_accept_new_host_keys,omitempty"`
+	IdentityFiles             []string                      `json:"identity_files,omitempty"`
+	AdditionalIdentityFiles   []string                      `json:"additional_identity_files,omitempty"`
+	Agent                     bool                          `json:"agent,omitempty"`
+	AgentAddress              string                        `json:"agent_address,omitempty"`
+	Authentication            []AuthEntry                   `json:"authentication,omitempty"`
+	Relays                    []RelayEntry                  `json:"relays,omitempty"`
+	Proxy                     *Proxy                        `json:"proxy,omitempty"`
+	DialTimeout               time.Duration                 `json:"dial_timeout,omitempty"`
+	KeepAlive                 sshconn.KeepAliveConfig       `json:"keep_alive,omitempty"`
+	EndpointKeepAlive         []KeepAliveEntry              `json:"endpoint_keep_alive,omitempty"`
+	InteractiveOnly           bool                          `json:"interactive_only,omitempty"`
+	DeviceConsole             bool                          `json:"device_console,omitempty"`
+	PrimaryShell              bool                          `json:"primary_shell,omitempty"`
+	ProbesRefused             bool                          `json:"probes_refused,omitempty"`
+	NoProbes                  bool                          `json:"no_probes,omitempty"`
+	Algorithms                map[string]sshconn.Algorithms `json:"algorithms,omitempty"`
 }
 
 // AuthEntry is one endpoint's authentication policy. Maps with Endpoint keys
@@ -111,6 +113,12 @@ type KeepAliveEntry struct {
 	KeepAlive sshconn.KeepAliveConfig `json:"keep_alive"`
 }
 
+// AcceptNewEntry is whether one endpoint saves a first key without asking.
+type AcceptNewEntry struct {
+	Endpoint  sshconn.Endpoint `json:"endpoint"`
+	AcceptNew bool             `json:"accept_new"`
+}
+
 // Proxy is sshconn.Proxy without its error interface.
 type Proxy struct {
 	Kind     sshconn.ProxyKind `json:"kind"`
@@ -130,6 +138,7 @@ func ConfigFromSSH(config sshconn.Config) Config {
 		User:                    config.User,
 		ProxyJumps:              config.ProxyJumps,
 		TrustTunnelHostKey:      config.TrustTunnelHostKey,
+		AcceptNewHostKeys:       config.AcceptNewHostKeys,
 		IdentityFiles:           config.IdentityFiles,
 		AdditionalIdentityFiles: config.AdditionalIdentityFiles,
 		Agent:                   config.Agent,
@@ -151,6 +160,9 @@ func ConfigFromSSH(config sshconn.Config) Config {
 	}
 	for endpoint, keepAlive := range config.EndpointKeepAlive {
 		wire.EndpointKeepAlive = append(wire.EndpointKeepAlive, KeepAliveEntry{Endpoint: endpoint, KeepAlive: keepAlive})
+	}
+	for endpoint, accept := range config.EndpointAcceptNewHostKeys {
+		wire.EndpointAcceptNewHostKeys = append(wire.EndpointAcceptNewHostKeys, AcceptNewEntry{Endpoint: endpoint, AcceptNew: accept})
 	}
 	if config.Proxy != nil {
 		wire.Proxy = &Proxy{
@@ -174,6 +186,7 @@ func (wire Config) SSHConfig() sshconn.Config {
 		User:                    wire.User,
 		ProxyJumps:              wire.ProxyJumps,
 		TrustTunnelHostKey:      wire.TrustTunnelHostKey,
+		AcceptNewHostKeys:       wire.AcceptNewHostKeys,
 		IdentityFiles:           wire.IdentityFiles,
 		AdditionalIdentityFiles: wire.AdditionalIdentityFiles,
 		Agent:                   wire.Agent,
@@ -203,6 +216,12 @@ func (wire Config) SSHConfig() sshconn.Config {
 		config.EndpointKeepAlive = make(map[sshconn.Endpoint]sshconn.KeepAliveConfig, len(wire.EndpointKeepAlive))
 		for _, entry := range wire.EndpointKeepAlive {
 			config.EndpointKeepAlive[entry.Endpoint] = entry.KeepAlive
+		}
+	}
+	if len(wire.EndpointAcceptNewHostKeys) > 0 {
+		config.EndpointAcceptNewHostKeys = make(map[sshconn.Endpoint]bool, len(wire.EndpointAcceptNewHostKeys))
+		for _, entry := range wire.EndpointAcceptNewHostKeys {
+			config.EndpointAcceptNewHostKeys[entry.Endpoint] = entry.AcceptNew
 		}
 	}
 	if wire.Proxy != nil {

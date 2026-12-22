@@ -85,9 +85,10 @@ type terminal struct {
 	screen *term.Terminal
 	// commandView owns only the optional presentation of shell command blocks.
 	// screen remains the source of every cell and every live-screen coordinate.
-	commandView terminalCommandView
-	shell       Shell
-	rx          []byte // scratch for draining output
+	commandView   terminalCommandView
+	gatewayBlocks bool
+	shell         Shell
+	rx            []byte // scratch for draining output
 	// shellSize is the size the shell was last told, wantCols and wantRows the
 	// grid a prompt's redraw is waiting for; see resizeShell. The pixels are
 	// computed when the size is told, so a font or display-scale change is
@@ -286,7 +287,8 @@ type terminal struct {
 	selectionMatches     []term.SearchMatch
 	// outputLog streams this terminal's output, stripped of control sequences,
 	// to a file the user picked; see terminal_output_log.go.
-	outputLog terminalOutputLog
+	outputLog      terminalOutputLog
+	autoLogStopped bool // explicit stop lasts across reconnects of this tab
 	// sync holds the screen as it looked when DECSET 2026 began. While it is
 	// set the grid paints the held screen, not the live one, so a program's
 	// full redraw appears in one frame.
@@ -417,6 +419,7 @@ func (t *terminal) accessibleName(format, address string) string {
 // the visible rows, the cursor and which buffer was active. The cells and marks
 // are copies, because the live screen changes in place while the block runs.
 type terminalSync struct {
+	commands            terminalCommandLayout
 	lines               []term.Row
 	gutterNumbers       []uint64
 	gutterHeads         []bool
@@ -495,6 +498,30 @@ func (t *terminal) holdSync(on bool) {
 	held := &t.syncBuf
 	held.cols, held.cursor, held.alt = cols, t.screen.Cursor(), t.screen.Modes().AltScreen
 	held.scrollback, held.viewOffset = t.screen.Scrollback(), t.screen.ViewOffset()
+	held.rows = rows
+	held.commands.valid = false
+	if t.commandBlocksActive() {
+		// A folded viewport can include history outside the raw screen. Freeze
+		// its projection and cells together, including the projected cursor.
+		layout := t.commandLayout(rows)
+		held.cursor = t.presentedCursor()
+		held.commands.snapshot(layout)
+	} else {
+		t.holdRawRows(held, cols, rows)
+	}
+	_ = t.gutterNumberChars()
+	t.sync = held
+	t.logicalReady = false
+	t.syncAt = t.recordingNow()
+}
+
+func copySyncRow(dst, src term.Row) term.Row {
+	src.Cells = append(dst.Cells[:0], src.Cells...)
+	src.Marks = append(dst.Marks[:0], src.Marks...)
+	return src
+}
+
+func (t *terminal) holdRawRows(held *terminalSync, cols, rows int) {
 	// The snapshot keeps the context the live view would read around its
 	// edges, so a held frame highlights wrapped lines as the live one does.
 	first, last := t.screen.ViewLine(0), t.screen.ViewLine(rows-1)
@@ -505,7 +532,7 @@ func (t *terminal) holdSync(on bool) {
 	if _, end, ok := t.screen.LogicalLineRange(rows-1, first, last+context); ok {
 		last = end
 	}
-	held.visible, held.rows = t.screen.ViewLine(0)-first, rows
+	held.visible = t.screen.ViewLine(0) - first
 	held.gutterNumbers, held.gutterHeads = t.screen.LogicalLineNumbers(
 		held.gutterNumbers[:cap(held.gutterNumbers)],
 		held.gutterHeads[:cap(held.gutterHeads)],
@@ -518,16 +545,8 @@ func (t *terminal) holdSync(on bool) {
 	}
 	for row := range held.lines {
 		line, _ := t.screen.RetainedRow(first + row)
-		cells := held.lines[row].Cells[:0]
-		line.Cells = append(cells, line.Cells...)
-		marks := held.lines[row].Marks[:0]
-		line.Marks = append(marks, line.Marks...)
-		held.lines[row] = line
+		held.lines[row] = copySyncRow(held.lines[row], line)
 	}
-	_ = t.gutterNumberChars()
-	t.sync = held
-	t.logicalReady = false
-	t.syncAt = t.recordingNow()
 }
 
 // expireSync releases a snapshot whose block outlived the timeout.
@@ -549,13 +568,13 @@ func (t *terminal) presentedSize() (cols, rows int) {
 }
 
 func (t *terminal) presentedCursor() term.Cursor {
+	if t.sync != nil {
+		return t.sync.cursor
+	}
 	if t.commandBlocksActive() {
 		_, rows := t.presentedSize()
 		cursor := t.screen.Cursor()
 		return t.commandLayout(rows).cursor(rows, cursor, t.screen.ViewLine(cursor.Y))
-	}
-	if t.sync != nil {
-		return t.sync.cursor
 	}
 	return t.screen.Cursor()
 }
@@ -1350,8 +1369,12 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 		accepted = t.writeShellInput(p)
 	}
 	if accepted {
+		if t.gatewayBlocks {
+			t.gatewayCommandInput(logical, typing && !unknown)
+		}
 		if typing && !unknown {
-			if t.inputGuard.active && t.inputGuard.known && (string(logical) == "\r" || string(logical) == "\n") {
+			if (t.inputGuard.active || t.inputGuard.trackChild) && t.inputGuard.known &&
+				(string(logical) == "\r" || string(logical) == "\n") {
 				t.noteManualShellSwitch(t.inputGuard.prefix)
 			}
 			t.prediction.rememberInputStart(t, logical)
@@ -1404,6 +1427,7 @@ func (t *terminal) sendAssistant(p []byte) bool {
 	accepted := t.writeShellInput(p)
 	t.inputSent = t.inputSent || accepted
 	if accepted {
+		t.commandView.gateway = gatewayCommand{}
 		submitted := t.submittedLines
 		t.noteShellInput(p)
 		// The capture wrapper is one compound shell command even though it
@@ -1429,6 +1453,7 @@ func (t *terminal) sendRawInput(p []byte) bool {
 	accepted := t.writeShellInput(p)
 	t.inputSent = t.inputSent || accepted
 	if accepted {
+		t.commandView.gateway = gatewayCommand{}
 		t.noteShellInput(p)
 	}
 	return accepted
@@ -1448,6 +1473,7 @@ func (t *terminal) sendSecret(p []byte) bool {
 	accepted := t.writeShellInput(p)
 	t.inputSent = t.inputSent || accepted
 	if accepted {
+		t.commandView.gateway = gatewayCommand{}
 		if t.injection.subshell.pending {
 			t.injection.subshell.outputSeen = false
 		}
@@ -1720,7 +1746,7 @@ func (state *State) openShell(session *Session) {
 	// A container shell is not the host's shell: it has no folder or prompt to
 	// report, whether it runs over SSH or in a distribution.
 	config.IntegrateShell = session.containerCommand == "" && (session.isLocal() || (!state.shellIntegrationOff && !session.host.NoShellIntegration && session.host.isSSH() && !session.host.bootTerminal() && !session.host.interactiveOnly() &&
-		(session.host.LoginCommand != "" || !state.sftpFollowOff || state.sftpTerminalFollow || state.tabTitleMode == tabTitleDirectory ||
+		(state.terminalCommandBlocks || session.host.LoginCommand != "" || !state.sftpFollowOff || state.sftpTerminalFollow || state.tabTitleMode == tabTitleDirectory ||
 			!state.history.suggestOff && !session.host.NoHistory)))
 	config.IntegrationToken = t.folderToken
 	if !session.isLocal() {
@@ -1919,6 +1945,9 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 		t.decoder.Reset()
 	}
 	t.shell = shell
+	t.gatewayBlocks = state.gatewayCommandBlocks(session)
+	t.commandView.gateway = gatewayCommand{}
+	state.startAutoOutputLog(session)
 	if reporter, ok := shell.(interface{ Integrated() bool }); ok {
 		t.integrated = reporter.Integrated()
 	}
@@ -2238,6 +2267,7 @@ func (state *State) applyOutputPart(session *Session, data []byte, wasExec, hidd
 		}
 		return
 	}
+	alertKind, alertOutput := session.outputAlert.kind, session.outputAlert.lastOutput
 	state.receiveBackgroundOutput(session)
 	t.lastShellOutput = state.now()
 	state.recordShellOutput(session, data)
@@ -2247,6 +2277,14 @@ func (state *State) applyOutputPart(session *Session, data []byte, wasExec, hidd
 	t.execPromptReadyChunk = false
 	t.aiWriting = wasExec
 	state.writeTriggerOutput(session, data, hidden)
+	if state.backgroundOutputAlerts && !state.outputTerminalVisible(session) && t.screen.PromptRedrawn() {
+		// A shell repainting its prompt after a resize is not new output, even
+		// though it arrives on the same stream as background output.
+		session.outputAlert.kind, session.outputAlert.lastOutput = alertKind, alertOutput
+	}
+	if t.gatewayBlocks {
+		t.gatewayCommandOutput()
+	}
 	t.aiWriting = false
 	if t.screen.Modes().AltScreen != wasAlt {
 		t.recorder.Reset()
@@ -2266,6 +2304,16 @@ func (state *State) applyOutputPart(session *Session, data []byte, wasExec, hidd
 	// token-bound OSC 133 prompt acknowledgement may settle pending input.
 	afterID, afterVer := t.screen.LiveCursorStamp()
 	t.observePromptOutput(afterID != beforeID || afterVer != beforeVer, t.execPromptReadyChunk)
+	if !hidden && t.injection.childDirectory && !t.inputGuard.trackChild && t.exec == nil &&
+		!t.login.running && t.screen.KeyboardFlags() == 0 && emptyShellPrompt(t.screen.LiveCursorRow()) {
+		// A directory-only child draws a prompt but reports no markers, so no
+		// one grants input ownership and the parent's command debt stays on
+		// the screen. Track the line here so a further manual su is visible;
+		// leave active false so nested-shell checks still see an owned child.
+		t.inputGuard.trackChild = true
+		before, _, _ := t.screen.LiveCursorRow()
+		t.inputGuard.childPrompt = strings.TrimSpace(before)
+	}
 	if wasExec {
 		t.finishConsoleExec(state)
 		t.markAIBlock(t.exec == nil)
@@ -2283,6 +2331,9 @@ func (state *State) applyOutputPart(session *Session, data []byte, wasExec, hidd
 	}
 	if t.injection.subshell.pending {
 		t.injection.subshell.lastOutput, t.injection.subshell.outputSeen = state.now(), true
+		if afterID != beforeID || afterVer != beforeVer {
+			state.observeManualSubshell(session)
+		}
 	}
 	state.goLive(session)
 }
@@ -2749,24 +2800,32 @@ func (state *State) fitTerminal(session *Session) {
 const shellResizeDelay = 100 * time.Millisecond
 
 // resizeShell gives a shell the size its pane now affords. A shell at a prompt,
-// and any shell whose size changes with the pointer down, is told through
-// settleShellResize or flushShellSizes; a program that draws its own screen is
-// told at once.
+// a shell whose terminal is not painted (hidden behind the settings page,
+// another workspace or a background tab), and any shell whose size changes
+// with the pointer down is told through settleShellResize or flushShellSizes;
+// a program that draws its own screen on a painted terminal is told at once.
+// A hidden terminal waits because a window-change makes an idle shell redraw
+// its prompt, and that repaint must not arrive as unseen background output.
 func (state *State) resizeShell(session *Session, cols, rows int) {
 	t := session.term
 	t.shellWaiting = false
 	if t.shell == nil {
 		return
 	}
-	size := state.terminalSize(cols, rows)
-	if !state.pointerHeld && !t.screen.AtPrompt() {
+	if !state.pointerHeld && !t.screen.AtPrompt() && state.terminalOnScreen(session) {
 		// The pane's fit is authoritative: a program that draws its own screen
 		// is told even when the size reads as the one it has, as it always has
 		// been, and the pixels are current either way.
-		state.tellShellSize(t, size)
+		state.tellShellSize(t, state.terminalSize(cols, rows))
 		return
 	}
-	if size == t.shellSize {
+	state.queueShellSize(t, cols, rows)
+}
+
+// queueShellSize records a size a shell should hear once it can be told. It
+// takes the size and pixels again when the wait ends.
+func (state *State) queueShellSize(t *terminal, cols, rows int) {
+	if state.terminalSize(cols, rows) == t.shellSize {
 		return
 	}
 	t.wantCols, t.wantRows, t.shellWaiting, t.shellWaitAt = cols, rows, true, state.options.WallNow()
@@ -2796,8 +2855,9 @@ func (state *State) settleShellResize(canvas *gfx.Canvas, session *Session) {
 // the pointer is released.
 func (state *State) flushShellSizes() {
 	for index := range state.sessions {
-		t := state.sessions[index].term
-		if t == nil || !t.shellWaiting || t.shell == nil {
+		session := &state.sessions[index]
+		t := session.term
+		if t == nil || !t.shellWaiting || t.shell == nil || !state.terminalOnScreen(session) {
 			continue
 		}
 		t.shellWaiting = false
@@ -3427,6 +3487,9 @@ func (state *State) shortcutBound(event gfx.KeyEvent) bool {
 		return false
 	}
 	action := state.workspaceShortcut(chord)
+	if action == shortcutWordWrap && state.modal == modalNone && !state.canToggleWordWrap(event.Target) {
+		return false
+	}
 	return action != shortcutNone && (state.shortcutStaysInTerminal(action) || !state.terminalTakesShortcuts(event.Target))
 }
 

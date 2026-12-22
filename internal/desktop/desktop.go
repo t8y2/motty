@@ -125,12 +125,24 @@ const (
 // local system's auto-repeat. A backend whose server repeats a held key by
 // itself ignores it; one whose server waits for the client (RDP) sends the key
 // down again and says that it was already down.
+//
+// Scan is the set-1 scancode of the key that made a Rune, zero where the system
+// does not say (only Windows does). A backend that names keys (RDP) sends it in
+// place of the character, so the remote layout decides what the key types, as
+// it does for the letter keys; one that names characters (VNC) ignores it,
+// and SPICE, which names keys, does not read it yet.
+//
+// Layout means Typed was resolved by the local layout (for example AltGr).
+// A backend that supports Unicode input sends that character as it is, without
+// applying the remote layout or modifiers to the key's base Rune.
 type KeyEvent struct {
 	Key    Key
 	Rune   rune
 	Typed  rune
+	Scan   uint16
 	Down   bool
 	Repeat bool
+	Layout bool
 }
 
 // LockKeys is which of this computer's lock keys are on. A lock key stays on
@@ -305,6 +317,20 @@ type ClipboardSharer interface {
 	// what the remote already copied here; turning it on takes the remote's
 	// next copy.
 	SetClipboardSharing(shared bool)
+}
+
+// SetClipboardSharing resumes VNC without asking for the server's previous
+// copy when that answer would overwrite text the user has kept locally.
+func SetClipboardSharing(session Session, shared, keepLocal bool) {
+	if shared && keepLocal {
+		if next, ok := session.(interface{ ShareNextClipboardCopy() }); ok {
+			next.ShareNextClipboardCopy()
+			return
+		}
+	}
+	if sharer, ok := session.(ClipboardSharer); ok {
+		sharer.SetClipboardSharing(shared)
+	}
 }
 
 // FileReceiver is a Session that can take files the remote system put on its
@@ -531,8 +557,8 @@ type QualityAdjuster interface {
 	SetQuality(colorDepth int, encoding Encoding) error
 }
 
-// LatencySource reports the remote server's last network RTT measurement.
-// A zero timestamp means the server has not supplied a measurement.
+// LatencySource reports the latest network RTT measurement.
+// A zero timestamp means no measurement is available.
 type LatencySource interface {
 	NetworkRTT() (time.Duration, time.Time)
 }
@@ -623,11 +649,19 @@ type Options struct {
 	// server for no microphone redirection. A machine whose input device cannot
 	// be opened simply sends no microphone audio; the connection is unaffected.
 	Microphone bool
+	// DirectTCP permits measuring the socket RTT. A relay or proxy socket
+	// measures only the first hop and must leave this false.
+	DirectTCP bool
 	// SharedFolders are local directories the remote system sees as drives
 	// (RDP drive redirection). The server reads and writes them with this
 	// user's rights, confined to each directory. Backends without drive
 	// redirection ignore them.
 	SharedFolders []SharedFolder
+	// AlternateShell is the program an RDP server starts instead of its
+	// default desktop shell. Bastion hosts that hand out one-time single
+	// sign-on credentials through this field (ActiveX StartProgram, FreeRDP
+	// /shell) need it. Empty asks for the normal desktop; VNC ignores it.
+	AlternateShell string
 	// TimeZone returns this computer's time zone as it is now, which an RDP
 	// server that redirects the client's time zone shows the session's clock
 	// by. Nil means time.Local, which Go reads once when the process starts.
@@ -682,8 +716,8 @@ type Options struct {
 	// bits whatever the session's depth says, so that the server sends the
 	// bitmaps at the depth asked for.
 	ColorDepth int
-	// Encoding is the pixel encoding a VNC server is asked to prefer; the empty
-	// value lets the client list them in its own order. RDP ignores it.
+	// Encoding selects bitmap updates for RDP or the preferred pixel encoding
+	// for VNC. The zero value keeps the protocol default.
 	Encoding Encoding
 	// Effects is which visual effects an RDP server may render into the session.
 	// Nil is DefaultEffects. VNC ignores it: its server draws the desktop as it
@@ -716,13 +750,16 @@ type Options struct {
 	VerifyServerKey func(address string, publicKeyDER []byte) error
 }
 
-// Encoding is a VNC pixel encoding the user may ask the server to prefer.
+// Encoding selects how the server sends remote desktop pictures.
 type Encoding string
 
 const (
 	// EncodingAuto lets the client list the encodings in the order of its
 	// choice: the most compact first.
 	EncodingAuto Encoding = ""
+	// EncodingBitmap asks for the RDP bitmap and drawing-order path without
+	// the graphics pipeline. Bitmap compression and caching are still allowed.
+	EncodingBitmap Encoding = "bitmap"
 	// EncodingZRLE is compact and cheap to decode; the usual choice of a slow link.
 	EncodingZRLE Encoding = "zrle"
 	// EncodingHextile is lighter on the server's processor than ZRLE and
@@ -733,8 +770,8 @@ const (
 	EncodingRaw Encoding = "raw"
 )
 
-// Valid reports whether encoding is one of the constants above.
-func (encoding Encoding) Valid() bool {
+// ValidVNC reports whether encoding is a VNC encoding preference.
+func (encoding Encoding) ValidVNC() bool {
 	switch encoding {
 	case EncodingAuto, EncodingZRLE, EncodingHextile, EncodingRaw:
 		return true

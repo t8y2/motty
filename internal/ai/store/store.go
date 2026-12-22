@@ -185,16 +185,15 @@ type Store struct {
 
 func (s *Store) init() error {
 	ctx := context.Background()
-	var res string
-	if err := s.db.QueryRowContext(ctx, `PRAGMA quick_check(1)`).Scan(&res); err != nil || res != "ok" {
-		return ErrCorrupt
-	}
 	var ver int
 	if err := s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&ver); err != nil {
-		return ErrCorrupt
+		return fmt.Errorf("ai store: read schema: %w", err)
 	}
-	if ver > schemaVersion {
+	if uint32(ver) > schemaVersion {
 		return ErrTooNew
+	}
+	if err := checkDatabase(ctx, s.db); err != nil {
+		return err
 	}
 	for v := ver; v < schemaVersion; v++ {
 		tx, err := s.db.BeginTx(ctx, nil)

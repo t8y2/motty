@@ -87,7 +87,7 @@ motty mcp-serve --http-client ops --host staging --access allow-all \
 | 工具 | 作用 |
 | --- | --- |
 | `list_sessions` | 列出已打开的会话。 |
-| `list_hosts`、`terminal_open` | 列出已授权的保存主机，并按 `host_id` 打开新的交互式 SSH 标签页（仅桌面 HTTP MCP）。 |
+| `list_hosts`、`terminal_open` | 列出已授权的保存主机（含 `group` 展示与可选 `group` 筛选，`""` 表示无分组），并按 `host_id` 打开新的交互式 SSH 标签页（仅桌面 HTTP MCP）。 |
 | `session_reconnect` | 按 `session_id` 在原标签页重连已授权的 SSH 终端（仅桌面 HTTP MCP）。 |
 | `session_close` | 关闭由同一个已初始化 MCP 客户端会话调用 `terminal_open` 打开的、未锁定的 SSH 终端（仅桌面 HTTP MCP）。 |
 | `terminal_read` | 读取终端内容。 |

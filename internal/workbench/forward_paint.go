@@ -42,6 +42,7 @@ const (
 func (state *State) declareForwardsWorkspace() {
 	canvas := ui.Canvas()
 	pal, messages := state.pal, state.messages
+	state.syncForwardBrowsers()
 	state.syncForwardList()
 	selected, hasSelection := state.forwardByID(state.selectedForwardID)
 	// The title keeps a readable column beside the button; a card too narrow for
@@ -74,7 +75,8 @@ func (state *State) declareForwardsWorkspace() {
 			})
 			view.add = state.declareButtonSized(hitForwardAdd, messages.ForwardAdd, addIcon, true, false, canAdd, toolbarFont, condensed).Size(addWidth, toolbarHeight)
 		})
-		if len(state.forwards) == 0 {
+		// A running SSH browser is listed even when no forward is saved.
+		if state.forwardListRows() == 0 {
 			view.empty = state.reserveEmptyPage(bounds, messages.ForwardEmpty, messages.ForwardEmptySub, messages.ForwardAdd, hitForwardAdd, iconForward, canAdd)
 		} else {
 			state.declareForwardList(bounds)
@@ -120,7 +122,7 @@ func (state *State) declareForwardList(bounds gfx.Rect) {
 			ui.Slot().Width(state.forwardColumns[5].Width).Height(headerHeight).Shrink(0)
 			ui.Slot().Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(theme.Border)
 		})
-		list := ui.List(&state.forwardList, len(state.forwards), state.forwardRowDecl).Grow(1).Shrink(1).MinHeight(0).FillWidth().
+		list := ui.List(&state.forwardList, state.forwardListRows(), state.forwardRowDecl).Grow(1).Shrink(1).MinHeight(0).FillWidth().
 			Scrollbars().ScrollbarIDs(hitForwardScrollThumb, gfx.ID{}).ScrollbarSize(catalogBarGutter).
 			ScrollbarLabels(messages.ForwardListScroll, "").Label(messages.ForwardTitle)
 		state.sectionBodies.forwards.listScroll = list.ScrollState()
@@ -160,8 +162,12 @@ func (state *State) fitForwardColumns(width float32) {
 // declareForwardRow declares one row of the forwards page: its data cells at the
 // list's column widths, and the buttons that edit it, start or stop it and
 // remove it at its end. Each button acts on this row, whatever row the page has
-// selected.
+// selected. The rows after the forwards are the running SSH browsers.
 func (state *State) declareForwardRow(row ui.ListRow) {
+	if browser, ok := state.forwardBrowserAt(row.Index); ok {
+		state.declareForwardBrowserRow(row, browser)
+		return
+	}
 	if row.Index < 0 || row.Index >= len(state.forwards) {
 		return
 	}
@@ -185,21 +191,16 @@ func (state *State) declareForwardRow(row ui.ListRow) {
 				if target := forward.listenerURL(); target != "" {
 					ui.Button(label).Link().TextStart().PadX(pad).Width(width).Height(height).Shrink(0).
 						HitWith(hitForwardListenerLinks.At(int(forward.ID)), label, gfx.HitOptions{Role: gfx.RoleLink, Cursor: gfx.PointerCursorHand}).
-						Tooltip(target)
+						Tooltip(target).Children(func() {
+						ui.Text(label).Weight(gfx.WeightMedium).Ellipsis().Grow(1)
+					})
 					continue
 				}
 			}
 			ui.Text(label).PadX(pad).Width(width).Shrink(0).Ellipsis()
 		}
-		if width := state.forwardColumns[4].Width; width > 0 {
-			label, color := forward.status.badge(messages, state.pal)
-			ui.Row().Width(width).Shrink(0).PadX(pad).Items(ui.Center).Children(func() {
-				ui.Badge(label).MaxWidthPercent(100).Height(22).PadX(7).PadY(0).Radius(11).
-					Background(withAlpha(color, 0.14)).Children(func() {
-					ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(color).Ellipsis().EllipsisTooltip(true)
-				})
-			})
-		}
+		label, color := forward.status.badge(messages, state.pal)
+		state.declareForwardBadge(pad, label, color)
 		running := forward.runner != nil || forward.pending || forward.starting
 		toggleIcon, toggleLabel := uint8(iconPlay), messages.ForwardStart
 		if running {
@@ -215,6 +216,20 @@ func (state *State) declareForwardRow(row ui.ListRow) {
 		ui.Slot().Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(theme.Border)
 	})
 	element.Hit(hitForwardRowList.At(row.Index), forward.Label)
+}
+
+// declareForwardBadge declares a row's status column: its badge in color.
+func (state *State) declareForwardBadge(pad float32, label string, color gfx.Color) {
+	width := state.forwardColumns[4].Width
+	if width <= 0 {
+		return
+	}
+	ui.Row().Width(width).Shrink(0).PadX(pad).Items(ui.Center).Children(func() {
+		ui.Badge(label).MaxWidthPercent(100).Height(22).PadX(7).PadY(0).Radius(11).
+			Background(withAlpha(color, 0.14)).Children(func() {
+			ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(color).Ellipsis().EllipsisTooltip(true)
+		})
+	})
 }
 
 func (status forwardStatus) badge(messages i18n.Messages, pal *palette) (string, gfx.Color) {
@@ -240,7 +255,7 @@ func (status forwardStatus) badge(messages i18n.Messages, pal *palette) (string,
 // its declaration left. The rows are the page's list.
 func (state *State) paintForwardsWorkspace(canvas *gfx.Canvas) {
 	view := &state.sectionBodies.forwards
-	if len(state.forwards) == 0 {
+	if state.forwardListRows() == 0 {
 		state.drawReservedEmptyPage(canvas, view.empty, iconForward)
 	}
 }

@@ -310,6 +310,17 @@ type Config struct {
 	// ephemeral endpoint has no stable identity to compare against. It is set
 	// only by the .xsh open path (see ADR 0041) and never for a saved host.
 	TrustTunnelHostKey bool
+	// AcceptNewHostKeys saves the key of a server never seen before without
+	// asking, as OpenSSH's StrictHostKeyChecking accept-new does. A key that
+	// differs from the one on file still asks. EndpointAcceptNewHostKeys says
+	// the same for each jump, keyed like EndpointKeepAlive.
+	AcceptNewHostKeys         bool
+	EndpointAcceptNewHostKeys map[Endpoint]bool
+	// OpenSSHKnownHosts are the known_hosts files OpenSSH reads, the user's
+	// and the system's. They are only read: accept-new does not trust a host
+	// OpenSSH knows by another key, and a host Motty has no key for offers
+	// the types on file there first, as OpenSSH would.
+	OpenSSHKnownHosts []string
 	// IdentityFiles lists private keys to try. Nil means ~/.ssh/id_ed25519,
 	// id_ecdsa, and id_rsa when they exist; an empty slice disables defaults.
 	IdentityFiles []string
@@ -1342,7 +1353,7 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 		User:   endpoint.User,
 		Auth:   auth,
 		HostKeyCallback: func(hostname string, remote net.Addr, key ssh.PublicKey) error {
-			if err := conn.verifyHostKey(known, hostname, remote, key); err != nil {
+			if err := conn.verifyHostKey(known, hostname, remote, key, conn.acceptNewHostKeyFor(endpoint)); err != nil {
 				return err
 			}
 			capture.recordHostKey(key)
@@ -1352,7 +1363,7 @@ func (conn *Conn) handshake(endpoint Endpoint, socket net.Conn, known *hostKeys)
 			conn.update(func(status *Status) { status.Banner = message })
 			return nil
 		},
-		HostKeyAlgorithms: hostKeyAlgorithms(known.algorithms(address), wanted.HostKeys),
+		HostKeyAlgorithms: hostKeyAlgorithms(conn.knownAlgorithms(known, address, endpoint), wanted.HostKeys),
 		ClientVersion:     "SSH-2.0-Motty",
 		AuthenticationStarted: func() {
 			conn.finishTiming(timing, false)

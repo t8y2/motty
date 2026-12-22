@@ -35,6 +35,9 @@ var (
 	hitAIMode                     = tree.ID(aiPanelHits, "ai-mode")
 	hitAISetup                    = tree.ID(aiPanelHits, "ai-setup")
 	hitAISend                     = tree.ID(aiPanelHits, "ai-send")
+	hitAISelectionDismiss         = tree.ID(aiPanelHits, "selection-dismiss")
+	hitAISelectionCopy            = tree.ID(aiPanelHits, "selection-copy")
+	hitAISelectionAdd             = tree.ID(aiPanelHits, "selection-add")
 	hitAIInput                    = tree.ID(aiPanelHits, "ai-input")
 	hitAIConfirm                  = tree.ID(aiPanelHits, "ai-confirm")
 	hitAIApprove                  = tree.ID(aiPanelHits, "ai-approve")
@@ -90,8 +93,9 @@ var (
 	hitAIToolOutputCopy  = tree.Sub(aiPanelHits, tree.Name("ai-tool-output-copy"))
 )
 
-// The terminal menu's two assistant items.
+// The terminal menu's assistant items.
 var (
+	hitTerminalMenuAddToAI = tree.ID(terminalMenuHits, "add-to-ai")
 	hitTerminalMenuAsk     = tree.ID(terminalMenuHits, "ask")
 	hitTerminalMenuExplain = tree.ID(terminalMenuHits, "explain")
 )
@@ -193,6 +197,7 @@ func (panel *aiPanel) textOf(surface int) string {
 
 // clearAITextSelection drops the selection, a drag in progress included.
 func (panel *aiPanel) clearAITextSelection() {
+	panel.selectionMenu = false
 	panel.textSelect.Clear()
 }
 
@@ -205,6 +210,22 @@ func (panel *aiPanel) selectionFor(index int) ui.TextRange {
 // hasAITextSelection reports whether there is text to copy.
 func (panel *aiPanel) hasAITextSelection() bool {
 	return !panel.textSelect.Empty()
+}
+
+// A context click belongs to the block it hit. Unlike a drag, it must
+// not extend to the nearest block across the gap between messages.
+func (panel *aiPanel) onSelectedText(event gfx.PointerEvent) bool {
+	row, part, ok := aiTextTarget(event.Target)
+	if !ok || row >= len(panel.rows) {
+		return false
+	}
+	span := panel.textSelect.In(aiTextSurface(row, part))
+	layout := panel.rows[row].textLayout(part)
+	if span.Anchor == span.Focus || layout == nil {
+		return false
+	}
+	at, ok := layout.OffsetAt(gfx.Point{X: event.X, Y: event.Y})
+	return ok && at >= min(span.Anchor, span.Focus) && at <= max(span.Anchor, span.Focus)
 }
 
 // aiTextSelectionText is the selected source text, when it is still there. A
@@ -338,9 +359,8 @@ type aiPanel struct {
 	// a reader comes back to after the history replaced the conversation.
 	messageList ui.ListState
 	historyList ui.ListState
-	// messageScroll and historyScroll are the Lists' scroll states of the paint
-	// in progress. They are only valid in the paint that declared them.
-	messageScroll, historyScroll *ui.ScrollState
+	// Only the current paint owns the list or empty-state scroll area.
+	messageScroll, historyScroll, emptyScroll *ui.ScrollState
 	// messageRow, historyRow, messageChrome and historyChrome are kept so a paint
 	// makes no closures: the Lists declare their rows with them.
 	messageRow, historyRow       func(ui.ListRow)
@@ -426,6 +446,9 @@ type aiPanel struct {
 	// saved. textFirst and textLast are the rows the last paint put on screen,
 	// the ones a drag can reach; -1 when none was painted.
 	textSelect          ui.TextSelection
+	selectionMenu       bool
+	selectionAt         gfx.Point
+	focusInput          bool
 	textFirst, textLast int
 
 	// The active message or history scrollbar's geometry and pointer drag.
@@ -639,6 +662,7 @@ func (state *State) aiPanelSync() {
 // setAIPanelOpen shows or hides the panel.
 func (state *State) setAIPanelOpen(open bool) {
 	ai := &state.ai
+	ai.panel.focusInput = false
 	if !open {
 		state.closeDetachedSidePanel(sidePanelAssistant)
 	}
@@ -735,17 +759,38 @@ func (state *State) toggleAIPanel() {
 // openAIPanelWith shows the panel and puts prompt in the message box without
 // sending it, after whatever the user had already typed.
 func (state *State) openAIPanelWith(prompt string) {
+	if state.elevated {
+		return
+	}
 	ai := &state.ai
 	if !state.aiPanelVisible() {
 		state.toggleAIPanel()
+	} else if state.sidePanelDetached(sidePanelAssistant) {
+		state.detachSidePanelAt(sidePanelAssistant, nil)
 	}
 	ai.panel.history = false
+	ai.panel.focusInput = true
 	if existing := ai.input.String(); strings.TrimSpace(existing) != "" {
-		ai.input.Insert("\n\n" + prompt)
+		ai.input.MoveTo(utf8.RuneCountInString(existing), false)
+		sep := "\n\n"
+		if strings.HasSuffix(existing, "\n\n") {
+			sep = ""
+		} else if strings.HasSuffix(existing, "\n") {
+			sep = "\n"
+		}
+		ai.input.Insert(sep + prompt)
+	} else {
+		ai.input = text.Editor{}
+		ai.input.Insert(prompt)
+	}
+	if state.sidePanelDetached(sidePanelAssistant) {
+		if w := state.moduleWindows.panels[sidePanelAssistant]; w != nil && !w.closed && w.window != nil && !w.window.Closed() {
+			w.window.Show()
+			w.window.Invalidate()
+		}
 		return
 	}
-	ai.input = text.Editor{}
-	ai.input.Insert(prompt)
+	state.invalidateWindow()
 }
 
 // aiPanelReset forgets the layout of the conversation shown.
@@ -1147,7 +1192,7 @@ func (state *State) aiTrackPointer(event gfx.PointerEvent) (repaint bool) {
 		navigationChanged = waveChanged || wasHovering != panel.navHovering || wasIndex != panel.navHoverIndex
 	}
 	if event.Kind == gfx.PointerDown && (event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone) &&
-		panel.hasAITextSelection() {
+		!panel.selectionMenu && panel.hasAITextSelection() {
 		if _, _, onText := aiTextTarget(event.Target); !onText {
 			panel.clearAITextSelection()
 			changed = true
@@ -1259,6 +1304,11 @@ func (state *State) aiPanelPointerGesture(event gfx.PointerEvent) (gfx.EventResu
 		// Called by the page for a press while a chip menu is open: the menu owns
 		// the window and the press goes nowhere.
 		return gfx.EventResult{Handled: true}, true
+	}
+	if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonSecondary && panel.onSelectedText(event) {
+		panel.selectionAt = gfx.Point{X: event.X, Y: event.Y}
+		panel.selectionMenu = true
+		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
 	primary := event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone
 	if event.Kind == gfx.PointerDown && primary {
@@ -1438,6 +1488,9 @@ func (state *State) aiActiveScroll() (scroll *ui.ScrollState, history bool) {
 	if panel.listing {
 		return panel.historyScroll, true
 	}
+	if panel.emptyScroll != nil {
+		return panel.emptyScroll, false
+	}
 	return panel.messageScroll, false
 }
 
@@ -1452,7 +1505,7 @@ func (state *State) aiPanelScrollTo(offset float32) gfx.EventResult {
 	scroll.ScrollTo(min(max(offset, 0), scroll.Max()))
 	if history {
 		panel.historyTop = scroll.Offset
-	} else {
+	} else if scroll == panel.messageScroll {
 		panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
 		if scroll.AtEnd() {
 			panel.followSuppressed = false
@@ -1479,7 +1532,7 @@ func (state *State) aiPanelScrollbarKey(event gfx.KeyEvent) (gfx.EventResult, bo
 	}
 	if history {
 		panel.historyTop = scroll.Offset
-	} else {
+	} else if scroll == panel.messageScroll {
 		panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
 		if scroll.AtEnd() {
 			panel.followSuppressed = false
@@ -1500,7 +1553,7 @@ func (state *State) aiPanelScrollBy(step float32) gfx.EventResult {
 	scroll.ScrollTo(min(max(before+step, 0), scroll.Max()))
 	if history {
 		panel.historyTop = scroll.Offset
-	} else {
+	} else if scroll == panel.messageScroll {
 		panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
 		if scroll.AtEnd() {
 			panel.followSuppressed = false
@@ -1793,8 +1846,29 @@ func (state *State) aiPanelText(event app.TextEvent) app.TextState {
 	return app.TextStateOf(&ai.input)
 }
 
-// aiPanelSelection is the quoted text that "ask about the selection" puts in
-// the message box.
+// addAISelection appends the selected text without replacing a draft selection,
+// switching mode or changing which connection the user has chosen.
+func (state *State) addAISelection(value string) {
+	if state.elevated || strings.TrimSpace(value) == "" {
+		return
+	}
+	ai := &state.ai
+	state.setAIPanelOpen(true)
+	ai.panel.history = false
+	ai.panel.focusInput = true
+	if isLongAIText(value) {
+		state.aiPasteText(value)
+		return
+	}
+	end := ai.input.RuneCount()
+	ai.input.MoveTo(end, false)
+	if end != 0 {
+		value = "\n\n" + value
+	}
+	ai.input.Insert(value)
+}
+
+// aiAskAboutSelection prepares a question about the selected terminal output.
 func (state *State) aiAskAboutSelection(session *Session) {
 	if session.term == nil || !session.term.selection.selected {
 		return
@@ -1823,10 +1897,135 @@ func (state *State) aiExplainOutput(session *Session) {
 	state.openAIPanelWith(state.aiReferencePrompt(session, state.messages.AIPanel.PromptExplain))
 }
 
-// A terminal-menu shortcut references its source without changing a locked
-// target. In particular, explaining B must not accidentally attach only A.
+// aiAskAboutSFTP opens and focuses the assistant composer with the full decoded
+// path(s) of the selected entries in view (or the current directory when no row
+// is selected), without sending the message or changing the Ask/Agent mode.
+func (state *State) aiAskAboutSFTP(session *Session, view *sftpView) {
+	if state.elevated || view == nil {
+		return
+	}
+	prompt := formatAIFilePrompt(sftpAskAIPaths(view))
+	if prompt == "" {
+		return
+	}
+	if ref := state.sftpAIReferenceSession(session, view); ref != nil {
+		prompt = state.aiReferencePrompt(ref, prompt)
+	}
+	if view.detached == nil && !state.sidePanelDetached(sidePanelFiles) && state.filesPanelShown() &&
+		state.viewport.Width > 0 && !state.workspaceDockPlan(state.deck.ActiveWorkspace(), state.viewport).docked(sidePanelFiles) {
+		// On a narrow window the files panel is a modal drawer whose focus trap
+		// would contend with focus; dismiss it first.
+		state.hideFilesPanel(session)
+	}
+	state.openAIPanelWith(prompt)
+	fromDetached := state.moduleWindows.detachedInput || (view.detached != nil && view.detached.detached)
+	if fromDetached && !state.sidePanelDetached(sidePanelAssistant) && state.options.Raise != nil {
+		state.options.Raise()
+	}
+}
+
+// sftpAskAIPaths returns the full decoded paths of the selected rows in view's
+// active folder, falling back to the folder's own path when nothing is selected.
+func sftpAskAIPaths(view *sftpView) []string {
+	if view == nil {
+		return nil
+	}
+	folder, local := view.active(), view.local
+	if folder == nil {
+		return nil
+	}
+	var paths []string
+	for index := range folder.rows {
+		row := &folder.rows[index]
+		if !row.selected {
+			continue
+		}
+		location := joinSFTPPath(local, folder.path, row.entry.Name)
+		if decoded := folder.displayFilename(location); decoded != "" {
+			paths = append(paths, decoded)
+		}
+	}
+	if len(paths) == 0 && folder.path != "" {
+		if decoded := folder.displayFilename(folder.path); decoded != "" {
+			paths = append(paths, decoded)
+		}
+	}
+	return paths
+}
+
+func aiInlineCodePath(location string) string {
+	if !strings.ContainsRune(location, '`') {
+		return "`" + location + "`"
+	}
+	longest, run := 0, 0
+	for _, r := range location {
+		if r == '`' {
+			run++
+			if run > longest {
+				longest = run
+			}
+		} else {
+			run = 0
+		}
+	}
+	fence := strings.Repeat("`", longest+1)
+	if strings.HasPrefix(location, "`") || strings.HasSuffix(location, "`") ||
+		strings.HasPrefix(location, " ") || strings.HasSuffix(location, " ") {
+		return fence + " " + location + " " + fence
+	}
+	return fence + location + fence
+}
+
+func formatAIFilePrompt(paths []string) string {
+	if len(paths) == 0 {
+		return ""
+	}
+	if len(paths) == 1 {
+		return aiInlineCodePath(paths[0]) + " "
+	}
+	var b strings.Builder
+	for _, p := range paths {
+		b.WriteString(aiInlineCodePath(p))
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+// sftpAIReferenceSession resolves the live terminal session that an SFTP path
+// belongs to for @mention tagging, returning nil for local panes of remote
+// sessions, dual-pane local tabs, and standalone SFTP connections without a
+// live terminal session.
+func (state *State) sftpAIReferenceSession(session *Session, view *sftpView) *Session {
+	if view == nil {
+		return nil
+	}
+	if view.local && !view.localOnly {
+		return nil
+	}
+	if view.paneTab != nil {
+		if view.paneTab.sourceSessionID == 0 {
+			return nil
+		}
+		ref, ok := state.sessionByIDPointer(view.paneTab.sourceSessionID)
+		if !ok {
+			return nil
+		}
+		return ref
+	}
+	if session == nil || session.ID == 0 {
+		return nil
+	}
+	if ref, ok := state.sessionByIDPointer(session.ID); ok {
+		return ref
+	}
+	return session
+}
+
+// A menu shortcut references its source without changing a locked target.
+// Compare against aiPersistentTarget so a detached Files sidebar for session B
+// still prefixes @B when the main window stays on session A.
 func (state *State) aiReferencePrompt(session *Session, prompt string) string {
-	if state.aiTarget().ID != sessionHandle(session.ID) {
+	if state.aiPersistentTarget().ID != sessionHandle(session.ID) {
 		for _, name := range state.mentionNames(nil) {
 			if name.session == session.ID {
 				return "@" + name.name + " " + prompt
