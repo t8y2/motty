@@ -155,6 +155,10 @@ func (state *State) showsProgress(session *Session) bool {
 	if t == nil || session.showLog || t.live {
 		return t != nil && !session.showLog && session.reconnectPending
 	}
+	// A shared connection only needs a new shell.
+	if session.shared && session.quietOK() {
+		return false
+	}
 	if session.isLocal() && session.quietOK() {
 		return false // a shell on this machine starts at once: there is nothing to show progress of
 	}
@@ -164,7 +168,7 @@ func (state *State) showsProgress(session *Session) bool {
 	return t.shell == nil || state.now()-t.shellOpened < shellGrace
 }
 
-// quietOK reports whether a session in a split may stay on its terminal. A
+// quietOK reports whether a session may stay on its terminal. A
 // connection that is waiting for the user (a host key, a password, a passphrase)
 // or that failed needs its page to say so.
 func (session *Session) quietOK() bool {

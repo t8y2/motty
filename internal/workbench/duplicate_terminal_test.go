@@ -3,6 +3,7 @@ package workbench
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -10,6 +11,51 @@ import (
 	"motty/internal/muxsession"
 	"motty/internal/sshconn"
 )
+
+// TestCopyProgress checks explicit shared copies and ordinary tab copies.
+func TestCopyProgress(t *testing.T) {
+	world, options := newSharingWorld(t)
+	var now time.Duration
+	options.Now = func() time.Duration { return now }
+	state := newTestState(t, options)
+	state.hosts[0].ShareTabs = true
+	world.connectFirst(t, state)
+	source := state.deck.ActiveWorkspace()
+	session, _ := state.tabSessionForWorkspace(source)
+	world.slowShells = true
+	state.duplicateTerminalSession(session)
+	copied, _ := state.tabSessionForWorkspace(state.deck.ActiveWorkspace())
+	if copied == session || !copied.shared || copied.term.shell != nil {
+		t.Fatal("expected a borrowed connection awaiting its shell")
+	}
+	if state.showsProgress(copied) {
+		t.Error("shared terminal copy displayed the connection page")
+	}
+	now += time.Second
+	waitUntil(t, state, "borrowed shell", func() bool { return copied.term.shell != nil })
+	if state.showsProgress(copied) {
+		t.Error("silent shared terminal displayed the connection page")
+	}
+	if !state.duplicateTab(source) {
+		t.Fatal("could not duplicate the tab")
+	}
+	reused, _ := state.tabSessionForWorkspace(state.deck.ActiveWorkspace())
+	if !reused.shared {
+		t.Fatal("expected automatic connection reuse")
+	}
+	if state.showsProgress(reused) {
+		t.Error("automatically shared tab displayed the connection page")
+	}
+	waitUntil(t, state, "shared tab shell", func() bool { return reused.term.shell != nil })
+	world.refuse = true
+	if !state.duplicateTab(source) || len(world.conns) != 2 {
+		t.Fatal("expected a fresh dial")
+	}
+	fresh, _ := state.tabSessionForWorkspace(state.deck.ActiveWorkspace())
+	if !state.showsProgress(fresh) {
+		t.Error("fresh dial did not display the connection page")
+	}
+}
 
 // TestDuplicateTerminalTab checks the default gesture, policy gates and strict reuse.
 func TestDuplicateTerminalTab(t *testing.T) {
