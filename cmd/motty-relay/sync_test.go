@@ -2,15 +2,18 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"motty/internal/cloudsync"
 	"motty/internal/gist"
+	"motty/internal/repofile"
 	"motty/internal/s3"
 	"motty/internal/syncrelay"
 	"motty/internal/webdav"
@@ -106,5 +109,67 @@ func TestSyncRelayErrors(t *testing.T) {
 	c.Config = syncrelay.Config{S3: &s3.Config{Endpoint: storage.URL, Key: "backup", Bucket: "bucket", PathStyle: true, AccessKey: "example", Secret: "private-secret"}}
 	if err := c.Test(ctx); !errors.Is(err, cloudsync.ErrUnauthorized) || !strings.Contains(err.Error(), "403 AccessDenied") || strings.Contains(err.Error(), "private-secret") {
 		t.Fatalf("S3: %v", err)
+	}
+}
+
+func TestSyncRelayKeepsReadBranch(t *testing.T) {
+	for _, tc := range []struct{ name, method string }{
+		{"same blob on both branches", http.MethodPut},
+		{"missing on both branches", http.MethodPost},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var changed, written atomic.Bool
+			repo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/repos/alice/backups":
+					branch := "release/stable"
+					if changed.Load() {
+						branch = "other"
+					}
+					json.NewEncoder(w).Encode(map[string]string{"default_branch": branch})
+				case "/api/v1/repos/alice/backups/contents/backup":
+					if r.Method == http.MethodGet {
+						if got := r.URL.Query().Get("ref"); got != "release/stable" {
+							t.Errorf("read branch %q", got)
+						}
+						if tc.method == http.MethodPost {
+							w.WriteHeader(404)
+							return
+						}
+						io.WriteString(w, `{"sha":"same","content":"b2xk"}`)
+						return
+					}
+					var body struct{ Branch, SHA string }
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Error(err)
+					}
+					if r.Method != tc.method || body.Branch != "release/stable" || !changed.Load() {
+						t.Errorf("unexpected write: %s %+v", r.Method, body)
+					}
+					written.Store(true)
+					io.WriteString(w, `{"content":{"sha":"new"}}`)
+				default:
+					t.Errorf("unexpected route %s", r.URL.Path)
+					w.WriteHeader(404)
+				}
+			}))
+			defer repo.Close()
+			relay := httptest.NewServer(syncHandler(""))
+			defer relay.Close()
+			c := syncrelay.Client{URL: relay.URL, Config: syncrelay.Config{Repo: &repofile.Config{Server: repo.URL, Repository: "alice/backups", Path: "backup", Token: "test"}}}
+			ctx := context.Background()
+			_, tag, err := c.Get(ctx)
+			if tc.method == http.MethodPost {
+				if !errors.Is(err, cloudsync.ErrNotFound) || tag != "" {
+					t.Fatal(tag, err)
+				}
+			} else if err != nil || tag != "same" {
+				t.Fatal(tag, err)
+			}
+			changed.Store(true)
+			if got, err := c.Put(ctx, []byte("new"), tag); err != nil || got != "new" || !written.Load() {
+				t.Fatal(got, err)
+			}
+		})
 	}
 }

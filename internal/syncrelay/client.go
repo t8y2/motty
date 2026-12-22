@@ -74,6 +74,15 @@ func (c *Client) Prepare(ctx context.Context) error {
 }
 func (c *Client) Get(ctx context.Context) ([]byte, string, error) {
 	r, err := c.call(ctx, "get", nil, "")
+	// Keep the resolved branch local to this sync client, including first uploads.
+	if c.Config.Repo != nil && (err == nil || errors.Is(err, cloudsync.ErrNotFound)) {
+		if r.Branch == "" {
+			return nil, "", errors.New("sync relay omitted the repository branch")
+		}
+		repo := *c.Config.Repo
+		repo.Branch = r.Branch
+		c.Config.Repo = &repo
+	}
 	return r.Data, r.Tag, err
 }
 func (c *Client) Put(ctx context.Context, data []byte, tag string) (string, error) {

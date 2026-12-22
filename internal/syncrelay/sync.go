@@ -45,6 +45,7 @@ type Request struct {
 type Response struct {
 	Data          []byte
 	Tag, ID, Code string
+	Branch        string `json:",omitempty"`
 	Detail        string `json:",omitempty"`
 }
 
@@ -57,7 +58,7 @@ var codes = map[string]error{
 func (r Request) Run(ctx context.Context) (out Response) {
 	err := r.run(ctx, &out)
 	if err != nil {
-		out = Response{Code: "failed", Detail: safeDetail(err)}
+		out = Response{Code: "failed", Detail: safeDetail(err), Branch: out.Branch}
 		for code, cause := range codes {
 			if errors.Is(err, cause) {
 				out.Code = code
@@ -86,8 +87,15 @@ func (r Request) run(ctx context.Context, out *Response) error {
 		return store.Test(ctx)
 	case "get":
 		out.Data, out.Tag, err = store.Get(ctx)
+		if repo, ok := store.(*repofile.Client); ok && (err == nil || errors.Is(err, cloudsync.ErrNotFound)) {
+			out.Branch = repo.ResolvedBranch()
+		}
 		return err
 	case "put":
+		// A write without a pinned branch could target a different default.
+		if repo, ok := store.(*repofile.Client); ok && repo.ResolvedBranch() == "" {
+			return errors.New("repository write requires the branch from get")
+		}
 		out.Tag, err = store.Put(ctx, r.Data, r.Tag)
 		if g, ok := store.(*gist.Client); ok {
 			out.ID = g.ID()
