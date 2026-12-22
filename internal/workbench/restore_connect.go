@@ -128,17 +128,9 @@ func (state *State) connectRestoredSessions() {
 			continue
 		}
 		if session.muxName != "" {
-			// A multiplexer tab borrows the connection of the tab it was
-			// opened from, which this restore is bringing back: it dials
-			// nothing of its own, so it takes none of the restore's
-			// connections. One with nothing to borrow stays on its page; one on
-			// this computer logs in to nothing.
-			if session.isLocal() {
-				session.autoRestore = true
-				state.reconnect(session)
-			} else if state.muxBorrowsRestoringSource(session) {
-				state.restoreMux(session)
-			}
+			// The tab attaches locally or borrows its source's connection.
+			// Neither uses the restore's dial budget.
+			state.restoreMux(session)
 			continue
 		}
 		if dialed == maxAutoRestoreConnections && !state.canJoinRestoringTab(session) {
@@ -151,13 +143,6 @@ func (state *State) connectRestoredSessions() {
 			dialed++
 		}
 	}
-}
-
-// muxBorrowsRestoringSource reports whether a restored multiplexer tab's
-// source tab is connected, or coming back, for it to borrow.
-func (state *State) muxBorrowsRestoringSource(session *Session) bool {
-	borrow, wait := state.muxRedialSource(session)
-	return borrow != 0 || wait
 }
 
 // muxDepth counts the multiplexer tabs between a tab and the shell tab it was

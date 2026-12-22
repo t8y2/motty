@@ -1031,12 +1031,16 @@ func (state *State) leaveRestoredMuxTab(session *Session) bool {
 	return true
 }
 
-// restoreMux attaches a restored multiplexer tab again as the restore does:
-// as an automatic reconnect, on its source tab's connection once that is up.
+// restoreMux attaches in the local shell or borrows the source tab's SSH
+// connection. A remote tab stays on its page when its source cannot lend.
 func (state *State) restoreMux(session *Session) {
-	session.muxRestoring, session.autoRestore = true, true
-	session.pendingExecute = pendingSFTPExecute{}
+	local := session.isLocal()
 	borrow, wait := state.muxRedialSource(session)
+	if !local && borrow == 0 && !wait {
+		return
+	}
+	session.muxRestoring, session.autoRestore = !local, true
+	session.pendingExecute = pendingSFTPExecute{}
 	if state.muxWaitForSource(session, wait) {
 		state.postponeMuxReconnect(session)
 		return

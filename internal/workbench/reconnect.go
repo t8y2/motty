@@ -277,6 +277,10 @@ func (state *State) setReconnectPolicy(policy reconnectPolicy) bool {
 }
 
 func (state *State) applySessionReconnectPolicy(session *Session, policy reconnectPolicy) {
+	if session.muxRestoring {
+		// Startup restore uses the same timer, but is governed by its own setting.
+		return
+	}
 	if policy == reconnectOff {
 		state.cancelReconnect(session)
 		return
