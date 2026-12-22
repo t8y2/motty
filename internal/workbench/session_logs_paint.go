@@ -610,6 +610,8 @@ func sessionLogReasonText(m *i18n.SessionLogsMessages, reason sessionlog.Reason)
 		return m.ReasonProcessRestart
 	case sessionlog.ReasonUnknown:
 		return m.ReasonUnknown
+	case sessionlog.ReasonSessionEnded:
+		return m.ReasonSessionEnded
 	default:
 		return m.ReasonNone
 	}

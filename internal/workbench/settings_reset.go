@@ -27,7 +27,7 @@ var (
 	generalDefaults = settingsDefaults{
 		fields: []string{
 			"language", "terminal_only", "hidden_nav", "nav_order", "sftp_rename_on_click",
-			"background_output_alerts", "d3d11_low_memory_uploads", "tray_icon_off", "jms_handler_previous", "close_action", "keep_windows_on_exit", "relaunch_action",
+			"background_output_alerts", "d3d11_low_memory_uploads", "tray_icon_off", "jms_handler_previous", "jms_handler_pending", "jms_handler_pending_handler", "close_action", "keep_windows_on_exit", "relaunch_action",
 			"workspace_max_panes", "hide_app_navigation", "rdp_floating_hosts", "module_windows", "toast_position",
 		},
 		extra: func(saved, pristine *savedState) {
@@ -205,6 +205,9 @@ func (state *State) restoreSettingsDefaults(category settingsCategory, tab setti
 	}
 	switch category {
 	case settingsGeneral:
+		state.jmsHandlerFeedback = jmsHandlerFeedback{}
+		state.jmsHandlerPendingPrevious = ""
+		state.jmsHandlerQueried = false
 		if state.options.SetTrayIcon != nil {
 			state.options.SetTrayIcon(!state.trayIconOff)
 		}

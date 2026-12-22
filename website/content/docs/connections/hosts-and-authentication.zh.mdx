@@ -101,8 +101,8 @@ Motty 会记住调整后的列宽。打开「显示字段」并选择「恢复�
 
 点击**导入 > 从其他软件导入**，选择来源客户端，再选取它保存的文件或文件夹。Motty 读取每个
 会话的名称、文件夹、地址、端口和用户；打不开的协议会计入“已跳过”。Electerm、
-Netcatty 和 Remote Desktop Manager 的导出还可能含可读取的登录密码，此时可以选择存入 Motty 保险库，
-或只导入连接。Tabby 的私钥和 UniTerm 的加密导出解锁方式见下文。名称、地址、用户和端口均相同的
+Netcatty、WindTerm 和 Remote Desktop Manager 的导出还可能含可读取的登录密码，此时可以选择存入 Motty 保险库，
+或只导入连接。Tabby 的私钥、WindTerm 与 UniTerm 的加密导出解锁方式见下文。名称、地址、用户和端口均相同的
 主机只会创建一次。导入的密码只补齐空缺，已有密码会保留。
 
 | 来源 | 要选择的文件 |
@@ -139,6 +139,8 @@ MobaXterm 的 UTF-8、带 BOM 的 UTF-16 和 GB18030 文本可读取；
 不支持或损坏的编码会报错，不会静默丢字。无 BOM 文件若同时符合 UTF-8 和
 GB18030，Motty 会先展示两种名称供选择，在确认前不会保存主机。
 多文件中出现编码歧义时，请逐个导入，以便分别选择正确的编码。
+
+WindTerm 导入会读取 `user.sessions` 里每个会话的 `session.autoLogin`，以及同一 `terminal` 文件夹中 `onekeys.config` 里的一键登录账号，带入保存的登录账号和密码。未设置主密码时可以直接读取；设置了主密码时，请选择 `terminal` 文件夹里的 `user.sessions`，Motty 会从上一级的 `user.config` 读取解密参数并提示输入主密码，也可以跳过解锁只导入连接。私钥文件不会被导入。
 
 Remote Desktop Manager 导入会读取 SSH Shell 和 RDP 条目，保留名称、文件夹、地址、端口和登录用户；RDP 条目还会带上 Windows 域。其他类型的条目计入“已跳过”。使用私钥的 SSH Shell 条目导入时不带密码；Remote Desktop Manager 以其他受保护形式存放的密码无法读取，会被省略。
 

@@ -756,18 +756,20 @@ func (state *State) pumpDesktop(session *Session) {
 	}
 	view.session.Bells() // a bell has no sound to make here
 	state.finishFileOffers(view)
-	if lister, ok := view.session.(desktop.FileLister); ok {
-		state.pumpDesktopFileList(view, lister)
-	}
+	// Drain the previous download before accepting a newer list. A late
+	// completion must never inherit the newer copy's permission.
 	receivedFiles := false
 	if receiver, ok := view.session.(desktop.FileReceiver); ok {
 		state.pumpReceivingFiles(view, receiver)
 		if files, ok := receiver.RemoteFiles(); ok {
-			if state.ownsDesktopClipboard(view) {
+			if state.finishFileReceive(view) {
 				state.receiveDesktopFiles(view, files)
+				receivedFiles = len(files.Paths) > 0
 			}
-			receivedFiles = len(files.Paths) > 0
 		}
+	}
+	if lister, ok := view.session.(desktop.FileLister); ok {
+		state.pumpDesktopFileList(view, lister)
 	}
 	if text, ok := view.session.RemoteClipboard(); ok && !receivedFiles && state.canReceiveDesktopText(view) {
 		view.sentClip = text // what the remote has: not to be sent back
@@ -1304,6 +1306,9 @@ func (state *State) desktopControlChord(view *desktopView, event gfx.KeyEvent) b
 		return false
 	}
 	if !event.Repeat {
+		if r == 'c' || r == 'x' {
+			state.expectDesktopCopy(view)
+		}
 		view.remoteControlChord(r, shift)
 	}
 	return true
@@ -1383,6 +1388,9 @@ func (state *State) desktopKey(session *Session, event gfx.KeyEvent) gfx.EventRe
 				state.pasteDesktopFromClipboard(view)
 			}
 			return gfx.EventResult{Handled: true}
+		}
+		if !event.Repeat && event.Modifiers == gfx.ModifierControl && (key.Rune == 'c' || key.Rune == 'x' || event.Key == gfx.KeyInsert) {
+			state.expectDesktopCopy(view)
 		}
 		key.Repeat = event.Repeat
 		view.press(event.Key, event.Text, key)
@@ -1680,6 +1688,7 @@ func (state *State) toggleDesktopClipboard(session *Session) {
 	view.sentClip, view.sentImage = "", imageDigest{}
 	view.files.sentKey, view.files.offeredKey, view.files.dropped, view.files.pasteAfter = "", "", false, false
 	if !shared {
+		view.files.receive = desktopFileReceive{}
 		state.dropPendingRemoteFiles(view)
 	}
 	view.shareActive = state.ownsDesktopClipboard(view)

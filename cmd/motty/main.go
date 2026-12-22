@@ -729,6 +729,7 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 		OnFrameChange: state.NoteWindowFrame,
 		OnMinimize:    state.SetWindowMinimized,
 		OnShow:        state.WindowShown,
+		OnActivate:    state.WindowActivated,
 		OnMaximize:    state.SetWindowMaximized,
 		OnFullscreen:  state.SetWindowFullscreen,
 		OnClosed: func() {

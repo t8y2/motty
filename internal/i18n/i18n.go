@@ -628,6 +628,13 @@ type Messages struct {
 	SettingsSSHAgentPathLabel                string
 	SettingsSSHAgentPathPlaceholder          string
 	SettingsSSHAgentPathRequired             string
+	VaultSSHAgentToggle                      string
+	VaultSSHAgentDescription                 string
+	VaultSSHAgentActiveFmt                   string
+	VaultSSHAgentStartFailedFmt              string
+	VaultSSHAgentConfirmTitle                string
+	VaultSSHAgentConfirmFmt                  string
+	VaultSSHAgentAllow                       string
 	SettingsRestoreDescription               string
 	SettingsRestoreOff                       string
 	SettingsRestoreActive                    string
@@ -1060,11 +1067,17 @@ type Messages struct {
 	CloseRunningAsk               string // the "don't ask again" box
 	MenuReconnect                 string
 	MenuDisconnect                string
+	MenuReconnectAll              string
+	MenuDisconnectAll             string
 	ReconnectTitleFmt             string
 	ReconnectDescription          string
+	ReconnectAllTitle             string
+	ReconnectAllDescription       string
 	ReconnectConfirm              string
 	DisconnectTitleFmt            string
 	DisconnectDescription         string
+	DisconnectAllTitle            string
+	DisconnectAllDescription      string
 	RDPDisconnectDescription      string
 	RDPWindowSessionFmt           string
 	DisconnectConfirm             string
@@ -1834,6 +1847,7 @@ type Messages struct {
 	ConnExportedFmt            string
 	ConnExportFailedFmt        string
 	ConnChangedShort           string
+	ConnSessionEnded           string
 }
 
 // English catalog.

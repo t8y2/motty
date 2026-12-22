@@ -420,6 +420,14 @@ type Options struct {
 	// ReleaseSchemeHandler puts back the handler a custom URL scheme had before
 	// Motty claimed it. Nil uses app.ReleaseSchemeHandler.
 	ReleaseSchemeHandler func(scheme, previous string) error
+	// SchemeSettings reports whether the platform provides a system settings
+	// screen to change custom URL scheme associations. Nil asks Viva for the
+	// capability.
+	SchemeSettings func() bool
+	// OpenSchemeSettings opens the system settings screen where the user can
+	// choose which app handles a custom URL scheme. Nil uses
+	// app.OpenSchemeSettings.
+	OpenSchemeSettings func(scheme string) error
 	// FileIcon returns the system's icon for a local file or folder at the given
 	// pixel size, as the file panel shows an application bundle with its own icon.
 	// Nil uses app.FileIcon.
@@ -640,6 +648,12 @@ func (options Options) withDefaults() Options {
 	if options.ReleaseSchemeHandler == nil {
 		options.ReleaseSchemeHandler = app.ReleaseSchemeHandler
 	}
+	if options.SchemeSettings == nil {
+		options.SchemeSettings = func() bool { return app.Supports(app.CapabilitySchemeSettings) }
+	}
+	if options.OpenSchemeSettings == nil {
+		options.OpenSchemeSettings = app.OpenSchemeSettings
+	}
 	if options.PreferredLanguages == nil {
 		options.PreferredLanguages = app.PreferredLanguages
 	}
@@ -678,7 +692,7 @@ func (options Options) withDefaults() Options {
 	if options.ClipboardText == nil {
 		options.ClipboardText = app.ClipboardText
 		if options.ClipboardSequence == nil {
-			options.ClipboardSequence = systemClipboardSequence
+			options.ClipboardSequence = app.ClipboardSequence
 		}
 	}
 	if options.SetPrimarySelection == nil {
@@ -1077,6 +1091,21 @@ func (session *Session) freezeDialedSSHPolicy(host Host) {
 	session.sshOptions = host.SSHOptions.Clone()
 }
 
+// inheritDialedSSHPolicy gives a tab opened on source's transport the policy
+// that transport was dialed with, as source froze it: the tab's connection is
+// that dial, so it can lend it as source does (see shareFrom), even after
+// source has closed.
+func (session *Session) inheritDialedSSHPolicy(source *Session) {
+	session.dialedHostAuth, session.dialedHostIdentity = source.dialedHostAuth, source.dialedHostIdentity
+	session.dialedHostCredential, session.dialedHostIdentitiesOnly = source.dialedHostCredential, source.dialedHostIdentitiesOnly
+	session.dialedAlgoMode, session.dialedAlgoList = source.dialedAlgoMode, source.dialedAlgoList
+	session.sshOptions = source.sshOptions.Clone()
+	session.authentication = source.authentication
+	session.jumpPath, session.jumpPolicies = source.jumpPath, slices.Clone(source.jumpPolicies)
+	session.proxyRoute = source.proxyRoute
+	session.interactiveOnly, session.deviceConsole = source.interactiveOnly, source.deviceConsole
+}
+
 // sshConfigFor is how to connect to an SSH host: its endpoint, identities and
 // keep-alive, and the jump chain its route names, which it also records as the
 // session's path. valid is false when the route is broken, and the config then
@@ -1280,6 +1309,7 @@ func (state *State) Wake() {
 	defer func() { state.pumpOpen = false }()
 	defer state.syncTerminalFocus()
 	state.drainAppLockResults()
+	state.pumpVaultSSHAgentRequests()
 	state.drainTriggerCommands()
 	state.drainOutputLogs()
 	state.showNextTriggerAlert()

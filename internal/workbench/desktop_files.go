@@ -26,6 +26,7 @@ import (
 
 // desktopFiles is a desktop session's side of that transfer.
 type desktopFiles struct {
+	receive desktopFileReceive
 	// remote is the session when its protocol can take files, nil for one that
 	// cannot (VNC).
 	remote desktop.FileClipboard
@@ -392,23 +393,23 @@ func (state *State) receiveDesktopFiles(view *desktopView, files desktop.Receive
 	if state.options.SetClipboardFiles == nil {
 		return
 	}
-	previousKey := view.files.sentKey
-	view.files.sentKey = filesKey(files.Paths)
+	// Publish immediately after checking the clipboard sequence. Walking
+	// metadata for a large selection before the write can take long enough
+	// for the user to make another copy.
 	if err := state.options.SetClipboardFiles(files.Paths); err != nil {
-		view.files.sentKey = previousKey
 		state.status = fmt.Sprintf(m.DesktopFilesReceiveFailedFmt, err)
 		return
 	}
 	view.files.dropped = false
-	view.files.offeredKey = view.files.sentKey
 	// Remember what the system clipboard now reports, not only the paths that
 	// were put there: a platform may normalize them (a resolved symlink, for
 	// one), and the next sync compares against that same report.
-	view.files.sentKey = filesKey(files.Paths)
+	paths := files.Paths
 	if copied, err := state.options.ClipboardFiles(); err == nil && len(copied) > 0 {
-		view.files.sentKey = filesKey(copied)
-		view.files.offeredKey = view.files.sentKey
+		paths = copied
 	}
+	view.files.sentKey = filesKey(paths)
+	view.files.offeredKey = view.files.sentKey
 	if text, err := state.options.ClipboardText(); err == nil {
 		view.sentClip = text
 	}
@@ -461,7 +462,7 @@ func (state *State) pumpDesktopFileList(view *desktopView, lister desktop.FileLi
 		return
 	}
 	files.hasPending = false
-	if !state.ownsDesktopClipboard(view) || view.sharedGeneration != state.clipboardGeneration.Load() {
+	if !state.acceptFileList(view) {
 		lister.ReleaseRemoteFileList(list.Version)
 		return
 	}
@@ -476,9 +477,7 @@ func (state *State) pumpDesktopFileList(view *desktopView, lister desktop.FileLi
 	}
 	pending := summarizeRemoteFiles(list)
 	if pending.sizeKnown && pending.bytes <= autoReceiveBytes {
-		if err := lister.DownloadRemoteFileList(list.Version); err != nil {
-			state.status = fmt.Sprintf(state.messages.Tools.DesktopFilesReceiveFailedFmt, err)
-		}
+		state.downloadDesktopFiles(view, lister, list.Version)
 		return
 	}
 	files.pending, files.hasPending = pending, true
@@ -558,9 +557,11 @@ func (state *State) clickDesktopReceiveAccept(id gfx.ID) bool {
 	if !ok {
 		return true
 	}
-	if err := lister.DownloadRemoteFileList(files.pending.version); err != nil {
-		state.status = fmt.Sprintf(state.messages.Tools.DesktopFilesReceiveFailedFmt, err)
+	if !state.ownsDesktopClipboard(session.desk) || !state.fileCopyCurrent(session.desk, files.receive.accepted) {
+		lister.ReleaseRemoteFileList(files.pending.version)
+		return true
 	}
+	state.downloadDesktopFiles(session.desk, lister, files.pending.version)
 	return true
 }
 
@@ -587,9 +588,7 @@ func (state *State) promiseDesktopFiles(view *desktopView, lister desktop.FileLi
 			err = setErr
 		}
 	}
-	if downloadErr := lister.DownloadRemoteFileList(list.Version); downloadErr != nil {
-		state.status = fmt.Sprintf(state.messages.Tools.DesktopFilesReceiveFailedFmt, downloadErr)
-	}
+	state.downloadDesktopFiles(view, lister, list.Version)
 }
 
 // desktopFilePromises turns the remote's flat list into the promise tree the

@@ -3,6 +3,8 @@ package rdp
 import (
 	"errors"
 	"fmt"
+
+	"motty/internal/rdpcore/protocol/pdu"
 )
 
 // Client errors
@@ -18,6 +20,9 @@ var (
 	ErrLicensingFailed        = errors.New("licensing failed")
 	ErrCapabilitiesFailed     = errors.New("capabilities exchange failed")
 	ErrFinalizationFailed     = errors.New("connection finalization failed")
+	// ErrDisconnected is the connection being gone without a cause the caller
+	// can act on: the transport failed, or the server ended it without saying
+	// why.
 	ErrDisconnected           = errors.New("disconnected by server")
 	ErrNotConnected           = errors.New("not connected")
 	ErrReconnectFailed        = errors.New("reconnect failed")
@@ -55,3 +60,33 @@ func (e *RedirectedAccountError) Error() string {
 func (e *RedirectedAccountError) Unwrap() []error {
 	return []error{ErrAuthFailed, ErrRedirectedAccountRefused, e.Err}
 }
+
+// ErrSessionEnded is the server ending an established session on purpose: it
+// logged the user off, another connection took the session over, or it sent a
+// Disconnect Provider Ultimatum. A caller that redials on its own must not
+// redial such a session: it would take the session back from whoever the
+// server gave it to.
+var ErrSessionEnded error = sessionEnded{}
+
+// sessionEnded is ErrSessionEnded. It also matches ErrDisconnected: the
+// server ended the connection either way, and the client treats a
+// server-initiated ending as one it does not resume.
+type sessionEnded struct{}
+
+func (sessionEnded) Error() string { return "the server ended the session" }
+
+func (sessionEnded) Is(target error) bool { return target == ErrDisconnected }
+
+// ServerErrorInfo is the Set Error Info reason (MS-RDPBCGR 2.2.5.1.1) with
+// which the server ended the session. It matches ErrSessionEnded, so a caller
+// can tell a session the server ended on purpose from one the network
+// dropped.
+type ServerErrorInfo struct {
+	Code uint32
+}
+
+func (e *ServerErrorInfo) Error() string {
+	return fmt.Sprintf("the server reported error 0x%08X (%s)", e.Code, pdu.ErrorInfoName(e.Code))
+}
+
+func (e *ServerErrorInfo) Unwrap() error { return ErrSessionEnded }

@@ -100,6 +100,8 @@ func (state *State) whyNoInstall() string {
 		return m.UpdateWhySystemInstall
 	case selfupdate.ReasonAuthorizationUnavailable:
 		return m.UpdateWhyNoPolkit
+	case selfupdate.ReasonAppImage:
+		return m.UpdateWhyAppImage
 	}
 	if !state.update.release.Asset.Has() {
 		if state.update.release.PlatformPackageChecked {

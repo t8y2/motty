@@ -10,6 +10,8 @@ import (
 // commands are written once with the "docker" verb and the runner substitutes
 // the engine the server has. containerd is reached through nerdctl, which
 // accepts those verbs too but spells a few template fields differently.
+// CRI-O is reached through crictl, whose CRI API is adapted to the same
+// command protocol in crio.go.
 type Runtime uint8
 
 // The engines, in the order a server is probed: Docker comes first when
@@ -18,6 +20,7 @@ const (
 	RuntimeDocker Runtime = iota
 	RuntimePodman
 	RuntimeContainerd
+	RuntimeCRIO
 )
 
 // CLI is the program name the user types in a terminal.
@@ -27,6 +30,8 @@ func (runtime Runtime) CLI() string {
 		return "podman"
 	case RuntimeContainerd:
 		return "nerdctl"
+	case RuntimeCRIO:
+		return "crictl"
 	}
 	return "docker"
 }

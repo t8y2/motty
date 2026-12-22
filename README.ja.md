@@ -126,13 +126,13 @@ Motty はデスクトップの SSH クライアントです。ターミナル、
 | --- | --- |
 | macOS (arm64, amd64) | `.dmg`、`.zip` |
 | Windows (amd64, arm64) | `.exe` インストーラー、ポータブル版 `.zip`（データは `motty.exe` の隣の `motty-data` に保存） |
-| Linux (amd64, arm64) | `.deb`、`.rpm`、`.tar.gz` |
+| Linux (amd64, arm64) | `.deb`、`.rpm`、`.tar.gz`、`.AppImage` |
 
 Windows 版は Windows 8 または Windows Server 2012 以降が必要です。ローカルターミナルには Windows 10 バージョン 1809 以降が必要です。
 
 macOS のビルドは、リリースに認証情報がある場合に署名と公証が行われます。
 Windows のビルドは、証明書が設定されている場合に署名されます。Linux のパッケージは
-署名されていません。AUR と `.AppImage` はまだ提供していません。
+署名されていません。AUR はまだ提供していません。
 
 パッケージマネージャーを使う場合：
 

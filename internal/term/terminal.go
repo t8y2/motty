@@ -516,7 +516,7 @@ func (t *Terminal) ClearScreen() bool {
 		lines[i] = t.recycle(lines[i])
 	}
 	// What stays on the line above is gone, so it no longer continues it.
-	lines[0].wrapped = false
+	lines[0].wrapped, lines[0].reflowed = false, false
 	t.clearHistory()
 	// The row the cursor stood on is now the first row and begins a line of its
 	// own, whatever the last dropped history row continued into it.
@@ -894,7 +894,7 @@ func (t *Terminal) recycle(l *line) *line {
 	}
 	l.marks = l.marks[:0]
 	l.hyperlinks = nil
-	l.wrapped = false
+	l.wrapped, l.reflowed = false, false
 	l.at = 0
 	t.nextID++
 	l.id = t.nextID
@@ -1071,7 +1071,7 @@ func (t *Terminal) pushHistory(l *line) {
 	} else {
 		dst.hyperlinks = nil
 	}
-	dst.wrapped, dst.id, dst.logical, dst.version, dst.at = l.wrapped, l.id, l.logical, l.version, l.at
+	dst.wrapped, dst.reflowed, dst.id, dst.logical, dst.version, dst.at = l.wrapped, l.reflowed, l.id, l.logical, l.version, l.at
 	t.hist[(t.histHead+t.histCount)%t.histMax] = dst
 	t.histCount++
 	t.histBytes += lineHistoryBytes(dst)
@@ -1096,7 +1096,7 @@ func (t *Terminal) popHistory() *line {
 		t.histHead = 0
 	}
 	l := &line{cells: append([]Cell(nil), h.cells...), marks: append([]Mark(nil), h.marks...),
-		wrapped: h.wrapped, id: h.id, logical: h.logical, version: h.version, at: h.at}
+		wrapped: h.wrapped, reflowed: h.reflowed, id: h.id, logical: h.logical, version: h.version, at: h.at}
 	if h.hyperlinks != nil {
 		links := append([]uint32(nil), (*h.hyperlinks)...)
 		l.hyperlinks = &links

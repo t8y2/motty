@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"fmt"
+
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -60,6 +62,10 @@ func (s *State) declareNoteMenu(n *notesUI) {
 		}
 		add(hitNoteFolderRemove, s.noteText("Delete folder", "删除文件夹"))
 	default:
+		if count := s.noteSelectedCount(n); count > 1 {
+			add(hitNoteDelete, fmt.Sprintf(s.noteText("Delete %d notes", "删除 %d 篇笔记"), count))
+			break
+		}
 		if s.activeSection == sectionTerminal && !s.sidePanelDetached(sidePanelNotes) {
 			add(hitNotes, s.noteText("Open library", "打开笔记库"))
 		}
@@ -95,6 +101,8 @@ func (s *State) declareNoteConfirm(n *notesUI) {
 	description := s.noteText("Delete this note?", "确认删除这篇笔记？")
 	if n.confirm == "folder" {
 		description = s.noteText("Contents move to the parent folder unless you choose Delete all contents.", "默认将内容移至上一级；也可选择删除全部内容。")
+	} else if count := s.noteSelectedCount(n); count > 1 {
+		description = fmt.Sprintf(s.noteText("Delete these %d notes?", "确认删除这 %d 篇笔记？"), count)
 	}
 	if s.noteConfirmTouchesFiles(n) {
 		description += s.noteText(" Files on disk are not deleted.", "磁盘上的文件不会被删除。")
