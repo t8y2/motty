@@ -46,6 +46,7 @@ func (s *State) loadRoutes() {
 		return
 	}
 	r.nextRefresh = time.Now().Add(3 * time.Second)
+	clear(r.unavailable)
 	revision := routeRevision.Load()
 	raw, _, err := a.store.Setting(routeKey)
 	if err != nil {

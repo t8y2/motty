@@ -454,6 +454,26 @@ func (s *Store) Providers() ([]Provider, error) {
 	return out, wrapDB(rows.Err())
 }
 
+// EnabledModelProvider reads the connection and both enable flags in one
+// snapshot. A selected model name alone cannot authorize a deleted model.
+func (s *Store) EnabledModelProvider(id, model string) (Provider, bool, error) {
+	var p Provider
+	err := s.db.QueryRow(`SELECT p.id,p.name,p.kind,p.base_url,p.models_url,p.proxy_url,
+		p.has_key,p.has_proxy_password,p.auth_style,p.api_format
+		FROM providers p JOIN models m ON m.provider_id=p.id
+		WHERE p.id=? AND m.name=? AND p.enabled=1 AND m.enabled=1`, id, model).
+		Scan(&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.ModelsURL, &p.ProxyURL,
+			&p.HasKey, &p.HasProxyPassword, &p.AuthStyle, &p.APIFormat)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Provider{}, false, nil
+	}
+	if err != nil {
+		return Provider{}, false, wrapDB(err)
+	}
+	p.Enabled = true
+	return p, true, nil
+}
+
 // LegacyKeys returns the plaintext API keys that schema v1 left in the
 // database, by provider ID. Rows without one are omitted.
 func (s *Store) LegacyKeys() (map[string]string, error) {

@@ -15,6 +15,7 @@ import (
 type routeModel = routing.Model
 type routeSession struct {
 	Original, Current            routeModel
+	Returned                     bool `json:",omitempty"` // A return clears Kind but still pins a routed target.
 	Kind, Period, Reason         string
 	Locked, Recovered, Dismissed bool
 	Since, Next                  time.Time
@@ -62,6 +63,7 @@ type aiRouting struct {
 	nextRefresh     time.Time
 	unbound         map[int64]bool
 	probing         map[routeModel]bool
+	unavailable     map[routeModel]bool
 	probeGeneration int
 	wake            *time.Timer
 	editor          routeEditor
@@ -90,6 +92,38 @@ func (s *State) routeAvailable(m routeModel) bool {
 	p, ok := s.aiProviderByID(m.ID)
 	return ok && !store.IsCLIKind(p.Kind) && s.aiModelAvailable(m.ID, m.Name)
 }
+
+// The UI catalog can outlive a provider in another window. Resolve the
+// connection again at each decision boundary, including after a countdown.
+func (s *State) routeTarget(m routeModel) (store.Provider, bool) {
+	if s.ai.store == nil || !s.routeAvailable(m) {
+		return store.Provider{}, false
+	}
+	p, ok, err := s.ai.store.EnabledModelProvider(m.ID, m.Name)
+	if err != nil {
+		s.ai.notice = err.Error()
+		return store.Provider{}, false
+	}
+	return p, ok && store.ValidProviderKind(p.Kind) && !store.IsCLIKind(p.Kind)
+}
+
+// Remember only negative results until the next refresh, so an unavailable
+// target does not cause a database query on every paint.
+func (s *State) idleRouteTarget(m routeModel) bool {
+	r := &s.ai.routes
+	if r.unavailable[m] {
+		return false
+	}
+	if _, ok := s.routeTarget(m); ok {
+		return true
+	}
+	if r.unavailable == nil {
+		r.unavailable = make(map[routeModel]bool)
+	}
+	r.unavailable[m] = true
+	return false
+}
+
 func (s *State) routeLabel(m routeModel) string {
 	if m.ID == "" {
 		return "—"
@@ -151,7 +185,13 @@ func (s *State) routeAutoBlock() string {
 func (s *State) routeAccept(q *routePrompt, auto bool) {
 	a := &s.ai
 	r := &a.routes
-	if q != r.pending || q.source != s.routeCurrent() || !s.routeAvailable(q.target) || q.run != a.run {
+	if q != r.pending || q.source != s.routeCurrent() || q.run != a.run {
+		return
+	}
+	p, valid := s.routeTarget(q.target)
+	if !valid {
+		s.routeCancel()
+		a.notice = s.noteText("Routing target unavailable", "路由目标不可用，请检查服务商和模型设置")
 		return
 	}
 	if auto {
@@ -167,7 +207,6 @@ func (s *State) routeAccept(q *routePrompt, auto bool) {
 	var client llm.Provider
 	var keyed store.Provider
 	if q.reply != nil {
-		p, _ := s.aiProviderByID(q.target.ID)
 		var ok bool
 		keyed, ok = s.aiKeyedProvider(p, nil)
 		if !ok {
@@ -188,7 +227,7 @@ func (s *State) routeAccept(q *routePrompt, auto bool) {
 	}
 	if q.target != q.source {
 		if q.kind == "return" || q.target == x.Original {
-			*x = routeSession{Period: x.Period, Locked: x.Locked, Switches: x.Switches}
+			*x = routeSession{Returned: true, Period: x.Period, Locked: x.Locked, Switches: x.Switches}
 		} else {
 			if x.Kind != "fail" || q.kind != "fail" {
 				x.Original = q.source
@@ -200,6 +239,7 @@ func (s *State) routeAccept(q *routePrompt, auto bool) {
 					x.Next = now.Add(q.cooldown)
 				}
 			}
+			x.Returned = false
 			x.Kind = q.kind
 			x.Reason = q.reason
 			x.Since = now
@@ -295,7 +335,10 @@ func (s *State) routeRetry(run *aiRun, initial routeModel) func(context.Context,
 			st.routeRecord(src, routeModel{}, reason)
 			q := &routePrompt{kind: "fail", reason: reason, details: f.Message, source: src, run: run, reply: result, partial: partial, cooldown: cooldown}
 			for _, m := range list {
-				if !tried[m] && st.routeAvailable(m) && !r.cooling(m).After(time.Now()) {
+				if tried[m] || r.cooling(m).After(time.Now()) {
+					continue
+				}
+				if _, ok := st.routeTarget(m); ok {
 					q.target = m
 					break
 				}
@@ -338,7 +381,7 @@ func (s *State) routeRetry(run *aiRun, initial routeModel) func(context.Context,
 }
 func (s *State) routeStartCountdown(q *routePrompt) {
 	a := &s.ai
-	if !a.open || a.panel.history {
+	if !s.aiPanelVisible() || a.panel.history {
 		q.manualReason = s.noteText("Panel not active", "对话面板未显示，请手动确认")
 	} else if q.manualReason = s.routeAutoBlock(); q.manualReason == "" {
 		q.remaining = max(1, a.routes.Policy.Delay)
@@ -357,7 +400,7 @@ func (s *State) routeCountdown(q *routePrompt) {
 			}
 			q.remaining--
 			if q.remaining == 0 {
-				if !st.ai.open || st.ai.panel.history {
+				if !st.aiPanelVisible() || st.ai.panel.history {
 					return
 				}
 				st.routeAccept(q, true)
@@ -369,10 +412,14 @@ func (s *State) routeCountdown(q *routePrompt) {
 }
 func (s *State) routeProbe(m routeModel) {
 	r := &s.ai.routes
-	if !s.routeAvailable(m) || r.probing[m] {
+	if r.probing[m] {
 		return
 	}
-	p, _ := s.aiProviderByID(m.ID)
+	p, valid := s.routeTarget(m)
+	if !valid {
+		r.session.Next = time.Now().Add(time.Minute)
+		return
+	}
 	provider, ok := s.aiKeyedProvider(p, nil)
 	if !ok {
 		r.session.Next = time.Now().Add(time.Minute)
@@ -388,7 +435,10 @@ func (s *State) routeProbe(m routeModel) {
 			r := &st.ai.routes
 			st.loadRoutes()
 			delete(r.probing, m)
-			if r.probeGeneration != generation || !st.routeAvailable(m) {
+			if r.probeGeneration != generation {
+				return
+			}
+			if current, ok := st.routeTarget(m); !ok || current != p {
 				return
 			}
 			success := res.Status == probe.StatusSuccess
@@ -431,7 +481,7 @@ func (s *State) activeRouteSlot(src routeModel, now time.Time) (routing.Slot, st
 	p := &s.ai.routes.Policy
 	if p.Schedule != routing.Off && p.Timed.Allows(src) {
 		for _, slot := range p.Slots {
-			if period := slot.Period(now); period != "" && s.routeAvailable(slot.Target) {
+			if period := slot.Period(now); period != "" && !s.ai.routes.unavailable[slot.Target] && s.routeAvailable(slot.Target) {
 				return slot, period
 			}
 		}
@@ -445,7 +495,7 @@ func (s *State) routeIdle() {
 	r := &a.routes
 	p := r.Policy
 	x := &r.session
-	if !a.open || !r.loaded || r.retry != nil || a.run != nil || a.pendingRun != nil || len(a.approvals) > 0 || r.pending != nil || a.panel.history {
+	if !s.aiPanelVisible() || !r.loaded || r.retry != nil || a.run != nil || a.pendingRun != nil || len(a.approvals) > 0 || r.pending != nil || a.panel.history {
 		return
 	}
 	src := s.routeCurrent()
@@ -459,7 +509,7 @@ func (s *State) routeIdle() {
 	}
 	slot, period := s.activeRouteSlot(src, now)
 	if x.Kind == "fail" && !x.Dismissed && p.Fail != routing.Off && s.routeAvailable(x.Original) {
-		if x.Recovered && !r.cooling(x.Original).After(now) {
+		if x.Recovered && !r.cooling(x.Original).After(now) && s.idleRouteTarget(x.Original) {
 			q := &routePrompt{kind: "return", source: src, target: x.Original, reason: s.noteText("Original model check passed", "原模型可用性检测已通过")}
 			r.pending = q
 			x.Dismissed = true
@@ -491,6 +541,9 @@ func (s *State) routeIdle() {
 	// A temporary block must not consume the entire window. Once offered,
 	// remember the period even if the user declines the suggestion.
 	if r.cooling(slot.Target).After(now) || x.Kind == "fail" && now.Sub(x.Since) < time.Minute {
+		return
+	}
+	if !s.idleRouteTarget(slot.Target) {
 		return
 	}
 	oldPeriod := x.Period

@@ -263,14 +263,14 @@ func TestAIRouteNarrowTabs(t *testing.T) {
 	s.Click(hitSettings)
 	s.selectSettingsCategory(settingsAssistant)
 	s.selectSettingsTab(settingsTabAIRoutes)
-	s.ai.open = true
+	s.setAIPanelOpen(true)
 	s.ai.routes.editor.tab = 1
 	s.ai.routes.Policy.Slots = []routing.Slot{{Start: "09:05", End: "23:59"}}
 	canvas, _ := paintAt(s, gfx.Size{Width: 960, Height: 620})
 	if _, ok := hitByID(canvas, hitRouteTabSelect); !ok {
 		t.Errorf("missing route selector at width %v", s.settings.declared.width)
 	}
-	s.ai.open = false
+	s.setAIPanelOpen(false)
 	canvas, _ = paintAt(s, panelWide)
 	if _, ok := hitByID(canvas, hitRouteTabSelect); ok || s.ai.routes.editor.tab != 1 {
 		t.Fatal("tab changed after widening")

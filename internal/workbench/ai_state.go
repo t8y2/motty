@@ -1010,6 +1010,15 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 		ai.notice = err.Error()
 		return false
 	}
+	// Scheduled switches and returns may sit idle before the next request.
+	if x := ai.routes.session; (x.Kind != "" || x.Returned) && x.Current == state.routeCurrent() {
+		var ok bool
+		provider, ok = state.routeTarget(x.Current)
+		if !ok {
+			ai.notice = state.noteText("Routing target unavailable", "路由目标不可用，请检查服务商和模型设置")
+			return false
+		}
+	}
 	var target gate.SessionInfo
 	var extras, references []gate.SessionInfo
 	var noteRefs []aiNoteReference

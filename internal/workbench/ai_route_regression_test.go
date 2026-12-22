@@ -611,3 +611,45 @@ func TestAIRouteChainRechecksRules(t *testing.T) {
 		})
 	}
 }
+
+// A section page and each terminal workspace have independent panel visibility.
+// A countdown must not switch models after the user leaves the visible panel.
+func TestAIRouteWorkspaceVisibility(t *testing.T) {
+	s, a, b := routeTestWindow(t)
+	active := s.deck.ActiveWorkspace()
+	hidden, _, err := s.deck.Create("Hidden assistant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.deck.ActivateWorkspace(active)
+	r := &s.ai.routes
+	r.Policy.Delay = 1
+	q := &routePrompt{kind: "time", source: a, target: b}
+	r.pending = q
+	s.routeStartCountdown(q)
+	if q.remaining != 1 {
+		t.Fatal("countdown did not start in visible workspace")
+	}
+	s.deck.ActivateWorkspace(hidden)
+	if s.aiPanelVisible() {
+		t.Fatal("assistant unexpectedly visible in second workspace")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for q.remaining > 0 && time.Now().Before(deadline) {
+		s.Wake()
+		time.Sleep(time.Millisecond)
+	}
+	if q.remaining != 0 || r.pending != q || s.routeCurrent() != a {
+		t.Fatal("countdown switched in hidden workspace")
+	}
+	s.routeCancel()
+	s.routeIdle()
+	if r.session.Period != "" || s.routeCurrent() != a {
+		t.Fatal("hidden workspace consumed the schedule")
+	}
+	s.deck.ActivateWorkspace(active)
+	s.routeIdle()
+	if s.routeCurrent() != b {
+		t.Fatal("schedule not applied on returning to visible workspace")
+	}
+}
