@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
 	"motty/internal/portforward"
 	"motty/internal/sshbrowser"
 )
@@ -199,5 +200,53 @@ func TestAnSSHBrowserWhoseWindowClosedLeavesTheForwardsPage(t *testing.T) {
 	state.Click(hitForwardBrowserStopList.At(int(state.sessions[0].ID)))
 	if state.selectedForwardID != forwardID || len(state.forwards) != 1 {
 		t.Fatalf("stopping a stopped browser changed the forwards: selected=%d forwards=%d", state.selectedForwardID, len(state.forwards))
+	}
+}
+
+// TestAnSSHBrowserRowFollowsTheRuleTreeAndItsSearch checks the browser's row in
+// the tree the forwards page groups by host: it follows the hosts at the top
+// level, takes no record number, and the search box keeps it only while the
+// text names it.
+func TestAnSSHBrowserRowFollowsTheRuleTreeAndItsSearch(t *testing.T) {
+	state, _, _, _ := reconnectingSession(t, reconnectOff)
+	const listen = "127.0.0.1:43129"
+	openFakeSSHBrowser(t, state, listen)
+	addForwardRule(t, state, "Database", freePort(t), "database.internal", 5432)
+	forwardsPage(state)
+
+	last := state.forwardRows[len(state.forwardRows)-1]
+	if last.Kind != forwardRowBrowser || last.id() != 0 || last.Browser.listener != listen {
+		t.Fatalf("last row = %+v, want the browser after the hosts", last)
+	}
+	if node := state.forwardRowNode(len(state.forwardRows) - 1); node.Depth != 0 || node.Branch || node.Selected {
+		t.Fatalf("browser node = %+v, want a top-level leaf that is never selected", node)
+	}
+	keys := make(map[int]bool, len(state.forwardRows))
+	for row := range state.forwardRows {
+		key := state.forwardTree.Key(row)
+		if keys[key] {
+			t.Fatalf("row %d shares tree key %d with another row", row, key)
+		}
+		keys[key] = true
+	}
+
+	browserShown := func(query string) bool {
+		state.forwardSearch = text.Editor{}
+		typeInto(state, hitForwardSearch, query)
+		state.rebuildForwardRows()
+		for _, row := range state.forwardRows {
+			if row.Kind == forwardRowBrowser {
+				return true
+			}
+		}
+		return false
+	}
+	if browserShown("database.internal") {
+		t.Fatal("a search for the forward's destination still lists the browser")
+	}
+	for _, query := range []string{"43129", "socks", state.sessions[0].host.Label} {
+		if !browserShown(query) {
+			t.Fatalf("a search for %q hides the browser", query)
+		}
 	}
 }
