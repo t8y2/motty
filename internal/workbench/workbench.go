@@ -4842,13 +4842,8 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 		return nil
 	}
 	session.commandSeesHostFiles = seesHostFiles && command != ""
-	if command != "" && mux.source != 0 {
-		// A session opened with no name still records its source tab, whose
-		// connection a copy of the tab borrows.
-		session.muxSource = mux.source
-		if mux.name != "" {
-			session.muxName, session.muxKind, session.muxHost = mux.name, mux.kind, mux.host
-		}
+	if command != "" && mux.name != "" {
+		session.muxName, session.muxKind, session.muxSource, session.muxHost = mux.name, mux.kind, mux.source, mux.host
 	}
 	session.setStartDirectory(directory)
 	session.splitFrom = splitFrom

@@ -125,7 +125,7 @@ func TestDuplicateTerminalOfAMultiplexerTab(t *testing.T) {
 			state.openMuxTab(source, tc.kind, tc.mux, false)
 			muxWorkspace := state.deck.ActiveWorkspace()
 			tab, ok := state.tabSessionForWorkspace(muxWorkspace)
-			if !ok || tab.ID == sourceID || !tab.commandSeesHostFiles || tab.muxSource != sourceID || len(world.shared) != 1 {
+			if !ok || tab.ID == sourceID || !tab.commandSeesHostFiles || len(world.shared) != 1 {
 				t.Fatalf("the panel did not open its tab: status=%q shares=%d", state.status, len(world.shared))
 			}
 			state.duplicateTerminalSession(tab)
@@ -146,9 +146,9 @@ func TestDuplicateTerminalOfAMultiplexerTab(t *testing.T) {
 	}
 }
 
-// TestDuplicateTerminalOfANestedMultiplexerTab copies a tab the panel opened
-// from another panel tab over the first tab's connection, and a panel tab that
-// has dialed on its own over its own.
+// TestDuplicateTerminalOfANestedMultiplexerTab copies panel tabs opened from
+// another panel tab and from a container tab, and one whose source tab has
+// closed: each lends the connection it was opened on.
 func TestDuplicateTerminalOfANestedMultiplexerTab(t *testing.T) {
 	world, options := newSharingWorld(t)
 	state := newTestState(t, options)
@@ -158,28 +158,48 @@ func TestDuplicateTerminalOfANestedMultiplexerTab(t *testing.T) {
 		t.Fatal("missing source")
 	}
 	sourceID := source.ID
+	active := func() *Session {
+		t.Helper()
+		session, ok := state.tabSessionForWorkspace(state.deck.ActiveWorkspace())
+		if !ok {
+			t.Fatal("no active tab")
+		}
+		return session
+	}
+	duplicate := func(what string, tab *Session) {
+		t.Helper()
+		tabs, shares := len(state.workspaceTabs), len(world.shared)
+		state.duplicateTerminalSession(tab)
+		copied := active()
+		if len(state.workspaceTabs) != tabs+1 || len(world.conns) != 1 || len(world.shared) != shares+1 || copied.containerCommand != "" {
+			t.Fatalf("%s: status=%q tabs=%d dials=%d shares=%d command=%q", what, state.status, len(state.workspaceTabs), len(world.conns), len(world.shared), copied.containerCommand)
+		}
+	}
+
 	state.openMuxTab(source, muxsession.Tmux, "outer", false)
-	outer, _ := state.tabSessionForWorkspace(state.deck.ActiveWorkspace())
-	outerID := outer.ID
-	state.openMuxTab(outer, muxsession.Zellij, "", false)
-	inner, ok := state.tabSessionForWorkspace(state.deck.ActiveWorkspace())
-	if !ok || inner.ID == outerID || inner.muxSource != outerID {
+	outerID := active().ID
+	state.openMuxTab(active(), muxsession.Zellij, "", false)
+	inner := active()
+	if inner.ID == outerID || !inner.commandSeesHostFiles {
 		t.Fatalf("the panel did not open the nested tab: status=%q", state.status)
 	}
-	if lender := state.copyLender(inner); lender.ID != sourceID {
-		t.Fatalf("the nested tab's copy borrows from %d, want the tab that dialed (%d)", lender.ID, sourceID)
+	duplicate("nested", inner)
+
+	source, _ = state.sessionByIDPointer(sourceID)
+	if err := state.openCommandTab(source, "app", "docker exec -it app sh"); err != nil {
+		t.Fatal(err)
 	}
-	shares := len(world.shared)
-	state.duplicateTerminalSession(inner)
-	if len(state.workspaceTabs) != 4 || len(world.conns) != 1 || len(world.shared) != shares+1 {
-		t.Fatalf("the nested tab's copy: status=%q tabs=%d dials=%d shares=%d", state.status, len(state.workspaceTabs), len(world.conns), len(world.shared))
+	state.openMuxTab(active(), muxsession.Tmux, "in-container", false)
+	duplicate("opened from a container tab", active())
+
+	// The tab the multiplexer tab was opened on closes; its transport lives
+	// on in the tabs it lent to.
+	state.closeSession(sourceID)
+	outer, ok := state.sessionByIDPointer(outerID)
+	if !ok {
+		t.Fatal("closing the source closed the multiplexer tab")
 	}
-	// Once the outer tab has dialed on its own, its copies borrow from it.
-	outer, _ = state.sessionByIDPointer(outerID)
-	outer.freezeDialedSSHPolicy(outer.host)
-	if lender := state.copyLender(outer); lender.ID != outerID {
-		t.Fatalf("a panel tab that dialed lends through %d, want itself", lender.ID)
-	}
+	duplicate("source closed", outer)
 }
 
 // TestDuplicateTerminalReconnectAndSplit checks that copies and splits retain distinct policies.

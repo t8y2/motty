@@ -1069,13 +1069,27 @@ func (state *State) startBorrowedShell(session *Session) {
 // to dial, so shareFrom can match a standalone SFTP window or monitor source
 // against a live terminal transport dialed under the same policy.
 func (session *Session) freezeDialedSSHPolicy(host Host) {
-	session.dialedPolicy = true
 	session.dialedHostAuth = host.Auth
 	session.dialedHostIdentity = host.Identity
 	session.dialedHostCredential = host.Credential
 	session.dialedHostIdentitiesOnly = host.IdentitiesOnly
 	session.dialedAlgoMode, session.dialedAlgoList = host.savedAlgo()
 	session.sshOptions = host.SSHOptions.Clone()
+}
+
+// inheritDialedSSHPolicy gives a tab opened on source's transport the policy
+// that transport was dialed with, as source froze it: the tab's connection is
+// that dial, so it can lend it as source does (see shareFrom), even after
+// source has closed.
+func (session *Session) inheritDialedSSHPolicy(source *Session) {
+	session.dialedHostAuth, session.dialedHostIdentity = source.dialedHostAuth, source.dialedHostIdentity
+	session.dialedHostCredential, session.dialedHostIdentitiesOnly = source.dialedHostCredential, source.dialedHostIdentitiesOnly
+	session.dialedAlgoMode, session.dialedAlgoList = source.dialedAlgoMode, source.dialedAlgoList
+	session.sshOptions = source.sshOptions.Clone()
+	session.authentication = source.authentication
+	session.jumpPath, session.jumpPolicies = source.jumpPath, slices.Clone(source.jumpPolicies)
+	session.proxyRoute = source.proxyRoute
+	session.interactiveOnly, session.deviceConsole = source.interactiveOnly, source.deviceConsole
 }
 
 // sshConfigFor is how to connect to an SSH host: its endpoint, identities and

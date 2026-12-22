@@ -441,9 +441,6 @@ type Session struct {
 	// sshOptions it is frozen at the dial: a transport authenticated one way is
 	// not lent to a host that would authenticate another (see shareFrom).
 	authentication sshconn.Authentication
-	// dialedPolicy says the fields below were frozen at a dial of this tab's
-	// own: a tab the multiplexer panel opened on another's connection has none.
-	dialedPolicy bool
 	// These are the host-owned authentication settings at the time of the dial.
 	// Keep them separate from authentication: the resolved policy also contains
 	// the global key library, which may change without editing this host.
@@ -500,8 +497,7 @@ type Session struct {
 	// opened on. A tab that knows its session's name can bring it back when its
 	// connection drops: it attaches again, on the source tab's connection while
 	// that tab is up, so the host is logged in to once. A session opened with
-	// no name has none, and its tab is not dialed again; it still records
-	// muxSource, which a copy of the tab borrows from.
+	// no name has none, and its tab is not dialed again.
 	muxName   string
 	muxKind   muxsession.Kind
 	muxSource uint32
