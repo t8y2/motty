@@ -131,7 +131,7 @@ func (state *State) clickImportSessions(id gfx.ID) {
 	case hitImportMobaXterm:
 		state.importSessions(sessionimport.MobaXterm)
 	case hitImportWindTerm:
-		state.importSessions(sessionimport.WindTerm)
+		state.importWindTerm()
 	case hitImportElecterm:
 		state.importSessions(sessionimport.Electerm)
 	case hitImportNetcatty:
