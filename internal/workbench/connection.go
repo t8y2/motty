@@ -1925,7 +1925,15 @@ func (state *State) tellFailure(session *Session, status sshconn.Status) {
 		}
 		state.sayEndSummary(session, sgrFail, m.ConnAuthFailed)
 	default:
-		state.sayEndSummary(session, sgrFail, fmt.Sprintf(m.ConnFailedFmt, status.Err))
+		if summary, hint := state.algorithmFailure(status.Err, status.EndpointRole, status.Endpoint); summary != "" {
+			state.sayEndSummary(session, sgrFail, summary)
+			t.say("", status.Err.Error())
+			if hint != "" {
+				t.say(sgrMuted, hint)
+			}
+		} else {
+			state.sayEndSummary(session, sgrFail, fmt.Sprintf(m.ConnFailedFmt, status.Err))
+		}
 	}
 	if status.ProbeRefused && session.host.interactiveOnly() && !t.probeRefusalTold {
 		t.say(sgrWarn, m.ConnProbeRefused)

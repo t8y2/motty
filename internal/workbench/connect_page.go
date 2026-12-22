@@ -313,6 +313,12 @@ func (state *State) failureLine(session *Session) string {
 	case errors.Is(err, rdp.ErrSessionEnded):
 		return m.ConnSessionEnded
 	}
+	if summary, hint := state.algorithmFailure(err, session.role, session.endpoint); summary != "" {
+		if hint != "" {
+			return summary + " " + hint
+		}
+		return summary
+	}
 	// The page and the desktop overlay both say what ended; this is only why,
 	// so it is the error as the system reported it, with no second "failed".
 	return err.Error()

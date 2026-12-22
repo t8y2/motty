@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -11,6 +12,18 @@ import (
 
 	"golang.org/x/crypto/ssh"
 )
+
+func TestExplainPreservesAlgorithmNegotiationFailure(t *testing.T) {
+	negotiation := &ssh.AlgorithmNegotiationError{
+		What:                "client to server cipher",
+		RequestedAlgorithms: []string{"too many authentication failures"},
+	}
+	wrapped := fmt.Errorf("ssh: handshake failed: %w", negotiation)
+	var conn Conn
+	if got := conn.explain(wrapped); got != wrapped || errors.Is(got, ErrAuthFailed) {
+		t.Fatalf("explain = %v, want the original negotiation error", got)
+	}
+}
 
 func TestCompatibleKeepsTheDefaultsFirstAndAddsTheWeakOnesAfter(t *testing.T) {
 	compatible := CompatibleAlgorithms()

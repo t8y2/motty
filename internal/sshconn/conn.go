@@ -1449,6 +1449,12 @@ func (conn *Conn) authentication(endpoint Endpoint) Authentication {
 // explain turns a handshake error into one of the package errors when it is
 // one, so callers can branch on errors.Is.
 func (conn *Conn) explain(err error) error {
+	// A negotiation error includes the peer's algorithm names. Do not
+	// interpret their contents as an authentication failure.
+	var negotiation *ssh.AlgorithmNegotiationError
+	if errors.As(err, &negotiation) {
+		return err
+	}
 	conn.mu.Lock()
 	status := conn.status
 	conn.mu.Unlock()
