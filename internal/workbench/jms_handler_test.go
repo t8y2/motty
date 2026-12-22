@@ -133,8 +133,8 @@ func TestJMSHandlerSettingShowsVisibleNoticeOnClaimAndReleaseErrors(t *testing.T
 func TestJMSHandlerSettingWarnsAndReconcilesWhenOSKeepsOtherHandler(t *testing.T) {
 	_, options := newWorld(t)
 	route := app.SchemeRoute{
-		Handler:     `D:\Program Files\Netcatty\Netcatty.exe`,
-		Association: `viva-win-assoc:{"v":1,"handler":"D:\\Program Files\\Netcatty\\Netcatty.exe"}`,
+		Handler:     `D:\Program Files\OtherClient\OtherClient.exe`,
+		Association: `viva-win-assoc:{"v":1,"handler":"D:\\Program Files\\OtherClient\\OtherClient.exe"}`,
 	}
 	options.DefaultSchemeRoute = func(string) (app.SchemeRoute, error) { return route, nil }
 	options.ClaimSchemeHandler = func(string) error { return nil }
@@ -159,11 +159,11 @@ func TestJMSHandlerSettingWarnsAndReconcilesWhenOSKeepsOtherHandler(t *testing.T
 		t.Fatalf("blocked claim corrupted saved previous handler: %q", state.jmsHandlerPrevious)
 	}
 	if len(state.fileNotices.items) != 1 || state.fileNotices.items[0].kind != components.ToastWarning ||
-		!strings.Contains(state.fileNotices.items[0].detail, "Netcatty.exe") {
+		!strings.Contains(state.fileNotices.items[0].detail, "OtherClient.exe") {
 		t.Fatalf("blocked claim left no visible warning toast: %+v", state.fileNotices.items)
 	}
 	_, texts := paintedTexts(state)
-	if !containsSubstring(texts, "Netcatty.exe") {
+	if !containsSubstring(texts, "OtherClient.exe") {
 		t.Fatalf("blocked claim left no lasting inline explanation: %q", texts)
 	}
 
@@ -210,7 +210,7 @@ func TestJMSHandlerSettingWarnsAndReconcilesWhenOSKeepsOtherHandler(t *testing.T
 	if state.jmsHandlerFeedback.kind != jmsHandlerFeedbackNone {
 		t.Fatalf("pending notice stayed after OS takeover: %+v", state.jmsHandlerFeedback)
 	}
-	wantPrevious := `viva-win-assoc:{"v":1,"handler":"D:\\Program Files\\Netcatty\\Netcatty.exe"}`
+	wantPrevious := `viva-win-assoc:{"v":1,"handler":"D:\\Program Files\\OtherClient\\OtherClient.exe"}`
 	if state.jmsHandlerPrevious != wantPrevious {
 		t.Fatalf("previous handler after OS takeover = %q, want %q", state.jmsHandlerPrevious, wantPrevious)
 	}
@@ -220,7 +220,7 @@ func TestJMSHandlerSettingWarnsAndReconcilesWhenOSKeepsOtherHandler(t *testing.T
 	if !state.jmsHandlerThisApp || state.jmsHandlerFeedback.kind != jmsHandlerFeedbackReleaseBlocked {
 		t.Fatalf("blocked release state: thisApp=%v feedback=%+v", state.jmsHandlerThisApp, state.jmsHandlerFeedback)
 	}
-	route = app.SchemeRoute{Handler: `D:\Program Files\Netcatty\Netcatty.exe`, ThisApp: false}
+	route = app.SchemeRoute{Handler: `D:\Program Files\OtherClient\OtherClient.exe`, ThisApp: false}
 	state.WindowActivated()
 	paintedTexts(state)
 	if state.jmsHandlerThisApp || state.jmsHandlerFeedback.kind != jmsHandlerFeedbackNone || state.jmsHandlerPrevious != "" {
@@ -498,7 +498,7 @@ func TestJMSHandlerInitialOpenWithDoesNotRecordPendingPrevious(t *testing.T) {
 func TestJMSHandlerBlockedNoticeToastActionOpensSettings(t *testing.T) {
 	_, options := newWorld(t)
 	options.DefaultSchemeRoute = func(string) (app.SchemeRoute, error) {
-		return app.SchemeRoute{Handler: `D:\Program Files\Netcatty\Netcatty.exe`}, nil
+		return app.SchemeRoute{Handler: `D:\Program Files\OtherClient\OtherClient.exe`}, nil
 	}
 	options.ClaimSchemeHandler = func(string) error { return nil }
 	options.SchemeSettings = func() bool { return true }
@@ -563,7 +563,7 @@ func TestJMSHandlerSearchFollowsTheSwitch(t *testing.T) {
 func TestJMSHandlerFeedbackRowSurvivesNarrowLayout(t *testing.T) {
 	_, options := newWorld(t)
 	options.DefaultSchemeRoute = func(string) (app.SchemeRoute, error) {
-		return app.SchemeRoute{Handler: `D:\Program Files\Netcatty\Netcatty.exe`}, nil
+		return app.SchemeRoute{Handler: `D:\Program Files\OtherClient\OtherClient.exe`}, nil
 	}
 	options.ClaimSchemeHandler = func(string) error { return nil }
 	options.SchemeSettings = func() bool { return true }
