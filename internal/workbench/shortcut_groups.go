@@ -31,7 +31,9 @@ var shortcutGroups = [...]shortcutGroup{
 		shortcutNewTab, shortcutDuplicateTab, shortcutCloseTab, shortcutNextTab, shortcutPreviousTab, shortcutTabNumber,
 	}},
 	{func(s *State) string { return s.messages.ShortcutsGroupPanes }, []shortcutAction{
-		shortcutPaneSplitHorizontal, shortcutPaneSplitVertical, shortcutPaneNext, shortcutPanePrevious, shortcutPaneMaximize, shortcutPaneClose,
+		shortcutPaneSplitHorizontal, shortcutPaneSplitVertical, shortcutPaneNext, shortcutPanePrevious,
+		shortcutPaneResizeLeft, shortcutPaneResizeRight, shortcutPaneResizeUp, shortcutPaneResizeDown,
+		shortcutPaneMaximize, shortcutPaneClose,
 	}},
 	{func(s *State) string { return s.messages.ShortcutsGroupTerminal }, []shortcutAction{
 		shortcutLocalTerminal, shortcutDuplicateTerminal, shortcutTerminalFolder, shortcutClearScreen, shortcutWordWrap, shortcutHistory, shortcutCompletion,

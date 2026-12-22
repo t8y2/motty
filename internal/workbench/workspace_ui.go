@@ -1152,3 +1152,73 @@ func findPaneFractionBounds(layout *layoutcore.Layout, nodeID layoutcore.NodeID,
 func pointInRect(x, y float32, bounds gfx.Rect) bool {
 	return x >= bounds.X && y >= bounds.Y && x < bounds.X+bounds.Width && y < bounds.Y+bounds.Height
 }
+
+// resizeActivePane moves the nearest divider on the requested axis within
+// the visible tab. The arrow describes divider motion from either side.
+func (state *State) resizeActivePane(action shortcutAction) {
+	id := state.deck.ActiveWorkspace()
+	layout, ok := state.deck.Layout(id)
+	if !ok || state.deck.PaneMaximized(id) {
+		return
+	}
+	axis := layoutcore.Horizontal
+	if action == shortcutPaneResizeUp || action == shortcutPaneResizeDown {
+		axis = layoutcore.Vertical
+	}
+	step := float32(0.05)
+	if action == shortcutPaneResizeLeft || action == shortcutPaneResizeUp {
+		step = -step
+	}
+	pane := state.deck.ActivePane(id)
+	root := state.workspaceViewRoot(id, layout, pane)
+	split := paneResizeSplit(layout, root, pane, axis)
+	if split == 0 {
+		return
+	}
+	state.refreshWorkspaceViews()
+	for _, s := range state.paneSplits {
+		if s.NodeID != split {
+			continue
+		}
+		bounds := pixelBounds(state.workspacePixelBounds(state.viewport), s.Bounds)
+		room := bounds.Width - 1
+		if axis == layoutcore.Vertical {
+			room = bounds.Height - 1
+		}
+		if room <= 0 {
+			return
+		}
+		node, _ := layout.Node(split)
+		first, second := paneSplitterLimits(bounds, axis, minimumPaneExtent(layout, node.First, axis), minimumPaneExtent(layout, node.Second, axis), s.Ratio)
+		ratio := max(first/room, min(s.Ratio+step, 1-second/room))
+		if (ratio-s.Ratio)*step <= 0 {
+			return
+		}
+		state.applyPaneSplitRatio(split, ratio)
+		state.paneRatioUnsaved, state.paneRatioChangedAt = true, state.now()
+		return
+	}
+}
+
+func paneResizeSplit(layout *layoutcore.Layout, root layoutcore.NodeID, pane layoutcore.PaneID, axis layoutcore.Axis) layoutcore.NodeID {
+	var find func(layoutcore.NodeID) bool
+	var split layoutcore.NodeID
+	find = func(id layoutcore.NodeID) bool {
+		node, ok := layout.Node(id)
+		if !ok {
+			return false
+		}
+		if node.Kind == layoutcore.KindLeaf {
+			return layoutcore.PaneID(node.Session) == pane
+		}
+		if !find(node.First) && !find(node.Second) {
+			return false
+		}
+		if split == 0 && node.Axis == axis {
+			split = id
+		}
+		return true
+	}
+	find(root)
+	return split
+}
