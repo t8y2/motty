@@ -103,6 +103,30 @@ func TestRemoteFilesPanelRespectsCustomizedColumns(t *testing.T) {
 	}
 }
 
+func TestRemoteFilesPanelPreservesLegacyColumnLayouts(t *testing.T) {
+	for _, tc := range []struct {
+		name, layout string
+		autoDetails  bool
+	}{
+		{"default", "name:1,size:1,modified:1,owner:0,group:0,permissions:0", true},
+		{"hidden size", "name:1,size:0,modified:1,owner:0,group:0,permissions:0", false},
+		{"reordered", "name,modified,size", false},
+		{"name only", "name", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := &State{}
+			state.restoreSFTPSettings(savedState{SFTPColumns: tc.layout})
+			prefs, _ := state.sftpPanelColumnPreferences(490, 0, false)
+			if prefs.detailsEnabled() != tc.autoDetails {
+				t.Fatalf("remote columns = %s, want automatic details %t", prefs, tc.autoDetails)
+			}
+			if !tc.autoDetails && prefs != state.sftpColumns {
+				t.Fatalf("remote columns = %s, want saved layout %s", prefs, state.sftpColumns)
+			}
+		})
+	}
+}
+
 func TestSFTPCreateDirectoryRevealsNewFolder(t *testing.T) {
 	t.Run("remote", func(t *testing.T) {
 		state, session, _, _ := openTestSFTP(t)

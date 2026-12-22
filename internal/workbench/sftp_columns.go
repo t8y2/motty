@@ -279,6 +279,9 @@ func restoreSFTPColumnPreferences(value string) sftpColumnPreferences {
 		result.entries[count] = sftpColumnEntry{Key: key}
 		count++
 	}
+	// Legacy saves include the default layout. Only a different layout is
+	// evidence that the user customized the columns.
+	result.customized = customized || result.entries != defaultSFTPColumnPreferences().entries
 	return result
 }
 
