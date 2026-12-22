@@ -219,7 +219,7 @@ type Host struct {
 	// ColorDepth, PreferredEncoding and Effects are a remote desktop host's
 	// quality and bandwidth choices; the zero values are what a host has always
 	// had. ColorDepth is the bits per pixel to ask for (VNC 32, 16 or 8; RDP 32,
-	// 24 or 16), PreferredEncoding the VNC encoding listed first, and Effects
+	// 24 or 16), PreferredEncoding the RDP or VNC encoding choice, and Effects
 	// the visual effects an RDP server may render; nil is desktop.DefaultEffects.
 	// Effects is never modified in place, so hosts may share it.
 	ColorDepth        int
@@ -501,6 +501,15 @@ type Session struct {
 	muxName   string
 	muxKind   muxsession.Kind
 	muxSource uint32
+	// muxRestoring marks a multiplexer tab the restore is attaching again,
+	// while it waits for its source tab and looks for its session: it does so
+	// as an automatic reconnect does, whatever that setting says, and with
+	// nothing to borrow it stops rather than log in on its own. Connect clears
+	// it, and so does the dial it leads to, which marks muxRestoreAttach
+	// instead: that dial only borrows, and a refused borrow or shell ends the
+	// tab rather than dial separately.
+	muxRestoring     bool
+	muxRestoreAttach bool
 	// muxHost names the host as muxSharedKeyOf named it for the source tab when
 	// the tab opened: the tab itself may not carry the route it was reached by.
 	muxHost muxHostKey

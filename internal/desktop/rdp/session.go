@@ -42,6 +42,12 @@ var ErrTLSFailed = rdpcore.ErrTLSFailed
 // offer to allow it (Options.AllowStandardSecurity).
 var ErrStandardSecurityOnly = rdpcore.ErrStandardSecurityOnly
 
+// ErrSessionEnded is why a session ended when the server ended it on purpose
+// (logoff, another connection taking the session, shutdown), as opposed to
+// the network failing. Background reconnect must not redial such a session:
+// it would take the session back from whoever the server gave it to.
+var ErrSessionEnded = rdpcore.ErrSessionEnded
+
 // Defaults of the picture a session asks for when the caller gives no size:
 // the client chooses the size when it connects. The workbench gives the size of
 // its pane and follows it through Resize; this is only for a caller that does
@@ -149,7 +155,9 @@ func applySecurity(config *rdpcore.Options, opts desktop.Options) {
 // applyQuality sets the picture quality a host asked for: the session's color
 // depth and the visual effects the server may render.
 func applyQuality(config *rdpcore.Options, opts desktop.Options) {
-	config.GFX = true
+	// ClearCodec may still carry lossy NSCodec rectangles when AVC is off.
+	// Bitmap updates keep the requested 32-bit depth without offering either.
+	config.GFX = opts.Encoding != desktop.EncodingBitmap
 	switch opts.ColorDepth {
 	case 16, 24:
 		config.Depth = uint16(opts.ColorDepth)
@@ -235,7 +243,7 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	// H.264 is offered only where this machine has a decoder for it. Without
 	// one the capability is not advertised, and the server paints with
 	// RemoteFX or ClearCodec instead of sending pictures the client cannot show.
-	if !opts.NoH264 {
+	if config.GFX && !opts.NoH264 {
 		if gpuH264Supported() {
 			config.H264TextureDecoderFactory = newH264TextureDecoder
 			config.H264DecoderFactory = newH264Decoder

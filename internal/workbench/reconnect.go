@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/desktop/rdp"
 	"motty/internal/sshconn"
 )
 
@@ -58,7 +59,11 @@ func reconnectTerminalError(err error) bool {
 	return errors.Is(err, sshconn.ErrCanceled) ||
 		errors.Is(err, sshconn.ErrAuthFailed) ||
 		errors.Is(err, sshconn.ErrHostKeyChanged) ||
-		errors.Is(err, sshconn.ErrHostKeyRejected)
+		errors.Is(err, sshconn.ErrHostKeyRejected) ||
+		// A server that ended the session on purpose handed it to someone
+		// else (or ended it): redialing would take it back or fight the
+		// server's decision.
+		errors.Is(err, rdp.ErrSessionEnded)
 }
 
 // Count brief connections as part of the same retry sequence. Otherwise a
@@ -277,6 +282,10 @@ func (state *State) setReconnectPolicy(policy reconnectPolicy) bool {
 }
 
 func (state *State) applySessionReconnectPolicy(session *Session, policy reconnectPolicy) {
+	if session.muxRestoring {
+		// Startup restore uses the same timer, but is governed by its own setting.
+		return
+	}
 	if policy == reconnectOff {
 		state.cancelReconnect(session)
 		return

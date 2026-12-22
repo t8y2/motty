@@ -369,6 +369,7 @@ func (s *State) addNote(n *notesUI) {
 		n.view.mode = noteSource
 		n.setPreviewScroll(0)
 		n.view.clearPreviewSelection()
+		s.resetNoteTreeSelection(n, entry.ID)
 		s.syncNoteSidebarContent(n)
 	}
 	n.view.focus = hitNoteTitle
@@ -473,6 +474,13 @@ func (s *State) restoreMainNotes(list []savedNote, folders []savedNoteFolder) {
 	}
 }
 func (s *State) selectNoteWithoutSave(id string) {
+	s.storeNoteSelection(id)
+	s.resetNoteTreeSelection(&s.notes, id)
+}
+
+// storeNoteSelection makes id the library's edited note without changing the
+// tree's multiple selection; the tree paths use it after updating their choice.
+func (s *State) storeNoteSelection(id string) {
 	if s.notes.noteDraft != nil {
 		s.notes.captureNoteSelection()
 		if s.notes.selected != id && s.notes.owner == &s.notes {
@@ -498,7 +506,6 @@ func (s *State) selectNoteWithoutSave(id string) {
 	n.selected = id
 	n.noteDraft = s.noteBuffer(id)
 	n.selection = noteEditorSelection{}
-
 }
 func (s *State) autosaveNotes(c *gfx.Canvas) {
 	s.autosaveNoteSidebars(c)
@@ -597,7 +604,7 @@ func (s *State) clickNotes(id gfx.ID) bool {
 	case hitNoteAdd:
 		s.addNote(n)
 	case hitNoteDelete:
-		if n.selected != "" {
+		if s.noteSelectedCount(n) > 0 {
 			n.confirm = "note"
 		}
 	case hitNotePin:
@@ -658,19 +665,30 @@ func (s *State) deleteNoteSelection(n *notesUI, all bool) {
 		n.noteDraft = &noteDraft{}
 		n.clearNoteImages()
 		n.view.clearPreviewSelection()
+		s.resetNoteTreeSelection(n, "")
 		if s.notes.selected != "" && s.noteIndex(s.notes.selected) < 0 {
 			s.selectNoteWithoutSave("")
 		}
 	}
 	if n.confirm == "note" {
-		id := n.selected
-		s.noteHideMembers(map[string]bool{id: true})
-		s.notes.list = slices.DeleteFunc(s.notes.list, func(v savedNote) bool { return v.ID == id })
-		if s.notes.selected == id || n == &s.notes {
-			s.selectNoteWithoutSave("")
+		ids := s.noteSelectedIDs(n)
+		doomed := map[string]bool{}
+		for _, id := range ids {
+			doomed[id] = true
 		}
-		if n != &s.notes && n.selected == id {
-			clearSelection()
+		s.noteHideMembers(doomed)
+		s.notes.list = slices.DeleteFunc(s.notes.list, func(v savedNote) bool { return doomed[v.ID] })
+		if n == &s.notes {
+			s.selectNoteWithoutSave("")
+		} else {
+			if doomed[s.notes.selected] {
+				s.selectNoteWithoutSave("")
+			}
+			if n.selected != "" && s.noteIndex(n.selected) < 0 {
+				clearSelection()
+			} else {
+				s.resetNoteTreeSelection(n, n.selected)
+			}
 		}
 	} else {
 		folder := n.folder
@@ -717,6 +735,11 @@ func (s *State) deleteNoteSelection(n *notesUI, all bool) {
 		n.folder = parent
 		if n != &s.notes && s.notes.folder == folder {
 			s.notes.folder = parent
+		}
+		if n == &s.notes {
+			s.resetNoteTreeSelection(n, s.notes.selected)
+		} else if n.selected != "" && s.noteIndex(n.selected) >= 0 {
+			s.resetNoteTreeSelection(n, n.selected)
 		}
 	}
 	if i := s.noteIndex(n.selected); i >= 0 {

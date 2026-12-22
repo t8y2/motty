@@ -518,6 +518,9 @@ func (state *State) openSettings() {
 	// the page (scroll offsets, drawer, and visit state). Only opening settings
 	// anew starts back at the top.
 	reopen := !state.settingsTab
+	if reopen || state.settingsCategory == settingsGeneral {
+		state.jmsHandlerQueried = false
+	}
 	state.settingsTab = true
 	state.setActiveSection(sectionSettings)
 	state.settings.pageMotion, state.settings.navMotion = gfx.Motion{}, gfx.Motion{}
@@ -797,6 +800,9 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		changed = true
 	case hitSettingsJMSHandlerToggle:
 		changed = state.toggleJMSHandler()
+	case hitSettingsJMSHandlerOpenSettings:
+		state.openJMSHandlerSystemSettings()
+		return true
 	case hitSettingsVerticalTabsAutoHide:
 		changed = state.setVerticalTabsAutoHide(!state.verticalTabs.autoHide)
 	case hitSettingsVerticalTabsGrouping:
@@ -885,12 +891,18 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	case hitSettingsSSHSavePasswordByDefault:
 		state.sshSavePasswordByDefault = !state.sshSavePasswordByDefault
 		changed = true
+	case hitSettingsSSHAcceptNewHostKeys:
+		state.acceptNewHostKeys = !state.acceptNewHostKeys
+		changed = true
 	case hitSettingsStartupHosts:
 		state.clickStartupHosts(id)
 	case hitSettingsSSHSyncToggle, hitSettingsSSHSyncFile, hitSettingsSSHSyncReset, hitSettingsSSHSyncNow:
 		state.clickSSHSync(id)
 	case hitSessionLogsSettingsToggle:
 		changed = state.toggleSessionLogs()
+	case hitVaultSSHAgentToggle:
+		state.toggleVaultSSHAgent()
+		return true
 	case hitSessionLogsSettingsClear:
 		state.askClearSessionLogs(false)
 	case hitSessionLogsSettingsClearAll:

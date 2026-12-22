@@ -664,7 +664,7 @@ func PullCommand(runtime Runtime, reference string) (string, bool) {
 // the shell to expand; path is otherwise quoted, and a path that could end the
 // line early is refused.
 func SaveCommand(runtime Runtime, reference, path string) (string, bool) {
-	if !ValidReference(reference) || !ValidSavePath(path) {
+	if runtime == RuntimeCRIO || !ValidReference(reference) || !ValidSavePath(path) {
 		return "", false
 	}
 	target := quoteContainerArgument(path)

@@ -612,6 +612,26 @@ func TestReachableDefaultDisplayWinsOverBuiltin(t *testing.T) {
 	}
 }
 
+func TestExternalOnlyRejectsOwnedTCPDisplay(t *testing.T) {
+	hub := NewHub()
+	hub.SetBuiltin(&fakeBuiltin{
+		display: Display{Number: 0},
+		owns: func(display Display) bool {
+			return display.Network == "tcp" && display.Address == "127.0.0.1:6000"
+		},
+	})
+	for _, env := range []Environ{
+		{Display: ":0", GOOS: "windows", Server: ServerExternal},
+		{Display: "127.0.0.1:0", GOOS: "windows", Server: ServerExternal, ExplicitDisplay: true},
+	} {
+		grant, err := hub.Register(env)
+		var conflict *BuiltinDisplayError
+		if grant != nil || !errors.As(err, &conflict) || conflict.Address != "127.0.0.1:6000" {
+			t.Fatalf("display %q: grant issued=%t, err=%v", env.Display, grant != nil, err)
+		}
+	}
+}
+
 func TestOwnedTCPDisplayKeepsTheInProcessPath(t *testing.T) {
 	p := sshPair(t)
 	hub := startHub(t, p)

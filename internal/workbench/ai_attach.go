@@ -27,8 +27,6 @@ import (
 // conversation remembers only the names.
 
 var (
-	hitAIAttach       = tree.ID(aiPanelHits, "ai-attach")
-	hitAIUpload       = tree.ID(aiPanelHits, "ai-upload")
 	hitAIAttachRemove = tree.Sub(aiPanelHits, tree.Name("ai-attach-remove"))
 )
 
@@ -544,39 +542,6 @@ func (state *State) declareAIChip(chip aiChip) {
 			HitWith(remove, label, gfx.HitOptions{Role: gfx.RoleButton, Hint: label}).Children(func() {
 			ui.Icon(lucideIcons[iconClose]).Size(11, 11).Color(pal.muted)
 		})
-	})
-}
-
-// declareAIAttachButton declares the paperclip in the message box that opens the
-// dialog for files to attach.
-func (state *State) declareAIAttachButton() {
-	pal, label := state.pal, state.messages.AIPanel.Attach
-	foreground := pal.muted
-	var fill gfx.Color
-	if canvas := ui.Canvas(); canvas != nil {
-		switch {
-		case canvas.Pressed() == hitAIAttach:
-			fill, foreground = pal.surfaceHot, pal.text
-		case canvas.Hovered() == hitAIAttach:
-			fill = pal.surfaceSoft
-		}
-	}
-	ui.Column().Size(aiSendSize, aiSendSize).Shrink(0).Center().Background(fill).Radius(aiSendSize/2).
-		HitWith(hitAIAttach, label, gfx.HitOptions{Role: gfx.RoleButton, Hint: label}).Children(func() {
-		ui.Icon(lucideIcons[iconPaperclip]).Size(16, 16).Color(foreground)
-	})
-}
-
-func (state *State) declareAIUploadButton() {
-	pal, label := state.pal, state.messages.AIPanel.Upload
-	foreground := pal.muted
-	var fill gfx.Color
-	if canvas := ui.Canvas(); canvas != nil && (canvas.Pressed() == hitAIUpload || canvas.Hovered() == hitAIUpload) {
-		fill, foreground = pal.surfaceSoft, pal.text
-	}
-	ui.Column().Size(aiSendSize, aiSendSize).Shrink(0).Center().Background(fill).Radius(aiSendSize/2).
-		HitWith(hitAIUpload, label, gfx.HitOptions{Role: gfx.RoleButton, Hint: label}).Children(func() {
-		ui.Icon(lucideIcons[iconUpload]).Size(16, 16).Color(foreground)
 	})
 }
 

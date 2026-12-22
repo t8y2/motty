@@ -26,6 +26,7 @@ var (
 	hitFormCancel         = tree.ID(formDialogHits, "form-cancel")
 	hitFormClose          = tree.ID(formDialogHits, "form-close")
 	hitFormCheckbox       = tree.ID(formDialogHits, "form-checkbox")
+	hitFormCheckHelp      = tree.ID(formDialogHits, "form-check-help")
 	hitFormFieldCheck     = tree.Sub(formDialogHits, tree.Name("form-field-check"))
 	hitFormChoiceList     = tree.Sub(formDialogHits, tree.Name("form-choice"))
 	hitFormChoicesDismiss = tree.ID(formDialogHits, "form-choices-dismiss")
@@ -88,7 +89,8 @@ type formDialog struct {
 	// line behind a dialog is not seen.
 	testNote string
 	// A form may ask for explicit consent after its fields. The caller owns
-	// the label, explanation and saved value; other forms have no checkbox.
+	// the label, explanation and saved value; the explanation is shown by the
+	// help icon beside the label. Other forms have no checkbox.
 	checkLabel, checkDescription string
 	checked                      bool
 	batchEdit                    bool
@@ -277,7 +279,7 @@ func (form *formDialog) bodyHeight(theme *base.Theme) float32 {
 		height += form.slotHeight(theme, index)
 	}
 	if form.checkLabel != "" {
-		height += 72
+		height += formConsentHeight
 	}
 	return height
 }
@@ -291,6 +293,9 @@ const (
 	formBodyPad     = float32(4)
 	formProblemLine = float32(18)
 	formProblemGap  = float32(12)
+	// formConsentHeight is the consent row's height: its checkbox and help
+	// icon, with the room above and below them.
+	formConsentHeight = float32(36)
 )
 
 // formProblemHeight is the room the error or test note under the form's fields
@@ -386,11 +391,16 @@ func (state *State) declareFormDialogBody() {
 			state.declareFormFields()
 		}
 		if form.checkLabel != "" {
-			ui.Column().Height(72).Gap(2).PadSides(8, 0, 4, 0).Children(func() {
-				ui.Row().Height(24).Items(ui.Center).Children(func() {
+			ui.Column().Height(formConsentHeight).PadSides(8, 0, 4, 0).Children(func() {
+				ui.Row().Height(24).Gap(8).Items(ui.Center).Children(func() {
 					ui.Checkbox(state.pageFlag(form.checked), form.checkLabel).Hit(hitFormCheckbox, form.checkLabel)
+					if form.checkDescription != "" {
+						// The hit carries the explanation as its hint; the window tooltip
+						// opens it beside the icon where it covers neither fields nor actions.
+						ui.Icon(lucideIcons[iconHelp]).Size(16, 16).Muted().Shrink(0).
+							HitWith(hitFormCheckHelp, form.checkDescription, gfx.HitOptions{SkipFocus: true, Hint: form.checkDescription})
+					}
 				})
-				ui.Paragraph(form.checkDescription, 2).FontSize(metrics.FontSizeS).LineHeight(16).Color(state.pal.muted).MarginSides(0, 0, 0, 28)
 			})
 		}
 		state.problemWrapC(form.dialogError)

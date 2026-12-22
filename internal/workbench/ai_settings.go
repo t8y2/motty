@@ -87,6 +87,7 @@ var (
 	hitAISetClearHistory   = tree.ID(aiSettingsHits, "ai-set-clear-history")
 	hitAISetMCPEnabled     = tree.ID(aiSettingsHits, "ai-set-mcp-enabled")
 	hitAISetMCPPort        = tree.ID(aiSettingsHits, "ai-set-mcp-port")
+	hitAISetMCPListenHost  = tree.ID(aiSettingsHits, "ai-set-mcp-listen-host")
 	hitAISetMCPCopyEntry   = tree.ID(aiSettingsHits, "ai-set-mcp-copy-entry")
 	hitAISetMCPCopy        = tree.ID(aiSettingsHits, "ai-set-mcp-copy")
 	hitAISetMCPCopyURL     = tree.ID(aiSettingsHits, "ai-set-mcp-copy-url")
@@ -232,27 +233,29 @@ type aiSettingsUI struct {
 	modelsExpanded bool   // show all filtered models
 	// modelsStacked says the last paint put the models' filter and sort on
 	// rows of their own, the page being too narrow for both on one.
-	modelsStacked   bool
-	modelFilter     aiModelFilter
-	modelSort       aiModelSort
-	modelSearch     text.Editor
-	modelSearchLast string
-	instructions    string
-	modelInput      text.Editor
-	stepsInput      text.Editor
-	mcpPortInput    text.Editor
-	agentCmdInput   text.Editor
+	modelsStacked      bool
+	modelFilter        aiModelFilter
+	modelSort          aiModelSort
+	modelSearch        text.Editor
+	modelSearchLast    string
+	instructions       string
+	modelInput         text.Editor
+	stepsInput         text.Editor
+	mcpPortInput       text.Editor
+	mcpListenHostInput text.Editor
+	agentCmdInput      text.Editor
 	// Field handles are bound once before the page declares them.
-	modelSearchField, modelField, stepsField, mcpPortField, agentCmdField ui.Field
+	modelSearchField, modelField, stepsField, mcpPortField, mcpListenHostField, agentCmdField ui.Field
 	// stepsEditing says the step field is being typed into; the stored setting
 	// changes when the edit is committed.
-	stepsEditing        bool
-	mcpPortEditing      bool
-	agentCmdEditing     bool
-	defaultModelChoice  string
-	defaultModelKeys    []string
-	defaultModelOptions []aiDefaultModelChoice
-	targetLimitEdit     numberStepperEdit
+	stepsEditing         bool
+	mcpPortEditing       bool
+	mcpListenHostEditing bool
+	agentCmdEditing      bool
+	defaultModelChoice   string
+	defaultModelKeys     []string
+	defaultModelOptions  []aiDefaultModelChoice
+	targetLimitEdit      numberStepperEdit
 
 	probeResults    map[string]map[string]probe.Result
 	probeCancel     context.CancelFunc
@@ -279,6 +282,7 @@ type aiSettingsUI struct {
 	mcpClient          aiMCPClient
 	mcpVia             mcpVia // which client configuration the MCP page shows
 	mcpPortError       bool   // the port last typed was refused
+	mcpListenHostError bool   // the listen address last typed was refused
 	mcpPreviewLines    []string
 	agentClient        aiMCPClient
 	agentPreviewLines  []string
@@ -335,6 +339,7 @@ func (state *State) aiSettingsVisible() bool {
 // the store makes a synchronous relay request for each SQL statement.
 func (state *State) aiSettingsOpened() {
 	state.ai.cfg.mcpPortError = false
+	state.ai.cfg.mcpListenHostError = false
 	if state.settingsCategory != settingsAssistant && state.settingsCategory != settingsMCP {
 		return
 	}
@@ -417,6 +422,13 @@ func newStepsInput(value string) text.Editor {
 func newMCPPortInput(value string) text.Editor {
 	var editor text.Editor
 	editor.Restrict(decimalDigit, 5)
+	editor.Insert(value)
+	return editor
+}
+
+func newMCPListenHostInput(value string) text.Editor {
+	var editor text.Editor
+	editor.Restrict(printableLine, 64)
 	editor.Insert(value)
 	return editor
 }
@@ -549,6 +561,36 @@ func (state *State) aiCommitMCPPort() {
 	state.aiPut("ai.mcp.fixed_port", value)
 }
 
+func (state *State) aiBeginMCPListenHostEdit() {
+	cfg := &state.ai.cfg
+	if cfg.mcpListenHostEditing {
+		return
+	}
+	cfg.mcpListenHostInput = newMCPListenHostInput(state.ai.settings.mcpListenHost)
+	cfg.mcpListenHostInput.SetSelection(text.Range{Start: 0, End: cfg.mcpListenHostInput.RuneCount()})
+	cfg.mcpListenHostEditing, cfg.mcpListenHostError = true, false
+}
+
+func (state *State) aiCommitMCPListenHost() {
+	cfg := &state.ai.cfg
+	if !cfg.mcpListenHostEditing {
+		return
+	}
+	cfg.mcpListenHostEditing = false
+	value := strings.TrimSpace(cfg.mcpListenHostInput.String())
+	cfg.mcpListenHostInput = newMCPListenHostInput("")
+	host, err := parseMCPListenHost(value)
+	if err != nil {
+		cfg.mcpListenHostError = true
+		return
+	}
+	cfg.mcpListenHostError = false
+	if host == state.ai.settings.mcpListenHost && state.ai.mcpError == "" {
+		return
+	}
+	state.aiPut("ai.mcp.listen_host", host)
+}
+
 func (state *State) aiSettingsClick(id gfx.ID) bool {
 	if !state.aiSettingsVisible() {
 		return false
@@ -556,12 +598,16 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 	cfg := &state.ai.cfg
 	if tree.Within(id.Scope(), aiSettingsHits) {
 		cfg.clearedDone, cfg.copied, cfg.tokenReset, cfg.notice = false, aiCopyIdle, false, ""
-		// A refused port is said until the next press; a press that commits
-		// another refused one says it again just below.
+		// A refused port or listen address is said until the next press; a
+		// press that commits another refused one says it again just below.
 		cfg.mcpPortError = false
+		cfg.mcpListenHostError = false
 	}
 	if cfg.dialog == aiDialogNone && cfg.mcpPortEditing && id != hitAISetMCPPort {
 		state.aiCommitMCPPort()
+	}
+	if cfg.dialog == aiDialogNone && cfg.mcpListenHostEditing && id != hitAISetMCPListenHost {
+		state.aiCommitMCPListenHost()
 	}
 	if cfg.dialog == aiDialogNone && cfg.agentCmdEditing && id != hitAISetAgentCommand {
 		state.aiCommitAgentCommand()
@@ -669,6 +715,8 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 		state.aiPut("ai.mcp.enabled", onOff(!state.ai.settings.mcpEnabled))
 	case id == hitAISetMCPPort:
 		state.aiBeginMCPPortEdit()
+	case id == hitAISetMCPListenHost:
+		state.aiBeginMCPListenHostEdit()
 	case id == hitAISetAgentCommand:
 		state.aiBeginAgentCommandEdit()
 	case id == hitAISetMCPTransferChoose:
@@ -678,11 +726,13 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 	case state.aiAgentClick(id):
 	case id == hitAISetMCPCopy || id == hitAISetMCPCopyEntry:
 		entry := id == hitAISetMCPCopyEntry
-		if !entry || cfg.mcpClient.serverPath() != "" {
+		if state.aiMCPLocalReady() && (!entry || cfg.mcpClient.serverPath() != "") {
 			state.aiCopyMCP(id, aiMCPConfig(cfg.mcpClient, state.aiMCPURL(), state.ai.mcpToken, entry))
 		}
 	case id == hitAISetMCPCopyURL:
-		state.aiCopyMCP(id, state.aiMCPURL())
+		if state.aiMCPLocalReady() {
+			state.aiCopyMCP(id, state.aiMCPURL())
+		}
 	case id == hitAISetMCPCopyToken:
 		state.aiCopyMCP(id, state.ai.mcpToken)
 	case id == hitAISetMCPReset:
@@ -876,6 +926,12 @@ func (state *State) aiSettingsPointer(event gfx.PointerEvent) (gfx.EventResult, 
 		return gfx.EventResult{Focus: hitAISetMCPPort, FocusVisible: true, Handled: true, Repaint: true}, true
 	}
 	if state.aiSettingsVisible() && state.ai.cfg.dialog == aiDialogNone &&
+		event.Kind == gfx.PointerDown && event.Target == hitAISetMCPListenHost &&
+		(event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone) {
+		state.aiBeginMCPListenHostEdit()
+		return gfx.EventResult{Focus: hitAISetMCPListenHost, FocusVisible: true, Handled: true, Repaint: true}, true
+	}
+	if state.aiSettingsVisible() && state.ai.cfg.dialog == aiDialogNone &&
 		event.Kind == gfx.PointerDown && event.Target == hitAISetAgentCommand &&
 		(event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone) {
 		state.aiBeginAgentCommandEdit()
@@ -939,6 +995,22 @@ func (state *State) aiSettingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 				return gfx.EventResult{Handled: true, Repaint: true}, true
 			case gfx.KeyEscape:
 				cfg.mcpPortEditing, cfg.mcpPortInput, cfg.mcpPortError = false, newMCPPortInput(""), false
+				return gfx.EventResult{Handled: true, Repaint: true}, true
+			}
+		}
+		if cfg.mcpListenHostEditing && event.Target != hitAISetMCPListenHost {
+			state.aiCommitMCPListenHost()
+		}
+		if cfg.mcpListenHostEditing && event.Target == hitAISetMCPListenHost {
+			if event.Key == gfx.KeyTab {
+				state.aiCommitMCPListenHost()
+			}
+			switch event.Key {
+			case gfx.KeyEnter:
+				state.aiCommitMCPListenHost()
+				return gfx.EventResult{Handled: true, Repaint: true}, true
+			case gfx.KeyEscape:
+				cfg.mcpListenHostEditing, cfg.mcpListenHostInput, cfg.mcpListenHostError = false, newMCPListenHostInput(""), false
 				return gfx.EventResult{Handled: true, Repaint: true}, true
 			}
 		}
@@ -1020,6 +1092,8 @@ func (state *State) aiSettingsEditor(hit gfx.ID) *text.Editor {
 		return &cfg.apiKey
 	case hit == hitAISetMCPPort:
 		return &cfg.mcpPortInput
+	case hit == hitAISetMCPListenHost:
+		return &cfg.mcpListenHostInput
 	case hit == hitAISetAgentCommand:
 		return &cfg.agentCmdInput
 	}
@@ -1937,7 +2011,7 @@ func (state *State) aiClearHistory() {
 
 const aiMCPClientFormat = "claude mcp add --transport http motty %s --header \"Authorization: Bearer %s\""
 
-// aiMCPURL is the address clients connect to.
+// aiMCPURL is the address local desktop clients connect to.
 func (state *State) aiMCPURL() string {
 	if state.ai.mcpAddr == "" {
 		return ""
@@ -1945,8 +2019,24 @@ func (state *State) aiMCPURL() string {
 	return "http://" + state.ai.mcpAddr + mcp.Path
 }
 
+// aiMCPRemoteURL is the non-loopback address shown separately for remote named
+// clients when listening beyond loopback.
+func (state *State) aiMCPRemoteURL() string {
+	if state.ai.mcpRemoteAddr == "" {
+		return ""
+	}
+	return "http://" + state.ai.mcpRemoteAddr + mcp.Path
+}
+
 func (state *State) aiMCPReady() bool {
-	return state.ai.settings.mcpEnabled && state.ai.mcpAddr != "" && state.ai.mcpToken != ""
+	return state.ai.settings.mcpEnabled && (state.ai.mcpAddr != "" || state.ai.mcpRemoteAddr != "") && state.ai.mcpToken != ""
+}
+
+// aiMCPLocalReady reports whether a loopback endpoint is available for local
+// desktop master-token clients. Explicit non-loopback single-NIC binds run
+// without a loopback endpoint and cannot accept the master token.
+func (state *State) aiMCPLocalReady() bool {
+	return state.aiMCPReady() && state.ai.mcpAddr != ""
 }
 
 func (state *State) aiCopyMCP(target gfx.ID, value string) {

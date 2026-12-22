@@ -27,7 +27,7 @@ var (
 	generalDefaults = settingsDefaults{
 		fields: []string{
 			"language", "terminal_only", "hidden_nav", "nav_order", "sftp_rename_on_click",
-			"background_output_alerts", "d3d11_low_memory_uploads", "tray_icon_off", "jms_handler_previous", "close_action", "keep_windows_on_exit", "relaunch_action",
+			"background_output_alerts", "d3d11_low_memory_uploads", "tray_icon_off", "jms_handler_previous", "jms_handler_pending", "jms_handler_pending_handler", "close_action", "keep_windows_on_exit", "relaunch_action",
 			"workspace_max_panes", "hide_app_navigation", "rdp_floating_hosts", "module_windows", "toast_position",
 		},
 		extra: func(saved, pristine *savedState) {
@@ -86,7 +86,7 @@ var (
 		"connection_timeout_seconds", "default_ssh_port", "default_ssh_username", "default_ssh_prompt_username", "connection_keepalive_seconds", "connection_keepalive_off",
 		"default_ssh_forward_x11", "default_ssh_agent_forward", "default_ssh_share_tabs", "default_ssh_no_history", "default_ssh_auto_record",
 		"default_ssh_idle_seconds",
-		"ssh_save_password_by_default",
+		"ssh_save_password_by_default", "ssh_accept_new_host_keys",
 		"connection_reconnect", "close_on_end", "restore_connect", "share_connections", "startup_local", "startup_shell",
 		"startup_hosts", "startup_disabled", "startup_reuse", "ssh_agent", "ssh_agent_path", "network_proxy",
 		"ssh_browser", "connection_debug_log", "monitor_panel_auto_open",
@@ -205,6 +205,9 @@ func (state *State) restoreSettingsDefaults(category settingsCategory, tab setti
 	}
 	switch category {
 	case settingsGeneral:
+		state.jmsHandlerFeedback = jmsHandlerFeedback{}
+		state.jmsHandlerPendingPrevious = ""
+		state.jmsHandlerQueried = false
 		if state.options.SetTrayIcon != nil {
 			state.options.SetTrayIcon(!state.trayIconOff)
 		}

@@ -522,6 +522,8 @@ type Messages struct {
 	SettingsPromptSSHUsername                string
 	SettingsPromptSSHUsernameDescription     string
 	SettingsSSHSavePasswordByDefault         string
+	SettingsSSHAcceptNewHostKeys             string
+	SettingsSSHAcceptNewHostKeysDescription  string
 	SettingsSSHNewHostDefaults               string
 	SettingsSSHNewHostDefaultsDescription    string
 	SettingsConnectionTimeoutDescription     string
@@ -626,6 +628,13 @@ type Messages struct {
 	SettingsSSHAgentPathLabel                string
 	SettingsSSHAgentPathPlaceholder          string
 	SettingsSSHAgentPathRequired             string
+	VaultSSHAgentToggle                      string
+	VaultSSHAgentDescription                 string
+	VaultSSHAgentActiveFmt                   string
+	VaultSSHAgentStartFailedFmt              string
+	VaultSSHAgentConfirmTitle                string
+	VaultSSHAgentConfirmFmt                  string
+	VaultSSHAgentAllow                       string
 	SettingsRestoreDescription               string
 	SettingsRestoreOff                       string
 	SettingsRestoreActive                    string
@@ -812,6 +821,9 @@ type Messages struct {
 	// would run on this computer, so it waits for the user to confirm it.
 	SSHConfigProxyCommandFmt        string
 	SSHConfigWarningProxyCommandFmt string
+	// SSHConfigWarningHostKeyCheckingFmt notes the hosts whose StrictHostKeyChecking
+	// a one-time import does not keep: only synced hosts follow it.
+	SSHConfigWarningHostKeyCheckingFmt string
 
 	// New Host dialog.
 	DialogTitle             string
@@ -1055,11 +1067,17 @@ type Messages struct {
 	CloseRunningAsk               string // the "don't ask again" box
 	MenuReconnect                 string
 	MenuDisconnect                string
+	MenuReconnectAll              string
+	MenuDisconnectAll             string
 	ReconnectTitleFmt             string
 	ReconnectDescription          string
+	ReconnectAllTitle             string
+	ReconnectAllDescription       string
 	ReconnectConfirm              string
 	DisconnectTitleFmt            string
 	DisconnectDescription         string
+	DisconnectAllTitle            string
+	DisconnectAllDescription      string
 	RDPDisconnectDescription      string
 	RDPWindowSessionFmt           string
 	DisconnectConfirm             string
@@ -1158,6 +1176,12 @@ type Messages struct {
 	ConnChangedTrustedFmt   string
 	ConnChangedPresented    string
 	ConnChangedHintFmt      string
+
+	ConnAlgorithmFailedFmt   string
+	ConnAlgorithmHintFmt     string // Advanced options and SSH algorithms labels.
+	ConnJumpAlgorithmHintFmt string // Failing jump endpoint, then the two labels.
+	ConnAlgorithmCompression string
+
 	// ConnProbeRefused explains a close that the client's own optional probes
 	// caused: the server permits only an interactive session, so the host was
 	// kept to one and the retry can connect.
@@ -1556,6 +1580,19 @@ type Messages struct {
 	SFTPUploadDirectory string
 	// SFTPUploadDirectoryInBrowser and SFTPDownloadDirectoryInBrowser say why
 	// a browser cannot move a folder through the system's file dialogs.
+	SFTPUploadOptions              string
+	SFTPUploadFile                 string
+	SFTPCompressedDownload         string
+	SFTPDownloading                string
+	SFTPArchivePackingUnavailable  string
+	SFTPArchiveMismatch            string
+	SFTPCompressedUpload           string
+	SFTPCompressedFile             string
+	SFTPCompressedFolder           string
+	SFTPPacking                    string
+	SFTPUploading                  string
+	SFTPExtracting                 string
+	SFTPArchiveUnavailable         string
 	SFTPUploadDirectoryInBrowser   string
 	SFTPDownloadDirectoryInBrowser string
 	SFTPNewFile                    string
@@ -1641,6 +1678,7 @@ type Messages struct {
 	SFTPErrDirectoryRequired    string
 	SFTPErrDirectoryExists      string
 	SFTPErrDownloadDirectory    string
+	SFTPErrDownloadSymlink      string
 	SFTPErrPermissionDenied     string
 	SFTPErrInteractiveOnly      string
 	SFTPErrReadOnlyLocation     string
@@ -1804,6 +1842,7 @@ type Messages struct {
 	ConnClose                  string
 	ConnRetry                  string
 	ConnLegacyTLS              string
+	ConnCompatibleAlgorithms   string
 	ConnStandardSecurity       string
 	ConnStandardSecurityOnly   string
 	ConnCancelReconnect        string
@@ -1815,6 +1854,7 @@ type Messages struct {
 	ConnExportedFmt            string
 	ConnExportFailedFmt        string
 	ConnChangedShort           string
+	ConnSessionEnded           string
 }
 
 // English catalog.

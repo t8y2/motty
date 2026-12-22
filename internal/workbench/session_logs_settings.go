@@ -13,6 +13,7 @@ import (
 // here keeps the feature in its own files.
 var (
 	hitSessionLogsSettingsToggle   = tree.ID(settingsHits, "settings-session-logs-toggle")
+	hitVaultSSHAgentToggle         = tree.ID(settingsHits, "settings-vault-ssh-agent-toggle")
 	hitSessionLogsSettingsClear    = tree.ID(settingsHits, "settings-session-logs-clear")
 	hitSessionLogsSettingsClearAll = tree.ID(settingsHits, "settings-session-logs-clear-all")
 )

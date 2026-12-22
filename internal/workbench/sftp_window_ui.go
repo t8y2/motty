@@ -482,10 +482,8 @@ func (w *sftpWindow) paintPaneDetails(canvas *gfx.Canvas, s *sftpWindowScratch, 
 	local := tab.isLocal()
 	folder := tab.folder()
 	theme, m := w.owner.Theme(), w.owner.messages
-	if !local {
-		tab.view.places.anchors[1] = s.address.Rect()
-	} else {
-		tab.view.places.anchors[0] = s.address.Rect()
+	if w.ui.placesAnchor[side].Valid() {
+		tab.view.places.triggers[side] = w.ui.placesAnchor[side].Rect()
 	}
 	if addr := s.address.Rect(); addr.Width > 0 {
 		s.addressWidth = addr.Width
@@ -993,7 +991,9 @@ func (w *sftpWindow) windowMenuRows() menuRows {
 				if action == hitSFTPExecute && !local {
 					item.Disabled = item.Disabled || !w.owner.canExecuteRemoteSFTP(&tab.session, tab.view)
 				}
-				if action == hitSFTPSend || action == hitSFTPDownloadHere {
+				other := w.visibleTabOn(1 - side)
+				if action == hitSFTPSend || action == hitSFTPCompressedSend || action == hitSFTPDownloadHere ||
+					(action == hitSFTPCompressedDownload && other.ready() && other.isLocal()) {
 					item.Disabled = item.Disabled || !w.canTransferFrom(w.activeSide)
 				}
 			}
@@ -1007,7 +1007,7 @@ func (w *sftpWindow) declarePlacesMenu() {
 	if tab == nil || side < 0 || !w.ui.placesAnchor[side].Valid() {
 		return
 	}
-	most := min(sftpPlacesMenuWidth, w.ui.panes[side].bounds.Width)
+	most := placesMenuWidth(w.ui.panes[side].bounds.Width, tab.view.places.triggers[side].Right())
 	w.placeBrowserForTab(tab).declareDirectoryPlaces(w.ui.placesAnchor[side], ui.End, most)
 }
 

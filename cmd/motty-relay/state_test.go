@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -170,6 +171,7 @@ func TestStateEndpointsRequireTheToken(t *testing.T) {
 	for _, target := range []struct{ method, path string }{
 		{http.MethodGet, "/state"},
 		{http.MethodPost, "/state/merge"},
+		{http.MethodPost, "/state/restore"},
 		{http.MethodPost, "/state/observe"},
 		{http.MethodPost, "/state/prune"},
 		{http.MethodPost, "/state/stamp"},
@@ -178,5 +180,57 @@ func TestStateEndpointsRequireTheToken(t *testing.T) {
 		if response.Code != http.StatusForbidden {
 			t.Fatalf("%s %s without token = %d, want 403", target.method, target.path, response.Code)
 		}
+	}
+}
+
+func TestRelayRestoreKeepsPreviousDatabasesAndStopsOnSnapshotError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.db")
+	store, err := configstore.Open(path, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	mux := http.NewServeMux()
+	registerState(mux, store, "token")
+	entry := func(value string) configstore.Entry {
+		return configstore.Entry{Kind: "host", ID: "one", Payload: []byte(value)}
+	}
+	if _, err := store.Commit(configstore.Change{Put: []configstore.Entry{entry("1")}, Local: map[string][]byte{"opaque": []byte("kept")}}); err != nil {
+		t.Fatal(err)
+	}
+	restore := func(value string, want int) {
+		t.Helper()
+		response := stateRequest(t, mux, http.MethodPost, "/state/restore?token=token", configstore.ChangeDocument{Put: []configstore.Entry{entry(value)}})
+		if response.Code != want {
+			t.Fatalf("restore HTTP %d: %s", response.Code, response.Body.String())
+		}
+	}
+	check := func(file, want string) {
+		t.Helper()
+		entries, local, err := configstore.ReadOnly(file, 1)
+		if err != nil || len(entries) != 1 || string(entries[0].Payload) != want || string(local["opaque"]) != "kept" {
+			t.Fatalf("reopening %s: got %v, %v, %v", file, entries, local, err)
+		}
+	}
+	copyPath := path + ".before-restore"
+	restore("2", http.StatusOK)
+	check(copyPath, "1")
+	restore("3", http.StatusOK)
+	check(copyPath, "2")
+	older, err := filepath.Glob(copyPath + ".*")
+	if err != nil || len(older) != 1 {
+		t.Fatalf("earlier recovery copy: %v, %v", older, err)
+	}
+	check(older[0], "1")
+	if err := os.Remove(copyPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(copyPath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	restore("4", http.StatusInternalServerError)
+	entries, _, err := store.Load()
+	if err != nil || len(entries) != 1 || string(entries[0].Payload) != "3" {
+		t.Fatalf("snapshot failure changed live records: %v, %v", entries, err)
 	}
 }

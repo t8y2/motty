@@ -12,7 +12,7 @@ import { site } from '@/lib/seo';
  */
 export type Platform = 'macos' | 'windows' | 'linux';
 
-export type FileKind = 'dmg' | 'zip' | 'exe' | 'deb' | 'rpm' | 'targz';
+export type FileKind = 'dmg' | 'zip' | 'exe' | 'deb' | 'rpm' | 'targz' | 'appimage';
 
 export type DownloadFile = {
   /** `releases/latest/<key>` under the mirror host. */
@@ -47,6 +47,7 @@ const kinds: Record<FileKind, { ext: string; en: string; zh: string }> = {
   deb: { ext: '.deb', en: 'Debian package', zh: 'Debian 包' },
   rpm: { ext: '.rpm', en: 'RPM package', zh: 'RPM 包' },
   targz: { ext: '.tar.gz', en: 'Tarball', zh: '压缩包' },
+  appimage: { ext: '.AppImage', en: 'AppImage', zh: 'AppImage' },
 };
 
 const portable = { en: 'Portable zip', zh: '便携版 Zip' };
@@ -74,6 +75,8 @@ const catalog: {
   { key: 'motty-aarch64.rpm', platform: 'linux', kind: 'rpm', arch: 'arm64' },
   { key: 'motty-linux-amd64.tar.gz', platform: 'linux', kind: 'targz', arch: 'amd64' },
   { key: 'motty-linux-arm64.tar.gz', platform: 'linux', kind: 'targz', arch: 'arm64' },
+  { key: 'motty-linux-amd64.AppImage', platform: 'linux', kind: 'appimage', arch: 'amd64' },
+  { key: 'motty-linux-arm64.AppImage', platform: 'linux', kind: 'appimage', arch: 'arm64' },
 ];
 
 const archLabel = (platform: Platform, arch: 'arm64' | 'amd64'): string => {

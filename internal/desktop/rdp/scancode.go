@@ -83,8 +83,15 @@ var runeCodes = func() map[rune]scancode {
 	return table
 }()
 
-// usCharacterKey reports whether scan is a character key of a US keyboard.
-func usCharacterKey(scan uint16) bool {
+// characterKey reports whether scan is a key that types a character: the main
+// block of a US keyboard or the ISO key beside Left Shift (0x56). The keypad is
+// left to the character, as its place types a digit only while the remote's Num
+// Lock is on, which a toggle made in the session does not reach (Viva reports no
+// Num Lock key). Its / shares 0x35 with the main /, since Scan has no extended bit.
+func characterKey(scan uint16) bool {
+	if scan == 0x56 {
+		return true
+	}
 	for _, row := range usRows {
 		if scan >= row.first && int(scan-row.first) < len(row.plain) {
 			return true
@@ -109,11 +116,12 @@ type keyRoute struct {
 	shift   bool
 }
 
-// routeKey is what the remote is sent for a key. A character with a key on a US
-// keyboard goes as that key's scancode: the remote applies the modifiers it
-// holds itself, so the Shift a US keyboard needs for the character is added
-// when it is not down. Any other character goes as the scancode of the key that
-// made it when the system says which (Scan), and otherwise as a Unicode event, which is
+// routeKey is what the remote is sent for a key. A key whose place the system
+// names (Scan) goes as that scancode, as mstsc sends it: the remote layout
+// decides the character and applies the modifiers it holds. Otherwise a
+// character with a key on a US keyboard goes as that key's scancode, with the
+// Shift a US keyboard needs for the character added when it is not down, and
+// any other character as a Unicode event, which is
 // the character itself: the remote types it as it is, with none of the
 // modifiers it holds applied, Shift and Caps Lock included. So the event
 // carries the character the key types here (Typed, where the layout and the
@@ -129,14 +137,14 @@ func routeKey(event desktop.KeyEvent, shiftHeld bool) keyRoute {
 		}
 		return keyRoute{unicode: true, char: character}
 	}
+	if characterKey(event.Scan) {
+		// The place, not the character the local layout names: a Thai layout
+		// puts "/" on the 2 key, which as the US "/" key would type "ฝ" on a Thai
+		// remote and "/" on an English one instead of "/" and "2".
+		return keyRoute{code: event.Scan}
+	}
 	if code, ok := runeCode(event.Rune); ok {
 		return keyRoute{code: code.code, shift: code.shift && !shiftHeld}
-	}
-	if usCharacterKey(event.Scan) {
-		// The local layout names the key by a character a US keyboard lacks (the
-		// 1 key of a Thai layout is "ๅ"): send its place, as mstsc does, so the
-		// remote layout types what that key types there.
-		return keyRoute{code: event.Scan}
 	}
 	if event.Typed != 0 {
 		event.Rune = event.Typed

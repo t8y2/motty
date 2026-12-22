@@ -80,7 +80,12 @@ func (state *State) desktopTextForOffer() (text string, held bool) {
 
 // Two visible windows must never both share the clipboard.
 func (state *State) desktopHasInput(view *desktopView) bool {
-	if state.windowInactive || !state.desktopHoldsTheKeyboard() {
+	return !state.windowInactive && state.selectedDesktop(view)
+}
+
+// selectedDesktop keeps all keyboard ownership checks except window activation.
+func (state *State) selectedDesktop(view *desktopView) bool {
+	if !state.desktopHoldsTheKeyboard() {
 		return false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
@@ -144,6 +149,7 @@ func (state *State) syncDesktopSharing(view *desktopView) {
 			view.inactiveClipboardKnown = true
 		}
 	}
+	state.syncFileReceiveFocus(view, active)
 	view.shareKnown = true
 	view.shareActive = active
 	state.cancelDesktopPaste(view)
@@ -184,7 +190,9 @@ func (state *State) syncDesktopSharing(view *desktopView) {
 		view.inactiveClipboardKnown = false
 	}
 	if !active {
-		state.dropPendingRemoteFiles(view)
+		if !view.files.receive.away {
+			state.dropPendingRemoteFiles(view)
+		}
 	} else if !held || localPending {
 		state.clipboardDirty.Store(true)
 	}

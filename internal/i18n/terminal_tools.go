@@ -540,6 +540,14 @@ type ToolsMessages struct {
 	UnitermVaultReadFailed   string
 	UnitermVaultUnlockFailed string
 
+	WindTermVaultTitle        string
+	WindTermVaultDescription  string
+	WindTermVaultSkip         string
+	WindTermVaultPassword     string
+	WindTermVaultUnlock       string
+	WindTermVaultReadFailed   string
+	WindTermVaultUnlockFailed string
+
 	// Broadcast input.
 	BroadcastStart            string
 	BroadcastStop             string
@@ -851,6 +859,11 @@ type ToolsMessages struct {
 	GeneralJMSHandlerNone           string
 	GeneralJMSHandlerUnknown        string
 	GeneralJMSHandlerErrorFmt       string // error
+	GeneralJMSHandlerSystemTitle    string
+	GeneralJMSHandlerOpenSettings   string
+	GeneralJMSHandlerBlockedByFmt   string // current handler
+	GeneralJMSHandlerBlocked        string
+	GeneralJMSHandlerReleaseBlocked string
 	LaunchConnect                   string
 	LaunchXshellFailedFmt           string // base name, error
 	LaunchXshellEmptyFmt            string // base name
@@ -901,6 +914,7 @@ type ToolsMessages struct {
 	UpdateWhyTranslocated           string
 	UpdateWhySystemInstall          string
 	UpdateWhyNoPolkit               string
+	UpdateWhyAppImage               string
 	UpdateWhyNoPackage              string
 	UpdateWhyPackageUnknown         string
 	UpdateWhyUnsigned               string
@@ -1055,6 +1069,7 @@ type ToolsMessages struct {
 	S3ErrFields                     string
 	GistDialogTitle                 string
 	GistDialogDescription           string
+	GistWebDialogDescription        string
 	GistToken                       string
 	GistID                          string
 	GistFile                        string
@@ -1156,6 +1171,7 @@ type ToolsMessages struct {
 	RemoteEmptyNetworks             string
 	RemoteConfirmRemoveImageTitle   string
 	RemoteConfirmRemoveImageFmt     string
+	RemoteConfirmRemoveImageCRIOFmt string
 	RemoteConfirmRemoveVolumeTitle  string
 	RemoteConfirmRemoveVolumeFmt    string
 	RemoteConfirmRemoveNetworkTitle string
@@ -1341,6 +1357,7 @@ type ToolsMessages struct {
 	RemoteEmptyContainers             string
 	RemoteErrUnsupportedFmt           string
 	RemoteErrNoDocker                 string
+	RemoteErrEngineUnsupported        string
 	RemoteErrCommandRefused           string
 	RemoteErrMalformed                string
 	RemoteErrFailedFmt                string
@@ -1507,6 +1524,7 @@ type ToolsMessages struct {
 	X11Forward                        string
 	X11UnavailableFmt                 string
 	X11NoServerFmt                    string
+	X11BuiltinDisplayFmt              string
 	X11UnreachableFmt                 string
 	X11Refused                        string
 	X11HintMac                        string

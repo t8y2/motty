@@ -839,7 +839,7 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		editor.legacyTLS = !editor.legacyTLS
 	case id == hitDialogRawNTLM:
 		editor.rawNTLM = !editor.rawNTLM
-	case id == hitDialogH264:
+	case id == hitDialogH264 && editor.rdpGraphicsEnabled():
 		editor.noH264 = !editor.noH264
 	case state.clickDesktopQuality(id):
 		// An RDP effect switch flipped its own setting.
@@ -1438,7 +1438,9 @@ func (state *State) paintVNCRows(canvas *gfx.Canvas) {
 	if editor.form.layoutProtocol == protocolRDP {
 		// After the checkbox, whose words reach to the end of the row, so that
 		// this is the hit on top where the two meet.
-		state.paintHelpIcon(canvas, hitDialogH264Help, m.H264Note, b.h264Help.Rect())
+		if b.h264Help.Valid() {
+			state.paintHelpIcon(canvas, hitDialogH264Help, m.H264Note, b.h264Help.Rect())
+		}
 		state.paintHelpIcon(canvas, hitDialogRawNTLMHelp, m.RawNTLMNote, b.rawNTLMHelp.Rect())
 		state.paintHelpIcon(canvas, hitDialogLegacyTLSHelp, m.LegacyTLSNote, b.legacyTLSHelp.Rect())
 		state.paintHelpIcon(canvas, hitDialogTLSOnlyHelp, m.TLSOnlyNote, b.tlsOnlyHelp.Rect())
@@ -1481,6 +1483,11 @@ func (state *State) declareHostVNCRows() {
 					continue
 				}
 				label := row.label(m)
+				if row.id == hitDialogH264 && !editor.rdpGraphicsEnabled() {
+					// Retain the host's preference for when it returns to accelerated graphics.
+					state.declareDialogCheckDisabled(row.id, label, false, 12, 0)
+					continue
+				}
 				if row.help == nil {
 					state.declareDialogCheck(row.id, label, row.checked(editor), 12, 0)
 					continue

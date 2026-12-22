@@ -401,7 +401,7 @@ func (state *State) startSFTPArchive(session *Session, view *sftpView, directory
 		view.status = fmt.Sprintf(state.messages.Tools.ExtractRunningFmt, source)
 	}
 	view.archiveSequence++
-	sequence, connection := view.archiveSequence, view.fileConnection(session)
+	sequence, commands := view.archiveSequence, state.sftpArchiveCommands(session, view)
 	results, notify := make(chan archiveResult, 1), state.notifyForView(session, view)
 	view.archiveResults = results
 	ctx, cancel := context.WithTimeout(context.Background(), extractTimeout)
@@ -412,9 +412,9 @@ func (state *State) startSFTPArchive(session *Session, view *sftpView, directory
 		var output []byte
 		var err error
 		if compress {
-			output, err = runSFTPRemoteCompression(ctx, connection, target, command, pack.processed.Store)
+			output, err = runSFTPRemoteCompression(ctx, commands, target, command, pack.processed.Store)
 		} else {
-			output, err = connection.RunCommand(ctx, command, maxExtractOutput)
+			output, err = commands.RunCommand(ctx, command, maxExtractOutput)
 		}
 		results <- archiveResult{sequence: sequence, directory: directory, sources: sources, target: target, compress: compress, output: output, err: err}
 		notify()
