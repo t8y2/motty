@@ -1900,6 +1900,7 @@ var TraditionalMessages = Messages{
 	ConnClose:                  "關閉",
 	ConnRetry:                  "重試",
 	ConnLegacyTLS:              "使用 TLS 相容模式重試",
+	ConnCompatibleAlgorithms:   "使用相容演算法重試",
 	ConnStandardSecurity:       "使用標準 RDP 安全層連線",
 	ConnStandardSecurityOnly:   "伺服器只提供標準 RDP 安全層（不使用 TLS/NLA）。它無法驗證伺服器身分，網路中的任何人都能讀取或篡改工作階段內容，包括你的密碼。",
 	ConnCancelReconnect:        "取消重試",

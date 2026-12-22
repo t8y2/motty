@@ -1900,6 +1900,7 @@ var ChineseMessages = Messages{
 	ConnClose:                  "关闭",
 	ConnRetry:                  "重试",
 	ConnLegacyTLS:              "使用 TLS 兼容模式重试",
+	ConnCompatibleAlgorithms:   "使用兼容算法重试",
 	ConnStandardSecurity:       "使用标准 RDP 安全层连接",
 	ConnStandardSecurityOnly:   "服务器只提供标准 RDP 安全层（不使用 TLS/NLA）。它无法验证服务器身份，网络中的任何人都能读取或篡改会话内容，包括你的密码。",
 	ConnCancelReconnect:        "取消重试",

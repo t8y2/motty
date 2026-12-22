@@ -1900,6 +1900,7 @@ var EnglishMessages = Messages{
 	ConnClose:                  "Close",
 	ConnRetry:                  "Try again",
 	ConnLegacyTLS:              "Retry with TLS compatibility mode",
+	ConnCompatibleAlgorithms:   "Retry with compatible algorithms",
 	ConnStandardSecurity:       "Connect with standard RDP security",
 	ConnStandardSecurityOnly:   "The server only offers standard RDP security (no TLS/NLA). It does not prove the server's identity, so anyone on the path can read or alter the session, including the password.",
 	ConnCancelReconnect:        "Cancel retry",

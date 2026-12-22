@@ -1842,6 +1842,7 @@ type Messages struct {
 	ConnClose                  string
 	ConnRetry                  string
 	ConnLegacyTLS              string
+	ConnCompatibleAlgorithms   string
 	ConnStandardSecurity       string
 	ConnStandardSecurityOnly   string
 	ConnCancelReconnect        string

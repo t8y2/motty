@@ -22,6 +22,10 @@ var hitConnLegacyTLS = tree.ID(connHits, "conn-legacy-tls")
 // RDP Security for a host whose server offers nothing else, and dials again.
 var hitConnStandardSecurity = tree.ID(connHits, "conn-standard-security")
 
+// hitConnCompatibleAlgorithms is the failure page's action that switches the
+// host whose negotiation failed to the compatibility algorithms and dials again.
+var hitConnCompatibleAlgorithms = tree.ID(connHits, "conn-compatible-algorithms")
+
 // A connection goes through four stages. The page shown while it is made keeps
 // one row for each, so the user always sees where it is, what it is waiting
 // for, and, when it fails, which stage that was.
@@ -122,6 +126,68 @@ func (state *State) offersStandardSecurityRetry(session *Session) bool {
 	return session.failed() && session.host.Protocol == protocolRDP &&
 		!session.host.StandardSecurity && !session.host.StandardFallback && !session.host.TLSOnly &&
 		errors.Is(session.err, rdp.ErrStandardSecurityOnly)
+}
+
+// compatibleRetryHost is where in state.hosts the host that failed to
+// negotiate and that the compatibility algorithms can reach sits. It is the
+// host itself, or the jump host that failed on the way to it. ok is false when
+// the failure is not a negotiation mismatch the compatibility offer resolves,
+// or when that host already uses its own algorithm choice: default is the only
+// mode the retry may widen, so a customized list is not silently replaced.
+func (state *State) compatibleRetryHost(session *Session) (index int, ok bool) {
+	if !session.failed() || !session.host.isSSH() || !sshconn.CompatibleWouldAgree(session.err) {
+		return -1, false
+	}
+	if session.role == sshconn.EndpointProxyJump {
+		chain, valid := state.hostCatalog.proxyChainFor(session.host)
+		if !valid {
+			return -1, false
+		}
+		for _, jump := range chain {
+			if jump.Address != session.endpoint.Host || jump.Port != session.endpoint.Port {
+				continue
+			}
+			if jump.algoMode() != algoDefault {
+				return -1, false
+			}
+			index = state.hostIndex(jump.ID)
+			return index, index >= 0
+		}
+		return -1, false
+	}
+	if session.host.algoMode() != algoDefault {
+		return -1, false
+	}
+	return state.hostIndex(session.HostID), true
+}
+
+// retryWithCompatibleAlgorithms allows the compatibility algorithm offer for
+// the host that failed to negotiate and dials it again. The choice is saved
+// with that host, so a later connection does not have to fail before it is
+// offered.
+func (state *State) retryWithCompatibleAlgorithms(session *Session) {
+	index, ok := state.compatibleRetryHost(session)
+	if !ok {
+		return
+	}
+	if index >= 0 {
+		previous, updated := state.hosts[index], state.hosts[index]
+		updated.Algo = &hostAlgo{mode: algoCompatible}
+		state.replaceHost(index, previous, updated)
+		state.save()
+		state.hostDataChanged()
+	} else {
+		session.host.Algo = &hostAlgo{mode: algoCompatible}
+	}
+	state.reconnect(session)
+}
+
+// offersCompatibleAlgorithmsRetry reports whether a failed SSH connection is
+// one the compatibility algorithms may reach and the host has not already
+// chosen them.
+func (state *State) offersCompatibleAlgorithmsRetry(session *Session) bool {
+	_, ok := state.compatibleRetryHost(session)
+	return ok
 }
 
 // stepOf is how row stage looks for a session.
@@ -714,6 +780,9 @@ func (state *State) declareConnectionBody(session *Session, frame gfx.Rect) {
 								} else if state.offersLegacyTLSRetry(session) {
 									addButton(hitConnLegacyTLS, m.ConnLegacyTLS, components.ButtonPrimary)
 									addButton(hitConnRetry, m.ConnRetry, components.ButtonDefault)
+								} else if state.offersCompatibleAlgorithmsRetry(session) {
+									addButton(hitConnCompatibleAlgorithms, m.ConnCompatibleAlgorithms, components.ButtonPrimary)
+									addButton(hitConnRetry, m.ConnRetry, components.ButtonDefault)
 								} else {
 									addButton(hitConnRetry, m.ConnRetry, components.ButtonPrimary)
 								}
@@ -1053,6 +1122,10 @@ func (state *State) clickConnection(id gfx.ID) {
 	case hitConnStandardSecurity:
 		if state.canReconnect(session) {
 			state.retryWithStandardSecurity(session)
+		}
+	case hitConnCompatibleAlgorithms:
+		if state.canReconnect(session) {
+			state.retryWithCompatibleAlgorithms(session)
 		}
 	case hitConnForget:
 		state.forgetServerIdentity(session)

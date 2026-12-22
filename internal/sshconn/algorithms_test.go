@@ -191,6 +191,40 @@ func TestTrustedRSAHostKeyRespectsTheConfiguredAlgorithms(t *testing.T) {
 	}
 }
 
+// CompatibleWouldAgree decides whether the failure page can offer the
+// compatibility retry. It is true only when the peer named an algorithm the
+// compatible offer would add; a peer algorithm this build does not implement
+// is not freed by a retry.
+func TestCompatibleWouldAgree(t *testing.T) {
+	mismatch := func(what string, peer ...string) error {
+		return fmt.Errorf("ssh: handshake failed: %w", &ssh.AlgorithmNegotiationError{
+			What:                what,
+			SupportedAlgorithms: []string{"supported-now"},
+			RequestedAlgorithms: peer,
+		})
+	}
+	for _, test := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"DSA host key", mismatch("host key", ssh.InsecureKeyAlgoDSA), true},
+		{"CBC cipher", mismatch("server to client cipher", ssh.InsecureCipherAES128CBC), true},
+		{"SHA-1 MAC", mismatch("client to server MAC", ssh.InsecureHMACSHA196), true},
+		{"group1 key exchange", mismatch("key exchange", ssh.InsecureKeyExchangeDH1SHA1), true},
+		{"one compatible algorithm among others", mismatch("host key", "unknown-key", ssh.InsecureKeyAlgoDSA), true},
+		{"unimplemented UMAC", mismatch("client to server MAC", "umac-64-etm@openssh.com"), false},
+		{"compression is not widened", mismatch("client to server compression", "zlib@openssh.com"), false},
+		{"unrelated error", errors.New("connection refused"), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := CompatibleWouldAgree(test.err); got != test.want {
+				t.Fatalf("CompatibleWouldAgree = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
 // A router that can only sign its RSA key as ssh-rsa connects the first time
 // because the library offers ssh-rsa last; once the key is saved, the second
 // connection must still offer it or the handshake finds nothing in common.
