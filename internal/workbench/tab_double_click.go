@@ -52,6 +52,20 @@ func (state *State) duplicateTab(workspace layoutcore.WorkspaceID) bool {
 	return copySessionToTab(state, workspace, session, false)
 }
 
+// copyLender is the tab whose transport a terminal copy of session borrows. A
+// tab the multiplexer panel opened borrows from the tab it was opened on: its
+// own shared transport was never dialed as the host's, so it records no SSH
+// policy a copy could be matched against. While that tab is gone the copy
+// borrows from the tab itself, which then cannot lend.
+func (state *State) copyLender(session *Session) *Session {
+	if session.commandSeesHostFiles && session.muxSource != 0 {
+		if source, ok := state.sessionByIDPointer(session.muxSource); ok {
+			return source
+		}
+	}
+	return session
+}
+
 // copySessionToTab puts either copy next to its source. Only a terminal copy
 // requests the source transport and inherits a custom terminal title.
 func copySessionToTab(state *State, workspace layoutcore.WorkspaceID, session *Session, terminal bool) bool {
@@ -68,19 +82,20 @@ func copySessionToTab(state *State, workspace layoutcore.WorkspaceID, session *S
 	if terminal && host.isSSH() && !session.isLocal() {
 		// An explicit copy borrows only its source, like a split. ShareTabs
 		// controls automatic matching when opening a host independently.
+		lender := state.copyLender(session)
 		m := state.messages
 		var reason string
 		switch {
 		case state.shareConnections == shareConnectionsOff:
 			reason = m.ConnShareDisabled
-		case session.disconnected || session.conn == nil || session.conn.Status().Phase != sshconn.PhaseConnected:
+		case lender.disconnected || lender.conn == nil || lender.conn.Status().Phase != sshconn.PhaseConnected:
 			reason = m.ConnShareUnavailable
 		}
 		if reason != "" {
 			state.showActionError(m.ShortcutDuplicateTerminal, reason)
 			return false
 		}
-		state.pendingSplitFrom = session.ID
+		state.pendingSplitFrom = lender.ID
 	}
 	state.pendingWorkspace, state.pendingPane, state.pendingDirectory = 0, 0, ""
 	if terminal || (host.isSSH() && !session.isLocal()) {

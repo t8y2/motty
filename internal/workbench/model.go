@@ -497,7 +497,8 @@ type Session struct {
 	// opened on. A tab that knows its session's name can bring it back when its
 	// connection drops: it attaches again, on the source tab's connection while
 	// that tab is up, so the host is logged in to once. A session opened with
-	// no name has none, and its tab is not dialed again.
+	// no name has none, and its tab is not dialed again; it still records
+	// muxSource, which a copy of the tab borrows from.
 	muxName   string
 	muxKind   muxsession.Kind
 	muxSource uint32

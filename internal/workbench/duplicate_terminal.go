@@ -35,7 +35,7 @@ func (state *State) duplicateTerminalSession(session *Session) gfx.EventResult {
 	// A multiplexer tab runs on the host itself: its copy is a plain shell
 	// there, on the same connection, as a split of it is. A command or
 	// container tab has no such shell to copy.
-	case session.containerCommand != "" && session.muxName == "":
+	case session.containerCommand != "" && !session.commandSeesHostFiles:
 		reason = m.ConnDuplicateCommandUnsupported
 	case session.host.bootTerminal() && !session.isLocal():
 		reason = m.ConnDuplicateBootUnsupported

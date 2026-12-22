@@ -102,33 +102,44 @@ func TestDuplicateTerminalUnsupportedSessions(t *testing.T) {
 }
 
 // TestDuplicateTerminalOfAMultiplexerTab copies a tab the multiplexer panel
-// opened as a plain shell on its host, over the same connection.
+// opened, named or not, as a plain shell on its host, over the connection of
+// the tab it was opened on.
 func TestDuplicateTerminalOfAMultiplexerTab(t *testing.T) {
-	for _, kind := range []muxsession.Kind{muxsession.Tmux, muxsession.Zellij} {
-		t.Run(fmt.Sprint(kind), func(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		kind muxsession.Kind
+		mux  string
+	}{
+		{name: "tmux", kind: muxsession.Tmux, mux: "work"},
+		{name: "unnamed zellij", kind: muxsession.Zellij},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			world, options := newSharingWorld(t)
 			state := newTestState(t, options)
 			world.connectFirst(t, state)
-			source := state.deck.ActiveWorkspace()
-			session, ok := state.tabSessionForWorkspace(source)
+			source, ok := state.tabSessionForWorkspace(state.deck.ActiveWorkspace())
 			if !ok {
 				t.Fatal("missing source")
 			}
-			session.containerCommand = kind.AttachCommand("work")
-			session.muxName, session.muxKind, session.muxSource = "work", kind, session.ID
-			session.commandSeesHostFiles = true
-			state.duplicateTerminalSession(session)
+			sourceID := source.ID
+			state.openMuxTab(source, tc.kind, tc.mux, false)
+			muxWorkspace := state.deck.ActiveWorkspace()
+			tab, ok := state.tabSessionForWorkspace(muxWorkspace)
+			if !ok || tab.ID == sourceID || !tab.commandSeesHostFiles || tab.muxSource != sourceID || len(world.shared) != 1 {
+				t.Fatalf("the panel did not open its tab: status=%q shares=%d", state.status, len(world.shared))
+			}
+			state.duplicateTerminalSession(tab)
 			copied, ok := state.tabSessionForWorkspace(state.deck.ActiveWorkspace())
-			if !ok || copied == session || len(state.workspaceTabs) != 2 {
+			if !ok || copied.ID == tab.ID || len(state.workspaceTabs) != 3 {
 				t.Fatalf("no copy: status=%q tabs=%d", state.status, len(state.workspaceTabs))
 			}
-			if len(world.conns) != 1 || len(world.shared) != 1 {
-				t.Fatalf("the copy did not share the tab's connection: dials=%d shares=%d", len(world.conns), len(world.shared))
+			if len(world.conns) != 1 || len(world.shared) != 2 {
+				t.Fatalf("the copy did not borrow the source tab's connection: dials=%d shares=%d", len(world.conns), len(world.shared))
 			}
 			if copied.containerCommand != "" || copied.muxName != "" || copied.muxSource != 0 || copied.commandSeesHostFiles {
 				t.Fatalf("the copy is not a plain shell: command=%q mux=%q source=%d", copied.containerCommand, copied.muxName, copied.muxSource)
 			}
-			if state.workspaceTabs[0].ID != source {
+			if index, _ := state.workspaceTab(state.deck.ActiveWorkspace()); index == 0 || state.workspaceTabs[index-1].ID != muxWorkspace {
 				t.Fatal("the copy did not land after its source")
 			}
 		})
