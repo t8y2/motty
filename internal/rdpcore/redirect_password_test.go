@@ -7,6 +7,7 @@ import (
 
 	"motty/internal/rdpcore/protocol/nla"
 	"motty/internal/rdpcore/protocol/pdu"
+	"motty/internal/rdpcore/protocol/x224"
 )
 
 // A redirection logs on with the password it sends; without one, with the
@@ -160,6 +161,12 @@ func TestARedirectionChainKeepsTheAccountAnEarlierHopNamed(t *testing.T) {
 	if !client.sentPassword {
 		t.Fatal("the password an earlier hop sent counts as the user's")
 	}
+	// Named again in another case, carol's account keeps the password sent
+	// for it.
+	follow(&pdu.RedirectInfo{Flags: pdu.LBUsername, Username: "CAROL"})
+	if _, username, password, err := client.credentials(); err != nil || username != "CAROL" || password != "cp" || !client.sentPassword {
+		t.Fatalf("carol's account as CAROL = %q %q %v, sent %v; want the password sent for it", username, password, err, client.sentPassword)
+	}
 	if asks != 1 {
 		t.Fatalf("asked %d times, want once", asks)
 	}
@@ -167,5 +174,51 @@ func TestARedirectionChainKeepsTheAccountAnEarlierHopNamed(t *testing.T) {
 	client.chained, client.chainHasPassword, client.redirection = false, false, &pdu.RedirectInfo{Flags: pdu.LBTargetNetAddress}
 	if _, username, password, _ := client.credentials(); username != "alice" || password != "own" {
 		t.Fatalf("after the chain = %q %q", username, password)
+	}
+}
+
+// An answer the user gave for another account that is the user's own password
+// as well, sent back by a redirection, is still that answer: its refusal is
+// that account's, not the user's own.
+func TestAnAnswerThatIsTheUsersPasswordStaysTheAnswer(t *testing.T) {
+	options := DefaultOptions()
+	options.Host = "broker.example"
+	options.Domain, options.Username, options.Password = "CORP", "alice", "own"
+	options.AskRedirectPassword = func(string, string) (string, error) { return "own", nil }
+	client, err := NewClient(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.chainFrom()
+	client.redirection = &pdu.RedirectInfo{Flags: pdu.LBUsername, Username: "bob"}
+	if _, _, password, err := client.credentials(); err != nil || password != "own" {
+		t.Fatalf("bob's password = %q %v", password, err)
+	}
+	client.chainFrom()
+	client.redirection = &pdu.RedirectInfo{Flags: pdu.LBUsername | pdu.LBPassword, Username: "bob", Password: []byte{'o', 0, 'w', 0, 'n', 0, 0, 0}}
+	if _, _, _, err := client.credentials(); err != nil || !client.askedPassword || client.sentPassword || client.askedUser != "bob" {
+		t.Fatalf("bob's answer sent back: %v, asked %v as %q, sent %v; want bob's answer", err, client.askedPassword, client.askedUser, client.sentPassword)
+	}
+}
+
+// Once the redirection's cookie has authenticated the session over RDSTLS,
+// the Client Info PDU asks the user for nothing.
+func TestRDSTLSAsksForNoPassword(t *testing.T) {
+	options := DefaultOptions()
+	options.Host = "broker.example"
+	options.Domain, options.Username, options.Password = "CORP", "alice", "own"
+	asks := 0
+	options.AskRedirectPassword = func(string, string) (string, error) { asks++; return "asked", nil }
+	client, err := NewClient(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.redirection = &pdu.RedirectInfo{Flags: pdu.LBUsername | pdu.LBPassword | pdu.LBPasswordIsPKEncrypted, Username: "bob", Password: []byte{1, 2, 3, 4}}
+	client.selectedProtocol = x224.ProtocolRDSTLS
+	if _, username, password, err := client.credentials(); err != nil || username != "bob" || password != "" {
+		t.Fatalf("credentials = %q %q %v, want bob's account and no password", username, password, err)
+	}
+	if asks != 0 {
+		t.Fatalf("asked %d times, want none", asks)
 	}
 }

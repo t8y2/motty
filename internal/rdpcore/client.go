@@ -490,7 +490,7 @@ func (c *Client) chainFrom() {
 	case c.redirection != nil && c.redirection.Flags&pdu.LBPassword != 0:
 		c.chainPassword = redirectPassword(c.redirection)
 		c.chainHasPassword = c.chainPassword != ""
-	case c.chained && c.chainHasPassword && domain == c.chainDomain && username == c.chainUser:
+	case c.chained && c.chainHasPassword && c.chainAccount(domain, username):
 		// The account goes on, and the password sent for it with it.
 	default:
 		c.chainHasPassword, c.chainPassword = false, ""
@@ -533,13 +533,15 @@ func (c *Client) account() (domain, username string) {
 // that answer, and anything else is the redirection's, which asking the user
 // again cannot fix.
 func (c *Client) ownerOfSent(domain, username, password string) {
-	if password != "" && password == c.opts.Password {
-		return // whatever spelling of the account it is sent for
-	}
+	// An answer first: the user may have typed the same password for another
+	// account, and its refusal is that account's, not the user's own.
 	if asked, ok := c.answeredFor(domain, username, password); ok {
 		c.askedPassword = true
 		c.askedDomain, c.askedUser, _ = strings.Cut(asked, `\`)
 		return
+	}
+	if password != "" && password == c.opts.Password {
+		return // whatever spelling of the account it is sent for
 	}
 	c.sentPassword = true
 }
@@ -554,6 +556,12 @@ func (c *Client) answeredFor(domain, username, password string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// chainAccount reports whether domain\username is the account an earlier
+// redirection sent a password for, spelled in any case.
+func (c *Client) chainAccount(domain, username string) bool {
+	return strings.EqualFold(domain, c.chainDomain) && strings.EqualFold(username, c.chainUser)
 }
 
 // ownAccount reports whether domain\username is the user's own account, as
@@ -574,12 +582,16 @@ func (c *Client) credentials() (domain, username, password string, err error) {
 		password = redirectPassword(c.redirection)
 		c.ownerOfSent(domain, username, password)
 		return domain, username, password, nil
-	case c.chained && c.chainHasPassword && domain == c.chainDomain && username == c.chainUser:
+	case c.chained && c.chainHasPassword && c.chainAccount(domain, username):
 		// An earlier redirection sent this account's password.
 		c.ownerOfSent(domain, username, c.chainPassword)
 		return domain, username, c.chainPassword, nil
 	case c.ownAccount(domain, username):
 		return domain, username, c.opts.Password, nil
+	case c.selectedProtocol == x224.ProtocolRDSTLS:
+		// The redirection's cookie has authenticated the session: there is
+		// no password left to ask the user for.
+		return domain, username, "", nil
 	case c.opts.AskRedirectPassword == nil:
 		return domain, username, "", nil
 	}
