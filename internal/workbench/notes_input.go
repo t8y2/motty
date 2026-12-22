@@ -66,11 +66,12 @@ func (s *State) notesPointer(e gfx.PointerEvent) (result gfx.EventResult) {
 				v.overlayFrom = hitNoteFolderMore.At(n.view.folderTokens[row.id])
 				n.folder = row.id
 				v.treeFolderSelection = true
+				s.resetNoteTreeSelection(n, "")
 				s.save()
 			} else {
 				v.menu = "note"
 				v.overlayFrom = hitNoteRowMore.At(n.view.noteTokens[row.id])
-				s.selectNote(row.id)
+				s.noteMenuTarget(n, row.id, false)
 			}
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
@@ -86,6 +87,7 @@ func (s *State) notesPointer(e gfx.PointerEvent) (result gfx.EventResult) {
 	if e.Kind == gfx.PointerDown && e.Button == gfx.PointerButtonPrimary && e.Target == hitNoteListScroll {
 		n.folder = ""
 		v.treeFolderSelection = true
+		s.resetNoteTreeSelection(n, "")
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if r := n.code.Pointer(e); r.Handled {
@@ -183,6 +185,9 @@ func (s *State) notesKey(e gfx.KeyEvent) gfx.EventResult {
 	}
 	n := s.noteContent()
 	v := &n.view
+	if result := s.noteTreeDeleteKey(n, e); result.Handled {
+		return result
+	}
 	if e.Key == gfx.KeyEscape && v.menu == "" && v.popup == "" && v.inlineID == "" && !v.inlineNew && v.drawer {
 		v.drawer = false
 		return gfx.EventResult{Handled: true, Repaint: true}
