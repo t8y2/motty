@@ -1056,6 +1056,7 @@ type State struct {
 	// connection's runtime check always reads the same switch even when the
 	// window that opened it reloaded or closed.
 	sshDebugLogProcess    *atomic.Bool
+	pendingSSHDebugLog    *bool // Snapshot override until the save succeeds.
 	defaultSSHPort        int
 	sshPortEdit           numberStepperEdit
 	connectionTimeoutEdit numberStepperEdit

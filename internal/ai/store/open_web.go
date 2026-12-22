@@ -34,3 +34,13 @@ func Open(path string) (*Store, error) {
 	}
 	return s, nil
 }
+
+// openReadOnly opens a query-only handle through the browser's relay.
+func openReadOnly(path string) (*Store, error) {
+	db, err := sql.Open("sqlite", "web:"+path)
+	if err != nil {
+		return nil, fmt.Errorf("ai store: open read-only: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	return &Store{db: db}, nil
+}

@@ -401,6 +401,8 @@ func (state *State) toggleJMSHandler() bool {
 	}
 	state.jmsHandlerFeedback = jmsHandlerFeedback{}
 	state.dismissJMSHandlerNotices()
-	state.save()
-	return true
+	saved := state.saveResult()
+	state.jmsHandlerQueried = false
+	state.refreshJMSHandler()
+	return saved
 }
