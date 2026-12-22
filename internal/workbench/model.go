@@ -501,6 +501,15 @@ type Session struct {
 	muxName   string
 	muxKind   muxsession.Kind
 	muxSource uint32
+	// muxRestoring marks a multiplexer tab the restore is attaching again,
+	// while it waits for its source tab and looks for its session: it does so
+	// as an automatic reconnect does, whatever that setting says, and with
+	// nothing to borrow it stops rather than log in on its own. Connect clears
+	// it, and so does the dial it leads to, which marks muxRestoreAttach
+	// instead: that dial only borrows, and a refused borrow or shell ends the
+	// tab rather than dial separately.
+	muxRestoring     bool
+	muxRestoreAttach bool
 	// muxHost names the host as muxSharedKeyOf named it for the source tab when
 	// the tab opened: the tab itself may not carry the route it was reached by.
 	muxHost muxHostKey

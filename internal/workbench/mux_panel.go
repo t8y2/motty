@@ -800,6 +800,9 @@ func (state *State) reattachMuxChecked(session *Session, borrow uint32, automati
 	session.muxCheckOnOpen = false
 	source, ok := state.sessionByIDPointer(borrow)
 	if borrow == 0 || !ok {
+		if state.leaveRestoredMuxTab(session) {
+			return
+		}
 		session.muxCheckOnOpen = true
 		state.redialMux(session, 0, automatic)
 		return
@@ -829,7 +832,10 @@ func (state *State) reattachMuxChecked(session *Session, borrow uint32, automati
 		if tab.muxName == "" || !state.canReconnect(tab) {
 			return // brought back, or ended, some other way meanwhile
 		}
-		if automatic && state.connectionReconnect == reconnectOff {
+		if tab.muxManual {
+			automatic = false // Connect was pressed while it looked
+		}
+		if automatic && !tab.muxRestoring && state.connectionReconnect == reconnectOff {
 			return // automatic reconnect was turned off meanwhile: Enter still works
 		}
 		renamed := tab.muxName != name || tab.muxKind != kind
@@ -847,6 +853,9 @@ func (state *State) reattachMuxChecked(session *Session, borrow uint32, automati
 		if renamed {
 			// Renamed while the list was read: look for it under its new name.
 			state.reattachMuxChecked(tab, borrow, automatic)
+			return
+		}
+		if borrow == 0 && state.leaveRestoredMuxTab(tab) {
 			return
 		}
 		state.redialMux(tab, borrow, automatic)
@@ -933,7 +942,7 @@ func muxListShows(kind muxsession.Kind, name string) bool {
 // little longer without spending a try, with a timer of its own: a hidden
 // window paints no frames to bring the next look.
 func (state *State) postponeMuxReconnect(session *Session) {
-	if !session.muxManual && state.connectionReconnect == reconnectOff {
+	if !session.muxManual && !session.muxRestoring && state.connectionReconnect == reconnectOff {
 		// Automatic reconnect was turned off: nothing is to come back on its own.
 		state.cancelReconnect(session)
 		return
@@ -976,6 +985,11 @@ func (state *State) checkMux(session *Session, kind muxsession.Kind, done func(*
 func (state *State) redialMux(session *Session, borrow uint32, automatic bool) {
 	session.muxBorrow = borrow
 	if automatic {
+		if session.restored {
+			// The restore's attach is the tab's first connection in this
+			// run: it starts the tab's record, as a dial the user asks for does.
+			state.startSessionLog(session, session.host)
+		}
 		state.startConnectionMode(session, session.host, true)
 		return
 	}
@@ -990,11 +1004,44 @@ func (state *State) redialMux(session *Session, borrow uint32, automatic bool) {
 // be lost to it.
 func (state *State) endGoneMuxTab(session *Session) {
 	state.cancelReconnect(session)
+	gone := fmt.Sprintf(state.messages.Mux.ReattachGoneFmt, session.muxName)
 	if t := session.term; t != nil {
 		t.write([]byte("\r\n"))
-		t.say(sgrMuted, fmt.Sprintf(state.messages.Mux.ReattachGoneFmt, session.muxName))
+		t.say(sgrMuted, gone)
 		t.say(sgrMuted, state.endedHint(session))
+		return
 	}
+	// A restored tab has no terminal to say it in: its page says it.
+	session.autoRestore, session.muxRestoring = false, false
+	session.restoreNote = gone
+	state.status = gone
+}
+
+// leaveRestoredMuxTab keeps a multiplexer tab that a restore started on its
+// page when it has no connection of its source tab to borrow, and reports
+// whether it did: the restore dials the tabs it counts, and a multiplexer tab
+// is not one of them, so it never logs in on its own. Connect still does.
+func (state *State) leaveRestoredMuxTab(session *Session) bool {
+	if !session.muxRestoring {
+		return false
+	}
+	state.cancelReconnect(session)
+	session.muxRestoring, session.autoRestore, session.muxManual = false, false, false
+	session.restoreNote = state.messages.SessionRestoreNeedsYou
+	return true
+}
+
+// restoreMux attaches a restored multiplexer tab again as the restore does:
+// as an automatic reconnect, on its source tab's connection once that is up.
+func (state *State) restoreMux(session *Session) {
+	session.muxRestoring, session.autoRestore = true, true
+	session.pendingExecute = pendingSFTPExecute{}
+	borrow, wait := state.muxRedialSource(session)
+	if state.muxWaitForSource(session, wait) {
+		state.postponeMuxReconnect(session)
+		return
+	}
+	state.reattachMuxChecked(session, borrow, true)
 }
 
 // reconnectMuxSourceWait is how long an automatic reattach waits before it
@@ -1016,7 +1063,10 @@ func (state *State) muxRedialSource(session *Session) (borrow uint32, wait bool)
 		return 0, false
 	}
 	if source.conn == nil {
-		return 0, source.reconnectPending
+		// Joining another tab's connection that is still coming up, or a
+		// multiplexer tab looking for its session before it attaches, counts
+		// as coming back.
+		return 0, source.reconnectPending || source.waitingFor != nil || source.muxChecking
 	}
 	// The live status, not the last one this wake applied: a transport that
 	// has just dropped cannot lend a channel.
