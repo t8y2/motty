@@ -876,7 +876,17 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 	case id == hitDialogNoShellIntegration:
 		editor.noShellIntegration = !editor.noShellIntegration
 	case id == hitDialogNoSixel:
-		editor.noSixel = !editor.noSixel
+		if state.terminalSixelCompatMode {
+			if editor.sixelMode == hostSixelOn {
+				editor.sixelMode = hostSixelDefault
+			} else {
+				editor.sixelMode = hostSixelOn
+			}
+		} else if editor.sixelMode == hostSixelOff {
+			editor.sixelMode = hostSixelDefault
+		} else {
+			editor.sixelMode = hostSixelOff
+		}
 	case id == hitDialogAutoRecord:
 		editor.autoRecord, editor.sshOverrides.autoRecord = !editor.autoRecord, true
 	case id == hitDialogLoginCommandPolicy:
@@ -1237,7 +1247,11 @@ func (state *State) paintAlgorithmRows(canvas *gfx.Canvas) {
 	// After the checkbox, whose words reach to the end of the row, so that this is
 	// the hit on top where the two meet.
 	state.paintHelpIcon(canvas, hitDialogAgentAccessHelp, m.AgentAccessNote, b.agentHelp.Rect())
-	state.paintHelpIcon(canvas, hitDialogNoSixelHelp, state.messages.SettingsSixelCompatModeDescription, b.noSixelHelp.Rect())
+	note := state.messages.SettingsSixelCompatModeDescription
+	if state.terminalSixelCompatMode {
+		note = state.messages.SettingsSixelEnableModeDescription
+	}
+	state.paintHelpIcon(canvas, hitDialogNoSixelHelp, note, b.noSixelHelp.Rect())
 }
 
 // declareHostAlgoRows lays out the SSH algorithm choice, the custom list, the
@@ -1300,7 +1314,11 @@ func (state *State) declareHostAlgoRows() {
 		}
 		state.declareDialogCheck(hitDialogNoHistory, state.messages.History.HostNoRecord, editor.noHistory, 12, 0)
 		state.declareDialogCheck(hitDialogNoShellIntegration, state.messages.SettingsNoShellIntegration, editor.noShellIntegration, 12, 0)
-		_, b.noSixelHelp = state.declareDialogCheckHelp(hitDialogNoSixel, state.messages.SettingsSixelCompatMode, editor.noSixel, 12, 0)
+		label, checked := state.messages.SettingsSixelCompatMode, editor.sixelMode == hostSixelOff
+		if state.terminalSixelCompatMode {
+			label, checked = state.messages.SettingsSixelEnableMode, editor.sixelMode == hostSixelOn
+		}
+		_, b.noSixelHelp = state.declareDialogCheckHelp(hitDialogNoSixel, label, checked, 12, 0)
 		state.declareDialogCheck(hitDialogAutoRecord, state.messages.Tools.AutoRecord, editor.autoRecord, 12, 0)
 		// A device CLI is reached only interactively, so its switch implies
 		// this one, which then shows checked and cannot be turned off.

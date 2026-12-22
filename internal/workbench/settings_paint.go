@@ -912,6 +912,7 @@ func (state *State) paintTerminalDisplayTab(page *settingsPage) {
 		page.toggleRow(messages.Tools.MenuWordWrap, messages.Tools.WordWrapDescription, !state.terminalWordWrapOff, hitSettingsWordWrap)
 		settingsChoiceRow(page, messages.Tools.TerminalBottomRows, "", &state.terminalBottomRows, settingsTerminalBottomRows[:], strconv.Itoa,
 			func() { state.applyTerminalPadding(); state.save() }, nil)
+		page.toggleRow(messages.SettingsSixelCompatMode, messages.SettingsSixelCompatModeDescription, state.terminalSixelCompatMode, hitSettingsSixelCompatMode)
 	})
 	state.paintBackgroundSettings(page)
 }

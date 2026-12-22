@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"bytes"
 	"slices"
 	"strings"
 	"testing"
@@ -144,16 +145,74 @@ func TestTerminalCommandBlocksSettingIsPersisted(t *testing.T) {
 	}
 }
 
+func TestTerminalSixelGlobalCompatibilityModePersistsAndOverridesHosts(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	normal, relay, optin := newTerminal(10, 2), newTerminal(10, 2), newTerminal(10, 2)
+	state.sessions = append(state.sessions,
+		Session{ID: 1, term: normal},
+		Session{ID: 2, term: relay, host: Host{SixelMode: hostSixelOff}},
+		Session{ID: 3, term: optin, host: Host{SixelMode: hostSixelOn}},
+	)
+	state.configureTerminal(&state.sessions[0])
+	state.configureTerminal(&state.sessions[1])
+	state.configureTerminal(&state.sessions[2])
+	probe := func(tr *terminal) string {
+		var replies bytes.Buffer
+		tr.screen.SetReply(func(p []byte) { replies.Write(p) })
+		tr.screen.Write([]byte("\x1b[c"))
+		return replies.String()
+	}
+	if got := probe(normal); got != "\x1b[?62;4;22c" {
+		t.Fatalf("normal host DA1 = %q", got)
+	}
+	if got := probe(relay); got != "\x1b[?62;22c" {
+		t.Fatalf("compatible host DA1 = %q", got)
+	}
+	if got := probe(optin); got != "\x1b[?62;4;22c" {
+		t.Fatalf("opt-in host DA1 = %q", got)
+	}
+	state.setTerminalSixelCompatMode(true)
+	if got := probe(normal); got != "\x1b[?62;22c" {
+		t.Fatalf("global compatibility normal DA1 = %q", got)
+	}
+	if got := probe(relay); got != "\x1b[?62;22c" {
+		t.Fatalf("global compatibility relay DA1 = %q", got)
+	}
+	if got := probe(optin); got != "\x1b[?62;4;22c" {
+		t.Fatalf("global compatibility opt-in DA1 = %q", got)
+	}
+	state.setTerminalSixelCompatMode(false)
+	if got := probe(normal); got != "\x1b[?62;4;22c" {
+		t.Fatalf("restored normal DA1 = %q", got)
+	}
+	if got := probe(relay); got != "\x1b[?62;22c" {
+		t.Fatalf("restored relay DA1 = %q", got)
+	}
+	if got := probe(optin); got != "\x1b[?62;4;22c" {
+		t.Fatalf("restored opt-in DA1 = %q", got)
+	}
+	state.setTerminalSixelCompatMode(true)
+	restored := newTestState(t, options)
+	if !restored.terminalSixelCompatMode || !restored.snapshot().TerminalSixelCompatMode {
+		t.Fatal("global Sixel compatibility mode did not persist")
+	}
+	restored.restoreSettingsDefaults(settingsTerminal, settingsTabTerminalDisplay)
+	if restored.terminalSixelCompatMode {
+		t.Fatal("restoring terminal display defaults left global Sixel compatibility mode enabled")
+	}
+}
+
 func TestHostSixelCompatibilityModePersists(t *testing.T) {
 	options := testOptions(t)
 	state := newTestState(t, options)
-	state.hosts = append(state.hosts, Host{ID: state.nextHostID, CatalogID: "host_relay", Label: "Relay", Address: "relay.example.com", Protocol: protocolSSH, NoSixel: true})
+	state.hosts = append(state.hosts, Host{ID: state.nextHostID, CatalogID: "host_relay", Label: "Relay", Address: "relay.example.com", Protocol: protocolSSH, SixelMode: hostSixelOff})
 	state.nextHostID++
 	state.save()
 	restored := newTestState(t, options)
 	for _, host := range restored.hosts {
 		if host.CatalogID == "host_relay" {
-			if !host.NoSixel {
+			if host.SixelMode != hostSixelOff {
 				t.Fatal("host Sixel compatibility mode did not persist")
 			}
 			return

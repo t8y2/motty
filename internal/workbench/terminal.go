@@ -726,8 +726,36 @@ func (t *terminal) syncRemaining() time.Duration {
 	return max(terminalSyncTimeout-(t.recordingNow()-t.syncAt), 0)
 }
 
+func (state *State) setTerminalSixelCompatMode(enabled bool) {
+	if state.terminalSixelCompatMode == enabled {
+		return
+	}
+	state.applyTerminalSixelCompatMode(enabled)
+	state.save()
+}
+
+func (state *State) applyTerminalSixelCompatMode(enabled bool) {
+	state.terminalSixelCompatMode = enabled
+	for index := range state.sessions {
+		session := &state.sessions[index]
+		if session.term != nil {
+			session.term.screen.SetAdvertiseSixel(state.hostAdvertisesSixel(session.host))
+		}
+	}
+}
+
+func (state *State) hostAdvertisesSixel(host Host) bool {
+	switch host.SixelMode {
+	case hostSixelOn:
+		return true
+	case hostSixelOff:
+		return false
+	}
+	return !state.terminalSixelCompatMode
+}
+
 func (state *State) configureTerminal(session *Session) {
-	session.term.screen.SetAdvertiseSixel(!session.host.NoSixel)
+	session.term.screen.SetAdvertiseSixel(state.hostAdvertisesSixel(session.host))
 	session.outputAlert.commandRunning = false
 	session.outputAlert.completionKnown = false
 	session.outputAlert.promptSeen = false

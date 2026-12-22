@@ -201,6 +201,36 @@ func (session *Session) canBrowseFiles() bool {
 	return session.isLocal() || session.hasServer() || session.host.Protocol == protocolADB
 }
 
+// hostSixelMode is a host's Sixel advertisement override: default follows the
+// global compatibility mode, off hides Sixel, and on advertises it.
+type hostSixelMode uint8
+
+const (
+	hostSixelDefault hostSixelMode = iota
+	hostSixelOff
+	hostSixelOn
+)
+
+func (mode hostSixelMode) saved() string {
+	switch mode {
+	case hostSixelOff:
+		return "off"
+	case hostSixelOn:
+		return "on"
+	}
+	return ""
+}
+
+func parseHostSixelMode(value string) hostSixelMode {
+	switch value {
+	case "off":
+		return hostSixelOff
+	case "on":
+		return hostSixelOn
+	}
+	return hostSixelDefault
+}
+
 // savedTransport is how a host that is not SSH is reached, in the state file and
 // in a host catalog. Fields a protocol does not use stay empty, and a file
 // without any of them describes an SSH host as before.
@@ -268,8 +298,9 @@ type savedTransport struct {
 	NoHistory bool `json:"no_history,omitempty"`
 	// NoShellIntegration is set for an SSH host whose shell gets no script.
 	NoShellIntegration bool `json:"no_shell_integration,omitempty"`
-	// NoSixel hides Sixel from this host's terminal capability query.
-	NoSixel bool `json:"no_sixel,omitempty"`
+	// Sixel is "off" to hide Sixel from this host's terminal capability query,
+	// or "on" to advertise it even when the global compatibility mode is on.
+	Sixel string `json:"sixel,omitempty"`
 	// AutoRecord starts recording automatically when a new tab opens for this host.
 	AutoRecord bool `json:"auto_record,omitempty"`
 	// LoginCommand is the command lines an SSH host types into its shell after login.
@@ -451,7 +482,8 @@ func (host Host) transport() savedTransport {
 	transport.IdentitiesOnly = host.IdentitiesOnly
 	transport.SFTPLocalStart, transport.SFTPRemoteStart = host.SFTPLocalStart, host.SFTPRemoteStart
 	transport.ShareTabs = host.ShareTabs && !host.bootTerminal()
-	transport.ForwardX11, transport.AgentForward, transport.NoHistory, transport.AutoRecord, transport.NoSixel, transport.Transfer = host.ForwardX11, host.AgentForward, host.NoHistory, host.AutoRecord, host.NoSixel, host.savedTransfer()
+	transport.ForwardX11, transport.AgentForward, transport.NoHistory, transport.AutoRecord, transport.Transfer = host.ForwardX11, host.AgentForward, host.NoHistory, host.AutoRecord, host.savedTransfer()
+	transport.Sixel = host.SixelMode.saved()
 	transport.InteractiveOnly, transport.DeviceConsole = host.InteractiveOnly, host.DeviceConsole
 	transport.LoginCommand = host.LoginCommand
 	transport.SetEnv = host.SetEnv
@@ -512,7 +544,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.DeviceConsole = transport.DeviceConsole
 		host.NoHistory = transport.NoHistory
 		host.AutoRecord = transport.AutoRecord
-		host.NoSixel = transport.NoSixel
+		host.SixelMode = parseHostSixelMode(transport.Sixel)
 		host.LoginCommand = restoredLoginCommand(transport.LoginCommand)
 		host.applyLoginCommandPolicy(transport.LoginCommandPolicy)
 		host.LoginPrompt = restoredLoginPrompt(transport.LoginPrompt)
