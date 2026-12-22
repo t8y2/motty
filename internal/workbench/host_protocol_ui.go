@@ -69,6 +69,8 @@ var (
 	hitDialogDeviceConsole        = tree.ID(hostProtocolUiHits, "dialog-device-console")
 	hitDialogNoHistory            = tree.ID(hostProtocolUiHits, "dialog-no-history")
 	hitDialogNoShellIntegration   = tree.ID(hostProtocolUiHits, "dialog-no-shell-integration")
+	hitDialogNoSixel              = tree.ID(hostProtocolUiHits, "dialog-no-sixel")
+	hitDialogNoSixelHelp          = tree.ID(hostProtocolUiHits, "dialog-no-sixel-help")
 	hitDialogAutoRecord           = tree.ID(hostProtocolUiHits, "dialog-auto-record")
 	hitDialogIdentitiesOnly       = tree.ID(hostProtocolUiHits, "dialog-identities-only")
 	hitDialogIdentitiesOnlyHelp   = tree.ID(hostProtocolUiHits, "dialog-identities-only-help")
@@ -873,6 +875,8 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		editor.noHistory, editor.sshOverrides.noHistory = !editor.noHistory, true
 	case id == hitDialogNoShellIntegration:
 		editor.noShellIntegration = !editor.noShellIntegration
+	case id == hitDialogNoSixel:
+		editor.noSixel = !editor.noSixel
 	case id == hitDialogAutoRecord:
 		editor.autoRecord, editor.sshOverrides.autoRecord = !editor.autoRecord, true
 	case id == hitDialogLoginCommandPolicy:
@@ -1013,7 +1017,7 @@ const (
 // Automatic authentication brings one session switch more: the agent-identity
 // restriction.
 func (state *State) sshSwitchRowsHeight() float32 {
-	height := float32(groupHeadingHeight + (4 + 20) + 4*(12+20) + groupHeadingHeight + (4 + 20) + 16)
+	height := float32(groupHeadingHeight + (4 + 20) + 5*(12+20) + groupHeadingHeight + (4 + 20) + 16)
 	if !state.editor.bootTerminal() {
 		height += 12 + 20
 	}
@@ -1207,7 +1211,7 @@ type hostVNCRowsBody struct {
 // hostAlgoRowsBody is where the SSH algorithm rows put each control.
 type hostAlgoRowsBody struct {
 	algo, custom, login, loginPrompt, loginPolicy, loginPassword, backspace ui.Box
-	identitiesOnlyHelp, agentHelp, shareTabsHelp                            ui.Box
+	identitiesOnlyHelp, agentHelp, shareTabsHelp, noSixelHelp               ui.Box
 }
 
 type hostOTPRowsBody struct {
@@ -1233,6 +1237,7 @@ func (state *State) paintAlgorithmRows(canvas *gfx.Canvas) {
 	// After the checkbox, whose words reach to the end of the row, so that this is
 	// the hit on top where the two meet.
 	state.paintHelpIcon(canvas, hitDialogAgentAccessHelp, m.AgentAccessNote, b.agentHelp.Rect())
+	state.paintHelpIcon(canvas, hitDialogNoSixelHelp, state.messages.SettingsSixelCompatModeDescription, b.noSixelHelp.Rect())
 }
 
 // declareHostAlgoRows lays out the SSH algorithm choice, the custom list, the
@@ -1295,6 +1300,7 @@ func (state *State) declareHostAlgoRows() {
 		}
 		state.declareDialogCheck(hitDialogNoHistory, state.messages.History.HostNoRecord, editor.noHistory, 12, 0)
 		state.declareDialogCheck(hitDialogNoShellIntegration, state.messages.SettingsNoShellIntegration, editor.noShellIntegration, 12, 0)
+		_, b.noSixelHelp = state.declareDialogCheckHelp(hitDialogNoSixel, state.messages.SettingsSixelCompatMode, editor.noSixel, 12, 0)
 		state.declareDialogCheck(hitDialogAutoRecord, state.messages.Tools.AutoRecord, editor.autoRecord, 12, 0)
 		// A device CLI is reached only interactively, so its switch implies
 		// this one, which then shows checked and cannot be turned off.

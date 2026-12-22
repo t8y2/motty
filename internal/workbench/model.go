@@ -110,6 +110,10 @@ type Host struct {
 	// NoShellIntegration keeps Motty from injecting its integration script into
 	// this host's shell, whatever the global switch says.
 	NoShellIntegration bool
+	// NoSixel hides Sixel from this host's terminal capability query. It is a
+	// compatibility mode for login programs that fail when they see it; Sixel
+	// is advertised by default.
+	NoSixel bool
 	// AutoRecord starts a terminal recording automatically when a new tab opens
 	// for this host.
 	AutoRecord bool

@@ -634,6 +634,8 @@ var TraditionalMessages = Messages{
 	SettingsTerminalLigaturesDescription:      "關閉後每個字元各佔一格，字體裡像 ]# 這樣的連字不會再連在一起。",
 	SettingsTerminalCommandBlocks:             "命令區塊",
 	SettingsTerminalCommandBlocksDescription:  "以交替底色區分命令及輸出，點擊左側豎線摺疊輸出。",
+	SettingsSixelCompatMode:                   "相容模式（不宣告 Sixel）",
+	SettingsSixelCompatModeDescription:        "預設宣告支援 Sixel 圖形。開啟相容模式後不再宣告，供部分會因此登入失敗的互動式登入程式（如 relay）使用。",
 	TerminalFoldedOneRow:                      "1 行",
 	TerminalFoldedRowsFmt:                     "%d 行",
 	SettingsTerminalCollapseAll:               "摺疊已完成的命令輸出",

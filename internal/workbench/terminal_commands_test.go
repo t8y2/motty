@@ -144,6 +144,24 @@ func TestTerminalCommandBlocksSettingIsPersisted(t *testing.T) {
 	}
 }
 
+func TestHostSixelCompatibilityModePersists(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	state.hosts = append(state.hosts, Host{ID: state.nextHostID, CatalogID: "host_relay", Label: "Relay", Address: "relay.example.com", Protocol: protocolSSH, NoSixel: true})
+	state.nextHostID++
+	state.save()
+	restored := newTestState(t, options)
+	for _, host := range restored.hosts {
+		if host.CatalogID == "host_relay" {
+			if !host.NoSixel {
+				t.Fatal("host Sixel compatibility mode did not persist")
+			}
+			return
+		}
+	}
+	t.Fatal("the relay host was not restored")
+}
+
 func TestTerminalLigaturesSettingStillPersists(t *testing.T) {
 	options := testOptions(t)
 	state := newTestState(t, options)

@@ -820,7 +820,16 @@ func (t *Terminal) answerModeQuery(mode int, private bool) {
 	t.send(b)
 }
 
-func (t *Terminal) answerDA1() { t.send(append(t.scratch[:0], "\x1b[?62;4;22c"...)) }
+// answerDA1 reports the baseline VT220, ANSI color and Sixel attributes.
+// Compatibility mode omits Sixel (4), because some interactive login programs
+// misread the credential when it is present.
+func (t *Terminal) answerDA1() {
+	if t.hideSixel {
+		t.send(append(t.scratch[:0], "\x1b[?62;22c"...))
+		return
+	}
+	t.send(append(t.scratch[:0], "\x1b[?62;4;22c"...))
+}
 
 func (t *Terminal) deviceStatus(private bool) {
 	switch t.arg(0, 0) {

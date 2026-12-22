@@ -634,6 +634,8 @@ var EnglishMessages = Messages{
 	SettingsTerminalLigaturesDescription:      "When off, every character takes its own cell, so a font ligature such as ]# no longer joins them.",
 	SettingsTerminalCommandBlocks:             "Command blocks",
 	SettingsTerminalCommandBlocksDescription:  "Tint commands and their output. Click the line on the left to fold output.",
+	SettingsSixelCompatMode:                   "Compatibility mode (hide Sixel)",
+	SettingsSixelCompatModeDescription:        "Sixel graphics support is advertised by default. Turn on compatibility mode to stop advertising it for interactive login programs (such as relay) that fail to sign in when they see it.",
 	TerminalFoldedOneRow:                      "1 line",
 	TerminalFoldedRowsFmt:                     "%d lines",
 	SettingsTerminalCollapseAll:               "Fold finished command output",
