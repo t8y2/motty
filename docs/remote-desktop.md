@@ -632,7 +632,18 @@ what GNOME Remote Desktop needs: it takes a client that announces Windows for
 mstsc and, unless the client asks for RDSTLS, expects the account of the first
 connection instead of the one the redirection names, so NLA with the
 redirection's account is refused with `STATUS_LOGON_FAILURE`. A server that does
-not select RDSTLS gets the NLA attempt as before. The handover is replayed by a
+not select RDSTLS gets the NLA attempt as before. A redirection that names no
+password logs on with the user's own while the account stays the user's (a
+connection broker that names no account, or the same one); for any other account,
+another spelling of the user's included (`CORP\alice` for `alice`, a UPN), Motty
+asks for that account's password rather than send it the user's
+(`desktopConn.askAccount`). That question is not filled from the vault and offers
+no save box; the answer lasts for the connection and the redials of a resized
+pane. When the server refuses that account, the next attempt asks for the user's own
+again as a first try, which the vault answers as before, and for that account as a
+retry. A session that a redirection moves to a new account while it runs ends
+instead of asking. The browser workbench has no such question yet and sends that
+account an empty password. The handover is replayed by a
 scripted server (`redirection_test.go`, which checks the NTLM response, the
 sealed credentials, the RDSTLS exchange and the routing token), not by a live GNOME
 Remote Desktop machine.

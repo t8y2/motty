@@ -74,7 +74,10 @@ type desktopRequest struct {
 	// the account is the desktop's there.
 	ViaSSH bool
 	// Ask is called when the server wants a password; see desktop.Options.
-	Ask            func() (string, error)
+	Ask func() (string, error)
+	// AskAccount is called when an RDP server redirects the connection to
+	// another account without its password; see desktop.Options.
+	AskAccount     func(domain, username string) (string, error)
 	Notify         func()
 	AskCredentials func() (username, password string, err error)
 	// Width, Height and Scale are the desktop the pane asks for, in device
@@ -143,9 +146,41 @@ type desktopConn struct {
 	certAsked    int
 	attempt      int
 	prompt       uint64
-	innerVersion uint64
-	dialing      bool
-	closed       bool
+	// redirectAccount is the account an RDP redirection named, as DOMAIN\user,
+	// while its password is asked for; redirectAttempts counts the questions
+	// for each such account, apart from those for the user's own. redirectAnswers
+	// keeps what the user answered for each, for the next attempt and the
+	// redial of a resized pane; it is never saved. redirectRefused says the
+	// server refused one of them: the next question for the user's own account
+	// is a first try again, since that account was accepted, so the vault
+	// answers it (with a fresh one-time code) and the dialog does not call it
+	// refused.
+	redirectAccount  string
+	redirectAsking   bool
+	redirectRefused  bool
+	redirectAttempts map[string]int
+	redirectAnswers  map[string]string
+	innerVersion     uint64
+	dialing          bool
+	closed           bool
+}
+
+// inherit takes over what the connection of a pane that is redialed for a new
+// size learned: the certificates the user trusted, and the answers for the
+// accounts a redirection named, which are not asked about again as the
+// user's own password is not (inheritedPassword).
+func (conn *desktopConn) inherit(previous *desktopConn) {
+	previous.mu.Lock()
+	defer previous.mu.Unlock()
+	for identity, trusted := range previous.trusted {
+		conn.trusted[identity] = trusted
+	}
+	for account, answer := range previous.redirectAnswers {
+		if conn.redirectAnswers == nil {
+			conn.redirectAnswers = map[string]string{}
+		}
+		conn.redirectAnswers[account] = answer
+	}
 }
 
 // newDesktopConn starts connecting host and returns at once. tunnel, if not nil,
@@ -161,7 +196,7 @@ func newDesktopConn(host Host, notify func(), open func(context.Context, desktop
 		conn.credentialUser = host.User
 	}
 	conn.request = desktopRequest{
-		Host: host, Timeout: timeout, Proxy: proxy, Ask: conn.ask, Notify: notify,
+		Host: host, Timeout: timeout, Proxy: proxy, Ask: conn.ask, AskAccount: conn.askAccount, Notify: notify,
 		AskCredentials: conn.askCredentials,
 		Verify:         conn.verifyCertificate, VerifyServerKey: conn.verifyServerKey,
 		ViaSSH: host.tunneled(),
@@ -173,7 +208,11 @@ func newDesktopConn(host Host, notify func(), open func(context.Context, desktop
 func (conn *desktopConn) endpoint() sshconn.Endpoint {
 	host := conn.request.Host
 	if host.Protocol == protocolRDP {
-		return sshconn.Endpoint{Host: host.Address, Port: host.Port, User: rdpAccountPrefix + host.User}
+		account := host.User
+		if conn.redirectAsking {
+			account = conn.redirectAccount
+		}
+		return sshconn.Endpoint{Host: host.Address, Port: host.Port, User: rdpAccountPrefix + account}
 	}
 	if host.Protocol == protocolSPICE {
 		return sshconn.Endpoint{Host: host.Address, Port: host.Port, User: spiceAccount}
@@ -301,12 +340,62 @@ func (conn *desktopConn) publish() {
 // the user has answered or the connection was cancelled.
 func (conn *desktopConn) ask() (string, error) {
 	conn.mu.Lock()
-	conn.attempt++
+	if conn.redirectRefused {
+		conn.attempt = 1
+	} else {
+		conn.attempt++
+	}
+	conn.redirectRefused = false
+	return conn.askPassword(conn.attempt, false)
+}
+
+// askAccount asks for the password of the account an RDP redirection names
+// in place of the user's. The question names that account, so the vault keeps
+// its answer apart from the host's own password (see passwordPart).
+func (conn *desktopConn) askAccount(domain, username string) (string, error) {
+	account := username
+	if domain != "" {
+		account = domain + `\` + username
+	}
+	key := rdp.RedirectAccountKey(domain, username)
+	conn.mu.Lock()
+	if answer, ok := conn.redirectAnswers[key]; ok {
+		conn.mu.Unlock()
+		return answer, nil
+	}
+	if conn.session != nil {
+		// The session runs: a question now would take its pane away, and the
+		// running state could only come back before the server has checked
+		// the answer. The redirection ends the session instead.
+		conn.mu.Unlock()
+		return "", fmt.Errorf("the server moved the session to %s, whose password it did not send", account)
+	}
+	if conn.redirectAttempts == nil {
+		conn.redirectAttempts = map[string]int{}
+	}
+	conn.redirectAccount = account
+	conn.redirectAttempts[key]++
+	answer, err := conn.askPassword(conn.redirectAttempts[key], true)
+	if err == nil {
+		conn.mu.Lock()
+		if conn.redirectAnswers == nil {
+			conn.redirectAnswers = map[string]string{}
+		}
+		conn.redirectAnswers[key] = answer
+		conn.mu.Unlock()
+	}
+	return answer, err
+}
+
+// askPassword publishes one secret question, with conn.mu held, and waits
+// for its answer. redirect says it is for the account in redirectAccount.
+func (conn *desktopConn) askPassword(attempt int, redirect bool) (string, error) {
 	conn.prompt++
 	conn.asking = true
+	conn.redirectAsking = redirect
 	conn.credentialMode, conn.credentialFields = false, 1
 	conn.status = sshconn.Status{
-		Version: conn.status.Version, Phase: sshconn.PhasePasswordPrompt, Prompt: conn.prompt, Endpoint: conn.endpoint(), Attempt: conn.attempt,
+		Version: conn.status.Version, Phase: sshconn.PhasePasswordPrompt, Prompt: conn.prompt, Endpoint: conn.endpoint(), Attempt: attempt,
 		// A remote desktop asks one plain secret question. Autofill and the
 		// save box both decide by the question list; without it a saved VNC or
 		// RDP password can be written but never used again.
@@ -316,7 +405,7 @@ func (conn *desktopConn) ask() (string, error) {
 	select {
 	case answers := <-conn.answers:
 		conn.mu.Lock()
-		conn.asking = false
+		conn.asking, conn.redirectAsking = false, false
 		conn.status = sshconn.Status{Version: conn.status.Version, Phase: sshconn.PhaseConnecting, Endpoint: conn.endpoint()}
 		conn.publish()
 		return answers[0], nil
@@ -367,10 +456,26 @@ func (conn *desktopConn) run() {
 	var err error
 	for {
 		session, err = conn.open(conn.ctx, conn.request)
-		if !isDesktopAuthFailure(err) || conn.ctx.Err() != nil {
+		// A password the server's redirection sent is not the user's: asking
+		// the user again would blame, and forget, the user's own.
+		if !isDesktopAuthFailure(err) || errors.Is(err, rdp.ErrRedirectPasswordRefused) || conn.ctx.Err() != nil {
 			break
 		}
 		// Refused: the next attempt asks again, and the dialog says so.
+		conn.mu.Lock()
+		refused, redirected := errors.AsType[*rdp.RedirectedAccountError](err)
+		conn.redirectRefused = redirected
+		if redirected {
+			// Only the account refused is asked again, as a retry even when
+			// its answer came from the pane this one was redialed for.
+			key := rdp.RedirectAccountKey(refused.Domain, refused.Username)
+			delete(conn.redirectAnswers, key)
+			if conn.redirectAttempts == nil {
+				conn.redirectAttempts = map[string]int{}
+			}
+			conn.redirectAttempts[key] = max(conn.redirectAttempts[key], 1)
+		}
+		conn.mu.Unlock()
 	}
 	conn.mu.Lock()
 	switch {
@@ -662,11 +767,7 @@ func (state *State) newDesktopConn(session *Session, host Host, target desktopTa
 	}
 	conn := newDesktopConn(host, notify, open, state.connectionTimeout, state.proxyForHost(host), certs)
 	if previous != nil {
-		previous.mu.Lock()
-		for identity, trusted := range previous.trusted {
-			conn.trusted[identity] = trusted
-		}
-		previous.mu.Unlock()
+		conn.inherit(previous)
 	}
 	if state.options.KnownHostsPath != "" {
 		conn.identityFile = filepath.Join(filepath.Dir(state.options.KnownHostsPath), rdpCertificatesFile)

@@ -322,7 +322,10 @@ func (state *State) submitPassword() {
 		} else {
 			state.stageSecret(session, state.passwordName(session), basePassword)
 		}
-		session.typedPendingName, session.typedPendingValue = state.passwordName(session), basePassword
+		if _, redirected := rdpRedirectAccount(session.host, session.endpoint); !redirected {
+			// Sibling tabs borrow the host's own password, not a redirected account's.
+			session.typedPendingName, session.typedPendingValue = state.passwordName(session), basePassword
+		}
 	}
 	if otpQuestionIndex(state.passwordQuestions) >= 0 || isCombinedOTPQuestion(state.passwordQuestions) {
 		// A refused code is the user's to retype, not one to refill.
@@ -372,6 +375,9 @@ func (state *State) passwordBindableHostID(session *Session) uint32 {
 	if session == nil {
 		return 0
 	}
+	if _, redirected := rdpRedirectAccount(session.host, session.endpoint); redirected && session.role == sshconn.EndpointTarget {
+		return 0 // binding would make it the password of the host's own account
+	}
 	if session.role == sshconn.EndpointTarget && session.host.ID != 0 {
 		if _, ok := state.hostByID(session.host.ID); ok {
 			return session.host.ID
@@ -390,8 +396,9 @@ func (state *State) updatePasswordCanSave(session *Session) {
 	vaultFile := state.secrets.vault
 	canUseVault := vaultFile != nil && vaultFile.PrepareIfUnlocked() == nil
 	passwordIndex := basePasswordInputIndex(state.passwordQuestions, state.promptPasswordTOTP(session, state.passwordQuestions))
-	if passwordIndex < 0 {
-		state.secrets.canSave = false
+	if passwordIndex < 0 || isRedirectedAccountQuestion(session) {
+		// A redirected account's password is not kept (see rdpRedirectPasswordPart).
+		state.secrets.canSave, state.secrets.save = false, false
 		return
 	}
 	if state.passwordCredential != "" {
