@@ -947,10 +947,10 @@ func TestARestoredMuxTabWhoseSessionIsGoneSaysSo(t *testing.T) {
 	}
 }
 
-// A restore that does not bring back the tab a multiplexer tab was opened from
-// leaves the multiplexer tab on its page: it never logs in to the host on its
-// own, which the restore's limit on connections would not count.
-func TestARestoredMuxTabWithoutItsSourceStaysOnItsPage(t *testing.T) {
+// With only the tab in front restored, a multiplexer tab in front brings back
+// the tab it was opened from, in another tab, and attaches on its connection:
+// the one login the host needs.
+func TestARestoredMuxTabInFrontBringsItsSourceBack(t *testing.T) {
 	world, options, dials, shares := muxSavedTabs(t, restoreConnectActive)
 	state := newTestState(t, options)
 	state.Wake()
@@ -958,6 +958,35 @@ func TestARestoredMuxTabWithoutItsSourceStaysOnItsPage(t *testing.T) {
 	if state.activeSessionID != tab.ID {
 		t.Fatalf("the mux tab is not in front")
 	}
+	if len(world.conns) != dials+1 {
+		t.Fatalf("restore dialed %d, want the source tab's one dial", len(world.conns)-dials)
+	}
+	back := world.conns[dials]
+	back.mu.Lock()
+	back.runCommand = func(context.Context, string, int) ([]byte, error) { return muxAnswer(muxTwoSessions), nil }
+	back.mu.Unlock()
+	back.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseConnected
+		status.ServerVersion = "SSH-2.0-Test"
+	})
+	state.Wake()
+	back.shell(t)
+	waitUntil(t, state, "the mux tab to attach", func() bool { return len(world.shared) == shares+1 })
+	if len(world.conns) != dials+1 {
+		t.Fatalf("the mux tab dialed on its own: %d dials", len(world.conns)-dials)
+	}
+}
+
+// A multiplexer tab whose source tab is not restored with it stays on its
+// page: it never logs in to the host on its own, which the restore's limit on
+// connections would not count.
+func TestARestoredMuxTabWithoutItsSourceStaysOnItsPage(t *testing.T) {
+	world, options, dials, shares := muxSavedTabs(t, restoreConnectAll)
+	state := newTestState(t, options)
+	state.sessions[1].muxSource = 0 // its source tab was not saved
+	state.sessions[0].restored = false
+	state.Wake()
+	tab := &state.sessions[1]
 	if !tab.restored || tab.reconnectPending || len(world.conns) != dials || len(world.shared) != shares {
 		t.Fatalf("mux tab: restored %v pending %v, dialed %d borrowed %d; want it left on its page", tab.restored, tab.reconnectPending, len(world.conns)-dials, len(world.shared)-shares)
 	}

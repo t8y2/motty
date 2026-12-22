@@ -67,12 +67,31 @@ func (state *State) connectRestoredSessions() {
 	}
 	// A startup local tab may already be in front. Restore every pane of the
 	// tab that was active when the window was saved.
-	var visible map[uint32]bool
+	var visible, sources map[uint32]bool
 	if state.restoreConnect == restoreConnectActive {
 		panes := state.deck.Panes(state.savedActiveWorkspace, nil)
 		visible = make(map[uint32]bool, len(panes))
 		for _, pane := range panes {
 			visible[uint32(pane.SessionID)] = true
+		}
+		// A multiplexer tab in front attaches on the tab it was opened from,
+		// which is usually in another tab: that one comes back with it, after
+		// the panes in front. One on this computer borrows nothing.
+		sources = make(map[uint32]bool)
+		for _, pane := range panes {
+			session, ok := state.sessionByIDPointer(uint32(pane.SessionID))
+			if !ok || session.isLocal() || !session.restored || !state.canReconnect(session) {
+				continue
+			}
+			for hops := 0; ok && session.muxName != "" && session.muxSource != 0 && hops < len(state.sessions); hops++ {
+				session, ok = state.sessionByIDPointer(session.muxSource)
+				if ok && !visible[session.ID] {
+					sources[session.ID] = true
+				}
+			}
+		}
+		for id := range sources {
+			visible[id] = true
 		}
 	}
 	dialed := 0
@@ -81,7 +100,12 @@ func (state *State) connectRestoredSessions() {
 	// wait to borrow their connections rather than log in to the host again.
 	order := make([]int, 0, len(state.sessions))
 	for index := range state.sessions {
-		if state.sessions[index].muxName == "" {
+		if state.sessions[index].muxName == "" && !sources[state.sessions[index].ID] {
+			order = append(order, index)
+		}
+	}
+	for index := range state.sessions {
+		if state.sessions[index].muxName == "" && sources[state.sessions[index].ID] {
 			order = append(order, index)
 		}
 	}
