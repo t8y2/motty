@@ -24,11 +24,18 @@ import (
 // key file carries nothing to import. Both spellings of the LogonType element
 // are read: FileZilla 3.72 writes "Logontype" where older files write
 // "LogonType".
+// These are the numbers FileZilla writes in <Protocol>, in FileZilla's own
+// order: 2 is HTTP and 3 is implicit FTPS (FTPS), 4 is explicit FTPS (FTPES) and
+// 6 is plain FTP chosen despite a server that offered TLS. A real export writes
+// only the number, never <Encryption> or <TLS>, so the number decides the kind.
 const (
 	fileZillaFTP = iota
 	fileZillaSFTP
 	fileZillaFTPOverHTTP
-	fileZillaFTPS
+	fileZillaImplicitFTPS
+	fileZillaFTPES
+	_ // 5 is unassigned
+	fileZillaInsecureFTP
 )
 
 const (
@@ -210,20 +217,22 @@ func addFileZillaSite(result *Result, site fileZillaSite, group, source string) 
 		}
 	}
 	switch protocol {
-	case fileZillaFTP, fileZillaFTPS:
+	case fileZillaFTP, fileZillaImplicitFTPS, fileZillaFTPES, fileZillaInsecureFTP:
 		enc := strings.ToLower(strings.TrimSpace(site.Encryption))
 		tlsFlag := strings.TrimSpace(site.TLS)
 		// ponytail: implicit FTPS has no AUTH TLS command; importing it as explicit
-		// FTPS cannot connect. enc "3" = FileZilla "Require implicit FTP over TLS".
-		// Upgrade path: support implicit FTPS as its own transport.
-		implicit := strings.Contains(enc, "implicit") || enc == "3"
+		// FTPS cannot connect. Upgrade path: support implicit FTPS as its own transport.
+		implicit := protocol == fileZillaImplicitFTPS || strings.Contains(enc, "implicit")
 		if implicit {
 			result.warn("%s: %s uses implicit FTPS, which is not supported; skipped", source, host)
 			result.Skipped++
 			return
 		}
-		secure := protocol == fileZillaFTPS || tlsFlag == "1" ||
-			enc == "2" || (strings.Contains(enc, "require") && strings.Contains(enc, "tls"))
+		// The protocol number is the answer; Encryption and TLS are older
+		// spellings that only a plain FTP site still needs read.
+		secure := protocol == fileZillaFTPES ||
+			(protocol == fileZillaFTP && (tlsFlag == "1" || enc == "2" ||
+				(strings.Contains(enc, "require") && strings.Contains(enc, "tls"))))
 		result.add(Entry{Protocol: FTP, Secure: secure, Name: name, Group: group,
 			Host: host, Port: port, User: user, Password: password, Source: source})
 	case fileZillaSFTP:

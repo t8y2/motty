@@ -93,9 +93,9 @@ type Client struct {
 	config  Config
 	timeout time.Duration
 
-	ctx      context.Context
-	cancel   context.CancelFunc
-	dialCtx  context.Context // ponytail: preserve caller-cancel semantics during dial only. Upgrade path: plumb ctx per command.
+	ctx     context.Context
+	cancel  context.CancelFunc
+	dialCtx context.Context // ponytail: preserve caller-cancel semantics during dial only. Upgrade path: plumb ctx per command.
 
 	mu     sync.Mutex // one command, and one transfer, at a time
 	conn   net.Conn
@@ -398,7 +398,7 @@ func (client *Client) replyLocked() (int, string, error) {
 		if err != nil {
 			return code, strings.Join(lines, "\n"), err
 		}
-		total += len(line) + 2 // CRLF
+		total += len(line) + 2    // CRLF
 		if total > maxReplyLine { // ponytail: cap total multiline reply size. Upgrade path: Config limit.
 			return code, strings.Join(lines, "\n"), errors.New("ftp: reply too long")
 		}
@@ -983,7 +983,6 @@ func (client *Client) replyLockedAfterTransfer() (int, string, error) {
 	return client.replyLocked()
 }
 
-
 // ftpError is a server reply that refused a command.
 type ftpError struct {
 	code int
@@ -1012,6 +1011,7 @@ func isNotFoundFTP(err error) bool {
 	}
 	return false
 }
+
 // passiveAddress reads the address and port out of a PASV reply. An empty
 // address means the server named none the client can use.
 func passiveAddress(text string) (string, int, bool) {

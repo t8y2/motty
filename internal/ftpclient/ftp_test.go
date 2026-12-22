@@ -1240,7 +1240,6 @@ func TestTransferInterrupted_DataDroppedMidRead(t *testing.T) {
 	}
 }
 
-
 func TestStatPermissionErrorIsNotNotExist(t *testing.T) {
 	server := newFakeServer(t)
 	client := server.dial(t, Config{})

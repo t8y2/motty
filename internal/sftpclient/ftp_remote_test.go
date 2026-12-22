@@ -242,25 +242,21 @@ type ftpExtended interface {
 	MkdirAll(string) error
 }
 
-func TestFTPBackendRenameStatErrorPropagates(t *testing.T) {
-	boom := errors.New("permission denied")
+func TestFTPBackendRenameRefusesInsteadOfReplacing(t *testing.T) {
+	// FTP's rename always replaces, and a Stat before it races another client,
+	// so the backend refuses the operation and leaves the server untouched.
 	fake := newFakeFTP()
-	fake.statErrs = map[string]error{"/dst.txt": boom}
 	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }).(interface {
 		Remote
 		Rename(string, string) error
 	})
 	fake.files["/src.txt"] = "hello"
-	err := remote.Rename("/src.txt", "/dst.txt")
-	// ponytail: only ErrNotExist may proceed; a permission/timeout Stat must not overwrite.
-	if !errors.Is(err, os.ErrPermission) {
-		t.Fatalf("rename returned %v, want permission error", err)
+	err := remote.Rename("/src.txt", "/notes.txt")
+	if !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("rename over an existing name gave %v, want ErrUnsupported", err)
 	}
-	if _, ok := fake.files["/src.txt"]; !ok {
-		t.Fatal("source was renamed despite stat error on destination")
-	}
-	if got := fake.files["/dst.txt"]; got != "" {
-		t.Fatalf("destination was overwritten despite stat error: %q", got)
+	if fake.files["/src.txt"] != "hello" || fake.files["/notes.txt"] != "hello ftp" {
+		t.Fatalf("refused rename touched the files: %+v", fake.files)
 	}
 }
 
@@ -292,19 +288,15 @@ func TestFTPBackendWritesUploadsAndFolders(t *testing.T) {
 	if !fake.dirs["/a"] || !fake.dirs["/a/b"] || !fake.dirs["/a/b/c"] {
 		t.Fatalf("dirs = %+v", fake.dirs)
 	}
-	if err := remote.Rename("/new.txt", "/moved.txt"); err != nil {
-		t.Fatal(err)
+	// Rename is refused outright: FTP's rename always replaces, so it cannot
+	// promise not to. PosixRename is the call that puts a file over another.
+	if err := remote.Rename("/new.txt", "/moved.txt"); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("rename gave %v, want ErrUnsupported", err)
 	}
-	if _, ok := fake.files["/new.txt"]; ok {
-		t.Fatal("source remained after rename")
+	if fake.files["/new.txt"] != "hello" || len(fake.renames) != 0 {
+		t.Fatalf("refused rename touched the server: files=%+v renames=%v", fake.files, fake.renames)
 	}
-	if fake.files["/moved.txt"] != "hello" {
-		t.Fatalf("renamed file = %q", fake.files["/moved.txt"])
-	}
-	if err := remote.Rename("/moved.txt", "/notes.txt"); err == nil || !errors.Is(err, os.ErrExist) {
-		t.Fatalf("rename over existing gave %v, want ErrExist", err)
-	}
-	if err := remote.PosixRename("/moved.txt", "/notes.txt"); err != nil {
+	if err := remote.PosixRename("/new.txt", "/notes.txt"); err != nil {
 		t.Fatal(err)
 	}
 	if fake.files["/notes.txt"] != "hello" {

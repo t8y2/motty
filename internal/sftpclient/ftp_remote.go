@@ -260,19 +260,14 @@ func (remote *ftpRemote) RemoveDirectory(name string) error {
 	return remote.doOnce(func(session FTPAccount) error { return session.RemoveDirectory(name) })
 }
 
-// Rename never replaces, the way SFTP's rename behaves: the panel asks for this
-// one when a name is being chosen and for PosixRename when a file is being put
-// over another.
-// ponytail: FTP has no atomic no-clobber rename; Stat+RNTO still races. Upgrade path: server-side RNFR guard.
+// Rename refuses rather than replace: FTP's RNFR/RNTO always overwrites, and a
+// Stat before it still races another client that creates the name in between.
+// The panel asks for this one when a name is being chosen, so the answer has to
+// be no rather than a maybe; PosixRename is the call for putting a file over
+// another. A server that guards the name itself would lift this.
+// ponytail: no no-clobber rename in FTP. Upgrade path: server-side RNFR guard.
 func (remote *ftpRemote) Rename(oldPath, newPath string) error {
-	return remote.doOnce(func(session FTPAccount) error {
-		if _, err := session.Stat(newPath); err == nil {
-			return fmt.Errorf("%s: %w", newPath, os.ErrExist)
-		} else if err != nil && !errors.Is(mapFTPError(err), os.ErrNotExist) {
-			return err
-		}
-		return session.Rename(oldPath, newPath)
-	})
+	return fmt.Errorf("ftp: rename to %s: %w", newPath, ErrUnsupported)
 }
 
 // PosixRename replaces whatever stands at the destination, which is all an FTP

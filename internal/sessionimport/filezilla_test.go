@@ -32,10 +32,9 @@ const fileZillaSites = `<?xml version="1.0" encoding="UTF-8"?>
 		<Server>
 			<Host>secure.example.com</Host>
 			<Port>21</Port>
-			<Protocol>3</Protocol>
+			<Protocol>4</Protocol>
 			<User>bob</User>
 			<Pass>s3cret</Pass>
-			<TLS>1</TLS>
 		</Server>
 		<Server>
 			<Host>shell.example.com</Host>
@@ -266,6 +265,59 @@ func TestParseFileZillaFollowsANameWhenTheSiteHasOne(t *testing.T) {
 	}
 }
 
+func TestParseFileZillaReadsProtocolNumbers(t *testing.T) {
+	// A real export writes only the <Protocol> number: 0 FTP, 3 implicit FTPS,
+	// 4 explicit FTPS (FTPES) and 6 plain FTP chosen despite a TLS offer.
+	const content = `<?xml version="1.0" encoding="UTF-8"?>
+<FileZilla3 version="3.66.4">
+	<Servers>
+		<Server>
+			<Host>plain.example.com</Host>
+			<Protocol>0</Protocol>
+		</Server>
+		<Server>
+			<Host>insecure.example.com</Host>
+			<Protocol>6</Protocol>
+		</Server>
+		<Server>
+			<Host>explicit.example.com</Host>
+			<Port>21</Port>
+			<Protocol>4</Protocol>
+		</Server>
+		<Server>
+			<Host>implicit.example.com</Host>
+			<Port>990</Port>
+			<Protocol>3</Protocol>
+		</Server>
+	</Servers>
+</FileZilla3>`
+	result, err := ParseFileZilla(writeFileZilla(t, "sitemanager.xml", content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, entry := range result.Entries {
+		if entry.Protocol != FTP {
+			t.Fatalf("%s imported as %v, want FTP", entry.Host, entry.Protocol)
+		}
+		got[entry.Host] = entry.Secure
+	}
+	if secure, ok := got["plain.example.com"]; !ok || secure {
+		t.Fatalf("plain FTP = %v %v, want imported insecure", secure, ok)
+	}
+	if secure, ok := got["insecure.example.com"]; !ok || secure {
+		t.Fatalf("INSECURE_FTP = %v %v, want imported insecure", secure, ok)
+	}
+	if !got["explicit.example.com"] {
+		t.Fatal("explicit FTPS (Protocol 4) was not imported as secure")
+	}
+	if _, ok := got["implicit.example.com"]; ok {
+		t.Fatal("implicit FTPS (Protocol 3) was imported as explicit FTPS")
+	}
+	if result.Skipped != 1 || len(result.Warnings) != 1 || !strings.Contains(result.Warnings[0], "implicit") {
+		t.Fatalf("expected implicit FTPS skipped+warned, skipped=%d warnings=%v", result.Skipped, result.Warnings)
+	}
+}
 
 func TestParseFileZillaRequiresExplicitTLSFromEncryptionField(t *testing.T) {
 	// FileZilla 3.x exports "Encryption" (Require explicit/implicit FTP over TLS).
