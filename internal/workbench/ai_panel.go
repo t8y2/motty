@@ -806,19 +806,19 @@ func (state *State) reconcileWorkspacePanels(size gfx.Size, keep sidePanel) {
 			}
 			plan = state.workspaceDockPlan(workspace, size)
 		}
-		if state.monitorShown(workspace) && !state.sidePanelDetached(sidePanelMonitor) && !plan.docked(sidePanelMonitor) {
+		if state.monitorShown(workspace) && !state.sidePanelDetachedForWorkspace(sidePanelMonitor, workspace) && !plan.docked(sidePanelMonitor) {
 			procDrawer := procDocked != nil && !plan.docked(sidePanelProcesses)
 			contDrawer := contDocked != nil && !plan.docked(sidePanelContainers)
 			if procDrawer || contDrawer {
-				if keep == sidePanelMonitor {
+				if keep == sidePanelProcesses || keep == sidePanelContainers {
+					state.closeMonitor()
+				} else {
 					if procDrawer {
 						procDocked.dispose()
 					}
 					if contDrawer {
 						contDocked.dispose()
 					}
-				} else {
-					state.closeMonitor()
 				}
 			}
 		}

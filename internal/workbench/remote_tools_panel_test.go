@@ -760,9 +760,30 @@ func TestRemoteToolsSidePanelReviewRegressions(t *testing.T) {
 			t.Fatalf("narrow drawer reconciliation failed: procClosed=%v contClosed=%v", procWin2.closed, contWin2.closed)
 		}
 
+		// Passive narrow resize (keep == 0) preserves Monitor and disposes colliding docked remote panel drawer.
+		state.viewport = gfx.Size{Width: 1600, Height: 900}
+		state.openMonitor(state.deck.ActiveWorkspace())
+		if !state.monitorShown(state.deck.ActiveWorkspace()) {
+			t.Fatal("expected Monitor to open on wide viewport")
+		}
+		state.openProcessToolsWindow(source)
+		procWin3 := state.remoteWindows[len(state.remoteWindows)-1]
+		host.until(t, func() bool { return !procWin3.ui.remote.loading && len(procWin3.ui.remote.procs) > 0 })
+		state.dockRemoteToolToPanel(procWin3, &right)
+		state.reconcileWorkspacePanels(gfx.Size{Width: 780, Height: 700}, 0)
+		if !state.monitorShown(state.deck.ActiveWorkspace()) || !procWin3.closed {
+			t.Fatalf("passive narrow resize should preserve Monitor and dispose remote panel drawer: monitorShown=%v procClosed=%v",
+				state.monitorShown(state.deck.ActiveWorkspace()), procWin3.closed)
+		}
+
 		// P1-4: closeTerminalOnlyPanels closes docked remote tool panels.
+		state.closeMonitor()
+		state.viewport = gfx.Size{Width: 1600, Height: 900}
+		state.openContainerToolsWindow(source)
+		contWin3 := state.remoteWindows[len(state.remoteWindows)-1]
+		state.dockRemoteToolToPanel(contWin3, &right)
 		state.closeTerminalOnlyPanels()
-		if !contWin2.closed || len(state.remoteWindows) != 0 {
+		if !contWin3.closed || len(state.remoteWindows) != 0 {
 			t.Fatal("closeTerminalOnlyPanels must dispose docked remote tools panels")
 		}
 	})

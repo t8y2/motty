@@ -184,10 +184,14 @@ func (state *State) activateWorkspaceForConnection(conn Connection) {
 			continue
 		}
 		if ws, pane, ok := state.deck.PaneForSession(layoutcore.SessionID(state.sessions[i].ID)); ok {
-			state.deck.ActivateWorkspace(ws)
-			state.deck.ActivatePane(ws, pane)
-			state.activeSessionID = state.sessions[i].ID
-			state.syncActiveSession()
+			if state.deck.ActiveWorkspace() != ws {
+				state.activateWorkspace(ws)
+			}
+			if state.deck.ActivePane(ws) != pane {
+				state.activatePane(ws, pane)
+			} else if state.activeSection != sectionTerminal {
+				state.setActiveSection(sectionTerminal)
+			}
 			return
 		}
 	}
@@ -197,9 +201,9 @@ func (state *State) openRemoteToolInMainPanel(w *remoteToolsWindow) {
 	if state == nil || state.closed || state.terminalOnly || w == nil || w.closed || w.owner != state {
 		return
 	}
+	state.activateWorkspaceForConnection(w.connection)
 	w.inMainPanel = true
 	w.invalidate = state.invalidateWindow
-	state.activateWorkspaceForConnection(w.connection)
 	state.setActiveSection(sectionTerminal)
 	state.reconcileWorkspacePanels(state.viewport, w.sidePanel())
 	state.panelDockChanged()
@@ -226,6 +230,7 @@ func (state *State) dockRemoteToolToPanel(w *remoteToolsWindow, edge *components
 		win.Close()
 	}
 	w.docking = false
+	state.activateWorkspaceForConnection(w.connection)
 	w.inMainPanel = true
 	w.invalidate = state.invalidateWindow
 	if edge != nil {
@@ -233,7 +238,6 @@ func (state *State) dockRemoteToolToPanel(w *remoteToolsWindow, edge *components
 		dock := &state.panelDocks[panel]
 		dock.edge, dock.set = *edge, true
 	}
-	state.activateWorkspaceForConnection(w.connection)
 	state.setActiveSection(sectionTerminal)
 	state.reconcileWorkspacePanels(state.viewport, w.sidePanel())
 	state.panelDockChanged()
