@@ -867,3 +867,82 @@ func TestWindowsVolumeInspectEscapesDoubleQuotes(t *testing.T) {
 		}
 	})
 }
+
+func TestKubernetesContainerRuntimeAnswers(t *testing.T) {
+	cases := []struct {
+		answer  string
+		program string
+		runtime Runtime
+	}{
+		{"motty-cri-engine /usr/bin/crictl containerd\n", "/usr/bin/crictl", RuntimeContainerdCRI},
+		{"motty-cri-engine crictl cri-o\n", "crictl", RuntimeCRIO},
+		{"motty-cri-engine /usr/local/bin/crictl cri\n", "/usr/local/bin/crictl", RuntimeCRIO},
+		{"motty-k8s-engine /usr/local/bin/nerdctl\n", "/usr/local/bin/nerdctl", RuntimeContainerdK8s},
+		{"motty-k8s-engine nerdctl\n", "nerdctl", RuntimeContainerdK8s},
+		{"nerdctl\n", "nerdctl", RuntimeContainerd},
+		{"crictl\n", "crictl", RuntimeCRIO},
+	}
+	for _, tc := range cases {
+		program, runtime, ok := resolveEngineProgram("linux", tc.answer)
+		if !ok || program != tc.program || runtime != tc.runtime {
+			t.Fatalf("resolveEngineProgram(%q) = %q, %v, %v; want %q, %v", tc.answer, program, runtime, ok, tc.program, tc.runtime)
+		}
+	}
+	for _, answer := range []string{"motty-k8s-engine /tmp/not-an-engine\n", "motty-k8s-engine /usr/bin/docker\n", "motty-cri-engine /tmp/crictl containerd\n"} {
+		if program, runtime, ok := resolveEngineProgram("linux", answer); ok {
+			t.Fatalf("resolveEngineProgram accepted %q as %q, %v", answer, program, runtime)
+		}
+	}
+}
+
+func TestNerdctlKubernetesNodeTargetsK8sNamespace(t *testing.T) {
+	if RuntimeContainerdK8s.Command() != "nerdctl --namespace k8s.io" || RuntimeContainerdK8s.DisplayName() != "containerd" {
+		t.Fatalf("Kubernetes nerdctl command/name = %q/%q", RuntimeContainerdK8s.Command(), RuntimeContainerdK8s.DisplayName())
+	}
+	rec := &scriptedRunner{results: []scriptedResult{{output: ""}}}
+	engine := &engineRunner{Runner: rec, system: "linux", runtime: RuntimeContainerdK8s, program: "/usr/local/bin/nerdctl"}
+	if _, err := engine.RunCommand(context.Background(), "docker ps -a", 1024); err != nil {
+		t.Fatal(err)
+	}
+	if got := unwrapPOSIXShell(t, rec.commands[0]); got != "/usr/local/bin/nerdctl --namespace k8s.io ps -a" {
+		t.Fatalf("Kubernetes nerdctl command = %q", got)
+	}
+	if command, ok := LogsCommand(RuntimeContainerdK8s, "123456789abc"); !ok || command != "nerdctl --namespace k8s.io logs -f --tail 200 123456789abc" {
+		t.Fatalf("Kubernetes nerdctl logs command = %q %v", command, ok)
+	}
+	if command, ok := PullCommand(RuntimeContainerdK8s, "nginx:1"); !ok || command != "nerdctl --namespace k8s.io pull nginx:1" {
+		t.Fatalf("Kubernetes nerdctl pull command = %q %v", command, ok)
+	}
+}
+
+// The shell probe tells a Kubernetes node before choosing nerdctl, and tries
+// crictl there before the default-namespace nerdctl. Both scripts must remain
+// readable by a non-POSIX login shell through the POSIX wrapper.
+func TestKubernetesProbeAndCommandScripts(t *testing.T) {
+	probe := unixContainerCommand("linux", "", true, "")
+	for _, want := range []string{
+		"motty_k8s_node()", "/var/lib/kubelet", "/etc/kubernetes/kubelet.conf",
+		"motty_cri_runtime()", "motty-cri-engine", "motty-k8s-engine",
+	} {
+		if !strings.Contains(probe, want) {
+			t.Fatalf("probe script lacks %q:\n%s", want, probe)
+		}
+	}
+	early := strings.Index(probe, "motty_k8s_node && command -v crictl")
+	nerdctl := strings.Index(probe, "command -v nerdctl")
+	late := strings.Index(probe, "! motty_k8s_node && command -v crictl")
+	if early < 0 || nerdctl < 0 || late < 0 || !(early < nerdctl && nerdctl < late) {
+		t.Fatalf("crictl/nerdctl probe order is wrong: early=%d nerdctl=%d late=%d", early, nerdctl, late)
+	}
+	if fishArg := parseFishCommandArg(t, posixShellCommand(probe)); fishArg != probe {
+		t.Fatalf("fish decoded probe differently:\ngot:  %q\nwant: %q", fishArg, probe)
+	}
+
+	command := unixContainerCommand("linux", "ps -a", false, "")
+	if !strings.Contains(command, "' --namespace k8s.io ps -a; else '") || !strings.Contains(command, "motty-cri-engine") {
+		t.Fatalf("command script lacks the Kubernetes namespace or CRI marker:\n%s", command)
+	}
+	if fishArg := parseFishCommandArg(t, posixShellCommand(command)); fishArg != command {
+		t.Fatalf("fish decoded command differently:\ngot:  %q\nwant: %q", fishArg, command)
+	}
+}

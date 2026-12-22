@@ -1171,7 +1171,7 @@ type ToolsMessages struct {
 	RemoteEmptyNetworks             string
 	RemoteConfirmRemoveImageTitle   string
 	RemoteConfirmRemoveImageFmt     string
-	RemoteConfirmRemoveImageCRIOFmt string
+	RemoteConfirmRemoveImageCRIFmt  string
 	RemoteConfirmRemoveVolumeTitle  string
 	RemoteConfirmRemoveVolumeFmt    string
 	RemoteConfirmRemoveNetworkTitle string

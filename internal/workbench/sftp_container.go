@@ -735,9 +735,9 @@ func (runner *sftpContainerRunner) hostCommand(script string, input bool) (strin
 		return "", errors.New("container files: this connection is not available")
 	}
 	if input {
-		return remotetools.ContainerExecCommandInput(runner.engine.program, runner.engine.dockerContext, runner.id, script)
+		return remotetools.ContainerExecCommandInput(runner.engine.runtime, runner.engine.program, runner.engine.dockerContext, runner.id, script)
 	}
-	return remotetools.ContainerExecCommand(runner.engine.program, runner.engine.dockerContext, runner.id, script)
+	return remotetools.ContainerExecCommand(runner.engine.runtime, runner.engine.program, runner.engine.dockerContext, runner.id, script)
 }
 
 func (runner *sftpContainerRunner) Run(ctx context.Context, script string) ([]byte, error) {

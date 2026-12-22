@@ -933,7 +933,7 @@ func (w *remoteToolsWindow) declarePrototypeTitlebar() {
 			iconColor = rp.purple
 			badgeText = "Podman"
 			badgeBg, badgeFg = rp.purpleSoft, rp.purple
-		case remotetools.RuntimeContainerd:
+		case remotetools.RuntimeContainerd, remotetools.RuntimeContainerdK8s, remotetools.RuntimeContainerdCRI:
 			iconGlyph = lucideIcons[iconContainerd]
 			iconColor = rp.green
 			badgeText = "containerd"
@@ -1054,7 +1054,7 @@ func (w *remoteToolsWindow) declarePrototypePrimaryToolbar() remoteTab {
 				}
 				ui.Menu(ctxBtn, &view.dockerContextMenuOpen, w.ui.declareRemoteDockerContextMenu)
 			}
-			if w.mode == remoteModeContainers && !w.ui.remoteCRIO() {
+			if w.mode == remoteModeContainers && !w.ui.remoteCRI() {
 				diskDisabled := view.noDocker && view.collectedAt.IsZero()
 				diskBtn := ui.ButtonBase(m.RemoteDiskUsage).Height(30).PadX(10).Gap(6).Radius(7).Outline().Shrink(0).
 					Disabled(diskDisabled).Tooltip(m.RemoteDiskUsage).Hit(hitRemoteDiskUsage, m.RemoteDiskUsage)
@@ -1533,12 +1533,12 @@ func (state *State) declareRemoteRowQuickActions(record *remoteRow, height float
 			case "running":
 				iconAct(m.RemoteRestart, lucideIcons[iconRefresh], rp.muted, hitRemoteRestart, rowDisabled)
 				iconAct(m.RemoteStop, lucideIcons[iconStop], rp.muted, hitRemoteStop, rowDisabled)
-				if !state.remoteCRIO() {
+				if !state.remoteCRI() {
 					iconAct(m.RemotePause, lucideIcons[iconPause], rp.muted, hitRemotePause, rowDisabled)
 				}
 				iconAct(m.RemoteEnterShell, lucideIcons[iconTerminal], rp.blue, hitRemoteShell, shellDisabled)
 			case "paused":
-				if !state.remoteCRIO() {
+				if !state.remoteCRI() {
 					iconAct(m.RemoteUnpause, lucideIcons[iconPlay], rp.green, hitRemoteUnpause, rowDisabled)
 				}
 				iconAct(m.RemoteStop, lucideIcons[iconStop], rp.muted, hitRemoteStop, rowDisabled)
@@ -1593,7 +1593,7 @@ func (state *State) declareRemoteRowQuickActions(record *remoteRow, height float
 			}
 
 		case remoteImages:
-			if !state.remoteCRIO() {
+			if !state.remoteCRI() {
 				iconAct(m.RemoteImageHistory, lucideIcons[iconHistory], rp.muted, hitRemoteImageHistory, false)
 				iconAct(m.RemoteImageTag, lucideIcons[iconTags], rp.muted, hitRemoteImageTag, rowDisabled)
 				iconAct(m.RemoteExport, lucideIcons[iconFileDown], rp.muted, hitRemoteExport, rowDisabled)
