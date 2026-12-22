@@ -1498,7 +1498,7 @@ func (tab *sftpPaneTab) reconnectBrowser(source *Session) {
 		tab.initialPath = ""
 		tab.view.sftpFolder.history = sftpHistory{}
 		tab.view.sftpFolder.path = ""
-		tab.view.sftpFolder.allRows = nil
+		tab.view.sftpFolder.setListingRows(nil)
 		tab.view.sftpFolder.rows = nil
 		tab.view.sftpFolder.crumbs = nil
 		tab.view.restorePath = ""
