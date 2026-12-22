@@ -100,6 +100,9 @@ type sftpFolder struct {
 	path             string
 	filenameEncoding string
 	allRows          []sftpRow
+	rowOrder         []int // indexes into allRows in display order
+	orderedBy        sftpWindowSort
+	visibleAt        []int // display position by listing index, -1 when filtered out
 	rows             []sftpRow
 	crumbs           []sftpCrumb
 	selected         int
@@ -1697,7 +1700,7 @@ func (state *State) applySFTPListingNavigation(view *sftpView, remotePath string
 		view.refreshAfterListing = ""
 		state.refreshSFTPDirectoryKeeping(view, remotePath, view.refreshStatus)
 	}
-	view.allRows = rows
+	view.setListingRows(rows)
 	state.loadTypeIcons(view, rows)
 	view.crumbs = prepareSFTPCrumbs(view.crumbs, remotePath)
 	for index := range view.crumbs {
@@ -1829,7 +1832,7 @@ func (state *State) updateSFTPRows(view *sftpView, entries []sftpclient.Entry) {
 			selected[view.rows[index].entry.Name] = struct{}{}
 		}
 	}
-	view.allRows = prepareRemoteSFTPRows(view.allRows, entries, view.filenameEncoding)
+	view.setListingRows(prepareRemoteSFTPRows(view.allRows, entries, view.filenameEncoding))
 	state.loadTypeIcons(view, view.allRows)
 	if view.detached != nil {
 		view.detached.observeDirectoryTreeListingForView(view, view.path, entries)
@@ -3158,10 +3161,10 @@ func (state *State) dropSFTPDeletedRows(view *sftpView, folder *sftpFolder, name
 	for _, name := range names {
 		gone[name] = struct{}{}
 	}
-	folder.allRows = slices.DeleteFunc(folder.allRows, func(row sftpRow) bool {
+	folder.setListingRows(slices.DeleteFunc(folder.allRows, func(row sftpRow) bool {
 		_, deleted := gone[row.entry.Name]
 		return deleted
-	})
+	}))
 	state.applySFTPFilter(view, folder, false)
 	if view.detached != nil {
 		entries := make([]sftpclient.Entry, len(folder.allRows))
