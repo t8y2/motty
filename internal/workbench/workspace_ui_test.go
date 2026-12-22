@@ -1263,3 +1263,38 @@ func TestWorkspacePaneSplitterStaysOnSeamWhenCompressed(t *testing.T) {
 		t.Fatalf("asymmetric divider centre %v detached from deck seam %v (workspace width=%v, ratio=%v)", center, want, bounds.Width, split.Ratio)
 	}
 }
+
+// A single connection page has no other pane to be told apart from, so it
+// must not paint the active-split accent line across its top edge. A split
+// whose active pane needs the connection page still marks that pane.
+func TestSinglePaneConnectionPageDoesNotPaintSplitAccent(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	connect(t, state, world)
+	size := gfx.Size{Width: 1200, Height: 800}
+	state.Resize(size)
+	frame := state.workspacePixelBounds(size)
+	accent := state.activePaneAccent()
+	hasAccent := func(canvas *gfx.Canvas) bool {
+		for _, rect := range canvas.Rectangles() {
+			if rect.Color == accent && rect.Bounds.Height == 1 && rect.Bounds.Y == frame.Y && rect.Bounds.Width >= frame.Width/3 {
+				return true
+			}
+		}
+		return false
+	}
+	canvas, _ := paintAt(state, size)
+	if hasAccent(canvas) {
+		t.Fatalf("a single connection pane painted the active-split accent line at %+v", frame)
+	}
+	state.Click(hitPaneSplitHorizontal)
+	if len(world.conns) != 2 {
+		t.Fatalf("the split dialed %d connections, want 2", len(world.conns))
+	}
+	world.conns[1].set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseHostKeyPrompt; s.HostKey = testHostKey })
+	state.Wake()
+	canvas, _ = paintAt(state, size)
+	if !hasAccent(canvas) {
+		t.Fatal("an active connection page in a split did not paint the active-pane accent line")
+	}
+}

@@ -1242,6 +1242,7 @@ func TestEnumValuesAreStable(t *testing.T) {
 		ReasonNone, ReasonUserClosed, ReasonConnectFailed, ReasonAuthFailed,
 		ReasonHostKeyRejected, ReasonCanceled, ReasonTimeout, ReasonNetworkLost,
 		ReasonShellFailed, ReasonTrackingOff, ReasonProcessRestart, ReasonUnknown,
+		ReasonSessionEnded,
 	}
 	for i, reason := range reasons {
 		if want := Reason(i); reason != want {

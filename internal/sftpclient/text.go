@@ -39,6 +39,7 @@ var (
 	ErrExternalEditTooLarge = errors.New("sftp: remote file exceeds 32 MiB")
 	ErrUnsupportedEncoding  = errors.New("sftp: remote file is not UTF-8 text")
 	ErrRemoteChanged        = errors.New("sftp: remote file changed since it was opened")
+	ErrEndpointChanged      = errors.New("sftp: remote endpoint changed")
 )
 
 // errEditOwnerUnpreserved marks a save that cannot give the replacement the
@@ -48,8 +49,20 @@ var errEditOwnerUnpreserved = errors.New("sftp: cannot preserve the file owner")
 
 var utf8ByteOrderMark = []byte{0xef, 0xbb, 0xbf}
 
-// Revision is the content identity captured when a remote text file is opened.
-type Revision [sha256.Size]byte
+// Revision is the content and endpoint identity captured when a remote file is
+// opened. Epoch identifies the worker's opened subsystem instance so writes
+// with unknown (empty) endpoint identity are allowed only on the original
+// unchanged connection.
+type Revision struct {
+	Hash       [sha256.Size]byte
+	EndpointID string
+	Epoch      uint64
+}
+
+// NewRevision returns a Revision binding data's SHA-256 hash to endpointID.
+func NewRevision(data []byte, endpointID string) Revision {
+	return Revision{Hash: sha256.Sum256(data), EndpointID: endpointID}
+}
 
 // TextDocument is a bounded UTF-8 remote file prepared for an application-owned
 // editor. UTF8BOM preserves an existing byte-order mark without exposing it as
@@ -65,7 +78,13 @@ func (worker *Worker) openText(client Remote, remotePath string, generation uint
 	if err != nil {
 		return TextDocument{}, err
 	}
-	return decodeTextDocument(content)
+	doc, err := decodeTextDocument(content)
+	if err != nil {
+		return TextDocument{}, err
+	}
+	doc.Revision.EndpointID = endpointIdentity(client)
+	doc.Revision.Epoch = worker.currentClientEpoch()
+	return doc, nil
 }
 
 func (worker *Worker) saveText(client Remote, remotePath, value string, revision Revision, utf8BOM bool, generation uint64) (TextDocument, error) {
@@ -76,7 +95,13 @@ func (worker *Worker) saveText(client Remote, remotePath, value string, revision
 	if err = worker.replaceDocumentBytes(client, remotePath, content, revision, MaxEditFileBytes, generation); err != nil {
 		return TextDocument{}, err
 	}
-	return decodeTextDocument(content)
+	doc, err := decodeTextDocument(content)
+	if err != nil {
+		return TextDocument{}, err
+	}
+	doc.Revision.EndpointID = endpointIdentity(client)
+	doc.Revision.Epoch = worker.currentClientEpoch()
+	return doc, nil
 }
 
 // replaceDocumentBytes saves content over a remote file the user opened at
@@ -88,7 +113,26 @@ func (worker *Worker) saveText(client Remote, remotePath, value string, revision
 // the server refuses the owner change, it writes the file in place instead, as
 // vim does under backupcopy=auto. In-place writing also keeps the original
 // inode, ACLs and hard links, at the cost of atomicity.
+func (worker *Worker) checkDocumentEndpoint(client Remote, remotePath string, revision Revision) error {
+	currentEndpoint := endpointIdentity(client)
+	if revision.EndpointID != "" || currentEndpoint != "" {
+		if revision.EndpointID != currentEndpoint {
+			return fmt.Errorf("%w: %s", ErrEndpointChanged, remotePath)
+		}
+		return nil
+	}
+	// When both endpoint IDs are empty (identity unknown), allow saving only
+	// on the exact same unchanged worker client epoch.
+	if revision.Epoch != 0 && worker.currentClientEpoch() != revision.Epoch {
+		return fmt.Errorf("%w: %s", ErrEndpointChanged, remotePath)
+	}
+	return nil
+}
+
 func (worker *Worker) replaceDocumentBytes(client Remote, remotePath string, content []byte, revision Revision, limit int, generation uint64) error {
+	if err := worker.checkDocumentEndpoint(client, remotePath, revision); err != nil {
+		return err
+	}
 	advanced, ok := client.(transferRemote)
 	if !ok {
 		if scp, ok := client.(*scpRemote); ok {
@@ -117,10 +161,15 @@ func (worker *Worker) replaceDocumentBytes(client Remote, remotePath string, con
 	return worker.replaceDocumentInPlace(client, advanced, remotePath, content, revision, limit, generation)
 }
 
-// checkDocumentRevision reports ErrRemoteChanged unless the remote file still
-// has the content the editor opened. limit is the bound the document was opened
-// under, so a file that grew past it is a change rather than a read.
+// checkDocumentRevision reports ErrEndpointChanged when the write reaches a
+// different remote host than revision recorded, or ErrRemoteChanged unless the
+// remote file still has the content the editor opened. limit is the bound the
+// document was opened under, so a file that grew past it is a change rather
+// than a read.
 func (worker *Worker) checkDocumentRevision(client Remote, remotePath string, revision Revision, limit int, generation uint64) error {
+	if err := worker.checkDocumentEndpoint(client, remotePath, revision); err != nil {
+		return err
+	}
 	current, err := worker.readFileBytes(client, remotePath, generation, limit)
 	if err != nil {
 		if editReadMeansConflict(err) {
@@ -128,7 +177,7 @@ func (worker *Worker) checkDocumentRevision(client Remote, remotePath string, re
 		}
 		return err
 	}
-	if Revision(sha256.Sum256(current)) != revision {
+	if sha256.Sum256(current) != revision.Hash {
 		return fmt.Errorf("%w: %s", ErrRemoteChanged, remotePath)
 	}
 	return nil
@@ -418,7 +467,7 @@ func (sink *boundedBytes) Write(chunk []byte) (int, error) {
 }
 
 func decodeTextDocument(content []byte) (TextDocument, error) {
-	document := TextDocument{Revision: Revision(sha256.Sum256(content))}
+	document := TextDocument{Revision: NewRevision(content, "")}
 	if bytes.HasPrefix(content, utf8ByteOrderMark) {
 		document.UTF8BOM = true
 		content = content[len(utf8ByteOrderMark):]

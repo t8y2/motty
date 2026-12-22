@@ -72,10 +72,17 @@ func (r *systemRunner) RunCommand(ctx context.Context, command string, limit int
 		}
 		return r.Runner.RunCommand(ctx, command, limit)
 	}
+	probe := command == runtimeProbeCommand
 	if isEngine {
-		command = unixContainerCommand(r.system, args, command == runtimeProbeCommand, r.dockerContext)
+		command = unixContainerCommand(r.system, args, probe, r.dockerContext)
 	}
-	return r.Runner.RunCommand(ctx, posixShellCommand(command), limit)
+	output, err := r.Runner.RunCommand(ctx, posixShellCommand(command), limit)
+	if isEngine && !probe {
+		if program, _, ok := criEngineMarker(output); ok {
+			return runCRICommand(ctx, r.Runner, r.system, program, args, limit)
+		}
+	}
+	return output, err
 }
 
 // ResolveEngine discovers the container engine once and returns a Runner that
@@ -142,7 +149,13 @@ func (r *engineRunner) RunCommand(ctx context.Context, command string, limit int
 		}
 		return r.Runner.RunCommand(ctx, command, limit)
 	}
+	if isEngine && r.runtime.IsCRI() {
+		return runCRICommand(ctx, r.Runner, r.system, r.program, args, limit)
+	}
 	if isEngine {
+		if r.runtime == RuntimeContainerdK8s {
+			args = "--namespace k8s.io " + args
+		}
 		command = r.program + " " + args
 	}
 	return r.Runner.RunCommand(ctx, posixShellCommand(command), limit)
@@ -166,6 +179,13 @@ func containerEngines(system string) []containerEngine {
 		engines[1].paths = append(engines[1].paths, "/opt/homebrew/bin/podman")
 		engines[2].paths = append(engines[2].paths, "/opt/homebrew/bin/nerdctl")
 	}
+	if system != "windows" {
+		crioPaths := []string{"/usr/local/bin/crictl", "/usr/bin/crictl"}
+		if system == "darwin" {
+			crioPaths = append(crioPaths, "/opt/homebrew/bin/crictl")
+		}
+		engines = append(engines, containerEngine{name: "crictl", paths: crioPaths})
+	}
 	return engines
 }
 
@@ -181,15 +201,43 @@ func engineCandidates(system string) []engineCandidate {
 }
 
 func engineCandidatesForContext(system, dockerContext string) []engineCandidate {
+	engines := containerEngines(system)
+	var crictl *containerEngine
+	for i := range engines {
+		if engines[i].name == "crictl" {
+			engine := engines[i]
+			crictl = &engine
+		}
+	}
 	var candidates []engineCandidate
-	for _, engine := range containerEngines(system) {
+	add := func(engine containerEngine, prefix string) {
 		if dockerContext != "" && engine.name != "docker" {
-			continue
+			return
 		}
-		candidates = append(candidates, engineCandidate{"command -v " + engine.name + " >/dev/null 2>&1", engine.name})
+		candidates = append(candidates, engineCandidate{prefix + "command -v " + engine.name + " >/dev/null 2>&1", engine.name})
 		for _, path := range engine.paths {
-			candidates = append(candidates, engineCandidate{"[ -x " + path + " ]", path})
+			candidates = append(candidates, engineCandidate{prefix + "[ -x " + path + " ]", path})
 		}
+	}
+	for _, engine := range engines {
+		if engine.name == "docker" || engine.name == "podman" {
+			add(engine, "")
+		}
+	}
+	// On a Kubernetes node the CRI containers are the node's workload; reach
+	// them through crictl before a default-namespace nerdctl, which would
+	// otherwise look in the empty default containerd namespace.
+	if crictl != nil && system != "windows" {
+		add(*crictl, "motty_k8s_node && ")
+	}
+	for _, engine := range engines {
+		if engine.name == "nerdctl" {
+			add(engine, "")
+			break
+		}
+	}
+	if crictl != nil && system != "windows" {
+		add(*crictl, "! motty_k8s_node && ")
 	}
 	return candidates
 }
@@ -200,24 +248,63 @@ func engineRuntime(program string) Runtime {
 		return RuntimePodman
 	case "nerdctl":
 		return RuntimeContainerd
+	case "crictl":
+		return RuntimeCRIO
 	}
 	return RuntimeDocker
 }
 
+func engineCandidateNamed(system, program, name string) bool {
+	if path.Base(program) != name {
+		return false
+	}
+	for _, candidate := range engineCandidates(system) {
+		if candidate.program == program {
+			return true
+		}
+	}
+	return false
+}
+
+func criRuntimeKind(kind string) Runtime {
+	switch kind {
+	case "containerd":
+		return RuntimeContainerdCRI
+	case "cri-o":
+		return RuntimeCRIO
+	}
+	return RuntimeCRIO
+}
+
 // resolveEngineProgram reads the probe's answer: a Unix probe prints the
-// program it would run, and a Windows probe prints the engine name because its
+// program it would run, or an engine marker when the runtime needs a special
+// driver or namespace. A Windows probe prints the engine name because its
 // prelude finds the executable itself. Anything else is not an answer.
 func resolveEngineProgram(system, answer string) (string, Runtime, bool) {
+	line, _, _ := strings.Cut(strings.TrimSpace(answer), "\n")
+	line = strings.TrimSpace(line)
 	if system == "windows" {
-		switch answer {
+		switch line {
 		case "docker", "podman", "nerdctl":
-			return answer, engineRuntime(answer), true
+			return line, engineRuntime(line), true
 		}
 		return "", 0, false
 	}
+	if program, kind, ok := criEngineMarker([]byte(line)); ok {
+		if !engineCandidateNamed(system, program, "crictl") {
+			return "", 0, false
+		}
+		return program, criRuntimeKind(kind), true
+	}
+	if program, ok := k8sEngineMarker([]byte(line)); ok {
+		if !engineCandidateNamed(system, program, "nerdctl") {
+			return "", 0, false
+		}
+		return program, RuntimeContainerdK8s, true
+	}
 	for _, candidate := range engineCandidates(system) {
-		if answer == candidate.program {
-			return answer, engineRuntime(answer), true
+		if line == candidate.program {
+			return line, engineRuntime(line), true
 		}
 	}
 	return "", 0, false
@@ -246,15 +333,59 @@ func unixContainerCommand(system, args string, probe bool, dockerContext string)
 	installed := func(c engineCandidate) string { return c.condition }
 	emit := func(chain *strings.Builder, keyword, condition, program string) {
 		chain.WriteString(keyword + " " + condition + "; then ")
-		if probe {
+		switch base := path.Base(program); {
+		case probe && base == "crictl":
+			chain.WriteString("printf '" + criEngineMarkerPrefix + "%s %s\\n' '" + program + "' \"$(motty_cri_runtime '" + program + "')\"; ")
+		case probe && base == "nerdctl":
+			chain.WriteString("if motty_k8s_node; then printf 'motty-k8s-engine %s\\n' '" + program + "'; else printf '%s\\n' '" + program + "'; fi; ")
+		case probe:
 			chain.WriteString("printf '%s\\n' '" + program + "'; ")
-		} else {
+		case base == "crictl":
+			// crictl speaks CRI JSON, not Docker templates: the controller
+			// adapts the command once the shell has chosen crictl.
+			chain.WriteString("printf '" + criEngineMarkerPrefix + "%s\\n' '" + program + "'; ")
+		case base == "nerdctl":
+			// Kubernetes keeps its containers in the k8s.io namespace; plain
+			// nerdctl would list the empty default namespace instead.
+			chain.WriteString("if motty_k8s_node; then '" + program + "' --namespace k8s.io " + args + "; else '" + program + "' " + args + "; fi; ")
+		default:
 			chain.WriteString(program + " " + args + "; ")
 		}
 	}
 	var chain strings.Builder
 	if probe {
 		chain.WriteString(probeMarker + "\n")
+	}
+	chain.WriteString(`motty_k8s_node() {
+[ -d /var/lib/kubelet ] || [ -f /etc/kubernetes/kubelet.conf ] || [ -d /var/lib/rancher/k3s ] || [ -d /var/lib/rancher/rke2 ] || [ -d /var/lib/k0s ]
+}
+`)
+	if probe {
+		chain.WriteString(`motty_cri_runtime() {
+motty_cri_output=$motty_version
+case "$motty_cri_output" in
+*"RuntimeName:"*|*containerd.sock*|*crio.sock*) ;;
+*) motty_cri_output=$("$1" version 2>&1) ;;
+esac
+motty_cri_name=
+while IFS= read -r motty_cri_line; do
+case "$motty_cri_line" in
+*"RuntimeName:"*) motty_cri_name=${motty_cri_line#*RuntimeName:}; break ;;
+esac
+done <<EOF
+$motty_cri_output
+EOF
+case "$motty_cri_name" in
+*containerd*) printf 'containerd' ;;
+*cri-o*) printf 'cri-o' ;;
+*) case "$motty_cri_output" in
+*containerd.sock*) printf 'containerd' ;;
+*crio.sock*) printf 'cri-o' ;;
+*) printf 'cri' ;;
+esac ;;
+esac
+}
+`)
 	}
 	versionArgs := "version"
 	if dockerContext != "" && validName(dockerContext) {

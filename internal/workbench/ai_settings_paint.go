@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"path/filepath"
 	"strconv"
@@ -933,10 +934,12 @@ func (state *State) bindAIInputFields() {
 	cfg.modelInput.Restrict(modelNameRune, 200)
 	cfg.stepsInput.Restrict(decimalDigit, 3)
 	cfg.mcpPortInput.Restrict(decimalDigit, 5)
+	cfg.mcpListenHostInput.Restrict(printableLine, 64)
 	cfg.agentCmdInput.Restrict(printableLine, 4096)
 	cfg.modelSearchField.Bind(&cfg.modelSearch)
 	cfg.modelField.Bind(&cfg.modelInput)
 	cfg.mcpPortField.Bind(&cfg.mcpPortInput)
+	cfg.mcpListenHostField.Bind(&cfg.mcpListenHostInput)
 	cfg.agentCmdField.Bind(&cfg.agentCmdInput)
 	// Seed the count before binding, so the first paint shows the stored value
 	// instead of reporting the seed as an edit. An edit already open (a press
@@ -1021,6 +1024,50 @@ func (state *State) declareAIMCPPortField() ui.Box {
 		Size(96, 32)
 }
 
+func (state *State) declareAIMCPListenHostField() ui.Box {
+	cfg := &state.ai.cfg
+	state.bindAIInputFields()
+	if !cfg.mcpListenHostEditing {
+		stored := state.ai.settings.mcpListenHost
+		if cfg.mcpListenHostInput.String() != stored {
+			cfg.mcpListenHostInput.SetSelection(text.Range{Start: 0, End: cfg.mcpListenHostInput.RuneCount()})
+			cfg.mcpListenHostInput.Insert(stored)
+		}
+	}
+	m := state.messages.AISettings
+	return ui.TextField(&cfg.mcpListenHostField, defaultForwardBindAddress, m.MCPListenHost, ui.WithID(hitAISetMCPListenHost)).
+		Size(160, 32)
+}
+
+func (state *State) aiMCPListenHostExposed() bool {
+	host := state.ai.settings.mcpListenHost
+	if state.ai.cfg.mcpListenHostEditing {
+		host = strings.TrimSpace(state.ai.cfg.mcpListenHostInput.String())
+	}
+	return mcpListenHostExposed(host)
+}
+
+func (state *State) aiMCPListenHostWarning() string {
+	host := state.ai.settings.mcpListenHost
+	if state.ai.cfg.mcpListenHostEditing {
+		host = strings.TrimSpace(state.ai.cfg.mcpListenHostInput.String())
+	}
+	if !mcpListenHostExposed(host) {
+		return ""
+	}
+	m := state.messages.AISettings
+	parts := []string{m.MCPListenHostWarning}
+	if ip := net.ParseIP(mcpEffectiveListenHost(host)); ip != nil && !ip.IsUnspecified() {
+		parts = append(parts, m.MCPListenHostSpecificIPNote)
+	}
+	if !state.ai.cfg.mcpListenHostEditing && state.aiMCPReady() {
+		if remoteURL := state.aiMCPRemoteURL(); remoteURL != "" {
+			parts = append(parts, fmt.Sprintf(m.MCPListenHostRemoteURLFmt, remoteURL))
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
 func (state *State) paintAIBehaviour(page *settingsPage) {
 	m := state.messages.AISettings
 	settings := &state.ai.settings
@@ -1094,6 +1141,8 @@ func (state *State) paintAIMCP(page *settingsPage) {
 		endpoint = m.MCPNotRunning
 		if url := state.aiMCPURL(); url != "" {
 			endpoint = url
+		} else if remoteURL := state.aiMCPRemoteURL(); remoteURL != "" {
+			endpoint = remoteURL
 		}
 	}
 	endpointColor := pal.muted
@@ -1102,6 +1151,7 @@ func (state *State) paintAIMCP(page *settingsPage) {
 		endpointColor = pal.danger
 	}
 	ready := state.aiMCPReady()
+	localReady := state.aiMCPLocalReady()
 
 	// The switch is the HTTP service's, and says what it is doing now: off,
 	// running at its address, or why it could not start. The standalone server
@@ -1146,7 +1196,11 @@ func (state *State) paintAIMCP(page *settingsPage) {
 			})
 			return
 		}
-		state.paintAIMCPConfig(page, endpoint, ready)
+		configStatus := endpoint
+		if ready && !localReady {
+			configStatus = m.MCPListenHostSpecificIPNote
+		}
+		state.paintAIMCPConfig(page, configStatus, localReady)
 	})
 
 	// The two ways in have their own permissions, side by side so neither is
@@ -1176,6 +1230,16 @@ func (state *State) paintAIMCP(page *settingsPage) {
 	})
 
 	page.group(m.MCPSecService, func() {
+		listenHostDescription, listenHostColor := m.MCPListenHostDesc, pal.muted
+		if state.ai.cfg.mcpListenHostError {
+			listenHostDescription, listenHostColor = m.MCPListenHostInvalidRow, pal.danger
+		}
+		page.mcpFrame(m.MCPListenHost, listenHostDescription, listenHostColor, func() {
+			state.declareAIMCPListenHostField()
+		})
+		if warning := state.aiMCPListenHostWarning(); warning != "" {
+			page.mcpAccessWarning(warning)
+		}
 		portDescription, portColor := m.MCPPortDesc, pal.muted
 		if state.ai.cfg.mcpPortError {
 			portDescription, portColor = m.MCPPortInvalidRow, pal.danger
@@ -1184,7 +1248,7 @@ func (state *State) paintAIMCP(page *settingsPage) {
 			state.declareAIMCPPortField()
 		})
 		page.mcpFrame(m.MCPEndpoint, endpoint, endpointColor, func() {
-			page.mcpCopyButton(hitAISetMCPCopyURL, m.MCPCopyURL, !ready)
+			page.mcpCopyButton(hitAISetMCPCopyURL, m.MCPCopyURL, !localReady)
 		})
 		description, color := m.MCPTokenDesc, pal.muted
 		if state.ai.cfg.tokenReset {

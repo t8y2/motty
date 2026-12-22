@@ -8,6 +8,7 @@ import (
 	"github.com/vivaui/viva/ui"
 	"motty/internal/sessionlog"
 	"motty/internal/sshconn"
+	layoutcore "motty/internal/workspace"
 )
 
 // The confirmation before a live session is reconnected or disconnected.
@@ -22,6 +23,7 @@ var (
 // its connection is to be ended or made again.
 type sessionLink struct {
 	session    uint32
+	sessions   []uint32 // a workspace-wide reconnect or disconnect
 	disconnect bool
 	// A host may have desktops in other windows. Their IDs are window-local,
 	// and reconnecting a tab replaces the connection without changing its ID.
@@ -51,6 +53,103 @@ func (state *State) askSessionLink(session *Session, disconnect bool) {
 		state.sessionLink.rdpConn = session.conn
 		state.sessionLink.rdpTitle = session.Title
 	}
+	state.modal = modalSessionLink
+}
+
+// workspaceSessionIDs lists the sessions bound to one workspace, in pane order.
+func (state *State) workspaceSessionIDs(workspaceID layoutcore.WorkspaceID) []uint32 {
+	var ids []uint32
+	var seen map[uint32]struct{}
+	for _, pane := range state.deck.Panes(workspaceID, nil) {
+		id := uint32(pane.SessionID)
+		if id == 0 {
+			continue
+		}
+		if _, ok := state.sessionByIDPointer(id); !ok {
+			continue
+		}
+		if seen != nil {
+			if _, ok := seen[id]; ok {
+				continue
+			}
+		} else {
+			seen = make(map[uint32]struct{}, 1)
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// workspaceHasMultipleSessions reports whether a workspace has more than one
+// session, the case where workspace-wide connection actions differ from the
+// active pane's own.
+func (state *State) workspaceHasMultipleSessions(workspaceID layoutcore.WorkspaceID) bool {
+	first := uint32(0)
+	for _, pane := range state.deck.Panes(workspaceID, nil) {
+		id := uint32(pane.SessionID)
+		if id == 0 {
+			continue
+		}
+		if _, ok := state.sessionByIDPointer(id); !ok {
+			continue
+		}
+		if first == 0 {
+			first = id
+		} else if id != first {
+			return true
+		}
+	}
+	return false
+}
+
+// workspaceLinkSessionIDs lists the sessions a workspace-wide reconnect or
+// disconnect can act on.
+func (state *State) workspaceLinkSessionIDs(workspaceID layoutcore.WorkspaceID, disconnect bool) []uint32 {
+	var ids []uint32
+	for _, id := range state.workspaceSessionIDs(workspaceID) {
+		session, ok := state.sessionByIDPointer(id)
+		if !ok {
+			continue
+		}
+		if disconnect {
+			if state.canDisconnect(session) {
+				ids = append(ids, id)
+			}
+		} else if state.canReconnect(session) || state.canReconnectLive(session) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// askWorkspaceLink asks before a workspace-wide reconnect or disconnect, unless
+// every reconnectable session is already down and reconnecting only dials it.
+func (state *State) askWorkspaceLink(workspaceID layoutcore.WorkspaceID, disconnect bool) {
+	ids := state.workspaceLinkSessionIDs(workspaceID, disconnect)
+	if len(ids) == 0 {
+		return
+	}
+	state.activateWorkspace(workspaceID)
+	if !disconnect {
+		live := false
+		for _, id := range ids {
+			if session, ok := state.sessionByIDPointer(id); ok && state.canReconnectLive(session) {
+				live = true
+				break
+			}
+		}
+		if !live {
+			for _, id := range ids {
+				if session, ok := state.sessionByIDPointer(id); ok && state.canReconnect(session) {
+					state.reconnect(session)
+				}
+			}
+			state.save()
+			return
+		}
+	}
+	state.sessionLink = sessionLink{sessions: ids, disconnect: disconnect}
 	state.modal = modalSessionLink
 }
 
@@ -84,6 +183,26 @@ func (state *State) clickSessionLinkDialog(id gfx.ID) {
 			if owner.closed {
 				return
 			}
+		}
+		if len(pending.sessions) > 0 {
+			for _, id := range pending.sessions {
+				session, ok := owner.sessionByIDPointer(id)
+				if !ok {
+					continue
+				}
+				if pending.disconnect {
+					if owner.canDisconnect(session) {
+						owner.disconnect(session)
+					}
+				} else if owner.canReconnect(session) || owner.canReconnectLive(session) {
+					owner.reconnect(session)
+				}
+			}
+			owner.save()
+			if owner != state {
+				owner.invalidateWindow()
+			}
+			return
 		}
 		session, ok := owner.sessionByIDPointer(pending.session)
 		if !ok || (pending.rdpOwner != nil && session.conn != pending.rdpConn) {
@@ -120,14 +239,22 @@ func (state *State) declareSessionLinkDialog() {
 	if state.sessionLink.disconnect {
 		title, description, confirm = messages.DisconnectTitleFmt, messages.DisconnectDescription, messages.DisconnectConfirm
 	}
-	name := ""
-	if state.sessionLink.rdpOwner != nil {
-		description = messages.RDPDisconnectDescription
-		name = state.sessionLink.rdpTitle
-	} else if session, ok := state.sessionByIDPointer(state.sessionLink.session); ok {
-		name = session.Title
+	if len(state.sessionLink.sessions) > 0 {
+		if state.sessionLink.disconnect {
+			title, description, confirm = messages.DisconnectAllTitle, messages.DisconnectAllDescription, messages.MenuDisconnectAll
+		} else {
+			title, description, confirm = messages.ReconnectAllTitle, messages.ReconnectAllDescription, messages.MenuReconnectAll
+		}
+	} else {
+		name := ""
+		if state.sessionLink.rdpOwner != nil {
+			description = messages.RDPDisconnectDescription
+			name = state.sessionLink.rdpTitle
+		} else if session, ok := state.sessionByIDPointer(state.sessionLink.session); ok {
+			name = session.Title
+		}
+		title = fmt.Sprintf(title, name)
 	}
-	title = fmt.Sprintf(title, name)
 	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), dialogViewport(), 520, description, 0)
 	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Description: description, Width: 520, Height: height, Layer: dialogLayer,

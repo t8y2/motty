@@ -933,11 +933,16 @@ func (w *remoteToolsWindow) declarePrototypeTitlebar() {
 			iconColor = rp.purple
 			badgeText = "Podman"
 			badgeBg, badgeFg = rp.purpleSoft, rp.purple
-		case remotetools.RuntimeContainerd:
+		case remotetools.RuntimeContainerd, remotetools.RuntimeContainerdK8s, remotetools.RuntimeContainerdCRI:
 			iconGlyph = lucideIcons[iconContainerd]
 			iconColor = rp.green
 			badgeText = "containerd"
 			badgeBg, badgeFg = rp.greenSoft, rp.green
+		case remotetools.RuntimeCRIO:
+			iconGlyph = lucideIcons[iconContainerd]
+			iconColor = rp.amber
+			badgeText = "CRI-O"
+			badgeBg, badgeFg = rp.amberSoft, rp.amber
 		default:
 			badgeText = "Docker"
 			badgeBg, badgeFg = rp.blueSoft, rp.blue
@@ -1049,7 +1054,7 @@ func (w *remoteToolsWindow) declarePrototypePrimaryToolbar() remoteTab {
 				}
 				ui.Menu(ctxBtn, &view.dockerContextMenuOpen, w.ui.declareRemoteDockerContextMenu)
 			}
-			if w.mode == remoteModeContainers {
+			if w.mode == remoteModeContainers && !w.ui.remoteCRI() {
 				diskDisabled := view.noDocker && view.collectedAt.IsZero()
 				diskBtn := ui.ButtonBase(m.RemoteDiskUsage).Height(30).PadX(10).Gap(6).Radius(7).Outline().Shrink(0).
 					Disabled(diskDisabled).Tooltip(m.RemoteDiskUsage).Hit(hitRemoteDiskUsage, m.RemoteDiskUsage)
@@ -1103,7 +1108,7 @@ func (w *remoteToolsWindow) declareContainerTabStrip(rp remoteVisualColors, dang
 		Draw(func(d *ui.DrawContext) {
 			d.Canvas.RoundedBorder(d.Rect, 9, 1, rp.border, rp.shell)
 		}).Children(func() {
-		for _, candidate := range containerTabChoices {
+		for _, candidate := range w.ui.containerTabs() {
 			active := view.tab == candidate
 			label := w.ui.remoteTabLabel(candidate)
 			count, hasCount := w.ui.remoteTabItemCount(candidate)
@@ -1528,10 +1533,14 @@ func (state *State) declareRemoteRowQuickActions(record *remoteRow, height float
 			case "running":
 				iconAct(m.RemoteRestart, lucideIcons[iconRefresh], rp.muted, hitRemoteRestart, rowDisabled)
 				iconAct(m.RemoteStop, lucideIcons[iconStop], rp.muted, hitRemoteStop, rowDisabled)
-				iconAct(m.RemotePause, lucideIcons[iconPause], rp.muted, hitRemotePause, rowDisabled)
+				if !state.remoteCRI() {
+					iconAct(m.RemotePause, lucideIcons[iconPause], rp.muted, hitRemotePause, rowDisabled)
+				}
 				iconAct(m.RemoteEnterShell, lucideIcons[iconTerminal], rp.blue, hitRemoteShell, shellDisabled)
 			case "paused":
-				iconAct(m.RemoteUnpause, lucideIcons[iconPlay], rp.green, hitRemoteUnpause, rowDisabled)
+				if !state.remoteCRI() {
+					iconAct(m.RemoteUnpause, lucideIcons[iconPlay], rp.green, hitRemoteUnpause, rowDisabled)
+				}
 				iconAct(m.RemoteStop, lucideIcons[iconStop], rp.muted, hitRemoteStop, rowDisabled)
 			default:
 				iconAct(m.RemoteStart, lucideIcons[iconPlay], rp.green, hitRemoteStart, rowDisabled)
@@ -1584,9 +1593,11 @@ func (state *State) declareRemoteRowQuickActions(record *remoteRow, height float
 			}
 
 		case remoteImages:
-			iconAct(m.RemoteImageHistory, lucideIcons[iconHistory], rp.muted, hitRemoteImageHistory, false)
-			iconAct(m.RemoteImageTag, lucideIcons[iconTags], rp.muted, hitRemoteImageTag, rowDisabled)
-			iconAct(m.RemoteExport, lucideIcons[iconFileDown], rp.muted, hitRemoteExport, rowDisabled)
+			if !state.remoteCRI() {
+				iconAct(m.RemoteImageHistory, lucideIcons[iconHistory], rp.muted, hitRemoteImageHistory, false)
+				iconAct(m.RemoteImageTag, lucideIcons[iconTags], rp.muted, hitRemoteImageTag, rowDisabled)
+				iconAct(m.RemoteExport, lucideIcons[iconFileDown], rp.muted, hitRemoteExport, rowDisabled)
+			}
 			removeLabel := m.RemoteRemove
 			if record.inUse {
 				removeLabel = m.RemoteImageInUseRemove

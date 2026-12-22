@@ -1,6 +1,8 @@
 package sshconn
 
 import (
+	"crypto/fips140"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -36,6 +38,41 @@ func CompatibleAlgorithms() Algorithms {
 		MACs:         slices.Concat(supported.MACs, weak.MACs),
 		HostKeys:     slices.Concat(supported.HostKeys, weak.HostKeys),
 	}
+}
+
+// CompatibleWouldAgree reports whether offering the compatibility algorithms
+// would have given the connection something in common with the peer after an
+// algorithm negotiation failure. A kind the compatibility offer cannot widen,
+// such as compression, or a peer algorithm this build lacks returns false.
+func CompatibleWouldAgree(err error) bool {
+	var mismatch *ssh.AlgorithmNegotiationError
+	if !errors.As(err, &mismatch) {
+		return false
+	}
+	compatible := CompatibleAlgorithms()
+	var offered []string
+	switch mismatch.What {
+	case "key exchange":
+		offered = compatible.KeyExchanges
+	case "host key":
+		offered = compatible.HostKeys
+		if fips140.Enabled() {
+			// ssh-dss signs with SHA-1, which FIPS mode refuses.
+			offered = slices.DeleteFunc(offered, func(name string) bool { return name == ssh.InsecureKeyAlgoDSA })
+		}
+	case "client to server cipher", "server to client cipher":
+		offered = compatible.Ciphers
+	case "client to server MAC", "server to client MAC":
+		offered = compatible.MACs
+	default:
+		return false
+	}
+	for _, peer := range mismatch.RequestedAlgorithms {
+		if slices.Contains(offered, peer) {
+			return true
+		}
+	}
+	return false
 }
 
 // DefaultAlgorithms lists the selectable algorithms offered to a new host when

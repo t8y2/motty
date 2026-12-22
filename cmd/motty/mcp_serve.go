@@ -24,6 +24,7 @@ func runMCPServe(args []string) int {
 	dir := flags.String("data-dir", datadir.Current().Dir, "Motty configuration directory")
 	client := flags.String("http-client", "", "Issue or replace a desktop HTTP client token for the selected hosts and exit")
 	revoke := flags.String("revoke-http-client", "", "Revoke a named desktop HTTP client token and exit")
+	allHosts := flags.Bool("all-hosts", false, "Grant a desktop HTTP client dynamic access to all authorized SSH hosts (for --http-client)")
 	var hosts []string
 	flags.Func("host", "Limit this server to an authorized SSH host by ID, name, user@address:port, or address (repeatable)", func(value string) error {
 		hosts = append(hosts, value)
@@ -56,6 +57,10 @@ func runMCPServe(args []string) int {
 		flags.Usage()
 		return 2
 	}
+	if *allHosts && *client == "" {
+		fmt.Fprintln(os.Stderr, "motty mcp-serve: --all-hosts can only be used with --http-client")
+		return 2
+	}
 	options := workbench.AgentOptions{
 		KnownHostsPath: knownHostsPath(*dir),
 		AIDatabasePath: aiDatabasePath(*dir),
@@ -63,6 +68,7 @@ func runMCPServe(args []string) int {
 		Log:            os.Stderr,
 		TransferRoots:  transferRoots,
 		HostSelectors:  hosts,
+		AllHosts:       *allHosts,
 		AccessLimit:    *access,
 		AllowedTools:   allowedTools,
 		AllowSudo:      *allowSudo,

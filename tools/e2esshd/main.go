@@ -88,13 +88,24 @@ func main() {
 			log.Fatal("E2E_KEEPALIVE_DELAY must be a non-negative duration")
 		}
 	}
-	private, err := hostPrivateKey()
-	if err != nil {
-		log.Fatal(err)
-	}
-	signer, err := ssh.NewSignerFromKey(private)
-	if err != nil {
-		log.Fatal(err)
+	// E2ESSHD_DSA_HOST_KEY=1 presents a single ssh-dss host key, standing in for
+	// old devices that offer nothing newer.
+	var signer ssh.Signer
+	if os.Getenv("E2ESSHD_DSA_HOST_KEY") == "1" {
+		var err error
+		signer, err = newDSAHostSigner()
+		if err != nil {
+			log.Fatal(err)
+		}
+	} else {
+		private, err := hostPrivateKey()
+		if err != nil {
+			log.Fatal(err)
+		}
+		signer, err = ssh.NewSignerFromKey(private)
+		if err != nil {
+			log.Fatal(err)
+		}
 	}
 	fixture, err := prepareFixture()
 	if err != nil {

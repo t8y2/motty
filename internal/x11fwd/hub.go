@@ -38,8 +38,8 @@ type Builtin interface {
 	// Display describes the virtual display for the forwarded session.
 	Display() Display
 	// Owns reports whether display is the built-in server's own TCP listener.
-	// A session naming it keeps using the in-process path: the listener would
-	// demand its own cookie and ask right back into this process.
+	// Automatic forwarding uses the in-process path for this display so it
+	// does not connect back into the listener and its authorization flow.
 	Owns(display Display) bool
 	// Serve hands one validated client connection to the server. setup is the
 	// client's setup packet with the fake per-session cookie; the server owns
@@ -73,38 +73,27 @@ func (hub *Hub) Register(env Environ) (*Grant, error) {
 	hub.mu.Lock()
 	builtin := hub.builtin
 	hub.mu.Unlock()
-	if builtin != nil {
-		local, resolveErr := Resolve(env)
-		if resolveErr == nil && builtin.Owns(local.Display) {
-			// The display named is the built-in server's own port, whether or
-			// not DISPLAY was chosen explicitly.
-			return hub.registerInternal(builtin)
+	if env.Server == ServerBuiltin {
+		if builtin == nil {
+			return nil, ErrNoBuiltin
 		}
-		switch env.Server {
-		case ServerBuiltin:
-			return hub.registerInternal(builtin)
-		case ServerExternal:
-			// Only the computer's own X server; never fall back to the
-			// built-in one.
-		default:
-			if !env.ExplicitDisplay {
-				// A session without an explicit DISPLAY keeps using the X server the
-				// platform already has running (VcXsrv, XQuartz, Xorg); the built-in
-				// server only stands in when none is reachable.
-				if resolveErr == nil && local.Display.Probe() == nil {
-					return hub.registerLocal(local)
-				}
-				return hub.registerInternal(builtin)
-			}
-		}
-	} else if env.Server == ServerBuiltin {
-		return nil, ErrNoBuiltin
+		return hub.registerInternal(builtin)
 	}
+
 	local, err := Resolve(env)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		if builtin != nil && builtin.Owns(local.Display) {
+			if env.Server == ServerExternal {
+				return nil, &BuiltinDisplayError{Address: local.Display.Address}
+			}
+			return hub.registerInternal(builtin)
+		}
+		err = local.Display.Probe()
 	}
-	if err := local.Display.Probe(); err != nil {
+	if err != nil {
+		if builtin != nil && env.Server != ServerExternal && !env.ExplicitDisplay {
+			return hub.registerInternal(builtin)
+		}
 		return nil, err
 	}
 	return hub.registerLocal(local)

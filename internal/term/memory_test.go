@@ -1,11 +1,63 @@
 package term
 
 import (
+	"fmt"
 	"runtime"
 	"strings"
 	"testing"
 	"weak"
 )
+
+// An unlimited history is an explicit opt-in: it keeps every line the terminal
+// scrolled off, even past the byte budget that bounds a finite scrollback.
+func TestUnlimitedScrollbackRetainsEveryLinePastByteBudget(t *testing.T) {
+	terminal := New(500, 4, UnlimitedScrollback)
+	terminal.histBudget = 64 << 10
+	const total = 600
+	for i := range total {
+		terminal.Write([]byte(fmt.Sprintf("line-%04d-%s\r\n", i, strings.Repeat("x", 480))))
+	}
+	checkInvariants(t, terminal)
+	const want = total - 3 // four screen rows hold the last lines
+	if got := terminal.Scrollback(); got != want {
+		t.Fatalf("scrollback = %d, want %d (bytes=%d)", got, want, terminal.histBytes)
+	}
+	if terminal.histBytes <= terminal.histBudget {
+		// The explicit field is ignored once the history is unlimited; this
+		// guards the test's premise that it overflowed a finite budget.
+		t.Fatalf("test history is only %d bytes, did not pass the finite budget", terminal.histBytes)
+	}
+	for _, marker := range []string{"line-0000-", "line-0300-", fmt.Sprintf("line-%04d-", total-1)} {
+		if matches, _ := terminal.Search(nil, marker, 1); len(matches) != 1 {
+			t.Fatalf("history lost %q: %+v", marker, matches)
+		}
+	}
+	terminal.Scroll(terminal.Scrollback())
+	if terminal.ViewOffset() != want {
+		t.Fatalf("view offset = %d, want %d", terminal.ViewOffset(), want)
+	}
+}
+
+// The default line count is a cap, not a fixed buffer size: an unlimited
+// history keeps lines well past DefaultScrollback so the oldest output of a
+// long session remains reachable.
+func TestUnlimitedScrollbackRetainsPastTheDefaultLineCount(t *testing.T) {
+	terminal := New(120, 4, UnlimitedScrollback)
+	terminal.Write([]byte("oldest-marker\r\n"))
+	const extra = 1000
+	line := []byte(strings.Repeat("x", 120) + "\r\n")
+	for range DefaultScrollback + extra {
+		terminal.Write(line)
+	}
+	checkInvariants(t, terminal)
+	const want = 1 + DefaultScrollback + extra - 3
+	if got := terminal.Scrollback(); got != want || got <= DefaultScrollback {
+		t.Fatalf("scrollback = %d, want %d (past default %d)", got, want, DefaultScrollback)
+	}
+	if matches, _ := terminal.Search(nil, "oldest-marker", 1); len(matches) != 1 {
+		t.Fatalf("oldest line was dropped from unlimited history: %+v", matches)
+	}
+}
 
 // collected reports whether ref became unreachable. Collection needs more than
 // one cycle when a value was still on a stack in an earlier cycle.

@@ -1306,6 +1306,77 @@ func TestSetScrollbackLimitPreservesNewestHistoryAndReleasesExcess(t *testing.T)
 	}
 }
 
+func TestSetScrollbackLimitChangesBetweenFiniteAndUnlimited(t *testing.T) {
+	terminal := New(20, 2, UnlimitedScrollback)
+	for index := 0; index < 12; index++ {
+		terminal.Write([]byte(fmt.Sprintf("line-%02d\r\n", index)))
+	}
+	checkInvariants(t, terminal)
+	if got := terminal.Scrollback(); got != 11 {
+		t.Fatalf("unlimited scrollback = %d, want 11", got)
+	}
+	terminal.SetScrollbackLimit(4)
+	checkInvariants(t, terminal)
+	if got := terminal.Scrollback(); got != 4 || cap(terminal.hist) != 4 {
+		t.Fatalf("shrunk to a finite limit: scrollback=%d cap=%d, want 4/4", got, cap(terminal.hist))
+	}
+	if matches, _ := terminal.Search(nil, "line-10", 1); len(matches) != 1 {
+		t.Fatalf("newest history was lost: %+v", matches)
+	}
+	if matches, _ := terminal.Search(nil, "line-06", 1); len(matches) != 0 {
+		t.Fatalf("history past the finite limit remained: %+v", matches)
+	}
+	terminal.SetScrollbackLimit(UnlimitedScrollback)
+	for index := 12; index < 17; index++ {
+		terminal.Write([]byte(fmt.Sprintf("line-%02d\r\n", index)))
+	}
+	checkInvariants(t, terminal)
+	if got := terminal.Scrollback(); got != 9 {
+		t.Fatalf("scrollback after switching back to unlimited = %d, want 9", got)
+	}
+	for _, marker := range []string{"line-07", "line-15"} {
+		if matches, _ := terminal.Search(nil, marker, 1); len(matches) != 1 {
+			t.Fatalf("unlimited history lost %q: %+v", marker, matches)
+		}
+	}
+	terminal.SetScrollbackLimit(0)
+	if terminal.Scrollback() != 0 || terminal.hist != nil || terminal.ViewOffset() != 0 {
+		t.Fatalf("cleared history = %d, slice=%v, view=%d", terminal.Scrollback(), terminal.hist, terminal.ViewOffset())
+	}
+}
+
+func TestUnlimitedScrollbackSurvivesResizeReflow(t *testing.T) {
+	terminal := New(30, 4, UnlimitedScrollback)
+	text := strings.Repeat("x", 20) + " " + strings.Repeat("y", 20)
+	for index := 0; index < 300; index++ {
+		terminal.Write([]byte(fmt.Sprintf("line-%03d %s\r\n", index, text)))
+	}
+	checkInvariants(t, terminal)
+	narrow := terminal.Scrollback()
+	if narrow < 300 {
+		t.Fatalf("wrapped unlimited history holds %d lines, want at least 300", narrow)
+	}
+	terminal.Resize(120, 4)
+	checkInvariants(t, terminal)
+	wide := terminal.Scrollback()
+	if wide <= 0 || wide >= narrow {
+		t.Fatalf("widened scrollback = %d, want fewer rows than %d", wide, narrow)
+	}
+	for _, marker := range []string{"line-002", "line-298"} {
+		if matches, _ := terminal.Search(nil, marker, 1); len(matches) != 1 {
+			t.Fatalf("reflow lost %q: %+v", marker, matches)
+		}
+	}
+	terminal.Resize(30, 4)
+	checkInvariants(t, terminal)
+	if got := terminal.Scrollback(); got <= wide {
+		t.Fatalf("narrowed scrollback = %d, want more rows than %d", got, wide)
+	}
+	if matches, _ := terminal.Search(nil, "line-002", 1); len(matches) != 1 {
+		t.Fatalf("narrowing lost the oldest history: %+v", matches)
+	}
+}
+
 func TestResizeIsClampedAndAlwaysConsistent(t *testing.T) {
 	term := newTerm(10, 4)
 	term.Resize(0, 0)

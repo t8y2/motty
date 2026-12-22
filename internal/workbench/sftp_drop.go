@@ -581,7 +581,7 @@ func (state *State) uploadToTerminalFolder(upload terminalDrop, paths []string) 
 		state.fileOpenNotice(nil, session.Title, state.dropFolderGuidance(upload), components.ToastWarning)
 		return true
 	}
-	if session.files == nil {
+	if session.files == nil || session.files.worker == nil {
 		state.openSFTP(session)
 	}
 	view := session.files

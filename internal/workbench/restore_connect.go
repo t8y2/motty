@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"slices"
+
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/sessionlog"
 	"motty/internal/sshconn"
@@ -65,21 +67,70 @@ func (state *State) connectRestoredSessions() {
 	}
 	// A startup local tab may already be in front. Restore every pane of the
 	// tab that was active when the window was saved.
-	var visible map[uint32]bool
+	var visible, sources map[uint32]bool
 	if state.restoreConnect == restoreConnectActive {
 		panes := state.deck.Panes(state.savedActiveWorkspace, nil)
 		visible = make(map[uint32]bool, len(panes))
 		for _, pane := range panes {
 			visible[uint32(pane.SessionID)] = true
 		}
+		// A multiplexer tab in front attaches on the tab it was opened from,
+		// which is usually in another tab: that one comes back with it, after
+		// the panes in front. One on this computer borrows nothing.
+		sources = make(map[uint32]bool)
+		for _, pane := range panes {
+			session, ok := state.sessionByIDPointer(uint32(pane.SessionID))
+			if !ok || session.isLocal() || !session.restored || !state.canReconnect(session) {
+				continue
+			}
+			for hops := 0; ok && session.muxName != "" && session.muxSource != 0 && hops < len(state.sessions); hops++ {
+				session, ok = state.sessionByIDPointer(session.muxSource)
+				if ok && !visible[session.ID] {
+					sources[session.ID] = true
+				}
+			}
+		}
+		for id := range sources {
+			visible[id] = true
+		}
 	}
 	dialed := 0
+	// Multiplexer tabs go last, each after the tab it was opened from, whatever
+	// their place: by then those tabs are dialing, and the multiplexer tabs
+	// wait to borrow their connections rather than log in to the host again.
+	order := make([]int, 0, len(state.sessions))
 	for index := range state.sessions {
+		if state.sessions[index].muxName == "" && !sources[state.sessions[index].ID] {
+			order = append(order, index)
+		}
+	}
+	for index := range state.sessions {
+		if state.sessions[index].muxName == "" && sources[state.sessions[index].ID] {
+			order = append(order, index)
+		}
+	}
+	var muxTabs []int
+	for index := range state.sessions {
+		if state.sessions[index].muxName != "" {
+			muxTabs = append(muxTabs, index)
+		}
+	}
+	slices.SortStableFunc(muxTabs, func(a, b int) int {
+		return state.muxDepth(&state.sessions[a]) - state.muxDepth(&state.sessions[b])
+	})
+	order = append(order, muxTabs...)
+	for _, index := range order {
 		session := &state.sessions[index]
 		if !session.restored || !state.canReconnect(session) {
 			continue
 		}
 		if visible != nil && !visible[session.ID] {
+			continue
+		}
+		if session.muxName != "" {
+			// The tab attaches locally or borrows its source's connection.
+			// Neither uses the restore's dial budget.
+			state.restoreMux(session)
 			continue
 		}
 		if dialed == maxAutoRestoreConnections && !state.canJoinRestoringTab(session) {
@@ -92,6 +143,21 @@ func (state *State) connectRestoredSessions() {
 			dialed++
 		}
 	}
+}
+
+// muxDepth counts the multiplexer tabs between a tab and the shell tab it was
+// first opened from.
+func (state *State) muxDepth(session *Session) int {
+	depth := 0
+	for session.muxName != "" && session.muxSource != 0 && depth <= len(state.sessions) {
+		source, ok := state.sessionByIDPointer(session.muxSource)
+		if !ok {
+			break
+		}
+		session = source
+		depth++
+	}
+	return depth
 }
 
 // isPromptPhase reports whether the connection is waiting for the user.

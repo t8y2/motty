@@ -19,8 +19,11 @@ func (state *State) x11Reason(err error, goos string) string {
 	case "windows":
 		hint = tools.X11HintWindows
 	}
+	var builtinDisplay *x11fwd.BuiltinDisplayError
 	var unreachable *x11fwd.UnreachableError
 	switch {
+	case errors.As(err, &builtinDisplay):
+		return fmt.Sprintf(tools.X11BuiltinDisplayFmt, builtinDisplay.Address)
 	case errors.Is(err, x11fwd.ErrNoDisplay):
 		return fmt.Sprintf(tools.X11NoServerFmt, hint)
 	case errors.As(err, &unreachable):

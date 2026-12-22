@@ -572,8 +572,9 @@ type SftpListResult struct {
 }
 
 type ExecArgs struct {
-	Command string `json:"command"`
-	Limit   int    `json:"limit"`
+	Command  string `json:"command"`
+	Limit    int    `json:"limit"`
+	Password string `json:"password,omitempty"`
 }
 
 type ExecResult struct {

@@ -418,7 +418,9 @@ func (state *State) externalEditResult(session *Session, view *sftpView, result 
 		}
 		revision, bom := result.Document.Revision, result.Document.UTF8BOM
 		if binary {
-			revision, bom = sftpclient.Revision(sha256.Sum256(result.Data)), false
+			revision = sftpclient.NewRevision(result.Data, result.EndpointIdentity)
+			revision.Epoch = result.ClientEpoch
+			bom = false
 		}
 		if replace != 0 {
 			if edit := state.editByID(replace); edit != nil {
@@ -453,7 +455,9 @@ func (state *State) externalEditResult(session *Session, view *sftpView, result 
 		case result.Err == nil:
 			edit.revision, edit.bom, edit.synced = result.Document.Revision, result.Document.UTF8BOM, edit.sending
 			if edit.binary {
-				edit.revision, edit.bom = sftpclient.Revision(sha256.Sum256(result.Data)), false
+				edit.revision = sftpclient.NewRevision(result.Data, result.EndpointIdentity)
+				edit.revision.Epoch = result.ClientEpoch
+				edit.bom = false
 			}
 			edit.dirty = edit.seenSum != edit.synced
 			edit.forceSend = false

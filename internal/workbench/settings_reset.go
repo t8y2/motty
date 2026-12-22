@@ -27,7 +27,7 @@ var (
 	generalDefaults = settingsDefaults{
 		fields: []string{
 			"language", "terminal_only", "hidden_nav", "nav_order", "sftp_rename_on_click",
-			"background_output_alerts", "d3d11_low_memory_uploads", "tray_icon_off", "jms_handler_previous", "close_action", "keep_windows_on_exit", "relaunch_action",
+			"background_output_alerts", "d3d11_low_memory_uploads", "tray_icon_off", "jms_handler_previous", "jms_handler_pending", "jms_handler_pending_handler", "close_action", "keep_windows_on_exit", "relaunch_action",
 			"workspace_max_panes", "hide_app_navigation", "rdp_floating_hosts", "module_windows", "toast_position",
 		},
 		extra: func(saved, pristine *savedState) {
@@ -64,7 +64,7 @@ var (
 		"terminal_font_main_weight", "terminal_font_bold_weight", "terminal_font_fallbacks", "terminal_ligatures_off", "terminal_intense",
 		"terminal_line_height", "terminal_line_height_percent",
 		"terminal_cursor", "terminal_cursor_program", "terminal_cursor_steady", "terminal_cursor_thickness",
-		"terminal_padding", "terminal_gutter", "terminal_scrollback", "terminal_scrollbar_size", "terminal_word_wrap_off", "linux_ssh_bottom_rows",
+		"terminal_padding", "terminal_gutter", "terminal_scrollback", "terminal_scrollback_unlimited", "terminal_scrollbar_size", "terminal_word_wrap_off", "linux_ssh_bottom_rows",
 	}}
 	terminalInputDefaults = settingsDefaults{fields: []string{
 		"terminalOption", "terminal_ctrl_v_paste_off",
@@ -205,12 +205,16 @@ func (state *State) restoreSettingsDefaults(category settingsCategory, tab setti
 	}
 	switch category {
 	case settingsGeneral:
+		state.jmsHandlerFeedback = jmsHandlerFeedback{}
+		state.jmsHandlerPendingPrevious = ""
+		state.jmsHandlerQueried = false
 		if state.options.SetTrayIcon != nil {
 			state.options.SetTrayIcon(!state.trayIconOff)
 		}
 	case settingsTerminal:
 		state.applyTerminalPadding()
 		state.applyTerminalGutter()
+		state.applyTerminalScrollback()
 		if tab == settingsTabTerminalBehavior {
 			// The number keys are a shortcut, kept with the others; the row that
 			// chooses them is on this page, so its reset brings their default

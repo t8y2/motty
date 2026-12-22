@@ -102,6 +102,7 @@ func main() {
 	} else {
 		aiSQL = newAISQLService(aiStore.Executor())
 	}
+	http.HandleFunc("/sync", syncHandler(tokenValue))
 	aiHTTP := newAIHTTPProxy()
 	aiRun := &aiRunServer{Upgrader: &upgrader}
 

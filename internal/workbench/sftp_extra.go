@@ -841,6 +841,8 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 	state.trayHintShown = saved.TrayHintShown
 	state.trayIconOff = saved.TrayIconOff
 	state.jmsHandlerPrevious = saved.JMSHandlerPrevious
+	state.jmsHandlerPendingPrevious = saved.JMSHandlerPending
+	state.jmsHandlerPendingHandler = saved.JMSHandlerPendingHandler
 	state.update.skipped = saved.UpdateSkipped
 	clear(state.sftpBookmarks)
 	state.sftpBookmarks = state.sftpBookmarks[:0]
