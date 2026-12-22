@@ -48,11 +48,106 @@ type DesktopBackend interface {
 	DesktopAct(ctx context.Context, args tools.DesktopActArgs) (DesktopActResult, error)
 }
 
+const (
+	maxDesktopPendingRunes    = 8 << 10
+	maxDesktopPendingSessions = 64
+)
+
+type desktopPending struct {
+	text       []rune
+	cursor     int
+	killRing   []rune
+	preserved  risk.Assessment
+	overflowed bool
+	uncertain  bool
+	clicked    bool
+}
+
+func (p *desktopPending) empty() bool {
+	return len(p.text) == 0 && p.preserved.Level < risk.High && !p.overflowed && !p.uncertain
+}
+
+func (p *desktopPending) clone() desktopPending {
+	if p.empty() && len(p.killRing) == 0 {
+		return desktopPending{}
+	}
+	preserved := p.preserved
+	if len(preserved.Reasons) > 0 {
+		preserved.Reasons = append([]string(nil), preserved.Reasons...)
+	}
+	return desktopPending{
+		text:       append([]rune(nil), p.text...),
+		cursor:     min(max(0, p.cursor), len(p.text)),
+		killRing:   append([]rune(nil), p.killRing...),
+		preserved:  preserved,
+		overflowed: p.overflowed,
+		uncertain:  p.uncertain,
+		clicked:    p.clicked,
+	}
+}
+
+func (p *desktopPending) preserveCurrentRisk() {
+	if len(p.text) == 0 {
+		return
+	}
+	command := strings.TrimRight(string(p.text), "\r\n")
+	if strings.TrimSpace(command) == "" {
+		return
+	}
+	rated := risk.Classify(command)
+	if rated.Level < risk.High {
+		return
+	}
+	if rated.Level > p.preserved.Level {
+		p.preserved = rated
+	} else if rated.Level == p.preserved.Level && p.preserved.Safer == "" && rated.Safer != "" {
+		p.preserved.Safer = rated.Safer
+	}
+}
+
+func (p *desktopPending) insertRunes(rs ...rune) {
+	if len(rs) == 0 {
+		return
+	}
+	if p.clicked {
+		// A click while unsubmitted text was present may have moved the caret
+		// inside that text or switched to another field; preserve the earlier
+		// text on its own line and flag the edit as uncertain.
+		p.uncertain = true
+		p.clicked = false
+		if len(p.text) > 0 && p.text[len(p.text)-1] != '\n' {
+			p.text = append(p.text, '\n')
+		}
+		p.cursor = len(p.text)
+	}
+	p.cursor = min(max(0, p.cursor), len(p.text))
+	p.text = append(p.text, rs...)
+	copy(p.text[p.cursor+len(rs):], p.text[p.cursor:])
+	copy(p.text[p.cursor:], rs)
+	p.cursor += len(rs)
+	if len(p.text) > maxDesktopPendingRunes {
+		drop := len(p.text) - maxDesktopPendingRunes
+		p.overflowed = true
+		p.text = append(p.text[:0], p.text[drop:]...)
+		p.cursor = max(0, p.cursor-drop)
+	}
+}
+
+func (p *desktopPending) setKillRing(rs []rune) {
+	if len(rs) > maxDesktopPendingRunes {
+		rs = rs[len(rs)-maxDesktopPendingRunes:]
+	}
+	p.killRing = append(p.killRing[:0], rs...)
+}
+
 // Consent is the set of remote desktops whose screen the user agreed to send
-// to the model. The zero value is empty; a nil Consent remembers nothing.
+// to the model, and remembers bounded unsubmitted desktop typing per session
+// across desktop_act calls. The zero value is empty; a nil Consent remembers
+// nothing.
 type Consent struct {
 	mu       sync.Mutex
 	sessions map[string]bool
+	pending  map[string]desktopPending
 }
 
 // NewConsent returns an empty set.
@@ -79,6 +174,38 @@ func (c *Consent) add(session string) {
 		c.sessions = make(map[string]bool)
 	}
 	c.sessions[session] = true
+}
+
+func (c *Consent) pendingInput(session string) desktopPending {
+	if c == nil {
+		return desktopPending{}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p := c.pending[session]
+	return p.clone()
+}
+
+func (c *Consent) setPendingInput(session string, p desktopPending) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if p.empty() && len(p.killRing) == 0 {
+		delete(c.pending, session)
+		return
+	}
+	if c.pending == nil {
+		c.pending = make(map[string]desktopPending)
+	}
+	if _, exists := c.pending[session]; !exists && len(c.pending) >= maxDesktopPendingSessions {
+		for k := range c.pending {
+			delete(c.pending, k)
+			break
+		}
+	}
+	c.pending[session] = p.clone()
 }
 
 const desktopScreenReason = "The remote screen is sent to the model provider, with everything it shows"
@@ -117,7 +244,8 @@ func (g Gate) runDesktopTool(ctx context.Context, name string, raw []byte) Resul
 		if args.Session, err = g.targetSession(args.Session); err != nil {
 			return failure(err)
 		}
-		assessment, always := DesktopActRisk(args.Actions)
+		initial := g.Consent.pendingInput(args.Session)
+		assessment, always, nextPending := desktopActRisk(initial, args.Actions)
 		if args.Screenshot && !g.Consent.has(args.Session) {
 			assessment.Reasons = append(assessment.Reasons, desktopScreenReason)
 		}
@@ -130,6 +258,11 @@ func (g Gate) runDesktopTool(ctx context.Context, name string, raw []byte) Resul
 		if err != nil {
 			return failure(err)
 		}
+		if result.Completed < len(args.Actions) {
+			completed := max(0, result.Completed)
+			_, _, nextPending = desktopActRisk(initial, args.Actions[:completed])
+		}
+		g.Consent.setPendingInput(args.Session, nextPending)
 		var text strings.Builder
 		fmt.Fprintf(&text, "Ran %d of %d steps.", result.Completed, len(args.Actions))
 		if result.Stopped != "" {
@@ -167,6 +300,11 @@ func describeCapture(c DesktopCapture) string {
 // then entered is rated as the command it may be, when that is high or worse;
 // where it lands (a terminal, a search box) cannot be known.
 func DesktopActRisk(actions []tools.DesktopAction) (risk.Assessment, bool) {
+	assessment, always, _ := desktopActRisk(desktopPending{}, actions)
+	return assessment, always
+}
+
+func desktopActRisk(initial desktopPending, actions []tools.DesktopAction) (risk.Assessment, bool, desktopPending) {
 	assessment := risk.Assessment{Level: risk.Medium, Reasons: []string{"Works the remote desktop with the mouse and keyboard"}}
 	always := false
 	raise := func(level risk.Level, reasons ...string) {
@@ -175,30 +313,180 @@ func DesktopActRisk(actions []tools.DesktopAction) (risk.Assessment, bool) {
 		}
 		assessment.Reasons = append(assessment.Reasons, reasons...)
 	}
-	for index, action := range actions {
+	rateCommand := func(command string) {
+		command = strings.TrimRight(command, "\r\n")
+		if strings.TrimSpace(command) == "" {
+			return
+		}
+		if rated := risk.Classify(command); rated.Level >= risk.High {
+			raise(rated.Level, rated.Reasons...)
+			if rated.Safer != "" && assessment.Safer == "" {
+				assessment.Safer = rated.Safer
+			}
+		}
+	}
+	pending := initial.clone()
+	flushPending := func() {
+		if pending.overflowed {
+			raise(risk.High, "very long typed command cannot be reviewed reliably")
+		}
+		if pending.uncertain {
+			raise(risk.High, "typed command was edited after an uncertain pointer or key action")
+		}
+		if pending.preserved.Level >= risk.High {
+			raise(pending.preserved.Level, pending.preserved.Reasons...)
+			if pending.preserved.Safer != "" && assessment.Safer == "" {
+				assessment.Safer = pending.preserved.Safer
+			}
+		}
+		if len(pending.text) > 0 {
+			rateCommand(string(pending.text))
+		}
+		killRing := pending.killRing
+		pending = desktopPending{killRing: killRing}
+	}
+	for _, action := range actions {
 		switch action.Kind {
+		case tools.DesktopClick, tools.DesktopDrag:
+			// A click or drag may leave the existing input intact in the same
+			// terminal or move the caret within it; never discard pending text.
+			if !pending.empty() {
+				pending.clicked = true
+			}
 		case tools.DesktopKeyPress:
 			if reason := tools.DesktopKeyRisk(action.Key); reason != "" {
 				raise(risk.High, reason)
 				always = true
 			}
+			key := action.Key
+			switch {
+			case key.Name == "Enter",
+				key == (tools.DesktopKey{Mods: tools.DesktopControl, Rune: 'm'}),
+				key == (tools.DesktopKey{Mods: tools.DesktopControl, Rune: 'j'}):
+				flushPending()
+			case key == (tools.DesktopKey{Name: "Left"}),
+				key == (tools.DesktopKey{Mods: tools.DesktopControl, Rune: 'b'}):
+				if pending.clicked {
+					pending.uncertain = true
+				} else if pending.cursor > 0 {
+					pending.cursor--
+				}
+			case key == (tools.DesktopKey{Name: "Right"}),
+				key == (tools.DesktopKey{Mods: tools.DesktopControl, Rune: 'f'}):
+				if pending.clicked {
+					pending.uncertain = true
+				} else if pending.cursor < len(pending.text) {
+					pending.cursor++
+				}
+			case key == (tools.DesktopKey{Name: "Home"}),
+				key == (tools.DesktopKey{Mods: tools.DesktopControl, Rune: 'a'}):
+				if pending.clicked {
+					pending.uncertain = true
+				} else {
+					pending.cursor = 0
+				}
+			case key == (tools.DesktopKey{Name: "End"}),
+				key == (tools.DesktopKey{Mods: tools.DesktopControl, Rune: 'e'}):
+				if pending.clicked {
+					pending.uncertain = true
+				} else {
+					pending.cursor = len(pending.text)
+				}
+			case key == (tools.DesktopKey{Name: "Backspace"}),
+				key == (tools.DesktopKey{Mods: tools.DesktopControl, Rune: 'h'}):
+				if pending.clicked {
+					pending.uncertain = true
+				} else if pending.cursor > 0 {
+					pending.text = append(pending.text[:pending.cursor-1], pending.text[pending.cursor:]...)
+					pending.cursor--
+				}
+			case key == (tools.DesktopKey{Name: "Delete"}),
+				key == (tools.DesktopKey{Mods: tools.DesktopControl, Rune: 'd'}):
+				if pending.clicked {
+					pending.uncertain = true
+				} else if pending.cursor < len(pending.text) {
+					pending.text = append(pending.text[:pending.cursor], pending.text[pending.cursor+1:]...)
+				}
+			case key == (tools.DesktopKey{Mods: tools.DesktopControl, Rune: 'k'}):
+				if pending.clicked {
+					pending.uncertain = true
+				} else {
+					// Shell-specific kill chords may be no-ops in Windows/GUI
+					// apps, so preserve any high/critical risk before mutating.
+					pending.preserveCurrentRisk()
+					pending.setKillRing(pending.text[pending.cursor:])
+					pending.text = pending.text[:pending.cursor]
+				}
+			case key == (tools.DesktopKey{Mods: tools.DesktopControl, Rune: 'u'}):
+				if pending.clicked {
+					pending.uncertain = true
+				} else {
+					pending.preserveCurrentRisk()
+					pending.setKillRing(pending.text[:pending.cursor])
+					pending.text = append(pending.text[:0], pending.text[pending.cursor:]...)
+					pending.cursor = 0
+				}
+			case key == (tools.DesktopKey{Mods: tools.DesktopControl, Rune: 'w'}):
+				if pending.clicked {
+					pending.uncertain = true
+				} else {
+					pending.preserveCurrentRisk()
+					s := pending.cursor
+					for s > 0 && (pending.text[s-1] == ' ' || pending.text[s-1] == '\t') {
+						s--
+					}
+					for s > 0 && pending.text[s-1] != ' ' && pending.text[s-1] != '\t' {
+						s--
+					}
+					pending.setKillRing(pending.text[s:pending.cursor])
+					pending.text = append(pending.text[:s], pending.text[pending.cursor:]...)
+					pending.cursor = s
+				}
+			case key == (tools.DesktopKey{Mods: tools.DesktopControl, Rune: 't'}):
+				if pending.clicked {
+					pending.uncertain = true
+				} else if len(pending.text) >= 2 && pending.cursor > 0 {
+					if pending.cursor == len(pending.text) {
+						pending.text[pending.cursor-2], pending.text[pending.cursor-1] = pending.text[pending.cursor-1], pending.text[pending.cursor-2]
+					} else {
+						pending.text[pending.cursor-1], pending.text[pending.cursor] = pending.text[pending.cursor], pending.text[pending.cursor-1]
+						pending.cursor++
+					}
+				}
+			case key == (tools.DesktopKey{Mods: tools.DesktopControl, Rune: 'y'}):
+				if len(pending.killRing) > 0 {
+					pending.insertRunes(pending.killRing...)
+				} else if !pending.empty() {
+					pending.uncertain = true
+				}
+			case key == (tools.DesktopKey{Name: "Tab"}):
+				pending.insertRunes('\t')
+			case key.Name == "" && (key.Mods == 0 || key.Mods == tools.DesktopShift):
+				pending.insertRunes(key.Rune)
+			case key.Name == "Shift" || key.Name == "Ctrl" || key.Name == "Alt" || key.Name == "Meta" || key.Name == "CapsLock":
+				// Lone modifier presses do not alter pending input.
+			default:
+				// Unmodelled navigation or editing chords may leave or modify
+				// existing input in the application; preserve pending text and
+				// treat subsequent submission conservatively.
+				if !pending.empty() {
+					pending.uncertain = true
+				}
+			}
 		case tools.DesktopType:
-			command, entered := action.Text, strings.HasSuffix(action.Text, "\n")
-			if next := index + 1; next < len(actions) && actions[next].Kind == tools.DesktopKeyPress && actions[next].Key == (tools.DesktopKey{Name: "Enter"}) {
-				entered = true
-			}
-			if !entered && !strings.Contains(command, "\n") {
-				continue
-			}
-			if rated := risk.Classify(strings.TrimRight(command, "\n")); rated.Level >= risk.High {
-				raise(rated.Level, rated.Reasons...)
-				if rated.Safer != "" && assessment.Safer == "" {
-					assessment.Safer = rated.Safer
+			normalized := strings.ReplaceAll(strings.ReplaceAll(action.Text, "\r\n", "\n"), "\r", "\n")
+			parts := strings.Split(normalized, "\n")
+			for idx, part := range parts {
+				if part != "" {
+					pending.insertRunes([]rune(part)...)
+				}
+				if idx < len(parts)-1 {
+					flushPending()
 				}
 			}
 		}
 	}
-	return assessment, always
+	return assessment, always, pending
 }
 
 // DesktopActSummary is the steps as the user approves them, one per line, with

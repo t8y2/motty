@@ -9,7 +9,10 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 )
 
@@ -22,6 +25,36 @@ const (
 	codeTransport     = -32000
 )
 
+var errBridgeRedirect = errors.New("redirects are not allowed")
+
+// normalizeBridgeEndpoint restricts the bridge to a local loopback HTTP(S)
+// endpoint without embedded userinfo and normalizes "localhost" to "127.0.0.1",
+// matching Listen's loopback-only invariant so MOTTY_MCP_TOKEN is never sent
+// off-host or resolved via external DNS.
+func normalizeBridgeEndpoint(endpoint string) (string, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return "", fmt.Errorf("mcp: invalid bridge endpoint: %w", err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return "", fmt.Errorf("mcp: refusing bridge endpoint with unsupported scheme %q", u.Scheme)
+	}
+	if u.User != nil {
+		return "", errors.New("mcp: refusing bridge endpoint with user credentials")
+	}
+	if u.Host == "" || !loopbackHost(u.Host) {
+		return "", fmt.Errorf("mcp: refusing non-loopback bridge endpoint host %q", u.Hostname())
+	}
+	if strings.EqualFold(u.Hostname(), "localhost") {
+		if port := u.Port(); port != "" {
+			u.Host = net.JoinHostPort("127.0.0.1", port)
+		} else {
+			u.Host = "127.0.0.1"
+		}
+	}
+	return u.String(), nil
+}
+
 // Bridge connects a stdio MCP client to the HTTP server: each newline-delimited
 // JSON-RPC line from in is POSTed to endpoint with the bearer token, and each
 // response body is written to out as one compact line (nothing for 202).
@@ -32,9 +65,18 @@ const (
 // are serialised. It returns nil on EOF after pending replies are written, or
 // ctx's error if ctx ends first.
 func Bridge(ctx context.Context, in io.Reader, out io.Writer, endpoint, token string, client *http.Client) error {
-	if client == nil {
-		client = http.DefaultClient
+	endpoint, err := normalizeBridgeEndpoint(endpoint)
+	if err != nil {
+		return err
 	}
+	var bridgeClient http.Client
+	if client != nil {
+		bridgeClient = *client
+	}
+	bridgeClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return errBridgeRedirect
+	}
+	client = &bridgeClient
 	var (
 		mu      sync.Mutex
 		wg      sync.WaitGroup
