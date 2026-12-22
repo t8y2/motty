@@ -464,12 +464,13 @@ require a connected session. `local_proxy_start` exposes the local HTTP proxy on
 ### Backup and sync
 
 Encrypted `.mottybak` export, plus record-level sync through WebDAV,
-S3-compatible storage, a GitHub Gist or a Gitee snippet. Records carry hybrid logical clocks and
+S3-compatible storage, a GitHub Gist, a Gitee snippet or a Gitea, GitLab or CNB
+repository. Records carry hybrid logical clocks and
 90-day deletion tombstones, so computers converge without one overwriting the
 other. Tabs, window layout, shortcuts, fonts, key paths and cloud credentials
 stay local.
 
-Remote WebDAV and S3 addresses require HTTPS by default. To use a trusted LAN
+Remote WebDAV, S3 and Gitea/GitLab addresses require HTTPS by default. To use a trusted LAN
 service over HTTP, check **Allow insecure remote HTTP** at the bottom of its
 configuration form. The connection is unencrypted and authentication details may
 be intercepted; the backup file is still encrypted before upload. This choice

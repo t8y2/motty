@@ -577,7 +577,9 @@ func (state *State) openRepositoryConfigure(provider repofile.Provider) {
 	}
 	form := state.openForm(formDialog{
 		title: title, description: description, submit: m.SyncSave,
-		run: func(state *State, form *formDialog) string { return state.runRepositoryConfigure(provider, form) },
+		run:        func(state *State, form *formDialog) string { return state.runRepositoryConfigure(provider, form) },
+		checkLabel: m.SyncAllowInsecureHTTP, checkDescription: m.SyncInsecureHTTPDescription,
+		checked: state.sync.kind == syncRepofile && state.sync.repofile.provider == provider && state.sync.allowInsecureHTTP,
 	},
 		formField{label: m.GistToken, secure: true},
 		formField{label: m.RepofileServer, placeholder: repofile.DefaultServerFor(provider)},
@@ -619,7 +621,7 @@ func (state *State) runRepositoryConfigure(provider repofile.Provider, form *for
 		return m.BackupErrPasswordShort
 	}
 	_, err := repofile.New(repofile.Config{Provider: provider, Server: settings.server, Token: "x", Repository: settings.repository,
-		Path: settings.path}, nil)
+		Path: settings.path, AllowInsecureHTTP: form.checked}, nil)
 	if err != nil {
 		switch {
 		case errors.Is(err, cloudsync.ErrInsecure):
@@ -637,6 +639,7 @@ func (state *State) runRepositoryConfigure(provider repofile.Provider, form *for
 	if state.sync.kind != syncRepofile || state.sync.repofile != settings {
 		state.switchSync(syncState{kind: syncRepofile, repofile: settings})
 	}
+	state.sync.allowInsecureHTTP = form.checked
 	state.sync.rowText = ""
 	state.save()
 	state.testSync()
