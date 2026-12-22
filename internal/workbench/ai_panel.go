@@ -790,6 +790,39 @@ func (state *State) reconcileWorkspacePanels(size gfx.Size, keep sidePanel) {
 			state.closeMonitor()
 		}
 	}
+	// Ensure narrow viewports never stack multiple modal drawers when Processes
+	// or Containers panels are docked alongside Monitor or each other.
+	procDocked := state.dockedRemoteToolForWorkspace(workspace, remoteModeProcesses)
+	contDocked := state.dockedRemoteToolForWorkspace(workspace, remoteModeContainers)
+	if procDocked != nil || contDocked != nil {
+		plan := state.workspaceDockPlan(workspace, size)
+		if procDocked != nil && contDocked != nil && !plan.docked(sidePanelProcesses) && !plan.docked(sidePanelContainers) {
+			if keep == sidePanelContainers {
+				procDocked.dispose()
+				procDocked = nil
+			} else {
+				contDocked.dispose()
+				contDocked = nil
+			}
+			plan = state.workspaceDockPlan(workspace, size)
+		}
+		if state.monitorShown(workspace) && !state.sidePanelDetached(sidePanelMonitor) && !plan.docked(sidePanelMonitor) {
+			procDrawer := procDocked != nil && !plan.docked(sidePanelProcesses)
+			contDrawer := contDocked != nil && !plan.docked(sidePanelContainers)
+			if procDrawer || contDrawer {
+				if keep == sidePanelMonitor {
+					if procDrawer {
+						procDocked.dispose()
+					}
+					if contDrawer {
+						contDocked.dispose()
+					}
+				} else {
+					state.closeMonitor()
+				}
+			}
+		}
+	}
 }
 
 // toggleAIPanel is the window-bar button, the shortcut and the palette entry:

@@ -105,12 +105,10 @@ func TestModuleWindowsSettingsPersistReloadResetAndSearch(t *testing.T) {
 		OpenContentWindow: dummyOpen,
 	})
 
-	// Editors keep their historical standalone default; other modules stay in main.
+	// Default: Documents, Processes & Containers default to separate windows;
+	// all other modules default to the main window.
 	for m := detachableModule(0); m < detachableModuleCount; m++ {
-		want := moduleModeMain
-		if m == moduleDocuments {
-			want = moduleModeWindow
-		}
+		want := m.defaultMode()
 		if got := state.moduleWindowMode(m); got != want {
 			t.Fatalf("module %d default mode = %v, want %v", m, got, want)
 		}
@@ -118,12 +116,17 @@ func TestModuleWindowsSettingsPersistReloadResetAndSearch(t *testing.T) {
 			t.Fatalf("module %d default detached = %v, want %v", m, got, want == moduleModeWindow)
 		}
 	}
+	if !state.moduleDefaultDetached(moduleProcesses) || !state.moduleDefaultDetached(moduleContainers) {
+		t.Fatal("Processes and Containers must default to separate windows")
+	}
 
-	// Configure several modules to open in separate windows and save a frame.
+	// Configure several modules (including flipping Processes to main window) and save frames.
 	state.setModuleWindowMode(moduleSFTPWorkspace, moduleModeWindow)
 	state.setModuleWindowMode(moduleMonitorPanel, moduleModeWindow)
 	state.setModuleWindowMode(moduleDocuments, moduleModeMain)
+	state.setModuleWindowMode(moduleProcesses, moduleModeMain)
 	state.rememberModuleWindowFrame(moduleMonitorPanel, gfx.Rect{X: 320, Y: 180, Width: 480, Height: 760})
+	state.rememberModuleWindowFrame(moduleContainers, gfx.Rect{X: 160, Y: 120, Width: 1120, Height: 780})
 	state.save()
 
 	// Reload into a fresh State from the same store.
@@ -145,12 +148,22 @@ func TestModuleWindowsSettingsPersistReloadResetAndSearch(t *testing.T) {
 	if reloaded.moduleDefaultDetached(moduleNotesPanel) {
 		t.Fatal("reloaded Notes panel should stay main window")
 	}
+	if reloaded.moduleDefaultDetached(moduleProcesses) {
+		t.Fatal("reloaded Processes should preserve main window override")
+	}
+	if !reloaded.moduleDefaultDetached(moduleContainers) {
+		t.Fatal("reloaded Containers should remain separate window")
+	}
 	w, h, origin := reloaded.detachedWindowBounds(moduleMonitorPanel, nil)
 	if w != 480 || h != 760 || origin == nil || origin.X != 320 || origin.Y != 180 {
 		t.Fatalf("restored monitor bounds = %dx%d@%v, want 480x760@(320,180)", w, h, origin)
 	}
+	cw, ch, corigin := reloaded.detachedWindowBounds(moduleContainers, nil)
+	if cw != 1120 || ch != 780 || corigin == nil || corigin.X != 160 || corigin.Y != 120 {
+		t.Fatalf("restored containers bounds = %dx%d@%v, want 1120x780@(160,120)", cw, ch, corigin)
+	}
 
-	// Verify settings search finds the single compact row plus all 6 module entries anchored to it.
+	// Verify settings search finds the single compact row plus all 8 module entries anchored to it.
 	foundGroup := false
 	foundRows := 0
 	state.eachSettingsEntry(func(entry settingsEntry) {
@@ -168,16 +181,12 @@ func TestModuleWindowsSettingsPersistReloadResetAndSearch(t *testing.T) {
 		t.Fatalf("settings search index module rows = %d, want %d", foundRows, detachableModuleCount)
 	}
 
-	// General settings reset restores the editor's standalone default too.
+	// Restore General defaults resets every module back to its per-module default.
 	state.openSettingsCategory(settingsGeneral)
 	state.restoreSettingsDefaults(settingsGeneral, settingsTabNone)
 	for m := detachableModule(0); m < detachableModuleCount; m++ {
-		want := moduleModeMain
-		if m == moduleDocuments {
-			want = moduleModeWindow
-		}
-		if state.moduleWindowMode(m) != want {
-			t.Fatalf("after restore defaults, module %d mode = %v, want %v", m, state.moduleWindowMode(m), want)
+		if state.moduleWindowMode(m) != m.defaultMode() {
+			t.Fatalf("after restore defaults, module %d mode = %v, want %v", m, state.moduleWindowMode(m), m.defaultMode())
 		}
 	}
 }
@@ -245,17 +254,17 @@ func TestModuleWindowsSettingsHeadlessRenderAndLayout(t *testing.T) {
 	}
 	defer session.Close()
 
-	// Scroll to bring the compact Module window behavior row into view (single row, not 6 expanded rows).
+	// Scroll to bring the compact Module window behavior row into view (single row, not 8 expanded rows).
 	scrollSettingsToRow(t, state, session, state.messages.ModuleWindows.Group)
 	if err := session.Expect("text", state.messages.ModuleWindows.Group); err != nil {
 		t.Fatalf("settings page missing compact row %q: %v", state.messages.ModuleWindows.Group, err)
 	}
-	wantSummary := fmt.Sprintf(state.messages.ModuleWindows.SummaryDetachedFmt, 1, int(detachableModuleCount))
+	wantSummary := fmt.Sprintf(state.messages.ModuleWindows.SummaryDetachedFmt, state.detachedModuleDefaultsCount(), int(detachableModuleCount))
 	if err := session.Expect("text", wantSummary); err != nil {
 		t.Fatalf("settings page missing summary %q: %v", wantSummary, err)
 	}
 
-	// Open the modal dialog and verify all 6 detachable modules render inside it.
+	// Open the modal dialog and verify all 8 detachable modules render inside it.
 	state.click(hitModuleWindowsSettingsOpen, true)
 	if state.modal != modalModuleWindows {
 		t.Fatalf("modal = %v, want modalModuleWindows", state.modal)
@@ -270,12 +279,16 @@ func TestModuleWindowsSettingsHeadlessRenderAndLayout(t *testing.T) {
 	if err := session.Expect("text", state.messages.ModuleWindows.ResetDefaults); err != nil {
 		t.Fatal(err)
 	}
-	// Reset restores both standalone and main-window module defaults.
+	// Toggle modes, click Restore defaults, and verify per-module defaults return & Escape closes the modal.
 	state.setModuleWindowMode(moduleMonitorPanel, moduleModeWindow)
 	state.setModuleWindowMode(moduleDocuments, moduleModeMain)
+	state.setModuleWindowMode(moduleProcesses, moduleModeMain)
 	state.click(hitModuleWindowsResetAll, true)
 	if state.moduleWindowMode(moduleMonitorPanel) != moduleModeMain || state.moduleWindowMode(moduleDocuments) != moduleModeWindow {
 		t.Fatal("restore defaults must return Monitor to main and editors to standalone")
+	}
+	if state.moduleWindowMode(moduleProcesses) != moduleModeWindow || state.moduleWindowMode(moduleContainers) != moduleModeWindow {
+		t.Fatal("restore defaults button should return processes and containers to separate window")
 	}
 	if res := state.Key(gfx.KeyEvent{Key: gfx.KeyEscape}); !res.Handled || state.modal != modalNone {
 		t.Fatalf("Escape should close modalModuleWindows; handled=%v modal=%v", res.Handled, state.modal)

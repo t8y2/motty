@@ -932,9 +932,14 @@ func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
 		}
 		return state.Scroll(event)
 	}
-	// An open file dialog or monitor process details dialog owns the wheel over
-	// its backdrop. Nothing behind the dialog may scroll under it.
-	if state.sftpFileDialogOpen() || state.monitorProcessDetailsOpen() {
+	// An open file dialog, monitor process details dialog, or docked remote-tool
+	// sub-dialog/menu owns the wheel over its backdrop. Nothing behind it may scroll.
+	if state.sftpFileDialogOpen() || state.monitorProcessDetailsOpen() || state.remoteToolPanelOverlayOpenActive() {
+		if state.remoteToolPanelOverlayOpenActive() {
+			if result, handled := state.remoteToolPanelScroll(event); handled {
+				return result
+			}
+		}
 		result := state.windowPage().RouteWheel(event)
 		result.Handled = true
 		return result
@@ -970,6 +975,7 @@ func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
 // open over the assistant.
 func (state *State) aiBackgroundScrollBlocked() bool {
 	return state.modal != modalNone || state.monitorProcessDetailsOpen() ||
+		state.remoteToolPanelOverlayOpenActive() ||
 		state.knownHosts.action != knownHostsActionNone ||
 		(state.aiSettingsVisible() && state.ai.cfg.dialog != aiDialogNone)
 }
@@ -1086,6 +1092,7 @@ func (state *State) declareShell() {
 	// The connection monitor's panel is part of this page too: a drawer at
 	// narrow widths, otherwise the region the panes leave beside them.
 	state.declareIndependentMonitor()
+	state.declareDockedRemoteToolsPanels()
 	// The bottom strip and each side rail are containers of this page too, at
 	// the outer bands their reserves keep free. Their tools are painted by the
 	// window after the page, into the slots these declarations leave.

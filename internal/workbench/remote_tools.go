@@ -79,9 +79,11 @@ var (
 	hitTerminalMenuProcesses = tree.ID(remoteToolsHits, "terminal-menu-processes")
 	// hitRemoteToolsOpen is the command palette's legacy entry; the dedicated
 	// container and process entries each open their own independent window.
-	hitRemoteToolsOpen    = tree.ID(remoteToolsHits, "remote-tools-open")
-	hitContainerToolsOpen = tree.ID(remoteToolsHits, "container-tools-open")
-	hitProcessToolsOpen   = tree.ID(remoteToolsHits, "process-tools-open")
+	hitRemoteToolsOpen        = tree.ID(remoteToolsHits, "remote-tools-open")
+	hitContainerToolsOpen     = tree.ID(remoteToolsHits, "container-tools-open")
+	hitProcessToolsOpen       = tree.ID(remoteToolsHits, "process-tools-open")
+	hitContainerToolsOpenOnly = tree.ID(remoteToolsHits, "container-tools-open-only")
+	hitProcessToolsOpenOnly   = tree.ID(remoteToolsHits, "process-tools-open-only")
 )
 
 const (
@@ -110,16 +112,22 @@ const (
 	remoteContainerImageStretch = float32(300)
 )
 
-// clickRemoteToolsOpen opens the dedicated tools window for the active session.
+// clickRemoteToolsOpen opens (or toggles closed when docked, for toolbar
+// buttons) the dedicated tools surface for the active session.
 func (state *State) clickRemoteToolsOpen(id gfx.ID) bool {
-	if id != hitRemoteToolsOpen && id != hitContainerToolsOpen && id != hitProcessToolsOpen {
+	if id != hitRemoteToolsOpen && id != hitContainerToolsOpen && id != hitProcessToolsOpen &&
+		id != hitContainerToolsOpenOnly && id != hitProcessToolsOpenOnly {
 		return false
 	}
 	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && state.modal == modalNone {
 		switch id {
 		case hitContainerToolsOpen:
-			state.openContainerToolsWindow(session)
+			state.toggleContainerToolsWindow(session)
 		case hitProcessToolsOpen:
+			state.toggleProcessToolsWindow(session)
+		case hitContainerToolsOpenOnly:
+			state.openContainerToolsWindow(session)
+		case hitProcessToolsOpenOnly:
 			state.openProcessToolsWindow(session)
 		default:
 			state.openRemoteTools(session)
@@ -679,7 +687,7 @@ func (state *State) clickRemoteRowAction(id gfx.ID) {
 func (state *State) clickRemoteToolsMode(id gfx.ID, allowBatch bool) {
 	view := &state.remote
 	m := state.messages.Tools
-	if id == hitRemoteSudo {
+	if id == hitRemoteSudo || id == hitRemoteContainersSudo {
 		if session, ok := state.remoteSession(); ok {
 			state.toggleSudoCommands(session, true)
 		}
@@ -689,7 +697,7 @@ func (state *State) clickRemoteToolsMode(id gfx.ID, allowBatch bool) {
 		state.openRemotePeerWindow()
 		return
 	}
-	if id == hitRemoteSelectAll {
+	if id == hitRemoteSelectAll || id == hitRemoteContainersSelectAll {
 		state.toggleRemoteSelectAll()
 		return
 	}
@@ -713,7 +721,7 @@ func (state *State) clickRemoteToolsMode(id gfx.ID, allowBatch bool) {
 		state.setAllResourceGroupsExpanded(false)
 		return
 	}
-	if id.Scope() == hitRemoteRowCheck {
+	if id.Scope() == hitRemoteRowCheck || id.Scope() == hitRemoteContainersRowCheck {
 		if idx := item(id); idx >= 0 && idx < len(view.rows) {
 			row := view.rows[idx]
 			state.toggleRemoteRowCheck(row.key, row.kind)
