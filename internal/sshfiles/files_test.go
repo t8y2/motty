@@ -3,6 +3,7 @@ package sshfiles
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -21,6 +22,7 @@ type fakeEndpointRemote struct {
 	wdErr   error
 	dirErr  error
 	closed  bool
+	openFn  func(path string) (io.ReadCloser, error)
 }
 
 type fakeFileInfo struct {
@@ -43,6 +45,9 @@ func (r *fakeEndpointRemote) ReadDir(string) ([]os.FileInfo, error) {
 	return r.entries, nil
 }
 func (r *fakeEndpointRemote) Open(path string) (io.ReadCloser, error) {
+	if r.openFn != nil {
+		return r.openFn(path)
+	}
 	if body, ok := r.files[path]; ok {
 		return io.NopCloser(strings.NewReader(body)), nil
 	}
@@ -138,5 +143,107 @@ func TestResolveFileEndpointTransientPrimaryError(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("expected dedicated reopen once, got %d", calls)
+	}
+}
+
+func TestResolveFileEndpointWrappedDeadlineDoesNotRetryPrimary(t *testing.T) {
+	primary := &ssh.Client{}
+	dedicatedClient := &ssh.Client{}
+	dedicated := &fakeEndpointRemote{cwd: "/home/user"}
+	primaryCalls := 0
+	dedicatedCalls := 0
+	open := func(_ context.Context, c *ssh.Client) (sftpclient.Remote, error) {
+		if c == primary {
+			primaryCalls++
+			return nil, fmt.Errorf("sftp: start subsystem: %w", context.DeadlineExceeded)
+		}
+		dedicatedCalls++
+		return dedicated, nil
+	}
+	gotClient, gotRemote, primaryUnavailable, _, err := resolveFileEndpointWithIdentity(context.Background(), open, primary, dedicatedClient, dedicated)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if gotClient != dedicatedClient || gotRemote != dedicated {
+		t.Fatalf("expected dedicated transport kept intact, got client=%p remote=%v", gotClient, gotRemote)
+	}
+	if dedicated.closed {
+		t.Fatal("dedicated transport must not be closed when primary probe times out")
+	}
+	if primaryUnavailable {
+		t.Fatal("timed-out primary probe must not latch primaryUnavailable=true")
+	}
+	if primaryCalls != 1 {
+		t.Fatalf("expected single primary probe attempt, got %d", primaryCalls)
+	}
+	if dedicatedCalls != 0 {
+		t.Fatalf("expected no dedicated reopen, got %d", dedicatedCalls)
+	}
+}
+
+func TestResolveFileEndpointCanceledPrimaryDoesNotRetry(t *testing.T) {
+	primary := &ssh.Client{}
+	dedicatedClient := &ssh.Client{}
+	dedicated := &fakeEndpointRemote{cwd: "/home/user"}
+	primaryCalls := 0
+	open := func(_ context.Context, c *ssh.Client) (sftpclient.Remote, error) {
+		if c == primary {
+			primaryCalls++
+			return nil, fmt.Errorf("sftp: start subsystem: %w", context.Canceled)
+		}
+		return dedicated, nil
+	}
+	_, _, _, _, err := resolveFileEndpointWithIdentity(context.Background(), open, primary, dedicatedClient, dedicated)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if !dedicated.closed {
+		t.Fatal("expected dedicated transport to be closed on cancellation")
+	}
+	if primaryCalls != 1 {
+		t.Fatalf("expected single primary attempt, got %d", primaryCalls)
+	}
+}
+
+func TestReadRemoteHostIdentityWithinTimesOut(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	stalled := &fakeEndpointRemote{
+		cwd: "/home/user",
+		openFn: func(string) (io.ReadCloser, error) {
+			<-release
+			return nil, os.ErrNotExist
+		},
+	}
+	start := time.Now()
+	id, ok := readRemoteHostIdentityWithin(context.Background(), stalled, 40*time.Millisecond)
+	elapsed := time.Since(start)
+	if ok || id != "" {
+		t.Fatalf("expected empty unknown identity on timeout, got id=%q ok=%v", id, ok)
+	}
+	if elapsed > time.Second {
+		t.Fatalf("expected timeout well under 1s, took %v", elapsed)
+	}
+}
+
+func TestRemotesShareEndpointIdentityWithinTimesOut(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	stalled := &fakeEndpointRemote{
+		cwd: "/home/user",
+		openFn: func(string) (io.ReadCloser, error) {
+			<-release
+			return nil, os.ErrNotExist
+		},
+	}
+	healthy := &fakeEndpointRemote{cwd: "/home/user"}
+	start := time.Now()
+	same, idA, idB := remotesShareEndpointIdentityWithin(context.Background(), stalled, healthy, 40*time.Millisecond)
+	elapsed := time.Since(start)
+	if !same || idA != "" || idB != "" {
+		t.Fatalf("expected fallback same=true with empty IDs on timeout, got same=%v idA=%q idB=%q", same, idA, idB)
+	}
+	if elapsed > time.Second {
+		t.Fatalf("expected timeout well under 1s, took %v", elapsed)
 	}
 }
