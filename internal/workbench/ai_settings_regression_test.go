@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -148,6 +150,59 @@ func TestAISettingsSaveFailure(t *testing.T) {
 	}
 	if s.sshAgent != originalAgent || s.terminalScrollback != originalScrollback || !terminal.pasteQueue.active {
 		t.Fatal("failed save changed live resources")
+	}
+}
+
+// TestAISettingsRefusedLiveEffects checks both the running process and the saved profile.
+func TestAISettingsRefusedLiveEffects(t *testing.T) {
+	for _, tc := range []struct {
+		id     string
+		target any
+	}{
+		{"connection_debug_log", true},
+		{"x11_remote_access", aiChoiceKey(x11RemoteLocal)},
+		{"x11_display", 3},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			s := newTestState(t, roundTripOptions(t))
+			s.sshDebugLogProcess = new(atomic.Bool)
+			s.setSSHDebugLog(false)
+			s.x11RemoteMode, s.x11Display = x11RemoteOff, 1
+			if tc.id == "x11_display" {
+				s.x11RemoteMode = x11RemoteLocal
+			}
+			if !s.saveResult() {
+				t.Fatal("save initial settings")
+			}
+			before := s.lastSaved
+			s.options.ListenLocal = func(string, string) (net.Listener, error) {
+				t.Error("attempted to start the X11 listener")
+				return nil, errors.New("unexpected listen")
+			}
+			row, found := roundTripRow(s, tc.id)
+			if !found {
+				t.Fatal("missing setting")
+			}
+			commit, err := preparePreference(s, row, settingWireValue(tc.target), t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.pauseSave++
+			ok := commit()
+			s.pauseSave--
+			if ok {
+				t.Fatal("expected save failure")
+			}
+			if s.sshDebugLog.Load() || s.sshDebugLogEnabled() ||
+				s.x11RemoteMode.String() != before.X11RemoteAccess || s.x11Display != before.X11Display {
+				t.Error("refused save changed runtime settings")
+			}
+			saved, _, err := loadState(s.options.StatePath)
+			if err != nil || saved.ConnectionDebugLog ||
+				saved.X11RemoteAccess != before.X11RemoteAccess || saved.X11Display != before.X11Display {
+				t.Fatalf("unexpected stored settings after refused save: %v", err)
+			}
+		})
 	}
 }
 

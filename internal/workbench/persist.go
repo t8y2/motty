@@ -1090,6 +1090,9 @@ func (state *State) snapshot() savedState {
 	saved.HostPrivacyShowAddress = !state.hostPrivacy.maskAddress
 	saved.HostPrivacyShowUser = !state.hostPrivacy.maskUser
 	saved.HostPrivacyShowNotes = !state.hostPrivacy.maskNotes
+	if state.pendingSSHDebugLog != nil {
+		saved.ConnectionDebugLog = *state.pendingSSHDebugLog
+	}
 	saved.Background = state.savedBackgroundValue()
 	if len(state.workspaceTabs) > 0 {
 		deck := state.savedWorkspaceDeck()

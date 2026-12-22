@@ -315,6 +315,35 @@ func preparePreference(s *State, row aiPreference, value any, ctx context.Contex
 			return nil, fmt.Errorf("choose an output log folder first")
 		}
 		return func() bool { return changeAutoLogContext(s, true, ctx) }, nil
+	case "connection_debug_log":
+		return func() bool {
+			// Connections read the atomic switch even while the window is saving.
+			s.pendingSSHDebugLog = &on
+			ok := s.saveResult()
+			s.pendingSSHDebugLog = nil
+			if ok {
+				s.setSSHDebugLog(on)
+			}
+			return ok
+		}, nil
+	case "x11_remote_access", "x11_display":
+		if row.id == "x11_display" && !validX11Display(num) {
+			return nil, invalid
+		}
+		return func() bool {
+			mode, display := s.x11RemoteMode, s.x11Display
+			if row.id == "x11_display" {
+				s.x11Display = num
+			} else {
+				s.x11RemoteMode = settingsX11RemoteAccessChoices[idx]
+			}
+			if !s.saveResult() {
+				s.x11RemoteMode, s.x11Display = mode, display
+				return false
+			}
+			s.applyX11RemoteAccess()
+			return true
+		}, nil
 	case "update_source":
 		return func() bool {
 			before := s.update.source
@@ -679,8 +708,6 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 				s.setShareConnections(shareConnectionsOff)
 			}
 		}
-	case "connection_debug_log":
-		change = func() { s.setSSHDebugLog(on) }
 	case "close_on_end":
 		change = func() { s.closeOnEnd = settingsCloseOnEndChoices[idx] }
 	case "restore_connect":
@@ -689,13 +716,6 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		change = func() { s.networkProxy = settingsNetworkProxyChoices[idx] }
 	case "x11_server":
 		change = func() { s.x11Server = settingsX11ServerChoices[idx] }
-	case "x11_remote_access":
-		change = func() { s.x11RemoteMode = settingsX11RemoteAccessChoices[idx]; s.applyX11RemoteAccess() }
-	case "x11_display":
-		if !validX11Display(num) {
-			return nil, invalid
-		}
-		change = func() { s.x11Display = num; s.applyX11RemoteAccess() }
 	case "default_ssh_idle_seconds":
 		change = func() { s.sshHostDefaults.idleKeepAlive = sshDefaultIdleKeepAlive(num) }
 	case "sftp_directory_tree":
