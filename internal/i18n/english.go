@@ -2089,7 +2089,9 @@ var englishAIPanel = AIPanelMessages{
 
 	MenuAddSelection:  "Add to AI input",
 	MenuAskSelection:  "Ask the assistant about the selection",
+	MenuAskMessage:    "Ask the assistant about this message",
 	MenuExplainOutput: "Explain recent output",
+	MenuCopyMessage:   "Copy message",
 	MenuAskFiles:      "Ask the assistant",
 	PromptSelectionFn: "About this part of the terminal:",
 	PromptExplain:     "Explain the recent output of this terminal and point out anything wrong.",
