@@ -3,7 +3,7 @@ package workbench
 import (
 	"log"
 	"errors"
-	"log"
+
 	"motty/internal/sshconn"
 )
 
@@ -140,7 +140,6 @@ func (tab *sftpPaneTab) recoverOwnedFrom(source *Session) {
 
 func (state *State) raiseSFTPAuthentication(session *Session) {
 	if state.options.Raise == nil {
-		log.Printf("[motty/ftpwin] raiseSFTPAuthentication: no Raise option session=%d", session.ID)
 		return
 	}
 	if w := state.sftpWorkspace; w != nil && !w.closed {
@@ -152,11 +151,9 @@ func (state *State) raiseSFTPAuthentication(session *Session) {
 		}
 	}
 	if state.dedicatedFileSession(session.ID) != nil {
-		log.Printf("[motty/ftpwin] raiseSFTPAuthentication: raise for dedicated file session=%d", session.ID)
 		state.options.Raise()
 		return
 	}
-	log.Printf("[motty/ftpwin] raiseSFTPAuthentication: no matching window/session to raise id=%d", session.ID)
 }
 
 func (state *State) pumpSFTPConnections() {
@@ -173,7 +170,6 @@ func (state *State) pumpSFTPConnections() {
 		if s.version == status.Version && s.phase == status.Phase {
 			continue
 		}
-		log.Printf("[motty/ftpwin] session id=%d host=%s proto=%d phase %v->%v prompt=%d attempt=%d ver=%d->%d", s.ID, s.Address, s.host.Protocol, s.phase, status.Phase, status.Prompt, status.Attempt, s.version, status.Version)
 		s.version, s.phase = status.Version, status.Phase
 		state.adoptAuthPrompt(s, status)
 		s.hostKey, s.questions, s.identity = status.HostKey, status.Questions, status.IdentityPath

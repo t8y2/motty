@@ -3,7 +3,6 @@ package workbench
 import (
 	"context"
 	"errors"
-	"log"
 	"net"
 	"strconv"
 	"strings"

@@ -267,6 +267,8 @@ func (remote *ftpRemote) Rename(oldPath, newPath string) error {
 	return remote.doOnce(func(session FTPAccount) error {
 		if _, err := session.Stat(newPath); err == nil {
 			return fmt.Errorf("%s: %w", newPath, os.ErrExist)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
 		return session.Rename(oldPath, newPath)
 	})
