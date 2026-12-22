@@ -24,6 +24,7 @@ var hostProtocolUiHits = tree.Feature("host-protocol-ui")
 var (
 	hitDialogViaSSH               = tree.ID(hostProtocolUiHits, "dialog-via-ssh")
 	hitDialogClipboard            = tree.ID(hostProtocolUiHits, "dialog-clipboard")
+	hitDialogReadOnly             = tree.ID(hostProtocolUiHits, "dialog-read-only")
 	hitDialogConsole              = tree.ID(hostProtocolUiHits, "dialog-console")
 	hitDialogRemoteAudio          = tree.ID(hostProtocolUiHits, "dialog-remote-audio")
 	hitDialogMicrophone           = tree.ID(hostProtocolUiHits, "dialog-microphone")
@@ -811,7 +812,12 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 			editor.viaSSH = !editor.viaSSH
 		}
 	case id == hitDialogClipboard:
+		if editor.protocol == protocolVNC && editor.readOnly {
+			return true
+		}
 		editor.clipboard = !editor.clipboard
+	case id == hitDialogReadOnly && editor.protocol == protocolVNC:
+		editor.readOnly = !editor.readOnly
 	case id == hitDialogChromeless:
 		editor.chromeless = !editor.chromeless
 	case id == hitDialogSpiceTLS && editor.protocol == protocolSPICE:
@@ -1381,6 +1387,9 @@ func (state *State) declareHostEnterKey() {
 // vncRowsHeight is the room of the three switches every remote desktop host has.
 const vncRowsHeight = 4 + 20 + (12 + 20) + (12 + 20) + 16
 
+// vncFormRowsHeight is vncRowsHeight plus the read-only switch only a VNC host has.
+const vncFormRowsHeight = vncRowsHeight + (12 + 20)
+
 // spiceRowsHeight is the room of the SPICE switches: the three every remote
 // desktop host has, plus Use TLS.
 const spiceRowsHeight = vncRowsHeight + (12 + 20)
@@ -1434,7 +1443,7 @@ func (state *State) desktopRowsHeight() float32 {
 	if state.editor.protocol == protocolSPICE {
 		return spiceRowsHeight
 	}
-	return vncRowsHeight + desktopQualityRowsHeight(protocolVNC)
+	return vncFormRowsHeight + desktopQualityRowsHeight(protocolVNC)
 }
 
 // paintVNCRows paints the switches of a VNC or RDP host in the slots the host
@@ -1486,7 +1495,14 @@ func (state *State) declareHostVNCRows() {
 		} else {
 			state.declareDialogCheck(hitDialogViaSSH, viaLabel, editor.viaSSH, 4, 0)
 		}
-		state.declareDialogCheck(hitDialogClipboard, m.ShareClipboard, editor.clipboard, 12, 0)
+		if editor.protocol == protocolVNC {
+			state.declareDialogCheck(hitDialogReadOnly, m.ReadOnly, editor.readOnly, 12, 0)
+		}
+		if editor.protocol == protocolVNC && editor.readOnly {
+			state.declareDialogCheckDisabled(hitDialogClipboard, m.ShareClipboard, false, 12, 0)
+		} else {
+			state.declareDialogCheck(hitDialogClipboard, m.ShareClipboard, editor.clipboard, 12, 0)
+		}
 		state.declareDialogCheck(hitDialogChromeless, m.HideBars, editor.chromeless, 12, 0)
 		if editor.protocol == protocolSPICE {
 			state.declareDialogCheck(hitDialogSpiceTLS, m.SpiceTLS, editor.spiceTLS, 12, 0)

@@ -202,6 +202,13 @@ and return it from `openDesktopSession`. The host editor's VNC rows
 
 ## VNC specifics
 
+* **Read-only mode**: the VNC host editor's **Read-only mode** switch opens the
+  session without sending keyboard, pointer, clipboard or dropped-file input.
+  The picture keeps updating and Motty's own shortcuts stay active, while the
+  status line shows "Read-only" and the input controls are hidden or disabled.
+  Clipboard sharing is forced off for the session without changing the host's
+  saved clipboard preference.
+
 Spoken: RFB 3.3/3.7/3.8, including negotiating RealVNC's 5.0 banner down to 3.8;
 security None, VNC Authentication, and RealVNC RA2 (type 5); a 32-bit true
 colour pixel format asked from the server, so no pixel is converted; encodings

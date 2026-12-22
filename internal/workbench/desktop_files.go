@@ -119,6 +119,9 @@ func filesKey(paths []string) string {
 // manager also leaves the files' names there as text, which must not be sent
 // instead of them.
 func (state *State) syncClipboardFiles(view *desktopView) bool {
+	if view.readOnly {
+		return false
+	}
 	paths, err := state.options.ClipboardFiles()
 	if err != nil || len(paths) == 0 {
 		view.files.sentKey = ""
@@ -141,6 +144,9 @@ func (state *State) syncClipboardFiles(view *desktopView) bool {
 // was just dropped with a clipboard the user copied before: that changes the
 // remote only once the user copies something new.
 func (state *State) dropDesktopFiles(view *desktopView, paths []string) {
+	if view.readOnly {
+		return
+	}
 	if text, err := state.options.ClipboardText(); err == nil {
 		view.sentClip = text
 	}
@@ -168,7 +174,7 @@ func (state *State) dropDesktopFiles(view *desktopView, paths []string) {
 // reports false when the paste is a paste of text.
 func (state *State) pasteFiles(view *desktopView) bool {
 	files := &view.files
-	if files.remote == nil || !view.clipboard || view.ended {
+	if files.remote == nil || !view.clipboard || view.ended || view.readOnly {
 		return false
 	}
 	if paths, err := state.options.ClipboardFiles(); err == nil && len(paths) > 0 {
@@ -213,6 +219,9 @@ func (view *desktopView) pasteChord() {
 // goroutine of its own. A request made while one is running replaces any waiting.
 func (state *State) offerDesktopFiles(view *desktopView, request fileOfferRequest) {
 	files := &view.files
+	if view.readOnly {
+		return
+	}
 	if files.remote == nil || view.ended || !view.clipboard {
 		if request.explicit {
 			message := state.messages.Tools.DesktopFilesUnsupported
@@ -770,7 +779,7 @@ func (state *State) desktopFilesError(err error, offer desktop.FileOffer) string
 // to, with the pane it fills: the picture of a session that is showing.
 func (state *State) desktopDropAt(x, y float32) (*Session, gfx.Rect, bool) {
 	session, bounds, ok := state.paneAt(x, y)
-	if !ok || session.desk == nil || session.desk.ended {
+	if !ok || session.desk == nil || session.desk.ended || session.desk.readOnly {
 		return nil, gfx.Rect{}, false
 	}
 	return session, bounds, true

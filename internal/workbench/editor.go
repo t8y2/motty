@@ -190,15 +190,16 @@ type hostEditor struct {
 	// backspace is the byte the Backspace key of a host that asks for it sends.
 	backspace backspaceKey
 	enterCRLF bool
-	// viaSSH, clipboard and chromeless are the switches of a VNC or RDP host;
+	// viaSSH, clipboard, readOnly and chromeless are the switches of a VNC or
+	// RDP host; readOnly is VNC's alone;
 	// console, noAudio, microphone, allMonitors and the security switches
 	// are RDP's own: the server's console (administrative) session, muting
 	// remote sound, forwarding the local microphone, covering every monitor
 	// when fullscreen, Standard RDP Security, TLS without NLA, raw NTLM tokens
 	// for a server that mishandles SPNEGO, and the legacy TLS suites an old
 	// server needs.
-	reconnectOnResize                                                                                                               bool
-	viaSSH, clipboard, console, noAudio, microphone, allMonitors, standardSecurity, tlsOnly, legacyTLS, rawNTLM, noH264, chromeless bool
+	reconnectOnResize                                                                                                                         bool
+	viaSSH, clipboard, readOnly, console, noAudio, microphone, allMonitors, standardSecurity, tlsOnly, legacyTLS, rawNTLM, noH264, chromeless bool
 	// spiceTLS is a SPICE host's switch to connect to the server's TLS port.
 	spiceTLS bool
 	// standardFallback accepts Standard RDP Security from a server that offers
@@ -621,6 +622,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.enterCRLF = host.EnterCRLF
 	editor.terminal = host.Terminal
 	editor.viaSSH, editor.clipboard, editor.chromeless = host.ViaSSH, host.Clipboard, host.Chromeless
+	editor.readOnly = host.Protocol == protocolVNC && host.ReadOnly
 	editor.reconnectOnResize = host.Protocol == protocolRDP && host.ReconnectOnResize
 	editor.console = host.Protocol == protocolRDP && host.Console
 	editor.noAudio = host.Protocol == protocolRDP && host.NoAudio
@@ -754,6 +756,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		}
 	}
 	if editor.protocol == protocolVNC {
+		host.ReadOnly = editor.readOnly
 		host.ColorDepth = vncColorDepth(editor.colorDepth)
 		if editor.desktopEncoding.ValidVNC() {
 			host.PreferredEncoding = editor.desktopEncoding
@@ -885,7 +888,7 @@ func (editor *hostEditor) reset() {
 	editor.protocol, editor.terminal, editor.flow = protocolSSH, terminalSSH, serial.FlowNone
 	editor.backspace = backspaceDEL
 	editor.enterCRLF = false
-	editor.viaSSH, editor.console, editor.noAudio, editor.microphone, editor.allMonitors, editor.chromeless = false, false, false, false, false, false
+	editor.viaSSH, editor.readOnly, editor.console, editor.noAudio, editor.microphone, editor.allMonitors, editor.chromeless = false, false, false, false, false, false, false
 	// A remote desktop shares its clipboard until the user unchecks the box, as
 	// the Windows remote desktop client's local clipboard redirect does. The
 	// choice is only read for a VNC or RDP host, so a terminal form keeps it too.

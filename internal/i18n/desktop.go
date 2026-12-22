@@ -28,6 +28,7 @@ type DesktopMessages struct {
 	ViaSSH                    string
 	ViaSSHRouted              string
 	ShareClipboard            string
+	ReadOnly                  string
 	HideBars                  string
 	CaptureKeyboard           string
 	ReconnectOnResize         string
@@ -113,6 +114,7 @@ type DesktopMessages struct {
 	TypeLoginPassword         string
 	StripCaptured             string
 	StripReleased             string
+	StripReadOnly             string
 	StripSizeFmt              string
 	StripEncrypted            string
 	StripPlain                string
