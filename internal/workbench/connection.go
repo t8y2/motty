@@ -890,6 +890,7 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 	// did when it opened, whatever the sharing setting says about splits.
 	borrow := session.muxBorrow
 	session.muxBorrow = 0
+	session.muxRestoreAttach, session.muxRestoring = session.muxRestoring && borrow != 0, false
 	session.resetLatency()
 	avoidShare := session.avoidShare || loopbackTunnel(host)
 	session.freshOTP = session.avoidShare && session.tabShare != nil
@@ -1022,6 +1023,13 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 	if session.duplicatePending && session.conn == nil {
 		return
 	}
+	if session.muxRestoreAttach && session.conn == nil {
+		// The restore only borrows: refused, the tab goes back to its page,
+		// where Connect dials it as the user's own.
+		session.muxRestoreAttach = false
+		state.abandonRestoredConnect(session)
+		return
+	}
 	state.finishStartingConnection(session, automatic)
 	if session.shared {
 		state.startBorrowedShell(session)
@@ -1060,7 +1068,7 @@ func (state *State) connectSSHTransport(s *Session, avoidShare bool, borrow uint
 		}
 	}
 	s.shared = s.conn != nil
-	if s.duplicatePending && !s.shared {
+	if (s.duplicatePending || s.muxRestoreAttach) && !s.shared {
 		if s.err == nil {
 			s.err = sshconn.ErrNotShareable
 		}

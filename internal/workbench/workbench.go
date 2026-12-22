@@ -3373,6 +3373,12 @@ func (state *State) reconnect(session *Session) {
 	}
 	session.pendingExecute = pendingSFTPExecute{}
 	if session.muxName != "" {
+		// Connect is the user's: it dials on its own if it has to, and may
+		// ask. A look already on its way for the restore answers to it.
+		session.muxRestoring, session.autoRestore = false, false
+		if session.muxChecking {
+			session.muxManual = true
+		}
 		state.reattachMux(session)
 		return
 	}

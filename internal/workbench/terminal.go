@@ -1897,8 +1897,12 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 		}
 		session.duplicatePending = false
 	}
+	// A restore attaches only on a borrowed connection: refused there, the
+	// tab ends and Enter connects it, rather than logging in by itself.
+	restoring := session.muxRestoreAttach
+	session.muxRestoreAttach = false
 	var invalidEnv invalidHostSetEnvError
-	if err != nil && !errors.As(err, &invalidEnv) && session.shared && session.redialable() {
+	if err != nil && !errors.As(err, &invalidEnv) && session.shared && session.redialable() && !restoring {
 		// A server limits how many shells one connection may carry. Where the
 		// borrowed connection is full, connect separately instead of failing.
 		t.say(sgrWarn, fmt.Sprintf(state.messages.ConnShareRefusedFmt, err))
