@@ -3624,6 +3624,9 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 		if parsed.alternateShell != "" {
 			chosen.AlternateShell = parsed.alternateShell
 		}
+		if parsed.desktopSize != (desktopSize{}) {
+			chosen.DesktopWidth, chosen.DesktopHeight = parsed.desktopSize.width, parsed.desktopSize.height
+		}
 		if parsed.interactiveOnly {
 			chosen.InteractiveOnly = true
 		}
@@ -3666,7 +3669,8 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 	adhoc := Host{
 		Label: parsed.host, Address: parsed.host, User: user, Port: port,
 		Protocol: parsed.protocol, Terminal: parsed.terminal, ViaSSH: parsed.viaSSH,
-		AlternateShell:  parsed.alternateShell,
+		AlternateShell: parsed.alternateShell,
+		DesktopWidth:   parsed.desktopSize.width, DesktopHeight: parsed.desktopSize.height,
 		InteractiveOnly: parsed.interactiveOnly, quickConnect: parsed.quickConnect,
 	}
 	state.setLinkPassword(&adhoc, parsed.password)

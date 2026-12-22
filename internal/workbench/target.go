@@ -259,6 +259,11 @@ type connection struct {
 	// instead of its default desktop shell (the shell query parameter). It is
 	// one-time like the link's password and never written to a saved host.
 	alternateShell string
+	// desktopSize is the RDP resolution an rdp:// link asks for (width and
+	// height, or resolution). Like alternateShell it applies to that connection
+	// only and is never written to a saved host; the zero value follows the
+	// pane as before.
+	desktopSize desktopSize
 	// explicitProtocol says the text named the protocol (ssh://, sftp://, the
 	// ssh command, telnet, or a desktop scheme). A target typed without one
 	// may name a saved host of another protocol at the same endpoint.
@@ -371,7 +376,12 @@ func looksLikeConnectionTarget(rawQuery string, parsed connection) bool {
 // named the protocol and whose port defaults to that protocol's own. An RDP
 // link may carry ?shell=... (URL-encoded): the program the server starts
 // instead of its default desktop shell, which bastion hosts use to pass
-// one-time single sign-on credentials. Any other query parameter is refused.
+// one-time single sign-on credentials. It may also carry a resolution as
+// ?width=1920&height=1080 or ?resolution=1920x1080, so the first connection
+// opens at that size instead of following the pane. Both resolution forms need
+// both sides and must pass rdp.ValidSize; width/height and resolution cannot be
+// combined. Any other query parameter is refused, and non-RDP links refuse
+// every query parameter.
 func parseDesktopTarget(payload string, protocol hostProtocol, viaSSH bool) (connection, error) {
 	address, query, hasQuery := strings.Cut(payload, "?")
 	parsed, password, err := parseTargetFields([]string{strings.TrimSuffix(address, "/")}, true, Host{Protocol: protocol}.defaultPort())
@@ -389,11 +399,46 @@ func parseDesktopTarget(payload string, protocol hostProtocol, viaSSH bool) (con
 	if err != nil {
 		return connection{}, errBadTarget
 	}
-	for key, value := range values {
-		if key != "shell" || protocol != protocolRDP || len(value) != 1 || value[0] == "" || !rdp.ValidAlternateShell(value[0]) {
+	if protocol != protocolRDP && len(values) > 0 {
+		return connection{}, errBadTarget
+	}
+	var size desktopSize
+	widthValue, hasWidth := values["width"]
+	heightValue, hasHeight := values["height"]
+	resolutionValue, hasResolution := values["resolution"]
+	if hasWidth || hasHeight {
+		if !hasWidth || !hasHeight || len(widthValue) != 1 || len(heightValue) != 1 || hasResolution {
 			return connection{}, errBadTarget
 		}
-		result.alternateShell = value[0]
+		width, errWidth := strconv.Atoi(widthValue[0])
+		height, errHeight := strconv.Atoi(heightValue[0])
+		if errWidth != nil || errHeight != nil || !rdp.ValidSize(width, height) {
+			return connection{}, errBadTarget
+		}
+		size.width, size.height = savedDesktopSize(width, height)
 	}
+	if hasResolution {
+		if len(resolutionValue) != 1 {
+			return connection{}, errBadTarget
+		}
+		resolution, ok := parseDesktopSize(resolutionValue[0])
+		if !ok {
+			return connection{}, errBadTarget
+		}
+		size = resolution
+	}
+	for key, value := range values {
+		switch key {
+		case "shell":
+			if len(value) != 1 || value[0] == "" || !rdp.ValidAlternateShell(value[0]) {
+				return connection{}, errBadTarget
+			}
+			result.alternateShell = value[0]
+		case "width", "height", "resolution":
+		default:
+			return connection{}, errBadTarget
+		}
+	}
+	result.desktopSize = size
 	return result, nil
 }

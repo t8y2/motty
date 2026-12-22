@@ -183,8 +183,16 @@ credential (for example an OTP ticket) to the target server. The host editor's
 host; empty opens the normal desktop. A link's `shell` applies to that
 connection only and is not saved with the host, so treat such links as secrets.
 A value typed into the host editor is saved in the host configuration file in
-plain text, not in the vault; prefer a link for one-time credentials. Unknown
-query parameters, an empty or multi-line shell, and a shell longer than 32767
+plain text, not in the vault; prefer a link for one-time credentials.
+
+An RDP link can also request the remote resolution with
+`?width=1920&height=1080` or `?resolution=1920x1080`, so the first connection
+opens at that size instead of following the pane. This matters for bastion
+tickets whose one-time password cannot be reused to reconnect after changing
+the resolution. Both sides are required, each within what the RDP display
+channel accepts, and the two forms cannot be combined. Like `shell`, the
+resolution applies to that connection only and is not saved with the host.
+Unknown query parameters, an empty or multi-line shell, and a shell longer than 32767
 characters are refused rather than silently ignored.
 
 To add a backend: implement `Session`, add a protocol to the host model
