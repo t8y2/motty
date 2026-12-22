@@ -11,19 +11,41 @@ import (
 	"motty/internal/sshconn"
 )
 
-// Known sshconn errors carried across the wire so errors.Is keeps matching.
-var (
-	sshconnCanceled              = sshconn.ErrCanceled
-	sshconnHostKeyRejected       = sshconn.ErrHostKeyRejected
-	sshconnHostKeyChanged        = sshconn.ErrHostKeyChanged
-	sshconnAuthFailed            = sshconn.ErrAuthFailed
-	sshconnDisconnected          = sshconn.ErrDisconnected
-	sshconnKeepAliveTimeout      = sshconn.ErrKeepAliveTimeout
-	sshconnHandshakeTimeout      = sshconn.ErrHandshakeTimeout
-	sshconnTooManyAuthAttempts   = sshconn.ErrTooManyAuthAttempts
-	sshconnInteractiveOnly       = sshconn.ErrInteractiveOnly
-	sshconnCommandOutputTooLarge = sshconn.ErrCommandOutputTooLarge
-)
+// wireSentinels lists known errors carried across the wire so errors.Is keeps
+// matching on the browser side. Both EncodeError and SentinelForKind read this
+// single table so the two directions cannot drift out of sync. Order matters
+// when an error wraps more than one sentinel (for example TooManyAuthAttempts
+// before AuthFailed).
+var wireSentinels = []struct {
+	kind string
+	err  error
+}{
+	{errCanceled, sshconn.ErrCanceled},
+	{errHostKeyRejected, sshconn.ErrHostKeyRejected},
+	{errHostKeyChanged, sshconn.ErrHostKeyChanged},
+	{errTooManyAuth, sshconn.ErrTooManyAuthAttempts},
+	{errKeepAliveTimeout, sshconn.ErrKeepAliveTimeout},
+	{errHandshakeTimeout, sshconn.ErrHandshakeTimeout},
+	{errAuthFailed, sshconn.ErrAuthFailed},
+	{errDisconnected, sshconn.ErrDisconnected},
+	{errInteractiveOnly, sshconn.ErrInteractiveOnly},
+	{errCommandTooLarge, sshconn.ErrCommandOutputTooLarge},
+	{errCommandRefused, sshconn.ErrCommandRefused},
+	{errIntegrationUnavailable, sshconn.ErrIntegrationUnavailable},
+	{errIntegrationUnsupported, sshconn.ErrIntegrationUnsupported},
+	{errProxyRefused, sshconn.ErrProxyRefused},
+	{errKeepAliveUnsupported, sshconn.ErrKeepAliveUnsupported},
+	{errPingPending, sshconn.ErrPingPending},
+	{errNotShareable, sshconn.ErrNotShareable},
+	{errSudoPasswordRequired, sshconn.ErrSudoPasswordRequired},
+	{errSudoPasswordRefused, sshconn.ErrSudoPasswordRefused},
+	{errSudoStartTimeout, sshconn.ErrSudoStartTimeout},
+	{errX11Refused, sshconn.ErrX11Refused},
+	{errEOF, io.EOF},
+	{errNotExist, os.ErrNotExist},
+	{errPermission, os.ErrPermission},
+	{errExist, os.ErrExist},
+}
 
 // EncodeError turns err into a wire error, naming a known sentinel when the
 // error wraps one.
@@ -32,35 +54,14 @@ func EncodeError(err error) *WireError {
 		return nil
 	}
 	kind := ""
-	switch {
-	case errors.Is(err, sshconnCanceled):
-		kind = errCanceled
-	case errors.Is(err, sshconnHostKeyRejected):
-		kind = errHostKeyRejected
-	case errors.Is(err, sshconnHostKeyChanged):
-		kind = errHostKeyChanged
-	case errors.Is(err, sshconnTooManyAuthAttempts):
-		kind = errTooManyAuth
-	case errors.Is(err, sshconnKeepAliveTimeout):
-		kind = errKeepAliveTimeout
-	case errors.Is(err, sshconnHandshakeTimeout):
-		kind = errHandshakeTimeout
-	case errors.Is(err, sshconnAuthFailed):
-		kind = errAuthFailed
-	case errors.Is(err, sshconnDisconnected):
-		kind = errDisconnected
-	case errors.Is(err, sshconnInteractiveOnly):
-		kind = errInteractiveOnly
-	case errors.Is(err, sshconnCommandOutputTooLarge):
-		kind = errCommandTooLarge
-	case errors.Is(err, io.EOF):
-		kind = errEOF
-	case errors.Is(err, os.ErrNotExist) || os.IsNotExist(err):
+	for _, entry := range wireSentinels {
+		if errors.Is(err, entry.err) {
+			kind = entry.kind
+			break
+		}
+	}
+	if kind == "" && os.IsNotExist(err) {
 		kind = errNotExist
-	case errors.Is(err, os.ErrPermission):
-		kind = errPermission
-	case errors.Is(err, os.ErrExist):
-		kind = errExist
 	}
 	return &WireError{Message: err.Error(), Kind: kind}
 }
