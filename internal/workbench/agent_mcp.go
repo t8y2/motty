@@ -46,7 +46,8 @@ const (
 	// agentModeSetting is the stdio access level in ai.db: observe, ask, or
 	// allow-all. Unknown values remain read-only.
 	agentModeSetting = "ai.mcp.stdio.mode"
-	// agentTransferRootsSetting is the JSON list of absolute local directories
+	// agentTransferRootsSetting is the JSON list of local directories (absolute
+	// or relative to the user's home with ~)
 	// the user allowed file transfers within, set on the settings page. It adds
 	// to --transfer-root and has effect only under full access.
 	agentTransferRootsSetting = "ai.mcp.stdio.transfer_roots"

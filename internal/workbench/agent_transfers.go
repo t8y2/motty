@@ -53,6 +53,9 @@ func (task *agentTransfer) workingLocked() bool {
 }
 
 type agentTransferRoot struct {
+	// configured is absolute on this computer. The setting keeps the user's
+	// original spelling separately; validation expands a leading ~ before this
+	// runtime value is published.
 	configured string
 	resolved   string
 }
@@ -60,6 +63,13 @@ type agentTransferRoot struct {
 func validateTransferRoots(roots []string) ([]agentTransferRoot, error) {
 	validated := make([]agentTransferRoot, 0, len(roots))
 	for _, root := range roots {
+		if root == "~" || strings.HasPrefix(root, "~/") || (filepath.Separator == '\\' && strings.HasPrefix(root, `~\`)) {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return nil, fmt.Errorf("resolve transfer root %s: %w", root, err)
+			}
+			root = filepath.Join(home, root[1:])
+		}
 		if !filepath.IsAbs(root) {
 			return nil, fmt.Errorf("transfer root must be absolute: %s", root)
 		}

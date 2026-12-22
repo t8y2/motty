@@ -2511,6 +2511,10 @@ var traditionalAISettings = AISettingsMessages{
 	MCPTransferDirectoryDesc:   "SFTP 只能從此目錄及其子目錄上傳檔案，也只能下載到這些位置。",
 	MCPTransferDirectoryUnset:  "尚未選擇目錄，代理無法使用 SFTP 上傳或下載檔案。",
 	MCPTransferDirectoryChoose: "選擇資料夾",
+	TransferPathEnter:          "輸入路徑",
+	TransferPathDesc:           "請輸入絕對路徑，或輸入主目錄下的路徑，例如 ~/Downloads。",
+	TransferPathChanged:        "傳輸目錄在編輯期間發生變化，請重試。",
+	TransferPathDuplicate:      "此傳輸目錄已在清單中，請輸入其他路徑，或移除目前的項目。",
 }
 var traditionalTools = ToolsMessages{
 	SchemeGroup:             "終端機配色",

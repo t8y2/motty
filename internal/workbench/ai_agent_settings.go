@@ -33,7 +33,14 @@ var (
 	hitAISetAgentHostsView = tree.ID(aiSettingsHits, "ai-set-agent-hosts-view")
 	hitAISetAgentCommand   = tree.ID(aiSettingsHits, "ai-set-agent-command")
 
-	hitAISetAgentTransferAdd    = tree.ID(aiSettingsHits, "ai-set-agent-transfer-add")
+	hitAISetAgentTransferAdd   = tree.ID(aiSettingsHits, "ai-set-agent-transfer-add")
+	hitAISetAgentTransferEnter = tree.ID(aiSettingsHits, "ai-set-agent-transfer-enter")
+	hitAISetAgentTransferEdit  = func() (ids [maxAgentTransferRoots]gfx.ID) {
+		for i := range ids {
+			ids[i] = tree.ID(aiSettingsHits, "ai-set-agent-transfer-edit-"+strconv.Itoa(i))
+		}
+		return
+	}()
 	hitAISetAgentTransferRemove = func() (ids [maxAgentTransferRoots]gfx.ID) {
 		for i := range ids {
 			ids[i] = tree.ID(aiSettingsHits, "ai-set-agent-transfer-remove-"+strconv.Itoa(i))
@@ -90,7 +97,15 @@ func (state *State) aiAgentClick(id gfx.ID) bool {
 		state.openAgentHostsView()
 	case hitAISetAgentTransferAdd:
 		state.addAgentTransferRoot()
+	case hitAISetAgentTransferEnter:
+		state.editAgentTransferRoot(-1)
 	default:
+		for index, edit := range hitAISetAgentTransferEdit {
+			if id == edit {
+				state.editAgentTransferRoot(index)
+				return true
+			}
+		}
 		for index, remove := range hitAISetAgentTransferRemove {
 			if id == remove {
 				state.removeAgentTransferRoot(index)
@@ -128,13 +143,45 @@ func (state *State) removeAgentTransferRoot(index int) {
 	state.putAgentTransferRoots(slices.Delete(slices.Clone(roots), index, index+1))
 }
 
-func (state *State) putAgentTransferRoots(roots []string) {
+func (state *State) putAgentTransferRoots(roots []string) bool {
 	value := ""
 	if len(roots) > 0 {
 		encoded, _ := json.Marshal(roots)
 		value = string(encoded)
 	}
-	state.aiPut(agentTransferRootsSetting, value)
+	return state.aiPut(agentTransferRootsSetting, value)
+}
+
+// A negative index adds a folder; an existing row edits just that entry.
+func (state *State) editAgentTransferRoot(index int) {
+	roots := state.ai.agentTransferRoots
+	if index >= len(roots) || index < 0 && len(roots) >= maxAgentTransferRoots {
+		return
+	}
+	original := ""
+	if index >= 0 {
+		original = roots[index]
+	}
+	state.openMCPTransferRootForm(state.messages.AISettings.AgentTransfer, original, func(state *State, directory string) bool {
+		roots := slices.Clone(state.ai.agentTransferRoots)
+		if index >= len(roots) || index >= 0 && roots[index] != original || index < 0 && len(roots) >= maxAgentTransferRoots {
+			state.ai.cfg.notice = state.messages.AISettings.TransferPathChanged
+			return false
+		}
+		if slices.Contains(roots, directory) {
+			if index >= 0 && directory != original {
+				state.ai.cfg.notice = state.messages.AISettings.TransferPathDuplicate
+				return false
+			}
+			return true
+		}
+		if index < 0 {
+			roots = append(roots, directory)
+		} else {
+			roots[index] = directory
+		}
+		return state.putAgentTransferRoots(roots)
+	})
 }
 
 // applyAIAgentMode stores the stdio server's access level the choice already
@@ -426,12 +473,16 @@ func (state *State) paintAgentTransferRoots(page *settingsPage) {
 		description = m.AgentTransferNoneDesc
 	}
 	page.mcpFrame(m.AgentTransfer, description, pal.muted, func() {
-		page.button(hitAISetAgentTransferAdd, m.AgentTransferAdd, aiButtonOutline, len(roots) >= maxAgentTransferRoots)
+		ui.Row().Gap(8).Children(func() {
+			page.button(hitAISetAgentTransferAdd, m.AgentTransferAdd, aiButtonOutline, len(roots) >= maxAgentTransferRoots)
+			page.button(hitAISetAgentTransferEnter, m.TransferPathEnter, aiButtonOutline, len(roots) >= maxAgentTransferRoots)
+		})
 	})
 	for index, root := range roots[:min(len(roots), maxAgentTransferRoots)] {
 		page.separator()
 		ui.Row().FillWidth().PadSides(8, 18, 8, 18).Gap(12).Items(ui.Center).Children(func() {
 			ui.Wrap(root).FontSize(metrics.FontSizeS).LineHeight(16).Color(pal.text).Grow(1)
+			page.button(hitAISetAgentTransferEdit[index], m.ProviderEdit, aiButtonOutline, false).Shrink(0)
 			page.button(hitAISetAgentTransferRemove[index], m.AgentTransferRemove, aiButtonOutline, false).Shrink(0)
 		})
 	}
