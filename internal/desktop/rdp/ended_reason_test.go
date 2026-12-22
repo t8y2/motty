@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	rdpcore "motty/internal/rdpcore"
+	"motty/internal/rdpcore/protocol/rdstls"
 )
 
 // A running session that a redirection ends on a refused or missing password
@@ -14,6 +15,10 @@ func TestARunningSessionEndedByARefusalIsAnAuthFailure(t *testing.T) {
 	refused := fmt.Errorf("%w: refused", rdpcore.ErrAuthFailed)
 	if err := endedReason(refused); !errors.Is(err, ErrAuthFailed) || !errors.Is(err, rdpcore.ErrAuthFailed) {
 		t.Fatalf("endedReason(%v) = %v, want ErrAuthFailed", refused, err)
+	}
+	cookie := fmt.Errorf("%w: RDSTLS: %w", rdpcore.ErrAuthFailed, rdstls.ErrRefused)
+	if err := endedReason(cookie); errors.Is(err, ErrAuthFailed) {
+		t.Fatalf("endedReason(%v) = %v: a refused cookie is redialed for a fresh one", cookie, err)
 	}
 	dropped := errors.New("connection reset")
 	if err := endedReason(dropped); err != dropped {

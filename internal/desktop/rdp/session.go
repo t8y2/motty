@@ -22,6 +22,7 @@ import (
 	rdpcore "motty/internal/rdpcore"
 	"motty/internal/rdpcore/protocol/disp"
 	"motty/internal/rdpcore/protocol/pdu"
+	"motty/internal/rdpcore/protocol/rdstls"
 )
 
 // ErrAuthFailed is returned by Open when the server refused the account or the
@@ -585,9 +586,10 @@ func (session *Session) ResizeMonitors(monitors []desktop.Monitor) error {
 // endedReason is why a running session ended, as Open would say it of a
 // refusal: a redirection the server sends partway through can end the session
 // on a refused or missing password, which is ErrAuthFailed, so a caller does
-// not redial into the same refusal.
+// not redial into the same refusal. A refused RDSTLS cookie is not one: it is
+// the redirection's own, and a redial through the broker gets a fresh one.
 func endedReason(err error) error {
-	if errors.Is(err, rdpcore.ErrAuthFailed) {
+	if errors.Is(err, rdpcore.ErrAuthFailed) && !errors.Is(err, rdstls.ErrRefused) {
 		return fmt.Errorf("%w: %w", ErrAuthFailed, err)
 	}
 	return err
