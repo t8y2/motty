@@ -540,6 +540,14 @@ type ToolsMessages struct {
 	UnitermVaultReadFailed   string
 	UnitermVaultUnlockFailed string
 
+	WindTermVaultTitle        string
+	WindTermVaultDescription  string
+	WindTermVaultSkip         string
+	WindTermVaultPassword     string
+	WindTermVaultUnlock       string
+	WindTermVaultReadFailed   string
+	WindTermVaultUnlockFailed string
+
 	// Broadcast input.
 	BroadcastStart            string
 	BroadcastStop             string
