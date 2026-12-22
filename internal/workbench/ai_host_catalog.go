@@ -146,6 +146,8 @@ func (state *State) applyEditedHostCatalog(edited savedState, oldHosts []Host) {
 		oldByID[old.CatalogID] = old
 	}
 	for index := range state.hosts {
+		// Login steps are device-local and are not part of the shared host record.
+		state.hosts[index].loginSteps = edited.LoginSteps[state.hosts[index].CatalogID]
 		updated := state.hosts[index]
 		old, existed := oldByID[updated.CatalogID]
 		if existed && !reflect.DeepEqual(savedHostFromHost(old), savedHostFromHost(updated)) {

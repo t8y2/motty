@@ -25,6 +25,7 @@ import (
 // hostEditor holds the New Host dialog state: one text editor per field.
 // Keyboard focus belongs to the runtime; the dialog never tracks it.
 type hostEditor struct {
+	expect expectDraft
 	// sshDefaults are the Connection settings' defaults for the new SSH host
 	// being added: in the form while it is on SSH, out of it on another
 	// protocol. Nil when the form edits or copies a saved host.
@@ -524,6 +525,7 @@ func (editor *hostEditor) supportsPasswordTOTP() bool {
 }
 
 func (editor *hostEditor) load(host Host) {
+	editor.expect = expectDraft{}
 	editor.sshDefaults, editor.sshOverrides = nil, sshOverrides{}
 	editor.newSSHPort = 0
 	editor.defaultSSHUsername = ""
@@ -823,6 +825,7 @@ func (editor *hostEditor) host(id uint32) Host {
 
 // reset clears every field back to defaults for a fresh dialog session.
 func (editor *hostEditor) reset() {
+	editor.expect = expectDraft{}
 	editor.cancelADBScan()
 	editor.loadWSL(Host{})
 	editor.sshDefaults, editor.sshOverrides = nil, sshOverrides{}

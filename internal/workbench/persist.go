@@ -291,7 +291,8 @@ type savedState struct {
 	CommandAcceptHintOff bool                `json:"command_accept_hint_off,omitempty"`
 	CommandTabCycle      bool                `json:"command_tab_cycle,omitempty"`
 	// A shared profile can only use the command reviewed on this device.
-	ProxyCommandApprovals map[string]string `json:"proxy_command_approvals,omitempty"`
+	ProxyCommandApprovals map[string]string          `json:"proxy_command_approvals,omitempty"`
+	LoginSteps            map[string]savedLoginSteps `json:"login_steps,omitempty"`
 	// Only the rules sync. Permission to answer automatically stays here.
 	AutofillApprovals map[string]string `json:"autofill_approvals,omitempty"`
 	// CommandCompletionMode is the completion mode as one value: "off", "list"
@@ -1014,6 +1015,12 @@ func (state *State) snapshot() savedState {
 	}
 	saved.AgentHostMode = state.agentHostMode.saved()
 	for _, host := range state.hosts {
+		if host.loginSteps.key() != "" {
+			if saved.LoginSteps == nil {
+				saved.LoginSteps = make(map[string]savedLoginSteps)
+			}
+			saved.LoginSteps[host.CatalogID] = host.loginSteps
+		}
 		saved.Hosts = append(saved.Hosts, savedHost{
 			ID: host.CatalogID, Label: host.Label, Group: host.Group, Tags: splitHostTags(host), Notes: host.Notes, Icon: host.Icon.String(), Color: host.Color,
 			Address: host.Address, User: host.User, Port: host.Port, System: host.System.String(),
@@ -1821,6 +1828,10 @@ func (state *State) restoreShared(saved savedState) {
 	clear(state.hosts)
 	clear(state.hostGroups)
 	state.hosts, state.nextHostID = decodeHosts(saved.Hosts, known, state.nextHostID)
+	for i := range state.hosts {
+		h := &state.hosts[i]
+		h.loginSteps = saved.LoginSteps[h.CatalogID]
+	}
 	unmerged := state.hosts
 	var merges []hostMerge
 	state.hosts, merges = mergeSameHosts(state.hosts)

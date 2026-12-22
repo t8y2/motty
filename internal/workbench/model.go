@@ -115,6 +115,8 @@ type Host struct {
 	AutoRecord bool
 	// SetEnv holds one literal NAME=value per line for the SSH shell.
 	SetEnv string
+	// Login steps only run on the device that approved the plan for this endpoint.
+	loginSteps savedLoginSteps
 	// LoginCommand is typed into each new shell of an SSH host once it is ready
 	// for input, as the user would type it. One or more lines, empty for none.
 	LoginCommand       string
@@ -467,6 +469,10 @@ type Session struct {
 	sudoPassword  string
 	recordRecent  bool // this user dial may update its recent success once
 	shared        bool // conn is a tab on another tab's connection
+	// The target and plan belong to this transport. host follows edits and
+	// endpoint can temporarily describe an authentication hop.
+	dialedTarget       sshconn.Endpoint
+	dialedStepApproval string
 	// An interactive remote command for this tab only; it is not persisted as a host setting.
 	containerCommand string
 	// localLaunchCommand is the one-shot command a launch request runs in this
