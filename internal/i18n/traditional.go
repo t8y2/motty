@@ -4008,6 +4008,7 @@ var traditionalTools = ToolsMessages{
 	X11Forward:                        "轉發 X11(僅本工作階段有效的 cookie)",
 	X11UnavailableFmt:                 "本次工作階段未啟用 X11 轉發：%s",
 	X11NoServerFmt:                    "沒有找到 X 服務端。%s",
+	X11BuiltinDisplayFmt:              "內建 X 伺服器正在監聽 %s。請變更內建伺服器的顯示編號，或將 DISPLAY 指向外部 X 伺服器，再開啟新的分頁",
 	X11UnreachableFmt:                 "無法連線位於 %s 的 X 服務端。%s",
 	X11Refused:                        "伺服器拒絕了 X11 轉發。請確認伺服器 sshd_config 中有 X11Forwarding yes,並且已安裝 xauth",
 	X11HintMac:                        "請安裝 XQuartz(xquartz.org)並啟動，然後新開一個分頁",

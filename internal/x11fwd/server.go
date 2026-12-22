@@ -9,6 +9,16 @@ import (
 // X server.
 var ErrNoBuiltin = errors.New("no built-in X server")
 
+// BuiltinDisplayError means external-only forwarding resolved to the built-in
+// X server's own TCP listener.
+type BuiltinDisplayError struct {
+	Address string
+}
+
+func (err *BuiltinDisplayError) Error() string {
+	return "the X server at " + err.Address + " is Motty's built-in server"
+}
+
 // ServerMode chooses which local X server forwarded sessions use.
 type ServerMode uint8
 

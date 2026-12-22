@@ -1523,6 +1523,7 @@ type ToolsMessages struct {
 	X11Forward                        string
 	X11UnavailableFmt                 string
 	X11NoServerFmt                    string
+	X11BuiltinDisplayFmt              string
 	X11UnreachableFmt                 string
 	X11Refused                        string
 	X11HintMac                        string

@@ -4009,6 +4009,7 @@ var chineseTools = ToolsMessages{
 	X11Forward:                        "转发 X11(仅本会话有效的 cookie)",
 	X11UnavailableFmt:                 "本次会话未启用 X11 转发:%s",
 	X11NoServerFmt:                    "没有找到 X 服务端。%s",
+	X11BuiltinDisplayFmt:              "内置 X 服务端正在监听 %s。请更改内置服务端的显示编号，或将 DISPLAY 指向外置 X 服务端，然后新开一个标签页",
 	X11UnreachableFmt:                 "无法连接位于 %s 的 X 服务端。%s",
 	X11Refused:                        "服务器拒绝了 X11 转发。请确认服务器 sshd_config 中有 X11Forwarding yes,并且已安装 xauth",
 	X11HintMac:                        "请安装 XQuartz(xquartz.org)并启动,然后新开一个标签页",

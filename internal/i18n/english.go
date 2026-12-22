@@ -4009,6 +4009,7 @@ var englishTools = ToolsMessages{
 	X11Forward:                        "Forward X11 (session-only cookie)",
 	X11UnavailableFmt:                 "X11 forwarding is off for this session: %s",
 	X11NoServerFmt:                    "no X server found. %s",
+	X11BuiltinDisplayFmt:              "the built-in X server is listening at %s. Change its display number or set DISPLAY to your external X server, then open a new tab",
 	X11UnreachableFmt:                 "cannot reach the X server at %s. %s",
 	X11Refused:                        "the server refused X11 forwarding. Check that sshd_config has X11Forwarding yes and that xauth is installed on the server",
 	X11HintMac:                        "Install XQuartz (xquartz.org) and start it, then open a new tab",
