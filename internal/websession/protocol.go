@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"sync"
 )
 
@@ -73,8 +72,17 @@ const (
 	errTooManyAuth            = "too_many_auth_attempts"
 	errInteractiveOnly        = "interactive_only"
 	errCommandTooLarge        = "command_output_too_large"
+	errCommandRefused         = "command_refused"
 	errIntegrationUnavailable = "integration_unavailable"
 	errIntegrationUnsupported = "integration_unsupported"
+	errProxyRefused           = "proxy_refused"
+	errKeepAliveUnsupported   = "keepalive_unsupported"
+	errPingPending            = "ping_pending"
+	errNotShareable           = "not_shareable"
+	errSudoPasswordRequired   = "sudo_password_required"
+	errSudoPasswordRefused    = "sudo_password_refused"
+	errSudoStartTimeout       = "sudo_start_timeout"
+	errX11Refused             = "x11_refused"
 	errEOF                    = "io_eof"
 	errNotExist               = "os_not_exist"
 	errPermission             = "os_permission"
@@ -83,39 +91,10 @@ const (
 
 // SentinelForKind returns the sshconn error a wire error kind stands for.
 func SentinelForKind(kind string) error {
-	switch kind {
-	case errCanceled:
-		return sshconnCanceled
-	case errHostKeyRejected:
-		return sshconnHostKeyRejected
-	case errHostKeyChanged:
-		return sshconnHostKeyChanged
-	case errAuthFailed:
-		return sshconnAuthFailed
-	case errDisconnected:
-		return sshconnDisconnected
-	case errKeepAliveTimeout:
-		return sshconnKeepAliveTimeout
-	case errHandshakeTimeout:
-		return sshconnHandshakeTimeout
-	case errTooManyAuth:
-		return sshconnTooManyAuthAttempts
-	case errInteractiveOnly:
-		return sshconnInteractiveOnly
-	case errCommandTooLarge:
-		return sshconnCommandOutputTooLarge
-	case errIntegrationUnavailable:
-		return sshconnIntegrationUnavailable
-	case errIntegrationUnsupported:
-		return sshconnIntegrationUnsupported
-	case errEOF:
-		return io.EOF
-	case errNotExist:
-		return os.ErrNotExist
-	case errPermission:
-		return os.ErrPermission
-	case errExist:
-		return os.ErrExist
+	for _, entry := range wireSentinels {
+		if entry.kind == kind {
+			return entry.err
+		}
 	}
 	return nil
 }

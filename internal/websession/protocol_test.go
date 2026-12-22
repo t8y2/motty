@@ -97,18 +97,50 @@ func TestConfigRoundTripKeepsEndpointMaps(t *testing.T) {
 }
 
 func TestWireErrorKeepsSentinels(t *testing.T) {
+	seen := make(map[string]error, len(wireSentinels))
+	for _, entry := range wireSentinels {
+		if entry.kind == "" || entry.err == nil {
+			t.Fatalf("invalid wire sentinel entry: %+v", entry)
+		}
+		if prev, dup := seen[entry.kind]; dup {
+			t.Fatalf("duplicate wire error kind %q for %v and %v", entry.kind, prev, entry.err)
+		}
+		seen[entry.kind] = entry.err
+	}
+
 	for _, want := range []error{
+		sshconn.ErrCanceled,
+		sshconn.ErrHostKeyRejected,
+		sshconn.ErrHostKeyChanged,
+		sshconn.ErrTooManyAuthAttempts,
+		sshconn.ErrKeepAliveTimeout,
+		sshconn.ErrHandshakeTimeout,
 		sshconn.ErrAuthFailed,
 		sshconn.ErrDisconnected,
-		sshconn.ErrCanceled,
+		sshconn.ErrInteractiveOnly,
 		sshconn.ErrCommandOutputTooLarge,
+		sshconn.ErrCommandRefused,
 		sshconn.ErrIntegrationUnavailable,
 		sshconn.ErrIntegrationUnsupported,
+		sshconn.ErrProxyRefused,
+		sshconn.ErrKeepAliveUnsupported,
+		sshconn.ErrPingPending,
+		sshconn.ErrNotShareable,
+		sshconn.ErrSudoPasswordRequired,
+		sshconn.ErrSudoPasswordRefused,
+		sshconn.ErrSudoStartTimeout,
+		sshconn.ErrX11Refused,
 		io.EOF,
 		os.ErrNotExist,
+		os.ErrPermission,
+		os.ErrExist,
 	} {
 		wrapped := errors.Join(want, errors.New("detail"))
-		got := DecodeError(EncodeError(wrapped))
+		wire := EncodeError(wrapped)
+		if wire == nil || wire.Kind == "" {
+			t.Fatalf("EncodeError(%v) produced empty kind: %+v", want, wire)
+		}
+		got := DecodeError(wire)
 		if !errors.Is(got, want) {
 			t.Fatalf("errors.Is(%v, %v) = false", got, want)
 		}
