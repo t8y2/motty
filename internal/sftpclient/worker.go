@@ -5241,13 +5241,17 @@ func (worker *Worker) legacyDownload(client Remote, remotePath, localPath string
 	if err != nil {
 		return 0, err
 	}
-	defer func() { err = errors.Join(err, source.Close()) }()
+	committed := false
+	defer func() {
+		if closeErr := source.Close(); !committed && !errors.Is(closeErr, io.EOF) {
+			err = errors.Join(err, closeErr)
+		}
+	}()
 	temporary, err := os.CreateTemp(filepath.Dir(localPath), "."+filepath.Base(localPath)+".motty-*")
 	if err != nil {
 		return 0, err
 	}
 	temporaryPath := temporary.Name()
-	committed := false
 	closed := false
 	defer func() {
 		if !closed {
@@ -5329,13 +5333,19 @@ func (worker *Worker) downloadFile(client transferRemote, item remotePlanItem, l
 	if err != nil {
 		return 0, 0, err
 	}
+	committed := false
 	defer func() {
 		if source != nil {
 			closeErr := source.Close()
 			if releaseHandle != nil {
-				releaseHandle(closeErr == nil)
+				releaseHandle(closeErr == nil || errors.Is(closeErr, io.EOF))
 			}
-			err = errors.Join(err, closeErr)
+			// Once the local file is committed, a close failure on the
+			// read-only remote handle (or io.EOF when the channel ended)
+			// must not report a finished download as failed.
+			if !committed && !errors.Is(closeErr, io.EOF) {
+				err = errors.Join(err, closeErr)
+			}
 		} else if releaseHandle != nil {
 			releaseHandle(false)
 		}
@@ -5421,7 +5431,11 @@ func (worker *Worker) downloadFile(client transferRemote, item remotePlanItem, l
 		return written, resumed, err
 	}
 	closed = true
-	return written, resumed, worker.commitDownload(target, partial, localPath, modTime)
+	if err := worker.commitDownload(target, partial, localPath, modTime); err != nil {
+		return written, resumed, err
+	}
+	committed = true
+	return written, resumed, nil
 }
 
 func (worker *Worker) commitDownload(target *DownloadTarget, partial, localPath string, modTime time.Time) error {
