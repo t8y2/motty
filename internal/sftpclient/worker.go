@@ -5247,7 +5247,7 @@ func (worker *Worker) downloadFile(client transferRemote, item remotePlanItem, l
 		if source != nil {
 			closeErr := source.Close()
 			if releaseHandle != nil {
-				releaseHandle(closeErr == nil)
+				releaseHandle(closeErr == nil || errors.Is(closeErr, io.EOF))
 			}
 			// Once the local file is committed, a close failure on the
 			// read-only remote handle (or io.EOF when the channel ended)
