@@ -676,7 +676,9 @@ func (state *State) aiProvider(provider store.Provider) llm.Provider {
 }
 
 // aiGate is the door the assistant's tool calls go through. Its scope starts
-// at the conversation's and follows it while the request runs.
+// at the conversation's and follows it while the request runs. Its Consent is
+// new for this request, so an approval that lasts beyond one tool call (a
+// remote screen or local web access) lasts only until the request ends.
 func (state *State) aiGate(mode gate.Mode) gate.Gate {
 	level := state.aiAutoUpTo()
 	return gate.Gate{
@@ -725,8 +727,13 @@ func (state *State) aiApplyScope() {
 // sidebar alone so the workbench can show a compact floating approval card in
 // the bottom-right corner without resizing terminals.
 func (state *State) aiApprover(ctx context.Context, request gate.Request) (bool, string, error) {
-	if (request.Tool == tools.NameWebSearch || request.Tool == tools.NameWebFetch) && state.messages.AIPanel.WebApprovalReason != "" {
-		request.Assessment.Reasons = []string{state.messages.AIPanel.WebApprovalReason}
+	if request.Tool == tools.NameWebSearch || request.Tool == tools.NameWebFetch {
+		if reason := state.messages.AIPanel.WebApprovalReason; reason != "" {
+			request.Assessment.Reasons = []string{reason}
+			if note := state.messages.AIPanel.WebApprovalRequestNote; note != "" {
+				request.Assessment.Reasons = append(request.Assessment.Reasons, note)
+			}
+		}
 	}
 	approval := &aiApproval{request: request, reply: make(chan aiAnswer, 1)}
 	if !state.aiPost(func(s *State) {

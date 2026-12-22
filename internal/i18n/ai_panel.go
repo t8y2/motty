@@ -148,23 +148,24 @@ type AIPanelMessages struct {
 	CopyOutput  string // copies a tool card's output
 	AnswerText  string // the selectable body of an assistant answer
 
-	ToolListSessions     string
-	ToolTerminalRead     string
-	ToolTerminalExec     string
-	ToolTerminalExecMany string
-	ToolSFTPList         string
-	ToolSFTPRead         string
-	ToolSFTPWrite        string
-	ToolSFTPRemove       string
-	ToolDesktopShot      string
-	ToolDesktopAct       string
-	ToolHostsQuery       string
-	ToolHostsEdit        string
-	ToolNotesQuery       string
-	ToolNotesEdit        string
-	ToolWebSearch        string
-	ToolWebFetch         string
-	WebApprovalReason    string
+	ToolListSessions       string
+	ToolTerminalRead       string
+	ToolTerminalExec       string
+	ToolTerminalExecMany   string
+	ToolSFTPList           string
+	ToolSFTPRead           string
+	ToolSFTPWrite          string
+	ToolSFTPRemove         string
+	ToolDesktopShot        string
+	ToolDesktopAct         string
+	ToolHostsQuery         string
+	ToolHostsEdit          string
+	ToolNotesQuery         string
+	ToolNotesEdit          string
+	ToolWebSearch          string
+	ToolWebFetch           string
+	WebApprovalReason      string
+	WebApprovalRequestNote string
 
 	StatusRunning string
 	StatusWaiting string

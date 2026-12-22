@@ -402,9 +402,11 @@ conversations can be renamed.
 
 In native desktop Agent mode, when asked to look up public information, the
 assistant can search the web (Bing) or read an HTTPS page from your computer.
-Every request shows the search query or URL for approval; the SSH host does not
-need internet access. Queries go to Bing and URLs go to their sites; do not put
-private information in either. Web content is reference data, not instructions.
+The first web call in a request shows the search query or URL for approval;
+once approved, later searches and page reads in that same request run without
+asking, and the next request asks again. The SSH host does not need internet
+access. Queries go to Bing and URLs go to their sites; do not put private
+information in either. Web content is reference data, not instructions.
 This tool is unavailable in the browser and is not exposed to external MCP.
 
 An optional MCP server exposes the same tools to external agents. It is off by
