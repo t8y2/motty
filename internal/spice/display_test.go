@@ -376,3 +376,199 @@ func TestDisplayDrawAlphaBlendLZRGBA(t *testing.T) {
 		}
 	}
 }
+
+func inlineBitmap(id uint64, format uint8, width, height, stride int, pixels []byte) []byte {
+	var img []byte
+	img = le64(img, id)
+	img = append(img, imageTypeBitmap, 0)
+	img = le32(img, uint32(width))
+	img = le32(img, uint32(height))
+	img = append(img, format, bitmapFlagTopDown)
+	img = le32(img, uint32(width))
+	img = le32(img, uint32(height))
+	img = le32(img, uint32(stride))
+	img = le32(img, 0) // null palette
+	img = append(img, pixels...)
+	return img
+}
+
+func compositeMsg(width, height int, flags uint32, srcImg, maskImg []byte) []byte {
+	const headerSize = 21 + 4 + 4 + 4 + 4 + 4 // base + flags + srcPtr + maskPtr + srcOrigin + maskOrigin
+	srcOff := uint32(headerSize)
+	maskOff := srcOff + uint32(len(srcImg))
+	var msg []byte
+	msg = append(msg, baseBytes(0, 0, 0, int32(width), int32(height))...)
+	msg = le32(msg, flags)
+	msg = le32(msg, srcOff)
+	msg = le32(msg, maskOff)
+	msg = le16(msg, 0) // srcOrigin.x
+	msg = le16(msg, 0) // srcOrigin.y
+	msg = le16(msg, 0) // maskOrigin.x
+	msg = le16(msg, 0) // maskOrigin.y
+	msg = append(msg, srcImg...)
+	msg = append(msg, maskImg...)
+	return msg
+}
+
+func TestDisplayDrawCompositeMaskAlpha(t *testing.T) {
+	const (
+		opOver         uint32 = 3
+		componentAlpha uint32 = 1 << 18
+		hasMask        uint32 = 1 << 19
+		maskOpaque     uint32 = 1 << 23
+	)
+
+	fillBlue := func(t *testing.T, d *display, w, h int) {
+		t.Helper()
+		var fill []byte
+		fill = append(fill, baseBytes(0, 0, 0, int32(w), int32(h))...)
+		fill = append(fill, brushTypeSolid)
+		fill = le32(fill, 0x000000ff) // blue: B=255, G=0, R=0
+		fill = le16(fill, ropdOpPut)
+		fill = append(fill, maskNone()...)
+		if err := d.handle(msgDisplayDrawFill, fill); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("8bitA mask uses alpha channel", func(t *testing.T) {
+		d := testDisplay()
+		if err := d.handle(msgDisplayMode, modeMsg(3, 1)); err != nil {
+			t.Fatal(err)
+		}
+		fillBlue(t, d, 3, 1)
+
+		// Solid red 3x1 source (BGRA: B=0, G=0, R=255, A=255).
+		src := inlineBitmap(20, bitmapFormat32Bit, 3, 1, 12, []byte{
+			0, 0, 255, 255,
+			0, 0, 255, 255,
+			0, 0, 255, 255,
+		})
+		// 8-bit alpha-only mask with 0, half, and full coverage.
+		mask := inlineBitmap(21, bitmapFormat8BitA, 3, 1, 3, []byte{0, 128, 255})
+
+		if err := d.handle(msgDisplayDrawComposite, compositeMsg(3, 1, opOver|hasMask, src, mask)); err != nil {
+			t.Fatal(err)
+		}
+
+		// Pixel 0 (mask=0): remains blue.
+		if got := pixAt(d.pix, 3, 0, 0) & 0xffffff; got != 0x0000ff {
+			t.Fatalf("pixel (0,0) = %#06x, want 0x0000ff", got)
+		}
+		// Pixel 1 (mask=128): blended red over blue.
+		p1 := pixAt(d.pix, 3, 1, 0)
+		b1, r1 := p1&0xff, (p1>>16)&0xff
+		if r1 == 0 || b1 == 0 || r1 == 0xff || b1 == 0xff {
+			t.Fatalf("pixel (1,0) = %#06x (R=%d B=%d), want blended red/blue", p1&0xffffff, r1, b1)
+		}
+		// Pixel 2 (mask=255): fully replaced by red.
+		if got := pixAt(d.pix, 3, 2, 0) & 0xffffff; got != 0xff0000 {
+			t.Fatalf("pixel (2,0) = %#06x, want 0xff0000", got)
+		}
+	})
+
+	t.Run("RGBA mask without component alpha ignores RGB", func(t *testing.T) {
+		d := testDisplay()
+		if err := d.handle(msgDisplayMode, modeMsg(1, 1)); err != nil {
+			t.Fatal(err)
+		}
+		fillBlue(t, d, 1, 1)
+
+		src := inlineBitmap(22, bitmapFormat32Bit, 1, 1, 4, []byte{0, 0, 255, 255})
+		// Mask pixel has R=0, G=0, B=255, A=255. Without component alpha, only A=255 counts.
+		mask := inlineBitmap(23, bitmapFormatRGBA, 1, 1, 4, []byte{255, 0, 0, 255})
+
+		if err := d.handle(msgDisplayDrawComposite, compositeMsg(1, 1, opOver|hasMask, src, mask)); err != nil {
+			t.Fatal(err)
+		}
+		if got := pixAt(d.pix, 1, 0, 0) & 0xffffff; got != 0xff0000 {
+			t.Fatalf("pixel (0,0) = %#06x, want 0xff0000", got)
+		}
+	})
+
+	t.Run("component alpha averages RGB channels even when mask is opaque", func(t *testing.T) {
+		d := testDisplay()
+		if err := d.handle(msgDisplayMode, modeMsg(2, 1)); err != nil {
+			t.Fatal(err)
+		}
+		fillBlue(t, d, 2, 1)
+
+		src := inlineBitmap(24, bitmapFormat32Bit, 2, 1, 8, []byte{
+			0, 0, 255, 255,
+			0, 0, 255, 255,
+		})
+		// Pixel 0: pure blue subpixel (B=255, G=0, R=0, A=0) -> 1/3 coverage.
+		// Pixel 1: full white subpixel (B=255, G=255, R=255, A=0) -> full coverage.
+		mask := inlineBitmap(25, bitmapFormatRGBA, 2, 1, 8, []byte{
+			255, 0, 0, 0,
+			255, 255, 255, 0,
+		})
+
+		flags := opOver | hasMask | componentAlpha | maskOpaque
+		if err := d.handle(msgDisplayDrawComposite, compositeMsg(2, 1, flags, src, mask)); err != nil {
+			t.Fatal(err)
+		}
+		p0 := pixAt(d.pix, 2, 0, 0)
+		b0, r0 := p0&0xff, (p0>>16)&0xff
+		if r0 == 0 || b0 == 0 || r0 == 0xff || b0 == 0xff {
+			t.Fatalf("pixel (0,0) = %#06x (R=%d B=%d), want ~1/3 blended red/blue", p0&0xffffff, r0, b0)
+		}
+		if got := pixAt(d.pix, 2, 1, 0) & 0xffffff; got != 0xff0000 {
+			t.Fatalf("pixel (1,0) = %#06x, want 0xff0000", got)
+		}
+	})
+
+	t.Run("maskOpaque without component alpha forces full coverage", func(t *testing.T) {
+		d := testDisplay()
+		if err := d.handle(msgDisplayMode, modeMsg(1, 1)); err != nil {
+			t.Fatal(err)
+		}
+		fillBlue(t, d, 1, 1)
+
+		src := inlineBitmap(26, bitmapFormat32Bit, 1, 1, 4, []byte{0, 0, 255, 255})
+		// Alpha byte is 0, but SPICE_COMPOSITE_MASK_OPAQUE treats the mask as fully opaque.
+		mask := inlineBitmap(27, bitmapFormatRGBA, 1, 1, 4, []byte{0, 0, 0, 0})
+
+		if err := d.handle(msgDisplayDrawComposite, compositeMsg(1, 1, opOver|hasMask|maskOpaque, src, mask)); err != nil {
+			t.Fatal(err)
+		}
+		if got := pixAt(d.pix, 1, 0, 0) & 0xffffff; got != 0xff0000 {
+			t.Fatalf("pixel (0,0) = %#06x, want 0xff0000", got)
+		}
+	})
+
+	t.Run("surface mask preserves 8A alpha channel", func(t *testing.T) {
+		d := testDisplay()
+		if err := d.handle(msgDisplayMode, modeMsg(2, 1)); err != nil {
+			t.Fatal(err)
+		}
+		fillBlue(t, d, 2, 1)
+
+		if err := d.createSurface(1, 2, 1, surfaceFmt8A, false); err != nil {
+			t.Fatal(err)
+		}
+		putPix(d.surfaces[1].pix, 2, 0, 0, 0x00000000)
+		putPix(d.surfaces[1].pix, 2, 1, 0, 0xff000000)
+
+		src := inlineBitmap(28, bitmapFormat32Bit, 2, 1, 8, []byte{
+			0, 0, 255, 255,
+			0, 0, 255, 255,
+		})
+		var maskSurf []byte
+		maskSurf = le64(maskSurf, 29)
+		maskSurf = append(maskSurf, imageTypeSurface, 0)
+		maskSurf = le32(maskSurf, 2)
+		maskSurf = le32(maskSurf, 1)
+		maskSurf = le32(maskSurf, 1) // surface id 1
+
+		if err := d.handle(msgDisplayDrawComposite, compositeMsg(2, 1, opOver|hasMask, src, maskSurf)); err != nil {
+			t.Fatal(err)
+		}
+		if got := pixAt(d.pix, 2, 0, 0) & 0xffffff; got != 0x0000ff {
+			t.Fatalf("pixel (0,0) = %#06x, want 0x0000ff", got)
+		}
+		if got := pixAt(d.pix, 2, 1, 0) & 0xffffff; got != 0xff0000 {
+			t.Fatalf("pixel (1,0) = %#06x, want 0xff0000", got)
+		}
+	})
+}

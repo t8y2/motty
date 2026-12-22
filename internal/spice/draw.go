@@ -935,11 +935,16 @@ func transformPoint(t [6]int32, x, y int) (int, int) {
 	return int(fx >> 16), int(fy >> 16)
 }
 
+func surfaceHasAlpha(format uint32) bool {
+	return format == surfaceFmt32ARGB || format == surfaceFmt8A || format == surfaceFmt1A
+}
+
 func (d *display) drawComposite(surf *surface, base displayBase, root *msgReader, flags uint32, src *imageRef, mask *imageRef, srcTransform, maskTransform [6]int32, srcOriginX, srcOriginY, maskOriginX, maskOriginY int) {
 	if src == nil {
 		return
 	}
 	op := flags & 0xff
+	componentAlpha := flags&(1<<18) != 0
 	hasMask := flags&(1<<19) != 0
 	hasSrcT := flags&(1<<20) != 0
 	hasMaskT := flags&(1<<21) != 0
@@ -998,9 +1003,13 @@ func (d *display) drawComposite(surf *surface, base displayBase, root *msgReader
 							maskA = 0
 						} else if mp, ok := mask.at(mx, my); ok {
 							mc := unpack(mp)
-							maskA = mc.a * int(mc.r+1) / 256 // component alpha approx
-							if maskOpaque {
+							switch {
+							case componentAlpha:
+								maskA = (mc.r + mc.g + mc.b + 1) / 3
+							case maskOpaque || (mask.surf != nil && !surfaceHasAlpha(mask.surf.format)):
 								maskA = 255
+							default:
+								maskA = mc.a
 							}
 						} else {
 							maskA = 0
