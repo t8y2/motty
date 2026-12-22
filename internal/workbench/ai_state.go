@@ -24,6 +24,7 @@ import (
 	"motty/internal/ai/store"
 	"motty/internal/ai/tools"
 	"motty/internal/ai/web"
+	layoutcore "motty/internal/workspace"
 )
 
 // aiItemKind is what one row of the assistant's conversation is.
@@ -186,7 +187,8 @@ type aiState struct {
 	backend     *aiBackend
 	jobs        map[string]*aiJob // background terminal commands, by id
 
-	open bool
+	open           bool
+	openWorkspaces map[layoutcore.WorkspaceID]bool
 	mode agent.Mode
 	// autoUpTo is the highest risk this conversation runs without asking, when
 	// the user picked a scope from the chip. Nil follows settings.autoUpTo. The

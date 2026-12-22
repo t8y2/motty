@@ -593,8 +593,34 @@ type aiPanel struct {
 	moreFormat, moreText          string
 }
 
-// The panel stays available on every page, independently of terminal tabs.
+// workspaceHasDesktop reports whether any pane of workspace holds a remote
+// desktop session (RDP, VNC, or SPICE). On a remote desktop workspace the
+// assistant floats as an overlay drawer instead of docking beside the pane so
+// toggling it never resizes the pane or triggers remote resolution changes.
+func (state *State) workspaceHasDesktop(workspace layoutcore.WorkspaceID) bool {
+	if workspace == 0 {
+		return false
+	}
+	var panes [layoutcore.MaxPanes]layoutcore.Pane
+	for _, pane := range state.deck.Panes(workspace, panes[:0]) {
+		if pane.SessionID == 0 {
+			continue
+		}
+		if session, ok := state.sessionByIDPointer(uint32(pane.SessionID)); ok && session != nil && (session.desk != nil || session.host.isDesktop()) {
+			return true
+		}
+	}
+	return false
+}
+
+// aiPanelVisible reports whether the assistant panel is open for the active
+// workspace on the terminal page, or globally on non-terminal pages.
 func (state *State) aiPanelVisible() bool {
+	if state.terminalPage() {
+		if id := state.deck.ActiveWorkspace(); id != 0 && state.ai.openWorkspaces != nil {
+			return state.ai.openWorkspaces[id]
+		}
+	}
 	return state.ai.open
 }
 
@@ -711,7 +737,7 @@ func (state *State) setAIPanelOpen(open bool) {
 	if !open {
 		state.closeDetachedSidePanel(sidePanelAssistant)
 	}
-	if ai.open == open {
+	if state.aiPanelVisible() == open {
 		if open && state.sidePanelDetached(sidePanelAssistant) {
 			state.detachSidePanelAt(sidePanelAssistant, nil)
 		}
@@ -728,6 +754,14 @@ func (state *State) setAIPanelOpen(open bool) {
 		// The model line reads what the database holds, so open it now rather
 		// than during a paint.
 		_, _ = state.aiStore()
+	}
+	if state.terminalPage() {
+		if id := state.deck.ActiveWorkspace(); id != 0 {
+			if ai.openWorkspaces == nil {
+				ai.openWorkspaces = make(map[layoutcore.WorkspaceID]bool)
+			}
+			ai.openWorkspaces[id] = open
+		}
 	}
 	ai.open = open
 	if willDetach {
@@ -774,7 +808,7 @@ func (state *State) reconcileWorkspacePanels(size gfx.Size, keep sidePanel) {
 	if workspace == 0 {
 		return
 	}
-	if state.ai.open && !state.sidePanelDetached(sidePanelAssistant) &&
+	if state.aiPanelVisible() && !state.sidePanelDetached(sidePanelAssistant) &&
 		state.monitorShown(workspace) && !state.sidePanelDetachedForWorkspace(sidePanelMonitor, workspace) &&
 		!state.monitorAndAICanCoexist(workspace, size) {
 		if keep == sidePanelAssistant {

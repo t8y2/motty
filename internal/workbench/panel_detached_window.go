@@ -529,6 +529,14 @@ func (state *State) ensureSidePanelOpenStateForSession(panel sidePanel, sessionI
 	case sidePanelAssistant:
 		if !state.elevated {
 			_, _ = state.aiStore()
+			if state.terminalPage() {
+				if id := state.deck.ActiveWorkspace(); id != 0 {
+					if state.ai.openWorkspaces == nil {
+						state.ai.openWorkspaces = make(map[layoutcore.WorkspaceID]bool)
+					}
+					state.ai.openWorkspaces[id] = true
+				}
+			}
 			state.ai.open = true
 		}
 	}

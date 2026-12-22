@@ -1655,6 +1655,7 @@ func (state *State) Close() {
 	state.notes.clearNoteImages()
 	for id := range state.noteSidebars {
 		state.closeNoteSidebar(id)
+	delete(state.ai.openWorkspaces, id)
 	}
 	state.callbacksClosed.Store(true)
 	state.stopVaultSSHAgent()
@@ -3345,6 +3346,7 @@ func (state *State) closeWorkspaceNow(id layoutcore.WorkspaceID) {
 		return
 	}
 	state.closeNoteSidebar(id)
+	delete(state.ai.openWorkspaces, id)
 	delete(state.temporaryWorkspaceLayouts, id)
 	delete(state.managedWorkspaceLayouts, id)
 	state.clearWorkspaceBroadcast(id)
