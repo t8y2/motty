@@ -3346,6 +3346,7 @@ var chineseTools = ToolsMessages{
 	UpdateWhyTranslocated:           "macOS 正从临时位置运行 Motty，请先把它移到“应用程序”文件夹。",
 	UpdateWhySystemInstall:          "这份 Motty 是系统级安装的，无法自行替换；请用包管理器更新，或重新运行安装程序。",
 	UpdateWhyNoPolkit:               "这份 DEB 安装缺少 pkexec 授权工具。请安装 Polkit，或用系统包管理器手动更新 Motty。",
+	UpdateWhyAppImage:               "这是 AppImage 版本，不会自行更新；请从下载页下载新版本替换该文件。",
 	UpdateWhyNoPackage:              "此版本没有适用于当前系统的安装包。",
 	UpdateWhyPackageUnknown:         "暂时无法确认此版本是否有适用于当前系统的安装包，请稍后重试，或从发布页下载。",
 	UpdateWhyUnsigned:               "此版本没有用于自更新的签名，请从下载页安装。",

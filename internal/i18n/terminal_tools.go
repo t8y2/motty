@@ -901,6 +901,7 @@ type ToolsMessages struct {
 	UpdateWhyTranslocated           string
 	UpdateWhySystemInstall          string
 	UpdateWhyNoPolkit               string
+	UpdateWhyAppImage               string
 	UpdateWhyNoPackage              string
 	UpdateWhyPackageUnknown         string
 	UpdateWhyUnsigned               string
