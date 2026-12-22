@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"motty/internal/adb"
 	"motty/internal/desktop"
+	"motty/internal/desktop/rdp"
 	"strconv"
 	"strings"
 
@@ -166,6 +167,9 @@ type hostEditor struct {
 	localStart, remoteStart text.Editor
 	// sharedFolder is an RDP host's local directory shared as a drive.
 	sharedFolder text.Editor
+	// alternateShell is an RDP host's startup program instead of the default
+	// desktop shell; bastion hosts carry one-time SSO credentials in it.
+	alternateShell text.Editor
 
 	wslDistro                         string
 	wslUseUser, wslNoGUI              bool
@@ -406,6 +410,9 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 		if _, ok := editor.resolutionSize(); !ok {
 			return messages.Desktop.ErrResolution
 		}
+		if !rdp.ValidAlternateShell(strings.TrimSpace(editor.alternateShell.String())) {
+			return messages.Desktop.ErrAlternateShell
+		}
 	}
 	if editor.protocol.supportsPasswordTOTP() && editor.value(fieldOTP) != "" {
 		if _, err := otp.Parse(editor.value(fieldOTP)); err != nil {
@@ -580,6 +587,10 @@ func (editor *hostEditor) load(host Host) {
 	if host.Protocol == protocolRDP {
 		editor.sharedFolder.Insert(host.SharedFolder)
 	}
+	editor.alternateShell = text.Editor{}
+	if host.Protocol == protocolRDP {
+		editor.alternateShell.Insert(host.AlternateShell)
+	}
 	editor.remoteStart.Insert(host.SFTPRemoteStart)
 	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.ShareTabs || host.interactiveOnly() || host.NoHistory || host.NoShellIntegration || host.AutoRecord || host.IdentitiesOnly || host.LoginCommand != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
 	if idleKeepAliveProtocol(host.Protocol) && (host.IdleKeepAlive > 0 || host.IdleInput != idleInputProtocolDefault) {
@@ -623,7 +634,8 @@ func (editor *hostEditor) load(host Host) {
 	case protocolVNC:
 		editor.colorDepth, editor.desktopEncoding = host.ColorDepth, host.PreferredEncoding
 	case protocolRDP:
-		editor.colorDepth, editor.effects, editor.desktopScale = host.ColorDepth, host.desktopEffects(), host.DesktopScale
+		editor.colorDepth, editor.desktopEncoding = host.ColorDepth, host.PreferredEncoding
+		editor.effects, editor.desktopScale = host.desktopEffects(), host.DesktopScale
 		if size, fixed := host.fixedDesktopSize(); fixed {
 			editor.resolution = desktopSizeChoice(size)
 			if editor.resolution == customDesktopSize {
@@ -715,6 +727,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.Microphone = editor.microphone
 		host.AllMonitors = editor.allMonitors
 		host.SharedFolder = strings.TrimSpace(editor.sharedFolder.String())
+		host.AlternateShell = strings.TrimSpace(editor.alternateShell.String())
 		host.StandardSecurity = editor.standardSecurity
 		// TLS only is a request not to fall back; standard security already
 		// asks for that layer.
@@ -723,7 +736,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.LegacyTLS = editor.legacyTLS
 		host.RawNTLM = editor.rawNTLM
 		host.NoH264 = editor.noH264
-		host.ColorDepth = rdpColorDepth(editor.colorDepth)
+		host.ColorDepth, host.PreferredEncoding = rdpColorDepth(editor.colorDepth, editor.desktopEncoding)
 		if size, ok := editor.resolutionSize(); ok {
 			host.DesktopWidth, host.DesktopHeight = savedDesktopSize(size.width, size.height)
 		}
@@ -736,7 +749,10 @@ func (editor *hostEditor) host(id uint32) Host {
 		}
 	}
 	if editor.protocol == protocolVNC {
-		host.ColorDepth, host.PreferredEncoding = vncColorDepth(editor.colorDepth), editor.desktopEncoding
+		host.ColorDepth = vncColorDepth(editor.colorDepth)
+		if editor.desktopEncoding.ValidVNC() {
+			host.PreferredEncoding = editor.desktopEncoding
+		}
 	}
 	if editor.protocol == protocolSSH {
 		host.SSHOptions = editor.sshOptions.Clone()
@@ -853,6 +869,7 @@ func (editor *hostEditor) reset() {
 	editor.advancedOpen = false
 	editor.startFoldersOpen = false
 	editor.sharedFolder = text.Editor{}
+	editor.alternateShell = text.Editor{}
 	editor.localStart, editor.remoteStart = text.Editor{}, text.Editor{}
 	editor.port.Insert(editor.defaultPortText(protocolSSH))
 	editor.etPort = text.Editor{}

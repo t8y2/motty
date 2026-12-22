@@ -391,6 +391,9 @@ type Options struct {
 	// OpenPath opens a local document with the system's default application. Nil
 	// uses app.OpenPath.
 	OpenPath func(string) error
+	// LocalFolderShortcut looks up a folder without opening it. Nil uses
+	// app.LocalFolderShortcut.
+	LocalFolderShortcut func(string) (string, bool)
 	// OpenFolder 在系统文件管理器中进入本地目录。
 	OpenFolder func(string) error
 	// RevealPath selects a completed local download in the system's file manager.
@@ -601,6 +604,9 @@ func (options Options) withDefaults() Options {
 	if options.OpenPath == nil {
 		options.OpenPath = app.OpenPath
 	}
+	if options.LocalFolderShortcut == nil {
+		options.LocalFolderShortcut = app.LocalFolderShortcut
+	}
 	if options.OpenFolder == nil {
 		options.OpenFolder = openSystemFolder
 	}
@@ -672,7 +678,7 @@ func (options Options) withDefaults() Options {
 	if options.ClipboardText == nil {
 		options.ClipboardText = app.ClipboardText
 		if options.ClipboardSequence == nil {
-			options.ClipboardSequence = systemClipboardSequence
+			options.ClipboardSequence = app.ClipboardSequence
 		}
 	}
 	if options.SetPrimarySelection == nil {
@@ -1071,6 +1077,21 @@ func (session *Session) freezeDialedSSHPolicy(host Host) {
 	session.sshOptions = host.SSHOptions.Clone()
 }
 
+// inheritDialedSSHPolicy gives a tab opened on source's transport the policy
+// that transport was dialed with, as source froze it: the tab's connection is
+// that dial, so it can lend it as source does (see shareFrom), even after
+// source has closed.
+func (session *Session) inheritDialedSSHPolicy(source *Session) {
+	session.dialedHostAuth, session.dialedHostIdentity = source.dialedHostAuth, source.dialedHostIdentity
+	session.dialedHostCredential, session.dialedHostIdentitiesOnly = source.dialedHostCredential, source.dialedHostIdentitiesOnly
+	session.dialedAlgoMode, session.dialedAlgoList = source.dialedAlgoMode, source.dialedAlgoList
+	session.sshOptions = source.sshOptions.Clone()
+	session.authentication = source.authentication
+	session.jumpPath, session.jumpPolicies = source.jumpPath, slices.Clone(source.jumpPolicies)
+	session.proxyRoute = source.proxyRoute
+	session.interactiveOnly, session.deviceConsole = source.interactiveOnly, source.deviceConsole
+}
+
 // sshConfigFor is how to connect to an SSH host: its endpoint, identities and
 // keep-alive, and the jump chain its route names, which it also records as the
 // session's path. valid is false when the route is broken, and the config then
@@ -1219,7 +1240,8 @@ func (state *State) shareFrom(session *Session, host Host, only uint32) (Connect
 func (state *State) finishStartingConnection(session *Session, automatic bool) {
 	session.version = 0
 	session.phase = sshconn.PhaseConnecting
-	session.answered, session.prompt, session.otpSent, session.round, session.passwordSaveChoice = 0, 0, nil, 0, false
+	session.answered, session.prompt, session.otpSent, session.round = 0, 0, nil, 0
+	session.passwordSaveChoice = passwordSaveChoice{}
 	session.exchange, session.seenExchange, session.factorAccepted = 0, 0, false
 	session.busy = true
 	session.tone = toneBusy
@@ -1514,16 +1536,21 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 			state.status = fmt.Sprintf(state.messages.Tools.AlgoWeakFmt, strings.Join(weak, ", "))
 		}
 		// After the connected line: a saved or failed save is what the user needs to read.
-		session.passwordSaveChoice = false
+		session.passwordSaveChoice = passwordSaveChoice{}
 		state.rememberSecret(session)
 		state.ensureSessionContextSFTP(session)
 		if previousPhase != sshconn.PhaseConnected {
 			state.autoOpenMonitor(session)
 		}
+		hasSSH := session.hasServer()
+		reconnectedSSH := hasSSH && session.hasConnectedSSH && previousPhase != sshconn.PhaseConnected
+		session.hasConnectedSSH = hasSSH
 		if w := state.sftpWorkspace; w != nil && !w.closed {
 			for _, tab := range w.allTabs() {
 				if !tab.isLocal() && !tab.ownsConnection && tab.sourceSessionID == session.ID {
 					tab.syncBorrowedConnection()
+				} else if reconnectedSSH {
+					tab.recoverOwnedFrom(session)
 				}
 			}
 		}
@@ -1539,7 +1566,7 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		state.endDesktop(session)
 		session.pendingSecretName, session.pendingSecretValue = "", ""
 		session.pendingCredentialHostID, session.pendingCredentialID = 0, ""
-		session.passwordSaveChoice = false
+		session.passwordSaveChoice = passwordSaveChoice{}
 		session.forgetTypedPassword()
 		state.stopSessionForwards(session.ID, true)
 		state.closeCompletionPath(session)
@@ -1559,7 +1586,7 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		state.endDesktop(session)
 		session.pendingSecretName, session.pendingSecretValue = "", ""
 		session.pendingCredentialHostID, session.pendingCredentialID = 0, ""
-		session.passwordSaveChoice = false
+		session.passwordSaveChoice = passwordSaveChoice{}
 		session.forgetTypedPassword()
 		state.stopSessionForwards(session.ID, true)
 		state.closeCompletionPath(session)
@@ -1920,6 +1947,7 @@ func (state *State) adoptAuthPrompt(session *Session, status sshconn.Status) {
 	if status.Endpoint.Host != "" && (status.Endpoint != session.endpoint || status.EndpointRole != session.role) {
 		session.factorAccepted = false
 		session.seenExchange = 0
+		session.passwordSaveChoice = passwordSaveChoice{}
 	}
 	session.attempt = status.Attempt
 	session.round = status.Round

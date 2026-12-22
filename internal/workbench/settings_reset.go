@@ -86,6 +86,7 @@ var (
 		"connection_timeout_seconds", "default_ssh_port", "default_ssh_username", "default_ssh_prompt_username", "connection_keepalive_seconds", "connection_keepalive_off",
 		"default_ssh_forward_x11", "default_ssh_agent_forward", "default_ssh_share_tabs", "default_ssh_no_history", "default_ssh_auto_record",
 		"default_ssh_idle_seconds",
+		"ssh_save_password_by_default", "ssh_accept_new_host_keys",
 		"connection_reconnect", "close_on_end", "restore_connect", "share_connections", "startup_local", "startup_shell",
 		"startup_hosts", "startup_disabled", "startup_reuse", "ssh_agent", "ssh_agent_path", "network_proxy",
 		"ssh_browser", "connection_debug_log", "monitor_panel_auto_open",

@@ -18,9 +18,15 @@ const sudoSFTPCommand = "for server in /usr/lib/openssh/sftp-server /usr/lib/ssh
 	"if [ -x \"$server\" ]; then exec \"$server\"; fi; done; " +
 	"echo sftp-server-not-found >&2; exit 127"
 
+// sessionCloser is the privileged session a sudo remote closes with its
+// subsystem; tests substitute a controller error for it.
+type sessionCloser interface {
+	Close() error
+}
+
 type sudoRemote struct {
 	remote
-	session *sshconn.SudoSession
+	session sessionCloser
 }
 
 // Share returns a copy of this remote that releases pool instead of closing the
@@ -37,7 +43,13 @@ func (client sudoRemote) Close() error {
 		return client.remote.shared.Release()
 	}
 	err := client.remote.Close()
-	return errors.Join(err, client.session.Close())
+	closeErr := client.session.Close()
+	if errors.Is(closeErr, io.EOF) {
+		// A privileged session whose channel already ended answers its close
+		// with io.EOF, as the plain SFTP subsystem does; that is a clean end.
+		closeErr = nil
+	}
+	return errors.Join(err, closeErr)
 }
 
 func OpenSudo(ctx context.Context, client *ssh.Client, password string) (Remote, error) {

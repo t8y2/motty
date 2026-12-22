@@ -756,18 +756,20 @@ func (state *State) pumpDesktop(session *Session) {
 	}
 	view.session.Bells() // a bell has no sound to make here
 	state.finishFileOffers(view)
-	if lister, ok := view.session.(desktop.FileLister); ok {
-		state.pumpDesktopFileList(view, lister)
-	}
+	// Drain the previous download before accepting a newer list. A late
+	// completion must never inherit the newer copy's permission.
 	receivedFiles := false
 	if receiver, ok := view.session.(desktop.FileReceiver); ok {
 		state.pumpReceivingFiles(view, receiver)
 		if files, ok := receiver.RemoteFiles(); ok {
-			if state.ownsDesktopClipboard(view) {
+			if state.finishFileReceive(view) {
 				state.receiveDesktopFiles(view, files)
+				receivedFiles = len(files.Paths) > 0
 			}
-			receivedFiles = len(files.Paths) > 0
 		}
+	}
+	if lister, ok := view.session.(desktop.FileLister); ok {
+		state.pumpDesktopFileList(view, lister)
 	}
 	if text, ok := view.session.RemoteClipboard(); ok && !receivedFiles && state.canReceiveDesktopText(view) {
 		view.sentClip = text // what the remote has: not to be sent back
@@ -1010,6 +1012,11 @@ func (view *desktopView) isVNC() bool {
 // isRDP reports whether view is backed by an RDP session.
 func (view *desktopView) isRDP() bool {
 	return view != nil && view.session != nil && view.session.Info().Protocol == "RDP"
+}
+
+// isSPICE reports whether view is backed by a SPICE session.
+func (view *desktopView) isSPICE() bool {
+	return view != nil && view.session != nil && view.session.Info().Protocol == "SPICE"
 }
 
 // lockKeys is which of this computer's lock keys are on, as a remote desktop is
@@ -1299,6 +1306,9 @@ func (state *State) desktopControlChord(view *desktopView, event gfx.KeyEvent) b
 		return false
 	}
 	if !event.Repeat {
+		if r == 'c' || r == 'x' {
+			state.expectDesktopCopy(view)
+		}
 		view.remoteControlChord(r, shift)
 	}
 	return true
@@ -1378,6 +1388,9 @@ func (state *State) desktopKey(session *Session, event gfx.KeyEvent) gfx.EventRe
 				state.pasteDesktopFromClipboard(view)
 			}
 			return gfx.EventResult{Handled: true}
+		}
+		if !event.Repeat && event.Modifiers == gfx.ModifierControl && (key.Rune == 'c' || key.Rune == 'x' || event.Key == gfx.KeyInsert) {
+			state.expectDesktopCopy(view)
 		}
 		key.Repeat = event.Repeat
 		view.press(event.Key, event.Text, key)
@@ -1511,61 +1524,69 @@ func (state *State) desktopText(sessionID uint32, event app.TextEvent) app.TextS
 	return t.preedit
 }
 
-// pasteDesktop shares a local copy through RDP only after its format list is
-// accepted. With sharing off, Paste stays entirely inside the remote desktop.
+// pasteDesktop gives pasted text to a remote desktop. RDP and SPICE carry it
+// through the remote's clipboard, so the remote pastes it with its own chord;
+// VNC has no clipboard text transfer and types it as key events instead.
 func (state *State) pasteDesktop(view *desktopView, event app.TextEvent) {
-	if view.isRDP() {
-		if !view.clipboard {
-			view.pasteChord()
-			return
-		}
-		if !state.ownsDesktopClipboard(view) {
-			return
-		}
-		state.syncDesktopSharing(view)
-		state.cancelDesktopPaste(view)
-		// A refused offer never reached the remote, so it is made again. An
-		// offer that is not accepted because the remote copied since is not:
-		// the remote's newer copy is what Ctrl+V pastes there.
-		if confirmer, ok := view.session.(desktop.ClipboardConfirmer); ok && confirmer.ClipboardOfferStatus().Rejected {
-			view.sentClip, view.sentImage = "", imageDigest{}
-			view.files.sentKey, view.files.offeredKey = "", ""
-		}
-		if state.pasteFiles(view) {
-			return
-		}
-		if event.Kind == app.TextPaste && event.Text != "" {
-			if view.sentClip != event.Text || view.files.dropped {
-				if err := view.session.SetClipboard(event.Text); err != nil {
-					view.sentClip = ""
-					return
-				}
-				view.sentClip, view.sentImage, view.files.dropped = event.Text, imageDigest{}, false
-			}
-		} else if event.Kind == app.TextPasteNoText {
-			state.syncClipboardImage(view)
-		}
-		state.queueDesktopPaste(view)
+	if view.isRDP() || view.isSPICE() {
+		state.pasteDesktopClipboard(view, event)
 		return
 	}
 	if event.Kind == app.TextPaste && event.Text != "" {
 		view.releaseMetaBeforeTyping()
-		// VNC types the paste as key events. Ctrl+V and Shift+Insert
-		// may already have sent their modifier to the server. Keep it
-		// in view.held for the next chord and the physical key-up.
-		if view.session.Info().Protocol == "VNC" {
-			for _, key := range []desktop.Key{desktop.KeyControl, desktop.KeyShift} {
-				if !view.remoteHolds(desktop.KeyEvent{Key: key}, -1) {
-					continue
-				}
-				if err := view.session.SendKey(desktop.KeyEvent{Key: key}); err != nil {
-					return
-				}
-				defer view.session.SendKey(desktop.KeyEvent{Key: key, Down: true})
+		// Typing the paste as key events: Ctrl+V and Shift+Insert may already
+		// have sent their modifier to the server. Keep it in view.held for the
+		// next chord and the physical key-up.
+		for _, key := range []desktop.Key{desktop.KeyControl, desktop.KeyShift} {
+			if !view.remoteHolds(desktop.KeyEvent{Key: key}, -1) {
+				continue
 			}
+			if err := view.session.SendKey(desktop.KeyEvent{Key: key}); err != nil {
+				return
+			}
+			defer view.session.SendKey(desktop.KeyEvent{Key: key, Down: true})
 		}
 		_ = view.session.SendText(event.Text)
 	}
+}
+
+// pasteDesktopClipboard makes a paste through the remote clipboard for a
+// protocol that carries text (RDP, SPICE): the text is offered to the remote
+// clipboard and the remote's paste chord is pressed. RDP offers text only
+// after its format list is accepted; SPICE hands text to the guest agent,
+// which serves it to the guest while the agent is connected.
+func (state *State) pasteDesktopClipboard(view *desktopView, event app.TextEvent) {
+	if !view.clipboard {
+		view.pasteChord()
+		return
+	}
+	if !state.ownsDesktopClipboard(view) {
+		return
+	}
+	state.syncDesktopSharing(view)
+	state.cancelDesktopPaste(view)
+	// A refused offer never reached the remote, so it is made again. An
+	// offer that is not accepted because the remote copied since is not:
+	// the remote's newer copy is what Ctrl+V pastes there.
+	if confirmer, ok := view.session.(desktop.ClipboardConfirmer); ok && confirmer.ClipboardOfferStatus().Rejected {
+		view.sentClip, view.sentImage = "", imageDigest{}
+		view.files.sentKey, view.files.offeredKey = "", ""
+	}
+	if state.pasteFiles(view) {
+		return
+	}
+	if event.Kind == app.TextPaste && event.Text != "" {
+		if view.sentClip != event.Text || view.files.dropped {
+			if err := view.session.SetClipboard(event.Text); err != nil {
+				view.sentClip = ""
+				return
+			}
+			view.sentClip, view.sentImage, view.files.dropped = event.Text, imageDigest{}, false
+		}
+	} else if event.Kind == app.TextPasteNoText {
+		state.syncClipboardImage(view)
+	}
+	state.queueDesktopPaste(view)
 }
 
 // pasteDesktopFromClipboard pastes the current system clipboard into a focused
@@ -1667,6 +1688,7 @@ func (state *State) toggleDesktopClipboard(session *Session) {
 	view.sentClip, view.sentImage = "", imageDigest{}
 	view.files.sentKey, view.files.offeredKey, view.files.dropped, view.files.pasteAfter = "", "", false, false
 	if !shared {
+		view.files.receive = desktopFileReceive{}
 		state.dropPendingRemoteFiles(view)
 	}
 	view.shareActive = state.ownsDesktopClipboard(view)

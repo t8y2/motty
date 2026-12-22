@@ -15,8 +15,11 @@ type DownloadTarget struct {
 // CaptureDownloadTarget records the file before the prompt opens. The zero
 // value requires a free name, including when Keep Both selects a numbered copy.
 func CaptureDownloadTarget(path string, info os.FileInfo) (*DownloadTarget, error) {
-	if info == nil || !info.Mode().IsRegular() {
+	if info == nil {
 		return &DownloadTarget{}, nil
+	}
+	if info.IsDir() {
+		return nil, ErrDownloadDirectory
 	}
 	file, changed, err := downloadFileInfo(path, info)
 	if err != nil {
@@ -34,7 +37,7 @@ func (target *DownloadTarget) check(path string, current os.FileInfo) error {
 		return err
 	}
 	before, after := target.info, now.info
-	if before != nil && after != nil && after.Mode().IsRegular() && os.SameFile(before, after) && target.changeTime == now.changeTime &&
+	if before != nil && after != nil && os.SameFile(before, after) && target.changeTime == now.changeTime &&
 		before.Size() == after.Size() && before.ModTime().Equal(after.ModTime()) {
 		return nil
 	}

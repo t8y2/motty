@@ -60,6 +60,16 @@ var distroBadges = map[sshconn.RemoteSystem]distroBadge{
 	sshconn.SystemAlibabaCloudLinux: {icons.Alibabacloudlinux, gfx.RGB(230, 81, 0)},
 	sshconn.SystemESXi:              {icons.Esxi, gfx.RGB(96, 112, 120)},
 	sshconn.SystemAIX:               {icons.Aix, gfx.RGB(106, 158, 0)},
+	sshconn.SystemArtix:             {icons.Artix, gfx.RGB(16, 135, 175)},
+	sshconn.SystemEndeavourOS:       {icons.Endeavouros, gfx.RGB(104, 104, 214)},
+	sshconn.SystemKDENeon:           {icons.Neon, gfx.RGB(33, 134, 95)},
+	sshconn.SystemKubuntu:           {icons.Kubuntu, gfx.RGB(0, 121, 193)},
+	sshconn.SystemNetBSD:            {icons.Netbsd, gfx.RGB(213, 85, 0)},
+	sshconn.SystemNobara:            {icons.Nobara, gfx.RGB(32, 32, 32)},
+	sshconn.SystemOpenBSD:           {icons.Openbsd, gfx.RGB(175, 130, 0)},
+	sshconn.SystemQubes:             {icons.Qubes, gfx.RGB(56, 116, 216)},
+	sshconn.SystemSolus:             {icons.Solus, gfx.RGB(56, 118, 188)},
+	sshconn.SystemTails:             {icons.Tails, gfx.RGB(86, 52, 124)},
 }
 
 // badgeGlyph is one filled glyph of a system's badge: the icon, how far the badge's

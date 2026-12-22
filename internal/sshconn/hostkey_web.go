@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"slices"
+	"strings"
 	"sync"
 
 	"golang.org/x/crypto/ssh"
@@ -19,6 +20,9 @@ import (
 type hostKeys struct {
 	path     string
 	callback ssh.HostKeyCallback
+	// loaded says the relay's records were read: a store that could not read
+	// them knows nothing of any host, so it never trusts one unasked.
+	loaded bool
 
 	mu    sync.Mutex
 	lines []string
@@ -80,13 +84,15 @@ func newHostKeys(path string) (*hostKeys, error) {
 	webKnownHosts.mu.Unlock()
 	keys := &hostKeys{path: path}
 	if pending != nil {
-		keys.lines = slices.Clone(pending)
+		keys.lines, keys.loaded = slices.Clone(pending), true
 	} else if load != nil {
 		// A relay that cannot be reached leaves the store empty, and the
 		// connection asks about its host as a first connection.
 		if lines, err := load(); err == nil {
-			keys.lines = lines
+			keys.lines, keys.loaded = lines, true
 		}
+	} else {
+		keys.loaded = true
 	}
 	keys.callback = func(hostname string, _ net.Addr, key ssh.PublicKey) error {
 		return keys.check(hostname, key)
@@ -135,6 +141,35 @@ func (keys *hostKeys) check(hostname string, key ssh.PublicKey) error {
 	return &knownhosts.KeyError{Want: known}
 }
 
+// OpenSSHKnownHostsFiles: a page has no OpenSSH known_hosts of its own.
+func OpenSSHKnownHostsFiles() []string { return nil }
+
+// newToOpenSSH: a page has no OpenSSH known_hosts of its own.
+func newToOpenSSH([]string, string, net.Addr, ssh.PublicKey) bool { return true }
+
+// openSSHAlgorithms: a page has no OpenSSH known_hosts of its own.
+func openSSHAlgorithms([]string, string) []string { return nil }
+
+// sameTypeKeys returns the keys of key's type on record for hostname that
+// are not key.
+func (keys *hostKeys) sameTypeKeys(hostname string, _ net.Addr, key ssh.PublicKey) []knownhosts.KnownKey {
+	var mismatch *knownhosts.KeyError
+	if errors.As(keys.check(hostname, key), &mismatch) {
+		return mismatch.Want
+	}
+	return nil
+}
+
+// hostPatternsWild reports whether any pattern is a wildcard or a negation.
+func hostPatternsWild(patterns []string) bool {
+	for _, pattern := range patterns {
+		if strings.ContainsAny(pattern, "*?!") {
+			return true
+		}
+	}
+	return false
+}
+
 func hostPatternMatches(patterns []string, host string) bool {
 	for _, pattern := range patterns {
 		if pattern == host || hashedHostMatches(pattern, host) {
@@ -156,6 +191,44 @@ func (keys *hostKeys) remember(hostname string, key ssh.PublicKey) error {
 		return err
 	}
 	return nil
+}
+
+// rememberNew appends key for hostname if no record holds a key of any type
+// for it, and reports whether key is trusted: it was added, or is on record.
+// The store matches only exact and hashed names, so a record with a wildcard
+// or negated pattern, which might cover the host, and a revoked key leave the
+// decision to the user.
+func (keys *hostKeys) rememberNew(hostname string, _ net.Addr, key ssh.PublicKey) (bool, error) {
+	want := knownhosts.Normalize(hostname)
+	keys.mu.Lock()
+	if !keys.loaded {
+		keys.mu.Unlock()
+		return false, nil
+	}
+	for _, line := range keys.lines {
+		marker, hosts, stored, _, _, err := ssh.ParseKnownHosts([]byte(line))
+		if err != nil {
+			continue
+		}
+		if marker == "revoked" && bytes.Equal(stored.Marshal(), key.Marshal()) || marker == "" && hostPatternsWild(hosts) {
+			keys.mu.Unlock()
+			return false, nil
+		}
+		if marker != "" || !hostPatternMatches(hosts, want) {
+			continue
+		}
+		keys.mu.Unlock()
+		return bytes.Equal(stored.Marshal(), key.Marshal()), nil
+	}
+	previous := slices.Clone(keys.lines)
+	keys.lines = append(keys.lines, knownhosts.Line([]string{want}, key))
+	lines := slices.Clone(keys.lines)
+	keys.mu.Unlock()
+	if err := keys.persist(lines); err != nil {
+		keys.rollbackRemember(previous)
+		return false, err
+	}
+	return true, nil
 }
 
 // rollbackRemember restores the records when the relay refused to save them.

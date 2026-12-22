@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"time"
+	"unicode/utf16"
 
 	"motty/internal/rdpcore/protocol/egfx"
 )
@@ -97,6 +98,12 @@ type Options struct {
 	Username string // Login username
 	Password string // Login password
 	Domain   string // Windows domain (optional)
+
+	// AlternateShell is the program the server starts instead of its default
+	// desktop shell. Bastion hosts that carry one-time single sign-on
+	// credentials in this field (ActiveX StartProgram, FreeRDP /shell) need it.
+	// Empty asks for the normal desktop. Motty: upstream never sent it.
+	AlternateShell string
 
 	// Display
 	Width              uint16 // Desktop width in pixels
@@ -253,7 +260,29 @@ func (o *Options) Validate() error {
 	if o.Logger == nil {
 		o.Logger = slog.New(slog.DiscardHandler)
 	}
+	if !ValidAlternateShell(o.AlternateShell) {
+		return ErrInvalidAlternateShell
+	}
 	return nil
+}
+
+// MaxAlternateShellBytes is the largest alternate shell the Client Info PDU
+// can carry: cbAlternateShell is a uint16 byte count and the terminator takes
+// two of those bytes.
+const MaxAlternateShellBytes = 0xfffe
+
+// ValidAlternateShell reports whether s fits the Client Info PDU alternate
+// shell field. It must be one line and at most MaxAlternateShellBytes in UTF-16.
+func ValidAlternateShell(s string) bool {
+	if s == "" {
+		return true
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] == 0 || s[i] == '\r' || s[i] == '\n' {
+			return false
+		}
+	}
+	return len(utf16.Encode([]rune(s)))*2 <= MaxAlternateShellBytes
 }
 
 // DriveRedirect configures a local directory to be shared as a network drive.

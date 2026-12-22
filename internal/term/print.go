@@ -5,6 +5,7 @@ package term
 // per-character width and charset work.
 func (t *Terminal) printASCII(run []byte) {
 	t.scrollbackErased = false
+	t.notePrintableWrite()
 	if !t.pend && len(run) > 0 {
 		t.notePromptWrite()
 	}
@@ -103,6 +104,7 @@ func (t *Terminal) writeASCII(l *line, run []byte) {
 // handles width, wrapping, marks and the character set.
 func (t *Terminal) printRunes(runes []rune) {
 	t.scrollbackErased = false
+	t.notePrintableWrite()
 	t.clearStalePrompt()
 	t.noteEditedWrite()
 	for len(runes) > 0 {
@@ -225,6 +227,7 @@ func (t *Terminal) print(r rune) {
 		t.combine(r)
 		return
 	}
+	t.notePrintableWrite()
 	if w == 2 && t.cols < 2 {
 		w = 1
 	}
@@ -288,7 +291,7 @@ func (t *Terminal) print(r rune) {
 // the old row into the history and recycles the row it moves to.
 func (t *Terminal) wrap() {
 	l := t.scr.lines[t.cy]
-	l.wrapped = true
+	l.wrapped, l.reflowed = true, false
 	logical := l.logical
 	t.cx, t.pend = 0, false
 	t.index()
@@ -326,8 +329,11 @@ func (t *Terminal) ForgetRunningCommand() { t.commandRunning = false }
 // redraw a progress meter that way, and joining the rows repeats and shifts the
 // output they already replaced (#2393). The row below no longer continues the
 // old line either: whatever it holds was written for the line being replaced.
-// Rows a wrap itself produced are never reached here, so ordinary long output
-// keeps its one logical line.
+// Only a link a reflow inferred is broken. A wrap the terminal observed as live
+// output stays: full-screen programs such as vim wrap by making the terminal
+// wrap, then address the continuation row from its first cell to redraw it, and
+// those rows are still one line. Rows a wrap itself produced are never reached
+// here, so ordinary long output keeps its one logical line.
 func (t *Terminal) startHardLine() {
 	if t.cx != 0 || t.cy <= 0 || t.cy >= len(t.scr.lines) {
 		return
@@ -342,14 +348,14 @@ func (t *Terminal) startHardLine() {
 		}
 	}
 	prev := t.scr.lines[t.cy-1]
-	if !prev.wrapped {
+	if !prev.wrapped || !prev.reflowed {
 		return
 	}
 	l := t.scr.lines[t.cy]
-	prev.wrapped = false
+	prev.wrapped, prev.reflowed = false, false
 	prev.version++
-	if l.wrapped {
-		l.wrapped = false
+	if l.wrapped && l.reflowed {
+		l.wrapped, l.reflowed = false, false
 		l.version++
 	}
 	t.nextLogical++

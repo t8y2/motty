@@ -180,6 +180,7 @@ func skipWithoutUnixEngines(t *testing.T) {
 	for _, path := range []string{
 		"/usr/local/bin/docker", "/usr/local/bin/podman", "/usr/local/bin/nerdctl",
 		"/opt/homebrew/bin/docker", "/opt/homebrew/bin/podman", "/opt/homebrew/bin/nerdctl",
+		"/usr/local/bin/crictl", "/usr/bin/crictl", "/opt/homebrew/bin/crictl",
 	} {
 		if _, err := os.Stat(path); err == nil {
 			t.Skip(path + " exists on this machine and would answer instead of the fixture")

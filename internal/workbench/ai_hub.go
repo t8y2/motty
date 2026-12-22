@@ -730,6 +730,7 @@ func (b hubBackend) Hosts(ctx context.Context) ([]gate.HostInfo, error) {
 				result = append(result, gate.HostInfo{
 					ID: host.CatalogID, Title: host.Label,
 					Address: mcpDisplayAddress(window.state.login(host) + "@" + host.Address + ":" + strconv.Itoa(int(host.Port))),
+					Group:   normalizeHostGroupPath(host.Group),
 				})
 			}
 			return result, nil

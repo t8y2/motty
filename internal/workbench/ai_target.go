@@ -120,6 +120,29 @@ func (state *State) aiTarget() gate.SessionInfo {
 	return gate.SessionInfo{}
 }
 
+// aiPersistentTarget is the assistant's target outside any temporary
+// detached-window context swap. Actions invoked from a detached panel window
+// (whose withDetachedContext temporarily substitutes activeSection and
+// activeSessionID) resolve against this target so @mentions match what sending
+// from the assistant composer will actually see once the swap unwinds.
+func (state *State) aiPersistentTarget() gate.SessionInfo {
+	if state.ai.targetSet {
+		return state.aiTarget()
+	}
+	activeSection := state.activeSection
+	sessionID := state.activeSessionID
+	if state.moduleWindows.detachedInput {
+		activeSection = state.moduleWindows.detachedMainSection
+		sessionID = state.moduleWindows.detachedMainSession
+	}
+	if activeSection == sectionTerminal {
+		if session, ok := state.sessionByIDPointer(sessionID); ok && session.term != nil {
+			return state.aiSessionInfo(session)
+		}
+	}
+	return gate.SessionInfo{}
+}
+
 func (state *State) aiTargetSession() (*Session, error) {
 	target := state.aiTarget()
 	if target.ID == "" {

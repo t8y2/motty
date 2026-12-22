@@ -146,6 +146,14 @@ func (state *State) declareCommandPaletteBody() {
 					HitWith(hitSnippetPickerAdd, state.messages.Tools.SnippetAdd, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true}).
 					Height(36).Shrink(0)
 			})
+		} else if state.connectPickerAddHostVisible() {
+			ui.Row().Height(36).FillWidth().Shrink(0).Gap(8).Children(func() {
+				ui.TextField(&palette.searchField, palette.searchLabel, palette.searchPlace, ui.WithID(hitCommandPaletteSearch)).
+					Height(36).Grow(1).NavigationKeys()
+				ui.Button(state.messages.AddHost).Icon(lucideIcons[iconPlus]).
+					HitWith(hitConnectPickAdd, state.messages.AddHost, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true}).
+					Height(36).Shrink(0)
+			})
 		} else {
 			ui.TextField(&palette.searchField, palette.searchLabel, palette.searchPlace, ui.WithID(hitCommandPaletteSearch)).
 				Height(36).FillWidth().Shrink(0).NavigationKeys()

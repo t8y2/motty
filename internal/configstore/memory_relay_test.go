@@ -10,6 +10,7 @@ import (
 type fakeWebSync struct {
 	records    []Record
 	loadErr    error
+	restoreErr error
 	mergeDoc   []Record
 	mergeReply MergeResult
 	commitDoc  ChangeDocument
@@ -40,6 +41,12 @@ func (fake *fakeWebSync) Commit(change ChangeDocument) (int, []Record, error) {
 	fake.note("commit")
 	fake.commitDoc = change
 	return fake.committed, append([]Record(nil), fake.records...), nil
+}
+
+func (fake *fakeWebSync) Restore(change ChangeDocument) (int, []Record, error) {
+	fake.note("restore")
+	fake.commitDoc = change
+	return fake.committed, append([]Record(nil), fake.records...), fake.restoreErr
 }
 
 func (fake *fakeWebSync) Merge(received []Record) (MergeResult, []Record, error) {
@@ -186,5 +193,20 @@ func TestBrowserStoreClockAndHousekeepingGoThroughTheRelay(t *testing.T) {
 	records, _ := store.Records()
 	if len(records) != 0 {
 		t.Fatalf("cache after prune = %+v", records)
+	}
+}
+
+func TestBrowserRestoreRequiresRelaySafetyCopy(t *testing.T) {
+	relay := &fakeWebSync{restoreErr: errors.New("cannot save safety copy")}
+	store := openBrowserStore(t, relay)
+	change := Change{Put: []Entry{{Kind: "host", ID: "remote", Payload: []byte(`{}`)}}}
+	if _, err := store.Restore(change); !errors.Is(err, relay.restoreErr) {
+		t.Fatalf("restore failed to propagate the snapshot error: %v", err)
+	}
+	if len(relay.commitDoc.Put) != 1 || relay.calls["commit"] != 0 {
+		t.Fatalf("restore did not send the replacement with the snapshot request: %+v", relay.calls)
+	}
+	if _, err := store.Restore(Change{}); !errors.Is(err, relay.restoreErr) {
+		t.Fatalf("a secrets-only restore skipped its safety copy: %v", err)
 	}
 }

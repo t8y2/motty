@@ -118,12 +118,12 @@ RDP 目前做不到什么，发布说明也会写清楚哪些平台在真实硬�
 | --- | --- |
 | macOS（arm64、amd64） | `.dmg`、`.zip` |
 | Windows（amd64、arm64） | 安装程序、便携版 zip（数据保存在 `motty.exe` 旁的 `motty-data`） |
-| Linux（amd64、arm64） | `.deb`、`.rpm`、`.tar.gz` |
+| Linux（amd64、arm64） | `.deb`、`.rpm`、`.tar.gz`、`.AppImage` |
 
 Windows 安装包需要 Windows 8 或 Windows Server 2012 及更高版本；本地终端需要 Windows 10 1809 及更高版本。
 
 macOS 包在发布带证书时签名并公证，Windows 包在配置证书时签名；Linux 包不签名。
-AUR 和 `.AppImage` 暂不提供。
+AUR 暂不提供。
 
 也可以用包管理器安装：
 
@@ -288,7 +288,7 @@ SOCKS5/HTTP 代理可以承载第一条连接；每台已保存的网络主机�
 
 VNC 支持 RFB 3.3/3.7/3.8、None 和 VNC Authentication、Raw/CopyRect/RRE/
 Hextile/ZRLE、桌面尺寸变化、指针、键盘和文本剪贴板。RDP 使用 TLS，优先 NLA，
-服务器证书在你确认后固定；还支持把本机文件复制到服务器（在远程里粘贴，或拖到画面上）。两者都可以经 SSH 连接只监听自己 loopback 的服务器。
+服务器证书在你确认后固定；还支持把本机文件复制到服务器（在远程里粘贴，或拖到画面上）。RDP 主机可设置**启动程序（Alternate shell）**，`rdp://` 链接也可带 `?shell=`，用于兼容把一次性单点登录凭据放在该字段的堡垒机。两者都可以经 SSH 连接只监听自己 loopback 的服务器。
 完整边界见 [docs/remote-desktop.md](docs/remote-desktop.md)。
 
 ### AI 助手与 MCP
@@ -308,7 +308,7 @@ bearer token，支持 observe 和 ask 两种模式。`motty mcp-serve` 是不开
 agent 通过 stdio 启动它，它只使用你对 agent 开放的主机，没有端口，也没有 token。
 两个 MCP 入口都提供后台任务：`terminal_start` 立即返回任务号，`terminal_poll` 按偏移
 读取已经打印的内容，`terminal_stop` 结束命令，长命令不会阻塞对话。
-`list_hosts` 查询已对 agent 开放的保存 SSH 主机（无需连接），返回稳定的主机 ID、名称和地址；
+`list_hosts` 查询已对 agent 开放的保存 SSH 主机（无需连接），返回稳定的主机 ID、名称、地址和分组（`group=""` 表示无分组）；传入 `group` 可按分组及其子分组筛选，传入 `group: ""` 仅列出无分组主机；
 窗口版 HTTP MCP 与独立 stdio MCP 都不会列出未授权主机。窗口版 `list_sessions` 只列出
 打开的终端会话，其会话 ID 与主机 ID 不同；独立服务的 `list_sessions` 仍以主机 ID
 列出已授权主机，供其命令和文件工具使用。
@@ -355,7 +355,7 @@ WebDAV 下载支持 AList/OpenList 的“302 重定向”策略，最多跟随 5
 - Go 1.26 或更新。
 - Viva 检出在仓库旁边的 `../viva`。Viva 是独立项目，有自己的许可证，不会 vendoring
   进本仓库。
-- macOS + Metal + Xcode 命令行工具、Windows 10/11，或 Linux + X11。
+- macOS + Metal + Xcode 命令行工具、Windows 10/11，或 Linux（X11 或 Wayland，原生 Wayland 需要 GTK 3）。
 
 ```sh
 git clone https://github.com/t8y2/motty

@@ -131,13 +131,13 @@ Download the package for your platform from the
 | --- | --- |
 | macOS (arm64, amd64) | `.dmg`, `.zip` |
 | Windows (amd64, arm64) | `.exe` installer, portable `.zip` (data kept in `motty-data` beside `motty.exe`) |
-| Linux (amd64, arm64) | `.deb`, `.rpm`, `.tar.gz` |
+| Linux (amd64, arm64) | `.deb`, `.rpm`, `.tar.gz`, `.AppImage` |
 
 Windows packages require Windows 8 or Windows Server 2012 or later; the local terminal needs Windows 10 version 1809 or later.
 
 macOS builds are signed and notarized when the release has the credentials.
 Windows builds are signed when a certificate is configured. Linux packages are
-not signed. AUR and `.AppImage` are not available yet.
+not signed. AUR is not available yet.
 
 Through a package manager:
 
@@ -415,7 +415,9 @@ token. Both MCP servers offer background jobs: `terminal_start` returns a job id
 at once, `terminal_poll` reads what it printed by offset, and `terminal_stop`
 ends the command, so a long command does not hold up the conversation.
 `list_hosts` lists saved SSH hosts explicitly opened to agents, without connecting,
-and returns stable host IDs, names and addresses. Both HTTP and stdio MCP omit
+and returns stable host IDs, names, addresses and groups (`group=""` means
+ungrouped). Pass `group` to filter by a group path and its subgroups, or pass
+`group: ""` for ungrouped hosts only. Both HTTP and stdio MCP omit
 unauthorized hosts. In windowed HTTP MCP, `list_sessions` lists only open terminals
 and uses different session IDs; in `mcp-serve` it lists authorized hosts by host ID
 for use with its command and file tools.
@@ -489,7 +491,7 @@ Requirements:
 - The Viva framework checked out beside this repository as `../viva`. Viva is a
   separate project with its own licence and is not vendored.
 - macOS with Metal and Xcode command-line tools, Windows 10/11, or Linux with
-  X11.
+  X11 or Wayland (GTK 3).
 
 ```sh
 git clone https://github.com/t8y2/motty

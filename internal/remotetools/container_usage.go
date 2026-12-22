@@ -98,15 +98,20 @@ func ParseContainerUsages(output []byte) ([]ContainerUsage, error) {
 		}
 		used, limit, found := strings.Cut(parts[2], " / ")
 		used, limit = strings.TrimSpace(used), strings.TrimSpace(limit)
-		if !found || used == "" || limit == "" {
+		if !found || used == "" {
 			return nil, &Failure{Message: line, Err: ErrMalformed}
 		}
 		memory, ok := parseContainerPercent(parts[3])
-		if !ok || !containerIORates(parts[4]) || !containerIORates(parts[5]) {
+		netIO, blockIO, pids := strings.TrimSpace(parts[4]), strings.TrimSpace(parts[5]), strings.TrimSpace(parts[6])
+		// A CRI runtime reports memory and CPU without a limit, network/block
+		// totals or the PID count; those cells stay empty when unavailable.
+		if !ok || netIO != "" && !containerIORates(netIO) || blockIO != "" && !containerIORates(blockIO) {
 			return nil, &Failure{Message: line, Err: ErrMalformed}
 		}
-		if _, err := strconv.Atoi(strings.TrimSpace(parts[6])); err != nil {
-			return nil, &Failure{Message: line, Err: ErrMalformed}
+		if pids != "" {
+			if _, err := strconv.Atoi(pids); err != nil {
+				return nil, &Failure{Message: line, Err: ErrMalformed}
+			}
 		}
 		list = append(list, ContainerUsage{
 			ID: parts[0], CPUPercent: cpu,

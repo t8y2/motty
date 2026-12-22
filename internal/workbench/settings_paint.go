@@ -1,8 +1,10 @@
 package workbench
 
 import (
+	"math"
 	"runtime"
 	"strconv"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
@@ -17,7 +19,6 @@ const (
 	settingsColumnMax = float32(760)
 	settingsRowHeight = float32(64)
 	settingsGroupGap  = float32(24)
-	settingsDescLines = 2
 	// settingsValueMax caps how wide the value a row names is drawn before it is
 	// cut: a long font family must not push the row's own name out of the card.
 	settingsValueMax = float32(180)
@@ -115,6 +116,17 @@ type settingsPage struct {
 	anchorShift float32
 	locateBox   ui.Box
 	located     bool
+	// anchors, when set, collects every row and group name the page offers to
+	// the search, so a test can hold the search index to what is painted;
+	// anchorOrder, when set, collects them in the order they are painted.
+	anchors     map[string]bool
+	anchorOrder *[]string
+	// anchorAs, when set, is the name the next rows offer the search in place
+	// of their own: for a row named by what it holds rather than by words.
+	anchorAs string
+	// unanchored rows are not the place a search opens: a table that only
+	// shows what keys do, whose names repeat the settings that change them.
+	unanchored bool
 	// demo, when set, is the demo of the next row declared; demoRow is the
 	// open demo's row.
 	demo    settingsDemo
@@ -208,7 +220,11 @@ func (state *State) declareSettingsWorkspace() {
 	state.takeSettingsSheetFocus()
 	view.pictures = view.pictures[:0]
 	margin := settingsPageMargin(areaWidth)
-	page := settingsPage{state: state, width: min(settingsColumnMax, max(areaWidth-2*margin, 0)), rowHeight: settingsRowHeight}
+	page := settingsPage{state: state, width: min(settingsColumnMax, max(areaWidth-2*margin, 0)), rowHeight: settingsRowHeight, anchors: view.anchors, anchorOrder: view.anchorOrder}
+	// The search's results are built in the category list, before the page:
+	// they need to know now whether the models' rows stack at this width,
+	// whichever category is shown.
+	state.noteAIModelsStacked(&page)
 	// The wheel in settings.go owns the targets; each area starts at the value
 	// the page shows on the way to one, and the paint clamps the target
 	// afterwards.
@@ -294,6 +310,23 @@ func (state *State) paintSettingsDetails(canvas *gfx.Canvas) {
 	view.navContent, view.navView = page.navList.Content(), page.navList.Rect().Height
 	view.navRect = page.navList.Rect()
 	state.followSettingsNavFocus(canvas)
+	if shorter := view.navView < view.navShownView; shorter && view.selected >= 0 && state.settingsSearching() {
+		// A window that got shorter may have hidden the chosen result that was
+		// in view; one the reader scrolled away from stays away.
+		top := float32(view.selected) * settingsNavResultStep()
+		wasShown := top >= view.navScroll && top+settingsNavResultHeight() <= view.navScroll+view.navShownView
+		if wasShown && top+settingsNavResultHeight() > view.navScroll+view.navView {
+			view.reveal = true
+		}
+	}
+	view.navShownView = view.navView
+	if view.reveal {
+		// The results changed under the chosen one; the list now knows how
+		// tall they are, and the next paint shows it scrolled to it.
+		view.reveal = false
+		state.revealSettingsResult()
+		canvas.RequestFrame()
+	}
 	// The layout clamps an area to its content. That correction belongs to the
 	// target, not to the animated value the paint laid out: writing the shaken
 	// value back would stop the motion part way. A clamp the user did not ask
@@ -311,23 +344,51 @@ func (state *State) paintSettingsDetails(canvas *gfx.Canvas) {
 	// A press on a bar moved the area's own offset, which the page owns and
 	// would otherwise overwrite from its target on the next declaration: take
 	// the offset the pointer gave it, so the thumb and the page stay together.
-	state.adoptSettingsBarDrag(canvas, page.scroll, &state.settingsScroll, &view.pageMotion)
+	if state.adoptSettingsBarDrag(canvas, page.scroll, &state.settingsScroll, &view.pageMotion) {
+		view.locateFollow = false // the reader moved the page off the preview
+	}
 	state.adoptSettingsBarDrag(canvas, page.navList, &view.navScroll, &view.navMotion)
 	state.paintSettingsControls(canvas)
 	state.settingsDemoPlaced(canvas, page)
 	state.settingsDemoHovered(canvas)
 
+	// The offset the rows were laid out at: a page that got shorter has it
+	// clamped below the one the declaration asked for, a bar dragged this
+	// frame has already moved the scroll's own offset past it, and the layout
+	// rounds it to place the rows, so a glide's fractions must not read as a
+	// row that moved.
+	shown := float32(math.Round(float64(page.scroll.N().Scroll)))
 	if page.anchored {
+		view.jump = ""
 		// Asked to scroll to a setting: it is known where it is now that the page
 		// is laid out; one more paint shows the page there. The row sits at the
 		// offset the layout settled, which is clamped to this category's content:
 		// a jump from a deeper page of another category asked for more than this
 		// page has, and measuring from that would leave the row under the header.
-		scroll := page.scroll.ScrollState()
-		contentY := page.anchor.Rect().Y - page.scroll.Rect().Y + scroll.Offset
-		state.settingsScroll = min(max(contentY-settingsPageTop-8-page.anchorShift, 0), scroll.Max())
+		contentY := page.anchor.Rect().Y - page.scroll.Rect().Y + shown
+		state.settingsScroll = settingsAnchorScroll(page, contentY, page.anchorShift)
 		view.pageMotion = gfx.Motion{}
 		view.jumped = true
+		view.locateTop, view.locateShift, view.locateFollow = contentY, page.anchorShift, true
+	} else if view.locateFollow && page.located {
+		// A result being previewed, or opened with Enter, follows its row while
+		// the reader leaves the page where the search put it: rows coming or
+		// going above it, as a provider's models arriving do, or a window made
+		// shorter, would otherwise take it out of view. Moving the page
+		// themselves, or going to another category, ends that.
+		row, viewport := page.locateBox.Rect(), page.scroll.Rect()
+		contentY := row.Y - viewport.Y + shown
+		// Rows above it came or went, or an edge cuts it: it is placed where
+		// the search put it. One taller than the view, or at the end of the
+		// page, stays where placing it puts it.
+		moved := math.Abs(float64(contentY-view.locateTop)) > 0.5
+		cut := row.Y < viewport.Y-0.5 || row.Bottom() > viewport.Bottom()+0.5
+		view.locateTop = contentY
+		if next := settingsAnchorScroll(page, contentY, view.locateShift); (moved || cut) && math.Abs(float64(next-shown)) > 0.5 {
+			state.settingsScroll = next
+			view.pageMotion = gfx.Motion{}
+			view.jumped = true
+		}
 	}
 	if view.jumped {
 		view.jumped = false
@@ -372,6 +433,9 @@ func (state *State) followSettingsFocus(canvas *gfx.Canvas, page *settingsPage) 
 	case areaPage:
 		ok = settingsRevealIn(page.scroll, target, &state.settingsScroll)
 		view.pageMotion = gfx.Motion{}
+		if ok {
+			view.locateFollow = false // the focus took the page off the preview
+		}
 	case areaNav:
 		ok = settingsRevealIn(page.navList, target, &view.navScroll)
 		view.navMotion = gfx.Motion{}
@@ -449,22 +513,32 @@ func (state *State) settingsControlPlace(canvas *gfx.Canvas, page *settingsPage,
 	return 0, gfx.Rect{}, false
 }
 
+// settingsAnchorScroll is the page offset that shows a row whose content top is
+// contentY below the fixed header, with the room above it the matched element
+// leaves; it is clamped to what the category's content allows.
+func settingsAnchorScroll(page *settingsPage, contentY, shift float32) float32 {
+	return min(max(contentY-settingsPageTop-8-shift, 0), page.scroll.ScrollState().Max())
+}
+
 // adoptSettingsBarDrag takes the offset a press on one of the page's bars gave
 // its scroll area, for a page that keeps its own offsets: without it the next
 // declaration would put the bar back where the page was. A drag is the reader's
 // own placement, so it lands at once rather than as a wheel's glide.
-func (state *State) adoptSettingsBarDrag(canvas *gfx.Canvas, area ui.Box, target *float32, motion *gfx.Motion) {
+//
+// It reports whether the drag moved the area.
+func (state *State) adoptSettingsBarDrag(canvas *gfx.Canvas, area ui.Box, target *float32, motion *gfx.Motion) bool {
 	if !area.Valid() {
-		return
+		return false
 	}
 	bar := area.ScrollState()
 	if !bar.Dragging() || bar.Offset == *target {
-		return
+		return false
 	}
 	*target = bar.Offset
 	*motion = gfx.Motion{}
 	state.settings.revealing = false
 	canvas.RequestFrame()
+	return true
 }
 
 // paintSettingsControls paints the controls the page recorded into their slots,
@@ -744,7 +818,7 @@ func (state *State) paintTerminalTransparencySetting(page *settingsPage) {
 			if !slider.Dragging() && (wasDragging || changed) {
 				state.save()
 			}
-			ui.Text(strconv.Itoa(int(slider.Value)) + "%").FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(36).Shrink(0).TextEnd()
+			ui.Text(strconv.Itoa(int(slider.Value)) + "%").FontSize(metrics.FontSizeS).Color(state.pal.muted).MinWidth(metrics.ScaledText(36)).Shrink(0).TextEnd()
 		})
 	})
 }
@@ -773,7 +847,7 @@ func (state *State) paintTerminalBlurSetting(page *settingsPage) {
 				if !slider.Dragging() && (wasDragging || changed) {
 					state.save()
 				}
-				ui.Text(strconv.Itoa(int(slider.Value))).FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(36).Shrink(0).TextEnd()
+				ui.Text(strconv.Itoa(int(slider.Value))).FontSize(metrics.FontSizeS).Color(state.pal.muted).MinWidth(metrics.ScaledText(36)).Shrink(0).TextEnd()
 			})
 		})
 		return
@@ -958,8 +1032,10 @@ func (state *State) paintContainerShellSetting(page *settingsPage) {
 }
 
 var (
-	hitSettingsSSHDefaultUsername = tree.ID(settingsHits, "ssh-default-username")
-	hitSettingsSSHPromptUsername  = tree.ID(settingsHits, "ssh-prompt-username")
+	hitSettingsSSHDefaultUsername       = tree.ID(settingsHits, "ssh-default-username")
+	hitSettingsSSHPromptUsername        = tree.ID(settingsHits, "ssh-prompt-username")
+	hitSettingsSSHSavePasswordByDefault = tree.ID(settingsHits, "ssh-save-password-by-default")
+	hitSettingsSSHAcceptNewHostKeys     = tree.ID(settingsHits, "ssh-accept-new-host-keys")
 )
 
 func (state *State) paintConnectionSettings(page *settingsPage) {
@@ -988,8 +1064,9 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 			})
 		})
 		page.group(messages.SettingsSecReliability, func() {
-			settingsChoiceRow(page, messages.SettingsConnectionTimeout, messages.SettingsConnectionTimeoutDescription, &state.connectionTimeout, settingsTimeoutChoices[:], state.settingsTimeoutLabel,
-				func() { state.save() }, nil)
+			page.lineWith(messages.SettingsConnectionTimeout, messages.SettingsConnectionTimeoutDescription, 84, func() {
+				state.connectionTimeoutEdit.declare(hitSettingsConnectionTimeout, messages.SettingsConnectionTimeout, 84, int(state.connectionTimeout/time.Second), 3)
+			})
 			settingsChoiceRow(page, messages.SettingsConnectionKeepAlive, "", &state.connectionKeepAlive, settingsKeepAliveChoices[:], state.settingsKeepAliveLabel,
 				func() { state.save() }, nil)
 			page.demo = settingsDemoReconnect
@@ -1015,6 +1092,8 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 			state.paintProxyProfileSettings(page)
 		})
 		page.group(messages.SettingsSecSSH, func() {
+			page.toggleRow(messages.SettingsSSHSavePasswordByDefault, "", state.sshSavePasswordByDefault, hitSettingsSSHSavePasswordByDefault)
+			page.toggleRow(messages.SettingsSSHAcceptNewHostKeys, messages.SettingsSSHAcceptNewHostKeysDescription, state.acceptNewHostKeys, hitSettingsSSHAcceptNewHostKeys)
 			state.paintSSHAgentRow(page)
 			state.paintSSHBrowserSetting(page)
 			state.paintSSHSyncSettings(page)
@@ -1069,12 +1148,25 @@ func (page *settingsPage) groupAt(anchor, title string, rows func()) {
 // to scroll to, or to ring; shift is the room the group gap puts between the box
 // and the place the scroll was once measured at.
 func (page *settingsPage) matchAnchor(label string, box ui.Box, shift float32) {
-	view := &page.state.settings
-	if view.jump != "" && label == view.jump {
-		page.anchor, page.anchored, page.anchorShift = box, true, shift
-		view.jump = ""
+	if page.unanchored {
+		return
 	}
-	if view.locate != "" && label == view.locate {
+	if page.anchorAs != "" {
+		label = page.anchorAs
+	}
+	if page.anchors != nil && label != "" {
+		if !page.anchors[label] && page.anchorOrder != nil {
+			*page.anchorOrder = append(*page.anchorOrder, label)
+		}
+		page.anchors[label] = true
+	}
+	// The first row of a name is the one a search opens and rings; the jump is
+	// spent once the page is laid out, since a declaration can be run twice.
+	view := &page.state.settings
+	if !page.anchored && view.jump != "" && label == view.jump {
+		page.anchor, page.anchored, page.anchorShift = box, true, shift
+	}
+	if !page.located && view.locate != "" && label == view.locate {
 		page.locateBox, page.located = box, true
 	}
 }
@@ -1107,7 +1199,7 @@ func (page *settingsPage) growRow() ui.Box {
 // own. It grows with the text rather than clipping it.
 func (page *settingsPage) hintRow(description string) {
 	page.growRow().PadX(18).Children(func() {
-		ui.Paragraph(description, 0).FontSize(metrics.FontSizeS).Color(page.state.pal.muted).LineHeight(15)
+		ui.Paragraph(description, 0).FontSize(metrics.FontSizeS).Color(page.state.pal.muted)
 	})
 }
 
@@ -1125,40 +1217,18 @@ func (page *settingsPage) lineWith(label, description string, controlWidth float
 	return page.lineFor(gfx.ID{}, label, description, controlWidth, inside)
 }
 
-// lineWrap is line whose description takes as many lines as its room needs and
-// whose row grows to hold them.
-func (page *settingsPage) lineWrap(label, description string, controlWidth float32) ui.Box {
-	return page.lineWrapFor(gfx.ID{}, label, description, controlWidth, nil)
-}
-
 // lineFor is lineWith whose words are the label of the control with that
 // identity, as a Field's label is: pressing them focuses and clicks it, as for
 // a field or a color picker. Switches do not label their rows this way: their
 // words are plain text (see lineWith and switchBox). A zero identity makes the
 // words plain text.
 func (page *settingsPage) lineFor(labelFor gfx.ID, label, description string, controlWidth float32, inside func()) ui.Box {
-	return page.lineForLines(labelFor, label, description, controlWidth, settingsDescLines, inside)
+	return page.lineSlot(labelFor, label, description, controlWidth, false, inside)
 }
 
-// lineWrapFor is lineFor whose description takes as many lines as its room
-// needs, and whose row grows to hold them: for a status whose words the
-// application does not write, such as why the last sync failed.
-func (page *settingsPage) lineWrapFor(labelFor gfx.ID, label, description string, controlWidth float32, inside func()) ui.Box {
-	return page.lineForLines(labelFor, label, description, controlWidth, 0, inside)
-}
-
-// lineForLines is lineFor with a limit on the description's lines: a positive
-// count ends a longer text with an ellipsis in a row of the card's normal
-// height, and zero takes as many lines as the words need, growing the row.
-func (page *settingsPage) lineForLines(labelFor gfx.ID, label, description string, controlWidth float32, descLines int, inside func()) ui.Box {
-	return page.lineSlot(labelFor, label, description, controlWidth, descLines, false, inside)
-}
-
-// lineSlot is lineForLines whose control may be more than one line tall when
-// wrapping is set (page.flowButtons): the slot is as tall as the lines the
-// control takes, and the row grows with it. The slot keeps its width, which is
-// what a wrapping control measures itself against.
-func (page *settingsPage) lineSlot(labelFor gfx.ID, label, description string, controlWidth float32, descLines int, wrapping bool, inside func()) ui.Box {
+// lineSlot lets the description grow to its full height. A wrapping
+// control also measures its height at the width reserved for the slot.
+func (page *settingsPage) lineSlot(labelFor gfx.ID, label, description string, controlWidth float32, wrapping bool, inside func()) ui.Box {
 	pal := page.state.pal
 	const padX, gap = float32(18), float32(24)
 	inner := max(page.width-2*padX, 0)
@@ -1186,13 +1256,13 @@ func (page *settingsPage) lineSlot(labelFor gfx.ID, label, description string, c
 	var name ui.Box
 	words := func() {
 		if demo == settingsDemoNone {
-			ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(21)
-			ui.Paragraph(description, descLines).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(15).MarginSides(1, 0, 0, 0)
+			ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
+			ui.Paragraph(description, 0).FontSize(metrics.FontSizeS).Color(pal.muted).MarginSides(1, 0, 0, 0)
 			return
 		}
 		ui.Row().Items(ui.Center).Children(func() {
 			// The name wraps in a narrow card rather than being cut by the ▶.
-			name = ui.Paragraph(label, 2).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(21).Shrink(1)
+			name = ui.Paragraph(label, 2).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).Shrink(1)
 			page.settingsDemoButton(demo, label)
 		})
 	}
@@ -1234,11 +1304,7 @@ func (page *settingsPage) lineSlot(labelFor gfx.ID, label, description string, c
 		return control
 	}
 	controlWidth = min(controlWidth, max(page.width-60, 0))
-	if descLines == 0 || wrapping {
-		row = page.growRow()
-	} else {
-		row = page.rowOf(page.rowHeight)
-	}
+	row = page.growRow()
 	page.matchAnchor(label, row, 0)
 	row.PadX(padX).Gap(gap).Children(func() {
 		text := ui.Column().Grow(1).Children(words)
@@ -1343,19 +1409,12 @@ func (page *settingsPage) actionRow(label, description string, disabled bool, ac
 	page.buttons(page.line(label, description, page.actionWidth()), disabled, actions...)
 }
 
-// actionRowWrap is actionRow whose description takes as many lines as its room
-// needs: for a row that reports words the application does not write, such as
-// why the last sync failed, the whole of them stays readable.
-func (page *settingsPage) actionRowWrap(label, description string, disabled bool, actions ...components.ButtonAction) {
-	page.buttons(page.lineWrap(label, description, page.actionWidth()), disabled, actions...)
-}
-
 // actionRowFlow is actionRow whose buttons fold onto a line under the first
 // when the card is too narrow for all of them, the row growing to hold them:
 // for a row of more choices than a narrow window puts side by side. Each line
 // keeps to the right edge, so the last button still sits at the corner.
 func (page *settingsPage) actionRowFlow(label, description string, disabled bool, actions ...components.ButtonAction) {
-	slot := page.lineSlot(gfx.ID{}, label, description, page.actionWidth(), settingsDescLines, true, nil)
+	slot := page.lineSlot(gfx.ID{}, label, description, page.actionWidth(), true, nil)
 	page.flowButtons(slot, disabled, actions...)
 }
 

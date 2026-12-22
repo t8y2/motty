@@ -910,7 +910,7 @@ func (w *sftpWindow) refreshSide(side int) {
 		w.owner.refreshLocalDirectory(tab.view)
 	} else if tab.pendingConnect {
 		w.connectPendingTab(tab, true)
-	} else if tab.canReconnectOwned() && !tab.view.busy {
+	} else if tab.canReconnectOwned() {
 		tab.dialOwned(false)
 	} else if !tab.view.busy && tab.connected() {
 		tab.view.forgetListings()
@@ -1630,6 +1630,10 @@ func (w *sftpWindow) clickFileMenuAction(id gfx.ID) {
 	tab.view.local = local
 	if id == hitSFTPCopyCurrentPath {
 		w.owner.copySFTPCurrentPath(tab.view)
+		return
+	}
+	if id == hitSFTPMenuAskAI {
+		w.owner.aiAskAboutSFTP(&tab.session, tab.view)
 		return
 	}
 	if id == hitSFTPWindowMenuRefresh {

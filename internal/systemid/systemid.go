@@ -60,6 +60,16 @@ const (
 	ESXi
 	AIX
 	Devuan
+	Artix
+	EndeavourOS
+	KDENeon
+	Kubuntu
+	NetBSD
+	Nobara
+	OpenBSD
+	Qubes
+	Solus
+	Tails
 )
 
 // systemNames is each system's persisted name. An /etc/os-release ID that has
@@ -79,6 +89,9 @@ var systemNames = [...]string{
 	Anolis: "anolis", OpenEuler: "openeuler", TencentOS: "tencentos", AmazonLinux: "amazonlinux",
 	AzureLinux: "azurelinux", OracleLinux: "oraclelinux", AlibabaCloudLinux: "alibabacloudlinux",
 	ESXi: "esxi", AIX: "aix", Devuan: "devuan",
+	Artix: "artix", EndeavourOS: "endeavouros", KDENeon: "neon", Kubuntu: "kubuntu",
+	NetBSD: "netbsd", Nobara: "nobara", OpenBSD: "openbsd", Qubes: "qubes",
+	Solus: "solus", Tails: "tails",
 }
 
 func (system System) String() string {
@@ -91,7 +104,7 @@ func (system System) String() string {
 // IsLinux reports whether the system is a Linux distribution or Linux itself.
 func (system System) IsLinux() bool {
 	switch system {
-	case Unknown, Windows, Darwin, FreeBSD, ESXi, AIX:
+	case Unknown, Windows, Darwin, FreeBSD, OpenBSD, NetBSD, ESXi, AIX:
 		return false
 	}
 	return int(system) < len(systemNames)
@@ -125,8 +138,8 @@ var osReleaseIDs = map[string]System{
 	// The cloud vendors name their own systems with abbreviations that are not
 	// what anyone calls them, so the ID needs an entry to reach the badge.
 	"amzn": AmazonLinux, "ol": OracleLinux, "mariner": AzureLinux,
-	"tlinux": TencentOS,
-	"devuan": Devuan,
+	"tlinux":  TencentOS,
+	"kdeneon": KDENeon, "qubesos": Qubes, "artixlinux": Artix,
 	// Alibaba Cloud Linux writes "alinux" (and its older "Aliyun Linux" name wrote
 	// "aliyun"), neither of which is what anyone calls the system.
 	"alinux": AlibabaCloudLinux, "aliyun": AlibabaCloudLinux,
@@ -165,16 +178,76 @@ func MarkerPaths() []string {
 	return paths
 }
 
-// Classify names a system from what a probe learned about it: its kernel name,
-// its /etc/os-release ID and the marker files it has. A remote probe parses its
-// shell output into these fields, and a local terminal reads them from this
-// machine's own files.
-func Classify(kernel, id string, markers []string) System {
+// Release contains the os-release fields used to select a badge.
+type Release struct {
+	ID, PrettyName, IDLike string
+}
+
+// ParseRelease reads the same fields from local files and SSH probe output.
+// Never evaluate the file as a shell script.
+func ParseRelease(data string) Release {
+	var r Release
+	for line := range strings.SplitSeq(data, "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		value = strings.ToLower(strings.Trim(strings.TrimSpace(value), `"'`))
+		switch key {
+		case "ID":
+			if r.ID == "" {
+				r.ID = value
+			}
+		case "PRETTY_NAME":
+			r.PrettyName = value
+		case "ID_LIKE":
+			r.IDLike = value
+		}
+	}
+	return r
+}
+
+func distribution(id string) System {
+	if sys, ok := osReleaseIDs[id]; ok {
+		return sys
+	}
+	if sys := Parse(id); sys.IsLinux() && sys != Linux {
+		return sys
+	}
+	return Unknown
+}
+
+// prettyDistribution only matches a leading name at a word boundary.
+// An arbitrary mention of a parent in a derivative's name is not its ID.
+func prettyDistribution(name string) System {
+	for _, alias := range []struct {
+		name   string
+		system System
+	}{
+		{"linux mint", Mint}, {"kde neon", KDENeon}, {"red hat enterprise linux", RedHat},
+		{"raspberry pi os", RaspberryPi}, {"amazon linux", AmazonLinux}, {"oracle linux", OracleLinux},
+		{"pop!_os", PopOS},
+	} {
+		if name == alias.name || strings.HasPrefix(name, alias.name+" ") {
+			return alias.system
+		}
+	}
+	first, _, _ := strings.Cut(name, " ")
+	first, _, _ = strings.Cut(first, "/")
+	return distribution(first)
+}
+
+// Classify gives kernel identities and appliance markers precedence over
+// distribution metadata. ID_LIKE lists ancestors in decreasing proximity.
+func Classify(kernel string, release Release, markers []string) System {
 	kernel = strings.ToLower(strings.TrimSpace(kernel))
-	id = strings.ToLower(strings.Trim(strings.TrimSpace(id), `"'`))
 	switch {
 	case strings.HasPrefix(kernel, "darwin"):
 		return Darwin
+	case strings.HasPrefix(kernel, "openbsd"):
+		return OpenBSD
+	case strings.HasPrefix(kernel, "netbsd"):
+		return NetBSD
 	case strings.HasPrefix(kernel, "freebsd"):
 		return FreeBSD
 	case strings.Contains(kernel, "mingw"), strings.Contains(kernel, "cygwin"), strings.Contains(kernel, "msys"), strings.Contains(kernel, "windows"):
@@ -198,12 +271,15 @@ func Classify(kernel, id string, markers []string) System {
 			return marker.system
 		}
 	}
-	if id != "" {
-		if system, ok := osReleaseIDs[id]; ok {
-			return system
-		}
-		if system := Parse(id); system != Unknown && system.IsLinux() {
-			return system
+	if sys := distribution(release.ID); sys != Unknown {
+		return sys
+	}
+	if sys := prettyDistribution(release.PrettyName); sys != Unknown {
+		return sys
+	}
+	for id := range strings.FieldsSeq(release.IDLike) {
+		if sys := distribution(id); sys != Unknown {
+			return sys
 		}
 	}
 	if strings.HasPrefix(kernel, "linux") {

@@ -3,7 +3,6 @@ package localshell
 import (
 	"os"
 	"runtime"
-	"strings"
 	"sync"
 
 	"motty/internal/systemid"
@@ -21,50 +20,33 @@ var localSystem = sync.OnceValue(readLocalSystem)
 
 func readLocalSystem() systemid.System {
 	if runtime.GOOS != "linux" {
-		return localSystemFrom(runtime.GOOS, "", nil)
+		return localSystemFrom(runtime.GOOS, systemid.Release{}, nil)
 	}
-	return localSystemFrom("linux", osReleaseID(os.ReadFile), existingMarkers(systemid.MarkerPaths(), markerExists))
+	return localSystemFrom("linux", osRelease(os.ReadFile), existingMarkers(systemid.MarkerPaths(), markerExists))
 }
 
 // localSystemFrom names a system from the facts read from this machine's files,
 // so a test can cover every platform and distribution without the host running
 // the test being that platform.
-func localSystemFrom(goos, osReleaseID string, markers []string) systemid.System {
+func localSystemFrom(goos string, release systemid.Release, markers []string) systemid.System {
 	if goos != "linux" {
 		return systemid.Parse(goos)
 	}
-	return systemid.Classify("linux", osReleaseID, markers)
+	return systemid.Classify("linux", release, markers)
 }
 
-// osReleaseFiles are read in order, and the first one with an ID wins.
-var osReleaseFiles = [...]string{"/etc/os-release", "/usr/lib/os-release"}
-
-// osReleaseID is the ID= field of the first os-release file that has one, or ""
-// when none of the files names a system.
-func osReleaseID(readFile func(string) ([]byte, error)) string {
-	for _, path := range osReleaseFiles {
+// Prefer the administrator's release file over the vendor's copy.
+func osRelease(readFile func(string) ([]byte, error)) systemid.Release {
+	for _, path := range []string{"/etc/os-release", "/usr/lib/os-release"} {
 		data, err := readFile(path)
 		if err != nil {
 			continue
 		}
-		if id := parseOSReleaseID(data); id != "" {
-			return id
+		if r := systemid.ParseRelease(string(data)); r != (systemid.Release{}) {
+			return r
 		}
 	}
-	return ""
-}
-
-// parseOSReleaseID is the ID= value in an os-release file, lowercased and
-// unquoted, or "" when the file has none.
-func parseOSReleaseID(data []byte) string {
-	for _, line := range strings.Split(string(data), "\n") {
-		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
-		if !ok || key != "ID" {
-			continue
-		}
-		return strings.ToLower(strings.Trim(strings.TrimSpace(value), `"'`))
-	}
-	return ""
+	return systemid.Release{}
 }
 
 // existingMarkers returns the marker files that exist, in the order they are

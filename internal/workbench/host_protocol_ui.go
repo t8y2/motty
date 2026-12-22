@@ -839,7 +839,7 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		editor.legacyTLS = !editor.legacyTLS
 	case id == hitDialogRawNTLM:
 		editor.rawNTLM = !editor.rawNTLM
-	case id == hitDialogH264:
+	case id == hitDialogH264 && editor.rdpGraphicsEnabled():
 		editor.noH264 = !editor.noH264
 	case state.clickDesktopQuality(id):
 		// An RDP effect switch flipped its own setting.
@@ -1370,9 +1370,9 @@ const vncRowsHeight = 4 + 20 + (12 + 20) + (12 + 20) + 16
 const spiceRowsHeight = vncRowsHeight + (12 + 20)
 
 // rdpSwitch is one switch only an RDP host has: its control, the words beside
-// it, the setting it shows and the help icon it may show. A zero id is the
-// shared-folder field that separates the connection switches from the security
-// ones.
+// it, the setting it shows and the help icon it may show. A zero id stands for
+// the alternate shell and shared folder rows that separate the connection
+// switches from the security ones.
 type rdpSwitch struct {
 	id      gfx.ID
 	label   func(i18n.DesktopMessages) string
@@ -1398,7 +1398,8 @@ var rdpSwitches = [...]rdpSwitch{
 	{hitDialogReconnectOnResize, func(m i18n.DesktopMessages) string { return m.ReconnectOnResize }, func(e *hostEditor) bool { return e.reconnectOnResize }, nil},
 }
 
-// rdpRowsHeight is the RDP switches plus the shared folder row.
+// rdpRowsHeight is the RDP switches plus the alternate shell and shared folder
+// rows.
 func rdpRowsHeight() float32 {
 	switches := 0
 	for _, row := range rdpSwitches {
@@ -1406,7 +1407,7 @@ func rdpRowsHeight() float32 {
 			switches++
 		}
 	}
-	return vncRowsHeight + float32(switches*(12+dialogCheckHeight)) + sharedFolderRowHeight
+	return vncRowsHeight + float32(switches*(12+dialogCheckHeight)) + alternateShellRowHeight + sharedFolderRowHeight
 }
 
 // desktopRowsHeight is the room paintVNCRows takes for the protocol on screen.
@@ -1437,7 +1438,9 @@ func (state *State) paintVNCRows(canvas *gfx.Canvas) {
 	if editor.form.layoutProtocol == protocolRDP {
 		// After the checkbox, whose words reach to the end of the row, so that
 		// this is the hit on top where the two meet.
-		state.paintHelpIcon(canvas, hitDialogH264Help, m.H264Note, b.h264Help.Rect())
+		if b.h264Help.Valid() {
+			state.paintHelpIcon(canvas, hitDialogH264Help, m.H264Note, b.h264Help.Rect())
+		}
 		state.paintHelpIcon(canvas, hitDialogRawNTLMHelp, m.RawNTLMNote, b.rawNTLMHelp.Rect())
 		state.paintHelpIcon(canvas, hitDialogLegacyTLSHelp, m.LegacyTLSNote, b.legacyTLSHelp.Rect())
 		state.paintHelpIcon(canvas, hitDialogTLSOnlyHelp, m.TLSOnlyNote, b.tlsOnlyHelp.Rect())
@@ -1475,10 +1478,16 @@ func (state *State) declareHostVNCRows() {
 		if editor.protocol == protocolRDP {
 			for _, row := range rdpSwitches {
 				if row.id.IsZero() {
+					state.declareAlternateShellRow()
 					state.declareSharedFolderRow()
 					continue
 				}
 				label := row.label(m)
+				if row.id == hitDialogH264 && !editor.rdpGraphicsEnabled() {
+					// Retain the host's preference for when it returns to accelerated graphics.
+					state.declareDialogCheckDisabled(row.id, label, false, 12, 0)
+					continue
+				}
 				if row.help == nil {
 					state.declareDialogCheck(row.id, label, row.checked(editor), 12, 0)
 					continue

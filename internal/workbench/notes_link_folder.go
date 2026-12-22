@@ -564,7 +564,12 @@ func (s *State) newLinkedNote(note *savedNote) {
 func (s *State) noteConfirmTouchesFiles(n *notesUI) bool {
 	switch n.confirm {
 	case "note":
-		return s.noteLinkPath(n.selected) != ""
+		for _, id := range s.noteSelectedIDs(n) {
+			if s.noteLinkPath(id) != "" {
+				return true
+			}
+		}
+		return false
 	case "folder":
 		for _, note := range s.notes.list {
 			if note.Link != nil && s.noteFolderWithin(note.Folder, n.folder) {

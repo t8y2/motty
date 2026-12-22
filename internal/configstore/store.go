@@ -130,6 +130,7 @@ type Change struct {
 // Store is the open database. It is safe for concurrent use.
 type Store struct {
 	db     *sql.DB
+	path   string
 	mem    *memoryStore
 	format int
 	now    func() time.Time
@@ -200,7 +201,7 @@ func Open(path string, format int) (*Store, error) {
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxLifetime(0)
 
-	store := &Store{db: db, format: format, now: time.Now}
+	store := &Store{db: db, path: path, format: format, now: time.Now}
 	if err := store.init(); err != nil {
 		db.Close()
 		return nil, err
@@ -390,18 +391,71 @@ func (s *Store) Snapshot() ([]byte, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	file, err := os.CreateTemp("", "motty-config-snapshot-*")
+	name, err := s.snapshotFile("")
 	if err != nil {
 		return nil, err
 	}
-	defer os.Remove(file.Name())
+	defer os.Remove(name)
+	return os.ReadFile(name)
+}
+
+// snapshotFile makes a private SQLite image. The caller holds s.mu and owns
+// the temporary file on success.
+func (s *Store) snapshotFile(dir string) (string, error) {
+	file, err := os.CreateTemp(dir, "motty-config-snapshot-*")
+	if err != nil {
+		return "", err
+	}
+	name := file.Name()
 	if err := file.Close(); err != nil {
-		return nil, err
+		os.Remove(name)
+		return "", err
 	}
-	if _, err := s.db.Exec(`VACUUM main INTO ?`, file.Name()); err != nil {
-		return nil, fmt.Errorf("config store: snapshot: %w", err)
+	if _, err := s.db.Exec(`VACUUM main INTO ?`, name); err != nil {
+		os.Remove(name)
+		return "", fmt.Errorf("config store: snapshot: %w", err)
 	}
-	return os.ReadFile(file.Name())
+	return name, nil
+}
+
+// keepBeforeRestore runs under the same writer lock as the ensuing change.
+// Finish the image before rotating anything. An earlier restore's safety
+// copy may be the only remaining copy of the original configuration.
+func (s *Store) keepBeforeRestore() error {
+	target := s.path + ".before-restore"
+	name, err := s.snapshotFile(filepath.Dir(target))
+	if err != nil {
+		return err
+	}
+	defer os.Remove(name)
+	info, err := os.Lstat(target)
+	if errors.Is(err, os.ErrNotExist) {
+		return os.Rename(name, target)
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("config store: %s is not a regular file", target)
+	}
+	// Coarse file timestamps can repeat on two consecutive restores.
+	base := target + "." + info.ModTime().UTC().Format("20060102T150405.000000")
+	aside := base
+	for i := 1; ; i++ {
+		if _, err := os.Lstat(aside); errors.Is(err, os.ErrNotExist) {
+			break
+		} else if err != nil {
+			return err
+		}
+		aside = base + "." + strconv.Itoa(i)
+	}
+	if err := os.Rename(target, aside); err != nil {
+		return err
+	}
+	if err := os.Rename(name, target); err != nil {
+		return errors.Join(err, os.Rename(aside, target))
+	}
+	return nil
 }
 
 // Close releases the database. A store from OpenShared is released when its last
@@ -679,9 +733,19 @@ func validName(text string) bool {
 // already hold the payload given, and tombstones for records that are already
 // gone, are left alone, so storing the same state twice writes nothing and a
 // record's stamp moves only when its content does.
-func (s *Store) Commit(change Change) (written int, err error) {
+func (s *Store) Commit(change Change) (int, error) {
+	return s.commit(change, false)
+}
+
+// Restore applies a replacement only after the database owner has saved a
+// recovery copy. A browser sends both operations to the relay together.
+func (s *Store) Restore(change Change) (int, error) {
+	return s.commit(change, true)
+}
+
+func (s *Store) commit(change Change, restore bool) (written int, err error) {
 	if s.mem != nil {
-		return s.commitMemory(change)
+		return s.commitMemory(change, restore)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -694,6 +758,11 @@ func (s *Store) Commit(change Change) (written int, err error) {
 		}
 		if !json.Valid(entry.Payload) {
 			return 0, fmt.Errorf("config store: %s %s has no JSON payload", entry.Kind, entry.ID)
+		}
+	}
+	if restore {
+		if err := s.keepBeforeRestore(); err != nil {
+			return 0, err
 		}
 	}
 	ctx := context.Background()

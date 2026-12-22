@@ -93,7 +93,8 @@ func splitLinkScheme(text string) (scheme, rest string, ok bool) {
 }
 
 // redactLaunchText hides the password in a link's userinfo, after PuTTY's
-// -pw, after a SecureCRT /PASSWORD (or /ENCRYPTEDPASSWORD, /PASSPHRASE), or in a
+// -pw, after a SecureCRT /PASSWORD (or /ENCRYPTEDPASSWORD, /PASSPHRASE), in an
+// RDP link's shell query (a bastion's one-time SSO credential), or in a
 // JumpServer link's payload, so a status line or a report can name the request
 // the application refused without showing the secret another program put in it.
 func redactLaunchText(text string) string {
@@ -110,18 +111,24 @@ func redactLaunchText(text string) string {
 		}
 	}
 	text = strings.Join(words, " ")
-	at := strings.LastIndex(text, "@")
-	if at < 0 {
-		return text
+	base, query, hasQuery := strings.Cut(text, "?")
+	if at := strings.LastIndex(base, "@"); at >= 0 {
+		if authority := strings.LastIndex(base[:at], "://"); authority >= 0 {
+			userinfo := base[authority+3 : at]
+			if colon := strings.IndexByte(userinfo, ':'); colon >= 0 {
+				base = base[:authority+3+colon+1] + "***" + base[at:]
+			}
+		}
 	}
-	authority := strings.LastIndex(text[:at], "://")
-	if authority < 0 {
-		return text
+	if !hasQuery {
+		return base
 	}
-	userinfo := text[authority+3 : at]
-	colon := strings.IndexByte(userinfo, ':')
-	if colon < 0 {
-		return text
+	parts := strings.Split(query, "&")
+	for index, part := range parts {
+		key, _, ok := strings.Cut(part, "=")
+		if ok && strings.EqualFold(key, "shell") {
+			parts[index] = key + "=***"
+		}
 	}
-	return text[:authority+3+colon+1] + "***" + text[at:]
+	return base + "?" + strings.Join(parts, "&")
 }

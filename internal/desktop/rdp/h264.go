@@ -53,20 +53,31 @@ func newH264TextureDecoder(surfaceWidth, surfaceHeight int) (egfx.H264TextureDec
 
 type h264TextureDecoder struct {
 	decoder *video.Decoder
+	mask    []video.Rect
+	updated []image.Rectangle
 }
 
-func (d *h264TextureDecoder) Decode(accessUnit []byte, x, y, width, height int) (egfx.H264Texture, image.Rectangle, bool, error) {
-	frame, ok, err := d.decoder.Decode(accessUnit, video.Rect{X: x, Y: y, Width: width, Height: height})
+func (d *h264TextureDecoder) Decode(accessUnit []byte, x, y, width, height int, regions []egfx.H264Region) (egfx.H264Texture, []image.Rectangle, bool, error) {
+	d.mask = d.mask[:0]
+	for _, r := range regions {
+		// Leave even an empty clip in the mask: removing all clips would
+		// incorrectly turn a fully masked picture into a full update.
+		d.mask = append(d.mask, video.Rect{X: int(r.Left), Y: int(r.Top), Width: int(r.Right) - int(r.Left), Height: int(r.Bottom) - int(r.Top)})
+	}
+	frame, ok, err := d.decoder.Decode(accessUnit, video.Rect{X: x, Y: y, Width: width, Height: height}, d.mask...)
 	if err != nil || !ok {
-		return egfx.H264Texture{}, image.Rectangle{}, false, err
+		return egfx.H264Texture{}, nil, false, err
 	}
 	texture := frame.Texture
-	updated := frame.Updated
+	d.updated = d.updated[:0]
+	for _, r := range frame.Regions {
+		d.updated = append(d.updated, image.Rect(r.X, r.Y, r.X+r.Width, r.Y+r.Height))
+	}
 	return egfx.H264Texture{
 			ID: texture.ID, Handle: texture.Handle,
 			Width: texture.Width, Height: texture.Height, Version: texture.Version,
 		},
-		image.Rect(updated.X, updated.Y, updated.X+updated.Width, updated.Y+updated.Height),
+		d.updated,
 		true, nil
 }
 

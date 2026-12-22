@@ -597,3 +597,74 @@ func termRowText(row term.Row) string {
 	}
 	return strings.TrimRight(text.String(), " ")
 }
+
+func TestCommandProjectionHeldAcrossSynchronizedOutput(t *testing.T) {
+	state, session, _ := selectionState()
+	term := commandTestTerminal(t, 30, 6)
+	session.term = term
+	term.screen.SetSyncHold(term.holdSync)
+	feedCommandBlock(t, term, "show", "first\r\nsecond\r\n")
+	block := term.screen.CommandBlocks()[0].ID
+	geometry := state.terminalWindowLayout(session.ID)
+	paint := func() *gfx.Canvas {
+		canvas := &gfx.Canvas{}
+		canvas.BeginFrame()
+		state.paintGridControl(canvas, session, geometry, true)
+		canvas.EndFrame()
+		return canvas
+	}
+	for _, folded := range []bool{false, true} {
+		if folded && !term.toggleCommandBlock(block, 6) {
+			t.Fatal("could not fold block")
+		}
+		before := paint()
+		cursor, offset := term.presentedCursor(), term.presentedViewOffset()
+		rail, ok := before.HitBounds(term.commandFoldID(block))
+		if !ok {
+			t.Fatal("missing rail before sync")
+		}
+		term.screen.Write([]byte("\x1b[?2026h"))
+		term.screen.Write([]byte("progress"))
+		during := paint()
+		if area, ok := during.HitBounds(term.commandFoldID(block)); !ok || area != rail || !slices.Equal(before.Rectangles(), during.Rectangles()) || !slices.Equal(demoTexts(before), demoTexts(during)) {
+			t.Fatalf("held grid changed with folded=%t: %q -> %q", folded, demoTexts(before), demoTexts(during))
+		}
+		if term.presentedCursor() != cursor || term.presentedViewOffset() != offset || term.presentedCommandRow(0).folded != folded {
+			t.Fatal("projection moved during sync")
+		}
+		term.screen.Write([]byte("\x1b[?2026l"))
+		if !strings.Contains(termRowText(term.presentedRow(cursor.Y)), "progress") {
+			t.Fatal("updated prompt not shown at release")
+		}
+		term.screen.Write([]byte("\r\x1b[K$ "))
+	}
+	term.screen.Write([]byte("\x1b[?1049h\x1b[?2026h\x1b[?1049l"))
+	if term.commandBlocksActive() || !term.presentedAltScreen() {
+		t.Fatal("alternate snapshot picked up main screen blocks")
+	}
+	term.screen.Write([]byte("\x1b[?2026l"))
+	if !term.commandBlocksActive() {
+		t.Fatal("did not return to main screen")
+	}
+}
+
+func TestSynchronizedViewportIncludesEarlierBytesOfSameWrite(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		term := newTerminalWithScrollback(30, 3, 100)
+		term.setCommandBlocks(enabled)
+		term.screen.SetSyncHold(term.holdSync)
+		var now time.Duration
+		term.clock = func() time.Duration { return now }
+		term.screen.Write([]byte("one\r\ntwo\r\nthree"))
+		_ = term.presentedRow(0) // populate the layout before the scroll
+		term.screen.Write([]byte("\r\nfour\x1b[?2026h\r\nfive"))
+		if got := termRowText(term.presentedRow(0)); got != "two" || term.presentedViewOffset() != 0 {
+			t.Fatalf("blocks=%t: held top %q, expected the viewport ending in four", enabled, got)
+		}
+		now += terminalSyncTimeout
+		term.expireSync()
+		if got := termRowText(term.presentedRow(0)); got != "three" || term.presentedViewOffset() != 0 {
+			t.Fatalf("blocks=%t: released top %q, expected the viewport ending in five", enabled, got)
+		}
+	}
+}
