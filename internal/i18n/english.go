@@ -2023,6 +2023,8 @@ var englishAIPanel = AIPanelMessages{
 	ToolSFTPList:         "List directory",
 	ToolSFTPRead:         "Read file",
 	ToolSFTPWrite:        "Write file",
+	ToolHostsQuery:       "Query hosts",
+	ToolHostsEdit:        "Edit hosts",
 	ToolNotesQuery:       "Query notes",
 	ToolNotesEdit:        "Edit notes",
 	ToolWebSearch:        "Search the web",

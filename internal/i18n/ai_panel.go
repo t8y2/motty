@@ -147,6 +147,8 @@ type AIPanelMessages struct {
 	ToolSFTPRemove       string
 	ToolDesktopShot      string
 	ToolDesktopAct       string
+	ToolHostsQuery       string
+	ToolHostsEdit        string
 	ToolNotesQuery       string
 	ToolNotesEdit        string
 	ToolWebSearch        string

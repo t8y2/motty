@@ -154,12 +154,13 @@ type Gate struct {
 	// the user's explicit request, not the MCP access level.
 	NotesWriteFullAccess bool
 	// HostManageEnabled makes the host catalog tools reachable through a
-	// backend that implements HostManageBackend. Only the window-free server
-	// sets it.
+	// backend that implements HostManageBackend. The window-free server and the
+	// in-app agent set it.
 	HostManageEnabled bool
 	// HostWriteFullAccess refuses both host catalog tools outside ModeAllowAll.
-	// It is set wherever HostManageEnabled is, so reading the whole catalog is
-	// no more available than changing it.
+	// The window-free server sets it, so reading the whole catalog is no more
+	// available than changing it; the in-app agent leaves it false and asks the
+	// user before each edit.
 	HostWriteFullAccess bool
 	// ForwardManageEnabled makes the saved port forward tools reachable through
 	// a backend that implements ForwardManageBackend. Only the window-free server

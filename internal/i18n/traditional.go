@@ -2023,6 +2023,8 @@ var traditionalAIPanel = AIPanelMessages{
 	ToolSFTPList:         "列出目錄",
 	ToolSFTPRead:         "讀取檔案",
 	ToolSFTPWrite:        "寫入檔案",
+	ToolHostsQuery:       "查詢主機",
+	ToolHostsEdit:        "編輯主機",
 	ToolNotesQuery:       "查詢筆記",
 	ToolNotesEdit:        "編輯筆記",
 	ToolWebSearch:        "搜尋網頁",
