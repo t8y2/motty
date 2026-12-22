@@ -121,7 +121,7 @@ func (d *fileDocument) paintNoteWindow(c *gfx.Canvas, size gfx.Size) {
 	d.syncNoteWindow()
 	s, n := d.owner, &d.note.content
 	n.viewport = gfx.Rect{Width: size.Width, Height: size.Height}
-	d.ui.size, d.ui.scale = size, c.PixelScale()
+	d.ui.size = size
 	c.SetTree(&tree)
 	if id, ok := c.ClickTarget(); ok {
 		c.AfterPaint(func() { d.click(id) })

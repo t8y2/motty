@@ -6529,6 +6529,51 @@ func (worker *Worker) removeRemotePartial(client transferRemote, generation uint
 	_ = client.Remove(partial)
 }
 
+// resolveRemotePath follows a symbolic link at remotePath to the path it names,
+// so a document saved through a link replaces its target and keeps the link. A
+// path that is not a link, or that does not exist, is returned as it is for the
+// caller's own read to report.
+func resolveRemotePath(client Remote, remotePath string) (string, error) {
+	current := remotePath
+	lstat, hasLstat := client.(interface {
+		Lstat(string) (os.FileInfo, error)
+	})
+	if !hasLstat {
+		return current, nil
+	}
+	links, hasLink := client.(interface {
+		ReadLink(string) (string, error)
+	})
+	for range 40 {
+		info, err := lstat.Lstat(current)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) || os.IsNotExist(err) {
+				return current, nil
+			}
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			return current, nil
+		}
+		if !hasLink {
+			return "", fmt.Errorf("%w: cannot follow symbolic link %s", ErrUnsupported, remotePath)
+		}
+		target, err := links.ReadLink(current)
+		if err != nil {
+			return "", err
+		}
+		if target == "" {
+			return "", fmt.Errorf("%w: empty symbolic link target %s", ErrUnsupported, current)
+		}
+		if path.IsAbs(target) {
+			current = path.Clean(target)
+		} else {
+			current = path.Join(path.Dir(current), target)
+		}
+	}
+	return "", fmt.Errorf("%w: too many symbolic links %s", ErrUnsupported, remotePath)
+}
+
 // statRemote describes a remote file, following a symbolic link to what it
 // points at: a page's save dialog writes the target, not the link.
 func statRemote(client Remote, remotePath string) (os.FileInfo, error) {
