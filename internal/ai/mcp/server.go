@@ -95,18 +95,27 @@ type Config struct {
 	MaxBody int64
 	// CallTimeout limits one tools/call; default 5 minutes.
 	CallTimeout time.Duration
+	// AllowRemote permits valid non-loopback Host headers while keeping the
+	// non-loopback Origin refusal for browser DNS-rebinding protection.
+	AllowRemote bool
+	// MasterLoopbackOnly restricts the server's primary Token to loopback
+	// remote addresses. Tokens resolved via ClientServer remain accessible from
+	// non-loopback addresses.
+	MasterLoopbackOnly bool
 }
 
 // Server is the MCP HTTP server.
 type Server struct {
-	tokenHash    [sha256.Size]byte
-	clientServer func(string) *Server
-	gate         func() gate.Gate
-	name, ver    string
-	guidance     string
-	maxBody      int64
-	timeout      time.Duration
-	dispatch     func(context.Context, string, []byte) gate.Result
+	tokenHash          [sha256.Size]byte
+	clientServer       func(string) *Server
+	gate               func() gate.Gate
+	name, ver          string
+	guidance           string
+	maxBody            int64
+	timeout            time.Duration
+	dispatch           func(context.Context, string, []byte) gate.Result
+	allowRemote        bool
+	masterLoopbackOnly bool
 
 	// catalog is the tools offered now. SetTools replaces it as a whole, so a
 	// tools/list and the tools/call that follows it see one consistent list.
@@ -143,15 +152,17 @@ func New(cfg Config) (*Server, error) {
 		return nil, errors.New("mcp: Gate provider is required")
 	}
 	s := &Server{
-		tokenHash:    sha256.Sum256([]byte(cfg.Token)),
-		clientServer: cfg.ClientServer,
-		gate:         cfg.Gate,
-		name:         cfg.ServerName,
-		ver:          cfg.Version,
-		maxBody:      cfg.MaxBody,
-		timeout:      cfg.CallTimeout,
-		dispatch:     cfg.Dispatch,
-		sessions:     make(map[string]uint64),
+		tokenHash:          sha256.Sum256([]byte(cfg.Token)),
+		clientServer:       cfg.ClientServer,
+		gate:               cfg.Gate,
+		name:               cfg.ServerName,
+		ver:                cfg.Version,
+		maxBody:            cfg.MaxBody,
+		timeout:            cfg.CallTimeout,
+		dispatch:           cfg.Dispatch,
+		allowRemote:        cfg.AllowRemote,
+		masterLoopbackOnly: cfg.MasterLoopbackOnly,
+		sessions:           make(map[string]uint64),
 	}
 	s.guidance = cfg.Instructions
 	if s.guidance == "" {
@@ -233,6 +244,13 @@ func GenerateToken() string {
 // Listen opens a TCP listener on a loopback address only. The host must be a
 // loopback IP or "localhost"; the port may be 0.
 func Listen(addr string) (net.Listener, error) {
+	return ListenOn(addr, false)
+}
+
+// ListenOn opens a TCP listener on addr. The host must be a literal IP or
+// "localhost"; non-loopback IPs (including 0.0.0.0 and ::) are accepted only
+// when permitNonLoopback is true.
+func ListenOn(addr string, permitNonLoopback bool) (net.Listener, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, fmt.Errorf("mcp: bad listen address: %w", err)
@@ -241,7 +259,10 @@ func Listen(addr string) (net.Listener, error) {
 		host = "127.0.0.1"
 	}
 	ip := net.ParseIP(host)
-	if ip == nil || !ip.IsLoopback() {
+	if ip == nil {
+		return nil, fmt.Errorf("mcp: refusing to listen on non-IP address %q", addr)
+	}
+	if !permitNonLoopback && !ip.IsLoopback() {
 		return nil, fmt.Errorf("mcp: refusing to listen on non-loopback address %q", addr)
 	}
 	return net.Listen("tcp", net.JoinHostPort(ip.String(), port))
@@ -295,7 +316,12 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// DNS-rebinding protection first: a page in the user's browser must not be
 	// able to reach this server even if it somehow learned the token.
-	if !loopbackHost(r.Host) {
+	if s.allowRemote {
+		if !validHostHeader(r.Host) {
+			http.Error(w, "forbidden host", http.StatusForbidden)
+			return
+		}
+	} else if !loopbackHost(r.Host) {
 		http.Error(w, "forbidden host", http.StatusForbidden)
 		return
 	}
@@ -313,6 +339,10 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("WWW-Authenticate", `Bearer realm="motty-mcp"`)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if s.masterLoopbackOnly && !loopbackRemoteAddr(r.RemoteAddr) {
+		http.Error(w, "master token is restricted to loopback clients; create a named client token with `motty mcp-serve --http-client <name> --all-hosts` for remote access", http.StatusForbidden)
 		return
 	}
 	s.handleAuthorized(w, r)
@@ -451,6 +481,29 @@ func supported(v string) bool {
 		}
 	}
 	return false
+}
+
+func validHostHeader(hostport string) bool {
+	if hostport == "" {
+		return false
+	}
+	for i := 0; i < len(hostport); i++ {
+		c := hostport[i]
+		if c <= ' ' || c >= 0x7f || c == '/' || c == '\\' || c == '@' {
+			return false
+		}
+	}
+	return true
+}
+
+func loopbackRemoteAddr(remoteAddr string) bool {
+	host := remoteAddr
+	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		host = h
+	}
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func loopbackHost(hostport string) bool {

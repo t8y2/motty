@@ -275,8 +275,10 @@ const maxLinkLookups = 200
 type Result struct {
 	// ListID echoes the caller's opaque listing token, including deferred links.
 	// Legacy List/Prefetch calls use zero; transfer task identity is independent.
-	ListID uint64
-	Data   []byte // immutable bounded bytes for independent document windows
+	ListID           uint64
+	Data             []byte // immutable bounded bytes for independent document windows
+	EndpointIdentity string // verified host identity of the client that handled the operation
+	ClientEpoch      uint64 // unique subsystem epoch of the client that handled the operation
 	// Background marks the result of Prefetch: a listing the caller asked for in
 	// advance. It is the caller's to cache, not to show as the outcome of an
 	// action, and its failure is not worth reporting.
@@ -533,12 +535,14 @@ type Worker struct {
 	finished chan struct{}
 	close    sync.Once
 
-	mu         sync.Mutex
-	client     Remote
-	generation uint64
-	nextID     uint64
-	transfers  []transferRecord
-	parallel   int
+	mu           sync.Mutex
+	client       Remote
+	clientEpoch  uint64
+	lastEndpoint EndpointVerifier
+	generation   uint64
+	nextID       uint64
+	transfers    []transferRecord
+	parallel     int
 	// resume is closed and replaced whenever a paused transfer may go on or be
 	// stopped, which wakes those waiting in a copy loop.
 	resume chan struct{}
@@ -1854,6 +1858,73 @@ func (worker *Worker) invalidate() Remote {
 	return client
 }
 
+// DropIdleClient closes and clears any cached subsystem when no transfer is
+// currently active on it, so the next request re-opens the backend.
+func (worker *Worker) DropIdleClient() bool {
+	if worker == nil {
+		return false
+	}
+	worker.mu.Lock()
+	for index := range worker.transfers {
+		if worker.transfers[index].active {
+			worker.mu.Unlock()
+			return false
+		}
+	}
+	client := worker.client
+	worker.client = nil
+	worker.mu.Unlock()
+	if client != nil {
+		closeDetached(client)
+	}
+	return true
+}
+
+var nextClientEpoch atomic.Uint64
+
+func (worker *Worker) currentClientEpoch() uint64 {
+	if worker == nil {
+		return 0
+	}
+	worker.mu.Lock()
+	epoch := worker.clientEpoch
+	worker.mu.Unlock()
+	return epoch
+}
+
+// LastEndpoint returns the EndpointVerifier captured for this worker's active
+// or most recently opened subsystem, or nil when none was attached.
+func (worker *Worker) LastEndpoint() EndpointVerifier {
+	if worker == nil {
+		return nil
+	}
+	worker.mu.Lock()
+	defer worker.mu.Unlock()
+	if worker.client != nil {
+		if ep, ok := worker.client.(EndpointVerifier); ok {
+			return ep
+		}
+	}
+	return worker.lastEndpoint
+}
+
+// NeedsReverify reports whether this worker's active or most recently opened
+// subsystem requires endpoint re-verification.
+func (worker *Worker) NeedsReverify(atInitialHome bool) bool {
+	ep := worker.LastEndpoint()
+	return ep != nil && ep.NeedsReverify(atInitialHome)
+}
+
+// LastEndpointIdentity returns the verified host identity fingerprint of this
+// worker's active or most recently opened subsystem, or empty when unavailable.
+func (worker *Worker) LastEndpointIdentity() string {
+	ep := worker.LastEndpoint()
+	if ep == nil {
+		return ""
+	}
+	return ep.EndpointIdentity()
+}
+
 func (worker *Worker) snapshot() uint64 {
 	worker.mu.Lock()
 	generation := worker.generation
@@ -2204,21 +2275,35 @@ func (worker *Worker) execute(next request) Result {
 			result.Err = ErrUnsupported
 		}
 	case OperationOpenText:
+		result.EndpointIdentity = endpointIdentity(client)
+		result.ClientEpoch = worker.currentClientEpoch()
 		result.Document, result.Err = worker.openText(client, next.remote, generation)
 	case OperationSaveText:
+		result.EndpointIdentity = endpointIdentity(client)
+		result.ClientEpoch = worker.currentClientEpoch()
 		result.Document, result.Err = worker.saveText(client, next.remote, next.text, next.revision, next.utf8BOM, generation)
 	case OperationOpenDocument:
+		result.EndpointIdentity = endpointIdentity(client)
+		result.ClientEpoch = worker.currentClientEpoch()
 		result.Data, result.Err = worker.readFileBytes(client, next.remote, generation, next.limit)
 	case OperationReadDocument:
+		result.EndpointIdentity = endpointIdentity(client)
+		result.ClientEpoch = worker.currentClientEpoch()
 		result.Data, result.Err = worker.readFileBytes(client, next.remote, generation, MaxEditFileBytes)
 	case OperationOpenBinary:
+		result.EndpointIdentity = endpointIdentity(client)
+		result.ClientEpoch = worker.currentClientEpoch()
 		result.Data, result.Err = worker.readFileBytes(client, next.remote, generation, MaxExternalEditBytes)
 	case OperationSaveBinary:
+		result.EndpointIdentity = endpointIdentity(client)
+		result.ClientEpoch = worker.currentClientEpoch()
 		result.Err = worker.replaceDocumentBytes(client, next.remote, next.data, next.revision, MaxExternalEditBytes, generation)
 		if result.Err == nil {
 			result.Data = next.data
 		}
 	case OperationSaveDocument:
+		result.EndpointIdentity = endpointIdentity(client)
+		result.ClientEpoch = worker.currentClientEpoch()
 		result.Err = worker.replaceDocumentBytes(client, next.remote, next.data, next.revision, next.limit, generation)
 		if result.Err == nil {
 			result.Data = next.data
@@ -2309,6 +2394,12 @@ func (worker *Worker) remote(generation uint64) (Remote, error) {
 		return nil, ErrCanceled
 	}
 	worker.client = client
+	worker.clientEpoch = nextClientEpoch.Add(1)
+	if ep, ok := client.(EndpointVerifier); ok {
+		worker.lastEndpoint = ep
+	} else {
+		worker.lastEndpoint = nil
+	}
 	worker.mu.Unlock()
 	return client, nil
 }

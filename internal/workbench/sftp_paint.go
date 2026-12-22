@@ -62,6 +62,7 @@ type sftpPanelScratch struct {
 	headerButtonCount int
 
 	header, crumbs, listHeader, listSlot, moreButton, uploadButton ui.Box
+	placesAnchor                                                   ui.Box
 	containerAnchor                                                ui.Box
 	// parentRow is the pinned ".." row above the list, kept so a drop on it
 	// paints its highlight where the row was laid out.
@@ -122,7 +123,9 @@ func (state *State) paintSFTPPanelDetails(canvas *gfx.Canvas) {
 	state.paintSFTPList(canvas, s, session, view)
 	state.paintSFTPPanelColumnDividers(canvas)
 	state.paintSFTPPanelColumnReorder(canvas)
-	view.places.anchors[sideIndex(local)] = s.crumbs.Rect()
+	if s.placesAnchor.Valid() {
+		view.places.triggers[sideIndex(local)] = s.placesAnchor.Rect()
+	}
 	state.paintSFTPPanelDrag(canvas, s, view)
 }
 
@@ -259,9 +262,11 @@ func (state *State) declareSFTPPanel() {
 	}
 
 	// icon declares an icon button where it goes; it is painted after Draw.
-	icon := func(side float32, id gfx.ID, glyph uint8, hint string, disabled bool, style iconButtonStyle) {
-		s.buttons[s.buttonCount] = sftpIconButton{box: state.declareIconButton(id, glyph, hint, disabled, style).Size(side, side), id: id}
+	icon := func(side float32, id gfx.ID, glyph uint8, hint string, disabled bool, style iconButtonStyle) ui.Box {
+		box := state.declareIconButton(id, glyph, hint, disabled, style).Size(side, side)
+		s.buttons[s.buttonCount] = sftpIconButton{box: box, id: id}
 		s.buttonCount++
+		return box
 	}
 	// A header button stays the target of a secondary press while disabled, so its
 	// visibility menu still opens; the other icons keep ordinary disabled hits.
@@ -317,7 +322,7 @@ func (state *State) declareSFTPPanel() {
 			headerIcon(hitSFTPHeaderMore, iconEllipsis, messages.Tools.FilesMore, false, iconButtonQuiet)
 		})
 		s.headerButtonCount = s.buttonCount
-		s.moreButton, s.uploadButton = ui.Box{}, ui.Box{}
+		s.moreButton, s.uploadButton, s.placesAnchor = ui.Box{}, ui.Box{}, ui.Box{}
 		for index := range s.buttons[:s.buttonCount] {
 			if s.buttons[index].id == hitSFTPUploadMenu {
 				s.uploadButton = s.buttons[index].box
@@ -355,7 +360,7 @@ func (state *State) declareSFTPPanel() {
 				listID, starID, hint = hitSFTPLocalPlaces, hitSFTPLocalStar, messages.SFTPWindow.LocalPlaces
 			}
 			ui.Row().Gap(2).Shrink(0).Children(func() {
-				icon(sftpButton, listID, iconChevronDown, hint, false, iconButtonQuiet)
+				s.placesAnchor = icon(sftpButton, listID, iconChevronDown, hint, false, iconButtonQuiet)
 				icon(sftpButton, starID, starIcon, starHint, folder.path == "" || !local && (view.busy || !places.connected() || session.host.CatalogID == ""), iconButtonQuiet)
 			})
 		})
@@ -630,8 +635,13 @@ func (state *State) declareSFTPPanel() {
 		}
 	}
 	if view.bookmarksOpen {
-		places := sftpPlaceBrowser{owner: state, session: session, view: view}
-		places.declareDirectoryPlaces(s.crumbs, ui.Start, sftpPlacesMenuWidth)
+		if !s.placesAnchor.Valid() {
+			view.bookmarksOpen = false
+		} else {
+			places := sftpPlaceBrowser{owner: state, session: session, view: view}
+			most := placesMenuWidth(s.bounds.Width, view.places.triggers[sideIndex(local)].Right())
+			places.declareDirectoryPlaces(s.placesAnchor, ui.End, most)
+		}
 	}
 	state.declarePanelContainerMenu()
 }

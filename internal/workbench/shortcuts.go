@@ -1087,6 +1087,7 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 	case shortcutCopy:
 		if hasSession && session.desk != nil {
 			if state.desktopHoldsTheKeyboard() && state.desktopCommandAsCtrl(session.desk) {
+				state.expectDesktopCopy(session.desk)
 				session.desk.copyChord()
 			}
 			break

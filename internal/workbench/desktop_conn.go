@@ -516,7 +516,7 @@ func (conn *desktopConn) run() {
 	if reason == nil {
 		reason = errors.New("the server closed the connection")
 	}
-	conn.status.Phase, conn.status.Err = sshconn.PhaseClosed, fmt.Errorf("%w: %v", sshconn.ErrDisconnected, reason)
+	conn.status.Phase, conn.status.Err = sshconn.PhaseClosed, fmt.Errorf("%w: %w", sshconn.ErrDisconnected, reason)
 	conn.publish()
 }
 

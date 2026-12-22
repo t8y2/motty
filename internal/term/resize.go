@@ -117,7 +117,7 @@ func (t *Terminal) reflowMain() {
 					a.index, a.col, a.moved = len(r.lines), min(a.col, t.cols-1), true
 				}
 			}
-			l.wrapped = false
+			l.wrapped, l.reflowed = false, false
 			r.lines = append(r.lines, l)
 		} else {
 			t.rewrap(first, last, &anchors)
@@ -348,7 +348,7 @@ func (t *Terminal) paintPromptLine(dst, src *line) {
 		links := append([]uint32(nil), (*src.hyperlinks)[:min(cols, len(*src.hyperlinks))]...)
 		dst.hyperlinks = &links
 	}
-	dst.wrapped = src.wrapped
+	dst.wrapped, dst.reflowed = src.wrapped, src.reflowed
 	// The copy holds the prompt the saved row drew, so it carries the saved
 	// row's time: a resize is not new output, and the gutter must not show the
 	// moment of the resize as the moment the prompt appeared.
@@ -488,6 +488,7 @@ func (t *Terminal) rewrap(first, last int, anchors *[3]reflowAnchor) {
 			}
 		}
 		l.wrapped = k < len(r.ends)-1
+		l.reflowed = l.wrapped
 		for i := range anchors {
 			if a := &anchors[i]; a.inRun && !a.moved && (a.offset < to || k == len(r.ends)-1) {
 				a.index, a.col, a.moved = len(r.lines), min(max(a.offset-from, 0), t.cols-1), true

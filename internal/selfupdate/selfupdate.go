@@ -74,6 +74,9 @@ const (
 	ReasonSystemInstall
 	// ReasonAuthorizationUnavailable is a registered DEB without pkexec.
 	ReasonAuthorizationUnavailable
+	// ReasonAppImage is an AppImage: its executable lives on a read-only
+	// mount and the bundle is replaced by downloading the new one.
+	ReasonAppImage
 )
 
 // Install is where the running program lives and how it is replaced.
@@ -101,6 +104,8 @@ type Env struct {
 	IsDir             func(path string) bool
 	DebInstalled      func(path string) bool
 	PolkitAvailable   func() bool
+	// AppImage is $APPIMAGE, set by the AppImage runtime to the bundle's path.
+	AppImage string
 }
 
 // SystemEnv describes the machine this runs on.
@@ -129,6 +134,7 @@ func SystemEnv() Env {
 		GOOS: runtime.GOOS, LocalAppData: os.Getenv("LOCALAPPDATA"), ProgramFiles: programFiles,
 		WindowsUserDir: userDir, WindowsMachineDir: machineDir, ScoopRoots: scoopRoots,
 		Writable: writable, Exists: exists, IsDir: isDir, DebInstalled: debInstalled, PolkitAvailable: polkitAvailable,
+		AppImage: os.Getenv("APPIMAGE"),
 	}
 }
 
@@ -230,6 +236,9 @@ func Detect(exe string, env Env) (Install, Reason) {
 		}
 		install.Kind, install.Root = KindWindowsSetup, dir
 	case "linux":
+		if env.AppImage != "" {
+			return install, ReasonAppImage
+		}
 		if exe == "/usr/bin/motty" && env.DebInstalled != nil && env.DebInstalled(exe) {
 			install.Kind, install.Root = KindLinuxDeb, filepath.Dir(exe)
 			if env.PolkitAvailable == nil || !env.PolkitAvailable() {

@@ -9,7 +9,7 @@ motty.page 上的[下载页](/zh/download)通过 Cloudflare R2 提供同样的�
 | --- | --- |
 | macOS（arm64、amd64） | `.dmg` |
 | Windows（amd64、arm64） | `.exe` 安装程序、便携版 `.zip` |
-| Linux（amd64、arm64） | `.deb`、`.rpm`、`.tar.gz` |
+| Linux（amd64、arm64） | `.deb`、`.rpm`、`.tar.gz`、`.AppImage` |
 | Docker（amd64、arm64） | `t8y2/motty-web:latest`、`ghcr.io/t8y2/motty:latest` |
 
 Windows 安装包需要 Windows 10 或 Windows Server 2016 及更高版本。Docker 镜像是浏览器版，用法见 [Docker](/zh/docs/guides/docker)。
@@ -53,13 +53,15 @@ cask 安装的是已公证的磁盘映像，并标记为自行更新，安装后
 - 配置了证书时，Windows 构建会签名。
 - Linux 安装包未签名。
 
-AUR 和 `.AppImage` 暂不提供。
+AUR 暂不提供。
 
 ## 更新
 
 Motty 没有统计上报。桌面版默认在启动 5 秒后检查更新，之后每小时检查一次。
 使用默认的官方镜像时，Motty 会先访问 `dl.motty.page`，必要时再访问 GitHub Releases。
 在「设置 → 关于」中关闭「自动检查」后，仍可点击同一页的「立即检查」。
+
+Linux 的 `.AppImage` 不会自行更新：请下载新的 AppImage 并替换该文件。
 
 Windows 按当前账户安装时，默认目录与自定义目录都支持原地更新；安装记录、卸载程序和
 目录写入权限需有效。升级会继续使用原安装目录。较早版本若因自定义目录只提供浏览器
