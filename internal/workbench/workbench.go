@@ -1655,8 +1655,8 @@ func (state *State) Close() {
 	state.notes.clearNoteImages()
 	for id := range state.noteSidebars {
 		state.closeNoteSidebar(id)
-	delete(state.ai.openWorkspaces, id)
 	}
+	clear(state.ai.openWorkspaces)
 	state.callbacksClosed.Store(true)
 	state.stopVaultSSHAgent()
 	state.vaultSSHAgentEnabled = false
@@ -3183,6 +3183,7 @@ func (state *State) endSession(id uint32, keepPane bool) {
 			_, _ = state.deck.RemoveWorkspace(workspaceID, nil)
 			delete(state.temporaryWorkspaceLayouts, workspaceID)
 			delete(state.managedWorkspaceLayouts, workspaceID)
+			delete(state.ai.openWorkspaces, workspaceID)
 			state.clearWorkspaceBroadcast(workspaceID)
 		} else if remaining < 2 {
 			state.setTabBroadcast(workspaceID, false)

@@ -755,13 +755,11 @@ func (state *State) setAIPanelOpen(open bool) {
 		// than during a paint.
 		_, _ = state.aiStore()
 	}
-	if state.terminalPage() {
-		if id := state.deck.ActiveWorkspace(); id != 0 {
-			if ai.openWorkspaces == nil {
-				ai.openWorkspaces = make(map[layoutcore.WorkspaceID]bool)
-			}
-			ai.openWorkspaces[id] = open
-		}
+	if ai.openWorkspaces == nil {
+		ai.openWorkspaces = make(map[layoutcore.WorkspaceID]bool)
+	}
+	if id := state.deck.ActiveWorkspace(); id != 0 {
+		ai.openWorkspaces[id] = open
 	}
 	ai.open = open
 	if willDetach {
