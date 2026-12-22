@@ -277,6 +277,10 @@ type Terminal struct {
 	imageWake  func()
 
 	replyFn func([]byte)
+	// hideSixel omits Sixel (4) from the DA1 attributes. Sixel is advertised by
+	// default; hiding it is a compatibility mode for login programs that fail
+	// when they see it.
+	hideSixel bool
 	// cellPixelsW and cellPixelsH are one character cell in device pixels, as
 	// the owner measured it; see SetCellPixels. Zero means not measured yet.
 	cellPixelsW, cellPixelsH int
@@ -426,6 +430,9 @@ func (t *Terminal) Modes() Modes { return t.modes }
 // with (device attributes, cursor position reports, color queries). The slice
 // is only valid during the call; the function must not block.
 func (t *Terminal) SetReply(reply func([]byte)) { t.replyFn = reply }
+
+// SetAdvertiseSixel controls whether DA1 reports Sixel graphics support.
+func (t *Terminal) SetAdvertiseSixel(on bool) { t.hideSixel = !on }
 
 // SetOutputLine installs a receiver for main-screen output lines when a hard
 // newline or cursor-moving escape sequence is received.

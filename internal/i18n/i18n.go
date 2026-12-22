@@ -504,6 +504,12 @@ type Messages struct {
 	SettingsTerminalLigaturesDescription     string
 	SettingsTerminalCommandBlocks            string
 	SettingsTerminalCommandBlocksDescription string
+	SettingsSixelCompatMode                  string
+	SettingsSixelCompatModeDescription       string
+	HostSixel                                string
+	HostSixelDefault                         string
+	HostSixelOn                              string
+	HostSixelOff                             string
 	TerminalFoldedOneRow                     string
 	TerminalFoldedRowsFmt                    string
 	SettingsTerminalCollapseAll              string

@@ -144,6 +144,8 @@ type hostEditor struct {
 	noHistory bool
 	// noShellIntegration keeps the integration script out of this host's shell.
 	noShellIntegration bool
+	// sixelMode overrides the global Sixel compatibility mode for this host.
+	sixelMode hostSixelMode
 	// autoRecord is the host's "Auto-start recording" switch.
 	autoRecord         bool
 	loginFailurePolicy loginFailurePolicy
@@ -578,6 +580,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.deviceConsole = host.DeviceConsole
 	editor.noHistory = host.NoHistory
 	editor.noShellIntegration = host.NoShellIntegration
+	editor.sixelMode = host.SixelMode
 	editor.autoRecord = host.AutoRecord
 	editor.proxy, editor.proxyProfile, editor.proxyBypass = cloneOutboundProxy(host.Proxy), host.ProxyProfile, host.ProxyBypass
 	editor.proxyPassword = ""
@@ -594,7 +597,7 @@ func (editor *hostEditor) load(host Host) {
 		editor.alternateShell.Insert(host.AlternateShell)
 	}
 	editor.remoteStart.Insert(host.SFTPRemoteStart)
-	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.ShareTabs || host.interactiveOnly() || host.NoHistory || host.NoShellIntegration || host.AutoRecord || host.IdentitiesOnly || host.LoginCommand != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
+	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.ShareTabs || host.interactiveOnly() || host.NoHistory || host.NoShellIntegration || host.SixelMode != hostSixelDefault || host.AutoRecord || host.IdentitiesOnly || host.LoginCommand != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
 	if idleKeepAliveProtocol(host.Protocol) && (host.IdleKeepAlive > 0 || host.IdleInput != idleInputProtocolDefault) {
 		editor.advancedOpen = true
 	}
@@ -757,6 +760,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		}
 	}
 	if editor.protocol == protocolSSH {
+		host.SixelMode = editor.sixelMode
 		host.SSHOptions = editor.sshOptions.Clone()
 		host.Auth, host.Identity = editor.auth, editor.identity
 		host.IdentitiesOnly = editor.identitiesOnly
@@ -865,6 +869,7 @@ func (editor *hostEditor) reset() {
 	editor.autoMirror = false
 	editor.shareTabs = false
 	editor.forwardX11, editor.agentForward, editor.noHistory, editor.autoRecord, editor.transfer = false, false, false, false, transferAuto
+	editor.sixelMode = hostSixelDefault
 	editor.interactiveOnly, editor.deviceConsole = false, false
 	editor.agentAccess = false
 	editor.agentAccessChanged = false

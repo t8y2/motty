@@ -719,7 +719,44 @@ func (t *terminal) syncRemaining() time.Duration {
 	return max(terminalSyncTimeout-(t.recordingNow()-t.syncAt), 0)
 }
 
+func (state *State) setTerminalSixelCompatMode(enabled bool) {
+	if state.applyTerminalSixelCompatMode(enabled) {
+		state.save()
+	}
+}
+
+func (state *State) applyTerminalSixelCompatMode(enabled bool) bool {
+	if state.terminalSixelCompatMode == enabled {
+		return false
+	}
+	state.terminalSixelCompatMode = enabled
+	for index := range state.sessions {
+		session := &state.sessions[index]
+		if session.term != nil {
+			session.term.screen.SetAdvertiseSixel(state.hostAdvertisesSixel(session.host))
+		}
+	}
+	return true
+}
+
+func (state *State) hostAdvertisesSixel(host Host) bool {
+	mode := host.SixelMode
+	// A catalog edit in another window changes this preference without
+	// changing the destination or credentials of an existing tab.
+	if saved, ok := state.hostByCatalogID(host.CatalogID); ok && saved.ID == host.ID && saved.isSSH() && host.isSSH() {
+		mode = saved.SixelMode
+	}
+	switch mode {
+	case hostSixelOn:
+		return true
+	case hostSixelOff:
+		return false
+	}
+	return !state.terminalSixelCompatMode
+}
+
 func (state *State) configureTerminal(session *Session) {
+	session.term.screen.SetAdvertiseSixel(state.hostAdvertisesSixel(session.host))
 	session.outputAlert.commandRunning = false
 	session.outputAlert.completionKnown = false
 	session.outputAlert.promptSeen = false

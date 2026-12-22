@@ -202,6 +202,7 @@ var (
 	hostBackspaceChoices   = [...]backspaceKey{backspaceDEL, backspaceCtrlH}
 	hostEnterChoices       = [...]bool{false, true}
 	hostAlgoChoices        = [...]algoMode{algoDefault, algoCompatible, algoCustom}
+	hostSixelChoices       = [...]hostSixelMode{hostSixelDefault, hostSixelOn, hostSixelOff}
 	hostLoginPolicyChoices = [...]loginFailurePolicy{loginFailureStop, loginFailureContinue}
 )
 
@@ -275,6 +276,17 @@ func (state *State) hostAlgoChoiceLabel(mode algoMode) string {
 		return state.messages.Tools.AlgoCustom
 	default:
 		return state.messages.Tools.AlgoDefault
+	}
+}
+
+func (state *State) hostSixelChoiceLabel(mode hostSixelMode) string {
+	switch mode {
+	case hostSixelOn:
+		return state.messages.HostSixelOn
+	case hostSixelOff:
+		return state.messages.HostSixelOff
+	default:
+		return state.messages.HostSixelDefault
 	}
 }
 
@@ -1044,7 +1056,7 @@ func (state *State) sshAdvancedRowsHeight() float32 {
 	if state.editor.algoMode == algoCustom {
 		rows++
 	}
-	height := rows*hostFormRowHeight + loginCommandAreaHeight + hostFormRowHeight + state.sshSwitchRowsHeight()
+	height := (rows+2)*hostFormRowHeight + loginCommandAreaHeight + state.sshSwitchRowsHeight()
 	if state.editor.algoMode == algoCustom {
 		height += state.editor.form.algoPicker.height()
 	}
@@ -1287,6 +1299,10 @@ func (state *State) declareHostAlgoRows() {
 			})
 		} else {
 			state.declareHostEnterKey()
+		}
+		choice := hostFormChoice(state.messages.HostSixel, rowHeight, &editor.sixelMode, hostSixelChoices[:], state.hostSixelChoiceLabel)
+		if choice.Changed() {
+			state.dialogError = ""
 		}
 		state.declareDialogCheck(hitDialogForwardX11, m.X11Forward, editor.forwardX11, 4, 0)
 		state.declareDialogCheck(hitDialogAgentForward, m.AgentForward, editor.agentForward, 12, 0)

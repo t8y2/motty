@@ -699,6 +699,55 @@ func TestPasswordFieldIsNotPartOfTheHostConfiguration(t *testing.T) {
 	}
 }
 
+func TestHostSixelChoiceShowsExplicitOverrideAcrossGlobalChanges(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	original := state.hosts[0]
+	updated := original
+	updated.SixelMode = hostSixelOff
+	if err := state.saveEditedHost(updated, original, true); err != nil {
+		t.Fatal(err)
+	}
+
+	size := gfx.Size{Width: 1400, Height: 1500}
+	for _, compatible := range []bool{false, true} {
+		state.setTerminalSixelCompatMode(compatible)
+		state.openEditHostID(original.ID)
+		canvas, _ := paintAt(state, size)
+		for _, label := range []string{state.messages.HostSixelDefault, state.messages.HostSixelOn, state.messages.HostSixelOff} {
+			found := false
+			for _, hit := range canvas.Hits() {
+				if hit.Role != gfx.RoleRadio || hit.Label != label {
+					continue
+				}
+				found = true
+				if hit.Selected != (label == state.messages.HostSixelOff) {
+					t.Fatalf("global compatibility = %v, choice %q selected = %v", compatible, label, hit.Selected)
+				}
+				break
+			}
+			if !found {
+				t.Fatalf("global compatibility = %v, no choice %q", compatible, label)
+			}
+		}
+		state.Click(hitDialogCancel)
+	}
+	state.openEditHostID(original.ID)
+	canvas, _ := paintAt(state, size)
+	for _, hit := range canvas.Hits() {
+		if hit.Role == gfx.RoleRadio && hit.Label == state.messages.HostSixelDefault {
+			clickInEventPass(t, state, size, hit.ID)
+			break
+		}
+	}
+	if state.editor.sixelMode != hostSixelDefault {
+		t.Fatal("selecting the global value did not clear the explicit override")
+	}
+	state.Click(hitDialogSubmit)
+	if state.hosts[0].SixelMode != hostSixelDefault {
+		t.Fatal("the cleared override was not saved")
+	}
+}
+
 func TestEditHostReusesDialogAndPersists(t *testing.T) {
 	options := testOptions(t)
 	state := newTestState(t, options)

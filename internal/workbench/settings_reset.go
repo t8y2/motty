@@ -65,6 +65,7 @@ var (
 		"terminal_line_height", "terminal_line_height_percent",
 		"terminal_cursor", "terminal_cursor_program", "terminal_cursor_steady", "terminal_cursor_thickness",
 		"terminal_padding", "terminal_gutter", "terminal_scrollback", "terminal_scrollback_unlimited", "terminal_scrollbar_size", "terminal_word_wrap_off", "linux_ssh_bottom_rows",
+		"terminal_sixel_compat_mode",
 	}}
 	terminalInputDefaults = settingsDefaults{fields: []string{
 		"terminalOption", "terminal_ctrl_v_paste_off",

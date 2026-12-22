@@ -285,6 +285,7 @@ var (
 	hitSettingsInputClick               = tree.ID(settingsHits, "settings-input-click")
 	hitSettingsLigatures                = tree.ID(settingsHits, "settings-ligatures")
 	hitSettingsCommandBlocks            = tree.ID(settingsHits, "settings-command-blocks")
+	hitSettingsSixelCompatMode          = tree.ID(settingsHits, "settings-sixel-compat-mode")
 	hitSettingsShellIntegration         = tree.ID(settingsHits, "settings-shell-integration")
 	hitSettingsWordWrap                 = tree.ID(settingsHits, "settings-word-wrap")
 	hitSettingsLatencyToggle            = tree.ID(settingsHits, "settings-latency")
@@ -1271,6 +1272,9 @@ type State struct {
 	// It is off in existing and new profiles so shells without Motty's marker
 	// integration retain the ordinary terminal appearance.
 	terminalCommandBlocks bool
+	// terminalSixelCompatMode hides Sixel from hosts that do not override it
+	// with their own SixelMode. It is off by default.
+	terminalSixelCompatMode bool
 	// shellIntegrationOff keeps Motty from writing its integration script into
 	// the remote shell of an SSH session. The script reports the folder and
 	// the prompt, which the folder following, the command blocks and the

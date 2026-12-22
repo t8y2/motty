@@ -1289,6 +1289,7 @@ func (state *State) finishStartingConnection(session *Session, automatic bool) {
 		// A reconnect invalidates any list built from the old prompt.
 		state.closeCompletionList()
 		t := session.term
+		t.screen.SetAdvertiseSixel(state.hostAdvertisesSixel(session.host))
 		t.shell, t.ended, t.live, t.inputSent, t.told = nil, false, false, false, toldNothing
 		t.focusKnown, t.focusReported = false, false
 		t.endedClean = false
