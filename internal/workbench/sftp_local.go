@@ -492,6 +492,10 @@ func (state *State) clickSFTPLocal(session *Session, view *sftpView, id gfx.ID) 
 		if !view.localBusy && !view.extracting {
 			state.openSFTPCompressDialog(view)
 		}
+	case id == hitSFTPCompressedSend && !view.localOnly:
+		if run := state.archiveTransferCommand(session, view); !view.localBusy && run != nil {
+			state.sendLocalSelectionWith(view, run)
+		}
 	case id == hitSFTPSend && !view.localOnly:
 		if !view.localBusy {
 			state.sendLocalSelection(view)
@@ -554,8 +558,14 @@ const (
 	localDoubleClickUpload = "upload"
 )
 
-// doubleClickLocalFile handles an explicit file action after the pointer
-// selected just the clicked row. Enter, Open and folders keep their behavior.
+// doubleClickLocalFile handles the settings' explicit file actions after the
+// pointer selected just the clicked row. The default ("", open in Motty) has no
+// action here: the caller previews the file, whether or not the preview can show
+// it, so a video, an archive or a file over the preview limit still fails here
+// with the closable notice rather than reaching the server. Opening in the
+// system's application hands the file to the system and never transfers it;
+// only "upload to the server" queues a transfer from a double click. Enter, Open
+// and folders keep their behavior.
 func (state *State) doubleClickLocalFile(view *sftpView, entry sftpclient.Entry) bool {
 	if entry.IsDir() || entry.LinkBroken {
 		return false
@@ -642,13 +652,17 @@ func (state *State) insertLocalPaths(session *Session, view *sftpView) {
 
 // sendLocalSelection uploads the selected local items into the server's folder.
 func (state *State) sendLocalSelection(view *sftpView) {
+	state.sendLocalSelectionWith(view, nil)
+}
+
+func (state *State) sendLocalSelectionWith(view *sftpView, run sftpclient.ArchiveCommand) {
 	remoteDir := view.path
 	if remoteDir == "" {
 		return
 	}
 	var batch []uint64
 	for _, row := range selectedSFTPRows(view) {
-		if id := state.queueSFTPUploadTo(view, filepath.Join(view.lfolder.path, row.entry.Name), row.entry.IsDir() && !row.entry.IsLink(), remoteDir); id != 0 {
+		if id := state.queueUploadPath(view, filepath.Join(view.lfolder.path, row.entry.Name), row.entry.IsDir() && !row.entry.IsLink(), remoteDir, run); id != 0 {
 			batch = append(batch, id)
 		}
 	}

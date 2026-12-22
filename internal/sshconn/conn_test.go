@@ -653,10 +653,10 @@ func TestConnectedStatusDetectsRemoteSystemOnASeparateSession(t *testing.T) {
 		server.password = "pw"
 		server.version = "SSH-2.0-OpenSSH_9.6"
 		server.exec = func(command string) (string, uint32) {
-			if !strings.Contains(command, "/etc/os-release") {
+			if !strings.Contains(command, "/etc/os-release") || !strings.Contains(command, "ID_LIKE") {
 				t.Fatalf("system command = %q", command)
 			}
-			return "kernel=Linux\nid=ubuntu\n", 0
+			return "kernel=Linux\nID=custom\nID_LIKE=\"ubuntu debian\"\n", 0
 		}
 	})
 	h := dial(t, server, nil)
@@ -682,7 +682,7 @@ func TestTheBannerGuessIsNotReportedWhileTheHostIsBeingAsked(t *testing.T) {
 		server.version = "SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u7"
 		server.exec = func(string) (string, uint32) {
 			<-release
-			return "kernel=Linux\nid=debian\nmarker=/usr/trim\n", 0
+			return "kernel=Linux\nID=debian\nmarker=/usr/trim\n", 0
 		}
 	})
 	h := dial(t, server, nil)

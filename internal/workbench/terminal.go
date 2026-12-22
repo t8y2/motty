@@ -421,6 +421,7 @@ func (t *terminal) accessibleName(format, address string) string {
 // the visible rows, the cursor and which buffer was active. The cells and marks
 // are copies, because the live screen changes in place while the block runs.
 type terminalSync struct {
+	commands            terminalCommandLayout
 	lines               []term.Row
 	gutterNumbers       []uint64
 	gutterHeads         []bool
@@ -499,6 +500,30 @@ func (t *terminal) holdSync(on bool) {
 	held := &t.syncBuf
 	held.cols, held.cursor, held.alt = cols, t.screen.Cursor(), t.screen.Modes().AltScreen
 	held.scrollback, held.viewOffset = t.screen.Scrollback(), t.screen.ViewOffset()
+	held.rows = rows
+	held.commands.valid = false
+	if t.commandBlocksActive() {
+		// A folded viewport can include history outside the raw screen. Freeze
+		// its projection and cells together, including the projected cursor.
+		layout := t.commandLayout(rows)
+		held.cursor = t.presentedCursor()
+		held.commands.snapshot(layout)
+	} else {
+		t.holdRawRows(held, cols, rows)
+	}
+	_ = t.gutterNumberChars()
+	t.sync = held
+	t.logicalReady = false
+	t.syncAt = t.recordingNow()
+}
+
+func copySyncRow(dst, src term.Row) term.Row {
+	src.Cells = append(dst.Cells[:0], src.Cells...)
+	src.Marks = append(dst.Marks[:0], src.Marks...)
+	return src
+}
+
+func (t *terminal) holdRawRows(held *terminalSync, cols, rows int) {
 	// The snapshot keeps the context the live view would read around its
 	// edges, so a held frame highlights wrapped lines as the live one does.
 	first, last := t.screen.ViewLine(0), t.screen.ViewLine(rows-1)
@@ -509,7 +534,7 @@ func (t *terminal) holdSync(on bool) {
 	if _, end, ok := t.screen.LogicalLineRange(rows-1, first, last+context); ok {
 		last = end
 	}
-	held.visible, held.rows = t.screen.ViewLine(0)-first, rows
+	held.visible = t.screen.ViewLine(0) - first
 	held.gutterNumbers, held.gutterHeads = t.screen.LogicalLineNumbers(
 		held.gutterNumbers[:cap(held.gutterNumbers)],
 		held.gutterHeads[:cap(held.gutterHeads)],
@@ -522,16 +547,8 @@ func (t *terminal) holdSync(on bool) {
 	}
 	for row := range held.lines {
 		line, _ := t.screen.RetainedRow(first + row)
-		cells := held.lines[row].Cells[:0]
-		line.Cells = append(cells, line.Cells...)
-		marks := held.lines[row].Marks[:0]
-		line.Marks = append(marks, line.Marks...)
-		held.lines[row] = line
+		held.lines[row] = copySyncRow(held.lines[row], line)
 	}
-	_ = t.gutterNumberChars()
-	t.sync = held
-	t.logicalReady = false
-	t.syncAt = t.recordingNow()
 }
 
 // expireSync releases a snapshot whose block outlived the timeout.
@@ -553,13 +570,13 @@ func (t *terminal) presentedSize() (cols, rows int) {
 }
 
 func (t *terminal) presentedCursor() term.Cursor {
+	if t.sync != nil {
+		return t.sync.cursor
+	}
 	if t.commandBlocksActive() {
 		_, rows := t.presentedSize()
 		cursor := t.screen.Cursor()
 		return t.commandLayout(rows).cursor(rows, cursor, t.screen.ViewLine(cursor.Y))
-	}
-	if t.sync != nil {
-		return t.sync.cursor
 	}
 	return t.screen.Cursor()
 }

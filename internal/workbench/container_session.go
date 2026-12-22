@@ -74,6 +74,7 @@ func (state *State) openCommandTab(source *Session, label, command string) error
 		conn.Cancel()
 		return errors.New("unable to create a new terminal tab")
 	}
+	created.inheritDialedSSHPolicy(source)
 	if label != "" {
 		state.renameSession(created, title+" · "+label)
 		state.rebuildTabOptions()

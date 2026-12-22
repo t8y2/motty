@@ -7,9 +7,10 @@
 // Only connection fields, a session's command after login and readable SSH and
 // RDP login password candidates are taken. The caller decides whether to save
 // those candidates in a vault. Tabby may also carry local private-key paths.
-// UniTerm's export can be unlocked with its export password to read saved
-// login passwords. Other clients' encrypted credentials and private key
-// contents are not read.
+// UniTerm's export can be unlocked with its export password and a WindTerm
+// profile's saved logins with its master password to read saved login
+// passwords. Other clients' encrypted credentials and private key contents are
+// not read.
 package sessionimport
 
 import (
@@ -1132,95 +1133,6 @@ func mobaUsername(field string) string {
 		return field[1 : len(field)-1]
 	}
 	return field
-}
-
-// ---- WindTerm ----
-
-// windTermSession is one entry of WindTerm's user.sessions, a JSON array it
-// keeps under profiles/<profile>/terminal/. A saved login (session.autoLogin) is
-// encrypted and is not read. session.autoExecution is the command WindTerm types
-// after authentication; its delay has no Motty counterpart because the command
-// waits for the shell's prompt instead.
-type windTermSession struct {
-	Label         string `json:"session.label"`
-	Group         string `json:"session.group"`
-	Target        string `json:"session.target"`
-	Port          int    `json:"session.port"`
-	Protocol      string `json:"session.protocol"`
-	User          string `json:"session.user"`
-	Identity      string `json:"session.identityFile"`
-	AutoExecution string `json:"session.autoExecution"`
-}
-
-// ParseWindTerm reads a WindTerm user.sessions file.
-func ParseWindTerm(path string) (Result, error) {
-	text, err := readFile(path)
-	if err != nil {
-		return Result{}, err
-	}
-	var sessions []windTermSession
-	if err := json.Unmarshal([]byte(text), &sessions); err != nil {
-		return Result{}, errors.New("not a WindTerm sessions file: it is not a JSON list of sessions")
-	}
-	var result Result
-	shortened := false
-	source := filepath.Base(path)
-	for _, session := range sessions {
-		if session.Target == "" && session.Protocol == "" && session.Label == "" {
-			continue
-		}
-		kind := SSH
-		switch strings.ToUpper(session.Protocol) {
-		case "", "SSH":
-		case "TELNET":
-			kind = Telnet
-		default:
-			result.Skipped++
-			continue
-		}
-		if session.Identity != "" {
-			result.Keys++
-		}
-		host, user := session.Target, session.User
-		if at := strings.LastIndexByte(host, '@'); at >= 0 && user == "" {
-			host, user = host[at+1:], host[:at]
-		}
-		if kind == Telnet {
-			user = ""
-		}
-		group, cut := windTermGroup(session.Group)
-		shortened = shortened || cut
-		result.add(Entry{
-			Name: session.Label, Group: group,
-			Protocol: kind, Host: host, Port: session.Port, User: user,
-			Command: session.AutoExecution, Source: source,
-		})
-	}
-	if shortened {
-		result.warn("%s: folders nested more than %d levels deep were shortened", source, maxGroupDepth)
-	}
-	return result, nil
-}
-
-// windTermGroup turns a WindTerm group into the "/" path Motty keeps. WindTerm
-// separates nested folders with ">", so "A>B" is the folder B inside A. A
-// backslash, which an older or hand-edited file may use, separates them too.
-// Empty folders go, and a path deeper than maxGroupDepth keeps its innermost
-// folders; it reports whether it cut.
-func windTermGroup(group string) (string, bool) {
-	group = strings.ReplaceAll(group, `\`, "/")
-	group = strings.ReplaceAll(group, ">", "/")
-	var folders []string
-	for _, folder := range strings.Split(group, "/") {
-		if folder = clean(folder, maxNameLength); folder != "" {
-			folders = append(folders, folder)
-		}
-	}
-	cut := len(folders) > maxGroupDepth
-	if cut {
-		folders = folders[len(folders)-maxGroupDepth:]
-	}
-	return strings.Join(folders, "/"), cut
 }
 
 // ---- Electerm ----

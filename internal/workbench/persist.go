@@ -111,6 +111,7 @@ type savedState struct {
 	DefaultSSHUsername         string                  `json:"default_ssh_username,omitempty"`
 	DefaultSSHPromptUsername   bool                    `json:"default_ssh_prompt_username,omitempty"`
 	SSHSavePasswordByDefault   bool                    `json:"ssh_save_password_by_default,omitempty"`
+	SSHAcceptNewHostKeys       bool                    `json:"ssh_accept_new_host_keys,omitempty"`
 	DefaultSSHForwardX11       bool                    `json:"default_ssh_forward_x11,omitempty"`
 	DefaultSSHAgentForward     bool                    `json:"default_ssh_agent_forward,omitempty"`
 	DefaultSSHShareTabs        bool                    `json:"default_ssh_share_tabs,omitempty"`
@@ -791,6 +792,7 @@ func (state *State) snapshot() savedState {
 		DefaultSSHUsername:         state.defaultSSHUsername,
 		DefaultSSHPromptUsername:   state.sshPromptUsername,
 		SSHSavePasswordByDefault:   state.sshSavePasswordByDefault,
+		SSHAcceptNewHostKeys:       state.acceptNewHostKeys,
 		DefaultSSHForwardX11:       state.sshHostDefaults.forwardX11,
 		DefaultSSHAgentForward:     state.sshHostDefaults.agentForward,
 		DefaultSSHShareTabs:        state.sshHostDefaults.shareTabs,
@@ -1623,6 +1625,7 @@ func (state *State) restoreShared(saved savedState) {
 	}
 	state.sshPromptUsername = saved.DefaultSSHPromptUsername
 	state.sshSavePasswordByDefault = saved.SSHSavePasswordByDefault
+	state.acceptNewHostKeys = saved.SSHAcceptNewHostKeys
 	state.sshHostDefaults = newSSHHostDefaults{
 		forwardX11: saved.DefaultSSHForwardX11, agentForward: saved.DefaultSSHAgentForward, shareTabs: saved.DefaultSSHShareTabs,
 		noHistory: saved.DefaultSSHNoHistory, autoRecord: saved.DefaultSSHAutoRecord, idleKeepAlive: sshDefaultIdleKeepAlive(saved.DefaultSSHIdleSeconds),

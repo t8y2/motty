@@ -404,7 +404,7 @@ func (t *Terminal) eraseLineEnd(y, from int) {
 	if !l.wrapped {
 		return
 	}
-	l.wrapped = false
+	l.wrapped, l.reflowed = false, false
 	t.logicalNumbers.valid = false
 	// The remaining suffix stays together, with its own logical identity.
 	t.nextLogical++

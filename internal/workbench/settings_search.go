@@ -35,12 +35,13 @@ var (
 // silently unsearchable when the array fills.
 const maxSettingsEntries = 512
 
-// settingsNavResultHeight is the room a match takes in the category list: its
-// name over the category it lives in.
-const (
-	settingsNavResultHeight = float32(50)
-	settingsNavResultStep   = settingsNavResultHeight + settingsNavEntryGap
-)
+// Search navigation and painting share the same row height. Keep the
+// default hit area even when the user chooses smaller text.
+func settingsNavResultHeight() float32 {
+	return max(50, metrics.ScaledText(50))
+}
+
+func settingsNavResultStep() float32 { return settingsNavResultHeight() + settingsNavEntryGap }
 
 // settingsLocateHold is how long the page rings a setting after a result opens
 // it, so the eye can find it on a page full of similar rows.
@@ -689,6 +690,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		state.messages.SettingsManage+" "+state.messages.ProxyProfiles.Add)
 	group(settingsConnection, m.SettingsSecSSH, m.SettingsSecSSH, "")
 	row(settingsConnection, m.SettingsSSHSavePasswordByDefault, "")
+	row(settingsConnection, m.SettingsSSHAcceptNewHostKeys, m.SettingsSSHAcceptNewHostKeysDescription+" accept-new known_hosts")
 	// The agent row is found by the password managers whose keys it offers,
 	// which its label never names.
 	agentAlias := "1Password Bitwarden ssh-agent SSH_AUTH_SOCK"
@@ -1025,8 +1027,8 @@ func (state *State) revealSettingsResult() {
 	if view.selected < 0 || view.navView <= 0 {
 		return
 	}
-	top := float32(view.selected) * settingsNavResultStep
-	bottom := top + settingsNavResultHeight
+	top := float32(view.selected) * settingsNavResultStep()
+	bottom := top + settingsNavResultHeight()
 	view.navMotion = gfx.Motion{} // a reveal is a jump, not a wheel
 	switch {
 	case top < view.navScroll:
@@ -1091,7 +1093,7 @@ func (state *State) settingsSearchKey(event gfx.KeyEvent) (gfx.EventResult, bool
 		if !state.settingsSearching() || state.settings.count == 0 {
 			return gfx.EventResult{}, false
 		}
-		rows := max(int(state.settings.navView/settingsNavResultStep), 1)
+		rows := max(int(state.settings.navView/settingsNavResultStep()), 1)
 		delta := 1
 		switch event.Key {
 		case gfx.KeyUp:
@@ -1113,7 +1115,7 @@ func (state *State) paintSettingsSearchResults(page *settingsPage) {
 	view := &state.settings
 	if view.count == 0 {
 		ui.Paragraph(view.empty, 0).FontSize(metrics.FontSizeS).Color(state.pal.muted).
-			LineHeight(18).MarginSides(14, 14, 10, 12)
+			MarginSides(14, 14, 10, 12)
 		return
 	}
 	ui.Column().Gap(settingsNavEntryGap).MarginSides(0, 0, 8, 0).Shrink(0).Children(func() {
@@ -1135,7 +1137,7 @@ func (page *settingsPage) searchResultRow(index int, id gfx.ID, entry settingsEn
 	case hovered:
 		foreground, background = pal.text, pal.surfaceSoft
 	}
-	row := ui.Row().Height(settingsNavResultHeight).Shrink(0).MarginX(12).
+	row := ui.Row().Height(settingsNavResultHeight()).Shrink(0).MarginX(12).
 		PadSides(0, 10, 0, 12).Gap(12).Items(ui.Center).Radius(radius.control).Background(background)
 	category := page.state.settingsCategoryName(entry.category)
 	if entry.tab != settingsTabNone {
@@ -1148,8 +1150,8 @@ func (page *settingsPage) searchResultRow(index int, id gfx.ID, entry settingsEn
 	row.Children(func() {
 		ui.Icon(lucideIcons[entry.category.icon()]).Color(foreground).Shrink(0)
 		ui.Column().Grow(1).Shrink(1).Gap(1).Children(func() {
-			ui.Text(entry.label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(foreground).LineHeight(21).Ellipsis()
-			ui.Text(category).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(15).Ellipsis()
+			ui.Text(entry.label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(foreground).Ellipsis()
+			ui.Text(category).FontSize(metrics.FontSizeS).Color(pal.muted).Ellipsis()
 		})
 	})
 }

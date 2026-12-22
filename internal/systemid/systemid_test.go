@@ -38,14 +38,54 @@ func TestClassifyReadsLocalFacts(t *testing.T) {
 		{"an os-release alias", "linux", "opensuse-tumbleweed", nil, OpenSUSE},
 		{"a cloud vendor alias", "linux", "amzn", nil, AmazonLinux},
 		{"an appliance reported as Debian", "linux", "debian", []string{"/usr/trim"}, FnOS},
-		{"an unknown distribution", "linux", "endeavouros", nil, Linux},
+		{"an unknown distribution", "linux", "unknownos", nil, Linux},
 		{"macOS", "darwin", "", nil, Darwin},
 		{"Windows", "windows", "", nil, Windows},
 		{"FreeBSD", "freebsd", "", nil, FreeBSD},
 		{"ESXi", "vmkernel", "", nil, ESXi},
 	} {
-		if got := Classify(test.kernel, test.id, test.markers); got != test.want {
+		if got := Classify(test.kernel, Release{ID: test.id}, test.markers); got != test.want {
 			t.Errorf("%s: Classify(%q, %q, %v) = %v, want %v", test.name, test.kernel, test.id, test.markers, got, test.want)
+		}
+	}
+}
+
+func TestReleaseBadgePrecedence(t *testing.T) {
+	for _, test := range []struct {
+		kernel, data, marker string
+		want                 System
+	}{
+		{"Linux", "ID=debian\nID_LIKE=ubuntu", "/etc/pve", Proxmox},
+		{"Linux", "ID=endeavouros\nPRETTY_NAME=Arch Linux\nID_LIKE=arch", "", EndeavourOS},
+		{"Linux", "ID=unknown\nPRETTY_NAME=\"Linux Mint 22\"\nID_LIKE=ubuntu", "", Mint},
+		{"Linux", "ID=ubuntuish\nPRETTY_NAME=\"Not Ubuntu\"\nID_LIKE=\"custom ubuntu debian\"", "", Ubuntu},
+		{"Linux", "ID=unknown\nID_LIKE='windows archipelago'", "", Linux},
+		{"NetBSD", "ID=debian", "", NetBSD},
+		{"OpenBSD", "ID_LIKE=ubuntu", "", OpenBSD},
+	} {
+		got := Classify(test.kernel, ParseRelease(test.data), []string{test.marker})
+		if got != test.want {
+			t.Errorf("%s %q: got %s, want %s", test.kernel, test.data, got, test.want)
+		}
+	}
+}
+
+func TestParseOSReleaseID(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		data string
+		want string
+	}{
+		{"plain", "ID=deepin\n", "deepin"},
+		{"double quoted", "ID=\"openEuler\"\n", "openeuler"},
+		{"single quoted", "ID='deepin'\n", "deepin"},
+		{"whitespace", "  ID=deepin  \n", "deepin"},
+		{"first ID wins", "ID=deepin\nID=ubuntu\n", "deepin"},
+		{"no ID", "PRETTY_NAME=\"Deepin 25\"\nNAME=\"Deepin\"\n", ""},
+		{"empty", "", ""},
+	} {
+		if got := ParseRelease(test.data).ID; got != test.want {
+			t.Errorf("%s: ParseRelease(%q).ID = %q, want %q", test.name, test.data, got, test.want)
 		}
 	}
 }

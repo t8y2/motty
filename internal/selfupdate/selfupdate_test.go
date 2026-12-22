@@ -208,6 +208,7 @@ func TestOnlyAStandardUserInstallationReplacesItself(t *testing.T) {
 		{"mac read only", "/Applications/Motty.app/Contents/MacOS/motty", Env{GOOS: "darwin", Writable: func(string) bool { return false }}, KindNone, ReasonNotWritable},
 		{"mac translocated", "/private/var/folders/x/AppTranslocation/ABC/d/Motty.app/Contents/MacOS/motty", Env{GOOS: "darwin", Writable: writable}, KindNone, ReasonTranslocated},
 		{"linux user prefix", "/home/me/.local/bin/motty", Env{GOOS: "linux", Writable: writable, Exists: existing("/home/me/.local/share/applications/motty.desktop")}, KindLinuxPrefix, ReasonNone},
+		{"linux appimage", "/tmp/.mount_MottyAbCdEf/usr/bin/motty", Env{GOOS: "linux", AppImage: "/home/me/Motty.AppImage", Writable: writable, Exists: existing("/tmp/.mount_MottyAbCdEf/usr/share/applications/motty.desktop")}, KindNone, ReasonAppImage},
 		{"linux deb", "/usr/bin/motty", Env{GOOS: "linux", Writable: func(string) bool { return false }, Exists: existing()}, KindNone, ReasonSystemInstall},
 		{"registered deb", "/usr/bin/motty", Env{GOOS: "linux", DebInstalled: func(string) bool { return true }, PolkitAvailable: func() bool { return true }}, KindLinuxDeb, ReasonNone},
 		{"deb without polkit", "/usr/bin/motty", Env{GOOS: "linux", DebInstalled: func(string) bool { return true }, PolkitAvailable: func() bool { return false }}, KindLinuxDeb, ReasonAuthorizationUnavailable},

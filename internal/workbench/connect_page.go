@@ -8,6 +8,7 @@ import (
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/style"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/desktop/rdp"
 	"motty/internal/sshconn"
@@ -559,14 +560,21 @@ func (state *State) declareConnectionBody(session *Session, frame gfx.Rect) {
 	reasonEdge, reasonTint := pal.danger, pal.danger
 	reasonEdge.Alpha, reasonTint.Alpha = 0.35, 0.12
 
-	// Generous buttons when the card has room for them; the row shrinks them
-	// when it must, as it does for the four buttons of a pending reconnect.
+	// Generous buttons when the card has room for them; the compact footer and
+	// the row of a pending reconnect use the smaller sizes.
+	buttonSize := style.SizeMedium
+	switch {
+	case footerHeight < 52:
+		buttonSize = style.SizeXSmall
+	case footerHeight < 64 || session.reconnectPending:
+		buttonSize = style.SizeSmall
+	}
 	addButton := func(id gfx.ID, label string, variant components.ButtonVariant) {
-		button := ui.Button(label).Hit(state.paneIdentity(session, id), label).Shrink(1)
-		switch {
-		case footerHeight < 52:
+		button := ui.Button(label).Hit(state.paneIdentity(session, id), label)
+		switch buttonSize {
+		case style.SizeXSmall:
 			button = button.XSmall()
-		case footerHeight < 64 || session.reconnectPending:
+		case style.SizeSmall:
 			button = button.Small()
 		}
 		button.Variant(variant)
@@ -660,37 +668,44 @@ func (state *State) declareConnectionBody(session *Session, frame gfx.Rect) {
 				if len(reason) > 0 {
 					footerTop += 6
 				}
-				ui.Stack().Height(footerHeight).Shrink(0).MarginSides(footerTop, 0, 0, 0).Children(func() {
+				buttonHeight, _, _, _ := style.ButtonGeometry(ui.PageTheme().Metrics, buttonSize)
+				footerPad := max((footerHeight-1-buttonHeight)/2, 0)
+				// Buttons keep their labels' width; a narrow card wraps them onto
+				// another line rather than squeezing labels out of the button
+				// (#3772). The status text takes whatever room is left and elides.
+				ui.Column().Shrink(0).MinHeight(footerHeight).MarginSides(footerTop, 0, 0, 0).Children(func() {
 					ui.Column().Height(1).Background(pal.line)
-					ui.Row().Fill().Items(ui.Center).Gap(state.theme.Metrics.GapItem).Children(func() {
-						ui.Text(footerText).FontSize(metrics.FontSizeS).Color(pal.muted).Ellipsis().Grow(1)
-						if source, ok := session.conn.(connectionTimer); ok && len(source.ConnectionTimings()) > 0 {
-							addButton(hitConnectionTimings, m.ConnectionTimings.Title, components.ButtonGhost)
-						}
-						addButton(hitConnLog, m.ConnShowLog, components.ButtonGhost)
-						if session.reconnectPending {
-							addButton(hitConnExport, m.ConnExportLog, components.ButtonGhost)
-						}
-						addButton(hitConnClose, m.ConnClose, components.ButtonDefault)
-						if session.host.Protocol == protocolADB {
-							addButton(hitConnMirror, m.Tools.ADBMirror, components.ButtonDefault)
-						}
-						if failed && canForgetServerIdentity(session) {
-							addButton(hitConnForget, m.HostKeyForget, components.ButtonDefault)
-						}
-						if session.reconnectPending {
-							addButton(hitConnCancelReconnect, m.ConnCancelReconnect, components.ButtonPrimary)
-						} else if failed && state.canReconnect(session) {
-							if state.offersStandardSecurityRetry(session) {
-								addButton(hitConnStandardSecurity, m.ConnStandardSecurity, components.ButtonPrimary)
-								addButton(hitConnRetry, m.ConnRetry, components.ButtonDefault)
-							} else if state.offersLegacyTLSRetry(session) {
-								addButton(hitConnLegacyTLS, m.ConnLegacyTLS, components.ButtonPrimary)
-								addButton(hitConnRetry, m.ConnRetry, components.ButtonDefault)
-							} else {
-								addButton(hitConnRetry, m.ConnRetry, components.ButtonPrimary)
+					ui.Row().FillWidth().Grow(1).PadY(footerPad).Items(ui.Center).Children(func() {
+						ui.Flow().FillWidth().Items(ui.Center).Justify(ui.End).Gap(state.theme.Metrics.GapItem).LineGap(4).Children(func() {
+							ui.Text(footerText).FontSize(metrics.FontSizeS).Color(pal.muted).Ellipsis().Basis(0).Grow(1).Shrink(1).MinWidth(0)
+							if source, ok := session.conn.(connectionTimer); ok && len(source.ConnectionTimings()) > 0 {
+								addButton(hitConnectionTimings, m.ConnectionTimings.Title, components.ButtonGhost)
 							}
-						}
+							addButton(hitConnLog, m.ConnShowLog, components.ButtonGhost)
+							if session.reconnectPending {
+								addButton(hitConnExport, m.ConnExportLog, components.ButtonGhost)
+							}
+							addButton(hitConnClose, m.ConnClose, components.ButtonDefault)
+							if session.host.Protocol == protocolADB {
+								addButton(hitConnMirror, m.Tools.ADBMirror, components.ButtonDefault)
+							}
+							if failed && canForgetServerIdentity(session) {
+								addButton(hitConnForget, m.HostKeyForget, components.ButtonDefault)
+							}
+							if session.reconnectPending {
+								addButton(hitConnCancelReconnect, m.ConnCancelReconnect, components.ButtonPrimary)
+							} else if failed && state.canReconnect(session) {
+								if state.offersStandardSecurityRetry(session) {
+									addButton(hitConnStandardSecurity, m.ConnStandardSecurity, components.ButtonPrimary)
+									addButton(hitConnRetry, m.ConnRetry, components.ButtonDefault)
+								} else if state.offersLegacyTLSRetry(session) {
+									addButton(hitConnLegacyTLS, m.ConnLegacyTLS, components.ButtonPrimary)
+									addButton(hitConnRetry, m.ConnRetry, components.ButtonDefault)
+								} else {
+									addButton(hitConnRetry, m.ConnRetry, components.ButtonPrimary)
+								}
+							}
+						})
 					})
 				})
 			})

@@ -1,0 +1,19 @@
+# GitHub is authoritative. Only provision interactive workspaces on CNB.
+"**":
+  vscode:
+    - runner:
+        cpus: 16
+      docker:
+        build:
+          dockerfile: .ide/Dockerfile
+          versionBy:
+            - .ide/Dockerfile
+        volumes:
+          - /root/go/pkg/mod
+          - /root/.cache/go-build
+      services:
+        - vscode
+        - docker
+      stages:
+        - name: Prepare Motty and its pinned Viva checkout
+          script: bash .ide/setup.sh

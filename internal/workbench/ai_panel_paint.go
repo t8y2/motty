@@ -277,6 +277,10 @@ func aiExcerpt(result string) string {
 // aiToolTitle is the localized name of a tool.
 func aiToolTitle(m i18n.AIPanelMessages, name string) string {
 	switch name {
+	case tools.NameHostQuery:
+		return m.ToolHostsQuery
+	case tools.NameHostEdit:
+		return m.ToolHostsEdit
 	case tools.NameNoteQuery:
 		return m.ToolNotesQuery
 	case tools.NameNoteEdit:
@@ -315,7 +319,7 @@ func aiToolIcon(name string) uint8 {
 	switch name {
 	case tools.NameTerminalExec, tools.NameTerminalExecMany, tools.NameTerminalRead:
 		return iconTerminal
-	case tools.NameListSessions:
+	case tools.NameListSessions, tools.NameHostQuery, tools.NameHostEdit:
 		return iconHosts
 	case tools.NameDesktopScreenshot, tools.NameDesktopAct:
 		return iconDesktop

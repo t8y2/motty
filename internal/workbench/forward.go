@@ -92,11 +92,17 @@ func (state *State) initForwardList() {
 		if row >= 0 && row < len(state.forwards) {
 			return int(state.forwards[row].ID)
 		}
+		if browser, ok := state.forwardBrowserAt(row); ok {
+			return forwardBrowserKeyBase + int(browser.sessionID&(forwardBrowserKeyBase-1))
+		}
 		return row
 	}
 	state.forwardList.Label = func(row int) string {
 		if row >= 0 && row < len(state.forwards) {
 			return state.forwards[row].Label
+		}
+		if _, ok := state.forwardBrowserAt(row); ok {
+			return state.messages.ForwardSSHBrowser
 		}
 		return ""
 	}
@@ -759,6 +765,10 @@ func (state *State) clickForwards(id gfx.ID) {
 		if forwardID, ok := id.In(hitForwardRowRemoveList); ok {
 			state.removeForwardByID(uint32(forwardID))
 		}
+	case id.Scope() == hitForwardBrowserStopList:
+		if sessionID, ok := id.In(hitForwardBrowserStopList); ok {
+			state.stopForwardBrowser(uint32(sessionID))
+		}
 	}
 }
 
@@ -1310,8 +1320,10 @@ func (state *State) refreshForwards() {
 	state.refreshForwardCount()
 }
 
+// refreshForwardCount counts the rows the forwards page lists: the saved
+// forwards and the running SSH browsers.
 func (state *State) refreshForwardCount() {
-	state.forwardCountText = fmt.Sprintf(state.messages.ForwardCountFmt, len(state.forwards))
+	state.forwardCountText = fmt.Sprintf(state.messages.ForwardCountFmt, state.forwardListRows())
 }
 
 func (state *State) forwardHost(forward forwardRecord) (Host, bool) {

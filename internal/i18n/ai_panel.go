@@ -147,6 +147,8 @@ type AIPanelMessages struct {
 	ToolSFTPRemove       string
 	ToolDesktopShot      string
 	ToolDesktopAct       string
+	ToolHostsQuery       string
+	ToolHostsEdit        string
 	ToolNotesQuery       string
 	ToolNotesEdit        string
 	ToolWebSearch        string
@@ -208,6 +210,7 @@ type AIPanelMessages struct {
 	MenuAddSelection  string
 	MenuAskSelection  string
 	MenuExplainOutput string
+	MenuAskFiles      string
 	PromptSelectionFn string // introduces a quoted selection
 	PromptExplain     string
 }

@@ -259,6 +259,42 @@ func TestLoginExpectBatchEdit(t *testing.T) {
 	}
 }
 
+func TestLoginExpectDeleteHost(t *testing.T) {
+	for _, source := range []string{"dialog", "assistant"} {
+		t.Run(source, func(t *testing.T) {
+			state, _ := otpState(t)
+			plan := func(id uint32) Host {
+				state.openEditHostID(id)
+				state.Click(hitExpectEnable)
+				typeInto(state, hitExpectField.At(0), "2")
+				return saveLoginHost(t, state)
+			}
+			keep := plan(state.hosts[0].ID)
+			remove := plan(state.hosts[1].ID)
+			if source == "assistant" {
+				status, _ := hostEditResult(t, state, `{"action":"delete","host_id":"`+remove.CatalogID+`"}`)
+				if status != "saved" {
+					t.Fatal(status)
+				}
+			} else {
+				state.Click(hitHostCheckList.At(int(remove.ID)))
+				clickHostAction(state, hitDeleteHost)
+				state.Click(hitHostDeleteConfirm)
+			}
+			saved := savedCatalogOnDisk(t, state)
+			if savedHostExists(saved.Hosts, remove.CatalogID) || saved.LoginSteps[remove.CatalogID].key() != "" {
+				t.Fatal("deleted host or its steps remained on disk")
+			}
+			if _, found, err := state.secrets.vault.Get(expectName(remove)); err != nil || found {
+				t.Fatal("deleted host's plan remained in the vault", err)
+			}
+			if _, ok := state.readExpect(keep, saved.LoginSteps[keep.CatalogID].Approval); !ok {
+				t.Fatal("deleting a host lost another host's login steps")
+			}
+		})
+	}
+}
+
 func TestLoginExpectClearStaleApproval(t *testing.T) {
 	state, _ := otpState(t)
 	editProduction(t, state)
