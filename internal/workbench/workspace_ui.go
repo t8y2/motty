@@ -1153,7 +1153,7 @@ func pointInRect(x, y float32, bounds gfx.Rect) bool {
 	return x >= bounds.X && y >= bounds.Y && x < bounds.X+bounds.Width && y < bounds.Y+bounds.Height
 }
 
-// resizeActivePane moves the nearest divider on the requested axis within
+// resizeActivePane moves the nearest movable divider on the requested axis within
 // the visible tab. The arrow describes divider motion from either side.
 func (state *State) resizeActivePane(action shortcutAction) {
 	id := state.deck.ActiveWorkspace()
@@ -1176,8 +1176,19 @@ func (state *State) resizeActivePane(action shortcutAction) {
 		return
 	}
 	state.refreshWorkspaceViews()
-	for _, s := range state.paneSplits {
+	// Visible splits are in preorder. Walk back along the parent chain so
+	// a divider at its limit yields to the next ancestor on the same axis.
+	for i := len(state.paneSplits) - 1; i >= 0; i-- {
+		s := state.paneSplits[i]
 		if s.NodeID != split {
+			continue
+		}
+		node, ok := layout.Node(s.NodeID)
+		if !ok {
+			return
+		}
+		split = node.Parent
+		if s.Axis != axis {
 			continue
 		}
 		bounds := pixelBounds(state.workspacePixelBounds(state.viewport), s.Bounds)
@@ -1186,15 +1197,14 @@ func (state *State) resizeActivePane(action shortcutAction) {
 			room = bounds.Height - 1
 		}
 		if room <= 0 {
-			return
+			continue
 		}
-		node, _ := layout.Node(split)
 		first, second := paneSplitterLimits(bounds, axis, minimumPaneExtent(layout, node.First, axis), minimumPaneExtent(layout, node.Second, axis), s.Ratio)
 		ratio := max(first/room, min(s.Ratio+step, 1-second/room))
 		if (ratio-s.Ratio)*step <= 0 {
-			return
+			continue
 		}
-		state.applyPaneSplitRatio(split, ratio)
+		state.applyPaneSplitRatio(s.NodeID, ratio)
 		state.paneRatioUnsaved, state.paneRatioChangedAt = true, state.now()
 		return
 	}

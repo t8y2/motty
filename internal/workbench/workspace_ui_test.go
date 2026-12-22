@@ -1328,3 +1328,39 @@ func TestPaneResizeShortcut(t *testing.T) {
 		}
 	}
 }
+
+func TestPaneResizeShortcutFallsBackToOuterDivider(t *testing.T) {
+	for _, axis := range []layoutcore.Axis{layoutcore.Horizontal, layoutcore.Vertical} {
+		_, options := newWorld(t)
+		state := newTestState(t, options)
+		openHost(state)
+		openHostInSplit(t, state, 2, axis)
+		openHostInSplit(t, state, 1, axis)
+		state.viewport = gfx.Size{Width: 2000, Height: 1600}
+		key := gfx.KeyLeft
+		if axis == layoutcore.Vertical {
+			key = gfx.KeyUp
+		}
+		event := gfx.KeyEvent{Target: state.activeTerminalFocusHit(), Key: key, Modifiers: gfx.ModifierAlt | gfx.ModifierShift}
+		state.Key(event)
+		splits := state.PaneSplits(nil)
+		if splits[0].Ratio != .5 || splits[1].Ratio != .45 {
+			t.Fatalf("expected inner divider to move first: %+v", splits)
+		}
+		event.Repeat = true
+		for range 12 {
+			before := splits[1].Ratio
+			state.Key(event)
+			splits = state.PaneSplits(nil)
+			if splits[0].Ratio != .5 {
+				if splits[0].Ratio != .45 || splits[1].Ratio != before {
+					t.Fatalf("expected only outer divider to move: %+v", splits)
+				}
+				break
+			}
+		}
+		if splits[0].Ratio == .5 {
+			t.Fatalf("outer divider never moved: %+v", splits)
+		}
+	}
+}
