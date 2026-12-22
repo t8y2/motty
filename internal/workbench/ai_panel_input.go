@@ -887,7 +887,7 @@ const (
 	aiModelPickerPopoverWidth = float32(272)
 )
 
-// declareAIModelPopover renders the compact ChatGPT-inspired floating card
+// declareAIModelPopover renders the compact floating card
 // above the model pill: centered effort title + clickable model trigger +
 // top-right reset + capsule particle slider, with in-place drill-down to a
 // searchable grouped model list.
