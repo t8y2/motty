@@ -838,7 +838,7 @@ func (w *sftpWindow) click(id gfx.ID) {
 			w.queueSelectionFromSide(side)
 			return
 		}
-		if column, ok := id.In(sftpWindowSortHits[side]); ok && column < int(sftpColumnCount) && w.owner.sftpColumns.enabled(sftpColumnKey(column)) {
+		if column, ok := id.In(sftpWindowSortHits[side]); ok && column < int(sftpColumnCount) && w.ui.panes[side].columns.enabled(sftpColumnKey(column)) {
 			if tab := w.visibleTabOn(side); tab != nil {
 				w.cancelDrag()
 				w.setActiveSide(side)

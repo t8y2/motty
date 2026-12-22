@@ -75,8 +75,7 @@ func (state *State) clickSFTPColumnSettings(id gfx.ID) {
 	default:
 		return
 	}
-	state.sftpColumnNameMinWidth = 0
-	state.save()
+	state.saveSFTPColumnSettings()
 }
 
 // moveSFTPColumn puts the column at row from before row to, as ListState.Reorder says;
@@ -88,8 +87,14 @@ func (state *State) moveSFTPColumn(from, to int) {
 	if !state.sftpColumns.moveOptional(from, to) {
 		return
 	}
+	state.saveSFTPColumnSettings()
+}
+
+func (state *State) saveSFTPColumnSettings() {
 	state.sftpColumnNameMinWidth = 0
 	state.save()
+	state.invalidateSFTPWindows()
+	state.invalidateDetachedPanels()
 }
 
 func (state *State) sftpColumnSettingsKey(event gfx.KeyEvent) gfx.EventResult {

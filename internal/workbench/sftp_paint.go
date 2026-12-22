@@ -398,7 +398,7 @@ func (state *State) declareSFTPPanel() {
 			viewportRowWidth = max(viewportRowWidth-catalogBarGutter, 0)
 		}
 		columnAreaWidth := max(viewportRowWidth-16, 0)
-		prefs, compactColumns := state.sftpPanelColumnPreferences(columnAreaWidth, local)
+		prefs, compactColumns := state.sftpPanelColumnPreferences(columnAreaWidth, 0, local)
 		s.columns, s.compactColumns = prefs, compactColumns
 		s.columnWidths = state.pendingSFTPColumnMetrics(view, folder, ui.Canvas(), columnAreaWidth, 0)
 		contentRowWidth := viewportRowWidth
@@ -410,7 +410,7 @@ func (state *State) declareSFTPPanel() {
 			scrolls = true
 			viewportRowWidth = max(width-catalogBarGutter, 0)
 			columnAreaWidth = max(viewportRowWidth-16, 0)
-			prefs, compactColumns = state.sftpPanelColumnPreferences(columnAreaWidth, local)
+			prefs, compactColumns = state.sftpPanelColumnPreferences(columnAreaWidth, 0, local)
 			s.columns, s.compactColumns = prefs, compactColumns
 			s.columnWidths = state.pendingSFTPColumnMetrics(view, folder, ui.Canvas(), columnAreaWidth, 0)
 			contentRowWidth = max(viewportRowWidth, state.sftpColumnTotalWidthFor(prefs, s.columnWidths, 0)+16)

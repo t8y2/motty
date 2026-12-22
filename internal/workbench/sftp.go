@@ -4092,7 +4092,7 @@ func (state *State) pumpSFTP(session *Session) {
 			case sftpclient.OperationCreateDirectory:
 				view.forgetListings()
 				view.refreshStatus = fmt.Sprintf(state.messages.SFTPDirectoryCreatedFmt, result.Path)
-				view.reveal = sftpReveal{dir: view.path, name: path.Base(result.Path)}
+				state.prepareSFTPReveal(view, &view.sftpFolder, sftpReveal{dir: view.path, name: path.Base(result.Path)})
 				state.listSFTP(view, view.path)
 			case sftpclient.OperationRename:
 				view.forgetListings()

@@ -403,10 +403,7 @@ func (state *State) revealSFTPSearchResult(view *sftpView, folder *sftpFolder, i
 // revealSFTPEntry goes to the folder of a reveal and selects its entry once the
 // folder is listed. The filter is cleared first: what it hid could be the entry.
 func (state *State) revealSFTPEntry(view *sftpView, folder *sftpFolder, reveal sftpReveal) {
-	folder.clearFilter()
-	stopSFTPSearch(folder)
-	state.applySFTPFilter(view, folder, false)
-	folder.reveal = reveal
+	state.prepareSFTPReveal(view, folder, reveal)
 	if folder == &view.lfolder {
 		_ = state.navigateLocalDirectory(view, reveal.dir)
 	} else {
@@ -414,6 +411,13 @@ func (state *State) revealSFTPEntry(view *sftpView, folder *sftpFolder, reveal s
 	}
 	// A navigation that was not started leaves nothing behind to claim it.
 	folder.reveal = sftpReveal{}
+}
+
+func (state *State) prepareSFTPReveal(view *sftpView, folder *sftpFolder, reveal sftpReveal) {
+	folder.leaveFilter()
+	stopSFTPSearch(folder)
+	state.applySFTPFilter(view, folder, false)
+	folder.reveal = reveal
 }
 
 // sftpReveal is the entry to select once the folder a search result or a

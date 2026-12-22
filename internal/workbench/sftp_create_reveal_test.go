@@ -33,6 +33,7 @@ func TestDetachedFilesPanelShowsOwnershipColumnsAtNarrowWidth(t *testing.T) {
 		if !w.sftpPanel.columns.detailsEnabled() {
 			t.Fatalf("detached files panel columns = %+v, want ownership columns", w.sftpPanel.columns.entries)
 		}
+		captureSFTPReviewFrame(t, window, "detached-files-panel.png")
 		for _, label := range []string{
 			state.messages.SFTPWindow.PropertiesOwner,
 			state.messages.SFTPWindow.PropertiesGroup,
@@ -47,25 +48,85 @@ func TestDetachedFilesPanelShowsOwnershipColumnsAtNarrowWidth(t *testing.T) {
 
 func TestDockedFilesPanelAlsoShowsOwnershipColumns(t *testing.T) {
 	state := &State{sftpColumns: defaultSFTPColumnPreferences()}
-	prefs, compact := state.sftpPanelColumnPreferences(253, false)
+	prefs, compact := state.sftpPanelColumnPreferences(253, 0, false)
 	if !prefs.detailsEnabled() || !compact {
 		t.Fatalf("docked panel columns = %+v compact=%t, want compact ownership columns", prefs.entries, compact)
 	}
-	if local, _ := state.sftpPanelColumnPreferences(253, true); local.detailsEnabled() {
+	if local, _ := state.sftpPanelColumnPreferences(253, 0, true); local.detailsEnabled() {
 		t.Fatalf("local panel columns = %+v, want saved columns", local.entries)
+	}
+}
+
+func TestSFTPAutoColumnsUseEachPanesGap(t *testing.T) {
+	state := &State{sftpColumns: defaultSFTPColumnPreferences()}
+	const area = sftpColumnMinName + sftpColumnMinSize + sftpColumnMinModified + 3*56
+	if _, compact := state.sftpPanelColumnPreferences(area, 0, false); compact {
+		t.Fatal("regular columns fit the file panel without gaps")
+	}
+	if _, compact := state.sftpPanelColumnPreferences(area, sftpColumnNameGap, false); !compact {
+		t.Fatal("the same area cannot fit the independent window's column gaps")
+	}
+}
+
+func TestRemoteFilesPanelRespectsCustomizedColumns(t *testing.T) {
+	state := &State{sftpColumns: restoreSFTPColumnPreferences("name,size,modified")}
+	if prefs, _ := state.sftpPanelColumnPreferences(253, 0, false); !prefs.detailsEnabled() {
+		t.Fatal("legacy preferences should auto-fill detail columns")
+	}
+
+	toggle := func(key sftpColumnKey) {
+		state.clickSFTPColumnSettings(hitSFTPColumnSettingsToggles.At(int(key)))
+		for _, width := range []float32{253, 490, 800} {
+			prefs, _ := state.sftpPanelColumnPreferences(width, 0, false)
+			if prefs != state.sftpColumns {
+				t.Fatalf("remote columns after toggling %v at width %v = %s, want %s", key, width, prefs, state.sftpColumns)
+			}
+		}
+	}
+	for _, key := range []sftpColumnKey{sftpColumnOwner, sftpColumnGroup, sftpColumnPermissions} {
+		toggle(key)
+	}
+	for _, key := range []sftpColumnKey{sftpColumnOwner, sftpColumnGroup, sftpColumnPermissions} {
+		toggle(key)
+	}
+	toggle(sftpColumnSize)
+	toggle(sftpColumnModified)
+
+	state.restoreSFTPSettings(savedState{SFTPColumns: state.sftpColumns.String()})
+	if prefs, _ := state.sftpPanelColumnPreferences(490, 0, false); prefs.visibleOptional() != 0 {
+		t.Fatalf("remote columns after restore = %s, want only Name", prefs)
+	}
+
+	state.clickSFTPColumnSettings(hitSFTPColumnSettingsReset)
+	if prefs, _ := state.sftpPanelColumnPreferences(490, 0, false); !prefs.detailsEnabled() {
+		t.Fatal("reset should restore automatic detail columns")
 	}
 }
 
 func TestSFTPCreateDirectoryRevealsNewFolder(t *testing.T) {
 	t.Run("remote", func(t *testing.T) {
 		state, session, _, _ := openTestSFTP(t)
+		session.files.filterOpen = true
+		session.files.setFilter("notes")
+		state.applySFTPFilter(session.files, &session.files.sftpFolder, true)
+		var preview *headless.Session
+		if os.Getenv("MOTTY_SFTP_REVIEW_DIR") != "" {
+			preview = openSFTPColumnPreview(t, state)
+			captureSFTPReviewFrame(t, preview, "reveal-01.png")
+		}
 		state.Click(hitSFTPNewDirectory)
 		replaceSFTPDialogText(t, state, "drafts")
+		if preview != nil {
+			captureSFTPReviewFrame(t, preview, "reveal-02.png")
+		}
 		state.Click(hitSFTPDialogSubmit)
 		waitSFTP(t, state, session, func(view *sftpView) bool {
 			index := sftpRowIndexOrNegative(view, "drafts")
 			return !view.busy && index >= 0 && view.selected == index && view.rows[index].selected
 		})
+		if preview != nil {
+			captureSFTPReviewFrame(t, preview, "reveal-03.png")
+		}
 	})
 
 	t.Run("local", func(t *testing.T) {
@@ -79,6 +140,8 @@ func TestSFTPCreateDirectoryRevealsNewFolder(t *testing.T) {
 		}
 		view := openLocalPane(t, state, session, dir)
 		waitLocalRows(t, state, view, 40)
+		view.lfolder.setFilter("file-00")
+		state.applySFTPFilter(view, &view.lfolder, true)
 		state.Click(hitSFTPNewDirectory)
 		replaceSFTPDialogText(t, state, "zzz-new-folder")
 		state.Click(hitSFTPDialogSubmit)
@@ -95,4 +158,19 @@ func TestSFTPCreateDirectoryRevealsNewFolder(t *testing.T) {
 				index, view.lfolder.selected, view.lfolder.rows)
 		}
 	})
+}
+
+func captureSFTPReviewFrame(t *testing.T, view *headless.Session, name string) {
+	t.Helper()
+	if dir := os.Getenv("MOTTY_SFTP_REVIEW_DIR"); dir != "" {
+		if err := view.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Screenshot(filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

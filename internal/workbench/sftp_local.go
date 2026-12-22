@@ -733,7 +733,7 @@ func (state *State) submitLocalEntry(view *sftpView, name, required, invalid, cr
 	}
 	state.closeSFTPDialog(view)
 	if reveal {
-		view.lfolder.reveal = sftpReveal{dir: view.lfolder.path, name: name}
+		state.prepareSFTPReveal(view, &view.lfolder, sftpReveal{dir: view.lfolder.path, name: name})
 	}
 	state.listLocal(view, view.lfolder.path)
 	view.status = fmt.Sprintf(createdFmt, target)

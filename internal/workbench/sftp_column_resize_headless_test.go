@@ -211,6 +211,42 @@ func TestSFTPPanelNameDividerResizesAndFitsWhileOverflowing(t *testing.T) {
 	}
 }
 
+func TestSFTPWindowResolvesColumnsPerPane(t *testing.T) {
+	state, w, _, host, _ := dualSFTPFixture(t, 1)
+	view := host.windows[0].view
+	if err := view.Driver().Resize(1440, 720); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []sftpColumnKey{sftpColumnOwner, sftpColumnGroup, sftpColumnPermissions} {
+		if _, ok := hitByIDSnapshot(view.Snapshot().Hits, sftpWindowSortHits[0].At(int(key))); ok {
+			t.Fatalf("local pane shows auto-filled column %v", key)
+		}
+		if _, ok := hitByIDSnapshot(view.Snapshot().Hits, sftpWindowSortHits[1].At(int(key))); !ok {
+			t.Fatalf("remote pane is missing auto-filled column %v", key)
+		}
+	}
+	w.click(sftpWindowSortHits[1].At(int(sftpColumnOwner)))
+	if tab := w.visibleTabOn(1); tab.sort.column != int(sftpColumnOwner) {
+		t.Fatalf("sorted by %v, want Owner", tab.sort.column)
+	}
+	captureSFTPReviewFrame(t, view, "independent-sftp-window.png")
+
+	for _, key := range []sftpColumnKey{sftpColumnSize, sftpColumnModified} {
+		state.clickSFTPColumnSettings(hitSFTPColumnSettingsToggles.At(int(key)))
+	}
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	for side, pane := range w.ui.panes {
+		if pane.columns.visibleOptional() != 0 {
+			t.Fatalf("pane %d shows columns %s after setting Name only", side, pane.columns)
+		}
+	}
+}
+
 func TestSFTPWindowNameDividerResizesAndFitsWhileOverflowing(t *testing.T) {
 	state, w, remote, host, _ := dualSFTPFixture(t, 1)
 	long := strings.Repeat("long-segment-", 6) + "archive.tar.gz"

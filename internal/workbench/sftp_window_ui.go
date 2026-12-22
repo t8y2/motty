@@ -95,22 +95,28 @@ type sftpWindowUI struct {
 }
 
 type sftpWindowScratch struct {
-	bounds       gfx.Rect
-	side         int
-	local        bool
-	scrollX      float32
-	header       ui.Box
-	address      ui.Box
-	addressWidth float32
-	listTopPad   float32
-	parentRow    ui.Box
-	list         ui.Box
-	tree         ui.Box
-	treeSet      bool
-	filter       ui.Box
-	sudoMode     ui.Box
-	buttons      [24]sftpIconButton
-	buttonCount  int
+	bounds         gfx.Rect
+	side           int
+	local          bool
+	scrollX        float32
+	columns        sftpColumnPreferences
+	compactColumns bool
+	header         ui.Box
+	address        ui.Box
+	addressWidth   float32
+	listTopPad     float32
+	parentRow      ui.Box
+	list           ui.Box
+	tree           ui.Box
+	treeSet        bool
+	filter         ui.Box
+	sudoMode       ui.Box
+	buttons        [24]sftpIconButton
+	buttonCount    int
+}
+
+func (s *sftpWindowScratch) columnsResizable() bool {
+	return !s.compactColumns && s.columns.resizeAvailable()
 }
 
 type sftpWindowConnectScratch struct{ badge ui.Box }
@@ -464,7 +470,7 @@ func (w *sftpWindow) paintPaneHeaderOverlays(canvas *gfx.Canvas, dividers bool) 
 			continue
 		}
 		w.ui.columnArea[side] = gfx.Rect{X: rect.X + 8 - w.ui.panes[side].scrollX, Y: rect.Y, Width: rect.Width - 16, Height: rect.Height}
-		if dividers && w.owner.sftpColumnResizeAvailable() {
+		if dividers && w.ui.panes[side].columnsResizable() {
 			w.paintColumnDividers(canvas, side, rect)
 		}
 		w.paintColumnReorder(canvas, side)
@@ -588,14 +594,16 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 	viewportRowWidth := max(listWidth-catalogBarGutter-2*sftpMarqueeGutter, 0)
 
 	columnAreaWidth := max(viewportRowWidth-16, 0)
-	columns := w.owner.sftpColumnMetrics(columnAreaWidth, sftpColumnNameGap)
-	if !w.owner.sftpColumnResizeAvailable() {
+	prefs, compactColumns := w.owner.sftpPanelColumnPreferences(columnAreaWidth, sftpColumnNameGap, local)
+	s.columns, s.compactColumns = prefs, compactColumns
+	columns := w.owner.sftpPanelColumnMetrics(prefs, columnAreaWidth, sftpColumnNameGap, compactColumns)
+	if !prefs.resizeAvailable() {
 		size, modified := float32(62), w.dateWidth(bounds.Width)
-		if w.owner.sftpColumns.enabled(sftpColumnSize) {
+		if prefs.enabled(sftpColumnSize) {
 			columns[sftpColumnName] += columns[sftpColumnSize] - size
 			columns[sftpColumnSize] = size
 		}
-		if w.owner.sftpColumns.enabled(sftpColumnModified) {
+		if prefs.enabled(sftpColumnModified) {
 			columns[sftpColumnName] += columns[sftpColumnModified] - modified
 			columns[sftpColumnModified] = modified
 		}
@@ -604,12 +612,15 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 		}
 	}
 	if w.ui.columnFitPending[side] {
-		fit := w.owner.sftpColumnFitWidth(folder, ui.Canvas(), w.ui.columnFitDivider[side])
-		columns = w.owner.applySFTPColumnResize(columns, w.ui.columnFitDivider[side], fit, columnAreaWidth, sftpColumnNameGap)
+		divider := w.ui.columnFitDivider[side]
+		if s.columnsResizable() && divider < prefs.visibleOptional() {
+			fit := w.owner.sftpColumnFitWidthFor(prefs, folder, ui.Canvas(), divider)
+			columns = w.owner.applySFTPColumnResizeFor(prefs, columns, divider, fit, columnAreaWidth, sftpColumnNameGap)
+		}
 		w.ui.columnFitPending[side] = false
 	}
 	w.ui.columnWidths[side] = columns
-	contentRowWidth := max(viewportRowWidth, w.owner.sftpColumnTotalWidth(columns, sftpColumnNameGap)+16)
+	contentRowWidth := max(viewportRowWidth, w.owner.sftpColumnTotalWidthFor(prefs, columns, sftpColumnNameGap)+16)
 	overflowX := contentRowWidth > viewportRowWidth
 	maxScrollX := float32(0)
 	if overflowX {
@@ -734,7 +745,7 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 			}
 			s.header.MarginSides(0, 0, 0, headerInset)
 			var columnDrag *sftpColumnHeaderDrag
-			if w.owner.sftpColumnReorderAvailable() {
+			if w.windowColumnReorderAvailable(side) {
 				columnDrag = w.ensureColumnDrag(side)
 				s.header = s.header.
 					HitWith(sftpWindowColumnHeader[side], m.Tools.FilesColumns, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true}).
@@ -743,7 +754,7 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 			}
 			s.header.Children(func() {
 				ui.Row().Width(contentRowWidth).Height(20).Gap(sftpColumnNameGap).PadX(8).Items(ui.Center).Absolute().Top(0).Left(-s.scrollX).Children(func() {
-					for _, entry := range w.owner.sftpColumns.entries {
+					for _, entry := range prefs.entries {
 						if !entry.Enabled {
 							continue
 						}
@@ -913,7 +924,7 @@ func (w *sftpWindow) declareListRow(row ui.ListRow, side int, tab *sftpPaneTab, 
 				name = name.HitWith(row.ID, entry.filenameLabel(), gfx.HitOptions{Hint: entry.filenameLabel(), SkipFocus: true})
 			}
 		}
-		for _, column := range w.owner.sftpColumns.entries[1:] {
+		for _, column := range w.ui.panes[side].columns.entries[1:] {
 			if !column.Enabled {
 				continue
 			}

@@ -28,7 +28,8 @@ type sftpColumnEntry struct {
 // sftpColumnPreferences keeps the file list's visual column order and
 // visibility together. The name column is always first and visible.
 type sftpColumnPreferences struct {
-	entries [sftpColumnCount]sftpColumnEntry
+	entries    [sftpColumnCount]sftpColumnEntry
+	customized bool
 }
 
 func defaultSFTPColumnPreferences() sftpColumnPreferences {
@@ -68,6 +69,7 @@ func (prefs *sftpColumnPreferences) setEnabled(key sftpColumnKey, enabled bool) 
 			return false
 		}
 		prefs.entries[index].Enabled = enabled
+		prefs.customized = true
 		return true
 	}
 	return false
@@ -90,6 +92,7 @@ func (prefs *sftpColumnPreferences) moveOptional(from, to int) bool {
 		copy(prefs.entries[to+1:from+1], prefs.entries[to:from])
 	}
 	prefs.entries[to] = entry
+	prefs.customized = true
 	return true
 }
 
@@ -149,10 +152,12 @@ func (prefs *sftpColumnPreferences) moveVisibleOptional(sourceKey sftpColumnKey,
 	return prefs.moveOptional(fromIdx, toIdx)
 }
 
-// withDetails turns on the ownership and permission columns.
+// withDetails turns on the ownership and permission columns for display.
 func (prefs sftpColumnPreferences) withDetails() sftpColumnPreferences {
-	for _, key := range [...]sftpColumnKey{sftpColumnOwner, sftpColumnGroup, sftpColumnPermissions} {
-		prefs.setEnabled(key, true)
+	for i := range prefs.entries {
+		if prefs.entries[i].Key >= sftpColumnOwner {
+			prefs.entries[i].Enabled = true
+		}
 	}
 	return prefs
 }
@@ -187,7 +192,11 @@ func (prefs sftpColumnPreferences) visibleOptional() int {
 	return count
 }
 
-// String is the persisted form: name:1,size:0,modified:1.
+// Older readers ignore this token. Keeping it in the same setting as the
+// columns makes the layout and the user's choice travel together during sync.
+const sftpColumnCustomizedPrefix = "custom,"
+
+// String is the persisted form: custom,name:1,size:0,modified:1.
 func (prefs sftpColumnPreferences) String() string {
 	var values [sftpColumnCount]string
 	for index, entry := range prefs.entries {
@@ -197,7 +206,11 @@ func (prefs sftpColumnPreferences) String() string {
 		}
 		values[index] = sftpColumnKeyName(entry.Key) + ":" + enabled
 	}
-	return strings.Join(values[:], ",")
+	value := strings.Join(values[:], ",")
+	if prefs.customized {
+		return sftpColumnCustomizedPrefix + value
+	}
+	return value
 }
 
 var sftpColumnNames = [sftpColumnCount]string{"name", "size", "modified", "owner", "group", "permissions"}
@@ -222,7 +235,8 @@ func restoreSFTPColumnPreferences(value string) sftpColumnPreferences {
 	if value == "" {
 		return defaultSFTPColumnPreferences()
 	}
-	var result sftpColumnPreferences
+	value, customized := strings.CutPrefix(value, sftpColumnCustomizedPrefix)
+	result := sftpColumnPreferences{customized: customized}
 	seen := [sftpColumnCount]bool{}
 	recognized := 0
 	result.entries[0] = sftpColumnEntry{Key: sftpColumnName, Enabled: true}

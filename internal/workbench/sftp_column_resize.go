@@ -24,8 +24,6 @@ const (
 	sftpCompactColumnDetail      = float32(54)
 	sftpCompactColumnPermissions = float32(70)
 	sftpCompactMinName           = float32(90)
-	sftpCompactDetailsNeed       = sftpCompactMinName + sftpCompactColumnSize + sftpCompactColumnModified +
-		2*sftpCompactColumnDetail + sftpCompactColumnPermissions + 5*sftpColumnNameGap
 )
 
 var sftpColumnMinimums = [sftpColumnCount]float32{sftpColumnMinName, sftpColumnMinSize, sftpColumnMinModified, 56, 56, 56}
@@ -50,10 +48,6 @@ func (state *State) measureSFTPColumnText(canvas *gfx.Canvas) {
 // Column widths are indexed by column key. The display order is a separate preference.
 type sftpColumnMetrics [sftpColumnCount]float32
 
-func (state *State) sftpColumnResizeAvailable() bool {
-	return state.sftpColumns.resizeAvailable()
-}
-
 func (prefs sftpColumnPreferences) visibleKeys() (keys [sftpColumnCount]sftpColumnKey, count int) {
 	for _, entry := range prefs.entries {
 		if entry.Enabled {
@@ -75,15 +69,15 @@ func (state *State) sftpPanelColumns() sftpColumnPreferences {
 	return prefs
 }
 
-// sftpPanelColumnPreferences returns the columns the files panel shows for its
-// width. A remote folder shows ownership and permission columns when the saved
-// preferences did not choose them: the wider detached window fits the regular
+// sftpPanelColumnPreferences returns the columns a file pane shows for its
+// width. A remote folder auto-fills ownership and permission columns for default
+// or legacy layouts with no detail columns. A wider detached window fits the regular
 // layout, narrower panels fit the compact layout, and a docked panel too narrow
 // for either keeps its readable name column and scrolls sideways. compact
 // reports that the narrow compact layout was used.
-func (state *State) sftpPanelColumnPreferences(area float32, local bool) (prefs sftpColumnPreferences, compact bool) {
+func (state *State) sftpPanelColumnPreferences(area, gap float32, local bool) (prefs sftpColumnPreferences, compact bool) {
 	prefs = state.sftpColumns
-	if local || prefs.detailsEnabled() {
+	if local || prefs.customized || prefs.detailsEnabled() {
 		return prefs, false
 	}
 	prefs = prefs.withDetails()
@@ -96,7 +90,7 @@ func (state *State) sftpPanelColumnPreferences(area float32, local bool) (prefs 
 	need := float32(0)
 	for index, key := range keys[:count] {
 		if index > 0 {
-			need += sftpColumnNameGap
+			need += gap
 		}
 		if key == sftpColumnName {
 			need += sftpColumnMinName
@@ -107,8 +101,10 @@ func (state *State) sftpPanelColumnPreferences(area float32, local bool) (prefs 
 		}
 		if state.sftpColumnWidthsChosen && state.sftpColumnDraggedWidths[key] > 0 {
 			need += state.sftpColumnDraggedWidths[key]
-		} else {
+		} else if state.sftpColumnWidthsChosen {
 			need += widths[key]
+		} else {
+			need += min(widths[key], sftpColumnMinimums[key])
 		}
 	}
 	if area >= need {
@@ -132,19 +128,16 @@ func (state *State) sftpPanelColumnMetrics(prefs sftpColumnPreferences, area, ga
 		name -= widths[key]
 	}
 	if name < sftpCompactMinName {
-		name = sftpCompactMinName
-		if area < sftpCompactDetailsNeed {
-			// A narrow panel cannot hold every column; keep the name beside size
-			// and modified time readable and let the rest scroll sideways.
-			fixed, visibleAfter := float32(0), 0
-			for _, key := range keys[1:count] {
-				if key == sftpColumnSize || key == sftpColumnModified {
-					fixed += widths[key]
-					visibleAfter++
-				}
+		// A narrow panel cannot hold every column; keep the name beside size
+		// and modified time readable and let the rest scroll sideways.
+		fixed, visibleAfter := float32(0), 0
+		for _, key := range keys[1:count] {
+			if key == sftpColumnSize || key == sftpColumnModified {
+				fixed += widths[key]
+				visibleAfter++
 			}
-			name = max(area-float32(visibleAfter)*gap-fixed, sftpCompactMinName)
 		}
+		name = max(area-float32(visibleAfter)*gap-fixed, sftpCompactMinName)
 	}
 	widths[sftpColumnName] = name
 	return widths
@@ -284,10 +277,6 @@ func (state *State) applySFTPColumnResizeFor(prefs sftpColumnPreferences, widths
 	return state.applySFTPColumnFitFor(prefs, widths, divider, fit)
 }
 
-func (state *State) applySFTPColumnResize(widths sftpColumnMetrics, divider int, fit, area, gap float32) sftpColumnMetrics {
-	return state.applySFTPColumnResizeFor(state.sftpColumns, widths, divider, fit, area, gap)
-}
-
 func (state *State) resizeSFTPColumns(divider int, x float32, area gfx.Rect, gap float32) bool {
 	prefs := state.sftpColumns
 	return state.resizeSFTPColumnsWithMetrics(prefs, divider, x, area, gap, state.sftpColumnMetricsFor(prefs, area.Width, gap))
@@ -330,10 +319,6 @@ func (state *State) sftpColumnFitWidthFor(prefs sftpColumnPreferences, folder *s
 		longest += sftpColumnIconWidth
 	}
 	return longest + sftpColumnNameGap
-}
-
-func (state *State) sftpColumnFitWidth(folder *sftpFolder, canvas *gfx.Canvas, divider int) float32 {
-	return state.sftpColumnFitWidthFor(state.sftpColumns, folder, canvas, divider)
 }
 
 // pendingSFTPColumnMetrics applies a double-click's fit if one is waiting, then
@@ -432,23 +417,23 @@ func (w *sftpWindow) paintColumnDividers(canvas *gfx.Canvas, side int, clip gfx.
 	if area.Width <= 0 {
 		return
 	}
-	w.owner.paintSFTPColumnResize(w.owner.sftpColumns, canvas, area, clip, w.ui.columnWidths[side], sftpColumnNameGap, sftpWindowColumnDividers, side*int(sftpColumnCount-1))
+	w.owner.paintSFTPColumnResize(w.ui.panes[side].columns, canvas, area, clip, w.ui.columnWidths[side], sftpColumnNameGap, sftpWindowColumnDividers, side*int(sftpColumnCount-1))
 }
 
 // columnResizePointer handles the dual-pane window's column dividers, one side
 // at a time. It runs before the window's early return for non-press events so
 // the drag sees every move.
 func (w *sftpWindow) columnResizePointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
-	if !w.owner.sftpColumns.resizeAvailable() {
-		return gfx.EventResult{}, false
-	}
 	for side := range w.ui.columnDragging {
 		if !w.ui.columnDragging[side] {
 			continue
 		}
 		switch event.Kind {
 		case gfx.PointerMove:
-			w.owner.resizeSFTPColumns(w.ui.columnDrag[side], event.X, w.ui.columnArea[side], sftpColumnNameGap)
+			pane := &w.ui.panes[side]
+			if pane.columnsResizable() && w.ui.columnDrag[side] < pane.columns.visibleOptional() {
+				w.owner.resizeSFTPColumnsWithMetrics(pane.columns, w.ui.columnDrag[side], event.X, w.ui.columnArea[side], sftpColumnNameGap, w.ui.columnWidths[side])
+			}
 			return gfx.EventResult{Handled: true, Repaint: true}, true
 		case gfx.PointerUp, gfx.PointerExit:
 			w.ui.columnDragging[side] = false
@@ -464,7 +449,8 @@ func (w *sftpWindow) columnResizePointer(event gfx.PointerEvent) (gfx.EventResul
 		return gfx.EventResult{}, false
 	}
 	side, divider := index/int(sftpColumnCount-1), index%int(sftpColumnCount-1)
-	if divider >= w.owner.sftpColumns.visibleOptional() || w.ui.columnArea[side].Width <= 0 {
+	pane := &w.ui.panes[side]
+	if !pane.columnsResizable() || divider >= pane.columns.visibleOptional() || w.ui.columnArea[side].Width <= 0 {
 		return gfx.EventResult{}, false
 	}
 	if event.ClickCount >= 2 {

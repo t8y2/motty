@@ -24,8 +24,9 @@ type sftpColumnHeaderDrag struct {
 	lastX  float32
 }
 
-func (state *State) sftpColumnReorderAvailable() bool {
-	return state.sftpColumns.visibleOptional() >= 2
+func (w *sftpWindow) windowColumnReorderAvailable(side int) bool {
+	prefs := w.ui.panes[side].columns
+	return prefs == w.owner.sftpColumns && prefs.visibleOptional() >= 2
 }
 
 // sftpPanelColumnReorderAvailable reports whether the files panel can reorder
@@ -187,7 +188,7 @@ func (w *sftpWindow) windowHeaderColumnKey(side int, id gfx.ID) (sftpColumnKey, 
 		return 0, false
 	}
 	key := sftpColumnKey(col)
-	if !w.owner.sftpColumns.enabled(key) {
+	if !w.ui.panes[side].columns.enabled(key) {
 		return 0, false
 	}
 	return key, true
@@ -199,21 +200,21 @@ func (w *sftpWindow) ensureColumnDrag(side int) *sftpColumnHeaderDrag {
 		return drag
 	}
 	drag.accept = func(source, target gfx.ID) bool {
-		if target != sftpWindowColumnHeader[side] || !w.owner.sftpColumnReorderAvailable() {
+		if target != sftpWindowColumnHeader[side] || !w.windowColumnReorderAvailable(side) {
 			return false
 		}
 		_, ok := w.windowHeaderColumnKey(side, source)
 		return ok
 	}
 	drag.drop = func(source, target gfx.ID) {
-		if target != sftpWindowColumnHeader[side] {
+		if target != sftpWindowColumnHeader[side] || !w.windowColumnReorderAvailable(side) {
 			return
 		}
 		key, ok := w.windowHeaderColumnKey(side, source)
 		if !ok {
 			return
 		}
-		slot, _, ok := w.owner.sftpColumnDropSlot(w.owner.sftpColumns, w.ui.columnArea[side], w.ui.columnWidths[side], sftpColumnNameGap, drag.lastX)
+		slot, _, ok := w.owner.sftpColumnDropSlot(w.ui.panes[side].columns, w.ui.columnArea[side], w.ui.columnWidths[side], sftpColumnNameGap, drag.lastX)
 		if !ok || !w.owner.sftpColumns.moveVisibleOptional(key, slot) {
 			return
 		}
@@ -247,5 +248,5 @@ func (w *sftpWindow) paintColumnReorder(canvas *gfx.Canvas, side int) {
 	if !ok {
 		return
 	}
-	w.owner.paintSFTPColumnReorderOverlay(w.owner.sftpColumns, canvas, drag, key, w.ui.columnArea[side], header.Rect(), w.ui.columnWidths[side], sftpColumnNameGap)
+	w.owner.paintSFTPColumnReorderOverlay(w.ui.panes[side].columns, canvas, drag, key, w.ui.columnArea[side], header.Rect(), w.ui.columnWidths[side], sftpColumnNameGap)
 }
