@@ -1141,6 +1141,8 @@ func (state *State) paintAIMCP(page *settingsPage) {
 		endpoint = m.MCPNotRunning
 		if url := state.aiMCPURL(); url != "" {
 			endpoint = url
+		} else if remoteURL := state.aiMCPRemoteURL(); remoteURL != "" {
+			endpoint = remoteURL
 		}
 	}
 	endpointColor := pal.muted
@@ -1149,6 +1151,7 @@ func (state *State) paintAIMCP(page *settingsPage) {
 		endpointColor = pal.danger
 	}
 	ready := state.aiMCPReady()
+	localReady := state.aiMCPLocalReady()
 
 	// The switch is the HTTP service's, and says what it is doing now: off,
 	// running at its address, or why it could not start. The standalone server
@@ -1193,7 +1196,11 @@ func (state *State) paintAIMCP(page *settingsPage) {
 			})
 			return
 		}
-		state.paintAIMCPConfig(page, endpoint, ready)
+		configStatus := endpoint
+		if ready && !localReady {
+			configStatus = m.MCPListenHostSpecificIPNote
+		}
+		state.paintAIMCPConfig(page, configStatus, localReady)
 	})
 
 	// The two ways in have their own permissions, side by side so neither is
@@ -1241,7 +1248,7 @@ func (state *State) paintAIMCP(page *settingsPage) {
 			state.declareAIMCPPortField()
 		})
 		page.mcpFrame(m.MCPEndpoint, endpoint, endpointColor, func() {
-			page.mcpCopyButton(hitAISetMCPCopyURL, m.MCPCopyURL, !ready)
+			page.mcpCopyButton(hitAISetMCPCopyURL, m.MCPCopyURL, !localReady)
 		})
 		description, color := m.MCPTokenDesc, pal.muted
 		if state.ai.cfg.tokenReset {

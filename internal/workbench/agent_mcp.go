@@ -659,7 +659,7 @@ func (b *agentBackend) resolve(handle string) (Host, error) {
 			return host, nil
 		}
 	}
-	if b.hostScope != nil {
+	if b.hostScope != nil || b.options.AllHosts {
 		// An out-of-scope ID cannot be reused as a label for a different host.
 		catalog := b.snapshot()
 		if _, knownID := catalog.hostByCatalogID(handle); knownID {

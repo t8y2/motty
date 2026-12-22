@@ -359,19 +359,23 @@ func (hub *AIHub) start(token string, mode gate.Mode, rememberedPort, fixedPort 
 
 // mcpLocalEndpointURL returns the endpoint URL for local desktop master-token
 // clients. Wildcard binds resolve to loopback so same-machine clients keep
-// matching MasterLoopbackOnly.
+// matching MasterLoopbackOnly. Explicit non-loopback single-NIC binds have no
+// loopback listener and cannot accept the master token, so they return "".
 func mcpLocalEndpointURL(addr *net.TCPAddr) string {
-	host := defaultForwardBindAddress
-	if addr.IP != nil {
-		if addr.IP.IsUnspecified() {
-			if addr.IP.To4() == nil {
-				host = "::1"
-			}
-		} else {
-			host = addr.IP.String()
-		}
+	if addr.IP == nil {
+		return "http://" + net.JoinHostPort(defaultForwardBindAddress, strconv.Itoa(addr.Port)) + mcp.Path
 	}
-	return "http://" + net.JoinHostPort(host, strconv.Itoa(addr.Port)) + mcp.Path
+	if addr.IP.IsUnspecified() {
+		host := defaultForwardBindAddress
+		if addr.IP.To4() == nil {
+			host = "::1"
+		}
+		return "http://" + net.JoinHostPort(host, strconv.Itoa(addr.Port)) + mcp.Path
+	}
+	if !addr.IP.IsLoopback() {
+		return ""
+	}
+	return "http://" + net.JoinHostPort(addr.IP.String(), strconv.Itoa(addr.Port)) + mcp.Path
 }
 
 // mcpRemoteEndpointURL returns the non-loopback endpoint URL shown separately

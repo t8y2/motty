@@ -726,11 +726,13 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 	case state.aiAgentClick(id):
 	case id == hitAISetMCPCopy || id == hitAISetMCPCopyEntry:
 		entry := id == hitAISetMCPCopyEntry
-		if !entry || cfg.mcpClient.serverPath() != "" {
+		if state.aiMCPLocalReady() && (!entry || cfg.mcpClient.serverPath() != "") {
 			state.aiCopyMCP(id, aiMCPConfig(cfg.mcpClient, state.aiMCPURL(), state.ai.mcpToken, entry))
 		}
 	case id == hitAISetMCPCopyURL:
-		state.aiCopyMCP(id, state.aiMCPURL())
+		if state.aiMCPLocalReady() {
+			state.aiCopyMCP(id, state.aiMCPURL())
+		}
 	case id == hitAISetMCPCopyToken:
 		state.aiCopyMCP(id, state.ai.mcpToken)
 	case id == hitAISetMCPReset:
@@ -2027,7 +2029,14 @@ func (state *State) aiMCPRemoteURL() string {
 }
 
 func (state *State) aiMCPReady() bool {
-	return state.ai.settings.mcpEnabled && state.ai.mcpAddr != "" && state.ai.mcpToken != ""
+	return state.ai.settings.mcpEnabled && (state.ai.mcpAddr != "" || state.ai.mcpRemoteAddr != "") && state.ai.mcpToken != ""
+}
+
+// aiMCPLocalReady reports whether a loopback endpoint is available for local
+// desktop master-token clients. Explicit non-loopback single-NIC binds run
+// without a loopback endpoint and cannot accept the master token.
+func (state *State) aiMCPLocalReady() bool {
+	return state.aiMCPReady() && state.ai.mcpAddr != ""
 }
 
 func (state *State) aiCopyMCP(target gfx.ID, value string) {

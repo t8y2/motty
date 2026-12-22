@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vivaui/viva/gfx"
 	"golang.org/x/crypto/ssh"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/mcp"
@@ -25,15 +26,28 @@ import (
 )
 
 func TestMCPRemoteHostAndLocalEndpointURL(t *testing.T) {
-	// Local endpoint keeps wildcard binds on loopback so master-token clients work.
+	// Local endpoint keeps wildcard binds on loopback so master-token clients work,
+	// and returns "" for explicit non-loopback single-NIC IPs that cannot accept the master token.
 	if got := mcpLocalEndpointURL(&net.TCPAddr{IP: net.ParseIP("0.0.0.0"), Port: 17890}); got != "http://127.0.0.1:17890/mcp" {
 		t.Fatalf("0.0.0.0 local URL = %q, want http://127.0.0.1:17890/mcp", got)
 	}
 	if got := mcpLocalEndpointURL(&net.TCPAddr{IP: net.ParseIP("::"), Port: 17890}); got != "http://[::1]:17890/mcp" {
 		t.Fatalf(":: local URL = %q, want http://[::1]:17890/mcp", got)
 	}
-	if got := mcpLocalEndpointURL(&net.TCPAddr{IP: net.ParseIP("192.168.50.12"), Port: 17890}); got != "http://192.168.50.12:17890/mcp" {
-		t.Fatalf("explicit local URL = %q", got)
+	if got := mcpLocalEndpointURL(&net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 17890}); got != "http://127.0.0.1:17890/mcp" {
+		t.Fatalf("127.0.0.1 local URL = %q, want http://127.0.0.1:17890/mcp", got)
+	}
+	if got := mcpLocalEndpointURL(&net.TCPAddr{IP: net.ParseIP("::1"), Port: 17890}); got != "http://[::1]:17890/mcp" {
+		t.Fatalf("::1 local URL = %q, want http://[::1]:17890/mcp", got)
+	}
+	if got := mcpLocalEndpointURL(&net.TCPAddr{IP: net.ParseIP("192.168.50.12"), Port: 17890}); got != "" {
+		t.Fatalf("specific non-loopback local URL = %q, want empty", got)
+	}
+	if got := mcpLocalEndpointURL(&net.TCPAddr{IP: net.ParseIP("fd00::12"), Port: 17890}); got != "" {
+		t.Fatalf("specific non-loopback IPv6 local URL = %q, want empty", got)
+	}
+	if got := mcpRemoteEndpointURL(&net.TCPAddr{IP: net.ParseIP("192.168.50.12"), Port: 17890}); got != "http://192.168.50.12:17890/mcp" {
+		t.Fatalf("specific non-loopback remote URL = %q, want http://192.168.50.12:17890/mcp", got)
 	}
 
 	// Remote host resolves 0.0.0.0 to LAN IPv4 (fallback 127.0.0.1).
@@ -847,5 +861,139 @@ func TestAIMCPListenHostSettingsEditAndWarning(t *testing.T) {
 	}
 	if got := readDB(); got != "" {
 		t.Fatalf("ai.db ai.mcp.listen_host after reset = %q, want empty", got)
+	}
+}
+
+func TestAIMCPCopyDisabledOnSpecificNonLoopbackBindAndWorksOnWildcard(t *testing.T) {
+	dir := t.TempDir()
+	aiPath := filepath.Join(dir, "ai.db")
+	var clipboard string
+	state := newTestState(t, Options{
+		StatePath: filepath.Join(dir, "config.db"), KnownHostsPath: filepath.Join(dir, "known_hosts"),
+		AIStorePath:      aiPath,
+		SetClipboardText: func(value string) error { clipboard = value; return nil },
+	})
+	if _, err := state.aiStore(); err != nil {
+		t.Fatal(err)
+	}
+	state.activeSection = sectionSettings
+	state.selectSettingsCategory(settingsMCP)
+	if !state.aiPut("ai.mcp.enabled", "on") {
+		t.Fatal("failed to enable MCP in ai.db")
+	}
+	state.ai.cfg.mcpClient = aiMCPCursor // has serverPath so CopyEntry is active
+	token := mcp.GenerateToken()
+	state.ai.mcpToken = token
+
+	// Specific non-loopback single-NIC IP: mcpAddr is "", mcpRemoteAddr is set.
+	state.ai.settings.mcpListenHost = "192.168.1.10"
+	state.ai.mcpAddr = ""
+	state.ai.mcpRemoteAddr = "192.168.1.10:17890"
+	if !state.aiMCPReady() {
+		t.Fatal("service should report ready on specific non-loopback bind")
+	}
+	if state.aiMCPLocalReady() {
+		t.Fatal("local master-token endpoint must not report ready on specific non-loopback bind")
+	}
+	if got := state.aiMCPRemoteURL(); got != "http://192.168.1.10:17890/mcp" {
+		t.Fatalf("remote URL = %q", got)
+	}
+	if warning := state.aiMCPListenHostWarning(); !strings.Contains(warning, state.messages.AISettings.MCPListenHostSpecificIPNote) ||
+		!strings.Contains(warning, "http://192.168.1.10:17890/mcp") {
+		t.Fatalf("specific-NIC warning missing note or remote URL: %q", warning)
+	}
+	for _, id := range []gfx.ID{hitAISetMCPCopy, hitAISetMCPCopyEntry, hitAISetMCPCopyURL} {
+		clipboard = ""
+		state.aiSettingsClick(id)
+		if clipboard != "" {
+			t.Fatalf("click %v unexpectedly copied %q on specific non-loopback bind", id, clipboard)
+		}
+	}
+	// Reset Token remains functional when bound to a specific non-loopback IP.
+	state.aiSettingsClick(hitAISetMCPReset)
+	if !state.ai.cfg.tokenReset || state.ai.mcpToken != "" {
+		t.Fatalf("reset token failed on specific non-loopback bind: tokenReset=%v token=%q", state.ai.cfg.tokenReset, state.ai.mcpToken)
+	}
+
+	// Regression: wildcard 0.0.0.0 keeps loopback local endpoint and copies 127.0.0.1 master-token config.
+	state.ai.settings.mcpListenHost = "0.0.0.0"
+	state.ai.mcpAddr = "127.0.0.1:17890"
+	state.ai.mcpRemoteAddr = "192.168.1.10:17890"
+	state.ai.mcpToken = token
+	if !state.aiMCPLocalReady() {
+		t.Fatal("0.0.0.0 bind should keep local master-token endpoint ready")
+	}
+	clipboard = ""
+	state.aiSettingsClick(hitAISetMCPCopy)
+	if !strings.Contains(clipboard, "http://127.0.0.1:17890/mcp") || !strings.Contains(clipboard, "Bearer "+token) || strings.Contains(clipboard, "192.168.1.10") {
+		t.Fatalf("0.0.0.0 copy produced unexpected config: %q", clipboard)
+	}
+	clipboard = ""
+	state.aiSettingsClick(hitAISetMCPCopyEntry)
+	if !strings.Contains(clipboard, "http://127.0.0.1:17890/mcp") || !strings.Contains(clipboard, "Bearer "+token) {
+		t.Fatalf("0.0.0.0 copy entry produced unexpected config: %q", clipboard)
+	}
+	clipboard = ""
+	state.aiSettingsClick(hitAISetMCPCopyURL)
+	if clipboard != "http://127.0.0.1:17890/mcp" {
+		t.Fatalf("0.0.0.0 copy URL = %q, want http://127.0.0.1:17890/mcp", clipboard)
+	}
+}
+
+func TestAgentAllHostsActivityExcludesRevokedHostAndMixedSummaries(t *testing.T) {
+	w := newAgentWorld(t)
+	w.options.AllHosts = true
+	w.options.httpClient = "remote"
+	b, _ := testAgentDispatch(t, w)
+	if err := b.auditLog.SetSetting("ai.mcp.mode", AgentModeAllowAll); err != nil {
+		t.Fatal(err)
+	}
+	hosts := []savedHost{
+		{ID: "host_a", Label: "alpha", Address: "127.0.0.1", Port: w.server.port, User: "ops", savedTransport: savedTransport{Authentication: "password"}},
+		{ID: "host_b", Label: "beta", Address: "127.0.0.1", Port: w.server.port, User: "ops", savedTransport: savedTransport{Authentication: "password"}},
+	}
+	saveAgentHosts(t, w, hosts, []string{"host_a", "host_b"})
+	if err := b.RefreshPermissions(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	for _, entry := range []store.AuditEntry{
+		{At: now.Add(-3 * time.Second), HostID: "host_a", HostLabel: "alpha", Tool: tools.NameTerminalExec, Summary: "only-alpha", Outcome: store.AuditOK},
+		{At: now.Add(-2 * time.Second), HostID: "host_b", HostLabel: "beta", Tool: tools.NameTerminalExec, Summary: "only-beta", Outcome: store.AuditOK},
+		{At: now.Add(-1 * time.Second), HostID: "host_a,host_b", HostLabel: "alpha, beta", Tool: tools.NameHostResources, Summary: "mixed-alpha-beta", Outcome: store.AuditOK},
+	} {
+		if err := b.auditLog.RecordAudit(entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Before revoking host_b, querying host_a sees both only-alpha and mixed-alpha-beta.
+	before, err := b.Activity(context.Background(), tools.HostActivityArgs{Session: "host_a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(before) != 2 {
+		t.Fatalf("before revocation expected 2 entries for host_a, got %+v", before)
+	}
+
+	// Revoke host_b and refresh live permissions.
+	saveAgentHosts(t, w, hosts, []string{"host_a"})
+	if err := b.RefreshPermissions(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Querying host_a explicitly and querying all hosts must both exclude host_b and mixed "host_a,host_b" summaries.
+	for name, args := range map[string]tools.HostActivityArgs{
+		"session_a": {Session: "host_a"},
+		"all_hosts": {},
+	} {
+		entries, err := b.Activity(context.Background(), args)
+		if err != nil {
+			t.Fatalf("%s: Activity returned error: %v", name, err)
+		}
+		if len(entries) != 1 || entries[0].Summary != "only-alpha" {
+			t.Fatalf("%s: expected only [only-alpha] after revoking host_b, got %+v", name, entries)
+		}
 	}
 }

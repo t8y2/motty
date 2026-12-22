@@ -14,7 +14,7 @@ func (state *State) setMCPEndpoint(url, remoteURL, token, err string) {
 	addr := strings.TrimSuffix(strings.TrimPrefix(url, "http://"), mcp.Path)
 	remoteAddr := strings.TrimSuffix(strings.TrimPrefix(remoteURL, "http://"), mcp.Path)
 	state.aiPost(func(s *State) {
-		if s.ai.mcpAddr != addr || s.ai.mcpToken != token {
+		if s.ai.mcpAddr != addr || s.ai.mcpRemoteAddr != remoteAddr || s.ai.mcpToken != token {
 			s.ai.cfg.copied = aiCopyIdle
 		}
 		s.ai.mcpAddr, s.ai.mcpRemoteAddr, s.ai.mcpToken, s.ai.mcpError = addr, remoteAddr, token, err
