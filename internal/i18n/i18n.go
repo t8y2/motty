@@ -1060,11 +1060,17 @@ type Messages struct {
 	CloseRunningAsk               string // the "don't ask again" box
 	MenuReconnect                 string
 	MenuDisconnect                string
+	MenuReconnectAll              string
+	MenuDisconnectAll             string
 	ReconnectTitleFmt             string
 	ReconnectDescription          string
+	ReconnectAllTitle             string
+	ReconnectAllDescription       string
 	ReconnectConfirm              string
 	DisconnectTitleFmt            string
 	DisconnectDescription         string
+	DisconnectAllTitle            string
+	DisconnectAllDescription      string
 	RDPDisconnectDescription      string
 	RDPWindowSessionFmt           string
 	DisconnectConfirm             string
