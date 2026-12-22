@@ -221,14 +221,10 @@ func toolbarDockIdentity(id gfx.ID) (toolbarDockEntry, bool) {
 	return toolbarDockEntry{}, false
 }
 
-// windowDockToolAvailable reports whether a window-group tool applies to the
-// current page. The session manager only docks beside workspace panes, so its
-// toggle hides on catalog sections and standalone tabs.
-func (state *State) windowDockToolAvailable(id gfx.ID) bool {
-	if id == hitHostsPanel {
-		return state.terminalPage()
-	}
-	return true
+// windowDockToolAvailable reports whether a window-group tool belongs on the
+// page being laid out. The session manager only docks beside workspace panes.
+func windowDockToolAvailable(id gfx.ID, sessionPage bool) bool {
+	return id != hitHostsPanel || sessionPage
 }
 
 func (state *State) windowDockTool(spec toolbarSpec) barTool {
@@ -324,7 +320,7 @@ func (state *State) toolbarDockTools(zone toolbarDockZone, dst *[maxBarTools]bar
 			return
 		}
 		if group == toolbarWindow {
-			if !state.windowDockToolAvailable(spec.id) {
+			if !windowDockToolAvailable(spec.id, state.terminalPage()) {
 				return
 			}
 			tools = append(tools, state.windowDockTool(spec))

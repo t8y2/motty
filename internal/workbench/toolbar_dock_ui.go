@@ -387,7 +387,7 @@ func (layout toolbarLayout) sideReserve(left, includeTerminal bool) float32 {
 			continue
 		}
 		spec, ok := toolbarSpecFor(entry.Group, entry.Key)
-		if ok && state.toolbarVisible(entry.Group, spec.id) && state.windowDockToolAvailable(spec.id) {
+		if ok && state.toolbarVisible(entry.Group, spec.id) && windowDockToolAvailable(spec.id, includeTerminal) {
 			return state.terminalToolbarMetrics().railExtent
 		}
 	}
@@ -618,7 +618,7 @@ func (layout toolbarLayout) bottomReserve(includeTerminal bool) float32 {
 		if !ok || !state.toolbarVisible(entry.Group, spec.id) {
 			continue
 		}
-		if entry.Group == toolbarWindow && !state.windowDockToolAvailable(spec.id) {
+		if entry.Group == toolbarWindow && !windowDockToolAvailable(spec.id, includeTerminal) {
 			continue
 		}
 		if entry.Group == toolbarTerminal && (!includeTerminal || session == nil) && !(notesFallback && spec.id == hitNotesPanel) {
@@ -763,20 +763,20 @@ func (state *State) toolbarDockSideReserve() float32 {
 // page. Each rail's upper and lower groups scroll in viewports of their own;
 // their heights were measured here, since they decide the split.
 func (state *State) declareToolbarDockSides() {
-	session, _ := state.toolbarRailSession()
+	sessionPage := state.terminalPage()
 	for _, left := range []bool{false, true} {
-		state.declareToolbarDockSide(left, session != nil)
+		state.declareToolbarDockSide(left, sessionPage)
 	}
 }
 
 // declareToolbarDockSide declares one side rail: its upper and lower groups
 // scroll in viewports of their own. A side the shell holds no room for declares
 // nothing and leaves no boxes behind.
-func (state *State) declareToolbarDockSide(left, terminalVisible bool) {
+func (state *State) declareToolbarDockSide(left, sessionPage bool) {
 	dock := &state.toolbarDock
 	side := toolbarDockSideAt(left)
 	scratch := &dock.sideScratch[side]
-	if state.toolbarDockSideReserveFor(left, terminalVisible) == 0 {
+	if state.toolbarDockSideReserveFor(left, sessionPage) == 0 {
 		scratch.top, scratch.bottom = ui.Box{}, ui.Box{}
 		return
 	}
@@ -806,9 +806,10 @@ func (state *State) declareToolbarDockSide(left, terminalVisible bool) {
 func (state *State) paintToolbarDockSide(canvas *gfx.Canvas, size gfx.Size) {
 	session, _ := state.toolbarRailSession()
 	terminalVisible := session != nil
+	sessionPage := state.terminalPage()
 	for _, left := range []bool{false, true} {
 		primary := (state.terminalToolbarPosition == terminalToolbarLeft) == left
-		if state.toolbarDockSideReserveFor(left, terminalVisible) == 0 {
+		if state.toolbarDockSideReserveFor(left, sessionPage) == 0 {
 			if terminalVisible && primary && session != nil {
 				state.clearTerminalRail(session)
 			}

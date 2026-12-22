@@ -68,6 +68,7 @@ func TestHostsPanelToolbarVisibleOnRDPSessionPage(t *testing.T) {
 	state.sessions[0].host.Protocol = protocolRDP
 	state.sessions[0].term = nil
 	state.hostsPanel.open = false
+	state.moveToolbarDockTool(hitHostsPanel, toolbarDockLeftTop, gfx.ID{}, false)
 
 	canvas, _ := paintedTexts(state)
 	if _, ok := hitByID(canvas, hitSFTPOpen); ok {
@@ -111,28 +112,41 @@ func TestHostsPanelToolbarDisabledOnNarrowSessionPage(t *testing.T) {
 	}
 }
 
-func TestHostsPanelDockReserveSkippedOutsideSessionPage(t *testing.T) {
-	state, _, _, _ := liveSession(t)
+func TestHostsPanelDockReserveKeepsBackgroundTerminalSize(t *testing.T) {
+	tests := []struct {
+		name           string
+		zone           toolbarDockZone
+		visibleReserve func(*State) float32
+	}{
+		{"side", toolbarDockLeftTop, func(state *State) float32 {
+			return state.toolbarDockSideReserveFor(true, state.terminalPage())
+		}},
+		{"bottom", toolbarDockBottom, func(state *State) float32 {
+			return state.toolbarDockBottomReserve(state.terminalPage())
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			state, _, _, _ := liveSession(t)
+			state.hostsPanel.open = false
+			state.moveToolbarDockTool(hitHostsPanel, test.zone, gfx.ID{}, false)
+			state.Resize(gfx.Size{Width: 1400, Height: 900})
+			if test.visibleReserve(state) == 0 {
+				t.Fatal("the session page should reserve room for its docked button")
+			}
 
-	// Move only hitHostsPanel to the left side rail.
-	state.moveToolbarDockTool(hitHostsPanel, toolbarDockLeftTop, gfx.ID{}, false)
-	state.setActiveSection(sectionHosts)
-	if reserve := state.toolbarDockSideReserveFor(true, false); reserve != 0 {
-		t.Fatalf("left side reserve on hosts page = %v, want 0 when only hitHostsPanel is docked there", reserve)
-	}
-	state.setActiveSection(sectionTerminal)
-	if reserve := state.toolbarDockSideReserveFor(true, false); reserve == 0 {
-		t.Fatal("expected left side reserve on session page when hitHostsPanel is docked there")
-	}
+			state.setActiveSection(sectionHosts)
+			if reserve := test.visibleReserve(state); reserve != 0 {
+				t.Fatalf("hosts page reserved %v for the hidden button", reserve)
+			}
+			state.Resize(gfx.Size{Width: 1300, Height: 800})
+			backgroundCols, backgroundRows := state.sessions[0].term.screen.Size()
 
-	// Move only hitHostsPanel to the bottom bar.
-	state.moveToolbarDockTool(hitHostsPanel, toolbarDockBottom, gfx.ID{}, false)
-	state.setActiveSection(sectionHosts)
-	if reserve := state.toolbarDockBottomReserve(false); reserve != 0 {
-		t.Fatalf("bottom reserve on hosts page = %v, want 0 when only hitHostsPanel is docked there", reserve)
-	}
-	state.setActiveSection(sectionTerminal)
-	if reserve := state.toolbarDockBottomReserve(true); reserve == 0 {
-		t.Fatal("expected bottom reserve on session page when hitHostsPanel is docked there")
+			state.activateWorkspace(state.deck.ActiveWorkspace())
+			cols, rows := state.sessions[0].term.screen.Size()
+			if cols != backgroundCols || rows != backgroundRows {
+				t.Fatalf("returning to the session resized its screen from %dx%d to %dx%d", backgroundCols, backgroundRows, cols, rows)
+			}
+		})
 	}
 }
