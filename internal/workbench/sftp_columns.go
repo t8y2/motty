@@ -44,7 +44,7 @@ func (prefs *sftpColumnPreferences) reset() {
 	*prefs = defaultSFTPColumnPreferences()
 }
 
-func (prefs *sftpColumnPreferences) enabled(key sftpColumnKey) bool {
+func (prefs sftpColumnPreferences) enabled(key sftpColumnKey) bool {
 	if key == sftpColumnName {
 		return true
 	}
@@ -147,6 +147,34 @@ func (prefs *sftpColumnPreferences) moveVisibleOptional(sourceKey sftpColumnKey,
 		}
 	}
 	return prefs.moveOptional(fromIdx, toIdx)
+}
+
+// withDetails turns on the ownership and permission columns.
+func (prefs sftpColumnPreferences) withDetails() sftpColumnPreferences {
+	for _, key := range [...]sftpColumnKey{sftpColumnOwner, sftpColumnGroup, sftpColumnPermissions} {
+		prefs.setEnabled(key, true)
+	}
+	return prefs
+}
+
+// detailsEnabled reports whether any ownership or permission column is shown.
+func (prefs sftpColumnPreferences) detailsEnabled() bool {
+	for _, entry := range prefs.entries {
+		if entry.Key >= sftpColumnOwner && entry.Enabled {
+			return true
+		}
+	}
+	return false
+}
+
+// resizeAvailable reports whether the visible optional columns can be resized.
+// Size or date alone uses the file lists' compact layout; ownership and
+// permissions can be resized even when they are the only optional column.
+func (prefs sftpColumnPreferences) resizeAvailable() bool {
+	if prefs.detailsEnabled() {
+		return true
+	}
+	return prefs.visibleOptional() >= 2
 }
 
 func (prefs sftpColumnPreferences) visibleOptional() int {

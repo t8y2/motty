@@ -47,7 +47,9 @@ func clickSFTPListBackground(t *testing.T, view *headless.Session) {
 		t.Fatal("file list background is not painted")
 	}
 	x := background.Bounds.X + background.Bounds.Width/2
-	y := background.Bounds.Y + background.Bounds.Height - 2
+	// The bottom strip belongs to the list's scrollbars once extra columns
+	// overflow; click the empty area below the two fixture rows instead.
+	y := background.Bounds.Y + background.Bounds.Height/2
 	if err := view.Driver().Click(x, y); err != nil {
 		t.Fatal(err)
 	}
