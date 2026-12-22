@@ -444,21 +444,29 @@ func (state *State) openSFTP(session *Session) {
 			}
 			return
 		}
-		if session.files.worker == nil {
-			session.files.resetSharedFiles()
-			session.files.attachFilesTransport(session.files.fileConnection(session), session.host.Transfer)
-			session.files.worker = sftpclient.NewWorker(session.files.openFiles, state.notifyFor(session))
-			session.files.adoptSFTPFilenameEncoding(session.host.Encoding)
-			state.configureSFTPWorker(session.files)
-			state.rebindSharedFiles(session.files)
-			// The folders the panel listed while it was away are still on
-			// screen; read the shown one again in the background so the rows
-			// catch up without taking the listing off screen.
-			if !session.files.local && session.files.path != "" {
-				state.refreshSFTPDirectory(session.files, session.files.path)
+		if view := session.files; view.ownConnection() && view.dedicated.conn.Status().Phase != sshconn.PhaseConnected {
+			// The connection the panel kept while hidden has ended. Drop the
+			// view and open the panel again below: the server refused the
+			// session's transport, so the panel dials a new connection of its
+			// own, as the first open did.
+			state.closeSFTP(session)
+		} else {
+			if session.files.worker == nil {
+				session.files.resetSharedFiles()
+				session.files.attachFilesTransport(session.files.fileConnection(session), session.host.Transfer)
+				session.files.worker = sftpclient.NewWorker(session.files.openFiles, state.notifyFor(session))
+				session.files.adoptSFTPFilenameEncoding(session.host.Encoding)
+				state.configureSFTPWorker(session.files)
+				state.rebindSharedFiles(session.files)
+				// The folders the panel listed while it was away are still on
+				// screen; read the shown one again in the background so the rows
+				// catch up without taking the listing off screen.
+				if !session.files.local && session.files.path != "" {
+					state.refreshSFTPDirectory(session.files, session.files.path)
+				}
 			}
+			return
 		}
-		return
 	}
 	if saved[1].unverifiedEndpoint != nil && saved[1].unverifiedEndpoint.NeedsReverify(true) {
 		saved[1] = sftpSavedHistory{}
