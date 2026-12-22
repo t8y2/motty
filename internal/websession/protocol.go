@@ -63,20 +63,22 @@ func (e *WireError) Error() string {
 
 // Error code names. They are part of the wire protocol.
 const (
-	errCanceled         = "canceled"
-	errHostKeyRejected  = "host_key_rejected"
-	errHostKeyChanged   = "host_key_changed"
-	errAuthFailed       = "auth_failed"
-	errDisconnected     = "disconnected"
-	errKeepAliveTimeout = "keepalive_timeout"
-	errHandshakeTimeout = "handshake_timeout"
-	errTooManyAuth      = "too_many_auth_attempts"
-	errInteractiveOnly  = "interactive_only"
-	errCommandTooLarge  = "command_output_too_large"
-	errEOF              = "io_eof"
-	errNotExist         = "os_not_exist"
-	errPermission       = "os_permission"
-	errExist            = "os_exist"
+	errCanceled               = "canceled"
+	errHostKeyRejected        = "host_key_rejected"
+	errHostKeyChanged         = "host_key_changed"
+	errAuthFailed             = "auth_failed"
+	errDisconnected           = "disconnected"
+	errKeepAliveTimeout       = "keepalive_timeout"
+	errHandshakeTimeout       = "handshake_timeout"
+	errTooManyAuth            = "too_many_auth_attempts"
+	errInteractiveOnly        = "interactive_only"
+	errCommandTooLarge        = "command_output_too_large"
+	errIntegrationUnavailable = "integration_unavailable"
+	errIntegrationUnsupported = "integration_unsupported"
+	errEOF                    = "io_eof"
+	errNotExist               = "os_not_exist"
+	errPermission             = "os_permission"
+	errExist                  = "os_exist"
 )
 
 // SentinelForKind returns the sshconn error a wire error kind stands for.
@@ -102,6 +104,10 @@ func SentinelForKind(kind string) error {
 		return sshconnInteractiveOnly
 	case errCommandTooLarge:
 		return sshconnCommandOutputTooLarge
+	case errIntegrationUnavailable:
+		return sshconnIntegrationUnavailable
+	case errIntegrationUnsupported:
+		return sshconnIntegrationUnsupported
 	case errEOF:
 		return io.EOF
 	case errNotExist:
