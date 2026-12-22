@@ -253,7 +253,7 @@ func (s *State) clickNoteSidebar(id gfx.ID) bool {
 		s.addNote(n)
 		return true
 	}
-	if s.clickNoteLink(id) || s.clickNoteFindActions(id) {
+	if s.clickNoteLink(id) {
 		return true
 	}
 	if token, ok := id.In(hitNoteRowMore); ok {
