@@ -158,8 +158,11 @@ type Session interface {
   workspace is active. Viva cannot say whether the window is minimized or covered,
   so that case still receives updates.
 * A lost connection keeps the last picture, dimmed, with a Reconnect button and
-  Enter; the reconnect policy of Settings applies (the session reports
-  `sshconn.ErrDisconnected`).
+  Enter; the reconnect policy of Settings applies to network failures (the
+  session reports `sshconn.ErrDisconnected`). A session the server ended on
+  purpose (`rdp.ErrSessionEnded`: logoff, another connection taking the
+  session, shutdown) waits for a manual reconnect instead of redialing over
+  whoever the server gave the session to.
 
 A remote desktop is normally added as a host (the New Host form's RDP or VNC
 protocol). It can also be typed in the host list's search box:

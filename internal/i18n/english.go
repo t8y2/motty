@@ -1907,6 +1907,7 @@ var EnglishMessages = Messages{
 	ConnExportedFmt:            "Connection log exported to %s.",
 	ConnExportFailedFmt:        "Could not export connection log: %s",
 	ConnChangedShort:           "The host key has changed. Nothing was sent.",
+	ConnSessionEnded:           "The server ended the session (for example, someone signed in on that computer). It will not reconnect automatically.",
 }
 var englishAIPanel = AIPanelMessages{
 	Title:     "AI assistant",

@@ -1907,6 +1907,7 @@ var TraditionalMessages = Messages{
 	ConnExportedFmt:            "連線記錄已匯出到 %s。",
 	ConnExportFailedFmt:        "無法匯出連線記錄：%s",
 	ConnChangedShort:           "主機金鑰已變更，未傳送任何資料。",
+	ConnSessionEnded:           "伺服器結束了工作階段（例如有人在該電腦上登入接管了它），不會自動重新連線。",
 }
 var traditionalAIPanel = AIPanelMessages{
 	Title:     "AI 助手",
@@ -4672,6 +4673,7 @@ var traditionalSessionLogs = SessionLogsMessages{
 	ReasonTrackingOff:     "記錄已停止",
 	ReasonProcessRestart:  "因程式重啟而中斷",
 	ReasonUnknown:         "原因不可用",
+	ReasonSessionEnded:    "伺服器結束了工作階段",
 
 	ListScroll:      "工作階段記錄清單",
 	ColumnTarget:    "目標",

@@ -310,6 +310,8 @@ func (state *State) failureLine(session *Session) string {
 		return m.ConnAuthFailed
 	case errors.Is(err, rdp.ErrStandardSecurityOnly) && !session.host.TLSOnly:
 		return m.ConnStandardSecurityOnly
+	case errors.Is(err, rdp.ErrSessionEnded):
+		return m.ConnSessionEnded
 	}
 	// The page and the desktop overlay both say what ended; this is only why,
 	// so it is the error as the system reported it, with no second "failed".

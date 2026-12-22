@@ -1907,6 +1907,7 @@ var ChineseMessages = Messages{
 	ConnExportedFmt:            "连接日志已导出到 %s。",
 	ConnExportFailedFmt:        "无法导出连接日志:%s",
 	ConnChangedShort:           "主机密钥已变更,未发送任何数据。",
+	ConnSessionEnded:           "服务器结束了会话（例如有人在该电脑上登录接管了它），不会自动重连。",
 }
 var chineseAIPanel = AIPanelMessages{
 	Title:     "AI 助手",

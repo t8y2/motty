@@ -1847,6 +1847,7 @@ type Messages struct {
 	ConnExportedFmt            string
 	ConnExportFailedFmt        string
 	ConnChangedShort           string
+	ConnSessionEnded           string
 }
 
 // English catalog.

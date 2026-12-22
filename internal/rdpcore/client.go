@@ -205,6 +205,12 @@ type Client struct {
 	arcCookie    *sec.AutoReconnectCookie // set when server sends ARC_SC_PRIVATE_PACKET
 	clientRandom [32]byte                 // preserved for HMAC verifier on reconnect
 
+	// serverErrorInfo is the Set Error Info code the server reported in a
+	// running session, zero until one arrives. The server sends it right
+	// before ending the connection, so it names why the connection ends
+	// instead of reporting the close that follows as a transport failure.
+	serverErrorInfo atomic.Uint32
+
 	// Dynamic virtual channels (DRDYNVC)
 	dvc          *dvc.Handler
 	onDynChannel func(name string, ch *dvc.DynChannel)
@@ -546,6 +552,7 @@ func (c *Client) logRedirection(ri *pdu.RedirectInfo) {
 // connect establishes the connection; see Connect for the redirections.
 func (c *Client) connect() error {
 	c.setState(StateConnecting)
+	c.serverErrorInfo.Store(0)
 
 	// Step 1: TCP connection
 	addr := c.targetAddr()
@@ -2998,7 +3005,7 @@ func (c *Client) dispatchPacket(pktType tpkt.PacketType, actionByte byte, data [
 		switch mcs.PDUType(mcsPayload) {
 		case mcs.DomainMCSPDUDisconnectProviderUltimatum:
 			reason, _ := mcs.DecodeDisconnectProviderUltimatum(c.logMcs, mcsPayload)
-			c.handleDisconnect(fmt.Errorf("%w: MCS Disconnect Provider Ultimatum (reason=%d)", ErrDisconnected, reason))
+			c.handleDisconnect(fmt.Errorf("%w: MCS Disconnect Provider Ultimatum (reason=%d)", ErrSessionEnded, reason))
 			return true
 		case mcs.DomainMCSPDUSendDataIndication:
 			channelID, userData, err := mcs.DecodeSendDataIndication(c.logMcs, mcsPayload)
@@ -3042,6 +3049,7 @@ func (c *Client) dispatchPacket(pktType tpkt.PacketType, actionByte byte, data [
 func (c *Client) resetForReconnect() {
 	// Mark disconnected first so new Send* calls return ErrNotConnected.
 	c.setState(StateDisconnected)
+	c.serverErrorInfo.Store(0)
 
 	if c.tlsConn != nil {
 		c.tlsConn.Close()
@@ -3257,6 +3265,13 @@ func (c *Client) handleDisconnect(err error) {
 		return
 	}
 
+	// A Set Error Info PDU names the reason the server is ending the session.
+	// The close that follows reads as a transport error on its own; report the
+	// server's reason instead so a caller knows not to reconnect.
+	if code := c.serverErrorInfo.Load(); code != 0 {
+		err = &ServerErrorInfo{Code: code}
+	}
+
 	// Server-initiated disconnect (logoff, admin kick) — don't reconnect.
 	if c.opts.AutoReconnect && !errors.Is(err, ErrDisconnected) {
 		c.reconnecting = true
@@ -3399,6 +3414,7 @@ func (c *Client) handleSlowPathPDU(data []byte) {
 		if len(payload) >= 4 {
 			code := binary.LittleEndian.Uint32(payload[0:4])
 			if code != 0 {
+				c.serverErrorInfo.Store(code)
 				c.logPdu.LogAttrs(context.Background(), slog.LevelWarn, "server Set Error Info", util.Hex8("code", code), slog.String("name", pdu.ErrorInfoName(code)))
 			}
 		}
