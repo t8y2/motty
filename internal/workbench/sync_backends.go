@@ -11,6 +11,7 @@ import (
 	"motty/internal/i18n"
 	"motty/internal/repofile"
 	"motty/internal/s3"
+	"motty/internal/syncrelay"
 	"motty/internal/vault"
 	"motty/internal/webdav"
 )
@@ -274,15 +275,15 @@ func (view *syncState) newStore(secret string) (cloudsync.Store, error) {
 	case syncS3:
 		config := view.s3.config(secret)
 		config.AllowInsecureHTTP = view.allowInsecureHTTP
-		return s3.New(config, nil)
+		return openSyncStore(syncrelay.Config{S3: &config})
 	case syncGist:
-		return gist.New(gist.Config{Provider: view.gist.provider, Token: secret, GitHubCLI: view.gist.cli, ID: view.gist.id, File: view.gist.file, APIBase: view.gist.api}, nil)
+		return openSyncStore(syncrelay.Config{Gist: &gist.Config{Provider: view.gist.provider, Token: secret, GitHubCLI: view.gist.cli, ID: view.gist.id, File: view.gist.file, APIBase: view.gist.api}})
 	case syncRepofile:
 		settings := view.repofile
-		return repofile.New(repofile.Config{Provider: settings.provider, Server: settings.server, Token: secret,
-			Repository: settings.repository, Path: settings.path, AllowInsecureHTTP: view.allowInsecureHTTP}, nil)
+		return openSyncStore(syncrelay.Config{Repo: &repofile.Config{Provider: settings.provider, Server: settings.server, Token: secret,
+			Repository: settings.repository, Path: settings.path, AllowInsecureHTTP: view.allowInsecureHTTP}})
 	}
-	return webdav.New(webdav.Config{URL: view.url, User: view.user, Password: secret, Path: view.path, AllowInsecureHTTP: view.allowInsecureHTTP}, nil)
+	return openSyncStore(syncrelay.Config{DAV: &webdav.Config{URL: view.url, User: view.user, Password: secret, Path: view.path, AllowInsecureHTTP: view.allowInsecureHTTP}})
 }
 
 func (settings s3Settings) config(secret string) s3.Config {
