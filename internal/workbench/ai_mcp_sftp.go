@@ -361,7 +361,7 @@ func (hub *AIHub) runDesktopSFTP(ctx context.Context, task *desktopSFTPTask, tar
 	}
 	worker := sftpclient.NewWorker(func() (sftpclient.Remote, error) { return remote, nil }, nil)
 	worker.SetParallel(1)
-	worker.SetSymlinkMode(target.symlinkMode)
+	worker.SetSymlinkMode(scopedTransferSymlinkMode(target.symlinkMode))
 	defer func() { worker.Close(); <-worker.Done() }()
 	policy := sftpclient.ExistingFail
 	if args.Existing == "replace" {

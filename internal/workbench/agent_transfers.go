@@ -270,6 +270,27 @@ func remoteTransferOverlap(left, right string) bool {
 	return left == right || strings.HasPrefix(left, strings.TrimSuffix(right, "/")+"/") || strings.HasPrefix(right, strings.TrimSuffix(left, "/")+"/")
 }
 
+// scopedTransferSymlinkMode disables Follow for scoped agent/MCP transfers so
+// nested symbolic links cannot read targets outside the allowed roots.
+// Preserve keeps links intact without opening their targets; Skip omits them.
+func scopedTransferSymlinkMode(mode sftpclient.SymlinkMode) sftpclient.SymlinkMode {
+	if mode == sftpclient.SymlinkFollow {
+		return sftpclient.SymlinkPreserve
+	}
+	return mode
+}
+
+func agentTransferSymlinkMode(statePath string) sftpclient.SymlinkMode {
+	if statePath == "" {
+		return sftpclient.SymlinkPreserve
+	}
+	saved, _, err := loadState(statePath)
+	if err != nil {
+		return sftpclient.SymlinkPreserve
+	}
+	return scopedTransferSymlinkMode(sftpclient.ParseSymlinkMode(saved.SFTPSymlinks))
+}
+
 func (b *agentBackend) runTransfer(ctx context.Context, task *agentTransfer, host Host, args tools.TransferArgs, upload bool) error {
 	task.mu.Lock()
 	task.value.State = "connecting"
@@ -306,11 +327,7 @@ func (b *agentBackend) runTransfer(ctx context.Context, task *agentTransfer, hos
 	}
 	worker := sftpclient.NewWorker(func() (sftpclient.Remote, error) { return remote, nil }, nil)
 	worker.SetParallel(1)
-	if b.options.StatePath != "" {
-		if saved, _, loadErr := loadState(b.options.StatePath); loadErr == nil {
-			worker.SetSymlinkMode(sftpclient.ParseSymlinkMode(saved.SFTPSymlinks))
-		}
-	}
+	worker.SetSymlinkMode(agentTransferSymlinkMode(b.options.StatePath))
 	defer func() { worker.Close(); <-worker.Done() }()
 	policy := sftpclient.ExistingFail
 	switch args.Existing {

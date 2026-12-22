@@ -1,10 +1,12 @@
 package workbench
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
@@ -285,17 +287,101 @@ func TestDownloadBatchCrossWindowPasteAndMove(t *testing.T) {
 }
 
 func TestDownloadBatchIncludesBrokenLinks(t *testing.T) {
-	state, _, w, local, remote, _, dir := openSFTPWorkspaceFixture(t)
-	w.transferBetweenTabs(remote, local, []sftpclient.Entry{
+	entries := []sftpclient.Entry{
 		{Name: "missing-link", Mode: os.ModeSymlink, LinkBroken: true},
 		{Name: "notes.txt"},
-	}, "/home/test", dir)
-	r := state.transfers.downloads.selected
-	if r == nil || r.total != 2 || r.rejected != 1 || r.failures[0].reason != state.messages.Tools.LinkBroken {
-		t.Fatalf("broken link missing from selection: %+v", r)
 	}
-	waitSFTPWorkspace(t, state, func() bool { return r.completed == 1 })
-	if r.failed != 0 || len(remote.view.transfers) != 1 {
-		t.Fatal("broken link should not enter the worker queue")
-	}
+
+	t.Run("preserve default queues and recreates broken link", func(t *testing.T) {
+		state, _, w, local, remote, remoteFS, dir := openSFTPWorkspaceFixture(t)
+		if state.sftpSymlinkMode != sftpclient.SymlinkPreserve {
+			t.Fatalf("default symlink mode = %v, want preserve", state.sftpSymlinkMode)
+		}
+		if err := remoteFS.Symlink("/home/test/does-not-exist", "/home/test/missing-link"); err != nil {
+			t.Fatal(err)
+		}
+		probeDir := t.TempDir()
+		canSymlink := os.Symlink("probe-target", filepath.Join(probeDir, "probe")) == nil
+
+		w.transferBetweenTabs(remote, local, entries, "/home/test", dir)
+		r := state.transfers.downloads.selected
+		if r == nil || r.total != 2 || r.rejected != 0 {
+			t.Fatalf("preserve batch report = %+v, want total=2 rejected=0", r)
+		}
+		waitSFTPWorkspace(t, state, func() bool { return r.completed+r.failed == 2 })
+		if len(remote.view.transfers) != 2 {
+			t.Fatalf("worker transfers = %d, want 2", len(remote.view.transfers))
+		}
+		if _, err := os.Stat(filepath.Join(dir, "notes.txt")); err != nil {
+			t.Fatalf("notes.txt did not transfer: %v", err)
+		}
+		localLink := filepath.Join(dir, "missing-link")
+		if canSymlink {
+			if r.completed != 2 || r.failed != 0 {
+				t.Fatalf("preserve batch settled = completed:%d failed:%d, want 2/0", r.completed, r.failed)
+			}
+			info, err := os.Lstat(localLink)
+			if err != nil || info.Mode()&os.ModeSymlink == 0 {
+				t.Fatalf("missing-link should be recreated as a symlink: info=%v err=%v", info, err)
+			}
+			target, err := os.Readlink(localLink)
+			if err != nil || target != "/home/test/does-not-exist" {
+				t.Fatalf("missing-link target = %q, %v; want /home/test/does-not-exist", target, err)
+			}
+		} else {
+			if r.completed != 1 || r.failed != 1 {
+				t.Fatalf("unprivileged preserve batch settled = completed:%d failed:%d, want 1/1", r.completed, r.failed)
+			}
+			if !strings.Contains(r.failures[0].reason, sftpclient.ErrSymlinkPrivilege.Error()) {
+				t.Fatalf("missing-link failure reason = %q, want %q", r.failures[0].reason, sftpclient.ErrSymlinkPrivilege.Error())
+			}
+		}
+	})
+
+	t.Run("follow rejects broken link before queueing", func(t *testing.T) {
+		state, _, w, local, remote, _, dir := openSFTPWorkspaceFixture(t)
+		state.sftpSymlinkMode = sftpclient.SymlinkFollow
+		state.configureSFTPWorker(remote.view)
+
+		w.transferBetweenTabs(remote, local, entries, "/home/test", dir)
+		r := state.transfers.downloads.selected
+		if r == nil || r.total != 2 || r.rejected != 1 || r.failures[0].reason != state.messages.Tools.LinkBroken {
+			t.Fatalf("broken link missing from selection: %+v", r)
+		}
+		waitSFTPWorkspace(t, state, func() bool { return r.completed == 1 })
+		if r.failed != 0 || len(remote.view.transfers) != 1 {
+			t.Fatal("broken link should not enter the worker queue")
+		}
+		if _, err := os.Stat(filepath.Join(dir, "notes.txt")); err != nil {
+			t.Fatalf("notes.txt did not transfer: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(dir, "missing-link")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("rejected broken link should not exist locally: %v", err)
+		}
+	})
+
+	t.Run("skip queues and omits broken link", func(t *testing.T) {
+		state, _, w, local, remote, remoteFS, dir := openSFTPWorkspaceFixture(t)
+		state.sftpSymlinkMode = sftpclient.SymlinkSkip
+		state.configureSFTPWorker(remote.view)
+		if err := remoteFS.Symlink("/home/test/does-not-exist", "/home/test/missing-link"); err != nil {
+			t.Fatal(err)
+		}
+
+		w.transferBetweenTabs(remote, local, entries, "/home/test", dir)
+		r := state.transfers.downloads.selected
+		if r == nil || r.total != 2 || r.rejected != 0 {
+			t.Fatalf("skip batch report = %+v, want total=2 rejected=0", r)
+		}
+		waitSFTPWorkspace(t, state, func() bool { return r.completed == 2 })
+		if r.failed != 0 || len(remote.view.transfers) != 2 {
+			t.Fatalf("skip batch settled = completed:%d failed:%d queued:%d, want 2/0/2", r.completed, r.failed, len(remote.view.transfers))
+		}
+		if _, err := os.Stat(filepath.Join(dir, "notes.txt")); err != nil {
+			t.Fatalf("notes.txt did not transfer: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(dir, "missing-link")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("skipped broken link should not exist locally: %v", err)
+		}
+	})
 }
