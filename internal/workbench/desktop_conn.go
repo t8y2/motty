@@ -352,11 +352,6 @@ func (conn *desktopConn) ask() (string, error) {
 // askAccount asks for the password of the account an RDP redirection names
 // in place of the user's. The question names that account, so the vault keeps
 // its answer apart from the host's own password (see passwordPart).
-// errRedirectNoPassword ends a running session a redirection moved to an
-// account whose password it did not send: the user is not asked while the
-// session runs, and redialing would be moved there again.
-var errRedirectNoPassword = errors.New("redirected without a password")
-
 func (conn *desktopConn) askAccount(domain, username string) (string, error) {
 	account := username
 	if domain != "" {
@@ -372,7 +367,7 @@ func (conn *desktopConn) askAccount(domain, username string) (string, error) {
 		// running state could only come back before the server has checked
 		// the answer. The redirection ends the session instead.
 		conn.mu.Unlock()
-		return "", fmt.Errorf("%w: the server moved the session to %s, whose password it did not send", errRedirectNoPassword, account)
+		return "", fmt.Errorf("the server moved the session to %s, whose password it did not send", account)
 	}
 	if conn.redirectAttempts == nil {
 		conn.redirectAttempts = map[string]int{}
