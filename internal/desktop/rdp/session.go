@@ -329,7 +329,7 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	client.OnPointer(session.onPointer)
 	client.OnNetworkRTTChanged(session.wake)
 	client.OnClipboardOfferChanged(session.wake)
-	client.OnDisconnect(func(err error) { session.finish(err) })
+	client.OnDisconnect(func(err error) { session.finish(endedReason(err)) })
 	// The clipboard channel is always joined, with the handler disabled when the
 	// host does not share. These callbacks are gated as well: the channel starts
 	// enabled until Connect returns and the handler is set to the host's choice.
@@ -577,6 +577,17 @@ func (session *Session) ResizeMonitors(monitors []desktop.Monitor) error {
 }
 
 // translate turns the library's authentication failure into this package's.
+// endedReason is why a running session ended, as Open would say it of a
+// refusal: a redirection the server sends partway through can end the session
+// on a refused or missing password, which is ErrAuthFailed, so a caller does
+// not redial into the same refusal.
+func endedReason(err error) error {
+	if errors.Is(err, rdpcore.ErrAuthFailed) {
+		return fmt.Errorf("%w: %w", ErrAuthFailed, err)
+	}
+	return err
+}
+
 func translate(err error) error {
 	if refused, ok := errors.AsType[*rdpcore.RedirectedAccountError](err); ok {
 		return fmt.Errorf("%w: %w", ErrAuthFailed, refused)
