@@ -1102,6 +1102,7 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 	case id.Scope() == hitAIRows:
 		if index, _ := id.In(hitAIRows); index < len(panel.rows) {
 			panel.rows[index].expanded = !panel.rows[index].expanded
+			panel.rows[index].touched = true
 		}
 	case id.Scope() == hitAILinks:
 		if index, ok := id.In(hitAILinks); ok {
