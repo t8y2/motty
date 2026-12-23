@@ -181,6 +181,10 @@ type ToolsMessages struct {
 	SnippetCommand            string
 	SnippetCommandPlaceholder string
 	SnippetRun                string
+	SnippetBackground         string
+	SnippetBGRunFmt           string
+	SnippetBGDoneFmt          string
+	SnippetBGFailedFmt        string
 	SnippetLines              string
 	SnippetShortcut           string
 	SnippetShortcutNone       string

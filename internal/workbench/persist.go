@@ -426,14 +426,15 @@ type savedHighlight struct {
 }
 
 type savedSnippet struct {
-	RecordID string `json:"-"` // stored as the configuration record key
-	Name     string `json:"name"`
-	Command  string `json:"command"`
-	Run      bool   `json:"run,omitempty"`
-	Lines    bool   `json:"lines,omitempty"`
-	Group    string `json:"group,omitempty"`
-	Icon     string `json:"icon,omitempty"`
-	Order    int    `json:"order,omitempty"`
+	RecordID   string `json:"-"` // stored as the configuration record key
+	Name       string `json:"name"`
+	Command    string `json:"command"`
+	Run        bool   `json:"run,omitempty"`
+	Background bool   `json:"background,omitempty"`
+	Lines      bool   `json:"lines,omitempty"`
+	Group      string `json:"group,omitempty"`
+	Icon       string `json:"icon,omitempty"`
+	Order      int    `json:"order,omitempty"`
 	// Shortcut, ShortcutModifiers and ShortcutPrimary are the snippet's
 	// shortcut. They travel with the snippet, so the key is named as every
 	// platform names it and the primary modifier is recorded as "the primary
