@@ -503,7 +503,7 @@ func TestADetachedMuxTabDoesNotAttachAgainOnItsOwn(t *testing.T) {
 func TestAnEndedContainerTabDoesNotOfferEnterToReconnect(t *testing.T) {
 	listing := newMuxListing(muxTwoSessions)
 	state, world, source := muxSharedHost(t, listing)
-	if err := state.openContainerTab(source.ID, "web", "docker exec -it web sh"); err != nil {
+	if err := state.openContainerTab(source.ID, sftpContainerTarget{name: "web"}, "docker exec -it web sh"); err != nil {
 		t.Fatal(err)
 	}
 	waitUntil(t, state, "the tab", func() bool { return len(world.shared) == 1 })

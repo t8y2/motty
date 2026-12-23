@@ -288,26 +288,30 @@ func (state *State) switchSessionContainer(session *Session, target *sftpContain
 		host.local = false
 		state.openSFTP(session)
 	} else {
-		if session.filesContainers == nil {
-			session.filesContainers = map[string]*sftpContainerLocation{}
-		}
-		location := session.filesContainers[target.id]
-		if location == nil {
-			location = &sftpContainerLocation{id: target.id, name: target.name, engine: target.engine}
-			session.filesContainers[target.id] = location
-		} else {
-			location.name, location.engine = target.name, target.engine
-		}
-		if location.view == nil {
-			location.view = state.newSessionContainerView(session, location)
-		}
-		session.filesContainer = location
-		session.files = location.view
-		state.resumeSessionContainer(session, location)
+		state.openSessionContainer(session, target)
 	}
 	state.invalidateWindow()
 	state.save()
 	return true
+}
+
+func (state *State) openSessionContainer(session *Session, target *sftpContainerTarget) {
+	if session.filesContainers == nil {
+		session.filesContainers = map[string]*sftpContainerLocation{}
+	}
+	location := session.filesContainers[target.id]
+	if location == nil {
+		location = &sftpContainerLocation{id: target.id, name: target.name, engine: target.engine}
+		session.filesContainers[target.id] = location
+	} else {
+		location.name, location.engine = target.name, target.engine
+	}
+	if location.view == nil {
+		location.view = state.newSessionContainerView(session, location)
+	}
+	session.filesContainer = location
+	session.files = location.view
+	state.resumeSessionContainer(session, location)
 }
 
 func (state *State) togglePanelContainerMenu(session *Session) {

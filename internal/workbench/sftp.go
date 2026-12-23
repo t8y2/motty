@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"motty/internal/remotetools"
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
@@ -469,6 +470,15 @@ func (state *State) openSFTP(session *Session) {
 					state.refreshSFTPDirectory(session.files, session.files.path)
 				}
 			}
+			return
+		}
+	}
+	// Start directly in the shell's container without listing the host.
+	// Consume the target once so an explicit return to host files sticks.
+	if target := session.initialContainer; target != nil {
+		session.initialContainer = nil
+		if target.engine.program != "" && remotetools.ValidContainerFileID(target.id) && !session.sudoCommands && state.sessionContainerSupported(session) {
+			state.openSessionContainer(session, target)
 			return
 		}
 	}

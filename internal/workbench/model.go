@@ -497,8 +497,9 @@ type Session struct {
 	// containerName is the container a container shell tab runs in, shown
 	// under its terminal. containerTools is the tools window it was opened
 	// from, brought back when the shell ends and the tab closes with it.
-	containerName  string
-	containerTools *remoteToolsWindow
+	containerName    string
+	containerTools   *remoteToolsWindow
+	initialContainer *sftpContainerTarget // consumed on first open of the file panel
 	// commandSeesHostFiles marks a containerCommand whose shell runs on the
 	// host itself, as a tmux or screen attach does, so a file uploaded to the
 	// host is one the shell can open. A container's shell sees another file
