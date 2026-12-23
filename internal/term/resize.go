@@ -54,14 +54,19 @@ func (t *Terminal) reflowMain() {
 		}
 		t.promptStale = true
 	}
+	rows := len(s.lines)
+	footerPinned := !prompt && !t.onAlt && t.bot < rows-1 && t.cy <= t.bot
+	visibleRows := rows
 	limit := total
 	if prompt {
 		limit = split
+	} else if footerPinned {
+		visibleRows = t.bot + 1
+		limit = t.histCount + visibleRows
 	}
 	if !t.mainNeedsReflow(limit) && (!t.onAlt && t.cx < t.cols || t.onAlt && t.altMainX < t.cols) && (!s.saved.valid || s.saved.x < t.cols) {
 		return
 	}
-	rows := len(s.lines)
 	anchors := [3]reflowAnchor{{index: t.histCount}, {moved: true}, {moved: true}}
 	top := &anchors[0]
 	var cursor, saved *reflowAnchor
@@ -78,21 +83,24 @@ func (t *Terminal) reflowMain() {
 		}
 	}
 	if s.saved.valid {
-		if s.saved.y < len(s.lines) {
+		if s.saved.y < visibleRows {
 			// A saved cursor may sit in history (negative y after a vertical shrink)
 			// or on screen; clamp its buffer index into the retained main buffer so
 			// it follows its row through the reflow without clamping its old column
 			// before rewrapping.
+			maxSavedIndex := total - 1
+			if footerPinned {
+				maxSavedIndex = limit - 1
+			}
 			saved = &anchors[2]
 			*saved = reflowAnchor{
-				index:  clampInt(t.histCount+s.saved.y, 0, total-1),
+				index:  clampInt(t.histCount+s.saved.y, 0, maxSavedIndex),
 				col:    s.saved.x,
 				cursor: true,
 			}
 		} else {
-			// A saved cursor below the shrunken screen has no retained row to
-			// follow; keep its row past the bottom so growing back restores it
-			// below existing output rather than clamping onto rows-1.
+			// A saved cursor below the shrunken screen or inside pinned footer
+			// rows has no reflowed row to follow; keep its row and clamp only x.
 			s.saved.x = min(s.saved.x, t.cols-1)
 		}
 	}
@@ -145,19 +153,19 @@ func (t *Terminal) reflowMain() {
 	// enterAlt.
 	start := top.index
 	follow := cursor
-	if follow != nil && follow.moved && (followY == rows-1 || follow.index-start >= rows) {
-		start = follow.index - (rows - 1)
+	if follow != nil && follow.moved && (followY == visibleRows-1 || follow.index-start >= visibleRows) {
+		start = follow.index - (visibleRows - 1)
 	}
 	// Every anchor followed its character above; this only keeps a start that
 	// no line can hold from slicing past the buffer.
 	start = clampInt(start, 0, max(len(r.lines)-1, 0))
-	end := min(start+rows, len(r.lines))
+	end := min(start+visibleRows, len(r.lines))
 	if t.images != nil {
 		for _, l := range r.lines[end:] {
 			t.images.dropLine(l.id)
 		}
 	}
-	for i := range s.lines {
+	for i := 0; i < visibleRows; i++ {
 		var l *line
 		if start+i < end {
 			l = r.lines[start+i]
@@ -167,13 +175,16 @@ func (t *Terminal) reflowMain() {
 		t.fitCols(l)
 		s.lines[i] = l
 	}
+	for i := visibleRows; i < rows; i++ {
+		t.fitCols(s.lines[i])
+	}
 	t.refillHistory(r.lines[:start])
 	clear(r.lines)
 
 	if !t.onAlt {
-		t.cy, t.cx = clampInt(cursor.index-start, 0, rows-1), cursor.col
+		t.cy, t.cx = clampInt(cursor.index-start, 0, visibleRows-1), cursor.col
 	} else {
-		t.altMainY, t.altMainX = clampInt(cursor.index-start, 0, rows-1), cursor.col
+		t.altMainY, t.altMainX = clampInt(cursor.index-start, 0, visibleRows-1), cursor.col
 	}
 	if saved != nil {
 		s.saved.y, s.saved.x = max(saved.index-start, -t.histCount), saved.col
