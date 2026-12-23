@@ -494,7 +494,8 @@ func (state *State) sendResolvedSnippet(entry snippet, command string, session *
 	if entry.Run {
 		input = append(input, '\r')
 	}
-	if !state.typed(session, input) {
+	if !state.sendReviewedTerminalInput(session, input, true) {
+		if state.modal == modalCommandSafety { return false }
 		state.showActionWarning(m.SnippetsTitle, m.StatusSnippetNotConnected)
 		return false
 	}

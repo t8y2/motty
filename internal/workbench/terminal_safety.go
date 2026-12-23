@@ -31,6 +31,7 @@ type commandSafetyPending struct {
 	command  string
 	required string
 	detail string
+	rule string
 }
 
 type commandSafetyUI struct {
@@ -63,6 +64,7 @@ func (state *State) openCommandSafety(session *Session, t *terminal, pending com
 	state.clearCommandSafety()
 	pending.sessionID = session.ID
 	pending.detail = finding.Detail
+	pending.rule = finding.Rule
 	state.commandSafety.pending = pending
 	state.commandSafety.armed = true
 	state.commandSafety.background = state.activeSessionID != session.ID
@@ -152,6 +154,20 @@ func (state *State) shellSafetyReview(session *Session, input, draft string, pro
 	return commandsafety.Classify(input, 0)
 }
 
+// safetySubmission unwraps the application's bracketed paste encoding for
+// review only. The pending event always retains its original wire bytes.
+func safetySubmission(raw string) (string, bool) {
+	const open, close = "\x1b[200~", "\x1b[201~"
+	if strings.HasPrefix(raw, open) {
+		body, suffix, ok := strings.Cut(raw[len(open):], close)
+		if ok && strings.Trim(suffix, "\r\n") == "" {
+			body = strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\r", "\n")
+			return body, suffix != "" || strings.Contains(body, "\n")
+		}
+	}
+	return strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n"), strings.ContainsAny(raw, "\r\n")
+}
+
 // prepareShellWrite is the window-thread gate after queued output has been
 // processed, before history, completion or echo prediction. It only invokes a
 // classifier; the shell channel is untouched when the event is held.
@@ -163,7 +179,8 @@ func (state *State) prepareShellWrite(session *Session, t *terminal, input injec
 		return true
 	}
 	if !state.canCheckShellInput(session, t) {
-		return true
+		_, submitted := safetySubmission(string(input.logical))
+		return !input.oneShot || !submitted
 	}
 	if t.takeOutput != nil {
 		t.takeOutput()
@@ -174,17 +191,7 @@ func (state *State) prepareShellWrite(session *Session, t *terminal, input injec
 	if !state.safetyOn(session) {
 		return true
 	}
-	raw := string(input.logical)
-	// Strip only paste envelopes when testing the completion of a pasted draft.
-	// Send and edits are still the exact original bytes.
-	command := raw
-	bracketed := strings.HasPrefix(raw, "\x1b[200~") && strings.HasSuffix(raw, "\x1b[201~")
-	if bracketed {
-		// A paste boundary may itself contain a line break, but a pasted
-		// newline executes nothing until the enclosed-paste end sequence arrives.
-		// Recognize the line execution only after its explicit Enter event.
-		command = raw[len("\x1b[200~") : len(raw)-len("\x1b[201~")]
-	}
+	command, submitted := safetySubmission(string(input.logical))
 	prior := state.shellDraft(t, input)
 	prevOK := prior != ""
 	// A standalone Enter has no command bytes of its own. Its bytes live in
@@ -201,28 +208,6 @@ func (state *State) prepareShellWrite(session *Session, t *terminal, input injec
 			return state.commandSafetyBlock(t, input, prior, review)
 		}
 		return true
-	}
-	// A snippet may explicitly input and submit a one-shot block. Do not treat
-	// embedded newlines of a bracketed paste as an accepted script. One-shot
-	// snippets are invoked only as an explicit program submission, after the
-	// screen contains their complete literal command.
-	submitted := !bracketed && strings.ContainsAny(command, "\r\n")
-	if bracketed {
-		if idx := strings.IndexByte(command, '\r'); idx >= 0 {
-			line := command[:idx]
-			// A line-by-line-paste / snippets transport sends one line at a time;
-			// only a terminal event with one or more complete lines is a batch.
-			if strings.HasPrefix(raw, "\x1b[200~") && len(input.logical) == len(raw) {
-				submitted = strings.Count(command, "\n") > 0 && strings.HasSuffix(command, "\r")
-			}
-			if submitted {
-				command = line
-			}
-		} else if strings.HasSuffix(command, "\n") && strings.Contains(command, "\n") {
-			// The snippet encoder appends Enter. Do not treat other multiline
-			// paste text as a script merely because it includes newline bytes.
-			submitted = input.oneShot
-		}
 	}
 	if !submitted { return true }
 	// For an Enter, complete the candidate from
@@ -277,13 +262,7 @@ func (state *State) canCheckShellInput(session *Session, t *terminal) bool {
 			return false
 		}
 	}
-	if state.modal == modalCommandSafety && state.modalSession == session.ID {
-		return true
-	}
-	if state.modal != modalNone {
-		return false
-	}
-	return state.activeSection == sectionTerminal
+	return true
 }
 
 func (state *State) readySafetyTerminal(session *Session, t *terminal) bool {
@@ -305,7 +284,7 @@ func (state *State) commandSafetySession() *Session {
 		return nil
 	}
 	session, ok := state.sessionByIDPointer(c.pending.sessionID)
-	if !ok || session.term != c.pending.owner || !state.canCheckShellInput(session, session.term) || state.activeSection != sectionTerminal {
+	if !ok || session.term != c.pending.owner || !state.canCheckShellInput(session, session.term) {
 		return nil
 	}
 	return session
@@ -313,10 +292,13 @@ func (state *State) commandSafetySession() *Session {
 
 func (state *State) confirmCommandSafety(id gfx.ID) {
 	session := state.commandSafetySession()
-	if id != hitSafetySend || session == nil || state.commandSafety.pending.required != "" && !state.commandSafety.valid || !state.commandSafetyStillBound(state.commandSafety.pending.owner) {
+	if id != hitSafetySend || session == nil || !state.commandSafetyStillBound(state.commandSafety.pending.owner) {
 		if state.modal == modalCommandSafety {
 			state.cancelCommandSafety()
 		}
+		return
+	}
+	if state.commandSafety.pending.required != "" && strings.TrimSpace(state.commandSafety.phrase) != state.messages.CommandSafety.Confirm {
 		return
 	}
 	pending := state.commandSafety.pending
@@ -366,10 +348,7 @@ func (state *State) declareCommandSafetyDialog() {
 	p := ask.pending
 	m := state.messages.CommandSafety
 	width := min(float32(620), max(float32(340), dialogViewport().Width-28))
-	body := m.DeleteDetail
-	if p.required != "" {
-		body = m.DeviceDetail
-	}
+	body := m.RuleDetail(p.rule)
 	if p.detail != "" { body = p.detail }
 	command := p.command
 	if len(command) > 2400 {
@@ -399,7 +378,7 @@ func (state *State) declareCommandSafetyDialog() {
 			ui.Text(m.Hint).FontSize(metrics.FontSizeS).Color(state.pal.muted).FillWidth()
 			if p.required != "" {
 				ui.Text(fmt.Sprintf(m.PhraseHintFmt, m.Confirm)).FontSize(metrics.FontSizeS).Color(state.pal.text).FillWidth()
-				_ = ui.TextField(&ask.phrase, m.PhraseField, m.Confirm, ui.WithID(hitSafetyPhrase), ui.MaxLength(16)).FillWidth()
+				_ = ui.TextField(&ask.phrase, m.PhraseField, m.Confirm, ui.WithID(hitSafetyPhrase), ui.MaxLength(64)).FillWidth()
 				ask.valid = strings.TrimSpace(ask.phrase) == m.Confirm
 				_ = ui.Button(m.Send).Danger().Hit(hitSafetySend, m.Send).Disabled(!ask.valid).Clicked()
 			}

@@ -167,15 +167,11 @@ func (state *State) submitSend() {
 		}
 		// The current terminal types like the user does, so a broadcasting tab
 		// repeats the command in its panes; the others are named one by one.
-		var accepted bool
-		if sender.target == sendCurrent {
-			accepted = state.typed(session, input)
-		} else {
-			accepted = session.term.send(input)
-		}
+		accepted := state.sendReviewedTerminalInput(session, input, sender.target == sendCurrent)
 		if accepted {
 			sent++
 		}
+		if state.modal == modalCommandSafety { return }
 	}
 	if sent == 0 {
 		state.showActionWarning(m.SnippetsTitle, m.StatusSnippetNotConnected)
