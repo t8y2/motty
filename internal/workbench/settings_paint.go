@@ -897,6 +897,7 @@ func (state *State) paintTerminalDisplayTab(page *settingsPage) {
 			settingsPictureCard, state.pictureCursorStyle, func() { state.applyTerminalCursorStyle(); state.save() })
 		settingsChoiceRow(page, state.messages.Tools.CursorThicknessRow, "", &state.terminalCursorThickness, settingsCursorThicknessChoices[:], state.settingsCursorThicknessLabel,
 			func() { state.save() }, nil)
+		state.paintCursorTrailSettings(page)
 		page.toggleRow(state.messages.Tools.CursorRow, state.messages.Tools.CursorDescription, !state.terminalCursorSteady, hitSettingsCursorToggle)
 		page.toggleRow(state.messages.Tools.CursorProgramRow, state.messages.Tools.CursorProgramDescription, !state.terminalCursorProgram, hitSettingsCursorProgram)
 	})
@@ -905,6 +906,7 @@ func (state *State) paintTerminalDisplayTab(page *settingsPage) {
 			func() { state.applyTerminalPadding(); state.save() }, nil)
 		settingsPictureRow(page, hitSettingsPictureGutter, state.messages.Tools.GutterRow, "", &state.terminalGutter, settingsGutterChoices[:], state.settingsGutterLabel,
 			settingsPictureCard, state.pictureGutter, func() { state.applyTerminalGutter(); state.save() })
+		page.toggleRow(state.messages.Tools.GutterMillis, "", state.terminalGutterMillis, hitSettingsGutterMillis)
 		state.paintScrollbackSetting(page)
 		state.paintScrollbackUnlimitedSetting(page)
 		settingsChoiceRow(page, messages.SettingsTerminalScrollbarSize, "", &state.terminalScrollbarSize, settingsScrollbarSizeChoices[:], state.settingsScrollbarSizeLabel,
@@ -912,6 +914,7 @@ func (state *State) paintTerminalDisplayTab(page *settingsPage) {
 		page.toggleRow(messages.Tools.MenuWordWrap, messages.Tools.WordWrapDescription, !state.terminalWordWrapOff, hitSettingsWordWrap)
 		settingsChoiceRow(page, messages.Tools.TerminalBottomRows, "", &state.terminalBottomRows, settingsTerminalBottomRows[:], strconv.Itoa,
 			func() { state.applyTerminalPadding(); state.save() }, nil)
+		page.toggleRow(messages.SettingsSixelCompatMode, messages.SettingsSixelCompatModeDescription, state.terminalSixelCompatMode, hitSettingsSixelCompatMode)
 	})
 	state.paintBackgroundSettings(page)
 }

@@ -60,11 +60,13 @@ var (
 	// reset before it had sub-pages.
 	terminalDisplayDefaults = settingsDefaults{fields: []string{
 		"terminal_scheme", "terminal_scheme_dark", "terminal_scheme_light",
-		"terminal_font_size", "terminal_font_face", "terminal_font_family",
+		"terminal_font_size", "terminal_font_size_base", "terminal_font_face", "terminal_font_family",
 		"terminal_font_main_weight", "terminal_font_bold_weight", "terminal_font_fallbacks", "terminal_ligatures_off", "terminal_intense",
 		"terminal_line_height", "terminal_line_height_percent",
 		"terminal_cursor", "terminal_cursor_program", "terminal_cursor_steady", "terminal_cursor_thickness",
-		"terminal_padding", "terminal_gutter", "terminal_scrollback", "terminal_scrollback_unlimited", "terminal_scrollbar_size", "terminal_word_wrap_off", "linux_ssh_bottom_rows",
+		"terminal_cursor_trail", "terminal_cursor_trail_dwell_ms", "terminal_cursor_trail_threshold", "terminal_cursor_trail_fast_ms", "terminal_cursor_trail_slow_ms",
+		"terminal_padding", "terminal_gutter", "terminal_gutter_millis", "terminal_scrollback", "terminal_scrollback_unlimited", "terminal_scrollbar_size", "terminal_word_wrap_off", "linux_ssh_bottom_rows",
+		"terminal_sixel_compat_mode",
 	}}
 	terminalInputDefaults = settingsDefaults{fields: []string{
 		"terminalOption", "terminal_ctrl_v_paste_off",
@@ -93,7 +95,7 @@ var (
 		"x11_server", "x11_remote_access", "x11_display", "x11_allowed_hosts",
 	}}
 	filesDefaults = settingsDefaults{fields: []string{
-		"sftp_parallel", "sftp_keep_times", "sftp_follow", "sftp_terminal_follow", "sftp_path_input",
+		"sftp_parallel", "sftp_keep_times", "sftp_compress_folders", "sftp_follow", "sftp_terminal_follow", "sftp_path_input",
 		"sftp_panel_auto_open", "sftp_clear_uploads", "sftp_transfer_auto_open_off", "sftp_pinned_tab", "sftp_directory_tree",
 		"sftp_default_sort", "sftp_local_double_click",
 		"sftp_window_order", "sftp_open_mode", "file_preview_mb", "sftp_columns", "sftp_download_directory",

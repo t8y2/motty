@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -16,10 +17,15 @@ import (
 // running a custom editor stays limited to the platform build that supports it.
 var customEditorChoice = customEditorSupported
 
-func (state *State) chooseCustomEditor() {
+func (state *State) chooseCustomEditor() bool {
+	return chooseCustomEditorContext(state, context.Background())
+}
+
+// chooseCustomEditorContext ignores a selection after the requesting call ends.
+func chooseCustomEditorContext(state *State, ctx context.Context) bool {
 	if !customEditorSupported() {
 		state.status = state.messages.Tools.FilesCustomEditorUnavailable
-		return
+		return false
 	}
 	request := app.OpenFileOptions{Title: state.messages.Tools.FilesCustomEditorPicker}
 	if pattern := customEditorFilterPattern(); pattern != "" {
@@ -27,24 +33,31 @@ func (state *State) chooseCustomEditor() {
 	}
 	paths, err := state.options.OpenFiles(request)
 	if errors.Is(err, app.ErrCanceled) {
-		return
+		return false
 	}
 	if err != nil {
 		state.status = state.messages.Tools.FilesCustomEditorPickerFailed
-		return
+		return false
 	}
 	if len(paths) != 1 {
-		return
+		return false
 	}
 	path := strings.TrimSpace(paths[0])
 	if !validCustomEditorPath(path) {
 		state.status = state.messages.Tools.FilesCustomEditorInvalid
-		return
+		return false
 	}
-	state.customEditorPath = path
-	state.defaultEditor = editorCustom
+	if callEnded(ctx) {
+		return false
+	}
+	previousPath, previousEditor := state.customEditorPath, state.defaultEditor
+	state.customEditorPath, state.defaultEditor = path, editorCustom
+	if !state.saveResult() {
+		state.customEditorPath, state.defaultEditor = previousPath, previousEditor
+		return false
+	}
 	state.status = state.messages.Tools.FilesCustomEditorSaved
-	state.save()
+	return true
 }
 
 func (state *State) clearCustomEditor() {

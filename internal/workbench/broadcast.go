@@ -666,6 +666,18 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 		}
 	case id == hitAutoLog || id == hitAutoLogFolder:
 		state.changeAutoLog(id == hitAutoLog)
+	case id == hitAutoLogSegmentMinus:
+		state.stepAutoLogFileSize(-autoLogFileSizeStep)
+	case id == hitAutoLogSegmentPlus:
+		state.stepAutoLogFileSize(autoLogFileSizeStep)
+	case id == hitAutoLogSegmentValue:
+		state.beginAutoLogFileSizeEdit()
+	case id == hitAutoLogKeepMinus:
+		state.stepAutoLogKeepFiles(-autoLogKeepStep)
+	case id == hitAutoLogKeepPlus:
+		state.stepAutoLogKeepFiles(autoLogKeepStep)
+	case id == hitAutoLogKeepValue:
+		state.beginAutoLogKeepEdit()
 	case id == hitAutoLogReveal:
 		if dir := state.autoLog.Directory; dir != "" {
 			if err := state.options.OpenFolder(dir); err != nil {
@@ -675,6 +687,10 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 	case id == hitSettingsOutputSaveTime:
 		state.outputSaveTime = !state.outputSaveTime
 		state.save()
+	case id == hitSettingsGutterMillis:
+		if state.setTerminalGutterMillis(!state.terminalGutterMillis) {
+			state.save()
+		}
 	case id == hitSettingsCursorToggle:
 		state.terminalCursorSteady = !state.terminalCursorSteady
 		state.save()
@@ -705,6 +721,8 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 		state.save()
 	case id == hitSettingsCommandBlocks:
 		state.setTerminalCommandBlocks(!state.terminalCommandBlocks)
+	case id == hitSettingsSixelCompatMode:
+		state.setTerminalSixelCompatMode(!state.terminalSixelCompatMode)
 	case id == hitSettingsShellIntegration:
 		state.shellIntegrationOff = !state.shellIntegrationOff
 		state.save()

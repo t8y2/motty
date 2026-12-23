@@ -19,16 +19,8 @@ func (state *State) duplicateTerminal(target gfx.ID) gfx.EventResult {
 	return state.duplicateTerminalSession(state.focusedShortcutTerminal(target))
 }
 
-// duplicateTerminalSession opens a tab next to the source without a second SSH login.
-func (state *State) duplicateTerminalSession(session *Session) gfx.EventResult {
-	if !hasTerminalSource(session) {
-		return gfx.EventResult{}
-	}
-	workspace, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
-	if !ok {
-		return gfx.EventResult{}
-	}
-	result := gfx.EventResult{Handled: true, Repaint: true}
+// duplicateTerminalRestriction checks the source without opening another tab.
+func duplicateTerminalRestriction(state *State, session *Session) string {
 	m := state.messages
 	var reason string
 	switch {
@@ -42,8 +34,22 @@ func (state *State) duplicateTerminalSession(session *Session) gfx.EventResult {
 	case !session.isLocal() && !session.host.isSSH():
 		reason = m.ConnDuplicateUnsupported
 	}
+	return reason
+}
+
+// duplicateTerminalSession opens a tab next to the source without a second SSH login.
+func (state *State) duplicateTerminalSession(session *Session) gfx.EventResult {
+	if !hasTerminalSource(session) {
+		return gfx.EventResult{}
+	}
+	workspace, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
+	if !ok {
+		return gfx.EventResult{}
+	}
+	result := gfx.EventResult{Handled: true, Repaint: true}
+	reason := duplicateTerminalRestriction(state, session)
 	if reason != "" {
-		state.showActionError(m.ShortcutDuplicateTerminal, reason)
+		state.showActionError(state.messages.ShortcutDuplicateTerminal, reason)
 		return result
 	}
 	if copySessionToTab(state, workspace, session, true) {

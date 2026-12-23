@@ -57,6 +57,28 @@ func (notices *fileNotices) show(title, detail string, kind components.ToastType
 	}
 }
 
+// update replaces a live notice with the latest progress for the same title.
+// Reusing its queue ID keeps one auto-expiring toast instead of stacking one
+// toast per streamed output line.
+func (notices *fileNotices) update(title, detail string, kind components.ToastType) {
+	if utf8.RuneCountInString(detail) > maxFileNoticeDetailRunes {
+		detail = string([]rune(detail)[:maxFileNoticeDetailRunes]) + "…"
+	}
+	for index := len(notices.items) - 1; index >= 0; index-- {
+		if notices.items[index].title != title {
+			continue
+		}
+		item := &notices.items[index]
+		item.detail, item.kind = detail, kind
+		notices.queue.Remove(item.id)
+		if evicted, ok := notices.queue.Add(item.id, time.Now(), false); ok {
+			notices.removeItem(evicted)
+		}
+		return
+	}
+	notices.show(title, detail, kind)
+}
+
 // showAction queues a notice with an action button. It is how news that needs
 // no immediate answer is announced without a dialog taking the keyboard from
 // what the user is doing; whatever it announces must also have a lasting place,

@@ -14,6 +14,7 @@ import (
 	"motty/internal/ai/reasoning"
 	"motty/internal/ai/risk"
 	"motty/internal/ai/store"
+	"motty/internal/ai/tools"
 )
 
 const (
@@ -491,18 +492,22 @@ func (state *State) declareAIApproval(body *aiBody, maxDetailsHeight float32) {
 	approval := ai.approvals[0]
 	request := &approval.request
 	assessment := &request.Assessment
-	foreground, fill := state.aiRiskColors(assessment.Level)
+	foreground, fill := pal.accent, pal.accentSoft
 	title := m.ApprovalTitle
-	if approval.escalation {
-		foreground, fill = pal.accent, pal.accentSoft
+	switch {
+	case approval.escalation:
 		title = m.EscalationTitle
+	case request.Tool == tools.NameSettingsSet:
+		title = m.ToolSettingsSet
+	default:
+		foreground, fill = state.aiRiskColors(assessment.Level)
 	}
 
 	ui.Column().FillWidth().Shrink(1).PadSides(0, aiApprovalCardPad, aiApprovalCardPad, aiApprovalCardPad).Background(pal.surface).Border(1, withAlpha(foreground, 0.7)).Radius(radius.popup).Children(func() {
 		ui.Row().Height(aiApprovalHeader).Items(ui.Start).Children(func() {
 			ui.Text(title).FontSize(metrics.FontSizeM).Bold().Color(pal.text).LineHeight(20).Grow(1).MarginSides(8, 0, 0, 0)
 			state.declareAIApprovalTools(approval)
-			if !approval.escalation {
+			if !approval.escalation && request.Tool != tools.NameSettingsSet {
 				ui.Row().Height(16).PadX(6).Center().Shrink(0).MarginSides(10, 0, 0, 0).Background(fill).Radius(radius.control).Children(func() {
 					ui.Text(state.aiRiskText(assessment.Level)).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(14)
 				})

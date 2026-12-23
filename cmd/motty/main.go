@@ -128,6 +128,7 @@ func main() {
 	// connection normally does this itself, but a quit can outrun one.
 	defer workbench.ShutdownSecurityKeyAgents()
 	var hotkeys *globalToggle
+	var unregisterIconFont func()
 	err := app.RunApplication(func(application *app.Application) error {
 		// The Dock tile appears with the first window; choose the icon before
 		// that so a saved color is shown from the start instead of the green
@@ -146,7 +147,7 @@ func main() {
 			log.Printf("motty: icon font: %v", fontErr)
 		} else {
 			terminalSymbolFontFamily = family
-			defer unregister()
+			unregisterIconFont = unregister
 		}
 		application.OnQuitRequest(windows.quitWithDocuments)
 		status := newTray(application)
@@ -243,6 +244,9 @@ func main() {
 		}
 		return nil
 	})
+	if unregisterIconFont != nil {
+		unregisterIconFont()
+	}
 	if hotkeys != nil {
 		hotkeys.Close()
 	}

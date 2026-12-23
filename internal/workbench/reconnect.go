@@ -63,7 +63,12 @@ func reconnectTerminalError(err error) bool {
 		// A server that ended the session on purpose handed it to someone
 		// else (or ended it): redialing would take it back or fight the
 		// server's decision.
-		errors.Is(err, rdp.ErrSessionEnded)
+		errors.Is(err, rdp.ErrSessionEnded) ||
+		// A redirection partway through a session ended it on the refused
+		// password the user gave the account it named: redialing repeats the
+		// refusal, each one counting toward locking the account out. A move to
+		// an account with no password sent is redialed: the redial asks for it.
+		errors.Is(err, rdp.ErrAuthFailed)
 }
 
 // Count brief connections as part of the same retry sequence. Otherwise a

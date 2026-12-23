@@ -1446,8 +1446,43 @@ func (state *State) fileOpenPathReason(origin *sftpWindow, title, format, locati
 	state.options.Invalidate()
 }
 
+// localDocumentTarget resolves a local path to the file its document reads and
+// saves. A symbolic link follows to its target, as a system editor does, so the
+// link stays in place while the target is edited. A file that is gone since it
+// was opened is left at its path for document.Save to report as changed.
+func localDocumentTarget(location string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(location)
+	if err == nil {
+		return resolved, nil
+	}
+	info, lstatErr := os.Lstat(location)
+	if lstatErr != nil {
+		if errors.Is(lstatErr, os.ErrNotExist) {
+			return location, nil
+		}
+		return "", lstatErr
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		return "", err
+	}
+	// The link's target is missing (or its chain loops): follow the last link
+	// text so Save reports the missing target as a change.
+	target, linkErr := os.Readlink(location)
+	if linkErr != nil {
+		return "", linkErr
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(location), target)
+	}
+	return filepath.Clean(target), nil
+}
+
 func readLocalDocument(location string, limit int) ([]byte, error) {
-	info, err := os.Lstat(location)
+	target, err := localDocumentTarget(location)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(target)
 	if err != nil {
 		return nil, err
 	}
@@ -1457,7 +1492,7 @@ func readLocalDocument(location string, limit int) ([]byte, error) {
 	if info.Size() > int64(limit) {
 		return nil, sftpclient.ErrPreviewFileTooLarge
 	}
-	data, _, err := document.Read(location)
+	data, _, err := document.Read(target)
 	if errors.Is(err, document.ErrNotRegular) {
 		return nil, filecontent.ErrBinary
 	}
@@ -1465,7 +1500,11 @@ func readLocalDocument(location string, limit int) ([]byte, error) {
 }
 
 func saveLocalDocument(location string, data []byte, revision sftpclient.Revision) error {
-	_, err := document.Save(location, data, document.Revision(revision.Hash))
+	target, err := localDocumentTarget(location)
+	if err != nil {
+		return err
+	}
+	_, err = document.Save(target, data, document.Revision(revision.Hash))
 	switch {
 	case errors.Is(err, document.ErrChanged):
 		return sftpclient.ErrRemoteChanged

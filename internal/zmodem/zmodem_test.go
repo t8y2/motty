@@ -75,7 +75,9 @@ func TestEveryByteSurvivesASubpacket(t *testing.T) {
 			encoded := appendSubpacket(nil, data, end, wide, false)
 			var got event
 			for _, b := range encoded {
-				got = p.step(b)
+				if e := p.step(b); e != evNone {
+					got = e
+				}
 			}
 			if got != evData || !bytes.Equal(p.data, data) || p.end != end {
 				t.Fatalf("wide=%v end=%c: event %d, %d bytes", wide, end, got, len(p.data))
@@ -485,6 +487,63 @@ func TestAReceiverAsksAgainWhereADamagedBlockWas(t *testing.T) {
 	}
 }
 
+// A ZCRCW subpacket ends with an XON, as the protocol says and lrzsz sends,
+// so a flow-control stop on the receiver's side cannot hold back its answer.
+func TestZCRCWSubpacketIsFollowedByXON(t *testing.T) {
+	for _, wide := range []bool{false, true} {
+		encoded := appendSubpacket(nil, []byte("payload"), zcrcw, wide, false)
+		if encoded[len(encoded)-1] != xon {
+			t.Fatalf("wide=%v: ZCRCW ends in %#x, want XON", wide, encoded[len(encoded)-1])
+		}
+		var p parser
+		p.wantData(wide)
+		var got event
+		index := 0
+		for ; index < len(encoded); index++ {
+			if e := p.step(encoded[index]); e == evData {
+				got = e
+				index++
+				break
+			}
+		}
+		if got != evData || p.end != zcrcw || string(p.data) != "payload" {
+			t.Fatalf("wide=%v: event=%v end=%q data=%q", wide, got, p.end, p.data)
+		}
+		for ; index < len(encoded); index++ {
+			if e := p.step(encoded[index]); e != evNone {
+				t.Fatalf("wide=%v: trailing XON gave event %v", wide, e)
+			}
+		}
+	}
+}
+
+// The answer to a ZCRCW subpacket is followed by an XON too, as lrzsz's rz
+// does, so the sender is not left waited on.
+func TestReceiverAcknowledgesZCRCWWithXON(t *testing.T) {
+	receiver := NewReceiver(&memTarget{})
+	receiver.Feed(appendHexHeader(nil, zRQINIT, [4]byte{}))
+	receiver.TakeOutput(nil)
+	receiver.Feed(appendBinaryHeader(nil, zFILE, [4]byte{0, 0, 0, 1}, true, false))
+	receiver.Feed(appendSubpacket(nil, []byte("a.bin\x005\x00"), zcrcw, true, false))
+	receiver.TakeOutput(nil)
+	receiver.Feed(appendBinaryHeader(nil, zDATA, positionBytes(0), true, false))
+	receiver.Feed(appendSubpacket(nil, []byte("hello"), zcrcw, true, false))
+	out := receiver.TakeOutput(nil)
+	if len(out) == 0 || out[len(out)-1] != xon {
+		t.Fatalf("answer %x does not end with XON", out)
+	}
+	var p parser
+	sawAck := false
+	for _, b := range out {
+		if p.step(b) == evHeader && p.hdr.kind == zACK && p.hdr.position == 5 {
+			sawAck = true
+		}
+	}
+	if !sawAck || receiver.Err() != nil {
+		t.Fatalf("ack=%v err=%v out=%x", sawAck, receiver.Err(), out)
+	}
+}
+
 func FuzzReceiver(f *testing.F) {
 	f.Add(appendHexHeader(nil, zRQINIT, [4]byte{}))
 	f.Add(append(appendBinaryHeader(nil, zFILE, [4]byte{0, 0, 0, 1}, true, false), appendSubpacket(nil, []byte("a\x0012 0 644"), zcrcw, true, false)...))
@@ -729,6 +788,10 @@ func TestControlCharactersAreEscapedWhenTheReceiverAsksForIt(t *testing.T) {
 			index++
 			continue
 		}
+		// The XON that closes a ZCRCW subpacket is protocol, not file data.
+		if out[index] == xon && (index+1 == len(out) || out[index+1] == zpad) {
+			continue
+		}
 		if out[index]&0x60 == 0 || out[index] == 0x7f || out[index] == 0xff {
 			t.Fatalf("control byte %#x was sent bare at offset %d", out[index], index)
 		}
@@ -901,7 +964,9 @@ func TestATimeoutResyncKeepsTheFirstDataByteAfterAHeaderWithoutData(t *testing.T
 	p.resyncData(false)
 	payload := []byte("\r\nhello")
 	for _, b := range appendSubpacket(nil, payload, zcrcw, false, false) {
-		got = p.step(b)
+		if e := p.step(b); e != evNone {
+			got = e
+		}
 	}
 	if got != evData || !bytes.Equal(p.data, payload) {
 		t.Fatalf("got event %v data %q, want %q", got, p.data, payload)

@@ -113,6 +113,8 @@ type globalToggle struct {
 	stop        func()
 	bound       app.GlobalShortcut
 	hasBound    bool
+	result      *app.GlobalShortcutResult
+	pending     func(app.GlobalShortcutResult)
 	windows     []*toggleEntry
 	lastActive  *toggleEntry
 	hiddenGroup []*toggleEntry
@@ -427,15 +429,18 @@ func (g *globalToggle) Set(shortcut app.GlobalShortcut, enabled bool) error {
 	if !enabled {
 		g.mu.Lock()
 		stop := g.stop
+		pending := g.pending
 		hadBound := g.hasBound
 		g.stop = nil
 		g.bound = app.GlobalShortcut{}
 		g.hasBound = false
+		g.result, g.pending = nil, nil
 		onUnbind := g.onUnbind
 		g.mu.Unlock()
 		if stop != nil {
 			stop()
 		}
+		g.cancelPending(pending)
 		if hadBound && onUnbind != nil {
 			onUnbind()
 		}
@@ -448,7 +453,16 @@ func (g *globalToggle) Set(shortcut app.GlobalShortcut, enabled bool) error {
 func (g *globalToggle) bind(shortcut app.GlobalShortcut, completed func(app.GlobalShortcutResult)) error {
 	g.mu.Lock()
 	if g.hasBound && g.bound == shortcut {
+		var previous func(app.GlobalShortcutResult)
+		if completed != nil {
+			previous, g.pending = g.pending, completed
+		}
+		result, generation := g.result, g.generation
 		g.mu.Unlock()
+		g.cancelPending(previous)
+		if completed != nil && result != nil {
+			g.deliver(func() { g.finishBind(generation, *result) })
+		}
 		return nil
 	}
 	register := g.register
@@ -458,23 +472,18 @@ func (g *globalToggle) bind(shortcut app.GlobalShortcut, completed func(app.Glob
 	if register == nil {
 		return app.ErrUnsupported
 	}
-	var result func(app.GlobalShortcutResult)
-	if completed != nil {
-		result = func(r app.GlobalShortcutResult) {
-			g.post(func() {
-				// A late reply can belong to an earlier request for the same key.
-				g.mu.Lock()
-				current := g.hasBound && g.generation == generation
-				g.mu.Unlock()
-				if !current {
-					return
-				}
-				if r.Status != app.GlobalShortcutBound {
-					g.Close()
-				}
-				completed(r)
-			})
+	// Some backends complete synchronously, before register returns.
+	var ready bool
+	var early *app.GlobalShortcutResult
+	result := func(r app.GlobalShortcutResult) {
+		g.mu.Lock()
+		if !ready {
+			early = &r
+			g.mu.Unlock()
+			return
 		}
+		g.mu.Unlock()
+		g.deliver(func() { g.finishBind(generation, r) })
 	}
 	stop, err := register(shortcut, g.handlePress, result)
 	if err != nil {
@@ -483,16 +492,66 @@ func (g *globalToggle) bind(shortcut app.GlobalShortcut, completed func(app.Glob
 
 	g.mu.Lock()
 	previous := g.stop
+	pending := g.pending
+	ready = true
+	earlyResult := early
 	g.generation = generation
 	g.stop = stop
 	g.bound = shortcut
 	g.hasBound = true
+	g.result, g.pending = nil, completed
 	g.mu.Unlock()
 
 	if previous != nil {
 		previous()
 	}
+	g.cancelPending(pending)
+	if earlyResult != nil {
+		g.deliver(func() { g.finishBind(generation, *earlyResult) })
+	}
 	return nil
+}
+
+// deliver runs a shortcut result on the application thread.
+func (g *globalToggle) deliver(fn func()) {
+	if g.post != nil {
+		g.post(fn)
+	} else {
+		fn()
+	}
+}
+
+// cancelPending releases a waiter whose request has been replaced or closed.
+func (g *globalToggle) cancelPending(pending func(app.GlobalShortcutResult)) {
+	if pending != nil {
+		g.deliver(func() {
+			pending(app.GlobalShortcutResult{Status: app.GlobalShortcutCanceled, Err: workbench.ErrGlobalShortcutSuperseded})
+		})
+	}
+}
+
+// finishBind ignores replies from registrations that have already been replaced.
+func (g *globalToggle) finishBind(generation uint64, result app.GlobalShortcutResult) {
+	g.mu.Lock()
+	if !g.hasBound || g.generation != generation {
+		g.mu.Unlock()
+		return
+	}
+	pending := g.pending
+	g.pending = nil
+	g.result = &result
+	var stop func()
+	if result.Status != app.GlobalShortcutBound {
+		stop, g.stop = g.stop, nil
+		g.bound, g.hasBound, g.result = app.GlobalShortcut{}, false, nil
+	}
+	g.mu.Unlock()
+	if stop != nil {
+		stop()
+	}
+	if pending != nil {
+		pending(result)
+	}
 }
 
 // Close releases any active OS hotkey registration. It is safe to call more
@@ -503,13 +562,16 @@ func (g *globalToggle) Close() {
 	}
 	g.mu.Lock()
 	stop := g.stop
+	pending := g.pending
 	g.stop = nil
 	g.bound = app.GlobalShortcut{}
 	g.hasBound = false
+	g.result, g.pending = nil, nil
 	g.mu.Unlock()
 	if stop != nil {
 		stop()
 	}
+	g.cancelPending(pending)
 }
 
 func (g *globalToggle) handlePress() {

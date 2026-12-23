@@ -399,9 +399,6 @@ func (state *State) declareDocumentTab() {
 	}
 	state.documentTabRect = bounds
 	d.ui.size = gfx.Size{Width: bounds.Width, Height: bounds.Height}
-	if canvas := ui.Canvas(); canvas != nil {
-		d.ui.scale = canvas.PixelScale()
-	}
 	if d.ui.highlighter == nil {
 		d.ui.highlighter = d.highlight
 	}
@@ -430,7 +427,6 @@ func (state *State) paintDocumentTab(canvas *gfx.Canvas, bounds gfx.Rect) {
 	}
 	state.documentTabRect = bounds
 	d.ui.size = gfx.Size{Width: bounds.Width, Height: bounds.Height}
-	d.ui.scale = canvas.PixelScale()
 	canvas.Clip(bounds)
 	defer canvas.Unclip()
 	if d.note != nil {

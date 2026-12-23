@@ -159,7 +159,7 @@ func resolve(kind, path string) (command, error) {
 				return c, nil
 			}
 		}
-		packages := map[string]string{store.KindCodexCLI: filepath.Join("@openai", "codex", "bin", "codex.js"), store.KindClaudeCLI: filepath.Join("@anthropic-ai", "claude-code", "cli.js"), store.KindQoderCLI: filepath.Join("@qoder-ai", "qodercli", "bundle", "qodercli.js")}
+		packages := map[string]string{store.KindCodexCLI: filepath.Join("@openai", "codex", "bin", "codex.js"), store.KindClaudeCLI: filepath.Join("@anthropic-ai", "claude-code", "cli.js"), store.KindQoderCLI: filepath.Join("@qoder-ai", "qodercli", "bundle", "qodercli.js"), store.KindCodeBuddyCLI: filepath.Join("@tencent-ai", "codebuddy-code", "bin", "codebuddy")}
 		entry := filepath.Join(dir, "node_modules", packages[kind])
 		if packages[kind] == "" {
 			return command{}, errors.New("cli: unsupported_launcher")
@@ -257,7 +257,7 @@ func (p *provider) RunSession(parent context.Context, req llm.Request, call func
 	defer os.RemoveAll(dir)
 	var extra []string
 	switch p.kind {
-	case store.KindCodexCLI, store.KindOpenCodeCLI, store.KindClaudeCLI:
+	case store.KindCodexCLI, store.KindOpenCodeCLI, store.KindClaudeCLI, store.KindCodeBuddyCLI:
 		extra, err = foreignMCP(ctx, p.kind, c, dir)
 	case store.KindQoderCLI:
 		extra, err = foreignQoderPlugins(ctx, c, dir)
@@ -312,9 +312,10 @@ func (p *provider) RunSession(parent context.Context, req llm.Request, call func
 	if len(c.input) > 3<<20 {
 		return errors.New("cli: input_limit")
 	}
-	if images := conversationImages(req.Messages); len(images) > 0 && p.kind == store.KindClaudeCLI {
-		// Claude Code takes pictures only as content blocks of a stream-json
-		// message; the prompt text becomes the last block of that one message.
+	if images := conversationImages(req.Messages); len(images) > 0 && (p.kind == store.KindClaudeCLI || p.kind == store.KindCodeBuddyCLI) {
+		// Claude Code and its CodeBuddy fork take pictures only as content
+		// blocks of a stream-json message; the prompt text becomes the last
+		// block of that one message.
 		if c.input, err = claudeImageInput(c.input, images); err != nil {
 			return err
 		}

@@ -2,6 +2,7 @@ package term
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -54,6 +55,17 @@ func TestLinksAtMatchesLinksForEveryPosition(t *testing.T) {
 			for line := 0; line < 30; line++ {
 				terminal.Write([]byte(fmt.Sprintf("line %02d https://scroll.test/%02d done\r\n", line, line)))
 			}
+			return terminal
+		},
+		"paths": func() *Terminal {
+			terminal := New(12, 3, 20)
+			terminal.SetPathLink(func(raw string) (string, bool) {
+				if strings.HasPrefix(raw, "/tmp/") {
+					return raw, true
+				}
+				return "", false
+			})
+			terminal.Write([]byte("see /tmp/one/two and /usr/bin done\r\n/tmp/three\r\n"))
 			return terminal
 		},
 	}

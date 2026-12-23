@@ -1,6 +1,7 @@
 package configformat
 
 import (
+	"bytes"
 	"errors"
 	"strings"
 
@@ -17,10 +18,23 @@ func formatTOML(src string, indentWidth int) (string, error) {
 	}
 	formatted := formatValidTOML(normalized, indentWidth)
 	// 二次安全校验：确保格式化绝不会破坏原本合法的 TOML 语义。
-	if err := validateTOMLSyntax(formatted); err != nil {
+	if !sameTOMLValues(normalized, formatted) {
 		return normalized, nil
 	}
 	return formatted, nil
+}
+
+// sameTOMLValues reports whether both sources are valid TOML that decode to the
+// same document. It compares them re-encoded, because reflect.DeepEqual never
+// finds nan equal to nan.
+func sameTOMLValues(a, b string) bool {
+	var va, vb any
+	if toml.Unmarshal([]byte(a), &va) != nil || toml.Unmarshal([]byte(b), &vb) != nil {
+		return false
+	}
+	ea, errA := toml.Marshal(va)
+	eb, errB := toml.Marshal(vb)
+	return errA == nil && errB == nil && bytes.Equal(ea, eb)
 }
 
 // validateTOMLSyntax 使用标准 TOML 解析器（go-toml/v2）校验语法、字面量及重复键等语义错误。
@@ -94,6 +108,11 @@ func formatValidTOML(src string, indentWidth int) string {
 			}
 			continue
 		}
+		// Blanks at the end of a line that opens a multi-line string are part of
+		// the string, so only the indentation is trimmed.
+		if _, opensMLBasic, opensMLLit := scanTOMLDelimDelta(trimmed); opensMLBasic || opensMLLit {
+			trimmed = strings.TrimLeft(raw, " \t")
+		}
 
 		if arrayDepth > 0 {
 			// 多行数组内部：若本行以闭合 ']' 开头，则提前减少缩进层级。
@@ -130,7 +149,7 @@ func formatValidTOML(src string, indentWidth int) string {
 		eqPos := findUnquotedByte(trimmed, '=')
 		if eqPos > 0 {
 			key := formatTOMLDottedKey(strings.TrimSpace(trimmed[:eqPos]))
-			val := formatTOMLInlineSpacing(strings.TrimSpace(trimmed[eqPos+1:]))
+			val := formatTOMLInlineSpacing(strings.TrimLeft(trimmed[eqPos+1:], " \t"))
 			out = append(out, key+" = "+val)
 			prevBlank = false
 			delta, opensMLBasic, opensMLLit := scanTOMLDelimDelta(val)

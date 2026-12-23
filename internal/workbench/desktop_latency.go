@@ -90,7 +90,11 @@ func (state *State) declareDesktopFullscreenControls(view *desktopView, session 
 	}
 	const pad = float32(4)
 	barHeight := barToolSize + 8
-	width := 2*pad + 4*barToolSize + 4*barToolGap + labelWidth
+	icons := 4
+	if view.readOnly {
+		icons = 3
+	}
+	width := 2*pad + float32(icons)*barToolSize + float32(icons)*barToolGap + labelWidth
 	if latencyWidth > 0 {
 		width += barToolGap + latencyWidth
 	}
@@ -168,13 +172,17 @@ func (state *State) declareDesktopFullscreenControls(view *desktopView, session 
 		ui.Button(label).XSmall().Ghost().Hit(ids[1], label)
 	})
 	at += labelWidth + barToolGap
-	captureHint, style := fmt.Sprintf(m.TipCapture, desktopEscapeChord), iconButtonActive
-	if view.released {
-		captureHint, style = fmt.Sprintf(m.TipRelease, desktopEscapeChord), iconButtonQuiet
+	if view.readOnly {
+		ids[2] = gfx.ID{}
+	} else {
+		captureHint, style := fmt.Sprintf(m.TipCapture, desktopEscapeChord), iconButtonActive
+		if view.released {
+			captureHint, style = fmt.Sprintf(m.TipRelease, desktopEscapeChord), iconButtonQuiet
+		}
+		state.declareIconButton(ids[2], iconKeyboard, captureHint, view.ended, style).
+			Absolute().Left(at).Top(bar.Y+pad).Size(barToolSize, barToolSize).Opacity(fade)
+		at += barToolSize + barToolGap
 	}
-	state.declareIconButton(ids[2], iconKeyboard, captureHint, view.ended, style).
-		Absolute().Left(at).Top(bar.Y+pad).Size(barToolSize, barToolSize).Opacity(fade)
-	at += barToolSize + barToolGap
 	if latency != "" {
 		s.fullscreenLatency = gfx.Rect{X: at, Y: bar.Y + pad, Width: latencyWidth, Height: barToolSize}
 		at += latencyWidth + barToolGap
@@ -222,6 +230,9 @@ func desktopBarFocused(canvas *gfx.Canvas, ids [5]gfx.ID) bool {
 		return false
 	}
 	focus := canvas.FocusVisible()
+	if focus.IsZero() {
+		return false
+	}
 	return slices.Contains(ids[:], focus)
 }
 

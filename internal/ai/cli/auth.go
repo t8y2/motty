@@ -75,10 +75,11 @@ func LoginCommand(kind, path string, device bool) (AuthCommand, error) {
 		}
 		args = append(args, "--device-auth")
 	}
-	if kind == store.KindPiCLI {
-		// Pi's `auth login` requires a provider on the command line, and its own
-		// interface is where a provider is chosen. Starting Pi opens that UI, so
-		// the embedded terminal can run /login.
+	if kind == store.KindPiCLI || kind == store.KindCodeBuddyCLI {
+		// Pi's `auth login` requires a provider on the command line, and
+		// CodeBuddy has no login subcommand: both sign in from their own
+		// interface. Starting the CLI opens that UI, so the embedded terminal
+		// can run /login.
 		args = nil
 	}
 	return AuthCommand{Program: c.program, Args: append(c.args, args...)}, nil
@@ -141,6 +142,10 @@ func CheckAuth(parent context.Context, kind, path string) (AuthState, error) {
 		c.args = append(c.args, "--standalone", "auth", "list", "--format", "json")
 		c.env = append(c.env, "OPENCODE_CONFIG_CONTENT={}", "OPENCODE_DISABLE_PROJECT_CONFIG=1",
 			"OPENCODE_DISABLE_CLAUDE_CODE=1", "OPENCODE_DISABLE_AUTOUPDATE=1")
+	case store.KindCodeBuddyCLI:
+		// CodeBuddy reports its account only inside a session and has no status
+		// subcommand; its interactive /login is the source of truth.
+		return AuthUnknown, nil
 	case store.KindPiCLI:
 		// Pi checks credentials for a named provider, and this provider entry
 		// selects only "default", so there is no account state to report.

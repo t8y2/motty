@@ -99,6 +99,18 @@ type Options struct {
 	Password string // Login password
 	Domain   string // Windows domain (optional)
 
+	// AskRedirectPassword is called when the server redirects the connection
+	// to an account other than Username and Domain and sends no password for
+	// it (Motty addition): the user's own password is never offered to another
+	// account, and asking beats a logon bound to fail with an empty one. It is
+	// called before the password's first use (under TLS and NLA after the
+	// target's certificate was checked; Standard RDP Security has none to
+	// check), at most once per account for the life of the
+	// Client: reconnections reuse the answer. An error ends the attempt, and
+	// later ones to that account, as a refused logon. Nil sends no password,
+	// as upstream did.
+	AskRedirectPassword func(domain, username string) (string, error)
+
 	// AlternateShell is the program the server starts instead of its default
 	// desktop shell. Bastion hosts that carry one-time single sign-on
 	// credentials in this field (ActiveX StartProgram, FreeRDP /shell) need it.

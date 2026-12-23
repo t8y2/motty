@@ -142,6 +142,8 @@ const (
 
 // Gate decides and runs tool calls.
 type Gate struct {
+	// Settings binds local settings to the caller's window and approval UI.
+	Settings func(context.Context, string, []byte) Result
 	// NotesEnabled makes the note tools reachable through a backend that
 	// implements NotesBackend: the in-app agent and the external servers that
 	// offer the library.
@@ -280,6 +282,12 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 	}
 	if g.Mode == ModeObserve && spec.Kind != tools.Read {
 		return Result{Text: "this connection is read-only: " + name + " is not allowed", IsError: true, Denied: true}
+	}
+	if name == tools.NameSettingsSearch || name == tools.NameSettingsSet {
+		if g.Settings == nil {
+			return Result{Text: "settings unavailable", IsError: true, Denied: true}
+		}
+		return g.Settings(ctx, name, raw)
 	}
 	if name == tools.NameNoteQuery || name == tools.NameNoteEdit {
 		return g.runNotesTool(ctx, name, raw)

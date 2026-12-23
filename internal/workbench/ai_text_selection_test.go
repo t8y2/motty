@@ -24,7 +24,7 @@ func selectAnswerRange(panel *aiPanel, row, start, end int) {
 
 func selectAnswerText(t *testing.T, state *State, start, end int) *aiPanel {
 	t.Helper()
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	state.ai.items = []aiItem{{kind: aiAssistant, text: "alpha beta gamma"}}
 	paintAt(state, panelWide)
 	panel := &state.ai.panel
@@ -47,7 +47,7 @@ func hitIndex(hits []gfx.Hit, id gfx.ID) int {
 
 func TestAnswerBodyIsAFocusableTextRegionBeforeLinksAndButtons(t *testing.T) {
 	state, _ := panelState(t, nil)
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	state.ai.items = []aiItem{{kind: aiAssistant, text: "See [a link](https://example.com) and\n\n```\nls -la\n```\n"}}
 	canvas, _ := paintAt(state, panelWide)
 	textID, linkID, copyID := hitAIAnswerText.At(0), hitAILinks.At(0), hitAICopies.At(0)
@@ -139,7 +139,7 @@ func TestNamedCopyBindingCopiesTheAnswerSelection(t *testing.T) {
 
 func TestUserMessageDragSelectsAndCopiesWithoutVisualWraps(t *testing.T) {
 	state, _ := panelState(t, nil)
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	text := strings.Repeat("copy this user question ", 12)
 	state.ai.items = []aiItem{{kind: aiUser, text: text}}
 	canvas, _ := paintAt(state, panelWide)
@@ -161,7 +161,7 @@ func TestUserMessageDragSelectsAndCopiesWithoutVisualWraps(t *testing.T) {
 
 func TestToolCommandAndOutputDragSelectAndCopy(t *testing.T) {
 	state, _ := panelState(t, nil)
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	command := "cd /dev && pwd"
 	output := "/dev\n[exit status 0]"
 	state.ai.items = []aiItem{{
@@ -201,7 +201,7 @@ func TestToolCommandAndOutputDragSelectAndCopy(t *testing.T) {
 
 func TestToolOutputSelectionCopiesOnlyVisibleLines(t *testing.T) {
 	state, _ := panelState(t, nil)
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	state.ai.items = []aiItem{{
 		kind: aiTool, call: llm.ToolCall{ID: "1", Name: "terminal_read"}, status: aiToolDone,
 		result: strings.Repeat("visible\n", aiMaxOutput) + "hidden",
@@ -313,7 +313,7 @@ func TestAnswerLinkOpensAndClearsTheSelection(t *testing.T) {
 	state, _ := panelState(t, nil)
 	var opened []string
 	state.options.OpenURL = func(url string) error { opened = append(opened, url); return nil }
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	state.ai.items = []aiItem{{kind: aiAssistant, text: "See [the first](https://one.example/a) and more text."}}
 	paintAt(state, panelWide)
 	panel := &state.ai.panel
@@ -336,7 +336,7 @@ func TestCodeCopyButtonCopiesItsBlockAndClearsTheSelection(t *testing.T) {
 	state, _ := panelState(t, nil)
 	var copied string
 	state.options.SetClipboardText = func(value string) error { copied = value; return nil }
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	state.ai.items = []aiItem{{kind: aiAssistant, text: "Run:\n```\nls -la\n```"}}
 	paintAt(state, panelWide)
 	panel := &state.ai.panel
@@ -357,7 +357,7 @@ func TestAnswerTextDragAcrossALinkStillSelects(t *testing.T) {
 	state, _ := panelState(t, nil)
 	var opened []string
 	state.options.OpenURL = func(url string) error { opened = append(opened, url); return nil }
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	state.ai.items = []aiItem{{kind: aiAssistant, text: "alpha [link](https://example.com) omega"}}
 	paintAt(state, panelWide)
 	panel := &state.ai.panel
@@ -378,7 +378,7 @@ func TestAnswerTextDragAcrossALinkStillSelects(t *testing.T) {
 
 func TestPressesOutsideTextAndCollapsibleHeadersCreateNoSelection(t *testing.T) {
 	state, _ := panelState(t, nil)
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	state.ai.items = []aiItem{
 		{kind: aiUser, text: "a question"},
 		{kind: aiReasoning, text: "thinking about it"},
@@ -409,7 +409,7 @@ func TestPressesOutsideTextAndCollapsibleHeadersCreateNoSelection(t *testing.T) 
 
 func TestAnswerTextDragUpwardKeepsTheAnchorAcrossPaints(t *testing.T) {
 	state, _ := panelState(t, nil)
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	state.ai.items = []aiItem{{kind: aiAssistant, text: "alpha beta\ngamma delta"}}
 	paintAt(state, panelWide)
 	panel := &state.ai.panel
@@ -444,7 +444,7 @@ func TestAnswerTextDragUpwardKeepsTheAnchorAcrossPaints(t *testing.T) {
 
 func TestAnswerTextDragIgnoresAnUncapturedMove(t *testing.T) {
 	state, _ := panelState(t, nil)
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	state.ai.items = []aiItem{{kind: aiAssistant, text: "alpha beta gamma"}}
 	paintAt(state, panelWide)
 	panel := &state.ai.panel
@@ -463,7 +463,7 @@ func TestAnswerTextDragIgnoresAnUncapturedMove(t *testing.T) {
 
 func TestAnswerTextDragEndsWhenThePointerLeaves(t *testing.T) {
 	state, _ := panelState(t, nil)
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	state.ai.items = []aiItem{{kind: aiAssistant, text: "alpha beta gamma"}}
 	paintAt(state, panelWide)
 	panel := &state.ai.panel
@@ -515,7 +515,7 @@ func TestAnswerSelectionSurvivesAnotherRowStreaming(t *testing.T) {
 
 func TestAnswerTextDragSelectsAcrossVisualLines(t *testing.T) {
 	state, _ := panelState(t, nil)
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	state.ai.items = []aiItem{{kind: aiAssistant, text: "alpha beta\ngamma delta"}}
 	paintAt(state, panelWide)
 	panel := &state.ai.panel
@@ -572,7 +572,7 @@ func TestAnswerTextPressOutsideClearsTheSelectionWithoutSwallowingThePress(t *te
 
 func TestAnswerTextClickWithoutADragLeavesNoSelection(t *testing.T) {
 	state, _ := panelState(t, nil)
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	state.ai.items = []aiItem{{kind: aiAssistant, text: "alpha beta"}}
 	paintAt(state, panelWide)
 	panel := &state.ai.panel
@@ -588,7 +588,7 @@ func TestAnswerTextClickWithoutADragLeavesNoSelection(t *testing.T) {
 
 func TestAnswerTextDragRunsOnIntoTheNextMessage(t *testing.T) {
 	state, _ := panelState(t, nil)
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	state.ai.items = []aiItem{
 		{kind: aiAssistant, text: "first answer"},
 		{kind: aiAssistant, text: "second answer"},
@@ -611,7 +611,7 @@ func TestAnswerTextDragRunsOnIntoTheNextMessage(t *testing.T) {
 
 func TestAnswerTextDragThroughTheGapBetweenMessagesGoesOn(t *testing.T) {
 	state, _ := panelState(t, nil)
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	state.ai.items = []aiItem{
 		{kind: aiAssistant, text: "first answer"},
 		{kind: aiAssistant, text: "second answer"},
@@ -634,7 +634,7 @@ func TestAnswerTextDragThroughTheGapBetweenMessagesGoesOn(t *testing.T) {
 
 func TestSelectionAcrossMessagesCoversTheBlocksBetween(t *testing.T) {
 	state, _ := panelState(t, nil)
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	state.ai.items = []aiItem{
 		{kind: aiAssistant, text: "alpha beta"},
 		{kind: aiUser, text: "gamma delta"},
@@ -709,7 +709,7 @@ func TestAnswerSelectionSurvivesAStreamedAppend(t *testing.T) {
 // after it. The selection has to go rather than point at other characters.
 func TestAnswerSelectionClearsWhenStreamingChangesTheRendering(t *testing.T) {
 	state, _ := panelState(t, nil)
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	state.ai.items = []aiItem{{kind: aiAssistant, text: "a `中"}}
 	paintAt(state, panelWide)
 	panel := &state.ai.panel
@@ -763,7 +763,7 @@ func TestAnswerSelectionClampsToTheRenderedText(t *testing.T) {
 // last painted row looked like the end of what the user sent.
 func TestTruncatedUserMessageEndsWithAnEllipsis(t *testing.T) {
 	state, _ := panelState(t, nil)
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	var text strings.Builder
 	for range 5000 {
 		text.WriteString("line\n")
@@ -789,7 +789,7 @@ func answerCaretCenter(t *testing.T, view *aiRowView, offset int) gfx.Point {
 
 func TestDoubleClickSelectsWordAndExtendsByWords(t *testing.T) {
 	state, _ := panelState(t, nil)
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	body := "alpha beta_two 中文测试 omega\nsecond line"
 	state.ai.items = []aiItem{{kind: aiAssistant, text: body}}
 	paintAt(state, panelWide)
@@ -833,7 +833,7 @@ func TestDoubleClickSelectsWordAndExtendsByWords(t *testing.T) {
 
 func TestTripleClickSelectsParagraphOrCodeLineAndExtends(t *testing.T) {
 	state, _ := panelState(t, nil)
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	longPara := strings.Repeat("wrapping paragraph word ", 8) + "end"
 	body := longPara + "\n\n```\nfirst line\nsecond line\n```"
 	state.ai.items = []aiItem{{kind: aiAssistant, text: body}}
@@ -866,7 +866,7 @@ func TestTripleClickSelectsParagraphOrCodeLineAndExtends(t *testing.T) {
 
 func TestShiftClickExtendsFromLastPressOrSelection(t *testing.T) {
 	state, _ := panelState(t, nil)
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	body := "alpha beta gamma delta"
 	state.ai.items = []aiItem{{kind: aiAssistant, text: body}}
 	paintAt(state, panelWide)
@@ -908,7 +908,7 @@ func TestShiftClickExtendsFromLastPressOrSelection(t *testing.T) {
 
 func TestNoticeAndExpandedReasoningSelectAndCopy(t *testing.T) {
 	state, _ := panelState(t, nil)
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	reason := "checking the host logs first"
 	notice := "request failed: timeout"
 	state.ai.items = []aiItem{
@@ -956,7 +956,7 @@ func TestNoticeAndExpandedReasoningSelectAndCopy(t *testing.T) {
 
 func TestSelectAllShortcutSelectsEntireConversationAndRespectsRebinding(t *testing.T) {
 	state := newTestState(t, freshOptions(t))
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	state.ai.items = []aiItem{
 		{kind: aiAssistant, text: "first message"},
 		{kind: aiTool, call: llm.ToolCall{ID: "1", Name: "terminal_exec", Arguments: `{"command":"pwd"}`}, status: aiToolDone, result: "/tmp"},
@@ -999,7 +999,7 @@ func TestSelectAllShortcutSelectsEntireConversationAndRespectsRebinding(t *testi
 
 func TestSelectAllLeavesLiveTerminalCtrlAAndComposerAlone(t *testing.T) {
 	state, _, _, shell := liveSession(t)
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	state.ai.items = []aiItem{{kind: aiAssistant, text: "assistant reply"}}
 
 	config := state.WindowConfig(app.Config{

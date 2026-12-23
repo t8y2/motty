@@ -16,10 +16,10 @@ func TestSelectedCommandsOmitDisabledProbes(t *testing.T) {
 	for m := Metrics(0); m <= AllMetrics; m++ {
 		linux := selectedLinux(command, m)
 		darwin := selectedDarwin(darwinScript(5), 5, m)
-		windows := decodeWindowsCommand(t, WindowsCommand(5, m))
+		windows := windowsMonitorScript(5, m)
 		if m&GPUs == 0 {
 			for _, script := range []string{linux, darwin, windows} {
-				for _, forbidden := range []string{"nvidia-smi", "rocm-smi", "system_profiler", "Get-GPUAdapters", "Read-GPUs", "Add-Type"} {
+				for _, forbidden := range []string{"nvidia-smi", "rocm-smi", "system_profiler", "Get-GPUControllers", "Read-GPUs", "Get-PnpDeviceProperty", "Add-Type"} {
 					if strings.Contains(script, forbidden) {
 						t.Fatalf("selection %d still probes GPU with %q", m, forbidden)
 					}
@@ -30,7 +30,11 @@ func TestSelectedCommandsOmitDisabledProbes(t *testing.T) {
 			// Cutting another metric out must not reach into the GPU probe:
 			// its "if ($counter" lines once matched the CPU section's start.
 			for _, line := range strings.Split(windowsGPUProbe, "\n") {
-				if line = strings.TrimSpace(line); line != "" && !strings.Contains(windows, line) {
+				line = strings.TrimSpace(line)
+				if line == "" || strings.HasPrefix(line, "#") {
+					continue
+				}
+				if !strings.Contains(windows, line) {
 					t.Fatalf("selection %d cut the Windows GPU probe at %q", m, line)
 				}
 			}
@@ -103,7 +107,7 @@ func TestSelectedWindowsTemplatesParseForEveryCombination(t *testing.T) {
 	}
 	var scripts []string
 	for m := Metrics(0); m <= AllMetrics; m++ {
-		scripts = append(scripts, decodeWindowsCommand(t, WindowsCommand(5, m)))
+		scripts = append(scripts, windowsMonitorScript(5, m))
 	}
 	data, err := json.Marshal(scripts)
 	if err != nil {
@@ -115,6 +119,37 @@ func TestSelectedWindowsTemplatesParseForEveryCombination(t *testing.T) {
 	cmd.Stdin = strings.NewReader(string(data))
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("invalid selected Windows script: %s: %v", out, err)
+	}
+}
+
+func TestCompactPowerShellRunsThroughStdinOnWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("runs Windows PowerShell from standard input")
+	}
+	source := "function Write-CompactCheck {\n    Write-Output 'compact-ok'\n}\nWrite-CompactCheck\n"
+	script := compactPowerShell(source)
+	if strings.Count(script, "\n") != 1 {
+		t.Fatalf("compacted script has %d lines", strings.Count(script, "\n"))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "-")
+	cmd.Stdin = strings.NewReader(script)
+	out, err := cmd.CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "compact-ok" {
+		t.Fatalf("PowerShell stdin script = %q, %v", out, err)
+	}
+}
+
+func TestWindowsMonitorScriptUsesNoDynamicExecution(t *testing.T) {
+	for m := Metrics(0); m <= AllMetrics; m++ {
+		script := windowsMonitorScript(5, m)
+		lower := strings.ToLower(script)
+		for _, forbidden := range []string{"add-type", "frombase64string", "gzipstream", "scriptblock", "-encodedcommand", "compressionmode"} {
+			if strings.Contains(lower, forbidden) {
+				t.Fatalf("selection %d generated a script that can trigger endpoint security with %q", m, forbidden)
+			}
+		}
 	}
 }
 

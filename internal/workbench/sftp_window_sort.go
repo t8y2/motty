@@ -57,81 +57,91 @@ func (w *sftpWindow) sortFolderToTopOnSide(side int) {
 	}
 }
 
-func (folder *sftpFolder) sortRows(order sftpWindowSort) {
-	selected, anchor, top := "", "", ""
-	if folder.first >= 0 && folder.first < len(folder.rows) {
-		top = folder.rows[folder.first].entry.Name
+// A refresh can reuse the same backing array and change only metadata. Even
+// then the previous order may be wrong (for example after resolving links).
+func (folder *sftpFolder) setListingRows(rows []sftpRow) {
+	folder.allRows = rows
+	folder.rowOrder = nil
+	folder.visibleAt = nil
+}
+
+// Keep allRows in the order the worker supplied for sameResolvedSFTPListing.
+// Filtering only removes entries, so every query can walk the same permutation.
+func (folder *sftpFolder) orderedIndexes(order sftpWindowSort) []int {
+	if folder.rowOrder != nil && folder.orderedBy == order {
+		return folder.rowOrder
 	}
-	if folder.selected >= 0 && folder.selected < len(folder.rows) {
-		selected = folder.rows[folder.selected].entry.Name
-	}
-	if folder.anchor >= 0 && folder.anchor < len(folder.rows) {
-		anchor = folder.rows[folder.anchor].entry.Name
-	}
-	for i := range folder.rows {
-		if folder.rows[i].sortName == "" {
-			folder.rows[i].sortName = strings.ToLower(folder.rows[i].filenameLabel())
+	if folder.rowOrder == nil {
+		folder.rowOrder = make([]int, len(folder.allRows))
+		folder.visibleAt = make([]int, len(folder.allRows))
+		for i := range folder.allRows {
+			row := &folder.allRows[i]
+			row.sortName = strings.ToLower(row.filenameLabel())
 		}
 	}
-	slices.SortStableFunc(folder.rows, func(a, b sftpRow) int {
-		if a.entry.IsDir() != b.entry.IsDir() {
-			if a.entry.IsDir() {
-				return -1
-			}
-			return 1
-		}
-		result := 0
-		switch sftpColumnKey(order.column) {
-		case sftpColumnSize:
-			if !a.entry.IsDir() {
-				result = cmp.Compare(a.entry.Size, b.entry.Size)
-			}
-		case sftpColumnKey(sftpSortCreated):
-			if a.entry.CreatedTime.IsZero() != b.entry.CreatedTime.IsZero() {
-				if a.entry.CreatedTime.IsZero() {
-					return 1
-				}
-				return -1
-			}
-			if a.entry.CreatedTime.IsZero() {
-				return strings.Compare(a.sortName, b.sortName)
-			}
-			result = a.entry.CreatedTime.Compare(b.entry.CreatedTime)
-		case sftpColumnModified:
-			result = a.entry.ModTime.Compare(b.entry.ModTime)
-		case sftpColumnOwner:
-			result = compareSFTPOwnership(a.entry.Owner, b.entry.Owner, a.entry.UID, b.entry.UID, a.entry.HasOwner, b.entry.HasOwner)
-		case sftpColumnGroup:
-			result = compareSFTPOwnership(a.entry.Group, b.entry.Group, a.entry.GID, b.entry.GID, a.entry.HasOwner, b.entry.HasOwner)
-		case sftpColumnPermissions:
-			result = strings.Compare(a.columnText(sftpColumnPermissions), b.columnText(sftpColumnPermissions))
-		default:
-			result = strings.Compare(a.sortName, b.sortName)
-		}
-		if result == 0 {
-			result = strings.Compare(a.sortName, b.sortName)
-		}
-		if result == 0 {
-			result = strings.Compare(a.entry.Name, b.entry.Name)
-		}
-		if order.descending {
-			return -result
-		}
-		return result
+	// Start from listing order each time so equal keys keep their original order.
+	for i := range folder.rowOrder {
+		folder.rowOrder[i] = i
+	}
+	slices.SortStableFunc(folder.rowOrder, func(i, j int) int {
+		return order.compare(&folder.allRows[i], &folder.allRows[j])
 	})
-	for i := range folder.rows {
-		if folder.rows[i].entry.Name == top {
-			folder.first = i
-		}
-		if folder.rows[i].entry.Name == selected {
-			folder.selected = i
-		}
-		if folder.rows[i].entry.Name == anchor {
-			folder.anchor = i
-		}
-	}
+	folder.orderedBy = order
+	return folder.rowOrder
+}
+
+func (folder *sftpFolder) sortRows(order sftpWindowSort) {
+	folder.rememberSelection()
+	folder.filterRows(order, false)
 	folder.listNeedsSeed = true
 	folder.listPendingFirst = folder.first
+}
+
+func (order sftpWindowSort) compare(a, b *sftpRow) int {
+	if a.entry.IsDir() != b.entry.IsDir() {
+		if a.entry.IsDir() {
+			return -1
+		}
+		return 1
+	}
+	result := 0
+	switch sftpColumnKey(order.column) {
+	case sftpColumnSize:
+		if !a.entry.IsDir() {
+			result = cmp.Compare(a.entry.Size, b.entry.Size)
+		}
+	case sftpColumnKey(sftpSortCreated):
+		if a.entry.CreatedTime.IsZero() != b.entry.CreatedTime.IsZero() {
+			if a.entry.CreatedTime.IsZero() {
+				return 1
+			}
+			return -1
+		}
+		if a.entry.CreatedTime.IsZero() {
+			return strings.Compare(a.sortName, b.sortName)
+		}
+		result = a.entry.CreatedTime.Compare(b.entry.CreatedTime)
+	case sftpColumnModified:
+		result = a.entry.ModTime.Compare(b.entry.ModTime)
+	case sftpColumnOwner:
+		result = compareSFTPOwnership(a.entry.Owner, b.entry.Owner, a.entry.UID, b.entry.UID, a.entry.HasOwner, b.entry.HasOwner)
+	case sftpColumnGroup:
+		result = compareSFTPOwnership(a.entry.Group, b.entry.Group, a.entry.GID, b.entry.GID, a.entry.HasOwner, b.entry.HasOwner)
+	case sftpColumnPermissions:
+		result = strings.Compare(a.columnText(sftpColumnPermissions), b.columnText(sftpColumnPermissions))
+	default:
+		result = strings.Compare(a.sortName, b.sortName)
+	}
+	if result == 0 {
+		result = strings.Compare(a.sortName, b.sortName)
+	}
+	if result == 0 {
+		result = strings.Compare(a.entry.Name, b.entry.Name)
+	}
+	if order.descending {
+		return -result
+	}
+	return result
 }
 
 func (folder *sftpFolder) resetSFTPListToTop() {
@@ -139,18 +149,6 @@ func (folder *sftpFolder) resetSFTPListToTop() {
 	folder.scrollOffset = 0
 	folder.listNeedsSeed = true
 	folder.listPendingFirst = 0
-}
-
-func (view *sftpView) sortFilteredFolder(local bool) {
-	if view.detached != nil && view.paneTab != nil {
-		view.detached.sortTabFolder(view.paneTab)
-		return
-	}
-	folder := &view.sftpFolder
-	if local {
-		folder = &view.lfolder
-	}
-	folder.sortRows(folder.sortOrder)
 }
 
 // Resolve by owning browser tab or terminal session, never by whichever tab

@@ -75,6 +75,21 @@ func TestPipeCommandTalksToALongLivedCommand(t *testing.T) {
 	}
 }
 
+func TestStreamCommandInputFeedsStdin(t *testing.T) {
+	h := pipeServer(t)
+	var lines []string
+	err := h.conn.StreamCommandInput(context.Background(), "echo-lines", []byte("alpha\nbeta\n"), 4096, func(line []byte) bool {
+		lines = append(lines, strings.TrimSuffix(string(line), "\n"))
+		return true
+	})
+	if err != nil {
+		t.Fatalf("StreamCommandInput = %v, want the command's clean exit once its input ended", err)
+	}
+	if len(lines) != 2 || lines[0] != "got alpha" || lines[1] != "got beta" {
+		t.Fatalf("streamed lines = %q, want both stdin lines echoed back", lines)
+	}
+}
+
 func TestPipeCommandReturnsWhenTheCommandExitsWithItsInputStillOpen(t *testing.T) {
 	h := pipeServer(t)
 	input, inputWriter := io.Pipe()

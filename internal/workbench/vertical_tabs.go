@@ -714,7 +714,8 @@ func (state *State) paintWorkspaceTabParts(canvas *gfx.Canvas, strip gfx.Rect, t
 			canvas.BeginGlide(tab.id, 0, gfx.Point{X: rect.X + tab.glideScroll.X, Y: rect.Y + tab.glideScroll.Y}, tabGlideMotion)
 		}
 		editing := !tab.compact && state.tabInlineEditing(tab.workspace.ID)
-		if tab.pathLabel != "" && tab.output == outputAlertNone && !editing {
+		alert := tab.program != programAlertNone || tab.output != outputAlertNone
+		if tab.pathLabel != "" && !alert && !editing {
 			bounds := tab.title.Rect()
 			label := elideTabDirectory(tab.pathLabel, func(value string) bool {
 				return canvas.TextWidthWeight(value, metrics.FontSizeS, gfx.WeightMedium) <= bounds.Width
@@ -725,8 +726,8 @@ func (state *State) paintWorkspaceTabParts(canvas *gfx.Canvas, strip gfx.Rect, t
 		if pane, ok := state.deck.Pane(tab.workspace.ID, tab.workspace.ActivePane); ok && pane.SessionID != 0 {
 			session, _ = state.sessionByIDPointer(uint32(pane.SessionID))
 		}
-		if tab.output != outputAlertNone && !tab.compact && !editing {
-			state.paintOutputAlertTitle(canvas, tab, strip)
+		if alert && !tab.compact && !editing {
+			state.paintTabAlertTitle(canvas, tab, strip)
 		}
 		if tab.compact || !state.tabIconsHidden {
 			badge := tab.badge.Rect()
@@ -759,6 +760,9 @@ func (state *State) paintWorkspaceTabParts(canvas *gfx.Canvas, strip gfx.Rect, t
 				light = tab.light.Rect()
 			}
 			paintLight(canvas, light.X+light.Width/2, light.Y+light.Height/2, kind, dot, tab.background)
+		}
+		if tab.compact && tab.program != programAlertNone {
+			state.paintCompactProgramAlert(canvas, tab.badge.Rect(), tab.program)
 		}
 		if tab.workspace.ID != 0 {
 			state.openTabMenuOn(canvas, tab.workspace.ID, tab.id, tab.closeID)

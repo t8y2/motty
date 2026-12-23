@@ -452,6 +452,11 @@ func Lookup(name string) (Spec, bool) {
 			return spec, true
 		}
 	}
+	for _, spec := range settingsSpecs {
+		if spec.Name == name {
+			return spec, true
+		}
+	}
 	for _, spec := range noteSpecs {
 		if spec.Name == name {
 			return spec, true
