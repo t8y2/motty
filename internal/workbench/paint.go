@@ -388,9 +388,9 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.beginHostsPaint()
 	state.hostDetail.beginPaint()
 	bounds := gfx.Rect{Width: size.Width, Height: size.Height}
-	if terminal && chrome.shellBackdrop && !picture {
-		// Shell ground fills only the frame gaps this frame, never terminal
-		// bodies, computed from current layout geometry before the page draws.
+	if chrome.shellBackdrop && !picture {
+		// Shell ground fills only uncovered frame margins and gaps, computed from
+		// current layout geometry so nothing self-painted stacks on another fill.
 		state.paintShellGroundGaps(canvas, size)
 	}
 	state.windowPage().Draw(canvas, bounds, state.declareShell)
@@ -2130,6 +2130,7 @@ type chromeLayout struct {
 	// the tabs come out; probeInput is what its cached view reads.
 	windowPage     *ui.Page
 	workspaceSlot  ui.Box
+	navigationBox  ui.Box
 	shellBackdrop  bool
 	shellHeight    float32
 	shellGeometry  barGeometry
@@ -2278,7 +2279,9 @@ func (state *State) declareNavigation() {
 	if state.chrome.shellBackdrop {
 		navBg = state.pal.shell
 	}
-	ui.Column().Width(navigationWidth).Shrink(0).Background(navBg).Children(func() {
+	navCol := ui.Column().Width(navigationWidth).Shrink(0).Background(navBg)
+	state.chrome.navigationBox = navCol
+	navCol.Children(func() {
 		// The logo with the name beside it, painted into this slot after layout.
 		if !state.appNavigationPagesHidden() {
 			width, height := state.lockupDimensions()

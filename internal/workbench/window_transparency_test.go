@@ -7,6 +7,7 @@ import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/i18n"
+	layoutcore "motty/internal/workspace"
 )
 
 func TestTerminalTransparencyChangesInTheSameWindow(t *testing.T) {
@@ -647,35 +648,164 @@ func TestDockedFilesPanelOpaqueOverBackgroundPicture(t *testing.T) {
 }
 
 func TestInterfaceTransparencyPaintsSingleChromeGround(t *testing.T) {
-	state := newTestState(t, func() Options {
-		o := testOptions(t)
-		o.TerminalTransparency = true
-		o.DynamicWindowTransparency = true
-		return o
-	}())
+	options := testOptions(t)
+	options.TerminalTransparency = true
+	options.DynamicWindowTransparency = true
+	state := newTestState(t, options)
 	state.windowComposited.Store(true)
 	state.chooseAppearanceMode(appearanceCustom)
 	setInterfaceTransparencyForTest(state, 60)
 	state.openSettingsCategory(settingsAppearance)
 	size := gfx.Size{Width: 1400, Height: 1000}
-	var canvas gfx.Canvas
-	for range 3 {
-		canvas.Reset()
-		state.Paint(&canvas, size)
-	}
-	ws := state.chrome.workspaceSlot.Rect()
-	for _, p := range [][2]float32{{ws.X - 3, ws.Y + 200}, {ws.X + 200, ws.Y + 200}} {
+
+	assertAlpha := func(canvas *gfx.Canvas, label string, x, y float32, wantCount bool) {
+		t.Helper()
 		alpha := float32(0)
 		covering := 0
 		for _, r := range canvas.Rectangles() {
 			b := r.Bounds
-			if r.Color.Alpha > 0 && p[0] >= b.X && p[0] <= b.X+b.Width && p[1] >= b.Y && p[1] <= b.Y+b.Height {
+			if r.Color.Alpha > 0 && x >= b.X && x <= b.X+b.Width && y >= b.Y && y <= b.Y+b.Height {
+				covering++
+				alpha = r.Color.Alpha + alpha*(1-r.Color.Alpha)
+			}
+		}
+		if alpha < 0.39 || alpha > 0.41 {
+			t.Fatalf("%s at (%.1f,%.1f): cumulative alpha %.3f, want 0.40", label, x, y, alpha)
+		}
+		if wantCount && covering != 1 {
+			t.Fatalf("%s at (%.1f,%.1f): %d fills, want exactly 1", label, x, y, covering)
+		}
+	}
+
+	var canvas gfx.Canvas
+	paint := func() {
+		t.Helper()
+		canvas.Reset()
+		state.Paint(&canvas, size)
+		wsFormula, navFormula := state.nonFullPageShellRects(size)
+		if wsFormula != state.chrome.workspaceSlot.Rect() {
+			t.Fatalf("workspace slot formula %+v != laid out %+v", wsFormula, state.chrome.workspaceSlot.Rect())
+		}
+		if state.navigationRailShown() {
+			if !state.chrome.navigationBox.Valid() || navFormula != state.chrome.navigationBox.Rect() {
+				t.Fatalf("nav formula %+v != laid out %+v", navFormula, state.chrome.navigationBox.Rect())
+			}
+		}
+	}
+
+	paint()
+	ws := state.chrome.workspaceSlot.Rect()
+	assertAlpha(&canvas, "left margin", ws.X-3, ws.Y+200, true)
+	assertAlpha(&canvas, "right outer margin", ws.X+ws.Width+3, ws.Y+200, true)
+	assertAlpha(&canvas, "bottom outer margin", ws.X+200, ws.Y+ws.Height+3, true)
+	assertAlpha(&canvas, "workspace ground", ws.X+200, ws.Y+200, true)
+
+	// Hidden navigation: the left frame margin must get scaled pal.shell once.
+	state.appNavigation.hide = true
+	paint()
+	ws = state.chrome.workspaceSlot.Rect()
+	leftReserve := state.toolbarDockSideReserveFor(true, false)
+	if ws.X-leftReserve < 4 {
+		t.Fatalf("hidden-nav left margin too narrow for sample: ws.X=%v leftReserve=%v", ws.X, leftReserve)
+	}
+	assertAlpha(&canvas, "hidden-nav left margin", leftReserve+(ws.X-leftReserve)/2, ws.Y+200, true)
+
+	// Assistant card beside the section: its card ground and 7px inter-card gap
+	// must each be covered once without shell ground underneath the card.
+	state.appNavigation.hide = false
+	state.setAIPanelOpen(true)
+	defer state.setAIPanelOpen(false)
+	paint()
+	section := state.aiSection(size)
+	if !section.ok {
+		t.Fatal("assistant section card not docked on settings page")
+	}
+	if section.gap.Width > 0 {
+		assertAlpha(&canvas, "assistant gap", section.gap.X+section.gap.Width/2, section.gap.Y+120, true)
+	}
+	assertAlpha(&canvas, "assistant card ground", section.card.X+3, section.card.Y+80, true)
+}
+
+func TestNonTerminalAndEmptyPanesDoNotStackShellGround(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok {
+		t.Fatal("active session not found")
+	}
+	state.options.TerminalTransparency = true
+	state.options.DynamicWindowTransparency = true
+	state.windowComposited.Store(true)
+	workspace := state.deck.ActiveWorkspace()
+	state.chooseAppearanceMode(appearanceCustom)
+	setInterfaceTransparencyForTest(state, 60)
+	size := gfx.Size{Width: 1400, Height: 900}
+
+	checkPanePoint := func(label string, x, y float32, frame gfx.Canvas) {
+		t.Helper()
+		for _, region := range state.shellGapRegions(&frame, size) {
+			if x >= region.X && x <= region.X+region.Width && y >= region.Y && y <= region.Y+region.Height {
+				t.Fatalf("%s point (%.1f,%.1f) is inside shell ground region %+v", label, x, y, region)
+			}
+		}
+		alpha := float32(0)
+		covering := 0
+		for _, r := range frame.Rectangles() {
+			b := r.Bounds
+			if r.Color.Alpha > 0 && x >= b.X && x <= b.X+b.Width && y >= b.Y && y <= b.Y+b.Height {
 				covering++
 				alpha = r.Color.Alpha + alpha*(1-r.Color.Alpha)
 			}
 		}
 		if covering != 1 || alpha < 0.39 || alpha > 0.41 {
-			t.Fatalf("chrome ground at (%v,%v) has %d fills and alpha %.3f, want 1 fill with alpha 0.40", p[0], p[1], covering, alpha)
+			t.Fatalf("%s point (%.1f,%.1f) has %d fills and alpha %.3f, want 1 fill with alpha 0.40", label, x, y, covering, alpha)
 		}
 	}
+
+	// Restored-session pane takes the non-terminal pal.workspace ground branch.
+	session.restored = true
+	var frame gfx.Canvas
+	state.Paint(&frame, size)
+	state.refreshWorkspaceViews()
+	paneFrame := state.workspacePixelBounds(size)
+	for i := range state.panes {
+		pane := state.panes[i]
+		if pane.Bounds.Width <= 0 || pane.Bounds.Height <= 0 || pane.SessionID != session.ID {
+			continue
+		}
+		pr := pixelBounds(paneFrame, pane.Bounds)
+		checkPanePoint("restored session pane", pr.X+8, pr.Y+pr.Height*0.5, frame)
+	}
+	session.restored = false
+
+	// Split out an empty pane beside the terminal: empty split panes paint
+	// pal.workspace (or newtab's pal.workspace) on their own body area.
+	targetPane := state.deck.ActivePane(workspace)
+	if _, err := state.deck.SplitInTab(workspace, targetPane, layoutcore.Horizontal); err != nil {
+		t.Fatal(err)
+	}
+	state.syncInterfaceTransparency()
+	frame = gfx.Canvas{}
+	state.Paint(&frame, size)
+	state.refreshWorkspaceViews()
+	paneFrame = state.workspacePixelBounds(size)
+	emptyChecked := 0
+	for i := range state.panes {
+		pane := state.panes[i]
+		if pane.Bounds.Width <= 0 || pane.Bounds.Height <= 0 {
+			continue
+		}
+		session, hasSession := state.sessionByIDPointer(pane.SessionID)
+		if hasSession && state.paintsTerminalPane(session) {
+			continue // terminal ground follows terminal transparency by design
+		}
+		pr := pixelBounds(paneFrame, pane.Bounds)
+		// Sample inside the non-terminal pane's body ground, away from cards and bars.
+		x, y := pr.X+8, pr.Y+infoBarHeight+20
+		checkPanePoint("empty split pane body", x, y, frame)
+		emptyChecked++
+	}
+	if emptyChecked == 0 {
+		t.Fatal("split did not produce an empty pane")
+	}
+	state.deck.ActivateWorkspace(workspace)
 }

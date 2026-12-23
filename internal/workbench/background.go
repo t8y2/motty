@@ -435,10 +435,35 @@ func (state *State) desktopTransparency() float32 {
 	return state.terminalTransparency.Value / 100
 }
 
+func (state *State) nonFullPageShellRects(size gfx.Size) (workspaceRect, navRect gfx.Rect) {
+	bottomReserve := state.toolbarDockBottomReserve(false)
+	leftReserve := state.toolbarDockSideReserveFor(true, false)
+	navWidth := state.navigationRailWidth()
+	rowHeight := max(size.Height-windowBarHeight-bottomReserve, 0)
+	cardLeft := float32(0)
+	if !state.navigationRailShown() {
+		cardLeft = sectionCardMargin
+	}
+	leftMargin := cardLeft + state.chrome.shellCardAssistant
+	rightMargin := state.chrome.shellCardRight
+	bottomMargin := state.chrome.shellCardBottom
+	workspaceRect = gfx.Rect{
+		X:      leftReserve + navWidth + leftMargin,
+		Y:      windowBarHeight,
+		Width:  max(size.Width-leftReserve-navWidth-leftMargin-rightMargin, 0),
+		Height: max(rowHeight-bottomMargin, 0),
+	}
+	if state.navigationRailShown() {
+		navRect = gfx.Rect{X: leftReserve, Y: windowBarHeight, Width: navWidth, Height: rowHeight}
+	}
+	return workspaceRect, navRect
+}
+
 func (state *State) shellGapRegions(canvas *gfx.Canvas, size gfx.Size) []gfx.Rect {
-	// Only the terminal pane area has inter-pane gaps that lack their own
-	// background. Side panels, rails, window bar and headers paint their own.
-	base := state.workspacePixelBounds(size)
+	// Start below the window bar (the bar row paints its own ground when the root
+	// is skipped) and subtract only regions that paint their own background, so
+	// the remaining gaps are filled once and no region gets two backgrounds.
+	base := gfx.Rect{X: 0, Y: windowBarHeight, Width: size.Width, Height: max(size.Height-windowBarHeight, 0)}
 	if base.Width <= 0 || base.Height <= 0 {
 		return nil
 	}
@@ -452,32 +477,41 @@ func (state *State) shellGapRegions(canvas *gfx.Canvas, size gfx.Size) []gfx.Rec
 	if state.toolbarDockBottomReserve(sessionPage) > 0 {
 		regions = subtractShellRect(regions, state.toolbarDockBottomBounds(size, false))
 	}
-	// Terminal bodies and pane bars paint their own grounds (terminal ground or
-	// bar background), so the shell ground must not overlap them. Compute their
-	// layout rectangles directly from the pane model so memo replay in page.Draw
-	// cannot leave stale boxes behind.
-	state.refreshWorkspaceViews()
-	frame := state.workspacePixelBounds(size)
-	for index := range state.panes {
-		pane := state.panes[index]
-		if pane.Bounds.Width <= 0 || pane.Bounds.Height <= 0 {
-			continue
+	plan := state.workspaceDockPlan(state.deck.ActiveWorkspace(), size)
+	for panel := sidePanel(0); panel < sidePanelCount; panel++ {
+		if plan.docked(panel) {
+			regions = subtractShellRect(regions, plan.rect(panel))
 		}
-		session, ok := state.sessionByIDPointer(pane.SessionID)
-		if !ok || !state.paintsTerminalPane(session) {
-			continue
-		}
-		paneRect := pixelBounds(frame, pane.Bounds)
-		barHeight := float32(0)
-		if state.paneInSplit(session.ID) || (!state.paneIsInactive(session.ID) && session.term.find.open) {
-			barHeight = infoBarHeight
-			regions = subtractShellRect(regions, gfx.Rect{X: paneRect.X, Y: paneRect.Y, Width: paneRect.Width, Height: infoBarHeight})
-		}
-		body := gfx.Rect{X: paneRect.X, Y: paneRect.Y + barHeight, Width: paneRect.Width, Height: paneRect.Height - barHeight}
-		regions = subtractShellRect(regions, body)
 	}
-	if plan, ok := state.planWorkspaceHeader(canvas, size); ok && plan.bounds.Width > 0 {
-		regions = subtractShellRect(regions, plan.bounds)
+	if state.chrome.shellFullPage {
+		if header, ok := state.planWorkspaceHeader(canvas, size); ok && header.bounds.Width > 0 {
+			regions = subtractShellRect(regions, header.bounds)
+		}
+		state.refreshWorkspaceViews()
+		frame := state.workspacePixelBounds(size)
+		if len(state.panes) == 0 {
+			// The empty workspace paints pal.workspace over the whole frame.
+			regions = subtractShellRect(regions, frame)
+			return regions
+		}
+		for index := range state.panes {
+			pane := state.panes[index]
+			if pane.Bounds.Width <= 0 || pane.Bounds.Height <= 0 {
+				continue // a tab that is not showing
+			}
+			// Terminal panes paint their bar and terminal ground; non-terminal and
+			// empty panes paint their bar and pal.workspace. Exclude the whole pane
+			// so none of those grounds stack over the shell ground.
+			regions = subtractShellRect(regions, pixelBounds(frame, pane.Bounds))
+		}
+		return regions
+	}
+	workspaceRect, navRect := state.nonFullPageShellRects(size)
+	if workspaceRect.Width > 0 && workspaceRect.Height > 0 {
+		regions = subtractShellRect(regions, workspaceRect)
+	}
+	if navRect.Width > 0 && navRect.Height > 0 {
+		regions = subtractShellRect(regions, navRect)
 	}
 	return regions
 }
