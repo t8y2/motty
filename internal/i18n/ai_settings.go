@@ -376,12 +376,13 @@ type AISettingsMessages struct {
 	AgentHostsFollow         string
 	AgentHostsAll            string
 	AgentHostsNoneDesc       string
-	AgentHostsView           string
+	AgentHostsSelect         string
 	AgentHostsClose          string
 	AgentHostsCountFmt       string
 	AgentHostsSearch         string
 	AgentHostsSearchCountFmt string
 	AgentHostsSearchEmpty    string
+	AgentHostsEmpty          string
 	AgentHostsSearchHint     string
 	AgentConfig              string
 	AgentConfigDesc          string

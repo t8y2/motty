@@ -73,6 +73,22 @@ func (state *State) applyAgentHostMode(mode agentHostMode) {
 	}
 }
 
+// toggleAgentHostAccess opens or closes one host to agents and persists it.
+// The per-host change replaces a bulk mode, since it breaks what the bulk mode
+// promised; a refused save puts the mode and the per-host permissions back.
+func (state *State) toggleAgentHostAccess(host Host) {
+	if !host.isSSH() {
+		return
+	}
+	previousMode, previousHosts := state.agentHostMode, maps.Clone(state.agentHosts)
+	state.agentHostMode = agentHostModeFollow
+	state.setAgentAccess(host, !state.agentHosts[host.CatalogID])
+	if err := state.saveWithResult(); err != nil {
+		state.agentHostMode, state.agentHosts = previousMode, previousHosts
+		state.showActionFailure(state.messages.AISettings.AgentsTitle, err, state.messages.ActionFeedback.SaveFailed)
+	}
+}
+
 // aiAgentClick handles the controls of the group that are not its mode choice.
 func (state *State) aiAgentClick(id gfx.ID) bool {
 	switch id {
