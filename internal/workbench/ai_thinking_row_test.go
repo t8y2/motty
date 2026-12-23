@@ -61,6 +61,32 @@ func TestAIThinkingRowKeepsTheUsersChoice(t *testing.T) {
 	}
 }
 
+func TestAIThinkingRowDoesNotKeepThePreviousConversationsChoice(t *testing.T) {
+	state, _ := panelState(t, nil)
+	state.setAIPanelVisibility(true)
+	state.ai.run = &aiRun{cancel: func() {}}
+	state.ai.items = []aiItem{
+		{kind: aiUser, text: "old question"},
+		{kind: aiReasoning, text: "old thought"},
+	}
+	paintAt(state, panelWide)
+	state.aiPanelClick(hitAIRows.At(1))
+	paintAt(state, panelWide)
+	if view := state.ai.panel.rows[1]; view.expanded || !view.touched {
+		t.Fatalf("the old thought was not manually folded: %+v", view)
+	}
+
+	state.ai.run = nil
+	state.ai.panel.history = true
+	state.aiResetConversation()
+	state.ai.run = &aiRun{cancel: func() {}}
+	state.ai.items = []aiItem{{kind: aiUser, text: "new question"}, {kind: aiReasoning, text: "new thought"}}
+	paintAt(state, panelWide)
+	if view := state.ai.panel.rows[1]; !view.expanded || view.touched {
+		t.Fatalf("the new thought inherited the old choice: %+v", view)
+	}
+}
+
 // A thought streamed a few bytes at a time wraps into the same rows as the
 // whole thought laid out at once.
 func TestAIThoughtAppendLayoutMatchesWholeLayout(t *testing.T) {

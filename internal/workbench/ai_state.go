@@ -1671,9 +1671,7 @@ func (state *State) aiResetConversation() {
 	ai.lastUsage, ai.totalUsage = llm.Usage{}, llm.Usage{}
 	ai.lastRun = nil
 	ai.pendingRun = nil
-	state.aiPanelResetMessages()
-	ai.panel.contextMenu.open = false
-	ai.panel.clearAITextSelection()
+	state.aiPanelReset()
 }
 
 // aiOpenConversation shows a saved conversation and continues from it.
