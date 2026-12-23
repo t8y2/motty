@@ -145,6 +145,7 @@ type expectRun struct {
 }
 
 func (t *terminal) stopExpect() {
+	t.expectResult = ""
 	if e := t.expect; e != nil {
 		if e.wake != nil {
 			e.wake()
@@ -340,7 +341,6 @@ func (state *State) advanceExpect(s *Session, pending, stopped bool) string {
 		return m.locked
 	}
 	var sent bool
-	write := func(value string) bool { return t.sendSecret([]byte(value + "\r")) }
 	if step.TOTP {
 		secret, found := state.savedPasswordTOTP(otpName(current))
 		if !found {
@@ -351,7 +351,9 @@ func (state *State) advanceExpect(s *Session, pending, stopped bool) string {
 			return m.cancelled
 		}
 		var delay time.Duration
-		delay, sent = state.writeFreshTOTP(account, secret, write)
+		delay, sent = state.writeFreshTOTP(account, secret, func(code string) bool {
+			return t.sendSecret([]byte(code + "\r"))
+		})
 		if delay > 0 {
 			if e.waitAccount == nil {
 				e.deadline += delay
@@ -362,7 +364,8 @@ func (state *State) advanceExpect(s *Session, pending, stopped bool) string {
 			return ""
 		}
 	} else {
-		sent = write(step.Reply)
+		// Some bastion menus ignore a selection and Enter in the same SSH write.
+		sent = t.sendSecret([]byte(step.Reply)) && t.sendSecret([]byte("\r"))
 	}
 	if !sent {
 		return m.cancelled
