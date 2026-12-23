@@ -21,6 +21,7 @@ import (
 // only a device-local approval for the exact host and plan in the profile.
 const maxExpectSteps = 6
 const expectTimeout = 30 * time.Second
+const expectCodeInterval = 30 * time.Millisecond
 const maxExpectDelayMS = 60000
 
 type savedLoginSteps struct {
@@ -157,8 +158,24 @@ type expectRun struct {
 	menu             stepMenu
 	row, version     uint64
 	waitAccount      *totpAccount
+	typing           *expectCode
 	wakeAt           time.Duration
 	wake             func()
+}
+
+// Keep only the position and the original code window between wakes. A
+// bastion may echo a mask for each digit or leave the prompt unchanged.
+type expectCode struct {
+	shell  Shell
+	prompt string
+	until  time.Time
+	next   int
+}
+
+func (c *expectCode) matches(line string) bool {
+	suffix, ok := strings.CutPrefix(line, c.prompt)
+	mask := strings.TrimSpace(suffix)
+	return ok && len(mask) <= c.next && strings.Trim(mask, "*") == ""
 }
 
 func (t *terminal) stopExpect() {
@@ -223,7 +240,7 @@ func (e *expectRun) schedule(state *State, at time.Duration) {
 
 func (state *State) startExpectStep(t *terminal, index int) {
 	e := t.expect
-	e.step, e.rejected, e.waitAccount = index, false, nil
+	e.step, e.rejected, e.waitAccount, e.typing = index, false, nil, nil
 	e.menu = stepMenu{}
 	e.sendAt = state.now() + time.Duration(e.plan.Steps[index].DelayMS)*time.Millisecond
 	e.deadline = e.sendAt + expectTimeout
@@ -390,6 +407,12 @@ func (e *expectRun) checkPrompt(line string) (ready, cancel bool) {
 	return ready || !custom && code, false
 }
 
+// Schedule from the actual write. A late wake must not bunch up digits.
+func (e *expectRun) scheduleNextDigit(state *State) {
+	e.sendAt = state.now() + expectCodeInterval
+	e.schedule(state, e.sendAt)
+}
+
 // A nonempty status ends the sequence. Otherwise keep waiting for output or a wake.
 func (state *State) advanceExpect(s *Session, pending, stopped bool) string {
 	t, e := s.term, s.term.expect
@@ -407,7 +430,7 @@ func (state *State) advanceExpect(s *Session, pending, stopped bool) string {
 		return m.cancelled
 	}
 	id, ver := t.screen.LiveCursorStamp()
-	if e.waitAccount != nil && (id != e.row || ver != e.version) {
+	if e.waitAccount != nil && (id != e.row || e.typing == nil && ver != e.version) {
 		return m.cancelled
 	}
 	if now < e.sendAt {
@@ -417,6 +440,16 @@ func (state *State) advanceExpect(s *Session, pending, stopped bool) string {
 	raw, _, ok := t.screen.LiveLineText(4096)
 	line := strings.TrimSpace(raw)
 	ready := ok && !pending && !t.injection.holding()
+	if c := e.typing; c != nil {
+		if pending {
+			return ""
+		}
+		if !ready || t.shell != c.shell || !c.matches(line) {
+			return m.cancelled
+		}
+		// Recheck the original prompt without any echoed mask.
+		line = c.prompt
+	}
 	if ready && expectFailure.MatchString(line) {
 		return m.cancelled
 	}
@@ -444,38 +477,75 @@ func (state *State) advanceExpect(s *Session, pending, stopped bool) string {
 	if _, ok := state.approvedSteps(current, s.dialedStepApproval); !ok {
 		return m.locked
 	}
-	var sent bool
 	if step.TOTP {
-		secret, found := state.savedPasswordTOTP(otpName(current))
-		if !found {
-			return m.noCode
-		}
-		account := state.totpWindows().account(s.endpoint, secret)
-		if e.waitAccount != nil && account != *e.waitAccount {
-			return m.cancelled
-		}
-		var delay time.Duration
-		delay, sent = state.writeFreshTOTP(account, secret, func(code string) bool {
-			return t.sendSecret([]byte(code + "\r"))
-		})
-		if delay > 0 {
-			if e.waitAccount == nil {
-				e.deadline += delay
-			}
-			e.row, e.version, e.waitAccount = id, ver, &account
-			e.sendAt = min(now+delay, e.deadline)
-			e.schedule(state, e.sendAt)
-			return ""
-		}
-	} else {
-		// Some bastion menus ignore a selection and Enter in the same SSH write.
-		sent = t.sendSecret([]byte(step.Reply)) && t.sendSecret([]byte("\r"))
+		return state.advanceExpectCode(s, current, line)
 	}
-	if !sent {
+	// Some bastion menus ignore a selection and Enter in the same SSH write.
+	if !t.sendSecret([]byte(step.Reply)) || !t.sendSecret([]byte("\r")) {
 		return m.cancelled
 	}
+	return state.finishExpectStep(t, line)
+}
+
+func (state *State) advanceExpectCode(s *Session, current Host, line string) string {
+	t, e := s.term, s.term.expect
+	m := state.expectText()
+	secret, found := state.savedPasswordTOTP(otpName(current))
+	if !found {
+		return m.noCode
+	}
+	account := state.totpWindows().account(s.endpoint, secret)
+	if e.waitAccount != nil && account != *e.waitAccount {
+		return m.cancelled
+	}
+	if c := e.typing; c != nil {
+		wall := state.options.WallNow()
+		if !wall.Add(secret.Remaining(wall)).Equal(c.until) {
+			return m.cancelled
+		}
+		if c.next == secret.Digits {
+			if !t.sendSecret([]byte("\r")) {
+				return m.cancelled
+			}
+			return state.finishExpectStep(t, line)
+		}
+		code := secret.Code(wall)
+		if !t.sendSecret([]byte{code[c.next]}) {
+			return m.cancelled
+		}
+		c.next++
+		e.scheduleNextDigit(state)
+		return ""
+	}
+
+	// Reserve the window on the first accepted digit so another terminal
+	// cannot start using the same code while we type.
+	duration := time.Duration(secret.Digits) * expectCodeInterval
+	delay, started := state.writeFreshTOTP(account, secret, duration, func(code string) bool {
+		return t.sendSecret([]byte{code[0]})
+	})
+	if delay > 0 && e.waitAccount == nil {
+		e.deadline += delay
+	}
+	e.row, e.version = t.screen.LiveCursorStamp()
+	e.waitAccount = &account
+	if delay > 0 {
+		e.sendAt = min(state.now()+delay, e.deadline)
+		e.schedule(state, e.sendAt)
+		return ""
+	}
+	if !started {
+		return m.cancelled
+	}
+	e.typing = &expectCode{shell: t.shell, prompt: line, until: state.totpWindows().used[account], next: 1}
+	e.scheduleNextDigit(state)
+	return ""
+}
+
+func (state *State) finishExpectStep(t *terminal, line string) string {
+	e := t.expect
 	if e.step+1 == len(e.plan.Steps) {
-		return m.done
+		return state.expectText().done
 	}
 	e.beforePrompt = line
 	state.startExpectStep(t, e.step+1)

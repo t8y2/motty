@@ -223,6 +223,103 @@ func TestLoginExpectDelayGuards(t *testing.T) {
 	}
 }
 
+// Drive the remaining five digits and Enter after the first digit.
+func finishExpectCode(advance func(time.Duration)) {
+	for range 6 {
+		advance(30 * time.Millisecond)
+	}
+}
+
+func TestLoginExpectCodePacing(t *testing.T) {
+	state, s, sh, advance := expectFixture(t, expectStep{TOTP: true, DelayMS: 1000, Prompt: "请输入手机令牌OTP:"})
+	s.term.enterCRLF = true
+	sh.say("请输入手机令牌OTP: ")
+	advance(time.Second)
+	const code = "359152"
+	for i := 1; i <= len(code); i++ {
+		sh.say("*")
+		advance(29 * time.Millisecond)
+		if sh.typed() != code[:i] || s.term.expect == nil || s.term.expect.wakeAt != state.now()+time.Millisecond {
+			t.Fatalf("expected exactly %d digits and a scheduled wake", i)
+		}
+		advance(time.Millisecond)
+	}
+	if sh.typed() != code+"\r\n" || s.term.expect != nil || state.status != state.expectText().done {
+		t.Fatal("did not submit the masked code using the host line ending")
+	}
+}
+
+func TestLoginExpectCodeInterrupted(t *testing.T) {
+	for _, change := range []string{"takeover", "prompt", "approval", "shell", "write", "expired", "secret"} {
+		t.Run(change, func(t *testing.T) {
+			state, s, sh, advance := expectFixture(t, expectStep{TOTP: true, DelayMS: 1000})
+			sh.say("OTP: ")
+			advance(time.Second)
+			next := &fakeShell{}
+			switch change {
+			case "takeover":
+				state.clickExpectCancel(hitExpectCancel.At(int(s.ID)))
+			case "prompt":
+				sh.say("\rPassword: ")
+			case "approval":
+				state.hosts[0].loginSteps.Approval = ""
+			case "shell":
+				s.term.shell = next
+			case "write":
+				sh.refuse = true
+			case "expired":
+				state.options.WallNow = func() time.Time { return time.Unix(90, 0) }
+			case "secret":
+				if err := state.secrets.vault.Set(otpName(s.host), "otpauth://totp/A?secret="+testOTPSeed+"&digits=8"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			finishExpectCode(advance)
+			if sh.typed() != "3" || next.typed() != "" || s.term.expect != nil || state.status == state.expectText().done {
+				t.Fatal("continued after interruption")
+			}
+		})
+	}
+}
+
+func TestLoginExpectCodeLateWake(t *testing.T) {
+	state, s, sh, advance := expectFixture(t, expectStep{TOTP: true, DelayMS: 1000})
+	sh.say("OTP: ")
+	advance(time.Second)
+	confirmRule(t, state, 1, "Code:", "otp")
+	if state.sessions[1].term.totpWait == nil {
+		t.Fatal("another terminal reused a partially sent code")
+	}
+	advance(100 * time.Millisecond)
+	advance(29 * time.Millisecond)
+	if sh.typed() != "35" {
+		t.Fatal("late wake bunched up digits")
+	}
+	advance(time.Millisecond)
+	for range 3 {
+		advance(30 * time.Millisecond)
+	}
+	sh.refuse = true
+	advance(30 * time.Millisecond)
+	if sh.typed() != "359152" || s.term.expect != nil || state.status != state.expectText().cancelled {
+		t.Fatal("reported success after Enter was refused")
+	}
+}
+
+func TestLoginExpectCodeRollover(t *testing.T) {
+	_, _, sh, advance := expectFixture(t, expectStep{TOTP: true, DelayMS: 900})
+	sh.say("OTP: ")
+	advance(900 * time.Millisecond)
+	if sh.typed() != "" {
+		t.Fatal("started a code too close to expiry")
+	}
+	advance(100 * time.Millisecond)
+	finishExpectCode(advance)
+	if sh.typed() != "359152\r" {
+		t.Fatal("did not use the next code")
+	}
+}
+
 func TestLoginExpectTimedOTPRetry(t *testing.T) {
 	state, s, sh, advance := expectFixture(t, expectStep{TOTP: true, DelayMS: 500}, expectStep{Reply: "101", DelayMS: 250})
 	confirmRule(t, state, 1, "Code:", "otp")
@@ -232,6 +329,7 @@ func TestLoginExpectTimedOTPRetry(t *testing.T) {
 		t.Fatal("no wake scheduled for fresh code")
 	}
 	advance(500 * time.Millisecond)
+	finishExpectCode(advance)
 	if sh.typed() != "359152\r" || s.term.expect == nil || s.term.expect.sendAt != state.now()+250*time.Millisecond {
 		t.Fatal("target timer did not start after OTP")
 	}
@@ -438,10 +536,11 @@ func TestLoginExpectMenu(t *testing.T) {
 		t.Fatal(got)
 	}
 	code := "2\r359152\r"
-	check(2400, "\r\n请输入手机令牌OTP: ", code)
-	check(3149, "\r\n资产列表\r\n> ", code)
-	check(3150, "", code+"103\r")
-	if !slices.Equal(writes, []string{"2", "\r", "359152\r", "103", "\r"}) {
+	check(2400, "\r\n请输入手机令牌OTP: ", "2\r3")
+	finishExpectCode(advance)
+	check(3329, "\r\n资产列表\r\n> ", code)
+	check(3330, "", code+"103\r")
+	if !slices.Equal(writes, []string{"2", "\r", "3", "5", "9", "1", "5", "2", "\r", "103", "\r"}) {
 		t.Fatalf("unexpected write boundaries: %q", writes)
 	}
 	if s.term.expect != nil {
@@ -521,7 +620,9 @@ func TestLoginExpectTextNeedsMenu(t *testing.T) {
 	send("\r\nPlease select: ", 0)
 	send("\r\nAfter verification, choose a server.\r\n请选择多因子认证方式：\r\n[2] 手机令牌OTP", 0)
 	send("\r\n> ", 1)
-	send("\r\nCode: ", 2)
+	sh.say("\r\nCode: ")
+	advance(time.Second)
+	finishExpectCode(advance)
 	send("\r\n正在验证，请稍候...", 2)
 	send("\r\n> ", 2)
 	send("\r\nSelect: ", 2)
@@ -536,6 +637,7 @@ func TestLoginExpectTextNeedsMenu(t *testing.T) {
 		_, s, sh, advance := expectFixture(t, code, asset)
 		sh.say("Code: ")
 		advance(time.Second)
+		finishExpectCode(advance)
 		sh.say("\r\n" + line)
 		advance(time.Second)
 		if s.term.expect != nil || strings.Count(sh.typed(), "\r") != 1 {
@@ -632,6 +734,7 @@ func TestLoginExpectCustomPrompts(t *testing.T) {
 	}
 	sh.say("： ")
 	advance(0)
+	finishExpectCode(advance)
 	if sh.typed() != "359152\r" {
 		t.Fatal("missing code at the configured second factor prompt")
 	}
@@ -674,6 +777,7 @@ func TestLoginExpectAssetPrompts(t *testing.T) {
 		_, _, sh, advance := expectFixture(t, expectStep{TOTP: true, DelayMS: 100}, expectStep{Reply: "1", DelayMS: 100})
 		sh.say("OTP: ")
 		advance(time.Second)
+		finishExpectCode(advance)
 		sh.say("\r\n" + prompt)
 		advance(time.Second)
 		if sh.typed() != "359152\r1\r" {
@@ -709,6 +813,7 @@ func TestLoginExpectQualifiedPassword(t *testing.T) {
 			advance(time.Second)
 			want := ""
 			if prompt == line {
+				finishExpectCode(advance)
 				want = "359152\r"
 			}
 			if sh.typed() != want {
