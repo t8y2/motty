@@ -807,6 +807,9 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		state.openGlobalLoginForm()
 		return true
 	}
+	if state.clickCommandSafetySettings(id) {
+		return true
+	}
 	if state.clickLocalShell(id) || state.clickStartupHosts(id) || state.clickSSHHostDefaults(id) {
 		return true
 	}

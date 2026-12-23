@@ -4107,6 +4107,8 @@ func (state *State) declareDialogs() {
 		state.declareHostDialog()
 	case modalTerminalInput:
 		state.declareTerminalInputConfirm()
+	case modalCommandSafety:
+		state.declareCommandSafetyDialog()
 	case modalPasteReview:
 		state.declarePasteReviewDialog()
 	case modalRemoteClipboard:
