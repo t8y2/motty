@@ -383,3 +383,133 @@ func TestManualSuFromChildFailedSwitchKeepsChildDirectory(t *testing.T) {
 		})
 	}
 }
+
+func TestManualSudoFollowsChildDirectoryUntilTheParentReturns(t *testing.T) {
+	cases := []struct {
+		line       string
+		prompt     string
+		childPath  string
+		wantUser   string
+		wantPresrv bool
+	}{
+		{"sudo -i", "root@server:~# ", "/etc/nginx", "root", false},
+		{"sudo --login", "root@server:~# ", "/var/log", "root", false},
+		{"sudo -s", "root@server:/home/user# ", "/etc", "root", true},
+		{"sudo --shell", "root@server:/home/user# ", "/tmp", "root", true},
+		{"sudo su", "root@server:/home/user# ", "/srv/app", "root", false},
+		{"sudo su -", "root@server:~# ", "/opt/data", "root", false},
+		{"sudo -E -s", "root@server:/home/user# ", "/var/lib", "root", true},
+		{"sudo -H -i", "root@server:~# ", "/usr/local", "root", false},
+		{"sudo -u alice -i", "alice@server:~$ ", "/home/alice/work", "alice", false},
+		{"sudo -iu alice", "alice@server:~$ ", "/home/alice/bin", "alice", false},
+		{"sudo -u bob su - alice", "alice@server:~$ ", "/opt/alice", "alice", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.line, func(t *testing.T) {
+			state, s, shell := manualSuSession(t)
+			synctest.Test(t, func(t *testing.T) {
+				now := time.Second
+				state.options.Now = func() time.Duration { return now }
+				tr := s.term
+				s.startDirectory = "/home/user"
+
+				state.typed(s, []byte(tc.line))
+				state.typedKey(s, []byte("\r"))
+				if !tr.injection.subshell.pending || tr.injection.subshell.targetUser != tc.wantUser || tr.injection.subshell.preserveEnvShell != tc.wantPresrv {
+					t.Fatalf("unexpected subshell state for %q: %+v", tc.line, tr.injection.subshell)
+				}
+				state.applyOutput(s, []byte(tc.line+"\r\n"+folderSyncMarker(s, "C")+"[sudo] password for user: "))
+				now += time.Second
+				state.advanceInjection(s, now)
+				if got := shell.typed(); got != tc.line+"\r" || tr.injection.holding() {
+					t.Fatalf("input at password prompt: %q", got)
+				}
+				state.typed(s, []byte("example"))
+				state.typedKey(s, []byte("\r"))
+				state.applyOutput(s, []byte("\r\n"+tc.prompt))
+				now += time.Second
+				state.advanceInjection(s, now)
+				synctest.Wait()
+				state.advanceInjection(s, now)
+				if !strings.Contains(shell.typed(), "motty-cwd;") {
+					t.Fatalf("missing child hook for %q: phase=%v pending=%+v input=%q", tc.line, tr.injection.phase, tr.injection.subshell, shell.typed())
+				}
+
+				report := func(path string) string {
+					return "\x1b]777;motty-cwd;" + tr.folderToken + ";su;file://host" + path + "\a"
+				}
+				state.applyOutput(s, sshconn.IntegrationReadyMarker(tr.folderToken))
+				state.applyOutput(s, []byte(report(tc.childPath)))
+				if tr.followPath != tc.childPath || s.startDirectory != "/home/user" {
+					t.Fatalf("child %q (want %q), parent reconnect %q", tr.followPath, tc.childPath, s.startDirectory)
+				}
+
+				state.typed(s, []byte("exit"))
+				state.typedKey(s, []byte("\r"))
+				state.applyOutput(s, []byte(folderSyncMarker(s, "A")+"\x1b]7;file://host/home/user\auser@host:~$ "+folderSyncMarker(s, "B")+report("/late")))
+				if tr.followPath != "/home/user" || !tr.integrated {
+					t.Fatalf("parent did not resume after %q: %q", tc.line, tr.followPath)
+				}
+			})
+		})
+	}
+}
+
+func TestManualSudoRejectsNonInteractiveAndUnsafeForms(t *testing.T) {
+	cases := []string{
+		"sudo -i ls",
+		"sudo -s whoami",
+		"sudo su -c whoami",
+		"sudo su -s /bin/sh",
+		"sudo -i; cat",
+		"sudo -i;cat",
+		"sudo -s && ls",
+		"sudo -u alice",
+		"sudo -b -i",
+		"sudo -u -i",
+		"sudo --user -i",
+		"sudo --unknown -i",
+		"sudo -i $(whoami)",
+	}
+	for _, line := range cases {
+		t.Run(line, func(t *testing.T) {
+			state, s, shell := manualSuSession(t)
+			state.typed(s, []byte(line))
+			state.typedKey(s, []byte("\r"))
+			if s.term.injection.subshell.pending {
+				t.Fatalf("unexpectedly armed subshell for %q: %+v", line, s.term.injection.subshell)
+			}
+			state.applyOutput(s, []byte("\r\n"+folderSyncMarker(s, "C")+"root@host:~# "))
+			state.advanceInjection(s, state.now()+time.Second)
+			if s.term.injection.holding() || shell.typed() != line+"\r" {
+				t.Fatalf("unexpected activation for %q: %q", line, shell.typed())
+			}
+		})
+	}
+}
+
+func TestManualShellSwitchPasswordlessSudo(t *testing.T) {
+	state, s, shell := manualSuSession(t)
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Second
+		state.options.Now = func() time.Duration { return now }
+		tr := s.term
+		s.startDirectory = "/home/user"
+
+		state.typed(s, []byte("sudo -i"))
+		state.typedKey(s, []byte("\r"))
+		state.applyOutput(s, []byte("sudo -i\r\n"+folderSyncMarker(s, "C")+"root@server:~# "))
+		now += time.Second
+		state.advanceInjection(s, now)
+		synctest.Wait()
+		state.advanceInjection(s, now)
+		if !strings.Contains(shell.typed(), "motty-cwd;") {
+			t.Fatalf("missing child hook for passwordless sudo -i: %q", shell.typed())
+		}
+		state.applyOutput(s, sshconn.IntegrationReadyMarker(tr.folderToken))
+		state.applyOutput(s, []byte("\x1b]777;motty-cwd;"+tr.folderToken+";su;file://host/root\a"))
+		if tr.followPath != "/root" || s.startDirectory != "/home/user" {
+			t.Fatalf("child %q, parent reconnect %q", tr.followPath, s.startDirectory)
+		}
+	})
+}

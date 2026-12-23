@@ -182,42 +182,145 @@ func (t *terminal) noteManualShellSwitch(line string) {
 		sourcePrompt = t.inputGuard.childPrompt
 	}
 	line = strings.TrimSpace(line)
-	// Interactive forms: su, su user, su -, su - user, su -l [user],
-	// su --login [user]. A plain su keeps the environment but still reaches
-	// a shell prompt, so it needs the same directory hook. Forms with other
-	// options can run a program (`su -c`) or change the shell (`su -s`).
-	if line != "su" && !strings.HasPrefix(line, "su ") {
-		return
-	}
-	args := strings.Fields(line)
-	if len(args) < 1 || len(args) > 3 {
-		return
-	}
-	user := "root"
-	switch {
-	case len(args) == 2 && !strings.HasPrefix(args[1], "-"):
-		user = args[1] // su user
-	case len(args) == 2:
-		if args[1] != "-" && args[1] != "-l" && args[1] != "--login" {
-			return
-		}
-	case len(args) == 3:
-		if args[1] != "-" && args[1] != "-l" && args[1] != "--login" {
-			return
-		}
-		user = args[2]
-	}
-	if !loginShellUser.MatchString(user) {
+	sw, ok := parseManualShellSwitch(line)
+	if !ok || !loginShellUser.MatchString(sw.targetUser) {
 		return
 	}
 	t.injection.subshell = subshellInjection{
-		manual: true, pending: true, targetUser: user, activeLine: line,
-		beforePrompt: sourcePrompt, sourcePrompt: sourcePrompt, armedAt: t.recordingNow(),
+		manual: true, pending: true, targetUser: sw.targetUser,
+		preserveEnvShell: sw.preserveEnvShell,
+		parentShellPath:  t.injection.probe.path,
+		activeLine:       line,
+		beforePrompt:     sourcePrompt, sourcePrompt: sourcePrompt, armedAt: t.recordingNow(),
 		// A directory-only child sends no 133 C for its commands: the
 		// prompt that owned this line is the proof Enter ran it.
 		started:   childPrompt,
 		fromChild: childPrompt,
 	}
+}
+
+// parseManualShellSwitch matches only simple, single interactive su/sudo
+// commands typed directly at a shell prompt. Compound lines, redirections,
+// substitutions, and commands with extra program arguments are rejected so
+// Motty never arms a child-directory hook for a non-interactive command.
+func parseManualShellSwitch(line string) (interactiveShellSwitch, bool) {
+	if line == "" || strings.ContainsAny(line, ";&|<>`$()\\\"'\n\r") {
+		return interactiveShellSwitch{}, false
+	}
+	args := strings.Fields(line)
+	if len(args) == 0 {
+		return interactiveShellSwitch{}, false
+	}
+	switch args[0] {
+	case "su":
+		return parseManualSuSwitch(args[1:])
+	case "sudo":
+		return parseManualSudoSwitch(args[1:])
+	default:
+		return interactiveShellSwitch{}, false
+	}
+}
+
+// Interactive su forms: su, su user, su -, su - user, su -l [user],
+// su --login [user]. A plain su keeps the environment but still reaches a
+// shell prompt, so it needs the same directory hook. Forms with other options
+// can run a program (`su -c`) or change the shell (`su -s`).
+func parseManualSuSwitch(args []string) (interactiveShellSwitch, bool) {
+	if len(args) > 2 {
+		return interactiveShellSwitch{}, false
+	}
+	user := "root"
+	switch {
+	case len(args) == 0:
+	case len(args) == 1 && !strings.HasPrefix(args[0], "-"):
+		user = args[0] // su user
+	case len(args) == 1:
+		if args[0] != "-" && args[0] != "-l" && args[0] != "--login" {
+			return interactiveShellSwitch{}, false
+		}
+	case len(args) == 2:
+		if args[0] != "-" && args[0] != "-l" && args[0] != "--login" {
+			return interactiveShellSwitch{}, false
+		}
+		user = args[1]
+	}
+	return interactiveShellSwitch{targetUser: user}, true
+}
+
+// Interactive sudo forms: sudo -i/--login, sudo -s/--shell, or sudo su [...]
+// with safe options only (e.g. -u/--user, -E, -H, -n, -k, -P, -S).
+// Commands that follow -i/-s (e.g. "sudo -i ls") or unknown flags are rejected.
+func parseManualSudoSwitch(args []string) (interactiveShellSwitch, bool) {
+	sw := interactiveShellSwitch{targetUser: "root"}
+	interactive := false
+	loginFlag := false
+	shellFlag := false
+	takesUser := false
+	for i, arg := range args {
+		if takesUser {
+			sw.targetUser = arg
+			takesUser = false
+			continue
+		}
+		if strings.HasPrefix(arg, "--") {
+			switch {
+			case arg == "--login":
+				interactive = true
+				loginFlag = true
+			case arg == "--shell":
+				interactive = true
+				shellFlag = true
+			case arg == "--user":
+				takesUser = true
+			case strings.HasPrefix(arg, "--user="):
+				sw.targetUser = strings.TrimPrefix(arg, "--user=")
+			case arg == "--preserve-env" || arg == "--set-home" || arg == "--non-interactive" ||
+				arg == "--reset-timestamp" || arg == "--preserve-groups" || arg == "--stdin":
+			default:
+				return interactiveShellSwitch{}, false
+			}
+			continue
+		}
+		if strings.HasPrefix(arg, "-") && len(arg) > 1 {
+			flags := arg[1:]
+			for at, flag := range flags {
+				switch flag {
+				case 'i':
+					interactive = true
+					loginFlag = true
+				case 's':
+					interactive = true
+					shellFlag = true
+				case 'E', 'H', 'n', 'k', 'P', 'S':
+				case 'u':
+					if at < len(flags)-1 {
+						sw.targetUser = flags[at+1:]
+					} else {
+						takesUser = true
+					}
+					at = len(flags)
+				default:
+					return interactiveShellSwitch{}, false
+				}
+				if at >= len(flags) {
+					break
+				}
+			}
+			continue
+		}
+		if interactive {
+			return interactiveShellSwitch{}, false
+		}
+		if arg == "su" {
+			return parseManualSuSwitch(args[i+1:])
+		}
+		return interactiveShellSwitch{}, false
+	}
+	if takesUser || !interactive {
+		return interactiveShellSwitch{}, false
+	}
+	sw.preserveEnvShell = shellFlag && !loginFlag
+	return sw, true
 }
 
 var loginShellUser = regexp.MustCompile(`^[a-zA-Z0-9_.][a-zA-Z0-9_.-]{0,63}$`)
