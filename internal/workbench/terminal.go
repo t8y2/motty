@@ -54,6 +54,15 @@ type Shell interface {
 	Close()
 }
 
+// isolatedScreenReflowShell reports whether shell's host reflows its screen
+// independently of the terminal's scrollback, as ConPTY does.
+func isolatedScreenReflowShell(shell Shell) bool {
+	if reporter, ok := shell.(interface{ IsolatedScreenReflow() bool }); ok {
+		return reporter.IsolatedScreenReflow()
+	}
+	return false
+}
+
 // predictedInput is a shell whose transport reports which input the server has
 // applied and whether the link has been heard from recently. The prediction
 // overlay uses it to tell "the keystroke is still on its way" from "the server
@@ -2017,6 +2026,7 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 	if reporter, ok := shell.(interface{ Integrated() bool }); ok {
 		t.integrated = reporter.Integrated()
 	}
+	t.screen.SetIsolatedScreenReflow(isolatedScreenReflowShell(shell))
 	t.shellSize = state.terminalSize(t.screen.Size())
 	t.shellWaiting = false
 	t.shellOpened = state.now()
@@ -2856,6 +2866,11 @@ func (state *State) fitTerminal(session *Session) {
 	}
 	t.prediction.reset()
 	t.sync = nil
+	if t.shell != nil {
+		// The shell's console can switch between cooked and raw input while
+		// programs start and exit, which decides how its screen reflows.
+		t.screen.SetIsolatedScreenReflow(isolatedScreenReflowShell(t.shell))
+	}
 	// Reflow can push the line count past a power of ten and widen the gutter
 	// by one digit; converge before notifying the shell once.
 	for range gutterMaxNumberChars {

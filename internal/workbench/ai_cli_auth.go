@@ -214,6 +214,7 @@ func (s *State) aiBeginCLILogin(id string, device bool) {
 			login.dir, login.release = dir, release
 			login.cleanup = cleanup
 			login.term.shell = shell
+			login.term.screen.SetIsolatedScreenReflow(isolatedScreenReflowShell(shell))
 			// A login TUI may ask the terminal for DA1, cursor-position or color
 			// reports. The normal terminal answers them; this private terminal must
 			// too, or the provider waits forever for a reply. Do not wire the
@@ -376,6 +377,9 @@ func (s *State) declareAICLILogin() {
 			cols := max(20, int(area.Width/max(s.cellWidth, 1)))
 			rows := max(5, int(area.Height/max(s.cellHeight, 1)))
 			if columns, lines := term.screen.Size(); columns != cols || lines != rows {
+				if term.shell != nil {
+					term.screen.SetIsolatedScreenReflow(isolatedScreenReflowShell(term.shell))
+				}
 				term.screen.Resize(cols, rows)
 				if term.shell != nil {
 					s.tellShellSize(term, s.terminalSize(cols, rows))

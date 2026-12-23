@@ -277,6 +277,12 @@ type Terminal struct {
 	imageWake  func()
 
 	replyFn func([]byte)
+	// isolatedScreenReflow makes a width change reflow the visible screen
+	// separately from the scrollback. A Windows pseudo console reflows only
+	// its own viewport-sized buffer and lays out prompts in that coordinate
+	// space, so matching its screen keeps input where the program expects it;
+	// see SetIsolatedScreenReflow.
+	isolatedScreenReflow bool
 	// programStatus holds the records programs reported with OSC 7501. The
 	// callback sees the most urgent record when that display changes.
 	programStatus         programStatusStore
@@ -437,6 +443,16 @@ func (t *Terminal) Modes() Modes { return t.modes }
 // with (device attributes, cursor position reports, color queries). The slice
 // is only valid during the call; the function must not block.
 func (t *Terminal) SetReply(reply func([]byte)) { t.replyFn = reply }
+
+// SetIsolatedScreenReflow controls whether a width change reflows the visible
+// screen on its own, independently of the scrollback above it. Terminals
+// normally reflow the history and screen as one stream, filling the viewport
+// from history again. A Windows pseudo console keeps only its viewport-sized
+// buffer: it reflows those rows alone and addresses the screen in their
+// coordinates. Isolated reflow keeps the terminal's screen laid out the same
+// way, leaving blank rows below the text when reflow shortens the screen, as
+// the pseudo console does.
+func (t *Terminal) SetIsolatedScreenReflow(on bool) { t.isolatedScreenReflow = on }
 
 // SetAdvertiseSixel controls whether DA1 reports Sixel graphics support.
 func (t *Terminal) SetAdvertiseSixel(on bool) { t.hideSixel = !on }
@@ -1289,7 +1305,11 @@ func (t *Terminal) Resize(cols, rows int) {
 	}
 	t.tabs = defaultTabs(cols, t.tabs[:min(oldCols, cols)])
 	if cols != oldCols {
-		t.reflowMain(rows == oldRows)
+		if t.isolatedScreenReflow && !t.onAlt {
+			t.reflowMainIsolated()
+		} else {
+			t.reflowMain(rows == oldRows)
+		}
 	}
 
 	cursor := &t.cy
@@ -1298,11 +1318,11 @@ func (t *Terminal) Resize(cols, rows int) {
 		// row resizes to the main cursor captured when enterAlt ran rather than
 		// an unrelated older saved cursor left behind before ?47h / ?1047h
 		// (#2693).
-		t.resizeLines(&t.main, rows, &t.altMainY, true)
-		t.resizeLines(&t.alt, rows, cursor, false)
+		t.resizeLines(&t.main, rows, &t.altMainY, true, false)
+		t.resizeLines(&t.alt, rows, cursor, false, false)
 	} else {
-		t.resizeLines(&t.main, rows, cursor, true)
-		t.resizeLines(&t.alt, rows, nil, false)
+		t.resizeLines(&t.main, rows, cursor, true, t.isolatedScreenReflow)
+		t.resizeLines(&t.alt, rows, nil, false, false)
 	}
 	t.rows = rows
 	// DECSTBM sets vertical margins only, so a column-only resize keeps the
@@ -1324,7 +1344,7 @@ func (t *Terminal) Resize(cols, rows int) {
 
 // resizeLines adapts one buffer to the new row count (and the already updated
 // column count). cursorY, when set, is the cursor row to keep on screen.
-func (t *Terminal) resizeLines(s *screen, rows int, cursorY *int, useHistory bool) {
+func (t *Terminal) resizeLines(s *screen, rows int, cursorY *int, useHistory, isolated bool) {
 	for _, l := range s.lines {
 		t.fitCols(l)
 	}
@@ -1373,7 +1393,7 @@ func (t *Terminal) resizeLines(s *screen, rows int, cursorY *int, useHistory boo
 		pulled := 0
 		if cursorY != nil {
 			*cursorY = clampInt(*cursorY, 0, len(s.lines)-1)
-			if useHistory && *cursorY == len(s.lines)-1 {
+			if useHistory && !isolated && *cursorY == len(s.lines)-1 {
 				pulled = min(rows-len(s.lines), t.histCount)
 			}
 		}

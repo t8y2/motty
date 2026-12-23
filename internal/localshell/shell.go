@@ -99,6 +99,11 @@ type backend struct {
 	program string
 	// integrated reports whether prompt/directory integration was installed.
 	integrated bool
+	// isolatedScreenReflow reports whether the backend's console host
+	// currently owns a viewport-sized screen whose reflow the terminal must
+	// match, as ConPTY's console does while it edits a cooked input line. The
+	// terminal then reflows its scrollback separately.
+	isolatedScreenReflow func() bool
 	// foreground reads the argv of the program the user is looking at. Nil
 	// where the platform cannot tell.
 	foreground func() ([]string, bool)
@@ -154,6 +159,15 @@ func (shell *Shell) Kind() shellkind.Kind { return shell.kind }
 // Integrated reports whether the local shell was started with prompt and
 // directory integration hooks.
 func (shell *Shell) Integrated() bool { return shell.integrated }
+
+// IsolatedScreenReflow reports that the backend's console host currently
+// reflows only a viewport-sized screen of its own, as Windows' ConPTY does
+// while it edits a cooked input line, instead of sharing the terminal's
+// scrollback. Call it before resizing the terminal, since the console can
+// switch between cooked and raw input as programs start and finish.
+func (shell *Shell) IsolatedScreenReflow() bool {
+	return shell.b.isolatedScreenReflow != nil && shell.b.isolatedScreenReflow()
+}
 
 // liveShells counts shells that were started and not yet closed: each holds a
 // pty and four goroutines until Close.

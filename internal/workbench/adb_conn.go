@@ -205,6 +205,7 @@ var adbNativePrompt = regexp.MustCompile(`^(?:[0-9]+\|)?[[:alnum:]_.-]+:/[^\r\n]
 
 func newADBStartupShell(shell Shell, cols, rows int, token, reporterPath string) *adbStartupShell {
 	startup := &adbStartupShell{Shell: shell, screen: term.New(max(1, cols), max(1, rows), 0), reporterPath: reporterPath, hintAt: time.Now().Add(adbStartupHintDelay)}
+	startup.screen.SetIsolatedScreenReflow(isolatedScreenReflowShell(shell))
 	startup.screen.SetPromptToken(token)
 	startup.screen.SetShellDirectory(func(term.Cwd, string) { startup.confirmed = true })
 	startup.resetIdle()
@@ -322,8 +323,10 @@ func (shell *adbStartupShell) Write(p []byte) bool {
 }
 
 func (shell *adbStartupShell) Resize(size termsize.Size) {
+	isolated := isolatedScreenReflowShell(shell.Shell)
 	shell.mu.Lock()
 	if shell.screen != nil && size.Cols > 0 && size.Rows > 0 {
+		shell.screen.SetIsolatedScreenReflow(isolated)
 		shell.screen.Resize(size.Cols, size.Rows)
 	}
 	shell.mu.Unlock()
