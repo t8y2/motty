@@ -1333,6 +1333,13 @@ func (state *State) desktopControlChord(view *desktopView, event gfx.KeyEvent) b
 	return true
 }
 
+// remotePastesWithCommand reports whether the remote desktop pastes with
+// Command+V instead of Ctrl+V (desktop.CommandPaste).
+func remotePastesWithCommand(view *desktopView) bool {
+	remote, ok := view.session.(desktop.CommandPaste)
+	return ok && remote.CommandPastes()
+}
+
 // desktopShortcut keeps Motty's own shortcuts from running while the keyboard
 // belongs to the remote desktop. Only the escape chord is Motty's then.
 func (state *State) desktopShortcut(view *desktopView, event gfx.KeyEvent) gfx.EventResult {
@@ -1408,7 +1415,8 @@ func (state *State) desktopKey(session *Session, event gfx.KeyEvent) gfx.EventRe
 		return gfx.EventResult{Handled: true}
 	}
 	if key, ok := desktopKeyEvent(event); ok {
-		if event.Modifiers == gfx.ModifierControl && key.Rune == 'v' {
+		if key.Rune == 'v' && (event.Modifiers == gfx.ModifierControl ||
+			view.isVNC() && view.clipboard && event.Modifiers == primaryModifier) {
 			if !event.Repeat {
 				state.pasteDesktopFromClipboard(view)
 			}
@@ -1558,15 +1566,23 @@ func (state *State) desktopText(sessionID uint32, event app.TextEvent) app.TextS
 	return t.preedit
 }
 
-// pasteDesktop gives pasted text to a remote desktop. RDP and SPICE carry it
-// through the remote's clipboard, so the remote pastes it with its own chord;
-// VNC has no clipboard text transfer and types it as key events instead.
+// pasteDesktop gives pasted text to a remote desktop. RDP, SPICE and a VNC
+// desktop whose host shares its clipboard carry it through the remote's
+// clipboard, so the remote pastes it with its own chord. A VNC desktop that
+// does not share its clipboard types it as key events instead, so the text
+// stays off the remote clipboard.
 func (state *State) pasteDesktop(view *desktopView, event app.TextEvent) {
 	if view.readOnly {
 		return
 	}
 	if view.isRDP() || view.isSPICE() {
 		state.pasteDesktopClipboard(view, event)
+		return
+	}
+	if view.isVNC() && view.clipboard {
+		if event.Kind == app.TextPaste && event.Text != "" {
+			state.pasteDesktopClipboard(view, event)
+		}
 		return
 	}
 	if event.Kind == app.TextPaste && event.Text != "" {
@@ -1588,10 +1604,12 @@ func (state *State) pasteDesktop(view *desktopView, event app.TextEvent) {
 }
 
 // pasteDesktopClipboard makes a paste through the remote clipboard for a
-// protocol that carries text (RDP, SPICE): the text is offered to the remote
-// clipboard and the remote's paste chord is pressed. RDP offers text only
-// after its format list is accepted; SPICE hands text to the guest agent,
-// which serves it to the guest while the agent is connected.
+// protocol that carries text (RDP, SPICE, and VNC with clipboard sharing on):
+// the text is offered to the remote clipboard and the remote's paste chord is
+// pressed. RDP offers text only after its format list is accepted; SPICE hands
+// text to the guest agent, which serves it to the guest while the agent is
+// connected; VNC sends it as a ClientCutText, UTF-8 when the server supports
+// it and Latin-1 otherwise.
 func (state *State) pasteDesktopClipboard(view *desktopView, event app.TextEvent) {
 	if view.readOnly {
 		return
@@ -1616,17 +1634,28 @@ func (state *State) pasteDesktopClipboard(view *desktopView, event app.TextEvent
 		return
 	}
 	if event.Kind == app.TextPaste && event.Text != "" {
-		if view.sentClip != event.Text || view.files.dropped {
-			if err := view.session.SetClipboard(event.Text); err != nil {
-				view.sentClip = ""
-				return
-			}
-			view.sentClip, view.sentImage, view.files.dropped = event.Text, imageDigest{}, false
+		if !state.offerDesktopText(view, event.Text) {
+			return
 		}
 	} else if event.Kind == app.TextPasteNoText {
 		state.syncClipboardImage(view)
 	}
 	state.queueDesktopPaste(view)
+}
+
+// offerDesktopText gives text to the remote clipboard for the paste that
+// follows. It reports whether the remote takes it; a failed write clears what
+// was offered so the next paste sends it again.
+func (state *State) offerDesktopText(view *desktopView, text string) bool {
+	if view.sentClip == text && !view.files.dropped {
+		return true
+	}
+	if err := view.session.SetClipboard(text); err != nil {
+		view.sentClip = ""
+		return false
+	}
+	view.sentClip, view.sentImage, view.files.dropped = text, imageDigest{}, false
+	return true
 }
 
 // pasteDesktopFromClipboard pastes the current system clipboard into a focused

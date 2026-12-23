@@ -319,6 +319,14 @@ type ClipboardSharer interface {
 	SetClipboardSharing(shared bool)
 }
 
+// CommandPaste is a Session whose remote desktop pastes with Command+V
+// (Meta+V) instead of Ctrl+V, as macOS does. VNC reports it for a macOS
+// Screen Sharing server once it has identified it.
+type CommandPaste interface {
+	Session
+	CommandPastes() bool
+}
+
 // SetClipboardSharing resumes VNC without asking for the server's previous
 // copy when that answer would overwrite text the user has kept locally.
 func SetClipboardSharing(session Session, shared, keepLocal bool) {

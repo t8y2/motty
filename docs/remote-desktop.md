@@ -278,8 +278,10 @@ DesktopSize and ExtendedDesktopSize; pointer, key and cut-text messages.
   pseudo-encoding is not requested). The local pointer over the picture is a
   crosshair.
 * Clipboard sharing is per host and carries text only. Only the selected
-  VNC pane in the active, visible window shares text. The system paste
-  shortcut types the text directly on the remote desktop.
+  VNC pane in the active, visible window shares text. With sharing on, the
+  system paste shortcut gives the text to the remote clipboard and presses the
+  remote's paste chord (Command+V on a macOS desktop, Ctrl+V elsewhere); with
+  sharing off it types the text directly on the remote desktop.
   When you turn sharing back on or go directly from a desktop with
   sharing turned off to another desktop, the current text stays local.
   While it is protected, Motty waits for a new remote copy. Switching
@@ -567,7 +569,9 @@ Command+V is not translated like the others. Pressing the remote's Ctrl+V alone
 would paste what the remote already held, which is not what is on this computer's
 clipboard unless the two are shared. So the chord takes the path of the
 application's Edit -> Paste entry instead: it gives the remote the clipboard
-first, and types the text when it cannot.
+first, then presses the remote's paste chord (Command+V on a macOS Screen
+Sharing desktop, Ctrl+V elsewhere). A VNC desktop whose sharing is off types the
+text as key events instead.
 
 The Windows key is let go of before the Ctrl chord is sent, masked by a Ctrl
 press of its own, and that mask is a whole press and release: on an RDP server a
