@@ -130,6 +130,8 @@ func ResolveEngine(ctx context.Context, runner Runner) (Runner, Runtime, error) 
 	text := strings.TrimSpace(string(output))
 	if err != nil {
 		if system.tool != "" && text != "" {
+			text, _, _ = strings.Cut(text, "\n")
+			text = strings.TrimSpace(text)
 			if text == "motty-docker-missing" {
 				text = "command not found"
 			}

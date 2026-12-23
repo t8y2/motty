@@ -990,3 +990,11 @@ func TestInvalidContainerToolDoesNotRun(t *testing.T) {
 		t.Fatalf("%v %q", err, r.command)
 	}
 }
+
+func TestPinnedToolFailureIsSingleLine(t *testing.T) {
+	r := &captureRunner{output: []byte("connection refused\r\nmore details\n"), err: errors.New("exit 1")}
+	_, _, err := ResolveEngine(context.Background(), ForContainerTool(r, "linux", "podman"))
+	if err == nil || err.Error() != "podman: connection refused" {
+		t.Fatalf("failure = %v", err)
+	}
+}

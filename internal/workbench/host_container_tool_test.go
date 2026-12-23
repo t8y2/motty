@@ -1,6 +1,11 @@
 package workbench
 
-import "testing"
+import (
+	"slices"
+	"testing"
+
+	"motty/internal/sshconn"
+)
 
 func TestSSHContainerToolRoundTrip(t *testing.T) {
 	for _, tool := range []string{"", "docker", "podman", "nerdctl", "crictl"} {
@@ -15,5 +20,14 @@ func TestSSHContainerToolRoundTrip(t *testing.T) {
 		if editor.containerTool != "" {
 			t.Fatal("tool carried over to new host")
 		}
+	}
+}
+
+func TestHostContainerToolsBySystem(t *testing.T) {
+	if !slices.Equal(hostContainerTools(sshconn.SystemWindows), []string{"", "docker", "podman", "nerdctl"}) {
+		t.Fatal("unexpected Windows tools")
+	}
+	if !slices.Equal(hostContainerTools(sshconn.SystemUnknown), []string{"", "docker", "podman", "nerdctl", "crictl"}) {
+		t.Fatal("new hosts must offer all tools")
 	}
 }

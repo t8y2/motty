@@ -1306,7 +1306,7 @@ func (state *State) declareHostAlgoRows() {
 		} else {
 			state.declareHostEnterKey()
 		}
-		hostFormChoice(state.messages.FieldContainerTool, rowHeight, &editor.containerTool, []string{"", "docker", "podman", "nerdctl", "crictl"}, func(tool string) string {
+		hostFormChoice(state.messages.FieldContainerTool, rowHeight, &editor.containerTool, hostContainerTools(editor.system), func(tool string) string {
 			switch tool {
 			case "":
 				return state.messages.IconAuto
@@ -1544,4 +1544,12 @@ func (state *State) declareHostVNCRows() {
 			state.declareDesktopQualityRows()
 		}
 	})
+}
+
+func hostContainerTools(system sshconn.RemoteSystem) []string {
+	tools := []string{"", "docker", "podman", "nerdctl", "crictl"}
+	if system == sshconn.SystemWindows {
+		return tools[:len(tools)-1]
+	}
+	return tools
 }
