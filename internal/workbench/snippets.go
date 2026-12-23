@@ -531,7 +531,8 @@ func (state *State) deliverSnippet(entry snippet, command string, session *Sessi
 	if entry.Run {
 		input = append(input, '\r')
 	}
-	if !state.sendPasteInput(session, input, entry.BoundHost != "") {
+	if !state.sendReviewedTerminalInput(session, input, true) {
+		if state.modal == modalCommandSafety { return false }
 		state.showActionWarning(m.SnippetsTitle, m.StatusSnippetNotConnected)
 		return false
 	}

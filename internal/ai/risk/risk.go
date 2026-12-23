@@ -69,7 +69,17 @@ const (
 // Classify assesses a shell command line without running it. It never panics
 // and its work is bounded by the input size.
 func Classify(command string) Assessment {
-	st := &state{budget: workBudget}
+	return classify(command, nil)
+}
+
+// WalkCommands visits literal command names and their unevaluated arguments
+// using the same bounded analysis as Classify. Nothing is executed.
+func WalkCommands(command string, visit func(name string, args []string)) {
+	classify(command, visit)
+}
+
+func classify(command string, visit func(string, []string)) Assessment {
+	st := &state{budget: workBudget, visit: visit}
 	var a acc
 	src := command
 	if len(src) > maxInput {

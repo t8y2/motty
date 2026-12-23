@@ -1953,7 +1953,7 @@ func catalogFor(language Language) Messages {
 		messages.Toolbars = traditionalToolbars
 		messages.Autofill = traditionalAutofill
 		messages.Triggers = traditionalTriggers
-		messages.CommandSafety = chineseCommandSafety
+		messages.CommandSafety = traditionalCommandSafety
 		messages.RuleManagement = traditionalRuleManagement
 		messages.Credentials = traditionalCredentials
 		messages.ProxyProfiles = traditionalProxyProfiles

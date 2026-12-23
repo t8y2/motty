@@ -210,17 +210,15 @@ func (state *State) submitSend() {
 		if sender.runs() {
 			input = append(input, '\r')
 		}
+		// The current terminal types like the user does, so a broadcasting tab
+		// repeats the command in its panes; the others are named one by one.
 		// Only the current terminal follows keyboard broadcast. Explicit
 		// targets must each get one copy, even inside a broadcasting tab.
-		var accepted bool
-		if sender.target == sendCurrent {
-			accepted = state.typed(session, input)
-		} else {
-			accepted = session.term.send(input)
-		}
+		accepted := state.sendReviewedTerminalInput(session, input, sender.target == sendCurrent)
 		if accepted {
 			sent++
 		}
+		if state.modal == modalCommandSafety { return }
 	})
 	if targets == 0 {
 		if sender.target == sendChosen && len(sender.chosen) == 0 {
