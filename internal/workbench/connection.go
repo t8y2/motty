@@ -1312,6 +1312,7 @@ func (state *State) finishStartingConnection(session *Session, automatic bool) {
 		t.telnetLoginHandled = false
 		t.focusKnown, t.focusReported = false, false
 		t.endedClean = false
+		t.endedByInput = false
 		t.noShellTold = false
 		t.resetFolderSync()
 		t.rx = t.rx[:0]

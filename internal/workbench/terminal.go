@@ -161,6 +161,8 @@ type terminal struct {
 	inputSent             bool             // the user, or an autofill answer, wrote to the shell: it did not end on its own
 	ended                 bool             // the shell finished, or never started
 	endedClean            bool             // it finished with no error: a clean exit, as an exit status of zero
+	endedByInput          bool             // that clean exit came right after the user's own input, not from an idle logout
+	lastShellInput        time.Duration    // when input last went to the shell from noteShellInput; -1 until one does
 	shellOpened           time.Duration    // when the shell was asked for, to give a silent one up
 	opening               chan shellResult // a shell being opened in the background, until pump collects it
 	adbRecordingTail      []byte           // incomplete directory report prefix held across recording chunks
@@ -1618,6 +1620,7 @@ func (t *terminal) allowScrollbackOnClear() {
 
 func (t *terminal) noteShellInput(p []byte) {
 	t.cancelTOTPWait()
+	t.lastShellInput = t.recordingNow()
 	// Debt the shell has proved stale must not outlive the prompt it was
 	// proved at: the user's next line would otherwise be counted as typeahead
 	// too, and promptReady would never come back for this shell.
@@ -2047,6 +2050,7 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 	t.shellWaiting = false
 	t.shellOpened = state.now()
 	t.idleLastInput = t.shellOpened
+	t.lastShellInput = -1
 	t.configureIdleKeepAlive(session)
 	state.armIdleKeepAlive(session, state.idleKeepAliveWait(session, t.idleLastInput), t.idleLastInput)
 	t.noShellTold = false
@@ -2497,6 +2501,9 @@ func (state *State) shellEnded(session *Session) {
 	state.goLive(session) // whatever it said, and that it ended, is the terminal's to show
 	err := t.shell.Err()
 	t.endedClean = err == nil
+	now := state.now()
+	t.endedByInput = err == nil && t.inputSent && t.lastShellInput >= 0 &&
+		now >= t.lastShellInput && now-t.lastShellInput <= cleanExitInputWindow
 	if _, stream := session.conn.(*streamConn); stream && err != nil {
 		// A stream reports no status once it is up, so this end would otherwise
 		// reach the connection log without a cause: the story would stop at
