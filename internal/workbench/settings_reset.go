@@ -64,6 +64,7 @@ var (
 		"terminal_font_main_weight", "terminal_font_bold_weight", "terminal_font_fallbacks", "terminal_ligatures_off", "terminal_intense",
 		"terminal_line_height", "terminal_line_height_percent",
 		"terminal_cursor", "terminal_cursor_program", "terminal_cursor_steady", "terminal_cursor_thickness",
+		"terminal_cursor_trail", "terminal_cursor_trail_dwell_ms", "terminal_cursor_trail_threshold", "terminal_cursor_trail_fast_ms", "terminal_cursor_trail_slow_ms",
 		"terminal_padding", "terminal_gutter", "terminal_scrollback", "terminal_scrollback_unlimited", "terminal_scrollbar_size", "terminal_word_wrap_off", "linux_ssh_bottom_rows",
 		"terminal_sixel_compat_mode",
 	}}

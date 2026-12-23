@@ -209,6 +209,7 @@ type terminal struct {
 	syncCommandPending    bool
 	submittedLines        int
 	blink                 cursorBlink
+	trail                 cursorTrail
 	wheelX                float32             // horizontal wheel travel not yet worth a whole cell
 	wheelY                float32             // vertical wheel travel not yet worth a whole cell
 	railScroll            float32             // horizontal or vertical tool-rail offset
