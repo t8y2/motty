@@ -361,6 +361,7 @@ func (state *State) declareSFTPPanel() {
 			}
 			ui.Row().Gap(2).Shrink(0).Children(func() {
 				s.placesAnchor = icon(sftpButton, listID, iconChevronDown, hint, false, iconButtonQuiet)
+				icon(sftpButton, hitSFTPCopyAddress, iconCopy, messages.SFTPWindow.CopyCurrentPath, folder.path == "", iconButtonQuiet)
 				icon(sftpButton, starID, starIcon, starHint, folder.path == "" || !local && (view.busy || !places.connected() || session.host.CatalogID == ""), iconButtonQuiet)
 			})
 		})

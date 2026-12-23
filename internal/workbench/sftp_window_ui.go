@@ -711,6 +711,7 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 					star, hint = iconStarSolid, m.SFTPWindow.FavoriteEdit
 				}
 				starDisabled := folder.path == "" || (local && tab.pendingLocal != "") || (!local && (view.busy || !tab.connected() || tab.session.host.CatalogID == ""))
+				icon(sftpPanePlacesCopy[side], iconCopy, m.SFTPWindow.CopyCurrentPath, folder.path == "", iconButtonQuiet)
 				icon(sftpPanePlacesStar[side], star, hint, starDisabled, iconButtonQuiet)
 			})
 			if folder.filterOpen {

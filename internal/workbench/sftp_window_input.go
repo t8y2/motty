@@ -833,6 +833,13 @@ func (w *sftpWindow) click(id gfx.ID) {
 			w.editFolderFavoriteOnSide(side)
 			return
 		}
+		if id == sftpPanePlacesCopy[side] {
+			if tab := w.visibleTabOn(side); tab != nil {
+				w.setActiveSide(side)
+				w.owner.copySFTPCurrentPath(tab.view)
+			}
+			return
+		}
 		if id == sftpPaneTransferBtn[side] {
 			w.setActiveSide(side)
 			w.queueSelectionFromSide(side)
