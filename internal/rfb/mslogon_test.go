@@ -214,8 +214,8 @@ func TestMSLogonIIAuthFailureAndMissingCredentials(t *testing.T) {
 
 func TestReadMSLogonParametersValidation(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
-		gen, mod, pub  uint64
+		name          string
+		gen, mod, pub uint64
 	}{
 		{"generator too small", 1, 0x7fffffff, 2},
 		{"even modulus", 5, 100, 3},
