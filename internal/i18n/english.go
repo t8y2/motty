@@ -4294,6 +4294,8 @@ var englishDesktop = DesktopMessages{
 	RemoteAudio:               "Play remote audio",
 	Microphone:                "Forward local microphone",
 	AllMonitors:               "Use all my monitors for the remote session",
+	AllMonitorsNote:           "Covers every monitor when the session is fullscreen. The server must accept that many monitors. On macOS, turn off “Displays have separate Spaces” in System Settings › Desktop & Dock.",
+	AllMonitorsUnavailable:    "Cannot cover every monitor, so fullscreen used one. The server must accept that many monitors; on macOS, turn off “Displays have separate Spaces” in System Settings › Desktop & Dock.",
 	FullscreenOnConnect:       "Open in fullscreen",
 	SharedFolder:              "Local folder shared as a drive",
 	SharedFolderPlaceholder:   "Empty: share nothing",

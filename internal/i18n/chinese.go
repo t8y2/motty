@@ -4294,6 +4294,8 @@ var chineseDesktop = DesktopMessages{
 	RemoteAudio:               "播放远程音频",
 	Microphone:                "转发本地麦克风",
 	AllMonitors:               "将我的所有监视器用于远程会话",
+	AllMonitorsNote:           "会话全屏时覆盖本机所有显示器。服务器须接受相应数量的显示器；macOS 还需在“系统设置 › 桌面与程序坞”关闭“显示器具有单独的空间”。",
+	AllMonitorsUnavailable:    "当前无法覆盖所有显示器，全屏只使用了一个显示器。服务器须接受相应数量的显示器；macOS 还需在“系统设置 › 桌面与程序坞”关闭“显示器具有单独的空间”。",
 	FullscreenOnConnect:       "连接时全屏",
 	SharedFolder:              "作为驱动器共享的本地文件夹",
 	SharedFolderPlaceholder:   "留空则不共享",

@@ -4293,6 +4293,8 @@ var traditionalDesktop = DesktopMessages{
 	RemoteAudio:               "播放遠端音訊",
 	Microphone:                "轉發本機麥克風",
 	AllMonitors:               "將我的所有螢幕用於遠端工作階段",
+	AllMonitorsNote:           "工作階段全螢幕時覆蓋本機所有顯示器。伺服器須接受相應數量的顯示器；macOS 還需在「系統設定 › 桌面與程式塢」關閉「顯示器具有單獨的空間」。",
+	AllMonitorsUnavailable:    "目前無法覆蓋所有顯示器，全螢幕只使用了一個顯示器。伺服器須接受相應數量的顯示器；macOS 還需在「系統設定 › 桌面與程式塢」關閉「顯示器具有單獨的空間」。",
 	FullscreenOnConnect:       "連線時全螢幕",
 	SharedFolder:              "作為磁碟機共用的本機資料夾",
 	SharedFolderPlaceholder:   "留空則不共用",
