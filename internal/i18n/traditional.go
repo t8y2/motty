@@ -113,6 +113,7 @@ var TraditionalMessages = Messages{
 		Error:                "驗證失敗，請重試。",
 	},
 	RemoteLogs:     traditionalRemoteLogs,
+	CommandEditor:  traditionalCommandEditor,
 	Mux:            traditionalMux,
 	HostsPanel:     traditionalHostsPanel,
 	ActionFeedback: traditionalActionFeedback,
@@ -4625,6 +4626,15 @@ var traditionalMonitor = MonitorMessages{
 	MemoryInfoSection:   "記憶體資訊",
 	MemoryTotal:         "總記憶體", MemoryFree: "空閒", MemoryBuffers: "緩衝區", MemoryCached: "頁面快取", MemoryAvailable: "可用",
 	Read: "讀取", Write: "寫入",
+}
+
+var traditionalCommandEditor = CommandEditorMessages{
+	Title: "指令編輯器", History: "歷史指令", EmptyHistory: "暫無已儲存的指令",
+	New: "新增指令", Command: "指令內容", Placeholder: "輸入指令…",
+	Name: "指令標題", NamePlaceholder: "預設使用第一行指令",
+	Save: "儲存", Send: "傳送", Close: "關閉指令編輯器", Resize: "調整指令編輯器高度",
+	SaveFailed: "指令儲存失敗，請重試。",
+	SendFailed: "終端機無法接收指令。",
 }
 
 var traditionalRemoteLogs = RemoteLogMessages{

@@ -52,7 +52,9 @@ var toolbarCatalog = [3][]toolbarSpec{
 		{"containers", hitContainerToolsOpen, iconDocker},
 		{"processes", hitProcessToolsOpen, iconProcess},
 		{"remote-logs", hitServerLogs, iconFileClock},
-		{"mux", hitMuxToggle, iconPanelsTopLeft}, {"history", hitHistoryOpen, iconHistory},
+		{"mux", hitMuxToggle, iconPanelsTopLeft},
+		{"command-editor", hitCommandEditorToggle, iconFilePen},
+		{"history", hitHistoryOpen, iconHistory},
 	},
 	toolbarSFTP: {
 		{"upload-file", hitSFTPUpload, iconSFTPUpload}, {"upload-folder", hitSFTPUploadDirectory, iconSFTPUploadDirectory},
@@ -68,7 +70,7 @@ var toolbarCatalog = [3][]toolbarSpec{
 // latency readout has its own switch under Settings > Show latency, so an
 // untouched layout keeps it out of the rail instead of turning it on.
 func toolbarDefaultEnabled(group toolbarGroup, key string) bool {
-	return !(group == toolbarTerminal && key == "latency" || group == toolbarWindow && key == "app-navigation")
+	return !(group == toolbarTerminal && (key == "latency" || key == "command-editor") || group == toolbarWindow && key == "app-navigation")
 }
 
 var toolbarDefaults = func() (defaults [3][]toolbarEntry) {
@@ -311,6 +313,8 @@ func (state *State) toolbarLabel(id gfx.ID) string {
 		return state.noteText("Notes", "笔记")
 	case hitMuxToggle:
 		return m.Mux.Title
+	case hitCommandEditorToggle:
+		return m.CommandEditor.Title
 	case hitTerminalRecord:
 		return m.TipRecordStart
 	case hitTerminalSaveOutput:

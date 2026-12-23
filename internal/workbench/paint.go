@@ -1068,6 +1068,7 @@ func (state *State) declareShell() {
 		if state.terminalPage() {
 			state.declareWorkspacePanes()
 			state.declareRemoteLogs()
+			state.declareCommandEditor()
 			state.declareContextPanel()
 			state.declareHostsPanel()
 			state.declareMuxPanel()

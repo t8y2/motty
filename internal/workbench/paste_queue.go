@@ -13,6 +13,7 @@ const (
 )
 
 type pasteOptions struct {
+	currentPaneOnly bool
 	// submitLast says whether the last line is submitted too; a paste always
 	// submits it, a snippet leaves that to its Run setting.
 	submitLast    bool
@@ -103,7 +104,7 @@ func (state *State) sendPasteLine(session *Session, now time.Duration) bool {
 	if q.waitForPrompt {
 		accepted = t.sendAtPastePrompt(input)
 	} else {
-		accepted = state.typed(session, input)
+		accepted = state.typedWithBroadcast(session, input, !q.currentPaneOnly)
 	}
 	q.writing = false
 	if !accepted {

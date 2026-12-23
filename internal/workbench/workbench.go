@@ -1039,6 +1039,9 @@ type State struct {
 	// drop-down, most recent first; findHistoryOpen is that drop-down's state.
 	terminalFindHistory []string
 	findHistoryOpen     bool
+
+	commandEditorHistory map[string][]commandEditorEntry
+
 	// terminalZoomSaveTimer coalesces a primary+wheel burst into one save once the
 	// gesture settles; see scheduleTerminalZoomSave.
 	terminalZoomSaveTimer *time.Timer
@@ -2492,6 +2495,10 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	if state.clickRemoteLogs(id) {
 		return
 	}
+	if id == hitCommandEditorToggle {
+		state.toggleCommandEditor()
+		return
+	}
 	if state.clickSessionLogs(id) {
 		return
 	}
@@ -3855,6 +3862,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 		}
 	}
 	if result := state.remoteLogResize(event); result.Handled {
+		return result
+	}
+	if result := state.commandEditorResize(event); result.Handled {
 		return result
 	}
 	if result := state.commandsDrawerResize(event); result.Handled {

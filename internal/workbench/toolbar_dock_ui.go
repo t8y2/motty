@@ -564,6 +564,12 @@ func (state *State) terminalToolbarOffers(session *Session, id gfx.ID) bool {
 		return session.remoteLogHost()
 	case hitMuxToggle:
 		return muxHost(session)
+	case hitCommandEditorToggle:
+		// A desktop can share its rail with a shell in another pane.
+		if active, ok := state.sessionByIDPointer(state.activeSessionID); ok && active.commandEditorDesktop() {
+			return false
+		}
+		return !session.commandEditorDesktop()
 	case hitToolbarLatency:
 		return state.latencyAvailable(session)
 	case hitPaneClose:
@@ -625,7 +631,7 @@ func (layout toolbarLayout) bottomReserve(includeTerminal bool) float32 {
 			continue
 		}
 		// A latency entry reserves its strip only while a reading exists.
-		if spec.id == hitToolbarLatency && (!active || !state.terminalToolbarOffers(session, spec.id)) {
+		if (spec.id == hitToolbarLatency || spec.id == hitCommandEditorToggle) && (!active || !state.terminalToolbarOffers(session, spec.id)) {
 			continue
 		}
 		return state.terminalToolbarMetrics().railExtent

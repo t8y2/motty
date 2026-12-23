@@ -154,6 +154,13 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	if tool, ok := state.muxRailTool(session); ok {
 		tools = append(tools, tool)
 	}
+	if state.terminalToolbarOffers(session, hitCommandEditorToggle) {
+		style := iconButtonQuiet
+		if session.commandEditor != nil && session.commandEditor.open {
+			style = iconButtonActive
+		}
+		tools = append(tools, barTool{id: hitCommandEditorToggle, icon: iconFilePen, hint: state.messages.CommandEditor.Title, style: style})
+	}
 	historyStyle := iconButtonQuiet
 	if state.historyPanelVisible() {
 		historyStyle = iconButtonActive

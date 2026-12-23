@@ -113,6 +113,7 @@ var ChineseMessages = Messages{
 		Error:                "验证失败，请重试。",
 	},
 	RemoteLogs:     chineseRemoteLogs,
+	CommandEditor:  chineseCommandEditor,
 	Mux:            chineseMux,
 	HostsPanel:     chineseHostsPanel,
 	ActionFeedback: chineseActionFeedback,

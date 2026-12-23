@@ -119,6 +119,18 @@ func (state *State) workspaceBoundsAboveLogs(workspaceID layoutcore.WorkspaceID,
 }
 
 func (state *State) workspaceBoundsAboveLogsIn(workspaceID layoutcore.WorkspaceID, bounds gfx.Rect) gfx.Rect {
+	bounds = state.workspaceBottomPanelBoundsIn(workspaceID, bounds)
+	if view := state.workspaceCommandEditor(workspaceID); view != nil {
+		bounds.Height -= view.extent(bounds.Height)
+	}
+	return bounds
+}
+
+func (state *State) workspaceBottomPanelBounds(workspaceID layoutcore.WorkspaceID, size gfx.Size) gfx.Rect {
+	return state.workspaceBottomPanelBoundsIn(workspaceID, state.workspaceDockPlan(workspaceID, size).content)
+}
+
+func (state *State) workspaceBottomPanelBoundsIn(workspaceID layoutcore.WorkspaceID, bounds gfx.Rect) gfx.Rect {
 	if state.workspaceManaged(workspaceID) {
 		reserve := workspaceHeaderHeight
 		if state.workspaceTabbed(workspaceID) && !state.deck.PaneMaximized(workspaceID) {
