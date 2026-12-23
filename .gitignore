@@ -21,3 +21,7 @@ __pycache__/
 
 # ide
 /.idea/
+
+# local agent sessions and build output
+/.pi/
+/motty.exe
