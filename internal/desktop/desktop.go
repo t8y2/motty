@@ -308,6 +308,17 @@ type ImageClipboard interface {
 	SetClipboardImage(png []byte) error
 }
 
+// ImageReceiver is a Session that can take the picture the remote system put
+// on its clipboard: RDP does; VNC carries text only. The workbench puts the
+// picture on this computer's clipboard, so the user can paste it where they
+// are working.
+type ImageReceiver interface {
+	Session
+	// RemoteClipboardImage returns the PNG picture the remote clipboard
+	// delivered since the previous call, if any.
+	RemoteClipboardImage() ([]byte, bool)
+}
+
 // ClipboardSharer is a Session whose clipboard exchange can be turned on and
 // off while it runs, as the status line's switch does. Off, the session neither
 // sends the local clipboard nor keeps the remote's. VNC and RDP are.

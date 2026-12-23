@@ -6325,6 +6325,17 @@ func (c *Client) OnClipboardUpdate(fn func(hasText, hasImage, hasFiles bool)) {
 	c.cbMu.Unlock()
 }
 
+// RemoteClipboardFormats reports the formats in the server's last clipboard
+// format list: text, a picture, and files. It reports none before the server
+// announces a clipboard.
+func (c *Client) RemoteClipboardFormats() (hasText, hasImage, hasFiles bool) {
+	handler := c.clipHandler
+	if handler == nil {
+		return false, false, false
+	}
+	return handler.RemoteClipboardFormats()
+}
+
 // OnClipboardText sets the callback invoked when clipboard text data arrives
 // from the server (in response to RequestClipboard).
 func (c *Client) OnClipboardText(fn func(text string)) {

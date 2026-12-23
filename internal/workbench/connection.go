@@ -520,6 +520,9 @@ type Options struct {
 	// ClipboardImagePNG reads an image from the system clipboard as PNG bytes.
 	// Nil uses app.ClipboardImagePNG.
 	ClipboardImagePNG func() ([]byte, error)
+	// SetClipboardImage puts a picture the remote desktop copied on the system
+	// clipboard as PNG bytes. Nil uses app.SetClipboardImage.
+	SetClipboardImage func([]byte) error
 	// HistoryPath is the command history's database. Empty means history.db
 	// next to the state file; it is only opened once history is used.
 	HistoryPath string
@@ -698,6 +701,9 @@ func (options Options) withDefaults() Options {
 	}
 	if options.ClipboardImagePNG == nil {
 		options.ClipboardImagePNG = app.ClipboardImagePNG
+	}
+	if options.SetClipboardImage == nil {
+		options.SetClipboardImage = app.SetClipboardImage
 	}
 	if options.ClipboardText == nil {
 		options.ClipboardText = app.ClipboardText

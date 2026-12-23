@@ -103,6 +103,9 @@ type desktopView struct {
 	pasteStop              func()
 	sentClip               string
 	sentImage              imageDigest
+	// imageReceive is the remote picture that was in flight when the user left
+	// the window for another application.
+	imageReceive desktopImageReceive
 	// ai is the assistant working the desktop, nil when it is not.
 	ai *desktopAI
 	// files is the transfer of files from this computer to the remote clipboard.
@@ -778,17 +781,47 @@ func (state *State) pumpDesktop(session *Session) {
 	if lister, ok := view.session.(desktop.FileLister); ok {
 		state.pumpDesktopFileList(view, lister)
 	}
-	if text, ok := view.session.RemoteClipboard(); ok && !receivedFiles && state.canReceiveDesktopText(view) {
-		view.sentClip = text // what the remote has: not to be sent back
-		state.dropPendingRemoteFiles(view)
-		if err := state.options.SetClipboardText(text); err != nil {
-			state.status = fmt.Sprintf(state.messages.StatusClipboardFailedFmt, err)
-		} else if view.isVNC() {
-			state.holdDesktopText(text, nil)
-		} else {
-			*state.desktopTextHold() = desktopClipboardHold{}
+	text, hasText := view.session.RemoteClipboard()
+	var png []byte
+	var hasImage bool
+	if receiver, ok := view.session.(desktop.ImageReceiver); ok {
+		png, hasImage = receiver.RemoteClipboardImage()
+	}
+	if !receivedFiles {
+		switch {
+		case hasText:
+			if state.canReceiveDesktopText(view) {
+				view.sentClip = text // what the remote has: not to be sent back
+				state.dropPendingRemoteFiles(view)
+				if err := state.options.SetClipboardText(text); err != nil {
+					state.status = fmt.Sprintf(state.messages.StatusClipboardFailedFmt, err)
+				} else if view.isVNC() {
+					state.holdDesktopText(text, nil)
+				} else {
+					*state.desktopTextHold() = desktopClipboardHold{}
+				}
+			}
+		case hasImage:
+			if state.canReceiveDesktopImage(view) {
+				state.receiveDesktopImage(view, png)
+			}
 		}
 	}
+}
+
+// receiveDesktopImage puts the picture the remote system copied on this
+// computer's clipboard. The picture stands for the clipboard from then on: the
+// sync that offers the local clipboard to the remote must not send it back.
+func (state *State) receiveDesktopImage(view *desktopView, png []byte) {
+	view.imageReceive.revoke()
+	view.sentImage = imageDigest(sha256.Sum256(png)) // what the remote has: not to be sent back
+	view.sentClip = ""
+	state.dropPendingRemoteFiles(view)
+	if err := state.options.SetClipboardImage(png); err != nil {
+		state.status = fmt.Sprintf(state.messages.StatusClipboardFailedFmt, err)
+		return
+	}
+	*state.desktopTextHold() = desktopClipboardHold{}
 }
 
 // ClipboardChanged reports that the system clipboard's content changed. It
