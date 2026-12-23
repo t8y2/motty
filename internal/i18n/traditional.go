@@ -1000,6 +1000,7 @@ var TraditionalMessages = Messages{
 	HostAgentHintFmt:                     "SSH agent：%s。在「設定 > 連線」中更改。",
 	HostAgentSystemUnset:                 "系統（未設定）",
 	HostAgentCustom:                      "自訂",
+	FieldContainerTool:                   "容器工具",
 	FieldEncoding:                        "遠端字元編碼",
 	FieldEncodingPlaceholder:             "搜尋編碼",
 	HostEncodingsEmpty:                   "沒有符合的編碼",

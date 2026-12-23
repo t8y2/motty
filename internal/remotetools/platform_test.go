@@ -946,3 +946,47 @@ func TestKubernetesProbeAndCommandScripts(t *testing.T) {
 		t.Fatalf("fish decoded command differently:\ngot:  %q\nwant: %q", fishArg, command)
 	}
 }
+
+func TestHostContainerTool(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires /bin/sh")
+	}
+	if _, err := os.Stat("/usr/local/bin/podman"); err == nil {
+		t.Skip("installed Podman would answer the missing-tool probe")
+	}
+	ctx := context.Background()
+	dir := fakeEngineDir(t, "docker", "podman", "nerdctl", "crictl")
+	for _, tool := range []string{"docker", "podman", "nerdctl", "crictl"} {
+		runner := ForContainerTool(localShellRunner{path: dir}, "linux", tool)
+		resolved, rt, err := ResolveEngine(ctx, ForContext(runner, "desktop"))
+		if err != nil || rt.CLI() != tool {
+			t.Fatalf("%s: %v %v", tool, rt, err)
+		}
+		program, _, dc, ok := ResolvedEngine(resolved)
+		if !ok || program != tool || (dc != "") != (tool == "docker") {
+			t.Fatalf("%s: %q %q", tool, program, dc)
+		}
+	}
+	runner := ForContainerTool(localShellRunner{path: dir}, "linux", "podman")
+	for _, reason := range []string{"connection refused", "permission denied", "command not found"} {
+		if reason == "command not found" {
+			if err := os.Remove(filepath.Join(dir, "podman")); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			writeFakeEngine(t, dir, "podman", "#!/bin/sh\necho '"+reason+"' >&2\nexit 1\n")
+		}
+		_, _, err := ResolveEngine(ctx, runner)
+		if err == nil || !strings.Contains(err.Error(), "podman: "+reason) {
+			t.Fatalf("%s: %v", reason, err)
+		}
+	}
+}
+
+func TestInvalidContainerToolDoesNotRun(t *testing.T) {
+	r := &captureRunner{}
+	_, _, err := ResolveEngine(context.Background(), ForContainerTool(r, "windows", "invalid"))
+	if !errors.Is(err, ErrEngineUnsupported) || r.command != "" {
+		t.Fatalf("%v %q", err, r.command)
+	}
+}

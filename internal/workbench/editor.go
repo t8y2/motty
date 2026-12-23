@@ -71,10 +71,11 @@ type hostEditor struct {
 	tags         text.Editor
 	tagPicker    hostTagPicker
 	// encoding is the remote charset the host's shells use: empty is UTF-8.
-	encoding string
-	icon     hostIcon
-	color    text.Editor
-	form     hostFormScroll
+	encoding      string
+	containerTool string
+	icon          hostIcon
+	color         text.Editor
+	form          hostFormScroll
 	// system is the system the host was last detected to run, whose badge the
 	// automatic icon shows.
 	system sshconn.RemoteSystem
@@ -551,6 +552,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.tagPicker = hostTagPicker{}
 	editor.groupPicker = hostGroupPicker{}
 	editor.encoding = host.Encoding
+	editor.containerTool = host.ContainerTool
 	editor.icon = hostIconAuto
 	editor.port = text.Editor{}
 	editor.portDrafts = nil
@@ -599,6 +601,9 @@ func (editor *hostEditor) load(host Host) {
 	}
 	editor.remoteStart.Insert(host.SFTPRemoteStart)
 	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.ShareTabs || host.interactiveOnly() || host.NoHistory || host.NoShellIntegration || host.SixelMode != hostSixelDefault || host.AutoRecord || host.IdentitiesOnly || host.LoginCommand != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
+	if host.isSSH() && host.ContainerTool != "" {
+		editor.advancedOpen = true
+	}
 	if idleKeepAliveProtocol(host.Protocol) && (host.IdleKeepAlive > 0 || host.IdleInput != idleInputProtocolDefault) {
 		editor.advancedOpen = true
 	}
@@ -805,6 +810,9 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.Proxy = cloneOutboundProxy(editor.proxy)
 		host.ProxyProfile, host.ProxyBypass = editor.proxyProfile, editor.proxyBypass
 	}
+	if host.isSSH() {
+		host.ContainerTool = editor.containerTool
+	}
 	if idleKeepAliveProtocol(editor.protocol) {
 		host.IdleKeepAlive, _ = editor.idleKeepAliveDuration()
 		host.IdleInput = editor.idleInputModeForSave()
@@ -852,6 +860,7 @@ func (editor *hostEditor) reset() {
 	editor.tagPicker = hostTagPicker{}
 	editor.groupPicker = hostGroupPicker{}
 	editor.encoding = ""
+	editor.containerTool = ""
 	editor.icon, editor.iconChosen, editor.system = hostIconAuto, false, sshconn.SystemUnknown
 	editor.port = text.Editor{}
 	editor.portDrafts = nil

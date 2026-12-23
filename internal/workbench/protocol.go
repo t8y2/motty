@@ -240,10 +240,11 @@ func parseHostSixelMode(value string) hostSixelMode {
 // in a host catalog. Fields a protocol does not use stay empty, and a file
 // without any of them describes an SSH host as before.
 type savedTransport struct {
-	Protocol     string `json:"protocol,omitempty"`    // "telnet", "serial", "vnc", "rdp", "spice", "wsl", "adb" or "web"
-	AutoMirror   bool   `json:"auto_mirror,omitempty"` // adb: open scrcpy when the host connects
-	WSLDirectory string `json:"wsl_directory,omitempty"`
-	WSLNoGUI     bool   `json:"wsl_no_gui,omitempty"`
+	ContainerTool string `json:"container_tool,omitempty"`
+	Protocol      string `json:"protocol,omitempty"`    // "telnet", "serial", "vnc", "rdp", "spice", "wsl", "adb" or "web"
+	AutoMirror    bool   `json:"auto_mirror,omitempty"` // adb: open scrcpy when the host connects
+	WSLDirectory  string `json:"wsl_directory,omitempty"`
+	WSLNoGUI      bool   `json:"wsl_no_gui,omitempty"`
 	// Terminal is "mosh" or "et" for an SSH host whose interactive session runs
 	// over mosh or Eternal Terminal. Empty is SSH, and a file without it
 	// describes the host as before.
@@ -399,6 +400,9 @@ func (host Host) transport() savedTransport {
 		ProxyProfile: host.ProxyProfile, ProxyBypass: host.ProxyBypass,
 		AppendTOTP: host.supportsPasswordTOTP() && host.AppendTOTP,
 		EnterCRLF:  host.Protocol.hasEnterKeyChoice() && host.EnterCRLF}
+	if host.isSSH() {
+		transport.ContainerTool = host.ContainerTool
+	}
 	// UTF-8 is the empty value, so a host that never chose a charset keeps its
 	// old record byte-for-byte.
 	if host.Encoding != "" && host.Encoding != charset.UTF8 {
@@ -525,10 +529,12 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 	host.Encoding = encoding
 	host.Terminal = terminalSSH
 	host.applyIdleKeepAlive(transport)
+	host.ContainerTool = ""
 	host.EnterCRLF = false
 	switch transport.Protocol {
 	case "", "ssh":
 		host.Protocol = protocolSSH
+		host.ContainerTool = transport.ContainerTool
 		host.EnterCRLF = transport.EnterCRLF
 		if !transport.SSHOptions.Valid() {
 			return false

@@ -16,18 +16,19 @@ import (
 // Host is one saved destination: an SSH server unless Protocol says otherwise. CatalogID is stable across restarts and
 // exports; ID is the run-local hit identity and target is derived.
 type Host struct {
-	ID        uint32
-	CatalogID string
-	Label     string
-	Group     string
-	Tags      string
-	Notes     string
-	Icon      hostIcon
-	Color     string // optional #RRGGBB connection accent
-	Address   string
-	User      string
-	Port      uint16
-	System    sshconn.RemoteSystem
+	ContainerTool string // Empty selects automatic discovery on SSH hosts.
+	ID            uint32
+	CatalogID     string
+	Label         string
+	Group         string
+	Tags          string
+	Notes         string
+	Icon          hostIcon
+	Color         string // optional #RRGGBB connection accent
+	Address       string
+	User          string
+	Port          uint16
+	System        sshconn.RemoteSystem
 	// Protocol says how the host is reached. A serial host keeps its device in
 	// Address and its line settings in Line; it has no user or port.
 	Protocol hostProtocol
