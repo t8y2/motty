@@ -4984,7 +4984,7 @@ func (worker *Worker) download(client Remote, next request, generation uint64) (
 			}
 		}()
 		archive := filepath.Join(dir, "files.tar.gz")
-		if err := worker.fetchDownloadArchive(advanced, next, generation, archive); err != nil {
+		if err := worker.fetchDownloadArchive(advanced, next, generation, archive, plan[0].followedLink); err != nil {
 			return 0, 0, 0, err
 		}
 		worker.setArchiveStage(next.id, ArchiveExtracting)
@@ -5085,6 +5085,9 @@ type remotePlanItem struct {
 	// link is the target text of a symbolic link inside the folder; the link
 	// is recreated at the other end and never followed.
 	link string
+	// followedLink is true when the selected root path was a symbolic link
+	// resolved to a regular file, so compressed downloads dereference it.
+	followedLink bool
 }
 
 func (worker *Worker) scanRemote(client transferRemote, remotePath string, recursive bool, generation, transferID uint64, latchSerial bool) ([]remotePlanItem, int64, error) {
@@ -5125,6 +5128,7 @@ func scanRemoteTree(client transferRemote, remotePath string, recursive bool, pa
 	if !exists {
 		return nil, 0, os.ErrNotExist
 	}
+	followedLink := false
 	if info.Mode()&os.ModeSymlink != 0 {
 		resolved, statErr := statRemote(client, remotePath)
 		if statErr != nil {
@@ -5134,12 +5138,13 @@ func scanRemoteTree(client transferRemote, remotePath string, recursive bool, pa
 			return nil, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, remotePath)
 		}
 		info = resolved
+		followedLink = true
 	}
 	if !info.IsDir() {
 		if !info.Mode().IsRegular() {
 			return nil, 0, fmt.Errorf("sftp: unsupported remote file type: %s", remotePath)
 		}
-		return []remotePlanItem{{remote: remotePath, relative: ".", mode: info.Mode(), modTime: info.ModTime(), size: info.Size()}}, info.Size(), nil
+		return []remotePlanItem{{remote: remotePath, relative: ".", mode: info.Mode(), modTime: info.ModTime(), size: info.Size(), followedLink: followedLink}}, info.Size(), nil
 	}
 	if !recursive {
 		return nil, 0, fmt.Errorf("sftp: directory download requires recursive mode")
