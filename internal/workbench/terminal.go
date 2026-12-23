@@ -86,9 +86,11 @@ const (
 // touched only on the window thread: output arrives through Drain, input leaves
 // through Write, and neither blocks.
 type terminal struct {
-	expect      *expectRun
-	expectGuard bool // after handoff, ignore stale automation until the next manual submission
-	screen      *term.Terminal
+	expect            *expectRun
+	expectResult      string
+	expectResultUntil time.Duration
+	expectGuard       bool // after handoff, ignore stale automation until the next manual submission
+	screen            *term.Terminal
 	// commandView owns only the optional presentation of shell command blocks.
 	// screen remains the source of every cell and every live-screen coordinate.
 	commandView   terminalCommandView
@@ -2210,6 +2212,9 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 		if status := state.advanceExpect(session, outputPending, hidden || finished); status != "" {
 			t.stopExpect()
 			state.status = status
+			if !hidden && !finished {
+				t.expectResult, t.expectResultUntil = status, state.now()+2*time.Second
+			}
 		}
 	} else if !t.expectGuard && !hidden && !outputPending && (state.autofillRules.armed || state.passwordAssistOn() || t.loginPassword.open) {
 		state.scanAutofill(session)
