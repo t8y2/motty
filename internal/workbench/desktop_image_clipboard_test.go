@@ -107,6 +107,79 @@ func TestDesktopRemoteImageNeedsClipboardSharing(t *testing.T) {
 	})
 }
 
+// A picture the server announced while the desktop had the keyboard still
+// reaches the local clipboard when the window loses focus before it arrives. A
+// picture announced after the window was already unfocused, or after a local
+// copy, does not.
+func TestDesktopRemoteImageInFlightCrossesFocusLoss(t *testing.T) {
+	png := []byte("\x89PNG\r\n\x1a\nremote screenshot")
+	for _, mode := range []string{"in flight", "announced after blur", "local copy while away", "tab left"} {
+		t.Run(mode, func(t *testing.T) {
+			remote := newConfirmedDesktop()
+			var written [][]byte
+			state, session := fileDesktopState(t, remote.fileDesktop, true, Options{
+				SetClipboardImage: func(data []byte) error {
+					written = append(written, append([]byte(nil), data...))
+					return nil
+				},
+			})
+			session.desk.session = remote
+			window := state.WindowConfig(app.Config{})
+			window.OnActivate()
+			state.Wake()
+			remote.status.Version = 5
+			switch mode {
+			case "in flight":
+				remote.status.Version++
+				window.OnDeactivate()
+				remote.deliverImage(png)
+				state.pumpDesktop(session)
+			case "announced after blur":
+				window.OnDeactivate()
+				remote.status.Version++
+				remote.deliverImage(png)
+				state.pumpDesktop(session)
+			case "local copy while away":
+				remote.status.Version++
+				window.OnDeactivate()
+				state.ClipboardChanged()
+				remote.deliverImage(png)
+				state.pumpDesktop(session)
+			case "tab left":
+				remote.status.Version++
+				state.activeSessionID++
+				state.pumpDesktop(session)
+				remote.deliverImage(png)
+				state.pumpDesktop(session)
+				state.activeSessionID--
+			}
+			want := mode == "in flight"
+			if want {
+				if len(written) != 1 || !bytes.Equal(written[0], png) {
+					t.Fatalf("written = %q, want the in-flight picture once", written)
+				}
+				if got, expected := session.desk.sentImage, imageDigest(sha256.Sum256(png)); got != expected {
+					t.Fatalf("sentImage = %x, want the remote picture digest", got)
+				}
+				state.ClipboardChanged()
+				state.Wake()
+				if got := remote.offeredImages(); len(got) != 0 {
+					t.Fatalf("the server received its own picture back: %q", got)
+				}
+			} else if len(written) != 0 {
+				t.Fatalf("a picture that should be dropped was written: %q", written)
+			}
+			if _, ok := remote.RemoteClipboardImage(); ok {
+				t.Fatal("the picture stayed queued")
+			}
+			if state.windowInactive {
+				window.OnActivate()
+				state.Wake()
+			}
+		})
+	}
+}
+
 // A clipboard that offers text and a picture arrives as its text, as the local
 // clipboard prefers text over a picture too.
 func TestDesktopRemoteTextWinsOverPicture(t *testing.T) {

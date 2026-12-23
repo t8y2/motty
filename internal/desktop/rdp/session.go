@@ -846,6 +846,14 @@ func (session *Session) requestRemoteClipboard(client clipboardRequester, hasTex
 	}
 }
 
+// requestSharedClipboard asks the server for the format of its last clipboard
+// announcement once sharing is on again, choosing at most one as a new
+// announcement does.
+func (session *Session) requestSharedClipboard(client clipboardRequester, announced func() (hasText, hasImage, hasFiles bool)) {
+	hasText, hasImage, hasFiles := announced()
+	session.requestRemoteClipboard(client, hasText, hasImage, hasFiles)
+}
+
 // onRemoteImage records the PNG picture the server's clipboard delivered. It
 // runs on the connection's read goroutine.
 func (session *Session) onRemoteImage(png []byte) {
@@ -1018,10 +1026,9 @@ func (session *Session) SetClipboardSharing(shared bool) {
 	session.client.SetClipboardEnabled(shared)
 	if shared {
 		// What the remote copied while the exchange was off is still on its
-		// clipboard; ask for its text and picture now instead of waiting for
-		// the next copy.
-		_ = session.client.RequestClipboard()
-		_ = session.client.RequestClipboardImage()
+		// clipboard; ask for the format it last announced now instead of
+		// waiting for the next copy.
+		session.requestSharedClipboard(session.client, session.client.RemoteClipboardFormats)
 		return
 	}
 	session.mu.Lock()

@@ -98,6 +98,38 @@ func TestRemoteClipboardRequestPicksOneFormat(t *testing.T) {
 	}
 }
 
+// Turning clipboard sharing on asks for the one format the server's last
+// announcement named, not text and a picture together.
+func TestRemoteClipboardRequestPicksOneFormatWhenSharingTurnsOn(t *testing.T) {
+	cases := []struct {
+		name       string
+		hasText    bool
+		hasImage   bool
+		hasFiles   bool
+		deferFiles bool
+		want       []string
+	}{
+		{name: "text", hasText: true, want: []string{"text"}},
+		{name: "picture", hasImage: true, want: []string{"image"}},
+		{name: "text over picture", hasText: true, hasImage: true, want: []string{"text"}},
+		{name: "files over text and picture", hasText: true, hasImage: true, hasFiles: true, want: []string{"files"}},
+		{name: "file list", hasFiles: true, deferFiles: true, want: []string{"file-list"}},
+		{name: "nothing announced", want: nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			session := &Session{sharing: true, opts: desktop.Options{DeferClipboardFiles: tc.deferFiles}}
+			requester := &recordingClipboardRequester{}
+			session.requestSharedClipboard(requester, func() (bool, bool, bool) {
+				return tc.hasText, tc.hasImage, tc.hasFiles
+			})
+			if !slices.Equal(requester.calls, tc.want) {
+				t.Fatalf("requests = %v, want %v", requester.calls, tc.want)
+			}
+		})
+	}
+}
+
 func TestTranslateClipboardError(t *testing.T) {
 	cases := []struct {
 		name string

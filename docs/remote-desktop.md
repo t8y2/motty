@@ -741,7 +741,11 @@ picture is remembered as what the clipboard holds, so the next sync does not
 offer it back to the server; a later local copy is still offered. A clipboard
 that holds text and a picture arrives as its text, as the other direction
 prefers text over a picture. The host's clipboard sharing must be on, and
-turning it on asks the server for its text and picture again.
+turning it on asks the server for the format its last announcement named. A
+picture announced while the desktop had the keyboard still arrives if the window
+loses focus before the transfer finishes, so a screenshot copied on the server
+can be pasted in a local application straight away; a picture announced while
+the desktop was already unfocused is ignored.
 
 The server's picture is limited by the 64 MiB the cliprdr channel reassembles:
 about 16.7 million pixels at 32 bits per pixel. The PNG put on this computer's

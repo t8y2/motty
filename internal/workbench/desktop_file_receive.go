@@ -11,28 +11,29 @@ import (
 // clipboard without file promises the user may have switched to the file
 // manager by the time the list, or the last byte, arrives. Keep authority
 // for that copy only. Never give a background desktop general clipboard access.
-type desktopFileCopy struct {
+// Pictures use the same snapshot of the announcement and local clipboard.
+type desktopClipboardCopy struct {
 	first      uint64 // first format announcement in this selection
-	version    uint64 // announcement, not the file list's read handle
+	version    uint64 // announcement version, not the file list's read handle
 	generation uint64 // local clipboard notifications
 	sequence   uint32 // native changes, including while notifications are suspended
 }
 
 type desktopFileReceive struct {
 	// A copy shortcut can precede the server announcement by a round trip.
-	request  desktopFileCopy
+	request  desktopClipboardCopy
 	deadline time.Time
 	// away is set only on a transition from owning the keyboard to leaving
 	// the application. A tab change or another window taking over revokes it.
 	away        bool
-	departure   desktopFileCopy
+	departure   desktopClipboardCopy
 	ignored     uint64
-	accepted    desktopFileCopy
+	accepted    desktopClipboardCopy
 	downloading bool
 }
 
-func (state *State) desktopFileCopy(view *desktopView) desktopFileCopy {
-	copy := desktopFileCopy{generation: state.clipboardGeneration.Load()}
+func (state *State) desktopClipboardCopy(view *desktopView) desktopClipboardCopy {
+	copy := desktopClipboardCopy{generation: state.clipboardGeneration.Load()}
 	if source, ok := view.session.(desktop.FileAnnouncements); ok {
 		copy.first, copy.version = source.ClipboardFileVersions()
 	} else if confirmer, ok := view.session.(desktop.ClipboardConfirmer); ok {
@@ -45,8 +46,8 @@ func (state *State) desktopFileCopy(view *desktopView) desktopFileCopy {
 	return copy
 }
 
-func (state *State) fileCopyCurrent(view *desktopView, copy desktopFileCopy) bool {
-	return view.clipboard && !view.ended && !view.readOnly && state.desktopFileCopy(view) == copy
+func (state *State) fileCopyCurrent(view *desktopView, copy desktopClipboardCopy) bool {
+	return view.clipboard && !view.ended && !view.readOnly && state.desktopClipboardCopy(view) == copy
 }
 
 func (state *State) expectDesktopCopy(view *desktopView) {
@@ -54,13 +55,13 @@ func (state *State) expectDesktopCopy(view *desktopView) {
 		return
 	}
 	r := &view.files.receive
-	r.request = state.desktopFileCopy(view)
+	r.request = state.desktopClipboardCopy(view)
 	r.deadline = time.Now().Add(desktopPasteTimeout)
 }
 
 // Only the first selection after the shortcut may cross a focus change.
 // A single selection can span several announcements before its list arrives.
-func (r *desktopFileReceive) permits(copy desktopFileCopy, focused bool) bool {
+func (r *desktopFileReceive) permits(copy desktopClipboardCopy, focused bool) bool {
 	if !r.deadline.IsZero() && copy.first != 0 && copy.first <= r.request.version+1 && r.request.version < copy.version {
 		// If the announcement arrived before focus was lost it is already
 		// identified. Otherwise bound the wait for the response to the key.
@@ -76,7 +77,7 @@ func (state *State) syncFileReceiveFocus(view *desktopView, active bool) {
 		return
 	}
 	r := &view.files.receive
-	copy := state.desktopFileCopy(view)
+	copy := state.desktopClipboardCopy(view)
 	if !active {
 		r.away = state.windowInactive && view.shareActive && !view.ended &&
 			state.selectedDesktop(view) &&
@@ -115,9 +116,16 @@ func (state *State) activateFileClipboard() {
 				continue
 			}
 			for i := range other.sessions {
-				if view := other.sessions[i].desk; view != nil && view.files.receive.away {
+				view := other.sessions[i].desk
+				if view == nil {
+					continue
+				}
+				if view.files.receive.away {
 					view.files.receive.revoke()
 					other.dropPendingRemoteFiles(view)
+				}
+				if view.imageReceive.away {
+					view.imageReceive.revoke()
 				}
 			}
 		}
@@ -131,7 +139,7 @@ func (state *State) fileReceiveTarget(view *desktopView) bool {
 
 func (state *State) acceptFileList(view *desktopView) bool {
 	r := &view.files.receive
-	copy := state.desktopFileCopy(view)
+	copy := state.desktopClipboardCopy(view)
 	if !state.fileReceiveTarget(view) || view.sharedGeneration != copy.generation ||
 		(r.ignored != 0 && copy.first != 0 && copy.first <= r.ignored && r.ignored <= copy.version) {
 		return false
