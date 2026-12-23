@@ -290,7 +290,7 @@ func classifyCommandSessionError(err error) error {
 	}
 	var openErr *ssh.OpenChannelError
 	if errors.As(err, &openErr) && (openErr.Reason == ssh.Prohibited || openErr.Reason == ssh.UnknownChannelType) {
-		return fmt.Errorf("%w: %v", ErrCommandRefused, openErr)
+		return fmt.Errorf("%w: %w", ErrCommandRefused, openErr)
 	}
 	return err
 }

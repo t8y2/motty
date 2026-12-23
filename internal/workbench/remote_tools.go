@@ -2120,35 +2120,39 @@ func (state *State) openContainerShell(container remotetools.Container) {
 		return
 	}
 	preferred := mode.String()
-	state.runContainerTerminalAction(state.remote.tab, state.containerRowKey(container.ID), remoteContainerPendingKey(container.ID),
-		func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
-			if preferred == "" {
-				return remotetools.ShellCommand(ctx, runner, runtime, container.ID)
-			}
-			return remotetools.ShellCommandPrefer(ctx, runner, runtime, container.ID, preferred)
-		},
-		func(state *State, session *Session, command string) error {
-			return state.openRemoteContainerTab(session.ID, container.Name, command)
-		})
+	state.runContainerShell(container, func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
+		if preferred == "" {
+			return remotetools.ShellCommand(ctx, runner, runtime, container.ID)
+		}
+		return remotetools.ShellCommandPrefer(ctx, runner, runtime, container.ID, preferred)
+	})
 }
 
 func (state *State) openContainerShellWith(container remotetools.Container, shell string) {
-	state.runContainerTerminalAction(state.remote.tab, state.containerRowKey(container.ID), remoteContainerPendingKey(container.ID),
-		func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
-			return remotetools.ShellCommandWith(ctx, runner, runtime, container.ID, shell)
-		},
-		func(state *State, session *Session, command string) error {
-			return state.openRemoteContainerTab(session.ID, container.Name, command)
-		})
+	state.runContainerShell(container, func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
+		return remotetools.ShellCommandWith(ctx, runner, runtime, container.ID, shell)
+	})
 }
 
 func (state *State) openContainerShellCustom(container remotetools.Container, command string) {
+	state.runContainerShell(container, func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
+		return remotetools.CustomShellCommand(ctx, runner, runtime, container.ID, command)
+	})
+}
+
+// Keep the engine resolved for this shell. The tools window can change
+// Docker contexts or close before the user opens the file panel.
+func (state *State) runContainerShell(container remotetools.Container, build func(context.Context, remotetools.Runner, remotetools.Runtime) (string, error)) {
+	target := sftpContainerTarget{id: container.ID, name: container.Name}
 	state.runContainerTerminalAction(state.remote.tab, state.containerRowKey(container.ID), remoteContainerPendingKey(container.ID),
 		func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
-			return remotetools.CustomShellCommand(ctx, runner, runtime, container.ID, command)
+			if program, _, dockerContext, ok := remotetools.ResolvedEngine(runner); ok {
+				target.engine = sftpContainerEngine{program: program, dockerContext: dockerContext, runtime: runtime}
+			}
+			return build(ctx, runner, runtime)
 		},
-		func(state *State, session *Session, execCommand string) error {
-			return state.openRemoteContainerTab(session.ID, container.Name, execCommand)
+		func(state *State, session *Session, command string) error {
+			return state.openRemoteContainerTab(session.ID, target, command)
 		})
 }
 

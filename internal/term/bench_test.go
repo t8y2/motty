@@ -10,7 +10,7 @@ func benchWrite(b *testing.B, stream []byte) { benchWriteClock(b, stream, nil) }
 func benchWriteClock(b *testing.B, stream []byte, clock func() int64) {
 	term := New(120, 40, DefaultScrollback)
 	if clock != nil {
-		term.SetClock(clock)
+		term.SetClockMillis(clock)
 	}
 	b.ReportAllocs()
 	cpu := startCPU()

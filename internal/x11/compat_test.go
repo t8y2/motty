@@ -756,6 +756,215 @@ func TestCompositeGlyphs32BitCount(t *testing.T) {
 	}
 }
 
+func TestRenderCompositeAndGlyphsScaleChannelsIndependently(t *testing.T) {
+	server, c := startTestServer(t)
+	winID := c.base | 1
+	c.createTestWindow(winID, 0, 0, 3, 1, 0, 0)
+	c.mapTestWindow(winID)
+
+	dst := c.base | 2
+	src := c.base | 3
+	maskPix := c.base | 4
+	maskPic := c.base | 5
+	alphaPix := c.base | 6
+	alphaPic := c.base | 7
+	srcWithAlphaPix := c.base | 8
+	srcWithAlphaPic := c.base | 9
+	gcID := c.base | 10
+	gsID := c.base | 11
+	c.sync()
+
+	// Destination picture backed by the 3x1 window, cleared to opaque white.
+	var payload []byte
+	put32(&payload, dst)
+	put32(&payload, winID)
+	put32(&payload, formatRGB24)
+	put32(&payload, 0)
+	c.send(renderMajor, 4, payload)
+
+	payload = nil
+	payload = append(payload, pictOpSrc, 0, 0, 0)
+	put32(&payload, dst)
+	put16(&payload, 0xffff)
+	put16(&payload, 0xffff)
+	put16(&payload, 0xffff)
+	put16(&payload, 0xffff)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 3)
+	put16(&payload, 1)
+	c.send(renderMajor, 26, payload)
+
+	// Solid opaque dark-neutral source (#2e3436, typical GTK3 text color).
+	payload = nil
+	put32(&payload, src)
+	put16(&payload, 0x2e2e)
+	put16(&payload, 0x3434)
+	put16(&payload, 0x3636)
+	put16(&payload, 0xffff)
+	c.send(renderMajor, 33, payload)
+
+	// 1. Composite with a partial-alpha A8 mask (maskA = 0x80).
+	payload = nil
+	put32(&payload, maskPix)
+	put32(&payload, winID)
+	put16(&payload, 1)
+	put16(&payload, 1)
+	c.send(53, 8, payload) // CreatePixmap depth=8
+
+	payload = nil
+	put32(&payload, gcID)
+	put32(&payload, maskPix)
+	put32(&payload, 0)
+	c.send(55, 0, payload) // CreateGC
+
+	payload = nil
+	put32(&payload, maskPix)
+	put32(&payload, gcID)
+	put16(&payload, 1)
+	put16(&payload, 1)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	payload = append(payload, 0, 8, 0, 0)
+	payload = append(payload, 0x80, 0, 0, 0)
+	c.send(72, 2, payload) // PutImage ZPixmap
+
+	payload = nil
+	put32(&payload, maskPic)
+	put32(&payload, maskPix)
+	put32(&payload, formatA8)
+	put32(&payload, 0)
+	c.send(renderMajor, 4, payload)
+
+	payload = nil
+	payload = append(payload, pictOpOver, 0, 0, 0)
+	put32(&payload, src)
+	put32(&payload, maskPic)
+	put32(&payload, dst)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 1)
+	put16(&payload, 1)
+	c.send(renderMajor, 8, payload)
+
+	// 2. CompositeGlyphs with partial coverage (0x80).
+	payload = nil
+	put32(&payload, gsID)
+	put32(&payload, formatA8)
+	c.send(renderMajor, 17, payload)
+
+	payload = nil
+	put32(&payload, gsID)
+	put32(&payload, 1) // one glyph
+	put32(&payload, 1) // glyph id 1
+	put16(&payload, 1) // width
+	put16(&payload, 1) // height
+	put16(&payload, 0) // x
+	put16(&payload, 0) // y
+	put16(&payload, 1) // xOff
+	put16(&payload, 0) // yOff
+	payload = append(payload, 0x80, 0, 0, 0)
+	c.send(renderMajor, 20, payload)
+
+	payload = nil
+	payload = append(payload, pictOpOver, 0, 0, 0)
+	put32(&payload, src)
+	put32(&payload, dst)
+	put32(&payload, 0)
+	put32(&payload, gsID)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	payload = append(payload, 1, 0, 0, 0)
+	put16(&payload, 1) // dx=1
+	put16(&payload, 0)
+	payload = append(payload, 1, 0, 0, 0) // glyph id 1 (8-bit)
+	c.send(renderMajor, 23, payload)
+
+	// 3. Composite with src alphaMap (alpha = 0x80).
+	payload = nil
+	put32(&payload, alphaPix)
+	put32(&payload, winID)
+	put16(&payload, 1)
+	put16(&payload, 1)
+	c.send(53, 8, payload)
+
+	payload = nil
+	put32(&payload, alphaPix)
+	put32(&payload, gcID)
+	put16(&payload, 1)
+	put16(&payload, 1)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	payload = append(payload, 0, 8, 0, 0)
+	payload = append(payload, 0x80, 0, 0, 0)
+	c.send(72, 2, payload)
+
+	payload = nil
+	put32(&payload, alphaPic)
+	put32(&payload, alphaPix)
+	put32(&payload, formatA8)
+	put32(&payload, 0)
+	c.send(renderMajor, 4, payload)
+
+	payload = nil
+	put32(&payload, srcWithAlphaPix)
+	put32(&payload, winID)
+	put16(&payload, 1)
+	put16(&payload, 1)
+	c.send(53, 24, payload)
+
+	payload = nil
+	put32(&payload, srcWithAlphaPix)
+	put32(&payload, gcID)
+	put16(&payload, 1)
+	put16(&payload, 1)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	payload = append(payload, 0, 24, 0, 0)
+	put32(&payload, 0x002e3436)
+	c.send(72, 2, payload)
+
+	payload = nil
+	put32(&payload, srcWithAlphaPic)
+	put32(&payload, srcWithAlphaPix)
+	put32(&payload, formatRGB24)
+	put32(&payload, 1<<1) // CPAlphaMap
+	put32(&payload, alphaPic)
+	c.send(renderMajor, 4, payload)
+
+	payload = nil
+	payload = append(payload, pictOpOver, 0, 0, 0)
+	put32(&payload, srcWithAlphaPic)
+	put32(&payload, 0)
+	put32(&payload, dst)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 2)
+	put16(&payload, 0)
+	put16(&payload, 1)
+	put16(&payload, 1)
+	c.send(renderMajor, 8, payload)
+	c.sync()
+
+	// All three paths composite #2e3436 at 0x80/0xff over white (#ffffff):
+	// expected per channel ~ 0x2e*128/255 + 255*(1 - 128/255) = ~150 (0x96).
+	// Packed integer multiplication lets high-channel carries bleed into G/B,
+	// producing strongly saturated blue/green pixels instead of neutral gray.
+	labels := []string{"Composite+mask", "CompositeGlyphs", "Composite+alphaMap"}
+	for x, label := range labels {
+		b, g, r := testSnapshotPixel(t, server, winID, x, 0)
+		if r < 140 || r > 165 || g < 140 || g > 165 || b < 140 || b > 165 {
+			t.Fatalf("%s produced corrupted pixel RGB=(%d,%d,%d), expected neutral gray around (150,153,154)", label, r, g, b)
+		}
+	}
+}
+
 func TestLookupColorResolvesRGBDatabaseAndHexForms(t *testing.T) {
 	_, c := startTestServer(t)
 	lookup := func(name string) (exact [3]uint16, screen [3]uint16, errCode byte) {

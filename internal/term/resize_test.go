@@ -42,7 +42,7 @@ func TestResizeRestoresTheTextAfterNarrowingAndWideningAgain(t *testing.T) {
 
 func TestResizeKeepsCellMetadataThroughAReflow(t *testing.T) {
 	terminal := New(16, 3, 20)
-	terminal.SetClock(func() int64 { return 123 })
+	terminal.SetClockMillis(func() int64 { return 123 })
 	feed(terminal, "\x1b[31;44mabc界é\x1b]8;;https://example.test\x07LINK\x1b]8;;\x07")
 	before := terminal.Row(0)
 	cells := append([]Cell(nil), before.Cells...)
@@ -60,7 +60,7 @@ func TestResizeKeepsCellMetadataThroughAReflow(t *testing.T) {
 	}
 	terminal.Resize(16, 3)
 	after := terminal.Row(0)
-	if !reflect.DeepEqual(after.Cells, cells) || !reflect.DeepEqual(after.Marks, marks) || after.Written != 123 {
+	if !reflect.DeepEqual(after.Cells, cells) || !reflect.DeepEqual(after.Marks, marks) || after.WrittenMillis != 123 {
 		t.Fatalf("rejoined row lost cells, marks or timestamp: %+v", after)
 	}
 	link, ok, _ := terminal.LinksAt(BufferPosition{Line: 0, Column: 6})

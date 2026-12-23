@@ -472,6 +472,10 @@ func (r *Receiver) subpacket() {
 			p.resumeData()
 		case zcrcw:
 			r.reply(zACK, positionBytes(r.position))
+			// The acknowledgement to ZCRCW uncorks the sender with an XON, as
+			// lrzsz does; the header alone is not followed by one.
+			r.out = append(r.out, xon)
+			r.last = append(r.last, xon)
 			r.state = rIdle
 		default:
 			r.state = rIdle

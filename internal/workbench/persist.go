@@ -210,6 +210,7 @@ type savedState struct {
 	TerminalPadding              string       `json:"terminal_padding,omitempty"`
 	TerminalBottomRows           int          `json:"linux_ssh_bottom_rows,omitempty"` // Keep the original settings key for existing profiles.
 	TerminalGutter               string       `json:"terminal_gutter,omitempty"`
+	TerminalGutterMillis         bool         `json:"terminal_gutter_millis,omitempty"`
 	TerminalWordWrapOff          bool         `json:"terminal_word_wrap_off,omitempty"`
 	OutputSaveTime               bool         `json:"output_save_time,omitempty"`
 	OutputLogTimestamp           string       `json:"output_log_timestamp,omitempty"`
@@ -431,14 +432,15 @@ type savedHighlight struct {
 }
 
 type savedSnippet struct {
-	RecordID string `json:"-"` // stored as the configuration record key
-	Name     string `json:"name"`
-	Command  string `json:"command"`
-	Run      bool   `json:"run,omitempty"`
-	Lines    bool   `json:"lines,omitempty"`
-	Group    string `json:"group,omitempty"`
-	Icon     string `json:"icon,omitempty"`
-	Order    int    `json:"order,omitempty"`
+	RecordID   string `json:"-"` // stored as the configuration record key
+	Name       string `json:"name"`
+	Command    string `json:"command"`
+	Run        bool   `json:"run,omitempty"`
+	Background bool   `json:"background,omitempty"`
+	Lines      bool   `json:"lines,omitempty"`
+	Group      string `json:"group,omitempty"`
+	Icon       string `json:"icon,omitempty"`
+	Order      int    `json:"order,omitempty"`
 	// Shortcut, ShortcutModifiers and ShortcutPrimary are the snippet's
 	// shortcut. They travel with the snippet, so the key is named as every
 	// platform names it and the primary modifier is recorded as "the primary
@@ -896,6 +898,7 @@ func (state *State) snapshot() savedState {
 		TerminalPadding:              state.terminalPad.String(),
 		TerminalBottomRows:           state.terminalBottomRows,
 		TerminalGutter:               state.terminalGutter.String(),
+		TerminalGutterMillis:         state.terminalGutterMillis,
 		TerminalWordWrapOff:          state.terminalWordWrapOff,
 		OutputSaveTime:               state.outputSaveTime,
 		AutoLog:                      state.autoLog,
@@ -1781,6 +1784,7 @@ func (state *State) restoreShared(saved savedState) {
 		state.terminalBottomRows = saved.TerminalBottomRows
 	}
 	state.terminalGutter = terminalGutterFromString(saved.TerminalGutter)
+	state.terminalGutterMillis = saved.TerminalGutterMillis && state.terminalGutter.times()
 	state.setTerminalWordWrap(saved.TerminalWordWrapOff)
 	state.outputSaveTime = saved.OutputSaveTime
 	state.outputLogTimestamp = outputLogTimeFormat(saved.OutputLogTimestamp)

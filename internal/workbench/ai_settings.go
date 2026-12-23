@@ -306,10 +306,12 @@ type aiSettingsUI struct {
 	importResult       aiImportResult
 
 	// The reasoning configuration dialog for a model.
-	reasoningModelName  string
-	reasoningProviderID string
-	reasoningMode       int // 0: Auto, 1: Enabled, 2: Disabled
-	reasoningPreset     int // 0: 3档(low,medium,high), 1: 6档(minimal..max), 2: 2档(default,high)
+	reasoningModelName   string
+	reasoningProviderID  string
+	reasoningMode        int    // 0: Auto, 1: Enabled, 2: Disabled
+	reasoningPreset      int    // 0: 3档(low,medium,high), 1: 6档(minimal..max), 2: 2档(default,high)
+	reasoningDefault     string // default level chosen in the dialog
+	reasoningAutoDefault string // saved auto-mode override of the edited model
 
 	// The form's fields share the editors the application reads. They are bound
 	// once, by the page that declares them.
@@ -899,6 +901,7 @@ func (state *State) aiCloseDialog() {
 	cfg.importResult = aiImportResult{}
 	cfg.reasoningModelName, cfg.reasoningProviderID = "", ""
 	cfg.reasoningMode, cfg.reasoningPreset = 0, 0
+	cfg.reasoningDefault, cfg.reasoningAutoDefault = "", ""
 }
 
 func (state *State) aiSettingsPointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
@@ -2252,6 +2255,38 @@ func (state *State) aiProbeAllModels() {
 	}()
 }
 
+// aiReasoningPresetConfigs are the manual effort ranges a model can offer.
+var aiReasoningPresetConfigs = [...]store.ReasoningConfig{
+	{Levels: []string{reasoning.LevelLow, reasoning.LevelMedium, reasoning.LevelHigh}, Default: reasoning.LevelMedium},
+	{Levels: []string{reasoning.LevelMinimal, reasoning.LevelLow, reasoning.LevelMedium, reasoning.LevelHigh, reasoning.LevelXHigh, reasoning.LevelMax}, Default: reasoning.LevelMedium},
+	{Levels: []string{reasoning.LevelDefault, reasoning.LevelHigh}, Default: reasoning.LevelHigh},
+}
+
+// aiReasoningPresetIndex finds the preset matching a saved manual level set.
+func aiReasoningPresetIndex(levels []string) int {
+	for i := range aiReasoningPresetConfigs {
+		if slices.Equal(aiReasoningPresetConfigs[i].Levels, levels) {
+			return i
+		}
+	}
+	switch len(levels) {
+	case 6:
+		return 1
+	case 2:
+		return 2
+	}
+	return 0
+}
+
+// aiAutoReasoningDefault resolves the default effort of an auto-detected model:
+// the user's override when it is one of the inferred levels, else the inferred default.
+func aiAutoReasoningDefault(inferred *store.ReasoningConfig, override string) string {
+	if override != "" && slices.Contains(inferred.Levels, override) {
+		return override
+	}
+	return inferred.Default
+}
+
 // aiOpenModelReasoning 打开指定行模型的思考/推理努力配置对话框。
 func (state *State) aiOpenModelReasoning(row int) {
 	provider, model, ok := state.aiModelOnRow(row)
@@ -2261,23 +2296,26 @@ func (state *State) aiOpenModelReasoning(row int) {
 	cfg := &state.ai.cfg
 	cfg.reasoningProviderID = provider.ID
 	cfg.reasoningModelName = model.Name
+	cfg.reasoningDefault = ""
+	cfg.reasoningAutoDefault = model.ReasoningDefaultOverride
 
 	if model.ReasoningDisabled {
 		cfg.reasoningMode = 2 // Disabled
 		cfg.reasoningPreset = 0
 	} else if model.Reasoning != nil && len(model.Reasoning.Levels) > 0 {
 		cfg.reasoningMode = 1 // Enabled
-		switch len(model.Reasoning.Levels) {
-		case 6:
-			cfg.reasoningPreset = 1
-		case 2:
-			cfg.reasoningPreset = 2
-		default:
-			cfg.reasoningPreset = 0
+		cfg.reasoningPreset = aiReasoningPresetIndex(model.Reasoning.Levels)
+		preset := &aiReasoningPresetConfigs[cfg.reasoningPreset]
+		cfg.reasoningDefault = model.Reasoning.Default
+		if !slices.Contains(preset.Levels, cfg.reasoningDefault) {
+			cfg.reasoningDefault = preset.Default
 		}
 	} else {
 		cfg.reasoningMode = 0 // Auto
 		cfg.reasoningPreset = 0
+		if inferred := reasoning.InferReasoning(model.Name); inferred != nil && len(inferred.Levels) > 0 {
+			cfg.reasoningDefault = aiAutoReasoningDefault(inferred, model.ReasoningDefaultOverride)
+		}
 	}
 	cfg.dialog = aiDialogModelReasoning
 }
@@ -2291,31 +2329,29 @@ func (state *State) aiSaveModelReasoning() {
 	}
 	var (
 		reasoningCfg *store.ReasoningConfig
+		autoDefault  string
 		disabled     bool
 	)
 	switch cfg.reasoningMode {
 	case 0: // Auto (清除覆写，恢复代际与命名自动推断)
 		reasoningCfg = nil
 		disabled = false
+		if inferred := reasoning.InferReasoning(cfg.reasoningModelName); inferred != nil && len(inferred.Levels) > 0 &&
+			cfg.reasoningDefault != "" && cfg.reasoningDefault != inferred.Default && slices.Contains(inferred.Levels, cfg.reasoningDefault) {
+			autoDefault = cfg.reasoningDefault
+		}
 	case 1: // Enabled (手动强制开启)
 		disabled = false
-		switch cfg.reasoningPreset {
-		case 1:
-			reasoningCfg = &store.ReasoningConfig{
-				Levels:  []string{reasoning.LevelMinimal, reasoning.LevelLow, reasoning.LevelMedium, reasoning.LevelHigh, reasoning.LevelXHigh, reasoning.LevelMax},
-				Default: reasoning.LevelMedium,
-			}
-		case 2:
-			reasoningCfg = &store.ReasoningConfig{
-				Levels:  []string{reasoning.LevelDefault, reasoning.LevelHigh},
-				Default: reasoning.LevelHigh,
-			}
-		default:
-			reasoningCfg = &store.ReasoningConfig{
-				Levels:  []string{reasoning.LevelLow, reasoning.LevelMedium, reasoning.LevelHigh},
-				Default: reasoning.LevelMedium,
-			}
+		presetIdx := cfg.reasoningPreset
+		if presetIdx < 0 || presetIdx >= len(aiReasoningPresetConfigs) {
+			presetIdx = 0
 		}
+		preset := &aiReasoningPresetConfigs[presetIdx]
+		def := cfg.reasoningDefault
+		if !slices.Contains(preset.Levels, def) {
+			def = preset.Default
+		}
+		reasoningCfg = &store.ReasoningConfig{Levels: preset.Levels, Default: def}
 	case 2: // Disabled (强制禁用)
 		reasoningCfg = nil
 		disabled = true
@@ -2323,7 +2359,7 @@ func (state *State) aiSaveModelReasoning() {
 
 	db, err := state.aiStore()
 	if err == nil {
-		err = db.SetModelReasoning(cfg.reasoningProviderID, cfg.reasoningModelName, reasoningCfg, disabled)
+		err = db.SetModelReasoning(cfg.reasoningProviderID, cfg.reasoningModelName, reasoningCfg, autoDefault, disabled)
 	}
 	if err != nil {
 		cfg.formErr = err.Error()

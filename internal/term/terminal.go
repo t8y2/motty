@@ -699,7 +699,7 @@ func (t *Terminal) rowOf(l *line) Row {
 	for len(marks) > 0 && int(marks[len(marks)-1].Col) >= markColumns {
 		marks = marks[:len(marks)-1]
 	}
-	return Row{Cells: cells, Marks: marks, ID: l.id, Version: l.version, Used: min(l.used, len(cells)), Wrapped: l.wrapped, Written: l.at}
+	return Row{Cells: cells, Marks: marks, ID: l.id, Version: l.version, Used: min(l.used, len(cells)), Wrapped: l.wrapped, WrittenMillis: l.at}
 }
 
 func (t *Terminal) lineAt(i int) *line {
@@ -1626,17 +1626,18 @@ func (t *Terminal) Text() string {
 // breaks are preserved; trailing empty rows are omitted. Concealed cells are
 // exported as spaces rather than leaking their contents.
 func (t *Terminal) AppendRetainedText(dst []byte) []byte {
-	return t.appendRetainedText(dst, nil)
+	return t.appendRetainedText(dst, nil, false)
 }
 
 // AppendRetainedTextWithTimestamps appends the visible text retained by the
 // active terminal buffer, prefixing each timestamped logical line with the
-// local date and time it was written. Soft-wrapped rows stay joined.
-func (t *Terminal) AppendRetainedTextWithTimestamps(dst []byte) []byte {
-	return t.appendRetainedText(dst, time.Local)
+// local date and time it was written, with milliseconds when millis is set.
+// Soft-wrapped rows stay joined.
+func (t *Terminal) AppendRetainedTextWithTimestamps(dst []byte, millis bool) []byte {
+	return t.appendRetainedText(dst, time.Local, millis)
 }
 
-func (t *Terminal) appendRetainedText(dst []byte, timestampZone *time.Location) []byte {
+func (t *Terminal) appendRetainedText(dst []byte, timestampZone *time.Location, millis bool) []byte {
 	start := len(dst)
 	var written int64
 	for index := 0; index < t.bufferLineCount(); index++ {
@@ -1674,9 +1675,14 @@ func (t *Terminal) appendRetainedText(dst []byte, timestampZone *time.Location) 
 		// Wait for the first visible text of the logical line. A blank or
 		// entirely concealed line must not produce a timestamp on its own.
 		if written != 0 && len(dst) > lineStart {
-			const layout = time.DateTime + " "
-			var scratch [len(layout)]byte
-			prefix := time.Unix(written, 0).In(timestampZone).AppendFormat(scratch[:0], layout)
+			const secondsLayout = time.DateTime + " "
+			const millisLayout = time.DateTime + ".000 "
+			layout := secondsLayout
+			if millis {
+				layout = millisLayout
+			}
+			var scratch [len(millisLayout)]byte
+			prefix := time.UnixMilli(written).In(timestampZone).AppendFormat(scratch[:0], layout)
 			dst = slices.Insert(dst, lineStart, prefix...)
 			written = 0
 		}
@@ -1690,14 +1696,15 @@ func (t *Terminal) appendRetainedText(dst []byte, timestampZone *time.Location) 
 	return dst
 }
 
-// SetClock makes the terminal remember when each line is written: now returns
-// unix seconds and is called at most once per Write, not per line or character.
+// SetClockMillis makes the terminal remember when each line is written: now
+// returns unix milliseconds and is called at most once per Write, not per line
+// or character.
 // A line that is written over takes the time of that write, so a program that
 // repaints the screen in place moves its rows' times forward instead of leaving
 // them at the time each row first appeared. A nil clock stops recording and
 // costs one nil check per printed run. Lines keep their time when they scroll
 // into the history.
-func (t *Terminal) SetClock(now func() int64) {
+func (t *Terminal) SetClockMillis(now func() int64) {
 	t.clock = now
 	t.clockValid = false
 }
@@ -1728,7 +1735,7 @@ func (t *Terminal) LineID(line uint64) (uint64, bool) {
 }
 
 // clockNow is the time stamped on lines written by the current Write. Asking
-// the clock once keeps a burst of lines on the same second and keeps the clock
+// the clock once keeps a burst of lines on the same millisecond and keeps the clock
 // out of the per-character paths, which call stamp for every rune they print.
 func (t *Terminal) clockNow() int64 {
 	if !t.clockValid {

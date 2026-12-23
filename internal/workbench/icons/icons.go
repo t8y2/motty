@@ -4,7 +4,7 @@
 // comes from Skill Icons (https://github.com/tandpfun/skill-icons), MIT. The Linux
 // glyph comes from selfh.st/icons (https://selfh.st/icons), CC-BY-4.0, and is
 // split into theme-aware color layers. The Apple glyph comes from Devicon
-// (https://devicon.dev), MIT. The Linux distribution and FreeBSD glyphs come from Simple Icons (https://simpleicons.org), CC0-1.0, except the fnOS and openEuler glyphs, which come from selfh.st/icons (https://selfh.st/icons), CC-BY-4.0, the QNAP box mark, which comes from dashboard-icons (https://github.com/homarr-labs/dashboard-icons), Apache-2.0, the UOS mark, which is redrawn as vector paths from the icon UnionTech publishes on the UOS website (https://www.chinauos.com), and the Kylin glyph, which was supplied as SVG from Kylin's own icon set (https://www.kylinos.cn). The cloud vendors' distributions carry the vendor's own mark: AWS and Microsoft Azure from SVG Logos (https://github.com/gilbarbara/logos), CC0-1.0, Alibaba Cloud from Simple Icons (https://simpleicons.org), CC0-1.0, and Tencent Cloud and Oracle from theSVG (https://thesvg.org), MIT. The Anolis OS and VMware glyphs were supplied as SVG for those badges. The AIX glyph is redrawn as vector paths from the AIX badge IBM publishes. The mit-* file-type glyphs come from Material Icon Theme (https://github.com/material-extensions/vscode-material-icon-theme), MIT, through Iconify. The WeChat, Discord and GitHub marks come from Simple Icons (https://simpleicons.org), CC0-1.0. The QQ mark is Tencent's penguin, as drawn for the community card of the author's DBX project, and is used only to link to this project's QQ group under Tencent's trademark policy. The ai-* provider marks come from LobeHub Icons (https://github.com/lobehub/lobe-icons), MIT (Claude, Gemini, DeepSeek, Kimi, Qwen, MiniMax, Z.ai, Pi, OpenCode, Qoder, Grok, Antigravity; the Antigravity colour mark flattens LobeHub's blurred colour variant into linear gradients over the same silhouette), Iconify (OpenAI) and Simple Icons (https://simpleicons.org), CC0-1.0 (Ollama); the plug glyph is Lucide's. The Infistar planet mark is the vendor's own, taken from the logo it publishes for its site. The magpie mark comes from magpie (https://github.com/yetone/magpie), MIT, and the cc-switch mark from cc-switch (https://github.com/farion1231/cc-switch), MIT. Brand names and logos remain subject to their
+// (https://devicon.dev), MIT. The Linux distribution and FreeBSD glyphs come from Simple Icons (https://simpleicons.org), CC0-1.0, except the fnOS and openEuler glyphs, which come from selfh.st/icons (https://selfh.st/icons), CC-BY-4.0, the QNAP box mark, which comes from dashboard-icons (https://github.com/homarr-labs/dashboard-icons), Apache-2.0, the UOS mark, which is redrawn as vector paths from the icon UnionTech publishes on the UOS website (https://www.chinauos.com), and the Kylin glyph, which was supplied as SVG from Kylin's own icon set (https://www.kylinos.cn). The cloud vendors' distributions carry the vendor's own mark: AWS and Microsoft Azure from SVG Logos (https://github.com/gilbarbara/logos), CC0-1.0, Alibaba Cloud from Simple Icons (https://simpleicons.org), CC0-1.0, and Tencent Cloud and Oracle from theSVG (https://thesvg.org), MIT. The Anolis OS and VMware glyphs were supplied as SVG for those badges. The AIX glyph is redrawn as vector paths from the AIX badge IBM publishes. The mit-* file-type glyphs come from Material Icon Theme (https://github.com/material-extensions/vscode-material-icon-theme), MIT, through Iconify. The WeChat, Discord and GitHub marks come from Simple Icons (https://simpleicons.org), CC0-1.0. The QQ mark is Tencent's penguin, as drawn for the community card of the author's DBX project, and is used only to link to this project's QQ group under Tencent's trademark policy. The ai-* provider marks come from LobeHub Icons (https://github.com/lobehub/lobe-icons), MIT (Claude, Gemini, DeepSeek, Kimi, Qwen, MiniMax, Z.ai, Pi, OpenCode, Qoder, CodeBuddy, Grok, Antigravity; the Antigravity colour mark flattens LobeHub's blurred colour variant into linear gradients over the same silhouette), Iconify (OpenAI) and Simple Icons (https://simpleicons.org), CC0-1.0 (Ollama); the plug glyph is Lucide's. The Infistar planet mark is the vendor's own, taken from the logo it publishes for its site. The magpie mark comes from magpie (https://github.com/yetone/magpie), MIT, and the cc-switch mark from cc-switch (https://github.com/farion1231/cc-switch), MIT. Brand names and logos remain subject to their
 // respective trademark policies. SVG sources are compiled at build time with
 // `viva icons`; no SVG parser links into the app.
 // The sftp-* action glyphs were supplied with the SFTP interface design and
@@ -302,6 +302,69 @@ var AiClaude = gfx.Icon{
 			gfx.LineTo(4.709, 15.955),
 			gfx.ClosePath(),
 		}},
+	},
+}
+
+// ai-codebuddy is a compiled vector icon.
+var AiCodebuddy = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(18.777, 1.647),
+		gfx.CubicTo(19.057, 1.627, 19.313, 1.761, 19.749, 2.157),
+		gfx.CubicTo(20.767, 3.083, 22.186, 4.985, 23.067, 6.609),
+		gfx.LineTo(23.407, 7.24),
+		gfx.LineTo(23.889, 7.48),
+		gfx.LineTo(23.999, 7.54),
+		gfx.LineTo(23.999, 11.178),
+		gfx.CubicTo(22.6002, 9.7963, 20.5423, 9.32051, 18.679, 9.948),
+		gfx.CubicTo(18.188, 10.114, 17.658, 10.419, 16.599, 11.03),
+		gfx.LineTo(10.509, 14.546),
+		gfx.CubicTo(9.452, 15.156, 8.923, 15.462, 8.534, 15.805),
+		gfx.CubicTo(6.95922, 17.1919, 6.37066, 19.3885, 7.041, 21.377),
+		gfx.CubicTo(7.206, 21.867, 7.512, 22.397, 8.123, 23.457),
+		gfx.LineTo(8.438, 24.0),
+		gfx.LineTo(5.178, 24.0),
+		gfx.CubicTo(4.493, 24.0, 3.838, 23.865, 3.239, 23.623),
+		gfx.CubicTo(3.07, 22.667, 3.23, 21.834, 3.708, 21.288),
+		gfx.CubicTo(3.866, 21.108, 3.872, 21.099, 3.838, 20.795),
+		gfx.CubicTo(3.77776, 20.2268, 3.75871, 19.655, 3.781, 19.084),
+		gfx.LineTo(3.801, 18.64),
+		gfx.LineTo(3.134, 17.46),
+		gfx.CubicTo(2.1, 15.622, 1.445, 14.078, 1.192, 12.9),
+		gfx.CubicTo(1.059, 12.253, 1.067, 11.966, 1.232, 11.754),
+		gfx.CubicTo(1.332, 11.626, 1.659, 11.493, 2.054, 11.42),
+		gfx.CubicTo(3.048, 11.245, 5.216, 11.403, 7.629, 11.83),
+		gfx.LineTo(7.879, 11.873),
+		gfx.LineTo(8.43, 11.386),
+		gfx.CubicTo(9.345, 10.576, 9.952, 10.122, 11.071, 9.424),
+		gfx.CubicTo(12.238, 8.694, 13.555, 8.093, 15.038, 7.617),
+		gfx.LineTo(15.514, 7.465),
+		gfx.LineTo(15.775, 6.777),
+		gfx.CubicTo(16.712, 4.306, 17.671, 2.484, 18.355, 1.877),
+		gfx.CubicTo(18.59, 1.667, 18.605, 1.657, 18.777, 1.647),
+		gfx.ClosePath(),
+		gfx.MoveTo(12.139, 18.2),
+		gfx.CubicTo(12.714, 17.8687, 13.4487, 18.0655, 13.781, 18.64),
+		gfx.LineTo(15.077, 20.883),
+		gfx.CubicTo(15.3727, 21.4544, 15.1669, 22.1572, 14.6098, 22.479),
+		gfx.CubicTo(14.0527, 22.8007, 13.3411, 22.6276, 12.994, 22.086),
+		gfx.LineTo(11.698, 19.843),
+		gfx.CubicTo(11.5382, 19.5667, 11.4948, 19.2382, 11.5774, 18.9298),
+		gfx.CubicTo(11.6599, 18.6215, 11.8616, 18.3586, 12.138, 18.199),
+		gfx.ClosePath(),
+		gfx.MoveTo(18.629, 14.452),
+		gfx.CubicTo(19.204, 14.1206, 19.9387, 14.3175, 20.271, 14.892),
+		gfx.LineTo(21.566, 17.136),
+		gfx.CubicTo(21.7922, 17.5088, 21.799, 17.9747, 21.5838, 18.3539),
+		gfx.CubicTo(21.3686, 18.7332, 20.965, 18.9662, 20.529, 18.9631),
+		gfx.CubicTo(20.093, 18.96, 19.6928, 18.7212, 19.483, 18.339),
+		gfx.LineTo(18.188, 16.096),
+		gfx.CubicTo(18.0282, 15.8197, 17.9848, 15.4912, 18.0674, 15.1828),
+		gfx.CubicTo(18.1499, 14.8745, 18.3516, 14.6116, 18.628, 14.452),
+		gfx.ClosePath(),
 	},
 }
 

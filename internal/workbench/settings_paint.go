@@ -906,6 +906,7 @@ func (state *State) paintTerminalDisplayTab(page *settingsPage) {
 			func() { state.applyTerminalPadding(); state.save() }, nil)
 		settingsPictureRow(page, hitSettingsPictureGutter, state.messages.Tools.GutterRow, "", &state.terminalGutter, settingsGutterChoices[:], state.settingsGutterLabel,
 			settingsPictureCard, state.pictureGutter, func() { state.applyTerminalGutter(); state.save() })
+		page.toggleRow(state.messages.Tools.GutterMillis, "", state.terminalGutterMillis, hitSettingsGutterMillis)
 		state.paintScrollbackSetting(page)
 		state.paintScrollbackUnlimitedSetting(page)
 		settingsChoiceRow(page, messages.SettingsTerminalScrollbarSize, "", &state.terminalScrollbarSize, settingsScrollbarSizeChoices[:], state.settingsScrollbarSizeLabel,

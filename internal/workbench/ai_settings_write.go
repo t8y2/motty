@@ -647,7 +647,9 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 	case "terminal_padding":
 		change = func() { s.terminalPad = settingsPaddingChoices[idx]; s.applyTerminalPadding() }
 	case "terminal_gutter":
-		change = func() { s.terminalGutter = settingsGutterChoices[idx]; s.applyTerminalGutter() }
+		change = func() { s.setTerminalGutter(settingsGutterChoices[idx]) }
+	case "terminal_gutter_millis":
+		change = func() { s.setTerminalGutterMillis(on) }
 	case "terminal_scrollbar_size":
 		change = func() { s.terminalScrollbarSize = settingsScrollbarSizeChoices[idx] }
 	case "terminal_word_wrap":

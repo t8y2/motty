@@ -181,6 +181,10 @@ type ToolsMessages struct {
 	SnippetCommand            string
 	SnippetCommandPlaceholder string
 	SnippetRun                string
+	SnippetBackground         string
+	SnippetBGRunFmt           string
+	SnippetBGDoneFmt          string
+	SnippetBGFailedFmt        string
 	SnippetLines              string
 	SnippetShortcut           string
 	SnippetShortcutNone       string
@@ -284,6 +288,7 @@ type ToolsMessages struct {
 	PaddingRoomy                    string
 	LineHeightRow                   string
 	GutterRow                       string
+	GutterMillis                    string
 	OutputSaveTimeRow               string
 	OutputSaveTimeDescription       string
 	AutoLogRow                      string
@@ -1122,6 +1127,7 @@ type ToolsMessages struct {
 	MenuSaveOutput                  string
 	MenuGutterNumbers               string
 	MenuGutterTime                  string
+	MenuGutterMillis                string
 	MenuWordWrap                    string
 	WordWrapDescription             string
 	MenuEncoding                    string

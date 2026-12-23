@@ -33,6 +33,7 @@ var (
 	// hits of the gutter the terminal paints beside its columns.
 	hitTerminalMenuGutterNumbers  = tree.ID(terminalMenuHits, "terminal-menu-gutter-numbers")
 	hitTerminalMenuGutterTime     = tree.ID(terminalMenuHits, "terminal-menu-gutter-time")
+	hitTerminalMenuGutterMillis   = tree.ID(terminalMenuHits, "terminal-menu-gutter-millis")
 	hitTerminalMenuWordWrap       = tree.ID(terminalMenuHits, "terminal-menu-word-wrap")
 	hitTerminalMenuCollapseBlocks = tree.ID(terminalMenuHits, "terminal-menu-collapse-commands")
 	hitTerminalMenuExpandBlocks   = tree.ID(terminalMenuHits, "terminal-menu-expand-commands")
@@ -338,10 +339,13 @@ func (state *State) declareTerminalMenu() {
 		Checked: !session.term.unwrapped.enabled, Disabled: session.term.programOwnsGrid(),
 	})
 	rows.chord(chord(shortcutWordWrap))
-	// The gutter beside the columns is one window-wide choice, so its two halves
-	// are checkboxes that keep whatever the other half asks for.
+	// The gutter beside the columns is one window-wide choice, and its parts
+	// are checkboxes that keep whatever the others ask for. Milliseconds turns
+	// the timestamps on when they were hidden, so choosing it always shows a
+	// time.
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuGutterNumbers, Label: messages.Tools.MenuGutterNumbers, Icon: icon(iconListTree), Kind: components.ContextMenuCheckbox, Checked: state.terminalGutter.numbers()})
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuGutterTime, Label: messages.Tools.MenuGutterTime, Icon: icon(iconClock), Kind: components.ContextMenuCheckbox, Checked: state.terminalGutter.times()})
+	rows.add(components.ContextMenuItem{ID: hitTerminalMenuGutterMillis, Label: messages.Tools.MenuGutterMillis, Icon: icon(iconClock), Kind: components.ContextMenuCheckbox, Checked: state.terminalGutterMillis})
 	if state.terminalCommandBlocks && session.term.commandBlocksActive() {
 		blocks := session.term.screen.CommandBlocks()
 		foldable := false
@@ -496,6 +500,8 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 		state.toggleTerminalGutterNumbers()
 	case hitTerminalMenuGutterTime:
 		state.toggleTerminalGutterTime()
+	case hitTerminalMenuGutterMillis:
+		state.toggleTerminalGutterMillis()
 	case hitTerminalMenuCollapseBlocks:
 		state.collapseAllTerminalCommands(session.term)
 	case hitTerminalMenuExpandBlocks:

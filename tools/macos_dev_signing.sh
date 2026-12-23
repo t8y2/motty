@@ -251,7 +251,7 @@ mds_certificate_current() {
 mds_identity_hash() {
 	local listing=$1
 	local hashes count hash
-	hashes=$(printf '%s\n' "$listing" | sed -n -E 's/^[[:space:]]*[0-9][0-9]*\) ([0-9A-Fa-f]{40}).*/\1/p' | awk '!seen[$0]++')
+	hashes=$(printf '%s\n' "$listing" | sed -n -E 's/^[[:space:]]*[0-9][0-9]*) ([0-9A-Fa-f]{40}).*/\1/p' | awk '!seen[$0]++')
 	count=$(printf '%s\n' "$hashes" | awk 'NF { n++ } END { print n + 0 }')
 	if [ "$count" -ne 1 ]; then {
 		mds_error "the development keychain must hold exactly one code-signing identity; found $count"
