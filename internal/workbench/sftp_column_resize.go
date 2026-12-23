@@ -77,10 +77,13 @@ func (state *State) sftpPanelColumns() sftpColumnPreferences {
 // reports that the narrow compact layout was used.
 func (state *State) sftpPanelColumnPreferences(area, gap float32, local bool) (prefs sftpColumnPreferences, compact bool) {
 	prefs = state.sftpColumns
-	if local || prefs.customized || prefs.detailsEnabled() {
+	if local {
 		return prefs, false
 	}
 	prefs = prefs.withDetails()
+	if prefs == state.sftpColumns {
+		return prefs, false
+	}
 	size, modified := state.sftpColumnWidths(area)
 	widths := sftpColumnMetrics{
 		0, size, modified,

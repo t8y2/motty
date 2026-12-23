@@ -152,8 +152,11 @@ func (prefs *sftpColumnPreferences) moveVisibleOptional(sourceKey sftpColumnKey,
 	return prefs.moveOptional(fromIdx, toIdx)
 }
 
-// withDetails turns on the ownership and permission columns for display.
+// withDetails supplies the remote file list's automatic detail columns.
 func (prefs sftpColumnPreferences) withDetails() sftpColumnPreferences {
+	if prefs.customized || prefs.detailsEnabled() {
+		return prefs
+	}
 	for i := range prefs.entries {
 		if prefs.entries[i].Key >= sftpColumnOwner {
 			prefs.entries[i].Enabled = true
@@ -304,7 +307,7 @@ type sftpFilesSettingsCache struct {
 }
 
 func (state *State) sftpFilesColumnsSummary() string {
-	prefs, cache, m := &state.sftpColumns, &state.sftpFilesSettings, state.messages.Tools
+	prefs, cache, m := state.sftpColumns.withDetails(), &state.sftpFilesSettings, state.messages.Tools
 	visible, total := prefs.visibleOptional(), int(sftpColumnCount)-1
 	if cache.columnsFormat != m.FilesColumnsEnabledFmt || cache.columnsVisible != visible || cache.columnsTotal != total {
 		cache.columnsFormat = m.FilesColumnsEnabledFmt

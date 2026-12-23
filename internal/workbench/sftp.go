@@ -134,6 +134,7 @@ type sftpFolder struct {
 	filterReady      bool
 	filterOpen       bool
 	showHidden       bool
+	revealedHidden   string // one explicitly revealed hidden entry in this folder
 	pathEditing      bool
 	headerMenuOpen   bool
 	uploadMenu       bool

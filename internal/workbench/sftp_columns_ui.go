@@ -68,10 +68,12 @@ func (state *State) clickSFTPColumnSettings(id gfx.ID) {
 		state.sftpColumns.reset()
 	case id.Scope() == hitSFTPColumnSettingsToggles:
 		key := sftpColumnKey(item(id))
+		prefs := state.sftpColumns.withDetails()
 		if key <= sftpColumnName || key >= sftpColumnCount ||
-			!state.sftpColumns.setEnabled(key, !state.sftpColumns.enabled(key)) {
+			!prefs.setEnabled(key, !prefs.enabled(key)) {
 			return
 		}
+		state.sftpColumns = prefs
 	default:
 		return
 	}
@@ -84,9 +86,11 @@ func (state *State) moveSFTPColumn(from, to int) {
 	if to > from {
 		to--
 	}
-	if !state.sftpColumns.moveOptional(from, to) {
+	prefs := state.sftpColumns.withDetails()
+	if !prefs.moveOptional(from, to) {
 		return
 	}
+	state.sftpColumns = prefs
 	state.saveSFTPColumnSettings()
 }
 
@@ -161,7 +165,7 @@ func (state *State) declareSFTPColumnSettings() {
 // declareSFTPColumn declares one column's row: its name and its switch.
 func (state *State) declareSFTPColumn(row ui.ListRow) {
 	theme := state.Theme()
-	entry := state.sftpColumns.entries[row.Index]
+	entry := state.sftpColumns.withDetails().entries[row.Index]
 	index := int(entry.Key)
 	label := state.sftpColumnLabel(entry.Key)
 	fixed := entry.Key == sftpColumnName

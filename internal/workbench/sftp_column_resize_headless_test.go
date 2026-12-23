@@ -234,7 +234,7 @@ func TestSFTPWindowResolvesColumnsPerPane(t *testing.T) {
 	}
 	captureSFTPReviewFrame(t, view, "independent-sftp-window.png")
 
-	for _, key := range []sftpColumnKey{sftpColumnSize, sftpColumnModified} {
+	for key := sftpColumnSize; key < sftpColumnCount; key++ {
 		state.clickSFTPColumnSettings(hitSFTPColumnSettingsToggles.At(int(key)))
 	}
 	if err := view.Frame(); err != nil {

@@ -69,9 +69,26 @@ func TestSFTPAutoColumnsUseEachPanesGap(t *testing.T) {
 }
 
 func TestRemoteFilesPanelRespectsCustomizedColumns(t *testing.T) {
-	state := &State{sftpColumns: restoreSFTPColumnPreferences("name,size,modified")}
+	state, _, _, _ := openTestSFTP(t)
+	state.sftpColumns = restoreSFTPColumnPreferences("name,size,modified")
 	if prefs, _ := state.sftpPanelColumnPreferences(253, 0, false); !prefs.detailsEnabled() {
 		t.Fatal("legacy preferences should auto-fill detail columns")
+	}
+	state.openSFTPColumnSettings()
+	dialog := openSFTPColumnPreview(t, state)
+	assertEnabled := func(key sftpColumnKey, want bool) {
+		t.Helper()
+		hit, ok := hitByIDSnapshot(dialog.Snapshot().Hits, hitSFTPColumnSettingsToggles.At(int(key)))
+		if !ok || hit.Checked != want {
+			t.Fatalf("column %v: switch visible=%t checked=%t, want visible and checked=%t", key, ok, hit.Checked, want)
+		}
+	}
+	details := []sftpColumnKey{sftpColumnOwner, sftpColumnGroup, sftpColumnPermissions}
+	for _, key := range details {
+		assertEnabled(key, true)
+	}
+	if got, want := state.sftpFilesColumnsSummary(), fmt.Sprintf(state.messages.Tools.FilesColumnsEnabledFmt, 5, 5); got != want {
+		t.Fatalf("default column summary = %q, want %q", got, want)
 	}
 
 	toggle := func(key sftpColumnKey) {
@@ -83,13 +100,17 @@ func TestRemoteFilesPanelRespectsCustomizedColumns(t *testing.T) {
 			}
 		}
 	}
-	for _, key := range []sftpColumnKey{sftpColumnOwner, sftpColumnGroup, sftpColumnPermissions} {
-		toggle(key)
-	}
-	for _, key := range []sftpColumnKey{sftpColumnOwner, sftpColumnGroup, sftpColumnPermissions} {
-		toggle(key)
-	}
 	toggle(sftpColumnSize)
+	if err := dialog.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	assertEnabled(sftpColumnSize, false)
+	for _, key := range details {
+		assertEnabled(key, true)
+	}
+	for _, key := range details {
+		toggle(key)
+	}
 	toggle(sftpColumnModified)
 
 	state.restoreSFTPSettings(savedState{SFTPColumns: state.sftpColumns.String()})
@@ -98,8 +119,18 @@ func TestRemoteFilesPanelRespectsCustomizedColumns(t *testing.T) {
 	}
 
 	state.clickSFTPColumnSettings(hitSFTPColumnSettingsReset)
-	if prefs, _ := state.sftpPanelColumnPreferences(490, 0, false); !prefs.detailsEnabled() {
+	if prefs, _ := state.sftpPanelColumnPreferences(490, 0, false); prefs.customized || prefs.visibleOptional() != 5 {
 		t.Fatal("reset should restore automatic detail columns")
+	}
+	if err := dialog.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range details {
+		assertEnabled(key, true)
+	}
+	toggle(sftpColumnOwner)
+	if state.sftpColumns.enabled(sftpColumnOwner) || !state.sftpColumns.enabled(sftpColumnGroup) || !state.sftpColumns.enabled(sftpColumnPermissions) {
+		t.Fatalf("first Owner toggle saved %s, want only Owner off", state.sftpColumns)
 	}
 }
 
@@ -156,30 +187,60 @@ func TestSFTPCreateDirectoryRevealsNewFolder(t *testing.T) {
 	t.Run("local", func(t *testing.T) {
 		state, session, _, _ := openTestSFTP(t)
 		dir := t.TempDir()
-		for index := 0; index < 40; index++ {
+		const files = localListingInlineEntries
+		for index := 0; index < files; index++ {
 			name := filepath.Join(dir, fmt.Sprintf("file-%02d.txt", index))
 			if err := os.WriteFile(name, nil, 0o644); err != nil {
 				t.Fatal(err)
 			}
 		}
 		view := openLocalPane(t, state, session, dir)
-		waitLocalRows(t, state, view, 40)
+		waitLocalRows(t, state, view, files)
 		view.lfolder.setFilter("file-00")
 		state.applySFTPFilter(view, &view.lfolder, true)
 		state.Click(hitSFTPNewDirectory)
-		replaceSFTPDialogText(t, state, "zzz-new-folder")
+		const name = ".new-folder"
+		replaceSFTPDialogText(t, state, name)
 		state.Click(hitSFTPDialogSubmit)
-		waitLocalRows(t, state, view, 41)
-		index := -1
-		for i := range view.lfolder.rows {
-			if view.lfolder.rows[i].entry.Name == "zzz-new-folder" {
-				index = i
-				break
-			}
-		}
+		waitLocalRows(t, state, view, files+1)
+		index := sftpRowNameIndex(view.lfolder.rows, name)
 		if index < 0 || view.lfolder.selected != index || !view.lfolder.rows[index].selected {
-			t.Fatalf("new local folder not revealed: index=%d selected=%d rows=%+v",
-				index, view.lfolder.selected, view.lfolder.rows)
+			t.Fatalf("new local folder not revealed: index=%d selected=%d", index, view.lfolder.selected)
+		}
+		if want := fmt.Sprintf(state.messages.SFTPDirectoryCreatedFmt, filepath.Join(dir, name)); view.status != want {
+			t.Fatalf("local creation status = %q, want %q", view.status, want)
+		}
+	})
+
+	t.Run("remote hidden", func(t *testing.T) {
+		state, session, _, remote := openTestSFTP(t)
+		view := session.files
+		if view.showHidden {
+			state.clickSFTPFilter(view, hitSFTPHiddenToggle)
+		}
+		if err := remote.Mkdir("/home/test/.other"); err != nil {
+			t.Fatal(err)
+		}
+		state.Click(hitSFTPNewDirectory)
+		replaceSFTPDialogText(t, state, ".drafts")
+		state.Click(hitSFTPDialogSubmit)
+		waitSFTP(t, state, session, func(view *sftpView) bool {
+			return !view.busy && view.hasEntry(".drafts")
+		})
+		index := sftpRowIndexOrNegative(view, ".drafts")
+		if index < 0 || view.selected != index || !view.rows[index].selected {
+			t.Fatalf("new hidden folder not revealed: index=%d selected=%d", index, view.selected)
+		}
+		if !view.hasEntry(".other") || sftpRowIndexOrNegative(view, ".other") >= 0 || view.showHidden || state.sftpShowHidden {
+			t.Fatal("revealing the created folder changed hidden-file visibility for other entries")
+		}
+		if want := fmt.Sprintf(state.messages.SFTPDirectoryCreatedFmt, "/home/test/.drafts"); view.status != want {
+			t.Fatalf("remote creation status = %q, want %q", view.status, want)
+		}
+		state.clickSFTPFilter(view, hitSFTPHiddenToggle)
+		state.clickSFTPFilter(view, hitSFTPHiddenToggle)
+		if sftpRowIndexOrNegative(view, ".drafts") >= 0 {
+			t.Fatal("turning off hidden files should also hide the previously revealed folder")
 		}
 	})
 }

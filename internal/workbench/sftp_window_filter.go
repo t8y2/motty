@@ -155,6 +155,7 @@ func (w *sftpWindow) clickFilterControl(id gfx.ID) bool {
 		case sftpWindowHidden[side]:
 			w.setActiveSide(side)
 			folder.showHidden = !folder.showHidden
+			folder.revealedHidden = ""
 			w.owner.rememberSFTPShowHidden(local, folder.showHidden)
 			w.applyFolderFilter(side)
 			return true

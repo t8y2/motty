@@ -427,6 +427,7 @@ func (state *State) prepareSFTPReveal(view *sftpView, folder *sftpFolder, reveal
 type sftpReveal struct {
 	dir, name        string
 	download, search bool
+	status           string // operation feedback to restore when the listing completes
 	// shellStays says the reveal began at the terminal's own text, so with the
 	// panel following the shell it must not type a cd into it.
 	shellStays bool
@@ -476,5 +477,7 @@ func (state *State) settleReveal(view *sftpView) {
 		view.status = fmt.Sprintf(state.messages.Tools.FilesRevealMissingFmt, revealed.name)
 	case revealed.download && !revealed.local:
 		state.downloadSFTP(view)
+	case revealed.status != "":
+		view.status = revealed.status
 	}
 }
