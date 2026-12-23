@@ -297,6 +297,32 @@ func TestDibToPNG_Errors(t *testing.T) {
 	}
 }
 
+func TestDibToPNG_RejectsOverflowingDimensions(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		width, height uint32
+		bitCount      uint16
+	}{
+		{"32-bit max square", 0x7fffffff, 0x7fffffff, 32},
+		{"32-bit wide", 0x7fffffff, 1, 32},
+		{"32-bit tall", 1, 0x7fffffff, 32},
+		{"24-bit wide", 0x7fffffff, 1, 24},
+		{"top-down minimum height", 1, 0x80000000, 32},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dib := make([]byte, bihSize)
+			binary.LittleEndian.PutUint32(dib[0:4], bihSize)
+			binary.LittleEndian.PutUint32(dib[4:8], tc.width)
+			binary.LittleEndian.PutUint32(dib[8:12], tc.height)
+			binary.LittleEndian.PutUint16(dib[12:14], 1)
+			binary.LittleEndian.PutUint16(dib[14:16], tc.bitCount)
+			if pngData, err := dibToPNG(dib); err == nil {
+				t.Fatalf("dibToPNG accepted dimensions %dx%d, produced %d PNG bytes", tc.width, tc.height, len(pngData))
+			}
+		})
+	}
+}
+
 func TestPngToDIB_RoundTrip(t *testing.T) {
 	// Create a 3x2 NRGBA image
 	img := image.NewNRGBA(image.Rect(0, 0, 3, 2))
