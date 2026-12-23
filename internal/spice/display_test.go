@@ -572,3 +572,373 @@ func TestDisplayDrawCompositeMaskAlpha(t *testing.T) {
 		}
 	})
 }
+
+func refPorterDuff(op uint32, s rgba8888, maskA int, d rgba8888, destAlpha bool) rgba8888 {
+	sa := float64(s.a*maskA/255) / 255.0
+	da := float64(d.a) / 255.0
+	if !destAlpha {
+		da = 1.0
+	}
+	sr, sg, sb := float64(s.r)/255.0, float64(s.g)/255.0, float64(s.b)/255.0
+	dr, dg, db := float64(d.r)/255.0, float64(d.g)/255.0, float64(d.b)/255.0
+
+	var fs, fd float64
+	switch op {
+	case 0: // CLEAR
+		fs, fd = 0, 0
+	case 1: // SRC
+		fs, fd = 1, 0
+	case 2: // DST
+		fs, fd = 0, 1
+	case 3: // OVER
+		fs, fd = 1, 1-sa
+	case 4: // OVER_REVERSE
+		fs, fd = 1-da, 1
+	case 5: // IN
+		fs, fd = da, 0
+	case 6: // IN_REVERSE
+		fs, fd = 0, sa
+	case 7: // OUT
+		fs, fd = 1-da, 0
+	case 8: // OUT_REVERSE
+		fs, fd = 0, 1-sa
+	case 9: // ATOP
+		fs, fd = da, 1-sa
+	case 10: // ATOP_REVERSE
+		fs, fd = 1-da, sa
+	case 11: // XOR
+		fs, fd = 1-da, 1-sa
+	case 12: // ADD
+		fs, fd = 1, 1
+	case 13: // SATURATE
+		if sa > 0 {
+			fs = min(1.0, (1-da)/sa)
+		}
+		fd = 1
+	}
+
+	outA := min(1.0, fs*sa+fd*da)
+	preR := min(1.0, fs*sa*sr+fd*da*dr)
+	preG := min(1.0, fs*sa*sg+fd*da*dg)
+	preB := min(1.0, fs*sa*sb+fd*da*db)
+
+	if !destAlpha {
+		return rgba8888{
+			r: int(preR*255.0 + 0.5),
+			g: int(preG*255.0 + 0.5),
+			b: int(preB*255.0 + 0.5),
+			a: 0,
+		}
+	}
+	if outA <= 0 {
+		return rgba8888{}
+	}
+	return rgba8888{
+		r: int(min(1.0, preR/outA)*255.0 + 0.5),
+		g: int(min(1.0, preG/outA)*255.0 + 0.5),
+		b: int(min(1.0, preB/outA)*255.0 + 0.5),
+		a: int(outA*255.0 + 0.5),
+	}
+}
+
+func TestCompositePixelPorterDuff(t *testing.T) {
+	alphas := []int{0, 64, 128, 192, 255}
+	colors := [][3]int{
+		{255, 0, 0},
+		{0, 200, 100},
+		{40, 80, 240},
+	}
+	for op := uint32(0); op <= 13; op++ {
+		for _, destAlpha := range []bool{false, true} {
+			for _, sc := range colors {
+				for _, sa := range alphas {
+					for _, maskA := range []int{0, 128, 255} {
+						for _, dc := range colors {
+							for _, da := range alphas {
+								s := rgba8888{sc[0], sc[1], sc[2], sa}
+								d := rgba8888{dc[0], dc[1], dc[2], da}
+								got := compositePixel(op, s, maskA, d, destAlpha)
+								if got.r < 0 || got.r > 255 || got.g < 0 || got.g > 255 || got.b < 0 || got.b > 255 || got.a < 0 || got.a > 255 {
+									t.Fatalf("op=%d destAlpha=%v s=%+v mask=%d d=%+v: out-of-range channel %+v", op, destAlpha, s, maskA, d, got)
+								}
+								want := refPorterDuff(op, s, maskA, d, destAlpha)
+								if want.a == 0 && destAlpha {
+									if got != (rgba8888{}) {
+										t.Fatalf("op=%d destAlpha=%v s=%+v mask=%d d=%+v: got %+v, want zero", op, destAlpha, s, maskA, d, got)
+									}
+									continue
+								}
+								if absInt(got.r-want.r) > 3 || absInt(got.g-want.g) > 3 || absInt(got.b-want.b) > 3 || absInt(got.a-want.a) > 2 {
+									t.Fatalf("op=%d destAlpha=%v s=%+v mask=%d d=%+v: got %+v, want %+v", op, destAlpha, s, maskA, d, got, want)
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+type framePresenter struct {
+	w, h int
+	pix  []byte
+}
+
+func (p *framePresenter) Resize(w, h int) {
+	p.w, p.h = w, h
+	p.pix = make([]byte, w*h*4)
+}
+
+func (p *framePresenter) Update(x, y, w, h int, pix []byte, stride int) {
+	for row := 0; row < h; row++ {
+		dstOff := ((y+row)*p.w + x) * 4
+		copy(p.pix[dstOff:dstOff+w*4], pix[row*stride:row*stride+w*4])
+	}
+}
+
+func TestDisplayDrawCompositeOperators(t *testing.T) {
+	const (
+		opClear       uint32 = 0
+		opSrc         uint32 = 1
+		opOver        uint32 = 3
+		opIn          uint32 = 5
+		opInReverse   uint32 = 6
+		opOut         uint32 = 7
+		opOutReverse  uint32 = 8
+		opAtopReverse uint32 = 10
+		opAdd         uint32 = 12
+		opSaturate    uint32 = 13
+		hasMask       uint32 = 1 << 19
+	)
+
+	fillBlue := func(t *testing.T, d *display, surfID uint32, w, h int) {
+		t.Helper()
+		var fill []byte
+		fill = append(fill, baseBytes(surfID, 0, 0, int32(w), int32(h))...)
+		fill = append(fill, brushTypeSolid)
+		fill = le32(fill, 0x000000ff) // blue: B=255, G=0, R=0
+		fill = le16(fill, ropdOpPut)
+		fill = append(fill, maskNone()...)
+		if err := d.handle(msgDisplayDrawFill, fill); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("zero mask clears clearing ops on opaque primary surface", func(t *testing.T) {
+		for _, op := range []uint32{opClear, opSrc, opIn, opInReverse, opOut, opAtopReverse} {
+			d := testDisplay()
+			if err := d.handle(msgDisplayMode, modeMsg(1, 1)); err != nil {
+				t.Fatal(err)
+			}
+			fillBlue(t, d, 0, 1, 1)
+
+			src := inlineBitmap(40+uint64(op), bitmapFormat32Bit, 1, 1, 4, []byte{0, 0, 255, 255})
+			mask := inlineBitmap(60+uint64(op), bitmapFormat8BitA, 1, 1, 1, []byte{0})
+			if err := d.handle(msgDisplayDrawComposite, compositeMsg(1, 1, op|hasMask, src, mask)); err != nil {
+				t.Fatal(err)
+			}
+			present := &framePresenter{}
+			if !d.Present(present) {
+				t.Fatalf("op=%d: expected Present update", op)
+			}
+			if got := pixAt(present.pix, 1, 0, 0) & 0xffffff; got != 0 {
+				t.Fatalf("op=%d with mask=0: got %#06x, want 0x000000", op, got)
+			}
+		}
+	})
+
+	t.Run("IN_REVERSE and ATOP_REVERSE keep destination under opaque mask", func(t *testing.T) {
+		for _, op := range []uint32{opInReverse, opAtopReverse} {
+			d := testDisplay()
+			if err := d.handle(msgDisplayMode, modeMsg(2, 1)); err != nil {
+				t.Fatal(err)
+			}
+			fillBlue(t, d, 0, 2, 1)
+
+			src := inlineBitmap(80+uint64(op), bitmapFormat32Bit, 2, 1, 8, []byte{
+				0, 0, 255, 255,
+				0, 0, 255, 255,
+			})
+			mask := inlineBitmap(90+uint64(op), bitmapFormat8BitA, 2, 1, 2, []byte{0, 255})
+			if err := d.handle(msgDisplayDrawComposite, compositeMsg(2, 1, op|hasMask, src, mask)); err != nil {
+				t.Fatal(err)
+			}
+			if got := pixAt(d.pix, 2, 0, 0) & 0xffffff; got != 0 {
+				t.Fatalf("op=%d pixel (0,0) = %#06x, want 0x000000", op, got)
+			}
+			if got := pixAt(d.pix, 2, 1, 0) & 0xffffff; got != 0x0000ff {
+				t.Fatalf("op=%d pixel (1,0) = %#06x, want 0x0000ff", op, got)
+			}
+		}
+	})
+
+	t.Run("OUT and OUT_REVERSE clear opaque primary surface", func(t *testing.T) {
+		for _, op := range []uint32{opOut, opOutReverse} {
+			d := testDisplay()
+			if err := d.handle(msgDisplayMode, modeMsg(1, 1)); err != nil {
+				t.Fatal(err)
+			}
+			fillBlue(t, d, 0, 1, 1)
+
+			src := inlineBitmap(100+uint64(op), bitmapFormat32Bit, 1, 1, 4, []byte{0, 0, 255, 255})
+			mask := inlineBitmap(110+uint64(op), bitmapFormat8BitA, 1, 1, 1, []byte{255})
+			if err := d.handle(msgDisplayDrawComposite, compositeMsg(1, 1, op|hasMask, src, mask)); err != nil {
+				t.Fatal(err)
+			}
+			if got := pixAt(d.pix, 1, 0, 0) & 0xffffff; got != 0 {
+				t.Fatalf("op=%d: got %#06x, want 0x000000", op, got)
+			}
+		}
+	})
+
+	t.Run("ADD and SATURATE preserve straight alpha and opaque destination", func(t *testing.T) {
+		d := testDisplay()
+		if err := d.createSurface(1, 2, 1, surfaceFmt32ARGB, false); err != nil {
+			t.Fatal(err)
+		}
+		// Pixel 0: transparent; pixel 1: opaque blue.
+		putPix(d.surfaces[1].pix, 2, 0, 0, 0x00000000)
+		putPix(d.surfaces[1].pix, 2, 1, 0, 0xff0000ff)
+
+		const headerSize = 21 + 4 + 4 + 4 + 4 // base + flags + srcPtr + srcOrigin + maskOrigin
+		makeMsg := func(op uint32, id uint64) []byte {
+			img := inlineBitmap(id, bitmapFormatRGBA, 2, 1, 8, []byte{
+				0, 0, 200, 128,
+				0, 0, 200, 255,
+			})
+			var m []byte
+			m = append(m, baseBytes(1, 0, 0, 2, 1)...)
+			m = le32(m, op)
+			m = le32(m, headerSize)
+			m = le16(m, 0)
+			m = le16(m, 0)
+			m = le16(m, 0)
+			m = le16(m, 0)
+			m = append(m, img...)
+			return m
+		}
+
+		// ADD onto transparent pixel 0 must keep straight R=200 with A=128.
+		if err := d.handle(msgDisplayDrawComposite, makeMsg(opAdd, 121)); err != nil {
+			t.Fatal(err)
+		}
+		p0 := pixAt(d.surfaces[1].pix, 2, 0, 0)
+		if r, a := (p0>>16)&0xff, (p0>>24)&0xff; r != 200 || a != 128 {
+			t.Fatalf("ADD on transparent pixel = %#08x (R=%d A=%d), want R=200 A=128", p0, r, a)
+		}
+
+		// Reset surface 1 and test SATURATE onto opaque blue pixel 1: must stay pure blue.
+		putPix(d.surfaces[1].pix, 2, 0, 0, 0x00000000)
+		putPix(d.surfaces[1].pix, 2, 1, 0, 0xff0000ff)
+		if err := d.handle(msgDisplayDrawComposite, makeMsg(opSaturate, 122)); err != nil {
+			t.Fatal(err)
+		}
+		p1 := pixAt(d.surfaces[1].pix, 2, 1, 0)
+		if p1 != 0xff0000ff {
+			t.Fatalf("SATURATE on opaque blue = %#08x, want 0xff0000ff", p1)
+		}
+	})
+
+	t.Run("composite onto 8A surface preserves destination alpha for later mask use", func(t *testing.T) {
+		d := testDisplay()
+		if err := d.handle(msgDisplayMode, modeMsg(2, 1)); err != nil {
+			t.Fatal(err)
+		}
+		fillBlue(t, d, 0, 2, 1)
+		if err := d.createSurface(2, 2, 1, surfaceFmt8A, false); err != nil {
+			t.Fatal(err)
+		}
+
+		// Populate A8 surface 2 via DrawComposite(SRC) from an 8-bit alpha bitmap.
+		alphaSrc := inlineBitmap(130, bitmapFormat8BitA, 2, 1, 2, []byte{0, 255})
+		const noMaskHeader = 21 + 4 + 4 + 4 + 4
+		var buildMask []byte
+		buildMask = append(buildMask, baseBytes(2, 0, 0, 2, 1)...)
+		buildMask = le32(buildMask, opSrc)
+		buildMask = le32(buildMask, noMaskHeader)
+		buildMask = le16(buildMask, 0)
+		buildMask = le16(buildMask, 0)
+		buildMask = le16(buildMask, 0)
+		buildMask = le16(buildMask, 0)
+		buildMask = append(buildMask, alphaSrc...)
+		if err := d.handle(msgDisplayDrawComposite, buildMask); err != nil {
+			t.Fatal(err)
+		}
+
+		// Use A8 surface 2 as mask to composite solid red over blue primary surface.
+		redSrc := inlineBitmap(131, bitmapFormat32Bit, 2, 1, 8, []byte{
+			0, 0, 255, 255,
+			0, 0, 255, 255,
+		})
+		var maskSurf []byte
+		maskSurf = le64(maskSurf, 132)
+		maskSurf = append(maskSurf, imageTypeSurface, 0)
+		maskSurf = le32(maskSurf, 2)
+		maskSurf = le32(maskSurf, 1)
+		maskSurf = le32(maskSurf, 2)
+		if err := d.handle(msgDisplayDrawComposite, compositeMsg(2, 1, opOver|hasMask, redSrc, maskSurf)); err != nil {
+			t.Fatal(err)
+		}
+		if got := pixAt(d.pix, 2, 0, 0) & 0xffffff; got != 0x0000ff {
+			t.Fatalf("pixel (0,0) = %#06x, want 0x0000ff", got)
+		}
+		if got := pixAt(d.pix, 2, 1, 0) & 0xffffff; got != 0xff0000 {
+			t.Fatalf("pixel (1,0) = %#06x, want 0xff0000", got)
+		}
+	})
+
+	t.Run("REPEAT_NONE out-of-bounds source clears clearing ops", func(t *testing.T) {
+		d := testDisplay()
+		if err := d.handle(msgDisplayMode, modeMsg(2, 1)); err != nil {
+			t.Fatal(err)
+		}
+		fillBlue(t, d, 0, 2, 1)
+
+		// 1x1 red source composited onto 2x1 destination with SRC and repeat=NONE.
+		src := inlineBitmap(140, bitmapFormat32Bit, 1, 1, 4, []byte{0, 0, 255, 255})
+		const noMaskHeader = 21 + 4 + 4 + 4 + 4
+		var msg []byte
+		msg = append(msg, baseBytes(0, 0, 0, 2, 1)...)
+		msg = le32(msg, opSrc)
+		msg = le32(msg, noMaskHeader)
+		msg = le16(msg, 0)
+		msg = le16(msg, 0)
+		msg = le16(msg, 0)
+		msg = le16(msg, 0)
+		msg = append(msg, src...)
+		if err := d.handle(msgDisplayDrawComposite, msg); err != nil {
+			t.Fatal(err)
+		}
+		if got := pixAt(d.pix, 2, 0, 0) & 0xffffff; got != 0xff0000 {
+			t.Fatalf("in-bounds pixel (0,0) = %#06x, want 0xff0000", got)
+		}
+		if got := pixAt(d.pix, 2, 1, 0) & 0xffffff; got != 0 {
+			t.Fatalf("out-of-bounds pixel (1,0) = %#06x, want 0x000000", got)
+		}
+	})
+
+	t.Run("SRC with translucent mask scales RGB on opaque primary surface", func(t *testing.T) {
+		d := testDisplay()
+		if err := d.handle(msgDisplayMode, modeMsg(2, 1)); err != nil {
+			t.Fatal(err)
+		}
+		fillBlue(t, d, 0, 2, 1)
+
+		src := inlineBitmap(141, bitmapFormat32Bit, 2, 1, 8, []byte{
+			0, 0, 255, 255,
+			0, 0, 255, 255,
+		})
+		mask := inlineBitmap(142, bitmapFormat8BitA, 2, 1, 2, []byte{128, 255})
+		if err := d.handle(msgDisplayDrawComposite, compositeMsg(2, 1, opSrc|hasMask, src, mask)); err != nil {
+			t.Fatal(err)
+		}
+		p0 := pixAt(d.pix, 2, 0, 0)
+		if r, g, b := (p0>>16)&0xff, (p0>>8)&0xff, p0&0xff; r != 128 || g != 0 || b != 0 {
+			t.Fatalf("pixel (0,0) = %#06x (R=%d G=%d B=%d), want R=128 G=0 B=0", p0&0xffffff, r, g, b)
+		}
+		if got := pixAt(d.pix, 2, 1, 0) & 0xffffff; got != 0xff0000 {
+			t.Fatalf("pixel (1,0) = %#06x, want 0xff0000", got)
+		}
+	})
+}
