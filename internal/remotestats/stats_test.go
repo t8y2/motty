@@ -626,3 +626,16 @@ func TestCommandPrintsReadingsOnThisHost(t *testing.T) {
 		}
 	}
 }
+
+// ps counts each core as 100%, so a busy threaded process exceeds it.
+func TestDetailsKeepProcessCPUAboveOneCore(t *testing.T) {
+	details, err := parseDetails([]byte("info\t8\t0\t0\t0\t1\ttest\n" +
+		"proc\t700\t780.5\t12.0\t4096\tffmpeg\n" +
+		"proc\t100\t101.0\t1.0\t1024\tnode\n"))
+	if err != nil || len(details.Processes) != 2 {
+		t.Fatalf("processes = %+v, %v", details.Processes, err)
+	}
+	if first := details.Processes[0]; first.Name != "ffmpeg" || first.CPUPercent != 780.5 {
+		t.Errorf("first process = %+v, want ffmpeg at 780.5%%", first)
+	}
+}
