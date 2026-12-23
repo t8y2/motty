@@ -305,3 +305,57 @@ func TestFormatTOMLNeverChangesTheDecodedValue(t *testing.T) {
 		t.Fatal("a string without its trailing blanks counts as the same value")
 	}
 }
+
+// The body of "- run: |" has to be deeper than "run", not just deeper than the
+// dash, and a key in the column of "run" ends the script.
+func TestFormatYAMLBlockScalarOnFirstKeyOfListItem(t *testing.T) {
+	src := strings.Join([]string{
+		"steps:",
+		"    - run: |",
+		"          make",
+		"            indented",
+		"      env:",
+		"            MODE: test",
+		"    - run: >-",
+		"          make test",
+		"    - |",
+		"        plain item",
+		"",
+	}, "\n")
+	for width, want := range map[int]string{
+		2: strings.Join([]string{
+			"steps:",
+			"  - run: |",
+			"      make",
+			"        indented",
+			"    env:",
+			"      MODE: test",
+			"  - run: >-",
+			"      make test",
+			"  - |",
+			"    plain item",
+			"",
+		}, "\n"),
+		4: strings.Join([]string{
+			"steps:",
+			"    - run: |",
+			"          make",
+			"            indented",
+			"      env:",
+			"          MODE: test",
+			"    - run: >-",
+			"          make test",
+			"    - |",
+			"        plain item",
+			"",
+		}, "\n"),
+	} {
+		got, err := Format(KindYAML, src, width)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("Format(YAML, %d) =\n%s\nwant\n%s", width, got, want)
+		}
+	}
+}

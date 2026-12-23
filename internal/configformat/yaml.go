@@ -147,7 +147,8 @@ func normalizeYAMLIndentation(src string, indentWidth int) string {
 		} else {
 			targetIndent = resolveIndent(rawIndent)
 			// 序列项带同行内容（如 "- path: /upload"）时，同一项的后续键必须与 "-" 后的内容列对齐。
-			if seqPrefix := yamlSeqInlinePrefixLen(trimmed); seqPrefix > 0 {
+			seqPrefix := yamlSeqInlinePrefixLen(trimmed)
+			if seqPrefix > 0 {
 				stack = append(stack, yamlIndentLevel{
 					raw:  rawIndent + seqPrefix,
 					norm: targetIndent + seqPrefix,
@@ -156,8 +157,13 @@ func normalizeYAMLIndentation(src string, indentWidth int) string {
 			if isYAMLBlockScalarHeader(trimmed) {
 				inBlock = true
 				blockHeaderRaw = rawIndent
-				blockBodyRaw = minYAMLBlockBodyIndent(lines, i+1, rawIndent)
 				blockTarget = targetIndent + indentWidth
+				// "- run: |" 的正文归属于 run 键，须相对键所在列（而非 "-"）缩进；"- |" 仍相对 "-"。
+				if seqPrefix > 0 && !isYAMLBlockIndicator(stripYAMLInlineComment(trimmed[seqPrefix:])) {
+					blockHeaderRaw += seqPrefix
+					blockTarget += seqPrefix
+				}
+				blockBodyRaw = minYAMLBlockBodyIndent(lines, i+1, blockHeaderRaw)
 			}
 		}
 		out[i] = strings.Repeat(" ", targetIndent) + trimmed
