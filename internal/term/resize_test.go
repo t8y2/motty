@@ -710,6 +710,24 @@ func TestResizeKeepsFooterPinnedWhenCursorIsTemporarilyInFooter(t *testing.T) {
 	if terminal.Row(7).Wrapped {
 		t.Fatal("footer row was wrapped while cursor was temporarily in it")
 	}
+	var row6 strings.Builder
+	for _, c := range terminal.Row(6).Cells {
+		if c.R != 0 {
+			row6.WriteRune(c.R)
+		} else {
+			row6.WriteByte(' ')
+		}
+	}
+	if got := strings.TrimRight(row6.String(), " "); !strings.Contains(got, "narrowed ...") {
+		t.Fatalf("row 6 = %q, want wrapped continuation containing %q", got, "narrowed ...")
+	}
+	if terminal.main.saved.y != 6 {
+		t.Fatalf("saved.y = %d, want 6 (inside scroll region, not on footer row 7)", terminal.main.saved.y)
+	}
+	feed(terminal, "\x1b8")
+	if terminal.cy != 6 {
+		t.Fatalf("after ESC 8: cy = %d, want 6", terminal.cy)
+	}
 	checkInvariants(t, terminal)
 }
 

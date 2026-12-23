@@ -157,7 +157,13 @@ func (t *Terminal) reflowMain(keepMargins bool) {
 	// enterAlt.
 	start := top.index
 	follow := cursor
-	if follow != nil && follow.moved && (followY == visibleRows-1 || follow.index-start >= visibleRows) {
+	if follow == nil && cursorInFooter {
+		if saved != nil && saved.moved && (s.saved.y == visibleRows-1 || saved.index-start >= visibleRows) {
+			start = saved.index - (visibleRows - 1)
+		} else if len(r.lines)-start > visibleRows {
+			start = len(r.lines) - visibleRows
+		}
+	} else if follow != nil && follow.moved && (followY == visibleRows-1 || follow.index-start >= visibleRows) {
 		start = follow.index - (visibleRows - 1)
 	}
 	// Every anchor followed its character above; this only keeps a start that
