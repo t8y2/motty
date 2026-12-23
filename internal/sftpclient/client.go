@@ -268,8 +268,13 @@ func OpenWithin(ctx context.Context, client *ssh.Client) (Remote, error) {
 	if client == nil {
 		return nil, fmt.Errorf("sftp: SSH client is not connected")
 	}
-	opened, session, err := openSubsystem(ctx, client)
-	return openedRemote(ctx, opened, session, err)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("sftp: start subsystem: %w", err)
+	}
+	return openChannel(ctx, client, false)
 }
 
 // OpenContext starts an independent SFTP channel on an existing SSH
@@ -314,13 +319,22 @@ func OpenContext(ctx context.Context, client *ssh.Client) (Remote, error) {
 }
 
 func openContext(ctx context.Context, client *ssh.Client) (Remote, error) {
+	return openChannel(ctx, client, true)
+}
+
+func openChannel(ctx context.Context, client *ssh.Client, bindLifetime bool) (Remote, error) {
 	channel, requests, err := client.OpenChannelContext(ctx, "session", nil)
 	if err != nil {
 		return openedRemote(ctx, nil, nil, err)
 	}
+	stop := context.AfterFunc(ctx, channel.Abort)
 	stream := &sftpChannelStream{
 		AbortableChannel: channel,
-		stop:             context.AfterFunc(ctx, channel.Abort),
+	}
+	if bindLifetime {
+		stream.stop = stop
+	} else {
+		defer stop()
 	}
 	go func() {
 		for {
@@ -339,7 +353,7 @@ func openContext(ctx context.Context, client *ssh.Client) (Remote, error) {
 
 	if err := ctx.Err(); err != nil {
 		_ = stream.Close()
-		return nil, err
+		return openedRemote(ctx, nil, nil, err)
 	}
 	ok, err := channel.SendRequest("subsystem", true, ssh.Marshal(struct{ Name string }{"sftp"}))
 	if err == nil && !ok {
@@ -354,7 +368,7 @@ func openContext(ctx context.Context, client *ssh.Client) (Remote, error) {
 		if opened != nil {
 			_ = opened.Close()
 		}
-		return nil, canceled
+		return openedRemote(ctx, nil, nil, canceled)
 	}
 	if err != nil {
 		_ = stream.Close()
@@ -381,63 +395,6 @@ func openedRemote(ctx context.Context, opened *sftp.Client, session *ssh.Session
 		liveness.dead.Store(true)
 	}()
 	return remote{Client: opened, sshSession: session, liveness: liveness}, nil
-}
-
-// openSubsystem opens the session channel, asks for the SFTP subsystem and reads
-// its version, closing the session if ctx ends before the subsystem is ready. It
-// does what sftp.NewClient does, keeping the session so the open can be ended.
-func openSubsystem(ctx context.Context, client *ssh.Client) (*sftp.Client, *ssh.Session, error) {
-	session, err := client.NewSession()
-	if err != nil {
-		return nil, nil, err
-	}
-	stdin, err := session.StdinPipe()
-	if err != nil {
-		_ = session.Close()
-		return nil, nil, err
-	}
-	stdout, err := session.StdoutPipe()
-	if err != nil {
-		_ = session.Close()
-		return nil, nil, err
-	}
-	// The server must not be left with a full stderr window while it starts; the
-	// library's own client drains it the same way.
-	stderr, err := session.StderrPipe()
-	if err != nil {
-		_ = session.Close()
-		return nil, nil, err
-	}
-	go func() {
-		_, _ = io.Copy(io.Discard, stderr)
-	}()
-	// Closing the session is the only way to interrupt a request the server does
-	// not answer, so the timeout below can end the open.
-	var ready atomic.Bool
-	stop := context.AfterFunc(ctx, func() {
-		if !ready.Load() {
-			_ = session.Close()
-		}
-	})
-	defer stop()
-	if err := session.RequestSubsystem("sftp"); err != nil {
-		_ = session.Close()
-		return nil, nil, err
-	}
-	opened, err := sftp.NewClientPipe(stdout, stdin)
-	if err != nil {
-		_ = session.Close()
-		return nil, nil, err
-	}
-	ready.Store(true)
-	if ctx.Err() != nil {
-		// The deadline and the version exchange raced; the session may be closed
-		// already, so report the deadline rather than a subsystem that may be dead.
-		_ = opened.Close()
-		_ = session.Close()
-		return nil, nil, ctx.Err()
-	}
-	return opened, session, nil
 }
 
 func (client remote) Open(path string) (io.ReadCloser, error) {

@@ -78,10 +78,7 @@ func openFileRemote(conn *sshconn.Conn, ctx context.Context, open fileOpener) (s
 	}
 	primary, perr := conn.SessionClient(ctx)
 	dedicated := perr == nil && primary != client
-	openCtx, openCancel := freshCtx(ctx), func() {}
-	if dedicated {
-		openCtx, openCancel = withOpenTimeout(ctx, fileEndpointProbeTimeout)
-	}
+	openCtx, openCancel := withOpenTimeout(ctx, fileEndpointProbeTimeout)
 	remote, err := open(openCtx, client)
 	openCancel()
 	if err != nil && dedicated && errors.Is(err, context.DeadlineExceeded) && (ctx == nil || ctx.Err() == nil) {
@@ -106,10 +103,7 @@ func openFileRemote(conn *sshconn.Conn, ctx context.Context, open fileOpener) (s
 		if fresh, ferr := conn.FileClient(ctx); ferr == nil && fresh != client {
 			client = fresh
 			dedicated = perr == nil && primary != client
-			retryCtx, retryCancel := freshCtx(ctx), func() {}
-			if dedicated {
-				retryCtx, retryCancel = withOpenTimeout(ctx, fileEndpointProbeTimeout)
-			}
+			retryCtx, retryCancel := withOpenTimeout(ctx, fileEndpointProbeTimeout)
 			remote, err = open(retryCtx, fresh)
 			retryCancel()
 		}
@@ -234,6 +228,11 @@ func resolveFileEndpointWithIdentity(ctx context.Context, open fileOpener, prima
 		return dedicatedClient, reopened, false, id, nil
 	}
 	same, probeID, dedicatedID := remotesShareEndpointIdentityWithin(ctx, probe, dedicated, fileEndpointProbeTimeout)
+	if cerr := freshCtx(ctx).Err(); cerr != nil {
+		_ = probe.Close()
+		_ = dedicated.Close()
+		return nil, nil, false, "", cerr
+	}
 	if same {
 		_ = probe.Close()
 		return dedicatedClient, dedicated, false, dedicatedID, nil
@@ -285,13 +284,13 @@ func remotesShareEndpointIdentityWithin(ctx context.Context, probe, dedicated sf
 		case pID = <-probeIDCh:
 		case dID = <-dedicatedIDCh:
 		case <-probeCtx.Done():
-			// If primary answered while dedicated stalled, prefer primary so the
-			// caller closes the stalled dedicated transport instead of hanging on
-			// subsequent directory listings.
-			if pID.done && !dID.done {
+			// When both file channels are open and the comparison did not
+			// complete, keep primary rather than discarding it for an unverified
+			// (or stalled) dedicated channel.
+			if pID.done {
 				return false, pID.id, ""
 			}
-			return true, "", ""
+			return false, "", ""
 		}
 	}
 	if pID.ok || dID.ok {
@@ -331,10 +330,10 @@ func remotesShareEndpointIdentityWithin(ctx context.Context, probe, dedicated sf
 		case pDir = <-probeDirCh:
 		case dDir = <-dedicatedDirCh:
 		case <-probeCtx.Done():
-			if pDir.done && !dDir.done {
+			if pDir.done {
 				return false, pID.id, ""
 			}
-			return true, pID.id, dID.id
+			return false, pID.id, dID.id
 		}
 	}
 

@@ -251,11 +251,47 @@ func TestRemotesShareEndpointIdentityWithinTimesOut(t *testing.T) {
 	start := time.Now()
 	same, idA, idB := remotesShareEndpointIdentityWithin(context.Background(), stalled, healthy, 40*time.Millisecond)
 	elapsed := time.Since(start)
-	if !same || idA != "" || idB != "" {
-		t.Fatalf("expected fallback same=true with empty IDs on timeout, got same=%v idA=%q idB=%q", same, idA, idB)
+	if same || idA != "" || idB != "" {
+		t.Fatalf("expected same=false with empty IDs on incomplete comparison, got same=%v idA=%q idB=%q", same, idA, idB)
 	}
 	if elapsed > time.Second {
 		t.Fatalf("expected timeout well under 1s, took %v", elapsed)
+	}
+}
+
+func TestResolveFileEndpointCallerCanceledDuringComparison(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	primary := &ssh.Client{}
+	dedicatedClient := &ssh.Client{}
+	release := make(chan struct{})
+	defer close(release)
+	probe := &fakeEndpointRemote{
+		cwd: "/home/user",
+		openFn: func(string) (io.ReadCloser, error) {
+			cancel()
+			<-release
+			return nil, os.ErrNotExist
+		},
+	}
+	dedicated := &fakeEndpointRemote{
+		cwd: "/home/user",
+		openFn: func(string) (io.ReadCloser, error) {
+			<-release
+			return nil, os.ErrNotExist
+		},
+	}
+	open := func(_ context.Context, c *ssh.Client) (sftpclient.Remote, error) {
+		if c == primary {
+			return probe, nil
+		}
+		return dedicated, nil
+	}
+	_, _, _, _, err := resolveFileEndpointWithIdentity(ctx, open, primary, dedicatedClient, dedicated)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if !probe.closed || !dedicated.closed {
+		t.Fatalf("expected both probe and dedicated closed on caller cancel, got probe=%v dedicated=%v", probe.closed, dedicated.closed)
 	}
 }
 
