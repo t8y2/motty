@@ -45,7 +45,7 @@ var (
 	}
 	appearanceDefaults = settingsDefaults{
 		fields: []string{
-			"theme", "application_theme", "appearance_follow_terminal", "animations_off", "terminal_transparency", "terminal_blur", "interface_blur", "corners", "window_buttons", "icon_color", "logo_size",
+			"theme", "application_theme", "appearance_follow_terminal", "animations_off", "terminal_transparency", "terminal_blur", "interface_background_blur", "corners", "window_buttons", "icon_color", "logo_size",
 			"interface_text_size", "interface_font", "interface_font_main_weight", "interface_font_bold_weight",
 			"terminal_toolbar_position", "tab_orientation", "tab_icons_hidden", "horizontal_tab_width", "tab_hover_delay_ms",
 			"vertical_tabs_auto_hide", "vertical_tabs_grouping",

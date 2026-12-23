@@ -175,7 +175,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 		transparency = 100 - min(max(*p.ApplicationTheme.Opacity, 0), 100)
 	}
 	add("interface_background_transparency", m.Themes.InterfaceBackgroundTransparency, s.applicationTransparency(), transparency)
-	add("interface_background_blur", m.SettingsInterfaceBlur, int(s.interfaceBlur.Value), p.InterfaceBlur)
+	add("interface_background_blur", m.SettingsInterfaceBlur, int(s.interfaceBlur.Value), p.InterfaceBackgroundBlur)
 	add("window_buttons", m.SettingsWindowButtons, s.settingsWindowButtonLabel(s.windowButtons), s.settingsWindowButtonLabel(windowButtonStyleFromString(p.WindowButtons)), aiChoiceLabels(settingsWindowButtonChoices[:], s.settingsWindowButtonLabel))
 	add("terminal_transparency", m.SettingsTransparency, int(s.terminalTransparency.Value), p.TerminalTransparency)
 	add("terminal_blur", m.SettingsTerminalBlur, int(s.terminalBlur.Value), p.TerminalBlur)

@@ -118,9 +118,14 @@ func (state *State) declareWorkspaceHeader(size gfx.Size) {
 	state.workspaceHeaderPlan = plan
 	pal, m := state.pal, state.messages
 	var slots workspaceHeaderPaint
+	headerBg := gfx.Color{}
+	if state.chrome.shellFullPage {
+		// On non-full-page shells the workspace slot already paints pal.workspace.
+		headerBg = pal.workspace
+	}
 	container := ui.Column().Absolute().
 		Left(plan.bounds.X).Top(plan.bounds.Y).Width(plan.bounds.Width).Height(plan.bounds.Height).
-		Background(pal.workspace)
+		Background(headerBg)
 	container.Children(func() {
 		ui.Row().Fill().PadX(10).Gap(6).Items(ui.Center).Children(func() {
 			slots.back = state.declareIconButton(hitWorkspaceHeaderBack, iconChevronLeft, m.WorkspaceHeaderBack, false, iconButtonQuiet).Size(30, 30).Shrink(0)

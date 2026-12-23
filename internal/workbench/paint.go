@@ -220,6 +220,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.discardBlurredStartupText(canvas.Focused())
 	defer state.devEndPaint(canvas, size)
 	canvas.SetTree(&tree)
+	state.syncInterfaceTransparency()
 	if state.appLocked() {
 		state.paintAppLockPage(canvas, size)
 		return
@@ -370,7 +371,8 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	cardRight, cardAssistant, cardBottom := section.right, section.left, section.bottom
 	cardRight += state.toolbarDockSideReserveFor(false, false)
 	chrome.workspaceSlot, chrome.lockup = ui.Box{}, ui.Box{}
-	chrome.shellBackdrop = picture || (terminal && state.desktopTransparency() > 0)
+	interfaceTranslucent := state.effectiveInterfaceTransparency() > 0
+	chrome.shellBackdrop = picture || (terminal && state.desktopTransparency() > 0) || (interfaceTranslucent && (terminal || !fullPage))
 	chrome.shellHeight = size.Height
 	chrome.shellGeometry = geometry
 	chrome.shellScroll = scroll
@@ -378,13 +380,6 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	chrome.shellCardRight = cardRight
 	chrome.shellCardAssistant = cardAssistant
 	chrome.shellCardBottom = cardBottom
-	terminalDesktop := terminal && state.desktopTransparency() > 0
-	cachedShellGround := false
-	if terminalDesktop {
-		// Keep the window frame, rails, strips and gaps opaque: only a terminal
-		// ground paints over the transparent clear beneath the panes.
-		cachedShellGround = state.paintOpaqueShellGround(canvas, size)
-	}
 	// The files panel is declared in the page and asks for its More menu as it
 	// paints, so the menu lifecycle starts before the page. The embedded file
 	// header also paints a popup: starting before workspace content keeps its
@@ -392,15 +387,13 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.beginMenus()
 	state.beginHostsPaint()
 	state.hostDetail.beginPaint()
-	state.windowPage().Draw(canvas, gfx.Rect{Width: size.Width, Height: size.Height}, state.declareShell)
-	if terminalDesktop {
-		changed := state.recordTerminalBodies(size)
-		if (!cachedShellGround || changed) && state.options.Invalidate != nil {
-			canvas.AfterPaint(state.options.Invalidate)
-		}
-	} else {
-		chrome.terminalBodiesValid = false
+	bounds := gfx.Rect{Width: size.Width, Height: size.Height}
+	if terminal && chrome.shellBackdrop && !picture {
+		// Shell ground fills only the frame gaps this frame, never terminal
+		// bodies, computed from current layout geometry before the page draws.
+		state.paintShellGroundGaps(canvas, size)
 	}
+	state.windowPage().Draw(canvas, bounds, state.declareShell)
 	if state.verticalTabs.slot != (ui.Box{}) {
 		state.verticalTabs.slotRect = state.verticalTabs.slot.Rect()
 	}
@@ -787,7 +780,7 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 	config.Paint = base.Paint
 	if state.options.DynamicWindowTransparency {
 		config.WindowTransparency = func() bool {
-			terminalWantsDesktop := state.options.TerminalTransparency && state.terminalTransparency.Value > 0 && state.terminalPage()
+			terminalWantsDesktop := state.options.TerminalTransparency && state.terminalTransparency.Value > 0 && state.terminalPage() && !state.appLocked()
 			return terminalWantsDesktop || state.interfaceCompositionWanted()
 		}
 	} else if state.options.TerminalTransparency {
@@ -798,8 +791,11 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 	if config.WindowTransparency != nil || config.Transparent {
 		baseTransparentChange := config.OnTransparentChange
 		config.OnTransparentChange = func(active bool) {
-			if state.windowComposited.Swap(active) != active && state.options.Invalidate != nil {
-				state.options.Invalidate()
+			if state.windowComposited.Swap(active) != active {
+				// Interface surface alpha follows the platform's composition report;
+				// rebuild the scaled palette and repaint when it flips either way.
+				state.refreshInterfaceTransparency()
+				state.invalidateInterfaceWindows()
 			}
 			if baseTransparentChange != nil {
 				baseTransparentChange(active)
@@ -2145,13 +2141,10 @@ type chromeLayout struct {
 	shellCardAssistant float32
 	// shellCardBottom is the margin under the section card, which grows by the
 	// assistant's room when it is docked at the bottom.
-	shellCardBottom     float32
-	terminalBodies      []gfx.Rect
-	terminalBodiesSize  gfx.Size
-	terminalBodiesValid bool
-	probePage           *ui.Page
-	probeView           func()
-	probeInput          barGeometry
+	shellCardBottom float32
+	probePage       *ui.Page
+	probeView       func()
+	probeInput      barGeometry
 	// tabDragDropDraw, tabDragGhostDraw, tabDragHintDraw and tabDragEdgeDraw
 	// paint the hitless elements of a tab drag. They are made once, so a warm
 	// repaint declares the overlays without allocating a method value.
@@ -2281,7 +2274,11 @@ type hostToggleBoxes struct {
 // both shows less of the list and never none of the sessions.
 func (state *State) declareNavigation() {
 	m := state.messages
-	ui.Column().Width(navigationWidth).Shrink(0).Children(func() {
+	navBg := gfx.Color{}
+	if state.chrome.shellBackdrop {
+		navBg = state.pal.shell
+	}
+	ui.Column().Width(navigationWidth).Shrink(0).Background(navBg).Children(func() {
 		// The logo with the name beside it, painted into this slot after layout.
 		if !state.appNavigationPagesHidden() {
 			width, height := state.lockupDimensions()

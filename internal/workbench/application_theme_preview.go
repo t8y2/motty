@@ -56,15 +56,34 @@ func (state *State) refreshInterfaceTransparency() {
 	state.applyInterfaceSurfaceOpacity()
 }
 
-func (state *State) interfaceOpacityFraction() float32 {
-	return 1 - float32(state.applicationTransparency())/100
+// effectiveInterfaceTransparency is the transparency surfaces may actually use:
+// the host offers alpha windows and this window composited over the desktop, and
+// the full-page application lock screen is not covering the workbench.
+func (state *State) effectiveInterfaceTransparency() int {
+	if !state.options.TerminalTransparency || !state.windowComposited.Load() || state.appLocked() {
+		return 0
+	}
+	return state.applicationTransparency()
 }
 
+func (state *State) interfaceOpacityFraction() float32 {
+	return 1 - float32(state.effectiveInterfaceTransparency())/100
+}
+
+// interfaceCompositionWanted is the raw request for native window composition,
+// which must stay active to bring a composited window up from opaque.
 func (state *State) interfaceCompositionWanted() bool {
-	return state.applicationTransparency() > 0
+	return state.applicationTransparency() > 0 && !state.appLocked()
+}
+
+func (state *State) syncInterfaceTransparency() {
+	if state.appliedInterfaceTransparency != state.effectiveInterfaceTransparency() {
+		state.refreshInterfaceTransparency()
+	}
 }
 
 func (state *State) applyInterfaceSurfaceOpacity() {
+	state.appliedInterfaceTransparency = state.effectiveInterfaceTransparency()
 	if fraction := state.interfaceOpacityFraction(); fraction < 1 {
 		for _, color := range []*gfx.Color{
 			&state.pal.shell, &state.pal.workspace, &state.pal.surface,
@@ -102,11 +121,13 @@ func (state *State) invalidateInterfaceWindows() {
 }
 
 func (state *State) windowBlurStyle(mainWindow bool) app.BlurStyle {
+	// Precedence on a main window: terminal blur owns native blur while the
+	// terminal ground shows the desktop; interface blur otherwise covers a
+	// translucent interface ground. Child windows only use interface blur.
 	radius := 0
 	if mainWindow && state.desktopTransparency() > 0 && state.terminalBlur.Value > 0 {
 		radius = int(state.terminalBlur.Value)
-	}
-	if state.interfaceCompositionWanted() && state.interfaceBlur.Value > 0 {
+	} else if state.effectiveInterfaceTransparency() > 0 && state.interfaceBlur.Value > 0 {
 		radius = int(state.interfaceBlur.Value)
 	}
 	return app.BlurStyle{Radius: radius, Dark: state.pal.dark}

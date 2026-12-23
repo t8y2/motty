@@ -291,6 +291,7 @@ func TestInterfaceBlurToggleAndPersistenceWithStaticTransparency(t *testing.T) {
 	if !config.Transparent || config.ClearColor.Alpha != 0 {
 		t.Fatalf("static-transparent host config = Transparent %v, clear %+v", config.Transparent, config.ClearColor)
 	}
+	config.OnTransparentChange(true)
 	driver, err := app.NewDriver(config, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -389,51 +390,49 @@ func TestTerminalTransparencyAndBlurStayInsideTerminal(t *testing.T) {
 		t.Fatal("returning to terminal did not restore terminal-only transparency and blur")
 	}
 
-	// Paint the real shell repeatedly so body boxes are recorded and never read
-	// after their frame generation ends.
-	var canvas gfx.Canvas
-	for range 4 {
-		canvas.Reset()
-		state.Paint(&canvas, gfx.Size{Width: 1200, Height: 800})
-	}
-	if !state.chrome.terminalBodiesValid || len(state.chrome.terminalBodies) == 0 {
-		t.Fatal("terminal body bounds were not recorded for shell backing")
-	}
-
-	// Non-terminal ground covers the frame and holes out only terminal bodies.
-	groundState := newTestState(t, testOptions(t))
-	groundState.chrome.shellFullPage = true
-	groundState.chrome.terminalBodies = []gfx.Rect{{X: 100, Y: 60, Width: 800, Height: 500}}
-	groundState.chrome.terminalBodiesSize = gfx.Size{Width: 1000, Height: 700}
-	groundState.chrome.terminalBodiesValid = true
-	var groundCanvas gfx.Canvas
-	if !groundState.paintOpaqueShellGround(&groundCanvas, gfx.Size{Width: 1000, Height: 700}) {
-		t.Fatal("expected cached shell ground")
-	}
-	covered := func(x, y float32) bool {
-		for _, r := range groundCanvas.Rectangles() {
-			b := r.Bounds
-			if x >= b.X && x <= b.X+b.Width && y >= b.Y && y <= b.Y+b.Height {
-				if r.Color.Alpha != 1 {
-					t.Fatalf("non-terminal backing at %v,%v is not opaque: %+v", x, y, r)
-				}
-				return true
+	// Even on the very first paint and after a live resize, non-terminal shell
+	// ground never covers a terminal body rectangle.
+	state.terminalTransparency.Value = 60
+	for _, sz := range []gfx.Size{{Width: 1200, Height: 800}, {Width: 1003, Height: 733}} {
+		var frameCanvas gfx.Canvas
+		state.Paint(&frameCanvas, sz)
+		state.refreshWorkspaceViews()
+		paneFrame := state.workspacePixelBounds(sz)
+		checked := 0
+		for i := range state.panes {
+			pane := state.panes[i]
+			if pane.Bounds.Width <= 0 || pane.Bounds.Height <= 0 {
+				continue
 			}
+			session, ok := state.sessionByIDPointer(pane.SessionID)
+			if !ok || !state.paintsTerminalPane(session) {
+				continue
+			}
+			pr := pixelBounds(paneFrame, pane.Bounds)
+			body := gfx.Rect{X: pr.X, Y: pr.Y, Width: pr.Width, Height: pr.Height}
+			if state.paneInSplit(session.ID) || (!state.paneIsInactive(session.ID) && session.term.find.open) {
+				body.Y += infoBarHeight
+				body.Height -= infoBarHeight
+			}
+			cx, cy := body.X+body.Width/2, body.Y+body.Height/2
+			for _, region := range state.shellGapRegions(&frameCanvas, sz) {
+				if cx >= region.X && cx <= region.X+region.Width && cy >= region.Y && cy <= region.Y+region.Height {
+					t.Fatalf("shell ground gap %+v covers terminal body center at size %+v", region, sz)
+				}
+			}
+			checked++
 		}
-		return false
-	}
-	for _, p := range [][2]float32{{20, 20}, {50, 300}, {950, 300}, {500, 680}} {
-		if !covered(p[0], p[1]) {
-			t.Fatalf("non-terminal point (%v,%v) has no opaque backing", p[0], p[1])
+		if checked == 0 {
+			t.Fatal("no terminal panes checked for shell ground overlap")
 		}
-	}
-	if covered(500, 300) {
-		t.Fatal("terminal body interior was covered by opaque shell backing")
 	}
 }
 
 func TestFileTransferListsFollowInterfaceTransparency(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
+	state.options.TerminalTransparency = true
+	state.options.DynamicWindowTransparency = true
+	state.windowComposited.Store(true)
 	state.setModuleWindowMode(moduleSFTPWorkspace, moduleModeMain)
 	state.chooseAppearanceMode(appearanceCustom)
 
@@ -487,5 +486,196 @@ func TestFileTransferListsFollowInterfaceTransparency(t *testing.T) {
 	setInterfaceTransparencyForTest(state, 20)
 	if got := singleAlphaAtList(sftpWindowList[1]); got < 0.79 || got > 0.81 {
 		t.Fatalf("file transfer list alpha at 20%% interface transparency = %.3f, want 0.80", got)
+	}
+}
+
+func TestInterfaceTransparencyCompositingGuardAndLockPage(t *testing.T) {
+	baseAlpha := float32(1)
+	t.Run("unsupported host never scales surfaces", func(t *testing.T) {
+		options := testOptions(t)
+		options.TerminalTransparency = false
+		options.DynamicWindowTransparency = false
+		state := newTestState(t, options)
+		state.windowComposited.Store(true)
+		state.chooseAppearanceMode(appearanceCustom)
+		setInterfaceTransparencyForTest(state, 60)
+		state.syncInterfaceTransparency()
+		if got := state.pal.surface.Alpha; got != baseAlpha || state.effectiveInterfaceTransparency() != 0 {
+			t.Fatalf("non-compositing host scaled surfaces: alpha=%v", got)
+		}
+		config := state.WindowConfig(app.Config{WindowMode: app.WindowCustomTitlebar})
+		if config.Transparent || config.WindowTransparency != nil {
+			t.Fatal("host without transparent-window support was given native transparency")
+		}
+	})
+
+	t.Run("compositor loss and restore refresh palette", func(t *testing.T) {
+		options := testOptions(t)
+		options.TerminalTransparency = true
+		options.DynamicWindowTransparency = true
+		options.WindowBlur = true
+		state := newTestState(t, options)
+		state.chooseAppearanceMode(appearanceCustom)
+		setInterfaceTransparencyForTest(state, 60)
+		state.interfaceBlur.Value = 25
+		config := state.WindowConfig(app.Config{WindowMode: app.WindowCustomTitlebar, ClearColor: app.Color{Alpha: 1}})
+		config.OnTransparentChange(true)
+		if got := state.pal.surface.Alpha; got < 0.39 || got > 0.41 {
+			t.Fatalf("composited surface alpha = %v, want 0.40", got)
+		}
+		if got := config.WindowBlur().Radius; got != 25 {
+			t.Fatalf("composited interface blur radius = %d, want 25", got)
+		}
+		config.OnTransparentChange(false)
+		if state.windowComposited.Load() || state.pal.surface.Alpha != baseAlpha || state.theme.Popover.Alpha != baseAlpha || state.effectiveInterfaceTransparency() != 0 {
+			t.Fatalf("OnTransparentChange(false) did not restore opaque palette: surface=%v popover=%v", state.pal.surface.Alpha, state.theme.Popover.Alpha)
+		}
+		if got := config.WindowBlur().Radius; got != 0 {
+			t.Fatalf("interface blur remained active on uncomposited window: %d", got)
+		}
+		config.OnTransparentChange(true)
+		if got := state.pal.surface.Alpha; got < 0.39 || got > 0.41 {
+			t.Fatalf("OnTransparentChange(true) did not reapply scaled palette: alpha=%v", got)
+		}
+
+		// Full-page application lock screen stays opaque and turns off native transparency.
+		state.appProtection.locked.Store(true)
+		defer state.appProtection.locked.Store(false)
+		state.syncInterfaceTransparency()
+		if state.pal.workspace.Alpha != 1 || state.pal.shell.Alpha != 1 || config.WindowTransparency() {
+			t.Fatalf("lock page did not force opaque palette/composition: workspace=%v shell=%v", state.pal.workspace.Alpha, state.pal.shell.Alpha)
+		}
+		var canvas gfx.Canvas
+		size := gfx.Size{Width: 1200, Height: 800}
+		state.Paint(&canvas, size)
+		covered := false
+		for _, r := range canvas.Rectangles() {
+			b := r.Bounds
+			if b.X <= 600 && b.X+b.Width >= 600 && b.Y <= 400 && b.Y+b.Height >= 400 && r.Color.Alpha < 1 {
+				t.Fatalf("lock page has translucent backing over its surface: %+v alpha=%v", b, r.Color.Alpha)
+			}
+			if b.X <= 600 && b.X+b.Width >= 600 && b.Y <= 400 && b.Y+b.Height >= 400 && r.Color.Alpha == 1 {
+				covered = true
+			}
+		}
+		if !covered {
+			t.Fatal("lock page did not paint an opaque ground")
+		}
+	})
+}
+
+func TestInterfaceBlurPrecedenceWithTerminalBlur(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	state.options.TerminalTransparency = true
+	state.options.DynamicWindowTransparency = true
+	state.options.WindowBlur = true
+	state.windowComposited.Store(true)
+	workspace := state.deck.ActiveWorkspace()
+	state.chooseAppearanceMode(appearanceCustom)
+	setInterfaceTransparencyForTest(state, 40)
+	state.terminalTransparency.Value = 50
+	state.terminalBlur.Value = 30
+	state.interfaceBlur.Value = 70
+	config := state.WindowConfig(app.Config{WindowMode: app.WindowCustomTitlebar})
+	state.syncInterfaceTransparency()
+	if state.desktopTransparency() <= 0 {
+		t.Fatal("terminal ground should show desktop")
+	}
+	if got := config.WindowBlur().Radius; got != 30 {
+		t.Fatalf("terminal blur should win on main terminal ground: radius=%d, want 30", got)
+	}
+	if got := state.windowBlurStyle(false).Radius; got != 70 {
+		t.Fatalf("child windows should use interface blur: radius=%d, want 70", got)
+	}
+	state.terminalBlur.Value = 0
+	if got := config.WindowBlur().Radius; got != 70 {
+		t.Fatalf("interface blur should apply when terminal blur is off: radius=%d, want 70", got)
+	}
+	state.terminalBlur.Value = 30
+	state.openSettingsCategory(settingsAppearance)
+	state.syncInterfaceTransparency()
+	if state.desktopTransparency() != 0 || config.WindowBlur().Radius != 70 {
+		t.Fatalf("settings page must not use terminal blur: blur=%d", config.WindowBlur().Radius)
+	}
+	state.activateWorkspace(workspace)
+}
+
+func TestDockedFilesPanelOpaqueOverBackgroundPicture(t *testing.T) {
+	state, _, _, _ := openTestSFTP(t)
+	state.chooseAppearanceMode(appearanceCustom)
+	state.bg.set, state.bg.disabled, state.bg.pix = true, false, make([]byte, 4*4*4)
+	state.bg.width, state.bg.height, state.bg.id = 4, 4, 1
+	if !state.showsBackground() {
+		t.Fatal("expected background picture to be showing")
+	}
+	setInterfaceTransparencyForTest(state, 0)
+	size := gfx.Size{Width: 1400, Height: 900}
+	var canvas gfx.Canvas
+	for range 4 {
+		canvas.Reset()
+		state.Paint(&canvas, size)
+	}
+	if !state.chrome.shellBackdrop {
+		t.Fatal("picture should skip the shell root background")
+	}
+	var listRect gfx.Rect
+	for _, hit := range canvas.Hits() {
+		if hit.ID == hitSFTPListBackground {
+			listRect = hit.Bounds
+		}
+	}
+	if listRect.Width <= 0 {
+		t.Fatal("side file list not painted")
+	}
+	x, y := listRect.X+listRect.Width*0.4, listRect.Y+listRect.Height*0.7
+	covering := 0
+	for _, r := range canvas.Rectangles() {
+		b := r.Bounds
+		if b.X <= x && b.X+b.Width >= x && b.Y <= y && b.Y+b.Height >= y && r.Color.Alpha > 0 {
+			covering++
+			if r.Color.Alpha != 1 {
+				t.Fatalf("panel backing over picture is not fully opaque: %+v", r)
+			}
+		}
+	}
+	if covering != 1 {
+		t.Fatalf("docked files panel over picture has %d backing fills, want exactly 1 opaque fill", covering)
+	}
+	if ground := state.sideFilePanelGround(); ground.Alpha != 1 {
+		t.Fatalf("panel ground at 0%% interface transparency = %+v, want opaque", ground)
+	}
+}
+
+func TestInterfaceTransparencyPaintsSingleChromeGround(t *testing.T) {
+	state := newTestState(t, func() Options {
+		o := testOptions(t)
+		o.TerminalTransparency = true
+		o.DynamicWindowTransparency = true
+		return o
+	}())
+	state.windowComposited.Store(true)
+	state.chooseAppearanceMode(appearanceCustom)
+	setInterfaceTransparencyForTest(state, 60)
+	state.openSettingsCategory(settingsAppearance)
+	size := gfx.Size{Width: 1400, Height: 1000}
+	var canvas gfx.Canvas
+	for range 3 {
+		canvas.Reset()
+		state.Paint(&canvas, size)
+	}
+	ws := state.chrome.workspaceSlot.Rect()
+	for _, p := range [][2]float32{{ws.X - 3, ws.Y + 200}, {ws.X + 200, ws.Y + 200}} {
+		alpha := float32(0)
+		covering := 0
+		for _, r := range canvas.Rectangles() {
+			b := r.Bounds
+			if r.Color.Alpha > 0 && p[0] >= b.X && p[0] <= b.X+b.Width && p[1] >= b.Y && p[1] <= b.Y+b.Height {
+				covering++
+				alpha = r.Color.Alpha + alpha*(1-r.Color.Alpha)
+			}
+		}
+		if covering != 1 || alpha < 0.39 || alpha > 0.41 {
+			t.Fatalf("chrome ground at (%v,%v) has %d fills and alpha %.3f, want 1 fill with alpha 0.40", p[0], p[1], covering, alpha)
+		}
 	}
 }

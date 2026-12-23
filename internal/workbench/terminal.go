@@ -252,7 +252,6 @@ type terminal struct {
 	paintGeometry                             terminalGeometry
 	paintFind                                 findBarSlots
 	paintSpinner, paintLight                  ui.Box
-	paintBody                                 ui.Box
 
 	// zoomWheel is the precise (trackpad) primary+wheel travel of this pane not yet
 	// worth one font-size point; see terminalZoomScroll. It is the pane's own, like

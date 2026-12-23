@@ -969,7 +969,8 @@ type State struct {
 	// an on/off value elsewhere: zero leaves the window unblurred.
 	terminalBlur ui.SliderState
 	// interfaceBlur applies to every app-owned window with a translucent interface ground.
-	interfaceBlur ui.SliderState
+	interfaceBlur                ui.SliderState
+	appliedInterfaceTransparency int
 	// Viva reads the upload preference when it creates each window's renderer.
 	d3d11LowMemoryUploads bool
 	// playback is the recording being played, while its dialog is open.

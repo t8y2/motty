@@ -435,20 +435,58 @@ func (state *State) desktopTransparency() float32 {
 	return state.terminalTransparency.Value / 100
 }
 
-func (state *State) paintOpaqueShellGround(canvas *gfx.Canvas, size gfx.Size) bool {
-	ground := state.windowFrameColor()
-	if state.chrome.terminalBodiesValid && state.chrome.terminalBodiesSize == size {
-		regions := []gfx.Rect{{Width: size.Width, Height: size.Height}}
-		for _, body := range state.chrome.terminalBodies {
-			regions = subtractShellRect(regions, body)
-		}
-		for _, region := range regions {
-			canvas.Fill(region, ground)
-		}
-		return true
+func (state *State) shellGapRegions(canvas *gfx.Canvas, size gfx.Size) []gfx.Rect {
+	// Only the terminal pane area has inter-pane gaps that lack their own
+	// background. Side panels, rails, window bar and headers paint their own.
+	base := state.workspacePixelBounds(size)
+	if base.Width <= 0 || base.Height <= 0 {
+		return nil
 	}
-	canvas.Fill(gfx.Rect{Width: size.Width, Height: size.Height}, ground)
-	return false
+	regions := []gfx.Rect{base}
+	sessionPage := state.terminalPage()
+	for _, left := range []bool{false, true} {
+		if state.toolbarDockSideReserveFor(left, sessionPage) > 0 {
+			regions = subtractShellRect(regions, state.toolbarDockSideBoundsFor(size, left))
+		}
+	}
+	if state.toolbarDockBottomReserve(sessionPage) > 0 {
+		regions = subtractShellRect(regions, state.toolbarDockBottomBounds(size, false))
+	}
+	// Terminal bodies and pane bars paint their own grounds (terminal ground or
+	// bar background), so the shell ground must not overlap them. Compute their
+	// layout rectangles directly from the pane model so memo replay in page.Draw
+	// cannot leave stale boxes behind.
+	state.refreshWorkspaceViews()
+	frame := state.workspacePixelBounds(size)
+	for index := range state.panes {
+		pane := state.panes[index]
+		if pane.Bounds.Width <= 0 || pane.Bounds.Height <= 0 {
+			continue
+		}
+		session, ok := state.sessionByIDPointer(pane.SessionID)
+		if !ok || !state.paintsTerminalPane(session) {
+			continue
+		}
+		paneRect := pixelBounds(frame, pane.Bounds)
+		barHeight := float32(0)
+		if state.paneInSplit(session.ID) || (!state.paneIsInactive(session.ID) && session.term.find.open) {
+			barHeight = infoBarHeight
+			regions = subtractShellRect(regions, gfx.Rect{X: paneRect.X, Y: paneRect.Y, Width: paneRect.Width, Height: infoBarHeight})
+		}
+		body := gfx.Rect{X: paneRect.X, Y: paneRect.Y + barHeight, Width: paneRect.Width, Height: paneRect.Height - barHeight}
+		regions = subtractShellRect(regions, body)
+	}
+	if plan, ok := state.planWorkspaceHeader(canvas, size); ok && plan.bounds.Width > 0 {
+		regions = subtractShellRect(regions, plan.bounds)
+	}
+	return regions
+}
+
+func (state *State) paintShellGroundGaps(canvas *gfx.Canvas, size gfx.Size) {
+	ground := state.windowFrameColor()
+	for _, region := range state.shellGapRegions(canvas, size) {
+		canvas.Fill(region, ground)
+	}
 }
 
 func subtractShellRect(regions []gfx.Rect, cut gfx.Rect) []gfx.Rect {
@@ -479,33 +517,6 @@ func subtractShellRect(regions []gfx.Rect, cut gfx.Rect) []gfx.Rect {
 	return out
 }
 
-func (state *State) recordTerminalBodies(size gfx.Size) bool {
-	rects := make([]gfx.Rect, 0, len(state.sessions))
-	for index := range state.sessions {
-		term := state.sessions[index].term
-		if term == nil || !term.paintBody.Valid() {
-			continue
-		}
-		if bounds := term.paintBody.Rect(); bounds.Width > 0 && bounds.Height > 0 {
-			rects = append(rects, bounds)
-		}
-	}
-	previous := state.chrome.terminalBodies
-	changed := !state.chrome.terminalBodiesValid || state.chrome.terminalBodiesSize != size || len(previous) != len(rects)
-	if !changed {
-		for index := range rects {
-			if previous[index] != rects[index] {
-				changed = true
-				break
-			}
-		}
-	}
-	state.chrome.terminalBodies = rects
-	state.chrome.terminalBodiesSize = size
-	state.chrome.terminalBodiesValid = true
-	return changed
-}
-
 // terminalGround affects only the default fill of the terminal control. The
 // glyphs, cursor and explicit cell backgrounds are painted separately, above it.
 func (state *State) terminalGround() gfx.Color {
@@ -529,7 +540,7 @@ func (state *State) paintBackground(canvas *gfx.Canvas, size gfx.Size) bool {
 	}
 	// The picture fills what lies under the window bar.
 	area := gfx.Rect{Y: windowBarHeight, Width: size.Width, Height: max(size.Height-windowBarHeight, 0)}
-	if state.applicationTransparency() > 0 {
+	if state.effectiveInterfaceTransparency() > 0 {
 		area = gfx.Rect{Width: size.Width, Height: size.Height}
 	}
 	if area.Width <= 0 || area.Height <= 0 {

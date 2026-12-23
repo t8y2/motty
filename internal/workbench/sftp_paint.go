@@ -278,7 +278,10 @@ func (state *State) declareSFTPPanel() {
 	// A short directory's scroll limit must not clamp another terminal's
 	// first request, or a switch between local and remote files.
 	ui.KeyInt(int(session.ID)*2 + sideIndex(local))
-	ui.Column().Fill().PadSides(0, sftpPad, 6, sftpPad).Children(func() {
+	// One panel ground: the panel itself fills it when the docked shell root is
+	// skipped (picture or terminal/interface transparency); otherwise the root
+	// (or the detached window's full-window fill) already supplies it.
+	ui.Column().Fill().PadSides(0, sftpPad, 6, sftpPad).Background(state.sideFilePanelGround()).Children(func() {
 		// Keep the panel's title, docking and close buttons on their own row when
 		// docked in the main window. Detached windows hoist those controls into the
 		// single system titlebar so there is no stacked double header.
@@ -1840,4 +1843,14 @@ func (state *State) panelHeaderMenuRows(folder *sftpFolder, view *sftpView) menu
 		Disabled: folder.path == "" || !view.local && view.openFiles == nil,
 	})
 	return rows
+}
+
+func (state *State) sideFilePanelGround() gfx.Color {
+	// One panel ground: the docked panel fills it only when the shell root is
+	// skipped (picture, terminal or interface transparency). Otherwise the root
+	// fill or the detached window's full-window fill already supplies it.
+	if !state.sidePanelDetached(sidePanelFiles) && state.chrome.shellBackdrop {
+		return state.pal.workspace
+	}
+	return gfx.Color{}
 }

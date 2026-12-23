@@ -694,7 +694,11 @@ func (state *State) paintToolbarDockBottom(canvas *gfx.Canvas) {
 	}
 	bounds := dock.bottomBounds
 	dock.zones[3], dock.zones[6] = toolbarDockBottomZones(bounds)
-	canvas.Fill(bounds, state.windowFrameColor())
+	if state.chrome.shellBackdrop {
+		// When the shell root is skipped (backdrop picture, terminal or interface
+		// transparency), the dock paints its own single ground layer.
+		canvas.Fill(bounds, state.windowFrameColor())
+	}
 	canvas.Fill(gfx.Rect{X: bounds.X, Y: bounds.Y, Width: bounds.Width, Height: 1}, state.pal.line)
 	state.paintToolbarDockBottomGroup(canvas, left, toolbarDockBottom, dock.bottomLeft.Rect())
 	state.paintToolbarDockBottomGroup(canvas, right, toolbarDockBottomRight, dock.bottomRight.Rect())
@@ -841,7 +845,9 @@ func (state *State) paintToolbarDockSide(canvas *gfx.Canvas, size gfx.Size) {
 				continue
 			}
 		}
-		canvas.Fill(bounds, background)
+		if state.chrome.shellBackdrop {
+			canvas.Fill(bounds, background)
+		}
 		if terminalVisible && primary {
 			session.term.railBounds = bounds
 		}
