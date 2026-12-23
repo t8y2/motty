@@ -8,6 +8,7 @@ import (
 type state struct {
 	budget int
 	funcs  map[string]bool // shell functions defined by the scripts being analyzed
+	visit  func(string, []string)
 }
 
 type stdinKind uint8
@@ -233,6 +234,13 @@ func (s *state) words(ws []word, in stdin, depth int, a *acc) {
 		return
 	}
 	name := baseName(n.text)
+	if s.visit != nil {
+		values := make([]string, len(args))
+		for i, arg := range args {
+			values[i] = arg.text
+		}
+		s.visit(name, values)
+	}
 	if s.funcs[n.text] && lookupRule(name) == nil && wrappers[name] == nil && !shells[name] && !isInterpreter(name) {
 		return // a function defined in the script; its body is classified where it is defined
 	}

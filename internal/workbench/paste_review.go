@@ -354,8 +354,15 @@ func (state *State) confirmPasteWhole() {
 	if state.guardTerminalText(session, app.TextEvent{Kind: app.TextPaste, Text: payload}) {
 		return
 	}
-	if accepted, _ := state.pasteTerminal(session, payload); !accepted {
+	if !state.sendReviewedTerminalInput(session, encodeTerminalPaste(payload, session.term), true) {
+		session.term.prediction.reset()
+		if state.modal == modalCommandSafety {
+			return
+		}
 		state.status = state.messages.PasteReview.Stopped
+	} else {
+		t := session.term
+		t.prediction.paste(t, payload, state.now(), t.inputLine && !session.isLocal(), t.lastInputID)
 	}
 }
 

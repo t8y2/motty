@@ -1,5 +1,33 @@
 package i18n
 
+func (m CommandSafetyMessages) RuleDetail(rule string) string {
+	switch rule {
+	case "rm": return m.DeleteDetail
+	case "dd", "device": return m.DeviceDetail
+	case "truncate": return m.TruncateDetail
+	case "git-clean": return m.GitCleanDetail
+	case "git-reset": return m.GitResetDetail
+	case "nested-shell": return m.NestedShellDetail
+	default: return m.Description
+	}
+}
+
+var traditionalCommandSafety = CommandSafetyMessages{
+	Title: "確認危險命令", Description: "Motty 已暫停送出這段輸入，請確認目標 SSH 工作階段。",
+	DeleteDetail: "這條命令可能刪除檔案或目錄，請核對目標並確認是否需要備份。",
+	DeviceDetail: "這條命令可能清除或覆寫磁碟或裝置，請確認目標正確。",
+	TruncateDetail: "這條命令可能截斷檔案，永久移除原有內容。",
+	GitCleanDetail: "這條命令可能刪除未追蹤的檔案，請先儲存需要保留的資料。",
+	GitResetDetail: "這條命令可能捨棄工作區和暫存區中尚未提交的變更。",
+	NestedShellDetail: "這可能啟動另一個命令解譯器。",
+	PhraseHintFmt: "在下方輸入 %q 後即可送出。", PhraseField: "確認短語",
+	TargetLabel: "遠端工作階段", OriginalLabel: "暫存的原始輸入（預覽）",
+	Hint: "其他輸入管道不一定會經過檢查；這項提示不能取代沙箱。",
+	Cancel: "取消並繼續編輯", Confirm: "仍要送出", Send: "送出危險命令",
+	Canceled: "未送出危險命令。", Disabled: "無法送出暫存的命令，請重新檢查終端機。",
+	UnknownTarget: "沒有使用中的 SSH 工作階段",
+}
+
 type CommandSafetyMessages struct {
 	Title, Description, DeviceDetail, PhraseHintFmt, PhraseField, UnknownTarget string
 	DeleteDetail, TruncateDetail, GitCleanDetail, GitResetDetail, NestedShellDetail string

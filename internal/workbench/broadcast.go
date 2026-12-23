@@ -79,6 +79,20 @@ func (state *State) typed(session *Session, input []byte) bool {
 	return accepted
 }
 
+// sendReviewedTerminalInput keeps application sends explicit on every pane,
+// including panes that cannot currently review a submission.
+func (state *State) sendReviewedTerminalInput(session *Session, input []byte, broadcast bool) bool {
+	state.completionFlushPendingCycle(session)
+	if !session.term.submitSnippet(input) { return false }
+	state.wakeTypingBehindProbe(session)
+	if broadcast && state.broadcasting(session.ID) {
+		state.forEachBroadcastPeer(session.ID, func(peer *Session) {
+			if state.modal != modalCommandSafety && peer.term.submitSnippet(input) { state.wakeTypingBehindProbe(peer) }
+		})
+	}
+	return state.modal != modalCommandSafety
+}
+
 // typedKey sends bytes a key encoder produced for the session's program. They
 // go out as encoded, so a modified Enter chord keeps its bytes on a CR LF host.
 func (state *State) typedKey(session *Session, input []byte) bool {

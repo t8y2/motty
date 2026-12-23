@@ -592,6 +592,7 @@ func (t *terminal) shellWriteEligible(input injectionInput) bool {
 // input prediction or network I/O, and returns whether the original event
 // should go into the existing delivery path.
 func routeShellInput(t *terminal, input injectionInput) bool {
+	if input.approved && (t == nil || !t.shellWriteEligible(input)) { return false }
 	if t == nil || !t.shellWriteEligible(input) { return true }
 	if t.safety == nil { return !input.approved }
 	if input.approved { return t.consumeApproval(input) }
@@ -616,6 +617,7 @@ func (t *terminal) consumeApproval(input injectionInput) bool {
 // tested on the literal line before adding the requested Enter.
 func (t *terminal) submitSnippet(p []byte) bool {
 	if t.transferHoldsInput || len(p) == 0 { return false }
+	if _, submits := safetySubmission(string(p)); submits && (t.loginPassword.open || t.injection.holding()) { return false }
 	return t.deliverLogicalInput(injectionInput{bytes: p, logical: p, typing: true, oneShot: true}, true)
 }
 
