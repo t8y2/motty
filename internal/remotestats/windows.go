@@ -1,10 +1,9 @@
 package remotestats
 
 import (
-	"bytes"
-	"compress/gzip"
-	"encoding/base64"
+	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"sort"
 	"strconv"
@@ -25,14 +24,25 @@ const (
 	windowsLoopQueryCount      = 12
 )
 
-// The compressed script travels as one base64 literal inside a PowerShell
-// command, so the monitor needs neither cmd.exe nor a stdin pipe: a host whose
-// OpenSSH default shell is cmd.exe or PowerShell runs the same command. No
-// paths, host names or credentials enter the script.
-const windowsCommandPrefix = `powershell.exe -NoLogo -NoProfile -NonInteractive -Command "& ([scriptblock]::Create(([IO.StreamReader]::new([IO.Compression.GZipStream]::new([IO.MemoryStream]::new([Convert]::FromBase64String('`
-const windowsPowerShellPipe = `')),[IO.Compression.CompressionMode]::Decompress))).ReadToEnd()))"`
+// windowsInputCommand is the whole SSH command for a remote Windows monitor.
+// PowerShell reads its script from standard input, so a host whose OpenSSH
+// default shell is cmd.exe or PowerShell runs the same command. The script
+// stays off the command line: there is no cmd.exe length limit to work around,
+// and nothing is compressed, base64-encoded or evaluated as a script block.
+const windowsInputCommand = `powershell.exe -NoLogo -NoProfile -NonInteractive -Command -`
 
-func WindowsCommand(seconds int, selected ...Metrics) string {
+// inputRunner is a Runner that can also feed a command's stdin. The Windows
+// monitor sends its script that way so it reaches PowerShell verbatim over the
+// session channel.
+type inputRunner interface {
+	StreamCommandInput(ctx context.Context, command string, input []byte, maxLineBytes int, line func([]byte) bool) error
+}
+
+// windowsMonitorScript returns the PowerShell monitor script with the
+// requested interval and metrics applied. PowerShell's -Command - reads
+// standard input one complete line at a time and does not accumulate
+// multi-line blocks, so the script is compacted onto a single line.
+func windowsMonitorScript(seconds int, selected ...Metrics) string {
 	if !validInterval(seconds) {
 		seconds = 2
 	}
@@ -41,23 +51,63 @@ func WindowsCommand(seconds int, selected ...Metrics) string {
 	if len(selected) > 0 {
 		script = selectedWindows(script, selection(selected))
 	}
-	return encodeWindowsScript(script)
+	return compactPowerShell(script)
 }
 
-func encodeWindowsScript(script string) string {
-	lines := strings.Split(script, "\n")
-	for i := range lines {
-		lines[i] = strings.TrimSpace(lines[i])
+// compactPowerShell removes comments and joins script lines with statement
+// separators, leaving block continuations attached to their opening or closing
+// brace. The monitor templates use one logical PowerShell statement per line,
+// so the resulting line means the same thing to the parser.
+func compactPowerShell(script string) string {
+	var lines []string
+	for _, raw := range strings.Split(script, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		lines = append(lines, line)
 	}
-	script = strings.Join(lines, "\n")
-	var compressed bytes.Buffer
-	writer := gzip.NewWriter(&compressed)
-	_, _ = writer.Write([]byte(script))
-	_ = writer.Close()
-	// Compressing keeps the base64 literal inside cmd.exe's 8191-byte
-	// command-line limit even with the GPU probe in the script.
-	payload := base64.StdEncoding.EncodeToString(compressed.Bytes())
-	return windowsCommandPrefix + payload + windowsPowerShellPipe
+	var out strings.Builder
+	for i, line := range lines {
+		if i > 0 {
+			prev := lines[i-1]
+			switch {
+			case strings.HasSuffix(prev, "{"), strings.HasSuffix(prev, ","), strings.HasSuffix(prev, "|"), strings.HasPrefix(line, "{"), startsPowerShellContinuation(line):
+				out.WriteByte(' ')
+			default:
+				out.WriteString("; ")
+			}
+		}
+		out.WriteString(line)
+	}
+	out.WriteByte('\n')
+	return out.String()
+}
+
+func startsPowerShellContinuation(line string) bool {
+	for _, keyword := range []string{"else", "elseif", "catch", "finally"} {
+		if line == keyword || strings.HasPrefix(line, keyword+" ") || strings.HasPrefix(line, keyword+"{") {
+			return true
+		}
+	}
+	return false
+}
+
+type windowsInputRunner struct {
+	input  inputRunner
+	script []byte
+}
+
+func (runner windowsInputRunner) StreamCommand(ctx context.Context, command string, maxLineBytes int, line func([]byte) bool) error {
+	return runner.input.StreamCommandInput(ctx, command, runner.script, maxLineBytes, line)
+}
+
+type windowsInputUnsupported struct{}
+
+var errWindowsInputUnsupported = errors.New("remote stats: Windows monitor requires command stdin")
+
+func (windowsInputUnsupported) StreamCommand(context.Context, string, int, func([]byte) bool) error {
+	return errWindowsInputUnsupported
 }
 
 func StartWindows(runner Runner, notify func(), seconds int, selected ...Metrics) *Worker {
@@ -68,7 +118,12 @@ func StartWindows(runner Runner, notify func(), seconds int, selected ...Metrics
 	if local, ok := localWindowsRunner(runner, seconds, selection(selected)); ok {
 		runner = local
 	} else {
-		command = WindowsCommand(seconds, selected...)
+		command = windowsInputCommand
+		if input, ok := runner.(inputRunner); ok {
+			runner = windowsInputRunner{input: input, script: []byte(windowsMonitorScript(seconds, selected...))}
+		} else {
+			runner = windowsInputUnsupported{}
+		}
 	}
 	first, next := windowsWatchdog(time.Duration(seconds) * time.Second)
 	return startCommand(runner, notify, first, next, command, kindWindows, selected...)
@@ -90,7 +145,7 @@ function Percent($value) {
 }
 ` + windowsGPUProbe + `
 $meta=$null
-$gpuAdapters=@{devices=@();controllers=@()}
+$gpuControllers=@()
 $lastMeta=[DateTime]::MinValue
 $lastGPU=[DateTime]::MinValue
 while ($true) {
@@ -171,13 +226,13 @@ while ($true) {
         $meta=@{count=$count;physical=$physical;kernel=('Windows '+[string]$os.Version);disks=$disks;primaryDisk=([string]$os.SystemDrive+'\')}
         $lastMeta=[DateTime]::UtcNow
     }
-    $payload=@{cpu=$cpu;total=([uint64]$os.TotalVisibleMemorySize*1024);free=([uint64]$os.FreePhysicalMemory*1024);uptime=[math]::Max(0,([DateTime]::Now-$os.LastBootUpTime).TotalSeconds);cores=@($coreRows);net=@($net);networkAvailable=$netOK;meta=$meta;gpus=@(Read-GPUs $gpuAdapters)}
+    $payload=@{cpu=$cpu;total=([uint64]$os.TotalVisibleMemorySize*1024);free=([uint64]$os.FreePhysicalMemory*1024);uptime=[math]::Max(0,([DateTime]::Now-$os.LastBootUpTime).TotalSeconds);cores=@($coreRows);net=@($net);networkAvailable=$netOK;meta=$meta;gpus=@(Read-GPUs $gpuControllers)}
     $json=ConvertTo-Json -InputObject $payload -Depth 6 -Compress
     [Console]::WriteLine('gop-stats-win-v1 '+$json)
-    # Probe after the first reading is out: the Add-Type compile and adapter
-    # enumeration must not delay the first sample past its timeout.
+    # Probe after the first reading is out: adapter enumeration and property
+    # queries must not delay the first sample past its timeout.
     if (([DateTime]::UtcNow-$lastGPU).TotalSeconds -ge 5) {
-        $gpuAdapters=Get-GPUAdapters
+        $gpuControllers=@(Get-GPUControllers)
         $lastGPU=[DateTime]::UtcNow
     }
     Start-Sleep -Seconds __INTERVAL__

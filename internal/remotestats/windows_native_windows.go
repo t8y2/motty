@@ -31,11 +31,10 @@ var (
 )
 
 // localWindowsRunner keeps a local Windows terminal's monitor in this process
-// instead of starting PowerShell. The remote script travels as an encoded,
-// compressed command that enterprise EDR/AMSI products flag as fileless code,
-// and its GPU probe compiles C# with Add-Type at runtime; an in-process
-// collector using Windows APIs has neither signature. Remote Windows hosts
-// still use the script because there is no Motty process there to run in.
+// instead of starting PowerShell. An in-process collector using Windows APIs
+// avoids spawning a script interpreter for local sampling; remote Windows
+// hosts still use the plain-text stdin script because there is no Motty
+// process there to run in.
 func localWindowsRunner(runner Runner, seconds int, metrics Metrics) (Runner, bool) {
 	if _, ok := runner.(Local); !ok {
 		return nil, false
