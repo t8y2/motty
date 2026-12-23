@@ -19,7 +19,7 @@ func (w *sftpWindow) declarePaneEmpty(side int, bounds gfx.Rect) {
 	pal, m := state.pal, state.messages.SFTPWindow
 	theme := state.Theme()
 	divider := state.sftpPaneDivider()
-	ui.Column().Fill().Center().Pad(24).Background(state.sftpPaneListBg()).Children(func() {
+	ui.Column().Fill().Center().Pad(24).Children(func() {
 		ui.Column().Width(min(300, max(bounds.Width-32, 160))).Gap(10).Items(ui.Center).Children(func() {
 			ui.Row().Size(44, 44).Center().Radius(cornerPx(10)).Background(state.sftpPaneControlBg()).Border(1, divider).Children(func() {
 				ui.Icon(lucideIcons[iconFolderOpen]).Size(20, 20).Color(pal.muted)
@@ -67,8 +67,7 @@ func (w *sftpWindow) declarePaneHostPicker(side int, bounds gfx.Rect) {
 
 	divider := state.sftpPaneDivider()
 	controlBg := state.sftpPaneControlBg()
-	listBg := state.sftpPaneListBg()
-	ui.Column().Fill().Background(listBg).Children(func() {
+	ui.Column().Fill().Children(func() {
 		// Header bar
 		ui.Row().Height(40).Shrink(0).PadX(10).Gap(8).Items(ui.Center).Background(state.sftpChromeSurface()).Children(func() {
 			state.declareIconButton(sftpPanePickerBack[side], iconChevronLeft, m.Back, false, iconButtonQuiet).Size(26, 26)
@@ -1230,7 +1229,7 @@ func (w *sftpWindow) declarePanePendingConnect(side int, tab *sftpPaneTab, bound
 	if state.hostPrivacy.enabled && addr != "" {
 		addr = "••••••"
 	}
-	ui.Column().Fill().Center().Pad(20).Background(state.sftpPaneListBg()).Children(func() {
+	ui.Column().Fill().Center().Pad(20).Children(func() {
 		ui.Column().Width(min(360, max(bounds.Width-40, 160))).Gap(10).Items(ui.Center).Children(func() {
 			ui.Row().Size(48, 48).Center().Radius(cornerPx(12)).Background(state.sftpPaneControlBg()).Border(1, state.sftpPaneDivider()).Children(func() {
 				ui.Icon(lucideIcons[iconHosts]).Size(22, 22).Color(pal.muted)

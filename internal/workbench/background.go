@@ -429,10 +429,81 @@ func (state *State) canSetTerminalTransparency() bool {
 // desktopTransparency is the fraction of the desktop visible through the
 // default terminal background. Auxiliary windows and unsupported hosts stay solid.
 func (state *State) desktopTransparency() float32 {
-	if !state.terminalTransparent() {
+	if !state.terminalTransparent() || !state.terminalPage() {
 		return 0
 	}
 	return state.terminalTransparency.Value / 100
+}
+
+func (state *State) paintOpaqueShellGround(canvas *gfx.Canvas, size gfx.Size) bool {
+	ground := state.windowFrameColor()
+	if state.chrome.terminalBodiesValid && state.chrome.terminalBodiesSize == size {
+		regions := []gfx.Rect{{Width: size.Width, Height: size.Height}}
+		for _, body := range state.chrome.terminalBodies {
+			regions = subtractShellRect(regions, body)
+		}
+		for _, region := range regions {
+			canvas.Fill(region, ground)
+		}
+		return true
+	}
+	canvas.Fill(gfx.Rect{Width: size.Width, Height: size.Height}, ground)
+	return false
+}
+
+func subtractShellRect(regions []gfx.Rect, cut gfx.Rect) []gfx.Rect {
+	if cut.Width <= 0 || cut.Height <= 0 {
+		return regions
+	}
+	out := make([]gfx.Rect, 0, len(regions)+3)
+	for _, r := range regions {
+		x0, y0 := max(r.X, cut.X), max(r.Y, cut.Y)
+		x1, y1 := min(r.X+r.Width, cut.X+cut.Width), min(r.Y+r.Height, cut.Y+cut.Height)
+		if x1 <= x0 || y1 <= y0 {
+			out = append(out, r)
+			continue
+		}
+		if y0 > r.Y {
+			out = append(out, gfx.Rect{X: r.X, Y: r.Y, Width: r.Width, Height: y0 - r.Y})
+		}
+		if y1 < r.Y+r.Height {
+			out = append(out, gfx.Rect{X: r.X, Y: y1, Width: r.Width, Height: r.Y + r.Height - y1})
+		}
+		if x0 > r.X {
+			out = append(out, gfx.Rect{X: r.X, Y: y0, Width: x0 - r.X, Height: y1 - y0})
+		}
+		if x1 < r.X+r.Width {
+			out = append(out, gfx.Rect{X: x1, Y: y0, Width: r.X + r.Width - x1, Height: y1 - y0})
+		}
+	}
+	return out
+}
+
+func (state *State) recordTerminalBodies(size gfx.Size) bool {
+	rects := make([]gfx.Rect, 0, len(state.sessions))
+	for index := range state.sessions {
+		term := state.sessions[index].term
+		if term == nil || !term.paintBody.Valid() {
+			continue
+		}
+		if bounds := term.paintBody.Rect(); bounds.Width > 0 && bounds.Height > 0 {
+			rects = append(rects, bounds)
+		}
+	}
+	previous := state.chrome.terminalBodies
+	changed := !state.chrome.terminalBodiesValid || state.chrome.terminalBodiesSize != size || len(previous) != len(rects)
+	if !changed {
+		for index := range rects {
+			if previous[index] != rects[index] {
+				changed = true
+				break
+			}
+		}
+	}
+	state.chrome.terminalBodies = rects
+	state.chrome.terminalBodiesSize = size
+	state.chrome.terminalBodiesValid = true
+	return changed
 }
 
 // terminalGround affects only the default fill of the terminal control. The
@@ -458,7 +529,7 @@ func (state *State) paintBackground(canvas *gfx.Canvas, size gfx.Size) bool {
 	}
 	// The picture fills what lies under the window bar.
 	area := gfx.Rect{Y: windowBarHeight, Width: size.Width, Height: max(size.Height-windowBarHeight, 0)}
-	if state.applicationOpacity() < 100 {
+	if state.applicationTransparency() > 0 {
 		area = gfx.Rect{Width: size.Width, Height: size.Height}
 	}
 	if area.Width <= 0 || area.Height <= 0 {

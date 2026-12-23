@@ -336,7 +336,7 @@ func (state *State) applyInterfaceTextSize() {
 // and the theme with them, then the windows that draw with both.
 func (state *State) applyMetrics() {
 	applyMetrics(state.interfaceTextSize.factor(), state.cornerStyle)
-	state.theme = state.pal.theme()
+	state.rebuildInterfaceTheme()
 	state.invalidateRemoteToolsWindows()
 }
 
@@ -846,6 +846,17 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		} else {
 			state.terminalBlur.Value = defaultTerminalBlur
 		}
+		changed = true
+	case hitInterfaceBlur:
+		if !state.options.WindowBlur || state.options.WindowBlurRadius {
+			return false
+		}
+		if state.interfaceBlur.Value > 0 {
+			state.interfaceBlur.Value = 0
+		} else {
+			state.interfaceBlur.Value = defaultInterfaceBlur
+		}
+		state.invalidateInterfaceWindows()
 		changed = true
 	case hitD3D11LowMemoryUploads:
 		if !state.options.D3D11Renderer {

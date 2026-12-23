@@ -58,12 +58,16 @@ func remoteBlend(base, tint gfx.Color, ratio float32) gfx.Color {
 		Red:   base.Red*inv + tint.Red*ratio,
 		Green: base.Green*inv + tint.Green*ratio,
 		Blue:  base.Blue*inv + tint.Blue*ratio,
-		Alpha: 1,
+		Alpha: base.Alpha,
 	}
 }
 
 func (state *State) remoteColors() remoteVisualColors {
 	pal := state.pal
+	surfaceAlpha := func(color gfx.Color) gfx.Color {
+		color.Alpha = pal.workspace.Alpha
+		return color
+	}
 	if pal.dark {
 		blue := gfx.RGB(88, 166, 255)
 		purple := gfx.RGB(192, 132, 252)
@@ -85,7 +89,7 @@ func (state *State) remoteColors() remoteVisualColors {
 			shell:       pal.shell,
 			recessed:    pal.workspace,
 			rowHover:    pal.surfaceSoft,
-			groupBg:     gfx.RGB(26, 31, 40),
+			groupBg:     surfaceAlpha(gfx.RGB(26, 31, 40)),
 			border:      pal.line,
 			text:        pal.text,
 			muted:       pal.muted,
@@ -113,7 +117,7 @@ func (state *State) remoteColors() remoteVisualColors {
 		shell:       pal.shell,
 		recessed:    pal.workspace,
 		rowHover:    pal.surfaceSoft,
-		groupBg:     gfx.RGB(236, 238, 243),
+		groupBg:     surfaceAlpha(gfx.RGB(236, 238, 243)),
 		border:      pal.line,
 		text:        pal.text,
 		muted:       pal.muted,

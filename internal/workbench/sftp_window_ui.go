@@ -213,7 +213,7 @@ func (w *sftpWindow) declarePaneSide(side int, bounds gfx.Rect, part bool) {
 	}
 	ui.KeyInt(side)
 	ui.Column().Width(bounds.Width).Height(bounds.Height).Shrink(0).
-		Background(w.owner.sftpPaneListBg()).Clip().
+		Clip().
 		Children(func() {
 			pane := &w.panes[side]
 			switch pane.mode {
@@ -621,9 +621,8 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 		s.buttonCount++
 	}
 	controlBg := w.owner.sftpPaneControlBg()
-	listBg := w.owner.sftpPaneListBg()
 	divider := w.owner.sftpPaneDivider()
-	ui.Column().Fill().Background(listBg).Children(func() {
+	ui.Column().Fill().Children(func() {
 		ui.Column().FillWidth().Shrink(0).Background(controlBg).PadSides(8, 10, 6, 10).Gap(6).Children(func() {
 			ui.Row().Height(28).Gap(6).Items(ui.Center).Children(func() {
 				ui.Text(tab.title()).Bold().Color(theme.Foreground).Ellipsis().Shrink(1)
@@ -772,7 +771,7 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 			})
 		})
 		ui.Divider().Height(1).FillWidth().Background(divider)
-		ui.Row().Grow(1).FillWidth().Background(listBg).HitWith(sftpWindowList[side], m.SFTPFiles, gfx.HitOptions{Role: gfx.RoleGroup}).Children(func() {
+		ui.Row().Grow(1).FillWidth().HitWith(sftpWindowList[side], m.SFTPFiles, gfx.HitOptions{Role: gfx.RoleGroup}).Children(func() {
 			if showTree {
 				s.tree = w.declareDirectoryTreePane(side, treeWidth)
 				s.treeSet = s.tree.Valid()
@@ -781,7 +780,7 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 					Background(divider).Label(m.SFTPWindow.DirectoryTree).
 					Hit(sftpWindowTreeSplit[side], m.SFTPWindow.DirectoryTree)
 			}
-			ui.Column().Grow(1).Background(listBg).Children(func() {
+			ui.Column().Grow(1).Children(func() {
 				s.listTopPad = sftpMarqueeGutter
 				if w.parentDirectory(side) != "" && !folder.searching() {
 					ui.Slot().Height(s.listTopPad).Shrink(0)
@@ -848,7 +847,7 @@ func (w *sftpWindow) declareParentRow(side int, width float32) ui.Box {
 	pal, canvas := w.owner.pal, ui.Canvas()
 	disabled := w.upDisabled(side)
 	selected := !disabled && canvas.Focused() == id && w.sideSelection(side).count == 0
-	ink, background := pal.text, w.owner.sftpPaneListBg()
+	ink, background := pal.text, gfx.Color{}
 	switch {
 	case disabled:
 		ink = pal.muted
@@ -883,7 +882,7 @@ func (w *sftpWindow) declareListRow(row ui.ListRow, side int, tab *sftpPaneTab, 
 	entry := &folder.rows[row.Index]
 
 	pal := w.owner.pal
-	background := w.owner.sftpPaneListBg()
+	var background gfx.Color
 	if row.Selected() {
 		background = pal.accentSoft
 	} else if ui.Canvas().Hovered() == row.ID {

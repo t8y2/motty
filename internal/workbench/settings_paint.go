@@ -753,16 +753,17 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 					components.ButtonAction{ID: hitInterfaceFontChoose, Label: state.messages.Tools.FontChoose, Variant: components.ButtonDefault})
 			}
 		})
-		// The interface's opacity is the custom look's, the terminal's the
-		// transparent one's, and the window buttons are the platform's where
-		// Motty draws them: with none of them, the section has no row to show.
-		if state.appearanceMode == appearanceCustom || state.canSetTerminalTransparency() || state.options.WindowControls {
+		// The interface's opacity is the custom look's, interface blur needs
+		// platform blur, terminal transparency and blur belong together, and
+		// the window buttons are the platform's where Motty draws them.
+		if state.appearanceMode == appearanceCustom || state.canSetTerminalTransparency() || state.options.WindowControls || state.options.WindowBlur {
 			page.group(messages.SettingsSecWindow, func() {
 				if state.options.WindowControls {
 					settingsChoiceRow(page, messages.SettingsWindowButtons, "", &state.windowButtons, settingsWindowButtonChoices[:], state.settingsWindowButtonLabel,
 						func() { state.save() }, nil)
 				}
-				state.paintApplicationOpacity(page)
+				state.paintApplicationTransparency(page)
+				state.paintInterfaceBlurSetting(page)
 				if state.canSetTerminalTransparency() {
 					state.paintTerminalTransparencySetting(page)
 					state.paintTerminalBlurSetting(page)
@@ -825,7 +826,10 @@ func (state *State) paintTerminalTransparencySetting(page *settingsPage) {
 
 // defaultTerminalBlur is what the switch turns on where the platform picks
 // the blur strength itself.
-const defaultTerminalBlur = 50
+const (
+	defaultTerminalBlur  = 50
+	defaultInterfaceBlur = 50
+)
 
 // paintTerminalBlurSetting puts the blur beside the transparency it belongs to.
 // Platforms that honor a radius show one; the others get a switch, because a
@@ -857,6 +861,37 @@ func (state *State) paintTerminalBlurSetting(page *settingsPage) {
 		description = m.SettingsTerminalBlurDescription
 	}
 	page.toggleRow(m.SettingsTerminalBlur, description, state.terminalBlur.Value > 0, hitTerminalBlur)
+}
+
+func (state *State) paintInterfaceBlurSetting(page *settingsPage) {
+	if !state.options.WindowBlur {
+		return
+	}
+	m := state.messages
+	if state.options.WindowBlurRadius {
+		page.lineFor(gfx.ID{}, m.SettingsInterfaceBlur, "", 182, func() {
+			ui.Row().Grow(1).Gap(8).Items(ui.Center).Children(func() {
+				slider := &state.interfaceBlur
+				wasDragging := slider.Dragging()
+				control := ui.Slider(slider).Range(0, app.BlurRadiusMax).Step(1).Label(m.SettingsInterfaceBlur).Hit(hitInterfaceBlur, m.SettingsInterfaceBlur).Grow(1).Shrink(1)
+				slider.ID = hitInterfaceBlur
+				changed := control.Changed()
+				if changed {
+					state.invalidateInterfaceWindows()
+				}
+				if !slider.Dragging() && (wasDragging || changed) {
+					state.save()
+				}
+				ui.Text(strconv.Itoa(int(slider.Value))).FontSize(metrics.FontSizeS).Color(state.pal.muted).MinWidth(metrics.ScaledText(36)).Shrink(0).TextEnd()
+			})
+		})
+		return
+	}
+	description := ""
+	if runtime.GOOS == "linux" {
+		description = m.SettingsInterfaceBlurDescription
+	}
+	page.toggleRow(m.SettingsInterfaceBlur, description, state.interfaceBlur.Value > 0, hitInterfaceBlur)
 }
 
 func (state *State) paintTerminalSettings(page *settingsPage) {

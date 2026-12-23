@@ -38,7 +38,7 @@ container_shell_mode copy_credential_confirm corners d3d11_low_memory_uploads de
 default_ssh_agent_forward default_ssh_auto_record default_ssh_forward_x11 default_ssh_idle_seconds default_ssh_no_history
 default_ssh_port default_ssh_prompt_username default_ssh_share_tabs desktop_command_ctrl file_preview_mb
 hide_app_navigation highlight_enabled horizontal_tab_width horizontal_tab_width_mode icon_color
-interface_background_opacity interface_font interface_text_size keep_windows_on_exit language
+interface_background_blur interface_background_transparency interface_font interface_text_size keep_windows_on_exit language
 linux_ssh_bottom_rows local_start mcp_enabled mcp_mode mcp_port
 monitor_panel_auto_open network_proxy number_duplicate_tabs output_log_timestamp output_save_time
 rdp_floating_hosts relaunch_action restore_connect session_logs sftp_clear_uploads
@@ -124,10 +124,10 @@ func roundTripTarget(s *State, row aiPreference) (any, error) {
 			return v + cursorTrailDwellStepMS, nil
 		case "terminal_scrollback":
 			return v + terminalScrollbackStep, nil
-		case "interface_background_opacity":
-			return 80, nil
+		case "interface_background_transparency":
+			return 40, nil
 		case "terminal_font_size", "interface_text_size", "horizontal_tab_width",
-			"terminal_blur", "terminal_transparency", "default_ssh_port", "x11_display",
+			"terminal_blur", "interface_background_blur", "terminal_transparency", "default_ssh_port", "x11_display",
 			"file_preview_mb", "ai_max_steps", "ai_target_limit", "mcp_port", "connection_timeout_seconds",
 			"terminal_paste_line_delay_ms", "background_blur", "background_visibility":
 			return v + 1, nil
@@ -302,6 +302,8 @@ func roundTripPlatformBlocked(s *State, id string) bool {
 		return !s.canSetTerminalTransparency()
 	case "terminal_blur":
 		return !s.canSetTerminalTransparency() || !s.options.WindowBlur
+	case "interface_background_blur":
+		return !s.options.WindowBlur
 	case "interface_font":
 		return !s.uiFont.supported
 	case "terminal_only":
@@ -368,7 +370,7 @@ func TestAISettingsRoundTrip(t *testing.T) {
 			s.sync.holdBack = true
 			s.syncDelay = time.Hour
 			switch id {
-			case "interface_background_opacity":
+			case "interface_background_transparency":
 				s.chooseAppearanceMode(appearanceCustom)
 				if !s.saveResult() {
 					t.Fatal("prepare custom theme")
@@ -458,7 +460,7 @@ func TestAISettingsPickerAndPrerequisites(t *testing.T) {
 		{"default_editor", true, true},
 		{"background_visibility", false, false},
 		{"background_blur", false, false},
-		{"interface_background_opacity", false, false},
+		{"interface_background_transparency", false, false},
 		{"terminal_receive_quiet", false, false},
 		{"sync_auto", false, false},
 		{"ssh_agent", false, false},
@@ -492,7 +494,7 @@ func TestAISettingsPickerAndPrerequisites(t *testing.T) {
 				target = savedAgentCustom
 			case "background_visibility", "background_blur":
 				target = settingWireValue(row.current).(float64) + 1
-			case "interface_background_opacity":
+			case "interface_background_transparency":
 				target = 75
 			default:
 				target = !row.current.(bool)

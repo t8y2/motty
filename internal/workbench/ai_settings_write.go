@@ -53,9 +53,13 @@ func preferenceUnavailable(s *State, row aiPreference) string {
 		if !s.options.WindowControls {
 			return "window controls are managed by the platform"
 		}
-	case "interface_background_opacity":
+	case "interface_background_transparency":
 		if s.appearanceMode != appearanceCustom {
 			return "select a custom theme first"
+		}
+	case "interface_background_blur":
+		if !s.options.WindowBlur {
+			return "window blur is unavailable on this platform"
 		}
 	case "terminal_transparency", "terminal_blur":
 		if !s.canSetTerminalTransparency() || row.id == "terminal_blur" && !s.options.WindowBlur {
@@ -549,16 +553,27 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 			return nil, invalid
 		}
 		change = func() { s.setInterfaceFont(str, s.uiFont.main, s.uiFont.bold) }
-	case "interface_background_opacity":
+	case "interface_background_transparency":
 		if s.appearanceMode != appearanceCustom || num < 0 || num > 100 {
-			return nil, fmt.Errorf("requires a custom theme and 0-100 opacity")
+			return nil, fmt.Errorf("requires a custom theme and 0-100 transparency")
 		}
 		change = func() {
-			s.applicationThemeUI.opacity.Value = float32(num)
-			s.applicationTheme.Opacity = &num
-			if num == 100 {
+			opacity := 100 - num
+			s.applicationThemeUI.transparency.Value = float32(num)
+			s.applicationTheme.Opacity = &opacity
+			if num == 0 {
 				s.applicationTheme.Opacity = nil
 			}
+			s.refreshInterfaceTransparency()
+			s.invalidateInterfaceWindows()
+		}
+	case "interface_background_blur":
+		if num < 0 || num > app.BlurRadiusMax {
+			return nil, invalid
+		}
+		change = func() {
+			s.interfaceBlur.Value = float32(num)
+			s.invalidateInterfaceWindows()
 		}
 	case "window_buttons":
 		change = func() { s.windowButtons = settingsWindowButtonChoices[idx] }

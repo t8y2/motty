@@ -339,7 +339,9 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 			})
 		}
 		ui.Part(terminalBodyPart)
-		ui.Column().Grow(1).FillHeight().Children(func() {
+		body := ui.Column().Grow(1).FillHeight()
+		t.paintBody = body
+		body.Children(func() {
 			if t.paintCommandNoticeShown {
 				state.declareWorkspaceCommandNotice(session)
 			}

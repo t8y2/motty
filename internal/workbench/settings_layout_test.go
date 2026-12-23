@@ -80,7 +80,7 @@ func TestSettingsGeneralAndAppearanceAreInSections(t *testing.T) {
 		m.SettingsSecTheme:  {m.SettingsAppearanceFollowTerminal, m.SettingsAnimationsOff},
 		m.SettingsSecShape:  {m.SettingsCorners, m.SettingsIconColor},
 		m.SettingsSecText:   {m.SettingsTextSize},
-		m.SettingsSecWindow: {m.Themes.InterfaceBackgroundOpacity},
+		m.SettingsSecWindow: {m.Themes.InterfaceBackgroundTransparency},
 		m.SettingsSecTabs:   {m.SettingsTabOrientation, m.SettingsTabHover, m.SettingsToolbarPosition},
 	})
 }
@@ -161,7 +161,7 @@ func TestSettingsSearchListsEachAppearanceRowOnce(t *testing.T) {
 	state.appearanceMode = appearanceCustom
 	m := state.messages
 	size := gfx.Size{Width: 1280, Height: 800}
-	for _, name := range []string{m.SettingsAppearance, m.Themes.InterfaceColors, m.Themes.InterfaceBackgroundOpacity} {
+	for _, name := range []string{m.SettingsAppearance, m.Themes.InterfaceColors, m.Themes.InterfaceBackgroundTransparency} {
 		state.clearSettingsSearch()
 		var canvas gfx.Canvas
 		state.Paint(&canvas, size)

@@ -278,12 +278,12 @@ func (state *State) declareSFTPPanel() {
 	// A short directory's scroll limit must not clamp another terminal's
 	// first request, or a switch between local and remote files.
 	ui.KeyInt(int(session.ID)*2 + sideIndex(local))
-	ui.Column().Fill().PadSides(0, sftpPad, 6, sftpPad).Background(pal.workspace).Children(func() {
+	ui.Column().Fill().PadSides(0, sftpPad, 6, sftpPad).Children(func() {
 		// Keep the panel's title, docking and close buttons on their own row when
 		// docked in the main window. Detached windows hoist those controls into the
 		// single system titlebar so there is no stacked double header.
 		if !state.sidePanelDetached(sidePanelFiles) {
-			s.header = ui.Row().FillWidth().Height(infoBarHeight).Shrink(0).MarginSides(0, -sftpPad, 0, -sftpPad).PadX(sftpPad).Background(pal.workspace).Items(ui.Center)
+			s.header = ui.Row().FillWidth().Height(infoBarHeight).Shrink(0).MarginSides(0, -sftpPad, 0, -sftpPad).PadX(sftpPad).Items(ui.Center)
 			s.header.Children(func() {
 				if view.container {
 					ui.Row().Grow(1).Items(ui.Center).Gap(2).Children(func() {

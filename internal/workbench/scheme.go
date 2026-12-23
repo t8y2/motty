@@ -257,6 +257,7 @@ func (state *State) rebuildTerminalLook() {
 		look.epoch = state.termEpoch
 		state.termPal = look
 	}
+	state.applyInterfaceSurfaceOpacity()
 	for index := range state.sessions {
 		state.reportTerminalColors(state.sessions[index].term)
 	}

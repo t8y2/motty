@@ -206,11 +206,11 @@ type DragPreview interface {
 type Options struct {
 	// TerminalTransparency enables per-pixel desktop compositing for the main window.
 	TerminalTransparency bool
-	// DynamicWindowTransparency allows the main window to activate composition
-	// only while a terminal has a transparent background.
+	// DynamicWindowTransparency allows windows to activate composition only
+	// while a terminal or the interface has a transparent background.
 	DynamicWindowTransparency bool
-	// WindowBlur enables blurring what lies behind the main window, where the
-	// platform offers it.
+	// WindowBlur enables blurring what lies behind windows, where the platform
+	// offers it.
 	WindowBlur bool
 	// WindowBlurRadius reports that the platform honors a blur radius in points.
 	// Without it blur is a switch at the system's own strength.

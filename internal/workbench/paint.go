@@ -378,6 +378,13 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	chrome.shellCardRight = cardRight
 	chrome.shellCardAssistant = cardAssistant
 	chrome.shellCardBottom = cardBottom
+	terminalDesktop := terminal && state.desktopTransparency() > 0
+	cachedShellGround := false
+	if terminalDesktop {
+		// Keep the window frame, rails, strips and gaps opaque: only a terminal
+		// ground paints over the transparent clear beneath the panes.
+		cachedShellGround = state.paintOpaqueShellGround(canvas, size)
+	}
 	// The files panel is declared in the page and asks for its More menu as it
 	// paints, so the menu lifecycle starts before the page. The embedded file
 	// header also paints a popup: starting before workspace content keeps its
@@ -386,6 +393,14 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.beginHostsPaint()
 	state.hostDetail.beginPaint()
 	state.windowPage().Draw(canvas, gfx.Rect{Width: size.Width, Height: size.Height}, state.declareShell)
+	if terminalDesktop {
+		changed := state.recordTerminalBodies(size)
+		if (!cachedShellGround || changed) && state.options.Invalidate != nil {
+			canvas.AfterPaint(state.options.Invalidate)
+		}
+	} else {
+		chrome.terminalBodiesValid = false
+	}
 	if state.verticalTabs.slot != (ui.Box{}) {
 		state.verticalTabs.slotRect = state.verticalTabs.slot.Rect()
 	}
@@ -770,32 +785,31 @@ func (state *State) windowRendererConfig(config app.Config) app.Config {
 func (state *State) WindowConfig(base app.Config) app.Config {
 	config := desktop.Configure(state.windowPage(), state.windowRendererConfig(base))
 	config.Paint = base.Paint
-	if state.options.TerminalTransparency {
-		if state.options.DynamicWindowTransparency {
-			config.WindowTransparency = func() bool {
-				return state.terminalTransparency.Value > 0 && state.terminalPage()
-			}
-		} else {
-			// These platforms need the alpha surface at window creation.
-			config.Transparent = true
-			config.ClearColor = app.Color{}
+	if state.options.DynamicWindowTransparency {
+		config.WindowTransparency = func() bool {
+			terminalWantsDesktop := state.options.TerminalTransparency && state.terminalTransparency.Value > 0 && state.terminalPage()
+			return terminalWantsDesktop || state.interfaceCompositionWanted()
 		}
+	} else if state.options.TerminalTransparency {
+		// These platforms need the alpha surface at window creation.
+		config.Transparent = true
+		config.ClearColor = app.Color{}
+	}
+	if config.WindowTransparency != nil || config.Transparent {
+		baseTransparentChange := config.OnTransparentChange
 		config.OnTransparentChange = func(active bool) {
 			if state.windowComposited.Swap(active) != active && state.options.Invalidate != nil {
 				state.options.Invalidate()
 			}
-		}
-		if state.options.WindowBlur {
-			// Read on the window thread after each paint. The blur exists only
-			// where the desktop is already visible through the window.
-			config.WindowBlur = func() app.BlurStyle {
-				radius := 0
-				if state.desktopTransparency() > 0 && state.terminalBlur.Value > 0 {
-					radius = int(state.terminalBlur.Value)
-				}
-				return app.BlurStyle{Radius: radius, Dark: state.pal.dark}
+			if baseTransparentChange != nil {
+				baseTransparentChange(active)
 			}
 		}
+	}
+	if state.options.WindowBlur {
+		// Read on the window thread after each paint. The blur exists only
+		// where the desktop is already visible through the window.
+		config.WindowBlur = func() app.BlurStyle { return state.windowBlurStyle(true) }
 	}
 	state.configureTerminalMenuKeys(&config)
 	// The assistant owns the wheel over its own panel: its lists keep their
@@ -986,9 +1000,12 @@ func (state *State) aiBackgroundScrollBlocked() bool {
 // the shell around a workspace card stays a step away from the card.
 func (state *State) windowFrameColor() gfx.Color {
 	if state.chrome.shellFullPage {
-		return state.applicationGround(state.pal.workspace)
+		if state.activeSection == sectionSFTP {
+			return state.sftpPaneListBg()
+		}
+		return state.pal.workspace
 	}
-	return state.applicationGround(state.pal.shell)
+	return state.pal.shell
 }
 
 // windowBarLeftPad keeps the bar's first control centred over the left side
@@ -1055,7 +1072,7 @@ func (state *State) declareShell() {
 				cardLeft = sectionCardMargin
 			}
 			workspace := ui.Slot().Grow(1).MarginSides(0, chrome.shellCardRight, chrome.shellCardBottom, cardLeft+chrome.shellCardAssistant).
-				Radius(radius.surface).Border(workspaceBorder, pal.windowStroke).Background(state.applicationGround(pal.workspace))
+				Radius(radius.surface).Border(workspaceBorder, pal.windowStroke).Background(pal.workspace)
 			// The hosts page is part of this page like the panes: its header is a
 			// slot the window paints, and its Tree names, scrolls and routes its
 			// rows here rather than in a page of its own.
@@ -2128,10 +2145,13 @@ type chromeLayout struct {
 	shellCardAssistant float32
 	// shellCardBottom is the margin under the section card, which grows by the
 	// assistant's room when it is docked at the bottom.
-	shellCardBottom float32
-	probePage       *ui.Page
-	probeView       func()
-	probeInput      barGeometry
+	shellCardBottom     float32
+	terminalBodies      []gfx.Rect
+	terminalBodiesSize  gfx.Size
+	terminalBodiesValid bool
+	probePage           *ui.Page
+	probeView           func()
+	probeInput          barGeometry
 	// tabDragDropDraw, tabDragGhostDraw, tabDragHintDraw and tabDragEdgeDraw
 	// paint the hitless elements of a tab drag. They are made once, so a warm
 	// repaint declares the overlays without allocating a method value.
