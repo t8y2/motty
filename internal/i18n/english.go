@@ -4281,6 +4281,7 @@ var englishDesktop = DesktopMessages{
 	RemoteAudio:               "Play remote audio",
 	Microphone:                "Forward local microphone",
 	AllMonitors:               "Use all my monitors for the remote session",
+	FullscreenOnConnect:       "Open in fullscreen",
 	SharedFolder:              "Local folder shared as a drive",
 	SharedFolderPlaceholder:   "Empty: share nothing",
 	AlternateShell:            "Startup program (alternate shell)",

@@ -194,7 +194,8 @@ type Host struct {
 	// RawNTLM is an RDP host's too: CredSSP starts with unwrapped NTLM tokens
 	// for a server whose SPNEGO support is broken. NoH264 is an RDP host's
 	// too: the connection does not offer H.264, and the server paints with
-	// RemoteFX or ClearCodec.
+	// RemoteFX or ClearCodec. AutoFullscreen is an RDP host's too: a desktop
+	// opened by the user starts in fullscreen.
 	// SharedFolder is an RDP host's too: a directory on this computer the
 	// remote system sees as a drive while the session lasts; empty shares
 	// nothing.
@@ -220,6 +221,7 @@ type Host struct {
 	LegacyTLS         bool
 	RawNTLM           bool
 	NoH264            bool
+	AutoFullscreen    bool
 	SharedFolder      string
 	AlternateShell    string
 	ReconnectOnResize bool
@@ -427,8 +429,12 @@ type Session struct {
 	// value is copied when a tab moves between windows.
 	pathCompletion *pathCompletion
 
-	host            Host // current host settings, used on the next dial
-	mirrorOpened    bool // this session already started its automatic mirror
+	host         Host // current host settings, used on the next dial
+	mirrorOpened bool // this session already started its automatic mirror
+	// autoFullscreen arms entering fullscreen when this connection's desktop
+	// becomes visible. A user-started dial arms it from the host's
+	// AutoFullscreen; automatic retries and restored connections do not.
+	autoFullscreen  bool
 	dialedProtocol  hostProtocol
 	dialedTerminal  hostTerminal
 	jumpPath        string

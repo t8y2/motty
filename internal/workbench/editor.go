@@ -192,13 +192,14 @@ type hostEditor struct {
 	enterCRLF bool
 	// viaSSH, clipboard, readOnly and chromeless are the switches of a VNC or
 	// RDP host; readOnly is VNC's alone;
-	// console, noAudio, microphone, allMonitors and the security switches
-	// are RDP's own: the server's console (administrative) session, muting
-	// remote sound, forwarding the local microphone, covering every monitor
-	// when fullscreen, Standard RDP Security, TLS without NLA, raw NTLM tokens
-	// for a server that mishandles SPNEGO, and the legacy TLS suites an old
-	// server needs.
+	// console, noAudio, microphone, allMonitors, autoFullscreen and the security
+	// switches are RDP's own: the server's console (administrative) session,
+	// muting remote sound, forwarding the local microphone, covering every
+	// monitor when fullscreen, starting fullscreen when the desktop opens,
+	// Standard RDP Security, TLS without NLA, raw NTLM tokens for a server that
+	// mishandles SPNEGO, and the legacy TLS suites an old server needs.
 	reconnectOnResize                                                                                                                         bool
+	autoFullscreen                                                                                                                            bool
 	viaSSH, clipboard, readOnly, console, noAudio, microphone, allMonitors, standardSecurity, tlsOnly, legacyTLS, rawNTLM, noH264, chromeless bool
 	// spiceTLS is a SPICE host's switch to connect to the server's TLS port.
 	spiceTLS bool
@@ -628,6 +629,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.noAudio = host.Protocol == protocolRDP && host.NoAudio
 	editor.microphone = host.Protocol == protocolRDP && host.Microphone
 	editor.allMonitors = host.Protocol == protocolRDP && host.AllMonitors
+	editor.autoFullscreen = host.Protocol == protocolRDP && host.AutoFullscreen
 	editor.tlsOnly = host.Protocol == protocolRDP && host.TLSOnly
 	editor.spiceTLS = host.Protocol == protocolSPICE && host.SpiceTLS
 	editor.standardSecurity = host.Protocol == protocolRDP && host.StandardSecurity && !editor.tlsOnly
@@ -733,6 +735,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.NoAudio = editor.noAudio
 		host.Microphone = editor.microphone
 		host.AllMonitors = editor.allMonitors
+		host.AutoFullscreen = editor.autoFullscreen
 		host.SharedFolder = strings.TrimSpace(editor.sharedFolder.String())
 		host.AlternateShell = strings.TrimSpace(editor.alternateShell.String())
 		host.StandardSecurity = editor.standardSecurity
@@ -894,6 +897,7 @@ func (editor *hostEditor) reset() {
 	// choice is only read for a VNC or RDP host, so a terminal form keeps it too.
 	editor.clipboard = true
 	editor.reconnectOnResize = false
+	editor.autoFullscreen = false
 	editor.standardSecurity, editor.tlsOnly, editor.legacyTLS, editor.rawNTLM, editor.noH264 = false, false, false, false, false
 	editor.spiceTLS = false
 	editor.standardFallback = false

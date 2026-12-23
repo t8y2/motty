@@ -303,6 +303,7 @@ func (state *State) desktopFullscreenKey(event gfx.KeyEvent) (gfx.EventResult, b
 }
 
 func (state *State) syncDesktopFullscreen() {
+	state.enterAutoFullscreen()
 	if state.winChrome.fullscreen && state.winChrome.fullscreenSession != 0 && state.fullscreenDesktop() == nil {
 		if session, ok := state.sessionByIDPointer(state.winChrome.fullscreenSession); ok && session.ID == state.activeSessionID && session.desk == nil && state.modal == modalNone && state.activeSection == sectionTerminal {
 			if conn, ok := session.conn.(*desktopConn); ok && conn.resizeRedial && session.phase != sshconn.PhaseFailed && session.phase != sshconn.PhaseClosed {
@@ -311,6 +312,24 @@ func (state *State) syncDesktopFullscreen() {
 		}
 		state.toggleDesktopFullscreen(nil)
 	}
+}
+
+// enterAutoFullscreen puts a desktop whose host asks to open in fullscreen on
+// its fullscreen page as soon as its picture is on screen: the connection has
+// brought the desktop up, no dialog hides it, and the session is the one the
+// window shows. The armed choice is used up here so leaving fullscreen later
+// stays the user's decision.
+func (state *State) enterAutoFullscreen() {
+	chrome := &state.winChrome
+	if chrome.fullscreen || chrome.fullscreenSession != 0 || state.modal != modalNone || state.activeSection != sectionTerminal {
+		return
+	}
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || !session.autoFullscreen || session.phase != sshconn.PhaseConnected || session.desk == nil || session.desk.ended || !state.desktopVisible(session) {
+		return
+	}
+	session.autoFullscreen = false
+	state.toggleDesktopFullscreen(session)
 }
 
 // setDesktopFullscreenBarAutoHide turns the fullscreen bar's pin off or on: off

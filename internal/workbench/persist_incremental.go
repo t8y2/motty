@@ -337,6 +337,7 @@ func sameSavedHost(left, right savedHost) bool {
 		left.NoAudio == right.NoAudio && left.Microphone == right.Microphone && left.AllMonitors == right.AllMonitors && left.SharedFolder == right.SharedFolder && left.AlternateShell == right.AlternateShell &&
 		left.StandardSecurity == right.StandardSecurity && left.StandardFallback == right.StandardFallback && left.TLSOnly == right.TLSOnly && left.LegacyTLS == right.LegacyTLS &&
 		left.RawNTLM == right.RawNTLM && left.NoH264 == right.NoH264 &&
+		left.AutoFullscreen == right.AutoFullscreen &&
 		left.ReconnectOnResize == right.ReconnectOnResize &&
 		left.Chromeless == right.Chromeless && left.TLS == right.TLS &&
 		left.ColorDepth == right.ColorDepth && left.DesktopEncoding == right.DesktopEncoding &&

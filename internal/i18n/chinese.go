@@ -4281,6 +4281,7 @@ var chineseDesktop = DesktopMessages{
 	RemoteAudio:               "播放远程音频",
 	Microphone:                "转发本地麦克风",
 	AllMonitors:               "将我的所有监视器用于远程会话",
+	FullscreenOnConnect:       "连接时全屏",
 	SharedFolder:              "作为驱动器共享的本地文件夹",
 	SharedFolderPlaceholder:   "留空则不共享",
 	AlternateShell:            "启动程序（Alternate shell）",

@@ -485,7 +485,10 @@ in Fit mode, including fullscreen transitions; otherwise the picture is scaled.
 
 The host's **Use all my monitors for the remote session** switch (RDP only, off
 by default) makes a fullscreen session cover every monitor of this computer,
-as the Windows client's switch of the same name does. Entering fullscreen
+as the Windows client's switch of the same name does. The host's **Open in
+fullscreen** switch (RDP only, off by default) enters fullscreen as soon as a
+user-started connection's desktop opens, after any sign-in or certificate
+dialog closes; restored tabs and automatic retries do not. Entering fullscreen
 (`Ctrl+Alt+Enter` or the toolbar button) asks Viva for a window over the box
 around all monitors (`Window.SetFullscreenAllMonitors`, `Window.Monitors`) and
 gives the server the monitors through the RDPEDISP monitor layout

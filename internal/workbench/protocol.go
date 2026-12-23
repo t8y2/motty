@@ -340,7 +340,8 @@ type savedTransport struct {
 	// broken. NoH264 is an RDP host's as well: do not offer H.264 to the
 	// server, which then paints with RemoteFX or ClearCodec. AlternateShell is
 	// an RDP host's too: the program the server starts instead of its default
-	// desktop shell.
+	// desktop shell. AutoFullscreen is an RDP host's as well: a desktop opened
+	// by the user starts in fullscreen.
 	// Chromeless is a desktop host's: its page shows the picture without the
 	// bars around it. ReadOnly is a VNC host's: it sends no input to the server.
 	// The password is never here: it is asked for, and kept in the vault only if
@@ -360,6 +361,7 @@ type savedTransport struct {
 	LegacyTLS         bool   `json:"legacy_tls,omitempty"`
 	RawNTLM           bool   `json:"raw_ntlm,omitempty"`
 	NoH264            bool   `json:"no_h264,omitempty"`
+	AutoFullscreen    bool   `json:"auto_fullscreen,omitempty"`
 	ReconnectOnResize bool   `json:"reconnect_on_resize,omitempty"`
 	Chromeless        bool   `json:"chromeless,omitempty"`
 	// ColorDepth, DesktopEncoding and Effects are a desktop host's quality
@@ -446,6 +448,7 @@ func (host Host) transport() savedTransport {
 		transport.LegacyTLS = host.LegacyTLS
 		transport.RawNTLM = host.RawNTLM
 		transport.NoH264 = host.NoH264
+		transport.AutoFullscreen = host.AutoFullscreen
 		transport.ColorDepth, transport.DesktopEncoding = host.ColorDepth, host.PreferredEncoding
 		transport.Effects = host.Effects
 		transport.DesktopWidth, transport.DesktopHeight = savedDesktopSize(host.DesktopWidth, host.DesktopHeight)
@@ -623,6 +626,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.LegacyTLS = transport.LegacyTLS
 		host.RawNTLM = transport.RawNTLM
 		host.NoH264 = transport.NoH264
+		host.AutoFullscreen = transport.AutoFullscreen
 		host.ColorDepth, host.PreferredEncoding = rdpColorDepth(transport.ColorDepth, transport.DesktopEncoding)
 		host.Effects = transport.Effects
 		host.DesktopWidth, host.DesktopHeight = savedDesktopSize(transport.DesktopWidth, transport.DesktopHeight)

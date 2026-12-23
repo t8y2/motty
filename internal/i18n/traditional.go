@@ -4280,6 +4280,7 @@ var traditionalDesktop = DesktopMessages{
 	RemoteAudio:               "播放遠端音訊",
 	Microphone:                "轉發本機麥克風",
 	AllMonitors:               "將我的所有螢幕用於遠端工作階段",
+	FullscreenOnConnect:       "連線時全螢幕",
 	SharedFolder:              "作為磁碟機共用的本機資料夾",
 	SharedFolderPlaceholder:   "留空則不共用",
 	AlternateShell:            "啟動程式（Alternate shell）",

@@ -36,6 +36,7 @@ type DesktopMessages struct {
 	RemoteAudio               string
 	Microphone                string
 	AllMonitors               string
+	FullscreenOnConnect       string
 	SharedFolder              string
 	SharedFolderPlaceholder   string
 	AlternateShell            string

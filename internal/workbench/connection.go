@@ -930,6 +930,13 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 		session.localDirectory = ""
 	}
 	session.autoRestore = session.restored && session.autoRestore
+	// Only a connection the user starts arms fullscreen: a restored tab and an
+	// automatic retry or resize redial keep what the session already has. A
+	// retry of a user's failed dial keeps it armed, so the desktop still opens
+	// fullscreen once the server answers.
+	if !automatic {
+		session.autoFullscreen = host.Protocol == protocolRDP && host.AutoFullscreen && !session.autoRestore
+	}
 	session.restored, session.restoreNote = false, ""
 	session.host = host
 	session.dialedProtocol, session.dialedTerminal = host.Protocol, host.Terminal
@@ -1592,6 +1599,7 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		session.closeSSHBrowser()
 		session.stopRemoteLogs()
 		session.sudoCommands, session.sudoPassword = false, ""
+		session.autoFullscreen = false
 		state.endDesktop(session)
 		session.pendingSecretName, session.pendingSecretValue = "", ""
 		session.pendingCredentialHostID, session.pendingCredentialID = 0, ""
