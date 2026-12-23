@@ -1568,3 +1568,32 @@ func TestSettingsLongDescriptionGrowsWithInterfaceText(t *testing.T) {
 		previous = step
 	}
 }
+
+func TestZoomResetReturnsToConfiguredTerminalFontSize(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	state.selectSettingsTab(settingsTabTerminalDisplay)
+	for range 7 {
+		state.Click(hitSettingsFontSizeUp)
+	}
+	if state.terminalFontSize != 20 {
+		t.Fatalf("configured terminal font size = %v, want 20", state.terminalFontSize)
+	}
+	state.zoomTerminal(2, false)
+	if state.terminalFontSize != 22 {
+		t.Fatalf("zoomed terminal font size = %v, want 22", state.terminalFontSize)
+	}
+	state.zoomTerminal(0, true)
+	if state.terminalFontSize != 20 || state.fontSizeLabel() != "20 pt" {
+		t.Fatalf("reset terminal font size = %v (%q), want the configured 20 pt", state.terminalFontSize, state.fontSizeLabel())
+	}
+	state.zoomTerminal(2, false)
+	state.save()
+	restarted := newTestState(t, options)
+	restarted.zoomTerminal(0, true)
+	if restarted.terminalFontSize != 20 {
+		t.Fatalf("reset after restart = %v, want the configured 20", restarted.terminalFontSize)
+	}
+}

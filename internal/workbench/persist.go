@@ -90,6 +90,7 @@ type savedState struct {
 	SSHAgent                   string                  `json:"ssh_agent,omitempty"`
 	SSHAgentPath               string                  `json:"ssh_agent_path,omitempty"`
 	TerminalFontSize           int                     `json:"terminal_font_size,omitempty"`
+	TerminalFontSizeBase       int                     `json:"terminal_font_size_base,omitempty"`
 	TextScale                  string                  `json:"text_scale,omitempty"` // read only: before the size was kept in pixels
 	InterfaceTextSize          int                     `json:"interface_text_size,omitempty"`
 	InterfaceFont              string                  `json:"interface_font,omitempty"`
@@ -805,6 +806,7 @@ func (state *State) snapshot() savedState {
 		SSHAgent:                   savedAgent,
 		SSHAgentPath:               savedAgentPath,
 		TerminalFontSize:           int(state.terminalFontSize),
+		TerminalFontSizeBase:       int(state.terminalFontSizeBase),
 		InterfaceTextSize:          int(state.interfaceTextSize),
 		InterfaceFont:              state.uiFont.family,
 		InterfaceFontMain:          state.uiFont.main,
@@ -1528,6 +1530,11 @@ func (state *State) restoreLocal(saved savedState) {
 	state.terminalTransparency.Value = float32(min(max(saved.TerminalTransparency, 0), 100))
 	state.terminalBlur.Value = float32(min(max(saved.TerminalBlur, 0), 100))
 	state.setTerminalFontSize(float32(saved.TerminalFontSize))
+	if saved.TerminalFontSizeBase > 0 {
+		state.terminalFontSizeBase = normalizeTerminalFontSize(float32(saved.TerminalFontSizeBase))
+	} else {
+		state.terminalFontSizeBase = state.terminalFontSize
+	}
 	state.fonts.family, state.fonts.classic = "", terminalFontFaceFromString(saved.TerminalFontFace) == gfx.MonoClassic
 	if family := strings.TrimSpace(saved.TerminalFontFamily); family != "" && gfx.MonoFamily(family) != gfx.MonoSystem {
 		state.fonts.family, state.fonts.classic = family, false

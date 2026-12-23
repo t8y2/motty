@@ -1023,9 +1023,12 @@ type State struct {
 	// An entry whose shell this computer stops detecting simply sits unseen:
 	// lists follow detection, so an uninstalled shell is gone either way, and
 	// one that returns comes back hidden until the eye opens it again.
-	hiddenShells                []string
-	editorMenu                  editorSelect
-	terminalFontSize            float32
+	hiddenShells     []string
+	editorMenu       editorSelect
+	terminalFontSize float32
+	// terminalFontSizeBase is the size chosen in settings. Ctrl+0 returns to it
+	// after a zoom shortcut or wheel changed the running terminalFontSize.
+	terminalFontSizeBase        float32
 	terminalFontFace            gfx.MonoFace
 	terminalLineHeight          ui.SliderState
 	terminalScrollback          int
@@ -1768,35 +1771,36 @@ func (state *State) Close() {
 func New(options Options) *State {
 	messages := i18n.For(i18n.English)
 	state := &State{
-		notes:              notesUI{noteDraft: &noteDraft{}},
-		options:            options.withDefaults(),
-		post:               options.Post,
-		setMenuBar:         options.SetMenuBar,
-		windowID:           max(1, options.WindowID),
-		elevated:           options.Elevated,
-		elevatedShell:      options.StartShell,
-		revealResults:      make(chan revealResult, 1),
-		nextSessionID:      1,
-		nextHostID:         1,
-		nextIdentityID:     1,
-		nextForwardID:      1,
-		forwardStarts:      make(chan forwardStartResult, 16),
-		nextProxyID:        1,
-		activeSection:      sectionHosts,
-		language:           i18n.English,
-		messages:           messages,
-		status:             messages.StatusReadyIdle,
-		viewport:           gfx.Size{Width: 1400, Height: 900},
-		terminalFontSize:   termFontSize,
-		terminalScrollback: scrollbackLines,
-		workspaceMaxPanes:  layoutcore.DefaultMaxPanes,
-		pasteLineDelayMS:   defaultPasteLineDelayMS,
-		terminalLineHeight: ui.SliderState{Value: terminalLineHeightDefault},
-		terminalFindPrefs:  defaultTerminalFindPreferences,
-		tabTitleMode:       tabTitleConnection,
-		tabDoubleClick:     tabDoubleClickTerminal,
-		startupReuse:       false,
-		startupEnabled:     true,
+		notes:                notesUI{noteDraft: &noteDraft{}},
+		options:              options.withDefaults(),
+		post:                 options.Post,
+		setMenuBar:           options.SetMenuBar,
+		windowID:             max(1, options.WindowID),
+		elevated:             options.Elevated,
+		elevatedShell:        options.StartShell,
+		revealResults:        make(chan revealResult, 1),
+		nextSessionID:        1,
+		nextHostID:           1,
+		nextIdentityID:       1,
+		nextForwardID:        1,
+		forwardStarts:        make(chan forwardStartResult, 16),
+		nextProxyID:          1,
+		activeSection:        sectionHosts,
+		language:             i18n.English,
+		messages:             messages,
+		status:               messages.StatusReadyIdle,
+		viewport:             gfx.Size{Width: 1400, Height: 900},
+		terminalFontSize:     termFontSize,
+		terminalFontSizeBase: termFontSize,
+		terminalScrollback:   scrollbackLines,
+		workspaceMaxPanes:    layoutcore.DefaultMaxPanes,
+		pasteLineDelayMS:     defaultPasteLineDelayMS,
+		terminalLineHeight:   ui.SliderState{Value: terminalLineHeightDefault},
+		terminalFindPrefs:    defaultTerminalFindPreferences,
+		tabTitleMode:         tabTitleConnection,
+		tabDoubleClick:       tabDoubleClickTerminal,
+		startupReuse:         false,
+		startupEnabled:       true,
 		// The defaults a fresh window starts from, before the saved state is
 		// read: the same ones a state file that says nothing gets.
 		hostCatalog:           hostCatalog{systemUser: systemLogin(), connectionTimeout: 10 * time.Second, connectionKeepAlive: defaultConnectionKeepAlive},
