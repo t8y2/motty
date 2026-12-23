@@ -390,6 +390,13 @@ type terminal struct {
 	// idleKeepAliveConsole.
 	idleConsole bool
 
+	// queryRepliesMuted drops answers to terminal queries while a log stream
+	// such as container logs owns the output: its query bytes were written by
+	// the log's producer, not by a program asking this terminal. An answer
+	// would be left in the remote tty's input queue for the shell to run next.
+	// Local input, a reported prompt or a reconnect clears it.
+	queryRepliesMuted bool
+
 	// exec is the command the assistant is waiting on in this terminal.
 	exec *aiExec
 	// execUnsettled is set when an assistant command stopped being watched
@@ -869,6 +876,7 @@ func (state *State) configureTerminal(session *Session) {
 	session.term.screen.SetPromptStart(func() {
 		if current, ok := state.sessionByIDPointer(sessionID); ok && current.term != nil {
 			t := current.term
+			t.queryRepliesMuted = false
 			t.injection.subshell = subshellInjection{}
 			if t.injection.childDirectory && t.submittedLines > 0 {
 				// exit returns directly to the parent without a child prompt.
@@ -959,6 +967,7 @@ func (state *State) configureTerminal(session *Session) {
 		if current, ok := state.sessionByIDPointer(sessionID); ok {
 			if current.term != nil {
 				current.term.recorder.Reset()
+				current.term.queryRepliesMuted = false
 				current.term.execCommandEnded = true
 				if current.term.commandActive {
 					current.term.commandActive = false
@@ -1050,6 +1059,7 @@ func (t *terminal) resetFolderSync() {
 	t.keyedSincePrompt = false
 	t.folderIntegrationSeen, t.commandReporting = false, false
 	t.commandActive, t.sftpRefreshPending, t.syncCommandPending = false, false, false
+	t.queryRepliesMuted = false
 	t.reportedDirectory = term.Cwd{}
 	t.directoryConfirmed = false
 	t.reportedHome = ""
@@ -1354,6 +1364,7 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 	t.stopExpect()
 	t.cancelTOTPWait()
 	t.cancelTelnetLogin()
+	t.queryRepliesMuted = false
 	p, logical, typing, unknown := input.bytes, input.logical, input.typing, input.unknown
 	if input.encoded {
 		p = logical
@@ -1759,7 +1770,7 @@ func (t *terminal) sendProtocol(p []byte) bool {
 // reply that arrived after the window would reach the shell as keystrokes.
 // ASCII, so no charset conversion applies.
 func (t *terminal) answerQuery(p []byte) bool {
-	if t.shell == nil || len(p) == 0 {
+	if t.shell == nil || len(p) == 0 || t.queryRepliesMuted {
 		return false
 	}
 	if transport, ok := t.shell.(interface{ WriteProtocol([]byte) bool }); ok {
@@ -1767,6 +1778,10 @@ func (t *terminal) answerQuery(p []byte) bool {
 	}
 	return t.recordProtocol(p, t.shell.Write(p))
 }
+
+// muteQueryReplies drops answers to program queries while a log stream is
+// shown; see queryRepliesMuted.
+func (t *terminal) muteQueryReplies() { t.queryRepliesMuted = true }
 
 func (t *terminal) recordProtocol(p []byte, accepted bool) bool {
 	if accepted {

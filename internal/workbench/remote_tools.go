@@ -1016,7 +1016,7 @@ func (state *State) askPullImage() {
 					return command, nil
 				},
 				func(state *State, session *Session, command string) error {
-					if !state.typeRemoteCommand(session, command) {
+					if !state.typeRemoteCommand(session, command, false) {
 						return errors.New(state.messages.History.StatusNotConnected)
 					}
 					state.status = command
@@ -1070,7 +1070,7 @@ func (state *State) askExportImage() {
 					return command, nil
 				},
 				func(state *State, session *Session, command string) error {
-					if !state.typeRemoteCommand(session, command) {
+					if !state.typeRemoteCommand(session, command, false) {
 						return errors.New(state.messages.History.StatusNotConnected)
 					}
 					state.status = command
@@ -2194,7 +2194,7 @@ func (state *State) followContainerLog(container remotetools.Container) {
 			return command, nil
 		},
 		func(state *State, session *Session, command string) error {
-			if !state.typeRemoteCommand(session, command) {
+			if !state.typeRemoteCommand(session, command, true) {
 				return errors.New(state.messages.History.StatusNotConnected)
 			}
 			state.status = fmt.Sprintf(state.messages.Tools.RemoteLogsFmt, container.Name)

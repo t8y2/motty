@@ -905,6 +905,41 @@ func TestTerminalAnswersColorQueriesWithItsLook(t *testing.T) {
 	}
 }
 
+// Container logs replay bytes the container's program wrote, including
+// terminal queries. The log command is not waiting for an answer, so answering
+// would leave the reply in the remote tty's input queue for the shell to run
+// once the command exits. The next local input restores answers.
+func TestALogCommandDoesNotAnswerQueriesInItsOutput(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	session := &state.sessions[0]
+	if !state.typeRemoteCommand(session, "docker logs -f --tail 200 c1", true) {
+		t.Fatal("the log command was refused")
+	}
+	before := len(shell.typed())
+	shell.say("INFO request\x1b]10;?\x1b\\\x1b]11;?\x1b\\done\r\n")
+	state.Wake()
+	if got := shell.typed()[before:]; got != "" {
+		t.Fatalf("a log stream answered %q", got)
+	}
+	if text := screenText(state, 0); !strings.Contains(text, "INFO request") || strings.Contains(text, "rgb:") {
+		t.Fatalf("screen = %q", text)
+	}
+	if !state.typed(session, []byte("\r")) {
+		t.Fatal("input was refused")
+	}
+	before = len(shell.typed())
+	shell.say("\x1b]11;?\x1b\\")
+	state.Wake()
+	theme := darkPalette
+	if state.appearance == appearanceLight {
+		theme = lightPalette
+	}
+	want := "\x1b]11;rgb:" + oscRGB(theme.terminal) + "\x1b\\"
+	if got := shell.typed()[before:]; got != want {
+		t.Fatalf("after the log view answered %q, want %q", got, want)
+	}
+}
+
 // The private terminal of the AI provider login answers the same queries, so a
 // login program picks its theme from the colors the dialog is painted with.
 func TestLoginTerminalAnswersColorQueries(t *testing.T) {
