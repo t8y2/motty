@@ -230,15 +230,18 @@ BEGIN {
         }
     }
 }
-NR>1 && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ {
-    mount=$0; for (i=0;i<5;i++) sub(/^[ \t]*[^ \t]+[ \t]+/, "", mount)
-    virtual=($1=="tmpfs" || $1=="devtmpfs" || mount ~ /^\/(dev|sys|proc|run)(\/|$)/ || mount ~ /^\/snap\// || mount ~ /^\/etc\/(hosts|hostname|resolv.conf)$/)
+# The source may contain spaces (an SMB share such as //nas/Team Share), so the
+# columns are found by their shape, not by counting fields from the left.
+NR>1 && match($0, /[ \t]+[0-9]+[ \t]+[0-9]+[ \t]+[0-9]+[ \t]+[0-9]+%[ \t]+\//) {
+    source = substr($0, 1, RSTART - 1); split(substr($0, RSTART, RLENGTH), size, " ")
+    mount = substr($0, RSTART + RLENGTH - 1)
+    virtual=(source=="tmpfs" || source=="devtmpfs" || mount ~ /^\/(dev|sys|proc|run)(\/|$)/ || mount ~ /^\/snap\// || mount ~ /^\/etc\/(hosts|hostname|resolv.conf)$/)
     key = devnum[mount]
     if (key in diskio) {
         split(diskio[key], io, "\t")
-        printf "disk\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t1\n", $2,$3,$4,$5,virtual,mount,io[1],io[2]
+        printf "disk\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t1\n", size[1],size[2],size[3],size[4],virtual,mount,io[1],io[2]
     } else {
-        printf "disk\t%s\t%s\t%s\t%s\t%d\t%s\t0\t0\t0\n", $2,$3,$4,$5,virtual,mount
+        printf "disk\t%s\t%s\t%s\t%s\t%d\t%s\t0\t0\t0\n", size[1],size[2],size[3],size[4],virtual,mount
     }
     if (++count>=64) exit
 }'
