@@ -568,6 +568,7 @@ type barTab struct {
 	foreground   gfx.Color
 	title        ui.Box
 	output       outputAlertKind
+	program      programAlertKind
 	label        string
 	number       string // the tab's number, empty for a tab no number key reaches
 	workspace    layoutcore.WorkspaceInfo
@@ -1416,6 +1417,7 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 	label := state.tabLabel(workspace)
 	entry.label = label
 	entry.output = state.workspaceOutputAlert(workspace.ID)
+	entry.program = state.workspaceProgramAlert(workspace.ID)
 	editing := !compact && state.tabInlineEditing(workspace.ID)
 	tabOptions := gfx.HitOptions{Role: gfx.RoleTab, Selected: active}
 	// Every tab shows its full name as a tooltip on hover, so a long, elided
@@ -1470,7 +1472,7 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 			return
 		}
 		titleColor := foreground
-		if entry.output != outputAlertNone {
+		if entry.output != outputAlertNone || entry.program != programAlertNone {
 			titleColor.Alpha = 0
 		}
 		var title ui.Box
@@ -1575,22 +1577,28 @@ func (state *State) tabHoverDetail(session *Session) string {
 		notes = session.host.notesTip
 	}
 	label := state.messages.FieldTags
+	program := state.programStatusHint(session)
 	if session.tabDetailValid && session.tabDetailAddress == address && session.tabDetailProtocol == protocol &&
-		session.tabDetailTags == tags && session.tabDetailNotes == notes && session.tabDetailLabel == label {
+		session.tabDetailTags == tags && session.tabDetailNotes == notes && session.tabDetailLabel == label &&
+		session.tabDetailProgram == program {
 		return session.tabDetail
 	}
 	session.tabDetailAddress, session.tabDetailProtocol = address, protocol
 	session.tabDetailTags, session.tabDetailNotes = tags, notes
-	session.tabDetailLabel = label
+	session.tabDetailLabel, session.tabDetailProgram = label, program
 	session.tabDetailValid = true
 	var builder strings.Builder
-	if protocol != "" {
+	if program != "" {
+		builder.WriteString(program)
+	}
+	if protocol != "" || address != "" {
+		if builder.Len() > 0 {
+			builder.WriteByte('\n')
+		}
 		builder.WriteString(protocol)
-		if address != "" {
+		if protocol != "" && address != "" {
 			builder.WriteByte(' ')
 		}
-	}
-	if address != "" {
 		builder.WriteString(address)
 	}
 	if tags != "" {

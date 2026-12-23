@@ -94,6 +94,8 @@ type Messages struct {
 	Toolbars ToolbarMessages
 	// TerminalInput holds the terminal command and character-handling notices.
 	TerminalInput TerminalInputMessages
+	// ProgramStatus holds the OSC 7501 program status labels.
+	ProgramStatus ProgramStatusMessages
 	// PasteReview holds the multi-line paste confirmation's texts; see
 	// paste_review.go.
 	PasteReview PasteReviewMessages
@@ -1876,6 +1878,7 @@ func For(language Language) Messages {
 	case Chinese:
 		messages := ChineseMessages
 		messages.AIPanel, messages.AISettings, messages.Tools = chineseAIPanel, chineseAISettings, chineseTools
+		messages.ProgramStatus = chineseProgramStatus
 		messages.Toolbars = chineseToolbars
 		messages.Autofill = chineseAutofill
 		messages.Triggers = chineseTriggers
@@ -1892,6 +1895,7 @@ func For(language Language) Messages {
 	case TraditionalChinese:
 		messages := TraditionalMessages
 		messages.AIPanel, messages.AISettings, messages.Tools = traditionalAIPanel, traditionalAISettings, traditionalTools
+		messages.ProgramStatus = traditionalProgramStatus
 		messages.Toolbars = traditionalToolbars
 		messages.Autofill = traditionalAutofill
 		messages.Triggers = traditionalTriggers
@@ -1908,6 +1912,7 @@ func For(language Language) Messages {
 	default:
 		messages := EnglishMessages
 		messages.AIPanel, messages.AISettings, messages.Tools = englishAIPanel, englishAISettings, englishTools
+		messages.ProgramStatus = englishProgramStatus
 		messages.Toolbars = englishToolbars
 		messages.Autofill = englishAutofill
 		messages.Triggers = englishTriggers

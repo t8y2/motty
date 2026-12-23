@@ -380,6 +380,8 @@ type Session struct {
 	loginResults     []LoginCommandResult // results of post-login commands executed in this session
 	loginAborted     string               // reason remaining post-login commands were aborted
 	outputAlert      terminalOutputAlert  // runtime only; connection status stays independent
+	programStatus    term.ProgramStatus   // most urgent OSC 7501 record, runtime only
+	programStatusOK  bool
 
 	ID          uint32
 	HostID      uint32
@@ -405,7 +407,13 @@ type Session struct {
 	tabDetailTags     string
 	tabDetailNotes    string
 	tabDetailLabel    string
+	tabDetailProgram  string
 	tabDetailValid    bool
+	// tabProgram caches the OSC 7501 status line in the same detail block.
+	tabProgram      term.ProgramStatus
+	tabProgramOK    bool
+	tabProgramLine  string
+	tabProgramValid bool
 	// tabLead caches the identity line followed by tabDetail, for the same
 	// reason: joining them every frame would allocate on a steady strip.
 	tabLead           string

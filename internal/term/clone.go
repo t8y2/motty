@@ -37,6 +37,8 @@ func (t *Terminal) Clone() *Terminal {
 	// The owner's hooks belong to the terminal they were installed on; a copy
 	// that fired them would report one input twice.
 	clone.replyFn = nil
+	clone.programStatus = t.programStatus.clone()
+	clone.programStatusFn = nil
 	clone.clipboardFn = nil
 	clone.notifyFn = nil
 	clone.bellFn = nil

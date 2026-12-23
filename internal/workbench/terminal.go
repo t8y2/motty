@@ -794,6 +794,11 @@ func (state *State) configureTerminal(session *Session) {
 	session.term.screen.SetNotify(func(note term.Notification) {
 		state.terminalNotification(sessionID, note)
 	})
+	session.term.screen.SetProgramStatus(func(status term.ProgramStatus, present bool) {
+		if current, ok := state.sessionByIDPointer(sessionID); ok && current.term != nil {
+			state.updateProgramStatus(current, status, present)
+		}
+	})
 	session.term.screen.SetBell(func() { state.terminalBell(sessionID) })
 	session.term.screen.SetCwdReport(func(cwd term.Cwd) {
 		if current, ok := state.sessionByIDPointer(sessionID); ok && current.host.Protocol != protocolADB {
@@ -2440,6 +2445,9 @@ func (state *State) endedHint(session *Session) string {
 // shellEnded tells the screen the session is over and lets the connection go.
 func (state *State) shellEnded(session *Session) {
 	session.outputAlert.commandRunning = false
+	if session.term != nil && session.term.screen != nil {
+		session.term.screen.DropTransientProgramStatus()
+	}
 	state.closeCompletionPath(session)
 	if state.completion.list.active && state.completion.list.sessionID == session.ID {
 		state.closeCompletionList()
@@ -3265,6 +3273,9 @@ func (t *terminal) consumeAcceptedKey(event gfx.KeyEvent) bool {
 // line edits: Control chords for a shell, Home and End for a full-screen program.
 func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventResult {
 	t := session.term
+	if !event.Release && !event.Repeat {
+		t.screen.MarkProgramStatusSeen()
+	}
 	// The find bar closes from the terminal grid too, not only from its own
 	// field: Escape there dismissed the search instead of being typed into the
 	// shell, so a user who clicked back into the terminal still leaves it with

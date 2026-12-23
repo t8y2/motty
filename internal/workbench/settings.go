@@ -740,6 +740,8 @@ func (state *State) applyLanguage() {
 	state.refreshGlobalShortcutError()
 	for index := range state.sessions {
 		state.sessions[index].reconnectText = ""
+		state.sessions[index].tabProgramValid = false
+		state.sessions[index].tabDetailValid = false
 		state.describe(&state.sessions[index])
 		if view := state.sessions[index].files; view != nil {
 			state.refreshLocalCoverage(&view.lfolder)

@@ -277,6 +277,13 @@ type Terminal struct {
 	imageWake  func()
 
 	replyFn func([]byte)
+	// programStatus holds the records programs reported with OSC 7501. The
+	// callback sees the most urgent record when that display changes.
+	programStatus         programStatusStore
+	programStatusFn       func(ProgramStatus, bool)
+	programStatusShown    ProgramStatus
+	programStatusShownOK  bool
+	programStatusObserved bool
 	// hideSixel omits Sixel (4) from the DA1 attributes. Sixel is advertised by
 	// default; hiding it is a compatibility mode for login programs that fail
 	// when they see it.
@@ -826,6 +833,9 @@ func (t *Terminal) Reset() {
 	}
 	t.view = 0
 	t.title = ""
+	if t.programStatus.reset() {
+		t.programStatusChanged()
+	}
 	t.generation++
 	t.resetState()
 	if t.screenClearedFn != nil {
