@@ -218,6 +218,12 @@ func containerEngines(system string) []containerEngine {
 		crioPaths := []string{"/usr/local/bin/crictl", "/usr/bin/crictl"}
 		if system == "darwin" {
 			crioPaths = append(crioPaths, "/opt/homebrew/bin/crictl")
+		} else {
+			// Non-interactive SSH sessions may lack Kubernetes install
+			// directories that the user's login profile adds to PATH.
+			crioPaths = append(crioPaths, "/opt/kube/bin/crictl", "/opt/kubernetes/bin/crictl",
+				"/var/lib/rancher/rke2/bin/crictl", "/opt/bin/crictl",
+				"/var/lib/rancher/k3s/data/current/bin/crictl", "/usr/local/sbin/crictl", "/usr/sbin/crictl")
 		}
 		engines = append(engines, containerEngine{name: "crictl", paths: crioPaths})
 	}

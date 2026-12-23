@@ -177,13 +177,13 @@ func skipWithoutUnixEngines(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the POSIX engine chain runs on the remote Unix shell")
 	}
-	for _, path := range []string{
-		"/usr/local/bin/docker", "/usr/local/bin/podman", "/usr/local/bin/nerdctl",
-		"/opt/homebrew/bin/docker", "/opt/homebrew/bin/podman", "/opt/homebrew/bin/nerdctl",
-		"/usr/local/bin/crictl", "/usr/bin/crictl", "/opt/homebrew/bin/crictl",
-	} {
-		if _, err := os.Stat(path); err == nil {
-			t.Skip(path + " exists on this machine and would answer instead of the fixture")
+	for _, system := range []string{"linux", "darwin"} {
+		for _, engine := range containerEngines(system) {
+			for _, path := range engine.paths {
+				if _, err := os.Stat(path); err == nil {
+					t.Skip(path + " exists on this machine and would answer instead of the fixture")
+				}
+			}
 		}
 	}
 }
@@ -996,5 +996,55 @@ func TestPinnedToolFailureIsSingleLine(t *testing.T) {
 	_, _, err := ResolveEngine(context.Background(), ForContainerTool(r, "linux", "podman"))
 	if err == nil || err.Error() != "podman: connection refused" {
 		t.Fatalf("failure = %v", err)
+	}
+}
+
+// Map the node's install directory into a fixture without adding it to PATH.
+type kubeBinRunner struct {
+	localShellRunner
+	dir, program string
+}
+
+func (r kubeBinRunner) RunCommand(ctx context.Context, command string, limit int) ([]byte, error) {
+	for _, engine := range containerEngines("ubuntu") {
+		for _, program := range engine.paths {
+			target := r.path + "/missing"
+			if program == r.program {
+				target = r.dir + "/crictl"
+			}
+			command = strings.ReplaceAll(command, program, target)
+		}
+	}
+	out, err := r.localShellRunner.RunCommand(ctx, command, limit)
+	return []byte(strings.ReplaceAll(string(out), r.dir+"/crictl", r.program)), err
+}
+
+func TestCrictlOutsideSSHPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires /bin/sh")
+	}
+	ctx := context.Background()
+	raw := kubeBinRunner{localShellRunner: localShellRunner{path: t.TempDir()}, dir: t.TempDir()}
+	writeFakeEngine(t, raw.dir, "crictl", `#!/bin/sh
+case "$*" in
+version) echo 'RuntimeName: containerd' ;;
+"ps -a -q") echo abc123 ;;
+*) exit 1 ;;
+esac
+`)
+	for _, program := range []string{"/opt/kube/bin/crictl", "/opt/bin/crictl", "/var/lib/rancher/k3s/data/current/bin/crictl"} {
+		t.Run(program, func(t *testing.T) {
+			raw.program = program
+			for _, tool := range []string{"", "crictl"} {
+				runner, rt, err := ResolveEngine(ctx, ForContainerTool(raw, "ubuntu", tool))
+				if err != nil || rt != RuntimeContainerdCRI {
+					t.Fatalf("tool %q: runtime=%v err=%v", tool, rt, err)
+				}
+				out, err := runner.RunCommand(ctx, "docker ps -a -q", 1024)
+				if err != nil || strings.TrimSpace(string(out)) != "abc123" {
+					t.Fatalf("tool %q: output=%q err=%v", tool, out, err)
+				}
+			}
+		})
 	}
 }
