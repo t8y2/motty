@@ -98,6 +98,8 @@ type Session struct {
 	remote      string
 	hasText     bool
 	sharing     bool
+	remoteImage []byte
+	hasImage    bool
 	remoteFiles desktop.ReceivedFiles
 	hasFiles    bool
 	// remoteFileList is the server's file list when the caller reads it on
@@ -145,6 +147,7 @@ var _ desktop.Session = (*Session)(nil)
 var _ desktop.FileReceiver = (*Session)(nil)
 var _ desktop.FileLister = (*Session)(nil)
 var _ desktop.ClipboardSharer = (*Session)(nil)
+var _ desktop.ImageReceiver = (*Session)(nil)
 var _ desktop.TextureSource = (*Session)(nil)
 
 func (session *Session) NetworkRTT() (time.Duration, time.Time) {
@@ -345,18 +348,8 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	// The clipboard channel is always joined, with the handler disabled when the
 	// host does not share. These callbacks are gated as well: the channel starts
 	// enabled until Connect returns and the handler is set to the host's choice.
-	client.OnClipboardUpdate(func(hasText, _, hasFiles bool) {
-		if !session.clipboardShared() {
-			return
-		}
-		switch {
-		case hasFiles && opts.DeferClipboardFiles:
-			_ = client.RequestClipboardFileList()
-		case hasFiles:
-			_ = client.RequestClipboardFiles()
-		case hasText:
-			_ = client.RequestClipboard()
-		}
+	client.OnClipboardUpdate(func(hasText, hasImage, hasFiles bool) {
+		session.requestRemoteClipboard(client, hasText, hasImage, hasFiles)
 	})
 	client.OnClipboardText(func(text string) {
 		session.mu.Lock()
@@ -368,6 +361,7 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 		session.mu.Unlock()
 		session.wake()
 	})
+	client.OnClipboardImage(session.onRemoteImage)
 	client.OnClipboardFiles(func(files rdpcore.ClipboardFiles, err error) {
 		session.mu.Lock()
 		if !session.sharing {
@@ -824,12 +818,63 @@ func (session *Session) Refresh(rect desktop.Rect) error {
 	return session.client.RefreshRect(rect.X, rect.Y, rect.Width, rect.Height)
 }
 
+// clipboardRequester is the part of the RDP client a remote clipboard
+// announcement asks for data from. *rdpcore.Client implements it.
+type clipboardRequester interface {
+	RequestClipboard() error
+	RequestClipboardImage() error
+	RequestClipboardFiles() error
+	RequestClipboardFileList() error
+}
+
+// requestRemoteClipboard asks the server for the data of the formats its
+// clipboard announced: files win over text, and text over a picture, so a copy
+// that offers several formats arrives once.
+func (session *Session) requestRemoteClipboard(client clipboardRequester, hasText, hasImage, hasFiles bool) {
+	if !session.clipboardShared() {
+		return
+	}
+	switch {
+	case hasFiles && session.opts.DeferClipboardFiles:
+		_ = client.RequestClipboardFileList()
+	case hasFiles:
+		_ = client.RequestClipboardFiles()
+	case hasText:
+		_ = client.RequestClipboard()
+	case hasImage:
+		_ = client.RequestClipboardImage()
+	}
+}
+
+// onRemoteImage records the PNG picture the server's clipboard delivered. It
+// runs on the connection's read goroutine.
+func (session *Session) onRemoteImage(png []byte) {
+	session.mu.Lock()
+	if !session.sharing {
+		session.mu.Unlock()
+		return
+	}
+	session.remoteImage, session.hasImage = png, true
+	session.mu.Unlock()
+	session.wake()
+}
+
 func (session *Session) RemoteClipboard() (string, bool) {
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	text, ok := session.remote, session.hasText
 	session.remote, session.hasText = "", false
 	return text, ok
+}
+
+// RemoteClipboardImage returns the PNG picture the server's clipboard
+// delivered since the previous call (see desktop.ImageReceiver).
+func (session *Session) RemoteClipboardImage() ([]byte, bool) {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	png, ok := session.remoteImage, session.hasImage
+	session.remoteImage, session.hasImage = nil, false
+	return png, ok
 }
 
 // RemoteFiles returns the files the server's clipboard delivered since the
@@ -973,12 +1018,15 @@ func (session *Session) SetClipboardSharing(shared bool) {
 	session.client.SetClipboardEnabled(shared)
 	if shared {
 		// What the remote copied while the exchange was off is still on its
-		// clipboard; ask for its text now instead of waiting for the next copy.
+		// clipboard; ask for its text and picture now instead of waiting for
+		// the next copy.
 		_ = session.client.RequestClipboard()
+		_ = session.client.RequestClipboardImage()
 		return
 	}
 	session.mu.Lock()
 	session.remote, session.hasText = "", false
+	session.remoteImage, session.hasImage = nil, false
 	session.remoteFiles, session.hasFiles = desktop.ReceivedFiles{}, false
 	session.remoteFileList, session.hasFileList = desktop.ClipboardFileList{}, false
 	session.receiving, session.isReceiving = desktop.FileProgress{}, false

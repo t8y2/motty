@@ -124,6 +124,7 @@ func dibToPNG(dib []byte) ([]byte, error) {
 	}
 
 	img := image.NewNRGBA(image.Rect(0, 0, biWidth, biHeight))
+	anyAlpha := false
 	for y := 0; y < biHeight; y++ {
 		// Source row index: bottom-up rows start from the bottom.
 		srcY := y
@@ -140,12 +141,20 @@ func dibToPNG(dib []byte) ([]byte, error) {
 			a := uint8(255)
 			if bpp == 4 {
 				a = srcRow[off+3]
+				anyAlpha = anyAlpha || a != 0
 			}
 			img.Pix[dstOff] = r
 			img.Pix[dstOff+1] = g
 			img.Pix[dstOff+2] = b
 			img.Pix[dstOff+3] = a
 			dstOff += 4
+		}
+	}
+	if bpp == 4 && !anyAlpha {
+		// Many Windows producers leave the fourth byte of a 32-bit DIB unused
+		// (zero); the picture is opaque rather than fully transparent.
+		for index := 3; index < len(img.Pix); index += 4 {
+			img.Pix[index] = 255
 		}
 	}
 

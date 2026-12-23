@@ -206,6 +206,38 @@ func TestDibToPNG_32bit(t *testing.T) {
 	}
 }
 
+func TestDibToPNG_32bitUnusedAlphaIsOpaque(t *testing.T) {
+	// Windows producers often leave the fourth byte of a 32-bit BI_RGB DIB
+	// unused (zero); the picture is opaque rather than transparent.
+	w, h := 2, 1
+	rowBytes := 8
+	dib := make([]byte, bihSize+rowBytes*h)
+	binary.LittleEndian.PutUint32(dib[0:4], bihSize)
+	binary.LittleEndian.PutUint32(dib[4:8], uint32(w))
+	binary.LittleEndian.PutUint32(dib[8:12], uint32(h))
+	binary.LittleEndian.PutUint16(dib[12:14], 1)
+	binary.LittleEndian.PutUint16(dib[14:16], 32)
+
+	off := bihSize
+	dib[off], dib[off+1], dib[off+2], dib[off+3] = 0xFF, 0x00, 0x00, 0x00   // blue, unused alpha
+	dib[off+4], dib[off+5], dib[off+6], dib[off+7] = 0x00, 0xFF, 0x00, 0x00 // green, unused alpha
+
+	pngData, err := dibToPNG(dib)
+	if err != nil {
+		t.Fatalf("dibToPNG: %v", err)
+	}
+	img, err := png.Decode(bytes.NewReader(pngData))
+	if err != nil {
+		t.Fatalf("png.Decode: %v", err)
+	}
+	for x, want := range [][4]uint32{{0, 0, 0xFF, 0xFF}, {0, 0xFF, 0, 0xFF}} {
+		r, g, b, a := img.At(x, 0).RGBA()
+		if got := [4]uint32{r >> 8, g >> 8, b >> 8, a >> 8}; got != want {
+			t.Errorf("pixel(%d,0) = %v, want %v", x, got, want)
+		}
+	}
+}
+
 func TestDibToPNG_TopDown(t *testing.T) {
 	// Negative height = top-down
 	w, h := 1, 1

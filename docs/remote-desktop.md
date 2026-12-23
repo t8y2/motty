@@ -70,6 +70,10 @@ type Session interface {
   `desktop.FileReceiver`. The workbench puts the received paths on the system
   clipboard and remembers them as what the clipboard holds, so the next sync
   does not offer the remote's own files back to it.
+* A backend that can receive a picture through the clipboard implements
+  `desktop.ImageReceiver`. The workbench puts the received PNG on this
+  computer's clipboard and remembers it as what the clipboard holds, so the next
+  sync does not offer the remote's own picture back to it.
 * Passwords are asked through `Options.AskPassword` during the handshake, on the
   same connection. RealVNC system accounts use `Options.AskCredentials` after
   server-key verification. The ordinary password dialog supports vault autofill
@@ -462,10 +466,10 @@ focused the host's input method is disabled — `TextInput.DisableIME` — so th
 that switch and feed a method reach the remote, which composes with its own),
 pointer with three buttons
 and the mouse's back and forward side buttons (sent as RDP extended mouse
-events), and horizontal/vertical wheel. Clipboard text and pictures from
-this computer, and files in both directions (CLIPRDR, see "Copying a picture to
-the server", "Copying files to the server" and "Copying files from the server"), per host, off
-by default. Audio output over rdpsnd — the static channel, or the
+events), and horizontal/vertical wheel. Clipboard text, pictures and files in
+both directions (CLIPRDR, see "Copying a picture to the server", "Copying a
+picture from the server", "Copying files to the server" and "Copying files from
+the server"), per host, off by default. Audio output over rdpsnd — the static channel, or the
 AUDIO_PLAYBACK_DVC dynamic channel that Windows 11 opens: the server's 16-bit
 PCM, mono or stereo, played on this computer's default output device. An xrdp
 built with lame also offers MP3 at the rate of that PCM, which the client
@@ -725,8 +729,27 @@ same picture again offers it again. The host's clipboard sharing must be on, or
 turned on from the status line's clipboard switch.
 
 The picture is read as a PNG of at most 32 MiB (`app.MaxClipboardImageBytes`); a
-larger one is not offered. A picture copied on the server does not come back to
-this computer.
+larger one is not offered. A picture copied on the server comes back the other
+way; see "Copying a picture from the server" below.
+
+### Copying a picture from the server
+
+A picture copied on the server comes back the other way: the server announces
+`CF_DIB`, Motty requests it, turns the DIB into a PNG and puts the PNG on this
+computer's clipboard, so it pastes in any application that takes a picture. The
+picture is remembered as what the clipboard holds, so the next sync does not
+offer it back to the server; a later local copy is still offered. A clipboard
+that holds text and a picture arrives as its text, as the other direction
+prefers text over a picture. The host's clipboard sharing must be on, and
+turning it on asks the server for its text and picture again.
+
+The server's picture is limited by the 64 MiB the cliprdr channel reassembles:
+about 16.7 million pixels at 32 bits per pixel. The PNG put on this computer's
+clipboard must be at most 32 MiB (`app.MaxClipboardImageBytes`) and hold pixels
+the system clipboard can take; a larger picture reports a clipboard error in the
+status line. 24- and 32-bit `CF_DIB` pictures are converted (a 32-bit DIB whose
+fourth byte is zero everywhere is opaque, as many Windows producers leave it
+unused); palette, 16-bit and compressed DIBs are not.
 
 ### Copying files from the server
 
