@@ -1296,6 +1296,12 @@ func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		if result, handled := state.stepperKey(event, &state.scrollbackEdit, hitSettingsScrollbackValue, state.commitScrollbackEdit); handled {
 			return result, true
 		}
+		if result, handled := state.stepperKey(event, &state.autoLogFileSizeEdit, hitAutoLogSegmentValue, state.commitAutoLogFileSizeEdit); handled {
+			return result, true
+		}
+		if result, handled := state.stepperKey(event, &state.autoLogKeepEdit, hitAutoLogKeepValue, state.commitAutoLogKeepEdit); handled {
+			return result, true
+		}
 	}
 	if state.settingsCategory == settingsGeneral {
 		if result, handled := state.stepperKey(event, &state.workspacePanesEdit, hitSettingsWorkspacePanesValue, state.commitWorkspacePanesEdit); handled {

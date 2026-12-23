@@ -613,9 +613,11 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	group(settingsTerminal, m.SettingsSecOutputLog, m.SettingsSecOutputLog, "")
 	if !browserPlatform() {
-		rowSearch(settingsTerminal, tools.AutoLogRow, tools.AutoLogNotice, "自动保存 终端日志 输出日志 自動儲存 終端日誌 輸出日誌 auto save terminal log")
+		rowSearch(settingsTerminal, tools.AutoLogRow, tools.AutoLogNotice, "自动保存 终端日志 输出日志 串口 自动日志 轮转 分卷 自动儲存 終端日誌 輸出日誌 串列 自動日誌 輪轉 auto save terminal log serial rotation")
 		row(settingsTerminal, tools.AutoLogFolder, "")
 		row(settingsTerminal, tools.AutoLogRetention, tools.AutoLogLimit)
+		row(settingsTerminal, tools.AutoLogSegment, tools.AutoLogSegmentDescription)
+		row(settingsTerminal, tools.AutoLogKeep, tools.AutoLogKeepDescription)
 	}
 	row(settingsTerminal, tools.OutputSaveTimeRow, tools.OutputSaveTimeDescription)
 	row(settingsTerminal, tools.OutputLogTimeRow, tools.OutputLogTimeDescription)

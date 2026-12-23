@@ -1031,6 +1031,8 @@ type State struct {
 	terminalScrollback          int
 	terminalScrollbackUnlimited bool
 	scrollbackEdit              numberStepperEdit
+	autoLogFileSizeEdit         numberStepperEdit
+	autoLogKeepEdit             numberStepperEdit
 	workspacePanesEdit          numberStepperEdit
 	workspaceMaxPanes           int
 	terminalFindPrefs           terminalFindPreferences
@@ -2471,6 +2473,12 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	}
 	if state.scrollbackEdit.editing && id != hitSettingsScrollbackValue && id != hitSettingsScrollbackMinus && id != hitSettingsScrollbackPlus {
 		state.commitScrollbackEdit()
+	}
+	if state.autoLogFileSizeEdit.editing && id != hitAutoLogSegmentValue && id != hitAutoLogSegmentMinus && id != hitAutoLogSegmentPlus {
+		state.commitAutoLogFileSizeEdit()
+	}
+	if state.autoLogKeepEdit.editing && id != hitAutoLogKeepValue && id != hitAutoLogKeepMinus && id != hitAutoLogKeepPlus {
+		state.commitAutoLogKeepEdit()
 	}
 	if state.workspacePanesEdit.editing && id != hitSettingsWorkspacePanesValue && id != hitSettingsWorkspacePanesMinus && id != hitSettingsWorkspacePanesPlus {
 		state.commitWorkspacePanesEdit()
@@ -3994,6 +4002,12 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 		return result
 	}
 	if result, handled := state.stepperPointer(event, settingsTerminal, hitSettingsScrollbackValue, state.beginScrollbackEdit); handled {
+		return result
+	}
+	if result, handled := state.stepperPointer(event, settingsTerminal, hitAutoLogSegmentValue, state.beginAutoLogFileSizeEdit); handled {
+		return result
+	}
+	if result, handled := state.stepperPointer(event, settingsTerminal, hitAutoLogKeepValue, state.beginAutoLogKeepEdit); handled {
 		return result
 	}
 	if result, handled := state.stepperPointer(event, settingsGeneral, hitSettingsWorkspacePanesValue, state.beginWorkspacePanesEdit); handled {

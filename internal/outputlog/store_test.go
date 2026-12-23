@@ -13,9 +13,9 @@ import (
 	"unicode/utf8"
 )
 
-func testWriter(t *testing.T, dir string, days int) *Writer {
+func testWriterConfig(t *testing.T, dir string, cfg Config) *Writer {
 	t.Helper()
-	w, err := Open(dir, HostFolder("../设备:一", sha256.Sum256([]byte("host"))), time.Unix(100, 0), days)
+	w, err := Open(dir, HostFolder("../设备:一", sha256.Sum256([]byte("host"))), time.Unix(100, 0), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,6 +25,26 @@ func testWriter(t *testing.T, dir string, days int) *Writer {
 		}
 	})
 	return w
+}
+
+func testWriter(t *testing.T, dir string, days int) *Writer {
+	t.Helper()
+	return testWriterConfig(t, dir, Config{RetentionDays: days})
+}
+
+func logParts(t *testing.T, dir string) []string {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(dir, "*", "*.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parts []string
+	for _, path := range paths {
+		if partName.MatchString(filepath.Base(path)) {
+			parts = append(parts, path)
+		}
+	}
+	return parts
 }
 
 func TestSimultaneousSessionsRotateWithoutSplittingText(t *testing.T) {
@@ -43,11 +63,18 @@ func TestSimultaneousSessionsRotateWithoutSplittingText(t *testing.T) {
 	if err := a.Close(); err != nil {
 		t.Fatal(err)
 	}
-	parts, err := filepath.Glob(filepath.Join(dir, "*", "*.txt"))
-	if err != nil || len(parts) < 3 {
-		t.Fatalf("parts: %v %v", parts, err)
+	if _, err := b.Write([]byte("other")); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	parts := logParts(t, dir)
+	if len(parts) < 3 {
+		t.Fatalf("parts: %v", parts)
 	}
 	var got []byte
+	var other []byte
 	for _, path := range parts {
 		data, err := os.ReadFile(path)
 		if err != nil || !utf8.Valid(data) || int64(len(data)) > a.segmentLimit {
@@ -59,15 +86,166 @@ func TestSimultaneousSessionsRotateWithoutSplittingText(t *testing.T) {
 				t.Fatalf("log is not private: %v %v", stat, err)
 			}
 		}
+		if string(data) == "other" {
+			other = data
+		} else {
+			got = append(got, data...)
+		}
+	}
+	if !bytes.Equal(got, text) || !bytes.Equal(other, []byte("other")) {
+		t.Fatalf("got %q, other %q", got, other)
+	}
+}
+
+func TestRotationEvictsOldestClosedParts(t *testing.T) {
+	dir := t.TempDir()
+	w := testWriterConfig(t, dir, Config{RetentionDays: -1, SegmentBytes: 8, MaxFiles: 3})
+	text := []byte("0123456789abcdefghijklmnopqrstuvwxyz")
+	if n, err := w.Write(text); err != nil || n != len(text) {
+		t.Fatalf("wrote %d: %v", n, err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	parts := logParts(t, dir)
+	if len(parts) != 3 {
+		t.Fatalf("parts = %v, want 3", parts)
+	}
+	var got []byte
+	for _, path := range parts {
+		data, err := os.ReadFile(path)
+		if err != nil || len(data) > 8 {
+			t.Fatalf("%s: %q %v", path, data, err)
+		}
 		got = append(got, data...)
 	}
-	if !bytes.Equal(got, text) {
-		t.Fatalf("got %q", got)
+	if string(got) != "ghijklmnopqrstuvwxyz" {
+		t.Fatalf("kept %q", got)
 	}
-	// A second tab shares the directory limit and cannot evict unexpired text.
-	b.totalLimit = int64(len(text)) + 2
-	if n, err := b.Write([]byte("abcd")); n != 2 || !errors.Is(err, ErrFull) {
-		t.Fatalf("quota: wrote %d, %v", n, err)
+}
+
+func TestOneKeptFileIsTheCurrentPart(t *testing.T) {
+	dir := t.TempDir()
+	w := testWriterConfig(t, dir, Config{RetentionDays: -1, SegmentBytes: 8, MaxFiles: 1})
+	if _, err := w.Write([]byte("abcdefghijklmnopqrst")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	parts := logParts(t, dir)
+	if len(parts) != 1 {
+		t.Fatalf("parts = %v, want 1", parts)
+	}
+	data, err := os.ReadFile(parts[0])
+	if err != nil || string(data) != "qrst" {
+		t.Fatalf("kept %q, %v", data, err)
+	}
+}
+
+func TestSetPolicyRotatesAndEvictsUnderNewLimits(t *testing.T) {
+	dir := t.TempDir()
+	w := testWriterConfig(t, dir, Config{RetentionDays: -1, SegmentBytes: 16, MaxFiles: 5})
+	if _, err := w.Write([]byte("0123456789")); err != nil {
+		t.Fatal(err)
+	}
+	w.SetPolicy(Config{RetentionDays: -1, SegmentBytes: 8, MaxFiles: 2})
+	if _, err := w.Write([]byte("abcdefghijklmnopqrst")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	parts := logParts(t, dir)
+	if len(parts) != 2 {
+		t.Fatalf("parts = %v, want 2", parts)
+	}
+	var got []byte
+	for _, path := range parts {
+		data, err := os.ReadFile(path)
+		if err != nil || len(data) > 8 {
+			t.Fatalf("%s: %q %v", path, data, err)
+		}
+		got = append(got, data...)
+	}
+	if string(got) != "ijklmnopqrst" {
+		t.Fatalf("kept %q", got)
+	}
+}
+
+func TestEvictionSparesEditedAndForeignFiles(t *testing.T) {
+	dir := t.TempDir()
+	host := HostFolder("../设备:一", sha256.Sum256([]byte("host")))
+	writeLog := func(content string) string {
+		w := testWriterConfig(t, dir, Config{RetentionDays: -1, MaxFiles: 10})
+		if _, err := w.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Join(dir, w.name)
+	}
+	edited, evicted, kept := writeLog("edited"), writeLog("evicted"), writeLog("kept")
+	if err := os.WriteFile(edited, []byte("replaced"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	foreign := filepath.Join(dir, host, "manual.txt")
+	lookalike := filepath.Join(dir, host, "host-2026-01-01_00-00-00-1234567890abcdef-0001.txt")
+	for _, path := range []string{foreign, lookalike} {
+		if err := os.WriteFile(path, []byte("foreign"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := time.Now().AddDate(0, 0, -5)
+	for i, path := range []string{edited, evicted, kept, foreign, lookalike} {
+		at := base.Add(time.Duration(i) * time.Minute)
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	active := testWriterConfig(t, dir, Config{RetentionDays: -1, SegmentBytes: 16, MaxFiles: 4})
+	if _, err := active.Write([]byte("fresh")); err != nil {
+		t.Fatal(err)
+	}
+	if err := active.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(evicted); !os.IsNotExist(err) {
+		t.Fatalf("oldest unmodified log was not evicted: %v", err)
+	}
+	for _, path := range []string{edited, kept, foreign, lookalike} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("removed protected file %s: %v", path, err)
+		}
+	}
+	if parts := logParts(t, dir); len(parts) != 4 {
+		t.Fatalf("parts = %v, want 4", parts)
+	}
+	if data, err := os.ReadFile(edited); err != nil || string(data) != "replaced" {
+		t.Fatalf("edited content changed: %q, %v", data, err)
+	}
+}
+
+func TestFullOfProtectedFilesStopsInsteadOfDeleting(t *testing.T) {
+	dir := t.TempDir()
+	w := testWriterConfig(t, dir, Config{RetentionDays: -1})
+	if _, err := w.Write([]byte("original")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, w.name)
+	if err := os.WriteFile(path, []byte("replaced"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Open(dir, HostFolder("../设备:一", sha256.Sum256([]byte("host"))), time.Unix(100, 0), Config{RetentionDays: -1, MaxFiles: 1})
+	if !errors.Is(err, ErrFull) {
+		t.Fatalf("open over protected files: %v, want ErrFull", err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "replaced" {
+		t.Fatalf("edited log changed: %q, %v", data, err)
 	}
 }
 
@@ -120,13 +298,13 @@ func TestNoSymlinkOrMissingFolderFallback(t *testing.T) {
 	if !strings.Contains(folder, "host") || filepath.Base(folder) != folder {
 		t.Fatal(folder)
 	}
-	if _, err := Open(filepath.Join(dir, "missing"), folder, time.Now(), 7); !os.IsNotExist(err) {
+	if _, err := Open(filepath.Join(dir, "missing"), folder, time.Now(), Config{RetentionDays: 7}); !os.IsNotExist(err) {
 		t.Fatalf("missing folder: %v", err)
 	}
 	if err := os.Symlink(outside, filepath.Join(dir, folder)); err != nil {
 		t.Skip(err)
 	}
-	if _, err := Open(dir, folder, time.Now(), 7); err == nil {
+	if _, err := Open(dir, folder, time.Now(), Config{RetentionDays: 7}); err == nil {
 		t.Fatal("accepted linked asset directory")
 	}
 	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {

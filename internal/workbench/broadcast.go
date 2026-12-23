@@ -666,6 +666,18 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 		}
 	case id == hitAutoLog || id == hitAutoLogFolder:
 		state.changeAutoLog(id == hitAutoLog)
+	case id == hitAutoLogSegmentMinus:
+		state.stepAutoLogFileSize(-autoLogFileSizeStep)
+	case id == hitAutoLogSegmentPlus:
+		state.stepAutoLogFileSize(autoLogFileSizeStep)
+	case id == hitAutoLogSegmentValue:
+		state.beginAutoLogFileSizeEdit()
+	case id == hitAutoLogKeepMinus:
+		state.stepAutoLogKeepFiles(-autoLogKeepStep)
+	case id == hitAutoLogKeepPlus:
+		state.stepAutoLogKeepFiles(autoLogKeepStep)
+	case id == hitAutoLogKeepValue:
+		state.beginAutoLogKeepEdit()
 	case id == hitAutoLogReveal:
 		if dir := state.autoLog.Directory; dir != "" {
 			if err := state.options.OpenFolder(dir); err != nil {

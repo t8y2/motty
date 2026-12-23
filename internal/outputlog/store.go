@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -23,20 +24,46 @@ import (
 	"motty/internal/sftpclient"
 )
 
+// The limits a new writer starts with and the bounds the settings page
+// offers. The per-directory limit is MaxFiles parts, each capped at
+// SegmentBytes, so the directory never holds more than their product.
 const (
-	segmentSize   = 64 << 20
-	directorySize = 1 << 30
-	index         = ".motty-output"
+	DefaultSegmentMiB = 64
+	MinSegmentMiB     = 1
+	MaxSegmentMiB     = 1024
+	DefaultMaxFiles   = 16
+	MinMaxFiles       = 1
+	MaxMaxFiles       = 1000
+	index             = ".motty-output"
 )
 
 var ErrFull = errors.New("terminal output log directory is full")
+
+// Config is the rotation and retention policy for one directory. Simultaneous
+// writers in the same directory share the limits.
+type Config struct {
+	RetentionDays int
+	SegmentBytes  int64
+	MaxFiles      int
+}
+
+func (cfg Config) normalized() Config {
+	if cfg.SegmentBytes <= 0 {
+		cfg.SegmentBytes = DefaultSegmentMiB << 20
+	}
+	if cfg.MaxFiles <= 0 {
+		cfg.MaxFiles = DefaultMaxFiles
+	}
+	return cfg
+}
 
 // Keep one budget for simultaneous sessions, including tabs in other windows.
 // Disk operations only run on log writers, never on the terminal pump.
 type budget struct {
 	sync.Mutex
-	refs int
-	used int64
+	refs  int
+	used  int64
+	files int
 }
 
 var directories = struct {
@@ -67,18 +94,23 @@ func release(path string) {
 }
 
 type Writer struct {
-	root                     *os.Root
-	dir                      string
-	budget                   *budget
-	prefix                   string
-	part                     int
-	file                     *os.File
-	name                     string
-	size                     int64
-	sum                      hash.Hash
-	days                     int
-	nextSweep                time.Time
-	segmentLimit, totalLimit int64
+	root         *os.Root
+	dir          string
+	budget       *budget
+	prefix       string
+	part         int
+	file         *os.File
+	name         string
+	size         int64
+	sum          hash.Hash
+	days         int
+	nextSweep    time.Time
+	segmentLimit int64
+	maxFiles     int
+}
+
+func (w *Writer) totalLimit() int64 {
+	return int64(w.maxFiles) * w.segmentLimit
 }
 
 // HostFolder keeps the visible asset name while separating homonyms. Leave
@@ -103,7 +135,7 @@ func HostFolder(label string, id [sha256.Size]byte) string {
 
 // Open requires an existing, explicitly chosen directory. Never recreate a
 // missing volume or silently fall back to the working directory.
-func Open(directory, host string, at time.Time, days int) (*Writer, error) {
+func Open(directory, host string, at time.Time, cfg Config) (*Writer, error) {
 	if !filepath.IsAbs(directory) || filepath.Base(host) != host || !filepath.IsLocal(host) || !hostName.MatchString(host) {
 		return nil, fs.ErrInvalid
 	}
@@ -115,9 +147,10 @@ func Open(directory, host string, at time.Time, days int) (*Writer, error) {
 	if err != nil {
 		return nil, err
 	}
+	cfg = cfg.normalized()
 	w := &Writer{
-		root: root, dir: dir, budget: acquire(dir), days: days,
-		segmentLimit: segmentSize, totalLimit: directorySize, sum: sha256.New(),
+		root: root, dir: dir, budget: acquire(dir), days: cfg.RetentionDays,
+		segmentLimit: cfg.SegmentBytes, maxFiles: cfg.MaxFiles, sum: sha256.New(),
 	}
 	label := host[:strings.LastIndexByte(host, '~')]
 	w.prefix = filepath.Join(host, fmt.Sprintf("%s-%s-%x", label, at.Format("2006-01-02_15-04-05"), randomID()))
@@ -162,17 +195,27 @@ func (w *Writer) ensureDirectory(name string) error {
 	return nil
 }
 
-// SetRetention changes the expiry policy on the writer's next pass.
-func (w *Writer) SetRetention(days int) {
-	if days != w.days {
-		w.days = days
+// SetPolicy changes retention and size limits on the writer's next pass. A
+// changed limit triggers a sweep, which trims a directory that is now over.
+func (w *Writer) SetPolicy(cfg Config) {
+	cfg = cfg.normalized()
+	w.budget.Lock()
+	defer w.budget.Unlock()
+	if cfg.RetentionDays != w.days || cfg.SegmentBytes != w.segmentLimit || cfg.MaxFiles != w.maxFiles {
+		w.days, w.segmentLimit, w.maxFiles = cfg.RetentionDays, cfg.SegmentBytes, cfg.MaxFiles
 		w.nextSweep = time.Time{}
 	}
 }
 
 func (w *Writer) startPart() error {
-	if w.budget.used >= w.totalLimit {
-		return ErrFull
+	for w.budget.files >= w.maxFiles || w.budget.used > w.totalLimit() {
+		removed, err := w.evictOldest()
+		if err != nil {
+			return err
+		}
+		if !removed {
+			return ErrFull
+		}
 	}
 	w.part++
 	w.name = fmt.Sprintf("%s-%04d.txt", w.prefix, w.part)
@@ -183,6 +226,7 @@ func (w *Writer) startPart() error {
 	w.file = file
 	w.sum.Reset()
 	w.size = 0
+	w.budget.files++
 	return nil
 }
 
@@ -216,16 +260,46 @@ func (w *Writer) Write(p []byte) (int, error) {
 	if w.file == nil {
 		return 0, fs.ErrClosed
 	}
-	if now := time.Now(); now.After(w.nextSweep) || w.budget.used+int64(len(p)) > w.totalLimit {
+	if w.size >= w.segmentLimit {
+		if err := w.finishPart(); err != nil {
+			return 0, err
+		}
+		if err := w.startPart(); err != nil {
+			return 0, err
+		}
+	}
+	if now := time.Now(); now.After(w.nextSweep) || w.budget.files > w.maxFiles || w.budget.used > w.totalLimit() {
 		if err := w.sweep(now); err != nil {
 			return 0, err
 		}
 	}
+	if w.budget.files > w.maxFiles || w.budget.used > w.totalLimit() {
+		return 0, ErrFull
+	}
 	written := 0
 	for len(p) > 0 {
-		space := int(w.segmentLimit - w.size)
-		remaining := int(w.totalLimit - w.budget.used)
-		n := splitText(p, min(space, remaining))
+		if w.size >= w.segmentLimit {
+			if err := w.finishPart(); err != nil {
+				return written, err
+			}
+			if err := w.startPart(); err != nil {
+				return written, err
+			}
+		}
+		space := w.segmentLimit - w.size
+		remaining := w.totalLimit() - w.budget.used
+		if remaining <= 0 {
+			removed, err := w.evictOldest()
+			if err != nil {
+				return written, err
+			}
+			if !removed {
+				return written, ErrFull
+			}
+			continue
+		}
+		bound := min(space, remaining)
+		n := splitText(p, int(min(bound, int64(len(p)+utf8.UTFMax))))
 		if n <= 0 {
 			if remaining <= space {
 				return written, ErrFull
@@ -289,23 +363,27 @@ func (w *Writer) finishPart() error {
 var hostName = regexp.MustCompile(`^.+~[a-f0-9]{10}$`)
 var partName = regexp.MustCompile(`^.+-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}-[a-f0-9]{16}-[0-9]{4,}\.txt$`)
 
+type storedPart struct {
+	name string
+	info fs.FileInfo
+}
+
 // Only inspect direct child directories. Never recurse into user folders or
 // follow links. Unsealed parts (including those left by a crash) count toward
-// the cap but are never candidates for removal.
-func (w *Writer) sweep(now time.Time) error {
-	var used int64
+// the limits but are never candidates for removal.
+func (w *Writer) listParts() ([]storedPart, error) {
+	var parts []storedPart
 	hosts, err := fs.ReadDir(w.root.FS(), ".")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	cutoff := now.AddDate(0, 0, -w.days)
 	for _, host := range hosts {
 		if !host.IsDir() || !hostName.MatchString(host.Name()) {
 			continue
 		}
 		entries, err := fs.ReadDir(w.root.FS(), host.Name())
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, entry := range entries {
 			if !entry.Type().IsRegular() || !partName.MatchString(entry.Name()) {
@@ -317,29 +395,105 @@ func (w *Writer) sweep(now time.Time) error {
 				continue
 			}
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if !info.Mode().IsRegular() {
 				continue
 			}
-			if w.days > 0 && info.ModTime().Before(cutoff) {
-				removed, err := w.removeExpired(name, info)
-				if err != nil {
-					return err
-				}
-				if removed {
-					continue
-				}
-			}
-			used += info.Size()
+			parts = append(parts, storedPart{name: name, info: info})
 		}
 	}
+	return parts, nil
+}
+
+// candidates returns the sealed parts oldest first. A part whose receipt does
+// not verify is still tried, and removeSealed declines it.
+func (w *Writer) candidates(parts []storedPart) []storedPart {
+	candidates := make([]storedPart, 0, len(parts))
+	for _, part := range parts {
+		key := receipt(part.name)
+		stamp, err := w.root.Lstat(key)
+		if err != nil || !stamp.Mode().IsRegular() || stamp.Size() != sha256.Size {
+			continue
+		}
+		candidates = append(candidates, part)
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if !candidates[i].info.ModTime().Equal(candidates[j].info.ModTime()) {
+			return candidates[i].info.ModTime().Before(candidates[j].info.ModTime())
+		}
+		return candidates[i].name < candidates[j].name
+	})
+	return candidates
+}
+
+func (w *Writer) evictOldest() (bool, error) {
+	parts, err := w.listParts()
+	if err != nil {
+		return false, err
+	}
+	for _, candidate := range w.candidates(parts) {
+		removed, err := w.removeSealed(candidate.name, candidate.info)
+		if err != nil {
+			return false, err
+		}
+		if removed {
+			w.budget.files--
+			w.budget.used -= candidate.info.Size()
+			if w.budget.files < 0 {
+				w.budget.files = 0
+			}
+			if w.budget.used < 0 {
+				w.budget.used = 0
+			}
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (w *Writer) sweep(now time.Time) error {
+	parts, err := w.listParts()
+	if err != nil {
+		return err
+	}
+	cutoff := now.AddDate(0, 0, -w.days)
+	kept := parts[:0]
+	for _, part := range parts {
+		if w.days > 0 && part.info.ModTime().Before(cutoff) {
+			removed, err := w.removeSealed(part.name, part.info)
+			if err != nil {
+				return err
+			}
+			if removed {
+				continue
+			}
+		}
+		kept = append(kept, part)
+	}
+	var used int64
+	for _, part := range kept {
+		used += part.info.Size()
+	}
 	w.budget.used = used
+	w.budget.files = len(kept)
+	candidates := w.candidates(kept)
+	for i := 0; i < len(candidates) && (w.budget.files > w.maxFiles || w.budget.used > w.totalLimit()); i++ {
+		candidate := candidates[i]
+		removed, err := w.removeSealed(candidate.name, candidate.info)
+		if err != nil {
+			return err
+		}
+		if removed {
+			w.budget.files--
+			w.budget.used -= candidate.info.Size()
+		}
+	}
 	w.nextSweep = now.Add(24 * time.Hour)
 	return nil
 }
 
-func (w *Writer) removeExpired(name string, info fs.FileInfo) (bool, error) {
+func (w *Writer) removeSealed(name string, info fs.FileInfo) (bool, error) {
 	key := receipt(name)
 	stamp, err := w.root.Lstat(key)
 	if errors.Is(err, fs.ErrNotExist) {

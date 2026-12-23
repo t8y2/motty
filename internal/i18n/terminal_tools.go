@@ -292,6 +292,10 @@ type ToolsMessages struct {
 	AutoLogReveal              string
 	AutoLogRetention           string
 	AutoLogLimit               string
+	AutoLogSegment             string
+	AutoLogSegmentDescription  string
+	AutoLogKeep                string
+	AutoLogKeepDescription     string
 	AutoLogDaysFmt             string
 	AutoLogForever             string
 	AutoLogFull                string
