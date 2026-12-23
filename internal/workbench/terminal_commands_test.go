@@ -496,7 +496,7 @@ func TestTerminalFindNavigationMovesTheCommandProjection(t *testing.T) {
 		t.Fatalf("first find reveal changed raw view offset to %d", got)
 	}
 
-	if !find.move(terminal, state.messages, 1) {
+	if moved, stop := find.move(terminal, state.messages, 1, true); !moved || stop != terminalFindStopNone {
 		t.Fatal("moving to the off-screen next match did not move the projection")
 	}
 	if find.active != 1 || !terminal.presentedContainsRetained(find.matches[1].Start.Line) {

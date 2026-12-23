@@ -24,6 +24,9 @@ type terminalFindPreferences struct {
 	Background string             `json:"background"`
 	Opacity    int                `json:"opacity"`
 	Origin     terminalFindOrigin `json:"origin"`
+	// NoWrap keeps next and previous at the first and last match instead of
+	// wrapping. The zero value wraps, as the find bar always has.
+	NoWrap bool `json:"no_wrap,omitempty"`
 }
 
 var defaultTerminalFindPreferences = terminalFindPreferences{
@@ -69,6 +72,7 @@ var (
 	hitFindSettingsReset   = tree.ID(findSettingsHits, "reset")
 	hitFindSettingsOpacity = tree.ID(findSettingsHits, "opacity")
 	hitFindSettingsOrigin  = tree.ID(findSettingsHits, "origin")
+	hitFindSettingsWrap    = tree.ID(findSettingsHits, "wrap")
 	hitFindForeground      = tree.ID(findSettingsHits, "foreground")
 	hitFindBackground      = tree.ID(findSettingsHits, "background")
 )
@@ -81,6 +85,7 @@ const (
 	findPreferenceBackground
 	findPreferenceOpacity
 	findPreferenceOrigin
+	findPreferenceWrap
 )
 
 type terminalFindSettingsUI struct {
@@ -235,8 +240,8 @@ func (state *State) applyFindColor(foreground bool, color gfx.Color) gfx.Color {
 }
 
 // declareFindPreference declares one of the find preference controls in a row of
-// the page: the two colors are page pickers, and the opacity and the origin are
-// page controls.
+// the page: the two colors are page pickers, the opacity and the origin are
+// page controls, and wrapping is a switch.
 func (state *State) declareFindPreference(which findPreference) ui.Box {
 	v, m := &state.findSettingsUI, state.messages.FindSettings
 	switch which {
@@ -278,8 +283,19 @@ func (state *State) declareFindPreference(which findPreference) ui.Box {
 			})
 		}
 		return selector
+	case findPreferenceWrap:
+		return state.declareFindWrapPreference(m.WrapAround)
 	}
 	return state.declareFindPreview()
+}
+
+// declareFindWrapPreference declares the switch that turns wrapping off.
+func (state *State) declareFindWrapPreference(label string) ui.Box {
+	row := ui.Row().Grow(1).Justify(ui.End).Items(ui.Center)
+	row.Children(func() {
+		state.switchBox(hitFindSettingsWrap, state.pageFlag(!state.terminalFindPrefs.NoWrap), label)
+	})
+	return row
 }
 
 // declareFindPreview declares the strip that shows the highlight colors, the
@@ -322,6 +338,7 @@ func (state *State) declareFindSettingsPopover(anchor ui.Box) {
 		}{
 			{findPreferenceForeground, m.Foreground}, {findPreferenceBackground, m.Background},
 			{findPreferenceOpacity, m.Opacity}, {findPreferenceOrigin, m.Origin},
+			{findPreferenceWrap, m.WrapAround},
 		} {
 			ui.Row().Height(32).Gap(8).Items(ui.Center).Shrink(0).Children(func() {
 				ui.Text(setting.label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.text).Width(144).Shrink(0).Ellipsis()
@@ -357,6 +374,10 @@ func (state *State) clickFindPreferences(id gfx.ID) bool {
 		}
 	case hitFindSettingsReset:
 		state.setFindPreferences(defaultTerminalFindPreferences)
+	case hitFindSettingsWrap:
+		p := state.terminalFindPrefs
+		p.NoWrap = !p.NoWrap
+		state.setFindPreferences(p)
 	default:
 		return false
 	}
@@ -377,6 +398,7 @@ func (state *State) paintTerminalFindSettingsGroup(page *settingsPage) {
 			{findPreferenceBackground, m.Background, 104, hitFindBackground},
 			{findPreferenceOpacity, m.Opacity, 182, gfx.ID{}},
 			{findPreferenceOrigin, m.Origin, 192, hitFindSettingsOrigin},
+			{findPreferenceWrap, m.WrapAround, 192, gfx.ID{}},
 		} {
 			page.lineFor(setting.id, setting.label, "", setting.width, func() {
 				state.declareFindPreference(setting.which)

@@ -624,6 +624,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, m.FindSettings.Background, "")
 	row(settingsTerminal, m.FindSettings.Opacity, "")
 	row(settingsTerminal, m.FindSettings.Origin, "")
+	row(settingsTerminal, m.FindSettings.WrapAround, "")
 	row(settingsTerminal, m.FindSettings.Preview, "")
 
 	tab = settingsTabTerminalAssist

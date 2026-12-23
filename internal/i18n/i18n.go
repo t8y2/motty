@@ -1818,6 +1818,9 @@ type Messages struct {
 	TerminalFindHistory      string
 	TerminalFindHistoryEmpty string
 	TerminalFindInvalidRegex string
+	TerminalFindFirstHint    string
+	TerminalFindLastHint     string
+	TerminalFindLimitHint    string
 	FindSettings             TerminalFindSettingsMessages
 	TerminalFindTruncatedFmt string
 
