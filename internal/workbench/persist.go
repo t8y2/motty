@@ -502,7 +502,12 @@ type savedForward struct {
 	// reload keeps it: a dialog open on a forward must not be re-pointed at
 	// another one because the list around it changed. Zero means a record older
 	// than this field, whose number is assigned when it is restored.
-	ID              uint32 `json:"id,omitempty"`
+	ID uint32 `json:"id,omitempty"`
+	// UID is the record's identity across computers. The connection settings are
+	// the identity of a record saved before it existed, so a forward that was
+	// copied or renamed keeps its own record while an older one keeps the key it
+	// always had.
+	UID             string `json:"uid,omitempty"`
 	Label           string `json:"label"`
 	Mode            string `json:"mode,omitempty"`
 	HostLabel       string `json:"host_label"`

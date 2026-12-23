@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
@@ -82,7 +83,7 @@ func forwardViewOf(forward forwardRecord, includeStatus bool) forwardView {
 // savedForwardOf is the saved record of a runtime forward.
 func savedForwardOf(forward forwardRecord) savedForward {
 	return savedForward{
-		ID: forward.ID, Label: forward.Label, Mode: forward.savedMode(), HostLabel: forward.HostLabel, HostAddress: forward.HostAddress,
+		ID: forward.ID, UID: forward.UID, Label: forward.Label, Mode: forward.savedMode(), HostLabel: forward.HostLabel, HostAddress: forward.HostAddress,
 		HostUser: forward.HostUser, HostPort: forward.HostPort, LocalPort: forward.LocalPort,
 		DestinationHost: forward.DestinationHost, DestinationPort: forward.DestinationPort,
 		Resume: forward.Resume, AutoStart: forward.AutoStart, ViaShell: forward.ViaShell, Relay: forward.Relay,
@@ -100,7 +101,7 @@ func forwardRecordFromSaved(entry savedForward, id uint32) (forwardRecord, bool)
 		return forwardRecord{}, false
 	}
 	forward := forwardRecord{
-		ID: id, Label: entry.Label, Mode: mode,
+		ID: id, UID: entry.UID, Label: entry.Label, Mode: mode,
 		HostLabel: entry.HostLabel, HostAddress: entry.HostAddress, HostUser: entry.HostUser, HostPort: entry.HostPort,
 		LocalPort: entry.LocalPort, Resume: entry.Resume, AutoStart: entry.AutoStart, ViaShell: entry.ViaShell, Relay: entry.Relay,
 	}
@@ -137,12 +138,35 @@ func savedForwardNumbers(saved []savedForward) []uint32 {
 // savedForwardRecordID is the configuration record id of a saved forward: the
 // key the "forwards" entity encoder derives from its fields.
 func savedForwardRecordID(entry savedForward) string {
+	if entry.UID != "" {
+		return joinKey("uid", entry.UID)
+	}
+	return savedForwardConnectionID(entry)
+}
+
+// savedForwardConnectionID names a saved forward by what it connects, whatever
+// the record that carries it is called: two records that listen on the same port
+// of the same host for the same destination cannot both run, so a new forward
+// that would repeat one is refused.
+func savedForwardConnectionID(entry savedForward) string {
 	destinationPort := ""
 	if entry.DestinationPort != 0 {
 		destinationPort = strconv.Itoa(int(entry.DestinationPort))
 	}
 	return joinKey(entry.Mode, entry.HostAddress, entry.HostUser, strconv.Itoa(int(entry.HostPort)),
 		strconv.Itoa(int(entry.LocalPort)), entry.DestinationHost, destinationPort)
+}
+
+// forwardRecordKey names a forward in the saved store from its encoded fields,
+// the way savedForwardRecordID names one from its record: a record that carries
+// a uid is that uid, and one saved before the field existed keeps the identity
+// its connection settings give it.
+func forwardRecordKey(fields map[string]json.RawMessage) string {
+	if uid := fieldText(fields, "uid"); uid != "" {
+		return joinKey("uid", uid)
+	}
+	return joinKey(fieldText(fields, "mode"), fieldText(fields, "host_address"), fieldText(fields, "host_user"), fieldText(fields, "host_port"),
+		fieldText(fields, "local_port"), fieldText(fields, "destination_host"), fieldText(fields, "destination_port"))
 }
 
 // savedForwardBindKey names the device-local listener address entry uses.
@@ -152,6 +176,17 @@ func savedForwardBindKey(entry savedForward) string {
 		return ""
 	}
 	return forwardBindKey(forward)
+}
+
+// savedForwardBindKeyLegacy names the entry an address for this forward was
+// kept under before records carried a uid; forwardBindAddressFrom still reads
+// it, so a change to the forward must move or drop it too.
+func savedForwardBindKeyLegacy(entry savedForward) string {
+	forward, ok := forwardRecordFromSaved(entry, 0)
+	if !ok {
+		return ""
+	}
+	return forwardBindKeyLegacy(forward)
 }
 
 // applyForwardDestination applies a destination change to forward. It reports
@@ -185,7 +220,7 @@ func applyForwardDestination(forward *forwardRecord, a tools.ForwardUpdateArgs) 
 // arguments and the authorized host it travels through.
 func forwardRecordFromCreate(a tools.ForwardCreateArgs, host Host, id uint32) forwardRecord {
 	forward := forwardRecord{
-		ID: id, Label: a.Label, Mode: a.Mode,
+		ID: id, UID: newForwardUID(), Label: a.Label, Mode: a.Mode,
 		HostLabel: host.Label, HostAddress: host.Address, HostUser: host.User, HostPort: host.Port,
 		BindAddress: bindAddressForSave(a.BindAddress), LocalPort: a.LocalPort,
 		AutoStart: a.AutoStart, Resume: a.Resume,
@@ -200,12 +235,12 @@ func forwardRecordFromCreate(a tools.ForwardCreateArgs, host Host, id uint32) fo
 // its configuration identity with an existing forward, since the saved store
 // keys a forward by its mode, host, listener port and destination.
 func validateNewForward(existing []forwardRecord, forward forwardRecord) error {
-	key := savedForwardRecordID(savedForwardOf(forward))
+	key := savedForwardConnectionID(savedForwardOf(forward))
 	for _, other := range existing {
 		if strings.EqualFold(other.Label, forward.Label) {
 			return errors.New("a forward already uses that label")
 		}
-		if savedForwardRecordID(savedForwardOf(other)) == key {
+		if savedForwardConnectionID(savedForwardOf(other)) == key {
 			return errors.New("a forward with the same mode, host, local port and destination already exists")
 		}
 	}

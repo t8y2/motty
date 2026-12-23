@@ -1,8 +1,8 @@
 package workbench
 
 import (
-	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/ui"
+	"motty/internal/i18n"
 	"motty/internal/portforward"
 )
 
@@ -16,9 +16,15 @@ type forwardBrowserRow struct {
 	listener  string
 }
 
-// forwardBrowserKeyBase sets the browser rows' list keys apart from the
-// forwards', which are their forward numbers.
-const forwardBrowserKeyBase = 1 << 30
+// forwardBrowserKeyBase sets the browser rows' tree keys apart from the others:
+// a rule's and a port's keys are twice their record number (plus one), the
+// headings' count from forwardPortHeadingKeyBase and the hosts' from
+// forwardHostKeyBase. forwardBrowserKeyMask keeps a tab number inside the range
+// left above them, under the largest key gfx.Index names (2^31-1).
+const (
+	forwardBrowserKeyBase = 7 << 28
+	forwardBrowserKeyMask = 1<<28 - 1
+)
 
 // syncForwardBrowsers lists the SSH browsers of this window's tabs that are
 // still running. The page calls it as it is declared, so a browser whose
@@ -53,13 +59,11 @@ func (state *State) forwardListRows() int {
 	return len(state.forwards) + len(state.forwardBrowsers)
 }
 
-// forwardBrowserAt is the SSH browser row at list row index, if the row is one.
-func (state *State) forwardBrowserAt(index int) (*forwardBrowserRow, bool) {
-	index -= len(state.forwards)
-	if index < 0 || index >= len(state.forwardBrowsers) {
-		return nil, false
-	}
-	return &state.forwardBrowsers[index], true
+// matchesSearch says whether a browser's row names what the search box holds:
+// what the row calls it, its host, its listener, or the SOCKS5 type it is.
+func (browser forwardBrowserRow) matchesSearch(messages i18n.Messages, query string) bool {
+	return query == "" || foldContains(messages.ForwardSSHBrowser, query) || foldContains(browser.host, query) ||
+		foldContains(browser.listener, query) || foldContains(forwardModeName(portforward.ModeSOCKS5), query)
 }
 
 // stopForwardBrowser closes the SSH browser of the tab the forwards page's
@@ -71,27 +75,22 @@ func (state *State) stopForwardBrowser(sessionID uint32) {
 	}
 }
 
-// declareForwardBrowserRow declares an SSH browser's row of the forwards page:
-// the cells a forward row has, the running badge, and a stop button.
-func (state *State) declareForwardBrowserRow(row ui.ListRow, browser *forwardBrowserRow) {
-	theme, messages := state.Theme(), state.messages
-	height := components.TableRowHeight(theme)
-	pad := theme.Metrics.GapItem
-	element := row.Element.Height(height).Shrink(0).FillWidth().Gap(0).Items(ui.Center).
-		Hover(ui.Look{}.Background(theme.Hover)).Pressed(ui.Look{}.Background(theme.Muted))
-	element.Children(func() {
-		cells := [4]string{messages.ForwardSSHBrowser, browser.host, browser.listener, state.forwardModeLabel(portforward.ModeSOCKS5)}
-		for column, label := range cells {
-			if width := state.forwardColumns[column].Width; width > 0 {
-				ui.Text(label).PadX(pad).Width(width).Shrink(0).Ellipsis()
-			}
+// declareForwardBrowserCells declares an SSH browser's row of the forwards
+// tree: the cells a single-port rule has, the running badge, and a stop button
+// where a rule's buttons are.
+func (state *State) declareForwardBrowserCells(view forwardRowView, height, pad float32) {
+	browser, messages := view.Browser, state.messages
+	cells := [4]string{messages.ForwardSSHBrowser, browser.host, browser.listener, state.forwardModeLabel(portforward.ModeSOCKS5)}
+	for column, label := range cells {
+		if width := state.forwardColumns[column].Width; width > 0 {
+			ui.Text(label).PadX(pad).Width(width).Shrink(0).Ellipsis()
 		}
-		state.declareForwardBadge(pad, messages.ForwardRunning, state.pal.success)
-		ui.Row().Width(state.forwardColumns[5].Width).Height(height).Shrink(0).Justify(ui.End).Items(ui.Center).
-			PadSides(0, 10, 0, 0).Gap(2).Children(func() {
-			state.declareIconButton(hitForwardBrowserStopList.At(int(browser.sessionID)), iconStop, messages.ForwardStop, false, iconButtonQuiet).Size(24, 24)
-		})
-		ui.Slot().Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(theme.Border)
+	}
+	if width := state.forwardColumns[4].Width; width > 0 {
+		state.declareForwardBadge(messages.ForwardRunning, state.pal.success, width, height, pad)
+	}
+	ui.Row().Width(state.forwardColumns[5].Width).Height(height).Shrink(0).Justify(ui.End).Items(ui.Center).
+		PadSides(0, 10, 0, 0).Gap(2).Children(func() {
+		state.declareIconButton(hitForwardBrowserStopList.At(int(browser.sessionID)), iconStop, messages.ForwardStop, false, iconButtonQuiet).Size(24, 24)
 	})
-	element.Hit(hitForwardRowList.At(row.Index), messages.ForwardSSHBrowser)
 }

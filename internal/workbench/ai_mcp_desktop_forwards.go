@@ -101,7 +101,7 @@ func (state *State) desktopMCPForwardList() []forwardView {
 // editing it in the Motty dialog, a running forward is stopped and saved fresh
 // so its listener does not stay on the old destination.
 func (state *State) desktopMCPUpdateForward(previous forwardRecord, a tools.ForwardUpdateArgs) (map[string]any, error) {
-	if state.modal == modalNewForward && state.forwardEditor.editing && state.forwardEditor.forwardID == previous.ID {
+	if state.forwardDialogEdits(previous.ID) {
 		return nil, errors.New("finish editing this forward in the desktop before updating it through MCP")
 	}
 	index := -1
@@ -177,7 +177,7 @@ func (state *State) desktopMCPCreateForward(a tools.ForwardCreateArgs) (map[stri
 // desktopMCPRemoveForward removes a saved forward, stopping its listener first
 // as the Forwards page does.
 func (state *State) desktopMCPRemoveForward(previous forwardRecord) (map[string]any, error) {
-	if state.modal == modalNewForward && state.forwardEditor.editing && state.forwardEditor.forwardID == previous.ID {
+	if state.forwardDialogEdits(previous.ID) {
 		return nil, errors.New("finish editing this forward in the desktop before removing it through MCP")
 	}
 	index := -1

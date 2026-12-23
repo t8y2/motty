@@ -224,29 +224,54 @@ var (
 
 // Local forwarding: its page and dialog.
 var (
-	hitForwardAdd                   = tree.ID(forwardsHits, "forward-add")
-	hitForwardRowEditList           = tree.Sub(forwardsHits, tree.Name("forward-row-edit"))
-	hitForwardListenerLinks         = tree.Sub(forwardsHits, tree.Name("forward-listener-link"))
-	hitForwardRowToggleList         = tree.Sub(forwardsHits, tree.Name("forward-row-start-stop"))
-	hitForwardRowRemoveList         = tree.Sub(forwardsHits, tree.Name("forward-row-remove"))
-	hitForwardBrowserStopList       = tree.Sub(forwardsHits, tree.Name("forward-browser-stop"))
-	hitForwardDialogClose           = tree.ID(forwardsHits, "forward-dialog-close")
-	hitForwardDialogCancel          = tree.ID(forwardsHits, "forward-dialog-cancel")
-	hitForwardDialogSubmit          = tree.ID(forwardsHits, "forward-dialog-submit")
-	hitForwardDialogLabel           = tree.ID(forwardsHits, "forward-dialog-label")
-	hitForwardDialogBindAddress     = tree.ID(forwardsHits, "forward-dialog-bind-address")
-	hitForwardDialogLocalPort       = tree.ID(forwardsHits, "forward-dialog-local-port")
-	hitForwardDialogDestination     = tree.ID(forwardsHits, "forward-dialog-destination")
-	hitForwardDialogDestinationPort = tree.ID(forwardsHits, "forward-dialog-destination-port")
-	hitForwardDialogAutoStart       = tree.ID(forwardsHits, "forward-dialog-auto-start")
-	hitForwardDialogAutoStartHelp   = tree.ID(forwardsHits, "forward-dialog-auto-start-help")
-	hitForwardDialogResume          = tree.ID(forwardsHits, "forward-dialog-resume")
-	hitForwardDialogResumeHelp      = tree.ID(forwardsHits, "forward-dialog-resume-help")
-	hitForwardDialogViaShell        = tree.ID(forwardsHits, "forward-dialog-via-shell")
-	hitForwardDialogViaShellHelp    = tree.ID(forwardsHits, "forward-dialog-via-shell-help")
-	hitForwardDialogRelay           = tree.ID(forwardsHits, "forward-dialog-relay")
-	hitForwardScrollThumb           = tree.ID(forwardsHits, "forward-scroll-thumb")
-	hitForwardRowList               = tree.Sub(forwardsHits, tree.Name("forward-row"))
+	hitForwardAdd                 = tree.ID(forwardsHits, "forward-add")
+	hitForwardRowEditList         = tree.Sub(forwardsHits, tree.Name("forward-row-edit"))
+	hitForwardListenerLinks       = tree.Sub(forwardsHits, tree.Name("forward-listener-link"))
+	hitForwardRowToggleList       = tree.Sub(forwardsHits, tree.Name("forward-row-start-stop"))
+	hitForwardPortToggle          = tree.Sub(forwardsHits, tree.Name("forward-port-start-stop"))
+	hitForwardRowRemoveList       = tree.Sub(forwardsHits, tree.Name("forward-row-remove"))
+	hitForwardBrowserStopList     = tree.Sub(forwardsHits, tree.Name("forward-browser-stop"))
+	hitForwardDialogClose         = tree.ID(forwardsHits, "forward-dialog-close")
+	hitForwardDialogCancel        = tree.ID(forwardsHits, "forward-dialog-cancel")
+	hitForwardDialogSubmit        = tree.ID(forwardsHits, "forward-dialog-submit")
+	hitForwardDialogLabel         = tree.ID(forwardsHits, "forward-dialog-label")
+	hitForwardDialogBindAddress   = tree.ID(forwardsHits, "forward-dialog-bind-address")
+	hitForwardPortLocal           = tree.Sub(forwardsHits, tree.Name("forward-port-local"))
+	hitForwardPortDestination     = tree.Sub(forwardsHits, tree.Name("forward-port-destination"))
+	hitForwardPortDestinationPort = tree.Sub(forwardsHits, tree.Name("forward-port-destination-port"))
+	hitForwardPortDuplicate       = tree.Sub(forwardsHits, tree.Name("forward-port-duplicate"))
+	hitForwardPortRemove          = tree.Sub(forwardsHits, tree.Name("forward-port-remove"))
+	hitForwardPortAdd             = tree.ID(forwardsHits, "forward-port-add")
+	hitForwardDialogAutoStart     = tree.ID(forwardsHits, "forward-dialog-auto-start")
+	hitForwardDialogAutoStartHelp = tree.ID(forwardsHits, "forward-dialog-auto-start-help")
+	hitForwardDialogResume        = tree.ID(forwardsHits, "forward-dialog-resume")
+	hitForwardDialogResumeHelp    = tree.ID(forwardsHits, "forward-dialog-resume-help")
+	hitForwardDialogViaShell      = tree.ID(forwardsHits, "forward-dialog-via-shell")
+	hitForwardDialogViaShellHelp  = tree.ID(forwardsHits, "forward-dialog-via-shell-help")
+	hitForwardDialogModeHelp      = tree.ID(forwardsHits, "forward-dialog-mode-help")
+	hitForwardDialogModeHelpCard  = tree.ID(forwardsHits, "forward-dialog-mode-help-card")
+	hitForwardDialogRelay         = tree.ID(forwardsHits, "forward-dialog-relay")
+	hitForwardScrollThumb         = tree.ID(forwardsHits, "forward-scroll-thumb")
+	hitForwardSearch              = tree.ID(forwardsHits, "forward-search")
+	hitForwardRowCheckList        = tree.Sub(forwardsHits, tree.Name("forward-row-check"))
+	hitForwardCopyList            = tree.Sub(forwardsHits, tree.Name("forward-row-copy"))
+	hitForwardSelectAll           = tree.ID(forwardsHits, "forward-select-all")
+	hitForwardBatchClearSelection = tree.ID(forwardsHits, "forward-batch-clear")
+	hitForwardBatchStartAll       = tree.ID(forwardsHits, "forward-batch-start")
+	hitForwardBatchStopAll        = tree.ID(forwardsHits, "forward-batch-stop")
+	hitForwardBatchSettings       = tree.ID(forwardsHits, "forward-batch-settings")
+	hitForwardBatchDelete         = tree.ID(forwardsHits, "forward-batch-delete")
+	hitForwardHostStartStop       = tree.Sub(forwardsHits, tree.Name("forward-host-start-stop"))
+	hitForwardBatchResume         = tree.ID(forwardsHits, "forward-batch-resume")
+	hitForwardBatchAutoStart      = tree.ID(forwardsHits, "forward-batch-auto-start")
+	hitForwardBatchApply          = tree.ID(forwardsHits, "forward-batch-apply")
+	hitForwardBatchCancel         = tree.ID(forwardsHits, "forward-batch-cancel")
+	hitForwardBatchClose          = tree.ID(forwardsHits, "forward-batch-close")
+	hitForwardBatchDismiss        = tree.ID(forwardsHits, "forward-batch-dismiss")
+	hitForwardDeleteConfirm       = tree.ID(forwardsHits, "forward-delete-confirm")
+	hitForwardDeleteCancel        = tree.ID(forwardsHits, "forward-delete-cancel")
+	hitForwardDeleteClose         = tree.ID(forwardsHits, "forward-delete-close")
+	hitForwardDeleteDismiss       = tree.ID(forwardsHits, "forward-delete-dismiss")
 )
 
 // Settings: its explicit choices.
@@ -704,13 +729,45 @@ type State struct {
 	selectedIdentityID uint32
 	selectedForwardID  uint32
 	selectedProxyID    uint32
-	forwardList        ui.ListState
-	forwardRowDecl     func(ui.ListRow)
-	forwardBrowsers    []forwardBrowserRow
-	keysTable          ui.TableState
-	credentialsTable   ui.TableState
-	credentialRows     credentialTableSource
-	credentialColumns  [3]components.TableColumn
+	forwardTree        ui.TreeState
+	// forwardRows is the page's view of the saved forwards: a row per rule, and
+	// a row per port of the rules that are open. It is made again wherever the
+	// page is declared.
+	forwardRows []forwardRowView
+	// forwardHosts are the hosts the visible rules travel through, in the order
+	// the page lists them: a row per host heads the rules that share it.
+	forwardHosts []forwardHost
+	// forwardClosed holds the rules whose ports the page folds away; a rule of
+	// several ports shows them unless it is in here. forwardHostClosed holds the
+	// hosts whose rules the page folds away the same way.
+	forwardClosed     map[string]bool
+	forwardHostClosed map[string]bool
+	forwardTreeLabel  func(int) string
+	// forwardSearch, its field and whether the field is bound are the page's
+	// search box: it narrows the rules the tree shows to those naming what it
+	// holds, in their name, host, listener, destination or type.
+	forwardSearch      text.Editor
+	forwardSearchField ui.Field
+	forwardSearchBound bool
+	// forwardChecked holds the rules the page checked, by the record number that
+	// names a rule's row, so the batch buttons act on them whatever the list
+	// shows. It is cleared of rules that are gone wherever the page is declared.
+	forwardChecked map[uint32]bool
+	// forwardDelete is the question the open dialog asks, and forwardBatch the
+	// switches the batch settings dialog edits.
+	forwardDelete      forwardDelete
+	forwardBatch       forwardBatchSettings
+	forwardTreeContent func(int)
+	// forwardBrowsers are the running SSH browsers the page lists after the
+	// rules, made again wherever the page is declared.
+	forwardBrowsers []forwardBrowserRow
+	// forwardSubColumns are the columns of the table an open rule's ports form:
+	// their listener, their destination, their status and their button.
+	forwardSubColumns [4]float32
+	keysTable         ui.TableState
+	credentialsTable  ui.TableState
+	credentialRows    credentialTableSource
+	credentialColumns [3]components.TableColumn
 	// keychainTab is the Keychain page's tab; selectedCredentialID is the
 	// identity its table has selected.
 	keychainTab, keychainChoice uint8
@@ -2150,6 +2207,9 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		if hit == hitSessionLogsSearch && state.activeSection == sectionSessionLogs {
 			return &state.sessionLogs.view.search
 		}
+		if hit == hitForwardSearch && state.activeSection == sectionForwards {
+			return &state.forwardSearch
+		}
 		if state.activeSection == sectionSnippets {
 			switch hit {
 			case hitSnippetTreeSearch:
@@ -2257,12 +2317,25 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 			return &state.proxyBatch.query
 		}
 	case modalNewForward:
-		if hit == hitForwardDialogLabel || hit == hitForwardDialogBindAddress || hit == hitForwardDialogLocalPort ||
-			hit == hitForwardDialogDestination || hit == hitForwardDialogDestinationPort {
-			return state.forwardEditor.field(forwardDialogField(hit))
+		editor := &state.forwardEditor
+		switch hit {
+		case hitForwardDialogLabel:
+			return &editor.label
+		case hitForwardDialogBindAddress:
+			return &editor.bindAddress
+		case hitForwardDialogRelay:
+			if editor.viaShell {
+				return &editor.relay
+			}
 		}
-		if hit == hitForwardDialogRelay && state.forwardEditor.viaShell {
-			return state.forwardEditor.field(forwardDialogField(hit))
+		if index, ok := hit.In(hitForwardPortLocal); ok && index < len(editor.ports) {
+			return editor.ports[index].field(forwardPortFieldLocal)
+		}
+		if index, ok := hit.In(hitForwardPortDestination); ok && index < len(editor.ports) {
+			return editor.ports[index].field(forwardPortFieldDestination)
+		}
+		if index, ok := hit.In(hitForwardPortDestinationPort); ok && index < len(editor.ports) {
+			return editor.ports[index].field(forwardPortFieldDestinationPort)
 		}
 	case modalPassword:
 		if index, ok := hit.In(hitPasswordFields); ok && index >= 1 && index-1 < len(state.passwordFields) {
@@ -4471,9 +4544,6 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 	if result, handled := state.hostGroupPickerKey(event); handled {
 		return result
 	}
-	if result, handled := state.forwardListKey(event); handled {
-		return result
-	}
 	if result, handled := state.proxyListKey(event); handled {
 		return result
 	}
@@ -4542,6 +4612,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if result, handled := state.commandPaletteKey(event); handled {
+		return result
+	}
+	if result, handled := state.forwardKey(event); handled {
 		return result
 	}
 	if result, handled := state.knownHostsKey(event); handled {

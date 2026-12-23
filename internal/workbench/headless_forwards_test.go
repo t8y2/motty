@@ -271,3 +271,47 @@ func parseForwardReply(t *testing.T, raw string) forwardUpdateReply {
 	}
 	return reply
 }
+
+// TestHeadlessForwardsMoveTheLegacyBindKey checks a record that took a uid on
+// another device while this device still keeps its address under the key used
+// before uids: an update moves the address to the uid key instead of losing it,
+// and a removal drops it so no later forward with the same settings inherits it.
+func TestHeadlessForwardsMoveTheLegacyBindKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.db")
+	web := savedForward{ID: 1, UID: "web", Label: "Web", HostLabel: "Staging", HostAddress: "staging.example.com", HostUser: "deploy", HostPort: 22, LocalPort: 8080, DestinationHost: "10.0.1.5", DestinationPort: 80}
+	api := savedForward{ID: 2, UID: "api", Label: "Api", HostLabel: "Staging", HostAddress: "staging.example.com", HostUser: "deploy", HostPort: 22, LocalPort: 8081, DestinationHost: "10.0.1.6", DestinationPort: 80}
+	state := savedState{Forwards: []savedForward{web, api}}
+	state.ForwardBindAddresses = map[string]string{
+		savedForwardBindKeyLegacy(web): "0.0.0.0",
+		savedForwardBindKeyLegacy(api): "0.0.0.0",
+	}
+	if err := saveState(path, state); err != nil {
+		t.Fatal(err)
+	}
+	forwards := newHeadlessForwards(path)
+	t.Cleanup(forwards.Close)
+
+	newPort := 8443
+	out, err := forwards.Update(tools.ForwardUpdateArgs{ForwardID: 1, DestinationPort: &newPort})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply := parseForwardReply(t, out); reply.Status != "saved" || reply.Forward.BindAddress != "0.0.0.0" {
+		t.Fatalf("update reply = %+v, want the address kept", reply)
+	}
+	reloaded, _ := loadSavedForwards(t, path)
+	if reloaded.ForwardBindAddresses[savedForwardBindKey(web)] != "0.0.0.0" {
+		t.Fatalf("bind addresses after update = %v, want the address under the uid", reloaded.ForwardBindAddresses)
+	}
+	if _, stale := reloaded.ForwardBindAddresses[savedForwardBindKeyLegacy(web)]; stale {
+		t.Fatal("the legacy entry survived the update")
+	}
+
+	if _, err := forwards.Remove(tools.ForwardRemoveArgs{ForwardID: 2}); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, _ = loadSavedForwards(t, path)
+	if _, stale := reloaded.ForwardBindAddresses[savedForwardBindKeyLegacy(api)]; stale {
+		t.Fatalf("bind addresses after remove = %v, want the legacy entry gone", reloaded.ForwardBindAddresses)
+	}
+}
