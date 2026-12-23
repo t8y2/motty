@@ -24,6 +24,7 @@ var (
 )
 
 type commandSafetyPending struct {
+	afterSend func()
 	sessionID uint32
 	owner     *terminal
 	// The original event retains the shell encoding, key protocol and payload.
@@ -179,8 +180,9 @@ func (state *State) prepareShellWrite(session *Session, t *terminal, input injec
 		return true
 	}
 	if !state.canCheckShellInput(session, t) {
-		_, submitted := safetySubmission(string(input.logical))
-		return !input.oneShot || !submitted
+		// Full-screen applications and container consoles are not shell
+		// prompts. Keep their established terminal input behavior.
+		return true
 	}
 	if t.takeOutput != nil {
 		t.takeOutput()
@@ -315,6 +317,8 @@ func (state *State) confirmCommandSafety(id gfx.ID) {
 	pending.owner.approvalBytes = nil
 	if !accepted {
 		state.status = state.messages.CommandSafety.Canceled
+	} else if pending.afterSend != nil {
+		pending.afterSend()
 	}
 }
 
