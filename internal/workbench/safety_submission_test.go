@@ -23,6 +23,65 @@ func TestSafetyRejectsApplicationSendAtPasswordPrompt(t *testing.T) {
 	if state.sendReviewedTerminalInput(session, []byte("rm sample.txt\r"), false) || shell.typed() != "" { t.Fatal("submitted command reached the password prompt") }
 }
 
+func TestSafetySendBatchContinuesPerTarget(t *testing.T) {
+	for _, mode := range []sendTarget{sendAll, sendChosen, sendCurrent} {
+		state, left, right := twoLivePanes(t)
+		state.modal = modalCommandPalette
+		state.snippetSend.target = mode
+		state.snippetSend.chosen = []uint32{state.sessions[0].ID, state.sessions[1].ID}
+		if mode == sendCurrent { state.setTabBroadcast(state.deck.ActiveWorkspace(), true) }
+		state.snippetSend.input.Insert("rm sample.txt")
+		state.submitSend()
+		if state.modal != modalCommandSafety || left.typed()+right.typed() != "" { t.Fatalf("mode %v did not hold both targets", mode) }
+		first := state.commandSafety.pending.sessionID
+		state.confirmCommandSafety(hitSafetySend)
+		if state.modal != modalCommandSafety || state.commandSafety.pending.sessionID == first || left.typed()+right.typed() != "rm sample.txt\r" { t.Fatalf("mode %v did not independently review next target", mode) }
+		state.confirmCommandSafety(hitSafetySend)
+		if state.modal != modalNone || left.typed() != "rm sample.txt\r" || right.typed() != "rm sample.txt\r" { t.Fatalf("mode %v did not finish batch: %q / %q", mode,left.typed(),right.typed()) }
+	}
+}
+
+func TestSafetySendBatchCancelOrReconnect(t *testing.T) {
+	for _, cancel := range []bool{true, false} {
+		state, left, right := twoLivePanes(t)
+		state.modal = modalCommandPalette
+		state.snippetSend.target = sendAll
+		state.snippetSend.input.Insert("rm sample.txt")
+		state.submitSend()
+		if state.modal != modalCommandSafety { t.Fatal("missing confirmation") }
+		if cancel {
+			state.confirmCommandSafety(hitSafetyEdit)
+			if left.typed()+right.typed() != "" { t.Fatal("cancel sent batch input") }
+		} else {
+			for i := range state.sessions {
+				s := &state.sessions[i]
+				if s.ID != state.commandSafety.pending.sessionID { s.term.folderToken += "-new-shell" }
+			}
+			state.confirmCommandSafety(hitSafetySend)
+			if left.typed()+right.typed() != "rm sample.txt\r" { t.Fatal("did not send only to unchanged target") }
+		}
+		if state.modal != modalNone { t.Fatal("unexpected pending confirmation") }
+	}
+}
+
+func TestSafetyApplicationSendKeepsNonPromptBehavior(t *testing.T) {
+	for _, mode := range []string{"alternate", "container", "initializing"} {
+		t.Run(mode, func(t *testing.T) {
+			state, _, _, shell := liveSession(t)
+			s := &state.sessions[0]
+			switch mode {
+			case "alternate": s.term.screen.Write([]byte("\x1b[?1049h"))
+			case "container": s.containerCommand = "fixture"
+			case "initializing": s.term.injection.awaitPrompt = true
+			}
+			if !state.sendReviewedTerminalInput(s, []byte("rm sample.txt\r"), false) { t.Fatal("send rejected") }
+			if mode == "initializing" {
+				if shell.typed() != "" || len(s.term.injection.queued) != 1 { t.Fatal("input not queued") }
+			} else if shell.typed() != "rm sample.txt\r" { t.Fatalf("wire = %q",shell.typed()) }
+		})
+	}
+}
+
 func TestSafetySubmissionUnwrapsApplicationPaste(t *testing.T) {
  const script = "echo ready\nrm sample.txt"
  for _, raw := range []string{string(term.EncodePaste(script,true)), string(term.EncodePaste(script,true))+"\r", string(term.EncodePaste(script,false))} {

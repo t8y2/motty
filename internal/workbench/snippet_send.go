@@ -228,6 +228,24 @@ func (state *State) submitSend() {
 		}
 		return
 	}
+	// The current terminal types like the user does, so a broadcasting tab
+	// repeats the command in its panes; the others are named one by one.
+	// Only the current terminal follows keyboard broadcast. Explicit targets
+	// must each get one copy, even inside a broadcasting tab.
+	accepted := state.sendReviewedTerminalInput(session, input, sender.target == sendCurrent)
+	if accepted {
+		sent++
+	}
+	if state.modal == modalCommandSafety { return }
+	})
+	if targets == 0 {
+		if sender.target == sendChosen && len(sender.chosen) == 0 {
+			state.showActionWarning(m.SnippetsTitle, m.StatusSendChooseNone)
+		} else {
+			state.showActionWarning(m.SnippetsTitle, m.StatusSendNoTarget)
+		}
+		return
+	}
 	if sent == 0 {
 		state.showActionWarning(m.SnippetsTitle, m.StatusSnippetNotConnected)
 		return
