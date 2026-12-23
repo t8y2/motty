@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/vivaui/viva/gfx"
 
@@ -163,8 +164,8 @@ type expectRun struct {
 	wake             func()
 }
 
-// Keep only the position and the original code window between wakes. A
-// bastion may echo a mask for each digit or leave the prompt unchanged.
+// Regenerate the code in the same window instead of keeping its digits
+// or their echo between wakes.
 type expectCode struct {
 	shell  Shell
 	prompt string
@@ -172,10 +173,14 @@ type expectCode struct {
 	next   int
 }
 
-func (c *expectCode) matches(line string) bool {
-	suffix, ok := strings.CutPrefix(line, c.prompt)
-	mask := strings.TrimSpace(suffix)
-	return ok && len(mask) <= c.next && strings.Trim(mask, "*") == ""
+// Echo can lag behind writes. Only accept digits already sent or one
+// mask per digit. An unchanged prompt has an empty echo.
+func matchesCodeEcho(echo, sent string) bool {
+	if strings.HasPrefix(sent, echo) {
+		return true
+	}
+	return utf8.RuneCountInString(echo) <= len(sent) &&
+		(strings.Trim(echo, "*") == "" || strings.Trim(echo, "•") == "")
 }
 
 func (t *terminal) stopExpect() {
@@ -422,7 +427,9 @@ func (state *State) advanceExpect(s *Session, pending, stopped bool) string {
 		t.transferHoldsInput || t.preedit.Composing || t.autofill.HasInput() || t.scrolledBack() {
 		return m.cancelled
 	}
-	if now >= e.deadline {
+	// The deadline bounds the wait for a prompt. Once typing starts,
+	// the original TOTP window limits how long we can finish the code.
+	if e.typing == nil && now >= e.deadline {
 		return fmt.Sprintf(m.timeout, e.step+1)
 	}
 	current, found := state.expectHost(s)
@@ -440,15 +447,17 @@ func (state *State) advanceExpect(s *Session, pending, stopped bool) string {
 	raw, _, ok := t.screen.LiveLineText(4096)
 	line := strings.TrimSpace(raw)
 	ready := ok && !pending && !t.injection.holding()
+	var echo string
 	if c := e.typing; c != nil {
 		if pending {
 			return ""
 		}
-		if !ready || t.shell != c.shell || !c.matches(line) {
+		suffix, samePrompt := strings.CutPrefix(line, c.prompt)
+		if !ready || t.shell != c.shell || !samePrompt {
 			return m.cancelled
 		}
-		// Recheck the original prompt without any echoed mask.
-		line = c.prompt
+		// Check the echo against the current code only after revalidating the account.
+		line, echo = c.prompt, strings.TrimSpace(suffix)
 	}
 	if ready && expectFailure.MatchString(line) {
 		return m.cancelled
@@ -478,7 +487,7 @@ func (state *State) advanceExpect(s *Session, pending, stopped bool) string {
 		return m.locked
 	}
 	if step.TOTP {
-		return state.advanceExpectCode(s, current, line)
+		return state.advanceExpectCode(s, current, line, echo)
 	}
 	// Some bastion menus ignore a selection and Enter in the same SSH write.
 	if !t.sendSecret([]byte(step.Reply)) || !t.sendSecret([]byte("\r")) {
@@ -487,7 +496,7 @@ func (state *State) advanceExpect(s *Session, pending, stopped bool) string {
 	return state.finishExpectStep(t, line)
 }
 
-func (state *State) advanceExpectCode(s *Session, current Host, line string) string {
+func (state *State) advanceExpectCode(s *Session, current Host, line, echo string) string {
 	t, e := s.term, s.term.expect
 	m := state.expectText()
 	secret, found := state.savedPasswordTOTP(otpName(current))
@@ -503,13 +512,16 @@ func (state *State) advanceExpectCode(s *Session, current Host, line string) str
 		if !wall.Add(secret.Remaining(wall)).Equal(c.until) {
 			return m.cancelled
 		}
+		code := secret.Code(wall)
+		if !matchesCodeEcho(echo, code[:c.next]) {
+			return m.cancelled
+		}
 		if c.next == secret.Digits {
 			if !t.sendSecret([]byte("\r")) {
 				return m.cancelled
 			}
 			return state.finishExpectStep(t, line)
 		}
-		code := secret.Code(wall)
 		if !t.sendSecret([]byte{code[c.next]}) {
 			return m.cancelled
 		}

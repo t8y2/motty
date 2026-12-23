@@ -249,6 +249,65 @@ func TestLoginExpectCodePacing(t *testing.T) {
 	}
 }
 
+func TestLoginExpectCodeEcho(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		echo []string
+		want string
+	}{
+		{"bullets", []string{"•", "•", "•", "•", "•", "•"}, "359152\r"},
+		{"digits", []string{"3", "5", "9", "1", "5", "2"}, "359152\r"},
+		{"delayed", []string{"", "3", "59", "", "15", "2"}, "359152\r"},
+		{"wrong digit", []string{"3", "6"}, "35"},
+		{"unsent digit", []string{"35"}, "3"},
+		{"extra mask", []string{"••"}, "3"},
+		{"wrong final digit", []string{"3", "5", "9", "1", "5", "0"}, "359152"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, s, sh, advance := expectFixture(t, expectStep{TOTP: true, DelayMS: 1000, Prompt: "OTP:"})
+			sh.say("OTP: ")
+			advance(time.Second)
+			for _, echo := range tc.echo {
+				sh.say(echo)
+				advance(30 * time.Millisecond)
+			}
+			wantStatus := state.expectText().cancelled
+			if strings.HasSuffix(tc.want, "\r") {
+				wantStatus = state.expectText().done
+			}
+			if sh.typed() != tc.want || s.term.expect != nil || state.status != wantStatus {
+				t.Fatal("unexpected input or completion after echo")
+			}
+		})
+	}
+}
+
+func TestLoginExpectCodePromptDeadline(t *testing.T) {
+	for _, remaining := range []time.Duration{180 * time.Millisecond, 100 * time.Millisecond, time.Millisecond, 0} {
+		t.Run(remaining.String(), func(t *testing.T) {
+			state, s, sh, advance := expectFixture(t, expectStep{TOTP: true, DelayMS: 1000})
+			// The prompt deadline falls at Unix second 96, well inside the fourth code window.
+			state.options.WallNow = func() time.Time { return time.Unix(65, 0).Add(state.now()) }
+			advance(time.Second)
+			sh.say("OTP: ")
+			advance(expectTimeout - remaining)
+			if remaining == 0 {
+				if sh.typed() != "" || s.term.expect != nil {
+					t.Fatal("started typing at the deadline")
+				}
+				return
+			}
+			// Allow for wakes later than the requested 30 ms.
+			for range 6 {
+				advance(33 * time.Millisecond)
+			}
+			if sh.typed() != "969429\r" || s.term.expect != nil || state.status != state.expectText().done {
+				t.Fatalf("sent %d bytes, status %q", len(sh.typed()), state.status)
+			}
+		})
+	}
+}
+
 func TestLoginExpectCodeInterrupted(t *testing.T) {
 	for _, change := range []string{"takeover", "prompt", "approval", "shell", "write", "expired", "secret"} {
 		t.Run(change, func(t *testing.T) {
