@@ -1204,7 +1204,7 @@ func (state *State) selectedContainer() (remotetools.Container, bool) {
 }
 
 func (state *State) remoteCommandRunner(session *Session) remotetools.Runner {
-	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	runner := remotetools.ForContainerTool(commandRunnerFor(session), commandSystem(session).String(), session.host.ContainerTool)
 	if state.remote.mode == remoteModeContainers {
 		runner = remotetools.ForContext(runner, state.remote.dockerContext)
 	}
@@ -1307,7 +1307,8 @@ func (state *State) startRemoteToolsRead(tab remoteTab) {
 	unprobedGateway := session.unprobedGateway()
 	hadSnapshot := !view.collectedAt.IsZero() || view.runtimeKnown
 	loadContexts := view.mode == remoteModeContainers && !view.dockerContextsLoaded && visible
-	baseRunner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	baseTool := session.host.ContainerTool
+	baseRunner := remotetools.ForContainerTool(commandRunnerFor(session), commandSystem(session).String(), baseTool)
 	runner := remotetools.ForContext(baseRunner, view.dockerContext)
 	if view.mode != remoteModeContainers {
 		runner = baseRunner
@@ -1478,7 +1479,7 @@ func (state *State) startRemoteToolsRead(tab remoteTab) {
 			contextsWG.Wait()
 		}
 		if err != nil && !errors.Is(err, sshconn.ErrCommandRefused) && unprobedGateway && !hadSnapshot {
-			if probeFailed && !errors.Is(err, remotetools.ErrNoContainerRuntime) && !errors.Is(err, remotetools.ErrContainerPermission) {
+			if probeFailed && baseTool == "" && !errors.Is(err, remotetools.ErrNoContainerRuntime) && !errors.Is(err, remotetools.ErrContainerPermission) {
 				err = sshconn.ErrCommandRefused
 			} else if !probeFailed && (errors.Is(err, remotetools.ErrMalformed) || errors.Is(err, context.DeadlineExceeded)) {
 				err = sshconn.ErrCommandRefused

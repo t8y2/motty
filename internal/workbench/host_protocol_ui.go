@@ -1073,7 +1073,7 @@ func (state *State) sshAdvancedRowsHeight() float32 {
 	if state.editor.algoMode == algoCustom {
 		rows++
 	}
-	height := (rows+2)*hostFormRowHeight + loginCommandAreaHeight + state.sshSwitchRowsHeight()
+	height := (rows+3)*hostFormRowHeight + loginCommandAreaHeight + state.sshSwitchRowsHeight()
 	if state.editor.algoMode == algoCustom {
 		height += state.editor.form.algoPicker.height()
 	}
@@ -1317,6 +1317,17 @@ func (state *State) declareHostAlgoRows() {
 		} else {
 			state.declareHostEnterKey()
 		}
+		hostFormChoice(state.messages.FieldContainerTool, rowHeight, &editor.containerTool, hostContainerTools(editor.system), func(tool string) string {
+			switch tool {
+			case "":
+				return state.messages.IconAuto
+			case "docker":
+				return "Docker"
+			case "podman":
+				return "Podman"
+			}
+			return tool
+		})
 		choice := hostFormChoice(state.messages.HostSixel, rowHeight, &editor.sixelMode, hostSixelChoices[:], state.hostSixelChoiceLabel)
 		if choice.Changed() {
 			state.dialogError = ""
@@ -1545,4 +1556,12 @@ func (state *State) declareHostVNCRows() {
 			state.declareDesktopQualityRows()
 		}
 	})
+}
+
+func hostContainerTools(system sshconn.RemoteSystem) []string {
+	tools := []string{"", "docker", "podman", "nerdctl", "crictl"}
+	if system == sshconn.SystemWindows {
+		return tools[:len(tools)-1]
+	}
+	return tools
 }
