@@ -92,7 +92,7 @@ motty mcp-serve --http-client ops --host staging --access allow-all \
 | `session_close` | 关闭由同一个已初始化 MCP 客户端会话调用 `terminal_open` 打开的、未锁定的 SSH 终端（仅桌面 HTTP MCP）。 |
 | `terminal_read` | 读取终端内容。 |
 | `terminal_exec`、`terminal_exec_many` | 在终端里执行命令。 |
-| `terminal_send` | 不等待提示符，直接向终端发送原始输入：单独的回车、Ctrl-C 或某个按键（仅桌面 HTTP MCP）。 |
+| `terminal_send` | 向已授权的 SSH 终端、串口或 Telnet 控制台发送文本或按键，立即返回（仅桌面 HTTP MCP）。 |
 | `terminal_start`、`terminal_poll`、`terminal_stop` | 启动后台任务、按偏移读取新增输出、停止任务。 |
 | `tool_output_read` | 分页读取桌面 HTTP MCP 中 `terminal_exec` 被截短的结果，不会重跑命令。 |
 | `sftp_list`、`sftp_read` | 列出并读取远程文件。 |
@@ -191,6 +191,19 @@ SFTP 使用选定的 SSH 连接，不会跟随在终端中手动发起的内层 
 MCP 会话（`Mcp-Session-Id`），其他会话读取或停止会得到“job not found”；
 已结束的任务保留 10 分钟。MCP 客户端断开不会终止命令，但新会话无法再取得原
 任务句柄，需要在终端里查看或用 Ctrl-C 结束。Motty 不会自动重放命令。
+
+### 在 SSH 终端里选机器
+
+桌面 HTTP MCP 可向已保存且已授权的 SSH 主机发送交互输入。用 `list_sessions` 找到
+堡垒机的完整会话 ID，再用 `terminal_read` 读菜单。假设会话是 `w1:2`，菜单要求输入
+机器名，就用以下参数调用 `terminal_send`。
+
+```json
+{"session":"w1:2","data":"web-01","enter":true}
+```
+
+`sent` 只表示终端接受了输入。再次用 `terminal_read` 读取同一会话，确认已进入目标机。
+如果有人正在输入，或审批时菜单发生变化，Motty 会拒绝发送。密码和验证码请在桌面手动输入。
 
 ### 串口与 Telnet 设备控制台
 
