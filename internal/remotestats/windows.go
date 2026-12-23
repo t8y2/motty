@@ -64,8 +64,14 @@ func StartWindows(runner Runner, notify func(), seconds int, selected ...Metrics
 	if !validInterval(seconds) {
 		seconds = 2
 	}
+	command := ""
+	if local, ok := localWindowsRunner(runner, seconds, selection(selected)); ok {
+		runner = local
+	} else {
+		command = WindowsCommand(seconds, selected...)
+	}
 	first, next := windowsWatchdog(time.Duration(seconds) * time.Second)
-	return startCommand(runner, notify, first, next, WindowsCommand(seconds, selected...), kindWindows, selected...)
+	return startCommand(runner, notify, first, next, command, kindWindows, selected...)
 }
 
 const windowsScript = `# motty-monitor-windows-v1
