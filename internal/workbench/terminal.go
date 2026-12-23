@@ -185,6 +185,7 @@ type terminal struct {
 	execInputBufferGen    uint64        // BufferGeneration when the latest shell input was sent
 	lastShellOutput       time.Duration // when this shell last wrote output; see execPromptReady
 	execInputSeq          uint64        // increments on every noteShellInput; see finishExecShell
+	lastInputRaw          bool          // the last accepted input came from terminal_send
 	execInputPending      bool          // shell input has not yet been reliably acknowledged
 	execPendingText       bool          // unacknowledged input (typing, paste, Tab, or history recall) could leave text on the line
 	execPendingLiteral    bool          // unacknowledged printable or pasted input has not been erased or echoed back to empty
@@ -1049,6 +1050,7 @@ func (t *terminal) resetFolderSync() {
 	t.screen.SetPromptToken(t.folderToken)
 	t.promptReady, t.promptStarted, t.promptDirty = false, false, false
 	t.execUnsettled = false
+	t.lastInputRaw = false
 	t.execInputPending, t.execPendingText, t.execPendingLiteral, t.execInputSawText = false, false, false, false
 	t.execPendingCols = 0
 	t.execEditedAtPrompt, t.execRowEchoed, t.execSentCtrlL, t.execPromptReadyChunk = false, false, false, false
@@ -1538,6 +1540,7 @@ func (t *terminal) sendRawInput(p []byte) bool {
 	if accepted {
 		t.commandView.gateway = gatewayCommand{}
 		t.noteShellInput(p)
+		t.lastInputRaw = true
 	}
 	return accepted
 }
@@ -1619,6 +1622,7 @@ func (t *terminal) allowScrollbackOnClear() {
 }
 
 func (t *terminal) noteShellInput(p []byte) {
+	t.lastInputRaw = false
 	t.cancelTOTPWait()
 	t.lastShellInput = t.recordingNow()
 	// Debt the shell has proved stale must not outlive the prompt it was
