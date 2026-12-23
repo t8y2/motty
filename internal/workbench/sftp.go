@@ -436,8 +436,11 @@ func (state *State) openSFTP(session *Session) {
 		return
 	}
 	if session.files != nil {
+		adoptSessionDedicated(session, session.files)
 		if session.files.container {
-			if session.files.worker == nil && session.filesContainer != nil && session.filesContainer.view == session.files {
+			if view := session.files; view.ownConnection() && view.dedicated.conn.Status().Phase != sshconn.PhaseConnected {
+				state.closeSFTP(session)
+			} else if session.files.worker == nil && session.filesContainer != nil && session.filesContainer.view == session.files {
 				state.startSessionContainerWorker(session, session.filesContainer)
 				if session.files.worker != nil {
 					if session.files.path != "" {
@@ -446,10 +449,11 @@ func (state *State) openSFTP(session *Session) {
 						state.listSFTP(session.files, "/")
 					}
 				}
+				return
+			} else {
+				return
 			}
-			return
-		}
-		if view := session.files; view.ownConnection() && view.dedicated.conn.Status().Phase != sshconn.PhaseConnected {
+		} else if view := session.files; view.ownConnection() && view.dedicated.conn.Status().Phase != sshconn.PhaseConnected {
 			// The connection the panel kept while hidden has ended. Drop the
 			// view and open the panel again below: the server refused the
 			// session's transport, so the panel dials a new connection of its
@@ -494,7 +498,12 @@ func (state *State) openSFTP(session *Session) {
 	view.transferServer, view.transferAddress = session.Title, session.Address
 	view.transferHost = transferHostFor(session)
 	view.selected, view.lfolder.selected = -1, -1
-	view.attachFilesTransport(session.conn, session.host.Transfer)
+	adoptSessionDedicated(session, view)
+	connection := session.conn
+	if view.ownConnection() {
+		connection = view.dedicated.conn
+	}
+	view.attachFilesTransport(connection, session.host.Transfer)
 	view.worker = sftpclient.NewWorker(view.openFiles, state.notifyFor(session))
 	view.adoptSFTPFilenameEncoding(session.host.Encoding)
 	state.configureSFTPWorker(view)
@@ -520,7 +529,12 @@ func (state *State) openSFTP(session *Session) {
 			useStartup = true
 		}
 	}
-	if session.fileConnectionSeparate {
+	if view.dedicated != nil && !view.dedicated.ready {
+		view.busy, view.operation = true, sftpclient.OperationList
+		view.status = state.messages.SFTPDedicatedConnecting
+		return
+	}
+	if session.fileConnectionSeparate && !view.ownConnection() {
 		// This server already refused a channel on the terminal transport:
 		// opening the files the same way would fail the same way, so the panel
 		// connects for itself from the start.
@@ -3787,6 +3801,11 @@ func (state *State) pumpSFTP(session *Session) {
 	// view's own file connection goes on connecting or waiting for a prompt.
 	if host := session.filesHost; host != nil && host != view {
 		state.pumpFileConnection(session, host)
+	}
+	for _, other := range sessionSFTPViews(session) {
+		if other != nil && other != view && other != session.filesHost {
+			state.pumpFileConnection(session, other)
+		}
 	}
 	state.pumpSFTPArchive(session, view)
 	state.pumpSFTPEditor(session, view)
