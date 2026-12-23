@@ -508,15 +508,13 @@ func TestNewSSHHostDefaultsToRootWhenUsernameSettingIsBlank(t *testing.T) {
 	}
 }
 
-func TestTelnetAndSerialHostsDoNotOfferAPassword(t *testing.T) {
-	for _, protocol := range []hostProtocol{protocolTelnet, protocolSerial} {
-		state := newTestState(t, testOptions(t))
-		state.openHostDialog()
-		state.editor.setProtocol(protocol)
-		canvas, _ := paintedTexts(state)
-		if _, ok := hitByID(canvas, hitDialogPassword); ok {
-			t.Fatalf("protocol %d painted a password field", protocol)
-		}
+func TestSerialHostDoesNotOfferAPassword(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.openHostDialog()
+	state.editor.setProtocol(protocolSerial)
+	canvas, _ := paintedTexts(state)
+	if _, ok := hitByID(canvas, hitDialogPassword); ok {
+		t.Fatal("serial host painted a password field")
 	}
 }
 

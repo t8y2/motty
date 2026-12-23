@@ -816,7 +816,7 @@ func (editor *hostEditor) host(id uint32) Host {
 	// identity shares its password, a key identity shares its key and login
 	// name. A private-key host pinned to a raw key keeps no identity.
 	switch {
-	case editor.protocol == protocolVNC, editor.protocol == protocolRDP, editor.protocol == protocolSPICE:
+	case editor.protocol == protocolTelnet, editor.protocol == protocolVNC, editor.protocol == protocolRDP, editor.protocol == protocolSPICE:
 		host.Credential = editor.credential
 	case editor.protocol == protocolSSH && (editor.auth.usesPassword() || editor.auth == authPrivateKey):
 		host.Credential = editor.credential

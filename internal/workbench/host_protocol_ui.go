@@ -399,6 +399,12 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 				slots.third = ui.Slot().Width(hostPortWidth).Shrink(0)
 				state.declareHostTextField(slots.third, &form.fieldPort, hitDialogPort, &editor.port, m.FieldPort, "", false, rowHeight)
 			})
+			ui.Row().Height(rowHeight).Gap(8).Children(func() {
+				slots.second = ui.Slot().Grow(1)
+				state.declareHostTextField(slots.second, &form.fieldUser, hitDialogUser, &editor.user, m.FieldUser, state.hostUserHint(m.FieldUserPlaceholder), false, rowHeight)
+				slots.password = ui.Slot().Grow(1)
+				state.declareHostPasswordField(slots.password, m.FieldPassword)
+			})
 		case protocolWeb:
 			ui.Row().Height(rowHeight).Gap(8).Children(func() {
 				slots.address = ui.Slot().Grow(1)
@@ -773,6 +779,8 @@ func (state *State) paintHostEndpointRows(canvas *gfx.Canvas) {
 		} else if editor.auth.usesPassword() {
 			state.paintHostPasswordWithCredential(canvas, password, m.FieldPassword, state.hostPasswordHint())
 		}
+	case protocolTelnet:
+		state.paintHostPasswordWithCredential(canvas, password, m.FieldPassword, state.hostPasswordHint())
 	case protocolVNC:
 		state.paintHostPasswordWithCredential(canvas, password, m.FieldVNCPassword, state.hostPasswordHint())
 	case protocolRDP, protocolSPICE:
@@ -934,14 +942,14 @@ const hostPortWidth = 84
 // hostEndpointRows is how many labelled rows the endpoint block of the form
 // takes: the address with the port and, under it, the credentials. A serial
 // port takes three (its device, its line, and the flow control beside the
-// Backspace key) and Telnet two: it has no credentials in the form, only the
-// Backspace key under its address.
+// Backspace key) and Telnet three: its address, its login, and the Backspace
+// key under them.
 func (state *State) hostEndpointRows() int {
 	switch state.editor.protocol {
 	case protocolSerial:
 		return 3
 	case protocolTelnet:
-		return 2
+		return 3
 	case protocolADB:
 		return 3
 	case protocolWeb:

@@ -4366,10 +4366,10 @@ func (state *State) declareHostFormBody(title string) {
 					})
 				}
 				if editor.protocol == protocolTelnet {
-					// Telnet has the Backspace key alone, under its address.
+					// Telnet has the Backspace key alone, under its address and login.
 					endpoint := b.endpoint
 					endpoint.Children(func() {
-						ui.Column().Absolute().Left(0).Right(0).Top(rowHeight).Height(rowHeight).Children(func() {
+						ui.Column().Absolute().Left(0).Right(0).Top(2 * rowHeight).Height(rowHeight).Children(func() {
 							b.backspace = state.declareHostBackspaceChoice()
 						})
 					})

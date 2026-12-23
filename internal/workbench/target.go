@@ -299,8 +299,9 @@ func targetNamesEndpoint(host Host, parsed connection) bool {
 // and the links a bastion's "open with Xshell / Xftp" buttons emit:
 //
 //	telnet host
+//	telnet alice@host
 //	telnet host 2323
-//	telnet://host:2323/
+//	telnet://alice:password@host:2323/
 //	rdp://user@host:3389/      vnc://host:5900/
 //	rdp+ssh://user@host/       vnc+ssh://host/
 //	xshell://ssh://user:password@host:22
@@ -322,17 +323,27 @@ func parseConnection(input string) (connection, error) {
 			files = link.files
 		}
 	}
-	rest := ""
 	switch {
-	case len(fields) == 1 && len(fields[0]) > len("telnet://") && strings.EqualFold(fields[0][:len("telnet://")], "telnet://"):
-		rest = strings.TrimSuffix(fields[0][len("telnet://"):], "/")
-	case len(fields) >= 2 && len(fields) <= 3 && fields[0] == "telnet":
-		rest = fields[1]
-		if len(fields) == 3 {
-			rest += ":" + fields[2]
+	case len(fields) == 1 && hasScheme(fields[0], "telnet://"):
+		parsed, password, err := parseTargetFields([]string{strings.TrimSuffix(fields[0][len("telnet://"):], "/")}, true, defaultTelnetPort)
+		if err != nil {
+			return connection{}, err
 		}
+		return connection{target: parsed, protocol: protocolTelnet, password: password, explicitProtocol: true}, nil
 	case len(fields) > 0 && fields[0] == "telnet":
-		return connection{}, errBadTarget // the word alone, or with too many arguments
+		args := fields[1:]
+		parsed, password, err := parseTargetFields(args, false, defaultTelnetPort)
+		if err != nil && len(args) == 2 && !strings.HasPrefix(args[0], "-") {
+			// The console habit "telnet host 2323" gives the port as a
+			// second word rather than host:port.
+			if _, portErr := strconv.ParseUint(args[1], 10, 16); portErr == nil {
+				parsed, password, err = parseTargetFields([]string{args[0], "-p", args[1]}, false, defaultTelnetPort)
+			}
+		}
+		if err != nil {
+			return connection{}, err
+		}
+		return connection{target: parsed, protocol: protocolTelnet, password: password, explicitProtocol: true}, nil
 	case len(fields) == 1 && hasScheme(fields[0], "spice+ssh://"):
 		return parseDesktopTarget(fields[0][len("spice+ssh://"):], protocolSPICE, true)
 	case len(fields) == 1 && hasScheme(fields[0], "spice://"):
@@ -349,20 +360,6 @@ func parseConnection(input string) (connection, error) {
 		parsed, password, named, err := parseTarget(strings.Join(fields, " "))
 		return connection{target: parsed, password: password, files: files, explicitProtocol: named}, err
 	}
-	host, port, err := splitHostPort(rest)
-	if err != nil || !validHost(host) {
-		return connection{}, errBadTarget
-	}
-	result := connection{target: target{host: host, port: defaultTelnetPort}, protocol: protocolTelnet, explicitProtocol: true}
-	if port != "" {
-		value, err := strconv.Atoi(port)
-		if err != nil || value < 1 || value > 65535 {
-			return connection{}, errBadTarget
-		}
-		result.port = uint16(value)
-		result.explicitPort = true
-	}
-	return result, nil
 }
 
 // looksLikeConnectionTarget reports whether rawQuery resembles a network

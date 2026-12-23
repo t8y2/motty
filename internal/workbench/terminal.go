@@ -321,6 +321,11 @@ type terminal struct {
 	// loginPassword is the window in which a login command line may be answered
 	// with the host's login command password (see login_password.go).
 	loginPassword loginPasswordWatch
+	// telnetLogin is a Telnet host's login prompt exchange with the account
+	// saved for it; see telnet_login.go. telnetLoginHandled marks the pump pass
+	// whose output that exchange saw, so triggers and autofill stand aside.
+	telnetLogin        *telnetLogin
+	telnetLoginHandled bool
 	// passwordHint is the recognised account password prompt: set
 	// while that line is still under the cursor and nothing was sent since.
 	passwordHint string
@@ -1331,6 +1336,7 @@ func (t *terminal) sendEncodedText(wire, text []byte) bool {
 func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 	t.stopExpect()
 	t.cancelTOTPWait()
+	t.cancelTelnetLogin()
 	p, logical, typing, unknown := input.bytes, input.logical, input.typing, input.unknown
 	if input.encoded {
 		p = logical
@@ -1460,6 +1466,7 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 // instead. The remote shell still sees and can record the wrapper; the shell's
 // own history is outside this process's control.
 func (t *terminal) sendAssistant(p []byte) bool {
+	t.cancelTelnetLogin()
 	if t.shell == nil || len(p) == 0 {
 		return false
 	}
@@ -1488,6 +1495,7 @@ func (t *terminal) sendAssistant(p []byte) bool {
 // a half-edited line; they are not the user's command, so the command history
 // and completion never see them.
 func (t *terminal) sendRawInput(p []byte) bool {
+	t.cancelTelnetLogin()
 	if t.shell == nil || len(p) == 0 || t.transferHoldsInput || t.injection.holding() {
 		return false
 	}
@@ -1507,6 +1515,7 @@ func (t *terminal) sendRawInput(p []byte) bool {
 // sendSecret writes an autofill answer to the shell. It is not typed input, so
 // it is neither recorded nor mistaken for the user's own keys.
 func (t *terminal) sendSecret(p []byte) bool {
+	t.cancelTelnetLogin()
 	t.pauseInitialization()
 	if t.shell == nil || len(p) == 0 {
 		return false
@@ -2019,6 +2028,11 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 	t.screen.ForgetRunningCommand()
 	t.cancelTOTPWait()
 	t.autofill.Reset()
+	t.telnetLoginHandled = false
+	t.cancelTelnetLogin()
+	if session.host.Protocol == protocolTelnet {
+		t.telnetLogin = state.newTelnetLogin(session)
+	}
 	clear(t.acceptedKeys)
 	state.submitSessionLogEvent(session, sessionlog.EventShellOpened, 0)
 	session.logStatus = sessionlog.StatusActive
@@ -2137,6 +2151,7 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 	if t == nil {
 		return
 	}
+	t.telnetLoginHandled = false
 	// Inline images finish decoding in the background; the ones that are ready
 	// land here, in the order their bytes arrived.
 	t.screen.ApplyImages()
@@ -2333,6 +2348,7 @@ func (state *State) applyOutputPart(session *Session, data []byte, wasExec, hidd
 	t.execPromptReadyChunk = false
 	t.aiWriting = wasExec
 	state.writeTriggerOutput(session, data, hidden)
+	state.noteTelnetLogin(session, data, hidden)
 	if state.backgroundOutputAlerts && !state.outputTerminalVisible(session) && t.screen.PromptRedrawn() {
 		// A shell repainting its prompt after a resize is not new output, even
 		// though it arrives on the same stream as background output.
@@ -2466,6 +2482,8 @@ func (state *State) shellEnded(session *Session) {
 	t.stopIdleKeepAlive()
 	t.stopExpect()
 	t.cancelTOTPWait()
+	t.cancelTelnetLogin()
+	t.telnetLoginHandled = false
 	state.abortLoginOnDisconnect(session)
 	t.login = loginCommand{}
 	t.injection = terminalInjection{}

@@ -1291,6 +1291,8 @@ func (state *State) finishStartingConnection(session *Session, automatic bool) {
 		t := session.term
 		t.screen.SetAdvertiseSixel(state.hostAdvertisesSixel(session.host))
 		t.shell, t.ended, t.live, t.inputSent, t.told = nil, false, false, false, toldNothing
+		t.cancelTelnetLogin()
+		t.telnetLoginHandled = false
 		t.focusKnown, t.focusReported = false, false
 		t.endedClean = false
 		t.noShellTold = false
@@ -1708,6 +1710,8 @@ func (state *State) closeDisconnectedShell(session *Session) {
 	terminal.stopIdleKeepAlive()
 	terminal.stopExpect()
 	terminal.cancelTOTPWait()
+	terminal.cancelTelnetLogin()
+	terminal.telnetLoginHandled = false
 	state.abortLoginOnDisconnect(session)
 	terminal.login = loginCommand{}
 	terminal.recording.stop()
