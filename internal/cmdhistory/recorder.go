@@ -289,6 +289,14 @@ func (r *Recorder) Line(screen Screen) (string, bool) {
 	return line, ok
 }
 
+// TypedPrefix is the input before the cursor only when the current line was
+// positively identified by Line. A right prompt or suggestion is omitted.
+func (r *Recorder) TypedPrefix(screen Screen) (string, bool) {
+	line, _, _, ok := r.lineAt(screen, false)
+	if !ok { return "", false }
+	return line, true
+}
+
 // LineAllowingSuggestion is Line, except that a shell's own inline suggestion
 // after the cursor does not hide the line. The completion list sits above or
 // below the line and does not collide with inline shell predictions.

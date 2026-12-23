@@ -16,6 +16,7 @@ import (
 	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/text"
 	"motty/internal/configstore"
+	"motty/internal/commandsafety"
 	"motty/internal/i18n"
 	"motty/internal/monitoring"
 	"motty/internal/muxsession"
@@ -248,6 +249,7 @@ type savedState struct {
 	SFTPRenameOnClick            bool         `json:"sftp_rename_on_click,omitempty"`
 	SFTPHiddenOff                bool         `json:"sftp_hidden_off,omitempty"`
 	SFTPLocalShowHidden          bool         `json:"sftp_local_show_hidden,omitempty"`
+	CommandSafetyRules []commandsafety.Rule `json:"command_safety_rules,omitempty"`
 	// SFTPPanelSide is where a file of before the panels followed their tools
 	// docked the files panel; it is read once, to put the files tools there.
 	SFTPPanelSide string `json:"sftp_panel_side,omitempty"`
@@ -946,6 +948,7 @@ func (state *State) snapshot() savedState {
 		SFTPPinnedTab:                state.sftpPinnedTab,
 		SFTPDirectoryTree:            state.sftpDirectoryTree,
 		SFTPRenameOnClick:            state.sftpRenameOnClick,
+		CommandSafetyRules: slices.Clone(state.commandSafetyRules),
 		// Stored negated so a state written before the choice was remembered
 		// keeps the server pane's default of showing dotfiles.
 		SFTPHiddenOff:              !state.sftpShowHidden,
@@ -1773,6 +1776,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalLigaturesOff = saved.TerminalLigaturesOff
 	state.terminalWheelZoomOff = saved.TerminalWheelZoomOff
 	state.terminalCommandBlocks = saved.TerminalCommandBlocks
+	state.setCommandSafetyRules(saved.CommandSafetyRules)
 	state.shellIntegrationOff = saved.ShellIntegrationOff
 	state.pasteConfirmOff = saved.TerminalPasteConfirmOff
 	state.pasteLineDelayMS = saved.TerminalPasteLineDelayMS

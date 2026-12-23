@@ -1,0 +1,441 @@
+package workbench
+
+import (
+	"bytes"
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
+
+	"motty/internal/cmdhistory"
+	"motty/internal/commandsafety"
+)
+
+var safetyHits = tree.Feature("terminal-command-safety")
+var (
+	hitSafetyClose  = tree.ID(safetyHits, "close")
+	hitSafetyEdit   = tree.ID(safetyHits, "cancel")
+	hitSafetySend   = tree.ID(safetyHits, "send")
+	hitSafetyPhrase = tree.ID(safetyHits, "phrase")
+)
+
+type commandSafetyPending struct {
+	sessionID uint32
+	owner     *terminal
+	// The original event retains the shell encoding, key protocol and payload.
+	input    injectionInput
+	command  string
+	required string
+	detail string
+}
+
+type commandSafetyUI struct {
+	pending         commandSafetyPending
+	armed           bool
+	phrase          string
+	valid           bool
+	modalGeneration uint64
+	background      bool // a snippet may execute on a non-selected SSH terminal
+}
+
+func (state *State) clearCommandSafety() {
+	state.commandSafety.pending = commandSafetyPending{}
+	state.commandSafety.armed = false
+	state.commandSafety.phrase = ""
+	state.commandSafety.valid = false
+	state.commandSafety.background = false
+}
+
+func (state *State) cancelCommandSafety() {
+	state.clearCommandSafety()
+	state.closeModal()
+	state.status = state.messages.CommandSafety.Canceled
+}
+
+func (state *State) openCommandSafety(session *Session, t *terminal, pending commandSafetyPending, finding commandsafety.Finding) bool {
+	if session == nil || pending.owner != t || state.commandSafety.armed || len(pending.input.bytes) == 0 {
+		return false
+	}
+	state.clearCommandSafety()
+	pending.sessionID = session.ID
+	pending.detail = finding.Detail
+	state.commandSafety.pending = pending
+	state.commandSafety.armed = true
+	state.commandSafety.background = state.activeSessionID != session.ID
+	state.modal = modalCommandSafety
+	state.modalSession = session.ID
+	state.commandSafety.modalGeneration = state.modalGeneration
+	return true
+}
+
+func (state *State) sessionForTerminal(owner *terminal) (*Session, bool) {
+	for i := range state.sessions {
+		if state.sessions[i].term == owner {
+			return &state.sessions[i], true
+		}
+	}
+	return nil, false
+}
+
+func (state *State) safetyOn(session *Session) bool {
+	return session != nil && session.term != nil && !session.isLocal() && session.host.Protocol == protocolSSH && state.options.CommandSafety != nil && state.options.CommandSafety(session.host.Label)
+}
+
+func (state *State) shellSafetyGateFor(t *terminal, input injectionInput) bool {
+	// A terminal may still be attached to a session that has just closed,
+	// and connected-shell initialization can predate the first readable prompt.
+	// Never fine-tune the gate on live prompt heuristics: classify the original
+	// input before the existing sender, then hold the submit until approval.
+	if t == nil || t.shell == nil || t.loginPassword.open {
+		return t == nil || input.kind != 0 || input.unknown || input.verbatim || !input.typing
+	}
+	if session, ok := state.sessionForTerminal(t); ok && state.safetyOn(session) {
+		// Modal review owns the keyboard and errors never turn the guard off.
+		if state.modal == modalCommandSafety {
+			return false
+		}
+		return state.prepareShellWrite(session, t, input)
+	}
+	return true
+}
+
+func (state *State) connectSafetyTerminal(t *terminal) {
+	if t != nil && t.screen != nil {
+		t.safety = state.shellSafetyGateFor
+	}
+}
+
+func (state *State) connectSafetyToSessions() {
+	for i := range state.sessions {
+		state.connectSafetyTerminal(state.sessions[i].term)
+	}
+}
+
+// shellDraft is the verifiable literal keyboard buffer at the left of the
+// cursor. No right-hand completion or shell suggestion is treated as input.
+func (state *State) shellDraft(t *terminal, input injectionInput) string {
+	if input.unknown || t.exec != nil || len(t.rx) > 0 || t.screen.Modes().AltScreen {
+		return ""
+	}
+	line, ok := t.recorder.TypedPrefix(cmdhistory.TermScreen{Term: t.screen})
+	if !ok {
+		// At a verified shell prompt, the append-only input tracker also
+		// knows the draft before the server's last echo arrives.
+		if !t.inputGuard.active || !t.inputGuard.known || t.commandActive {
+			return ""
+		}
+		line = t.inputGuard.prefix
+	}
+	// At a recovered prompt the slash is absent until the command is processed.
+	rawBytes := bytes.TrimRight(input.logical, "\r\n")
+	if len(line) > 0 && len(rawBytes) > 0 && !bytes.Equal([]byte(line), rawBytes) && !strings.HasSuffix(line, string(rawBytes)) {
+		// If Enter itself is the event, line is the validated typed buffer.
+		// Otherwise an edit motion may have moved the cursor in the meantime.
+		return ""
+	}
+	return line
+}
+
+func (state *State) shellPrefix(t *terminal) string { return state.shellDraft(t, injectionInput{}) }
+
+func (state *State) shellSafetyReview(session *Session, input, draft string, program bool) commandsafety.Review {
+	if session == nil || session.term == nil || session.isLocal() || session.host.Protocol != protocolSSH {
+		return commandsafety.Review{}
+	}
+	if program {
+		return state.commandSafetyMatcher.Classify(input)
+	}
+	return commandsafety.Classify(input, 0)
+}
+
+// prepareShellWrite is the window-thread gate after queued output has been
+// processed, before history, completion or echo prediction. It only invokes a
+// classifier; the shell channel is untouched when the event is held.
+func (state *State) prepareShellWrite(session *Session, t *terminal, input injectionInput) bool {
+	if state.commandSafety.armed || session == nil || session.term != t || t == nil {
+		return false
+	}
+	if !t.shellWriteEligible(input) {
+		return true
+	}
+	if !state.canCheckShellInput(session, t) {
+		return true
+	}
+	if t.takeOutput != nil {
+		t.takeOutput()
+		if session.term != t || t.shell == nil {
+			return false
+		}
+	}
+	if !state.safetyOn(session) {
+		return true
+	}
+	raw := string(input.logical)
+	// Strip only paste envelopes when testing the completion of a pasted draft.
+	// Send and edits are still the exact original bytes.
+	command := raw
+	bracketed := strings.HasPrefix(raw, "\x1b[200~") && strings.HasSuffix(raw, "\x1b[201~")
+	if bracketed {
+		// A paste boundary may itself contain a line break, but a pasted
+		// newline executes nothing until the enclosed-paste end sequence arrives.
+		// Recognize the line execution only after its explicit Enter event.
+		command = raw[len("\x1b[200~") : len(raw)-len("\x1b[201~")]
+	}
+	prior := state.shellDraft(t, input)
+	prevOK := prior != ""
+	// A standalone Enter has no command bytes of its own. Its bytes live in
+	// the validated editable line parsed from the screen.
+	if len(command) <= 2 && strings.ContainsAny(command, "\r\n") && (!input.encoded || strings.TrimRight(command, "\r\n") == "") {
+		if !prevOK {
+			prior = ""
+		}
+		if prior == "" {
+			return true
+		}
+		review := state.shellSafetyReview(session, prior, prior, true)
+		if review.Submits() {
+			return state.commandSafetyBlock(t, input, prior, review)
+		}
+		return true
+	}
+	// A snippet may explicitly input and submit a one-shot block. Do not treat
+	// embedded newlines of a bracketed paste as an accepted script. One-shot
+	// snippets are invoked only as an explicit program submission, after the
+	// screen contains their complete literal command.
+	submitted := !bracketed && strings.ContainsAny(command, "\r\n")
+	if bracketed {
+		if idx := strings.IndexByte(command, '\r'); idx >= 0 {
+			line := command[:idx]
+			// A line-by-line-paste / snippets transport sends one line at a time;
+			// only a terminal event with one or more complete lines is a batch.
+			if strings.HasPrefix(raw, "\x1b[200~") && len(input.logical) == len(raw) {
+				submitted = strings.Count(command, "\n") > 0 && strings.HasSuffix(command, "\r")
+			}
+			if submitted {
+				command = line
+			}
+		} else if strings.HasSuffix(command, "\n") && strings.Contains(command, "\n") {
+			// The snippet encoder appends Enter. Do not treat other multiline
+			// paste text as a script merely because it includes newline bytes.
+			submitted = input.oneShot
+		}
+	}
+	if !submitted { return true }
+	// For an Enter, complete the candidate from
+	// the screen; never use replaced context. Normal literal command events
+	// already include every byte they will submit.
+	if len(prior)+len(command) <= 16384 {
+		if prior != "" { command = prior + command }
+	}
+	if len(command) > 16384 {
+		return false
+	}
+	review := state.shellSafetyReview(session, command, prior, true)
+	submission := commandsafety.Review{}
+	for _, f := range review.Findings {
+		if f.Rule != "nested-shell" {
+			submission.Findings = append(submission.Findings, f)
+		}
+	}
+	if len(submission.Findings) > 0 {
+		return state.commandSafetyBlock(t, input, command, submission)
+	}
+	return true
+}
+
+func (state *State) commandSafetyBlock(t *terminal, input injectionInput, command string, review commandsafety.Review) bool {
+	finding := review.Findings[0]
+	for _, item := range review.Findings {
+		if item.Required != "" {
+			finding = item
+			break
+		}
+		if item.Level > finding.Level {
+			finding = item
+		}
+	}
+	session, ok := state.sessionForTerminal(t)
+	if !ok {
+		return true
+	}
+	return !state.openCommandSafety(session, t, commandSafetyPending{owner: t, input: input, command: command, required: finding.Required}, finding)
+}
+
+func (state *State) canCheckShellInput(session *Session, t *terminal) bool {
+	if t == nil || session == nil || session.term != t {
+		return false
+	}
+	if !state.testTerminalSafetyOnly {
+		if t.shell == nil || t.ended || t.transferHoldsInput || t.screen.Modes().AltScreen {
+			return false
+		}
+		if session.containerCommand != "" || session.desk != nil || !session.hasServer() || t.injection.holding() {
+			return false
+		}
+	}
+	if state.modal == modalCommandSafety && state.modalSession == session.ID {
+		return true
+	}
+	if state.modal != modalNone {
+		return false
+	}
+	return state.activeSection == sectionTerminal
+}
+
+func (state *State) readySafetyTerminal(session *Session, t *terminal) bool {
+	if !state.canCheckShellInput(session, t) {
+		return false
+	}
+	if t.promptReady {
+		return true
+	}
+	if t.commandReporting {
+		return false
+	}
+	return t.inputGuard.active && t.folderIntegrationSeen && !t.promptDirty
+}
+
+func (state *State) commandSafetySession() *Session {
+	c := &state.commandSafety
+	if !c.armed || c.pending.owner == nil || c.pending.owner.shell == nil || c.pending.owner.ended {
+		return nil
+	}
+	session, ok := state.sessionByIDPointer(c.pending.sessionID)
+	if !ok || session.term != c.pending.owner || !state.canCheckShellInput(session, session.term) || state.activeSection != sectionTerminal {
+		return nil
+	}
+	return session
+}
+
+func (state *State) confirmCommandSafety(id gfx.ID) {
+	session := state.commandSafetySession()
+	if id != hitSafetySend || session == nil || state.commandSafety.pending.required != "" && !state.commandSafety.valid || !state.commandSafetyStillBound(state.commandSafety.pending.owner) {
+		if state.modal == modalCommandSafety {
+			state.cancelCommandSafety()
+		}
+		return
+	}
+	pending := state.commandSafety.pending
+	state.clearCommandSafety()
+	state.closeModal()
+	state.modalGeneration++
+	state.commandSafetyToken++
+	pending.owner.approvalToken = state.commandSafetyToken
+	pending.owner.approvalBytes = append([]byte(nil), pending.input.bytes...)
+	pending.input.approved = true
+	pending.input.approvalToken = state.commandSafetyToken
+	accepted := pending.owner.deliverLogicalInput(pending.input, false)
+	pending.owner.approvalToken = 0
+	pending.owner.approvalBytes = nil
+	if !accepted {
+		state.status = state.messages.CommandSafety.Canceled
+	}
+}
+
+func (state *State) commandSafetyInput() *app.TextInput {
+	return nil
+}
+
+func (state *State) cancelSafetyFor(owner *terminal) {
+	if state.commandSafety.armed && state.commandSafety.pending.owner == owner {
+		state.clearCommandSafety()
+		if state.modal == modalCommandSafety {
+			state.modal = modalNone
+		}
+	}
+}
+
+func (state *State) commandSafetyStillBound(t *terminal) bool {
+	c := &state.commandSafety
+	if !c.armed || c.pending.owner != t || t.shell == nil || t.ended || t.transferHoldsInput || t.screen.Modes().AltScreen || t.exec != nil {
+		return false
+	}
+	return c.modalGeneration == state.modalGeneration && state.commandSafetyOneShotEligible(t)
+}
+
+func (state *State) commandSafetyOneShotEligible(t *terminal) bool {
+	return t != nil && t.shell != nil && t.live && !t.ended && !t.transferHoldsInput && !t.initializing() && !t.injection.holding() && !t.loginPassword.open
+}
+
+func (state *State) declareCommandSafetyDialog() {
+	ask := &state.commandSafety
+	p := ask.pending
+	m := state.messages.CommandSafety
+	width := min(float32(620), max(float32(340), dialogViewport().Width-28))
+	body := m.DeleteDetail
+	if p.required != "" {
+		body = m.DeviceDetail
+	}
+	if p.detail != "" { body = p.detail }
+	command := p.command
+	if len(command) > 2400 {
+		command = command[:2400]
+		for len(command) > 0 && !utf8.ValidString(command) {
+			command = command[:len(command)-1]
+		}
+		command += "…"
+	}
+	// A UTF-8 slice may include only part of a grapheme. Render as text, not as
+	// control sequences in the terminal. Carriage-returns and lines are visible.
+	command = strings.ReplaceAll(command, "\r", "␍")
+	if newline := strings.IndexByte(command, '\n'); newline >= 0 {
+		command = command[:newline] + " ⏎ …"
+	}
+	dialog := ui.Dialog(ui.DialogSpec{Title: m.Title, Description: m.Description, Width: width,
+		Height: dialogContentHeight(ui.Canvas(), *ui.PageTheme(), dialogViewport(), width, "", 290),
+		Layer:  dialogLayer, Scope: dialogScope, DismissID: hitSafetyClose, CloseID: hitSafetyClose, InitialFocusID: hitSafetyEdit})
+	dialog.Body(func() {
+		ui.Column().FillWidth().Gap(8).Children(func() {
+			ui.Text(body).FontSize(metrics.FontSizeM).Color(state.pal.danger).Weight(gfx.WeightMedium).FillWidth()
+			ui.Text(m.TargetLabel + "：" + sessionSafetyName(state, p.sessionID)).FontSize(metrics.FontSizeS).Color(state.pal.muted).Ellipsis().FillWidth()
+			ui.Text(m.OriginalLabel).FontSize(metrics.FontSizeS).Color(state.pal.muted).FillWidth()
+			ui.Slot().FillWidth().Height(56).Background(state.pal.surface).Border(1, state.pal.line).Radius(radius.control).Children(func() {
+				ui.Paragraph(command, 2).FontSize(state.terminalFontSize).Color(state.pal.text).FillWidth().PadSides(10, 10, 6, 6)
+			})
+			ui.Text(m.Hint).FontSize(metrics.FontSizeS).Color(state.pal.muted).FillWidth()
+			if p.required != "" {
+				ui.Text(fmt.Sprintf(m.PhraseHintFmt, m.Confirm)).FontSize(metrics.FontSizeS).Color(state.pal.text).FillWidth()
+				_ = ui.TextField(&ask.phrase, m.PhraseField, m.Confirm, ui.WithID(hitSafetyPhrase), ui.MaxLength(16)).FillWidth()
+				ask.valid = strings.TrimSpace(ask.phrase) == m.Confirm
+				_ = ui.Button(m.Send).Danger().Hit(hitSafetySend, m.Send).Disabled(!ask.valid).Clicked()
+			}
+		})
+	})
+	dialog.Footer(func() {
+		actions := []components.ButtonAction{{ID: hitSafetyEdit, Label: m.Cancel, Variant: components.ButtonDefault}}
+		if p.required == "" {
+			actions = append(actions, components.ButtonAction{ID: hitSafetySend, Label: m.Send, Variant: components.ButtonDanger})
+		}
+		state.dialogActionFooter(actions...)
+		if p.required == "" && ui.Canvas().Clicked(hitSafetySend) {
+			state.confirmCommandSafety(hitSafetySend)
+		}
+	})
+	dismissed := dialog.Dismissed()
+	if dismissed {
+		ui.After(func() {
+			if state.modal == modalCommandSafety {
+				state.cancelCommandSafety()
+			}
+		})
+	}
+}
+
+func sessionSafetyName(state *State, id uint32) string {
+	if session, ok := state.sessionByIDPointer(id); ok {
+		if session.Title != "" {
+			return session.Title
+		}
+		if session.host.Label != "" {
+			return session.host.Label
+		}
+		if session.Address != "" {
+			return session.Address
+		}
+	}
+	return state.messages.CommandSafety.UnknownTarget
+}

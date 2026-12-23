@@ -16,6 +16,7 @@ import (
 	"motty/internal/buildinfo"
 	"motty/internal/configstore"
 	"motty/internal/ftpclient"
+	"motty/internal/commandsafety"
 	"motty/internal/highlight"
 	"motty/internal/i18n"
 	"motty/internal/localshell"
@@ -560,6 +561,13 @@ type State struct {
 	inputConfirmation terminalInputConfirmation
 	// pasteReview holds the multi-line paste confirmation; see paste_review.go.
 	pasteReview pasteReviewUI
+	commandSafety commandSafetyUI
+	testTerminalSafetyOnly bool
+	modalGeneration uint64
+	commandSafetyOneShot *terminal
+	commandSafetyOneShotInput injectionInput
+	commandSafetyOneShotGeneration uint64
+	commandSafetyToken uint64
 	// reveal is which password fields show their text rather than bullets.
 	reveal secretReveal
 	// sftpWorkspace is the singleton dual-pane multi-tab SFTP workspace hosted
@@ -1323,6 +1331,10 @@ type State struct {
 	// It is off in existing and new profiles so shells without Motty's marker
 	// integration retain the ordinary terminal appearance.
 	terminalCommandBlocks bool
+	commandSafetyRules []commandsafety.Rule
+	commandSafetyMatcher commandsafety.Rules
+	commandSafetyEdit commandSafetyRuleEdit
+	commandSafetyExpanded bool
 	// terminalSixelCompatMode hides Sixel from hosts that do not override it
 	// with their own SixelMode. It is off by default.
 	terminalSixelCompatMode bool
@@ -2360,6 +2372,7 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		if hit == hitPasteReviewEditor && !state.pasteReview.readOnly {
 			return &state.pasteReview.editor
 		}
+	case modalCommandSafety:
 	case modalForm:
 		return state.formEditor(hit)
 	case modalCredential:
@@ -2621,6 +2634,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	switch modal {
 	case modalPasteReview:
 		state.clickPasteReview(id)
+		return
+	case modalCommandSafety:
+		state.confirmCommandSafety(id)
 		return
 	case modalNewHost:
 		state.clickHostDialog(id)

@@ -925,6 +925,7 @@ func (state *State) paintTerminalDisplayTab(page *settingsPage) {
 		page.toggleRow(messages.SettingsSixelCompatMode, messages.SettingsSixelCompatModeDescription, state.terminalSixelCompatMode, hitSettingsSixelCompatMode)
 	})
 	state.paintBackgroundSettings(page)
+	state.paintCommandSafetySettings(page)
 }
 
 // paintTerminalInputTab is Terminal › Input & clipboard: what the keyboard,
