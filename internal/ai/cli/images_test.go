@@ -58,7 +58,7 @@ func TestCodexOpenCodeAndQoderReadPicturesFromPrivateFiles(t *testing.T) {
 
 func TestNoPicturesAddNoFlags(t *testing.T) {
 	t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
-	for _, kind := range []string{"claude-code-cli", "codex-cli", "opencode-cli", "pi-cli", "qoder-cli"} {
+	for _, kind := range []string{"claude-code-cli", "codex-cli", "opencode-cli", "pi-cli", "qoder-cli", "codebuddy-cli"} {
 		cmd, err := buildCommand(kind, command{program: "agent"}, llm.Request{Model: "default"}, t.TempDir(), "http://127.0.0.1:1/mcp", "token", nil, "motty_session")
 		if err != nil {
 			t.Fatal(err)

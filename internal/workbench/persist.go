@@ -90,6 +90,7 @@ type savedState struct {
 	SSHAgent                   string                  `json:"ssh_agent,omitempty"`
 	SSHAgentPath               string                  `json:"ssh_agent_path,omitempty"`
 	TerminalFontSize           int                     `json:"terminal_font_size,omitempty"`
+	TerminalFontSizeBase       int                     `json:"terminal_font_size_base,omitempty"`
 	TextScale                  string                  `json:"text_scale,omitempty"` // read only: before the size was kept in pixels
 	InterfaceTextSize          int                     `json:"interface_text_size,omitempty"`
 	InterfaceFont              string                  `json:"interface_font,omitempty"`
@@ -182,6 +183,7 @@ type savedState struct {
 	TerminalBellOff           bool         `json:"terminal_bell_off,omitempty"`
 	TerminalLigaturesOff      bool         `json:"terminal_ligatures_off,omitempty"`
 	TerminalCommandBlocks     bool         `json:"terminal_command_blocks,omitempty"`
+	TerminalSixelCompatMode   bool         `json:"terminal_sixel_compat_mode,omitempty"`
 	ShellIntegrationOff       bool         `json:"shell_integration_off,omitempty"`
 	TerminalPasteConfirmOff   bool         `json:"terminal_paste_confirm_off,omitempty"`
 	TerminalPasteLineDelayMS  int          `json:"terminal_paste_line_delay_ms,omitempty"`
@@ -203,6 +205,7 @@ type savedState struct {
 	TerminalPadding           string       `json:"terminal_padding,omitempty"`
 	TerminalBottomRows        int          `json:"linux_ssh_bottom_rows,omitempty"` // Keep the original settings key for existing profiles.
 	TerminalGutter            string       `json:"terminal_gutter,omitempty"`
+	TerminalGutterMillis      bool         `json:"terminal_gutter_millis,omitempty"`
 	TerminalWordWrapOff       bool         `json:"terminal_word_wrap_off,omitempty"`
 	OutputSaveTime            bool         `json:"output_save_time,omitempty"`
 	OutputLogTimestamp        string       `json:"output_log_timestamp,omitempty"`
@@ -221,6 +224,7 @@ type savedState struct {
 	CopyCredentialConfirm     string       `json:"copy_credential_confirm,omitempty"`
 	SFTPParallel              int          `json:"sftp_parallel,omitempty"`
 	SFTPKeepTimes             string       `json:"sftp_keep_times,omitempty"`
+	SFTPCompressFolders       bool         `json:"sftp_compress_folders,omitempty"`
 	SFTPFollow                string       `json:"sftp_follow,omitempty"`
 	SFTPTerminalFollow        bool         `json:"sftp_terminal_follow,omitempty"`
 	SFTPPathInput             bool         `json:"sftp_path_input,omitempty"`
@@ -432,14 +436,15 @@ type savedHighlight struct {
 }
 
 type savedSnippet struct {
-	RecordID string `json:"-"` // stored as the configuration record key
-	Name     string `json:"name"`
-	Command  string `json:"command"`
-	Run      bool   `json:"run,omitempty"`
-	Lines    bool   `json:"lines,omitempty"`
-	Group    string `json:"group,omitempty"`
-	Icon     string `json:"icon,omitempty"`
-	Order    int    `json:"order,omitempty"`
+	RecordID   string `json:"-"` // stored as the configuration record key
+	Name       string `json:"name"`
+	Command    string `json:"command"`
+	Run        bool   `json:"run,omitempty"`
+	Background bool   `json:"background,omitempty"`
+	Lines      bool   `json:"lines,omitempty"`
+	Group      string `json:"group,omitempty"`
+	Icon       string `json:"icon,omitempty"`
+	Order      int    `json:"order,omitempty"`
 	// Shortcut, ShortcutModifiers and ShortcutPrimary are the snippet's
 	// shortcut. They travel with the snippet, so the key is named as every
 	// platform names it and the primary modifier is recorded as "the primary
@@ -812,6 +817,7 @@ func (state *State) snapshot() savedState {
 		SSHAgent:                   savedAgent,
 		SSHAgentPath:               savedAgentPath,
 		TerminalFontSize:           int(state.terminalFontSize),
+		TerminalFontSizeBase:       int(state.terminalFontSizeBase),
 		InterfaceTextSize:          int(state.interfaceTextSize),
 		InterfaceFont:              state.uiFont.family,
 		InterfaceFontMain:          state.uiFont.main,
@@ -875,6 +881,7 @@ func (state *State) snapshot() savedState {
 		TerminalBellOff:            state.terminalBellOff,
 		TerminalLigaturesOff:       state.terminalLigaturesOff,
 		TerminalCommandBlocks:      state.terminalCommandBlocks,
+		TerminalSixelCompatMode:    state.terminalSixelCompatMode,
 		ShellIntegrationOff:        state.shellIntegrationOff,
 		TerminalPasteConfirmOff:    state.pasteConfirmOff,
 		TerminalPasteLineDelayMS:   state.pasteLineDelayMS,
@@ -890,6 +897,7 @@ func (state *State) snapshot() savedState {
 		TerminalPadding:            state.terminalPad.String(),
 		TerminalBottomRows:         state.terminalBottomRows,
 		TerminalGutter:             state.terminalGutter.String(),
+		TerminalGutterMillis:       state.terminalGutterMillis,
 		TerminalWordWrapOff:        state.terminalWordWrapOff,
 		OutputSaveTime:             state.outputSaveTime,
 		AutoLog:                    state.autoLog,
@@ -915,6 +923,7 @@ func (state *State) snapshot() savedState {
 		CommandInlineSuggestOff:    state.history.inlineOff,
 		SFTPParallel:               state.sftpParallel,
 		SFTPKeepTimes:              notifyString(state.sftpKeepTimesOff),
+		SFTPCompressFolders:        state.sftpCompressFolders,
 		SFTPFollow:                 notifyString(state.sftpFollowOff),
 		SFTPTerminalFollow:         state.sftpTerminalFollow,
 		SFTPPathInput:              state.sftpPathInput,
@@ -1544,6 +1553,11 @@ func (state *State) restoreLocal(saved savedState) {
 	state.terminalTransparency.Value = float32(min(max(saved.TerminalTransparency, 0), 100))
 	state.terminalBlur.Value = float32(min(max(saved.TerminalBlur, 0), 100))
 	state.setTerminalFontSize(float32(saved.TerminalFontSize))
+	if saved.TerminalFontSizeBase > 0 {
+		state.terminalFontSizeBase = normalizeTerminalFontSize(float32(saved.TerminalFontSizeBase))
+	} else {
+		state.terminalFontSizeBase = state.terminalFontSize
+	}
 	state.fonts.family, state.fonts.classic = "", terminalFontFaceFromString(saved.TerminalFontFace) == gfx.MonoClassic
 	if family := strings.TrimSpace(saved.TerminalFontFamily); family != "" && gfx.MonoFamily(family) != gfx.MonoSystem {
 		state.fonts.family, state.fonts.classic = family, false
@@ -1791,6 +1805,7 @@ func (state *State) restoreShared(saved savedState) {
 		state.terminalBottomRows = saved.TerminalBottomRows
 	}
 	state.terminalGutter = terminalGutterFromString(saved.TerminalGutter)
+	state.terminalGutterMillis = saved.TerminalGutterMillis && state.terminalGutter.times()
 	state.setTerminalWordWrap(saved.TerminalWordWrapOff)
 	state.outputSaveTime = saved.OutputSaveTime
 	state.outputLogTimestamp = outputLogTimeFormat(saved.OutputLogTimestamp)
@@ -1897,6 +1912,7 @@ func (state *State) restoreShared(saved savedState) {
 		}
 		saved = folded
 	}
+	state.applyTerminalSixelCompatMode(saved.TerminalSixelCompatMode)
 	state.templates = state.templates[:0]
 	for _, template := range saved.WorkspaceTemplates {
 		if normalized, err := normalizeWorkspaceTemplate(template); err == nil {

@@ -529,7 +529,7 @@ func (state *State) ensureSidePanelOpenStateForSession(panel sidePanel, sessionI
 	case sidePanelAssistant:
 		if !state.elevated {
 			_, _ = state.aiStore()
-			state.ai.open = true
+			state.setAIPanelVisibility(true)
 		}
 	}
 }

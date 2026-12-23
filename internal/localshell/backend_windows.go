@@ -25,7 +25,8 @@ import (
 var createProcessFn = windows.CreateProcess
 
 // setConsoleCtrlHandler is kernel32!SetConsoleCtrlHandler. x/sys does not wrap
-// it, and only the HandlerRoutine == NULL form is needed here.
+// it; here it clears an inherited Ctrl+C-ignore state and guards a brief
+// console query with a handler of our own.
 var setConsoleCtrlHandler = windows.NewLazySystemDLL("kernel32.dll").NewProc("SetConsoleCtrlHandler")
 
 // restoreCtrlC clears a Ctrl+C-ignored state inherited from whatever started the
@@ -115,7 +116,9 @@ func appendUniqueShell(list []string, program string) []string {
 }
 
 func startWindowsBackend(config Config, program string, environment []string) (backend, error) {
+	wsl := false
 	if distro, ok := WSLDistro(program); ok {
+		wsl = true
 		config.Integrated = config.DirectoryToken != "" && config.WSLScript != ""
 		var err error
 		if program, config, err = prepareWSL(config, distro, environmentValue(environment, "WSLENV")); err != nil {
@@ -258,6 +261,11 @@ func startWindowsBackend(config Config, program string, environment []string) (b
 	return backend{
 		io:         &consoleIO{reader: reader, closeReader: closeReader, output: output, input: input, closeConsole: closeConsole},
 		integrated: config.Integrated,
+		isolatedScreenReflow: func() bool {
+			// WSL runs its own Linux terminal and line editor; only a native
+			// console program leaves input in ConPTY's cooked mode.
+			return !wsl && consoleInputCooked(shellPID, shellCreated)
+		},
 		foreground: func() ([]string, bool) { return windowsForeground(shellPID, shellCreated) },
 		// ConPTY sizes its console in cells only: Windows' console API has no
 		// pixel size to carry, so the size's pixel fields stop here.

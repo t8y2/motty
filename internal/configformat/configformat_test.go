@@ -261,3 +261,47 @@ func TestFormatYAMLNeverChangesTheDecodedValue(t *testing.T) {
 		t.Fatalf("formatting changed the decoded value:\n%s", got)
 	}
 }
+
+// Blanks at the end of the line that opens a multi-line string are part of the
+// string, so they must survive while the rest of that line is formatted.
+func TestFormatTOMLNeverChangesTheDecodedValue(t *testing.T) {
+	src := strings.Join([]string{
+		`text="""one  `,
+		`two"""`,
+		`blank='''  `,
+		`one'''`,
+		`list=[`,
+		"'''one\t",
+		`two''',`,
+		`]`,
+		`single='''one'''  `,
+		`ratio=nan`, // nan != nan must not count as a change
+		"",
+	}, "\n")
+	want := strings.Join([]string{
+		`text = """one  `,
+		`two"""`,
+		`blank = '''  `,
+		`one'''`,
+		`list = [`,
+		"  '''one\t",
+		`two''',`,
+		`]`,
+		`single = '''one'''`,
+		`ratio = nan`,
+		"",
+	}, "\n")
+	got, err := Format(KindTOML, src, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("Format(TOML) =\n%q\nwant\n%q", got, want)
+	}
+	if !sameTOMLValues(src, got) {
+		t.Fatalf("formatting changed the decoded value:\n%s", got)
+	}
+	if sameTOMLValues(src, strings.Replace(src, "one  \n", "one\n", 1)) {
+		t.Fatal("a string without its trailing blanks counts as the same value")
+	}
+}

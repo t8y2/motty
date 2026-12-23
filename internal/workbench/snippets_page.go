@@ -550,6 +550,16 @@ func (state *State) clickSnippetsPage(id gfx.ID) bool {
 			form.inline.loadedSnap.Run = form.list[form.selected].Run
 			state.save()
 		}
+	case hitSnippetInlineBackground:
+		if form.inline.draft {
+			form.inline.groupPicker.Open = false
+			form.inline.loadedSnap.Background = !form.inline.loadedSnap.Background
+		} else if form.selected >= 0 && form.selected < len(form.list) {
+			form.inline.groupPicker.Open = false
+			form.list[form.selected].Background = !form.list[form.selected].Background
+			form.inline.loadedSnap.Background = form.list[form.selected].Background
+			state.save()
+		}
 	case hitSnippetInlineLines:
 		if form.inline.draft {
 			form.inline.groupPicker.Open = false
@@ -1058,6 +1068,7 @@ func (state *State) declareSnippetInlineEditor(width float32, showAdd bool) {
 			})
 
 			state.declareDialogCheck(hitSnippetInlineRun, m.SnippetRun, entry.Run, 4, 0).Shrink(0)
+			state.declareDialogCheck(hitSnippetInlineBackground, m.SnippetBackground, entry.Background, 4, 0).Shrink(0)
 			state.declareDialogCheck(hitSnippetInlineLines, m.SnippetLines, entry.Lines, dialogCheckGapAbove, 0).Shrink(0)
 
 			ui.Row().Height(32).Shrink(0).FillWidth().Items(ui.Center).MarginSides(4, 0, 0, 2).Children(func() {
@@ -1135,6 +1146,7 @@ func (state *State) setActiveSection(section uint8) {
 		state.reconcileSideDrawerAssistantFor(state.deck.ActiveWorkspace())
 		state.ensureContextSFTP()
 		state.refreshReturnedLocalFiles()
+		state.markActiveProgramStatusSeen()
 	}
 	state.syncTerminalFocus()
 }
@@ -1282,7 +1294,7 @@ func (state *State) snippetTreeKeyEvent(event gfx.KeyEvent) (gfx.EventResult, bo
 
 func snippetsSameContent(a, b snippet) bool {
 	return a.Name == b.Name && a.Command == b.Command && a.Group == b.Group &&
-		a.Run == b.Run && a.Lines == b.Lines && a.Shortcut == b.Shortcut && a.Icon == b.Icon
+		a.Run == b.Run && a.Background == b.Background && a.Lines == b.Lines && a.Shortcut == b.Shortcut && a.Icon == b.Icon
 }
 
 // syncInlineSnippet loads the selected snippet into the inline editor when the

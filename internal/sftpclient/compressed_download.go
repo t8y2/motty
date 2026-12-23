@@ -52,7 +52,7 @@ func archiveDownloadRetry(target *DownloadTarget) ExistingPolicy {
 
 // Stage outside the source tree. In particular, downloading from a read-only
 // folder must not require write access to it or change its listing.
-func (worker *Worker) fetchDownloadArchive(client transferRemote, next request, generation uint64, local string) (err error) {
+func (worker *Worker) fetchDownloadArchive(client transferRemote, next request, generation uint64, local string, dereference bool) (err error) {
 	parent, err := scpclient.Quote(path.Dir(next.remote))
 	if err != nil {
 		return err
@@ -98,7 +98,13 @@ func (worker *Worker) fetchDownloadArchive(client transferRemote, next request, 
 	}
 	// Disable macOS AppleDouble sidecars: only the SFTP selection belongs
 	// in this archive. The ./ prefix also protects option-like file names.
-	cmd := "cd " + parent + " && env COPYFILE_DISABLE=1 tar -czf " + archive + " " + base
+	// Dereference only when the selected root itself is a symlink to a regular
+	// file; folder transfers must keep nested links intact.
+	tarFlags := "-czf "
+	if dereference {
+		tarFlags = "-chzf "
+	}
+	cmd := "cd " + parent + " && env COPYFILE_DISABLE=1 tar " + tarFlags + archive + " " + base
 	_, err = next.archiveCommand(ctx, cmd, 4096)
 	worker.releaseSource(next.id)
 	cancel()

@@ -574,9 +574,9 @@ func TestSideDrawerDisableModeDeactivatesMonitorAndTools(t *testing.T) {
 	state.viewport = gfx.Size{Width: 1600, Height: 900}
 	state.showMonitor()
 	state.setAIPanelOpen(true)
-	if session.stats == nil || !state.monitorShown(ws) || !state.ai.open {
+	if session.stats == nil || !state.monitorShown(ws) || !state.aiPanelVisible() {
 		t.Fatalf("expected both independent monitor and assistant active: stats=%v monitor=%v ai=%v",
-			session.stats, state.monitorShown(ws), state.ai.open)
+			session.stats, state.monitorShown(ws), state.aiPanelVisible())
 	}
 	state.setSideDrawerEnabled(true)
 	if !state.sideDrawerHosting(drawerTabAssistant) || !state.aiPanelVisible() {

@@ -183,8 +183,16 @@ credential (for example an OTP ticket) to the target server. The host editor's
 host; empty opens the normal desktop. A link's `shell` applies to that
 connection only and is not saved with the host, so treat such links as secrets.
 A value typed into the host editor is saved in the host configuration file in
-plain text, not in the vault; prefer a link for one-time credentials. Unknown
-query parameters, an empty or multi-line shell, and a shell longer than 32767
+plain text, not in the vault; prefer a link for one-time credentials.
+
+An RDP link can also request the remote resolution with
+`?width=1920&height=1080` or `?resolution=1920x1080`, so the first connection
+opens at that size instead of following the pane. This matters for bastion
+tickets whose one-time password cannot be reused to reconnect after changing
+the resolution. Both sides are required, each within what the RDP display
+channel accepts, and the two forms cannot be combined. Like `shell`, the
+resolution applies to that connection only and is not saved with the host.
+Unknown query parameters, an empty or multi-line shell, and a shell longer than 32767
 characters are refused rather than silently ignored.
 
 To add a backend: implement `Session`, add a protocol to the host model
@@ -193,6 +201,13 @@ and return it from `openDesktopSession`. The host editor's VNC rows
 (`paintVNCRows`) are the template for protocol specific switches.
 
 ## VNC specifics
+
+* **Read-only mode**: the VNC host editor's **Read-only mode** switch opens the
+  session without sending keyboard, pointer, clipboard or dropped-file input.
+  The picture keeps updating and Motty's own shortcuts stay active, while the
+  status line shows "Read-only" and the input controls are hidden or disabled.
+  Clipboard sharing is forced off for the session without changing the host's
+  saved clipboard preference.
 
 Spoken: RFB 3.3/3.7/3.8, including negotiating RealVNC's 5.0 banner down to 3.8;
 security None, VNC Authentication, and RealVNC RA2 (type 5); a 32-bit true
@@ -470,7 +485,10 @@ in Fit mode, including fullscreen transitions; otherwise the picture is scaled.
 
 The host's **Use all my monitors for the remote session** switch (RDP only, off
 by default) makes a fullscreen session cover every monitor of this computer,
-as the Windows client's switch of the same name does. Entering fullscreen
+as the Windows client's switch of the same name does. The host's **Open in
+fullscreen** switch (RDP only, off by default) enters fullscreen as soon as a
+user-started connection's desktop opens, after any sign-in or certificate
+dialog closes; restored tabs and automatic retries do not. Entering fullscreen
 (`Ctrl+Alt+Enter` or the toolbar button) asks Viva for a window over the box
 around all monitors (`Window.SetFullscreenAllMonitors`, `Window.Monitors`) and
 gives the server the monitors through the RDPEDISP monitor layout

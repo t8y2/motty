@@ -59,6 +59,10 @@ func (state *State) runTriggers(session *Session) {
 	if t == nil {
 		return
 	}
+	if t.telnetLogin != nil || t.telnetLoginHandled {
+		t.triggers.ClearPending()
+		return
+	}
 	if state.appAccessBlocked() || t.shell == nil || t.ended || t.screen.Modes().AltScreen || session.transfer.ownsRead || t.transferHoldsInput {
 		t.triggers.ClearPending()
 		return
@@ -93,7 +97,7 @@ func (state *State) runTriggers(session *Session) {
 func (state *State) requestTriggerFrames(canvas *gfx.Canvas) {
 	for index := range state.sessions {
 		t := state.sessions[index].term
-		if t == nil || t.shell == nil || t.ended || state.appAccessBlocked() || state.sessions[index].transfer.ownsRead || t.transferHoldsInput {
+		if t == nil || t.shell == nil || t.ended || state.appAccessBlocked() || state.sessions[index].transfer.ownsRead || t.transferHoldsInput || t.telnetLogin != nil || t.telnetLoginHandled {
 			continue
 		}
 		// Integration already schedules its own completion/timeout wake.

@@ -422,8 +422,10 @@ type aiPanel struct {
 	maxScroll float32  // largest scroll offset of the message list
 	maxTop    float32  // and of the history list
 
-	// fitted is the room the panel took when the terminals were last sized.
-	fitted gfx.Rect
+	// fitted records the workspace and room the panel took when the terminals
+	// were last sized.
+	fittedWorkspace layoutcore.WorkspaceID
+	fitted          gfx.Rect
 
 	input app.TextInput // the native editor of the message box, reused
 
@@ -593,12 +595,59 @@ type aiPanel struct {
 	moreFormat, moreText          string
 }
 
-// The panel stays available on every page, independently of terminal tabs.
+// workspaceHasDesktop reports whether any pane of workspace holds a remote
+// desktop session (RDP, VNC, or SPICE). On a remote desktop workspace the
+// assistant floats as an overlay drawer instead of docking beside the pane so
+// toggling it never resizes the pane or triggers remote resolution changes.
+func (state *State) workspaceHasDesktop(workspace layoutcore.WorkspaceID) bool {
+	if workspace == 0 {
+		return false
+	}
+	var panes [layoutcore.MaxPanes]layoutcore.Pane
+	for _, pane := range state.deck.Panes(workspace, panes[:0]) {
+		if pane.SessionID == 0 {
+			continue
+		}
+		if session, ok := state.sessionByIDPointer(uint32(pane.SessionID)); ok && session != nil && (session.desk != nil || session.host.isDesktop()) {
+			return true
+		}
+	}
+	return false
+}
+
+// aiPanelWorkspace identifies the workspace shown in the main window, or
+// returns zero for a section page.
+func (state *State) aiPanelWorkspace() layoutcore.WorkspaceID {
+	if state.terminalPage() {
+		return state.deck.ActiveWorkspace()
+	}
+	return 0
+}
+
 func (state *State) aiPanelVisible() bool {
 	if state.sideDrawerActive() {
 		return state.ai.open && state.sideDrawerHosting(drawerTabAssistant)
 	}
+	if workspace := state.aiPanelWorkspace(); workspace != 0 {
+		return state.ai.openWorkspaces[workspace]
+	}
 	return state.ai.open
+}
+
+func (state *State) setAIPanelVisibility(open bool) {
+	workspace := state.aiPanelWorkspace()
+	if workspace == 0 {
+		state.ai.open = open
+		return
+	}
+	if !open {
+		delete(state.ai.openWorkspaces, workspace)
+		return
+	}
+	if state.ai.openWorkspaces == nil {
+		state.ai.openWorkspaces = make(map[layoutcore.WorkspaceID]bool)
+	}
+	state.ai.openWorkspaces[workspace] = true
 }
 
 // aiDocked reports whether the open panel has its place beside the panes of the
@@ -607,10 +656,7 @@ func (state *State) aiDocked(workspace layoutcore.WorkspaceID, size gfx.Size) bo
 	if state.sideDrawerActive() {
 		return state.sideDrawerHostingFor(workspace, drawerTabAssistant) && state.workspaceDockPlan(workspace, size).docked(sidePanelDrawer)
 	}
-	if state.sidePanelDetached(sidePanelAssistant) {
-		return false
-	}
-	return state.aiPanelVisible() && state.workspaceDockPlan(workspace, size).docked(sidePanelAssistant)
+	return state.workspaceDockPlan(workspace, size).docked(sidePanelAssistant)
 }
 
 // aiSectionGeometry is how the panel stands beside a section, where it is a card
@@ -698,14 +744,16 @@ func (state *State) aiSection(size gfx.Size) aiSectionGeometry {
 // changed. Opening, closing and the posted events that open it all go through
 // here, so the rows and columns always follow what the panes are given.
 func (state *State) aiPanelSync() {
+	workspace := state.aiPanelWorkspace()
 	var claim gfx.Rect
-	if state.aiPanelVisible() {
-		claim = state.workspaceDockPlan(state.deck.ActiveWorkspace(), state.viewport).rect(sidePanelAssistant)
+	if state.ai.openWorkspaces[workspace] {
+		claim = state.workspaceDockPlan(workspace, state.viewport).rect(sidePanelAssistant)
 	}
-	if claim == state.ai.panel.fitted {
+	panel := &state.ai.panel
+	if claim == panel.fitted && (claim == (gfx.Rect{}) || workspace == panel.fittedWorkspace) {
 		return
 	}
-	state.ai.panel.fitted = claim
+	panel.fittedWorkspace, panel.fitted = workspace, claim
 	state.fitTerminals()
 	state.fitSFTP(state.viewport)
 }
@@ -727,7 +775,7 @@ func (state *State) setAIPanelOpen(open bool) {
 	if !open {
 		state.closeDetachedSidePanel(sidePanelAssistant)
 	}
-	if ai.open == open {
+	if state.aiPanelVisible() == open {
 		if state.sideDrawer.enabled && !state.terminalOnly {
 			state.syncSideDrawerAssistantOpen(open)
 		} else if open && state.sidePanelDetached(sidePanelAssistant) {
@@ -737,8 +785,8 @@ func (state *State) setAIPanelOpen(open bool) {
 	}
 	willDetach := open && !state.sideDrawer.enabled && (state.sidePanelDetached(sidePanelAssistant) || state.moduleDefaultDetached(moduleAssistantPanel))
 	if open {
-		id := state.deck.ActiveWorkspace()
-		if !state.sideDrawer.enabled && !willDetach && state.monitorShown(id) && !state.sidePanelDetachedForWorkspace(sidePanelMonitor, id) && !state.monitorAndAICanCoexist(id, state.viewport) {
+		id := state.aiPanelWorkspace()
+		if !state.sideDrawer.enabled && id != 0 && !willDetach && state.monitorShown(id) && !state.sidePanelDetachedForWorkspace(sidePanelMonitor, id) && !state.monitorAndAICanCoexist(id, state.viewport) {
 			state.closeMonitor()
 		}
 		// A stale hand-back from an earlier close must not fire after a reopen.
@@ -747,7 +795,7 @@ func (state *State) setAIPanelOpen(open bool) {
 		// than during a paint.
 		_, _ = state.aiStore()
 	}
-	ai.open = open
+	state.setAIPanelVisibility(open)
 	if willDetach {
 		state.detachSidePanelAt(sidePanelAssistant, nil)
 	}
@@ -798,7 +846,7 @@ func (state *State) reconcileWorkspacePanels(size gfx.Size, keep sidePanel) {
 	if workspace == 0 {
 		return
 	}
-	if state.ai.open && !state.sidePanelDetached(sidePanelAssistant) &&
+	if state.terminalPage() && state.ai.openWorkspaces[workspace] && !state.sidePanelDetached(sidePanelAssistant) &&
 		state.monitorShown(workspace) && !state.sidePanelDetachedForWorkspace(sidePanelMonitor, workspace) &&
 		!state.monitorAndAICanCoexist(workspace, size) {
 		if keep == sidePanelAssistant {

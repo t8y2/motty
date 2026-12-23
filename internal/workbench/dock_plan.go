@@ -1211,7 +1211,7 @@ func (state *State) workspaceDockPlan(workspace layoutcore.WorkspaceID, size gfx
 // already hold the window's content area.
 func (state *State) workspaceDockPlanIn(workspace layoutcore.WorkspaceID, size gfx.Size, bounds gfx.Rect) dockPlan {
 	context, _ := state.deck.Context(workspace)
-	return state.workspaceDockPlanWith(workspace, size, bounds, state.aiPanelVisible(), context.MonitorOpen)
+	return state.workspaceDockPlanWith(workspace, size, bounds, state.ai.openWorkspaces[workspace], context.MonitorOpen)
 }
 
 // workspaceDockPlanWith is workspaceDockPlan as if the assistant and the monitor
@@ -1235,7 +1235,7 @@ func (state *State) workspaceDockPlanWith(workspace layoutcore.WorkspaceID, size
 			level.add(sidePanelDrawer, spec)
 		}
 	} else {
-		if assistant && !state.sidePanelDetached(sidePanelAssistant) && fits(sidePanelAssistant, size.Width >= aiDockAt) {
+		if assistant && !state.sidePanelDetached(sidePanelAssistant) && !state.workspaceHasDesktop(workspace) && fits(sidePanelAssistant, size.Width >= aiDockAt) {
 			spec := state.dockSpec(sidePanelAssistant, state.aiPreferredWidth(size), bounds)
 			spec.Rank = 1
 			if spec.Edge != components.DockBottom {

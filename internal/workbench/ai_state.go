@@ -24,6 +24,7 @@ import (
 	"motty/internal/ai/store"
 	"motty/internal/ai/tools"
 	"motty/internal/ai/web"
+	layoutcore "motty/internal/workspace"
 )
 
 // aiItemKind is what one row of the assistant's conversation is.
@@ -186,8 +187,9 @@ type aiState struct {
 	backend     *aiBackend
 	jobs        map[string]*aiJob // background terminal commands, by id
 
-	open bool
-	mode agent.Mode
+	open           bool // shared visibility on section pages
+	openWorkspaces map[layoutcore.WorkspaceID]bool
+	mode           agent.Mode
 	// autoUpTo is the highest risk this conversation runs without asking, when
 	// the user picked a scope from the chip. Nil follows settings.autoUpTo. The
 	// pick belongs to the conversation and is never stored: a restart or a new
@@ -1816,6 +1818,9 @@ func (state *State) aiModelReasoningInfo(m *store.Model) (levels []string, def s
 		return m.Reasoning.Levels, m.Reasoning.Default, true, true, false
 	}
 	if inferred := reasoning.InferReasoning(m.Name); inferred != nil && len(inferred.Levels) > 0 {
+		if m.ReasoningDefaultOverride != "" && m.ReasoningDefaultOverride != inferred.Default && slices.Contains(inferred.Levels, m.ReasoningDefaultOverride) {
+			return inferred.Levels, m.ReasoningDefaultOverride, true, true, false
+		}
 		return inferred.Levels, inferred.Default, true, false, false
 	}
 	return nil, "", false, false, false
@@ -1836,7 +1841,7 @@ func (state *State) aiEffectiveReasoningEffort() string {
 			return eff
 		}
 	} else if inferred := reasoning.InferReasoning(m.Name); inferred != nil {
-		return inferred.Default
+		return aiAutoReasoningDefault(inferred, m.ReasoningDefaultOverride)
 	}
 	return ""
 }

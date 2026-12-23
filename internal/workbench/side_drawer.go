@@ -459,7 +459,8 @@ func (state *State) reconcileSideDrawerMode(wasEnabled bool) {
 		if activeID != 0 {
 			context, _ := state.deck.Context(activeID)
 			switch {
-			case state.ai.open && !state.elevated:
+			case (state.ai.open || state.ai.openWorkspaces[activeID]) && !state.elevated:
+				state.ai.open = true
 				ws := state.sideDrawerWorkspace(activeID, true)
 				ws.open, ws.tab, ws.initialized = true, drawerTabAssistant, true
 			case context.MonitorOpen:
@@ -513,6 +514,9 @@ func (state *State) reconcileSideDrawerMode(wasEnabled bool) {
 			state.commands.bar = gfx.Rect{}
 			state.commands.maxOffset = 0
 		}
+		if len(state.ai.openWorkspaces) > 0 {
+			clear(state.ai.openWorkspaces)
+		}
 		if activeID != 0 {
 			state.reconcileSideDrawerAssistantFor(activeID)
 		}
@@ -534,6 +538,12 @@ func (state *State) reconcileSideDrawerMode(wasEnabled bool) {
 		}
 		prevTab := ws.tab
 		ws.open = false
+		if prevTab == drawerTabAssistant && state.ai.open && !state.elevated {
+			if state.ai.openWorkspaces == nil {
+				state.ai.openWorkspaces = make(map[layoutcore.WorkspaceID]bool)
+			}
+			state.ai.openWorkspaces[id] = true
+		}
 		session := state.workspaceContextSession(id)
 		state.deactivateSideDrawerTab(prevTab, id, session, false)
 	}

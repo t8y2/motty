@@ -229,10 +229,6 @@ func (s *State) noteViewEditor(n *notesUI, id gfx.ID, activate bool) *text.Edito
 	switch id {
 	case hitNoteSearch:
 		return &n.query
-	case hitNoteFind:
-		if n.editing.findOpen {
-			return &n.editing.find.Query
-		}
 	}
 	if n.selected == "" {
 		return nil

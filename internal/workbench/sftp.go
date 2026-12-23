@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"motty/internal/remotetools"
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
@@ -100,6 +101,9 @@ type sftpFolder struct {
 	path             string
 	filenameEncoding string
 	allRows          []sftpRow
+	rowOrder         []int // indexes into allRows in display order
+	orderedBy        sftpWindowSort
+	visibleAt        []int // display position by listing index, -1 when filtered out
 	rows             []sftpRow
 	crumbs           []sftpCrumb
 	selected         int
@@ -432,8 +436,35 @@ func (state *State) openSFTP(session *Session) {
 		return
 	}
 	if session.files != nil {
+		adoptSessionDedicated(session, session.files)
 		if session.files.container {
-			if session.files.worker == nil && session.filesContainer != nil && session.filesContainer.view == session.files {
+			if view := session.files; view.ownConnection() && view.dedicated.conn.Status().Phase != sshconn.PhaseConnected {
+				// The connection the panel kept while hidden has ended. Reopen
+				// the same container on a new dedicated connection: falling
+				// through would list the host, because the first-open target
+				// was already consumed.
+				var target *sftpContainerTarget
+				path := view.path
+				if path == "" {
+					path = view.sftpFolder.path
+				}
+				if location := session.filesContainer; location != nil {
+					target = &sftpContainerTarget{id: location.id, name: location.name, engine: location.engine}
+				} else if location := sessionContainerLocation(session, view); location != nil {
+					target = &sftpContainerTarget{id: location.id, name: location.name, engine: location.engine}
+				}
+				state.closeSFTP(session)
+				if target != nil && target.engine.program != "" && remotetools.ValidContainerFileID(target.id) && !session.sudoCommands && state.sessionContainerSupported(session) {
+					state.openSessionContainer(session, target)
+					if session.files != nil && path != "" {
+						session.files.restorePath = path
+						if session.files.worker != nil && session.files.sftpFolder.path != path {
+							state.listSFTP(session.files, path)
+						}
+					}
+					return
+				}
+			} else if session.files.worker == nil && session.filesContainer != nil && session.filesContainer.view == session.files {
 				state.startSessionContainerWorker(session, session.filesContainer)
 				if session.files.worker != nil {
 					if session.files.path != "" {
@@ -442,10 +473,11 @@ func (state *State) openSFTP(session *Session) {
 						state.listSFTP(session.files, "/")
 					}
 				}
+				return
+			} else {
+				return
 			}
-			return
-		}
-		if view := session.files; view.ownConnection() && view.dedicated.conn.Status().Phase != sshconn.PhaseConnected {
+		} else if view := session.files; view.ownConnection() && view.dedicated.conn.Status().Phase != sshconn.PhaseConnected {
 			// The connection the panel kept while hidden has ended. Drop the
 			// view and open the panel again below: the server refused the
 			// session's transport, so the panel dials a new connection of its
@@ -469,6 +501,15 @@ func (state *State) openSFTP(session *Session) {
 			return
 		}
 	}
+	// Start directly in the shell's container without listing the host.
+	// Consume the target once so an explicit return to host files sticks.
+	if target := session.initialContainer; target != nil {
+		session.initialContainer = nil
+		if target.engine.program != "" && remotetools.ValidContainerFileID(target.id) && !session.sudoCommands && state.sessionContainerSupported(session) {
+			state.openSessionContainer(session, target)
+			return
+		}
+	}
 	if saved[1].unverifiedEndpoint != nil && saved[1].unverifiedEndpoint.NeedsReverify(true) {
 		saved[1] = sftpSavedHistory{}
 		session.fileHistory[1] = sftpSavedHistory{}
@@ -481,7 +522,12 @@ func (state *State) openSFTP(session *Session) {
 	view.transferServer, view.transferAddress = session.Title, session.Address
 	view.transferHost = transferHostFor(session)
 	view.selected, view.lfolder.selected = -1, -1
-	view.attachFilesTransport(session.conn, session.host.Transfer)
+	adoptSessionDedicated(session, view)
+	connection := session.conn
+	if view.ownConnection() {
+		connection = view.dedicated.conn
+	}
+	view.attachFilesTransport(connection, session.host.Transfer)
 	view.worker = sftpclient.NewWorker(view.openFiles, state.notifyFor(session))
 	view.adoptSFTPFilenameEncoding(session.host.Encoding)
 	state.configureSFTPWorker(view)
@@ -507,7 +553,12 @@ func (state *State) openSFTP(session *Session) {
 			useStartup = true
 		}
 	}
-	if session.fileConnectionSeparate {
+	if view.dedicated != nil && !view.dedicated.ready {
+		view.busy, view.operation = true, sftpclient.OperationList
+		view.status = state.messages.SFTPDedicatedConnecting
+		return
+	}
+	if session.fileConnectionSeparate && !view.ownConnection() {
 		// This server already refused a channel on the terminal transport:
 		// opening the files the same way would fail the same way, so the panel
 		// connects for itself from the start.
@@ -1714,7 +1765,7 @@ func (state *State) applySFTPListingNavigation(view *sftpView, remotePath string
 		view.refreshAfterListing = ""
 		state.refreshSFTPDirectoryKeeping(view, remotePath, view.refreshStatus)
 	}
-	view.allRows = rows
+	view.setListingRows(rows)
 	state.loadTypeIcons(view, rows)
 	view.crumbs = prepareSFTPCrumbs(view.crumbs, remotePath)
 	for index := range view.crumbs {
@@ -1846,7 +1897,7 @@ func (state *State) updateSFTPRows(view *sftpView, entries []sftpclient.Entry) {
 			selected[view.rows[index].entry.Name] = struct{}{}
 		}
 	}
-	view.allRows = prepareRemoteSFTPRows(view.allRows, entries, view.filenameEncoding)
+	view.setListingRows(prepareRemoteSFTPRows(view.allRows, entries, view.filenameEncoding))
 	state.loadTypeIcons(view, view.allRows)
 	if view.detached != nil {
 		view.detached.observeDirectoryTreeListingForView(view, view.path, entries)
@@ -2421,6 +2472,12 @@ func (state *State) queueSFTPUploadTo(view *sftpView, localPath string, recursiv
 }
 
 func (state *State) queueUploadPath(view *sftpView, localPath string, recursive bool, remoteDir string, run sftpclient.ArchiveCommand) uint64 {
+	fallback := false
+	if run == nil {
+		if automatic, ok := state.automaticArchiveUploadForView(view, recursive); ok {
+			run, fallback = automatic, true
+		}
+	}
 	base := filepath.Base(filepath.Clean(localPath))
 	name, err := view.remoteFilename(base)
 	if err != nil {
@@ -2428,7 +2485,7 @@ func (state *State) queueUploadPath(view *sftpView, localPath string, recursive 
 		return 0
 	}
 	remotePath := path.Join(remoteDir, name)
-	id, queued := view.enqueueUpload(localPath, remotePath, recursive, run)
+	id, queued := view.enqueueUploadWithFallback(localPath, remotePath, recursive, run, fallback)
 	if !queued {
 		view.errorText = state.messages.SFTPUnavailable
 		return 0
@@ -3175,10 +3232,10 @@ func (state *State) dropSFTPDeletedRows(view *sftpView, folder *sftpFolder, name
 	for _, name := range names {
 		gone[name] = struct{}{}
 	}
-	folder.allRows = slices.DeleteFunc(folder.allRows, func(row sftpRow) bool {
+	folder.setListingRows(slices.DeleteFunc(folder.allRows, func(row sftpRow) bool {
 		_, deleted := gone[row.entry.Name]
 		return deleted
-	})
+	}))
 	state.applySFTPFilter(view, folder, false)
 	if view.detached != nil {
 		entries := make([]sftpclient.Entry, len(folder.allRows))
@@ -3791,6 +3848,11 @@ func (state *State) pumpSFTP(session *Session) {
 	// view's own file connection goes on connecting or waiting for a prompt.
 	if host := session.filesHost; host != nil && host != view {
 		state.pumpFileConnection(session, host)
+	}
+	for _, other := range sessionSFTPViews(session) {
+		if other != nil && other != view && other != session.filesHost {
+			state.pumpFileConnection(session, other)
+		}
 	}
 	state.pumpSFTPArchive(session, view)
 	state.pumpSFTPEditor(session, view)

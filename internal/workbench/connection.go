@@ -272,9 +272,10 @@ type Options struct {
 	// Dial starts a connection. Nil dials for real.
 	Dial func(sshconn.Config) Connection
 	// DialDirect opens a direct byte stream to address as this client reaches
-	// the network: a remote desktop's server, or the destination of a remote
-	// forward. Nil dials with this computer's network stack. A page, which has
-	// no stack of its own, relays through the machine that serves it.
+	// the network: a remote desktop's server, the destination of a remote
+	// forward, or a Telnet device. Nil dials with this computer's network
+	// stack. A page, which has no stack of its own, relays through the machine
+	// that serves it.
 	DialDirect func(context.Context, string, string) (net.Conn, error)
 	// ListenLocal opens a forward's local listener, the one a user's programs
 	// connect to. Nil binds with this computer's network stack. A page cannot
@@ -930,6 +931,13 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 		session.localDirectory = ""
 	}
 	session.autoRestore = session.restored && session.autoRestore
+	// Only a connection the user starts arms fullscreen: a restored tab and an
+	// automatic retry or resize redial keep what the session already has. A
+	// retry of a user's failed dial keeps it armed, so the desktop still opens
+	// fullscreen once the server answers.
+	if !automatic {
+		session.autoFullscreen = host.Protocol == protocolRDP && host.AutoFullscreen && !session.autoRestore
+	}
 	session.restored, session.restoreNote = false, ""
 	session.host = host
 	session.dialedProtocol, session.dialedTerminal = host.Protocol, host.Terminal
@@ -1290,7 +1298,10 @@ func (state *State) finishStartingConnection(session *Session, automatic bool) {
 		// A reconnect invalidates any list built from the old prompt.
 		state.closeCompletionList()
 		t := session.term
+		t.screen.SetAdvertiseSixel(state.hostAdvertisesSixel(session.host))
 		t.shell, t.ended, t.live, t.inputSent, t.told = nil, false, false, false, toldNothing
+		t.cancelTelnetLogin()
+		t.telnetLoginHandled = false
 		t.focusKnown, t.focusReported = false, false
 		t.endedClean = false
 		t.noShellTold = false
@@ -1589,6 +1600,7 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		session.closeSSHBrowser()
 		session.stopRemoteLogs()
 		session.sudoCommands, session.sudoPassword = false, ""
+		session.autoFullscreen = false
 		state.endDesktop(session)
 		session.pendingSecretName, session.pendingSecretValue = "", ""
 		session.pendingCredentialHostID, session.pendingCredentialID = 0, ""
@@ -1708,6 +1720,8 @@ func (state *State) closeDisconnectedShell(session *Session) {
 	terminal.stopIdleKeepAlive()
 	terminal.stopExpect()
 	terminal.cancelTOTPWait()
+	terminal.cancelTelnetLogin()
+	terminal.telnetLoginHandled = false
 	state.abortLoginOnDisconnect(session)
 	terminal.login = loginCommand{}
 	terminal.recording.stop()

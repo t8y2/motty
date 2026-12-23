@@ -277,6 +277,23 @@ type Terminal struct {
 	imageWake  func()
 
 	replyFn func([]byte)
+	// isolatedScreenReflow makes a width change reflow the visible screen
+	// separately from the scrollback. A Windows pseudo console reflows only
+	// its own viewport-sized buffer and lays out prompts in that coordinate
+	// space, so matching its screen keeps input where the program expects it;
+	// see SetIsolatedScreenReflow.
+	isolatedScreenReflow bool
+	// programStatus holds the records programs reported with OSC 7501. The
+	// callback sees the most urgent record when that display changes.
+	programStatus         programStatusStore
+	programStatusFn       func(ProgramStatus, bool)
+	programStatusShown    ProgramStatus
+	programStatusShownOK  bool
+	programStatusObserved bool
+	// hideSixel omits Sixel (4) from the DA1 attributes. Sixel is advertised by
+	// default; hiding it is a compatibility mode for login programs that fail
+	// when they see it.
+	hideSixel bool
 	// cellPixelsW and cellPixelsH are one character cell in device pixels, as
 	// the owner measured it; see SetCellPixels. Zero means not measured yet.
 	cellPixelsW, cellPixelsH int
@@ -426,6 +443,19 @@ func (t *Terminal) Modes() Modes { return t.modes }
 // with (device attributes, cursor position reports, color queries). The slice
 // is only valid during the call; the function must not block.
 func (t *Terminal) SetReply(reply func([]byte)) { t.replyFn = reply }
+
+// SetIsolatedScreenReflow controls whether a width change reflows the visible
+// screen on its own, independently of the scrollback above it. Terminals
+// normally reflow the history and screen as one stream, filling the viewport
+// from history again. A Windows pseudo console keeps only its viewport-sized
+// buffer: it reflows those rows alone and addresses the screen in their
+// coordinates. Isolated reflow keeps the terminal's screen laid out the same
+// way, leaving blank rows below the text when reflow shortens the screen, as
+// the pseudo console does.
+func (t *Terminal) SetIsolatedScreenReflow(on bool) { t.isolatedScreenReflow = on }
+
+// SetAdvertiseSixel controls whether DA1 reports Sixel graphics support.
+func (t *Terminal) SetAdvertiseSixel(on bool) { t.hideSixel = !on }
 
 // SetOutputLine installs a receiver for main-screen output lines when a hard
 // newline or cursor-moving escape sequence is received.
@@ -669,7 +699,7 @@ func (t *Terminal) rowOf(l *line) Row {
 	for len(marks) > 0 && int(marks[len(marks)-1].Col) >= markColumns {
 		marks = marks[:len(marks)-1]
 	}
-	return Row{Cells: cells, Marks: marks, ID: l.id, Version: l.version, Used: min(l.used, len(cells)), Wrapped: l.wrapped, Written: l.at}
+	return Row{Cells: cells, Marks: marks, ID: l.id, Version: l.version, Used: min(l.used, len(cells)), Wrapped: l.wrapped, WrittenMillis: l.at}
 }
 
 func (t *Terminal) lineAt(i int) *line {
@@ -819,6 +849,9 @@ func (t *Terminal) Reset() {
 	}
 	t.view = 0
 	t.title = ""
+	if t.programStatus.reset() {
+		t.programStatusChanged()
+	}
 	t.generation++
 	t.resetState()
 	if t.screenClearedFn != nil {
@@ -1263,7 +1296,7 @@ func (t *Terminal) Resize(cols, rows int) {
 	// not new output. Check before the resize moves the cursor or clears the
 	// input start that tells us the prompt is empty.
 	atPrompt := !t.onAlt && (t.inputEmpty(true) || t.promptRedraw && t.promptActive)
-	oldCols := t.cols
+	oldCols, oldRows := t.cols, t.rows
 	t.cols = cols
 	if cols != oldCols {
 		t.inputStartSet = false // reflow moves the line the shell is editing
@@ -1272,7 +1305,11 @@ func (t *Terminal) Resize(cols, rows int) {
 	}
 	t.tabs = defaultTabs(cols, t.tabs[:min(oldCols, cols)])
 	if cols != oldCols {
-		t.reflowMain()
+		if t.isolatedScreenReflow && !t.onAlt {
+			t.reflowMainIsolated()
+		} else {
+			t.reflowMain(rows == oldRows)
+		}
 	}
 
 	cursor := &t.cy
@@ -1281,14 +1318,18 @@ func (t *Terminal) Resize(cols, rows int) {
 		// row resizes to the main cursor captured when enterAlt ran rather than
 		// an unrelated older saved cursor left behind before ?47h / ?1047h
 		// (#2693).
-		t.resizeLines(&t.main, rows, &t.altMainY, true)
-		t.resizeLines(&t.alt, rows, cursor, false)
+		t.resizeLines(&t.main, rows, &t.altMainY, true, false)
+		t.resizeLines(&t.alt, rows, cursor, false, false)
 	} else {
-		t.resizeLines(&t.main, rows, cursor, true)
-		t.resizeLines(&t.alt, rows, nil, false)
+		t.resizeLines(&t.main, rows, cursor, true, t.isolatedScreenReflow)
+		t.resizeLines(&t.alt, rows, nil, false, false)
 	}
 	t.rows = rows
-	t.top, t.bot = 0, rows-1
+	// DECSTBM sets vertical margins only, so a column-only resize keeps the
+	// active scroll region and any pinned footer rows below t.bot intact (#3848).
+	if rows != oldRows {
+		t.top, t.bot = 0, rows-1
+	}
 	t.cx = min(t.cx, cols-1)
 	t.cy = clampInt(t.cy, 0, rows-1)
 	t.pend = false
@@ -1303,7 +1344,7 @@ func (t *Terminal) Resize(cols, rows int) {
 
 // resizeLines adapts one buffer to the new row count (and the already updated
 // column count). cursorY, when set, is the cursor row to keep on screen.
-func (t *Terminal) resizeLines(s *screen, rows int, cursorY *int, useHistory bool) {
+func (t *Terminal) resizeLines(s *screen, rows int, cursorY *int, useHistory, isolated bool) {
 	for _, l := range s.lines {
 		t.fitCols(l)
 	}
@@ -1352,7 +1393,7 @@ func (t *Terminal) resizeLines(s *screen, rows int, cursorY *int, useHistory boo
 		pulled := 0
 		if cursorY != nil {
 			*cursorY = clampInt(*cursorY, 0, len(s.lines)-1)
-			if useHistory && *cursorY == len(s.lines)-1 {
+			if useHistory && !isolated && *cursorY == len(s.lines)-1 {
 				pulled = min(rows-len(s.lines), t.histCount)
 			}
 		}
@@ -1585,17 +1626,18 @@ func (t *Terminal) Text() string {
 // breaks are preserved; trailing empty rows are omitted. Concealed cells are
 // exported as spaces rather than leaking their contents.
 func (t *Terminal) AppendRetainedText(dst []byte) []byte {
-	return t.appendRetainedText(dst, nil)
+	return t.appendRetainedText(dst, nil, false)
 }
 
 // AppendRetainedTextWithTimestamps appends the visible text retained by the
 // active terminal buffer, prefixing each timestamped logical line with the
-// local date and time it was written. Soft-wrapped rows stay joined.
-func (t *Terminal) AppendRetainedTextWithTimestamps(dst []byte) []byte {
-	return t.appendRetainedText(dst, time.Local)
+// local date and time it was written, with milliseconds when millis is set.
+// Soft-wrapped rows stay joined.
+func (t *Terminal) AppendRetainedTextWithTimestamps(dst []byte, millis bool) []byte {
+	return t.appendRetainedText(dst, time.Local, millis)
 }
 
-func (t *Terminal) appendRetainedText(dst []byte, timestampZone *time.Location) []byte {
+func (t *Terminal) appendRetainedText(dst []byte, timestampZone *time.Location, millis bool) []byte {
 	start := len(dst)
 	var written int64
 	for index := 0; index < t.bufferLineCount(); index++ {
@@ -1633,9 +1675,14 @@ func (t *Terminal) appendRetainedText(dst []byte, timestampZone *time.Location) 
 		// Wait for the first visible text of the logical line. A blank or
 		// entirely concealed line must not produce a timestamp on its own.
 		if written != 0 && len(dst) > lineStart {
-			const layout = time.DateTime + " "
-			var scratch [len(layout)]byte
-			prefix := time.Unix(written, 0).In(timestampZone).AppendFormat(scratch[:0], layout)
+			const secondsLayout = time.DateTime + " "
+			const millisLayout = time.DateTime + ".000 "
+			layout := secondsLayout
+			if millis {
+				layout = millisLayout
+			}
+			var scratch [len(millisLayout)]byte
+			prefix := time.UnixMilli(written).In(timestampZone).AppendFormat(scratch[:0], layout)
 			dst = slices.Insert(dst, lineStart, prefix...)
 			written = 0
 		}
@@ -1649,14 +1696,15 @@ func (t *Terminal) appendRetainedText(dst []byte, timestampZone *time.Location) 
 	return dst
 }
 
-// SetClock makes the terminal remember when each line is written: now returns
-// unix seconds and is called at most once per Write, not per line or character.
+// SetClockMillis makes the terminal remember when each line is written: now
+// returns unix milliseconds and is called at most once per Write, not per line
+// or character.
 // A line that is written over takes the time of that write, so a program that
 // repaints the screen in place moves its rows' times forward instead of leaving
 // them at the time each row first appeared. A nil clock stops recording and
 // costs one nil check per printed run. Lines keep their time when they scroll
 // into the history.
-func (t *Terminal) SetClock(now func() int64) {
+func (t *Terminal) SetClockMillis(now func() int64) {
 	t.clock = now
 	t.clockValid = false
 }
@@ -1687,7 +1735,7 @@ func (t *Terminal) LineID(line uint64) (uint64, bool) {
 }
 
 // clockNow is the time stamped on lines written by the current Write. Asking
-// the clock once keeps a burst of lines on the same second and keeps the clock
+// the clock once keeps a burst of lines on the same millisecond and keeps the clock
 // out of the per-character paths, which call stamp for every rune they print.
 func (t *Terminal) clockNow() int64 {
 	if !t.clockValid {

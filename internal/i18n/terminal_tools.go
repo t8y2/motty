@@ -181,6 +181,10 @@ type ToolsMessages struct {
 	SnippetCommand            string
 	SnippetCommandPlaceholder string
 	SnippetRun                string
+	SnippetBackground         string
+	SnippetBGRunFmt           string
+	SnippetBGDoneFmt          string
+	SnippetBGFailedFmt        string
 	SnippetLines              string
 	SnippetShortcut           string
 	SnippetShortcutNone       string
@@ -284,6 +288,7 @@ type ToolsMessages struct {
 	PaddingRoomy               string
 	LineHeightRow              string
 	GutterRow                  string
+	GutterMillis               string
 	OutputSaveTimeRow          string
 	OutputSaveTimeDescription  string
 	AutoLogRow                 string
@@ -292,6 +297,10 @@ type ToolsMessages struct {
 	AutoLogReveal              string
 	AutoLogRetention           string
 	AutoLogLimit               string
+	AutoLogSegment             string
+	AutoLogSegmentDescription  string
+	AutoLogKeep                string
+	AutoLogKeepDescription     string
 	AutoLogDaysFmt             string
 	AutoLogForever             string
 	AutoLogFull                string
@@ -712,6 +721,8 @@ type ToolsMessages struct {
 	FilesRevealMissingFmt           string
 	FilesKeepTimes                  string
 	FilesKeepTimesDescription       string
+	FilesCompressFolders            string
+	FilesCompressFoldersDescription string
 	FilesFollow                     string
 	FilesFollowDescription          string
 	FilesLocateFromTerminal         string
@@ -1101,6 +1112,7 @@ type ToolsMessages struct {
 	MenuSaveOutput                  string
 	MenuGutterNumbers               string
 	MenuGutterTime                  string
+	MenuGutterMillis                string
 	MenuWordWrap                    string
 	WordWrapDescription             string
 	MenuEncoding                    string
@@ -1213,6 +1225,8 @@ type ToolsMessages struct {
 	RemoteProcessEnvironmentUnsupported string
 	RemoteProcessEnvironmentUnreadable  string
 	RemoteContainerDetails              string
+	RemoteContainerCopyID               string
+	RemoteContainerCopyName             string
 	RemoteContainerDetailsTitle         string
 	RemoteContainerOverview             string
 	RemoteContainerEnvironmentEmpty     string

@@ -405,7 +405,7 @@ func (state *State) releaseIdleSFTP(session *Session) {
 	if len(view.outgoingCopies) > 0 {
 		return
 	}
-	if view.ownConnection() && !view.sudo {
+	if (view.ownConnection() || sessionOwnFileConnection(session)) && !view.sudo {
 		return
 	}
 	state.closeSFTP(session)
@@ -446,11 +446,11 @@ func (state *State) suspendIdleSFTP(session *Session) {
 	if view.panelBusy() {
 		return
 	}
-	if view.sudo || (view.dedicated != nil && !view.dedicated.ready) {
+	if view.sudo || (view.dedicated != nil && !view.dedicated.ready) || sessionDedicatedConnecting(session) {
 		state.releaseIdleSFTP(session)
 		return
 	}
-	if view.ownConnection() {
+	if view.ownConnection() || sessionOwnFileConnection(session) {
 		// Same as hiding it (see releaseIdleSFTP): the panel's worker and
 		// its connection stay while the workspace is away.
 		return

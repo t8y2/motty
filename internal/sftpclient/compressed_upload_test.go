@@ -192,6 +192,94 @@ func TestCompressedUploadFailedExtractionAndRetry(t *testing.T) {
 	checkArchiveCleanup(t, parent)
 }
 
+func TestAutomaticCompressedUploadUsesArchiveWhenAvailable(t *testing.T) {
+	worker, parent, run := archiveTestServer(t)
+	src := filepath.Join(t.TempDir(), "project")
+	dst := filepath.Join(parent, "project")
+	if err := os.MkdirAll(src, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "file.txt"), []byte("archived"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id, ok := worker.QueueCompressedUploadWithFallback(src, dst, true, run)
+	if !ok {
+		t.Fatal("folder not queued")
+	}
+	if result := archiveResult(t, worker, id); result.Err != nil {
+		t.Fatalf("automatic compressed upload: %+v", result)
+	}
+	if data, err := os.ReadFile(filepath.Join(dst, "file.txt")); err != nil || string(data) != "archived" {
+		t.Fatalf("uploaded file = %q, %v", data, err)
+	}
+	rows := worker.Transfers(nil)
+	if len(rows) != 1 || rows[0].ArchiveStage == 0 {
+		t.Fatalf("automatic upload skipped the archive: %+v", rows)
+	}
+	checkArchiveCleanup(t, parent)
+}
+
+func TestAutomaticCompressedUploadFallsBackWhenArchiveIsUnavailable(t *testing.T) {
+	worker, parent, _ := archiveTestServer(t)
+	src := filepath.Join(t.TempDir(), "project")
+	dst := filepath.Join(parent, "project")
+	if err := os.MkdirAll(filepath.Join(src, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "sub", "file.txt"), []byte("fallback"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id, ok := worker.QueueCompressedUploadWithFallback(src, dst, true, func(context.Context, string, int) ([]byte, error) {
+		return nil, errors.New("tar unavailable")
+	})
+	if !ok {
+		t.Fatal("folder not queued")
+	}
+	if result := archiveResult(t, worker, id); result.Err != nil || result.Files != 1 || result.Bytes != 8 {
+		t.Fatalf("fallback upload: %+v", result)
+	}
+	if data, err := os.ReadFile(filepath.Join(dst, "sub", "file.txt")); err != nil || string(data) != "fallback" {
+		t.Fatalf("uploaded file = %q, %v", data, err)
+	}
+	rows := worker.Transfers(nil)
+	if len(rows) != 1 || rows[0].ArchiveStage != 0 || rows[0].ArchiveFallback {
+		t.Fatalf("fallback kept archive state: %+v", rows)
+	}
+	checkArchiveCleanup(t, parent)
+}
+
+func TestAutomaticCompressedUploadFallsBackAfterExtractionFailure(t *testing.T) {
+	worker, parent, run := archiveTestServer(t)
+	src := filepath.Join(t.TempDir(), "project")
+	dst := filepath.Join(parent, "project")
+	if err := os.MkdirAll(src, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "file.txt"), []byte("contents"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id, ok := worker.QueueCompressedUploadWithFallback(src, dst, true, func(ctx context.Context, cmd string, limit int) ([]byte, error) {
+		if strings.Contains(cmd, "&& tar ") {
+			return nil, errors.New("tar refused")
+		}
+		return run(ctx, cmd, limit)
+	})
+	if !ok {
+		t.Fatal("folder not queued")
+	}
+	if result := archiveResult(t, worker, id); result.Err != nil {
+		t.Fatalf("fallback after extraction failure: %+v", result)
+	}
+	if data, err := os.ReadFile(filepath.Join(dst, "file.txt")); err != nil || string(data) != "contents" {
+		t.Fatalf("uploaded file = %q, %v", data, err)
+	}
+	rows := worker.Transfers(nil)
+	if len(rows) != 1 || rows[0].ArchiveStage != 0 {
+		t.Fatalf("fallback kept archive stage: %+v", rows)
+	}
+	checkArchiveCleanup(t, parent)
+}
+
 func TestCompressedMergeRejectsDestinationLinkAndRestoresPermissions(t *testing.T) {
 	worker, parent, run := archiveTestServer(t)
 	src, dst, outside := t.TempDir(), filepath.Join(parent, "project"), t.TempDir()

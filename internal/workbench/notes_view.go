@@ -224,9 +224,6 @@ func (s *State) commitNoteInline(n *notesUI) bool {
 }
 
 func (s *State) noteViewClick(id gfx.ID) bool {
-	if s.clickNoteFindActions(id) {
-		return true
-	}
 	n, v := s.noteContent(), &s.noteContent().view
 	if id == hitNoteDismiss {
 		v.menu = ""

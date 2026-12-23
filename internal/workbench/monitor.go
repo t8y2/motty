@@ -320,7 +320,7 @@ func (state *State) openMonitor(workspaceID layoutcore.WorkspaceID) {
 	active := workspaceID == state.deck.ActiveWorkspace()
 	wsSessionID := state.workspaceActiveSessionID(workspaceID)
 	willDetach := active && (state.sidePanelDetachedForSession(sidePanelMonitor, wsSessionID) || state.moduleDefaultDetached(moduleMonitorPanel))
-	if active && !willDetach && state.aiPanelVisible() && !state.sidePanelDetached(sidePanelAssistant) && !state.monitorAndAICanCoexist(workspaceID, state.viewport) {
+	if active && state.terminalPage() && !willDetach && state.ai.openWorkspaces[workspaceID] && !state.sidePanelDetached(sidePanelAssistant) && !state.monitorAndAICanCoexist(workspaceID, state.viewport) {
 		state.setAIPanelOpen(false)
 	}
 	c.MonitorOpen = true

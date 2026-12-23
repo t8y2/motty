@@ -353,7 +353,9 @@ func TestAContainerShellNamesItsContainerAndGoesBackToTheToolsOnExit(t *testing.
 		host.until(t, func() bool { return !w.ui.remote.loading })
 		state.containerShellMode = containerShellBash
 		selectRemoteToolsWindowRow(w, 0)
-		name := w.ui.remote.containers[0].Name
+		world.lentSFTP = &workbenchSFTPRemote{cwd: "/home/test"}
+		container := w.ui.remote.containers[0]
+		name := container.Name
 		w.act(hitRemoteShell)
 		host.until(t, func() bool { return !w.ui.remote.loading && len(state.sessions) == 2 })
 		if w.ui.remote.status != "" {
@@ -387,6 +389,17 @@ func TestAContainerShellNamesItsContainerAndGoesBackToTheToolsOnExit(t *testing.
 		}
 		if state.activeSessionID != shell.ID {
 			t.Fatal("the container shell did not open in front")
+		}
+		configureContainerFake(t, world.shared[0])
+		state.Click(hitSFTPOpen)
+		if location := shell.filesContainer; location == nil || location.id != container.ID || location.name != name {
+			t.Fatalf("the shell's file panel opened %v, want container %s", location, container.ID)
+		}
+		waitSFTP(t, state, shell, func(view *sftpView) bool {
+			return view.container && !view.busy && view.path == "/" && len(view.rows) == 2
+		})
+		if !state.switchSessionContainer(shell, nil) || shell.files == nil || shell.files.container {
+			t.Fatal("switching back to host files reopened the container")
 		}
 		shows := host.windows[0].shows
 		state.closeEndedSession(shell.ID)

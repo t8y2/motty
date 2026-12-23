@@ -311,20 +311,20 @@ func (state *State) typeRemoteCommand(session *Session, command string) bool {
 	return true
 }
 
-func (state *State) openRemoteContainerTab(sourceID uint32, name, command string) error {
+func (state *State) openRemoteContainerTab(sourceID uint32, target sftpContainerTarget, command string) error {
 	if w := state.remoteWindow; w != nil {
 		owner, source, ok := w.source()
 		if !ok || !owner.remoteToolsOffered(source) {
 			return errors.New(state.messages.History.StatusNotConnected)
 		}
 		owner.pendingContainerTools = w
-		err := owner.openContainerTab(source.ID, name, command)
+		err := owner.openContainerTab(source.ID, target, command)
 		if err == nil && owner.options.Raise != nil {
 			owner.options.Raise()
 		}
 		return err
 	}
-	return state.openContainerTab(sourceID, name, command)
+	return state.openContainerTab(sourceID, target, command)
 }
 
 func (state *State) finishRemoteTerminalAction() {

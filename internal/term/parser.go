@@ -641,6 +641,13 @@ func (t *Terminal) endOSC() {
 		// indistinguishable from the shell's own.
 		own := t.promptToken != ""
 		value := string(text)
+		// A shell prompt marker starts a new prompt even when it comes from a
+		// nested shell this session does not own: programs waiting on the
+		// previous prompt are gone. The status protocol's OSC 133 A carries no
+		// session token.
+		if strings.HasPrefix(value, "A") && (len(value) == 1 || value[1] == ';') {
+			t.DropTransientProgramStatus()
+		}
 		if value == "A"+suffix {
 			t.inputStartSet = false
 			t.markPromptStart(own)
@@ -725,6 +732,8 @@ func (t *Terminal) endOSC() {
 		}
 	case 52:
 		t.osc52(text)
+	case 7501:
+		t.osc7501(text)
 	case 1337:
 		if t.itermImage(text) {
 			// The decoder reads the payload in place; the next escape sequence
