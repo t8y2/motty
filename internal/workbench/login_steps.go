@@ -35,6 +35,7 @@ type expectStep struct {
 	Reply   string
 	TOTP    bool
 	DelayMS int
+	Prompt  string `json:",omitempty"`
 }
 
 func expectName(host Host) string { return hostSecretName(host.CatalogID, "login-expect") }
@@ -54,6 +55,9 @@ func (p expectPlan) validate(m expectLabels) string {
 	for _, s := range p.Steps {
 		if !validStepDelay(s.DelayMS) {
 			return m.invalidDelay
+		}
+		if !validSingleLineCommand(s.Prompt) {
+			return m.invalidPrompt
 		}
 		if s.TOTP && s.Reply != "" || !s.TOTP && (strings.TrimSpace(s.Reply) == "" || !validSingleLineCommand(s.Reply)) {
 			return m.invalid
@@ -108,6 +112,13 @@ func (state *State) expectChanges(h *Host, previous *Host) ([]vault.Change, stri
 	}
 	p := d.plan()
 	if msg := p.validate(m); msg != "" {
+		for i, step := range p.Steps {
+			if !validSingleLineCommand(step.Prompt) {
+				d.showPrompts, d.editDraft = true, !d.enabled
+				d.focusPrompt = hitExpectPrompt.At(i)
+				break
+			}
+		}
 		return nil, msg
 	}
 	if state.secrets.vault == nil {
@@ -224,6 +235,10 @@ var codePrompt = regexp.MustCompile(`(?i)^(?:` +
 	`|(?:请|請)?(?:输入|輸入)? *(?:手机|手機|动态|動態|一次性|身份验证|身份驗證|安全)? *(?:验证码|驗證碼|校验码|校驗碼|动态口令|動態口令|一次性口令|令牌 *(?:otp)?|otp|totp)` +
 	`) *[:：]$`)
 
+// Second passwords can be static. Only an exact, host-approved TOTP
+// prompt may opt in to these labels.
+var secondPassword = regexp.MustCompile(`(?i)^(?:(?:please +)?(?:enter|input|provide|type) +(?:your +|the +)?)?(?:2nd|second|secondary) +password *[:：]$`)
+
 // The same ">" can end both menus. Only remember evidence printed since
 // the last reply, never the transcript or a previous menu's options.
 type stepMenu struct {
@@ -236,6 +251,16 @@ var (
 	assetMenu  = regexp.MustCompile(`(?i)(?:资产|資產|主机|主機)(?:列表|清单|清單)|(?:选择|選擇)(?:目标|目標)?(?:资产|資產|主机|主機)|(?:asset|host|server) list|select (?:an? )?(?:asset|host|server)\b`)
 	menuOption = regexp.MustCompile(`^\s*(?:\[([^\]]+)\]|([0-9]+)[.)、]|([A-Za-z])\))\s*[^\s>]`)
 	menuPrompt = regexp.MustCompile(`(?i)^(?:opt>|\[host\]>|(?:(?:please\s+)?(?:select|choose)|choice|option)(?: (?:an? )?(?:option|asset|host|server))?\s*[:：>]|(?:请|請)?(?:选择|選擇|输入|輸入)(?:资产|資產|主机|主機|选项|選項|编号|編號|序号|序號)?\s*[:：>])$`)
+	// Only a complete input prompt at the cursor is evidence for these
+	// additional forms. A greeting or a search hint may contain the same words.
+	assetPrompt = regexp.MustCompile(`(?i)^(?:(?:请|請)?(?:选择|選擇|输入|輸入) *(?:目标|目標)? *(?:资产|資產|主机|主機|服务器|伺服器)(?:编号|編號|序号|序號|ID)?` +
+		`|(?:please +)?(?:select|choose|enter|input) +(?:(?:an?|the) +)?(?:target +)?(?:asset|host|server)(?: +(?:id|number))?)\s*[:：>]$`)
+	// These menu labels contain "verification" or "code". Only a configured
+	// whole-line match can distinguish them from the broader OTP heuristic.
+	customMenu = regexp.MustCompile(`(?i)^(?:(?:please +)?(?:select|choose|enter|input) +(?:(?:an?|the) +)?)?(?:verification (?:method|option)|(?:target +)?(?:asset|host|server) code)\s*[:：>]$`)
+	// A literal prompt can include a service label such as "[MFA] OTP:".
+	// Keep numbered options and single-letter shortcuts out of this exception.
+	promptLabel = regexp.MustCompile(`^\[\pL[\pL _-]+\]\s*(.+[:：])$`)
 )
 
 func (e *expectRun) observeLine(line string) {
@@ -265,10 +290,11 @@ func (e *expectRun) observeLine(line string) {
 }
 
 func (e *expectRun) menuReady(line string) bool {
-	if line != ">" && !menuPrompt.MatchString(line) {
+	asset := assetPrompt.MatchString(line)
+	if !asset && line != ">" && !menuPrompt.MatchString(line) {
 		return false
 	}
-	asset := e.menu.asset || assetMenu.MatchString(line) || strings.EqualFold(line, "[Host]>")
+	asset = asset || e.menu.asset || assetMenu.MatchString(line) || strings.EqualFold(line, "[Host]>")
 	if e.step > 0 && e.plan.Steps[e.step-1].TOTP {
 		return asset || e.menu.listed
 	}
@@ -284,6 +310,55 @@ func (e *expectRun) echo(line string) bool {
 	}
 	prev := e.plan.Steps[e.step-1]
 	return !prev.TOTP && isEchoOfLoginLine(line, prev.Reply, e.beforePrompt)
+}
+
+func normalizeStepPrompt(line string) string {
+	return strings.ToLower(strings.ReplaceAll(strings.TrimSpace(line), "：", ":"))
+}
+
+// A literal prompt replaces detection for one step, never the checks for
+// answering the wrong kind of question.
+func (e *expectRun) checkPrompt(line string) (ready, cancel bool) {
+	step := e.plan.Steps[e.step]
+	custom := step.Prompt != ""
+	if custom {
+		want, got := normalizeStepPrompt(step.Prompt), normalizeStepPrompt(line)
+		// A read can end in the middle of "2nd Password:".
+		if len(got) < len(want) && strings.HasPrefix(want, got) && !strings.HasSuffix(got, ":") {
+			return false, false
+		}
+		ready = got == want
+	}
+	if menuOption.MatchString(line) {
+		label := promptLabel.FindStringSubmatch(line)
+		if !ready || label == nil {
+			return false, false
+		}
+		line = label[1]
+	}
+	if ready && customMenu.MatchString(line) {
+		return !step.TOTP, step.TOTP
+	}
+	code := codePrompt.MatchString(line)
+	if !step.TOTP {
+		if code || cmdhistory.PasswordPrompt(line) || classifyOTPPrompt(line) != noOTPPrompt {
+			return false, true
+		}
+		if !custom {
+			ready = e.menuReady(line)
+		}
+		return ready, false
+	}
+	if ready {
+		if line == ">" || menuPrompt.MatchString(line) || assetPrompt.MatchString(line) || methodMenu.MatchString(line) {
+			return false, true
+		}
+		code = code || secondPassword.MatchString(line) || classifyOTPPrompt(line) == codeOnlyPrompt
+	}
+	if !code && cmdhistory.PasswordPrompt(line) {
+		return false, true
+	}
+	return ready || !custom && code, false
 }
 
 // A nonempty status ends the sequence. Otherwise keep waiting for output or a wake.
@@ -325,15 +400,15 @@ func (state *State) advanceExpect(s *Session, pending, stopped bool) string {
 	if familiarShellPrompt.MatchString(line) || windowsPowerShellPrompt.MatchString(line) || windowsCmdPrompt.MatchString(line) {
 		return m.cancelled
 	}
-	if menuBusy.MatchString(line) || menuOption.MatchString(line) {
+	if menuBusy.MatchString(line) {
 		e.schedule(state, e.deadline)
 		return ""
 	}
-	code := codePrompt.MatchString(line)
-	if !code && cmdhistory.PasswordPrompt(line) || !step.TOTP && (code || classifyOTPPrompt(line) != noOTPPrompt) {
+	matched, cancel := e.checkPrompt(line)
+	if cancel {
 		return m.cancelled
 	}
-	if step.TOTP && !code || !step.TOTP && !e.menuReady(line) {
+	if !matched {
 		e.schedule(state, e.deadline)
 		return ""
 	}

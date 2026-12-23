@@ -173,7 +173,7 @@ type hostFormBody struct {
 	startHeader, startIcon, startBrowse ui.Box
 	// fields are the page's text fields of this frame, for the tab ring: a control
 	// outside the clipped viewport is still reachable from the keyboard.
-	fields     [20 + 2*maxExpectSteps]hostFormFieldRef
+	fields     [20 + 3*maxExpectSteps]hostFormFieldRef
 	fieldCount int
 }
 
