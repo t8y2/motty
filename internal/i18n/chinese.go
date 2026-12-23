@@ -1493,7 +1493,7 @@ var ChineseMessages = Messages{
 	KeyHide:                     "隐藏私钥",
 
 	ForwardTitle:                  "端口转发",
-	ForwardDescription:            "通过 SSH 建立本地、远程、SOCKS5 或 HTTP CONNECT 监听。只有手动启动后才会监听。",
+	ForwardDescription:            "通过 SSH 建立本地、远程、SOCKS5 或 HTTP CONNECT 监听。",
 	ForwardAdd:                    "新建转发",
 	ForwardRemove:                 "移除",
 	ForwardStart:                  "启动",
@@ -1544,7 +1544,7 @@ var ChineseMessages = Messages{
 	ForwardFieldDestination:       "目标主机",
 	ForwardFieldDestinationPort:   "目标端口",
 	ForwardFieldAutoStart:         "随服务器自动开启",
-	ForwardAutoStartHelp:          "连接到该服务器的标签页建立连接时，自动启动这条转发，无需再回到“端口转发”页手动开启。已在运行的转发不受影响。",
+	ForwardAutoStartHelp:          "Motty 启动时，以及连接到该服务器的标签页建立连接时，自动启动这条转发，无需再回到“端口转发”页手动开启。已在运行的转发不受影响。",
 	ForwardFieldResume:            "断线后自动恢复",
 	ForwardResumeHelp:             "SSH 连接意外断开后，在连接恢复时重新启动这条转发。需要先在“设置 → 连接”中打开自动重连。",
 	ForwardFieldViaShell:          "经主机的终端中继",

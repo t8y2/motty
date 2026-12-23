@@ -1493,7 +1493,7 @@ var TraditionalMessages = Messages{
 	KeyHide:                     "隱藏私密金鑰",
 
 	ForwardTitle:                  "連接埠轉發",
-	ForwardDescription:            "透過 SSH 建立本機、遠端、SOCKS5 或 HTTP CONNECT 監聽。只有手動啟動後才會監聽。",
+	ForwardDescription:            "透過 SSH 建立本機、遠端、SOCKS5 或 HTTP CONNECT 監聽。",
 	ForwardAdd:                    "新增轉發",
 	ForwardRemove:                 "移除",
 	ForwardStart:                  "啟動",
@@ -1544,7 +1544,7 @@ var TraditionalMessages = Messages{
 	ForwardFieldDestination:       "目標主機",
 	ForwardFieldDestinationPort:   "目標連接埠",
 	ForwardFieldAutoStart:         "隨伺服器自動開啟",
-	ForwardAutoStartHelp:          "連線到該伺服器的分頁建立連線時，自動啟動這條轉發，無需再回到「連接埠轉發」頁手動開啟。已在執行的轉發不受影響。",
+	ForwardAutoStartHelp:          "Motty 啟動時，以及連線到該伺服器的分頁建立連線時，自動啟動這條轉發，無需再回到「連接埠轉發」頁手動開啟。已在執行的轉發不受影響。",
 	ForwardFieldResume:            "斷線後自動恢復",
 	ForwardResumeHelp:             "SSH 連線意外中斷後，在連線恢復時重新啟動這條轉發。需要先在「設定 → 連線」中開啟自動重新連線。",
 	ForwardFieldViaShell:          "經主機的終端機中繼",

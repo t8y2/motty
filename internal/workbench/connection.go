@@ -1386,6 +1386,10 @@ func (state *State) Wake() {
 			state.openStartupSessions()
 		}
 	}
+	if state.forwardStartPending {
+		state.forwardStartPending = false
+		state.startAutoStartForwards()
+	}
 	state.applyLinkChange()
 	state.advanceReconnects()
 	state.pumpHostTest()

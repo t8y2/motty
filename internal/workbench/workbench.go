@@ -1225,6 +1225,7 @@ type State struct {
 	tooltip                 components.HoverTooltip
 	selectTypeahead         selectTypeahead
 	restorePending          bool                   // restored tabs have not yet been connected (see connectRestoredSessions)
+	forwardStartPending     bool                   // saved auto-start forwards have not yet been started (see startAutoStartForwards)
 	savedActiveWorkspace    layoutcore.WorkspaceID // the tab that was active in the saved window
 	preparingInitialLocal   bool                   // local startup sessions use the background shell path
 	startupTextSession      uint32                 // the one terminal holding early input for the focused control
@@ -1961,6 +1962,7 @@ func (state *State) loadApplicationProfile() {
 	// connection's wake-ups would have nowhere to go and its progress would
 	// never reach the screen.
 	state.restorePending = state.startupWanted()
+	state.forwardStartPending = state.claimAutoStartForwards()
 	state.savedActiveWorkspace = state.deck.ActiveWorkspace()
 	switch {
 	case err != nil:

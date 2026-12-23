@@ -41,6 +41,9 @@ type Group struct {
 	// x11Remote is the built-in X11 server's TCP listener, which belongs to the
 	// process rather than to one window: every window of the group shares it.
 	x11Remote *x11RemoteManager
+	// autoStartForwardsClaimed is set by the first window that loads the saved
+	// forwards, so later windows do not start the same listeners again.
+	autoStartForwardsClaimed bool
 }
 
 // NewGroup returns an empty group.
@@ -48,6 +51,18 @@ func NewGroup() *Group {
 	group := &Group{}
 	group.x11Remote = newX11RemoteManager(group, nil)
 	return group
+}
+
+// claimAutoStartForwards reports whether the calling window is the first in
+// this process to start the saved auto-start forwards.
+func (group *Group) claimAutoStartForwards() bool {
+	group.mu.Lock()
+	defer group.mu.Unlock()
+	if group.autoStartForwardsClaimed {
+		return false
+	}
+	group.autoStartForwardsClaimed = true
+	return true
 }
 
 // empty reports whether no window of the group is open.

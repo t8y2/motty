@@ -1493,7 +1493,7 @@ var EnglishMessages = Messages{
 	KeyHide:                     "Hide private key",
 
 	ForwardTitle:                  "Port Forwarding",
-	ForwardDescription:            "Route TCP listeners across SSH with local, remote, SOCKS5, or HTTP CONNECT rules. Nothing listens until started.",
+	ForwardDescription:            "Route TCP listeners across SSH with local, remote, SOCKS5, or HTTP CONNECT rules.",
 	ForwardAdd:                    "New Forward",
 	ForwardRemove:                 "Remove",
 	ForwardStart:                  "Start",
@@ -1544,7 +1544,7 @@ var EnglishMessages = Messages{
 	ForwardFieldDestination:       "Destination host",
 	ForwardFieldDestinationPort:   "Destination port",
 	ForwardFieldAutoStart:         "Start with the server",
-	ForwardAutoStartHelp:          "Start this forward automatically whenever a tab connects to its server, so you do not have to open it from the Forwards page. A forward that is already running is left as it is.",
+	ForwardAutoStartHelp:          "Start this forward automatically when Motty opens and whenever a tab connects to its server, so you do not have to open it from the Forwards page. A forward that is already running is left as it is.",
 	ForwardFieldResume:            "Resume after reconnect",
 	ForwardResumeHelp:             "When the SSH connection drops unexpectedly, start this forward again once it has reconnected. Turn on Automatic reconnect in Settings → Connection first.",
 	ForwardFieldViaShell:          "Relay through the host's shell",
