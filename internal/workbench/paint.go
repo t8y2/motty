@@ -532,8 +532,13 @@ const (
 	// against the window's top edge (Fitts's law), as in Chrome and Edge.
 	barTabReach = (TitlebarHeight - barTabHeight) / 2
 	barGap      = float32(4)
-	barTabMin   = float32(96)
-	barTabMax   = float32(170)
+	// barDragGap is the extra empty strip the horizontal tab room keeps after
+	// the new-tab button for moving the window. The bar is the custom
+	// titlebar's move region, and once the full-height tab hit regions fill it
+	// they leave only barGap between them.
+	barDragGap = float32(28)
+	barTabMin  = float32(96)
+	barTabMax  = float32(170)
 )
 
 // tabGlideMotion is how a horizontal tab slides to the place its neighbours'
@@ -1293,7 +1298,13 @@ func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geome
 		// titles up to the maximum; uniform tabs all take the maximum. Either way
 		// they narrow together to barTabMin when the strip runs short. The new-tab
 		// button follows the last tab, or ends the room when they do not fit.
-		tabRoom := ui.Stack().Grow(1).MarginSides(0, barGap, 0, 0)
+		// Horizontal tabs keep a drag strip after the new-tab button; vertical
+		// tabs already leave the title slot empty for moving the window.
+		tabRoomRight := barGap
+		if state.tabOrientation != tabsVertical {
+			tabRoomRight += barDragGap
+		}
+		tabRoom := ui.Stack().Grow(1).MarginSides(0, tabRoomRight, 0, 0)
 		if state.tabOrientation == tabsVertical && visibleFileTabs == 0 {
 			tabRoom.Grow(0).Width(barButtonSize)
 		}
