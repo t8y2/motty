@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"log"
 	"errors"
 
 	"motty/internal/sshconn"
