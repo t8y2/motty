@@ -31,7 +31,7 @@ var traditionalCommandSafety = CommandSafetyMessages{
 type CommandSafetyMessages struct {
 	Title, Description, DeviceDetail, PhraseHintFmt, PhraseField, UnknownTarget string
 	DeleteDetail, TruncateDetail, GitCleanDetail, GitResetDetail, NestedShellDetail string
-	TargetLabel, OriginalLabel, Hint, Cancel, Confirm, Send, SendOnOne, SendOnAnother, Canceled, Disabled, EditForTesting string
+	TargetLabel, OriginalLabel, Hint, Cancel, Confirm, Send, Canceled, Disabled string
 }
 
 var englishCommandSafety = CommandSafetyMessages{
@@ -51,11 +51,8 @@ var englishCommandSafety = CommandSafetyMessages{
 	Cancel: "Cancel and keep editing",
 	Confirm: "Send anyway",
 	Send: "Send risky command",
-	SendOnOne: "Bottom-right action for protected confirmation fields.",
-	SendOnAnother: "Double-check that focus is still in the confirmation dialog. This sends the held input once.",
 	Canceled: "Dangerous command was not sent.",
 	Disabled: "The held command could not be sent. Recheck the terminal after cancelling.",
-	EditForTesting: "Command safety is disabled on this test build.",
 	UnknownTarget: "No active SSH session",
 }
 
@@ -76,10 +73,7 @@ var chineseCommandSafety = CommandSafetyMessages{
 	Cancel: "取消，继续编辑",
 	Confirm: "仍然发送",
 	Send: "发送危险命令",
-	SendOnOne: "右下确认按钮所在的占位；用发送短语确认一次。",
-	SendOnAnother: "确认焦点仍在对话框后，把暂存的输入发送一次。",
 	Canceled: "危险命令未发送。",
 	Disabled: "暂存的命令无法发送，取消后请重新检查终端。",
-	EditForTesting: "测试构建已关闭危险命令提示。",
 	UnknownTarget: "没有活动的 SSH 会话",
 }

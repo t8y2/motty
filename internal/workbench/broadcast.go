@@ -82,15 +82,42 @@ func (state *State) typed(session *Session, input []byte) bool {
 // sendReviewedTerminalInput keeps application sends explicit on every pane,
 // including panes that cannot currently review a submission.
 func (state *State) sendReviewedTerminalInput(session *Session, input []byte, broadcast bool) bool {
-	state.completionFlushPendingCycle(session)
-	if !session.term.submitSnippet(input) { return false }
-	state.wakeTypingBehindProbe(session)
+	targets := []reviewedTerminalTarget{snapshotReviewedTarget(session)}
 	if broadcast && state.broadcasting(session.ID) {
 		state.forEachBroadcastPeer(session.ID, func(peer *Session) {
-			if state.modal != modalCommandSafety && peer.term.submitSnippet(input) { state.wakeTypingBehindProbe(peer) }
+			targets = append(targets, snapshotReviewedTarget(peer))
 		})
 	}
-	return state.modal != modalCommandSafety
+	return state.sendReviewedTargets(targets, func(*Session) []byte { return input }, 0, nil)
+}
+
+type reviewedTerminalTarget struct { id uint32; owner *terminal; token string }
+
+func snapshotReviewedTarget(session *Session) reviewedTerminalTarget {
+	return reviewedTerminalTarget{session.ID, session.term, session.term.folderToken}
+}
+
+// A confirmation resumes the remaining snapshot, never the original send
+// form or a fresh broadcast selection. Cancel discards the remainder.
+func (state *State) sendReviewedTargets(targets []reviewedTerminalTarget, encode func(*Session) []byte, sent int, done func(int)) bool {
+	if state.modal == modalCommandSafety { return false }
+	for i, target := range targets {
+		session, ok := state.sessionByIDPointer(target.id)
+		if !ok || session.term == nil || session.term != target.owner || session.term.folderToken != target.token { continue }
+		state.completionFlushPendingCycle(session)
+		if session.term.submitSnippet(encode(session)) {
+			sent++
+			state.wakeTypingBehindProbe(session)
+		}
+		if state.modal == modalCommandSafety {
+			if state.commandSafety.pending.owner == target.owner {
+				state.commandSafety.pending.afterSend = func() { state.sendReviewedTargets(targets[i+1:], encode, sent+1, done) }
+			}
+			return false
+		}
+	}
+	if done != nil { done(sent) }
+	return sent > 0
 }
 
 // typedKey sends bytes a key encoder produced for the session's program. They
