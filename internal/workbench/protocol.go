@@ -743,7 +743,11 @@ type streamRequest struct {
 	Host    Host
 	Timeout time.Duration
 	Proxy   *sshconn.Proxy
-	Notify  func()
+	// Direct opens the device's byte stream when set. Nil dials with this
+	// computer's network stack. A page whose network lives behind a relay
+	// supplies its own dialer here, as it does for SSH and remote desktops.
+	Direct func(context.Context, string, string) (net.Conn, error)
+	Notify func()
 }
 
 // openStream opens the stream a Telnet or serial host describes. Tests replace
@@ -754,7 +758,14 @@ func openStream(ctx context.Context, request streamRequest) (Shell, error) {
 	case protocolTelnet:
 		address := net.JoinHostPort(host.Address, strconv.Itoa(int(host.Port)))
 		var dialer telnet.Dialer
-		if request.Proxy.Uses(address) {
+		switch {
+		case request.Direct != nil:
+			// The client's network owns how the device is reached; a transport
+			// proxy configured for this computer has nothing to add to that path.
+			dialer = func(ctx context.Context, address string) (net.Conn, error) {
+				return request.Direct(ctx, "tcp", address)
+			}
+		case request.Proxy.Uses(address):
 			dialer = func(ctx context.Context, address string) (net.Conn, error) {
 				return request.Proxy.DialAs(ctx, request.Timeout, address, host.User)
 			}
@@ -800,7 +811,7 @@ func (state *State) newStreamConn(host Host, notify func()) *streamConn {
 		conn.method = "serial"
 	}
 	conn.status = sshconn.Status{Version: 1, Phase: sshconn.PhaseConnecting}
-	request := streamRequest{Host: host, Timeout: state.connectionTimeout, Proxy: state.proxyForHost(host), Notify: notify}
+	request := streamRequest{Host: host, Timeout: state.connectionTimeout, Proxy: state.proxyForHost(host), Direct: state.options.DialDirect, Notify: notify}
 	open := state.openStream
 	if open == nil {
 		open = openStream

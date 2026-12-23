@@ -272,9 +272,10 @@ type Options struct {
 	// Dial starts a connection. Nil dials for real.
 	Dial func(sshconn.Config) Connection
 	// DialDirect opens a direct byte stream to address as this client reaches
-	// the network: a remote desktop's server, or the destination of a remote
-	// forward. Nil dials with this computer's network stack. A page, which has
-	// no stack of its own, relays through the machine that serves it.
+	// the network: a remote desktop's server, the destination of a remote
+	// forward, or a Telnet device. Nil dials with this computer's network
+	// stack. A page, which has no stack of its own, relays through the machine
+	// that serves it.
 	DialDirect func(context.Context, string, string) (net.Conn, error)
 	// ListenLocal opens a forward's local listener, the one a user's programs
 	// connect to. Nil binds with this computer's network stack. A page cannot
