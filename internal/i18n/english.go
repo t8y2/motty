@@ -3720,6 +3720,8 @@ var englishTools = ToolsMessages{
 	RemoteProcessEnvironmentUnsupported: "Reading remote process environment variables is not supported on this system.",
 	RemoteProcessEnvironmentUnreadable:  "The process environment could not be read. Check the SSH user's permissions, refresh, and try again.",
 	RemoteContainerDetails:              "View details",
+	RemoteContainerCopyID:               "Copy container ID",
+	RemoteContainerCopyName:             "Copy container name",
 	RemoteContainerDetailsTitle:         "Container details",
 	RemoteContainerOverview:             "Overview",
 	RemoteContainerEnvironmentEmpty:     "This container has no configured environment variables.",

@@ -3720,6 +3720,8 @@ var chineseTools = ToolsMessages{
 	RemoteProcessEnvironmentUnsupported: "当前系统暂不支持读取远程进程的环境变量。",
 	RemoteProcessEnvironmentUnreadable:  "无法读取该进程的环境变量。请确认当前 SSH 用户有权限，并刷新后重试。",
 	RemoteContainerDetails:              "查看详情",
+	RemoteContainerCopyID:               "复制容器 ID",
+	RemoteContainerCopyName:             "复制容器名称",
 	RemoteContainerDetailsTitle:         "容器详情",
 	RemoteContainerOverview:             "概览",
 	RemoteContainerEnvironmentEmpty:     "该容器没有配置环境变量。",
