@@ -338,6 +338,7 @@ var syncedSettings = map[string]bool{
 	"toolbars":                     true,
 	"toast_position":               true,
 	"terminal_bell_off":            true,
+	"terminal_link_detection_off":  true,
 	"terminal_link_plain_click":    true,
 	"terminal_input_click_off":     true,
 	"terminal_scheme":              true,

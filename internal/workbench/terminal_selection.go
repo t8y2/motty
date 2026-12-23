@@ -642,6 +642,7 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 		}
 	}
 	terminal.screen.SetWordSeparators(state.terminalWordSeparators)
+	terminal.screen.SetLinkDetection(!state.terminalLinkDetectionOff)
 	selection := &terminal.selection
 	position := state.terminalPositionAt(session, event.X, event.Y)
 	adjusted := position

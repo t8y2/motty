@@ -358,6 +358,8 @@ type ToolsMessages struct {
 	CtrlVPasteDescription           string
 	InputClickRow                   string
 	InputClickDescription           string
+	LinkDetectRow                   string
+	LinkDetectDescription           string
 	LinkPlainClickRow               string
 	LinkPlainClickDescription       string
 	BellRow                         string

@@ -678,6 +678,8 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		}
 	case "terminal_option":
 		change = func() { s.terminalOption = settingsOptionChoices[idx] }
+	case "terminal_link_detect":
+		change = func() { s.setTerminalLinkDetection(on) }
 	case "terminal_word_separators":
 		change = func() { s.terminalWordSeparators = str; s.terminalWordEditor = *text.NewEditor(str) }
 	case "terminal_clipboard":

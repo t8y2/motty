@@ -347,8 +347,10 @@ type Terminal struct {
 	inputEnvironmentFn func(InputEnvironment)
 	homeDirectoryFn    func(string)
 	pathLink           func(string) (string, bool)
-	commandStartFn     func()
-	commandFinishedFn  func(int)
+	// linkDetectionOff leaves only explicit OSC 8 links; see SetLinkDetection.
+	linkDetectionOff  bool
+	commandStartFn    func()
+	commandFinishedFn func(int)
 	// commands records completed shell command blocks for presentation. It is
 	// deliberately independent of the callbacks above, which describe whether
 	// the shell is ready for input and predate command decorations.

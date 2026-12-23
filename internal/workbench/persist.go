@@ -194,6 +194,7 @@ type savedState struct {
 	TerminalPasteLineDelayMS     int          `json:"terminal_paste_line_delay_ms,omitempty"`
 	TerminalInputClickOff        bool         `json:"terminal_input_click_off,omitempty"`
 	TerminalLinkPlainClick       bool         `json:"terminal_link_plain_click,omitempty"`
+	TerminalLinkDetectionOff     bool         `json:"terminal_link_detection_off,omitempty"`
 	AIPanelWidth                 float32      `json:"ai_panel_width,omitempty"`
 	AIComposerHeight             float32      `json:"ai_composer_height,omitempty"`
 	MonitorPanelWidth            float32      `json:"monitor_panel_width,omitempty"`
@@ -888,6 +889,7 @@ func (state *State) snapshot() savedState {
 		TerminalPasteLineDelayMS:     state.pasteLineDelayMS,
 		TerminalInputClickOff:        state.terminalInputClickOff,
 		TerminalLinkPlainClick:       state.terminalLinkPlainClick,
+		TerminalLinkDetectionOff:     state.terminalLinkDetectionOff,
 		AIPanelWidth:                 state.ai.panelWidth,
 		AIComposerHeight:             state.ai.composerHeight,
 		MonitorPanelWidth:            state.monitorWidth,
@@ -1764,6 +1766,7 @@ func (state *State) restoreShared(saved savedState) {
 	}
 	state.terminalInputClickOff = saved.TerminalInputClickOff
 	state.terminalLinkPlainClick = saved.TerminalLinkPlainClick
+	state.terminalLinkDetectionOff = saved.TerminalLinkDetectionOff
 	state.restoreCustomSchemes(saved.CustomSchemes)
 	if saved.TerminalSchemeDark == "" && saved.TerminalSchemeLight == "" && saved.TerminalScheme != "" {
 		state.terminalSchemes[appearanceDark], state.terminalSchemes[appearanceLight] = state.migrateTerminalScheme(saved.TerminalScheme)

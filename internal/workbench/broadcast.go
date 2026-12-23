@@ -729,6 +729,10 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 	case id == hitSettingsBellToggle:
 		state.terminalBellOff = !state.terminalBellOff
 		state.save()
+	case id == hitSettingsLinkDetect:
+		if state.setTerminalLinkDetection(!state.terminalLinkDetectionOff) {
+			state.save()
+		}
 	case id == hitSettingsLinkPlainClick:
 		state.terminalLinkPlainClick = !state.terminalLinkPlainClick
 		state.save()
