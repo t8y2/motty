@@ -16,6 +16,7 @@ import (
 var (
 	hitSFTPDetachedChip       = tree.ID(sftpWindowHits, "detached-chip")
 	hitSFTPDetachedDock       = tree.ID(sftpWindowHits, "detached-dock")
+	hitSFTPDetachedPin        = tree.ID(sftpWindowHits, "detached-pin")
 	hitPinnedSFTPMenuDismiss  = tree.ID(sftpWindowHits, "pinned-menu-dismiss")
 	hitPinnedSFTPMenuPopOut   = tree.ID(sftpWindowHits, "pinned-menu-pop-out")
 	hitPinnedSFTPMenuDockBack = tree.ID(sftpWindowHits, "pinned-menu-dock-back")
@@ -157,14 +158,19 @@ func (w *sftpWindow) declareDetachedWindowView() {
 	}
 	ui.Column().Fill().Children(func() {
 		declareDetachedTitlebar(state.pal, detachedTitlebarSpec{
-			icon:     lucideIcons[iconFolderOpen],
-			title:    state.messages.SFTPWindow.Title,
-			subtitle: w.detachedSubtitle(),
-			chipID:   hitSFTPDetachedChip,
-			chipHint: state.messages.ModuleWindows.DragChipHint,
-			dockID:   hitSFTPDetachedDock,
-			dockHint: state.messages.ModuleWindows.DockBack,
-			onDock:   func() { state.dockSFTPWorkspaceToMain(true) },
+			icon:      lucideIcons[iconFolderOpen],
+			title:     state.messages.SFTPWindow.Title,
+			subtitle:  w.detachedSubtitle(),
+			chipID:    hitSFTPDetachedChip,
+			chipHint:  state.messages.ModuleWindows.DragChipHint,
+			pinID:     hitSFTPDetachedPin,
+			pinHint:   state.messages.ModuleWindows.Pin,
+			unpinHint: state.messages.ModuleWindows.Unpin,
+			pinned:    pinnedContentWindow(w.detachedWindow),
+			onPin:     func() { toggleContentWindowPinned(w.detachedWindow) },
+			dockID:    hitSFTPDetachedDock,
+			dockHint:  state.messages.ModuleWindows.DockBack,
+			onDock:    func() { state.dockSFTPWorkspaceToMain(true) },
 		})
 		ui.Slot().Grow(1).FillWidth()
 	})
@@ -284,8 +290,9 @@ func (w *sftpWindow) paintDetachedWindow(canvas *gfx.Canvas, size gfx.Size) {
 }
 
 func (w *sftpWindow) detachedClick(id gfx.ID) {
-	// Dock-back is handled once by declareDetachedTitlebar's btn.Clicked().
-	if id == hitSFTPDetachedDock {
+	// Dock-back and pin are handled once by declareDetachedTitlebar's
+	// btn.Clicked(); the workspace body must not see their hit IDs.
+	if id == hitSFTPDetachedDock || id == hitSFTPDetachedPin {
 		return
 	}
 	w.click(id)
