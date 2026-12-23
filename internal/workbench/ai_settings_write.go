@@ -598,7 +598,7 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		if int(normalizeTerminalFontSize(float32(num))) != num {
 			return nil, fmt.Errorf("font size must be %g-%g", terminalFontSizeMin, terminalFontSizeMax)
 		}
-		change = func() { s.setTerminalFontSize(float32(num)) }
+		change = func() { s.setTerminalFontSizeSetting(float32(num)) }
 	case "terminal_command_blocks":
 		change = func() { s.applyTerminalCommandBlocks(on) }
 	case "terminal_intense":

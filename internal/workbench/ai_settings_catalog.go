@@ -210,7 +210,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	section = t.SchemeGroup
 	add("terminal_scheme", t.SchemeGroup, map[string]string{"dark": s.terminalSchemes[appearanceDark], "light": s.terminalSchemes[appearanceLight]}, map[string]string{"dark": cmp.Or(p.TerminalSchemeDark, defaultSchemeID), "light": cmp.Or(p.TerminalSchemeLight, defaultSchemeID)})
 	section = m.SettingsSecFont
-	add("terminal_font_size", m.SettingsTerminalFontSize, int(s.terminalFontSize), int(normalizeTerminalFontSize(float32(p.TerminalFontSize))))
+	add("terminal_font_size", m.SettingsTerminalFontSize, int(s.terminalFontSizeBase), int(normalizeTerminalFontSize(float32(p.TerminalFontSize))))
 	font := "system"
 	if terminalFontFaceFromString(p.TerminalFontFace) == gfx.MonoClassic {
 		font = "classic"

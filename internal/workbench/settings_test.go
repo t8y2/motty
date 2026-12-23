@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"testing"
@@ -1595,5 +1596,65 @@ func TestZoomResetReturnsToConfiguredTerminalFontSize(t *testing.T) {
 	restarted.zoomTerminal(0, true)
 	if restarted.terminalFontSize != 20 {
 		t.Fatalf("reset after restart = %v, want the configured 20", restarted.terminalFontSize)
+	}
+}
+
+func TestTerminalFontSizeBaseStaysInSyncAcrossSettingsPaths(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	state.selectSettingsTab(settingsTabTerminalDisplay)
+	for range 7 {
+		state.Click(hitSettingsFontSizeUp)
+	}
+	if state.terminalFontSizeBase != 20 || state.terminalFontSize != 20 {
+		t.Fatalf("configured size = %v / %v, want 20 / 20", state.terminalFontSizeBase, state.terminalFontSize)
+	}
+	// A zoom changes the running size only; the settings row keeps showing the
+	// configured size that Ctrl+0 returns to.
+	state.zoomTerminal(2, false)
+	if state.terminalFontSize != 22 || state.fontSizeLabel() != "20 pt" {
+		t.Fatalf("zoomed size = %v (%q), want 22 with the row still at 20 pt", state.terminalFontSize, state.fontSizeLabel())
+	}
+	// The stepper edits the configured size, not the temporary zoom.
+	state.Click(hitSettingsFontSizeDown)
+	if state.terminalFontSizeBase != 19 || state.terminalFontSize != 19 || state.fontSizeLabel() != "19 pt" {
+		t.Fatalf("after stepper: base=%v current=%v label=%q, want 19 / 19 / 19 pt", state.terminalFontSizeBase, state.terminalFontSize, state.fontSizeLabel())
+	}
+	// Restoring the page's defaults drops the configured size too, so Ctrl+0
+	// returns to the built-in default instead of the old configured size.
+	state.restoreSettingsDefaults(settingsTerminal, settingsTabTerminalDisplay)
+	if state.terminalFontSizeBase != terminalFontSizeDefault || state.terminalFontSize != terminalFontSizeDefault {
+		t.Fatalf("after restore defaults: base=%v current=%v, want %v", state.terminalFontSizeBase, state.terminalFontSize, terminalFontSizeDefault)
+	}
+	state.zoomTerminal(2, false)
+	state.zoomTerminal(0, true)
+	if state.terminalFontSize != terminalFontSizeDefault {
+		t.Fatalf("Ctrl+0 after restore defaults = %v, want %v", state.terminalFontSize, terminalFontSizeDefault)
+	}
+	// A write through the AI settings tool sets the configured size as well.
+	var row aiPreference
+	for _, item := range publicPreferences(state, &state.pristine, false, state.ai.settings) {
+		if item.id == "terminal_font_size" {
+			row = item
+			break
+		}
+	}
+	if row.id == "" {
+		t.Fatal("missing terminal_font_size preference")
+	}
+	apply, err := preparePreference(state, row, float64(18), context.Background())
+	if err != nil || apply == nil {
+		t.Fatalf("prepare terminal_font_size: apply=%t err=%v", apply != nil, err)
+	}
+	apply()
+	if state.terminalFontSizeBase != 18 || state.terminalFontSize != 18 {
+		t.Fatalf("after AI write: base=%v current=%v, want 18 / 18", state.terminalFontSizeBase, state.terminalFontSize)
+	}
+	state.zoomTerminal(2, false)
+	state.zoomTerminal(0, true)
+	if state.terminalFontSize != 18 {
+		t.Fatalf("Ctrl+0 after AI write = %v, want 18", state.terminalFontSize)
 	}
 }

@@ -858,9 +858,9 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	case hitSettingsTextSizeReset:
 		changed = state.setInterfaceTextSize(interfaceTextSizeDefault)
 	case hitSettingsFontSizeDown:
-		changed = state.setTerminalFontSizeSetting(state.terminalFontSize - 1)
+		changed = state.setTerminalFontSizeSetting(state.terminalFontSizeBase - 1)
 	case hitSettingsFontSizeUp:
-		changed = state.setTerminalFontSizeSetting(state.terminalFontSize + 1)
+		changed = state.setTerminalFontSizeSetting(state.terminalFontSizeBase + 1)
 	case hitSettingsFontSizeReset:
 		changed = state.setTerminalFontSizeSetting(terminalFontSizeDefault)
 	case hitSettingsPasteLineDelayValue:
