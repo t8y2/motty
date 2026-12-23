@@ -1579,9 +1579,9 @@ type State struct {
 	// the session that opens. A tab clears it once its shell starts or fails.
 	pendingContainerSudo         bool
 	pendingContainerSudoPassword string
-	// pendingContainerName and pendingContainerTools are the container and
+	// pendingContainer and pendingContainerTools are the container and
 	// the tools window the next command tab is a shell for.
-	pendingContainerName  string
+	pendingContainer      *sftpContainerTarget
 	pendingContainerTools *remoteToolsWindow
 	// pendingCommandSeesHostFiles is the next command tab's commandSeesHostFiles.
 	pendingCommandSeesHostFiles bool
@@ -4891,8 +4891,8 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	state.pendingLocalCommand = ""
 	sudo, sudoPassword := state.pendingContainerSudo, state.pendingContainerSudoPassword
 	state.pendingContainerSudo, state.pendingContainerSudoPassword = false, ""
-	containerName, containerTools := state.pendingContainerName, state.pendingContainerTools
-	state.pendingContainerName, state.pendingContainerTools = "", nil
+	container, containerTools := state.pendingContainer, state.pendingContainerTools
+	state.pendingContainer, state.pendingContainerTools = nil, nil
 	seesHostFiles := state.pendingCommandSeesHostFiles
 	state.pendingCommandSeesHostFiles = false
 	mux := state.pendingMux
@@ -4925,7 +4925,13 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 		session.containerSudo, session.containerSudoPassword = true, sudoPassword
 	}
 	if command != "" {
-		session.containerName, session.containerTools = containerName, containerTools
+		session.containerTools = containerTools
+		if container != nil {
+			session.containerName = container.name
+			if !sudo && !session.isLocal() {
+				session.initialContainer = container
+			}
+		}
 	}
 	state.activeSessionID = session.ID
 	state.setActiveSection(sectionTerminal)
