@@ -32,6 +32,13 @@ var detachedPanelDockIDs = [sidePanelCount]gfx.ID{
 	sidePanelAssistant: tree.ID(detachedPanelHits, "dock-assistant"),
 }
 
+var detachedPanelPinIDs = [sidePanelCount]gfx.ID{
+	sidePanelFiles:     tree.ID(detachedPanelHits, "pin-files"),
+	sidePanelMonitor:   tree.ID(detachedPanelHits, "pin-monitor"),
+	sidePanelNotes:     tree.ID(detachedPanelHits, "pin-notes"),
+	sidePanelAssistant: tree.ID(detachedPanelHits, "pin-assistant"),
+}
+
 var detachedPanelPageSeq atomic.Uint64
 
 // detachedPanelWindow hosts one of the detachable side panels in an independent
@@ -243,6 +250,42 @@ func (state *State) detachSidePanelForSessionAt(panel sidePanel, sessionID uint3
 	win.Invalidate()
 	state.invalidateWindow()
 	return true
+}
+
+// pinnedContentWindow reports the window's granted level, and
+// toggleContentWindowPinned asks for the opposite one. Every standalone window
+// host — detached panels, the SFTP workspace, document and note windows —
+// routes its titlebar pin through these two, so all the pins behave alike: a
+// host that cannot keep the level leaves the button unpinned, and a closed
+// window neither panics nor resurrects a request.
+func pinnedContentWindow(window *app.ContentWindow) bool {
+	return window != nil && !window.Closed() && window.AlwaysOnTop()
+}
+
+func toggleContentWindowPinned(window *app.ContentWindow) {
+	if window == nil || window.Closed() {
+		return
+	}
+	_ = window.SetAlwaysOnTop(!pinnedContentWindow(window))
+	window.Invalidate()
+}
+
+// pinned reports whether this panel window's level request is currently
+// accepted. The state lives in the window (which only records successful
+// requests), so a host that cannot keep the level — a best-effort window
+// manager, a closed window — reads as unpinned without extra bookkeeping here.
+func (w *detachedPanelWindow) pinned() bool {
+	return w != nil && !w.closed && pinnedContentWindow(w.window)
+}
+
+// togglePinned asks the window for the opposite level. The titlebar re-reads
+// pinned() on the next frame, so a rejected request leaves the button alone
+// instead of showing a level the window manager denied.
+func (w *detachedPanelWindow) togglePinned() {
+	if w == nil || w.closed {
+		return
+	}
+	toggleContentWindowPinned(w.window)
 }
 
 func (state *State) removeDetachedPanelRecord(w *detachedPanelWindow) {
@@ -672,6 +715,11 @@ func (w *detachedPanelWindow) declareViewBody() {
 			chipID:       detachedPanelChipIDs[w.panel],
 			chipHint:     state.messages.ModuleWindows.DragChipHint,
 			extraActions: w.actionsFn,
+			pinID:        detachedPanelPinIDs[w.panel],
+			pinHint:      state.messages.ModuleWindows.Pin,
+			unpinHint:    state.messages.ModuleWindows.Unpin,
+			pinned:       w.pinned(),
+			onPin:        w.togglePinned,
 			dockID:       detachedPanelDockIDs[w.panel],
 			dockHint:     state.messages.ModuleWindows.DockBack,
 			onDock:       onDock,
@@ -953,8 +1001,9 @@ func (w *detachedPanelWindow) click(id gfx.ID) {
 		return
 	}
 	state := w.owner
-	// Dock-back is handled once by declareDetachedTitlebar's btn.Clicked().
-	if id == detachedPanelDockIDs[w.panel] {
+	// Dock-back and pin are handled once by declareDetachedTitlebar's
+	// btn.Clicked(); the panels must not see their hit IDs.
+	if id == detachedPanelDockIDs[w.panel] || id == detachedPanelPinIDs[w.panel] {
 		return
 	}
 	switch w.panel {
