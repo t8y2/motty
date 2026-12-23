@@ -1863,6 +1863,7 @@ var ChineseMessages = Messages{
 	TerminalFindMatchCase:    "区分大小写",
 	TerminalFindWholeWord:    "全词匹配",
 	TerminalFindRegexp:       "正则表达式",
+	TerminalFindWrap:         "循环查找",
 	TerminalFindHistory:      "查找历史",
 	TerminalFindHistoryEmpty: "暂无查找历史",
 	TerminalFindInvalidRegex: "正则表达式无效",

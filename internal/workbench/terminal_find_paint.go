@@ -13,8 +13,8 @@ const (
 	terminalFindMinWidth   = float32(360)
 	terminalFindCountWidth = float32(64)
 	// terminalFindButtonCount is the buttons at the field's end: case, whole
-	// word, regexp, history, settings, previous, next and close.
-	terminalFindButtonCount = 8
+	// word, regexp, wrap, history, settings, previous, next and close.
+	terminalFindButtonCount = 9
 	// terminalFindControlsWidth is what the controls at the field's right end
 	// take, with their gaps and the field's inset: the count, the buttons and
 	// the 2 px after each but the last. The field keeps its text clear of it.
@@ -44,6 +44,7 @@ func (state *State) declareFindBar(session *Session) (slots findBarSlots) {
 				state.declareFindToggle(hitTerminalFindCase, "Aa", state.messages.TerminalFindMatchCase, find.options.MatchCase).MarginSides(0, 2, 0, 0)
 				state.declareFindToggle(hitTerminalFindWord, "W", state.messages.TerminalFindWholeWord, find.options.WholeWord).MarginSides(0, 2, 0, 0)
 				state.declareFindToggle(hitTerminalFindRegexp, ".*", state.messages.TerminalFindRegexp, find.options.Regexp).MarginSides(0, 2, 0, 0)
+				state.declareFindToggle(hitTerminalFindWrap, "↻", state.messages.TerminalFindWrap, !find.noWrap).MarginSides(0, 2, 0, 0)
 				slots.history = state.declareFindButton(hitTerminalFindHistory, icons.History, state.messages.TerminalFindHistory, len(state.terminalFindHistory) == 0).MarginSides(0, 2, 0, 0)
 				slots.settings = state.declareFindButton(hitTerminalFindSettings, icons.Settings, state.messages.FindSettings.Title, false).MarginSides(0, 2, 0, 0)
 				state.declareFindButton(hitTerminalFindPrevious, icons.ArrowUp, state.messages.TerminalFindPrevious, disabled).MarginSides(0, 2, 0, 0)

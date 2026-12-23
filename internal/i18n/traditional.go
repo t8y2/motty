@@ -1863,6 +1863,7 @@ var TraditionalMessages = Messages{
 	TerminalFindMatchCase:    "區分大小寫",
 	TerminalFindWholeWord:    "全詞匹配",
 	TerminalFindRegexp:       "正規表達式",
+	TerminalFindWrap:         "循環尋找",
 	TerminalFindHistory:      "查詢歷史",
 	TerminalFindHistoryEmpty: "暫無查詢歷史",
 	TerminalFindInvalidRegex: "正規表達式無效",

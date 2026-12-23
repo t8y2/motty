@@ -1863,6 +1863,7 @@ var EnglishMessages = Messages{
 	TerminalFindMatchCase:    "Match case",
 	TerminalFindWholeWord:    "Whole word",
 	TerminalFindRegexp:       "Regular expression",
+	TerminalFindWrap:         "Wrap around",
 	TerminalFindHistory:      "Search history",
 	TerminalFindHistoryEmpty: "No recent searches",
 	TerminalFindInvalidRegex: "Invalid regular expression",

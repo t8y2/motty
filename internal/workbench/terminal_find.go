@@ -25,6 +25,7 @@ var (
 	hitTerminalFindCase     = tree.ID(terminalFindHits, "terminal-find-case")
 	hitTerminalFindWord     = tree.ID(terminalFindHits, "terminal-find-word")
 	hitTerminalFindRegexp   = tree.ID(terminalFindHits, "terminal-find-regexp")
+	hitTerminalFindWrap     = tree.ID(terminalFindHits, "terminal-find-wrap")
 	hitTerminalFindHistory  = tree.ID(terminalFindHits, "terminal-find-history")
 	hitTerminalFindPrevious = tree.ID(terminalFindHits, "terminal-find-previous")
 	hitTerminalFindNext     = tree.ID(terminalFindHits, "terminal-find-next")
@@ -59,6 +60,7 @@ type terminalFind struct {
 	// options is how the query is read. It follows the bar's own toggles and
 	// keeps its value across opens, as a find widget remembers them.
 	options term.SearchOptions
+	noWrap  bool
 	// invalid records that a regular expression did not parse, so the bar can
 	// say so instead of reporting "no matches".
 	invalid                    bool
@@ -201,10 +203,13 @@ func (find *terminalFind) reveal(terminal *terminal) bool {
 }
 
 func (find *terminalFind) move(terminal *terminal, messages i18n.Messages, delta int) bool {
-	if len(find.matches) == 0 {
+	// A key press can arrive before the next throttled scan of live output.
+	find.refreshIfChanged(terminal, messages, 0)
+	next := find.active + delta
+	if len(find.matches) == 0 || find.noWrap && (next < 0 || next >= len(find.matches)) {
 		return false
 	}
-	find.active = (find.active + delta + len(find.matches)) % len(find.matches)
+	find.active = (next + len(find.matches)) % len(find.matches)
 	moved := find.reveal(terminal)
 	find.describe(messages)
 	find.screenState = terminal.screen.Version()
@@ -449,6 +454,8 @@ func (state *State) clickTerminalFind(id gfx.ID) bool {
 		find := &session.term.find
 		find.options.Regexp = !find.options.Regexp
 		find.refresh(session.term, state.messages, true)
+	case hitTerminalFindWrap:
+		session.term.find.noWrap = !session.term.find.noWrap
 	case hitTerminalFindHistory:
 		state.findHistoryOpen = true
 	case hitTerminalFindPrevious:
