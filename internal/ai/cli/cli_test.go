@@ -100,6 +100,7 @@ func TestParsersDeduplicateFinalSnapshotsAndClassifyErrors(t *testing.T) {
 		{"codex-cli", []string{`{"type":"item.completed","item":{"type":"agent_message","text":"hello"}}`, `{"type":"turn.completed","usage":{"input_tokens":3,"output_tokens":2}}`}, "hello"},
 		{"opencode-cli", []string{`{"type":"text","part":{"text":"hello"}}`, `{"type":"step_finish","part":{"reason":"stop","tokens":{"input":3,"output":2}}}`}, "hello"},
 		{"qoder-cli", []string{`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"hello"}}}`, `{"type":"assistant","message":{"content":[{"type":"text","text":"hello"}]}}`, `{"type":"result","subtype":"success","result":"hello","usage":{"input_tokens":3,"output_tokens":2}}`}, "hello"},
+		{"codebuddy-cli", []string{`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"hello"}}}`, `{"type":"assistant","message":{"content":[{"type":"text","text":"hello"}]}}`, `{"type":"result","subtype":"success","result":"hello","usage":{"input_tokens":3,"output_tokens":2}}`}, "hello"},
 		{"pi-cli", []string{
 			`{"type":"session","version":3,"id":"s"}`,
 			`{"type":"message_start","message":{"role":"assistant","content":[]}}`,
@@ -151,7 +152,7 @@ func TestClaudeInformationalEventHasItsOwnFieldTypes(t *testing.T) {
 	}
 }
 func TestBuildersNeverPutTokenInArguments(t *testing.T) {
-	for _, kind := range []string{"claude-code-cli", "codex-cli", "opencode-cli", "pi-cli", "qoder-cli"} {
+	for _, kind := range []string{"claude-code-cli", "codex-cli", "opencode-cli", "pi-cli", "qoder-cli", "codebuddy-cli"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
 			dir := t.TempDir()
@@ -171,7 +172,7 @@ func TestBuildersNeverPutTokenInArguments(t *testing.T) {
 }
 
 func TestExplicitLoginErrorIsNotAnArbitraryForbiddenError(t *testing.T) {
-	for _, kind := range []string{"claude-code-cli", "codex-cli", "opencode-cli"} {
+	for _, kind := range []string{"claude-code-cli", "codex-cli", "opencode-cli", "codebuddy-cli"} {
 		_, err := newParser(kind).line([]byte(`{"type":"error","message":"Not logged in. Please log in."}`))
 		if err == nil || err.Error() != "cli: login_required" {
 			t.Fatal(kind, err)
