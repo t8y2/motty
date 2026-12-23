@@ -48,3 +48,55 @@ func TestForwardTunnelKeepsTheJumpRouteOfItsHost(t *testing.T) {
 		})
 	}
 }
+
+// Agents are authorized for the host a forward actually dials, and refused when
+// the saved destination could also mean a host that is closed to them.
+func TestForwardAgentAccessFollowsTheDialedHost(t *testing.T) {
+	host := func(id, label string) Host {
+		return Host{CatalogID: id, Label: label, Address: "10.0.0.10", User: "root", Port: 22, Protocol: protocolSSH}
+	}
+	forward := forwardRecord{HostLabel: "routed", HostAddress: "10.0.0.10", HostUser: "root", HostPort: 22}
+	for name, test := range map[string]struct {
+		hosts []Host
+		open  []string
+		want  string
+	}{
+		"only the other host is open":   {[]Host{host("a", "plain"), host("b", "routed")}, []string{"a"}, ""},
+		"the dialed host is open":       {[]Host{host("a", "plain"), host("b", "routed")}, []string{"b"}, "b"},
+		"same label, one closed":        {[]Host{host("a", "routed"), host("b", "routed")}, []string{"a"}, ""},
+		"same label, the first closed":  {[]Host{host("a", "routed"), host("b", "routed")}, []string{"b"}, ""},
+		"same label, both open":         {[]Host{host("a", "routed"), host("b", "routed")}, []string{"a", "b"}, "a"},
+		"no label match, one closed":    {[]Host{host("a", "one"), host("b", "two")}, []string{"a"}, ""},
+		"no label match, both are open": {[]Host{host("a", "one"), host("b", "two")}, []string{"a", "b"}, "a"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := &State{}
+			state.hosts, state.agentHosts = test.hosts, map[string]bool{}
+			for _, id := range test.open {
+				state.agentHosts[id] = true
+			}
+			got, err := state.desktopMCPForwardHost(forward)
+			if got.CatalogID != test.want || (err == nil) != (test.want != "") {
+				t.Fatalf("authorized %q (%v), want %q", got.CatalogID, err, test.want)
+			}
+			if dialed, _ := state.forwardHost(forward); err == nil && dialed.CatalogID != got.CatalogID {
+				t.Fatalf("authorized %q but dials %q", got.CatalogID, dialed.CatalogID)
+			}
+		})
+	}
+}
+
+func TestRenameKeepsTheForwardLabelAnotherHostStillCarries(t *testing.T) {
+	previous := Host{ID: 1, Label: "web", Address: "10.0.0.10", User: "root", Port: 22, Protocol: protocolSSH}
+	twin := previous
+	twin.ID = 2
+	renamed := previous
+	renamed.Label = "web-new"
+	state := &State{}
+	state.hosts = []Host{previous, twin}
+	state.forwards = []forwardRecord{{HostLabel: "web", HostAddress: "10.0.0.10", HostUser: "root", HostPort: 22}}
+	state.replaceHost(0, previous, renamed)
+	if got := state.forwards[0].HostLabel; got != "web" {
+		t.Fatalf("forward label = %q, want web", got)
+	}
+}

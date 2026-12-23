@@ -1358,24 +1358,34 @@ func (state *State) refreshForwardCount() {
 	state.forwardCountText = fmt.Sprintf(state.messages.ForwardCountFmt, state.forwardListRows())
 }
 
-// forwardHost is the host a forward travels through. Several hosts may share its
-// destination while dialing it differently (a jump route, say), so the one it
-// was saved with, named by HostLabel, wins over the first in the list.
-func (state *State) forwardHost(forward forwardRecord) (Host, bool) {
-	var match Host
-	found := false
+// forwardHostCandidates are the hosts a forward may mean. Several hosts may
+// share its destination while dialing it differently (a jump route, say), so
+// those carrying its HostLabel win; without one, every host at the destination
+// is a candidate.
+func (state *State) forwardHostCandidates(forward forwardRecord) []Host {
+	var labeled, matching []Host
 	for _, host := range state.hosts {
 		if !forward.matchesHost(host) {
 			continue
 		}
+		matching = append(matching, host)
 		if host.Label == forward.HostLabel {
-			return host, true
-		}
-		if !found {
-			match, found = host, true
+			labeled = append(labeled, host)
 		}
 	}
-	return match, found
+	if len(labeled) > 0 {
+		return labeled
+	}
+	return matching
+}
+
+// forwardHost is the host a forward travels through, the first candidate.
+func (state *State) forwardHost(forward forwardRecord) (Host, bool) {
+	hosts := state.forwardHostCandidates(forward)
+	if len(hosts) == 0 {
+		return Host{}, false
+	}
+	return hosts[0], true
 }
 
 func (state *State) forwardHostAvailable(forward forwardRecord) bool {
