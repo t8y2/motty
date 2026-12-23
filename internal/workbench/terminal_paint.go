@@ -701,6 +701,9 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		edge := geometry.left - gutterRuleGap/2
 		canvas.Fill(gfx.Rect{X: geometry.area.X, Y: geometry.area.Y, Width: edge - geometry.area.X, Height: geometry.area.Height}, withAlpha(pal.termFG, 0.035))
 	}
+	// Paint cursor trail above backgrounds/images and below text glyphs so
+	// characters stay crisp while the smear glides underneath.
+	state.paintCursorTrail(canvas, t, grid, caretX, cursor, cols, rows, baseLine, focused, composing, inactive, pal.cursor)
 	firstMatch = 0
 	for i := 0; i < count; i++ {
 		f := t.fragment(i)

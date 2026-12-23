@@ -255,6 +255,10 @@ var (
 	hitTerminalBlur                     = tree.ID(settingsHits, "terminal-blur")
 	hitD3D11LowMemoryUploads            = tree.ID(settingsHits, "d3d11-low-memory-uploads")
 	hitTerminalLineHeight               = tree.ID(settingsHits, "terminal-line-height")
+	hitCursorTrailDwell                 = tree.ID(settingsHits, "cursor-trail-dwell")
+	hitCursorTrailThreshold             = tree.ID(settingsHits, "cursor-trail-threshold")
+	hitCursorTrailFast                  = tree.ID(settingsHits, "cursor-trail-fast")
+	hitCursorTrailSlow                  = tree.ID(settingsHits, "cursor-trail-slow")
 	hitSettingsTextSizeDown             = tree.ID(settingsHits, "settings-text-size-down")
 	hitSettingsTextSizeReset            = tree.ID(settingsHits, "settings-text-size-reset")
 	hitSettingsTextSizeUp               = tree.ID(settingsHits, "settings-text-size-up")
@@ -1229,6 +1233,12 @@ type State struct {
 	terminalCursorSteady bool
 	// terminalCursorThickness is how thick the bar and underline cursors draw.
 	terminalCursorThickness cursorThickness
+	// terminalCursorTrail selects the Kitty/Neovide-style cursor smoothing preset.
+	terminalCursorTrail          cursorTrailMode
+	terminalCursorTrailDwell     ui.SliderState
+	terminalCursorTrailThreshold ui.SliderState
+	terminalCursorTrailFast      ui.SliderState
+	terminalCursorTrailSlow      ui.SliderState
 	// terminalCopyOnSelect copies a selection when the mouse finishes it or Select
 	// All creates it. terminalRightClickPaste makes a right click paste instead of
 	// opening the terminal menu. terminalCtrlVPasteOff sends Control+V to the
@@ -1774,36 +1784,40 @@ func (state *State) Close() {
 func New(options Options) *State {
 	messages := i18n.For(i18n.English)
 	state := &State{
-		notes:                notesUI{noteDraft: &noteDraft{}},
-		options:              options.withDefaults(),
-		post:                 options.Post,
-		setMenuBar:           options.SetMenuBar,
-		windowID:             max(1, options.WindowID),
-		elevated:             options.Elevated,
-		elevatedShell:        options.StartShell,
-		revealResults:        make(chan revealResult, 1),
-		nextSessionID:        1,
-		nextHostID:           1,
-		nextIdentityID:       1,
-		nextForwardID:        1,
-		forwardStarts:        make(chan forwardStartResult, 16),
-		nextProxyID:          1,
-		activeSection:        sectionHosts,
-		language:             i18n.English,
-		messages:             messages,
-		status:               messages.StatusReadyIdle,
-		viewport:             gfx.Size{Width: 1400, Height: 900},
-		terminalFontSize:     termFontSize,
-		terminalFontSizeBase: termFontSize,
-		terminalScrollback:   scrollbackLines,
-		workspaceMaxPanes:    layoutcore.DefaultMaxPanes,
-		pasteLineDelayMS:     defaultPasteLineDelayMS,
-		terminalLineHeight:   ui.SliderState{Value: terminalLineHeightDefault},
-		terminalFindPrefs:    defaultTerminalFindPreferences,
-		tabTitleMode:         tabTitleConnection,
-		tabDoubleClick:       tabDoubleClickTerminal,
-		startupReuse:         false,
-		startupEnabled:       true,
+		notes:                        notesUI{noteDraft: &noteDraft{}},
+		options:                      options.withDefaults(),
+		post:                         options.Post,
+		setMenuBar:                   options.SetMenuBar,
+		windowID:                     max(1, options.WindowID),
+		elevated:                     options.Elevated,
+		elevatedShell:                options.StartShell,
+		revealResults:                make(chan revealResult, 1),
+		nextSessionID:                1,
+		nextHostID:                   1,
+		nextIdentityID:               1,
+		nextForwardID:                1,
+		forwardStarts:                make(chan forwardStartResult, 16),
+		nextProxyID:                  1,
+		activeSection:                sectionHosts,
+		language:                     i18n.English,
+		messages:                     messages,
+		status:                       messages.StatusReadyIdle,
+		viewport:                     gfx.Size{Width: 1400, Height: 900},
+		terminalFontSize:             termFontSize,
+		terminalFontSizeBase:         termFontSize,
+		terminalScrollback:           scrollbackLines,
+		workspaceMaxPanes:            layoutcore.DefaultMaxPanes,
+		pasteLineDelayMS:             defaultPasteLineDelayMS,
+		terminalLineHeight:           ui.SliderState{Value: terminalLineHeightDefault},
+		terminalCursorTrailDwell:     ui.SliderState{Value: cursorTrailDwellDefaultMS},
+		terminalCursorTrailThreshold: ui.SliderState{Value: cursorTrailThresholdDefault},
+		terminalCursorTrailFast:      ui.SliderState{Value: cursorTrailFastDefaultMS},
+		terminalCursorTrailSlow:      ui.SliderState{Value: cursorTrailSlowDefaultMS},
+		terminalFindPrefs:            defaultTerminalFindPreferences,
+		tabTitleMode:                 tabTitleConnection,
+		tabDoubleClick:               tabDoubleClickTerminal,
+		startupReuse:                 false,
+		startupEnabled:               true,
 		// The defaults a fresh window starts from, before the saved state is
 		// read: the same ones a state file that says nothing gets.
 		hostCatalog:           hostCatalog{systemUser: systemLogin(), connectionTimeout: 10 * time.Second, connectionKeepAlive: defaultConnectionKeepAlive},

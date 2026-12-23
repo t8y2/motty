@@ -550,6 +550,13 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsTerminal, m.SettingsSecCursor, m.SettingsSecCursor, "")
 	row(settingsTerminal, tools.CursorShapeRow, "")
 	row(settingsTerminal, tools.CursorThicknessRow, "")
+	rowSearch(settingsTerminal, tools.CursorTrailRow, tools.CursorTrailDescription, "cursor trail smooth kitty dwell decay threshold 光标平滑 拖尾 驻留防抖 起步阈值 前沿速度 尾随速度")
+	if state.terminalCursorTrail == cursorTrailCustom {
+		row(settingsTerminal, tools.CursorTrailDwellRow, tools.CursorTrailDwellDescription)
+		row(settingsTerminal, tools.CursorTrailThresholdRow, tools.CursorTrailThresholdDescription)
+		row(settingsTerminal, tools.CursorTrailFastRow, tools.CursorTrailFastDescription)
+		row(settingsTerminal, tools.CursorTrailSlowRow, tools.CursorTrailSlowDescription)
+	}
 	row(settingsTerminal, tools.CursorRow, tools.CursorDescription)
 	row(settingsTerminal, tools.CursorProgramRow, tools.CursorProgramDescription)
 	group(settingsTerminal, m.SettingsSecLayout, m.SettingsSecLayout, "")
