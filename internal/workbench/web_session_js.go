@@ -695,7 +695,17 @@ func (conn *webConn) Exec(ctx context.Context, command string, limit int) (sshco
 }
 
 func (conn *webConn) StreamCommand(ctx context.Context, command string, limit int, line func([]byte) bool) error {
-	raw, err := conn.call(ctx, "stream_command", websession.StreamCommandArgs{Command: command, Limit: limit})
+	return conn.streamCommand(ctx, websession.StreamCommandArgs{Command: command, Limit: limit}, line)
+}
+
+func (conn *webConn) StreamCommandSkippingLongLines(ctx context.Context, command string, limit int, line func([]byte) bool) error {
+	return conn.streamCommand(ctx, websession.StreamCommandArgs{
+		Command: command, Limit: limit, SkipLongLines: true,
+	}, line)
+}
+
+func (conn *webConn) streamCommand(ctx context.Context, args websession.StreamCommandArgs, line func([]byte) bool) error {
+	raw, err := conn.call(ctx, "stream_command", args)
 	if err != nil {
 		return err
 	}
